@@ -30,6 +30,7 @@ import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { useRuntimeStore } from "./runtime";
 import { useSkillsStore } from "./skills";
+import { useToastStore } from "./toast";
 import { useWebchatStore } from "./webchat";
 
 export type AgentMode = "manual" | "auto";
@@ -901,6 +902,8 @@ export const useAgentStore = defineStore("agent", {
       this.webMessage = p.message ?? "";
       if (p.stage === "login-required") {
         log.push("WEB", p.message || "请先登录网页", "warn");
+        // 实时 Toast：未登录不报错，顶部浮层引导用户去右侧登录
+        useToastStore().push("⚠️ 网页尚未登录，请在右侧窗口中登录后重试。");
         this.status = "等待登录：请在右侧网页登录";
         return;
       }

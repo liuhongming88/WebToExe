@@ -7,17 +7,79 @@ import { api, errMsg, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import { useProjectStore } from "../../stores/project";
+import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
 const agent = useAgentStore();
 const build = useBuildStore();
 const project = useProjectStore();
 const webchat = useWebchatStore();
+const toast = useToastStore();
 
 const draft = ref("");
 const sending = ref(false);
 const shotBusy = ref(false);
 const voiceHint = ref(false);
+
+/** 🎁 体验通道：网页未登录时，临时走副大脑 API 直接生成（每天限 3 次） */
+const TRIAL_KEY = "webtoexe.kidmode.trial";
+const TRIAL_LIMIT = 3;
+const trialBusy = ref(false);
+const trialUsed = ref(0);
+
+function trialCountToday(): number {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRIAL_KEY) || "{}") as { date?: string; count?: number };
+    const today = new Date().toISOString().slice(0, 10);
+    return raw.date === today ? (raw.count ?? 0) : 0;
+  } catch {
+    return 0;
+  }
+}
+onMounted(() => {
+  trialUsed.value = trialCountToday();
+});
+
+/** 体验按钮可见：网页桥接未就绪（未登录/未挂载）时才出现 */
+const showTrial = computed(() => !agent.webReady);
+
+async function trial() {
+  if (trialBusy.value) return;
+  if (!draft.value.trim()) {
+    toast.push("先在上方告诉我你想做什么游戏哦～");
+    return;
+  }
+  if (trialUsed.value >= TRIAL_LIMIT) {
+    toast.push(`今日体验次数用完啦（每天限 ${TRIAL_LIMIT} 次）——请家长在右侧登录网页版，就能无限次玩！`, 6000);
+    return;
+  }
+  if (!project.root) {
+    await project.pick();
+    if (!project.root) return;
+  }
+  // 体验通道依赖副大脑 API 配置（设置页「副脑配置」里启用 API 兜底）
+  const cfg = await api.getBrainConfig().catch(() => null);
+  if (!cfg?.apiFallback?.enabled) {
+    toast.push("家长请先在「设置 → 副脑配置」里启用 API 兜底，或在右侧登录网页版（免费无限次）", 6000);
+    return;
+  }
+  trialBusy.value = true;
+  try {
+    agent.apiFallbackEnabled = true; // 配置已确认启用，直接放行
+    const ok = await agent.fallbackToApi(draft.value.trim(), "🎁 官方体验通道");
+    if (ok) {
+      const today = new Date().toISOString().slice(0, 10);
+      trialUsed.value += 1;
+      localStorage.setItem(TRIAL_KEY, JSON.stringify({ date: today, count: trialUsed.value }));
+      draft.value = "";
+      toast.push(`🎁 本次使用了官方体验通道，每天限 ${TRIAL_LIMIT} 次（今日已用 ${trialUsed.value} 次）`);
+    } else {
+      toast.push("体验通道暂时不可用，请家长在右侧登录网页版");
+    }
+  } finally {
+    trialBusy.value = false;
+  }
+}
 
 /** 游戏模板卡片：点击自动填进输入框，再点🚀就能变出来 */
 const TEMPLATES = [
@@ -199,7 +261,20 @@ function fmtSize(bytes: number): string {
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
           {{ busy ? "⏳ 制作中…" : "🚀 变出游戏" }}
         </button>
+        <button
+          v-if="showTrial"
+          class="big-btn trial"
+          :disabled="trialBusy"
+          :title="`网页未登录时的体验通道，每天限 ${TRIAL_LIMIT} 次（今日已用 ${trialUsed} 次）`"
+          @click="trial"
+        >
+          {{ trialBusy ? "⏳ 生成中…" : "🎁 体验点我" }}
+        </button>
       </div>
+
+      <p v-if="showTrial" class="trial-hint">
+        🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录右侧网页版即可免费无限次！
+      </p>
 
       <p v-if="voiceHint" class="voice-hint" @click="voiceHint = false">
         🎙️ 看右边的豆包网页：点输入框旁边的话筒按钮，直接说出你的想法就可以啦！（点我关闭提示）
@@ -278,6 +353,11 @@ function fmtSize(bytes: number): string {
 .big-btn.voice { background: linear-gradient(135deg, #4dabff, #3b8beb); }
 .big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); }
 .big-btn.go { background: linear-gradient(135deg, #51cf66, #2fb344); font-size: 19px; padding: 14px 34px; }
+.big-btn.trial { background: linear-gradient(135deg, #b197fc, #845ef7); }
+.trial-hint {
+  margin: 12px auto 0; max-width: 520px;
+  font-size: 13px; color: #7048a8; line-height: 1.7;
+}
 
 .voice-hint {
   margin: 14px auto 0; max-width: 460px; cursor: pointer;
