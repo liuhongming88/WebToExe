@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "web-chat-bridge",
+  "description": "允许主窗口内嵌的子 Webview（web-chat）加载 6 个 AI 站点（含常见跳转域名）并通过 core:event 回传代码与状态；不授予任何自定义命令",
+  "webviews": ["web-chat"],
+  "local": false,
+  "remote": {
+    "urls": [
+      "https://chat.deepseek.com/*",
+      "https://*.deepseek.com/*",
+      "https://kimi.moonshot.cn/*",
+      "https://kimi.com/*",
+      "https://www.kimi.com/*",
+      "https://tongyi.aliyun.com/*",
+      "https://tongyi.com/*",
+      "https://www.tongyi.com/*",
+      "https://inscode.net/*",
+      "https://yiyan.baidu.com/*",
+      "https://www.doubao.com/*",
+      "https://doubao.com/*"
+    ]
+  },
+  "permissions": [
+    "core:event:default"
+  ]
+}

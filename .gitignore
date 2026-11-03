@@ -3,14 +3,16 @@ node_modules/
 dist/
 app/dist/
 app/node_modules/
-src-tauri/target/
+app/src-tauri/target/
+app/src-tauri/gen/
 
 # 工具链压缩包（体积大，可分发性差）
 *.7z
 *.zip
 
-# 截图与临时演示
+# 截图与临时演示（Tauri 应用图标除外）
 .screenshots/
 demo/
 P0验证/
 *.png
+!app/src-tauri/icons/
