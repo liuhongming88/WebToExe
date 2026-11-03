@@ -17,7 +17,40 @@ pub struct SkillMeta {
     /// 目标语言：python / cpp。文件名以 python 开头的技能视为 Python 技能，
     /// 决定 write_code 落盘文件名与构建流水线。
     pub language: String,
+    /// 技能包描述（manifest.json 的 description；散装 md 为空串）
+    pub description: String,
+    /// 技能包版本（manifest.json 的 version；散装 md 为空串）
+    pub version: String,
+    /// 是否为 zip 技能包安装的（skills/<id>/ 目录）；散装 md 为 false
+    pub packaged: bool,
 }
+
+/// 技能包清单（zip 根部的 manifest.json）
+#[derive(Debug, serde::Deserialize)]
+pub struct SkillManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+fn default_language() -> String {
+    "cpp".to_string()
+}
+
+/// 技能 id 白名单：仅字母数字 / _ / -，杜绝路径穿越与怪异目录名
+fn valid_skill_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 内置技能名（不可卸载）
+const BUILTIN_SKILLS: [&str; 3] = ["cpp_console", "cpp_gui", "python"];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
 
@@ -84,7 +117,7 @@ pub fn ensure_default_skills() {
     }
 }
 
-/// 列出技能目录下全部 .md 技能（按文件名排序）。
+/// 列出技能目录下全部技能：散装 .md + 技能包目录（含 manifest.json + prompt.md），按 id 排序。
 #[tauri::command]
 pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
     ensure_default_skills();
@@ -94,6 +127,32 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
         .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()))?;
     for ent in rd.flatten() {
         let path = ent.path();
+        if path.is_dir() {
+            // 技能包目录：必须同时具备 manifest.json 与 prompt.md
+            let manifest_path = path.join("manifest.json");
+            let prompt_path = path.join("prompt.md");
+            if !(manifest_path.is_file() && prompt_path.is_file()) {
+                continue;
+            }
+            let body = std::fs::read_to_string(&manifest_path).unwrap_or_default();
+            let Ok(m) = serde_json::from_str::<SkillManifest>(&body) else {
+                continue;
+            };
+            if !valid_skill_id(&m.id) {
+                continue;
+            }
+            let prompt = std::fs::read_to_string(&prompt_path).unwrap_or_default();
+            out.push(SkillMeta {
+                name: m.id,
+                title: if m.name.is_empty() { "未命名技能包".to_string() } else { m.name },
+                bytes: prompt.len(),
+                language: if m.language == "python" { "python".to_string() } else { "cpp".to_string() },
+                description: m.description,
+                version: m.version,
+                packaged: true,
+            });
+            continue;
+        }
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
             continue;
         }
@@ -118,28 +177,209 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             title,
             bytes: body.len(),
             language,
+            description: String::new(),
+            version: String::new(),
+            packaged: false,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
-/// 读取单个技能 md 的全文（防路径穿越：只允许纯文件名）。
+/// 读取单个技能的全文：散装 md 读 <name>.md；技能包读 <name>/prompt.md。
+/// 防路径穿越：技能名只允许字母数字 / _ / -。
 #[tauri::command]
 pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> {
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains("..")
-        || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-    {
+    if !valid_skill_id(&name) {
         return Err(crate::error::AppError::new("SKILL_INVALID", "非法的技能名"));
     }
-    let path = skills_dir().join(format!("{name}.md"));
+    let dir = skills_dir();
+    let pkg_prompt = dir.join(&name).join("prompt.md");
+    if pkg_prompt.is_file() {
+        return std::fs::read_to_string(&pkg_prompt)
+            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+    }
+    let path = dir.join(format!("{name}.md"));
     let body = std::fs::read_to_string(&path).map_err(|_| {
         crate::error::AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在"))
     })?;
     Ok(body)
+}
+
+/// 弹出文件对话框选择技能包 zip（返回 None 表示用户取消）。
+#[tauri::command]
+pub async fn pick_skill_package(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, crate::error::AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("技能包", &["zip"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok());
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+/// 安装技能包：解压 zip 到 %APPDATA%/WebToExe/skills/<id>/。
+///
+/// zip 结构：manifest.json（id/name/version/description/language）+ prompt.md，
+/// 允许包外多一层目录前缀（如 myskill/manifest.json）。
+/// 安全：拒绝含 .. / 绝对路径 / 盘符的 zip entry，id 走白名单校验。
+#[tauri::command]
+pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate::error::AppError> {
+    use crate::error::AppError;
+    use std::io::Read;
+
+    let file = std::fs::File::open(&zip_path).map_err(|e| {
+        AppError::new("SKILL_PKG_IO", format!("无法打开技能包：{e}"))
+    })?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("不是有效的 zip 文件：{e}")))?;
+
+    // 找 manifest.json 的最短目录前缀（兼容 zip 根直出 / 单层目录包裹两种打包方式）
+    let mut prefix: Option<String> = None;
+    for i in 0..zip.len() {
+        let entry = zip
+            .by_index(i)
+            .map_err(|e| AppError::new("SKILL_PKG_INVALID", e.to_string()))?;
+        let name = entry.name().replace('\\', "/");
+        if name.ends_with("manifest.json") {
+            let p = name[..name.len() - "manifest.json".len()].to_string();
+            if prefix.as_deref().map_or(true, |cur| p.len() < cur.len()) {
+                prefix = Some(p);
+            }
+        }
+    }
+    let prefix = prefix
+        .ok_or_else(|| AppError::new("SKILL_PKG_INVALID", "技能包缺少 manifest.json"))?;
+
+    // 读取并校验 manifest
+    let manifest: SkillManifest = {
+        let mut entry = zip
+            .by_name(&format!("{prefix}manifest.json"))
+            .map_err(|_| AppError::new("SKILL_PKG_INVALID", "技能包缺少 manifest.json"))?;
+        let mut body = String::new();
+        entry
+            .read_to_string(&mut body)
+            .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("manifest.json 读取失败：{e}")))?;
+        serde_json::from_str(&body)
+            .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("manifest.json 解析失败：{e}")))?
+    };
+    if !valid_skill_id(&manifest.id) {
+        return Err(AppError::new(
+            "SKILL_PKG_INVALID",
+            "manifest.json 的 id 非法：只允许字母、数字、下划线、连字符（≤64 字符）",
+        ));
+    }
+    if manifest.name.trim().is_empty() {
+        return Err(AppError::new("SKILL_PKG_INVALID", "manifest.json 缺少 name 字段"));
+    }
+
+    // 目标目录：skills/<id>/，已存在先清空（同名覆盖 = 升级）
+    let target = skills_dir().join(&manifest.id);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|e| AppError::internal().with_detail(format!("清理旧版本失败：{e}")))?;
+    }
+    std::fs::create_dir_all(&target)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+    let mut has_prompt = false;
+    let mut prompt_bytes = 0usize;
+    let result = (|| -> Result<(), AppError> {
+        for i in 0..zip.len() {
+            let mut entry = zip
+                .by_index(i)
+                .map_err(|e| AppError::new("SKILL_PKG_INVALID", e.to_string()))?;
+            let name = entry.name().replace('\\', "/");
+            if !name.starts_with(&prefix) {
+                continue; // 只解压包内文件，忽略 zip 里其他位置的杂项
+            }
+            let rel = &name[prefix.len()..];
+            if rel.is_empty() {
+                continue;
+            }
+            // 防路径穿越：拒绝 ..、绝对路径、Windows 盘符
+            let rel_path = std::path::Path::new(rel);
+            let bad = rel_path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            });
+            if bad {
+                return Err(AppError::new(
+                    "SKILL_PKG_UNSAFE",
+                    format!("技能包包含非法路径：{rel}"),
+                ));
+            }
+            let out = target.join(rel_path);
+            if name.ends_with('/') {
+                std::fs::create_dir_all(&out)
+                    .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            }
+            let mut w = std::fs::File::create(&out)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            std::io::copy(&mut entry, &mut w)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            if rel == "prompt.md" {
+                has_prompt = true;
+                prompt_bytes = std::fs::metadata(&out).map(|m| m.len() as usize).unwrap_or(0);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(e);
+    }
+    if !has_prompt {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(AppError::new("SKILL_PKG_INVALID", "技能包缺少 prompt.md"));
+    }
+
+    Ok(SkillMeta {
+        name: manifest.id,
+        title: manifest.name,
+        bytes: prompt_bytes,
+        language: if manifest.language == "python" { "python".to_string() } else { "cpp".to_string() },
+        description: manifest.description,
+        version: manifest.version,
+        packaged: true,
+    })
+}
+
+/// 卸载技能：删除技能包目录或散装 md；内置技能（cpp_console/cpp_gui/python）拒绝卸载。
+#[tauri::command]
+pub async fn uninstall_skill(name: String) -> Result<(), crate::error::AppError> {
+    use crate::error::AppError;
+    if !valid_skill_id(&name) {
+        return Err(AppError::new("SKILL_INVALID", "非法的技能名"));
+    }
+    if BUILTIN_SKILLS.contains(&name.as_str()) {
+        return Err(AppError::new("SKILL_BUILTIN", "内置技能不可卸载"));
+    }
+    let dir = skills_dir();
+    let pkg = dir.join(&name);
+    if pkg.is_dir() {
+        std::fs::remove_dir_all(&pkg)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        return Ok(());
+    }
+    let md = dir.join(format!("{name}.md"));
+    if md.is_file() {
+        std::fs::remove_file(&md).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        return Ok(());
+    }
+    Err(AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在")))
 }
 
 #[cfg(test)]
@@ -164,5 +404,100 @@ mod tests {
         assert!(dir.join("cpp_console.md").exists());
         assert!(dir.join("cpp_gui.md").exists());
         assert!(dir.join("python.md").exists());
+    }
+
+    /// 造一个内存技能包 zip：manifest.json + prompt.md + 额外 entries
+    fn build_test_zip(dir: &std::path::Path, name: &str, extra: &[&str]) -> std::path::PathBuf {
+        use std::io::Write;
+        let path = dir.join(format!("{name}.zip"));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        let manifest = format!(
+            r#"{{"id":"{name}","name":"测试技能 {name}","version":"1.0.0","description":"测试","language":"cpp"}}"#
+        );
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(manifest.as_bytes()).unwrap();
+        zw.start_file("prompt.md", opts).unwrap();
+        zw.write_all(b"# test prompt").unwrap();
+        for e in extra {
+            zw.start_file(*e, opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+        }
+        zw.finish().unwrap();
+        path
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("webtoexe_skill_test_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn install_skill_package_ok() {
+        ensure_default_skills();
+        let tmp = temp_dir("ok");
+        let zip_path = build_test_zip(&tmp, "test_pkg_ok", &[]);
+        let meta = install_skill_package(zip_path.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(meta.name, "test_pkg_ok");
+        assert_eq!(meta.title, "测试技能 test_pkg_ok");
+        assert!(meta.packaged);
+        // 解压到位且能被列表 / 读取命令发现
+        let prompt = read_skill("test_pkg_ok".to_string()).await.unwrap();
+        assert!(prompt.contains("test prompt"));
+        let list = get_skills().await.unwrap();
+        assert!(list.iter().any(|s| s.name == "test_pkg_ok" && s.packaged));
+        // 清理
+        uninstall_skill("test_pkg_ok".to_string()).await.unwrap();
+        assert!(!skills_dir().join("test_pkg_ok").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn install_skill_package_rejects_path_traversal() {
+        ensure_default_skills();
+        let tmp = temp_dir("evil");
+        // zip 内夹带 ../ 穿越条目：必须整体拒绝且不留残余目录
+        let zip_path = build_test_zip(&tmp, "test_pkg_evil", &["../evil.md", "sub/../../evil2.md"]);
+        let err = install_skill_package(zip_path.to_string_lossy().to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SKILL_PKG_UNSAFE");
+        assert!(!skills_dir().join("test_pkg_evil").exists());
+        assert!(!skills_dir().join("evil.md").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn install_skill_package_rejects_missing_prompt() {
+        ensure_default_skills();
+        use std::io::Write;
+        let tmp = temp_dir("noprompt");
+        let zip_path = tmp.join("noprompt.zip");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("manifest.json", opts).unwrap();
+        zw.write_all(br#"{"id":"test_pkg_noprompt","name":"x","version":"1","description":"","language":"cpp"}"#)
+            .unwrap();
+        zw.finish().unwrap();
+        let err = install_skill_package(zip_path.to_string_lossy().to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SKILL_PKG_INVALID");
+        assert!(!skills_dir().join("test_pkg_noprompt").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn uninstall_builtin_rejected() {
+        let err = uninstall_skill("cpp_console".to_string()).await.unwrap_err();
+        assert_eq!(err.code, "SKILL_BUILTIN");
+        let err = uninstall_skill("../etc".to_string()).await.unwrap_err();
+        assert_eq!(err.code, "SKILL_INVALID");
     }
 }

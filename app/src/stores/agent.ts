@@ -9,6 +9,11 @@
 // 不再做错误分类、第三方库拦截、乱码检测、交叉审查等主观判断。
 import { defineStore } from "pinia";
 import { watch } from "vue";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import { api, errMsg, type RouteResult } from "../api/invoke";
 import {
   onWebAiCode,
@@ -65,6 +70,28 @@ function isApproval(advice: string): boolean {
   const t = advice.replace(/[\s。.!！,，;；:："""'']/g, "");
   if (/^(审查|审核)?通过$/.test(t)) return true;
   return t.length <= 8 && t.includes("通过") && !t.includes("不");
+}
+
+/**
+ * 系统通知：任务队列收工（成功或熔断）/ 单次长任务编译结束时弹出 Windows 通知。
+ * 首次调用自动申请权限；通知失败静默降级（不阻断构建流程）。
+ */
+export async function notifyBuildResult(ok: boolean, successCount: number): Promise<void> {
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) {
+      granted = (await requestPermission()) === "granted";
+    }
+    if (!granted) return;
+    sendNotification({
+      title: ok ? "WebToExe 构建完成" : "WebToExe 构建失败",
+      body: ok
+        ? `✅ WebToExe 构建完成：共 ${successCount} 个任务成功。`
+        : "❌ WebToExe 构建失败：请返回查看日志。",
+    });
+  } catch {
+    // 系统通知不可用（如极简 Windows 环境）：静默忽略
+  }
 }
 
 /** 预评审打回模板：审查员在编译前发现问题，要求主脑参考意见重写 */
@@ -1084,8 +1111,12 @@ export const useAgentStore = defineStore("agent", {
           }, 2000);
         } else {
           useLogStore().push("QUEUE", `全部 ${this.queueTotal} 个任务已完成 🎉 无人值守队列收工`, "ok");
+          void notifyBuildResult(true, this.queueTotal);
           this.queueTotal = 0;
         }
+      } else {
+        // 单次长任务（无队列）：编译结束也弹系统通知
+        void notifyBuildResult(true, 1);
       }
     },
 
@@ -1498,6 +1529,10 @@ export const useAgentStore = defineStore("agent", {
       this.phase = phase;
       this.countdown = 0;
       this.status = status;
+      // 构建彻底失败（含队列熔断）：弹系统通知提醒用户回来看日志
+      if (phase === "failed") {
+        void notifyBuildResult(false, 0);
+      }
       // 队列中某个任务彻底失败：停止并清空队列，避免错误连环扩散
       if (phase === "failed" && this.queue.length > 0) {
         useLogStore().push(

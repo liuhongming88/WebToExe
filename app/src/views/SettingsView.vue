@@ -2,12 +2,25 @@
 import { onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import { useToolchainStore } from "../stores/toolchain";
+import { useSkillsStore } from "../stores/skills";
 import { api, errMsg, type StorageUsage } from "../api/invoke";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 
 const toolchain = useToolchainStore();
+const skills = useSkillsStore();
+const skillMsg = ref("");
+const skillBusy = ref("");
+
+async function uninstallSkill(name: string) {
+  if (skillBusy.value) return;
+  skillBusy.value = name;
+  skillMsg.value = "";
+  const err = await skills.uninstall(name);
+  skillMsg.value = err ? `卸载失败：${err}` : `已卸载技能：${name}`;
+  skillBusy.value = "";
+}
 const appInfo = ref<{ version: string; platform: string } | null>(null);
 const cacheMsg = ref("");
 const clearing = ref(false);
@@ -36,6 +49,7 @@ function sizeText(bytes?: number): string {
 onMounted(() => {
   toolchain.refresh();
   loadUsage();
+  void skills.ensure();
   api.getAppInfo().then((i) => (appInfo.value = i)).catch(() => {});
 });
 
@@ -99,6 +113,41 @@ async function clearCache() {
           </div>
         </div>
       </div>
+    </section>
+
+    <section>
+      <h2>技能库</h2>
+      <p class="note">
+        技能约束会拼接到系统 Prompt 最前方。可通过顶栏「🎓 技能 → ➕ 导入技能包」安装 zip 技能包
+        （manifest.json + prompt.md）。
+      </p>
+      <div class="skill-list">
+        <div v-for="s in skills.list" :key="s.name" class="skill-row">
+          <span class="sr-icon">{{ s.packaged ? "📦" : "📄" }}</span>
+          <span class="sr-main">
+            <span class="sr-name">
+              {{ s.title }}
+              <span class="sr-tag" :class="{ py: s.language === 'python' }">
+                {{ s.language === "python" ? "Python" : "C++" }}
+              </span>
+              <span v-if="s.version" class="sr-ver">v{{ s.version }}</span>
+              <span v-if="s.name === skills.current" class="sr-current">当前挂载</span>
+            </span>
+            <span v-if="s.description" class="sr-desc">{{ s.description }}</span>
+          </span>
+          <button
+            v-if="!['cpp_console', 'cpp_gui', 'python'].includes(s.name)"
+            class="btn danger"
+            :disabled="skillBusy === s.name"
+            :title="`卸载技能 ${s.name}（删除 ${s.packaged ? 'skills/' + s.name + '/' : 'skills/' + s.name + '.md'}）`"
+            @click="uninstallSkill(s.name)"
+          >
+            {{ skillBusy === s.name ? "卸载中…" : "卸载" }}
+          </button>
+          <span v-else class="sr-builtin" title="内置技能不可卸载">内置</span>
+        </div>
+      </div>
+      <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
     </section>
 
     <section>
@@ -217,5 +266,25 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .msg { margin-left: 10px; font-size: 12px; color: var(--success); }
+/* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
+.skill-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.skill-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px;
+}
+.sr-icon { flex-shrink: 0; }
+.sr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sr-name { font-size: 12.5px; color: var(--text-main); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sr-tag {
+  font-size: 10px; padding: 0 6px; border-radius: 8px;
+  background: rgba(110, 168, 254, 0.16); color: #6ea8fe;
+}
+.sr-tag.py { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.sr-ver { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; }
+.sr-current { font-size: 10px; padding: 0 6px; border-radius: 8px; background: rgba(110, 168, 254, 0.2); color: var(--accent); }
+.sr-desc { font-size: 11.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-builtin { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+.btn.danger { padding: 5px 12px; font-size: 12px; }
+.btn.danger:hover:not(:disabled) { border-color: #e05d5d; color: #ff9c9c; }
 .about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.9; }
 </style>

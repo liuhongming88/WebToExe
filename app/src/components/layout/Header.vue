@@ -27,6 +27,9 @@ const moreOpen = ref(false);
 /** 「🕘 历史」最近项目下拉 */
 const recentOpen = ref(false);
 const recent = ref<RecentProject[]>([]);
+/** 「🎓 技能」下拉 */
+const skillOpen = ref(false);
+const importing = ref(false);
 
 function runMenu(fn: () => void | Promise<void>) {
   moreOpen.value = false;
@@ -35,6 +38,7 @@ function runMenu(fn: () => void | Promise<void>) {
 function onDocClick() {
   if (moreOpen.value) moreOpen.value = false;
   if (recentOpen.value) recentOpen.value = false;
+  if (skillOpen.value) skillOpen.value = false;
 }
 
 async function toggleRecent() {
@@ -100,11 +104,28 @@ onMounted(() => {
 onUnmounted(() => document.removeEventListener("click", onDocClick));
 
 /** 切换技能：内容预热失败只提示，不打断 */
-async function onSkillChange(e: Event) {
-  const name = (e.target as HTMLSelectElement).value;
+async function chooseSkill(name: string) {
+  skillOpen.value = false;
+  if (name === skills.current) return;
   const err = await skills.select(name);
   if (err) log.push("SYS", `切换技能失败：${err}`, "err");
   else log.push("SYS", `已挂载技能：${skills.currentTitle}（约束将拼接到 Prompt 最前方）`, "ok");
+}
+
+/** 导入技能包：选 zip → Rust 解压到 skills/<id>/ → 自动挂载 */
+async function importSkill() {
+  skillOpen.value = false;
+  if (importing.value) return;
+  importing.value = true;
+  try {
+    const err = await skills.importPackage();
+    if (err) log.push("SYS", `导入技能包失败：${err}`, "err");
+    else if (skills.current) {
+      log.push("SYS", `✅ 技能包已安装并挂载：${skills.currentTitle}`, "ok");
+    }
+  } finally {
+    importing.value = false;
+  }
 }
 
 /** 弹窗是 HTML 图层，子 Webview 是原生图层：打开弹窗时必须先隐藏网页，否则会被网页挡住 */
@@ -243,17 +264,46 @@ async function saveAs() {
     </div>
 
     <div class="actions">
-      <select
-        class="skill-select"
-        :value="skills.current"
-        title="当前技能：选中技能的约束会拼接到系统 Prompt 最前方（技能库位于 %APPDATA%/WebToExe/skills/）"
-        @change="onSkillChange"
-      >
-        <option v-for="s in skills.list" :key="s.name" :value="s.name">
-          🎓 {{ s.title }}
-        </option>
-        <option v-if="!skills.list.length" value="">无可用技能</option>
-      </select>
+      <span class="more-wrap">
+        <button
+          class="btn skill-btn"
+          :class="{ open: skillOpen }"
+          :aria-expanded="skillOpen"
+          aria-haspopup="menu"
+          title="当前技能：选中技能的约束会拼接到系统 Prompt 最前方（技能库位于 %APPDATA%/WebToExe/skills/）"
+          @click.stop="skillOpen = !skillOpen"
+        >
+          🎓 {{ skills.currentTitle }}
+        </button>
+        <div v-if="skillOpen" class="menu skill-menu" role="menu" @click.stop>
+          <div v-if="!skills.list.length" class="recent-empty">无可用技能</div>
+          <button
+            v-for="s in skills.list"
+            :key="s.name"
+            class="menu-item skill-item"
+            role="menuitem"
+            :class="{ active: s.name === skills.current }"
+            :title="s.description || s.name"
+            @click="chooseSkill(s.name)"
+          >
+            <span class="sk-check">{{ s.name === skills.current ? "✓" : "" }}</span>
+            <span class="sk-title">{{ s.title }}</span>
+            <span class="rp-skill" :class="{ py: s.language === 'python' }">
+              {{ s.language === "python" ? "Python" : "C++" }}
+            </span>
+          </button>
+          <div class="menu-sep"></div>
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="importing"
+            title="导入 zip 技能包（manifest.json + prompt.md），解压到 %APPDATA%/WebToExe/skills/<id>/"
+            @click="importSkill"
+          >
+            {{ importing ? "⏳ 导入中…" : "➕ 导入技能包" }}
+          </button>
+        </div>
+      </span>
       <button class="btn site" title="选择右侧网页使用的 AI 站点" @click="openSites">
         🧩 切换模型 · {{ webchat.currentSiteName }}
       </button>
@@ -351,12 +401,17 @@ async function saveAs() {
 }
 .rp-note { font-size: 10.5px; color: var(--success); }
 .actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
-.skill-select {
-  font-size: 12px; color: var(--text-main); background: var(--bg-elevated);
-  border: 1px solid var(--border-color); border-radius: 5px; padding: 6px 8px;
-  max-width: 200px; cursor: pointer;
+/* 🎓 技能下拉：按钮 + 菜单（当前项 ✓ 高亮，底部固定「导入技能包」） */
+.skill-btn {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.skill-select:hover { border-color: var(--accent); }
+.skill-btn.open { border-color: var(--accent); }
+.skill-menu { right: 0; min-width: 240px; max-width: 320px; }
+.skill-item { display: flex; align-items: center; gap: 8px; }
+.skill-item.active { background: rgba(110, 168, 254, 0.12); }
+.sk-check { width: 14px; flex-shrink: 0; color: var(--accent); font-weight: 700; }
+.sk-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-sep { height: 1px; margin: 3px 2px; background: var(--border-color); flex-shrink: 0; }
 .btn.site { border-color: #3c4f8f; color: #aebaff; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn.site:hover { border-color: var(--accent); color: #fff; }
 .btn.pause {

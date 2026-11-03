@@ -213,13 +213,19 @@ export interface AnalyzeResult {
   totalBytes: number;
 }
 
-/** 技能元信息（skills/ 目录下的 .md 文件） */
+/** 技能元信息（skills/ 目录下的散装 .md 或技能包目录 <id>/） */
 export interface SkillMeta {
   name: string;
   title: string;
   bytes: number;
   /** 目标语言：python / cpp（决定写入文件名与构建流水线） */
   language: string;
+  /** 技能包描述（散装 md 为空串） */
+  description: string;
+  /** 技能包版本（散装 md 为空串） */
+  version: string;
+  /** 是否为 zip 技能包安装（skills/<id>/ 目录） */
+  packaged: boolean;
 }
 
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
@@ -265,6 +271,13 @@ export const api = {
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
   /** 读取技能 md 全文（拼到系统 Prompt 最前方） */
   readSkill: (name: string) => invoke<string>("read_skill", { name }),
+  /** 弹出文件对话框选择技能包 zip；用户取消返回 null */
+  pickSkillPackage: () => invoke<string | null>("pick_skill_package"),
+  /** 安装技能包：解压 zip 到 skills/<id>/（防路径穿越，同名覆盖升级） */
+  installSkillPackage: (zipPath: string) =>
+    invoke<SkillMeta>("install_skill_package", { zipPath }),
+  /** 卸载技能：删除技能包目录或散装 md（内置技能不可卸载） */
+  uninstallSkill: (name: string) => invoke<void>("uninstall_skill", { name }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),

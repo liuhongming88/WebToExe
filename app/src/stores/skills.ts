@@ -68,5 +68,40 @@ export const useSkillsStore = defineStore("skills", {
         return errMsg(e);
       }
     },
+    /** 刷新技能列表（导入 / 卸载后调用），保持 current 合法 */
+    async refresh(): Promise<void> {
+      try {
+        this.list = await api.getSkills();
+      } catch {
+        return;
+      }
+      if (this.current && !this.list.some((s) => s.name === this.current)) {
+        await this.select(this.list[0]?.name ?? "");
+      }
+    },
+    /** 弹窗选 zip → 安装技能包；返回错误信息（成功/用户取消为 null） */
+    async importPackage(): Promise<string | null> {
+      const zipPath = await api.pickSkillPackage();
+      if (!zipPath) return null; // 用户取消
+      try {
+        const meta = await api.installSkillPackage(zipPath);
+        await this.refresh();
+        await this.select(meta.name);
+        return null;
+      } catch (e) {
+        return errMsg(e);
+      }
+    },
+    /** 卸载技能（内置技能由后端拒绝）；返回错误信息（成功为 null） */
+    async uninstall(name: string): Promise<string | null> {
+      try {
+        await api.uninstallSkill(name);
+      } catch (e) {
+        return errMsg(e);
+      }
+      delete this.contents[name];
+      await this.refresh();
+      return null;
+    },
   },
 });

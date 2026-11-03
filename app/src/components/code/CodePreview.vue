@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+// Monaco 按需引入：editor.api 自带 standalone 编辑器与全部内联样式，
+// 再补 Ctrl+F 查找与 C++/Python 高亮；避免全量 monaco-editor 拖入 90+ 语言与 ts/css/html worker
+import * as monaco from "monaco-editor/editor/editor.api";
+import "monaco-editor/editor/contrib/find/browser/findController";
+import "monaco-editor/languages/definitions/cpp/register";
+import "monaco-editor/languages/definitions/python/register";
+import editorWorker from "monaco-editor/editor/editor.worker?worker";
 import { api, errMsg, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
@@ -7,6 +14,10 @@ import { useIngestStore } from "../../stores/ingest";
 import { useLogStore } from "../../stores/log";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
+import { useSkillsStore } from "../../stores/skills";
+
+// Monaco worker：本应用只用 C++/Python 语法高亮，一个 editorWorker 即可
+self.MonacoEnvironment = { getWorker: () => new editorWorker() };
 
 const preview = usePreviewStore();
 const project = useProjectStore();
@@ -14,6 +25,7 @@ const build = useBuildStore();
 const ingest = useIngestStore();
 const agent = useAgentStore();
 const log = useLogStore();
+const skills = useSkillsStore();
 const busy = ref(false);
 /** 「⋯ 更多」弹窗：把低频操作收起来，避免中栏标题栏被按钮挤到换行 */
 const moreOpen = ref(false);
@@ -28,6 +40,70 @@ function onDocClick() {
 const lines = computed(() => (preview.code ? preview.code.split("\n") : []));
 /** Diff 补丁新增行（trim 后比对）：命中的行做绿色高亮 */
 const patchLines = computed(() => new Set((preview.patch?.addedLines ?? []).map((l) => l.trim())));
+
+// ---------- Monaco 编辑器（中栏代码可编辑，💾 保存并构建 直接写盘编译） ----------
+const editorEl = ref<HTMLDivElement | null>(null);
+let editor: monaco.editor.IStandaloneCodeEditor | null = null;
+let decorations: monaco.editor.IEditorDecorationsCollection | null = null;
+const savingCode = ref(false);
+
+function monacoLanguage(): string {
+  return skills.language === "python" ? "python" : "cpp";
+}
+
+/** Diff 补丁绿色高亮：逐行比对 patch.addedLines */
+function syncDecorations() {
+  if (!editor || !decorations) return;
+  const model = editor.getModel();
+  if (!model) return;
+  const patched = patchLines.value;
+  if (!patched.size) {
+    decorations.clear();
+    return;
+  }
+  const ranges: monaco.editor.IModelDeltaDecoration[] = [];
+  for (let i = 1; i <= model.getLineCount(); i++) {
+    if (patched.has(model.getLineContent(i).trim())) {
+      ranges.push({
+        range: new monaco.Range(i, 1, i, 1),
+        options: { isWholeLine: true, className: "monaco-patched-line" },
+      });
+    }
+  }
+  decorations.set(ranges);
+}
+
+/** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
+async function saveAndBuild() {
+  if (!editor || savingCode.value || build.busy) return;
+  if (!project.root) {
+    log.push("SYS", "请先选择项目目录，再保存并构建", "err");
+    return;
+  }
+  const code = editor.getValue();
+  if (!code.trim()) {
+    log.push("SYS", "编辑器为空，没有可保存的代码", "warn");
+    return;
+  }
+  savingCode.value = true;
+  try {
+    // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
+    if (agent.auto) agent.pause();
+    const r = await api.writeCode(project.root, code, skills.language);
+    preview.set(code, "手动编辑");
+    log.push(
+      "BUILD",
+      `已保存 ${r.files.length} 个文件（${r.files.map((f) => f.path).join("、")}），开始本地编译…`,
+      "ok",
+    );
+    await build.start(project.root);
+    if (build.startError) log.push("SYS", `构建受理失败：${build.startError}`, "err");
+  } catch (e) {
+    log.push("SYS", `保存失败：${errMsg(e)}`, "err");
+  } finally {
+    savingCode.value = false;
+  }
+}
 
 /** 手动兜底：直接读系统剪贴板 → 提取代码 → 写盘并构建 */
 async function fromClipboard() {
@@ -162,11 +238,44 @@ watch(() => project.root, () => {
   artifacts.value = [];
   if (tab.value === "artifacts") void refreshArtifacts();
 });
+
+// 网页回传 / 历史版本切换 / 回滚 → 同步进编辑器（内容相同则不动，保留用户光标）
+watch(() => preview.code, (code) => {
+  if (!editor || editor.getValue() === code) return;
+  editor.setValue(code);
+  syncDecorations();
+});
+// 技能切换 → 切换 C++/Python 语法高亮
+watch(() => skills.language, () => {
+  const model = editor?.getModel();
+  if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
+});
+
 onMounted(() => {
+  if (editorEl.value) {
+    editor = monaco.editor.create(editorEl.value, {
+      value: preview.code,
+      language: monacoLanguage(),
+      theme: "vs-dark",
+      automaticLayout: true,
+      fontSize: 12.5,
+      fontFamily: "Consolas, monospace",
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      tabSize: 4,
+      padding: { top: 8 },
+    });
+    decorations = editor.createDecorationsCollection();
+    syncDecorations();
+  }
   if (tab.value === "artifacts") void refreshArtifacts();
   document.addEventListener("click", onDocClick);
 });
-onUnmounted(() => document.removeEventListener("click", onDocClick));
+onUnmounted(() => {
+  document.removeEventListener("click", onDocClick);
+  editor?.dispose();
+  editor = null;
+});
 </script>
 
 <template>
@@ -204,6 +313,16 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
         </button>
         <button
           class="tool primary"
+          :disabled="savingCode || build.busy"
+          :title="project.root
+            ? '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）'
+            : '请先选择项目目录'"
+          @click="saveAndBuild"
+        >
+          {{ savingCode ? "💾 保存中…" : "💾 保存并构建" }}
+        </button>
+        <button
+          class="tool"
           :disabled="busy || build.busy"
           :title="project.root ? '读取剪贴板代码并立即编译' : '请先选择项目目录'"
           @click="fromClipboard"
@@ -259,24 +378,14 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       ⚔️ 审查员正在阅读代码…
     </div>
 
-    <template v-if="tab === 'code'">
-      <div v-if="!preview.code" class="empty">
-        平台从网页抓到代码后，最新代码会实时显示在这里。
+    <div v-show="tab === 'code'" class="editor-wrap">
+      <div ref="editorEl" class="editor"></div>
+      <div v-if="!preview.code" class="empty editor-empty">
+        平台从网页抓到代码后，最新代码会实时显示在这里；可直接编辑后点「💾 保存并构建」。
       </div>
+    </div>
 
-      <div v-else class="code">
-        <table>
-          <tbody>
-            <tr v-for="(l, i) in lines" :key="i" :class="{ patched: patchLines.has(l.trim()) }">
-              <td class="ln">{{ i + 1 }}</td>
-              <td class="src">{{ l }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </template>
-
-    <div v-else class="artifacts">
+    <div v-if="tab === 'artifacts'" class="artifacts">
       <div v-if="!artifacts.length" class="empty">
         还没有构建产物。编译成功后，生成的 exe 会集中显示在这里。
       </div>
@@ -366,18 +475,16 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   flex: 1; display: flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: 13px; padding: 20px;
 }
-.code { flex: 1; overflow: auto; background: var(--bg-base); }
-table { border-collapse: collapse; width: 100%; font-family: Consolas, monospace; font-size: 12.5px; }
-td { padding: 1px 4px; vertical-align: top; }
-.ln {
-  width: 46px; text-align: right; color: var(--text-muted); user-select: none;
-  border-right: 1px solid var(--border-color); padding-right: 8px;
+/* Monaco 编辑器容器：v-show 常驻 DOM，切 tab 不销毁实例 */
+.editor-wrap { position: relative; flex: 1; min-height: 0; background: #1e1e1e; }
+.editor { position: absolute; inset: 0; }
+.editor-empty {
+  position: absolute; inset: 0; z-index: 5; background: #1e1e1e;
+  text-align: center; line-height: 1.8;
 }
-.src { color: var(--text-main); white-space: pre-wrap; word-break: break-all; padding-left: 10px; }
-/* Diff 补丁新增行：绿色高亮（不整屏闪烁，只标记改动行） */
-tr.patched .src {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
+/* Diff 补丁新增行：绿色高亮（Monaco 装饰，命中 patch.addedLines 的行） */
+:deep(.monaco-patched-line) {
+  background: rgba(34, 197, 94, 0.14);
   box-shadow: inset 2px 0 0 rgba(34, 197, 94, 0.85);
 }
 .badge-patch {

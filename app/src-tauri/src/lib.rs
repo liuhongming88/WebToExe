@@ -36,6 +36,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             manifest,
             adapters,
@@ -52,6 +53,9 @@ pub fn run() {
             commands::project::read_project_files,
             skills::get_skills,
             skills::read_skill,
+            skills::pick_skill_package,
+            skills::install_skill_package,
+            skills::uninstall_skill,
             commands::project::read_project_sources,
             commands::project::save_code_history,
             commands::project::list_code_history,
