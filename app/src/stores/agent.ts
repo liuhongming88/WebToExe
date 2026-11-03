@@ -1081,7 +1081,9 @@ export const useAgentStore = defineStore("agent", {
     /** 运行探针 → 通过后跑逻辑测试（探针 2.0）；任何一步不通过都回传网页 */
     async probeAndFinish(out: string, probeMs = PROBE_MS) {
       const round = this.round;
-      const report = await useRuntimeStore().probe(out, probeMs);
+      // GUI 程序（cpp_gui 技能 / 儿童模式）本来就没有控制台输出，必须把 gui 标志传给探针，
+      // 否则窗口程序会被误判为「死循环/卡死」陷入无限回传修复
+      const report = await useRuntimeStore().probe(out, probeMs, undefined, useBuildStore().done?.gui === true);
       // 期间用户可能已接管或发送了新需求，旧结果不能覆盖新状态
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
 
@@ -1114,6 +1116,8 @@ export const useAgentStore = defineStore("agent", {
     async runLogicTests(out: string): Promise<"pass" | "skip" | string> {
       const project = useProjectStore();
       if (!project.root) return "skip";
+      // GUI 窗口程序没有 stdin/stdout 交互，文本用例测试不适用（儿童模式全是 GUI 程序）
+      if (useBuildStore().done?.gui) return "skip";
       const language = useSkillsStore().language;
       const gen = await api
         .generateTestCases(project.root, language)

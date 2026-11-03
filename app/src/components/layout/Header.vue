@@ -4,6 +4,7 @@ import { RouterLink } from "vue-router";
 import { api, errMsg, type RecentProject } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
+import { useKidmodeStore } from "../../stores/kidmode";
 import { useLogStore } from "../../stores/log";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
@@ -20,6 +21,7 @@ const theme = useThemeStore();
 const webchat = useWebchatStore();
 const skills = useSkillsStore();
 const preview = usePreviewStore();
+const kid = useKidmodeStore();
 const saving = ref(false);
 const showSites = ref(false);
 /** 「⋯ 更多」弹窗：低频操作收进菜单，顶栏主按钮行保持极简 */
@@ -195,10 +197,10 @@ async function saveAs() {
   <header class="header">
     <div class="brand">
       <span class="logo">WebToExe</span>
-      <span class="tag">智能体工作台</span>
+      <span class="tag">{{ kid.enabled ? "儿童游戏工厂" : "智能体工作台" }}</span>
     </div>
 
-    <div class="project">
+    <div v-if="!kid.enabled" class="project">
       <span class="label">当前项目</span>
       <span class="path" :title="project.root || ''">{{ project.root || "未选择" }}</span>
       <span v-if="validText" class="chip" :class="project.valid === false ? 'bad' : project.valid ? 'ok' : ''">
@@ -264,6 +266,15 @@ async function saveAs() {
     </div>
 
     <div class="actions">
+      <button
+        class="btn kid-toggle"
+        :class="{ on: kid.enabled }"
+        :title="kid.enabled ? '退出儿童模式，回到专业工作台' : '进入儿童模式：极简界面，一句话变出游戏'"
+        @click="kid.toggle()"
+      >
+        👦 儿童模式
+      </button>
+      <template v-if="!kid.enabled">
       <span class="more-wrap">
         <button
           class="btn skill-btn"
@@ -324,6 +335,7 @@ async function saveAs() {
       </button>
       <span v-if="agent.phase !== 'idle'" class="agent-chip" :class="agent.phase">{{ agent.phaseText }}</span>
       <span v-if="agent.webReady" class="bridge-chip" title="网页注入脚本已连接，可自动回传代码">🌐 网页已连接</span>
+      </template>
       <button
         class="icon-btn theme"
         :title="theme.toggleTitle"
@@ -400,7 +412,7 @@ async function saveAs() {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rp-note { font-size: 10.5px; color: var(--success); }
-.actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; margin-left: auto; }
 /* 🎓 技能下拉：按钮 + 菜单（当前项 ✓ 高亮，底部固定「导入技能包」） */
 .skill-btn {
   max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -418,6 +430,17 @@ async function saveAs() {
   background: #7a2430; border-color: #7a2430; color: #fff; font-weight: 600;
 }
 .btn.pause:hover { background: #94303e; border-color: #94303e; }
+/* 👦 儿童模式开关：亮粉色胶囊，开启时高亮 */
+.kid-toggle {
+  border-radius: 999px; font-weight: 700;
+  border-color: #ff8fb5; color: #e64980;
+}
+.kid-toggle:hover:not(:disabled) { border-color: #ff6b9d; color: #ff6b9d !important; }
+.kid-toggle.on {
+  background: linear-gradient(135deg, #ff8fb5, #ff6b9d);
+  border-color: transparent; color: #fff;
+}
+.kid-toggle.on:hover { color: #fff !important; }
 .agent-chip {
   font-size: 11px; padding: 2px 8px; border-radius: 10px;
   background: rgba(0, 122, 204, 0.18); color: #6ea8fe;

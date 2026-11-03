@@ -5,21 +5,36 @@ import CodePreview from "../code/CodePreview.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
+import KidHome from "../kid/KidHome.vue";
+import { useKidmodeStore } from "../../stores/kidmode";
+
+const kid = useKidmodeStore();
 </script>
 
 <template>
   <div class="layout">
     <Header />
     <div class="main-content">
-      <section class="left">
-        <ConsolePanel />
-      </section>
-      <section class="center">
-        <CodePreview />
-      </section>
-      <section class="right">
-        <RightPanel />
-      </section>
+      <!-- 👦 儿童模式：隐藏执行日志与代码预览，只留大输入框主页 + 右侧 AI 网页 -->
+      <template v-if="kid.enabled">
+        <section class="kid-center">
+          <KidHome />
+        </section>
+        <section class="right">
+          <RightPanel />
+        </section>
+      </template>
+      <template v-else>
+        <section class="left">
+          <ConsolePanel />
+        </section>
+        <section class="center">
+          <CodePreview />
+        </section>
+        <section class="right">
+          <RightPanel />
+        </section>
+      </template>
     </div>
     <QtEnvModal />
     <EnvGuideModal />
@@ -36,6 +51,11 @@ import EnvGuideModal from "../workbench/EnvGuideModal.vue";
 .center {
   flex: 1; display: flex; flex-direction: column; min-width: 0;
   border-right: 1px solid var(--border-color); background: var(--bg-base);
+}
+/* 儿童模式：主页占满中左全部空间 */
+.kid-center {
+  flex: 1; display: flex; flex-direction: column; min-width: 0;
+  border-right: 1px solid var(--border-color);
 }
 .right { width: 36%; min-width: 420px; flex-shrink: 0; display: flex; flex-direction: column; }
 </style>

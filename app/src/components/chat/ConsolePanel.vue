@@ -175,7 +175,7 @@ watch(
     if (!d || agent.auto) return;
     if (d.ok) {
       log.push("BUILD", `✅ 构建成功：${d.outputPath ?? ""}`, "ok");
-      if (d.outputPath) void runtime.probe(d.outputPath);
+      if (d.outputPath) void runtime.probe(d.outputPath, 3000, undefined, d.gui === true);
     } else {
       log.push("BUILD", `❌ 构建失败${d.error ? "：" + d.error : ""}`, "err");
     }
