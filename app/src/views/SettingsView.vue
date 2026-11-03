@@ -268,7 +268,7 @@ async function clearCache() {
 
     <section v-if="appInfo">
       <h2>关于</h2>
-      <p class="dir">WebToExe v{{ appInfo.version }}（{{ appInfo.platform }}）</p>
+      <p class="dir">WebToExe v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
           {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
