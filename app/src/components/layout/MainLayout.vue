@@ -3,6 +3,7 @@ import Header from "./Header.vue";
 import ConsolePanel from "../chat/ConsolePanel.vue";
 import CodePreview from "../code/CodePreview.vue";
 import RightPanel from "../workbench/RightPanel.vue";
+import QtEnvModal from "../workbench/QtEnvModal.vue";
 </script>
 
 <template>
@@ -19,6 +20,7 @@ import RightPanel from "../workbench/RightPanel.vue";
         <RightPanel />
       </section>
     </div>
+    <QtEnvModal />
   </div>
 </template>
 

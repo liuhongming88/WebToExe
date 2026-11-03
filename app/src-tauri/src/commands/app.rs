@@ -614,6 +614,19 @@ pub async fn send_web_prompt(
     Ok(serde_json::json!({ "ok": true, "mode": "direct", "chars": chars }))
 }
 
+/// open_url(url) -> { ok }：用系统默认浏览器打开外链（仅允许 http/https）。
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), AppError> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(AppError::new("URL_INVALID", "只允许打开 http/https 链接"));
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
+    Ok(())
+}
+
 /// pick_image() -> Option<String>
 ///
 /// 截图转代码：弹出文件对话框选择本地图片（png/jpg/jpeg/webp/gif/bmp），取消返回 None。

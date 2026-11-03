@@ -1007,6 +1007,12 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (stage === "failed" || stage === "canceled") {
+        // 环境缺失（如 Qt 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
+        if (build.done?.code === "MISSING_QT_ENV") {
+          useLogStore().push("SYS", "Qt 环境未配置：已暂停自动托管，请在弹窗中配置后重试", "warn");
+          this.pause();
+          return;
+        }
         void this.onBuildFailure(stage);
       }
     },

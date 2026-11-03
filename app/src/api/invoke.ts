@@ -392,6 +392,12 @@ export const api = {
       imagePath,
       prompt: prompt ?? null,
     }),
+  /** 用系统默认浏览器打开外链（仅 http/https） */
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** Qt 环境：读取已保存的 Qt MinGW 工具链路径（未配置返回 null） */
+  getQtEnv: () => invoke<{ qtRoot: string } | null>("get_qt_env"),
+  /** Qt 环境：校验并保存 Qt MinGW 工具链路径（如 C:\Qt\6.5.0\mingw_64） */
+  saveQtEnv: (qtRoot: string) => invoke<{ qtRoot: string }>("save_qt_env", { qtRoot }),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
   /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */

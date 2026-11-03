@@ -50,7 +50,7 @@ fn valid_skill_id(id: &str) -> bool {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 3] = ["cpp_console", "cpp_gui", "python"];
+const BUILTIN_SKILLS: [&str; 4] = ["cpp_console", "cpp_gui", "cpp_qt", "python"];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
 
@@ -83,6 +83,24 @@ const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
 7. 严禁使用 MSVC 独有的扩展语法（如 #pragma comment(lib,...) 之外的专有特性）。
 "#;
 
+const CPP_QT_MD: &str = r#"# 技能：C++ Qt6 桌面 GUI（cpp_qt）
+
+你正在编写一个基于 Qt6 (MinGW 版) 的 Windows 桌面 GUI 程序。平台已配置 Qt 环境，
+编译时会自动追加 Include/Lib 路径并链接 Qt6Core / Qt6Gui / Qt6Widgets，
+编译成功后自动调用 windeployqt 把运行所需 DLL 打包到产物目录。
+
+## 硬性约束
+1. 请使用 Qt6 标准语法，确保包含所有需要用到的头文件
+   （如 #include <QApplication>、#include <QWidget>、#include <QPushButton>）。
+2. 入口必须是标准 int main(int argc, char *argv[])，第一行创建 QApplication app(argc, argv)。
+3. 只用 Qt6Core / Qt6Gui / Qt6Widgets 三个模块的类（信号槽用 QObject::connect 新语法），
+   禁止 Qt5 专有 API，禁止 Qt Network / Multimedia 等其他模块。
+4. 主窗口必须 show() 并以 return app.exec() 结束；窗口关闭时程序能正常退出。
+5. 代码必须完整放在 ```cpp 代码块中，严禁截断；单文件即可，不要拆多文件。
+6. 禁止 qrc 资源文件、禁止 .pro / CMake 工程文件：平台只编译纯 .cpp 源码。
+7. 中文界面文案直接用 UTF-8 字符串字面量（如 u8"确定"），禁止输出乱码。
+"#;
+
 const PYTHON_MD: &str = r#"# 技能：Python 脚本（python）
 
 你正在编写一个 Python 3 程序，平台会用 PyInstaller 把它打包成 Windows exe。
@@ -108,6 +126,7 @@ pub fn ensure_default_skills() {
     for (file, body) in [
         ("cpp_console.md", CPP_CONSOLE_MD),
         ("cpp_gui.md", CPP_GUI_MD),
+        ("cpp_qt.md", CPP_QT_MD),
         ("python.md", PYTHON_MD),
     ] {
         let path = dir.join(file);

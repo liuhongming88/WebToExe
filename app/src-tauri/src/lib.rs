@@ -9,6 +9,7 @@ mod events;
 mod model_stats;
 mod security;
 mod skills;
+mod qt;
 mod toolchain;
 mod web_sites;
 mod workspace;
@@ -58,6 +59,8 @@ pub fn run() {
             skills::pick_skill_package,
             skills::install_skill_package,
             skills::uninstall_skill,
+            qt::get_qt_env,
+            qt::save_qt_env,
             commands::project::read_project_sources,
             commands::project::save_code_history,
             commands::project::list_code_history,
@@ -89,6 +92,7 @@ pub fn run() {
             commands::app::set_web_chat_visible,
             commands::app::send_web_prompt,
             commands::app::pick_image,
+            commands::app::open_url,
             commands::app::send_web_image,
             commands::app::force_extract_web_code,
             clipboard_watch::read_clipboard_code,

@@ -96,7 +96,7 @@ impl Cpp17Builder {
         // 目录本身合法即可选中，但没有任何 .cpp 时不允许构建：
         // 必须先从网页抓到代码并写盘，否则只会编译出一个空程序。
         let sources = ensure_sources(&root)?;
-        let gui = detect_gui(&sources);
+        let mut gui = detect_gui(&sources);
         if gui {
             // GUI 工程（cpp_gui 技能 / WinMain）：自动隐藏控制台黑框
             crate::events::emit_build(
@@ -110,6 +110,44 @@ impl Cpp17Builder {
                 }),
             );
         }
+
+        // ---- Qt 依赖嗅探：源码含 #include <Q...> 时必须有已配置的 Qt 环境 ----
+        let qt_root = if crate::qt::detect_qt(&sources) {
+            gui = true; // Qt 程序是 GUI 子系统，隐藏控制台黑框
+            match crate::qt::load_qt_env() {
+                Some(p) => {
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stdout",
+                            "line": format!("检测到 Qt 工程，使用已配置环境：{}", p.to_string_lossy()),
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    Some(p)
+                }
+                None => {
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stderr",
+                            "line": "检测到代码使用了 Qt 框架，但当前未配置 Qt 环境",
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    return Err(AppError::new(
+                        "MISSING_QT_ENV",
+                        "检测到代码使用了 Qt 框架，但当前未配置 Qt 环境",
+                    ));
+                }
+            }
+        } else {
+            None
+        };
 
         // ---- checking_toolchain ----
         stage("checking_toolchain", "检查 MinGW 工具链");
@@ -133,11 +171,22 @@ impl Cpp17Builder {
         fs_remove_output(output_dir, &out_exe)?;
 
         let mut cmd = Command::new(&gpp);
-        cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"])
-            .arg("-I")
+        // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
+        if qt_root.is_some() {
+            cmd.args(["-std=c++17", "-O2", "-static-libgcc", "-static-libstdc++"]);
+        } else {
+            cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+        }
+        cmd.arg("-I")
             .arg(dunce::simplified(&root.join("src")));
         for s in &sources {
             cmd.arg(dunce::simplified(s));
+        }
+        // Qt 工程：追加 Include/Lib 路径与 Qt6 核心库（-l 必须在源文件之后）
+        if let Some(qt) = &qt_root {
+            for a in crate::qt::qt_compile_args(qt) {
+                cmd.arg(a);
+            }
         }
         // Win32 GUI 工程：-mwindows 隐藏控制台黑框，并自动链接 user32/gdi32 等系统库
         if gui {
@@ -270,6 +319,71 @@ impl Cpp17Builder {
                 gui,
             });
         }
+
+        // ---- Qt 工程：windeployqt 自动拷贝运行所需 DLL 到 dist/ ----
+        if let Some(qt) = &qt_root {
+            stage("collecting", "windeployqt 打包 Qt 依赖");
+            let windeployqt = qt.join("bin").join("windeployqt.exe");
+            let deploy = tokio::time::timeout(
+                Duration::from_secs(120),
+                Command::new(&windeployqt)
+                    .args(["--release", "--no-translations"])
+                    .arg(dunce::simplified(&out_exe))
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .output(),
+            )
+            .await;
+            match deploy {
+                Ok(Ok(out)) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    for line in text.lines().take(200) {
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            crate::events::emit_build(
+                                app,
+                                build_id,
+                                "log",
+                                serde_json::json!({
+                                    "stream": "stdout",
+                                    "line": format!("[windeployqt] {line}"),
+                                    "ts": chrono_ms(),
+                                }),
+                            );
+                        }
+                    }
+                    if !out.status.success() {
+                        return Ok(BuildDone {
+                            build_id: build_id.to_string(),
+                            ok: false,
+                            output_path: Some(out_exe.to_string_lossy().to_string()),
+                            exit_code: Some(0),
+                            error: Some(
+                                "windeployqt 依赖打包失败，产物可能无法独立运行（详见日志）".to_string(),
+                            ),
+                            duration_ms,
+                            gui,
+                        });
+                    }
+                }
+                Ok(Err(e)) => {
+                    return Err(
+                        AppError::new("DEPLOY_FAILED", format!("windeployqt 启动失败：{e}"))
+                    )
+                }
+                Err(_) => {
+                    return Err(AppError::new(
+                        "DEPLOY_FAILED",
+                        "windeployqt 执行超时（120s），产物可能无法独立运行",
+                    ))
+                }
+            }
+        }
+
         Ok(BuildDone {
             build_id: build_id.to_string(),
             ok: true,
