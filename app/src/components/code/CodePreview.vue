@@ -193,6 +193,16 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           </option>
         </select>
         <button
+          class="tool debate"
+          :class="{ on: agent.debateUiOn }"
+          :title="agent.debateUiOn
+            ? '辩论模式开启中：主脑代码先交审查员检阅，打回重写后才编译（点击关闭）'
+            : '开启辩论模式：主脑与审查员圆桌互搏，代码先审后编，过程在左侧日志展开'"
+          @click="agent.toggleDebate()"
+        >
+          ⚔️ 辩论{{ agent.debateUiOn ? "中" : "" }}
+        </button>
+        <button
           class="tool primary"
           :disabled="busy || build.busy"
           :title="project.root ? '读取剪贴板代码并立即编译' : '请先选择项目目录'"
@@ -245,6 +255,10 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       </span>
     </div>
 
+    <div v-if="agent.reviewing" class="review-toast">
+      ⚔️ 审查员正在阅读代码…
+    </div>
+
     <template v-if="tab === 'code'">
       <div v-if="!preview.code" class="empty">
         平台从网页抓到代码后，最新代码会实时显示在这里。
@@ -280,7 +294,21 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 </template>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.panel { display: flex; flex-direction: column; height: 100%; min-width: 0; position: relative; }
+/* 辩论模式：⚔️ 开关与「审查员阅读中」小窗 */
+.tool.debate.on {
+  border-color: #c792ea; background: rgba(199, 146, 234, 0.22); color: #e9d5ff; font-weight: 600;
+}
+.review-toast {
+  position: absolute; top: 46px; left: 50%; transform: translateX(-50%); z-index: 25;
+  padding: 8px 16px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+  color: #e9d5ff; background: rgba(46, 26, 71, 0.95);
+  border: 1px solid rgba(199, 146, 234, 0.55);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  animation: reviewPulse 1.2s ease-in-out infinite;
+  pointer-events: none; white-space: nowrap;
+}
+@keyframes reviewPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
 .panel-head {
   min-height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
   flex-wrap: wrap; gap: 4px 8px; padding: 4px 14px;

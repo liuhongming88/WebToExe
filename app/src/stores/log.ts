@@ -15,7 +15,8 @@ export type LogTag =
   | "ROUTER"
   | "RAG"
   | "DEBATE"
-  | "TEST";
+  | "TEST"
+  | "QUEUE";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {
@@ -24,6 +25,8 @@ export interface LogEntry {
   tag: LogTag;
   text: string;
   level: LogLevel;
+  /** 折叠面板完整内容（初版代码 / 审查意见等），设置后日志行渲染为可展开面板 */
+  detail?: string;
 }
 
 let seq = 0;
@@ -63,13 +66,13 @@ export const useLogStore = defineStore("log", {
     entries: [] as LogEntry[],
   }),
   actions: {
-    push(tag: LogTag, text: string, level: LogLevel = "info") {
+    push(tag: LogTag, text: string, level: LogLevel = "info", detail?: string) {
       const time = stamp();
-      this.entries.push({ id: ++seq, time, tag, text, level });
+      this.entries.push({ id: ++seq, time, tag, text, level, ...(detail ? { detail } : {}) });
       if (this.entries.length > MAX_ENTRIES) {
         this.entries.splice(0, this.entries.length - MAX_ENTRIES);
       }
-      persist(`[${time}] [${tag}] ${text}`);
+      persist(`[${time}] [${tag}] ${text}${detail ? `\n${detail}` : ""}`);
     },
     clear() {
       this.entries = [];

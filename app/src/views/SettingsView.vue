@@ -154,6 +154,12 @@ async function clearCache() {
     <section v-if="appInfo">
       <h2>关于</h2>
       <p class="dir">WebToExe v{{ appInfo.version }}（{{ appInfo.platform }}）</p>
+      <ul class="about-list">
+        <li>核心引擎：Tauri 2 + Rust</li>
+        <li>编译架构：MinGW-w64 / PyInstaller 多语言分支</li>
+        <li>大模型联动：DeepSeek / Kimi / 豆包 / 千问 动态路由</li>
+        <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
+      </ul>
     </section>
   </div>
 </template>
@@ -211,4 +217,5 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .msg { margin-left: 10px; font-size: 12px; color: var(--success); }
+.about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.9; }
 </style>

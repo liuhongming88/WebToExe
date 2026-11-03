@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink } from "vue-router";
-import { api, errMsg } from "../../api/invoke";
+import { api, errMsg, type RecentProject } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
+import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
@@ -18,16 +19,76 @@ const log = useLogStore();
 const theme = useThemeStore();
 const webchat = useWebchatStore();
 const skills = useSkillsStore();
+const preview = usePreviewStore();
 const saving = ref(false);
 const showSites = ref(false);
 /** 「⋯ 更多」弹窗：低频操作收进菜单，顶栏主按钮行保持极简 */
 const moreOpen = ref(false);
+/** 「🕘 历史」最近项目下拉 */
+const recentOpen = ref(false);
+const recent = ref<RecentProject[]>([]);
+
 function runMenu(fn: () => void | Promise<void>) {
   moreOpen.value = false;
   void fn();
 }
 function onDocClick() {
   if (moreOpen.value) moreOpen.value = false;
+  if (recentOpen.value) recentOpen.value = false;
+}
+
+async function toggleRecent() {
+  recentOpen.value = !recentOpen.value;
+  if (!recentOpen.value) return;
+  try {
+    recent.value = await api.getRecentProjects();
+  } catch {
+    recent.value = [];
+  }
+}
+
+function baseName(p: string): string {
+  const seg = p.split(/[\\/]/).filter(Boolean);
+  return seg[seg.length - 1] ?? p;
+}
+function skillLabel(skill: string): string {
+  return skill.toLowerCase().includes("python") ? "Python" : "C++";
+}
+function fmtRecentTime(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 切回历史项目：恢复目录 + 技能 + 中栏代码预览，并刷新工作区记忆 */
+async function openRecent(p: RecentProject) {
+  recentOpen.value = false;
+  if (p.path === project.root) return;
+  if (agent.auto) {
+    agent.pause();
+    log.push("SYS", "切换项目前已暂停自动托管", "warn");
+  }
+  const state = await project.open(p.path);
+  if (state === "unusable") {
+    log.push("SYS", `历史项目目录不可用：${project.errors[0] ?? p.path}`, "err");
+    return;
+  }
+  // 恢复当时使用的技能（决定 C++/Python 流水线）
+  if (p.skill && p.skill !== skills.current && skills.list.some((s) => s.name === p.skill)) {
+    const err = await skills.select(p.skill);
+    if (!err) log.push("SYS", `已恢复技能：${skills.currentTitle}`, "ok");
+  }
+  // 恢复中栏代码预览（产物列表由 CodePreview 的 root watch 自动刷新）
+  try {
+    const bundle = await api.readProjectSources(p.path);
+    const main =
+      bundle.files.find((f) => /(^|\/)main\.(cpp|cc|cxx|py)$/.test(f.path)) ?? bundle.files[0];
+    if (main) preview.set(main.code, `历史项目 · ${main.path}`);
+  } catch {
+    // 源码不可读不阻断切换
+  }
+  log.push("SYS", `已切回历史项目：${p.path}${p.note ? `（上次状态：${p.note}）` : ""}`, "ok");
 }
 
 onMounted(() => {
@@ -123,6 +184,39 @@ async function saveAs() {
         {{ validText }}
       </span>
       <button class="btn" @click="project.pick()">选择目录</button>
+      <span class="more-wrap">
+        <button
+          class="btn more"
+          :class="{ open: recentOpen }"
+          :aria-expanded="recentOpen"
+          aria-haspopup="menu"
+          title="最近项目：快速切回历史工作区（含技能与最后状态）"
+          @click.stop="toggleRecent"
+        >
+          🕘
+        </button>
+        <div v-if="recentOpen" class="menu recent-menu" role="menu" @click.stop>
+          <div v-if="!recent.length" class="recent-empty">暂无历史项目</div>
+          <button
+            v-for="p in recent"
+            :key="p.path"
+            class="menu-item recent-item"
+            role="menuitem"
+            :title="p.path"
+            @click="openRecent(p)"
+          >
+            <span class="rp-top">
+              <span class="rp-name">{{ baseName(p.path) }}</span>
+              <span class="rp-skill" :class="{ py: skillLabel(p.skill) === 'Python' }">
+                {{ skillLabel(p.skill) }}
+              </span>
+              <span class="rp-time">{{ fmtRecentTime(p.ts) }}</span>
+            </span>
+            <span class="rp-path">{{ p.path }}</span>
+            <span v-if="p.note" class="rp-note">{{ p.note }}</span>
+          </button>
+        </div>
+      </span>
       <span class="more-wrap">
         <button
           class="btn more"
@@ -239,6 +333,23 @@ async function saveAs() {
 }
 .menu-item:hover:not(:disabled) { background: var(--bg-panel); color: #fff; }
 .menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 最近项目下拉：双行卡片（名称行 + 路径行 + 状态行） */
+.recent-menu { left: 0; right: auto; min-width: 280px; max-width: 360px; }
+.recent-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
+.recent-item { display: flex; flex-direction: column; align-items: stretch; gap: 2px; white-space: normal; }
+.rp-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-skill {
+  font-size: 10px; padding: 0 6px; border-radius: 8px; flex-shrink: 0;
+  background: rgba(110, 168, 254, 0.16); color: #6ea8fe;
+}
+.rp-skill.py { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.rp-time { margin-left: auto; font-size: 10px; color: var(--text-muted); flex-shrink: 0; }
+.rp-path {
+  font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rp-note { font-size: 10.5px; color: var(--success); }
 .actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .skill-select {
   font-size: 12px; color: var(--text-main); background: var(--bg-elevated);

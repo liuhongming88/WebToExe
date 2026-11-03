@@ -1110,8 +1110,9 @@ pub async fn review_code(code: &str, error: &str) -> ReviewOutcome {
         reviewer: reviewer.to_string(),
         note: Some(note.to_string()),
     };
-    if !cfg.enabled || !cfg.debate.enabled {
-        return fail("副大脑或辩论未启用", &reviewer);
+    // 辩论开关由前端控制（设置页默认值 + 中栏 ⚔️ 开关），后端只要求副大脑网关可用
+    if !cfg.enabled {
+        return fail("副大脑未启用", &reviewer);
     }
     if code.trim().is_empty() || error.trim().is_empty() {
         return fail("代码或报错为空", &reviewer);

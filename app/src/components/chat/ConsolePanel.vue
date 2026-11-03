@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, errMsg } from "../../api/invoke";
 import { onPackageLog } from "../../api/events";
-import { useAgentStore } from "../../stores/agent";
+import { useAgentStore, splitRequirements } from "../../stores/agent";
 import { useBuildStore, type BuildStage } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { usePreviewStore } from "../../stores/preview";
@@ -22,16 +22,30 @@ const draft = ref("");
 const sending = ref(false);
 /** 「测试输入序列」折叠栏是否展开 */
 const showInput = ref(false);
+/** 队列模式进行中：输入框保持可用，新需求追加到队尾 */
+const queueActive = computed(() => agent.queue.length > 0);
 const canSend = computed(
   () =>
     Boolean(draft.value.trim()) &&
     !sending.value &&
-    !agent.auto &&
     !agent.routing &&
-    !build.busy,
+    (queueActive.value || (!agent.auto && !build.busy)),
 );
 
-/** 平台输入框：需求先路由再发送（副大脑不可用时自动走本地规则） */
+/** 日志标签显示名（内部大写标签 → 界面展示名） */
+const TAG_LABELS: Record<string, string> = {
+  BRAIN: "Brain",
+  ROUTER: "Router",
+  RAG: "RAG",
+  DEBATE: "Debate",
+  TEST: "Test",
+  QUEUE: "Queue",
+};
+function tagLabel(tag: string): string {
+  return TAG_LABELS[tag] ?? tag;
+}
+
+/** 平台输入框：编号多段需求自动排队；队列运行中发送则追加到队尾 */
 async function dispatch() {
   if (!canSend.value) return;
   // 没有项目目录就先拦下：不把空路径交给后续写盘/编译，并直接引导用户选择
@@ -40,9 +54,18 @@ async function dispatch() {
     await project.pick();
     if (!project.root) return;
   }
+  const items = splitRequirements(draft.value);
+  if (!items.length) return;
+  // 队列执行中：新需求直接追加到队尾
+  if (queueActive.value) {
+    agent.appendQueue(items);
+    draft.value = "";
+    return;
+  }
   sending.value = true;
   try {
-    const ok = await agent.routeAndSend(draft.value);
+    // 多段编号需求（1. xxx；2. yyy）→ 任务队列，无人值守依次执行
+    const ok = items.length > 1 ? await agent.enqueue(items) : await agent.routeAndSend(items[0]);
     if (ok) draft.value = "";
   } finally {
     sending.value = false;
@@ -337,8 +360,14 @@ onUnmounted(() => {
       </div>
       <div v-for="e in log.entries" :key="e.id" class="row" :class="e.level">
         <span class="t">{{ e.time }}</span>
-        <span class="tag" :class="e.tag.toLowerCase()">[{{ e.tag === "BRAIN" ? "Brain" : e.tag === "ROUTER" ? "Router" : e.tag === "RAG" ? "RAG" : e.tag === "DEBATE" ? "Debate" : e.tag === "TEST" ? "Test" : e.tag }}]</span>
-        <span class="txt">{{ e.text }}</span>
+        <span class="tag" :class="e.tag.toLowerCase()">[{{ tagLabel(e.tag) }}]</span>
+        <span v-if="e.detail" class="txt">
+          <details class="fold">
+            <summary>{{ e.text }}</summary>
+            <pre>{{ e.detail }}</pre>
+          </details>
+        </span>
+        <span v-else class="txt">{{ e.text }}</span>
       </div>
     </div>
 
@@ -353,8 +382,8 @@ onUnmounted(() => {
         class="draft"
         rows="1"
         spellcheck="false"
-        placeholder="例如：用 C++ 控制台写个贪吃蛇游戏（注意：暂不支持图形界面 GUI）"
-        :disabled="agent.auto || build.busy || agent.routing"
+        placeholder="例如：用 C++ 控制台写个贪吃蛇游戏；也支持多任务排队：1. 写个计算器；2. 写个闹钟"
+        :disabled="!queueActive && (agent.auto || build.busy || agent.routing)"
         @keydown.enter.exact.prevent="dispatch"
       />
       <button
@@ -363,7 +392,7 @@ onUnmounted(() => {
         :title="project.root ? '' : '请先选择项目目录'"
         @click="dispatch"
       >
-        {{ agent.routing ? "路由中…" : sending ? "发送中…" : "发送" }}
+        {{ agent.routing ? "路由中…" : sending ? "发送中…" : queueActive ? "📥 排队" : "发送" }}
       </button>
     </div>
   </div>
@@ -518,7 +547,18 @@ onUnmounted(() => {
 .tag.rag { color: #7cc7ff; }
 .tag.debate { color: #c792ea; }
 .tag.test { color: #4fc1ff; }
+.tag.queue { color: #ffa657; }
 .txt { flex: 1; min-width: 0; color: var(--text-main); white-space: pre-wrap; word-break: break-word; }
+/* 辩论折叠面板：▼ 标题行可点击展开完整代码/审查意见 */
+.fold summary { cursor: pointer; list-style: none; }
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary:hover { color: #c792ea; }
+.fold pre {
+  margin: 5px 0 3px; padding: 8px 10px; max-height: 240px; overflow: auto;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 5px;
+  font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
+  color: var(--text-main);
+}
 .row.ok .txt { color: var(--success); }
 .row.warn .txt { color: #e8b34b; }
 .row.err .txt { color: #ff7b72; }

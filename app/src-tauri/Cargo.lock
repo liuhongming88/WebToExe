@@ -4295,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "web-to-exe"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "clipboard-win",
  "dirs 6.0.0",

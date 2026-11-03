@@ -46,6 +46,54 @@ const PROBE_MS = 3000;
 /** 报错超过这个规模才压缩，短报错原样回传（保留完整上下文给 AI） */
 const SQUASH_MIN_CHARS = 400;
 const SQUASH_MIN_LINES = 15;
+/** 「先审后编」预评审最多打回重写 1 次：审查一遍 → 重写 → 直接编译（编译期辩论另算） */
+const PRE_REVIEW_MAX = 1;
+/** 辩论模式 UI 开关的 localStorage 键（中栏 ⚔️ 按钮，跨会话记忆） */
+const DEBATE_UI_KEY = "webtoexe.debate.ui";
+
+/** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
+const STATIC_REVIEW_NOTE = [
+  "（静态审查：代码尚未编译，没有编译器报错）请以最严格的标准检查这份代码：",
+  "1. 是否有明显编译错误（缺失头文件、未闭合括号/引号、类型错误、MSVC 专有语法、第三方库）；",
+  "2. 是否有明显逻辑硬伤（死循环、秒退、缺少入口 main、提示语缺失）；",
+  "3. 是否违反平台约束（GUI 框架、截断输出、输出不完整）。",
+  "如果没有明显问题，请只回复两个字：通过。有问题则按【根因】【修改点】格式输出，不超过 300 字。",
+].join("\n");
+
+/** 审查员放行判定：全文去标点空白后等价于「通过/审查通过/审核通过」 */
+function isApproval(advice: string): boolean {
+  const t = advice.replace(/[\s。.!！,，;；:："""'']/g, "");
+  if (/^(审查|审核)?通过$/.test(t)) return true;
+  return t.length <= 8 && t.includes("通过") && !t.includes("不");
+}
+
+/** 预评审打回模板：审查员在编译前发现问题，要求主脑参考意见重写 */
+function preReviewPrompt(advice: string): string {
+  return [
+    "【圆桌辩论 · 编译前审查】你的代码尚未编译，审查员静态检阅后提出以下修改意见：",
+    advice,
+    "",
+    "请逐条对照修改（不要推倒重来、不要忽略审查意见），修改后重新输出完整的代码块。",
+  ].join("\n");
+}
+
+/**
+ * 拆分多段需求：「1. 写个计算器；2. 写个闹钟」→ ["写个计算器", "写个闹钟"]。
+ * 支持换行 / ；/ ; 分隔，编号支持 1. 1、1．；无编号时原样返回单条。
+ */
+export function splitRequirements(text: string): string[] {
+  const clean = (s: string) => s.replace(/[;；\s]+$/, "").trim();
+  if (!/(?:^|[\n;；])\s*\d+\s*[.、．]/.test(text)) {
+    const one = clean(text);
+    return one ? [one] : [];
+  }
+  const parts = text
+    .split(/(?:^|[\n;；]+)\s*\d+\s*[.、．]\s*/g)
+    .map(clean)
+    .filter(Boolean);
+  const one = clean(text);
+  return parts.length ? parts : one ? [one] : [];
+}
 
 /**
  * 总控协议（系统身份卡）：所有用户需求都包在这段协议里发给网页版大模型。
@@ -323,14 +371,24 @@ export const useAgentStore = defineStore("agent", {
     apiFallbackBusy: false,
     /** 用户原始需求：只由用户输入写入，用于协议包装与 API 兜底 */
     originalRequirement: "",
-    /** 多智体辩论开关（从副大脑配置读取）：编译失败先请审查员给建议 */
+    /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
+    /** 中栏 ⚔️ 辩论模式按钮（localStorage 持久化）：开启后强制「先审后编」 */
+    debateUiOn: localStorage.getItem(DEBATE_UI_KEY) === "1",
+    /** 副大脑配置里的辩论开关（arm 时读取），与 debateUiOn 共同决定 debateEnabled */
+    debateCfgEnabled: false,
     /** 本轮已进行的辩论轮次 */
     debateRounds: 0,
     /** 辩论熔断阈值（默认 2 轮） */
     debateMaxRounds: 2,
+    /** 「先审后编」预评审已消耗的打回轮次（上限 PRE_REVIEW_MAX） */
+    preReviewRounds: 0,
     /** 正在等待审查员回复（左侧指示灯显示「辩论中」） */
     reviewing: false,
+    /** 任务队列：待发需求（队首为下一个要执行的），非空表示队列模式进行中 */
+    queue: [] as string[],
+    /** 队列任务总数（queue 清空后归零） */
+    queueTotal: 0,
     timer: null as ReturnType<typeof setTimeout> | null,
     ticker: null as ReturnType<typeof setInterval> | null,
   }),
@@ -376,6 +434,11 @@ export const useAgentStore = defineStore("agent", {
       const text = (p.text ?? "").trim();
       if (!text) return;
       const log = useLogStore();
+      // 队列执行中：网页侧手动提问会打乱接力节奏，引导用户走平台输入框追加
+      if (this.queue.length > 0 && this.mode === "auto") {
+        log.push("QUEUE", "任务队列执行中：网页侧新需求已忽略（可在左侧输入框追加，会自动排到队尾）", "warn");
+        return;
+      }
       log.push("USER", `需求：${text}`);
       if (p.seq) this.acceptSeq = p.seq;
       this.originalRequirement = text;
@@ -436,16 +499,19 @@ export const useAgentStore = defineStore("agent", {
       this.taskHadFail = false;
       this.apiFallbackBusy = false;
       this.debateRounds = 0;
+      this.preReviewRounds = 0;
       this.status = status;
       useLogStore().push("SYS", note);
       try {
         const cfg = await api.getBrainConfig();
         this.apiFallbackEnabled = cfg.apiFallback?.enabled === true;
-        this.debateEnabled = cfg.debate?.enabled === true;
+        this.debateCfgEnabled = cfg.debate?.enabled === true;
+        this.debateEnabled = this.debateCfgEnabled || this.debateUiOn;
         this.debateMaxRounds = Math.min(3, Math.max(1, cfg.debate?.maxRounds ?? 2));
       } catch {
         this.apiFallbackEnabled = false;
-        this.debateEnabled = false;
+        this.debateCfgEnabled = false;
+        this.debateEnabled = this.debateUiOn;
       }
       // 网页本来就是右栏常驻窗口，这里只做一次幂等贴靠，失败不影响主流程
       const err = await useWebchatStore().attach();
@@ -662,6 +728,10 @@ export const useAgentStore = defineStore("agent", {
       this.countdown = 0;
       this.status = "已暂停并接管：自动循环已停止";
       useLogStore().push("SYS", "已暂停并接管：自动循环已停止", "warn");
+      if (this.queue.length > 0) {
+        useLogStore().push("QUEUE", "已暂停接管：任务队列已清空", "warn");
+        this.clearQueue();
+      }
     },
 
     /** 网页注入脚本回传代码 */
@@ -713,6 +783,13 @@ export const useAgentStore = defineStore("agent", {
       }
       if (this.phase !== "waiting") return; // 编译/测试/延时期间的旧代码，忽略
       if (useBuildStore().busy) return;
+      if (this.reviewing) return; // 审查员阅读中，忽略重复抓取
+
+      // 辩论模式「先审后编」：预评审未达上限时，主脑代码先交审查员静态检阅
+      if (this.debateEnabled && this.preReviewRounds < PRE_REVIEW_MAX) {
+        void this.preReview(p.code, p.seq, p.bytes);
+        return;
+      }
 
       this.phase = "compiling";
       this.extracting = true;
@@ -982,6 +1059,34 @@ export const useAgentStore = defineStore("agent", {
     finishSuccess(out: string, note = "") {
       useLogStore().push("BUILD", `✅ 构建成功${note ? "：" + note : ""} → ${out}`, "ok");
       this.stop("success", `✅ 完成：${out}`);
+      // 工作区记忆：记录「构建成功」状态到最近项目
+      const file = out.split(/[\\/]/).pop() ?? "";
+      void useProjectStore().recordOpen(file ? `构建成功 · ${file}` : "构建成功");
+      // 任务队列接力：前一个任务出 exe 后，2 秒自动把下一个需求发给网页
+      if (this.queue.length > 0) {
+        this.queue.shift();
+        if (this.queue.length > 0) {
+          const done = this.queueTotal - this.queue.length;
+          useLogStore().push(
+            "QUEUE",
+            `任务 ${done}/${this.queueTotal} 已出成品 ✅，2 秒后自动开始下一个…`,
+            "ok",
+          );
+          setTimeout(() => {
+            // 期间用户可能已手动暂停/清空队列
+            if (
+              this.queue.length > 0 &&
+              this.mode === "manual" &&
+              (this.phase === "success" || this.phase === "idle")
+            ) {
+              void this.runQueueHead();
+            }
+          }, 2000);
+        } else {
+          useLogStore().push("QUEUE", `全部 ${this.queueTotal} 个任务已完成 🎉 无人值守队列收工`, "ok");
+          this.queueTotal = 0;
+        }
+      }
     },
 
     /** 编译失败：不分类、不拦截，把 stderr 套进模板回传网页（AI 自己会修）。
@@ -1099,7 +1204,15 @@ export const useAgentStore = defineStore("agent", {
         return "";
       }
       this.reviewing = true;
-      this.status = "审查员正在分析报错…";
+      this.status = "⚔️ 审查员正在阅读代码…";
+      // 折叠面板①：送审材料（主脑出错代码 + 编译报错）
+      const mainBrain = useWebchatStore().currentSiteName || "主脑";
+      log.push(
+        "DEBATE",
+        `▼ ${mainBrain} 的出错代码 + 编译报错（送审材料）`,
+        "info",
+        `【代码】\n${code}\n\n【编译报错】\n${detail}`,
+      );
       try {
         const r = await api.reviewCode(code, detail);
         if (!r.usedBrain || !r.advice.trim()) {
@@ -1110,11 +1223,8 @@ export const useAgentStore = defineStore("agent", {
           );
           return "";
         }
-        log.push(
-          "DEBATE",
-          `审查员 ${r.reviewer} 给出意见：${r.advice.split("\n")[0].slice(0, 140)}`,
-          "ok",
-        );
+        // 折叠面板②：审查员的审查意见全文
+        log.push("DEBATE", `▼ 审查员 ${r.reviewer} 的审查意见`, "ok", r.advice.trim());
         return r.advice.trim();
       } catch (e) {
         log.push("DEBATE", `审查员调用异常：${errMsg(e)}，本轮降级为普通重试`, "warn");
@@ -1122,6 +1232,131 @@ export const useAgentStore = defineStore("agent", {
       } finally {
         this.reviewing = false;
       }
+    },
+
+    /** 中栏 ⚔️ 辩论模式开关：立即生效并跨会话持久化 */
+    toggleDebate() {
+      this.debateUiOn = !this.debateUiOn;
+      localStorage.setItem(DEBATE_UI_KEY, this.debateUiOn ? "1" : "0");
+      this.debateEnabled = this.debateCfgEnabled || this.debateUiOn;
+      useLogStore().push(
+        "DEBATE",
+        this.debateUiOn
+          ? "⚔️ 辩论模式已开启：主脑代码先交审查员检阅，通过后才编译"
+          : "辩论模式已关闭：恢复生成后直接编译",
+        this.debateUiOn ? "ok" : "info",
+      );
+    },
+
+    /**
+     * 辩论模式「先审后编」：主脑代码先送审查员静态检阅，
+     * 通过（或审查员不可用）才进入编译；被打回则把意见回传主脑重写。
+     */
+    async preReview(code: string, seq: number | undefined, bytes: number) {
+      const log = useLogStore();
+      if (seq) this.acceptSeq = seq;
+      this.reviewing = true;
+      this.status = "⚔️ 审查员正在阅读代码…";
+      const mainBrain = useWebchatStore().currentSiteName || "主脑";
+      // 折叠面板①：主脑这一版的完整代码
+      log.push(
+        "DEBATE",
+        `▼ ${mainBrain} 的第 ${this.preReviewRounds + 1} 版代码（${(bytes / 1024).toFixed(1)} KB）— 送审查员检阅`,
+        "info",
+        code,
+      );
+      try {
+        const r = await api.reviewCode(code, STATIC_REVIEW_NOTE);
+        const advice = (r.advice ?? "").trim();
+        if (this.mode !== "auto") return; // 审查期间用户已接管
+        if (!r.usedBrain || !advice) {
+          log.push("DEBATE", `审查员不可用（${r.note ?? "未知原因"}），跳过预评审直接编译`, "warn");
+          await this.compileNow(code, bytes);
+          return;
+        }
+        if (isApproval(advice)) {
+          log.push("DEBATE", `审查员 ${r.reviewer} 检阅通过：无明显问题，直接进入编译`, "ok");
+          await this.compileNow(code, bytes);
+          return;
+        }
+        // 折叠面板②：审查员的修改意见全文
+        log.push("DEBATE", `▼ 审查员 ${r.reviewer} 的修改意见（打回重写）`, "warn", advice);
+        this.preReviewRounds += 1;
+        this.round += 1;
+        this.taskHadFail = true;
+        this.phase = "cooldown";
+        this.beginCooldown(preReviewPrompt(advice));
+      } catch (e) {
+        log.push("DEBATE", `审查员调用异常：${errMsg(e)}，跳过预评审直接编译`, "warn");
+        if (this.mode === "auto") await this.compileNow(code, bytes);
+      } finally {
+        this.reviewing = false;
+      }
+    },
+
+    /** 审查通过/跳过预评审后进入编译（与 onCode 直编译路径一致） */
+    async compileNow(code: string, bytes: number) {
+      this.phase = "compiling";
+      this.extracting = true;
+      this.status = `第 ${this.round} 轮：审查通过，正在写入并编译…`;
+      useLogStore().push("AGENT", `已抓取代码（${(bytes / 1024).toFixed(1)} KB），开始本地编译…`);
+      try {
+        await this.applyCode(code);
+      } finally {
+        this.extracting = false;
+      }
+    },
+
+    /** 任务队列：接收多段需求，队首立即执行，其余排队（前一个出 exe 后自动接力） */
+    async enqueue(items: string[]): Promise<boolean> {
+      const list = items.map((s) => s.trim()).filter(Boolean);
+      if (!list.length) return false;
+      const log = useLogStore();
+      this.queue = [...list];
+      this.queueTotal = list.length;
+      log.push("QUEUE", `已排入 ${list.length} 个任务，平台将无人值守依次执行`, "ok");
+      return this.runQueueHead();
+    },
+
+    /** 队列进行中追加需求到队尾（队列运行期间输入框仍可发送） */
+    appendQueue(items: string[]) {
+      const list = items.map((s) => s.trim()).filter(Boolean);
+      if (!list.length) return;
+      this.queue.push(...list);
+      this.queueTotal += list.length;
+      useLogStore().push(
+        "QUEUE",
+        `已追加 ${list.length} 个需求到队尾（队列累计 ${this.queueTotal} 个任务）`,
+        "ok",
+      );
+    },
+
+    /** 执行队首任务；派发失败则清空队列避免卡死 */
+    async runQueueHead(): Promise<boolean> {
+      const log = useLogStore();
+      const current = this.queue[0];
+      if (!current) {
+        this.queueTotal = 0;
+        return false;
+      }
+      const idx = this.queueTotal - this.queue.length + 1;
+      const next = this.queue[1];
+      log.push(
+        "QUEUE",
+        `当前 ${idx}/${this.queueTotal} 任务：${current}${next ? `，下一个：${next}` : "（最后一个）"}`,
+        "ok",
+      );
+      const ok = await this.routeAndSend(current);
+      if (!ok) {
+        log.push("QUEUE", "任务派发失败，队列已停止并清空", "err");
+        this.clearQueue();
+      }
+      return ok;
+    },
+
+    clearQueue() {
+      this.queue = [];
+      this.queueTotal = 0;
     },
 
     /** 统一的失败回传入口：短报错原样发，长报错才压缩，然后套模板 */
@@ -1263,6 +1498,15 @@ export const useAgentStore = defineStore("agent", {
       this.phase = phase;
       this.countdown = 0;
       this.status = status;
+      // 队列中某个任务彻底失败：停止并清空队列，避免错误连环扩散
+      if (phase === "failed" && this.queue.length > 0) {
+        useLogStore().push(
+          "QUEUE",
+          `当前任务失败，队列已停止（剩余 ${this.queue.length} 个任务已清空）`,
+          "err",
+        );
+        this.clearQueue();
+      }
     },
   },
 });

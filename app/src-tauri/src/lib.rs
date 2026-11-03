@@ -11,6 +11,7 @@ mod security;
 mod skills;
 mod toolchain;
 mod web_sites;
+mod workspace;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
@@ -56,6 +57,8 @@ pub fn run() {
             commands::project::list_code_history,
             commands::project::get_code_history,
             commands::project::restore_code_history,
+            commands::project::get_recent_projects,
+            commands::project::record_project_open,
             commands::toolchain::get_toolchain_status,
             commands::toolchain::install_toolchain,
             commands::toolchain::cancel_toolchain_install,

@@ -170,6 +170,17 @@ export interface ModelStats {
   models: Record<string, ModelStat>;
 }
 
+/** 最近项目（工作区记忆，%APPDATA%/WebToExe/workspace.json，新→旧最多 10 条） */
+export interface RecentProject {
+  path: string;
+  /** 最后使用的技能名（决定 C++/Python 流水线） */
+  skill: string;
+  /** 最后打开时间（epoch 毫秒） */
+  ts: number;
+  /** 最后状态备注（如「构建成功 · main.exe」） */
+  note: string;
+}
+
 /** 报错清洗结果：usedBrain=false 表示走了本地正则兜底 */
 export interface SquashResult {
   text: string;
@@ -396,4 +407,9 @@ export const api = {
     invoke<RouteResult>("route_prompt", { requirement }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
+  /** 最近打开的项目列表（工作区记忆） */
+  getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
+  /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */
+  recordProjectOpen: (path: string, skill: string, note: string) =>
+    invoke<void>("record_project_open", { path, skill, note }),
 };

@@ -1113,6 +1113,24 @@ pub async fn restore_code_history(root: String, id: String) -> Result<RestoreRes
 /// 项目根目录（供前端展示）。已移除：前端直接用 store.root，
 /// 不再走 Rust 端二次校验路径（前端 pick_project_dir 已做过校验）。
 
+/// get_recent_projects() -> RecentProject[]（新→旧，最多 10 条）
+#[tauri::command]
+pub async fn get_recent_projects() -> Vec<crate::workspace::RecentProject> {
+    crate::workspace::recent_projects()
+}
+
+/// record_project_open({ path, skill, note })
+///
+/// 打开/切回项目、构建成功时更新工作区记忆；note 为空时保留旧状态。
+#[tauri::command]
+pub async fn record_project_open(
+    path: String,
+    skill: String,
+    note: String,
+) -> Result<(), AppError> {
+    crate::workspace::record_open(&path, &skill, &note)
+}
+
 #[cfg(test)]
 mod tests {
     use super::braces_unbalanced;

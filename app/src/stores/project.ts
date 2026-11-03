@@ -1,6 +1,7 @@
 // 项目 store：当前项目、校验结果。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+import { useSkillsStore } from "./skills";
 
 interface ProjectState {
   root: string | null;
@@ -29,9 +30,26 @@ export const useProjectStore = defineStore("project", {
           // rfd 返回的路径可能带 \\?\ 长路径前缀，清理后再使用/展示
           this.root = r.path.replace(/^\\\\\?\\/, "");
           await this.validate();
+          void this.recordOpen();
         }
       } finally {
         this.picking = false;
+      }
+    },
+    /** 切回历史项目：设置根目录并校验（技能恢复/预览恢复由调用方负责） */
+    async open(path: string): Promise<"ok" | "invalid" | "unusable"> {
+      this.root = path.replace(/^\\\\\?\\/, "");
+      const state = await this.validate();
+      if (state !== "unusable") void this.recordOpen();
+      return state;
+    },
+    /** 记录到最近项目（workspace.json）；note 为空时后端保留旧状态。失败不影响主流程 */
+    async recordOpen(note = "") {
+      if (!this.root) return;
+      try {
+        await api.recordProjectOpen(this.root, useSkillsStore().current, note);
+      } catch {
+        // 工作区记忆落盘失败不影响主流程
       }
     },
     /**
