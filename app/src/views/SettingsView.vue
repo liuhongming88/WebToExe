@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { useToolchainStore } from "../stores/toolchain";
 import { useSkillsStore } from "../stores/skills";
 import { api, errMsg, type StorageUsage } from "../api/invoke";
@@ -22,6 +24,70 @@ async function uninstallSkill(name: string) {
   skillBusy.value = "";
 }
 const appInfo = ref<{ version: string; platform: string } | null>(null);
+
+// ---------- 应用内自动更新 ----------
+/** idle=未检查 checking=检查中 none=已是最新 error=失败（详情见 updateErr） */
+const updateState = ref<"idle" | "checking" | "none" | "error">("idle");
+const updateErr = ref("");
+/** 检查到新版本时的更新句柄（null 表示没有待安装更新） */
+const pendingUpdate = ref<Update | null>(null);
+const updateVersion = ref("");
+const updateNotes = ref("");
+const installing = ref(false);
+const installPct = ref(0);
+
+async function checkUpdate() {
+  if (updateState.value === "checking" || installing.value) return;
+  updateState.value = "checking";
+  updateErr.value = "";
+  try {
+    const u = await check();
+    if (u) {
+      pendingUpdate.value = u;
+      updateVersion.value = u.version;
+      updateNotes.value = u.body ?? "";
+      updateState.value = "idle";
+    } else {
+      updateState.value = "none";
+    }
+  } catch (e) {
+    updateErr.value = errMsg(e);
+    updateState.value = "error";
+  }
+}
+
+/** 下载并安装：进度条实时反馈，完成后自动重启进入新版本 */
+async function installUpdate() {
+  const u = pendingUpdate.value;
+  if (!u || installing.value) return;
+  installing.value = true;
+  installPct.value = 0;
+  try {
+    let total = 0;
+    let done = 0;
+    await u.downloadAndInstall((ev) => {
+      if (ev.event === "Started") {
+        total = ev.data.contentLength ?? 0;
+      } else if (ev.event === "Progress") {
+        done += ev.data.chunkLength;
+        installPct.value = total > 0 ? Math.min(99, Math.round((done / total) * 100)) : 0;
+      } else if (ev.event === "Finished") {
+        installPct.value = 100;
+      }
+    });
+    await relaunch();
+  } catch (e) {
+    updateErr.value = errMsg(e);
+    updateState.value = "error";
+    installing.value = false;
+    pendingUpdate.value = null;
+  }
+}
+
+function closeUpdate() {
+  if (installing.value) return;
+  pendingUpdate.value = null;
+}
 const cacheMsg = ref("");
 const clearing = ref(false);
 const usage = ref<StorageUsage | null>(null);
@@ -203,6 +269,15 @@ async function clearCache() {
     <section v-if="appInfo">
       <h2>关于</h2>
       <p class="dir">WebToExe v{{ appInfo.version }}（{{ appInfo.platform }}）</p>
+      <div class="update-row">
+        <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
+          {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
+        </button>
+        <span v-if="updateState === 'none'" class="update-ok">✅ 当前已是最新版本</span>
+        <span v-if="updateState === 'error'" class="update-err" :title="updateErr">
+          检查失败：{{ updateErr }}
+        </span>
+      </div>
       <ul class="about-list">
         <li>核心引擎：Tauri 2 + Rust</li>
         <li>编译架构：MinGW-w64 / PyInstaller 多语言分支</li>
@@ -210,6 +285,25 @@ async function clearCache() {
         <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
       </ul>
     </section>
+
+    <!-- 新版本弹窗：版本号 + 更新日志 + 下载安装进度 -->
+    <div v-if="pendingUpdate" class="update-mask" @click="closeUpdate">
+      <div class="update-modal" @click.stop>
+        <div class="um-title">🎉 发现新版本 v{{ updateVersion }}</div>
+        <div v-if="updateNotes" class="um-notes">{{ updateNotes }}</div>
+        <div v-else class="um-notes muted">（无更新日志）</div>
+        <div v-if="installing" class="um-progress">
+          <div class="um-bar"><i :style="{ width: installPct + '%' }"></i></div>
+          <span class="um-pct">{{ installPct }}%（下载并安装中，完成后将自动重启…）</span>
+        </div>
+        <div class="um-actions">
+          <button class="btn" :disabled="installing" @click="closeUpdate">稍后再说</button>
+          <button class="btn primary" :disabled="installing" @click="installUpdate">
+            {{ installing ? "安装中…" : "⬇ 下载并安装" }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -250,6 +344,33 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   color: var(--text-main); line-height: 1.8; margin: 0;
 }
 .note { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
+/* 检查更新：按钮行 + 状态提示 */
+.update-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
+.update-ok { font-size: 12px; color: var(--success); }
+.update-err { font-size: 12px; color: #ff9c9c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
+/* 新版本弹窗 */
+.update-mask {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.update-modal {
+  width: 420px; max-width: 90vw; background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+}
+.um-title { font-size: 15px; font-weight: 600; color: var(--text-main); }
+.um-notes {
+  font-size: 12.5px; color: var(--text-main); line-height: 1.7; white-space: pre-wrap;
+  max-height: 220px; overflow: auto; background: var(--bg-base);
+  border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 12px;
+}
+.um-notes.muted { color: var(--text-muted); }
+.um-progress { display: flex; flex-direction: column; gap: 6px; }
+.um-bar { height: 6px; border-radius: 3px; background: var(--bg-base); overflow: hidden; }
+.um-bar i { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.um-pct { font-size: 11.5px; color: var(--text-muted); }
+.um-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.btn.primary { border-color: var(--accent); color: var(--accent); }
+.btn.primary:hover:not(:disabled) { background: rgba(110, 168, 254, 0.14); }
 .note.size { margin: 6px 0 10px; font-family: Consolas, monospace; color: var(--text-main); }
 .help {
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 50%;
