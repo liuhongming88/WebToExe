@@ -30,7 +30,8 @@ export interface LogEntry {
 }
 
 let seq = 0;
-const MAX_ENTRIES = 400;
+// 日志上限：超出后从头部淘汰，防止长跑挂机 DOM 撑爆（历史记录已异步落盘，淘汰不丢档）
+const MAX_ENTRIES = 1000;
 
 function stamp(): string {
   const d = new Date();

@@ -58,7 +58,10 @@ function baseName(p: string): string {
   return seg[seg.length - 1] ?? p;
 }
 function skillLabel(skill: string): string {
-  return skill.toLowerCase().includes("python") ? "Python" : "C++";
+  const s = skill.toLowerCase();
+  if (s.includes("python")) return "Python";
+  if (s.includes("mobile") || s.includes("html")) return "H5";
+  return "C++";
 }
 function fmtRecentTime(ts: number): string {
   if (!ts) return "";
@@ -300,7 +303,7 @@ async function saveAs() {
             <span class="sk-check">{{ s.name === skills.current ? "✓" : "" }}</span>
             <span class="sk-title">{{ s.title }}</span>
             <span class="rp-skill" :class="{ py: s.language === 'python' }">
-              {{ s.language === "python" ? "Python" : "C++" }}
+              {{ s.language === "python" ? "Python" : s.language === "html" ? "H5" : "C++" }}
             </span>
           </button>
           <div class="menu-sep"></div>

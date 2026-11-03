@@ -175,6 +175,27 @@ const DIFF_RULE = [
 function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
   const skillStore = useSkillsStore();
   const skill = skillStore.promptPrefix;
+  // H5 移动端技能：系统身份卡整体切换为单文件 index.html（套壳成安卓 APK），不能再要求 C++/Python
+  if (skillStore.language === "html") {
+    return [
+      skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
+      "【系统身份】你现在是一个为安卓手机编写单文件 H5 网页应用的专家，平台会把 index.html 套进 WebView 壳打包成 app.apk。",
+      "",
+      "【绝对规则】",
+      "1. 只输出一个完整的 index.html（以 <!DOCTYPE html> 开头）：所有 CSS 写在 <style> 里、所有 JS 写在 <script> 里，",
+      "   严禁引用任何外部文件、CDN、网络字体或在线图片，必须完全离线可用。",
+      "2. <head> 里必须包含 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> 以适配手机屏幕。",
+      "3. 代码必须完整放在 ```html 代码块中，严禁截断；平台会自动写入 src/index.html。",
+      "4. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover。",
+      "5. 需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做，禁止请求网络资源。",
+      "6. 所有中文文本使用 UTF-8，禁止输出乱码。",
+      contextBlock,
+      "",
+      "【用户需求】" + requirement,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
   // Python 技能：系统身份卡整体切换为 Python + PyInstaller，不能再要求 C++ 语法
   if (skillStore.language === "python") {
     return [
@@ -1058,6 +1079,11 @@ export const useAgentStore = defineStore("agent", {
           this.stop("failed", "编译成功但未找到产物");
           return;
         }
+        // H5→APK 产物无法在 Windows 上运行探针/逻辑测试，打包成功即判定成功
+        if (useSkillsStore().language === "html") {
+          this.finishSuccess(out, "APK 打包完成，可在产物中心一键安装到手机");
+          return;
+        }
         this.phase = "testing";
         const probeMs = useSkillsStore().language === "python" ? 12000 : PROBE_MS;
         this.status = `第 ${this.round} 轮：编译通过，正在运行测试…`;
@@ -1066,10 +1092,11 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (stage === "failed" || stage === "canceled") {
-        // 环境缺失（Qt / OpenCV / FFmpeg 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
+        // 环境缺失（Qt / OpenCV / FFmpeg / 安卓壳模板 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
         const code = build.done?.code;
-        if (code === "MISSING_QT_ENV" || code === "MISSING_EXT_ENV") {
-          const what = code === "MISSING_QT_ENV" ? "Qt" : "OpenCV / FFmpeg";
+        if (code === "MISSING_QT_ENV" || code === "MISSING_EXT_ENV" || code === "MISSING_ANDROID_ENV") {
+          const what =
+            code === "MISSING_QT_ENV" ? "Qt" : code === "MISSING_EXT_ENV" ? "OpenCV / FFmpeg" : "安卓壳模板";
           useLogStore().push("SYS", `${what} 环境未配置：已暂停自动托管，请在弹窗中配置后重试`, "warn");
           this.pause();
           return;

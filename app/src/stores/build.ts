@@ -80,10 +80,14 @@ export const useBuildStore = defineStore("build", {
       this.startError = null;
 
       try {
-        // 按当前技能的语言选择流水线：python.md → PyInstaller，其余 → g++
-        const type = useSkillsStore().language === "python" ? "python" : "cpp17";
+        // 按当前技能的语言选择流水线：python.md → PyInstaller，mobile_web → APK 套壳，其余 → g++
+        const lang = useSkillsStore().language;
+        const type = lang === "python" ? "python" : lang === "html" ? "html_apk" : "cpp17";
         if (type === "python") {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");
+        }
+        if (type === "html_apk") {
+          useLogStore().push("BUILD", "检测到 H5 移动端技能，使用安卓 WebView 壳打包 APK…");
         }
         await api.startBuild(root, type, outputDir, this.buildId);
       } catch (e) {

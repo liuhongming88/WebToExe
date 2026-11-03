@@ -49,8 +49,21 @@ fn valid_skill_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
+/// 技能语言归一化：html（H5 套壳 APK）/ python / cpp。
+/// 散装 md 按文件名前缀识别；技能包按 manifest.language 识别。
+fn normalize_language(raw: &str) -> String {
+    let r = raw.to_ascii_lowercase();
+    if r.starts_with("python") {
+        "python".to_string()
+    } else if r.starts_with("mobile") || r.starts_with("html") {
+        "html".to_string()
+    } else {
+        "cpp".to_string()
+    }
+}
+
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 4] = ["cpp_console", "cpp_gui", "cpp_qt", "python"];
+const BUILTIN_SKILLS: [&str; 5] = ["cpp_console", "cpp_gui", "cpp_qt", "python", "mobile_web"];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
 
@@ -115,6 +128,20 @@ const PYTHON_MD: &str = r#"# 技能：Python 脚本（python）
 7. 所有中文文本使用 UTF-8，不要输出乱码。
 "#;
 
+const MOBILE_WEB_MD: &str = r#"# 技能：H5 移动端网页（mobile_web）
+
+你正在编写一个运行在安卓手机上的 H5 网页应用，平台会把它套进预置的 WebView 壳，打包成 app.apk 一键安装到手机。
+
+## 硬性约束
+1. 只输出一个完整的 index.html（以 <!DOCTYPE html> 开头）：所有 CSS 写在 <style> 里、
+   所有 JS 写在 <script> 里，严禁引用任何外部文件、CDN、网络字体或在线图片。
+2. <head> 里必须包含 <meta name="viewport" content="width=device-width, initial-scale=1.0"> 以适配手机屏幕。
+3. 代码必须完整放在 ```html 代码块中，严禁截断；平台会自动写入 src/index.html。
+4. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover（手机没有鼠标悬停）。
+5. 完全离线可用：断网时全部功能正常；需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做。
+6. 所有中文文本使用 UTF-8，禁止输出乱码。
+"#;
+
 fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
@@ -128,6 +155,7 @@ pub fn ensure_default_skills() {
         ("cpp_gui.md", CPP_GUI_MD),
         ("cpp_qt.md", CPP_QT_MD),
         ("python.md", PYTHON_MD),
+        ("mobile_web.md", MOBILE_WEB_MD),
     ] {
         let path = dir.join(file);
         if !path.exists() {
@@ -165,7 +193,7 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
                 name: m.id,
                 title: if m.name.is_empty() { "未命名技能包".to_string() } else { m.name },
                 bytes: prompt.len(),
-                language: if m.language == "python" { "python".to_string() } else { "cpp".to_string() },
+                language: normalize_language(&m.language),
                 description: m.description,
                 version: m.version,
                 packaged: true,
@@ -186,11 +214,7 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             .map(|l| l.trim_start().trim_start_matches('#').trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| name.clone());
-        let language = if name.starts_with("python") {
-            "python".to_string()
-        } else {
-            "cpp".to_string()
-        };
+        let language = normalize_language(&name);
         out.push(SkillMeta {
             name,
             title,
@@ -369,7 +393,7 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
         name: manifest.id,
         title: manifest.name,
         bytes: prompt_bytes,
-        language: if manifest.language == "python" { "python".to_string() } else { "cpp".to_string() },
+        language: normalize_language(&manifest.language),
         description: manifest.description,
         version: manifest.version,
         packaged: true,
@@ -414,6 +438,11 @@ mod tests {
         assert!(CPP_GUI_MD.contains("WIN32_LEAN_AND_MEAN"));
         assert!(PYTHON_MD.contains("PyInstaller"));
         assert!(PYTHON_MD.contains("src/main.py"));
+        assert!(MOBILE_WEB_MD.contains("viewport"));
+        assert!(MOBILE_WEB_MD.contains("index.html"));
+        assert_eq!(normalize_language("mobile_web"), "html");
+        assert_eq!(normalize_language("python"), "python");
+        assert_eq!(normalize_language("cpp_gui"), "cpp");
     }
 
     #[test]

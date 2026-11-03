@@ -178,11 +178,19 @@ pub async fn write_code(
         Some(l) => l.eq_ignore_ascii_case("python") || l.eq_ignore_ascii_case("py"),
         None => detect_python_fence(&code),
     };
+    // --- H5 移动端技能（mobile_web）：合并 html 代码块写入 src/index.html ---
+    let is_html = matches!(language.as_deref(), Some(l) if l.eq_ignore_ascii_case("html"));
 
     // --- Diff 增量：SEARCH/REPLACE 补丁直接在本地原文件上应用 ---
     if code.contains("<<<<<<< SEARCH") {
         // 默认补丁打在入口文件；AI 若在 Diff 前标注 // filename=src/xxx.cpp 则按标注定位
-        let default_rel = if is_python { "src/main.py" } else { "src/main.cpp" };
+        let default_rel = if is_python {
+            "src/main.py"
+        } else if is_html {
+            "src/index.html"
+        } else {
+            "src/main.cpp"
+        };
         let rel = diff_filename(&code)
             .filter(|p| p.starts_with("src/") && !p.contains("..") && !p.contains('\\'))
             .unwrap_or_else(|| default_rel.to_string());
@@ -199,7 +207,8 @@ pub async fn write_code(
             .and_then(|e| e.to_str())
             .map(|e| format!("{e}.bak"))
             .unwrap_or_else(|| "bak".to_string());
-        let original = std::fs::read_to_string(&target)
+        let original = tokio::fs::read_to_string(&target)
+            .await
             .map_err(|e| AppError::new("DIFF_FAILED", "读取原文件失败").with_detail(e.to_string()))?;
         let patches = parse_search_replace(&code);
         if patches.is_empty() {
@@ -219,9 +228,10 @@ pub async fn write_code(
             ));
         }
         let bak = target.with_extension(bak_ext);
-        let _ = std::fs::copy(&target, &bak);
+        let _ = tokio::fs::copy(&target, &bak).await;
         let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
-        std::fs::write(&target, &body)
+        tokio::fs::write(&target, &body)
+            .await
             .map_err(|e| AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string()))?;
         let bytes = body.len();
         return Ok(WriteCodeResult {
@@ -240,11 +250,55 @@ pub async fn write_code(
         });
     }
 
-    if is_python {
-        let mut blocks = extract_fenced_blocks(&code, true);
+    if is_html {
+        let mut blocks = extract_fenced_blocks(&code, &["", "html", "htm"]);
         if blocks.is_empty() {
             // AI 误标成 ```cpp 等围栏时兜底提取
-            blocks = extract_fenced_blocks(&code, false);
+            blocks = extract_fenced_blocks(&code, &["", "cpp", "c++"]);
+        }
+        let body = if blocks.is_empty() {
+            code.clone()
+        } else {
+            blocks.join("\n")
+        };
+        let body = body.strip_prefix('\u{feff}').unwrap_or(&body).to_string();
+        if body.trim().is_empty() {
+            return Err(AppError::new("WRITE_CODE_INVALID", "HTML 代码为空，未写入"));
+        }
+        // 适配手机：AI 忘了 viewport 时自动补上
+        let body = ensure_viewport_meta(&body);
+
+        let target = src.join("index.html");
+        let mut backup: Option<String> = None;
+        if target.is_file() {
+            let bak = target.with_extension("html.bak");
+            let _ = tokio::fs::copy(&target, &bak).await; // 备份失败不阻断主流程
+            if bak.is_file() {
+                backup = Some(bak.to_string_lossy().to_string());
+            }
+        }
+        tokio::fs::write(&target, &body)
+            .await
+            .map_err(|e| {
+                AppError::new("WRITE_CODE_FAILED", "写入 src/index.html 失败").with_detail(e.to_string())
+            })?;
+        return Ok(WriteCodeResult {
+            entry_path: target.to_string_lossy().to_string(),
+            files: vec![WrittenFile {
+                path: target.to_string_lossy().to_string(),
+                bytes: body.len(),
+            }],
+            backup,
+            self_update,
+            diff: None,
+        });
+    }
+
+    if is_python {
+        let mut blocks = extract_fenced_blocks(&code, &["", "python", "python3", "py"]);
+        if blocks.is_empty() {
+            // AI 误标成 ```cpp 等围栏时兜底提取
+            blocks = extract_fenced_blocks(&code, &["", "cpp", "c++"]);
         }
         let body = if blocks.is_empty() {
             code.clone()
@@ -260,12 +314,13 @@ pub async fn write_code(
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("py.bak");
-            let _ = std::fs::copy(&target, &bak); // 备份失败不阻断主流程
+            let _ = tokio::fs::copy(&target, &bak).await; // 备份失败不阻断主流程
             if bak.is_file() {
                 backup = Some(bak.to_string_lossy().to_string());
             }
         }
-        std::fs::write(&target, &body)
+        tokio::fs::write(&target, &body)
+            .await
             .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入 src/main.py 失败").with_detail(e.to_string()))?;
         return Ok(WriteCodeResult {
             entry_path: target.to_string_lossy().to_string(),
@@ -280,7 +335,7 @@ pub async fn write_code(
     }
 
     // --- 拆代码块 ---
-    let blocks = extract_fenced_blocks(&code, false);
+    let blocks = extract_fenced_blocks(&code, &["", "cpp", "c++"]);
     let mut files: BTreeMap<String, String> = BTreeMap::new();
 
     if blocks.is_empty() {
@@ -354,13 +409,14 @@ pub async fn write_code(
         let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
         let target = src.join(safe_inside);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
+            tokio::fs::create_dir_all(parent)
+                .await
                 .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
         }
         // 备份：只有 main.cpp 存在且是覆盖写才备份（多文件拆分时不做全量备份）
         if backup.is_none() && target.file_name().and_then(|f| f.to_str()) == Some("main.cpp") && target.is_file() {
             let bak = target.with_extension("cpp.bak");
-            let _ = std::fs::copy(&target, &bak); // 备份失败不阻断主流程
+            let _ = tokio::fs::copy(&target, &bak).await; // 备份失败不阻断主流程
             if bak.is_file() {
                 backup = Some(bak.to_string_lossy().to_string());
             }
@@ -371,7 +427,8 @@ pub async fn write_code(
             entry_path = target.clone();
         }
         let body = body.strip_prefix('\u{feff}').unwrap_or(body);
-        std::fs::write(&target, body)
+        tokio::fs::write(&target, body)
+            .await
             .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入文件失败").with_detail(e.to_string()))?;
         written.push(WrittenFile {
             path: target.to_string_lossy().to_string(),
@@ -543,8 +600,8 @@ fn apply_patches(original: &str, patches: &[(String, String)]) -> (String, Vec<S
 
 /// 从原始文本里提取围栏代码块。
 /// `python = false` 时只认 ```cpp / ```c++ / 裸围栏；`python = true` 时只认
-/// ```python / ```py / ```python3 / 裸围栏。
-fn extract_fenced_blocks(text: &str, python: bool) -> Vec<String> {
+/// 提取围栏代码块：tags 为可接受的围栏标签（"" 表示裸围栏，匹配不区分大小写）。
+fn extract_fenced_blocks(text: &str, tags: &[&str]) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut lines = text.lines();
     let mut current: Option<String> = None;
@@ -554,16 +611,7 @@ fn extract_fenced_blocks(text: &str, python: bool) -> Vec<String> {
         match current.as_mut() {
             None if is_fence => {
                 let after = trimmed.trim_start_matches('`').trim();
-                let accepted = if python {
-                    after.is_empty()
-                        || after.eq_ignore_ascii_case("python")
-                        || after.eq_ignore_ascii_case("python3")
-                        || after.eq_ignore_ascii_case("py")
-                } else {
-                    after.is_empty()
-                        || after.eq_ignore_ascii_case("cpp")
-                        || after.eq_ignore_ascii_case("c++")
-                };
+                let accepted = tags.iter().any(|t| after.eq_ignore_ascii_case(t));
                 if accepted {
                     current = Some(String::new());
                 }
@@ -589,6 +637,20 @@ fn extract_fenced_blocks(text: &str, python: bool) -> Vec<String> {
         }
     }
     blocks
+}
+
+/// 确保 H5 页面带 viewport（手机适配）：缺失时插到 <head> 之后，无 <head> 则插到最前。
+fn ensure_viewport_meta(html: &str) -> String {
+    const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, initial-scale=1.0">"#;
+    if html.to_ascii_lowercase().contains("name=\"viewport\"") {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.find("<head>") {
+        let at = pos + "<head>".len();
+        return format!("{}\n    {}", &html[..at], VIEWPORT) + &html[at..];
+    }
+    format!("{}\n{}", VIEWPORT, html)
 }
 
 /// 未显式传 language 时的兜底：文本里出现 ```python / ```py 围栏即视为 Python。
@@ -1205,11 +1267,11 @@ int main() {
     #[test]
     fn python_blocks_only_match_python_fences() {
         let text = "这是代码：\n```python\nprint(1)\n```\n附带说明\n";
-        let blocks = super::extract_fenced_blocks(text, true);
+        let blocks = super::extract_fenced_blocks(text, &["", "python", "python3", "py"]);
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].contains("print(1)"), "{blocks:?}");
         let cpp = "```cpp\nint main(){}\n```";
-        assert!(super::extract_fenced_blocks(cpp, true).is_empty());
+        assert!(super::extract_fenced_blocks(cpp, &["", "python", "python3", "py"]).is_empty());
     }
 
     /// 未显式传 language 时，靠围栏标签兜底识别 Python。

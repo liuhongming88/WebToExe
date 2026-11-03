@@ -11,7 +11,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
 use tokio::time::{Duration, Instant};
 
@@ -197,27 +196,21 @@ except Exception:
             .spawn()
             .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
 
-        // 实时把 PyInstaller 的输出推进左侧日志
+        // 实时把 PyInstaller 的输出推进左侧日志（攒批：每 100ms 或 20 行一条事件）
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let app_out = app.clone();
         let bid_out = build_id.to_string();
         tokio::spawn(async move {
             if let Some(stdout) = stdout {
-                let mut lines = tokio::io::BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    log_line(&app_out, &bid_out, "stdout", line.trim_end());
-                }
+                crate::events::batched_log_pump(app_out, bid_out, "stdout", stdout).await;
             }
         });
         let app_err = app.clone();
         let bid_err = build_id.to_string();
         tokio::spawn(async move {
             if let Some(stderr) = stderr {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    log_line(&app_err, &bid_err, "stderr", line.trim_end());
-                }
+                crate::events::batched_log_pump(app_err, bid_err, "stderr", stderr).await;
             }
         });
 

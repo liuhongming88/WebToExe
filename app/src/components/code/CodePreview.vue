@@ -48,7 +48,9 @@ let decorations: monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
 
 function monacoLanguage(): string {
-  return skills.language === "python" ? "python" : "cpp";
+  if (skills.language === "python") return "python";
+  if (skills.language === "html") return "html";
+  return "cpp";
 }
 
 /** Diff 补丁绿色高亮：逐行比对 patch.addedLines */
@@ -206,6 +208,36 @@ async function runArtifact(a: Artifact) {
   }
 }
 
+/** 📲 一键安装 APK：先 adb devices 检测手机，再 adb install -r，全程进左侧日志 */
+const installing = ref("");
+async function installApk(a: Artifact) {
+  if (!project.root || installing.value) return;
+  installing.value = a.path;
+  try {
+    log.push("BUILD", `📲 正在检测手机连接（adb devices）…`);
+    const status = await api.adbCheck();
+    if (!status.available) {
+      log.push("SYS", status.note, "err");
+      return;
+    }
+    if (!status.devices.length) {
+      log.push("SYS", status.note, "warn");
+      return;
+    }
+    log.push("BUILD", `检测到 ${status.devices.length} 台设备：${status.devices.join("、")}，开始安装 ${a.name}…`);
+    const r = await api.adbInstall(project.root, a.path);
+    if (r.output) log.push("BUILD", `adb install 输出：${r.output}`);
+    if (r.ok) log.push("BUILD", `✅ ${a.name} 已安装到手机，去手机上打开吧！`, "ok");
+    else log.push("SYS", `安装失败：${r.output || "adb 未返回 Success"}`, "err");
+  } catch (e) {
+    log.push("SYS", `安装失败：${errMsg(e)}`, "err");
+  } finally {
+    installing.value = "";
+  }
+}
+
+const isApk = (a: Artifact) => a.name.toLowerCase().endsWith(".apk");
+
 async function openArtifactDir(a: Artifact) {
   const sep = Math.max(a.path.lastIndexOf("\\"), a.path.lastIndexOf("/"));
   const dir = sep > 0 ? a.path.slice(0, sep) : project.root;
@@ -240,10 +272,16 @@ watch(() => project.root, () => {
 });
 
 // 网页回传 / 历史版本切换 / 回滚 → 同步进编辑器（内容相同则不动，保留用户光标）
+// 300ms 防抖：RPA 高频抓取/流式更新场景下避免每帧 setValue 触发 Monaco 全量重排版
+let setValueTimer: ReturnType<typeof setTimeout> | null = null;
 watch(() => preview.code, (code) => {
-  if (!editor || editor.getValue() === code) return;
-  editor.setValue(code);
-  syncDecorations();
+  if (setValueTimer !== null) clearTimeout(setValueTimer);
+  setValueTimer = setTimeout(() => {
+    setValueTimer = null;
+    if (!editor || editor.getValue() === code) return;
+    editor.setValue(code);
+    syncDecorations();
+  }, 300);
 });
 // 技能切换 → 切换 C++/Python 语法高亮
 watch(() => skills.language, () => {
@@ -273,6 +311,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
+  if (setValueTimer !== null) clearTimeout(setValueTimer);
   editor?.dispose();
   editor = null;
 });
@@ -390,10 +429,19 @@ onUnmounted(() => {
         还没有构建产物。编译成功后，生成的 exe 会集中显示在这里。
       </div>
       <div v-for="a in artifacts" :key="a.path" class="art">
-        <span class="art-icon">📦</span>
+        <span class="art-icon">{{ isApk(a) ? "📱" : "📦" }}</span>
         <span class="art-name" :title="a.path">{{ a.name }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
-        <button class="tool primary" title="直接运行这个产物" @click="runArtifact(a)">▶ 运行</button>
+        <button
+          v-if="isApk(a)"
+          class="tool primary"
+          :disabled="Boolean(installing)"
+          title="通过 ADB 把这个 APK 安装到已连接的手机"
+          @click="installApk(a)"
+        >
+          {{ installing === a.path ? "⏳ 安装中…" : "📲 一键安装到手机" }}
+        </button>
+        <button v-else class="tool primary" title="直接运行这个产物" @click="runArtifact(a)">▶ 运行</button>
         <button class="tool" title="在资源管理器中打开所在目录" @click="openArtifactDir(a)">
           📂 打开目录
         </button>

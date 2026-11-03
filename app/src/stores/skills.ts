@@ -25,10 +25,12 @@ export const useSkillsStore = defineStore("skills", {
       if (!this.current) return "";
       return (this.contents[this.current] ?? "").trim();
     },
-    /** 当前技能的目标语言：决定 write_code 落盘文件与构建流水线 */
-    language(): "cpp" | "python" {
+    /** 当前技能的目标语言：决定 write_code 落盘文件与构建流水线（html → H5 套壳 APK） */
+    language(): "cpp" | "python" | "html" {
       const meta = this.list.find((s) => s.name === this.current);
-      return meta?.language === "python" ? "python" : "cpp";
+      if (meta?.language === "python") return "python";
+      if (meta?.language === "html") return "html";
+      return "cpp";
     },
   },
   actions: {

@@ -272,10 +272,10 @@ pub async fn start_build(
     output_dir: Option<String>,
     build_id: Option<String>,
 ) -> Result<BuildStart, AppError> {
-    if r#type != "cpp17" && r#type != "python" {
+    if r#type != "cpp17" && r#type != "python" && r#type != "html_apk" {
         return Err(AppError::new(
             "INTERNAL_ERROR",
-            format!("暂不支持构建类型: {}", r#type),
+            format!("暂不支持构建类型: {}（支持 cpp17 / python / html_apk）", r#type),
         ));
     }
 
@@ -323,19 +323,32 @@ pub async fn start_build(
     let bid = build_id.clone();
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
-        let result = if r#type == "python" {
-            PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone()).await
-        } else {
-            Cpp17Builder::run(
-                &handle,
-                &bid,
-                &root_path,
-                &output_dir,
-                cancel.clone(),
-                &mgr,
-                &manifest,
-            )
-            .await
+        let result = match r#type.as_str() {
+            "python" => {
+                PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone()).await
+            }
+            "html_apk" => {
+                crate::builder::apk::ApkBuilder::run(
+                    &handle,
+                    &bid,
+                    &root_path,
+                    &output_dir,
+                    cancel.clone(),
+                )
+                .await
+            }
+            _ => {
+                Cpp17Builder::run(
+                    &handle,
+                    &bid,
+                    &root_path,
+                    &output_dir,
+                    cancel.clone(),
+                    &mgr,
+                    &manifest,
+                )
+                .await
+            }
         };
 
         match result {
@@ -431,7 +444,7 @@ pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
                 .and_then(|x| x.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if ext != "exe" && ext != "dll" {
+            if ext != "exe" && ext != "dll" && ext != "apk" {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };

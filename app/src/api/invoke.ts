@@ -254,7 +254,7 @@ export const api = {
     invoke<{ ok: boolean; entry_files: string[]; errors: string[] }>("validate_cpp_project", {
       root,
     }),
-  writeCode: (root: string, code: string, language?: "cpp" | "python") =>
+  writeCode: (root: string, code: string, language?: "cpp" | "python" | "html") =>
     invoke<{
       entryPath: string;
       files: Array<{ path: string; bytes: number }>;
@@ -331,6 +331,11 @@ export const api = {
   /** 直接运行 dist/ 下的 exe 产物 */
   runArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("run_artifact", { root, path }),
+  /** 检测 ADB 与已连接手机（available=false 时 note 为环境引导话术） */
+  adbCheck: () => invoke<{ available: boolean; devices: string[]; note: string }>("adb_check"),
+  /** 把 dist/ 下的 APK 一键安装到已连接手机 */
+  adbInstall: (root: string, path: string) =>
+    invoke<{ ok: boolean; output: string }>("adb_install", { root, path }),
   /** 弹出系统「另存为」对话框，把编译产物复制到用户选择的位置 */
   saveOutputAs: (path: string) =>
     invoke<{ saved: boolean; path: string | null }>("save_output_as", { path }),
@@ -353,7 +358,7 @@ export const api = {
       instantExit: boolean;
     }>("run_exe_probe", { path, timeoutMs, input: input ?? null }),
   /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
-  generateTestCases: (root: string, language: "cpp" | "python") =>
+  generateTestCases: (root: string, language: "cpp" | "python" | "html") =>
     invoke<{
       cases: Array<{ input: string; expectedOutput: string }>;
       usedBrain: boolean;

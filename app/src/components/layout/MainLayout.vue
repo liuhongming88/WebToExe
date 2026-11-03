@@ -5,6 +5,7 @@ import CodePreview from "../code/CodePreview.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
+import AndroidEnvModal from "../workbench/AndroidEnvModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 
@@ -38,6 +39,7 @@ const kid = useKidmodeStore();
     </div>
     <QtEnvModal />
     <EnvGuideModal />
+    <AndroidEnvModal />
   </div>
 </template>
 

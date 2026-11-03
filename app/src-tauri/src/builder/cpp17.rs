@@ -343,61 +343,19 @@ impl Cpp17Builder {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        // 日志泵：两路并行读，逐行 emit（app 克隆进 spawn，保证 Send）
+        // 日志泵：两路并行读，攒批 emit（每 100ms 或 20 行一条事件，防 IPC 打爆 CPU）
         let app_so = app.clone();
         let bid_so = build_id.to_string();
         let so = tokio::spawn(async move {
-            if let Some(mut r) = stdout {
-                let mut line = String::new();
-                use tokio::io::AsyncBufReadExt;
-                let mut buf = tokio::io::BufReader::new(&mut r);
-                while let Ok(n) = buf.read_line(&mut line).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let trimmed = line.trim_end().to_string();
-                    if !trimmed.is_empty() {
-                        crate::events::emit_build(
-                            &app_so,
-                            &bid_so,
-                            "log",
-                            serde_json::json!({
-                                "stream": "stdout",
-                                "line": trimmed,
-                                "ts": chrono_ms(),
-                            }),
-                        );
-                    }
-                    line.clear();
-                }
+            if let Some(r) = stdout {
+                crate::events::batched_log_pump(app_so, bid_so, "stdout", r).await;
             }
         });
         let app_se = app.clone();
         let bid_se = build_id.to_string();
         let se = tokio::spawn(async move {
-            if let Some(mut r) = stderr {
-                let mut line = String::new();
-                use tokio::io::AsyncBufReadExt;
-                let mut buf = tokio::io::BufReader::new(&mut r);
-                while let Ok(n) = buf.read_line(&mut line).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let trimmed = line.trim_end().to_string();
-                    if !trimmed.is_empty() {
-                        crate::events::emit_build(
-                            &app_se,
-                            &bid_se,
-                            "log",
-                            serde_json::json!({
-                                "stream": "stderr",
-                                "line": trimmed,
-                                "ts": chrono_ms(),
-                            }),
-                        );
-                    }
-                    line.clear();
-                }
+            if let Some(r) = stderr {
+                crate::events::batched_log_pump(app_se, bid_se, "stderr", r).await;
             }
         });
 

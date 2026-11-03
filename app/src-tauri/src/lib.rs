@@ -80,6 +80,8 @@ pub fn run() {
             commands::build::open_output_dir,
             commands::build::list_artifacts,
             commands::build::run_artifact,
+            commands::android::adb_check,
+            commands::android::adb_install,
             commands::build::save_output_as,
             commands::build::run_exe_probe,
             commands::build::run_test_cases,
