@@ -5,13 +5,15 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useToolchainStore } from "../stores/toolchain";
 import { useSkillsStore } from "../stores/skills";
-import { api, errMsg, type StorageUsage } from "../api/invoke";
+import { useEnvsStore } from "../stores/envs";
+import { api, errMsg, type StorageUsage, type ExtEnvInfo } from "../api/invoke";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
+const envs = useEnvsStore();
 const skillMsg = ref("");
 const skillBusy = ref("");
 
@@ -23,6 +25,89 @@ async function uninstallSkill(name: string) {
   skillMsg.value = err ? `卸载失败：${err}` : `已卸载技能：${name}`;
   skillBusy.value = "";
 }
+// ---------- 第三方环境引导中心 ----------
+const qtEnv = ref<{ qtRoot: string } | null>(null);
+const envWizardOpen = ref(false);
+const envWizardLib = ref<"qt" | "opencv" | "ffmpeg" | null>(null);
+const envWizardPath = ref("");
+const envWizardSaving = ref(false);
+const envWizardErr = ref("");
+const envWizardTip = ref("");
+
+const QT_META = {
+  id: "qt",
+  name: "Qt6（GUI 桌面框架）",
+  hint: "填 Qt 的 MinGW 工具链目录（含 bin/windeployqt.exe）",
+  url: "https://www.qt.io/download-open-source",
+  urlLabel: "前往 Qt 官网下载开源版",
+  placeholder: "C:\\Qt\\6.5.0\\mingw_64",
+};
+
+function currentWizardMeta() {
+  if (envWizardLib.value === "qt") return QT_META;
+  const found = envs.list.find((x) => x.id === envWizardLib.value);
+  return found
+    ? {
+        id: found.id,
+        name: found.name,
+        hint: found.hint,
+        url: found.url,
+        urlLabel: found.urlLabel,
+        placeholder: found.id === "opencv" ? "C:\\opencv\\build" : "C:\\ffmpeg",
+      }
+    : null;
+}
+
+function openEnvWizard(lib: "qt" | "opencv" | "ffmpeg") {
+  envWizardLib.value = lib;
+  envWizardPath.value =
+    lib === "qt" ? (qtEnv.value?.qtRoot ?? "") : (envs.list.find((x) => x.id === lib)?.root ?? "");
+  envWizardErr.value = "";
+  envWizardTip.value = "";
+  envWizardOpen.value = true;
+}
+
+async function saveEnvWizard() {
+  const m = currentWizardMeta();
+  if (!m || envWizardSaving.value) return;
+  const path = envWizardPath.value.trim();
+  if (!path) {
+    envWizardErr.value = `请填入 ${m.name} 的安装路径`;
+    return;
+  }
+  envWizardSaving.value = true;
+  envWizardErr.value = "";
+  envWizardTip.value = "";
+  try {
+    if (m.id === "qt") {
+      const r = await api.saveQtEnv(path);
+      qtEnv.value = r;
+      envWizardTip.value = `已配置：${r.qtRoot}`;
+    } else {
+      const r = await api.saveExtEnv(m.id, path);
+      if (r.corrected) {
+        envWizardTip.value = `已自动修正路径：实际生效目录为 ${r.root}`;
+      } else {
+        envWizardTip.value = `已配置：${r.root}`;
+      }
+      await envs.refresh();
+    }
+    setTimeout(() => (envWizardOpen.value = false), 600);
+  } catch (e) {
+    envWizardErr.value = errMsg(e);
+  } finally {
+    envWizardSaving.value = false;
+  }
+}
+
+async function openEnvUrl(url: string) {
+  try {
+    await api.openUrl(url);
+  } catch {
+    // 打开失败静默
+  }
+}
+
 const appInfo = ref<{ version: string; platform: string } | null>(null);
 
 // ---------- 应用内自动更新 ----------
@@ -116,6 +201,8 @@ onMounted(() => {
   toolchain.refresh();
   loadUsage();
   void skills.ensure();
+  void envs.refresh();
+  api.getQtEnv().then((r) => (qtEnv.value = r)).catch(() => {});
   api.getAppInfo().then((i) => (appInfo.value = i)).catch(() => {});
 });
 
@@ -217,6 +304,37 @@ async function clearCache() {
     </section>
 
     <section>
+      <h2>🧩 第三方环境引导</h2>
+      <p class="note">
+        编译到 Qt / OpenCV / FFmpeg 代码时会自动检测环境；也可提前在这里配置。
+        所有路径保存到 <code>%APPDATA%/WebToExe/envs.json</code>（Qt 单独存 qt_env.json）。
+      </p>
+      <div class="env-list">
+        <div class="env-row">
+          <span class="er-icon">🖼️</span>
+          <span class="er-main">
+            <span class="er-name">Qt6（GUI 桌面框架）</span>
+            <span class="er-desc">填 Qt 的 MinGW 工具链目录（含 bin/windeployqt.exe）</span>
+          </span>
+          <span class="er-status" :class="{ ok: !!qtEnv }">{{ qtEnv ? "✅ 已配置" : "未配置" }}</span>
+          <button class="btn" @click="openEnvWizard('qt')">{{ qtEnv ? "重新配置" : "配置" }}</button>
+        </div>
+        <div v-for="e in envs.list" :key="e.id" class="env-row">
+          <span class="er-icon">{{ e.id === "opencv" ? "👁️" : "🎬" }}</span>
+          <span class="er-main">
+            <span class="er-name">{{ e.name }}</span>
+            <span class="er-desc">{{ e.hint }}</span>
+            <span v-if="e.root" class="er-path">{{ e.root }}</span>
+          </span>
+          <span class="er-status" :class="{ ok: e.configured }">{{ e.configured ? "✅ 已配置" : "未配置" }}</span>
+          <button class="btn" @click="openEnvWizard(e.id as 'opencv' | 'ffmpeg')">
+            {{ e.configured ? "重新配置" : "配置" }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2>工具链</h2>
       <ToolchainCard />
       <p class="note size">
@@ -269,6 +387,7 @@ async function clearCache() {
     <section v-if="appInfo">
       <h2>关于</h2>
       <p class="dir">WebToExe v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
+      <p class="credit">由 WebToExeLhm（刘洪明）独立开发</p>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
           {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
@@ -300,6 +419,36 @@ async function clearCache() {
           <button class="btn" :disabled="installing" @click="closeUpdate">稍后再说</button>
           <button class="btn primary" :disabled="installing" @click="installUpdate">
             {{ installing ? "安装中…" : "⬇ 下载并安装" }}
+          </button>
+        </div>
+      </div>
+    </div>
+    <!-- 第三方环境配置向导 -->
+    <div v-if="envWizardOpen && currentWizardMeta()" class="env-mask" @click="envWizardOpen = false">
+      <div class="env-modal" @click.stop>
+        <div class="em-title">🧩 配置 {{ currentWizardMeta()?.name }}</div>
+        <div class="em-desc">{{ currentWizardMeta()?.hint }}</div>
+        <div class="em-actions">
+          <button class="btn" @click="openEnvUrl(currentWizardMeta()?.url || '')">
+            {{ currentWizardMeta()?.urlLabel }}
+          </button>
+        </div>
+        <div class="em-field">
+          <label class="em-label">安装路径：</label>
+          <input
+            v-model="envWizardPath"
+            class="em-input"
+            :placeholder="currentWizardMeta()?.placeholder"
+            spellcheck="false"
+            @keyup.enter="saveEnvWizard"
+          />
+          <div v-if="envWizardErr" class="em-err">{{ envWizardErr }}</div>
+          <div v-if="envWizardTip" class="em-tip">{{ envWizardTip }}</div>
+        </div>
+        <div class="em-footer">
+          <button class="btn" :disabled="envWizardSaving" @click="envWizardOpen = false">取消</button>
+          <button class="btn primary" :disabled="envWizardSaving" @click="saveEnvWizard">
+            {{ envWizardSaving ? "校验中…" : "保存并校验" }}
           </button>
         </div>
       </div>
@@ -408,4 +557,41 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .btn.danger { padding: 5px 12px; font-size: 12px; }
 .btn.danger:hover:not(:disabled) { border-color: #e05d5d; color: #ff9c9c; }
 .about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.9; }
+.credit { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+/* 第三方环境引导中心 */
+.env-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.env-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px;
+}
+.er-icon { flex-shrink: 0; }
+.er-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.er-name { font-size: 13px; color: var(--text-main); }
+.er-desc { font-size: 11.5px; color: var(--text-muted); }
+.er-path { font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
+.er-status { font-size: 12px; color: var(--text-muted); flex-shrink: 0; }
+.er-status.ok { color: var(--success); }
+/* 配置向导弹窗 */
+.env-mask {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.env-modal {
+  width: 460px; max-width: 92vw; background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+}
+.em-title { font-size: 14.5px; font-weight: 600; color: var(--text-main); }
+.em-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.8; }
+.em-actions { display: flex; }
+.em-field { display: flex; flex-direction: column; gap: 6px; }
+.em-label { font-size: 12px; color: var(--text-muted); }
+.em-input {
+  font-size: 12.5px; color: var(--text-main); background: var(--bg-base);
+  border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;
+  font-family: Consolas, monospace; outline: none;
+}
+.em-input:focus { border-color: var(--accent); }
+.em-err { font-size: 12px; color: #ff9c9c; }
+.em-tip { font-size: 12px; color: var(--success); }
+.em-footer { display: flex; justify-content: flex-end; gap: 10px; }
 </style>

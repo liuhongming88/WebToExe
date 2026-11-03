@@ -4,6 +4,7 @@ import ConsolePanel from "../chat/ConsolePanel.vue";
 import CodePreview from "../code/CodePreview.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
+import EnvGuideModal from "../workbench/EnvGuideModal.vue";
 </script>
 
 <template>
@@ -21,6 +22,7 @@ import QtEnvModal from "../workbench/QtEnvModal.vue";
       </section>
     </div>
     <QtEnvModal />
+    <EnvGuideModal />
   </div>
 </template>
 

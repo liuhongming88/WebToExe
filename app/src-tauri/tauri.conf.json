@@ -31,6 +31,8 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "WebToExeLhm",
+    "copyright": "Copyright © 2024 WebToExeLhm (刘洪明). All rights reserved.",
     "targets": [
       "nsis"
     ],

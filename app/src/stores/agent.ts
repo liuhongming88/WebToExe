@@ -1007,9 +1007,11 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (stage === "failed" || stage === "canceled") {
-        // 环境缺失（如 Qt 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
-        if (build.done?.code === "MISSING_QT_ENV") {
-          useLogStore().push("SYS", "Qt 环境未配置：已暂停自动托管，请在弹窗中配置后重试", "warn");
+        // 环境缺失（Qt / OpenCV / FFmpeg 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
+        const code = build.done?.code;
+        if (code === "MISSING_QT_ENV" || code === "MISSING_EXT_ENV") {
+          const what = code === "MISSING_QT_ENV" ? "Qt" : "OpenCV / FFmpeg";
+          useLogStore().push("SYS", `${what} 环境未配置：已暂停自动托管，请在弹窗中配置后重试`, "warn");
           this.pause();
           return;
         }

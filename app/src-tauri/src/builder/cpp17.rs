@@ -149,6 +149,48 @@ impl Cpp17Builder {
             None
         };
 
+        // ---- 扩展环境嗅探：OpenCV / FFmpeg 源码引用但未配置则中断，前端弹配置向导 ----
+        let mut opencv_root: Option<PathBuf> = None;
+        let mut ffmpeg_root: Option<PathBuf> = None;
+        for lib in crate::ext_env::detect_ext_libs(&sources) {
+            let configured = crate::ext_env::load_ext_env(lib);
+            match configured {
+                Some(p) => {
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stdout",
+                            "line": format!("检测到 {lib} 工程，使用已配置环境：{}", p.to_string_lossy()),
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    if lib == "opencv" {
+                        opencv_root = Some(p);
+                    } else if lib == "ffmpeg" {
+                        ffmpeg_root = Some(p);
+                    }
+                }
+                None => {
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stderr",
+                            "line": format!("检测到代码使用了 {lib}，但当前未配置该环境"),
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    return Err(AppError::new(
+                        "MISSING_EXT_ENV",
+                        format!("检测到代码使用了 {lib}，但当前未配置环境"),
+                    ));
+                }
+            }
+        }
+
         // ---- checking_toolchain ----
         stage("checking_toolchain", "检查 MinGW 工具链");
         let st = toolchain.status("mingw64-cpp17", manifest);
@@ -170,6 +212,76 @@ impl Cpp17Builder {
         let out_exe = output_dir.join(format!("{}.exe", project_name));
         fs_remove_output(output_dir, &out_exe)?;
 
+        // ---- 创作者署名：生成 version.rc → windres 编译为 .o → 链接进 exe ----
+        // 右键产物属性可见 CompanyName / LegalCopyright（WebToExeLhm）。
+        // windres 与 g++ 同目录（MinGW bin/），失败不阻断构建（仅记日志降级）。
+        let ver_obj = match write_version_rc(&root, &project_name) {
+            Ok(rc) => {
+                let windres = gpp.with_file_name("windres.exe");
+                let obj = root.join("version.o");
+                let r = Command::new(&windres)
+                    .arg(dunce::simplified(&rc))
+                    .arg("-o")
+                    .arg(dunce::simplified(&obj))
+                    .output()
+                    .await;
+                match r {
+                    Ok(o) if o.status.success() && obj.exists() => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stdout",
+                                "line": "已注入创作者版本信息（WebToExeLhm）",
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        Some(obj)
+                    }
+                    Ok(o) => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stderr",
+                                "line": format!("windres 编译 version.rc 失败（忽略，不影响编译）：{}", String::from_utf8_lossy(&o.stderr).trim()),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stderr",
+                                "line": format!("windres 启动失败（忽略，不影响编译）：{e}"),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!("生成 version.rc 失败（忽略，不影响编译）：{}", e.message),
+                        "ts": chrono_ms(),
+                    }),
+                );
+                None
+            }
+        };
+
         let mut cmd = Command::new(&gpp);
         // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
         if qt_root.is_some() {
@@ -187,6 +299,21 @@ impl Cpp17Builder {
             for a in crate::qt::qt_compile_args(qt) {
                 cmd.arg(a);
             }
+        }
+        // OpenCV / FFmpeg：追加对应 Include/Lib 与导入库（-l 必须在源文件之后）
+        if let Some(ocv) = &opencv_root {
+            for a in crate::ext_env::opencv_compile_args(ocv) {
+                cmd.arg(a);
+            }
+        }
+        if let Some(ff) = &ffmpeg_root {
+            for a in crate::ext_env::ffmpeg_compile_args(ff) {
+                cmd.arg(a);
+            }
+        }
+        // 版本信息对象（windres 产物）
+        if let Some(obj) = &ver_obj {
+            cmd.arg(dunce::simplified(obj));
         }
         // Win32 GUI 工程：-mwindows 隐藏控制台黑框，并自动链接 user32/gdi32 等系统库
         if gui {
@@ -320,6 +447,35 @@ impl Cpp17Builder {
             });
         }
 
+        // ---- OpenCV / FFmpeg：DLL 不固定，不自动拷贝，日志指路 ----
+        if opencv_root.is_some() || ffmpeg_root.is_some() {
+            let mut tips: Vec<String> = Vec::new();
+            if let Some(ocv) = &opencv_root {
+                tips.push(format!(
+                    "OpenCV：请把 {}\\x64\\mingw\\bin 下的 DLL 拷贝到 dist/（或把该目录加入 PATH）",
+                    ocv.to_string_lossy()
+                ));
+            }
+            if let Some(ff) = &ffmpeg_root {
+                tips.push(format!(
+                    "FFmpeg：请把 {}\\bin 下的 DLL 拷贝到 dist/（如 avcodec-61.dll）",
+                    ff.to_string_lossy()
+                ));
+            }
+            for t in tips {
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!("依赖提示：{t}"),
+                        "ts": chrono_ms(),
+                    }),
+                );
+            }
+        }
+
         // ---- Qt 工程：windeployqt 自动拷贝运行所需 DLL 到 dist/ ----
         if let Some(qt) = &qt_root {
             stage("collecting", "windeployqt 打包 Qt 依赖");
@@ -410,6 +566,46 @@ fn fs_remove_output(output_dir: &Path, out: &Path) -> Result<(), AppError> {
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }
     Ok(())
+}
+
+/// 生成 version.rc（Windows 版本资源）：把创作者署名刻进产物 exe 的属性页。
+/// 文件名固定 version.rc，放在项目根目录（不覆盖用户代码，构建后保留以便复用）。
+fn write_version_rc(root: &Path, project_name: &str) -> Result<PathBuf, AppError> {
+    let rc = root.join("version.rc");
+    let safe_name = project_name.replace('"', "'");
+    let body = format!(
+        r#"1 VERSIONINFO
+FILEVERSION 4,0,0,0
+PRODUCTVERSION 4,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "WebToExeLhm\0"
+            VALUE "FileDescription", "{safe_name}\0"
+            VALUE "FileVersion", "4.0.0.0\0"
+            VALUE "InternalName", "{safe_name}\0"
+            VALUE "LegalCopyright", "Copyright (C) 2024 WebToExeLhm. All rights reserved.\0"
+            VALUE "OriginalFilename", "{safe_name}.exe\0"
+            VALUE "ProductName", "WebToExe Generated App\0"
+            VALUE "ProductVersion", "4.0.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
+"#
+    );
+    std::fs::write(&rc, body).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(rc)
 }
 
 fn chrono_ms() -> u64 {

@@ -32,6 +32,17 @@ export interface WebSitesPayload {
   sites: WebSiteInfo[];
 }
 
+/** 第三方扩展环境（OpenCV / FFmpeg）引导条目 */
+export interface ExtEnvInfo {
+  id: string;
+  name: string;
+  hint: string;
+  url: string;
+  urlLabel: string;
+  configured: boolean;
+  root?: string;
+}
+
 /** API 兜底生成配置：网页路由全部失败时用该接口直接生成代码 */
 export interface ApiFallbackConfig {
   enabled: boolean;
@@ -398,6 +409,11 @@ export const api = {
   getQtEnv: () => invoke<{ qtRoot: string } | null>("get_qt_env"),
   /** Qt 环境：校验并保存 Qt MinGW 工具链路径（如 C:\Qt\6.5.0\mingw_64） */
   saveQtEnv: (qtRoot: string) => invoke<{ qtRoot: string }>("save_qt_env", { qtRoot }),
+  /** 第三方扩展环境：引导中心列表（OpenCV / FFmpeg） */
+  getExtEnvs: () => invoke<ExtEnvInfo[]>("get_ext_envs"),
+  /** 第三方扩展环境：严格校验并保存（自动修正时返回 corrected） */
+  saveExtEnv: (lib: string, root: string) =>
+    invoke<{ root: string; corrected?: string | null }>("save_ext_env", { lib, root }),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
   /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */

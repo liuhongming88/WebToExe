@@ -6,6 +6,7 @@ mod clipboard_watch;
 mod commands;
 mod error;
 mod events;
+mod ext_env;
 mod model_stats;
 mod security;
 mod skills;
@@ -61,6 +62,8 @@ pub fn run() {
             skills::uninstall_skill,
             qt::get_qt_env,
             qt::save_qt_env,
+            ext_env::get_ext_envs,
+            ext_env::save_ext_env,
             commands::project::read_project_sources,
             commands::project::save_code_history,
             commands::project::list_code_history,
