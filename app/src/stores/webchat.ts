@@ -7,6 +7,7 @@
 // 所以弹窗打开时需显式隐藏子 Webview（挂断后页面状态保留）。
 import { defineStore } from "pinia";
 import { api, errMsg, type WebSiteInfo } from "../api/invoke";
+import { onWebAiBrainReply, onWebAiDom } from "../api/events";
 
 /** 右栏容器（由 RightPanel 挂载时注册） */
 let host: HTMLElement | null = null;
@@ -181,6 +182,66 @@ export const useWebchatStore = defineStore("webchat", {
         boundsTimer = null;
       }
       await this.applyVisibility();
+    },
+
+    /**
+     * 副脑 RPA 问答：代发问题并等待纯文本回复（桥接 web-ai-brain-reply 事件）。
+     * 外层超时 = timeoutMs + 2s 兜底；桥接超时/失败/忙碌都会 reject，由调用方降级。
+     */
+    async brainAsk(prompt: string, timeoutMs = 30000): Promise<string> {
+      if (!this.mounted) throw new Error("网页尚未挂载");
+      return new Promise<string>((resolve, reject) => {
+        let un: (() => void) | null = null;
+        const timer = setTimeout(() => {
+          un?.();
+          reject(new Error("timeout"));
+        }, timeoutMs + 2000);
+        onWebAiBrainReply((p) => {
+          clearTimeout(timer);
+          un?.();
+          if (p.ok && p.text) resolve(p.text);
+          else reject(new Error(p.reason || "failed"));
+        }).then((fn) => (un = fn));
+        api.sendWebBrainPrompt(prompt, timeoutMs).catch((e) => {
+          clearTimeout(timer);
+          un?.();
+          reject(e);
+        });
+      });
+    },
+
+    /** 提取网页精简 DOM（桥接 web-ai-dom 事件），供自愈使用 */
+    async extractDom(timeoutMs = 10000): Promise<string> {
+      if (!this.mounted) throw new Error("网页尚未挂载");
+      return new Promise<string>((resolve, reject) => {
+        let un: (() => void) | null = null;
+        const timer = setTimeout(() => {
+          un?.();
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        onWebAiDom((p) => {
+          clearTimeout(timer);
+          un?.();
+          if (p.dom && p.dom.trim()) resolve(p.dom);
+          else reject(new Error("empty-dom"));
+        }).then((fn) => (un = fn));
+        api.extractWebDom().catch((e) => {
+          clearTimeout(timer);
+          un?.();
+          reject(e);
+        });
+      });
+    },
+
+    /** 自愈重挂载：关闭子 Webview 后重新 attach（新注入的桥接带上修复后的选择器） */
+    async remount(): Promise<string | null> {
+      try {
+        await api.closeWebChat();
+      } catch {
+        // 已关闭则忽略
+      }
+      this.mounted = false;
+      return this.attach();
     },
   },
 });

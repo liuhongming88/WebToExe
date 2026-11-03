@@ -65,6 +65,8 @@ export interface DebateConfig {
 /** 副大脑（本地 OpenAI 兼容网关）配置 */
 export interface BrainConfig {
   enabled: boolean;
+  /** 副脑引擎：rpa（默认，走右侧网页 AI）/ api（OpenAI 兼容网关） */
+  engine: "rpa" | "api";
   baseUrl: string;
   model: string;
   /** 云端网关的 Bearer Key；本地 Ollama 等免 Key 服务留空 */
@@ -414,6 +416,21 @@ export const api = {
   /** 第三方扩展环境：严格校验并保存（自动修正时返回 corrected） */
   saveExtEnv: (lib: string, root: string) =>
     invoke<{ root: string; corrected?: string | null }>("save_ext_env", { lib, root }),
+  /** 副脑 RPA 代发：结果经 web-ai-brain-reply 事件回传 */
+  sendWebBrainPrompt: (prompt: string, timeoutMs?: number) =>
+    invoke<{ ok: boolean }>("send_web_brain_prompt", { prompt, timeoutMs }),
+  /** 自愈：提取网页精简 DOM（web-ai-dom 事件回传） */
+  extractWebDom: () => invoke<{ ok: boolean }>("extract_web_dom"),
+  /** 自愈：关闭右侧网页 webview（下次挂载按新选择器重建） */
+  closeWebChat: () => invoke<{ ok: boolean }>("close_web_chat"),
+  /** 自愈：副脑 API 根据 DOM 推导新选择器并落盘覆盖 */
+  healSelector: (siteId: string, kind: "input" | "reply", dom: string) =>
+    invoke<{ newSelector: string; oldSelector: string }>("heal_selector", { siteId, kind, dom }),
+  /** 副脑扩展包：选择本地 JSON 并解析关键字段 */
+  pickBrainPack: () =>
+    invoke<{ baseUrl: string; model: string; apiKey: string; timeoutMs?: number } | null>(
+      "pick_brain_pack",
+    ),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
   /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */

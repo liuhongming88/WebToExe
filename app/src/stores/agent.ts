@@ -104,6 +104,36 @@ function preReviewPrompt(advice: string): string {
   ].join("\n");
 }
 
+/** 副脑 RPA 通道的 30 秒超时（超时自动降级 API，绝不卡死主流程） */
+const RPA_TIMEOUT_MS = 30000;
+
+/**
+ * 三级降级第 1 级：网页 RPA 副脑问答。
+ * 返回 null 表示该通道不可用或超时（已打黄字警告），调用方继续走 API → 本地正则降级链。
+ */
+async function rpaAsk(instruction: string): Promise<string | null> {
+  let cfg;
+  try {
+    cfg = await api.getBrainConfig();
+  } catch {
+    return null;
+  }
+  if (!cfg.enabled || cfg.engine === "api") return null;
+  const webchat = useWebchatStore();
+  if (!webchat.mounted) return null;
+  try {
+    const text = await webchat.brainAsk(instruction, RPA_TIMEOUT_MS);
+    return text.trim() ? text : null;
+  } catch {
+    useLogStore().push(
+      "BRAIN",
+      "RPA 副脑 30 秒无响应或抓取失败，降级到 API 接口处理",
+      "warn",
+    );
+    return null;
+  }
+}
+
 /**
  * 拆分多段需求：「1. 写个计算器；2. 写个闹钟」→ ["写个计算器", "写个闹钟"]。
  * 支持换行 / ；/ ; 分隔，编号支持 1. 1、1．；无编号时原样返回单条。
@@ -392,6 +422,10 @@ export const useAgentStore = defineStore("agent", {
     sentSeen: false,
     /** 网页确认接收的时间戳（用于统计首字延迟） */
     sentAt: 0,
+    /** 最近一次发给网页的提示词（自愈成功后重发用） */
+    pendingPrompt: "",
+    /** 自愈已尝试过的 站点:类型 组合（防死循环：每站每类最多自愈 1 次） */
+    healTried: {} as Record<string, boolean>,
     /** API 兜底开关（从副大脑配置读取）：网页站点全部失败时用 API 生成 */
     apiFallbackEnabled: false,
     /** 兜底调用进行中，避免重复触发 */
@@ -636,7 +670,9 @@ export const useAgentStore = defineStore("agent", {
           this.acceptSeq = 0; // 新一轮需求：序号由桥接的 sent 事件同步
           try {
             // 平台不再是“传话筒”：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
-            await api.sendWebPrompt(await buildProtocol(text, webchat.currentSite));
+            const protocol = await buildProtocol(text, webchat.currentSite);
+            this.pendingPrompt = protocol; // 自愈成功后重发用
+            await api.sendWebPrompt(protocol);
           } catch (e) {
             lastErr = `发送到 ${name} 失败：${errMsg(e)}`;
             log.push("SYS", lastErr, "err");
@@ -856,6 +892,15 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "[WARN] 未找到回复选择器，启用全页扫描", "warn");
         return;
       }
+      if (p.stage === "reply-selector-fallback") {
+        // 15 秒未匹配到回复容器：大概率网页改版，auto 模式尝试自愈一次
+        log.push("WEB", p.message || "回复容器持续未匹配，已降级全页扫描", "warn");
+        if (this.mode === "auto") {
+          const key = `${useWebchatStore().currentSite}:reply`;
+          if (!this.healTried[key]) void this.tryHeal("reply");
+        }
+        return;
+      }
       if (p.stage === "text-growth") {
         log.push("WEB", p.message || "网页文本持续增长");
         return;
@@ -939,17 +984,31 @@ export const useAgentStore = defineStore("agent", {
             log.push("WEB", "当前站点不可用，继续顺延下一个模型", "warn");
             return;
           }
-          // 所有站点都失败且启用兜底：改用 API 直接生成
-          if (this.apiFallbackEnabled && this.originalRequirement && !this.apiFallbackBusy) {
-            const reason = p.message || "网页输入框不可用";
-            void this.fallbackToApi(this.originalRequirement, reason).then((ok) => {
-              if (!ok) this.stop("failed", `${reason}；API 兜底未成功，请人工接管`);
+          // RPA 自愈：每站点每类一次；成功则原地恢复，失败/已试过走原有兜底
+          const key = `${useWebchatStore().currentSite}:input`;
+          if (!this.healTried[key]) {
+            void this.tryHeal("input").then((healed) => {
+              if (!healed) this.handleInputMissingFinal(p);
             });
             return;
           }
-          this.stop("failed", p.message || "网页输入框不可用，请人工接管");
+          this.handleInputMissingFinal(p);
         }
       }
+    },
+
+    /** 输入框失效的最终兜底：自愈未果后，API 兜底生成或判定失败 */
+    handleInputMissingFinal(p: WebAiStatus) {
+      const log = useLogStore();
+      // 所有站点都失败且启用兜底：改用 API 直接生成
+      if (this.apiFallbackEnabled && this.originalRequirement && !this.apiFallbackBusy) {
+        const reason = p.message || "网页输入框不可用";
+        void this.fallbackToApi(this.originalRequirement, reason).then((ok) => {
+          if (!ok) this.stop("failed", `${reason}；API 兜底未成功，请人工接管`);
+        });
+        return;
+      }
+      this.stop("failed", p.message || "网页输入框不可用，请人工接管");
     },
 
     async applyCode(code: string) {
@@ -1183,7 +1242,10 @@ export const useAgentStore = defineStore("agent", {
             this.round = 0;
             // 切换后用原始需求重新走一轮路由
             void buildProtocol(this.originalRequirement, webchat.currentSite)
-              .then((prompt) => api.sendWebPrompt(prompt))
+              .then((prompt) => {
+                this.pendingPrompt = prompt;
+                return api.sendWebPrompt(prompt);
+              })
               .then((ok) => {
                 if (!ok) log.push("SYS", "切换后发送需求失败", "err");
               });
@@ -1253,6 +1315,22 @@ export const useAgentStore = defineStore("agent", {
         `【代码】\n${code}\n\n【编译报错】\n${detail}`,
       );
       try {
+        // 三级降级第 1 级：RPA 副脑（右侧网页 AI）审查，30s 超时自动降级 API 网关
+        const rpa = await rpaAsk(
+          [
+            "【圆桌辩论 · 编译期审查】以下代码刚编译失败。请审查并按【根因】【修改点】格式输出，不超过 300 字；没有明显问题只回复两个字：通过。",
+            "",
+            "【代码】",
+            code.slice(0, 8000),
+            "",
+            "【编译报错】",
+            detail.slice(0, 4000),
+          ].join("\n"),
+        );
+        if (rpa && rpa.trim()) {
+          log.push("DEBATE", "▼ 审查员（网页 RPA 副脑）的审查意见", "ok", rpa.trim());
+          return rpa.trim();
+        }
         const r = await api.reviewCode(code, detail);
         if (!r.usedBrain || !r.advice.trim()) {
           log.push(
@@ -1305,6 +1383,24 @@ export const useAgentStore = defineStore("agent", {
         code,
       );
       try {
+        // 三级降级第 1 级：RPA 副脑（右侧网页 AI）静态检阅，30s 超时自动降级 API 网关
+        const rpa = await rpaAsk(`${STATIC_REVIEW_NOTE}\n\n【代码】\n${code.slice(0, 10000)}`);
+        if (rpa) {
+          const advice = rpa.trim();
+          if (this.mode !== "auto") return; // 审查期间用户已接管
+          if (isApproval(advice)) {
+            log.push("DEBATE", "审查员（网页 RPA 副脑）检阅通过：无明显问题，直接进入编译", "ok");
+            await this.compileNow(code, bytes);
+            return;
+          }
+          log.push("DEBATE", "▼ 审查员（网页 RPA 副脑）的修改意见（打回重写）", "warn", advice);
+          this.preReviewRounds += 1;
+          this.round += 1;
+          this.taskHadFail = true;
+          this.phase = "cooldown";
+          this.beginCooldown(preReviewPrompt(advice));
+          return;
+        }
         const r = await api.reviewCode(code, STATIC_REVIEW_NOTE);
         const advice = (r.advice ?? "").trim();
         if (this.mode !== "auto") return; // 审查期间用户已接管
@@ -1438,6 +1534,21 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       const rawLines = raw.split("\n").filter((l) => l.trim()).length;
       this.squashing = true;
+      // 三级降级第 1 级：RPA 副脑（右侧网页 AI）压缩，30s 超时自动降级 API → 本地正则
+      const rpa = await rpaAsk(
+        [
+          "你是编译错误分析器。把下面的编译错误压缩成 3~5 行最关键的修复指令：",
+          "每行格式「文件名:行号 → 错误原因 → 怎么改」。不要输出解释和代码块。",
+          "",
+          raw.slice(0, 6000),
+        ].join("\n"),
+      );
+      if (rpa) {
+        this.squashing = false;
+        const lines = rpa.split("\n").filter((l) => l.trim()).length;
+        log.push("SYS", `🧠 副大脑（网页 RPA）已压缩报错（${rawLines} 行 → ${lines} 行）`, "ok");
+        return rpa;
+      }
       try {
         const r = await api.squashErrors(raw);
         const text = (r.text ?? "").trim();
@@ -1504,11 +1615,74 @@ export const useAgentStore = defineStore("agent", {
       this.phase = "waiting";
       this.status = `第 ${this.round} 轮：正在向网页发送修复指令…`;
       try {
+        this.pendingPrompt = prompt; // 自愈成功后重发用
         await api.sendWebPrompt(prompt);
         this.status = `第 ${this.round} 轮：已发送修复指令，等待网页输出…`;
         useLogStore().push("AGENT", `第 ${this.round} 轮：问题已回传网页，等待重写…`);
       } catch (e) {
         this.stop("failed", `发送修复指令失败：${errMsg(e)}`);
+      }
+    },
+
+    /**
+     * RPA 自愈：选择器失效 → 提取精简 DOM → 副脑 API 推导新选择器 → 落盘覆盖 → 重挂载 → 重发。
+     * 防死循环：同一站点同一类型最多自愈 1 次（healTried）；成功返回 true（流程已续走）。
+     */
+    async tryHeal(kind: "input" | "reply"): Promise<boolean> {
+      const log = useLogStore();
+      const webchat = useWebchatStore();
+      const site = webchat.currentSite;
+      const key = `${site}:${kind}`;
+      if (this.healTried[key]) return false;
+      this.healTried[key] = true;
+      const label = kind === "input" ? "输入框" : "回复容器";
+      log.push("WEB", `[RPA_FAILED] ${label}选择器失效，任务暂停，平台启动自愈…`, "err");
+      const savedPhase = this.phase;
+      this.phase = "paused";
+      this.status = `🧠 自愈中：正在请求副脑修复${label}选择器…`;
+      try {
+        // 1. 提取精简 DOM（过滤脚本样式，≤5000 字符）
+        const dom = await webchat.extractDom(10000);
+        // 2. 副脑 API 推导新选择器并落盘覆盖（Rust heal_selector 一步到位）
+        const r = await api.healSelector(site, kind, dom);
+        log.push(
+          "WEB",
+          `[🧠 自愈] 网页发生改版，平台已自动修复选择器：${r.oldSelector || "(未知)"} → ${r.newSelector}`,
+          "ok",
+        );
+        // 3. 关闭并重建子 Webview：新注入的桥接脚本带上修复后的选择器
+        const err = await webchat.remount();
+        if (err) throw new Error(err);
+        this.webReady = false;
+        if (!(await this.waitWebReady())) {
+          throw new Error("重新挂载后桥接未就绪");
+        }
+        if (kind === "reply") {
+          // 回复已生成在页面上：直接强制扫描抓取，不重复提问
+          this.phase = "waiting";
+          this.status = "自愈完成，正在从修复后的网页抓取回复…";
+          await api.forceExtractWebCode();
+          log.push("WEB", "自愈后已重新扫描页面，等待捕获回复", "ok");
+        } else if (this.pendingPrompt) {
+          // 输入框失效意味着原提示词未送达：自愈后重发同一条
+          const prompt = this.pendingPrompt;
+          this.pendingPrompt = "";
+          this.phase = "waiting";
+          this.status = `第 ${this.round} 轮：自愈完成，已重新发送，等待网页输出…`;
+          await api.sendWebPrompt(prompt);
+          log.push("WEB", "自愈后已自动重发提示词，继续等待网页输出", "ok");
+        } else {
+          this.phase = savedPhase === "paused" ? "waiting" : savedPhase;
+        }
+        return true;
+      } catch (e) {
+        log.push(
+          "WEB",
+          `自愈失败：${errMsg(e)}。请手动检查网页是否改版，或在 adapters_override.json 中手动修正选择器`,
+          "err",
+        );
+        this.phase = savedPhase;
+        return false;
       }
     },
 

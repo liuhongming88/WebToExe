@@ -80,6 +80,7 @@ const PRESETS: Preset[] = [
 
 const cfg = reactive<BrainConfig>({
   enabled: false,
+  engine: "rpa",
   baseUrl: "http://127.0.0.1:3000/v1",
   model: "deepseek-chat",
   apiKey: "",
@@ -126,6 +127,25 @@ onMounted(async () => {
     // 读取失败时保留默认值，不影响设置页
   }
 });
+
+/** 导入 JSON 扩展包：填充 baseUrl/model/apiKey/timeoutMs 到主网关表单 */
+async function importBrainPack() {
+  msg.value = "";
+  try {
+    const pack = await api.pickBrainPack();
+    if (!pack) return; // 用户取消
+    cfg.baseUrl = pack.baseUrl;
+    cfg.model = pack.model;
+    cfg.apiKey = pack.apiKey || "";
+    if (pack.timeoutMs) cfg.timeoutMs = pack.timeoutMs;
+    preset.value = "";
+    msg.value = "已导入扩展包配置，请点【保存配置】生效";
+    saved.value = false;
+  } catch (e) {
+    msg.value = errMsg(e);
+    saved.value = false;
+  }
+}
 
 function applyPreset(id: string) {
   const p = PRESETS.find((x) => x.id === id);
@@ -262,6 +282,23 @@ async function testApiFallback() {
       <label class="label" for="brain-enabled">启用副大脑</label>
       <input id="brain-enabled" v-model="cfg.enabled" class="switch" type="checkbox" />
     </div>
+
+    <div class="row">
+      <label class="label">副脑引擎</label>
+      <label class="engine-opt">
+        <input v-model="cfg.engine" type="radio" value="rpa" />
+        网页 RPA（豆包·默认）
+      </label>
+      <label class="engine-opt">
+        <input v-model="cfg.engine" type="radio" value="api" />
+        API 网关
+      </label>
+      <button class="mini" @click="importBrainPack">📦 导入 JSON 扩展包</button>
+    </div>
+    <p class="note engine-note">
+      网页 RPA：借右侧网页 AI 做副脑，30 秒超时；超时/失败自动降级到下方 API 网关，再不行用本地正则。
+      自愈（网页改版自动修选择器）始终走 API 网关。
+    </p>
 
     <div class="row">
       <label class="label" for="brain-preset">预设模板</label>
@@ -425,6 +462,9 @@ select.input { font-family: inherit; }
 .input:focus { outline: none; border-color: var(--accent); }
 .switch { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 .hint { font-size: 11px; color: var(--text-muted); }
+.engine-opt { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-main); cursor: pointer; }
+.engine-opt input { accent-color: var(--accent); cursor: pointer; }
+.engine-note { margin: -4px 0 10px 88px; }
 .note { font-size: 12px; color: var(--text-muted); line-height: 1.7; margin: 4px 0 12px; }
 .divider { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; font-size: 12px; color: var(--text-muted); }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border-color); }

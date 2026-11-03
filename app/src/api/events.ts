@@ -98,6 +98,19 @@ export function onWebAiStatus(cb: (p: WebAiStatus) => void): Promise<() => void>
 export function onWebAiUserPrompt(cb: (p: WebAiUserPrompt) => void): Promise<() => void> {
   return listen<WebAiUserPrompt>("web-ai-user-prompt", (e) => cb(e.payload));
 }
+/** 副脑 RPA 回复（web-ai-brain-reply） */
+export interface WebAiBrainReply {
+  ok: boolean;
+  text?: string;
+  reason?: string;
+}
+export function onWebAiBrainReply(cb: (p: WebAiBrainReply) => void): Promise<() => void> {
+  return listen<WebAiBrainReply>("web-ai-brain-reply", (e) => cb(e.payload));
+}
+/** 网页精简 DOM（web-ai-dom，自愈用） */
+export function onWebAiDom(cb: (p: { dom: string }) => void): Promise<() => void> {
+  return listen<{ dom: string }>("web-ai-dom", (e) => cb(e.payload));
+}
 export function onPackageLog(cb: (p: PackageLog) => void): Promise<() => void> {
   return listen<PackageLog>("package://log", (e) => cb(e.payload));
 }

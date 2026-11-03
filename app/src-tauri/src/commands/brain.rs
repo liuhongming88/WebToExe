@@ -5,6 +5,73 @@ use crate::error::AppError;
 use crate::model_stats::{self, ModelStat, ModelStats};
 use crate::AppState;
 
+/// RPA 自愈：网页改版导致选择器失效时，让副脑 API 从精简 DOM 中找新选择器。
+/// 失败返回 Err（如副脑未配置），前端提示用户手动干预。
+#[tauri::command]
+pub async fn heal_selector(
+    state: tauri::State<'_, AppState>,
+    site_id: String,
+    kind: String,
+    dom: String,
+) -> Result<serde_json::Value, AppError> {
+    if kind != "input" && kind != "reply" {
+        return Err(AppError::new("HEAL_INVALID", "kind 只能是 input / reply"));
+    }
+    let field = if kind == "input" {
+        "input_selector"
+    } else {
+        "reply_selector"
+    };
+    let old = crate::web_sites::effective_selector(&state.adapters, &site_id, field)
+        .unwrap_or_default();
+    let new_selector = brain::heal_selector(&kind, &old, &dom).await?;
+    // 拿到新选择器立即落盘：重新挂载 webview 时 bridge_prelude 自动带上
+    crate::web_sites::save_adapter_override(&site_id, field, &new_selector)?;
+    Ok(serde_json::json!({
+        "newSelector": new_selector,
+        "oldSelector": old,
+    }))
+}
+
+/// 导入副脑 JSON 扩展包：选择本地 .json，读取并宽松解析关键字段后返回给前端表单。
+#[tauri::command]
+pub async fn pick_brain_pack(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("副脑扩展包", &["json"])
+        .blocking_pick_file();
+    let Some(p) = picked else { return Ok(None) };
+    let path = p
+        .into_path()
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let body = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::new("BRAIN_PACK_INVALID", "扩展包读取失败").with_detail(e.to_string()))?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| {
+        AppError::new("BRAIN_PACK_INVALID", "扩展包不是合法 JSON").with_detail(e.to_string())
+    })?;
+    // 宽松取值：兼容 camelCase / snake_case
+    let pick = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| v.get(*k).and_then(|x| x.as_str()).map(str::to_string))
+    };
+    let base_url = pick(&["baseUrl", "base_url"]);
+    let model = pick(&["model"]);
+    if base_url.as_deref().map(str::is_empty).unwrap_or(true) || model.as_deref().map(str::is_empty).unwrap_or(true) {
+        return Err(AppError::new(
+            "BRAIN_PACK_INVALID",
+            "扩展包缺少必填字段 baseUrl / model",
+        ));
+    }
+    Ok(Some(serde_json::json!({
+        "baseUrl": base_url,
+        "model": model,
+        "apiKey": pick(&["apiKey", "api_key"]).unwrap_or_default(),
+        "timeoutMs": v.get("timeoutMs").and_then(|x| x.as_u64()),
+    })))
+}
+
 #[tauri::command]
 pub fn get_brain_config() -> BrainConfig {
     brain::load_config()

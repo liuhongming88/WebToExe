@@ -1376,13 +1376,124 @@
 
   // ---------- 启动 ----------
 
+  // ---------- 副脑 RPA 问答（三级降级第 1 级） ----------
+  let brainBusy = false;
+
+  /** askBrain(prompt, timeoutMs)：代发副脑问题，收集纯文本新回复。
+   *  结果经 web-ai-brain-reply 事件回传 { ok, text?, reason? }；前端配 30s 超时降级。 */
+  function askBrain(prompt, timeoutMs) {
+    if (brainBusy) {
+      emit("web-ai-brain-reply", { ok: false, reason: "busy" });
+      return;
+    }
+    const text = String(prompt == null ? "" : prompt).trim();
+    if (!text) {
+      emit("web-ai-brain-reply", { ok: false, reason: "empty" });
+      return;
+    }
+    brainBusy = true;
+    const deadline = Date.now() + (timeoutMs || 30000);
+    const baseline = replyText();
+    let candidate = "";
+    let stableAt = 0;
+    let timer = null;
+    function finish(ok, value, reason) {
+      if (!brainBusy) return;
+      brainBusy = false;
+      if (timer) clearInterval(timer);
+      if (ok) {
+        emit("web-ai-brain-reply", { ok: true, text: String(value || "").slice(0, 8000) });
+      } else {
+        emit("web-ai-brain-reply", { ok: false, reason: reason || "failed" });
+      }
+    }
+    try {
+      sendPrompt(text);
+    } catch (e) {
+      brainBusy = false;
+      emit("web-ai-brain-reply", { ok: false, reason: "send:" + (e && e.message ? e.message : e) });
+      return;
+    }
+    timer = setInterval(function () {
+      if (Date.now() > deadline) {
+        finish(false, null, "timeout");
+        return;
+      }
+      const t = replyText();
+      if (!t) { candidate = ""; stableAt = 0; return; }
+      // 新回复：同容器追加则取增量，新容器则取整段
+      let fresh = "";
+      if (baseline && t.indexOf(baseline) === 0 && t.length > baseline.length + 4) {
+        fresh = t.slice(baseline.length);
+      } else if (t !== baseline && t.trim().length >= 4) {
+        fresh = t;
+      }
+      if (!fresh) { candidate = ""; stableAt = 0; return; }
+      if (fresh === candidate) {
+        if (!stableAt) stableAt = Date.now();
+        // 静默 1.5 秒视为输出结束
+        if (Date.now() - stableAt >= 1500) finish(true, fresh.trim());
+        return;
+      }
+      candidate = fresh;
+      stableAt = 0;
+    }, 500);
+  }
+
+  // ---------- 自愈：精简 DOM 提取（过滤脚本样式，≤5000 字符） ----------
+  function extractDom() {
+    const MAX = 5000;
+    const KEEP = ["id", "class", "placeholder", "type", "role", "aria-label", "contenteditable"];
+    const SKIP = { script: 1, style: 1, svg: 1, noscript: 1, link: 1, meta: 1 };
+    const out = [];
+    let size = 0;
+    function walk(el, depth) {
+      if (size > MAX || depth > 6 || !el || el.nodeType !== 1) return;
+      const tag = el.tagName.toLowerCase();
+      if (SKIP[tag]) return;
+      let attrs = "";
+      for (const a of KEEP) {
+        const v = el.getAttribute && el.getAttribute(a);
+        if (v) attrs += " " + a + '="' + String(v).slice(0, 60) + '"';
+      }
+      const pad = "  ".repeat(depth);
+      const kids = el.children ? Array.prototype.slice.call(el.children) : [];
+      if (!kids.length) {
+        const txt = String(el.innerText || "").trim().slice(0, 40);
+        const line = pad + "<" + tag + attrs + ">" + txt + "</" + tag + ">";
+        out.push(line); size += line.length;
+        return;
+      }
+      const open = pad + "<" + tag + attrs + ">";
+      out.push(open); size += open.length;
+      for (const k of kids) walk(k, depth + 1);
+      const close = pad + "</" + tag + ">";
+      out.push(close); size += close.length;
+    }
+    walk(document.body || document.documentElement, 0);
+    let s = out.join("\n");
+    if (s.length > MAX) s = s.slice(0, MAX) + "\n<!-- truncated -->";
+    return s;
+  }
+
+  /** reportDom()：提取精简 DOM 并经 web-ai-dom 事件回传（eval 无法回传值，走事件）。 */
+  function reportDom() {
+    let dom = "";
+    try { dom = extractDom(); } catch (e) { /* ignore */ }
+    emit("web-ai-dom", { dom: dom });
+  }
+
   window.__WTE_BRIDGE__ = {
-    version: 3,
+    version: 4,
     sendPrompt: sendPrompt,
     sendPromptParts: sendPromptParts,
     sendPromptWithFile: sendPromptWithFile,
     /** 截图转代码：图片附件注入 + 自动发送指令 */
     sendImagePrompt: sendImagePrompt,
+    /** 副脑 RPA 问答：代发问题并回传纯文本回复（web-ai-brain-reply 事件） */
+    askBrain: askBrain,
+    /** 自愈：提取精简 DOM 并回传（web-ai-dom 事件） */
+    reportDom: reportDom,
     /** 手动/超时兜底：立即全页扫描代码块并回传（web-ai-code 事件） */
     forceExtract: forceExtract,
     emit: emit,

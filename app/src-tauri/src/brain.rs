@@ -93,6 +93,9 @@ impl Default for DebateConfig {
 #[serde(rename_all = "camelCase")]
 pub struct BrainConfig {
     pub enabled: bool,
+    /// 副脑引擎：rpa（默认，走右侧网页 AI，30s 超时）/ api（OpenAI 兼容网关）
+    #[serde(default = "default_brain_engine")]
+    pub engine: String,
     pub base_url: String,
     pub model: String,
     /// 云端网关的 Bearer Key；本地 Ollama 等免 Key 服务留空即可
@@ -115,10 +118,15 @@ fn default_timeout_ms() -> u64 {
     DEFAULT_TIMEOUT_MS
 }
 
+fn default_brain_engine() -> String {
+    "rpa".to_string()
+}
+
 impl Default for BrainConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            engine: default_brain_engine(),
             base_url: DEFAULT_BASE_URL.to_string(),
             model: DEFAULT_MODEL.to_string(),
             api_key: String::new(),
@@ -377,6 +385,66 @@ async fn squash_with_config(cfg: &BrainConfig, raw: &str) -> SquashOutcome {
     }
 }
 
+// ---------- RPA 自愈：网页改版时让副脑 API 修复选择器 ----------
+
+const HEAL_SYSTEM: &str = "你是 Web 前端专家。用户会给你一段网页的精简 DOM 树和一个失效的 CSS 选择器。\
+请从 DOM 中找出最可能匹配目标元素的新 CSS 选择器（优先稳定特征：id、placeholder、aria-label、data-*、标签类型；\
+避免使用容易变化的层级下标如 :nth-child）。\
+只输出一行 JSON：{\"new_selector\": \"...\"}，不要输出解释、不要使用代码块。";
+
+/// 自愈问答：把精简 DOM + 失效选择器发给副脑 API，解析返回的新选择器。
+/// 必须走 API 通道（此时 RPA 网页已失效）；副脑未启用/未配置时返回 Err，前端提示手动干预。
+pub async fn heal_selector(kind: &str, old_selector: &str, dom: &str) -> Result<String, AppError> {
+    let cfg = load_config();
+    if !cfg.enabled || cfg.base_url.trim().is_empty() {
+        return Err(AppError::new(
+            "BRAIN_DISABLED",
+            "副脑 API 未配置，无法自愈：请在设置页填入网关地址与 Key",
+        ));
+    }
+    let target = if kind == "input" {
+        "聊天输入框（textarea / input / contenteditable 元素）"
+    } else {
+        "AI 回复消息容器（承载模型回复文本的列表项或气泡）"
+    };
+    let user = format!(
+        "目标元素：{target}\n失效选择器：{}\n\n精简 DOM：\n{}",
+        if old_selector.trim().is_empty() {
+            "(未知)"
+        } else {
+            old_selector
+        },
+        clip_chars(dom, 5000)
+    );
+    let text = chat(&cfg, HEAL_SYSTEM, &user, 200).await?;
+    parse_new_selector(&text)
+}
+
+/// 从副脑回复中提取 {"new_selector": "..."}；容错掉代码块围栏与前后解释文字。
+fn parse_new_selector(text: &str) -> Result<String, AppError> {
+    let start = text
+        .find('{')
+        .ok_or_else(|| AppError::new("HEAL_PARSE", "副脑未返回 JSON，自愈失败"))?;
+    let end = text
+        .rfind('}')
+        .ok_or_else(|| AppError::new("HEAL_PARSE", "副脑返回的 JSON 不完整，自愈失败"))?;
+    if end <= start {
+        return Err(AppError::new("HEAL_PARSE", "副脑返回的 JSON 不完整，自愈失败"));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text[start..=end])
+        .map_err(|e| AppError::new("HEAL_PARSE", "副脑返回的 JSON 无法解析").with_detail(e.to_string()))?;
+    let sel = v
+        .get("new_selector")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::new("HEAL_PARSE", "副脑返回的 JSON 缺少 new_selector 字段"))?;
+    if sel.len() > 300 || sel.contains('\n') || sel.contains('\r') {
+        return Err(AppError::new("HEAL_PARSE", "副脑返回的选择器不合法（过长或含换行）"));
+    }
+    Ok(sel.to_string())
+}
+
 /// 向 OpenAI 兼容网关发起一次 `chat/completions` 请求（非流式）。
 ///
 /// 国内接口（智谱 / DeepSeek / 硅基流动等）默认直连：即使系统设置了 HTTP(S)_PROXY
@@ -599,6 +667,7 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
 
     let api_cfg = BrainConfig {
         enabled: true,
+        engine: default_brain_engine(),
         base_url: base,
         model: model.clone(),
         api_key: fb.api_key,
@@ -1406,5 +1475,37 @@ mod tests {
             Some("#include <iostream>\nint main(){return 0;}")
         );
         assert!(extract_cpp("抱歉，我无法完成这个请求。").is_none());
+    }
+
+    /// 自愈解析：容忍代码块围栏和前后解释文字，只认 new_selector 字段。
+    #[test]
+    fn parse_new_selector_accepts_fenced_json() {
+        let raw = "分析完毕：\n```json\n{\"new_selector\": \"textarea.chat-input\"}\n```\n希望对你有帮助。";
+        assert_eq!(
+            parse_new_selector(raw).unwrap(),
+            "textarea.chat-input"
+        );
+        // 纯 JSON 也能解析
+        assert_eq!(
+            parse_new_selector("{\"new_selector\":\"div[contenteditable=true]\"}").unwrap(),
+            "div[contenteditable=true]"
+        );
+    }
+
+    /// 自愈解析：缺字段、非 JSON、选择器含换行都要拒绝（防注入脚本）。
+    #[test]
+    fn parse_new_selector_rejects_invalid() {
+        assert!(parse_new_selector("没有找到合适的选择器").is_err());
+        assert!(parse_new_selector("{\"selector\":\"textarea\"}").is_err());
+        assert!(parse_new_selector("{\"new_selector\":\"\"}").is_err());
+        assert!(parse_new_selector("{\"new_selector\":\"a\nb\"}").is_err());
+    }
+
+    /// 旧版 brain.json 没有 engine 字段时默认 rpa（向后兼容）。
+    #[test]
+    fn brain_config_without_engine_defaults_rpa() {
+        let raw = r#"{"enabled":true,"baseUrl":"http://127.0.0.1:3000/v1","model":"deepseek-chat"}"#;
+        let cfg: BrainConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.engine, "rpa");
     }
 }

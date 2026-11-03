@@ -707,8 +707,66 @@ pub async fn send_web_image(
     }))
 }
 
-/// force_extract_web_code() -> { ok }
-///
+/// send_web_brain_prompt(prompt, timeoutMs) -> { ok }
+/// 副脑 RPA 代发：把问题送入网页 AI 并等待纯文本回复（结果经 web-ai-brain-reply 事件回传）。
+/// 前端配合 30s 超时实现「RPA → API → 本地正则」三级降级。
+#[tauri::command]
+pub async fn send_web_brain_prompt(
+    app: tauri::AppHandle,
+    prompt: String,
+    timeout_ms: Option<u32>,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
+        AppError::internal().with_detail("网页尚未加载，请先挂载网页对话")
+    })?;
+    let json = serde_json::to_string(&prompt)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let ms = timeout_ms.unwrap_or(30000);
+    let script =
+        format!("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.askBrain({json}, {ms});");
+    web.eval(&script)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 提取网页精简 DOM（≤5000 字符），经 web-ai-dom 事件回传；供 RPA 自愈使用。
+#[tauri::command]
+pub async fn extract_web_dom(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
+        AppError::internal().with_detail("网页尚未加载，请先挂载网页对话")
+    })?;
+    web.eval("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.reportDom();")
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 关闭右侧网页 webview（自愈重挂载用）：下次 mount_web_chat 会按最新选择器配置重建。
+#[tauri::command]
+pub async fn close_web_chat(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
+        web.close()
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 自愈选择器落盘：校验白名单后写入 adapters_override.json。
+#[tauri::command]
+pub fn save_adapter_override(
+    site_id: String,
+    field: String,
+    value: String,
+) -> Result<serde_json::Value, AppError> {
+    crate::web_sites::save_adapter_override(&site_id, &field, &value)?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 /// 手动兜底：让网页桥接立即全页扫描 `pre/code`，把最底部的代码块通过
 /// `web-ai-code` 事件回传。桥接未注入时同样发一条 `web-ai-status` 让左侧报错。
 #[tauri::command]

@@ -7,9 +7,74 @@
 
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 const ADAPTERS_JSON: &str = include_str!("../resources/adapters.json");
+
+/// 自愈覆盖层文件：%APPDATA%/WebToExe/adapters_override.json
+/// 结构：{ "doubao": { "input_selector": "...", "reply_selector": "...", "send_selector": "..." } }
+fn overrides_path() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("adapters_override.json")
+}
+
+/// 自愈允许覆盖的选择器字段白名单
+const OVERRIDABLE_FIELDS: [&str; 3] = ["input_selector", "send_selector", "reply_selector"];
+
+/// 读取覆盖层（文件缺失/损坏视为空覆盖）
+fn load_overrides() -> HashMap<String, HashMap<String, String>> {
+    let Ok(body) = std::fs::read_to_string(overrides_path()) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&body).unwrap_or_default()
+}
+
+/// 把覆盖层叠加到站点副本上（仅白名单字段、非空值生效）
+fn apply_overrides(site: &mut SiteAdapter, ovr: &HashMap<String, String>) {
+    for (field, value) in ovr {
+        if value.trim().is_empty() {
+            continue;
+        }
+        match field.as_str() {
+            "input_selector" => site.input_selector = value.clone(),
+            "send_selector" => site.send_selector = value.clone(),
+            "reply_selector" => site.reply_selector = value.clone(),
+            _ => {}
+        }
+    }
+}
+
+/// 自愈成功后写入覆盖层（下次启动/重新挂载自动生效）。
+/// 校验：字段必须在白名单内；选择器非空、≤300 字符、不含换行（防脚本注入）。
+pub fn save_adapter_override(site_id: &str, field: &str, value: &str) -> Result<(), AppError> {
+    if !OVERRIDABLE_FIELDS.contains(&field) {
+        return Err(AppError::new("HEAL_INVALID", "该字段不允许覆盖"));
+    }
+    let v = value.trim();
+    if v.is_empty() || v.len() > 300 || v.contains('\n') || v.contains('\r') {
+        return Err(AppError::new("HEAL_INVALID", "选择器不合法（为空、过长或含换行）"));
+    }
+    let mut ovr = load_overrides();
+    ovr.entry(site_id.to_string())
+        .or_default()
+        .insert(field.to_string(), v.to_string());
+    let body = serde_json::to_string_pretty(&ovr)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(overrides_path(), body)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(())
+}
+
+/// 查询站点当前生效的选择器（内置值 + 覆盖层），供自愈提示与调试。
+pub fn effective_selector(adapters: &Adapters, site_id: &str, field: &str) -> Option<String> {
+    let site = adapters.resolve(Some(site_id)).ok()?;
+    Some(match field {
+        "input_selector" => site.input_selector,
+        "send_selector" => site.send_selector,
+        "reply_selector" => site.reply_selector,
+        _ => return None,
+    })
+}
 
 /// 单个站点的适配规则（字段名与 adapters.json 保持一致，使用 snake_case）。
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -111,12 +176,22 @@ impl Adapters {
     }
 
     /// 按 id 取站点；id 为空时回退到 defaultSite。
-    pub fn resolve(&self, id: Option<&str>) -> Result<&SiteAdapter, AppError> {
+    /// 当前生效的站点适配器（内置值 + 自愈覆盖层，返回 owned 副本）。
+    pub fn resolve(&self, id: Option<&str>) -> Result<SiteAdapter, AppError> {
         let target = id.filter(|v| !v.trim().is_empty()).unwrap_or(&self.default_site);
-        self.sites.iter().find(|s| s.id == target).ok_or_else(|| {
-            AppError::new("WEB_SITES_INVALID", "未找到对应的网页站点")
-                .with_detail(format!("未知站点 id: {target}"))
-        })
+        let mut site = self
+            .sites
+            .iter()
+            .find(|s| s.id == target)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::new("WEB_SITES_INVALID", "未找到对应的网页站点")
+                    .with_detail(format!("未知站点 id: {target}"))
+            })?;
+        if let Some(ovr) = load_overrides().get(&site.id) {
+            apply_overrides(&mut site, ovr);
+        }
+        Ok(site)
     }
 
     /// 前端站点清单（保持 adapters.json 中的顺序）。
@@ -136,9 +211,16 @@ impl Adapters {
             .collect()
     }
 
-    /// 注入到网页窗口的初始化脚本前缀。
+    /// 注入到网页窗口的初始化脚本前缀（已叠加自愈覆盖层）。
     pub fn bridge_prelude(&self) -> String {
-        let json = serde_json::to_string(self).unwrap_or_else(|_| "{\"sites\":[]}".to_string());
+        let mut merged = self.clone();
+        let ovr = load_overrides();
+        for site in &mut merged.sites {
+            if let Some(o) = ovr.get(&site.id) {
+                apply_overrides(site, o);
+            }
+        }
+        let json = serde_json::to_string(&merged).unwrap_or_else(|_| "{\"sites\":[]}".to_string());
         format!("window.__WTE_ADAPTERS__ = {json};")
     }
 }
@@ -172,5 +254,26 @@ mod tests {
         assert_eq!(voice.len(), 1, "语音首选站点应唯一");
         assert_eq!(voice[0].id, "doubao");
         assert!(voice[0].strengths.iter().any(|s| s.contains("语音")));
+    }
+
+    /// 自愈覆盖层只叠加白名单字段，空值与未知字段一律忽略。
+    #[test]
+    fn override_overlay_only_touches_whitelisted_fields() {
+        let mut site = Adapters::builtin()
+            .unwrap()
+            .resolve(Some("doubao"))
+            .unwrap();
+        let original_input = site.input_selector.clone();
+        let original_reply = site.reply_selector.clone();
+        let original_url = site.url.clone();
+        let mut ovr = HashMap::new();
+        ovr.insert("input_selector".to_string(), "textarea.new-class".to_string());
+        ovr.insert("reply_selector".to_string(), "   ".to_string()); // 空值不生效
+        ovr.insert("url".to_string(), "https://evil.example.com".to_string()); // 非白名单
+        apply_overrides(&mut site, &ovr);
+        assert_eq!(site.input_selector, "textarea.new-class");
+        assert_eq!(site.reply_selector, original_reply); // 未被空值覆盖
+        assert_eq!(site.url, original_url, "url 不得被覆盖");
+        assert_ne!(original_input, site.input_selector);
     }
 }
