@@ -1339,6 +1339,41 @@
     }
   }
 
+  /**
+   * 截图转代码：把本地图片（base64）构造为 File 注入网页的 input[type=file]，
+   * 附件进入网页后自动发送一句指令，让多模态 AI 参考图片写程序。
+   */
+  function sendImagePrompt(base64, mime, fileName, prompt) {
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+    const target = inputs.filter(function (x) { return !x.disabled; })[0] || null;
+    if (!target) {
+      status("upload-unavailable", "网页没有文件入口，图片未能附加（该站点可能不支持图片上传）");
+      return false;
+    }
+    try {
+      const bin = atob(String(base64 || ""));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], String(fileName || "screenshot.png"), { type: mime || "image/png" }));
+      target.files = dt.files;
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!target.files || target.files.length === 0) {
+        status("upload-failed", "图片未进入网页附件框");
+        return false;
+      }
+      status("file-attached", "已附加图片：" + String(fileName || "screenshot.png"));
+      setTimeout(function () {
+        sendPrompt(String(prompt || "请参考这张图片，帮我写出对应的程序。"));
+      }, 1200);
+      return true;
+    } catch (e) {
+      status("upload-failed", "附加图片失败：" + (e && e.message ? e.message : e));
+      return false;
+    }
+  }
+
   // ---------- 启动 ----------
 
   window.__WTE_BRIDGE__ = {
@@ -1346,6 +1381,8 @@
     sendPrompt: sendPrompt,
     sendPromptParts: sendPromptParts,
     sendPromptWithFile: sendPromptWithFile,
+    /** 截图转代码：图片附件注入 + 自动发送指令 */
+    sendImagePrompt: sendImagePrompt,
     /** 手动/超时兜底：立即全页扫描代码块并回传（web-ai-code 事件） */
     forceExtract: forceExtract,
     emit: emit,

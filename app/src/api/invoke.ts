@@ -384,6 +384,14 @@ export const api = {
       "send_web_prompt",
       { text },
     ),
+  /** 截图转代码：弹出文件对话框选择本地图片；取消返回 null */
+  pickImage: () => invoke<string | null>("pick_image"),
+  /** 截图转代码：把本地图片经 RPA 注入网页附件框并自动发送指令 */
+  sendWebImage: (imagePath: string, prompt?: string) =>
+    invoke<{ ok: boolean; fileName: string; bytes: number }>("send_web_image", {
+      imagePath,
+      prompt: prompt ?? null,
+    }),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
   /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */

@@ -88,6 +88,8 @@ pub fn run() {
             commands::app::set_web_chat_bounds,
             commands::app::set_web_chat_visible,
             commands::app::send_web_prompt,
+            commands::app::pick_image,
+            commands::app::send_web_image,
             commands::app::force_extract_web_code,
             clipboard_watch::read_clipboard_code,
             commands::brain::get_brain_config,

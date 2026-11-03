@@ -4957,6 +4957,7 @@ dependencies = [
 name = "web-to-exe"
 version = "3.5.0"
 dependencies = [
+ "base64 0.22.1",
  "clipboard-win",
  "dirs 6.0.0",
  "dunce",

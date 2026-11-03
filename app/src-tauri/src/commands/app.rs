@@ -614,6 +614,86 @@ pub async fn send_web_prompt(
     Ok(serde_json::json!({ "ok": true, "mode": "direct", "chars": chars }))
 }
 
+/// pick_image() -> Option<String>
+///
+/// 截图转代码：弹出文件对话框选择本地图片（png/jpg/jpeg/webp/gif/bmp），取消返回 None。
+#[tauri::command]
+pub async fn pick_image(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok());
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+/// send_web_image(image_path, prompt) -> { ok, file_name, bytes }
+///
+/// 截图转代码：读取本地图片 → base64 → 桥接脚本把图片注入网页 input[type=file]，
+/// 附件就位后自动发送 prompt（默认「请参考这张图片，帮我写出对应的程序。」）。
+/// 图片大小限制 20 MB，防止 eval 脚本过长拖垮子 Webview。
+#[tauri::command]
+pub async fn send_web_image(
+    app: tauri::AppHandle,
+    image_path: String,
+    prompt: Option<String>,
+) -> Result<serde_json::Value, AppError> {
+    use base64::Engine;
+    use tauri::Manager;
+
+    let path = std::path::PathBuf::from(&image_path);
+    let bytes = std::fs::read(&path).map_err(|e| {
+        AppError::new("IMAGE_IO", format!("无法读取图片：{e}"))
+    })?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(AppError::new("IMAGE_TOO_LARGE", "图片超过 20 MB，请先压缩再上传"));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("screenshot.png")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
+        AppError::internal().with_detail("网页尚未加载，请先切换到「网页对话」标签")
+    })?;
+    let prompt = prompt
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| "请参考这张图片，帮我写出对应的程序。".to_string());
+    let script = format!(
+        "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendImagePrompt({}, {}, {}, {});",
+        serde_json::to_string(&b64).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        serde_json::to_string(mime).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        serde_json::to_string(&file_name)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        serde_json::to_string(&prompt)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+    );
+    web.eval(&script)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "fileName": file_name,
+        "bytes": bytes.len(),
+    }))
+}
+
 /// force_extract_web_code() -> { ok }
 ///
 /// 手动兜底：让网页桥接立即全页扫描 `pre/code`，把最底部的代码块通过

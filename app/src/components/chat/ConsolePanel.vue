@@ -45,6 +45,35 @@ function tagLabel(tag: string): string {
   return TAG_LABELS[tag] ?? tag;
 }
 
+/** 截图转代码：选本地图片 → RPA 注入网页附件框 → 自动发送「参考图片写程序」指令 */
+const shotBusy = ref(false);
+async function pickAndSendImage() {
+  if (shotBusy.value) return;
+  shotBusy.value = true;
+  try {
+    const path = await api.pickImage();
+    if (!path) return; // 用户取消
+    // 确保右侧网页已挂载
+    if (!webchat.mounted) {
+      const err = await webchat.attach();
+      if (err) {
+        log.push("SYS", `网页尚未挂载，无法上传图片：${err}`, "err");
+        return;
+      }
+    }
+    const r = await api.sendWebImage(path, "请参考这张图片，帮我写出对应的程序。");
+    log.push(
+      "WEB",
+      `📸 已把图片上传到网页（${r.fileName}，${(r.bytes / 1024).toFixed(0)} KB），指令已自动发送`,
+      "ok",
+    );
+  } catch (e) {
+    log.push("SYS", `截图上传失败：${errMsg(e)}`, "err");
+  } finally {
+    shotBusy.value = false;
+  }
+}
+
 /** 平台输入框：编号多段需求自动排队；队列运行中发送则追加到队尾 */
 async function dispatch() {
   if (!canSend.value) return;
@@ -377,6 +406,14 @@ onUnmounted(() => {
 
     <div class="composer">
       <span v-if="voiceSite" class="voice-tag" title="当前站点支持语音输入">🎙️ 语音首选</span>
+      <button
+        class="btn shot"
+        :disabled="shotBusy"
+        title="截图转代码：选择本地图片（Win+Shift+S 截图后可直接保存再选），自动上传到右侧网页并让 AI 参考图片写程序"
+        @click="pickAndSendImage"
+      >
+        {{ shotBusy ? "⏳" : "📸" }}
+      </button>
       <textarea
         v-model="draft"
         class="draft"
@@ -520,6 +557,11 @@ onUnmounted(() => {
 .composer {
   flex-shrink: 0; display: flex; align-items: flex-end; gap: 8px;
   padding: 8px 12px; border-top: 1px solid var(--border-color); background: var(--bg-panel);
+}
+/* 📸 截图转代码按钮：与发送按钮同高，图标单行不换行 */
+.btn.shot {
+  flex-shrink: 0; height: 36px; width: 40px; padding: 0; font-size: 16px; line-height: 1;
+  white-space: nowrap;
 }
 .draft {
   flex: 1; min-width: 0; min-height: 36px; max-height: 96px; resize: none; overflow-y: auto;
