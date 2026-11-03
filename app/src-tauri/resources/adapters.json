@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "defaultSite": "deepseek",
+  "sites": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "category": "主力",
+      "description": "复杂逻辑、算法实现与 C++ 主生成站点",
+      "strengths": ["代码纯逻辑", "长文本", "报错修复"],
+      "voice_preferred": false,
+      "url": "https://chat.deepseek.com/",
+      "hosts": ["chat.deepseek.com", "deepseek.com"],
+      "max_input_chars": 2000,
+      "input_selector": "textarea[aria-label*='发送'], textarea[aria-label*='DeepSeek'], textarea[placeholder*='发送'], textarea[placeholder*='输入'], textarea#chat-input, textarea",
+      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit']",
+      "reply_selector": "div.ds-markdown, div[class*='markdown'], article"
+    },
+
+    {
+      "id": "doubao",
+      "name": "豆包",
+      "category": "字节系 通用",
+      "description": "字节跳动豆包网页版：语音输入、实时对话与快速响应",
+      "strengths": ["语音交互", "快速响应", "创意"],
+      "voice_preferred": true,
+      "url": "https://www.doubao.com/chat/",
+      "hosts": ["www.doubao.com", "doubao.com"],
+      "max_input_chars": 2000,
+      "input_selector": "textarea, textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea[placeholder*='发消息'], div[contenteditable='true']",
+      "send_selector": "button[aria-label*='发送'], button[title*='发送'], button[type='submit'], [class*='send']",
+      "reply_selector": "div[data-testid*='receive-message'], div[class*='receive-message'], div[class*='message-content'], div[class*='markdown-body'], div[class*='markdown'], pre"
+    },
+    {
+      "id": "tongyi",
+      "name": "通义千问",
+      "category": "备用",
+      "description": "网页界面、交互原型与前端样式生成",
+      "strengths": ["界面原型", "前端样式", "中文表达"],
+      "voice_preferred": false,
+      "url": "https://tongyi.aliyun.com/qianwen/",
+      "hosts": ["tongyi.aliyun.com", "www.tongyi.com", "tongyi.com"],
+      "max_input_chars": 2000,
+      "input_selector": "textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea, div[contenteditable='true']",
+      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[type='submit'], [class*='send']",
+      "reply_selector": "div[class*='markdown'], div[class*='answer'], div[class*='message'], article"
+    }
+  ]
+}

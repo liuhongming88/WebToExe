@@ -1,0 +1,711 @@
+//! 构建相关命令。
+
+use crate::builder::{Cpp17Builder, PythonBuilder};
+use crate::error::AppError;
+use crate::toolchain::ToolchainManager;
+use crate::AppState;
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::Manager;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStart {
+    pub build_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SimpleOk {
+    pub ok: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAsResult {
+    pub saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+    /// 是否检测到交互提示（「请输入」「按 1」等）
+    pub interactive: bool,
+    /// 是否已自动写入预设输入 / 回车
+    pub input_sent: bool,
+    /// 异常秒退：退出码 0、运行不足 0.5 秒且没有任何 stdout（通常缺少主循环）
+    pub instant_exit: bool,
+}
+
+/// 读取管道分片并实时推给主循环（探针 / 测试用例共用）。
+async fn probe_pump<R>(
+    r: Option<R>,
+    tag: &'static str,
+    tx: tokio::sync::mpsc::UnboundedSender<(&'static str, String)>,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let Some(mut stream) = r else { return };
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if tx
+                    .send((tag, String::from_utf8_lossy(&buf[..n]).to_string()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// AI 自动测试用例（模块三）：由副大脑根据源码生成。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestCase {
+    pub input: String,
+    pub expected_output: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseResult {
+    pub input: String,
+    pub expected_output: String,
+    pub actual_output: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stderr: String,
+    pub passed: bool,
+    pub timed_out: bool,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestSuiteResult {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub cases: Vec<CaseResult>,
+}
+
+/// 归一化输出：统一 CRLF、去掉每行尾空白与首尾空行。
+fn normalize_output(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .lines()
+        .map(|l| l.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// 判定输出是否符合期望：按行窗口比对（允许程序额外打印提示语），
+/// 避免直接用 contains 造成「提示语里刚好出现数字」的误判。
+fn output_matches(actual: &str, expected: &str) -> bool {
+    let actual_norm = normalize_output(actual);
+    let expected_norm = normalize_output(expected);
+    let a: Vec<&str> = actual_norm
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let e: Vec<&str> = expected_norm
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if e.is_empty() || a.len() < e.len() {
+        return false;
+    }
+    a.windows(e.len()).any(|w| w == e.as_slice())
+}
+
+/// run_test_cases({ path, cases, timeoutMs? }) -> 逐条运行并比对 stdout
+///
+/// 每条用例独立启动进程，立即写入 stdin 后关闭（程序读到 EOF 自然退出），
+/// 超时未退出时 Kill；stdout 与 expectedOutput 做归一化行比对。
+#[tauri::command]
+pub async fn run_test_cases(
+    path: String,
+    cases: Vec<TestCase>,
+    timeout_ms: Option<u64>,
+) -> Result<TestSuiteResult, AppError> {
+    use std::os::windows::process::CommandExt;
+    use tokio::io::AsyncWriteExt;
+
+    const LIMIT: usize = 64 * 1024;
+
+    let exe = std::path::PathBuf::from(&path);
+    if !exe.is_file() || !path.to_ascii_lowercase().ends_with(".exe") {
+        return Err(AppError::new("PROBE_INVALID", "产物不存在，无法运行测试"));
+    }
+    // PyInstaller 单文件模式首次启动要解压，默认给 8 秒
+    let timeout_ms = timeout_ms.unwrap_or(8000).clamp(1000, 20000);
+
+    let mut results: Vec<CaseResult> = Vec::new();
+    for case in cases.iter().take(10) {
+        let mut cmd = tokio::process::Command::new(&exe);
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.as_std_mut().creation_flags(0x0800_0000);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                results.push(CaseResult {
+                    input: case.input.clone(),
+                    expected_output: case.expected_output.clone(),
+                    actual_output: String::new(),
+                    stderr: format!("启动失败：{e}"),
+                    passed: false,
+                    timed_out: false,
+                    exit_code: None,
+                });
+                continue;
+            }
+        };
+
+        // 写入测试输入并立刻关闭 stdin，避免程序一直等待
+        let mut payload = case.input.clone();
+        if !payload.ends_with('\n') {
+            payload.push('\n');
+        }
+        if let Some(mut si) = child.stdin.take() {
+            let _ = si.write_all(payload.as_bytes()).await;
+            let _ = si.flush().await;
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, String)>();
+        tokio::spawn(probe_pump(child.stdout.take(), "out", tx.clone()));
+        tokio::spawn(probe_pump(child.stderr.take(), "err", tx.clone()));
+        drop(tx);
+
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let mut exit_code: Option<i32> = None;
+        let mut timed_out = false;
+        let deadline = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                chunk = rx.recv() => {
+                    if let Some((tag, text)) = chunk {
+                        if tag == "out" {
+                            if stdout.len() < LIMIT { stdout.push_str(&text); }
+                        } else if stderr.len() < LIMIT {
+                            stderr.push_str(&text);
+                        }
+                    }
+                }
+                status = child.wait() => {
+                    if let Ok(s) = status { exit_code = s.code(); }
+                    break;
+                }
+                _ = &mut deadline => {
+                    let _ = child.kill().await;
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), async {
+            while let Some((tag, text)) = rx.recv().await {
+                if tag == "out" {
+                    if stdout.len() < LIMIT { stdout.push_str(&text); }
+                } else if stderr.len() < LIMIT {
+                    stderr.push_str(&text);
+                }
+            }
+        })
+        .await;
+
+        let passed = output_matches(&stdout, &case.expected_output);
+        results.push(CaseResult {
+            input: case.input.clone(),
+            expected_output: case.expected_output.clone(),
+            actual_output: stdout,
+            stderr,
+            passed,
+            timed_out,
+            exit_code,
+        });
+    }
+
+    let total = results.len();
+    let passed = results.iter().filter(|c| c.passed).count();
+    Ok(TestSuiteResult {
+        total,
+        passed,
+        failed: total - passed,
+        cases: results,
+    })
+}
+
+/// start_build({ root, type: "cpp17", outputDir?, buildId? }) -> { buildId }
+///
+/// `buildId` 由前端生成并先行确定，保证事件到达时前端已能按 ID 过滤（P6）；
+/// 省略时后端自行生成，作为兜底。
+#[tauri::command]
+pub async fn start_build(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    root: String,
+    r#type: String,
+    output_dir: Option<String>,
+    build_id: Option<String>,
+) -> Result<BuildStart, AppError> {
+    if r#type != "cpp17" && r#type != "python" {
+        return Err(AppError::new(
+            "INTERNAL_ERROR",
+            format!("暂不支持构建类型: {}", r#type),
+        ));
+    }
+
+    // 输出目录校验：必须是项目目录内的绝对路径（防御 `..` 越界与任意路径写入）
+    let root_path = crate::security::validate_project_root(&root)?;
+    let output_dir = match output_dir {
+        Some(dir) => {
+            let normalized = crate::security::normalize_abs(std::path::Path::new(&dir));
+            if !normalized.starts_with(&root_path) {
+                return Err(AppError::project_path_invalid()
+                    .with_detail("输出目录必须是项目目录内的绝对路径"));
+            }
+            normalized
+        }
+        None => root_path.join("dist"),
+    };
+
+    // 前端传入的 ID 只作为任务键与事件标识，仍做格式校验避免脏值进入事件流
+    let build_id = match build_id {
+        Some(id)
+            if id.len() <= 64
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            id
+        }
+        Some(_) => return Err(AppError::internal().with_detail("buildId 格式非法")),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut builds = state.builds.lock().unwrap();
+        if builds.contains_key(&build_id) {
+            return Err(AppError::internal().with_detail("构建 ID 冲突"));
+        }
+        builds.insert(build_id.clone(), cancel.clone());
+    }
+
+    let manifest = state.manifest.clone();
+    let mgr = ToolchainManager::new();
+    let handle = app.clone();
+
+    let bid = build_id.clone();
+    tauri::async_runtime::spawn(async move {
+        let started = std::time::Instant::now();
+        let result = if r#type == "python" {
+            PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone()).await
+        } else {
+            Cpp17Builder::run(
+                &handle,
+                &bid,
+                &root_path,
+                &output_dir,
+                cancel.clone(),
+                &mgr,
+                &manifest,
+            )
+            .await
+        };
+
+        match result {
+            Ok(done) => {
+                crate::events::emit_build(&handle, &bid, "done", serde_json::to_value(&done).unwrap());
+            }
+            Err(e) => {
+                crate::events::emit_build(
+                    &handle,
+                    &bid,
+                    "done",
+                    serde_json::json!({
+                        "buildId": bid.clone(),
+                        "ok": false,
+                        "exitCode": null,
+                        "code": e.code,
+                        "error": format!("{}: {}", e.code, e.message),
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    }),
+                );
+            }
+        }
+        let builds = handle.state::<AppState>();
+        builds.builds.lock().unwrap().remove(&bid);
+    });
+
+    Ok(BuildStart { build_id })
+}
+
+/// cancel_build({ buildId }) -> { ok }
+#[tauri::command]
+pub async fn cancel_build(
+    state: tauri::State<'_, AppState>,
+    build_id: String,
+) -> Result<SimpleOk, AppError> {
+    let builds = state.builds.lock().unwrap();
+    if let Some(flag) = builds.get(&build_id) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(SimpleOk { ok: true })
+    } else {
+        Ok(SimpleOk { ok: false })
+    }
+}
+
+/// open_output_dir({ path }) -> { ok }
+#[tauri::command]
+pub async fn open_output_dir(path: String) -> Result<SimpleOk, AppError> {
+    use std::process::Command as StdCommand;
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(AppError::new("PROJECT_PATH_INVALID", "目录不存在"));
+    }
+    let res = StdCommand::new("explorer")
+        .arg(p.to_string_lossy().to_string())
+        .spawn();
+    match res {
+        Ok(_) => Ok(SimpleOk { ok: true }),
+        Err(e) => Err(AppError::internal().with_detail(e.to_string())),
+    }
+}
+
+/// 构建产物条目（中栏「构建产物」面板用）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    /// 文件修改时间（毫秒时间戳）
+    pub modified_ms: u128,
+}
+
+/// list_artifacts({ root }) -> Artifact[]
+///
+/// 扫描 `<项目>/dist` 下生成的 exe/dll，按修改时间倒序返回。
+/// 目录不存在时返回空列表（还没构建过，不算错误）。
+#[tauri::command]
+pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
+    let root = crate::security::validate_project_root(&root)?;
+    let dist = root.join("dist");
+    if !dist.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut out: Vec<Artifact> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dist) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext != "exe" && ext != "dll" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            out.push(Artifact {
+                name: p
+                    .file_name()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "artifact".to_string()),
+                path: p.to_string_lossy().to_string(),
+                bytes: meta.len(),
+                modified_ms,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    Ok(out)
+}
+
+/// run_artifact({ root, path }) -> { ok }
+///
+/// 直接运行构建产物。安全限制：只允许运行 `<项目>/dist` 目录下真实的 exe，
+/// 防止前端传来任意路径被执行。
+#[tauri::command]
+pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
+    use std::process::Command as StdCommand;
+    let root = crate::security::validate_project_root(&root)?;
+    let dist = dunce::canonicalize(root.join("dist"))
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let target = dunce::canonicalize(&path)
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
+    if !target.starts_with(&dist) || !target.is_file() {
+        return Err(AppError::new("ARTIFACT_INVALID", "只能运行 dist/ 目录下的构建产物"));
+    }
+    if target
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.eq_ignore_ascii_case("exe"))
+        != Some(true)
+    {
+        return Err(AppError::new("ARTIFACT_INVALID", "该产物不是可执行文件"));
+    }
+    let mut cmd = StdCommand::new(&target);
+    if let Some(parent) = target.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.spawn()
+        .map_err(|e| AppError::new("ARTIFACT_RUN_FAILED", "启动产物失败").with_detail(e.to_string()))?;
+    Ok(SimpleOk { ok: true })
+}
+
+/// save_output_as({ path }) -> { saved, path? }
+///
+/// 编译产物固定输出在 `<项目>/dist/<项目名>.exe`，这里弹出系统「另存为」对话框，
+/// 把该 exe 复制到用户选择的位置；用户取消时 `saved=false`。
+#[tauri::command]
+pub async fn save_output_as(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<SaveAsResult, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let src = std::path::PathBuf::from(&path);
+    if !src.is_file() {
+        return Err(AppError::new(
+            "SAVE_INPUT_INVALID",
+            "产物不存在，请先重新构建",
+        ));
+    }
+    let file_name = src
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
+        .unwrap_or_else(|| "app.exe".to_string());
+
+    // blocking_save_file 是同步阻塞调用：放进阻塞线程池执行，
+    // 避免占用 tokio worker 线程导致其它异步任务（日志泵/探针）被卡住
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_file_name(&file_name)
+            .add_filter("可执行文件 (*.exe)", &["exe"])
+            .blocking_save_file()
+            .and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+    let Some(dst) = picked else {
+        return Ok(SaveAsResult { saved: false, path: None });
+    };
+    if dst != src {
+        std::fs::copy(&src, &dst)
+            .map_err(|e| AppError::new("SAVE_FAILED", "另存为失败").with_detail(e.to_string()))?;
+    }
+    Ok(SaveAsResult {
+        saved: true,
+        path: Some(dst.to_string_lossy().to_string()),
+    })
+}
+
+/// 运行探针：编译产物启动后最多等待 `timeout_ms`，捕获前 64 KB 的标准输出/错误。
+///
+/// 智能探针（P4）：不再预置回车，也不关闭 stdin，让程序保持「等待输入」的原生状态；
+/// 3 秒超时时只要有正常 stdout 就判定为等待交互（正常），静默 Kill 放行。
+/// 完全无输出（疑似死循环/卡死）或退出码非 0 / 乱码由前端分级判定为失败。
+#[tauri::command]
+pub async fn run_exe_probe(
+    path: String,
+    timeout_ms: Option<u64>,
+    input: Option<String>,
+) -> Result<ProbeResult, AppError> {
+    use std::os::windows::process::CommandExt;
+    use tokio::io::AsyncWriteExt;
+
+    const LIMIT: usize = 64 * 1024;
+
+    let exe = std::path::Path::new(&path);
+    if !exe.is_file() {
+        return Err(AppError::new("PROBE_INVALID", "产物不存在，无法运行测试"));
+    }
+    if !path.to_ascii_lowercase().ends_with(".exe") {
+        return Err(AppError::new("PROBE_INVALID", "只能运行 .exe 产物"));
+    }
+    let timeout_ms = timeout_ms.unwrap_or(3000).clamp(500, 15000);
+    let started = std::time::Instant::now();
+
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    // CREATE_NO_WINDOW：控制台程序不弹出黑框
+    cmd.as_std_mut().creation_flags(0x0800_0000);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
+
+    // 智能探针：保持 stdin 打开；检测到交互提示语时自动写入预设输入（缺省为回车）。
+    let mut stdin = child.stdin.take();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, String)>();
+    tokio::spawn(probe_pump(child.stdout.take(), "out", tx.clone()));
+    tokio::spawn(probe_pump(child.stderr.take(), "err", tx.clone()));
+    drop(tx);
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut interactive = false;
+    let mut input_sent = false;
+    let mut exit_code: Option<i32> = None;
+    let mut timed_out = false;
+
+    let deadline = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            chunk = rx.recv() => {
+                if let Some((tag, text)) = chunk {
+                    if tag == "out" {
+                        if stdout.len() < LIMIT {
+                            stdout.push_str(&text);
+                        }
+                        if !input_sent && wants_input(&stdout) {
+                            input_sent = true;
+                            interactive = true;
+                            if let Some(si) = stdin.as_mut() {
+                                let mut payload = input.clone().unwrap_or_default();
+                                if payload.trim().is_empty() {
+                                    payload = "\r\n".to_string();
+                                }
+                                if !payload.ends_with('\n') {
+                                    payload.push_str("\r\n");
+                                }
+                                let _ = si.write_all(payload.as_bytes()).await;
+                                let _ = si.flush().await;
+                            }
+                        }
+                    } else if stderr.len() < LIMIT {
+                        stderr.push_str(&text);
+                    }
+                }
+            }
+            status = child.wait() => {
+                match status {
+                    Ok(s) => exit_code = s.code(),
+                    Err(e) => {
+                        return Err(AppError::internal().with_detail(e.to_string()));
+                    }
+                }
+                break;
+            }
+            _ = &mut deadline => {
+                let _ = child.kill().await;
+                timed_out = true;
+                break;
+            }
+        }
+    }
+
+    // 进程结束后把残余输出读干净（最多再等 300ms）
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+        while let Some((tag, text)) = rx.recv().await {
+            if tag == "out" {
+                if stdout.len() < LIMIT {
+                    stdout.push_str(&text);
+                }
+            } else if stderr.len() < LIMIT {
+                stderr.push_str(&text);
+            }
+        }
+    })
+    .await;
+    drop(stdin);
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    // 秒退瞒报：程序 0.5 秒内结束、退出码 0 且没有任何标准输出，
+    // 典型的「没有主循环/初始化后直接 return」，绝不能算运行成功。
+    let instant_exit =
+        exit_code == Some(0) && !timed_out && duration_ms < 500 && stdout.trim().is_empty();
+
+    Ok(ProbeResult {
+        exit_code,
+        timed_out,
+        stdout,
+        stderr,
+        duration_ms,
+        interactive,
+        input_sent,
+        instant_exit,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expected_output_matches_with_prompts() {
+        // 程序先打印提示语再输出结果：按输出中的行窗口判定，不看提示语
+        assert!(output_matches("请输入两个数字：\n3\n", "3"));
+        assert!(output_matches("3\r\n", "3"));
+        assert!(!output_matches("请输入两个数字：\n5\n", "3"));
+        // 提示语里出现相同数字不能误判为通过
+        assert!(!output_matches("请输入3个数字：\n", "3"));
+        // 多行期望值整体匹配
+        assert!(output_matches("提示\n1\n2\n", "1\n2"));
+    }
+}
+
+/// 交互提示语特征：出现任意一个就认为程序在等待输入。
+fn wants_input(text: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "请输入",
+        "请选择",
+        "按 1",
+        "按1",
+        "按任意键",
+        "输入选项",
+        "选择操作",
+        "press any key",
+        "enter your",
+        "input:",
+    ];
+    let lower = text.to_lowercase();
+    KEYS.iter().any(|k| lower.contains(&k.to_lowercase()))
+}

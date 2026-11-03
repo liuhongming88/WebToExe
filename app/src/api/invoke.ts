@@ -1,0 +1,399 @@
+// Tauri invoke 封装：所有后端 IPC 调用统一走这里。
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AppErrorPayload {
+  code: string;
+  message: string;
+  detail?: string;
+}
+
+export function errMsg(e: unknown): string {
+  const x = e as AppErrorPayload;
+  if (x && x.message) return x.message;
+  return String(e);
+}
+
+/** 网页站点元信息（来自 src-tauri/resources/adapters.json） */
+export interface WebSiteInfo {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  /** 站点强项：语音交互 / 快速响应 / 代码纯逻辑 等 */
+  strengths: string[];
+  /** 语音首选站点（豆包）：切换模型弹窗与工作台会加专属标签 */
+  voicePreferred: boolean;
+  url: string;
+  hosts: string[];
+}
+
+export interface WebSitesPayload {
+  defaultSite: string;
+  sites: WebSiteInfo[];
+}
+
+/** API 兜底生成配置：网页路由全部失败时用该接口直接生成代码 */
+export interface ApiFallbackConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  /** 云端网关的 Bearer Key；本地免 Key 服务留空 */
+  apiKey: string;
+  timeoutMs: number;
+}
+
+/** 多智体辩论：编译失败时先请审查员给建议，再把建议 + 报错回传主脑 */
+export interface DebateConfig {
+  enabled: boolean;
+  /** 审查员模型名（走同一个网关）；留空 = 用主模型 */
+  reviewerModel: string;
+  /** 最多辩论轮数（1~3） */
+  maxRounds: number;
+}
+
+/** 副大脑（本地 OpenAI 兼容网关）配置 */
+export interface BrainConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  /** 云端网关的 Bearer Key；本地 Ollama 等免 Key 服务留空 */
+  apiKey: string;
+  /** 交叉审查：主模型生成后先交给备选模型审查，再本地编译 */
+  crossReview: boolean;
+  timeoutMs: number;
+  /** 网页路由全部失败时的 API 兜底生成 */
+  apiFallback: ApiFallbackConfig;
+  /** 多智体辩论（编译失败时引入审查员） */
+  debate: DebateConfig;
+}
+
+/** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */
+export interface ReviewResult {
+  advice: string;
+  usedBrain: boolean;
+  reviewer: string;
+  note?: string;
+}
+
+/** 构建产物（dist/*.exe） */
+export interface Artifact {
+  name: string;
+  path: string;
+  bytes: number;
+  /** 修改时间（毫秒时间戳） */
+  modifiedMs: number;
+}
+
+/** 自举打包结果 */
+export interface PackageResult {
+  ok: boolean;
+  root: string;
+  installer?: string | null;
+  tail: string;
+}
+
+/** API 兜底生成结果 */
+export interface ApiGenerateResult {
+  ok: boolean;
+  code: string;
+  model: string;
+  note?: string;
+}
+
+/** 项目历史源码（用于增量开发时注入上下文） */
+export interface SourceFileInfo {
+  path: string;
+  code: string;
+  bytes: number;
+}
+
+export interface SourceBundle {
+  files: SourceFileInfo[];
+  totalBytes: number;
+  /** 源码总量超过 512 KB，已按文件顺序截断 */
+  truncated: boolean;
+}
+
+/** history.json 中的快照元信息 */
+export interface HistoryMeta {
+  id: string;
+  label: string;
+  ts: number;
+  root: string;
+  totalBytes: number;
+  fileCount: number;
+}
+
+/** 含完整源码的历史快照 */
+export interface HistoryEntry extends HistoryMeta {
+  files: Array<{ path: string; code: string }>;
+}
+
+/** 本地存储占用（cache / toolchains 两个目录的实际大小） */
+export interface StorageUsage {
+  root: string;
+  cacheBytes: number;
+  toolchainBytes: number;
+}
+
+/** 模型排名条目（与自动路由同一套评分规则） */
+export interface ModelRankEntry {
+  id: string;
+  name: string;
+  rating: number;
+  winRate: number;
+  avgLatencyMs: number;
+  score: number;
+}
+
+/** 连通性测试结果 */
+export interface BrainConnection {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+/** 单个模型的战绩（文件 model_stats.json 使用 snake_case） */
+export interface ModelStat {
+  compile_success_count: number;
+  compile_fail_count: number;
+  fixed_count: number;
+  probe_fail_count: number;
+  timeout_count: number;
+  avg_latency_ms: number;
+  latency_samples: number;
+  score: number;
+  updated_at: number;
+}
+
+export interface ModelStats {
+  models: Record<string, ModelStat>;
+}
+
+/** 报错清洗结果：usedBrain=false 表示走了本地正则兜底 */
+export interface SquashResult {
+  text: string;
+  usedBrain: boolean;
+  note?: string;
+}
+
+/** 任务路由结果：target 为站点 id（如 deepseek / kimi） */
+export interface RouteResult {
+  target: string;
+  prompt: string;
+  usedBrain: boolean;
+  note?: string;
+  /** 得分顺延的备选站点（首选失败/10 秒无响应时降级使用） */
+  alternatives: string[];
+  rating: number;
+  winRate: number;
+  avgLatencyMs: number;
+}
+
+/** Project RAG：单文件结构分析（路径 + 签名） */
+export interface AnalyzedFile {
+  path: string;
+  bytes: number;
+  signatures: string[];
+}
+
+export interface AnalyzeResult {
+  files: AnalyzedFile[];
+  totalBytes: number;
+}
+
+/** 技能元信息（skills/ 目录下的 .md 文件） */
+export interface SkillMeta {
+  name: string;
+  title: string;
+  bytes: number;
+  /** 目标语言：python / cpp（决定写入文件名与构建流水线） */
+  language: string;
+}
+
+/** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
+export interface SelectFilesResult {
+  files: string[];
+  usedBrain: boolean;
+  note?: string;
+}
+
+export const api = {
+  pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
+  validateCppProject: (root: string) =>
+    invoke<{ ok: boolean; entry_files: string[]; errors: string[] }>("validate_cpp_project", {
+      root,
+    }),
+  writeCode: (root: string, code: string, language?: "cpp" | "python") =>
+    invoke<{
+      entryPath: string;
+      files: Array<{ path: string; bytes: number }>;
+      backup: string | null;
+      /** 写入目标是平台自身源码：前端改动热重载，Rust 改动需重启 */
+      selfUpdate: boolean;
+      /** Diff 增量结果：补丁已应用到本地原文件 */
+      diff?: {
+        applied: number;
+        /** REPLACE 片段里的非空行（前端绿色高亮） */
+        addedLines: string[];
+        /** 应用补丁后的完整源码 */
+        newCode: string;
+      };
+    }>("write_code", { root, code, language: language ?? null }),
+  /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
+  readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),
+  /** Project RAG 第一步：递归 src/ 提取目录树 + 函数/类签名 */
+  analyzeProject: (root: string) => invoke<AnalyzeResult>("analyze_project", { root }),
+  /** Project RAG 第二步：只读取点名文件的完整源码（白名单过滤） */
+  readProjectFiles: (root: string, paths: string[]) =>
+    invoke<SourceBundle>("read_project_files", { root, paths }),
+  /** 副大脑 RAG 选文件：按「目录树+签名」挑出相关文件，失败返回空列表走启发式 */
+  selectProjectFiles: (requirement: string, tree: string, candidates: string[]) =>
+    invoke<SelectFilesResult>("select_project_files", { requirement, tree, candidates }),
+  /** 技能列表（%APPDATA%/WebToExe/skills/*.md） */
+  getSkills: () => invoke<SkillMeta[]>("get_skills"),
+  /** 读取技能 md 全文（拼到系统 Prompt 最前方） */
+  readSkill: (name: string) => invoke<string>("read_skill", { name }),
+  /** 编译成功后保存当前源码快照到 history.json */
+  saveCodeHistory: (root: string, label: string) =>
+    invoke<HistoryMeta>("save_code_history", { root, label }),
+  /** 历史版本列表（按项目根过滤，新→旧） */
+  listCodeHistory: (root?: string) =>
+    invoke<HistoryMeta[]>("list_code_history", { root: root ?? null }),
+  /** 取含完整源码的历史快照（用于预览） */
+  getCodeHistory: (id: string) => invoke<HistoryEntry>("get_code_history", { id }),
+  /** 回滚到指定历史版本：写回 src/ 并清理快照之外的源码 */
+  restoreCodeHistory: (root: string, id: string) =>
+    invoke<{ entryPath: string; files: Array<{ path: string; bytes: number }> }>(
+      "restore_code_history",
+      { root, id },
+    ),
+  getToolchainStatus: (id: string) =>
+    invoke<{
+      id: string;
+      state: "unknown" | "checking" | "missing" | "installing" | "ready" | "error";
+      version?: string;
+      installPath?: string;
+      error?: string;
+    }>("get_toolchain_status", { id }),
+  installToolchain: (id: string) =>
+    invoke<{ accepted: boolean }>("install_toolchain", { id }),
+  cancelToolchainInstall: (id: string) =>
+    invoke<{ ok: boolean }>("cancel_toolchain_install", { id }),
+  /** 卸载工具链：删除安装目录并清除安装记录 */
+  uninstallToolchain: (id: string) =>
+    invoke<{ ok: boolean; freedBytes: number }>("uninstall_toolchain", { id }),
+  /** 缓存与工具链目录的实际占用 */
+  getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
+  startBuild: (root: string, type: string, outputDir?: string, buildId?: string) =>
+    invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId }),
+  cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
+  openOutputDir: (path: string) => invoke<{ ok: boolean }>("open_output_dir", { path }),
+  /** 当前项目 dist/ 下的构建产物（按修改时间倒序） */
+  listArtifacts: (root: string) => invoke<Artifact[]>("list_artifacts", { root }),
+  /** 直接运行 dist/ 下的 exe 产物 */
+  runArtifact: (root: string, path: string) =>
+    invoke<{ ok: boolean }>("run_artifact", { root, path }),
+  /** 弹出系统「另存为」对话框，把编译产物复制到用户选择的位置 */
+  saveOutputAs: (path: string) =>
+    invoke<{ saved: boolean; path: string | null }>("save_output_as", { path }),
+  /** 执行日志批量落盘（历史记录，按天一个文件） */
+  appendHistoryLog: (day: string, lines: string[]) =>
+    invoke<{ ok: boolean }>("append_history_log", { day, lines }),
+  /** 在资源管理器中打开日志目录 */
+  openLogDir: () => invoke<{ ok: boolean }>("open_log_dir"),
+  /** 运行探针：带超时启动 exe，捕获 stdout/stderr，用于运行时错误判定 */
+  runExeProbe: (path: string, timeoutMs = 3000, input?: string) =>
+    invoke<{
+      exitCode: number | null;
+      timedOut: boolean;
+      stdout: string;
+      stderr: string;
+      durationMs: number;
+      interactive: boolean;
+      inputSent: boolean;
+      /** 异常秒退：退出码 0、运行不足 0.5 秒且无任何输出 */
+      instantExit: boolean;
+    }>("run_exe_probe", { path, timeoutMs, input: input ?? null }),
+  /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
+  generateTestCases: (root: string, language: "cpp" | "python") =>
+    invoke<{
+      cases: Array<{ input: string; expectedOutput: string }>;
+      usedBrain: boolean;
+      note?: string;
+    }>("generate_test_cases", { root, language }),
+  /** 逐条运行测试用例：写入 stdin、捕获 stdout 与期望值比对 */
+  runTestCases: (path: string, cases: Array<{ input: string; expectedOutput: string }>, timeoutMs?: number) =>
+    invoke<{
+      total: number;
+      passed: number;
+      failed: number;
+      cases: Array<{
+        input: string;
+        expectedOutput: string;
+        actualOutput: string;
+        stderr?: string;
+        passed: boolean;
+        timedOut: boolean;
+        exitCode: number | null;
+      }>;
+    }>("run_test_cases", { path, cases, timeoutMs: timeoutMs ?? null }),
+  /** 站点清单（「切换模型」弹窗使用） */
+  getWebSites: () => invoke<WebSitesPayload>("get_web_sites"),
+  /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素 */
+  mountWebChat: (siteId: string | undefined, x: number, y: number, width: number, height: number) =>
+    invoke<{ ok: boolean; existed: boolean; siteId: string; url: string }>("mount_web_chat", {
+      siteId: siteId ?? null,
+      x,
+      y,
+      width,
+      height,
+    }),
+  /** 仅更新子 Webview 矩形（右栏缩放时调用） */
+  setWebChatBounds: (x: number, y: number, width: number, height: number) =>
+    invoke<{ ok: boolean; mounted: boolean }>("set_web_chat_bounds", { x, y, width, height }),
+  /** 显示/隐藏子 Webview（打开弹窗或离开工作台时隐藏，页面状态保留） */
+  setWebChatVisible: (visible: boolean) =>
+    invoke<{ ok: boolean; mounted: boolean; visible?: boolean }>("set_web_chat_visible", { visible }),
+  sendWebPrompt: (text: string) =>
+    invoke<{ ok: boolean; mode?: "direct" | "file"; chars?: number; parts?: number; file?: string }>(
+      "send_web_prompt",
+      { text },
+    ),
+  /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
+  readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
+  /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */
+  forceExtractWebCode: () => invoke<{ ok: boolean }>("force_extract_web_code"),
+  getBrainConfig: () => invoke<BrainConfig>("get_brain_config"),
+  saveBrainConfig: (config: BrainConfig) =>
+    invoke<BrainConfig>("save_brain_config", { config }),
+  /** 测试副大脑连通性：不抛错，用 ok=false + message 表示失败 */
+  testBrainConnection: (config: BrainConfig) =>
+    invoke<BrainConnection>("test_brain_connection", { config }),
+  getModelStats: () => invoke<ModelStats>("get_model_stats"),
+  /** 模型排名（交叉审查选备选模型、战绩排序共用） */
+  getModelRank: () => invoke<ModelRankEntry[]>("get_model_rank"),
+  /** 记录模型战绩：success / fixed / compile_fail / probe_fail / timeout / latency */
+  recordModelStat: (
+    model: string,
+    event: "success" | "fixed" | "compile_fail" | "probe_fail" | "timeout" | "latency",
+    latencyMs?: number,
+  ) => invoke<ModelStat>("record_model_stat", { model, event, latencyMs: latencyMs ?? null }),
+  resetModelStats: () => invoke<{ ok: boolean }>("reset_model_stats"),
+  /** 编译报错清洗：后端保证不抛错，失败时返回本地正则压缩结果 */
+  squashErrors: (raw: string) => invoke<SquashResult>("squash_errors", { raw }),
+  /** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */
+  reviewCode: (code: string, error: string) =>
+    invoke<ReviewResult>("review_code", { code, error }),
+  /** 自举打包：在平台自身源码目录执行 npx tauri build */
+  packageSelf: (root?: string) =>
+    invoke<PackageResult>("package_self", { root: root ?? null }),
+  /** API 兜底生成：网页路由全部失败时直接调用保存的 OpenAI 兼容接口 */
+  generateViaApi: (requirement: string) =>
+    invoke<ApiGenerateResult>("generate_via_api", { requirement }),
+  /** 需求路由：后端保证不抛错，副大脑不可用时按本地关键词兜底 */
+  routePrompt: (requirement: string) =>
+    invoke<RouteResult>("route_prompt", { requirement }),
+  getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
+  clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
+};

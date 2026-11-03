@@ -1,0 +1,281 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { RouterLink } from "vue-router";
+import { api, errMsg } from "../../api/invoke";
+import { useAgentStore } from "../../stores/agent";
+import { useBuildStore } from "../../stores/build";
+import { useLogStore } from "../../stores/log";
+import { useProjectStore } from "../../stores/project";
+import { useSkillsStore } from "../../stores/skills";
+import { useThemeStore } from "../../stores/theme";
+import { useWebchatStore } from "../../stores/webchat";
+import SiteSwitcherModal from "../workbench/SiteSwitcherModal.vue";
+
+const project = useProjectStore();
+const agent = useAgentStore();
+const build = useBuildStore();
+const log = useLogStore();
+const theme = useThemeStore();
+const webchat = useWebchatStore();
+const skills = useSkillsStore();
+const saving = ref(false);
+const showSites = ref(false);
+/** 「⋯ 更多」弹窗：低频操作收进菜单，顶栏主按钮行保持极简 */
+const moreOpen = ref(false);
+function runMenu(fn: () => void | Promise<void>) {
+  moreOpen.value = false;
+  void fn();
+}
+function onDocClick() {
+  if (moreOpen.value) moreOpen.value = false;
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  void webchat.ensureSites();
+  void skills.ensure();
+});
+
+onUnmounted(() => document.removeEventListener("click", onDocClick));
+
+/** 切换技能：内容预热失败只提示，不打断 */
+async function onSkillChange(e: Event) {
+  const name = (e.target as HTMLSelectElement).value;
+  const err = await skills.select(name);
+  if (err) log.push("SYS", `切换技能失败：${err}`, "err");
+  else log.push("SYS", `已挂载技能：${skills.currentTitle}（约束将拼接到 Prompt 最前方）`, "ok");
+}
+
+/** 弹窗是 HTML 图层，子 Webview 是原生图层：打开弹窗时必须先隐藏网页，否则会被网页挡住 */
+function openSites() {
+  showSites.value = true;
+  void webchat.setOverlay(true);
+}
+
+function closeSites() {
+  showSites.value = false;
+  void webchat.setOverlay(false);
+}
+
+async function selectSite(siteId: string) {
+  showSites.value = false;
+  void webchat.setOverlay(false);
+  if (agent.auto) {
+    agent.pause();
+    log.push("SYS", "切换模型前已暂停自动托管", "warn");
+  }
+  // 旧站点的桥接连接状态不再适用，等新站点注入后重新上报
+  agent.webReady = false;
+  agent.webMessage = "正在切换网页站点…";
+  const err = await webchat.switchSite(siteId);
+  if (err) log.push("WEB", `切换模型失败：${err}`, "err");
+  else {
+    log.push("WEB", `已切换模型：${webchat.currentSiteName}（${webchat.currentSiteInfo?.category || ""}）`, "ok");
+    if (webchat.currentSiteInfo?.voicePreferred) {
+      log.push(
+        "SYS",
+        "已连接豆包：可直接在右侧网页使用语音输入需求，平台会自动接管编译。",
+        "ok",
+      );
+    }
+  }
+}
+
+/** 当前站点是否是语音首选（豆包）：顶栏展示语音提示 */
+const voiceSite = computed(() => webchat.currentSiteInfo?.voicePreferred === true);
+
+const validText = computed(() => {
+  if (!project.root) return "";
+  if (project.valid === null) return "待校验";
+  if (!project.valid) return "校验失败";
+  return project.entryFiles.length ? `有效 · ${project.entryFiles.length} 个源文件` : "有效 · 待写入代码";
+});
+
+const canSave = computed(() => Boolean(build.done?.ok && build.done.outputPath));
+
+async function saveAs() {
+  const path = build.done?.outputPath;
+  if (!path || saving.value) return;
+  saving.value = true;
+  try {
+    const r = await api.saveOutputAs(path);
+    if (r.saved) log.push("BUILD", `📁 已另存为：${r.path}`, "ok");
+    else log.push("SYS", "已取消另存为");
+  } catch (e) {
+    log.push("SYS", `另存为失败：${errMsg(e)}`, "err");
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<template>
+  <header class="header">
+    <div class="brand">
+      <span class="logo">WebToExe</span>
+      <span class="tag">智能体工作台</span>
+    </div>
+
+    <div class="project">
+      <span class="label">当前项目</span>
+      <span class="path" :title="project.root || ''">{{ project.root || "未选择" }}</span>
+      <span v-if="validText" class="chip" :class="project.valid === false ? 'bad' : project.valid ? 'ok' : ''">
+        {{ validText }}
+      </span>
+      <button class="btn" @click="project.pick()">选择目录</button>
+      <span class="more-wrap">
+        <button
+          class="btn more"
+          :class="{ open: moreOpen }"
+          :aria-expanded="moreOpen"
+          aria-haspopup="menu"
+          title="更多项目操作"
+          @click.stop="moreOpen = !moreOpen"
+        >
+          ⋯
+        </button>
+        <div v-if="moreOpen" class="menu" role="menu" @click.stop>
+          <button
+            class="menu-item"
+            role="menuitem"
+            :disabled="!canSave || saving"
+            :title="canSave ? '把编译好的 exe 复制到你选择的位置' : '构建成功后才能另存为'"
+            @click="runMenu(saveAs)"
+          >
+            {{ saving ? "📁 另存中…" : "📁 另存为 exe" }}
+          </button>
+        </div>
+      </span>
+    </div>
+
+    <div class="actions">
+      <select
+        class="skill-select"
+        :value="skills.current"
+        title="当前技能：选中技能的约束会拼接到系统 Prompt 最前方（技能库位于 %APPDATA%/WebToExe/skills/）"
+        @change="onSkillChange"
+      >
+        <option v-for="s in skills.list" :key="s.name" :value="s.name">
+          🎓 {{ s.title }}
+        </option>
+        <option v-if="!skills.list.length" value="">无可用技能</option>
+      </select>
+      <button class="btn site" title="选择右侧网页使用的 AI 站点" @click="openSites">
+        🧩 切换模型 · {{ webchat.currentSiteName }}
+      </button>
+      <span
+        v-if="voiceSite"
+        class="bridge-chip voice"
+        title="已连接豆包，您可以直接在右侧网页使用语音输入需求，平台会自动接管编译。"
+      >
+        🎙️ 豆包语音 · 自动接管编译
+      </span>
+      <button
+        v-if="agent.auto"
+        class="btn pause"
+        title="立刻切断自动延时与发送任务，恢复手动操作"
+        @click="agent.pause()"
+      >
+        ⏸ 暂停并接管
+      </button>
+      <span v-if="agent.phase !== 'idle'" class="agent-chip" :class="agent.phase">{{ agent.phaseText }}</span>
+      <span v-if="agent.webReady" class="bridge-chip" title="网页注入脚本已连接，可自动回传代码">🌐 网页已连接</span>
+      <button
+        class="icon-btn theme"
+        :title="theme.toggleTitle"
+        :aria-label="theme.toggleTitle"
+        @click="theme.toggle()"
+      >
+        {{ theme.toggleIcon }}
+      </button>
+      <RouterLink to="/settings" class="gear" title="设置">⚙</RouterLink>
+    </div>
+
+    <SiteSwitcherModal :open="showSites" @close="closeSites" @select="selectSite" />
+  </header>
+</template>
+
+<style scoped>
+.header {
+  height: 48px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 20px;
+  padding: 0 16px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-color);
+}
+.brand { display: flex; align-items: baseline; gap: 8px; flex-shrink: 0; }
+.logo { font-weight: 700; font-size: 15px; color: var(--text-main); letter-spacing: 0.4px; }
+.tag { font-size: 11px; color: var(--text-muted); }
+.project { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 12px; min-width: 0; }
+.label { color: var(--text-muted); flex-shrink: 0; }
+.path {
+  color: var(--text-main); max-width: 380px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+  font-family: Consolas, monospace;
+}
+.chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-elevated); color: var(--text-muted); flex-shrink: 0; }
+.chip.ok { background: rgba(76, 175, 80, 0.16); color: var(--success); }
+.chip.bad { background: rgba(244, 67, 54, 0.16); color: var(--error); }
+.btn {
+  background: transparent; border: 1px solid var(--border-color);
+  color: var(--text-main); padding: 7px 14px; border-radius: 5px;
+  cursor: pointer; font-size: 13px; flex-shrink: 0;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 「⋯」更多操作：低频按钮收进弹窗，窄窗口下顶栏保持单行 */
+.more-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.btn.more { font-size: 15px; line-height: 1; padding: 3px 11px; letter-spacing: 1px; }
+.btn.more.open { border-color: var(--accent); color: #fff; }
+.menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+  min-width: 168px; display: flex; flex-direction: column; gap: 1px; padding: 4px;
+  background: var(--bg-elevated); border: 1px solid var(--border-color); border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.menu-item {
+  text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
+  border: none; border-radius: 4px; background: transparent; color: var(--text-main); cursor: pointer;
+}
+.menu-item:hover:not(:disabled) { background: var(--bg-panel); color: #fff; }
+.menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.skill-select {
+  font-size: 12px; color: var(--text-main); background: var(--bg-elevated);
+  border: 1px solid var(--border-color); border-radius: 5px; padding: 6px 8px;
+  max-width: 200px; cursor: pointer;
+}
+.skill-select:hover { border-color: var(--accent); }
+.btn.site { border-color: #3c4f8f; color: #aebaff; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.site:hover { border-color: var(--accent); color: #fff; }
+.btn.pause {
+  background: #7a2430; border-color: #7a2430; color: #fff; font-weight: 600;
+}
+.btn.pause:hover { background: #94303e; border-color: #94303e; }
+.agent-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 10px;
+  background: rgba(0, 122, 204, 0.18); color: #6ea8fe;
+}
+.agent-chip.cooldown { background: rgba(232, 179, 75, 0.16); color: #e8b34b; }
+.agent-chip.success { background: rgba(76, 175, 80, 0.16); color: var(--success); }
+.agent-chip.failed { background: rgba(244, 67, 54, 0.16); color: var(--error); }
+.bridge-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 10px;
+  background: rgba(76, 175, 80, 0.14); color: var(--success);
+}
+.bridge-chip.voice {
+  background: rgba(255, 193, 79, 0.16);
+  color: #ffd479;
+  cursor: default;
+}
+.gear { text-decoration: none; font-size: 16px; color: var(--text-muted); }
+.gear:hover { color: #fff; }
+.icon-btn {
+  width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px; line-height: 1;
+  border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--text-main); cursor: pointer;
+}
+.icon-btn:hover { border-color: var(--border-color); background: var(--bg-elevated); }
+</style>

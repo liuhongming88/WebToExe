@@ -1,0 +1,1287 @@
+//! 项目相关命令。
+
+use crate::error::AppError;
+use crate::security;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Serialize)]
+pub struct PickResult {
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ValidateResult {
+    pub ok: bool,
+    pub entry_files: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// pick_project_dir() -> { path: string | null }
+#[tauri::command]
+pub async fn pick_project_dir(
+    app: tauri::AppHandle,
+) -> Result<PickResult, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok());
+    Ok(PickResult {
+        path: picked.map(|p| p.to_string_lossy().to_string()),
+    })
+}
+
+/// validate_cpp_project({ root }) -> { ok, entryFiles, errors }
+///
+/// 只校验目录本身可用（存在且是目录）。缺少 `src/` 或源文件不算失败：
+/// 写入代码时 write_code 会自动创建 `src/main.cpp`，没必要把用户拦在门外。
+#[tauri::command]
+pub async fn validate_cpp_project(root: String) -> Result<ValidateResult, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let sources = security::collect_sources(&root);
+    Ok(ValidateResult {
+        ok: true,
+        entry_files: sources
+            .iter()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect(),
+        errors: vec![],
+    })
+}
+
+/// 大括号配平判定：跳过字符串字面量 / 字符 / 行注释 / 块注释后统计，
+/// `{` 多于 `}` 即视为流式截断（代码不完整）。
+fn braces_unbalanced(code: &str) -> bool {
+    #[derive(PartialEq)]
+    enum Mode {
+        Normal,
+        Str,
+        Char,
+        LineComment,
+        BlockComment,
+    }
+    let mut mode = Mode::Normal;
+    let mut depth: i64 = 0;
+    let bytes: Vec<char> = code.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        match mode {
+            Mode::Normal => match c {
+                '"' => mode = Mode::Str,
+                '\'' => mode = Mode::Char,
+                '/' if next == Some('/') => mode = Mode::LineComment,
+                '/' if next == Some('*') => {
+                    mode = Mode::BlockComment;
+                    i += 1;
+                }
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            },
+            Mode::Str => match c {
+                '\\' => i += 1,
+                '"' => mode = Mode::Normal,
+                _ => {}
+            },
+            Mode::Char => match c {
+                '\\' => i += 1,
+                '\'' => mode = Mode::Normal,
+                _ => {}
+            },
+            Mode::LineComment => {
+                if c == '\n' {
+                    mode = Mode::Normal;
+                }
+            }
+            Mode::BlockComment => {
+                if c == '*' && next == Some('/') {
+                    mode = Mode::Normal;
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    // 深度为负说明 } 多于 {（同样不完整，交给编译器报错即可，不算截断方向）
+    depth > 0 || mode == Mode::BlockComment || mode == Mode::Str
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenFile {
+    pub path: String,
+    pub bytes: usize,
+}
+
+/// Diff 增量结果：SEARCH/REPLACE 已在本地原文件上应用，前端据此做绿色高亮。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffApplied {
+    /// 成功应用的补丁块数
+    pub applied: usize,
+    /// REPLACE 片段里的非空行（按 trim 后内容匹配，供预览区高亮）
+    pub added_lines: Vec<String>,
+    /// 应用补丁后的完整源码（预览区展示这份，而不是原始 Diff 文本）
+    pub new_code: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteCodeResult {
+    /// 主入口文件路径（标注了 filename=src/main.cpp 或默认 main.cpp）
+    pub entry_path: String,
+    /// 所有写入的文件（含 main.cpp）
+    pub files: Vec<WrittenFile>,
+    pub backup: Option<String>,
+    /// 目标目录是平台自身源码（自举）：前端提示「前端热重载 / Rust 需重启」
+    pub self_update: bool,
+    /// Diff 增量结果；全量写入时为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffApplied>,
+}
+
+/// write_code({ root, code, language }) -> { entry_path, files, backup }
+///
+/// 支持多文件：代码块里 `// filename=src/xxx.cpp` 标注 → 按标注写入对应路径，
+/// 多个 ```cpp 代码块可以各写一个文件。没有标注时，所有代码合并写入 src/main.cpp。
+/// `language = "python"`（挂载 python.md 技能）时改为合并写入 src/main.py。
+/// 路径限定：所有写入路径必须以 src/ 开头，且不允许 .. 或绝对路径穿越。
+#[tauri::command]
+pub async fn write_code(
+    root: String,
+    code: String,
+    language: Option<String>,
+) -> Result<WriteCodeResult, AppError> {
+    if code.trim().is_empty() {
+        return Err(AppError::new("WRITE_CODE_INVALID", "代码为空，未写入"));
+    }
+    if code.len() > 2 * 1024 * 1024 {
+        return Err(AppError::new(
+            "WRITE_CODE_INVALID",
+            "代码超过 2 MiB，已拒绝写入",
+        ));
+    }
+    let root = security::validate_project_root(&root)?;
+    // 自举写入：目标就是平台自身源码目录时，不做任何特殊阻断（只回传标记给前端提示）
+    let self_update = super::app::is_self_project(&root);
+    let src = root.join("src");
+    std::fs::create_dir_all(&src)
+        .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
+
+    // --- Python 技能：不写 main.cpp，合并所有 python 代码块写入 src/main.py ---
+    let is_python = match language.as_deref() {
+        Some(l) => l.eq_ignore_ascii_case("python") || l.eq_ignore_ascii_case("py"),
+        None => detect_python_fence(&code),
+    };
+
+    // --- Diff 增量：SEARCH/REPLACE 补丁直接在本地原文件上应用 ---
+    if code.contains("<<<<<<< SEARCH") {
+        // 默认补丁打在入口文件；AI 若在 Diff 前标注 // filename=src/xxx.cpp 则按标注定位
+        let default_rel = if is_python { "src/main.py" } else { "src/main.cpp" };
+        let rel = diff_filename(&code)
+            .filter(|p| p.starts_with("src/") && !p.contains("..") && !p.contains('\\'))
+            .unwrap_or_else(|| default_rel.to_string());
+        let safe_rel = rel.strip_prefix("src/").unwrap_or(&rel);
+        let target = src.join(safe_rel);
+        if !target.is_file() {
+            return Err(AppError::new(
+                "DIFF_FALLBACK_FULL",
+                format!("本地还没有 {rel}，无法应用补丁。请改为输出完整代码。"),
+            ));
+        }
+        let bak_ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!("{e}.bak"))
+            .unwrap_or_else(|| "bak".to_string());
+        let original = std::fs::read_to_string(&target)
+            .map_err(|e| AppError::new("DIFF_FAILED", "读取原文件失败").with_detail(e.to_string()))?;
+        let patches = parse_search_replace(&code);
+        if patches.is_empty() {
+            return Err(AppError::new(
+                "DIFF_FALLBACK_FULL",
+                "未能解析出完整的 SEARCH/REPLACE 补丁。请改为输出完整代码。",
+            ));
+        }
+        let (body, added_lines, failed) = apply_patches(&original, &patches);
+        if !failed.is_empty() {
+            return Err(AppError::new(
+                "DIFF_FALLBACK_FULL",
+                format!(
+                    "补丁未命中本地文件（找不到 SEARCH 片段「{}」）。请改为输出完整代码。",
+                    failed[0]
+                ),
+            ));
+        }
+        let bak = target.with_extension(bak_ext);
+        let _ = std::fs::copy(&target, &bak);
+        let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
+        std::fs::write(&target, &body)
+            .map_err(|e| AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string()))?;
+        let bytes = body.len();
+        return Ok(WriteCodeResult {
+            entry_path: target.to_string_lossy().to_string(),
+            files: vec![WrittenFile {
+                path: target.to_string_lossy().to_string(),
+                bytes,
+            }],
+            backup,
+            self_update,
+            diff: Some(DiffApplied {
+                applied: patches.len(),
+                added_lines,
+                new_code: body,
+            }),
+        });
+    }
+
+    if is_python {
+        let mut blocks = extract_fenced_blocks(&code, true);
+        if blocks.is_empty() {
+            // AI 误标成 ```cpp 等围栏时兜底提取
+            blocks = extract_fenced_blocks(&code, false);
+        }
+        let body = if blocks.is_empty() {
+            code.clone()
+        } else {
+            blocks.join("\n")
+        };
+        let body = body.strip_prefix('\u{feff}').unwrap_or(&body).to_string();
+        if body.trim().is_empty() {
+            return Err(AppError::new("WRITE_CODE_INVALID", "Python 代码为空，未写入"));
+        }
+
+        let target = src.join("main.py");
+        let mut backup: Option<String> = None;
+        if target.is_file() {
+            let bak = target.with_extension("py.bak");
+            let _ = std::fs::copy(&target, &bak); // 备份失败不阻断主流程
+            if bak.is_file() {
+                backup = Some(bak.to_string_lossy().to_string());
+            }
+        }
+        std::fs::write(&target, &body)
+            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入 src/main.py 失败").with_detail(e.to_string()))?;
+        return Ok(WriteCodeResult {
+            entry_path: target.to_string_lossy().to_string(),
+            files: vec![WrittenFile {
+                path: target.to_string_lossy().to_string(),
+                bytes: body.len(),
+            }],
+            backup,
+            self_update,
+            diff: None,
+        });
+    }
+
+    // --- 拆代码块 ---
+    let blocks = extract_fenced_blocks(&code, false);
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+
+    if blocks.is_empty() {
+        // 没有围栏：整段代码作为 main.cpp 写入
+        files.insert("src/main.cpp".to_string(), code.clone());
+    } else {
+        for (i, block) in blocks.iter().enumerate() {
+            let (filename, body) = split_filename_annotation(block);
+            let path = filename.unwrap_or_else(|| format!("src/main_{}.cpp", i + 1));
+            // 规范化：去掉 ./，补 src/ 前缀
+            let normalized = normalize_path(&path);
+            files.entry(normalized).or_default().push_str(&body);
+        }
+    }
+
+    // 至少要有 main.cpp 入口
+    if !files.iter().any(|(k, _)| looks_like_main(k)) {
+        // 如果只有一个文件且没标注 main，默认把最可能包含 int main() 的那个当入口
+        if files.len() == 1 {
+            let (_, body) = files.iter().next().unwrap();
+            if body.contains("int main") {
+                // 就它了
+            } else {
+                // 单文件但没 main，保持现状；构建阶段 g++ 会报错，让 AI 修
+            }
+        }
+    }
+
+    // --- 所有文件统一做 .cpp 括号配平（.h 不校验，声明可能不配平） ---
+    for (path, body) in &files {
+        if is_cpp_source(path) && braces_unbalanced(body) {
+            return Err(AppError::new(
+                "CODE_TRUNCATED",
+                format!(
+                    "文件 {} 疑似被截断（{{ 与 }} 不配平），已拒绝写入。请等待网页输出完整代码后重试",
+                    path
+                ),
+            ));
+        }
+    }
+
+    // --- 路径安全校验 ---
+    for (rel_path, _) in &files {
+        let p = Path::new(rel_path);
+        if p.is_absolute() || rel_path.contains("..") || rel_path.contains('\\') {
+            return Err(AppError::new(
+                "WRITE_CODE_INVALID",
+                format!("文件路径不安全：{}", rel_path),
+            ));
+        }
+        let full = src.join(p.strip_prefix("src/").unwrap_or(p));
+        let canonical = dunce::canonicalize(&src).ok();
+        if let Some(canonical_root) = canonical {
+            if let Ok(full_canonical) = dunce::canonicalize(&full) {
+                if !full_canonical.starts_with(&canonical_root) {
+                    return Err(AppError::new(
+                        "WRITE_CODE_INVALID",
+                        format!("文件路径逃逸 src/：{}", rel_path),
+                    ));
+                }
+            }
+        }
+    }
+
+    // --- 写入 + 备份旧 main.cpp ---
+    let mut backup: Option<String> = None;
+    let mut written: Vec<WrittenFile> = Vec::new();
+    let mut entry_path = src.join("main.cpp");
+
+    for (rel_path, body) in &files {
+        let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
+        let target = src.join(safe_inside);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
+        }
+        // 备份：只有 main.cpp 存在且是覆盖写才备份（多文件拆分时不做全量备份）
+        if backup.is_none() && target.file_name().and_then(|f| f.to_str()) == Some("main.cpp") && target.is_file() {
+            let bak = target.with_extension("cpp.bak");
+            let _ = std::fs::copy(&target, &bak); // 备份失败不阻断主流程
+            if bak.is_file() {
+                backup = Some(bak.to_string_lossy().to_string());
+            }
+            entry_path = target.clone();
+        }
+        // 如果标注的文件就是 src/main.cpp，也更新 entry_path
+        if rel_path == "src/main.cpp" {
+            entry_path = target.clone();
+        }
+        let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+        std::fs::write(&target, body)
+            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入文件失败").with_detail(e.to_string()))?;
+        written.push(WrittenFile {
+            path: target.to_string_lossy().to_string(),
+            bytes: body.len(),
+        });
+    }
+
+    // 如果没有显式 main.cpp 但有其他 .cpp 文件，把第一个 .cpp 当入口
+    if !files.contains_key("src/main.cpp") {
+        if let Some(first_cpp) = written.first() {
+            entry_path = PathBuf::from(first_cpp.path.clone());
+        }
+    }
+
+    Ok(WriteCodeResult {
+        entry_path: entry_path.to_string_lossy().to_string(),
+        files: written,
+        backup,
+        self_update,
+        diff: None,
+    })
+}
+
+// ---------- Diff 补丁工具 ----------
+
+/// Diff 块前 10 行内的 `// filename=src/xxx.cpp` 标注（可选）。
+fn diff_filename(code: &str) -> Option<String> {
+    code.lines().take(10).find_map(|line| {
+        let t = line.trim();
+        let rest = t.strip_prefix("//")?.trim();
+        rest.strip_prefix("filename=")
+            .map(|s| s.trim().to_string())
+    })
+}
+
+/// 解析 `<<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE` 块（可连续多块）。
+fn parse_search_replace(text: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "<<<<<<< SEARCH";
+    const SEP: &str = "=======";
+    const CLOSE: &str = ">>>>>>> REPLACE";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let after = after.trim_start_matches(['\r', '\n']);
+        let Some(sep_at) = after.find(SEP) else { break };
+        let search = &after[..sep_at];
+        let body = &after[sep_at + SEP.len()..];
+        let body = body.trim_start_matches(['\r', '\n']);
+        let Some(close_at) = body.find(CLOSE) else { break };
+        let replace = &body[..close_at];
+        let search = search.trim_end_matches(|c| c == '\r' || c == '\n');
+        let replace = replace.trim_end_matches(|c| c == '\r' || c == '\n');
+        if !search.trim().is_empty() {
+            out.push((search.to_string(), replace.to_string()));
+        }
+        rest = &body[close_at + CLOSE.len()..];
+    }
+    out
+}
+
+/// 在原文里定位 SEARCH 片段：先精确匹配，失败后按「逐行 trim 后内容」匹配，
+/// 容忍 AI 输出时多/少缩进、行尾空格与 CRLF 差异。
+/// 归一化命中时返回原文首行缩进，应用补丁时据此把 REPLACE 重新缩进。
+fn find_snippet(haystack: &str, needle: &str) -> Option<(usize, usize, String)> {
+    if let Some(pos) = haystack.find(needle) {
+        return Some((pos, pos + needle.len(), String::new()));
+    }
+    let needle_lines: Vec<&str> = needle
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if needle_lines.is_empty() {
+        return None;
+    }
+    // (起始字节, 结束字节（不含换行）, trim 后的行内容, 行首缩进)
+    let mut lines: Vec<(usize, usize, String, String)> = Vec::new();
+    let mut offset = 0usize;
+    for line in haystack.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\r', '\n']);
+        let indent: String = text.chars().take_while(|c| c.is_whitespace()).collect();
+        lines.push((offset, offset + text.len(), text.trim().to_string(), indent));
+        offset += line.len();
+    }
+    for i in 0..lines.len() {
+        if lines[i].2.is_empty() {
+            continue;
+        }
+        if lines[i].2 != needle_lines[0] {
+            continue;
+        }
+        let mut ok = true;
+        let mut matched = 0usize;
+        let mut last_end = lines[i].1;
+        for j in i..lines.len() {
+            if lines[j].2.is_empty() {
+                continue;
+            }
+            if matched >= needle_lines.len() {
+                break;
+            }
+            if lines[j].2 != needle_lines[matched] {
+                ok = false;
+                break;
+            }
+            matched += 1;
+            last_end = lines[j].1;
+        }
+        if ok && matched == needle_lines.len() {
+            return Some((lines[i].0, last_end, lines[i].3.clone()));
+        }
+    }
+    None
+}
+
+/// 把 REPLACE 片段按原文缩进重新排布（仅归一化匹配时使用）。
+fn reindent(replace: &str, indent: &str) -> String {
+    if indent.is_empty() {
+        return replace.to_string();
+    }
+    replace
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{indent}{}", l.trim_start())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 依次应用补丁，返回 (新全文, REPLACE 非空行, 未命中的 SEARCH 首行)。
+fn apply_patches(original: &str, patches: &[(String, String)]) -> (String, Vec<String>, Vec<String>) {
+    let mut body = original.to_string();
+    let mut added_lines: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for (search, replace) in patches {
+        match find_snippet(&body, search) {
+            Some((start, end, indent)) => {
+                let repl = reindent(replace, &indent);
+                body.replace_range(start..end, &repl);
+                for line in replace.lines() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        added_lines.push(t.to_string());
+                    }
+                }
+            }
+            None => {
+                let head: String = search
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect();
+                failed.push(head);
+            }
+        }
+    }
+    (body, added_lines, failed)
+}
+
+// ---------- 多文件解析工具 ----------
+
+/// 从原始文本里提取围栏代码块。
+/// `python = false` 时只认 ```cpp / ```c++ / 裸围栏；`python = true` 时只认
+/// ```python / ```py / ```python3 / 裸围栏。
+fn extract_fenced_blocks(text: &str, python: bool) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut lines = text.lines();
+    let mut current: Option<String> = None;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        let is_fence = trimmed.starts_with("```");
+        match current.as_mut() {
+            None if is_fence => {
+                let after = trimmed.trim_start_matches('`').trim();
+                let accepted = if python {
+                    after.is_empty()
+                        || after.eq_ignore_ascii_case("python")
+                        || after.eq_ignore_ascii_case("python3")
+                        || after.eq_ignore_ascii_case("py")
+                } else {
+                    after.is_empty()
+                        || after.eq_ignore_ascii_case("cpp")
+                        || after.eq_ignore_ascii_case("c++")
+                };
+                if accepted {
+                    current = Some(String::new());
+                }
+            }
+            Some(buf) if is_fence => {
+                if !buf.trim().is_empty() {
+                    blocks.push(std::mem::take(buf));
+                }
+                current = None;
+            }
+            Some(buf) => {
+                if !buf.is_empty() || !line.is_empty() {
+                    buf.push_str(line);
+                    buf.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(buf) = current {
+        if !buf.trim().is_empty() {
+            blocks.push(buf);
+        }
+    }
+    blocks
+}
+
+/// 未显式传 language 时的兜底：文本里出现 ```python / ```py 围栏即视为 Python。
+fn detect_python_fence(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("```") {
+            return false;
+        }
+        let tag = trimmed.trim_start_matches('`').trim().to_ascii_lowercase();
+        tag == "python" || tag == "python3" || tag == "py"
+    })
+}
+
+/// 从代码块的前 N 行里找 `// filename=xxx.cpp` 标注；
+/// 找到就移除那一行，返回 (filename, 剩余代码)
+fn split_filename_annotation(block: &str) -> (Option<String>, String) {
+    let lines: Vec<&str> = block.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let stripped = line.trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        // 只在文件开头几行（前 5 行）匹配，之后的注释不作为文件名
+        if i > 5 {
+            break;
+        }
+        // 支持: // filename=xxx.cpp  // file=xxx.cpp  // srcfile=xxx.cpp
+        let patterns = ["// filename=", "// file=", "// srcfile="];
+        if let Some(rest) = patterns.iter().find_map(|p| stripped.strip_prefix(p)) {
+            let filename = rest.trim().trim_end_matches(|c| c == '`' || c == '"' || c == '\'').to_string();
+            let remaining_lines: Vec<&str> = lines.iter().skip(i + 1).copied().collect();
+            let body = remaining_lines.join("\n");
+            return (Some(filename), body);
+        }
+        // 第一行不是空行也不是注释 → 没有标注
+        if !stripped.starts_with("//") {
+            break;
+        }
+    }
+    (None, block.to_string())
+}
+
+fn normalize_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if s.starts_with("./") {
+        s = s[2..].to_string();
+    }
+    if !s.starts_with("src/") {
+        s = format!("src/{}", s.trim_start_matches('/'));
+    }
+    s
+}
+
+fn is_cpp_source(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".cpp")
+        || lower.ends_with(".c++")
+        || lower.ends_with(".cc")
+        || lower.ends_with(".cxx")
+        || lower.ends_with(".ipp")
+}
+
+fn looks_like_main(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("main") && is_cpp_source(path)
+}
+
+// ---------- 模块一：上下文记忆（读取 src/ 源码 + 编译成功快照） ----------
+
+/// 单次注入 AI 的历史源码上限：超过后按文件顺序截断，避免提示词无限膨胀
+const MAX_CONTEXT_BYTES: usize = 512 * 1024;
+const MAX_CONTEXT_FILES: usize = 32;
+/// history.json 最多保留的快照数量
+const HISTORY_MAX_ENTRIES: usize = 20;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFile {
+    /// 相对项目根路径，如 src/main.cpp
+    pub path: String,
+    pub code: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceBundle {
+    pub files: Vec<SourceFile>,
+    pub total_bytes: usize,
+    /// 源码总量超过上限，已按文件顺序截断
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFile {
+    pub path: String,
+    pub code: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub label: String,
+    pub ts: u64,
+    /// 快照来源项目根：只允许回滚到同一项目
+    pub root: String,
+    pub files: Vec<HistoryFile>,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMeta {
+    pub id: String,
+    pub label: String,
+    pub ts: u64,
+    pub root: String,
+    pub total_bytes: usize,
+    pub file_count: usize,
+}
+
+impl HistoryEntry {
+    fn meta(&self) -> HistoryMeta {
+        HistoryMeta {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            ts: self.ts,
+            root: self.root.clone(),
+            total_bytes: self.total_bytes,
+            file_count: self.files.len(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreResult {
+    pub files: Vec<WrittenFile>,
+    pub entry_path: String,
+}
+
+fn is_source_ext(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(),
+        Some("cpp") | Some("cc") | Some("cxx") | Some("c++") | Some("h") | Some("hpp")
+            | Some("hh") | Some("hxx") | Some("py") | Some("pyw")
+    )
+}
+
+/// 递归读取 `<root>/src/` 下的所有 C++ 源码（含头文件），返回项目内相对路径
+fn read_source_files(root: &Path) -> Vec<SourceFile> {
+    let src = root.join("src");
+    if !src.is_dir() {
+        return Vec::new();
+    }
+    let mut out: Vec<SourceFile> = walkdir::WalkDir::new(&src)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_source_ext(e.path()))
+        .filter_map(|e| {
+            let code = std::fs::read_to_string(e.path()).ok()?;
+            let path = e
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(e.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some(SourceFile {
+                path,
+                bytes: code.len(),
+                code,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+fn history_path() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("history.json")
+}
+
+fn load_history() -> Vec<HistoryEntry> {
+    std::fs::read_to_string(history_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(entries: &[HistoryEntry]) -> Result<(), AppError> {
+    let path = history_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    let raw = serde_json::to_string_pretty(entries)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&path, raw).map_err(|e| AppError::internal().with_detail(e.to_string()))
+}
+
+/// 路径比较用的归一化：统一分隔符、大小写与结尾斜杠
+fn normalize_for_compare(p: &str) -> String {
+    p.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// read_project_sources({ root }) -> { files, totalBytes, truncated }
+///
+/// 供 agent.ts 在每次发送需求前读取项目历史代码，包装进「系统指令 + 旧代码 + 新需求」。
+#[tauri::command]
+pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let all = read_source_files(&root);
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    for mut f in all {
+        if files.len() >= MAX_CONTEXT_FILES {
+            truncated = true;
+            break;
+        }
+        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
+        if f.code.len() > remain {
+            // 按字符边界截断，避免破坏 UTF-8
+            let cut = f
+                .code
+                .char_indices()
+                .find(|(i, _)| *i >= remain)
+                .map(|(i, _)| i)
+                .unwrap_or(f.code.len());
+            f.code.truncate(cut);
+            f.bytes = f.code.len();
+            truncated = true;
+        }
+        total += f.bytes;
+        files.push(f);
+        if truncated {
+            break;
+        }
+    }
+    Ok(SourceBundle {
+        files,
+        total_bytes: total,
+        truncated,
+    })
+}
+
+// ---------- 模块一：Project RAG ----------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyzedFile {
+    /// 相对项目根路径，如 src/main.cpp
+    pub path: String,
+    pub bytes: usize,
+    /// 提取到的函数/类签名（去掉函数体，只留声明行）
+    pub signatures: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyzeResult {
+    pub files: Vec<AnalyzedFile>,
+    pub total_bytes: usize,
+}
+
+/// 从单份源码里提取核心签名：class/struct 声明 + 函数定义行（不含控制流语句）。
+fn extract_signatures(code: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in code.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with('#') {
+            continue;
+        }
+        // class / struct / enum 声明
+        if (t.starts_with("class ") || t.starts_with("struct ") || t.starts_with("enum "))
+            && !t.contains(';')
+        {
+            out.push(t.trim_end_matches('{').trim().to_string());
+            continue;
+        }
+        // 函数定义行：含 ( 且以 { 或空结尾，不含 = ; 开头不是控制关键字
+        if !t.contains('(') || t.contains(';') || t.contains('=') {
+            continue;
+        }
+        let head = t.split('(').next().unwrap_or("").trim();
+        let first = head.split_whitespace().next().unwrap_or("");
+        if matches!(
+            first,
+            "if" | "for" | "while" | "switch" | "catch" | "return" | "sizeof" | "else" | "do"
+        ) || first.is_empty()
+            || head.starts_with("return")
+        {
+            continue;
+        }
+        // 看起来像函数：括号配对，且 '(' 前的最后一个 token 是标识符（可含 ::）
+        let name = head
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_matches(|c: char| c == '*' || c == '&');
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '~')
+        {
+            continue;
+        }
+        out.push(t.trim_end_matches('{').trim().to_string());
+        if out.len() >= 40 {
+            break; // 单文件签名上限，防止巨型文件撑爆 Prompt
+        }
+    }
+    out
+}
+
+/// analyze_project({ root }) -> { files: [{path, bytes, signatures}], totalBytes }
+///
+/// Project RAG 第一步：递归 src/ 提取目录树 + 函数/类签名，供主脑决定需要修改哪些文件。
+#[tauri::command]
+pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let all = read_source_files(&root);
+    let total_bytes = all.iter().map(|f| f.bytes).sum();
+    let files = all
+        .into_iter()
+        .map(|f| AnalyzedFile {
+            signatures: extract_signatures(&f.code),
+            path: f.path,
+            bytes: f.bytes,
+        })
+        .collect();
+    Ok(AnalyzeResult { files, total_bytes })
+}
+
+/// read_project_files({ root, paths }) -> { files, totalBytes, truncated }
+///
+/// Project RAG 第二步：只读取主脑点名要修改的文件，避免全量塞入 Prompt。
+#[tauri::command]
+pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<SourceBundle, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let wanted: std::collections::BTreeSet<String> = paths
+        .into_iter()
+        .map(|p| p.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .filter(|p| !p.is_empty() && !p.contains(".."))
+        .collect();
+    let all = read_source_files(&root);
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    for mut f in all.into_iter().filter(|f| wanted.contains(&f.path)) {
+        if files.len() >= MAX_CONTEXT_FILES {
+            truncated = true;
+            break;
+        }
+        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
+        if f.code.len() > remain {
+            let cut = f
+                .code
+                .char_indices()
+                .find(|(i, _)| *i >= remain)
+                .map(|(i, _)| i)
+                .unwrap_or(f.code.len());
+            f.code.truncate(cut);
+            f.bytes = f.code.len();
+            truncated = true;
+        }
+        total += f.bytes;
+        files.push(f);
+        if truncated {
+            break;
+        }
+    }
+    Ok(SourceBundle {
+        files,
+        total_bytes: total,
+        truncated,
+    })
+}
+
+/// save_code_history({ root, label }) -> 快照元信息
+///
+/// 编译/运行全部通过后调用，把当前 src/ 全量源码写入 `%APPDATA%/WebToExe/history.json`。
+#[tauri::command]
+pub async fn save_code_history(root: String, label: String) -> Result<HistoryMeta, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let files = read_source_files(&root_path);
+    if files.is_empty() {
+        return Err(AppError::new(
+            "HISTORY_EMPTY",
+            "项目中没有可保存的源码，未生成历史版本",
+        ));
+    }
+    let total_bytes = files.iter().map(|f| f.bytes).sum();
+    let entry = HistoryEntry {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        label: {
+            let l = label.trim();
+            if l.is_empty() { "未命名".to_string() } else { l.to_string() }
+        },
+        ts: now_ms(),
+        root: dunce::simplified(&root_path).to_string_lossy().to_string(),
+        files: files.into_iter().map(|f| HistoryFile { path: f.path, code: f.code }).collect(),
+        total_bytes,
+    };
+    let mut all = load_history();
+    all.push(entry.clone());
+    if all.len() > HISTORY_MAX_ENTRIES {
+        all.drain(0..all.len() - HISTORY_MAX_ENTRIES);
+    }
+    save_history(&all)?;
+    Ok(entry.meta())
+}
+
+/// list_code_history({ root? }) -> 快照元信息列表（新→旧）
+#[tauri::command]
+pub async fn list_code_history(root: Option<String>) -> Result<Vec<HistoryMeta>, AppError> {
+    let root_key = root
+        .as_deref()
+        .map(normalize_for_compare)
+        .filter(|r| !r.is_empty());
+    let mut list: Vec<HistoryMeta> = load_history()
+        .into_iter()
+        .filter(|e| match &root_key {
+            Some(r) => normalize_for_compare(&e.root) == *r,
+            None => true,
+        })
+        .map(|e| e.meta())
+        .collect();
+    list.sort_by(|a, b| b.ts.cmp(&a.ts));
+    Ok(list)
+}
+
+/// get_code_history({ id }) -> 含完整源码的快照
+#[tauri::command]
+pub async fn get_code_history(id: String) -> Result<HistoryEntry, AppError> {
+    load_history()
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| AppError::new("HISTORY_NOT_FOUND", "历史版本不存在或已被清理"))
+}
+
+/// restore_code_history({ root, id }) -> { files, entryPath }
+///
+/// 把快照源码写回 `<root>/src/`，并删除快照之外的源码文件，避免回滚后残留旧入口。
+#[tauri::command]
+pub async fn restore_code_history(root: String, id: String) -> Result<RestoreResult, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let entry = load_history()
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| AppError::new("HISTORY_NOT_FOUND", "历史版本不存在或已被清理"))?;
+    if normalize_for_compare(&entry.root) != normalize_for_compare(&root) {
+        return Err(AppError::new(
+            "HISTORY_ROOT_MISMATCH",
+            "该历史版本属于另一个项目目录，不能回滚到当前项目",
+        ));
+    }
+    let src = root_path.join("src");
+    std::fs::create_dir_all(&src)
+        .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
+
+    for f in &entry.files {
+        let p = Path::new(&f.path);
+        if !f.path.starts_with("src/") || p.is_absolute() || f.path.contains("..") || f.path.contains('\\') {
+            return Err(AppError::new(
+                "HISTORY_INVALID",
+                format!("历史版本文件路径不安全：{}", f.path),
+            ));
+        }
+    }
+
+    let keep: HashSet<&str> = entry.files.iter().map(|f| f.path.as_str()).collect();
+    for existing in read_source_files(&root_path) {
+        if !keep.contains(existing.path.as_str()) {
+            let _ = std::fs::remove_file(root_path.join(&existing.path));
+        }
+    }
+
+    let mut written = Vec::new();
+    for f in &entry.files {
+        let target = root_path.join(&f.path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
+        }
+        std::fs::write(&target, &f.code)
+            .map_err(|e| AppError::new("WRITE_CODE_FAILED", "写入回滚文件失败").with_detail(e.to_string()))?;
+        written.push(WrittenFile {
+            path: target.to_string_lossy().to_string(),
+            bytes: f.code.len(),
+        });
+    }
+
+    let entry_path = entry
+        .files
+        .iter()
+        .find(|f| f.path == "src/main.cpp")
+        .or_else(|| entry.files.first())
+        .map(|f| root_path.join(&f.path).to_string_lossy().to_string())
+        .unwrap_or_else(|| src.join("main.cpp").to_string_lossy().to_string());
+
+    Ok(RestoreResult {
+        files: written,
+        entry_path,
+    })
+}
+
+/// 项目根目录（供前端展示）。已移除：前端直接用 store.root，
+/// 不再走 Rust 端二次校验路径（前端 pick_project_dir 已做过校验）。
+
+#[cfg(test)]
+mod tests {
+    use super::braces_unbalanced;
+
+    /// 完整代码：字符串/字符/注释里的括号不参与计数，正常配平。
+    #[test]
+    fn balanced_code_passes() {
+        let ok = r#"
+#include <iostream>
+int main() {
+    // 注释里有一个孤括号 {
+    std::string s = "字符串里的 } 也忽略";
+    char c = '{';
+    /* 块注释 { { { */
+    std::cout << s << c;
+    return 0;
+}
+"#;
+        assert!(!braces_unbalanced(ok));
+    }
+
+    /// 流式截断：只抓到函数开头就被切断。
+    #[test]
+    fn truncated_code_rejected() {
+        let cut = "int main() {\n    char board[15][15];\n    for (int i = 0;";
+        assert!(braces_unbalanced(cut));
+    }
+
+    /// 截断点在字符串或块注释中间时同样判定为不完整。
+    #[test]
+    fn truncated_inside_string_or_comment_rejected() {
+        assert!(braces_unbalanced("int main() { std::string s = \"abc"));
+        assert!(braces_unbalanced("int main() { /* 未闭合注释"));
+    }
+
+    /// } 多于 { 不算截断方向：交给编译器报语法错，不拦截写入。
+    #[test]
+    fn extra_closing_brace_not_truncation() {
+        assert!(!braces_unbalanced("int main() { } }"));
+    }
+
+    /// RAG 签名提取：抓到 class 与函数定义行，跳过控制流与语句。
+    #[test]
+    fn extract_signatures_finds_classes_and_functions() {
+        let code = r#"
+#include <iostream>
+class SnakeGame {
+public:
+    void run();
+private:
+    int score;
+};
+void drawBoard(int n) {
+    std::cout << n;
+}
+int main() {
+    for (int i = 0; i < 3; i++) {
+        drawBoard(i);
+    }
+    return 0;
+}
+"#;
+        let sigs = super::extract_signatures(code);
+        assert!(sigs.iter().any(|s| s.starts_with("class SnakeGame")), "{sigs:?}");
+        assert!(sigs.iter().any(|s| s.contains("drawBoard")), "{sigs:?}");
+        assert!(sigs.iter().any(|s| s.contains("main")), "{sigs:?}");
+        // 控制流行不能被当成函数签名
+        assert!(!sigs.iter().any(|s| s.starts_with("for")), "{sigs:?}");
+    }
+
+    /// Python 技能：只提取 ```python / ```py 围栏，不会把 ```cpp 混进来。
+    #[test]
+    fn python_blocks_only_match_python_fences() {
+        let text = "这是代码：\n```python\nprint(1)\n```\n附带说明\n";
+        let blocks = super::extract_fenced_blocks(text, true);
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].contains("print(1)"), "{blocks:?}");
+        let cpp = "```cpp\nint main(){}\n```";
+        assert!(super::extract_fenced_blocks(cpp, true).is_empty());
+    }
+
+    /// 未显式传 language 时，靠围栏标签兜底识别 Python。
+    #[test]
+    fn python_fence_detected_without_language() {
+        assert!(super::detect_python_fence("```python\nprint(1)\n```"));
+        assert!(super::detect_python_fence("```py\nprint(1)\n```"));
+        assert!(!super::detect_python_fence("```cpp\nint main(){}\n```"));
+    }
+
+    /// Diff：解析 SEARCH/REPLACE 并在原文上精确替换。
+    #[test]
+    fn diff_parse_and_apply() {
+        let original = "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
+        let diff = "<<<<<<< SEARCH\n    std::cout << \"hi\";\n=======\n    std::cout << \"hello\" << std::endl;\n>>>>>>> REPLACE\n";
+        let patches = super::parse_search_replace(diff);
+        assert_eq!(patches.len(), 1);
+        let (body, added, failed) = super::apply_patches(original, &patches);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(body.contains("hello"));
+        assert!(added.iter().any(|l| l.contains("hello")));
+    }
+
+    /// Diff：缩进不一致时按逐行 trim 归一化命中，并保留原文缩进。
+    #[test]
+    fn diff_indent_tolerant_match() {
+        let original = "def main():\n    x = 1\n    print(x)\n";
+        let patches = vec![("x = 1\nprint(x)".to_string(), "x = 2\nprint(x)".to_string())];
+        let (body, _, failed) = super::apply_patches(original, &patches);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(body.contains("    x = 2"), "{body}");
+    }
+
+    /// Diff：SEARCH 找不到时必须报失败，交给上层降级「输出完整代码」。
+    #[test]
+    fn diff_missing_snippet_reports_failure() {
+        let original = "int main() { return 0; }\n";
+        let patches = vec![("void setup()".to_string(), "void init()".to_string())];
+        let (_, _, failed) = super::apply_patches(original, &patches);
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].contains("setup"));
+    }
+
+    /// 端到端：Python Diff 落盘并回传打补丁后的完整源码。
+    #[tokio::test]
+    async fn write_code_applies_python_diff() {
+        let dir = std::env::temp_dir().join(format!("wte_diff_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/main.py"),
+            "def main():\n    print(1)\n\nif __name__ == \"__main__\":\n    main()\n",
+        )
+        .unwrap();
+        let diff = "<<<<<<< SEARCH\n    print(1)\n=======\n    print(2)\n>>>>>>> REPLACE\n";
+        let r = super::write_code(
+            dir.to_string_lossy().to_string(),
+            diff.to_string(),
+            Some("python".to_string()),
+        )
+        .await
+        .unwrap();
+        let d = r.diff.expect("应返回 Diff 结果");
+        assert_eq!(d.applied, 1);
+        assert!(d.new_code.contains("print(2)"));
+        assert!(dir.join("src/main.py.bak").is_file());
+        assert!(std::fs::read_to_string(dir.join("src/main.py"))
+            .unwrap()
+            .contains("print(2)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端：Diff 未命中必须返回 DIFF_FALLBACK_FULL，且不改动原文件。
+    #[tokio::test]
+    async fn write_code_diff_miss_keeps_original() {
+        let dir = std::env::temp_dir().join(format!("wte_diffmiss_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let original = "def main():\n    print(1)\n\nif __name__ == \"__main__\":\n    main()\n";
+        std::fs::write(dir.join("src/main.py"), original).unwrap();
+        let diff = "<<<<<<< SEARCH\n    print(999)\n=======\n    print(2)\n>>>>>>> REPLACE\n";
+        let err = super::write_code(
+            dir.to_string_lossy().to_string(),
+            diff.to_string(),
+            Some("python".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "DIFF_FALLBACK_FULL");
+        assert_eq!(std::fs::read_to_string(dir.join("src/main.py")).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

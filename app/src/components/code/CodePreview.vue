@@ -1,0 +1,360 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { api, errMsg, type Artifact } from "../../api/invoke";
+import { useAgentStore } from "../../stores/agent";
+import { useBuildStore } from "../../stores/build";
+import { useIngestStore } from "../../stores/ingest";
+import { useLogStore } from "../../stores/log";
+import { usePreviewStore } from "../../stores/preview";
+import { useProjectStore } from "../../stores/project";
+
+const preview = usePreviewStore();
+const project = useProjectStore();
+const build = useBuildStore();
+const ingest = useIngestStore();
+const agent = useAgentStore();
+const log = useLogStore();
+const busy = ref(false);
+/** 「⋯ 更多」弹窗：把低频操作收起来，避免中栏标题栏被按钮挤到换行 */
+const moreOpen = ref(false);
+function runMenu(fn: () => void | Promise<void>) {
+  moreOpen.value = false;
+  void fn();
+}
+function onDocClick() {
+  if (moreOpen.value) moreOpen.value = false;
+}
+
+const lines = computed(() => (preview.code ? preview.code.split("\n") : []));
+/** Diff 补丁新增行（trim 后比对）：命中的行做绿色高亮 */
+const patchLines = computed(() => new Set((preview.patch?.addedLines ?? []).map((l) => l.trim())));
+
+/** 手动兜底：直接读系统剪贴板 → 提取代码 → 写盘并构建 */
+async function fromClipboard() {
+  if (busy.value || build.busy) return;
+  if (!project.root) {
+    log.push("SYS", "请先选择项目目录，再读取剪贴板代码", "err");
+    return;
+  }
+  busy.value = true;
+  try {
+    const r = await api.readClipboardCode();
+    log.push("WEB", `已从剪贴板读取代码（${(r.bytes / 1024).toFixed(1)} KB），写入并开始构建…`, "ok");
+    // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
+    if (agent.auto) agent.pause();
+    const msg = await ingest.apply(r.code, "剪贴板");
+    const written = msg.startsWith("已写入") || msg.startsWith("已应用补丁");
+    log.push(written ? "BUILD" : "SYS", msg, written ? "ok" : "err");
+  } catch (e) {
+    log.push("SYS", `读取剪贴板失败：${errMsg(e)}`, "err");
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 一键回滚：恢复到最近一次写入前的历史版本（写入时代理已自动备份） */
+async function rollback() {
+  if (busy.value || build.busy) return;
+  if (!project.root) {
+    log.push("SYS", "请先选择项目目录，再回滚历史版本", "err");
+    return;
+  }
+  busy.value = true;
+  try {
+    const list = await api.listCodeHistory(project.root);
+    if (!list.length) {
+      log.push("SYS", "没有可回滚的历史版本：每次写入代码前平台会自动备份，写入一次后即可回滚", "warn");
+      return;
+    }
+    const latest = list[0];
+    const r = await api.restoreCodeHistory(project.root, latest.id);
+    log.push("SYS", `↩ 已回滚到「${latest.label}」（${r.files.length} 个文件写回 src/）`, "ok");
+    // 回滚后刷新中栏预览与顶栏项目状态
+    const bundle = await api.readProjectSources(project.root);
+    const main = bundle.files.find((f) => /(^|\/)main\.(cpp|cc|cxx)$/.test(f.path)) ?? bundle.files[0];
+    if (main) preview.set(main.code, `回滚 · ${latest.label}`);
+    await project.validate();
+  } catch (e) {
+    log.push("SYS", `回滚失败：${errMsg(e)}`, "err");
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 手动兜底：让桥接立即全页扫描 pre/code，取最底部代码块回传 */
+async function scanWeb() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await api.forceExtractWebCode();
+    log.push("WEB", "已请求强制扫描当前网页，等待桥接回传代码…");
+  } catch (e) {
+    log.push("SYS", `强制扫描失败：${errMsg(e)}`, "err");
+  } finally {
+    busy.value = false;
+  }
+}
+
+// ---------- 构建产物 ----------
+const tab = ref<"code" | "artifacts">("code");
+const artifacts = ref<Artifact[]>([]);
+const loadingArtifacts = ref(false);
+
+async function refreshArtifacts() {
+  if (!project.root) {
+    artifacts.value = [];
+    return;
+  }
+  loadingArtifacts.value = true;
+  try {
+    artifacts.value = await api.listArtifacts(project.root);
+  } catch (e) {
+    log.push("SYS", `读取构建产物失败：${errMsg(e)}`, "err");
+  } finally {
+    loadingArtifacts.value = false;
+  }
+}
+
+function switchTab(next: "code" | "artifacts") {
+  tab.value = next;
+  if (next === "artifacts") void refreshArtifacts();
+}
+
+async function runArtifact(a: Artifact) {
+  if (!project.root) return;
+  try {
+    await api.runArtifact(project.root, a.path);
+    log.push("BUILD", `▶ 已启动 ${a.name}`, "ok");
+  } catch (e) {
+    log.push("SYS", `启动产物失败：${errMsg(e)}`, "err");
+  }
+}
+
+async function openArtifactDir(a: Artifact) {
+  const sep = Math.max(a.path.lastIndexOf("\\"), a.path.lastIndexOf("/"));
+  const dir = sep > 0 ? a.path.slice(0, sep) : project.root;
+  if (!dir) return;
+  try {
+    await api.openOutputDir(dir);
+  } catch (e) {
+    log.push("SYS", `打开目录失败：${errMsg(e)}`, "err");
+  }
+}
+
+function fmtSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+function fmtTime(ms: number): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 构建完成 / 切换项目后自动刷新产物列表 */
+watch(() => build.stage, (s) => {
+  if (s === "done" && tab.value === "artifacts") void refreshArtifacts();
+});
+watch(() => project.root, () => {
+  artifacts.value = [];
+  if (tab.value === "artifacts") void refreshArtifacts();
+});
+onMounted(() => {
+  if (tab.value === "artifacts") void refreshArtifacts();
+  document.addEventListener("click", onDocClick);
+});
+onUnmounted(() => document.removeEventListener("click", onDocClick));
+</script>
+
+<template>
+  <div class="panel">
+    <div class="panel-head">
+      <span class="tabs">
+        <button class="tab" :class="{ active: tab === 'code' }" @click="switchTab('code')">
+          代码预览
+        </button>
+        <button class="tab" :class="{ active: tab === 'artifacts' }" @click="switchTab('artifacts')">
+          构建产物{{ artifacts.length ? ` (${artifacts.length})` : "" }}
+        </button>
+      </span>
+      <span v-if="tab === 'code'" class="head-right">
+        <select
+          v-if="preview.versions.length > 1"
+          class="ver"
+          :value="preview.viewing"
+          @change="preview.view(Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option :value="-1">最新（{{ preview.versions[preview.versions.length - 1]?.label }}）</option>
+          <option v-for="(v, i) in preview.versions.slice(0, -1)" :key="v.ts" :value="i">
+            {{ v.label }}
+          </option>
+        </select>
+        <button
+          class="tool primary"
+          :disabled="busy || build.busy"
+          :title="project.root ? '读取剪贴板代码并立即编译' : '请先选择项目目录'"
+          @click="fromClipboard"
+        >
+          📋 剪贴板读取
+        </button>
+        <span class="more-wrap">
+          <button
+            class="tool more"
+            :class="{ open: moreOpen }"
+            :aria-expanded="moreOpen"
+            aria-haspopup="menu"
+            title="更多操作：回滚上一版 / 扫描网页代码"
+            @click.stop="moreOpen = !moreOpen"
+          >
+            ⋯
+          </button>
+          <div v-if="moreOpen" class="menu" role="menu" @click.stop>
+            <button
+              class="menu-item"
+              role="menuitem"
+              :disabled="busy || build.busy"
+              title="一键回滚到上一次写入前的历史版本（平台每次写入前会自动备份）"
+              @click="runMenu(rollback)"
+            >
+              ↩ 回滚上一版
+            </button>
+            <button
+              class="menu-item"
+              role="menuitem"
+              :disabled="busy"
+              title="立即扫描右侧网页底部的代码块并回传"
+              @click="runMenu(scanWeb)"
+            >
+              🔍 扫描网页代码
+            </button>
+          </div>
+        </span>
+        <span v-if="preview.patch" class="badge-patch" title="本次 Diff 补丁已应用，绿色行是修改后的内容">
+          ✓ 已应用补丁 {{ preview.patch.applied }} 处
+        </span>
+        <span class="hint">{{ preview.code ? `${lines.length} 行` : "等待代码" }}</span>
+      </span>
+      <span v-else class="head-right">
+        <button class="tool" :disabled="loadingArtifacts" @click="refreshArtifacts">
+          {{ loadingArtifacts ? "刷新中…" : "🔄 刷新" }}
+        </button>
+        <span class="hint">{{ project.root ? "dist/ 下的产物" : "请先选择项目目录" }}</span>
+      </span>
+    </div>
+
+    <template v-if="tab === 'code'">
+      <div v-if="!preview.code" class="empty">
+        平台从网页抓到代码后，最新代码会实时显示在这里。
+      </div>
+
+      <div v-else class="code">
+        <table>
+          <tbody>
+            <tr v-for="(l, i) in lines" :key="i" :class="{ patched: patchLines.has(l.trim()) }">
+              <td class="ln">{{ i + 1 }}</td>
+              <td class="src">{{ l }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <div v-else class="artifacts">
+      <div v-if="!artifacts.length" class="empty">
+        还没有构建产物。编译成功后，生成的 exe 会集中显示在这里。
+      </div>
+      <div v-for="a in artifacts" :key="a.path" class="art">
+        <span class="art-icon">📦</span>
+        <span class="art-name" :title="a.path">{{ a.name }}</span>
+        <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
+        <button class="tool primary" title="直接运行这个产物" @click="runArtifact(a)">▶ 运行</button>
+        <button class="tool" title="在资源管理器中打开所在目录" @click="openArtifactDir(a)">
+          📂 打开目录
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.panel { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.panel-head {
+  min-height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 4px 8px; padding: 4px 14px;
+  font-size: 12px; color: var(--text-muted);
+  border-bottom: 1px solid var(--border-color); background: var(--bg-panel);
+}
+.head-right { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.tabs { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.tab {
+  font-size: 12px; padding: 4px 10px; cursor: pointer; color: var(--text-muted);
+  white-space: nowrap; flex-shrink: 0;
+  border: none; background: transparent; border-bottom: 2px solid transparent;
+}
+.tab:hover { color: var(--text-main); }
+.tab.active { color: var(--text-main); border-bottom-color: var(--accent); font-weight: 600; }
+.artifacts { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.art {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
+}
+.art-icon { font-size: 16px; }
+.art-name { font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-meta { font-size: 11px; color: var(--text-muted); margin-left: auto; white-space: nowrap; }
+.tool {
+  font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
+  white-space: nowrap; flex-shrink: 0;
+  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
+}
+.tool.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.tool:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.tool:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 「⋯」更多操作：低频按钮收进弹窗，标题栏不再被挤成两行 */
+.more-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.tool.more { font-size: 14px; line-height: 1; padding: 2px 9px; letter-spacing: 1px; }
+.tool.more.open { border-color: var(--accent); color: #fff; }
+.menu {
+  position: absolute; top: calc(100% + 5px); right: 0; z-index: 30;
+  min-width: 158px; display: flex; flex-direction: column; gap: 1px; padding: 4px;
+  background: var(--bg-elevated); border: 1px solid var(--border-color); border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.menu-item {
+  text-align: left; white-space: nowrap; font-size: 12px; padding: 7px 10px;
+  border: none; border-radius: 4px; background: transparent; color: var(--text-main); cursor: pointer;
+}
+.menu-item:hover:not(:disabled) { background: var(--bg-panel); color: #fff; }
+.menu-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.ver {
+  font-size: 11px; color: var(--text-main); background: var(--bg-elevated);
+  border: 1px solid var(--border-color); border-radius: 4px; padding: 1px 6px;
+  max-width: 140px; white-space: nowrap; flex-shrink: 0;
+}
+.hint { font-size: 11px; opacity: 0.7; white-space: nowrap; flex-shrink: 0; }
+.empty {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  color: var(--text-muted); font-size: 13px; padding: 20px;
+}
+.code { flex: 1; overflow: auto; background: var(--bg-base); }
+table { border-collapse: collapse; width: 100%; font-family: Consolas, monospace; font-size: 12.5px; }
+td { padding: 1px 4px; vertical-align: top; }
+.ln {
+  width: 46px; text-align: right; color: var(--text-muted); user-select: none;
+  border-right: 1px solid var(--border-color); padding-right: 8px;
+}
+.src { color: var(--text-main); white-space: pre-wrap; word-break: break-all; padding-left: 10px; }
+/* Diff 补丁新增行：绿色高亮（不整屏闪烁，只标记改动行） */
+tr.patched .src {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  box-shadow: inset 2px 0 0 rgba(34, 197, 94, 0.85);
+}
+.badge-patch {
+  font-size: 11px; padding: 1px 7px; border-radius: 10px;
+  color: #86efac; background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.45); white-space: nowrap;
+}
+</style>

@@ -1,0 +1,16 @@
+# 依赖与构建产物
+node_modules/
+dist/
+app/dist/
+app/node_modules/
+src-tauri/target/
+
+# 工具链压缩包（体积大，可分发性差）
+*.7z
+*.zip
+
+# 截图与临时演示
+.screenshots/
+demo/
+P0验证/
+*.png

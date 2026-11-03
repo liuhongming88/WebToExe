@@ -1,0 +1,192 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod builder;
+mod brain;
+mod clipboard_watch;
+mod commands;
+mod error;
+mod events;
+mod model_stats;
+mod security;
+mod skills;
+mod toolchain;
+mod web_sites;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager};
+use toolchain::Manifest;
+
+/// 全局应用状态：工具链清单 + 活跃安装/构建任务（取消标志）。
+pub struct AppState {
+    pub manifest: Manifest,
+    /// 多站点网页适配器（站点清单 + DOM 选择器）
+    pub adapters: web_sites::Adapters,
+    pub installs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub builds: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+pub fn run() {
+    let manifest = Manifest::builtin().expect("内置工具链清单缺失或无效");
+    let adapters = web_sites::Adapters::builtin().expect("内置网页适配器配置缺失或无效");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            manifest,
+            adapters,
+            installs: Mutex::new(HashMap::new()),
+            builds: Mutex::new(HashMap::new()),
+        })
+        // 后台剪贴板高频轮询已移除：改为用户点「从剪贴板读取」时按需读取（read_clipboard_code），
+        // 避免无意义的轮询日志刷屏。
+        .invoke_handler(tauri::generate_handler![
+            commands::project::pick_project_dir,
+            commands::project::validate_cpp_project,
+            commands::project::write_code,
+            commands::project::analyze_project,
+            commands::project::read_project_files,
+            skills::get_skills,
+            skills::read_skill,
+            commands::project::read_project_sources,
+            commands::project::save_code_history,
+            commands::project::list_code_history,
+            commands::project::get_code_history,
+            commands::project::restore_code_history,
+            commands::toolchain::get_toolchain_status,
+            commands::toolchain::install_toolchain,
+            commands::toolchain::cancel_toolchain_install,
+            commands::toolchain::uninstall_toolchain,
+            commands::build::start_build,
+            commands::build::cancel_build,
+            commands::build::open_output_dir,
+            commands::build::list_artifacts,
+            commands::build::run_artifact,
+            commands::build::save_output_as,
+            commands::build::run_exe_probe,
+            commands::build::run_test_cases,
+            commands::app::get_app_info,
+            commands::app::clear_cache,
+            commands::app::get_storage_usage,
+            commands::app::append_history_log,
+            commands::app::open_log_dir,
+            commands::app::package_self,
+            commands::app::get_web_sites,
+            commands::app::mount_web_chat,
+            commands::app::set_web_chat_bounds,
+            commands::app::set_web_chat_visible,
+            commands::app::send_web_prompt,
+            commands::app::force_extract_web_code,
+            clipboard_watch::read_clipboard_code,
+            commands::brain::get_brain_config,
+            commands::brain::save_brain_config,
+            commands::brain::squash_errors,
+            commands::brain::generate_via_api,
+            commands::brain::route_prompt,
+            commands::brain::select_project_files,
+            commands::brain::review_code,
+            commands::brain::generate_test_cases,
+            commands::brain::test_brain_connection,
+            commands::brain::get_model_stats,
+            commands::brain::get_model_rank,
+            commands::brain::record_model_stat,
+            commands::brain::reset_model_stats,
+        ])
+        // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                let win = webview.window();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        })
+        // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
+        // 避免关闭后隐藏到托盘却没有入口恢复或退出。
+        .setup(|app| {
+            // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui
+            skills::ensure_default_skills();
+
+            // 启动防白屏：窗口在配置里设为隐藏，网页首帧渲染完成后才显示；3 秒兜底强制显示
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.show();
+                }
+            });
+
+            let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExe", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::with_id("main-tray")
+                .tooltip("WebToExe")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "tray_quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        // 关闭窗口：空闲时正常退出；有构建/安装任务在跑时才隐藏到托盘，避免误杀流程
+        .on_window_event(|app, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = app.state::<AppState>();
+                let busy = state
+                    .builds
+                    .lock()
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false)
+                    || state
+                        .installs
+                        .lock()
+                        .map(|m| !m.is_empty())
+                        .unwrap_or(false);
+                if busy {
+                    api.prevent_close();
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.hide();
+                        let _ = app.emit(
+                            "tray-toast",
+                            "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）",
+                        );
+                    }
+                }
+                // 非 busy：不拦截，窗口关闭后应用自动退出
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running WebToExe");
+}

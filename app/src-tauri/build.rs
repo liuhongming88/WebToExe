@@ -1,0 +1,23 @@
+//! 构建脚本：把 resources/ 复制到 OUT_DIR 并生成路径常量，供 manifest 加载。
+
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+fn main() {
+    tauri_build::build();
+
+    // 复制内置 manifest 到 target 目录，编译期 include 使用绝对路径常量
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let src = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("resources")
+        .join("toolchain-manifest.json");
+    let dst = out_dir.join("toolchain-manifest.json");
+    if src.exists() {
+        fs::copy(&src, &dst).expect("failed to copy toolchain-manifest.json");
+        println!("cargo:rerun-if-changed=resources/toolchain-manifest.json");
+    }
+
+    // 网页站点适配器同样在编译期内嵌，改动后需要重新编译
+    println!("cargo:rerun-if-changed=resources/adapters.json");
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-11-01T00:00:00Z",
+  "toolchains": {
+    "mingw64-cpp17": {
+      "id": "mingw64-cpp17",
+      "displayName": "MinGW-w64 C++17",
+      "version": "13.2.0",
+      "platform": "windows-x64",
+      "minAppVersion": "0.1.0",
+      "downloadUrl": "https://github.com/niXman/mingw-builds-binaries/releases/download/13.2.0-rt_v11-rev1/x86_64-13.2.0-release-posix-seh-ucrt-rt_v11-rev1.7z",
+      "sha256": "475EE72C5CE1BD54A3E3C334BDD3BE5E6575334184FD9718013AA362C9819D2F",
+      "sizeBytes": 85992859,
+      "archiveType": "7z",
+      "installDir": "toolchains/mingw64-13.2.0",
+      "executables": {
+        "gpp": "bin/g++.exe",
+        "gcc": "bin/gcc.exe",
+        "ar": "bin/ar.exe"
+      },
+      "requiredFiles": [
+        "bin/g++.exe",
+        "bin/gcc.exe"
+      ],
+      "env": {
+        "PATH_PREPEND": ["bin"]
+      }
+    }
+  }
+}

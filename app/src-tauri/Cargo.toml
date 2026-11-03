@@ -1,0 +1,42 @@
+[package]
+name = "web-to-exe"
+version = "0.1.0"
+description = "WebToExe - 网页生成 -> 本地编译 -> exe"
+authors = ["WebToExe"]
+edition = "2021"
+
+[lib]
+name = "web_to_exe_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 官方模板必备：release 时嵌入 frontendDist 资源，而非加载 devUrl
+custom-protocol = ["tauri/custom-protocol"]
+default = ["custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable", "tray-icon"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+sha2 = "0.10"
+hex = "0.4"
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+sevenz-rust = "0.6"
+walkdir = "2"
+thiserror = "2"
+futures-util = "0.3"
+dunce = "1.0.5"
+clipboard-win = "5"
+
+[profile.release]
+opt-level = 2
+lto = true
+strip = true
+codegen-units = 1
