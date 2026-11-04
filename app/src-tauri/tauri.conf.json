@@ -32,6 +32,8 @@
   "bundle": {
     "active": true,
     "publisher": "WebToExeLhm",
+    "shortDescription": "网页对话生成 Windows 程序与安卓 App",
+    "longDescription": "在右侧网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
     "copyright": "Copyright © 2024 WebToExeLhm (刘洪明). All rights reserved.",
     "targets": [
       "nsis"
@@ -46,6 +48,10 @@
       },
       "nsis": {
         "installMode": "currentUser",
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false,
         "installerHooks": "./installer-hooks.nsh"
       }
     }
