@@ -84,6 +84,8 @@
   let selectorWarned = false;
   /** reply_selector 首次未命中的时间戳；0=还没试过或已命中过 */
   let replySelectorMissingAt = 0;
+  /** reply_selector 连续未命中计数；达到 3 次才真正打印一条警告（静默轮询前 3 次） */
+  let replySelectorStreak = 0;
   /** 本轮是否已报过「未检测到 AI 回复」，避免每次轮询刷屏 */
   let replyErrorReported = false;
   /** 提问后超过该时长仍没有任何回复容器 → 判定 AI 没回复，直接报错 */
@@ -106,28 +108,36 @@
   function replyRoots() {
     const roots = bySelector(SITE && SITE.reply_selector);
     if (roots.length) {
-      if (replySelectorMissingAt) {
+      if (replySelectorMissingAt || replySelectorStreak > 0) {
         if (selectorWarned) status("reply-selector-recovered", "已重新匹配到回复容器，恢复正常扫描");
         replySelectorMissingAt = 0;
+        replySelectorStreak = 0;
+        selectorWarned = false; // 重置：下一次 miss 又能重新累计 streak
       }
       return roots;
     }
     const anchor = codeAnchorRoot();
     if (anchor) {
       replySelectorMissingAt = 0;
+      replySelectorStreak = 0; // 兜底锚点成功后也重置，避免下一轮继续累积
       return [anchor];
     }
     const now = Date.now();
     if (replySelectorMissingAt === 0) {
       replySelectorMissingAt = now;
-      if (!selectorWarned) {
-        selectorWarned = true;
-        status(
-          "reply-selector-missing",
-          "[WARN] 未找到选择器 " + (SITE && SITE.reply_selector ? SITE.reply_selector : "(未配置)")
-            + "，已改用代码块锚点兜底",
-        );
-      }
+      replySelectorStreak = 0;
+    }
+    replySelectorStreak += 1;
+    // 静默轮询前 3 次（大约 1.5s），避免网页还没加载完就刷屏；
+    // 第 4 次仍然找不到才真正打印一条警告；恢复后也只报一次
+    if (replySelectorStreak >= 4 && !selectorWarned) {
+      selectorWarned = true;
+      status(
+        "reply-selector-missing",
+        "[WARN] 等待网页加载超时，未找到回复选择器 "
+          + (SITE && SITE.reply_selector ? SITE.reply_selector : "(未配置)")
+          + "；已改用代码块锚点兜底。请检查网页登录状态。",
+      );
     }
     // 已经发过提问、等了 15 秒还是没有任何回复容器/代码块 → AI 根本没回，
     // 直接报错并熔断本轮，不要再去抓 body 的整页废话。
@@ -551,6 +561,17 @@
 
       const check = validateCode(code);
       if (!check.ok) {
+        // AI 把 HTML 塞进 C++ 字符串：直接熔断本轮（幻觉重试没用），让用户重新发需求
+        if (check.reason.includes("C++") && check.reason.includes("HTML")) {
+          abortedSeq = promptSeq;
+          if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          status(
+            "cpp-wrapped-html",
+            "[RPA] AI 把 HTML 网页代码塞进了 C++ 字符串（" + check.reason + "），已拒绝编译。请重新发送需求（平台会强制要求纯 HTML 输出）。",
+          );
+          return;
+        }
         status(
           "code-incomplete",
           "[RPA] 检测到代码不完整，继续等待网页输出…（" + check.reason + "）",
@@ -616,6 +637,33 @@
    * 抓取前的物理防御：大括号必须配平，且必须真的出现过函数体。
    * 只数括号不够——流式输出可能只写到 `#include` + 变量声明就停了（0 个括号也会“配平”）。
    */
+  /**
+   * 检测 AI 的「C++ 包装 HTML」幻觉：
+   * AI 有时会输出 #include <iostream> + R"HTML(<html>...</html>)" 这种 C++ 包装的 HTML，
+   * 这对 WebToExe 来说是致命错误——我们需要的是单文件 index.html，不是 C++ 程序。
+   * 检测到后直接拒绝发送，不要无限重试（AI 幻觉重试没用）。
+   */
+  function isCppWrappingHtml(code) {
+    // 必须同时满足：
+    // 1) 看起来像 C++（有 #include / int main / std::）
+    // 2) 包含 HTML 特征（<!DOCTYPE / <html / R"HTML( / <head>）
+    if (!looksLikeCpp(code)) return false;
+    const lower = String(code || "").toLowerCase();
+    const hasCppShell =
+      lower.includes("#include") ||
+      lower.includes("int main") ||
+      lower.includes("std::") ||
+      lower.includes("using namespace");
+    const hasHtmlContent =
+      lower.includes("<!doctype html") ||
+      lower.includes("<html") ||
+      lower.includes("<!html>") ||
+      lower.includes('r"html(') ||
+      lower.includes("<head>") ||
+      lower.includes("<meta charset");
+    return hasCppShell && hasHtmlContent;
+  }
+
   function validateCode(code) {
     if (!code || !code.trim()) return { ok: false, reason: "空代码" };
     // Diff 补丁：只校验 SEARCH/REPLACE 三段结构，内容交给 Rust 精确匹配
@@ -624,6 +672,10 @@
         return { ok: false, reason: "Diff 缺少 ======= 分隔符" };
       }
       return { ok: true, reason: "" };
+    }
+    // AI 把 HTML 塞进 C++ 字符串 → 直接拒绝
+    if (isCppWrappingHtml(code)) {
+      return { ok: false, reason: "AI 把 HTML 塞进了 C++ 字符串里（R\"HTML(...)\"）——请直接输出纯 HTML/CSS/JS，严禁用 C++ 包装" };
     }
     // Python：不做大括号校验，只确认看起来像完整脚本（有 import/def/print/main）
     if (looksLikePython(code)) {

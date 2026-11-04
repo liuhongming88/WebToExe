@@ -13,8 +13,10 @@ import { onWebAiBrainReply, onWebAiDom } from "../api/events";
 let host: HTMLElement | null = null;
 let observer: ResizeObserver | null = null;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
+let windowResizeHandler: (() => void) | null = null;
 
-function scheduleBounds(delay = 120) {
+/** 防抖后同步 bounds：50ms（原 120ms 太长导致窗口最大化时黑边可见一段时间） */
+function scheduleBounds(delay = 50) {
   if (boundsTimer) clearTimeout(boundsTimer);
   boundsTimer = setTimeout(() => {
     boundsTimer = null;
@@ -74,10 +76,21 @@ export const useWebchatStore = defineStore("webchat", {
       this.onWorkbench = Boolean(el);
       observer?.disconnect();
       observer = null;
+      // 清理旧的 window resize 监听
+      if (windowResizeHandler) {
+        window.removeEventListener("resize", windowResizeHandler);
+        windowResizeHandler = null;
+      }
       if (el) {
-        // 窗口缩放、分栏拖动都会改变右栏尺寸；同步子 Webview 的矩形
-        observer = new ResizeObserver(() => scheduleBounds());
+        // ResizeObserver：右栏自身尺寸变化（折叠/展开、分栏拖动、子组件布局变化）
+        observer = new ResizeObserver(() => scheduleBounds(50));
         observer.observe(el);
+        // window resize：窗口最大化/还原时，部分浏览器 ResizeObserver 在 flex 子项上触发延迟，
+        // 这里额外监听整个窗口尺寸变化，保证 Webview 立即跟随（防抖 50ms）
+        windowResizeHandler = () => scheduleBounds(50);
+        window.addEventListener("resize", windowResizeHandler);
+        // 挂载后立即同步一次，消除首帧黑边
+        scheduleBounds(0);
       }
       if (!el && boundsTimer) {
         clearTimeout(boundsTimer);
@@ -89,7 +102,9 @@ export const useWebchatStore = defineStore("webchat", {
     rect() {
       if (!host) return null;
       const r = host.getBoundingClientRect();
-      if (r.width < 240 || r.height < 200) return null;
+      // 下限从 240×200 放宽到 80×60：布局过渡期间的瞬时尺寸也应该同步，
+      // 否则 Webview 会停在旧位置留下黑边（窗口最大化瞬间右栏还没完全展开）
+      if (r.width < 80 || r.height < 60) return null;
       return {
         x: Math.round(r.left),
         y: Math.round(r.top),
@@ -121,6 +136,32 @@ export const useWebchatStore = defineStore("webchat", {
       }
     },
 
+    /**
+     * 儿童模式/全屏模态强制隐藏 Webview：原生绘制层永远盖在 HTML 之上，
+     * 单纯 CSS display:none 或 hide() 在某些情况无效；必须同时移到屏幕外。
+     * 但 Webview 必须保持挂载（儿童模式后台静默跑 RPA 接需求）。
+     */
+    async hardHideWebview() {
+      if (!this.mounted) return;
+      try {
+        // 先 hide（Tauri 原生层消失），再移到屏幕外（双保险）
+        await api.setWebChatVisible(false);
+        await api.setWebChatBounds(-10000, -10000, 320, 200);
+      } catch (e) {
+        this.error = errMsg(e);
+      }
+    },
+
+    /**
+     * 从儿童模式/模态恢复 Webview 到右栏正确位置。
+     */
+    async restoreWebview() {
+      if (!this.mounted) return;
+      // 先 show（让 Tauri 原生层可见），再同步到正确 bounds
+      await api.setWebChatVisible(true);
+      scheduleBounds(0); // 立即一次 + ResizeObserver 会触发后续同步
+    },
+
     /** 挂载到右栏矩形（幂等）；失败按 0/2/5/10s 退避自动重连 */
     async attach(): Promise<string | null> {
       this.error = "";
@@ -139,8 +180,8 @@ export const useWebchatStore = defineStore("webchat", {
           await api.mountWebChat(this.currentSite || undefined, r.x, r.y, r.width, r.height);
           this.mounted = true;
           await this.applyVisibility();
-          // 页面初次加载时子 Webview 可能被系统重置尺寸，稍后再同步一次
-          scheduleBounds(400);
+          // 页面初次加载可能触发 Webview 内部尺寸重置，稍后再同步一次
+          scheduleBounds(300);
           return this.error || null;
         } catch (e) {
           this.error = errMsg(e);
@@ -190,8 +231,8 @@ export const useWebchatStore = defineStore("webchat", {
     async toggleCollapse() {
       this.collapsed = !this.collapsed;
       await this.applyVisibility();
-      // 折叠/展开后尺寸变化，通知 ResizeObserver 稍后同步 bounds（展开时生效）
-      scheduleBounds(180);
+      // 折叠/展开后尺寸变化，防抖 50ms 后同步 bounds
+      scheduleBounds(50);
     },
 
     /**
@@ -203,21 +244,33 @@ export const useWebchatStore = defineStore("webchat", {
       if (!this.mounted) return;
       let css = "";
       if (isKid) {
-        // 儿童模式：粉白背景
+        // 儿童模式：粉白背景（柔和不刺眼）
         css = `
-          body { background: linear-gradient(180deg, #fff5f7 0%, #ffe4ec 100%) !important; }
-          html { background: #fff5f7 !important; }
+          html, body {
+            background: linear-gradient(180deg, #fff5f7 0%, #ffe4ec 100%) !important;
+          }
         `;
       } else if (isDark) {
-        // 深色模式：只盖常见容器的背景，避开字体色
+        // 深色模式：覆盖所有常见前端框架根节点 + AI 网站大容器
+        // 注意：只改 background-color，完全不动 color / 字体，避免黑底黑字
         css = `
-          body { background-color: #1e1e1e !important; }
-          html { background-color: #1e1e1e !important; }
-          .chat-container, [class*="chat"], [class*="message"], [class*="conversation"],
-          [class*="assistant"], [class*="user"], [class*="prompt"], main, #root {
+          html, body, #root, #__next, #app, .main-container, .app, .page {
+            background-color: #1e1e1e !important;
+          }
+          /* AI 对话平台主容器 */
+          [class*="chat-container"], [class*="conversation"], [class*="message-list"],
+          [class*="main-content"], [class*="content-wrapper"], [class*="workspace"],
+          .sidebar, [class*="sidebar"], [class*="nav-bar"], [class*="top-bar"],
+          [class*="app-header"], [class*="app-main"], [class*="app-footer"] {
             background-color: #252526 !important;
           }
-          [class*="sidebar"], [class*="nav"], [class*="menu"] {
+          /* 输入区 / 代码块容器 */
+          [class*="input"], [class*="prompt"], [class*="editor"],
+          [class*="textarea"], [class*="code-block"], pre {
+            background-color: #2d2d30 !important;
+          }
+          /* 侧边栏 / 导航栏：更深一点与主内容区分开 */
+          aside, nav, [class*="sidebar"] {
             background-color: #1a1a1a !important;
           }
         `;
@@ -225,25 +278,23 @@ export const useWebchatStore = defineStore("webchat", {
         // 浅色模式：清除注入样式（恢复网页原主题）
         css = "";
       }
-      // 构造注入脚本
-      const script = css
-        ? `
-          (function() {
-            var old = document.getElementById('__wte_theme');
-            if (old) old.remove();
-            var s = document.createElement('style');
-            s.id = '__wte_theme';
-            s.setAttribute('data-wte', 'theme-inject');
-            s.textContent = ${JSON.stringify(css)};
-            (document.head || document.documentElement).appendChild(s);
-          })();
-        `
-        : `
-          (function() {
-            var old = document.getElementById('__wte_theme');
-            if (old) old.remove();
-          })();
-        `;
+      // 构造注入脚本：先清理旧的 __wte_theme style 标签再注入新的
+      const script = `
+        (function() {
+          var old = document.getElementById('__wte_theme');
+          if (old) old.remove();
+          ${css
+            ? `
+          var s = document.createElement('style');
+          s.id = '__wte_theme';
+          s.setAttribute('data-wte', 'theme-inject');
+          s.type = 'text/css';
+          s.textContent = ${JSON.stringify(css)};
+          (document.head || document.documentElement).appendChild(s);
+          `
+            : ""}
+        })();
+      `;
       try {
         await api.execWebviewScript(script);
       } catch {
@@ -255,6 +306,10 @@ export const useWebchatStore = defineStore("webchat", {
     async detach() {
       observer?.disconnect();
       observer = null;
+      if (windowResizeHandler) {
+        window.removeEventListener("resize", windowResizeHandler);
+        windowResizeHandler = null;
+      }
       host = null;
       this.onWorkbench = false;
       if (boundsTimer) {

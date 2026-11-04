@@ -220,12 +220,15 @@ export function skillDisplay(name: string): string {
 /**
  * 需求关键词 → 技能。仅在「自动识别」模式下使用。
  * 命中顺序：H5 → Qt → Win32 GUI → Python；全部未命中兜底 C++ 控制台。
+ *
+ * HTML/CSS/网页相关需求一律优先走 mobile_web：这是最容易被误判成 C++ 的品类，
+ * 所以规则放在最前面，并覆盖尽可能多的关键词变体。
  */
 export function inferSkill(requirement: string, available: string[]): string | null {
   const has = (name: string) => available.includes(name);
   const rules: Array<[string, RegExp]> = [
-    // 网页 / 3D / 前端 → 单文件 H5（Canvas/特效足够表达，且更适合跑在电脑/网页端）
-    ["mobile_web", /(网页|h5|3d|前端|canvas|画布|特效|手机端|移动端|安卓|apk|webview)/i],
+    // HTML/CSS/JS 网页 → 单文件 H5（最高优先级，避免被其它关键词误判）
+    ["mobile_web", /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game)\b|手机端|移动端|安卓|apk|webview|canvas|画布|3d|特效|打地鼠|小游戏|手机游戏|html5/i],
     // Qt 是明确的框架，优先于「界面 / 窗口」这类泛化词
     ["cpp_qt", /(qt6?|qt\s*quick|桌面应用)/i],
     // 窗口 / 界面 / 按钮 → Win32 原生 GUI
@@ -284,16 +287,24 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
   if (skillStore.language === "html") {
     return [
       skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
-      "【系统身份】你现在是一个为安卓手机编写单文件 H5 网页应用的专家，平台会把 index.html 套进 WebView 壳打包成 app.apk。",
+      "【系统身份】你现在是一个为手机/桌面编写纯单文件 H5 网页应用的专家。",
+      "平台会把 index.html 套进 WebView 壳打包成 app.apk（手机）或 Windows 桌面 Web 应用（电脑）。",
+      "",
+      "【铁律 · 最高优先级】",
+      "✅ 只输出纯 HTML + CSS + JavaScript，代码里必须出现 <!DOCTYPE html> 和 <html> 标签。",
+      "✅ 严禁输出任何 C++ 语法：#include、int main()、std::、using namespace、stringstream、ostringstream、R\"html\"、char*、vector、cout、cin。",
+      "✅ 严禁把 HTML 塞进 C++ 字符串（R\"HTML(... )\"）——那样会被 C++ 编译器报错无法运行，平台也会直接拒绝。",
+      "✅ 产物必须是独立的 index.html，浏览器直接双击打开就能运行。",
+      "✅ 用 ```html 代码块包裹，不要加任何解释、注释、前后缀文字。",
       "",
       "【绝对规则】",
-      "1. 只输出一个完整的 index.html（以 <!DOCTYPE html> 开头）：所有 CSS 写在 <style> 里、所有 JS 写在 <script> 里，",
-      "   严禁引用任何外部文件、CDN、网络字体或在线图片，必须完全离线可用。",
-      "2. <head> 里必须包含 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> 以适配手机屏幕。",
-      "3. 代码必须完整放在 ```html 代码块中，严禁截断；平台会自动写入 src/index.html。",
-      "4. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover。",
-      "5. 需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做，禁止请求网络资源。",
-      "6. 所有中文文本使用 UTF-8，禁止输出乱码。",
+      "1. 完整 index.html（以 <!DOCTYPE html> 开头）：所有 CSS 写 <style> 里、所有 JS 写 <script> 里。",
+      "2. 严禁引用任何外部文件、CDN、网络字体或在线图片，必须完全离线可用。",
+      "3. <head> 里必须包含 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> 以适配手机屏幕。",
+      "4. <meta charset=\"UTF-8\"> 必须放在 <head> 第一行，所有中文文本使用 UTF-8，禁止输出乱码。",
+      "5. 代码必须完整放在 ```html 代码块中，严禁截断；平台会自动写入 src/index.html。",
+      "6. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover。",
+      "7. 需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做，禁止请求网络资源。",
       contextBlock,
       "",
       "【用户需求】" + requirement,

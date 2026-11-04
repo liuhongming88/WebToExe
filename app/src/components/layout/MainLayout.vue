@@ -27,32 +27,40 @@ watch(
   (on, was) => {
     if (on) {
       leftCollapsed.value = true;
-      if (!webchat.collapsed) {
-        kidAutoCollapsed.value = true;
-        // 同步置位（不走异步 toggle），保证 CSS 立刻收起、右栏宽度归零
-        webchat.collapsed = true;
-        void webchat.applyVisibility(); // 原生 Webview 立刻隐藏（未挂载时内部忽略）
-      }
+      // 立即把 CSS 的右栏折叠状态置位（display:none），保证 React 渲染第一帧就看不到
+      webchat.collapsed = true;
+      kidAutoCollapsed.value = true;
+      // 双保险：Rust 原生子 Webview 盖在 HTML 之上，单纯 CSS 隐藏没用；
+      // 必须调原生命令把它 hide + 移到屏幕外（Webview 保持挂载，后台静默跑 RPA）
+      void webchat.hardHideWebview();
+      void webchat.applyVisibility();
       return;
     }
     if (was === undefined) return; // 冷启动就是工作模式，不动用户选择
-    leftCollapsed.value = false;
+    // 退出儿童模式：恢复折叠状态（如果是手动折叠的就保持折叠）
     if (kidAutoCollapsed.value) {
       kidAutoCollapsed.value = false;
+      leftCollapsed.value = false;
       webchat.collapsed = false;
-      void webchat.applyVisibility();
+      // 先让 Webview show 出来 + 同步到正确 bounds
+      void webchat.restoreWebview();
       void webchat.updateBounds();
     }
   },
   { immediate: true },
 );
 
-// 主题 / 儿童模式 / Webview 挂载状态 任一变化 → 重新向 Webview 注入主题 CSS
+// 主题 / 儿童模式 / Webview 挂载状态 / isDark 任一变化 → 重新向 Webview 注入主题 CSS
 const syncWebTheme = () => {
   void webchat.applyWebTheme(theme.isDark, kid.enabled);
+  // 延迟 1.5s 再注入一次，确保页面自己的 CSS（可能晚于我们加载）也被覆盖
+  // !important + 注入顺序靠后 → 我们的规则胜出
+  setTimeout(() => {
+    void webchat.applyWebTheme(theme.isDark, kid.enabled);
+  }, 1500);
 };
 watch(
-  () => [theme.mode, kid.enabled, webchat.mounted] as const,
+  () => [theme.isDark, kid.enabled, webchat.mounted] as const,
   () => syncWebTheme(),
   { immediate: true },
 );

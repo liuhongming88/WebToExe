@@ -18,6 +18,23 @@ describe("队列跨语言技能调度", () => {
     expect(inferSkill("写一个手机端的打地鼠 H5 网页游戏", BUILTIN)).toBe("mobile_web");
   });
 
+  // —— 以下场景全部是之前容易被误判成 C++ 的真实案例 ——
+  it('"HTML 手机游戏" → mobile_web（用户真实需求）', () => {
+    expect(inferSkill("用 HTML 写一个手机游戏", BUILTIN)).toBe("mobile_web");
+  });
+
+  it('"写一个 CSS 动画特效" → mobile_web', () => {
+    expect(inferSkill("写一个 CSS 动画特效页面", BUILTIN)).toBe("mobile_web");
+  });
+
+  it('"JavaScript 网页小游戏" → mobile_web', () => {
+    expect(inferSkill("用 JavaScript 写一个网页小游戏", BUILTIN)).toBe("mobile_web");
+  });
+
+  it('"web game" 英文也能识别 → mobile_web', () => {
+    expect(inferSkill("build a HTML5 web game with canvas", BUILTIN)).toBe("mobile_web");
+  });
+
   it("Qt 需求 → cpp_qt", () => {
     expect(inferSkill("用 Qt6 写一个带界面的记事本", BUILTIN)).toBe("cpp_qt");
   });
