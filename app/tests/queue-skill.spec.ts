@@ -1,0 +1,32 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import { inferSkill } from "../src/stores/agent";
+
+/** 内置技能全集（与 skills.rs 的内置列表保持一致） */
+const BUILTIN = ["cpp_console", "cpp_gui", "cpp_qt", "python", "mobile_web"];
+
+describe("队列跨语言技能调度", () => {
+  it("带窗口的 C++ 贪吃蛇 → cpp_gui", () => {
+    expect(inferSkill("写一个带窗口的 C++ 贪吃蛇游戏，要能计分", BUILTIN)).toBe("cpp_gui");
+  });
+
+  it("Python 斐波那契脚本 → python", () => {
+    expect(inferSkill("写一个 Python 脚本，计算斐波那契数列", BUILTIN)).toBe("python");
+  });
+
+  it("手机端 H5 打地鼠 → mobile_web（优先级高于其它关键词）", () => {
+    expect(inferSkill("写一个手机端的打地鼠 H5 网页游戏", BUILTIN)).toBe("mobile_web");
+  });
+
+  it("Qt 需求 → cpp_qt", () => {
+    expect(inferSkill("用 Qt6 写一个带界面的记事本", BUILTIN)).toBe("cpp_qt");
+  });
+
+  it("无明确语言特征 → 回落控制台程序", () => {
+    expect(inferSkill("写一个计算器", BUILTIN)).toBe("cpp_console");
+  });
+
+  it("技能库里没有对应技能时不擅自切换", () => {
+    expect(inferSkill("写一个手机端 H5 游戏", ["cpp_console", "cpp_gui"])).toBe("cpp_console");
+  });
+});

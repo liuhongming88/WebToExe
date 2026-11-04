@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+
+// jsdom 里没有 Tauri IPC：把事件订阅 mock 成空实现，避免未处理的 Promise 异常
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
 import ConsolePanel from "../src/components/chat/ConsolePanel.vue";
 import { useAgentStore } from "../src/stores/agent";
 import { useBuildStore } from "../src/stores/build";

@@ -41,13 +41,13 @@ describe("执行日志 store", () => {
     expect(second.id).toBe(first.id + 1);
   });
 
-  it("超过 400 条时丢弃最早的日志", () => {
+  it("超过 1000 条时丢弃最早的日志", () => {
     const store = useLogStore();
-    for (let i = 0; i < 405; i++) store.push("SYS", `第 ${i} 条`);
+    for (let i = 0; i < 1005; i++) store.push("SYS", `第 ${i} 条`);
 
-    expect(store.entries).toHaveLength(400);
+    expect(store.entries).toHaveLength(1000);
     expect(store.entries[0].text).toBe("第 5 条");
-    expect(store.entries[399].text).toBe("第 404 条");
+    expect(store.entries[999].text).toBe("第 1004 条");
   });
 
   it("clear 清空界面日志", () => {

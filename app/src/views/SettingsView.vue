@@ -399,7 +399,7 @@ async function clearCache() {
       </div>
       <ul class="about-list">
         <li>核心引擎：Tauri 2 + Rust</li>
-        <li>编译架构：MinGW-w64 / PyInstaller 多语言分支</li>
+        <li>编译架构：MinGW-w64 / PyInstaller / H5 套壳 APK 多语言分支</li>
         <li>大模型联动：DeepSeek / Kimi / 豆包 / 千问 动态路由</li>
         <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
       </ul>
