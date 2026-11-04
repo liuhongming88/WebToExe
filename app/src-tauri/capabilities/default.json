@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "默认能力：主窗口允许核心命令与事件监听（listen/unlisten/emit）",
+  "description": "默认能力：主窗口允许核心命令与事件监听（listen/unlisten/emit）；Web Speech API / getUserMedia 等浏览器 Web API 不受 Tauri capability 管控，由 Chromium + Windows 系统麦克风权限控制。",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",
+    "core:webview:default",
     "notification:default",
     "dialog:default",
     "updater:default",
