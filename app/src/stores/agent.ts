@@ -315,6 +315,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "5. 代码必须完整放在 ```html 代码块中，严禁截断；平台会自动写入 src/index.html。",
       "6. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover。",
       "7. 需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做，禁止请求网络资源。",
+      "8. 【强制】运算符一律使用标准 ASCII 字符（+ - * /），严禁使用 ÷、×、− 等特殊符号；",
+      "   特殊符号经编码转换后极易变成乱码（÷ 变「梅」、× 变「脳」），导致计算逻辑完全错误。",
       contextBlock,
       "",
       "【用户需求】" + requirement,

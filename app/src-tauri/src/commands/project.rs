@@ -272,7 +272,7 @@ pub async fn write_code(
         // 2. 强制 <meta charset="UTF-8"> 出现在 <head> 最前（防止浏览器用系统默认 GBK 解码）
         let body = ensure_charset_utf8(&body);
         // 3. 适配手机：AI 忘了 viewport 时自动补上
-        let body = ensure_viewport_meta(&body);
+        let body = ensure_viewport_meta(&fix_mojibake_symbols(&body));
         // 4. 完整性体检：AI 输出被截断时最常见的是 <script> 没闭合 ——
         //    页面 CSS 照常渲染（看起来 UI 正常），但 JS 永远不执行（按钮全失效）。
         //    这种半成品绝不落盘，直接打回让 AI 重写。
@@ -280,7 +280,7 @@ pub async fn write_code(
             return Err(AppError::new(
                 "HTML_INCOMPLETE",
                 format!(
-                    "网页代码不完整：{}。已拒绝写入，请让 AI 重新输出完整页面。",
+                    "[ERROR] 生成的 HTML 不完整（{}），请重试。已拒绝写入半成品。",
                     reason
                 ),
             ));
@@ -838,6 +838,37 @@ fn ensure_viewport_meta(html: &str) -> String {
         return format!("{}\n    {}", &html[..at], VIEWPORT) + &html[at..];
     }
     format!("{}\n{}", VIEWPORT, html)
+}
+
+/// 修复被 GBK 错误解码的运算符符号。
+///
+/// UTF-8 的 ÷ (C3 B7)、× (C3 97) 若被按 GBK 解码，会变成汉字「梅」「脳」；
+/// U+2212 减号（E2 88 92）则会变成「鈭?」。计算器/数学逻辑因此算错。
+///
+/// 「梅」只在**不与汉字相邻**时才替换 —— 这样既能修好 `6 梅 3` 这种运算符，
+/// 又不会破坏正常文本里的「梅花」。
+fn fix_mojibake_symbols(html: &str) -> String {
+    fn is_cjk(c: char) -> bool {
+        matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF)
+    }
+    // 先处理两字符组合的乱码（鈭 + ? / 鈭 + 替换符）
+    let pre: String = html.replace("鈭?", "-").replace("鈭\u{FFFD}", "-");
+    let chars: Vec<char> = pre.chars().collect();
+    let mut out = String::with_capacity(pre.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let prev_cjk = i > 0 && is_cjk(chars[i - 1]);
+        let next_cjk = i + 1 < chars.len() && is_cjk(chars[i + 1]);
+        let mapped = match c {
+            '梅' if !prev_cjk && !next_cjk => Some('/'),
+            '脳' => Some('*'),
+            '÷' => Some('/'),
+            '×' => Some('*'),
+            '−' => Some('-'),
+            _ => None,
+        };
+        out.push(mapped.unwrap_or(c));
+    }
+    out
 }
 
 /// 网页完整性体检：返回 Some(原因) 表示必须拒绝落盘。
@@ -2099,5 +2130,28 @@ Server: nginx
         // 二次处理不再重复注入
         let twice = super::inject_error_overlay(&once);
         assert_eq!(twice.matches("__wte_err_overlay").count(), once.matches("__wte_err_overlay").count());
+    }
+
+    // ---------- 乱码运算符修复 ----------
+
+    /// 计算器里的 ÷ × − 及其 GBK 乱码形式统一修成 ASCII 运算符
+    #[test]
+    fn mojibake_operators_are_replaced() {
+        let html = "6 ÷ 3 = 2 | 6 梅 3 = 2 | 4 脳 5 = 20 | 4 × 5 | 5 − 2 | 4 鈭? 2";
+        let out = super::fix_mojibake_symbols(html);
+        assert_eq!(out.matches('/').count(), 2, "÷ 与乱码 梅 都要变成 /");
+        assert_eq!(out.matches('*').count(), 2, "× 与乱码 脳 都要变成 *");
+        assert_eq!(out.matches('-').count(), 2, "− 与乱码 鈭? 都要变成 -");
+        assert!(!out.contains('梅'));
+        assert!(!out.contains('脳'));
+        assert!(!out.contains('÷'));
+        assert!(!out.contains('×'));
+    }
+
+    /// 正常中文文本里的「梅花」不能被误伤
+    #[test]
+    fn mojibake_keeps_legit_chinese() {
+        let html = "<p>梅花开了，梅子很好喝</p>";
+        assert_eq!(super::fix_mojibake_symbols(html), html);
     }
 }

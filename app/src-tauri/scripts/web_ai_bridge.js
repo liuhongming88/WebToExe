@@ -664,6 +664,30 @@
     return hasCppShell && hasHtmlContent;
   }
 
+  /** 这段代码看起来是不是一个完整网页（决定是否走 HTML 完整度体检） */
+  function looksLikeHtmlPage(code) {
+    const lower = String(code || "").toLowerCase();
+    return lower.indexOf("<!doctype") >= 0 || lower.indexOf("<html") >= 0 || lower.indexOf("<body") >= 0;
+  }
+
+  /**
+   * HTML 完整度判定：截断就返回原因，由上层「继续等待」而不是草率落盘。
+   *
+   * 只靠静默几秒是不可靠的 —— AI 输出中途卡顿时，静默计时会先到点，
+   * 抓到的是半截页面：CSS 能渲染（看着 UI 正常），但末尾 <script> 没闭合，
+   * 表现就是「按钮点了没反应」。所以必须按标签闭合情况判定。
+   */
+  function htmlIncompleteReason(code) {
+    const lower = String(code || "").toLowerCase();
+    const count = (needle) => lower.split(needle).length - 1;
+    if (count("<script") > count("</script>")) return "HTML 被截断：<script> 未闭合";
+    if (count("<style") > count("</style>")) return "HTML 被截断：<style> 未闭合";
+    if (lower.indexOf("</html>") < 0) return "HTML 被截断：缺少 </html>";
+    const t = lower.replace(/\s+$/, "");
+    if (t && t.charAt(t.length - 1) !== ">") return "HTML 被截断：代码在标签中途结束";
+    return "";
+  }
+
   function validateCode(code) {
     if (!code || !code.trim()) return { ok: false, reason: "空代码" };
     // Diff 补丁：只校验 SEARCH/REPLACE 三段结构，内容交给 Rust 精确匹配
@@ -676,6 +700,12 @@
     // AI 把 HTML 塞进 C++ 字符串 → 直接拒绝
     if (isCppWrappingHtml(code)) {
       return { ok: false, reason: "AI 把 HTML 塞进了 C++ 字符串里（R\"HTML(...)\"）——请直接输出纯 HTML/CSS/JS，严禁用 C++ 包装" };
+    }
+    // HTML：必须闭合完整才允许落盘，否则继续等待网页写完
+    if (looksLikeHtmlPage(code)) {
+      const bad = htmlIncompleteReason(code);
+      if (bad) return { ok: false, reason: bad };
+      return { ok: true, reason: "" };
     }
     // Python：不做大括号校验，只确认看起来像完整脚本（有 import/def/print/main）
     if (looksLikePython(code)) {
