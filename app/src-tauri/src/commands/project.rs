@@ -273,6 +273,21 @@ pub async fn write_code(
         let body = ensure_charset_utf8(&body);
         // 3. 适配手机：AI 忘了 viewport 时自动补上
         let body = ensure_viewport_meta(&body);
+        // 4. 完整性体检：AI 输出被截断时最常见的是 <script> 没闭合 ——
+        //    页面 CSS 照常渲染（看起来 UI 正常），但 JS 永远不执行（按钮全失效）。
+        //    这种半成品绝不落盘，直接打回让 AI 重写。
+        if let Some(reason) = html_fatal_problem(&body) {
+            return Err(AppError::new(
+                "HTML_INCOMPLETE",
+                format!(
+                    "网页代码不完整：{}。已拒绝写入，请让 AI 重新输出完整页面。",
+                    reason
+                ),
+            ));
+        }
+        // 5. 注入 JS 错误浮层：打包后的 exe 在浏览器里运行，Console 无法回传平台，
+        //    把报错直接画在页面上（红色横幅），排查「点了没反应」不用再靠猜。
+        let body = inject_error_overlay(&body);
 
         // 诊断日志：写入前打印编码相关的自检信息（stderr，仅开发时可见）
         let has_cjk = body.chars().any(|c| matches!(c as u32, 0x4E00..=0x9FFF));
@@ -825,7 +840,83 @@ fn ensure_viewport_meta(html: &str) -> String {
     format!("{}\n{}", VIEWPORT, html)
 }
 
-/// 确保 <meta charset="UTF-8"> 是 <head> 里的第一个元素。
+/// 网页完整性体检：返回 Some(原因) 表示必须拒绝落盘。
+///
+/// AI 流式输出被截断时，最典型的症状就是 `<script>` 没有闭合：
+/// CSS 在 <head> 里照样生效（看起来 UI 完全正常），但末尾的 JS 永远不会执行，
+/// 表现为「按钮点了没反应」。这种半成品会直接进产物中心，必须拦在落盘前。
+fn html_fatal_problem(html: &str) -> Option<&'static str> {
+    let lower = html.to_ascii_lowercase();
+    let script_open = lower.matches("<script").count();
+    let script_close = lower.matches("</script>").count();
+    if script_open > script_close {
+        return Some("存在未闭合的 <script> 标签（输出被截断，JS 不会执行）");
+    }
+    let style_open = lower.matches("<style").count();
+    let style_close = lower.matches("</style>").count();
+    if style_open > style_close {
+        return Some("存在未闭合的 <style> 标签（输出被截断）");
+    }
+    let trimmed = html.trim_end();
+    if trimmed.is_empty() {
+        return Some("页面内容为空");
+    }
+    if !trimmed.ends_with('>') {
+        return Some("代码在标签中途结束（输出被截断）");
+    }
+    None
+}
+
+/// 注入「JS 错误浮层」：把 window.onerror / unhandledrejection / 资源加载失败
+/// 直接画成页面顶部的红色横幅。
+///
+/// 打包后的桌面程序是在系统浏览器（Edge/Chrome）里跑的独立进程，
+/// Console 日志没法回传平台左侧面板；画在页面上是唯一能让用户直接看到报错的方式。
+fn inject_error_overlay(html: &str) -> String {
+    const MARK: &str = "__wte_err_overlay";
+    if html.contains(MARK) {
+        return html.to_string();
+    }
+    const SNIPPET: &str = r##"<script>
+/* WebToExe 注入 · JS 错误浮层：打包后的程序在独立浏览器里运行，报错无法回传平台 */
+(function () {
+  if (window.__wte_err_overlay) return;
+  window.__wte_err_overlay = 1;
+  function show(kind, msg, extra) {
+    try {
+      var bar = document.getElementById('__wte_err_bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = '__wte_err_bar';
+        bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#c92a2a;color:#fff;font:13px/1.5 "Segoe UI",system-ui,sans-serif;padding:10px 14px;white-space:pre-wrap;box-shadow:0 2px 8px rgba(0,0,0,.45)';
+        (document.body || document.documentElement).appendChild(bar);
+      }
+      bar.textContent = '[' + kind + '] ' + msg + (extra ? '\n' + extra : '') + '\n（WebToExe 调试提示，可发送控制台报错以定位问题）';
+      document.title = '⚠️ ' + kind;
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) {
+    if (e && e.target && e.target.tagName === 'SCRIPT') {
+      show('脚本加载失败', e.target.src || '内联脚本'); return;
+    }
+    show('JS 错误', (e && e.message) || 'unknown', e && e.filename ? e.filename + ':' + e.lineno + ':' + e.colno : '');
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    show('Promise 未处理', (r && r.message) || String(r));
+  });
+})();
+</script>"##;
+    let lower = html.to_ascii_lowercase();
+    if let Some(p) = lower.rfind("</body>") {
+        return format!("{}{}{}", &html[..p], SNIPPET, &html[p..]);
+    }
+    if let Some(p) = lower.rfind("</html>") {
+        return format!("{}{}{}", &html[..p], SNIPPET, &html[p..]);
+    }
+    format!("{}{}", html, SNIPPET)
+}
+
 /// 浏览器在 `file:///` 协议下，若 HTML 没有显式 charset 会用系统默认编码（中文 Windows 为 GBK），
 /// 导致中文字符被错误解码为乱码。此函数：
 ///   - 已存在 charset 时，确保值为 UTF-8 且位于 <head> 最前
@@ -833,70 +924,23 @@ fn ensure_viewport_meta(html: &str) -> String {
 fn ensure_charset_utf8(html: &str) -> String {
     const CHARSET: &str = "<meta charset=\"UTF-8\">";
 
-    let lower = html.to_ascii_lowercase();
-
-    // 1. 已存在 charset= —— 处理
-    if lower.contains("charset=") {
-        // 提取 charset 值，简单字符串匹配：charset=xxx 或 charset="xxx" 或 charset='xxx'
-        // 用 find 找 charset= 的位置，然后取后面的值
-        let html_lower = lower.as_bytes();
-        let target = b"charset=";
-        while let Some(pos) = find_subsequence(html_lower, target, 0) {
-            let val_start = pos + target.len();
-            let (quote, content_start) = match html.as_bytes().get(val_start) {
-                Some(b'"') => (Some(b'"'), val_start + 1),
-                Some(b'\'') => (Some(b'\''), val_start + 1),
-                _ => (None, val_start),
-            };
-            let content_end = match quote {
-                Some(q) => find_byte(html.as_bytes(), q, content_start).unwrap_or(html.len()),
-                None => {
-                    // 无引号，值到空白或 > 为止
-                    let bytes = html.as_bytes();
-                    let mut p = content_start;
-                    while p < bytes.len() && !matches!(bytes[p], b' ' | b'>' | b'\t' | b'\n' | b'/' | b'?') {
-                        p += 1;
-                    }
-                    p
-                }
-            };
-            let val_lower = &lower[content_start..content_end];
-            // 已经是 UTF-8 系列
-            if val_lower.contains("utf-8") || val_lower == "utf8" {
-                // 挪到 <head> 最前
-                return move_charset_to_head_front(html);
-            }
-            // 不是 UTF-8：把 charset 值改成 UTF-8（替换原位置的 charset="XXX"）
-            let orig_val_lower = &lower[content_start..content_end];
-            let new_val = if orig_val_lower.contains("utf-8") || orig_val_lower == "utf8" {
-                // 已经是 UTF-8 了，不替换
-                return move_charset_to_head_front(html);
-            } else {
-                // 构造替换：保留引号或无引号形式
-                match quote {
-                    Some(b'"') => "charset=\"UTF-8\"".to_string(),
-                    Some(b'\'') => "charset='UTF-8'".to_string(),
-                    None => "charset=UTF-8".to_string(),
-                    _ => unreachable!(),
-                }
-            };
-            // 找到完整的 charset="XXX" 文本块来替换（从 charset= 到引号结束 或值结束）
-            let full_end = match quote {
-                Some(q) => find_byte(html.as_bytes(), q, val_start).map(|p| p + 1).unwrap_or(content_end),
-                None => content_end,
-            };
-            let full_start = pos;
-            let replaced = format!(
-                "{}{}{}",
-                &html[..full_start],
-                new_val,
-                &html[full_end..]
-            );
-            // 替换后也确保它在 head 最前
-            return move_charset_to_head_front(&replaced);
+    // 只在 <meta ...> 标签内部查找 charset —— 绝不动 <script> 里的 "charset="。
+    // AI 写的 JS 里常见 document.charset="gbk"、charset="xxx" 这类字符串，
+    // 旧实现全局搜索 charset= 并替换，会直接把脚本内容改坏（UI 正常、JS 全废）。
+    if let Some(meta) = find_charset_meta(html) {
+        let val = meta.value.to_ascii_lowercase();
+        if val.contains("utf-8") || val == "utf8" {
+            return move_charset_to_head_front(html);
         }
-        // 没找到有效 charset，当作缺失处理
+        // 不是 UTF-8：整段 <meta> 替换成标准写法，再挪到 <head> 最前
+        let mut replaced = String::with_capacity(html.len());
+        replaced.push_str(&html[..meta.tag_start]);
+        replaced.push_str(CHARSET);
+        replaced.push_str(&html[meta.tag_end..]);
+        return move_charset_to_head_front(&replaced);
     }
+
+    let lower = html.to_ascii_lowercase();
 
     // 2. 没有 charset：注入到 <head> 之后
     if let Some(head_pos) = lower.find("<head>") {
@@ -914,25 +958,55 @@ fn ensure_charset_utf8(html: &str) -> String {
     format!("{}\n{}", CHARSET, html)
 }
 
-/// 在字节切片里找子序列（大小写不敏感）
-fn find_subsequence(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if from > haystack.len() || needle.is_empty() {
-        return None;
-    }
-    let max = haystack.len().saturating_sub(needle.len());
-    for i in from..=max {
-        let mut ok = true;
-        for j in 0..needle.len() {
-            let a = haystack[i + j].to_ascii_lowercase();
-            let b = needle[j].to_ascii_lowercase();
-            if a != b {
-                ok = false;
-                break;
+/// 一个带 charset 属性的 <meta> 标签位置与取值
+struct CharsetMeta {
+    tag_start: usize,
+    tag_end: usize,
+    value: String,
+}
+
+/// 扫描第一个包含 charset= 的 <meta> 标签（不进入 <script>/<style> 内容）
+fn find_charset_meta(html: &str) -> Option<CharsetMeta> {
+    let lower = html.to_ascii_lowercase();
+    let mut idx = 0usize;
+    while let Some(rel) = lower[idx..].find("<meta") {
+        let tag_start = idx + rel;
+        let Some(gt_rel) = html[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + gt_rel + 1;
+        let slice_lower = &lower[tag_start..tag_end];
+        if let Some(cs_rel) = slice_lower.find("charset=") {
+            let val_start = tag_start + cs_rel + "charset=".len();
+            let (quote, content_start) = match html.as_bytes().get(val_start) {
+                Some(b'"') => (Some(b'"'), val_start + 1),
+                Some(b'\'') => (Some(b'\''), val_start + 1),
+                _ => (None, val_start),
+            };
+            let content_end = match quote {
+                Some(q) => find_byte(html.as_bytes(), q, content_start)
+                    .map(|p| p.min(tag_end))
+                    .unwrap_or(tag_end),
+                None => {
+                    let bytes = html.as_bytes();
+                    let mut p = content_start;
+                    while p < tag_end
+                        && !matches!(bytes[p], b' ' | b'>' | b'\t' | b'\n' | b'/' | b'?')
+                    {
+                        p += 1;
+                    }
+                    p
+                }
+            };
+            if content_end >= content_start && content_end <= html.len() {
+                return Some(CharsetMeta {
+                    tag_start,
+                    tag_end,
+                    value: html[content_start..content_end].to_string(),
+                });
             }
         }
-        if ok {
-            return Some(i);
-        }
+        idx = tag_end;
     }
     None
 }
@@ -1969,5 +2043,61 @@ Server: nginx
         let out = super::strip_ansi_escapes(code);
         assert!(!out.contains('\u{1b}'));
         assert!(out.contains("printf(\"\""));
+    }
+
+    // ---------- H5 页面完整性 / CSA 防护 ----------
+
+    /// <script> 未闭合（AI 输出被截断）必须拒绝落盘，否则 UI 正常但按钮全失效
+    #[test]
+    fn html_incomplete_script_is_rejected() {
+        let truncated = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><style>.hole{}</style></head><body><button id=\"b\">打</button><script>document.getElementById('b').onclick=funct";
+        assert!(super::html_fatal_problem(truncated).is_some());
+    }
+
+    #[test]
+    fn html_complete_page_passes() {
+        let ok = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><style>.a{}</style></head><body><button>打</button><script>var a=1;</script></body></html>";
+        assert!(super::html_fatal_problem(ok).is_none());
+    }
+
+    /// 缺少 </html> 但标签闭合、结尾是 > 的页面放行（浏览器能正常解析）
+    #[test]
+    fn html_missing_closing_html_is_tolerated() {
+        let page = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body><script>var a=1;</script></body>";
+        assert!(super::html_fatal_problem(page).is_none());
+    }
+
+    /// JS 里的 charset= 文本不能被当成 meta charset 修改（旧实现会改坏脚本）
+    #[test]
+    fn charset_inside_script_is_never_touched() {
+        let html = "<!DOCTYPE html><html><head><title>t</title><script>document.charset='gbk';var x=\"charset=gbk\";</script></head><body></body></html>";
+        let out = super::ensure_charset_utf8(html);
+        assert!(out.contains("document.charset='gbk'"));
+        assert!(out.contains("var x=\"charset=gbk\""));
+        assert!(out.contains("<meta charset=\"UTF-8\">"));
+    }
+
+    /// 非 UTF-8 的 meta 会被整段替换为 UTF-8，且不残留旧值
+    #[test]
+    fn non_utf8_meta_is_replaced() {
+        let html = "<!DOCTYPE html><html><head><meta charset=\"gb2312\"><title>t</title></head><body></body></html>";
+        let out = super::ensure_charset_utf8(html);
+        assert!(out.contains("<meta charset=\"UTF-8\">"));
+        assert!(!out.contains("gb2312"));
+    }
+
+    /// 错误浮层只注入一次，且插在 </body> 之前
+    #[test]
+    fn error_overlay_injected_once_before_body_end() {
+        let html = "<!DOCTYPE html><html><body><script>var a=1;</script></body></html>";
+        let once = super::inject_error_overlay(html);
+        assert!(once.contains("__wte_err_overlay"));
+        assert!(once.contains("addEventListener('error'") || once.contains("addEventListener('unhandledrejection'"));
+        let pos_overlay = once.find("__wte_err_overlay").unwrap();
+        let pos_body_end = once.rfind("</body>").unwrap();
+        assert!(pos_overlay < pos_body_end, "浮层必须在 </body> 之前");
+        // 二次处理不再重复注入
+        let twice = super::inject_error_overlay(&once);
+        assert_eq!(twice.matches("__wte_err_overlay").count(), once.matches("__wte_err_overlay").count());
     }
 }
