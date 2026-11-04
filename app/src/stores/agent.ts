@@ -57,6 +57,70 @@ const PRE_REVIEW_MAX = 1;
 /** 辩论模式 UI 开关的 localStorage 键（中栏 ⚔️ 按钮，跨会话记忆） */
 const DEBATE_UI_KEY = "webtoexe.debate.ui";
 
+/** AI 降维 Prompt：把 React/Vue/Vite 工程重构成 CDN 单文件 HTML（无需 npm / Vite / 构建） */
+const FLATTEN_PROMPT = [
+  "## 任务",
+  "把下面这段 AI 生成的 React / Vue / Vite 工程代码，重写成**浏览器直接双击就能运行**的单文件 `index.html`。",
+  "",
+  "## 严格约束",
+  "1. 所有依赖通过 CDN（unpkg / esm.sh）引入，例如：",
+  "   React: `<script crossorigin src=\"https://unpkg.com/react@18/umd/react.production.min.js\"></script>`",
+  "   ReactDOM: `<script crossorigin src=\"https://unpkg.com/react-dom@18/umd/react-dom.production.min.js\"></script>`",
+  "   Babel Standalone（JSX 转译）: `<script src=\"https://unpkg.com/@babel/standalone/babel.min.js\"></script>`",
+  "2. JSX 代码块用 `<script type=\"text/babel\">` 包裹，不需要 Vite / Webpack 构建",
+  "3. 禁用 import / export 语法，所有变量和函数用全局作用域或 IIFE 包裹",
+  "4. 必须包含 `<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">` 以适配手机",
+  "5. 原代码的所有功能和用户交互逻辑必须完整保留，不能删减功能",
+  "6. 不需要 npm install，不需要构建步骤，浏览器直接打开就能跑",
+  "7. 最终代码完整放在 ```html 代码块中，只输出这一个文件，不要输出任何说明文字",
+  "",
+  "## 待降维的工程代码",
+  "```",
+].join("\n");
+const FLATTEN_PROMPT_SUFFIX = "```";
+
+/** 检测代码是否为 React/Vue/Vite 这类超纲工程（无法本地编译），触发降维重构 */
+function detectHyperComplexCode(code: string, currentSkill: string): boolean {
+  // 已经是 html 技能的不走降维（说明是合法单文件 H5）
+  if (currentSkill === "mobile_web") return false;
+  const lower = code.toLowerCase();
+  // 前端工程化特征
+  const frameworkSignals = [
+    "package.json",
+    "vite.config",
+    "webpack.config",
+    "import react",
+    "import { usestate",
+    "import { useeffect",
+    "import vue",
+    "<script setup>",
+    ".vue'",
+    ".tsx",
+    ".jsx",
+    "jsx",
+    "npm install",
+    "yarn add",
+    "pnpm install",
+    "eslintrc",
+    "tsconfig.json",
+    "node_modules",
+    "webpack",
+    "rollup",
+    "parcel",
+    "svelte",
+    "angular",
+  ];
+  const hitCount = frameworkSignals.filter((s) => lower.includes(s)).length;
+  // 达到 2 个以上特征判定为超纲工程（1 个可能是代码片段里的注释或讨论）
+  return hitCount >= 2;
+}
+
+/** 从降维 API 返回中提取最后一个 ```html 代码块的内容 */
+function extractHtmlBlock(text: string): string | null {
+  const match = text.match(/```html?\s*([\s\S]*?)```/i);
+  return match ? match[1].trim() : null;
+}
+
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
 const STATIC_REVIEW_NOTE = [
   "（静态审查：代码尚未编译，没有编译器报错）请以最严格的标准检查这份代码：",
@@ -800,6 +864,54 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
+    /** 代码降维重构：把 React/Vue/Vite 工程代码发给副脑，要求输出 CDN 单文件 HTML。
+     * 降维失败返回 null，调用方决定是继续走原代码还是中止。
+     * 复用 apiFallbackEnabled 标志——用户既已配了副脑 API 兜底，这里不再额外开开关。
+     */
+    async flattenCode(code: string): Promise<string | null> {
+      const log = useLogStore();
+      if (!this.apiFallbackEnabled) {
+        log.push("AGENT", "⚠ 未配置副脑 API（设置页「API 兜底生成」），无法自动降维重构", "warn");
+        return null;
+      }
+      this.apiFallbackBusy = true;
+      try {
+        // 降维 Prompt + 原始工程代码（截断到 150 KB，避免副脑上下文溢出）
+        const trimmedCode = code.length > 150 * 1024 ? code.slice(0, 150 * 1024) + "\n...(截断)" : code;
+        const prompt = FLATTEN_PROMPT + trimmedCode + FLATTEN_PROMPT_SUFFIX;
+        const r = await api.generateViaApi(prompt);
+        const raw = (r.code ?? "").trim();
+        if (!r.ok || !raw) {
+          log.push("AGENT", `降维失败：副脑未返回代码（${r.note ?? "未知原因"}）`, "err");
+          return null;
+        }
+        // 优先从代码块里提取，没有代码块就直接用（副脑偶尔忘了围栏）
+        let html = extractHtmlBlock(raw) ?? raw;
+        // 兜底：用户忘记 viewport 时自动补（与 Rust 端 ensure_viewport_meta 同逻辑）
+        if (!/name=["']viewport["']/i.test(html)) {
+          const headMatch = /<head>([\s\S]*?)<\/head>/i.exec(html);
+          if (headMatch) {
+            const replacement = `<head>\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">${headMatch[1]}</head>`;
+            html = html.replace(/<head>[\s\S]*?<\/head>/i, replacement);
+          } else {
+            // 连 <head> 都没有，塞到开头
+            html = '<!DOCTYPE html>\n<html><head>\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n</head>\n<body>\n' + html + '\n</body></html>';
+          }
+        }
+        log.push(
+          "AGENT",
+          `降维重构成功（模型：${r.model || "未知"}，输出 ${(html.length / 1024).toFixed(1)} KB）`,
+          "ok",
+        );
+        return html;
+      } catch (e) {
+        log.push("AGENT", `降维重构异常：${errMsg(e)}`, "err");
+        return null;
+      } finally {
+        this.apiFallbackBusy = false;
+      }
+    },
+
     /** 等待网页桥接确认接收（sent 事件）；10 秒未确认视为无响应，触发降级 */
     async waitSent(timeoutMs = 10000): Promise<boolean> {
       const deadline = Date.now() + timeoutMs;
@@ -1068,6 +1180,41 @@ export const useAgentStore = defineStore("agent", {
     },
 
     async applyCode(code: string) {
+      const log = useLogStore();
+      const skills = useSkillsStore();
+      // --- 路线一：超纲工程自动降维 ---
+      // React/Vue/Vite 等前端工程化代码无法在本地编译，触发副脑重构为 CDN 单文件 HTML
+      if (detectHyperComplexCode(code, skills.current)) {
+        log.push(
+          "AGENT",
+          "⚠ 检测到 React/Vue/Vite 等超纲工程代码，自动触发 AI 降维重构（重写为 CDN 单文件 HTML）…",
+          "warn",
+        );
+        this.status = "检测到超纲工程代码，正在降维重构为单文件 H5…";
+        const flattened = await this.flattenCode(code);
+        if (flattened) {
+          log.push(
+            "AGENT",
+            `✅ 降维成功（${(flattened.length / 1024).toFixed(1)} KB），已切换到 H5 套壳打包`,
+            "ok",
+          );
+          // 降维后强制走 H5 套壳：自动切换技能到 mobile_web
+          if (skills.current !== "mobile_web") {
+            const err = await skills.select("mobile_web");
+            if (err) {
+              log.push("AGENT", `切换 H5 技能失败：${err}，尝试继续用原技能写入`, "warn");
+            }
+          }
+          code = flattened;
+        } else {
+          log.push(
+            "AGENT",
+            "⚠ 降维重构失败，尝试继续用原代码写入（可能无法编译）",
+            "warn",
+          );
+        }
+      }
+      // --- 以下为原有逻辑 ---
       const preview = usePreviewStore();
       const prev = preview.versions[preview.versions.length - 1]?.code;
       const msg = await useIngestStore().apply(code, `第 ${this.round} 轮`);
