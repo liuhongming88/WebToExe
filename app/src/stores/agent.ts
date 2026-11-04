@@ -280,6 +280,16 @@ const DIFF_RULE = [
   "每个 Diff 块只改一处，可以连续输出多个 Diff 块。只有新建项目、或平台明确要求全量重写时才输出完整文件。",
 ].join("\n");
 
+/** Windows 运行环境铁律：平台只产出 Windows 程序，任何 Linux/macOS 写法都会在 MinGW 下失败 */
+const ENV_LOCK = [
+  "【极其重要：运行环境铁律】你当前正在为 Windows 10/11 系统编写代码（编译环境 MinGW-w64 / g++ 13.2.0）。必须严格遵守：",
+  "1. 绝对禁止使用任何 Linux 或 macOS 特有的 API 与头文件（如 <unistd.h>、<sys/select.h>、<sys/types.h>、<pthread.h>、<arpa/inet.h>、<dlfcn.h>、<termios.h>）。",
+  "2. 绝对禁止使用 ANSI 转义符（\\033[、\\x1b[）来清屏或变色 —— Windows 控制台不解析，只会打印成「←[2J」乱码。需要清屏请使用 system(\"cls\")。",
+  "3. 只要涉及控制台中文输出，必须在 int main() 第一行手写 SetConsoleOutputCP(65001); 并在文件顶部 #include <windows.h>。",
+  "4. 只使用标准 C++ 与 Windows 原生 API，确保代码能在 Windows 的 MinGW 环境下直接编译运行；禁止依赖跨平台宏（#ifdef __linux__、#ifdef __APPLE__ 等）。",
+  "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
+].join("\n");
+
 function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
   const skillStore = useSkillsStore();
   const skill = skillStore.promptPrefix;
@@ -347,14 +357,10 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
   return [
     // 技能内容优先拼到最前方（技能系统的核心约定）
     skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
-    "【系统身份】你现在是一个为 Windows MinGW-w64 (g++ 13.2.0) 编译环境编写 C++17 代码的专家。",
+    // 环境铁律紧随其后：Windows-only，禁止 Linux/macOS API 与 ANSI 转义符
+    ENV_LOCK,
     "",
-    "【最高级铁律 · 控制台编码（违反即产物完全不可用）】",
-    "1. 你写的是 Windows 控制台程序：绝对禁止使用 Linux 的 ANSI 转义符（\\x1b[2J、\\x1b[H、\\x1b[1;32m 等）来清屏或变色。",
-    "   Windows 控制台不解析这些序列，只会把「←[2J」当作乱码文字打印出来。",
-    "2. 需要清屏请使用 system(\"cls\")；需要改颜色请使用 SetConsoleTextAttribute，或干脆不做颜色。",
-    "3. 必须在 int main() 的第一行调用 SetConsoleOutputCP(65001); 并在文件顶部 #include <windows.h>，",
-    "   否则中文会变成「鎵嬫満」类乱码，导致程序完全不可用。",
+    "【系统身份】你现在是一个为 Windows MinGW-w64 (g++ 13.2.0) 编译环境编写 C++17 代码的专家。",
     "",
     "【绝对规则】",
     "1. 请使用最简单直接的纯 C++ 标准库。如果必须调用 Windows API，请使用 <windows.h> 并确保符合 MinGW 规范，",

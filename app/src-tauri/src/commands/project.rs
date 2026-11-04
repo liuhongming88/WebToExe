@@ -419,12 +419,27 @@ pub async fn write_code(
     let mut written: Vec<WrittenFile> = Vec::new();
     let mut entry_path = src.join("main.cpp");
 
-    // 控制台程序强制 UTF-8 输出：AI 生成的 Windows 控制台代码经常忘记 SetConsoleOutputCP，
-    // 中文在 GBK 代码页下会变成「鎵嬫満」这种乱码。落盘前统一注入，不依赖 AI 是否照做。
+    // 落盘前的「代码安检机」：
+    //   1) 拦非 Windows 头文件（Linux/macOS 专属库在 MinGW 下必然编译失败）
+    //   2) 剔除 ANSI 转义符（Windows 控制台不解析，只会打印成「←[2J」）
+    //   3) 控制台程序强制注入 SetConsoleOutputCP，AI 忘写平台帮它写
     for (rel_path, body) in files.iter_mut() {
         if is_cpp_source(rel_path) {
-            let patched = ensure_console_utf8(body);
-            *body = patched;
+            if let Some(hdr) = detect_linux_only(body) {
+                return Err(AppError::new(
+                    "LINUX_ONLY_CODE",
+                    format!(
+                        "[ERROR] 检测到 Linux/macOS 专属库 {}，请在 Windows 环境下重新生成。",
+                        hdr
+                    ),
+                )
+                .with_detail(format!(
+                    "{} 中引用了 {}；Windows/MinGW 不提供该头文件。请改用标准 C++ 或 <windows.h>。",
+                    rel_path, hdr
+                )));
+            }
+            let cleaned = strip_ansi_escapes(body);
+            *body = ensure_console_utf8(&cleaned);
         }
     }
 
@@ -691,9 +706,96 @@ fn ensure_console_utf8(code: &str) -> String {
     let brace = main_pos + brace_rel;
     src.insert_str(
         brace + 1,
-        "\n    SetConsoleOutputCP(65001); // WebToExe 自动注入：控制台按 UTF-8 输出\n",
+        "\n    SetConsoleOutputCP(65001); // WebToExe 自动注入：控制台按 UTF-8 输出\n    SetConsoleCP(65001);        // WebToExe 自动注入：控制台按 UTF-8 读入\n",
     );
     src
+}
+
+/// 检测 Linux / macOS 专属头文件。
+/// 返回第一个命中的头文件（如 `<unistd.h>`），未命中返回 None。
+/// MinGW 不提供这些头文件，带着它们编译必然失败，所以落盘前直接拦截。
+fn detect_linux_only(code: &str) -> Option<String> {
+    const BANNED: [&str; 8] = [
+        "<unistd.h>",
+        "<sys/select.h>",
+        "<sys/wait.h>",
+        "<sys/mman.h>",
+        "<pthread.h>",
+        "<arpa/inet.h>",
+        "<netdb.h>",
+        "<termios.h>",
+    ];
+    let lower = code.to_ascii_lowercase();
+    for hdr in BANNED {
+        if lower.contains(hdr) {
+            return Some(hdr.to_string());
+        }
+    }
+    // 泛化的 <sys/xxx.h>（stat.h 除外：MinGW 提供，且大量标准代码在用）
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("<sys/") {
+        let tail = &rest[pos..];
+        let end = tail.find('>').map(|i| i + 1).unwrap_or(tail.len());
+        let hdr = &tail[..end];
+        if !hdr.starts_with("<sys/stat.h>") && hdr.ends_with(".h>") {
+            return Some(hdr.to_string());
+        }
+        rest = &rest[pos + 4..];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
+/// 剔除源码里的 ANSI 转义序列（`\033[2J`、`\x1b[H`、`\e[1;32m` 以及真实 ESC 字节形式）。
+/// Windows 控制台不解析这些序列，只会把「←[2J」原样打印成乱码文字。
+fn strip_ansi_escapes(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // 源码里的文本形式：\033[、\x1b[、\e[
+        let text_form = if bytes[i] == b'\\' {
+            if code[i..].starts_with("\\033[") {
+                Some(i + 5)
+            } else if code[i..].starts_with("\\x1b[") {
+                Some(i + 5)
+            } else if code[i..].starts_with("\\e[") {
+                Some(i + 3)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        // 真实 ESC 字节形式：0x1B 0x5B
+        let real_form = if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = text_form.or(real_form) {
+            // 跳过参数字节（数字 / ; / ? 等），直到遇到终止字母
+            while j < bytes.len() {
+                let b = bytes[j];
+                if b.is_ascii_alphabetic() {
+                    j += 1;
+                    break;
+                }
+                if !(b.is_ascii_digit() || matches!(b, b';' | b'?' | b'<' | b'=' | b'>' | b'!')) {
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        let ch = code[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// 补 `#include <windows.h>`：已有则不动；存在 winsock2.h 时插在它下一行（Windows 要求 winsock2 先包含）。
@@ -1806,5 +1908,66 @@ Server: nginx
         let ws2 = out.find("#include <winsock2.h>").unwrap();
         let win = out.find("#include <windows.h>").unwrap();
         assert!(win > ws2, "windows.h 必须在 winsock2.h 之后");
+    }
+
+    // ---------- 非 Windows 代码拦截 ----------
+
+    #[test]
+    fn detect_linux_only_catches_unistd_and_pthread() {
+        assert_eq!(
+            super::detect_linux_only("#include <unistd.h>\nint main(){}"),
+            Some("<unistd.h>".to_string())
+        );
+        assert_eq!(
+            super::detect_linux_only("#include <pthread.h>\nint main(){}"),
+            Some("<pthread.h>".to_string())
+        );
+        assert_eq!(
+            super::detect_linux_only("#include <sys/select.h>\nint main(){}"),
+            Some("<sys/select.h>".to_string())
+        );
+        // 泛化的 sys/ 头文件同样拦截
+        assert_eq!(
+            super::detect_linux_only("#include <sys/time.h>\nint main(){}"),
+            Some("<sys/time.h>".to_string())
+        );
+    }
+
+    #[test]
+    fn detect_linux_only_allows_windows_and_sys_stat() {
+        let ok = "#include <iostream>\n#include <windows.h>\n#include <sys/stat.h>\nint main(){}\n";
+        assert_eq!(super::detect_linux_only(ok), None);
+    }
+
+    // ---------- ANSI 转义符剔除 ----------
+
+    #[test]
+    fn strip_ansi_removes_all_escape_forms() {
+        let code = concat!(
+            "#include <iostream>\n",
+            "int main() {\n",
+            "    std::cout << \"\\033[2J\\033[H\" << std::endl;\n",
+            "    std::cout << \"\\x1b[1;32m绿色\\x1b[0m\" << std::endl;\n",
+            "    std::cout << \"打地鼠\" << std::endl;\n",
+            "    return 0;\n}\n"
+        );
+        let out = super::strip_ansi_escapes(code);
+        assert!(!out.contains("\\033["));
+        assert!(!out.contains("\\x1b["));
+        assert!(!out.contains("[2J"));
+        assert!(!out.contains("[1;32m"));
+        // 中文与正常代码必须原样保留
+        assert!(out.contains("打地鼠"));
+        assert!(out.contains("绿色"));
+        assert!(out.contains("#include <iostream>"));
+    }
+
+    /// 真实 ESC 字节序列（0x1B 0x5B）也要被剔除
+    #[test]
+    fn strip_ansi_removes_real_esc_bytes() {
+        let code = "int main(){ printf(\"\u{1b}[2J\"); return 0; }";
+        let out = super::strip_ansi_escapes(code);
+        assert!(!out.contains('\u{1b}'));
+        assert!(out.contains("printf(\"\""));
     }
 }
