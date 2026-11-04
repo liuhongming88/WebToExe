@@ -289,6 +289,9 @@ impl Cpp17Builder {
         } else {
             cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
         }
+        // 源码与可执行文件内一律按 UTF-8 处理：AI 写的中文字面量可能是 UTF-8，
+        // 而 Windows 默认按 GBK 解释，不加这两个参数会编译出乱码字符串（鎵嬫満…）。
+        cmd.args(["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]);
         cmd.arg("-I")
             .arg(dunce::simplified(&root.join("src")));
         for s in &sources {

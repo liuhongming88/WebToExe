@@ -11,8 +11,15 @@ import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 import { useLogStore } from "./log";
 
-/** 常见乱码特征：替换字符、锟斤拷、烫烫烫等 */
-const MOJIBAKE = /(锟斤拷|烫烫烫|屯屯屯|锘匡|\uFFFD)/;
+/**
+ * 常见乱码/脏输出特征：
+ * - 替换字符 U+FFFD（from_utf8_lossy 产物）
+ * - 经典 GBK 乱码：锟斤拷 / 烫烫烫 / 屯屯屯 / 锘匡
+ * - UTF-8 被按 GBK 解码的典型汉字：鎵（UTF-8「手」的首字节误解）、绠€、闅惧害、寮€濮?
+ * - Linux ANSI 转义序列（\x1b[…）：Windows 控制台不解析，会原样打印成「←[2J」
+ */
+const MOJIBAKE =
+  /(锟斤拷|烫烫烫|屯屯屯|锘匡|鎵|绠€|闅惧害|鍒囨崲|閫€鍑|\uFFFD|\u001b\[[0-9;]*[A-Za-z]|\[\d+;\d+m)/;
 
 /** 控制字符（除 \r\n\t）占比过高也视为乱码 */
 function controlRatio(text: string): number {
@@ -97,10 +104,15 @@ export const useRuntimeStore = defineStore("runtime", {
           };
         }
         if (this.looksGarbled(out)) {
-          log.push("BUILD", "❌ 运行输出检测到乱码", "err");
+          log.push("BUILD", "❌ [PROBE_GARBLED] 运行输出检测到乱码或 ANSI 转义符", "err");
           return {
             ok: false,
-            reason: `程序输出出现乱码/非法字符。\n程序输出：\n${tail}`,
+            reason:
+              "[PROBE_GARBLED] 程序输出包含乱码或 Linux ANSI 转义符（Windows 控制台不解析，会原样打印）。"
+              + "\n修复要求：1) 在 int main() 第一行调用 SetConsoleOutputCP(65001); 并在顶部 #include <windows.h>；"
+              + "2) 删除所有 \\x1b[...] 转义序列，清屏改用 system(\"cls\")；"
+              + "3) 所有中文字符串统一使用 UTF-8。"
+              + `\n程序输出：\n${tail}`,
             ...base,
           };
         }

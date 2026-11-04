@@ -419,6 +419,15 @@ pub async fn write_code(
     let mut written: Vec<WrittenFile> = Vec::new();
     let mut entry_path = src.join("main.cpp");
 
+    // 控制台程序强制 UTF-8 输出：AI 生成的 Windows 控制台代码经常忘记 SetConsoleOutputCP，
+    // 中文在 GBK 代码页下会变成「鎵嬫満」这种乱码。落盘前统一注入，不依赖 AI 是否照做。
+    for (rel_path, body) in files.iter_mut() {
+        if is_cpp_source(rel_path) {
+            let patched = ensure_console_utf8(body);
+            *body = patched;
+        }
+    }
+
     for (rel_path, body) in &files {
         let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
         let target = src.join(safe_inside);
@@ -651,6 +660,53 @@ fn extract_fenced_blocks(text: &str, tags: &[&str]) -> Vec<String> {
         }
     }
     blocks
+}
+
+/// 控制台程序强制 UTF-8：
+///   1) 确保源码里有 `#include <windows.h>`
+///   2) 在 `int main()` 函数体第一行注入 `SetConsoleOutputCP(65001);`
+///
+/// AI 生成的 Windows 控制台程序经常忘记设置代码页，导致中文字面量在 GBK 控制台下
+/// 变成「鎵嬫満鎵撳湴榧」这种乱码。这里不依赖 AI 是否照做，落盘前统一补上。
+/// GUI 程序（WinMain / CreateWindow）没有控制台，跳过以免干扰。
+fn ensure_console_utf8(code: &str) -> String {
+    if code.contains("SetConsoleOutputCP") || code.contains("chcp 65001") {
+        return code.to_string();
+    }
+    let lower = code.to_ascii_lowercase();
+    if lower.contains("winmain") || lower.contains("createwindow") {
+        return code.to_string();
+    }
+
+    let mut src = add_windows_include(code);
+
+    // 在 int main 的函数体开头注入（多文件时只有含 main 的那个文件会被改）
+    let lower = src.to_ascii_lowercase();
+    let Some(main_pos) = lower.find("int main") else {
+        return src;
+    };
+    let Some(brace_rel) = src[main_pos..].find('{') else {
+        return src;
+    };
+    let brace = main_pos + brace_rel;
+    src.insert_str(
+        brace + 1,
+        "\n    SetConsoleOutputCP(65001); // WebToExe 自动注入：控制台按 UTF-8 输出\n",
+    );
+    src
+}
+
+/// 补 `#include <windows.h>`：已有则不动；存在 winsock2.h 时插在它下一行（Windows 要求 winsock2 先包含）。
+fn add_windows_include(code: &str) -> String {
+    let lower = code.to_ascii_lowercase();
+    if lower.contains("#include <windows.h>") || lower.contains("#include<windows.h>") {
+        return code.to_string();
+    }
+    if let Some(p) = lower.find("#include <winsock2.h>") {
+        let end = code[p..].find('\n').map(|i| p + i + 1).unwrap_or(code.len());
+        return format!("{}#include <windows.h>\n{}", &code[..end], &code[end..]);
+    }
+    format!("#include <windows.h>\n{}", code)
 }
 
 /// 确保 H5 页面带 viewport（手机适配）：缺失时插到 <head> 之后，无 <head> 则插到最前。
@@ -1702,5 +1758,53 @@ Server: nginx
             "charset 应紧跟 <head>，实际：{}",
             &after_head[..40.min(after_head.len())]
         );
+    }
+
+    // ---------- 控制台 UTF-8 注入 ----------
+
+    /// 典型控制台程序：注入 windows.h + SetConsoleOutputCP 到 main 首行
+    #[test]
+    fn ensure_console_utf8_injects_into_plain_console_app() {
+        let code = "#include <iostream>\nint main() {\n    std::cout << \"打地鼠\" << std::endl;\n    return 0;\n}\n";
+        let out = super::ensure_console_utf8(code);
+        assert!(out.contains("#include <windows.h>"));
+        let main = out.find("int main").unwrap();
+        let cp = out.find("SetConsoleOutputCP(65001)").unwrap();
+        assert!(cp > main, "注入点必须在 main 之后");
+        // 注入语句必须在函数体第一个 { 之后、其余逻辑之前
+        let brace = out[main..].find('{').unwrap() + main;
+        assert!(cp > brace);
+        let first_stmt = out[brace + 1..].trim_start();
+        assert!(first_stmt.starts_with("SetConsoleOutputCP(65001)"), "必须是 main 第一条语句");
+    }
+
+    /// 已经写了 SetConsoleOutputCP 的代码不重复注入
+    #[test]
+    fn ensure_console_utf8_idempotent() {
+        let code = "#include <windows.h>\nint main() {\n    SetConsoleOutputCP(65001);\n    return 0;\n}\n";
+        assert_eq!(super::ensure_console_utf8(code), code);
+        // 连续两次处理结果稳定
+        let once = super::ensure_console_utf8("#include <iostream>\nint main() { return 0; }\n");
+        assert_eq!(super::ensure_console_utf8(&once), once);
+    }
+
+    /// GUI 程序（WinMain / CreateWindow）不应被注入（它们没有控制台）
+    #[test]
+    fn ensure_console_utf8_skips_gui_programs() {
+        let gui = "#include <windows.h>\nint WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { return 0; }\n";
+        assert_eq!(super::ensure_console_utf8(gui), gui);
+        let gui2 = "int main() { CreateWindow(L\"w\", L\"w\", 0, 0, 0, 100, 100, 0, 0, 0, 0); return 0; }";
+        let out = super::ensure_console_utf8(gui2);
+        assert!(!out.contains("SetConsoleOutputCP"), "含 CreateWindow 的 GUI 程序不注入");
+    }
+
+    /// winsock2.h 必须排在 windows.h 之前
+    #[test]
+    fn windows_include_respects_winsock_order() {
+        let code = "#include <winsock2.h>\n#include <ws2tcpip.h>\nint main() { return 0; }\n";
+        let out = super::add_windows_include(code);
+        let ws2 = out.find("#include <winsock2.h>").unwrap();
+        let win = out.find("#include <windows.h>").unwrap();
+        assert!(win > ws2, "windows.h 必须在 winsock2.h 之后");
     }
 }
