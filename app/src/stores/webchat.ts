@@ -37,6 +37,8 @@ export const useWebchatStore = defineStore("webchat", {
     onWorkbench: false,
     /** 弹窗等遮罩层是否打开（打开时隐藏子 Webview，确保弹窗完整可见） */
     overlay: false,
+    /** 右栏是否被用户手动折叠（折叠时隐藏 Webview 但不 unmount，节省后台开销） */
+    collapsed: false,
   }),
   getters: {
     currentSiteInfo(state): WebSiteInfo | null {
@@ -47,7 +49,7 @@ export const useWebchatStore = defineStore("webchat", {
     },
     /** 子 Webview 当前是否应该可见 */
     shouldShow(state): boolean {
-      return state.onWorkbench && !state.overlay && state.mounted;
+      return state.onWorkbench && !state.overlay && state.mounted && !state.collapsed;
     },
   },
   actions: {
@@ -169,6 +171,71 @@ export const useWebchatStore = defineStore("webchat", {
     async setOverlay(open: boolean) {
       this.overlay = open;
       await this.applyVisibility();
+    },
+
+    /** 切换右栏折叠：折叠时隐藏 Webview 但保留挂载（后台静默运行） */
+    async toggleCollapse() {
+      this.collapsed = !this.collapsed;
+      await this.applyVisibility();
+      // 折叠/展开后尺寸变化，通知 ResizeObserver 稍后同步 bounds（展开时生效）
+      scheduleBounds(180);
+    },
+
+    /**
+     * 向子 Webview 注入主题 CSS，让右侧网页与本平台视觉统一。
+     * 只改背景色、不改字体色——防止网页变成黑底黑字看不见。
+     * 主题切换/站点切换/attach 成功后都应该调用。
+     */
+    async applyWebTheme(isDark: boolean, isKid: boolean) {
+      if (!this.mounted) return;
+      let css = "";
+      if (isKid) {
+        // 儿童模式：粉白背景
+        css = `
+          body { background: linear-gradient(180deg, #fff5f7 0%, #ffe4ec 100%) !important; }
+          html { background: #fff5f7 !important; }
+        `;
+      } else if (isDark) {
+        // 深色模式：只盖常见容器的背景，避开字体色
+        css = `
+          body { background-color: #1e1e1e !important; }
+          html { background-color: #1e1e1e !important; }
+          .chat-container, [class*="chat"], [class*="message"], [class*="conversation"],
+          [class*="assistant"], [class*="user"], [class*="prompt"], main, #root {
+            background-color: #252526 !important;
+          }
+          [class*="sidebar"], [class*="nav"], [class*="menu"] {
+            background-color: #1a1a1a !important;
+          }
+        `;
+      } else {
+        // 浅色模式：清除注入样式（恢复网页原主题）
+        css = "";
+      }
+      // 构造注入脚本
+      const script = css
+        ? `
+          (function() {
+            var old = document.getElementById('__wte_theme');
+            if (old) old.remove();
+            var s = document.createElement('style');
+            s.id = '__wte_theme';
+            s.setAttribute('data-wte', 'theme-inject');
+            s.textContent = ${JSON.stringify(css)};
+            (document.head || document.documentElement).appendChild(s);
+          })();
+        `
+        : `
+          (function() {
+            var old = document.getElementById('__wte_theme');
+            if (old) old.remove();
+          })();
+        `;
+      try {
+        await api.execWebviewScript(script);
+      } catch {
+        // 注入失败静默：网页 DOM 变了导致选择器失效是常态，不影响主流程
+      }
     },
 
     /** 离开工作台（如进入设置页）时隐藏子 Webview，保留页面状态 */

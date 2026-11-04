@@ -99,6 +99,7 @@ pub fn run() {
             commands::app::send_web_brain_prompt,
             commands::app::extract_web_dom,
             commands::app::close_web_chat,
+            commands::app::exec_webview_script,
             commands::app::save_adapter_override,
             commands::app::pick_image,
             commands::app::open_url,

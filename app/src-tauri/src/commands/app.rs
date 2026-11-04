@@ -756,6 +756,35 @@ pub async fn close_web_chat(app: tauri::AppHandle) -> Result<serde_json::Value, 
     Ok(serde_json::json!({ "ok": true }))
 }
 
+/// exec_webview_script({ script }) -> { ok }
+///
+/// 向前端子 Webview 注入任意 JS（执行 bridge 内部方法或操作 DOM）。
+/// 失败静默（网页未挂载时直接返回 ok=false，不抛错），避免主题切换时前端崩。
+#[tauri::command]
+pub async fn exec_webview_script(
+    app: tauri::AppHandle,
+    script: String,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    // 包裹 try/catch，让网页内 JS 错误不冒泡到 Rust
+    let wrapped = format!(
+        "(function() {{ try {{ {} }} catch(e) {{ console.warn('[WTE] theme-inject error:', e); }} }})();",
+        script
+    );
+    match web.eval(&wrapped) {
+        Ok(_) => Ok(serde_json::json!({ "ok": true, "mounted": true })),
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "mounted": true,
+            "error": e.to_string(),
+        })),
+    }
+}
+
 /// 自愈选择器落盘：校验白名单后写入 adapters_override.json。
 #[tauri::command]
 pub fn save_adapter_override(

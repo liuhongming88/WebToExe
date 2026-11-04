@@ -428,6 +428,9 @@ export const api = {
   extractWebDom: () => invoke<{ ok: boolean }>("extract_web_dom"),
   /** 自愈：关闭右侧网页 webview（下次挂载按新选择器重建） */
   closeWebChat: () => invoke<{ ok: boolean }>("close_web_chat"),
+  /** 向前端子 Webview 注入任意 JS（主题 CSS 注入、bridge 方法调用等） */
+  execWebviewScript: (script: string) =>
+    invoke<{ ok: boolean; mounted: boolean; error?: string }>("exec_webview_script", { script }),
   /** 自愈：副脑 API 根据 DOM 推导新选择器并落盘覆盖 */
   healSelector: (siteId: string, kind: "input" | "reply", dom: string) =>
     invoke<{ newSelector: string; oldSelector: string }>("heal_selector", { siteId, kind, dom }),

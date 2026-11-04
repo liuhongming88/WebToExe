@@ -356,16 +356,21 @@ async function saveAs() {
 
 <style scoped>
 .header {
-  height: 48px; flex-shrink: 0;
-  display: flex; align-items: center; gap: 20px;
-  padding: 0 16px;
+  flex-shrink: 0;
+  display: flex; align-items: center; gap: 12px;
+  flex-wrap: wrap;
+  min-height: 48px; height: auto;
+  padding: 6px 16px;
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-color);
 }
 .brand { display: flex; align-items: baseline; gap: 8px; flex-shrink: 0; }
 .logo { font-weight: 700; font-size: 15px; color: var(--text-main); letter-spacing: 0.4px; }
 .tag { font-size: 11px; color: var(--text-muted); }
-.project { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 12px; min-width: 0; }
+.project {
+  flex: 1; display: flex; align-items: center; gap: 10px;
+  flex-wrap: wrap; font-size: 12px; min-width: 0;
+}
 .label { color: var(--text-muted); flex-shrink: 0; }
 .path {
   color: var(--text-main); max-width: 380px; overflow: hidden;
@@ -415,7 +420,10 @@ async function saveAs() {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rp-note { font-size: 10.5px; color: var(--success); }
-.actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; margin-left: auto; }
+.actions {
+  display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap; flex-shrink: 0; margin-left: auto;
+}
 /* 🎓 技能下拉：按钮 + 菜单（当前项 ✓ 高亮，底部固定「导入技能包」） */
 .skill-btn {
   max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

@@ -281,7 +281,13 @@ function fmtSize(bytes: number): string {
       </p>
 
       <div v-if="statusLine" class="status-line" :class="{ working: busy || repairing }">
-        <span class="s-icon">{{ statusLine.icon }}</span>
+        <span v-if="busy || repairing" class="magic-wand" aria-hidden="true">
+          <span class="wand-emoji">🪄</span>
+          <span class="sparkle s1">✨</span>
+          <span class="sparkle s2">⭐</span>
+          <span class="sparkle s3">💫</span>
+        </span>
+        <span v-else class="s-icon">{{ statusLine.icon }}</span>
         <span>{{ statusLine.text }}</span>
       </div>
     </div>
@@ -377,6 +383,35 @@ function fmtSize(bytes: number): string {
 @keyframes bob {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-5px); }
+}
+
+/* 🪄 魔法棒旋转 + 星尘飞溅 */
+.magic-wand {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px;
+}
+.wand-emoji {
+  font-size: 28px;
+  animation: wand-spin 1.8s linear infinite;
+  display: inline-block;
+}
+@keyframes wand-spin {
+  0%   { transform: rotate(-15deg); }
+  50%  { transform: rotate(15deg); }
+  100% { transform: rotate(-15deg); }
+}
+.sparkle {
+  position: absolute; font-size: 14px; opacity: 0;
+  animation: sparkle-fly 1.8s ease-in-out infinite;
+}
+.sparkle.s1 { top: -4px;  left: 28px; animation-delay: 0s; }
+.sparkle.s2 { top: 8px;   left: 32px; animation-delay: 0.35s; }
+.sparkle.s3 { top: -2px;  left: 34px; animation-delay: 0.7s; }
+@keyframes sparkle-fly {
+  0%   { opacity: 0; transform: translate(0, 0) scale(0.6); }
+  30%  { opacity: 1; }
+  70%  { opacity: 0.9; transform: translate(8px, -6px) scale(1.1); }
+  100% { opacity: 0; transform: translate(16px, -12px) scale(0.4); }
 }
 
 .sec-title { font-size: 16px; font-weight: 700; color: #8a6d9d; margin: 0 0 12px; }
