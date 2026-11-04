@@ -6,12 +6,14 @@ import { computed, onMounted, ref, watch } from "vue";
 import { api, errMsg, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
+import { useKidmodeStore } from "../../stores/kidmode";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
 const agent = useAgentStore();
 const build = useBuildStore();
+const kid = useKidmodeStore();
 const project = useProjectStore();
 const webchat = useWebchatStore();
 const toast = useToastStore();
@@ -19,7 +21,129 @@ const toast = useToastStore();
 const draft = ref("");
 const sending = ref(false);
 const shotBusy = ref(false);
-const voiceHint = ref(false);
+
+// —— 💬 语音（Web Speech API，Tauri/WebView2 原生支持）——
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives: number;
+  onresult: ((e: any) => void) | null;
+  onerror: ((e: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+const speechSupported = ref(
+  typeof window !== "undefined" &&
+    ("webkitSpeechRecognition" in window || "SpeechRecognition" in window),
+);
+const listening = ref(false);
+const interimText = ref(""); // 实时识别中看到的中间结果
+const recognition = ref<SpeechRecognitionLike | null>(null);
+
+function createRecognition(): SpeechRecognitionLike | null {
+  const W: any = window as any;
+  const Ctor = W.SpeechRecognition || W.webkitSpeechRecognition;
+  if (!Ctor) return null;
+  const r: SpeechRecognitionLike = new Ctor();
+  r.continuous = true;
+  r.interimResults = true;
+  r.lang = "zh-CN";
+  r.maxAlternatives = 1;
+  r.onresult = (e: any) => {
+    let interim = "";
+    let finalAdd = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalAdd += t;
+      else interim += t;
+    }
+    if (finalAdd) {
+      draft.value = (draft.value + finalAdd).trim();
+      interimText.value = "";
+    } else {
+      interimText.value = interim;
+    }
+  };
+  r.onerror = (e: any) => {
+    console.warn("语音识别错误", e?.error);
+    listening.value = false;
+    interimText.value = "";
+    toast.push("语音识别出了点小问题，请直接打字试试～", 3000);
+  };
+  r.onend = () => {
+    listening.value = false;
+    interimText.value = "";
+  };
+  return r;
+}
+
+/** 点一下开始/停止录音：直接用 Web Speech API，结果填入输入框 */
+function toggleVoice() {
+  if (!speechSupported.value) {
+    toast.push("这个系统暂时不支持语音识别，请打字告诉我吧～", 3500);
+    return;
+  }
+  if (listening.value) {
+    recognition.value?.stop();
+    return;
+  }
+  if (!recognition.value) recognition.value = createRecognition();
+  if (!recognition.value) {
+    toast.push("语音功能没准备好，请再试一次～");
+    return;
+  }
+  try {
+    interimText.value = "";
+    recognition.value.start();
+    listening.value = true;
+  } catch (e) {
+    // 可能是前一次还没完全 stop
+    recognition.value.stop();
+    setTimeout(() => {
+      try {
+        recognition.value?.start();
+        listening.value = true;
+      } catch {
+        toast.push("语音启动失败，请重试～");
+      }
+    }, 250);
+  }
+}
+
+// —— 📸 选张图（复用现有 sendWebImage；儿童模式下自动恢复/隐藏 Webview）——
+async function pickAndSendImage() {
+  if (shotBusy.value) return;
+  shotBusy.value = true;
+  let needHideAgain = false;
+  try {
+    const path = await api.pickImage();
+    if (!path) return;
+    // 儿童模式下 Webview 被硬隐藏到屏幕外；选好图后临时拉回来注入图片
+    if (!webchat.mounted || kid.enabled) {
+      needHideAgain = kid.enabled && webchat.mounted;
+      await webchat.restoreWebview();
+      // 等 Webview 真的可见、DOM 能接收注入脚本
+      await new Promise((r) => setTimeout(r, 350));
+      if (!webchat.mounted) {
+        const err = await webchat.attach();
+        if (err) return;
+      }
+    }
+    await api.sendWebImage(path, "请参考这张图片，帮我写一个对应的、好玩的小游戏程序。");
+    toast.push("✅ 图片已发给 AI 叔叔，正在帮你做游戏…");
+  } catch (e) {
+    toast.push("发图片时出了点小问题，请再试一次～", 3000);
+    console.warn("sendWebImage failed", errMsg(e));
+  } finally {
+    // 如果之前因为儿童模式拉回来了，用完立刻藏好
+    if (needHideAgain) {
+      void webchat.hardHideWebview();
+    }
+    shotBusy.value = false;
+  }
+}
 
 /** 🎁 体验通道：网页未登录时，临时走副大脑 API 直接生成（每天限 3 次） */
 const TRIAL_KEY = "webtoexe.kidmode.trial";
@@ -190,31 +314,7 @@ async function dispatch() {
   }
 }
 
-/** 💬 语音说话：语音由右侧豆包网页提供；儿童模式平时藏起右栏，点这里再拉出来 */
-async function showVoiceHint() {
-  voiceHint.value = true;
-  if (webchat.collapsed) await webchat.toggleCollapse();
-  void webchat.attach(); // 确保右侧网页已挂载，孩子能直接看到语音按钮
-}
-
-/** 📸 拍张照片：复用截图转代码链路，提示语换成儿童游戏口吻 */
-async function pickAndSendImage() {
-  if (shotBusy.value) return;
-  shotBusy.value = true;
-  try {
-    const path = await api.pickImage();
-    if (!path) return;
-    if (!webchat.mounted) {
-      const err = await webchat.attach();
-      if (err) return;
-    }
-    await api.sendWebImage(path, "请参考这张图片，帮我写一个对应的、好玩的小游戏程序。");
-  } catch {
-    // 孩子看不到红色报错：静默即可，状态行会保持待命
-  } finally {
-    shotBusy.value = false;
-  }
-}
+/** 💬 语音 / 📸 选图 的实现已移至文件顶部（Web Speech API + Base64 注入）——这里保留旧函数的移除占位。 */
 
 /** ▶ 开始玩：直接运行 dist/ 下的 exe（Rust 端已做路径安全校验） */
 const launching = ref("");
@@ -253,11 +353,18 @@ function fmtSize(bytes: number): string {
       />
 
       <div class="big-actions">
-        <button class="big-btn voice" title="用语音说出你的想法" @click="showVoiceHint">
-          💬 语音说话
+        <button
+          class="big-btn voice"
+          :class="{ recording: listening }"
+          :title="speechSupported ? (listening ? '点我停止录音' : '点我开始说话') : '当前环境不支持语音识别，请打字'"
+          @click="toggleVoice"
+        >
+          <span v-if="listening">🔴 录音中…</span>
+          <span v-else-if="speechSupported">💬 语音说话</span>
+          <span v-else>💬 语音（暂不支持）</span>
         </button>
-        <button class="big-btn photo" :disabled="shotBusy" title="发一张图片给 AI 参考" @click="pickAndSendImage">
-          {{ shotBusy ? "⏳ 发送中" : "📸 拍张照片" }}
+        <button class="big-btn photo" :disabled="shotBusy" title="选一张本地图片让 AI 参考" @click="pickAndSendImage">
+          {{ shotBusy ? "⏳ 发送中" : "📸 选张图" }}
         </button>
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
           {{ busy ? "⏳ 制作中…" : "🚀 变出游戏" }}
@@ -277,8 +384,12 @@ function fmtSize(bytes: number): string {
         🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录右侧网页版即可免费无限次！
       </p>
 
-      <p v-if="voiceHint" class="voice-hint" @click="voiceHint = false">
-        🎙️ 看右边的豆包网页：点输入框旁边的话筒按钮，直接说出你的想法就可以啦！（点我关闭提示）
+      <p v-if="interimText" class="interim-hint">
+        🎙️ 听到你说：<em>{{ interimText }}</em>（说完点一下按钮就会自动停下）
+      </p>
+
+      <p v-if="speechSupported && !listening && !draft.trim()" class="trial-hint" style="margin-top:10px">
+        💡 小提示：可以点"语音说话"，直接对着麦克风说出你的想法哦～
       </p>
 
       <div v-if="statusLine" class="status-line" :class="{ working: busy || repairing }">
@@ -358,6 +469,14 @@ function fmtSize(bytes: number): string {
 .big-btn:hover:not(:disabled) { transform: scale(1.06); }
 .big-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .big-btn.voice { background: linear-gradient(135deg, #4dabff, #3b8beb); }
+.big-btn.voice.recording {
+  background: linear-gradient(135deg, #ff6b6b, #e03131);
+  animation: pulse-rec 1.2s ease-in-out infinite;
+}
+@keyframes pulse-rec {
+  0%, 100% { box-shadow: 0 4px 12px rgba(224, 49, 49, 0.45); transform: scale(1); }
+  50%      { box-shadow: 0 4px 22px rgba(224, 49, 49, 0.85); transform: scale(1.04); }
+}
 .big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); }
 .big-btn.go { background: linear-gradient(135deg, #51cf66, #2fb344); font-size: 19px; padding: 14px 34px; }
 .big-btn.trial { background: linear-gradient(135deg, #b197fc, #845ef7); }
@@ -366,11 +485,17 @@ function fmtSize(bytes: number): string {
   font-size: 13px; color: #7048a8; line-height: 1.7;
 }
 
-.voice-hint {
-  margin: 14px auto 0; max-width: 460px; cursor: pointer;
+.interim-hint {
+  margin: 12px auto 0; max-width: 520px;
   padding: 10px 16px; border-radius: 14px;
-  background: #fff3bf; border: 2px dashed #fab005;
-  font-size: 14px; color: #8a6d1a; line-height: 1.6;
+  background: linear-gradient(135deg, #d0ebff, #a5d8ff);
+  border: 2px solid #74c0fc;
+  font-size: 14px; color: #1864ab; line-height: 1.6;
+  text-align: center;
+}
+.interim-hint em {
+  font-style: normal; font-weight: 700;
+  color: #0c3c78; text-decoration: underline;
 }
 
 .status-line {
