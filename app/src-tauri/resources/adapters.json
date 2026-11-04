@@ -12,9 +12,9 @@
       "url": "https://chat.deepseek.com/",
       "hosts": ["chat.deepseek.com", "deepseek.com"],
       "max_input_chars": 2000,
-      "input_selector": "textarea[aria-label*='发送'], textarea[aria-label*='DeepSeek'], textarea[placeholder*='发送'], textarea[placeholder*='输入'], textarea#chat-input, textarea",
-      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit']",
-      "reply_selector": "div.ds-markdown, div[class*='markdown'], article"
+      "input_selector": "textarea#chat-input, textarea[aria-label*='发送'], textarea[aria-label*='DeepSeek'], textarea[placeholder*='发送'], textarea[placeholder*='输入'], textarea[placeholder*='DeepSeek'], div[contenteditable='true'], textarea",
+      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit'], div[role='button'][aria-label*='发送']",
+      "reply_selector": "div.ds-markdown, div[class*='ds-markdown'], div[class*='markdown'], div[class*='message'], div[class*='answer'], article"
     },
 
     {

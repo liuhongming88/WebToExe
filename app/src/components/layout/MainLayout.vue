@@ -18,14 +18,34 @@ const kid = useKidmodeStore();
 const webchat = useWebchatStore();
 const theme = useThemeStore();
 const leftCollapsed = ref(false);
+/** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
+const kidAutoCollapsed = ref(false);
 
-// 进入儿童模式自动折叠左右栏，退出时恢复
-watch(() => kid.enabled, (on) => {
-  if (on) {
-    leftCollapsed.value = true;
-    if (!webchat.collapsed) void webchat.toggleCollapse();
-  }
-});
+// 进入儿童模式自动折叠左右栏，退出时恢复；immediate 保证冷启动即儿童模式也生效
+watch(
+  () => kid.enabled,
+  (on, was) => {
+    if (on) {
+      leftCollapsed.value = true;
+      if (!webchat.collapsed) {
+        kidAutoCollapsed.value = true;
+        // 同步置位（不走异步 toggle），保证 CSS 立刻收起、右栏宽度归零
+        webchat.collapsed = true;
+        void webchat.applyVisibility(); // 原生 Webview 立刻隐藏（未挂载时内部忽略）
+      }
+      return;
+    }
+    if (was === undefined) return; // 冷启动就是工作模式，不动用户选择
+    leftCollapsed.value = false;
+    if (kidAutoCollapsed.value) {
+      kidAutoCollapsed.value = false;
+      webchat.collapsed = false;
+      void webchat.applyVisibility();
+      void webchat.updateBounds();
+    }
+  },
+  { immediate: true },
+);
 
 // 主题 / 儿童模式 / Webview 挂载状态 任一变化 → 重新向 Webview 注入主题 CSS
 const syncWebTheme = () => {
@@ -109,20 +129,20 @@ watch(
   transition: width 0.22s ease, min-width 0.22s ease;
   overflow: hidden;
 }
-.left.collapsed { width: 42px; min-width: 42px; }
+.left.collapsed { width: 34px; min-width: 34px; }
 .left-body { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 
-/* 左栏折叠拉手 */
+/* 左栏折叠拉手：常驻在栏内最左侧，折叠后只剩这一条 34px 细线 */
 .col-hamburger {
-  width: 28px; flex-shrink: 0;
+  width: 26px; flex-shrink: 0; align-self: stretch;
   display: flex; align-items: center; justify-content: center;
-  background: var(--bg-elevated); border: none;
+  background: var(--bg-panel); border: none;
   border-right: 1px solid var(--border-color);
-  color: var(--text-muted); cursor: pointer;
-  font-size: 11px; letter-spacing: 1px;
+  color: var(--accent); cursor: pointer;
+  font-size: 12px; font-weight: 700; letter-spacing: 1px;
   transition: background 0.15s;
 }
-.col-hamburger:hover { background: var(--bg-panel); color: var(--text-main); }
+.col-hamburger:hover { background: var(--bg-elevated); color: #fff; }
 
 /* ========== 中栏（代码） ========== */
 .center {
@@ -142,7 +162,10 @@ watch(
   transition: width 0.22s ease, min-width 0.22s ease;
   overflow: hidden; position: relative;
 }
-.right.collapsed { width: 0; min-width: 0; border-right: none; }
+.right.collapsed { width: 0; min-width: 0; flex: 0 0 0; border-right: none; }
+/* 儿童模式：右栏整体从布局中移除（组件仍挂载，Webview 后台静默运行） */
+.main-content.kid-mode .right { display: none; }
+.main-content.kid-mode .kid-center { border-right: none; }
 
 /* 右栏折叠后的展开拉手 */
 .rail-handle {

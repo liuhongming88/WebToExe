@@ -190,9 +190,10 @@ async function dispatch() {
   }
 }
 
-/** 💬 语音说话：语音由右侧豆包网页提供，这里给孩子指个路 */
-function showVoiceHint() {
+/** 💬 语音说话：语音由右侧豆包网页提供；儿童模式平时藏起右栏，点这里再拉出来 */
+async function showVoiceHint() {
   voiceHint.value = true;
+  if (webchat.collapsed) await webchat.toggleCollapse();
   void webchat.attach(); // 确保右侧网页已挂载，孩子能直接看到语音按钮
 }
 

@@ -80,29 +80,42 @@
     return [];
   }
 
-  /** 回复区域选择器失效时只告警一次，随后退回整页扫描 */
+  /** 回复区域选择器失效时只告警一次（站点改版换类名是常态，不算故障） */
   let selectorWarned = false;
   /** reply_selector 首次未命中的时间戳；0=还没试过或已命中过 */
   let replySelectorMissingAt = 0;
-  /** 是否已降级到 document.body.innerText 尾部兜底（15s 仍未命中时触发） */
-  let bodyFallbackActive = false;
-  const REPLY_FALLBACK_MS = 15000;
+  /** 本轮是否已报过「未检测到 AI 回复」，避免每次轮询刷屏 */
+  let replyErrorReported = false;
+  /** 提问后超过该时长仍没有任何回复容器 → 判定 AI 没回复，直接报错 */
+  const REPLY_TIMEOUT_MS = 15000;
   const BODY_TAIL_CHARS = 2000;
 
-  /** 回复区域：优先适配器配置的容器，匹配不到时退回整页扫描；
-   *  连续 15 秒仍未命中则开启 body-innerText 尾部兜底，确保代码不至于完全丢失。 */
+  /**
+   * 选择器全部失效时的锚点兜底：取最后一个可见 <pre> 的最近 div 容器。
+   * 代码生成场景下 <pre> 几乎必然存在，比猜站点类名可靠；而且只覆盖代码块本身，
+   * 绝不会把整页历史对话（body.innerText）抓进来当「回复」。
+   */
+  function codeAnchorRoot() {
+    const pres = selectAll("pre").filter(visible);
+    if (!pres.length) return null;
+    const last = pres[pres.length - 1];
+    return (last.closest && last.closest("div")) || last;
+  }
+
+  /** 回复区域：适配器容器 → 代码块锚点 → 空（严禁退回整页正文） */
   function replyRoots() {
     const roots = bySelector(SITE && SITE.reply_selector);
     if (roots.length) {
-      // 命中 → 清除降级状态（网页可能刚完成渲染）
-      if (replySelectorMissingAt || bodyFallbackActive) {
-        if (bodyFallbackActive) {
-          status("reply-selector-recovered", "已重新匹配到回复容器，恢复正常扫描");
-        }
+      if (replySelectorMissingAt) {
+        if (selectorWarned) status("reply-selector-recovered", "已重新匹配到回复容器，恢复正常扫描");
         replySelectorMissingAt = 0;
-        bodyFallbackActive = false;
       }
       return roots;
+    }
+    const anchor = codeAnchorRoot();
+    if (anchor) {
+      replySelectorMissingAt = 0;
+      return [anchor];
     }
     const now = Date.now();
     if (replySelectorMissingAt === 0) {
@@ -112,17 +125,18 @@
         status(
           "reply-selector-missing",
           "[WARN] 未找到选择器 " + (SITE && SITE.reply_selector ? SITE.reply_selector : "(未配置)")
-            + "，15 秒后启用 body 兜底",
+            + "，已改用代码块锚点兜底",
         );
       }
-    } else if (!bodyFallbackActive && now - replySelectorMissingAt >= REPLY_FALLBACK_MS) {
-      bodyFallbackActive = true;
-      status(
-        "reply-selector-fallback",
-        "15 秒仍未命中回复容器，已启用 document.body 尾部兜底（" + BODY_TAIL_CHARS + " 字）",
-      );
     }
-    return [document];
+    // 已经发过提问、等了 15 秒还是没有任何回复容器/代码块 → AI 根本没回，
+    // 直接报错并熔断本轮，不要再去抓 body 的整页废话。
+    if (!replyErrorReported && lastPromptAt > 0 && now - lastPromptAt >= REPLY_TIMEOUT_MS) {
+      replyErrorReported = true;
+      abortedSeq = promptSeq;
+      status("reply-timeout", "[ERROR] 未检测到 AI 回复，请检查网页登录状态或网络");
+    }
+    return [];
   }
 
   // ---------- 状态 ----------
@@ -184,29 +198,18 @@
     return el.isContentEditable === true;
   }
 
-  /** 网页当前回复区域的全文（优先取最后一个非空回复容器） */
+  /** 网页当前回复区域的全文（优先取最后一个非空回复容器；匹配不到时为空，不抓整页） */
   function replyText() {
-    // 降级兜底：reply_selector 15s 未命中时只取最后一个包含代码的大段落，
-    // 避免把整页历史对话都抓进来。
-    if (bodyFallbackActive) {
-      return lastCodeSection(plainText(document.body || document.documentElement));
-    }
     const roots = replyRoots();
-    if (roots.length === 1 && roots[0] === document) {
-      return String((document.body && document.body.innerText) || "");
-    }
     for (let i = roots.length - 1; i >= 0; i--) {
-      const t = String(roots[i].innerText || roots[i].textContent || "");
+      const t = plainText(roots[i]);
       if (t.trim()) return t;
     }
     return "";
   }
 
-  /** 静默判定用的观察文本：body 兜底时必须用整页文本，否则「代码段还没开始写」会被误判为静默 */
+  /** 静默判定用的观察文本：与 replyText 同源，避免用整页文本造成「假增长」 */
   function watchText() {
-    if (bodyFallbackActive) {
-      return plainText(document.body || document.documentElement);
-    }
     return replyText();
   }
 
@@ -238,6 +241,7 @@
     retryCount = 0;
     emptyStreak = 0; // 新一轮提问：空抓计数与熔断状态清零
     abortedSeq = 0;
+    replyErrorReported = false; // 新一轮提问：允许再报「未检测到 AI 回复」
   }
 
   function userPrompt(text) {
@@ -288,7 +292,11 @@
   // ---------- DOM 工具 ----------
 
   function visible(el) {
-    return !!(el && el.offsetParent !== null && el.getClientRects().length > 0);
+    // 不能用 offsetParent：position:fixed 的容器 offsetParent 恒为 null，
+    // DeepSeek 等站点把消息列表放在固定层里，会被误判成「选择器未找到」。
+    if (!el || !el.getClientRects || !el.getClientRects().length) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
   }
 
   /**
@@ -326,8 +334,8 @@
       const found = latestCodeIn(roots[i]);
       if (found) return found;
     }
-    // 适配器容器没覆盖到代码块时，退回整页兜底
-    if (roots[0] !== document) return latestCodeIn(document);
+    // 适配器容器没覆盖到代码块时，退回整页兜底（仅当确实匹配到了回复容器）
+    if (roots.length) return latestCodeIn(document);
     return "";
   }
 

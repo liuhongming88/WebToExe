@@ -98,6 +98,19 @@ export const useWebchatStore = defineStore("webchat", {
       };
     },
 
+    /**
+     * 折叠态下的兜底矩形。
+     * 右栏折叠后 host 尺寸归零，rect() 会返回 null；但 Webview 仍必须挂载
+     * （儿童模式下要在后台静默跑，才能接住 agent 发来的需求），
+     * 所以用一个最小可用矩形先建起来，随后由 applyVisibility 隐藏。
+     */
+    fallbackRect() {
+      if (!host) return null;
+      const w = 320;
+      const h = Math.max(200, window.innerHeight - 120);
+      return { x: Math.max(0, window.innerWidth - w), y: 60, width: w, height: h };
+    },
+
     /** 按当前状态显示/隐藏子 Webview（未创建时忽略） */
     async applyVisibility() {
       if (!this.mounted) return;
@@ -121,7 +134,7 @@ export const useWebchatStore = defineStore("webchat", {
         }
         try {
           await this.ensureSites();
-          const r = this.rect();
+          const r = this.rect() ?? this.fallbackRect();
           if (!r) return this.error || null;
           await api.mountWebChat(this.currentSite || undefined, r.x, r.y, r.width, r.height);
           this.mounted = true;
@@ -142,7 +155,7 @@ export const useWebchatStore = defineStore("webchat", {
       if (!this.sites.some((s) => s.id === siteId)) return "未找到该站点";
       this.currentSite = siteId;
       this.error = "";
-      const r = this.rect();
+      const r = this.rect() ?? this.fallbackRect();
       if (!host || !r) return null;
       try {
         await api.mountWebChat(siteId, r.x, r.y, r.width, r.height);

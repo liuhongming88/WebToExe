@@ -358,7 +358,8 @@ async function saveAs() {
 .header {
   flex-shrink: 0;
   display: flex; align-items: center; gap: 12px;
-  flex-wrap: wrap;
+  /* 宽窗口强制单行；只有缩到 1200px 以下才允许折行（见下方 @media） */
+  flex-wrap: nowrap;
   min-height: 48px; height: auto;
   padding: 6px 16px;
   background: var(--bg-header);
@@ -376,6 +377,8 @@ async function saveAs() {
   color: var(--text-main); max-width: 380px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
   font-family: Consolas, monospace;
+  /* 路径永远留出可辨认的宽度，窗口变窄时由其它按钮换行让位，而不是把路径挤成「未.」 */
+  min-width: 120px; flex-shrink: 1;
 }
 .chip { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-elevated); color: var(--text-muted); flex-shrink: 0; }
 .chip.ok { background: rgba(76, 175, 80, 0.16); color: var(--success); }
@@ -478,4 +481,17 @@ async function saveAs() {
   background: transparent; color: var(--text-main); cursor: pointer;
 }
 .icon-btn:hover { border-color: var(--border-color); background: var(--bg-elevated); }
+
+/* 窄窗口：先丢装饰性文案，再收窄长按钮，保证核心按钮（儿童模式/项目路径）始终完整 */
+@media (max-width: 1200px) {
+  .header { flex-wrap: wrap; }
+  .label { display: none; }
+  .path { max-width: 240px; }
+  .skill-btn { max-width: 150px; }
+  .btn.site { max-width: 150px; }
+}
+@media (max-width: 900px) {
+  .tag { display: none; }
+  .path { max-width: 180px; min-width: 90px; }
+}
 </style>
