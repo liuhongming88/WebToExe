@@ -77,6 +77,7 @@ pub fn run() {
             commands::toolchain::uninstall_toolchain,
             commands::build::start_build,
             commands::build::cancel_build,
+            commands::build::apk_ready,
             commands::build::open_output_dir,
             commands::build::list_artifacts,
             commands::build::run_artifact,

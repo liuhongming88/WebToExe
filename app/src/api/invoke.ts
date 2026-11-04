@@ -325,6 +325,8 @@ export const api = {
   startBuild: (root: string, type: string, outputDir?: string, buildId?: string) =>
     invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId }),
   cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
+  /** 安卓 APK 打包环境是否可用（内置壳模板可释放即 true；false 时 H5 降级为 Windows Web 桌面应用） */
+  apkReady: () => invoke<boolean>("apk_ready"),
   openOutputDir: (path: string) => invoke<{ ok: boolean }>("open_output_dir", { path }),
   /** 当前项目 dist/ 下的构建产物（按修改时间倒序） */
   listArtifacts: (root: string) => invoke<Artifact[]>("list_artifacts", { root }),

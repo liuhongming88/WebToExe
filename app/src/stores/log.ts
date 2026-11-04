@@ -16,6 +16,7 @@ export type LogTag =
   | "RAG"
   | "DEBATE"
   | "TEST"
+  | "SKILL"
   | "QUEUE";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 

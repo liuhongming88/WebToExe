@@ -54,6 +54,11 @@ export const useBuildStore = defineStore("build", {
     done: null as BuildDone | null,
     /** start 受理失败的原因（与构建完成后的 done.error 区分） */
     startError: null as string | null,
+    /** 本次构建使用的流水线类型（失败时据此决定是否降级） */
+    currentType: "",
+    /** 启动参数缓存：降级重跑时复用 */
+    lastRoot: "",
+    lastOut: "",
   }),
   getters: {
     busy: (s): boolean =>
@@ -78,18 +83,52 @@ export const useBuildStore = defineStore("build", {
       this.logs = [];
       this.done = null;
       this.startError = null;
+      this.lastRoot = root;
+      this.lastOut = outputDir ?? "";
 
       try {
-        // 按当前技能的语言选择流水线：python.md → PyInstaller，mobile_web → APK 套壳，其余 → g++
+        // 按当前技能的语言选择流水线：python → PyInstaller，html → 安卓套壳 APK，其余 → g++
         const lang = useSkillsStore().language;
-        const type = lang === "python" ? "python" : lang === "html" ? "html_apk" : "cpp17";
+        let type: string = lang === "python" ? "python" : lang === "html" ? "html_apk" : "cpp17";
         if (type === "python") {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");
         }
         if (type === "html_apk") {
-          useLogStore().push("BUILD", "检测到 H5 移动端技能，使用安卓 WebView 壳打包 APK…");
+          // 没有可用的安卓打包环境时不报错，直接降级为 Windows 桌面 Web 应用
+          const ready = await api.apkReady();
+          if (ready) {
+            useLogStore().push("BUILD", "检测到 H5 移动端技能，使用安卓 WebView 壳打包 APK…");
+          } else {
+            type = "web_exe";
+            useLogStore().push(
+              "BUILD",
+              "未检测到安卓打包环境，已自动降级生成 Windows 端 Web 桌面应用。",
+              "warn",
+            );
+          }
         }
         await api.startBuild(root, type, outputDir, this.buildId);
+        this.currentType = type;
+      } catch (e) {
+        this.buildId = null;
+        this.stage = "failed";
+        this.startError = errMsg(e);
+      }
+    },
+    /** APK 链路失败 → 自动降级为 Windows 桌面 Web 应用（保留已完成日志，另起一个构建） */
+    async degradeToWebExe(reason: string) {
+      useLogStore().push(
+        "BUILD",
+        "安卓 SDK 缺失或打包失败，已自动降级生成 Windows 版桌面应用。",
+        "warn",
+        reason,
+      );
+      this.buildId = newBuildId();
+      this.currentType = "web_exe";
+      this.stage = "validating";
+      this.done = null;
+      try {
+        await api.startBuild(this.lastRoot, "web_exe", this.lastOut, this.buildId);
       } catch (e) {
         this.buildId = null;
         this.stage = "failed";
@@ -121,6 +160,12 @@ export const useBuildStore = defineStore("build", {
         }),
         onBuildDone((d: BuildDone) => {
           if (d.buildId !== this.buildId) return;
+          // H5 的 APK 链路任何一步失败（SDK 缺失 / 壳模板损坏 / 签名失败）：
+          // 不卡死在安卓打包上，直接降级成 Windows 桌面 Web 应用
+          if (!d.ok && this.currentType === "html_apk" && d.code !== "BUILD_CANCELED") {
+            void this.degradeToWebExe(d.error ?? d.code ?? "未知错误");
+            return;
+          }
           this.done = d;
           this.stage = settleStage(d);
           this.buildId = null;

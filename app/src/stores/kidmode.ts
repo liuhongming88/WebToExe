@@ -27,16 +27,20 @@ export const useKidmodeStore = defineStore("kidmode", {
         // 锁定 GUI 技能并记住之前的技能；本来就在用 GUI 技能时无需记忆
         if (skills.current !== KID_SKILL && skills.list.some((s) => s.name === KID_SKILL)) {
           localStorage.setItem(LS_PREV_SKILL, skills.current);
-          await skills.select(KID_SKILL);
         } else {
           // 已在 GUI 技能：清掉上次遗留的记忆，避免退出时还原成上一个会话的旧技能
           localStorage.removeItem(LS_PREV_SKILL);
         }
+        // select 会切到手动模式：儿童模式绝不走自动识别，避免孩子做出控制台黑框
+        if (skills.list.some((s) => s.name === KID_SKILL)) await skills.select(KID_SKILL);
       } else {
         const prev = localStorage.getItem(LS_PREV_SKILL);
         localStorage.removeItem(LS_PREV_SKILL);
         if (prev && prev !== skills.current && skills.list.some((s) => s.name === prev)) {
           await skills.select(prev);
+        } else {
+          // 没有需要还原的技能：退回默认的「✨ 自动识别」
+          skills.selectAuto();
         }
       }
     },

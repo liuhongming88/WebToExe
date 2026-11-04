@@ -199,35 +199,45 @@ async function rpaAsk(instruction: string): Promise<string | null> {
   }
 }
 
-/** 技能名的语言标签（日志展示用） */
-function skillLabel(name: string): string {
-  const s = name.toLowerCase();
-  if (s.includes("python")) return "Python";
-  if (s.includes("mobile") || s.includes("html")) return "H5/APK";
-  return "C++";
+/** 技能名 → 中文可读名称 */
+export function skillDisplay(name: string): string {
+  switch (name) {
+    case "mobile_web":
+      return "H5 移动端网页";
+    case "cpp_gui":
+      return "C++ Win32 原生 GUI";
+    case "cpp_qt":
+      return "C++ Qt6 桌面 GUI";
+    case "python":
+      return "Python 脚本";
+    case "cpp_console":
+      return "C++ 纯控制台程序";
+    default:
+      return name;
+  }
 }
 
 /**
- * 队列跨语言调度：按需求关键词推断该任务应挂载的技能。
- * 返回 null 表示没有把握，沿用当前技能（不擅自改动用户选择）。
+ * 需求关键词 → 技能。仅在「自动识别」模式下使用。
+ * 命中顺序：H5 → Qt → Win32 GUI → Python；全部未命中兜底 C++ 控制台。
  */
 export function inferSkill(requirement: string, available: string[]): string | null {
   const has = (name: string) => available.includes(name);
-  // H5 / 安卓套壳：优先级最高，「手机端 / H5 / 网页游戏」出现即认定为移动端
-  if (has("mobile_web") && /(h5|手机端|移动端|安卓|apk|webview|网页游戏|手机游戏)/i.test(requirement)) {
-    return "mobile_web";
+  const rules: Array<[string, RegExp]> = [
+    // 网页 / 3D / 前端 → 单文件 H5（Canvas/特效足够表达，且更适合跑在电脑/网页端）
+    ["mobile_web", /(网页|h5|3d|前端|canvas|画布|特效|手机端|移动端|安卓|apk|webview)/i],
+    // Qt 是明确的框架，优先于「界面 / 窗口」这类泛化词
+    ["cpp_qt", /(qt6?|qt\s*quick|桌面应用)/i],
+    // 窗口 / 界面 / 按钮 → Win32 原生 GUI
+    ["cpp_gui", /(窗口|界面|按钮|gui|win32|带界面)/i],
+    // Python / 爬虫 / 数据 / 脚本
+    ["python", /(python|爬虫|数据|脚本|\.py\b)/i],
+  ];
+  for (const [name, re] of rules) {
+    if (has(name) && re.test(requirement)) return name;
   }
-  if (has("python") && /(python|py\s*脚本|\.py\b|脚本语言)/i.test(requirement)) {
-    return "python";
-  }
-  if (has("cpp_qt") && /(?<![a-z])(qt6?|qt\s*quick)(?![a-z])/i.test(requirement)) {
-    return "cpp_qt";
-  }
-  if (has("cpp_gui") && /(窗口|图形界面|gui|win32|带界面|界面版|可视化)/i.test(requirement)) {
-    return "cpp_gui";
-  }
-  if (has("cpp_console")) return "cpp_console";
-  return null;
+  // 兜底：C++ 纯控制台（内置技能，必定存在）
+  return has("cpp_console") ? "cpp_console" : null;
 }
 
 /** 拆分多段需求：「1. 写个计算器；2. 写个闹钟」→ ["写个计算器", "写个闹钟"]。
@@ -566,8 +576,6 @@ export const useAgentStore = defineStore("agent", {
     queue: [] as string[],
     /** 队列任务总数（queue 清空后归零） */
     queueTotal: 0,
-    /** 队列开始前的技能：队列收工/中止后还原，避免多语言调度导致状态漂移 */
-    queuePrevSkill: "",
     timer: null as ReturnType<typeof setTimeout> | null,
     ticker: null as ReturnType<typeof setInterval> | null,
   }),
@@ -698,6 +706,32 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
+     * 发送前的技能路由（需求拦截点）：
+     * - 手动模式：绝对尊重用户选择，不做任何识别与切换；
+     * - 自动模式：按关键词识别，命中不同技能则自动挂载并高亮日志。
+     */
+    async routeSkill(requirement: string): Promise<void> {
+      const skills = useSkillsStore();
+      const log = useLogStore();
+      await skills.ensure();
+      // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
+      if (!skills.isAuto) return;
+      // 判断 B（默认自动）：调用 inferSkill 做关键词匹配，未命中兜底 C++ 控制台
+      const target = inferSkill(requirement, skills.list.map((s) => s.name));
+      if (!target) return;
+      if (target === skills.current) {
+        skills.detected = target; // 顶栏「自动 -> X」标签与实际一致
+        return;
+      }
+      const err = await skills.applyAuto(target);
+      if (err) {
+        log.push("SKILL", `检测到需求特征，但自动切换技能失败：${err}`, "err");
+        return;
+      }
+      log.push("SKILL", `检测到需求特征，已自动为您切换技能：${skillDisplay(target)}。`, "ok");
+    },
+
+    /**
      * 平台输入框下发需求：战绩库自动选模型 → 切换站点 → 注入「系统协议 + 需求」。
      * 首选发送失败或 10 秒内未确认接收时，按得分顺延到下一个模型。
      */
@@ -710,6 +744,8 @@ export const useAgentStore = defineStore("agent", {
         return false;
       }
       if (!(await this.prepare())) return false;
+      // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
+      await this.routeSkill(text);
 
       const webchat = useWebchatStore();
       await webchat.attach();
@@ -1393,7 +1429,6 @@ export const useAgentStore = defineStore("agent", {
           useLogStore().push("QUEUE", `全部 ${this.queueTotal} 个任务已完成 🎉 无人值守队列收工`, "ok");
           void notifyBuildResult(true, this.queueTotal);
           this.queueTotal = 0;
-          void this.restoreQueueSkill();
         }
       } else {
         // 单次长任务（无队列）：编译结束也弹系统通知
@@ -1663,8 +1698,6 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       this.queue = [...list];
       this.queueTotal = list.length;
-      // 记住入队前的技能，队列收工后还原（多语言自动调度不应污染用户设置）
-      this.queuePrevSkill = useSkillsStore().current;
       log.push("QUEUE", `已排入 ${list.length} 个任务，平台将无人值守依次执行`, "ok");
       return this.runQueueHead();
     },
@@ -1692,18 +1725,8 @@ export const useAgentStore = defineStore("agent", {
       }
       const idx = this.queueTotal - this.queue.length + 1;
       const next = this.queue[1];
-      // 跨语言队列：按任务类型自动挂载技能（C++ GUI / Python / H5→APK 逐任务切换）
-      // 单任务不切换，尊重用户手动选择的技能
-      if (this.queueTotal > 1) {
-        const skills = useSkillsStore();
-        await skills.ensure();
-        const target = inferSkill(current, skills.list.map((s) => s.name));
-        if (target && target !== skills.current) {
-          const err = await skills.select(target);
-          if (err) log.push("QUEUE", `自动切换技能失败：${err}`, "err");
-          else log.push("QUEUE", `本任务语言识别为 ${skillLabel(target)}，已自动挂载技能：${skills.currentTitle}`, "ok");
-        }
-      }
+      // 技能路由统一交给 routeAndSend 里的 routeSkill（自动识别 / 手动锁定），
+      // 队列每个任务都走同一套判断，不再单独切换
       log.push(
         "QUEUE",
         `当前 ${idx}/${this.queueTotal} 任务：${current}${next ? `，下一个：${next}` : "（最后一个）"}`,
@@ -1720,19 +1743,6 @@ export const useAgentStore = defineStore("agent", {
     clearQueue() {
       this.queue = [];
       this.queueTotal = 0;
-      void this.restoreQueueSkill();
-    },
-
-    /** 队列收工/中止：还原入队前的技能（队列内自动切换的临时状态不外溢） */
-    async restoreQueueSkill(): Promise<void> {
-      const prev = this.queuePrevSkill;
-      this.queuePrevSkill = "";
-      if (!prev) return;
-      const skills = useSkillsStore();
-      await skills.ensure();
-      if (skills.current !== prev && skills.list.some((s) => s.name === prev)) {
-        await skills.select(prev);
-      }
     },
 
     /** 统一的失败回传入口：短报错原样发，长报错才压缩，然后套模板 */

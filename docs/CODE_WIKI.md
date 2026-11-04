@@ -1,6 +1,6 @@
 # WebToExe Code Wiki
 
-> 版本：4.5.0 · 技术栈：Tauri 2 + Rust + Vue 3 + Pinia + TypeScript
+> 版本：4.6.0 · 技术栈：Tauri 2 + Rust + Vue 3 + Pinia + TypeScript
 >
 > 本文档描述仓库的整体架构、模块职责、关键函数、依赖关系与运行方式，并记录静态分析中发现的问题与修复。
 

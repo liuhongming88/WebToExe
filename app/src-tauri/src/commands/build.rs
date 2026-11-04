@@ -1,6 +1,6 @@
 //! 构建相关命令。
 
-use crate::builder::{Cpp17Builder, PythonBuilder};
+use crate::builder::{Cpp17Builder, PythonBuilder, WebExeBuilder};
 use crate::error::AppError;
 use crate::toolchain::ToolchainManager;
 use crate::AppState;
@@ -272,10 +272,10 @@ pub async fn start_build(
     output_dir: Option<String>,
     build_id: Option<String>,
 ) -> Result<BuildStart, AppError> {
-    if r#type != "cpp17" && r#type != "python" && r#type != "html_apk" {
+    if r#type != "cpp17" && r#type != "python" && r#type != "html_apk" && r#type != "web_exe" {
         return Err(AppError::new(
             "INTERNAL_ERROR",
-            format!("暂不支持构建类型: {}（支持 cpp17 / python / html_apk）", r#type),
+            format!("暂不支持构建类型: {}（支持 cpp17 / python / html_apk / web_exe）", r#type),
         ));
     }
 
@@ -337,6 +337,18 @@ pub async fn start_build(
                 )
                 .await
             }
+            "web_exe" => {
+                WebExeBuilder::run(
+                    &handle,
+                    &bid,
+                    &root_path,
+                    &output_dir,
+                    cancel.clone(),
+                    &mgr,
+                    &manifest,
+                )
+                .await
+            }
             _ => {
                 Cpp17Builder::run(
                     &handle,
@@ -376,6 +388,15 @@ pub async fn start_build(
     });
 
     Ok(BuildStart { build_id })
+}
+
+/// apk_ready() -> bool
+///
+/// 安卓 APK 打包环境是否可用（内置 WebView 壳模板能释放即 true）。
+/// 前端据此决定 H5 走 APK 还是降级成 Windows 端 Web 桌面应用。
+#[tauri::command]
+pub async fn apk_ready() -> Result<bool, AppError> {
+    Ok(crate::builder::apk::android_env_ready())
 }
 
 /// cancel_build({ buildId }) -> { ok }

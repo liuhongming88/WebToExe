@@ -10,6 +10,9 @@ app/src-tauri/gen/
 *.7z
 *.zip
 
+# 本地临时下载的安卓构建工具链（约 3GB，只用于编出 apk-template.apk）
+.buildtools/
+
 # 截图与临时演示（Tauri 应用图标除外）
 .screenshots/
 demo/

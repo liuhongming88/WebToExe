@@ -111,10 +111,18 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 /** 切换技能：内容预热失败只提示，不打断 */
 async function chooseSkill(name: string) {
   skillOpen.value = false;
-  if (name === skills.current) return;
+  if (name === skills.current && !skills.isAuto) return;
   const err = await skills.select(name);
   if (err) log.push("SYS", `切换技能失败：${err}`, "err");
   else log.push("SYS", `已挂载技能：${skills.currentTitle}（约束将拼接到 Prompt 最前方）`, "ok");
+}
+
+/** 切回自动识别模式：发送需求时按关键词自动挂载技能 */
+function chooseAuto() {
+  skillOpen.value = false;
+  if (skills.isAuto) return;
+  skills.selectAuto();
+  log.push("SYS", "已切换到 ✨ 自动识别：发送需求时按关键词自动挂载最合适的技能", "ok");
 }
 
 /** 导入技能包：选 zip → Rust 解压到 skills/<id>/ → 自动挂载 */
@@ -200,7 +208,7 @@ async function saveAs() {
   <header class="header">
     <div class="brand">
       <span class="logo">WebToExe</span>
-      <span class="tag">{{ kid.enabled ? "儿童游戏工厂" : "智能体工作台" }}</span>
+      <span v-if="kid.enabled" class="tag">儿童游戏工厂</span>
     </div>
 
     <div v-if="!kid.enabled" class="project">
@@ -281,26 +289,42 @@ async function saveAs() {
       <span class="more-wrap">
         <button
           class="btn skill-btn"
-          :class="{ open: skillOpen }"
+          :class="{ open: skillOpen, auto: skills.isAuto }"
           :aria-expanded="skillOpen"
           aria-haspopup="menu"
-          title="当前技能：选中技能的约束会拼接到系统 Prompt 最前方（技能库位于 %APPDATA%/WebToExe/skills/）"
+          :title="
+            skills.isAuto
+              ? '自动识别：发送需求时按关键词自动挂载最合适的技能（点此可手动指定）'
+              : '当前技能：选中技能的约束会拼接到系统 Prompt 最前方（技能库位于 %APPDATA%/WebToExe/skills/）'
+          "
           @click.stop="skillOpen = !skillOpen"
         >
-          🎓 {{ skills.currentTitle }}
+          {{ skills.isAuto ? "✨ 自动识别" : `🎓 ${skills.currentTitle}` }}
         </button>
         <div v-if="skillOpen" class="menu skill-menu" role="menu" @click.stop>
+          <button
+            class="menu-item skill-item"
+            role="menuitem"
+            :class="{ active: skills.isAuto }"
+            title="默认模式：按需求关键词自动识别技能（网页/H5/3D → H5，窗口/界面 → C++ GUI，Qt → Qt6，Python/脚本 → Python，其它 → C++ 控制台）"
+            @click="chooseAuto"
+          >
+            <span class="sk-check">{{ skills.isAuto ? "✓" : "" }}</span>
+            <span class="sk-title">✨ 自动识别 (Auto)</span>
+            <span class="rp-skill">Auto</span>
+          </button>
+          <div class="menu-sep"></div>
           <div v-if="!skills.list.length" class="recent-empty">无可用技能</div>
           <button
             v-for="s in skills.list"
             :key="s.name"
             class="menu-item skill-item"
             role="menuitem"
-            :class="{ active: s.name === skills.current }"
+            :class="{ active: !skills.isAuto && s.name === skills.current }"
             :title="s.description || s.name"
             @click="chooseSkill(s.name)"
           >
-            <span class="sk-check">{{ s.name === skills.current ? "✓" : "" }}</span>
+            <span class="sk-check">{{ !skills.isAuto && s.name === skills.current ? "✓" : "" }}</span>
             <span class="sk-title">{{ s.title }}</span>
             <span class="rp-skill" :class="{ py: s.language === 'python' }">
               {{ s.language === "python" ? "Python" : s.language === "html" ? "H5" : "C++" }}
@@ -317,6 +341,13 @@ async function saveAs() {
             {{ importing ? "⏳ 导入中…" : "➕ 导入技能包" }}
           </button>
         </div>
+      </span>
+      <span
+        v-if="skills.isAuto && skills.autoTarget"
+        class="auto-chip"
+        :title="`自动识别结果：${skills.autoTarget}（发送需求时会再次按关键词判断）`"
+      >
+        ✨ 自动 → {{ skills.autoTarget }}
       </span>
       <button class="btn site" title="选择右侧网页使用的 AI 站点" @click="openSites">
         🧩 切换模型 · {{ webchat.currentSiteName }}
@@ -432,6 +463,12 @@ async function saveAs() {
   max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .skill-btn.open { border-color: var(--accent); }
+/* 自动识别模式：按钮紫蓝高亮，右侧小标签实时展示识别结果 */
+.skill-btn.auto { border-color: #6d5cff; color: #c8c2ff; }
+.auto-chip {
+  font-size: 10.5px; padding: 2px 8px; border-radius: 9px; flex-shrink: 0;
+  background: rgba(109, 92, 255, 0.18); color: #b9b0ff; white-space: nowrap;
+}
 .skill-menu { right: 0; min-width: 240px; max-width: 320px; }
 .skill-item { display: flex; align-items: center; gap: 8px; }
 .skill-item.active { background: rgba(110, 168, 254, 0.12); }

@@ -1,10 +1,10 @@
 //! H5 套壳 APK 打包器（mobile_web 技能流水线）。
 //!
-//! 策略（骨架版）：不走 Gradle 全量编译，直接把「预置 WebView 壳模板 APK」里的
+//! 策略：不走 Gradle 全量编译，直接把「预置 WebView 壳模板 APK」里的
 //! `assets/www/index.html` 替换为 AI 生成的页面，产出 dist/app.apk。
-//! 壳模板放在 %APPDATA%/WebToExe/toolchains/android/apk-template.apk。
-//! 后续接 Android SDK 时，可在本文件内替换为 aapt/gradle 完整打包与 apksigner 签名，
-//! 对上层（commands/build.rs）接口保持不变。
+//! 壳模板随安装包内嵌（`resources/apk-template.apk`，12.5 KB），首次使用时释放到
+//! %APPDATA%/WebToExe/toolchains/android/apk-template.apk，用户侧不需要 Android SDK。
+//! 改写 zip 会破坏模板原签名，因此打包后用内置调试密钥做 v1（JAR）重签（见 apk_sign）。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,8 @@ use crate::toolchain::manager::app_data_root;
 
 /// 壳模板相对 toolchains 目录的位置
 const TEMPLATE_REL: &str = "android/apk-template.apk";
+/// 安装包内置的 WebView 壳模板：编译期内嵌（约 12KB），用户侧无需 Android SDK
+const TEMPLATE_BYTES: &[u8] = include_bytes!("../../resources/apk-template.apk");
 /// 壳内被替换的页面路径（预置 WebView 壳约定）
 const ASSET_INDEX: &str = "assets/www/index.html";
 /// 产物文件名
@@ -55,20 +57,40 @@ pub fn template_path() -> PathBuf {
     app_data_root().join("toolchains").join(TEMPLATE_REL)
 }
 
-/// 探测 JDK（java -version）：仅用于环境引导提示，不阻断 zip 替换打包骨架。
-pub fn java_available() -> bool {
-    let mut cmd = std::process::Command::new("java");
-    cmd.arg("-version");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+/// 确保壳模板就位：缺失或不可用时从安装包内嵌资源自愈释放，用户侧零 Android 环境。
+pub fn ensure_template() -> Result<PathBuf, AppError> {
+    let path = template_path();
+    if path.is_file() && template_usable(&path) {
+        return Ok(path);
     }
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| AppError::new("COMPILE_FAILED", "创建安卓工具链目录失败").with_detail(e.to_string()))?;
+    }
+    std::fs::write(&path, TEMPLATE_BYTES)
+        .map_err(|e| AppError::new("COMPILE_FAILED", "释放内置安卓壳模板失败").with_detail(e.to_string()))?;
+    Ok(path)
+}
+
+/// 判断现有模板是否可用（能打开 zip 且含约定的页面）。旧版本残留的坏壳会被覆盖。
+fn template_usable(path: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut z) = zip::ZipArchive::new(f) else {
+        return false;
+    };
+    let ok = z.by_name(ASSET_INDEX).is_ok();
+    ok
+}
+
+/// 安卓打包环境是否可用：内置壳模板能释放且内含约定页面。
+/// false 时前端把 H5 构建降级为 Windows 端 Web 桌面应用（不弹窗报错）。
+pub fn android_env_ready() -> bool {
+    match ensure_template() {
+        Ok(p) => template_usable(&p),
+        Err(_) => false,
+    }
 }
 
 pub struct ApkBuilder;
@@ -97,31 +119,8 @@ impl ApkBuilder {
             ));
         }
 
-        // 环境引导：缺 JDK 不阻断 zip 替换，但要给出明确的配置指引
-        if !java_available() {
-            log_line(
-                app,
-                build_id,
-                "run",
-                "提示：未检测到 JDK。当前使用免签名 zip 替换打包；如需正式签名/完整构建，\
-                 请安装 JDK 17（约 300MB 磁盘）与 Android SDK（约 3GB 磁盘）。",
-            );
-        }
-
-        let template = template_path();
-        if !template.is_file() {
-            return Err(AppError::new(
-                "MISSING_ANDROID_ENV",
-                format!(
-                    "未找到安卓 WebView 壳模板：{}。\
-                     仓库内已内置可编译的壳工程 toolchains/android-shell，\
-                     在项目根目录执行 powershell -ExecutionPolicy Bypass -File toolchains\\android-shell\\build.ps1 \
-                     即可自动编译并投放到该路径（需 JDK 17 约 300MB、Android SDK 约 3GB）；\
-                     也可用 Android Studio 打开该目录 Build APK，把 app-debug.apk 重命名为 apk-template.apk 手动放入。",
-                    template.display()
-                ),
-            ));
-        }
+        // 壳模板随安装包内嵌，缺失时自动释放——用户侧不需要任何 Android 环境
+        let template = ensure_template()?;
 
         if cancel.load(Ordering::SeqCst) {
             return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
@@ -151,7 +150,16 @@ impl ApkBuilder {
             "stdout",
             format!("APK 骨架打包完成：{}（替换 {} 个壳内条目中的页面）", out_apk.display(), entry_count),
         );
-        stage(app, build_id, "done", "APK 已生成（骨架打包，未签名）");
+
+        // 改写 zip 会破坏模板原有签名，必须用内置调试密钥重新签名，否则手机装不上
+        stage(app, build_id, "signing", "重新签名 APK（v1 / JAR 签名）");
+        let out_apk_s = out_apk.clone();
+        tokio::task::spawn_blocking(move || crate::builder::apk_sign::sign_apk(&out_apk_s))
+            .await
+            .map_err(|e| AppError::new("COMPILE_FAILED", "签名线程异常").with_detail(e.to_string()))??;
+        log_line(app, build_id, "stdout", "APK 签名完成：可直接安装到安卓手机");
+
+        stage(app, build_id, "done", "APK 已生成（已签名，可安装）");
 
         Ok(BuildDone {
             build_id: build_id.to_string(),
@@ -303,5 +311,29 @@ mod tests {
         assert!(err.message.contains("assets/www/index.html"), "{}", err.message);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 用内置真实壳模板走一遍「替换页面 → 重签」，产物可被 apksigner verify 验证。
+    #[test]
+    fn builtin_template_packages_and_signs() {
+        let dir = std::env::temp_dir().join("wte_apk_selftest");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let tpl = dir.join("apk-template.apk");
+        std::fs::write(&tpl, TEMPLATE_BYTES).expect("write template");
+        let out = dir.join("app.apk");
+        replace_index_html(&tpl, &out, b"<!DOCTYPE html><html><body>hi</body></html>")
+            .expect("replace");
+
+        crate::builder::apk_sign::sign_apk(&out).expect("sign");
+
+        let f = std::fs::File::open(&out).expect("open signed");
+        let mut z = zip::ZipArchive::new(f).expect("zip signed");
+        for name in ["META-INF/MANIFEST.MF", "META-INF/CERT.SF", "META-INF/CERT.RSA"] {
+            assert!(z.by_name(name).is_ok(), "缺少签名条目 {}", name);
+        }
+        // 产物保留在临时目录，方便外部用 apksigner verify 复核
+        println!("SIGNED_APK={}", out.display());
     }
 }

@@ -1,22 +1,51 @@
 // 技能系统：%APPDATA%/WebToExe/skills/*.md 为可扩展技能库。
 // 选中的技能内容会拼接到系统 Prompt 最前方，约束网页主脑的代码风格。
+// 技能模式：auto（默认，按需求关键词自动识别）/ manual（用户手动指定，绝对尊重）。
 import { defineStore } from "pinia";
 import { api, errMsg, type SkillMeta } from "../api/invoke";
 
 const LS_KEY = "webtoexe.skill.current";
+const LS_MODE = "webtoexe.skill.mode";
+
+/** 技能模式：auto = 自动识别，manual = 用户手动锁定 */
+export type SkillMode = "auto" | "manual";
+
+/** 技能名 → 顶栏展示用的短标签 */
+export function skillShortLabel(name: string): string {
+  const s = name.toLowerCase();
+  if (s.includes("python")) return "Python";
+  if (s.includes("mobile") || s.includes("html")) return "H5";
+  if (s.includes("qt")) return "Qt";
+  if (s.includes("gui")) return "GUI";
+  if (s.includes("console")) return "控制台";
+  return "C++";
+}
 
 export const useSkillsStore = defineStore("skills", {
   state: () => ({
     list: [] as SkillMeta[],
     /** 当前挂载的技能名（md 文件名，无扩展名）；空串表示不挂载 */
     current: (localStorage.getItem(LS_KEY) ?? "cpp_console") as string,
+    /** 技能选择模式：默认全自动识别 */
+    mode: (localStorage.getItem(LS_MODE) ?? "auto") as SkillMode,
+    /** 最近一次自动识别命中的技能名（空串 = 还没识别过，顶栏不显示结果标签） */
+    detected: "",
     /** 技能内容缓存：name -> md 全文 */
     contents: {} as Record<string, string>,
     loaded: false,
   }),
   getters: {
+    /** 是否处于「自动识别」模式 */
+    isAuto(): boolean {
+      return this.mode === "auto";
+    },
+    /** 自动识别的结果短标签（如 H5 / C++），未识别过为空串 */
+    autoTarget(): string {
+      return this.detected ? skillShortLabel(this.detected) : "";
+    },
     /** 当前技能标题（下拉框兜底显示） */
     currentTitle(): string {
+      if (this.mode === "auto") return "自动识别";
       const meta = this.list.find((s) => s.name === this.current);
       return meta?.title || this.current || "未挂载技能";
     },
@@ -59,9 +88,30 @@ export const useSkillsStore = defineStore("skills", {
         console.warn(`读取技能 ${name} 失败：${errMsg(e)}`);
       }
     },
-    /** 切换当前技能并持久化；返回错误信息（成功为 null） */
+    /** 切换当前技能并持久化（同时切到手动模式：用户的选择绝对优先）；返回错误信息（成功为 null） */
     async select(name: string): Promise<string | null> {
       this.current = name;
+      this.mode = "manual";
+      this.detected = "";
+      localStorage.setItem(LS_KEY, name);
+      localStorage.setItem(LS_MODE, "manual");
+      try {
+        await this.preload(name);
+        return null;
+      } catch (e) {
+        return errMsg(e);
+      }
+    },
+    /** 切回「自动识别」模式（不改变当前已挂载的技能，发送时再按需求识别） */
+    selectAuto(): void {
+      this.mode = "auto";
+      this.detected = "";
+      localStorage.setItem(LS_MODE, "auto");
+    },
+    /** 自动识别命中：挂载目标技能但保持 auto 模式（不会把用户切到手动锁定） */
+    async applyAuto(name: string): Promise<string | null> {
+      this.current = name;
+      this.detected = name;
       localStorage.setItem(LS_KEY, name);
       try {
         await this.preload(name);
@@ -78,7 +128,9 @@ export const useSkillsStore = defineStore("skills", {
         return;
       }
       if (this.current && !this.list.some((s) => s.name === this.current)) {
-        await this.select(this.list[0]?.name ?? "");
+        const first = this.list[0]?.name ?? "";
+        if (this.isAuto) await this.applyAuto(first);
+        else await this.select(first);
       }
     },
     /** 弹窗选 zip → 安装技能包；返回错误信息（成功/用户取消为 null） */

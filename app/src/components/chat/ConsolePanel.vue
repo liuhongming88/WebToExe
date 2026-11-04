@@ -39,6 +39,7 @@ const TAG_LABELS: Record<string, string> = {
   RAG: "RAG",
   DEBATE: "Debate",
   TEST: "Test",
+  SKILL: "Skill",
   QUEUE: "Queue",
 };
 function tagLabel(tag: string): string {
