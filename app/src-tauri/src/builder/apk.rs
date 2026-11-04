@@ -113,8 +113,11 @@ impl ApkBuilder {
             return Err(AppError::new(
                 "MISSING_ANDROID_ENV",
                 format!(
-                    "未找到安卓 WebView 壳模板：{}。请把预置壳模板放到该路径后重试；\
-                     完整方案需安装 Android SDK（约 3GB 磁盘）与 JDK 17（约 300MB 磁盘）。",
+                    "未找到安卓 WebView 壳模板：{}。\
+                     仓库内已内置可编译的壳工程 toolchains/android-shell，\
+                     在项目根目录执行 powershell -ExecutionPolicy Bypass -File toolchains\\android-shell\\build.ps1 \
+                     即可自动编译并投放到该路径（需 JDK 17 约 300MB、Android SDK 约 3GB）；\
+                     也可用 Android Studio 打开该目录 Build APK，把 app-debug.apk 重命名为 apk-template.apk 手动放入。",
                     template.display()
                 ),
             ));

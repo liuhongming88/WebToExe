@@ -32,19 +32,25 @@ function close() {
       <p class="desc">{{ build.done?.error || "未找到安卓 WebView 壳模板" }}</p>
 
       <div class="steps">
-        <p class="sec">方式一（推荐 · 骨架打包）：放入预置壳模板</p>
+        <p class="sec">方式一（推荐）：编译仓库内置的壳工程</p>
         <ol>
-          <li>准备平台约定的 WebView 壳模板 <code>apk-template.apk</code></li>
-          <li>把它放到 <code>%APPDATA%/WebToExe/toolchains/android/</code> 目录下</li>
-          <li>重新点「保存并构建」即可（zip 替换打包，无需安装 SDK）</li>
+          <li>确认已装 <b>JDK 17</b>（约 300MB）和 <b>Android SDK</b>（约 3GB），并设置 <code>ANDROID_HOME</code></li>
+          <li>在项目根目录执行：<code>powershell -ExecutionPolicy Bypass -File toolchains\android-shell\build.ps1</code></li>
+          <li>脚本会自动编译并把 <code>apk-template.apk</code> 放到 <code>%APPDATA%/WebToExe/toolchains/android/</code></li>
         </ol>
 
-        <p class="sec">方式二（完整方案）：安装 Android 构建环境</p>
+        <p class="sec">方式二（不用命令行）：Android Studio 手动构建</p>
         <ol>
-          <li>安装 <b>JDK 17</b>（约 <b>300MB</b> 磁盘）</li>
-          <li>安装 <b>Android SDK</b>（cmdline-tools + platform-tools + build-tools，约 <b>3GB</b> 磁盘）</li>
-          <li>安装 APK 到手机还需 <b>Platform-Tools</b>（含 adb，约 <b>15MB</b>），加入系统 PATH 后可用「📲 一键安装到手机」</li>
+          <li>用 Android Studio 打开仓库里的 <code>toolchains/android-shell</code> 目录</li>
+          <li>点 Build → Build APK(s)，得到 <code>app/build/outputs/apk/debug/app-debug.apk</code></li>
+          <li>把它重命名为 <code>apk-template.apk</code>，放入 <code>%APPDATA%/WebToExe/toolchains/android/</code></li>
         </ol>
+
+        <p class="sec">方式三：安装到手机（可选）</p>
+        <ol>
+          <li>安装 <b>Platform-Tools</b>（含 adb，约 <b>15MB</b>），加入系统 PATH 后即可用「📲 一键安装到手机」</li>
+        </ol>
+        <p class="note">壳工程内置 assets/www/index.html 占位页，打包时平台只替换这个文件，不动任何代码。</p>
       </div>
 
       <div class="foot">
@@ -74,6 +80,7 @@ code {
   background: var(--bg-elevated); border: 1px solid var(--border-color);
   border-radius: 4px; padding: 1px 6px; font-size: 11.5px;
 }
+.note { margin: 12px 0 0; font-size: 12px; color: var(--text-muted); line-height: 1.7; }
 .foot { display: flex; justify-content: flex-end; margin-top: 18px; }
 .btn {
   padding: 7px 18px; border-radius: 8px; cursor: pointer;
