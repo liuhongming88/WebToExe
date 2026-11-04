@@ -637,8 +637,66 @@
     return { ok: true, reason: "" };
   }
 
-  /** 校验通过后回传代码并日志 */
-  function sendCode(code, source) {
+  /**
+   * 清洗 AI 偶发混入的 HTTP 响应头 / 协议报文：
+   * AI 有时会把 HTTP/1.1 状态行、Content-Type、Content-Length 等头部当代码输出，
+   * 这些脏数据会写进 src/index.html 导致乱码或构建失败。
+   *
+   * 判定条件：开头 10 行里出现 HTTP/1.x 状态行，或 2+ 行标准 HTTP 头部 + 空行 + <tag
+   * 命中则截掉头部与分隔空行，从第一个看起来像代码的行开始返回。
+   */
+  function stripHttpHeaders(text) {
+    const t = String(text || "");
+    // HTTP 头部行：Key: Value，Key 是 token 字符（无空格、无冒号）
+    const HEADER_RE = /^[A-Za-z][A-Za-z0-9\-]*:\s*.+$/;
+    const lines = t.split(/\r?\n/);
+    let firstHttp = -1;
+    let headerLines = 0;
+    let hasStatusLine = false;
+    for (let i = 0; i < Math.min(lines.length, 15); i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        // 空行：头部段结束，检查后面是不是 HTML 标签
+        if (headerLines >= 2 || hasStatusLine) {
+          // 找下一个非空行，如果以 < 开头就确认是 HTTP 头污染
+          for (let j = i + 1; j < lines.length; j++) {
+            const t2 = lines[j].trim();
+            if (!t2) continue;
+            if (/^[<!?]/.test(t2) || /^[\w:]+\s*\(/.test(t2)) {
+              // HTML 标签 或 C/Python 代码特征 → 命中！
+              return lines.slice(j).join("\n");
+            }
+            break; // 非空但不像代码 → 放弃清洗
+          }
+        }
+        break;
+      }
+      if (/^HTTP\/\d+\.\d+\s+\d{3}/i.test(trimmed)) {
+        hasStatusLine = true;
+        if (firstHttp < 0) firstHttp = i;
+        continue;
+      }
+      if (HEADER_RE.test(trimmed)) {
+        headerLines++;
+        if (firstHttp < 0) firstHttp = i;
+        continue;
+      }
+      // 不是头部也不是空行 → 结束扫描
+      break;
+    }
+    return t;
+  }
+
+  /** 校验通过后回传代码并日志（内建 HTTP 头污染清洗） */
+  function sendCode(rawCode, source) {
+    const code = stripHttpHeaders(rawCode);
+    if (code !== rawCode) {
+      status(
+        "http-heads-stripped",
+        "[RPA] 检测到 HTTP 响应头污染，已自动剥离后再回传（剩余 " + code.length + " 字）",
+      );
+    }
     lastCode = code;
     capturedSeq = promptSeq;
     emptyStreak = 0;

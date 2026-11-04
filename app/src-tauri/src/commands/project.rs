@@ -261,12 +261,26 @@ pub async fn write_code(
         } else {
             blocks.join("\n")
         };
+        // 0. 去 BOM
         let body = body.strip_prefix('\u{feff}').unwrap_or(&body).to_string();
         if body.trim().is_empty() {
             return Err(AppError::new("WRITE_CODE_INVALID", "HTML 代码为空，未写入"));
         }
-        // 适配手机：AI 忘了 viewport 时自动补上
+        // 1. 清洗 AI 偶发混入的 HTTP 响应头（Content-Type / HTTP/1.1 状态行等）
+        //    这些脏数据会干扰浏览器的编码判定，导致中文被 GBK 错误解码
+        let body = strip_http_headers(&body);
+        // 2. 强制 <meta charset="UTF-8"> 出现在 <head> 最前（防止浏览器用系统默认 GBK 解码）
+        let body = ensure_charset_utf8(&body);
+        // 3. 适配手机：AI 忘了 viewport 时自动补上
         let body = ensure_viewport_meta(&body);
+
+        // 诊断日志：写入前打印编码相关的自检信息（stderr，仅开发时可见）
+        let has_cjk = body.chars().any(|c| matches!(c as u32, 0x4E00..=0x9FFF));
+        eprintln!(
+            "[BUILD] HTML 落盘诊断：代码字符数={}，包含中文字符={}",
+            body.len(),
+            if has_cjk { "是" } else { "否" }
+        );
 
         let target = src.join("index.html");
         let mut backup: Option<String> = None;
@@ -651,6 +665,243 @@ fn ensure_viewport_meta(html: &str) -> String {
         return format!("{}\n    {}", &html[..at], VIEWPORT) + &html[at..];
     }
     format!("{}\n{}", VIEWPORT, html)
+}
+
+/// 确保 <meta charset="UTF-8"> 是 <head> 里的第一个元素。
+/// 浏览器在 `file:///` 协议下，若 HTML 没有显式 charset 会用系统默认编码（中文 Windows 为 GBK），
+/// 导致中文字符被错误解码为乱码。此函数：
+///   - 已存在 charset 时，确保值为 UTF-8 且位于 <head> 最前
+///   - 完全缺失时，直接注入到 <head> 之后；无 <head> 则插到 HTML 最前
+fn ensure_charset_utf8(html: &str) -> String {
+    const CHARSET: &str = "<meta charset=\"UTF-8\">";
+
+    let lower = html.to_ascii_lowercase();
+
+    // 1. 已存在 charset= —— 处理
+    if lower.contains("charset=") {
+        // 提取 charset 值，简单字符串匹配：charset=xxx 或 charset="xxx" 或 charset='xxx'
+        // 用 find 找 charset= 的位置，然后取后面的值
+        let html_lower = lower.as_bytes();
+        let target = b"charset=";
+        while let Some(pos) = find_subsequence(html_lower, target, 0) {
+            let val_start = pos + target.len();
+            let (quote, content_start) = match html.as_bytes().get(val_start) {
+                Some(b'"') => (Some(b'"'), val_start + 1),
+                Some(b'\'') => (Some(b'\''), val_start + 1),
+                _ => (None, val_start),
+            };
+            let content_end = match quote {
+                Some(q) => find_byte(html.as_bytes(), q, content_start).unwrap_or(html.len()),
+                None => {
+                    // 无引号，值到空白或 > 为止
+                    let bytes = html.as_bytes();
+                    let mut p = content_start;
+                    while p < bytes.len() && !matches!(bytes[p], b' ' | b'>' | b'\t' | b'\n' | b'/' | b'?') {
+                        p += 1;
+                    }
+                    p
+                }
+            };
+            let val_lower = &lower[content_start..content_end];
+            // 已经是 UTF-8 系列
+            if val_lower.contains("utf-8") || val_lower == "utf8" {
+                // 挪到 <head> 最前
+                return move_charset_to_head_front(html);
+            }
+            // 不是 UTF-8：把 charset 值改成 UTF-8（替换原位置的 charset="XXX"）
+            let orig_val_lower = &lower[content_start..content_end];
+            let new_val = if orig_val_lower.contains("utf-8") || orig_val_lower == "utf8" {
+                // 已经是 UTF-8 了，不替换
+                return move_charset_to_head_front(html);
+            } else {
+                // 构造替换：保留引号或无引号形式
+                match quote {
+                    Some(b'"') => "charset=\"UTF-8\"".to_string(),
+                    Some(b'\'') => "charset='UTF-8'".to_string(),
+                    None => "charset=UTF-8".to_string(),
+                    _ => unreachable!(),
+                }
+            };
+            // 找到完整的 charset="XXX" 文本块来替换（从 charset= 到引号结束 或值结束）
+            let full_end = match quote {
+                Some(q) => find_byte(html.as_bytes(), q, val_start).map(|p| p + 1).unwrap_or(content_end),
+                None => content_end,
+            };
+            let full_start = pos;
+            let replaced = format!(
+                "{}{}{}",
+                &html[..full_start],
+                new_val,
+                &html[full_end..]
+            );
+            // 替换后也确保它在 head 最前
+            return move_charset_to_head_front(&replaced);
+        }
+        // 没找到有效 charset，当作缺失处理
+    }
+
+    // 2. 没有 charset：注入到 <head> 之后
+    if let Some(head_pos) = lower.find("<head>") {
+        let head_end = head_pos + "<head>".len();
+        return format!("{}\n    {}", &html[..head_end], CHARSET) + &html[head_end..];
+    }
+
+    // 3. 连 <head> 都没有：插到最前（DOCTYPE 之后）
+    if let Some(doctype_pos) = lower.find("<!doctype") {
+        if let Some(gt) = html[doctype_pos..].find('>') {
+            let after = doctype_pos + gt + 1;
+            return format!("{}\n{}", &html[..after], CHARSET) + &html[after..];
+        }
+    }
+    format!("{}\n{}", CHARSET, html)
+}
+
+/// 在字节切片里找子序列（大小写不敏感）
+fn find_subsequence(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from > haystack.len() || needle.is_empty() {
+        return None;
+    }
+    let max = haystack.len().saturating_sub(needle.len());
+    for i in from..=max {
+        let mut ok = true;
+        for j in 0..needle.len() {
+            let a = haystack[i + j].to_ascii_lowercase();
+            let b = needle[j].to_ascii_lowercase();
+            if a != b {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn find_byte(haystack: &[u8], target: u8, from: usize) -> Option<usize> {
+    haystack[from..].iter().position(|&b| b == target).map(|p| from + p)
+}
+
+/// 把已存在的 <meta charset="..."> 挪到 <head> 标签之后的最前面。
+/// 浏览器要求 charset 声明尽量靠前才会在解析前生效。
+fn move_charset_to_head_front(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let head_tag = "<head>";
+    let head_pos = match lower.find(head_tag) {
+        Some(p) => p + head_tag.len(),
+        None => return html.to_string(),
+    };
+
+    // 找第一个 charset meta：简单策略，从 head_tag 之后开始找 <meta ... charset=
+    // 因为 <meta 标签自闭合，一直扫到 > 为止（需要处理自闭合 />）
+    let bytes = html.as_bytes();
+    let search_from = head_pos;
+    // 先找 <meta 出现的位置
+    let mut meta_start = None;
+    let mut idx = search_from;
+    while idx < bytes.len().saturating_sub(5) {
+        if &lower.as_bytes()[idx..idx + 5] == b"<meta" {
+            // 从这里找 >
+            if let Some(gt) = find_byte(bytes, b'>', idx) {
+                let meta_text = &html[idx..=gt];
+                let meta_lower = &lower[idx..=gt];
+                if meta_lower.contains("charset=") {
+                    meta_start = Some((idx, gt + 1, meta_text.to_string()));
+                    break;
+                }
+                idx = gt + 1;
+                continue;
+            }
+        }
+        idx += 1;
+    }
+
+    let Some((start, end, meta_text)) = meta_start else {
+        return html.to_string();
+    };
+
+    // 从原位置删掉，插到 <head> 之后
+    let removed = format!("{}{}", &html[..start], &html[end..]);
+    format!("{}\n    {}{}", &html[..head_pos], meta_text, &removed[head_pos..])
+}
+
+/// 清洗 AI 偶发混入的 HTTP 响应头：
+/// AI 有时会把 HTTP/1.1 状态行、Content-Type、Content-Length 等头部当代码输出。
+/// 判定：开头 15 行内出现 HTTP/1.x 状态行或 2+ 个标准 HTTP 头部行，后跟空行，再后跟 HTML/代码。
+fn strip_http_headers(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut header_lines = 0usize;
+    let mut has_status_line = false;
+    let mut cut_at: Option<usize> = None; // 空行位置
+
+    let mut i = 0;
+    while i < lines.len() && i < 15 {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            // 空行：头部段结束。只要出现过任何 HTTP 头部行或状态行，后面又跟着 HTML/代码 → 清洗
+            if header_lines >= 1 || has_status_line {
+                cut_at = Some(i);
+                break;
+            }
+            // 还没见过头部 → 空行不算脏数据，继续看后面
+            break;
+        }
+        // HTTP 状态行：HTTP/x.y 数字
+        if trimmed.len() >= 8
+            && trimmed[..5].eq_ignore_ascii_case("HTTP/")
+        {
+            // 简单验证：HTTP/1.1 200 OK
+            let rest = &trimmed[5..];
+            if let Some(space) = rest.find(' ') {
+                let version = &rest[..space];
+                let status_code = &rest[space + 1..];
+                let valid_version = version.contains('.') && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+                let valid_code = status_code.chars().take(3).all(|c| c.is_ascii_digit());
+                if valid_version && valid_code {
+                    has_status_line = true;
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        // HTTP 头部行：Key: Value
+        // Key = token（字母开头，后接字母/数字/连字符）
+        if let Some(colon) = trimmed.find(':') {
+            let key = &trimmed[..colon];
+            let val = &trimmed[colon + 1..];
+            let key_ok = !key.is_empty()
+                && key.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            let val_ok = !val.trim().is_empty();
+            if key_ok && val_ok {
+                header_lines += 1;
+                i += 1;
+                continue;
+            }
+        }
+        // 不是头部行也不是空行 → 结束
+        break;
+    }
+
+    let Some(empty_line) = cut_at else {
+        return text.to_string();
+    };
+
+    // 确认空行之后是代码/HTML：跳过多余空行
+    let mut j = empty_line + 1;
+    while j < lines.len() && lines[j].trim().is_empty() {
+        j += 1;
+    }
+    if j >= lines.len() {
+        return text.to_string();
+    }
+    let next = lines[j].trim();
+    if next.starts_with('<') || next.starts_with("<!") || next.starts_with("<?") {
+        lines[j..].join("\n")
+    } else {
+        text.to_string()
+    }
 }
 
 /// 未显式传 language 时的兜底：文本里出现 ```python / ```py 围栏即视为 Python。
@@ -1363,5 +1614,93 @@ int main() {
         assert_eq!(err.code, "DIFF_FALLBACK_FULL");
         assert_eq!(std::fs::read_to_string(dir.join("src/main.py")).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------- HTTP 头清洗 & charset 强制注入 ----------
+
+    /// 用户真实污染场景：AI 把 HTTP Content-Type 当代码头部输出。
+    #[test]
+    fn strip_http_headers_removes_content_type_prefix() {
+        let dirty = "Content-Type: text/html\n\n<!DOCTYPE html>\n<html>ok</html>";
+        let clean = super::strip_http_headers(dirty);
+        assert!(
+            !clean.starts_with("Content-Type"),
+            "HTTP 头应被剥掉，实际：{}",
+            &clean[..clean.len().min(50)]
+        );
+        assert!(clean.starts_with("<!DOCTYPE html>"));
+        assert!(clean.contains("<html>ok</html>"));
+    }
+
+    /// 完整 HTTP/1.1 状态行 + 多行头部 + HTML 正文
+    #[test]
+    fn strip_http_headers_handles_full_response() {
+        let dirty = "\
+HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 1234
+Server: nginx
+
+<!DOCTYPE html>
+<html><head></head><body>你好世界</body></html>";
+        let clean = super::strip_http_headers(dirty);
+        assert!(clean.starts_with("<!DOCTYPE html>"));
+        assert!(clean.contains("你好世界"));
+        // 不会误删 HTML 里真的出现 "Content-Type" 字样的情况（因为只有头部段空行后才触发）
+    }
+
+    /// 正常 HTML（没有 HTTP 头污染）应原样返回
+    #[test]
+    fn strip_http_headers_ignores_clean_html() {
+        let clean = "<!DOCTYPE html>\n<html><body>pure</body></html>";
+        assert_eq!(super::strip_http_headers(clean), clean);
+    }
+
+    /// C++ 代码里的 `Content-Type` 字符串常量不应被误删（只有跟空行 + HTML 标签组合才触发）
+    #[test]
+    fn strip_http_headers_leaves_cpp_strings_alone() {
+        let cpp = "#include <iostream>\nconst char* ct = \"Content-Type: text/html\";\nint main(){return 0;}";
+        assert_eq!(super::strip_http_headers(cpp), cpp);
+    }
+
+    /// HTML 已存在 charset=UTF-8 时确保它在 <head> 最前
+    #[test]
+    fn ensure_charset_utf8_moves_existing_to_head_front() {
+        let html = r#"<!DOCTYPE html>
+<html>
+<head>
+<title>打地鼠</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width">
+</head>
+<body></body>
+</html>"#;
+        let out = super::ensure_charset_utf8(html);
+        let head_end = out.find("<head>").unwrap() + "<head>".len();
+        // head 之后紧跟着就是 charset meta（可能有换行和缩进，但下一个标签就是它）
+        let after_head = &out[head_end..];
+        assert!(
+            after_head.contains("<meta charset=\"UTF-8\">"),
+            "charset meta 必须在 <head> 之后可见，实际：{after_head}"
+        );
+        // title 应该在 charset 之后
+        let charset_idx = out.find("charset=\"UTF-8\"").unwrap();
+        let title_idx = out.find("<title>").unwrap();
+        assert!(charset_idx < title_idx, "charset 必须在 title 之前");
+    }
+
+    /// 完全没有 charset meta 时注入到 <head> 之后
+    #[test]
+    fn ensure_charset_utf8_injects_when_missing() {
+        let html = "<!DOCTYPE html>\n<html>\n<head>\n<title>no charset</title>\n</head>\n<body></body>\n</html>";
+        let out = super::ensure_charset_utf8(html);
+        assert!(out.contains("<meta charset=\"UTF-8\">"));
+        let head_end = out.find("<head>").unwrap() + "<head>".len();
+        let after_head = &out[head_end..];
+        assert!(
+            after_head.starts_with("\n    <meta charset=\"UTF-8\">"),
+            "charset 应紧跟 <head>，实际：{}",
+            &after_head[..40.min(after_head.len())]
+        );
     }
 }
