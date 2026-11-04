@@ -28,6 +28,9 @@ export const useKidmodeStore = defineStore("kidmode", {
         if (skills.current !== KID_SKILL && skills.list.some((s) => s.name === KID_SKILL)) {
           localStorage.setItem(LS_PREV_SKILL, skills.current);
           await skills.select(KID_SKILL);
+        } else {
+          // 已在 GUI 技能：清掉上次遗留的记忆，避免退出时还原成上一个会话的旧技能
+          localStorage.removeItem(LS_PREV_SKILL);
         }
       } else {
         const prev = localStorage.getItem(LS_PREV_SKILL);

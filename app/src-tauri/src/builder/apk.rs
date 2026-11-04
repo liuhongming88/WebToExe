@@ -86,7 +86,7 @@ impl ApkBuilder {
 
         stage(app, build_id, "validating", "检查 H5 页面与安卓壳模板");
         if cancel.load(Ordering::SeqCst) {
-            return Err(AppError::new("CANCELED", "构建已取消"));
+            return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
         }
 
         let index_html = root.join("src").join("index.html");
@@ -124,7 +124,7 @@ impl ApkBuilder {
         }
 
         if cancel.load(Ordering::SeqCst) {
-            return Err(AppError::new("CANCELED", "构建已取消"));
+            return Err(AppError::new("BUILD_CANCELED", "构建已取消"));
         }
 
         stage(app, build_id, "compiling", "替换壳内 index.html（zip 骨架打包）");
