@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "4.6.0"
+version = "4.6.1"
 description = "WebToExe - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExe"]
 edition = "2021"
@@ -18,7 +18,7 @@ default = ["custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["unstable", "tray-icon"] }
+tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
@@ -28,7 +28,7 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 sha2 = "0.10"
 hex = "0.4"

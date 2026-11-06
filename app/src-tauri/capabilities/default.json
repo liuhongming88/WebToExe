@@ -6,6 +6,10 @@
   "permissions": [
     "core:default",
     "core:event:default",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-theme",
     "core:webview:default",
     "notification:default",
     "dialog:default",
