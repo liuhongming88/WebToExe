@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
+import { computed, onMounted, ref, watch } from "vue";
+import { RouterLink, useRoute } from "vue-router";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useToolchainStore } from "../stores/toolchain";
 import { useSkillsStore } from "../stores/skills";
 import { useEnvsStore } from "../stores/envs";
-import { api, errMsg, type StorageUsage, type ExtEnvInfo } from "../api/invoke";
+import { useWebchatStore } from "../stores/webchat";
+import { useLayoutStore } from "../stores/layout";
+import { useLogStore } from "../stores/log";
+import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
+import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
@@ -14,8 +18,82 @@ import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
 const envs = useEnvsStore();
+const webchat = useWebchatStore();
+const layout = useLayoutStore();
+const log = useLogStore();
+const route = useRoute();
 const skillMsg = ref("");
 const skillBusy = ref("");
+
+// ---------- 核心开发者工具：自举打包 ----------
+const pkgRunning = ref(false);
+const pkgModalOpen = ref(false);
+const pkgLines = ref<string[]>([]);
+const pkgStatus = ref<"" | "ok" | "err">("");
+const pkgStatusText = ref("");
+let pkgUnlisten: (() => void) | null = null;
+
+/**
+ * 自举：用当前源码重新打出安装包。
+ * 在设置页 → 弹窗实时日志；在中栏 → 打开日志 Tab 并逐行写入。
+ */
+async function startPackageSelf() {
+  if (pkgRunning.value) return;
+  const onSettings = route.path === "/settings";
+  pkgRunning.value = true;
+  pkgLines.value = [];
+  pkgStatus.value = "";
+  pkgStatusText.value = "";
+  if (onSettings) {
+    pkgModalOpen.value = true;
+  } else {
+    layout.showLog = true;
+    log.push("BUILD", "开始自举打包…", "info");
+  }
+
+  pkgUnlisten?.();
+  try {
+    pkgUnlisten = await onPackageLog((p: PackageLog) => {
+      pkgLines.value.push(`[${p.stream}] ${p.line}`);
+      if (pkgLines.value.length > 800) pkgLines.value.splice(0, pkgLines.value.length - 800);
+      if (!onSettings) log.push("BUILD", p.line, p.stream === "stderr" ? "err" : "info");
+    });
+  } catch {
+    // 事件订阅失败不阻断打包，最终结果仍会显示
+  }
+
+  try {
+    const r = await api.packageSelf();
+    pkgStatus.value = r.ok ? "ok" : "err";
+    pkgStatusText.value = r.ok
+      ? `✅ 打包完成${r.installer ? `：${r.installer}` : ""}`
+      : `❌ 打包失败\n${r.tail}`;
+    log.push(
+      "BUILD",
+      `自举打包${r.ok ? "完成" : "失败"}${r.installer ? `：${r.installer}` : ""}`,
+      r.ok ? "ok" : "err",
+    );
+  } catch (e) {
+    pkgStatus.value = "err";
+    pkgStatusText.value = `打包失败：${errMsg(e)}`;
+    log.push("BUILD", `自举打包失败：${errMsg(e)}`, "err");
+  } finally {
+    pkgRunning.value = false;
+    pkgUnlisten?.();
+    pkgUnlisten = null;
+  }
+}
+
+function closePkgModal() {
+  if (!pkgRunning.value) pkgModalOpen.value = false;
+}
+
+/** 发送节奏三档（与左侧栏「发送节奏」共用同一份持久化设置） */
+const SPEED_OPTIONS = [
+  { id: "fast" as const, icon: "⚡", label: "极速", desc: "不添加任何延时，和旧版一样瞬间发送" },
+  { id: "normal" as const, icon: "🚶", label: "正常（默认）", desc: "注入后随机停顿 0.8~1.5 秒再点击，点击后再停 0.5 秒；分段之间休息 2 秒" },
+  { id: "slow" as const, icon: "🐢", label: "慢速演示", desc: "每步间隔约 2 秒，适合录视频时看清发包全过程" },
+];
 
 async function uninstallSkill(name: string) {
   if (skillBusy.value) return;
@@ -25,6 +103,52 @@ async function uninstallSkill(name: string) {
   skillMsg.value = err ? `卸载失败：${err}` : `已卸载技能：${name}`;
   skillBusy.value = "";
 }
+// ---------- 副大脑：极简模式 + 高级设置折叠 ----------
+/** 副脑配置（默认走豆包网页版 RPA，高级设置里才出现 API 表单） */
+const brain = ref<BrainConfig>({
+  enabled: false,
+  engine: "rpa",
+  baseUrl: "http://127.0.0.1:3000/v1",
+  model: "deepseek-chat",
+  apiKey: "",
+  crossReview: false,
+  timeoutMs: 5000,
+  apiFallback: {
+    enabled: false,
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-5.3",
+    apiKey: "",
+    timeoutMs: 60000,
+  },
+  debate: { enabled: false, reviewerModel: "", maxRounds: 2 },
+  providers: [],
+  activeProviderId: "",
+});
+const brainLoading = ref(true);
+const brainAdvOpen = ref(false);
+
+/** 是否已配置 API：启用 API 引擎、激活 Provider 有 Key，或本地免 Key 网关 */
+const brainApiConfigured = computed(
+  () =>
+    brain.value.engine === "api" ||
+    Boolean(brain.value.apiKey.trim()) ||
+    (brain.value.providers ?? []).some(
+      (p) =>
+        Boolean(p.apiKey.trim()) ||
+        /127\.0\.0\.1|localhost|0\.0\.0\.0/.test(p.baseUrl),
+    ),
+);
+
+/** 高级设置折叠：只有展开时才渲染表单 */
+function onBrainAdvToggle(e: Event) {
+  brainAdvOpen.value = (e.target as HTMLDetailsElement).open;
+}
+
+/** 高级设置里保存成功后同步顶部状态 */
+function onBrainSaved(cfg: BrainConfig) {
+  brain.value = cfg;
+}
+
 // ---------- 第三方环境引导中心 ----------
 const qtEnv = ref<{ qtRoot: string } | null>(null);
 const envWizardOpen = ref(false);
@@ -109,6 +233,29 @@ async function openEnvUrl(url: string) {
 }
 
 const appInfo = ref<{ version: string; platform: string } | null>(null);
+
+// ---------- 一键发布（Gitee / GitHub Release） ----------
+const publishCfg = ref<PublishConfig>({ platform: "gitee", token: "", repo: "" });
+const publishSaving = ref(false);
+const publishMsg = ref("");
+const publishMsgErr = ref(false);
+
+/** 保存发布配置：落盘 %APPDATA%/WebToExe/publish.json（Token 只存本机） */
+async function savePublishCfg() {
+  if (publishSaving.value) return;
+  publishSaving.value = true;
+  publishMsg.value = "";
+  publishMsgErr.value = false;
+  try {
+    publishCfg.value = await api.savePublishConfig(publishCfg.value);
+    publishMsg.value = "已保存发布配置";
+  } catch (e) {
+    publishMsg.value = errMsg(e);
+    publishMsgErr.value = true;
+  } finally {
+    publishSaving.value = false;
+  }
+}
 
 // ---------- 应用内自动更新 ----------
 /** idle=未检查 checking=检查中 none=已是最新 error=失败（详情见 updateErr） */
@@ -204,6 +351,12 @@ onMounted(() => {
   void envs.refresh();
   api.getQtEnv().then((r) => (qtEnv.value = r)).catch(() => {});
   api.getAppInfo().then((i) => (appInfo.value = i)).catch(() => {});
+  api
+    .getBrainConfig()
+    .then((c) => (brain.value = c))
+    .catch(() => {})
+    .finally(() => (brainLoading.value = false));
+  api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
 });
 
 // 安装 / 卸载完成后刷新占用，无需用户手动点刷新
@@ -237,41 +390,74 @@ async function clearCache() {
       <h1>设置</h1>
     </div>
 
-    <section>
+    <section class="guide-section">
       <button class="guide-head" type="button" :aria-expanded="guideOpen" @click="guideOpen = !guideOpen">
         <span class="caret" :class="{ open: guideOpen }">▸</span>
-        <h2>三步上手</h2>
+        <h2>🚀 新手引导：3 步做出第一个程序</h2>
         <span class="guide-tip">{{ guideOpen ? "点击收起" : "展开查看" }}</span>
       </button>
       <div v-if="guideOpen" class="guide-steps">
         <div class="step">
           <span class="no">1</span>
           <div class="txt">
-            <b>选择工作区</b>
-            <p>点击顶栏「选择目录」，平台把代码写入这里，并在 dist/ 生成产物。</p>
+            <b>建一个空文件夹</b>
+            <p>回到主界面，点左侧栏顶部的「＋ 新建项目」，随便选一个空文件夹（比如桌面新建一个）。平台会把代码写到这里。</p>
           </div>
         </div>
         <div class="step">
           <span class="no">2</span>
           <div class="txt">
-            <b>选择技能与模型</b>
-            <p>顶栏「技能」下拉框选择 C++ 或 Python；在右侧网页登录 AI。</p>
+            <b>登录右侧网页 AI</b>
+            <p>右边会打开一个 AI 网页（DeepSeek / 豆包等），用你的账号登录就行。平台会帮你把需求发过去。</p>
           </div>
         </div>
         <div class="step">
           <span class="no">3</span>
           <div class="txt">
-            <b>输入需求并托管</b>
-            <p>底部输入框描述程序后发送；开启「自动托管」可全自动编译与修复。</p>
+            <b>说一句话，自动生成</b>
+            <p>在底部输入框说你要什么，比如「用 C++ 写个贪吃蛇」，点发送。开启左侧栏「自动接管」后，会全自动编译、报错、修复，直到出 exe。</p>
           </div>
         </div>
+        <div class="step highlight">
+          <span class="no">✨</span>
+          <div class="txt">
+            <b>推荐：开启免费副大脑（零配置）</b>
+            <p>在下方「副大脑」区块，预设模板选「内置免费池 (免 Key · 推荐)」，保存即可。编译报错时会自动用免费 AI 帮忙修正，不花一分钱，也不用填任何 Key。</p>
+          </div>
+        </div>
+        <p class="guide-foot">
+          💡 最小路径：选文件夹 → 登录网页 → 说需求 → 等 exe。全程不需要懂编程。
+        </p>
+      </div>
+    </section>
+
+    <section>
+      <h2>发送节奏（拟人化 RPA）</h2>
+      <p class="note">
+        平台代发需求时会模拟人工打字与发送节奏，避免瞬间完成被网页风控识别为机器人。
+        选择会立即生效并记住（左侧栏底部的「发送节奏」也可快速切换）。
+      </p>
+      <div class="speed-list">
+        <button
+          v-for="opt in SPEED_OPTIONS"
+          :key="opt.id"
+          class="speed-opt"
+          :class="{ active: webchat.speedMode === opt.id }"
+          @click="void webchat.setSpeedMode(opt.id)"
+        >
+          <span class="so-icon">{{ opt.icon }}</span>
+          <span class="so-main">
+            <b>{{ opt.label }}{{ webchat.speedMode === opt.id ? " · 当前" : "" }}</b>
+            <span class="so-desc">{{ opt.desc }}</span>
+          </span>
+        </button>
       </div>
     </section>
 
     <section>
       <h2>技能库</h2>
       <p class="note">
-        技能约束会拼接到系统 Prompt 最前方。可通过顶栏「🎓 技能 → ➕ 导入技能包」安装 zip 技能包
+        技能约束会拼接到系统 Prompt 最前方。可通过输入框工具条的「技能 → ➕ 导入技能包」安装 zip 技能包
         （manifest.json + prompt.md）。
       </p>
       <div class="skill-list">
@@ -335,6 +521,50 @@ async function clearCache() {
     </section>
 
     <section>
+      <h2>🚀 发布配置</h2>
+      <p class="note">
+        「构建产物」里的 exe / apk 可一键发布到 Gitee / GitHub Release。
+        Token 只保存在本机 <code>%APPDATA%/WebToExe/publish.json</code>，不会上传任何地方。
+      </p>
+      <div class="pub-form">
+        <div class="pf-row">
+          <label class="pf-label">平台</label>
+          <select v-model="publishCfg.platform" class="pf-select">
+            <option value="gitee">Gitee</option>
+            <option value="github">GitHub</option>
+          </select>
+        </div>
+        <div class="pf-row">
+          <label class="pf-label">Access Token</label>
+          <input
+            v-model="publishCfg.token"
+            type="password"
+            class="pf-input"
+            placeholder="私人访问令牌（Gitee 私人令牌 / GitHub PAT）"
+            spellcheck="false"
+            autocomplete="off"
+          />
+        </div>
+        <div class="pf-row">
+          <label class="pf-label">默认仓库</label>
+          <input
+            v-model="publishCfg.repo"
+            class="pf-input"
+            placeholder="owner/name，例如 WebToExe/min-gw"
+            spellcheck="false"
+            @keyup.enter="savePublishCfg"
+          />
+        </div>
+        <div class="pf-foot">
+          <button class="btn" :disabled="publishSaving" @click="savePublishCfg">
+            {{ publishSaving ? "保存中…" : "保存发布配置" }}
+          </button>
+          <span v-if="publishMsg" class="msg" :class="{ err: publishMsgErr }">{{ publishMsg }}</span>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2>工具链</h2>
       <ToolchainCard />
       <p class="note size">
@@ -345,7 +575,32 @@ async function clearCache() {
 
     <section>
       <h2>副大脑（轻量调度）</h2>
-      <BrainCard />
+      <div class="brain-card">
+        <div class="bc-head">
+          <span class="bc-title">副大脑</span>
+          <span class="bc-state" :class="{ on: brainApiConfigured }">
+            {{ brainLoading ? "读取中…" : brainApiConfigured ? "API 已配置" : "API 未配置" }}
+          </span>
+        </div>
+        <p class="bc-main">默认使用 豆包网页版 (RPA)，无需配置即可使用</p>
+        <p class="bc-sub">
+          {{
+            brainLoading
+              ? "正在读取副脑配置…"
+              : brainApiConfigured
+                ? `当前 API：${brain.model || "—"}`
+                : "当前走右侧豆包网页版，不调用外部 API"
+          }}
+        </p>
+
+        <!-- 高级设置：原生 details + v-if，未展开时不渲染任何输入项 -->
+        <details class="bc-adv" @toggle="onBrainAdvToggle">
+          <summary>高级设置</summary>
+          <div v-if="brainAdvOpen" class="bc-adv-body">
+            <BrainCard @saved="onBrainSaved" />
+          </div>
+        </details>
+      </div>
     </section>
 
     <section>
@@ -404,6 +659,35 @@ async function clearCache() {
         <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
       </ul>
     </section>
+
+    <section>
+      <h2>🧰 核心开发者工具</h2>
+      <p class="note">
+        用当前源码重新打包平台自身（执行 <code>npx tauri build</code>），产物在
+        <code>src-tauri/target/release/bundle/</code>。耗时较长，期间请勿重复点击。
+      </p>
+      <button class="btn primary" :disabled="pkgRunning" @click="startPackageSelf">
+        {{ pkgRunning ? "📦 打包中…" : "📦 打包当前项目 (自举)" }}
+      </button>
+    </section>
+
+    <!-- 自举打包实时日志 -->
+    <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
+      <div class="pkg-modal" @click.stop>
+        <div class="pkg-title">
+          📦 打包当前项目（自举）
+          <span v-if="pkgRunning" class="pkg-spin">运行中…</span>
+        </div>
+        <div class="pkg-sub">正在调用 npx tauri build，日志实时刷新；完成后可关闭本窗口。</div>
+        <pre class="pkg-log">{{ pkgLines.length ? pkgLines.join("\n") : "等待打包输出…" }}</pre>
+        <div v-if="pkgStatusText" class="pkg-result" :class="pkgStatus">{{ pkgStatusText }}</div>
+        <div class="pkg-actions">
+          <button class="btn" :disabled="pkgRunning" @click="closePkgModal">
+            {{ pkgRunning ? "打包中，请稍候" : "关闭" }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- 新版本弹窗：版本号 + 更新日志 + 下载安装进度 -->
     <div v-if="pendingUpdate" class="update-mask" @click="closeUpdate">
@@ -493,6 +777,19 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   color: var(--text-main); line-height: 1.8; margin: 0;
 }
 .note { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
+/* 发送节奏：三档卡片，当前项高亮 */
+.speed-list { display: flex; flex-direction: column; gap: 8px; }
+.speed-opt {
+  display: flex; align-items: flex-start; gap: 10px; text-align: left;
+  padding: 10px 14px; background: var(--bg-panel); color: var(--text-main);
+  border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer;
+}
+.speed-opt:hover { border-color: var(--accent); }
+.speed-opt.active { border-color: var(--accent); background: rgba(110, 168, 254, 0.1); }
+.so-icon { font-size: 16px; line-height: 1.2; flex-shrink: 0; }
+.so-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.so-main b { font-size: 12.5px; }
+.so-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.6; }
 /* 检查更新：按钮行 + 状态提示 */
 .update-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
 .update-ok { font-size: 12px; color: var(--success); }
@@ -536,6 +833,50 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .msg { margin-left: 10px; font-size: 12px; color: var(--success); }
+.msg.err { color: #ff9c9c; }
+/* 发布配置表单 */
+.pub-form {
+  display: flex; flex-direction: column; gap: 10px;
+  background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
+}
+.pf-row { display: flex; align-items: center; gap: 10px; }
+.pf-label { flex-shrink: 0; width: 96px; font-size: 12.5px; color: var(--text-muted); }
+.pf-input, .pf-select {
+  flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-main);
+  background: var(--bg-base); border: 1px solid var(--border-color);
+  border-radius: 6px; padding: 8px 10px; outline: none;
+}
+.pf-input:focus, .pf-select:focus { border-color: var(--accent); }
+.pf-select { flex: 0 0 160px; cursor: pointer; }
+.pf-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+/* 副大脑：默认只显示一张极简卡片，输入项收进「高级设置」折叠区 */
+.brain-card {
+  background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
+}
+.bc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bc-title { font-size: 14px; font-weight: 600; color: var(--text-main); }
+.bc-state {
+  flex-shrink: 0; font-size: 11px; padding: 2px 9px; border-radius: 10px;
+  background: var(--bg-elevated); color: var(--text-muted);
+}
+.bc-state.on { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.bc-main { margin: 8px 0 4px; font-size: 12.5px; line-height: 1.7; color: var(--text-main); }
+.bc-sub { margin: 0; font-size: 11.5px; color: var(--text-muted); }
+.bc-adv { margin-top: 12px; border-top: 1px dashed var(--border-color); padding-top: 10px; }
+.bc-adv summary {
+  cursor: pointer; font-size: 12px; color: var(--text-muted);
+  list-style: none; user-select: none;
+}
+.bc-adv summary::before { content: "▸ "; }
+.bc-adv[open] summary::before { content: "▾ "; }
+.bc-adv summary:hover { color: var(--accent); }
+/* 高级设置展开后挂载完整 BrainCard：去掉它自身的卡片外壳，避免双重边框 */
+.bc-adv-body { margin-top: 12px; }
+.bc-adv-body :deep(.card) {
+  background: transparent; border: 0; border-radius: 0; padding: 0;
+}
 /* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
 .skill-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .skill-row {
@@ -594,4 +935,28 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .em-err { font-size: 12px; color: #ff9c9c; }
 .em-tip { font-size: 12px; color: var(--success); }
 .em-footer { display: flex; justify-content: flex-end; gap: 10px; }
+/* 自举打包弹窗 */
+.pkg-mask {
+  position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.pkg-modal {
+  width: min(760px, 92vw); max-height: 80vh; display: flex; flex-direction: column; gap: 10px;
+  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px;
+  padding: 16px 18px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+.pkg-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--text-main); }
+.pkg-spin { font-size: 11px; font-weight: 500; color: var(--accent); animation: pkg-blink 1.2s infinite; }
+@keyframes pkg-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.pkg-sub { font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+.pkg-log {
+  flex: 1; min-height: 220px; max-height: 46vh; overflow: auto; margin: 0;
+  background: #0d1117; border: 1px solid var(--border-color); border-radius: 6px;
+  padding: 10px 12px; font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px; line-height: 1.55; color: #c9d1d9; white-space: pre-wrap; word-break: break-all;
+}
+.pkg-result { font-size: 12px; line-height: 1.6; color: var(--text-muted); white-space: pre-wrap; }
+.pkg-result.ok { color: var(--success); }
+.pkg-result.err { color: var(--error); }
+.pkg-actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

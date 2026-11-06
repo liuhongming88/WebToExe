@@ -72,9 +72,12 @@ export const useBuildStore = defineStore("build", {
       // 空目录绝不能发给 Rust 后端：这里先拦住，给出可读提示（后端另有 PROJECT_NOT_SELECTED 兜底）
       if (!root.trim()) {
         this.startError = "请先选择项目目录";
-        useLogStore().push("SYS", "请先在顶栏点「选择目录」，再开始构建", "err");
+        useLogStore().push("SYS", "请先在左侧栏点「＋ 新建项目」，再开始构建", "err");
         return;
       }
+      // 兜底：上一次构建已结束、但 buildId 没被清理（done 事件丢失 / 页面重载）时，
+      // 不能静默吞掉新的构建请求——否则表现为「代码已经写入 src，却永远不编译」。
+      if (this.buildId && !this.busy) this.buildId = null;
       if (this.buildId) return; // 单构建：进行中不允许重复启动
 
       // 先确定 ID 再调用后端，早于首条事件到达

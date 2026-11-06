@@ -17,7 +17,9 @@ export type LogTag =
   | "DEBATE"
   | "TEST"
   | "SKILL"
-  | "QUEUE";
+  | "QUEUE"
+  | "ADB"
+  | "PUBLISH";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {
@@ -31,6 +33,8 @@ export interface LogEntry {
 }
 
 let seq = 0;
+/** 当前「原地更新」的进度行 id：同一次下载只占一行，反复刷新文案 */
+let progressId = 0;
 // 日志上限：超出后从头部淘汰，防止长跑挂机 DOM 撑爆（历史记录已异步落盘，淘汰不丢档）
 const MAX_ENTRIES = 1000;
 
@@ -76,8 +80,31 @@ export const useLogStore = defineStore("log", {
       }
       persist(`[${time}] [${tag}] ${text}${detail ? `\n${detail}` : ""}`);
     },
+    /**
+     * 进度行：高频刷新（下载百分比等）时复用同一行，只改文案不新增行。
+     * 不落盘——进度是瞬时状态，真正的结果由后续 push 记录。
+     */
+    progress(tag: LogTag, text: string, level: LogLevel = "info") {
+      const last = this.entries[this.entries.length - 1];
+      if (progressId && last && last.id === progressId) {
+        last.text = text;
+        last.level = level;
+        return;
+      }
+      const entry: LogEntry = { id: ++seq, time: stamp(), tag, text, level };
+      this.entries.push(entry);
+      progressId = entry.id;
+      if (this.entries.length > MAX_ENTRIES) {
+        this.entries.splice(0, this.entries.length - MAX_ENTRIES);
+      }
+    },
+    /** 结束进度行：下一次 progress 会另起一行 */
+    endProgress() {
+      progressId = 0;
+    },
     clear() {
       this.entries = [];
+      progressId = 0;
     },
   },
 });

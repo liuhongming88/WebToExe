@@ -1,21 +1,41 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { onMounted, watch } from "vue";
 import { RouterView } from "vue-router";
 import { listen } from "@tauri-apps/api/event";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
+import { useKidmodeStore } from "./stores/kidmode";
 import { useLogStore } from "./stores/log";
-import { useThemeStore } from "./stores/theme";
+import { useThemeStore, type ThemeMode } from "./stores/theme";
 import { useToolchainStore } from "./stores/toolchain";
 
 const agent = useAgentStore();
 const build = useBuildStore();
+const kid = useKidmodeStore();
 const log = useLogStore();
 const theme = useThemeStore();
 const toolchain = useToolchainStore();
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
+
+/** 进入儿童模式前的主题：退出时恢复（不落盘，避免污染用户偏好） */
+let themeBeforeKid: ThemeMode | null = null;
+
+// 儿童模式强制浅色：粉色渐变界面配深色顶栏/侧栏会严重割裂
+watch(
+  () => kid.enabled,
+  (on) => {
+    if (on) {
+      if (themeBeforeKid === null) themeBeforeKid = theme.mode;
+      theme.setMode("light", false);
+    } else if (themeBeforeKid !== null) {
+      theme.setMode(themeBeforeKid, false);
+      themeBeforeKid = null;
+    }
+  },
+  { immediate: true },
+);
 
 onMounted(async () => {
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
@@ -52,6 +72,8 @@ onMounted(async () => {
   --bg-panel: #212327;
   --bg-header: #212327;
   --bg-elevated: #2a2c30;
+  /* 代码编辑器底色：与 Monaco 的 vs-dark 主题一致，切换主题时必须同步 */
+  --editor-bg: #1e1e1e;
   --text-main: #e8e8e6;
   --text-muted: #9b9b9b;
   --border-color: #35373c;
@@ -59,6 +81,9 @@ onMounted(async () => {
   --accent-hover: #3b5bdb;
   --success: #4caf50;
   --error: #f44336;
+  /* 滚动条：深色下用半透明白，悬停提亮 */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
 }
 /* 浅色主题：由 Header 的主题按钮切换并持久化（data-theme="light"） */
 :root[data-theme="light"] {
@@ -67,6 +92,8 @@ onMounted(async () => {
   --bg-panel: #ffffff;
   --bg-header: #ffffff;
   --bg-elevated: #eceef2;
+  /* 代码编辑器底色：浅色模式下与 Monaco 的 vs 主题一致 */
+  --editor-bg: #ffffff;
   --text-main: #1d1e20;
   --text-muted: #6b7078;
   --border-color: #d6d9de;
@@ -74,6 +101,8 @@ onMounted(async () => {
   --accent-hover: #3b5bdb;
   --success: #2e7d32;
   --error: #c62828;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 }
 html, body, #app { height: 100%; }
 body {
@@ -89,7 +118,29 @@ body {
 /* 全局防挤压：按钮 / 下拉 / 链接 / 状态徽标在窄栏中永不逐字竖排，也不被 flex 压缩 */
 button, select, a, .chip, .badge, .status, .tag, .tab { white-space: nowrap; }
 button, select, .chip, .badge, .status, .tag, .tab { flex-shrink: 0; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 5px; }
+/* ===== 极客风滚动条：6px、半透明、无轨道，悬停才提亮 ===== */
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+::-webkit-scrollbar-corner { background: transparent; }
+/* Firefox / WebView2 新版标准属性 */
+* { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+
+/* ===== 弹窗 / 页面统一动画：0.2s 淡入 + 轻微上浮缩放，避免生硬闪现 ===== */
+@keyframes wte-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes wte-pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.mask, .qt-mask, .env-mask, .onboard, .settings { animation: wte-fade-in 0.2s ease both; }
+.modal, .qt-modal, .env-modal, .onboard > .card { animation: wte-pop-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .mask, .qt-mask, .env-mask, .modal, .qt-modal, .env-modal, .onboard, .onboard > .card, .settings {
+    animation: none;
+  }
+}
 </style>

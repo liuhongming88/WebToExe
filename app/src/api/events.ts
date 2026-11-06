@@ -57,6 +57,18 @@ export interface WebAiStatus {
   /** 当前提问序号（sent 时用于同步主窗口的接受序号） */
   seq?: number;
 }
+/**
+ * 桥接求助：JS 注入被富文本编辑器忽略（千问 Lexical 等），请求平台用
+ * OS 级真实粘贴（系统剪贴板 + 真实点击 + Ctrl+V）把文本送进输入框。
+ */
+export interface WebAiRealPaste {
+  text: string;
+  /** 输入框中心相对网页视口的 CSS 逻辑坐标；缺省时由前端按右栏布局估算 */
+  x?: number;
+  y?: number;
+  seq?: number;
+  ts?: number;
+}
 /** 用户手动提问后网页桥接状态 */
 export interface WebAiUserPrompt {
   text: string;
@@ -98,6 +110,17 @@ export function onWebAiStatus(cb: (p: WebAiStatus) => void): Promise<() => void>
 export function onWebAiUserPrompt(cb: (p: WebAiUserPrompt) => void): Promise<() => void> {
   return listen<WebAiUserPrompt>("web-ai-user-prompt", (e) => cb(e.payload));
 }
+export function onWebAiRealPaste(cb: (p: WebAiRealPaste) => void): Promise<() => void> {
+  return listen<WebAiRealPaste>("web-ai-realpaste", (e) => cb(e.payload));
+}
+/** 桥接请求：注入完成后立刻用 OS 级真实回车发送（不依赖网页自身的发送回调） */
+export interface WebAiRealEnter {
+  seq?: number;
+  ts?: number;
+}
+export function onWebAiRealEnter(cb: (p: WebAiRealEnter) => void): Promise<() => void> {
+  return listen<WebAiRealEnter>("web-ai-realenter", (e) => cb(e.payload));
+}
 /** 副脑 RPA 回复（web-ai-brain-reply） */
 export interface WebAiBrainReply {
   ok: boolean;
@@ -107,10 +130,35 @@ export interface WebAiBrainReply {
 export function onWebAiBrainReply(cb: (p: WebAiBrainReply) => void): Promise<() => void> {
   return listen<WebAiBrainReply>("web-ai-brain-reply", (e) => cb(e.payload));
 }
+/** 网页 AI 的完整回复文本（web-ai-reply）：静默判定时回传，聊天模式按 seq 覆盖渲染 */
+export interface WebAiReply {
+  text: string;
+  ts: number;
+  /** 提问序号：同一 seq 的后续事件是全文更新（流式续写后重发），不是新消息 */
+  seq?: number;
+}
+export function onWebAiReply(cb: (p: WebAiReply) => void): Promise<() => void> {
+  return listen<WebAiReply>("web-ai-reply", (e) => cb(e.payload));
+}
 /** 网页精简 DOM（web-ai-dom，自愈用） */
 export function onWebAiDom(cb: (p: { dom: string }) => void): Promise<() => void> {
   return listen<{ dom: string }>("web-ai-dom", (e) => cb(e.payload));
 }
 export function onPackageLog(cb: (p: PackageLog) => void): Promise<() => void> {
   return listen<PackageLog>("package://log", (e) => cb(e.payload));
+}
+/** adb install 实时输出（adb://install-log）：按 \r / \n 分段推送，进度百分比也逐段刷新 */
+export interface AdbInstallLog {
+  stream: "stdout" | "stderr";
+  line: string;
+}
+export function onAdbInstallLog(cb: (p: AdbInstallLog) => void): Promise<() => void> {
+  return listen<AdbInstallLog>("adb://install-log", (e) => cb(e.payload));
+}
+/** 一键发布进度（publish://log）：创建 Release → 上传附件 → 完成 */
+export interface PublishLog {
+  line: string;
+}
+export function onPublishLog(cb: (p: PublishLog) => void): Promise<() => void> {
+  return listen<PublishLog>("publish://log", (e) => cb(e.payload));
 }

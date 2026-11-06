@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { api, errMsg, type BrainConfig } from "../api/invoke";
+import { api, errMsg, type BrainConfig, type Provider } from "../api/invoke";
 
 interface Preset {
   id: string;
@@ -13,6 +13,13 @@ interface Preset {
 }
 
 const PRESETS: Preset[] = [
+  {
+    id: "free-pool",
+    label: "内置免费池 (免 Key · 推荐)",
+    baseUrl: "",
+    model: "free-pool",
+    models: ["openai-fast", "gpt-oss-20b"],
+  },
   {
     id: "zhipu",
     label: "智谱 GLM（云端）",
@@ -98,8 +105,12 @@ const cfg = reactive<BrainConfig>({
     reviewerModel: "",
     maxRounds: 2,
   },
+  providers: [],
+  activeProviderId: "",
 });
-const preset = ref("dsh");
+const preset = ref("");
+/** 保存成功后通知外层（设置页极简卡头据此刷新「已配置/未配置」状态） */
+const emit = defineEmits<{ saved: [cfg: BrainConfig] }>();
 const apiPreset = ref("zhipu");
 const saving = ref(false);
 const testing = ref(false);
@@ -108,15 +119,122 @@ const saved = ref(false);
 const testMsg = ref("");
 const apiTesting = ref(false);
 const apiTestMsg = ref("");
+/** 各 Provider 已拉取到的模型名（datalist 数据源） */
+const modelsByProvider = ref<Record<string, string[]>>({});
+const fetchMsg = ref<Record<string, string>>({});
+const fetchingId = ref("");
+
+const activeProvider = computed<Provider | null>(
+  () => cfg.providers.find((p) => p.id === cfg.activeProviderId) ?? null,
+);
+/** 激活项是否为内置免费池：隐藏地址/Key 输入，显示免配置提示 */
+const isFreePoolActive = computed(
+  () =>
+    activeProvider.value?.id === "free-pool" ||
+    activeProvider.value?.model?.trim() === "free-pool",
+);
+
+/** 把激活 Provider 的字段同步到顶层（保存/测试/辩论共用这一组） */
+function syncActive() {
+  const p = activeProvider.value;
+  if (!p) return;
+  cfg.baseUrl = p.baseUrl;
+  cfg.model = p.model;
+  cfg.apiKey = p.apiKey;
+}
+
+/** 生成不冲突的 Provider id */
+function newProviderId(base: string): string {
+  const taken = new Set(cfg.providers.map((p) => p.id));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+}
+
+function setActive(p: Provider) {
+  cfg.activeProviderId = p.id;
+  testMsg.value = "";
+  syncActive();
+  saved.value = false;
+}
+
+function addProvider() {
+  const id = newProviderId(`provider-${cfg.providers.length + 1}`);
+  cfg.providers.push({
+    id,
+    name: "新 Provider",
+    baseUrl: "http://127.0.0.1:3000/v1",
+    apiKey: "",
+    model: "deepseek-chat",
+  });
+  cfg.activeProviderId = id;
+  syncActive();
+  saved.value = false;
+  msg.value = "已新增 Provider，填好地址与模型后保存";
+}
+
+function removeProvider(index: number) {
+  if (cfg.providers.length <= 1) return;
+  const removed = cfg.providers.splice(index, 1)[0];
+  if (cfg.activeProviderId === removed.id) {
+    cfg.activeProviderId = cfg.providers[0].id;
+    syncActive();
+  }
+  saved.value = false;
+}
+
+/** 下拉候选：已拉取的模型 + 预设自带的常用模型，去重 */
+function modelsOf(id: string): string[] {
+  const p = cfg.providers.find((x) => x.id === id);
+  const fetched = modelsByProvider.value[id] ?? [];
+  const base = (p?.baseUrl ?? "").trim().replace(/\/+$/, "");
+  const presetModels = PRESETS.find((x) => (x.baseUrl ?? "").replace(/\/+$/, "") === base)?.models ?? [];
+  return [...new Set([...fetched, ...presetModels])];
+}
+
+/** 拉取模型列表：404/不支持时只提示，不阻断手动输入 */
+async function fetchModels(p: Provider) {
+  if (fetchingId.value) return;
+  fetchingId.value = p.id;
+  fetchMsg.value[p.id] = "正在请求 /models…";
+  try {
+    const r = await api.fetchGatewayModels(p.baseUrl, p.apiKey);
+    modelsByProvider.value[p.id] = r.models;
+    fetchMsg.value[p.id] = r.ok ? `✅ ${r.message}` : r.message;
+    if (r.models.length && !p.model.trim()) {
+      p.model = r.models[0];
+      if (p.id === cfg.activeProviderId) syncActive();
+    }
+  } catch (e) {
+    fetchMsg.value[p.id] = errMsg(e);
+  } finally {
+    fetchingId.value = "";
+  }
+}
 
 onMounted(async () => {
   try {
     const loaded = await api.getBrainConfig();
-    // 旧版本 brain.json 可能没有 debate 字段，补默认值避免模板取空
+    // 旧版本 brain.json 可能没有 debate / providers 字段，补默认值避免模板取空
     if (!loaded.debate) loaded.debate = { enabled: false, reviewerModel: "", maxRounds: 2 };
+    if (!Array.isArray(loaded.providers)) loaded.providers = [];
     Object.assign(cfg, loaded);
-    const hit = PRESETS.find((p) => p.baseUrl && p.baseUrl === cfg.baseUrl);
-    if (hit) preset.value = hit.id;
+    // 后端在旧配置上会迁移出默认 Provider；这里再兜底一次，保证列表至少有一项
+    if (cfg.providers.length === 0) {
+      cfg.providers.push({
+        id: "default",
+        name: "默认网关",
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+      });
+      cfg.activeProviderId = "default";
+    }
+    if (!cfg.providers.some((p) => p.id === cfg.activeProviderId)) {
+      cfg.activeProviderId = cfg.providers[0].id;
+    }
+    syncActive();
     const hitApi = PRESETS.find((p) => p.baseUrl && p.baseUrl === cfg.apiFallback.baseUrl);
     apiPreset.value = hitApi ? hitApi.id : "";
     // 兼容旧配置：曾有版本把两个模型名用斜杠拼在一起（如 glm-4.7-flash/GLM-4.6V-Flash）
@@ -128,16 +246,25 @@ onMounted(async () => {
   }
 });
 
-/** 导入 JSON 扩展包：填充 baseUrl/model/apiKey/timeoutMs 到主网关表单 */
+/** 导入 JSON 扩展包：写入当前激活的 Provider 并同步顶层字段 */
 async function importBrainPack() {
   msg.value = "";
   try {
     const pack = await api.pickBrainPack();
     if (!pack) return; // 用户取消
-    cfg.baseUrl = pack.baseUrl;
-    cfg.model = pack.model;
-    cfg.apiKey = pack.apiKey || "";
+    let p = activeProvider.value;
+    if (!p) {
+      const id = newProviderId("pack");
+      p = { id, name: "扩展包网关", baseUrl: pack.baseUrl, apiKey: pack.apiKey || "", model: pack.model };
+      cfg.providers.push(p);
+      cfg.activeProviderId = id;
+    } else {
+      p.baseUrl = pack.baseUrl;
+      p.model = pack.model;
+      p.apiKey = pack.apiKey || "";
+    }
     if (pack.timeoutMs) cfg.timeoutMs = pack.timeoutMs;
+    syncActive();
     preset.value = "";
     msg.value = "已导入扩展包配置，请点【保存配置】生效";
     saved.value = false;
@@ -147,12 +274,54 @@ async function importBrainPack() {
   }
 }
 
+/** 从预设新增一个 Provider；已存在相同地址时直接切换为激活项 */
 function applyPreset(id: string) {
   const p = PRESETS.find((x) => x.id === id);
   if (!p) return;
-  if (p.baseUrl) cfg.baseUrl = p.baseUrl;
-  if (p.model) cfg.model = p.model;
-  if (p.id === "ollama") cfg.apiKey = "";
+  // 内置免费池：id 必须恒为 "free-pool"，Rust 据此走免 Key 降级链路
+  if (id === "free-pool") {
+    const existing = cfg.providers.find((x) => x.id === "free-pool");
+    if (existing) {
+      cfg.activeProviderId = existing.id;
+    } else {
+      cfg.providers.push({
+        id: "free-pool",
+        name: "内置免费池 (免 Key)",
+        baseUrl: "",
+        apiKey: "",
+        model: "free-pool",
+      });
+      cfg.activeProviderId = "free-pool";
+    }
+    syncActive();
+    preset.value = "";
+    msg.value = "已启用内置免费池（Pollinations → OVH 自动降级，免 Key）";
+    saved.value = false;
+    return;
+  }
+  const base = (p.baseUrl ?? "").replace(/\/+$/, "");
+  const existing = base ? cfg.providers.find((x) => x.baseUrl.trim().replace(/\/+$/, "") === base) : undefined;
+  if (existing) {
+    cfg.activeProviderId = existing.id;
+    syncActive();
+    preset.value = "";
+    msg.value = `已切换为「${existing.name || existing.id}」`;
+    saved.value = false;
+    return;
+  }
+  const pid = newProviderId(p.id);
+  cfg.providers.push({
+    id: pid,
+    name: p.label,
+    baseUrl: p.baseUrl ?? "",
+    apiKey: "",
+    model: p.model ?? "",
+  });
+  cfg.activeProviderId = pid;
+  syncActive();
+  preset.value = "";
+  msg.value = `已添加「${p.label}」，填写 Key 后保存即可`;
+  saved.value = false;
 }
 
 function applyApiPreset(id: string) {
@@ -163,14 +332,30 @@ function applyApiPreset(id: string) {
   if (p.id === "ollama") cfg.apiFallback.apiKey = "";
 }
 
-/** 把「API 兜底」的地址/Key/模型同步到主网关，省得两处重复填写。 */
+/** 把「API 兜底」的地址/Key/模型新增为一个 Provider，省得两处重复填写。 */
 function syncFallbackToMain() {
   if (!cfg.apiFallback.baseUrl.trim()) return;
-  cfg.baseUrl = cfg.apiFallback.baseUrl;
-  cfg.model = cfg.apiFallback.model;
-  cfg.apiKey = cfg.apiFallback.apiKey;
-  preset.value = "";
-  testMsg.value = "已同步兜底配置，请点【保存配置】后再测试";
+  const base = cfg.apiFallback.baseUrl.trim().replace(/\/+$/, "");
+  const existing = cfg.providers.find((x) => x.baseUrl.trim().replace(/\/+$/, "") === base);
+  const hit = PRESETS.find((x) => (x.baseUrl ?? "").replace(/\/+$/, "") === base);
+  if (existing) {
+    cfg.activeProviderId = existing.id;
+    syncActive();
+    testMsg.value = `已切换为「${existing.name || existing.id}」，请点【保存配置】后再测试`;
+    return;
+  }
+  const pid = newProviderId(hit?.id ?? `fallback-${cfg.providers.length + 1}`);
+  cfg.providers.push({
+    id: pid,
+    name: hit?.label ?? "兜底网关",
+    baseUrl: cfg.apiFallback.baseUrl,
+    apiKey: cfg.apiFallback.apiKey,
+    model: cfg.apiFallback.model,
+  });
+  cfg.activeProviderId = pid;
+  syncActive();
+  testMsg.value = "已用兜底配置新增 Provider，请点【保存配置】后再测试";
+  saved.value = false;
 }
 
 async function save() {
@@ -179,6 +364,7 @@ async function save() {
   saved.value = false;
   try {
     Object.assign(cfg, await api.saveBrainConfig({ ...cfg }));
+    emit("saved", { ...cfg });
     msg.value = "已保存";
     saved.value = true;
   } catch (e) {
@@ -202,13 +388,14 @@ function endpointOf(base: string): string {
 /** 是否是默认本地网关地址（用户没改过） */
 const DEFAULT_LOCAL_BASE = "http://127.0.0.1:3000/v1";
 
-/** 当前生效的大脑提供商名称：根据主网关地址匹配预设 */
+/** 当前生效的大脑提供商名称：优先读激活 Provider，其次按地址匹配预设 */
 const currentBrainLabel = computed(() => {
-  const url = (cfg.baseUrl || "").trim();
-  const hit = PRESETS.find((p) => p.baseUrl === url);
-  if (hit) return `${hit.label}（${cfg.model}）`;
+  const p = activeProvider.value;
+  const url = (p?.baseUrl || cfg.baseUrl || "").trim();
+  const model = p?.model || cfg.model;
   if (!url) return "未启用";
-  return `${url}（${cfg.model}）`;
+  const hit = PRESETS.find((x) => x.baseUrl === url);
+  return `${hit?.label || p?.name || url}（${model}）`;
 });
 
 async function testConnection() {
@@ -233,6 +420,7 @@ async function testConnection() {
       cfg.baseUrl = fbUrl;
       cfg.model = cfg.apiFallback.model;
       cfg.apiKey = cfg.apiFallback.apiKey;
+      syncActive();
       preset.value = "";
       testMsg.value = `⚠️ 本地网关失败，已自动降级为 ${fbLabel}。请点【保存配置】后重新测试。（原错误：${r.message}）`;
       return;
@@ -300,43 +488,104 @@ async function testApiFallback() {
       自愈（网页改版自动修选择器）始终走 API 网关。
     </p>
 
+    <div class="divider"><span>Provider 网关（可配置多个）</span></div>
+
+    <div class="prov-list">
+      <div
+        v-for="(p, i) in cfg.providers"
+        :key="p.id"
+        class="prov-item"
+        :class="{ active: cfg.activeProviderId === p.id }"
+      >
+        <div class="prov-head">
+          <input
+            class="switch"
+            type="radio"
+            :checked="cfg.activeProviderId === p.id"
+            title="设为当前激活网关"
+            @change="setActive(p)"
+          />
+          <input
+            v-model.trim="p.name"
+            class="input prov-name"
+            placeholder="名称"
+            spellcheck="false"
+            @input="saved = false"
+          />
+          <span class="prov-tag">{{ cfg.activeProviderId === p.id ? "激活中" : "备用" }}</span>
+          <button
+            class="mini"
+            :disabled="cfg.providers.length <= 1"
+            title="删除该 Provider"
+            @click="removeProvider(i)"
+          >
+            删除
+          </button>
+        </div>
+        <div class="prov-body">
+          <input
+            v-model.trim="p.baseUrl"
+            class="input"
+            type="text"
+            spellcheck="false"
+            :disabled="p.id === 'free-pool'"
+            placeholder="https://api.example.com/v1"
+            @input="syncActive"
+          />
+          <input
+            v-model.trim="p.apiKey"
+            class="input"
+            type="password"
+            spellcheck="false"
+            :disabled="p.id === 'free-pool'"
+            placeholder="API Key（本地免 Key 服务留空）"
+            @input="syncActive"
+          />
+          <div v-if="p.id === 'free-pool'" class="free-pool-hint">
+            已启用 Pollinations + OVH 免费算力，无需配置 Key。首选 openai-fast，失败自动降级 gpt-oss-20b。
+          </div>
+          <div class="prov-model">
+            <input
+              v-model.trim="p.model"
+              class="input"
+              type="text"
+              spellcheck="false"
+              :disabled="p.id === 'free-pool'"
+              :list="`models-${p.id}`"
+              placeholder="模型名，可手动填写"
+              @input="syncActive"
+            />
+            <datalist :id="`models-${p.id}`">
+              <option v-for="m in modelsOf(p.id)" :key="m" :value="m" />
+            </datalist>
+            <button
+              class="mini fetch"
+              :disabled="fetchingId === p.id || (!p.baseUrl.trim() && p.id !== 'free-pool')"
+              @click="fetchModels(p)"
+            >
+              {{ fetchingId === p.id ? "获取中…" : "🔄 获取模型列表" }}
+            </button>
+          </div>
+          <p v-if="fetchMsg[p.id]" class="prov-msg" :class="{ ok: fetchMsg[p.id].startsWith('✅') }">
+            {{ fetchMsg[p.id] }}
+          </p>
+        </div>
+      </div>
+    </div>
+
     <div class="row">
-      <label class="label" for="brain-preset">预设模板</label>
-      <select id="brain-preset" v-model="preset" class="input" @change="applyPreset(preset)">
-        <option value="">自定义</option>
+      <button class="mini" @click="addProvider">＋ 新增 Provider</button>
+      <select v-model="preset" class="input prov-preset" @change="applyPreset(preset)">
+        <option value="">从预设添加…</option>
         <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
       </select>
-      <span class="hint">选提供商后只需粘贴 Key；模型可从输入框下拉选择</span>
-    </div>
-
-    <div class="row">
-      <label class="label" for="brain-url">网关地址</label>
-      <input id="brain-url" v-model.trim="cfg.baseUrl" class="input" type="text" spellcheck="false" />
-    </div>
-    <div class="row">
-      <span class="label"></span>
       <button class="mini" :disabled="!cfg.apiFallback.baseUrl.trim()" @click="syncFallbackToMain">
-        用下方兜底配置填充
+        用兜底配置新增
       </button>
-      <span class="hint">默认 127.0.0.1:3000 需要本机网关；想用智谱等云端接口请同步或在下方直接测兜底</span>
     </div>
-
-    <div class="row">
-      <label class="label" for="brain-key">API Key</label>
-      <input
-        id="brain-key"
-        v-model.trim="cfg.apiKey"
-        class="input"
-        type="password"
-        spellcheck="false"
-        placeholder="免 Key 服务（Ollama / 本地网关）留空"
-      />
-    </div>
-
-    <div class="row">
-      <label class="label" for="brain-model">模型名称</label>
-      <input id="brain-model" v-model.trim="cfg.model" class="input" type="text" spellcheck="false" placeholder="模型名，如 deepseek-chat" />
-    </div>
+    <p class="hint prov-hint">
+      勾选圆点切换当前激活 Provider；报错清洗、路由改写与辩论审查都走激活项。
+    </p>
 
     <div class="row">
       <label class="label" for="brain-cross">交叉审查</label>
@@ -358,6 +607,7 @@ async function testApiFallback() {
         class="input"
         type="text"
         spellcheck="false"
+        :list="`models-${cfg.activeProviderId}`"
         placeholder="留空 = 用上方模型；可填 kimi / qwen 等网关支持的模型"
       />
       <input
@@ -433,7 +683,7 @@ async function testApiFallback() {
       <button class="btn" :disabled="testing" @click="testConnection">
         {{ testing ? "测试中…" : "测试主网关" }}
       </button>
-      <span class="hint">主网关是上方「网关地址」那一组，与兜底配置无关</span>
+      <span class="hint">主网关是上方激活的 Provider，与兜底配置无关</span>
       <span v-if="msg" class="msg" :class="{ err: !saved }">{{ msg }}</span>
     </div>
     <p v-if="testMsg" class="test" :class="{ ok: testMsg.startsWith('✅') }">{{ testMsg }}</p>
@@ -482,4 +732,31 @@ select.input { font-family: inherit; }
 .msg.err { color: var(--error); }
 .test { font-size: 12px; margin: 10px 0 0; color: var(--error); }
 .test.ok { color: var(--success); }
+/* Provider 列表：多网关可切换，激活项高亮 */
+.prov-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.prov-item {
+  border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 10px;
+  background: var(--bg-base); transition: border-color 0.15s ease;
+}
+.prov-item.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(110, 168, 254, 0.22); }
+.prov-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.prov-name { flex: 0 1 220px; font-family: inherit; }
+.prov-tag {
+  font-size: 10px; padding: 2px 8px; border-radius: 20px;
+  background: var(--bg-panel); color: var(--text-muted); flex-shrink: 0;
+}
+.prov-item.active .prov-tag { background: rgba(110, 168, 254, 0.15); color: var(--accent); }
+.prov-body { display: flex; flex-direction: column; gap: 6px; }
+.free-pool-hint {
+  font-size: 11.5px; color: var(--accent); line-height: 1.6;
+  padding: 6px 10px; border-radius: 6px;
+  background: rgba(110, 168, 254, 0.08);
+  border: 1px solid rgba(110, 168, 254, 0.2);
+}
+.prov-model { display: flex; align-items: center; gap: 8px; }
+.fetch { white-space: nowrap; flex-shrink: 0; }
+.prov-msg { margin: 0; font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+.prov-msg.ok { color: var(--success); }
+.prov-preset { flex: 0 1 220px; font-family: inherit; }
+.prov-hint { margin: 0 0 12px; }
 </style>

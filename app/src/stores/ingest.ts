@@ -33,7 +33,7 @@ export const useIngestStore = defineStore("ingest", {
     async apply(code: string, label?: string): Promise<string> {
       const project = useProjectStore();
       const build = useBuildStore();
-      if (!project.root) return "请先在顶栏选择项目目录";
+      if (!project.root) return "请先在左侧栏点「＋ 新建项目」，选择项目目录";
       if (build.busy) return "构建进行中，请等当前任务结束后再试";
 
       this.applying = true;
@@ -65,7 +65,7 @@ export const useIngestStore = defineStore("ingest", {
           // 自举写入：目标就是平台自身源码，不崩溃；提示生效方式
           useLogStore().push(
             "SYS",
-            "已写入平台自身源码目录：前端改动会热重载，Rust 端改动需重启平台（或点「📦 打包当前项目」出新安装包）",
+            "已写入平台自身源码目录：前端改动会热重载，Rust 端改动需重启平台（结束 dev 后重新执行 npx tauri dev）",
             "warn",
           );
         }

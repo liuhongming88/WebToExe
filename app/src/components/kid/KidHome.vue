@@ -3,6 +3,7 @@
 // 硬核的执行日志 / 代码预览 / 报错全部藏在这里看不到的地方，
 // 出错时只给孩子看可爱话术，绝不露出红色编译错误。
 import { computed, onMounted, ref, watch } from "vue";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errMsg, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
@@ -181,10 +182,10 @@ async function trial() {
     await project.pick();
     if (!project.root) return;
   }
-  // 体验通道依赖副大脑 API 配置（设置页「副脑配置」里启用 API 兜底）
+  // 体验通道依赖副大脑 API 配置（设置页「副大脑 → 高级设置」里启用 API 兜底）
   const cfg = await api.getBrainConfig().catch(() => null);
   if (!cfg?.apiFallback?.enabled) {
-    toast.push("家长请先在「设置 → 副脑配置」里启用 API 兜底，或在右侧登录网页版（免费无限次）", 6000);
+    toast.push("家长请先在「设置 → 副大脑 → 高级设置 → API 兜底生成」里启用兜底，或在右侧登录网页版（免费无限次）", 6000);
     return;
   }
   trialBusy.value = true;
@@ -300,8 +301,9 @@ const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !re
 /** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针） */
 async function dispatch() {
   if (!canSend.value) return;
-  // 游戏要有个家：没选目录时先请孩子（或家长）选一个
+  // 游戏要有个家：没选目录时先提示，再引导选择
   if (!project.root) {
+    toast.push("请先选择项目目录哦~");
     await project.pick();
     if (!project.root) return;
   }
@@ -314,7 +316,7 @@ async function dispatch() {
   }
 }
 
-/** 💬 语音 / 📸 选图 的实现已移至文件顶部（Web Speech API + Base64 注入）——这里保留旧函数的移除占位。 */
+
 
 /** ▶ 开始玩：直接运行 dist/ 下的 exe（Rust 端已做路径安全校验） */
 const launching = ref("");
@@ -322,6 +324,12 @@ async function play(a: Artifact) {
   if (!project.root || launching.value) return;
   launching.value = a.path;
   try {
+    // 先把主窗口最小化，把整个屏幕让给游戏（沉浸式启动器体验）
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // 极少数环境不允许最小化：不影响游戏启动
+    }
     await api.runArtifact(project.root, a.path);
   } catch (e) {
     // 运行失败也只进日志（孩子模式下日志隐藏），不弹窗吓唬
@@ -340,7 +348,7 @@ function fmtSize(bytes: number): string {
   <div class="kid-home">
     <div class="hero">
       <h1 class="hello">你好呀！👋</h1>
-      <p class="ask">今天你想让电脑帮你写什么游戏呀？</p>
+      <p class="ask">今天你有什么奇思妙想和愿望需要我帮你实现呀？</p>
 
       <textarea
         v-model="draft"
@@ -349,7 +357,7 @@ function fmtSize(bytes: number): string {
         spellcheck="false"
         placeholder="把想法说给我听，比如：我想要一个打地鼠游戏！"
         :disabled="busy || repairing"
-        @keydown.enter.ctrl.prevent="dispatch"
+        @keydown.enter.exact.prevent="dispatch"
       />
 
       <div class="big-actions">
@@ -367,7 +375,7 @@ function fmtSize(bytes: number): string {
           {{ shotBusy ? "⏳ 发送中" : "📸 选张图" }}
         </button>
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
-          {{ busy ? "⏳ 制作中…" : "🚀 变出游戏" }}
+          {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
         </button>
         <button
           v-if="showTrial"
@@ -444,7 +452,8 @@ function fmtSize(bytes: number): string {
   background: linear-gradient(160deg, #fff7e6 0%, #ffeef5 45%, #e8f4ff 100%);
   color: #3a3040;
 }
-.hero { max-width: 720px; margin: 0 auto; text-align: center; }
+/* 占满窗口宽度：孩子模式下内容不再挤在中间一条窄柱里 */
+.hero { width: 100%; margin: 0 auto; text-align: center; }
 .hello { margin: 0; font-size: 34px; font-weight: 800; color: #ff6b9d; }
 .ask { margin: 8px 0 20px; font-size: 19px; font-weight: 600; color: #5a4a6a; }
 
@@ -459,8 +468,11 @@ function fmtSize(bytes: number): string {
 .big-input:disabled { opacity: 0.6; }
 .big-input::placeholder { color: #b9a8c9; }
 
-.big-actions { display: flex; gap: 14px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+/* 按钮均分整行宽度，和输入框对齐撑满窗口 */
+.big-actions { display: flex; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
 .big-btn {
+  flex: 1 1 0; min-width: 140px;
+  display: inline-flex; align-items: center; justify-content: center;
   padding: 14px 26px; border-radius: 999px; border: none; cursor: pointer;
   font-size: 17px; font-weight: 700; color: #fff;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
@@ -541,7 +553,7 @@ function fmtSize(bytes: number): string {
 }
 
 .sec-title { font-size: 16px; font-weight: 700; color: #8a6d9d; margin: 0 0 12px; }
-.templates { max-width: 720px; margin: 30px auto 0; }
+.templates { width: 100%; margin: 30px auto 0; }
 .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .tpl-card {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
@@ -555,15 +567,15 @@ function fmtSize(bytes: number): string {
 .t-icon { font-size: 34px; }
 .t-title { font-size: 15px; font-weight: 700; color: #5a4a6a; }
 
-.hall { max-width: 720px; margin: 32px auto 0; }
-.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+.hall { width: 100%; margin: 32px auto 0; }
+.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
 .game-card {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 20px 12px 16px; border-radius: 22px;
+  padding: 14px 10px 12px; border-radius: 18px;
   background: #ffffff; border: 3px solid #d8ebff;
   box-shadow: 0 4px 14px rgba(77, 171, 255, 0.12);
 }
-.g-icon { font-size: 40px; }
+.g-icon { font-size: 26px; }
 .g-name {
   font-size: 14px; font-weight: 700; color: #3a4a6a;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

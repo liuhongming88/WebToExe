@@ -61,6 +61,20 @@ export const useSkillsStore = defineStore("skills", {
       if (meta?.language === "html") return "html";
       return "cpp";
     },
+    /**
+     * 当前技能的「角色智能体」信息（role 非空才算角色技能）。
+     * 用于 Prompt 拼装（角色身份/工作流/交付标准）与 UI 悬浮展示；普通技能返回 null。
+     */
+    roleInfo(): { role: string; workflow: string; successMetrics: string } | null {
+      const meta = this.list.find((s) => s.name === this.current);
+      const role = meta?.role?.trim() ?? "";
+      if (!role) return null;
+      return {
+        role,
+        workflow: meta?.workflow?.trim() ?? "",
+        successMetrics: meta?.successMetrics?.trim() ?? "",
+      };
+    },
   },
   actions: {
     /** 启动时加载技能列表，并预热当前技能内容（幂等） */

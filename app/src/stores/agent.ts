@@ -17,13 +17,18 @@ import {
 import { api, errMsg, type RouteResult } from "../api/invoke";
 import {
   onWebAiCode,
+  onWebAiRealEnter,
+  onWebAiRealPaste,
   onWebAiStatus,
   onWebAiUserPrompt,
   type WebAiCode,
+  type WebAiRealEnter,
+  type WebAiRealPaste,
   type WebAiStatus,
   type WebAiUserPrompt,
 } from "../api/events";
 import { useBuildStore, type BuildStage } from "./build";
+import { useChatStore } from "./chat";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
@@ -44,8 +49,10 @@ export type AgentPhase =
   | "failed"
   | "paused";
 
-/** 最高重试轮次：5 轮后网页版仍搞不定就退出 */
-const MAX_ROUNDS = 5;
+/** 最高重试轮次：3 轮（初次需求 + 2 次报错修复），超过直接熔断 */
+const MAX_ROUNDS = 3;
+/** 单次任务允许向网页发送的请求硬上限（含初次需求、报错修复、自愈重发） */
+const WEB_REQUEST_LIMIT = 3;
 const COOLDOWN_MIN = 15000;
 const COOLDOWN_MAX = 30000;
 const PROBE_MS = 3000;
@@ -56,6 +63,59 @@ const SQUASH_MIN_LINES = 15;
 const PRE_REVIEW_MAX = 1;
 /** 辩论模式 UI 开关的 localStorage 键（中栏 ⚔️ 按钮，跨会话记忆） */
 const DEBATE_UI_KEY = "webtoexe.debate.ui";
+/** 手动指定网页模型的 localStorage 键（空 = 自动路由） */
+const PIN_SITE_KEY = "webtoexe.sites.pinned";
+/** 意图模式（开发 / 闲聊）的 localStorage 键：跨会话记住用户习惯 */
+const INTENT_KEY = "webtoexe.intent";
+
+/** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
+let forceCaptureResolver: ((ok: boolean) => void) | null = null;
+
+/** 意图模式：dev = 全自动开发流水线；chat = 只聊不编译（固定走豆包） */
+export type IntentMode = "dev" | "chat";
+
+function loadIntentMode(): IntentMode {
+  try {
+    return localStorage.getItem(INTENT_KEY) === "chat" ? "chat" : "dev";
+  } catch {
+    return "dev";
+  }
+}
+
+/** 给 IPC 调用加超时兜底：webview 无响应时 reject，避免路由循环永久挂起 */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} 超时（${ms}ms）`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** 开发意图关键词：命中任意一个就绝对不是闲聊 */
+const DEV_KEYWORDS =
+  /(写|做一?个|开发|代码|源码|游戏|软件|程序|app|exe|bug|报错|错误|修复|编译|运行|html|css|js|ts|c\+\+|cpp|python|java|界面|页面|窗口|按钮|功能|实现|生成|添加|增加|删除|修改|优化|重构|打包|安装|部署|数据库|接口|api)/i;
+/** 典型闲聊开头：你好 / 你是谁 / 在吗 … */
+const CHAT_PATTERN =
+  /^(你好|您好|hi|hello|hey|哈喽|嗨|在吗|在不在|你是谁|你叫什么|介绍一下你自己|谢谢|多谢|辛苦了|晚安|早安|早上好|下午好|晚上好|陪我聊|聊聊天|讲个笑话|无聊)/i;
+
+/**
+ * 极简意图拦截：开发模式下如果用户发的是纯闲聊（「你好」「你是谁」），
+ * 提示建议切闲聊模式，但尊重用户选择照常执行。
+ * 判定：不含开发关键词，且（命中闲聊开头 或 长度 ≤ 6）。
+ */
+export function isChitchat(text: string): boolean {
+  const t = text.trim();
+  if (!t || DEV_KEYWORDS.test(t)) return false;
+  return CHAT_PATTERN.test(t) || t.length <= 6;
+}
 
 /** AI 降维 Prompt：把 React/Vue/Vite 工程重构成 CDN 单文件 HTML（无需 npm / Vite / 构建） */
 const FLATTEN_PROMPT = [
@@ -266,7 +326,8 @@ export function splitRequirements(text: string): string[] {
  * siteId 可选：豆包（doubao）会额外拼一段专属强化约束。
  * contextBlock 可选：Project RAG 注入的「现有项目代码」，插在规则与需求之间。
  */
-/** 增量修改协议：让 AI 只输出 SEARCH/REPLACE 补丁，避免大项目全量重写 */
+/** 增量修改协议：让 AI 只输出 SEARCH/REPLACE 补丁，避免大项目全量重写；
+ *  多文件场景借鉴 Cursor 精准修改：按 // filename: 分块，未修改部分严禁省略 */
 const DIFF_RULE = [
   "",
   "【增量修改协议】如果是修改现有项目，请不要输出完整文件。请使用以下 Diff 格式输出修改部分：",
@@ -278,6 +339,15 @@ const DIFF_RULE = [
   ">>>>>>> REPLACE",
   "```",
   "每个 Diff 块只改一处，可以连续输出多个 Diff 块。只有新建项目、或平台明确要求全量重写时才输出完整文件。",
+  "",
+  "【多文件输出约定】如果修改涉及多个文件且需要输出完整文件，请按 `// filename: src/xxx.cpp` 的格式分块输出：",
+  "每个文件一个代码块，第一行用注释标明相对路径；未修改的文件不要重复输出，修改过的文件严禁省略任何未修改的部分。",
+].join("\n");
+
+/** 长代码连贯输出：RPA 按轮次抓取，AI 主动「分段续写」会导致抓不全 */
+const CONTINUOUS_OUTPUT_RULE = [
+  "【重要】请一次性连贯输出完整代码。不要省略中间部分，不要使用「请稍等，继续生成」等分段形式。",
+  "如果代码很长，请保持输出，直到代码全部结束。",
 ].join("\n");
 
 /** Windows 运行环境铁律：平台只产出 Windows 程序，任何 Linux/macOS 写法都会在 MinGW 下失败 */
@@ -290,13 +360,50 @@ const ENV_LOCK = [
   "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
 ].join("\n");
 
-function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
+/** 全局行为规则（借鉴 .cursorrules）：所有发给网页 AI 的 Prompt 都必须把它放在最前面，
+ *  优先级高于角色身份与技能约束——简洁输出、完整代码块、禁止不兼容第三方库。 */
+const GLOBAL_RULES = [
+  "【重要全局规则 · 最高优先级】",
+  "1. 保持代码简洁：严禁输出大段无用的解释、客套话或前后缀文字，代码块之外一个字都不要写。",
+  "2. 必须一次性输出完整的、可直接编译运行的代码块，严禁截断、严禁「省略中间部分」。",
+  "3. 禁止使用任何与本环境不兼容的第三方库 / API；只用技能约束里明确允许的技术栈。",
+  "4. 修改既有代码时，未要求改动的部分必须原样保留，严禁顺手重写或删减功能。",
+].join("\n");
+
+/**
+ * 技能约束块（角色智能体核心拼装点）。
+ * 普通技能：沿用「当前技能约束 · 最高优先级」原格式（行为不变）；
+ * 角色技能（manifest 带 role）：按【角色身份】【工作流 SOP】【交付标准】【语言约束】格式拼装，
+ * 让网页 AI 先进入角色、按 SOP 思考，再遵守语法约束。
+ */
+function skillBlock(): string {
   const skillStore = useSkillsStore();
   const skill = skillStore.promptPrefix;
+  const info = skillStore.roleInfo;
+  if (!info) {
+    return skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "";
+  }
+  const lines = [`【角色身份】你现在是 ${info.role}。`];
+  if (info.workflow) {
+    lines.push(`【工作流 SOP】请严格按以下步骤思考和输出：${info.workflow}。`);
+  }
+  if (info.successMetrics) {
+    lines.push(`【交付标准】${info.successMetrics}。`);
+  }
+  if (skill) {
+    lines.push(`【语言约束】\n${skill}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
+  const skillStore = useSkillsStore();
   // H5 移动端技能：系统身份卡整体切换为单文件 index.html（套壳成安卓 APK），不能再要求 C++/Python
   if (skillStore.language === "html") {
     return [
-      skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
+      GLOBAL_RULES,
+      skillBlock(),
+      "【铁律】不要写 C++，只输出纯 HTML。所有乘除法请用 * 和 /，避免编码乱码。必须输出完整的结束标签。",
       "【系统身份】你现在是一个为手机/桌面编写纯单文件 H5 网页应用的专家。",
       "平台会把 index.html 套进 WebView 壳打包成 app.apk（手机）或 Windows 桌面 Web 应用（电脑）。",
       "",
@@ -317,6 +424,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "7. 需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做，禁止请求网络资源。",
       "8. 【强制】运算符一律使用标准 ASCII 字符（+ - * /），严禁使用 ÷、×、− 等特殊符号；",
       "   特殊符号经编码转换后极易变成乱码（÷ 变「梅」、× 变「脳」），导致计算逻辑完全错误。",
+      CONTINUOUS_OUTPUT_RULE,
       contextBlock,
       "",
       "【用户需求】" + requirement,
@@ -327,7 +435,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
   // Python 技能：系统身份卡整体切换为 Python + PyInstaller，不能再要求 C++ 语法
   if (skillStore.language === "python") {
     return [
-      skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
+      GLOBAL_RULES,
+      skillBlock(),
       "【系统身份】你现在是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。",
       "",
       "【绝对规则】",
@@ -338,6 +447,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "5. 严禁死循环；交互结束后能正常退出，或提示「按回车键退出」并 input()。",
       "6. 代码必须完整放在 ```python 代码块中，严禁截断；平台会自动写入 src/main.py。",
       "7. 所有中文文本使用 UTF-8，禁止输出乱码。",
+      CONTINUOUS_OUTPUT_RULE,
       DIFF_RULE,
       contextBlock,
       "",
@@ -357,8 +467,9 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
         ].join("\n")
       : "";
   return [
-    // 技能内容优先拼到最前方（技能系统的核心约定）
-    skill ? `【当前技能约束 · 最高优先级】\n${skill}\n` : "",
+    // 全局规则永远第一（.cursorrules 机制）；技能/角色约束紧随其后
+    GLOBAL_RULES,
+    skillBlock(),
     // 环境铁律紧随其后：Windows-only，禁止 Linux/macOS API 与 ANSI 转义符
     ENV_LOCK,
     "",
@@ -378,6 +489,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     "5. 代码必须完整放在 ```cpp 代码块中，严禁截断或写一半不闭合。",
     "6.（大项目拆分）如果代码量预计超过 500 行，请按功能拆分为多个代码块，",
     "   每个代码块前标注 // filename=src/xxx.cpp 或 // filename=src/xxx.h，平台会自动按标注写入对应文件。",
+    CONTINUOUS_OUTPUT_RULE,
     DIFF_RULE,
     doubaoBonus,
     contextBlock,
@@ -522,7 +634,8 @@ function debatePrompt(advice: string, error: string, round: number, max: number)
   ].join("\n");
 }
 
-/** 编译失败回传模板：自动区分 INTERNAL_ERROR 与普通错误 */
+/** 编译/探针失败回传模板：自动区分 INTERNAL_ERROR 与普通错误；
+ *  角色技能挂载时附上交付标准提醒（修复闭环：告诉 AI 违反了哪条 success_metrics） */
 function failurePrompt(detail: string): string {
   const lower = detail.toLowerCase();
   const internalError =
@@ -536,7 +649,29 @@ function failurePrompt(detail: string): string {
   const tail = internalError
     ? "请简化系统 API 调用方式（减少一次调用的系统库数量、避免复杂宏拼接），修复后重新输出完整的 ```cpp 代码块。"
     : "请仔细分析原因，修复代码后重新输出完整的 ```cpp 代码块。注意必须遵守工程铁律。";
-  return [prefix, detail, tail].join("\n");
+  // 强制反思机制（先想再写）：要求 AI 先输出【分析】再输出【修复】，避免无头苍蝇式改错
+  const reflection = [
+    "【输出格式强制要求】",
+    "你必须严格按以下两段输出，缺一不可：",
+    "1. 先用一行 【分析】 开头，简要说明刚才的代码为什么会报错（根因是什么）。",
+    "2. 再用一行 【修复】 开头，然后立刻输出完整的 ```cpp 代码块（整份源码，不要只贴改动片段）。",
+    "如果你两次输出的代码触发了完全相同的编译错误，平台会判定你「罢工」并呼叫内部专家接管。",
+  ].join("\n");
+  // 角色闭环（借鉴 Cursor 修 Bug 循环：身份 + 代码 + 报错 + 规则一起回传）：
+  // 让 AI 知道自己是谁、违反了哪条规则，对照工作流 SOP 自查，而不是无头苍蝇式改错
+  const skills = useSkillsStore();
+  const info = skills.roleInfo;
+  const identity = info
+    ? `你现在是 ${info.role}。这是你的代码，它报错了，请严格遵守技能规则（含防秒退规则）重新修复。`
+    : skills.currentTitle
+      ? `你正在使用「${skills.currentTitle}」技能。这是你的代码，它报错了，请严格遵守技能规则（含防秒退规则）重新修复。`
+      : "";
+  const roleReminder = info?.successMetrics
+    ? `【交付标准提醒】你（${info.role}）违反了交付标准：${info.successMetrics}。` +
+      (info.workflow ? `请对照工作流 SOP「${info.workflow}」定位出错的步骤，` : "") +
+      "修正后重新输出完整代码。"
+    : "";
+  return [identity, prefix, detail, reflection, tail, roleReminder].filter(Boolean).join("\n");
 }
 
 let unlisteners: Array<() => void> = [];
@@ -549,6 +684,8 @@ export const useAgentStore = defineStore("agent", {
     /** 当前轮次（首次生成记为第 1 轮） */
     round: 1,
     maxRounds: MAX_ROUNDS,
+    /** 本任务已向网页发送的请求次数（硬上限 WEB_REQUEST_LIMIT，防无限重发污染聊天记录） */
+    webRequests: 0,
     status: "待命：在右侧网页提问即可开始",
     /** 防封延时倒计时（秒） */
     countdown: 0,
@@ -570,8 +707,21 @@ export const useAgentStore = defineStore("agent", {
     modelId: "",
     /** 本轮任务是否已经出现过失败（决定记 success 还是 fixed） */
     taskHadFail: false,
-    /** 平台提示词是否已被网页确认接收（用于 10 秒无响应降级判定） */
+    /** 平台提示词是否已被网页确认接收（用于 30 秒无响应降级判定） */
     sentSeen: false,
+    /** 发送兜底计时器代号：新一轮注入会作废旧计时器，避免重复真实回车 */
+    sendBackstopSeq: 0,
+    /** 最近一次已响应的网页「真实回车」请求序号（去重，防止同一轮重复敲回车） */
+    lastRealEnterSeq: 0,
+    /** 本轮自动托管是否仍在等网页代码：用户手动暂停/任务成功才置 false。
+     *  用于「RPA 抓到代码即判定发送成功并恢复托管」，避免抓到代码却不编译、去跑旧产物。 */
+    autoRunArmed: false,
+    /** 最近一次网页状态：input-missing（找不到输入框）/ send-failed（文本已注入但发不出）/ ''  */
+    lastWebStatus: "",
+    /** 网页是否正在生成/思考：true 时绝不判定发送超时降级，需耐心等待 */
+    webGenerating: false,
+    /** 验证码人工接管：true 时右侧网页已暂停自动操作，等用户手动完成验证后点「我已完成」 */
+    captchaPending: false,
     /** 网页确认接收的时间戳（用于统计首字延迟） */
     sentAt: 0,
     /** 最近一次发给网页的提示词（自愈成功后重发用） */
@@ -586,6 +736,10 @@ export const useAgentStore = defineStore("agent", {
     originalRequirement: "",
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
+    /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
+    pinnedSite: localStorage.getItem(PIN_SITE_KEY) ?? "",
+    /** 意图模式：dev = 开发流水线（抓码→编译）；chat = 闲聊（固定豆包、不抓码不编译） */
+    intentMode: loadIntentMode() as IntentMode,
     /** 中栏 ⚔️ 辩论模式按钮（localStorage 持久化）：开启后强制「先审后编」 */
     debateUiOn: localStorage.getItem(DEBATE_UI_KEY) === "1",
     /** 副大脑配置里的辩论开关（arm 时读取），与 debateUiOn 共同决定 debateEnabled */
@@ -598,6 +752,12 @@ export const useAgentStore = defineStore("agent", {
     preReviewRounds: 0,
     /** 正在等待审查员回复（左侧指示灯显示「辩论中」） */
     reviewing: false,
+    /** 上一次编译报错的特征签名（取首个非空行前 80 字符）：连续两次相同 → 判定外包员工罢工 */
+    lastErrorSignature: "",
+    /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
+    compileFailCount: 0,
+    /** 本任务是否已用过 API 专家救场（每个任务最多救场 1 次，避免 API 死循环） */
+    rescueUsed: false,
     /** 任务队列：待发需求（队首为下一个要执行的），非空表示队列模式进行中 */
     queue: [] as string[],
     /** 队列任务总数（queue 清空后归零） */
@@ -633,6 +793,8 @@ export const useAgentStore = defineStore("agent", {
         onWebAiCode((p) => this.onCode(p)),
         onWebAiStatus((p) => this.onStatus(p)),
         onWebAiUserPrompt((p) => this.onUserPrompt(p)),
+        onWebAiRealPaste((p) => this.onRealPaste(p)),
+        onWebAiRealEnter((p) => this.onRealEnterRequest(p)),
       ]);
     },
     unbind() {
@@ -646,6 +808,9 @@ export const useAgentStore = defineStore("agent", {
     async onUserPrompt(p: WebAiUserPrompt) {
       const text = (p.text ?? "").trim();
       if (!text) return;
+      // 闲聊模式：网页侧提问就是纯聊天（气泡由对话 store 负责），
+      // 绝不能进托管/需求流程，更不能弹项目目录选择框
+      if (this.intentMode === "chat") return;
       const log = useLogStore();
       // 队列执行中：网页侧手动提问会打乱接力节奏，引导用户走平台输入框追加
       if (this.queue.length > 0 && this.mode === "auto") {
@@ -662,6 +827,75 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       await this.begin();
+    },
+
+    /**
+     * 网页桥接求助：JS 注入被富文本编辑器（千问 Lexical 等）忽略后，
+     * 由 Rust 走 OS 级真实粘贴（系统剪贴板 + 真实点击 + Ctrl+V）把文本送进输入框。
+     * 桥接侧会自动轮询输入框内容，成功后会继续点发送，这里只负责执行与记录。
+     */
+    async onRealPaste(p: WebAiRealPaste) {
+      const text = p.text ?? "";
+      if (!text.trim()) return;
+      const log = useLogStore();
+      const ok = await useWebchatStore().realPasteFallback(text, { x: p.x, y: p.y });
+      log.push(
+        "WEB",
+        ok
+          ? "网页忽略了 JS 注入，已改用系统级真实粘贴"
+          : "系统级真实粘贴不可用：右侧网页未显示",
+        ok ? "warn" : "err",
+      );
+    },
+
+    /**
+     * 桥接请求「系统级真实回车」：JS 注入成功但网页不响应合成点击（千问 / 豆包常见），
+     * 桥接会在文本确认填入后直接发这个事件，由 Rust 真实点击输入框并敲一次 Enter，
+     * 不再依赖网页自己的「发送成功」回调。同一轮（seq）只执行一次，人工暂停/待命时不打扰。
+     */
+    async onRealEnterRequest(p: WebAiRealEnter) {
+      const seq = p.seq ?? 0;
+      if (seq > 0) {
+        if (seq === this.lastRealEnterSeq) return; // 同一轮重复请求：忽略
+        this.lastRealEnterSeq = seq;
+      }
+      if (this.phase === "paused" || this.phase === "idle") return;
+      const webchat = useWebchatStore();
+      if (!webchat.shouldShow) return; // 右侧网页不可见：真实键鼠会打到主界面上
+      const log = useLogStore();
+      const ok = await webchat.realEnterFallback();
+      log.push(
+        "WEB",
+        ok
+          ? "已注入文本，执行系统级真实回车发送"
+          : "系统级真实回车不可用：右侧网页未显示",
+        ok ? "ok" : "err",
+      );
+    },
+
+    /**
+     * 发送兜底：文本已填进输入框，但网页不响应 JS 合成点击（豆包等站点的发送键
+     * 只认可信事件），表现就是「文本在框里、怎么都不发出去」。
+     * 注入后 5 秒仍未收到 sent，就用 OS 级真实输入（真实点击输入框 + 真实回车）催发一次。
+     * 已确认发送（sentSeen）或人工暂停时跳过。
+     */
+    scheduleSendBackstop() {
+      const seq = ++this.sendBackstopSeq;
+      setTimeout(async () => {
+        if (seq !== this.sendBackstopSeq) return; // 已有新的一轮注入
+        if (this.sentSeen || this.phase === "paused" || this.phase === "idle") return;
+        const webchat = useWebchatStore();
+        if (!webchat.shouldShow) return;
+        const log = useLogStore();
+        const ok = await webchat.realEnterFallback();
+        log.push(
+          "WEB",
+          ok
+            ? "网页未响应点击发送，已用系统级真实回车催发一次"
+            : "网页未确认发送，且右侧网页不可见，无法催发",
+          ok ? "warn" : "err",
+        );
+      }, 5000);
     },
 
     /** 项目目录校验与定时器清理（开始托管 / 路由派发共用） */
@@ -694,6 +928,7 @@ export const useAgentStore = defineStore("agent", {
     /** 进入托管等待：需求已经由用户在网页里发出，平台只负责收码与后续闭环 */
     async begin() {
       if (!(await this.prepare())) return;
+      this.webRequests = 0; // 用户手动提问：新的任务预算
       await this.arm(
         "已捕获网页需求，等待生成代码…",
         "需求已发送至网页，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）",
@@ -703,16 +938,23 @@ export const useAgentStore = defineStore("agent", {
     /** 切到托管状态（需求已确认发出，等待网页输出），并幂等贴靠网页 */
     async arm(status: string, note: string) {
       this.mode = "auto";
+      this.autoRunArmed = true;
       this.phase = "waiting";
       this.round = 1;
       this.countdown = 0;
       this.partTotal = 0;
       this.sentSeen = false;
+      this.lastWebStatus = "";
+      this.webGenerating = false;
+      this.captchaPending = false;
       this.sentAt = 0;
       this.taskHadFail = false;
       this.apiFallbackBusy = false;
       this.debateRounds = 0;
       this.preReviewRounds = 0;
+      this.lastErrorSignature = "";
+      this.compileFailCount = 0;
+      this.rescueUsed = false;
       this.status = status;
       useLogStore().push("SYS", note);
       try {
@@ -729,6 +971,55 @@ export const useAgentStore = defineStore("agent", {
       // 网页本来就是右栏常驻窗口，这里只做一次幂等贴靠，失败不影响主流程
       const err = await useWebchatStore().attach();
       if (err) useLogStore().push("WEB", `网页贴靠异常：${err}`, "warn");
+    },
+
+    /**
+     * 单次任务的请求预算：每向网页发一次请求消耗 1 次。
+     * 超限立即熔断——绝不允许无限重发把用户的聊天历史刷成垃圾场。
+     */
+    guardWebRequest(): boolean {
+      if (this.webRequests >= WEB_REQUEST_LIMIT) {
+        this.stop(
+          "failed",
+          `已向网页发送 ${this.webRequests} 次请求，达到单任务硬上限（${WEB_REQUEST_LIMIT} 次）仍未拿到完整代码，自动托管已熔断`,
+        );
+        return false;
+      }
+      this.webRequests += 1;
+      return true;
+    },
+
+    /**
+     * 手动新建对话（仅在用户主动清空对话 / 切换 AI 模型时调用）。
+     * 发送需求时不再自动调用，避免网络卡顿产生空壳对话、丢失上下文。
+     */
+    async ensureFreshChat(): Promise<void> {
+      try {
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.newChat && window.__WTE_BRIDGE__.newChat();",
+        );
+        // 给 SPA 一点时间切到空白对话
+        await new Promise((r) => setTimeout(r, 1000));
+      } catch {
+        // 桥接未就绪 / 网页没有新建按钮：继续当前对话，不阻断
+      }
+    },
+
+    /**
+     * 验证码人工接管：用户手动完成右侧网页验证码后点「我已完成」，
+     * 通知桥接恢复自动发送流程（验证码仍存在时桥接会重新进入接管，不会误放行）。
+     */
+    async confirmCaptcha(): Promise<void> {
+      const log = useLogStore();
+      try {
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.resumeCaptcha && window.__WTE_BRIDGE__.resumeCaptcha();",
+        );
+      } catch (e) {
+        log.push("SYS", `恢复自动流程失败：${errMsg(e)}`, "err");
+      }
+      this.captchaPending = false;
+      this.status = "待命：验证已确认完成，平台会自动继续";
     },
 
     /**
@@ -765,13 +1056,22 @@ export const useAgentStore = defineStore("agent", {
       const text = requirement.trim();
       if (!text) return false;
       const log = useLogStore();
-      if (this.mode === "auto" || useBuildStore().busy) {
+      // 闲聊模式不占用开发流水线：即使有编译任务在跑也允许继续聊
+      const chatMode = this.intentMode === "chat";
+      if (!chatMode && (this.mode === "auto" || useBuildStore().busy)) {
         log.push("SYS", "当前有任务进行中：请等本轮结束后再下发新需求", "warn");
         return false;
       }
-      if (!(await this.prepare())) return false;
+      // 闲聊模式 或 没有项目目录 = 纯聊天链路：不选目录、不包代码协议、不写盘、不编译
+      const chatOnly = chatMode || !useProjectStore().root;
+      // 开发模式下检测到纯闲聊：提示建议切换，但尊重用户选择照常执行
+      if (!chatMode && isChitchat(text)) {
+        log.push("SYS", "检测到您在闲聊，建议切换到【闲聊模式】哦~", "warn");
+      }
+      if (!chatOnly && !(await this.prepare())) return false;
+      this.webRequests = 0; // 新任务：请求预算清零（初次需求 + 报错修复合计最多 3 次）
       // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
-      await this.routeSkill(text);
+      if (!chatOnly) await this.routeSkill(text);
 
       const webchat = useWebchatStore();
       await webchat.attach();
@@ -783,7 +1083,36 @@ export const useAgentStore = defineStore("agent", {
       try {
         let routed: RouteResult;
         try {
-          routed = await api.routePrompt(text);
+          // 对话框「模型」菜单：手动指定时跳过智能路由，直接发给该站点；空 = 自动路由
+          routed = chatMode
+            ? {
+                // 闲聊固定走豆包（语音/聊天体验最好）；站点清单缺失时退回当前站点
+                target: webchat.sites.some((s) => s.id === "doubao")
+                  ? "doubao"
+                  : webchat.currentSite || webchat.defaultSite || "deepseek",
+                prompt: text,
+                usedBrain: false,
+                note: "闲聊模式固定豆包",
+                alternatives: [],
+                rating: 0.5,
+                winRate: 0.5,
+                avgLatencyMs: 0,
+              }
+            : this.pinnedSite
+              ? {
+                  target: this.pinnedSite,
+                  prompt: text,
+                  usedBrain: false,
+                  note: "手动指定模型",
+                  // 手动指定失败时仍顺延其他可用站点，避免单点失败卡死流程
+                  alternatives: webchat.sites
+                    .filter((s) => s.id !== this.pinnedSite)
+                    .map((s) => s.id),
+                  rating: 0.5,
+                  winRate: 0.5,
+                  avgLatencyMs: 0,
+                }
+              : await api.routePrompt(text);
         } catch (e) {
           routed = {
             target: webchat.currentSite || webchat.defaultSite || "deepseek",
@@ -810,7 +1139,9 @@ export const useAgentStore = defineStore("agent", {
           routed.avgLatencyMs > 0 ? `${(routed.avgLatencyMs / 1000).toFixed(1)}s` : "暂无";
         log.push(
           "ROUTER",
-          `评估完成，自动选择 ${nameOf(primary)} 执行 (胜率 ${winPct}%，延迟 ${latency})`,
+          this.pinnedSite
+            ? `使用手动指定模型 ${nameOf(primary)}`
+            : `评估完成，自动选择 ${nameOf(primary)} 执行 (胜率 ${winPct}%，延迟 ${latency})`,
           "ok",
         );
 
@@ -826,11 +1157,34 @@ export const useAgentStore = defineStore("agent", {
             );
           }
           this.modelId = id;
+          // 桥接丢失后的「重新注入 + 重发」每个站点只做一次，避免死循环
+          let reinjectTried = false;
 
+          // 站点切换起点：用于统计「网页打开耗时」（导航 + 桥接建立基线）
+          let switchAt = 0;
           if (webchat.currentSite !== id) {
+            if (i > 0) {
+              // 降级前强行清空上一站输入框：上一站文本已注入但没发出去，
+              // 留着脏数据会在切回该站时被误判/误发，必须先清干净再导航。
+              const prevName = nameOf(order[i - 1]);
+              const cleared = await api.clearWebInput().catch(() => null);
+              const ok = cleared?.ok === true;
+              log.push(
+                "WEB",
+                ok
+                  ? `已清空 ${prevName} 输入框残留文本（降级前清理）`
+                  : `${prevName} 输入框残留文本未能清空（网页不可写时忽略）`,
+                ok ? "ok" : "warn",
+              );
+            }
             this.webReady = false; // 导航后旧页面的 ready 不能沿用
             log.push("WEB", `切换网页到 ${name}…`);
-            const err = await webchat.switchSite(id);
+            switchAt = Date.now();
+            const err = await withTimeout(
+              webchat.switchSite(id),
+              20000,
+              `切换到 ${name}`,
+            ).catch((e) => errMsg(e));
             if (err) {
               lastErr = `切换到 ${name} 失败：${err}`;
               log.push("SYS", lastErr, "err");
@@ -838,21 +1192,42 @@ export const useAgentStore = defineStore("agent", {
               continue;
             }
           }
-          await webchat.attach();
-          if (!(await this.waitWebReady())) {
-            log.push("WEB", `${name} 加载较慢，继续发送（桥接会自动等待输入框）`, "warn");
+          await withTimeout(webchat.attach(), 15000, `挂载网页（${name}）`).catch(() => null);
+          // 闲聊模式必须看得到网页：右栏折叠时先展开，
+          // 否则后面的真实输入兜底会把点击/回车打到主界面上
+          if (chatMode && webchat.collapsed) await webchat.toggleCollapse();
+          if (!(await this.waitWebReady(webchat.readyTimeoutMs))) {
+            // 严禁在网页加载/生成期间重新注入桥接：重注入会重置桥接快照、丢失已抓取的文本，
+            // 还会让观察器短暂断开，表现就是「网页 DOM 清空、RPA 什么都抓不到」。
+            // 这里只静默等 3 秒再确认一次，绝不刷新页面、绝不重注入。
+            log.push("WEB", `${name} 桥接未就绪，静默等待 3 秒后重试（不重新注入桥接）`, "warn");
+            await new Promise((r) => setTimeout(r, 3000));
+            if (await this.waitWebReady(3000)) {
+              log.push("WEB", `${name} 桥接已就绪`, "ok");
+            } else {
+              log.push("WEB", `${name} 加载较慢，继续发送（桥接会自动等待输入框）`, "warn");
+            }
+          } else if (switchAt > 0) {
+            log.push("WEB", `${name} 网页就绪，耗时 ${((Date.now() - switchAt) / 1000).toFixed(1)} 秒`, "ok");
           }
 
-          await this.arm(
-            `第 1 轮：正在向 ${name} 发送需求…`,
-            `已路由至 ${name}，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）`,
-          );
-          this.acceptSeq = 0; // 新一轮需求：序号由桥接的 sent 事件同步
+          if (!chatOnly) {
+            await this.arm(
+              `第 1 轮：正在向 ${name} 发送需求…`,
+              `已路由至 ${name}，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）`,
+            );
+            this.acceptSeq = 0; // 新一轮需求：序号由桥接的 sent 事件同步
+            // 不再自动点「新建对话」：需求直接在当前对话窗口发送，
+            // 避免网络卡顿时反复新建产生一堆空壳对话、丢失上下文。
+            // 只有用户手动点「清空对话」或切换 AI 模型时才触发新建。
+          }
           try {
             // 平台不再是“传话筒”：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
-            const protocol = await buildProtocol(text, webchat.currentSite);
+            const protocol = chatOnly ? text : await buildProtocol(text, webchat.currentSite);
+            if (!this.guardWebRequest()) return false;
             this.pendingPrompt = protocol; // 自愈成功后重发用
-            await api.sendWebPrompt(protocol);
+            this.lastWebStatus = ""; // 发送前重置网页状态，避免上一轮残留影响判定
+            await withTimeout(api.sendWebPrompt(protocol), 15000, `发送需求到 ${name}`);
           } catch (e) {
             lastErr = `发送到 ${name} 失败：${errMsg(e)}`;
             log.push("SYS", lastErr, "err");
@@ -860,8 +1235,125 @@ export const useAgentStore = defineStore("agent", {
             continue;
           }
 
-          if (!(await this.waitSent(10000))) {
-            lastErr = `${name} 10 秒内未确认接收`;
+          if (!(await this.waitSent(webchat.sendTimeoutMs))) {
+            const wasSendFailed = this.lastWebStatus === "send-failed";
+            const wasInputMissing = this.lastWebStatus === "input-missing";
+            const wasInjectFailed = this.lastWebStatus === "inject-failed";
+
+            // 切站前再给网页 3 秒缓冲：不少站点是「回车后延迟才开始生成」，
+            // 这 3 秒内只要出现任何新内容/代码，就留在当前站点，绝不在生成时切走
+            if (!this.sentSeen && !this.webGenerating) {
+              for (let k = 0; k < 6; k++) {
+                await new Promise((r) => setTimeout(r, 500));
+                if (this.sentSeen || this.webGenerating) break;
+              }
+            }
+
+            // 网页已经在生成（检测到新元素/文本增长）：绝对不能切站。
+            // 不管有没有收到「发送成功」信号，都立即判定「已发送，正在生成」并继续等抓码。
+            if (this.webGenerating) {
+              this.sentSeen = true;
+              this.phase = "waiting";
+              this.status = `第 1 轮：${name} 正在生成内容，等待抓码…`;
+              log.push("WEB", "网页正在生成内容，保持托管并继续等待，不切站", "warn");
+              return true;
+            }
+            if (this.sentSeen) {
+              // 缓冲期内已确认发送：保持托管，等待代码回传
+              this.phase = "waiting";
+              log.push("WEB", `${name} 已确认发送，保持托管等待抓码`, "ok");
+              return true;
+            }
+            if (this.captchaPending) {
+              log.push("WEB", "等待用户完成网页安全验证，保持托管，不切站", "warn");
+              this.phase = "waiting";
+              return true;
+            }
+
+            if (this.lastWebStatus === "bridge-missing" && !reinjectTried) {
+              // 桥接脚本丢失（站点导航后未注入）：静默等 3 秒再重注入，
+              // 期间绝不刷新页面；网页若仍在生成，宁可继续等待也不打断抓码
+              reinjectTried = true;
+              log.push("WEB", `网页桥接未注入，静默等待 3 秒后重新注入并重发需求…`, "warn");
+              await new Promise((r) => setTimeout(r, 3000));
+              await api.reinjectWebBridge().catch(() => null);
+              this.lastWebStatus = "";
+              this.sentSeen = false;
+              try {
+                await withTimeout(
+                  api.sendWebPrompt(this.pendingPrompt),
+                  15000,
+                  `重发需求到 ${name}`,
+                );
+              } catch (e) {
+                log.push("SYS", `重发失败：${errMsg(e)}`, "err");
+              }
+              if (await this.waitSent(webchat.sendTimeoutMs)) {
+                this.status = `第 1 轮：需求已发送至 ${name}，等待网页输出…`;
+                log.push("WEB", `桥接已重新注入，需求已送达 ${name}`, "ok");
+                return true;
+              }
+              log.push("SYS", `${name} 重新注入桥接后仍未送达，请手动点「刷新桥接」后重试`, "err");
+            }
+
+            if (wasSendFailed) {
+              // 文本已注入但发送按钮/模拟回车无效：先试 OS 级真实键盘回车，绝不切人
+              // （切走会丢失已注入的文本，且当前站点的输入框是好的，换站点也没意义）
+              // 开发/闲聊模式都适用：realEnterFallback 内部自带 webview 可见性检查
+              if (await webchat.realEnterFallback()) {
+                // 真实输入后桥接不会补发 sent 事件：改用「中栏新气泡到达」判定发送成功
+                const chatStore = useChatStore();
+                const before = chatStore.bubbles.length;
+                const t0 = Date.now();
+                let replied = false;
+                while (Date.now() - t0 < 20000) {
+                  await new Promise((r) => setTimeout(r, 300));
+                  if (chatStore.bubbles.length > before) {
+                    replied = true;
+                    break;
+                  }
+                }
+                if (!replied) {
+                  log.push("WEB", `真实输入已执行但未等到 ${name} 回复，如无反应请重发`, "warn");
+                }
+                this.status = `需求已发送至 ${name}，等待回复…`;
+                return true;
+              }
+              // 真实回车也无效：先做一次全页暴力抓取（页面里可能已经生成完代码），
+              // 抓到就判成功直接编译，绝不把已生成的代码浪费掉
+              if (await this.tryForceCapture()) {
+                this.sentSeen = true;
+                this.phase = "waiting";
+                log.push("ROUTER", `${name} 发送未确认，但页面中已抓到代码，判定发送成功并进入编译`, "ok");
+                return true;
+              }
+              // 暴力抓取也没有：绝不在这里退出托管（切走/停机会丢已注入的文本），
+              // 按「发送未确认」顺延到下一个模型，托管状态全程保持
+              lastErr = `${name} 文本已注入但发送未确认（按钮+回车均无效）`;
+              log.push("ROUTER", `${lastErr}，自动顺延下一个模型`, "warn");
+              await this.recordStat("timeout");
+              this.phase = "waiting";
+              continue;
+            }
+
+            // 45 秒到点仍没确认发送：最后做一次全页暴力扫描（document.body.innerText 里的
+            // ``` 代码块 / <pre>），只要抓到代码就判定生成成功，直接编译，绝不再切站。
+            if (await this.tryForceCapture()) {
+              this.sentSeen = true;
+              this.phase = "waiting";
+              log.push("ROUTER", `${name} 发送未确认，但已在全页抓到代码，判定发送成功并进入编译`, "ok");
+              return true;
+            }
+
+            // 只有「找不到输入框」「网页拒收注入文本」或纯超时无状态时，才允许顺延到下一个站点
+            lastErr = wasInjectFailed
+              ? `${name} 网页未接收注入文本`
+              : wasInputMissing
+                ? `${name} 未找到输入框`
+                : `${name} ${Math.round(webchat.sendTimeoutMs / 1000)} 秒内未确认接收`;
+            // 注意：这里不做「连续失败就退出托管」的熔断。托管只在两类情况结束：
+            // 1) 全部站点（DeepSeek/千问/豆包）都试完且全部彻底失败；2) 用户手动暂停。
+            // 中途网页仍可能在生成代码（RPA 会继续抓），提前停机就会导致「抓到代码却不编译」。
             log.push("ROUTER", `${lastErr}，自动顺延下一个模型`, "warn");
             await this.recordStat("timeout");
             this.phase = "waiting";
@@ -874,13 +1366,13 @@ export const useAgentStore = defineStore("agent", {
         }
 
         const reason = `路由派发失败：${lastErr || "没有可用站点"}`;
-        if (await this.fallbackToApi(text, reason)) return true;
+        if (!chatOnly && (await this.fallbackToApi(text, reason))) return true;
         this.stop("failed", reason);
         return false;
       } catch (e) {
         const reason = `路由派发失败：${errMsg(e)}`;
         log.push("SYS", reason, "err");
-        if (await this.fallbackToApi(text, reason)) return true;
+        if (!chatOnly && (await this.fallbackToApi(text, reason))) return true;
         this.stop("failed", reason);
         return false;
       } finally {
@@ -896,7 +1388,15 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       const webchat = useWebchatStore();
       const req = requirement.trim();
-      if (!this.apiFallbackEnabled || !req || this.apiFallbackBusy) return false;
+      if (this.apiFallbackBusy) return false;
+      if (!this.apiFallbackEnabled || !req) {
+        log.push(
+          "SYS",
+          this.apiFallbackEnabled ? "需求为空，跳过 API 兜底" : "未启用 API 兜底，流程停止（可在设置页配置副大脑 API）",
+          "warn",
+        );
+        return false;
+      }
       this.apiFallbackBusy = true;
       log.push("SYS", `${reason}，启用 API 兜底生成…`, "warn");
       this.status = "网页不可用：正在用 API 兜底生成代码…";
@@ -920,6 +1420,75 @@ export const useAgentStore = defineStore("agent", {
         return true;
       } catch (e) {
         log.push("SYS", `API 兜底异常：${errMsg(e)}`, "err");
+        return false;
+      } finally {
+        this.apiFallbackBusy = false;
+      }
+    },
+
+    /**
+     * 专家救场：网页 AI 连续修复失败（或代码截断/乱码）时，
+     * 把「当前源码 + 编译报错 + 用户原始需求」打包交给副脑 API 全量重写。
+     * 每个任务最多救场 1 次；成功后直接落盘编译，失败返回 false 由上层熔断。
+     */
+    async rescueWithApi(detail: string): Promise<boolean> {
+      const log = useLogStore();
+      const webchat = useWebchatStore();
+      if (this.rescueUsed) return false;
+      if (!this.apiFallbackEnabled || !this.originalRequirement) {
+        log.push(
+          "AGENT",
+          this.apiFallbackEnabled ? "需求为空，跳过专家救场" : "未启用副脑 API，无法呼叫专家（可在设置页配置）",
+          "warn",
+        );
+        return false;
+      }
+      this.rescueUsed = true;
+      this.apiFallbackBusy = true;
+      log.push(
+        "AGENT",
+        "网页 AI 修复失败，正在呼叫内部专家（副脑 API）介入重写…",
+        "warn",
+      );
+      this.status = "专家介入：正在用副脑 API 重写代码…";
+      try {
+        // 组装救场上下文：原始需求 + 当前源码 + 编译报错
+        const currentCode = usePreviewStore().code || usePreviewStore().versions[usePreviewStore().versions.length - 1]?.code || "";
+        const rescuePrompt = [
+          "你是内部专家工程师。下面这个项目网页 AI 连续修复失败，请你直接全量重写一份可编译的完整代码。",
+          "",
+          "【用户原始需求】",
+          this.originalRequirement,
+          "",
+          "【当前源码（有 Bug）】",
+          "```cpp",
+          (currentCode || "// 无历史源码").slice(0, 12000),
+          "```",
+          "",
+          "【最新编译报错】",
+          detail.slice(0, 4000),
+          "",
+          "请直接输出修复后的完整 ```cpp 代码块（整份源码，不要解释，不要只贴片段）。",
+        ].join("\n");
+        const r = await api.generateViaApi(await buildProtocol(rescuePrompt, webchat.currentSite));
+        const code = (r.code ?? "").trim();
+        if (!r.ok || !code) {
+          log.push("AGENT", `专家介入失败：${r.note ?? "未返回代码"}`, "err");
+          return false;
+        }
+        log.push(
+          "AGENT",
+          `专家介入成功（${r.model || "未知模型"}，${(code.length / 1024).toFixed(1)} KB），已落盘编译`,
+          "ok",
+        );
+        this.modelId = "api-expert";
+        this.mode = "auto";
+        this.phase = "compiling";
+        // 专家代码不再走网页 AI 修错循环：如果编译失败，直接熔断，不让 API 反复重写
+        await this.applyCode(code);
+        return true;
+      } catch (e) {
+        log.push("AGENT", `专家介入异常：${errMsg(e)}`, "err");
         return false;
       } finally {
         this.apiFallbackBusy = false;
@@ -974,15 +1543,57 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /** 等待网页桥接确认接收（sent 事件）；10 秒未确认视为无响应，触发降级 */
-    async waitSent(timeoutMs = 10000): Promise<boolean> {
-      const deadline = Date.now() + timeoutMs;
+    /** 等待网页桥接确认接收（sent 事件）；超时视为无响应，触发降级（默认 30 秒） */
+    async waitSent(timeoutMs = 30000): Promise<boolean> {
+      let deadline = Date.now() + timeoutMs;
+      // 生成中允许持续延长，但设硬上限（约 8 倍超时），防止网页死循环导致永久卡住
+      const hardDeadline = Date.now() + timeoutMs * 8;
       while (Date.now() < deadline) {
         if (this.sentSeen) return true;
         if (this.phase !== "waiting") return false;
+        // 桥接已给出最终失败信号（找不到输入框 / 网页拒收注入文本 / 文本注入但发不出）：
+        // 立即返回，不必白等满 30 秒，让上游尽快走真实键盘兜底或熔断
+        if (
+          this.lastWebStatus === "send-failed" ||
+          this.lastWebStatus === "input-missing" ||
+          this.lastWebStatus === "inject-failed" ||
+          this.lastWebStatus === "bridge-missing"
+        ) {
+          return false;
+        }
+        // 网页正在生成/思考：说明它已开始干活，绝不能按超时降级切站，持续延长等待；
+        // 验证码人工接管期间同样冻结超时（用户拖滑块的时间不能算作「无响应」）
+        if ((this.webGenerating || this.captchaPending) && Date.now() < hardDeadline) {
+          deadline = Date.now() + timeoutMs;
+        }
         await new Promise((r) => setTimeout(r, 300));
       }
       return false;
+    },
+
+    /**
+     * 45 秒超时前的全页暴力抓取：由桥接直接扫 <pre> / document.body.innerText 里的 ``` 代码块。
+     * 只有真正收到 web-ai-code 事件（代码已推送到中栏）才返回 true；
+     * 命令自身返回 ok 不代表抓到代码，绝不能拿它当成功去跳过编译。
+     */
+    async tryForceCapture(): Promise<boolean> {
+      if (forceCaptureResolver) return false; // 已有一次等待在进行，避免重复触发
+      try {
+        await api.forceExtractWebCode();
+      } catch {
+        return false;
+      }
+      return await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          forceCaptureResolver = null;
+          useLogStore().push("WEB", "全页暴力扫描未回传代码（页面可能还没有完整代码块）", "warn");
+          resolve(false);
+        }, 2500);
+        forceCaptureResolver = (ok) => {
+          clearTimeout(timer);
+          resolve(ok);
+        };
+      });
     },
 
     /** 记录模型战绩：失败不影响主流程 */
@@ -1015,6 +1626,7 @@ export const useAgentStore = defineStore("agent", {
       const build = useBuildStore();
       if (build.busy) void build.cancel();
       this.mode = "manual";
+      this.autoRunArmed = false; // 用户手动暂停：抓到代码也不再自动恢复托管
       this.phase = "paused";
       this.countdown = 0;
       this.status = "已暂停并接管：自动循环已停止";
@@ -1028,9 +1640,47 @@ export const useAgentStore = defineStore("agent", {
     /** 网页注入脚本回传代码 */
     onCode(p: WebAiCode) {
       const log = useLogStore();
+      const preview = usePreviewStore();
+      // 闲聊模式：永不收码——普通聊天回复被误判成代码会弹目录选择框打扰用户
+      if (this.intentMode === "chat") return;
+
+      // 【强制派发渲染】抓到代码的第一件事：立刻推送到中栏 CodePreview，
+      // 不等写盘 / 不等编译、也不受之前「发送未确认」状态影响，
+      // 确保「等待代码生成…」立刻被高亮代码替换。
+      const srcLabel =
+        p.source === "forced"
+          ? "网页强制提取（全页兜底）"
+          : p.source === "early"
+            ? "网页抓取（生成中提前提取）"
+            : "网页抓取";
+      preview.set(p.code, srcLabel);
+      log.push("WEB", `代码已推送到中栏预览（${(p.bytes / 1024).toFixed(1)} KB）`, "ok");
+      // 全页暴力抓取的调用方正等着这条事件：代码真的回传了才算抓取成功
+      if (forceCaptureResolver) {
+        const done = forceCaptureResolver;
+        forceCaptureResolver = null;
+        done(true);
+      }
+
+      // 抓到代码即判定发送成功：RPA 已经拿到网页生成的完整代码块，说明消息其实送达了
+      // （网页只是没回报 sent 事件）。此时不管之前发送状态如何——超时、被降级、
+      // 甚至已被判「全部失败」——都立刻拉回托管并自动编译，绝不能让代码到手却去跑旧产物。
+      // 只有用户手动暂停（autoRunArmed=false）才不理会网页代码。
+      if (this.mode !== "auto" && this.autoRunArmed) {
+        this.mode = "auto";
+        this.phase = "waiting";
+        this.sentSeen = true;
+        this.webGenerating = false;
+        this.captchaPending = false;
+        this.status = `收到网页代码（${p.bytes} B），已恢复托管，准备编译…`;
+        log.push(
+          "AGENT",
+          `收到网页代码（${(p.bytes / 1024).toFixed(1)} KB），判定发送成功，恢复托管并自动编译`,
+          "ok",
+        );
+      }
       if (this.mode !== "auto") {
-        // 托管未运行：代码不自动写盘，但放进中栏预览，用户可人工查看/手动构建
-        usePreviewStore().set(p.code, "网页抓取（未托管）");
+        // 托管未运行：代码不自动写盘，但已放进中栏预览，用户可人工查看/手动构建
         log.push("WEB", `收到网页代码（${(p.bytes / 1024).toFixed(1)} KB）已放入预览；未在托管中，未自动编译`, "warn");
         const project = useProjectStore();
         if (!project.root) {
@@ -1050,45 +1700,83 @@ export const useAgentStore = defineStore("agent", {
         }
         return;
       }
-      // 手动「强制扫描网页」是人工兜底：跳过静默判定与轮次限制，直接进入编译
-      if (p.source === "forced") {
-        if (useBuildStore().busy) {
-          usePreviewStore().set(p.code, "网页强制提取");
-          log.push("WEB", "已强制提取代码，但当前构建仍在进行，已放入预览", "warn");
+
+      // 手动「强制扫描网页」/ 超时全页兜底 / 生成中提前抓取：跳过静默判定与轮次限制，直接进入编译。
+      // 用户已出现「网页明明给了完整代码，平台却因为发送未确认/阶段不对而不编译」的情况，
+      // 所以这两类「已校验通过的完整代码」必须无条件进入编译流水线。
+      const forced = p.source === "forced" || p.source === "early";
+      if (!forced) {
+        if (!p.afterPrompt) {
+          log.push("WEB", "抓到的代码属于页面历史记录，仅更新预览，不触发编译", "warn");
           return;
         }
-        this.phase = "compiling";
-        this.extracting = true;
-        if (p.seq) this.acceptSeq = p.seq;
-        this.status = `已强制提取代码（${p.bytes} B），开始本地编译…`;
-        log.push("AGENT", `强制提取代码（${(p.bytes / 1024).toFixed(1)} KB），跳过等待直接编译`, "ok");
-        void this.applyCode(p.code).finally(() => {
-          this.extracting = false;
-        });
-        return;
+        if (this.acceptSeq > 0 && p.seq !== undefined && p.seq !== this.acceptSeq) {
+          log.push("WEB", `代码属于第 ${p.seq} 次提问（当前接受第 ${this.acceptSeq} 次），已忽略`, "warn");
+          return; // 串轮代码：用户在流程中重新提问后，上一轮的结果
+        }
+        if (this.phase !== "waiting") {
+          // 同一轮的重复抓取：只更新中栏，不重复编译
+          const sameTurn = p.seq === undefined || (this.acceptSeq > 0 && p.seq === this.acceptSeq);
+          if (sameTurn) {
+            log.push("WEB", `代码已更新到中栏，但当前阶段为 ${this.phase}，不重复触发编译`, "warn");
+            return;
+          }
+          // 网页后来补出了新一轮的正确代码（上一轮可能是旧代码/半截代码），
+          // 即使当前处于 success / failed / cooldown 也必须重新编译，
+          // 否则代码写进了 src，用户拿到的却还是旧产物。
+          log.push("AGENT", `检测到新一轮网页代码（第 ${p.seq} 次提问），重置阶段并重新编译`, "warn");
+          this.phase = "waiting";
+        }
+        if (this.reviewing) return; // 审查员阅读中，忽略重复抓取
+        // 辩论模式「先审后编」：预评审未达上限时，主脑代码先交审查员静态检阅
+        if (this.debateEnabled && this.preReviewRounds < PRE_REVIEW_MAX) {
+          void this.preReview(p.code, p.seq, p.bytes);
+          return;
+        }
       }
-      if (!p.afterPrompt) return; // 页面历史代码，忽略
-      if (this.acceptSeq > 0 && p.seq !== undefined && p.seq !== this.acceptSeq) {
-        log.push("WEB", `代码属于第 ${p.seq} 次提问（当前接受第 ${this.acceptSeq} 次），已忽略`, "warn");
-        return; // 串轮代码：用户在流程中重新提问后，上一轮的结果
-      }
-      if (this.phase !== "waiting") return; // 编译/测试/延时期间的旧代码，忽略
-      if (useBuildStore().busy) return;
-      if (this.reviewing) return; // 审查员阅读中，忽略重复抓取
 
-      // 辩论模式「先审后编」：预评审未达上限时，主脑代码先交审查员静态检阅
-      if (this.debateEnabled && this.preReviewRounds < PRE_REVIEW_MAX) {
-        void this.preReview(p.code, p.seq, p.bytes);
-        return;
-      }
-
+      // 【强制触发编译】旧构建/旧产物还占着流水线时先终止它（旧任务绝不能挡住新代码），
+      // 然后无条件进入编译。此前这里 busy 就直接 return，会导致「代码抓到却不编译」。
       this.phase = "compiling";
       this.extracting = true;
-      this.status = `第 ${this.round} 轮：收到代码（${p.bytes} B），正在写入并编译…`;
-      log.push("AGENT", `已抓取代码（${(p.bytes / 1024).toFixed(1)} KB），开始本地编译…`);
-      void this.applyCode(p.code).finally(() => {
-        this.extracting = false;
-      });
+      this.sentSeen = true;
+      this.webGenerating = false;
+      if (forced && p.seq) this.acceptSeq = p.seq;
+      this.status = forced
+        ? `已强制提取代码（${p.bytes} B），开始本地编译…`
+        : `第 ${this.round} 轮：收到代码（${p.bytes} B），正在写入并编译…`;
+      log.push("BUILD", "代码已就绪，开始自动编译…", "ok");
+      if (forced) {
+        log.push("AGENT", `强制提取代码（${(p.bytes / 1024).toFixed(1)} KB），跳过等待直接编译`, "ok");
+      } else {
+        log.push("AGENT", `已抓取代码（${(p.bytes / 1024).toFixed(1)} KB），开始本地编译…`);
+      }
+      void (async () => {
+        try {
+          if (!(await this.waitBuildIdle(3000))) {
+            log.push("BUILD", "旧构建仍在运行（已尝试终止），本轮代码保留在中栏，稍后可手动构建", "warn");
+            this.phase = "waiting";
+            return;
+          }
+          await this.applyCode(p.code);
+        } finally {
+          this.extracting = false;
+        }
+      })();
+    },
+
+    /** 等旧构建退出流水线：有旧任务先终止，最多等 ms 毫秒，避免「旧产物占线挡住新代码」 */
+    async waitBuildIdle(ms = 3000): Promise<boolean> {
+      const build = useBuildStore();
+      if (!build.busy) return true;
+      useLogStore().push("BUILD", "检测到进行中的旧构建，先终止它再编译本轮代码…", "warn");
+      void build.cancel();
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (!build.busy) return true;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return !build.busy;
     },
 
     /** 网页桥接状态（ready / sent / captured / capture-aborted 等） */
@@ -1118,6 +1806,17 @@ export const useAgentStore = defineStore("agent", {
         if (this.status.startsWith("等待登录")) this.status = "待命：在右侧网页提问即可开始";
         return;
       }
+      if (p.stage === "login-loading") {
+        // 没输入框也没登录按钮：页面加载中或结构变异，只记 warn，不判未登录
+        log.push("WEB", p.message || "网页加载中…", "warn");
+        return;
+      }
+      if (p.stage === "adapter-miss") {
+        // 站点域名迁移（如千问 tongyi.aliyun.com → qianwen.com）后 hosts 未更新：
+        // 桥接已退到通用识别，这里明确提示，避免像「无故降级切站」一样难排查
+        log.push("WEB", p.message || "当前网页未匹配到站点适配器，已改用通用识别", "warn");
+        return;
+      }
       if (p.stage === "reply-selector-missing") {
         log.push("WEB", p.message || "[WARN] 未找到回复选择器，启用全页扫描", "warn");
         return;
@@ -1132,11 +1831,22 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (p.stage === "text-growth") {
-        log.push("WEB", p.message || "网页文本持续增长");
+        // 只要网页有新元素 / 文本增长，就视为「已发送，正在生成」：
+        // 立刻标记成功并持续续命 45 秒超时，绝不在网页明明在生成时切站
+        this.sentSeen = true;
+        this.webGenerating = true;
+        if (this.sentAt === 0) this.sentAt = Date.now();
+        log.push("WEB", p.message || "网页正在生成（检测到新内容）");
         return;
       }
       if (p.stage === "rpa-quiet") {
         log.push("WEB", p.message || "[RPA] 网页静默 3 秒，判定输出结束。");
+        return;
+      }
+      if (p.stage === "early-capture") {
+        // 网页还在写说明文字，但本轮完整代码块已出现：桥接不等静默直接回传
+        log.push("WEB", p.message || "[RPA] 已抓取到完整代码块，立即回传编译", "ok");
+        this.status = `第 ${this.round} 轮：网页已生成完整代码，正在回传编译…`;
         return;
       }
       if (p.stage === "code-incomplete") {
@@ -1148,9 +1858,21 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "已捕获网页代码", "ok");
         return;
       }
+      if (p.stage === "capture-system-prompt") {
+        // 抓到了输入框里的系统提示词（不是 AI 回复）：丢弃，绝不送去编译
+        log.push("WEB", p.message || "[ERROR] 抓取到了系统提示词，已丢弃", "err");
+        return;
+      }
       if (p.stage === "capture-empty") {
         // 桥接还在内部重试：这里只提示，不做判定
         log.push("WEB", p.message || "未提取到代码块，继续等待", "warn");
+        return;
+      }
+      if (p.stage === "reply-timeout") {
+        // 45 秒内网页一点新内容都没有（不是「生成中抓不到」，那种情况会被 text-growth 续命）：
+        // 回传纠正指令重试一轮，达到轮次上限才停，不在生成期间切站
+        log.push("WEB", p.message || "网页 45 秒无响应，未抓到代码", "err");
+        if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
         return;
       }
       if (p.stage === "capture-aborted") {
@@ -1164,12 +1886,38 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (p.stage === "first-token") {
+        // 网页开始输出 = 消息已经被接受：直接判「已发送，正在生成」，不等网页自己的 sent 回调
+        this.sentSeen = true;
+        this.webGenerating = true;
+        this.status = `第 ${this.round} 轮：网页已开始生成，等待抓码…`;
         if (this.sentAt > 0) {
           const ms = Date.now() - this.sentAt;
           log.push("WEB", `网页开始输出，首字延迟 ${ms}ms`);
           this.sentAt = 0;
           void this.recordStat("latency", ms);
+        } else {
+          log.push("WEB", p.message || "网页开始输出");
         }
+        return;
+      }
+      // 拟人化节奏：注入后停顿 → 点击发送 → 再停顿，让用户看清过程并降低风控
+      if (p.stage === "inject-pre") {
+        log.push("WEB", p.message || "正在注入需求，准备发送...");
+        // 文本已确认填进输入框（桥接成功注入后才会报 inject-pre 的前置状态）
+        this.scheduleSendBackstop();
+        return;
+      }
+      // 已确认填入：给用户一个明确反馈（此前该状态不落日志，看起来像「没填进去」）
+      if (p.stage === "filled") {
+        log.push("WEB", p.message || "已填入提示词，准备点击发送");
+        return;
+      }
+      if (p.stage === "click-send") {
+        log.push("WEB", p.message || "点击发送完成，等待 AI 响应...");
+        return;
+      }
+      if (p.stage === "part-cooldown") {
+        log.push("SYS", p.message || "休息 2 秒后发送下一段...");
         return;
       }
       if (p.stage === "sending-part") {
@@ -1204,14 +1952,54 @@ export const useAgentStore = defineStore("agent", {
         if (p.seq) this.acceptSeq = p.seq; // 平台代发成功：同步桥接侧的提问序号
         this.sentSeen = true;
         this.sentAt = Date.now();
+        this.webGenerating = false; // 已确认发送，生成标记交给后续 thinking 重新置位
         // 分段发送期间由 sending-part 统一反馈，避免每段重复刷「已发送」
         if (this.partTotal === 0) log.push("WEB", "已发送提示词，网页正在生成…");
+      } else if (p.stage === "chat-entry") {
+        // 桥接尝试点击「日常/新建对话」进入聊天界面：只记录，不判失败
+        log.push("WEB", p.message || "尝试进入对话界面…", "warn");
+      } else if (p.stage === "captcha-detected") {
+        // 人工接管：网页已暂停自动操作，右侧浮层提示用户手动完成，平台不切站、不判失败
+        this.captchaPending = true;
+        log.push("WEB", p.message || "检测到网页安全验证，已暂停自动操作", "warn");
+        useToastStore().push("⚠️ 检测到安全验证：请在右侧网页手动完成，完成后点「我已完成」继续。");
+      } else if (p.stage === "captcha-resolved") {
+        this.captchaPending = false;
+        log.push("WEB", p.message || "已确认完成验证，恢复自动发送", "ok");
+        useToastStore().push("✅ 验证已完成，平台已恢复自动发送。");
+      } else if (p.stage === "captcha-timeout") {
+        this.captchaPending = false;
+        log.push("WEB", p.message || "验证码等待超时", "warn");
+      } else if (p.stage === "thinking") {
+        // AI 正在思考/生成：消息已送达，绝不切走，耐心等待
+        this.webGenerating = true;
+        this.sentSeen = true;
+        log.push("WEB", p.message || "网页正在生成回复…", "info");
+      } else if (p.stage === "generating") {
+        // AI 还在生成上一轮：安全锁等待，不注入新需求
+        this.webGenerating = true;
+        log.push("WEB", p.message || "网页仍在生成上一个任务，等待中…", "info");
+      } else if (p.stage === "inject-retry") {
+        // 注入后 500ms 复查为空：说明网页框架把文本抹掉了，桥接正在重塞
+        log.push("WEB", p.message || "网页未接收注入文本，正在重试…", "warn");
+      } else if (p.stage === "inject-realpaste") {
+        // 重塞仍失败：桥接请求 OS 级真实粘贴兜底
+        log.push("WEB", p.message || "网页忽略 JS 注入，正在改用系统级真实粘贴…", "warn");
+      } else if (p.stage === "inject-failed") {
+        // 重试后输入框依然为空：如实报错，绝不当成「已发送」（否则会白等超时再切站）
+        this.lastWebStatus = "inject-failed";
+        log.push("WEB", p.message || "注入失败：网页未接收文本", "err");
+      } else if (p.stage === "bridge-missing") {
+        // 站点导航后桥接脚本丢失：消息根本没送达网页，立刻报错并触发重新注入
+        this.lastWebStatus = "bridge-missing";
+        log.push("WEB", p.message || "网页桥接未注入，消息未送达网页", "err");
       } else if (p.stage === "input-missing" || p.stage === "send-failed") {
+        this.lastWebStatus = p.stage; // 区分「找不到输入框」与「文本已注入但发不出」
         log.push("WEB", p.message || "网页输入框不可用", "err");
         if (this.mode === "auto") {
-          // 仍在自动路由顺延中：不中断，让下一个站点继续尝试
-          if (this.routing && this.apiFallbackEnabled) {
-            log.push("WEB", "当前站点不可用，继续顺延下一个模型", "warn");
+          // 路由顺延过程中：不触发 stop / 自愈 / API 兜底，统一交给循环里的熔断计数器处理，
+          // 避免 stop("failed") 与循环 continue 互相打架造成状态混乱
+          if (this.routing) {
             return;
           }
           // RPA 自愈：每站点每类一次；成功则原地恢复，失败/已试过走原有兜底
@@ -1322,6 +2110,13 @@ export const useAgentStore = defineStore("agent", {
         if (!out) {
           this.stop("failed", "编译成功但未找到产物");
           return;
+        }
+        // 编译通过：重置连续失败计数与报错签名（熔断状态归零）
+        this.compileFailCount = 0;
+        this.lastErrorSignature = "";
+        // 专家救场成功补一条高亮日志
+        if (this.modelId === "api-expert") {
+          useLogStore().push("AGENT", "✅ 专家介入成功，编译通过！", "ok");
         }
         // H5→APK 产物无法在 Windows 上运行探针/逻辑测试，打包成功即判定成功
         if (useSkillsStore().language === "html") {
@@ -1473,6 +2268,7 @@ export const useAgentStore = defineStore("agent", {
       }
       this.taskHadFail = true;
       void this.recordStat("compile_fail");
+      this.compileFailCount += 1;
 
       const err = this.collectErrors();
       // collectErrors 对极短错误（或 build.done.error 只有码）可能返回空，
@@ -1518,15 +2314,24 @@ export const useAgentStore = defineStore("agent", {
             // 切换后用原始需求重新走一轮路由
             void buildProtocol(this.originalRequirement, webchat.currentSite)
               .then((prompt) => {
+                if (!this.guardWebRequest()) return { ok: false };
                 this.pendingPrompt = prompt;
                 return api.sendWebPrompt(prompt);
               })
-              .then((ok) => {
-                if (!ok) log.push("SYS", "切换后发送需求失败", "err");
+              .then((r) => {
+                if (!r.ok) log.push("SYS", "切换后发送需求失败", "err");
               });
             return;
           }
         }
+      }
+
+      // 专家救场：网页 AI 连续修复 2 次仍失败，或代码被判定为截断/乱码 → 呼叫副脑 API 全量重写
+      // 救场优先级高于辩论和普通重试：实习生不行，立刻换正式员工
+      if (!this.rescueUsed && (this.compileFailCount >= 2 || isTruncated)) {
+        const rescued = await this.rescueWithApi(detail);
+        if (rescued) return; // 专家代码已落盘编译，等下一轮构建结果
+        // 救场失败（未启用 API / API 挂了）：继续走网页 AI 重试或最终熔断
       }
 
       // 多智体辩论：先请审查员（副大脑网关上的审查员模型）看一遍代码 + 报错，
@@ -1626,6 +2431,45 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
+    /** 对话框「模型」菜单："" = 自动路由；其余为手动指定的网页站点 id（持久化） */
+    pinSite(siteId: string) {
+      this.pinnedSite = siteId;
+      localStorage.setItem(PIN_SITE_KEY, siteId);
+      useLogStore().push(
+        "ROUTER",
+        siteId ? `模型已手动指定：${siteId}（下次发送将跳过智能路由）` : "模型已切回自动路由",
+        "ok",
+      );
+    },
+
+    /**
+     * 切换意图模式（持久化）：
+     * 进入闲聊模式时自动把右侧网页切到豆包（语音/聊天体验最好）并展开右栏，
+     * 发送链路不再抓码、不再编译；切回开发模式恢复全自动流水线。
+     */
+    async setIntentMode(mode: IntentMode) {
+      if (this.intentMode === mode) return;
+      this.intentMode = mode;
+      try {
+        localStorage.setItem(INTENT_KEY, mode);
+      } catch {
+        // 写不进本地记忆不影响本次生效
+      }
+      const log = useLogStore();
+      const webchat = useWebchatStore();
+      if (mode === "chat") {
+        log.push("SYS", "已切换到闲聊模式：只聊天，不抓码、不编译（固定走豆包）", "ok");
+        if (webchat.sites.some((s) => s.id === "doubao") && webchat.currentSite !== "doubao") {
+          const err = await webchat.switchSite("doubao");
+          if (err) log.push("SYS", `切换豆包失败：${err}`, "err");
+        }
+        // 闲聊必须看得到豆包网页：右栏折叠时自动展开
+        if (webchat.collapsed) await webchat.toggleCollapse();
+      } else {
+        log.push("SYS", "已切换到开发模式：收码 → 编译 → 测试 全自动流水线", "ok");
+      }
+    },
+
     /** 中栏 ⚔️ 辩论模式开关：立即生效并跨会话持久化 */
     toggleDebate() {
       this.debateUiOn = !this.debateUiOn;
@@ -1634,8 +2478,8 @@ export const useAgentStore = defineStore("agent", {
       useLogStore().push(
         "DEBATE",
         this.debateUiOn
-          ? "⚔️ 辩论模式已开启：主脑代码先交审查员检阅，通过后才编译"
-          : "辩论模式已关闭：恢复生成后直接编译",
+          ? "⚔️ 华山论剑已开启：主脑代码先交审查员检阅，通过后才编译"
+          : "华山论剑已关闭：恢复生成后直接编译",
         this.debateUiOn ? "ok" : "info",
       );
     },
@@ -1774,9 +2618,19 @@ export const useAgentStore = defineStore("agent", {
     /** 统一的失败回传入口：短报错原样发，长报错才压缩，然后套模板 */
     async retryWith(detail: string) {
       const log = useLogStore();
+      // 罢工检测：取首个非空行前 80 字符作为报错签名，连续两次相同 → 判定网页 AI 在胡写
+      const sig = detail.split("\n").find((l) => l.trim())?.trim().slice(0, 80) ?? detail.slice(0, 80);
+      const isStrike = !!this.lastErrorSignature && this.lastErrorSignature === sig;
+      this.lastErrorSignature = sig;
+      if (isStrike) {
+        log.push("AGENT", "⚠ 网页 AI 连续两次输出相同的错误代码，判定为「外包员工罢工」", "warn");
+      }
       if (this.round >= this.maxRounds) {
-        log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，自动托管停止`, "err");
-        this.stop("failed", `已重试 ${this.maxRounds} 轮仍未成功，自动托管停止`);
+        const finalMsg = "❌ 构建彻底失败，任务已中止。AI 已尽力，请手动修改代码。";
+        log.push("SYS", `已重试 ${this.maxRounds} 轮（含专家救场）仍未成功，触发硬性熔断`, "err");
+        log.push("SYS", finalMsg, "err");
+        useToastStore().push(finalMsg, 8000);
+        this.stop("failed", finalMsg);
         return;
       }
       this.round += 1;
@@ -1889,6 +2743,7 @@ export const useAgentStore = defineStore("agent", {
 
     async sendRepair(prompt: string) {
       if (this.mode !== "auto") return;
+      if (!this.guardWebRequest()) return;
       this.phase = "waiting";
       this.status = `第 ${this.round} 轮：正在向网页发送修复指令…`;
       try {
@@ -1944,6 +2799,7 @@ export const useAgentStore = defineStore("agent", {
           // 输入框失效意味着原提示词未送达：自愈后重发同一条
           const prompt = this.pendingPrompt;
           this.pendingPrompt = "";
+          if (!this.guardWebRequest()) return true;
           this.phase = "waiting";
           this.status = `第 ${this.round} 轮：自愈完成，已重新发送，等待网页输出…`;
           await api.sendWebPrompt(prompt);
@@ -1985,6 +2841,9 @@ export const useAgentStore = defineStore("agent", {
     stop(phase: AgentPhase, status: string) {
       this.stopTimers();
       this.mode = "manual";
+      // 只有「任务成功」或「用户主动取消」才算本轮托管真正结束；
+      // failed 只是当前轮失败，网页可能仍在生成代码，抓到后仍要恢复托管并编译。
+      if (phase === "success" || phase === "paused") this.autoRunArmed = false;
       this.phase = phase;
       this.countdown = 0;
       this.status = status;

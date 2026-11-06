@@ -25,6 +25,10 @@ export interface WebSiteInfo {
   voicePreferred: boolean;
   url: string;
   hosts: string[];
+  /** 网页加载就绪等待超时（毫秒）：千问等慢站点首次启动需要更长时间 */
+  readyTimeoutMs: number;
+  /** 发送提示词后等待「已发送」确认的超时（毫秒）：滑块验证场景需要更长等待 */
+  sendTimeoutMs: number;
 }
 
 export interface WebSitesPayload {
@@ -62,6 +66,25 @@ export interface DebateConfig {
   maxRounds: number;
 }
 
+/** 一个 OpenAI 兼容网关配置（providers.json 数组中的一项） */
+export interface Provider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  /** 云端网关的 Bearer Key；本地免 Key 服务留空 */
+  apiKey: string;
+  model: string;
+}
+
+/** 模型列表拉取结果：ok=false 时仅作为提示，仍允许手动填写模型名 */
+export interface GatewayModels {
+  ok: boolean;
+  models: string[];
+  message: string;
+  /** 实际请求的 /models 地址，便于排查 */
+  endpoint: string;
+}
+
 /** 副大脑（本地 OpenAI 兼容网关）配置 */
 export interface BrainConfig {
   enabled: boolean;
@@ -78,6 +101,10 @@ export interface BrainConfig {
   apiFallback: ApiFallbackConfig;
   /** 多智体辩论（编译失败时引入审查员） */
   debate: DebateConfig;
+  /** 多供应商网关（持久化在 providers.json） */
+  providers: Provider[];
+  /** 当前激活的 Provider id */
+  activeProviderId: string;
 }
 
 /** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */
@@ -239,6 +266,23 @@ export interface SkillMeta {
   version: string;
   /** 是否为 zip 技能包安装（skills/<id>/ 目录） */
   packaged: boolean;
+  /** 角色身份（如「资深 C++ 工程师」；散装 md / 旧技能包为空串 = 普通技能） */
+  role: string;
+  /** 工作流 SOP（如「1.分析需求 -> 2.设计结构 -> 3.输出代码」） */
+  workflow: string;
+  /** 交付标准（修复闭环会带回给 AI；散装 md / 旧技能包为空串） */
+  successMetrics: string;
+}
+
+/** Gitee 技能仓库条目（技能发现弹窗使用） */
+export interface GiteeSkillRepo {
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  stars: number;
+  updatedAt: string;
+  htmlUrl: string;
 }
 
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
@@ -246,6 +290,16 @@ export interface SelectFilesResult {
   files: string[];
   usedBrain: boolean;
   note?: string;
+}
+
+/** 一键发布配置（存 %APPDATA%/WebToExe/publish.json） */
+export interface PublishConfig {
+  /** 平台：gitee | github */
+  platform: string;
+  /** 私人访问令牌 */
+  token: string;
+  /** 默认发布仓库，格式 owner/name */
+  repo: string;
 }
 
 export const api = {
@@ -291,6 +345,12 @@ export const api = {
     invoke<SkillMeta>("install_skill_package", { zipPath }),
   /** 卸载技能：删除技能包目录或散装 md（内置技能不可卸载） */
   uninstallSkill: (name: string) => invoke<void>("uninstall_skill", { name }),
+  /** Gitee 技能搜索：query 为空时后端默认搜 WebToExe-Skill */
+  searchGiteeSkills: (query: string) =>
+    invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
+  /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
+  installSkillFromGitee: (owner: string, repo: string) =>
+    invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),
@@ -338,6 +398,13 @@ export const api = {
   /** 把 dist/ 下的 APK 一键安装到已连接手机 */
   adbInstall: (root: string, path: string) =>
     invoke<{ ok: boolean; output: string }>("adb_install", { root, path }),
+
+  // ---- 一键发布（Gitee / GitHub Release）----
+  getPublishConfig: () => invoke<PublishConfig>("get_publish_config"),
+  savePublishConfig: (cfg: PublishConfig) => invoke<PublishConfig>("save_publish_config", { cfg }),
+  /** 创建 Release 并上传附件；进度走 publish://log 事件，返回 Release 网页链接 */
+  publishRelease: (tagName: string, title: string, notes: string, filePath: string) =>
+    invoke<{ ok: boolean; url: string }>("publish_release", { tagName, title, notes, filePath }),
   /** 弹出系统「另存为」对话框，把编译产物复制到用户选择的位置 */
   saveOutputAs: (path: string) =>
     invoke<{ saved: boolean; path: string | null }>("save_output_as", { path }),
@@ -393,12 +460,23 @@ export const api = {
       width,
       height,
     }),
-  /** 仅更新子 Webview 矩形（右栏缩放时调用） */
+  /** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的实际逻辑尺寸，用于判断是否真正落地 */
   setWebChatBounds: (x: number, y: number, width: number, height: number) =>
-    invoke<{ ok: boolean; mounted: boolean }>("set_web_chat_bounds", { x, y, width, height }),
+    invoke<{ ok: boolean; mounted: boolean; width?: number; height?: number }>("set_web_chat_bounds", {
+      x,
+      y,
+      width,
+      height,
+    }),
   /** 显示/隐藏子 Webview（打开弹窗或离开工作台时隐藏，页面状态保留） */
   setWebChatVisible: (visible: boolean) =>
     invoke<{ ok: boolean; mounted: boolean; visible?: boolean }>("set_web_chat_visible", { visible }),
+  /** 刷新右侧 AI 网页（内容空白/半截时手动重载） */
+  reloadWebChat: () => invoke<{ ok: boolean; mounted: boolean }>("reload_web_chat"),
+  /** 强制重新注入网页桥接脚本（不清空对话），RPA 选择器失效时一键救场 */
+  reinjectWebBridge: () => invoke<{ ok: boolean; mounted: boolean; error?: string }>("reinject_web_bridge"),
+  /** 降级切站前清空网页输入框（防止上一个站点的残留文本） */
+  clearWebInput: () => invoke<{ ok: boolean; mounted: boolean; error?: string }>("clear_web_input"),
   sendWebPrompt: (text: string) =>
     invoke<{ ok: boolean; mode?: "direct" | "file"; chars?: number; parts?: number; file?: string }>(
       "send_web_prompt",
@@ -406,6 +484,8 @@ export const api = {
     ),
   /** 截图转代码：弹出文件对话框选择本地图片；取消返回 null */
   pickImage: () => invoke<string | null>("pick_image"),
+  /** 一键截屏：截取全屏并返回临时 PNG 路径 + 缩略图 dataURL */
+  captureScreen: () => invoke<{ path: string; preview: string }>("capture_screen"),
   /** 截图转代码：把本地图片经 RPA 注入网页附件框并自动发送指令 */
   sendWebImage: (imagePath: string, prompt?: string) =>
     invoke<{ ok: boolean; fileName: string; bytes: number }>("send_web_image", {
@@ -433,6 +513,11 @@ export const api = {
   /** 向前端子 Webview 注入任意 JS（主题 CSS 注入、bridge 方法调用等） */
   execWebviewScript: (script: string) =>
     invoke<{ ok: boolean; mounted: boolean; error?: string }>("exec_webview_script", { script }),
+  /** 反自动化兜底：在指定逻辑坐标注入 OS 级真实输入（点击聚焦 + 回车键） */
+  injectRealEnter: (x: number, y: number) => invoke<{ ok: boolean }>("inject_real_enter", { x, y }),
+  /** 终极兜底：OS 级真实粘贴（写系统剪贴板 + 真实点击输入框 + Ctrl+V） */
+  injectRealPaste: (x: number, y: number, text: string) =>
+    invoke<{ ok: boolean }>("inject_real_paste", { x, y, text }),
   /** 自愈：副脑 API 根据 DOM 推导新选择器并落盘覆盖 */
   healSelector: (siteId: string, kind: "input" | "reply", dom: string) =>
     invoke<{ newSelector: string; oldSelector: string }>("heal_selector", { siteId, kind, dom }),
@@ -451,6 +536,9 @@ export const api = {
   /** 测试副大脑连通性：不抛错，用 ok=false + message 表示失败 */
   testBrainConnection: (config: BrainConfig) =>
     invoke<BrainConnection>("test_brain_connection", { config }),
+  /** 拉取网关模型列表（GET {baseUrl}/models）；404 时返回 ok=false 的温和提示 */
+  fetchGatewayModels: (baseUrl: string, apiKey: string) =>
+    invoke<GatewayModels>("fetch_gateway_models", { baseUrl, apiKey }),
   getModelStats: () => invoke<ModelStats>("get_model_stats"),
   /** 模型排名（交叉审查选备选模型、战绩排序共用） */
   getModelRank: () => invoke<ModelRankEntry[]>("get_model_rank"),
@@ -476,6 +564,8 @@ export const api = {
   routePrompt: (requirement: string) =>
     invoke<RouteResult>("route_prompt", { requirement }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
+  /** 切换窗口/任务栏图标：true=儿童模式（粉紫魔法猫），false=正常模式（蓝色 W） */
+  setAppIcon: (isKid: boolean) => invoke<{ ok: boolean }>("set_app_icon", { isKid }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),

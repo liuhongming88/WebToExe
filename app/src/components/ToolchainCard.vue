@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { api, errMsg } from "../api/invoke";
 import { useToolchainStore } from "../stores/toolchain";
 
@@ -7,6 +7,14 @@ const store = useToolchainStore();
 const uninstallMsg = ref("");
 /** toolchains 目录实际占用（字节）：卸载提示弹窗要展示释放空间 */
 const toolchainBytes = ref(0);
+
+/** 系统已装 MinGW 时 version 形如 "system (g++.exe ...)" */
+const isSystem = computed(() => (store.info.version ?? "").startsWith("system"));
+const versionLabel = computed(() => {
+  const v = store.info.version;
+  if (!v) return "MinGW-w64 C++17";
+  return isSystem.value ? `系统 MinGW（${v.replace(/^system\s*\(?\s*/, "").replace(/\)$/, "")}）` : `MinGW-w64 C++17 v${v}`;
+});
 
 function sizeText(bytes: number): string {
   if (!bytes) return "未知大小";
@@ -58,7 +66,7 @@ const stageText: Record<string, string> = {
 <template>
   <div class="card">
     <div class="head">
-      <span class="name">{{ store.info.version ? `MinGW-w64 C++17 v${store.info.version}` : "MinGW-w64 C++17" }}</span>
+      <span class="name">{{ versionLabel }}</span>
       <span class="state" :class="store.info.state">{{ store.info.state }}</span>
     </div>
 
@@ -66,7 +74,7 @@ const stageText: Record<string, string> = {
       首次编译需要下载 MinGW-w64 工具链（约 45MB），下载后自动挂载，仅需一次。
     </div>
     <div v-if="store.info.state === 'ready'" class="hint">
-      已安装：{{ store.info.installPath }}
+      {{ isSystem ? '使用系统已装：' : '已安装：' }}{{ store.info.installPath }}
     </div>
     <div v-if="store.info.state === 'error'" class="hint err">
       {{ store.info.error }}
@@ -84,13 +92,16 @@ const stageText: Record<string, string> = {
     </div>
 
     <template v-else-if="store.info.state === 'ready'">
-      <div class="ready-actions">
+      <div v-if="!isSystem" class="ready-actions">
         <button class="btn uninstall" :disabled="store.uninstalling" @click="uninstall">
           {{ store.uninstalling ? "卸载中…" : "卸载工具链" }}
         </button>
         <span v-if="toolchainBytes > 0" class="hint danger-hint">
           卸载后将释放约 {{ sizeText(toolchainBytes) }}，下次编译需重新下载
         </span>
+      </div>
+      <div v-else class="ready-actions">
+        <span class="hint">已识别到你系统里装的 MinGW，直接复用，无需下载。</span>
       </div>
       <span v-if="uninstallMsg" class="hint err">{{ uninstallMsg }}</span>
     </template>

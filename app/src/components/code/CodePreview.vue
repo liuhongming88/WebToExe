@@ -1,51 +1,59 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-// Monaco 按需引入：editor.api 自带 standalone 编辑器与全部内联样式，
-// 再补 Ctrl+F 查找与 C++/Python 高亮；避免全量 monaco-editor 拖入 90+ 语言与 ts/css/html worker
-import * as monaco from "monaco-editor/editor/editor.api";
-import "monaco-editor/editor/contrib/find/browser/findController";
-import "monaco-editor/languages/definitions/cpp/register";
-import "monaco-editor/languages/definitions/python/register";
+// Monaco 按需 + 懒加载：type-only 引入不进 bundle，真正的 monaco 代码在编辑器
+// 首次挂载时才动态加载——把 3MB+ 的编辑器代码从首屏 chunk 里拆出去（vite 分包警告）。
+// editor.api 自带 standalone 编辑器与全部内联样式，再补 Ctrl+F 查找与 C++/Python 高亮。
+import type * as Monaco from "monaco-editor/editor/editor.api";
 import editorWorker from "monaco-editor/editor/editor.worker?worker";
-import { api, errMsg, type Artifact } from "../../api/invoke";
+import { api, errMsg, type HistoryMeta } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
-import { useIngestStore } from "../../stores/ingest";
 import { useLogStore } from "../../stores/log";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
+import { useThemeStore } from "../../stores/theme";
 
 // Monaco worker：本应用只用 C++/Python 语法高亮，一个 editorWorker 即可
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
 
+/** monaco 运行时对象：loadMonaco() 完成后才有值；之前的一切调用都要判空 */
+let monaco: typeof Monaco | null = null;
+let monacoLoading: Promise<typeof Monaco> | null = null;
+/** 懒加载 monaco（幂等）：editor.api + Ctrl+F 查找 + C++/Python 语法高亮 */
+function loadMonaco(): Promise<typeof Monaco> {
+  if (monaco) return Promise.resolve(monaco);
+  if (!monacoLoading) {
+    monacoLoading = Promise.all([
+      import("monaco-editor/editor/editor.api"),
+      import("monaco-editor/editor/contrib/find/browser/findController"),
+      import("monaco-editor/languages/definitions/cpp/register"),
+      import("monaco-editor/languages/definitions/python/register"),
+    ]).then(([api]) => (monaco = api));
+  }
+  return monacoLoading;
+}
+
 const preview = usePreviewStore();
 const project = useProjectStore();
 const build = useBuildStore();
-const ingest = useIngestStore();
 const agent = useAgentStore();
 const log = useLogStore();
 const skills = useSkillsStore();
-const busy = ref(false);
-/** 「⋯ 更多」弹窗：把低频操作收起来，避免中栏标题栏被按钮挤到换行 */
-const moreOpen = ref(false);
-function runMenu(fn: () => void | Promise<void>) {
-  moreOpen.value = false;
-  void fn();
-}
-function onDocClick() {
-  if (moreOpen.value) moreOpen.value = false;
-}
+const theme = useThemeStore();
+/** Monaco 主题跟随平台深浅色：深色用 vs-dark，浅色用 vs（白底），否则中栏永远是一块黑色 */
+const monacoTheme = () => (theme.isDark ? "vs-dark" : "vs");
 
-const lines = computed(() => (preview.code ? preview.code.split("\n") : []));
 /** Diff 补丁新增行（trim 后比对）：命中的行做绿色高亮 */
 const patchLines = computed(() => new Set((preview.patch?.addedLines ?? []).map((l) => l.trim())));
 
 // ---------- Monaco 编辑器（中栏代码可编辑，💾 保存并构建 直接写盘编译） ----------
 const editorEl = ref<HTMLDivElement | null>(null);
-let editor: monaco.editor.IStandaloneCodeEditor | null = null;
-let decorations: monaco.editor.IEditorDecorationsCollection | null = null;
+let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
+let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
+/** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
+const editorLoading = ref(true);
 
 function monacoLanguage(): string {
   if (skills.language === "python") return "python";
@@ -55,7 +63,7 @@ function monacoLanguage(): string {
 
 /** Diff 补丁绿色高亮：逐行比对 patch.addedLines */
 function syncDecorations() {
-  if (!editor || !decorations) return;
+  if (!editor || !decorations || !monaco) return;
   const model = editor.getModel();
   if (!model) return;
   const patched = patchLines.value;
@@ -63,7 +71,7 @@ function syncDecorations() {
     decorations.clear();
     return;
   }
-  const ranges: monaco.editor.IModelDeltaDecoration[] = [];
+  const ranges: Monaco.editor.IModelDeltaDecoration[] = [];
   for (let i = 1; i <= model.getLineCount(); i++) {
     if (patched.has(model.getLineContent(i).trim())) {
       ranges.push({
@@ -107,169 +115,70 @@ async function saveAndBuild() {
   }
 }
 
-/** 手动兜底：直接读系统剪贴板 → 提取代码 → 写盘并构建 */
-async function fromClipboard() {
-  if (busy.value || build.busy) return;
-  if (!project.root) {
-    log.push("SYS", "请先选择项目目录，再读取剪贴板代码", "err");
-    return;
-  }
-  busy.value = true;
-  try {
-    const r = await api.readClipboardCode();
-    log.push("WEB", `已从剪贴板读取代码（${(r.bytes / 1024).toFixed(1)} KB），写入并开始构建…`, "ok");
-    // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
-    if (agent.auto) agent.pause();
-    const msg = await ingest.apply(r.code, "剪贴板");
-    const written = msg.startsWith("已写入") || msg.startsWith("已应用补丁");
-    log.push(written ? "BUILD" : "SYS", msg, written ? "ok" : "err");
-  } catch (e) {
-    log.push("SYS", `读取剪贴板失败：${errMsg(e)}`, "err");
-  } finally {
-    busy.value = false;
-  }
-}
+// ---------- 磁盘历史版本：一键回滚到写入前的自动备份 ----------
+const historyOpen = ref(false);
+const historyLoading = ref(false);
+const historyList = ref<HistoryMeta[]>([]);
+const restoringId = ref("");
 
-/** 一键回滚：恢复到最近一次写入前的历史版本（写入时代理已自动备份） */
-async function rollback() {
-  if (busy.value || build.busy) return;
-  if (!project.root) {
-    log.push("SYS", "请先选择项目目录，再回滚历史版本", "err");
-    return;
-  }
-  busy.value = true;
-  try {
-    const list = await api.listCodeHistory(project.root);
-    if (!list.length) {
-      log.push("SYS", "没有可回滚的历史版本：每次写入代码前平台会自动备份，写入一次后即可回滚", "warn");
-      return;
-    }
-    const latest = list[0];
-    const r = await api.restoreCodeHistory(project.root, latest.id);
-    log.push("SYS", `↩ 已回滚到「${latest.label}」（${r.files.length} 个文件写回 src/）`, "ok");
-    // 回滚后刷新中栏预览与顶栏项目状态
-    const bundle = await api.readProjectSources(project.root);
-    const main = bundle.files.find((f) => /(^|\/)main\.(cpp|cc|cxx)$/.test(f.path)) ?? bundle.files[0];
-    if (main) preview.set(main.code, `回滚 · ${latest.label}`);
-    await project.validate();
-  } catch (e) {
-    log.push("SYS", `回滚失败：${errMsg(e)}`, "err");
-  } finally {
-    busy.value = false;
-  }
-}
-
-/** 手动兜底：让桥接立即全页扫描 pre/code，取最底部代码块回传 */
-async function scanWeb() {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    await api.forceExtractWebCode();
-    log.push("WEB", "已请求强制扫描当前网页，等待桥接回传代码…");
-  } catch (e) {
-    log.push("SYS", `强制扫描失败：${errMsg(e)}`, "err");
-  } finally {
-    busy.value = false;
-  }
-}
-
-// ---------- 构建产物 ----------
-const tab = ref<"code" | "artifacts">("code");
-const artifacts = ref<Artifact[]>([]);
-const loadingArtifacts = ref(false);
-
-async function refreshArtifacts() {
-  if (!project.root) {
-    artifacts.value = [];
-    return;
-  }
-  loadingArtifacts.value = true;
-  try {
-    artifacts.value = await api.listArtifacts(project.root);
-  } catch (e) {
-    log.push("SYS", `读取构建产物失败：${errMsg(e)}`, "err");
-  } finally {
-    loadingArtifacts.value = false;
-  }
-}
-
-function switchTab(next: "code" | "artifacts") {
-  tab.value = next;
-  if (next === "artifacts") void refreshArtifacts();
-}
-
-async function runArtifact(a: Artifact) {
-  if (!project.root) return;
-  try {
-    await api.runArtifact(project.root, a.path);
-    log.push("BUILD", `▶ 已启动 ${a.name}`, "ok");
-  } catch (e) {
-    log.push("SYS", `启动产物失败：${errMsg(e)}`, "err");
-  }
-}
-
-/** 📲 一键安装 APK：先 adb devices 检测手机，再 adb install -r，全程进左侧日志 */
-const installing = ref("");
-async function installApk(a: Artifact) {
-  if (!project.root || installing.value) return;
-  installing.value = a.path;
-  try {
-    log.push("BUILD", `📲 正在检测手机连接（adb devices）…`);
-    const status = await api.adbCheck();
-    if (!status.available) {
-      log.push("SYS", status.note, "err");
-      return;
-    }
-    if (!status.devices.length) {
-      log.push("SYS", status.note, "warn");
-      return;
-    }
-    log.push("BUILD", `检测到 ${status.devices.length} 台设备：${status.devices.join("、")}，开始安装 ${a.name}…`);
-    const r = await api.adbInstall(project.root, a.path);
-    if (r.output) log.push("BUILD", `adb install 输出：${r.output}`);
-    if (r.ok) log.push("BUILD", `✅ ${a.name} 已安装到手机，去手机上打开吧！`, "ok");
-    else log.push("SYS", `安装失败：${r.output || "adb 未返回 Success"}`, "err");
-  } catch (e) {
-    log.push("SYS", `安装失败：${errMsg(e)}`, "err");
-  } finally {
-    installing.value = "";
-  }
-}
-
-const isApk = (a: Artifact) => a.name.toLowerCase().endsWith(".apk");
-
-async function openArtifactDir(a: Artifact) {
-  const sep = Math.max(a.path.lastIndexOf("\\"), a.path.lastIndexOf("/"));
-  const dir = sep > 0 ? a.path.slice(0, sep) : project.root;
-  if (!dir) return;
-  try {
-    await api.openOutputDir(dir);
-  } catch (e) {
-    log.push("SYS", `打开目录失败：${errMsg(e)}`, "err");
-  }
-}
-
-function fmtSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${bytes} B`;
-}
-
-function fmtTime(ms: number): string {
-  if (!ms) return "";
-  const d = new Date(ms);
+function fmtTs(ts: number): string {
+  const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 构建完成 / 切换项目后自动刷新产物列表 */
-watch(() => build.stage, (s) => {
-  if (s === "done" && tab.value === "artifacts") void refreshArtifacts();
-});
-watch(() => project.root, () => {
-  artifacts.value = [];
-  if (tab.value === "artifacts") void refreshArtifacts();
-});
+async function toggleHistory() {
+  if (historyOpen.value) {
+    historyOpen.value = false;
+    return;
+  }
+  if (!project.root) {
+    log.push("SYS", "请先选择项目目录，再查看历史版本", "warn");
+    return;
+  }
+  historyOpen.value = true;
+  historyLoading.value = true;
+  try {
+    historyList.value = await api.listCodeHistory(project.root);
+  } catch (e) {
+    historyList.value = [];
+    log.push("SYS", `读取历史版本失败：${errMsg(e)}`, "err");
+  } finally {
+    historyLoading.value = false;
+  }
+}
+
+/** 回滚：写回 src/（删除快照外文件）→ 编辑器同步 → 自动重新构建 */
+async function restoreHistory(h: HistoryMeta) {
+  if (!project.root || restoringId.value) return;
+  restoringId.value = h.id;
+  historyOpen.value = false;
+  try {
+    const r = await api.restoreCodeHistory(project.root, h.id);
+    const bundle = await api.readProjectSources(project.root);
+    const file =
+      bundle.files.find((f) => f.path === r.entryPath) ??
+      bundle.files.find((f) => /\.(cpp|py|html)$/i.test(f.path)) ??
+      bundle.files[0];
+    if (file) preview.set(file.code, `回滚 · ${h.label}`);
+    log.push(
+      "SYS",
+      `已回滚到「${h.label}」（${fmtTs(h.ts)}），写回 ${r.files.length} 个文件，开始重新构建…`,
+      "ok",
+    );
+    await build.start(project.root);
+    if (build.startError) log.push("SYS", `构建受理失败：${build.startError}`, "err");
+  } catch (e) {
+    log.push("SYS", `回滚失败：${errMsg(e)}`, "err");
+  } finally {
+    restoringId.value = "";
+  }
+}
+
+function onDocPointer(e: MouseEvent) {
+  if (!historyOpen.value) return;
+  if (!(e.target as HTMLElement | null)?.closest(".hist-wrap")) historyOpen.value = false;
+}
 
 // 网页回传 / 历史版本切换 / 回滚 → 同步进编辑器（内容相同则不动，保留用户光标）
 // 300ms 防抖：RPA 高频抓取/流式更新场景下避免每帧 setValue 触发 Monaco 全量重排版
@@ -285,32 +194,42 @@ watch(() => preview.code, (code) => {
 });
 // 技能切换 → 切换 C++/Python 语法高亮
 watch(() => skills.language, () => {
+  if (!monaco) return; // monaco 尚未懒加载完成时，语言会随 create 的初始值生效
   const model = editor?.getModel();
   if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
 });
+// 深浅色切换 → 立刻换掉 Monaco 主题（不必重建编辑器，保留光标与滚动位置）
+watch(() => theme.isDark, () => {
+  monaco?.editor.setTheme(monacoTheme());
+});
 
 onMounted(() => {
-  if (editorEl.value) {
-    editor = monaco.editor.create(editorEl.value, {
+  document.addEventListener("mousedown", onDocPointer);
+  void (async () => {
+    if (!editorEl.value) return;
+    const m = await loadMonaco();
+    // await 期间组件可能已被卸载（比如切到聊天模式）：此时放弃创建
+    if (!editorEl.value) return;
+    editor = m.editor.create(editorEl.value, {
       value: preview.code,
       language: monacoLanguage(),
-      theme: "vs-dark",
+      theme: monacoTheme(),
       automaticLayout: true,
       fontSize: 12.5,
       fontFamily: "Consolas, monospace",
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       tabSize: 4,
+      wordWrap: "on",
       padding: { top: 8 },
     });
     decorations = editor.createDecorationsCollection();
     syncDecorations();
-  }
-  if (tab.value === "artifacts") void refreshArtifacts();
-  document.addEventListener("click", onDocClick);
+    editorLoading.value = false;
+  })();
 });
 onUnmounted(() => {
-  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("mousedown", onDocPointer);
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   editor?.dispose();
   editor = null;
@@ -319,145 +238,98 @@ onUnmounted(() => {
 
 <template>
   <div class="panel">
-    <div class="panel-head">
-      <span class="tabs">
-        <button class="tab" :class="{ active: tab === 'code' }" @click="switchTab('code')">
-          代码预览
-        </button>
-        <button class="tab" :class="{ active: tab === 'artifacts' }" @click="switchTab('artifacts')">
-          构建产物{{ artifacts.length ? ` (${artifacts.length})` : "" }}
-        </button>
-      </span>
-      <span v-if="tab === 'code'" class="head-right">
-        <select
-          v-if="preview.versions.length > 1"
-          class="ver"
-          :value="preview.viewing"
-          @change="preview.view(Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option :value="-1">最新（{{ preview.versions[preview.versions.length - 1]?.label }}）</option>
-          <option v-for="(v, i) in preview.versions.slice(0, -1)" :key="v.ts" :value="i">
-            {{ v.label }}
-          </option>
-        </select>
-        <button
-          class="tool debate"
-          :class="{ on: agent.debateUiOn }"
-          :title="agent.debateUiOn
-            ? '辩论模式开启中：主脑代码先交审查员检阅，打回重写后才编译（点击关闭）'
-            : '开启辩论模式：主脑与审查员圆桌互搏，代码先审后编，过程在左侧日志展开'"
-          @click="agent.toggleDebate()"
-        >
-          ⚔️ 辩论{{ agent.debateUiOn ? "中" : "" }}
-        </button>
-        <button
-          class="tool primary"
-          :disabled="savingCode || build.busy"
-          :title="project.root
-            ? '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）'
-            : '请先选择项目目录'"
-          @click="saveAndBuild"
-        >
-          {{ savingCode ? "💾 保存中…" : "💾 保存并构建" }}
-        </button>
+    <!-- 无标题栏：工具浮在代码右上角，不占布局高度，代码直接铺满整个区域 -->
+    <div class="float-tools">
+      <div class="hist-wrap">
         <button
           class="tool"
-          :disabled="busy || build.busy"
-          :title="project.root ? '读取剪贴板代码并立即编译' : '请先选择项目目录'"
-          @click="fromClipboard"
+          :disabled="!project.root || !!restoringId"
+          :title="project.root
+            ? '历史版本：每次写入代码前自动备份，可一键回滚'
+            : '请先选择项目目录'"
+          @click="toggleHistory"
         >
-          📋 剪贴板读取
+          {{ restoringId ? "回滚中…" : "🕘 历史" }}
         </button>
-        <span class="more-wrap">
-          <button
-            class="tool more"
-            :class="{ open: moreOpen }"
-            :aria-expanded="moreOpen"
-            aria-haspopup="menu"
-            title="更多操作：回滚上一版 / 扫描网页代码"
-            @click.stop="moreOpen = !moreOpen"
-          >
-            ⋯
-          </button>
-          <div v-if="moreOpen" class="menu" role="menu" @click.stop>
-            <button
-              class="menu-item"
-              role="menuitem"
-              :disabled="busy || build.busy"
-              title="一键回滚到上一次写入前的历史版本（平台每次写入前会自动备份）"
-              @click="runMenu(rollback)"
-            >
-              ↩ 回滚上一版
-            </button>
-            <button
-              class="menu-item"
-              role="menuitem"
-              :disabled="busy"
-              title="立即扫描右侧网页底部的代码块并回传"
-              @click="runMenu(scanWeb)"
-            >
-              🔍 扫描网页代码
-            </button>
+        <div v-if="historyOpen" class="hist-menu">
+          <div class="hist-head">历史版本（新 → 旧）</div>
+          <div v-if="historyLoading" class="hist-empty">读取中…</div>
+          <div v-else-if="!historyList.length" class="hist-empty">
+            还没有快照：每次写入代码前会自动备份
           </div>
-        </span>
-        <span v-if="preview.patch" class="badge-patch" title="本次 Diff 补丁已应用，绿色行是修改后的内容">
-          ✓ 已应用补丁 {{ preview.patch.applied }} 处
-        </span>
-        <span class="hint">{{ preview.code ? `${lines.length} 行` : "等待代码" }}</span>
-      </span>
-      <span v-else class="head-right">
-        <button class="tool" :disabled="loadingArtifacts" @click="refreshArtifacts">
-          {{ loadingArtifacts ? "刷新中…" : "🔄 刷新" }}
-        </button>
-        <span class="hint">{{ project.root ? "dist/ 下的产物" : "请先选择项目目录" }}</span>
-      </span>
+          <button
+            v-for="h in historyList.slice(0, 20)"
+            :key="h.id"
+            class="hist-item"
+            :disabled="!!restoringId"
+            :title="`回滚到「${h.label}」：覆盖当前 src/ 并重新构建`"
+            @click="restoreHistory(h)"
+          >
+            <span class="hist-label">{{ h.label }}</span>
+            <span class="hist-meta">
+              {{ fmtTs(h.ts) }} · {{ h.fileCount }} 个文件 · {{ (h.totalBytes / 1024).toFixed(1) }} KB
+            </span>
+          </button>
+        </div>
+      </div>
+      <select
+        v-if="preview.versions.length > 1"
+        class="ver"
+        :value="preview.viewing"
+        @change="preview.view(Number(($event.target as HTMLSelectElement).value))"
+      >
+        <option :value="-1">最新（{{ preview.versions[preview.versions.length - 1]?.label }}）</option>
+        <option v-for="(v, i) in preview.versions.slice(0, -1)" :key="v.ts" :value="i">
+          {{ v.label }}
+        </option>
+      </select>
+      <button
+        class="tool primary"
+        :disabled="savingCode || build.busy"
+        :title="project.root
+          ? '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）'
+          : '请先选择项目目录'"
+        @click="saveAndBuild"
+      >
+        {{ savingCode ? "保存中…" : "💾 保存并构建" }}
+      </button>
     </div>
 
     <div v-if="agent.reviewing" class="review-toast">
       ⚔️ 审查员正在阅读代码…
     </div>
 
-    <div v-show="tab === 'code'" class="editor-wrap">
+    <div class="editor-wrap">
       <div ref="editorEl" class="editor"></div>
-      <div v-if="!preview.code" class="empty editor-empty">
-        平台从网页抓到代码后，最新代码会实时显示在这里；可直接编辑后点「💾 保存并构建」。
+      <div v-if="editorLoading && preview.code" class="empty editor-empty">
+        编辑器加载中…
+      </div>
+      <div v-if="!preview.code" class="editor-empty empty-state">
+        <div class="empty-art" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="7" y="12" width="50" height="40" rx="9" />
+            <path d="M24 27l-7 5 7 5M40 27l7 5-7 5M34 24l-4 16" />
+          </svg>
+        </div>
+        <div class="empty-title">{{ project.root ? "等待代码生成" : "还没有项目目录" }}</div>
+        <p class="empty-desc">
+          {{
+            project.root
+              ? "在对话里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存构建。"
+              : "点左栏「＋ 新建项目」选择目录，或在对话栏点「＋」打开项目；AI 生成的代码会实时出现在这里。"
+          }}
+        </p>
       </div>
     </div>
 
-    <div v-if="tab === 'artifacts'" class="artifacts">
-      <div v-if="!artifacts.length" class="empty">
-        还没有构建产物。编译成功后，生成的 exe 会集中显示在这里。
-      </div>
-      <div v-for="a in artifacts" :key="a.path" class="art">
-        <span class="art-icon">{{ isApk(a) ? "📱" : "📦" }}</span>
-        <span class="art-name" :title="a.path">{{ a.name }}</span>
-        <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
-        <button
-          v-if="isApk(a)"
-          class="tool primary"
-          :disabled="Boolean(installing)"
-          title="通过 ADB 把这个 APK 安装到已连接的手机"
-          @click="installApk(a)"
-        >
-          {{ installing === a.path ? "⏳ 安装中…" : "📲 一键安装到手机" }}
-        </button>
-        <button v-else class="tool primary" title="直接运行这个产物" @click="runArtifact(a)">▶ 运行</button>
-        <button class="tool" title="在资源管理器中打开所在目录" @click="openArtifactDir(a)">
-          📂 打开目录
-        </button>
-      </div>
-    </div>
   </div>
 </template>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; height: 100%; min-width: 0; position: relative; }
-/* 辩论模式：⚔️ 开关与「审查员阅读中」小窗 */
-.tool.debate.on {
-  border-color: #c792ea; background: rgba(199, 146, 234, 0.22); color: #e9d5ff; font-weight: 600;
-}
+.panel { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; position: relative; }
+/* 「审查员阅读中」小窗（辩论模式的唯一残留提示） */
 .review-toast {
-  position: absolute; top: 46px; left: 50%; transform: translateX(-50%); z-index: 25;
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 25;
   padding: 8px 16px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
   color: #e9d5ff; background: rgba(46, 26, 71, 0.95);
   border: 1px solid rgba(199, 146, 234, 0.55);
@@ -466,78 +338,90 @@ onUnmounted(() => {
   pointer-events: none; white-space: nowrap;
 }
 @keyframes reviewPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
-.panel-head {
-  min-height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: 4px 8px; padding: 4px 14px;
-  font-size: 12px; color: var(--text-muted);
-  border-bottom: 1px solid var(--border-color); background: var(--bg-panel);
+/* 浮层工具栏：右上角悬浮，不占高度、无灰色背景 */
+.float-tools {
+  position: absolute; top: 8px; right: 10px; z-index: 20;
+  display: flex; align-items: center; gap: 8px;
 }
-.head-right { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
-.tabs { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.tab {
-  font-size: 12px; padding: 4px 10px; cursor: pointer; color: var(--text-muted);
-  white-space: nowrap; flex-shrink: 0;
-  border: none; background: transparent; border-bottom: 2px solid transparent;
-}
-.tab:hover { color: var(--text-main); }
-.tab.active { color: var(--text-main); border-bottom-color: var(--accent); font-weight: 600; }
-.artifacts { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-.art {
-  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-  border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
-}
-.art-icon { font-size: 16px; }
-.art-name { font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.art-meta { font-size: 11px; color: var(--text-muted); margin-left: auto; white-space: nowrap; }
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
   border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
 }
-.tool.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.tool.primary {
+  border: 1px solid rgba(110, 152, 255, 0.65);
+  background: rgba(77, 107, 254, 0.14);
+  color: #9db8ff; font-weight: 600;
+  border-radius: 999px; padding: 3px 11px;
+}
 .tool:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.tool.primary:hover:not(:disabled) {
+  border-color: #7aa2ff; background: rgba(77, 107, 254, 0.26); color: #c7d7ff;
+}
+/* 浅色主题：同样的蓝描边胶囊，字色压深保证可读 */
+:global(:root[data-theme="light"]) .tool.primary {
+  border-color: rgba(77, 107, 254, 0.5);
+  background: rgba(77, 107, 254, 0.09);
+  color: #3f5fd0;
+}
+:global(:root[data-theme="light"]) .tool.primary:hover:not(:disabled) {
+  border-color: #4d6bfe; background: rgba(77, 107, 254, 0.16); color: #2b46b8;
+}
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
-/* 「⋯」更多操作：低频按钮收进弹窗，标题栏不再被挤成两行 */
-.more-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
-.tool.more { font-size: 14px; line-height: 1; padding: 2px 9px; letter-spacing: 1px; }
-.tool.more.open { border-color: var(--accent); color: #fff; }
-.menu {
-  position: absolute; top: calc(100% + 5px); right: 0; z-index: 30;
-  min-width: 158px; display: flex; flex-direction: column; gap: 1px; padding: 4px;
-  background: var(--bg-elevated); border: 1px solid var(--border-color); border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+/* 历史版本下拉：与发送节奏菜单同款浮层 */
+.hist-wrap { position: relative; flex-shrink: 0; }
+.hist-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
+  width: 268px; max-height: 320px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 1px; padding: 4px;
+  background: var(--bg-elevated); border: 1px solid var(--border-color);
+  border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.menu-item {
-  text-align: left; white-space: nowrap; font-size: 12px; padding: 7px 10px;
-  border: none; border-radius: 4px; background: transparent; color: var(--text-main); cursor: pointer;
+.hist-head { padding: 5px 9px 7px; font-size: 11px; color: var(--text-muted); }
+.hist-empty { padding: 10px 9px; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+.hist-item {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 7px 9px; border: none; border-radius: 4px; cursor: pointer;
+  background: transparent; color: var(--text-main);
 }
-.menu-item:hover:not(:disabled) { background: var(--bg-panel); color: #fff; }
-.menu-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.hist-item:hover:not(:disabled) { background: var(--bg-panel); }
+.hist-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.hist-label { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-meta { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
 .ver {
   font-size: 11px; color: var(--text-main); background: var(--bg-elevated);
   border: 1px solid var(--border-color); border-radius: 4px; padding: 1px 6px;
   max-width: 140px; white-space: nowrap; flex-shrink: 0;
 }
-.hint { font-size: 11px; opacity: 0.7; white-space: nowrap; flex-shrink: 0; }
 .empty {
   flex: 1; display: flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: 13px; padding: 20px;
 }
-/* Monaco 编辑器容器：v-show 常驻 DOM，切 tab 不销毁实例 */
-.editor-wrap { position: relative; flex: 1; min-height: 0; background: #1e1e1e; }
+/* Monaco 编辑器容器：v-show 常驻 DOM，切 tab 不销毁实例；底色跟随主题，避免浅色模式下露出一块黑边 */
+.editor-wrap { position: relative; flex: 1; min-height: 0; background: var(--editor-bg); }
 .editor { position: absolute; inset: 0; }
 .editor-empty {
-  position: absolute; inset: 0; z-index: 5; background: #1e1e1e;
+  position: absolute; inset: 0; z-index: 5; background: var(--editor-bg);
   text-align: center; line-height: 1.8;
 }
+/* 空状态：插画 + 标题 + 引导文案，区分「未选目录」和「等待生成」 */
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 24px 28px; line-height: 1.5;
+}
+.empty-art {
+  width: 64px; height: 64px; border-radius: 18px;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--accent);
+  background: linear-gradient(135deg, rgba(110, 168, 254, 0.16), rgba(167, 139, 250, 0.12));
+  border: 1px solid var(--border-color);
+}
+.empty-art svg { width: 34px; height: 34px; }
+.empty-title { font-size: 14px; font-weight: 700; color: var(--text-main); }
+.empty-desc { margin: 0; max-width: 330px; font-size: 12px; line-height: 1.7; color: var(--text-muted); }
 /* Diff 补丁新增行：绿色高亮（Monaco 装饰，命中 patch.addedLines 的行） */
 :deep(.monaco-patched-line) {
   background: rgba(34, 197, 94, 0.14);
   box-shadow: inset 2px 0 0 rgba(34, 197, 94, 0.85);
-}
-.badge-patch {
-  font-size: 11px; padding: 1px 7px; border-radius: 10px;
-  color: #86efac; background: rgba(34, 197, 94, 0.16);
-  border: 1px solid rgba(34, 197, 94, 0.45); white-space: nowrap;
 }
 </style>
