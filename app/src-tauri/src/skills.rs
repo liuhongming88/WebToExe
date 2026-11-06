@@ -23,10 +23,18 @@ pub struct SkillMeta {
     pub version: String,
     /// 是否为 zip 技能包安装的（skills/<id>/ 目录）；散装 md 为 false
     pub packaged: bool,
+    /// 角色身份（如「资深 C++ 工程师」；散装 md / 旧技能包为空串 = 普通技能）
+    pub role: String,
+    /// 工作流 SOP（如「1.分析需求 -> 2.设计结构 -> 3.输出代码 -> 4.自查防秒退」）
+    pub workflow: String,
+    /// 交付标准（如「代码必须一次性编译通过」；修复闭环会带回给 AI）
+    pub success_metrics: String,
 }
 
-/// 技能包清单（zip 根部的 manifest.json）
-#[derive(Debug, serde::Deserialize)]
+/// 技能包清单（zip 根部的 manifest.json）。
+/// role / workflow / success_metrics 为「角色智能体」扩展字段：
+/// 缺省为空串，旧技能包不写这三个字段也能正常解析。
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct SkillManifest {
     pub id: String,
     pub name: String,
@@ -36,17 +44,63 @@ pub struct SkillManifest {
     pub description: String,
     #[serde(default = "default_language")]
     pub language: String,
+    /// 角色身份（可选）
+    #[serde(default)]
+    pub role: String,
+    /// 工作流 SOP（可选）
+    #[serde(default)]
+    pub workflow: String,
+    /// 交付标准（可选）
+    #[serde(default)]
+    pub success_metrics: String,
 }
 
 fn default_language() -> String {
     "cpp".to_string()
 }
 
+/// 单技能 prompt.md 大小红线：1MB（超出大概率是打包错误的仓库内容）
+const MAX_SKILL_BYTES: u64 = 1024 * 1024;
+
 /// 技能 id 白名单：仅字母数字 / _ / -，杜绝路径穿越与怪异目录名
 fn valid_skill_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 无 manifest.json 时按目录名合成清单：Gitee 仓库 zip 常是 repo-master/prompt.md，
+/// 剥掉 -master / -main 后缀得到技能 id，非法字符一律折成连字符。
+fn synthesize_manifest(prefix: &str) -> SkillManifest {
+    let dir = prefix.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let dir = dir
+        .strip_suffix("-master")
+        .or_else(|| dir.strip_suffix("-main"))
+        .unwrap_or(dir);
+    let mut id: String = dir
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    id = id.trim_matches('-').to_string();
+    if id.is_empty() || id.len() > 64 {
+        id = "gitee-skill".to_string();
+    }
+    SkillManifest {
+        name: id.clone(),
+        id,
+        version: String::new(),
+        description: String::new(),
+        language: default_language(),
+        role: String::new(),
+        workflow: String::new(),
+        success_metrics: String::new(),
+    }
 }
 
 /// 技能语言归一化：html（H5 套壳 APK）/ python / cpp。
@@ -78,6 +132,10 @@ const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console�
 5. 显式包含所有用到的头文件，严禁依赖隐式包含。
 6. 代码必须完整放在 ```cpp 代码块中，严禁截断。
 7. 需要「界面」时，用 ASCII 字符画 / 文字菜单模拟（如打印棋盘、菜单编号选择）。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
 const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
@@ -89,11 +147,21 @@ const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
 2. 入口函数必须是：
    int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow)
 3. 在 #include <windows.h> 之前加 #define WIN32_LEAN_AND_MEAN，避免宏冲突。
-4. 使用 CreateWindowEx 创建窗口、标准消息循环（GetMessage/TranslateMessage/DispatchMessage），
+4. 使用 CreateWindowEx 创建主窗口、标准消息循环（GetMessage/TranslateMessage/DispatchMessage），
    窗口过程用 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM)。
-5. 窗口必须能正常关闭：处理 WM_DESTROY 并调用 PostQuitMessage(0)，严禁关不掉的窗口。
-6. 代码必须完整放在 ```cpp 代码块中，严禁截断；单文件即可，不要拆多文件。
-7. 严禁使用 MSVC 独有的扩展语法（如 #pragma comment(lib,...) 之外的专有特性）。
+5. 【严禁空窗口】必须在 WndProc 的 WM_CREATE 消息里用 CreateWindow 创建所有子控件
+   （按钮用 "BUTTON"、编辑框用 "EDIT"、静态文本用 "STATIC"，父窗口句柄传 hwnd，
+   hMenu 参数传控件 ID 如 (HMENU)1001），并处理 WM_COMMAND 响应按钮点击；
+   不创建子控件的窗口是空白的，属于不合格代码。
+6. 窗口必须能正常关闭：处理 WM_DESTROY 并调用 PostQuitMessage(0)，严禁关不掉的窗口。
+7. 代码必须完整放在 ```cpp 代码块中，严禁截断；单文件即可，不要拆多文件。
+8. 严禁使用 MSVC 独有的扩展语法（如 #pragma comment(lib,...) 之外的专有特性）。
+9. 中文界面文案直接写中文（如 CreateWindow(...,"计算器",...)），不要加 u8 前缀、不要用宽字符 L""；
+   编译器会自动把字符串转成 GBK 匹配 Win32 ANSI API，加 u8 反而会乱码。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
 const CPP_QT_MD: &str = r#"# 技能：C++ Qt6 桌面 GUI（cpp_qt）
@@ -112,6 +180,10 @@ const CPP_QT_MD: &str = r#"# 技能：C++ Qt6 桌面 GUI（cpp_qt）
 5. 代码必须完整放在 ```cpp 代码块中，严禁截断；单文件即可，不要拆多文件。
 6. 禁止 qrc 资源文件、禁止 .pro / CMake 工程文件：平台只编译纯 .cpp 源码。
 7. 中文界面文案直接用 UTF-8 字符串字面量（如 u8"确定"），禁止输出乱码。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
 const PYTHON_MD: &str = r#"# 技能：Python 脚本（python）
@@ -126,6 +198,10 @@ const PYTHON_MD: &str = r#"# 技能：Python 脚本（python）
 5. 严禁死循环；交互结束后要能正常退出，或提示「按回车键退出」并 input()。
 6. 代码必须完整放在 ```python 代码块中，严禁截断；单文件即可（平台写入 src/main.py）。
 7. 所有中文文本使用 UTF-8，不要输出乱码。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
 const MOBILE_WEB_MD: &str = r#"# 技能：H5 移动端网页（mobile_web）
@@ -140,6 +216,10 @@ const MOBILE_WEB_MD: &str = r#"# 技能：H5 移动端网页（mobile_web）
 4. 触屏优先：可点元素至少 44px，核心交互严禁依赖 :hover（手机没有鼠标悬停）。
 5. 完全离线可用：断网时全部功能正常；需要图形/音效时用 Emoji、CSS、Canvas 或 Web Audio 现做。
 6. 所有中文文本使用 UTF-8，禁止输出乱码。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可运行的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
 fn skills_dir() -> std::path::PathBuf {
@@ -197,6 +277,9 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
                 description: m.description,
                 version: m.version,
                 packaged: true,
+                role: m.role,
+                workflow: m.workflow,
+                success_metrics: m.success_metrics,
             });
             continue;
         }
@@ -223,6 +306,9 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             description: String::new(),
             version: String::new(),
             packaged: false,
+            role: String::new(),
+            workflow: String::new(),
+            success_metrics: String::new(),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -267,7 +353,8 @@ pub async fn pick_skill_package(
 /// 安装技能包：解压 zip 到 %APPDATA%/WebToExe/skills/<id>/。
 ///
 /// zip 结构：manifest.json（id/name/version/description/language）+ prompt.md，
-/// 允许包外多一层目录前缀（如 myskill/manifest.json）。
+/// 允许包外多一层目录前缀（如 myskill/manifest.json、Gitee 仓库的 repo-master/ 套层）。
+/// manifest.json 缺失时以 prompt.md 定位技能根目录，并按目录名合成清单（剥 -master/-main 后缀）。
 /// 安全：拒绝含 .. / 绝对路径 / 盘符的 zip entry，id 走白名单校验。
 #[tauri::command]
 pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate::error::AppError> {
@@ -280,34 +367,49 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("不是有效的 zip 文件：{e}")))?;
 
-    // 找 manifest.json 的最短目录前缀（兼容 zip 根直出 / 单层目录包裹两种打包方式）
-    let mut prefix: Option<String> = None;
-    for i in 0..zip.len() {
-        let entry = zip
-            .by_index(i)
-            .map_err(|e| AppError::new("SKILL_PKG_INVALID", e.to_string()))?;
-        let name = entry.name().replace('\\', "/");
-        if name.ends_with("manifest.json") {
-            let p = name[..name.len() - "manifest.json".len()].to_string();
-            if prefix.as_deref().map_or(true, |cur| p.len() < cur.len()) {
-                prefix = Some(p);
+    // 找标记文件的最短目录前缀（兼容 zip 根直出 / Gitee 仓库单层目录包裹两种打包方式）。
+    // 优先 manifest.json；没有则以 prompt.md 为标记（Gitee 技能仓库允许只提交 prompt.md）。
+    fn find_prefix(
+        zip: &mut zip::ZipArchive<std::fs::File>,
+        marker: &str,
+    ) -> Result<Option<String>, AppError> {
+        let mut prefix: Option<String> = None;
+        for i in 0..zip.len() {
+            let entry = zip
+                .by_index(i)
+                .map_err(|e| AppError::new("SKILL_PKG_INVALID", e.to_string()))?;
+            let name = entry.name().replace('\\', "/");
+            if name.ends_with(marker) {
+                let p = name[..name.len() - marker.len()].to_string();
+                if prefix.as_deref().map_or(true, |cur| p.len() < cur.len()) {
+                    prefix = Some(p);
+                }
             }
         }
+        Ok(prefix)
     }
-    let prefix = prefix
-        .ok_or_else(|| AppError::new("SKILL_PKG_INVALID", "技能包缺少 manifest.json"))?;
+    let manifest_prefix = find_prefix(&mut zip, "manifest.json")?;
+    let prefix = match manifest_prefix {
+        Some(p) => p,
+        None => find_prefix(&mut zip, "prompt.md")?.ok_or_else(|| {
+            AppError::new("SKILL_PKG_INVALID", "技能包缺少 manifest.json 或 prompt.md")
+        })?,
+    };
 
-    // 读取并校验 manifest
+    // 读取并校验 manifest；Gitee 仓库常没有 manifest.json，此时按目录名合成一份
     let manifest: SkillManifest = {
-        let mut entry = zip
-            .by_name(&format!("{prefix}manifest.json"))
-            .map_err(|_| AppError::new("SKILL_PKG_INVALID", "技能包缺少 manifest.json"))?;
-        let mut body = String::new();
-        entry
-            .read_to_string(&mut body)
-            .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("manifest.json 读取失败：{e}")))?;
-        serde_json::from_str(&body)
-            .map_err(|e| AppError::new("SKILL_PKG_INVALID", format!("manifest.json 解析失败：{e}")))?
+        match zip.by_name(&format!("{prefix}manifest.json")) {
+            Ok(mut entry) => {
+                let mut body = String::new();
+                entry.read_to_string(&mut body).map_err(|e| {
+                    AppError::new("SKILL_PKG_INVALID", format!("manifest.json 读取失败：{e}"))
+                })?;
+                serde_json::from_str(&body).map_err(|e| {
+                    AppError::new("SKILL_PKG_INVALID", format!("manifest.json 解析失败：{e}"))
+                })?
+            }
+            Err(_) => synthesize_manifest(&prefix),
+        }
     };
     if !valid_skill_id(&manifest.id) {
         return Err(AppError::new(
@@ -389,6 +491,18 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
         return Err(AppError::new("SKILL_PKG_INVALID", "技能包缺少 prompt.md"));
     }
 
+    // Gitee 仓库只提交了 prompt.md（清单为合成）：把合成清单落盘成 manifest.json，
+    // 否则 get_skills 列表因缺清单而跳过这个技能目录，安装了却看不见。
+    let manifest_file = target.join("manifest.json");
+    if !manifest_file.exists() {
+        let body = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        if let Err(e) = std::fs::write(&manifest_file, body) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(AppError::internal().with_detail(format!("manifest.json 写入失败：{e}")));
+        }
+    }
+
     Ok(SkillMeta {
         name: manifest.id,
         title: manifest.name,
@@ -397,6 +511,9 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
         description: manifest.description,
         version: manifest.version,
         packaged: true,
+        role: manifest.role,
+        workflow: manifest.workflow,
+        success_metrics: manifest.success_metrics,
     })
 }
 
@@ -425,6 +542,352 @@ pub async fn uninstall_skill(name: String) -> Result<(), crate::error::AppError>
     Err(AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在")))
 }
 
+// ---------- Gitee 技能发现与一键安装 ----------
+
+/// Gitee 仓库条目（技能发现弹窗使用，字段与前端 camelCase 对齐）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GiteeSkillRepo {
+    pub owner: String,
+    pub repo: String,
+    pub name: String,
+    pub description: String,
+    pub stars: u64,
+    pub updated_at: String,
+    pub html_url: String,
+}
+
+/// Gitee 搜索接口的最小反序列化结构（其余字段由 serde 自动忽略）。
+#[derive(Debug, serde::Deserialize)]
+struct GiteeRepoRaw {
+    #[serde(default)]
+    full_name: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    stargazers_count: u64,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+/// 最小 percent-encoding：仅保留 RFC 3986 未保留字符，其余（含中文）统一转 %XX。
+fn url_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 3);
+    for &b in raw.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// owner/repo 白名单：仅 [A-Za-z0-9._-]，且拒绝空串 / 纯点（防路径注入）。
+fn valid_gitee_segment(s: &str, max_len: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_len
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !s.starts_with('.')
+        && s != "."
+        && s != ".."
+}
+
+/// 搜索 Gitee 技能仓库：query 为空时默认 "WebToExe-Skill"，按 star 数降序取前 20 条。
+/// 注意：Gitee 匿名搜索可能返回空列表（官方限制），前端需引导用户确认网络或稍后再试。
+#[tauri::command]
+pub async fn search_gitee_skills(
+    query: String,
+) -> Result<Vec<GiteeSkillRepo>, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let q = {
+        let t = query.trim();
+        if t.is_empty() { "WebToExe-Skill" } else { t }
+    };
+    // Gitee v5：sort 指定排序字段（stars_count），order 只接受 asc / desc
+    let url = format!(
+        "https://gitee.com/api/v5/search/repositories?q={}&sort=stars_count&order=desc&per_page=20",
+        url_encode(q)
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("WebToExe/1.0 (Windows; skill discover)")
+        .build()
+        .map_err(|e| {
+            AppError::new("GITEE_SEARCH_FAILED", "Gitee 客户端初始化失败")
+                .with_detail(e.to_string())
+        })?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索请求失败，请检查网络")
+                .with_detail(e.to_string())
+        })?;
+    if !resp.status().is_success() {
+        return Err(AppError::new(
+            "GITEE_SEARCH_FAILED",
+            format!("Gitee 搜索失败：HTTP {}", resp.status()),
+        ));
+    }
+    // reqwest 未开启 json feature：先取文本，再用 serde_json 解析
+    let body = resp.text().await.map_err(|e| {
+        AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索响应读取失败").with_detail(e.to_string())
+    })?;
+    let raws: Vec<GiteeRepoRaw> = serde_json::from_str(&body).map_err(|e| {
+        AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索结果解析失败")
+            .with_detail(e.to_string())
+    })?;
+
+    Ok(raws
+        .into_iter()
+        .filter_map(|r| {
+            let full = r.full_name.trim().to_string();
+            let mut parts = full.splitn(2, '/');
+            let owner = parts.next().unwrap_or("").trim().to_string();
+            let repo = parts
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| r.name.trim().to_string());
+            if owner.is_empty() || repo.is_empty() {
+                return None;
+            }
+            Some(GiteeSkillRepo {
+                owner,
+                repo,
+                name: if r.name.trim().is_empty() { full } else { r.name },
+                description: r.description,
+                stars: r.stargazers_count,
+                updated_at: r.updated_at,
+                html_url: r.html_url,
+            })
+        })
+        .collect())
+}
+
+/// Gitee 发行版（Release）里的单个附件
+#[derive(Debug, Clone, serde::Deserialize)]
+struct GiteeReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Gitee 发行版信息（只取安装技能用得到的字段）
+#[derive(Debug, serde::Deserialize)]
+struct GiteeRelease {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GiteeReleaseAsset>,
+}
+
+/// 查询仓库最新发行版。Gitee 匿名可访问；无发行版或网络异常时返回 None（不报错，交给后续回退）。
+async fn fetch_latest_release(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+) -> Option<GiteeRelease> {
+    let url = format!("https://gitee.com/api/v5/repos/{owner}/{repo}/releases/latest");
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().await.ok()?;
+    serde_json::from_str::<GiteeRelease>(&body).ok()
+}
+
+/// 在发行版附件里找文件名以 filename 结尾的附件（大小写不敏感）。
+/// 只接受 gitee.com 的下载地址：附件 URL 来自服务端响应，必须锁死域名。
+fn find_asset_url(release: &GiteeRelease, filename: &str) -> Option<String> {
+    let want = filename.to_ascii_lowercase();
+    release
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.to_ascii_lowercase().ends_with(&want)
+                && a.browser_download_url.starts_with("https://gitee.com/")
+        })
+        .map(|a| a.browser_download_url.clone())
+}
+
+/// 从 Gitee 仓库一键安装技能。
+///
+/// 技能文件的两种发布方式，按优先级尝试（均为匿名可访问，实测通过）：
+///   ① 发行版附件：`/api/v5/repos/{owner}/{repo}/releases/latest` → `releases/download/{tag}/prompt.md`
+///      （技能作者用 Release 发布最省事，官方测试仓库 WebToExe/min-gw 就是这种方式）
+///   ② 仓库源码：`raw/{master|main}/prompt.md`（文件直接提交在仓库根目录时）
+/// manifest.json 同样两级回退，两者都缺时按仓库名合成清单（剥 -master/-main 后缀）。
+#[tauri::command]
+pub async fn install_skill_from_gitee(
+    owner: String,
+    repo: String,
+) -> Result<SkillMeta, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let owner = owner.trim().to_string();
+    let repo = repo.trim().to_string();
+    if !valid_gitee_segment(&owner, 64) || !valid_gitee_segment(&repo, 100) {
+        return Err(AppError::new(
+            "SKILL_GITEE_INVALID",
+            "owner / repo 只能包含字母、数字、点、下划线、连字符",
+        ));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .user_agent("WebToExe/1.0 (Windows; skill install)")
+        .build()
+        .map_err(|e| {
+            AppError::new("SKILL_GITEE_DOWNLOAD_FAILED", "Gitee 客户端初始化失败")
+                .with_detail(e.to_string())
+        })?;
+
+    // —— ① 优先：最新发行版的 prompt.md 附件 ——
+    let release = fetch_latest_release(&client, &owner, &repo).await;
+    let mut prompt_bytes: Option<Vec<u8>> = None;
+    let mut tried: Vec<String> = Vec::new();
+
+    match release.as_ref() {
+        Some(rel) => match find_asset_url(rel, "prompt.md") {
+            Some(url) => match client.get(&url).send().await {
+                Ok(r) if r.status().is_success() => match r.bytes().await {
+                    Ok(b) if !b.is_empty() => prompt_bytes = Some(b.to_vec()),
+                    Ok(_) => tried.push(format!("Release {} 的 prompt.md 为空", rel.tag_name)),
+                    Err(e) => tried.push(format!("Release 附件读取失败：{e}")),
+                },
+                Ok(r) => tried.push(format!("Release 附件 HTTP {}", r.status())),
+                Err(e) => tried.push(format!("Release 附件下载失败：{e}")),
+            },
+            None => tried.push(format!("Release {} 没有 prompt.md 附件", rel.tag_name)),
+        },
+        None => tried.push("仓库没有可用的发行版".to_string()),
+    }
+
+    // —— ② 回退：仓库源码 raw/{master|main}/prompt.md ——
+    if prompt_bytes.is_none() {
+        for branch in ["master", "main"] {
+            let url = format!("https://gitee.com/{owner}/{repo}/raw/{branch}/prompt.md");
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        prompt_bytes = Some(bytes.to_vec());
+                        break;
+                    }
+                    Ok(_) => tried.push(format!("raw/{branch} 的 prompt.md 为空")),
+                    Err(e) => tried.push(format!("raw/{branch} 读取失败：{e}")),
+                },
+                Ok(resp) => tried.push(format!("raw/{branch} HTTP {}", resp.status())),
+                Err(e) => tried.push(format!("raw/{branch} 请求失败：{e}")),
+            }
+        }
+    }
+
+    let prompt_bytes = prompt_bytes.ok_or_else(|| {
+        AppError::new(
+            "SKILL_GITEE_DOWNLOAD_FAILED",
+            format!(
+                "未能获取 prompt.md（{}）。请确认仓库公开，并把 prompt.md 上传为发行版附件，或提交到仓库根目录",
+                tried.join("；")
+            ),
+        )
+    })?;
+    if prompt_bytes.len() as u64 > MAX_SKILL_BYTES {
+        return Err(AppError::new(
+            "SKILL_PKG_INVALID",
+            format!("prompt.md 超过 1MB 上限（{} 字节）", prompt_bytes.len()),
+        ));
+    }
+
+    // —— manifest.json 可选：Release 附件 → raw 源码 → 按仓库名合成 ——
+    let mut manifest_text: Option<String> = None;
+    if let Some(rel) = release.as_ref() {
+        if let Some(url) = find_asset_url(rel, "manifest.json") {
+            if let Ok(r) = client.get(&url).send().await {
+                if r.status().is_success() {
+                    manifest_text = r.text().await.ok().filter(|t| !t.trim().is_empty());
+                }
+            }
+        }
+    }
+    if manifest_text.is_none() {
+        for branch in ["master", "main"] {
+            let url = format!("https://gitee.com/{owner}/{repo}/raw/{branch}/manifest.json");
+            if let Ok(r) = client.get(&url).send().await {
+                if r.status().is_success() {
+                    let body = r.text().await.unwrap_or_default();
+                    if !body.trim().is_empty() {
+                        manifest_text = Some(body);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let manifest: SkillManifest = match manifest_text {
+        Some(body) => serde_json::from_str(&body).map_err(|e| {
+            AppError::new("SKILL_PKG_INVALID", format!("manifest.json 解析失败：{e}"))
+        })?,
+        None => synthesize_manifest(&format!("{repo}/")),
+    };
+    if !valid_skill_id(&manifest.id) {
+        return Err(AppError::new(
+            "SKILL_PKG_INVALID",
+            "manifest.json 的 id 非法：只允许字母、数字、下划线、连字符（≤64 字符）",
+        ));
+    }
+    if manifest.name.trim().is_empty() {
+        return Err(AppError::new("SKILL_PKG_INVALID", "manifest.json 缺少 name 字段"));
+    }
+
+    // 落盘：skills/<id>/{prompt.md, manifest.json}（覆盖旧版本；失败清理不留半成品）
+    let dir = skills_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let target = dir.join(&manifest.id);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    let write_result = (|| -> Result<(), AppError> {
+        std::fs::create_dir_all(&target)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::fs::write(target.join("prompt.md"), &prompt_bytes)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        let manifest_body = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::fs::write(target.join("manifest.json"), manifest_body)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(e);
+    }
+
+    Ok(SkillMeta {
+        name: manifest.id,
+        title: manifest.name,
+        bytes: prompt_bytes.len(),
+        language: normalize_language(&manifest.language),
+        description: manifest.description,
+        version: manifest.version,
+        packaged: true,
+        role: manifest.role,
+        workflow: manifest.workflow,
+        success_metrics: manifest.success_metrics,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +903,10 @@ mod tests {
         assert!(PYTHON_MD.contains("src/main.py"));
         assert!(MOBILE_WEB_MD.contains("viewport"));
         assert!(MOBILE_WEB_MD.contains("index.html"));
+        // 全局规则（.cursorrules 机制）：所有内置技能都必须带这一节
+        for md in [CPP_CONSOLE_MD, CPP_GUI_MD, CPP_QT_MD, PYTHON_MD, MOBILE_WEB_MD] {
+            assert!(md.contains("## 全局规则（最高优先级）"));
+        }
         assert_eq!(normalize_language("mobile_web"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
@@ -518,6 +985,167 @@ mod tests {
         assert!(!skills_dir().join("test_pkg_evil").exists());
         assert!(!skills_dir().join("evil.md").exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 仿 Gitee 仓库 zip：所有文件套一层 my-skill-master/，须自动下钻找到技能根目录
+    #[tokio::test]
+    async fn install_skill_package_gitee_nested_prefix() {
+        ensure_default_skills();
+        use std::io::Write;
+        let tmp = temp_dir("gitee_nested");
+        let zip_path = tmp.join("my-skill-master.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("my-skill-master/manifest.json", opts).unwrap();
+            zw.write_all(
+                r#"{"id":"my-skill","name":"我的技能","version":"1.0.0","description":"t","language":"cpp"}"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("my-skill-master/prompt.md", opts).unwrap();
+            zw.write_all(b"# nested prompt").unwrap();
+            zw.finish().unwrap();
+        }
+        let meta = install_skill_package(zip_path.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(meta.name, "my-skill");
+        assert!(meta.packaged);
+        let prompt = read_skill("my-skill".to_string()).await.unwrap();
+        assert!(prompt.contains("nested prompt"));
+        uninstall_skill("my-skill".to_string()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Gitee 仓库只提交 prompt.md（无 manifest.json）：按目录名合成清单并补写落盘
+    #[tokio::test]
+    async fn install_skill_package_prompt_only_synthesizes_manifest() {
+        ensure_default_skills();
+        use std::io::Write;
+        let tmp = temp_dir("prompt_only");
+        let zip_path = tmp.join("cool-game-master.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("cool-game-master/prompt.md", opts).unwrap();
+            zw.write_all(b"# cool game rules").unwrap();
+            zw.finish().unwrap();
+        }
+        let meta = install_skill_package(zip_path.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        // -master 分支后缀被剥掉，且合成清单已补写，列表命令能发现这个技能
+        assert_eq!(meta.name, "cool-game");
+        let prompt = read_skill("cool-game".to_string()).await.unwrap();
+        assert!(prompt.contains("cool game rules"));
+        let list = get_skills().await.unwrap();
+        assert!(list.iter().any(|s| s.name == "cool-game" && s.packaged));
+        uninstall_skill("cool-game".to_string()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 合成清单的 id 归一化：剥分支后缀、非法字符转连字符、空名兜底
+    #[test]
+    fn synthesize_manifest_normalizes_id() {
+        assert_eq!(synthesize_manifest("cool-game-master/").id, "cool-game");
+        assert_eq!(synthesize_manifest("repo-main/").id, "repo");
+        assert_eq!(synthesize_manifest("a b-master/").id, "a-b");
+        assert_eq!(synthesize_manifest("").id, "gitee-skill");
+    }
+
+    /// 角色智能体字段兼容：旧技能包（无 role 字段）解析为空串；新技能包字段完整透传到 SkillMeta
+    #[tokio::test]
+    async fn role_fields_backward_compatible() {
+        ensure_default_skills();
+        use std::io::Write;
+        let tmp = temp_dir("role");
+
+        // 旧包：manifest 不含 role / workflow / success_metrics
+        let old_zip = tmp.join("old-skill.zip");
+        {
+            let file = std::fs::File::create(&old_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(
+                r#"{"id":"old-skill","name":"旧技能","version":"1","description":"","language":"cpp"}"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("prompt.md", opts).unwrap();
+            zw.write_all(b"# old").unwrap();
+            zw.finish().unwrap();
+        }
+        let meta = install_skill_package(old_zip.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(meta.role, "");
+        assert_eq!(meta.workflow, "");
+        assert_eq!(meta.success_metrics, "");
+
+        // 新包：带完整角色字段
+        let new_zip = tmp.join("role-skill.zip");
+        {
+            let file = std::fs::File::create(&new_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("manifest.json", opts).unwrap();
+            zw.write_all(
+                r#"{"id":"role-skill","name":"角色技能","language":"cpp","role":"资深 C++ 工程师","workflow":"1.分析需求 -> 2.设计结构 -> 3.输出代码 -> 4.自查防秒退","success_metrics":"代码必须一次性编译通过"}"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("prompt.md", opts).unwrap();
+            zw.write_all(b"# role rules").unwrap();
+            zw.finish().unwrap();
+        }
+        let meta = install_skill_package(new_zip.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(meta.role, "资深 C++ 工程师");
+        assert!(meta.workflow.contains("防秒退"));
+        assert_eq!(meta.success_metrics, "代码必须一次性编译通过");
+        // 列表命令也能读出角色字段
+        let list = get_skills().await.unwrap();
+        let found = list.iter().find(|s| s.name == "role-skill").unwrap();
+        assert_eq!(found.role, "资深 C++ 工程师");
+        assert_eq!(found.success_metrics, "代码必须一次性编译通过");
+
+        uninstall_skill("old-skill".to_string()).await.unwrap();
+        uninstall_skill("role-skill".to_string()).await.unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 联网实测（默认忽略）：cargo test --lib live_gitee -- --ignored --nocapture
+    /// 对真实仓库 WebToExe/min-gw 跑一键安装：该仓库把 prompt.md / manifest.json
+    /// 作为 4.6.1 发行版附件发布，应走「Release 附件」分支安装成功。
+    #[tokio::test]
+    #[ignore = "需要联网访问 Gitee"]
+    async fn live_gitee_install_mingw_repo() {
+        let meta = install_skill_from_gitee("WebToExe".to_string(), "min-gw".to_string())
+            .await
+            .expect("从 WebToExe/min-gw 安装技能失败");
+        println!(
+            "✅ 安装成功：{} -> skills/{}（v{}）",
+            meta.title, meta.name, meta.version
+        );
+        assert_eq!(meta.name, "gitee_test_hitmouse");
+        let dir = skills_dir().join("gitee_test_hitmouse");
+        assert!(dir.join("prompt.md").exists(), "prompt.md 未落盘");
+        assert!(dir.join("manifest.json").exists(), "manifest.json 未落盘");
+        uninstall_skill(meta.name).await.unwrap();
+    }
+
+    /// 联网实测（默认忽略）：搜索 API 连通性（匿名被限流返回空列表也算链路正常）
+    #[tokio::test]
+    #[ignore = "需要联网访问 Gitee"]
+    async fn live_gitee_search() {
+        let r = search_gitee_skills("WebToExe-Skill".to_string()).await;
+        assert!(r.is_ok(), "搜索请求失败：{:?}", r.err());
+        println!("搜索返回 {} 条结果", r.unwrap().len());
     }
 
     #[tokio::test]

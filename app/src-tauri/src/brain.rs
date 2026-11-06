@@ -15,6 +15,18 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:3000/v1";
 pub const DEFAULT_MODEL: &str = "deepseek-chat";
 pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
 
+// ---------- 内置免费池（free-pool）：免 Key · 免配置 · 自动降级 ----------
+/// 激活 Provider 的 model/id 为这个值时，走免费池逻辑（不读 base_url/api_key）。
+pub const FREE_POOL_MARKER: &str = "free-pool";
+/// 首选：Pollinations 免 Key 网关（OpenAI 兼容路径）。
+const FREE_POLL_URL: &str = "https://text.pollinations.ai/openai";
+const FREE_POLL_MODEL: &str = "openai-fast";
+/// 备选：OVH 匿名档免密钥端点。
+const FREE_OVH_URL: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions";
+const FREE_OVH_MODEL: &str = "gpt-oss-20b";
+/// 免费池单次请求超时（毫秒）。公共池不稳定，超时即静默降级。
+const FREE_POOL_TIMEOUT_MS: u64 = 4000;
+
 const MAX_INPUT_CHARS: usize = 6000;
 const MAX_OUTPUT_LINES: usize = 6;
 const MAX_OUTPUT_CHARS: usize = 1200;
@@ -60,6 +72,36 @@ impl Default for ApiFallback {
             timeout_ms: default_api_timeout_ms(),
         }
     }
+}
+
+/// 一个 OpenAI 兼容网关配置。`providers.json` 以数组形式保存多条，
+/// 前端可随时切换激活项（激活 id 保存在 brain.json）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(alias = "base_url")]
+    pub base_url: String,
+    #[serde(default, alias = "api_key")]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+/// providers.json 兼容两种写法：裸数组（手写）或带 activeId 的对象。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProvidersDoc {
+    List(Vec<Provider>),
+    Wrapped {
+        #[serde(default, alias = "activeId")]
+        active_id: String,
+        #[serde(default)]
+        providers: Vec<Provider>,
+    },
 }
 
 /// 多智体辩论：编译失败时先让「审查员」给出修改建议，再把建议 + 原始报错回传主脑。
@@ -112,6 +154,12 @@ pub struct BrainConfig {
     /// 多智体辩论（编译失败时引入审查员）
     #[serde(default)]
     pub debate: DebateConfig,
+    /// 多供应商网关列表（持久化到 providers.json，brain.json 不保存该字段）
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+    /// 当前激活的 Provider id
+    #[serde(default)]
+    pub active_provider_id: String,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -134,6 +182,8 @@ impl Default for BrainConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             api_fallback: ApiFallback::default(),
             debate: DebateConfig::default(),
+            providers: Vec::new(),
+            active_provider_id: String::new(),
         }
     }
 }
@@ -142,13 +192,85 @@ fn config_path() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("brain.json")
 }
 
+fn providers_path() -> std::path::PathBuf {
+    crate::toolchain::manager::app_data_root().join("providers.json")
+}
+
+/// 读取 providers.json；文件缺失/损坏时返回空列表，不阻塞启动。
+fn load_providers_doc() -> (Vec<Provider>, String) {
+    let Ok(raw) = std::fs::read_to_string(providers_path()) else {
+        return (Vec::new(), String::new());
+    };
+    match serde_json::from_str::<ProvidersDoc>(&raw) {
+        Ok(ProvidersDoc::List(list)) => (list, String::new()),
+        Ok(ProvidersDoc::Wrapped { active_id, providers }) => (providers, active_id),
+        Err(_) => (Vec::new(), String::new()),
+    }
+}
+
+/// 规范化 Provider 列表：去空格、补 id、保证 id 唯一、去掉误粘贴的端点后缀。
+pub fn normalize_providers(list: &mut Vec<Provider>) {
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, p) in list.iter_mut().enumerate() {
+        p.name = p.name.trim().to_string();
+        p.api_key = p.api_key.trim().to_string();
+        p.model = p.model.trim().to_string();
+        p.base_url = normalize_endpoint_addr(&p.base_url);
+        let id = p.id.trim().to_string();
+        let base = if id.is_empty() {
+            format!("provider-{}", i + 1)
+        } else {
+            id
+        };
+        let mut candidate = base.clone();
+        let mut n = 2;
+        while seen.contains(&candidate) {
+            candidate = format!("{base}-{n}");
+            n += 1;
+        }
+        seen.insert(candidate.clone());
+        p.id = candidate;
+    }
+}
+
+/// 当前激活项：优先匹配 id，找不到则退回第一条。
+fn active_provider_index(cfg: &BrainConfig) -> Option<usize> {
+    cfg.providers
+        .iter()
+        .position(|p| p.id == cfg.active_provider_id)
+        .or(if cfg.providers.is_empty() { None } else { Some(0) })
+}
+
+/// 把激活 Provider 的地址 / Key / 模型同步到顶层字段，
+/// 让报错清洗、路由改写、辩论审查等旧调用点无需改动即可走同一个网关。
+pub fn apply_active_provider(cfg: &mut BrainConfig) {
+    let Some(idx) = active_provider_index(cfg) else { return };
+    let (id, base, model, key) = {
+        let p = &cfg.providers[idx];
+        (
+            p.id.clone(),
+            normalize_endpoint_addr(&p.base_url),
+            p.model.trim().to_string(),
+            p.api_key.trim().to_string(),
+        )
+    };
+    cfg.active_provider_id = id;
+    if !base.is_empty() {
+        cfg.base_url = base;
+    }
+    if !model.is_empty() {
+        cfg.model = model;
+    }
+    cfg.api_key = key;
+}
+
 /// 读取配置；文件缺失/损坏时返回默认（关闭），不阻塞启动。
 /// 额外自动修正：enabled=true 但没有 key 且不是本地免 Key 服务时，静默关掉。
 pub fn load_config() -> BrainConfig {
-    let Ok(raw) = std::fs::read_to_string(config_path()) else {
-        return BrainConfig::default();
-    };
-    let mut cfg: BrainConfig = serde_json::from_str(&raw).unwrap_or_default();
+    let mut cfg: BrainConfig = std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
     cfg.base_url = normalize_base_url(&cfg.base_url);
     if cfg.model.trim().is_empty() {
         cfg.model = DEFAULT_MODEL.to_string();
@@ -156,8 +278,31 @@ pub fn load_config() -> BrainConfig {
     cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 15000);
     normalize_fallback(&mut cfg.api_fallback);
     normalize_debate(&mut cfg.debate);
+
+    // 多 Provider：providers.json 是唯一数据源；文件缺失时把旧顶层配置迁移成一条
+    let (mut providers, file_active) = load_providers_doc();
+    if providers.is_empty() && !cfg.providers.is_empty() {
+        providers = cfg.providers.clone();
+    }
+    if providers.is_empty() && !cfg.base_url.trim().is_empty() {
+        providers.push(Provider {
+            id: "default".to_string(),
+            name: "默认网关".to_string(),
+            base_url: cfg.base_url.clone(),
+            api_key: cfg.api_key.clone(),
+            model: cfg.model.clone(),
+        });
+    }
+    normalize_providers(&mut providers);
+    cfg.providers = providers;
+    if !file_active.trim().is_empty() {
+        cfg.active_provider_id = file_active;
+    }
+    apply_active_provider(&mut cfg);
+
     // 没有 API Key 且网关不是本机免 Key 服务时，静默关闭副大脑 —— 避免每次报错刷屏
-    if cfg.enabled && cfg.api_key.trim().is_empty() {
+    // 免费池（free-pool）天生免 Key，不受此规则影响。
+    if cfg.enabled && cfg.api_key.trim().is_empty() && !is_free_pool(&cfg) {
         let host = cfg.base_url.trim().trim_start_matches("http://").trim_start_matches("https://");
         let local = host.starts_with("127.0.0.1")
             || host.starts_with("localhost")
@@ -171,13 +316,40 @@ pub fn load_config() -> BrainConfig {
 
 /// 保存配置；地址必须带 http(s) 前缀，模型名不能为空。
 pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
-    cfg.base_url = normalize_base_url(&cfg.base_url);
-    if !(cfg.base_url.starts_with("http://") || cfg.base_url.starts_with("https://")) {
-        return Err(AppError::new(
-            "BRAIN_CONFIG_INVALID",
-            "网关地址必须以 http:// 或 https:// 开头",
-        ));
+    // 旧客户端只传顶层字段时，升级成一条 Provider，保证前端列表始终可渲染
+    if cfg.providers.is_empty() {
+        cfg.providers.push(Provider {
+            id: "default".to_string(),
+            name: "默认网关".to_string(),
+            base_url: normalize_endpoint_addr(&cfg.base_url),
+            api_key: cfg.api_key.trim().to_string(),
+            model: cfg.model.trim().to_string(),
+        });
+        cfg.active_provider_id = "default".to_string();
     }
+    normalize_providers(&mut cfg.providers);
+    // 顶层字段 = 激活 Provider（id 失效时回退第一条）
+    apply_active_provider(&mut cfg);
+
+    for p in &cfg.providers {
+        let label = if p.name.is_empty() { p.id.clone() } else { p.name.clone() };
+        // 免费池：无需 base_url / api_key，跳过该校验
+        if p.id != FREE_POOL_MARKER {
+            if !(p.base_url.starts_with("http://") || p.base_url.starts_with("https://")) {
+                return Err(AppError::new(
+                    "BRAIN_CONFIG_INVALID",
+                    format!("Provider「{label}」的地址必须以 http:// 或 https:// 开头"),
+                ));
+            }
+            if p.model.is_empty() {
+                return Err(AppError::new(
+                    "BRAIN_CONFIG_INVALID",
+                    format!("Provider「{label}」的模型名称不能为空"),
+                ));
+            }
+        }
+    }
+    cfg.base_url = normalize_base_url(&cfg.base_url);
     cfg.model = cfg.model.trim().to_string();
     if cfg.model.is_empty() {
         return Err(AppError::new("BRAIN_CONFIG_INVALID", "模型名称不能为空"));
@@ -186,7 +358,8 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
     normalize_fallback(&mut cfg.api_fallback);
     normalize_debate(&mut cfg.debate);
     // 没有 API Key 且网关不是本机免 Key 服务时，静默关闭副大脑 —— 避免每次报错刷屏
-    if cfg.enabled && cfg.api_key.trim().is_empty() {
+    // 免费池（free-pool）天生免 Key，不受此规则影响。
+    if cfg.enabled && cfg.api_key.trim().is_empty() && !is_free_pool(&cfg) {
         let host = cfg.base_url.trim().trim_start_matches("http://").trim_start_matches("https://");
         let local = host.starts_with("127.0.0.1")
             || host.starts_with("localhost")
@@ -212,16 +385,33 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
         }
     }
 
+    // 1) providers.json：裸数组，便于用户手写与外部工具读取
+    let ppath = providers_path();
+    if let Some(dir) = ppath.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    let pbody = serde_json::to_string_pretty(&cfg.providers)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&ppath, pbody).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+    // 2) brain.json：保留其余字段（providers 已移出，避免两份数据不同步）
     let path = config_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }
-    let body = serde_json::to_string_pretty(&cfg)
+    let mut value = serde_json::to_value(&cfg)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("providers");
+    }
+    let body = serde_json::to_string_pretty(&value)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     std::fs::write(&path, body).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     diag(&format!(
-        "[brain] saved {} base_url={} model={} keyLen={} fallback={:?}",
+        "[brain] saved {} providers={} active={} base_url={} model={} keyLen={} fallback={:?}",
         path.display(),
+        cfg.providers.len(),
+        cfg.active_provider_id,
         cfg.base_url,
         cfg.model,
         cfg.api_key.len(),
@@ -242,13 +432,19 @@ fn normalize_base_url(raw: &str) -> String {
     s
 }
 
-/// API 兜底地址：同样去掉端点后缀，但允许为空（表示用户还没填写）。
-fn normalize_fallback_addr(raw: &str) -> String {
+/// 地址规范化：去掉尾部斜杠与误粘贴的 `/chat/completions`，允许为空。
+/// 用于 Provider 与 API 兜底的地址（空值交给上层校验，不自动填默认）。
+fn normalize_endpoint_addr(raw: &str) -> String {
     let mut s = raw.trim().trim_end_matches('/').to_string();
     if let Some(prefix) = s.strip_suffix("/chat/completions") {
         s = prefix.trim_end_matches('/').to_string();
     }
     s
+}
+
+/// API 兜底地址：同样去掉端点后缀，但允许为空（表示用户还没填写）。
+fn normalize_fallback_addr(raw: &str) -> String {
+    normalize_endpoint_addr(raw)
 }
 
 fn normalize_fallback(fb: &mut ApiFallback) {
@@ -278,6 +474,12 @@ fn resolve_base(cfg: &BrainConfig) -> String {
         return normalize_base_url(saved);
     }
     DEFAULT_BASE_URL.to_string()
+}
+
+/// 当前激活的是否是「内置免费池」（免 Key · 免配置）。
+/// 命中后 chat() 改走免费池降级链路，不读 base_url / api_key。
+pub fn is_free_pool(cfg: &BrainConfig) -> bool {
+    cfg.model.trim() == FREE_POOL_MARKER || cfg.active_provider_id.trim() == FREE_POOL_MARKER
 }
 
 /// 测试连通性前记录前端实际传入的参数，便于确认没有回退到默认地址。
@@ -445,6 +647,104 @@ fn parse_new_selector(text: &str) -> Result<String, AppError> {
     Ok(sel.to_string())
 }
 
+/// 内置免费池请求：Pollinations（首选）→ OVH（备选），两级降级。
+/// 两级都失败时返回 Err，由调用方（squash_with_config）走本地正则兜底，绝不阻塞主流程。
+async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<String, AppError> {
+    // 同一个 CHAT_GATE 闸门：避免免费池被并发打爆
+    let _permit = CHAT_GATE.acquire().await;
+
+    let body = serde_json::json!({
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user },
+        ],
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+
+    // 首选 Pollinations
+    match free_pool_once(FREE_POLL_URL, FREE_POLL_MODEL, &body).await {
+        Ok(text) if !text.trim().is_empty() => {
+            diag(&format!("[brain] free-pool Pollinations OK ({} chars)", text.len()));
+            return Ok(text);
+        }
+        Ok(_) => diag("[brain] free-pool Pollinations 返回空内容，切 OVH"),
+        Err(e) => diag(&format!("[brain] free-pool Pollinations 失败，切 OVH：{}", e.message)),
+    }
+
+    // 备选 OVH
+    match free_pool_once(FREE_OVH_URL, FREE_OVH_MODEL, &body).await {
+        Ok(text) if !text.trim().is_empty() => {
+            diag(&format!("[brain] free-pool OVH OK ({} chars)", text.len()));
+            return Ok(text);
+        }
+        Ok(_) => diag("[brain] free-pool OVH 返回空内容"),
+        Err(e) => diag(&format!("[brain] free-pool OVH 失败：{}", e.message)),
+    }
+
+    // 两级都挂了：返回超时/不可用，调用方静默走本地正则
+    Err(AppError::new(
+        "BRAIN_FREE_POOL_DOWN",
+        "[Brain] 免费池响应超时，已使用本地正则清洗",
+    ))
+}
+
+/// 免费池单次请求：POST 到 OpenAI 兼容端点，解析 `choices[0].message.content`。
+async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value) -> Result<String, AppError> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(FREE_POOL_TIMEOUT_MS))
+        .build()
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "免费池客户端初始化失败").with_detail(e.to_string()))?;
+
+    let mut payload = body.clone();
+    payload["model"] = serde_json::Value::String(model.to_string());
+
+    let resp = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(payload.to_string())
+        .send()
+        .await
+        .map_err(|e| {
+            let kind = if e.is_timeout() {
+                "请求超时"
+            } else if e.is_connect() {
+                "无法建立连接"
+            } else {
+                "请求失败"
+            };
+            AppError::new("BRAIN_UNAVAILABLE", kind)
+        })?;
+
+    let status = resp.status();
+    if status == 429 {
+        return Err(AppError::new("BRAIN_RATE_LIMITED", "免费池限流 (429)"));
+    }
+    if !status.is_success() {
+        return Err(AppError::new(
+            "BRAIN_UNAVAILABLE",
+            format!("免费池 HTTP {}", status.as_u16()),
+        ));
+    }
+
+    let json: serde_json::Value = resp.json().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "免费池响应解析失败").with_detail(e.to_string())
+    })?;
+
+    let text = json
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    Ok(text)
+}
+
 /// 向 OpenAI 兼容网关发起一次 `chat/completions` 请求（非流式）。
 ///
 /// 国内接口（智谱 / DeepSeek / 硅基流动等）默认直连：即使系统设置了 HTTP(S)_PROXY
@@ -455,6 +755,10 @@ pub async fn chat(
     user: &str,
     max_tokens: u32,
 ) -> Result<String, AppError> {
+    // 内置免费池：免 Key · 免配置，优先 Pollinations，失败静默切 OVH，再失败返回 Err（调用方走本地正则兜底）
+    if is_free_pool(cfg) {
+        return chat_free_pool(system, user, max_tokens).await;
+    }
     // 并发锁：排队等前一个请求完成，防止免费网关直接返回 429
     let _permit = CHAT_GATE.acquire().await;
     let endpoint = format!("{}/chat/completions", resolve_base(cfg));
@@ -675,6 +979,8 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
         timeout_ms: fb.timeout_ms.clamp(5_000, 180_000),
         api_fallback: ApiFallback::default(),
         debate: DebateConfig::default(),
+        providers: Vec::new(),
+        active_provider_id: String::new(),
     };
     let text = chat(&api_cfg, CODE_SYSTEM, req, 8000).await?;
     let code = extract_cpp(&text).ok_or_else(|| {
@@ -735,7 +1041,11 @@ pub struct ConnectionOutcome {
 /// 返回文案里带上实际请求的完整端点，便于确认 UI 配置没有回退到默认地址。
 pub async fn test_connection(cfg: &BrainConfig) -> ConnectionOutcome {
     let started = std::time::Instant::now();
-    let endpoint = format!("{}/chat/completions", resolve_base(cfg));
+    let endpoint = if is_free_pool(cfg) {
+        "内置免费池（Pollinations → OVH 自动降级）".to_string()
+    } else {
+        format!("{}/chat/completions", resolve_base(cfg))
+    };
     let result = chat(cfg, "你是连通性检测器，请只回复 OK。", "ping", 8).await;
     let latency_ms = started.elapsed().as_millis() as u64;
     match result {
@@ -753,6 +1063,139 @@ pub async fn test_connection(cfg: &BrainConfig) -> ConnectionOutcome {
             message: e.message,
         },
     }
+}
+
+/// 拉取模型列表的结果：`ok=false` 时只作为提示，不阻断用户手动填写模型名。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsOutcome {
+    pub ok: bool,
+    pub models: Vec<String>,
+    pub message: String,
+    pub endpoint: String,
+}
+
+/// GET `{base_url}/models`：兼容 OpenAI 协议（`data[].id`）与 Ollama（`models[].name`）。
+/// 404/405 视为「网关不支持该接口」，返回温和提示，由前端允许手动输入模型名。
+pub async fn fetch_models(base_url: &str, api_key: &str) -> ModelsOutcome {
+    // 免费池：无需 /models 探测，直接返回两级降级对应的模型名
+    if base_url.trim().is_empty() || base_url.trim() == FREE_POOL_MARKER {
+        return ModelsOutcome {
+            ok: true,
+            models: vec![FREE_POLL_MODEL.to_string(), FREE_OVH_MODEL.to_string()],
+            message: "内置免费池：首选 openai-fast（Pollinations），失败自动降级 gpt-oss-20b（OVH）".to_string(),
+            endpoint: "内置免费池".to_string(),
+        };
+    }
+    let base = normalize_endpoint_addr(base_url);
+    let endpoint = format!("{base}/models");
+    let fail = |msg: &str| ModelsOutcome {
+        ok: false,
+        models: Vec::new(),
+        message: msg.to_string(),
+        endpoint: endpoint.clone(),
+    };
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return fail("网关地址必须以 http:// 或 https:// 开头");
+    }
+
+    let host = host_of(&endpoint);
+    let direct = is_direct_host(&host);
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+    if direct {
+        builder = builder.no_proxy();
+    }
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("客户端初始化失败：{e}")),
+    };
+    let mut req = client.get(&endpoint).header("Accept", "application/json");
+    let key = api_key.trim();
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            diag(&format!("[brain] GET {endpoint} -> {e}"));
+            let hint = if e.is_connect() && (host == "localhost" || host.starts_with("127.")) {
+                "本地网关未启动，请确认服务已运行"
+            } else {
+                "请检查网关地址与网络连接"
+            };
+            return fail(&format!("请求失败（{hint}）"));
+        }
+    };
+    let status = resp.status();
+    let raw = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => return fail(&format!("响应读取失败：{e}")),
+    };
+    diag(&format!(
+        "[brain] GET {endpoint} -> HTTP {} ({} B)",
+        status.as_u16(),
+        raw.len()
+    ));
+
+    // 兼容性降级：不支持 /models 的网关不报错，前端静默允许手动填写
+    if status.as_u16() == 404 || status.as_u16() == 405 {
+        return fail("该网关未提供 /models 接口，请手动填写模型名");
+    }
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return fail("鉴权失败，请检查 API Key");
+    }
+    if !status.is_success() {
+        return fail(&format!("网关返回 HTTP {}", status.as_u16()));
+    }
+    let models = parse_models(&raw);
+    if models.is_empty() {
+        return fail("接口返回成功，但未解析到模型名，请手动填写");
+    }
+    ModelsOutcome {
+        ok: true,
+        message: format!("已获取 {} 个模型", models.len()),
+        models,
+        endpoint,
+    }
+}
+
+/// 解析模型列表：支持 OpenAI（`data[].id`）、Ollama（`models[].name`）、
+/// `data` 为字符串数组以及裸数组；去重并保持原始顺序。
+pub fn parse_models(raw: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let items = value
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| value.get("models").and_then(|v| v.as_array()))
+        .or_else(|| value.as_array());
+    let Some(items) = items else { return Vec::new() };
+
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in items {
+        let name = match item {
+            serde_json::Value::String(s) => s.trim().to_string(),
+            serde_json::Value::Object(o) => o
+                .get("id")
+                .or_else(|| o.get("name"))
+                .or_else(|| o.get("model"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            _ => String::new(),
+        };
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        out.push(name);
+        if out.len() >= 500 {
+            break;
+        }
+    }
+    out
 }
 
 /// 路由可选的站点（按 id 过滤 adapters.json；扩展只需改这一行）。
@@ -1507,5 +1950,123 @@ mod tests {
         let raw = r#"{"enabled":true,"baseUrl":"http://127.0.0.1:3000/v1","model":"deepseek-chat"}"#;
         let cfg: BrainConfig = serde_json::from_str(raw).unwrap();
         assert_eq!(cfg.engine, "rpa");
+    }
+
+    /// 旧版 brain.json 没有 providers 字段时仍能解析（列表为空，等待迁移）。
+    #[test]
+    fn brain_config_without_providers_uses_defaults() {
+        let raw = r#"{"enabled":true,"baseUrl":"http://127.0.0.1:3000/v1","model":"deepseek-chat"}"#;
+        let cfg: BrainConfig = serde_json::from_str(raw).unwrap();
+        assert!(cfg.providers.is_empty());
+        assert!(cfg.active_provider_id.is_empty());
+    }
+
+    /// OpenAI / Ollama / 裸数组三种 /models 响应都能解析、去重且保持顺序。
+    #[test]
+    fn parse_models_supports_openai_and_ollama_shapes() {
+        let openai = r#"{"object":"list","data":[{"id":"free-pool"},{"id":"siliconflow-free"},{"id":"Qwen3-30B"},{"id":"free-pool"}]}"#;
+        assert_eq!(
+            parse_models(openai),
+            vec!["free-pool", "siliconflow-free", "Qwen3-30B"]
+        );
+
+        let ollama = r#"{"models":[{"name":"llama3:latest"},{"name":"qwen2.5:7b"}]}"#;
+        assert_eq!(parse_models(ollama), vec!["llama3:latest", "qwen2.5:7b"]);
+
+        let bare = r#"["free-pool","Qwen3-30B"]"#;
+        assert_eq!(parse_models(bare), vec!["free-pool", "Qwen3-30B"]);
+
+        assert!(parse_models("not json").is_empty());
+        assert!(parse_models(r#"{"data":[]}"#).is_empty());
+    }
+
+    /// Provider 规范化：去空格、补 id、id 唯一、地址去掉误粘贴的端点后缀。
+    #[test]
+    fn providers_are_normalized_and_ids_unique() {
+        let mut list = vec![
+            Provider {
+                id: "".to_string(),
+                name: " 本地 DSH ".to_string(),
+                base_url: " http://127.0.0.1:3000/v1/chat/completions/ ".to_string(),
+                api_key: "  ".to_string(),
+                model: " auto ".to_string(),
+            },
+            Provider {
+                id: "siliconflow".to_string(),
+                name: "硅基流动".to_string(),
+                base_url: "https://api.siliconflow.cn/v1/".to_string(),
+                api_key: " sk-x ".to_string(),
+                model: " Qwen/Qwen3-14B ".to_string(),
+            },
+            Provider {
+                id: "siliconflow".to_string(),
+                name: "重复".to_string(),
+                base_url: "https://api.siliconflow.cn/v1".to_string(),
+                api_key: "".to_string(),
+                model: "x".to_string(),
+            },
+        ];
+        normalize_providers(&mut list);
+        assert_eq!(list[0].id, "provider-1");
+        assert_eq!(list[0].base_url, "http://127.0.0.1:3000/v1");
+        assert_eq!(list[0].model, "auto");
+        assert_eq!(list[1].api_key, "sk-x");
+        assert_eq!(list[1].model, "Qwen/Qwen3-14B");
+        assert_eq!(list[2].id, "siliconflow-2");
+    }
+
+    /// 激活 Provider 会覆盖顶层字段；id 失效时回退第一条。
+    #[test]
+    fn active_provider_overrides_legacy_fields() {
+        let mut cfg = BrainConfig::default();
+        cfg.providers = vec![
+            Provider {
+                id: "dsh-local".to_string(),
+                name: "本地 DSH".to_string(),
+                base_url: "http://127.0.0.1:3000/v1".to_string(),
+                api_key: "".to_string(),
+                model: "free-pool".to_string(),
+            },
+            Provider {
+                id: "ollama".to_string(),
+                name: "Ollama".to_string(),
+                base_url: "http://127.0.0.1:11434/v1".to_string(),
+                api_key: "".to_string(),
+                model: "llama3".to_string(),
+            },
+        ];
+        cfg.active_provider_id = "ollama".to_string();
+        apply_active_provider(&mut cfg);
+        assert_eq!(cfg.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(cfg.model, "llama3");
+
+        cfg.active_provider_id = "missing".to_string();
+        apply_active_provider(&mut cfg);
+        assert_eq!(cfg.active_provider_id, "dsh-local");
+        assert_eq!(cfg.model, "free-pool");
+    }
+
+    /// providers.json 支持裸数组与带 activeId 的对象两种写法。
+    #[test]
+    fn providers_doc_accepts_array_and_wrapped() {
+        let list = r#"[{"id":"dsh-local","name":"本地 DSH 引擎","base_url":"http://127.0.0.1:3000/v1","api_key":"","model":"auto"}]"#;
+        let doc: ProvidersDoc = serde_json::from_str(list).unwrap();
+        match doc {
+            ProvidersDoc::List(items) => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].base_url, "http://127.0.0.1:3000/v1");
+            }
+            ProvidersDoc::Wrapped { .. } => panic!("裸数组应解析为 List"),
+        }
+
+        let wrapped = r#"{"activeId":"siliconflow","providers":[{"id":"siliconflow","name":"硅基流动","baseUrl":"https://api.siliconflow.cn/v1","apiKey":"sk-x","model":"Qwen/Qwen3-14B"}]}"#;
+        let doc: ProvidersDoc = serde_json::from_str(wrapped).unwrap();
+        match doc {
+            ProvidersDoc::Wrapped { active_id, providers } => {
+                assert_eq!(active_id, "siliconflow");
+                assert_eq!(providers[0].model, "Qwen/Qwen3-14B");
+            }
+            ProvidersDoc::List(_) => panic!("对象应解析为 Wrapped"),
+        }
     }
 }

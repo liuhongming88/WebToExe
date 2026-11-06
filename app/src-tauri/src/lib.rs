@@ -8,6 +8,7 @@ mod error;
 mod events;
 mod ext_env;
 mod model_stats;
+mod publish;
 mod security;
 mod skills;
 mod qt;
@@ -60,6 +61,8 @@ pub fn run() {
             skills::pick_skill_package,
             skills::install_skill_package,
             skills::uninstall_skill,
+            skills::search_gitee_skills,
+            skills::install_skill_from_gitee,
             qt::get_qt_env,
             qt::save_qt_env,
             ext_env::get_ext_envs,
@@ -87,6 +90,7 @@ pub fn run() {
             commands::build::run_exe_probe,
             commands::build::run_test_cases,
             commands::app::get_app_info,
+            commands::app::set_app_icon,
             commands::app::clear_cache,
             commands::app::get_storage_usage,
             commands::app::append_history_log,
@@ -96,13 +100,19 @@ pub fn run() {
             commands::app::mount_web_chat,
             commands::app::set_web_chat_bounds,
             commands::app::set_web_chat_visible,
+            commands::app::reload_web_chat,
+            commands::app::reinject_web_bridge,
+            commands::app::clear_web_input,
             commands::app::send_web_prompt,
             commands::app::send_web_brain_prompt,
             commands::app::extract_web_dom,
             commands::app::close_web_chat,
             commands::app::exec_webview_script,
+            commands::app::inject_real_enter,
+            commands::app::inject_real_paste,
             commands::app::save_adapter_override,
             commands::app::pick_image,
+            commands::app::capture_screen,
             commands::app::open_url,
             commands::app::send_web_image,
             commands::app::force_extract_web_code,
@@ -118,10 +128,14 @@ pub fn run() {
             commands::brain::pick_brain_pack,
             commands::brain::generate_test_cases,
             commands::brain::test_brain_connection,
+            commands::brain::fetch_gateway_models,
             commands::brain::get_model_stats,
             commands::brain::get_model_rank,
             commands::brain::record_model_stat,
             commands::brain::reset_model_stats,
+            publish::get_publish_config,
+            publish::save_publish_config,
+            publish::publish_release,
         ])
         // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
         .on_page_load(|webview, payload| {

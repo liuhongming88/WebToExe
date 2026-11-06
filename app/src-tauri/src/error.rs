@@ -47,7 +47,10 @@ impl AppError {
         Self::new("TOOLCHAIN_DOWNLOAD_FAILED", "下载失败，请检查网络后重试")
     }
     pub fn checksum_mismatch() -> Self {
-        Self::new("TOOLCHAIN_CHECKSUM_MISMATCH", "工具链文件校验失败，已删除")
+        Self::new(
+            "TOOLCHAIN_CHECKSUM_MISMATCH",
+            "工具链哈希校验失败，文件可能损坏或存在安全风险，已自动清理",
+        )
     }
     pub fn extract_failed() -> Self {
         Self::new("TOOLCHAIN_EXTRACT_FAILED", "解压失败，请重试")

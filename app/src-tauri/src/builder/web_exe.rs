@@ -87,6 +87,13 @@ impl WebExeBuilder {
                 .await?;
         }
         let gpp = toolchain.gpp_path("mingw64-cpp17", manifest)?;
+        // 把 MinGW 的 bin/ 目录 prepend 到 PATH（cc1plus/ld/as 依赖自身 DLL，系统 MinGW 尤为需要）
+        let mingw_bin = gpp.parent().unwrap().to_path_buf();
+        let mut path_list = vec![mingw_bin.clone()];
+        if let Some(p) = std::env::var_os("PATH") {
+            path_list.extend(std::env::split_paths(&p));
+        }
+        let path_env = std::env::join_paths(path_list).unwrap_or_default();
 
         stage("compiling", "编译 Windows Web 桌面应用");
         let project_name = root
@@ -117,6 +124,7 @@ impl WebExeBuilder {
         let windres = gpp.with_file_name("windres.exe");
         let rc_out = Command::new(&windres)
             .current_dir(&work)
+            .env("PATH", &path_env)
             .args(["app.rc", "-o", "app_res.o"])
             .output()
             .await
@@ -130,6 +138,7 @@ impl WebExeBuilder {
         // ---- g++：链接成 GUI 子系统程序（-municode 让 wWinMain 生效）----
         let cc_out = Command::new(&gpp)
             .current_dir(&work)
+            .env("PATH", &path_env)
             .args([
                 "-std=c++17",
                 "-O2",

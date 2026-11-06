@@ -6,16 +6,63 @@
 // 4) 暴露 __WTE_BRIDGE__.sendPrompt / sendPromptParts / sendPromptWithFile 供 Rust eval 调用。
 ;(function () {
   "use strict";
+  // 已注入且仍然存活时直接返回，不做任何破坏性动作。
+  // 以前的顺序是先 cleanup 再 return，导致重复注入（导航兜底注入、刷新桥接）会把
+  // 正在工作的 observer / 定时器全部清掉、留下一个「看着还在、其实已死」的桥接对象，
+  // 表现为网页有输入框却再也收不到任何状态（千问「桥接不起」就是这种症状）。
   if (window.__WTE_BRIDGE__) return;
+  // 重注入保护：上一个实例已被显式置空时，先执行它留下的 cleanup（清 interval / observer）
+  if (typeof window.__wte_cleanup === "function") {
+    try { window.__wte_cleanup(); } catch (e) { /* noop */ }
+  }
+  // 注册本次桥接的 cleanup，供下一次重注入调用
+  var _cleanupJobs = [];
+  window.__wte_cleanup = function () {
+    for (var i = 0; i < _cleanupJobs.length; i++) {
+      try { _cleanupJobs[i](); } catch (e) { /* noop */ }
+    }
+    _cleanupJobs.length = 0;
+  };
+  function onCleanup(fn) { _cleanupJobs.push(fn); }
 
   const QUIET_MS = /(^|\.)doubao\.com$/i.test(location.hostname || "") ? 5000 : 3000;
   const BASELINE_MS = 3000;   // 页面历史渲染完成后建立基线，避免把旧代码当成新输出
   const MAX_PART_CHARS = 2000; // 分段发送时每段的最大字符数（保守值：输入框字数限制通常在 2000 上下）
   const PART_WAIT_MS = 30000;  // 分段发送后等待网页开始响应/完成的上限
   const TICK_MIN_MS = 150;     // tick 最小间隔，避免 MutationObserver 高频回调重复读取 innerText
-  const MAX_INCOMPLETE_RETRY = 10; // 静默后代码仍不配平时，最多再等 10 个 3 秒周期
   const MAX_EMPTY_STREAK = 3;      // 连续 3 次静默都没抓到代码块 → 熔断，不再死循环重试
   const PREVIEW_CHARS = 30;        // 日志里附带的抓取内容预览长度
+
+  // ---------- 拟人化发送节奏（降低风控概率 + 让用户看清过程） ----------
+  // fast=极速（保留原有行为，全部 0 延迟）；normal=模拟人类（默认）；slow=慢速演示（每步 2 秒左右）
+  const SPEED_PRESETS = {
+    fast:   { preMin: 0,    preMax: 0,    postClick: 0,    gap: 0 },
+    normal: { preMin: 800,  preMax: 1500, postClick: 500,  gap: 2000 },
+    slow:   { preMin: 2000, preMax: 3000, postClick: 2000, gap: 2000 },
+  };
+  const SPEED_KEY = "wte:speed";
+  function normalizeSpeed(mode) {
+    const m = String(mode || "").toLowerCase();
+    return SPEED_PRESETS[m] ? m : "normal";
+  }
+  // 站点页面自身会记住上次选择（同一域名刷新后仍生效），前端挂载后还会主动下发一次
+  let speedMode = "normal";
+  try { speedMode = normalizeSpeed(localStorage.getItem(SPEED_KEY)); } catch (e) { /* ignore */ }
+  function speedCfg() { return SPEED_PRESETS[speedMode] || SPEED_PRESETS.normal; }
+  /** 在 [min,max] 间取随机毫秒数；极速模式下为 0 */
+  function randMs(min, max) {
+    if (max <= 0) return 0;
+    const lo = Math.max(0, min);
+    const hi = Math.max(lo, max);
+    return lo + Math.floor(Math.random() * (hi - lo + 1));
+  }
+  /** 前端/用户切换发送节奏：fast | normal | slow */
+  function setSpeed(mode) {
+    speedMode = normalizeSpeed(mode);
+    try { localStorage.setItem(SPEED_KEY, speedMode); } catch (e) { /* ignore */ }
+    console.log("[WTE] speed mode =", speedMode);
+    return speedMode;
+  }
 
   /** 当前站点输入框可安全承载的字符数；站点未配置时退到全局保守值 */
   function inputCap() {
@@ -36,7 +83,8 @@
 
   const ADAPTERS = (window.__WTE_ADAPTERS__ && window.__WTE_ADAPTERS__.sites) || [];
 
-  /** 按当前域名匹配站点；找不到时退回配置中的第一个站点 */
+  /** 按当前域名匹配站点；找不到时返回 null，交给通用启发式逻辑（不套用别的站点选择器） */
+  let hostMissReported = false;
   function resolveSite() {
     const host = String(location.hostname || "").toLowerCase();
     const matched = ADAPTERS.filter(function (s) {
@@ -45,7 +93,18 @@
         return host === v || host.endsWith("." + v);
       });
     })[0];
-    return matched || ADAPTERS[0] || null;
+    if (matched) return matched;
+    // 站点域名迁移（如千问 tongyi.aliyun.com → www.qianwen.com）时这里匹配失败。
+    // 以前会静默退回 ADAPTERS[0]，等于拿别的站点选择器操作本页 → 找不到输入框 →
+    // 平台误判「无响应」并自动降级切站。改为通用识别 + 明确提示，便于定位配置问题。
+    if (ADAPTERS.length) {
+      setTimeout(function () {
+        if (hostMissReported) return;
+        hostMissReported = true;
+        status("adapter-miss", "当前域名 " + (host || "未知") + " 未匹配到站点适配器，已改用通用识别逻辑");
+      }, 1000);
+    }
+    return null;
   }
 
   const SITE = resolveSite();
@@ -54,13 +113,37 @@
     return SITE && SITE.name ? SITE.name : "网页";
   }
 
+  /**
+   * 选择器匹配：穿透 shadow DOM（豆包等现代站点把聊天组件封装在 shadow root 里，
+   * 普通 document.querySelectorAll 找不到）。递归遍历所有 shadowRoot。
+   */
   function selectAll(selector) {
     if (!selector) return [];
-    try {
-      return Array.from(document.querySelectorAll(selector));
-    } catch (e) {
-      return [];
+    const results = [];
+    const seen = new Set();
+    function collect(root) {
+      if (!root || typeof root.querySelectorAll !== "function") return;
+      try {
+        const list = root.querySelectorAll(selector);
+        for (let i = 0; i < list.length; i++) {
+          if (!seen.has(list[i])) {
+            seen.add(list[i]);
+            results.push(list[i]);
+          }
+        }
+      } catch (e) { /* 无效选择器分组，忽略 */ }
+      // 递归穿透 shadow DOM：只遍历自定义元素（标签含连字符，shadow DOM 宿主），
+      // 避免对大页面全量 * 扫描导致卡顿。
+      const hosts = root.querySelectorAll("*");
+      for (let i = 0; i < hosts.length; i++) {
+        const el = hosts[i];
+        if (el.tagName && el.tagName.indexOf("-") > 0 && el.shadowRoot) {
+          collect(el.shadowRoot);
+        }
+      }
     }
+    collect(document);
+    return results;
   }
 
   /**
@@ -88,8 +171,8 @@
   let replySelectorStreak = 0;
   /** 本轮是否已报过「未检测到 AI 回复」，避免每次轮询刷屏 */
   let replyErrorReported = false;
-  /** 提问后超过该时长仍没有任何回复容器 → 判定 AI 没回复，直接报错 */
-  const REPLY_TIMEOUT_MS = 15000;
+  /** 提问后超过该时长仍没有任何新内容 → 先暴力扫全页代码，仍没有才报「无响应」 */
+  const REPLY_TIMEOUT_MS = 45000;
   const BODY_TAIL_CHARS = 2000;
 
   /**
@@ -104,7 +187,7 @@
     return (last.closest && last.closest("div")) || last;
   }
 
-  /** 回复区域：适配器容器 → 代码块锚点 → 空（严禁退回整页正文） */
+  /** 回复区域：适配器容器 → 代码块锚点 → 全页兜底（绝不返回空） */
   function replyRoots() {
     const roots = bySelector(SITE && SITE.reply_selector);
     if (roots.length) {
@@ -129,24 +212,20 @@
     }
     replySelectorStreak += 1;
     // 静默轮询前 3 次（大约 1.5s），避免网页还没加载完就刷屏；
-    // 第 4 次仍然找不到才真正打印一条警告；恢复后也只报一次
-    if (replySelectorStreak >= 4 && !selectorWarned) {
+    // 第 4 次仍然找不到、且已经发出过提问，才真正打印一条警告；恢复后也只报一次
+    if (replySelectorStreak >= 4 && !selectorWarned && lastPromptAt > 0) {
       selectorWarned = true;
       status(
         "reply-selector-missing",
-        "[WARN] 等待网页加载超时，未找到回复选择器 "
+        "[WARN] 未匹配到回复选择器 "
           + (SITE && SITE.reply_selector ? SITE.reply_selector : "(未配置)")
-          + "；已改用代码块锚点兜底。请检查网页登录状态。",
+          + "；已切换为全页扫描（<p>/<pre>/<table>），不会中断抓取。",
       );
     }
-    // 已经发过提问、等了 15 秒还是没有任何回复容器/代码块 → AI 根本没回，
-    // 直接报错并熔断本轮，不要再去抓 body 的整页废话。
-    if (!replyErrorReported && lastPromptAt > 0 && now - lastPromptAt >= REPLY_TIMEOUT_MS) {
-      replyErrorReported = true;
-      abortedSeq = promptSeq;
-      status("reply-timeout", "[ERROR] 未检测到 AI 回复，请检查网页登录状态或网络");
-    }
-    return [];
+    // 选择器失效时绝不中止本轮，也不报「未检测到 AI 回复」：
+    // 直接以整页为观察源继续扫描。千问的 DOM 极度不稳定，只靠 reply_selector
+    // 会导致「网页明明已生成回复、平台却抓不到并误判超时切站」。
+    return [document.body || document.documentElement];
   }
 
   // ---------- 状态 ----------
@@ -159,15 +238,31 @@
   let lastGrowthAt = 0;       // 文本最后一次发生变化的时间
   let lastCode = "";          // 最近一次回传/快照的代码，避免重复回传
   let lastPromptAt = 0;
+  let lastGrowthReported = 0;  // 上次上报「网页正在生成」的时间（限流 1 秒一次）
   let capturedSeq = 0;        // 已成功回传代码的提问序号
   let lastTickAt = 0;
   let firstTokenSent = false; // 本轮是否已回报「网页开始输出」（只打一次，防刷屏）
   let promptSeq = 0;          // 提问序号：用户手动提问与平台代发都会自增
   let quietTimer = null;      // 3 秒防抖定时器：只在它触发时才允许提取
-  let retryTimer = null;      // 代码不配平时的 3 秒重试定时器
-  let retryCount = 0;         // 连续重试次数（文本再次变化时清零）
+  let retryTimer = null;      // 「静默但没抓到代码」的 3 秒重试定时器
   let emptyStreak = 0;        // 连续「静默结束但没抓到代码」的次数（熔断用）
   let abortedSeq = 0;         // 已熔断的提问序号：该轮不再抓取，也不自动重试
+  let lastReplyEmitted = "";  // 已回传的 AI 完整回复文本：内容不变不重复发（web-ai-reply）
+  // 提问瞬间的页面代码基线：只有「不在这份基线里」的代码块才算本轮新生成。
+  // 网页页面常常保留同一会话的历史回复（上一轮的代码块还在 DOM 里），
+  // 之前的实现从页面底部往前找 pre，会把历史旧代码（例如旧的计算器）当成本轮结果编译。
+  let baselinePageNorm = "";
+  let baselinePreNorms = [];
+  let lastEarlyAt = 0;        // 「生成中提前抓取」限流
+  let earlyReported = false;  // 本轮是否已打印过早抓日志
+  // 慢速增长看门狗：AI 写完代码后慢慢补「操作说明」时，每次只涨几个字，
+  // 3 秒静默定时器会被无限重置。连续 5 秒累计新增不足 15 字，就认定代码已定稿、强制提取。
+  const STALL_MS = 5000;
+  const STALL_MIN_CHARS = 15;
+  let growthAccum = 0;          // 当前观察窗口内累计新增字符数
+  let growthAccumAt = 0;        // 观察窗口起点
+  let lastMeaningfulGrowthAt = 0; // 最后一次「有效增长」（累计 ≥15 字）的时间
+  let lastStallReportAt = 0;    // 「强制提取但代码未闭合」提示的限流
   let lastUserText = "";
   let lastUserAt = 0;
   let suppressUser = false;   // 平台自动发送期间抑制「用户手动提问」检测
@@ -180,6 +275,8 @@
   let partsActive = false;
   let partGrew = false;       // 当前段发送后网页是否已经开始输出
   let partSentAt = 0;
+  let partCooling = false;    // 分段冷却中：等待「休息 2 秒」结束再发下一段
+  let partsGen = 0;           // 分段队列代号：冷却期间开启新队列时，作废旧定时器
   let splitDepth = 0;         // 检测到输入框截断后的降级层级（0=正常，1=半长，2=再减半）
 
   // ---------- Tauri IPC ----------
@@ -208,14 +305,64 @@
     return el.isContentEditable === true;
   }
 
-  /** 网页当前回复区域的全文（优先取最后一个非空回复容器；匹配不到时为空，不抓整页） */
+  /** 节点是否位于输入框内部（富文本编辑器里也可能出现 pre，必须排除） */
+  function insideComposer(node) {
+    let p = node;
+    while (p && p.nodeType === 1) {
+      if (isComposer(p)) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  /**
+   * 全页正文兜底（req：不再依赖站点 reply_selector）：
+   * 合并所有可见的 <p> / <pre> / <table>，保留最近 200 个节点即可覆盖最新回复；
+   * 页面没有这些标签时退回 body.innerText。结果做 400ms 缓存，避免 500ms 轮询时重复全页扫描。
+   */
+  let pageTextCacheAt = 0;
+  let pageTextCache = "";
+  function pageText() {
+    const now = Date.now();
+    if (now - pageTextCacheAt < 400) return pageTextCache;
+    pageTextCacheAt = now;
+    // 普通页面用 document.querySelectorAll（开销小）；豆包等影子 DOM 站点节点数不足时再穿透扫描
+    let nodes = [];
+    try {
+      nodes = Array.from((document.body || document).querySelectorAll("p, pre, table"));
+    } catch (e) { /* ignore */ }
+    if (nodes.length < 5) nodes = selectAll("p, pre, table");
+    nodes = nodes.filter(visible);
+    let text = "";
+    if (nodes.length) {
+      const recent = nodes.slice(-200);
+      const parts = [];
+      for (let i = 0; i < recent.length; i++) {
+        const t = plainText(recent[i]);
+        if (t.trim()) parts.push(t);
+      }
+      if (parts.length) text = parts.join("\n");
+    }
+    if (!text) text = plainText(document.body || document.documentElement);
+    // 全页文本里可能混入用户输入框内容（系统提示词），统一剔除
+    text = stripComposerText(text);
+    pageTextCache = text;
+    return text;
+  }
+
+  /** 网页当前回复区域的全文（优先取最后一个非空回复容器；容器失效时全页扫描） */
   function replyText() {
     const roots = replyRoots();
     for (let i = roots.length - 1; i >= 0; i--) {
-      const t = plainText(roots[i]);
-      if (t.trim()) return t;
+      const root = roots[i];
+      if (!root) continue;
+      // 全页兜底：用 <p>/<pre>/<table> 提取，比 body.innerText 更干净（不含输入框/菜单）
+      if (root === document.body || root === document.documentElement) return pageText();
+      const t = plainText(root);
+      // 容器可能把输入框也包进去：剔除输入框里的文本（否则会把系统提示词当成 AI 回复）
+      if (t.trim()) return stripComposerText(t);
     }
-    return "";
+    return pageText();
   }
 
   /** 静默判定用的观察文本：与 replyText 同源，避免用整页文本造成「假增长」 */
@@ -246,11 +393,22 @@
     lastReplyLen = lastReplyText.length;
     lastWatchText = watchText();
     lastWatchLen = lastWatchText.length;
+    // 记录「提问前」的页面内容与所有代码块，作为历史旧代码黑名单：
+    // 之后只有不在这份基线里的代码才算本轮生成结果。
+    baselinePageNorm = normCode(lastReplyText);
+    baselinePreNorms = snapshotPreNorms();
+    earlyReported = false;
+    lastEarlyAt = 0;
+    // 慢速增长看门狗从提问时刻重新计时
+    growthAccum = 0;
+    growthAccumAt = Date.now();
+    lastMeaningfulGrowthAt = Date.now();
+    lastStallReportAt = 0;
     lastCode = extractCode(lastReplyText);
     lastGrowthAt = Date.now();
-    retryCount = 0;
     emptyStreak = 0; // 新一轮提问：空抓计数与熔断状态清零
     abortedSeq = 0;
+    lastReplyEmitted = ""; // 新一轮提问：允许回传新的完整回复
     replyErrorReported = false; // 新一轮提问：允许再报「未检测到 AI 回复」
   }
 
@@ -321,21 +479,109 @@
     return text.replace(/\u00a0/g, " ");
   }
 
-  /** 从 root 里找最底部的代码块：优先含 #include/int main 的 pre，其次任意像代码的 pre */
-  function latestCodeIn(root) {
-    const pres = Array.from(root.querySelectorAll ? root.querySelectorAll("pre") : []);
-    let fallback = "";
-    for (let i = pres.length - 1; i >= 0; i--) {
+  /** 输入框里的系统提示词特征：抓取结果里出现这些标记 = 抓到了自己发的需求，必须丢弃 */
+  const SYS_PROMPT_MARKER = /【重要全局规则|【当前技能约束/;
+
+  /** 判定一段文本是否是「系统提示词/用户自己输入的需求」而不是 AI 回复 */
+  function isSystemPromptText(text) {
+    return SYS_PROMPT_MARKER.test(String(text || ""));
+  }
+
+  /** 收集页面所有输入框（textarea / input / contenteditable）里的文本，用于从全页抓取结果中剔除 */
+  function composerTexts() {
+    const out = [];
+    const list = selectAll('textarea, input[type="text"], input:not([type]), [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]');
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (!visible(el)) continue;
+      const v = String(el.value != null ? el.value : (el.innerText || el.textContent || "")).trim();
+      if (v.length >= 10) out.push(v);
+    }
+    return out;
+  }
+
+  /** 从整页文本里剔除输入框文本（全页兜底抓取时的关键防线） */
+  function stripComposerText(text) {
+    let t = String(text || "");
+    const values = composerTexts();
+    for (let i = 0; i < values.length; i++) {
+      if (t.indexOf(values[i]) >= 0) t = t.split(values[i]).join("\n");
+    }
+    return t;
+  }
+
+  /** 归一化代码文本（去掉所有空白）：用于和历史快照做包含判断 */
+  function normCode(s) {
+    return String(s || "").replace(/\s+/g, "");
+  }
+
+  /** 这份代码是否在「提问前的页面基线」里出现过（= 历史旧代码，绝不能当本轮结果） */
+  function isOldCodeText(code) {
+    const n = normCode(code);
+    if (n.length < 20) return false;
+    if (baselinePageNorm && baselinePageNorm.indexOf(n) >= 0) return true;
+    for (let i = 0; i < baselinePreNorms.length; i++) {
+      if (baselinePreNorms[i].indexOf(n) >= 0) return true;
+    }
+    return false;
+  }
+
+  /** 记录当前页面所有可见代码块的归一化文本（提问瞬间调用，作为「旧代码」黑名单） */
+  function snapshotPreNorms() {
+    const pres = selectAll("pre").filter(visible);
+    const out = [];
+    for (let i = 0; i < pres.length; i++) {
+      const t = normCode(plainText(pres[i].querySelector("code") || pres[i]));
+      if (t.length >= 20) out.push(t);
+    }
+    return out;
+  }
+
+  /**
+   * 收集 root 内所有「本轮新增」的代码块（历史旧代码已在提问时被拉黑）。
+   * 整页扫描时必须穿透 shadow DOM（豆包等站点把聊天组件封装在 shadow root 里）。
+   */
+  function collectPreCandidates(root) {
+    const pageLevel = root === document || root === document.body || root === document.documentElement;
+    const pres = pageLevel
+      ? selectAll("pre").filter(visible)
+      : Array.from(root.querySelectorAll ? root.querySelectorAll("pre") : []);
+    const out = [];
+    for (let i = 0; i < pres.length; i++) {
       const pre = pres[i];
       if (!visible(pre)) continue;
-      const codeEl = pre.querySelector("code") || pre;
-      const cleaned = plainText(codeEl).trim();
+      const cleaned = plainText(pre.querySelector("code") || pre).trim();
       if (cleaned.length < 20) continue;
-      // 高亮标签只影响 DOM，不影响纯文本判定；只要有 #include / int main / python 特征就直接认
-      if (looksLikeCode(cleaned)) return cleaned;
-      if (!fallback && /[\n;{}]/.test(cleaned)) fallback = cleaned;
+      // 关键：提问前就存在的代码块（历史对话里的旧项目）一律跳过
+      if (isOldCodeText(cleaned)) continue;
+      // 输入框里的需求文本 / 系统提示词绝不能当 AI 回复
+      if (insideComposer(pre)) continue;
+      if (isSystemPromptText(cleaned)) continue;
+      out.push(cleaned);
     }
-    return fallback;
+    return out;
+  }
+
+  /**
+   * 从候选里挑「最完整」的一块，而不是简单取最后一个。
+   * AI 常在代码后面再补一句 `if __name__ == "__main__": game()` 这类小片段，
+   * 取最后一个 pre 会把这种尾巴当成品；这里优先选校验通过且篇幅最长的代码块。
+   */
+  function bestCodeOf(list) {
+    let best = "";
+    let bestScore = -1;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!(looksLikeCode(c) || looksLikeHtmlBlock(c)) && !/[\n;{}]/.test(c)) continue;
+      // 校验通过（2 分）优先，其次按长度取最长
+      const score = (validateCode(c).ok ? 2 : 0) + Math.min(c.length, 99999) / 100000;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    return best;
+  }
+
+  function latestCodeIn(root) {
+    return bestCodeOf(collectPreCandidates(root));
   }
 
   function latestCodeFromDom() {
@@ -399,8 +645,57 @@
     return depth === 0;
   }
 
-  /** 代码围栏：C++ / Python / Diff 补丁 / 无语言 */
-  const CODE_LANG = /^(cpp|c\+\+|cxx|cc|c|python|python3|py|diff|patch|)$/;
+  /** 代码围栏：C++ / Python / HTML / Diff 补丁 / 无语言 */
+  const CODE_LANG = /^(cpp|c\+\+|cxx|cc|c|python|python3|py|html|htm|diff|patch|)$/;
+
+  /** 上一次 extractCode 合并了多少个代码块（>1 表示发生了分段自动拼接） */
+  let lastExtractMerged = 0;
+
+  /** 单个围栏片段是否像网页（AI 可能从 <style>/<script> 中间把页面切成两段） */
+  function looksLikeHtmlBlock(code) {
+    const lower = String(code || "").toLowerCase();
+    return looksLikeHtmlPage(code) ||
+      /<(script|style|body|head|div|section|canvas|svg|main|header|footer|button|input)\b/.test(lower);
+  }
+
+  /**
+   * 抠出被 C++ 外壳包住的 HTML。
+   * AI 偶尔输出 `#include <iostream>` + `int main()` + `R"HTML(<html>...</html>)"`，
+   * 直接取最内层 `<html>` ~ `</html>`，丢弃外层所有 C++ 垃圾；
+   * 没有闭合时从文档开头截到末尾，交给完整性校验继续等待。
+   */
+  function unwrapHtmlFromCpp(code) {
+    const s = String(code || "");
+    const lower = s.toLowerCase();
+    const docStart = lower.search(/<!doctype\s+html|<html\b|<body\b/);
+    if (docStart < 0) return s;
+    const close = lower.lastIndexOf("</html>");
+    if (close > docStart) return s.slice(docStart, close + "</html>".length).trim();
+    return s.slice(docStart).trim();
+  }
+
+  /** 抓取结果后处理：C++ 包装的 HTML 一律解包（节流日志，避免每轮刷屏） */
+  let unwrapReportedAt = 0;
+  function unwrapCppHtml(code) {
+    const t = String(code || "");
+    if (!isCppWrappingHtml(t)) return t;
+    const inner = unwrapHtmlFromCpp(t);
+    const now = Date.now();
+    if (now - unwrapReportedAt > 2000) {
+      unwrapReportedAt = now;
+      status("html-unwrapped", "[RPA] 检测到 C++ 包装的 HTML，已自动解包为纯网页代码。");
+    }
+    return inner;
+  }
+
+  /** 当前提问之后新增的回复文本（避免把上一轮的旧代码块拼进来） */
+  function freshReplyText(full) {
+    const base = lastReplyText || "";
+    if (base && full.length > base.length && full.indexOf(base) === 0) {
+      return full.slice(base.length);
+    }
+    return full;
+  }
 
   function fencedBlocks(text) {
     const out = [];
@@ -432,25 +727,57 @@
 
   /**
    * 从容器 innerText 提取代码：
-   * 1) 优先取最后一个 ```cpp / ```c++ / 无语言 且看起来像 C++ 的围栏块；
-   * 2) 其次取任意看起来像 C++ 的围栏块；
-   * 3) 只有当**所有围栏都已闭合**时，才允许退回 DOM 兜底（pre > code）。
+   * 1) Diff 补丁优先；
+   * 2) HTML 页面：把当前轮次的**所有** html 片段按顺序拼接（防 AI 分段输出被丢掉）；
+   * 3) 其次最后一个 ```cpp / ```python / 无语言 且看起来像代码的围栏块；
+   * 4) 只有当**所有围栏都已闭合**时，才允许退回 DOM 兜底（pre > code）。
    *    如果还有围栏没闭合，说明 AI 还在流式输出，直接返回空让上层等下一轮静默。
    */
   function extractCode(text) {
-    const blocks = fencedBlocks(text);
+    lastExtractMerged = 0;
+    // 过滤掉提问前就已存在的历史代码块（页面会保留旧对话，绝不能当成本轮结果）；
+    // 同时剔除「系统提示词」——输入框里的需求文本不能当成 AI 回复去编译。
+    const blocks = fencedBlocks(text).filter(function (b) {
+      return !isOldCodeText(b.code) && !isSystemPromptText(b.code);
+    });
     if (blocks.length) {
       // Diff 补丁优先：增量修改时 AI 只输出 SEARCH/REPLACE，不能和全量代码混淆
       const diffs = blocks.filter(function (b) { return looksLikeDiff(b.code); });
       if (diffs.length) {
         return diffs.map(function (b) { return b.code; }).join("\n\n");
       }
+      // 网页：AI 常因长度限制拆成 ```html + ```html 两段（甚至从 <style>/<script> 中间切开）
+      // → 按出现顺序全部拼接，避免只取最后一块导致 CSS / JS 丢失。
+      // 只有「最后一个块是网页」时才走 HTML 合并，避免把 C++ 回复里的网页示例误当成品。
+      const last = blocks[blocks.length - 1];
+      const lastIsHtml = /^(html|htm)$/.test(last.lang) || looksLikeHtmlBlock(last.code) ||
+        isCppWrappingHtml(last.code);
+      const htmlBlocks = blocks.filter(function (b) {
+        return /^(html|htm)$/.test(b.lang) || looksLikeHtmlBlock(b.code) || isCppWrappingHtml(b.code);
+      });
+      if (lastIsHtml && htmlBlocks.length) {
+        const parts = htmlBlocks.map(function (b) {
+          return unwrapHtmlFromCpp(b.code);
+        }).filter(function (c) {
+          return c && c.trim();
+        });
+        if (parts.length > 1) lastExtractMerged = parts.length;
+        return parts.join("\n");
+      }
       const typed = blocks.filter(function (b) { return CODE_LANG.test(b.lang) && looksLikeCode(b.code); });
       const any = blocks.filter(function (b) { return looksLikeCode(b.code); });
       const list = typed.length ? typed : any;
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i].code) return list[i].code;
+      // 多文件 / 分段 C++：块里带 // filename= 标注时全部拼接，交给 Rust 按标注拆分
+      const hasFileMarkers = list.some(function (b) { return /\/\/\s*filename\s*=/i.test(b.code); });
+      if (hasFileMarkers && list.length > 1) {
+        lastExtractMerged = list.length;
+        return list.map(function (b) { return b.code; }).join("\n\n");
       }
+      // 多个代码块时不能简单取最后一个：AI 常在主代码后补一句
+      // `if __name__ == "__main__": game()` 之类的小片段，取尾块会把片段当成品。
+      // bestCodeOf 会优先选「校验通过且篇幅最完整」的那一块。
+      const picked = bestCodeOf(list.map(function (b) { return b.code; }));
+      if (picked) return picked;
     }
     // 围栏块没闭合就绝对不抓 DOM：AI 还在流式吐代码，半截 pre 绝对不能送进 Rust
     if (!allFencesClosed(text)) {
@@ -478,23 +805,97 @@
     if (now - lastTickAt < TICK_MIN_MS) return;
     lastTickAt = now;
 
+    // 45 秒没有任何新内容的兜底：先暴力扫一次全页代码，抓到就直接回传；
+    // 抓不到才报「无响应」。（只要页面有任何增长，这个计时会一直重置，绝不误判）
+    if (
+      lastPromptAt > 0 &&
+      !replyErrorReported &&
+      now - Math.max(lastGrowthAt, lastPromptAt) >= REPLY_TIMEOUT_MS
+    ) {
+      replyErrorReported = true;
+      if (!forceExtract("timeout")) {
+        status(
+          "reply-timeout",
+          "[ERROR] 45 秒内网页没有任何新内容，也未抓到代码；请检查网页登录状态或网络",
+        );
+      }
+    }
+
     const watched = watchText();
+    const grew = watched.length > lastWatchLen;
+    const delta = watched.length - lastWatchLen;
+
+    // 【防抖硬熔断】连续 5 秒累计新增 < 15 字 → 认定 AI 已写完代码、只剩零碎说明文字。
+    // 此时不再无限重置 3 秒静默，而是直接强制提取一次当前完整代码块并回传；
+    // 若代码围栏还没闭合（确实还在写代码），就继续等，绝不把半截代码送进编译器。
+    if (
+      lastPromptAt > 0 &&
+      lastGrowthAt > lastPromptAt &&
+      capturedSeq < promptSeq &&
+      abortedSeq < promptSeq &&
+      now - lastMeaningfulGrowthAt >= STALL_MS
+    ) {
+      lastMeaningfulGrowthAt = now; // 本窗口只尝试一次，抓到代码后 capturedSeq 会彻底拦住
+      if (!tryEarlyCapture(now, true) && now - lastStallReportAt >= 10000) {
+        lastStallReportAt = now;
+        status(
+          "stall-wait",
+          "[RPA] 网页 5 秒内几乎没有新增内容，但代码块尚未闭合，继续等待…",
+        );
+      }
+    }
+
     if (watched === lastWatchText) return;
 
-    const grew = watched.length > lastWatchLen;
     lastWatchText = watched;
     lastWatchLen = watched.length;
     lastGrowthAt = now;
-    retryCount = 0; // 文本又变了：重新开始静默计时，也重置不完整重试计数
     emptyStreak = 0; // AI 还在写：之前的空抓不计入熔断
+    // 累计新增统计：窗口内累计 ≥15 字才算「有效增长」，用来驱动上面的硬熔断
+    if (now - growthAccumAt > STALL_MS) {
+      growthAccum = 0;
+      growthAccumAt = now;
+    }
+    if (grew) {
+      growthAccum += delta;
+      if (growthAccum >= STALL_MIN_CHARS) {
+        growthAccum = 0;
+        growthAccumAt = now;
+        lastMeaningfulGrowthAt = now;
+      }
+    }
     if (partsActive && grew) partGrew = true;
     // 平台发出提示词后，回复文本第一次增长 = 首字到达，只打一次"生成中"提示，防刷屏
     if (grew && !firstTokenSent && lastPromptAt > 0) {
       firstTokenSent = true;
       status("first-token", "[RPA] 检测到网页正在生成，请稍后…");
     }
+    // 后续每一次新内容（不管是什么元素）都通知平台「已发送，正在生成」，
+    // 前端收到后立刻重置发送超时，绝不在网页明明在生成时切站。
+    // 限流 1 秒一次，避免流式输出把日志刷屏。
+    if (grew && lastPromptAt > 0 && now - lastGrowthReported > 1000) {
+      lastGrowthReported = now;
+      status("text-growth", "[RPA] 检测到网页新内容（+" + delta + " 字），保持托管并继续抓取…");
+    }
+    // 网页一边写代码一边写使用说明时，3 秒静默永远不会触发。
+    // 只要本轮已经出现「完整且校验通过」的代码块，就立刻回传编译，不再死等静默。
+    if (grew && lastPromptAt > 0) tryEarlyCapture(now, false);
     // 关键：任何一次文本变化都重置 3 秒防抖定时器
     scheduleQuiet();
+  }
+
+  /**
+   * 静默到点：把本轮 AI 的完整回复文本回传给聊天模式（web-ai-reply）。
+   * 与代码提取并行、互不干扰：即使这轮回复里没有代码块（纯聊天），
+   * 前端也能把 AI 的正文渲染成气泡。内容不变时不重复发；文本继续增长后
+   * 下一次静默会带上更新后的全文（前端按 seq 覆盖同一条气泡）。
+   */
+  function sendReply(full) {
+    const fresh = String(freshReplyText(full) || "").trim();
+    if (!fresh || fresh === lastReplyEmitted) return;
+    lastReplyEmitted = fresh;
+    // 防御性上限：极端长文不卡 IPC（正常回复远达不到这个量级）
+    emit("web-ai-reply", { text: fresh.slice(0, 20000), ts: Date.now(), seq: promptSeq });
   }
 
   /** 3 秒静默到点：此时才允许提取代码 */
@@ -528,6 +929,8 @@
     // 网页还没在这条提问之后输出过任何新字：AI 可能仍在思考，不能抓旧内容
     if (lastGrowthAt <= lastPromptAt) return;
 
+    // 先把完整回复回传给聊天模式（纯聊天没有代码块也能看到 AI 说了什么）
+    sendReply(watched);
     status("rpa-quiet", "[RPA] 网页输出结束，正在提取代码…");
     tryCapture();
   }
@@ -536,6 +939,49 @@
   function headPreview(text) {
     const one = String(text || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
     return one.length > PREVIEW_CHARS ? one.slice(0, PREVIEW_CHARS) + "…" : one;
+  }
+
+  /**
+   * 生成中的提前抓取：网页还在流式输出（不断有 text-growth），但本轮代码块已经完整，
+   * 此时立刻回传，避免「AI 写完代码再写一大段说明」导致静默永远不到、中栏一直空白。
+   *
+   * 安全约束：
+   *  - 必须所有围栏都已闭合（正在写的半截代码绝不抓；AI 分段写第二段时也会被这层挡住）；
+   *  - 必须校验通过，且非网页代码要达到最小规模，防止把一行示例当成品。
+   *
+   * force=true 由 5 秒「慢速增长」看门狗调用：跳过 1 秒限流，立即尝试一次。
+   * 返回 true 表示本次已成功回传代码（调用方可用于抑制重复提示）。
+   */
+  function tryEarlyCapture(now, force) {
+    if (!force && now - lastEarlyAt < 1000) return false;
+    if (lastPromptAt === 0 || capturedSeq >= promptSeq || abortedSeq >= promptSeq) return false;
+    if (partsActive) return false;
+    lastEarlyAt = now;
+
+    // 用整页文本提取：extractCode 内部会剔除提问前的历史旧代码块
+    const full = replyText();
+    if (!full || !full.trim()) return false;
+    // 代码围栏还未闭合 = AI 仍在写代码块，继续等（绝不把半截代码送进编译器）
+    if (!allFencesClosed(full)) return false;
+
+    const code = unwrapCppHtml(extractCode(full));
+    if (!code) return false;
+    if (lastCode && code === lastCode) return false;
+    if (looksLikeHtmlPage(code)) {
+      if (code.length < 40) return false;
+    } else {
+      // 非网页：必须是成规模的脚本/程序，且带函数/类/入口特征
+      if (code.length < 60) return false;
+      if (!/(def\s|class\s|import\s|from\s|print\s*\(|int\s+main|#include|using\s+namespace|std::)/.test(code)) return false;
+    }
+    const check = validateCode(code);
+    if (!check.ok) return false;
+    if (!earlyReported) {
+      earlyReported = true;
+      status("early-capture", "[RPA] 已检测到闭合的完整代码块，立即回传编译（不再等待静默）。");
+    }
+    // 命中系统提示词过滤时会返回 false（已在 sendCode 内报错并丢弃）
+    return sendCode(code, "early");
   }
 
   /** 静默结束后的提取 + 大括号配平校验；不完整就 3 秒后重试 */
@@ -548,7 +994,14 @@
         return;
       }
 
-      const code = extractCode(full);
+      // 只从「本轮提问之后新增的回复」里提取，避免把上一轮的旧代码块拼进来
+      let code = unwrapCppHtml(extractCode(freshReplyText(full)));
+      if (!code) {
+        // 兜底（req 4）：容器 / 围栏都失效时，直接扫全页 <pre> 与 body 里的 ``` 代码块。
+        // 已生成的代码不能因为找不到容器就白白浪费。
+        code = unwrapCppHtml(scanPageCode());
+        if (code) status("capture-fallback", "[RPA] 回复容器内未找到代码，已改用全页暴力扫描");
+      }
       if (!code) {
         reportEmpty(full, "未找到代码块");
         return;
@@ -572,14 +1025,24 @@
           );
           return;
         }
+        // 代码不完整：立即熔断本轮，绝不自动重试。
+        // 无脑重试只会无限等待，甚至反复给网页发消息、把聊天记录刷成垃圾场。
+        abortedSeq = promptSeq;
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
         status(
           "code-incomplete",
-          "[RPA] 检测到代码不完整，继续等待网页输出…（" + check.reason + "）",
+          "[RPA] 代码可能不完整，请重试或要求 AI 简短输出（" + check.reason + "）",
         );
-        scheduleRetry();
         return;
       }
-      sendCode(code, "webview");
+      if (lastExtractMerged > 1) {
+        status(
+          "merge-fragments",
+          "[RPA] 检测到分段代码块，已自动合并为完整文件。（共 " + lastExtractMerged + " 块）",
+        );
+      }
+      if (!sendCode(code, "webview")) return; // 命中系统提示词过滤：已报错并丢弃
     } catch (e) {
       // 页面结构异常（Markdown 标签 / 编码问题）不能把监听线程打断
       status("capture-error", "提取代码异常：" + (e && e.message ? e.message : String(e)));
@@ -613,17 +1076,9 @@
     scheduleRetry();
   }
 
-  /** 不完整时 3 秒后再次提取；文本若继续增长，定时器会自然重置 */
+  /** 静默结束后再等一个周期重新提取（仅用于「没抓到代码」的兜底，不会向网页发任何消息） */
   function scheduleRetry() {
     if (abortedSeq >= promptSeq) return; // 已熔断
-    if (retryCount >= MAX_INCOMPLETE_RETRY) {
-      status(
-        "capture-empty",
-        "[RPA] 代码持续不完整，已暂停自动提取；可等网页写完后点「强制扫描网页」",
-      );
-      return;
-    }
-    retryCount += 1;
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = setTimeout(function () {
       retryTimer = null;
@@ -773,6 +1228,11 @@
   /** 校验通过后回传代码并日志（内建 HTTP 头污染清洗） */
   function sendCode(rawCode, source) {
     const code = stripHttpHeaders(rawCode);
+    // 最后一道防线：抓到的如果是输入框里的系统提示词，必须丢弃并报错，绝不能送去编译
+    if (isSystemPromptText(code)) {
+      status("capture-system-prompt", "[ERROR] 抓取到了系统提示词，已丢弃");
+      return false;
+    }
     if (code !== rawCode) {
       status(
         "http-heads-stripped",
@@ -782,6 +1242,16 @@
     lastCode = code;
     capturedSeq = promptSeq;
     emptyStreak = 0;
+    // 回传成功：重置「生成中/慢速增长」状态，保证下一轮提问从干净状态开始
+    growthAccum = 0;
+    growthAccumAt = Date.now();
+    lastMeaningfulGrowthAt = Date.now();
+    lastGrowthReported = 0;
+    replyErrorReported = true; // 本轮已有结果，不再报「无响应」
+    // 超大 payload 预警：Tauri 事件通道可承载数 MB，但过长代码会拖慢前端渲染
+    if (code.length > 500000) {
+      status("payload-large", "[WARN] 代码体积 " + Math.round(code.length / 1024) + " KB，回传与渲染可能较慢");
+    }
     emit("web-ai-code", {
       code: code,
       bytes: code.length,
@@ -802,30 +1272,21 @@
    * 手动按钮走这里，是整套 RPA 的终极兜底（同样要过大括号校验）。
    */
   function scanPageCode() {
-    const pres = Array.from(document.querySelectorAll("pre"));
-    for (let i = pres.length - 1; i >= 0; i--) {
-      const pre = pres[i];
-      if (!visible(pre)) continue;
-      const codeEl = pre.querySelector("code") || pre;
-      const text = plainText(codeEl).trim();
-      if (text.length >= 10 && (looksLikeCode(text) || text.indexOf("#include") >= 0)) return text;
-    }
-    // 不是标准 C++ 也认：最后一个有换行/花括号的 pre（AI 可能写了别的写法）
-    for (let i = pres.length - 1; i >= 0; i--) {
-      const pre = pres[i];
-      if (!visible(pre)) continue;
-      const text = plainText(pre.querySelector("code") || pre).trim();
-      if (text.length >= 20 && /[\n;{}]/.test(text)) return text;
-    }
-    // 整页文本兜底：围栏块，或从最后一个 #include 截到最后一个 }
-    const body = plainText(document.body || document.documentElement);
+    // 全页扫描必须穿透 shadow DOM（豆包把聊天组件封装在 shadow root 里）；
+    // collectPreCandidates 会剔除提问前就存在的历史代码块，只留本轮新生成的代码。
+    const fromPres = bestCodeOf(collectPreCandidates(document));
+    if (fromPres) return fromPres;
+    // 整页文本兜底：先剔除输入框内容（系统提示词），再按围栏/关键字提取
+    const body = stripComposerText(plainText(document.body || document.documentElement));
     const fenced = extractCode(body);
     if (fenced) return fenced;
     const at = body.lastIndexOf("#include");
     if (at >= 0) {
       const seg = body.slice(at);
       const end = seg.lastIndexOf("}");
-      if (end > 0) return seg.slice(0, end + 1).trim();
+      const found = end > 0 ? seg.slice(0, end + 1).trim() : "";
+      // 历史旧代码 / 系统提示词同样不许兜底抓出来
+      if (found && !isOldCodeText(found) && !isSystemPromptText(found)) return found;
     }
     return "";
   }
@@ -833,20 +1294,31 @@
   function forceExtract(reason) {
     try {
       baselineDone = true;
-      const code = scanPageCode();
+      // 时效性守卫：本轮提问之后页面必须确实有新内容，否则宁可不编译，
+      // 也不能把上一轮的旧代码当成本次生成结果（那会直接运行旧产物）。
+      if (lastPromptAt > 0 && lastGrowthAt <= lastPromptAt) {
+        status("capture-empty", "页面自上次提问后没有新内容，已拒绝把旧代码当成本轮结果");
+        return false;
+      }
+      const code = unwrapCppHtml(scanPageCode());
       if (!code) {
         status("capture-empty", "强制提取未找到代码块（" + (reason || "手动") + "）");
+        return false;
+      }
+      // 与上一轮已回传代码完全相同 → 判定为旧代码，不重复编译
+      if (lastCode && code === lastCode) {
+        status("capture-empty", "全页扫描到的代码与上一轮相同，已忽略旧代码");
         return false;
       }
       const check = validateCode(code);
       if (!check.ok) {
         status(
           "code-incomplete",
-          "[RPA] 强制提取到的代码不完整（" + check.reason + "），请等网页写完后重试",
+          "[RPA] 代码可能不完整，请重试或要求 AI 简短输出（" + check.reason + "）",
         );
         return false;
       }
-      sendCode(code, "forced");
+      if (!sendCode(code, "forced")) return false; // 命中系统提示词过滤：已报错并丢弃
       return true;
     } catch (e) {
       status("capture-error", "强制提取异常：" + (e && e.message ? e.message : String(e)));
@@ -873,15 +1345,18 @@
     mo = new MutationObserver(function () { tick(); });
     mo.observe(target, { subtree: true, childList: true, characterData: true });
     observedRoot = target;
+    onCleanup(function () { if (mo) { mo.disconnect(); mo = null; } });
   }
 
   function bootObserver() {
     if (!document.documentElement) { setTimeout(bootObserver, 200); return; }
     bindObserver();
     // 回复容器被替换（新消息/站点改版）后 1 秒内重新绑定
-    setInterval(bindObserver, 1000);
+    var _bindTimer = setInterval(bindObserver, 1000);
+    onCleanup(function () { clearInterval(_bindTimer); });
     // MutationObserver 覆盖不到的滚动加载/重排，用低频轮询兜底
     if (!tickTimer) tickTimer = setInterval(tick, 500);
+    onCleanup(function () { if (tickTimer) { clearInterval(tickTimer); tickTimer = null; } });
   }
 
   // ---------- 发送提示词（Rust eval 调用） ----------
@@ -908,34 +1383,89 @@
   }
 
   /** 输入框的 aria-label/placeholder 通常包含「发送/消息/输入」等文案，优先按文案匹配 */
-  const INPUT_HINT = /(发送|消息|输入|提问|message|prompt|ask|chat|deepseek|kimi|通义|千问)/i;
+  const INPUT_HINT = /(发送|消息|输入|提问|message|prompt|ask|chat|deepseek|kimi|通义|千问|有什么我能帮你|给我发送)/i;
+
+  /** 汇总元素的描述性文案（含 data-placeholder：千问新版输入框没有 placeholder 属性） */
+  function attrText(el) {
+    return (el.getAttribute("aria-label") || "") + " " +
+      (el.getAttribute("placeholder") || "") + " " +
+      (el.getAttribute("data-placeholder") || "") + " " +
+      (el.getAttribute("id") || "") + " " +
+      (el.getAttribute("class") || "");
+  }
+
+  /**
+   * 从候选里挑「真正的聊天输入框」：
+   * 屏幕下半部分优先 → 命中「输入/提问」提示文案 → 高度更高 → 更靠下。
+   * 页面里常有侧栏搜索框、隐藏的富文本容器，只取第一个会填进看不见的框
+   * （表现为「日志说已发送，网页输入框却是空的」）。
+   */
+  function pickComposer(list) {
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const lower = function (el) {
+      const r = el.getBoundingClientRect();
+      return r.top >= vh * 0.45 ? 1 : 0; // 位于屏幕下半部分
+    };
+    return list.slice().sort(function (a, b) {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      const la = lower(a);
+      const lb = lower(b);
+      if (la !== lb) return lb - la;
+      const ha = INPUT_HINT.test(attrText(a)) ? 1 : 0;
+      const hb = INPUT_HINT.test(attrText(b)) ? 1 : 0;
+      if (ha !== hb) return hb - ha;
+      if (Math.abs(rb.height - ra.height) > 8) return rb.height - ra.height;
+      return rb.top - ra.top;
+    })[0] || null;
+  }
+
+  /**
+   * 全量收集 textarea / 可编辑富文本；嵌套的可编辑容器只保留最内层——
+   * 外层通常只是包装，往里塞文本编辑器并不会认。
+   */
+  function inputCandidates() {
+    const raw = selectAll(
+      "textarea, [contenteditable='true'], [contenteditable='plaintext-only'], [contenteditable='']",
+    ).filter(function (el) {
+      if (!visible(el)) return false;
+      if (el.getAttribute("aria-hidden") === "true") return false;
+      if (el.tagName === "TEXTAREA" && (el.disabled || el.readOnly)) return false;
+      return isComposer(el);
+    });
+    return raw.filter(function (el) {
+      return !raw.some(function (other) {
+        return other !== el && el.contains(other);
+      });
+    });
+  }
 
   function findInput() {
-    // 优先使用 adapters.json 为该站点配置的选择器（越具体的规则越靠前）
-    const configured = bySelector(SITE && SITE.input_selector, isComposer);
+    // 1) 站点配置的选择器：可能同时命中搜索框/隐藏富文本，仍需按「下半屏 + 高度」挑主输入框
+    const configured = selectAll(SITE && SITE.input_selector ? SITE.input_selector : "")
+      .filter(visible)
+      .filter(isComposer);
     if (configured.length) {
-      configured.sort(function (a, b) { return area(b) - area(a); });
-      return configured[0];
+      const picked = pickComposer(configured);
+      if (picked) return picked;
     }
+    // 2) 通用兜底：全量收集 textarea / contenteditable，再按同一规则挑选（适配网页改版）
+    return pickComposer(inputCandidates());
+  }
 
-    // 选择器全部失效时，用通用启发式兜底（适配网页改版）
-    const tas = Array.from(document.querySelectorAll("textarea")).filter(visible);
-    const hinted = tas.filter(function (t) {
-      return INPUT_HINT.test(
-        (t.getAttribute("aria-label") || "") + " " +
-        (t.getAttribute("placeholder") || "") + " " + (t.id || ""),
-      );
-    });
-    if (hinted.length) {
-      hinted.sort(function (a, b) { return area(b) - area(a); });
-      return hinted[0];
+  /** 选中元素的全部内容：textarea/input 用 select()，富文本用 Range（替换前清空） */
+  function selectContents(el) {
+    if (!el) return;
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      el.select();
+      return;
     }
-    if (tas.length) {
-      tas.sort(function (a, b) { return area(b) - area(a); });
-      return tas[0];
-    }
-    const editables = Array.from(document.querySelectorAll('[contenteditable="true"]')).filter(visible);
-    return editables[0] || null;
+    if (!el.isContentEditable) return;
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
   }
 
   /** 绕过 React 装在实例上的 value 追踪器，让它认为值确实变了（否则 onChange 不触发）。
@@ -976,10 +1506,10 @@
         bubbles: true, cancelable: true, inputType: "insertText", data: text || "",
       }));
     } catch (e) { /* 某些浏览器不支持 beforeinput，忽略 */ }
-    // input：React 受控组件的标准事件
+    // input：React 受控组件的标准事件（cancelable=true，部分框架据此判断是否可插入）
     try {
       el.dispatchEvent(new InputEvent("input", {
-        bubbles: true, cancelable: false, inputType: "insertText", data: text || "",
+        bubbles: true, cancelable: true, inputType: "insertText", data: text || "",
       }));
     } catch (e) { el.dispatchEvent(new Event("input", { bubbles: true })); }
     // change：表单提交时用
@@ -1028,11 +1558,118 @@
     return matched;
   }
 
-  /** 输入框被清空 = 网页接受了这条消息（DeepSeek 发送后立即清空） */
+  /**
+   * 富文本编辑器状态重同步：Lexical / Slate 这类编辑器只认浏览器编辑管线，
+   * 仅改 value/innerText 会让「发送按钮」一直保持禁用。重新选中内容并走 execCommand
+   * 再插一遍，让编辑器内部 state 与 DOM 文本对齐（按钮才会变亮可点）。
+   */
+  function resyncEditor(el) {
+    const text = String(valueOf(el) || "");
+    if (!text) return;
+    let ok = false;
+    try {
+      el.focus();
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      ok = document.execCommand("insertText", false, text) === true;
+    } catch (e) { ok = false; }
+    if (!ok) {
+      nativeSet(el, text);
+      dispatchInputEvents(el, text);
+    }
+  }
+
+  /** 输入框被清空 = 网页接受了这条消息（DeepSeek 发送后立即清空）。
+   *  注意：只有「确认文本真的写进网页」之后才能用它判发送成功，
+   *  否则注入失败时输入框本来就是空的，会被误判成「已发送」（白等超时再切站）。 */
   function cleared(el) {
     const target = el && el.isConnected ? el : findInput();
     if (!target) return true;
     return String(valueOf(target) || "").trim() === "";
+  }
+
+  /** 归一化空白：富文本会插入多余换行/空格，比较前统一压缩 */
+  function normText(s) {
+    return String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  }
+
+  /** 输入框里是否真的包含要发的文字（富文本允许轻微格式差异，用前 40 字做包含判断） */
+  function containsText(got, want) {
+    const g = normText(got);
+    const w = normText(want);
+    if (!g || !w) return false;
+    if (g.indexOf(w) >= 0) return true;
+    const probe = w.slice(0, Math.min(40, w.length));
+    return probe.length >= 6 && g.indexOf(probe) >= 0;
+  }
+
+  /**
+   * 暴力注入：原生 Setter / innerText 写值 + 立即派发 InputEvent。
+   * 专治 React/Vue 受控组件「直接赋值被无视」：不派发 input 事件时发送按钮会一直是灰的。
+   * 用于注入校验失败后的重试（fill 已先尝试 execCommand 走编辑管线）。
+   */
+  function forceInject(el, text) {
+    if (!el) return false;
+    try { el.focus(); } catch (e) { /* 忽略 */ }
+    // 富文本优先走浏览器编辑管线：execCommand 产生的是可信输入，
+    // Lexical/ProseMirror 只认这条，innerText 硬写会被下一次重渲染抹掉。
+    try {
+      selectContents(el);
+      if (document.execCommand("insertText", false, text) === true &&
+        containsText(valueOf(el), text)) {
+        return true;
+      }
+    } catch (e) { /* 忽略 */ }
+    try { selectContents(el); } catch (e) { /* 忽略选区错误 */ }
+    nativeSet(el, text);
+    dispatchInputEvents(el, text);
+    const got = String(valueOf(el) || "");
+    console.log("[WTE] forceInject len=" + got.length);
+    return containsText(got, text);
+  }
+
+  /**
+   * 清空当前站点输入框（降级切站前调用：上一个站点注入失败时框里可能残留半截文本）。
+   * 找不到输入框时静默返回 false（页面未就绪/已跳转都不算错误）。
+   */
+  function clearInput() {
+    const el = findInput();
+    if (!el) return false;
+    try { el.focus(); } catch (e) { /* 忽略 */ }
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      nativeSet(el, "");
+      dispatchInputEvents(el, "");
+    } else if (el.isContentEditable) {
+      // 富文本优先走编辑管线（execCommand 产生的输入才会被 Lexical 等框架接受）
+      try { selectContents(el); document.execCommand("delete", false, ""); } catch (e) { /* 忽略 */ }
+      if (String(valueOf(el) || "").trim()) {
+        try { el.innerText = ""; } catch (e) { /* 忽略 */ }
+        dispatchInputEvents(el, "");
+      }
+    }
+    return !String(valueOf(el) || "").trim();
+  }
+
+  /**
+   * OS 级真实粘贴兜底：JS 合成输入被富文本编辑器忽略（isTrusted 校验）时，
+   * 把输入框中心点（相对网页视口的 CSS 逻辑坐标）交给主窗口，
+   * 由 Rust 写系统剪贴板 + 真实鼠标点击 + 真实 Ctrl+V 完成输入。
+   * 编辑器收到的是可信粘贴事件，任何前端框架都拦不住。
+   */
+  function requestRealPaste(el, text) {
+    const payload = { text: text, seq: promptSeq, ts: Date.now() };
+    try {
+      const r = el.getBoundingClientRect();
+      // 坐标取输入框中心；量不到尺寸时不传，交给前端按右栏布局估算
+      if (r.width > 0 && r.height > 0) {
+        payload.x = Math.round(r.left + r.width / 2);
+        payload.y = Math.round(r.top + r.height / 2);
+      }
+    } catch (e) { /* 取不到坐标时省略，由前端估算 */ }
+    emit("web-ai-realpaste", payload);
   }
 
   // Chromium 不接受构造函数里的 keyCode/which，需要用 defineProperty 覆盖实例值，
@@ -1074,7 +1711,7 @@
     });
   }
 
-  const NEGATIVE_LABEL = /(附件|attach|上传|upload|搜索|search|深度|think|思考|r1|联网|voice|麦克|音频|更多|more|文件|file|工具|tool|图片|image|相机|camera|表情|emoji|设置|setting|历史|history|清空|clear|新建|new chat)/i;
+  const NEGATIVE_LABEL = /(附件|attach|上传|upload|搜索|search|深度|think|思考|r1|联网|voice|麦克|音频|更多|more|文件|file|工具|tool|图片|image|相机|camera|表情|emoji|设置|setting|历史|history|清空|clear|新建|new chat|停止|stop)/i;
 
   function labelOf(b) {
     return ((b.getAttribute("aria-label") || "") + " " +
@@ -1086,11 +1723,54 @@
     return b.disabled === true || b.getAttribute("aria-disabled") === "true";
   }
 
+  // ---------- 新建对话：每个生成任务开始前隔离上下文 ----------
+
+  /** 找「新建对话」按钮：优先适配器选择器，其次按文案兜底；找不到就返回 null（继续当前对话） */
+  function findNewChatButton() {
+    const configured = bySelector(SITE && SITE.new_chat_selector);
+    if (configured.length) {
+      const enabled = configured.filter(function (b) { return !isDisabled(b); });
+      return enabled[0] || configured[0];
+    }
+    const pool = selectAll('button, [role="button"], a, [aria-label]').filter(visible);
+    for (let i = 0; i < pool.length; i++) {
+      const b = pool[i];
+      if (isDisabled(b)) continue;
+      const text = (labelOf(b) + " " + (b.textContent || "")).trim();
+      if (/新建对话|新对话|新会话|新聊天|new chat|new conversation/i.test(text)) return b;
+    }
+    return null;
+  }
+
+  /**
+   * 新建对话：开启新生成任务时调用，隔离本次任务与历史记录。
+   * 只点页面上的「新建对话」，不刷新页面、不重新登录；找不到按钮就继续当前对话。
+   */
+  function newChat() {
+    try {
+      const btn = findNewChatButton();
+      if (!btn) {
+        status("new-chat-skip", "未找到「新建对话」按钮，继续使用当前对话");
+        return false;
+      }
+      activate(btn);
+      // 新对话里还没有任何提问：清空上一轮的抓取基线，避免把旧回复当成本轮结果
+      lastPromptAt = 0;
+      baselineDone = false;
+      firstTokenSent = false;
+      status("new-chat", "已新建对话，本次任务与历史记录隔离");
+      return true;
+    } catch (e) {
+      status("new-chat-error", "新建对话失败：" + (e && e.message ? e.message : String(e)));
+      return false;
+    }
+  }
+
   function nearClickables(el) {
     const r = el.getBoundingClientRect();
-    return Array.from(document.querySelectorAll(
+    return selectAll(
       'button, [role="button"], [aria-label], [data-testid*="send"], [class*="send" i]'
-    ))
+    )
       .filter(function (b) {
         if (!visible(b)) return false;
         const q = b.getBoundingClientRect();
@@ -1102,9 +1782,75 @@
       });
   }
 
+  /** 元素/内部 svg 是否为蓝色系（豆包发送键是蓝色圆点/箭头，没有可识别的 aria/class） */
+  function isBlueish(el) {
+    try {
+      const nodes = [el].concat(Array.from(el.querySelectorAll ? el.querySelectorAll("svg, path, circle, use") : []).slice(0, 5));
+      for (let i = 0; i < nodes.length; i++) {
+        const cs = window.getComputedStyle(nodes[i]);
+        const vals = [cs.backgroundColor, cs.color, cs.fill, cs.stroke];
+        for (let k = 0; k < vals.length; k++) {
+          const m = String(vals[k] || "").match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+          if (!m) continue;
+          const r = Number(m[1]);
+          const g = Number(m[2]);
+          const b = Number(m[3]);
+          if (b > 140 && b > r + 25 && g > r - 10 && g < b + 10) return true;
+        }
+      }
+    } catch (e) { /* 跨域/样式不可读，忽略 */ }
+    return false;
+  }
+
+  /**
+   * 几何定位发送键（专治豆包这种 CSS Modules 哈希类名 + 无 aria-label 的站点）：
+   * 在输入框附近收窄到「底部右侧」的小图标按钮，按 蓝色 + 距右下角距离 综合打分。
+   * 之前的逻辑只按「最靠右」取，容易选中附件/表情/深度思考等控件。
+   */
+  function pickSendByGeometry(el) {
+    const r = el.getBoundingClientRect();
+    const anchors = selectAll('button, [role="button"], [class*="send" i], [aria-label], [data-testid]');
+    // 无按钮语义的 svg 图标（豆包常见）：把 svg 的可点击祖先也纳入候选
+    const svgs = selectAll("svg");
+    for (let i = 0; i < svgs.length && i < 200; i++) {
+      const host = svgs[i].closest ? svgs[i].closest('button, [role="button"], div, span') : null;
+      if (host) anchors.push(host);
+    }
+    const seen = new Set();
+    const cands = [];
+    for (let i = 0; i < anchors.length; i++) {
+      const b = anchors[i];
+      if (!b || seen.has(b)) continue;
+      seen.add(b);
+      if (!visible(b)) continue;
+      if (b === el || (el.contains && el.contains(b))) continue;
+      if (NEGATIVE_LABEL.test(labelOf(b))) continue;
+      const q = b.getBoundingClientRect();
+      if (q.width < 14 || q.height < 14 || q.width > 72 || q.height > 72) continue;
+      // 发送键一定在输入框附近：横向不超出右侧 160px，纵向不超出下方 200px
+      if (q.left > r.right + 160 || q.top > r.bottom + 200) continue;
+      if (q.right < r.left - 40 || q.bottom < r.top - 40) continue;
+      const cx = q.left + q.width / 2;
+      const cy = q.top + q.height / 2;
+      // 以输入框右下角为目标点算距离
+      const dx = Math.abs(cx - r.right);
+      const dy = Math.abs(cy - r.bottom);
+      let score = dx + dy;
+      if (isDisabled(b)) score += 60;                       // 禁用态（可能只是状态未同步）
+      if (isBlueish(b)) score -= 120;                       // 蓝色高亮：最强特征
+      if (b.querySelector && b.querySelector("svg")) score -= 15; // 图标按钮
+      if (b.tagName === "BUTTON") score -= 10;
+      if (/(发送|send)/i.test(labelOf(b))) score -= 30;
+      cands.push({ el: b, score: score });
+    }
+    cands.sort(function (a, b) { return a.score - b.score; });
+    return cands.length ? cands[0].el : null;
+  }
+
   function findSendButton(el) {
     // 多级降级选择器（严格按优先级）
     const multiSelectors = [
+      'button[type="submit"]',
       'button[class*="send"]',
       'button[class*="Send"]',
       '[class*="send-button"]',
@@ -1126,6 +1872,11 @@
       if (enabled.length) return enabled[enabled.length - 1];
       return pool[pool.length - 1];
     }
+
+    // 1.5 几何定位（专治豆包）：蓝色圆点/箭头发送键没有可识别的 class/aria，
+    //     按「输入框右下角 + 蓝色 + 小图标」打分，避免误选附件/表情/深度思考按钮。
+    const geo = pickSendByGeometry(el);
+    if (geo) return geo;
 
     // 2. 用多级降级选择器依次尝试
     for (let i = 0; i < multiSelectors.length; i++) {
@@ -1182,40 +1933,251 @@
   function markPlatformSend() {
     lastPromptAt = Date.now();
     firstTokenSent = false;
+    lastGrowthReported = 0;
+    replyErrorReported = false;
     // 平台代发期间不把这次输入当成「用户手动提问」
     suppressUser = true;
     if (suppressTimer) clearTimeout(suppressTimer);
     suppressTimer = setTimeout(function () { suppressUser = false; }, 15000);
   }
 
-  /** 真正执行「填入 + 发送」；发送成功后输入框被清空，文本开始增长 */
+  /**
+   * 验证码检测 + 人工接管：
+   * 一旦检测到滑块/点选/人机验证，立即暂停自动化操作（不再自动重试、不再切站），
+   * 通过 captcha-detected 事件通知前端弹出「请手动完成验证」提示；
+   * 用户手动拖完滑块后点平台的「我已完成」按钮，调用 resumeCaptcha() 恢复自动流程。
+   */
+  let captchaActive = false;
+  let captchaSince = 0;
+  const CAPTCHA_MAX_WAIT_MS = 5 * 60 * 1000; // 人工接管最长等待 5 分钟，超时自动放弃
+
+  /** 只做「探测」：命中返回 true，不做任何状态变更 */
+  function probeCaptcha() {
+    // 1) 第三方验证码 iframe（极验 / 腾讯 / 阿里 / 网易易盾）
+    const frames = selectAll("iframe").filter(function (f) {
+      const src = (f.getAttribute("src") || "") + " " + (f.getAttribute("id") || "");
+      return /captcha|verify|geetest|tcaptcha|nc_|yidun|slide/i.test(src);
+    }).filter(visible);
+    if (frames.length) return true;
+
+    // 2) 已知验证码组件（只认明确特征，避免把普通 slider 控件误判成验证码）
+    const known = selectAll(
+      "[id*='nc_'], [class*='nc-container'], [class*='nc_iconfont'], [class*='btn_slide'], " +
+      "[class*='geetest'], [class*='tcaptcha'], [class*='yidun'], [class*='slide-verify'], " +
+      "[class*='captcha'], [class*='Captcha']"
+    ).filter(function (el) {
+      if (!visible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 80 && r.height >= 40;
+    });
+    if (known.length) return true;
+
+    // 3) 高层级遮罩 + 验证文案（弹窗式点选/滑块）
+    const captchaKeywords = /(请完成.*验证|拖动.*滑块|安全验证|人机验证|滑动验证|验证码|完成验证|captcha|verify you are human)/i;
+    const overlays = selectAll("div, section, span").filter(function (el) {
+      const style = window.getComputedStyle(el);
+      if (style.position !== "fixed" && style.position !== "absolute") return false;
+      if (parseFloat(style.zIndex) < 100) return false;
+      if (!visible(el)) return false;
+      const txt = (el.innerText || el.textContent || "").trim();
+      return txt.length > 0 && txt.length < 60 && captchaKeywords.test(txt);
+    });
+    return overlays.length > 0;
+  }
+
+  /**
+   * 检测并进入人工接管。返回 true 表示当前处于「等待人工验证」状态，调用方应暂停自动操作。
+   */
+  function detectCaptcha() {
+    if (captchaActive) {
+      // 已进入人工接管：用户还没完成，或超时则自动放弃
+      if (Date.now() - captchaSince > CAPTCHA_MAX_WAIT_MS) {
+        captchaActive = false;
+        status("captcha-timeout", "验证码等待超时（5 分钟），自动继续流程。如仍被拦截请在右侧手动验证");
+        return false;
+      }
+      return true;
+    }
+    if (!probeCaptcha()) return false;
+    captchaActive = true;
+    captchaSince = Date.now();
+    console.log("[WTE] captcha detected, pausing automation for manual takeover");
+    status("captcha-detected", "检测到网页安全验证，已暂停自动操作，请在右侧窗口手动完成");
+    return true;
+  }
+
+  /** 用户点「我已完成」后恢复自动流程 */
+  function resumeCaptcha() {
+    const was = captchaActive;
+    captchaActive = false;
+    captchaSince = 0;
+    if (was) status("captcha-resolved", "已确认完成验证，恢复自动发送");
+    return was;
+  }
+
+  /**
+   * 找不到输入框时的兜底：尝试点击「日常」「新建对话」等入口切回聊天界面。
+   * 千问等站点打开后可能停留在「工作台」，没有输入框，需要先进入对话页。
+   * 只尝试一次（避免反复点击），返回是否点击了某个入口。
+   */
+  let chatEntryTried = false;
+  function tryEnterChatMode() {
+    if (chatEntryTried) return false;
+    chatEntryTried = true;
+    // 1) 优先用 adapters.json 为该站点配置的入口选择器
+    const configured = bySelector(SITE && SITE.chat_entry_selector);
+    if (configured.length) {
+      const target = configured[0];
+      const label = (target.innerText || target.textContent || "").trim() || "聊天入口";
+      console.log("[WTE] try enter chat mode via configured selector:", label);
+      status("chat-entry", "未找到输入框，尝试点击「" + label.slice(0, 8) + "」进入对话界面…");
+      try { activate(target); } catch (e) { /* ignore */ }
+      return true;
+    }
+    // 2) 兜底：按文案匹配「日常」「新建对话」等入口（穿透 shadow DOM）
+    const chatEntryKeywords = /^(日常|新建对话|新对话|新建聊天|开始对话|发起对话|聊天|对话)$/;
+    const candidates = selectAll("button, a, [role='button'], div").filter(function (el) {
+      if (!visible(el)) return false;
+      const txt = (el.innerText || el.textContent || "").trim();
+      if (!txt || txt.length > 8) return false;
+      return chatEntryKeywords.test(txt);
+    });
+    if (!candidates.length) return false;
+    candidates.sort(function (a, b) {
+      const ta = (a.innerText || "").trim();
+      const tb = (b.innerText || "").trim();
+      const score = function (t) {
+        if (t === "日常") return 3;
+        if (t.indexOf("新建") >= 0) return 2;
+        if (t.indexOf("对话") >= 0 || t.indexOf("聊天") >= 0) return 1;
+        return 0;
+      };
+      return score(tb) - score(ta);
+    });
+    const target = candidates[0];
+    const label = (target.innerText || target.textContent || "").trim();
+    console.log("[WTE] try enter chat mode via", label);
+    status("chat-entry", "未找到输入框，尝试点击「" + label + "」进入对话界面…");
+    try { activate(target); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  /**
+   * 检测网页是否正在「思考/生成」：出现加载动画、打字指示器、或「思考中/生成中」文案。
+   * 只要检测到，说明消息已成功送达、AI 正在干活，平台绝不能切走，只需耐心等待。
+   */
+  let lastThinkingReported = 0;
+  function detectThinking() {
+    // 1) 文案匹配：正在思考 / 思考中 / 生成中 / 正在生成 / 回答中
+    // 注意：绝不能把「深度思考」「联网搜索」这类工具栏开关文案当成生成指示灯——
+    // 豆包/千问的 composer 常年显示这些开关，会把发送校验永久卡住（30 秒后误判发送失败）。
+    const thinkingKeywords = /(正在思考|思考中|正在输入|生成中|正在生成|回答中|正在回答|打字中|loading|thinking|generating|typing)/i;
+    const NEGATIVE_THINKING = /(深度思考|思考模式|长思考|思考过程|联网搜索|智能搜索|深度|搜索|deep\s*think|web\s*search|search)/i;
+    const texts = selectAll("span, div, p").filter(function (el) {
+      if (!visible(el)) return false;
+      // 开关/按钮/链接里的文字是界面控件，不是「正在生成」状态
+      if (el.closest && el.closest("button, [role='button'], a, label, [role='switch'], [role='checkbox'], [class*='toggle' i], [class*='switch' i]")) return false;
+      const txt = (el.innerText || el.textContent || "").trim();
+      if (!txt || txt.length > 20) return false;
+      if (NEGATIVE_THINKING.test(txt)) return false;
+      return thinkingKeywords.test(txt);
+    });
+    if (texts.length) return true;
+    // 2) 加载动画：带 spin/loading/typing 的 class，或 CSS animation 旋转
+    const spinners = selectAll('[class*="spin" i], [class*="loading" i], [class*="typing" i], [class*="dot-flashing" i], [class*="pulse" i]');
+    for (let i = 0; i < spinners.length; i++) {
+      const el = spinners[i];
+      if (!visible(el)) continue;
+      const style = window.getComputedStyle(el);
+      // 有动画在跑，且元素可见 → 大概率是加载指示器
+      if (style.animationName && style.animationName !== "none" && style.animationPlayState === "running") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 检测 AI 是否仍在生成上一轮回复（存在「停止生成」按钮或文案）。
+   * 发送新需求前必须等它结束，否则会打断当前任务、产生半截对话。
+   */
+  let lastGeneratingReported = 0;
+  function isGenerating() {
+    // 1) 停止生成按钮：优先 button / role=button / class 含 stop/abort（精准且高效，避免全页扫描）
+    const stopBtns = selectAll("button, [role='button'], [class*='stop' i], [class*='abort' i]").filter(function (el) {
+      if (!visible(el)) return false;
+      const txt = (el.innerText || el.textContent || el.getAttribute("aria-label") || "").trim();
+      if (txt.length > 24) return false;
+      return /^(停止生成|停止|stop|stop generating|abort)$/i.test(txt);
+    });
+    if (stopBtns.length) return true;
+    // 2) 正在生成的文案提示（只扫 span，量级小）
+    const genTexts = selectAll("span").filter(function (el) {
+      if (!visible(el)) return false;
+      const txt = (el.innerText || el.textContent || "").trim();
+      if (!txt || txt.length > 15) return false;
+      return /(正在生成|生成中|回答中|正在回答)/i.test(txt);
+    });
+    if (genTexts.length) return true;
+    return false;
+  }
+
   function deliver(payload) {
     const text = String(payload == null ? "" : payload);
     if (!text.trim()) return;
+    // 注意：不重置 captchaActive —— 用户还没完成验证时，新发送也应继续暂停等待
+    chatEntryTried = false;  // 每次发送重置「进入聊天界面」尝试状态
     markPlatformSend();
     console.log("[WTE] deliver", text.length, "chars");
 
     let tries = 0;
     const tried = [];
+    /** 文本是否已确认真的写进网页输入框：发送成功判定（输入框清空）以此为前提 */
+    let injectedVerified = false;
 
     const reportFail = function (el) {
       const detail = "已试 " + (tried.join("+") || "-") + " | " + describeEl(el) + " | " + describeButtons(el);
       console.log("[WTE] send-failed", detail);
-      status("send-failed", "已填入内容，但未能自动发送，请手动发送 | " + detail);
+      status("send-failed", "文本已注入，但未找到发送按钮且回车无效。请手动点击发送 | " + detail);
+    };
+
+    /** 统一的「已发送」收尾：解除人工抑制并回传状态（真实回车/点击/回车兜底都走这里） */
+    const markSent = function (label) {
+      suppressUser = false;
+      if (suppressTimer) {
+        clearTimeout(suppressTimer);
+        suppressTimer = null;
+      }
+      console.log("[WTE] sent via", label);
+      status("sent", "已发送提示词");
     };
 
     const verify = function (el, label, attempts, onFail) {
       let n = 0;
+      let thinkingWaitCount = 0;
       const tickFn = function () {
-        if (cleared(el)) {
-          suppressUser = false;
-          if (suppressTimer) {
-            clearTimeout(suppressTimer);
-            suppressTimer = null;
-          }
-          console.log("[WTE] sent via", label);
-          status("sent", "已发送提示词");
+        // 只有「确认文本写进网页后又被清空」才算发送成功。
+        // 注入失败时输入框本来就是空的，若不看这个前提就会误报「已发送」，白等 45 秒再切站。
+        if (injectedVerified && cleared(el)) {
+          markSent(label);
           return;
+        }
+        // 人工接管：检测到安全验证时暂停自动重试，等用户点「我已完成」（detectCaptcha 内部 5 分钟超时）
+        if (detectCaptcha()) {
+          setTimeout(tickFn, 600);
+          return;
+        }
+        // AI 正在思考/生成：消息已送达，绝不能切走，耐心等待（上限 5 分钟）
+        if (detectThinking()) {
+          thinkingWaitCount += 1;
+          if (Date.now() - lastThinkingReported > 5000) {
+            lastThinkingReported = Date.now();
+            status("thinking", "网页正在生成回复，请稍候…");
+          }
+          if (thinkingWaitCount < 750) { // 750 * 400ms = 5 分钟
+            setTimeout(tickFn, 400);
+            return;
+          }
         }
         if (++n >= attempts) {
           tried.push(label);
@@ -1269,9 +2231,25 @@
     };
 
     const attempt = function () {
+      // 人工接管优先：有安全验证一律暂停，不注入、不发送、不切站
+      if (detectCaptcha()) {
+        setTimeout(attempt, 1500);
+        return;
+      }
+      // 安全锁：如果 AI 还在生成上一轮回复，绝不注入新需求，等它结束
+      if (isGenerating()) {
+        if (Date.now() - lastGeneratingReported > 4000) {
+          lastGeneratingReported = Date.now();
+          status("generating", "网页仍在生成上一个任务，等待完毕后再发送…");
+        }
+        setTimeout(attempt, 1500);
+        return;
+      }
       const el = findInput();
       if (!el) {
         if (++tries <= 20) {
+          // 第 3 次仍找不到输入框：尝试点击「日常」/「新建对话」进入聊天界面（千问工作台场景）
+          if (tries === 3) tryEnterChatMode();
           status("waiting-input", "等待网页输入框…");
           setTimeout(attempt, 1000);
           return;
@@ -1280,7 +2258,7 @@
         return;
       }
 
-      const ok = fill(el, text);
+      fill(el, text);
       // 网页输入框存在 maxlength 等硬限制时会静默截断超长内容：
       // 清空后按更小粒度重新分段，绝不把半截需求发出去
       const got = String(valueOf(el) || "").trim();
@@ -1301,13 +2279,8 @@
         }
         return;
       }
-      // 快照页面里已有的代码块：只回传这条提示词之后新出现的代码
-      lastCode = extractCode(replyText());
-      lastReplyText = replyText();
-      lastReplyLen = lastReplyText.length;
-      console.log("[WTE] composer", describeEl(el), "filled:", ok, "len:", valueOf(el).length);
-      status(ok ? "filled" : "fill-mismatch",
-        (ok ? "已填入提示词" : "填入后文本不一致") + "（" + describeEl(el) + "）");
+      const cfg = speedCfg();
+      status("inject-pre", "正在注入需求，准备发送...");
 
       // 填入完成后，检查发送按钮状态：
       // 如果按钮还禁用 → 重新派发事件让 React state 同步 → 等按钮变亮再点
@@ -1327,18 +2300,17 @@
         if (!isDisabled(btn)) {
           // 按钮已变亮 → 点击发送
           activate(btn);
-          status("click-send", "已点击发送按钮，等待网页接收…");
-          verify(el, "click", 6, function () { attemptEnter(el); });
+          // 点击后停留一小段（默认 500ms）确认发送动作完成，避免瞬间连发被网页风控
+          status("click-send", "点击发送完成，等待 AI 响应...");
+          setTimeout(function () {
+            verify(el, "click", 6, function () { attemptEnter(el); });
+          }, speedCfg().postClick);
           return;
         }
         if (retryLeft > 0) {
-          // 按钮仍然禁用 → 重新派发事件让 React 受控组件同步状态
-          const currentText = String(valueOf(el) || "");
-          nativeSet(el, currentText); // 再用原生 Setter 硬塞一次
-          dispatchInputEvents(el, currentText);
-          // 再试一下 execCommand（某些富文本编辑器只认这个）
-          try { document.execCommand("insertText", false, ""); } catch (e) { /* ignore */ }
-          setTimeout(function () { waitForButton(retryLeft - 1); }, 180);
+          // 按钮仍然禁用 → 重新同步编辑器状态（Lexical/Slate 只认浏览器编辑管线）
+          resyncEditor(el);
+          setTimeout(function () { waitForButton(retryLeft - 1); }, 360);
         } else {
           // 重试耗尽 → 强行点一下按钮 / 用 Enter 兜底
           console.log("[WTE] btn still disabled after retries, forcing click anyway");
@@ -1349,7 +2321,102 @@
         }
       };
 
-      setTimeout(function () { waitForButton(6); }, 300);
+      /**
+       * 注入确认成功后的统一收尾：置位 → 快照页面已有代码 → 发送。
+       * 发送成功「唯一」判据：输入框被清空（网页自身的 sent 回调经常不触发，不能依赖）。
+       * 先按几何特征点发送键，点不动再走 OS 级真实回车；两者都无效则 2 秒后明确报错。
+       * JS 注入与系统级真实粘贴两条路径成功后都走这里。
+       */
+      const acceptFilled = function (el) {
+        injectedVerified = true;
+        const gotText = String(valueOf(el) || "");
+        console.log("[WTE] composer", describeEl(el), "filled:true len:", gotText.length);
+        status("filled", "已填入提示词（" + describeEl(el) + "）");
+        // 快照页面里已有的代码块：只回传这条提示词之后新出现的代码
+        lastCode = extractCode(replyText());
+        lastReplyText = replyText();
+        lastReplyLen = lastReplyText.length;
+
+        const failSend = function () {
+          console.log("[WTE] send failed: composer not cleared");
+          status("send-failed", "发送失败：输入框未被清空，请手动点击发送");
+        };
+        // 每 200ms 轮询「输入框是否被清空」；点击发送满 2 秒未清空 → 改用真实回车再给 2 秒
+        const waitCleared = function (left, how) {
+          if (cleared(el)) {
+            markSent(how);
+            return;
+          }
+          if (left > 0) {
+            setTimeout(function () { waitCleared(left - 1, how); }, 200);
+            return;
+          }
+          if (how === "点击发送") {
+            // 点击没反应：把焦点交还输入框，再请求 OS 级真实回车（豆包/千问都吃这一套）
+            try { el.focus(); } catch (e) { /* ignore */ }
+            emit("web-ai-realenter", { seq: promptSeq, ts: Date.now() });
+            status("press-enter", "点击发送未生效，已改用系统级真实回车");
+            waitCleared(10, "真实回车");
+            return;
+          }
+          failSend();
+        };
+
+        const btn = findSendButton(el);
+        if (btn && !isDisabled(btn)) {
+          activate(btn);
+          status("click-send", "已点击发送按钮，等待输入框清空确认…");
+          setTimeout(function () { waitCleared(10, "点击发送"); }, 200);
+          return;
+        }
+        // 没找到按钮或按钮禁用：直接走系统级真实回车
+        emit("web-ai-realenter", { seq: promptSeq, ts: Date.now() });
+        waitCleared(10, "真实回车");
+      };
+
+      /**
+       * 系统级真实粘贴的确认轮询：Rust 完成「点击 + Ctrl+V」约需 0.3~0.5s，
+       * 之后富文本编辑器异步渲染 HTML，最多等 5 秒（25 × 200ms）。
+       */
+      const waitRealPaste = function (target, want, left) {
+        const el2 = target && target.isConnected ? target : (findInput() || target);
+        if (containsText(valueOf(el2), want)) {
+          acceptFilled(el2);
+          return;
+        }
+        if (left > 0) {
+          setTimeout(function () { waitRealPaste(el2, want, left - 1); }, 200);
+          return;
+        }
+        console.log("[WTE] inject-failed (real paste also failed)");
+        status("inject-failed", "注入失败：网页未接收文本（" + describeEl(el2) + "）");
+      };
+
+      /**
+       * 注入校验：框架重渲染时可能把刚塞进去的文本抹掉（千问的富文本编辑器尤其如此）。
+       * 500ms 后复查；没文本就聚焦重塞一次；仍失败则改走 OS 级真实粘贴兜底，
+       * 真实粘贴也进不去才如实报 inject-failed —— 绝不把「输入框本来就是空的」当成「已发送」。
+       */
+      const confirmInjected = function (retryLeft) {
+        const gotText = String(valueOf(el) || "");
+        if (containsText(gotText, text)) {
+          acceptFilled(el);
+          return;
+        }
+        if (retryLeft > 0) {
+          console.log("[WTE] inject verify empty, retry forceInject");
+          status("inject-retry", "网页未接收注入文本，正在重试…");
+          forceInject(el, text);
+          setTimeout(function () { confirmInjected(retryLeft - 1); }, 500);
+          return;
+        }
+        // JS 注入被富文本编辑器丢弃 → 交给平台做 OS 级真实粘贴（不受 isTrusted 校验限制）
+        console.log("[WTE] inject-failed by JS, requesting system-level real paste");
+        status("inject-realpaste", "网页忽略了 JS 注入，正在改用系统级真实粘贴…");
+        requestRealPaste(el, text);
+        waitRealPaste(el, text, 25);
+      };
+      setTimeout(function () { confirmInjected(1); }, 500);
     };
     attempt();
   }
@@ -1417,15 +2484,18 @@
     partIndex = 0;
     partsActive = true;
     partGrew = false;
+    partCooling = false;
+    partsGen += 1;
     promptSeq += 1;
     snapshot();
     pumpNextPart();
   }
 
   function pumpNextPart() {
-    if (!partsActive) return;
+    if (!partsActive || partCooling) return;
     if (partIndex >= parts.length) {
       partsActive = false;
+      partCooling = false;
       splitDepth = 0;
       status("generation-done", "分段发送完毕，等待网页输出最终代码");
       // 最后一段的静默已经到点：再走一轮 3 秒防抖后进入正常提取
@@ -1434,17 +2504,33 @@
     }
     const total = parts.length;
     const i = partIndex + 1;
-    partIndex += 1;
-    partGrew = false;
-    partSentAt = Date.now();
-    lastGrowthAt = Date.now();
-    status("sending-part", "正在发送第 " + i + "/" + total + " 段…");
-    deliver(
-      "【第 " + i + "/" + total + " 段】请先阅读全部片段，收到最后一段后再统一处理，并输出完整代码。\n\n"
-      + parts[i - 1],
-    );
-    // 即使这段网页没有输出，3 秒后也继续发下一段，避免整条队列卡住
-    scheduleQuiet();
+    const gen = partsGen;
+    const fire = function () {
+      if (!partsActive || gen !== partsGen) return;
+      partCooling = false;
+      partIndex += 1;
+      partGrew = false;
+      partSentAt = Date.now();
+      lastGrowthAt = Date.now();
+      status("sending-part", "正在发送第 " + i + "/" + total + " 段…");
+      deliver(
+        // 只保留中性的分段编号：绝不向网页发送「等待后续片段 / 请继续输出」之类的内部指令，
+        // 否则网页 AI 会把这些指令当成用户需求，自动生成同名对话，污染整个聊天历史。
+        "【第 " + i + "/" + total + " 段】\n\n"
+        + parts[i - 1],
+      );
+      // 即使这段网页没有输出，3 秒后也继续发下一段，避免整条队列卡住
+      scheduleQuiet();
+    };
+    // 第 2 段起：上一段回复完毕后再强制休息 2 秒，避免连续刷新触发风控
+    const gap = i > 1 ? speedCfg().gap : 0;
+    if (gap > 0) {
+      partCooling = true;
+      status("part-cooldown", "休息 " + Math.round(gap / 1000) + " 秒后发送下一段...");
+      setTimeout(fire, gap);
+      return;
+    }
+    fire();
   }
 
   /**
@@ -1644,6 +2730,41 @@
     reportDom: reportDom,
     /** 手动/超时兜底：立即全页扫描代码块并回传（web-ai-code 事件） */
     forceExtract: forceExtract,
+    /** 拟人化发送节奏：fast（极速）| normal（正常，默认）| slow（慢速演示） */
+    setSpeed: setSpeed,
+    getSpeed: function () { return speedMode; },
+    /** 任务隔离：点击网页「新建对话」，返回是否成功 */
+    newChat: newChat,
+    /** 人工接管：用户完成验证码后恢复自动流程 */
+    resumeCaptcha: resumeCaptcha,
+    /** 降级切站前清空输入框，防止上一个站点的半截文本残留 */
+    clearInput: clearInput,
+    /** 探测当前是否处于验证码人工接管状态 */
+    isCaptchaActive: function () { return captchaActive; },
+    /** 单元测试/调试入口：验证码探测与接管状态机（产品自动流程不会调用） */
+    _captcha: {
+      probe: probeCaptcha,
+      detect: detectCaptcha,
+      resume: resumeCaptcha,
+      isActive: function () { return captchaActive; },
+      since: function () { return captchaSince; },
+    },
+    /** 单元测试/调试入口：生成中状态识别（防止「深度思考」等开关被误判） */
+    _thinking: {
+      detect: detectThinking,
+      generating: isGenerating,
+    },
+    /** 单元测试/调试入口：输入框定位与文本注入（原生 Setter + InputEvent） */
+    _inject: {
+      findInput: findInput,
+      pick: pickComposer,
+      candidates: inputCandidates,
+      fill: fill,
+      force: forceInject,
+      contains: containsText,
+      valueOf: valueOf,
+      realPaste: requestRealPaste,
+    },
     emit: emit,
   };
 
@@ -1663,17 +2784,33 @@
     let loginState = null; // null=未知 true=已登录 false=需要登录
     function watchLogin() {
       const check = function () {
-        const ok = !!findInput();
-        if (ok === loginState) return;
-        loginState = ok;
-        if (ok) {
-          status("login-ok", "已检测到输入框，登录状态正常");
+        const hasInput = !!findInput();
+        if (hasInput) {
+          if (loginState !== true) {
+            loginState = true;
+            status("login-ok", "已检测到输入框，登录状态正常");
+          }
+          return;
+        }
+        // 没有输入框：必须同时看到显式的「登录」按钮，才判定为未登录；
+        // 否则只是 DOM 还没渲染完 / 页面结构变异，不报「会话过期」
+        const loginBtn = selectAll("button, a, [role='button']").filter(visible).filter(function (el) {
+          const txt = (el.innerText || el.textContent || "").trim();
+          return /^(登录|登陆|log\s*in|sign\s*in)$/i.test(txt);
+        });
+        if (loginBtn.length > 0) {
+          if (loginState !== false) {
+            loginState = false;
+            status("login-required", "未检测到输入框：请先登录 " + siteName() + "（点击网页上的登录按钮）");
+          }
         } else {
-          status("login-required", "未检测到输入框：请先登录 " + siteName() + "（或会话已过期，请刷新/重新登录）");
+          // 没输入框也没登录按钮：大概率页面还在加载或 DOM 结构变了，等待而不是报错
+          status("login-loading", "[WARN] 网页加载中或结构变异，等待输入框出现…");
         }
       };
       check();
-      setInterval(check, 8000);
+      var _loginTimer = setInterval(check, 8000);
+      onCleanup(function () { clearInterval(_loginTimer); });
     }
   }
 

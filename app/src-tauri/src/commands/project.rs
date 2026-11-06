@@ -266,14 +266,17 @@ pub async fn write_code(
         if body.trim().is_empty() {
             return Err(AppError::new("WRITE_CODE_INVALID", "HTML 代码为空，未写入"));
         }
-        // 1. 清洗 AI 偶发混入的 HTTP 响应头（Content-Type / HTTP/1.1 状态行等）
+        // 1. 解包：AI 偶尔把整页 HTML 塞进 C++ 外壳（#include / int main / R"HTML(...)"），
+        //    先抠出最内层的 <html>...</html>，丢弃外层 C++ 垃圾，避免把 C++ 当网页落盘
+        let body = unwrap_html_from_cpp(&body);
+        // 2. 清洗 AI 偶发混入的 HTTP 响应头（Content-Type / HTTP/1.1 状态行等）
         //    这些脏数据会干扰浏览器的编码判定，导致中文被 GBK 错误解码
         let body = strip_http_headers(&body);
-        // 2. 强制 <meta charset="UTF-8"> 出现在 <head> 最前（防止浏览器用系统默认 GBK 解码）
+        // 3. 强制 <meta charset="UTF-8"> 出现在 <head> 最前（防止浏览器用系统默认 GBK 解码）
         let body = ensure_charset_utf8(&body);
-        // 3. 适配手机：AI 忘了 viewport 时自动补上
+        // 4. 适配手机：AI 忘了 viewport 时自动补上；同时修掉 GBK 乱码运算符
         let body = ensure_viewport_meta(&fix_mojibake_symbols(&body));
-        // 4. 完整性体检：AI 输出被截断时最常见的是 <script> 没闭合 ——
+        // 5. 完整性体检：AI 输出被截断时最常见的是 <script> 没闭合 ——
         //    页面 CSS 照常渲染（看起来 UI 正常），但 JS 永远不执行（按钮全失效）。
         //    这种半成品绝不落盘，直接打回让 AI 重写。
         if let Some(reason) = html_fatal_problem(&body) {
@@ -453,8 +456,25 @@ pub async fn write_code(
                     rel_path, hdr
                 )));
             }
-            let cleaned = strip_ansi_escapes(body);
-            *body = ensure_console_utf8(&cleaned);
+            // 2) 剔除 ANSI 转义符（Windows 控制台不解析，只会打印成「←[2J」）
+            // 3) 修复全角/乱码运算符（梅/÷ → /、脳/× → *、鈭?/− → -）
+            // 4) 静态乱码拦截：源码里残留典型 GBK 乱码时拒绝落盘，避免运行后满屏「鎵嬫満」
+            // 5) 控制台程序强制注入 SetConsoleOutputCP，AI 忘写平台帮它写
+            let repaired = fix_mojibake_symbols(&strip_ansi_escapes(body));
+            if let Some(where_) = cpp_mojibake_problem(&repaired) {
+                return Err(AppError::new(
+                    "CODE_MOJIBAKE",
+                    format!(
+                        "[ERROR] C++ 源码出现编码乱码（{}），已拒绝写入。请用 UTF-8 重新输出中文文案。",
+                        where_
+                    ),
+                )
+                .with_detail(format!(
+                    "{} 中存在编码错乱的中文字符，编译运行后控制台必然显示乱码。请重新生成，不要复用这段文本。",
+                    rel_path
+                )));
+            }
+            *body = ensure_console_utf8(&repaired);
         }
     }
 
@@ -726,6 +746,25 @@ fn ensure_console_utf8(code: &str) -> String {
     src
 }
 
+/// C++ 源码中典型的 GBK 乱码特征。
+///
+/// 这些组合几乎只可能来自编码错乱（把 UTF-8 中文按 GBK 解码后再写回源码），
+/// 正常中文文案不会自然出现；命中即拒绝落盘，交给 AI 重新输出。
+const CPP_MOJIBAKE_FEATURES: [&str; 11] = [
+    "锟斤拷", "烫烫烫", "屯屯屯", "锘匡", "鎵", "绠€", "闅惧害", "鍒囨崲", "閫€鍑", "鈭?",
+    "\u{FFFD}",
+];
+
+/// 扫描 C++ 源码中的乱码特征，命中时返回带行号的描述（行号方便 AI 精准定位）。
+fn cpp_mojibake_problem(code: &str) -> Option<String> {
+    for seq in CPP_MOJIBAKE_FEATURES {
+        if let Some(line) = code.lines().position(|l| l.contains(seq)) {
+            return Some(format!("第 {} 行出现乱码「{}」", line + 1, seq));
+        }
+    }
+    None
+}
+
 /// 检测 Linux / macOS 专属头文件。
 /// 返回第一个命中的头文件（如 `<unistd.h>`），未命中返回 None。
 /// MinGW 不提供这些头文件，带着它们编译必然失败，所以落盘前直接拦截。
@@ -840,7 +879,48 @@ fn ensure_viewport_meta(html: &str) -> String {
     format!("{}\n{}", VIEWPORT, html)
 }
 
-/// 修复被 GBK 错误解码的运算符符号。
+/// 抠出被 C++ 外壳包住的 HTML。
+///
+/// 网页 AI 偶尔会输出 `#include <iostream>` + `int main()` + `R"HTML(<html>...</html>)"`，
+/// 或把整页 HTML 塞进 `std::cout`。这里从文档开头（`<!doctype` / `<html` / `<body`）
+/// 截到最后一个 `</html>`，丢弃外层所有 C++ 垃圾；找不到边界时保持原样，
+/// 交给后续完整性体检打回重写。
+fn unwrap_html_from_cpp(code: &str) -> String {
+    let lower = code.to_ascii_lowercase();
+    let has_cpp_shell = [
+        "#include",
+        "int main",
+        "std::",
+        "using namespace",
+        "cout",
+        "cin",
+        "r\"",
+    ]
+    .iter()
+    .any(|m| lower.contains(m));
+    if !has_cpp_shell {
+        return code.to_string();
+    }
+    // 文档真正的起点：取 <!doctype / <html / <body 中最早出现的一个
+    let candidates = [
+        lower.find("<!doctype"),
+        lower.find("<html"),
+        lower.find("<body"),
+    ];
+    let start = candidates.iter().filter_map(|p| *p).min();
+    let Some(start) = start else {
+        return code.to_string();
+    };
+    match lower.rfind("</html>") {
+        Some(end) if end > start => code[start..end + "</html>".len()].trim().to_string(),
+        _ => code[start..].trim().to_string(),
+    }
+}
+
+/// 修复被 GBK 错误解码的运算符符号（HTML 与 C++ 源码通用）。
+///
+/// 映射：`梅`/`÷` → `/`，`脳`/`×` → `*`，`鈭?`/`−` → `-`。
+/// `梅` 只有在左右都不是汉字时才替换，避免误伤「梅花」这类正常文案。
 ///
 /// UTF-8 的 ÷ (C3 B7)、× (C3 97) 若被按 GBK 解码，会变成汉字「梅」「脳」；
 /// U+2212 减号（E2 88 92）则会变成「鈭?」。计算器/数学逻辑因此算错。
@@ -878,6 +958,17 @@ fn fix_mojibake_symbols(html: &str) -> String {
 /// 表现为「按钮点了没反应」。这种半成品会直接进产物中心，必须拦在落盘前。
 fn html_fatal_problem(html: &str) -> Option<&'static str> {
     let lower = html.to_ascii_lowercase();
+    // 必须是一整页 HTML：缺 <html>/<body>/<!DOCTYPE 说明抓到的可能是 C++ 残片或纯文本
+    if lower.find("<html").is_none()
+        && lower.find("<!doctype").is_none()
+        && lower.find("<body").is_none()
+    {
+        return Some("未检测到 HTML 文档结构（缺少 <html>/<body>）");
+    }
+    // 结束标签是完整性的硬指标：没有 </html> 就是流式输出被截断
+    if lower.find("</html>").is_none() {
+        return Some("缺少 </html> 结束标签（输出被截断）");
+    }
     let script_open = lower.matches("<script").count();
     let script_close = lower.matches("</script>").count();
     if script_open > script_close {
@@ -2091,11 +2182,37 @@ Server: nginx
         assert!(super::html_fatal_problem(ok).is_none());
     }
 
-    /// 缺少 </html> 但标签闭合、结尾是 > 的页面放行（浏览器能正常解析）
+    /// 缺少 </html> 说明输出被截断：必须拒绝落盘，等待/重试
     #[test]
-    fn html_missing_closing_html_is_tolerated() {
+    fn html_missing_closing_html_is_rejected() {
         let page = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body><script>var a=1;</script></body>";
-        assert!(super::html_fatal_problem(page).is_none());
+        assert!(super::html_fatal_problem(page).is_some());
+    }
+
+    /// 纯 C++ 残片（没有任何 HTML 结构）不能被当成 index.html 写入
+    #[test]
+    fn non_html_content_is_rejected() {
+        let cpp = "#include <iostream>\nint main(){ std::cout << 1; }";
+        assert!(super::html_fatal_problem(cpp).is_some());
+    }
+
+    /// C++ 外壳包裹的 HTML：必须抠出最内层网页代码，丢弃 C++ 垃圾
+    #[test]
+    fn cpp_wrapped_html_is_unwrapped() {
+        let wrapped = "#include <iostream>\nint main() {\n  std::cout << R\"HTML(<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body><button>打</button><script>var a=1;</script></body></html>)\" << std::endl;\n  return 0;\n}";
+        let out = super::unwrap_html_from_cpp(wrapped);
+        assert!(out.starts_with("<!DOCTYPE html>"));
+        assert!(out.ends_with("</html>"));
+        assert!(!out.contains("#include"));
+        assert!(!out.contains("int main"));
+        assert!(super::html_fatal_problem(&out).is_none());
+    }
+
+    /// 纯 HTML（没有 C++ 外壳）不得被解包逻辑改动
+    #[test]
+    fn plain_html_is_not_touched_by_unwrap() {
+        let html = "<!DOCTYPE html><html><body><script>var s=\"#include\";</script></body></html>";
+        assert_eq!(super::unwrap_html_from_cpp(html), html);
     }
 
     /// JS 里的 charset= 文本不能被当成 meta charset 修改（旧实现会改坏脚本）
@@ -2153,5 +2270,32 @@ Server: nginx
     fn mojibake_keeps_legit_chinese() {
         let html = "<p>梅花开了，梅子很好喝</p>";
         assert_eq!(super::fix_mojibake_symbols(html), html);
+    }
+
+    // ---------- C++ 控制台乱码拦截 ----------
+
+    /// 源码里的全角/乱码运算符要修成 ASCII，否则 C++ 直接编译失败
+    #[test]
+    fn cpp_mojibake_operators_are_repaired() {
+        let code = "int a = 6 梅 3; int b = 2 脳 4; int c = 5 鈭? 1;";
+        let out = super::fix_mojibake_symbols(code);
+        assert!(out.contains("6 / 3"));
+        assert!(out.contains("2 * 4"));
+        assert!(out.contains("5 - 1"));
+    }
+
+    /// 典型 GBK 乱码（鎵嬫満…）必须拒绝落盘，不能等到运行后才由探针发现
+    #[test]
+    fn cpp_mojibake_text_is_rejected() {
+        let code = "#include <iostream>\nint main(){ std::cout << \"鎵嬫満鎵撳湴榧\"; }";
+        let hit = super::cpp_mojibake_problem(code).expect("应当命中乱码特征");
+        assert!(hit.contains("第 2 行"), "错误信息应带行号：{hit}");
+    }
+
+    /// 正常 UTF-8 中文文案不能被误判
+    #[test]
+    fn cpp_clean_chinese_is_accepted() {
+        let code = "#include <iostream>\nint main(){ std::cout << \"手机打地鼠\"; }";
+        assert!(super::cpp_mojibake_problem(code).is_none());
     }
 }

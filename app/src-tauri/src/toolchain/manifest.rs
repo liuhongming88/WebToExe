@@ -21,6 +21,9 @@ pub struct ToolchainSpec {
     pub platform: String,
     pub min_app_version: String,
     pub download_url: String,
+    /// 降级备用地址（首选源不可用时按顺序尝试，可缺省）
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
     pub sha256: String,
     pub size_bytes: u64,
     pub archive_type: String,

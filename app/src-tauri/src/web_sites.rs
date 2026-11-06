@@ -12,6 +12,11 @@ use std::path::PathBuf;
 
 const ADAPTERS_JSON: &str = include_str!("../resources/adapters.json");
 
+/// 默认网页就绪等待超时：12 秒（DeepSeek/豆包等快站点）
+fn default_ready_timeout() -> u64 { 12000 }
+/// 默认发送确认等待超时：10 秒
+fn default_send_timeout() -> u64 { 10000 }
+
 /// 自愈覆盖层文件：%APPDATA%/WebToExe/adapters_override.json
 /// 结构：{ "doubao": { "input_selector": "...", "reply_selector": "...", "send_selector": "..." } }
 fn overrides_path() -> PathBuf {
@@ -94,9 +99,21 @@ pub struct SiteAdapter {
     /// 输入框可安全承载的最大字符数；长文本超出该值时桥接脚本会拆段发送
     #[serde(default)]
     pub max_input_chars: usize,
+    /// 网页加载就绪等待超时（毫秒）；千问等慢站点首次启动需要更长时间
+    #[serde(default = "default_ready_timeout")]
+    pub ready_timeout_ms: u64,
+    /// 发送提示词后等待「已发送」确认的超时（毫秒）；滑块验证场景需要更长等待
+    #[serde(default = "default_send_timeout")]
+    pub send_timeout_ms: u64,
     pub input_selector: String,
     pub send_selector: String,
     pub reply_selector: String,
+    /// 「新建对话」按钮选择器：每个生成任务开始前点击，隔离历史对话（可缺省）
+    #[serde(default)]
+    pub new_chat_selector: String,
+    /// 进入聊天界面的入口选择器：站点打开后停留在「工作台」时，发送前点击它切回对话页（可缺省）
+    #[serde(default)]
+    pub chat_entry_selector: String,
 }
 
 /// adapters.json 的完整结构。
@@ -122,6 +139,10 @@ pub struct WebSiteInfo {
     pub voice_preferred: bool,
     pub url: String,
     pub hosts: Vec<String>,
+    /// 网页加载就绪等待超时（毫秒）
+    pub ready_timeout_ms: u64,
+    /// 发送确认等待超时（毫秒）
+    pub send_timeout_ms: u64,
 }
 
 impl Adapters {
@@ -207,6 +228,8 @@ impl Adapters {
                 voice_preferred: s.voice_preferred,
                 url: s.url.clone(),
                 hosts: s.hosts.clone(),
+                ready_timeout_ms: s.ready_timeout_ms,
+                send_timeout_ms: s.send_timeout_ms,
             })
             .collect()
     }

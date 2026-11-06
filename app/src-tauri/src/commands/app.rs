@@ -74,6 +74,31 @@ pub async fn append_history_log(
     Ok(super::build::SimpleOk { ok: true })
 }
 
+/// set_app_icon({ isKid }) -> { ok }
+///
+/// 切换窗口/任务栏图标：正常模式 = 蓝色 W，儿童模式 = 粉紫魔法猫。
+/// 图标用 `include_bytes!` 编译进二进制——打包后的安装目录里并不带 icons/ 目录，
+/// 用 `Image::from_path` 运行时会读不到文件。
+#[tauri::command]
+pub async fn set_app_icon(
+    app: tauri::AppHandle,
+    is_kid: bool,
+) -> Result<super::build::SimpleOk, AppError> {
+    use tauri::Manager;
+    let bytes: &[u8] = if is_kid {
+        include_bytes!("../../icons/kid/128x128.png")
+    } else {
+        include_bytes!("../../icons/128x128.png")
+    };
+    let icon = tauri::image::Image::from_bytes(bytes)
+        .map_err(|e| AppError::internal().with_detail(format!("图标解码失败：{e}")))?;
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
+    win.set_icon(icon).map_err(tauri_err)?;
+    Ok(super::build::SimpleOk { ok: true })
+}
+
 /// open_log_dir() -> { ok }：在资源管理器中打开日志目录
 #[tauri::command]
 pub async fn open_log_dir() -> Result<super::build::SimpleOk, AppError> {
@@ -393,6 +418,56 @@ fn tauri_err(e: tauri::Error) -> AppError {
     AppError::internal().with_detail(e.to_string())
 }
 
+/// 把矩形真正落到子 Webview 上，并回读校验实际生效的尺寸。
+///
+/// Windows 高 DPI（125%/150% 缩放）下，子 Webview 的 `set_size(LogicalSize)` 有时只
+/// 生效一部分：窗口最大化后位置跟上了、宽度却停在挂载时的旧值（右侧留一大片空白）。
+/// 所以这里不信任返回值，强制回读物理尺寸；偏差超过 2px 就改用物理像素再设一次。
+/// 返回实际生效的逻辑尺寸（读不到时退回入参）。
+fn apply_web_chat_bounds(
+    web: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> Result<(f64, f64), AppError> {
+    web.set_position(tauri::LogicalPosition::new(x, y))
+        .map_err(tauri_err)?;
+    web.set_size(tauri::LogicalSize::new(width, height))
+        .map_err(tauri_err)?;
+
+    let want_w = (width * scale).round() as u32;
+    let want_h = (height * scale).round() as u32;
+    let matches = |s: tauri::PhysicalSize<u32>| {
+        s.width.abs_diff(want_w) <= 2 && s.height.abs_diff(want_h) <= 2
+    };
+
+    let mut ok = web.size().map(matches).unwrap_or(true);
+    if !ok {
+        // 逻辑尺寸没落地：用物理像素强制再设一次（绕过 DPI 换算）
+        web.set_position(tauri::PhysicalPosition::new(
+            (x * scale).round() as i32,
+            (y * scale).round() as i32,
+        ))
+        .map_err(tauri_err)?;
+        web.set_size(tauri::PhysicalSize::new(want_w, want_h))
+            .map_err(tauri_err)?;
+        ok = web.size().map(matches).unwrap_or(true);
+    }
+    if !ok {
+        eprintln!(
+            "[WebToExe] 子 Webview 尺寸未生效：期望 {want_w}×{want_h}（逻辑 {width:.0}×{height:.0}，scale={scale}）"
+        );
+    }
+
+    // 返回读回的实际尺寸，前端据此判断是否需要再补发一次
+    Ok(web
+        .size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((width, height)))
+}
+
 /// mount_web_chat({ siteId?, x, y, width, height }) -> { ok, existed, siteId, url }
 ///
 /// 用 Tauri 2 多 Webview（`Window::add_child`）把网页嵌到主窗口内部：
@@ -425,12 +500,32 @@ pub async fn mount_web_chat(
             .and_then(|u| u.host_str().map(|h| h.to_string()))
             .map(|host| site.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)))
             .unwrap_or(false);
-        web.set_position(tauri::LogicalPosition::new(x, y))
-            .map_err(tauri_err)?;
-        web.set_size(tauri::LogicalSize::new(width, height))
-            .map_err(tauri_err)?;
+        let scale = app
+            .get_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        apply_web_chat_bounds(&web, x, y, width, height, scale)?;
         if !same_site {
             web.navigate(target).map_err(tauri_err)?;
+            // 兜底注入：个别站点（千问 www.qianwen.com）会拿不到 initialization_script
+            // （页面早期导航/脚本策略导致注入丢失），表现为「有输入框但桥接永远不就绪」。
+            // eval 走 devtools 通道，不受页面 CSP 限制；守卫 if(!__WTE_BRIDGE__) 保证
+            // 已有存活实例时不做任何重复注入（重复注入会误清 observer/定时器）。
+            let guard = format!(
+                "if (!window.__WTE_BRIDGE__) {{ {}\n{} }}",
+                state.adapters.bridge_prelude(),
+                WEB_BRIDGE_SCRIPT
+            );
+            let web2 = web.clone();
+            std::thread::spawn(move || {
+                // 页面可能二次跳转：连试三次，谁先落地谁生效
+                for delay in [2_500u64, 5_000, 5_000] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    if web2.eval(&guard).is_err() {
+                        break;
+                    }
+                }
+            });
         }
         web.show().map_err(tauri_err)?;
         return Ok(serde_json::json!({
@@ -455,6 +550,23 @@ pub async fn mount_web_chat(
             tauri::LogicalSize::new(width, height),
         )
         .map_err(tauri_err)?;
+
+    // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
+    if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
+        let guard = format!(
+            "if (!window.__WTE_BRIDGE__) {{ {}\n{} }}",
+            state.adapters.bridge_prelude(),
+            WEB_BRIDGE_SCRIPT
+        );
+        std::thread::spawn(move || {
+            for delay in [3_000u64, 5_000, 5_000] {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if web.eval(&guard).is_err() {
+                    break;
+                }
+            }
+        });
+    }
 
     Ok(serde_json::json!({
         "ok": true,
@@ -481,11 +593,17 @@ pub async fn set_web_chat_bounds(
     let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
         return Ok(serde_json::json!({ "ok": true, "mounted": false }));
     };
-    web.set_position(tauri::LogicalPosition::new(x, y))
-        .map_err(tauri_err)?;
-    web.set_size(tauri::LogicalSize::new(width, height))
-        .map_err(tauri_err)?;
-    Ok(serde_json::json!({ "ok": true, "mounted": true }))
+    let scale = app
+        .get_window("main")
+        .and_then(|w| w.scale_factor().ok())
+        .unwrap_or(1.0);
+    let (applied_w, applied_h) = apply_web_chat_bounds(&web, x, y, width, height, scale)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "mounted": true,
+        "width": applied_w,
+        "height": applied_h,
+    }))
 }
 
 /// set_web_chat_visible({ visible }) -> { ok, mounted, visible }
@@ -508,6 +626,219 @@ pub async fn set_web_chat_visible(
         web.hide().map_err(tauri_err)?;
     }
     Ok(serde_json::json!({ "ok": true, "mounted": true, "visible": visible }))
+}
+
+/// reload_web_chat() -> { ok, mounted }
+///
+/// 刷新右侧 AI 网页（网页内容空白/半截时手动重载）。
+#[tauri::command]
+pub async fn reload_web_chat(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": true, "mounted": false }));
+    };
+    web.eval("location.reload()").map_err(tauri_err)?;
+    Ok(serde_json::json!({ "ok": true, "mounted": true }))
+}
+
+/// reinject_web_bridge() -> { ok, mounted }
+///
+/// 强制重新注入网页桥接脚本（不清空对话），用于 RPA 选择器失效/状态错乱时一键救场。
+/// 桥接脚本顶部会先调用上一次的 __wte_cleanup（清 interval / observer），再重新建立监听。
+#[tauri::command]
+pub async fn reinject_web_bridge(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    // 先执行 cleanup 并把旧实例置空，再重新注入 prelude + 桥接脚本。
+    // 只 cleanup 不置空会让新脚本在 `if (window.__WTE_BRIDGE__) return;` 处直接返回，
+    // 结果是「刷新桥接」把正在工作的实例清成了死对象——这才是千问桥接不起的根因之一。
+    let script = format!(
+        "(function(){{ try {{ if (typeof window.__wte_cleanup === 'function') window.__wte_cleanup(); }} catch(e) {{}} try {{ window.__WTE_BRIDGE__ = null; }} catch(e) {{}} {}\n{} }})();",
+        state.adapters.bridge_prelude(),
+        WEB_BRIDGE_SCRIPT
+    );
+    match web.eval(&script) {
+        Ok(_) => Ok(serde_json::json!({ "ok": true, "mounted": true })),
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "mounted": true,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+/// clear_web_input() -> { ok, mounted }
+///
+/// 清空右侧网页输入框：降级切站前调用，避免上一个站点注入失败时框里残留半截文本，
+/// 切站后又被新一轮注入叠加成脏数据。
+#[tauri::command]
+pub async fn clear_web_input(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    let script = "(function(){ try { if (window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.clearInput) return window.__WTE_BRIDGE__.clearInput(); } catch(e) {} return false; })();";
+    match web.eval(script) {
+        Ok(_) => Ok(serde_json::json!({ "ok": true, "mounted": true })),
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "mounted": true,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+/// inject_real_enter({ x, y }) -> { ok }
+///
+/// 反自动化兜底：豆包等站点会忽略 JS 合成点击/回车（isTrusted 校验），
+/// 但 OS 级真实输入有效（已实机验证）。在指定逻辑坐标注入真实「点击聚焦 + 回车」：
+/// 坐标为 CSS 逻辑像素，内部乘窗口缩放换算成物理屏幕坐标；
+/// 输入序列放到独立线程执行，避免阻塞 async 运行时。
+#[tauri::command]
+pub async fn inject_real_enter(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn SetCursorPos(x: i32, y: i32) -> i32;
+            fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra: usize);
+            fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+        }
+        const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+        const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const VK_RETURN: u8 = 0x0D;
+
+        let scale = app
+            .get_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        let px = (x * scale).round() as i32;
+        let py = (y * scale).round() as i32;
+        std::thread::spawn(move || {
+            unsafe { SetCursorPos(px, py) };
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            unsafe {
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            unsafe {
+                keybd_event(VK_RETURN, 0, 0, 0);
+                keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0);
+            }
+        });
+        Ok(serde_json::json!({ "ok": true }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&app, x, y);
+        Err(AppError::internal().with_detail("真实输入注入仅支持 Windows 平台"))
+    }
+}
+
+/// inject_real_paste({ x, y, text }) -> { ok }
+///
+/// 终极兜底：千问这类 Lexical 富文本编辑器会忽略 JS 合成事件（isTrusted 校验），
+/// 「原值 Setter + InputEvent」被重渲染抹掉。这里改为 OS 级真实操作：
+/// 写入系统剪贴板 → 真实鼠标点击输入框聚焦 → 真实 Ctrl+V 粘贴。
+/// 编辑器收到的是可信粘贴事件，任何前端框架都拦不住。坐标同样是 CSS 逻辑像素。
+#[tauri::command]
+pub async fn inject_real_paste(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+    text: String,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn SetCursorPos(x: i32, y: i32) -> i32;
+            fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra: usize);
+            fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+            fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, h: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn CloseClipboard() -> i32;
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut std::ffi::c_void;
+            fn GlobalLock(handle: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn GlobalUnlock(handle: *mut std::ffi::c_void) -> i32;
+        }
+        const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+        const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        const VK_CONTROL: u8 = 0x11;
+        const VK_V: u8 = 0x56;
+
+        let scale = app
+            .get_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        let px = (x * scale).round() as i32;
+        let py = (y * scale).round() as i32;
+
+        // 先把文本写进系统剪贴板（UTF-16 + NUL 结尾），失败就直接返回
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        let mut clipboard_ok = false;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                let _ = EmptyClipboard();
+                let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if !handle.is_null() {
+                    let locked = GlobalLock(handle);
+                    if !locked.is_null() {
+                        std::ptr::copy_nonoverlapping(wide.as_ptr(), locked as *mut u16, wide.len());
+                        let _ = GlobalUnlock(handle);
+                        let set = SetClipboardData(CF_UNICODETEXT, handle);
+                        clipboard_ok = !set.is_null();
+                    }
+                }
+                let _ = CloseClipboard();
+            }
+        }
+        if !clipboard_ok {
+            return Err(AppError::internal().with_detail("写入系统剪贴板失败"));
+        }
+
+        std::thread::spawn(move || {
+            unsafe { SetCursorPos(px, py) };
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            unsafe {
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(260));
+            unsafe {
+                keybd_event(VK_CONTROL, 0, 0, 0);
+                keybd_event(VK_V, 0, 0, 0);
+                keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0);
+                keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            // 触发页面的 input 事件链（真实粘贴已让框架自己更新 state，这里不再补发 JS 事件）
+        });
+        Ok(serde_json::json!({ "ok": true }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&app, x, y, &text);
+        Err(AppError::internal().with_detail("真实粘贴仅支持 Windows 平台"))
+    }
 }
 
 /// 超过该字符数改用「临时文件上传 / 分段发送」，避免网页输入框截断长文本。
@@ -580,13 +911,18 @@ pub async fn send_web_prompt(
     // JSON 序列化后再拼进 JS，避免换行、引号与反斜杠破坏脚本
     let json = |v: &str| serde_json::to_string(v).map_err(|e| AppError::internal().with_detail(e.to_string()));
 
+    // 桥接脚本缺失时不能静默失败（否则消息被丢弃、前端白等 45 秒再切站）：
+    // 主动回传状态，前端据此重新注入桥接并重发一次。
+    let missing = "if (!window.__WTE_BRIDGE__) { try { window.__TAURI_INTERNALS__.invoke(\"plugin:event|emit\", { event: \"web-ai-status\", payload: { stage: \"bridge-missing\", message: \"网页桥接未注入，消息未送达网页（请点「刷新桥接」重试）\", ts: Date.now() } }); } catch (e) {} }";
+
     let chars = text.chars().count();
     if chars > LONG_PROMPT_CHARS {
         let file_name = write_temp_prompt(&text)?;
         let parts = split_prompt(&text, LONG_PROMPT_CHARS);
         let instruction = "附件包含本轮完整的报错信息与修复要求。请阅读附件内容，按要求修改并重新输出完整的 C++17 源代码（只输出一个 ```cpp 代码块）。";
         let script = format!(
-            "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPromptWithFile({}, {}, {}, {});",
+            "{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPromptWithFile({}, {}, {}, {});",
+            missing,
             json(instruction)?,
             json(&file_name)?,
             json(&text)?,
@@ -605,7 +941,8 @@ pub async fn send_web_prompt(
     }
 
     let script = format!(
-        "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPrompt({});",
+        "{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPrompt({});",
+        missing,
         json(&text)?,
     );
     web.eval(&script)
@@ -640,6 +977,68 @@ pub async fn pick_image(app: tauri::AppHandle) -> Result<Option<String>, AppErro
         .blocking_pick_file()
         .and_then(|p| p.into_path().ok());
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+/// capture_screen() -> { path, preview }
+///
+/// 一键截屏：用系统 PowerShell 截取虚拟桌面（多显示器全覆盖），
+/// 保存 PNG 到临时目录，并顺手生成 220px 缩略图 base64 供对话框预览。
+#[tauri::command]
+pub async fn capture_screen() -> Result<serde_json::Value, AppError> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("webtoexe-shot-{ts}.png"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let path_ps = path.to_string_lossy().replace('\\', "/");
+    // 整段脚本写成一行，避免 PowerShell 解析换行问题；缩略图以 base64 输出到 stdout
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+         $r=[System.Windows.Forms.SystemInformation]::VirtualScreen; \
+         $bmp=New-Object System.Drawing.Bitmap $r.Width,$r.Height; \
+         $g=[System.Drawing.Graphics]::FromImage($bmp); \
+         $g.CopyFromScreen($r.Location,[System.Drawing.Point]::Empty,$r.Size); \
+         $bmp.Save('{path_ps}',[System.Drawing.Imaging.ImageFormat]::Png); \
+         $w=220; $h=[int]($r.Height*220/$r.Width); \
+         $thumb=New-Object System.Drawing.Bitmap $w,$h; \
+         $tg=[System.Drawing.Graphics]::FromImage($thumb); \
+         $tg.DrawImage($bmp,0,0,$w,$h); \
+         $ms=New-Object System.IO.MemoryStream; \
+         $thumb.Save($ms,[System.Drawing.Imaging.ImageFormat]::Png); \
+         [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray())); \
+         $tg.Dispose(); $thumb.Dispose(); $g.Dispose(); $bmp.Dispose(); $ms.Dispose()"
+    );
+    let mut cmd = tokio::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ]);
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let out = cmd.output().await.map_err(|e| {
+        AppError::internal().with_detail(format!("截屏进程启动失败：{e}"))
+    })?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::new(
+            "SCREENSHOT_FAILED",
+            format!("截屏失败：{}", err.trim()),
+        ));
+    }
+    if !path.exists() {
+        return Err(AppError::new("SCREENSHOT_FAILED", "截屏失败：未生成图片文件"));
+    }
+    let preview = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(serde_json::json!({
+        "path": path.to_string_lossy().to_string(),
+        "preview": if preview.is_empty() { String::new() } else { format!("data:image/png;base64,{preview}") },
+    }))
 }
 
 /// send_web_image(image_path, prompt) -> { ok, file_name, bytes }

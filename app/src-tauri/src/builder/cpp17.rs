@@ -202,6 +202,14 @@ impl Cpp17Builder {
                 .await?;
         }
         let gpp = toolchain.gpp_path("mingw64-cpp17", manifest)?;
+        // 把 MinGW 的 bin/ 目录 prepend 到 PATH：cc1plus/ld/as 等子进程依赖它找自身 DLL，
+        // 尤其使用系统已装 MinGW（Qt/WinLibs）时不设置会报 "cc1plus not found" 或 DLL 缺失。
+        let mingw_bin = gpp.parent().unwrap().to_path_buf();
+        let mut path_list = vec![mingw_bin.clone()];
+        if let Some(p) = std::env::var_os("PATH") {
+            path_list.extend(std::env::split_paths(&p));
+        }
+        let path_env = std::env::join_paths(path_list).unwrap_or_default();
 
         // ---- compiling ----
         stage("compiling", "调用 g++ 编译");
@@ -223,6 +231,7 @@ impl Cpp17Builder {
                     .arg(dunce::simplified(&rc))
                     .arg("-o")
                     .arg(dunce::simplified(&obj))
+                    .env("PATH", &path_env)
                     .output()
                     .await;
                 match r {
@@ -283,15 +292,20 @@ impl Cpp17Builder {
         };
 
         let mut cmd = Command::new(&gpp);
+        cmd.env("PATH", &path_env);
         // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
         if qt_root.is_some() {
             cmd.args(["-std=c++17", "-O2", "-static-libgcc", "-static-libstdc++"]);
+            // Qt6 的 QString(const char*) 默认 fromUtf8，字符串字面量必须是 UTF-8
+            cmd.args(["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]);
         } else {
             cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+            // Win32 ANSI API（CreateWindowA/MessageBoxA/TextOutA）按系统 ANSI 代码页解析，
+            // 中文 Windows 是 GBK；源码按 UTF-8 读，字面量转成 GBK 匹配 ANSI API。
+            // 注意：u8"..." 前缀的字面量不受 -fexec-charset 影响（永远 UTF-8），
+            // 所以 Win32 代码里不要加 u8 前缀，直接写中文即可。
+            cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
         }
-        // 源码与可执行文件内一律按 UTF-8 处理：AI 写的中文字面量可能是 UTF-8，
-        // 而 Windows 默认按 GBK 解释，不加这两个参数会编译出乱码字符串（鎵嬫満…）。
-        cmd.args(["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]);
         cmd.arg("-I")
             .arg(dunce::simplified(&root.join("src")));
         for s in &sources {
@@ -550,12 +564,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "WebToExeLhm\0"
             VALUE "FileDescription", "{safe_name}\0"
-            VALUE "FileVersion", "4.6.0.0\0"
+            VALUE "FileVersion", "4.6.1.0\0"
             VALUE "InternalName", "{safe_name}\0"
             VALUE "LegalCopyright", "Copyright (C) 2024 WebToExeLhm. All rights reserved.\0"
             VALUE "OriginalFilename", "{safe_name}.exe\0"
             VALUE "ProductName", "WebToExe Generated App\0"
-            VALUE "ProductVersion", "4.6.0.0\0"
+            VALUE "ProductVersion", "4.6.1.0\0"
         END
     END
     BLOCK "VarFileInfo"

@@ -8,7 +8,10 @@
       "version": "13.2.0",
       "platform": "windows-x64",
       "minAppVersion": "0.1.0",
-      "downloadUrl": "https://github.com/niXman/mingw-builds-binaries/releases/download/13.2.0-rt_v11-rev1/x86_64-13.2.0-release-posix-seh-ucrt-rt_v11-rev1.7z",
+      "downloadUrl": "https://gitee.com/WebToExe/min-gw/releases/download/v13.2.0/mingw64-13.2.0.7z",
+      "fallbackUrls": [
+        "https://github.com/niXman/mingw-builds-binaries/releases/download/13.2.0-rt_v11-rev1/x86_64-13.2.0-release-posix-seh-ucrt-rt_v11-rev1.7z"
+      ],
       "sha256": "475EE72C5CE1BD54A3E3C334BDD3BE5E6575334184FD9718013AA362C9819D2F",
       "sizeBytes": 85992859,
       "archiveType": "7z",

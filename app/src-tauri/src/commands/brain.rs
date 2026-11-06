@@ -87,8 +87,16 @@ pub fn save_brain_config(config: BrainConfig) -> Result<BrainConfig, AppError> {
 pub async fn test_brain_connection(config: BrainConfig) -> ConnectionOutcome {
     let mut cfg = config;
     cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 15000);
+    brain::apply_active_provider(&mut cfg);
     brain::diag_test_request(&cfg);
     brain::test_connection(&cfg).await
+}
+
+/// 拉取激活/待填网关的模型列表（GET `{base_url}/models`）。
+/// 不支持该接口时返回 ok=false 的温和提示，前端静默降级为手动填写。
+#[tauri::command]
+pub async fn fetch_gateway_models(base_url: String, api_key: String) -> brain::ModelsOutcome {
+    brain::fetch_models(&base_url, &api_key).await
 }
 
 /// 报错清洗：永远返回兜底结果，不向前端抛错（辅助能力不能阻断主流程）。

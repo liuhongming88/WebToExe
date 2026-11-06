@@ -12,9 +12,10 @@
       "url": "https://chat.deepseek.com/",
       "hosts": ["chat.deepseek.com", "deepseek.com"],
       "max_input_chars": 2000,
-      "input_selector": "textarea#chat-input, textarea[aria-label*='发送'], textarea[aria-label*='DeepSeek'], textarea[placeholder*='发送'], textarea[placeholder*='输入'], textarea[placeholder*='DeepSeek'], div[contenteditable='true'], textarea",
-      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit'], div[role='button'][aria-label*='发送']",
-      "reply_selector": "div.ds-markdown, div[class*='ds-markdown'], div[class*='markdown'], div[class*='message'], div[class*='answer'], article"
+      "input_selector": "textarea#chat-input, textarea[aria-label*='发送'], textarea[aria-label*='DeepSeek'], textarea[placeholder*='发送'], textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea[placeholder*='DeepSeek'], .chat-input textarea, [contenteditable='true'], textarea",
+      "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit'], div[role='button'][aria-label*='发送'], [class*='send']",
+      "new_chat_selector": "button[aria-label*='新建对话'], button[aria-label*='新建'], [data-testid*='new-chat'], [data-testid*='new_conversation'], [class*='new-chat']",
+      "reply_selector": "div.ds-markdown, div[class*='ds-markdown'], div[class*='markdown'], div[class*='markdown-body'], div[class*='message'], div[class*='message-content'], div[class*='answer'], div[class*='chat'], article, pre, pre > code"
     },
 
     {
@@ -27,9 +28,13 @@
       "url": "https://www.doubao.com/chat/",
       "hosts": ["www.doubao.com", "doubao.com"],
       "max_input_chars": 2000,
-      "input_selector": "textarea, textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea[placeholder*='发消息'], div[contenteditable='true']",
+      "ready_timeout_ms": 30000,
+      "send_timeout_ms": 30000,
+      "input_selector": "textarea, textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea[placeholder*='发消息'], textarea[placeholder*='豆包'], div[contenteditable='true'], div[contenteditable='plaintext-only'], [class*='editor'] [contenteditable], [class*='input'] [contenteditable]",
       "send_selector": "button[aria-label*='发送'], button[title*='发送'], button[type='submit'], [class*='send']",
-      "reply_selector": "div[data-testid*='receive-message'], div[class*='receive-message'], div[class*='message-content'], div[class*='markdown-body'], div[class*='markdown'], pre"
+      "new_chat_selector": "[data-testid*='create_conversation'], button[aria-label*='新建对话'], button[aria-label*='新建会话'], [class*='new-chat']",
+      "chat_entry_selector": "[class*='start-chat'], [class*='enter-chat'], [class*='new-conversation'], button[class*='primary']",
+      "reply_selector": "div[data-testid*='receive-message'], div[class*='receive-message'], div[class*='message-content'], div[class*='markdown-body'], div[class*='markdown'], div[class*='message'], article, pre"
     },
     {
       "id": "tongyi",
@@ -38,11 +43,14 @@
       "description": "网页界面、交互原型与前端样式生成",
       "strengths": ["界面原型", "前端样式", "中文表达"],
       "voice_preferred": false,
-      "url": "https://tongyi.aliyun.com/qianwen/",
-      "hosts": ["tongyi.aliyun.com", "www.tongyi.com", "tongyi.com"],
+      "url": "https://www.qianwen.com/",
+      "hosts": ["www.qianwen.com", "qianwen.com", "tongyi.aliyun.com", "www.tongyi.com", "tongyi.com"],
       "max_input_chars": 2000,
-      "input_selector": "textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea, div[contenteditable='true']",
+      "ready_timeout_ms": 30000,
+      "send_timeout_ms": 45000,
+      "input_selector": "[data-placeholder*='提问'], [data-placeholder*='输入'], textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea, div[contenteditable='true']",
       "send_selector": "button[aria-label*='发送'], button[aria-label*='Send'], button[type='submit'], [class*='send']",
+      "new_chat_selector": "button[aria-label*='新建对话'], [class*='new-chat'], [class*='newConversation']",
       "reply_selector": "div[class*='markdown'], div[class*='answer'], div[class*='message'], article"
     }
   ]

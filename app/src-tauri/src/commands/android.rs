@@ -2,7 +2,8 @@
 //!
 //! 骨架版设计：
 //! - adb 走 PATH 查找（与平台其它第三方环境「只指路不代下载」的策略一致）；
-//! - adb install 同步执行（APK 通常几十 MB 内，安装几秒完成），输出原样回传前端进日志；
+//! - adb install 逐段流式执行：输出实时通过 `adb://install-log` 事件推给左侧日志，
+//!   最终结果（含完整输出）仍由命令返回值带回；
 //! - 安装目标强制限制在 <项目>/dist 内的 .apk 文件，防止任意路径被传入。
 
 use serde::Serialize;
@@ -53,8 +54,7 @@ pub async fn adb_check() -> Result<AdbStatus, AppError> {
             return Ok(AdbStatus {
                 available: false,
                 devices: vec![],
-                note: "未检测到 ADB。请安装 Android SDK Platform-Tools（约 15MB 磁盘），\
-                       解压后把目录加入系统 PATH，或把 adb.exe 放到该目录后重试。"
+                note: "未检测到 ADB 环境，请下载 Android Platform-Tools（约 15MB）并配置环境变量后重试。"
                     .to_string(),
             });
         }
@@ -75,9 +75,7 @@ pub async fn adb_check() -> Result<AdbStatus, AppError> {
         })
         .collect();
     let note = if devices.is_empty() {
-        "ADB 已就绪，但没有检测到已授权的手机。请用数据线连接手机、开启「USB 调试」，\
-         并在手机弹窗里点「允许这台电脑调试」。"
-            .to_string()
+        "未检测到已连接的设备，请确保手机已开启 USB 调试并授权。".to_string()
     } else {
         String::new()
     };
@@ -88,12 +86,54 @@ pub async fn adb_check() -> Result<AdbStatus, AppError> {
     })
 }
 
+/// 安装日志事件：adb install 的 stdout/stderr 逐段推送到前端（按 \r 和 \n 分段，
+/// 这样 adb 的百分比进度也能实时刷新到左侧日志）。
+fn emit_install_log(app: &tauri::AppHandle, stream: &str, line: &str) {
+    use tauri::Emitter;
+    let payload = serde_json::json!({ "stream": stream, "line": line });
+    if let Err(e) = app.emit("adb://install-log", payload) {
+        eprintln!("[WebToExe] adb 日志事件发射失败: {e}");
+    }
+}
+
+/// 读取子进程输出流，按段发射事件并拼成完整文本返回。
+async fn pump_adb_stream(
+    app: tauri::AppHandle,
+    stream_name: &'static str,
+    mut reader: impl tokio::io::AsyncReadExt + Unpin,
+) -> String {
+    let mut buf = [0u8; 4096];
+    let mut all = String::new();
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let text = String::from_utf8_lossy(&buf[..n]);
+                all.push_str(&text);
+                for seg in text.split(['\r', '\n']) {
+                    let seg = seg.trim();
+                    if !seg.is_empty() {
+                        emit_install_log(&app, stream_name, seg);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    all
+}
+
 /// adb_install({ root, path }) -> { ok, output }
 ///
 /// 把 dist/ 下的 APK 安装到已连接手机。安全限制与 run_artifact 一致：
 /// 目标必须是 <项目>/dist 内真实存在的 .apk 文件。
+/// 安装过程的 adb 输出实时通过 `adb://install-log` 事件推送，前端进左侧日志。
 #[tauri::command]
-pub async fn adb_install(root: String, path: String) -> Result<AdbInstallResult, AppError> {
+pub async fn adb_install(
+    app: tauri::AppHandle,
+    root: String,
+    path: String,
+) -> Result<AdbInstallResult, AppError> {
     let root = crate::security::validate_project_root(&root)?;
     let dist = dunce::canonicalize(root.join("dist"))
         .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
@@ -111,27 +151,54 @@ pub async fn adb_install(root: String, path: String) -> Result<AdbInstallResult,
         return Err(AppError::new("ARTIFACT_INVALID", "该产物不是 APK 文件"));
     }
 
-    let out = adb_cmd()
-        .arg("install")
+    let mut cmd = tokio::process::Command::new("adb");
+    cmd.arg("install")
         .arg("-r")
         .arg(&target)
-        .output()
-        .map_err(|_| {
-            AppError::new(
-                "ADB_MISSING",
-                "未检测到 ADB。请安装 Android SDK Platform-Tools（约 15MB 磁盘）并加入 PATH。",
-            )
-        })?;
-    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-    let err_text = String::from_utf8_lossy(&out.stderr);
-    if !err_text.trim().is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.as_std_mut().creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|_| {
+        AppError::new(
+            "ADB_MISSING",
+            "未检测到 ADB 环境，请下载 Android Platform-Tools（约 15MB）并配置环境变量后重试。",
+        )
+    })?;
+
+    let out_task = child.stdout.take().map(|s| {
+        let app1 = app.clone();
+        tokio::spawn(pump_adb_stream(app1, "stdout", s))
+    });
+    let err_task = child.stderr.take().map(|s| {
+        let app2 = app.clone();
+        tokio::spawn(pump_adb_stream(app2, "stderr", s))
+    });
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| AppError::new("ADB_FAILED", "等待 adb 进程失败").with_detail(e.to_string()))?;
+
+    let mut text = String::new();
+    if let Some(t) = out_task {
+        text.push_str(&t.await.unwrap_or_default());
+    }
+    if let Some(t) = err_task {
+        let err_text = t.await.unwrap_or_default();
+        if !err_text.trim().is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(err_text.trim());
         }
-        text.push_str(err_text.trim());
     }
     Ok(AdbInstallResult {
-        ok: out.status.success() && text.to_ascii_lowercase().contains("success"),
+        ok: status.success() && text.to_ascii_lowercase().contains("success"),
         output: text.trim().to_string(),
     })
 }
