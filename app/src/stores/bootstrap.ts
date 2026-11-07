@@ -19,8 +19,12 @@ export function guessSourcePaths(errorText: string): string[] {
   const set = new Set<string>();
   let m: RegExpExecArray | null;
   while ((m = re.exec(normalized)) !== null) {
-    const p = normalizePatchPath(m[1]);
-    if (p) set.add(p);
+    let p = normalizePatchPath(m[1]);
+    if (!p) continue;
+    // Rust 编译报错的路径相对 src-tauri 工作目录（如 src/commands/project.rs），
+    // 真实文件在源码根下的 src-tauri/src/...；裸 src/*.rs 补前缀才能读到源码。
+    if (p.endsWith(".rs") && p.startsWith("src/")) p = "src-tauri/" + p;
+    set.add(p);
   }
   return [...set];
 }
@@ -94,15 +98,52 @@ export const useBootstrapStore = defineStore("bootstrap", {
       this.patches = [];
       let unlisten: (() => void) | null = null;
       try {
-        // 1) 捕获最近 20 条 error/warn 日志
+        // 1) 捕获最近 20 条 error/warn 日志；若为空则自动探针打包制造报错
         this.stage = "capturing";
-        const recent = log.entries
+        let recent = log.entries
           .filter((e) => e.level === "err" || e.level === "warn")
           .slice(-20);
         if (recent.length === 0) {
-          log.push("SYS", "🐛 没有捕获到报错日志（最近无 error/warn 记录）。", "warn");
-          toast.push("最近没有报错日志，无需修复。");
-          return;
+          log.push("SYS", "🔍 日志暂无报错，自动运行一次自检打包（npx tauri build）探针…");
+          this.stage = "building";
+          let probeUnlisten: (() => void) | null = null;
+          try {
+            probeUnlisten = await onPackageLog((p: PackageLog) => {
+              log.push("BUILD", p.line, p.stream === "stderr" ? "err" : "info");
+            });
+          } catch {
+            // 订阅失败不阻断探针
+          }
+          let probeOk = false;
+          try {
+            const probe = await api.packageSelf(root);
+            probeOk = probe.ok;
+            if (!probe.ok) {
+              log.push("BUILD", `自检打包失败，已捕获编译器报错：\n${probe.tail}`, "err");
+            }
+          } catch (e) {
+            // 探针被拦截（如 dev 模式 PACKAGE_SELF_LOCKED）：无法制造报错，温和退出
+            probeUnlisten?.();
+            log.push("SYS", `自检打包无法运行：${errMsg(e)}`, "err");
+            toast.push(`自检打包无法运行：${errMsg(e)}`, 6000);
+            return;
+          }
+          probeUnlisten?.();
+          if (probeOk) {
+            log.push("SYS", "✨ 自检通过，当前源码无报错。", "ok");
+            toast.push("✨ 自检通过，当前源码无报错。", 6000);
+            return;
+          }
+          // 探针失败：stderr 已推入日志，重新捕获报错继续修复闭环
+          this.stage = "capturing";
+          recent = log.entries
+            .filter((e) => e.level === "err" || e.level === "warn")
+            .slice(-20);
+          if (recent.length === 0) {
+            log.push("SYS", "自检打包失败但未捕获到 err 级日志，无法定位报错。", "warn");
+            toast.push("自检打包失败但未捕获到报错详情，请查看日志。");
+            return;
+          }
         }
         const errorText = recent
           .map((e) => `[${e.time}] [${e.tag}] ${e.text}${e.detail ? "\n" + e.detail : ""}`)
