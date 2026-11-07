@@ -9,6 +9,7 @@ import { useEnvsStore } from "../stores/envs";
 import { useWebchatStore } from "../stores/webchat";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
+import { useBootstrapStore } from "../stores/bootstrap";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
@@ -24,6 +25,49 @@ const log = useLogStore();
 const route = useRoute();
 const skillMsg = ref("");
 const skillBusy = ref("");
+
+// ---------- 开发者自举模式：开关 + 绑定源码根 ----------
+const bootstrap = useBootstrapStore();
+const bootMsg = ref("");
+const bootMsgErr = ref(false);
+const bootSaving = ref(false);
+
+/** 切换开发者自举模式开关并落盘 */
+async function toggleBootstrap(ev: Event) {
+  const enabled = (ev.target as HTMLInputElement).checked;
+  bootSaving.value = true;
+  bootMsg.value = "";
+  try {
+    await bootstrap.saveConfig({ ...bootstrap.config, enabled });
+    bootMsg.value = enabled ? "已开启开发者自举模式" : "已关闭开发者自举模式";
+    bootMsgErr.value = false;
+  } catch (e) {
+    bootMsg.value = errMsg(e);
+    bootMsgErr.value = true;
+    // 回滚开关视觉状态
+    (ev.target as HTMLInputElement).checked = bootstrap.config.enabled;
+  } finally {
+    bootSaving.value = false;
+  }
+}
+
+/** 绑定当前源码目录（弹目录选择器） */
+async function bindBootstrapSource() {
+  bootSaving.value = true;
+  bootMsg.value = "";
+  try {
+    const picked = await bootstrap.bindSourceDir();
+    if (picked) {
+      bootMsg.value = `已绑定源码目录：${picked}`;
+      bootMsgErr.value = false;
+    }
+  } catch (e) {
+    bootMsg.value = errMsg(e);
+    bootMsgErr.value = true;
+  } finally {
+    bootSaving.value = false;
+  }
+}
 
 // ---------- 核心开发者工具：自举打包 ----------
 const pkgRunning = ref(false);
@@ -671,6 +715,41 @@ async function clearCache() {
       </button>
     </section>
 
+    <section>
+      <h2>🐛 开发者自举模式</h2>
+      <p class="note">
+        开启后，左侧执行日志区会出现 <code>🐛 捕获报错并修复</code> 按钮：一键把最近报错日志
+        交给副大脑分析，自动生成修复补丁、备份原文件为 <code>.bak</code> 并重新编译；编译失败自动回滚。
+        需先绑定平台自身源码目录（通常指向 <code>.../WebUI编译器/app</code>）。
+      </p>
+      <div class="pub-form">
+        <div class="pf-row">
+          <label class="pf-label">自举模式</label>
+          <label class="boot-switch">
+            <input
+              type="checkbox"
+              :checked="bootstrap.config.enabled"
+              :disabled="bootSaving"
+              @change="toggleBootstrap"
+            />
+            <span>{{ bootstrap.config.enabled ? "已开启" : "已关闭" }}</span>
+          </label>
+        </div>
+        <div class="pf-row">
+          <label class="pf-label">源码目录</label>
+          <div class="boot-source">
+            <code class="boot-path">{{ bootstrap.config.sourceRoot || "（未绑定）" }}</code>
+            <button class="btn" :disabled="bootSaving" @click="bindBootstrapSource">
+              📂 绑定当前源码目录
+            </button>
+          </div>
+        </div>
+        <div class="pf-foot">
+          <span v-if="bootMsg" class="msg" :class="{ err: bootMsgErr }">{{ bootMsg }}</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
       <div class="pkg-modal" @click.stop>
@@ -850,6 +929,14 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .pf-input:focus, .pf-select:focus { border-color: var(--accent); }
 .pf-select { flex: 0 0 160px; cursor: pointer; }
 .pf-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.boot-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-main); cursor: pointer; }
+.boot-switch input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
+.boot-source { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.boot-path {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--text-main);
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
+  padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* 副大脑：默认只显示一张极简卡片，输入项收进「高级设置」折叠区 */
 .brain-card {
   background: var(--bg-panel); border: 1px solid var(--border-color);

@@ -6,13 +6,20 @@ import { useLogStore } from "../../stores/log";
 import { useRuntimeStore } from "../../stores/runtime";
 import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
+import { useBootstrapStore } from "../../stores/bootstrap";
 
 const agent = useAgentStore();
 const build = useBuildStore();
 const log = useLogStore();
 const runtime = useRuntimeStore();
 const toast = useToastStore();
+const bootstrap = useBootstrapStore();
 const list = ref<HTMLElement | null>(null);
+
+/** 🐛 捕获最近报错并交给副大脑修复（仅开发者自举模式可用） */
+async function captureBug() {
+  await bootstrap.captureAndFix();
+}
 
 /** 强制重新注入网页桥接脚本（RPA 选择器失效/状态错乱时一键救场） */
 async function reinjectBridge() {
@@ -111,9 +118,20 @@ watch(
     <!-- 顶部标题栏：独占一行，刷新按钮不再绝对定位压住日志文字 -->
     <div class="panel-head">
       <span class="head-title">执行日志</span>
-      <button class="reinject-btn" @click="reinjectBridge" title="强制重新注入网页桥接脚本（RPA 失效时一键救场）">
-        🔄 刷新桥接
-      </button>
+      <div class="head-actions">
+        <button
+          v-if="bootstrap.ready"
+          class="reinject-btn bug-btn"
+          :disabled="bootstrap.running"
+          @click="captureBug"
+          title="捕获最近报错日志，交给副大脑生成修复补丁并自动备份、重新编译（失败回滚）"
+        >
+          {{ bootstrap.running ? "⏳ 修复中…" : "🐛 捕获报错并修复" }}
+        </button>
+        <button class="reinject-btn" @click="reinjectBridge" title="强制重新注入网页桥接脚本（RPA 失效时一键救场）">
+          🔄 刷新桥接
+        </button>
+      </div>
     </div>
     <div ref="list" class="log" @scroll.passive="onLogScroll">
       <div v-if="!log.entries.length" class="empty">
@@ -191,4 +209,10 @@ watch(
   color: var(--accent, #6ea8fe); border-color: var(--accent, #6ea8fe);
   background: rgba(110,168,254,0.1);
 }
+.head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.bug-btn { color: #e8b34b; border-color: rgba(232,179,75,0.4); }
+.bug-btn:hover:not(:disabled) {
+  color: #ffcc66; border-color: #e8b34b; background: rgba(232,179,75,0.12);
+}
+.bug-btn:disabled { opacity: 0.6; cursor: progress; }
 </style>

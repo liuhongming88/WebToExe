@@ -302,6 +302,32 @@ export interface PublishConfig {
   repo: string;
 }
 
+/** 开发者自举配置（存 %APPDATA%/WebToExe/bootstrap.json） */
+export interface BootstrapConfig {
+  /** 是否开启开发者自举模式 */
+  enabled: boolean;
+  /** 绑定的平台源码根目录（通常 .../WebUI编译器/app） */
+  sourceRoot: string;
+}
+
+/** 单个自举补丁：相对源码根的路径 + 完整新内容 */
+export interface BootstrapPatch {
+  path: string;
+  content: string;
+}
+
+/** 打补丁结果：成功写入项 + 已生成 .bak 备份项 */
+export interface BootstrapApplyResult {
+  applied: string[];
+  backups: string[];
+}
+
+/** 安全读取到的源码片段 */
+export interface BootstrapSourceFile {
+  path: string;
+  content: string;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   validateCppProject: (root: string) =>
@@ -572,4 +598,19 @@ export const api = {
   /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */
   recordProjectOpen: (path: string, skill: string, note: string) =>
     invoke<void>("record_project_open", { path, skill, note }),
+  /** 开发者自举：读取/保存配置（开关 + 绑定源码根） */
+  getBootstrapConfig: () => invoke<BootstrapConfig>("get_bootstrap_config"),
+  saveBootstrapConfig: (config: BootstrapConfig) =>
+    invoke<BootstrapConfig>("save_bootstrap_config", { config }),
+  /** 安全打补丁：先备份 .bak 再写入源码根内的相对路径 */
+  bootstrapApplyPatches: (root: string, patches: BootstrapPatch[]) =>
+    invoke<BootstrapApplyResult>("bootstrap_apply_patches", { root, patches }),
+  /** 编译失败回滚：用 .bak 还原指定文件 */
+  bootstrapRollback: (root: string, paths: string[]) =>
+    invoke<string[]>("bootstrap_rollback", { root, paths }),
+  /** 读取源码根内的文件片段作为 AI 上下文（单文件上限 256KB） */
+  bootstrapReadFiles: (root: string, paths: string[]) =>
+    invoke<BootstrapSourceFile[]>("bootstrap_read_files", { root, paths }),
+  /** 把修复 Prompt 发给副大脑，返回原始 Markdown（含 ```rust/ts 文件名 代码块） */
+  bootstrapAskAi: (prompt: string) => invoke<string>("bootstrap_ask_ai", { prompt }),
 };

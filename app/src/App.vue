@@ -8,6 +8,7 @@ import { useKidmodeStore } from "./stores/kidmode";
 import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
 import { useToolchainStore } from "./stores/toolchain";
+import { useBootstrapStore } from "./stores/bootstrap";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -15,6 +16,7 @@ const kid = useKidmodeStore();
 const log = useLogStore();
 const theme = useThemeStore();
 const toolchain = useToolchainStore();
+const bootstrap = useBootstrapStore();
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -49,6 +51,8 @@ onMounted(async () => {
   } catch (e) {
     console.error("[WebToExe] 工具链状态刷新失败", e);
   }
+  // 开发者自举配置（开关 + 绑定源码根）：供日志区 🐛 按钮与设置页共用
+  await bootstrap.loadConfig();
   // 托盘提示：关闭窗口被拦截最小化到托盘时弹一条系统级 Toast 提示
   try {
     await listen<string>("tray-toast", (e) => {
