@@ -564,12 +564,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "WebToExeLhm\0"
             VALUE "FileDescription", "{safe_name}\0"
-            VALUE "FileVersion", "4.6.1.0\0"
+            VALUE "FileVersion", "4.6.2.0\0"
             VALUE "InternalName", "{safe_name}\0"
             VALUE "LegalCopyright", "Copyright (C) 2024 WebToExeLhm. All rights reserved.\0"
             VALUE "OriginalFilename", "{safe_name}.exe\0"
             VALUE "ProductName", "WebToExe Generated App\0"
-            VALUE "ProductVersion", "4.6.1.0\0"
+            VALUE "ProductVersion", "4.6.2.0\0"
         END
     END
     BLOCK "VarFileInfo"

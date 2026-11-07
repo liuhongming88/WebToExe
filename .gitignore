@@ -23,6 +23,7 @@ P0验证/
 
 # 开发期杂物与本地报告（不入库）
 .dev.log
+*.log
 /src/
 webtoexe-v4-report/
 .trae-html-share-packages/

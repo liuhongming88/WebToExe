@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "4.6.1"
+version = "4.6.2"
 description = "WebToExe - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExe"]
 edition = "2021"
