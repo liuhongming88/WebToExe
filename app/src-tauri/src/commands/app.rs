@@ -206,6 +206,22 @@ pub fn is_self_project(root: &Path) -> bool {
 /// 打包进行中标记：防止重复点击同时启动两个 `tauri build`。
 static PACKAGING: AtomicBool = AtomicBool::new(false);
 
+/// 路径词典序规范化（统一斜杠 + 小写 + 去尾斜杠），用于 Windows 大小写无关比较。
+fn norm_lex(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// 防死锁纯函数：正在运行的 exe 是否落在源码 `src-tauri/target/` 内。
+///
+/// dev 模式（`npm run tauri dev`）运行的 exe 就在 target 里，`npx tauri build`
+/// 最后一步覆盖它会被 Windows 文件占用拒绝（Access is denied）。命中即应 fail-fast，
+/// 提示用户改装 setup.exe 从桌面快捷方式启动后再自举。传入路径建议先 canonicalize。
+pub fn is_build_output_locked(app_root: &Path, running_exe: &Path) -> bool {
+    let target = norm_lex(&app_root.join("src-tauri").join("target"));
+    let exe = norm_lex(running_exe);
+    exe.starts_with(&format!("{target}/"))
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageResult {
@@ -292,6 +308,19 @@ pub async fn package_self(
             "PACKAGE_NO_DEPS",
             "源码目录缺少 node_modules，请先在 app/ 目录执行 npm install",
         ));
+    }
+
+    // 防死锁：dev 模式运行的 exe 就在 target 里，编译覆盖它会 Access is denied。
+    // 提前拦截，避免白跑一次长构建最后才失败；提示改装发行版再自举。
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_norm = dunce::canonicalize(&exe).unwrap_or(exe);
+        let root_norm = dunce::canonicalize(&app_root).unwrap_or_else(|_| app_root.clone());
+        if is_build_output_locked(&root_norm, &exe_norm) {
+            return Err(AppError::new(
+                "PACKAGE_SELF_LOCKED",
+                "当前运行的程序就在源码 target 目录里（dev 模式），编译会因文件占用报 Access is denied。请先安装 setup.exe，从桌面快捷方式启动后再绑定源码目录触发自举。",
+            ));
+        }
     }
 
     emit_package_log(&app, "info", "开始自举打包：npx tauri build");
@@ -1216,4 +1245,65 @@ pub async fn force_extract_web_code(app: tauri::AppHandle) -> Result<serde_json:
     web.eval(script)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(serde_json::json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 防死锁判定真值表：运行 exe 在源码 target 内 → 锁定；发行版（AppData）→ 放行。
+    #[test]
+    fn build_output_lock_truth_table() {
+        let root = Path::new("D:/WebUI编译器/app");
+        // dev 模式：exe 在 target/release 或 target/debug 里 → 锁定
+        assert!(is_build_output_locked(
+            root,
+            Path::new("D:/WebUI编译器/app/src-tauri/target/release/web-to-exe.exe")
+        ));
+        assert!(is_build_output_locked(
+            root,
+            Path::new("D:/WebUI编译器/app/src-tauri/target/debug/web-to-exe.exe")
+        ));
+        // 已安装发行版：exe 在 AppData → 放行
+        assert!(!is_build_output_locked(
+            root,
+            Path::new("C:/Users/A/AppData/Local/WebToExe/web-to-exe.exe")
+        ));
+        // 同在 D 盘但不在 target 内 → 放行
+        assert!(!is_build_output_locked(
+            root,
+            Path::new("D:/其它目录/web-to-exe.exe")
+        ));
+    }
+
+    /// Windows 大小写无关 + 反斜杠归一：混合写法仍判锁定。
+    #[test]
+    fn lock_case_and_separator_insensitive() {
+        let root = Path::new("D:/WebUI编译器/app");
+        assert!(is_build_output_locked(
+            root,
+            Path::new("D:\\WebUI编译器\\APP\\src-tauri\\TARGET\\Release\\web-to-exe.exe")
+        ));
+        // 根目录大小写不同也要命中
+        assert!(is_build_output_locked(
+            Path::new("d:/webui编译器/app"),
+            Path::new("D:/WebUI编译器/app/src-tauri/target/release/web-to-exe.exe")
+        ));
+    }
+
+    /// 前缀边界：targetfoo / target 本身不应误判（必须 target/ 之后才算）。
+    #[test]
+    fn lock_prefix_boundary() {
+        let root = Path::new("D:/app");
+        // 兄弟目录 target-other 不是 target/ → 放行
+        assert!(!is_build_output_locked(
+            root,
+            Path::new("D:/app/src-tauri/target-other/web-to-exe.exe")
+        ));
+        // exe 路径恰好等于 target 目录（无后续分量）→ 放行
+        assert!(!is_build_output_locked(
+            root,
+            Path::new("D:/app/src-tauri/target")
+        ));
+    }
 }

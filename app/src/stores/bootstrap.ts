@@ -179,14 +179,14 @@ export const useBootstrapStore = defineStore("bootstrap", {
           // 7) 失败回滚
           this.stage = "rollback";
           log.push("BUILD", `❌ 编译失败，准备回滚补丁…\n${result.tail}`, "err");
-          await this.rollback(root, log, toast);
+          await this.rollback(root, log, toast, "❌ 修复代码导致编译失败，已回滚。");
         }
       } catch (e) {
         // 流程异常：若已写入补丁则尝试回滚
         log.push("SYS", `自举修复异常：${errMsg(e)}`, "err");
         if (this.appliedPaths.length > 0) {
           this.stage = "rollback";
-          await this.rollback(root, log, toast);
+          await this.rollback(root, log, toast, `❌ 自举中断：${errMsg(e)} 已回滚补丁。`);
         } else {
           toast.push(`自举修复失败：${errMsg(e)}`);
         }
@@ -197,19 +197,20 @@ export const useBootstrapStore = defineStore("bootstrap", {
       }
     },
 
-    /** 用 .bak 还原本次写入的文件 */
+    /** 用 .bak 还原本次写入的文件；reason 为回滚成功后弹给用户的提示文案 */
     async rollback(
       root: string,
       log: ReturnType<typeof useLogStore>,
       toast: ReturnType<typeof useToastStore>,
+      reason: string,
     ) {
       try {
         const restored = await api.bootstrapRollback(root, this.appliedPaths);
         log.push("SYS", `↩️ 已回滚 ${restored.length} 个文件到 .bak 备份。`, "warn");
-        toast.push("❌ 修复代码导致编译失败，已回滚。", 6000);
+        toast.push(reason, 6000);
       } catch (e) {
         log.push("SYS", `回滚失败：${errMsg(e)}（请手动检查 .bak）`, "err");
-        toast.push("❌ 编译失败且回滚异常，请手动检查源码 .bak 备份。", 6000);
+        toast.push("❌ 自举中断且回滚异常，请手动检查源码 .bak 备份。", 6000);
       }
       this.appliedPaths = [];
     },
