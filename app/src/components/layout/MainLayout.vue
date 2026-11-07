@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Header from "./Header.vue";
 import RailSpeed from "./RailSpeed.vue";
-import ConsolePanel from "../chat/ConsolePanel.vue";
-import ChatCenter from "../chat/ChatCenter.vue";
 import CodePreview from "../code/CodePreview.vue";
+import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
 import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
@@ -46,34 +45,8 @@ const macroOpen = ref(false);
 /** 左栏是否折叠（点分隔线上的三点收起，展开拉手重新打开） */
 const railCollapsed = ref(false);
 
-/** 任务进行中（自动接管 / 路由 / 编译）：期间代码与日志区始终可见，便于观察过程 */
-const running = computed(() => agent.auto || agent.routing || build.busy);
-
-/**
- * 代码区是否显示：左侧工具栏关掉 → 不显示；闲聊模式 → 不显示；
- * 其余情况只在「有代码」或「任务正在跑」时显示，没有内容就自动收起，不白占高度。
- */
-const showCodeRegion = computed(() => {
-  if (!layout.showCode || agent.intentMode === "chat") return false;
-  return Boolean(preview.code.trim()) || running.value;
-});
-
-/** 日志区同理：没有日志记录且任务空闲时自动收起 */
-const showLogRegion = computed(() => {
-  if (!layout.showLog || agent.intentMode === "chat") return false;
-  return logs.entries.length > 0 || running.value;
-});
-
-/**
- * 消息框（气泡区）何时展开：
- * - 闲聊模式：中栏就是对话面板，气泡区永远撑满；
- * - 开发模式：上方代码/日志区还在时收起消息框，只留底部输入条（代码状态不占用对话空间）；
- *   两个板块都自动收起时才展开气泡，保证 AI 回复仍然看得见。
- */
-const chatExpanded = computed(() => {
-  if (agent.intentMode === "chat") return true;
-  return !(showCodeRegion.value || showLogRegion.value);
-});
+/** 右栏（代码 + 日志）是否折叠：中栏网页独占时收起，拉手重新展开 */
+const rightCollapsed = ref(false);
 
 /**
  * 新建项目：选择工作目录后进入「写代码」模式；
@@ -95,22 +68,10 @@ function toggleView(kind: "code" | "log") {
   else layout.toggleLog();
 }
 
-/** 接管开关：未托管时点击开启自动接管，托管中点一下暂停并恢复手动 */
-function toggleTakeover() {
-  if (agent.auto) {
-    agent.pause();
-    return;
-  }
-  void agent.arm(
-    "自动接管已开启，等待网页输出代码…",
-    "已开启自动接管：网页输出的代码会自动收码 → 编译 → 测试",
-  );
-}
-
 /** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
 const kidAutoCollapsed = ref(false);
 
-// 进入儿童模式自动折叠右侧网页，退出时恢复；immediate 保证冷启动即儿童模式也生效
+// 进入儿童模式自动隐藏中间网页，退出时恢复；immediate 保证冷启动即儿童模式也生效
 watch(
   () => kid.enabled,
   (on, was) => {
@@ -240,76 +201,69 @@ onMounted(() => {
       </nav>
 
       <div class="main-content" :class="{ 'kid-mode': kid.enabled }">
-        <!-- 工作区：首启引导蒙层只盖这里，右侧网页必须露出供用户登录 -->
+        <!-- 工作区：中栏原生 AI 网页铺满 + 底部悬浮控制坞 -->
         <div class="work-zone">
-          <!-- 👦 儿童模式：隐藏全部工作面板，只留大输入框主页 + 右侧 AI 网页 -->
-          <template v-if="kid.enabled">
-            <section class="kid-center">
+          <!-- 中栏：儿童模式显示极简主页；否则原生 AI 网页铺满 + 底部悬浮控制坞。
+               RightPanel 用 v-show 常驻挂载（儿童模式下后台静默跑 RPA，不能卸载 Webview） -->
+          <section class="center">
+            <section v-if="kid.enabled" class="kid-center">
               <KidHome />
             </section>
-          </template>
-          <template v-else>
-            <!-- 中间栏：代码 / 日志 / 对话 三个板块按可见数量均分高度
-                 （1 个撑满、2 个各一半、3 个各 1/3；没有内容的板块自动收起） -->
-            <section class="center">
-              <!-- 闲聊模式 / 无代码且空闲时自动收起代码区 -->
-              <div v-if="showCodeRegion" class="region code">
-                <CodePreview />
-              </div>
-              <div v-if="showLogRegion" class="region log">
-                <ConsolePanel />
-              </div>
-              <div class="region chat" :class="{ expanded: chatExpanded }">
-                <ChatCenter />
-              </div>
-              <!-- 左侧分隔线上的收起按钮：竖排三点，与右侧网页收起按钮同款 -->
-              <button
-                v-if="!railCollapsed && !kid.enabled"
-                class="rail-hide"
-                title="隐藏左侧栏"
-                @click="railCollapsed = true"
-              >
-                <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
-                  <circle cx="2" cy="2" r="1.7" />
-                  <circle cx="2" cy="8" r="1.7" />
-                  <circle cx="2" cy="14" r="1.7" />
-                </svg>
-              </button>
-              <button
-                v-else
-                class="rail-show"
-                title="展开左侧栏"
-                @click="railCollapsed = false"
-              >
-                ▶
-              </button>
-              <!-- 分隔线上的收起按钮：只盖在中栏一侧，原生 Webview 盖不到这里 -->
-              <button
-                v-if="!webchat.collapsed && !kid.enabled"
-                class="web-hide"
-                title="隐藏右侧网页"
-                @click="void webchat.toggleCollapse()"
-              >
-                <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
-                  <circle cx="2" cy="2" r="1.7" />
-                  <circle cx="2" cy="8" r="1.7" />
-                  <circle cx="2" cy="14" r="1.7" />
-                </svg>
-              </button>
-            </section>
-          </template>
-          <OnboardingOverlay />
+            <div v-show="!kid.enabled" class="center-web">
+              <RightPanel />
+            </div>
+            <!-- 左侧分隔线上的收起按钮 -->
+            <button
+              v-if="!railCollapsed && !kid.enabled"
+              class="rail-hide"
+              title="隐藏左侧栏"
+              @click="railCollapsed = true"
+            >
+              <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
+                <circle cx="2" cy="2" r="1.7" />
+                <circle cx="2" cy="8" r="1.7" />
+                <circle cx="2" cy="14" r="1.7" />
+              </svg>
+            </button>
+            <button
+              v-else-if="!kid.enabled"
+              class="rail-show"
+              title="展开左侧栏"
+              @click="railCollapsed = false"
+            >
+              ▶
+            </button>
+            <!-- 中栏右缘：收起右侧代码区，让网页独占 -->
+            <button
+              v-if="!rightCollapsed && !kid.enabled"
+              class="web-hide"
+              title="隐藏右侧代码区"
+              @click="rightCollapsed = true"
+            >
+              <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
+                <circle cx="2" cy="2" r="1.7" />
+                <circle cx="2" cy="8" r="1.7" />
+                <circle cx="2" cy="14" r="1.7" />
+              </svg>
+            </button>
+          </section>
         </div>
 
-        <section class="right" :class="{ collapsed: webchat.collapsed }">
-          <RightPanel v-show="!webchat.collapsed" />
+        <!-- 右栏：代码预览（上，自适应高度）+ 执行日志抽屉（下，可折叠） -->
+        <section class="right" :class="{ collapsed: rightCollapsed }">
+          <div v-show="layout.showCode" class="right-code">
+            <CodePreview />
+          </div>
+          <LogDrawer v-show="layout.showLog" />
+          <!-- 首启引导蒙层只盖右栏代码区，中间网页必须露出供用户登录 -->
+          <OnboardingOverlay />
         </section>
-        <!-- 折叠后的展开拉手挂在 main-content 上，避免被 0 宽右栏裁掉 -->
+        <!-- 右栏折叠后的展开拉手挂在 main-content 上，避免被 0 宽右栏裁掉 -->
         <button
-          v-if="webchat.collapsed && !kid.enabled"
+          v-if="rightCollapsed && !kid.enabled"
           class="rail-handle"
-          title="展开右侧 AI 网页"
-          @click="void webchat.toggleCollapse()"
+          title="展开右侧代码区"
+          @click="rightCollapsed = false"
         >
           ◀
         </button>
@@ -402,13 +356,14 @@ onMounted(() => {
 /* 工作区容器：引导蒙层的定位锚点 */
 .work-zone { flex: 1; display: flex; min-width: 0; position: relative; }
 
-/* ========== 中栏：三个板块一列 + 底部对话窗口 ========== */
+/* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
-  /* 对话工具条不折行所需最小宽度：约 400px（左栏 232 之外的净空间） */
-  flex: 1; display: flex; flex-direction: column; min-width: 420px;
+  flex: 1; display: flex; flex-direction: column; min-width: 0;
   border-right: 1px solid var(--border-color); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
+/* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
+.center-web { flex: 1; min-height: 0; display: flex; }
 /* 分隔线上的收起按钮：竖排三点，紧贴分隔线，不抢视觉 */
 .web-hide {
   position: absolute; top: 50%; right: 0; z-index: 30;
@@ -442,20 +397,8 @@ onMounted(() => {
   font-size: 10px;
 }
 .rail-show:hover { color: var(--accent); background: var(--bg-panel); }
-/* 三个板块：可见几个就均分几份 → 1 个撑满、2 个各一半、3 个各 1/3 */
-.region { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; overflow: hidden; position: relative; }
-/* 代码预览置顶：确保其浮层（历史菜单等）不被下方日志/对话面板遮挡 */
-.region.code { z-index: 3; }
-.region.log { z-index: 2; }
-/* 对话区不裁 overflow、不建层叠上下文：让模型/技能等向上展开的弹窗能浮出面板，
-   且弹窗自带 z-index:60 可覆盖日志面板。消息流自身有 overflow-y:auto，不会溢出。 */
-.region.chat { overflow: visible; z-index: auto; }
-/* 对话没内容时只保留底部输入条，不参与高度均分 */
-.region.chat:not(.expanded) { flex: 0 0 auto; }
-.region.chat:not(.expanded) :deep(.stream) { display: none; }
-/* 只剩极细的 border 分隔，没有标题栏、没有灰色背景 */
-.region.artifacts { border-top: 1px solid var(--border-color); }
-.region.log { border-bottom: 1px solid var(--border-color); }
+/* 右栏代码区：自适应占满除日志抽屉外的高度 */
+.right-code { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; z-index: 3; }
 
 /* 儿童模式：主页占满中左全部空间 */
 .kid-center {
@@ -463,15 +406,15 @@ onMounted(() => {
   border-right: 1px solid var(--border-color);
 }
 
-/* ========== 右栏（AI 网页） ========== */
+/* ========== 右栏（代码预览 + 执行日志抽屉） ========== */
 .right {
-  width: 40%; min-width: 480px; flex-shrink: 0;
+  width: 38%; min-width: 400px; flex-shrink: 0;
   display: flex; flex-direction: column;
   transition: width 0.22s ease, min-width 0.22s ease;
   overflow: hidden; position: relative;
 }
 .right.collapsed { width: 0; min-width: 0; flex: 0 0 0; border-right: none; }
-/* 小窗口下网页栏先让位，保证中栏对话 ≥420px 不折行 */
+/* 小窗口下代码栏先让位，保证中栏网页有足够宽度 */
 @media (max-width: 1100px) {
   .right { min-width: 0; flex-shrink: 1; }
 }

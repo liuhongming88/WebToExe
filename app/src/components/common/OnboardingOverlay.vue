@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 首次启动智能引导蒙层：只盖住左侧工作区（右侧 AI 网页必须露出，否则没法登录）。
-// 用户点「我已登录完成」后写入 localStorage，蒙层永久消失，并主动挂载右侧默认网页。
+// 首次启动智能引导蒙层：只盖住右侧代码区（中间 AI 网页必须露出，否则没法登录）。
+// 用户点「我已登录完成」后写入 localStorage，蒙层永久消失，并主动挂载中间默认网页。
 import { ref } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
 
@@ -21,7 +21,7 @@ async function done() {
     <div class="card">
       <div class="emoji">👋</div>
       <h2>欢迎使用 WebToExeLhm！</h2>
-      <p class="tip">请先在右侧登录任意 AI 网页<br />（推荐豆包或 DeepSeek）</p>
+      <p class="tip">请先在中间登录任意 AI 网页<br />（推荐豆包或 DeepSeek）</p>
       <button class="done" @click="done">✅ 我已登录完成</button>
     </div>
   </div>

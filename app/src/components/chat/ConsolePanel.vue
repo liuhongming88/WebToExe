@@ -118,7 +118,7 @@ watch(
     <div ref="list" class="log" @scroll.passive="onLogScroll">
       <div v-if="!log.entries.length" class="empty">
         <p>这里是平台的透明执行日志：网页提问、抓取代码、本地编译、运行测试、报错回传都会记录在这里。</p>
-        <p><b>怎么开始：</b>在下方对话窗口输入需求（平台会自动路由到最合适的模型），也可以直接在右侧网页提问。</p>
+        <p><b>怎么开始：</b>直接在中间网页向 AI 提问，平台会自动抓取代码并编译；也可点网页下方悬浮坞的 🎙️ 语音输入。</p>
       </div>
       <div v-for="e in log.entries" :key="e.id" class="row" :class="e.level">
         <span class="t">{{ e.time }}</span>

@@ -238,8 +238,8 @@ onUnmounted(() => {
 
 <template>
   <div class="panel">
-    <!-- 无标题栏：工具浮在代码右上角，不占布局高度，代码直接铺满整个区域 -->
-    <div class="float-tools">
+    <!-- 顶部极简操作栏：历史版本下拉 + 保存并编译主按钮 -->
+    <div class="code-bar">
       <div class="hist-wrap">
         <button
           class="tool"
@@ -249,7 +249,7 @@ onUnmounted(() => {
             : '请先选择项目目录'"
           @click="toggleHistory"
         >
-          {{ restoringId ? "回滚中…" : "🕘 历史" }}
+          {{ restoringId ? "回滚中…" : "🕘 历史版本" }}
         </button>
         <div v-if="historyOpen" class="hist-menu">
           <div class="hist-head">历史版本（新 → 旧）</div>
@@ -272,17 +272,6 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <select
-        v-if="preview.versions.length > 1"
-        class="ver"
-        :value="preview.viewing"
-        @change="preview.view(Number(($event.target as HTMLSelectElement).value))"
-      >
-        <option :value="-1">最新（{{ preview.versions[preview.versions.length - 1]?.label }}）</option>
-        <option v-for="(v, i) in preview.versions.slice(0, -1)" :key="v.ts" :value="i">
-          {{ v.label }}
-        </option>
-      </select>
       <button
         class="tool primary"
         :disabled="savingCode || build.busy"
@@ -291,7 +280,7 @@ onUnmounted(() => {
           : '请先选择项目目录'"
         @click="saveAndBuild"
       >
-        {{ savingCode ? "保存中…" : "💾 保存并构建" }}
+        {{ savingCode ? "保存中…" : "💾 保存并编译" }}
       </button>
     </div>
 
@@ -315,8 +304,8 @@ onUnmounted(() => {
         <p class="empty-desc">
           {{
             project.root
-              ? "在对话里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存构建。"
-              : "点左栏「＋ 新建项目」选择目录，或在对话栏点「＋」打开项目；AI 生成的代码会实时出现在这里。"
+              ? "在中间网页里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存编译。"
+              : "点左栏「＋ 新建项目」选择目录；在中间网页向 AI 提问，生成的代码会实时出现在这里。"
           }}
         </p>
       </div>
@@ -338,11 +327,13 @@ onUnmounted(() => {
   pointer-events: none; white-space: nowrap;
 }
 @keyframes reviewPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
-/* 浮层工具栏：右上角悬浮，不占高度、无灰色背景 */
-.float-tools {
-  position: absolute; top: 8px; right: 10px; z-index: 20;
-  display: flex; align-items: center; gap: 8px;
+/* 顶部极简操作栏：左历史下拉，右保存并编译主按钮 */
+.code-bar {
+  flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border-bottom: 1px solid var(--border-color);
+  background: var(--bg-base); position: relative; z-index: 20;
 }
+.code-bar .hist-wrap { margin-right: auto; }
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
@@ -371,7 +362,7 @@ onUnmounted(() => {
 /* 历史版本下拉：与发送节奏菜单同款浮层 */
 .hist-wrap { position: relative; flex-shrink: 0; }
 .hist-menu {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
   width: 268px; max-height: 320px; overflow-y: auto;
   display: flex; flex-direction: column; gap: 1px; padding: 4px;
   background: var(--bg-elevated); border: 1px solid var(--border-color);

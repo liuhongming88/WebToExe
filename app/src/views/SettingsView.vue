@@ -407,15 +407,15 @@ async function clearCache() {
         <div class="step">
           <span class="no">2</span>
           <div class="txt">
-            <b>登录右侧网页 AI</b>
-            <p>右边会打开一个 AI 网页（DeepSeek / 豆包等），用你的账号登录就行。平台会帮你把需求发过去。</p>
+            <b>登录中间网页 AI</b>
+            <p>中间会打开一个 AI 网页（DeepSeek / 豆包等），用你的账号登录就行。之后直接在网页里和 AI 对话。</p>
           </div>
         </div>
         <div class="step">
           <span class="no">3</span>
           <div class="txt">
             <b>说一句话，自动生成</b>
-            <p>在底部输入框说你要什么，比如「用 C++ 写个贪吃蛇」，点发送。开启左侧栏「自动接管」后，会全自动编译、报错、修复，直到出 exe。</p>
+            <p>直接在中间网页里对 AI 说你要什么，比如「用 C++ 写个贪吃蛇」。平台会自动把代码抓到右侧预览，开启「自动接管」后全自动编译、报错、修复，直到出 exe。</p>
           </div>
         </div>
         <div class="step highlight">

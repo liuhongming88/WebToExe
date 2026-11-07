@@ -82,7 +82,7 @@ function loadSpeedMode(): SpeedMode {
   return "normal";
 }
 
-/** 浏览器预览（Trae 预览 / 普通浏览器）里没有 Tauri 原生层，右侧网页无法嵌入 */
+/** 浏览器预览（Trae 预览 / 普通浏览器）里没有 Tauri 原生层，中间网页无法嵌入 */
 const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export const useWebchatStore = defineStore("webchat", {
@@ -358,7 +358,7 @@ export const useWebchatStore = defineStore("webchat", {
       this.error = "";
       // 浏览器预览没有原生 Webview 层：直接说明原因，不做无意义的重连
       if (!DESKTOP) {
-        this.error = "右侧网页是桌面客户端专属功能；浏览器预览请直接访问 http://localhost:1420 查看界面。";
+        this.error = "中间网页是桌面客户端专属功能；浏览器预览请直接访问 http://localhost:1420 查看界面。";
         return this.error;
       }
       const delays = [0, 2000, 5000, 10000];
@@ -472,7 +472,7 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     /**
-     * 向子 Webview 注入主题 CSS，让右侧网页与本平台视觉统一。
+     * 向子 Webview 注入主题 CSS，让中间网页与本平台视觉统一。
      * 只改背景色、不改字体色——防止网页变成黑底黑字看不见。
      * 主题切换/站点切换/attach 成功后都应该调用。
      */
@@ -523,7 +523,7 @@ export const useWebchatStore = defineStore("webchat", {
           body { color: #1d1e20 !important; }
         `;
       }
-      // 右侧网页内的滚动条也统一成平台的极客风：6px、半透明、无轨道
+      // 中间网页内的滚动条也统一成平台的极客风：6px、半透明、无轨道
       const thumb = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.18)";
       css = `
         ::-webkit-scrollbar { width: 6px !important; height: 6px !important; }

@@ -484,7 +484,7 @@ async function testApiFallback() {
       <button class="mini" @click="importBrainPack">📦 导入 JSON 扩展包</button>
     </div>
     <p class="note engine-note">
-      网页 RPA：借右侧网页 AI 做副脑，30 秒超时；超时/失败自动降级到下方 API 网关，再不行用本地正则。
+      网页 RPA：借中间网页 AI 做副脑，30 秒超时；超时/失败自动降级到下方 API 网关，再不行用本地正则。
       自愈（网页改版自动修选择器）始终走 API 网关。
     </p>
 

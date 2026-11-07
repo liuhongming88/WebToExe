@@ -686,7 +686,7 @@ export const useAgentStore = defineStore("agent", {
     maxRounds: MAX_ROUNDS,
     /** 本任务已向网页发送的请求次数（硬上限 WEB_REQUEST_LIMIT，防无限重发污染聊天记录） */
     webRequests: 0,
-    status: "待命：在右侧网页提问即可开始",
+    status: "待命：在中间网页提问即可开始",
     /** 防封延时倒计时（秒） */
     countdown: 0,
     /** 网页注入脚本是否已就绪 */
@@ -720,7 +720,7 @@ export const useAgentStore = defineStore("agent", {
     lastWebStatus: "",
     /** 网页是否正在生成/思考：true 时绝不判定发送超时降级，需耐心等待 */
     webGenerating: false,
-    /** 验证码人工接管：true 时右侧网页已暂停自动操作，等用户手动完成验证后点「我已完成」 */
+    /** 验证码人工接管：true 时中间网页已暂停自动操作，等用户手动完成验证后点「我已完成」 */
     captchaPending: false,
     /** 网页确认接收的时间戳（用于统计首字延迟） */
     sentAt: 0,
@@ -814,7 +814,7 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       // 队列执行中：网页侧手动提问会打乱接力节奏，引导用户走平台输入框追加
       if (this.queue.length > 0 && this.mode === "auto") {
-        log.push("QUEUE", "任务队列执行中：网页侧新需求已忽略（可在左侧输入框追加，会自动排到队尾）", "warn");
+        log.push("QUEUE", "任务队列执行中：网页侧新需求已忽略，请等本轮结束后再提问", "warn");
         return;
       }
       log.push("USER", `需求：${text}`);
@@ -843,7 +843,7 @@ export const useAgentStore = defineStore("agent", {
         "WEB",
         ok
           ? "网页忽略了 JS 注入，已改用系统级真实粘贴"
-          : "系统级真实粘贴不可用：右侧网页未显示",
+          : "系统级真实粘贴不可用：中间网页未显示",
         ok ? "warn" : "err",
       );
     },
@@ -861,14 +861,14 @@ export const useAgentStore = defineStore("agent", {
       }
       if (this.phase === "paused" || this.phase === "idle") return;
       const webchat = useWebchatStore();
-      if (!webchat.shouldShow) return; // 右侧网页不可见：真实键鼠会打到主界面上
+      if (!webchat.shouldShow) return; // 中间网页不可见：真实键鼠会打到主界面上
       const log = useLogStore();
       const ok = await webchat.realEnterFallback();
       log.push(
         "WEB",
         ok
           ? "已注入文本，执行系统级真实回车发送"
-          : "系统级真实回车不可用：右侧网页未显示",
+          : "系统级真实回车不可用：中间网页未显示",
         ok ? "ok" : "err",
       );
     },
@@ -892,7 +892,7 @@ export const useAgentStore = defineStore("agent", {
           "WEB",
           ok
             ? "网页未响应点击发送，已用系统级真实回车催发一次"
-            : "网页未确认发送，且右侧网页不可见，无法催发",
+            : "网页未确认发送，且中间网页不可见，无法催发",
           ok ? "warn" : "err",
         );
       }, 5000);
@@ -1006,7 +1006,7 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
-     * 验证码人工接管：用户手动完成右侧网页验证码后点「我已完成」，
+     * 验证码人工接管：用户手动完成中间网页验证码后点「我已完成」，
      * 通知桥接恢复自动发送流程（验证码仍存在时桥接会重新进入接管，不会误放行）。
      */
     async confirmCaptcha(): Promise<void> {
@@ -1654,7 +1654,7 @@ export const useAgentStore = defineStore("agent", {
             ? "网页抓取（生成中提前提取）"
             : "网页抓取";
       preview.set(p.code, srcLabel);
-      log.push("WEB", `代码已推送到中栏预览（${(p.bytes / 1024).toFixed(1)} KB）`, "ok");
+      log.push("WEB", `[RPA] 已从网页抓取代码（${(p.bytes / 1024).toFixed(1)} KB），推送到右侧代码区`, "ok");
       // 全页暴力抓取的调用方正等着这条事件：代码真的回传了才算抓取成功
       if (forceCaptureResolver) {
         const done = forceCaptureResolver;
@@ -1680,7 +1680,7 @@ export const useAgentStore = defineStore("agent", {
         );
       }
       if (this.mode !== "auto") {
-        // 托管未运行：代码不自动写盘，但已放进中栏预览，用户可人工查看/手动构建
+        // 托管未运行：代码不自动写盘，但已放进右侧代码区，用户可人工查看/手动构建
         log.push("WEB", `收到网页代码（${(p.bytes / 1024).toFixed(1)} KB）已放入预览；未在托管中，未自动编译`, "warn");
         const project = useProjectStore();
         if (!project.root) {
@@ -1692,7 +1692,7 @@ export const useAgentStore = defineStore("agent", {
               log.push("SYS", `已选择项目目录：${project.root}，可点「开始构建」或重新发送需求`, "ok");
               this.status = "待命：选择目录完成，可开始构建";
             } else {
-              log.push("SYS", "已取消选择目录：代码仍保留在中栏预览中", "warn");
+              log.push("SYS", "已取消选择目录：代码仍保留在右侧代码区中", "warn");
             }
           });
         } else {
@@ -1798,12 +1798,12 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "请先登录网页", "warn");
         // 实时 Toast：未登录不报错，顶部浮层引导用户去右侧登录
         useToastStore().push("⚠️ 网页尚未登录，请在右侧窗口中登录后重试。");
-        this.status = "等待登录：请在右侧网页登录";
+        this.status = "等待登录：请在中间网页登录";
         return;
       }
       if (p.stage === "login-ok") {
         log.push("WEB", "登录状态正常", "ok");
-        if (this.status.startsWith("等待登录")) this.status = "待命：在右侧网页提问即可开始";
+        if (this.status.startsWith("等待登录")) this.status = "待命：在中间网页提问即可开始";
         return;
       }
       if (p.stage === "login-loading") {
@@ -1962,7 +1962,7 @@ export const useAgentStore = defineStore("agent", {
         // 人工接管：网页已暂停自动操作，右侧浮层提示用户手动完成，平台不切站、不判失败
         this.captchaPending = true;
         log.push("WEB", p.message || "检测到网页安全验证，已暂停自动操作", "warn");
-        useToastStore().push("⚠️ 检测到安全验证：请在右侧网页手动完成，完成后点「我已完成」继续。");
+        useToastStore().push("⚠️ 检测到安全验证：请在中间网页手动完成，完成后点「我已完成」继续。");
       } else if (p.stage === "captcha-resolved") {
         this.captchaPending = false;
         log.push("WEB", p.message || "已确认完成验证，恢复自动发送", "ok");
@@ -2395,7 +2395,7 @@ export const useAgentStore = defineStore("agent", {
         `【代码】\n${code}\n\n【编译报错】\n${detail}`,
       );
       try {
-        // 三级降级第 1 级：RPA 副脑（右侧网页 AI）审查，30s 超时自动降级 API 网关
+        // 三级降级第 1 级：RPA 副脑（中间网页 AI）审查，30s 超时自动降级 API 网关
         const rpa = await rpaAsk(
           [
             "【圆桌辩论 · 编译期审查】以下代码刚编译失败。请审查并按【根因】【修改点】格式输出，不超过 300 字；没有明显问题只回复两个字：通过。",
@@ -2444,7 +2444,7 @@ export const useAgentStore = defineStore("agent", {
 
     /**
      * 切换意图模式（持久化）：
-     * 进入闲聊模式时自动把右侧网页切到豆包（语音/聊天体验最好）并展开右栏，
+     * 进入闲聊模式时自动把中间网页切到豆包（语音/聊天体验最好）并展开右栏，
      * 发送链路不再抓码、不再编译；切回开发模式恢复全自动流水线。
      */
     async setIntentMode(mode: IntentMode) {
@@ -2502,7 +2502,7 @@ export const useAgentStore = defineStore("agent", {
         code,
       );
       try {
-        // 三级降级第 1 级：RPA 副脑（右侧网页 AI）静态检阅，30s 超时自动降级 API 网关
+        // 三级降级第 1 级：RPA 副脑（中间网页 AI）静态检阅，30s 超时自动降级 API 网关
         const rpa = await rpaAsk(`${STATIC_REVIEW_NOTE}\n\n【代码】\n${code.slice(0, 10000)}`);
         if (rpa) {
           const advice = rpa.trim();
@@ -2665,7 +2665,7 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       const rawLines = raw.split("\n").filter((l) => l.trim()).length;
       this.squashing = true;
-      // 三级降级第 1 级：RPA 副脑（右侧网页 AI）压缩，30s 超时自动降级 API → 本地正则
+      // 三级降级第 1 级：RPA 副脑（中间网页 AI）压缩，30s 超时自动降级 API → 本地正则
       const rpa = await rpaAsk(
         [
           "你是编译错误分析器。把下面的编译错误压缩成 3~5 行最关键的修复指令：",
@@ -2748,6 +2748,7 @@ export const useAgentStore = defineStore("agent", {
       this.status = `第 ${this.round} 轮：正在向网页发送修复指令…`;
       try {
         this.pendingPrompt = prompt; // 自愈成功后重发用
+        useLogStore().push("WEB", `[RPA] 正在自动回传报错（第 ${this.round} 轮）…`, "ok");
         await api.sendWebPrompt(prompt);
         this.status = `第 ${this.round} 轮：已发送修复指令，等待网页输出…`;
         useLogStore().push("AGENT", `第 ${this.round} 轮：问题已回传网页，等待重写…`);
@@ -2823,7 +2824,7 @@ export const useAgentStore = defineStore("agent", {
     dismiss() {
       if (this.mode === "auto") return;
       this.phase = "idle";
-      this.status = "待命：在右侧网页提问即可开始";
+      this.status = "待命：在中间网页提问即可开始";
       this.countdown = 0;
     },
 

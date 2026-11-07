@@ -175,7 +175,7 @@ async function trial() {
     return;
   }
   if (trialUsed.value >= TRIAL_LIMIT) {
-    toast.push(`今日体验次数用完啦（每天限 ${TRIAL_LIMIT} 次）——请家长在右侧登录网页版，就能无限次玩！`, 6000);
+    toast.push(`今日体验次数用完啦（每天限 ${TRIAL_LIMIT} 次）——请家长登录网页版，就能无限次玩！`, 6000);
     return;
   }
   if (!project.root) {
@@ -185,7 +185,7 @@ async function trial() {
   // 体验通道依赖副大脑 API 配置（设置页「副大脑 → 高级设置」里启用 API 兜底）
   const cfg = await api.getBrainConfig().catch(() => null);
   if (!cfg?.apiFallback?.enabled) {
-    toast.push("家长请先在「设置 → 副大脑 → 高级设置 → API 兜底生成」里启用兜底，或在右侧登录网页版（免费无限次）", 6000);
+    toast.push("家长请先在「设置 → 副大脑 → 高级设置 → API 兜底生成」里启用兜底，或登录网页版（免费无限次）", 6000);
     return;
   }
   trialBusy.value = true;
@@ -199,7 +199,7 @@ async function trial() {
       draft.value = "";
       toast.push(`🎁 本次使用了官方体验通道，每天限 ${TRIAL_LIMIT} 次（今日已用 ${trialUsed.value} 次）`);
     } else {
-      toast.push("体验通道暂时不可用，请家长在右侧登录网页版");
+      toast.push("体验通道暂时不可用，请家长登录网页版");
     }
   } finally {
     trialBusy.value = false;
@@ -389,7 +389,7 @@ function fmtSize(bytes: number): string {
       </div>
 
       <p v-if="showTrial" class="trial-hint">
-        🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录右侧网页版即可免费无限次！
+        🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录网页版即可免费无限次！
       </p>
 
       <p v-if="interimText" class="interim-hint">
