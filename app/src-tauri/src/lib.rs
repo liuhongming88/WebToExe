@@ -2,6 +2,7 @@
 
 mod builder;
 mod brain;
+mod bootstrap;
 mod clipboard_watch;
 mod commands;
 mod error;
@@ -136,6 +137,12 @@ pub fn run() {
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
+            bootstrap::get_bootstrap_config,
+            bootstrap::save_bootstrap_config,
+            bootstrap::bootstrap_apply_patches,
+            bootstrap::bootstrap_rollback,
+            bootstrap::bootstrap_read_files,
+            bootstrap::bootstrap_ask_ai,
         ])
         // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
         .on_page_load(|webview, payload| {
