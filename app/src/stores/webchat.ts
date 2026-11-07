@@ -100,6 +100,8 @@ export const useWebchatStore = defineStore("webchat", {
     onWorkbench: false,
     /** 弹窗等遮罩层是否打开（打开时隐藏子 Webview，确保弹窗完整可见） */
     overlay: false,
+    /** 是否有 Toast 气泡正在显示（原生 Webview 图层永远盖住 HTML，气泡置顶期间临时隐藏网页） */
+    toastOverlay: false,
     /** 右栏是否被用户手动折叠（折叠时隐藏 Webview 但不 unmount，节省后台开销） */
     collapsed: false,
     /** 拟人化发送节奏（持久化在 localStorage，切换后立即下发给网页桥接） */
@@ -124,7 +126,7 @@ export const useWebchatStore = defineStore("webchat", {
     },
     /** 子 Webview 当前是否应该可见 */
     shouldShow(state): boolean {
-      return state.onWorkbench && !state.overlay && state.mounted && !state.collapsed;
+      return state.onWorkbench && !state.overlay && !state.toastOverlay && state.mounted && !state.collapsed;
     },
   },
   actions: {
@@ -455,6 +457,13 @@ export const useWebchatStore = defineStore("webchat", {
     /** 弹窗打开/关闭：隐藏子 Webview，保证模态框能完整覆盖网页区域 */
     async setOverlay(open: boolean) {
       this.overlay = open;
+      await this.applyVisibility();
+    },
+
+    /** Toast 气泡显示/消失：独立于弹窗 overlay，二者按「与」合成，气泡过期不会误放行仍开着的弹窗 */
+    async setToastOverlay(open: boolean) {
+      if (this.toastOverlay === open) return;
+      this.toastOverlay = open;
       await this.applyVisibility();
     },
 

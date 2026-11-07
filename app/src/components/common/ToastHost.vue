@@ -1,8 +1,21 @@
 <script setup lang="ts">
-// 全局 Toast 容器：固定在顶部中央，最上层（高于网页 webview 之外的 HTML 层）
+// 全局 Toast 容器：固定在顶部中央，z-index 高于一切 HTML 浮层。
+// 原生 Webview 图层永远盖住同矩形 HTML，单靠 z-index 无法置顶；
+// 故气泡显示期间驱动 webchat.setToastOverlay 临时隐藏网页，确保气泡始终在最顶层。
+import { watch, onBeforeUnmount } from "vue";
 import { useToastStore } from "../../stores/toast";
+import { useWebchatStore } from "../../stores/webchat";
 
 const toast = useToastStore();
+const webchat = useWebchatStore();
+
+watch(
+  () => toast.items.length > 0,
+  (has) => void webchat.setToastOverlay(has),
+  { immediate: true },
+);
+
+onBeforeUnmount(() => void webchat.setToastOverlay(false));
 </script>
 
 <template>
