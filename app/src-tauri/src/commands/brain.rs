@@ -157,6 +157,35 @@ pub async fn generate_via_api(requirement: String) -> Result<brain::ApiGenerateO
     brain::generate_code(&requirement).await
 }
 
+/// 🚀 开发者模式直连外脑网关：用顶层网关配置（Base URL / Model / Key）生成代码，
+/// 不受「API 兜底」开关限制；按 skills 语言（cpp / python / html）提取代码块。
+/// 以 `stream: true` 请求，增量通过 `dev-stream` 事件实时推送到开发者终端；
+/// 主通道连接失败时自动降级，并通过 `dev-fallback` 事件通知前端打印黄字提示。
+/// `stage`：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略。
+#[tauri::command]
+pub async fn dev_generate_code(
+    app: tauri::AppHandle,
+    requirement: String,
+    language: String,
+    stage: Option<String>,
+) -> Result<brain::ApiGenerateOutcome, AppError> {
+    use tauri::Emitter;
+    let stream_handle = app.clone();
+    let fallback_handle = app.clone();
+    brain::generate_dev_code(
+        &requirement,
+        &language,
+        stage.as_deref(),
+        move |delta: &str| {
+            let _ = stream_handle.emit("dev-stream", serde_json::json!({ "text": delta }));
+        },
+        move |label: &str| {
+            let _ = fallback_handle.emit("dev-fallback", serde_json::json!({ "label": label }));
+        },
+    )
+    .await
+}
+
 /// 自动路由：读取 model_stats.json 计算得分 → 选站点 → 可选由副大脑改写 Prompt。
 #[tauri::command]
 pub async fn route_prompt(

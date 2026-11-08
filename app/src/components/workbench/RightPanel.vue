@@ -25,8 +25,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- 中栏主体：上方原生 Webview 铺满，下方预留条放悬浮控制坞。
-       原生子 Webview 会盖住同矩形内的 HTML，故控制坞必须落在 Webview 容器之外的预留条里。 -->
+  <!-- 中栏主体：原生 Webview 占据整栏，底部让出 48px 给停靠式控制坞 -->
   <div class="web-pane">
     <div id="webview-container" ref="host" class="web-host">
       <div v-if="!webchat.mounted || webchat.error" class="tip">
@@ -36,24 +35,29 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 底部预留条：悬浮控制坞居中，底边距 20px；验证码接管时上方加一条警示 -->
-    <div class="dock-zone">
-      <div v-if="agent.captchaPending" class="captcha-gate">
+    <!-- 验证码接管警示条：只有检测到验证码时才占用底部空间，平时网页铺满整栏 -->
+    <div v-if="agent.captchaPending" class="captcha-zone">
+      <div class="captcha-gate">
         <span class="cg-title">⚠️ 检测到安全验证</span>
         <span class="cg-body">请在上方网页手动完成滑块 / 点选验证</span>
         <button class="cg-btn primary" @click="agent.confirmCaptcha()">✅ 已完成</button>
         <button class="cg-btn" @click="reload">🔄 刷新</button>
       </div>
-      <FloatingDock />
     </div>
+
+    <!-- 底部停靠栏：与中栏同宽、紧贴网页下边框，属于 HTML 文档流，不会被原生 HWND 盖住 -->
+    <FloatingDock />
   </div>
 </template>
 
 <style scoped>
 .web-pane { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; background: var(--bg-base); position: relative; }
+/* 左右各留 20px 原生层外的 HTML 边带：
+   折叠按钮与分隔线都画在这条边带上，否则会被 HWND 盖住看不见（z-index 无效）。 */
 .web-host {
   flex: 1; display: flex; align-items: center; justify-content: center;
   min-height: 0; overflow: hidden;
+  margin: 0 20px;
 }
 .tip { padding: 24px; max-width: 320px; text-align: center; }
 .tip p { font-size: 12px; line-height: 1.7; }
@@ -64,10 +68,10 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-color); background: var(--bg-panel); color: var(--text-main);
 }
 .btn:hover { border-color: var(--accent); color: #fff; }
-/* 预留条：不与 Webview 重叠，控制坞在此居中悬浮 */
-.dock-zone {
+/* 验证码警示条：仅验证码接管时出现，不再为悬浮坞预留任何底部空间 */
+.captcha-zone {
   flex-shrink: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
-  gap: 8px; padding: 8px 12px 20px;
+  gap: 8px; padding: 8px 12px 16px;
 }
 /* 验证码接管警示条 */
 .captcha-gate {

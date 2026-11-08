@@ -2,6 +2,8 @@
 // 对话代码块、剪贴板监听、以及未来的内嵌网页注入，都调用 apply()。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+// 运行时才调用的循环引用（agent ↔ ingest）：仅函数体内使用 useAgentStore，模块顶层无依赖
+import { useAgentStore } from "./agent";
 import { useBuildStore } from "./build";
 import { useLogStore } from "./log";
 import { usePreviewStore } from "./preview";
@@ -33,7 +35,13 @@ export const useIngestStore = defineStore("ingest", {
     async apply(code: string, label?: string): Promise<string> {
       const project = useProjectStore();
       const build = useBuildStore();
-      if (!project.root) return "请先在左侧栏点「＋ 新建项目」，选择项目目录";
+      // 全自动兜底：没有目录时静默建项目，绝不再让用户去选目录后卡死
+      if (!project.root) {
+        const ok = await project.ensureAuto("");
+        if (!ok) return "自动创建项目目录失败，请点左侧「切换项目」手动选择目录";
+      }
+      const root = project.root;
+      if (!root) return "项目目录不可用：请点左侧「切换项目」手动选择目录";
       if (build.busy) return "构建进行中，请等当前任务结束后再试";
 
       this.applying = true;
@@ -45,12 +53,45 @@ export const useIngestStore = defineStore("ingest", {
         // 写入前自动备份当前 src/ 到历史版本（一键回滚的数据源）；
         // 首次写入项目为空时后端返回 HISTORY_EMPTY，静默跳过即可
         try {
-          await api.saveCodeHistory(project.root, `写入前备份 · ${label ?? "手动"}`);
+          await api.saveCodeHistory(root, `写入前备份 · ${label ?? "手动"}`);
         } catch {
           // 无源码可备份：新项目首轮写入，不阻断
         }
+        // 写入前先按代码内容校正技能：技能可能残留（如要求 Win32 GUI 却挂着 H5），
+        // 若盲信 skills.language，纯 C++ 会被 HTML 完整性体检误判并拦截编译。
+        const skills = useSkillsStore();
+        const adopted = await skills.adoptForCode(code);
+        if (adopted) {
+          useLogStore().push(
+            "SKILL",
+            `代码内容与技能声明不一致，已自动切换为「${skills.currentTitle}」并踢掉残留技能状态`,
+            "warn",
+          );
+        }
+        // 物理绝缘：先清掉 src/ 里其它语言的残留源码（有残留时连同 dist/ 旧产物一起清空），
+        // 否则会把上一个项目的 exe 当成本轮产物，或让 g++ 去编 Python 项目。
+        const cleaned = await api.prepareProjectSrc(root, skills.language);
+        if (cleaned > 0) {
+          useLogStore().push(
+            "SYS",
+            `已清理 ${cleaned} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
+            "warn",
+          );
+        }
         // 挂载 python.md 技能时写入 src/main.py，否则写入 src/main.cpp
-        const r = await api.writeCode(project.root, code, useSkillsStore().language);
+        const r = await api.writeCode(root, code, skills.language);
+        // 【硬性时序】落盘必须先成功，才允许触发编译：
+        // 后端没有返回任何源码文件 → 立即报错返回，绝不调用 build.start（否则必然 PROJECT_NO_SOURCE）
+        if (!r.entryPath || !r.files?.length) {
+          return "写入失败：后端未返回任何源码文件，已取消编译";
+        }
+        // 落盘前的本地物理兜底（如 MinGW 宽字符 L"" 自动去 L）：全程无 AI、无手动操作
+        if (r.fixes?.length) {
+          for (const msg of r.fixes) {
+            // tag 已渲染为 [SYS]，正文不再重复前缀
+            useLogStore().push("SYS", `已自动修复 MinGW 宽字符兼容问题：${msg}`, "ok");
+          }
+        }
         if (r.diff) {
           // Diff 增量：预览展示打补丁后的完整源码，REPLACE 行做绿色高亮
           usePreviewStore().setPatched(r.diff.newCode, label, {
@@ -69,7 +110,50 @@ export const useIngestStore = defineStore("ingest", {
             "warn",
           );
         }
-        await build.start(project.root);
+        // 二次确认：src/ 下必须真的能看到源码文件（C++ 项目），
+        // 防止「接口报告写成功、实际磁盘没有源码」→ 编译端报 PROJECT_NO_SOURCE
+        if (skills.language !== "python" && skills.language !== "html") {
+          const check = await api.validateCppProject(root);
+          if (!check.entry_files.length) {
+            return "写入后 src/ 下仍未检测到 C++ 源码文件，已取消编译（避免 PROJECT_NO_SOURCE）";
+          }
+          // M2 语法预检门禁：g++ -fsyntax-only 快检（<1s），确定语法错误直接打回网页 AI 重写，
+          // 绝不浪费一整轮全量构建（对照 TRAE finish 后强制验证的门禁哲学）。
+          // 工具链异常/超时一律放行（checked=0），门禁自身绝不卡死编译流水线。
+          try {
+            const gate = await api.syntaxCheck(root);
+            if (gate.checked > 0 && !gate.ok) {
+              const bad = gate.files.filter((f) => !f.ok);
+              useLogStore().push(
+                "AGENT",
+                `⛔ 语法预检未过（${gate.checked} 个文件，${gate.duration_ms}ms）：${bad
+                  .map((f) => f.file)
+                  .join("、")} 存在确定语法错误，跳过全量构建直接打回 AI 重写`,
+                "warn",
+              );
+              // 把语法错误打回给网页 AI（复用 agent 的打回通道，带熔断保护）
+              const agent = useAgentStore();
+              const detail = bad
+                .map((f) => `【${f.file}】\n${f.errors.join("\n")}`)
+                .join("\n\n");
+              await agent.rejectToWeb(
+                `【编译失败（语法预检）】以下文件存在确定语法错误，未进入编译流程：\n${detail}\n请根据 g++ 报错的行号与原因修正后，重新输出完整代码块。`,
+                "语法预检门禁",
+              );
+              return "语法预检未通过，已打回 AI 重写（未消耗全量构建）";
+            }
+            if (gate.checked > 0) {
+              useLogStore().push(
+                "AGENT",
+                `✓ 语法预检通过（${gate.checked} 个文件，${gate.duration_ms}ms）`,
+                "ok",
+              );
+            }
+          } catch {
+            // 门禁自身故障绝不阻塞主流程：直接放行进入全量构建
+          }
+        }
+        await build.start(root);
         if (build.startError) return build.startError;
         const totalBytes = r.files.reduce((a, f) => a + f.bytes, 0);
         const fileList = r.files.map((f) => f.path.split(/[\\/]/).pop()).join(", ");

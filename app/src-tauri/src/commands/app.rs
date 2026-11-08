@@ -74,26 +74,30 @@ pub async fn append_history_log(
     Ok(super::build::SimpleOk { ok: true })
 }
 
-/// set_app_icon({ isKid }) -> { ok }
+/// set_app_runtime_icon({ mode }) -> { ok }
 ///
-/// 切换窗口/任务栏图标：正常模式 = 蓝色 W，儿童模式 = 粉紫魔法猫。
-/// 图标用 `include_bytes!` 编译进二进制——打包后的安装目录里并不带 icons/ 目录，
-/// 用 `Image::from_path` 运行时会读不到文件。
+/// **只切换「运行时」窗口图标**：任务栏、窗口左上角、Alt+Tab 预览。
+/// 仅调用窗口 API，绝不写注册表 / 不碰桌面 `.lnk` 快捷方式——
+/// 桌面与安装包图标由 `tauri.conf.json` 的 `bundle.icon`（固定深蓝 `icon.ico`）决定。
+///
+/// mode：`kid` = 粉色、其余（`pro` / `dev` / `main` / `normal`）= 深蓝主图标。
+/// 开发者模式原先用亮蓝 `icon-pro.ico`，在浅色任务栏里偏白，统一改回深蓝。
+/// 图标用 `include_bytes!` 编译进二进制——安装目录里并不带 icons/ 目录，
+/// 直接用 `Image::from_path` 运行时会读不到文件。
 #[tauri::command]
-pub async fn set_app_icon(
+pub async fn set_app_runtime_icon(
     app: tauri::AppHandle,
-    is_kid: bool,
+    mode: String,
 ) -> Result<super::build::SimpleOk, AppError> {
     use tauri::Manager;
-    let bytes: &[u8] = if is_kid {
-        include_bytes!("../../icons/kid/128x128.png")
-    } else {
-        include_bytes!("../../icons/128x128.png")
+    let bytes: &[u8] = match mode.as_str() {
+        "kid" => include_bytes!("../../icons/icon-kid.ico"),
+        _ => include_bytes!("../../icons/icon-main.ico"),
     };
     let icon = tauri::image::Image::from_bytes(bytes)
         .map_err(|e| AppError::internal().with_detail(format!("图标解码失败：{e}")))?;
     let win = app
-        .get_window("main")
+        .get_webview_window("main")
         .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
     win.set_icon(icon).map_err(tauri_err)?;
     Ok(super::build::SimpleOk { ok: true })
@@ -410,6 +414,86 @@ pub async fn package_self(
     })
 }
 
+/// apply_bootstrap_update({ setupPath, appExePath? })
+///
+/// 自举打包后的「一键覆盖更新」：Windows 下运行中的 exe 被系统锁定，无法自我覆盖，
+/// 因此把静默安装 + 重启交给 `%TEMP%` 下的一次性批处理（本进程退出后它继续执行）。
+/// 批处理用参数接收路径（脚本本身保持纯 ASCII），避免中文/空格路径的编码问题；
+/// 启动脚本后立刻退出当前进程，释放文件锁。
+#[tauri::command]
+pub async fn apply_bootstrap_update(
+    app: tauri::AppHandle,
+    setup_path: String,
+    app_exe_path: Option<String>,
+) -> Result<(), AppError> {
+    let setup = setup_path.trim();
+    if setup.is_empty() {
+        return Err(AppError::new("UPDATE_NO_SETUP", "请先完成一次自举打包"));
+    }
+    let setup = PathBuf::from(setup);
+    if !setup.is_file() {
+        return Err(AppError::new(
+            "UPDATE_SETUP_MISSING",
+            "请先完成一次自举打包（未找到安装包）",
+        )
+        .with_detail(setup.to_string_lossy().to_string()));
+    }
+    let exe = app_exe_path
+        .filter(|p| !p.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| AppError::new("UPDATE_NO_EXE", "无法定位当前程序路径，请手动重启"))?;
+
+    let ext = setup
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "exe" | "msi") {
+        return Err(AppError::new(
+            "UPDATE_BAD_SETUP",
+            "安装包必须是 .exe 或 .msi 文件",
+        ));
+    }
+
+    let script = std::env::temp_dir().join(format!("webtoexe_update_{}.bat", now_ms()));
+    // NSIS 用 /S 静默安装；MSI 走 msiexec /qn。%~1 / %~2 由调用参数传入，脚本保持 ASCII。
+    let install_line = if ext == "msi" {
+        "start /wait \"\" msiexec /i \"%~1\" /qn"
+    } else {
+        "start /wait \"\" \"%~1\" /S"
+    };
+    let body = format!(
+        "@echo off\r\ntimeout /t 2 /nobreak >nul\r\n{install_line}\r\nstart \"\" \"%~2\"\r\ndel \"%~f0\"\r\n"
+    );
+    std::fs::write(&script, body).map_err(|e| {
+        AppError::new("UPDATE_SCRIPT_FAILED", "无法写入更新脚本，请检查 %TEMP% 权限")
+            .with_detail(e.to_string())
+    })?;
+
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.arg("/c")
+        .arg(&script)
+        .arg(&setup)
+        .arg(&exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // GUI 进程不能弹控制台黑框
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.spawn().map_err(|e| {
+        AppError::new("UPDATE_SPAWN_FAILED", "无法启动更新脚本").with_detail(e.to_string())
+    })?;
+
+    // 立刻退出，让批处理在文件锁释放后完成覆盖安装并拉起新版本
+    app.exit(0);
+    Ok(())
+}
+
 /// 嵌入式子 Webview 标签（与 capabilities/web-chat.json 中的 `webviews` 保持一致）。
 pub const WEB_CHAT_LABEL: &str = "web-chat";
 
@@ -445,6 +529,15 @@ fn check_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(), AppError>
 
 fn tauri_err(e: tauri::Error) -> AppError {
     AppError::internal().with_detail(e.to_string())
+}
+
+/// 主题模式归一化：只接受 light / dark / kid（与桥接里 __WTE_APPLY_THEME__ 的取值一致）。
+fn normalize_theme_mode(mode: Option<&str>) -> &'static str {
+    match mode {
+        Some("dark") => "dark",
+        Some("kid") => "kid",
+        _ => "light",
+    }
 }
 
 /// 把矩形真正落到子 Webview 上，并回读校验实际生效的尺寸。
@@ -497,7 +590,7 @@ fn apply_web_chat_bounds(
         .unwrap_or((width, height)))
 }
 
-/// mount_web_chat({ siteId?, x, y, width, height }) -> { ok, existed, siteId, url }
+/// mount_web_chat({ siteId?, x, y, width, height, themeMode? }) -> { ok, existed, siteId, url }
 ///
 /// 用 Tauri 2 多 Webview（`Window::add_child`）把网页嵌到主窗口内部：
 /// 坐标是相对主窗口客户区的逻辑像素，由前端传入右栏容器的 getBoundingClientRect。
@@ -512,11 +605,18 @@ pub async fn mount_web_chat(
     y: f64,
     width: f64,
     height: f64,
+    // 宿主实际渲染的主题模式（dark / light / kid）：随脚本一起注入网页，
+    // 让页面在「自己加载完」的第一时间就拿到正确主题，不依赖前端 push 的时序。
+    theme_mode: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
     check_bounds(x, y, width, height)?;
     let site = state.adapters.resolve(site_id.as_deref())?;
+    let theme_mode = normalize_theme_mode(theme_mode.as_deref());
+    // 千问等站点的桥接兜底注入要 2.5s 以上，而前端 push 的轮询窗口早就结束了：
+    // 把模式写进同一个脚本，桥接启动时自己应用主题，彻底消除这个时序窗口。
+    let theme_head = format!("window.__WTE_THEME_MODE__ = \"{theme_mode}\";\n");
     let target: tauri::Url = site
         .url
         .parse()
@@ -541,7 +641,8 @@ pub async fn mount_web_chat(
             // eval 走 devtools 通道，不受页面 CSP 限制；守卫 if(!__WTE_BRIDGE__) 保证
             // 已有存活实例时不做任何重复注入（重复注入会误清 observer/定时器）。
             let guard = format!(
-                "if (!window.__WTE_BRIDGE__) {{ {}\n{} }}",
+                "{theme_head}if (!window.__WTE_BRIDGE__) {{ {}\n{} }}\n\
+                 if (typeof window.__WTE_APPLY_THEME__ === 'function') {{ window.__WTE_APPLY_THEME__(window.__WTE_THEME_MODE__); }}",
                 state.adapters.bridge_prelude(),
                 WEB_BRIDGE_SCRIPT
             );
@@ -565,7 +666,11 @@ pub async fn mount_web_chat(
         }));
     }
 
-    let script = format!("{}\n{}", state.adapters.bridge_prelude(), WEB_BRIDGE_SCRIPT);
+    let script = format!(
+        "{theme_head}{}\n{}",
+        state.adapters.bridge_prelude(),
+        WEB_BRIDGE_SCRIPT
+    );
     let builder =
         tauri::webview::WebviewBuilder::new(WEB_CHAT_LABEL, tauri::WebviewUrl::External(target))
             .initialization_script(script);
@@ -583,7 +688,8 @@ pub async fn mount_web_chat(
     // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
         let guard = format!(
-            "if (!window.__WTE_BRIDGE__) {{ {}\n{} }}",
+            "{theme_head}if (!window.__WTE_BRIDGE__) {{ {}\n{} }}\n\
+             if (typeof window.__WTE_APPLY_THEME__ === 'function') {{ window.__WTE_APPLY_THEME__(window.__WTE_THEME_MODE__); }}",
             state.adapters.bridge_prelude(),
             WEB_BRIDGE_SCRIPT
         );

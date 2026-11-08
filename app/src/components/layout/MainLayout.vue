@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Header from "./Header.vue";
-import RailSpeed from "./RailSpeed.vue";
 import CodePreview from "../code/CodePreview.vue";
 import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
@@ -11,11 +10,13 @@ import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
 import AndroidEnvModal from "../workbench/AndroidEnvModal.vue";
 import KidHome from "../kid/KidHome.vue";
-import MacroDialog from "./MacroDialog.vue";
+import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
+import ModeSwitch from "../common/ModeSwitch.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist } from "../../stores/layout";
 import { useAgentStore } from "../../stores/agent";
 import { useChatStore } from "../../stores/chat";
@@ -28,6 +29,7 @@ import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 
 const kid = useKidmodeStore();
+const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 const theme = useThemeStore();
 const layout = useLayoutStore();
@@ -39,14 +41,67 @@ const logs = useLogStore();
 const build = useBuildStore();
 const router = useRouter();
 
-/** 自定义快捷键弹窗开关 */
-const macroOpen = ref(false);
+// 冷启动固定进入专业模式（不恢复上次的开发者/儿童模式）
 
-/** 左栏是否折叠（点分隔线上的三点收起，展开拉手重新打开） */
-const railCollapsed = ref(false);
+/**
+ * 运行时窗口图标（任务栏 / 窗口左上角 / Alt+Tab）跟着模式走：
+ * 👦 儿童 = 粉色、🚀 开发者 / 🛠 专业（正常）= 深蓝主图标（浅色任务栏里也清晰可见）。
+ * 只调用窗口 API 换图标，绝不写 .lnk——桌面快捷方式永远是深蓝主图标。
+ * immediate 保证冷启动（固定专业模式）也立刻同步成深蓝图标。
+ */
+const runtimeIconMode = computed<"kid" | "pro" | "dev">(() =>
+  kid.enabled ? "kid" : dev.enabled ? "dev" : "pro",
+);
+watch(
+  runtimeIconMode,
+  (mode) => {
+    void api.setRuntimeIcon(mode);
+  },
+  { immediate: true },
+);
 
-/** 右栏（代码 + 日志）是否折叠：中栏网页独占时收起，拉手重新展开 */
-const rightCollapsed = ref(false);
+/** 左右栏宽度：拖拽亮蓝分隔线调整；rightW = null 时沿用默认 38% */
+const railW = ref(232);
+const rightW = ref<number | null>(null);
+const resizing = ref(false);
+
+/** 拖拽左分隔线：调整左栏宽度（180~420px） */
+function startRailDrag(e: PointerEvent) {
+  e.preventDefault();
+  const body = (e.currentTarget as HTMLElement).closest(".body") as HTMLElement | null;
+  const left = body?.getBoundingClientRect().left ?? 0;
+  resizing.value = true;
+  const move = (ev: PointerEvent) => {
+    railW.value = Math.round(Math.min(420, Math.max(180, ev.clientX - left)));
+  };
+  const up = () => {
+    resizing.value = false;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+/** 拖拽中/右分隔线：调整右栏宽度（最小 320px，最大 62% 主区宽） */
+function startRightDrag(e: PointerEvent) {
+  e.preventDefault();
+  const main = (e.currentTarget as HTMLElement).closest(".main-content") as HTMLElement | null;
+  const rect = main?.getBoundingClientRect();
+  if (!rect) return;
+  resizing.value = true;
+  const max = Math.max(320, Math.round(rect.width * 0.62));
+  const move = (ev: PointerEvent) => {
+    rightW.value = Math.round(Math.min(max, Math.max(320, rect.right - ev.clientX)));
+  };
+  const up = () => {
+    resizing.value = false;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
 
 /**
  * 新建项目：选择工作目录后进入「写代码」模式；
@@ -76,8 +131,8 @@ watch(
   () => kid.enabled,
   (on, was) => {
     if (on) {
-      // 冷启动就处于儿童模式（状态存在 localStorage）时，窗口图标也必须是魔法猫
-      void api.setAppIcon(true);
+      // 互斥：儿童模式与开发者模式不能同时开启
+      if (dev.enabled) dev.setEnabled(false);
       // 立即把 CSS 的右栏折叠状态置位（display:none），保证 React 渲染第一帧就看不到
       webchat.collapsed = true;
       kidAutoCollapsed.value = true;
@@ -92,7 +147,31 @@ watch(
     if (kidAutoCollapsed.value) {
       kidAutoCollapsed.value = false;
       webchat.collapsed = false;
-      // 先让 Webview show 出来 + 同步到正确 bounds
+      // 开发者模式接管中：中间网页保持隐藏，由 dev 的 watch 负责
+      if (!dev.enabled) {
+        // 先让 Webview show 出来 + 同步到正确 bounds
+        void webchat.restoreWebview();
+        void webchat.updateBounds();
+      }
+    }
+  },
+  { immediate: true },
+);
+
+/**
+ * 🚀 开发者模式：物理隔离网页 RPA。
+ * 原生子 Webview 盖在 HTML 之上，CSS 隐藏无效，必须调原生命令 hide + 移出屏幕；
+ * 退出开发者模式且不在儿童模式时再恢复。
+ */
+watch(
+  () => dev.enabled,
+  (on, was) => {
+    if (on) {
+      void webchat.hardHideWebview();
+      return;
+    }
+    if (was === undefined) return; // 冷启动就是专业模式：不动用户选择
+    if (!kid.enabled) {
       void webchat.restoreWebview();
       void webchat.updateBounds();
     }
@@ -100,17 +179,19 @@ watch(
   { immediate: true },
 );
 
-// 主题 / 儿童模式 / Webview 挂载状态 / isDark 任一变化 → 重新向 Webview 注入主题 CSS
+// 主题 / 儿童模式 / 开发者模式 / Webview 挂载状态 任一变化 → 重新向 Webview 推送主题
 const syncWebTheme = () => {
-  void webchat.applyWebTheme(theme.isDark, kid.enabled);
-  // 延迟 1.5s 再注入一次，确保页面自己的 CSS（可能晚于我们加载）也被覆盖
-  // !important + 注入顺序靠后 → 我们的规则胜出
-  setTimeout(() => {
-    void webchat.applyWebTheme(theme.isDark, kid.enabled);
-  }, 1500);
+  // 模式由 store 的 hostThemeMode 计算（开发者模式 CSS 硬兜底深色、儿童模式强制浅色），
+  // 保证推给网页的永远是「平台实际渲染出来的主题」，否则平台深色、网页白底。
+  void webchat.applyWebTheme();
+  // 网页自己的 CSS/框架常晚于我们加载；页面跳转后新 origin 的 localStorage 可能还没有值。
+  // 多补几次（读取的是实时状态，不会推送过期值），桥接落地后自行记住并自愈。
+  for (const delay of [1500, 4000, 8000, 15000]) {
+    setTimeout(() => void webchat.applyWebTheme(), delay);
+  }
 };
 watch(
-  () => [theme.isDark, kid.enabled, webchat.mounted] as const,
+  () => [theme.isDark, kid.enabled, dev.enabled, webchat.mounted] as const,
   () => syncWebTheme(),
   { immediate: true },
 );
@@ -127,23 +208,30 @@ onMounted(() => {
   <div class="layout">
     <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
     <Header v-if="kid.enabled" />
-    <div class="body">
+    <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
-      <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }">
-        <!-- 左上角：新建项目（未创建项目时对话框只聊天，不写代码） -->
-        <button class="rail-new" :class="{ active: !!project.root }" :title="project.root ? project.root : '选择工作目录，开始生成代码'" @click="newProject">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          <span>{{ project.root ? "切换项目" : "新建项目" }}</span>
-        </button>
+      <nav v-if="!kid.enabled" class="rail" :style="{ width: railW + 'px' }">
+        <!-- 模式切换统一收拢到左栏顶部：iOS 风格分段控制器（儿童模式由顶栏承担） -->
+        <ModeSwitch class="rail-seg" />
         <!-- 构建产物列表（原中栏板块下沉到左栏）；闲聊模式隐藏，保持极简 -->
         <div v-if="agent.intentMode !== 'chat'" class="rail-list">
           <ArtifactsPanel />
         </div>
 
-        <!-- 贴底工具组（margin-top: auto 自动推到底部）：与「新建项目」统一的字体 + 极简描边图标 -->
+        <!-- 贴底工具组（margin-top: auto 自动推到底部）：
+             新建项目（未创建项目时对话框只聊天，不写代码）放在最上面一个 -->
         <div class="rail-bottom">
+          <button
+            class="rail-btn new"
+            :class="{ active: !!project.root }"
+            :title="project.root ? project.root : '选择工作目录，开始生成代码'"
+            @click="newProject"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span class="txt">{{ project.root ? "切换项目" : "新建项目" }}</span>
+          </button>
           <button
             class="rail-btn"
             :class="{ active: agent.intentMode !== 'chat' && layout.showCode }"
@@ -170,15 +258,6 @@ onMounted(() => {
             </svg>
             <span class="txt">执行日志</span>
           </button>
-          <RailSpeed />
-          <button class="rail-btn" title="进入儿童模式" @click="void kid.toggle()">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="8" />
-              <path d="M8.5 14c.9 1.1 2.1 1.7 3.5 1.7s2.6-.6 3.5-1.7" />
-              <path d="M9.5 9.5h.01M14.5 9.5h.01" />
-            </svg>
-            <span class="txt">儿童模式</span>
-          </button>
           <button
             class="rail-btn"
             :title="theme.isDark ? '切换到浅色主题' : '切换到深色主题'"
@@ -189,7 +268,7 @@ onMounted(() => {
             </svg>
             <span class="txt">主题切换</span>
           </button>
-          <button class="rail-btn" title="全局设置" @click="router.push('/settings')">
+          <button class="rail-btn bottom" title="全局设置" @click="router.push('/settings')">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 7h8M16 7h4M4 17h4M12 17h8" />
               <circle cx="14" cy="7" r="2" />
@@ -200,6 +279,14 @@ onMounted(() => {
         </div>
       </nav>
 
+      <!-- 三栏竖向分界线：亮蓝极细线，悬停发光并切换为左右拖拽光标，拖动即调宽 -->
+      <div class="split split-l"
+        v-if="!kid.enabled"
+        :style="{ left: railW + 'px' }"
+        title="左右拖拽调整左栏宽度"
+        @pointerdown="startRailDrag"
+      ></div>
+
       <div class="main-content" :class="{ 'kid-mode': kid.enabled }">
         <!-- 工作区：中栏原生 AI 网页铺满 + 底部悬浮控制坞 -->
         <div class="work-zone">
@@ -209,48 +296,28 @@ onMounted(() => {
             <section v-if="kid.enabled" class="kid-center">
               <KidHome />
             </section>
-            <div v-show="!kid.enabled" class="center-web">
+            <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接） -->
+            <section v-else-if="dev.enabled" class="dev-center">
+              <DevTerminal />
+            </section>
+            <div v-show="!kid.enabled && !dev.enabled" class="center-web">
               <RightPanel />
             </div>
-            <!-- 左侧分隔线上的收起按钮 -->
-            <button
-              v-if="!railCollapsed && !kid.enabled"
-              class="rail-hide"
-              title="隐藏左侧栏"
-              @click="railCollapsed = true"
-            >
-              <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
-                <circle cx="2" cy="2" r="1.7" />
-                <circle cx="2" cy="8" r="1.7" />
-                <circle cx="2" cy="14" r="1.7" />
-              </svg>
-            </button>
-            <button
-              v-else-if="!kid.enabled"
-              class="rail-show"
-              title="展开左侧栏"
-              @click="railCollapsed = false"
-            >
-              ▶
-            </button>
-            <!-- 中栏右缘：收起右侧代码区，让网页独占 -->
-            <button
-              v-if="!rightCollapsed && !kid.enabled"
-              class="web-hide"
-              title="隐藏右侧代码区"
-              @click="rightCollapsed = true"
-            >
-              <svg viewBox="0 0 4 16" width="10" height="16" aria-hidden="true" fill="currentColor">
-                <circle cx="2" cy="2" r="1.7" />
-                <circle cx="2" cy="8" r="1.7" />
-                <circle cx="2" cy="14" r="1.7" />
-              </svg>
-            </button>
           </section>
         </div>
 
         <!-- 右栏：代码预览（上，自适应高度）+ 执行日志抽屉（下，可折叠） -->
-        <section class="right" :class="{ collapsed: rightCollapsed }">
+        <section
+          class="right"
+          :style="rightW === null ? undefined : { width: rightW + 'px', minWidth: '0px' }"
+        >
+          <!-- 中/右分隔线：贴在右栏左边缘，宽度随右栏自适应（含 min-width 场景） -->
+          <div
+            v-if="!kid.enabled"
+            class="split split-r"
+            title="左右拖拽调整右栏宽度"
+            @pointerdown="startRightDrag"
+          ></div>
           <div v-show="layout.showCode" class="right-code">
             <CodePreview />
           </div>
@@ -258,21 +325,11 @@ onMounted(() => {
           <!-- 首启引导蒙层只盖右栏代码区，中间网页必须露出供用户登录 -->
           <OnboardingOverlay />
         </section>
-        <!-- 右栏折叠后的展开拉手挂在 main-content 上，避免被 0 宽右栏裁掉 -->
-        <button
-          v-if="rightCollapsed && !kid.enabled"
-          class="rail-handle"
-          title="展开右侧代码区"
-          @click="rightCollapsed = false"
-        >
-          ◀
-        </button>
       </div>
     </div>
     <QtEnvModal />
     <EnvGuideModal />
     <AndroidEnvModal />
-    <MacroDialog :open="macroOpen" @close="macroOpen = false" />
     <SkillDiscoverModal />
     <ToastHost />
   </div>
@@ -280,7 +337,33 @@ onMounted(() => {
 
 <style scoped>
 .layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-.body { flex: 1; display: flex; min-height: 0; }
+.body { flex: 1; display: flex; min-height: 0; position: relative; }
+/* 拖拽分隔线期间禁止误选中文本，并统一光标 */
+.body.resizing { user-select: none; cursor: col-resize; }
+
+/* ========== 三栏竖向分界线：亮蓝极细线 + 左右拖拽调宽 ========== */
+.split {
+  position: absolute; top: 0; bottom: 0; width: 7px; z-index: 50;
+  cursor: col-resize; touch-action: none;
+}
+.split-l { transform: translateX(-50%); }
+/* 中/右分隔线贴在右栏左缘：线画在左边缘 0px 处，命中区向右栏内侧展开 7px */
+.split-r { left: 0; transform: none; }
+.split::before {
+  content: "";
+  position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
+  transform: translateX(-50%);
+  background: #4d8dff;
+  opacity: 0.6;
+  transition: opacity 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+}
+.split:hover::before {
+  width: 2px; opacity: 1;
+  box-shadow: 0 0 8px rgba(77, 141, 255, 0.9), 0 0 2px rgba(77, 141, 255, 0.9);
+}
+/* 右分隔线的线固定在右栏左缘（覆盖上面居中定位） */
+.split.split-r::before { left: 0; transform: none; }
+.split.split-r:hover::before { width: 2px; }
 
 /* ========== 最左：构建产物列表 + 底部开关 ========== */
 /* 固定宽度：上半部分给产物列表，底部工具组贴底 */
@@ -289,28 +372,18 @@ onMounted(() => {
   width: 232px; flex-shrink: 0;
   display: flex; flex-direction: column;
   padding: 8px; background: var(--bg-base);
-  border-right: 1px solid var(--border-color);
+  border-right: 1px solid rgba(77, 141, 255, 0.45);
   overflow: hidden;
-  transition: width 0.22s ease, padding 0.22s ease;
 }
-/* 折叠后宽度归零，内容全部裁掉（展开时再滑回原宽） */
-.rail.collapsed { width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-/* 左上角新建项目：图标 + 文字，选目录后进入写代码模式 */
-.rail-new {
-  flex-shrink: 0; width: 100%; box-sizing: border-box;
-  display: flex; align-items: center; gap: 8px;
-  margin-bottom: 8px; padding: 9px 10px;
-  border: 1px dashed var(--border-color); border-radius: 8px;
-  background: transparent; color: var(--text-main);
-  font-size: 14px; font-weight: 600; text-align: left;
-  cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s;
+/* 底部工具组最上面的新建项目：图标 + 文字，选目录后进入写代码模式 */
+.rail-btn.new {
+  border: 1px dashed var(--border-color);
+  margin-bottom: 6px;
 }
-.rail-new svg { flex-shrink: 0; }
-.rail-new span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rail-new:hover { background: var(--bg-elevated); border-color: var(--accent); color: var(--accent); }
-.rail-new.active { border-style: solid; }
+.rail-btn.new.active { border-style: solid; }
+.rail-btn.new:hover { border-color: var(--accent); color: var(--accent); }
 .rail-btn {
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
@@ -333,6 +406,18 @@ onMounted(() => {
   display: flex; flex-direction: column; gap: 2px;
   border-top: 1px solid var(--border-color);
 }
+/* 左栏顶部：iOS 分段控制器（模式切换唯一入口） */
+.rail-seg { flex-shrink: 0; margin-bottom: 8px; }
+/* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色（--bg-base），
+   上方用一条与边框同色的极细线分隔，底边与另两条底栏横向平齐。
+   宽度补齐左右各 8px 的内边距（calc(100% + 16px)），避免左侧短一截。 */
+.rail-btn.bottom {
+  width: calc(100% + 16px); height: 48px; box-sizing: border-box;
+  margin: 0 -8px -8px; padding: 0 18px;
+  border-top: 1px solid var(--border-color);
+  border-radius: 0;
+}
+.rail-btn.bottom:hover { background: var(--bg-panel); }
 
 /* 自定义指令下拉：从工具条右侧展开，不撑宽左栏 */
 .rail-menu-wrap { position: relative; }
@@ -359,44 +444,13 @@ onMounted(() => {
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
   flex: 1; display: flex; flex-direction: column; min-width: 0;
-  border-right: 1px solid var(--border-color); background: var(--bg-base);
+  border-right: 1px solid rgba(77, 141, 255, 0.45); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
 .center-web { flex: 1; min-height: 0; display: flex; }
-/* 分隔线上的收起按钮：竖排三点，紧贴分隔线，不抢视觉 */
-.web-hide {
-  position: absolute; top: 50%; right: 0; z-index: 30;
-  transform: translateY(-50%);
-  width: 18px; height: 34px; padding: 0;
-  display: grid; place-items: center;
-  border: none; border-radius: 4px 0 0 4px; cursor: pointer;
-  background: transparent; color: var(--text-muted);
-  opacity: 0.5; transition: opacity 0.15s, color 0.15s, background 0.15s;
-}
-.web-hide:hover { opacity: 1; color: var(--text-main); background: var(--bg-panel); }
-/* 左侧分隔线上的收起按钮：与右侧网页同款竖排三点，镜像到左边缘 */
-.rail-hide {
-  position: absolute; top: 50%; left: 0; z-index: 30;
-  transform: translateY(-50%);
-  width: 18px; height: 34px; padding: 0;
-  display: grid; place-items: center;
-  border: none; border-radius: 0 4px 4px 0; cursor: pointer;
-  background: transparent; color: var(--text-muted);
-  opacity: 0.5; transition: opacity 0.15s, color 0.15s, background 0.15s;
-}
-.rail-hide:hover { opacity: 1; color: var(--text-main); background: var(--bg-panel); }
-/* 左栏折叠后贴在左边界的展开拉手 */
-.rail-show {
-  position: absolute; top: 50%; left: 0; z-index: 30;
-  transform: translateY(-50%);
-  width: 18px; height: 34px; padding: 0;
-  display: grid; place-items: center;
-  border: none; border-radius: 0 4px 4px 0; cursor: pointer;
-  background: var(--bg-elevated); color: var(--text-muted);
-  font-size: 10px;
-}
-.rail-show:hover { color: var(--accent); background: var(--bg-panel); }
+/* 🚀 开发者模式 API 终端：占满中栏 */
+.dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */
 .right-code { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; z-index: 3; }
 
@@ -413,7 +467,8 @@ onMounted(() => {
   transition: width 0.22s ease, min-width 0.22s ease;
   overflow: hidden; position: relative;
 }
-.right.collapsed { width: 0; min-width: 0; flex: 0 0 0; border-right: none; }
+/* 拖拽调宽时关掉宽度过渡，避免跟手延迟 */
+.body.resizing .right { transition: none; }
 /* 小窗口下代码栏先让位，保证中栏网页有足够宽度 */
 @media (max-width: 1100px) {
   .right { min-width: 0; flex-shrink: 1; }
@@ -421,18 +476,4 @@ onMounted(() => {
 /* 儿童模式：右栏整体从布局中移除（组件仍挂载，Webview 后台静默运行） */
 .main-content.kid-mode .right { display: none; }
 .main-content.kid-mode .kid-center { border-right: none; }
-
-/* 右栏折叠后的展开拉手 */
-.rail-handle {
-  position: absolute; right: 0; top: 50%;
-  width: 24px; height: 72px; transform: translateY(-50%);
-  display: flex; align-items: center; justify-content: center;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color);
-  border-right: none; border-radius: 6px 0 0 6px;
-  color: var(--text-muted); cursor: pointer;
-  font-size: 12px;
-  z-index: 10;
-}
-.rail-handle:hover { background: var(--bg-panel); color: var(--accent); }
 </style>

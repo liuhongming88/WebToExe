@@ -259,6 +259,88 @@ pub async fn run_test_cases(
     })
 }
 
+/// src/ 下是否存在指定后缀的源码（最多递归 3 层）
+fn has_source_ext(dir: &std::path::Path, exts: &[&str]) -> bool {
+    fn walk(dir: &std::path::Path, exts: &[&str], depth: u8) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < 3 && walk(&p, exts, depth + 1) {
+                    return true;
+                }
+            } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                if exts.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    walk(dir, exts, 0)
+}
+
+/// 语言物理绝缘：写入新代码前清理 src/ 里其它语言的残留源码；
+/// 确有残留时连 dist/ 旧产物一起清空，避免把上一个项目的 exe 当成本轮产物运行。
+/// 返回删除的源码文件数。
+#[tauri::command]
+pub async fn prepare_project_src(root: String, language: String) -> Result<usize, AppError> {
+    let root_path = crate::security::validate_project_root(&root)?;
+    let src = root_path.join("src");
+    std::fs::create_dir_all(&src)
+        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("创建 src 目录失败：{e}")))?;
+    let want: &[&str] = match language.as_str() {
+        "python" => &["py"],
+        "html" => &["html", "htm", "css", "js"],
+        _ => &["cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "ipp"],
+    };
+    const SRC_EXTS: &[&str] = &[
+        "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "py", "html", "htm",
+        "css", "js", "ts",
+    ];
+    fn clean(
+        dir: &std::path::Path,
+        want: &[&str],
+        depth: u8,
+        removed: &mut usize,
+    ) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if depth < 3 {
+                    clean(&p, want, depth + 1, removed);
+                }
+            } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                let ext = ext.to_ascii_lowercase();
+                let is_src = SRC_EXTS.iter().any(|x| x.eq_ignore_ascii_case(&ext));
+                if is_src
+                    && !want.iter().any(|x| x.eq_ignore_ascii_case(&ext))
+                    && std::fs::remove_file(&p).is_ok()
+                {
+                    *removed += 1;
+                }
+            }
+        }
+    }
+    let mut removed = 0usize;
+    clean(&src, want, 0, &mut removed);
+    if removed > 0 {
+        if let Ok(rd) = std::fs::read_dir(root_path.join("dist")) {
+            for entry in rd.flatten() {
+                if entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// start_build({ root, type: "cpp17", outputDir?, buildId? }) -> { buildId }
 ///
 /// `buildId` 由前端生成并先行确定，保证事件到达时前端已能按 ID 过滤（P6）；
@@ -307,6 +389,31 @@ pub async fn start_build(
         None => uuid::Uuid::new_v4().to_string(),
     };
 
+    // 【硬断言】类型必须与磁盘源码一致：磁盘源码是唯一真相。
+    // - src/ 里只有 .py → 强制 python（PyInstaller），绝不允许下载 MinGW、调用 g++
+    // - 声明 cpp17 却没有任何 C/C++ 源码（main.cpp 不存在）→ 直接拒绝，禁止调用 g++
+    let src_dir = root_path.join("src");
+    let has_cpp = has_source_ext(&src_dir, &["cpp", "cc", "cxx", "c"]);
+    let has_py = has_source_ext(&src_dir, &["py"]);
+    let mut build_type = r#type.clone();
+    if build_type == "cpp17" {
+        if has_py && !has_cpp {
+            // 技能状态残留曾把 Python 当 C++ 编译：这里硬改回 PyInstaller 流水线
+            build_type = "python".to_string();
+        } else if !has_cpp {
+            return Err(AppError::new(
+                "PROJECT_NO_SOURCE",
+                "C++ 构建缺少源码：src/main.cpp 不存在，已拒绝调用 MinGW / g++",
+            ));
+        }
+    }
+    if build_type == "python" && !has_py {
+        return Err(AppError::new(
+            "PROJECT_NO_SOURCE",
+            "Python 构建缺少 .py 源码，已拒绝调用 PyInstaller",
+        ));
+    }
+
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut builds = state.builds.lock().unwrap();
@@ -323,7 +430,7 @@ pub async fn start_build(
     let bid = build_id.clone();
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
-        let result = match r#type.as_str() {
+        let result = match build_type.as_str() {
             "python" => {
                 PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone()).await
             }
@@ -488,6 +595,29 @@ pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
     Ok(out)
+}
+
+/// delete_artifact({ root, path }) -> { ok }
+///
+/// 删除 dist/ 下的构建产物（前端产物列表的垃圾桶按钮）。
+/// 安全限制与 run_artifact 一致：只允许删除 `<项目>/dist` 目录下真实存在的文件，
+/// 防止前端传来任意路径被删除。
+#[tauri::command]
+pub async fn delete_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
+    let root = crate::security::validate_project_root(&root)?;
+    let dist = dunce::canonicalize(root.join("dist"))
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let target = dunce::canonicalize(&path)
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
+    if !target.starts_with(&dist) || !target.is_file() {
+        return Err(AppError::new(
+            "ARTIFACT_INVALID",
+            "只能删除 dist/ 目录下的构建产物",
+        ));
+    }
+    std::fs::remove_file(&target)
+        .map_err(|e| AppError::new("ARTIFACT_DELETE_FAILED", "删除产物失败").with_detail(e.to_string()))?;
+    Ok(SimpleOk { ok: true })
 }
 
 /// run_artifact({ root, path }) -> { ok }

@@ -4,6 +4,7 @@ import { RouterView } from "vue-router";
 import { listen } from "@tauri-apps/api/event";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
+import { useDevmodeStore } from "./stores/devmode";
 import { useKidmodeStore } from "./stores/kidmode";
 import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
@@ -13,6 +14,7 @@ import { useBootstrapStore } from "./stores/bootstrap";
 const agent = useAgentStore();
 const build = useBuildStore();
 const kid = useKidmodeStore();
+const dev = useDevmodeStore();
 const log = useLogStore();
 const theme = useThemeStore();
 const toolchain = useToolchainStore();
@@ -35,6 +37,33 @@ watch(
       theme.setMode(themeBeforeKid, false);
       themeBeforeKid = null;
     }
+  },
+  { immediate: true },
+);
+
+/** 进入开发者模式前的主题：退出时恢复（不落盘，避免污染用户偏好） */
+let themeBeforeDev: ThemeMode | null = null;
+
+// 开发者模式强制深色：API 终端是全黑面板，浅色侧栏 / 顶栏会严重割裂
+watch(
+  () => dev.enabled,
+  (on) => {
+    if (on) {
+      if (themeBeforeDev === null) themeBeforeDev = theme.mode;
+      theme.setMode("dark", false);
+    } else if (themeBeforeDev !== null) {
+      theme.setMode(themeBeforeDev, false);
+      themeBeforeDev = null;
+    }
+  },
+  { immediate: true },
+);
+
+/** 当前模式写到 <html data-mode>：CSS 据此做「开发强制深色」的硬兜底 */
+watch(
+  [() => kid.enabled, () => dev.enabled],
+  ([k, d]) => {
+    document.documentElement.dataset.mode = k ? "kid" : d ? "dev" : "pro";
   },
   { immediate: true },
 );
@@ -145,6 +174,46 @@ button, select, .chip, .badge, .status, .tag, .tab { flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
   .mask, .qt-mask, .env-mask, .modal, .qt-modal, .env-modal, .onboard, .onboard > .card, .settings {
     animation: none;
+  }
+}
+/* 开发者模式硬兜底：只要 data-mode="dev"，即使主题 store 因时序仍是 light，
+   也立刻套用深色变量——不依赖 watcher 的下一帧，切模式瞬间就是深色 */
+html[data-mode="dev"][data-theme="light"] {
+  color-scheme: dark;
+  --bg-base: #1b1c1d;
+  --bg-panel: #212327;
+  --bg-header: #212327;
+  --bg-elevated: #2a2c30;
+  --editor-bg: #1e1e1e;
+  --text-main: #e8e8e6;
+  --text-muted: #9b9b9b;
+  --border-color: #35373c;
+  --accent: #4d6bfe;
+  --accent-hover: #3b5bdb;
+  --success: #4caf50;
+  --error: #f44336;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+}
+
+/* ===== 主题切换过渡：仅在切换瞬间由 theme store 给 <html> 挂 .theme-anim，颜色 0.28s 渐变 ===== */
+html.theme-anim,
+html.theme-anim *,
+html.theme-anim *::before,
+html.theme-anim *::after {
+  transition:
+    background-color 0.28s ease,
+    border-color 0.28s ease,
+    color 0.28s ease,
+    fill 0.28s ease,
+    stroke 0.28s ease,
+    box-shadow 0.28s ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.theme-anim *,
+  html.theme-anim *::before,
+  html.theme-anim *::after {
+    transition: none !important;
   }
 }
 </style>

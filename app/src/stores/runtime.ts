@@ -109,7 +109,7 @@ export const useRuntimeStore = defineStore("runtime", {
             ok: false,
             reason:
               "[PROBE_GARBLED] 程序输出包含乱码或 Linux ANSI 转义符（Windows 控制台不解析，会原样打印）。"
-              + "\n修复要求：1) 在 int main() 第一行调用 SetConsoleOutputCP(65001); 并在顶部 #include <windows.h>；"
+              + "\n修复要求：1) 在 int main() 第一行调用 system(\"chcp 65001 > nul\"); 并在顶部 #include <windows.h> 与 <cstdlib>；"
               + "2) 删除所有 \\x1b[...] 转义序列，清屏改用 system(\"cls\")；"
               + "3) 所有中文字符串统一使用 UTF-8。"
               + `\n程序输出：\n${tail}`,

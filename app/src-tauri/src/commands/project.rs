@@ -34,6 +34,78 @@ pub async fn pick_project_dir(
     })
 }
 
+#[derive(Debug, Serialize)]
+pub struct AutoProjectResult {
+    pub root: String,
+    pub name: String,
+}
+
+/// 目录名净化：去掉 Windows 非法字符与控制字符，空格转下划线，限长 48 字符
+fn sanitize_project_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\t' | '\r' | '\n')
+            || ch == ' '
+        {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '.' || c == ' ');
+    let name: String = trimmed.chars().take(48).collect();
+    if name.is_empty() {
+        "WebToExe_项目".to_string()
+    } else {
+        name
+    }
+}
+
+/// create_auto_project({ name, baseDir }) -> { root, name }
+///
+/// 用户没有手动选目录时，由前端按「需求词 + 时间戳」生成目录名，
+/// 这里负责在默认工作区（文档\WebToExe_Projects）落盘建目录（含 src/），
+/// 同名目录自动追加序号，绝不覆盖已有项目。
+#[tauri::command]
+pub async fn create_auto_project(
+    name: String,
+    base_dir: Option<String>,
+) -> Result<AutoProjectResult, AppError> {
+    let base = match base_dir {
+        Some(b) if !b.trim().is_empty() => PathBuf::from(b),
+        _ => dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("WebToExe_Projects"),
+    };
+    std::fs::create_dir_all(&base).map_err(|e| {
+        AppError::new(
+            "AUTO_PROJECT_CREATE_FAILED",
+            format!("创建默认工作区失败：{e}"),
+        )
+    })?;
+    let safe = sanitize_project_name(&name);
+    let mut candidate = base.join(&safe);
+    let mut idx = 2u32;
+    while candidate.exists() && idx < 1000 {
+        candidate = base.join(format!("{safe}_{idx}"));
+        idx += 1;
+    }
+    std::fs::create_dir_all(candidate.join("src")).map_err(|e| {
+        AppError::new(
+            "AUTO_PROJECT_CREATE_FAILED",
+            format!("创建项目目录失败：{e}"),
+        )
+    })?;
+    Ok(AutoProjectResult {
+        root: candidate.to_string_lossy().to_string(),
+        name: safe,
+    })
+}
+
 /// validate_cpp_project({ root }) -> { ok, entryFiles, errors }
 ///
 /// 只校验目录本身可用（存在且是目录）。缺少 `src/` 或源文件不算失败：
@@ -143,6 +215,9 @@ pub struct WriteCodeResult {
     /// Diff 增量结果；全量写入时为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffApplied>,
+    /// 落盘前的本地自动修复记录（如 MinGW 宽字符 L"" 兼容问题），空则不返回
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<String>,
 }
 
 /// write_code({ root, code, language }) -> { entry_path, files, backup }
@@ -166,6 +241,21 @@ pub async fn write_code(
             "代码超过 2 MiB，已拒绝写入",
         ));
     }
+
+    // 【物理防呆兜底】落盘前先自动修 MinGW 宽字符：
+    // SetConsoleTitle(L"…") / SetWindowText(L"…") 直接删掉 L 前缀。
+    // 纯净 MinGW 默认不开 UNICODE，L"" 是 wchar_t*，与 const char* 形参不匹配（编译必失败）。
+    // 这一步不经过 AI，本地直接改掉，小白用户完全无感。
+    let (code, wide_fixes) = sanitize_mingw_wide(&code);
+    let fixes = if wide_fixes > 0 {
+        eprintln!("[SYS] 已自动修复 MinGW 宽字符兼容问题（{wide_fixes} 处）");
+        vec![format!(
+            "{wide_fixes} 处 SetConsoleTitle/SetWindowText 的 L\"宽字符\" 已自动改为普通字符串"
+        )]
+    } else {
+        Vec::new()
+    };
+
     let root = security::validate_project_root(&root)?;
     // 自举写入：目标就是平台自身源码目录时，不做任何特殊阻断（只回传标记给前端提示）
     let self_update = super::app::is_self_project(&root);
@@ -173,13 +263,40 @@ pub async fn write_code(
     std::fs::create_dir_all(&src)
         .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
 
-    // --- Python 技能：不写 main.cpp，合并所有 python 代码块写入 src/main.py ---
-    let is_python = match language.as_deref() {
+    // --- 语言判定：以「代码内容嗅探」为准，技能声明只作兜底 ---
+    // 技能状态可能残留 / 切错（例如用户要求 Win32 GUI，路由却挂了 H5 技能），
+    // 此时若盲信 language="html"，纯 C++ 代码会被塞进 HTML 完整性体检，
+    // 报出「缺少 <html>」并拦截编译。所以先扫描代码特征，特征明确时直接覆盖声明。
+    let declared_python = match language.as_deref() {
         Some(l) => l.eq_ignore_ascii_case("python") || l.eq_ignore_ascii_case("py"),
         None => detect_python_fence(&code),
     };
-    // --- H5 移动端技能（mobile_web）：合并 html 代码块写入 src/index.html ---
-    let is_html = matches!(language.as_deref(), Some(l) if l.eq_ignore_ascii_case("html"));
+    let declared_html = matches!(language.as_deref(), Some(l) if l.eq_ignore_ascii_case("html"));
+    let sniffed = sniff_code_language(&code);
+    if let Some(s) = sniffed {
+        let declared = if declared_html {
+            "html"
+        } else if declared_python {
+            "python"
+        } else {
+            "cpp"
+        };
+        if declared != s {
+            eprintln!(
+                "[BUILD] 技能声明语言={}，代码内容嗅探判定={}，已按代码内容落盘（避免误拦截）",
+                declared, s
+            );
+        }
+    }
+    let is_html = match sniffed {
+        Some(s) => s == "html",
+        // 双保险：即使将来嗅探顺序被改动，含 C++ 强特征的代码也绝不进入 HTML 体检
+        None => declared_html && !cpp_strong_marker(&code),
+    };
+    let is_python = match sniffed {
+        Some(s) => s == "python",
+        None => declared_python,
+    };
 
     // --- Diff 增量：SEARCH/REPLACE 补丁直接在本地原文件上应用 ---
     if code.contains("<<<<<<< SEARCH") {
@@ -227,6 +344,8 @@ pub async fn write_code(
                 ),
             ));
         }
+        // 落盘前快照：把即将被覆盖的原文件存进 .wte-snapshots/round-N（失败可回滚）
+        snapshot_files(&root, &[rel.clone()])?;
         let bak = target.with_extension(bak_ext);
         let _ = tokio::fs::copy(&target, &bak).await;
         let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
@@ -247,6 +366,7 @@ pub async fn write_code(
                 added_lines,
                 new_code: body,
             }),
+            fixes,
         });
     }
 
@@ -301,6 +421,8 @@ pub async fn write_code(
         );
 
         let target = src.join("index.html");
+        // 落盘前快照：旧 index.html 存在时存进 .wte-snapshots/round-N（失败可回滚）
+        snapshot_files(&root, &["src/index.html".to_string()])?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("html.bak");
@@ -323,6 +445,7 @@ pub async fn write_code(
             backup,
             self_update,
             diff: None,
+            fixes,
         });
     }
 
@@ -343,6 +466,8 @@ pub async fn write_code(
         }
 
         let target = src.join("main.py");
+        // 落盘前快照：旧 main.py 存在时存进 .wte-snapshots/round-N（失败可回滚）
+        snapshot_files(&root, &["src/main.py".to_string()])?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("py.bak");
@@ -363,23 +488,51 @@ pub async fn write_code(
             backup,
             self_update,
             diff: None,
+            fixes,
         });
     }
 
     // --- 拆代码块 ---
-    let blocks = extract_fenced_blocks(&code, &["", "cpp", "c++"]);
+    // 头文件标签（```h / ```hpp）也要收：math_utils.h 被当成未知语言丢掉，
+    // main.cpp 里的 #include "math_utils.h" 必然 fatal error。
+    let blocks = extract_fenced_blocks(
+        &code,
+        &[
+            "", "cpp", "c++", "cc", "cxx", "c", "h", "hpp", "hxx", "hh", "inl", "ipp",
+        ],
+    );
     let mut files: BTreeMap<String, String> = BTreeMap::new();
 
-    if blocks.is_empty() {
+    // 路线 A：用「单独一行的 // filename=src/x.cpp」分隔多个文件（网关/模型最常见形态，
+    // 经常根本没有代码围栏）。不认这个，整段会被写成 main.cpp，头文件凭空消失。
+    let marked = split_by_filename_lines(&code);
+
+    if marked.len() >= 2 {
+        for (path, body) in marked {
+            let normalized = normalize_path(&path);
+            let slot = files.entry(normalized).or_default();
+            if !slot.is_empty() && !slot.ends_with('\n') {
+                slot.push('\n');
+            }
+            slot.push_str(&body);
+        }
+    } else if blocks.is_empty() {
         // 没有围栏：整段代码作为 main.cpp 写入
         files.insert("src/main.cpp".to_string(), code.clone());
     } else {
-        for (i, block) in blocks.iter().enumerate() {
+        for block in blocks.iter() {
             let (filename, body) = split_filename_annotation(block);
-            let path = filename.unwrap_or_else(|| format!("src/main_{}.cpp", i + 1));
+            // 没有文件名标注的块统一并入 main.cpp：
+            // 直接拆成 main_1.cpp / main_2.cpp 会把同一份程序拆成多个编译单元，
+            // 出现重复 main 或 undefined reference，比合并更糟。
+            let path = filename.unwrap_or_else(|| "src/main.cpp".to_string());
             // 规范化：去掉 ./，补 src/ 前缀
             let normalized = normalize_path(&path);
-            files.entry(normalized).or_default().push_str(&body);
+            let slot = files.entry(normalized).or_default();
+            if !slot.is_empty() && !slot.ends_with('\n') {
+                slot.push('\n');
+            }
+            slot.push_str(&body);
         }
     }
 
@@ -441,6 +594,8 @@ pub async fn write_code(
     //   1) 拦非 Windows 头文件（Linux/macOS 专属库在 MinGW 下必然编译失败）
     //   2) 剔除 ANSI 转义符（Windows 控制台不解析，只会打印成「←[2J」）
     //   3) 控制台程序强制注入 SetConsoleOutputCP，AI 忘写平台帮它写
+    let mut console_u16_fixes = 0usize;
+    let mut fast_exit_fixes = 0usize;
     for (rel_path, body) in files.iter_mut() {
         if is_cpp_source(rel_path) {
             if let Some(hdr) = detect_linux_only(body) {
@@ -460,7 +615,11 @@ pub async fn write_code(
             // 3) 修复全角/乱码运算符（梅/÷ → /、脳/× → *、鈭?/− → -）
             // 4) 静态乱码拦截：源码里残留典型 GBK 乱码时拒绝落盘，避免运行后满屏「鎵嬫満」
             // 5) 控制台程序强制注入 SetConsoleOutputCP，AI 忘写平台帮它写
+            // 6) 物理铲除 UTF-16 输出路径（_setmode(_O_U16TEXT) + wcout + L""）：
+            //    它会把 stdout 变成 UTF-16LE 字节流，探针/CMD 按 UTF-8 读必然满屏「�」
             let repaired = fix_mojibake_symbols(&strip_ansi_escapes(body));
+            let (repaired, u16_fixed) = sanitize_console_u16(&repaired);
+            console_u16_fixes += u16_fixed;
             if let Some(where_) = cpp_mojibake_problem(&repaired) {
                 return Err(AppError::new(
                     "CODE_MOJIBAKE",
@@ -474,9 +633,46 @@ pub async fn write_code(
                     rel_path
                 )));
             }
-            *body = ensure_console_utf8(&repaired);
+            // 7) GUI 防秒退兜底：WinMain 入口必须带消息循环，否则窗口一闪而过 → 打回 AI 重写
+            if !self_update && gui_missing_message_loop(&repaired) {
+                return Err(AppError::new(
+                    "GUI_NO_MESSAGE_LOOP",
+                    "[ERROR] 生成的 GUI 程序缺少消息循环（GetMessage / DispatchMessage），窗口会一闪而过。\
+                     请补上标准 while (GetMessage(...)) 消息循环后重试。",
+                )
+                .with_detail(format!(
+                    "{} 使用 WinMain 入口但没有消息循环；没有 GetMessage/PeekMessage 窗口会立即销毁。",
+                    rel_path
+                )));
+            }
+            let repaired = ensure_console_utf8(&repaired);
+            // 8) 控制台防秒退：main 结束前没有任何阻塞代码 → 物理补 system("pause")
+            match ensure_no_fast_exit(&repaired) {
+                Some(held) => {
+                    fast_exit_fixes += 1;
+                    *body = held;
+                }
+                None => *body = repaired,
+            }
         }
     }
+
+    let mut fixes = fixes;
+    if fast_exit_fixes > 0 {
+        eprintln!("[SYS] 已自动补 system(\"pause\") 防止控制台闪退（{fast_exit_fixes} 处）");
+        fixes.push(format!(
+            "{fast_exit_fixes} 个控制台程序缺少阻塞代码，已在 main 结束前物理注入 system(\"pause\")（防秒退）"
+        ));
+    }
+    if console_u16_fixes > 0 {
+        eprintln!("[SYS] 已自动铲除控制台 UTF-16 输出（{console_u16_fixes} 处）");
+        fixes.push(format!(
+            "{console_u16_fixes} 处 _O_U16TEXT / wcout 宽字符输出已降级为 cout 窄字符 UTF-8（否则控制台与探针会满屏乱码）"
+        ));
+    }
+
+    // --- 落盘前快照：只快照本轮将被覆盖的已存在文件（不全量复制），失败可回滚到任意轮 ---
+    snapshot_files(&root, &files.keys().cloned().collect::<Vec<_>>())?;
 
     for (rel_path, body) in &files {
         let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
@@ -522,7 +718,466 @@ pub async fn write_code(
         backup,
         self_update,
         diff: None,
+        fixes,
     })
+}
+
+// ---------- Replit 式检查点快照（write_code 落盘前自动快照，失败可回滚到任意轮） ----------
+
+/// 快照根目录名（位于项目 root 下，collect_sources 按点目录规则递归跳过）
+const SNAPSHOT_DIR: &str = ".wte-snapshots";
+/// 最多保留的快照轮数（更旧的在写入时自动删除）
+const SNAPSHOT_KEEP: usize = 5;
+
+/// 每轮快照的 meta.json 结构：{ round, ts_ms, files: [相对路径列表] }
+#[derive(Debug, Serialize, Deserialize)]
+struct SnapshotMeta {
+    round: u32,
+    ts_ms: u64,
+    files: Vec<String>,
+}
+
+/// list_snapshots 的返回项
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotInfo {
+    pub round: u32,
+    pub ts_ms: u64,
+    pub files: Vec<String>,
+}
+
+fn snapshots_root(root: &Path) -> PathBuf {
+    root.join(SNAPSHOT_DIR)
+}
+
+/// 快照相对路径安全校验：必须位于 src/ 下，禁止 .. / 反斜杠（绝对路径自然不可能带 src/ 前缀）
+fn safe_snapshot_rel(rel: &str) -> bool {
+    rel.starts_with("src/") && !rel.contains("..") && !rel.contains('\\')
+}
+
+/// 现有快照轮次（升序）；快照目录不存在返回空
+fn existing_rounds(root: &Path) -> Vec<u32> {
+    let mut rounds: Vec<u32> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(snapshots_root(root)) else {
+        return rounds;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(num) = name.strip_prefix("round-") else {
+            continue;
+        };
+        if e.path().is_dir() {
+            if let Ok(n) = num.parse::<u32>() {
+                rounds.push(n);
+            }
+        }
+    }
+    rounds.sort_unstable();
+    rounds.dedup();
+    rounds
+}
+
+fn read_snapshot_meta(round_dir: &Path) -> Option<SnapshotMeta> {
+    let raw = std::fs::read_to_string(round_dir.join("meta.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// 落盘前快照：把 rel_files 中已存在的文件按相对路径复制进 round-N（N = 现有最大轮 + 1），
+/// 写入 meta.json 后顺带 prune 旧轮。没有任何已存在文件时返回 None（不建空快照）。
+/// 快照失败直接报错阻断写入：宁可少写一轮代码，也不能给用户一个回滚不了的假检查点。
+fn snapshot_files(root: &Path, rel_files: &[String]) -> Result<Option<u32>, AppError> {
+    let existing: Vec<&String> = rel_files
+        .iter()
+        .filter(|rel| safe_snapshot_rel(rel) && root.join(rel).is_file())
+        .collect();
+    if existing.is_empty() {
+        return Ok(None);
+    }
+    let next = existing_rounds(root).last().map_or(1, |m| m + 1);
+    let round_dir = snapshots_root(root).join(format!("round-{next}"));
+    std::fs::create_dir_all(&round_dir).map_err(|e| {
+        AppError::new("SNAPSHOT_FAILED", "创建快照目录失败").with_detail(e.to_string())
+    })?;
+    let mut files: Vec<String> = Vec::new();
+    for rel in existing {
+        let dest = round_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::new("SNAPSHOT_FAILED", "创建快照子目录失败").with_detail(e.to_string())
+            })?;
+        }
+        std::fs::copy(root.join(rel), &dest).map_err(|e| {
+            AppError::new("SNAPSHOT_FAILED", format!("快照文件失败：{rel}"))
+                .with_detail(e.to_string())
+        })?;
+        files.push(rel.clone());
+    }
+    let meta = SnapshotMeta {
+        round: next,
+        ts_ms: now_ms(),
+        files,
+    };
+    let raw = serde_json::to_string_pretty(&meta).map_err(|e| {
+        AppError::new("SNAPSHOT_FAILED", "序列化快照元信息失败").with_detail(e.to_string())
+    })?;
+    std::fs::write(round_dir.join("meta.json"), raw).map_err(|e| {
+        AppError::new("SNAPSHOT_FAILED", "写入 meta.json 失败").with_detail(e.to_string())
+    })?;
+    prune_snapshots(root);
+    Ok(Some(next))
+}
+
+/// 只保留最近 SNAPSHOT_KEEP 轮快照，更旧的整目录删除
+fn prune_snapshots(root: &Path) {
+    let rounds = existing_rounds(root);
+    let Some(overflow) = rounds.len().checked_sub(SNAPSHOT_KEEP) else {
+        return;
+    };
+    for r in &rounds[..overflow] {
+        let _ = std::fs::remove_dir_all(snapshots_root(root).join(format!("round-{r}")));
+    }
+}
+
+/// list_snapshots({ root }) -> SnapshotInfo[]（旧 → 新）
+#[tauri::command]
+pub async fn list_snapshots(root: String) -> Result<Vec<SnapshotInfo>, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let infos = existing_rounds(&root_path)
+        .into_iter()
+        .map(|r| {
+            let dir = snapshots_root(&root_path).join(format!("round-{r}"));
+            match read_snapshot_meta(&dir) {
+                Some(meta) => SnapshotInfo {
+                    round: meta.round,
+                    ts_ms: meta.ts_ms,
+                    files: meta.files,
+                },
+                // meta.json 缺失/损坏的轮次也要列出来（至少让前端能感知并清理）
+                None => SnapshotInfo {
+                    round: r,
+                    ts_ms: 0,
+                    files: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    Ok(infos)
+}
+
+/// rollback_snapshot({ root, round }) -> 还原的文件相对路径列表
+///
+/// 把第 round 轮快照里的文件写回项目原位置，随后删除该轮及所有更新轮的快照：
+/// 回滚到的状态之后的「未来」一律作废，防止出现再回滚到已被撤销代码的歧义。
+#[tauri::command]
+pub async fn rollback_snapshot(root: String, round: u32) -> Result<Vec<String>, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let round_dir = snapshots_root(&root_path).join(format!("round-{round}"));
+    if !round_dir.is_dir() {
+        return Err(AppError::new(
+            "SNAPSHOT_NOT_FOUND",
+            format!("第 {round} 轮快照不存在（可能已被清理或回滚）"),
+        ));
+    }
+    let meta = read_snapshot_meta(&round_dir).ok_or_else(|| {
+        AppError::new(
+            "SNAPSHOT_INVALID",
+            format!("第 {round} 轮快照的 meta.json 缺失或损坏"),
+        )
+    })?;
+    let mut restored: Vec<String> = Vec::new();
+    for rel in &meta.files {
+        if !safe_snapshot_rel(rel) {
+            return Err(AppError::new(
+                "SNAPSHOT_INVALID",
+                format!("快照文件路径不安全：{rel}"),
+            ));
+        }
+        let snap_file = round_dir.join(rel);
+        if !snap_file.is_file() {
+            continue; // 快照里缺这个文件：跳过它，其余照常还原
+        }
+        let target = root_path.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AppError::new("SNAPSHOT_ROLLBACK_FAILED", "创建还原目录失败")
+                    .with_detail(e.to_string())
+            })?;
+        }
+        std::fs::copy(&snap_file, &target).map_err(|e| {
+            AppError::new("SNAPSHOT_ROLLBACK_FAILED", format!("还原 {rel} 失败"))
+                .with_detail(e.to_string())
+        })?;
+        restored.push(rel.clone());
+    }
+    // 删除该轮及更新轮的快照目录
+    for r in existing_rounds(&root_path).into_iter().filter(|r| *r >= round) {
+        let _ = std::fs::remove_dir_all(snapshots_root(&root_path).join(format!("round-{r}")));
+    }
+    Ok(restored)
+}
+
+/// clear_snapshots({ root }) -> bool（构建成功后由前端调用，清理全部快照；无快照返回 false）
+#[tauri::command]
+pub async fn clear_snapshots(root: String) -> Result<bool, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let dir = snapshots_root(&root_path);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| {
+        AppError::new("SNAPSHOT_CLEAR_FAILED", "清理快照目录失败").with_detail(e.to_string())
+    })?;
+    Ok(true)
+}
+
+// ---------- MinGW 宽字符本地兜底 ----------
+
+/// 跳过以 `i` 处双引号开始的字符串字面量，返回结束引号后一位。
+fn skip_c_string(bytes: &[u8], mut i: usize, end: usize) -> usize {
+    i += 1;
+    while i < end {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// 跳过字符字面量 `'…'`，返回结束引号后一位。
+fn skip_c_char(bytes: &[u8], mut i: usize, end: usize) -> usize {
+    i += 1;
+    while i < end {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\'' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// 扫描 `SetConsoleTitle` / `SetWindowText` 调用（无 W 后缀版本），
+/// 把实参里所有 `L"..."` 的 `L` 前缀物理删除，返回（修复后的代码, 修复处数）。
+/// 覆盖 `SetConsoleTitle(L"...")` 与 `SetWindowText(hwnd, L"...")` 两种写法；
+/// 显式 `.W` 版本接受宽字符，保留 `L`；只删除 ASCII 'L'，字节索引不会破坏 UTF-8 中文。
+fn sanitize_mingw_wide(code: &str) -> (String, usize) {
+    let bytes = code.as_bytes();
+    // 长度与字节布局完全一致，仅用于定位 API 名（忽略大小写）
+    let lower = code.to_ascii_lowercase();
+    let mut drops: Vec<usize> = Vec::new();
+
+    for needle in ["setconsoletitle", "setwindowtext"] {
+        let mut from = 0usize;
+        while let Some(pos) = lower[from..].find(needle) {
+            let start = from + pos;
+            let mut j = start + needle.len();
+            // 可选 A / W 后缀：W 版本接受宽字符，必须保留 L
+            let mut wide_suffix = false;
+            match bytes.get(j) {
+                Some(b'a') | Some(b'A') => j += 1,
+                Some(b'w') | Some(b'W') => {
+                    wide_suffix = true;
+                    j += 1;
+                }
+                _ => {}
+            }
+            while bytes.get(j).map(u8::is_ascii_whitespace).unwrap_or(false) {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'(') {
+                from = start + needle.len();
+                continue;
+            }
+            // 定位匹配的右括号（字符串/字符字面量内部括号不计数）
+            let mut k = j + 1;
+            let mut depth = 1usize;
+            while k < bytes.len() && depth > 0 {
+                match bytes[k] {
+                    b'"' => {
+                        k = skip_c_string(bytes, k, bytes.len());
+                        continue;
+                    }
+                    b'\'' => {
+                        k = skip_c_char(bytes, k, bytes.len());
+                        continue;
+                    }
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+            }
+            let end = k.min(bytes.len());
+            if !wide_suffix {
+                // 只扫顶层实参（嵌套调用里的 L"" 交给它自己的 API 规则）
+                let mut m = j + 1;
+                let mut inner = 0usize;
+                while m < end {
+                    match bytes[m] {
+                        b'"' => {
+                            m = skip_c_string(bytes, m, end);
+                            continue;
+                        }
+                        b'\'' => {
+                            m = skip_c_char(bytes, m, end);
+                            continue;
+                        }
+                        b'(' => {
+                            inner += 1;
+                            m += 1;
+                        }
+                        b')' => {
+                            if inner > 0 {
+                                inner -= 1;
+                            }
+                            m += 1;
+                        }
+                        b'L' if inner == 0 && bytes.get(m + 1) == Some(&b'"') => {
+                            let prev_ok = m == 0
+                                || !matches!(
+                                    bytes[m - 1],
+                                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_'
+                                );
+                            if prev_ok {
+                                drops.push(m);
+                            }
+                            m += 1; // 下一个循环从引号开始，由字符串跳过逻辑吃掉
+                        }
+                        _ => m += 1,
+                    }
+                }
+            }
+            from = start + needle.len();
+        }
+    }
+
+    if drops.is_empty() {
+        return (code.to_string(), 0);
+    }
+    // 两个 API 名是分两趟扫的，位置可能交错，必须先排序再按序重组
+    drops.sort_unstable();
+    let count = drops.len();
+    let mut out = String::with_capacity(code.len());
+    let mut last = 0usize;
+    for idx in drops {
+        out.push_str(&code[last..idx]);
+        last = idx + 1; // 跳过 'L'
+    }
+    out.push_str(&code[last..]);
+    (out, count)
+}
+
+// ---------- 控制台 UTF-16 输出兜底（防「满屏 �」死循环） ----------
+
+/// Win32 宽字符 API 特征：出现这些说明 `L"…"` 是给真正接受 wchar_t 的接口用的，
+/// 此时绝不能删 `L` 前缀（删了反而编译失败）。
+const WIDE_API_MARKERS: [&str; 8] = [
+    "winmain",
+    "setwindowtextw",
+    "createwindowexw",
+    "messageboxw",
+    "widechartomultibyte",
+    "drawtextw",
+    "registerclassw",
+    "textoutw",
+];
+
+/// 删除源码里所有 `L"` / `L'` 前缀（字符串字面量内部不处理），返回（结果, 删除处数）。
+fn strip_wide_prefix(code: &str) -> (String, usize) {
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0usize;
+    let mut count = 0usize;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let end = skip_c_string(bytes, i, bytes.len());
+                out.push_str(&code[i..end]);
+                i = end;
+            }
+            b'\'' => {
+                let end = skip_c_char(bytes, i, bytes.len());
+                out.push_str(&code[i..end]);
+                i = end;
+            }
+            b'L'
+                if bytes.get(i + 1) == Some(&b'"')
+                    && (i == 0 || !is_ident(bytes[i - 1])) =>
+            {
+                count += 1;
+                i += 1; // 跳过 L，下一轮从引号开始被整段吃进
+            }
+            _ => {
+                let ch_len = code[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                out.push_str(&code[i..i + ch_len]);
+                i += ch_len;
+            }
+        }
+    }
+    (out, count)
+}
+
+/// 控制台 UTF-16 输出兜底（实测根因）：
+/// `_setmode(_fileno(stdout), _O_U16TEXT)` 会把 stdout 变成 UTF-16LE 字节流，
+/// 而 Windows CMD（chcp 65001）与平台运行探针都按 UTF-8 读 → 满屏「�」，
+/// 探针判 PROBE_GARBLED 又把报错回传网页，模型继续写 wcout，形成死循环。
+///
+/// 处理方式（纯物理、不经 AI）：
+/// 1. 删掉含 `_O_U16TEXT` 的 `_setmode(...)` 语句；
+/// 2. `std::wcout/wcin` 降级为 `std::cout/cin`；
+/// 3. 该文件内 `L"…"` 去掉 `L` 前缀（仅当没有 Win32 宽字符 API 混用）。
+///
+/// 未命中 `_O_U16TEXT`、或文件里混用了 `SetWindowTextW` 这类真正吃 wchar_t 的接口时，
+/// 原样返回（交给编译报错闭环处理），避免误改。
+fn sanitize_console_u16(code: &str) -> (String, usize) {
+    let lower = code.to_ascii_lowercase();
+    if !lower.contains("_o_u16text") {
+        return (code.to_string(), 0);
+    }
+    if WIDE_API_MARKERS.iter().any(|k| lower.contains(k)) {
+        return (code.to_string(), 0);
+    }
+
+    // 1) 逐行删除 _setmode(...) 语句（保留行尾换行，其余原样）
+    let mut kept = String::with_capacity(code.len());
+    let mut stmt_fixes = 0usize;
+    for line in code.split_inclusive('\n') {
+        let l = line.to_ascii_lowercase();
+        if l.contains("_setmode") && l.contains("_o_u16text") {
+            stmt_fixes += 1;
+            continue;
+        }
+        kept.push_str(line);
+    }
+
+    // 2) 宽流降级为窄流
+    let mut wide_stream_fixes = 0usize;
+    let mut s = kept;
+    for (from, to) in [
+        ("std::wcout", "std::cout"),
+        ("std::wcin", "std::cin"),
+        ("std::wcerr", "std::cerr"),
+        ("wcout", "cout"),
+        ("wcin", "cin"),
+        ("wcerr", "cerr"),
+    ] {
+        if s.contains(from) {
+            wide_stream_fixes += s.matches(from).count();
+            s = s.replace(from, to);
+        }
+    }
+
+    // 3) 去 L 前缀
+    let (s, literal_fixes) = strip_wide_prefix(&s);
+
+    let total = stmt_fixes + wide_stream_fixes + literal_fixes;
+    if total == 0 {
+        return (code.to_string(), 0);
+    }
+    (s, total)
 }
 
 // ---------- Diff 补丁工具 ----------
@@ -684,9 +1339,13 @@ fn extract_fenced_blocks(text: &str, tags: &[&str]) -> Vec<String> {
         match current.as_mut() {
             None if is_fence => {
                 let after = trimmed.trim_start_matches('`').trim();
-                let accepted = tags.iter().any(|t| after.eq_ignore_ascii_case(t));
-                if accepted {
-                    current = Some(String::new());
+                // 围栏信息串可能是 "cpp"、"cpp:src/x.cpp"、"cpp src/x.cpp"、"C++17"，
+                // 只要开头能对上标签就收；冒号/空格后面跟的路径作为文件名标注带进块体。
+                if fence_tag_matches(after, tags) {
+                    let prefix = fence_filename(after)
+                        .map(|name| format!("// filename={name}\n"))
+                        .unwrap_or_default();
+                    current = Some(prefix);
                 }
             }
             Some(buf) if is_fence => {
@@ -712,23 +1371,95 @@ fn extract_fenced_blocks(text: &str, tags: &[&str]) -> Vec<String> {
     blocks
 }
 
+/// 围栏信息串是否命中标签：精确相等，或 "标签 + 冒号/空格 + 附加信息"（如 cpp:src/a.cpp）。
+fn fence_tag_matches(info: &str, tags: &[&str]) -> bool {
+    let info = info.trim();
+    if info.is_empty() {
+        return tags.iter().any(|t| t.is_empty());
+    }
+    // 语言名后面允许跟 : 或空格，再接文件名 / 版本号（C++17）
+    let lang: String = info
+        .split(|c: char| c == ':' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    tags.iter().any(|t| {
+        let t: &str = *t;
+        if t.is_empty() {
+            return false;
+        }
+        if lang == t {
+            return true;
+        }
+        // cpp17 / c++17 / cxx20 这类带版本后缀的写法也算命中；css / cmake 不算
+        lang.strip_prefix(t)
+            .map(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '+'))
+            .unwrap_or(false)
+    })
+}
+
+/// 从围栏信息串里抠文件名："cpp src/math_utils.cpp" → src/math_utils.cpp
+fn fence_filename(info: &str) -> Option<String> {
+    let rest = info
+        .split_once(|c: char| c == ':' || c.is_whitespace())
+        .map(|(_, r)| r.trim())
+        .unwrap_or("");
+    if rest.is_empty() {
+        return None;
+    }
+    let candidate = rest
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c| c == '`' || c == '"' || c == '\'');
+    is_cpp_file_name(candidate).then(|| candidate.to_string())
+}
+
+/// 是否像一个 C++ 源/头文件名（用于识别 "// math_utils.cpp" 这类裸注释标注）
+fn is_cpp_file_name(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains(' ') || lower.contains('=') {
+        return false;
+    }
+    [".cpp", ".cc", ".cxx", ".c++", ".h", ".hpp", ".hxx", ".hh"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
 /// 控制台程序强制 UTF-8：
-///   1) 确保源码里有 `#include <windows.h>`
-///   2) 在 `int main()` 函数体第一行注入 `SetConsoleOutputCP(65001);`
+///   1) 源码含中文时，确保有 `#include <windows.h>` 与 `#include <cstdlib>`
+///   2) 在 `int main()` 函数体第一行注入 `system("chcp 65001 > nul");`
 ///
-/// AI 生成的 Windows 控制台程序经常忘记设置代码页，导致中文字面量在 GBK 控制台下
-/// 变成「鎵嬫満鎵撳湴榧」这种乱码。这里不依赖 AI 是否照做，落盘前统一补上。
+/// 乱码根因：源码是 UTF-8，但 Windows 控制台默认按 GBK（936）解码；
+/// `chcp 65001` 把控制台切到 UTF-8，配合编译参数 `-fexec-charset=UTF-8` 才真正闭环。
+/// 用 system 而不是 SetConsoleOutputCP：对 MinGW / 各种控制台环境最稳，AI 也更不容易写错。
 /// GUI 程序（WinMain / CreateWindow）没有控制台，跳过以免干扰。
 fn ensure_console_utf8(code: &str) -> String {
-    if code.contains("SetConsoleOutputCP") || code.contains("chcp 65001") {
+    // 唯一幂等标记就是 chcp：已有 SetConsoleOutputCP 的旧代码也统一补一条（两者都是 65001，无副作用）
+    if code.contains("chcp 65001") {
         return code.to_string();
     }
     let lower = code.to_ascii_lowercase();
     if lower.contains("winmain") || lower.contains("createwindow") {
         return code.to_string();
     }
+    // 没有中文就没有乱码风险，不往纯英文程序里塞东西
+    let has_cjk = code.chars().any(|c| {
+        matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    });
+    if !has_cjk {
+        return code.to_string();
+    }
 
-    let mut src = add_windows_include(code);
+    let src = add_windows_include(code);
+    // system() 声明在 <cstdlib>；AI 常常只写 <iostream>，漏了会直接编译失败
+    let mut src = if src.to_ascii_lowercase().contains("<cstdlib>")
+        || src.to_ascii_lowercase().contains("<stdlib.h>")
+    {
+        src
+    } else {
+        format!("#include <cstdlib>\n{src}")
+    };
 
     // 在 int main 的函数体开头注入（多文件时只有含 main 的那个文件会被改）
     let lower = src.to_ascii_lowercase();
@@ -741,9 +1472,101 @@ fn ensure_console_utf8(code: &str) -> String {
     let brace = main_pos + brace_rel;
     src.insert_str(
         brace + 1,
-        "\n    SetConsoleOutputCP(65001); // WebToExe 自动注入：控制台按 UTF-8 输出\n    SetConsoleCP(65001);        // WebToExe 自动注入：控制台按 UTF-8 读入\n",
+        "\n    system(\"chcp 65001 > nul\"); // WebToExe 自动注入：控制台切 UTF-8，消除中文乱码\n",
     );
     src
+}
+
+/// 源码里是否已有「等待用户操作」的阻塞代码（有就不必再补 pause）。
+fn has_blocking_exit(lower: &str) -> bool {
+    const HOLDS: [&str; 12] = [
+        "system(\"pause\"",
+        "system(\"pause\")",
+        "cin.get",
+        "cin.ignore",
+        "cin >>",
+        "getchar",
+        "_getch",
+        "getch(",
+        "kbhit",
+        "scanf(",
+        "getline(cin",
+        "messagebox",
+    ];
+    HOLDS.iter().any(|h| lower.contains(h))
+}
+
+/// 找到 `int main` 的函数体区间（大括号起点 / 匹配的收尾大括号，字节偏移）。
+/// 只在函数体内找 `return 0;`，避免误改 main 之后其他函数的 return。
+fn main_body_range(code: &str) -> Option<(usize, usize)> {
+    let lower = code.to_ascii_lowercase();
+    let main_pos = lower.find("int main")?;
+    let brace = main_pos + code[main_pos..].find('{')?;
+    let mut depth = 0i32;
+    for (i, ch) in code[brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((brace, brace + i));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 无头 GUI（WinMain 入口）却没有任何消息循环 → 窗口会一闪而过，直接打回让 AI 重写。
+/// 用 DialogBox / CreateDialog 自带模态循环的写法不算缺循环。
+fn gui_missing_message_loop(code: &str) -> bool {
+    let lower = code.to_ascii_lowercase();
+    if !lower.contains("winmain") {
+        return false;
+    }
+    // MessageBox / DialogBox 自带模态消息循环，不要求手写 while (GetMessage)
+    const LOOPS: [&str; 6] = [
+        "getmessage", "peekmessage", "dialogbox", "createdialog", "msgwaitformultipleobjects",
+        "messagebox",
+    ];
+    !LOOPS.iter().any(|k| lower.contains(k))
+}
+
+/// 控制台程序防秒退：main 结束前没有任何阻塞/暂停代码 → 物理补 `system("pause")`，
+/// 并在缺少 `<cstdlib>` 时补上（system 的声明所在）。
+/// 返回 Some(新代码) 表示确实注入；GUI / 已有阻塞 / 找不到 main 收尾时返回 None。
+fn ensure_no_fast_exit(code: &str) -> Option<String> {
+    let lower = code.to_ascii_lowercase();
+    // GUI 程序没有控制台，pause 毫无意义
+    if lower.contains("winmain") || lower.contains("createwindow") {
+        return None;
+    }
+    if has_blocking_exit(&lower) {
+        return None;
+    }
+    let (brace, end) = main_body_range(code)?;
+    // 只用 main 函数体范围内的最后一个 return 0;（没有就按函数体收尾补）
+    let rel = code[brace..end].to_ascii_lowercase().rfind("return 0");
+    let idx = match rel {
+        Some(p) => brace + p,
+        None => end,
+    };
+    let mut src = code.to_string();
+    let line_start = src[..idx].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let indent: String = src[line_start..idx]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    src.insert_str(
+        idx,
+        &format!("system(\"pause\"); // WebToExe 自动注入：防止控制台程序闪退\n{indent}"),
+    );
+    let lower_src = src.to_ascii_lowercase();
+    if !(lower_src.contains("<cstdlib>") || lower_src.contains("<stdlib.h>")) {
+        src = format!("#include <cstdlib>\n{src}");
+    }
+    Some(src)
 }
 
 /// C++ 源码中典型的 GBK 乱码特征。
@@ -1258,6 +2081,80 @@ fn strip_http_headers(text: &str) -> String {
     }
 }
 
+/// C++ 编译单元强特征（兼容抓取结果带 BOM、以及 `# include` 这种带空格写法）。
+/// 只要命中，就绝不能把这段代码交给 HTML 校验：纯网页不会出现 `#include` / `WinMain`。
+fn cpp_strong_marker(code: &str) -> bool {
+    let lower = code.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    let has_directive = |name: &str| {
+        lower.lines().any(|line| {
+            let Some(rest) = line.trim_start().strip_prefix('#') else {
+                return false;
+            };
+            rest.trim_start().starts_with(name)
+        })
+    };
+    has_directive("include")
+        || has_directive("pragma")
+        || lower.contains("int main(")
+        || lower.contains("int main (")
+        || lower.contains("winmain")
+        || lower.contains("std::cout")
+}
+
+/// 代码内容嗅探：不信任当前挂载的技能（技能可能残留或切错），按代码特征判断真实语言。
+///
+/// 返回 `Some("cpp" | "html" | "python")`；`None` 表示特征不明显，沿用调用方声明。
+/// 判定顺序按「强特征优先」：C++ 的 `#include` / `WinMain` 等绝不会出现在纯网页里，
+/// 所以先判 C++；再判 HTML 文档结构；最后才用 Python 关键字兜底。
+fn sniff_code_language(code: &str) -> Option<&'static str> {
+    // 抓取结果可能带 BOM：不先剥掉会让「行首 #include」判定落空
+    let lower = code.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    let line_starts = |needle: &str| {
+        lower
+            .lines()
+            .any(|line| line.trim_start().starts_with(needle))
+    };
+    // C++：编译单元特征（含 // filename=xxx.cpp 标注）
+    let cpp_file_annotation = lower.lines().take(10).any(|line| {
+        let t = line.trim_start();
+        let Some(rest) = t.strip_prefix("//") else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        ["filename=", "file=", "srcfile="].iter().any(|p| {
+            rest.strip_prefix(p)
+                .map(|name| {
+                    let n = name.trim().to_ascii_lowercase();
+                    n.ends_with(".cpp") || n.ends_with(".cc") || n.ends_with(".cxx") || n.ends_with(".h")
+                })
+                .unwrap_or(false)
+        })
+    });
+    if cpp_strong_marker(code) || cpp_file_annotation {
+        return Some("cpp");
+    }
+    // HTML：必须是真正的文档结构标签（单个 <div> 片段不算）
+    if lower.contains("<!doctype") || lower.contains("<html") || lower.contains("<body") {
+        return Some("html");
+    }
+    // Python：排除 JS/前端工程（import/from 在 React/Vue 代码里同样常见）
+    let js_like = lower.contains("=>")
+        || lower.contains("</")
+        || lower.contains("jsx")
+        || lower.contains("tsx")
+        || lower.contains("document.")
+        || lower.contains("window.");
+    if !js_like
+        && (line_starts("def ")
+            || lower.contains("print(")
+            // 纯 import 的 Python 片段：Python 几乎不用 ; 和 {，用这两个符号排除 JS/TS
+            || (line_starts("import ") && !lower.contains(';') && !lower.contains('{')))
+    {
+        return Some("python");
+    }
+    None
+}
+
 /// 未显式传 language 时的兜底：文本里出现 ```python / ```py 围栏即视为 Python。
 fn detect_python_fence(text: &str) -> bool {
     text.lines().any(|line| {
@@ -1272,6 +2169,68 @@ fn detect_python_fence(text: &str) -> bool {
 
 /// 从代码块的前 N 行里找 `// filename=xxx.cpp` 标注；
 /// 找到就移除那一行，返回 (filename, 剩余代码)
+/// 「整行就是一个文件名标注」才返回文件名；行里还有别的代码则返回 None。
+/// 支持：`// filename=src/a.cpp`、`// file: a.h`、`// src/util.cpp`、`===== src/b.cpp =====`
+fn pure_marker(line: &str) -> Option<String> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let core: &str = if t.starts_with("=====") {
+        t.trim_matches('=')
+    } else if let Some(r) = t.strip_prefix("//") {
+        r
+    } else if let Some(r) = t.strip_prefix("/*") {
+        r.trim_end_matches("*/")
+    } else if let Some(r) = t.strip_prefix('*') {
+        r
+    } else {
+        return None;
+    };
+    let core = core.trim();
+    let lower = core.to_ascii_lowercase();
+    let mut rest = core;
+    for key in ["filename", "srcfile", "filepath", "path", "file"] {
+        if lower.starts_with(key) {
+            // key 全是 ASCII，字节下标即字符边界
+            rest = core[key.len()..].trim();
+            break;
+        }
+    }
+    let rest = rest
+        .trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace())
+        .trim_matches(|c| c == '`' || c == '"' || c == '\'')
+        .trim();
+    is_cpp_file_name(rest).then(|| rest.to_string())
+}
+
+/// 按「单独一行的文件名标注」切分整段代码（忽略 ``` 围栏行）。
+/// 少于 2 个文件时返回空，调用方继续走围栏/单文件逻辑。
+fn split_by_filename_lines(code: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut current: Option<(String, Vec<&str>)> = None;
+    for line in code.lines() {
+        if line.trim().starts_with("```") {
+            continue;
+        }
+        if let Some(name) = pure_marker(line) {
+            if let Some((p, lines)) = current.take() {
+                files.push((p, lines.join("\n").trim().to_string()));
+            }
+            current = Some((name, Vec::new()));
+            continue;
+        }
+        if let Some((_, lines)) = current.as_mut() {
+            lines.push(line);
+        }
+    }
+    if let Some((p, lines)) = current.take() {
+        files.push((p, lines.join("\n").trim().to_string()));
+    }
+    files.retain(|(_, body)| !body.trim().is_empty());
+    files
+}
+
 fn split_filename_annotation(block: &str) -> (Option<String>, String) {
     let lines: Vec<&str> = block.lines().collect();
     for (i, line) in lines.iter().enumerate() {
@@ -1283,20 +2242,57 @@ fn split_filename_annotation(block: &str) -> (Option<String>, String) {
         if i > 5 {
             break;
         }
-        // 支持: // filename=xxx.cpp  // file=xxx.cpp  // srcfile=xxx.cpp
-        let patterns = ["// filename=", "// file=", "// srcfile="];
-        if let Some(rest) = patterns.iter().find_map(|p| stripped.strip_prefix(p)) {
-            let filename = rest.trim().trim_end_matches(|c| c == '`' || c == '"' || c == '\'').to_string();
-            let remaining_lines: Vec<&str> = lines.iter().skip(i + 1).copied().collect();
-            let body = remaining_lines.join("\n");
-            return (Some(filename), body);
+        if let Some(name) = filename_from_comment(stripped) {
+            let remaining: Vec<&str> = lines.iter().skip(i + 1).copied().collect();
+            let body = remaining.join("\n");
+            return (Some(name), body.trim_start_matches('\n').to_string());
         }
-        // 第一行不是空行也不是注释 → 没有标注
-        if !stripped.starts_with("//") {
+        // 第一行不是注释也不是分隔行 → 没有标注（不再往下猜，避免把正文注释误当文件名）
+        let is_comment_like = stripped.starts_with("//")
+            || stripped.starts_with("/*")
+            || stripped.starts_with('*')
+            || stripped.starts_with("=====");
+        if !is_comment_like {
             break;
         }
     }
     (None, block.to_string())
+}
+
+/// 从一行注释里抠出文件名。支持的写法（模型输出五花八门，全都得认）：
+/// `// filename=src/a.cpp`、`// file: src/a.cpp`、`// path = a.h`、
+/// `/* src/a.cpp */`、`// src/a.cpp`、`// math_utils.h`、`===== src/a.cpp =====`
+fn filename_from_comment(line: &str) -> Option<String> {
+    let s = line.trim();
+    if let Some(inner) = s.strip_prefix("=====") {
+        let name = inner.trim_matches('=').trim();
+        if is_cpp_file_name(name) {
+            return Some(name.to_string());
+        }
+    }
+    let body = s
+        .trim_start_matches("//")
+        .trim_start_matches("/*")
+        .trim_end_matches("*/")
+        .trim();
+    // key = value / key: value 形式
+    for key in ["filename", "file", "srcfile", "path", "filepath", "file name"] {
+        let lower = body.to_ascii_lowercase();
+        if !lower.starts_with(key) {
+            continue;
+        }
+        let rest = body[key.len()..].trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
+        let name = rest.trim_matches(|c| c == '`' || c == '"' || c == '\'');
+        if is_cpp_file_name(name) {
+            return Some(name.to_string());
+        }
+    }
+    // 裸文件名注释：// src/math_utils.cpp
+    let bare = body.trim_matches(|c| c == '`' || c == '"' || c == '\'');
+    if is_cpp_file_name(bare) {
+        return Some(bare.to_string());
+    }
+    None
 }
 
 fn normalize_path(raw: &str) -> String {
@@ -1949,6 +2945,287 @@ int main() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 端到端回归（真实 g++）：网关返回 main.cpp + math_utils.h + math_utils.cpp 时，
+    /// 三个文件必须全部落盘 → 递归收集到 2 个翻译单元 → 一条 g++ 命令编译成功。
+    /// 这是「多文件工程编译失败」的直接回归用例（旧实现只保留最后一个代码块，math_utils.cpp 直接丢失）。
+    #[tokio::test]
+    async fn multi_file_reply_writes_all_files_and_compiles() {
+        let dir = std::env::temp_dir().join(format!("wte_multi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let reply = "\
+这是三个文件。
+
+```cpp
+// filename=src/main.cpp
+#include <iostream>
+#include \"math_utils.h\"
+
+int main() {
+    std::cout << add(2, 3) << std::endl;
+    return 0;
+}
+```
+
+```cpp
+// filename=src/math_utils.h
+#pragma once
+int add(int a, int b);
+```
+
+```cpp
+// filename=src/math_utils.cpp
+#include \"math_utils.h\"
+int add(int a, int b) { return a + b; }
+```
+";
+        let code = crate::brain::extract_cpp(reply).expect("多文件回复应能提取");
+        let r = super::write_code(
+            dir.to_string_lossy().to_string(),
+            code,
+            Some("cpp".to_string()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(r.files.len(), 3, "三个文件都要落盘：{:?}", r.files);
+        for f in ["main.cpp", "math_utils.h", "math_utils.cpp"] {
+            assert!(dir.join("src").join(f).is_file(), "缺少 {f}");
+        }
+
+        let sources = crate::security::collect_sources(&dir);
+        assert_eq!(sources.len(), 2, "应收集到 2 个 .cpp（.h 不单独编译）");
+
+        // 真实 g++：找不到内置 MinGW（CI/别的机器）就跳过编译断言，逻辑断言已覆盖
+        let Some(gpp) = bundled_gpp() else {
+            eprintln!("[skip] 未找到内置 MinGW，跳过真实编译断言");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let out = dir.join("dist").join("multi.exe");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let mut cmd = std::process::Command::new(&gpp);
+        cmd.env("PATH", {
+            let bin = gpp.parent().unwrap();
+            let mut p = vec![bin.to_path_buf()];
+            if let Some(old) = std::env::var_os("PATH") {
+                p.extend(std::env::split_paths(&old));
+            }
+            std::env::join_paths(p).unwrap_or_default()
+        });
+        cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+        cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
+        for inc in crate::security::collect_include_dirs(&dir) {
+            cmd.arg("-I").arg(inc);
+        }
+        for s in &sources {
+            cmd.arg(s);
+        }
+        cmd.arg("-o").arg(&out).current_dir(&dir);
+        let res = cmd.output().expect("g++ 启动失败");
+        assert!(
+            res.status.success(),
+            "多文件编译必须成功，stderr=\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        assert!(out.is_file(), "必须产出 exe");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 拿真实网关回复（WTE_REPLY_FILE 指向保存的模型正文）跑完整链路：
+    /// 提取 → 落盘 → 递归收集 → 真实 g++。默认 ignore，手动触发：
+    ///   WTE_REPLY_FILE=/tmp/reply.txt cargo test --lib live_gateway_reply -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_gateway_reply_pipeline() {
+        let Ok(reply_path) = std::env::var("WTE_REPLY_FILE") else {
+            eprintln!("[skip] 未设置 WTE_REPLY_FILE");
+            return;
+        };
+        let reply = std::fs::read_to_string(&reply_path).expect("读取回复失败");
+        let dir = std::env::temp_dir().join(format!("wte_live_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let code = crate::brain::extract_cpp(&reply).expect("网关回复应能提取代码");
+        eprintln!("--- 提取结果 ---\n{code}\n---");
+
+        let r = super::write_code(
+            dir.to_string_lossy().to_string(),
+            code,
+            Some("cpp".to_string()),
+        )
+        .await
+        .unwrap();
+        let written: Vec<String> = r
+            .files
+            .iter()
+            .map(|f| f.path.replace('\\', "/"))
+            .collect();
+        eprintln!("--- 落盘文件 ---\n{}\n---", written.join("\n"));
+        assert!(written.iter().any(|p| p.ends_with("main.cpp")), "缺 main.cpp");
+        assert!(
+            written.iter().any(|p| p.ends_with("math_utils.h")),
+            "缺 math_utils.h"
+        );
+        assert!(
+            written.iter().any(|p| p.ends_with("math_utils.cpp")),
+            "缺 math_utils.cpp"
+        );
+
+        let sources = crate::security::collect_sources(&dir);
+        eprintln!(
+            "--- 编译单元 ---\n{}",
+            sources
+                .iter()
+                .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert_eq!(sources.len(), 2, "应有两个 .cpp");
+
+        let gpp = bundled_gpp().expect("未找到内置 MinGW");
+        let out = dir.join("dist").join("live.exe");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let mut cmd = std::process::Command::new(&gpp);
+        cmd.env("PATH", {
+            let mut p = vec![gpp.parent().unwrap().to_path_buf()];
+            if let Some(old) = std::env::var_os("PATH") {
+                p.extend(std::env::split_paths(&old));
+            }
+            std::env::join_paths(p).unwrap_or_default()
+        });
+        cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
+        cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
+        for inc in crate::security::collect_include_dirs(&dir) {
+            cmd.arg("-I").arg(inc);
+        }
+        for s in &sources {
+            cmd.arg(s);
+        }
+        cmd.arg("-o").arg(&out).current_dir(&dir);
+        let res = cmd.output().expect("g++ 启动失败");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        eprintln!("--- g++ stderr ---\n{stderr}\n---");
+        assert!(res.status.success(), "真实用例编译失败：\n{stderr}");
+        assert!(out.is_file(), "未产出 exe");
+        // 跑一下产物，确认输出正确
+        let run = std::process::Command::new(&out).output().expect("运行失败");
+        eprintln!(
+            "--- 运行输出 ---\n{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 内置 MinGW 的 g++.exe（用户机器上由工具链管理器安装）
+    fn bundled_gpp() -> Option<std::path::PathBuf> {
+        let base = dirs::data_dir()?.join("WebToExe").join("toolchains");
+        let entries = std::fs::read_dir(base).ok()?;
+        for e in entries.flatten() {
+            let g = e.path().join("bin").join("g++.exe");
+            if g.is_file() {
+                return Some(g);
+            }
+        }
+        None
+    }
+
+    /// 代码嗅探：不信任技能声明，纯 C++ 代码无论声明成什么语言都按 C++ 处理。
+    #[test]
+    fn sniff_language_overrides_stale_skill() {
+        let cpp = r#"
+#include <windows.h>
+int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int n) {
+    MessageBox(NULL, "hi", "demo", MB_OK);
+    return 0;
+}
+"#;
+        assert_eq!(super::sniff_code_language(cpp), Some("cpp"));
+        let html = "<!DOCTYPE html>\n<html><body>hi</body></html>";
+        assert_eq!(super::sniff_code_language(html), Some("html"));
+        let py = "import os\n\ndef main():\n    print(os.name)\n";
+        assert_eq!(super::sniff_code_language(py), Some("python"));
+        // JS 工程里的 import/=> 不能被误判成 Python
+        let js = "import React from 'react';\nconst App = () => <div />;";
+        assert_eq!(super::sniff_code_language(js), None);
+    }
+
+    /// C++ 里内嵌 HTML 字符串（例如把网页模板塞进 R"HTML(...)"）：
+    /// `#include` 仍是强特征，HTML 标记不能反过来劫持校验规则。
+    #[test]
+    fn cpp_with_embedded_html_is_still_cpp() {
+        let code = r#"
+#include <string>
+const char* page = R"HTML(<!DOCTYPE html><html><body>hi</body></html>)HTML";
+int main() { return 0; }
+"#;
+        assert_eq!(super::sniff_code_language(code), Some("cpp"));
+    }
+
+    /// 抓取结果带 BOM / `# include` 带空格：同样必须判成 C++，不能被当成 HTML。
+    #[test]
+    fn cpp_directive_with_bom_and_space() {
+        let code = "\u{feff}#  include <iostream>\nint value = 0;";
+        assert_eq!(super::sniff_code_language(code), Some("cpp"));
+    }
+
+    /// 端到端：技能残留为 H5，但网页回传的是纯 C++ —— 必须按 C++ 落盘，
+    /// 绝不能拿 HTML 完整性体检去拦截（「缺少 <html>」的假报错）。
+    #[tokio::test]
+    async fn cpp_code_written_even_when_skill_says_html() {
+        let dir = std::env::temp_dir().join(format!("wte_sniff_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let code = r#"
+#include <windows.h>
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
+    MessageBox(NULL, "hello", "demo", MB_OK);
+    return 0;
+}
+"#;
+        let r = super::write_code(
+            dir.to_string_lossy().to_string(),
+            code.to_string(),
+            Some("html".to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(dir.join("src/main.cpp").is_file(), "应按 C++ 写入 main.cpp");
+        assert!(
+            !dir.join("src/index.html").is_file(),
+            "不应误写成 index.html"
+        );
+        assert!(r.entry_path.ends_with("main.cpp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端：C++ 代码里带 `<html>` 字符串 + 技能声明 html ——
+    /// 仍必须按 C++ 落盘，绝不能让 HTML 文档标记反过来触发 HTML 完整性体检。
+    #[tokio::test]
+    async fn cpp_with_html_string_never_validated_as_html() {
+        let dir = std::env::temp_dir().join(format!("wte_sniff_html_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let code = r#"
+#include <string>
+const char* page = R"HTML(<!DOCTYPE html><html><body>hi</body></html>)HTML";
+int main() { return 0; }
+"#;
+        let r = super::write_code(
+            dir.to_string_lossy().to_string(),
+            code.to_string(),
+            Some("html".to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(dir.join("src/main.cpp").is_file(), "含 #include 必须按 C++ 落盘");
+        assert!(!dir.join("src/index.html").is_file(), "不得把 C++ 写成网页");
+        assert!(r.entry_path.ends_with("main.cpp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 端到端：Diff 未命中必须返回 DIFF_FALLBACK_FULL，且不改动原文件。
     #[tokio::test]
     async fn write_code_diff_miss_keeps_original() {
@@ -2060,28 +3337,38 @@ Server: nginx
 
     // ---------- 控制台 UTF-8 注入 ----------
 
-    /// 典型控制台程序：注入 windows.h + SetConsoleOutputCP 到 main 首行
+    /// 典型控制台程序：注入 windows.h + cstdlib + chcp 到 main 首行
     #[test]
     fn ensure_console_utf8_injects_into_plain_console_app() {
         let code = "#include <iostream>\nint main() {\n    std::cout << \"打地鼠\" << std::endl;\n    return 0;\n}\n";
         let out = super::ensure_console_utf8(code);
         assert!(out.contains("#include <windows.h>"));
+        assert!(out.contains("#include <cstdlib>"), "system() 需要 <cstdlib>");
         let main = out.find("int main").unwrap();
-        let cp = out.find("SetConsoleOutputCP(65001)").unwrap();
+        let cp = out.find("chcp 65001 > nul").unwrap();
         assert!(cp > main, "注入点必须在 main 之后");
         // 注入语句必须在函数体第一个 { 之后、其余逻辑之前
         let brace = out[main..].find('{').unwrap() + main;
         assert!(cp > brace);
         let first_stmt = out[brace + 1..].trim_start();
-        assert!(first_stmt.starts_with("SetConsoleOutputCP(65001)"), "必须是 main 第一条语句");
+        assert!(
+            first_stmt.starts_with("system(\"chcp 65001 > nul\")"),
+            "必须是 main 第一条语句"
+        );
     }
 
-    /// 已经写了 SetConsoleOutputCP 的代码不重复注入
+    /// chcp 幂等；旧的 SetConsoleOutputCP 代码也会补一条 chcp；纯英文程序不动
     #[test]
     fn ensure_console_utf8_idempotent() {
-        let code = "#include <windows.h>\nint main() {\n    SetConsoleOutputCP(65001);\n    return 0;\n}\n";
-        assert_eq!(super::ensure_console_utf8(code), code);
-        // 连续两次处理结果稳定
+        let chcp = "#include <cstdlib>\n#include <windows.h>\nint main() {\n    system(\"chcp 65001 > nul\");\n    printf(\"中文\");\n}\n";
+        assert_eq!(super::ensure_console_utf8(chcp), chcp);
+        // 旧代码只写了 SetConsoleOutputCP：仍补 chcp（两者同为 65001，无副作用）
+        let legacy = "#include <windows.h>\nint main() {\n    SetConsoleOutputCP(65001);\n    printf(\"中文\");\n}\n";
+        let out = super::ensure_console_utf8(legacy);
+        assert!(out.contains("chcp 65001 > nul"));
+        // 再处理一次结果稳定
+        assert_eq!(super::ensure_console_utf8(&out), out);
+        // 纯英文程序不动
         let once = super::ensure_console_utf8("#include <iostream>\nint main() { return 0; }\n");
         assert_eq!(super::ensure_console_utf8(&once), once);
     }
@@ -2093,7 +3380,52 @@ Server: nginx
         assert_eq!(super::ensure_console_utf8(gui), gui);
         let gui2 = "int main() { CreateWindow(L\"w\", L\"w\", 0, 0, 0, 100, 100, 0, 0, 0, 0); return 0; }";
         let out = super::ensure_console_utf8(gui2);
-        assert!(!out.contains("SetConsoleOutputCP"), "含 CreateWindow 的 GUI 程序不注入");
+        assert!(!out.contains("chcp 65001"), "含 CreateWindow 的 GUI 程序不注入");
+    }
+
+    // ---------- 控制台防秒退 / GUI 消息循环兜底 ----------
+
+    #[test]
+    fn ensure_no_fast_exit_injects_pause_before_return() {
+        let code = "#include <iostream>\nint main() {\n    std::cout << \"hi\";\n    return 0;\n}\n";
+        let out = super::ensure_no_fast_exit(code).expect("应注入 pause");
+        assert!(out.contains("#include <cstdlib>"), "必须补 system 的声明头");
+        let pause = out.find("system(\"pause\")").unwrap();
+        let ret = out.find("return 0;").unwrap();
+        assert!(pause < ret, "pause 必须在 return 0; 之前");
+    }
+
+    #[test]
+    fn ensure_no_fast_exit_is_idempotent_and_skips_blocking() {
+        let held = "int main() {\n    system(\"pause\");\n    return 0;\n}\n";
+        assert!(super::ensure_no_fast_exit(held).is_none(), "已有 pause 不再注入");
+        let cin_get = "int main() { std::cout << \"x\"; std::cin.get(); return 0; }";
+        assert!(super::ensure_no_fast_exit(cin_get).is_none(), "cin.get 已是阻塞代码");
+        let input = "int main() { int x; std::cin >> x; return 0; }";
+        assert!(super::ensure_no_fast_exit(input).is_none(), "cin >> 已是阻塞代码");
+        let gui = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { return 0; }";
+        assert!(super::ensure_no_fast_exit(gui).is_none(), "GUI 不注入 pause");
+        assert!(super::ensure_no_fast_exit("int add(int a,int b){return a+b;}").is_none(), "无 main 不注入");
+    }
+
+    #[test]
+    fn ensure_no_fast_exit_only_touches_main_body() {
+        let code = "int helper() { return 0; }\nint main() {\n    return 0;\n}\nint after() { return 0; }\n";
+        let out = super::ensure_no_fast_exit(code).expect("应注入");
+        let first_ret = out.find("int main").unwrap();
+        let pause = out.find("system(\"pause\")").unwrap();
+        assert!(pause > first_ret, "只能改 main，不能改前面的 helper");
+    }
+
+    #[test]
+    fn gui_missing_message_loop_flags_winmain_without_loop() {
+        let bad = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { CreateWindow(\"w\",\"w\",0,0,0,0,0,0,0,0,0,0); return 0; }";
+        assert!(super::gui_missing_message_loop(bad), "缺消息循环必须打回");
+        let good = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { MSG m; while (GetMessage(&m, 0, 0, 0)) { TranslateMessage(&m); DispatchMessage(&m); } return 0; }";
+        assert!(!super::gui_missing_message_loop(good), "标准消息循环通过");
+        assert!(!super::gui_missing_message_loop("int main(){return 0;}"), "控制台程序不检查");
+        let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h, 0, 0, 0); return 0; }";
+        assert!(!super::gui_missing_message_loop(dlg), "DialogBox 自带模态循环");
     }
 
     /// winsock2.h 必须排在 windows.h 之前
@@ -2297,5 +3629,252 @@ Server: nginx
     fn cpp_clean_chinese_is_accepted() {
         let code = "#include <iostream>\nint main(){ std::cout << \"手机打地鼠\"; }";
         assert!(super::cpp_mojibake_problem(code).is_none());
+    }
+
+    // ---------- MinGW 宽字符物理兜底 ----------
+
+    /// 纯净 MinGW 不开 UNICODE：SetConsoleTitle(L"…") 的 L 必须被物理删掉。
+    #[test]
+    fn sanitize_mingw_wide_drops_l_prefix() {
+        let code = "#include <windows.h>\nint main() {\n    SetConsoleTitle(L\"简易钢琴\");\n    return 0;\n}\n";
+        let (out, n) = super::sanitize_mingw_wide(code);
+        assert_eq!(n, 1);
+        assert!(out.contains("SetConsoleTitle(\"简易钢琴\")"), "{out}");
+        assert!(!out.contains("L\"简易钢琴\""), "{out}");
+        // 中文必须完好（字节级删除 L 不能破坏 UTF-8）
+        assert!(out.contains("简易钢琴"));
+    }
+
+    /// SetWindowText(L"…") 同样要删 L；但显式 .W 版本必须保留 L"字符串"。
+    #[test]
+    fn sanitize_mingw_wide_keeps_wide_suffix() {
+        let code = "SetWindowText(hwnd, L\"标题\");\nSetWindowTextW(hwnd, L\"标题\");\n";
+        let (out, n) = super::sanitize_mingw_wide(code);
+        assert_eq!(n, 1, "只应修普通版本：{out}");
+        assert!(out.contains("SetWindowText(hwnd, \"标题\")"), "{out}");
+        assert!(out.contains("SetWindowTextW(hwnd, L\"标题\")"), "{out}");
+    }
+
+    /// 显式 A 版本也接受 const char*，L 前缀必须删。
+    #[test]
+    fn sanitize_mingw_wide_drops_l_for_ansi_suffix() {
+        let code = "SetWindowTextA(hwnd, L\"标题\");\n";
+        let (out, n) = super::sanitize_mingw_wide(code);
+        assert_eq!(n, 1);
+        assert!(out.contains("SetWindowTextA(hwnd, \"标题\")"), "{out}");
+    }
+
+    /// 不含宽字符前缀的代码必须原样返回，计数为 0。
+    #[test]
+    fn sanitize_mingw_wide_untouched_clean_code() {
+        let code = "#include <iostream>\nint main() {\n    std::cout << \"hello\";\n    return 0;\n}\n";
+        let (out, n) = super::sanitize_mingw_wide(code);
+        assert_eq!(n, 0);
+        assert_eq!(out, code);
+    }
+
+    /// 多处同时命中：计数正确，全部被修。
+    #[test]
+    fn sanitize_mingw_wide_multiple_hits() {
+        let code = "SetConsoleTitle(L\"A\");\nSetConsoleTitle(L\"简易钢琴\");\nSetWindowText(h, L\"B\");\n";
+        let (out, n) = super::sanitize_mingw_wide(code);
+        assert_eq!(n, 3, "{out}");
+        assert!(!out.contains("L\""), "{out}");
+        assert!(out.contains("SetConsoleTitle(\"简易钢琴\")"), "{out}");
+    }
+
+    // ---------- 控制台 UTF-16 输出兜底（防「满屏 �」死循环） ----------
+
+    /// 实测驱动：`_setmode(_O_U16TEXT)` + `wcout` + `L""` 必须被铲成窄字符 UTF-8 输出。
+    #[test]
+    fn sanitize_console_u16_converts_wide_output() {
+        let code = concat!(
+            "#include <windows.h>\n",
+            "#include <io.h>\n",
+            "#include <fcntl.h>\n",
+            "#include <iostream>\n",
+            "int main(){\n",
+            "    _setmode(_fileno(stdout), _O_U16TEXT);\n",
+            "    std::wcout << L\"欢迎来到猜数字游戏\" << std::endl;\n",
+            "    std::wcin.get();\n",
+            "    return 0;\n",
+            "}\n",
+        );
+        let (out, n) = super::sanitize_console_u16(code);
+        assert!(n >= 3, "n={n}, out={out}");
+        assert!(!out.contains("_O_U16TEXT"), "{out}");
+        assert!(!out.contains("wcout"), "{out}");
+        assert!(!out.contains("L\""), "{out}");
+        assert!(out.contains("std::cout << \"欢迎来到猜数字游戏\""), "{out}");
+        assert!(out.contains("#include <windows.h>"), "头文件不能被误删：{out}");
+    }
+
+    /// 混用 Win32 宽字符 API 的文件必须原样保留（删 L 会直接编译失败）。
+    #[test]
+    fn sanitize_console_u16_keeps_wide_api_code() {
+        let code = concat!(
+            "int main(){\n",
+            "    _setmode(_fileno(stdout), _O_U16TEXT);\n",
+            "    SetWindowTextW(hwnd, L\"标题\");\n",
+            "    return 0;\n",
+            "}\n",
+        );
+        let (out, n) = super::sanitize_console_u16(code);
+        assert_eq!(n, 0);
+        assert_eq!(out, code);
+    }
+
+    /// 没有 UTF-16 输出的干净代码必须零改动（幂等，避免把正常程序改坏）。
+    #[test]
+    fn sanitize_console_u16_untouched_clean_code() {
+        let code = "#include <iostream>\nint main(){ std::cout << \"OK\" << std::endl; }\n";
+        let (out, n) = super::sanitize_console_u16(code);
+        assert_eq!(n, 0);
+        assert_eq!(out, code);
+    }
+
+    // ---------- Replit 式检查点快照 ----------
+
+    /// 端到端：write_code 覆盖前自动快照 → rollback 后内容还原为快照前的版本，
+    /// 且该轮及更新轮的快照目录被删除。
+    #[tokio::test]
+    async fn snapshot_then_rollback_restores_previous_content() {
+        let dir = std::env::temp_dir().join(format!("wte_snap_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let original = "// round-0\nint main() { return 0; }\n";
+        std::fs::write(dir.join("src").join("main.cpp"), original).unwrap();
+
+        // 第一轮重写：旧内容进 round-1 快照
+        let r1 = super::write_code(
+            dir.to_string_lossy().to_string(),
+            "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(r1.entry_path.ends_with("main.cpp"));
+        assert!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap().contains("round-1"));
+
+        let snaps = super::list_snapshots(dir.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert_eq!(snaps.len(), 1, "{snaps:?}");
+        assert_eq!(snaps[0].round, 1);
+        assert_eq!(snaps[0].files, vec!["src/main.cpp".to_string()]);
+        assert!(snaps[0].ts_ms > 0, "meta.json 里应有时间戳");
+        // 快照内容 = 覆盖前的原文件
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".wte-snapshots/round-1/src/main.cpp")).unwrap(),
+            original
+        );
+
+        // 第二轮重写：round-1 的内容进 round-2 快照
+        super::write_code(
+            dir.to_string_lossy().to_string(),
+            "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(super::list_snapshots(dir.to_string_lossy().to_string()).await.unwrap().len(), 2);
+
+        // 回滚到第 1 轮：文件还原为快照前的原内容
+        let restored = super::rollback_snapshot(dir.to_string_lossy().to_string(), 1)
+            .await
+            .unwrap();
+        assert_eq!(restored, vec!["src/main.cpp".to_string()]);
+        assert_eq!(std::fs::read_to_string(dir.join("src/main.cpp")).unwrap(), original);
+        // 回滚后该轮及更新轮（round-1 / round-2）全部删除
+        assert!(!dir.join(".wte-snapshots/round-1").exists());
+        assert!(!dir.join(".wte-snapshots/round-2").exists());
+        assert!(super::list_snapshots(dir.to_string_lossy().to_string())
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 清理全部快照：无快照时返回 false，目录也被移除
+        std::fs::write(dir.join("src/main.cpp"), original).unwrap();
+        super::write_code(
+            dir.to_string_lossy().to_string(),
+            "// round-3\n#include <iostream>\nint main() { std::cout << 3; return 0; }\n".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(super::clear_snapshots(dir.to_string_lossy().to_string()).await.unwrap());
+        assert!(!dir.join(".wte-snapshots").exists());
+        assert!(!super::clear_snapshots(dir.to_string_lossy().to_string()).await.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 首次写入（目标文件不存在）不建空快照：round 从第一次真正覆盖才开始计数。
+    #[tokio::test]
+    async fn snapshot_skipped_when_no_existing_files() {
+        let dir = std::env::temp_dir().join(format!("wte_snap_new_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        super::write_code(
+            dir.to_string_lossy().to_string(),
+            "#include <iostream>\nint main() { std::cout << \"first\"; return 0; }\n".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            super::list_snapshots(dir.to_string_lossy().to_string())
+                .await
+                .unwrap()
+                .is_empty(),
+            "全新工程不应产生快照"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// collect_sources 绝不能扫 .wte-snapshots（快照里的旧 .cpp 一旦进编译就是重复定义）。
+    #[test]
+    fn collect_sources_skips_snapshot_dir() {
+        let dir = std::env::temp_dir().join(format!("wte_snap_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src").join(".wte-snapshots").join("round-1").join("src")).unwrap();
+        std::fs::write(dir.join("src").join("main.cpp"), "int main() { return 0; }").unwrap();
+        std::fs::write(
+            dir.join("src").join(".wte-snapshots").join("round-1").join("src").join("main.cpp"),
+            "int main() { return 1; }",
+        )
+        .unwrap();
+        let found = crate::security::collect_sources(&dir);
+        assert_eq!(found.len(), 1, "快照目录里的 .cpp 不能参与编译：{found:?}");
+        assert!(found[0].ends_with("main.cpp"));
+        assert!(
+            !found[0].to_string_lossy().contains(".wte-snapshots"),
+            "收集结果不能含快照路径：{found:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// prune：超过 5 轮自动删最旧，只保留最近 5 轮。
+    #[test]
+    fn snapshot_prune_keeps_latest_five_rounds() {
+        let dir = std::env::temp_dir().join(format!("wte_snap_prune_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let mut expected_round = 1u32;
+        for i in 0..7u32 {
+            std::fs::write(dir.join("src/main.cpp"), format!("// v{i}")).unwrap();
+            let round = super::snapshot_files(&dir, &["src/main.cpp".to_string()])
+                .unwrap()
+                .expect("已存在文件必须产生快照");
+            assert_eq!(round, expected_round, "轮次应从 1 连续递增");
+            expected_round += 1;
+        }
+        let rounds = super::existing_rounds(&dir);
+        assert_eq!(rounds, vec![3, 4, 5, 6, 7], "只保留最近 5 轮：{rounds:?}");
+        // 保留下来的最旧一轮（round-3）内容应是第 2 次写入前的 v2
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".wte-snapshots/round-3/src/main.cpp")).unwrap(),
+            "// v2"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

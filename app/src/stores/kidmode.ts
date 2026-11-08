@@ -2,10 +2,8 @@
 // 开启后隐藏执行日志 / 代码预览等硬核面板，主界面只剩大输入框 + 游戏大厅。
 // 同时自动锁定 Win32 GUI 技能：孩子做出来的东西必须是图形窗口，绝不弹控制台黑框。
 import { defineStore } from "pinia";
-import { api } from "../api/invoke";
 import { useSkillsStore } from "./skills";
 
-const LS_KEY = "webtoexe.kidmode.enabled";
 /** 进入儿童模式前的大人技能，退出时还原 */
 const LS_PREV_SKILL = "webtoexe.kidmode.prevSkill";
 /** 儿童模式强制使用的 GUI 技能（内置技能，必定存在） */
@@ -13,7 +11,8 @@ const KID_SKILL = "cpp_gui";
 
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
-    enabled: localStorage.getItem(LS_KEY) === "1",
+    // 冷启动固定进入专业模式：不恢复上次的儿童/开发者模式
+    enabled: false,
   }),
   actions: {
     async toggle(): Promise<void> {
@@ -21,9 +20,7 @@ export const useKidmodeStore = defineStore("kidmode", {
     },
     async set(on: boolean): Promise<void> {
       this.enabled = on;
-      localStorage.setItem(LS_KEY, on ? "1" : "0");
-      // 窗口 / 任务栏图标跟着切换：儿童模式 = 粉紫魔法猫，正常模式 = 蓝色 W
-      void api.setAppIcon(on);
+      // 运行时窗口图标由 MainLayout 统一监听三模式状态后切换
       const skills = useSkillsStore();
       await skills.ensure();
       if (on) {

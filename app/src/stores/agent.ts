@@ -17,25 +17,32 @@ import {
 import { api, errMsg, type RouteResult } from "../api/invoke";
 import {
   onWebAiCode,
+  onWebAiManualCode,
   onWebAiRealEnter,
   onWebAiRealPaste,
+  onWebAiReject,
   onWebAiStatus,
   onWebAiUserPrompt,
   type WebAiCode,
+  type WebAiManualCode,
   type WebAiRealEnter,
   type WebAiRealPaste,
+  type WebAiReject,
   type WebAiStatus,
   type WebAiUserPrompt,
 } from "../api/events";
+import { governError, shrinkForHistory, wrapCompilerOutput } from "../api/govern";
 import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
+import { useDevmodeStore } from "./devmode";
+import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { useRuntimeStore } from "./runtime";
 import { useSkillsStore } from "./skills";
-import { useToastStore } from "./toast";
+import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useWebchatStore } from "./webchat";
 
 export type AgentMode = "manual" | "auto";
@@ -49,10 +56,10 @@ export type AgentPhase =
   | "failed"
   | "paused";
 
-/** 最高重试轮次：3 轮（初次需求 + 2 次报错修复），超过直接熔断 */
-const MAX_ROUNDS = 3;
+/** 最高重试轮次：4 轮（初次需求 + 3 次报错自愈），超过才熔断 */
+const MAX_ROUNDS = 4;
 /** 单次任务允许向网页发送的请求硬上限（含初次需求、报错修复、自愈重发） */
-const WEB_REQUEST_LIMIT = 3;
+const WEB_REQUEST_LIMIT = 4;
 const COOLDOWN_MIN = 15000;
 const COOLDOWN_MAX = 30000;
 const PROBE_MS = 3000;
@@ -67,6 +74,51 @@ const DEBATE_UI_KEY = "webtoexe.debate.ui";
 const PIN_SITE_KEY = "webtoexe.sites.pinned";
 /** 意图模式（开发 / 闲聊）的 localStorage 键：跨会话记住用户习惯 */
 const INTENT_KEY = "webtoexe.intent";
+
+/**
+ * 【终极环境上下文】所有「报错打回修复」类提示词（网页 AI / 副大脑 API / 审查员）
+ * 都必须以此为第一段，避免模型在纯净 MinGW 下生成 L"宽字符" 等必然编译失败的写法。
+ */
+const ENV_RULES = [
+  "【系统环境】你正在为纯净版 MinGW (g++) 编写 Windows C++ 代码。",
+  "注意：MinGW 默认不开 UNICODE 宏。",
+  '如果你使用了 SetWindowText、SetConsoleTitle 等 API，请绝对不要使用 L"宽字符"。',
+  '必须使用普通 "字符串"，或者显式调用 ...W 版本。',
+].join("");
+
+/**
+ * M2 三模式特色层（叠加在 ENV_RULES 之后，所有发给 AI 的 prompt 统一生效）：
+ * - 儿童：界面漂亮一票否决（与 cpp_gui 技能的视觉质量下限层双保险）
+ * - 专业：UI 与编译均衡交付
+ * - 开发者：代码优先（devmode 有自己的完整 CONSTRAINT，这里是兜底）
+ */
+function modeRules(): string {
+  if (useKidmodeStore().enabled) {
+    return [
+      "【儿童模式：界面漂亮优先】这是给孩子用的软件，好看是一票否决项：",
+      "界面必须柔和配色（浅色背景 RGB(248,250,252) + 活力蓝紫 RGB(88,101,242) 主按钮白字）、",
+      "统一微软雅黑字体（CreateFont + WM_SETFONT 绑定每个控件）、控件间距 ≥12px、四周边距 ≥20px、",
+      "文案全用友好口语和表情符号（如「开始 🎮」「你赢了 🎉」）；",
+      "宁可功能简单一点，也绝不做灰扑扑的默认样式窗口。",
+    ].join("");
+  }
+  if (useDevmodeStore().enabled) {
+    return [
+      "【开发者模式：代码优先】功能正确 > 编译通过 > 性能 > 界面观感：",
+      "界面用最朴素的 Win32 标准控件，把代码预算全花在算法与功能上；",
+      "注释只写在真正难懂的地方，优先 C++17 现代写法（auto / 结构化绑定 / algorithm）。",
+    ].join("");
+  }
+  return [
+    "【专业模式：均衡交付】代码质量与界面观感并重：功能正确、结构清晰（适度拆函数），",
+    "界面整洁规范（统一字体、合理间距、克制配色），不过度打磨也不裸奔。",
+  ].join("");
+}
+
+/** 环境约束 + 模式特色层的完整前缀（发给 AI 的 prompt 头部统一用它） */
+function envRules(): string {
+  return `${ENV_RULES}\n${modeRules()}`;
+}
 
 /** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
 let forceCaptureResolver: ((ok: boolean) => void) | null = null;
@@ -138,6 +190,41 @@ const FLATTEN_PROMPT = [
   "```",
 ].join("\n");
 const FLATTEN_PROMPT_SUFFIX = "```";
+
+/** 纯净环境不支持的第三方图形库特征（命中即拦截，不落盘、不编译） */
+const FORBIDDEN_ENV_LIBS: Array<{ name: string; re: RegExp }> = [
+  {
+    name: "OpenGL/GLUT",
+    re: /<GL\/|<glut\/|#include\s*<GL\/|\bglut(?:Init|MainLoop|CreateWindow|DisplayFunc|PostRedisplay|SwapBuffers)\b|\b(?:glBegin|glEnd|glClear|glVertex3?f)\s*\(/i,
+  },
+  {
+    name: "SDL",
+    re: /<SDL(?:\.h|\/)|#include\s*<SDL|\bSDL_(?:Init|CreateWindow|PollEvent|RenderPresent)\b/i,
+  },
+  {
+    name: "SFML",
+    re: /<SFML\/|#include\s*<SFML|\bsf::(?:RenderWindow|CircleShape|RectangleShape|Sprite|Event|Clock)\b/i,
+  },
+  {
+    name: "GLEW/GLFW",
+    re: /<GL\/glew\.h>|<GL\/glfw|<GLFW\/|\b(?:glewInit|glfwInit|glfwCreateWindow)\b/i,
+  },
+];
+
+/** 扫描代码里的第三方图形库特征；命中返回库名，合规返回 null */
+function detectForbiddenGraphics(code: string): string | null {
+  for (const f of FORBIDDEN_ENV_LIBS) {
+    if (f.re.test(code)) return f.name;
+  }
+  return null;
+}
+
+/** write_code 落盘失败里值得反馈网页 AI 重写的错误（Linux 专有库 / 乱码 / 未产生源码） */
+function isRewriteWorthyWriteError(msg: string): boolean {
+  return /Linux\/macOS 专属库|Linux 专有|unistd\.h|pthread|POSIX|编码乱码|已拒绝写入|未检测到源码|未在 src\/ 下|PROJECT_NO_SOURCE|LINUX_ONLY|CODE_MOJIBAKE|未返回任何源码文件|未产生任何源码/i.test(
+    msg,
+  );
+}
 
 /** 检测代码是否为 React/Vue/Vite 这类超纲工程（无法本地编译），触发降维重构 */
 function detectHyperComplexCode(code: string, currentSkill: string): boolean {
@@ -355,7 +442,7 @@ const ENV_LOCK = [
   "【极其重要：运行环境铁律】你当前正在为 Windows 10/11 系统编写代码（编译环境 MinGW-w64 / g++ 13.2.0）。必须严格遵守：",
   "1. 绝对禁止使用任何 Linux 或 macOS 特有的 API 与头文件（如 <unistd.h>、<sys/select.h>、<sys/types.h>、<pthread.h>、<arpa/inet.h>、<dlfcn.h>、<termios.h>）。",
   "2. 绝对禁止使用 ANSI 转义符（\\033[、\\x1b[）来清屏或变色 —— Windows 控制台不解析，只会打印成「←[2J」乱码。需要清屏请使用 system(\"cls\")。",
-  "3. 只要涉及控制台中文输出，必须在 int main() 第一行手写 SetConsoleOutputCP(65001); 并在文件顶部 #include <windows.h>。",
+  "3. 只要涉及控制台中文输出，必须在 int main() 第一行手写 system(\"chcp 65001 > nul\"); 并在文件顶部 #include <windows.h> 与 #include <cstdlib>。",
   "4. 只使用标准 C++ 与 Windows 原生 API，确保代码能在 Windows 的 MinGW 环境下直接编译运行；禁止依赖跨平台宏（#ifdef __linux__、#ifdef __APPLE__ 等）。",
   "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
 ].join("\n");
@@ -624,13 +711,15 @@ const NO_CODE_PROMPT = "错误：你没有输出代码块。请严格按照要�
 /** 多智体辩论回传模板：审查员意见 + 原始报错，要求主脑参考后重写 */
 function debatePrompt(advice: string, error: string, round: number, max: number): string {
   return [
+    envRules(),
     `【第 ${round}/${max} 轮圆桌辩论】审查员检查了你的代码和报错，认为问题在这里：`,
     advice,
     "",
     "【原始报错】",
     error,
     "",
-    "请参考审查员的意见修正（不要推倒重来、不要忽略审查意见），修正后重新输出完整的 ```cpp 代码块。",
+    "请参考审查员的意见修正（不要推倒重来、不要忽略审查意见）。",
+    "按【错误分析】【修复方案】两段说明后，再输出完整的 ```cpp 代码块。",
   ].join("\n");
 }
 
@@ -649,12 +738,17 @@ function failurePrompt(detail: string): string {
   const tail = internalError
     ? "请简化系统 API 调用方式（减少一次调用的系统库数量、避免复杂宏拼接），修复后重新输出完整的 ```cpp 代码块。"
     : "请仔细分析原因，修复代码后重新输出完整的 ```cpp 代码块。注意必须遵守工程铁律。";
-  // 强制反思机制（先想再写）：要求 AI 先输出【分析】再输出【修复】，避免无头苍蝇式改错
+  // 探针判定乱码时的极端兜底：大模型偶尔不听话，最省事的解法是全英文输出
+  const garbledFallback = detail.includes("PROBE_GARBLED")
+    ? "【极端模式 · 乱码兜底】你的代码在 Windows 控制台出现了严重乱码。如果改完仍有乱码，请立刻把所有中文提示语、游戏界面、输出文字全部替换为纯英文（如 Welcome to the game），绝对不要出现任何一个中文字符——全英文输出可以从根本上消除编码乱码。"
+    : "";
+  // 强制「先分析再出码」：逼 AI 理清根因与改法，而不是盲目瞎猜
   const reflection = [
-    "【输出格式强制要求】",
-    "你必须严格按以下两段输出，缺一不可：",
-    "1. 先用一行 【分析】 开头，简要说明刚才的代码为什么会报错（根因是什么）。",
-    "2. 再用一行 【修复】 开头，然后立刻输出完整的 ```cpp 代码块（整份源码，不要只贴改动片段）。",
+    "【输出格式强制要求（先分析后出码）】",
+    "你必须严格按以下三段顺序输出，缺一不可：",
+    "1. 【错误分析】说明这份代码为什么会编译失败（根因是什么，结合报错行）。",
+    "2. 【修复方案】说明你具体改了什么、为什么这样改。",
+    "3. 紧接着输出完整的 ```cpp 代码块（整份源码，不要只贴改动片段）。",
     "如果你两次输出的代码触发了完全相同的编译错误，平台会判定你「罢工」并呼叫内部专家接管。",
   ].join("\n");
   // 角色闭环（借鉴 Cursor 修 Bug 循环：身份 + 代码 + 报错 + 规则一起回传）：
@@ -671,7 +765,10 @@ function failurePrompt(detail: string): string {
       (info.workflow ? `请对照工作流 SOP「${info.workflow}」定位出错的步骤，` : "") +
       "修正后重新输出完整代码。"
     : "";
-  return [identity, prefix, detail, reflection, tail, roleReminder].filter(Boolean).join("\n");
+  // ENV_RULES 永远放在 Prompt 最前面：模型先看到环境约束，再看报错
+  return [envRules(), identity, prefix, detail, garbledFallback, reflection, tail, roleReminder]
+    .filter(Boolean)
+    .join("\n");
 }
 
 let unlisteners: Array<() => void> = [];
@@ -756,8 +853,32 @@ export const useAgentStore = defineStore("agent", {
     lastErrorSignature: "",
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
+    /**
+     * 失败历史（报错 + 当时的代码快照，最多保留 3 条）：
+     * 专家救场时把前两次失败一起打包回传，避免 AI 重复同样的错误改法。
+     */
+    failHistory: [] as Array<{ error: string; code: string }>,
+    /** 连续「第三方图形库」打回次数：已打回 2 次仍违规 → 熔断停止自动循环 */
+    envRejectCount: 0,
+    /** 环境约束熔断后置位，避免重复弹窗/重复打回 */
+    envRejectBlocked: false,
+    /** 正在等待桥接回报打回结果（防止同一条违规代码重复注入） */
+    envRejectBusy: false,
+    /** 打回结果等待超时兜底定时器 */
+    envRejectTimer: null as ReturnType<typeof setTimeout> | null,
+    /**
+     * 未托管（或项目目录未选定）时抓到的网页代码。
+     * 目录选定后必须直接补编译，否则托管会一直等一个永远不会再来的新代码事件。
+     */
+    pendingWebCode: "",
+    /** begin() 重入保护：autocreate / 代码事件可能同时触发接管 */
+    beginning: false,
     /** 本任务是否已用过 API 专家救场（每个任务最多救场 1 次，避免 API 死循环） */
     rescueUsed: false,
+    /** 连续「网页没抓到代码块」的轮数：满 2 轮直接降级到备用 API，不再干等网页 */
+    noCodeRounds: 0,
+    /** 探针连续判定乱码的轮数：连续 3 次（即重试 2 轮仍没修好）就直接放行，不再无限回传 */
+    garbledRounds: 0,
     /** 任务队列：待发需求（队首为下一个要执行的），非空表示队列模式进行中 */
     queue: [] as string[],
     /** 队列任务总数（queue 清空后归零） */
@@ -791,10 +912,12 @@ export const useAgentStore = defineStore("agent", {
       );
       unlisteners = await Promise.all([
         onWebAiCode((p) => this.onCode(p)),
+        onWebAiManualCode((p) => this.onManualCode(p)),
         onWebAiStatus((p) => this.onStatus(p)),
         onWebAiUserPrompt((p) => this.onUserPrompt(p)),
         onWebAiRealPaste((p) => this.onRealPaste(p)),
         onWebAiRealEnter((p) => this.onRealEnterRequest(p)),
+        onWebAiReject((p) => this.onRejectEvent(p)),
       ]);
     },
     unbind() {
@@ -808,6 +931,8 @@ export const useAgentStore = defineStore("agent", {
     async onUserPrompt(p: WebAiUserPrompt) {
       const text = (p.text ?? "").trim();
       if (!text) return;
+      // 🚀 开发者模式物理隔离：网页需求事件一律忽略（所有请求只走外脑网关）
+      if (useDevmodeStore().enabled) return;
       // 闲聊模式：网页侧提问就是纯聊天（气泡由对话 store 负责），
       // 绝不能进托管/需求流程，更不能弹项目目录选择框
       if (this.intentMode === "chat") return;
@@ -818,13 +943,30 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       log.push("USER", `需求：${text}`);
+      // 新需求开始：上一轮未编译的抓取快照已过期，丢弃，避免误编译旧代码
+      this.pendingWebCode = "";
       if (p.seq) this.acceptSeq = p.seq;
       this.originalRequirement = text;
+      this.noCodeRounds = 0;
+      this.garbledRounds = 0;
       this.modelId = useWebchatStore().currentSite || "";
 
       if (this.mode === "auto" && useBuildStore().busy) {
         log.push("SYS", "构建进行中：请等本轮结束后再发送新需求", "warn");
         return;
+      }
+      // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
+      {
+        const project = useProjectStore();
+        const done =
+          this.phase === "success" || useBuildStore().stage === "done";
+        if (project.root && project.autoCreated && done) {
+          const ok = await project.ensureAuto(text, true);
+          if (!ok) {
+            log.push("SYS", "自动创建项目目录失败，请点左侧「切换项目」手动选择", "err");
+            return;
+          }
+        }
       }
       await this.begin();
     },
@@ -905,16 +1047,14 @@ export const useAgentStore = defineStore("agent", {
       this.stopTimers();
 
       if (!project.root) {
-        // 强制弹原生目录选择对话框：没地方存代码就绝对不能走路由/托管
-        log.push("SYS", "未选择项目目录，正在弹出选择对话框…", "warn");
-        await project.pick();
-        if (!project.root) {
-          const msg = "已取消选择项目目录，本次需求已中止。请先选目录再发送";
+        // 全自动静默建项目：不弹系统对话框，直接在默认工作区按需求词 + 时间戳建目录
+        const ok = await project.ensureAuto(this.originalRequirement || "");
+        if (!ok) {
+          const msg = "自动创建项目目录失败，请点左侧「切换项目」手动选择目录";
           log.push("SYS", msg, "err");
           this.status = msg;
           return false;
         }
-        log.push("SYS", `已选择项目目录：${project.root}`, "ok");
       }
       if ((await project.validate()) === "unusable") {
         const msg = `项目目录不可用：${project.errors[0] ?? "请重新选择项目目录"}`;
@@ -927,12 +1067,39 @@ export const useAgentStore = defineStore("agent", {
 
     /** 进入托管等待：需求已经由用户在网页里发出，平台只负责收码与后续闭环 */
     async begin() {
-      if (!(await this.prepare())) return;
-      this.webRequests = 0; // 用户手动提问：新的任务预算
-      await this.arm(
-        "已捕获网页需求，等待生成代码…",
-        "需求已发送至网页，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）",
-      );
+      // 闲聊模式彻底熔断：不建目录、不接管、不进入编译流水线
+      if (this.intentMode === "chat") return;
+      // 重入保护：自动建目录期间 begin 会被 onCode 再次触发，这里只允许一轮
+      if (this.beginning) return;
+      this.beginning = true;
+      try {
+        if (!(await this.prepare())) return;
+        this.webRequests = 0; // 用户手动提问：新的任务预算
+        await this.arm(
+          "已捕获网页需求，等待生成代码…",
+          "需求已发送至网页，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）",
+        );
+        // 自动建目录 / 选目录期间网页可能已经把代码生成完并回传：
+        // 此时必须直接把这份代码送进编译流水线，否则托管会一直干等一个
+        // 永远不会再来的新 web-ai-code 事件（表现为「开始接管后就不动了」）
+        const pending = this.pendingWebCode;
+        if (pending && this.phase === "waiting" && !useBuildStore().busy) {
+          useLogStore().push(
+            "AGENT",
+            "检测到自动建目录期间已抓取网页代码，直接进入编译流水线（无需等待新生成）",
+            "ok",
+          );
+          this.phase = "compiling";
+          this.extracting = true;
+          try {
+            await this.applyCode(pending);
+          } finally {
+            this.extracting = false;
+          }
+        }
+      } finally {
+        this.beginning = false;
+      }
     },
 
     /** 切到托管状态（需求已确认发出，等待网页输出），并幂等贴靠网页 */
@@ -954,6 +1121,14 @@ export const useAgentStore = defineStore("agent", {
       this.preReviewRounds = 0;
       this.lastErrorSignature = "";
       this.compileFailCount = 0;
+      this.failHistory = [];
+      this.envRejectCount = 0;
+      this.envRejectBlocked = false;
+      this.envRejectBusy = false;
+      if (this.envRejectTimer) {
+        clearTimeout(this.envRejectTimer);
+        this.envRejectTimer = null;
+      }
       this.rescueUsed = false;
       this.status = status;
       useLogStore().push("SYS", note);
@@ -1056,14 +1231,33 @@ export const useAgentStore = defineStore("agent", {
       const text = requirement.trim();
       if (!text) return false;
       const log = useLogStore();
+      // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
+      if (useDevmodeStore().enabled) {
+        void useDevmodeStore().generate(text);
+        return true;
+      }
       // 闲聊模式不占用开发流水线：即使有编译任务在跑也允许继续聊
       const chatMode = this.intentMode === "chat";
       if (!chatMode && (this.mode === "auto" || useBuildStore().busy)) {
         log.push("SYS", "当前有任务进行中：请等本轮结束后再下发新需求", "warn");
         return false;
       }
-      // 闲聊模式 或 没有项目目录 = 纯聊天链路：不选目录、不包代码协议、不写盘、不编译
-      const chatOnly = chatMode || !useProjectStore().root;
+      // 闲聊模式 = 纯聊天链路：不选目录、不包代码协议、不写盘、不编译
+      const chatOnly = chatMode;
+      // 开发模式：没目录就静默建；已有「平台自动建的项目」时新需求另开新项目——
+      // 绝不复用旧目录，否则新游戏会沿用旧项目名、旧 exe 残留还会被当成新产物运行
+      if (!chatMode) {
+        const project = useProjectStore();
+        // 上一轮已经成功（游戏已产出）→ 这次是全新需求，另开项目；失败重试则留在原项目
+        const needNew =
+          project.autoCreated &&
+          (this.phase === "success" || useBuildStore().stage === "done");
+        const ok = await project.ensureAuto(text, needNew);
+        if (!ok) {
+          log.push("SYS", "自动创建项目目录失败，请点左侧「切换项目」手动选择", "err");
+          return false;
+        }
+      }
       // 开发模式下检测到纯闲聊：提示建议切换，但尊重用户选择照常执行
       if (!chatMode && isChitchat(text)) {
         log.push("SYS", "检测到您在闲聊，建议切换到【闲聊模式】哦~", "warn");
@@ -1077,6 +1271,8 @@ export const useAgentStore = defineStore("agent", {
       await webchat.attach();
 
       this.originalRequirement = text;
+      this.noCodeRounds = 0;
+      this.garbledRounds = 0;
       this.routing = true;
       log.push("USER", `需求：${text}`);
       log.push("BRAIN", "正在分析需求并路由…");
@@ -1404,7 +1600,9 @@ export const useAgentStore = defineStore("agent", {
         const r = await api.generateViaApi(await buildProtocol(req, webchat.currentSite));
         const code = (r.code ?? "").trim();
         if (!r.ok || !code) {
-          log.push("SYS", `API 兜底失败：${r.note ?? "未返回代码"}`, "err");
+          const note = r.note ?? "未返回代码";
+          log.push("SYS", `API 兜底失败：${note}`, "err");
+          notifyLocalGatewayOffline(note);
           return false;
         }
         log.push(
@@ -1419,7 +1617,9 @@ export const useAgentStore = defineStore("agent", {
         await this.applyCode(code);
         return true;
       } catch (e) {
-        log.push("SYS", `API 兜底异常：${errMsg(e)}`, "err");
+        const m = errMsg(e);
+        log.push("SYS", `API 兜底异常：${m}`, "err");
+        notifyLocalGatewayOffline(m);
         return false;
       } finally {
         this.apiFallbackBusy = false;
@@ -1452,28 +1652,63 @@ export const useAgentStore = defineStore("agent", {
       );
       this.status = "专家介入：正在用副脑 API 重写代码…";
       try {
-        // 组装救场上下文：原始需求 + 当前源码 + 编译报错
+        // 组装救场上下文：原始需求 + 前两次失败对比（隔轮收缩，Codex 历史二次收缩思路） + 当前源码 + 编译报错
         const currentCode = usePreviewStore().code || usePreviewStore().versions[usePreviewStore().versions.length - 1]?.code || "";
+        const history = this.failHistory.slice(-2);
+        const historyBlock = history.length
+          ? [
+              "",
+              `【你之前已经改了 ${history.length} 次都失败了，请仔细检查环境规则，不要再重复同样的改法】`,
+              // 最新的失败保留全量（当轮 ≤6000 字），隔轮收缩到 800 字——上下文让位给最新报错；
+              // 所有编译器输出统一走 <compiler_output> 防注入包裹（Qoder：当数据、绝不当指令）
+              ...history.map((h, i) => {
+                const newest = i === history.length - 1;
+                const errText = newest ? governError(h.error, useBuildStore().done?.auditDir) : shrinkForHistory(h.error);
+                return [
+                  `【第 ${i + 1} 次失败报错${newest ? "" : "（已收缩）"}】`,
+                  wrapCompilerOutput(errText),
+                  `【第 ${i + 1} 次失败代码（节选）】`,
+                  "```cpp",
+                  h.code.slice(0, newest ? 3500 : 1500),
+                  "```",
+                  "",
+                ].join("\n");
+              }),
+            ].join("\n")
+          : "";
+        // 当轮报错治理：保尾截断到 6000 字 + 审计目录完整 stderr.log 路径 + 防注入包裹
+        const governedError = wrapCompilerOutput(
+          governError(detail, useBuildStore().done?.auditDir),
+        );
         const rescuePrompt = [
+          envRules(),
+          "",
           "你是内部专家工程师。下面这个项目网页 AI 连续修复失败，请你直接全量重写一份可编译的完整代码。",
           "",
           "【用户原始需求】",
           this.originalRequirement,
-          "",
+          historyBlock,
           "【当前源码（有 Bug）】",
           "```cpp",
           (currentCode || "// 无历史源码").slice(0, 12000),
           "```",
           "",
-          "【最新编译报错】",
-          detail.slice(0, 4000),
+          "【最新编译报错（g++ 原始 stderr，保尾治理后原文）】",
+          governedError,
           "",
-          "请直接输出修复后的完整 ```cpp 代码块（整份源码，不要解释，不要只贴片段）。",
-        ].join("\n");
+          "【输出格式强制要求（先分析后出码）】",
+          "1. 【错误分析】说明根因（结合环境规则与报错行）。",
+          "2. 【修复方案】说明你具体改了什么、为什么这样改。",
+          "3. 紧接着输出修复后的完整 ```cpp 代码块（整份源码，不要只贴片段）。",
+        ]
+          .filter(Boolean)
+          .join("\n");
         const r = await api.generateViaApi(await buildProtocol(rescuePrompt, webchat.currentSite));
         const code = (r.code ?? "").trim();
         if (!r.ok || !code) {
-          log.push("AGENT", `专家介入失败：${r.note ?? "未返回代码"}`, "err");
+          const note = r.note ?? "未返回代码";
+          log.push("AGENT", `专家介入失败：${note}`, "err");
+          notifyLocalGatewayOffline(note);
           return false;
         }
         log.push(
@@ -1488,7 +1723,9 @@ export const useAgentStore = defineStore("agent", {
         await this.applyCode(code);
         return true;
       } catch (e) {
-        log.push("AGENT", `专家介入异常：${errMsg(e)}`, "err");
+        const m = errMsg(e);
+        log.push("AGENT", `专家介入异常：${m}`, "err");
+        notifyLocalGatewayOffline(m);
         return false;
       } finally {
         this.apiFallbackBusy = false;
@@ -1639,10 +1876,13 @@ export const useAgentStore = defineStore("agent", {
 
     /** 网页注入脚本回传代码 */
     onCode(p: WebAiCode) {
+      // 🚀 开发者模式物理隔离：绝不触发任何网页桥接逻辑（必须是第一行）
+      if (useDevmodeStore().enabled) return;
+      // 闲聊模式彻底熔断：不抓码、不建目录、不写文件、不编译（必须是第一行，绝不后置）
+      if (this.intentMode === "chat") return;
+      this.noCodeRounds = 0; // 抓到代码：连续空抓计数清零
       const log = useLogStore();
       const preview = usePreviewStore();
-      // 闲聊模式：永不收码——普通聊天回复被误判成代码会弹目录选择框打扰用户
-      if (this.intentMode === "chat") return;
 
       // 【强制派发渲染】抓到代码的第一件事：立刻推送到中栏 CodePreview，
       // 不等写盘 / 不等编译、也不受之前「发送未确认」状态影响，
@@ -1680,20 +1920,22 @@ export const useAgentStore = defineStore("agent", {
         );
       }
       if (this.mode !== "auto") {
+        // 记住这份快照：项目目录 / 托管就绪后自动补编译（否则托管会一直等新事件）
+        this.pendingWebCode = p.code;
         // 托管未运行：代码不自动写盘，但已放进右侧代码区，用户可人工查看/手动构建
         log.push("WEB", `收到网页代码（${(p.bytes / 1024).toFixed(1)} KB）已放入预览；未在托管中，未自动编译`, "warn");
         const project = useProjectStore();
         if (!project.root) {
-          // 抓到代码却没有项目目录：不能静默，直接把用户引导到系统目录选择框
-          log.push("SYS", "收到代码，请先选择要保存和编译的项目目录", "warn");
-          this.status = "已收到网页代码：请先选择项目目录";
-          void project.pick().then(() => {
-            if (project.root) {
-              log.push("SYS", `已选择项目目录：${project.root}，可点「开始构建」或重新发送需求`, "ok");
-              this.status = "待命：选择目录完成，可开始构建";
-            } else {
-              log.push("SYS", "已取消选择目录：代码仍保留在右侧代码区中", "warn");
+          // 抓到代码却没有项目目录：全自动静默建项目（不弹系统对话框），建完直接接管编译
+          log.push("SYS", "收到代码，未选择目录：正在自动创建项目目录…", "warn");
+          this.status = "已收到网页代码：正在自动创建项目目录…";
+          void project.ensureAuto(this.originalRequirement || "").then((ok) => {
+            if (!ok) {
+              log.push("SYS", "自动创建项目目录失败，请点左侧「切换项目」手动选择", "err");
+              return;
             }
+            // 目录就绪：直接接管并编译这份已抓取的代码（begin 内部会消费 pendingWebCode）
+            void this.begin();
           });
         } else {
           this.status = `已收到网页代码（${p.bytes} B）：已放入预览，未自动编译`;
@@ -1763,6 +2005,35 @@ export const useAgentStore = defineStore("agent", {
           this.extracting = false;
         }
       })();
+    },
+
+    /**
+     * 手动复制通道（与自动抓取互不干扰）：
+     * 用户在网页里点了某个代码块的「复制」，代表明确指定了这一段。
+     * 立刻暂停自动循环（桥接侧也同步熔断本轮抓取），覆盖右侧代码区，
+     * 但绝不自动编译——等用户确认后手动点「💾 保存并编译」。
+     */
+    onManualCode(p: WebAiManualCode) {
+      // 🚀 开发者模式物理隔离：手动复制事件同样绝不进入 RPA 流水线
+      if (useDevmodeStore().enabled) return;
+      // 闲聊模式彻底熔断：不抓码、不建目录、不写文件、不编译（第一行）
+      if (this.intentMode === "chat") return;
+      const log = useLogStore();
+      const preview = usePreviewStore();
+      const code = String(p.code ?? "").replace(/\r\n/g, "\n");
+      if (!code.trim()) return;
+
+      this.pause();
+      // 手动复制的代码同样先做环境扫描：违规图形库不落盘、不编译，直接打回网页
+      const forbidden = detectForbiddenGraphics(code);
+      if (forbidden) {
+        void this.interceptForbiddenEnv(code, forbidden);
+        return;
+      }
+      preview.set(code, "手动复制的代码片段");
+      this.status = "已捕获手动复制的代码片段：确认后点「💾 保存并编译」";
+      log.push("WEB", "[RPA] 检测到用户点击了网页【复制】，已自动同步该代码块至右侧。", "ok");
+      log.push("SYS", "已暂停自动循环：请确认代码后手动点击「💾 保存并编译」", "warn");
     },
 
     /** 等旧构建退出流水线：有旧任务先终止，最多等 ms 毫秒，避免「旧产物占线挡住新代码」 */
@@ -2030,8 +2301,22 @@ export const useAgentStore = defineStore("agent", {
     },
 
     async applyCode(code: string) {
+      // 闲聊模式彻底熔断：任何来源的代码都不落盘、不编译
+      if (this.intentMode === "chat") return;
       const log = useLogStore();
       const skills = useSkillsStore();
+      // 代码已进入流水线：清空「等目录后补编译」的快照，避免重复消费
+      this.pendingWebCode = "";
+      // --- 路线零：环境硬拦截（不落盘、不编译） ---
+      // 纯净环境没有 OpenGL/SDL/SFML 等第三方图形库：命中即打回网页要求 AI 重写
+      const forbidden = detectForbiddenGraphics(code);
+      if (forbidden) {
+        await this.interceptForbiddenEnv(code, forbidden);
+        return;
+      }
+      // 合规版本到达：连续违规打回计数归零
+      this.envRejectCount = 0;
+      this.envRejectBlocked = false;
       // --- 路线一：超纲工程自动降维 ---
       // React/Vue/Vite 等前端工程化代码无法在本地编译，触发副脑重构为 CDN 单文件 HTML
       if (detectHyperComplexCode(code, skills.current)) {
@@ -2097,8 +2382,155 @@ export const useAgentStore = defineStore("agent", {
         this.phase = "waiting";
         return;
       }
+      // 落盘被后端安检机拒绝（Linux 专有库 / 编码乱码 / 未产生源码）：
+      // 绝不直接判负，立刻把后端的原始原因反馈网页 AI 要求重写
+      if (isRewriteWorthyWriteError(msg)) {
+        await this.onWriteRejected(code, msg);
+        return;
+      }
       useLogStore().push("SYS", `写入失败：${msg}`, "err");
       this.stop("failed", `自动托管已停止：${msg}`);
+    },
+
+    /** 环境扫描：返回命中的第三方图形库名（合规返回 null），供手动保存前预检 */
+    scanForbiddenEnv(code: string): string | null {
+      return detectForbiddenGraphics(code);
+    },
+
+    /**
+     * 统一「打回网页要求重写」通道：熔断 / 防抖 / 安全注入 / 超时兜底。
+     * force=true 表示用户手动点了「强制请求 AI 重写」：清空熔断计数，重新给网页 AI 机会。
+     * 返回 true 表示本次代码已被拦截（调用方应立即 return）。
+     */
+    async rejectToWeb(prompt: string, label: string, force = false): Promise<boolean> {
+      const log = useLogStore();
+      if (force) {
+        this.envRejectCount = 0;
+        this.envRejectBlocked = false;
+      } else if (this.envRejectCount >= 2) {
+        // 熔断保护：已经给过 2 次重写机会仍然违规
+        if (!this.envRejectBlocked) {
+          this.envRejectBlocked = true;
+          const msg = "❌ 网页 AI 无法遵守环境约束，请手动要求它使用 Win32 API 或更换模型。";
+          log.push("AGENT", msg, "err");
+          useToastStore().push(msg, 8000);
+          this.stop("failed", msg);
+        }
+        return true;
+      }
+      // 防抖：上一条打回指令还在发送/等待中，不重复轰炸网页输入框
+      if (this.envRejectBusy) {
+        log.push("AGENT", "⚠ 上一条纠错指令仍在发送/等待中，本次违规代码已跳过重复打回", "warn");
+        return true;
+      }
+      this.status = `已拦截（${label}），正在打回网页要求 AI 重写…`;
+      this.phase = "waiting";
+      this.acceptSeq = 0; // 打回后网页重新生成，放开 seq 校验
+      this.envRejectBusy = true;
+      try {
+        const r = await api.execWebviewScript(
+          `window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendCorrection && window.__WTE_BRIDGE__.sendCorrection(${JSON.stringify(prompt)});`,
+        );
+        if (!r.ok) throw new Error(r.error || "网页未挂载或脚本注入失败");
+      } catch (e) {
+        this.envRejectBusy = false;
+        log.push("AGENT", `⚠ 自动打回失败：${errMsg(e)}，已暂停托管，请手动发送纠错指令`, "warn");
+        this.pause();
+        return true;
+      }
+      // 安全注入已一分为二：真实结果由桥接的 web-ai-reject 事件回传（sent / blocked）。
+      // 这里只做 8 秒无回音的兜底，避免桥接异常时 envRejectBusy 永久卡死。
+      this.envRejectTimer = setTimeout(() => {
+        if (!this.envRejectBusy) return;
+        this.envRejectBusy = false;
+        this.envRejectTimer = null;
+        log.push("AGENT", "⚠ 打回指令发送超时（8 秒无回音），请手动检查网页输入框", "warn");
+      }, 8000);
+      return true;
+    },
+
+    /**
+     * 命中第三方图形库：不落盘、不编译，构造环境约束提示词打回网页要求 AI 重写。
+     * 熔断：连续打回 2 次仍违规 → 停止自动循环并提示换模型 / 改用 Win32 API。
+     */
+    async interceptForbiddenEnv(code: string, lib: string): Promise<boolean> {
+      const log = useLogStore();
+      log.push(
+        "AGENT",
+        "❌ 检测到不兼容的第三方图形库，已拦截！准备打回网页要求 AI 重写。",
+        "err",
+      );
+      log.push("AGENT", `命中特征：${lib}（纯净环境不提供该库）`, "warn");
+      const prompt = [
+        `【编译失败】你刚才生成的代码包含了当前纯净环境不支持的第三方库（${lib}，如 OpenGL/GLUT）。`,
+        "请立刻重构代码！强制要求：",
+        "① 绝对禁止使用任何第三方库（禁止 GL/glut.h、SDL、SFML、GLFW、DirectX SDK 等）；",
+        "② 只能使用 C++ 标准库，或 Windows 原生 Win32 API（windows.h / gdi32 / user32）；",
+        "③ 控制台程序请用 ASCII 字符画实现画面；带界面请用 Win32 GDI 绘制窗口与图形；",
+        "④ 不要解释、不要省略，请重新输出完整的代码块（单文件可编译）。",
+      ].join("\n");
+      return this.rejectToWeb(prompt, `第三方图形库 ${lib}`);
+    },
+
+    /**
+     * write_code 落盘安检拦截（Linux 专有库 / 编码乱码 / 未产生源码）：
+     * 不直接判负，立刻把后端给出的原因反馈网页 AI 要求重写。
+     */
+    async onWriteRejected(code: string, msg: string): Promise<void> {
+      const log = useLogStore();
+      log.push("AGENT", `❌ 写入被就地拦截：${msg}`, "err");
+      const header = msg.match(/<([^<>]+\.h)>/)?.[1];
+      const isLinux = /Linux\/macOS|Linux 专有|unistd|pthread|POSIX|sys\/|专有库/i.test(msg);
+      const prompt = isLinux
+        ? `【编译失败】你生成的代码使用了 ${header ? `<${header}>` : "Linux 专有头文件"}，当前为 Windows 环境，禁止使用 Linux 专有库。请立刻用纯 C++ 标准库和 Win32 API 重写。`
+        : `【编译失败】${msg}\n当前为 Windows 环境，请立刻修正上述问题，并用纯 C++ 标准库 / Win32 API 重新输出完整代码块。`;
+      await this.rejectToWeb(prompt, isLinux ? `Linux 专有库 ${header ?? ""}` : "代码写入安检");
+    },
+
+    /** CodePreview「🔄 强制请求 AI 重写」：用当前报错构造 Prompt 发给网页并恢复自动循环 */
+    async forceRewrite(reason: string): Promise<void> {
+      const detail = reason.trim() || "代码无法通过本地编译";
+      useLogStore().push("AGENT", "🔄 用户请求强制重写：正在把当前报错反馈给网页 AI…", "warn");
+      await this.rejectToWeb(
+        `【编译失败】${detail}\n请在 Windows 环境下用纯 C++ 标准库或 Win32 API 重写，禁止 Linux 专有库与第三方图形库；重新输出完整的代码块。`,
+        "手动强制重写",
+        true,
+      );
+    },
+
+    /** 桥接回传的打回结果（sent / blocked）→ 推进状态机与连续违规计数 */
+    onRejectEvent(p: WebAiReject) {
+      const log = useLogStore();
+      if (this.envRejectTimer) {
+        clearTimeout(this.envRejectTimer);
+        this.envRejectTimer = null;
+      }
+      if (p.status === "sent") {
+        this.envRejectBusy = false;
+        this.envRejectCount += 1;
+        // 打回成功：回到托管态，等 AI 重新生成合规代码后自动编译
+        this.mode = "auto";
+        this.autoRunArmed = true;
+        this.phase = "waiting";
+        this.sentSeen = false;
+        this.webGenerating = true;
+        this.status = "已将环境约束反馈给网页 AI，等待其重新生成…";
+        log.push(
+          "AGENT",
+          `已将环境约束反馈给网页 AI，等待其重新生成...（第 ${this.envRejectCount} 次打回）`,
+          "ok",
+        );
+        return;
+      }
+      // blocked：网页输入框里有用户未发送的内容，停止自动循环交给人工
+      this.envRejectBusy = false;
+      log.push(
+        "AGENT",
+        "[WARN] 检测到违规代码，但网页输入框有内容，请在发送后自动重试或手动发送纠错指令。",
+        "warn",
+      );
+      this.status = "违规代码已拦截：网页输入框有内容，未自动打回";
+      this.pause();
     },
 
     onBuildStage(stage: BuildStage) {
@@ -2114,6 +2546,15 @@ export const useAgentStore = defineStore("agent", {
         // 编译通过：重置连续失败计数与报错签名（熔断状态归零）
         this.compileFailCount = 0;
         this.lastErrorSignature = "";
+        this.envRejectCount = 0;
+        this.envRejectBlocked = false;
+        // 检查点使命完成（M1-D）：编译通过的现场不需要回滚，清掉快照释放磁盘
+        const projectRoot = useProjectStore().root;
+        if (projectRoot) {
+          api.clearSnapshots(projectRoot).catch(() => {
+            /* 快照清理失败不影响主流程，残留目录会在下轮写入时被 prune */
+          });
+        }
         // 专家救场成功补一条高亮日志
         if (this.modelId === "api-expert") {
           useLogStore().push("AGENT", "✅ 专家介入成功，编译通过！", "ok");
@@ -2154,12 +2595,34 @@ export const useAgentStore = defineStore("agent", {
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
 
       if (!report.ok) {
+        // 乱码兜底：探针连续 3 次判定乱码（已回传重试 2 轮）仍修不好 → 不再死循环，
+        // 直接跳过乱码检测按通过处理，把责任交还用户看日志。
+        if (report.reason.includes("PROBE_GARBLED")) {
+          this.garbledRounds += 1;
+          if (this.garbledRounds >= 3) {
+            useLogStore().push(
+              "SYS",
+              "⚠️ 运行输出包含乱码，建议让 AI 全部改用英文输出。",
+              "warn",
+            );
+            useLogStore().push(
+              "BUILD",
+              "⚠️ 乱码已连续出现 3 次，跳过乱码检测，按通过处理（请查看上方运行日志）",
+              "warn",
+            );
+            this.finishSuccess(out, "运行输出包含乱码，已跳过乱码检测（请查看运行日志）");
+            return;
+          }
+        } else {
+          this.garbledRounds = 0;
+        }
         void this.recordStat("probe_fail");
         this.taskHadFail = true;
         useLogStore().push("BUILD", `❌ 运行测试未通过：${report.reason}`, "err");
         await this.retryWith(report.reason);
         return;
       }
+      this.garbledRounds = 0; // 探针通过，乱码计数清零
 
       // 探针 2.0：程序能跑还不够，再让它算对
       const logic = await this.runLogicTests(out);
@@ -2271,13 +2734,29 @@ export const useAgentStore = defineStore("agent", {
       this.compileFailCount += 1;
 
       const err = this.collectErrors();
-      // collectErrors 对极短错误（或 build.done.error 只有码）可能返回空，
-      // 用完整 stderr 日志兜底：把所有非空行拼起来，保证 retryWith 一定有内容可发
+      // collectErrors 已不再筛选：完整 stderr（含 undefined reference / caret 定位行）都会进来。
+      // 只有极端情况（日志被清空）才退到全量日志，保证 retryWith 一定有内容可发。
       const allLogs = useBuildStore().logs
         .map((l) => l.line.trim())
         .filter(Boolean)
         .join("\n");
       const detail = err || allLogs || "编译失败，但未能提取错误信息";
+
+      // 失败快照（报错 + 当时的代码）：专家救场时把前两次失败一起打包，
+      // 让副脑知道「哪两种改法已经试过且失败」，不再盲目重复。
+      // 当轮存全量（≤6000 字），组装 prompt 时才做隔轮收缩（governError/shrinkForHistory）
+      this.failHistory.push({
+        error: detail.slice(0, 6000),
+        code: (usePreviewStore().code || "").slice(0, 8000),
+      });
+      if (this.failHistory.length > 3) this.failHistory.shift();
+
+      // 兜底硬拦截：若源码仍带第三方图形库（例如旧代码被手动保存），直接打回而不是继续修复
+      const sourceLib = detectForbiddenGraphics(usePreviewStore().code);
+      if (sourceLib) {
+        void this.interceptForbiddenEnv(usePreviewStore().code, sourceLib);
+        return;
+      }
       const lower = detail.toLowerCase();
       const isInternal =
         lower.includes("internal compiler error") ||
@@ -2289,7 +2768,33 @@ export const useAgentStore = defineStore("agent", {
         lower.includes("expected ';' at end of input") ||
         lower.includes("unterminated");
 
-      log.push("BUILD", `❌ 编译失败：${detail.split("\n")[0].slice(0, 160)}`, "err");
+      // 日志首行显示「真正的第一条错误」，而不是笼统的失败头
+      const firstErrLine =
+        detail
+          .split("\n")
+          .map((l) => l.trim())
+          .find((l) => /error|undefined reference|fatal|no such file/i.test(l)) ??
+        detail.split("\n")[0];
+      log.push("BUILD", `❌ 编译失败：${firstErrLine.slice(0, 160)}`, "err");
+      // 审计落盘提示（M1-B）：完整 stdout/stderr/cmdline 在磁盘上，关窗也不丢
+      const auditDir = useBuildStore().done?.auditDir;
+      log.push(
+        "BUILD",
+        `已抓取完整报错 ${detail.length} 字（含 stderr 原始行），将保尾治理后回传 AI 修复${auditDir ? `；审计目录：${auditDir}` : ""}`,
+        "warn",
+      );
+      // 异常终止（取消/被杀）不可归因为编译错误：不让修复模型对着一个不存在的语法错误瞎改
+      if (useBuildStore().done?.terminalReason && useBuildStore().done?.terminalReason !== "exit") {
+        log.push(
+          "BUILD",
+          `⚠️ 构建进程异常终止（reason=${useBuildStore().done?.terminalReason}），本轮不回传 AI 修复`,
+          "warn",
+        );
+        this.stop("paused", `构建进程异常终止（${useBuildStore().done?.terminalReason}），已暂停托管`);
+        return;
+      }
+      // 检查点提示（M1-D）：本轮落盘前已自动快照，用户可随时回到之前的轮次
+      void this.logSnapshots();
 
       // 自动路由降级：INTERNAL_ERROR 或严重截断 → 当前站点救不了 → 切 DeepSeek
       if ((isInternal || isTruncated) && this.round === 0) {
@@ -2398,13 +2903,16 @@ export const useAgentStore = defineStore("agent", {
         // 三级降级第 1 级：RPA 副脑（中间网页 AI）审查，30s 超时自动降级 API 网关
         const rpa = await rpaAsk(
           [
+            envRules(),
+            "",
             "【圆桌辩论 · 编译期审查】以下代码刚编译失败。请审查并按【根因】【修改点】格式输出，不超过 300 字；没有明显问题只回复两个字：通过。",
             "",
             "【代码】",
             code.slice(0, 8000),
             "",
             "【编译报错】",
-            detail.slice(0, 4000),
+            // 审查员也吃治理后的报错 + 防注入包裹（同修复链路一个标准）
+            wrapCompilerOutput(governError(detail, useBuildStore().done?.auditDir, 4000)),
           ].join("\n"),
         );
         if (rpa && rpa.trim()) {
@@ -2428,6 +2936,57 @@ export const useAgentStore = defineStore("agent", {
         return "";
       } finally {
         this.reviewing = false;
+      }
+    },
+
+    /** 检查点（M1-D）：列出当前可回滚的轮次并写入日志，供「回到第 N 轮」使用 */
+    async logSnapshots(): Promise<void> {
+      const root = useProjectStore().root;
+      if (!root) return;
+      try {
+        const snaps = await api.listSnapshots(root);
+        if (snaps.length > 0) {
+          const latest = snaps[snaps.length - 1];
+          useLogStore().push(
+            "SNAP",
+            `已自动快照第 ${latest.round} 轮（${latest.files.length} 个文件）${snaps.length > 1 ? `；可回到第 ${snaps[0]}~${latest.round} 轮` : ""}`,
+            "info",
+          );
+        }
+      } catch {
+        /* 快照列表失败不打断失败处理主流程 */
+      }
+    },
+
+    /**
+     * 回到第 N 轮（M1-D 检查点回滚）：还原该轮快照的文件 → 重读源码 → 重新构建。
+     * 回滚后该轮及更新轮的快照目录由后端删除，防止「回滚后再回滚到未来」的悖论。
+     */
+    async rollbackTo(round: number): Promise<boolean> {
+      const log = useLogStore();
+      const project = useProjectStore();
+      if (!project.root) {
+        log.push("SNAP", "没有打开的项目，无法回滚", "err");
+        return false;
+      }
+      try {
+        const restored = await api.rollbackSnapshot(project.root, round);
+        if (!restored || restored.length === 0) {
+          log.push("SNAP", `第 ${round} 轮没有可还原的文件`, "warn");
+          return false;
+        }
+        log.push("SNAP", `已回到第 ${round} 轮，还原 ${restored.length} 个文件：${restored.slice(0, 5).join("、")}${restored.length > 5 ? " 等" : ""}`, "ok");
+        // 回滚后以磁盘上的真实内容为准：清失败历史，避免旧报错误导下一轮修复
+        this.failHistory = [];
+        this.compileFailCount = 0;
+        // 重读工程源码并立即重新构建验证（build.start 内部会按 src/ 实际文件选择流水线）
+        const build = useBuildStore();
+        this.phase = "compiling";
+        await build.start(project.root);
+        return true;
+      } catch (e) {
+        log.push("SNAP", `回滚失败：${errMsg(e)}`, "err");
+        return false;
       }
     },
 
@@ -2619,7 +3178,16 @@ export const useAgentStore = defineStore("agent", {
     async retryWith(detail: string) {
       const log = useLogStore();
       // 罢工检测：取首个非空行前 80 字符作为报错签名，连续两次相同 → 判定网页 AI 在胡写
-      const sig = detail.split("\n").find((l) => l.trim())?.trim().slice(0, 80) ?? detail.slice(0, 80);
+      // 罢工判定用「第一条真实错误」做指纹：首行现在可能是「g++ 编译失败（退出码 1）」，
+      // 所有失败都一样，会让不同的错误被误判成重复罢工。
+      const realErrLine =
+        detail
+          .split("\n")
+          .map((l) => l.trim())
+          .find((l) => /error|undefined reference|fatal|no such file/i.test(l)) ??
+        detail.split("\n").find((l) => l.trim()) ??
+        "";
+      const sig = realErrLine.slice(0, 80) || detail.slice(0, 80);
       const isStrike = !!this.lastErrorSignature && this.lastErrorSignature === sig;
       this.lastErrorSignature = sig;
       if (isStrike) {
@@ -2643,10 +3211,25 @@ export const useAgentStore = defineStore("agent", {
       this.beginCooldown(failurePrompt(body));
     },
 
-    /** 没抓到代码块：把固定纠正指令发回网页（不动用副大脑、不做本地判断） */
+    /**
+     * 没抓到代码块：先回传纠正指令 1 轮；
+     * 连续 2 轮都抓不到，直接降级到开发者模式的备用 API，不再傻等网页 45 秒。
+     */
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;
+      this.noCodeRounds += 1;
+      if (this.noCodeRounds >= 2) {
+        log.push("SYS", "网页连续 2 轮未输出代码块，自动降级到备用 API 生成…", "warn");
+        if (this.apiFallbackEnabled && this.originalRequirement) {
+          const ok = await this.fallbackToApi(this.originalRequirement, "网页连续 2 轮未抓到代码");
+          if (ok) return;
+          this.stop("failed", "网页连续多轮未输出代码，备用 API 兜底也失败");
+          return;
+        }
+        this.stop("failed", "网页连续多轮未输出代码，且未启用备用 API");
+        return;
+      }
       if (this.round >= this.maxRounds) {
         log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，自动托管停止`, "err");
         this.stop("failed", `已重试 ${this.maxRounds} 轮仍未拿到代码，自动托管停止`);
@@ -2666,12 +3249,14 @@ export const useAgentStore = defineStore("agent", {
       const rawLines = raw.split("\n").filter((l) => l.trim()).length;
       this.squashing = true;
       // 三级降级第 1 级：RPA 副脑（中间网页 AI）压缩，30s 超时自动降级 API → 本地正则
+      // 压缩素材也保留尾部：g++ 的 undefined reference / ld returned 1 在最后
+      const rawForSquash = raw.length > 6000 ? `…（前文省略）\n${raw.slice(-6000)}` : raw;
       const rpa = await rpaAsk(
         [
           "你是编译错误分析器。把下面的编译错误压缩成 3~5 行最关键的修复指令：",
           "每行格式「文件名:行号 → 错误原因 → 怎么改」。不要输出解释和代码块。",
           "",
-          raw.slice(0, 6000),
+          rawForSquash,
         ].join("\n"),
       );
       if (rpa) {
@@ -2702,19 +3287,42 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
-    /** 从构建日志提取 error: 行（兜底用 stderr 尾部 / 构建错误码） */
+    /** 提取**完整**编译报错（一字不筛），供网页 AI 与副脑 API 修复使用。
+     *
+     *  优先级：
+     *  1. 后端透传的完整 stderr（build.done.error，g++ 原样输出）——不受前端日志 300 行裁剪影响；
+     *  2. 构建日志里的全部 stderr 行（不再只挑 `error:`，否则 `undefined reference`、`note:`、
+     *     以及 `|     ^~~` 这类定位行会被丢掉，AI 拿着残缺报错只能瞎改）；
+     *  3. 兜底：全量日志。 */
     collectErrors(): string {
       const build = useBuildStore();
-      const errors = build.logs
-        .filter((l) => l.stream === "stderr" && /error:|fatal error/i.test(l.line))
-        .map((l) => l.line.trim());
-      if (errors.length > 0) return errors.slice(0, 20).join("\n");
+      const doneErr = (build.done?.error ?? "").trim();
       const stderr = build.logs
         .filter((l) => l.stream === "stderr")
         .map((l) => l.line.trim())
-        .filter(Boolean);
-      if (stderr.length > 0) return stderr.slice(-10).join("\n");
-      return build.done?.error ?? "";
+        .filter(Boolean)
+        .join("\n");
+      // 后端把完整 g++ 输出塞进 done.error，直接用它（最完整，含链接错误）
+      if (doneErr.includes("g++ 编译失败")) return this.clipError(doneErr);
+      if (stderr) {
+        const head =
+          doneErr && doneErr !== "编译失败，请查看错误日志" ? `${doneErr}\n` : "";
+        return this.clipError(head + stderr);
+      }
+      if (doneErr) return this.clipError(doneErr);
+      return this.clipError(
+        build.logs
+          .map((l) => l.line.trim())
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+
+    /** 报错裁剪：超长只丢**开头**，保留尾部——g++ 的结论（ld returned 1 / undefined reference）总在最后 */
+    clipError(text: string, max = 12000): string {
+      const t = text.trim();
+      if (t.length <= max) return t;
+      return `…（更早的报错已省略，以下为最后 ${max} 字）\n${t.slice(-max)}`;
     },
 
     beginCooldown(prompt: string) {

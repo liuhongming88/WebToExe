@@ -1,0 +1,416 @@
+// 🚀 开发者模式：纯 API 驱动，彻底不碰网页 RPA（web_ai_bridge.js）。
+//
+// 用户点发送 → 直接请求「外脑网关」（OpenAI 兼容 /chat/completions，如 DSH 本地网关）
+// → 代码落盘 → 本地编译 → 编译失败把报错原样发回网关重写（最多 2 次）→ 仍失败则中止。
+import { defineStore } from "pinia";
+import { api, errMsg, type BrainConfig } from "../api/invoke";
+import type { BuildDone } from "../api/events";
+import { onDevFallback, onDevStream } from "../api/events";
+import { useBuildStore } from "./build";
+import { usePreviewStore } from "./preview";
+import { useProjectStore } from "./project";
+import { useSkillsStore } from "./skills";
+import { notifyLocalGatewayOffline, useToastStore } from "./toast";
+
+/** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
+const MAX_LINES = 260;
+/** 编译失败后最多再让网关修 2 次 */
+const MAX_FIX_ROUNDS = 2;
+/** 单轮编译等待上限 */
+const BUILD_TIMEOUT_MS = 240_000;
+
+/** 每次请求都带上的环境约束：避免网关生成 Linux 专有库 / 第三方图形库（闲聊时不输出代码） */
+const CONSTRAINT = [
+  "【平台环境约束】目标平台 Windows 11 + MinGW g++ -std=c++17。",
+  "C++ 只允许标准库与 Win32 API；禁止 unistd.h / pthread.h 等 Linux 专有头文件；",
+  "禁止 GLUT / OpenGL / SDL / SFML / GLFW 等第三方图形库。",
+  "Python 只允许标准库。",
+  "控制台游戏 / 键盘交互式控制台程序：必须 #include <windows.h>，用 SetConsoleTextAttribute 给元素上色，",
+  "用 SetConsoleCursorPosition 定位局部刷新，绝对禁止在循环里用 system(\"cls\") 反复清屏（会剧烈闪烁）。",
+  "【铁律】控制台程序：必须在 main 函数 return 前加上 system(\"pause\");（或 cin.get() 等阻塞代码）防止闪退；",
+  "【铁律】Win32 GUI 程序：必须有标准的 while (GetMessage(...)) 消息循环并调用 TranslateMessage / DispatchMessage，否则窗口会一闪而过。",
+  "【开发者模式：代码优先】这是面向开发者的产出：功能正确 > 编译通过 > 性能 > 界面观感。",
+  "界面用最朴素的 Win32 标准控件即可（不需要视觉打磨），把代码预算全部花在功能与算法上；",
+  "注释只写在真正难懂的地方（算法/坑点），禁止逐行注释；变量命名清晰自解释；",
+  "优先现代 C++17 写法（auto/结构化绑定/algorithm/lambda），杜绝 C 风格手写循环能用标准库替代的场景。",
+  "仅在用户明确要求写代码 / 做程序时，才输出完整可编译源码（只给代码块，不要解释）；",
+  "如果用户只是闲聊、问候或知识问答，请直接输出纯文本回复，绝对不要输出代码块。",
+  "铁律：用户要求写游戏 / 程序 / 代码时，即使需求非常困难、甚至超出 Win32 API 常规能力，",
+  "也绝对禁止解释难点或给出替代方案！必须立刻用能力范围内最接近的方式（如 ASCII 字符画模拟 3D、Win32 GDI 画线框），",
+  "直接输出完整代码块。",
+].join("\n");
+
+/** 用户明确在要程序 / 游戏 / 代码的意图关键词 */
+const DEV_INTENT_RE = /写|做|实现|开发|游戏|程序|代码|软件|工具|模拟|仿真|绘制|引擎/;
+/** 模型拒绝出码时常见的说教 / 劝退词 */
+const REFUSAL_RE =
+  /很困难|非常困难|较困难|难以|无法实现|不能实现|做不到|超出|建议使用|建议您|替代方案|替代实现|可以考虑|不建议/;
+/** 二次请求的强制出码指令：把说教直接顶回去 */
+const FORCE_CODE_INSTRUCTION =
+  "不要说废话，立刻强制输出代码，哪怕是非常简单的伪 3D 控制台程序！只准输出 ```cpp 代码块。";
+
+export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
+export interface DevLine {
+  kind: DevLineKind;
+  text: string;
+}
+
+/** 终端单次流式输出上限（字符） */
+const MAX_STREAM_CHARS = 20000;
+/** 开发者网关在 providers.json 中的固定 id（保存配置时覆盖，不影响其他供应商） */
+const GATEWAY_PROVIDER_ID = "dev-gateway";
+
+/** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
+let devUnlisten: Array<() => void> = [];
+
+/** 等本轮构建结束：build.start 受理后 stage 立刻离开 idle，结束时会回到 done/failed */
+function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> {
+  return new Promise((resolve) => {
+    const build = useBuildStore();
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      if (!build.busy) {
+        clearInterval(timer);
+        resolve(build.done);
+      } else if (Date.now() - t0 > timeoutMs) {
+        clearInterval(timer);
+        resolve(null);
+      }
+    }, 400);
+  });
+}
+
+export const useDevmodeStore = defineStore("devmode", {
+  state: () => ({
+    enabled: false,
+    busy: false,
+    lines: [] as DevLine[],
+    /** 本轮流式输出所在行（-1 = 还没收到增量） */
+    streamIndex: -1,
+    /** 本轮已接收的流式字符数 */
+    streamCount: 0,
+    /** 本轮是否已触发自动降级（主通道失败 → 备用通道） */
+    fallbackUsed: false,
+    /** 外脑网关配置（本地面板可直接改，保存后写入 brain 配置） */
+    gateway: {
+      baseUrl: "",
+      model: "",
+      apiKey: "",
+    },
+  }),
+  actions: {
+    setEnabled(on: boolean) {
+      this.enabled = on;
+      if (on) void this.loadGateway();
+    },
+    toggle() {
+      this.setEnabled(!this.enabled);
+    },
+    log(kind: DevLineKind, text: string) {
+      this.lines.push({ kind, text });
+      if (this.lines.length > MAX_LINES) {
+        const removed = this.lines.length - MAX_LINES;
+        this.lines.splice(0, removed);
+        if (this.streamIndex >= 0) this.streamIndex -= removed;
+      }
+    },
+    clear() {
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+    },
+    /** 绑定网关 SSE 增量 + 降级事件（幂等） */
+    async bindStream() {
+      if (devUnlisten.length) return;
+      devUnlisten = [
+        await onDevStream((p) => this.appendStream(p.text)),
+        await onDevFallback((p) => this.onFallback(p.label)),
+      ];
+    },
+    /** 主通道连接失败：黄字提示正在自动切换备用通道（不打断流水线，同一轮只提示一次） */
+    onFallback(_label?: string) {
+      if (this.fallbackUsed) return;
+      this.fallbackUsed = true;
+      this.log("warn", "[WARN] 本地网关连接失败，正在自动切换备用通道...");
+    },
+    /** 把网关增量直接写进终端当前流式行 */
+    appendStream(text: string) {
+      if (!text) return;
+      if (this.streamCount >= MAX_STREAM_CHARS) return;
+      if (this.streamIndex < 0 || this.streamIndex >= this.lines.length) {
+        this.lines.push({ kind: "stream", text: "" });
+        this.streamIndex = this.lines.length - 1;
+      }
+      const remain = MAX_STREAM_CHARS - this.streamCount;
+      if (text.length > remain) {
+        this.lines[this.streamIndex].text += text.slice(0, remain);
+        this.streamCount = MAX_STREAM_CHARS;
+        this.lines[this.streamIndex].text += "\n…（输出过长，终端只显示前 20000 字符）";
+        return;
+      }
+      this.lines[this.streamIndex].text += text;
+      this.streamCount += text.length;
+    },
+    /** 读取已保存的网关配置（与设置页共用同一份 brain 配置） */
+    async loadGateway() {
+      try {
+        const c = await api.getBrainConfig();
+        this.gateway = { baseUrl: c.baseUrl ?? "", model: c.model ?? "", apiKey: c.apiKey ?? "" };
+      } catch (e) {
+        this.log("err", `读取网关配置失败：${errMsg(e)}`);
+      }
+    },
+    /** 保存网关配置：强制 engine=api（开发者模式永远走 API，不走网页副脑） */
+    async saveGateway(): Promise<boolean> {
+      const baseUrl = this.gateway.baseUrl.trim().replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(baseUrl)) {
+        this.log("err", "Base URL 必须以 http:// 或 https:// 开头，例如 http://127.0.0.1:8787/v1");
+        return false;
+      }
+      try {
+        const c = await api.getBrainConfig();
+        // 顶层字段会被 apply_active_provider 用激活 Provider 覆盖，
+        // 因此必须把开发者网关同时写成一条独立 Provider 并设为激活项；
+        // 这样也顺带避免上一个「免费池」标记劫持请求。
+        const model = this.gateway.model.trim() || c.model.trim() || "deepseek-chat";
+        const apiKey = this.gateway.apiKey.trim();
+        const providers = (c.providers ?? []).filter((p) => p.id !== GATEWAY_PROVIDER_ID);
+        providers.push({
+          id: GATEWAY_PROVIDER_ID,
+          name: "开发者网关",
+          baseUrl,
+          apiKey,
+          model,
+        });
+        const next: BrainConfig = {
+          ...c,
+          enabled: true,
+          engine: "api",
+          baseUrl,
+          model,
+          apiKey,
+          providers,
+          activeProviderId: GATEWAY_PROVIDER_ID,
+        };
+        await api.saveBrainConfig(next);
+        this.gateway = { baseUrl, model, apiKey };
+        this.log("ok", `网关已保存：${baseUrl} · ${model}${apiKey ? " · 已带密钥" : ""}`);
+        return true;
+      } catch (e) {
+        this.log("err", `保存网关失败：${errMsg(e)}`);
+        return false;
+      }
+    },
+    /** 把返回代码逐字打进终端（视觉流式；网关本身是一次性返回完整结果） */
+    async streamCode(code: string) {
+      this.lines.push({ kind: "stream", text: "" });
+      const idx = this.lines.length - 1;
+      const total = Math.min(code.length, 20000);
+      for (let i = 0; i < total; i += 240) {
+        this.lines[idx].text += code.slice(i, i + 240);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      if (code.length > total) this.lines[idx].text += "\n…（输出过长，终端只显示前 20000 字符）";
+    },
+
+    /**
+     * 全自动 API 流水线：需求 → 网关生成 → 落盘 → 编译 → 失败回传重写（≤2 次）。
+     * 任何一步都不触碰网页桥接。
+     */
+    async generate(requirement: string) {
+      const req = requirement.trim();
+      if (!req || this.busy) return;
+      const project = useProjectStore();
+      const skills = useSkillsStore();
+      const build = useBuildStore();
+      const preview = usePreviewStore();
+      const toast = useToastStore();
+
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        let prompt = `${CONSTRAINT}\n\n【需求】${req}`;
+        for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
+          this.streamIndex = -1;
+          this.streamCount = 0;
+          this.fallbackUsed = false;
+          // 分阶段路由（M1-C 网关能力）：首轮写码走 module（重代码质量），修复轮走 repair（重稳定+跳过被惩罚模型）
+          const stage = round === 0 ? "module" : "repair";
+          this.log(
+            "sys",
+            round === 0 ? "[API] 正在请求模型..." : `[API] 正在请求第 ${round} 次编译修复…`,
+          );
+          let r = await api.generateDevCode(prompt, skills.language, stage);
+          // 降级成功：事件可能晚于响应到达，这里兜底补打 WARN，再报告已切换通道
+          if (/auto-fallback/.test(r.note ?? "")) {
+            this.onFallback();
+            this.log("sys", "[SYS] 已自动切换至备用 API 通道并成功返回代码。");
+          }
+          if (!r.ok) {
+            this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
+            toast.push("外脑网关请求失败，请检查设置", 4000);
+            return;
+          }
+
+          // —— 强制出码：开发需求却收到「很困难 / 建议使用 / 替代方案」等说教 ——
+          // 丢弃已流入终端的说教内容，把原文强行顶回去要求直接出码（每轮只重试一次）
+          if (
+            (r.kind === "chat" || !r.code.trim()) &&
+            DEV_INTENT_RE.test(req) &&
+            REFUSAL_RE.test(r.text ?? "")
+          ) {
+            if (this.streamIndex >= 0 && this.lines[this.streamIndex]?.kind === "stream") {
+              this.lines.splice(this.streamIndex, 1);
+            }
+            this.streamIndex = -1;
+            this.streamCount = 0;
+            this.log("warn", "[WARN] AI 在解释难点 / 给替代方案，正在强制要求直接输出代码...");
+            r = await api.generateDevCode(
+              `${prompt}\n\n【强制出码铁律】${FORCE_CODE_INSTRUCTION}`,
+              skills.language,
+              stage,
+            );
+            if (/auto-fallback/.test(r.note ?? "")) this.onFallback();
+            if (!r.ok) {
+              this.log("err", r.note || "强制出码请求失败：请检查 Base URL / API Key / 模型名");
+              return;
+            }
+          }
+
+          // —— 意图识别拦截：没有代码块 = 闲聊 / 知识问答 ——
+          // 只在终端展示文字回复，绝不建目录、绝不 write_code、绝不 build.start()
+          const isChat = r.kind === "chat" || !r.code.trim();
+          if (isChat) {
+            const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
+            // 网关没走 SSE（一次性返回 JSON）时做视觉打字，保持终端有反馈
+            if (this.streamCount === 0) await this.streamCode(reply);
+            this.log("sys", "[CHAT] 未检测到代码块，按闲聊回复（不建目录 / 不编译）");
+            return;
+          }
+          const code = r.code.trim();
+          this.log("sys", `[API] ${r.model || "gateway"} 已返回 ${code.length} 字节代码`);
+          // 网关支持 SSE 时，增量已经在 dev-stream 事件里实时写入终端；
+          // 只有网关没走流式（一次性返回 JSON）时才做视觉打字。
+          if (this.streamCount === 0) await this.streamCode(code);
+
+          // 2) 目录：确认是写代码需求后才建目录（闲聊不会触发 ensureAuto）
+          if (!project.root) {
+            const ok = await project.ensureAuto(req);
+            if (!ok) {
+              this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
+              return;
+            }
+          } else if (project.autoCreated && build.stage === "done") {
+            const ok = await project.ensureAuto(req, true);
+            if (!ok) {
+              this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
+              return;
+            }
+          }
+          const root = project.root;
+          if (!root) {
+            this.log("err", "项目目录不可用");
+            return;
+          }
+
+          // 3) 代码 → 技能 → 清残留 → 落盘
+          const adopted = await skills.adoptForCode(code);
+          if (adopted) this.log("sys", `技能已切换为「${skills.currentTitle}」`);
+          try {
+            await api.prepareProjectSrc(root, skills.language);
+          } catch (e) {
+            this.log("err", `清理旧源码失败：${errMsg(e)}`);
+          }
+          this.log("sys", `[FS] 写入 ${skills.language} 源码…`);
+          try {
+            const w = await api.writeCode(root, code, skills.language);
+            if (!w.entryPath || !w.files?.length) {
+              this.log("err", "写入失败：后端未返回任何源码文件");
+              return;
+            }
+          } catch (e) {
+            this.log("err", `写入失败：${errMsg(e)}`);
+            return;
+          }
+          preview.set(code, round === 0 ? "开发者模式" : `开发者修复 ${round}`);
+
+          // 3.5) M2 语法预检门禁：g++ -fsyntax-only 快检（<1s），
+          // 确定语法错误直接进修复轮，绝不浪费一整轮全量构建
+          const gate = await api.syntaxCheck(root);
+          if (gate.checked > 0 && !gate.ok) {
+            const gateErr = gate.files
+              .filter((f) => !f.ok)
+              .map((f) => `【${f.file}】\n${f.errors.join("\n")}`)
+              .join("\n\n");
+            this.log("warn", `⛔ 语法预检未过（${gate.checked} 个文件，${gate.duration_ms}ms），跳过全量构建直接修复`);
+            if (round === MAX_FIX_ROUNDS) {
+              this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+              toast.push("语法预检连续失败，已中止（详见开发者终端）", 5000);
+              return;
+            }
+            prompt = [
+              CONSTRAINT,
+              `【原始需求】${req}`,
+              `【上一次生成的代码】`,
+              "```",
+              code,
+              "```",
+              `【语法预检报错（g++ -fsyntax-only，未进入链接阶段）】`,
+              gateErr,
+              "请根据上述报错修复代码，输出完整可编译源码。",
+            ].join("\n");
+            continue;
+          }
+          if (gate.checked > 0) {
+            this.log("sys", `✓ 语法预检通过（${gate.checked} 个文件，${gate.duration_ms}ms）`);
+          }
+
+          // 3) 编译并等待结果
+          this.log("sys", "[BUILD] 开始本地编译…");
+          await build.start(root);
+          if (build.startError) {
+            this.log("err", `构建受理失败：${build.startError}`);
+            return;
+          }
+          const done = await waitBuildDone();
+          if (done?.ok) {
+            this.log("ok", `✅ 编译成功，产物在 ${root}\\dist`);
+            toast.push("🎉 编译成功！", 3000);
+            return;
+          }
+          const err =
+            done?.error?.trim() ||
+            (done ? `构建失败（${done.code ?? "未知"}）` : "编译超时：请查看右侧执行日志");
+          this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
+          if (round === MAX_FIX_ROUNDS) {
+            this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+            toast.push("编译连续失败，已中止（详见开发者终端）", 5000);
+            return;
+          }
+          // 4) 报错 + 上一版代码原样回传网关，要求输出完整修复版
+          prompt = [
+            CONSTRAINT,
+            `【原始需求】${req}`,
+            `【上一次生成的代码】`,
+            "```",
+            code,
+            "```",
+            `【编译报错】`,
+            err,
+            "请根据上述报错修复代码，输出完整可编译源码。",
+          ].join("\n");
+        }
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `开发者流水线异常：${m}`);
+        notifyLocalGatewayOffline(m);
+      } finally {
+        this.busy = false;
+      }
+    },
+  },
+});

@@ -4,5 +4,7 @@ pub mod android;
 pub mod app;
 pub mod brain;
 pub mod build;
+pub mod exe;
 pub mod project;
+pub mod syntax_check;
 pub mod toolchain;

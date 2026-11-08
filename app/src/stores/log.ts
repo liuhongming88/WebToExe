@@ -19,6 +19,7 @@ export type LogTag =
   | "SKILL"
   | "QUEUE"
   | "ADB"
+  | "SNAP"
   | "PUBLISH";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 

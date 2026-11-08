@@ -27,3 +27,6 @@ P0验证/
 /src/
 webtoexe-v4-report/
 .trae-html-share-packages/
+
+# WorkBuddy 本地记忆（个人工作日志，不入库）
+.workbuddy/

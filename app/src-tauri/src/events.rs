@@ -35,11 +35,32 @@ fn chrono_ms() -> i64 {
 ///
 /// 逐行 emit 在 g++ 大量告警/长输出时会打爆 IPC 通道（每行一次事件+JSON 序列化），
 /// 攒批后 CPU 占用显著下降。多行文本以 \n 连接放在 line 字段，前端原样展示。
+/// 日志行的旁路收集器：日志泵在 emit 给前端的同时，把原始行也攒在这里。
+/// 用途：构建失败时把**完整 stderr**塞进 BuildDone.error，避免前端日志被裁剪后只剩一句
+/// 「编译失败」，导致 AI 拿不到真实红字只能瞎改。
+pub type LineSink = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// 旁路缓冲上限（行）：stderr 再长也只留最后这些行，够定位错误且不撑爆内存
+const SINK_MAX_LINES: usize = 400;
+
 pub async fn batched_log_pump<R>(
     app: tauri::AppHandle,
     build_id: String,
     stream: &'static str,
     reader: R,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    batched_log_pump_to(app, build_id, stream, reader, None).await;
+}
+
+/// 带旁路收集的日志泵：sink 为 Some 时，每一行都同时写进 sink。
+pub async fn batched_log_pump_to<R>(
+    app: tauri::AppHandle,
+    build_id: String,
+    stream: &'static str,
+    reader: R,
+    sink: Option<LineSink>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
@@ -77,6 +98,15 @@ pub async fn batched_log_pump<R>(
                         let t = line.trim_end().to_string();
                         line.clear();
                         if !t.is_empty() {
+                            if let Some(s) = &sink {
+                                if let Ok(mut v) = s.lock() {
+                                    v.push(t.clone());
+                                    if v.len() > SINK_MAX_LINES {
+                                        let drop_n = v.len() - SINK_MAX_LINES;
+                                        v.drain(0..drop_n);
+                                    }
+                                }
+                            }
                             pending.push(t);
                             if pending.len() >= 20 {
                                 flush(&mut pending);

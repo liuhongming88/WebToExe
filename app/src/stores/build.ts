@@ -93,6 +93,25 @@ export const useBuildStore = defineStore("build", {
         // 按当前技能的语言选择流水线：python → PyInstaller，html → 安卓套壳 APK，其余 → g++
         const lang = useSkillsStore().language;
         let type: string = lang === "python" ? "python" : lang === "html" ? "html_apk" : "cpp17";
+        // 物理绝缘：以 src/ 里真实存在的源码为准。技能状态可能残留，曾出现
+        // 「Python 代码被当成 C++」→ 下载 MinGW、调 g++ 打包必然失败。
+        try {
+          const bundle = await api.readProjectSources(root);
+          const files = bundle.files.map((f) => f.path);
+          const hasPy = files.some((p) => /\.py$/i.test(p));
+          const hasCpp = files.some((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
+          const decided = hasPy && !hasCpp ? "python" : hasCpp && !hasPy ? "cpp17" : type;
+          if (decided !== type) {
+            useLogStore().push(
+              "BUILD",
+              `技能状态与磁盘源码不一致，已按 src/ 实际文件改为「${decided}」流水线`,
+              "warn",
+            );
+            type = decided;
+          }
+        } catch {
+          // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
+        }
         if (type === "python") {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");
         }

@@ -15,7 +15,7 @@ const dragH = ref<number | null>(null);
 const dragging = ref(false);
 const root = ref<HTMLElement | null>(null);
 
-const collapsedH = 34;
+const collapsedH = 48;
 const heightStyle = computed(() => {
   if (dragH.value !== null) return `${dragH.value}px`;
   return open.value ? "40%" : `${collapsedH}px`;
@@ -82,14 +82,15 @@ const busy = computed(() => agent.auto || build.busy);
 <style scoped>
 .log-drawer {
   flex-shrink: 0; display: flex; flex-direction: column;
-  min-height: 34px; overflow: hidden;
+  min-height: 48px; overflow: hidden;
   border-top: 1px solid var(--border-color);
   background: var(--bg-base);
 }
+/* 折叠条：与左栏底部、中栏控制坞同高（48px）同底色（--bg-base），三条底栏横向平齐 */
 .ld-bar {
-  flex-shrink: 0; height: 34px; display: flex; align-items: center; gap: 8px;
+  flex-shrink: 0; height: 48px; display: flex; align-items: center; gap: 8px;
   padding: 0 10px; cursor: pointer; user-select: none;
-  background: var(--bg-elevated);
+  background: var(--bg-base);
 }
 .ld-bar:hover { background: var(--bg-panel); }
 .ld-grip { display: flex; align-items: center; color: var(--text-muted); cursor: ns-resize; padding: 2px; }
@@ -99,8 +100,9 @@ const busy = computed(() => agent.auto || build.busy);
 @keyframes ld-blink { 50% { opacity: 0.3; } }
 .ld-status { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ld-count { font-size: 10px; color: var(--text-muted); background: var(--bg-base); border-radius: 999px; padding: 1px 7px; flex-shrink: 0; }
-.ld-chevron { display: flex; color: var(--text-muted); transition: transform 0.25s ease; transform: rotate(180deg); }
-.ld-chevron.open { transform: rotate(0deg); }
+/* 方向箭头：折叠时 ∧（朝上提示可展开），展开时 ∨；亮蓝色，一眼可见 */
+.ld-chevron { display: flex; color: #4d8dff; transition: transform 0.25s ease; transform: rotate(0deg); }
+.ld-chevron.open { transform: rotate(180deg); }
 .ld-body { flex: 1; min-height: 0; overflow: hidden; }
 .log-drawer:not(.open) .ld-body { visibility: hidden; }
 </style>

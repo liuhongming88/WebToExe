@@ -9,6 +9,12 @@ import { defineStore } from "pinia";
 import { api, errMsg, type WebSiteInfo } from "../api/invoke";
 import { onWebAiBrainReply, onWebAiDom } from "../api/events";
 import { useLogStore } from "./log";
+import { useThemeStore } from "./theme";
+import { useKidmodeStore } from "./kidmode";
+import { useDevmodeStore } from "./devmode";
+
+/** 网页主题模式（与桥接 __WTE_APPLY_THEME__ 的取值一致） */
+export type WebThemeMode = "dark" | "light" | "kid";
 
 /** 右栏容器（由 RightPanel 挂载时注册） */
 let host: HTMLElement | null = null;
@@ -104,6 +110,11 @@ export const useWebchatStore = defineStore("webchat", {
     toastOverlay: false,
     /** 右栏是否被用户手动折叠（折叠时隐藏 Webview 但不 unmount，节省后台开销） */
     collapsed: false,
+    /**
+     * 模式级强制隐藏（开发者模式）：优先于所有布局矩形同步逻辑。
+     * 与 collapsed 分开，避免开发者模式退出后把用户手动折叠的右栏强行展开。
+     */
+    modeHidden: false,
     /** 拟人化发送节奏（持久化在 localStorage，切换后立即下发给网页桥接） */
     speedMode: loadSpeedMode() as SpeedMode,
     /** 截图转代码上传中（左侧工具栏按钮据此禁用防连点） */
@@ -126,7 +137,14 @@ export const useWebchatStore = defineStore("webchat", {
     },
     /** 子 Webview 当前是否应该可见 */
     shouldShow(state): boolean {
-      return state.onWorkbench && !state.overlay && !state.toastOverlay && state.mounted && !state.collapsed;
+      return (
+        state.onWorkbench &&
+        !state.overlay &&
+        !state.toastOverlay &&
+        state.mounted &&
+        !state.collapsed &&
+        !state.modeHidden
+      );
     },
   },
   actions: {
@@ -328,6 +346,8 @@ export const useWebchatStore = defineStore("webchat", {
      * 但 Webview 必须保持挂载（儿童模式后台静默跑 RPA 接需求）。
      */
     async hardHideWebview() {
+      // 先立模式级隐藏标记（即使此刻还没挂载，也要让后续 attach/同步逻辑保持隐藏）
+      this.modeHidden = true;
       if (!this.mounted) return;
       try {
         // 先 hide（Tauri 原生层消失），再移到屏幕外（双保险）
@@ -345,6 +365,8 @@ export const useWebchatStore = defineStore("webchat", {
      * 避免过渡期反复下发 / 显示后再 resize 造成的卡顿。
      */
     async restoreWebview() {
+      // 解除模式级隐藏（开发者模式退出 / 儿童模式退出）
+      this.modeHidden = false;
       if (!this.mounted) return;
       panelAnimating = true;
       await new Promise((r) => setTimeout(r, PANEL_ANIM_MS));
@@ -375,14 +397,23 @@ export const useWebchatStore = defineStore("webchat", {
           await this.ensureSites();
           const r = this.rect() ?? this.fallbackRect();
           if (!r) return this.error || null;
-          await api.mountWebChat(this.currentSite || undefined, r.x, r.y, r.width, r.height);
+          // 主题随挂载一起下发：网页自己加载完的第一时间就拿到正确模式，不依赖 push 时序
+          await api.mountWebChat(
+            this.currentSite || undefined,
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            this.hostThemeMode(),
+          );
           this.mounted = true;
           lastSent = null;
           await this.applyVisibility();
           // 页面初次加载可能触发 Webview 内部尺寸重置，稍后再同步一次
           scheduleBounds(300);
-          // 桥接通常在页面 DOMContentLoaded 后注入：挂载后补发一次发送节奏
+          // 桥接通常在页面 DOMContentLoaded 后注入：挂载后补发一次发送节奏 / 主题
           void this.applySpeedMode();
+          void this.applyWebTheme();
           setTimeout(() => void this.applySpeedMode(), 1500);
           return this.error || null;
         } catch (e) {
@@ -401,14 +432,15 @@ export const useWebchatStore = defineStore("webchat", {
       const r = this.rect() ?? this.fallbackRect();
       if (!host || !r) return null;
       try {
-        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height);
+        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.hostThemeMode());
         this.mounted = true;
         lastSent = null;
         await this.applyVisibility();
         // 新页面加载后尺寸可能被系统重置，稍后再同步一次
         scheduleBounds(600);
-        // 跨站点导航后桥接会重新注入：补发一次发送节奏
+        // 跨站点导航后桥接会重新注入：补发一次发送节奏 / 主题
         void this.applySpeedMode();
+        void this.applyWebTheme();
         setTimeout(() => void this.applySpeedMode(), 1500);
         return null;
       } catch (e) {
@@ -418,6 +450,9 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     async updateBounds(force = false) {
+      // 开发者/儿童模式强制隐藏期间，任何矩形同步（含自检轮询的 force 调用）都必须早退，
+      // 否则会把已经移出屏幕的 Webview 重新拉回右栏
+      if (this.modeHidden) return;
       // 折叠态/展开过渡期原生层不可见或布局未定型：此时下发的都是中间值，
       // 每次 setWebChatBounds 都会让 Webview 重排一次，正是展开卡顿的来源。
       if (!force && (!this.shouldShow || panelAnimating)) return;
@@ -481,86 +516,50 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     /**
-     * 向子 Webview 注入主题 CSS，让中间网页与本平台视觉统一。
-     * 只改背景色、不改字体色——防止网页变成黑底黑字看不见。
-     * 主题切换/站点切换/attach 成功后都应该调用。
+     * 宿主「实际渲染」的主题模式。
+     * 开发者模式由 CSS 硬兜底成深色（theme.mode 可能仍是 light）、儿童模式强制浅色，
+     * 都不能只看 theme.isDark，否则平台深色、网页白底。
      */
-    async applyWebTheme(isDark: boolean, isKid: boolean) {
+    hostThemeMode(): WebThemeMode {
+      const kid = useKidmodeStore();
+      const theme = useThemeStore();
+      const dev = useDevmodeStore();
+      if (kid.enabled) return "kid";
+      return theme.isDark || dev.enabled ? "dark" : "light";
+    },
+
+    /**
+     * 把主题推给中间网页（真正的 CSS/自愈逻辑在 web_ai_bridge.js）：
+     * 桥接已落地就立即应用，否则在页面内轮询等待（30s），覆盖最晚一轮兜底注入。
+     * 主题切换 / 站点切换 / attach 成功后都应该调用。
+     */
+    async applyWebTheme(modeOverride?: WebThemeMode) {
       if (!this.mounted) return;
-      let css = "";
-      if (isKid) {
-        // 儿童模式：粉白背景（柔和不刺眼）
-        css = `
-          html, body {
-            background: linear-gradient(180deg, #fff5f7 0%, #ffe4ec 100%) !important;
-          }
-        `;
-      } else if (isDark) {
-        // 深色模式：覆盖所有常见前端框架根节点 + AI 网站大容器
-        // 注意：只改 background-color，完全不动 color / 字体，避免黑底黑字
-        css = `
-          html, body, #root, #__next, #app, .main-container, .app, .page {
-            background-color: #1e1e1e !important;
-          }
-          /* AI 对话平台主容器 */
-          [class*="chat-container"], [class*="conversation"], [class*="message-list"],
-          [class*="main-content"], [class*="content-wrapper"], [class*="workspace"],
-          .sidebar, [class*="sidebar"], [class*="nav-bar"], [class*="top-bar"],
-          [class*="app-header"], [class*="app-main"], [class*="app-footer"] {
-            background-color: #252526 !important;
-          }
-          /* 输入区 / 代码块容器 */
-          [class*="input"], [class*="prompt"], [class*="editor"],
-          [class*="textarea"], [class*="code-block"], pre {
-            background-color: #2d2d30 !important;
-          }
-          /* 侧边栏 / 导航栏：更深一点与主内容区分开 */
-          aside, nav, [class*="sidebar"] {
-            background-color: #1a1a1a !important;
-          }
-        `;
-      } else {
-        // 浅色模式：网页自身可能还停在深色（跟随系统设置或站点记住了深色偏好），
-        // 和平台的浅色界面严重割裂。这里强制白底 + light 配色方案：
-        // color-scheme 能让遵循 prefers-color-scheme 的站点自动切回浅色主题，
-        // 背景 !important 负责兜住那些写死深色底的站点。
-        css = `
-          html { color-scheme: light !important; }
-          html, body, #root, #__next, #app, .main-container, .app, .page {
-            background-color: #ffffff !important;
-          }
-          body { color: #1d1e20 !important; }
-        `;
-      }
-      // 中间网页内的滚动条也统一成平台的极客风：6px、半透明、无轨道
-      const thumb = isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.18)";
-      css = `
-        ::-webkit-scrollbar { width: 6px !important; height: 6px !important; }
-        ::-webkit-scrollbar-track { background: transparent !important; }
-        ::-webkit-scrollbar-thumb { background: ${thumb} !important; border-radius: 3px !important; }
-        ::-webkit-scrollbar-thumb:hover { background: ${thumb.replace("0.18", "0.36")} !important; }
-        html { scrollbar-width: thin !important; scrollbar-color: ${thumb} transparent !important; }
-      ` + css;
+      const mode = modeOverride ?? this.hostThemeMode();
+      // 桥接可能还没落地（千问等站点的兜底注入要 2.5s 以上），这里轮询等它出现再推；
+      // 轮询窗口必须覆盖最晚一轮注入（12.5s），30s 留足余量。
       const script = `
         (function() {
-          var old = document.getElementById('__wte_theme');
-          if (old) old.remove();
-          ${css
-            ? `
-          var s = document.createElement('style');
-          s.id = '__wte_theme';
-          s.setAttribute('data-wte', 'theme-inject');
-          s.type = 'text/css';
-          s.textContent = ${JSON.stringify(css)};
-          (document.head || document.documentElement).appendChild(s);
-          `
-            : ""}
+          window.__WTE_THEME_MODE__ = ${JSON.stringify(mode)};
+          var tries = 0;
+          // 多个注入可能并发排队，统一读取 __WTE_THEME_MODE__，避免旧轮询用过期模式覆盖新主题
+          function push() {
+            if (typeof window.__WTE_APPLY_THEME__ === 'function') {
+              window.__WTE_APPLY_THEME__(window.__WTE_THEME_MODE__);
+              return true;
+            }
+            return false;
+          }
+          if (push()) return;
+          var t = setInterval(function() {
+            if (push() || ++tries > 120) clearInterval(t);
+          }, 250);
         })();
       `;
       try {
         await api.execWebviewScript(script);
       } catch {
-        // 注入失败静默：网页 DOM 变了导致选择器失效是常态，不影响主流程
+        // 注入失败静默：页面尚未就绪是常态，桥接落地后会自动补上主题
       }
     },
 

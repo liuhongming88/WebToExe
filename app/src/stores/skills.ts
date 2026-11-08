@@ -17,8 +17,87 @@ export function skillShortLabel(name: string): string {
   if (s.includes("mobile") || s.includes("html")) return "H5";
   if (s.includes("qt")) return "Qt";
   if (s.includes("gui")) return "GUI";
+  if (s.includes("utf8")) return "防乱码";
   if (s.includes("console")) return "控制台";
   return "C++";
+}
+
+export type CodeLanguage = "cpp" | "html" | "python";
+
+/**
+ * 代码内容嗅探：不盲信当前挂载的技能（技能可能残留或切错）。
+ * 与 Rust 侧 sniff_code_language 保持同一套规则，保证「前端切技能」和「后端落盘」一致。
+ */
+export function detectCodeLanguage(code: string): CodeLanguage | null {
+  // 抓取结果可能带 BOM：不剥掉会让「行首 #include」判定落空（与 Rust 侧保持一致）
+  const lower = code.replace(/^\uFEFF/, "").toLowerCase();
+  const lineStarts = (needle: string) =>
+    lower.split("\n").some((line) => line.trimStart().startsWith(needle));
+  // `# include` 的带空格写法同样是 C++ 编译单元特征
+  const hasDirective = (name: string) =>
+    lower.split("\n").some((line) => {
+      const t = line.trimStart();
+      return t.startsWith("#") && t.slice(1).trimStart().startsWith(name);
+    });
+  const cppAnnotation = lower
+    .split("\n")
+    .slice(0, 10)
+    .some((line) => /^\/\/\s*(filename|file|srcfile)\s*=\s*[^\n]*\.(cpp|cc|cxx|h)\s*$/i.test(line.trim()));
+  // C++ 强特征优先：纯网页里不会出现 #include / WinMain
+  if (
+    hasDirective("include") ||
+    hasDirective("pragma") ||
+    lower.includes("int main(") ||
+    lower.includes("int main (") ||
+    lower.includes("winmain") ||
+    lower.includes("std::cout") ||
+    cppAnnotation
+  ) {
+    return "cpp";
+  }
+  // HTML 必须是真正的文档结构标签
+  if (lower.includes("<!doctype") || lower.includes("<html") || lower.includes("<body")) {
+    return "html";
+  }
+  // Python：排除 JS/前端工程（import/from 在 React/Vue 里同样常见）
+  const jsLike =
+    lower.includes("=>") ||
+    lower.includes("</") ||
+    lower.includes("jsx") ||
+    lower.includes("tsx") ||
+    lower.includes("document.") ||
+    lower.includes("window.");
+  if (
+    !jsLike &&
+    (lineStarts("def ") ||
+      lower.includes("print(") ||
+      // 纯 import 的 Python 片段：Python 几乎不用 ; 和 {，用这两个符号排除 JS/TS
+      (lineStarts("import ") && !lower.includes(";") && !lower.includes("{")))
+  ) {
+    return "python";
+  }
+  return null;
+}
+
+/** 按代码特征挑选最合适的技能名（优先保持「内容说是什么就挂什么」） */
+function skillForCode(code: string, lang: CodeLanguage): string {
+  if (lang === "html") return "mobile_web";
+  if (lang === "python") return "python";
+  // C++ 再细分：Qt / Win32 GUI / 控制台
+  const lower = code.toLowerCase();
+  if (lower.includes("#include <q") || lower.includes("qapplication") || lower.includes("qwidget")) {
+    return "cpp_qt";
+  }
+  if (
+    lower.includes("winmain") ||
+    lower.includes("createwindow") ||
+    lower.includes("messagebox") ||
+    lower.includes("dispatchmessage") ||
+    lower.includes("getmessage")
+  ) {
+    return "cpp_gui";
+  }
+  return "cpp_console";
 }
 
 export const useSkillsStore = defineStore("skills", {
@@ -121,6 +200,24 @@ export const useSkillsStore = defineStore("skills", {
       this.mode = "auto";
       this.detected = "";
       localStorage.setItem(LS_MODE, "auto");
+    },
+    /**
+     * 按实际抓到的代码内容校正技能（内容嗅探，不盲信技能声明）。
+     * 代码明确是 C++ 时强制踢掉残留的 H5/Python 状态，避免被 HTML 校验误拦截。
+     * 返回实际生效的技能名；内容无法判定或技能库未加载时返回 null。
+     */
+    async adoptForCode(code: string): Promise<string | null> {
+      const lang = detectCodeLanguage(code);
+      if (!lang) return null;
+      let want = skillForCode(code, lang);
+      if (!this.list.some((s) => s.name === want)) {
+        const fallback = this.list.find((s) => (lang === "cpp" ? s.language === "cpp" : s.language === lang));
+        if (!fallback) return null;
+        want = fallback.name;
+      }
+      if (this.current === want) return null;
+      await this.select(want);
+      return want;
     },
     /** 自动识别命中：挂载目标技能但保持 auto 模式（不会把用户切到手动锁定） */
     async applyAuto(name: string): Promise<string | null> {

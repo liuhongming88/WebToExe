@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// ＋ 添加快捷键：把一句常用指令绑成左侧文字按钮。
+// ＋ 添加快捷指令：把一句常用指令绑成「更多」菜单里的一键发送项。
 // 弹窗打开时隐藏原生子 Webview（它是 HWND，永远盖在 HTML 之上，不隐藏会挡住弹窗）。
 import { nextTick, ref, watch } from "vue";
 import { MACRO_LABEL_MIN, useMacrosStore } from "../../stores/macros";
@@ -38,7 +38,7 @@ function save() {
     err.value = msg;
     return;
   }
-  toast.push("✅ 快捷键已添加，点左侧按钮即可填入指令");
+  toast.push("✅ 快捷指令已添加，在控制坞「更多」菜单里点击即可直接发送");
   emit("close");
 }
 
@@ -52,10 +52,10 @@ function close() {
     <div v-if="open" class="mask" @click.self="close">
       <div class="modal">
         <div class="head">
-          <h3>＋ 添加快捷键</h3>
+          <h3>＋ 添加快捷指令</h3>
           <button class="x" title="关闭" @click="close">✕</button>
         </div>
-        <p class="hint">把常用指令绑成左侧按钮，点一下就把整段 Prompt 填进对话框。</p>
+        <p class="hint">把常用指令绑成快捷项，点一下就把整段 Prompt 直接发送给网页 AI。</p>
 
         <label class="field">
           <span>按钮名称（至少 {{ MACRO_LABEL_MIN }} 个字）</span>
@@ -86,11 +86,11 @@ function close() {
 
         <div class="actions">
           <button class="btn" @click="close">取消</button>
-          <button class="btn primary" @click="save">保存快捷键</button>
+          <button class="btn primary" @click="save">保存快捷指令</button>
         </div>
 
         <div v-if="macros.items.length" class="existing">
-          <h4>已添加的快捷键（{{ macros.items.length }}）</h4>
+          <h4>已添加的快捷指令（{{ macros.items.length }}）</h4>
           <div v-for="m in macros.items" :key="m.id" class="item">
             <span class="item-label">{{ m.label }}</span>
             <span class="item-prompt" :title="m.prompt">{{ m.prompt }}</span>
@@ -98,7 +98,7 @@ function close() {
           </div>
         </div>
 
-        <p class="foot">快捷键保存在本地（localStorage），不上传服务器。快捷键提示：Ctrl + Enter 保存。</p>
+        <p class="foot">指令保存在本地（localStorage），不上传服务器。快捷键提示：Ctrl + Enter 保存。</p>
       </div>
     </div>
   </Teleport>

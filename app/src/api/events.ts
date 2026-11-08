@@ -37,6 +37,10 @@ export interface BuildDone {
   durationMs: number;
   /** 是否按 Win32 GUI 子系统（-mwindows）构建：GUI 程序探针超时视为正常 */
   gui?: boolean;
+  /** 终止归因："exit" = g++ 正常退出（退出码可归因）；"cancelled" = 被取消（error 为降级文案，非编译错误） */
+  terminalReason?: string;
+  /** 审计目录（meta.json / output.log / stderr.log / cmdline.txt 四件套所在路径） */
+  auditDir?: string;
 }
 /** 网页注入脚本回传的代码块 */
 export interface WebAiCode {
@@ -48,6 +52,17 @@ export interface WebAiCode {
   /** 提问序号：代码属于哪一轮提问（用户手动提问/平台代发都会自增） */
   seq?: number;
   ts: number;
+}
+/** 用户手动点击网页代码块「复制」后精准回传的片段（与自动抓取分开，不自动编译） */
+export interface WebAiManualCode {
+  code: string;
+  bytes: number;
+  source: string;
+  seq?: number;
+  ts: number;
+}
+export function onWebAiManualCode(cb: (p: WebAiManualCode) => void): Promise<() => void> {
+  return listen<WebAiManualCode>("web-ai-manual-code", (e) => cb(e.payload));
 }
 /** 网页桥接状态（ready / sent / captured / input-missing 等） */
 export interface WebAiStatus {
@@ -74,6 +89,15 @@ export interface WebAiUserPrompt {
   text: string;
   ts: number;
   /** 提问序号 */
+  seq?: number;
+}
+/** 自动打回结果：桥接侧注入纠错指令后的回报 */
+export interface WebAiReject {
+  /** sent=已发送；blocked=输入框有用户内容，未抢占 */
+  status: "sent" | "blocked";
+  reason?: string;
+  ts: number;
+  /** 发送后的提问序号 */
   seq?: number;
 }
 /** 自举打包（npx tauri build）的单行输出 */
@@ -140,12 +164,31 @@ export interface WebAiReply {
 export function onWebAiReply(cb: (p: WebAiReply) => void): Promise<() => void> {
   return listen<WebAiReply>("web-ai-reply", (e) => cb(e.payload));
 }
+/** 自动打回结果（web-ai-reject）：注入了纠错指令 / 因用户正在输入而放弃 */
+export function onWebAiReject(cb: (p: WebAiReject) => void): Promise<() => void> {
+  return listen<WebAiReject>("web-ai-reject", (e) => cb(e.payload));
+}
 /** 网页精简 DOM（web-ai-dom，自愈用） */
 export function onWebAiDom(cb: (p: { dom: string }) => void): Promise<() => void> {
   return listen<{ dom: string }>("web-ai-dom", (e) => cb(e.payload));
 }
 export function onPackageLog(cb: (p: PackageLog) => void): Promise<() => void> {
   return listen<PackageLog>("package://log", (e) => cb(e.payload));
+}
+/** 🚀 开发者模式：外脑网关 SSE 增量（stream: true 时逐 token 回传） */
+export interface DevStreamDelta {
+  text: string;
+}
+export function onDevStream(cb: (p: DevStreamDelta) => void): Promise<() => void> {
+  return listen<DevStreamDelta>("dev-stream", (e) => cb(e.payload));
+}
+/** 自动降级：主通道连接失败，后端已开始切换备用通道（前端打印黄字 WARN） */
+export interface DevFallback {
+  /** 备用通道说明，如「备用 API 通道」/「内置免费池」 */
+  label?: string;
+}
+export function onDevFallback(cb: (p: DevFallback) => void): Promise<() => void> {
+  return listen<DevFallback>("dev-fallback", (e) => cb(e.payload));
 }
 /** adb install 实时输出（adb://install-log）：按 \r / \n 分段推送，进度百分比也逐段刷新 */
 export interface AdbInstallLog {

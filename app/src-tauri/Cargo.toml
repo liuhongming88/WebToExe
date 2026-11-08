@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "4.6.2"
+version = "5.0.0"
 description = "WebToExe - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExe"]
 edition = "2021"
@@ -18,7 +18,7 @@ default = ["custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
+tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "image-ico"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
@@ -40,6 +40,9 @@ thiserror = "2"
 futures-util = "0.3"
 dunce = "1.0.5"
 clipboard-win = "5"
+# EXE 解析：Import Table / 版本资源 / 架构判定
+pelite = { version = "0.10", features = ["std"] }
+md-5 = "0.10"
 
 [profile.release]
 opt-level = 2

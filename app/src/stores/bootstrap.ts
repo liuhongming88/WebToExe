@@ -49,6 +49,8 @@ export const useBootstrapStore = defineStore("bootstrap", {
     patches: [] as FixBlock[],
     /** 本次已写入的相对路径（回滚用） */
     appliedPaths: [] as string[],
+    /** 最近一次自举打包产出的安装包路径（供「一键重启并应用更新」使用） */
+    lastInstaller: "",
   }),
   getters: {
     /** 是否满足启动条件：开关开启 + 已绑定源码根 */
@@ -214,8 +216,12 @@ export const useBootstrapStore = defineStore("bootstrap", {
         const result = await api.packageSelf(root);
         if (result.ok) {
           this.stage = "done";
+          this.lastInstaller = result.installer || "";
           log.push("BUILD", `🎉 自举编译成功${result.installer ? `：${result.installer}` : ""}`, "ok");
-          toast.push("🎉 自举修复成功！新版本已生成，请退出应用并重新安装 dist 目录下的安装包。", 8000);
+          toast.push(
+            "🎉 自举修复成功！新版本已生成，可在设置页点「🚀 一键重启并应用更新」自动覆盖安装。",
+            8000,
+          );
         } else {
           // 7) 失败回滚
           this.stage = "rollback";

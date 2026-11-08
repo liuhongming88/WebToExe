@@ -1,0 +1,489 @@
+<script setup lang="ts">
+// 🚀 开发者模式终端：全黑极客面板，所有输出直接来自外脑网关（不经过网页 RPA）。
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import MarkdownIt from "markdown-it";
+import hljs from "highlight.js/lib/core";
+import cpp from "highlight.js/lib/languages/cpp";
+import c from "highlight.js/lib/languages/c";
+import python from "highlight.js/lib/languages/python";
+import javascript from "highlight.js/lib/languages/javascript";
+import typescript from "highlight.js/lib/languages/typescript";
+import json from "highlight.js/lib/languages/json";
+import bash from "highlight.js/lib/languages/bash";
+import xml from "highlight.js/lib/languages/xml";
+import css from "highlight.js/lib/languages/css";
+import rust from "highlight.js/lib/languages/rust";
+import { useDevmodeStore } from "../../stores/devmode";
+import { useProjectStore } from "../../stores/project";
+import { skillShortLabel, useSkillsStore } from "../../stores/skills";
+
+/* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
+for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
+  hljs.registerLanguage(name, lang);
+}
+
+const md = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+  highlight(code, lang) {
+    const alias = (lang || "").toLowerCase();
+    const known = alias && hljs.getLanguage(alias) ? alias : "";
+    const body = known
+      ? hljs.highlight(code, { language: known, ignoreIllegals: true }).value
+      : hljs.highlightAuto(code).value;
+    const label = (known || "code").replace(/[^a-z0-9+#._-]/gi, "").slice(0, 14) || "code";
+    // 返回以 <pre 开头 → markdown-it 原样使用，代码块自带深色卡片外壳
+    return `<pre class="code-card"><span class="code-lang">${label}</span><code class="hljs">${body}</code></pre>`;
+  },
+});
+
+/** 流式 Markdown 渲染缓存：同一段文本不重复解析（SSE 高频增量时避免每次全量解析卡顿） */
+const mdCache = new Map<string, string>();
+function renderMarkdown(text: string): string {
+  if (!text) return "";
+  const hit = mdCache.get(text);
+  if (hit !== undefined) return hit;
+  let html = "";
+  try {
+    html = md.render(text);
+  } catch {
+    html = md.utils.escapeHtml(text);
+  }
+  if (mdCache.size > 24) mdCache.clear();
+  mdCache.set(text, html);
+  return html;
+}
+
+const dev = useDevmodeStore();
+const project = useProjectStore();
+const skills = useSkillsStore();
+const draft = ref("");
+const outEl = ref<HTMLElement | null>(null);
+const configOpen = ref(false);
+const menuOpen = ref(false);
+const skillOpen = ref(false);
+
+const canSend = computed(() => !dev.busy && draft.value.trim().length > 0);
+
+/** 项目胶囊：未选目录时显示「本地电脑」 */
+const projectLabel = computed(() => {
+  const root = project.root;
+  if (!root) return "本地电脑";
+  const name = root.split(/[\\/]/).filter(Boolean).pop();
+  return name || "本地电脑";
+});
+
+/** 顶栏项目名：只显示目录名（完整路径放 Tooltip），避免超长路径把标题挤扁 */
+const projectPathLabel = computed(() => {
+  const root = project.root;
+  if (!root) return "项目目录：发送后自动创建";
+  return root.split(/[\\/]/).filter(Boolean).pop() || root;
+});
+
+/** 技能胶囊：只显示极简短名，完整标题放到 Tooltip，避免按钮文字被截断 */
+const skillLabel = computed(() => {
+  if (skills.mode === "auto") return "自动识别";
+  const short = skillShortLabel(skills.current);
+  return short === "控制台" ? "C++ 控制台" : short;
+});
+const skillTip = computed(() =>
+  skills.mode === "auto" ? "技能：自动识别（按需求 / 代码判断）" : `技能：${skills.currentTitle}`,
+);
+
+function pickProject() {
+  menuOpen.value = false;
+  void project.pick();
+}
+
+function openGateway() {
+  menuOpen.value = false;
+  configOpen.value = true;
+}
+
+function clearTerminal() {
+  menuOpen.value = false;
+  dev.clear();
+}
+
+async function chooseSkill(name: string) {
+  skillOpen.value = false;
+  if (!name) {
+    skills.selectAuto();
+    return;
+  }
+  const err = await skills.select(name);
+  if (err) dev.log("err", `切换技能失败：${err}`);
+}
+
+async function scrollToEnd() {
+  await nextTick();
+  if (outEl.value) outEl.value.scrollTop = outEl.value.scrollHeight;
+}
+watch(() => dev.lines.length, scrollToEnd);
+watch(() => dev.lines[dev.lines.length - 1]?.text, scrollToEnd);
+
+async function send() {
+  const text = draft.value.trim();
+  if (!canSend.value) return;
+  draft.value = "";
+  await dev.generate(text);
+}
+
+async function saveGateway() {
+  await dev.saveGateway();
+}
+
+function onKeydown(e: KeyboardEvent) {
+  // Enter 发送，Shift+Enter 换行（终端习惯）
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    void send();
+  }
+}
+
+function onDocClick() {
+  menuOpen.value = false;
+  skillOpen.value = false;
+}
+
+onMounted(() => {
+  void dev.loadGateway();
+  void skills.ensure();
+  document.addEventListener("click", onDocClick);
+});
+onUnmounted(() => document.removeEventListener("click", onDocClick));
+</script>
+
+<template>
+  <div class="dev">
+    <div class="dev-head">
+      <span class="traffic" aria-hidden="true">
+        <i class="tl red" /><i class="tl yellow" /><i class="tl green" />
+      </span>
+      <span class="title">开发者模式 · API 终端</span>
+      <span class="path" :title="project.root || '尚未创建项目目录'">
+        {{ projectPathLabel }}
+      </span>
+      <button class="cfg" :class="{ open: configOpen }" @click="configOpen = !configOpen">
+        ⚙ 外脑网关
+      </button>
+    </div>
+
+    <!-- 外脑网关配置：OpenAI 兼容 /chat/completions；DSH 本地网关直接填 127.0.0.1 -->
+    <div v-if="configOpen" class="dev-cfg">
+      <input v-model="dev.gateway.baseUrl" class="cfg-input grow" placeholder="http://127.0.0.1:8787/v1（本地 DSH 网关）" />
+      <input v-model="dev.gateway.model" class="cfg-input" placeholder="模型名（如 auto / fast）" />
+      <input v-model="dev.gateway.apiKey" class="cfg-input" type="password" placeholder="本地网关免 Key，可留空" />
+      <button class="cfg-save" @click="saveGateway">保存</button>
+    </div>
+
+    <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字 -->
+    <div ref="outEl" class="dev-out">
+      <template v-for="(l, i) in dev.lines" :key="i">
+        <div v-if="l.kind === 'stream'" class="md" v-html="renderMarkdown(l.text)" />
+        <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
+      </template>
+      <span v-if="dev.busy" class="cursor">▍</span>
+    </div>
+
+    <!-- 底部指令框：深色圆角 Composer（＋ / 项目 / 技能 / 全部允许 / ⋯ → 三模式切换 → 圆形发送） -->
+    <div class="composer-wrap">
+      <!-- 生成中提示：只在 Enter 发送后的忙碌状态下出现 -->
+      <div v-if="dev.busy" class="gen-hint">
+        <span class="wand">🪄</span>
+        <span>正在极速生成中</span>
+        <span class="dots"><i>.</i><i>.</i><i>.</i></span>
+      </div>
+      <div class="composer" :class="{ busy: dev.busy }" @click.stop>
+        <textarea
+          v-model="draft"
+          class="box"
+          rows="2"
+          placeholder="输入需求直接回车发送 / 也可以随便聊聊..."
+          :disabled="dev.busy"
+          @keydown="onKeydown"
+        />
+        <div class="bar">
+          <div class="bar-left">
+            <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 网关 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
+            <button class="pill skill-pill" :title="skillTip" @click.stop="skillOpen = !skillOpen">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 4h2a2 2 0 0 1 0 4h-2v4H7a2 2 0 0 0 0 4h2v2h4v-2a2 2 0 0 1 4 0v2h2v-4h2a2 2 0 0 1 0-4h-2V8h2a2 2 0 0 0 0-4h-2V2h-4v2a2 2 0 0 1-4 0V2H9z" />
+              </svg>
+              <span class="pill-text">{{ skillLabel }}</span>
+            </button>
+          </div>
+
+          <div class="bar-right">
+            <button class="send" :disabled="!canSend" :title="dev.busy ? '生成中…' : '发送（Enter）'" @click.stop="send">
+              <svg v-if="!dev.busy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M12 3a9 9 0 1 0 9 9" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- ＋ 菜单：收纳项目 / 全部允许 / 网关 / 清空终端 -->
+        <div v-if="menuOpen" class="pop" @click.stop>
+          <button class="pop-item" :title="project.root || '未选择项目：点击切换 / 新建目录'" @click="pickProject">
+            📁 项目：{{ projectLabel }}
+          </button>
+          <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
+            ✔️ 全部允许（全自动）
+          </div>
+          <button class="pop-item" @click="openGateway">⚙ 外脑网关配置</button>
+          <button class="pop-item" @click="clearTerminal">🧹 清空终端</button>
+        </div>
+
+        <!-- 技能胶囊菜单 -->
+        <div v-if="skillOpen" class="pop skill-pop" @click.stop>
+          <div class="pop-head">技能 / 目标语言</div>
+          <button class="pop-item" :class="{ active: skills.mode === 'auto' }" @click="chooseSkill('')">
+            自动识别（按需求 / 代码判断）
+          </button>
+          <button
+            v-for="s in skills.list"
+            :key="s.name"
+            class="pop-item"
+            :class="{ active: skills.mode === 'manual' && skills.current === s.name }"
+            @click="chooseSkill(s.name)"
+          >
+            {{ s.title || s.name }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+/* 终端外壳：极深灰底 + 一圈细发光内边框，长时间盯屏更护眼 */
+.dev {
+  position: relative;
+  flex: 1; min-width: 0; display: flex; flex-direction: column;
+  background: #0d1117; color: #c9d1d9;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  box-shadow: inset 0 0 0 1px rgba(77, 141, 255, 0.12), inset 0 0 40px rgba(77, 141, 255, 0.05);
+}
+.dev-head {
+  position: relative;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid #1f2633; background: #11161f;
+}
+/* 顶栏底部一条极细的发光分隔线（青色渐变，两端淡出） */
+.dev-head::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(77, 141, 255, 0.55), transparent);
+  pointer-events: none;
+}
+/* macOS 风格三色小圆点 */
+.traffic { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tl { width: 10px; height: 10px; border-radius: 50%; display: block; }
+.tl.red { background: #ff5f57; box-shadow: 0 0 6px rgba(255, 95, 87, 0.45); }
+.tl.yellow { background: #febc2e; box-shadow: 0 0 6px rgba(254, 188, 46, 0.4); }
+.tl.green { background: #28c840; box-shadow: 0 0 6px rgba(40, 200, 64, 0.4); }
+.title { font-size: 13px; font-weight: 700; color: #e6edf3; white-space: nowrap; }
+.path {
+  flex: 1; min-width: 0; max-width: 260px; font-size: 11px; color: #6e7d91;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cfg {
+  flex-shrink: 0; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #263043; background: #131a26; color: #8ab4f8; font-size: 11.5px;
+  font-family: inherit;
+}
+.cfg:hover, .cfg.open { border-color: #4d8dff; color: #4d8dff; }
+
+.dev-cfg {
+  display: flex; gap: 8px; align-items: center;
+  padding: 10px 14px; border-bottom: 1px solid #1f2633; background: #0d1119;
+}
+.cfg-input {
+  width: 190px; padding: 6px 9px; border-radius: 6px;
+  border: 1px solid #263043; background: #0a0f17; color: #c9d1d9;
+  font-family: inherit; font-size: 12px; outline: none;
+}
+.cfg-input.grow { flex: 1; width: auto; min-width: 0; }
+.cfg-input:focus { border-color: #4d8dff; }
+.cfg-save {
+  flex-shrink: 0; padding: 6px 14px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #4d8dff; background: #16324f; color: #8ab4f8; font-family: inherit; font-size: 12px;
+}
+.cfg-save:hover { background: #4d8dff; color: #fff; }
+
+.dev-out {
+  flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;
+  font-size: 12.5px; line-height: 1.6; word-break: break-word;
+  background: #0d1117;
+}
+.ln {
+  display: block; white-space: pre-wrap;
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+/* 系统状态 / 思考过程：灰色小字 */
+.ln.sys { color: #6e7d91; font-size: 11.5px; }
+.ln.req { color: #4d8dff; font-weight: 700; }
+.ln.stream { color: #9fb6cd; }
+.ln.ok { color: #3fb950; }
+/* 自动降级提示：黄字，不当作错误打断用户 */
+.ln.warn { color: #d6a23a; }
+.ln.err { color: #ff6b6b; }
+.cursor { color: #4d8dff; }
+
+/* —— 流式 Markdown：正文低调灰，代码块独立深色卡片 —— */
+.md { color: #8b98ab; font-size: 12.5px; line-height: 1.62; }
+.md :deep(p) { margin: 6px 0; }
+.md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {
+  margin: 12px 0 6px; font-size: 13px; color: #c9d1d9; font-weight: 700;
+}
+.md :deep(ul), .md :deep(ol) { margin: 6px 0; padding-left: 20px; }
+.md :deep(li) { margin: 2px 0; }
+.md :deep(a) { color: #58a6ff; text-decoration: none; }
+.md :deep(code:not(.hljs)) {
+  padding: 1px 5px; border-radius: 5px;
+  background: #161b22; color: #79c0ff;
+  font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px;
+}
+/* 代码块卡片：深色背景 + 细边框 + 圆角，右上角标注语言 */
+.md :deep(pre.code-card) {
+  position: relative; margin: 10px 0; padding: 26px 12px 12px;
+  border: 1px solid #263043; border-radius: 10px;
+  background: #0b1017;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.35);
+  overflow-x: auto; white-space: pre;
+  color: #c9d1d9; font-family: "Cascadia Mono", Consolas, monospace;
+}
+.md :deep(pre.code-card .code-lang) {
+  position: absolute; top: 7px; right: 12px;
+  font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase;
+  color: #6e7d91; font-family: "Cascadia Mono", Consolas, monospace;
+}
+.md :deep(pre.code-card code.hljs) {
+  background: transparent; padding: 0; font-size: 12.5px; line-height: 1.6;
+}
+/* highlight.js 令牌配色：关键字蓝、字符串绿、注释灰、数字橙、函数紫 */
+.md :deep(.hljs-keyword), .md :deep(.hljs-built_in), .md :deep(.hljs-selector-tag) { color: #79c0ff; }
+.md :deep(.hljs-type), .md :deep(.hljs-class .hljs-title), .md :deep(.hljs-title.class_) { color: #79c0ff; }
+.md :deep(.hljs-string), .md :deep(.hljs-regexp) { color: #7ee787; }
+.md :deep(.hljs-comment), .md :deep(.hljs-quote) { color: #8b949e; font-style: italic; }
+.md :deep(.hljs-number), .md :deep(.hljs-literal) { color: #ffa657; }
+.md :deep(.hljs-title), .md :deep(.hljs-function .hljs-title), .md :deep(.hljs-title.function_) { color: #d2a8ff; }
+.md :deep(.hljs-attr), .md :deep(.hljs-attribute), .md :deep(.hljs-property) { color: #79c0ff; }
+.md :deep(.hljs-variable), .md :deep(.hljs-params) { color: #ffa198; }
+.md :deep(.hljs-meta), .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
+
+/* —— 底部 Composer：深色圆角指令框（对齐截图布局） —— */
+.composer-wrap {
+  flex-shrink: 0; padding: 0 12px 12px;
+  background: #0d1117;
+}
+/* 生成中提示：只在 Enter 发送后的忙碌状态出现，位于输入框上方 */
+.gen-hint {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 4px 8px;
+  font-size: 11.5px; color: #8ab4f8;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  animation: hint-in 0.2s ease-out;
+}
+.gen-hint .wand { display: inline-block; animation: wand 1.1s ease-in-out infinite; }
+.gen-hint .dots i { font-style: normal; animation: blink 1.2s infinite; }
+.gen-hint .dots i:nth-child(2) { animation-delay: 0.2s; }
+.gen-hint .dots i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes wand {
+  0%, 100% { transform: rotate(-9deg); }
+  50% { transform: rotate(9deg) scale(1.08); }
+}
+@keyframes blink {
+  0%, 20% { opacity: 0.25; }
+  50% { opacity: 1; }
+  100% { opacity: 0.25; }
+}
+@keyframes hint-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.composer {
+  position: relative;
+  display: flex; flex-direction: column;
+  padding: 12px 14px 10px;
+  border: 1px solid #263043; border-radius: 16px;
+  /* 暗色渐变 + 顶部微高光：输入区与工具栏融为一个整体 */
+  background: linear-gradient(180deg, #161c27 0%, #11151d 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 10px 30px rgba(0, 0, 0, 0.45),
+    0 0 22px rgba(77, 141, 255, 0.07);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.composer:focus-within {
+  border-color: #4d8dff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 30px rgba(0, 0, 0, 0.5),
+    0 0 28px rgba(77, 141, 255, 0.24);
+}
+.composer.busy { border-color: #2b3a52; }
+.box {
+  width: 100%; min-height: 54px; resize: none;
+  padding: 2px 4px 8px; border: none; background: transparent;
+  color: #c9d1d9; font-family: inherit; font-size: 13.5px; line-height: 1.6; outline: none;
+}
+.box::placeholder { color: #6b7a90; }
+.box:disabled { opacity: 0.6; }
+.bar { display: flex; align-items: center; gap: 8px; }
+.bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bar-right { flex-shrink: 0; display: flex; align-items: center; gap: 10px; }
+.icon {
+  flex-shrink: 0; width: 30px; height: 30px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 999px; cursor: pointer;
+  background: #1d2330; color: #cfd8e6;
+  font-family: inherit; font-size: 16px; line-height: 1;
+}
+.icon:hover, .icon.open { border-color: #3a465c; background: #222a39; }
+.icon.plus { font-size: 15px; font-weight: 700; }
+/* 胶囊：只保留技能下拉，文字超长用省略号，完整名称走 Tooltip */
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 12px;
+  border: 1px solid transparent; border-radius: 999px; cursor: pointer;
+  background: #1d2330; color: #aebbd0;
+  font-family: inherit; font-size: 12px; white-space: nowrap;
+  max-width: 130px; overflow: hidden; text-overflow: ellipsis;
+}
+.pill:hover { border-color: #3a465c; color: #e6edf3; }
+.pill svg { flex-shrink: 0; opacity: 0.85; }
+.pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 圆形发送 */
+.send {
+  flex-shrink: 0; width: 34px; height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 50%; cursor: pointer;
+  background: #e6edf7; color: #0b0e14;
+  transition: background 0.15s, transform 0.15s;
+}
+.send:hover:not(:disabled) { background: #fff; transform: translateY(-1px); }
+.send:disabled { opacity: 0.4; cursor: not-allowed; }
+/* 菜单：向上弹出 */
+.pop {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 90;
+  min-width: 200px; display: flex; flex-direction: column; gap: 1px; padding: 4px;
+  background: #171d28; border: 1px solid #2b3547; border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.pop.skill-pop { left: 40px; min-width: 240px; max-height: 300px; overflow-y: auto; }
+.pop-head { padding: 6px 10px 8px; font-size: 11px; color: #6e7d91; }
+.pop-item {
+  text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
+  border: none; border-radius: 6px; background: transparent; color: #c9d1d9; cursor: pointer;
+  font-family: inherit;
+}
+.pop-item:hover { background: #222a39; color: #fff; }
+.pop-item.active { background: rgba(77, 141, 255, 0.14); color: #8ab4f8; }
+.pop-item.static { cursor: default; color: #8b98ab; }
+.pop-item.static:hover { background: transparent; color: #8b98ab; }
+</style>

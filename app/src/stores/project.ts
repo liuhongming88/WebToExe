@@ -1,7 +1,38 @@
 // 项目 store：当前项目、校验结果。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+import { useLogStore } from "./log";
 import { useSkillsStore } from "./skills";
+
+/** 需求词 → 项目名时的泛化词 / 动词（先剔除，再取最长的中英词） */
+const HINT_STOP =
+  /(帮我|请|麻烦|写|做|开发|生成|创建|实现|制作|一个|一款|个|用|基于|的|程序|软件|系统|应用|代码|工具|项目|平台|界面|功能)/g;
+
+/** 从用户需求里提取目录名候选（如「写个贪吃蛇」→ 贪吃蛇），提取不到返回空串 */
+export function extractProjectHint(requirement: string): string {
+  const cleaned = String(requirement || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(HINT_STOP, " ")
+    .replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ")
+    .trim();
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return "";
+  // 取最长的一段（避开 C 这类过短的技术碎片）
+  const best = tokens.reduce((a, b) => (b.length > a.length ? b : a));
+  // 「3d射击游戏」→「3D射击游戏」：数字开头的型号按常规写法大写
+  return best
+    .slice(0, 16)
+    .replace(/^(\d+)([a-z])/i, (_m, d: string, c: string) => d + c.toUpperCase());
+}
+
+/** 目录名时间戳：yyyyMMdd_HHmm（本地时间） */
+function projectStamp(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+/** 自动建目录的并发去重：begin() 与 onCode 可能同时触发，只能建一个 */
+let autoCreateInflight: Promise<boolean> | null = null;
 
 interface ProjectState {
   root: string | null;
@@ -10,6 +41,10 @@ interface ProjectState {
   errors: string[];
   /** 系统目录选择框打开中：防止重复点击 / 代码事件连续触发时弹出多个对话框 */
   picking: boolean;
+  /** 当前 root 是否由平台自动创建（用户手动 pick / open 时为 false） */
+  autoCreated: boolean;
+  /** 自动建这个目录时用的需求原文：同一需求重复触发（输入框 + 网页侧回传）不重复建目录 */
+  autoCreatedFor: string;
 }
 
 export const useProjectStore = defineStore("project", {
@@ -19,8 +54,61 @@ export const useProjectStore = defineStore("project", {
     entryFiles: [],
     errors: [],
     picking: false,
+    autoCreated: false,
+    autoCreatedFor: "",
   }),
   actions: {
+    /**
+     * 全自动静默建项目：未选目录时在默认工作区（文档\WebToExe_Projects）建一个
+     * 「需求词_时间戳」目录并设为当前项目，不再弹系统对话框。
+     * 用户手动「切换项目」优先：root 已存在时直接返回 true。
+     * forceNew：给新需求另开一个项目目录（旧目录不会被新游戏污染）。
+     */
+    async ensureAuto(requirement = "", forceNew = false): Promise<boolean> {
+      const req = requirement.trim();
+      if (this.root && !forceNew) return true;
+      // 同一需求重复触发（平台输入框发出后网页侧又回传一次）不能再建第二个目录
+      if (this.root && forceNew && req && this.autoCreatedFor === req) return true;
+      if (autoCreateInflight) return autoCreateInflight;
+      const log = useLogStore();
+      const hint = extractProjectHint(req);
+      const stamp = projectStamp();
+      const name = hint ? `${hint}_${stamp}` : `WebToExe_项目_${stamp}`;
+      const forNewReq = Boolean(this.root) && forceNew;
+      autoCreateInflight = (async () => {
+        log.push(
+          "SYS",
+          forNewReq ? "新需求：正在为它另建一个项目目录…" : "未选择目录，正在自动创建项目目录…",
+          "warn",
+        );
+        try {
+          const r = await api.createAutoProject(name);
+          this.root = r.root.replace(/^\\\\\?\\/, "");
+          this.autoCreated = true;
+          this.autoCreatedFor = req;
+          await this.validate();
+          void this.recordOpen();
+          log.push(
+            "SYS",
+            `${forNewReq ? "新需求已另开项目目录" : "未选择目录，已自动为您创建项目目录"}：${this.root}`,
+            "ok",
+          );
+          return true;
+        } catch (e) {
+          log.push(
+            "SYS",
+            `自动创建项目目录失败：${errMsg(e)}（可点左侧「切换项目」手动选择）`,
+            "err",
+          );
+          return false;
+        }
+      })();
+      try {
+        return await autoCreateInflight;
+      } finally {
+        autoCreateInflight = null;
+      }
+    },
     async pick() {
       if (this.picking) return;
       this.picking = true;
@@ -29,6 +117,9 @@ export const useProjectStore = defineStore("project", {
         if (r.path) {
           // rfd 返回的路径可能带 \\?\ 长路径前缀，清理后再使用/展示
           this.root = r.path.replace(/^\\\\\?\\/, "");
+          // 用户亲自挑的目录：后续新需求也用它，不再自动另开项目
+          this.autoCreated = false;
+          this.autoCreatedFor = "";
           await this.validate();
           void this.recordOpen();
         }
@@ -39,6 +130,9 @@ export const useProjectStore = defineStore("project", {
     /** 切回历史项目：设置根目录并校验（技能恢复/预览恢复由调用方负责） */
     async open(path: string): Promise<"ok" | "invalid" | "unusable"> {
       this.root = path.replace(/^\\\\\?\\/, "");
+      // 手动打开的历史项目同样视为用户选定目录，不再自动另开
+      this.autoCreated = false;
+      this.autoCreatedFor = "";
       const state = await this.validate();
       if (state !== "unusable") void this.recordOpen();
       return state;

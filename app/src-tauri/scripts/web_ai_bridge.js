@@ -25,6 +25,249 @@
   };
   function onCleanup(fn) { _cleanupJobs.push(fn); }
 
+  // ---------- 宿主主题：中间网页强制跟随平台深/浅色 ----------
+  // 三件套（弃用 filter:invert 反色方案——图片/渐变会被染坏，观感不可控）：
+  //   1) 强制 CSS 注入器（铁底，推送即刻生效）：带 !important 直接改
+  //      background-color / color——深色 #1e1e24/#cccccc、浅色 #ffffff/#333333，
+  //      覆盖容器/侧栏/聊天区/输入框/代码块，含 DeepSeek 专属类名
+  //      （.ds-markdown/.ds-scroll-area 置透明跟随容器）。只动背景与文字色，
+  //      绝不动 filter，图片永远是原色。
+  //   2) 原生开关拨动：html.dark / data-theme / color-scheme + 站点自家的
+  //      主题 localStorage 键（只覆写键名像主题开关的，不碰无关配置）。
+  //   3) 站点主题按钮自动点击：站点当前方向与期望不符时，找它自己的
+  //      「主题切换」按钮（aria-label/title/短文本含 主题/暗色/moon 等）
+  //      模拟点击，让站点原生换肤——比硬改 CSS 更完美。每轮点击前重新探测，
+  //      方向已对齐或判断不了就罢手，绝不会把已经正确的主题点反。
+  var THEME_KEY = "__wte_theme";
+
+  /** 滚动条公共样式：细化为平台风格（深浅两套拇指色）。 */
+  function scrollbarCss(mode) {
+    var dark = mode === "dark" || mode === "kid";
+    var thumb = dark ? "rgba(128,128,128,0.45)" : "rgba(0,0,0,0.18)";
+    var hover = dark ? "rgba(128,128,128,0.75)" : "rgba(0,0,0,0.36)";
+    return (
+      "::-webkit-scrollbar{width:6px !important;height:6px !important}" +
+      "::-webkit-scrollbar-track{background:transparent !important}" +
+      "::-webkit-scrollbar-thumb{background:" + thumb + " !important;border-radius:3px !important}" +
+      "::-webkit-scrollbar-thumb:hover{background:" + hover + " !important}" +
+      "html{scrollbar-width:thin !important;scrollbar-color:" + thumb + " transparent !important}"
+    );
+  }
+
+  /** 强制调色板：深色 #1e1e24/#cccccc，浅色 #ffffff/#333333。 */
+  function palette(mode) {
+    return mode === "dark"
+      ? {
+          bg: "#1e1e24", fg: "#cccccc", scheme: "dark",
+          inputBg: "#26262c", inputBorder: "#3a3a42",
+          codeBg: "#2a2a31", codeFg: "#d4d4d4",
+        }
+      : {
+          bg: "#ffffff", fg: "#333333", scheme: "light",
+          inputBg: "#ffffff", inputBorder: "#d0d0d6",
+          codeBg: "#f5f5f7", codeFg: "#333333",
+        };
+  }
+
+  /** 强制 CSS：全程 !important，只改 background-color / color，绝不用 filter
+   *  （filter:invert 会让图片/头像/图表反色报废）。选择器覆盖主流站点结构
+   *  （#root/#__next/侧栏/聊天区/消息区）+ DeepSeek 专属类名。 */
+  function forcedCss(mode) {
+    var p = palette(mode);
+    return (
+      "html{color-scheme:" + p.scheme + " !important;background-color:" + p.bg + " !important}" +
+      "body,#root,#__next,#app,main,#main,.main-container,.app,.page,header,nav,aside," +
+      "[class*=\"sidebar\"],[class*=\"chat\"],[class*=\"message\"],[class*=\"conversation\"],[class*=\"markdown\"]" +
+      "{background-color:" + p.bg + " !important;color:" + p.fg + " !important}" +
+      "input,textarea,select{background-color:" + p.inputBg + " !important;color:" + p.fg + " !important;border-color:" + p.inputBorder + " !important}" +
+      "pre,code{background-color:" + p.codeBg + " !important;color:" + p.codeFg + " !important}" +
+      // DeepSeek 专属：markdown 正文与滚动区透明跟随容器（同优先级写在后者胜）
+      ".ds-markdown,.ds-scroll-area{background-color:transparent !important}"
+    );
+  }
+
+  /** 原生化尝试：切站点自己的主题开关（html 类名 / data-* / color-scheme / 自家 localStorage）。 */
+  function nativeApply(dark) {
+    var root = document.documentElement;
+    var mode = dark ? "dark" : "light";
+    ["dark", "dark-mode", "theme-dark"].forEach(function (c) { root.classList.toggle(c, dark); });
+    root.setAttribute("data-theme", mode);
+    root.setAttribute("data-bs-theme", mode);
+    root.style.colorScheme = mode;
+    // 站点把主题存在自家 localStorage：只覆写「键名像主题开关」的键，避免误伤无关配置
+    try {
+      var re = /theme|dark|night|color.?scheme/i;
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || !re.test(k)) continue;
+        var v = String(localStorage.getItem(k) || "").toLowerCase();
+        if (v === "dark" || v === "light") localStorage.setItem(k, dark ? "dark" : "light");
+        else if (v === "black" || v === "white") localStorage.setItem(k, dark ? "black" : "white");
+        else if (v === "true") localStorage.setItem(k, dark ? "true" : "false");
+        else if (v === "false") localStorage.setItem(k, dark ? "true" : "false");
+        else if (v === "1") localStorage.setItem(k, dark ? "1" : "0");
+        else if (v === "0") localStorage.setItem(k, dark ? "1" : "0");
+      }
+    } catch (e) { /* 个别站点禁用存储 */ }
+    try { document.dispatchEvent(new CustomEvent("wte:theme", { detail: { mode: mode } })); } catch (e) { /* noop */ }
+  }
+
+  /** 采样页面底色亮度（0~1）。透明样本跳过，一个都采不到就返回 null。
+   *  注意：<html> 只在没有任何其他样本时才用，避免底层的默认底色污染判断。 */
+  function pageLuminance() {
+    var els = [];
+    if (document.body) els.push(document.body);
+    ["#root", "#__next", "#app", "main", "#main"].forEach(function (sel) {
+      try { var el = document.querySelector(sel); if (el) els.push(el); } catch (e) { /* noop */ }
+    });
+    if (!els.length && document.documentElement) els.push(document.documentElement);
+    var sum = 0, n = 0;
+    for (var i = 0; i < els.length; i++) {
+      try {
+        var m = /rgba?\(([^)]+)\)/.exec(String(getComputedStyle(els[i]).backgroundColor || ""));
+        if (!m) continue;
+        var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+        if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) continue;
+        if (p.length >= 4 && p[3] === 0) continue; // 完全透明
+        sum += (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255;
+        n++;
+      } catch (e) { /* noop */ }
+    }
+    return n ? sum / n : null;
+  }
+
+  /** 亮度探测（只看站点自己的底色）：临时摘掉强制 <style> 再采样。
+   *  getComputedStyle 同步执行、同一 JS 任务内不触发重绘，页面不会闪；
+   *  摘掉才能读到站点真实底色，而不是我们刚刷上去的色。true=深/false=浅/null=判断不了。 */
+  function siteLooksDark() {
+    var s = document.getElementById("__wte_theme");
+    if (s) s.remove();
+    var lum = pageLuminance();
+    if (s) (document.head || document.documentElement).appendChild(s);
+    return lum === null ? null : lum < 0.5;
+  }
+
+  /** 初始探测：站点自己的开关（class / data-theme，此时我们还没写任何东西）优先，
+   *  读不到才落到亮度探测。 */
+  function probeSiteThemeFull() {
+    var root = document.documentElement;
+    if (root.classList.contains("dark") || root.classList.contains("dark-mode") || root.classList.contains("theme-dark")) return true;
+    if (root.classList.contains("light") || root.classList.contains("theme-light")) return false;
+    var attr = (root.getAttribute("data-theme") || root.getAttribute("data-bs-theme") || "").toLowerCase();
+    if (attr === "dark" || attr === "black" || attr === "night") return true;
+    if (attr === "light" || attr === "white" || attr === "day") return false;
+    return siteLooksDark();
+  }
+
+  /** 找站点的主题切换按钮（DeepSeek 等把它放在右上角/设置面板里）。
+   *  依据 aria-label / title / 短文本里的主题关键词；长文本跳过（多半是聊天内容）；
+   *  顶栏/设置区里的命中优先。 */
+  function findThemeButton() {
+    var kw = /主题|暗色|深色|夜间|日间|浅色|明亮|外观|换肤|theme|dark|light|night|day|moon|sun|appearance/i;
+    var els = document.querySelectorAll("button,[role=\"button\"]");
+    var fallback = null;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (!el.isConnected || el.disabled) continue;
+      var label = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+      var text = (el.textContent || "").trim();
+      if (!kw.test(label) && !(text.length <= 24 && kw.test(text))) continue;
+      if (!fallback) fallback = el;
+      // 命中且在顶栏/导航/设置容器里 → 直接用它
+      var p = el.closest("header,[class*=\"header\"],[class*=\"topbar\"],[class*=\"navbar\"],[class*=\"setting\"]");
+      if (p) return el;
+    }
+    return fallback;
+  }
+
+  /** 落一个 <style id="__wte_theme">（幂等替换，不叠层）。 */
+  function setThemeStyle(css) {
+    var old = document.getElementById("__wte_theme");
+    if (old) old.remove();
+    var s = document.createElement("style");
+    s.id = "__wte_theme";
+    s.setAttribute("data-wte", "theme-inject");
+    s.type = "text/css";
+    s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  var _lastApplied = null; // 上次完整应用过的模式（去重）
+  function applyHostTheme(mode) {
+    mode = mode === "dark" || mode === "kid" ? mode : "light";
+    // 记住「宿主期望的模式」：页面跳转/迟到的桥接注入都能靠它自愈
+    window.__WTE_THEME_MODE__ = mode;
+    try { localStorage.setItem(THEME_KEY, mode); } catch (e) { /* 个别站点禁用存储 */ }
+    var root = document.documentElement;
+    if (!root) {
+      // 初始化脚本可能在文档创建的最早期执行（此时 <html> 还不存在）：
+      // 记下模式，等 DOMContentLoaded 再补一次，绝不能静默丢弃。
+      if (document.readyState === "loading") {
+        document.addEventListener(
+          "DOMContentLoaded",
+          function () { applyHostTheme(window.__WTE_THEME_MODE__ || mode); },
+          { once: true },
+        );
+      }
+      return;
+    }
+    // 同模式重复推送去重：MainLayout 在 1.5s/4s/8s/15s 会补推同一模式。
+    // 样式还在 → 纯重复，跳过；样式被站点偷走 → 重放一次。
+    if (_lastApplied === mode && document.getElementById("__wte_theme")) return;
+    _lastApplied = mode;
+    applyHostTheme._token = (applyHostTheme._token || 0) + 1;
+    var token = applyHostTheme._token;
+
+    if (mode === "kid") {
+      // 儿童模式：站点保持原生浅色 + 粉色渐变铺底（不上强制调色板）
+      setThemeStyle(
+        scrollbarCss("kid") +
+        "html,body{background:linear-gradient(180deg,#fff5f7 0%,#ffe4ec 100%) !important}",
+      );
+      nativeApply(false);
+      return;
+    }
+
+    var dark = mode === "dark";
+    // 0) 探测站点当前真实方向（趁强制 CSS 还没落地，读的是站点自己的状态）
+    var siteDark = probeSiteThemeFull();
+    // 1) 立刻注入强制 CSS：不等验证、不等按钮，视觉瞬间对齐（只改底色/文字色）
+    setThemeStyle(scrollbarCss(mode) + forcedCss(mode));
+    // 2) 拨站点原生开关（html.dark / data-theme / color-scheme / 站点主题 localStorage）
+    nativeApply(dark);
+    // 3) 站点方向与期望不符 → 三轮找它自己的主题按钮模拟点击（原生换肤最完美）。
+    //    每轮点前重新探测：确认仍不符才点；判断不了/已对齐 → 绝不点（防点反）。
+    //    token 防止连续切换时旧轮的定时器误点。
+    if (siteDark === null || siteDark !== dark) {
+      [600, 2000, 4000].forEach(function (ms) {
+        setTimeout(function () {
+          if (token !== applyHostTheme._token) return;
+          if (window.__WTE_THEME_MODE__ !== mode) return;
+          var cur = siteLooksDark();
+          if (cur === null || cur === dark) return;
+          var btn = findThemeButton();
+          if (btn) {
+            try { btn.click(); } catch (e) { /* noop */ }
+          }
+        }, ms);
+      });
+    }
+  }
+  window.__WTE_APPLY_THEME__ = applyHostTheme;
+  // 模式来源优先级：宿主注入的 __WTE_THEME_MODE__（随 initialization_script / 兜底注入一起下发）
+  // > 本 origin 上次记住的 localStorage。只在依赖 localStorage 时，页面首载那一刻还没有值，
+  // 桥接晚于前端推送落地就会永远得不到主题（平台深色、网页白底的根因）。
+  try {
+    var _bootTheme = window.__WTE_THEME_MODE__ || localStorage.getItem(THEME_KEY);
+    if (_bootTheme) applyHostTheme(_bootTheme);
+  } catch (e) { /* noop */ }
+  document.addEventListener("DOMContentLoaded", function () {
+    try {
+      var m = window.__WTE_THEME_MODE__ || localStorage.getItem(THEME_KEY);
+      if (m && (m !== window.__WTE_THEME_MODE__ || !document.getElementById("__wte_theme"))) applyHostTheme(m);
+    } catch (e) { /* noop */ }
+  });
+
   const QUIET_MS = /(^|\.)doubao\.com$/i.test(location.hostname || "") ? 5000 : 3000;
   const BASELINE_MS = 3000;   // 页面历史渲染完成后建立基线，避免把旧代码当成新输出
   const MAX_PART_CHARS = 2000; // 分段发送时每段的最大字符数（保守值：输入框字数限制通常在 2000 上下）
@@ -248,6 +491,8 @@
   let emptyStreak = 0;        // 连续「静默结束但没抓到代码」的次数（熔断用）
   let abortedSeq = 0;         // 已熔断的提问序号：该轮不再抓取，也不自动重试
   let lastReplyEmitted = "";  // 已回传的 AI 完整回复文本：内容不变不重复发（web-ai-reply）
+  let lastManualCode = "";    // 上次手动「复制」捕获的代码：双击去重用
+  let lastManualAt = 0;
   // 提问瞬间的页面代码基线：只有「不在这份基线里」的代码块才算本轮新生成。
   // 网页页面常常保留同一会话的历史回复（上一轮的代码块还在 DOM 里），
   // 之前的实现从页面底部往前找 pre，会把历史旧代码（例如旧的计算器）当成本轮结果编译。
@@ -313,6 +558,40 @@
       p = p.parentElement;
     }
     return false;
+  }
+
+  /** 输入框里是否已有用户尚未发送的内容（自动打回前必须检查，绝不覆盖用户输入） */
+  function composerHasText() {
+    const el = findInput();
+    if (!el) return false;
+    const v = el.tagName === "INPUT" ? String(el.value || "") : valueOf(el);
+    return String(v || "").replace(/\s+/g, "").length > 0;
+  }
+
+  /**
+   * 自动打回：把平台的环境约束纠错指令注入输入框并发送。
+   * 若用户正在输入（输入框有未发送内容），只回报 blocked，由平台提示用户手动发送，
+   * 绝不抢占 / 清空用户的输入。
+   */
+  function sendCorrection(text) {
+    const payload = String(text == null ? "" : text);
+    if (!payload.trim()) return false;
+    if (composerHasText()) {
+      emit("web-ai-reject", {
+        status: "blocked",
+        reason: "composer-busy",
+        ts: Date.now(),
+        seq: promptSeq,
+      });
+      return false;
+    }
+    sendPrompt(payload);
+    emit("web-ai-reject", {
+      status: "sent",
+      ts: Date.now(),
+      seq: promptSeq,
+    });
+    return true;
   }
 
   /**
@@ -457,6 +736,100 @@
     if (v) userPrompt(v);
   }, true);
 
+  // ---------- 手动复制：指哪打哪的精准提取 ----------
+
+  /** 被点击对象是否像「复制」按钮（文案 / aria / title / data-testid / class 任一命中） */
+  function isCopyButton(el) {
+    if (!el || !el.closest) return null;
+    let hit = el.closest('button, [role="button"], a, [aria-label], [data-testid]');
+    if (!hit) {
+      // 自绘按钮（只有 class="copy-btn" 的 div/svg）：向上最多 3 层找小元素，
+      // 要求它不含 pre/code 且文本很短，避免把「代码容器」误判成按钮。
+      let small = el;
+      for (let i = 0; small && i < 3; i++, small = small.parentElement) {
+        const cls = typeof small.className === "string" ? small.className : "";
+        if (/copy|复制/i.test(cls)
+          && !(small.querySelector && small.querySelector("pre, code"))
+          && String(small.innerText || "").length < 60) {
+          hit = small;
+          break;
+        }
+      }
+    }
+    if (!hit) return null;
+    const btn = hit.closest('button, [role="button"], a') || hit;
+    const name = String(
+      labelOf(btn) + " " +
+      (btn.getAttribute("aria-label") || "") + " " +
+      (btn.getAttribute("title") || "") + " " +
+      (btn.getAttribute("data-testid") || "") + " " +
+      (typeof btn.className === "string" ? btn.className : "")
+    );
+    return /(复制|copy)/i.test(name) ? btn : null;
+  }
+
+  /**
+   * 就近找代码容器（绝不全局搜 pre）：
+   * 从按钮向上逐层找「包含 pre/code 且不在按钮内部」的最近祖先；
+   * 找不到再试按钮的相邻兄弟（工具栏与代码块平级的布局）。
+   */
+  function findCodeBox(btn) {
+    let node = btn;
+    for (let depth = 0; node && depth < 6; depth++) {
+      if (node.tagName === "PRE" || node.tagName === "CODE") return node;
+      if (node.querySelector) {
+        const pre = node.querySelector("pre");
+        if (pre && !btn.contains(pre)) return pre;
+        const code = node.querySelector("code");
+        if (code && !btn.contains(code)) return code;
+      }
+      let sib = node.previousElementSibling || node.nextElementSibling;
+      if (sib && sib !== btn) {
+        if (sib.tagName === "PRE" || sib.tagName === "CODE") return sib;
+        const inner = sib.querySelector && sib.querySelector("pre, code");
+        if (inner) return inner;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  /** 提取代码块文本：优先内层 code（避免行号/工具栏文字混入） */
+  function codeOfBox(box) {
+    const codeEl = box.querySelector ? box.querySelector("code") : null;
+    const raw = String(
+      (codeEl && codeEl.innerText) || box.innerText || box.textContent || ""
+    );
+    return raw.replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").trim();
+  }
+
+  document.addEventListener("click", function (e) {
+    const btn = isCopyButton(e.target);
+    if (!btn) return;
+    const box = findCodeBox(btn);
+    if (!box) return; // 引用 / 表格 / 链接的复制按钮：没有代码容器，直接忽略
+    const code = codeOfBox(box);
+    if (!code || code.length < 2) return;
+    const now = Date.now();
+    if (code === lastManualCode && now - lastManualAt < 1500) return; // 双击去重
+    lastManualCode = code;
+    lastManualAt = now;
+
+    // 用户手动选段 = 明确目标：立刻熔断本轮自动抓取（清掉静默/重试计时器），
+    // 只把这一块交给前端覆盖渲染，绝不自动编译。
+    abortedSeq = promptSeq;
+    if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    status("manual-copy", "[RPA] 检测到用户点击了网页【复制】，已同步该代码块至右侧（等待手动编译）。");
+    emit("web-ai-manual-code", {
+      code: code,
+      bytes: code.length,
+      source: "manual-copy",
+      seq: promptSeq,
+      ts: now,
+    });
+  }, true);
+
   // ---------- DOM 工具 ----------
 
   function visible(el) {
@@ -586,13 +959,20 @@
 
   function latestCodeFromDom() {
     const roots = replyRoots();
+    let list = [];
     for (let i = roots.length - 1; i >= 0; i--) {
-      const found = latestCodeIn(roots[i]);
-      if (found) return found;
+      list = collectPreCandidates(roots[i]);
+      if (list.length) break;
     }
     // 适配器容器没覆盖到代码块时，退回整页兜底（仅当确实匹配到了回复容器）
-    if (roots.length) return latestCodeIn(document);
-    return "";
+    if (!list.length && roots.length) list = collectPreCandidates(document);
+    if (!list.length) return "";
+    // 网页把多个文件渲染成多个 <pre>：按文件重建，别只取最长的一块
+    if (list.length > 1) {
+      const merged = mergeDomFiles(list);
+      if (merged) return merged;
+    }
+    return bestCodeOf(list);
   }
 
   function looksLikeCpp(text) {
@@ -645,8 +1025,34 @@
     return depth === 0;
   }
 
-  /** 代码围栏：C++ / Python / HTML / Diff 补丁 / 无语言 */
-  const CODE_LANG = /^(cpp|c\+\+|cxx|cc|c|python|python3|py|html|htm|diff|patch|)$/;
+  /** 代码围栏：C++ / 头文件 / Python / HTML / Diff 补丁 / 无语言 */
+  const CODE_LANG = /^(cpp|c\+\+|cxx|cc|c|h|hpp|hxx|hh|inl|ipp|python|python3|py|html|htm|diff|patch|)$/;
+
+  /** 头文件围栏标签（多文件输出时 .h / .hpp 必须单独落盘，不能塞进 main.cpp） */
+  const HEADER_LANG = /^(h|hpp|hxx|hh|inl|ipp)$/;
+
+  /** 头文件特征：只有声明、没有 main 的文件 */
+  function looksLikeHeader(text) {
+    const s = String(text || "");
+    return /#pragma\s+once/i.test(s) || /^\s*#ifndef\s+\w+/m.test(s) ||
+      /^\s*(class|struct|enum|union|typedef|using)\s+\w+/m.test(s);
+  }
+
+  /** 代码开头两行里的 `// filename=xxx` / `# filename=xxx` 标注 */
+  function hasFenceFilename(code) {
+    const head = String(code || "").split(/\r?\n/).slice(0, 2).join("\n");
+    return /^\s*(?:\/\/|#)\s*filename\s*=/im.test(head);
+  }
+
+  /** 从围栏前的说明文字里猜文件名（"这是 utils.h：" / "**main.cpp**"） */
+  function filenameHint(before) {
+    const lines = String(before || "").split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    const tail = lines.slice(-3).join(" ");
+    const m = tail.match(/([A-Za-z0-9_./\\-]+\.(?:hpp|hxx|hh|h|cpp|cc|cxx|c|py|html?))(?=$|[\s`"'：:，,。）)])/i);
+    if (!m) return "";
+    const name = m[1].replace(/\\/g, "/").replace(/^\.\//, "");
+    return name.length <= 80 ? name : "";
+  }
 
   /** 上一次 extractCode 合并了多少个代码块（>1 表示发生了分段自动拼接） */
   let lastExtractMerged = 0;
@@ -703,9 +1109,11 @@
     const re = /```([^\n`]*)\n([\s\S]*?)```/g;
     let m;
     while ((m = re.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 240), m.index);
       out.push({
         lang: String(m[1] || "").trim().toLowerCase(),
         code: String(m[2] || "").replace(/\u00a0/g, " ").trim(),
+        hint: filenameHint(before),
       });
     }
     return out;
@@ -723,6 +1131,88 @@
     }
     // 奇数个 = 有一个没闭合
     return count % 2 === 0;
+  }
+
+  /**
+   * 多文件 C/C++ 重建：`utils.h` + `main.cpp` 必须按文件分开成围栏，再交给 Rust 落盘。
+   * 旧逻辑把多块直接 join 成一段 → 头文件内容被塞进 main.cpp，`#include "utils.h"`
+   * 直接 fatal error，还会被误判成「没输出代码块」反复重试。
+   *
+   * 只在有明确多文件信号时拆（文件名标注 / 围栏前标题 / h 标签 / 头文件特征），
+   * 否则视为同一程序的分段，继续顺序拼接。
+   */
+  function rebuildMultiFiles(list) {
+    const bodies = list.map(function (b) { return b.code; });
+    const mainIdx = bodies.findIndex(function (c) { return /\bint\s+main\s*\(/.test(c); });
+    if (mainIdx < 0) return "";
+    // main 里 #include "xxx.h" 就是备用文件名的最可靠来源
+    const includes = [];
+    const re = /#include\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(bodies[mainIdx])) !== null) includes.push(m[1]);
+    let inc = 0;
+    const names = [];
+    let headerCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b.hint) { names.push(b.hint); continue; }
+      if (hasFenceFilename(b.code)) { names.push(""); continue; }
+      if (HEADER_LANG.test(b.lang) || (i !== mainIdx && looksLikeHeader(b.code))) {
+        headerCount++;
+        names.push(includes[inc++] || ("extra_" + (i + 1) + ".h"));
+        continue;
+      }
+      names.push(i === mainIdx ? "main.cpp" : "");
+    }
+    if (headerCount < 1) return "";
+    const parts = [];
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const tag = b.lang || (HEADER_LANG.test(names[i] || "") ? "h" : "cpp");
+      const head = names[i] && !hasFenceFilename(b.code) ? "// filename=" + names[i] + "\n" : "";
+      parts.push("```" + tag + "\n" + head + b.code + "\n```");
+    }
+    return parts.join("\n\n");
+  }
+
+  /**
+   * 自我纠错兜底：回复里完全没有围栏，但正文明显带代码特征
+   * （#include / int main / def xxx）→ 直接当代码强行落盘，
+   * 绝不允许再报「没有输出代码块」把任务卡死。
+   */
+  function salvageRawCode(text) {
+    const t = String(text || "");
+    if (!t || !allFencesClosed(t)) return "";
+    const hasCode = /(^|\n)\s*#include\s*[<"]/.test(t) || /\bint\s+main\s*\(/.test(t) ||
+      /(^|\n)\s*def\s+\w+\s*\(/.test(t);
+    if (!hasCode) return "";
+    const idx = t.search(/(^|\n)\s*(#include\s*[<"]|#pragma\s+once|int\s+main\s*\(|def\s+\w+\s*\(|class\s+\w+\s*[:(])/);
+    if (idx < 0) return "";
+    status("raw-code-salvaged", "[RPA] 回复没有围栏，但检测到代码特征，已按代码强行落盘");
+    return t.slice(idx).replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  /** DOM 兜底里的多文件：同样是 utils.h + main.cpp，按头文件特征分开写 */
+  function mergeDomFiles(list) {
+    const mainIdx = list.findIndex(function (c) { return /\bint\s+main\s*\(/.test(c); });
+    if (mainIdx < 0) return "";
+    const includes = [];
+    const re = /#include\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(list[mainIdx])) !== null) includes.push(m[1]);
+    if (!includes.length) return "";
+    let inc = 0;
+    const parts = [];
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (i === mainIdx) { parts.push("// filename=main.cpp\n" + c); continue; }
+      // 头文件特征，或 main 里正好还有未匹配的 #include "xxx.h"（按出现顺序分配）
+      const asHeader = looksLikeHeader(c) || (inc < includes.length && !/\bint\s+main\s*\(/.test(c));
+      if (!asHeader) continue;
+      if (!looksLikeHeader(c) && list.length > includes.length + 1) continue;
+      parts.push("// filename=" + (includes[inc++] || ("extra_" + (i + 1) + ".h")) + "\n" + c);
+    }
+    return parts.length >= 2 ? parts.join("\n\n") : "";
   }
 
   /**
@@ -764,26 +1254,35 @@
         if (parts.length > 1) lastExtractMerged = parts.length;
         return parts.join("\n");
       }
-      const typed = blocks.filter(function (b) { return CODE_LANG.test(b.lang) && looksLikeCode(b.code); });
-      const any = blocks.filter(function (b) { return looksLikeCode(b.code); });
+      const typed = blocks.filter(function (b) {
+        return CODE_LANG.test(b.lang) && (looksLikeCode(b.code) || looksLikeHeader(b.code));
+      });
+      const any = blocks.filter(function (b) { return looksLikeCode(b.code) || looksLikeHeader(b.code); });
       const list = typed.length ? typed : any;
-      // 多文件 / 分段 C++：块里带 // filename= 标注时全部拼接，交给 Rust 按标注拆分
-      const hasFileMarkers = list.some(function (b) { return /\/\/\s*filename\s*=/i.test(b.code); });
-      if (hasFileMarkers && list.length > 1) {
-        lastExtractMerged = list.length;
+      if (list.length) {
+        // 多文件（utils.h + main.cpp）优先按文件重建围栏，避免头文件被塞进 main.cpp
+        if (list.length > 1) {
+          const multi = rebuildMultiFiles(list);
+          if (multi) {
+            lastExtractMerged = list.length;
+            return multi;
+          }
+        }
+        // 多个代码块必须按顺序全部拼接：AI 常因输出长度上限把同一份程序拆成多段
+        // （也可能按文件拆分）。只挑「最长/最完整」的一块会让右侧代码区与落盘文件
+        // 只剩一段，用户看到网页明明输出了几段、平台却只抓到一段。
+        if (list.length > 1) lastExtractMerged = list.length;
         return list.map(function (b) { return b.code; }).join("\n\n");
       }
-      // 多个代码块时不能简单取最后一个：AI 常在主代码后补一句
-      // `if __name__ == "__main__": game()` 之类的小片段，取尾块会把片段当成品。
-      // bestCodeOf 会优先选「校验通过且篇幅最完整」的那一块。
-      const picked = bestCodeOf(list.map(function (b) { return b.code; }));
-      if (picked) return picked;
     }
     // 围栏块没闭合就绝对不抓 DOM：AI 还在流式吐代码，半截 pre 绝对不能送进 Rust
     if (!allFencesClosed(text)) {
       return "";
     }
-    return latestCodeFromDom();
+    const dom = latestCodeFromDom();
+    if (dom) return dom;
+    // 最后一层自我纠错：没有围栏但含 #include / int main / def → 照样按代码落盘
+    return salvageRawCode(text);
   }
 
   // ---------- 输出监听：MutationObserver + 3 秒防抖 ----------
@@ -2765,6 +3264,9 @@
       valueOf: valueOf,
       realPaste: requestRealPaste,
     },
+    /** 自动打回：输入框占用检测 + 纠错指令注入发送（结果通过 web-ai-reject 事件回传） */
+    hasComposerText: composerHasText,
+    sendCorrection: sendCorrection,
     emit: emit,
   };
 

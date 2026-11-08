@@ -96,10 +96,7 @@ impl WebExeBuilder {
         let path_env = std::env::join_paths(path_list).unwrap_or_default();
 
         stage("compiling", "编译 Windows Web 桌面应用");
-        let project_name = root
-            .file_name()
-            .map(|x| x.to_string_lossy().to_string())
-            .unwrap_or_else(|| "app".to_string());
+        let project_name = crate::builder::product_name(&root);
         std::fs::create_dir_all(output_dir)
             .map_err(|e| AppError::new("COMPILE_FAILED", "创建输出目录失败").with_detail(e.to_string()))?;
         let out_exe = output_dir.join(format!("{}.exe", project_name));
@@ -189,6 +186,9 @@ impl WebExeBuilder {
             error: None,
             duration_ms: started.elapsed().as_millis() as u64,
             gui: true,
+            terminal_reason: None,
+            audit_dir: None,
+            code: None,
         })
     }
 }

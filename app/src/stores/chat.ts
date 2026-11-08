@@ -29,8 +29,6 @@ let unhooks: Array<() => void> = [];
 export const useChatStore = defineStore("chat", {
   state: () => ({
     bubbles: [] as ChatBubble[],
-    /** 输入框草稿：放在 store 里，左侧自定义快捷键才能「一键填入预设指令」 */
-    draft: "",
     /** 桥接最新状态文案（输入框下方的小提示） */
     status: "",
     hooked: false,

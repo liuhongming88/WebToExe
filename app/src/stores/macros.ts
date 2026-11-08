@@ -1,16 +1,16 @@
-// 左侧自定义快捷键（「自定义宏」）：
-// 用户把一句常用指令（如「写个贪吃蛇」）绑成侧边栏按钮，
-// 点击后把预设 Prompt 填进底部对话输入框。
-// 纯前端能力，配置持久化在 localStorage，不涉及任何后端调用。
+// 自定义快捷键（「自定义宏」）：
+// 用户把一句常用指令（如「写个贪吃蛇」）绑成快捷指令，
+// 点击后直接把预设 Prompt 走与语音相同的链路发送给网页 AI。
+// 配置持久化在 localStorage，不涉及任何后端调用。
 import { defineStore } from "pinia";
-import { useChatStore } from "./chat";
+import { useAgentStore } from "./agent";
 import { useToastStore } from "./toast";
 
 export interface MacroShortcut {
   id: string;
-  /** 侧边栏按钮文字，要求至少 4 个字（太短无法表达功能） */
+  /** 指令名称，要求至少 4 个字（太短无法表达功能） */
   label: string;
-  /** 点击后填入对话框的预设指令 */
+  /** 点击后直接发送给网页 AI 的预设指令 */
   prompt: string;
 }
 
@@ -67,12 +67,13 @@ export const useMacrosStore = defineStore("macros", {
       this.items = this.items.filter((m) => m.id !== id);
       this.persist();
     },
-    /** 点击快捷按钮：把预设指令填入底部对话输入框 */
-    apply(m: MacroShortcut) {
-      const chat = useChatStore();
+    /** 点击快捷指令：直接发送预设 Prompt（与语音输入同一条发送链路） */
+    async apply(m: MacroShortcut): Promise<boolean> {
+      const agent = useAgentStore();
       const toast = useToastStore();
-      chat.draft = m.prompt;
-      toast.push(`已填入预设指令：${m.label}`);
+      const ok = await agent.routeAndSend(m.prompt);
+      toast.push(ok ? `已发送预设指令：${m.label}` : `预设指令发送失败：${m.label}`);
+      return ok;
     },
   },
 });

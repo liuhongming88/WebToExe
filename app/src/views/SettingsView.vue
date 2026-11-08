@@ -75,6 +75,10 @@ const pkgModalOpen = ref(false);
 const pkgLines = ref<string[]>([]);
 const pkgStatus = ref<"" | "ok" | "err">("");
 const pkgStatusText = ref("");
+/** 最近一次自举打包产出的安装包路径（一键覆盖更新用） */
+const lastInstaller = ref("");
+const updApplying = ref(false);
+const updMsg = ref("");
 let pkgUnlisten: (() => void) | null = null;
 
 /**
@@ -108,6 +112,7 @@ async function startPackageSelf() {
 
   try {
     const r = await api.packageSelf();
+    if (r.ok && r.installer) lastInstaller.value = r.installer;
     pkgStatus.value = r.ok ? "ok" : "err";
     pkgStatusText.value = r.ok
       ? `✅ 打包完成${r.installer ? `：${r.installer}` : ""}`
@@ -132,6 +137,31 @@ function closePkgModal() {
   if (!pkgRunning.value) pkgModalOpen.value = false;
 }
 
+/**
+ * 一键重启并应用更新：写临时 bat → 静默覆盖安装新包 → 拉起启动；
+ * 后端在启动脚本后立即 app.exit(0)，所以正常情况下调用后进程会自行退出。
+ */
+async function applyBootstrapUpdate() {
+  if (updApplying.value) return;
+  const setup = lastInstaller.value || bootstrap.lastInstaller;
+  if (!setup) {
+    updMsg.value = "请先完成一次自举打包";
+    log.push("BUILD", "一键更新失败：请先完成一次自举打包", "err");
+    return;
+  }
+  updApplying.value = true;
+  updMsg.value = "正在重启并覆盖安装，请稍候...";
+  log.push("BUILD", `准备覆盖安装：${setup}`, "info");
+  try {
+    await api.applyBootstrapUpdate(setup);
+    // 正常路径：后端已 app.exit(0)，进程直接退出，无需进一步处理
+  } catch (e) {
+    updApplying.value = false;
+    updMsg.value = `更新失败：${errMsg(e)}`;
+    log.push("BUILD", `一键更新失败：${errMsg(e)}`, "err");
+  }
+}
+
 /** 发送节奏三档（与左侧栏「发送节奏」共用同一份持久化设置） */
 const SPEED_OPTIONS = [
   { id: "fast" as const, icon: "⚡", label: "极速", desc: "不添加任何延时，和旧版一样瞬间发送" },
@@ -148,20 +178,20 @@ async function uninstallSkill(name: string) {
   skillBusy.value = "";
 }
 // ---------- 副大脑：极简模式 + 高级设置折叠 ----------
-/** 副脑配置（默认走豆包网页版 RPA，高级设置里才出现 API 表单） */
+/** 副脑配置（默认免费模式网页修复 + 本地 8787 内置免费池兜底，免 Key） */
 const brain = ref<BrainConfig>({
   enabled: false,
   engine: "rpa",
-  baseUrl: "http://127.0.0.1:3000/v1",
-  model: "deepseek-chat",
-  apiKey: "",
+  baseUrl: "http://127.0.0.1:8787/v1",
+  model: "auto",
+  apiKey: "sk-not-needed",
   crossReview: false,
   timeoutMs: 5000,
   apiFallback: {
-    enabled: false,
-    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    model: "glm-5.3",
-    apiKey: "",
+    enabled: true,
+    baseUrl: "http://127.0.0.1:8787/v1",
+    model: "auto",
+    apiKey: "sk-not-needed",
     timeoutMs: 60000,
   },
   debate: { enabled: false, reviewerModel: "", maxRounds: 2 },
@@ -170,18 +200,30 @@ const brain = ref<BrainConfig>({
 });
 const brainLoading = ref(true);
 const brainAdvOpen = ref(false);
+/** 本地 8787 网关状态：null=检测中，true=已连接，false=未检测到 */
+const gatewayOnline = ref<boolean | null>(null);
 
-/** 是否已配置 API：启用 API 引擎、激活 Provider 有 Key，或本地免 Key 网关 */
-const brainApiConfigured = computed(
-  () =>
-    brain.value.engine === "api" ||
-    Boolean(brain.value.apiKey.trim()) ||
-    (brain.value.providers ?? []).some(
-      (p) =>
-        Boolean(p.apiKey.trim()) ||
-        /127\.0\.0\.1|localhost|0\.0\.0\.0/.test(p.baseUrl),
-    ),
-);
+/** 探测本地网关：只要网关有 HTTP 响应就算已连接，仅连接层失败才判为未启动 */
+async function probeLocalGateway() {
+  try {
+    const r = await api.testBrainConnection({
+      ...brain.value,
+      enabled: true,
+      engine: "api",
+      providers: [],
+      activeProviderId: "",
+      baseUrl: "http://127.0.0.1:8787/v1",
+      model: "auto",
+      apiKey: "sk-not-needed",
+      timeoutMs: 2500,
+    });
+    gatewayOnline.value =
+      r.ok ||
+      !/无法建立连接|本地网关未启动|请求超时|timed out|connection refused|10061|拒绝连接/i.test(r.message);
+  } catch {
+    gatewayOnline.value = false;
+  }
+}
 
 /** 高级设置折叠：只有展开时才渲染表单 */
 function onBrainAdvToggle(e: Event) {
@@ -191,6 +233,7 @@ function onBrainAdvToggle(e: Event) {
 /** 高级设置里保存成功后同步顶部状态 */
 function onBrainSaved(cfg: BrainConfig) {
   brain.value = cfg;
+  void probeLocalGateway();
 }
 
 // ---------- 第三方环境引导中心 ----------
@@ -400,6 +443,7 @@ onMounted(() => {
     .then((c) => (brain.value = c))
     .catch(() => {})
     .finally(() => (brainLoading.value = false));
+  void probeLocalGateway();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
 });
 
@@ -465,8 +509,8 @@ async function clearCache() {
         <div class="step highlight">
           <span class="no">✨</span>
           <div class="txt">
-            <b>推荐：开启免费副大脑（零配置）</b>
-            <p>在下方「副大脑」区块，预设模板选「内置免费池 (免 Key · 推荐)」，保存即可。编译报错时会自动用免费 AI 帮忙修正，不花一分钱，也不用填任何 Key。</p>
+            <b>推荐：开启「AI 报错自动修复」（零配置）</b>
+            <p>在下方「AI 报错自动修复」区块勾选【启用自动修复】，修复方式选【免费模式】，保存即可。代码出错时会自动用网页 AI 帮忙修正，不花一分钱，也不用填任何 Key。</p>
           </div>
         </div>
         <p class="guide-foot">
@@ -479,7 +523,7 @@ async function clearCache() {
       <h2>发送节奏（拟人化 RPA）</h2>
       <p class="note">
         平台代发需求时会模拟人工打字与发送节奏，避免瞬间完成被网页风控识别为机器人。
-        选择会立即生效并记住（左侧栏底部的「发送节奏」也可快速切换）。
+        选择会立即生效并记住（专业模式底部控制坞也可快速切换）。
       </p>
       <div class="speed-list">
         <button
@@ -501,8 +545,8 @@ async function clearCache() {
     <section>
       <h2>技能库</h2>
       <p class="note">
-        技能约束会拼接到系统 Prompt 最前方。可通过输入框工具条的「技能 → ➕ 导入技能包」安装 zip 技能包
-        （manifest.json + prompt.md）。
+        技能约束会拼接到系统 Prompt 最前方。可在中栏控制坞「更多 → 🧩 发现技能」搜索并安装技能包，
+        也可直接导入 zip（manifest.json + prompt.md）。
       </p>
       <div class="skill-list">
         <div v-for="s in skills.list" :key="s.name" class="skill-row">
@@ -519,7 +563,7 @@ async function clearCache() {
             <span v-if="s.description" class="sr-desc">{{ s.description }}</span>
           </span>
           <button
-            v-if="!['cpp_console', 'cpp_gui', 'python'].includes(s.name)"
+            v-if="!['cpp_console', 'cpp_gui', 'cpp_qt', 'python', 'mobile_web'].includes(s.name)"
             class="btn danger"
             :disabled="skillBusy === s.name"
             :title="`卸载技能 ${s.name}（删除 ${s.packaged ? 'skills/' + s.name + '/' : 'skills/' + s.name + '.md'}）`"
@@ -618,22 +662,33 @@ async function clearCache() {
     </section>
 
     <section>
-      <h2>副大脑（轻量调度）</h2>
+      <h2>AI 报错自动修复（智能副驾）</h2>
       <div class="brain-card">
         <div class="bc-head">
-          <span class="bc-title">副大脑</span>
-          <span class="bc-state" :class="{ on: brainApiConfigured }">
-            {{ brainLoading ? "读取中…" : brainApiConfigured ? "API 已配置" : "API 未配置" }}
-          </span>
+          <span class="bc-title">AI 报错自动修复</span>
+          <div class="bc-badges">
+            <span class="gw-state" :class="{ on: gatewayOnline === true }">
+              {{
+                gatewayOnline === null
+                  ? "⚪ 检测本地网关中…"
+                  : gatewayOnline
+                    ? "✅ 本地网关已连接"
+                    : "⚪ 未检测到本地网关"
+              }}
+            </span>
+            <span class="bc-state" :class="{ on: brain.enabled }">
+              {{ brainLoading ? "读取中…" : brain.enabled ? "已开启" : "未开启" }}
+            </span>
+          </div>
         </div>
-        <p class="bc-main">默认使用 豆包网页版 (RPA)，无需配置即可使用</p>
+        <p class="bc-main">代码出错时自动帮你修好，不用自己看懂报错。</p>
         <p class="bc-sub">
           {{
             brainLoading
-              ? "正在读取副脑配置…"
-              : brainApiConfigured
-                ? `当前 API：${brain.model || "—"}`
-                : "当前走右侧豆包网页版，不调用外部 API"
+              ? "正在读取配置…"
+              : brain.engine === "api"
+                ? `极速模式：使用 API 修复（${brain.model || "默认模型"}）`
+                : "免费模式：网页 AI 修复，失败时自动用本地 8787 网关兜底（免 Key）"
           }}
         </p>
 
@@ -710,9 +765,21 @@ async function clearCache() {
         用当前源码重新打包平台自身（执行 <code>npx tauri build</code>），产物在
         <code>src-tauri/target/release/bundle/</code>。耗时较长，期间请勿重复点击。
       </p>
-      <button class="btn primary" :disabled="pkgRunning" @click="startPackageSelf">
-        {{ pkgRunning ? "📦 打包中…" : "📦 打包当前项目 (自举)" }}
-      </button>
+      <div class="dev-actions">
+        <button class="btn primary" :disabled="pkgRunning" @click="startPackageSelf">
+          {{ pkgRunning ? "📦 打包中…" : "📦 打包当前项目 (自举)" }}
+        </button>
+        <button
+          class="btn boot-update"
+          :disabled="pkgRunning || updApplying"
+          @click="applyBootstrapUpdate"
+        >
+          {{ updApplying ? "🚀 正在重启并覆盖安装…" : "🚀 一键重启并应用更新" }}
+        </button>
+      </div>
+      <span v-if="updMsg" class="msg dev-msg" :class="{ err: updMsg.startsWith('更新失败') }">
+        {{ updMsg }}
+      </span>
     </section>
 
     <section>
@@ -911,6 +978,19 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 核心开发者工具：打包 + 一键更新并排；更新按钮高亮发光 */
+.dev-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.btn.boot-update {
+  border-color: #4d8dff; color: #eaf1ff; font-weight: 650;
+  background: linear-gradient(135deg, rgba(77, 141, 255, 0.28), rgba(77, 107, 254, 0.12));
+  box-shadow: 0 0 12px rgba(77, 141, 255, 0.35);
+}
+.btn.boot-update:hover:not(:disabled) {
+  border-color: #86b0ff; color: #fff;
+  background: linear-gradient(135deg, rgba(77, 141, 255, 0.45), rgba(77, 107, 254, 0.22));
+  box-shadow: 0 0 16px rgba(77, 141, 255, 0.55);
+}
+.dev-msg { display: block; margin: 8px 0 0; }
 .msg { margin-left: 10px; font-size: 12px; color: var(--success); }
 .msg.err { color: #ff9c9c; }
 /* 发布配置表单 */
@@ -943,7 +1023,14 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
 }
 .bc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bc-badges { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .bc-title { font-size: 14px; font-weight: 600; color: var(--text-main); }
+/* 本地 8787 网关状态灯：未连接置灰，连接后变绿 */
+.gw-state {
+  font-size: 11px; padding: 2px 9px; border-radius: 10px; white-space: nowrap;
+  background: var(--bg-elevated); color: var(--text-muted);
+}
+.gw-state.on { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .bc-state {
   flex-shrink: 0; font-size: 11px; padding: 2px 9px; border-radius: 10px;
   background: var(--bg-elevated); color: var(--text-muted);

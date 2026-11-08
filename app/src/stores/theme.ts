@@ -3,6 +3,7 @@
 import { defineStore } from "pinia";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useKidmodeStore } from "./kidmode";
+import { useDevmodeStore } from "./devmode";
 
 export type ThemeMode = "dark" | "light";
 
@@ -19,7 +20,27 @@ function readStored(): ThemeMode {
   }
 }
 
-function apply(mode: ThemeMode) {
+/** 主题过渡计时器：连续切换时只保留最后一次的清理 */
+let animTimer: number | undefined;
+
+/**
+ * 给 <html> 临时挂 `theme-anim`（见 App.vue），让所有元素颜色在 0.28s 内平滑过渡，
+ * 结束即移除，避免全局常驻 transition 拖慢 hover 等交互。
+ */
+function startThemeTransition() {
+  const root = document.documentElement;
+  // 系统开启「减少动态效果」时不做过渡
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  root.classList.add("theme-anim");
+  // 强制一次样式刷新：让 transition 在颜色变更前生效；
+  // 否则同一帧里加 class + 改 data-theme 不会触发过渡（只有终态）
+  void root.offsetHeight;
+  window.clearTimeout(animTimer);
+  animTimer = window.setTimeout(() => root.classList.remove("theme-anim"), 360);
+}
+
+function apply(mode: ThemeMode, animate = true) {
+  if (animate) startThemeTransition();
   document.documentElement.dataset.theme = mode;
   document.documentElement.style.colorScheme = mode;
   // 原生标题栏同步：Windows 标题栏深浅由窗口主题决定，
@@ -45,14 +66,13 @@ export const useThemeStore = defineStore("theme", {
       state.mode === "dark" ? "切换到浅色主题" : "切换到深色主题",
   },
   actions: {
-    /** 应用启动时调用；已在 setup 阶段执行，不会出现闪白 */
+    /** 应用启动时调用；已在 setup 阶段执行，不会出现闪白，也不做过渡动画 */
     init() {
-      apply(this.mode);
+      apply(this.mode, false);
     },
     toggle() {
-      // 儿童模式强制浅色：禁止手动切换（标题栏变黑会与粉色界面割裂）；
-      // App.vue 里进出儿童模式的系统调用走 setMode，不受此限制
-      if (useKidmodeStore().enabled) return;
+      // 儿童模式强制浅色、开发者模式强制深色：禁止手动切换（App.vue 的系统调用走 setMode，不受限制）
+      if (useKidmodeStore().enabled || useDevmodeStore().enabled) return;
       this.setMode(this.mode === "dark" ? "light" : "dark");
     },
     /**

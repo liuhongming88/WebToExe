@@ -3,10 +3,13 @@
 //! 设计原则：
 //! - 不依赖 git，全程 HTTPS REST 调用（reqwest）；
 //! - Token 只存在本机 %APPDATA%/WebToExe/publish.json，不进日志、不上遥测；
-//! - 只允许发布 .exe / .apk 文件，防任意文件上传；
+//! - 只允许发布 .exe / .msi / .apk 文件，防任意文件上传；
+//! - Windows 安装包发布后自动生成带签名的 latest.json（见 updater_manifest），
+//!   闭环自动更新（对标 ToDesktop）；
 //! - 发布过程通过 `publish://log` 事件把进度实时推给左侧日志（[PUBLISH]）。
 
 use crate::error::AppError;
+use crate::updater_manifest;
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
@@ -94,8 +97,8 @@ fn emit_log(app: &tauri::AppHandle, line: &str) {
     }
 }
 
-/// 把 HTTP 错误状态翻译成用户能看懂的提示
-fn friendly_http_error(status: reqwest::StatusCode, body: &str) -> AppError {
+/// 把 HTTP 错误状态翻译成用户能看懂的提示（updater_manifest 复用）
+pub(crate) fn friendly_http_error(status: reqwest::StatusCode, body: &str) -> AppError {
     let detail: String = body.chars().take(300).collect();
     match status.as_u16() {
         401 => AppError::new("PUBLISH_AUTH", "Token 无效或已过期（401），请到设置中更新 Access Token"),
@@ -107,8 +110,14 @@ fn friendly_http_error(status: reqwest::StatusCode, body: &str) -> AppError {
 
 /// publish_release({ tagName, title, notes, filePath }) -> { ok, url }
 ///
-/// 流程：创建 Release → 上传附件 → 返回网页链接。
+/// 流程：创建 Release → 上传附件 →（Windows 产物）生成并发布更新清单 latest.json。
 /// GitHub 的 422（标签已存在）会自动复用旧 Release 继续传附件。
+///
+/// 自动更新闭环（对标 ToDesktop）：
+/// - Windows 安装包（.exe/.msi）发布成功后，读取产物旁 `<产物>.sig` 签名，
+///   生成 Tauri updater 标准的 latest.json 并作为 Release 附件上传；
+/// - Gitee 额外走 contents API 把 latest.json 写入仓库 `updater/latest.json`，
+///   使 raw 端点（tauri.conf.json endpoints）永远指向最新版。
 #[tauri::command]
 pub async fn publish_release(
     app: tauri::AppHandle,
@@ -130,15 +139,17 @@ pub async fn publish_release(
     }
     let title = if title.trim().is_empty() { tag.clone() } else { title.trim().to_string() };
 
-    // 附件安全校验：只允许真实存在的 .exe / .apk
+    // 附件安全校验：只允许真实存在的 .exe / .msi / .apk
     let file = std::path::PathBuf::from(&file_path);
     let ext_ok = file
         .extension()
         .and_then(|x| x.to_str())
-        .map(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("apk"))
+        .map(|x| {
+            x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("msi") || x.eq_ignore_ascii_case("apk")
+        })
         .unwrap_or(false);
     if !file.is_file() || !ext_ok {
-        return Err(AppError::new("PUBLISH_INVALID", "只能发布 dist/ 产物中的 .exe / .apk 文件"));
+        return Err(AppError::new("PUBLISH_INVALID", "只能发布 dist/ 产物中的 .exe / .msi / .apk 文件"));
     }
     let file_name = file
         .file_name()
@@ -172,16 +183,71 @@ pub async fn publish_release(
         &format!("正在上传附件 {}（{size_mb:.1} MB）…", file_name),
     );
 
-    let final_url = if cfg.platform == "github" {
-        upload_github_asset(&client, &cfg.token, &upload_url, &file_name, bytes).await?;
-        html_url
+    let artifact_url = if cfg.platform == "github" {
+        let fallback =
+            format!("https://github.com/{owner}/{repo}/releases/download/{tag}/{}", urlencoded(&file_name));
+        upload_github_asset(&client, &cfg.token, &upload_url, &file_name, bytes, &fallback).await?
     } else {
-        upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, &file_name, bytes).await?;
-        html_url
+        let fallback =
+            format!("https://gitee.com/{owner}/{repo}/releases/download/{tag}/{}", urlencoded(&file_name));
+        upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, &file_name, bytes, &fallback)
+            .await?
     };
 
     emit_log(&app, "附件上传完成");
-    Ok(PublishResult { ok: true, url: final_url })
+
+    // ---- 自动更新闭环：Windows 安装包（.exe/.msi）生成带签名的 latest.json ----
+    let is_windows_installer = file
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("msi"))
+        .unwrap_or(false);
+    if is_windows_installer {
+        // 版本号取 tauri.conf.json 的 version（package_info 即来源于此），兜底用去掉 v 前缀的 tag
+        let version = {
+            let v = app.package_info().version.to_string();
+            if v.is_empty() { tag.trim_start_matches(['v', 'V']).to_string() } else { v }
+        };
+        // 下载地址去掉查询串：Gitee 部分附件 URL 会内嵌 access_token，不能进 latest.json
+        let clean_url = artifact_url.split('?').next().unwrap_or("").to_string();
+
+        emit_log(&app, "正在生成更新清单 latest.json…");
+        let manifest = match updater_manifest::build_latest_json(&version, &notes, &clean_url, &file).await {
+            Ok(m) => m,
+            Err(e) => {
+                emit_log(&app, &format!("更新清单生成失败：{}", e.message));
+                // Release 与产物已上传成功，把网页链接带进详情，避免用户找不到已发布的内容
+                return Err(e.with_detail(format!(
+                    "Release 已发布（{}），但 latest.json 未生成，自动更新闭环不完整",
+                    html_url
+                )));
+            }
+        };
+
+        // latest.json 也作为 Release 附件归档
+        emit_log(&app, "正在上传更新清单 latest.json 附件…");
+        let manifest_bytes = manifest.as_bytes().to_vec();
+        let _ = if cfg.platform == "github" {
+            let fallback = format!("https://github.com/{owner}/{repo}/releases/latest/download/latest.json");
+            upload_github_asset(&client, &cfg.token, &upload_url, "latest.json", manifest_bytes, &fallback).await?
+        } else {
+            let fallback = format!("https://gitee.com/{owner}/{repo}/releases/download/{tag}/latest.json");
+            upload_gitee_asset(&client, &cfg.token, owner, repo, &upload_url, "latest.json", manifest_bytes, &fallback)
+                .await?
+        };
+
+        // Gitee：release 附件 URL 不适合做 updater 端点，
+        // 额外走 contents API 写入仓库 updater/latest.json，让 raw 地址永远指向最新版
+        let manifest_url = if cfg.platform == "github" {
+            format!("https://github.com/{owner}/{repo}/releases/latest/download/latest.json")
+        } else {
+            updater_manifest::put_gitee_contents_manifest(&client, &cfg.token, owner, repo, &manifest)
+                .await?
+        };
+        emit_log(&app, &format!("更新清单 latest.json 已发布：{manifest_url}"));
+    }
+
+    Ok(PublishResult { ok: true, url: html_url })
 }
 
 /// GitHub：创建 Release；422（标签已存在）时复用旧 Release。
@@ -254,14 +320,16 @@ fn parse_github_release(v: &serde_json::Value, tag: &str) -> Result<(u64, String
     Ok((id, upload, html))
 }
 
-/// GitHub：上传附件（原始二进制 + query 传文件名）
+/// GitHub：上传附件（原始二进制 + query 传文件名）。
+/// 返回附件的浏览器下载地址（响应缺失时用 fallback 兜底）。
 async fn upload_github_asset(
     client: &reqwest::Client,
     token: &str,
     upload_url: &str,
     file_name: &str,
     bytes: Vec<u8>,
-) -> Result<(), AppError> {
+    fallback_url: &str,
+) -> Result<String, AppError> {
     let url = format!("{upload_url}?name={}", urlencoded(file_name));
     let resp = client
         .post(&url)
@@ -273,11 +341,15 @@ async fn upload_github_asset(
         .await
         .map_err(|e| AppError::new("PUBLISH_NET", "附件上传失败（网络）").with_detail(e.to_string()))?;
     let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
         return Err(friendly_http_error(status, &text));
     }
-    Ok(())
+    let dl = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("browser_download_url").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .filter(|s| !s.is_empty());
+    Ok(dl.unwrap_or_else(|| fallback_url.to_string()))
 }
 
 /// Gitee：创建 Release。upload_url 没有模板，附件走固定 attach_files 接口，
@@ -320,7 +392,8 @@ async fn create_gitee_release(
     Ok((id, id.to_string(), html))
 }
 
-/// Gitee：上传附件（multipart form，字段名 file，access_token 走表单字段）
+/// Gitee：上传附件（multipart form，字段名 file，access_token 走表单字段）。
+/// 返回附件的浏览器下载地址（响应缺失时用 fallback 兜底）。
 async fn upload_gitee_asset(
     client: &reqwest::Client,
     token: &str,
@@ -329,7 +402,8 @@ async fn upload_gitee_asset(
     release_id: &str,
     file_name: &str,
     bytes: Vec<u8>,
-) -> Result<(), AppError> {
+    fallback_url: &str,
+) -> Result<String, AppError> {
     let url = format!(
         "https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files"
     );
@@ -344,11 +418,17 @@ async fn upload_gitee_asset(
         .await
         .map_err(|e| AppError::new("PUBLISH_NET", "附件上传失败（网络）").with_detail(e.to_string()))?;
     let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
         return Err(friendly_http_error(status, &text));
     }
-    Ok(())
+    // attach_files 响应是数组：[{ name, browser_download_url, ... }]
+    let dl = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| {
+        let arr = v.as_array()?;
+        let item = arr.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(file_name))?;
+        item.get("browser_download_url")?.as_str().map(|s| s.to_string())
+    });
+    Ok(dl.filter(|s| !s.is_empty()).unwrap_or_else(|| fallback_url.to_string()))
 }
 
 /// 极简 URL 编码（文件名只含字母数字点横线下划线时原样返回）

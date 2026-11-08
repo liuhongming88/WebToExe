@@ -157,9 +157,24 @@ describe("guessSourcePaths 报错路径猜测", () => {
     expect(guessSourcePaths(text)).toEqual(["src/stores/agent.ts"]);
   });
 
-  it("多路径去重", () => {
+  it("多路径去重（裸 src/*.rs 映射到 src-tauri）", () => {
     const text = "src/a.rs:1 error\nsrc/a.rs:2 error\nsrc/b.ts:3 error";
-    expect(guessSourcePaths(text)).toEqual(["src/a.rs", "src/b.ts"]);
+    expect(guessSourcePaths(text)).toEqual(["src-tauri/src/a.rs", "src/b.ts"]);
+  });
+
+  it("Rust 报错相对 src-tauri 的裸 src/*.rs 补前缀", () => {
+    const text = "error[E0425]: cannot find value --> src\\commands\\project.rs:12:5";
+    expect(guessSourcePaths(text)).toEqual(["src-tauri/src/commands/project.rs"]);
+  });
+
+  it("已是 src-tauri/ 前缀的 .rs 不重复加前缀", () => {
+    const text = "--> src-tauri/src/commands/project.rs:12:5";
+    expect(guessSourcePaths(text)).toEqual(["src-tauri/src/commands/project.rs"]);
+  });
+
+  it("前端 src/*.ts 不误加 src-tauri 前缀", () => {
+    const text = "src/stores/agent.ts:88:13 error";
+    expect(guessSourcePaths(text)).toEqual(["src/stores/agent.ts"]);
   });
 
   it("无源码路径返回空", () => {

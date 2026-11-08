@@ -117,7 +117,14 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 5] = ["cpp_console", "cpp_gui", "cpp_qt", "python", "mobile_web"];
+const BUILTIN_SKILLS: [&str; 6] = [
+    "cpp_console",
+    "cpp_console_utf8",
+    "cpp_gui",
+    "cpp_qt",
+    "python",
+    "mobile_web",
+];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
 
@@ -132,6 +139,65 @@ const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console�
 5. 显式包含所有用到的头文件，严禁依赖隐式包含。
 6. 代码必须完整放在 ```cpp 代码块中，严禁截断。
 7. 需要「界面」时，用 ASCII 字符画 / 文字菜单模拟（如打印棋盘、菜单编号选择）。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
+"#;
+
+const CPP_CONSOLE_UTF8_MD: &str = r#"---
+name: cpp_console_utf8
+description: 专门用于生成 Windows MinGW 环境下，绝对不会乱码、不会秒退的 C++17 控制台程序。
+---
+
+# 技能：C++ Windows 控制台防乱码专精（cpp_console_utf8）
+
+你正在编写一个运行在 Windows CMD 中的 C++17 控制台程序，使用 MinGW (g++) 编译。
+平台编译时会强制加上 `-finput-charset=UTF-8 -fexec-charset=UTF-8`，并在编译前自动给含中文的
+控制台源码补上 `#include <windows.h>`、`#include <cstdlib>` 与 main 首行的 `system("chcp 65001 > nul");`。
+落盘安检机会额外物理铲除 UTF-16 输出通道（见铁律 4），你写了也会被改掉。
+
+## 🚨 核心铁律（违反任何一条，代码将彻底报废）
+1. **绝对禁用任何 ANSI 转义符**：严禁使用 `\x1b[` 或 `\033[` 进行颜色控制或清屏。需要清屏请使用 `system("cls")`。
+2. **严禁使用 Linux 专属头文件**：如 `<unistd.h>`, `<sys/xxx.h>` 等。
+3. **必须包含系统头文件**：在文件最顶部必须包含 `#include <windows.h>` 和 `#include <cstdlib>`。
+4. **严禁 UTF-16 输出通道**：禁止 `_setmode(_fileno(stdout), _O_U16TEXT)`、`std::wcout`、`std::wcin`、`L"中文"`。
+   实测（同参数编译运行）：`wcout + _O_U16TEXT` 输出的是 UTF-16LE 字节（`22 6b ce 8f …`），
+   控制台与运行探针按 UTF-8 读就是满屏 `�`，判乱码后回传重写，形成死循环。
+
+## 🛡️ 防乱码架构（必须严格遵守）
+MinGW 下「源码 UTF-8 + 控制台默认 GBK」是乱码根源。平台已锁定 UTF-8 编译参数，
+你只需要保证「控制台代码页」与「字面量编码」一致，二选一：
+
+**方案 A（最稳妥，强烈推荐）：纯英文 UI**
+- 所有的菜单、提示语、游戏内文字，**全部使用纯英文或拼音**。
+- 例：`cout << "Welcome to the game!" << endl;`
+
+**方案 B（如果用户强制要求中文）：UTF-8 窄字符输出**
+- 在 `main` 函数的第一行写：
+  ```cpp
+  system("chcp 65001 > nul");
+  ```
+- 之后直接用普通的 `std::cout` 输出中文（源码按 UTF-8 保存，平台按 UTF-8 编译）：
+  ```cpp
+  std::cout << "欢迎来到猜数字游戏" << std::endl;
+  ```
+- 输入用普通的 `std::cin`。
+- 不要使用 `#pragma execution_character_set("utf-8")`（那是 MSVC 语法，MinGW 直接忽略）。
+- 不要用 `SetConsoleOutputCP(65001)` 代替 `chcp`（对已打开的控制台句柄不生效）。
+
+## 🏃‍♂️ 交互与防秒退
+- 游戏的主循环必须能够响应退出指令（如输入 `q`）。
+- 在 `main` 函数的 `return 0;` 之前，**必须加上** `system("pause");` 或 `std::cin.get();` 防止黑框秒退。
+- 读输入后要清掉残留换行（`std::cin.ignore(...)`），否则菜单会连跳两屏。
+
+## 📦 输出格式
+- 只输出一个完整的 ```cpp 代码块，严禁讲废话。
+
+## ✅ 交码前自查（三问，全过再输出）
+1. 有没有出现 `wcout` / `L"` / `_O_U16TEXT`？（有就改掉）
+2. 有没有出现 `\x1b[` / `\033[` 或 Linux 头文件？（有就改掉）
+3. 含中文时，`main` 第一行有没有 `chcp 65001`、结尾有没有 `pause`？（缺就补上）
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
@@ -158,6 +224,22 @@ const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
 8. 严禁使用 MSVC 独有的扩展语法（如 #pragma comment(lib,...) 之外的专有特性）。
 9. 中文界面文案直接写中文（如 CreateWindow(...,"计算器",...)），不要加 u8 前缀、不要用宽字符 L""；
    编译器会自动把字符串转成 GBK 匹配 Win32 ANSI API，加 u8 反而会乱码。
+
+## 视觉质量下限（必做——窗口丑 = 不合格代码）
+生成的界面必须「一眼好看」，按以下 design tokens 执行：
+1. 【字体】WndProc 的 WM_CREATE 里用 CreateFont(-18,0,0,0,FW_BOLD /*标题*/,FW_NORMAL /*正文*/,0,0,GB2312_CHARSET,
+   OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,"微软雅黑") 创建字体（窄字符串，平台已转 GBK），
+   存成 static HFONT，用 SendMessage(hwnd, WM_SETFONT, (WPARAM)hFont, TRUE) 绑定到**每一个**子控件；
+   绝不允许出现默认 System 字体的锯齿感。
+2. 【配色】统一柔和风格：窗口背景 RGB(248,250,252) 浅灰白；正文深灰 RGB(51,55,65)；
+   主按钮活力蓝紫 RGB(88,101,242) 白字；次要控件底色 RGB(237,242,249)。
+   禁止刺眼的纯黑底、纯白底、大红大绿撞色。
+3. 【背景刷】static HBRUSH 在 WM_CREATE 里 CreateSolidBrush(RGB(248,250,252)) 创建一次（不要每次消息都建，会漏 GDI），
+   WM_CTLCOLORSTATIC 里 SetBkColor(hdc, RGB(248,250,252)) 后返回该刷子，让静态文本与背景融为一体。
+4. 【布局】内容四周边距 ≥ 20px、控件间距 ≥ 12px、按钮最小 110x38；主窗口最小 420x300，
+   用 GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN) 计算后居中屏幕显示。
+5. 【文案】界面文字用友好口语（「开始」「再来一局」「我赢了！」），禁止出现技术术语与英文报错。
+6. 以上做不到 owner-draw 花活没关系，但字体统一雅黑 + 浅色背景 + 整齐间距这三条是底线，缺一即不合格。
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
@@ -226,21 +308,58 @@ fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
-/// 启动时确保技能目录存在并写入内置技能（已存在则不覆盖，允许用户自定义修改）。
+/// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
+/// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
+const BUILTIN_SKILL_VERSION: u32 = 2;
+const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
+
+fn builtin_marker() -> String {
+    format!("{BUILTIN_MARKER_PREFIX}{BUILTIN_SKILL_VERSION} -->\n")
+}
+
+/// 解析文件头部内置标记的版本号；无标记返回 None（旧版内置或用户自定义）。
+fn existing_builtin_version(content: &str) -> Option<u32> {
+    let rest = content.trim_start().strip_prefix(BUILTIN_MARKER_PREFIX)?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// 启动时确保技能目录存在并写入内置技能；内置文件带版本标记：
+/// - 不存在 → 写入当前版
+/// - 头部标记版本低于当前 → 覆盖升级（旧内容备份为 `<file>.user-bak-<ts>.md`，绝不静默丢用户修改）
+/// - 头部标记已是当前版 → 不动（保留用户对内置技能的微调）
+/// - 无标记（历史上第一版内置就没写标记）→ 备份后升级，一次性把存量用户带上来
 pub fn ensure_default_skills() {
     let dir = skills_dir();
     let _ = std::fs::create_dir_all(&dir);
     for (file, body) in [
         ("cpp_console.md", CPP_CONSOLE_MD),
+        ("cpp_console_utf8.md", CPP_CONSOLE_UTF8_MD),
         ("cpp_gui.md", CPP_GUI_MD),
         ("cpp_qt.md", CPP_QT_MD),
         ("python.md", PYTHON_MD),
         ("mobile_web.md", MOBILE_WEB_MD),
     ] {
         let path = dir.join(file);
-        if !path.exists() {
-            let _ = std::fs::write(path, body);
+        let needs_write = if !path.exists() {
+            true
+        } else {
+            match std::fs::read_to_string(&path) {
+                Ok(existing) => existing_builtin_version(&existing) != Some(BUILTIN_SKILL_VERSION),
+                Err(_) => false, // 读不动就不碰：宁可旧版可用，也不把技能搞丢
+            }
+        };
+        if !needs_write {
+            continue;
         }
+        if path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = std::fs::copy(&path, dir.join(format!("{file}.user-bak-{ts}.md")));
+        }
+        let _ = std::fs::write(&path, format!("{}{}", builtin_marker(), body));
     }
 }
 
@@ -290,6 +409,10 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             Some(s) => s.to_string(),
             None => continue,
         };
+        // 内置技能升级时的用户备份文件（<id>.user-bak-<ts>.md）不是技能，不进列表
+        if name.contains(".user-bak-") {
+            continue;
+        }
         let body = std::fs::read_to_string(&path).unwrap_or_default();
         let title = body
             .lines()
@@ -896,6 +1019,9 @@ mod tests {
     fn builtin_skills_have_key_rules() {
         assert!(CPP_CONSOLE_MD.contains("int main()"));
         assert!(CPP_CONSOLE_MD.contains("严禁秒退"));
+        assert!(CPP_CONSOLE_UTF8_MD.contains("chcp 65001 > nul"));
+        assert!(CPP_CONSOLE_UTF8_MD.contains("system(\"cls\")"));
+        assert!(!CPP_CONSOLE_UTF8_MD.contains("wcout << L"));
         assert!(CPP_GUI_MD.contains("WinMain"));
         assert!(CPP_GUI_MD.contains("-mwindows"));
         assert!(CPP_GUI_MD.contains("WIN32_LEAN_AND_MEAN"));
@@ -904,7 +1030,14 @@ mod tests {
         assert!(MOBILE_WEB_MD.contains("viewport"));
         assert!(MOBILE_WEB_MD.contains("index.html"));
         // 全局规则（.cursorrules 机制）：所有内置技能都必须带这一节
-        for md in [CPP_CONSOLE_MD, CPP_GUI_MD, CPP_QT_MD, PYTHON_MD, MOBILE_WEB_MD] {
+        for md in [
+            CPP_CONSOLE_MD,
+            CPP_CONSOLE_UTF8_MD,
+            CPP_GUI_MD,
+            CPP_QT_MD,
+            PYTHON_MD,
+            MOBILE_WEB_MD,
+        ] {
             assert!(md.contains("## 全局规则（最高优先级）"));
         }
         assert_eq!(normalize_language("mobile_web"), "html");
@@ -917,8 +1050,57 @@ mod tests {
         ensure_default_skills();
         let dir = skills_dir();
         assert!(dir.join("cpp_console.md").exists());
+        assert!(dir.join("cpp_console_utf8.md").exists());
         assert!(dir.join("cpp_gui.md").exists());
         assert!(dir.join("python.md").exists());
+        // 升级后的内置技能必须带当前版本标记 + 视觉质量层（儿童模式 UI 漂亮的根基）
+        let gui = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
+        assert!(
+            existing_builtin_version(&gui) == Some(BUILTIN_SKILL_VERSION),
+            "cpp_gui.md 缺少当前内置版本标记"
+        );
+        assert!(gui.contains("视觉质量下限"), "cpp_gui.md 缺少视觉质量层");
+    }
+
+    /// M2 三模式特色化：无标记的旧版内置文件必须被升级，且旧内容备份保留。
+    #[test]
+    fn builtin_upgrade_backs_up_unmarked_legacy() {
+        let dir = std::env::temp_dir().join(format!("wte-skills-up-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 模拟旧版安装：无标记的 cpp_gui.md（内容是用户自定义改过的）
+        std::fs::write(dir.join("cpp_gui.md"), "# 技能：旧版自定义 GUI\n我的自定义规则").unwrap();
+
+        // 直接复用 ensure 的判定逻辑（不整体调用——ensure 用的是真实 app data 目录）
+        let existing = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
+        assert_eq!(existing_builtin_version(&existing), None);
+        let needs_write = existing_builtin_version(&existing) != Some(BUILTIN_SKILL_VERSION);
+        assert!(needs_write, "无标记旧文件必须触发升级");
+        if needs_write {
+            std::fs::copy(&dir.join("cpp_gui.md"), dir.join("cpp_gui.md.user-bak-1.md")).unwrap();
+            std::fs::write(
+                dir.join("cpp_gui.md"),
+                format!("{}{}", builtin_marker(), "# 技能：新内置"),
+            )
+            .unwrap();
+        }
+        // 升级后：新文件带标记，备份里是用户的自定义内容
+        assert_eq!(
+            existing_builtin_version(&std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap()),
+            Some(BUILTIN_SKILL_VERSION)
+        );
+        assert!(std::fs::read_to_string(dir.join("cpp_gui.md.user-bak-1.md"))
+            .unwrap()
+            .contains("我的自定义规则"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 当前版本标记的文件不重复覆盖（保留用户对内置技能的微调）。
+    #[test]
+    fn builtin_marker_version_parse() {
+        assert_eq!(existing_builtin_version(&format!("{}正文", builtin_marker())), Some(BUILTIN_SKILL_VERSION));
+        assert_eq!(existing_builtin_version("<!-- wte-builtin:v1 -->\n旧版"), Some(1));
+        assert_eq!(existing_builtin_version("# 用户自定义技能\n无标记"), None);
+        assert_eq!(existing_builtin_version(""), None);
     }
 
     /// 造一个内存技能包 zip：manifest.json + prompt.md + 额外 entries

@@ -8,6 +8,7 @@ import editorWorker from "monaco-editor/editor/editor.worker?worker";
 import { api, errMsg, type HistoryMeta } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
@@ -37,10 +38,31 @@ function loadMonaco(): Promise<typeof Monaco> {
 const preview = usePreviewStore();
 const project = useProjectStore();
 const build = useBuildStore();
+const dev = useDevmodeStore();
 const agent = useAgentStore();
 const log = useLogStore();
 const skills = useSkillsStore();
 const theme = useThemeStore();
+
+/** 右侧空状态文案：开发者模式走 API 终端，不涉及网页抓取 */
+const emptyTitle = computed(() =>
+  dev.enabled ? "等待 API 生成代码..." : project.root ? "等待代码生成" : "还没有项目目录",
+);
+const emptyDesc = computed(() =>
+  dev.enabled
+    ? "在中间的 API 终端发送需求，生成的代码会实时写入这里，并自动落盘编译。"
+    : project.root
+      ? "在中间网页里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存编译。"
+      : "点左栏「＋ 新建项目」选择目录；在中间网页向 AI 提问，生成的代码会实时出现在这里。",
+);
+
+/** 当前代码来源标签（最新版本）：网页抓取 / 手动复制的代码片段 / 手动编辑 / 回滚… */
+const codeSourceLabel = computed(() => {
+  const last = preview.versions[preview.versions.length - 1];
+  return last?.label ?? "";
+});
+/** 手动复制通道进来的片段：顶部用醒目的橙色标识，提示需要人工确认后手动编译 */
+const manualCopied = computed(() => codeSourceLabel.value.includes("手动复制"));
 /** Monaco 主题跟随平台深浅色：深色用 vs-dark，浅色用 vs（白底），否则中栏永远是一块黑色 */
 const monacoTheme = () => (theme.isDark ? "vs-dark" : "vs");
 
@@ -52,6 +74,8 @@ const editorEl = ref<HTMLDivElement | null>(null);
 let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
 let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
+/** 最近一次保存/编译失败的报错：用于展示错误条并提供「强制请求 AI 重写」入口 */
+const lastSaveError = ref("");
 /** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
 const editorLoading = ref(true);
 
@@ -86,33 +110,84 @@ function syncDecorations() {
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
 async function saveAndBuild() {
   if (!editor || savingCode.value || build.busy) return;
-  if (!project.root) {
-    log.push("SYS", "请先选择项目目录，再保存并构建", "err");
-    return;
-  }
   const code = editor.getValue();
   if (!code.trim()) {
     log.push("SYS", "编辑器为空，没有可保存的代码", "warn");
     return;
   }
+  // 全自动：没有项目目录就直接静默建一个，不再弹框或阻断保存
+  if (!project.root) {
+    const ok = await project.ensureAuto(agent.originalRequirement || "");
+    if (!ok) {
+      lastSaveError.value = "自动创建项目目录失败";
+      log.push("SYS", "自动创建项目目录失败，请点左侧「切换项目」手动选择", "err");
+      return;
+    }
+  }
+  // 环境硬拦截：第三方图形库（OpenGL/GLUT、SDL、SFML…）不落盘、不编译，直接打回网页重写
+  const forbiddenLib = agent.scanForbiddenEnv(code);
+  if (forbiddenLib) {
+    void agent.interceptForbiddenEnv(code, forbiddenLib);
+    return;
+  }
+  const root = project.root;
+  if (!root) {
+    lastSaveError.value = "项目目录不可用";
+    log.push("SYS", "项目目录不可用，请点左侧「切换项目」手动选择", "err");
+    return;
+  }
   savingCode.value = true;
+  lastSaveError.value = "";
   try {
     // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
     if (agent.auto) agent.pause();
-    const r = await api.writeCode(project.root, code, skills.language);
+    // 编辑器代码可能和挂载技能不一致（如技能残留 H5，实际是 C++）：
+    // 先按内容嗅探校正技能，避免 write_code 拿 HTML 体检去拦截 C++。
+    const adopted = await skills.adoptForCode(code);
+    if (adopted) {
+      log.push("SKILL", `代码内容与技能声明不一致，已自动切换为「${skills.currentTitle}」`, "warn");
+    }
+    // 物理绝缘：清掉其它语言的残留源码；有残留时连旧产物一起清空，避免运行上一个项目的 exe
+    const cleaned = await api.prepareProjectSrc(root, skills.language);
+    if (cleaned > 0) {
+      log.push(
+        "SYS",
+        `已清理 ${cleaned} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
+        "warn",
+      );
+    }
+    const r = await api.writeCode(root, code, skills.language);
+    // 【硬性时序】写入成功是编译的前置条件：没有源码文件就立刻报错，绝不触发 build.start
+    if (!r.entryPath || !r.files?.length) {
+      lastSaveError.value = "写入失败：后端未返回任何源码文件，已取消编译";
+      log.push("SYS", lastSaveError.value, "err");
+      return;
+    }
     preview.set(code, "手动编辑");
     log.push(
       "BUILD",
       `已保存 ${r.files.length} 个文件（${r.files.map((f) => f.path).join("、")}），开始本地编译…`,
       "ok",
     );
-    await build.start(project.root);
-    if (build.startError) log.push("SYS", `构建受理失败：${build.startError}`, "err");
+    await build.start(root);
+    if (build.startError) {
+      lastSaveError.value = build.startError;
+      log.push("SYS", `构建受理失败：${build.startError}`, "err");
+    }
   } catch (e) {
+    lastSaveError.value = errMsg(e);
     log.push("SYS", `保存失败：${errMsg(e)}`, "err");
   } finally {
     savingCode.value = false;
   }
+}
+
+/** 保存失败后的兜底：把当前报错原样反馈网页 AI 要求重写，并恢复自动循环 */
+async function forceRewrite(): Promise<void> {
+  if (!lastSaveError.value.trim()) return;
+  const reason = lastSaveError.value;
+  lastSaveError.value = "";
+  await agent.forceRewrite(reason);
 }
 
 // ---------- 磁盘历史版本：一键回滚到写入前的自动备份 ----------
@@ -190,6 +265,9 @@ watch(() => preview.code, (code) => {
     if (!editor || editor.getValue() === code) return;
     editor.setValue(code);
     syncDecorations();
+    // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）
+    const model = editor.getModel();
+    if (model) editor.revealLine(model.getLineCount(), monaco?.editor.ScrollType.Smooth ?? 0);
   }, 300);
 });
 // 技能切换 → 切换 C++/Python 语法高亮
@@ -240,6 +318,14 @@ onUnmounted(() => {
   <div class="panel">
     <!-- 顶部极简操作栏：历史版本下拉 + 保存并编译主按钮 -->
     <div class="code-bar">
+      <span
+        v-if="codeSourceLabel"
+        class="code-badge"
+        :class="{ manual: manualCopied }"
+        :title="`当前代码来源：${codeSourceLabel}`"
+      >
+        {{ manualCopied ? "✋ " : "" }}{{ codeSourceLabel }}
+      </span>
       <div class="hist-wrap">
         <button
           class="tool"
@@ -284,6 +370,19 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写 -->
+    <div v-if="lastSaveError" class="save-error">
+      <span class="save-error-text" :title="lastSaveError">❌ {{ lastSaveError }}</span>
+      <button
+        class="tool rewrite"
+        :disabled="savingCode || agent.envRejectBusy"
+        title="把这条报错原样发给网页 AI，要求它重写代码并恢复自动循环"
+        @click="forceRewrite"
+      >
+        {{ agent.envRejectBusy ? "发送中…" : "🔄 强制请求 AI 重写" }}
+      </button>
+    </div>
+
     <div v-if="agent.reviewing" class="review-toast">
       ⚔️ 审查员正在阅读代码…
     </div>
@@ -300,14 +399,8 @@ onUnmounted(() => {
             <path d="M24 27l-7 5 7 5M40 27l7 5-7 5M34 24l-4 16" />
           </svg>
         </div>
-        <div class="empty-title">{{ project.root ? "等待代码生成" : "还没有项目目录" }}</div>
-        <p class="empty-desc">
-          {{
-            project.root
-              ? "在中间网页里描述需求，平台抓到代码后会实时显示在这里，可直接编辑再保存编译。"
-              : "点左栏「＋ 新建项目」选择目录；在中间网页向 AI 提问，生成的代码会实时出现在这里。"
-          }}
-        </p>
+        <div class="empty-title">{{ emptyTitle }}</div>
+        <p class="empty-desc">{{ emptyDesc }}</p>
       </div>
     </div>
 
@@ -334,6 +427,18 @@ onUnmounted(() => {
   background: var(--bg-base); position: relative; z-index: 20;
 }
 .code-bar .hist-wrap { margin-right: auto; }
+/* 代码来源徽标：手动复制通道用橙色高亮，提醒此时代码不会自动编译 */
+.code-badge {
+  flex-shrink: 1; min-width: 0; max-width: 42%;
+  font-size: 11px; line-height: 1; padding: 4px 8px;
+  border: 1px solid var(--border-color); border-radius: 999px;
+  color: var(--text-muted); background: var(--bg-elevated);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.code-badge.manual {
+  color: #ffb86b; border-color: rgba(255, 184, 107, 0.5);
+  background: rgba(255, 184, 107, 0.12);
+}
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
@@ -359,6 +464,24 @@ onUnmounted(() => {
   border-color: #4d6bfe; background: rgba(77, 107, 254, 0.16); color: #2b46b8;
 }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 保存/编译失败错误条：一行原始报错 + 强制请求 AI 重写 */
+.save-error {
+  flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+  padding: 5px 10px; border-bottom: 1px solid rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.1);
+}
+.save-error-text {
+  flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.4; color: #ff9b9b;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tool.rewrite {
+  border-color: rgba(255, 184, 107, 0.65);
+  background: rgba(255, 184, 107, 0.14);
+  color: #ffb86b; font-weight: 600;
+}
+.tool.rewrite:hover:not(:disabled) {
+  border-color: #ffc98a; background: rgba(255, 184, 107, 0.26); color: #ffd7a6;
+}
 /* 历史版本下拉：与发送节奏菜单同款浮层 */
 .hist-wrap { position: relative; flex-shrink: 0; }
 .hist-menu {

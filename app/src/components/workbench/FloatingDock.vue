@@ -1,11 +1,17 @@
 <script setup lang="ts">
-// 中栏网页底部的悬浮控制坞：语音 / 截屏 / 开发闲聊 / 抓取节奏 / 自动编译 / 更多。
-// 原生子 Webview 会盖住同矩形内的 HTML，故本组件渲染在网页容器下方的预留条里，绝不与 Webview 重叠。
-import { onMounted, onUnmounted, ref } from "vue";
+// 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 开发闲聊 / 抓取节奏 / 自动编译 / 更多。
+// 它是中栏 HTML 文档流里的一行（不是悬浮窗），与面板同宽、紧贴原生网页下边框，
+// 因此永远不会被 HWND 盖住；3 秒无操作自动收起成一条细杠，悬停立即展开。
+// 注意：收起只改透明度、不改高度，避免原生 Webview 反复重设尺寸造成网页闪烁。
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../../api/invoke";
+import MacroDialog from "../layout/MacroDialog.vue";
 import { useAgentStore } from "../../stores/agent";
+import { useDiscoverStore } from "../../stores/discover";
 import { useLogStore } from "../../stores/log";
+import { useMacrosStore, type MacroShortcut } from "../../stores/macros";
+import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore, type SpeedMode } from "../../stores/webchat";
 
@@ -13,6 +19,9 @@ const agent = useAgentStore();
 const webchat = useWebchatStore();
 const log = useLogStore();
 const toast = useToastStore();
+const discover = useDiscoverStore();
+const macros = useMacrosStore();
+const skills = useSkillsStore();
 const desktop = "__TAURI_INTERNALS__" in window;
 
 // —— 抓取节奏（拟人化延时）——
@@ -183,8 +192,25 @@ function toggleVoice() {
   }
 }
 
-// —— 更多：切换站点 / 刷新网页 / 选图 ——
+// —— 技能选择：决定代码风格与目标语言（H5 / Python / C++ 控制台 / Qt / GUI）——
+const skillOpen = ref(false);
+const skillLabel = computed(() =>
+  skills.mode === "auto" ? "自动" : skillShortLabel(skills.current) || "技能",
+);
+async function chooseSkill(name: string) {
+  skillOpen.value = false;
+  if (!name) {
+    skills.selectAuto();
+    return;
+  }
+  const err = await skills.select(name);
+  if (err) toast.push(`切换技能失败：${err}`);
+}
+
+// —— 更多：切换站点 / 刷新网页 / 选图 / 发现技能 / 自定义指令 ——
 const moreOpen = ref(false);
+/** 自定义指令弹窗（由控制坞「更多」菜单打开） */
+const macroOpen = ref(false);
 async function pickSite(siteId: string) {
   moreOpen.value = false;
   agent.pinSite(siteId);
@@ -198,19 +224,93 @@ function reload() {
   void webchat.reload();
 }
 
+/** 发现技能：打开 Gitee 技能搜索弹窗（弹窗自带隐藏网页逻辑） */
+function openDiscover() {
+  moreOpen.value = false;
+  discover.openModal();
+}
+
+/** 自定义指令：打开添加快捷指令弹窗 */
+function openMacros() {
+  moreOpen.value = false;
+  macroOpen.value = true;
+}
+
+/** 点击快捷指令：直接把预设 Prompt 发给网页 AI */
+async function runMacro(m: MacroShortcut) {
+  moreOpen.value = false;
+  await macros.apply(m);
+}
+
+// —— 停靠栏形态：不再有浮动位置 / 拖拽，始终贴在对话面板底部 ——
+
+// —— 自动收起：鼠标移入或菜单展开时展开，静止 3 秒后收成一条细杠 ——
+const hovered = ref(false);
+const idle = ref(false);
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+const menuOpen = computed(
+  () =>
+    speedOpen.value ||
+    skillOpen.value ||
+    moreOpen.value ||
+    listening.value ||
+    macroOpen.value ||
+    discover.open,
+);
+const dimmed = computed(() => idle.value && !hovered.value && !menuOpen.value);
+
+function poke() {
+  idle.value = false;
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idle.value = true;
+  }, 3000);
+}
+function onEnter() {
+  hovered.value = true;
+  poke();
+}
+function onLeave() {
+  hovered.value = false;
+  poke();
+}
+
+watch(menuOpen, () => poke());
+
+// 下拉菜单和语音浮标向上弹出、会伸到网页矩形上方，而原生 Webview 永远压在同矩形 HTML 之上：
+// 展开期间必须像弹窗一样临时隐藏网页，否则菜单会被 HWND 盖住（点不到也看不见）。
+watch(menuOpen, (open) => {
+  void webchat.setOverlay(open);
+});
+
 function onDocClick() {
   speedOpen.value = false;
+  skillOpen.value = false;
   moreOpen.value = false;
 }
-onMounted(() => document.addEventListener("click", onDocClick));
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  void skills.ensure();
+  poke();
+});
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
+  if (idleTimer) clearTimeout(idleTimer);
   recognition.value?.stop();
 });
 </script>
 
 <template>
-  <div class="dock" @click.stop>
+  <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。
+       悬停判定放在整条 48px 底边上，鼠标随便落在这一行任何位置都会展开。 -->
+  <div
+    class="dock-root"
+    title="对话面板底部工具栏（悬停展开）"
+    @click.stop
+    @pointerenter="onEnter"
+    @pointerleave="onLeave"
+  >
+      <div class="dock" :class="{ dimmed }">
     <!-- 语音 -->
     <button
       class="dk-btn"
@@ -282,9 +382,46 @@ onUnmounted(() => {
       <span class="dk-dot" :class="{ on: agent.auto }"></span>
     </button>
     <span class="dk-sep"></span>
+    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言 -->
+    <div class="dk-wrap">
+      <button
+        class="dk-btn skill"
+        :class="{ open: skillOpen }"
+        :title="`技能：${skills.currentTitle}（点击切换）`"
+        @click.stop="skillOpen = !skillOpen"
+      >
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3.5l1.7 4.1L18 9.3l-4.3 1.7L12 15l-1.7-4L6 9.3l4.3-1.7z" />
+          <path d="M18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />
+        </svg>
+        <span class="dk-label">{{ skillLabel }}</span>
+      </button>
+      <div v-if="skillOpen" class="dk-pop wide">
+        <div class="dk-pop-head">技能 / 目标语言</div>
+        <button
+          class="dk-pop-item"
+          :class="{ active: skills.mode === 'auto' }"
+          title="按需求与抓到的代码自动判断 C++ / Python / H5"
+          @click="chooseSkill('')"
+        >
+          🤖 自动识别（按需求判断）
+        </button>
+        <div class="dk-pop-sep"></div>
+        <button
+          v-for="s in skills.list"
+          :key="s.name"
+          class="dk-pop-item"
+          :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
+          :title="s.title"
+          @click="chooseSkill(s.name)"
+        >
+          {{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}
+        </button>
+      </div>
+    </div>
     <!-- 更多 -->
     <div class="dk-wrap">
-      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 刷新网页 / 选图" @click="moreOpen = !moreOpen">
+      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 自定义指令 / 刷新网页 / 选图" @click="moreOpen = !moreOpen">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
           <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
         </svg>
@@ -302,6 +439,19 @@ onUnmounted(() => {
           {{ s.name }}
         </button>
         <div class="dk-pop-sep"></div>
+        <div class="dk-pop-head">技能与快捷指令</div>
+        <button class="dk-pop-item" @click="openDiscover">🧩 发现技能</button>
+        <button class="dk-pop-item" @click="openMacros">⌨ 自定义指令</button>
+        <button
+          v-for="m in macros.items"
+          :key="m.id"
+          class="dk-pop-item macro"
+          :title="m.prompt"
+          @click="runMacro(m)"
+        >
+          ⚡ {{ m.label }}
+        </button>
+        <div class="dk-pop-sep"></div>
         <button class="dk-pop-item" @click="pickAndUpload">🖼️ 选择图片上传</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
       </div>
@@ -312,23 +462,61 @@ onUnmounted(() => {
       <span class="vl-dot"></span>
       <span class="vl-text">{{ voiceText || interimText || "正在聆听…" }}</span>
     </div>
-  </div>
+
+    <!-- 收起态提示：一条居中的细杠（始终占位，切换只用透明度，不改布局高度） -->
+    <span class="dock-grip" :class="{ show: dimmed }" aria-hidden="true">
+      <i></i><i></i><i></i>
+    </span>
+      </div>
+    </div>
+
+  <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
+  <MacroDialog :open="macroOpen" @close="macroOpen = false" />
 </template>
 
 <style scoped>
+/* 停靠栏：中栏文档流里的一行，与面板同宽。
+   高度固定不变 —— 收起/展开只切换透明度，绝不改变布局，
+   否则每次悬停都会触发原生 Webview 重设尺寸，反而造成网页闪烁。 */
+.dock-root {
+  flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 48px;
+  background: var(--bg-base);
+  border-top: 1px solid var(--border-color);
+  pointer-events: auto;
+}
 .dock {
   position: relative;
   display: flex; align-items: center; gap: 4px;
-  padding: 6px 10px; border-radius: 999px;
-  background: rgba(15, 17, 23, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  transition: background 0.18s ease, border-color 0.18s ease;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: transparent;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: none;
 }
-.dock:hover { background: rgba(15, 17, 23, 0.97); border-color: rgba(255, 255, 255, 0.22); }
-:global(:root[data-theme="light"]) .dock { background: rgba(240, 242, 248, 0.6); border-color: rgba(0, 0, 0, 0.1); }
-:global(:root[data-theme="light"]) .dock:hover { background: rgba(240, 242, 248, 0.98); }
+.dock * { user-select: none; }
+/* 悬停或菜单展开时展开；静止 3 秒后收起，只留一条居中细杠（高度不变，不推挤网页） */
+.dock .dk-btn, .dock .dk-sep, .dock .dk-wrap { transition: opacity 0.18s ease; }
+.dock.dimmed .dk-btn,
+.dock.dimmed .dk-sep,
+.dock.dimmed .dk-wrap { opacity: 0; pointer-events: none; }
+/* 收起态：留一条居中的细杠作为「这里可以展开」的提示，鼠标进入整条底边即展开 */
+/* 细杠必须常驻 DOM 且不改变按钮占位，展开/收起只做透明度切换 */
+.dock-grip {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  width: 64px; height: 22px; border-radius: 999px;
+  background: var(--bg-elevated); border: 1px solid var(--border-color);
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+.dock-grip.show { opacity: 1; }
+.dock-grip i {
+  width: 4px; height: 4px; border-radius: 50%;
+  background: var(--text-muted);
+}
 .dk-btn {
   position: relative;
   width: 36px; height: 36px; flex-shrink: 0;
@@ -343,6 +531,11 @@ onUnmounted(() => {
 .dk-btn.open { background: rgba(255, 255, 255, 0.18); color: #fff; }
 .dk-btn.mode { width: auto; padding: 0 12px; }
 .dk-label { font-size: 12px; font-weight: 600; }
+/* 技能按钮：图标 + 极简短名，超长省略并保留 Tooltip 完整标题 */
+.dk-btn.skill { width: auto; max-width: 118px; padding: 0 10px; gap: 5px; }
+.dk-btn.skill .dk-label {
+  max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .dk-btn.mode.chat { color: #7cc7ff; }
 .dk-btn.listening { color: #ff6b6b; background: rgba(255, 107, 107, 0.18); animation: dk-pulse 1.1s ease-in-out infinite; }
 @keyframes dk-pulse { 50% { background: rgba(255, 107, 107, 0.34); } }

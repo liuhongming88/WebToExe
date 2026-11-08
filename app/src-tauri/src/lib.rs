@@ -7,6 +7,7 @@ mod clipboard_watch;
 mod commands;
 mod error;
 mod events;
+mod exe_analysis;
 mod ext_env;
 mod model_stats;
 mod publish;
@@ -14,6 +15,7 @@ mod security;
 mod skills;
 mod qt;
 mod toolchain;
+mod updater_manifest;
 mod web_sites;
 mod workspace;
 
@@ -53,10 +55,15 @@ pub fn run() {
         // 避免无意义的轮询日志刷屏。
         .invoke_handler(tauri::generate_handler![
             commands::project::pick_project_dir,
+            commands::project::create_auto_project,
             commands::project::validate_cpp_project,
             commands::project::write_code,
+            commands::project::list_snapshots,
+            commands::project::rollback_snapshot,
+            commands::project::clear_snapshots,
             commands::project::analyze_project,
             commands::project::read_project_files,
+            commands::syntax_check::syntax_check,
             skills::get_skills,
             skills::read_skill,
             skills::pick_skill_package,
@@ -80,23 +87,26 @@ pub fn run() {
             commands::toolchain::cancel_toolchain_install,
             commands::toolchain::uninstall_toolchain,
             commands::build::start_build,
+            commands::build::prepare_project_src,
             commands::build::cancel_build,
             commands::build::apk_ready,
             commands::build::open_output_dir,
             commands::build::list_artifacts,
             commands::build::run_artifact,
+            commands::build::delete_artifact,
             commands::android::adb_check,
             commands::android::adb_install,
             commands::build::save_output_as,
             commands::build::run_exe_probe,
             commands::build::run_test_cases,
             commands::app::get_app_info,
-            commands::app::set_app_icon,
+            commands::app::set_app_runtime_icon,
             commands::app::clear_cache,
             commands::app::get_storage_usage,
             commands::app::append_history_log,
             commands::app::open_log_dir,
             commands::app::package_self,
+            commands::app::apply_bootstrap_update,
             commands::app::get_web_sites,
             commands::app::mount_web_chat,
             commands::app::set_web_chat_bounds,
@@ -122,6 +132,8 @@ pub fn run() {
             commands::brain::save_brain_config,
             commands::brain::squash_errors,
             commands::brain::generate_via_api,
+            commands::brain::dev_generate_code,
+            commands::exe::analyze_exe,
             commands::brain::route_prompt,
             commands::brain::select_project_files,
             commands::brain::review_code,
@@ -203,7 +215,12 @@ pub fn run() {
                         }
                     }
                 });
-            if let Some(icon) = app.default_window_icon() {
+            // 系统托盘（通知区域 / 最小化到状态栏）固定使用深蓝主图标，
+            // 不随三模式运行时图标变化：这里用内置 32×32 深蓝 PNG，
+            // 避免依赖 exe 资源里的图标索引，保证任务栏永远看到「深色那一个」。
+            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+                tray = tray.icon(icon);
+            } else if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;

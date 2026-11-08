@@ -4,7 +4,7 @@
 import { onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { RouterLink } from "vue-router";
-import { api, errMsg, type Artifact } from "../../api/invoke";
+import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { onAdbInstallLog, onPublishLog } from "../../api/events";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
@@ -29,23 +29,21 @@ const PLATFORM_TOOLS_PAGE = "https://developer.android.com/tools/releases/platfo
 const PLATFORM_TOOLS_ZIP = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
 
 async function refresh() {
-  if (!project.root) {
-    artifacts.value = [];
-    return;
-  }
   try {
-    artifacts.value = await api.listArtifacts(project.root);
+    // 每个游戏/软件都是独立项目目录：汇总当前项目 + 最近项目的全部产物
+    artifacts.value = await listAllArtifacts(project.root);
   } catch (e) {
     log.push("SYS", `读取构建产物失败：${errMsg(e)}`, "err");
   }
 }
 
-/** 运行产物：先最小化主窗口，把屏幕让给刚启动的程序 */
+/** 运行产物：先真正启动，成功后再最小化主窗口，把屏幕让给刚启动的程序 */
 async function runArtifact(a: Artifact) {
-  if (!project.root) return;
+  const root = a.root ?? project.root;
+  if (!root) return;
   try {
+    await api.runArtifact(root, a.path);
     await getCurrentWindow().minimize();
-    await api.runArtifact(project.root, a.path);
     log.push("BUILD", `▶ 已启动 ${a.name}`, "ok");
   } catch (e) {
     log.push("SYS", `启动产物失败：${errMsg(e)}`, "err");
@@ -136,7 +134,8 @@ async function confirmPublish() {
 
 /** 📲 一键安装 APK：先 adb devices 检测手机，再 adb install -r（输出实时进左侧日志） */
 async function installApk(a: Artifact) {
-  if (!project.root || installing.value) return;
+  const root = a.root ?? project.root;
+  if (!root || installing.value) return;
   installing.value = a.path;
   // 订阅 adb 实时输出：进度段用 progress 原地刷新，不刷屏
   const unlisten = await onAdbInstallLog((p) => {
@@ -155,7 +154,7 @@ async function installApk(a: Artifact) {
       return;
     }
     log.push("ADB", `检测到 ${status.devices.length} 台设备：${status.devices.join("、")}，开始安装 ${a.name}…`);
-    const r = await api.adbInstall(project.root, a.path);
+    const r = await api.adbInstall(root, a.path);
     log.endProgress();
     if (r.ok) log.push("ADB", `✅ ${a.name} 已安装到手机，去手机上打开吧！`, "ok");
     else log.push("ADB", `安装失败：${r.output || "adb 未返回 Success"}`, "err");
@@ -165,6 +164,20 @@ async function installApk(a: Artifact) {
   } finally {
     unlisten();
     installing.value = "";
+  }
+}
+
+/** 删除产物（垃圾桶按钮）：二次确认后从 dist/ 移除，并刷新列表 */
+async function deleteArtifact(a: Artifact) {
+  const root = a.root ?? project.root;
+  if (!root) return;
+  if (!window.confirm(`确定删除「${a.name}」吗？\n只会删除构建产物文件，源码不受影响。`)) return;
+  try {
+    await api.deleteArtifact(root, a.path);
+    artifacts.value = artifacts.value.filter((x) => x.path !== a.path);
+    log.push("SYS", `已删除产物 ${a.name}`, "ok");
+  } catch (e) {
+    log.push("SYS", `删除产物失败：${errMsg(e)}`, "err");
   }
 }
 
@@ -210,33 +223,29 @@ onMounted(() => {
   <div class="panel">
     <div class="artifacts">
       <div v-for="a in artifacts" :key="a.path" class="art">
-        <span class="art-icon">{{ isApk(a) ? "📱" : "📦" }}</span>
         <span class="art-name" :title="a.path">{{ a.name }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
         <div class="art-actions">
           <button
             v-if="isApk(a)"
-            class="tool primary"
+            class="icon-btn install"
             :disabled="Boolean(installing)"
-            title="通过 ADB 把这个 APK 安装到已连接的手机"
+            title="一键安装到已连接的手机"
             @click="installApk(a)"
           >
-            {{ installing === a.path ? "⏳ 安装中…" : "📲 一键安装到手机" }}
+            {{ installing === a.path ? "⏳" : "📲" }}
           </button>
-          <button v-else class="tool primary" title="直接运行这个产物" @click="runArtifact(a)">
-            ▶ 运行
-          </button>
+          <button v-else class="icon-btn run" title="运行" @click="runArtifact(a)">▶</button>
           <button
             v-if="isPublishable(a)"
-            class="tool"
-            title="把这个产物发布到 Gitee / GitHub Release"
+            class="icon-btn pub"
+            title="发布到 Gitee / GitHub Release"
             @click="openPublish(a)"
           >
-            🚀 发布
+            🚀
           </button>
-          <button class="tool" title="在资源管理器中打开所在目录" @click="openArtifactDir(a)">
-            📂 打开目录
-          </button>
+          <button class="icon-btn dir" title="打开所在目录" @click="openArtifactDir(a)">📂</button>
+          <button class="icon-btn del" title="删除这个产物" @click="deleteArtifact(a)">🗑</button>
         </div>
       </div>
     </div>
@@ -324,18 +333,32 @@ onMounted(() => {
 .tool.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
 .tool:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
-.artifacts { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.artifacts { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
 .art {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 6px 10px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; padding: 5px 8px;
   border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
 }
-.art-icon { font-size: 16px; }
-.art-name { flex: 1; font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-name { flex: 1; font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; word-break: break-all; }
 /* 左栏只有 232px：文件大小与时间独占一行，按钮靠左换行 */
 .art-meta { width: 100%; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
-/* 三个按钮固定横向一行，不换行；超出时整体横向滚动（极端窄栏才会出现） */
-.art-actions { display: flex; gap: 6px; width: 100%; overflow-x: auto; }
-.art-actions .tool { font-size: 10.5px; padding: 2px 7px; flex-shrink: 0; }
+/* 运行 / 发布 / 打开目录：缩到原来一半，只留小图标，悬停高亮 */
+.art-actions { display: flex; gap: 5px; width: 100%; }
+.icon-btn {
+  width: 22px; height: 22px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border-radius: 6px; cursor: pointer;
+  font-size: 11px; line-height: 1;
+  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.icon-btn:hover:not(:disabled) { transform: scale(1.12); border-color: var(--accent); color: var(--accent); background: var(--bg-panel); }
+.icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.icon-btn.run { color: #4ec9b0; border-color: rgba(78, 201, 176, 0.55); }
+.icon-btn.run:hover:not(:disabled) { background: #4ec9b0; border-color: #4ec9b0; color: #fff; }
+.icon-btn.pub { border-color: rgba(77, 141, 255, 0.55); }
+.icon-btn.pub:hover:not(:disabled) { background: #4d8dff; border-color: #4d8dff; color: #fff; }
+.icon-btn.del { border-color: rgba(255, 92, 92, 0.45); }
+.icon-btn.del:hover:not(:disabled) { background: #e5484d; border-color: #e5484d; color: #fff; }
 .empty {
   flex: 1; display: flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: 13px; padding: 20px;

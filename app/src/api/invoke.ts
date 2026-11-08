@@ -122,6 +122,8 @@ export interface Artifact {
   bytes: number;
   /** 修改时间（毫秒时间戳） */
   modifiedMs: number;
+  /** 产物所属的项目根（跨项目产物列表用；单项目查询时不填） */
+  root?: string;
 }
 
 /** 自举打包结果 */
@@ -137,7 +139,27 @@ export interface ApiGenerateResult {
   ok: boolean;
   code: string;
   model: string;
+  /** code=检测到代码块；chat=纯文字回复（闲聊/问答，不落盘不编译） */
+  kind?: "code" | "chat";
+  /** kind=chat 时的完整文字回复 */
+  text?: string;
   note?: string;
+}
+
+/** M2 语法预检门禁结果（g++ -fsyntax-only 逐文件快检） */
+export interface SyntaxFileReport {
+  /** 相对 root 的正斜杠路径，如 src/main.cpp */
+  file: string;
+  ok: boolean;
+  /** stderr 中含 error: 的原始行（带行号），每文件最多 30 行 */
+  errors: string[];
+}
+export interface SyntaxReport {
+  ok: boolean;
+  files: SyntaxFileReport[];
+  duration_ms: number;
+  /** 实际检查的文件数；0 = 工具链不可用/无源码，门禁未跑（放行） */
+  checked: number;
 }
 
 /** 项目历史源码（用于增量开发时注入上下文） */
@@ -330,6 +352,12 @@ export interface BootstrapSourceFile {
 
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
+  /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */
+  createAutoProject: (name: string, baseDir?: string) =>
+    invoke<{ root: string; name: string }>("create_auto_project", {
+      name,
+      baseDir: baseDir ?? null,
+    }),
   validateCppProject: (root: string) =>
     invoke<{ ok: boolean; entry_files: string[]; errors: string[] }>("validate_cpp_project", {
       root,
@@ -349,6 +377,8 @@ export const api = {
         /** 应用补丁后的完整源码 */
         newCode: string;
       };
+      /** 落盘前的本地自动修复记录（MinGW 宽字符 L"" 等），无修复时不返回 */
+      fixes?: string[];
     }>("write_code", { root, code, language: language ?? null }),
   /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
   readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),
@@ -391,6 +421,14 @@ export const api = {
       "restore_code_history",
       { root, id },
     ),
+  /** 检查点（M1-D）：列出每轮 AI 重写前的自动快照（旧→新） */
+  listSnapshots: (root: string) =>
+    invoke<Array<{ round: number; tsMs: number; files: string[] }>>("list_snapshots", { root }),
+  /** 回到第 N 轮：还原该轮快照的文件并删除该轮及更新轮的快照 */
+  rollbackSnapshot: (root: string, round: number) =>
+    invoke<string[]>("rollback_snapshot", { root, round }),
+  /** 构建成功后清理全部检查点快照 */
+  clearSnapshots: (root: string) => invoke<boolean>("clear_snapshots", { root }),
   getToolchainStatus: (id: string) =>
     invoke<{
       id: string;
@@ -410,6 +448,12 @@ export const api = {
   getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
   startBuild: (root: string, type: string, outputDir?: string, buildId?: string) =>
     invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId }),
+  /**
+   * 语言物理绝缘：写入前清理 src/ 里其它语言的残留源码（有残留时连 dist/ 旧产物一起清空），
+   * 返回删除的源码文件数；0 表示没有残留、未做任何改动。
+   */
+  prepareProjectSrc: (root: string, language: string) =>
+    invoke<number>("prepare_project_src", { root, language }),
   cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
   /** 安卓 APK 打包环境是否可用（内置壳模板可释放即 true；false 时 H5 降级为 Windows Web 桌面应用） */
   apkReady: () => invoke<boolean>("apk_ready"),
@@ -419,6 +463,9 @@ export const api = {
   /** 直接运行 dist/ 下的 exe 产物 */
   runArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("run_artifact", { root, path }),
+  /** 删除 dist/ 下的某个构建产物（产物列表的垃圾桶按钮） */
+  deleteArtifact: (root: string, path: string) =>
+    invoke<{ ok: boolean }>("delete_artifact", { root, path }),
   /** 检测 ADB 与已连接手机（available=false 时 note 为环境引导话术） */
   adbCheck: () => invoke<{ available: boolean; devices: string[]; note: string }>("adb_check"),
   /** 把 dist/ 下的 APK 一键安装到已连接手机 */
@@ -478,13 +525,21 @@ export const api = {
   /** 站点清单（「切换模型」弹窗使用） */
   getWebSites: () => invoke<WebSitesPayload>("get_web_sites"),
   /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素 */
-  mountWebChat: (siteId: string | undefined, x: number, y: number, width: number, height: number) =>
+  mountWebChat: (
+    siteId: string | undefined,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    themeMode?: "dark" | "light" | "kid",
+  ) =>
     invoke<{ ok: boolean; existed: boolean; siteId: string; url: string }>("mount_web_chat", {
       siteId: siteId ?? null,
       x,
       y,
       width,
       height,
+      themeMode: themeMode ?? null,
     }),
   /** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的实际逻辑尺寸，用于判断是否真正落地 */
   setWebChatBounds: (x: number, y: number, width: number, height: number) =>
@@ -583,15 +638,30 @@ export const api = {
   /** 自举打包：在平台自身源码目录执行 npx tauri build */
   packageSelf: (root?: string) =>
     invoke<PackageResult>("package_self", { root: root ?? null }),
+  /** 自举更新：写临时 bat → 静默安装新包 → 重启；后端启动脚本后立即退出当前进程 */
+  applyBootstrapUpdate: (setupPath: string, appExePath?: string | null) =>
+    invoke<void>("apply_bootstrap_update", { setupPath, appExePath: appExePath ?? null }),
   /** API 兜底生成：网页路由全部失败时直接调用保存的 OpenAI 兼容接口 */
   generateViaApi: (requirement: string) =>
     invoke<ApiGenerateResult>("generate_via_api", { requirement }),
+  /** 🚀 开发者模式：直连外脑网关生成代码（不受 API 兜底开关限制，按语言提取代码块）。
+   * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略 */
+  generateDevCode: (requirement: string, language: string, stage?: string) =>
+    invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
+  /** M2 语法预检门禁：g++ -fsyntax-only 逐文件快检（<1s），只拦确定语法错误，工具链异常一律放行 */
+  syntaxCheck: (root: string) =>
+    invoke<SyntaxReport>("syntax_check", { root }),
   /** 需求路由：后端保证不抛错，副大脑不可用时按本地关键词兜底 */
   routePrompt: (requirement: string) =>
     invoke<RouteResult>("route_prompt", { requirement }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
-  /** 切换窗口/任务栏图标：true=儿童模式（粉紫魔法猫），false=正常模式（蓝色 W） */
-  setAppIcon: (isKid: boolean) => invoke<{ ok: boolean }>("set_app_icon", { isKid }),
+  /**
+   * 切换「运行时」窗口图标（任务栏 / 窗口左上角 / Alt+Tab）：
+   * kid=粉色、dev=亮蓝、pro（专业/正常）=深蓝。
+   * 只改运行中窗口，绝不修改桌面 .lnk 快捷方式。
+   */
+  setRuntimeIcon: (mode: "kid" | "pro" | "dev") =>
+    invoke<{ ok: boolean }>("set_app_runtime_icon", { mode }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
@@ -614,3 +684,30 @@ export const api = {
   /** 把修复 Prompt 发给副大脑，返回原始 Markdown（含 ```rust/ts 文件名 代码块） */
   bootstrapAskAi: (prompt: string) => invoke<string>("bootstrap_ask_ai", { prompt }),
 };
+
+/**
+ * 汇总「当前项目 + 最近项目」dist/ 下的全部产物。
+ * 每个游戏/软件都是独立项目目录，只扫当前项目必然只看到一个，
+ * 所以产物列表（左栏 + 儿童模式游戏大厅）统一走这里，按修改时间倒序。
+ */
+export async function listAllArtifacts(currentRoot?: string | null): Promise<Artifact[]> {
+  const roots = new Set<string>();
+  if (currentRoot && currentRoot.trim()) roots.add(currentRoot);
+  try {
+    for (const r of await api.getRecentProjects()) roots.add(r.path);
+  } catch {
+    // 工作区记忆不可读时只看当前项目
+  }
+  const all: Artifact[] = [];
+  await Promise.all(
+    [...roots].map(async (root) => {
+      try {
+        const list = await api.listArtifacts(root);
+        for (const a of list) all.push({ ...a, root });
+      } catch {
+        // 项目已被删除 / 不可访问：跳过，不影响其它项目
+      }
+    }),
+  );
+  return all.sort((a, b) => b.modifiedMs - a.modifiedMs);
+}

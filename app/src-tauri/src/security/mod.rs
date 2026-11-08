@@ -50,27 +50,139 @@ pub fn validate_project_root(root: &str) -> Result<PathBuf, AppError> {
     Ok(dunce::simplified(&abs).to_path_buf())
 }
 
-/// 收集 src/ 下的 C++ 源文件（第一版：src 目录内非递归之外的简单场景）。
+/// 是否为参与编译的 C++ 源文件（头文件不单独编译，靠 -I 解析）。
+pub fn is_cpp_unit(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|x| x.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("cpp") | Some("cc") | Some("cxx") | Some("c++")
+    )
+}
+
+/// 递归遍历时需要跳过的目录名：版本库 / 构建产物 / 备份 / 依赖缓存 / 快照。
+/// 这些目录里常有几千个 .cpp（node_modules、target），一旦被收进 g++ 命令行就会炸掉。
+/// 兜底规则：任何以 `.` 开头的目录（.wte-snapshots、.git 等）一律不进编译。
+fn is_skipped_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git"
+            | ".svn"
+            | ".hg"
+            | ".vscode"
+            | ".idea"
+            | ".wte-snapshots"
+            | "node_modules"
+            | "target"
+            | "build"
+            | "dist"
+            | "out"
+            | "obj"
+            | "bin"
+            | "cmake-build-debug"
+            | "cmake-build-release"
+    ) || name.starts_with('.')
+}
+
+/// 收集 src/ 下所有 C++ 源文件（**递归**，含多级子目录）。
+///
+/// 多文件工程（main.cpp + math_utils.cpp，甚至 src/core/math.cpp）必须全部进 g++ 命令行，
+/// 漏一个就是 `undefined reference to ...`，AI 改到天荒地老也修不好。
+/// 目录深度上限 16 层、单次最多 512 个文件，防御异常工程把命令撑爆。
 pub fn collect_sources(root: &Path) -> Vec<PathBuf> {
     let src = root.join("src");
     let mut out = Vec::new();
     if !src.is_dir() {
         return out;
     }
-    if let Ok(entries) = std::fs::read_dir(&src) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_cpp = matches!(
-                path.extension().and_then(|x| x.to_str()),
-                Some("cpp") | Some("cc") | Some("cxx")
-            );
-            if is_cpp && path.is_file() {
-                out.push(path);
+    walk_cpp(&src, 0, &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 递归主体：先收本层 .cpp，再进子目录。
+fn walk_cpp(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    const MAX_DEPTH: usize = 16;
+    const MAX_FILES: usize = 512;
+    if depth > MAX_DEPTH || out.len() >= MAX_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if !is_skipped_dir(&name) {
+                subdirs.push(path);
             }
+            continue;
+        }
+        if !path.is_file() || !is_cpp_unit(&path) {
+            continue;
+        }
+        // 备份/临时文件（main.cpp.bak、math_utils.cpp.orig）不参与编译
+        let lower = name.to_ascii_lowercase();
+        if lower.contains(".bak") || lower.contains(".orig") || lower.contains(".tmp") {
+            continue;
+        }
+        out.push(path);
+        if out.len() >= MAX_FILES {
+            return;
         }
     }
-    out.sort();
-    out
+    // 子目录排序后再递归：保证同一工程每次构建的文件顺序稳定（可复现）
+    subdirs.sort();
+    for d in subdirs {
+        walk_cpp(&d, depth + 1, out);
+    }
+}
+
+/// 收集 src/ 下所有头文件所在目录（含 src/ 本身），用于给 g++ 追加 -I。
+/// 子目录里的 `#include "math_utils.h"` 能否解析，全靠这些 -I。
+pub fn collect_include_dirs(root: &Path) -> Vec<PathBuf> {
+    const HEADER_EXT: [&str; 6] = ["h", "hpp", "hxx", "hh", "inl", "ipp"];
+    let src = root.join("src");
+    let mut dirs: Vec<PathBuf> = vec![src.clone()];
+    if !src.is_dir() {
+        return dirs;
+    }
+    fn walk(dir: &Path, depth: usize, dirs: &mut Vec<PathBuf>) {
+        if depth > 16 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !is_skipped_dir(&name) {
+                    subdirs.push(path);
+                }
+            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if HEADER_EXT.iter().any(|h| ext.eq_ignore_ascii_case(h)) {
+                    if !dirs.iter().any(|d| d == dir) {
+                        dirs.push(dir.to_path_buf());
+                    }
+                }
+            }
+        }
+        subdirs.sort();
+        for d in subdirs {
+            walk(&d, depth + 1, dirs);
+        }
+    }
+    walk(&src, 0, &mut dirs);
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 #[cfg(test)]
@@ -133,6 +245,73 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["extra.cxx", "main.cpp", "util.cc"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 多文件工程：src/ 子目录里的 .cpp 必须被递归收进来（math_utils.cpp 漏掉就是 undefined reference）。
+    #[test]
+    fn collect_sources_walks_subdirectories() {
+        let dir = tmp_dir("sources-nested");
+        std::fs::create_dir_all(dir.join("src").join("core")).unwrap();
+        std::fs::create_dir_all(dir.join("src").join("util").join("math")).unwrap();
+        std::fs::write(dir.join("src").join("main.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("core").join("math_utils.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("util").join("math").join("vec.cxx"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("core").join("math_utils.h"), b"x").unwrap();
+
+        let names: Vec<String> = collect_sources(&dir)
+            .iter()
+            .map(|p| {
+                p.strip_prefix(dir.join("src"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec!["core/math_utils.cpp", "main.cpp", "util/math/vec.cxx"],
+            "必须递归收集全部 .cpp，且 .h 不单独参与编译"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 构建产物 / 依赖目录 / 备份文件绝不能进编译命令行
+    #[test]
+    fn collect_sources_skips_build_dirs_and_backups() {
+        let dir = tmp_dir("sources-skip");
+        for sub in ["src", "src/node_modules", "src/build", "src/target", "src/.git"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("src").join("main.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("main.cpp.bak"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("node_modules").join("dep.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("build").join("gen.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("target").join("t.cpp"), b"x").unwrap();
+        std::fs::write(dir.join("src").join(".git").join("g.cpp"), b"x").unwrap();
+
+        let names: Vec<String> = collect_sources(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["main.cpp"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 头文件所在目录要进 -I 列表，否则子目录里的 #include "math_utils.h" 解析不到
+    #[test]
+    fn include_dirs_cover_header_subdirectories() {
+        let dir = tmp_dir("include-dirs");
+        std::fs::create_dir_all(dir.join("src").join("core")).unwrap();
+        std::fs::write(dir.join("src").join("core").join("math_utils.h"), b"x").unwrap();
+        std::fs::write(dir.join("src").join("main.cpp"), b"x").unwrap();
+
+        let dirs = collect_include_dirs(&dir);
+        assert!(dirs.contains(&dir.join("src")), "src/ 本身必须在 -I 里");
+        assert!(
+            dirs.contains(&dir.join("src").join("core")),
+            "含头文件的子目录必须在 -I 里"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -169,6 +169,9 @@ impl ApkBuilder {
             error: None,
             duration_ms: started.elapsed().as_millis() as u64,
             gui: false,
+            terminal_reason: None,
+            audit_dir: None,
+            code: None,
         })
     }
 }
