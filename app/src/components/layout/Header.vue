@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { RouterLink } from "vue-router";
 import { useThemeStore } from "../../stores/theme";
+import { useOrchestratorStore } from "../../stores/orchestrator";
 import ModeSwitch from "../common/ModeSwitch.vue";
 
 const theme = useThemeStore();
+const orchestrator = useOrchestratorStore();
 </script>
 
 <template>
@@ -14,6 +16,14 @@ const theme = useThemeStore();
     </div>
 
     <div class="actions">
+      <!-- 总控徽标：所有任务唯一入口的实时状态（需求分析 / 环境部署 / 代码生成 / 修复） -->
+      <span
+        class="orch-pill"
+        :class="orchestrator.badge.level"
+        :title="`总控调度 Agent · ${orchestrator.badge.text}${orchestrator.lastPrompt ? ' · ' + orchestrator.lastPrompt.slice(0, 60) : ''}`"
+      >
+        👑 {{ orchestrator.badge.text }}
+      </span>
       <!-- 模式切换：儿童模式靠右，浅色药丸（与顶栏暖白背景一致） -->
       <ModeSwitch class="header-seg" />
       <button
@@ -56,6 +66,21 @@ const theme = useThemeStore();
 .actions {
   display: flex; align-items: center; gap: 8px;
   flex-wrap: wrap; flex-shrink: 0; margin-left: auto;
+}
+/* 总控徽标：金色胶囊，busy 时呼吸脉冲 */
+.orch-pill {
+  flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
+  border: 1px solid rgba(214, 178, 86, 0.45); border-radius: 999px;
+  color: #e8c979; background: rgba(214, 178, 86, 0.1);
+  white-space: nowrap; user-select: none;
+}
+.orch-pill.busy { animation: orch-pulse 1.8s ease-in-out infinite; }
+.orch-pill.ok { color: #7bdcb5; border-color: rgba(123, 220, 181, 0.5); background: rgba(123, 220, 181, 0.12); }
+.orch-pill.err { color: #ff8f8f; border-color: rgba(255, 143, 143, 0.5); background: rgba(255, 143, 143, 0.12); }
+.orch-pill.idle { opacity: 0.55; }
+@keyframes orch-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(214, 178, 86, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(214, 178, 86, 0.16); }
 }
 /* 右侧模式分段控制器 */
 .header-seg { flex-shrink: 0; min-width: 236px; margin-right: 2px; }

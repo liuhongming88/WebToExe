@@ -20,7 +20,12 @@ export type LogTag =
   | "QUEUE"
   | "ADB"
   | "SNAP"
-  | "PUBLISH";
+  | "PUBLISH"
+  | "GUARDIAN"
+  | "HEALER"
+  | "MEMORY"
+  | "ORCHESTRATOR"
+  | "ENV";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {

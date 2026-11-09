@@ -9,6 +9,7 @@ import RightPanel from "../workbench/RightPanel.vue";
 import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
 import AndroidEnvModal from "../workbench/AndroidEnvModal.vue";
+import EnvDeployModal from "../workbench/EnvDeployModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
@@ -71,7 +72,14 @@ function startRailDrag(e: PointerEvent) {
   const body = (e.currentTarget as HTMLElement).closest(".body") as HTMLElement | null;
   const left = body?.getBoundingClientRect().left ?? 0;
   resizing.value = true;
+  // 移动阈值：双击时鼠标常有 1~2px 抖动，低于阈值不视为拖拽，
+  // 避免 pointerdown 误把「折叠态」重置为 false，导致后续 dblclick 又走「再折叠」分支而无法展开。
+  const startX = e.clientX;
+  let dragging = false;
   const move = (ev: PointerEvent) => {
+    if (!dragging && Math.abs(ev.clientX - startX) < 5) return;
+    dragging = true;
+    railCollapsed.value = false; // 真正拖拽才退出折叠态
     railW.value = Math.round(Math.min(420, Math.max(180, ev.clientX - left)));
   };
   const up = () => {
@@ -91,7 +99,13 @@ function startRightDrag(e: PointerEvent) {
   if (!rect) return;
   resizing.value = true;
   const max = Math.max(320, Math.round(rect.width * 0.62));
+  // 移动阈值：双击抖动不误重置折叠态（见 startRailDrag 注释）
+  const startX = e.clientX;
+  let dragging = false;
   const move = (ev: PointerEvent) => {
+    if (!dragging && Math.abs(ev.clientX - startX) < 5) return;
+    dragging = true;
+    rightCollapsed.value = false;
     rightW.value = Math.round(Math.min(max, Math.max(320, rect.right - ev.clientX)));
   };
   const up = () => {
@@ -101,6 +115,34 @@ function startRightDrag(e: PointerEvent) {
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+}
+
+/** 左栏折叠态：双击左分隔线把宽度切到 0，再双击恢复原始宽度 */
+const railCollapsed = ref(false);
+const railPrevW = ref(232);
+function toggleRailCollapse() {
+  if (railCollapsed.value) {
+    railW.value = railPrevW.value;
+    railCollapsed.value = false;
+  } else {
+    railPrevW.value = railW.value || 232;
+    railW.value = 0;
+    railCollapsed.value = true;
+  }
+}
+
+/** 右栏折叠态：双击右分隔线把宽度切到 0，再双击恢复原始宽度（null 表示沿用默认 38%） */
+const rightCollapsed = ref(false);
+const rightPrevW = ref<number | null>(null);
+function toggleRightCollapse() {
+  if (rightCollapsed.value) {
+    rightW.value = rightPrevW.value ?? null;
+    rightCollapsed.value = false;
+  } else {
+    rightPrevW.value = rightW.value ?? null;
+    rightW.value = 0;
+    rightCollapsed.value = true;
+  }
 }
 
 /**
@@ -210,7 +252,7 @@ onMounted(() => {
     <Header v-if="kid.enabled" />
     <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
-      <nav v-if="!kid.enabled" class="rail" :style="{ width: railW + 'px' }">
+      <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }" :style="{ width: railW + 'px' }">
         <!-- 左上角品牌区：主标 WebToExe + 灰色副标 AI 软件工厂 -->
         <div class="rail-brand" title="WebToExe AI 软件工厂">
           <span class="rail-brand-main">WebToExe</span>
@@ -284,12 +326,14 @@ onMounted(() => {
         </div>
       </nav>
 
-      <!-- 三栏竖向分界线：亮蓝极细线，悬停发光并切换为左右拖拽光标，拖动即调宽 -->
+      <!-- 三栏竖向分界线：亮蓝极细线，悬停发光并切换为左右拖拽光标，拖动即调宽；双击折叠/展开左栏 -->
       <div class="split split-l"
         v-if="!kid.enabled"
+        :class="{ collapsed: railCollapsed }"
         :style="{ left: railW + 'px' }"
-        title="左右拖拽调整左栏宽度"
+        :title="railCollapsed ? '双击展开左栏' : '左右拖拽调宽 · 双击折叠左栏'"
         @pointerdown="startRailDrag"
+        @dblclick="toggleRailCollapse"
       ></div>
 
       <div class="main-content" :class="{ 'kid-mode': kid.enabled }">
@@ -314,14 +358,17 @@ onMounted(() => {
         <!-- 右栏：代码预览（上，自适应高度）+ 执行日志抽屉（下，可折叠） -->
         <section
           class="right"
+          :class="{ collapsed: rightCollapsed }"
           :style="rightW === null ? undefined : { width: rightW + 'px', minWidth: '0px' }"
         >
-          <!-- 中/右分隔线：贴在右栏左边缘，宽度随右栏自适应（含 min-width 场景） -->
+          <!-- 中/右分隔线：贴在右栏左边缘，宽度随右栏自适应（含 min-width 场景）；双击折叠/展开右栏 -->
           <div
             v-if="!kid.enabled"
             class="split split-r"
-            title="左右拖拽调整右栏宽度"
+            :class="{ collapsed: rightCollapsed }"
+            :title="rightCollapsed ? '双击展开右栏' : '左右拖拽调宽 · 双击折叠右栏'"
             @pointerdown="startRightDrag"
+            @dblclick="toggleRightCollapse"
           ></div>
           <div v-show="layout.showCode" class="right-code">
             <CodePreview />
@@ -335,6 +382,7 @@ onMounted(() => {
     <QtEnvModal />
     <EnvGuideModal />
     <AndroidEnvModal />
+    <EnvDeployModal />
     <SkillDiscoverModal />
     <ToastHost />
   </div>
@@ -342,7 +390,9 @@ onMounted(() => {
 
 <style scoped>
 .layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-.body { flex: 1; display: flex; min-height: 0; position: relative; }
+/* 最外层三栏 Flex 容器：min-width:0 允许中栏在 flex 里收缩到 0，
+   否则长代码行会把中栏按 min-content 撑宽，挤爆右栏（最大化不换行 Bug 的根因） */
+.body { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 拖拽分隔线期间禁止误选中文本，并统一光标 */
 .body.resizing { user-select: none; cursor: col-resize; }
 
@@ -351,7 +401,9 @@ onMounted(() => {
   position: absolute; top: 0; bottom: 0; width: 7px; z-index: 50;
   cursor: col-resize; touch-action: none;
 }
-.split-l { transform: translateX(-50%); }
+.split-l { transform: translateX(-50%); transition: left 0.2s ease; }
+/* 左栏折叠态：左分隔线贴窗口最左缘（去掉 -50% 居中，避免伸出屏幕一半） */
+.split-l.collapsed { transform: none; }
 /* 中/右分隔线贴在右栏左缘：线画在左边缘 0px 处，命中区向右栏内侧展开 7px */
 .split-r { left: 0; transform: none; }
 .split::before {
@@ -374,12 +426,15 @@ onMounted(() => {
 /* 固定宽度：上半部分给产物列表，底部工具组贴底 */
 /* 底色与中栏/右侧保持一致，去掉左右两块的色差 */
 .rail {
-  width: 232px; flex-shrink: 0;
+  width: 232px; flex-shrink: 0; min-width: 180px;
   display: flex; flex-direction: column;
   padding: 8px; background: var(--bg-base);
   border-right: 1px solid rgba(77, 141, 255, 0.45);
   overflow: hidden;
+  transition: width 0.2s ease;
 }
+/* 左栏折叠态：min-width 让位 + 清掉 padding/border，宽度真正为 0（否则 padding 8px+border 仍残留 ~17px） */
+.rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 /* 底部工具组最上面的新建项目：图标 + 文字，选目录后进入写代码模式 */
@@ -461,7 +516,7 @@ onMounted(() => {
 .rail-pop-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
 .rail-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
 
-.main-content { flex: 1; display: flex; min-height: 0; position: relative; }
+.main-content { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 工作区容器：引导蒙层的定位锚点 */
 .work-zone { flex: 1; display: flex; min-width: 0; position: relative; }
 
@@ -472,7 +527,7 @@ onMounted(() => {
   overflow: hidden; position: relative;
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
-.center-web { flex: 1; min-height: 0; display: flex; }
+.center-web { flex: 1; min-height: 0; min-width: 0; display: flex; }
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */
@@ -488,11 +543,16 @@ onMounted(() => {
 .right {
   width: 38%; min-width: 400px; flex-shrink: 0;
   display: flex; flex-direction: column;
-  transition: width 0.22s ease, min-width 0.22s ease;
+  transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;
 }
+/* 右栏折叠态：宽 0 时放开 overflow 让右分隔线（absolute left:0）仍贴在 main-content 右缘，
+   供双击展开；内容（代码预览/日志抽屉）隐藏，只保留分隔线自身 */
+.right.collapsed { overflow: visible; }
+.right.collapsed > :not(.split) { display: none; }
 /* 拖拽调宽时关掉宽度过渡，避免跟手延迟 */
 .body.resizing .right { transition: none; }
+.body.resizing .rail, .body.resizing .split-l { transition: none; }
 /* 小窗口下代码栏先让位，保证中栏网页有足够宽度 */
 @media (max-width: 1100px) {
   .right { min-width: 0; flex-shrink: 1; }

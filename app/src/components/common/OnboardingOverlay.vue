@@ -1,18 +1,64 @@
 <script setup lang="ts">
 // 首次启动智能引导蒙层：只盖住右侧代码区（中间 AI 网页必须露出，否则没法登录）。
-// 用户点「我已登录完成」后写入 localStorage，蒙层永久消失，并主动挂载中间默认网页。
-import { ref } from "vue";
+// 三段式登录：打开软件默认停在 DeepSeek → 按钮「登录豆包」→ 中间网页切豆包 →
+// 按钮「登录千问」→ 中间网页切千问 → 按钮「登录完成」→ 蒙层消失并弹出欢迎提示。
+import { computed, onMounted, ref } from "vue";
+import { useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
+import { useToastStore } from "../../stores/toast";
 
 const LS_KEY = "webtoexe.has_logged_in";
+/** 登录顺序：默认 DeepSeek，接着豆包，最后千问 */
+const STEPS = [
+  { id: "deepseek", name: "DeepSeek" },
+  { id: "doubao", name: "豆包" },
+  { id: "tongyi", name: "千问" },
+] as const;
+
 const visible = ref(localStorage.getItem(LS_KEY) !== "1");
 const webchat = useWebchatStore();
+const toast = useToastStore();
+const theme = useThemeStore();
+const stepIndex = ref(0);
+const busy = ref(false);
 
-async function done() {
+const current = computed(() => STEPS[stepIndex.value]);
+const isLast = computed(() => stepIndex.value === STEPS.length - 1);
+/** 最后一步显示「登录完成」，其余显示下一家（登录豆包 / 登录千问） */
+const buttonText = computed(() =>
+  isLast.value ? "✅ 登录完成" : `登录${STEPS[stepIndex.value + 1].name}`,
+);
+
+onMounted(async () => {
+  if (!visible.value) return;
+  // 打开软件默认登录 DeepSeek
+  await webchat.ensureSites();
+  if (webchat.currentSite && webchat.currentSite !== STEPS[0].id) {
+    await webchat.switchSite(STEPS[0].id);
+  }
+});
+
+async function next() {
+  if (busy.value) return;
+  if (!isLast.value) {
+    const target = STEPS[stepIndex.value + 1];
+    busy.value = true;
+    const err = await webchat.switchSite(target.id);
+    busy.value = false;
+    if (err) {
+      toast.push(`切换到${target.name}失败：${err}`);
+      return;
+    }
+    stepIndex.value += 1;
+    return;
+  }
   localStorage.setItem(LS_KEY, "1");
+  // 蒙层存在期间可能污染 CSS 变量：消失前强制重新挂一遍主题，确保专业模式样式干净
+  theme.refresh();
   visible.value = false;
   // 右侧自动加载默认网页（幂等：已挂载则直接返回）
   await webchat.attach();
+  toast.push("登录完成，奇思妙想和愿望我都可以帮你实现！", 6000);
 }
 </script>
 
@@ -21,8 +67,17 @@ async function done() {
     <div class="card">
       <div class="emoji">👋</div>
       <h2>欢迎使用 WebToExe！</h2>
-      <p class="tip">请先在中间登录任意 AI 网页<br />（推荐豆包或 DeepSeek）</p>
-      <button class="done" @click="done">✅ 我已登录完成</button>
+      <p class="tip">
+        <template v-if="stepIndex === 0">
+          请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />
+          登录后继续设置豆包与千问
+        </template>
+        <template v-else>
+          中间网页已切换到 <b>{{ current.name }}</b> 登录页<br />
+          完成登录后继续下一步
+        </template>
+      </p>
+      <button class="done" :disabled="busy" @click="next">{{ buttonText }}</button>
     </div>
   </div>
 </template>
@@ -42,6 +97,7 @@ async function done() {
 .emoji { font-size: 48px; margin-bottom: 8px; }
 h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 .tip { margin: 0 0 24px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
+.tip b { color: var(--text-main); }
 .done {
   padding: 12px 36px; border: none; border-radius: 999px; cursor: pointer;
   font-size: 15px; font-weight: 700; color: #fff;
@@ -50,4 +106,5 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
   transition: transform 0.12s ease;
 }
 .done:hover { transform: scale(1.05); }
+.done:disabled { opacity: 0.6; cursor: wait; transform: none; }
 </style>

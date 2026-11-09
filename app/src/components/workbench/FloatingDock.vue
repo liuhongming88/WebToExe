@@ -1,21 +1,24 @@
 <script setup lang="ts">
 // 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 开发闲聊 / 抓取节奏 / 自动编译 / 更多。
 // 它是中栏 HTML 文档流里的一行（不是悬浮窗），与面板同宽、紧贴原生网页下边框，
-// 因此永远不会被 HWND 盖住；3 秒无操作自动收起成一条细杠，悬停立即展开。
-// 注意：收起只改透明度、不改高度，避免原生 Webview 反复重设尺寸造成网页闪烁。
+// 因此永远不会被 HWND 盖住；停靠栏常驻可见，不再自动淡出。
+// 注意：任何下拉/弹窗展开时都要临时隐藏原生网页，否则会被 HWND 盖住。
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api } from "../../api/invoke";
+import MarkdownIt from "markdown-it";
+import { api, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
 import { useAgentStore } from "../../stores/agent";
 import { useDiscoverStore } from "../../stores/discover";
 import { useLogStore } from "../../stores/log";
 import { useMacrosStore, type MacroShortcut } from "../../stores/macros";
-import { skillShortLabel, useSkillsStore } from "../../stores/skills";
+import { useOrchestratorStore } from "../../stores/orchestrator";
+import { useSkillsStore } from "../../stores/skills";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore, type SpeedMode } from "../../stores/webchat";
 
 const agent = useAgentStore();
+const orchestrator = useOrchestratorStore();
 const webchat = useWebchatStore();
 const log = useLogStore();
 const toast = useToastStore();
@@ -154,8 +157,8 @@ async function flushVoice() {
   voiceText.value = "";
   interimText.value = "";
   if (!text) return;
-  // 语音是用户主动操作：走与代发相同的路由链路（开发模式自动收码编译，闲聊模式纯聊天）
-  const ok = await agent.routeAndSend(text);
+  // 语音是用户主动操作：统一交给总控拆解后派发（开发模式自动收码编译，闲聊模式纯聊天）
+  const ok = await orchestrator.dispatch(text);
   if (!ok) toast.push("语音内容发送失败，请直接在网页里重试");
 }
 
@@ -194,9 +197,6 @@ function toggleVoice() {
 
 // —— 技能选择：决定代码风格与目标语言（H5 / Python / C++ 控制台 / Qt / GUI）——
 const skillOpen = ref(false);
-const skillLabel = computed(() =>
-  skills.mode === "auto" ? "自动" : skillShortLabel(skills.current) || "技能",
-);
 async function chooseSkill(name: string) {
   skillOpen.value = false;
   if (!name) {
@@ -205,6 +205,32 @@ async function chooseSkill(name: string) {
   }
   const err = await skills.select(name);
   if (err) toast.push(`切换技能失败：${err}`);
+}
+
+// —— 技能说明：右键技能项弹出「这个技能做什么 + 怎么用」——
+const skillMd = new MarkdownIt({ html: false, linkify: true, breaks: true });
+const infoSkill = ref<SkillMeta | null>(null);
+const infoOpen = ref(false);
+const infoRaw = computed(() =>
+  infoSkill.value ? (skills.contents[infoSkill.value.name] ?? "") : "",
+);
+const infoHtml = computed(() => {
+  if (!infoRaw.value) return "";
+  try {
+    return skillMd.render(infoRaw.value);
+  } catch {
+    return "";
+  }
+});
+async function openSkillInfo(s: SkillMeta) {
+  skillOpen.value = false;
+  infoSkill.value = s;
+  infoOpen.value = true;
+  await skills.preload(s.name);
+}
+function useInfoSkill() {
+  if (infoSkill.value) void chooseSkill(infoSkill.value.name);
+  infoOpen.value = false;
 }
 
 // —— 更多：切换站点 / 刷新网页 / 选图 / 发现技能 / 自定义指令 ——
@@ -244,10 +270,8 @@ async function runMacro(m: MacroShortcut) {
 
 // —— 停靠栏形态：不再有浮动位置 / 拖拽，始终贴在对话面板底部 ——
 
-// —— 自动收起：鼠标移入或菜单展开时展开，静止 3 秒后收成一条细杠 ——
-const hovered = ref(false);
-const idle = ref(false);
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
+// 停靠栏常驻可见：早期版本「静止 3 秒整体淡出成一条细杠」，导致用户找不到技能入口，
+// 现改为始终展开（不改变高度，不影响网页区域尺寸）。
 const menuOpen = computed(
   () =>
     speedOpen.value ||
@@ -255,27 +279,9 @@ const menuOpen = computed(
     moreOpen.value ||
     listening.value ||
     macroOpen.value ||
+    infoOpen.value ||
     discover.open,
 );
-const dimmed = computed(() => idle.value && !hovered.value && !menuOpen.value);
-
-function poke() {
-  idle.value = false;
-  if (idleTimer) clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => {
-    idle.value = true;
-  }, 3000);
-}
-function onEnter() {
-  hovered.value = true;
-  poke();
-}
-function onLeave() {
-  hovered.value = false;
-  poke();
-}
-
-watch(menuOpen, () => poke());
 
 // 下拉菜单和语音浮标向上弹出、会伸到网页矩形上方，而原生 Webview 永远压在同矩形 HTML 之上：
 // 展开期间必须像弹窗一样临时隐藏网页，否则菜单会被 HWND 盖住（点不到也看不见）。
@@ -288,29 +294,26 @@ function onDocClick() {
   skillOpen.value = false;
   moreOpen.value = false;
 }
+/** Esc 关闭技能说明弹窗 */
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && infoOpen.value) infoOpen.value = false;
+}
 onMounted(() => {
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKeydown);
   void skills.ensure();
-  poke();
 });
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
-  if (idleTimer) clearTimeout(idleTimer);
+  document.removeEventListener("keydown", onKeydown);
   recognition.value?.stop();
 });
 </script>
 
 <template>
-  <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。
-       悬停判定放在整条 48px 底边上，鼠标随便落在这一行任何位置都会展开。 -->
-  <div
-    class="dock-root"
-    title="对话面板底部工具栏（悬停展开）"
-    @click.stop
-    @pointerenter="onEnter"
-    @pointerleave="onLeave"
-  >
-      <div class="dock" :class="{ dimmed }">
+  <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。 -->
+  <div class="dock-root" title="对话面板底部工具栏" @click.stop>
+    <div class="dock">
     <!-- 语音 -->
     <button
       class="dk-btn"
@@ -394,10 +397,10 @@ onUnmounted(() => {
           <path d="M12 3.5l1.7 4.1L18 9.3l-4.3 1.7L12 15l-1.7-4L6 9.3l4.3-1.7z" />
           <path d="M18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />
         </svg>
-        <span class="dk-label">{{ skillLabel }}</span>
+        <span class="dk-label">技能</span>
       </button>
       <div v-if="skillOpen" class="dk-pop wide">
-        <div class="dk-pop-head">技能 / 目标语言</div>
+        <div class="dk-pop-head">技能 / 目标语言 · 右键看说明</div>
         <button
           class="dk-pop-item"
           :class="{ active: skills.mode === 'auto' }"
@@ -412,8 +415,9 @@ onUnmounted(() => {
           :key="s.name"
           class="dk-pop-item"
           :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
-          :title="s.title"
+          :title="`${s.title}（左键选用，右键查看功能与用法）`"
           @click="chooseSkill(s.name)"
+          @contextmenu.prevent.stop="openSkillInfo(s)"
         >
           {{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}
         </button>
@@ -462,22 +466,39 @@ onUnmounted(() => {
       <span class="vl-dot"></span>
       <span class="vl-text">{{ voiceText || interimText || "正在聆听…" }}</span>
     </div>
-
-    <!-- 收起态提示：一条居中的细杠（始终占位，切换只用透明度，不改布局高度） -->
-    <span class="dock-grip" :class="{ show: dimmed }" aria-hidden="true">
-      <i></i><i></i><i></i>
-    </span>
-      </div>
     </div>
+  </div>
 
   <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
   <MacroDialog :open="macroOpen" @close="macroOpen = false" />
+
+  <!-- 技能说明弹窗：右键技能项打开，展示该技能的功能定位与使用方法（技能 md 原文渲染） -->
+  <Teleport to="body">
+    <div v-if="infoOpen && infoSkill" class="skill-mask" @click="infoOpen = false">
+      <div class="skill-card" @click.stop>
+        <div class="sc-head">
+          <div class="sc-title">{{ infoSkill.title }}</div>
+          <button class="sc-close" title="关闭（Esc）" @click="infoOpen = false">✕</button>
+        </div>
+        <div class="sc-meta">
+          <span class="sc-badge">{{ infoSkill.language === "html" ? "H5 / Web" : infoSkill.language === "python" ? "Python" : "C++" }}</span>
+          <span v-if="infoSkill.packaged">技能包 v{{ infoSkill.version || "—" }}</span>
+          <span v-else>内置技能 · {{ (infoSkill.bytes / 1024).toFixed(1) }} KB</span>
+          <span class="sc-name">{{ infoSkill.name }}</span>
+        </div>
+        <div v-if="infoHtml" class="sc-body md" v-html="infoHtml"></div>
+        <pre v-else class="sc-body raw">{{ infoRaw || "正在读取技能说明…" }}</pre>
+        <div class="sc-foot">
+          <span class="sc-tip">左键选用 · 右键随时查看说明</span>
+          <button class="sc-use" @click="useInfoSkill">使用这个技能</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
-/* 停靠栏：中栏文档流里的一行，与面板同宽。
-   高度固定不变 —— 收起/展开只切换透明度，绝不改变布局，
-   否则每次悬停都会触发原生 Webview 重设尺寸，反而造成网页闪烁。 */
+/* 停靠栏：中栏文档流里的一行，与面板同宽，常驻可见。 */
 .dock-root {
   flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
@@ -497,26 +518,6 @@ onUnmounted(() => {
   touch-action: none;
 }
 .dock * { user-select: none; }
-/* 悬停或菜单展开时展开；静止 3 秒后收起，只留一条居中细杠（高度不变，不推挤网页） */
-.dock .dk-btn, .dock .dk-sep, .dock .dk-wrap { transition: opacity 0.18s ease; }
-.dock.dimmed .dk-btn,
-.dock.dimmed .dk-sep,
-.dock.dimmed .dk-wrap { opacity: 0; pointer-events: none; }
-/* 收起态：留一条居中的细杠作为「这里可以展开」的提示，鼠标进入整条底边即展开 */
-/* 细杠必须常驻 DOM 且不改变按钮占位，展开/收起只做透明度切换 */
-.dock-grip {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  display: flex; align-items: center; justify-content: center; gap: 5px;
-  width: 64px; height: 22px; border-radius: 999px;
-  background: var(--bg-elevated); border: 1px solid var(--border-color);
-  opacity: 0; pointer-events: none;
-  transition: opacity 0.18s ease;
-}
-.dock-grip.show { opacity: 1; }
-.dock-grip i {
-  width: 4px; height: 4px; border-radius: 50%;
-  background: var(--text-muted);
-}
 .dk-btn {
   position: relative;
   width: 36px; height: 36px; flex-shrink: 0;
@@ -531,11 +532,8 @@ onUnmounted(() => {
 .dk-btn.open { background: rgba(255, 255, 255, 0.18); color: #fff; }
 .dk-btn.mode { width: auto; padding: 0 12px; }
 .dk-label { font-size: 12px; font-weight: 600; }
-/* 技能按钮：图标 + 极简短名，超长省略并保留 Tooltip 完整标题 */
-.dk-btn.skill { width: auto; max-width: 118px; padding: 0 10px; gap: 5px; }
-.dk-btn.skill .dk-label {
-  max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+/* 技能按钮：图标 + 「技能」字样，点开选择目标语言 */
+.dk-btn.skill { width: auto; max-width: 96px; padding: 0 10px; gap: 5px; }
 .dk-btn.mode.chat { color: #7cc7ff; }
 .dk-btn.listening { color: #ff6b6b; background: rgba(255, 107, 107, 0.18); animation: dk-pulse 1.1s ease-in-out infinite; }
 @keyframes dk-pulse { 50% { background: rgba(255, 107, 107, 0.34); } }
@@ -569,4 +567,71 @@ onUnmounted(() => {
 }
 .vl-dot { width: 8px; height: 8px; border-radius: 50%; background: #ff6b6b; flex-shrink: 0; animation: dk-pulse 1.1s infinite; }
 .vl-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* —— 技能说明弹窗（右键技能项打开）—— */
+.skill-mask {
+  position: fixed; inset: 0; z-index: 3000;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.skill-card {
+  width: min(720px, 84vw); max-height: 78vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg-panel); border: 1px solid var(--border-color);
+  border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+.sc-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; }
+.sc-title { flex: 1; font-size: 14px; font-weight: 600; color: var(--text-main); }
+.sc-close {
+  width: 26px; height: 26px; flex-shrink: 0; font-size: 12px;
+  border: 1px solid var(--border-color); border-radius: 6px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.sc-close:hover { color: var(--text-main); border-color: var(--accent); }
+.sc-meta {
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 16px 10px; font-size: 11.5px; color: var(--text-muted);
+  border-bottom: 1px solid var(--border-color);
+}
+.sc-badge { color: var(--accent); font-weight: 600; }
+.sc-name { margin-left: auto; opacity: 0.7; font-family: Consolas, monospace; }
+.sc-body {
+  flex: 1; overflow: auto; padding: 14px 18px;
+  font-size: 12.5px; line-height: 1.75; color: var(--text-main);
+}
+.sc-body.raw {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font-family: Consolas, monospace; font-size: 12px; color: var(--text-muted);
+}
+.sc-foot {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 16px; border-top: 1px solid var(--border-color); background: var(--bg-header);
+}
+.sc-tip { flex: 1; font-size: 11.5px; color: var(--text-muted); }
+.sc-use {
+  padding: 6px 14px; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: 6px;
+  background: transparent; color: var(--accent);
+}
+.sc-use:hover { background: var(--accent); color: #fff; }
+/* v-html 渲染的 Markdown 没有 scoped 属性，必须用 :deep 才能命中 */
+.md :deep(h1), .md :deep(h2), .md :deep(h3) { margin: 12px 0 6px; font-size: 13px; color: var(--text-main); }
+.md :deep(h1) { font-size: 15px; }
+.md :deep(p) { margin: 6px 0; }
+.md :deep(ul), .md :deep(ol) { margin: 6px 0 6px 20px; padding: 0; }
+.md :deep(li) { margin: 3px 0; }
+.md :deep(code) {
+  padding: 1px 4px; border-radius: 4px; background: var(--bg-elevated);
+  font-family: Consolas, monospace; font-size: 11.5px;
+}
+.md :deep(pre) {
+  padding: 10px 12px; border-radius: 8px; overflow: auto;
+  background: var(--bg-base); border: 1px solid var(--border-color);
+}
+.md :deep(pre code) { background: transparent; padding: 0; }
+.md :deep(table) { border-collapse: collapse; font-size: 12px; }
+.md :deep(th), .md :deep(td) { border: 1px solid var(--border-color); padding: 4px 8px; }
+.md :deep(blockquote) { margin: 8px 0; padding: 2px 10px; border-left: 3px solid var(--accent); color: var(--text-muted); }
+.md :deep(a) { color: var(--accent); }
+.md :deep(hr) { border: none; border-top: 1px solid var(--border-color); margin: 10px 0; }
 </style>

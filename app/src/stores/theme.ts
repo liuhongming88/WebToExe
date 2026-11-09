@@ -70,6 +70,11 @@ export const useThemeStore = defineStore("theme", {
     init() {
       apply(this.mode, false);
     },
+    /** 蒙层/引导结束、模式切换完成后强制重新挂一遍主题，
+     *  避免覆盖层存在期间的 CSS 变量残留导致"花屏"；无过渡动画，静默完成 */
+    refresh() {
+      apply(this.mode, false);
+    },
     toggle() {
       // 儿童模式强制浅色、开发者模式强制深色：禁止手动切换（App.vue 的系统调用走 setMode，不受限制）
       if (useKidmodeStore().enabled || useDevmodeStore().enabled) return;
@@ -88,6 +93,10 @@ export const useThemeStore = defineStore("theme", {
         } catch {
           // 本地存储不可用时本次切换仍然生效，只是不记忆
         }
+        // 记忆管理 Agent（场景 B）：用户手动切主题 → 沉淀进偏好库，重启后仍能想起
+        void import("./memory").then((m) =>
+          m.useMemoryStore().rememberPref("ui.theme", mode === "dark" ? "深色" : "浅色"),
+        );
       }
       apply(mode);
     },

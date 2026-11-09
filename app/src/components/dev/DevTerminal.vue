@@ -14,6 +14,7 @@ import xml from "highlight.js/lib/languages/xml";
 import css from "highlight.js/lib/languages/css";
 import rust from "highlight.js/lib/languages/rust";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 
@@ -106,6 +107,14 @@ function clearTerminal() {
   dev.clear();
 }
 
+/** 点技能胶囊时：先刷新一次技能列表（让内置升级 / 外部安装立即生效），再展开下拉 */
+async function toggleSkillOpen() {
+  // 已经打开就直接关（避免多余 IPC）
+  if (skillOpen.value) { skillOpen.value = false; return; }
+  skillOpen.value = true;
+  await skills.refresh();
+}
+
 async function chooseSkill(name: string) {
   skillOpen.value = false;
   if (!name) {
@@ -127,7 +136,8 @@ async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
   draft.value = "";
-  await dev.generate(text);
+  // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
+  await useOrchestratorStore().dispatch(text);
 }
 
 async function saveGateway() {
@@ -207,7 +217,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
         <div class="bar">
           <div class="bar-left">
             <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 网关 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
-            <button class="pill skill-pill" :title="skillTip" @click.stop="skillOpen = !skillOpen">
+            <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 4h2a2 2 0 0 1 0 4h-2v4H7a2 2 0 0 0 0 4h2v2h4v-2a2 2 0 0 1 4 0v2h2v-4h2a2 2 0 0 1 0-4h-2V8h2a2 2 0 0 0 0-4h-2V2h-4v2a2 2 0 0 1-4 0V2H9z" />
               </svg>
@@ -317,11 +327,11 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 
 .dev-out {
   flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;
-  font-size: 12.5px; line-height: 1.6; word-break: break-word;
+  font-size: 12.5px; line-height: 1.6; word-break: break-all; max-width: 100%;
   background: #0d1117;
 }
 .ln {
-  display: block; white-space: pre-wrap;
+  display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 /* 系统状态 / 思考过程：灰色小字 */
@@ -347,6 +357,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   padding: 1px 5px; border-radius: 5px;
   background: #161b22; color: #79c0ff;
   font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px;
+  word-break: break-all; max-width: 100%;
 }
 /* 代码块卡片：深色背景 + 细边框 + 圆角，右上角标注语言 */
 .md :deep(pre.code-card) {
@@ -354,7 +365,9 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   border: 1px solid #263043; border-radius: 10px;
   background: #0b1017;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.35);
-  overflow-x: auto; white-space: pre;
+  /* 铁律：长代码强制在容器内折行，绝不横向撑爆中栏（配合父级 min-width:0） */
+  overflow-x: auto; white-space: pre-wrap !important;
+  word-break: break-all !important; max-width: 100%;
   color: #c9d1d9; font-family: "Cascadia Mono", Consolas, monospace;
 }
 .md :deep(pre.code-card .code-lang) {
@@ -364,6 +377,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 }
 .md :deep(pre.code-card code.hljs) {
   background: transparent; padding: 0; font-size: 12.5px; line-height: 1.6;
+  white-space: pre-wrap !important; word-break: break-all !important; max-width: 100%;
 }
 /* highlight.js 令牌配色：关键字蓝、字符串绿、注释灰、数字橙、函数紫 */
 .md :deep(.hljs-keyword), .md :deep(.hljs-built_in), .md :deep(.hljs-selector-tag) { color: #79c0ff; }
@@ -380,6 +394,9 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 .composer-wrap {
   flex-shrink: 0; padding: 0 12px 12px;
   background: #0d1117;
+  /* 强制居中：无论中栏多宽，输入框都稳定停在中栏底部正中 */
+  display: flex; flex-direction: column; align-items: center;
+  width: 100%; box-sizing: border-box;
 }
 /* 生成中提示：只在 Enter 发送后的忙碌状态出现，位于输入框上方 */
 .gen-hint {
@@ -409,6 +426,8 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 .composer {
   position: relative;
   display: flex; flex-direction: column;
+  /* 中栏再宽也不无限拉长：封顶 900px 并水平居中 */
+  width: 100%; max-width: 900px; box-sizing: border-box;
   padding: 12px 14px 10px;
   border: 1px solid #263043; border-radius: 16px;
   /* 暗色渐变 + 顶部微高光：输入区与工具栏融为一个整体 */

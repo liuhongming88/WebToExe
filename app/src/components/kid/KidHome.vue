@@ -8,11 +8,13 @@ import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import { useKidmodeStore } from "../../stores/kidmode";
+import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
 const agent = useAgentStore();
+const orchestrator = useOrchestratorStore();
 const build = useBuildStore();
 const kid = useKidmodeStore();
 const project = useProjectStore();
@@ -212,29 +214,29 @@ const TEMPLATES = [
     icon: "🔢",
     title: "猜数字",
     prompt:
-      "用 Win32 窗口写一个猜数字小游戏：电脑随机想一个 1~100 的数字，我在输入框里猜，" +
-      "电脑提示「大了」或「小了」，猜对了弹出祝贺窗口并显示猜了几次。界面要大按钮、大字体、可爱一点。",
+      "做一个可爱的猜数字小游戏：电脑随机想一个 1~100 的数字，我点数字键盘来猜，" +
+      "电脑提示「大了」或「小了」，猜对了弹出彩纸祝贺弹窗并显示猜了几次。要马卡龙果冻风、大按钮、大字体。",
   },
   {
     icon: "🐹",
     title: "打地鼠",
     prompt:
-      "用 Win32 窗口写一个打地鼠游戏：3×3 共 9 个洞，地鼠随机从洞里冒出来，" +
-      "鼠标点击打中得 1 分，30 秒倒计时结束后显示总分。画面用简单的色块和圆角按钮绘制，不需要图片素材。",
+      "做一个打地鼠小游戏：3×3 共 9 个洞，地鼠随机从洞里弹出来，" +
+      "鼠标点击打中得 1 分并播放清脆音效，30 秒倒计时结束后显示总分和重新开始按钮。草地和地洞用 CSS 绘制，不要图片素材。",
   },
   {
     icon: "🐍",
     title: "贪吃蛇",
     prompt:
-      "用 Win32 窗口写一个贪吃蛇游戏：方向键控制小蛇移动，吃到食物身体变长、加 10 分，" +
-      "撞墙或撞到自己的身体游戏结束并显示得分，可以按空格键重新开始。用纯色方块绘制蛇和食物。",
+      "做一个贪吃蛇小游戏：屏幕上的方向按钮控制小蛇移动，吃到食物身体变长、加 10 分，" +
+      "撞墙或撞到自己就结束并显示得分，可以点重新开始。蛇和食物用圆角色块绘制，马卡龙配色。",
   },
   {
     icon: "➕",
     title: "算数大挑战",
     prompt:
-      "用 Win32 窗口写一个算数大挑战游戏：随机出 10 道 100 以内的加减法题，" +
-      "我在输入框里写答案，答对加 10 分并播放欢呼文字，最后显示总分和一句夸奖我的话。界面要彩色、大字体。",
+      "做一个算数大挑战游戏：随机出 10 道 100 以内的加减法题，" +
+      "我点数字按钮写答案，答对加 10 分并播放欢呼音效，最后显示总分和一句夸奖我的话。界面要彩色果冻风、大字体。",
   },
 ];
 
@@ -298,7 +300,7 @@ async function dispatch() {
   }
   sending.value = true;
   try {
-    const ok = await agent.routeAndSend(draft.value.trim());
+    const ok = await orchestrator.dispatch(draft.value.trim());
     if (ok) draft.value = "";
   } finally {
     sending.value = false;

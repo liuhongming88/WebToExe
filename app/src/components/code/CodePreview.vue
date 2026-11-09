@@ -10,10 +10,13 @@ import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
+import { useOrchestratorStore } from "../../stores/orchestrator";
+import RequirementCard from "../workbench/RequirementCard.vue";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
+import { useToastStore } from "../../stores/toast";
 
 // Monaco worker：本应用只用 C++/Python 语法高亮，一个 editorWorker 即可
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
@@ -37,12 +40,44 @@ function loadMonaco(): Promise<typeof Monaco> {
 
 const preview = usePreviewStore();
 const project = useProjectStore();
+const orchestrator = useOrchestratorStore();
 const build = useBuildStore();
 const dev = useDevmodeStore();
 const agent = useAgentStore();
 const log = useLogStore();
 const skills = useSkillsStore();
 const theme = useThemeStore();
+const toast = useToastStore();
+
+/** 应用图标选择中（PNG → 多尺寸 ICO） */
+const pickingIcon = ref(false);
+
+/** 选一张 PNG 作为应用图标：转多尺寸 ICO 写入项目 assets/，下次构建自动注入 exe（IDI_ICON1） */
+async function pickIcon() {
+  if (pickingIcon.value || build.busy) return;
+  if (!project.root) {
+    log.push("SYS", "请先选择项目目录，再设置应用图标", "warn");
+    return;
+  }
+  pickingIcon.value = true;
+  try {
+    const r = await api.pickAppIcon(project.root);
+    if (!r) return; // 用户取消
+    if (r.ok && r.icoPath) {
+      toast.push(
+        `✅ 图标已更新（${r.sizes.length} 个尺寸，${(r.bytes / 1024).toFixed(1)} KB），下次编译自动注入`,
+        4200,
+      );
+      log.push("SYS", `应用图标已写入 ${r.icoPath}，下次构建自动注入 exe（IDI_ICON1）`, "ok");
+    } else {
+      toast.push(`❌ ${r.error || "图标处理失败"}`, 4200);
+    }
+  } catch (e) {
+    toast.push(`❌ ${errMsg(e)}`, 4200);
+  } finally {
+    pickingIcon.value = false;
+  }
+}
 
 /** 右侧空状态文案：开发者模式走 API 终端，不涉及网页抓取 */
 const emptyTitle = computed(() =>
@@ -326,6 +361,24 @@ onUnmounted(() => {
       >
         {{ manualCopied ? "✋ " : "" }}{{ codeSourceLabel }}
       </span>
+      <!-- 总控调度徽标：唯一入口的实时状态（需求分析 → 环境部署 → 代码生成 → 修复） -->
+      <span
+        class="orch-badge"
+        :class="orchestrator.badge.level"
+        :title="`总控调度 Agent · ${orchestrator.badge.text}${orchestrator.lastPrompt ? ' · ' + orchestrator.lastPrompt.slice(0, 60) : ''}`"
+      >
+        👑 {{ orchestrator.badge.text }}
+      </span>
+      <button
+        class="tool icon-btn"
+        :disabled="!project.root || pickingIcon"
+        :title="project.root
+          ? '选择一张 PNG 作为应用图标：转成多尺寸 ICO，下次编译自动注入 exe 的窗口/任务栏图标'
+          : '请先选择项目目录'"
+        @click="pickIcon"
+      >
+        {{ pickingIcon ? "转换中…" : "🎨 设置图标" }}
+      </button>
       <div class="hist-wrap">
         <button
           class="tool"
@@ -368,6 +421,15 @@ onUnmounted(() => {
       >
         {{ savingCode ? "保存中…" : "💾 保存并编译" }}
       </button>
+    </div>
+
+    <!-- 需求理解卡：发送前展示平台对需求的结构化理解与能力三态（非阻塞） -->
+    <RequirementCard />
+
+    <!-- 超纲依赖熔断：黄色提示条（不阻断查看/编辑，仅告知平台能力边界） -->
+    <div v-if="agent.depLimitTip" class="dep-limit">
+      <span class="dep-limit-text">⚠️ {{ agent.depLimitTip }}</span>
+      <button class="dep-limit-close" title="关闭提示" @click="agent.depLimitTip = ''">×</button>
     </div>
 
     <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写 -->
@@ -439,6 +501,25 @@ onUnmounted(() => {
   color: #ffb86b; border-color: rgba(255, 184, 107, 0.5);
   background: rgba(255, 184, 107, 0.12);
 }
+/* 总控徽标：金色胶囊，busy 时呼吸脉冲；idle 时低调 */
+.orch-badge {
+  flex-shrink: 0; font-size: 11px; line-height: 1; padding: 4px 9px;
+  border: 1px solid rgba(214, 178, 86, 0.45); border-radius: 999px;
+  color: #e8c979; background: rgba(214, 178, 86, 0.1);
+  white-space: nowrap; user-select: none;
+}
+.orch-badge.busy { animation: orch-pulse 1.8s ease-in-out infinite; }
+.orch-badge.ok {
+  color: #7bdcb5; border-color: rgba(123, 220, 181, 0.5); background: rgba(123, 220, 181, 0.12);
+}
+.orch-badge.err {
+  color: #ff8f8f; border-color: rgba(255, 143, 143, 0.5); background: rgba(255, 143, 143, 0.12);
+}
+.orch-badge.idle { opacity: 0.55; }
+@keyframes orch-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(214, 178, 86, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(214, 178, 86, 0.16); }
+}
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
@@ -464,6 +545,24 @@ onUnmounted(() => {
   border-color: #4d6bfe; background: rgba(77, 107, 254, 0.16); color: #2b46b8;
 }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 超纲依赖软熔断提示：琥珀色提示条，明确平台能力边界 */
+.dep-limit {
+  flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.13);
+}
+.dep-limit-text { flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; color: #ffd166; }
+.dep-limit-close {
+  flex-shrink: 0; width: 20px; height: 20px; padding: 0; line-height: 1;
+  border: none; border-radius: 4px; background: transparent;
+  color: #ffd166; font-size: 16px; cursor: pointer;
+}
+.dep-limit-close:hover { background: rgba(250, 204, 21, 0.2); }
+:global(:root[data-theme="light"]) .dep-limit {
+  background: #fff8e1; border-bottom-color: #e6c35c;
+}
+:global(:root[data-theme="light"]) .dep-limit-text,
+:global(:root[data-theme="light"]) .dep-limit-close { color: #8a6100; }
 /* 保存/编译失败错误条：一行原始报错 + 强制请求 AI 重写 */
 .save-error {
   flex-shrink: 0; display: flex; align-items: center; gap: 8px;

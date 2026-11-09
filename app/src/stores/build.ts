@@ -34,6 +34,10 @@ const MAX_LOG = 300;
 /** listen() 返回的取消函数；模块级存放，避免放进响应式 state */
 let unlisteners: Array<() => void> = [];
 
+/** M3-1 yield：增量拉取轮询定时器句柄 + 已拉取行数 offset（模块级，避免响应式） */
+let yieldTimer: number | null = null;
+let yieldOffset = 0;
+
 /** 终态判定：ok=false 时只有 code 能区分「取消」与「失败」 */
 function settleStage(d: BuildDone): BuildStage {
   if (d.code === "BUILD_CANCELED") return "canceled";
@@ -90,9 +94,14 @@ export const useBuildStore = defineStore("build", {
       this.lastOut = outputDir ?? "";
 
       try {
-        // 按当前技能的语言选择流水线：python → PyInstaller，html → 安卓套壳 APK，其余 → g++
-        const lang = useSkillsStore().language;
-        let type: string = lang === "python" ? "python" : lang === "html" ? "html_apk" : "cpp17";
+        // 按当前技能的语言选择流水线：python → PyInstaller，其余 → g++
+        // H5 分两类：只有「H5 移动端网页(mobile_web)」出安卓 APK；
+        // 大数据大屏 / 看板这类桌面 H5 技能直接走 web_exe 生成 Windows exe。
+        const skills = useSkillsStore();
+        const lang = skills.language;
+        const isMobileHtml = lang === "html" && skills.current === "mobile_web";
+        let type: string =
+          lang === "python" ? "python" : lang === "html" ? (isMobileHtml ? "html_apk" : "web_exe") : "cpp17";
         // 物理绝缘：以 src/ 里真实存在的源码为准。技能状态可能残留，曾出现
         // 「Python 代码被当成 C++」→ 下载 MinGW、调 g++ 打包必然失败。
         try {
@@ -128,6 +137,9 @@ export const useBuildStore = defineStore("build", {
               "warn",
             );
           }
+        }
+        if (type === "web_exe") {
+          useLogStore().push("BUILD", "检测到桌面 H5 技能，使用 web_exe 套壳生成 Windows exe…");
         }
         await api.startBuild(root, type, outputDir, this.buildId);
         this.currentType = type;
@@ -191,8 +203,50 @@ export const useBuildStore = defineStore("build", {
           this.done = d;
           this.stage = settleStage(d);
           this.buildId = null;
+          this.stopYieldPoll();
         }),
       ]);
+      // M3-1 yield：构建期间增量拉取兜底（事件推送可能丢帧，拉取补齐历史）。
+      // 构建开始（buildId 非空）即轮询 getBuildOutput，append 到 logs；
+      // 构建结束（buildId 置 null / alive=false）即停。
+      this.startYieldPoll();
+    },
+    /** M3-1 yield：启动增量输出轮询拉取器（幂等） */
+    startYieldPoll() {
+      if (yieldTimer) return;
+      const poll = async () => {
+        const id = this.buildId;
+        if (!id) return;
+        try {
+          const slice = await api.getBuildOutput(id, yieldOffset);
+          if (slice.lines.length > 0) {
+            // 增量行转成 BuildLog 追加（与事件推送同构，前端日志面板统一消费）
+            for (const ln of slice.lines) {
+              const stream: "stdout" | "stderr" = ln.stream === "stderr" ? "stderr" : "stdout";
+              this.logs.push({ buildId: id, stream, line: ln.line, ts: Date.now() });
+            }
+            if (this.logs.length > MAX_LOG) {
+              this.logs = this.logs.slice(this.logs.length - MAX_LOG);
+            }
+            yieldOffset = slice.nextOffset;
+          }
+          if (!slice.alive) {
+            this.stopYieldPoll();
+          }
+        } catch {
+          // 构建可能已结束、后端 store 已清理：停止轮询
+          this.stopYieldPoll();
+        }
+      };
+      yieldTimer = window.setInterval(poll, 600);
+    },
+    /** M3-1 yield：停止轮询并重置 offset */
+    stopYieldPoll() {
+      if (yieldTimer) {
+        window.clearInterval(yieldTimer);
+        yieldTimer = null;
+      }
+      yieldOffset = 0;
     },
     unbind() {
       unlisteners.forEach((f) => f());

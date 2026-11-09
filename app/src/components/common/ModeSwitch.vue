@@ -53,6 +53,15 @@ function select(target: ModeKey) {
       <span>{{ m.label }}</span>
     </button>
   </div>
+  <!-- 开发者模式：强制降级开关（无大模型也能编译通过 + UI 完整） -->
+  <label v-if="current === 'dev'" class="degrade-toggle" :class="{ light: !theme.isDark }">
+    <input
+      type="checkbox"
+      :checked="dev.forceDegrade"
+      @change="dev.setForceDegrade(($event.target as HTMLInputElement).checked)"
+    />
+    <span>强制降级（无大模型也能编译通过 + UI 完整）</span>
+  </label>
 </template>
 
 <style scoped>
@@ -84,6 +93,18 @@ function select(target: ModeKey) {
 .seg-item.on { color: #f2f3f5; }
 /* 左栏拖到极窄时优雅收缩，不撑破外框 */
 .seg-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* 强制降级开关：仅开发者模式显示 */
+.degrade-toggle {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 8px; padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(30, 30, 36, 0.55);
+  color: #b9bac2; font-size: 11px; line-height: 1.3;
+  cursor: pointer; user-select: none;
+}
+.degrade-toggle input { accent-color: #6c7cff; cursor: pointer; }
+.degrade-toggle.light { background: #eef0f4; color: #5a6068; }
 
 /* 浅色主题：分段控制器跟随全局浅色底，避免在浅色界面里突兀地留一块深色药丸 */
 .seg.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }

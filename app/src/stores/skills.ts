@@ -14,6 +14,8 @@ export type SkillMode = "auto" | "manual";
 export function skillShortLabel(name: string): string {
   const s = name.toLowerCase();
   if (s.includes("python")) return "Python";
+  if (s.includes("bigdata") || s.includes("dashboard")) return "大屏";
+  if (s.includes("kid") || s.includes("game")) return "儿童游戏";
   if (s.includes("mobile") || s.includes("html")) return "H5";
   if (s.includes("qt")) return "Qt";
   if (s.includes("gui")) return "GUI";
@@ -181,8 +183,12 @@ export const useSkillsStore = defineStore("skills", {
         console.warn(`读取技能 ${name} 失败：${errMsg(e)}`);
       }
     },
-    /** 切换当前技能并持久化（同时切到手动模式：用户的选择绝对优先）；返回错误信息（成功为 null） */
-    async select(name: string): Promise<string | null> {
+    /**
+     * 切换当前技能并持久化（同时切到手动模式：用户的选择绝对优先）；返回错误信息（成功为 null）。
+     * remember=false 用于平台自动切换（自动进货 / 按需求切 mobile_web / 儿童模式临时切换），
+     * 不把机器的选择误记成用户偏好。
+     */
+    async select(name: string, remember = true): Promise<string | null> {
       this.current = name;
       this.mode = "manual";
       this.detected = "";
@@ -190,6 +196,13 @@ export const useSkillsStore = defineStore("skills", {
       localStorage.setItem(LS_MODE, "manual");
       try {
         await this.preload(name);
+        // 记忆管理 Agent（场景 B）：用户手动选的技能 = UI/技术栈偏好，沉淀进偏好库
+        if (remember) {
+          const title = this.currentTitle;
+          void import("./memory").then((m) =>
+            m.useMemoryStore().rememberPref("ui.skill", title),
+          );
+        }
         return null;
       } catch (e) {
         return errMsg(e);
@@ -201,12 +214,20 @@ export const useSkillsStore = defineStore("skills", {
       this.detected = "";
       localStorage.setItem(LS_MODE, "auto");
     },
+    /** 关闭「自动识别技术栈」：锁定手动模式并保留当前技能（设置页开关用） */
+    selectManual(): void {
+      this.mode = "manual";
+      this.detected = "";
+      localStorage.setItem(LS_MODE, "manual");
+    },
     /**
      * 按实际抓到的代码内容校正技能（内容嗅探，不盲信技能声明）。
      * 代码明确是 C++ 时强制踢掉残留的 H5/Python 状态，避免被 HTML 校验误拦截。
      * 返回实际生效的技能名；内容无法判定或技能库未加载时返回 null。
      */
     async adoptForCode(code: string): Promise<string | null> {
+      // 儿童模式锁定的技能不参与内容嗅探：H5 小游戏会被误判成 mobile_web → 出 APK
+      if (this.current === "kid_game_ui") return null;
       const lang = detectCodeLanguage(code);
       if (!lang) return null;
       let want = skillForCode(code, lang);
@@ -255,6 +276,28 @@ export const useSkillsStore = defineStore("skills", {
         return null;
       } catch (e) {
         return errMsg(e);
+      }
+    },
+    /**
+     * 外部技能自动进货：从 Gitee 仓库地址安装技能（后端只接受 prompt.md + manifest.json）。
+     * 返回安装结果；失败时给前端可读原因，不抛异常（调用方静默降级）。
+     */
+    async installFromRepoUrl(url: string): Promise<{ meta?: SkillMeta; error?: string }> {
+      const m = /gitee\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)/i.exec(url.trim());
+      if (!m) return { error: "暂只支持 Gitee 公开仓库地址" };
+      const repo = m[2].replace(/\.git$/i, "");
+      // 守护 Agent 审计（动态导入避免 store 循环依赖）
+      const { useGuardianStore } = await import("./guardian");
+      const guardian = useGuardianStore();
+      guardian.auditSkillPack(url);
+      try {
+        const meta = await api.installSkillFromGitee(m[1], repo);
+        await this.refresh();
+        return { meta };
+      } catch (e) {
+        const msg = errMsg(e);
+        if (/SKILL_PKG_UNSAFE|非文本文件/.test(msg)) guardian.blockedSkillPack(msg);
+        return { error: msg };
       }
     },
     /** 卸载技能（内置技能由后端拒绝）；返回错误信息（成功为 null） */

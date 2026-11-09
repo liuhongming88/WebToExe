@@ -10,6 +10,8 @@ import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
 import { useToolchainStore } from "./stores/toolchain";
 import { useBootstrapStore } from "./stores/bootstrap";
+import { useGuardianStore } from "./stores/guardian";
+import { useMemoryStore } from "./stores/memory";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -19,6 +21,8 @@ const log = useLogStore();
 const theme = useThemeStore();
 const toolchain = useToolchainStore();
 const bootstrap = useBootstrapStore();
+const guardian = useGuardianStore();
+const memory = useMemoryStore();
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -82,6 +86,10 @@ onMounted(async () => {
   }
   // 开发者自举配置（开关 + 绑定源码根）：供日志区 🐛 按钮与设置页共用
   await bootstrap.loadConfig();
+  // 全局守护 Agent：加载角色注册表并启动看门狗（编译/API 超时熔断 + 报错重复熔断）
+  void guardian.init();
+  // 第三个守护 Agent：唤醒长期记忆（环境经验 / 用户偏好 / 踩坑修复）
+  void memory.load();
   // 托盘提示：关闭窗口被拦截最小化到托盘时弹一条系统级 Toast 提示
   try {
     await listen<string>("tray-toast", (e) => {

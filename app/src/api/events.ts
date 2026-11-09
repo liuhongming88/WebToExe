@@ -190,6 +190,13 @@ export interface DevFallback {
 export function onDevFallback(cb: (p: DevFallback) => void): Promise<() => void> {
   return listen<DevFallback>("dev-fallback", (e) => cb(e.payload));
 }
+/** 流式容错提示：断流后已提取前段代码 / 正在自动重试（前端打印黄字 WARN） */
+export interface DevWarn {
+  text: string;
+}
+export function onDevWarn(cb: (p: DevWarn) => void): Promise<() => void> {
+  return listen<DevWarn>("dev-warn", (e) => cb(e.payload));
+}
 /** adb install 实时输出（adb://install-log）：按 \r / \n 分段推送，进度百分比也逐段刷新 */
 export interface AdbInstallLog {
   stream: "stdout" | "stderr";
@@ -204,4 +211,44 @@ export interface PublishLog {
 }
 export function onPublishLog(cb: (p: PublishLog) => void): Promise<() => void> {
   return listen<PublishLog>("publish://log", (e) => cb(e.payload));
+}
+
+/** 环境自治部署：构建检测到缺失依赖/大模型时后端发出的通知（missing_env_detected） */
+export interface MissingEnvDetected {
+  /** 库名 / 模型名，如 opencv / whisper.cpp / ffmpeg */
+  libName: string;
+  /** 预估大小（MB），未知时为 undefined */
+  sizeMB?: number;
+  /** 下载来源说明（官网 / GitHub Release 直链描述），未知时为 undefined */
+  source?: string;
+  /** 来源 URL（供「去官网」跳转），未知时为 undefined */
+  sourceUrl?: string;
+  /** 资源类别：lib=普通编译库；model=大模型（Whisper 等，需提供本地导入入口） */
+  kind?: "lib" | "model";
+  /** 附加说明（缺失原因、降级后果等） */
+  message?: string;
+  /** 是否允许「强制降级」（无该依赖也能构建），默认 true */
+  degradable?: boolean;
+  /** 构建 ID（若有，降级/取消时可回传） */
+  buildId?: string;
+}
+export function onMissingEnvDetected(cb: (p: MissingEnvDetected) => void): Promise<() => void> {
+  return listen<MissingEnvDetected>("missing_env_detected", (e) => cb(e.payload));
+}
+
+/** 环境自治部署：授权下载后的实时进度（env://install-progress） */
+export interface EnvInstallProgress {
+  libName: string;
+  /** 0-100；未知时用 downloadedBytes/totalBytes 推算 */
+  percent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  /** 阶段文案（下载中 / 校验 / 解压 / 部署 / 完成） */
+  stage?: string;
+  message?: string;
+  /** 是否失败（ok=false 时用 message 显示原因） */
+  failed?: boolean;
+}
+export function onEnvInstallProgress(cb: (p: EnvInstallProgress) => void): Promise<() => void> {
+  return listen<EnvInstallProgress>("env://install-progress", (e) => cb(e.payload));
 }

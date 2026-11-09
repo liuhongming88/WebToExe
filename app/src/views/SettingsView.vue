@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useToolchainStore } from "../stores/toolchain";
 import { useSkillsStore } from "../stores/skills";
+import { useRequirementStore } from "../stores/requirement";
 import { useEnvsStore } from "../stores/envs";
 import { useWebchatStore } from "../stores/webchat";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
+import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
+import { useProjectStore } from "../stores/project";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
@@ -18,13 +21,71 @@ import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
+const requirement = useRequirementStore();
 const envs = useEnvsStore();
 const webchat = useWebchatStore();
 const layout = useLayoutStore();
 const log = useLogStore();
+const toast = useToastStore();
 const route = useRoute();
 const skillMsg = ref("");
 const skillBusy = ref("");
+
+// ---------- 极客保险箱：所有人可见，双击 6 次解锁，状态永久记忆 ----------
+// v2：保险箱范围调整（改为覆盖发送节奏以下全部区块），旧版解锁状态不再沿用
+const VAULT_KEY = "webtoexe.vault.unlocked.v2";
+/** 连击间隔超过 3 秒即清零，防止瞎点误触 */
+const VAULT_TIMEOUT_MS = 3000;
+/** 第 1~5 次双击的提示；第 6 次是解锁成功 */
+const VAULT_HINTS = [
+  "距离解锁还有 5 次...",
+  "你确定你是开发者吗？还有 4 次...",
+  "小心点，里面是核武器按钮！还有 3 次...",
+  "别停，马上就到了！还有 2 次...",
+  "最后一下，见证奇迹！还有 1 次...",
+];
+
+const vaultUnlocked = ref(localStorage.getItem(VAULT_KEY) === "1");
+const unlockCount = ref(0);
+const vaultShake = ref(false);
+let vaultTimer: number | null = null;
+
+function clearVaultTimer() {
+  if (vaultTimer !== null) {
+    clearTimeout(vaultTimer);
+    vaultTimer = null;
+  }
+}
+
+/** 双击一次：计数 + 抖动 + Toast；第 6 次解锁并永久落盘 */
+function bumpVault() {
+  // 抖动反馈：先复位再触发，保证连续双击每次都有动画
+  vaultShake.value = false;
+  requestAnimationFrame(() => {
+    vaultShake.value = true;
+    window.setTimeout(() => (vaultShake.value = false), 260);
+  });
+
+  unlockCount.value += 1;
+  if (unlockCount.value >= 6) {
+    clearVaultTimer();
+    vaultUnlocked.value = true;
+    localStorage.setItem(VAULT_KEY, "1");
+    toast.push("🔓 极客保险箱已解锁！", 5000);
+    return;
+  }
+
+  toast.push(VAULT_HINTS[unlockCount.value - 1], 2600);
+  // 防手滑：3 秒内没有下一次双击就清零
+  clearVaultTimer();
+  vaultTimer = window.setTimeout(() => {
+    unlockCount.value = 0;
+    vaultTimer = null;
+    toast.push("解锁超时，请重新开始。", 3000);
+  }, VAULT_TIMEOUT_MS);
+}
+
+onUnmounted(() => clearVaultTimer());
 
 // ---------- 开发者自举模式：开关 + 绑定源码根 ----------
 const bootstrap = useBootstrapStore();
@@ -168,6 +229,21 @@ const SPEED_OPTIONS = [
   { id: "normal" as const, icon: "🚶", label: "正常（默认）", desc: "注入后随机停顿 0.8~1.5 秒再点击，点击后再停 0.5 秒；分段之间休息 2 秒" },
   { id: "slow" as const, icon: "🐢", label: "慢速演示", desc: "每步间隔约 2 秒，适合录视频时看清发包全过程" },
 ];
+
+/**
+ * 「自动识别技术栈」开关：开 = auto（发送前按需求自动切技能），
+ * 关 = manual（保留当前技能，完全手动选择，极客用）。
+ */
+function toggleAutoRoute(ev: Event) {
+  const on = (ev.target as HTMLInputElement).checked;
+  if (on) skills.selectAuto();
+  else skills.selectManual();
+}
+
+/** 「强制降级」总开关：关（默认）= 缺库先引导部署环境；开 = 允许 Prompt 注入占位降级约束 */
+function toggleForceDegrade(ev: Event) {
+  requirement.setForceDegrade((ev.target as HTMLInputElement).checked);
+}
 
 async function uninstallSkill(name: string) {
   if (skillBusy.value) return;
@@ -430,6 +506,79 @@ function sizeText(bytes?: number): string {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${(bytes / 1024).toFixed(0)} KB`;
 }
 
+// ---------- 资产流水线：应用图标（任意图片 → 多尺寸 ICO → 构建时注入 exe） ----------
+const project = useProjectStore();
+const iconBusy = ref(false);
+const iconMsg = ref("");
+const iconMsgErr = ref(false);
+const iconResult = ref<{ icoPath: string; bytes: number; sizes: number[] } | null>(null);
+const splashBusy = ref(false);
+const splashMsg = ref("");
+const splashMsgErr = ref(false);
+const splashResult = ref<{ pngPath: string; bytes: number } | null>(null);
+
+/** 选一张 PNG → 后端转多尺寸 ICO 写入 <root>/assets/app.ico，下次构建自动注入 exe */
+async function pickAppIcon() {
+  if (iconBusy.value) return;
+  if (!project.root) {
+    iconMsg.value = "请先打开一个项目目录（回主界面点「＋ 新建项目」）";
+    iconMsgErr.value = true;
+    return;
+  }
+  iconBusy.value = true;
+  iconMsg.value = "";
+  iconMsgErr.value = false;
+  try {
+    const r = await api.pickAppIcon(project.root);
+    if (!r) {
+      // 用户取消选图：静默返回，不提示
+    } else if (r.ok) {
+      iconResult.value = { icoPath: r.icoPath ?? "", bytes: r.bytes, sizes: r.sizes };
+      iconMsg.value = "✅ 已生成多尺寸图标，下次构建自动注入 exe";
+      iconMsgErr.value = false;
+    } else {
+      iconMsg.value = r.error ?? "图标处理失败";
+      iconMsgErr.value = true;
+    }
+  } catch (e) {
+    iconMsg.value = errMsg(e);
+    iconMsgErr.value = true;
+  } finally {
+    iconBusy.value = false;
+  }
+}
+
+/** 选一张 PNG → 校验后写入 <root>/assets/splash.png，下次 H5→exe 构建内嵌为启动屏 */
+async function pickAppSplash() {
+  if (splashBusy.value) return;
+  if (!project.root) {
+    splashMsg.value = "请先打开一个项目目录（回主界面点「＋ 新建项目」）";
+    splashMsgErr.value = true;
+    return;
+  }
+  splashBusy.value = true;
+  splashMsg.value = "";
+  splashMsgErr.value = false;
+  try {
+    const r = await api.pickAppSplash(project.root);
+    if (!r) {
+      // 用户取消选图：静默返回
+    } else if (r.ok) {
+      splashResult.value = { pngPath: r.pngPath ?? "", bytes: r.bytes };
+      splashMsg.value = "✅ 已设置启动屏，下次构建 Web 应用自动内嵌";
+      splashMsgErr.value = false;
+    } else {
+      splashMsg.value = r.error ?? "启动屏处理失败";
+      splashMsgErr.value = true;
+    }
+  } catch (e) {
+    splashMsg.value = errMsg(e);
+    splashMsgErr.value = true;
+  } finally {
+    splashBusy.value = false;
+  }
+}
+
 // 事件监听已由 App.vue 在应用启动时注册一次，这里只刷新状态，避免重复绑定
 onMounted(() => {
   toolchain.refresh();
@@ -542,6 +691,48 @@ async function clearCache() {
       </div>
     </section>
 
+    <!-- 极客保险箱：小白只看到上面「新手引导」+「发送节奏」；以下全部内容需双击 6 次解锁 -->
+    <div
+      v-if="!vaultUnlocked"
+      class="vault-lock"
+      :class="{ 'vault-shake': vaultShake }"
+      title="如果你知道怎么操作，双击这里解锁"
+      @dblclick="bumpVault"
+    >
+      <div class="vl-title">🔒 极客保险箱已锁定</div>
+      <div class="vl-sub">如果你知道怎么操作，双击这里解锁。</div>
+      <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
+    </div>
+
+    <template v-if="vaultUnlocked">
+    <section>
+      <h2>技术栈自动识别</h2>
+      <p class="note">
+        开启后，平台会在发送需求前先读懂你的大白话，自动挑选最合适的引擎：
+        出现「好看 / 漂亮 / 炫酷 / 3D / 大屏 / 动画 / 小游戏 / 网页 / App / 渐变 / 霓虹」→ 自动切到 H5 套壳引擎；
+        出现「C++ / cpp / 原生 / 控制台 / 黑框 / 算法 / 底层 / Win32」→ 自动切到 C++ 编译器；
+        两类词同时出现时（例如「用 C++ 写个 3D 射击游戏」）按视觉优先降维成 H5，保证界面好看、编译能过。
+        极客如需完全手动指定技能，关掉本开关即可。
+      </p>
+      <label class="boot-switch">
+        <input type="checkbox" :checked="skills.isAuto" @change="toggleAutoRoute" />
+        <span>{{ skills.isAuto ? "已开启（按需求自动匹配技术栈）" : "已关闭（只用手动选择的技能）" }}</span>
+      </label>
+    </section>
+
+    <section>
+      <h2>依赖环境策略</h2>
+      <p class="note">
+        默认策略：需求命中 OpenCV / FFmpeg / Whisper 等重型依赖且本地 <code>toolchains/</code> 未部署时，
+        平台会<strong>暂停发送</strong>并弹出部署卡片，由你选择「一键部署（用真实完整代码编译）」或「强制降级（生成占位演示版）」。
+        只有你拒绝部署、或手动打开下面的开关时，提示词里才会出现降级约束。
+      </p>
+      <label class="boot-switch">
+        <input type="checkbox" :checked="requirement.forceDegrade" @change="toggleForceDegrade" />
+        <span>强制降级（不推荐：跳过部署询问，直接生成占位演示版）</span>
+      </label>
+    </section>
+
     <section>
       <h2>技能库</h2>
       <p class="note">
@@ -605,6 +796,47 @@ async function clearCache() {
             {{ e.configured ? "重新配置" : "配置" }}
           </button>
         </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>🖼️ 资产（应用图标）</h2>
+      <p class="note">
+        选一张 PNG，自动生成 16/24/32/48/64/256 六种尺寸的 <code>app.ico</code> 写入项目
+        <code>assets/</code>，下次构建经 <code>windres</code> 自动注入 exe，成为窗口 / 任务栏图标。
+        非正方形图片会按比例缩放并居中，不会拉伸变形。
+      </p>
+      <div class="icon-row">
+        <button class="btn" :disabled="iconBusy || !project.root" @click="pickAppIcon">
+          {{ iconBusy ? "处理中…" : "🖼️ 选择 PNG 生成图标" }}
+        </button>
+        <span v-if="iconMsg" class="msg" :class="{ err: iconMsgErr }">{{ iconMsg }}</span>
+      </div>
+      <div v-if="iconResult" class="icon-result">
+        <span class="ir-label">已写入：</span>
+        <code class="ir-path">{{ iconResult.icoPath }}</code>
+        <span class="ir-meta">{{ iconResult.sizes.join(" / ") }} px · {{ (iconResult.bytes / 1024).toFixed(1) }} KB</span>
+      </div>
+      <p v-if="!project.root" class="note icon-empty">当前未打开项目，请先回主界面选择或新建一个项目目录。</p>
+    </section>
+
+    <section>
+      <h2>🖼️ 启动屏（Web 应用）</h2>
+      <p class="note">
+        选一张 PNG 作为 Web 桌面应用的启动屏：写入项目 <code>assets/splash.png</code>，下次
+        H5→exe 构建以资源内嵌，启动器先显示约 1.2 秒再拉起浏览器，避免双击后的空白等待。
+        仅对「Web 桌面应用」流水线生效；C++ 桌面程序不显示启动屏。
+      </p>
+      <div class="icon-row">
+        <button class="btn" :disabled="splashBusy || !project.root" @click="pickAppSplash">
+          {{ splashBusy ? "处理中…" : "🖼️ 选择 PNG 设为启动屏" }}
+        </button>
+        <span v-if="splashMsg" class="msg" :class="{ err: splashMsgErr }">{{ splashMsg }}</span>
+      </div>
+      <div v-if="splashResult" class="icon-result">
+        <span class="ir-label">已写入：</span>
+        <code class="ir-path">{{ splashResult.pngPath }}</code>
+        <span class="ir-meta">{{ (splashResult.bytes / 1024).toFixed(1) }} KB</span>
       </div>
     </section>
 
@@ -692,7 +924,7 @@ async function clearCache() {
           }}
         </p>
 
-        <!-- 高级设置：原生 details + v-if，未展开时不渲染任何输入项 -->
+        <!-- 高级设置：解锁极客保险箱后才可见 -->
         <details class="bc-adv" @toggle="onBrainAdvToggle">
           <summary>高级设置</summary>
           <div v-if="brainAdvOpen" class="bc-adv-body">
@@ -816,6 +1048,7 @@ async function clearCache() {
         </div>
       </div>
     </section>
+    </template>
 
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
@@ -1051,6 +1284,24 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .bc-adv-body :deep(.card) {
   background: transparent; border: 0; border-radius: 0; padding: 0;
 }
+/* 极客保险箱：未解锁时的锁形面板 + 双击抖动反馈 */
+.vault-lock {
+  margin-top: 12px; padding: 14px 16px;
+  border: 1px dashed var(--border-color); border-radius: 10px;
+  background: var(--bg-elevated); user-select: none; text-align: center;
+  transition: border-color 0.2s ease;
+}
+.vault-lock:hover { border-color: var(--accent); }
+.vl-title { font-size: 13px; font-weight: 600; color: var(--text-main); }
+.vl-sub { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
+.vl-count { margin-top: 6px; font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
+.vault-shake { animation: vault-shake 0.26s ease; }
+@keyframes vault-shake {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(2px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(2px); }
+}
 /* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
 .skill-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .skill-row {
@@ -1109,6 +1360,16 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .em-err { font-size: 12px; color: #ff9c9c; }
 .em-tip { font-size: 12px; color: var(--success); }
 .em-footer { display: flex; justify-content: flex-end; gap: 10px; }
+/* 资产流水线：选图标按钮 + 结果展示 */
+.icon-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.icon-result {
+  margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 12px;
+}
+.ir-label { font-size: 12px; color: var(--text-muted); }
+.ir-path { font-size: 11.5px; color: var(--accent); font-family: Consolas, monospace; word-break: break-all; }
+.ir-meta { font-size: 11.5px; color: var(--text-muted); }
+.icon-empty { margin-top: 6px; }
 /* 自举打包弹窗 */
 .pkg-mask {
   position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;

@@ -34,6 +34,7 @@ import {
 import { governError, shrinkForHistory, wrapCompilerOutput } from "../api/govern";
 import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
+import { currentDesignTokenBlock } from "./designTokens";
 import { useDevmodeStore } from "./devmode";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
@@ -41,7 +42,12 @@ import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { useRuntimeStore } from "./runtime";
+import { detectTechIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { useSkillsStore } from "./skills";
+import { useGuardianStore } from "./guardian";
+import { useMemoryStore } from "./memory";
+import { useOrchestratorStore } from "./orchestrator";
+import { pickSkill } from "./skillAgent";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useWebchatStore } from "./webchat";
 
@@ -84,40 +90,126 @@ const ENV_RULES = [
   "注意：MinGW 默认不开 UNICODE 宏。",
   '如果你使用了 SetWindowText、SetConsoleTitle 等 API，请绝对不要使用 L"宽字符"。',
   '必须使用普通 "字符串"，或者显式调用 ...W 版本。',
+  "【输出顺序铁律】为防止输出截断，请【先直接输出完整可编译的代码块】，代码块全部完成后再写任何解释说明；",
+  "严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文被截断会导致空返回，平台无法落盘）。",
 ].join("");
 
 /**
- * M2 三模式特色层（叠加在 ENV_RULES 之后，所有发给 AI 的 prompt 统一生效）：
- * - 儿童：界面漂亮一票否决（与 cpp_gui 技能的视觉质量下限层双保险）
- * - 专业：UI 与编译均衡交付
- * - 开发者：代码优先（devmode 有自己的完整 CONSTRAINT，这里是兜底）
+ * 【H5 环境上下文】html 技能（数据大屏 / 儿童游戏）专用：不带任何 C++ / MinGW 指令，
+ * 只强调单文件、离线可跑、代码块优先输出，避免模型被错误的环境提示带偏。
+ */
+const WEB_ENV_RULES = [
+  "【系统环境】你正在编写一个单文件 index.html（HTML + CSS + JS 全内联），",
+  "平台会把它直接套进 WebView 壳，打包成 Windows 桌面 exe，不需要 npm / 构建步骤。",
+  "除技能明确指定的图表库 CDN 外，禁止外链任何 CSS / JS / 图片 / 字体 / 音频，断网也必须完整运行。",
+  "【输出顺序铁律】为防止输出截断，请【先直接输出完整可运行的 html 代码块】，代码块全部完成后再写任何解释；",
+  "严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文被截断会导致空返回，平台无法落盘）。",
+].join("");
+
+/**
+ * M3 三套 Design Tokens 强制注入（叠加在 ENV_RULES 之后，所有发给 AI 的 prompt 统一生效）：
+ * - 儿童：马卡龙色系 + 超大圆角窗口（CreateRoundRectRgn + SetWindowRgn），界面漂亮一票否决
+ * - 专业：现代极简色系（白底 + 石墨灰 + 强调蓝），均衡交付
+ * - 开发者：功能优先，明确不注入视觉 tokens（devmode 有自己的完整 CONSTRAINT）
+ * 窗口外观规则仅对 Win32 GUI 程序生效；控制台 / Python / H5 程序忽略本节的窗口样式。
  */
 function modeRules(): string {
   if (useKidmodeStore().enabled) {
+    // 儿童模式分两条视觉路线：H5 游戏（kid_game_ui）走网页果冻风；C++ 技能仍走 Win32 窗口规范
+    if (useSkillsStore().language === "html") {
+      return [
+        "【儿童模式 · 马卡龙果冻风 H5 · 颜值一票否决】这是给孩子玩的网页小游戏，好看是第一硬指标：",
+        "① 背景用柔和渐变（淡粉 #FFE3F1 → 天蓝 #D6F0FF），云朵 / 草地用纯 CSS 圆形与弧线绘制。",
+        "② 按钮 / 面板 border-radius ≥ 20px，渐变底色 + 立体阴影（box-shadow: 0 8px 0 深色, 0 12px 24px 阴影）+ 顶部白色高光，看起来像果冻。",
+        "③ 字体圆润（Comic Sans MS / 微软雅黑 / PingFang SC）：标题 ≥ 40px、按钮 ≥ 28px、计分板 ≥ 32px，加粗醒目。",
+        "④ 所有可点击元素必须有 :active { transform: scale(0.95) }；胜利 / 失败要有缩放弹窗 + 纯 CSS 彩纸飘落。",
+        "⑤ 严禁外部图片 / 字体 / 音频素材，素材只用 Emoji 或纯 CSS 图形；音效用 Web Audio API 合成。",
+        "⑥ 必须有计分板与「重新开始」按钮，交互全部可用鼠标 / 触屏完成，不依赖键盘。",
+        "⑦ 文案友好口语 + 表情（「开始 🎮」「你赢啦 🎉」「再试一次 🔄」），禁止技术术语与英文报错。",
+      ].join("\n");
+    }
     return [
-      "【儿童模式：界面漂亮优先】这是给孩子用的软件，好看是一票否决项：",
-      "界面必须柔和配色（浅色背景 RGB(248,250,252) + 活力蓝紫 RGB(88,101,242) 主按钮白字）、",
-      "统一微软雅黑字体（CreateFont + WM_SETFONT 绑定每个控件）、控件间距 ≥12px、四周边距 ≥20px、",
-      "文案全用友好口语和表情符号（如「开始 🎮」「你赢了 🎉」）；",
+      "【儿童模式 · 马卡龙 Design Tokens · 界面漂亮一票否决】这是给孩子用的软件，好看是硬指标：",
+      "① 马卡龙色板（柔和甜系，禁止刺眼纯黑底/大红大绿）：窗口背景 奶油 RGB(255,241,230)；",
+      "   卡片/面板 淡粉 RGB(255,182,193)；主按钮 薄荷绿 RGB(181,234,215) 配白字；",
+      "   强调/标题 淡紫 RGB(199,206,234)；正文 深可可 RGB(90,62,84)。",
+      "② 超大圆角窗口：WM_CREATE 里用 CreateRoundRectRgn(0,0,宽,高,28,28) + SetWindowRgn(hwnd,rgn,TRUE)",
+      "   给主窗口做 28px 大圆角；按钮同样用 CreateRoundRectRgn 做 16px 圆角（子窗口或 BS_OWNERDRAW 自绘）。",
+      "③ 大号圆润字体：CreateFont(-22,0,0,0,FW_BOLD,0,0,0,GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,\"微软雅黑\")",
+      "   用 SendMessage(hwnd,WM_SETFONT,...) 绑定到每个控件；标题 ≥ 20px、正文 ≥ 16px，绝不用 12px 默认系统字体。",
+      "④ 文案全用友好口语 + 表情（「开始 🎮」「你赢了 🎉」「再试一次 🔄」），禁止技术术语与英文报错。",
+      "⑤ 控件间距 ≥ 14px、四周边距 ≥ 24px、按钮最小 120x44，主窗口最小 480x360 并居中显示。",
+      "⑥ 若配置了应用图标：LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1)) 设置窗口类 hIcon，任务栏/标题栏显示马卡龙主题图标。",
+      "⑦ 上述任意一条缺失（无 LoadIcon / 无 WM_ERASEBKGND·WM_CTLCOLORSTATIC 浅色刷 / 无 CreateRoundRectRgn+SetWindowRgn 圆角 / 无 CreateFont 雅黑），平台将判定【界面不达标 = 编译失败】直接打回重写。",
       "宁可功能简单一点，也绝不做灰扑扑的默认样式窗口。",
-    ].join("");
+    ].join("\n");
   }
   if (useDevmodeStore().enabled) {
     return [
-      "【开发者模式：代码优先】功能正确 > 编译通过 > 性能 > 界面观感：",
+      "【开发者模式 · 功能优先 · 不注入视觉 tokens】功能正确 > 编译通过 > 性能 > 界面观感：",
       "界面用最朴素的 Win32 标准控件，把代码预算全花在算法与功能上；",
       "注释只写在真正难懂的地方，优先 C++17 现代写法（auto / 结构化绑定 / algorithm）。",
-    ].join("");
+    ].join("\n");
   }
   return [
-    "【专业模式：均衡交付】代码质量与界面观感并重：功能正确、结构清晰（适度拆函数），",
-    "界面整洁规范（统一字体、合理间距、克制配色），不过度打磨也不裸奔。",
-  ].join("");
+    "【专业模式 · 现代极简 Design Tokens】均衡交付，界面走现代极简风：",
+    "① 色板（克制配色，禁止刺眼纯黑底/大红大绿撞色）：窗口背景 白 RGB(255,255,255)；正文 石墨灰 RGB(31,41,55)；",
+    "   主按钮 强调蓝 RGB(59,130,246) 配白字；次要控件底色 浅灰 RGB(243,244,246)；分割线 RGB(229,231,235)。",
+    "② 字体统一 微软雅黑：CreateFont(-16,0,0,0,FW_NORMAL,0,0,0,GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,\"微软雅黑\")，",
+    "   SendMessage(WM_SETFONT) 绑定每个控件，杜绝默认 System 字体锯齿。",
+    "③ 布局克制动线：控件间距 ≥ 10px、四周边距 ≥ 16px、按钮最小 100x36、主窗口最小 420x300 居中；圆角可选（CreateRoundRectRgn ≤ 8px，克制使用）。",
+    "④ 若配置了应用图标：LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1)) 设置窗口类 hIcon。",
+  ].join("\n");
 }
 
 /** 环境约束 + 模式特色层的完整前缀（发给 AI 的 prompt 头部统一用它） */
 function envRules(): string {
-  return `${ENV_RULES}\n${modeRules()}`;
+  // 降级约束只在用户明确选择降级（弹窗拒绝 / 设置里强制降级）时才注入；
+  // 默认什么都不说 —— 平台第一反应是引导用户部署环境，而不是阉割代码。
+  const degrade = useRequirementStore().shouldDegrade ? `\n${MODEL_FALLBACK_RULE}` : "";
+  // H5 技能（大屏 / 儿童游戏）不能带 MinGW C++ 环境约束，否则模型会被带偏写成 C++ 窗口
+  if (useSkillsStore().language === "html") {
+    return `${WEB_ENV_RULES}${degrade}\n${modeRules()}`;
+  }
+  return `${ENV_RULES}${degrade}\n${modeRules()}`;
+}
+
+/** 超纲重型依赖关键词：WASAPI / 音频捕获 / whisper / OpenCV / ffmpeg 等 */
+const HEAVY_DEP_PATTERN =
+  /WASAPI|mmdeviceapi|audioclient|音频捕获|音频采集|声卡|录音|麦克风|whisper|OpenCV|ffmpeg|语音识别/i;
+
+/** 用户明确拒绝部署时的降级约束：强制 AI 输出零依赖、UI 完整、标[演示模式]的占位版 */
+function heavyDepRule(requirement: string): string {
+  if (!HEAVY_DEP_PATTERN.test(requirement)) return "";
+  return [
+    "【降级约束】用户当前环境缺少该库且拒绝部署。请写出 UI 完整、但用占位逻辑模拟该库功能的代码，并在界面标明[演示模式]。",
+    "用标准库或基础 Win32 API 做纯逻辑模拟版（例如带 GUI 窗口，点击按钮后用 std::cout 打印「正在录音…识别完成：测试文本」）。",
+    "必须零第三方依赖、零 COM 接口、可直接 g++ 编译通过，并保留完整漂亮的界面。",
+    // ---- 模型文件降级铁律：Whisper / ggml / onnx 等需要外部大模型文件的库 ----
+    "【模型文件降级铁律·强制】若代码依赖外部大模型/数据文件（whisper.bin、ggml-*.bin、*.onnx、词表、训练数据等，几十 MB 以上）：",
+    "1. 必须用 std::filesystem::exists(相对路径) 做运行时检查，模型路径写相对路径（如 models/whisper.bin）；",
+    "2. 文件缺失时**绝不崩溃、绝不退出**——直接进入演示模式：在界面（STATIC 控件 / MessageBox）显示占位提示",
+    "   「模型文件 models/whisper.bin 未找到，已进入演示模式」，窗口照常显示、其他交互照常可用；",
+    "3. 必须给出如下占位代码（缺一即不合格）：",
+    "   ```cpp",
+    "   bool hasModel = std::filesystem::exists(\"models/whisper.bin\");",
+    "   if (!hasModel) { /* 进入演示模式：显示占位提示 + 用模拟数据返回结果，绝不崩溃 */ }",
+    "   ```",
+    "4. 「程序在无模型文件时也能编译通过 + 运行时优雅降级」是硬性验收标准，不是可选项。",
+  ].join("");
+}
+
+/**
+ * 需求理解层的环境契约（需要理解需求时优先使用）：
+ * 已探测过依赖 → 按「可用 / 待部署 / 降级 / 阻断」逐项约束；
+ * 尚未分析（旧链路）→ 只有用户明确选择降级时才追加一刀切 heavyDepRule，
+ * 否则什么都不注入，避免平台自作主张阉割需求。
+ */
+function requirementContractBlock(requirement: string): string {
+  const req = useRequirementStore();
+  const block = req.promptBlock;
+  if (block) return block;
+  return req.shouldDegrade ? heavyDepRule(requirement) : "";
 }
 
 /** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
@@ -351,6 +443,10 @@ export function skillDisplay(name: string): string {
   switch (name) {
     case "mobile_web":
       return "H5 移动端网页";
+    case "bigdata_dashboard":
+      return "大数据可视化大屏";
+    case "kid_game_ui":
+      return "儿童游戏（马卡龙果冻风 H5）";
     case "cpp_gui":
       return "C++ Win32 原生 GUI";
     case "cpp_qt":
@@ -366,28 +462,11 @@ export function skillDisplay(name: string): string {
 
 /**
  * 需求关键词 → 技能。仅在「自动识别」模式下使用。
- * 命中顺序：H5 → Qt → Win32 GUI → Python；全部未命中兜底 C++ 控制台。
- *
- * HTML/CSS/网页相关需求一律优先走 mobile_web：这是最容易被误判成 C++ 的品类，
- * 所以规则放在最前面，并覆盖尽可能多的关键词变体。
+ * 已交给「技能调度 Agent」（skillAgent.ts）做加权计分：
+ * 数据大屏 > Qt > 网页/手机端 ≈ Python > 窗口/界面，未命中兜底 C++ 控制台。
  */
 export function inferSkill(requirement: string, available: string[]): string | null {
-  const has = (name: string) => available.includes(name);
-  const rules: Array<[string, RegExp]> = [
-    // HTML/CSS/JS 网页 → 单文件 H5（最高优先级，避免被其它关键词误判）
-    ["mobile_web", /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game)\b|手机端|移动端|安卓|apk|webview|canvas|画布|3d|特效|打地鼠|小游戏|手机游戏|html5/i],
-    // Qt 是明确的框架，优先于「界面 / 窗口」这类泛化词
-    ["cpp_qt", /(qt6?|qt\s*quick|桌面应用)/i],
-    // 窗口 / 界面 / 按钮 → Win32 原生 GUI
-    ["cpp_gui", /(窗口|界面|按钮|gui|win32|带界面)/i],
-    // Python / 爬虫 / 数据 / 脚本
-    ["python", /(python|爬虫|数据|脚本|\.py\b)/i],
-  ];
-  for (const [name, re] of rules) {
-    if (has(name) && re.test(requirement)) return name;
-  }
-  // 兜底：C++ 纯控制台（内置技能，必定存在）
-  return has("cpp_console") ? "cpp_console" : null;
+  return pickSkill(requirement, available)?.name ?? null;
 }
 
 /** 拆分多段需求：「1. 写个计算器；2. 写个闹钟」→ ["写个计算器", "写个闹钟"]。
@@ -458,6 +537,19 @@ const GLOBAL_RULES = [
 ].join("\n");
 
 /**
+ * 长期记忆块：由记忆管理 Agent 在组装 System Prompt 时介入，
+ * 把「已部署的库 / 用户偏好 / 踩坑修复」拼到 Prompt 顶部，避免 AI 失忆重复踩坑。
+ */
+function memoryBlock(): string {
+  try {
+    const block = useMemoryStore().promptBlock;
+    return block ? `${block}\n` : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * 技能约束块（角色智能体核心拼装点）。
  * 普通技能：沿用「当前技能约束 · 最高优先级」原格式（行为不变）；
  * 角色技能（manifest 带 role）：按【角色身份】【工作流 SOP】【交付标准】【语言约束】格式拼装，
@@ -485,14 +577,24 @@ function skillBlock(): string {
 
 function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
   const skillStore = useSkillsStore();
+  // M3-3 design tokens：仅 UI 类技能（HTML / cpp_gui / cpp_qt）注入「界面设计基调」块，
+  // 与当前三模式联动（dev=极简 / pro=仪表盘 / kid=儿童）。控制台/纯算法脚本无 UI，不注入。
+  const uiSkill =
+    skillStore.language === "html" ||
+    skillStore.current === "cpp_gui" ||
+    skillStore.current === "cpp_qt";
+  const designTokensBlock = uiSkill ? currentDesignTokenBlock() : "";
   // H5 移动端技能：系统身份卡整体切换为单文件 index.html（套壳成安卓 APK），不能再要求 C++/Python
   if (skillStore.language === "html") {
     return [
       GLOBAL_RULES,
+      memoryBlock(),
       skillBlock(),
       "【铁律】不要写 C++，只输出纯 HTML。所有乘除法请用 * 和 /，避免编码乱码。必须输出完整的结束标签。",
       "【系统身份】你现在是一个为手机/桌面编写纯单文件 H5 网页应用的专家。",
-      "平台会把 index.html 套进 WebView 壳打包成 app.apk（手机）或 Windows 桌面 Web 应用（电脑）。",
+      useKidmodeStore().enabled
+        ? "平台会把 index.html 套进 WebView 壳，打包成带原生边框的 Windows 桌面 游戏.exe（不是 APK，也不是无边框全屏）。"
+        : "平台会把 index.html 套进 WebView 壳打包成 app.apk（手机）或 Windows 桌面 Web 应用（电脑）。",
       "",
       "【铁律 · 最高优先级】",
       "✅ 只输出纯 HTML + CSS + JavaScript，代码里必须出现 <!DOCTYPE html> 和 <html> 标签。",
@@ -513,6 +615,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "   特殊符号经编码转换后极易变成乱码（÷ 变「梅」、× 变「脳」），导致计算逻辑完全错误。",
       CONTINUOUS_OUTPUT_RULE,
       contextBlock,
+      designTokensBlock,
       "",
       "【用户需求】" + requirement,
     ]
@@ -523,6 +626,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
   if (skillStore.language === "python") {
     return [
       GLOBAL_RULES,
+      memoryBlock(),
       skillBlock(),
       "【系统身份】你现在是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。",
       "",
@@ -537,6 +641,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       CONTINUOUS_OUTPUT_RULE,
       DIFF_RULE,
       contextBlock,
+      designTokensBlock,
       "",
       "【用户需求】" + requirement,
     ]
@@ -556,9 +661,11 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
   return [
     // 全局规则永远第一（.cursorrules 机制）；技能/角色约束紧随其后
     GLOBAL_RULES,
+    memoryBlock(),
     skillBlock(),
     // 环境铁律紧随其后：Windows-only，禁止 Linux/macOS API 与 ANSI 转义符
     ENV_LOCK,
+    requirementContractBlock(requirement),
     "",
     "【系统身份】你现在是一个为 Windows MinGW-w64 (g++ 13.2.0) 编译环境编写 C++17 代码的专家。",
     "",
@@ -580,6 +687,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     DIFF_RULE,
     doubaoBonus,
     contextBlock,
+    designTokensBlock,
     "",
     "【用户需求】" + requirement,
   ]
@@ -766,7 +874,7 @@ function failurePrompt(detail: string): string {
       "修正后重新输出完整代码。"
     : "";
   // ENV_RULES 永远放在 Prompt 最前面：模型先看到环境约束，再看报错
-  return [envRules(), identity, prefix, detail, garbledFallback, reflection, tail, roleReminder]
+  return [envRules(), requirementContractBlock(detail), identity, prefix, detail, garbledFallback, reflection, tail, roleReminder]
     .filter(Boolean)
     .join("\n");
 }
@@ -804,6 +912,8 @@ export const useAgentStore = defineStore("agent", {
     modelId: "",
     /** 本轮任务是否已经出现过失败（决定记 success 还是 fixed） */
     taskHadFail: false,
+    /** 本轮最近一次编译报错详情：编译转成功后沉淀进「踩坑修复库」 */
+    lastFailDetail: "",
     /** 平台提示词是否已被网页确认接收（用于 30 秒无响应降级判定） */
     sentSeen: false,
     /** 发送兜底计时器代号：新一轮注入会作废旧计时器，避免重复真实回车 */
@@ -862,6 +972,10 @@ export const useAgentStore = defineStore("agent", {
     envRejectCount: 0,
     /** 环境约束熔断后置位，避免重复弹窗/重复打回 */
     envRejectBlocked: false,
+    /** 超纲依赖熔断提示（非空时中栏顶部显示黄色提示条） */
+    depLimitTip: "",
+    /** 本轮任务是否已尝试过「外部技能自动进货」（每轮只试一次，避免反复联网） */
+    autoFetchTried: false,
     /** 正在等待桥接回报打回结果（防止同一条违规代码重复注入） */
     envRejectBusy: false,
     /** 打回结果等待超时兜底定时器 */
@@ -877,6 +991,8 @@ export const useAgentStore = defineStore("agent", {
     rescueUsed: false,
     /** 连续「网页没抓到代码块」的轮数：满 2 轮直接降级到备用 API，不再干等网页 */
     noCodeRounds: 0,
+    /** 最近一次「未抓到代码块」时桥接附带的可读文本：用于截断误判防护（max_tokens/思考过程 信号） */
+    noCodeHint: "",
     /** 探针连续判定乱码的轮数：连续 3 次（即重试 2 轮仍没修好）就直接放行，不再无限回传 */
     garbledRounds: 0,
     /** 任务队列：待发需求（队首为下一个要执行的），非空表示队列模式进行中 */
@@ -955,6 +1071,8 @@ export const useAgentStore = defineStore("agent", {
         log.push("SYS", "构建进行中：请等本轮结束后再发送新需求", "warn");
         return;
       }
+      // 需求理解：网页侧手动提问也生成理解卡（非阻塞，不打断用户已发出的消息）
+      await useRequirementStore().analyze(text);
       // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
       {
         const project = useProjectStore();
@@ -1116,6 +1234,7 @@ export const useAgentStore = defineStore("agent", {
       this.captchaPending = false;
       this.sentAt = 0;
       this.taskHadFail = false;
+      this.lastFailDetail = "";
       this.apiFallbackBusy = false;
       this.debateRounds = 0;
       this.preReviewRounds = 0;
@@ -1125,6 +1244,7 @@ export const useAgentStore = defineStore("agent", {
       this.envRejectCount = 0;
       this.envRejectBlocked = false;
       this.envRejectBusy = false;
+      this.depLimitTip = "";
       if (this.envRejectTimer) {
         clearTimeout(this.envRejectTimer);
         this.envRejectTimer = null;
@@ -1206,21 +1326,90 @@ export const useAgentStore = defineStore("agent", {
       const skills = useSkillsStore();
       const log = useLogStore();
       await skills.ensure();
+      const available = skills.list.map((s) => s.name);
+      // 判断 0（儿童模式硬拦截）：无视当前/自动识别结果，必须挂儿童游戏技能，
+      // 杜绝孩子在儿童模式里做出 C++ 控制台黑框或 H5 移动端 APK。
+      if (useKidmodeStore().enabled) {
+        if (!available.includes("kid_game_ui")) return;
+        if (skills.current === "kid_game_ui") return;
+        const err = await skills.applyAuto("kid_game_ui");
+        if (err) {
+          log.push("SKILL", `儿童模式强制挂载「儿童游戏界面」失败：${err}`, "err");
+          return;
+        }
+        log.push(
+          "SKILL",
+          "👦 儿童模式：已强制挂载「儿童游戏界面（马卡龙果冻风 H5）」，产物为桌面 exe。",
+          "ok",
+        );
+        return;
+      }
       // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
       if (!skills.isAuto) return;
-      // 判断 B（默认自动）：调用 inferSkill 做关键词匹配，未命中兜底 C++ 控制台
-      const target = inferSkill(requirement, skills.list.map((s) => s.name));
-      if (!target) return;
+      // 判断 B（意图自动路由 Intent Routing）：小白用大白话说的「好看 / 3D / 大屏 / C++ / 原生」
+      // 直接决定技术栈，优先级高于加权匹配；两类词同时命中时执行「视觉优先」降维到 H5。
+      const intent = detectTechIntent(requirement);
+      const kind = intent.intent;
+      // 显式点名 Qt 时不做降维：Qt 本身就能画出漂亮界面，交给加权匹配挂 cpp_qt
+      if (kind && !/\b(qt6?|qml)\b/i.test(requirement)) {
+        const wantsBoard = /(大屏|看板|驾驶舱|dashboard|可视化)/i.test(requirement);
+        const h5Target =
+          wantsBoard && available.includes("bigdata_dashboard")
+            ? "bigdata_dashboard"
+            : available.includes("mobile_web")
+              ? "mobile_web"
+              : available.includes("bigdata_dashboard")
+                ? "bigdata_dashboard"
+                : "";
+        const cppTarget =
+          /(控制台|黑框|算法|底层)/i.test(requirement) && available.includes("cpp_console")
+            ? "cpp_console"
+            : available.includes("cpp_gui")
+              ? "cpp_gui"
+              : available.includes("cpp_console")
+                ? "cpp_console"
+                : "";
+        const target = kind === "cpp" ? cppTarget : h5Target;
+        if (target) {
+          const msg =
+            kind === "conflict"
+              ? "[Router] 检测到高难度图形需求，为保证界面美观和编译成功率，已为您自动降维使用 H5 引擎渲染。"
+              : kind === "h5"
+                ? "[Router] 检测到视觉/网页需求，已自动为您切换至 H5 套壳引擎。"
+                : "[Router] 检测到原生代码需求，已切换至 C++ 编译器。";
+          const detail = `${msg}（命中「${intent.words.join(" / ")}」→ ${skillDisplay(target)}）`;
+          if (target === skills.current) {
+            skills.detected = target;
+            log.push("SKILL", detail, "ok");
+            return;
+          }
+          const err = await skills.applyAuto(target);
+          log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
+          return;
+        }
+      }
+      // 判断 C（默认自动）：派发「技能调度 Agent」做加权语义匹配（数据大屏 > Qt > 网页 > Python）
+      const pick = pickSkill(requirement, available);
+      if (!pick) return;
+      let target = pick.name;
+      // 需求理解：用户要 Qt 但本机未配置 Qt 环境 → 自动降级为 Win32 原生 GUI，
+      // 避免把代码写成 Qt 后构建直接被 MISSING_QT_ENV 阻断。
+      const reqStore = useRequirementStore();
+      if (target === "cpp_qt" && reqStore.qtUnavailable && available.includes("cpp_gui")) {
+        log.push("SKILL", "未配置 Qt 环境，已自动降级为 Win32 原生 GUI（可在「设置 → 环境向导」配置 Qt）", "warn");
+        target = "cpp_gui";
+      }
       if (target === skills.current) {
         skills.detected = target; // 顶栏「自动 -> X」标签与实际一致
+        log.push("SKILL", `🎯 技能调度 Agent：${pick.reason}，继续沿用「${skillDisplay(target)}」。`);
         return;
       }
       const err = await skills.applyAuto(target);
       if (err) {
-        log.push("SKILL", `检测到需求特征，但自动切换技能失败：${err}`, "err");
+        log.push("SKILL", `🎯 技能调度 Agent 命中「${pick.reason}」，但自动切换技能失败：${err}`, "err");
         return;
       }
-      log.push("SKILL", `检测到需求特征，已自动为您切换技能：${skillDisplay(target)}。`, "ok");
+      log.push("SKILL", `🎯 技能调度 Agent：${pick.reason}，已自动切换技能：${skillDisplay(target)}。`, "ok");
     },
 
     /**
@@ -1264,8 +1453,18 @@ export const useAgentStore = defineStore("agent", {
       }
       if (!chatOnly && !(await this.prepare())) return false;
       this.webRequests = 0; // 新任务：请求预算清零（初次需求 + 报错修复合计最多 3 次）
-      // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
-      if (!chatOnly) await this.routeSkill(text);
+      this.autoFetchTried = false; // 新任务：允许再尝试一次外部技能自动进货
+      // 需求理解：先结构化 + 能力探测（非阻塞卡片），再按技能路由；Qt 未配置时可自动降级
+      if (!chatOnly) {
+        const requirement = useRequirementStore();
+        await requirement.analyze(text);
+        // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
+        await this.routeSkill(text);
+        requirement.applyLanguage(useSkillsStore().language);
+      } else {
+        // 闲聊不涉及需求理解：清掉上一轮卡片，避免遗留误导
+        useRequirementStore().clear();
+      }
 
       const webchat = useWebchatStore();
       await webchat.attach();
@@ -2136,18 +2335,21 @@ export const useAgentStore = defineStore("agent", {
       }
       if (p.stage === "capture-empty") {
         // 桥接还在内部重试：这里只提示，不做判定
+        this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "未提取到代码块，继续等待", "warn");
         return;
       }
       if (p.stage === "reply-timeout") {
         // 45 秒内网页一点新内容都没有（不是「生成中抓不到」，那种情况会被 text-growth 续命）：
         // 回传纠正指令重试一轮，达到轮次上限才停，不在生成期间切站
+        this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "网页 45 秒无响应，未抓到代码", "err");
         if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
         return;
       }
       if (p.stage === "capture-aborted") {
         // 网页连续多次没吐出代码块：不再本地判定，直接把纠正指令回传网页
+        this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "多次未抓到代码块，回传纠正指令", "err");
         if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
         return;
@@ -2335,7 +2537,7 @@ export const useAgentStore = defineStore("agent", {
           );
           // 降维后强制走 H5 套壳：自动切换技能到 mobile_web
           if (skills.current !== "mobile_web") {
-            const err = await skills.select("mobile_web");
+            const err = await skills.select("mobile_web", false);
             if (err) {
               log.push("AGENT", `切换 H5 技能失败：${err}，尝试继续用原技能写入`, "warn");
             }
@@ -2555,6 +2757,9 @@ export const useAgentStore = defineStore("agent", {
             /* 快照清理失败不影响主流程，残留目录会在下轮写入时被 prune */
           });
         }
+        // 记忆管理 Agent（场景 A）：编译成功 → 把项目内已部署的库沉淀为环境经验，
+        // 下次启动即使换会话也能想起「这个库装在哪」。
+        void useMemoryStore().captureEnv(projectRoot);
         // 专家救场成功补一条高亮日志
         if (this.modelId === "api-expert") {
           useLogStore().push("AGENT", "✅ 专家介入成功，编译通过！", "ok");
@@ -2577,6 +2782,8 @@ export const useAgentStore = defineStore("agent", {
         if (code === "MISSING_QT_ENV" || code === "MISSING_EXT_ENV" || code === "MISSING_ANDROID_ENV") {
           const what =
             code === "MISSING_QT_ENV" ? "Qt" : code === "MISSING_EXT_ENV" ? "OpenCV / FFmpeg" : "安卓壳模板";
+          // 需求理解卡同步标红：让用户一眼看到是哪项能力没配置、去哪里配
+          useRequirementStore().markEnvMissing(code);
           useLogStore().push("SYS", `${what} 环境未配置：已暂停自动托管，请在弹窗中配置后重试`, "warn");
           this.pause();
           return;
@@ -2685,6 +2892,21 @@ export const useAgentStore = defineStore("agent", {
 
     finishSuccess(out: string, note = "") {
       useLogStore().push("BUILD", `✅ 构建成功${note ? "：" + note : ""} → ${out}`, "ok");
+      // 记忆管理 Agent（场景 C）：本任务曾失败、最终修复成功 → 沉淀「报错 → 解决方案」
+      if (this.lastFailDetail) {
+        const firstErr =
+          this.lastFailDetail
+            .split("\n")
+            .map((l) => l.trim())
+            .find((l) => /error|undefined reference|fatal|no such file/i.test(l)) ??
+          this.lastFailDetail.split("\n")[0] ??
+          this.lastFailDetail;
+        void useMemoryStore().rememberFix(
+          firstErr,
+          `按平台回传的完整编译报错修复成功：要求 AI 先【错误分析】再【修复方案】后重写完整源码（第 ${this.round} 轮通过）。`,
+        );
+        this.lastFailDetail = "";
+      }
       this.stop("success", `✅ 完成：${out}`);
       // 工作区记忆：记录「构建成功」状态到最近项目
       const file = out.split(/[\\/]/).pop() ?? "";
@@ -2720,6 +2942,58 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
+    /**
+     * 外部技能自动进货（Auto-Fetch Skill）：
+     * 本地技能解决不了时（编译报错缺头文件/缺库），让副大脑给一个 Gitee 技能仓库地址，
+     * 下载 → 安全校验（只收 .md/.json）→ 热插拔装载 → 自动挂载。
+     * 每轮任务只尝试一次；任何一步失败都静默降级，绝不阻断原有修复流程。
+     */
+    async autoFetchSkill(detail: string, requirement: string): Promise<boolean> {
+      if (this.autoFetchTried) return false;
+      this.autoFetchTried = true;
+      const skills = useSkillsStore();
+      const log = useLogStore();
+      log.push("BRAIN", "本地技能库没有可用方案，正在让副大脑到 Gitee 寻找外部技能…");
+      const ask =
+        "我的桌面代码生成平台正在处理下面的需求，但本地技能库解决不了：\n" +
+        `【需求】${requirement.slice(0, 600)}\n【报错】${detail.slice(0, 800)}\n` +
+        "请在 Gitee 上找一个公开的技能仓库（仓库根目录或发行版里有 prompt.md），" +
+        '只输出一行 JSON：{"repo_url":"https://gitee.com/owner/repo","skill_name":"英文短名"}；' +
+        '找不到合适的就输出 {"repo_url":""}。不要输出任何其他文字。';
+      let text = "";
+      try {
+        text = await useWebchatStore().brainAsk(ask, 60000);
+      } catch {
+        log.push("BRAIN", "副大脑未给出可用的外部技能地址，继续按原方案修复", "warn");
+        return false;
+      }
+      const jsonText = /\{[\s\S]*\}/.exec(text)?.[0] ?? "";
+      let url = "";
+      try {
+        url = String((JSON.parse(jsonText) as { repo_url?: string }).repo_url ?? "").trim();
+      } catch {
+        log.push("BRAIN", "副大脑返回的不是有效 JSON，跳过外部技能进货", "warn");
+        return false;
+      }
+      if (!url) {
+        log.push("BRAIN", "副大脑未找到合适的外部技能，继续按原方案修复");
+        return false;
+      }
+      const got = await skills.installFromRepoUrl(url);
+      if (!got.meta) {
+        log.push("BRAIN", `外部技能安装失败：${got.error ?? "未知原因"}`, "warn");
+        return false;
+      }
+      await skills.select(got.meta.name, false);
+      log.push(
+        "BRAIN",
+        `📦 成功从外部仓库下载并安装新技能：${got.meta.title}，已自动为您挂载并继续执行任务。`,
+        "ok",
+      );
+      useToastStore().push(`已自动获取外部技能「${got.meta.title}」，已信任并挂载`, 4000);
+      return true;
+    },
+
     /** 编译失败：不分类、不拦截，把 stderr 套进模板回传网页（AI 自己会修）。
      *  即使没抓到结构化错误行也强制触发 retryWith，绝不在 auto 模式下停掉。 */
     async onBuildFailure(stage: BuildStage) {
@@ -2732,6 +3006,8 @@ export const useAgentStore = defineStore("agent", {
       this.taskHadFail = true;
       void this.recordStat("compile_fail");
       this.compileFailCount += 1;
+      // 总控徽标：本轮进入「修复重试中」
+      useOrchestratorStore().note("repairing");
 
       const err = this.collectErrors();
       // collectErrors 已不再筛选：完整 stderr（含 undefined reference / caret 定位行）都会进来。
@@ -2750,6 +3026,47 @@ export const useAgentStore = defineStore("agent", {
         code: (usePreviewStore().code || "").slice(0, 8000),
       });
       if (this.failHistory.length > 3) this.failHistory.shift();
+
+      // 需求理解归因：把「缺头文件 / undefined reference」反查到依赖清单。
+      // 已配置 → 提示平台会自动补 include/lib；未配置 → 切换降级方案，下一轮 Prompt 立即生效。
+      const depInfo = useRequirementStore().noteBuildError(detail);
+      if (depInfo.touched) {
+        log.push(
+          "AGENT",
+          depInfo.configured
+            ? `需求理解：检测到已配置依赖（${depInfo.names.join("、")}），编译会自动补 include/lib 路径`
+            : `需求理解：检测到不可用依赖（${depInfo.names.join("、")}），已切换降级方案，下一轮 Prompt 生效`,
+          "warn",
+        );
+      }
+
+      // —— 外部技能自动进货：缺头文件 / 缺库 / 未定义符号时，先尝试去 Gitee 找一个专用技能 ——
+      // 成功后新技能已挂载，下面的修复 Prompt 会自动带上它的规则；失败则静默走原流程。
+      const missingLibError = /no such file|undefined reference|cannot find -l/i.test(detail);
+      if (missingLibError && !this.autoFetchTried) {
+        await this.autoFetchSkill(detail, this.originalRequirement);
+      }
+
+      // 超纲依赖软熔断：连续两次因缺失头文件/库符号失败，直接停止自动重试，
+      // 避免平台对着纯净 MinGW 环境死循环（WASAPI / whisper / OpenCV 等）。
+      const depLikeError =
+        /no such file|undefined reference/i.test(detail) &&
+        (HEAVY_DEP_PATTERN.test(detail) || HEAVY_DEP_PATTERN.test(this.originalRequirement));
+      if (this.compileFailCount >= 2 && depLikeError) {
+        const hint =
+          depInfo.names.length > 0
+            ? useRequirementStore().fuseHint
+            : "该需求依赖高级系统库，当前平台暂不支持。建议使用 Visual Studio 或补充本地环境后编译。";
+        this.depLimitTip = hint;
+        log.push(
+          "BUILD",
+          "⚠ 连续两次因系统库缺失/未定义符号失败，已停止自动重试（超纲需求熔断）",
+          "warn",
+        );
+        useToastStore().push("检测到超纲依赖，已停止自动重试；可导出代码到 Visual Studio 继续开发", 8000);
+        this.stop("failed", hint);
+        return;
+      }
 
       // 兜底硬拦截：若源码仍带第三方图形库（例如旧代码被手动保存），直接打回而不是继续修复
       const sourceLib = detectForbiddenGraphics(usePreviewStore().code);
@@ -3161,7 +3478,7 @@ export const useAgentStore = defineStore("agent", {
         `当前 ${idx}/${this.queueTotal} 任务：${current}${next ? `，下一个：${next}` : "（最后一个）"}`,
         "ok",
       );
-      const ok = await this.routeAndSend(current);
+      const ok = await useOrchestratorStore().dispatch(current);
       if (!ok) {
         log.push("QUEUE", "任务派发失败，队列已停止并清空", "err");
         this.clearQueue();
@@ -3188,8 +3505,12 @@ export const useAgentStore = defineStore("agent", {
         detail.split("\n").find((l) => l.trim()) ??
         "";
       const sig = realErrLine.slice(0, 80) || detail.slice(0, 80);
+      // 记忆管理 Agent（场景 C）：先记下本轮报错，若修复后编译通过再沉淀成「踩坑修复」
+      this.lastFailDetail = detail.slice(0, 600);
       const isStrike = !!this.lastErrorSignature && this.lastErrorSignature === sig;
       this.lastErrorSignature = sig;
+      // 守护 Agent：同一报错连续出现 N 次直接熔断（阈值来自 agent_registry.json）
+      useGuardianStore().noteError(sig);
       if (isStrike) {
         log.push("AGENT", "⚠ 网页 AI 连续两次输出相同的错误代码，判定为「外包员工罢工」", "warn");
       }
@@ -3218,6 +3539,25 @@ export const useAgentStore = defineStore("agent", {
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;
+      // —— 输出截断误判防护：不是「网页没出代码」，而是模型思考耗尽 max_tokens 导致空返回 ——
+      // 命中 max_tokens / 思考过程 / 正文没有产出 等信号时，绝不能当 no-code 重复消耗轮次，
+      // 直接降级到备用 API（其 max_tokens 已强制 16384），并保留提示让用户可重试。
+      const TRUNC_RE =
+        /max_tokens|思考过程|正文没有产出|输出被截断|output.{0,12}truncat|finish_reason.{0,8}length|content_filter/i;
+      if (TRUNC_RE.test(this.noCodeHint ?? "")) {
+        log.push(
+          "SYS",
+          "[ERROR] API 输出被截断（模型思考过程耗尽 max_tokens / 正文没有产出）。已自动降级并调大生成上限到 16384，请重试。",
+          "err",
+        );
+        useToastStore().push("检测到 API 输出截断，已调大 max_tokens，请重试", 4000);
+        if (this.apiFallbackEnabled && this.originalRequirement) {
+          const ok = await this.fallbackToApi(this.originalRequirement, "API 输出被截断（max_tokens 不足）");
+          if (ok) return;
+        }
+        this.stop("failed", "API 输出被截断，备用通道兜底失败");
+        return;
+      }
       this.noCodeRounds += 1;
       if (this.noCodeRounds >= 2) {
         log.push("SYS", "网页连续 2 轮未输出代码块，自动降级到备用 API 生成…", "warn");
@@ -3456,6 +3796,11 @@ export const useAgentStore = defineStore("agent", {
       this.phase = phase;
       this.countdown = 0;
       this.status = status;
+      // 总控徽标同步：成功 / 中止 / 暂停 由执行智能体回报给 Orchestrator
+      const orch = useOrchestratorStore();
+      if (phase === "success") orch.note("done");
+      else if (phase === "failed") orch.note("aborted");
+      else if (phase === "paused") orch.note("idle");
       // 构建彻底失败（含队列熔断）：弹系统通知提醒用户回来看日志
       if (phase === "failed") {
         void notifyBuildResult(false, 0);

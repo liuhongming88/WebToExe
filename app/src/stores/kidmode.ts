@@ -1,13 +1,14 @@
 // 👦 儿童模式（极简模式）：把平台变成「自然语言版 Scratch」。
 // 开启后隐藏执行日志 / 代码预览等硬核面板，主界面只剩大输入框 + 游戏大厅。
-// 同时自动锁定 Win32 GUI 技能：孩子做出来的东西必须是图形窗口，绝不弹控制台黑框。
+// 同时自动锁定 kid_game_ui 技能：孩子做出来的必须是高颜值 H5 小游戏（套 WebView 壳成 exe），
+// 绝不弹控制台黑框，也绝不走 C++/APK 链路。
 import { defineStore } from "pinia";
 import { useSkillsStore } from "./skills";
 
 /** 进入儿童模式前的大人技能，退出时还原 */
 const LS_PREV_SKILL = "webtoexe.kidmode.prevSkill";
-/** 儿童模式强制使用的 GUI 技能（内置技能，必定存在） */
-const KID_SKILL = "cpp_gui";
+/** 儿童模式强制使用的内置技能（马卡龙果冻风 H5 小游戏） */
+const KID_SKILL = "kid_game_ui";
 
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
@@ -24,20 +25,21 @@ export const useKidmodeStore = defineStore("kidmode", {
       const skills = useSkillsStore();
       await skills.ensure();
       if (on) {
-        // 锁定 GUI 技能并记住之前的技能；本来就在用 GUI 技能时无需记忆
+        // 锁定儿童游戏技能并记住之前的技能；本来就在用时无需记忆
         if (skills.current !== KID_SKILL && skills.list.some((s) => s.name === KID_SKILL)) {
           localStorage.setItem(LS_PREV_SKILL, skills.current);
         } else {
-          // 已在 GUI 技能：清掉上次遗留的记忆，避免退出时还原成上一个会话的旧技能
+          // 已在儿童游戏技能：清掉上次遗留的记忆，避免退出时还原成上一个会话的旧技能
           localStorage.removeItem(LS_PREV_SKILL);
         }
-        // select 会切到手动模式：儿童模式绝不走自动识别，避免孩子做出控制台黑框
-        if (skills.list.some((s) => s.name === KID_SKILL)) await skills.select(KID_SKILL);
+        // select 会切到手动模式：儿童模式绝不走自动识别，避免孩子做出控制台黑框 / APK
+        if (skills.list.some((s) => s.name === KID_SKILL))
+          await skills.select(KID_SKILL, false);
       } else {
         const prev = localStorage.getItem(LS_PREV_SKILL);
         localStorage.removeItem(LS_PREV_SKILL);
         if (prev && prev !== skills.current && skills.list.some((s) => s.name === prev)) {
-          await skills.select(prev);
+          await skills.select(prev, false);
         } else {
           // 没有需要还原的技能：退回默认的「✨ 自动识别」
           skills.selectAuto();

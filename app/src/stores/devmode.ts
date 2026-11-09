@@ -5,10 +5,11 @@
 import { defineStore } from "pinia";
 import { api, errMsg, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";
-import { onDevFallback, onDevStream } from "../api/events";
+import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { useBuildStore } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
+import { MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { useSkillsStore } from "./skills";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 
@@ -16,6 +17,10 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 const MAX_LINES = 260;
 /** 编译失败后最多再让网关修 2 次 */
 const MAX_FIX_ROUNDS = 2;
+/** 安检机判定「代码被截断（大括号不配平）」后，自动补要完整代码的次数 */
+const MAX_TRUNC_RETRY = 2;
+/** 写盘被拒的错误文案：命中即为输出截断，可自动补要，不必直接判失败 */
+const TRUNC_WRITE_RE = /不配平|疑似被截断/;
 /** 单轮编译等待上限 */
 const BUILD_TIMEOUT_MS = 240_000;
 
@@ -29,6 +34,7 @@ const CONSTRAINT = [
   "用 SetConsoleCursorPosition 定位局部刷新，绝对禁止在循环里用 system(\"cls\") 反复清屏（会剧烈闪烁）。",
   "【铁律】控制台程序：必须在 main 函数 return 前加上 system(\"pause\");（或 cin.get() 等阻塞代码）防止闪退；",
   "【铁律】Win32 GUI 程序：必须有标准的 while (GetMessage(...)) 消息循环并调用 TranslateMessage / DispatchMessage，否则窗口会一闪而过。",
+  "【铁律】外部模型降维：代码依赖外部大模型/数据文件（whisper.bin、ggml-*.bin、*.onnx 等）时，必须用 std::filesystem::exists() 运行时检查 + 占位降级逻辑，保证无模型文件时依然编译通过、正常启动并显示占位提示/UI；严禁让构建因缺文件而失败；可选第三方头文件用 #if __has_include 条件编译。",
   "【开发者模式：代码优先】这是面向开发者的产出：功能正确 > 编译通过 > 性能 > 界面观感。",
   "界面用最朴素的 Win32 标准控件即可（不需要视觉打磨），把代码预算全部花在功能与算法上；",
   "注释只写在真正难懂的地方（算法/坑点），禁止逐行注释；变量命名清晰自解释；",
@@ -38,6 +44,20 @@ const CONSTRAINT = [
   "铁律：用户要求写游戏 / 程序 / 代码时，即使需求非常困难、甚至超出 Win32 API 常规能力，",
   "也绝对禁止解释难点或给出替代方案！必须立刻用能力范围内最接近的方式（如 ASCII 字符画模拟 3D、Win32 GDI 画线框），",
   "直接输出完整代码块。",
+].join("\n");
+
+/** 「强制降级」开关激活时的硬约束：保证代码无大模型文件也能编译通过且 UI 完整 */
+const FORCE_DEGRADE_RULE = [
+  "【强制降级 · 编译期硬约束（用户已开启强制降级，必须严格遵守）】",
+  "本产出【禁止】依赖任何外部大模型/权重文件（ggml-*.bin、*.gguf、*.onnx、*.pt、*.safetensors、whisper.bin、词表、训练数据等）：",
+  "① 核心逻辑一律用占位/模拟数据实现，绝不阻塞在真实模型加载上；",
+  "② 模型路径写相对路径，用 std::filesystem::exists() 做运行时检查，缺失时【进入演示模式】：",
+  "   bool hasModel = std::filesystem::exists(\"models/whisper.bin\");",
+  "   if (!hasModel) { /* 进入演示模式：界面显示「模型文件未找到，已进入演示模式」+ 用模拟数据返回结果，绝不崩溃/退出 */ }",
+  "③ 保证：无模型文件 → 依然 g++ 编译通过、程序正常启动、界面完整可用（按钮可点、无崩溃、无闪退）；",
+  "④ 严禁把模型二进制写死进源码、严禁依赖平台自动下载超大模型；",
+  "⑤ 确实需要第三方头文件时，用 #if __has_include(<xxx.h>) 条件编译提供无该库的降级实现；",
+  "⑥ 「编译通过 + 无模型时优雅降级 + UI 完整」是硬性验收标准，缺一即不合格。",
 ].join("\n");
 
 /** 用户明确在要程序 / 游戏 / 代码的意图关键词 */
@@ -83,6 +103,8 @@ function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> 
 export const useDevmodeStore = defineStore("devmode", {
   state: () => ({
     enabled: false,
+    /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
+    forceDegrade: false,
     busy: false,
     lines: [] as DevLine[],
     /** 本轮流式输出所在行（-1 = 还没收到增量） */
@@ -102,6 +124,9 @@ export const useDevmodeStore = defineStore("devmode", {
     setEnabled(on: boolean) {
       this.enabled = on;
       if (on) void this.loadGateway();
+    },
+    setForceDegrade(on: boolean) {
+      this.forceDegrade = on;
     },
     toggle() {
       this.setEnabled(!this.enabled);
@@ -125,7 +150,14 @@ export const useDevmodeStore = defineStore("devmode", {
       devUnlisten = [
         await onDevStream((p) => this.appendStream(p.text)),
         await onDevFallback((p) => this.onFallback(p.label)),
+        await onDevWarn((p) => this.onWarn(p.text)),
       ];
+    },
+    /** 流式容错提示：断流提取 / 自动重试（重试时另起流式行，避免与半截内容拼接） */
+    onWarn(text: string) {
+      if (!text) return;
+      this.log("warn", text);
+      if (text.includes("正在自动重试")) this.streamIndex = -1;
     },
     /** 主通道连接失败：黄字提示正在自动切换备用通道（不打断流水线，同一轮只提示一次） */
     onFallback(_label?: string) {
@@ -233,8 +265,16 @@ export const useDevmodeStore = defineStore("devmode", {
       await this.bindStream();
       this.log("req", `> ${req}`);
       try {
-        let prompt = `${CONSTRAINT}\n\n【需求】${req}`;
-        for (let round = 0; round <= MAX_FIX_ROUNDS; round++) {
+        // 需求理解：开发者模式同样先结构化 + 能力探测，把环境契约叠在 CONSTRAINT 之后
+        const requirement = useRequirementStore();
+        await requirement.analyze(req, skills.language);
+        // 强制降级开关：用户开启后，在 MODEL_FALLBACK_RULE 之后叠加更硬的降级约束
+        const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
+        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}\n\n【需求】${req}`;
+        // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
+        let truncRetry = 0;
+        let round = 0;
+        while (round <= MAX_FIX_ROUNDS) {
           this.streamIndex = -1;
           this.streamCount = 0;
           this.fallbackUsed = false;
@@ -242,7 +282,11 @@ export const useDevmodeStore = defineStore("devmode", {
           const stage = round === 0 ? "module" : "repair";
           this.log(
             "sys",
-            round === 0 ? "[API] 正在请求模型..." : `[API] 正在请求第 ${round} 次编译修复…`,
+            truncRetry > 0 && round === 0
+              ? `[API] 正在补要完整代码（第 ${truncRetry} 次）…`
+              : round === 0
+                ? "[API] 正在请求模型..."
+                : `[API] 正在请求第 ${round} 次编译修复…`,
           );
           let r = await api.generateDevCode(prompt, skills.language, stage);
           // 降级成功：事件可能晚于响应到达，这里兜底补打 WARN，再报告已切换通道
@@ -281,10 +325,44 @@ export const useDevmodeStore = defineStore("devmode", {
             }
           }
 
+          // —— 输出截断误判防护（必须插在 [CHAT] 闲聊判定之前）——
+          // API 返回的若是「max_tokens 不足 / 思考过程耗尽预算 / 正文没有产出」等截断信号，
+          // 绝不能当作闲聊处理——那是 [ERROR]，不是「没代码块 = 聊天」。
+          // 后端已把生成 max_tokens 强制提高到 16384，这里仅做显式兜底并提示用户重试。
+          const TRUNC_RE =
+            /max_tokens|思考过程|正文没有产出|输出被截断|output.{0,12}truncat|finish_reason.{0,8}length|content_filter/i;
+          if (
+            (r.kind === "chat" || !r.code.trim()) &&
+            TRUNC_RE.test(r.text ?? "")
+          ) {
+            if (this.streamIndex >= 0 && this.lines[this.streamIndex]?.kind === "stream") {
+              this.lines.splice(this.streamIndex, 1);
+            }
+            this.streamIndex = -1;
+            this.streamCount = 0;
+            this.log(
+              "err",
+              "[ERROR] API 输出被截断（模型思考过程耗尽 max_tokens / 正文没有产出）。已自动调大生成上限到 16384，请重试同一条指令。",
+            );
+            toast.push("检测到 API 输出截断，已调大 max_tokens，请重试", 4000);
+            return;
+          }
+
           // —— 意图识别拦截：没有代码块 = 闲聊 / 知识问答 ——
           // 只在终端展示文字回复，绝不建目录、绝不 write_code、绝不 build.start()
           const isChat = r.kind === "chat" || !r.code.trim();
           if (isChat) {
+            // 截断补要轮却仍拿不到代码块：不能当闲聊悄悄结束，必须明确报错
+            if (truncRetry > 0) {
+              if (this.streamIndex >= 0 && this.lines[this.streamIndex]?.kind === "stream") {
+                this.lines.splice(this.streamIndex, 1);
+              }
+              this.streamIndex = -1;
+              this.streamCount = 0;
+              this.log("err", "[ERROR] 补要完整代码失败：模型仍未返回代码块，流水线中止");
+              toast.push("代码被截断且补要失败，请重试或换用输出上限更高的模型", 5000);
+              return;
+            }
             const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
             // 网关没走 SSE（一次性返回 JSON）时做视觉打字，保持终端有反馈
             if (this.streamCount === 0) await this.streamCode(reply);
@@ -326,15 +404,48 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("err", `清理旧源码失败：${errMsg(e)}`);
           }
           this.log("sys", `[FS] 写入 ${skills.language} 源码…`);
+          let writeErr = "";
           try {
             const w = await api.writeCode(root, code, skills.language);
             if (!w.entryPath || !w.files?.length) {
-              this.log("err", "写入失败：后端未返回任何源码文件");
-              return;
+              writeErr = "后端未返回任何源码文件";
             }
           } catch (e) {
-            this.log("err", `写入失败：${errMsg(e)}`);
+            writeErr = errMsg(e);
+          }
+          if (writeErr) {
+            // 安检机拒绝写盘的唯一可自愈原因：模型输出被截断（大括号不配平）。
+            // 不直接判失败，而是把断点原样顶回网关，要求重新输出完整代码。
+            if (TRUNC_WRITE_RE.test(writeErr) && truncRetry < MAX_TRUNC_RETRY) {
+              truncRetry += 1;
+              this.log(
+                "warn",
+                `[WARN] 检测到代码输出被截断（右大括号不配平），已自动要求 API 重新输出完整代码（第 ${truncRetry}/${MAX_TRUNC_RETRY} 次）…`,
+              );
+              prompt = [
+                CONSTRAINT,
+                MODEL_FALLBACK_RULE,
+                ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
+                requirement.promptBlock,
+                `【原始需求】${req}`,
+                `【上一次输出被截断】结尾片段如下（正是断在这里）：`,
+                "```",
+                code.slice(-1200),
+                "```",
+                "【问题】你刚才输出的代码在结尾被截断了，右大括号没有配平，平台安检机拒绝写入。",
+                "请立刻重新输出【完整】代码块：必须包含所有函数、结构体与命名空间的收尾大括号；",
+                "不得省略任何已有功能，不得只给片段，不得用注释或省略号代替代码。",
+              ].join("\n");
+              continue;
+            }
+            this.log("err", `写入失败：${writeErr}`);
+            if (TRUNC_WRITE_RE.test(writeErr)) {
+              toast.push("代码连续被截断，已自动重试仍失败，请重试或换用输出上限更高的模型", 5000);
+            }
             return;
+          }
+          if (truncRetry > 0) {
+            this.log("ok", `[SYS] 截断自愈成功：第 ${truncRetry} 次补要后代码完整并通过安检，继续编译`);
           }
           preview.set(code, round === 0 ? "开发者模式" : `开发者修复 ${round}`);
 
@@ -354,6 +465,7 @@ export const useDevmodeStore = defineStore("devmode", {
             }
             prompt = [
               CONSTRAINT,
+              ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
               `【原始需求】${req}`,
               `【上一次生成的代码】`,
               "```",
@@ -363,6 +475,7 @@ export const useDevmodeStore = defineStore("devmode", {
               gateErr,
               "请根据上述报错修复代码，输出完整可编译源码。",
             ].join("\n");
+            round += 1;
             continue;
           }
           if (gate.checked > 0) {
@@ -394,6 +507,7 @@ export const useDevmodeStore = defineStore("devmode", {
           // 4) 报错 + 上一版代码原样回传网关，要求输出完整修复版
           prompt = [
             CONSTRAINT,
+            ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
             `【原始需求】${req}`,
             `【上一次生成的代码】`,
             "```",
@@ -403,6 +517,7 @@ export const useDevmodeStore = defineStore("devmode", {
             err,
             "请根据上述报错修复代码，输出完整可编译源码。",
           ].join("\n");
+          round += 1;
         }
       } catch (e) {
         const m = errMsg(e);

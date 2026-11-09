@@ -1,0 +1,69 @@
+{
+  "version": "5.1.0",
+  "agents": {
+    "orchestrator_agent": {
+      "id": "orchestrator_agent",
+      "name": "总控调度 Agent",
+      "role": "所有任务的唯一入口：最高优先级分类（闲聊 / 普通代码 / 带 UI / 超纲），派发需求分析、技能挂载、环境部署，并作为熔断与自愈的唯一仲裁者",
+      "subordinates": [
+        "requirement_analyst",
+        "skill_agent",
+        "dep_fetch",
+        "executor_agent",
+        "guardian_agent",
+        "healer_agent",
+        "memory_agent"
+      ],
+      "taskKinds": ["chat", "code", "ui", "heavy"],
+      "actions": ["dispatch", "classify", "arbitrate", "note"]
+    },
+    "skill_agent": {
+      "id": "skill_agent",
+      "name": "技能调度 Agent",
+      "role": "按需求语义为任务匹配最合适的技能：加权计分（数据大屏 > Qt > 网页/手机端 ≈ Python > 窗口/界面），不再按关键词顺序抢跑；用户手动锁定的技能优先",
+      "builtins": [
+        "bigdata_dashboard",
+        "kid_game_ui",
+        "mobile_web",
+        "cpp_qt",
+        "cpp_gui",
+        "cpp_console",
+        "python",
+        "cpp_console_utf8",
+        "cpp_gui_beautifier"
+      ],
+      "actions": ["pickSkill", "applyAuto"]
+    },
+    "guardian_agent": {
+      "id": "guardian_agent",
+      "name": "系统守护者",
+      "role": "全局熔断与安全审查：监控死循环、拦截危险技能包、唤醒自举修复",
+      "triggers": {
+        "timeoutMs": 180000,
+        "repeatErrorTimes": 2,
+        "dangerousExt": [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".dll", ".scr"]
+      },
+      "actions": ["trip", "auditSkillPack", "blockedSkillPack", "wakeHealer"]
+    },
+    "healer_agent": {
+      "id": "healer_agent",
+      "name": "自举修复专家",
+      "role": "平台核心代码受损时读取源码、生成补丁、重新编译并应用更新",
+      "coreFiles": [
+        "app/src/stores/agent.ts",
+        "app/src-tauri/tauri.conf.json",
+        "app/src-tauri/src/lib.rs"
+      ],
+      "actions": ["readSource", "generatePatch", "applyPatch", "rebuild", "applyUpdate"]
+    },
+    "memory_agent": {
+      "id": "memory_agent",
+      "name": "记忆管理 Agent",
+      "role": "长期记忆的沉淀、唤醒与修剪：环境经验 / 用户偏好 / 踩坑修复，防止 AI 失忆",
+      "stores": ["env_memory.json", "user_prefs.json", "error_fixes.json"],
+      "cap": 500,
+      "compactDays": 7,
+      "actions": ["load", "rememberEnv", "rememberPref", "rememberFix", "compact"]
+    }
+  }
+}

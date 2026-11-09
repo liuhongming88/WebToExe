@@ -3,7 +3,7 @@
 // 点击后直接把预设 Prompt 走与语音相同的链路发送给网页 AI。
 // 配置持久化在 localStorage，不涉及任何后端调用。
 import { defineStore } from "pinia";
-import { useAgentStore } from "./agent";
+import { useOrchestratorStore } from "./orchestrator";
 import { useToastStore } from "./toast";
 
 export interface MacroShortcut {
@@ -69,9 +69,9 @@ export const useMacrosStore = defineStore("macros", {
     },
     /** 点击快捷指令：直接发送预设 Prompt（与语音输入同一条发送链路） */
     async apply(m: MacroShortcut): Promise<boolean> {
-      const agent = useAgentStore();
+      const orchestrator = useOrchestratorStore();
       const toast = useToastStore();
-      const ok = await agent.routeAndSend(m.prompt);
+      const ok = await orchestrator.dispatch(m.prompt);
       toast.push(ok ? `已发送预设指令：${m.label}` : `预设指令发送失败：${m.label}`);
       return ok;
     },

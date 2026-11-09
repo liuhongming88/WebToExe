@@ -13,6 +13,28 @@ export function errMsg(e: unknown): string {
   return String(e);
 }
 
+/** Tauri JS bridge 是否已就绪（dev 模式 HMR / 首帧加载期间可能未注入） */
+export function isTauriReady(): boolean {
+  try {
+    // Tauri v2 在 window 上挂 __TAURI_INTERNALS__（dev 模式首帧前可能不存在）
+    const w = window as unknown as Record<string, unknown>;
+    return typeof w.__TAURI_INTERNALS__ !== "undefined";
+  } catch {
+    return false;
+  }
+}
+
+/** 安全版 invoke：Tauri 未就绪时返回 null 而不是抛出 "Cannot read properties of undefined"。
+ *  只有首帧/热重载期间需要它，正常流程仍然直接用强类型的 `invoke()`。 */
+export async function invokeSafe<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
+  if (!isTauriReady()) return null;
+  try {
+    return await invoke<T>(cmd, args ?? {});
+  } catch {
+    return null;
+  }
+}
+
 /** 网页站点元信息（来自 src-tauri/resources/adapters.json） */
 export interface WebSiteInfo {
   id: string;
@@ -160,6 +182,18 @@ export interface SyntaxReport {
   duration_ms: number;
   /** 实际检查的文件数；0 = 工具链不可用/无源码，门禁未跑（放行） */
   checked: number;
+}
+
+/** M3-1 yield：一次增量拉取的输出片（stream=stdout/stderr，line=单行） */
+export interface BuildOutputLine {
+  stream: string;
+  line: string;
+}
+/** M3-1 yield：getBuildOutput 的返回（nextOffset 供下次传回，alive=false 表示构建已结束） */
+export interface BuildOutputSlice {
+  lines: BuildOutputLine[];
+  nextOffset: number;
+  alive: boolean;
 }
 
 /** 项目历史源码（用于增量开发时注入上下文） */
@@ -455,6 +489,12 @@ export const api = {
   prepareProjectSrc: (root: string, language: string) =>
     invoke<number>("prepare_project_src", { root, language }),
   cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
+  /**
+   * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
+   * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。
+   */
+  getBuildOutput: (buildId: string, offset: number) =>
+    invoke<BuildOutputSlice>("get_build_output", { buildId, offset }),
   /** 安卓 APK 打包环境是否可用（内置壳模板可释放即 true；false 时 H5 降级为 Windows Web 桌面应用） */
   apkReady: () => invoke<boolean>("apk_ready"),
   openOutputDir: (path: string) => invoke<{ ok: boolean }>("open_output_dir", { path }),
@@ -662,6 +702,28 @@ export const api = {
    */
   setRuntimeIcon: (mode: "kid" | "pro" | "dev") =>
     invoke<{ ok: boolean }>("set_app_runtime_icon", { mode }),
+  /** 选择一张 PNG 作为应用图标：转多尺寸 ICO 写入 <root>/assets/app.ico，下次构建自动注入 exe。
+   *  返回 null = 用户取消；ok=false + error = 选图后处理失败。 */
+  pickAppIcon: (root: string) =>
+    invoke<{
+      ok: boolean;
+      icoPath: string | null;
+      bytes: number;
+      sizes: number[];
+      canceled: boolean;
+      error: string | null;
+    } | null>("pick_app_icon", { root }),
+  /** 选择一张 PNG 作为 Web 桌面应用的启动屏：校验后写入 <root>/assets/splash.png，
+   *  下次 H5→exe 构建以 RCDATA 内嵌，启动器先显示再拉起浏览器。
+   *  返回 null = 用户取消；ok=false + error = 选图后处理失败。 */
+  pickAppSplash: (root: string) =>
+    invoke<{
+      ok: boolean;
+      pngPath: string | null;
+      bytes: number;
+      canceled: boolean;
+      error: string | null;
+    } | null>("pick_app_splash", { root }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
@@ -683,7 +745,67 @@ export const api = {
     invoke<BootstrapSourceFile[]>("bootstrap_read_files", { root, paths }),
   /** 把修复 Prompt 发给副大脑，返回原始 Markdown（含 ```rust/ts 文件名 代码块） */
   bootstrapAskAi: (prompt: string) => invoke<string>("bootstrap_ask_ai", { prompt }),
+  /** 环境自治部署：授权后端下载并部署缺失依赖/大模型（进度经 env://install-progress 事件回传）。
+   *  ok=false + error = 下载/部署失败；canceled=true = 用户中途取消；降级走 close，不触发本命令。 */
+  installMissingEnv: (libName: string) =>
+    invoke<{ ok: boolean; libName: string; error?: string; canceled?: boolean }>(
+      "install_missing_env",
+      { libName },
+    ),
+  /** 环境自治部署：为 Whisper 等大模型选择本地模型文件（.bin / .gguf / .onnx / .pt 等）。
+   *  返回 null = 用户取消；ok=false + error = 选择后处理失败。 */
+  pickModelFile: (libName?: string) =>
+    invoke<{
+      ok: boolean;
+      path: string | null;
+      name: string | null;
+      bytes: number;
+      canceled: boolean;
+      error: string | null;
+    } | null>("pick_model_file", { libName: libName ?? null }),
+  /** 记忆管理 Agent：读取三本长期记忆库（env / prefs / fixes） */
+  memoryLoad: () => invoke<MemoryBundle>("memory_load"),
+  /** 记忆管理 Agent：记录一条环境经验（已部署的第三方库 → 路径），返回当前条数 */
+  memoryRememberEnv: (lib: string, path: string, project: string) =>
+    invoke<number>("memory_remember_env", { lib, path, project }),
+  /** 记忆管理 Agent：记录一条用户偏好，返回当前条数 */
+  memoryRememberPref: (key: string, value: string) =>
+    invoke<number>("memory_remember_pref", { key, value }),
+  /** 记忆管理 Agent：记录一条「报错 → 解决方案」，返回当前条数 */
+  memoryRememberFix: (error: string, fix: string) =>
+    invoke<number>("memory_remember_fix", { error, fix }),
+  /** 记忆管理 Agent：扫描项目内已部署的库目录并沉淀成环境经验，返回新增条数 */
+  memoryCaptureEnv: (root: string) => invoke<number>("memory_capture_env", { root }),
 };
+
+/** 环境经验：某个第三方库部署在哪个目录 */
+export interface EnvMemory {
+  lib: string;
+  path: string;
+  project: string;
+  ts: number;
+}
+
+/** 用户偏好：键值对（UI 风格 / 语言 / 参数等） */
+export interface PrefMemory {
+  key: string;
+  value: string;
+  ts: number;
+}
+
+/** 踩坑修复：报错特征 → 生效的修复要点 */
+export interface FixMemory {
+  error: string;
+  fix: string;
+  ts: number;
+}
+
+/** 三本长期记忆库快照 */
+export interface MemoryBundle {
+  env: EnvMemory[];
+  prefs: PrefMemory[];
+  fixes: FixMemory[];
+}
 
 /**
  * 汇总「当前项目 + 最近项目」dist/ 下的全部产物。
