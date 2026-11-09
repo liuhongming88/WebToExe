@@ -521,6 +521,29 @@ pub async fn cancel_build(
     }
 }
 
+/// M3-1 yield 构建会话：按 offset 增量拉取构建输出。
+///
+/// `get_build_output({ buildId, offset }) -> { lines, nextOffset, alive }`
+/// - `offset`：调用方已看到的行数（首次传 0）；返回 `nextOffset` 供下次使用
+/// - `alive`：构建是否仍存活（true=可继续拉；false=已结束）
+/// - 回退开关 `build_yield_enabled=false` 时返回空增量（事件推送模型照常）
+#[tauri::command]
+pub async fn get_build_output(
+    state: tauri::State<'_, AppState>,
+    build_id: String,
+    offset: usize,
+) -> Result<crate::builder::yield_io::BuildOutputSlice, AppError> {
+    // 格式校验（与 start_build 一致），避免脏值进入 store
+    if build_id.len() > 64
+        || !build_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::internal().with_detail("buildId 格式非法"));
+    }
+    Ok(state.build_output.pull(&build_id, offset))
+}
+
 /// open_output_dir({ path }) -> { ok }
 #[tauri::command]
 pub async fn open_output_dir(path: String) -> Result<SimpleOk, AppError> {

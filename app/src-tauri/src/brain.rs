@@ -20,6 +20,12 @@ pub const LOCAL_PLACEHOLDER_KEY: &str = "sk-not-needed";
 // ---------- 内置免费池（free-pool）：免 Key · 免配置 · 自动降级 ----------
 /// 激活 Provider 的 model/id 为这个值、且没有填写地址时，走免费池逻辑（不读 base_url/api_key）。
 pub const FREE_POOL_MARKER: &str = "free-pool";
+
+/// 代码生成的 max_tokens 强制下限（全能编译引擎·输出保底）。
+/// 推理型模型（DeepSeek-R1 等）内部思考会吃掉大量 token，若 max_tokens 太小，
+/// 正文刚开头就触发 finish_reason=length，导致「API 返回空 / 输出被截断」。
+/// 统一提到 16384，给正文留足余量；chat_stream 内部再做 8192 硬性兜底。
+pub const MAX_TOKENS_GENERATION: u32 = 16384;
 /// 首选：Pollinations 免 Key 网关（OpenAI 兼容路径）。
 const FREE_POLL_URL: &str = "https://text.pollinations.ai/openai";
 const FREE_POLL_MODEL: &str = "openai-fast";
@@ -957,6 +963,7 @@ pub async fn chat_stream<F>(
     max_tokens: u32,
     stage: Option<&str>,
     mut on_delta: F,
+    on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<String, AppError>
 where
     F: FnMut(&str) + Send,
@@ -966,6 +973,9 @@ where
         on_delta(&text);
         return Ok(text);
     }
+    // 硬性兜底（强制）：生成请求的 max_tokens 绝不低于 8192，
+    // 防止 DeepSeek-R1 等推理模型「思考耗尽预算 → 正文空 → 输出截断」。
+    let max_tokens = max_tokens.max(8192);
     // 并发锁：与 chat 共用，避免本地网关被并发打爆
     let _permit = CHAT_GATE.acquire().await;
     let endpoint = format!("{}/chat/completions", resolve_base(cfg));
@@ -1060,21 +1070,49 @@ where
         use futures_util::StreamExt;
         let mut out = String::new();
         let mut buf = String::new();
+        let mut interrupted: Option<String> = None;
         let mut stream = resp.bytes_stream();
         while let Some(item) = stream.next().await {
-            let bytes = item.map_err(|e| {
-                AppError::new("BRAIN_UNAVAILABLE", format!("流式响应中断（{endpoint}）"))
-                    .with_detail(e.to_string())
-            })?;
-            buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(pos) = buf.find('\n') {
-                let line = buf[..pos].trim_end_matches('\r').to_string();
-                buf.drain(..=pos);
-                consume_sse_line(&line, &mut out, &mut on_delta);
+            match item {
+                Ok(bytes) => {
+                    buf.push_str(&String::from_utf8_lossy(&bytes));
+                    while let Some(pos) = buf.find('\n') {
+                        let line = buf[..pos].trim_end_matches('\r').to_string();
+                        buf.drain(..=pos);
+                        consume_sse_line(&line, &mut out, &mut on_delta);
+                    }
+                }
+                // 流被网关/网络掐断：先记下来，已收到的内容不丢
+                Err(e) => {
+                    interrupted = Some(if e.is_timeout() {
+                        format!("读取超时：{e}")
+                    } else {
+                        e.to_string()
+                    });
+                    break;
+                }
             }
         }
         if !buf.trim().is_empty() {
             consume_sse_line(buf.trim(), &mut out, &mut on_delta);
+        }
+        // 断流兜底：已经收到闭合代码块就强行收工，交给调用方提取代码去编译
+        if let Some(detail) = interrupted {
+            if has_closed_code_block(&out) {
+                let msg = "[WARN] API 流意外断开，已强制提取前段生成的代码并尝试编译。";
+                diag(&format!(
+                    "[brain] 流式中断但已收到闭合代码块（{} B）：{detail}",
+                    out.len()
+                ));
+                on_warn(msg);
+                return Ok(out);
+            }
+            diag(&format!("[brain] 流式响应中断且无完整代码块：{detail}"));
+            return Err(AppError::new(
+                "BRAIN_STREAM_INTERRUPTED",
+                format!("网关流式响应中断（{endpoint}）"),
+            )
+            .with_detail(detail));
         }
         diag(&format!("[brain] stream done {} B", out.len()));
         if out.trim().is_empty() {
@@ -1112,6 +1150,14 @@ where
     }
     on_delta(&content);
     Ok(content)
+}
+
+/// 文本里是否已经包含「闭合」的代码块（成对的 ``` 围栏）。
+fn has_closed_code_block(text: &str) -> bool {
+    let Some(start) = text.find("```") else {
+        return false;
+    };
+    text[start + 3..].contains("```")
 }
 
 /// 解析一行 SSE `data:`：兼容 `choices[0].delta.content` / `message.content` / `text`。
@@ -1199,6 +1245,9 @@ const CODE_SYSTEM: &str = "你是 C++17 代码生成器。请根据用户需求�
 要求：1) 默认只输出一个 ```cpp 代码块；如果需求明确要求多个文件（例如 main.cpp + math_utils.h + math_utils.cpp），\
 则每个文件各输出一个 ```cpp 代码块，并在每个代码块内部第一行必须写 // filename=src/文件名.cpp（头文件写 .h），\
 平台靠这一行分文件落盘，漏写就会被当成 main.cpp 覆盖掉；不要输出其他语言代码块或多余解释；\
+【输出顺序铁律】为防止输出被截断，请【先直接输出完整可编译的代码块】，代码块全部完成后再写任何解释说明；\
+严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文若被截断会导致空返回，平台无法落盘）；\
+代码块内不得夹带与编译无关的说明文字；\
 2) 代码需要输出中文时，在 main 第一行调用 system(\"chcp 65001 > nul\"); 并 #include <windows.h> 与 <cstdlib>；\
 3) 不要用 std::wcout / std::wstring；\
 4) 交互输入只用 std::cin，读取前先打印提示语，读到 EOF 时退出循环，不得空转刷屏；\
@@ -1287,6 +1336,7 @@ pub async fn generate_dev_code<F, G>(
     stage: Option<&str>,
     mut on_delta: F,
     mut on_fallback: G,
+    on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<ApiGenerateOutcome, AppError>
 where
     F: FnMut(&str) + Send,
@@ -1316,9 +1366,43 @@ where
     let system = system.as_str();
 
     // —— 第一优先级：用户当前选中的通道（严格 OpenAI Chat Completions + stream:true）——
-    let (text, model, note) = match chat_stream(&cfg, system, req, 8000, stage, &mut on_delta).await {
+    // 流式中断容错：若断流前已收到闭合代码块，chat_stream 直接返回前段内容；
+    // 连一个完整代码块都没有时才自动重试，最多 2 次（共 3 次尝试）。
+    const MAX_STREAM_RETRIES: u32 = 2;
+    let mut attempt: u32 = 0;
+    let primary = loop {
+        match chat_stream(
+            &cfg,
+            system,
+            req,
+            MAX_TOKENS_GENERATION,
+            stage,
+            &mut on_delta,
+            &mut *on_warn,
+        )
+        .await
+        {
+            Ok(t) => break Ok(t),
+            Err(e) if e.code == "BRAIN_STREAM_INTERRUPTED" && attempt < MAX_STREAM_RETRIES => {
+                attempt += 1;
+                on_warn(&format!(
+                    "[WARN] API 流意外断开，正在自动重试（{attempt}/{MAX_STREAM_RETRIES}）…"
+                ));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let (text, model, note) = match primary {
         Ok(t) => (t, cfg.model.clone(), None),
         Err(e) => {
+            // 重试仍拿不到任何完整代码块：给出明确提示，不再降级（多半是本地网关/网络问题）
+            if e.code == "BRAIN_STREAM_INTERRUPTED" {
+                return Err(AppError::new(
+                    "BRAIN_STREAM_INTERRUPTED",
+                    "❌ 网关流式响应持续中断，请检查本地 8787 服务或网络。",
+                )
+                .with_detail(e.detail.unwrap_or_default()));
+            }
             // 只有「通道不可用」才静默降级；配置错误 / 需求为空等直接返回
             if !is_channel_failure(&e) {
                 return Err(e);
@@ -1329,7 +1413,7 @@ where
             ));
             on_fallback("备用 API 通道");
             // —— 第二 / 第三优先级：其它 Provider → 内置免费池 ——
-            match dev_fallback_generate(&cfg, system, req, stage, &mut on_delta).await {
+            match dev_fallback_generate(&cfg, system, req, stage, &mut on_delta, on_warn).await {
                 Some((t, m, channel)) => (t, m, Some(format!("auto-fallback:{channel}"))),
                 // 全部通道都失败：仍返回主通道的原始错误，交给前端统一提示
                 None => return Err(e),
@@ -1454,13 +1538,14 @@ async fn dev_fallback_generate<F>(
     req: &str,
     stage: Option<&str>,
     on_delta: &mut F,
+    on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Option<(String, String, String)>
 where
     F: FnMut(&str) + Send,
 {
     // 第二优先级：设置页里配置的其它 Provider
     for (label, ch) in dev_fallback_channels(cfg) {
-        match chat_stream(&ch, system, req, 8000, stage, &mut *on_delta).await {
+        match chat_stream(&ch, system, req, MAX_TOKENS_GENERATION, stage, &mut *on_delta, &mut *on_warn).await {
             Ok(text) if !text.trim().is_empty() => {
                 // 有回复就算降级成功：是代码还是闲聊由调用方（extract_dev_code）再判断
                 diag(&format!("[brain] dev 降级成功 -> {label}"));
@@ -1475,7 +1560,17 @@ where
     }
     // 第三优先级：硬编码免费池（Pollinations → OVH）
     let free = free_pool_config();
-    match chat_stream(&free, system, req, 8000, stage, &mut *on_delta).await {
+    match chat_stream(
+        &free,
+        system,
+        req,
+        MAX_TOKENS_GENERATION,
+        stage,
+        &mut *on_delta,
+        &mut *on_warn,
+    )
+    .await
+    {
         Ok(text) if !text.trim().is_empty() => {
             diag("[brain] dev 降级成功 -> 内置免费池");
             Some((text, FREE_POOL_MARKER.to_string(), "内置免费池".to_string()))
@@ -1502,6 +1597,7 @@ const DEV_SYSTEM_CPP: &str = "你是资深 C++17 程序员，为 Windows 11 + Mi
 若用户明确要求拆成多个文件，则每个文件一个 ```cpp 代码块，块内第一行写 // filename=src/xxx.cpp（头文件 .h），\
 平台会按标注分文件落盘并一起编译。\
 【输出】当用户明确要求写代码时，只输出一个 ```cpp 代码块，代码必须是完整程序（含 #include 与 main），不要解释、不要分步说明。\
+【输出顺序铁律】先直接输出完整代码块，代码块完成后才能写解释；严禁在代码块出现之前长篇大论（模型思考会占用 max_tokens，正文被截断会导致空返回）。\
 如果是闲聊 / 问候 / 知识问答，直接用中文纯文本回答，不要输出任何代码块。\
 【中文】需要输出中文时在 main 第一行调用 SetConsoleOutputCP(65001); 并 #include <windows.h>；不要用 std::wcout / std::wstring。\
 【控制台游戏视觉】用户要求写控制台游戏（贪吃蛇 / 俄罗斯方块 / 扫雷 / 2048 / 推箱子等）或任何键盘交互式控制台程序时：\
@@ -1516,12 +1612,14 @@ Win32 GUI 程序：必须有标准的 while (GetMessage(...)) 消息循环并调
 const DEV_SYSTEM_PY: &str = "你是资深 Python 程序员，为 Windows + PyInstaller 打包环境生成可运行源码。\
 【铁律】只使用 Python 标准库（含 tkinter / turtle），禁止任何 pip 第三方库。\
 【输出】当用户明确要求写代码时，只输出一个 ```python 代码块，必须是完整可运行的单文件程序（含入口逻辑），不要解释。\
+【输出顺序铁律】先直接输出完整代码块，代码块完成后才能写解释；严禁在代码块出现之前长篇大论（思考会占用 max_tokens，正文被截断会导致空返回）。\
 如果是闲聊 / 知识问答，直接用中文纯文本回答，不要输出代码块。\
 【编码】源码统一 UTF-8，不要依赖外部素材文件。";
 
 const DEV_SYSTEM_HTML: &str = "你是资深前端工程师，生成单文件 HTML5 应用。\
 【铁律】纯 HTML + CSS + 原生 JavaScript，禁止 npm、构建工具与外部 CDN 依赖，所有样式与脚本内联。\
 【输出】当用户明确要求写页面 / 写代码时，只输出一个 ```html 代码块，必须是完整单文件（含 <!DOCTYPE html>），不要解释。\
+【输出顺序铁律】先直接输出完整代码块，代码块完成后才能写解释；严禁在代码块出现之前长篇大论（思考会占用 max_tokens，正文被截断会导致空返回）。\
 如果是闲聊 / 知识问答，直接用中文纯文本回答，不要输出代码块。\
 【体验】移动端 H5 与桌面浏览器都要可用，中文界面。";
 
@@ -2619,6 +2717,15 @@ fn clip_tail_chars(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    /// 断流兜底判定：只有成对的 ``` 才算「已收到完整代码块」。
+    #[test]
+    fn closed_code_block_detection() {
+        assert!(!has_closed_code_block("没有代码"));
+        assert!(!has_closed_code_block("```cpp\nint main() { return 0; }"));
+        assert!(has_closed_code_block("```cpp\nint main() { return 0; }\n```"));
+        assert!(has_closed_code_block("说明\n```py\nprint(1)\n```\n结尾"));
+    }
+
     /// 防注入包裹：非空输出首尾闭合 + 数据声明；空输出返回空串。
     #[test]
     fn wrap_compiler_output_guards_injection() {
@@ -2679,9 +2786,15 @@ mod tests {
         cfg.api_key = "sk-dsh-test".to_string();
         cfg.timeout_ms = 5000;
         let mut deltas: Vec<String> = Vec::new();
-        let text = chat_stream(&cfg, "sys", "hi", 16, Some("repair"), |d: &str| {
-            deltas.push(d.to_string())
-        })
+        let text = chat_stream(
+            &cfg,
+            "sys",
+            "hi",
+            16,
+            Some("repair"),
+            |d: &str| deltas.push(d.to_string()),
+            &mut |_: &str| {},
+        )
         .await
         .unwrap();
         assert_eq!(text, "hello");

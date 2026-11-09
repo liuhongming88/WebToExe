@@ -244,5 +244,5 @@ pub async fn bootstrap_ask_ai(prompt: String) -> Result<String, AppError> {
         return Err(AppError::new("BOOTSTRAP_EMPTY_PROMPT", "Prompt 为空"));
     }
     let cfg = pick_brain_config();
-    crate::brain::chat(&cfg, BOOTSTRAP_SYSTEM, &prompt, 8000).await
+    crate::brain::chat(&cfg, BOOTSTRAP_SYSTEM, &prompt, crate::brain::MAX_TOKENS_GENERATION).await
 }

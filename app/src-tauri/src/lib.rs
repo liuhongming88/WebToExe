@@ -9,6 +9,7 @@ mod error;
 mod events;
 mod exe_analysis;
 mod ext_env;
+mod memory;
 mod model_stats;
 mod publish;
 mod security;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub adapters: web_sites::Adapters,
     pub installs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub builds: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// M3-1 yield 构建会话：增量输出拉取 store（build_id → 环形输出缓存）
+    pub build_output: builder::yield_io::BuildOutputStore,
 }
 
 pub fn run() {
@@ -50,6 +53,7 @@ pub fn run() {
             adapters,
             installs: Mutex::new(HashMap::new()),
             builds: Mutex::new(HashMap::new()),
+            build_output: builder::yield_io::BuildOutputStore::new(),
         })
         // 后台剪贴板高频轮询已移除：改为用户点「从剪贴板读取」时按需读取（read_clipboard_code），
         // 避免无意义的轮询日志刷屏。
@@ -82,6 +86,8 @@ pub fn run() {
             commands::project::restore_code_history,
             commands::project::get_recent_projects,
             commands::project::record_project_open,
+            commands::icon::pick_app_icon,
+            commands::icon::pick_app_splash,
             commands::toolchain::get_toolchain_status,
             commands::toolchain::install_toolchain,
             commands::toolchain::cancel_toolchain_install,
@@ -89,6 +95,7 @@ pub fn run() {
             commands::build::start_build,
             commands::build::prepare_project_src,
             commands::build::cancel_build,
+            commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,
             commands::build::list_artifacts,
@@ -155,6 +162,13 @@ pub fn run() {
             bootstrap::bootstrap_rollback,
             bootstrap::bootstrap_read_files,
             bootstrap::bootstrap_ask_ai,
+            commands::env::install_missing_env,
+            commands::env::pick_model_file,
+            memory::memory_load,
+            memory::memory_remember_env,
+            memory::memory_remember_pref,
+            memory::memory_remember_fix,
+            memory::memory_capture_env,
         ])
         // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
         .on_page_load(|webview, payload| {

@@ -4,8 +4,10 @@ pub mod apk;
 pub mod apk_sign;
 pub mod audit;
 pub mod cpp17;
+pub mod dep_fetch;
 pub mod python;
 pub mod web_exe;
+pub mod yield_io;
 
 pub use cpp17::{BuildDone, Cpp17Builder};
 pub use python::PythonBuilder;

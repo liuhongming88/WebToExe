@@ -3,9 +3,16 @@
 // 编译时把 index.html 以 RCDATA 资源（名称 APP_HTML）嵌进 exe；
 // 运行时释放到 exe 同目录，再用 Edge 的「应用窗口」打开（无地址栏，像个独立桌面程序）。
 // 机器上没有 Edge 时交给系统默认浏览器。整个程序只依赖 shell32，不需要 WebView2 SDK。
+//
+// 启动屏：assets/splash.png 存在时以 RCDATA（名称 APP_SPLASH）一并内嵌，
+// 启动器先居中显示启动屏约 1.2 秒（GDI+ 渲染 PNG），再拉起浏览器，
+// 避免双击后到页面出现前的空白等待。未配置启动屏时静默跳过。
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <objbase.h>    // IStream（CreateStreamOnHGlobal）
+#include <propidl.h>    // PROPID（gdiplus 头依赖）
+#include <gdiplus.h>
 #include <cstdio>
 #include <string>
 
@@ -23,6 +30,42 @@ static bool release_html(const wchar_t* path) {
     return true;
 }
 
+// 释放本地化的 CDN 资源：assets.txt 每行「资源名|文件名」，写到 exe 同目录 assets/
+// 这样 index.html 里的 ./assets/xxx.js 才能在内嵌 exe 运行时找到实体文件。
+static void release_assets(const std::wstring& dir) {
+    HRSRC man = FindResourceW(NULL, L"APP_ASSETS", RT_RCDATA);
+    if (!man) return;
+    DWORD size = SizeofResource(NULL, man);
+    const char* data = (const char*)LockResource(LoadResource(NULL, man));
+    if (!data || size == 0) return;
+    std::wstring assets_dir = dir + L"\\assets";
+    CreateDirectoryW(assets_dir.c_str(), NULL);
+    std::string text(data, size);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = (nl == std::string::npos) ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t bar = line.find('|');
+        if (bar == std::string::npos) continue;
+        std::string res_name = line.substr(0, bar);
+        std::string file_name = line.substr(bar + 1);
+        if (res_name.empty() || file_name.empty()) continue;
+        std::wstring wres(res_name.begin(), res_name.end());
+        HRSRC res = FindResourceW(NULL, wres.c_str(), RT_RCDATA);
+        if (!res) continue;
+        DWORD n = SizeofResource(NULL, res);
+        const void* blob = LockResource(LoadResource(NULL, res));
+        if (!blob || n == 0) continue;
+        std::wstring out = assets_dir + L"\\" + std::wstring(file_name.begin(), file_name.end());
+        FILE* f = _wfopen(out.c_str(), L"wb");
+        if (!f) continue;
+        fwrite(blob, 1, n, f);
+        fclose(f);
+    }
+}
+
 // 当前 exe 所在目录
 static std::wstring exe_dir() {
     wchar_t buf[MAX_PATH * 2];
@@ -32,12 +75,141 @@ static std::wstring exe_dir() {
     return (i == std::wstring::npos) ? std::wstring(L".") : s.substr(0, i);
 }
 
+// ---------- 启动屏：GDI+ 渲染内嵌 PNG，居中窗口显示约 1.2 秒 ----------
+static Gdiplus::Bitmap* g_splash_bmp = nullptr;
+
+static void paint_splash(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    if (g_splash_bmp && g_splash_bmp->GetLastStatus() == Gdiplus::Ok) {
+        int iw = (int)g_splash_bmp->GetWidth();
+        int ih = (int)g_splash_bmp->GetHeight();
+        // 保持宽高比缩放到窗口内居中，不拉伸
+        double scale = (double)std::min(cw, ch) / (double)std::max(iw, ih);
+        int w = (int)(iw * scale), h = (int)(ih * scale);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        Gdiplus::Graphics g(dc);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.DrawImage(g_splash_bmp, (cw - w) / 2, (ch - h) / 2, w, h);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+static LRESULT CALLBACK splash_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_PAINT:
+            paint_splash(hwnd);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1; // 不擦背景，避免闪烁
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// 显示启动屏。返回后调用方继续拉起浏览器。无资源则立即返回。
+static void show_splash(ULONG_PTR gdiplus_token, int duration_ms) {
+    HRSRC res = FindResourceW(NULL, L"APP_SPLASH", RT_RCDATA);
+    if (!res) return;
+    DWORD size = SizeofResource(NULL, res);
+    const void* data = LockResource(LoadResource(NULL, res));
+    if (!data || size == 0) return;
+
+    // 资源内存 → IStream（GDI+ 从内存解码 PNG）
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!mem) return;
+    void* dst = GlobalLock(mem);
+    if (dst) {
+        memcpy(dst, data, size);
+        GlobalUnlock(mem);
+        IStream* stream = nullptr;
+        if (SUCCEEDED(CreateStreamOnHGlobal(mem, TRUE, &stream)) && stream) {
+            Gdiplus::Bitmap* bmp = new Gdiplus::Bitmap(stream);
+            stream->Release();
+            if (bmp->GetLastStatus() == Gdiplus::Ok) {
+                g_splash_bmp = bmp;
+            } else {
+                delete bmp;
+            }
+        }
+    }
+    if (!g_splash_bmp) {
+        GlobalFree(mem);
+        return;
+    }
+
+    int iw = (int)g_splash_bmp->GetWidth();
+    int ih = (int)g_splash_bmp->GetHeight();
+    int win_w = iw + 40;  // 留边距
+    int win_h = ih + 40;
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int sh = GetSystemMetrics(SM_CYSCREEN);
+    int x = (sw - win_w) / 2;
+    int y = (sh - win_h) / 2;
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = splash_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"WebToExeSplash";
+    wc.hCursor = LoadCursorW(NULL, IDC_WAIT);
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        L"WebToExeSplash", L"", WS_POPUP,
+        x, y, win_w, win_h, NULL, NULL, wc.hInstance, NULL);
+    if (hwnd) {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        UpdateWindow(hwnd);
+        MSG msg;
+        DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < (DWORD)duration_ms) {
+            if (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                Sleep(16);
+            }
+        }
+        DestroyWindow(hwnd);
+    }
+    delete g_splash_bmp;
+    g_splash_bmp = nullptr;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
+    // 启动 GDI+（仅当存在启动屏资源时才初始化，最小化开销）
+    ULONG_PTR gdiplus_token = 0;
+    bool gdiplus_on = false;
+    {
+        HRSRC res = FindResourceW(NULL, L"APP_SPLASH", RT_RCDATA);
+        if (res) {
+            Gdiplus::GdiplusStartupInput in;
+            if (Gdiplus::GdiplusStartup(&gdiplus_token, &in, NULL) == Gdiplus::Ok) {
+                gdiplus_on = true;
+            }
+        }
+    }
+
     std::wstring dir = exe_dir();
     std::wstring page = dir + L"\\index.html";
     if (!release_html(page.c_str())) {
         MessageBoxW(NULL, L"页面资源释放失败，请重新生成程序。", L"WebToExe", MB_ICONERROR | MB_OK);
+        if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);
         return 1;
+    }
+    // 同步释放本地化的 CDN 资源（./assets/xxx.js / xxx.css）
+    release_assets(dir);
+
+    // 启动屏：显示约 1.2 秒，让双击后到页面出现之间不空白
+    if (gdiplus_on) {
+        show_splash(gdiplus_token, 1200);
     }
 
     // file:///C:/... 形式（Edge 对反斜杠不友好）
@@ -50,11 +222,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     // 优先用 Chromium 内核浏览器的「应用窗口」打开（无地址栏，像独立桌面程序）。
     // 先用 App Paths 里注册的名字（Edge / Edge Beta / Chrome 都注册过，覆盖非标准安装位置），
     // 再用常见安装路径兜底。
+    // 强制开启 DevTools（F12 被 --app 模式屏蔽时也能直接看 Console）；
+    // 设置环境变量 WTE_NO_DEVTOOLS=1 可关闭，用于正式发布。
+    bool with_devtools = true;
+    {
+        wchar_t flag[8] = {0};
+        DWORD n = GetEnvironmentVariableW(L"WTE_NO_DEVTOOLS", flag, 8);
+        if (n == 1 && flag[0] == L'1') with_devtools = false;
+    }
     std::wstring args = L"--app=\"" + url + L"\" --window-size=1120,760";
+    if (with_devtools) args += L" --auto-open-devtools-for-tabs";
     const wchar_t* by_name[] = {L"msedge.exe", L"chrome.exe"};
     for (const wchar_t* name : by_name) {
         INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", name, args.c_str(), dir.c_str(), SW_SHOWNORMAL);
-        if (r > 32) return 0;
+        if (r > 32) break;
     }
     const wchar_t* by_path[] = {
         L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -65,10 +246,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     for (const wchar_t* exe : by_path) {
         if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) continue;
         INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", exe, args.c_str(), dir.c_str(), SW_SHOWNORMAL);
-        if (r > 32) return 0;
+        if (r > 32) break;
     }
 
-    // 都没找到：用系统默认浏览器打开页面
-    ShellExecuteW(NULL, L"open", page.c_str(), NULL, dir.c_str(), SW_SHOWNORMAL);
+    if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);
     return 0;
 }

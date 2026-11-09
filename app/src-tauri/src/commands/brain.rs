@@ -172,6 +172,10 @@ pub async fn dev_generate_code(
     use tauri::Emitter;
     let stream_handle = app.clone();
     let fallback_handle = app.clone();
+    let warn_handle = app.clone();
+    let mut on_warn = move |text: &str| {
+        let _ = warn_handle.emit("dev-warn", serde_json::json!({ "text": text }));
+    };
     brain::generate_dev_code(
         &requirement,
         &language,
@@ -182,6 +186,7 @@ pub async fn dev_generate_code(
         move |label: &str| {
             let _ = fallback_handle.emit("dev-fallback", serde_json::json!({ "label": label }));
         },
+        &mut on_warn,
     )
     .await
 }

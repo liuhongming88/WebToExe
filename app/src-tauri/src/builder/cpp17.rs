@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use tauri::Manager;
 use tokio::process::Command;
 use tokio::time::{Duration, Instant};
 
@@ -283,6 +284,8 @@ impl Cpp17Builder {
                             "ts": chrono_ms(),
                         }),
                     );
+                    // 通知前端弹「环境自治部署」窗：用户授权后即可自动下载部署
+                    crate::commands::env::notify_missing_env(app, build_id, &lib);
                     return Err(AppError::new(
                         "MISSING_EXT_ENV",
                         format!("检测到代码使用了 {lib}，但当前未配置环境"),
@@ -389,6 +392,79 @@ impl Cpp17Builder {
             }
         };
 
+        // ---- 应用图标注入：assets/app.ico 存在时生成 icon.rc → windres 编译 → 链接进 exe ----
+        // 与 version.rc 同一套降级策略：失败仅记日志，绝不阻断构建。
+        // windres 设 current_dir=项目根，让 icon.rc 里的相对路径 assets\app.ico 可解析。
+        let icon_obj = match write_icon_rc(&root) {
+            Ok(Some(rc)) => {
+                let windres = gpp.with_file_name("windres.exe");
+                let obj = root.join("icon.o");
+                let r = Command::new(&windres)
+                    .arg(dunce::simplified(&rc))
+                    .arg("-o")
+                    .arg(dunce::simplified(&obj))
+                    .current_dir(dunce::simplified(&root))
+                    .env("PATH", &path_env)
+                    .output()
+                    .await;
+                match r {
+                    Ok(o) if o.status.success() && obj.exists() => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stdout",
+                                "line": "已注入应用图标（assets/app.ico → 整数资源 ID 1）",
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        Some(obj)
+                    }
+                    Ok(o) => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stderr",
+                                "line": format!("windres 编译 icon.rc 失败（忽略，不影响编译）：{}", String::from_utf8_lossy(&o.stderr).trim()),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stderr",
+                                "line": format!("windres 启动失败（忽略，不影响编译）：{e}"),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        None
+                    }
+                }
+            }
+            Ok(None) => None,
+            Err(e) => {
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!("生成 icon.rc 失败（忽略，不影响编译）：{}", e.message),
+                        "ts": chrono_ms(),
+                    }),
+                );
+                None
+            }
+        };
+
         // ---- 本地物理拦截：中文控制台程序漏了 SetConsoleOutputCP，平台直接补齐，不问 AI ----
         let patched_console = patch_console_utf8(&sources);
         if !patched_console.is_empty() {
@@ -433,6 +509,88 @@ impl Cpp17Builder {
             }),
         );
 
+        // ---- 智能重试循环（全能编译引擎）：编译失败不直接判死 ----
+        // ① undefined reference → Windows 符号→系统库映射表自动补 -l 重试（纯本地，零 AI 成本）
+        // ② fatal error: xxx.h: No such file → 依赖自寻址（bootstrap_ask_ai 要直链 → 白名单下载
+        //    → 解压到 toolchains/ → -I 注入）重试
+        // 最多 MAX_AUTO_FIX_ROUNDS 轮自愈；仍失败才按普通编译错误回传 AI 修复闭环。
+        const MAX_AUTO_FIX_ROUNDS: u32 = 3;
+        // 源码级预置：检测到 WASAPI / COM 音频代码时，首轮就带上系统导入库，
+        // 不用等 undefined reference 再补一轮（Win10+ MinGW 都已提供这些 .a）。
+        let mut extra_libs: Vec<String> = wasapi_libs_if_needed(&sources);
+        if !extra_libs.is_empty() {
+            crate::events::emit_build(
+                app,
+                build_id,
+                "log",
+                serde_json::json!({
+                    "stream": "stdout",
+                    "line": format!(
+                        "[SYS] 检测到 WASAPI/COM 音频代码，已预置系统库：{}",
+                        extra_libs.iter().map(|l| format!("-l{l}")).collect::<Vec<_>>().join(" ")
+                    ),
+                    "ts": chrono_ms(),
+                }),
+            );
+        }
+        let mut extra_includes: Vec<PathBuf> = Vec::new();
+        // 链接期编译宏（目前只有 INITGUID：让 DEFINE_GUID 在源码内实例化，
+        // 解决 MinGW 缺少 IID_IAudioClient / IID_IMMDeviceEnumerator 等符号的问题）
+        let mut extra_defines: Vec<String> = Vec::new();
+        // 已部署第三方库的 -L 目录（环境索引主动注入，首发即带，不必等 undefined reference 再补）
+        let mut extra_link_dirs: Vec<PathBuf> = Vec::new();
+        let mut resolved_headers: Vec<String> = Vec::new();
+        let mut auto_round: u32 = 0;
+        // ---- 环境索引：项目引用了「已部署第三方库」→ 首发即注入其 -I / -L / -l ----
+        // 复用 dep_fetch 的已部署库扫描（工具链缓存 %APPDATA%/WebToExe/toolchains 下含头/库的目录）。
+        // 这样 Whisper 等绿色包只要部署过，g++ 第一轮就能过，无需先编译失败再自愈。
+        {
+            let deployed_root = crate::builder::dep_fetch::toolchains_root();
+            let dep_includes = crate::builder::dep_fetch::deployed_include_dirs(&deployed_root, &sources);
+            let dep_links = crate::builder::dep_fetch::deployed_link_args(&deployed_root, &sources);
+            if !dep_includes.is_empty() || !dep_links.is_empty() {
+                for inc in dep_includes {
+                    if !extra_includes.iter().any(|x| x == &inc) {
+                        extra_includes.push(inc);
+                    }
+                }
+                for (dir, names) in dep_links {
+                    if !extra_link_dirs.iter().any(|x| x == &dir) {
+                        extra_link_dirs.push(dir);
+                    }
+                    for n in names {
+                        if !extra_libs.iter().any(|x| x == &n) {
+                            extra_libs.push(n);
+                        }
+                    }
+                }
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stdout",
+                        "line": format!(
+                            "[SYS] 环境索引命中已部署第三方库，首发注入 -I x{} / -L x{} / -l [{}]",
+                            extra_includes.len(),
+                            extra_link_dirs.len(),
+                            extra_libs.join(" ")
+                        ),
+                        "ts": chrono_ms(),
+                    }),
+                );
+            }
+        }
+        // 成功路径产物（循环外继续使用；首次赋值在循环内，初始 None 仅为消除未初始化告警）
+        #[allow(unused_assignments)]
+        let mut audit_dir_done: Option<String> = None;
+        #[allow(unused_assignments)]
+        let mut final_exit_code: Option<i32> = None;
+        // yield 增量缓冲：循环外声明 + 开启（open 已存在则复用，重试轮无缝续写）
+        let yield_store = app.state::<crate::AppState>().build_output.clone();
+        yield_store.open(build_id);
+
+        'attempt: loop {
         let mut cmd = Command::new(&gpp);
         cmd.env("PATH", &path_env);
         // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
@@ -457,6 +615,10 @@ impl Cpp17Builder {
         // 否则 main.cpp 里的 #include "math_utils.h" 直接 fatal error。
         for inc in crate::security::collect_include_dirs(&root) {
             cmd.arg("-I").arg(dunce::simplified(&inc));
+        }
+        // ② 依赖自寻址补齐的 -I（AI 绿色包解压后定位到的头文件目录）
+        for inc in &extra_includes {
+            cmd.arg("-I").arg(dunce::simplified(inc));
         }
         // 全部源文件（递归收集的结果）一次性拼进命令行：单次 g++ 调用完成编译 + 链接
         for s in &sources {
@@ -483,6 +645,10 @@ impl Cpp17Builder {
         if let Some(obj) = &ver_obj {
             cmd.arg(dunce::simplified(obj));
         }
+        // 应用图标对象（icon.rc → windres → icon.o）：注入整数资源 ID 1
+        if let Some(obj) = &icon_obj {
+            cmd.arg(dunce::simplified(obj));
+        }
         // Win32 GUI 工程：-mwindows 隐藏控制台黑框，并自动链接 user32/gdi32 等系统库
         if gui {
             cmd.arg("-mwindows");
@@ -490,6 +656,18 @@ impl Cpp17Builder {
         // MinGW 系统库：空程序不会链接，但只要代码里用了 socket/thread，
         // 不需要 AI 再额外写 -lws2_32，这里统一兜底。
         cmd.args(["-lws2_32", "-mthreads", "-lwinmm"]);
+        // 链接期宏（INITGUID 等，自愈轮生效）
+        for d in &extra_defines {
+            cmd.arg(format!("-D{d}"));
+        }
+        // ① 链接库智能补齐产物（undefined reference → -l 自动寻址，重试轮生效）
+        for l in &extra_libs {
+            cmd.arg(format!("-l{l}"));
+        }
+        // ①.5 已部署第三方库的 -L 目录（环境索引主动注入）
+        for d in &extra_link_dirs {
+            cmd.arg("-L").arg(dunce::simplified(d));
+        }
         cmd.arg("-o").arg(dunce::simplified(&out_exe));
         cmd.current_dir(dunce::simplified(&root));
         cmd.stdout(std::process::Stdio::piped());
@@ -533,6 +711,17 @@ impl Cpp17Builder {
         let first_output_ms = Arc::new(AtomicU64::new(0));
 
         // 日志泵：两路并行读，攒批 emit（每 100ms 或 20 行一条事件，防 IPC 打爆 CPU）
+        // yield_store 已在循环外声明开启，这里只把句柄 clone 进两个泵闭包。
+        let yield_so = {
+            let store = yield_store.clone();
+            let bid = build_id.to_string();
+            Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l)) as Box<dyn Fn(&str, &str) + Send + Sync>)
+        };
+        let yield_se = {
+            let store = yield_store.clone();
+            let bid = build_id.to_string();
+            Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l)) as Box<dyn Fn(&str, &str) + Send + Sync>)
+        };
         let app_so = app.clone();
         let bid_so = build_id.to_string();
         let so_tee_buf = so_buf.clone();
@@ -540,7 +729,8 @@ impl Cpp17Builder {
         let so = tokio::spawn(async move {
             if let Some(r) = stdout {
                 let tee = crate::builder::audit::Tee::new(r, so_tee_buf, so_first);
-                crate::events::batched_log_pump(app_so, bid_so, "stdout", tee).await;
+                crate::events::batched_log_pump_to(app_so, bid_so, "stdout", tee, None, yield_so)
+                    .await;
             }
         });
         let app_se = app.clone();
@@ -554,7 +744,7 @@ impl Cpp17Builder {
         let se = tokio::spawn(async move {
             if let Some(r) = stderr {
                 let tee = crate::builder::audit::Tee::new(r, se_tee_buf, se_first);
-                crate::events::batched_log_pump_to(app_se, bid_se, "stderr", tee, Some(sink_for_pump))
+                crate::events::batched_log_pump_to(app_se, bid_se, "stderr", tee, Some(sink_for_pump), yield_se)
                     .await;
             }
         });
@@ -630,6 +820,7 @@ impl Cpp17Builder {
         if cancelled || cancel.load(Ordering::Relaxed) {
             let audit = finalize_audit(false, None, "cancelled", None);
             let duration_ms = started.elapsed().as_millis() as u64;
+            yield_store.close(build_id);
             return Ok(BuildDone {
                 build_id: build_id.to_string(),
                 ok: false,
@@ -647,23 +838,128 @@ impl Cpp17Builder {
         }
         let status = status.expect("非取消路径必有退出状态");
 
-        // ---- collecting ----
-        stage("collecting", "检查产物");
-        let duration_ms = started.elapsed().as_millis() as u64;
-        // g++ 正常退出（terminal_reason=exit）：成功/失败都写审计四件套，失败时 exit_code 供归因
-        let audit_dir_done = finalize_audit(
-            status.success(),
-            status.code(),
-            "exit",
-            status.success().then(|| out_exe.to_string_lossy().to_string()),
-        );
         if !status.success() {
-            // 完整 stderr 透传：AI 修复必须看到真实红字（undefined reference / 缺头文件 / 语法错），
-            // 绝不能只丢一句笼统的「编译失败」。
+            // ---- 本轮失败：先走平台自愈（① 补 -l ② 补 -I），自愈不了再判死 ----
             let raw_err = err_sink
                 .lock()
                 .map(|v| v.join("\n"))
                 .unwrap_or_default();
+            if auto_round < MAX_AUTO_FIX_ROUNDS {
+                // ① 链接库智能补齐：undefined reference → Windows 系统库映射表
+                let mut current_libs: Vec<String> = cmd
+                    .as_std()
+                    .get_args()
+                    .filter_map(|a| {
+                        a.to_str()
+                            .and_then(|s| s.strip_prefix("-l"))
+                            .map(|s| s.to_string())
+                    })
+                    .collect();
+                if gui {
+                    // -mwindows 由 MinGW spec 自动带上这批系统库，不必重复补
+                    for l in ["user32", "gdi32", "comdlg32", "winspool"] {
+                        current_libs.push(l.to_string());
+                    }
+                }
+                let libs = missing_link_libs(&raw_err, &current_libs);
+                // WASAPI / COM：MinGW 的 libuuid 并不包含 IID_IAudioClient 等 GUID，
+                // 用 -DINITGUID 让 DEFINE_GUID 在源码内实例化，比继续找 .a 更可靠。
+                // 仅当只有一个翻译单元包含相关头文件时启用，避免多 TU 重复定义 GUID。
+                let add_initguid = !extra_defines.iter().any(|d| d == "INITGUID")
+                    && needs_initguid(&raw_err)
+                    && can_initguid(&sources);
+                if !libs.is_empty() || add_initguid {
+                    auto_round += 1;
+                    let mut parts: Vec<String> = Vec::new();
+                    if add_initguid {
+                        extra_defines.push("INITGUID".to_string());
+                        parts.push("-DINITGUID".to_string());
+                    }
+                    if !libs.is_empty() {
+                        parts.extend(libs.iter().map(|l| format!("-l{l}")));
+                    }
+                    let reason = if libs.is_empty() {
+                        "COM 接口 IID".to_string()
+                    } else {
+                        libs.join("、")
+                    };
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stdout",
+                            "line": format!(
+                                "[SYS] 链接自愈：undefined reference 命中 {}，追加 {} 后重试编译（自愈第 {auto_round} 轮）",
+                                reason,
+                                parts.join(" ")
+                            ),
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    extra_libs.extend(libs);
+                    continue 'attempt;
+                }
+                // ② 依赖自寻址：缺头文件 → AI 给 MinGW 绿色包直链 → 白名单下载 → -I 注入
+                let headers: Vec<String> =
+                    crate::builder::dep_fetch::parse_missing_headers(&raw_err)
+                        .into_iter()
+                        .filter(|h| !resolved_headers.contains(h))
+                        .collect();
+                if let Some(header) = headers.first() {
+                    auto_round += 1;
+                    crate::events::emit_build(
+                        app,
+                        build_id,
+                        "log",
+                        serde_json::json!({
+                            "stream": "stdout",
+                            "line": format!(
+                                "[SYS] 缺头文件 {header}，触发依赖自寻址：向 AI 请求 MinGW 兼容绿色包直链（自愈第 {auto_round} 轮）"
+                            ),
+                            "ts": chrono_ms(),
+                        }),
+                    );
+                    match crate::builder::dep_fetch::resolve_dep(header).await {
+                        Ok(dep) => {
+                            crate::events::emit_build(
+                                app,
+                                build_id,
+                                "log",
+                                serde_json::json!({
+                                    "stream": "stdout",
+                                    "line": format!(
+                                        "[SYS] 依赖自寻址成功：已定位 {}，自动追加 -I {}，重试编译",
+                                        dep.header_path.to_string_lossy(),
+                                        dep.include_dir.to_string_lossy()
+                                    ),
+                                    "ts": chrono_ms(),
+                                }),
+                            );
+                            resolved_headers.push(header.clone());
+                            extra_includes.push(dep.include_dir);
+                            continue 'attempt;
+                        }
+                        Err(e) => {
+                            crate::events::emit_build(
+                                app,
+                                build_id,
+                                "log",
+                                serde_json::json!({
+                                    "stream": "stderr",
+                                    "line": format!(
+                                        "[SYS] 依赖自寻址失败（{}）：{}，按普通编译失败回传 AI 修复",
+                                        e.code, e.message
+                                    ),
+                                    "ts": chrono_ms(),
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+            // ---- 无法自愈：完整 stderr 透传（AI 修复必须看到真实红字，
+            //      undefined reference / 缺头文件 / 语法错一行不筛）----
             let detail = format_build_error(&raw_err, status.code());
             crate::events::emit_build(
                 app,
@@ -675,25 +971,43 @@ impl Cpp17Builder {
                     "ts": chrono_ms(),
                 }),
             );
+            let audit = finalize_audit(false, status.code(), "exit", None);
+            yield_store.close(build_id);
             return Ok(BuildDone {
                 build_id: build_id.to_string(),
                 ok: false,
                 output_path: None,
                 exit_code: status.code(),
                 error: Some(detail),
-                duration_ms,
+                duration_ms: started.elapsed().as_millis() as u64,
                 gui,
                 terminal_reason: Some("exit".to_string()),
-                audit_dir: audit_dir_done.clone(),
+                audit_dir: audit,
                 code: None,
             });
         }
+
+        // ---- 本轮成功：写审计四件套，跳出循环走 collecting ----
+        final_exit_code = status.code();
+        audit_dir_done = finalize_audit(
+            true,
+            status.code(),
+            "exit",
+            Some(out_exe.to_string_lossy().to_string()),
+        );
+        break 'attempt;
+        } // 'attempt：智能重试循环结束
+
+        // ---- collecting ----
+        stage("collecting", "检查产物");
+        let duration_ms = started.elapsed().as_millis() as u64;
         if !out_exe.exists() {
+            yield_store.close(build_id);
             return Ok(BuildDone {
                 build_id: build_id.to_string(),
                 ok: false,
                 output_path: None,
-                exit_code: status.code(),
+                exit_code: final_exit_code,
                 error: Some("编译成功但未找到产物".to_string()),
                 duration_ms,
                 gui,
@@ -799,6 +1113,7 @@ impl Cpp17Builder {
             }
         }
 
+        yield_store.close(build_id);
         Ok(BuildDone {
             build_id: build_id.to_string(),
             ok: true,
@@ -870,6 +1185,50 @@ END
     Ok(rc)
 }
 
+/// 生成 icon.rc（应用图标资源）：写入
+/// `1 ICON "assets\\app.ico"`，供 windres 编译并在 g++ 链接时注入 exe，
+/// 成为窗口/任务栏/Alt+Tab 图标。
+///
+/// 资源名必须是整数 ID 1（与加载端 `LoadIcon(hInstance, MAKEINTRESOURCE(1))`
+/// 及 skills.rs 里约定的资源 ID 完全一致）。若写成符号名 `IDI_ICON1`，
+/// windres 会把它当字符串资源名注册，导致 RT_GROUP_ICON 以 "IDI_ICON1"
+/// 而非整数 1 存在，加载端按整数 ID 1 查不到 → 图标缺失。
+///
+/// 图标来源：项目根 assets/app.ico（用户经 [🎨 设置图标] 选的）优先；
+/// **项目没选时兜底注入内置 WebToExe 默认图标**（include_bytes! icon-main.ico），
+/// 保证生成的软件总是带图标，无需用户手动配置。写默认图标失败时返回 Ok(None)，
+/// 保持无图标（不阻断构建）。
+///
+/// 路径用相对路径 + windres 工作目录=项目根：即使项目根含中文，.rc 内容也不含路径，
+/// windres 通过 OS 层的 Unicode 工作目录解析，避免 .rc 文本编码问题。
+fn write_icon_rc(root: &Path) -> Result<Option<PathBuf>, AppError> {
+    let ico = root.join("assets").join("app.ico");
+    if !ico.is_file() {
+        // 默认品牌图标兜底：首次编译时落盘 assets/app.ico，后续编译直接复用。
+        // 写失败（只读目录/磁盘满等）静默降级为无图标，绝不阻断构建。
+        if let Some(parent) = ico.parent() {
+            if !parent.exists() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return Ok(None);
+                }
+            }
+        }
+        if std::fs::write(&ico, include_bytes!("../../icons/icon-main.ico")).is_err() {
+            return Ok(None);
+        }
+    }
+    let rc = root.join("icon.rc");
+    // 资源名必须用整数 ID 1（而非符号名 IDI_ICON1）：windres 会把未定义的符号名
+    // 当成「字符串资源名」，导致 RT_GROUP_ICON 以字符串 "IDI_ICON1" 注册，
+    // 而 LoadImageW/LoadIconW(MAKEINTRESOURCEW(1)) 按整数 ID 1 查找时返回 NULL，
+    // 任务栏/资源管理器图标将缺失。用整数 1 与加载端约定完全一致。
+    // 实测：IDI_ICON1 → group name="IDI_ICON1"(字符串), LoadImageW(1)=NULL；
+    //       1      → group name=1(整数),    LoadImageW(1)=OK, LoadIconW(1)=OK。
+    let body = "1 ICON \"assets\\\\app.ico\"\n";
+    std::fs::write(&rc, body).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(Some(rc))
+}
+
 fn chrono_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -901,6 +1260,335 @@ fn format_build_error(raw: &str, exit: Option<i32>) -> String {
     format!("{head}：\n…（更早的报错已省略，以下为最后 {MAX_ERROR_CHARS} 字）\n{tail}")
 }
 
+/// Windows 常用 API 符号 → MinGW 链接库映射（全能编译引擎·能力①：编译参数自动寻址）。
+///
+/// g++ 报 `undefined reference to 'Symbol'` 时按前缀匹配自动补 `-l` 重试，
+/// 不必丢给 AI 重写一轮——省一次往返、省 Token。这是本地物理修复：
+/// CoCreateInstance 缺 -lole32、ShellExecute 缺 -lshell32、Dwm* 缺 -ldwmapi 等
+/// 全部一次命中。
+///
+/// 顺序敏感：精确/具体的条目在前（如 `CryptAcquireContext` 属 advapi32，
+/// 必须排在泛化的 `"Crypt"` → crypt32 之前），第一个命中前缀生效。
+/// user32/gdi32/advapi32/shell32 在 MinGW 默认库集里通常已链接，
+/// 保留映射做兜底（已链接的库会被 already_linked 排除，不会重复补参）。
+const SYMBOL_LIBS: &[(&str, &str)] = &[
+    // ole32（COM 基础设施）
+    ("CoInitialize", "ole32"),
+    ("CoUninitialize", "ole32"),
+    ("CoCreateInstance", "ole32"),
+    ("CoCreateGuid", "ole32"),
+    ("CoGetClassObject", "ole32"),
+    ("CoTaskMem", "ole32"),
+    ("CLSIDFrom", "ole32"),
+    ("ProgIDFrom", "ole32"),
+    ("IIDFromString", "ole32"),
+    ("StringFromCLSID", "ole32"),
+    ("StringFromGUID2", "ole32"),
+    ("PropVariantClear", "ole32"),
+    // oleaut32（BSTR / Variant / SafeArray 自动化）
+    ("SysAllocString", "oleaut32"),
+    ("SysFreeString", "oleaut32"),
+    ("SysStringLen", "oleaut32"),
+    ("VariantInit", "oleaut32"),
+    ("VariantClear", "oleaut32"),
+    ("VariantChangeType", "oleaut32"),
+    ("SafeArrayCreate", "oleaut32"),
+    ("SafeArrayDestroy", "oleaut32"),
+    ("SafeArrayGet", "oleaut32"),
+    ("SafeArrayPut", "oleaut32"),
+    // shell32（外壳 / 文件对话框 / 托盘图标）
+    ("ShellExecute", "shell32"),
+    ("Shell_NotifyIcon", "shell32"),
+    ("SHGet", "shell32"),
+    ("SHBrowseForFolder", "shell32"),
+    ("SHGetPathFromIDList", "shell32"),
+    ("SHCreateDirectory", "shell32"),
+    ("DragAcceptFiles", "shell32"),
+    ("DragQueryFile", "shell32"),
+    ("DragFinish", "shell32"),
+    // shlwapi（路径与字符串工具）
+    ("PathFileExists", "shlwapi"),
+    ("PathAppend", "shlwapi"),
+    ("PathRemoveFileSpec", "shlwapi"),
+    ("PathFindFileName", "shlwapi"),
+    ("PathCombine", "shlwapi"),
+    ("PathIsDirectory", "shlwapi"),
+    ("StrStr", "shlwapi"),
+    // advapi32（注册表 / 服务 / 令牌；CryptAcquireContext 也在这里，精确条目在前）
+    ("RegOpenKey", "advapi32"),
+    ("RegQueryValue", "advapi32"),
+    ("RegSetValue", "advapi32"),
+    ("RegCreateKey", "advapi32"),
+    ("RegDeleteKey", "advapi32"),
+    ("RegDeleteValue", "advapi32"),
+    ("RegCloseKey", "advapi32"),
+    ("RegEnumKey", "advapi32"),
+    ("RegEnumValue", "advapi32"),
+    ("OpenProcessToken", "advapi32"),
+    ("AdjustTokenPrivileges", "advapi32"),
+    ("LookupAccountSid", "advapi32"),
+    ("GetUserName", "advapi32"),
+    ("OpenSCManager", "advapi32"),
+    ("StartService", "advapi32"),
+    ("ControlService", "advapi32"),
+    ("DeleteService", "advapi32"),
+    ("QueryServiceStatus", "advapi32"),
+    ("CreateService", "advapi32"),
+    ("CryptAcquireContext", "advapi32"),
+    // crypt32（证书；泛化前缀放在 advapi32 精确条目之后）
+    ("Crypt", "crypt32"),
+    ("Cert", "crypt32"),
+    // comdlg32（通用对话框）
+    ("GetOpenFileName", "comdlg32"),
+    ("GetSaveFileName", "comdlg32"),
+    ("ChooseColor", "comdlg32"),
+    ("ChooseFont", "comdlg32"),
+    ("PrintDlg", "comdlg32"),
+    ("PageSetupDlg", "comdlg32"),
+    ("FindText", "comdlg32"),
+    ("ReplaceText", "comdlg32"),
+    // comctl32（通用控件 / 图像列表）
+    ("InitCommonControls", "comctl32"),
+    ("ImageList_", "comctl32"),
+    ("CreateToolbarEx", "comctl32"),
+    ("CreateStatusWindow", "comctl32"),
+    ("CreateUpDownControl", "comctl32"),
+    ("_TrackMouseEvent", "comctl32"),
+    // dwmapi（桌面窗口管理器：毛玻璃 / 圆角 / 暗色标题栏）
+    ("Dwm", "dwmapi"),
+    // uxtheme（视觉主题）
+    ("OpenThemeData", "uxtheme"),
+    ("CloseThemeData", "uxtheme"),
+    ("DrawTheme", "uxtheme"),
+    ("GetThemePartSize", "uxtheme"),
+    ("GetThemeColor", "uxtheme"),
+    ("SetWindowTheme", "uxtheme"),
+    ("IsThemeActive", "uxtheme"),
+    // gdiplus（平面 API 全部 Gdip 前缀）
+    ("Gdip", "gdiplus"),
+    // wininet
+    ("InternetOpen", "wininet"),
+    ("InternetConnect", "wininet"),
+    ("InternetCloseHandle", "wininet"),
+    ("InternetReadFile", "wininet"),
+    ("InternetSetOption", "wininet"),
+    ("HttpOpenRequest", "wininet"),
+    ("HttpSendRequest", "wininet"),
+    ("HttpQueryInfo", "wininet"),
+    ("HttpAddRequestHeaders", "wininet"),
+    ("FtpPutFile", "wininet"),
+    ("FtpGetFile", "wininet"),
+    // winhttp
+    ("WinHttp", "winhttp"),
+    // winmm（平台默认已 -lwinmm，映射保留作兜底）
+    ("timeBeginPeriod", "winmm"),
+    ("timeEndPeriod", "winmm"),
+    ("timeGetTime", "winmm"),
+    ("PlaySound", "winmm"),
+    ("mciSend", "winmm"),
+    ("waveOut", "winmm"),
+    ("waveIn", "winmm"),
+    ("midiOut", "winmm"),
+    ("joyGet", "winmm"),
+    // msimg32
+    ("AlphaBlend", "msimg32"),
+    ("GradientFill", "msimg32"),
+    ("TransparentBlt", "msimg32"),
+    // opengl32 / glu32
+    ("wgl", "opengl32"),
+    ("gluPerspective", "glu32"),
+    ("gluLookAt", "glu32"),
+    ("gluProject", "glu32"),
+    ("gluNewQuadric", "glu32"),
+    ("gluQuadric", "glu32"),
+    ("gluCylinder", "glu32"),
+    ("gluSphere", "glu32"),
+    // version（文件版本信息）
+    ("GetFileVersionInfo", "version"),
+    ("VerQueryValue", "version"),
+    // setupapi（设备枚举）
+    ("SetupDi", "setupapi"),
+    // wintrust（签名校验）
+    ("WinVerifyTrust", "wintrust"),
+    // imm32（输入法）
+    ("ImmGet", "imm32"),
+    ("ImmSet", "imm32"),
+    ("ImmRelease", "imm32"),
+    ("ImmAssociate", "imm32"),
+    ("ImmIs", "imm32"),
+    // ole32 补充：COM 安全 / 对象流 / 代理（WASAPI、WMI、Shell 扩展常用）
+    ("CoSetProxyBlanket", "ole32"),
+    ("CoInitializeSecurity", "ole32"),
+    ("CoGetMalloc", "ole32"),
+    ("CoCreateFreeThreadedMarshaler", "ole32"),
+    ("CreateStreamOnHGlobal", "ole32"),
+    ("GetHGlobalFromStream", "ole32"),
+    ("CoGetObject", "ole32"),
+    ("MkParseDisplayName", "ole32"),
+    ("CoImpersonateClient", "ole32"),
+    ("CoRevertToSelf", "ole32"),
+    ("DllGetClassObject", "ole32"),
+    // rpcrt4（UUID / RPC 字符串）
+    ("UuidCreate", "rpcrt4"),
+    ("UuidFromString", "rpcrt4"),
+    ("UuidToString", "rpcrt4"),
+    ("RpcStringFree", "rpcrt4"),
+    ("RpcStringBindingCompose", "rpcrt4"),
+    ("RpcBindingFromStringBinding", "rpcrt4"),
+    // avrt（WASAPI 音频线程优先级）
+    ("AvSetMmThreadCharacteristics", "avrt"),
+    ("AvRevertMmThreadCharacteristics", "avrt"),
+    ("AvGetCurrentThreadId", "avrt"),
+    // shcore（Win8.1+ DPI）
+    ("SetProcessDpiAwareness", "shcore"),
+    ("GetDpiForMonitor", "shcore"),
+    ("GetScaleFactorForMonitor", "shcore"),
+    // wlanapi（无线网卡）
+    ("WlanOpenHandle", "wlanapi"),
+    ("WlanCloseHandle", "wlanapi"),
+    ("WlanEnumInterfaces", "wlanapi"),
+    ("WlanGetAvailableNetworkList", "wlanapi"),
+    ("WlanConnect", "wlanapi"),
+    // bcrypt / ncrypt（现代加解密）
+    ("BCrypt", "bcrypt"),
+    ("NCrypt", "ncrypt"),
+    // d3d11 / d3d12 / dxgi / d3dcompiler（硬件加速渲染）
+    ("D3D11CreateDevice", "d3d11"),
+    ("D3D12CreateDevice", "d3d12"),
+    ("CreateDXGIFactory", "dxgi"),
+    ("D3DCompile", "d3dcompiler"),
+    // pathcch（Win8+ 安全路径拼接）
+    ("PathCch", "pathcch"),
+    // iphlpapi / dnsapi / userenv / wtsapi32
+    ("GetAdaptersInfo", "iphlpapi"),
+    ("GetIfTable", "iphlpapi"),
+    ("GetTcpTable", "iphlpapi"),
+    ("GetIpAddrTable", "iphlpapi"),
+    ("DnsQuery", "dnsapi"),
+    ("DnsFree", "dnsapi"),
+    ("GetUserProfileDirectory", "userenv"),
+    ("WTSGet", "wtsapi32"),
+    ("WTSQuery", "wtsapi32"),
+    // user32 / gdi32（控制台程序借用窗口/GDI API 时；GUI 工程经 -mwindows 已链接）
+    ("MessageBox", "user32"),
+    ("CreateWindowEx", "user32"),
+    ("GetDlgItem", "user32"),
+    ("SetWindowText", "user32"),
+    ("FindWindow", "user32"),
+    ("SendMessage", "user32"),
+    ("PostMessage", "user32"),
+    ("GetWindowText", "user32"),
+    ("SetTimer", "user32"),
+    ("KillTimer", "user32"),
+    ("InvalidateRect", "user32"),
+    ("UpdateWindow", "user32"),
+    ("ShowWindow", "user32"),
+    ("CreateFont", "gdi32"),
+    ("CreateSolidBrush", "gdi32"),
+    ("TextOut", "gdi32"),
+    ("BitBlt", "gdi32"),
+    ("StretchBlt", "gdi32"),
+    ("SelectObject", "gdi32"),
+    ("DeleteObject", "gdi32"),
+    ("SetBkMode", "gdi32"),
+    ("SetTextColor", "gdi32"),
+    ("GetDeviceCaps", "gdi32"),
+    ("CreateCompatibleDC", "gdi32"),
+    ("RoundRect", "gdi32"),
+];
+
+/// 从 `undefined reference to` 之后的文本提取符号名。
+/// 兼容反引号格式 `` `CoCreateInstance' ``、单引号格式 `'ShellExecuteA'`
+/// 以及无引号变体（取首个 [A-Za-z0-9_] 标识符）。
+fn extract_undefined_symbol(rest: &str) -> Option<String> {
+    let trimmed = rest.trim_start();
+    if let Some(open) = trimmed.find(|c| c == '\'' || c == '`') {
+        let after = &trimmed[open + 1..];
+        let close = after.find('\'')?;
+        let sym = &after[..close];
+        if sym.is_empty() {
+            return None;
+        }
+        return Some(sym.to_string());
+    }
+    let sym: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!sym.is_empty()).then_some(sym)
+}
+
+/// 解析 g++ 链接错误，返回应自动追加的 -l 库名（去重、排除已链接库）。
+/// 空结果 = 报错不在映射能力内（用户自己的未定义函数等），走 AI 修复闭环，不瞎补参。
+fn missing_link_libs(stderr: &str, already_linked: &[String]) -> Vec<String> {
+    let mut libs: Vec<String> = Vec::new();
+    for line in stderr.lines() {
+        let Some(idx) = line.find("undefined reference to") else {
+            continue;
+        };
+        let Some(sym) = extract_undefined_symbol(&line[idx + "undefined reference to".len()..])
+        else {
+            continue;
+        };
+        if let Some((_, lib)) = SYMBOL_LIBS.iter().find(|(p, _)| sym.starts_with(p)) {
+            if !already_linked.iter().any(|a| a == lib) && !libs.iter().any(|l| l == lib) {
+                libs.push(lib.to_string());
+            }
+        }
+    }
+    libs
+}
+
+/// WASAPI / COM 音频工程首轮预置的系统库（MinGW-w64 全部自带 .a）。
+const WASAPI_PRELOAD_LIBS: &[&str] = &["ole32", "uuid", "mmdevapi", "ksuser", "avrt"];
+
+fn source_has_audio_com(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|s| {
+            s.contains("mmdeviceapi.h")
+                || s.contains("audioclient.h")
+                || s.contains("endpointvolume.h")
+        })
+        .unwrap_or(false)
+}
+
+/// 源码里出现 WASAPI 头文件时，首轮就带上 `-lole32 -luuid -lmmdevapi -lksuser -lavrt`，
+/// 不必等第一轮 undefined reference 再补。
+fn wasapi_libs_if_needed(sources: &[PathBuf]) -> Vec<String> {
+    if sources.iter().any(|p| source_has_audio_com(p)) {
+        WASAPI_PRELOAD_LIBS.iter().map(|s| s.to_string()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// 链接错误里是否缺 COM 的 IID/CLSID 常量（MinGW 的 libuuid 并未包含全部 Microsoft GUID）。
+fn needs_initguid(stderr: &str) -> bool {
+    for line in stderr.lines() {
+        let Some(idx) = line.find("undefined reference to") else {
+            continue;
+        };
+        let Some(sym) = extract_undefined_symbol(&line[idx + "undefined reference to".len()..])
+        else {
+            continue;
+        };
+        let sym = sym.trim_start_matches('_');
+        if sym.starts_with("IID_") || sym.starts_with("CLSID_") {
+            return true;
+        }
+    }
+    false
+}
+
+/// -DINITGUID 会让头文件里的 DEFINE_GUID 变成真实定义：
+/// 单 TU 安全；多 TU 时只有「恰好一个文件包含音频 COM 头」才安全，否则会重复定义。
+fn can_initguid(sources: &[PathBuf]) -> bool {
+    if sources.len() <= 1 {
+        return true;
+    }
+    sources.iter().filter(|p| source_has_audio_com(p)).count() == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -909,6 +1597,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("webtoexe-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// 应用图标的 .rc 必须用整数资源 ID 1（与加载端 LoadIcon(hInstance, MAKEINTRESOURCE(1))
+    /// 完全一致）。若用符号名 IDI_ICON1，windres 会注册成字符串名 "IDI_ICON1"，
+    /// 加载端按整数 ID 1 查不到 → 窗口/任务栏图标缺失。此测试钉死该约定，防止回退。
+    #[test]
+    fn icon_rc_uses_integer_id_one() {
+        let dir = tmp_dir("icon-rc");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        // 提供 assets/app.ico，使 write_icon_rc 走「用户已选图标」分支
+        std::fs::write(dir.join("assets").join("app.ico"), b"\x00\x00\x01\x00\x01\x00").unwrap();
+
+        let rc = write_icon_rc(&dir).unwrap().expect("应生成 icon.rc");
+        let body = std::fs::read_to_string(&rc).unwrap();
+        assert!(
+            body.contains("1 ICON \"assets\\\\app.ico\""),
+            "icon.rc 必须用整数 ID 1，实际内容：{body:?}"
+        );
+        assert!(
+            !body.contains("IDI_ICON1"),
+            "icon.rc 不得使用符号名 IDI_ICON1（会被 windres 当字符串资源名），实际内容：{body:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -996,6 +1707,127 @@ mod tests {
         assert!(msg.contains("更早的报错已省略"));
         assert!(msg.contains("FINAL_LINE: undefined reference"), "尾部错误必须保留");
         assert!(msg.chars().count() < MAX_ERROR_CHARS + 200);
+    }
+
+    /// 链接库智能补齐（能力①）：经典 undefined reference → 自动补 -lole32。
+    #[test]
+    fn missing_link_libs_maps_com_symbols() {
+        let raw = "C:\\p\\src\\main.cpp:34: undefined reference to `CoCreateInstance'\n\
+                   collect2.exe: error: ld returned 1 exit status";
+        assert_eq!(missing_link_libs(raw, &[]), vec!["ole32".to_string()]);
+    }
+
+    /// 多符号去重 + 已链接库排除：ShellExecuteA/W 去重为 shell32，
+    /// timeGetTime 命中 winmm 但平台默认已链接，应被排除。
+    #[test]
+    fn missing_link_libs_multi_symbol_dedup_and_exclusion() {
+        let raw = "undefined reference to `ShellExecuteA'\n\
+                   undefined reference to `ShellExecuteW'\n\
+                   undefined reference to `RegOpenKeyExA'\n\
+                   undefined reference to `timeGetTime'";
+        let libs = missing_link_libs(raw, &["winmm".to_string()]);
+        assert_eq!(
+            libs,
+            vec!["shell32".to_string(), "advapi32".to_string()]
+        );
+    }
+
+    /// 前缀家族：Gdip* → gdiplus、Dwm* → dwmapi、wgl* → opengl32、WinHttp* → winhttp。
+    #[test]
+    fn missing_link_libs_prefix_families() {
+        let raw = "undefined reference to `GdipCreateSolidFill'\n\
+                   undefined reference to `DwmSetWindowAttribute'\n\
+                   undefined reference to `wglCreateContext'\n\
+                   undefined reference to `WinHttpOpen'";
+        assert_eq!(
+            missing_link_libs(raw, &[]),
+            vec![
+                "gdiplus".to_string(),
+                "dwmapi".to_string(),
+                "opengl32".to_string(),
+                "winhttp".to_string(),
+            ]
+        );
+    }
+
+    /// 精确条目优先于泛化前缀：CryptAcquireContext 是 advapi32，不是 crypt32。
+    #[test]
+    fn missing_link_libs_exact_beats_prefix() {
+        let raw = "undefined reference to `CryptAcquireContextA'";
+        assert_eq!(missing_link_libs(raw, &[]), vec!["advapi32".to_string()]);
+
+        let raw2 = "undefined reference to `CryptStringToBinaryA'";
+        assert_eq!(missing_link_libs(raw2, &[]), vec!["crypt32".to_string()]);
+    }
+
+    /// 用户自己的未定义函数 / C++ 类符号不在映射表 → 返回空，走 AI 修复闭环，不瞎补参。
+    #[test]
+    fn missing_link_libs_ignores_user_symbols() {
+        let raw = "undefined reference to `my_game_logic(int, int)'\n\
+                   undefined reference to `ZoneRunner::tick()'\n\
+                   undefined reference to `main'";
+        assert!(missing_link_libs(raw, &[]).is_empty());
+    }
+
+    /// WASAPI / COM：缺 IID 常量时启用 -DINITGUID（libuuid 不包含这些 Microsoft GUID），
+    /// 同时 CoCreateInstance 仍走 ole32 映射。
+    #[test]
+    fn initguid_fixes_com_iid_undefined_reference() {
+        let raw = "undefined reference to `IID_IMMDeviceEnumerator'\n\
+                   undefined reference to `CoCreateInstance'";
+        assert!(needs_initguid(raw));
+        assert_eq!(missing_link_libs(raw, &[]), vec!["ole32".to_string()]);
+        // 用户自己写的 IID_ 变量名不应误触发
+        assert!(!needs_initguid("undefined reference to `my_IID_value'"));
+    }
+
+    /// 源码含 WASAPI 头文件时首轮预置系统库；普通工程不预置。
+    #[test]
+    fn wasapi_source_preloads_system_libs() {
+        let dir = tmp_dir("wasapi-preload");
+        let audio = dir.join("main.cpp");
+        std::fs::write(&audio, "#include <mmdeviceapi.h>\nint main(){}").unwrap();
+        let plain = dir.join("plain.cpp");
+        std::fs::write(&plain, "int main(){}").unwrap();
+
+        let libs = wasapi_libs_if_needed(&[audio.clone()]);
+        assert_eq!(
+            libs,
+            vec![
+                "ole32".to_string(),
+                "uuid".to_string(),
+                "mmdevapi".to_string(),
+                "ksuser".to_string(),
+                "avrt".to_string(),
+            ]
+        );
+        assert!(wasapi_libs_if_needed(&[plain]).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 多 TU 时只有「恰好一个文件包含音频 COM 头」才允许 -DINITGUID，避免 GUID 重复定义。
+    #[test]
+    fn initguid_is_safe_only_for_single_audio_tu() {
+        let dir = tmp_dir("initguid-tu");
+        let a = dir.join("a.cpp");
+        let b = dir.join("b.cpp");
+        std::fs::write(&a, "#include <audioclient.h>\nint main(){}").unwrap();
+        std::fs::write(&b, "int helper(){}").unwrap();
+        assert!(can_initguid(&[a.clone()])); // 单 TU
+        assert!(can_initguid(&[a.clone(), b.clone()])); // 多 TU 但只有一个音频 TU
+        std::fs::write(&b, "#include <mmdeviceapi.h>\nint helper(){}").unwrap();
+        assert!(!can_initguid(&[a, b])); // 两个音频 TU → 禁用，交给 AI 修复
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 单引号变体（部分 ld 输出格式）同样能解析。
+    #[test]
+    fn missing_link_libs_quoted_variant() {
+        let raw = "undefined reference to 'GetOpenFileNameA'";
+        assert_eq!(
+            missing_link_libs(raw, &[]),
+            vec!["comdlg32".to_string()]
+        );
     }
 
     /// 中文控制台程序漏了 SetConsoleOutputCP：平台本地补齐 windows.h + main 首行代码页设置。

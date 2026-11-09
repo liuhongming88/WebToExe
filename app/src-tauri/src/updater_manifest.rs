@@ -319,7 +319,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "UPDATER_SIG_MISSING");
         assert!(err.message.contains("TAURI_SIGNING_PRIVATE_KEY"));
-        assert!(err.message.contains("webtoexe-updater.key"));
+        assert!(err.message.contains("webtoexe-nopass.key"));
     }
 
     /// contents API 参数构造：首次创建不带 sha；更新必带 sha；branch 恒携带

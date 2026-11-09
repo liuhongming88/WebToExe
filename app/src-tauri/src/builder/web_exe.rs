@@ -4,11 +4,13 @@
 //! RCDATA 资源嵌进单文件 exe；运行时释放到 exe 同目录，再用 Edge 的应用窗口打开
 //! （没有 Edge 时交给系统默认浏览器）。产物 `<项目>/dist/<项目名>.exe`，双击即用。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use regex::Regex;
 use tauri::AppHandle;
 use tokio::process::Command;
 
@@ -20,6 +22,14 @@ use crate::toolchain::{Manifest, ToolchainManager, ToolchainState};
 const LOADER_CPP: &str = include_str!("web_exe_loader.cpp");
 /// 资源脚本：把 index.html 以 RCDATA 嵌进 exe
 const APP_RC: &str = "APP_HTML RCDATA \"index.html\"\n";
+/// 启动屏资源行：assets/splash.png 存在时追加，启动器先显示再拉起浏览器
+const SPLASH_RC: &str = "APP_SPLASH RCDATA \"splash.png\"\n";
+/// 单个外部资源的大小上限：超过就不本地化（避免把几十 MB 的模型/字体打进 exe）
+const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
+/// 显式放开内联脚本 / eval：file:// 页面本身没有 CSP，这里只做加法，防止任何宿主 CSP 拦截大屏的 <script>
+const CSP_META: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; script-src * 'unsafe-inline' 'unsafe-eval'; style-src * 'unsafe-inline'; img-src * data: blob:; media-src * data: blob:; connect-src *;">"#;
+/// ECharts 兜底：首屏容器宽度可能还是 0，load 后强制触发一次 resize 让它重新测量
+const RESIZE_FALLBACK_JS: &str = r#"<script>window.addEventListener('load',function(){setTimeout(function(){window.dispatchEvent(new Event('resize'));},300);});</script>"#;
 
 fn chrono_ms() -> i64 {
     std::time::SystemTime::now()
@@ -37,6 +47,141 @@ fn log_line(app: &AppHandle, build_id: &str, stream: &str, msg: impl Into<String
             "stream": stream, "line": msg.into(), "ts": chrono_ms(),
         }),
     );
+}
+
+/// 从 URL 推导安全的本地文件名：去查询串 / 片段、非法字符换 `_`、缺扩展名时按标签补。
+fn asset_file_name(url: &str, fallback_ext: &str, idx: usize, used: &mut HashSet<String>) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let base = path.rsplit('/').next().unwrap_or("");
+    let mut name: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name == "." || name == ".." {
+        name = format!("asset{idx}");
+    }
+    if !name.contains('.') {
+        name.push_str(fallback_ext);
+    }
+    if name.len() > 64 {
+        let ext = name.rsplit('.').next().unwrap_or("").to_string();
+        let stem: String = name.chars().take(64usize.saturating_sub(ext.len() + 1)).collect();
+        name = format!("{stem}.{ext}");
+    }
+    // 同名不同源：追加序号，避免互相覆盖
+    let mut candidate = name.clone();
+    let mut n = 1;
+    while used.contains(&candidate) {
+        let dot = name.rfind('.').unwrap_or(name.len());
+        candidate = format!("{}-{n}{}", &name[..dot], &name[dot..]);
+        n += 1;
+    }
+    used.insert(candidate.clone());
+    candidate
+}
+
+/// 下载单个外部资源（带超时与大小上限）。
+async fn download_asset(url: &str) -> Result<Vec<u8>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebToExe/5")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err(format!("文件过大（{}KB）", bytes.len() / 1024));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// 落盘前的 HTML 加工：
+/// 1) 把 `<script src="http...">` / `<link href="http...">` 下载到本地 assets/ 并改写为相对路径；
+/// 2) 注入放行内联脚本的 CSP；
+/// 3) 注入 ECharts resize 兜底。
+/// 返回 (处理后的 HTML, [(资源名, 文件名, 字节)])
+async fn prepare_html(
+    app: &AppHandle,
+    build_id: &str,
+    html: &str,
+) -> (String, Vec<(String, String, Vec<u8>)>) {
+    let script_re =
+        Regex::new(r#"(?is)<script\b[^>]*\bsrc\s*=\s*["'](https?://[^"']+)["']"#).expect("script regex");
+    let link_re =
+        Regex::new(r#"(?is)<link\b[^>]*\bhref\s*=\s*["'](https?://[^"']+)["']"#).expect("link regex");
+
+    // 收集外链（按首次出现顺序去重）；script 默认 .js，link 默认 .css
+    let mut targets: Vec<(String, &str)> = Vec::new();
+    for cap in script_re.captures_iter(html) {
+        targets.push((cap[1].to_string(), ".js"));
+    }
+    for cap in link_re.captures_iter(html) {
+        targets.push((cap[1].to_string(), ".css"));
+    }
+    let mut seen = HashSet::new();
+    targets.retain(|(u, _)| seen.insert(u.clone()));
+
+    let mut out = html.to_string();
+    let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut rewrites: Vec<(String, String)> = Vec::new();
+    let mut used = HashSet::new();
+    for (idx, (url, ext)) in targets.iter().enumerate() {
+        match download_asset(url).await {
+            Ok(bytes) => {
+                let name = asset_file_name(url, ext, idx, &mut used);
+                let rel = format!("./assets/{name}");
+                rewrites.push((url.clone(), rel.clone()));
+                log_line(
+                    app,
+                    build_id,
+                    "stdout",
+                    format!("已本地化外部依赖：{url} → {rel}（{}KB）", (bytes.len() + 1023) / 1024),
+                );
+                files.push((format!("ASSET{idx}"), name, bytes));
+            }
+            Err(e) => log_line(
+                app,
+                build_id,
+                "stderr",
+                format!("外部依赖下载失败，保留外链：{url}（{e}）"),
+            ),
+        }
+    }
+    // 长 URL 先替换，避免 A 是 B 的前缀时把 B 改坏
+    rewrites.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (url, rel) in rewrites {
+        out = out.replace(&url, &rel);
+    }
+
+    // CSP：页面若自带 CSP 就不动；否则插入一条显式放行 inline/eval 的策略
+    if !out.to_ascii_lowercase().contains("content-security-policy") {
+        let lower = out.to_ascii_lowercase();
+        if let Some(i) = lower.find("<head") {
+            if let Some(gt) = out[i..].find('>') {
+                out.insert_str(i + gt + 1, CSP_META);
+            }
+        } else {
+            out.insert_str(0, CSP_META);
+        }
+    }
+
+    // ECharts 等图表库：load 后强制 resize 一次，避免首屏容器宽度为 0 导致空白
+    let lower = out.to_ascii_lowercase();
+    match lower.rfind("</body>") {
+        Some(i) => out.insert_str(i, RESIZE_FALLBACK_JS),
+        None => out.push_str(RESIZE_FALLBACK_JS),
+    }
+
+    (out, files)
 }
 
 pub struct WebExeBuilder;
@@ -69,9 +214,9 @@ impl WebExeBuilder {
                 "未找到 src/index.html：请先在右侧网页让 AI 生成 H5 页面（```html 代码块）",
             ));
         }
-        let html = std::fs::read(&index)
+        let html = std::fs::read_to_string(&index)
             .map_err(|e| AppError::new("COMPILE_FAILED", "读取 src/index.html 失败").with_detail(e.to_string()))?;
-        if html.is_empty() {
+        if html.trim().is_empty() {
             return Err(AppError::new("COMPILE_FAILED", "src/index.html 内容为空"));
         }
         if cancel.load(Ordering::SeqCst) {
@@ -110,9 +255,41 @@ impl WebExeBuilder {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)
             .map_err(|e| AppError::new("COMPILE_FAILED", "创建临时构建目录失败").with_detail(e.to_string()))?;
-        std::fs::write(work.join("index.html"), &html)
+        // ---- 落盘前加工：CDN 依赖本地化 + CSP 放行内联脚本 + ECharts resize 兜底 ----
+        stage("collecting", "本地化外部依赖并注入兜底脚本");
+        let (html, assets) = prepare_html(app, build_id, &html).await;
+        std::fs::write(work.join("index.html"), html.as_bytes())
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入页面资源失败").with_detail(e.to_string()))?;
-        std::fs::write(work.join("app.rc"), APP_RC)
+
+        // 启动屏：项目 assets/splash.png 存在时一并内嵌（APP_SPLASH RCDATA），
+        // 启动器先显示启动屏再拉起浏览器，避免双击后到页面出现前的空白等待。
+        let mut rc_body = String::from(APP_RC);
+        // 本地化资源：逐个以 ASSETn RCDATA 内嵌，并写一份「资源名|文件名」清单供启动器释放
+        if !assets.is_empty() {
+            let assets_dir = work.join("assets");
+            std::fs::create_dir_all(&assets_dir)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "创建 assets 目录失败").with_detail(e.to_string()))?;
+            let mut manifest = String::new();
+            for (res, name, bytes) in &assets {
+                std::fs::write(assets_dir.join(name), bytes)
+                    .map_err(|e| AppError::new("COMPILE_FAILED", "写入本地化依赖失败").with_detail(e.to_string()))?;
+                manifest.push_str(&format!("{res}|{name}\n"));
+                rc_body.push_str(&format!("{res} RCDATA \"assets/{name}\"\n"));
+            }
+            std::fs::write(work.join("assets.txt"), manifest)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "写入资源清单失败").with_detail(e.to_string()))?;
+            rc_body.push_str("APP_ASSETS RCDATA \"assets.txt\"\n");
+        }
+        let splash_src = root.join("assets").join("splash.png");
+        let has_splash = splash_src.is_file();
+        if has_splash {
+            let splash_bytes = std::fs::read(&splash_src)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "读取启动屏图片失败").with_detail(e.to_string()))?;
+            std::fs::write(work.join("splash.png"), &splash_bytes)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "写入启动屏资源失败").with_detail(e.to_string()))?;
+            rc_body.push_str(SPLASH_RC);
+        }
+        std::fs::write(work.join("app.rc"), &rc_body)
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入资源脚本失败").with_detail(e.to_string()))?;
         std::fs::write(work.join("loader.cpp"), LOADER_CPP)
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入启动器源码失败").with_detail(e.to_string()))?;
@@ -147,6 +324,9 @@ impl WebExeBuilder {
                 "loader.cpp",
                 "app_res.o",
                 "-lshell32",
+                "-lgdiplus",   // 启动屏 GDI+ 渲染
+                "-lgdi32",
+                "-lole32",     // CreateStreamOnHGlobal（启动屏内存流）
                 "-o",
             ])
             .arg(out_exe.to_string_lossy().to_string())

@@ -51,16 +51,19 @@ pub async fn batched_log_pump<R>(
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
-    batched_log_pump_to(app, build_id, stream, reader, None).await;
+    batched_log_pump_to(app, build_id, stream, reader, None, None).await;
 }
 
 /// 带旁路收集的日志泵：sink 为 Some 时，每一行都同时写进 sink。
+/// `yield_push` 为 Some 时，每 flush 一批前把该批逐行推给 M3-1 yield store
+/// （构建输出增量缓存）；None 表示不接入（非 cpp17 构建或开关关闭）。
 pub async fn batched_log_pump_to<R>(
     app: tauri::AppHandle,
     build_id: String,
     stream: &'static str,
     reader: R,
     sink: Option<LineSink>,
+    yield_push: Option<Box<dyn Fn(&str, &str) + Send + Sync>>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
@@ -69,6 +72,12 @@ pub async fn batched_log_pump_to<R>(
     let flush = |pending: &mut Vec<String>| {
         if pending.is_empty() {
             return;
+        }
+        // M3-1：构建输出增量缓存（在 emit 前逐行推，保证拉取时序先于事件）
+        if let Some(push) = &yield_push {
+            for l in pending.iter() {
+                push(stream, l);
+            }
         }
         let joined = pending.join("\n");
         pending.clear();

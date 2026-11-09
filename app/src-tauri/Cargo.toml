@@ -38,11 +38,14 @@ sevenz-rust = "0.6"
 walkdir = "2"
 thiserror = "2"
 futures-util = "0.3"
+regex = "1"
 dunce = "1.0.5"
 clipboard-win = "5"
 # EXE 解析：Import Table / 版本资源 / 架构判定
 pelite = { version = "0.10", features = ["std"] }
 md-5 = "0.10"
+# 应用图标资产流水线：PNG 读入/缩放/PNG 编码（ICO 容器手写，只用 png 解码器 + resize）
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 opt-level = 2

@@ -645,6 +645,24 @@ pub async fn write_code(
                     rel_path
                 )));
             }
+            // 7.5) M3 视觉质量铁律门禁：窗口程序缺图标/背景/圆角/字体 → 打回 AI 重写（界面丑 = 编译失败）
+            if !self_update {
+                let ui_gaps = gui_ui_quality_gaps(&repaired);
+                if !ui_gaps.is_empty() {
+                    return Err(AppError::new(
+                        "GUI_UI_QUALITY",
+                        format!(
+                            "[ERROR] 生成的 GUI 界面不达标（视觉质量铁律），已打回重写，请一次补齐：\n{}",
+                            ui_gaps.join("\n")
+                        ),
+                    )
+                    .with_detail(format!(
+                        "{} 为 Win32 窗口程序但缺少上述 UI 元素；请严格按 cpp_gui 技能「视觉质量铁律」补全后重试，\
+                         平台会在下次落盘时重新校验，不合格仍会打回。",
+                        rel_path
+                    )));
+                }
+            }
             let repaired = ensure_console_utf8(&repaired);
             // 8) 控制台防秒退：main 结束前没有任何阻塞代码 → 物理补 system("pause")
             match ensure_no_fast_exit(&repaired) {
@@ -1532,6 +1550,54 @@ fn gui_missing_message_loop(code: &str) -> bool {
     ];
     !LOOPS.iter().any(|k| lower.contains(k))
 }
+
+/// M3 视觉质量铁律门禁：WinMain 窗口程序缺关键 UI 元素时返回缺口列表（非空 = 不合格，打回 AI 重写）。
+/// 只针对「真实窗口应用」（WinMain + CreateWindow/CreateWindowEx）；对话框/控制台/非窗口跳过。
+/// 每一项都是 cpp_gui 技能「视觉质量铁律」的硬性验收项，缺一即不合格。
+fn gui_ui_quality_gaps(code: &str) -> Vec<String> {
+    let lower = code.to_ascii_lowercase();
+    // 仅真实窗口程序：WinMain 入口 + 用 CreateWindow 建窗
+    if !lower.contains("winmain")
+        || !(lower.contains("createwindowex") || lower.contains("createwindow"))
+    {
+        return Vec::new();
+    }
+    let mut gaps: Vec<String> = Vec::new();
+    // 1) 应用图标：资源已由平台经 windres 嵌入为整数资源 ID 1，代码必须 LoadIcon + WM_SETICON
+    if !lower.contains("loadicon") {
+        gaps.push(
+            "应用图标缺失：WNDCLASSEXW 里必须 wc.hIcon = wc.hIconSm = LoadIcon(hInstance, MAKEINTRESOURCE(1));\
+             CreateWindowEx 后必须 SendMessage(hwnd, WM_SETICON, ICON_BIG/ICON_SMALL, (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));"
+                .to_string(),
+        );
+    }
+    // 2) 自定义浅色背景：必须处理 WM_ERASEBKGND 或 WM_CTLCOLORSTATIC 之一（CreateSolidBrush 浅色刷）
+    if !lower.contains("wm_erasebkgnd") && !lower.contains("wm_ctlcolorstatic") {
+        gaps.push(
+            "自定义背景缺失：static HBRUSH 在 WM_CREATE 用 CreateSolidBrush(窗口背景色) 创建一次；\
+             必须处理 WM_ERASEBKGND（FillRect 填满客户区）或 WM_CTLCOLORSTATIC（SetBkColor 后返回刷子），禁止系统默认白底。"
+                .to_string(),
+        );
+    }
+    // 3) 圆角窗口：CreateRoundRectRgn + SetWindowRgn 成对出现
+    if !lower.contains("createroundrectrgn") || !lower.contains("setwindowrgn") {
+        gaps.push(
+            "圆角缺失：WM_CREATE 里 HRGN r = CreateRoundRectRgn(0,0,宽+1,高+1,28,28); SetWindowRgn(hwnd, r, TRUE);\
+             （专业模式可 ≤8px，但 CreateRoundRectRgn 与 SetWindowRgn 必须成对出现）"
+                .to_string(),
+        );
+    }
+    // 4) 微软雅黑字体
+    if !lower.contains("createfont") {
+        gaps.push(
+            "字体缺失：CreateFont(...\"微软雅黑\") 创建 HFONT，SendMessage(hwnd, WM_SETFONT, (WPARAM)hFont, TRUE) 绑定每个控件，\
+             杜绝默认 System 字体锯齿。"
+                .to_string(),
+        );
+    }
+    gaps
+}
+
 
 /// 控制台程序防秒退：main 结束前没有任何阻塞/暂停代码 → 物理补 `system("pause")`，
 /// 并在缺少 `<cstdlib>` 时补上（system 的声明所在）。
@@ -3426,6 +3492,41 @@ Server: nginx
         assert!(!super::gui_missing_message_loop("int main(){return 0;}"), "控制台程序不检查");
         let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h, 0, 0, 0); return 0; }";
         assert!(!super::gui_missing_message_loop(dlg), "DialogBox 自带模态循环");
+    }
+
+    /// M3 视觉质量铁律门禁：裸窗口必须打回，合规窗口通过，控制台/非窗口跳过
+    #[test]
+    fn gui_ui_quality_gaps_flags_bare_window_and_passes_compliant() {
+        // 裸窗口：只有 WinMain + CreateWindow，没有图标/背景/圆角/字体 → 4 项全缺
+        let bare = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { \
+            WNDCLASSEXW wc={sizeof(wc)}; RegisterClassExW(&wc); \
+            HWND w=CreateWindowExW(0,L\"w\",L\"w\",0,0,0,0,0,0,0,0,0,0); \
+            MSG m; while(GetMessage(&m,0,0,0)){TranslateMessage(&m);DispatchMessage(&m);} return 0; }";
+        let gaps = super::gui_ui_quality_gaps(bare);
+        assert!(gaps.iter().any(|g| g.contains("图标")), "裸窗口必须报图标缺失，got {:?}", gaps);
+        assert!(gaps.iter().any(|g| g.contains("背景")), "裸窗口必须报背景缺失，got {:?}", gaps);
+        assert!(gaps.iter().any(|g| g.contains("圆角")), "裸窗口必须报圆角缺失，got {:?}", gaps);
+        assert!(gaps.iter().any(|g| g.contains("字体")), "裸窗口必须报字体缺失，got {:?}", gaps);
+
+        // 合规窗口：图标+背景+圆角+字体全齐 → 通过
+        let compliant = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { \
+            WNDCLASSEXW wc={sizeof(wc)}; wc.hIcon=LoadIcon(h,MAKEINTRESOURCE(1)); wc.hIconSm=LoadIcon(h,MAKEINTRESOURCE(1)); \
+            HWND w=CreateWindowExW(0,L\"w\",L\"w\",0,0,0,0,0,0,0,0,0,0); \
+            HRGN r=CreateRoundRectRgn(0,0,521,381,28,28); SetWindowRgn(w,r,TRUE); \
+            HFONT f=CreateFont(-18,0,0,0,FW_BOLD,0,0,0,GB2312_CHARSET,0,0,CLEARTYPE_QUALITY,0,L\"微软雅黑\"); \
+            SendMessage(w,WM_SETFONT,(WPARAM)f,TRUE); \
+            HBRUSH b=CreateSolidBrush(RGB(248,250,252)); \
+            case WM_ERASEBKGND: FillRect((HDC)wParam,0,b); return 1; \
+            case WM_CTLCOLORSTATIC: SetBkColor((HDC)wParam,RGB(248,250,252)); return (LRESULT)b; \
+            MSG m; while(GetMessage(&m,0,0,0)){TranslateMessage(&m);DispatchMessage(&m);} return 0; }";
+        let good = super::gui_ui_quality_gaps(compliant);
+        assert!(good.is_empty(), "合规窗口不应有缺口，got {:?}", good);
+
+        // 控制台程序：不检查
+        assert!(super::gui_ui_quality_gaps("int main(){return 0;}").is_empty(), "控制台跳过");
+        // 对话框程序：没有 CreateWindow，跳过窗口门禁
+        let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h,0,0,0); return 0; }";
+        assert!(super::gui_ui_quality_gaps(dlg).is_empty(), "对话框跳过");
     }
 
     /// winsock2.h 必须排在 windows.h 之前

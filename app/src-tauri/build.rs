@@ -20,4 +20,14 @@ fn main() {
 
     // 网页站点适配器同样在编译期内嵌，改动后需要重新编译
     println!("cargo:rerun-if-changed=resources/adapters.json");
+
+    // 应用图标/资源在构建期由 tauri-build 内嵌（resource.rc -> resource.lib -> 链接进 exe）。
+    // 必须显式登记 rerun-if-changed，否则图标改动后 cargo 会复用旧的 resource.lib，
+    // 导致 exe 里仍是旧图标（实测：icon.ico 改圆角后未重跑 build.rs，产物仍为方形图标）。
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
+    println!("cargo:rerun-if-changed=icons/128x128@2x.png");
 }

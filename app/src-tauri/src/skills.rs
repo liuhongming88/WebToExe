@@ -103,13 +103,18 @@ fn synthesize_manifest(prefix: &str) -> SkillManifest {
     }
 }
 
-/// 技能语言归一化：html（H5 套壳 APK）/ python / cpp。
+/// 技能语言归一化：html（H5 套壳 APK / WebView exe）/ python / cpp。
 /// 散装 md 按文件名前缀识别；技能包按 manifest.language 识别。
 fn normalize_language(raw: &str) -> String {
     let r = raw.to_ascii_lowercase();
     if r.starts_with("python") {
         "python".to_string()
-    } else if r.starts_with("mobile") || r.starts_with("html") {
+    } else if r.starts_with("mobile")
+        || r.starts_with("html")
+        || r.starts_with("kid")
+        || r.contains("dashboard")
+        || r.contains("大屏")
+    {
         "html".to_string()
     } else {
         "cpp".to_string()
@@ -117,13 +122,16 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 6] = [
+const BUILTIN_SKILLS: [&str; 9] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
+    "cpp_gui_beautifier",
     "cpp_qt",
     "python",
     "mobile_web",
+    "bigdata_dashboard",
+    "kid_game_ui",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -139,6 +147,15 @@ const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console�
 5. 显式包含所有用到的头文件，严禁依赖隐式包含。
 6. 代码必须完整放在 ```cpp 代码块中，严禁截断。
 7. 需要「界面」时，用 ASCII 字符画 / 文字菜单模拟（如打印棋盘、菜单编号选择）。
+
+## 外部模型/大文件降维铁律（违反 = 构建报废）
+1. 代码依赖外部模型/数据文件（whisper.bin、ggml-*.bin、*.onnx、词表、训练数据等，通常几十 MB 以上、平台无法随代码生成）时，
+   必须实现「占位降级」：程序启动时用 std::filesystem::exists() 检查模型文件，
+   缺失时绝不崩溃、绝不退出——控制台程序打印友好提示（如「模型文件 models/xx.bin 未找到，已进入演示模式」）并继续运行可用功能。
+2. 模型路径写相对路径（如 models/ggml-base.bin），并在提示文案里告诉用户应把文件放到哪里（相对 exe 的哪个目录）。
+3. 依赖可选第三方头文件时，用 #if __has_include(<xxx.h>) 条件编译提供无该库的降级实现；
+   严禁直接 #include 平台未配置的第三方头文件。
+4. 「程序能空文件编译通过 + 运行时优雅降级」是硬性验收标准，不是可选项。
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
@@ -225,25 +242,174 @@ const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
 9. 中文界面文案直接写中文（如 CreateWindow(...,"计算器",...)），不要加 u8 前缀、不要用宽字符 L""；
    编译器会自动把字符串转成 GBK 匹配 Win32 ANSI API，加 u8 反而会乱码。
 
-## 视觉质量下限（必做——窗口丑 = 不合格代码）
-生成的界面必须「一眼好看」，按以下 design tokens 执行：
-1. 【字体】WndProc 的 WM_CREATE 里用 CreateFont(-18,0,0,0,FW_BOLD /*标题*/,FW_NORMAL /*正文*/,0,0,GB2312_CHARSET,
+## 视觉质量铁律（必做——窗口丑 = 编译失败，绝不通过）
+生成的界面必须「一眼好看」。以下每一项都是**硬性验收项**，也就是本平台的视觉质量下限：任何一项缺失，平台都会判不合格并退回重做，绝不放过：
+1. 【应用图标，强制】窗口类必须显示平台注入的应用图标（资源 ID 已由平台经 windres 嵌入为整数资源 ID 1）：
+   WNDCLASSEXW 初始化时必须写：
+     wc.hIcon   = LoadIcon(hInstance, MAKEINTRESOURCE(1));
+     wc.hIconSm = LoadIcon(hInstance, MAKEINTRESOURCE(1));
+   CreateWindowEx 成功返回 hwnd 后必须写：
+     SendMessage(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));
+     SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));
+   严禁省略——省略后任务栏/标题栏显示系统默认图标，属于不合格代码。
+2. 【字体，强制】WM_CREATE 里用 CreateFont(-18,0,0,0,FW_BOLD,FW_NORMAL,0,0,GB2312_CHARSET,
    OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,"微软雅黑") 创建字体（窄字符串，平台已转 GBK），
    存成 static HFONT，用 SendMessage(hwnd, WM_SETFONT, (WPARAM)hFont, TRUE) 绑定到**每一个**子控件；
    绝不允许出现默认 System 字体的锯齿感。
-2. 【配色】统一柔和风格：窗口背景 RGB(248,250,252) 浅灰白；正文深灰 RGB(51,55,65)；
-   主按钮活力蓝紫 RGB(88,101,242) 白字；次要控件底色 RGB(237,242,249)。
-   禁止刺眼的纯黑底、纯白底、大红大绿撞色。
-3. 【背景刷】static HBRUSH 在 WM_CREATE 里 CreateSolidBrush(RGB(248,250,252)) 创建一次（不要每次消息都建，会漏 GDI），
-   WM_CTLCOLORSTATIC 里 SetBkColor(hdc, RGB(248,250,252)) 后返回该刷子，让静态文本与背景融为一体。
-4. 【布局】内容四周边距 ≥ 20px、控件间距 ≥ 12px、按钮最小 110x38；主窗口最小 420x300，
+3. 【背景刷，强制】static HBRUSH 在 WM_CREATE 里 CreateSolidBrush(窗口背景色) 创建**一次**（不要每次消息都建，会漏 GDI）。
+   窗口背景色按预设：默认浅灰白 RGB(248,250,252)；儿童模式奶油 RGB(255,241,230)；专业模式纯白 RGB(255,255,255)。
+   必须**同时**处理两个消息，缺一即不合格：
+     - WM_ERASEBKGND：用该刷子 FillRect(hdc, &rc, 背景刷) 填满客户区并 return 1，杜绝系统默认白底与闪烁；
+     - WM_CTLCOLORSTATIC：SetBkColor(hdc, 背景色) 后返回该刷子，让静态文本与背景融为一体。
+4. 【圆角，强制】WM_CREATE 里用 CreateRoundRectRgn 给主窗口做圆角并 SetWindowRgn 应用：
+   HRGN rgn = CreateRoundRectRgn(0, 0, 宽 + 1, 高 + 1, 圆角px, 圆角px);
+   SetWindowRgn(hwnd, rgn, TRUE);
+   圆角按预设：儿童模式 28px（超大圆角）；专业模式 ≤ 8px（克制）或方角；默认 12px。
+5. 【配色】正文深灰 RGB(51,55,65)；主按钮活力蓝紫 RGB(88,101,242) 白字；次要控件底色 RGB(237,242,249)。
+   禁止刺眼的纯黑底、纯白底（专业模式白底除外）、大红大绿撞色、黑色粗线条。
+6. 【布局】内容四周边距 ≥ 20px、控件间距 ≥ 12px、按钮最小 110x38；主窗口最小 420x300，
    用 GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN) 计算后居中屏幕显示。
-5. 【文案】界面文字用友好口语（「开始」「再来一局」「我赢了！」），禁止出现技术术语与英文报错。
-6. 以上做不到 owner-draw 花活没关系，但字体统一雅黑 + 浅色背景 + 整齐间距这三条是底线，缺一即不合格。
+7. 【文案】界面文字用友好口语（「开始」「再来一局」「我赢了！」），禁止出现技术术语与英文报错。
+8. 【模板优先】只要适用，必须优先套用下方「标准现代化窗口模板」的骨架（圆角+居中+浅色画刷+图标），在其上补充业务逻辑；
+   禁止从零手写空壳 GDI 窗口（矩形+椭圆+默认白底那种一律不合格）。
+
+## 标准现代化窗口模板（可用则必须套用此骨架，再补充业务逻辑）
+```cpp
+// 平台已把应用图标注入为整数资源 ID 1；窗口默认浅色背景、居中、圆角。
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
+    // 1) 圆角参数（儿童模式 28px / 专业 ≤8px / 默认 12px），居中用屏幕尺寸
+    const int R = 28;
+    // 2) 注册窗口类
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInstance;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(1));   // 强制：应用图标
+    wc.hIconSm = LoadIcon(hInstance, MAKEINTRESOURCE(1));
+    wc.hbrBackground = NULL;                              // 用 WM_ERASEBKGND 画，不走默认白底
+    wc.lpszClassName = L"AppWin";
+    RegisterClassExW(&wc);
+    // 3) 居中 + 圆角
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    int W = 520, H = 380, X = (sw - W) / 2, Y = (sh - H) / 2;
+    HWND hwnd = CreateWindowExW(0, L"AppWin", L"标题", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                                X, Y, W, H, NULL, NULL, hInstance, NULL);
+    SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, W + 1, H + 1, R, R), TRUE);  // 强制：圆角
+    SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));
+    SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));
+    ShowWindow(hwnd, nCmdShow); UpdateWindow(hwnd);
+    // 4) 消息循环
+    MSG msg;
+    while (GetMessage(&msg, NULL, 0, 0)) { TranslateMessage(&msg); DispatchMessage(&msg); }
+    return (int)msg.wParam;
+}
+// WndProc 必须处理 WM_ERASEBKGND（浅色刷）+ WM_CTLCOLORSTATIC（融为一体）+ WM_DESTROY
+```
+
+## 外部模型/大文件降维铁律（违反 = 构建报废）
+1. 代码依赖外部模型/数据文件（whisper.bin、ggml-*.bin、*.onnx、词表、训练数据等，通常几十 MB 以上、平台无法随代码生成）时，
+   必须实现「占位降级」：程序启动时用 std::filesystem::exists() 检查模型文件，
+   缺失时绝不崩溃、绝不退出——在界面（STATIC 控件 / MessageBox）上显示占位文字或提示（如「模型文件 models/xx.bin 未找到，已进入演示模式」），
+   窗口照常显示、其他交互照常可用。
+2. 模型路径写相对路径（如 models/ggml-base.bin），并在提示文案里告诉用户应把文件放到哪里（相对 exe 的哪个目录）。
+3. 依赖可选第三方头文件时，用 #if __has_include(<xxx.h>) 条件编译提供无该库的降级实现；
+   严禁直接 #include 平台未配置的第三方头文件（Qt/OpenCV/FFmpeg 之外一律先问平台是否有环境）。
+4. 「程序能空文件编译通过 + 运行时优雅降级」是硬性验收标准，不是可选项。
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
 - 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
+"#;
+
+const CPP_GUI_BEAUTIFIER_MD: &str = r#"# 技能：C++ Win32 现代化 GUI 美化（cpp_gui_beautifier）
+
+你正在编写一个 Windows 原生图形界面程序（Win32 API + MinGW-w64 g++ 编译）。
+目标不只是让程序跑起来，而是让它看起来像现代商业软件：圆角、浅色背景、微软雅黑、带图标。
+默认的「白底黑字 + 系统默认字体」视为不合格。
+
+## 绝对铁律（必须完整包含以下 API，缺一即视为不合格）
+1. 圆角窗口：在 WM_CREATE 中调用 CreateRoundRectRgn + SetWindowRgn。
+2. 应用图标：WNDCLASSEX.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1))；
+   若返回 NULL（资源里没有 ID 1）回退 LoadIconW(NULL, IDI_APPLICATION)，禁止空图标。
+3. 自定义背景色：处理 WM_ERASEBKGND 或 WM_CTLCOLORSTATIC，
+   用 CreateSolidBrush 返回自定义颜色（如 RGB(245,247,250) 浅马卡龙灰白）。
+4. 现代字体：用 CreateFontW 创建「Microsoft YaHei UI」（微软雅黑），
+   每个控件创建后都要 SendMessage(hwnd, WM_SETFONT, (WPARAM)hFont, TRUE) 绑定。
+5. 所有 GDI 对象（画刷 / 字体 / 区域）在 WM_DESTROY 中 DeleteObject，禁止内存泄漏。
+
+## 标准代码模板（往里面填空业务逻辑，不要改动美化骨架）
+
+```cpp
+#include <windows.h>
+#include <string>
+
+// 全局变量
+HBRUSH g_hBgBrush = NULL;
+HFONT g_hFont = NULL;
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE: {
+        // 1. 圆角（28px；宽高要与实际窗口尺寸一致）
+        HRGN hRgn = CreateRoundRectRgn(0, 0, 501, 401, 28, 28);
+        SetWindowRgn(hwnd, hRgn, TRUE);
+
+        // 2. 自定义背景刷（浅马卡龙灰白）
+        g_hBgBrush = CreateSolidBrush(RGB(245, 247, 250));
+
+        // 3. 微软雅黑字体
+        g_hFont = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                              DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+
+        // 4. 创建控件后必须绑定字体
+        HWND hBtn = CreateWindowW(L"BUTTON", L"点我", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                  150, 250, 200, 50, hwnd, (HMENU)1, NULL, NULL);
+        SendMessage(hBtn, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+        break;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC hdc = (HDC)wParam;
+        SetBkMode(hdc, TRANSPARENT);
+        return (LRESULT)g_hBgBrush;
+    }
+    case WM_ERASEBKGND: {
+        HDC hdc = (HDC)wParam;
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, g_hBgBrush);
+        return 1;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        FillRect(hdc, &ps.rcPaint, g_hBgBrush);
+        // 自定义绘制逻辑写在这里
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        if (g_hBgBrush) DeleteObject(g_hBgBrush);
+        if (g_hFont) DeleteObject(g_hFont);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+```
+
+## 业务代码要求
+1. 入口用 WinMain，WNDCLASSEX 里设置 hIcon，并用 CreateWindowExW 创建窗口后
+   向窗口发送 / 处理 WM_SETICON，把资源图标设置给窗口（标题栏与任务栏都显示）。
+2. 必须有标准消息循环（GetMessage / TranslateMessage / DispatchMessage）。
+3. 控件布局按业务需求排布，但字体、背景、圆角三项美化必须保留。
+4. 中文文案直接用宽字符串字面量（L"..."），禁止乱码。
+5. 代码必须是一次性完整可编译的单文件，全部放在 ```cpp 代码块中，严禁截断或只写片段。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
+- 禁止使用本技能约束之外的第三方库 / UI 框架（MFC / Qt / ImGui 一律不许）。
 "#;
 
 const CPP_QT_MD: &str = r#"# 技能：C++ Qt6 桌面 GUI（cpp_qt）
@@ -262,6 +428,16 @@ const CPP_QT_MD: &str = r#"# 技能：C++ Qt6 桌面 GUI（cpp_qt）
 5. 代码必须完整放在 ```cpp 代码块中，严禁截断；单文件即可，不要拆多文件。
 6. 禁止 qrc 资源文件、禁止 .pro / CMake 工程文件：平台只编译纯 .cpp 源码。
 7. 中文界面文案直接用 UTF-8 字符串字面量（如 u8"确定"），禁止输出乱码。
+
+## 外部模型/大文件降维铁律（违反 = 构建报废）
+1. 代码依赖外部模型/数据文件（whisper.bin、ggml-*.bin、*.onnx、词表、训练数据等，通常几十 MB 以上、平台无法随代码生成）时，
+   必须实现「占位降级」：程序启动时用 std::filesystem::exists() 检查模型文件，
+   缺失时绝不崩溃、绝不退出——在主窗口（QLabel 占位文字 / QMessageBox 提示）上显示「模型文件 models/xx.bin 未找到，已进入演示模式」，
+   窗口照常 show()、其他控件与交互照常可用。
+2. 模型路径写相对路径（如 models/ggml-base.bin），并在提示文案里告诉用户应把文件放到哪里（相对 exe 的哪个目录）。
+3. 依赖可选第三方头文件时，用 #if __has_include(<xxx.h>) 条件编译提供无该库的降级实现；
+   严禁直接 #include 平台未配置的第三方头文件（Qt/OpenCV/FFmpeg 之外一律先问平台是否有环境）。
+4. 「程序能空文件编译通过 + 运行时优雅降级」是硬性验收标准，不是可选项。
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
@@ -304,13 +480,228 @@ const MOBILE_WEB_MD: &str = r#"# 技能：H5 移动端网页（mobile_web）
 - 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
 "#;
 
+const BIGDATA_DASHBOARD_MD: &str = r#"---
+name: bigdata_dashboard
+description: 商业级数据可视化大屏生成器——单文件 HTML + ECharts CDN + 1920×1080 科技暗黑风
+---
+
+# 技能：大数据可视化大屏（bigdata_dashboard）
+
+你正在编写一个商业级数据可视化大屏页面，平台会把这个单文件 HTML 直接套进 WebView 壳，
+打包成独立的桌面端 `大屏.exe`（1920×1080 全屏）。
+
+## 技术栈
+- **单文件** index.html（以 `<!DOCTYPE html>` 开头）：HTML + `<style>` CSS + `<script>` JS 全内联，**不拆文件**。
+- **ECharts 5** 图表库，通过 CDN `<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>` 引入。
+  备用：`https://unpkg.com/echarts@5/dist/echarts.min.js`（两条都写上，主链加载失败时自动回退）。
+- **纯原生 JS**（不引 Vue/React/jQuery）：ECharts 原生 API + `document.getElementById` 拿到容器后 `echarts.init(container)`。
+- 1920×1080 标准 16:9 设计稿，`<meta name="viewport" content="width=1920">`；全屏展示（`requestFullscreen()` 按钮可选）。
+
+## UI 视觉铁律（零妥协）
+1. 深色科技风：**`background: #0B0F19`**（页面根背景），局部面板用 **`#111627`** / **`#151B2E`**。
+2. 主色调：科技蓝 **`#2FA8FF`** 配深蓝 **`#0066CC`**、霓虹紫 **`#9D4BFF`**、翠绿 **`#00E5A0`**、警示橙 **`#FF8A3D`**。
+3. 面板：`border: 1px solid rgba(47,168,255,0.35)`，`box-shadow: 0 0 24px rgba(47,168,255,0.12)`，
+   四角带发光装饰（`.tl / .tr / .bl / .br` 伪元素或小 span，用 `linear-gradient` 画角上的亮边）。
+4. 数字字体：指标大数字用 `font-family: "DIN Alternate", "Consolas", monospace`，
+   `font-weight: 700`，`color: #2FA8FF`，允许 `text-shadow: 0 0 10px rgba(47,168,255,0.6)`。
+5. 标题栏：左侧渐变色块（如 `linear-gradient(90deg, #2FA8FF 0%, transparent 100%)`）+
+   文字 `color: #EAF4FF`，**严禁纯白 `#FFF`**；次要文案统一用 `#8FA4C8`。
+6. 严禁：纯白背景、#EEE 级浅色块、圆角 > 4px、卡通 emoji、随意发光到处飘。
+
+## 页面结构（1920×1080 三栏布局）
+```
+┌───────────────────────────── 顶部标题栏（高 64px） ─────────────────────────────┐
+│  ╔══════════════════════════════════════════════════════════════════════════════╗ │
+├──────────┬────────────────────────────┬──────────┤
+│ 左栏     │  中间主区域                │ 右栏     │
+│ 宽 360px │  宽 ~1200px                │ 宽 360px │
+│          │                            │          │
+│ KPI 指标 │  核心地图/主图表            │ 排名榜   │
+│ 折线图   │  + 两个辅助图               │ 饼图     │
+│ 柱状图   │  + 数据表格                 │ 实时滚动 │
+└──────────┴────────────────────────────┴──────────┘
+```
+- **顶部**：品牌标题（霓虹发光字）+ 当前时间（每秒刷新）+ 右上角"全屏"按钮。
+- **KPI 卡片**：4 个大数字（总销售额 / 订单数 / 用户数 / 转化率），每项配 120px 迷你折线 sparkline。
+- **核心图表**（至少 3 个）：折线图（趋势）、柱状图（对比）、饼图/环形图（占比）、
+  条件允许时加地图（GeoJSON 内联或 ECharts 内置 `world`/`china`）。
+- **数据表格**：自动滚动（`setInterval` 控制 `scrollTop`），行 hover 高亮。
+
+## ECharts 强制配置
+所有 ECharts 实例必须显式设置：
+```js
+echarts.init(container, 'dark', { renderer: 'canvas' });
+// 全局 color 数组固定（避免 AI 乱配色）
+seriesColors: ['#2FA8FF', '#9D4BFF', '#00E5A0', '#FF8A3D', '#F2D338', '#FF4D6D']
+```
+- 折线图：`smooth: true`，`areaStyle: { opacity: 0.12, color: new echarts.graphic.LinearGradient(...) }`，
+  `lineStyle: { width: 2, shadowBlur: 10, shadowColor: '#2FA8FF' }`。
+- 柱状图：`itemStyle: { borderRadius: [4,4,0,0], color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'#2FA8FF'},{offset:1,color:'#0066CC'}]) }`。
+- tooltip 统一：`backgroundColor: 'rgba(17,22,39,0.92)', borderColor: '#2FA8FF', textStyle: { color: '#EAF4FF' }`。
+
+## Mock 数据（必须用中文 + 合理量级）
+- 时间维度：最近 12 个月（`['1月','2月',...,'12月']`）或最近 7 天（`['周一','周二',...,'周日']`）。
+- 数值量级：销售额 500万~3000万 元，订单数 2000~12000 笔，用户数 10万~100万，转化率 1.5%~8%。
+- 区域：中国 34 省 / 8 大区域（华东、华北、华南、华中、西南、西北、东北、海外）。
+- 产品：6~10 个 SKU（如 ['智能音箱','扫地机器人','智能门锁','空气净化器','投影仪','耳机']）。
+- 数据表格：10 行以上，带序号、名称、数值、同比增长（正数绿色 `#00E5A0`，负数红色 `#FF4D6D`）。
+
+## 强制脚本结构（必须包含这些函数）
+```js
+window.addEventListener('load', init);
+function init() {
+  initClock();
+  initCharts();
+  startAutoScroll();
+  window.addEventListener('resize', () => charts.forEach(c => c.resize()));
+}
+```
+- `initClock()`：每秒刷新顶部 `<span id="clock">`，格式 `YYYY-MM-DD HH:mm:ss`。
+- `initCharts()`：按 DOM 顺序依次 `echarts.init` + `setOption`，用数组保存所有实例用于 resize。
+- `startAutoScroll()`：数据表格 `setInterval(() => { top += rowHeight; if(top >= max) top = 0; }, 2500)` 实现无缝滚动。
+
+## 兜底（AI 生成不稳定时的安全网）
+- 所有 ECharts 初始化都包在 `try { ... } catch (e) { container.innerHTML = '⚠️ 图表加载失败：' + e.message; }` 里，
+  防止某个图表挂了导致整页白屏。
+- CDN 加载失败检测：`window.addEventListener('error', e => { if (e.target && e.target.src && e.target.src.includes('echarts')) { /* 切备用 CDN */ } })`。
+- 完全不依赖网络字体 / 外部图片：图标用 CSS 画或 Emoji 替代。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可运行的 ```html 代码块。
+- 禁止使用本技能约束之外的第三方库 / API；未要求改动的部分必须原样保留。
+- 所有中文文本使用 UTF-8，禁止输出乱码；严禁出现半角/全角混杂。
+- 代码长度建议 800~2500 行；小于 600 行大概率图不够，超过 3000 行说明写了冗余内容。
+"#;
+
+const KID_GAME_UI_MD: &str = r#"---
+name: kid_game_ui
+description: 儿童模式专用——马卡龙果冻风单文件 H5 小游戏（Canvas/CSS + Web Audio 合成音效），套 WebView 壳打包为桌面 exe
+---
+
+# 技能：儿童游戏界面（kid_game_ui）
+
+你正在为「儿童模式」生成一个 H5 小游戏。平台会把单文件 index.html 直接套进 WebView 壳，
+打包成桌面端 `游戏.exe`：一个**带原生边框的独立窗口**（有标题栏、可拖动、可缩放、可关闭，默认 1120×760）。
+用户是小朋友，**好看、好玩、点得动**一票否决。
+
+## 技术栈（硬性）
+1. 单文件 index.html：`<!DOCTYPE html>` + 内联 `<style>` + 内联 `<script>`，禁止拆文件、禁止外链 CSS/JS。
+2. 优先 HTML5 Canvas 或 CSS 动画；**严禁任何外部图片 / 字体 / 音频素材**（断网、离线也必须完整运行）。
+3. 不引任何第三方库（jQuery / Vue / React / ECharts / 图标库全部禁止）。
+4. 素材必须用纯 CSS 图形（border-radius / gradient / box-shadow）或 Canvas 手绘；
+   Emoji 只能做装饰性小图标或按钮文案，**禁止充当游戏主角**（见「角色美术规范」）。
+5. 必须有 `<meta name="viewport" content="width=device-width, initial-scale=1.0">`，
+   页面 100vw × 100vh 自适应铺满，`overflow: hidden`，不出现滚动条；
+   按视口单位（vw/vh/clamp）做流式布局，1120×760 与更大窗口都要完整显示。
+6. **不要**调用 `requestFullscreen()` 自动全屏，也不要写 `-webkit-app-region: drag`：
+   窗口边框与标题栏由平台提供。
+7. 平台按 `src/index.html` 单文件打包，禁止额外生成 index.js / style.css 等拆分文件。
+
+## 视觉铁律（马卡龙果冻风 · 零妥协）
+1. 背景：柔和渐变，例如 `linear-gradient(180deg, #FFE3F1 0%, #D6F0FF 100%)`；
+   允许用纯 CSS 画云朵（白色圆 + 模糊）和草地（底部绿色弧形 `border-radius: 50% 50% 0 0`）。
+2. 按钮 / 面板：`border-radius: 20px` 以上；`background: linear-gradient(180deg, 亮色, 稍深色)`；
+   立体果冻感靠 `box-shadow: 0 8px 0 更深色, 0 12px 24px rgba(90,62,84,.18)` + 顶部 1px 白色高光。
+3. 马卡龙色板：薄荷绿 `#B5EAD7`、淡粉 `#FFB7C5`、淡紫 `#C7CEEA`、奶油 `#FFF1E6`、深可可文字 `#5A3E54`。
+   禁止纯黑背景、刺眼大红大绿、灰色系统默认按钮。
+4. 字体：`font-family: "Comic Sans MS","微软雅黑","PingFang SC",sans-serif`；
+   标题 ≥ 40px、按钮文字 ≥ 28px、计分板 ≥ 32px，全部加粗圆润。
+5. 所有可点击元素必须有 `:active { transform: scale(0.95); }`，过渡 `0.12s ease`。
+6. 圆角、间距 ≥ 16px；绝不允许出现方角卡片与 1px 硬边框。
+
+## 角色美术规范（3D 果冻 · 禁止 Emoji 当主角）
+1. 游戏核心角色（地鼠 / 蛇 / 小鸟 / 小怪 / 主角等）**禁止直接用 Emoji**；
+   Emoji 只能出现在标题、按钮文案、装饰性小元素上。
+2. 角色必须用纯 CSS 图形或 Canvas 手绘，并且与场景（地洞 / 平台 / 方块）保持**同一套 3D 质感**：
+   - 圆角一致：地洞是 50% 椭圆 → 角色用 46%~50% 圆角，绝不能出现方角或扁平色块。
+   - 同一光源：左上角高光椭圆 `radial-gradient(...rgba(255,255,255,.35), transparent)`。
+   - 同一阴影：底部内阴影 `inset 0 -14px 22px rgba(0,0,0,.35)` + 外投影 `0 12px 20px rgba(74,42,22,.35)`。
+3. **对比度铁律（角色必须从场景里跳出来）**：
+   - 地洞 / 平台保持深棕泥土色（如 #6B4224 → #3E2211）。
+   - 角色**必须换明亮色**：浅橘 #FFD08A / 奶黄 #FFE9C7 / 粉灰 #E8D5D5，明度至少比地洞高 3 个层级。
+   - 角色外轮廓必须描边：`border: 4px solid rgba(122,69,38,.6)` 或
+     `box-shadow: 0 0 0 4px rgba(255,255,255,.55)`，边缘要一眼看清。
+   - **禁止角色与地洞同色系**（都是棕色 = 直接判不合格）。
+4. 3D 地鼠范式（明亮色 + 描边 + 空间阴影，可直接照抄，比例可微调）：
+```css
+.mole .head{width:100%;height:100%;box-sizing:border-box;border:4px solid rgba(122,69,38,.6);
+  border-radius:50% 50% 46% 46%/52% 52% 48% 48%;
+  background:linear-gradient(160deg,#FFE9C7 0%,#FFD08A 45%,#F2AE60 100%);
+  box-shadow:inset -10px -14px 22px rgba(160,90,30,.35), inset 8px 10px 16px rgba(255,255,255,.55),
+             inset 0 -14px 20px rgba(74,42,22,.45), 0 12px 20px rgba(74,42,22,.35)}
+.mole .ear{width:30%;aspect-ratio:1/1;border-radius:50%;top:-6%;
+  background:linear-gradient(160deg,#FFD9A8,#E8A25C);
+  box-shadow:0 0 0 3px rgba(122,69,38,.5), inset 0 -6px 10px rgba(160,90,30,.4)}
+.mole .eye{width:18%;aspect-ratio:1/1;border-radius:50%;background:#fff;top:42%;
+  box-shadow:0 0 0 3px rgba(122,69,38,.45), inset 0 2px 3px rgba(0,0,0,.12)}
+.mole .eye::after{content:"";position:absolute;width:56%;height:56%;border-radius:50%;
+  background:#1E120B;top:24%;left:22%}
+.mole .eye::before{content:"";position:absolute;width:24%;height:24%;border-radius:50%;
+  background:#fff;top:16%;left:20%;z-index:1}      /* 黑瞳高光点 */
+.mole .nose{width:17%;height:13%;left:50%;top:60%;transform:translateX(-50%);
+  border-radius:50%;background:linear-gradient(180deg,#FFB3C6,#FF8FA8);
+  box-shadow:0 0 0 2px rgba(122,69,38,.3), inset 0 -2px 3px rgba(0,0,0,.2)}
+```
+5. **出场遮挡 + 交界阴影（必做）**：三层结构
+   `后景坑（z-index:1）→ 角色（z-index:2）→ 前景遮挡层（z-index:3，同色系圆角弧带）`；
+   角色下半身必须被前缘压住，前缘顶部再叠一条向下渐隐的暗影，模拟挡住洞口光线：
+```css
+.lip::before{content:"";position:absolute;left:0;right:0;top:-14%;height:40%;
+  background:linear-gradient(180deg,rgba(0,0,0,.35),rgba(0,0,0,0));filter:blur(3px)}
+```
+   **禁止整只角色浮在洞口上方**。
+6. 点击反馈：角色先像果冻一样压扁再弹回 ——
+   `transform: scaleX(1.2) scaleY(.8)` → 回弹到 `scale(1)`，同时阴影略微收缩，反馈时长 ≤ 250ms。
+7. 验收标准：截图缩到 25% 仍能一眼分辨「角色 vs 场景」；
+   全场景禁止「扁平 Emoji 角色 + 3D 场景」混搭：要么全 3D 果冻，要么全扁平，默认全 3D。
+
+## 交互与音效（必须有）
+1. 用 Web Audio API 合成音效，禁止外部 mp3：
+```js
+let actx = null;
+function beep(freq, dur, type) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch (e) { /* 静默失败，不影响游戏 */ }
+}
+// 点击「啵」：beep(880, 0.08)；得分：beep(1200, 0.12, 'triangle')；失败：beep(220, 0.3, 'sawtooth')
+```
+2. 必须有计分板（数字变化带弹跳动画 `@keyframes pop { 0%{transform:scale(1)} 50%{transform:scale(1.35)} 100%{transform:scale(1)} }`）
+   和「重新开始」按钮。
+3. 胜利 / 失败弹窗：`transform: scale(0)` → `scale(1)` 的弹性进入（`cubic-bezier(.34,1.56,.64,1)`），
+   同时 30~60 个纯 CSS 彩纸小方块飘落（`@keyframes fall` + 随机 left / delay / rotate）。
+4. 全部交互可用鼠标点击完成（小朋友用鼠标或触屏），禁止依赖键盘；方向键类玩法必须同时提供屏幕按钮。
+
+## 强制脚本结构
+```js
+window.addEventListener('load', init);
+function init() { initAudio(); initGame(); }
+function initGame() { /* 初始化画布 / 状态 / 计时器 */ }
+function restart() { /* 重置分数、状态、计时器、弹窗 */ }
+```
+- 游戏主循环 / 定时器必须在 restart 与游戏结束时清理，避免多轮叠加加速。
+- 所有初始化包在 `try { ... } catch (e) { /* 页面显示友好提示 */ }` 里，绝不能白屏。
+
+## 全局规则（最高优先级）
+- 只输出一个完整的 ```html 代码块，代码块之后不要写任何解释。
+- 中文 UTF-8，禁止乱码；禁止半角全角混排。
+- 代码长度 300~900 行；低于 200 行说明太简陋，超过 1200 行说明写了冗余内容。
+"#;
+
 fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 2;
+const BUILTIN_SKILL_VERSION: u32 = 10;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -336,9 +727,12 @@ pub fn ensure_default_skills() {
         ("cpp_console.md", CPP_CONSOLE_MD),
         ("cpp_console_utf8.md", CPP_CONSOLE_UTF8_MD),
         ("cpp_gui.md", CPP_GUI_MD),
+        ("cpp_gui_beautifier.md", CPP_GUI_BEAUTIFIER_MD),
         ("cpp_qt.md", CPP_QT_MD),
         ("python.md", PYTHON_MD),
         ("mobile_web.md", MOBILE_WEB_MD),
+        ("bigdata_dashboard.md", BIGDATA_DASHBOARD_MD),
+        ("kid_game_ui.md", KID_GAME_UI_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -589,6 +983,19 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
                 std::fs::create_dir_all(&out)
                     .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
                 continue;
+            }
+            // 安全红线：技能包只允许纯文本（.md / .json）。
+            // 外部仓库的包一律不可执行，防止 .exe/.bat/.ps1/.dll 被投放成木马。
+            let ext = rel_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "md" | "json") {
+                return Err(AppError::new(
+                    "SKILL_PKG_UNSAFE",
+                    format!("技能包包含非文本文件：{rel}（只允许 .md / .json）"),
+                ));
             }
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)
@@ -1029,6 +1436,10 @@ mod tests {
         assert!(PYTHON_MD.contains("src/main.py"));
         assert!(MOBILE_WEB_MD.contains("viewport"));
         assert!(MOBILE_WEB_MD.contains("index.html"));
+        assert!(BIGDATA_DASHBOARD_MD.contains("echarts"));
+        assert!(BIGDATA_DASHBOARD_MD.contains("ECharts"));
+        assert!(BIGDATA_DASHBOARD_MD.contains("#0B0F19"));
+        assert!(BIGDATA_DASHBOARD_MD.contains("## 视觉铁律") || BIGDATA_DASHBOARD_MD.contains("UI 视觉铁律"));
         // 全局规则（.cursorrules 机制）：所有内置技能都必须带这一节
         for md in [
             CPP_CONSOLE_MD,
@@ -1037,10 +1448,20 @@ mod tests {
             CPP_QT_MD,
             PYTHON_MD,
             MOBILE_WEB_MD,
+            BIGDATA_DASHBOARD_MD,
+            KID_GAME_UI_MD,
         ] {
             assert!(md.contains("## 全局规则（最高优先级）"));
         }
+        // 外部模型/大文件降维铁律：C++ 三个技能必须带占位降级约束
+        for md in [CPP_CONSOLE_MD, CPP_GUI_MD, CPP_QT_MD] {
+            assert!(md.contains("## 外部模型/大文件降维铁律"));
+            assert!(md.contains("std::filesystem::exists()"));
+            assert!(md.contains("#if __has_include"));
+        }
         assert_eq!(normalize_language("mobile_web"), "html");
+        assert_eq!(normalize_language("bigdata_dashboard"), "html");
+        assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
     }
@@ -1053,13 +1474,15 @@ mod tests {
         assert!(dir.join("cpp_console_utf8.md").exists());
         assert!(dir.join("cpp_gui.md").exists());
         assert!(dir.join("python.md").exists());
+        assert!(dir.join("bigdata_dashboard.md").exists());
+        assert!(dir.join("kid_game_ui.md").exists());
         // 升级后的内置技能必须带当前版本标记 + 视觉质量层（儿童模式 UI 漂亮的根基）
         let gui = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
         assert!(
             existing_builtin_version(&gui) == Some(BUILTIN_SKILL_VERSION),
             "cpp_gui.md 缺少当前内置版本标记"
         );
-        assert!(gui.contains("视觉质量下限"), "cpp_gui.md 缺少视觉质量层");
+        assert!(gui.contains("视觉质量铁律"), "cpp_gui.md 缺少视觉质量层");
     }
 
     /// M2 三模式特色化：无标记的旧版内置文件必须被升级，且旧内容备份保留。

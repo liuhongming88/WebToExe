@@ -5248,7 +5248,7 @@ dependencies = [
 
 [[package]]
 name = "web-to-exe"
-version = "5.0.0"
+version = "5.1.0"
 dependencies = [
  "base64 0.22.1",
  "clipboard-win",
@@ -5256,8 +5256,10 @@ dependencies = [
  "dunce",
  "futures-util",
  "hex",
+ "image",
  "md-5",
  "pelite",
+ "regex",
  "reqwest 0.12.28",
  "rsa",
  "serde",
