@@ -276,6 +276,28 @@ fn find_installer(app_root: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// 自举打包使用的 updater 私钥默认位置：`~/.tauri/webtoexe-nopass.key`。
+fn signing_key_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".tauri").join("webtoexe-nopass.key"))
+}
+
+/// 解析签名私钥：父进程环境变量优先，其次读取私钥文件；两者都为空时返回 None。
+fn signing_key_from(env_key: Option<&str>, key_file: Option<&Path>) -> Option<String> {
+    if let Some(k) = env_key {
+        let k = k.trim();
+        if !k.is_empty() {
+            return Some(k.to_string());
+        }
+    }
+    let raw = std::fs::read_to_string(key_file?).ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
+
 /// package_self({ root? }) -> { ok, root, installer, tail }
 ///
 /// 自举打包：在平台自身源码目录执行 `npx tauri build`，把当前平台打成新安装包。
@@ -340,6 +362,27 @@ pub async fn package_self(
         use std::os::windows::process::CommandExt;
         cmd.as_std_mut().creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+
+    // 自举打包与正式打包保持一致：注入 updater 签名私钥，确保产物旁生成 `.sig`，
+    // 否则后续 latest.json 生成会因 UPDATER_SIG_MISSING 断链。
+    let env_key = std::env::var("TAURI_SIGNING_PRIVATE_KEY").ok();
+    let key_path = signing_key_path();
+    let signing_key = signing_key_from(env_key.as_deref(), key_path.as_deref()).ok_or_else(|| {
+        AppError::new(
+            "PACKAGE_NO_SIGNING_KEY",
+            "未找到 updater 签名私钥，自举产物无法生成 .sig。请设置环境变量 TAURI_SIGNING_PRIVATE_KEY，或把私钥放到 ~/.tauri/webtoexe-nopass.key",
+        )
+        .with_detail(
+            key_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        )
+    })?;
+    let key_password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    cmd.env("TAURI_SIGNING_PRIVATE_KEY", &signing_key)
+        .env("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", &key_password);
+    emit_package_log(&app, "info", "已注入 updater 签名私钥，自举产物将生成 .sig");
 
     let mut child = cmd.spawn().map_err(|e| {
         AppError::new(
@@ -406,8 +449,20 @@ pub async fn package_self(
     }
 
     let installer = if status.success() { find_installer(&app_root) } else { None };
+    let mut ok = status.success();
+    if let Some(p) = installer.as_ref() {
+        let sig = PathBuf::from(format!("{}.sig", p.to_string_lossy()));
+        if sig.is_file() {
+            emit_package_log(&app, "info", &format!("签名文件已生成：{}", sig.to_string_lossy()));
+        } else {
+            ok = false;
+            let msg = format!("安装包已生成但缺少签名文件 {}，无法用于自动更新", sig.to_string_lossy());
+            emit_package_log(&app, "stderr", &msg);
+            tail.push(msg);
+        }
+    }
     Ok(PackageResult {
-        ok: status.success(),
+        ok,
         root: app_root.to_string_lossy().to_string(),
         installer: installer.map(|p| p.to_string_lossy().to_string()),
         tail: tail.join("\n"),
@@ -1356,6 +1411,23 @@ pub async fn force_extract_web_code(app: tauri::AppHandle) -> Result<serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 签名私钥解析优先级：环境变量 > 私钥文件；空值/缺失一律视为未配置。
+    #[test]
+    fn signing_key_prefers_env_then_file() {
+        let dir = std::env::temp_dir().join(format!("wte-sign-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("webtoexe-nopass.key");
+        std::fs::write(&key, "FILEKEY\n").unwrap();
+
+        assert_eq!(signing_key_from(Some("ENVKEY"), Some(key.as_path())).as_deref(), Some("ENVKEY"));
+        assert_eq!(signing_key_from(Some("   "), Some(key.as_path())).as_deref(), Some("FILEKEY"));
+        assert_eq!(signing_key_from(None, Some(key.as_path())).as_deref(), Some("FILEKEY"));
+        assert_eq!(signing_key_from(Some(""), None), None);
+        assert_eq!(signing_key_from(None, Some(dir.join("missing.key").as_path())), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 防死锁判定真值表：运行 exe 在源码 target 内 → 锁定；发行版（AppData）→ 放行。
     #[test]

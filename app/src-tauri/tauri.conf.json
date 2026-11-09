@@ -31,7 +31,7 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "WebToExeLhm",
+    "publisher": "WebToExe",
     "shortDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件",
     "longDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件。在中间网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
     "copyright": "Copyright © 2026 WebToExe AI 软件工厂",
@@ -65,8 +65,8 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAzRTNBM0MxQUUxMzlGRTUKUldUbG54T3V3YVBqQXo0dlJzaDNMT2dEQlF1N3ZpWnEzam9oOWxmdE02VllRa2R1THBOakl1ZEYK",
       "createUpdaterArtifacts": true,
       "endpoints": [
-        "https://gitee.com/WebToExeLhm/WebToExe/raw/main/updater/latest.json",
-        "https://gitee.com/WebToExeLhm/WebToExe/raw/master/updater/latest.json"
+        "https://gitee.com/WebToExe/WebToExe/raw/main/updater/latest.json",
+        "https://gitee.com/WebToExe/WebToExe/raw/master/updater/latest.json"
       ],
       "windows": {
         "installMode": "passive"

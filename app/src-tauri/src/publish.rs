@@ -246,6 +246,16 @@ pub async fn publish_release(
                 updater_manifest::put_gitee_contents_manifest(&client, &cfg.token, owner, repo, &manifest)
                     .await?;
             emit_log(&app, &format!("更新清单写入分支：{branch}（已自动探测仓库默认分支）"));
+            // 客户端端点固定指向 main（tauri.conf.json endpoints）：
+            // 默认分支不是 main 时提前告警，避免发布成功但客户端检查更新 404。
+            if branch != "main" {
+                emit_log(
+                    &app,
+                    &format!(
+                        "⚠ 更新清单实际写入分支为 {branch}，与客户端端点 main 不一致；请把仓库默认分支设为 main，或同步修改 tauri.conf.json 的 endpoints 为 {raw}"
+                    ),
+                );
+            }
             raw
         };
         emit_log(&app, &format!("更新清单 latest.json 已发布：{manifest_url}"));

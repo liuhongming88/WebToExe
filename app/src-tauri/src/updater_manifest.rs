@@ -78,7 +78,7 @@ fn read_signature(artifact: &Path) -> Result<String, AppError> {
         Ok(raw) => Ok(raw.trim().to_string()),
         Err(_) => Err(AppError::new(
             "UPDATER_SIG_MISSING",
-            "未找到签名文件：构建时需设置 TAURI_SIGNING_PRIVATE_KEY 环境变量（指向 C:\\Users\\Administrator\\.tauri\\webtoexe-updater.key）",
+            "未找到签名文件：构建时需设置 TAURI_SIGNING_PRIVATE_KEY（私钥内容，或使用 ~/.tauri/webtoexe-nopass.key）",
         )
         .with_detail(format!("签名文件路径：{}", sig.display()))),
     }

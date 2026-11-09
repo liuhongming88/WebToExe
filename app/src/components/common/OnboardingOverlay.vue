@@ -20,7 +20,7 @@ async function done() {
   <div v-if="visible" class="onboard">
     <div class="card">
       <div class="emoji">👋</div>
-      <h2>欢迎使用 WebToExeLhm！</h2>
+      <h2>欢迎使用 WebToExe！</h2>
       <p class="tip">请先在中间登录任意 AI 网页<br />（推荐豆包或 DeepSeek）</p>
       <button class="done" @click="done">✅ 我已登录完成</button>
     </div>
