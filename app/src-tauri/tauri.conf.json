@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "WebToExe - 网页生成 · 本地编译 · exe",
+        "title": "WebToExe · AI 软件工厂",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
@@ -32,9 +32,9 @@
   "bundle": {
     "active": true,
     "publisher": "WebToExeLhm",
-    "shortDescription": "网页对话生成 Windows 程序与安卓 App",
-    "longDescription": "在中间网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
-    "copyright": "Copyright © 2024 WebToExeLhm (刘洪明). All rights reserved.",
+    "shortDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件",
+    "longDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件。在中间网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
+    "copyright": "Copyright © 2026 WebToExe AI 软件工厂",
     "targets": [
       "nsis"
     ],
@@ -62,9 +62,11 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDNjM2RkE0RDM5NDhBRkMKUldUOGlwVFRwRzlqSEZaMnlMVENOTXMrVmd0SHNxYXZPbElIVGJsT0VjRHhuNEMrSjNjaXRkYVMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAzRTNBM0MxQUUxMzlGRTUKUldUbG54T3V3YVBqQXo0dlJzaDNMT2dEQlF1N3ZpWnEzam9oOWxmdE02VllRa2R1THBOakl1ZEYK",
+      "createUpdaterArtifacts": true,
       "endpoints": [
-        "https://gitee.com/webtoexe/webtoexe/raw/main/updater/latest.json"
+        "https://gitee.com/WebToExeLhm/WebToExe/raw/main/updater/latest.json",
+        "https://gitee.com/WebToExeLhm/WebToExe/raw/master/updater/latest.json"
       ],
       "windows": {
         "installMode": "passive"
