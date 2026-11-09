@@ -1,0 +1,11 @@
+{
+  "version": "5.0.0",
+  "notes": "v5.0.0 正式发布：M1 编译底座加固 + M2 三模式差异化 + M3 编译大脑与安全闭环。三模式各具特色：儿童/创意模式生成高颜值 UI，专业模式 UI 与编译均衡，开发者模式代码优先。多文件编译完整错误日志透传，构建审计快照可回滚，语法检查门禁，内置代码规范/视觉下限双层护栏，AI 修复失败重试 2 次后自动终止，终端命令输出治理。",
+  "pub_date": "2026-11-09T04:11:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQThkOVc4YkN6S0VYZFVFQzZCZGRzMkFjYlpjakZCeTNaVDNQVHFOeEdJMXozaFI5bzd2dnVZS3ZOWHpHdHFOemR1azVkVXVGK0Y0QU1qWU01Z05VUHdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MTk3NDY0CWZpbGU6V2ViVG9FeGVfNS4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMC4wCkNpbUROZ0NDQ25MS0xKeXU4Si9uODVKRmdKeFh0YWEwS3VYMEtraUFjRENZTmc5N2NCc2o3WDlCTmw2MEtjRVBQdHZGVTJ1MnE0N0xDRVBaRitMUUF3PT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.0.0/WebToExe_5.0.0_x64-setup.exe"
+    }
+  }
+}

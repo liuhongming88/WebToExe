@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "WebToExe · AI 软件工厂",
+        "title": "WebToExe",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
