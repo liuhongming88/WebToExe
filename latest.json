@@ -1,11 +1,11 @@
-﻿{
-    "version":  "5.0.0",
-    "notes":  "v5.0.0 首发：WebToExe AI 软件工厂——一句话生成并编译本地软件。",
-    "pub_date":  "2026-11-09T04:37:13Z",
-    "platforms":  {
-                      "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQSsrQ0NWclpoWm1oRERTUklwZ2NQMEdkRjJ0Ly9ma001MllzZEZpektVT0EyQkJndFpaK3hRSDZvMnNlaTB0by9tSlNaTW8rNGY2Q2czMnBSQmFMeHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MTk5MDI1CWZpbGU6V2ViVG9FeGVfNS4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMC4wCjlxL0hDMzVLR1lFeEVvSERqeHhHSFdJdkY4UVV4cmVHaXRtKzBuWldKY2w2citHNGNQRmtpQ3FpNmFocXhvL1VUS0l4YTJ3OHFOR1ZuN1p4ZW1VekNnPT0K",
-                                             "url":  "https://gitee.com/WebToExe/WebToExe/releases/download/v5.0.0/WebToExe_5.0.0_x64-setup.exe"
-                                         }
-                  }
+{
+  "version": "5.1.0",
+  "notes": "WebToExe v5.1.0（圆角应用图标）",
+  "pub_date": "2026-11-09T16:57:36Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTVhK0ljSVFlK2YrNmI3SUdSajZTb1hXZHFDYTBhbjZRckhKb054cmwrak1mRkpYSjJDQTM3eG1LMVJ0d1ZSd0pGQktYMnRqdklHRXFTTnc3RVByY1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjQzMzg1CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCjlIZGhGUkwrZTVSaUZma0o2Nm9lYXFFenI4aStwbWtMdThBaW02ZURhYVdVR0J4dytPV3hNaDAxa2x4c1d4ZTBnK2ZxUGFIcWVUMmhSRE9IT3RCTkRRPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
+    }
+  }
 }
