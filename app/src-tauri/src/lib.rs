@@ -186,7 +186,7 @@ pub fn run() {
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
-                .tooltip("WebToExe")
+                .tooltip("WebToExe AI 软件工厂")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {

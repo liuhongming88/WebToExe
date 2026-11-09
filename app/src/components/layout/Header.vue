@@ -8,8 +8,9 @@ const theme = useThemeStore();
 
 <template>
   <header class="header">
-    <div class="brand" title="WebToExe 儿童软件工厂">
-      <span class="tag">儿童软件工厂</span>
+    <div class="brand" title="WebToExe AI 软件工厂">
+      <span class="tag">WebToExe</span>
+      <span class="brand-sub">AI 软件工厂</span>
     </div>
 
     <div class="actions">
@@ -38,7 +39,8 @@ const theme = useThemeStore();
   background: var(--bg-header);
   border-bottom: 1px solid var(--border-color);
 }
-.brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.brand { display: flex; align-items: baseline; gap: 6px; flex-shrink: 0; }
+.brand-sub { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; color: var(--text-muted); white-space: nowrap; }
 .tag {
   font-size: 16px;
   font-weight: 800;

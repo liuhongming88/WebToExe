@@ -211,6 +211,11 @@ onMounted(() => {
     <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
       <nav v-if="!kid.enabled" class="rail" :style="{ width: railW + 'px' }">
+        <!-- 左上角品牌区：主标 WebToExe + 灰色副标 AI 软件工厂 -->
+        <div class="rail-brand" title="WebToExe AI 软件工厂">
+          <span class="rail-brand-main">WebToExe</span>
+          <span class="rail-brand-sub">AI 软件工厂</span>
+        </div>
         <!-- 模式切换统一收拢到左栏顶部：iOS 风格分段控制器（儿童模式由顶栏承担） -->
         <ModeSwitch class="rail-seg" />
         <!-- 构建产物列表（原中栏板块下沉到左栏）；闲聊模式隐藏，保持极简 -->
@@ -405,6 +410,19 @@ onMounted(() => {
   margin-top: auto; padding-top: 8px;
   display: flex; flex-direction: column; gap: 2px;
   border-top: 1px solid var(--border-color);
+}
+/* 左栏顶部：品牌区（主标 + 灰色副标） */
+.rail-brand {
+  display: flex; align-items: baseline; gap: 6px; flex-shrink: 0;
+  padding: 2px 4px 8px; user-select: none;
+}
+.rail-brand-main {
+  font-size: 15px; font-weight: 800; letter-spacing: 0.3px;
+  line-height: 1.2; color: var(--text-main); white-space: nowrap;
+}
+.rail-brand-sub {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
+  color: var(--text-muted); white-space: nowrap;
 }
 /* 左栏顶部：iOS 分段控制器（模式切换唯一入口） */
 .rail-seg { flex-shrink: 0; margin-bottom: 8px; }

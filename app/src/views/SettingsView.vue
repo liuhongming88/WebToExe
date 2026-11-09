@@ -740,8 +740,8 @@ async function clearCache() {
 
     <section v-if="appInfo">
       <h2>关于</h2>
-      <p class="dir">WebToExe v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
-      <p class="credit">由 WebToExeLhm（刘洪明）独立开发</p>
+      <p class="dir">WebToExe AI 软件工厂 v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
+      <p class="credit">Copyright © 2026 WebToExe AI 软件工厂</p>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
           {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}

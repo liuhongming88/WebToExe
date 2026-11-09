@@ -237,12 +237,16 @@ pub async fn publish_release(
         };
 
         // Gitee：release 附件 URL 不适合做 updater 端点，
-        // 额外走 contents API 写入仓库 updater/latest.json，让 raw 地址永远指向最新版
+        // 额外走 contents API 写入仓库 updater/latest.json，让 raw 地址永远指向最新版。
+        // 分支自动探测（main/master），发布日志里带回实际分支，供端点核对。
         let manifest_url = if cfg.platform == "github" {
             format!("https://github.com/{owner}/{repo}/releases/latest/download/latest.json")
         } else {
-            updater_manifest::put_gitee_contents_manifest(&client, &cfg.token, owner, repo, &manifest)
-                .await?
+            let (raw, branch) =
+                updater_manifest::put_gitee_contents_manifest(&client, &cfg.token, owner, repo, &manifest)
+                    .await?;
+            emit_log(&app, &format!("更新清单写入分支：{branch}（已自动探测仓库默认分支）"));
+            raw
         };
         emit_log(&app, &format!("更新清单 latest.json 已发布：{manifest_url}"));
     }
