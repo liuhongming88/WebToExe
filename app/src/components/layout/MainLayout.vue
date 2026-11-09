@@ -388,7 +388,7 @@ onMounted(() => {
   margin-bottom: 6px;
 }
 .rail-btn.new.active { border-style: solid; }
-.rail-btn.new:hover { border-color: var(--accent); color: var(--accent); }
+.rail-btn.new:hover { border-color: var(--accent); }
 .rail-btn {
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
@@ -400,7 +400,8 @@ onMounted(() => {
 .rail-btn svg { flex-shrink: 0; }
 .rail-btn .txt { overflow: hidden; text-overflow: ellipsis; }
 .rail-btn:hover { background: var(--bg-elevated); color: var(--text-main); }
-.rail-btn.active { background: var(--bg-elevated); color: var(--accent); font-weight: 650; }
+/* 选中态只用底色区分，标题与图标保持白字，避免高饱和蓝字刺眼 */
+.rail-btn.active { background: var(--bg-elevated); color: var(--text-main); font-weight: 650; }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 分隔线：素材 / 视图开关 / 能力 / 底部工具组 */
 .rail-sep { height: 1px; margin: 6px 2px; background: var(--border-color); }
@@ -411,19 +412,24 @@ onMounted(() => {
   display: flex; flex-direction: column; gap: 2px;
   border-top: 1px solid var(--border-color);
 }
-/* 左栏顶部：品牌区（主标 + 灰色副标） */
+/* 左栏顶部：品牌区（主标 + 灰色副标），整体在左栏内居中 */
 .rail-brand {
-  display: flex; align-items: baseline; gap: 6px; flex-shrink: 0;
-  padding: 2px 4px 8px; user-select: none;
+  display: flex; align-items: baseline; justify-content: center; gap: 6px; flex-shrink: 0;
+  padding: 2px 4px 8px; user-select: none; text-align: center;
 }
 .rail-brand-main {
   font-size: 15px; font-weight: 800; letter-spacing: 0.3px;
   line-height: 1.2; color: var(--text-main); white-space: nowrap;
+  transition: color 0.15s ease;
 }
 .rail-brand-sub {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
+  font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
   color: var(--text-muted); white-space: nowrap;
+  transition: color 0.15s ease;
 }
+/* 悬停整块品牌区：主标与中文副标一起点亮为高亮蓝 */
+.rail-brand:hover .rail-brand-main,
+.rail-brand:hover .rail-brand-sub { color: var(--accent); }
 /* 左栏顶部：iOS 分段控制器（模式切换唯一入口） */
 .rail-seg { flex-shrink: 0; margin-bottom: 8px; }
 /* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色（--bg-base），

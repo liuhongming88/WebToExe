@@ -322,7 +322,7 @@ async function openEnvUrl(url: string) {
 const appInfo = ref<{ version: string; platform: string } | null>(null);
 
 // ---------- 一键发布（Gitee / GitHub Release） ----------
-const publishCfg = ref<PublishConfig>({ platform: "gitee", token: "", repo: "" });
+const publishCfg = ref<PublishConfig>({ platform: "gitee", token: "", repo: "WebToExe/WebToExe" });
 const publishSaving = ref(false);
 const publishMsg = ref("");
 const publishMsgErr = ref(false);

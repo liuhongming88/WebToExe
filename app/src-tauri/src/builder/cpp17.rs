@@ -319,7 +319,7 @@ impl Cpp17Builder {
         fs_remove_output(output_dir, &out_exe)?;
 
         // ---- 创作者署名：生成 version.rc → windres 编译为 .o → 链接进 exe ----
-        // 右键产物属性可见 CompanyName / LegalCopyright（WebToExeLhm）。
+        // 右键产物属性可见 CompanyName / LegalCopyright（WebToExe）。
         // windres 与 g++ 同目录（MinGW bin/），失败不阻断构建（仅记日志降级）。
         let ver_obj = match write_version_rc(&root, &project_name) {
             Ok(rc) => {
@@ -340,7 +340,7 @@ impl Cpp17Builder {
                             "log",
                             serde_json::json!({
                                 "stream": "stdout",
-                                "line": "已注入创作者版本信息（WebToExeLhm）",
+                                "line": "已注入创作者版本信息（WebToExe）",
                                 "ts": chrono_ms(),
                             }),
                         );
@@ -849,11 +849,11 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "WebToExeLhm\0"
+            VALUE "CompanyName", "WebToExe\0"
             VALUE "FileDescription", "{safe_name}\0"
             VALUE "FileVersion", "4.6.2.0\0"
             VALUE "InternalName", "{safe_name}\0"
-            VALUE "LegalCopyright", "Copyright (C) 2024 WebToExeLhm. All rights reserved.\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 WebToExe. All rights reserved.\0"
             VALUE "OriginalFilename", "{safe_name}.exe\0"
             VALUE "ProductName", "WebToExe Generated App\0"
             VALUE "ProductVersion", "4.6.2.0\0"

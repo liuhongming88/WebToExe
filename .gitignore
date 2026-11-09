@@ -30,4 +30,5 @@ webtoexe-v4-report/
 
 # WorkBuddy 本地记忆（个人工作日志，不入库）
 .workbuddy/
+# nul (Git Bash 特殊设备名，勿删)
 nul
