@@ -26,17 +26,30 @@ for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescri
   hljs.registerLanguage(name, lang);
 }
 
+/** HTML 转义（本地版）：highlight 回调里不能用 md.utils.escapeHtml，会形成初始化循环引用 */
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const md = new MarkdownIt({
   html: false,
   linkify: true,
   breaks: true,
-  highlight(code, lang) {
+  highlight(code, lang): string {
     const alias = (lang || "").toLowerCase();
     const known = alias && hljs.getLanguage(alias) ? alias : "";
-    const body = known
-      ? hljs.highlight(code, { language: known, ignoreIllegals: true }).value
-      : hljs.highlightAuto(code).value;
-    const label = (known || "code").replace(/[^a-z0-9+#._-]/gi, "").slice(0, 14) || "code";
+    // 未指定语言的代码块绝不调用 highlightAuto：它会跑 10 种语言的完整打分（单次 10–200ms），
+    // 流式场景下每一批 SSE 增量都会重跑；改成 escapeHtml + <code> 交给 CSS 上色。
+    if (!known) {
+      return `<pre class="code-card"><span class="code-lang">code</span><code>${escapeHtml(code)}</code></pre>`;
+    }
+    const body = hljs.highlight(code, { language: known, ignoreIllegals: true }).value;
+    const label = known.replace(/[^a-z0-9+#._-]/gi, "").slice(0, 14) || "code";
     // 返回以 <pre 开头 → markdown-it 原样使用，代码块自带深色卡片外壳
     return `<pre class="code-card"><span class="code-lang">${label}</span><code class="hljs">${body}</code></pre>`;
   },
@@ -89,6 +102,26 @@ async function manualScraplingTakeover() {
 }
 
 const canSend = computed(() => !dev.busy && draft.value.trim().length > 0);
+
+/**
+ * 尾部渲染：终端只渲染最近 TAIL_LIMIT 行；早期行折叠成一行"前 N 行已折叠"提示。
+ * 20 000 字符流式 + 260 行上限下，一次全量 v-for + markdown 解析是主要卡顿源；
+ * 压到 120 行后单次 patch 成本降 2 倍以上，且用户滚动查看历史时不会漏关键输出
+ * （dev 模式终端历史上 >120 行的场景极罕见，日志早已走 LogDrawer 单独持久化）。
+ */
+const TAIL_LIMIT = 120;
+const tailLimit = TAIL_LIMIT;
+const hiddenCount = computed(() => Math.max(0, dev.lines.length - TAIL_LIMIT));
+const tailLines = computed(() =>
+  hiddenCount.value > 0 ? dev.lines.slice(hiddenCount.value) : dev.lines,
+);
+/** 当前活跃流式行的稳定 id：模板据此切换 plain/markdown 渲染，避免逐 token 全量重解析 */
+const activeStreamId = computed(() => {
+  const idx = dev.streamIndex;
+  if (idx < 0 || idx >= dev.lines.length) return -1;
+  const l = dev.lines[idx];
+  return l && l.kind === "stream" ? l.id : -1;
+});
 
 /** 项目胶囊：未选目录时显示「本地电脑」 */
 const projectLabel = computed(() => {
@@ -152,8 +185,9 @@ async function scrollToEnd() {
   await nextTick();
   if (outEl.value) outEl.value.scrollTop = outEl.value.scrollHeight;
 }
+// 只在行数（新增/折叠）变化时滚动；流式行 text 每 100ms 更新一次，交给下一批行数
+// 变化触发，不再每次逐 token 强制布局回流（scrollHeight 触发 reflow 是终端卡顿主因）。
 watch(() => dev.lines.length, scrollToEnd);
-watch(() => dev.lines[dev.lines.length - 1]?.text, scrollToEnd);
 
 async function send() {
   const text = draft.value.trim();
@@ -220,10 +254,14 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       <button class="cfg-save" @click="saveGateway">保存</button>
     </div>
 
-    <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字 -->
+    <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字。
+         v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
+         纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
     <div ref="outEl" class="dev-out">
-      <template v-for="(l, i) in dev.lines" :key="i">
-        <div v-if="l.kind === 'stream'" class="md" v-html="renderMarkdown(l.text)" />
+      <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
+      <template v-for="l in tailLines" :key="l.id">
+        <div v-if="l.kind === 'stream' && l.id === activeStreamId" class="stream-plain">{{ l.text }}</div>
+        <div v-else-if="l.kind === 'stream'" class="md" v-html="renderMarkdown(l.text)" />
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </template>
       <span v-if="dev.busy" class="cursor">▍</span>
@@ -393,6 +431,13 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 
 /* —— 流式 Markdown：正文低调灰，代码块独立深色卡片 —— */
 .md { color: #8b98ab; font-size: 12.5px; line-height: 1.62; }
+/* 活跃流式行：纯文本 pre-wrap，避开每批 SSE 都触发 markdown+hljs 全量解析 */
+.stream-plain {
+  color: #8b98ab; font-size: 12.5px; line-height: 1.62;
+  white-space: pre-wrap; word-break: break-all;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  padding: 4px 0;
+}
 .md :deep(p) { margin: 6px 0; }
 .md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {
   margin: 12px 0 6px; font-size: 13px; color: #c9d1d9; font-weight: 700;

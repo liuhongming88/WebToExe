@@ -1,0 +1,83 @@
+// 模块四之后修 P0-1：DevTerminal 流式渲染改为 100ms 批量合并。
+// 这里锁住 store 侧的可观察契约：token 级 appendStream 绝不能立刻改响应式 lines；
+// 定时器 flush 后才能一次性看到合并结果；log() 触发时要先冲掉尾巴再 push 新行。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setActivePinia, createPinia } from "pinia";
+import { useDevmodeStore } from "../src/stores/devmode";
+
+describe("devmode 流式渲染批量合并（P0-1）", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.useFakeTimers();
+  });
+
+  it("多条 SSE 增量在 flush 前不改变响应式 lines", () => {
+    const dev = useDevmodeStore();
+    dev.appendStream("he");
+    dev.appendStream("ll");
+    dev.appendStream("o");
+    expect(dev.lines.length).toBe(0);
+    expect(dev.streamCount).toBe(0);
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.length).toBe(1);
+    expect(dev.lines[0].text).toBe("hello");
+    expect(dev.streamCount).toBe(5);
+  });
+
+  it("flush 之后新一批增量继续走定时器，不会丢失", () => {
+    const dev = useDevmodeStore();
+    dev.appendStream("A");
+    vi.advanceTimersByTime(150);
+    dev.appendStream("B");
+    dev.appendStream("C");
+    // 已 flush 的行内容仍为 "A"
+    expect(dev.lines[0].text).toBe("A");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toBe("ABC");
+  });
+
+  it("log() 前必须先把 pendingBuf 冲进当前 stream 行", () => {
+    const dev = useDevmodeStore();
+    dev.appendStream("pending");
+    dev.log("sys", "[DONE]");
+    // 顺序：stream 行（含 pending）先落，再是新 sys 行
+    expect(dev.lines.length).toBe(2);
+    expect(dev.lines[0].kind).toBe("stream");
+    expect(dev.lines[0].text).toBe("pending");
+    expect(dev.lines[1].kind).toBe("sys");
+    expect(dev.lines[1].text).toBe("[DONE]");
+  });
+
+  it("MAX_STREAM_CHARS 之后的增量静默丢弃", () => {
+    const dev = useDevmodeStore();
+    // 20000 字符上限：先冲 20000，再冲任何尾巴都应丢弃
+    dev.appendStream("x".repeat(20000));
+    vi.advanceTimersByTime(150);
+    expect(dev.streamCount).toBe(20000);
+    const snapshot = dev.lines[0].text.length;
+    dev.appendStream("should be dropped");
+    vi.advanceTimersByTime(150);
+    // 截断提示行会额外添加；正文本身不应继续变长
+    expect(dev.lines[0].text.startsWith("x".repeat(20000))).toBe(true);
+    expect(dev.lines[0].text.length).toBeLessThanOrEqual(snapshot + 40);
+  });
+
+  it("clear() 取消挂起的 flush 定时器并重置 pendingBuf", () => {
+    const dev = useDevmodeStore();
+    dev.appendStream("pending");
+    dev.clear();
+    vi.advanceTimersByTime(200);
+    expect(dev.lines.length).toBe(0);
+    expect(dev.streamIndex).toBe(-1);
+  });
+
+  it("DevLine 稳定 id：log + splice 后前 N 行 id 保持单调递增", () => {
+    const dev = useDevmodeStore();
+    for (let i = 0; i < 300; i++) dev.log("sys", `L${i}`);
+    // MAX_LINES=260 会 splice 前面 40 行，剩下的 id 应仍是原 41..300 单调
+    const ids = dev.lines.map((l) => l.id);
+    expect(ids.length).toBe(260);
+    expect(ids[0]).toBeGreaterThan(0);
+    for (let i = 1; i < ids.length; i++) expect(ids[i]).toBe(ids[i - 1] + 1);
+  });
+});

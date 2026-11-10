@@ -71,6 +71,8 @@ const FORCE_CODE_INSTRUCTION =
 
 export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
 export interface DevLine {
+  /** 稳定 id：v-for 用它做 key；MAX_LINES splice 后不会误伤未变动的行 */
+  id: number;
   kind: DevLineKind;
   text: string;
 }
@@ -145,6 +147,51 @@ const GATEWAY_PROVIDER_ID = "dev-gateway";
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
 
+/**
+ * 流式渲染批次缓冲区：SSE 每 token 直接改响应式 lines[streamIndex].text 会让 v-for
+ * 每 token 重渲染（2 万字符 / ~2000 token 累计 O(n²)），并且 renderMarkdown 缓存
+ * 按全文取键必然 miss。这里把增量堆到 pendingBuf，用 STREAM_FLUSH_MS 定时的
+ * 单一定时器一次性合并进 lines，把响应式写入频率压到 10 次/秒。
+ * 非响应式，模块级；clear 与 streamCode 都要显式清空。
+ */
+const STREAM_FLUSH_MS = 100;
+let pendingBuf = "";
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * 把 pendingBuf 一次性合并进当前 stream 行；调用方必须已经拿到 store 实例。
+ * 走单次响应式写入，避免 v-for 每 token 重渲染。
+ */
+function flushStreamPending(store: {
+  lines: DevLine[];
+  streamIndex: number;
+  streamCount: number;
+  lineSeq: number;
+}): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (!pendingBuf) return;
+  const chunk = pendingBuf;
+  pendingBuf = "";
+  if (store.streamIndex < 0 || store.streamIndex >= store.lines.length) {
+    // 没有活跃 stream 行（首轮或 splice 后 index 漂出）：新建一行
+    store.lines.push({ id: ++store.lineSeq, kind: "stream", text: "" });
+    store.streamIndex = store.lines.length - 1;
+  }
+  if (store.streamCount >= MAX_STREAM_CHARS) return;
+  const remain = MAX_STREAM_CHARS - store.streamCount;
+  if (chunk.length > remain) {
+    store.lines[store.streamIndex].text += chunk.slice(0, remain);
+    store.streamCount = MAX_STREAM_CHARS;
+    store.lines[store.streamIndex].text += "\n…（输出过长，终端只显示前 20000 字符）";
+    return;
+  }
+  store.lines[store.streamIndex].text += chunk;
+  store.streamCount += chunk.length;
+}
+
 /** 等本轮构建结束：build.start 受理后 stage 立刻离开 idle，结束时会回到 done/failed */
 function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> {
   return new Promise((resolve) => {
@@ -169,6 +216,8 @@ export const useDevmodeStore = defineStore("devmode", {
     forceDegrade: false,
     busy: false,
     lines: [] as DevLine[],
+    /** DevLine 稳定自增 id；配合 v-for :key="l.id" 避免 splice 后整列表 patch */
+    lineSeq: 0,
     /** 本轮流式输出所在行（-1 = 还没收到增量） */
     streamIndex: -1,
     /** 本轮已接收的流式字符数 */
@@ -194,7 +243,9 @@ export const useDevmodeStore = defineStore("devmode", {
       this.setEnabled(!this.enabled);
     },
     log(kind: DevLineKind, text: string) {
-      this.lines.push({ kind, text });
+      // 每次 log 都要新建一行：先把 pendingBuf 提交，避免"上一秒的流式尾巴"落到新行之后
+      flushStreamPending(this);
+      this.lines.push({ id: ++this.lineSeq, kind, text });
       if (this.lines.length > MAX_LINES) {
         const removed = this.lines.length - MAX_LINES;
         this.lines.splice(0, removed);
@@ -202,7 +253,13 @@ export const useDevmodeStore = defineStore("devmode", {
       }
     },
     clear() {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      pendingBuf = "";
       this.lines = [];
+      this.lineSeq = 0;
       this.streamIndex = -1;
       this.streamCount = 0;
     },
@@ -227,23 +284,16 @@ export const useDevmodeStore = defineStore("devmode", {
       this.fallbackUsed = true;
       this.log("warn", "[WARN] 本地网关连接失败，正在自动切换备用通道...");
     },
-    /** 把网关增量直接写进终端当前流式行 */
+    /** 把网关增量堆到 pendingBuf；100ms 定时器批量合并进响应式 lines，避免逐 token O(n²) 重渲染 */
     appendStream(text: string) {
       if (!text) return;
       if (this.streamCount >= MAX_STREAM_CHARS) return;
-      if (this.streamIndex < 0 || this.streamIndex >= this.lines.length) {
-        this.lines.push({ kind: "stream", text: "" });
-        this.streamIndex = this.lines.length - 1;
-      }
-      const remain = MAX_STREAM_CHARS - this.streamCount;
-      if (text.length > remain) {
-        this.lines[this.streamIndex].text += text.slice(0, remain);
-        this.streamCount = MAX_STREAM_CHARS;
-        this.lines[this.streamIndex].text += "\n…（输出过长，终端只显示前 20000 字符）";
-        return;
-      }
-      this.lines[this.streamIndex].text += text;
-      this.streamCount += text.length;
+      pendingBuf += text;
+      if (flushTimer !== null) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        flushStreamPending(this);
+      }, STREAM_FLUSH_MS);
     },
     /** 读取已保存的网关配置（与设置页共用同一份 brain 配置） */
     async loadGateway() {
@@ -295,16 +345,15 @@ export const useDevmodeStore = defineStore("devmode", {
         return false;
       }
     },
-    /** 把返回代码逐字打进终端（视觉流式；网关本身是一次性返回完整结果） */
+    /**
+     * 一次性把返回代码写进终端：网关本身已经一次性返回完整结果，之前 240 字/10ms
+     * 的假打字动画只是纯人为延迟（2 万字符 ≈ 830ms，修复轮 3 次 ≈ 2.5s 白等）。
+     * 走 log("stream", ...) 自动分配 lineId，v-for 稳定 key 生效。
+     */
     async streamCode(code: string) {
-      this.lines.push({ kind: "stream", text: "" });
-      const idx = this.lines.length - 1;
       const total = Math.min(code.length, 20000);
-      for (let i = 0; i < total; i += 240) {
-        this.lines[idx].text += code.slice(i, i + 240);
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      if (code.length > total) this.lines[idx].text += "\n…（输出过长，终端只显示前 20000 字符）";
+      const shown = code.length > total ? `${code.slice(0, total)}\n…（输出过长，终端只显示前 20000 字符）` : code;
+      this.log("stream", shown);
     },
 
     /**
