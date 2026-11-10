@@ -49,7 +49,8 @@ const rounds = Math.max(1, Number(args.rounds || 3));
 const langFilter = String(args.lang || "all");
 const only = args.only ? String(args.only).split(",").map((s) => s.trim()).filter(Boolean) : null;
 const mockDir = args.mock ? path.resolve(String(args.mock)) : "";
-const outDir = path.resolve(String(args.out || path.join(HERE, "reports")));
+const outDir = path.resolve(String(args.outdir || path.join(HERE, "reports")));
+const explicitOut = args.out ? path.resolve(String(args.out)) : "";
 const gxx = String(args.gxx || process.env.CXX || "g++");
 const timeoutMs = Math.max(5000, Number(args.timeout || 180000));
 const minFirstPass = Number(args["min-first-pass"] || 0);
@@ -67,7 +68,16 @@ function loadCases() {
     const list = JSON.parse(readFileSync(path.join(HERE, "cases", f), "utf8"));
     for (const c of list) cases.push({ ...c, lang: c.lang || (f === "cpp.json" ? "cpp" : "h5") });
   }
-  return only ? cases.filter((c) => only.includes(c.id)) : cases;
+  let out = only ? cases.filter((c) => only.includes(c.id)) : cases;
+  // mock 模式下自动过滤存在 fixture 的用例
+  if (mockDir) {
+    out = out.filter((c) => existsSync(path.join(mockDir, `${c.id}.txt`)));
+    if (!out.length) {
+      console.error(`mock 目录 ${mockDir} 中没有匹配的 fixture`);
+      process.exit(1);
+    }
+  }
+  return out;
 }
 
 /** 从模型输出中提取代码块：优先匹配目标语言，其次任意围栏；未闭合围栏按截断处理 */
@@ -350,8 +360,10 @@ async function main() {
     rounds,
   });
   const stamp = runAt.replace(/[: ]/g, "-");
-  const jsonPath = path.join(outDir, `acceptance-${stamp}.json`);
-  const mdPath = path.join(outDir, `acceptance-${stamp}.md`);
+  const jsonPath = explicitOut || path.join(outDir, `acceptance-${stamp}.json`);
+  const mdPath = explicitOut.replace(/\.json$/, ".md") || path.join(outDir, `acceptance-${stamp}.md`);
+  if (!explicitOut) mkdirSync(outDir, { recursive: true });
+  else mkdirSync(path.dirname(jsonPath), { recursive: true });
   writeFileSync(jsonPath, JSON.stringify(summary, null, 2), "utf8");
   writeFileSync(mdPath, toMarkdown(summary), "utf8");
 
