@@ -1083,6 +1083,11 @@ export const useAgentStore = defineStore("agent", {
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
     /**
+     * 模块一 · 主链接入：本轮任务是否已经跑过一次工具循环修复（runModelToolLoop）。
+     * true 后不再重复尝试，避免修复失败 → 网页 AI 重试 → 再次工具循环 → 死循环。
+     */
+    toolLoopTried: false,
+    /**
      * 失败历史（报错 + 当时的代码快照，最多保留 3 条）：
      * 专家救场时把前两次失败一起打包回传，避免 AI 重复同样的错误改法。
      */
@@ -1414,6 +1419,7 @@ export const useAgentStore = defineStore("agent", {
       this.lastErrorSignature = "";
       this.diagFingerprints = [];
       this.compileFailCount = 0;
+      this.toolLoopTried = false;
       this.failHistory = [];
       this.envRejectCount = 0;
       this.envRejectBlocked = false;
@@ -2053,6 +2059,9 @@ export const useAgentStore = defineStore("agent", {
       const skills = useSkillsStore();
       const root = project.root;
       if (!root) return false;
+      // 模块一 · 主链接入：本轮任务只允许跑一次工具循环修复，避免
+      // 工具循环失败 → 网页 AI 重试 → 再次工具循环 → 死循环。
+      this.toolLoopTried = true;
       // 工具直接写盘前先备份，保证「一键回滚」仍指向修复前的代码
       try {
         await api.saveCodeHistory(root, "工具修复前备份");
@@ -3617,6 +3626,30 @@ export const useAgentStore = defineStore("agent", {
               });
             return;
           }
+        }
+      }
+
+      // 模块一/三 主链：每次编译失败先尝试一次工具循环修复（runModelToolLoop +
+      // 模块二 Rust 3 级补丁 + 模块三 Plan 演进）。成功即跳过网页 AI 重试直接落盘编译；
+      // 失败则继续原路径（网页 AI 修复 → 辩论 → 连续 2 次仍失败才走 API 专家救场）。
+      // 每个任务只跑一次（toolLoopTried 保护），且必须已启用副脑 API 才有工具循环可用。
+      if (
+        !this.toolLoopTried &&
+        this.apiFallbackEnabled &&
+        this.originalRequirement &&
+        !isTruncated
+      ) {
+        log.push(
+          "AGENT",
+          "🛠 模块一 · 工具循环修复：先读真实源码 → 定位报错 → 提交 SEARCH/REPLACE 补丁（Rust 3 级匹配）…",
+          "info",
+        );
+        const currentCode = usePreviewStore().code || "";
+        try {
+          if (await this.rescueWithTools(detail, currentCode)) return;
+          log.push("AGENT", "工具循环修复未产出可编译代码，转由网页 AI 重试", "warn");
+        } catch (e) {
+          log.push("AGENT", `工具循环修复异常：${errMsg(e)}，转由网页 AI 重试`, "warn");
         }
       }
 

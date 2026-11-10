@@ -14,6 +14,7 @@
 import { defineStore } from "pinia";
 import { useLogStore } from "./log";
 import { useRequirementStore } from "./requirement";
+import { initialPlan as buildInitialPlan } from "./planEvolution";
 
 /** 总控状态机（徽标文案一一对应） */
 export type OrchestratorPhase =
@@ -139,6 +140,24 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         // 探测失败不阻断：routeAndSend 内部还会再分析一次
       }
       const spec = useRequirementStore().spec;
+      // 模块三 · 主链：TaskSpec 一确定就播种 Plan v1 到左栏日志。
+      // 之后工具循环（模块一）每轮会推 Plan v2/v3 diff；即使本轮没有触发工具循环，
+      // 用户也至少能看到"任务被拆成了哪几步"，Plan 不再只是 rescue 分支的产物。
+      {
+        const req = useRequirementStore();
+        const taskSpec = req.taskSpec;
+        const acceptance = taskSpec?.acceptance?.length
+          ? taskSpec.acceptance
+          : spec?.goal
+            ? [spec.goal]
+            : ["生成代码", "编译通过"];
+        const seed = buildInitialPlan(taskSpec?.id ?? null, acceptance);
+        log.push(
+          "ORCHESTRATOR",
+          `🗺 Plan v1 初始计划（依据 ${taskSpec ? `TaskSpec ${taskSpec.id}` : "需求摘要"}）：${seed.steps.map((s) => `${s.id}·${s.title}`).join(" → ")}`,
+          "info",
+        );
+      }
       const blocked = spec?.checks.find((c) => c.state === "blocked");
       if (blocked) {
         log.push(
