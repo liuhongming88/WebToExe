@@ -12,6 +12,7 @@ pub mod icon;
 pub mod orchestrator;
 pub mod project;
 pub mod patch;
+pub mod plugins;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;
