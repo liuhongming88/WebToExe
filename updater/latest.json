@@ -1,11 +1,11 @@
-{
-  "version": "5.1.0",
-  "notes": "WebToExe v5.1.0（圆角应用图标）",
-  "pub_date": "2026-11-09T16:57:36Z",
-  "platforms": {
-    "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTVhK0ljSVFlK2YrNmI3SUdSajZTb1hXZHFDYTBhbjZRckhKb054cmwrak1mRkpYSjJDQTM3eG1LMVJ0d1ZSd0pGQktYMnRqdklHRXFTTnc3RVByY1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjQzMzg1CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCjlIZGhGUkwrZTVSaUZma0o2Nm9lYXFFenI4aStwbWtMdThBaW02ZURhYVdVR0J4dytPV3hNaDAxa2x4c1d4ZTBnK2ZxUGFIcWVUMmhSRE9IT3RCTkRRPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
-    }
-  }
+﻿{
+    "version":  "5.1.0",
+    "notes":  "WebToExe v5.1.0（圆角应用图标）",
+    "pub_date":  "2026-11-10T02:10:08Z",
+    "platforms":  {
+                      "windows-x86_64":  {
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTQvdFBzQnlSNXVZK3pvVkVkNzlJcXJrck5YODJKZzd6U2VSYmF2NkpNYkE1VWo5dHhEQ1g4em0rUUxlYnQ4TzVIaVVaTThMVW5aMnhPQUpUc3VpaEFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjgxNjk2CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wClQ1VGc2S1d6N2lDSlRuT3hpeHdGRnlkSFVpSTgyQUtLV2NzL1R2SVBhVWdXYmVmVFF2eGZ3SE41RzlFbmVuSGNuV0w0VWhLN05GQWd4aGtBc1M4ekR3PT0K",
+                                             "url":  "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
+                                         }
+                  }
 }

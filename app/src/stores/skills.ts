@@ -221,16 +221,26 @@ export const useSkillsStore = defineStore("skills", {
       localStorage.setItem(LS_MODE, "manual");
     },
     /**
-     * 按实际抓到的代码内容校正技能（内容嗅探，不盲信技能声明）。
-     * 代码明确是 C++ 时强制踢掉残留的 H5/Python 状态，避免被 HTML 校验误拦截。
-     * 返回实际生效的技能名；内容无法判定或技能库未加载时返回 null。
+     * 按实际抓到的代码内容校正技能（内容嗅探，仅作跨语言兜底）。
+     * 关键：技能语言与代码语言一致时「绝不事后覆盖」——技能必须由发送前的
+     * 前置意图路由（routeSkill）定好；否则大屏/看板的 HTML 会被这里的
+     * content 嗅探误判成 mobile_web → 错误打包成安卓 APK。
+     * 只有真正的跨语言错配（如技能残留 H5、用户手写 C++）才校正，且 HTML
+     * 一律优先桌面大屏技能（web_exe 出 .exe），绝不默认落回移动端 APK。
+     * 返回实际生效的技能名；内容无法判定、技能库未加载或无需校正时返回 null。
      */
     async adoptForCode(code: string): Promise<string | null> {
       // 儿童模式锁定的技能不参与内容嗅探：H5 小游戏会被误判成 mobile_web → 出 APK
       if (this.current === "kid_game_ui") return null;
       const lang = detectCodeLanguage(code);
       if (!lang) return null;
+      // 落盘前已由前置意图路由定好同语言技能 → 尊重它，绝不事后切换（防大屏被切到 mobile_web）
+      if (this.language === lang) return null;
       let want = skillForCode(code, lang);
+      // HTML 一律优先桌面大屏技能（web_exe 出桌面 .exe），绝不默认落回移动端 APK
+      if (lang === "html" && this.list.some((s) => s.name === "bigdata_dashboard")) {
+        want = "bigdata_dashboard";
+      }
       if (!this.list.some((s) => s.name === want)) {
         const fallback = this.list.find((s) => (lang === "cpp" ? s.language === "cpp" : s.language === lang));
         if (!fallback) return null;

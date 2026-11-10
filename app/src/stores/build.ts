@@ -17,6 +17,8 @@ import {
 } from "../api/events";
 import { useLogStore } from "./log";
 import { useSkillsStore } from "./skills";
+import { useAgentStore } from "./agent";
+import { MOBILE_INTENT_RE } from "./requirement";
 
 export type BuildStage =
   | "idle"
@@ -99,9 +101,17 @@ export const useBuildStore = defineStore("build", {
         // 大数据大屏 / 看板这类桌面 H5 技能直接走 web_exe 生成 Windows exe。
         const skills = useSkillsStore();
         const lang = skills.language;
-        const isMobileHtml = lang === "html" && skills.current === "mobile_web";
+        // 网页监工 Agent + 产物通道规则：APK 通道仅在【用户手动选了移动端技能】或
+        // 【需求文本明确要求 手机/安卓/APK】时才走；其余 Agent 自动判定一律 web_exe，
+        // 绝不因「技能被自动识别为 mobile_web」或「大屏/看板意图」而静默降级成安卓 APK。
+        const agent = useAgentStore();
+        const reqText = String(agent.originalRequirement || "");
+        const explicitMobile = MOBILE_INTENT_RE.test(reqText);
+        const manualMobile = skills.mode === "manual" && skills.current === "mobile_web";
+        const goApk =
+          lang === "html" && skills.current === "mobile_web" && (explicitMobile || manualMobile);
         let type: string =
-          lang === "python" ? "python" : lang === "html" ? (isMobileHtml ? "html_apk" : "web_exe") : "cpp17";
+          lang === "python" ? "python" : lang === "html" ? (goApk ? "html_apk" : "web_exe") : "cpp17";
         // 物理绝缘：以 src/ 里真实存在的源码为准。技能状态可能残留，曾出现
         // 「Python 代码被当成 C++」→ 下载 MinGW、调 g++ 打包必然失败。
         try {
@@ -121,14 +131,26 @@ export const useBuildStore = defineStore("build", {
         } catch {
           // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
         }
+        // 网页监工 Agent：HTML 且未满足 APK 通道条件 → 明确锁定 web_exe，绝不落 APK。
+        // 覆盖「技能被自动识别为 mobile_web 但用户没手动选、需求也没说要手机端」的场景。
+        if (lang === "html" && !goApk) {
+          type = "web_exe";
+          useLogStore().push(
+            "BUILD",
+            "网页监工 Agent：非「手动选移动端技能 / 明确要求手机 APK」需求，已锁定 Windows 桌面 Web 应用（web_exe），禁止安卓 APK 通道。",
+            "warn",
+          );
+        }
         if (type === "python") {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");
         }
         if (type === "html_apk") {
+          // 只有【手动选移动端技能】或【明确要求手机/APK】才会走到这里（goApk=true）
+          const why = explicitMobile ? "需求明确要求手机端/APK" : "已手动选择移动端技能";
           // 没有可用的安卓打包环境时不报错，直接降级为 Windows 桌面 Web 应用
           const ready = await api.apkReady();
           if (ready) {
-            useLogStore().push("BUILD", "检测到 H5 移动端技能，使用安卓 WebView 壳打包 APK…");
+            useLogStore().push("BUILD", `检测到移动端意图（${why}），使用安卓 WebView 壳打包 APK…`);
           } else {
             type = "web_exe";
             useLogStore().push(

@@ -21,6 +21,10 @@ fn main() {
     // 网页站点适配器同样在编译期内嵌，改动后需要重新编译
     println!("cargo:rerun-if-changed=resources/adapters.json");
 
+    // 网页监工桥接脚本经 include_str! 内嵌（app.rs WEB_BRIDGE_SCRIPT），
+    // 显式登记 rerun-if-changed，防止改动 web_ai_bridge.js 后 cargo 复用旧产物。
+    println!("cargo:rerun-if-changed=scripts/web_ai_bridge.js");
+
     // 应用图标/资源在构建期由 tauri-build 内嵌（resource.rc -> resource.lib -> 链接进 exe）。
     // 必须显式登记 rerun-if-changed，否则图标改动后 cargo 会复用旧的 resource.lib，
     // 导致 exe 里仍是旧图标（实测：icon.ico 改圆角后未重跑 build.rs，产物仍为方形图标）。

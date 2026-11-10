@@ -1,5 +1,9 @@
 # 🏭 WebToExe AI 软件工厂
 
+> **WebToExe: An all-in-one AI software factory that turns plain text into standalone Windows executables.**
+>
+> Zero-setup, fully automatic. One prompt → C++ / Python / H5 app compiled into a runnable `.exe` — with an Ed25519-signed auto-updater.
+
 一句话生成并编译本地软件。零环境、全自动，支持 C++ / Python / H5 极速出包！
 
 ## ✨ 核心特性

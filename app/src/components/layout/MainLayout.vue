@@ -21,7 +21,7 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist } from "../../stores/layout";
 import { useAgentStore } from "../../stores/agent";
 import { useChatStore } from "../../stores/chat";
-import { api } from "../../api/invoke";
+import { api, errMsg } from "../../api/invoke";
 import { useThemeStore } from "../../stores/theme";
 import { useProjectStore } from "../../stores/project";
 import { useWebchatStore } from "../../stores/webchat";
@@ -146,11 +146,33 @@ function toggleRightCollapse() {
 }
 
 /**
- * 新建项目：选择工作目录后进入「写代码」模式；
- * 未选择目录时对话框只做普通聊天，不写盘、不编译。
+ * 新建项目（RAE 规范）：调用 create_rae_project 建标准骨架（src/ + .wte/），
+ * 而不是只弹目录选择框。创建成功立即切换项目上下文、刷新代码预览与产物面板。
  */
 async function newProject() {
-  await project.pick();
+  const name = window.prompt("请输入新项目名称（将作为项目目录名）");
+  if (!name || !name.trim()) return; // 取消或空名
+  const tpl = window.prompt("选择模板：cpp / python / html / blank（默认 cpp）", "cpp");
+  const template = (tpl ?? "cpp").trim().toLowerCase() || "cpp";
+  try {
+    const meta = await api.createRaeProject(name.trim(), undefined, template);
+    // 切换当前项目上下文（清理 \\?\ 长路径前缀）
+    project.root = meta.root.replace(/^\\\\\?\\/, "");
+    project.autoCreated = false;
+    project.autoCreatedFor = "";
+    await project.validate();
+    void project.recordOpen();
+    // 刷新左侧代码预览：写入初始占位源码（blank 模板为空则不覆盖）
+    if (meta.initialCode) preview.set(meta.initialCode, "新建项目");
+    // 产物面板 watch project.root 自动刷新，无需手动触发
+    logs.push(
+      "SYS",
+      `RAE 项目已创建：${meta.root}（模板 ${meta.template}，版本 ${meta.version}，projectId ${meta.projectId.slice(0, 8)}…）`,
+      "ok",
+    );
+  } catch (e) {
+    logs.push("SYS", `创建项目失败：${errMsg(e)}`, "err");
+  }
 }
 
 /** 左栏视图开关：闲聊模式下中栏不显示代码/日志，点一下即切回开发模式并打开对应面板 */

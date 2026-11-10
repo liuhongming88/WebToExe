@@ -276,6 +276,12 @@
   const MAX_EMPTY_STREAK = 3;      // 连续 3 次静默都没抓到代码块 → 熔断，不再死循环重试
   const PREVIEW_CHARS = 30;        // 日志里附带的抓取内容预览长度
 
+  // ---------- 网页监工 Agent（web_ai_manager_agent）----------
+  // 大屏/看板 意图词：镜像前端 src/stores/requirement.ts 的 BOARD_INTENT_RE。
+  // 注入脚本不能 import 前端模块，只能内联正则，保证两侧判定一致。
+  const BOARD_INTENT_RE =
+    /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
+
   // ---------- 拟人化发送节奏（降低风控概率 + 让用户看清过程） ----------
   // fast=极速（保留原有行为，全部 0 延迟）；normal=模拟人类（默认）；slow=慢速演示（每步 2 秒左右）
   const SPEED_PRESETS = {
@@ -500,6 +506,9 @@
   let baselinePreNorms = [];
   let lastEarlyAt = 0;        // 「生成中提前抓取」限流
   let earlyReported = false;  // 本轮是否已打印过早抓日志
+  // 网页监工 Agent：当前提问是否为大屏/看板需求；等待完整输出的日志每轮只打一次
+  let currentBoardReq = false;
+  let monitorWaitReported = false;
   // 慢速增长看门狗：AI 写完代码后慢慢补「操作说明」时，每次只涨几个字，
   // 3 秒静默定时器会被无限重置。连续 5 秒累计新增不足 15 字，就认定代码已定稿、强制提取。
   const STALL_MS = 5000;
@@ -687,6 +696,7 @@
     baselinePageNorm = normCode(lastReplyText);
     baselinePreNorms = snapshotPreNorms();
     earlyReported = false;
+    monitorWaitReported = false;
     lastEarlyAt = 0;
     // 慢速增长看门狗从提问时刻重新计时
     growthAccum = 0;
@@ -708,6 +718,7 @@
     if (t === lastUserText && now - lastUserAt < 3000) return; // 回车+点击发送造成的重复
     lastUserText = t;
     lastUserAt = now;
+    currentBoardReq = BOARD_INTENT_RE.test(t);
     lastPromptAt = now;
     promptSeq += 1;
     // 用户提问早于基线建立时：先把当前页面已有代码当历史快照，再启用扫描
@@ -1502,6 +1513,14 @@
     }
     const check = validateCode(code);
     if (!check.ok) return false;
+    // 网页监工 Agent：结构未完整（大屏缺 </script>/</body>、HTML 缺 </html>、C++ 缺 main()）
+    // → 绝不提前捕获，重置 3 秒静默计时强制多等，等网页把代码写完整。
+    const issue = completenessIssue(code);
+    if (issue) {
+      reportMonitorWait(issue);
+      scheduleQuiet();
+      return false;
+    }
     if (!earlyReported) {
       earlyReported = true;
       status("early-capture", "[RPA] 已检测到闭合的完整代码块，立即回传编译（不再等待静默）。");
@@ -1551,15 +1570,17 @@
           );
           return;
         }
-        // 代码不完整：立即熔断本轮，绝不自动重试。
-        // 无脑重试只会无限等待，甚至反复给网页发消息、把聊天记录刷成垃圾场。
-        abortedSeq = promptSeq;
-        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
-        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-        status(
-          "code-incomplete",
-          "[RPA] 代码可能不完整，请重试或要求 AI 简短输出（" + check.reason + "）",
-        );
+        // 网页监工 Agent：结构未写完（截断 / 标签未闭合）→ 不熔断，强制多等一轮再抓，
+        // 绝不把半截代码落盘。走 reportEmpty 的 3 次熔断器，避免无限重试。
+        reportMonitorWait(check.reason);
+        reportEmpty(full, "代码未完整，网页监工强制多等（" + check.reason + "）");
+        return;
+      }
+      // 网页监工：结构完整性再校验（大屏 </script>/</body>、C++ main()）——不完整绝不落盘
+      const issue = completenessIssue(code);
+      if (issue) {
+        reportMonitorWait(issue);
+        reportEmpty(full, issue);
         return;
       }
       if (lastExtractMerged > 1) {
@@ -1667,6 +1688,49 @@
     const t = lower.replace(/\s+$/, "");
     if (t && t.charAt(t.length - 1) !== ">") return "HTML 被截断：代码在标签中途结束";
     return "";
+  }
+
+  /**
+   * 网页监工 Agent：完整性判定（接管 RPA 抓取，绝不提前截断）。
+   *
+   * 返回 null = 结构完整可回传；返回字符串 = 缺什么（此时绝不发给编译器，强制多等）。
+   * - 大屏/看板：强制 <script> 存在且闭合 + </body> + </html>，防止「骨架页被当成成品」；
+   * - 一般 HTML：必须 </html>（复用 htmlIncompleteReason，含 script/style 配平）；
+   * - C++：必须出现 main() 函数（流式只写到 #include 就停的假完整不落盘）。
+   */
+  function completenessIssue(code) {
+    const lower = String(code || "").toLowerCase();
+    const isHtml = looksLikeHtmlPage(code);
+    const isCpp = looksLikeCpp(code);
+    if (currentBoardReq && isHtml) {
+      const missing = [];
+      if (lower.indexOf("<script") < 0) {
+        missing.push("<script>");
+      } else {
+        const c = (n) => lower.split(n).length - 1;
+        if (c("<script") > c("</script>")) missing.push("</script> 未闭合");
+      }
+      if (lower.indexOf("<body") < 0) missing.push("<body>");
+      else if (lower.indexOf("</body>") < 0) missing.push("</body> 未闭合");
+      if (lower.indexOf("</html>") < 0) missing.push("</html>");
+      if (missing.length) return "大屏/看板代码未完整：" + missing.join("、");
+    } else if (isHtml) {
+      const bad = htmlIncompleteReason(code);
+      if (bad) return bad;
+    } else if (isCpp) {
+      if (!/(\bmain\s*\(|int\s+main)/.test(code)) return "C++ 缺少 main() 函数（未写完整）";
+    }
+    return null;
+  }
+
+  /** 网页监工：打印「等待完整代码输出」日志，每轮只打一次，防止刷屏 */
+  function reportMonitorWait(issue) {
+    if (monitorWaitReported) return;
+    monitorWaitReported = true;
+    status(
+      "web-monitor-wait",
+      "🧐 网页监工接管：正在等待完整代码输出…（" + issue + "）",
+    );
   }
 
   function validateCode(code) {
@@ -3081,6 +3145,9 @@
       return;
     }
     promptSeq += 1;
+    // 网页监工 Agent：记录需求原文并判定是否大屏/看板（完整性强校验需要）
+    lastUserText = payload;
+    currentBoardReq = BOARD_INTENT_RE.test(payload);
     snapshot();
     deliver(payload);
   }

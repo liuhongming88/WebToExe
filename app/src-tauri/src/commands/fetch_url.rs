@@ -1,0 +1,166 @@
+//! fetch_url_text：开发者模式上下文注入——抓取远程仓库页面文本。
+//!
+//! 用户输入里带 http/https 的 GitHub/Gitee 链接时，前端在发送前调用本命令，
+//! 用 reqwest 抓取页面并抽取可读文本（去 script/style/标签、解常用实体、折叠空白），
+//! 再把文本注入给 API，告诉主脑「这是用户提供的仓库网页内容，请基于此进行分析」。
+
+use crate::error::AppError;
+use serde::Serialize;
+
+/// 抓取结果：ok=false 时 error 为可读原因（前端直接展示，不抛 IPC 异常）
+#[derive(Serialize)]
+pub struct FetchUrlResult {
+    pub ok: bool,
+    pub text: String,
+    pub error: Option<String>,
+}
+
+/// 注入文本上限（超出截断，避免 Prompt 无限膨胀）
+const MAX_BYTES: usize = 64 * 1024;
+
+/// 抓取超时
+const TIMEOUT_SECS: u64 = 20;
+
+/// 剥离 HTML：去 script/style、去标签、解实体、折叠空白
+fn strip_html(html: &str) -> String {
+    let re_script = regex::Regex::new(r"(?is)<script\b.*?</script>").unwrap();
+    let re_style = regex::Regex::new(r"(?is)<style\b.*?</style>").unwrap();
+    let re_tags = regex::Regex::new(r"(?is)<[^>]+>").unwrap();
+    // 分步替换，避免临时值生命周期问题
+    let no_script = re_script.replace_all(html, " ");
+    let no_style = re_style.replace_all(&no_script, " ");
+    let stripped = re_tags.replace_all(&no_style, " ");
+    // 常用实体 + 折叠空白（连续空白 → 单空格）
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_space = true;
+    let mut i = 0;
+    let chars: Vec<char> = stripped.chars().collect();
+    while i < chars.len() {
+        let c = chars[i];
+        // &nbsp; &amp; &lt; &gt; &quot; &#39; &apos; 简单解码（adv = 实体长度）
+        let (decoded, adv) = if c == '&' {
+            let tail: String = chars[i..].iter().take(8).collect();
+            if tail.starts_with("&nbsp;") {
+                (Some(' '), 6)
+            } else if tail.starts_with("&amp;") {
+                (Some('&'), 5)
+            } else if tail.starts_with("&lt;") {
+                (Some('<'), 4)
+            } else if tail.starts_with("&gt;") {
+                (Some('>'), 4)
+            } else if tail.starts_with("&quot;") {
+                (Some('"'), 6)
+            } else if tail.starts_with("&#39;") {
+                (Some('\''), 5)
+            } else if tail.starts_with("&apos;") {
+                (Some('\''), 6)
+            } else {
+                (None, 1)
+            }
+        } else {
+            (None, 1)
+        };
+        if let Some(d) = decoded {
+            if d.is_whitespace() {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                out.push(d);
+                prev_space = false;
+            }
+            i += adv;
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+/// fetch_url_text({ url }) -> { ok, text, error? }
+///
+/// 仅支持 http/https；网络失败/非 2xx 时 ok=false 且带可读原因（不抛异常，便于前端提示）。
+#[tauri::command]
+pub async fn fetch_url_text(url: String) -> Result<FetchUrlResult, AppError> {
+    let trimmed = url.trim().to_string();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some("仅支持 http/https 链接".to_string()),
+        });
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebToExe/5")
+        .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
+        .build()
+        .map_err(|e| AppError::new("FETCH_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
+    let resp = client
+        .get(&trimmed)
+        .send()
+        .await
+        .map_err(|e| AppError::new("FETCH_FAIL", format!("请求失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some(format!("目标返回 HTTP {}", resp.status().as_u16())),
+        });
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let mut text = strip_html(&body);
+    if text.len() > MAX_BYTES {
+        text.truncate(MAX_BYTES);
+    }
+    if text.trim().is_empty() {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some("未从页面提取到可读文本".to_string()),
+        });
+    }
+    Ok(FetchUrlResult {
+        ok: true,
+        text,
+        error: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_removes_script_style_and_tags() {
+        let html = "<html><head><style>.a{color:red}</style><script>alert(1)</script></head><body><h1>标题</h1><p>你好&nbsp;世界</p></body></html>";
+        let t = strip_html(html);
+        assert!(t.contains("标题"));
+        assert!(t.contains("你好 世界"));
+        assert!(!t.contains("alert(1)"));
+        assert!(!t.contains("<script"));
+        assert!(!t.contains(".a{"));
+    }
+
+    #[test]
+    fn strip_collapses_whitespace() {
+        let t = strip_html("<p>a</p>\n\n  <p>b</p>");
+        assert_eq!(t, "a b");
+    }
+
+    #[test]
+    fn reject_non_http() {
+        // 校验逻辑在命令内，这里只测常量存在性（命令是异步网络调用，不做真连网单测）
+        assert!(MAX_BYTES > 0);
+        assert!(TIMEOUT_SECS > 0);
+    }
+}

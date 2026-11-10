@@ -9,7 +9,7 @@ import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { useBuildStore } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
-import { MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { useSkillsStore } from "./skills";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 
@@ -73,6 +73,68 @@ export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
 export interface DevLine {
   kind: DevLineKind;
   text: string;
+}
+
+/** 本地项目上下文注入的源码总量预算（超出按文件顺序截断，防止 Prompt 无限膨胀） */
+const LOCAL_CTX_BUDGET_BYTES = 128 * 1024;
+/** 远程仓库页面文本注入预算 */
+const REPO_CTX_BUDGET_BYTES = 64 * 1024;
+
+/** http/https 链接（GitHub / Gitee 等远程仓库页面） */
+const REPO_URL_RE = /https?:\/\/[^\s"'<>()\u4e00-\u9fa5]+/i;
+
+/**
+ * 从需求文本中提取第一个远程仓库 URL（仅 http/https，去尾部标点）。
+ * 无链接返回 null。
+ */
+export function extractRepoUrl(text: string): string | null {
+  const m = String(text || "").match(REPO_URL_RE);
+  if (!m) return null;
+  return m[0].replace(/[.,;:!?]+$/, "");
+}
+
+/**
+ * 构建【当前项目本地上下文】块：文件列表 + 核心源码。
+ * 平台自动读取 projectStore.root 下的源码（用户无需提供 URL/路径）。
+ * 项目不可读或为空时仍返回可读占位，绝不抛错；返回空串表示「无项目可注入」。
+ */
+async function buildLocalProjectContext(root: string): Promise<string> {
+  if (!root) return "";
+  let bundle;
+  try {
+    bundle = await api.readProjectSources(root);
+  } catch {
+    return "\n【当前项目本地上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
+  }
+  const header = [
+    "",
+    "【当前项目本地上下文】",
+    `项目目录：${root}`,
+  ];
+  if (!bundle.files.length) {
+    return [...header, "文件列表：（暂无源码文件）", ""].join("\n");
+  }
+  const fileList = bundle.files.map((f) => f.path).join(", ");
+  // 源码按预算截断：文件列表始终完整，正文控制在预算内
+  const sources: string[] = [];
+  let used = 0;
+  for (const f of bundle.files) {
+    const body = f.code.trimEnd();
+    const cost = body.length + f.path.length + 24;
+    if (used + cost > LOCAL_CTX_BUDGET_BYTES && sources.length > 0) break;
+    sources.push(`===== ${f.path} =====\n${body}`);
+    used += cost;
+  }
+  return [
+    ...header,
+    `文件列表：${fileList}`,
+    "源码：",
+    ...sources,
+    bundle.truncated || used >= LOCAL_CTX_BUDGET_BYTES
+      ? "（源码总量过大，已按文件顺序截断；未展示的文件视为无需关注）"
+      : "",
+    "",
+  ].join("\n");
 }
 
 /** 终端单次流式输出上限（字符） */
@@ -268,9 +330,31 @@ export const useDevmodeStore = defineStore("devmode", {
         // 需求理解：开发者模式同样先结构化 + 能力探测，把环境契约叠在 CONSTRAINT 之后
         const requirement = useRequirementStore();
         await requirement.analyze(req, skills.language);
+        // #1/#2 上下文组装：分析意图自动注入本地项目源码；检测到远程仓库 URL 则抓取页面文本。
+        // 必须在拼 Prompt 之前完成，保证「用户只打一句也能看到当前代码情况」。
+        const analyze = isAnalyzeIntent(req);
+        let localCtx = "";
+        if (analyze && project.root) {
+          localCtx = await buildLocalProjectContext(project.root);
+          if (localCtx) this.log("sys", `[CTX] 已自动注入当前项目本地上下文（${project.root}）`);
+        } else if (analyze && !project.root) {
+          this.log("warn", "[CTX] 尚未选择项目目录，跳过本地源码注入（点左侧「切换项目」后再分析）");
+        }
+        let repoCtx = "";
+        const repoUrl = extractRepoUrl(req);
+        if (repoUrl) {
+          this.log("sys", `[CTX] 检测到远程仓库链接，正在抓取页面文本：${repoUrl}`);
+          const fetched = await api.fetchUrlText(repoUrl);
+          if (fetched.ok && fetched.text.trim()) {
+            repoCtx = `\n【用户提供的仓库网页内容】\n来源：${repoUrl}\n\n${fetched.text.trim()}`;
+            this.log("ok", `[CTX] 已抓取仓库页面文本（${fetched.text.length} 字符）并注入 Prompt`);
+          } else {
+            this.log("warn", `[CTX] 远程仓库抓取失败：${fetched.error || "未知错误"}`);
+          }
+        }
         // 强制降级开关：用户开启后，在 MODEL_FALLBACK_RULE 之后叠加更硬的降级约束
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
-        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}\n\n【需求】${req}`;
+        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${localCtx}${repoCtx}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         let round = 0;
@@ -297,6 +381,19 @@ export const useDevmodeStore = defineStore("devmode", {
           if (!r.ok) {
             this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
             toast.push("外脑网关请求失败，请检查设置", 4000);
+            return;
+          }
+
+          // —— 分析意图：AI 的纯文本回复 = 分析结果，绝不当作闲聊跳过，也不落盘/编译 ——
+          // 需求是「分析项目/检查代码」时，即使没输出代码块也不是闲聊：
+          // 把纯文本展示在终端，明确提示「分析已完成，未生成新代码」。
+          if (analyze) {
+            const reply =
+              (r.text ?? "").trim() ||
+              (r.code ?? "").trim() ||
+              "（模型没有返回内容，请换个说法再试）";
+            if (this.streamCount === 0) await this.streamCode(reply);
+            this.log("ok", "[CTX] 分析已完成，未生成新代码（纯文本结果已展示在终端）");
             return;
           }
 

@@ -106,6 +106,206 @@ pub async fn create_auto_project(
     })
 }
 
+// ---------- RAE 规范：create_rae_project（全生命周期管理的起点） ----------
+
+/// 归一化的项目模板标识（写入 .wte/meta.json 与返回给前端）。
+fn normalize_rae_template(raw: &str) -> Result<&'static str, AppError> {
+    let t = raw.trim().to_ascii_lowercase();
+    match t.as_str() {
+        "cpp" | "c++" | "cpp17" | "cxx" => Ok("cpp"),
+        "python" | "py" => Ok("python"),
+        "html" | "h5" | "web" | "webpage" => Ok("html"),
+        "blank" | "empty" | "" => Ok("blank"),
+        other => Err(AppError::new(
+            "RAE_TEMPLATE_INVALID",
+            format!("不支持的模板「{other}」，可选：cpp / python / html / blank"),
+        )),
+    }
+}
+
+/// 模板的极简入口占位文件。返回 (相对路径, 代码)；blank 模板返回 ("", "")。
+/// C++ 占位必须能在 MinGW 下直接编译通过（证明环境完整）。
+fn placeholder_for_rae(tpl: &str) -> (&'static str, &'static str) {
+    match tpl {
+        "python" => (
+            "src/main.py",
+            "# WebToExe RAE 初始占位：证明 Python 环境完整\nprint(\"Hello from WebToExe!\")\n",
+        ),
+        "html" => (
+            "src/index.html",
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>WebToExe 新项目</title>\n</head>\n<body>\n  <h1>Hello from WebToExe!</h1>\n</body>\n</html>\n",
+        ),
+        "blank" => ("", ""),
+        // cpp（默认）：最小可编译入口，仅依赖 <iostream>
+        _ => (
+            "src/main.cpp",
+            "// WebToExe RAE 初始占位：证明 MinGW C++ 环境完整（可直接编译通过）\n#include <iostream>\n\nint main() {\n    std::cout << \"Hello from WebToExe!\" << std::endl;\n    return 0;\n}\n",
+        ),
+    }
+}
+
+/// RAE 项目创建结果：前端据此切换项目上下文、展示初始状态。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMeta {
+    /// 唯一项目 ID（uuid，落盘在 .wte/meta.json）
+    pub project_id: String,
+    pub name: String,
+    /// 项目绝对路径（规范化，无 \\?\ 前缀）
+    pub root: String,
+    pub template: String,
+    /// 初始版本，固定 v0.1.0
+    pub version: String,
+    /// 创建时间（Unix 毫秒）
+    pub created_at: i64,
+    /// 入口文件相对路径（blank 模板为空串）
+    pub entry_file: String,
+    /// 初始占位文件内容（blank 模板为空串），前端直接喂给代码预览
+    pub initial_code: String,
+    /// 占位文件已写入（即初始状态可直接编译/运行）
+    pub compile_ready: bool,
+}
+
+/// `.wte/meta.json` 的落盘结构（RAE 证据循环：记录项目何时、以何类型创建）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WteMeta {
+    project_id: String,
+    name: String,
+    template: String,
+    version: String,
+    created_at: i64,
+    entry_file: String,
+    root: String,
+}
+
+/// create_rae_project({ projectName, rootDir?, template? }) -> ProjectMeta
+///
+/// RAE 规范的项目创建接口：
+/// 1. 校验并规范化 rootDir（默认 `文档/WebToExe_Projects`），project_name 净化防路径穿越；
+/// 2. 在 `rootDir/<project_name>` 建标准骨架：`src/` + `.wte/`（隐藏状态目录）；
+/// 3. `.wte/meta.json` 记录创建时间/项目类型/初始版本 v0.1.0；`.wte/history.json` 置空（检查点）；
+/// 4. cpp/python/html 模板写极简入口占位文件，初始状态即可编译（证明环境完整）；
+/// 5. 返回完整 [`ProjectMeta`]（唯一 projectId / 绝对路径 / 初始状态）。
+///
+/// 绝不覆盖已有项目：同名目录已存在直接报错。
+#[tauri::command]
+pub async fn create_rae_project(
+    project_name: String,
+    root_dir: Option<String>,
+    template: Option<String>,
+) -> Result<ProjectMeta, AppError> {
+    let tpl = normalize_rae_template(template.as_deref().unwrap_or("cpp"))?;
+
+    // --- 1. 目标基目录：用户传入需已存在（规范化防穿越）；缺省自动建默认工作区 ---
+    let base = match root_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => security::validate_project_root(b)?,
+        None => {
+            let d = dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| std::path::Path::new(".").to_path_buf())
+                .join("WebToExe_Projects");
+            std::fs::create_dir_all(&d).map_err(|e| {
+                AppError::new(
+                    "RAE_BASE_CREATE_FAILED",
+                    format!("创建默认工作区失败：{e}"),
+                )
+            })?;
+            dunce::simplified(&d).to_path_buf()
+        }
+    };
+
+    // --- 2. 项目名净化（防路径穿越）+ 双保险：最终路径必须在 base 内 ---
+    let safe = sanitize_project_name(&project_name);
+    if safe.is_empty() || safe == "." || safe == ".." {
+        return Err(AppError::new(
+            "RAE_NAME_INVALID",
+            "项目名不合法，请重新命名",
+        ));
+    }
+    let project_path = base.join(&safe);
+    let base_norm = dunce::simplified(&base);
+    let proj_norm = dunce::simplified(&project_path);
+    if !proj_norm.starts_with(&base_norm) {
+        return Err(AppError::new(
+            "RAE_PATH_TRAVERSAL",
+            "项目路径越界（禁止路径穿越），已拒绝创建",
+        )
+        .with_detail(format!("{} 不在 {} 内", proj_norm.display(), base_norm.display())));
+    }
+    if project_path.exists() {
+        return Err(AppError::new(
+            "RAE_PROJECT_EXISTS",
+            format!("项目「{safe}」已存在，为防污染请换一个名字"),
+        )
+        .with_detail(project_path.display().to_string()));
+    }
+
+    // --- 3. 标准骨架：src/ + .wte/ ---
+    let src = project_path.join("src");
+    let wte = project_path.join(".wte");
+    std::fs::create_dir_all(&src).map_err(|e| {
+        AppError::new("RAE_CREATE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string())
+    })?;
+    std::fs::create_dir_all(&wte).map_err(|e| {
+        AppError::new("RAE_CREATE_FAILED", "创建 .wte/ 状态目录失败").with_detail(e.to_string())
+    })?;
+
+    // --- 4. 占位入口文件（cpp/python/html），初始状态即可编译 ---
+    let (entry_file, initial_code) = placeholder_for_rae(tpl);
+    let compile_ready = !initial_code.is_empty();
+    if compile_ready {
+        let entry = project_path.join(entry_file);
+        if let Some(p) = entry.parent() {
+            std::fs::create_dir_all(p).map_err(|e| {
+                AppError::new("RAE_CREATE_FAILED", "创建入口子目录失败").with_detail(e.to_string())
+            })?;
+        }
+        std::fs::write(&entry, initial_code).map_err(|e| {
+            AppError::new("RAE_CREATE_FAILED", format!("写入 {entry_file} 失败"))
+                .with_detail(e.to_string())
+        })?;
+    }
+
+    // --- 5. .wte/meta.json（证据循环：创建时间/类型/版本 v0.1.0）---
+    let project_id = uuid::Uuid::new_v4().to_string();
+    let created_at = now_ms() as i64;
+    let root_abs = dunce::simplified(&project_path).to_string_lossy().to_string();
+    let meta = WteMeta {
+        project_id: project_id.clone(),
+        name: safe.clone(),
+        template: tpl.to_string(),
+        version: "v0.1.0".to_string(),
+        created_at,
+        entry_file: entry_file.to_string(),
+        root: root_abs.clone(),
+    };
+    std::fs::write(
+        wte.join("meta.json"),
+        serde_json::to_string_pretty(&meta).map_err(|e| {
+            AppError::new("RAE_CREATE_FAILED", "序列化 meta.json 失败").with_detail(e.to_string())
+        })?,
+    )
+    .map_err(|e| AppError::new("RAE_CREATE_FAILED", "写入 meta.json 失败").with_detail(e.to_string()))?;
+
+    // --- 6. .wte/history.json 置空（检查点起始）---
+    std::fs::write(wte.join("history.json"), "[]").map_err(|e| {
+        AppError::new("RAE_CREATE_FAILED", "写入 history.json 失败").with_detail(e.to_string())
+    })?;
+
+    Ok(ProjectMeta {
+        project_id,
+        name: safe,
+        root: root_abs,
+        template: tpl.to_string(),
+        version: "v0.1.0".to_string(),
+        created_at,
+        entry_file: entry_file.to_string(),
+        initial_code: initial_code.to_string(),
+        compile_ready,
+    })
+}
+
 /// validate_cpp_project({ root }) -> { ok, entryFiles, errors }
 ///
 /// 只校验目录本身可用（存在且是目录）。缺少 `src/` 或源文件不算失败：
@@ -3976,6 +4176,136 @@ Server: nginx
             std::fs::read_to_string(dir.join(".wte-snapshots/round-3/src/main.cpp")).unwrap(),
             "// v2"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RAE 测试专用临时目录（用进程号隔离，避免并行测试互踩）。
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wte_rae_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // ---------- RAE 规范：create_rae_project ----------
+
+    #[test]
+    fn rae_template_normalization_and_invalid() {
+        assert_eq!(super::normalize_rae_template("cpp").unwrap(), "cpp");
+        assert_eq!(super::normalize_rae_template("C++").unwrap(), "cpp");
+        assert_eq!(super::normalize_rae_template("python").unwrap(), "python");
+        assert_eq!(super::normalize_rae_template("html").unwrap(), "html");
+        assert_eq!(super::normalize_rae_template("blank").unwrap(), "blank");
+        assert_eq!(super::normalize_rae_template("").unwrap(), "blank");
+        assert_eq!(
+            super::normalize_rae_template("ruby").unwrap_err().code,
+            "RAE_TEMPLATE_INVALID"
+        );
+    }
+
+    #[test]
+    fn rae_placeholder_compiles_for_cpp_and_empty_for_blank() {
+        let (entry, code) = super::placeholder_for_rae("cpp");
+        assert_eq!(entry, "src/main.cpp");
+        assert!(code.contains("int main"), "C++ 占位必须含 main");
+        assert!(code.contains("#include <iostream>"), "C++ 占位必须含 iostream");
+
+        let (entry, code) = super::placeholder_for_rae("python");
+        assert_eq!(entry, "src/main.py");
+        assert!(code.contains("print("));
+
+        let (entry, code) = super::placeholder_for_rae("blank");
+        assert_eq!(entry, "");
+        assert!(code.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rae_create_project_writes_skeleton_meta_and_placeholder() {
+        let dir = tmp_dir("rae");
+        let meta = super::create_rae_project(
+            "贪吃蛇".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some("cpp".to_string()),
+        )
+        .await
+        .expect("应创建成功");
+
+        assert!(!meta.project_id.is_empty(), "必须有唯一 projectId");
+        assert_eq!(meta.name, "贪吃蛇");
+        assert_eq!(meta.template, "cpp");
+        assert_eq!(meta.version, "v0.1.0");
+        assert_eq!(meta.entry_file, "src/main.cpp");
+        assert!(meta.compile_ready, "cpp 模板必须写好占位");
+        assert!(meta.initial_code.contains("int main"));
+        assert!(meta.root.starts_with(&dir.to_string_lossy().to_string()), "root 应在基目录内");
+
+        // 骨架存在
+        let project = std::path::PathBuf::from(&meta.root);
+        assert!(project.join("src").is_dir(), "src/ 目录必须存在");
+        assert!(project.join(".wte").is_dir(), ".wte/ 目录必须存在");
+        assert!(project.join("src/main.cpp").is_file(), "入口占位必须存在");
+
+        // meta.json 记录创建时间/类型/版本
+        let raw = std::fs::read_to_string(project.join(".wte/meta.json")).unwrap();
+        let m: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(m["projectId"], meta.project_id);
+        assert_eq!(m["name"], "贪吃蛇");
+        assert_eq!(m["template"], "cpp");
+        assert_eq!(m["version"], "v0.1.0");
+        assert_eq!(m["entryFile"], "src/main.cpp");
+        assert!(m["createdAt"].as_i64().unwrap() > 0, "必须记录创建时间");
+
+        // history.json 空白（检查点起始）
+        assert_eq!(
+            std::fs::read_to_string(project.join(".wte/history.json")).unwrap(),
+            "[]"
+        );
+
+        // 同名目录已存在 → 绝不覆盖
+        let dup = super::create_rae_project(
+            "贪吃蛇".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some("cpp".to_string()),
+        )
+        .await
+        .expect_err("同名项目必须报错");
+        assert_eq!(dup.code, "RAE_PROJECT_EXISTS");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rae_create_project_blank_has_no_entry_and_path_traversal_blocked() {
+        let dir = tmp_dir("rae-blank");
+        // blank 模板：只建骨架，不写占位
+        let meta = super::create_rae_project(
+            "空项目".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some("blank".to_string()),
+        )
+        .await
+        .expect("blank 应创建成功");
+        assert_eq!(meta.entry_file, "");
+        assert!(!meta.compile_ready);
+        assert!(meta.initial_code.is_empty());
+        assert!(!std::path::PathBuf::from(&meta.root).join("src/main.cpp").exists());
+
+        // 路径穿越：../evil 净化后必须落在基目录内（绝不越界）
+        let evil = super::create_rae_project(
+            "../evil".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+            Some("cpp".to_string()),
+        )
+        .await
+        .expect("净化后仍是合法单段名，应能创建");
+        let evil_path = std::path::PathBuf::from(&evil.root);
+        let base = dunce::simplified(&dir);
+        assert!(
+            evil_path.starts_with(&base),
+            "净化后的项目路径必须仍在基目录内，got {}",
+            evil.root
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

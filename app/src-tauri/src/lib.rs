@@ -60,6 +60,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::project::pick_project_dir,
             commands::project::create_auto_project,
+            commands::project::create_rae_project,
             commands::project::validate_cpp_project,
             commands::project::write_code,
             commands::project::list_snapshots,
@@ -140,6 +141,10 @@ pub fn run() {
             commands::brain::squash_errors,
             commands::brain::generate_via_api,
             commands::brain::dev_generate_code,
+            commands::fetch_url::fetch_url_text,
+            commands::scrapling_bridge::fetch_via_scrapling,
+            commands::scrapling_bridge::scrapling_health,
+            commands::scrapling_bridge::get_web_chat_url,
             commands::exe::analyze_exe,
             commands::brain::route_prompt,
             commands::brain::select_project_files,

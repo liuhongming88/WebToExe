@@ -169,6 +169,79 @@ export function detectTechIntent(text: string): TechIntentResult {
   return { intent: null, words: [] };
 }
 
+// ---------- 前置意图路由 v2：明确区分「桌面大屏」与「移动端 H5」----------
+// 需求必须在「落盘前」定好技能与产物目标，绝不能等抓取到代码后才事后切换
+// （事后 content 嗅探会把大屏 HTML 误判成 mobile_web → 错误打包成安卓 APK）。
+
+/** 桌面网页大屏 / 看板 / Dashboard / 可视化 / H5 意图词：命中即强制走桌面 Web 套壳（web_exe → .exe） */
+export const BOARD_INTENT_RE =
+  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
+
+/** 明确移动端意图词：只有命中才允许 html_apk 打包成安卓 APK */
+export const MOBILE_INTENT_RE =
+  /(手机|安卓|android|apk|手机端|移动端|(?<![a-z])app(?![a-z]))/i;
+
+/** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复不判闲聊、不编译） */
+export const ANALYZE_INTENT_RE =
+  /((项目|代码|源码|工程|仓库|repo)(怎么样|如何|情况|状态|结构|概览|介绍|好不好|健康)|code\s*review|代码(评审|审查|走查|体检))|(分析|检查|评估|审阅|看下|看看|看一下|了解|熟悉)(一下|下|看)?(当前|这个|我的)?(项目|代码|源码|工程|仓库|repo)?/i;
+
+/**
+ * 是否「分析/检查现有代码」意图。
+ * 关键：与「写/做 XX」构建意图区分——「帮我分析下这个项目」是分析；
+ * 「写个代码分析工具」是构建（以写/做/实现等构建动词开头的请求绝不判为分析）。
+ */
+export function isAnalyzeIntent(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t) return false;
+  // 明确以构建动词开头的请求（写/做/实现/开发/制作/构建/生成/创建/搭/搞）→ 构建意图，排除
+  if (/^(帮我|请|麻烦|我想|我要|求|现在|马上|立刻|先)?\s*(写|做|实现|开发|制作|构建|生成|创建|搭|搞)/i.test(t))
+    return false;
+  return ANALYZE_INTENT_RE.test(t);
+}
+
+export interface WebTargetPick {
+  target: string;
+  /** 给用户看的 [Router] 提示文案 */
+  msg: string;
+  /** 命中的意图词 */
+  words: string[];
+}
+
+/**
+ * 网页类需求的产物目标解析（发送前，零延迟）：
+ * - 明确移动端（手机/安卓/App/apk）→ mobile_web（html_apk → 安卓 APK）；
+ * - 桌面大屏/看板/可视化/H5 → bigdata_dashboard（web_exe → Windows 桌面 .exe），
+ *   大屏需求绝不静默落回移动端技能，防止「抓到大屏却打包成 APK」；
+ * - 未命中（通用视觉需求）→ 由调用方按「桌面优先」兜底。
+ */
+export function resolveWebTarget(requirement: string, available: string[]): WebTargetPick | null {
+  const has = (n: string) => available.includes(n);
+  const mobile = requirement.match(MOBILE_INTENT_RE);
+  const board = requirement.match(BOARD_INTENT_RE);
+  if (mobile && has("mobile_web")) {
+    return {
+      target: "mobile_web",
+      msg: "[Router] 检测到移动端需求，已为您切换至 H5 移动端打包引擎（安卓 APK）。",
+      words: [mobile[0]],
+    };
+  }
+  if (board && has("bigdata_dashboard")) {
+    return {
+      target: "bigdata_dashboard",
+      msg: "[Router] 检测到网页大屏需求，已自动为您切换至桌面端 Web 套壳编译引擎。",
+      words: [board[0]],
+    };
+  }
+  if (board && has("mobile_web")) {
+    return {
+      target: "mobile_web",
+      msg: "[Router] 检测到网页大屏需求，但本机未安装「大数据大屏」桌面技能，暂用移动端 H5 技能（产物为 APK，建议安装大屏技能）。",
+      words: [board[0]],
+    };
+  }
+  return null;
+}
+
 /** 从需求文本探测依赖 id（去重） */
 export function detectRequirementDeps(text: string): string[] {
   const out: string[] = [];
@@ -178,9 +251,13 @@ export function detectRequirementDeps(text: string): string[] {
   return out;
 }
 
-/** 交付形态（给用户看的通俗说法） */
-export function deliverableOf(language: CodeLanguage, gui: boolean): string {
-  if (language === "html") return "单文件 H5（手机 APK / Windows 桌面 Web 应用）";
+/** 交付形态（给用户看的通俗说法）；skill 用于区分「桌面大屏」与「通用 H5」 */
+export function deliverableOf(language: CodeLanguage, gui: boolean, skill = ""): string {
+  if (language === "html") {
+    // 桌面大屏 / 看板技能 → 明确是 Windows 桌面 Web 应用（.exe），不再含含糊糊说成「手机 APK / 桌面 Web」
+    if (/bigdata|dashboard/i.test(skill)) return "Windows 桌面 Web 大屏应用（.exe）";
+    return "单文件 H5（手机 APK / Windows 桌面 Web 应用）";
+  }
   if (language === "python") return "Windows 可执行程序（PyInstaller 打包 .exe）";
   return gui ? "Windows 桌面程序（原生 GUI，.exe）" : "Windows 控制台程序（.exe）";
 }
@@ -603,6 +680,7 @@ export const useRequirementStore = defineStore("requirement", {
     applyLanguage(language: CodeLanguage): void {
       const spec = this.spec;
       if (!spec || spec.language === language) return;
+      const skillName = useSkillsStore().current;
       const checks = buildCapChecks(
         language,
         spec.deps,
@@ -614,7 +692,7 @@ export const useRequirementStore = defineStore("requirement", {
         ...spec,
         language,
         gui: language === "cpp" && GUI_RE.test(spec.goal),
-        deliverable: deliverableOf(language, language === "cpp" && GUI_RE.test(spec.goal)),
+        deliverable: deliverableOf(language, language === "cpp" && GUI_RE.test(spec.goal), skillName),
         checks,
         feasibility: feasibilityOf(checks),
       };

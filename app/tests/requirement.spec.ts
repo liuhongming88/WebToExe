@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildCapChecks,
   buildPromptBlock,
+  deliverableOf,
   detectRequirementDeps,
   detectRequirementLanguage,
   feasibilityOf,
+  isAnalyzeIntent,
   MODEL_FALLBACK_RULE,
+  resolveWebTarget,
   type RequirementSpec,
 } from "../src/stores/requirement";
 
@@ -96,5 +99,70 @@ describe("需求理解：依赖探测与三态决策", () => {
     expect(spec.feasibility).toBe("blocked");
     expect(spec.checks.find((c) => c.id === "qt")?.state).toBe("blocked");
     expect(buildPromptBlock(spec)).toContain("Win32");
+  });
+});
+
+describe("前置意图路由：大屏/看板必须走桌面 Web 套壳（.exe），绝不落回移动端 APK", () => {
+  const avail = ["bigdata_dashboard", "mobile_web", "cpp_console", "cpp_gui"];
+
+  it("「服装销售数据大屏」命中 bigdata_dashboard（桌面 web_exe → .exe）", () => {
+    const pick = resolveWebTarget("帮我做一个服装销售数据大屏", avail);
+    expect(pick?.target).toBe("bigdata_dashboard");
+    expect(pick?.msg).toContain("桌面端 Web 套壳编译引擎");
+  });
+
+  it("「看板 / dashboard / 可视化 / 网页」均命中桌面大屏技能", () => {
+    for (const q of ["做一个实时监控看板", "生成 BI dashboard 页面", "数据可视化页面", "做一个销售网页"]) {
+      expect(resolveWebTarget(q, avail)?.target).toBe("bigdata_dashboard");
+    }
+  });
+
+  it("只有明确移动端（手机/安卓/App/apk）才允许 mobile_web → 安卓 APK", () => {
+    expect(resolveWebTarget("做个手机端的 App", avail)?.target).toBe("mobile_web");
+    expect(resolveWebTarget("打包成安卓 apk", avail)?.target).toBe("mobile_web");
+    expect(resolveWebTarget("移动端 H5 页面", avail)?.target).toBe("mobile_web");
+  });
+
+  it("大屏需求即使没有 bigdata_dashboard 技能，也绝不明目张胆落回移动端（给出 APK 提示）", () => {
+    const noBoard = ["mobile_web", "cpp_console"];
+    const pick = resolveWebTarget("做数据大屏", noBoard);
+    expect(pick?.target).toBe("mobile_web");
+    expect(pick?.msg).toContain("未安装");
+  });
+
+  it("未命中（通用视觉）时返回 null，交由调用方桌面优先兜底", () => {
+    expect(resolveWebTarget("做一个好看的工具", avail)).toBeNull();
+  });
+});
+
+describe("交付形态：桌面大屏技能 → Windows 桌面 Web 大屏应用（.exe）", () => {
+  it("bigdata_dashboard 技能的 html 交付形态明确为桌面 .exe", () => {
+    expect(deliverableOf("html", false, "bigdata_dashboard")).toContain("Windows 桌面 Web 大屏应用");
+    expect(deliverableOf("html", false, "bigdata_dashboard")).toContain(".exe");
+  });
+  it("通用 H5 仍保留 APK/桌面双形态说明", () => {
+    expect(deliverableOf("html", false, "mobile_web")).toContain("APK");
+  });
+});
+
+describe("分析意图判定：分析项目/检查代码 vs 写/做构建", () => {
+  it("分析/检查/看代码类意图命中", () => {
+    expect(isAnalyzeIntent("帮我分析下这个项目")).toBe(true);
+    expect(isAnalyzeIntent("看下当前代码")).toBe(true);
+    expect(isAnalyzeIntent("项目怎么样")).toBe(true);
+    expect(isAnalyzeIntent("检查代码")).toBe(true);
+    expect(isAnalyzeIntent("code review 一下")).toBe(true);
+    expect(isAnalyzeIntent("评估一下这个项目结构")).toBe(true);
+  });
+  it("写/做 XX 的构建请求绝不误判为分析", () => {
+    expect(isAnalyzeIntent("写个代码分析工具")).toBe(false);
+    expect(isAnalyzeIntent("帮我做一个项目管理系统")).toBe(false);
+    expect(isAnalyzeIntent("写个贪吃蛇游戏")).toBe(false);
+    expect(isAnalyzeIntent("做数据大屏")).toBe(false);
+  });
+  it("空串 / 纯闲聊不命中", () => {
+    expect(isAnalyzeIntent("")).toBe(false);
+    expect(isAnalyzeIntent("你好")).toBe(false);
+    expect(isAnalyzeIntent("你是谁")).toBe(false);
   });
 });

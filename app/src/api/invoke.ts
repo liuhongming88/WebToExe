@@ -168,6 +168,45 @@ export interface ApiGenerateResult {
   note?: string;
 }
 
+/** 远程仓库页面文本抓取结果（开发者模式上下文注入用） */
+export interface FetchUrlResult {
+  ok: boolean;
+  /** 抓取并去标签后的可读文本（成功时非空） */
+  text: string;
+  /** 失败原因（ok=false 时） */
+  error?: string | null;
+}
+
+/** Scrapling 兜底引擎返回的单个代码块（code 模式） */
+export interface ScraplingBlock {
+  lang: string;
+  code: string;
+}
+
+/** Scrapling 兜底抓取结果（Rust fetch_via_scrapling 统一载荷） */
+export interface ScraplingFetchResult {
+  ok: boolean;
+  /** 实际内容形态：markdown / text / code / html / error */
+  content_type: string;
+  /** markdown/text/html 模式的主内容文本；code 模式为空 */
+  text: string;
+  /** code 模式的代码块列表 */
+  blocks: ScraplingBlock[];
+  title?: string | null;
+  /** 实际使用的抓取器：stealth / http */
+  fetcher_used?: string | null;
+  error?: string | null;
+}
+
+/** Scrapling 兜底引擎 /health 探测结果（设置页连通性指示灯） */
+export interface ScraplingHealth {
+  reachable: boolean;
+  version?: string | null;
+  http_ready?: boolean | null;
+  stealth_ready?: boolean | null;
+  error?: string | null;
+}
+
 /** M2 语法预检门禁结果（g++ -fsyntax-only 逐文件快检） */
 export interface SyntaxFileReport {
   /** 相对 root 的正斜杠路径，如 src/main.cpp */
@@ -384,6 +423,28 @@ export interface BootstrapSourceFile {
   content: string;
 }
 
+/** create_rae_project 返回的完整项目元信息（RAE 证据循环） */
+export interface ProjectMeta {
+  /** 唯一 projectId（.wte/meta.json 落盘） */
+  projectId: string;
+  /** 净化后的项目名 */
+  name: string;
+  /** 项目绝对路径 */
+  root: string;
+  /** cpp | python | html | blank */
+  template: string;
+  /** 初始版本 v0.1.0 */
+  version: string;
+  /** 创建时间毫秒时间戳 */
+  createdAt: number;
+  /** 入口文件相对路径（blank 为空串） */
+  entryFile: string;
+  /** 初始占位源码（直接喂代码预览） */
+  initialCode: string;
+  /** 占位已写入，初始状态即可编译/运行 */
+  compileReady: boolean;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */
@@ -391,6 +452,13 @@ export const api = {
     invoke<{ root: string; name: string }>("create_auto_project", {
       name,
       baseDir: baseDir ?? null,
+    }),
+  /** RAE 规范项目创建：建 src/ + .wte/ 骨架，返回完整 ProjectMeta */
+  createRaeProject: (projectName: string, rootDir?: string, template?: string) =>
+    invoke<ProjectMeta>("create_rae_project", {
+      projectName,
+      rootDir: rootDir ?? null,
+      template: template ?? null,
     }),
   validateCppProject: (root: string) =>
     invoke<{ ok: boolean; entry_files: string[]; errors: string[] }>("validate_cpp_project", {
@@ -688,6 +756,15 @@ export const api = {
    * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略 */
   generateDevCode: (requirement: string, language: string, stage?: string) =>
     invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
+  /** 开发者模式：抓取远程仓库页面文本（http/https，Rust 端 reqwest 去标签后返回可读文本） */
+  fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
+  /** Scrapling 兜底引擎：抓取当前页面并返回代码块/文本（mode 默认 markdown；自动兜底传 code） */
+  fetchViaScrapling: (url: string, mode: string) =>
+    invoke<ScraplingFetchResult>("fetch_via_scrapling", { url, mode }),
+  /** Scrapling 兜底引擎：ping /health（设置页连通性指示灯 / 启动预检） */
+  scraplingHealth: () => invoke<ScraplingHealth>("scrapling_health"),
+  /** 读取当前网页聊天 Webview 的真实 URL（Scrapling 兜底抓「当前页」用；未挂载返回空串） */
+  getWebChatUrl: () => invoke<string>("get_web_chat_url"),
   /** M2 语法预检门禁：g++ -fsyntax-only 逐文件快检（<1s），只拦确定语法错误，工具链异常一律放行 */
   syntaxCheck: (root: string) =>
     invoke<SyntaxReport>("syntax_check", { root }),

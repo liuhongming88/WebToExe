@@ -14,7 +14,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
-import { api, errMsg, type RouteResult } from "../api/invoke";
+import { api, errMsg, type RouteResult, type ScraplingBlock } from "../api/invoke";
 import {
   onWebAiCode,
   onWebAiManualCode,
@@ -44,7 +44,7 @@ import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { useRuntimeStore } from "./runtime";
-import { detectTechIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { detectTechIntent, resolveWebTarget, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { useSkillsStore } from "./skills";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
@@ -822,6 +822,11 @@ function renderContext(files: Array<{ path: string; code: string }>, truncated: 
 /** 没抓到代码块时的纠正指令（原样发给网页，不改写、不解释） */
 const NO_CODE_PROMPT = "错误：你没有输出代码块。请严格按照要求，只输出 ```cpp 代码块！";
 
+/** 内置 RPA 连续 N 次检测不到代码块即呼叫 Scrapling 外部引擎接管 */
+const SCRAPLING_STRIKES = 3;
+/** Scrapling 接管冷却（毫秒）：离线引擎不反复刷屏 */
+const SCRAPLING_COOLDOWN_MS = 15_000;
+
 /** 多智体辩论回传模板：审查员意见 + 原始报错，要求主脑参考后重写 */
 function debatePrompt(advice: string, error: string, round: number, max: number): string {
   return [
@@ -945,6 +950,12 @@ export const useAgentStore = defineStore("agent", {
     apiFallbackEnabled: false,
     /** 兜底调用进行中，避免重复触发 */
     apiFallbackBusy: false,
+    /** Scrapling 外部引擎接管：调用进行中（防重入） */
+    scraplingAttempting: false,
+    /** Scrapling 上次尝试时间戳（冷却，防反复呼叫离线引擎刷屏） */
+    scraplingTriedAt: 0,
+    /** Scrapling 接管是否已在当前轮次尝试过（配合 noCodeRounds 判定） */
+    scraplingTriedThisRound: false,
     /** 用户原始需求：只由用户输入写入，用于协议包装与 API 兜底 */
     originalRequirement: "",
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
@@ -1360,46 +1371,64 @@ export const useAgentStore = defineStore("agent", {
       }
       // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
       if (!skills.isAuto) return;
-      // 判断 B（意图自动路由 Intent Routing）：小白用大白话说的「好看 / 3D / 大屏 / C++ / 原生」
-      // 直接决定技术栈，优先级高于加权匹配；两类词同时命中时执行「视觉优先」降维到 H5。
+      // 判断 B（前置意图路由 Intent Routing）：发送需求前就定好技能与产物目标。
+      // 核心：大屏/看板/可视化/H5 → 桌面 Web 套壳（bigdata_dashboard → web_exe → .exe），
+      // 只在用户明确说「手机/安卓/App/apk」时才允许 mobile_web → html_apk 打包安卓 APK。
+      // 绝不能等抓取到代码后才事后切换（否则大屏 HTML 会被 content 嗅探误判成 mobile_web → APK）。
       const intent = detectTechIntent(requirement);
       const kind = intent.intent;
       // 显式点名 Qt 时不做降维：Qt 本身就能画出漂亮界面，交给加权匹配挂 cpp_qt
       if (kind && !/\b(qt6?|qml)\b/i.test(requirement)) {
-        const wantsBoard = /(大屏|看板|驾驶舱|dashboard|可视化)/i.test(requirement);
-        const h5Target =
-          wantsBoard && available.includes("bigdata_dashboard")
-            ? "bigdata_dashboard"
-            : available.includes("mobile_web")
-              ? "mobile_web"
-              : available.includes("bigdata_dashboard")
-                ? "bigdata_dashboard"
-                : "";
-        const cppTarget =
-          /(控制台|黑框|算法|底层)/i.test(requirement) && available.includes("cpp_console")
-            ? "cpp_console"
-            : available.includes("cpp_gui")
-              ? "cpp_gui"
-              : available.includes("cpp_console")
-                ? "cpp_console"
-                : "";
-        const target = kind === "cpp" ? cppTarget : h5Target;
-        if (target) {
-          const msg =
-            kind === "conflict"
-              ? "[Router] 检测到高难度图形需求，为保证界面美观和编译成功率，已为您自动降维使用 H5 引擎渲染。"
-              : kind === "h5"
-                ? "[Router] 检测到视觉/网页需求，已自动为您切换至 H5 套壳引擎。"
-                : "[Router] 检测到原生代码需求，已切换至 C++ 编译器。";
-          const detail = `${msg}（命中「${intent.words.join(" / ")}」→ ${skillDisplay(target)}）`;
-          if (target === skills.current) {
-            skills.detected = target;
-            log.push("SKILL", detail, "ok");
+        if (kind === "cpp") {
+          const cppTarget =
+            /(控制台|黑框|算法|底层)/i.test(requirement) && available.includes("cpp_console")
+              ? "cpp_console"
+              : available.includes("cpp_gui")
+                ? "cpp_gui"
+                : available.includes("cpp_console")
+                  ? "cpp_console"
+                  : "";
+          if (cppTarget) {
+            const msg = "[Router] 检测到原生代码需求，已切换至 C++ 编译器。";
+            const detail = `${msg}（命中「${intent.words.join(" / ")}」→ ${skillDisplay(cppTarget)}）`;
+            if (cppTarget === skills.current) {
+              skills.detected = cppTarget;
+              log.push("SKILL", detail, "ok");
+              return;
+            }
+            const err = await skills.applyAuto(cppTarget);
+            log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
             return;
           }
-          const err = await skills.applyAuto(target);
-          log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
-          return;
+        } else {
+          // h5 / conflict：视觉优先。先按「大屏 vs 移动端」解析产物目标（发送前定死），
+          // 未命中则按桌面优先兜底（好看/漂亮/3D 等通用视觉需求也默认桌面 .exe）。
+          const web = resolveWebTarget(requirement, available);
+          let target = web?.target ?? "";
+          let msg = web?.msg ?? "";
+          let words = web?.words ?? [];
+          if (!target) {
+            if (available.includes("bigdata_dashboard")) {
+              target = "bigdata_dashboard";
+              msg = "[Router] 检测到视觉/网页需求，已为您切换至桌面 Web 套壳编译引擎。";
+              words = intent.words;
+            } else if (available.includes("mobile_web")) {
+              target = "mobile_web";
+              msg = "[Router] 检测到视觉/网页需求，已为您切换至 H5 套壳引擎。";
+              words = intent.words;
+            }
+          }
+          if (target) {
+            const detail = `${msg}（命中「${words.join(" / ")}」→ ${skillDisplay(target)}）`;
+            if (target === skills.current) {
+              skills.detected = target;
+              log.push("SKILL", detail, "ok");
+              return;
+            }
+            const err = await skills.applyAuto(target);
+            log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
+            return;
+          }
         }
       }
       // 判断 C（默认自动）：派发「技能调度 Agent」做加权语义匹配（数据大屏 > Qt > 网页 > Python）
@@ -2381,6 +2410,12 @@ export const useAgentStore = defineStore("agent", {
         this.status = `第 ${this.round} 轮：网页已生成完整代码，正在回传编译…`;
         return;
       }
+      if (p.stage === "web-monitor-wait") {
+        // 网页监工 Agent：结构未完整（大屏 </script>/</body>、C++ main()）→ 强制等待
+        log.push("AGENT", p.message || "🧐 网页监工接管：正在等待完整代码输出…", "info");
+        this.status = "网页监工：正在等待完整代码输出（结构未闭合）";
+        return;
+      }
       if (p.stage === "code-incomplete") {
         log.push("WEB", p.message || "[RPA] 检测到代码不完整，继续等待网页输出…", "warn");
         this.status = "等待网页补全代码（大括号未配平）";
@@ -2597,9 +2632,13 @@ export const useAgentStore = defineStore("agent", {
             `✅ 降维成功（${(flattened.length / 1024).toFixed(1)} KB），已切换到 H5 套壳打包`,
             "ok",
           );
-          // 降维后强制走 H5 套壳：自动切换技能到 mobile_web
-          if (skills.current !== "mobile_web") {
-            const err = await skills.select("mobile_web", false);
+          // 降维后强制走 H5 套壳：大屏/看板需求保持桌面 bigdata_dashboard（web_exe → .exe），
+          // 只有移动端/通用 H5 才切 mobile_web。绝不把大屏降维后打成安卓 APK。
+          const keepBoard =
+            skills.current === "bigdata_dashboard" || skills.detected === "bigdata_dashboard";
+          const h5Skill = keepBoard ? "bigdata_dashboard" : "mobile_web";
+          if (skills.current !== h5Skill) {
+            const err = await skills.select(h5Skill, false);
             if (err) {
               log.push("AGENT", `切换 H5 技能失败：${err}，尝试继续用原技能写入`, "warn");
             }
@@ -2826,9 +2865,16 @@ export const useAgentStore = defineStore("agent", {
         if (this.modelId === "api-expert") {
           useLogStore().push("AGENT", "✅ 专家介入成功，编译通过！", "ok");
         }
-        // H5→APK 产物无法在 Windows 上运行探针/逻辑测试，打包成功即判定成功
-        if (useSkillsStore().language === "html") {
-          this.finishSuccess(out, "APK 打包完成，可在产物中心一键安装到手机");
+        // APK 产物无法在 Windows 上运行探针/逻辑测试：打包成功即判定成功，跳过运行探针。
+        // 只有明确是 html_apk（安卓 APK）才跳过；桌面 Web 套壳（web_exe → .exe，如数据大屏）
+        // 必须走探针正常拉起窗口（web_exe 构建在 Rust 端已置 gui=true，超时视为正常）。
+        if (useBuildStore().currentType === "html_apk") {
+          useLogStore().push(
+            "BUILD",
+            "APK 产物已就绪，跳过运行探针（安卓包无法在 Windows 上直接运行）",
+            "ok",
+          );
+          this.finishSuccess(out, "APK 产物已就绪，可在产物中心一键安装到手机");
           return;
         }
         this.phase = "testing";
@@ -3592,6 +3638,123 @@ export const useAgentStore = defineStore("agent", {
       if (this.mode !== "auto") return;
       this.phase = "cooldown";
       this.beginCooldown(failurePrompt(body));
+    },
+
+    /**
+     * 从 Scrapling 代码块中挑最合适的：优先 cpp/c++，否则取最大块。
+     * 网页 AI 通常只输出目标语言，但防「同页有 README/示例等多语言」误选。
+     */
+    pickBestScraplingBlock(blocks: ScraplingBlock[]): ScraplingBlock | null {
+      if (!blocks || blocks.length === 0) return null;
+      const isCpp = (l: string) => /^(cpp|c\+\+|cc|cxx)$/i.test((l || "").trim());
+      const cpp = blocks.find((b) => isCpp(b.lang));
+      if (cpp) return cpp;
+      return blocks.reduce((a, b) => (b.code.length > a.code.length ? b : a), blocks[0]);
+    },
+
+    /**
+     * 把 Scrapling 抓到的代码注入编译流水线（模拟 onCode 的「强制提取」路径：
+     * 无条件进编译，不受发送确认/阶段校验影响，绝不让代码到手却去跑旧产物）。
+     */
+    async acceptScraplingCode(code: string, srcLabel: string) {
+      const log = useLogStore();
+      const preview = usePreviewStore();
+      this.noCodeRounds = 0; // 接管成功：连续空抓计数清零
+      this.partialFallback = null;
+      this.phase = "compiling";
+      this.extracting = true;
+      this.sentSeen = true;
+      this.webGenerating = false;
+      this.captchaPending = false;
+      this.status = `🕷️ Scrapling 外部引擎接管：已获取代码（${code.length} B），开始本地编译…`;
+      preview.set(code, srcLabel);
+      log.push("BUILD", "Scrapling 外部引擎接管：代码已就绪，开始自动编译…", "ok");
+      try {
+        if (!(await this.waitBuildIdle(3000))) {
+          log.push(
+            "BUILD",
+            "旧构建仍在运行（已尝试终止），Scrapling 代码保留在中栏，稍后可手动构建",
+            "warn",
+          );
+          this.phase = "waiting";
+          return;
+        }
+        await this.applyCode(code);
+      } finally {
+        this.extracting = false;
+      }
+    },
+
+    /**
+     * 🕷️ Scrapling 外部引擎接管：内置 RPA 失效（网页改版 / Cloudflare / 连续无代码）时，
+     * 暴力抓取当前页并回填代码。返回 true = 接管成功、已进编译流水线；false = 降级回内置。
+     * 8888 未启动 → 后端返回 SCRAPLING_OFFLINE，此处静默降级，不打扰用户。
+     */
+    async scraplingTakeover(): Promise<boolean> {
+      if (this.scraplingAttempting) return false; // 防重入
+      if (Date.now() - this.scraplingTriedAt < SCRAPLING_COOLDOWN_MS) return false; // 冷却
+      // 闲聊/开发者模式物理隔离：绝不接管（与 onCode 一致）
+      if (this.intentMode === "chat") return false;
+      if (useDevmodeStore().enabled) return false;
+      this.scraplingAttempting = true;
+      this.scraplingTriedAt = Date.now();
+      this.scraplingTriedThisRound = true;
+      try {
+        const log = useLogStore();
+        const preview = usePreviewStore();
+        if (this.mode !== "auto") return false;
+        log.push("AGENT", "🚨 内置 RPA 失效，正在呼叫 Scrapling 外部引擎接管…", "warn");
+        this.status = "内置 RPA 失效：Scrapling 外部引擎正在暴力抓取当前页…";
+        // 取当前页面 URL：优先真实 Webview URL，否则回退站点基址
+        let url = "";
+        try {
+          url = await api.getWebChatUrl();
+        } catch {
+          url = "";
+        }
+        if (!url) url = useWebchatStore().currentSiteInfo?.url ?? "";
+        if (!/^https?:\/\//i.test(url)) {
+          log.push("AGENT", "Scrapling 接管中止：无法确定当前页面 URL，降级回内置 RPA", "warn");
+          return false;
+        }
+        // 先按 code 模式抓（拿代码块）；若页面无代码块，后端 ok 但 blocks 为空，再降级展示文本
+        const r = await api.fetchViaScrapling(url, "code");
+        if (!r.ok) {
+          log.push(
+            "AGENT",
+            `Scrapling 引擎抓取失败：${r.error || "未知原因"}，降级回内置 RPA`,
+            "warn",
+          );
+          return false;
+        }
+        const best = this.pickBestScraplingBlock(r.blocks);
+        if (best) {
+          log.push(
+            "AGENT",
+            `🕷️ Scrapling 引擎接管成功（${r.fetcher_used || "?"}），提取 ${r.blocks.length} 块，选用 ${best.lang} 块（${best.code.length} B）`,
+            "ok",
+          );
+          this.status = `🕷️ Scrapling 接管成功：已提取 ${best.lang} 代码（${best.code.length} B）`;
+          await this.acceptScraplingCode(best.code, `Scrapling 外部引擎接管（${best.lang}）`);
+          return true;
+        }
+        if (r.text && r.text.trim()) {
+          log.push("AGENT", "🕷️ Scrapling 引擎已抓取页面（无代码块），内容已置入预览区", "ok");
+          this.status = "Scrapling 已抓取页面内容（未识别到代码块），已放入预览";
+          preview.set(r.text, "Scrapling 外部引擎接管（文本）");
+          return true;
+        }
+        log.push("AGENT", "Scrapling 引擎抓取成功但无内容，降级回内置 RPA", "warn");
+        return false;
+      } catch (e) {
+        // 任何异常（含 SCRAPLING_OFFLINE 的 IPC 错误）→ 静默降级回内置 RPA
+        const log = useLogStore();
+        const msg = errMsg(e);
+        log.push("AGENT", `Scrapling 引擎不可用（${msg}），降级回内置 RPA`, "warn");
+        return false;
+      } finally {
+        this.scraplingAttempting = false;
+      }
     },
 
     /**

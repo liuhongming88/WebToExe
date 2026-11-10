@@ -9,6 +9,7 @@
 // 「界面设计基调」块（RAG 层后一格），让 AI 生成的界面视觉与当前模式一致。
 import { defineStore } from "pinia";
 import { useKidmodeStore } from "./kidmode";
+import { useDevmodeStore } from "./devmode";
 
 export type DesignTokenId = "minimal" | "dashboard" | "kid";
 
@@ -65,21 +66,24 @@ export const DESIGN_TOKEN_PRESETS: Record<DesignTokenId, DesignTokenPreset> = {
 
 /**
  * 根据当前三模式返回对应 design tokens 块。
- * 映射（按产品实际三态 kid/dev/pro，用户拍板）：
+ * 映射（按产品实际三态 kid/dev/pro，与 ModeSwitch.vue 完全一致）：
  *   - 儿童模式 (kid) → 儿童：马卡龙色系 + 超大圆角 + 糖果色（强制注入）
- *   - 专业/普通 (pro，默认) → 极简：现代极简色系（#2563EB 蓝 + 中性灰白）
  *   - 开发者模式 (dev) → 极简：代码优先，界面最朴素（与 devmode CONSTRAINT 一致）
- * 「仪表盘」预设保留为已定义可选预设，暂不自动挂到任一模式。
+ *   - 专业/普通 (pro，默认) → 仪表盘：数据密集型控制台，指标卡 + 图表
  */
 export function currentDesignTokenBlock(): string {
   const kid = useKidmodeStore();
   if (kid.enabled) return DESIGN_TOKEN_PRESETS.kid.block;
-  return DESIGN_TOKEN_PRESETS.minimal.block;
+  const dev = useDevmodeStore();
+  if (dev.enabled) return DESIGN_TOKEN_PRESETS.minimal.block;
+  return DESIGN_TOKEN_PRESETS.dashboard.block;
 }
 
 /** 当前模式对应的 tokens 预设 id（供界面标注 / 测试断言） */
 export function currentDesignTokenId(): DesignTokenId {
   const kid = useKidmodeStore();
   if (kid.enabled) return "kid";
-  return "minimal";
+  const dev = useDevmodeStore();
+  if (dev.enabled) return "minimal";
+  return "dashboard";
 }

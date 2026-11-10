@@ -64,6 +64,13 @@
       "cap": 500,
       "compactDays": 7,
       "actions": ["load", "rememberEnv", "rememberPref", "rememberFix", "compact"]
+    },
+    "web_ai_manager_agent": {
+      "id": "web_ai_manager_agent",
+      "name": "网页监工 Agent",
+      "role": "接管网页 AI 输出状态：监控渲染、判定完整性、防止提前截断。对 HTML 强制 </html> 闭合、C++ 强制 main() 函数、大屏/看板强制 <script>+</body> 闭合，结构未完整时绝不发送编译器并强制多等 3 秒；大屏需求强制 web_exe（Windows 窗口）产物，严禁降级 html_apk（安卓包）",
+      "monitors": ["render", "completeness", "prematureCapture"],
+      "actions": ["judgeCompleteness", "forceWait", "pinWebExe"]
     }
   }
 }

@@ -23,12 +23,12 @@ describe("M3-3 design tokens 预设", () => {
     }
   });
 
-  it("默认（专业/普通，非 kid）映射极简（现代极简色系）", () => {
-    expect(currentDesignTokenId()).toBe("minimal");
-    expect(currentDesignTokenBlock()).toContain("极简");
+  it("默认（专业/普通，非 kid/dev）映射仪表盘（数据密集型控制台）", () => {
+    expect(currentDesignTokenId()).toBe("dashboard");
+    expect(currentDesignTokenBlock()).toContain("仪表盘");
   });
 
-  it("开发者模式同样映射极简（代码优先）", () => {
+  it("开发者模式映射极简（代码优先）", () => {
     useDevmodeStore().enabled = true;
     expect(currentDesignTokenId()).toBe("minimal");
     expect(currentDesignTokenBlock()).toContain("极简");

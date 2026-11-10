@@ -57,17 +57,10 @@ export const useIngestStore = defineStore("ingest", {
         } catch {
           // 无源码可备份：新项目首轮写入，不阻断
         }
-        // 写入前先按代码内容校正技能：技能可能残留（如要求 Win32 GUI 却挂着 H5），
-        // 若盲信 skills.language，纯 C++ 会被 HTML 完整性体检误判并拦截编译。
+        // 写入前技能已由「前置意图路由」（routeSkill）在发送需求时定好，这里绝不事后切换。
+        // 历史教训：此前 ingest 用 adoptForCode 按代码内容嗅探技能，会把大屏/看板 HTML
+        // 误判成 mobile_web → 错误打包成安卓 APK。技能必须在落盘前定好（见 agent.routeSkill）。
         const skills = useSkillsStore();
-        const adopted = await skills.adoptForCode(code);
-        if (adopted) {
-          useLogStore().push(
-            "SKILL",
-            `代码内容与技能声明不一致，已自动切换为「${skills.currentTitle}」并踢掉残留技能状态`,
-            "warn",
-          );
-        }
         // 物理绝缘：先清掉 src/ 里其它语言的残留源码（有残留时连同 dist/ 旧产物一起清空），
         // 否则会把上一个项目的 exe 当成本轮产物，或让 g++ 去编 Python 项目。
         const cleaned = await api.prepareProjectSrc(root, skills.language);
