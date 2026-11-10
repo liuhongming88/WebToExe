@@ -228,7 +228,7 @@ const CPP_GUI_MD: &str = r#"# 技能：C++ Win32 原生 GUI（cpp_gui）
 ## 硬性约束
 1. 只允许使用纯 Win32 API（#include <windows.h>），禁止 Qt/MFC/wxWidgets 等第三方框架。
 2. 入口函数必须是：
-   int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow)
+   int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow)
 3. 在 #include <windows.h> 之前加 #define WIN32_LEAN_AND_MEAN，避免宏冲突。
 4. 使用 CreateWindowEx 创建主窗口、标准消息循环（GetMessage/TranslateMessage/DispatchMessage），
    窗口过程用 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM)。

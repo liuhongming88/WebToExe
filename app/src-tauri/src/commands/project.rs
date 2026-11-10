@@ -789,6 +789,7 @@ pub async fn write_code(
     let mut backup: Option<String> = None;
     let mut written: Vec<WrittenFile> = Vec::new();
     let mut entry_path = src.join("main.cpp");
+    let mut fixes = fixes; // 提前 mut，便于循环内 push 注入消息
 
     // 落盘前的「代码安检机」：
     //   1) 拦非 Windows 头文件（Linux/macOS 专属库在 MinGW 下必然编译失败）
@@ -845,25 +846,13 @@ pub async fn write_code(
                     rel_path
                 )));
             }
-            // 7.5) M3 视觉质量铁律门禁：窗口程序缺图标/背景/圆角/字体 → 打回 AI 重写（界面丑 = 编译失败）
-            if !self_update {
-                let ui_gaps = gui_ui_quality_gaps(&repaired);
-                if !ui_gaps.is_empty() {
-                    return Err(AppError::new(
-                        "GUI_UI_QUALITY",
-                        format!(
-                            "[ERROR] 生成的 GUI 界面不达标（视觉质量铁律），已打回重写，请一次补齐：\n{}",
-                            ui_gaps.join("\n")
-                        ),
-                    )
-                    .with_detail(format!(
-                        "{} 为 Win32 窗口程序但缺少上述 UI 元素；请严格按 cpp_gui 技能「视觉质量铁律」补全后重试，\
-                         平台会在下次落盘时重新校验，不合格仍会打回。",
-                        rel_path
-                    )));
-                }
+            // 7.5) 物理注入美化（替代旧硬拦截）：Win32 窗口程序缺图标/圆角/字体/背景刷 → 平台自动注入；
+            //      锚点匹配不到时打 WARN 放行，**绝不打回 AI 重写**（视觉质量铁律死循环的根因已移除）
+            let (injected, inject_msgs) = inject_gui_beautifiers(&repaired);
+            let repaired = ensure_console_utf8(&injected);
+            for msg in &inject_msgs {
+                fixes.push(msg.clone());
             }
-            let repaired = ensure_console_utf8(&repaired);
             // 8) 控制台防秒退：main 结束前没有任何阻塞代码 → 物理补 system("pause")
             match ensure_no_fast_exit(&repaired) {
                 Some(held) => {
@@ -875,7 +864,6 @@ pub async fn write_code(
         }
     }
 
-    let mut fixes = fixes;
     if fast_exit_fixes > 0 {
         eprintln!("[SYS] 已自动补 system(\"pause\") 防止控制台闪退（{fast_exit_fixes} 处）");
         fixes.push(format!(
@@ -1798,6 +1786,423 @@ fn gui_ui_quality_gaps(code: &str) -> Vec<String> {
     gaps
 }
 
+/// 平台级物理注入：Win32 窗口程序缺图标/背景/圆角/字体时，自动按锚点顺序插入美化代码。
+/// 设计哲学：**绝不打回 AI 重写**——能注入就注入（找到唯一锚点即插入），锚点匹配不到就给 WARN 放行。
+/// 这是为了打破"视觉质量铁律死循环"：大模型生成 1.7 万字节代码，漏一个圆角就被无限打回。
+///
+/// 返回 (修改后代码, 注入/警告信息列表)：
+///   - [FIX] 已物理注入 XXX 美化代码
+///   - [WARN] 缺少 XXX 美化 API，已强制放行编译
+pub fn inject_gui_beautifiers(code: &str) -> (String, Vec<String>) {
+    let mut src = code.to_string();
+    let mut msgs: Vec<String> = Vec::new();
+    let gaps = gui_ui_quality_gaps(&src);
+    if gaps.is_empty() {
+        return (src, msgs);
+    }
+    let lower = src.to_ascii_lowercase();
+
+    // --- 1) 应用图标 (wc.hIcon + WM_SETICON) ---
+    if !lower.contains("loadicon") {
+        let icon_ok = inject_hicon(&mut src) && inject_wm_seticon(&mut src);
+        if icon_ok {
+            msgs.push("[FIX] 已物理注入应用图标代码（wc.hIcon + WM_SETICON）".to_string());
+        } else {
+            msgs.push("[WARN] 缺少应用图标 LoadIcon API，已强制放行编译".to_string());
+        }
+    }
+
+    // --- 2) 圆角窗口 (CreateRoundRectRgn + SetWindowRgn) ---
+    if !lower.contains("createroundrectrgn") || !lower.contains("setwindowrgn") {
+        let rgn_ok = inject_round_rgn(&mut src);
+        if rgn_ok {
+            msgs.push("[FIX] 已物理注入圆角窗口（CreateRoundRectRgn + SetWindowRgn）".to_string());
+        } else {
+            msgs.push("[WARN] 缺少圆角 CreateRoundRectRgn 美化 API，已强制放行编译".to_string());
+        }
+    }
+
+    // --- 3) 微软雅黑字体 ---
+    if !lower.contains("createfont") {
+        let font_ok = inject_yahei_font(&mut src);
+        if font_ok {
+            msgs.push("[FIX] 已物理注入微软雅黑字体（CreateFont + WM_SETFONT）".to_string());
+        } else {
+            msgs.push("[WARN] 缺少 CreateFont 微软雅黑字体 API，已强制放行编译".to_string());
+        }
+    }
+
+    // --- 4) 自定义背景刷 (WM_ERASEBKGND + WM_CTLCOLORSTATIC) ---
+    if !lower.contains("wm_erasebkgnd") && !lower.contains("wm_ctlcolorstatic") {
+        let brush_ok = inject_bg_brush(&mut src);
+        if brush_ok {
+            msgs.push("[FIX] 已物理注入浅色背景刷（WM_ERASEBKGND + WM_CTLCOLORSTATIC）".to_string());
+        } else {
+            msgs.push("[WARN] 缺少 WM_ERASEBKGND/WM_CTLCOLORSTATIC 自定义背景刷，已强制放行编译".to_string());
+        }
+    }
+
+    (src, msgs)
+}
+
+/// 在 WNDCLASSEXW/WNDCLASSEX 初始化块里注入 hIcon 赋值。
+/// 类变量名与 HINSTANCE 变量名都从源码提取；提取不到就放弃（绝不硬编码 hInstance/wc）。
+fn inject_hicon(src: &mut String) -> bool {
+    let Some(class_var) = extract_wndclass_var(src) else {
+        return false;
+    };
+    let Some(inst_var) = extract_instance_var(src) else {
+        return false;
+    };
+    let lower = src.to_ascii_lowercase();
+    let anchor = format!("{}.hinstance", class_var.to_ascii_lowercase());
+    let register_pos = lower.find("registerclass").unwrap_or(lower.len());
+
+    // 首选锚点：wc.hInstance = ...; 之后、RegisterClassEx 之前
+    if let Some(abs) = lower.find(&anchor) {
+        if abs < register_pos {
+            let line_end = src[abs..].find('\n').map(|i| abs + i).unwrap_or(src.len());
+            let indent = indent_of(src, line_end);
+            let insert = format!(
+                "\n{indent}{class_var}.hIcon   = LoadIcon({inst_var}, MAKEINTRESOURCE(1));\n\
+                 {indent}{class_var}.hIconSm = LoadIcon({inst_var}, MAKEINTRESOURCE(1));\n"
+            );
+            src.insert_str(line_end, &insert);
+            return true;
+        }
+    }
+
+    // 备选锚点：RegisterClassEx 之前一行，保证注册前生效
+    if register_pos >= src.len() {
+        return false;
+    }
+    let line_start = src[..register_pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let indent = indent_of(src, line_start);
+    let insert = format!(
+        "{indent}{class_var}.hIcon   = LoadIcon({inst_var}, MAKEINTRESOURCE(1));\n\
+         {indent}{class_var}.hIconSm = LoadIcon({inst_var}, MAKEINTRESOURCE(1));\n"
+    );
+    src.insert_str(line_start, &insert);
+    true
+}
+
+/// 返回包含 pos 的那一行行首缩进。
+fn indent_of(src: &str, pos: usize) -> String {
+    let line_start = src[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    src[line_start..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+/// 从 open 位置的 '(' 开始做括号配对，返回匹配 ')' 的字节下标。
+/// 跳过字符串/字符字面量与 `//` 行注释，避免括号出现在 L"..." 文案里时错位。
+fn find_matching_paren(src: &str, open: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 提取 WNDCLASSEXW/WNDCLASSEX 的变量名（如 `WNDCLASSEXW wc = ...` → `wc`）。
+fn extract_wndclass_var(src: &str) -> Option<String> {
+    let lower = src.to_ascii_lowercase();
+    let p = lower.find("wndclassex")?;
+    let rest = &src[p + "wndclassex".len()..];
+    // 吃掉类型后缀 W / A / EXW 等，再取变量名
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    let rest = rest.trim_start();
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    let first = name.chars().next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    Some(name)
+}
+
+/// 提取 WinMain 第一个 HINSTANCE 形参名；未命名或找不到就返回 None（调用方应跳过注入）。
+fn extract_instance_var(src: &str) -> Option<String> {
+    let lower = src.to_ascii_lowercase();
+    let p = lower.find("winmain")?;
+    let open = src[p..].find('(').map(|i| p + i)?;
+    let close = find_matching_paren(src, open)?;
+    for part in src[open + 1..close].split(',') {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if !words.iter().any(|w| w.eq_ignore_ascii_case("hinstance")) {
+            continue;
+        }
+        let name = *words
+            .iter()
+            .rev()
+            .find(|w| !w.eq_ignore_ascii_case("hinstance"))?;
+        let first = name.chars().next()?;
+        if first.is_ascii_alphabetic() || first == '_' {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// 在 CreateWindowEx 调用语句的 `;` 之后注入 WM_SETICON。
+/// 用括号配对定位调用结尾，多行 CreateWindowEx 也不会把语句插进参数表。
+/// hwnd / hInstance 变量名都从源码提取，提取不到就放弃（调用方给 WARN 放行）。
+fn inject_wm_seticon(src: &mut String) -> bool {
+    let lower = src.to_ascii_lowercase();
+    let Some(p) = lower.find("createwindowex") else {
+        return false;
+    };
+    let Some(open) = src[p..].find('(').map(|i| p + i) else {
+        return false;
+    };
+    let Some(close) = find_matching_paren(src, open) else {
+        return false;
+    };
+    let Some(semi) = src[close..].find(';').map(|i| close + i) else {
+        return false;
+    };
+    let Some(hwnd_var) = extract_hwnd_var(src) else {
+        return false;
+    };
+    let Some(inst_var) = extract_instance_var(src) else {
+        return false;
+    };
+    let indent = indent_of(src, p);
+    let insert = format!(
+        "\n{indent}// WebToExe 自动注入：应用图标\n\
+         {indent}SendMessage({hwnd_var}, WM_SETICON, ICON_BIG,   (LPARAM)LoadIcon({inst_var}, MAKEINTRESOURCE(1)));\n\
+         {indent}SendMessage({hwnd_var}, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon({inst_var}, MAKEINTRESOURCE(1)));\n"
+    );
+    src.insert_str(semi + 1, &insert);
+    true
+}
+
+/// 圆角窗口：定位 ShowWindow/UpdateWindow，在它之前用 GetClientRect 取真实客户区做圆角。
+/// 找不到 hwnd 变量或两个锚点都缺失时返回 false（绝不把语句追加到文件末尾）。
+fn inject_round_rgn(src: &mut String) -> bool {
+    let Some(hwnd_var) = extract_hwnd_var(src) else {
+        return false;
+    };
+    let lower = src.to_ascii_lowercase();
+    let Some(pos) = lower
+        .find("showwindow")
+        .or_else(|| lower.find("updatewindow"))
+    else {
+        return false;
+    };
+    let line_start = src[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let indent = indent_of(src, line_start);
+    let insert = format!(
+        "{indent}// WebToExe 自动注入：圆角窗口\n\
+         {indent}RECT __wte_rc; GetClientRect({hwnd_var}, &__wte_rc);\n\
+         {indent}SetWindowRgn({hwnd_var}, CreateRoundRectRgn(0, 0, __wte_rc.right + 1, __wte_rc.bottom + 1, 28, 28), TRUE);\n"
+    );
+    src.insert_str(line_start, &insert);
+    true
+}
+
+/// 提取 CreateWindowEx 赋值左侧的 HWND 变量名（`HWND hwnd = CreateWindowExW(...` → `hwnd`）。
+/// 只认同行 `=` 前的标识符；返回值被丢弃（没有赋值）时返回 None。
+fn extract_hwnd_var(src: &str) -> Option<String> {
+    let lower = src.to_ascii_lowercase();
+    let p = lower.find("createwindowex")?;
+    let line_start = src[..p].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let before = &src[line_start..p];
+    let eq = before.rfind('=')?;
+    let name: String = before[..eq]
+        .trim_end()
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<Vec<char>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let first = name.chars().next()?;
+    if first.is_ascii_alphabetic() || first == '_' {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+/// 定位 WndProc 函数定义，返回 (函数名下标, '(' 下标, ')' 下标)。
+/// 跳过 `lpfnWndProc` 这类标识符内部的命中，且要求 ')' 之后紧跟 '{'（定义而非调用）。
+fn find_wndproc_def(src: &str) -> Option<(usize, usize, usize)> {
+    let lower = src.to_ascii_lowercase();
+    let mut search = 0usize;
+    while let Some(rel) = lower[search..].find("wndproc") {
+        let p = search + rel;
+        let word_start = src[..p]
+            .chars()
+            .last()
+            .map_or(true, |c| !(c.is_alphanumeric() || c == '_'));
+        if word_start {
+            if let Some(open) = src[p..].find('(').map(|i| p + i) {
+                if let Some(close) = find_matching_paren(src, open) {
+                    if src[close + 1..].trim_start().starts_with('{') {
+                        return Some((p, open, close));
+                    }
+                }
+            }
+        }
+        search = p + "wndproc".len();
+    }
+    None
+}
+
+/// 提取 WndProc 第一个形参（HWND）的名字；形参未命名或找不到定义返回 None。
+fn extract_wndproc_hwnd(src: &str) -> Option<String> {
+    let (_, open, close) = find_wndproc_def(src)?;
+    let first = src[open + 1..close].split(',').next()?;
+    let words: Vec<&str> = first.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let name = words.last()?;
+    let first_char = name.chars().next()?;
+    if first_char.is_ascii_alphabetic() || first_char == '_' {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
+/// 微软雅黑字体：在 WM_CREATE 的 case 体内注入 CreateFont + WM_SETFONT。
+/// 整段用 `{}` 包裹，避免 `switch` 里连写 case 时 "jump to case label crosses initialization"。
+fn inject_yahei_font(src: &mut String) -> bool {
+    let Some(hwnd_var) = extract_wndproc_hwnd(src) else {
+        return false;
+    };
+    let lower = src.to_ascii_lowercase();
+    let Some(case_pos) = lower.find("case wm_create") else {
+        return false;
+    };
+    let Some(break_rel) = lower[case_pos..].find("break") else {
+        return false;
+    };
+    let line_start = src[..case_pos + break_rel]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_indent = indent_of(src, line_start);
+    let block_indent = format!("{line_indent}    ");
+
+    let insert = format!(
+        "{line_indent}// WebToExe 自动注入：微软雅黑字体\n\
+         {line_indent}{{\n\
+         {block_indent}static HFONT __wte_font = CreateFont(-18,0,0,0,FW_BOLD,0,0,0,\n\
+         {block_indent}    GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,\n\
+         {block_indent}    CLEARTYPE_QUALITY,DEFAULT_PITCH,\"微软雅黑\");\n\
+         {block_indent}SendMessage({hwnd_var}, WM_SETFONT, (WPARAM)__wte_font, TRUE);\n\
+         {line_indent}}}\n"
+    );
+    src.insert_str(line_start, &insert);
+    true
+}
+
+/// 浅色背景刷：在 WndProc 的 switch(message) 里 default: 之前插入
+/// WM_ERASEBKGND + WM_CTLCOLORSTATIC 两个 case。
+/// 刷子由各 case 块内的 static 懒创建，**不依赖外部符号**，保证「插了 case 就一定有刷子」。
+fn inject_bg_brush(src: &mut String) -> bool {
+    inject_erase_brush_cases(src)
+}
+
+/// 从 from 起找 `default :` 标签位置，跳过 `CW_USEDEFAULT` 之类标识符内部的 "default"。
+fn find_default_label(src: &str, from: usize) -> Option<usize> {
+    let lower = src.to_ascii_lowercase();
+    let mut search = from;
+    while let Some(rel) = lower[search..].find("default") {
+        let p = search + rel;
+        let word_start = src[..p]
+            .chars()
+            .last()
+            .map_or(true, |c| !(c.is_alphanumeric() || c == '_'));
+        if word_start && src[p + "default".len()..].trim_start().starts_with(':') {
+            return Some(p);
+        }
+        search = p + "default".len();
+    }
+    None
+}
+
+/// 在 WndProc 的 switch(message) 里 default: 之前插入 WM_ERASEBKGND + WM_CTLCOLORSTATIC 两个 case。
+/// 找不到 WndProc / switch / default 都返回 false（宁可 WARN 放行，也不插到错误位置）。
+fn inject_erase_brush_cases(src: &mut String) -> bool {
+    let Some((_, _, params_close)) = find_wndproc_def(src) else {
+        return false;
+    };
+    let lower = src.to_ascii_lowercase();
+    // 只认 WndProc 形参之后的第一个 switch，避免命中 WinMain 或其它函数里的 switch
+    let Some(switch_rel) = lower[params_close..].find("switch") else {
+        return false;
+    };
+    let switch_pos = params_close + switch_rel;
+    let Some(brace_rel) = lower[switch_pos..].find('{') else {
+        return false;
+    };
+    let brace_open = switch_pos + brace_rel;
+    let Some(default_abs) = find_default_label(src, brace_open) else {
+        return false;
+    };
+    let default_line_start = src[..default_abs]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_indent = indent_of(src, default_line_start);
+    let block_indent = format!("{line_indent}    ");
+
+    let insert = format!(
+        "{line_indent}// WebToExe 自动注入：浅色背景刷处理\n\
+         {line_indent}case WM_ERASEBKGND: {{\n\
+         {block_indent}static HBRUSH __wte_bg = CreateSolidBrush(RGB(248, 250, 252));\n\
+         {block_indent}FillRect((HDC)wParam, NULL, __wte_bg);\n\
+         {block_indent}return 1;\n\
+         {line_indent}}}\n\
+         {line_indent}case WM_CTLCOLORSTATIC: {{\n\
+         {block_indent}static HBRUSH __wte_bg2 = CreateSolidBrush(RGB(248, 250, 252));\n\
+         {block_indent}SetBkColor((HDC)wParam, RGB(248, 250, 252));\n\
+         {block_indent}return (LRESULT)__wte_bg2;\n\
+         {line_indent}}}\n"
+    );
+    src.insert_str(default_line_start, &insert);
+    true
+}
 
 /// 控制台程序防秒退：main 结束前没有任何阻塞/暂停代码 → 物理补 `system("pause")`，
 /// 并在缺少 `<cstdlib>` 时补上（system 的声明所在）。
@@ -3727,6 +4132,174 @@ Server: nginx
         // 对话框程序：没有 CreateWindow，跳过窗口门禁
         let dlg = "int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR c, int s) { DialogBox(h,0,0,0); return 0; }";
         assert!(super::gui_ui_quality_gaps(dlg).is_empty(), "对话框跳过");
+    }
+
+    // ---------- GUI 美化物理注入：锚点鲁棒性 ----------
+
+    /// 典型大模型产物：多行 CreateWindowEx、hInst 命名、两行式 WndProc、WM_CREATE 无花括号。
+    const GUI_FIXTURE: &str = r#"#include <windows.h>
+
+LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        break;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        break;
+    default:
+        return DefWindowProc(hWnd, msg, wParam, lParam);
+    }
+    return 0;
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    RegisterClassExW(&wc);
+    HWND hWnd = CreateWindowExW(
+        0, L"Demo", L"Demo",
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 640, 420,
+        NULL, NULL, hInst, NULL);
+    ShowWindow(hWnd, nCmdShow);
+    UpdateWindow(hWnd);
+    MSG m;
+    while (GetMessage(&m, NULL, 0, 0)) { TranslateMessage(&m); DispatchMessage(&m); }
+    return 0;
+}
+"#;
+
+    /// 多行 CreateWindowEx 必须在整条语句的 `;` 之后插入，且变量名取自源码（hWnd / hInst）
+    #[test]
+    fn inject_icon_uses_extracted_names_and_statement_end() {
+        let mut code = GUI_FIXTURE.to_string();
+        assert!(super::inject_hicon(&mut code), "wc.hInstance 锚点存在，应注入成功");
+        assert!(
+            super::inject_wm_seticon(&mut code),
+            "多行 CreateWindowEx 应能定位语句结尾"
+        );
+        assert!(
+            code.contains("wc.hIcon   = LoadIcon(hInst, MAKEINTRESOURCE(1));"),
+            "类变量/实例变量必须来自源码，got:\n{code}"
+        );
+        assert!(
+            code.contains("SendMessage(hWnd, WM_SETICON, ICON_BIG"),
+            "hwnd 必须来自源码，got:\n{code}"
+        );
+        let semi = code.find("NULL, NULL, hInst, NULL);").expect("调用结尾");
+        let icon = code.find("SendMessage(hWnd, WM_SETICON, ICON_BIG").unwrap();
+        assert!(icon > semi, "WM_SETICON 不能插进参数表中间，got:\n{code}");
+        assert!(icon < code.find("ShowWindow").unwrap(), "图标必须在使用前设置");
+        assert!(!super::braces_unbalanced(&code), "注入后花括号必须仍配平");
+    }
+
+    /// 没有 ShowWindow/UpdateWindow 锚点时放弃（绝不把语句追加到文件末尾）
+    #[test]
+    fn inject_round_rgn_skips_without_anchor() {
+        let original = GUI_FIXTURE
+            .replace("ShowWindow(hWnd, nCmdShow);", "")
+            .replace("UpdateWindow(hWnd);", "");
+        let mut code = original.clone();
+        assert!(!super::inject_round_rgn(&mut code), "无锚点必须返回 false");
+        assert_eq!(code, original, "无锚点时源码必须原样返回");
+    }
+
+    /// 圆角注入点必须在 ShowWindow 之前，且用 GetClientRect 取真实客户区（不再猜宽高）
+    #[test]
+    fn inject_round_rgn_inserts_before_show_window() {
+        let mut code = GUI_FIXTURE.to_string();
+        assert!(super::inject_round_rgn(&mut code));
+        let rgn = code
+            .find("SetWindowRgn(hWnd, CreateRoundRectRgn(0, 0, __wte_rc.right + 1, __wte_rc.bottom + 1, 28, 28), TRUE);")
+            .unwrap_or_else(|| panic!("got:\n{code}"));
+        assert!(rgn < code.find("ShowWindow").unwrap());
+        assert!(code.contains("GetClientRect(hWnd, &__wte_rc);"));
+        assert!(!super::braces_unbalanced(&code));
+    }
+
+    /// WM_CREATE 没写花括号时，static HFONT 必须被 `{}` 包住，且 SendMessage 用 WndProc 的形参名
+    #[test]
+    fn inject_font_wraps_case_in_block() {
+        let mut code = GUI_FIXTURE.to_string();
+        assert!(super::inject_yahei_font(&mut code));
+        assert!(
+            code.contains("SendMessage(hWnd, WM_SETFONT, (WPARAM)__wte_font, TRUE);"),
+            "got:\n{code}"
+        );
+        let comment = code.find("// WebToExe 自动注入：微软雅黑字体").unwrap();
+        let after_comment = code[comment..].find('\n').unwrap() + comment + 1;
+        assert!(
+            code[after_comment..].trim_start().starts_with('{'),
+            "static 必须紧跟花括号块，got:\n{code}"
+        );
+        assert!(!super::braces_unbalanced(&code));
+    }
+
+    /// 背景刷 case 必须自带刷子（不引用外部未声明符号），且都插在 default: 之前
+    #[test]
+    fn inject_brush_cases_are_self_contained() {
+        let mut code = GUI_FIXTURE.to_string();
+        assert!(super::inject_bg_brush(&mut code));
+        assert!(
+            code.contains("static HBRUSH __wte_bg = CreateSolidBrush(RGB(248, 250, 252));"),
+            "got:\n{code}"
+        );
+        assert!(
+            !code.contains("__wte_bgbrush"),
+            "不得再引用未声明的旧刷子符号，got:\n{code}"
+        );
+        let create = code.find("static HBRUSH __wte_bg = ").unwrap();
+        let used = code.find("FillRect((HDC)wParam, NULL, __wte_bg);").unwrap();
+        assert!(create < used, "必须先创建刷子再使用");
+        let default = code.find("default:").unwrap();
+        assert!(code.find("case WM_ERASEBKGND:").unwrap() < default);
+        assert!(code.find("case WM_CTLCOLORSTATIC:").unwrap() < default);
+        assert!(!super::braces_unbalanced(&code));
+    }
+
+    /// switch 没有 default: 时放弃注入（不插到 switch 末尾猜位置）
+    #[test]
+    fn inject_brush_cases_require_default_label() {
+        let original = GUI_FIXTURE.replace("default:", "// otherwise");
+        let mut code = original.clone();
+        assert!(!super::inject_bg_brush(&mut code), "无 default 必须返回 false");
+        assert_eq!(code, original);
+    }
+
+    /// CreateWindowEx 返回值没有赋给变量时，hwnd / 圆角都放弃注入（不硬编码 hwnd）
+    #[test]
+    fn inject_skips_when_hwnd_not_assigned() {
+        let original = r#"int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.hInstance = hInstance;
+    RegisterClassExW(&wc);
+    CreateWindowExW(0, L"a", L"a", 0, 0, 0, 640, 420, NULL, NULL, hInstance, NULL);
+    ShowWindow(GetActiveWindow(), 1);
+    return 0;
+}
+"#;
+        let mut code = original.to_string();
+        assert!(!super::inject_wm_seticon(&mut code), "无赋值左侧变量必须放弃");
+        assert!(!super::inject_round_rgn(&mut code), "同上");
+        assert_eq!(code, original);
+    }
+
+    /// 端到端：四项美化全部注入成功、无 WARN、注入后大括号仍配平
+    #[test]
+    fn inject_gui_beautifiers_end_to_end_keeps_braces_balanced() {
+        let (out, msgs) = super::inject_gui_beautifiers(GUI_FIXTURE);
+        let fixes = msgs.iter().filter(|m| m.starts_with("[FIX]")).count();
+        assert_eq!(fixes, 4, "四项美化都应注入成功，got {msgs:?}");
+        assert!(
+            !msgs.iter().any(|m| m.starts_with("[WARN]")),
+            "不应有 WARN，got {msgs:?}"
+        );
+        assert!(!super::braces_unbalanced(&out), "got:\n{out}");
+        assert!(out.contains("loadicon") || out.contains("LoadIcon"));
+        assert!(out.contains("SetWindowRgn"));
+        assert!(out.contains("CreateFont"));
+        assert!(out.contains("WM_ERASEBKGND"));
     }
 
     /// winsock2.h 必须排在 windows.h 之前
