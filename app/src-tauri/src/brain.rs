@@ -1017,7 +1017,14 @@ where
     let endpoint = format!("{}/chat/completions", resolve_base(cfg));
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(cfg.timeout_ms));
+    // 流式请求绝不能用「总超时」：reqwest 的 .timeout() 覆盖整个响应体读取，
+    // 大页面/长生成一旦总耗时到点就会从流中间掐断（error decoding response body），
+    // 而此时网关明明还在持续吐字——这正是「网关通着却持续断流」的根因。
+    // 改用「连接超时 + 读空闲超时」：只要不断有字节到达就不判超时，只有真死连接
+    // （长时间零字节）才中断，符合 SSE 的正确语义。
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(cfg.timeout_ms.min(15_000)))
+        .read_timeout(Duration::from_millis(cfg.timeout_ms));
     if direct {
         builder = builder.no_proxy();
     }
@@ -1026,7 +1033,7 @@ where
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "副大脑客户端初始化失败").with_detail(e.to_string()))?;
 
     diag(&format!(
-        "[brain] POST {endpoint} host={host} direct={direct} timeout={}ms stream=true",
+        "[brain] POST {endpoint} host={host} direct={direct} read_timeout={}ms stream=true",
         cfg.timeout_ms
     ));
 
