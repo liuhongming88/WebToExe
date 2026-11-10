@@ -3,14 +3,24 @@
  * 需求澄清面板（Grill-Me）· 终极意图理解引擎
  * 置信度 <70 或技术栈判定不了时弹出：AI 不瞎猜，主动问用户要交付形态。
  * 选完把「显式点名短语 + 原始需求」写回 originalRequirement，流水线继续。
+ * P3：新增「自由文本」输入（用户可自定义交付形态，不限于 4 预设）+ 分维置信度展示。
  * 关闭即放弃本轮（不进编译流水线，不吞下一次输入）。
  */
-import { onBeforeUnmount, onMounted, computed } from "vue";
+import { onBeforeUnmount, onMounted, computed, ref, watch } from "vue";
 import { useAgentStore } from "../../stores/agent";
 import { useRequirementStore } from "../../stores/requirement";
 
 const agent = useAgentStore();
 const requirement = useRequirementStore();
+const freeText = ref("");
+
+// 每次打开时清空自由文本（组件常驻 MainLayout，仅内层 v-if 切换可见性）
+watch(
+  () => agent.clarifyPending,
+  (v) => {
+    if (v) freeText.value = "";
+  },
+);
 
 interface ClarifyOption {
   key: "console" | "gui" | "web" | "mobile";
@@ -55,9 +65,26 @@ const OPTIONS: ClarifyOption[] = [
 /** 原始用户需求（弹窗打开时未被改写） */
 const original = computed(() => agent.originalRequirement.trim());
 
+/** 分维置信度（P3）：哪个维度最弱，澄清就针对哪个维度 */
+const dims = computed(() => {
+  const d = requirement.intentDecision;
+  return [
+    { label: "语言", val: d?.language_conf ?? 0 },
+    { label: "功能域", val: d?.domain_conf ?? 0 },
+    { label: "交付形态", val: d?.ui_type_conf ?? 0 },
+  ];
+});
+
 /** 组装最终需求：显式点名短语 + 原始需求，写回 originalRequirement */
 function buildChoice(opt: ClarifyOption): string {
   return `${opt.phrase}，需求：${original.value}`;
+}
+
+/** P3：用户自由输入交付形态/技术栈，直接作为新需求回写 */
+function submitFree() {
+  const t = freeText.value.trim();
+  if (!t) return;
+  agent.resolveClarify(t);
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -80,6 +107,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
               <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
               （低于 70）—— AI 无法确定你想要的交付形态，为避免「瞎猜」导致编译翻车，请选择：
             </p>
+            <div class="dims">
+              <span
+                v-for="d in dims"
+                :key="d.label"
+                class="dim"
+                :class="{ weak: d.val < 70 }"
+                :title="`${d.label}维度置信度 ${d.val}（<70 表示该维度不确定）`"
+              >
+                {{ d.label }} {{ d.val }}
+              </span>
+            </div>
           </div>
           <button class="close" title="放弃本轮（Esc）" @click="agent.cancelClarify()">×</button>
         </div>
@@ -102,9 +140,20 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           </button>
         </div>
 
+        <div class="free">
+          <input
+            v-model="freeText"
+            class="free-input"
+            type="text"
+            placeholder="或直接输入你想要的（如：用 Python 写个爬虫 / C++ 桌面窗口程序）"
+            @keydown.enter="submitFree"
+          />
+          <button class="free-btn" :disabled="!freeText.trim()" @click="submitFree">就用这个</button>
+        </div>
+
         <p class="foot">
           选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。
-          也可点击右上角关闭放弃本轮。
+          也可直接输入你的完整想法（P3 自由文本）。右上角关闭 = 放弃本轮。
         </p>
       </div>
     </div>
@@ -136,6 +185,12 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .head h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
 .sub { margin: 6px 0 0; font-size: 12px; line-height: 1.7; color: #9b9b9b; }
 .conf { color: #ffd479; }
+.dims { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.dim {
+  padding: 2px 8px; border-radius: 6px; font-size: 11px; color: #a8a8a6;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid #2e3036;
+}
+.dim.weak { color: #ff9d7a; border-color: rgba(255, 122, 61, 0.5); background: rgba(255, 122, 61, 0.08); }
 .close {
   width: 28px; height: 28px; border-radius: 6px; cursor: pointer; flex-shrink: 0;
   border: 1px solid #35373c; background: transparent; color: #9b9b9b;
@@ -179,4 +234,18 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .desc { font-size: 11.5px; line-height: 1.5; color: #a8a8a6; }
 
 .foot { margin: 16px 0 0; font-size: 11px; line-height: 1.7; color: #757575; }
+
+.free { display: flex; gap: 8px; margin-top: 14px; }
+.free-input {
+  flex: 1; min-width: 0; padding: 10px 12px; font-size: 13px; line-height: 1.5;
+  border-radius: 8px; border: 1px solid #2e3036; background: #101114; color: #e8e8e6;
+}
+.free-input::placeholder { color: #6b6b6b; }
+.free-input:focus { outline: none; border-color: #4d6bfe; }
+.free-btn {
+  flex-shrink: 0; padding: 0 16px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #4d6bfe; background: #4d6bfe; color: #fff; font-size: 13px; font-weight: 600;
+}
+.free-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.free-btn:not(:disabled):hover { background: #5d7bff; }
 </style>

@@ -1,0 +1,35 @@
+{
+  "runAt": "2026-11-10 08:27:57",
+  "mode": "mock",
+  "gateway": "http://127.0.0.1:8787/v1",
+  "model": "mock",
+  "rounds": 3,
+  "metrics": {
+    "firstPassRate": 1,
+    "finalPassRate": 1,
+    "avgRepairRounds": 1,
+    "cppFirstPassRate": 1,
+    "h5FirstPassRate": 1
+  },
+  "overall": {
+    "total": 3,
+    "firstPass": 3,
+    "firstPassRate": 1,
+    "finalPass": 3,
+    "avgRounds": "1.00"
+  },
+  "cpp": {
+    "total": 2,
+    "firstPass": 2,
+    "firstPassRate": 1,
+    "finalPass": 2,
+    "avgRounds": "1.00"
+  },
+  "h5": {
+    "total": 1,
+    "firstPass": 1,
+    "firstPassRate": 1,
+    "finalPass": 1,
+    "avgRounds": "1.00"
+  }
+}

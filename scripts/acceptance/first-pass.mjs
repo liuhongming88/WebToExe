@@ -1,0 +1,399 @@
+#!/usr/bin/env node
+// 首轮编译成功率验收脚本（C++ / H5）
+//
+// 目的：用「模型原始输出 → 平台校验器」的端到端链路，量化 P0 改造前后的首轮通过率。
+//   C++：g++ -std=c++17 实际编译，产出 exe 才算通过；
+//   H5 ：单文件结构、外链、C++ 残留、内联脚本语法四项静态验收。
+//
+// 用法：
+//   node scripts/acceptance/first-pass.mjs                    # 全部用例，真实网关
+//   node scripts/acceptance/first-pass.mjs --lang cpp --rounds 3
+//   node scripts/acceptance/first-pass.mjs --gateway http://127.0.0.1:8787/v1 --model local
+//   node scripts/acceptance/first-pass.mjs --mock scripts/acceptance/fixtures --only cpp_hello_console
+//
+// 退出码：0 全部最终通过；1 存在最终失败；2 首轮通过率低于 --min-first-pass。
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const isWin = process.platform === "win32";
+
+function parseArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) continue;
+    const key = a.slice(2);
+    const next = argv[i + 1];
+    if (!next || next.startsWith("--")) out[key] = true;
+    else {
+      out[key] = next;
+      i++;
+    }
+  }
+  return out;
+}
+
+const args = parseArgs(process.argv.slice(2));
+if (args.help || args.h) {
+  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 18).join("\n"));
+  process.exit(0);
+}
+
+const gateway = String(args.gateway || process.env.ACCEPT_GATEWAY || "http://127.0.0.1:8787/v1").replace(/\/$/, "");
+const apiKey = String(args.key || process.env.ACCEPT_KEY || "sk-local");
+const rounds = Math.max(1, Number(args.rounds || 3));
+const langFilter = String(args.lang || "all");
+const only = args.only ? String(args.only).split(",").map((s) => s.trim()).filter(Boolean) : null;
+const mockDir = args.mock ? path.resolve(String(args.mock)) : "";
+const outDir = path.resolve(String(args.out || path.join(HERE, "reports")));
+const gxx = String(args.gxx || process.env.CXX || "g++");
+const timeoutMs = Math.max(5000, Number(args.timeout || 180000));
+const minFirstPass = Number(args["min-first-pass"] || 0);
+const keepWork = Boolean(args.keep);
+
+function loadCases() {
+  const files =
+    langFilter === "cpp"
+      ? ["cpp.json"]
+      : langFilter === "h5" || langFilter === "html"
+        ? ["h5.json"]
+        : ["cpp.json", "h5.json"];
+  const cases = [];
+  for (const f of files) {
+    const list = JSON.parse(readFileSync(path.join(HERE, "cases", f), "utf8"));
+    for (const c of list) cases.push({ ...c, lang: c.lang || (f === "cpp.json" ? "cpp" : "h5") });
+  }
+  return only ? cases.filter((c) => only.includes(c.id)) : cases;
+}
+
+/** 从模型输出中提取代码块：优先匹配目标语言，其次任意围栏；未闭合围栏按截断处理 */
+function extractCode(text, lang) {
+  const raw = String(text || "");
+  const blocks = [...raw.matchAll(/```([a-zA-Z0-9+#._-]*)[ \t]*\r?\n([\s\S]*?)```/g)].map((m) => ({
+    tag: (m[1] || "").toLowerCase(),
+    code: m[2],
+  }));
+  const want = lang === "cpp" ? ["cpp", "c++", "cc", "cxx"] : ["html", "htm"];
+  const hit = blocks.find((b) => want.includes(b.tag)) || blocks[0];
+  if (hit && hit.code.trim()) return hit.code.trim();
+  // 输出被 max_tokens 截断时围栏没有闭合：剥掉开头围栏，保留已生成部分交给校验器判定
+  const open = raw.match(/```[a-zA-Z0-9+#._-]*[ \t]*\r?\n([\s\S]*)$/);
+  const body = open ? open[1] : raw;
+  return body.replace(/```\s*$/, "").trim();
+}
+
+async function pickModel() {
+  if (args.model || process.env.ACCEPT_MODEL) return String(args.model || process.env.ACCEPT_MODEL);
+  try {
+    const res = await fetch(`${gateway}/models`, { signal: AbortSignal.timeout(8000) });
+    const j = await res.json();
+    return j?.data?.[0]?.id || "local";
+  } catch {
+    return "local";
+  }
+}
+
+async function chat(model, messages) {
+  const res = await fetch(`${gateway}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model, messages, temperature: 0.2, max_tokens: 8192, stream: false }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`网关 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const j = await res.json();
+  const content = j?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) throw new Error("网关返回空内容");
+  return content;
+}
+
+function systemPrompt(lang) {
+  const base = "你是资深工程师，只输出一个完整代码块，代码块之前不要任何解释。";
+  return lang === "cpp"
+    ? [
+        base,
+        "目标环境：Windows + 纯净 MinGW g++ 13.2，C++17，不允许第三方库。",
+        "禁止 Linux/POSIX 头文件；禁止 L\"宽字符\"；所有头文件显式 include；",
+        "使用 Win32 API 时包含 <windows.h> 并给出完整 WinMain/main 与消息循环。",
+      ].join("\n")
+    : [
+        base,
+        "目标：单文件 index.html（HTML + CSS + JS 全内联），浏览器直接打开可运行。",
+        "禁止任何 http(s) 外链（CDN / 字体 / 图片）；禁止 C++ 语法；必须响应式。",
+      ].join("\n");
+}
+
+function compileCpp(code, dir) {
+  mkdirSync(path.join(dir, "src"), { recursive: true });
+  const src = path.join(dir, "src", "main.cpp");
+  writeFileSync(src, code, "utf8");
+  const exe = path.join(dir, "app.exe");
+  const gui = /WinMain|wWinMain|CreateWindow/i.test(code);
+  const flags = ["-std=c++17", "-O2", "-finput-charset=UTF-8", "-o", exe, src];
+  if (gui && isWin) flags.push("-mwindows", "-luser32", "-lgdi32", "-lcomctl32", "-lole32");
+  const r = spawnSync(gxx, flags, { encoding: "utf8", timeout: timeoutMs, windowsHide: true });
+  const output = `${r.stderr || ""}${r.stdout || ""}${r.error ? String(r.error.message || r.error) : ""}`;
+  const ok = r.status === 0 && existsSync(exe);
+  return {
+    ok,
+    stage: "compile",
+    output: ok ? "" : output || "编译失败（无输出）",
+    detail: ok ? `g++ 编译通过，产物 ${path.basename(exe)}` : "g++ 编译失败",
+  };
+}
+
+function validateH5(code) {
+  const problems = [];
+  if (!/<!doctype\s+html>/i.test(code)) problems.push("缺少 <!DOCTYPE html>");
+  if (!/<html[\s>]/i.test(code)) problems.push("缺少 <html>");
+  if (!/<\/html>\s*$/i.test(code.trim())) problems.push("缺少 </html> 或未闭合");
+  if (/#include\s*[<"]|std::|\bint\s+main\s*\(/.test(code)) problems.push("混入 C++ 语法");
+  const external = [
+    ...code.matchAll(/(?:src|href)\s*=\s*["'](https?:\/\/[^"']+)/gi),
+    ...code.matchAll(/url\(\s*["']?(https?:\/\/[^"')\s]+)/gi),
+    ...code.matchAll(/@import\s+(?:url\()?["']?(https?:\/\/[^"')\s]+)/gi),
+  ].map((m) => m[1]);
+  if (external.length) problems.push(`存在外链资源：${[...new Set(external)].slice(0, 3).join(", ")}`);
+  if (code.length < 800) problems.push(`代码过短（${code.length} 字节），疑似片段`);
+  if (!/<style[\s>]/i.test(code)) problems.push("缺少内联 <style>");
+
+  // 内联脚本语法检查（classic script；module 脚本跳过以避免 import/export 误报）
+  const scripts = [...code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  let checked = 0;
+  for (const [, attrs, body] of scripts) {
+    if (/type\s*=\s*["']module["']/i.test(attrs)) continue;
+    if (!body.trim()) continue;
+    checked++;
+    try {
+      new vm.Script(body, { filename: "inline-script.js" });
+    } catch (e) {
+      problems.push(`内联脚本语法错误：${String(e.message).slice(0, 160)}`);
+      break;
+    }
+  }
+  if (!checked) problems.push("没有可执行的内联 <script>");
+
+  return {
+    ok: problems.length === 0,
+    stage: "static",
+    output: problems.join("\n"),
+    detail: problems.length ? problems[0] : `静态验收通过（脚本 ${checked} 段）`,
+  };
+}
+
+function validate(c, code, dir) {
+  if (c.lang === "cpp") return compileCpp(code, dir);
+  writeFileSync(path.join(dir, "index.html"), code, "utf8");
+  return validateH5(code);
+}
+
+function repairPrompt(c, attempt, verdict, code) {
+  return [
+    `【第 ${attempt} 轮未通过平台验收】${verdict.detail}`,
+    "【校验输出】",
+    String(verdict.output || "").slice(0, 4000) || "(无输出)",
+    c.lang === "cpp"
+      ? "【要求】修复编译错误后输出完整 C++ 代码块；只使用 C++17 标准库与 Win32 API，不要省略任何 include。"
+      : "【要求】修复后输出完整单文件 HTML 代码块；禁止外链资源与 C++ 语法。",
+    "【上一次代码（供定位，不要照抄错误部分）】",
+    `\`\`\`${c.lang === "cpp" ? "cpp" : "html"}`,
+    code.slice(0, 12000),
+    "```",
+  ].join("\n");
+}
+
+async function runCase(c, model) {
+  const dir = path.join(outDir, "work", c.id);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const messages = [
+    { role: "system", content: systemPrompt(c.lang) },
+    { role: "user", content: c.prompt },
+  ];
+  const record = { id: c.id, lang: c.lang, title: c.title, attempts: [], firstPass: false, finalOk: false, passRound: 0, code: "" };
+
+  for (let attempt = 1; attempt <= rounds; attempt++) {
+    let raw;
+    try {
+      raw = mockDir
+        ? readFileSync(path.join(mockDir, `${c.id}.txt`), "utf8")
+        : await chat(model, messages);
+    } catch (e) {
+      record.attempts.push({ attempt, ok: false, stage: "model", detail: `模型调用失败：${e.message}`, output: "" });
+      break;
+    }
+    const code = extractCode(raw, c.lang);
+    record.code = code;
+    const verdict = validate(c, code, dir);
+    // 围栏数量为奇数 = 模型输出在中途被 max_tokens 截断（这属于首轮失败的真实原因之一）
+    const truncated = (raw.match(/```/g) || []).length % 2 === 1;
+    if (truncated) verdict.detail = `模型输出被 max_tokens 截断 · ${verdict.detail}`;
+    record.attempts.push({ attempt, ok: verdict.ok, stage: verdict.stage, truncated, detail: verdict.detail, output: verdict.output.slice(0, 4000) });
+    process.stdout.write(`  [${c.id}] 第 ${attempt} 轮：${verdict.ok ? "PASS" : `FAIL · ${verdict.detail}`}\n`);
+    if (verdict.ok) {
+      record.finalOk = true;
+      record.passRound = attempt;
+      record.firstPass = attempt === 1;
+      break;
+    }
+    messages.push({ role: "assistant", content: `\`\`\`${c.lang === "cpp" ? "cpp" : "html"}\n${code}\n\`\`\`` });
+    messages.push({ role: "user", content: repairPrompt(c, attempt + 1, verdict, code) });
+  }
+  if (!keepWork && record.finalOk) rmSync(dir, { recursive: true, force: true });
+  return record;
+}
+
+function pct(n, d) {
+  return d ? `${((n / d) * 100).toFixed(1)}%` : "0%";
+}
+
+function summarize(records, meta) {
+  const stat = (list) => {
+    const total = list.length;
+    const first = list.filter((r) => r.firstPass).length;
+    const pass = list.filter((r) => r.finalOk);
+    const avg = pass.length ? (pass.reduce((a, r) => a + r.passRound, 0) / pass.length).toFixed(2) : "—";
+    return { total, firstPass: first, firstPassRate: total ? first / total : 0, finalPass: pass.length, avgRounds: avg };
+  };
+  return {
+    ...meta,
+    overall: stat(records),
+    cpp: stat(records.filter((r) => r.lang === "cpp")),
+    h5: stat(records.filter((r) => r.lang === "h5")),
+    cases: records,
+  };
+}
+
+function toMarkdown(s) {
+  const line = (label, x) =>
+    `| ${label} | ${x.firstPass}/${x.total} | ${pct(x.firstPass, x.total)} | ${x.finalPass}/${x.total} | ${x.avgRounds} |`;
+  const rows = s.cases
+    .map((r) => {
+      const fail = r.attempts.find((a) => !a.ok);
+      const reason = r.finalOk && r.firstPass ? "—" : (fail?.detail || "—").replace(/\|/g, "\\|").slice(0, 90);
+      return `| ${r.id} | ${r.lang} | ${r.firstPass ? "✅" : r.finalOk ? "⭕" : "❌"} | ${r.passRound || "—"} | ${reason} |`;
+    })
+    .join("\n");
+  const failDetail = s.cases
+    .filter((r) => !r.finalOk)
+    .map(
+      (r) =>
+        `### ${r.id} · ${r.title}\n\n${r.attempts
+          .map((a) => `- 第 ${a.attempt} 轮（${a.stage}）：${a.detail}\n\`\`\`\n${a.output.slice(0, 1200)}\n\`\`\``)
+          .join("\n")}`,
+    )
+    .join("\n\n");
+  return [
+    "# 首轮编译成功率验收报告",
+    "",
+    `- 时间：${s.runAt}`,
+    `- 模式：${s.mode}${s.mode === "mock" ? `（${s.mockDir}）` : `（${s.gateway} · ${s.model}）`}`,
+    `- 轮次上限：${s.rounds}`,
+    "",
+    "## 总览",
+    "",
+    "| 范围 | 首轮通过 | 首轮通过率 | 最终通过 | 平均通过轮次 |",
+    "| --- | --- | --- | --- | --- |",
+    line("全部", s.overall),
+    line("C++", s.cpp),
+    line("H5", s.h5),
+    "",
+    "## 用例明细",
+    "",
+    "| 用例 | 语言 | 首轮 | 通过轮次 | 首轮失败原因 |",
+    "| --- | --- | --- | --- | --- |",
+    rows,
+    "",
+    failDetail ? `## 最终失败明细\n\n${failDetail}` : "",
+    "",
+    "> 说明：C++ 以真实 g++ 编译 + 产物存在为通过；H5 以结构 / 外链 / C++ 残留 / 内联脚本语法四项静态验收为通过。",
+    "",
+  ].join("\n");
+}
+
+async function main() {
+  const cases = loadCases();
+  if (!cases.length) {
+    console.error("没有匹配的用例");
+    process.exit(1);
+  }
+  const model = mockDir ? "mock" : await pickModel();
+  if (!mockDir) {
+    try {
+      const ping = await fetch(`${gateway}/models`, { signal: AbortSignal.timeout(5000) });
+      if (!ping.ok) throw new Error(`HTTP ${ping.status}`);
+    } catch (e) {
+      console.error(`网关不可用：${gateway}（${e.message}）\n可用 --mock 先验证脚本链路。`);
+      process.exit(1);
+    }
+  }
+  mkdirSync(outDir, { recursive: true });
+  console.log(`验收开始：${cases.length} 个用例 · ${rounds} 轮上限 · ${mockDir ? "mock 模式" : `${gateway} / ${model}`}`);
+
+  const records = [];
+  for (const c of cases) {
+    console.log(`\n▶ ${c.id} · ${c.title}`);
+    records.push(await runCase(c, model));
+  }
+
+  const runAt = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const summary = summarize(records, {
+    runAt,
+    mode: mockDir ? "mock" : "live",
+    mockDir,
+    gateway,
+    model,
+    rounds,
+  });
+  const stamp = runAt.replace(/[: ]/g, "-");
+  const jsonPath = path.join(outDir, `acceptance-${stamp}.json`);
+  const mdPath = path.join(outDir, `acceptance-${stamp}.md`);
+  writeFileSync(jsonPath, JSON.stringify(summary, null, 2), "utf8");
+  writeFileSync(mdPath, toMarkdown(summary), "utf8");
+
+  // P3 评测基线看板：每次运行落一份最新基线，并追加一行历史，便于画趋势 / 设门槛
+  const round = (x) => (Number.isFinite(Number(x.avgRounds)) ? Number(Number(x.avgRounds).toFixed(2)) : null);
+  const baseline = {
+    runAt,
+    mode: summary.mode,
+    gateway: summary.gateway,
+    model: summary.model,
+    rounds,
+    metrics: {
+      firstPassRate: Number(summary.overall.firstPassRate.toFixed(4)),
+      finalPassRate: Number((summary.overall.total ? summary.overall.finalPass / summary.overall.total : 0).toFixed(4)),
+      avgRepairRounds: round(summary.overall),
+      cppFirstPassRate: Number(summary.cpp.firstPassRate.toFixed(4)),
+      h5FirstPassRate: Number(summary.h5.firstPassRate.toFixed(4)),
+    },
+    overall: summary.overall,
+    cpp: summary.cpp,
+    h5: summary.h5,
+  };
+  const baselinePath = path.join(outDir, "baseline.json");
+  writeFileSync(baselinePath, JSON.stringify(baseline, null, 2), "utf8");
+  appendFileSync(path.join(outDir, "baseline-history.jsonl"), `${JSON.stringify(baseline)}\n`, "utf8");
+
+  const o = summary.overall;
+  console.log(
+    `\n结果：首轮 ${o.firstPass}/${o.total}（${pct(o.firstPass, o.total)}）· 最终 ${o.finalPass}/${o.total} · 平均 ${o.avgRounds} 轮`,
+  );
+  console.log(`C++：首轮 ${summary.cpp.firstPass}/${summary.cpp.total}（${pct(summary.cpp.firstPass, summary.cpp.total)}）`);
+  console.log(`H5 ：首轮 ${summary.h5.firstPass}/${summary.h5.total}（${pct(summary.h5.firstPass, summary.h5.total)}）`);
+  console.log(`报告：${jsonPath}\n      ${mdPath}`);
+  console.log(`基线：${baselinePath}`);
+  const avg = baseline.metrics.avgRepairRounds;
+  if (avg !== null && avg > 2) console.log(`⚠ 平均修复轮次 ${avg} > 2（P1 目标），需要继续降低返工`);
+
+  if (o.finalPass < o.total) process.exit(1);
+  if (minFirstPass > 0 && o.firstPassRate < minFirstPass) process.exit(2);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

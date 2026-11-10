@@ -10,6 +10,7 @@ import { api, type ExtEnvInfo, type IntentResult } from "../api/invoke";
 import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
+import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
 export type CapState = "available" | "pending" | "degradable" | "blocked";
@@ -153,6 +154,13 @@ export function detectRequirementLanguage(text: string, locked?: CodeLanguage): 
 /** 意图来源（前端日志 / 卡片展示用） */
 export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "local";
 
+/**
+ * WHAT 功能域语义（终极意图理解引擎 · 骨架）：
+ * 副脑/本地先判「用户到底要做什么」，再据域推导技术栈（WHY→HOW）。
+ * "" = 无法确定（交回语言兜底，不硬判域）。
+ */
+export type IntentDomain = "game" | "tool" | "data" | "network" | "vision" | "audio" | "";
+
 export interface IntentDecision {
   /** 最终语言（code 意图才有意义） */
   language: CodeLanguage;
@@ -160,6 +168,8 @@ export interface IntentDecision {
   intent_type: "code" | "analyze";
   /** 交付形态细分：console / gui / web / mobile / dashboard / "" */
   ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
+  /** WHAT 功能域语义（先判「做什么」，再推「怎么做」） */
+  domain: IntentDomain;
   /** 判定来源 */
   source: IntentSource;
   /** 副脑原始结果（source=brain 时存在，便于卡片展示「副脑判断」） */
@@ -170,6 +180,12 @@ export interface IntentDecision {
    * - 显式点名 90 / 上下文锚定 85 / 记忆唤醒 75 / 副脑透传 / 本地兜底 55（故意低于 70）。
    */
   confidence: number;
+  /** P3 分维置信度：语言维度 0-100（独立校准，Grill-Me 展示哪一维最弱） */
+  language_conf: number;
+  /** P3 分维置信度：WHAT 功能域维度 0-100 */
+  domain_conf: number;
+  /** P3 分维置信度：交付形态维度 0-100 */
+  ui_type_conf: number;
 }
 
 /** 三层决策的上下文输入（由 store 组装，纯函数只做组合逻辑，便于单测） */
@@ -218,10 +234,54 @@ export function uiTypeFromLang(lang: CodeLanguage, text: string): IntentDecision
 }
 
 /**
- * 历史记忆主导语言：memory 偏好里 C++ 类技能占绝对多数（>60% 且 ≥2 条）→ "cpp"。
- * 这是「这哥们是个 C++ 程序员」的先验，只在输入模棱两可时兜底。
+ * WHAT 功能域语义（纯函数，与 Rust local_intent 同套关键词）：
+ * 从需求文本推导「用户到底要做什么」，先判域、再推技术栈（WHY→HOW）。
+ * 优先级：vision > network > audio > game > data > tool（越靠前语义越具体，首个命中即定域）。
  */
-export function memoryDominantLanguage(): CodeLanguage | null {
+export function domainFromText(text: string): IntentDomain {
+  const lower = (text || "").toLowerCase();
+  const has = (words: string[]) => words.some((k) => lower.includes(k));
+  if (has(["人脸", "图像", "识别", "摄像头", "视觉", "opencv", "车牌", "ocr", "文字识别"])) return "vision";
+  if (has(["爬虫", "抓取", "网络", "请求", "下载", "http", "api", "接口", "网页抓取"])) return "network";
+  if (has(["音乐", "音频", "声音", "语音", "播放器", "录音", "音效", "midi", "唱歌"])) return "audio";
+  if (has(["打地鼠", "贪吃蛇", "五子棋", "扫雷", "井字棋", "小游戏", "游戏", "俄罗斯方块", "飞机大战", "跳一跳", "2048"])) return "game";
+  if (has(["数据", "大屏", "看板", "dashboard", "驾驶舱", "可视化", "报表", "图表", "统计", "可视化看板", "数据可视化"])) return "data";
+  if (has(["计算器", "工具", "记事本", "转换器", "二维码", "生成器", "编辑器", "闹钟", "倒计时"])) return "tool";
+  return "";
+}
+
+/**
+ * P3 分维置信度：按判定分支给三个维度各自标定（语言 / WHAT 域 / 交付形态）。
+ * 供 Grill-Me 展示「哪一维最弱」，让澄清更有针对性；不改变聚合 confidence（闸门仍用它）。
+ * 维度缺失（domain/ui_type 为空）→ 该维给低分，如实反映「不知道做什么」。
+ */
+function dimConfs(
+  branch: "explicit" | "context" | "brain" | "memory" | "local",
+  domain: IntentDomain,
+  ui_type: IntentDecision["ui_type"],
+  brainConf = 60,
+): Pick<IntentDecision, "language_conf" | "domain_conf" | "ui_type_conf"> {
+  const lang = {
+    explicit: 95,
+    context: 90,
+    brain: clampConfidence(brainConf),
+    memory: 80,
+    local: 60,
+  }[branch];
+  // 域/形态：文本或上下文明确给出 → 高；否则低（如实反映该维不确定）
+  const confident = branch === "explicit" || branch === "context";
+  const domainConf = domain ? (confident ? 95 : 80) : 30;
+  const uiTypeConf = ui_type ? (confident ? 92 : 82) : 40;
+  return { language_conf: lang, domain_conf: domainConf, ui_type_conf: uiTypeConf };
+}
+
+/**
+ * 历史记忆主导语言：memory 偏好里 C++ 类技能占绝对多数（>60% 且 ≥2 条）→ "cpp"。
+ * P2 增强：`topics`（最近几轮真实需求）作为「真实对话记忆」一同加权——
+ * 不只是「这哥们是个 C++ 程序员」的技能偏好先验，还看最近聊了什么主题。
+ * 仅在输入模棱两可时兜底（decideIntent 只在无点名/无锚定/无副脑时用记忆）。
+ */
+export function memoryDominantLanguage(topics: string[] = []): CodeLanguage | null {
   const mem = useMemoryStore();
   const langOf = (v: string): CodeLanguage | null => {
     const s = (v || "").toLowerCase();
@@ -233,6 +293,11 @@ export function memoryDominantLanguage(): CodeLanguage | null {
   const counts: Partial<Record<CodeLanguage, number>> = {};
   for (const p of mem.prefs) {
     const l = langOf(p.value);
+    if (l) counts[l] = (counts[l] ?? 0) + 1;
+  }
+  // P2：真实对话记忆——最近几轮需求主题同样计入加权（与技能偏好同权重）
+  for (const t of topics) {
+    const l = langOf(t);
     if (l) counts[l] = (counts[l] ?? 0) + 1;
   }
   const entries = Object.entries(counts) as Array<[CodeLanguage, number]>;
@@ -253,68 +318,91 @@ export function memoryDominantLanguage(): CodeLanguage | null {
  */
 export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   const explicit = detectExplicitLanguage(text);
+  // WHAT 功能域语义：文本点名（用户亲口说「做什么」）最可靠，其次副脑判断；都不明则留空。
+  // 与语言判定正交——先定域、再据域推导技术栈（WHY→HOW）。
+  const domain: IntentDomain = domainFromText(text) || ctx.brain?.domain || "";
   // 第一层：上下文锚定（anchor = 手动技能 或 预览代码语言）
   const anchor = ctx.contextLang ?? ctx.previewLang;
   // ① 显式语言点名：优先级最高，副脑误判不能覆盖
   if (explicit) {
     const src: IntentSource = anchor === explicit ? "context" : "local";
+    const ui_type = ctx.contextSkill
+      ? uiTypeFromSkill(ctx.contextSkill)
+      : uiTypeFromLang(explicit, text);
     return {
       language: explicit,
       intent_type: "code",
-      ui_type: ctx.contextSkill ? uiTypeFromSkill(ctx.contextSkill) : uiTypeFromLang(explicit, text),
+      ui_type,
+      domain,
       source: src,
       brain: ctx.brain,
       // 用户亲口点名语言：零歧义，绝不触发澄清弹窗
       confidence: 90,
+      ...dimConfs("explicit", domain, ui_type),
     };
   }
   // ② 上下文锚定：文本无点名 → 强制锁定当前语言
   if (anchor) {
+    const ui_type = ctx.contextSkill
+      ? uiTypeFromSkill(ctx.contextSkill)
+      : uiTypeFromLang(anchor, text);
     return {
       language: anchor,
       intent_type: "code",
-      ui_type: ctx.contextSkill ? uiTypeFromSkill(ctx.contextSkill) : uiTypeFromLang(anchor, text),
+      ui_type,
+      domain,
       source: "context",
       brain: ctx.brain,
       // 用户已手动锁技能 / 中栏正在预览该语言代码：强信号，不打断
       confidence: 85,
+      ...dimConfs("context", domain, ui_type),
     };
   }
   // ③ 副脑推理（副脑返回了语言 → 采用）
   const brainLang = ctx.brain?.language ?? "";
   if (brainLang) {
+    const ui_type = ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text);
+    const brainConf = clampConfidence(ctx.brain?.confidence ?? 60);
     return {
       language: brainLang,
       intent_type: "code",
-      ui_type: ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text),
+      ui_type,
+      domain,
       source: ctx.brain?.source === "brain" ? "brain" : "brain-local",
       brain: ctx.brain,
       // 副脑置信度透传；副脑没给（老字段）→ 保守按 60，仍可能触发澄清
-      confidence: clampConfidence(ctx.brain?.confidence ?? 60),
+      confidence: brainConf,
+      ...dimConfs("brain", domain, ui_type, brainConf),
     };
   }
   // ④ 记忆唤醒（模棱两可 + 历史主导语言）
   if (ctx.memoryLang) {
+    const ui_type = uiTypeFromLang(ctx.memoryLang, text);
     return {
       language: ctx.memoryLang,
       intent_type: "code",
-      ui_type: uiTypeFromLang(ctx.memoryLang, text),
+      ui_type,
+      domain,
       source: "memory",
       brain: ctx.brain,
       // 记忆是合理线索但并非用户本意：给 75，超过 70 门槛但不高，不打断
       confidence: 75,
+      ...dimConfs("memory", domain, ui_type),
     };
   }
   // ⑤ 本地正则兜底（无任何信号，纯靠关键词猜）
   const lang = "cpp";
+  const ui_type = uiTypeFromLang(lang, text);
   return {
     language: lang,
     intent_type: "code",
-    ui_type: uiTypeFromLang(lang, text),
+    ui_type,
+    domain,
     source: "local",
     brain: ctx.brain,
     // 无特征默认猜 C++：故意压在 70 以下，逼出「需求澄清面板」问用户
     confidence: 55,
+    ...dimConfs("local", domain, ui_type),
   };
 }
 
@@ -747,9 +835,15 @@ export const useRequirementStore = defineStore("requirement", {
     intentDecision: null as IntentDecision | null,
     /** 判定来源标签（context / brain / memory / local），卡片展示用 */
     intentSource: null as IntentSource | null,
+    /** P0：意图结构化产物（目标 / 必须满足 / 禁止 / 验收标准 / 未确定项） */
+    taskSpec: null as TaskSpec | null,
+    /** P2：最近几轮真实需求（对话上下文，供副脑消歧义 + 记忆主题加权），去重、最多 5 条 */
+    recentDialogue: [] as string[],
   }),
   getters: {
     promptBlock: (s): string => (s.spec ? buildPromptBlock(s.spec) : ""),
+    /** P0：注入系统协议的任务规格块（空 = 尚未结构化） */
+    taskSpecBlock: (s): string => (s.taskSpec ? toPromptBlock(s.taskSpec) : ""),
     /** 是否允许向 Prompt 注入降级约束：设置总开关 或 本轮明确选择降级 */
     shouldDegrade: (s): boolean => s.forceDegrade || s.degradeOnce,
     /** Qt 被阻断：发送前可据此把 cpp_qt 技能降级为 Win32 GUI */
@@ -798,6 +892,31 @@ export const useRequirementStore = defineStore("requirement", {
         this.shouldDegrade,
       );
       this.spec = { ...spec, checks, feasibility: feasibilityOf(checks) };
+      this.refreshTaskSpec();
+    },
+
+    /**
+     * P0-1：按最新 spec / 意图决策重建 TaskSpec。
+     * 语言改判、部署 / 降级、环境缺失、编译归因后都必须调用，否则 Prompt 里的验收标准会过期。
+     */
+    refreshTaskSpec(): void {
+      const spec = this.spec;
+      if (!spec) {
+        this.taskSpec = null;
+        return;
+      }
+      const skillName = useSkillsStore().current;
+      this.taskSpec = buildTaskSpec(spec.goal, {
+        language: spec.language,
+        ui: uiTypeFromSkill(skillName) || this.intentDecision?.ui_type || uiTypeFromLang(spec.language, spec.goal),
+        domain: domainFromText(spec.goal) || this.intentDecision?.domain || "",
+        deliverable: spec.deliverable,
+        deps: spec.deps,
+        gui: spec.gui,
+        confidence: this.intentDecision?.confidence ?? this.taskSpec?.confidence,
+        source: this.intentDecision?.source ?? this.taskSpec?.source,
+        unavailableDeps: spec.checks.filter((c) => c.state !== "available").map((c) => c.name),
+      });
     },
 
     /**
@@ -849,17 +968,33 @@ export const useRequirementStore = defineStore("requirement", {
     },
 
     /**
+     * P2：记一轮真实需求进对话上下文（去重、最多 5 条，最新在尾）。
+     * 供副脑消歧义（route_intent context）与记忆主题加权（memoryDominantLanguage）。
+     * 只记用户亲口发的需求，不记「澄清回写」变体，避免污染历史。
+     */
+    rememberDialogue(text: string): void {
+      const t = (text || "").trim();
+      if (!t) return;
+      const next = this.recentDialogue.filter((x) => x !== t);
+      next.push(t);
+      this.recentDialogue = next.slice(-5);
+    },
+
+    /**
      * 三层叠加意图路由：组装上下文（技能挂载 / 预览代码 / 历史记忆），
      * 调副脑（第三层）拿强制 JSON 判断，再经 decideIntent 组合出最终语言。
      * 副脑不可用（断网/未启用）时 routeIntent 已在 Rust 端回退本地关键词，
      * 前端 decideIntent 再叠加上下文锚定与记忆唤醒，绝不让意图判断落空。
+     * P2：把之前几轮需求作为对话上下文传给副脑，用于多轮消歧义（「刚才那个方案」）。
      */
     async resolveIntent(text: string): Promise<IntentDecision> {
       const skills = useSkillsStore();
       // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
       let brain: IntentResult | null = null;
       try {
-        const r = await api.routeIntent(text);
+        // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
+        const context = this.recentDialogue.filter((x) => x.trim() !== text.trim()).join("\n");
+        const r = await api.routeIntent(text, context || undefined);
         if (r && typeof r === "object" && "ok" in r) brain = r;
       } catch {
         brain = null;
@@ -868,8 +1003,8 @@ export const useRequirementStore = defineStore("requirement", {
       const contextLang = skills.mode === "manual" ? skills.language : null;
       const previewCode = usePreviewStore().code || "";
       const previewLang = previewCode ? detectCodeLanguage(previewCode) : null;
-      // 第二层：历史记忆主导语言（C++ 占绝对多数 → 模棱两可词兜底 C++）
-      const memoryLang = memoryDominantLanguage();
+      // 第二层：历史记忆主导语言（技能偏好 + 最近对话主题共同加权 → 模棱两可词兜底）
+      const memoryLang = memoryDominantLanguage(this.recentDialogue);
       const decision = decideIntent(text, {
         contextLang,
         contextSkill: skills.mode === "manual" ? skills.current : undefined,
@@ -890,6 +1025,7 @@ export const useRequirementStore = defineStore("requirement", {
       const clean = text.trim();
       if (!clean) {
         this.spec = null;
+        this.taskSpec = null;
         return;
       }
       // 新需求 = 新决策：上一轮弹窗里的「强制降级」不延续（设置总开关除外）
@@ -923,10 +1059,12 @@ export const useRequirementStore = defineStore("requirement", {
             language: langOverride,
             intent_type: "code" as const,
             ui_type: uiTypeFromLang(langOverride, clean),
+            domain: domainFromText(clean) || ("" as const),
             source: "local" as const,
             brain: null,
             // 开发者模式：语言由终端硬性指定，置信度拉满，绝不触发澄清弹窗
             confidence: 100,
+            ...dimConfs("explicit", domainFromText(clean) || "", uiTypeFromLang(langOverride, clean)),
           }
         : await this.resolveIntent(clean);
       const language = decision.language;
@@ -945,6 +1083,9 @@ export const useRequirementStore = defineStore("requirement", {
         feasibility: feasibilityOf(checks),
       };
       this.intentDecision = decision;
+      // P0-1 意图结构化：把「语言 / UI / 依赖 / 能力三态 / 置信度」压成可验收的 TaskSpec。
+      // TaskSpec 只是路由结果的上层产物，不改变原有决策；发送前由 buildProtocol 注入 Prompt。
+      this.refreshTaskSpec();
       this.lastFailIds = [];
       // 正常分析完成后默认收起：只在右侧保留一条窄条，绝不挤压代码预览区
       this.visible = false;
@@ -970,14 +1111,19 @@ export const useRequirementStore = defineStore("requirement", {
         NET_RE.test(spec.goal),
         this.shouldDegrade,
       );
+      const gui = language === "cpp" && GUI_RE.test(spec.goal);
+      const deliverable = deliverableOf(language, gui, skillName);
       this.spec = {
         ...spec,
         language,
-        gui: language === "cpp" && GUI_RE.test(spec.goal),
-        deliverable: deliverableOf(language, language === "cpp" && GUI_RE.test(spec.goal), skillName),
+        gui,
+        deliverable,
         checks,
         feasibility: feasibilityOf(checks),
       };
+      // P0-1：技能路由把语言改判成 H5 / Python 时，TaskSpec 必须同步重建，
+      // 否则 Prompt 里的验收标准仍停留在旧语言（例如让 H5 去通过 g++ 编译）。
+      this.refreshTaskSpec();
     },
 
     /** 构建时直接报「环境未配置」：把对应依赖标为阻断，并给出配置指引 */
@@ -1000,6 +1146,7 @@ export const useRequirementStore = defineStore("requirement", {
       const note = `构建时检测到环境未配置（${code}），已暂停自动重试`;
       const notes = spec.notes.includes(note) ? spec.notes : [...spec.notes, note];
       this.spec = { ...spec, checks, notes, feasibility: feasibilityOf(checks) };
+      this.refreshTaskSpec();
       this.visible = true;
     },
 
@@ -1086,6 +1233,7 @@ export const useRequirementStore = defineStore("requirement", {
         feasibility !== spec.feasibility
       ) {
         this.spec = { ...spec, deps, checks, notes, feasibility };
+        this.refreshTaskSpec();
         this.visible = true;
         touched = true;
       }
@@ -1094,6 +1242,7 @@ export const useRequirementStore = defineStore("requirement", {
 
     clear(): void {
       this.spec = null;
+      this.taskSpec = null;
       this.visible = false;
       this.lastFailIds = [];
     },

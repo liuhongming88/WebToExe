@@ -157,6 +157,17 @@ pub async fn generate_via_api(requirement: String) -> Result<brain::ApiGenerateO
     brain::generate_code(&requirement).await
 }
 
+/// P1 工具循环：带 OpenAI function calling 的一轮副脑对话。
+/// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
+#[tauri::command]
+pub async fn chat_with_tools(
+    messages: Vec<serde_json::Value>,
+    tools: Vec<serde_json::Value>,
+    max_tokens: Option<u32>,
+) -> Result<brain::ToolChatOutcome, AppError> {
+    brain::chat_with_tools(messages, tools, max_tokens.unwrap_or(8192)).await
+}
+
 /// 🚀 开发者模式直连外脑网关：用顶层网关配置（Base URL / Model / Key）生成代码，
 /// 不受「API 兜底」开关限制；按 skills 语言（cpp / python / html）提取代码块。
 /// 以 `stream: true` 请求，增量通过 `dev-stream` 事件实时推送到开发者终端；
@@ -204,8 +215,8 @@ pub async fn route_prompt(
 
 /// 第三层：副脑意图路由。判断权交给副脑（强制 JSON），不可用时本地关键词兜底。永不抛错。
 #[tauri::command]
-pub async fn route_intent(requirement: String) -> brain::IntentOutcome {
-    brain::route_intent(&requirement).await
+pub async fn route_intent(requirement: String, context: Option<String>) -> brain::IntentOutcome {
+    brain::route_intent(&requirement, context.as_deref()).await
 }
 
 /// 路由候选站点：优先取 ROUTE_TARGET_IDS，配置缺失时退回全部站点。

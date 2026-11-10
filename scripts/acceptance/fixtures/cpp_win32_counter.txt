@@ -1,0 +1,64 @@
+```cpp
+#include <windows.h>
+
+#include <sstream>
+#include <string>
+
+static int g_count = 0;
+static HWND g_label = NULL;
+
+static std::string countText(int n) {
+    std::ostringstream os;
+    os << "Count: " << n;
+    return os.str();
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_CREATE:
+        CreateWindowA("BUTTON", "+1", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                      20, 20, 120, 32, hwnd, (HMENU)1, GetModuleHandleA(NULL), NULL);
+        g_label = CreateWindowA("STATIC", "Count: 0", WS_CHILD | WS_VISIBLE,
+                                20, 70, 200, 28, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == 1) {
+            ++g_count;
+            SetWindowTextA(g_label, countText(g_count).c_str());
+        }
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    const char* cls = "CounterWindow";
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = cls;
+    if (!RegisterClassA(&wc)) return 1;
+
+    HWND hwnd = CreateWindowExA(0, cls, "Counter", WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 420, 220,
+                                NULL, NULL, hInst, NULL);
+    if (!hwnd) return 1;
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessage(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+    return (int)msg.wParam;
+}
+```

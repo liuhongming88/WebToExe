@@ -34,6 +34,15 @@ import {
   type WebAiUserPrompt,
 } from "../api/events";
 import { governError, shrinkForHistory, wrapCompilerOutput } from "../api/govern";
+import {
+  buildRepairPrompt,
+  failureFingerprint,
+  parseCompilerOutput,
+  summarizeDiagnostics,
+} from "./diagnostics";
+import { enrichRepairPrompt } from "./agentloop";
+import { runModelToolLoop } from "./toolLoop";
+import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock } from "./designTokens";
@@ -336,6 +345,16 @@ function extractHtmlBlock(text: string): string | null {
   const match = text.match(/```html?\s*([\s\S]*?)```/i);
   return match ? match[1].trim() : null;
 }
+
+/** P1 工具修复协议：先观察真实代码，再定点修改，最后落盘 */
+const TOOL_REPAIR_SYSTEM = [
+  "你是内部专家工程师，负责修复本地编译失败的项目。",
+  "必须先用工具观察真实代码，不要凭猜测修改：",
+  "1. list_dir 查看项目文件；2. read_file / grep 定位报错行与相关符号；",
+  "3. 需要时用 syntax_check 验证语法；",
+  "4. 优先用 apply_patch 提交 SEARCH/REPLACE 补丁块（SEARCH 必须唯一，可带多块）；补丁不可行时才写完整源码。",
+  "工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
+].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
 const STATIC_REVIEW_NOTE = [
@@ -686,10 +705,17 @@ async function buildProtocol(requirement: string, siteId?: string): Promise<stri
   const base = !project.root
     ? systemProtocol(requirement, siteId)
     : systemProtocol(requirement, siteId, await ragContextBlock(project.root, requirement));
+  // P0-1：把结构化任务规格（TaskSpec）插到【用户需求】之前，作为可验收的合同。
+  // 无任务规格（未走 requirement.analyze）时保持原协议不变。
+  const specBlock = useRequirementStore().taskSpecBlock;
+  const withSpec =
+    specBlock && base.includes("\n【用户需求】")
+      ? base.replace("\n【用户需求】", `\n${specBlock}\n\n【用户需求】`)
+      : base;
   // 断点续传：若本轮有「流式中断抢救的已生成部分代码」，作为锚点追加，让 AI 从断点续写，
   // 而不是从头重新生成（保住已生成内容 + 省 token）。成功抓码 / 新需求时锚点自动清空。
   const anchor = useAgentStore().partialResumeBlock();
-  return anchor ? base + "\n" + anchor : base;
+  return anchor ? withSpec + "\n" + anchor : withSpec;
 }
 
 /** Project RAG：analyze → 副大脑/启发式选文件 → readProjectFiles → 生成上下文块 */
@@ -819,7 +845,7 @@ function debatePrompt(advice: string, error: string, round: number, max: number)
 
 /** 编译/探针失败回传模板：自动区分 INTERNAL_ERROR 与普通错误；
  *  角色技能挂载时附上交付标准提醒（修复闭环：告诉 AI 违反了哪条 success_metrics） */
-function failurePrompt(detail: string): string {
+function failurePrompt(detail: string, structuredBlock = ""): string {
   const lower = detail.toLowerCase();
   const internalError =
     lower.includes("internal compiler error") ||
@@ -860,7 +886,7 @@ function failurePrompt(detail: string): string {
       "修正后重新输出完整代码。"
     : "";
   // ENV_RULES 永远放在 Prompt 最前面：模型先看到环境约束，再看报错
-  return [envRules(), requirementContractBlock(detail), identity, prefix, detail, garbledFallback, reflection, tail, roleReminder]
+  return [envRules(), requirementContractBlock(detail), identity, prefix, structuredBlock, detail, garbledFallback, reflection, tail, roleReminder]
     .filter(Boolean)
     .join("\n");
 }
@@ -981,6 +1007,8 @@ export const useAgentStore = defineStore("agent", {
     reviewing: false,
     /** 上一次编译报错的特征签名（取首个非空行前 80 字符）：连续两次相同 → 判定外包员工罢工 */
     lastErrorSignature: "",
+    /** P0 失败指纹历史（结构化诊断生成，最近 4 条）：用于识别「同一错误复读」 */
+    diagFingerprints: [] as string[],
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
     /**
@@ -1088,6 +1116,8 @@ export const useAgentStore = defineStore("agent", {
       this.partialFallback = null;
       if (p.seq) this.acceptSeq = p.seq;
       this.originalRequirement = text;
+      // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
+      useRequirementStore().rememberDialogue(text);
       this.noCodeRounds = 0;
       this.garbledRounds = 0;
       this.modelId = useWebchatStore().currentSite || "";
@@ -1311,6 +1341,7 @@ export const useAgentStore = defineStore("agent", {
       this.debateRounds = 0;
       this.preReviewRounds = 0;
       this.lastErrorSignature = "";
+      this.diagFingerprints = [];
       this.compileFailCount = 0;
       this.failHistory = [];
       this.envRejectCount = 0;
@@ -1536,6 +1567,8 @@ export const useAgentStore = defineStore("agent", {
     async routeAndSend(requirement: string): Promise<boolean> {
       let text = requirement.trim();
       if (!text) return false;
+      // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
+      useRequirementStore().rememberDialogue(text);
       const log = useLogStore();
       // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
       if (useDevmodeStore().enabled) {
@@ -1599,6 +1632,7 @@ export const useAgentStore = defineStore("agent", {
       await webchat.attach();
 
       this.originalRequirement = text;
+      startTrace(text);
       this.noCodeRounds = 0;
       this.garbledRounds = 0;
       // 全新需求：流式中断的断点续传锚点作废（与上一段半截代码无关）
@@ -1938,6 +1972,83 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
+     * P1 工具闭环修复：副脑用 tool_calls 先读真实源码（list_dir / read_file / grep /
+     * syntax_check），再用 apply_patch 落盘。网关不支持 function calling 或循环失败时
+     * 返回 false，由 rescueWithApi 继续走「整段重写」老路径。
+     */
+    async rescueWithTools(detail: string, currentCode: string): Promise<boolean> {
+      const log = useLogStore();
+      const project = useProjectStore();
+      const skills = useSkillsStore();
+      const root = project.root;
+      if (!root) return false;
+      // 工具直接写盘前先备份，保证「一键回滚」仍指向修复前的代码
+      try {
+        await api.saveCodeHistory(root, "工具修复前备份");
+      } catch {
+        // 新项目无源码可备份：不阻断
+      }
+      log.push("AGENT", "副脑工具闭环修复：先读取真实源码，再定点修改…", "warn");
+      const loop = await runModelToolLoop({
+        system: TOOL_REPAIR_SYSTEM,
+        user: [
+          "【用户原始需求】",
+          this.originalRequirement,
+          "",
+          "【当前源码（可能不是磁盘上的最新版本，请用工具核对）】",
+          "```",
+          (currentCode || "// 无历史源码").slice(0, 12000),
+          "```",
+          "",
+          "【编译报错】",
+          detail.slice(0, 4000),
+          "",
+          "请先用 read_file / grep 核对报错位置，再提交 SEARCH/REPLACE 补丁（或完整修复源码）。",
+        ].join("\n"),
+        root,
+        language: skills.language,
+        maxTurns: 6,
+        maxTokens: 8192,
+      });
+      if (!loop.ok) {
+        log.push("AGENT", `工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 120)}`, "warn");
+        return false;
+      }
+      // 优先取 apply_patch 落盘后的真实文件内容，保证与磁盘一致
+      const patched = [...loop.steps]
+        .reverse()
+        .find((s) => s.call.name === "apply_patch" && s.result.ok);
+      let code = "";
+      const entry = (patched?.result.data as { entryPath?: string } | undefined)?.entryPath;
+      if (entry) {
+        try {
+          const bundle = await api.readProjectFiles(root, [entry]);
+          code = bundle.files[0]?.code ?? "";
+        } catch {
+          // 读回失败则退回模型最终文本
+        }
+      }
+      if (!code) {
+        const m = loop.content.match(/```(?:cpp|c\+\+|html)?\s*([\s\S]*?)```/i);
+        code = m ? m[1].trim() : "";
+      }
+      if (code.trim().length < 40) {
+        log.push("AGENT", "工具闭环未产出可用源码，回退整段重写", "warn");
+        return false;
+      }
+      log.push(
+        "AGENT",
+        `工具闭环修复完成（${loop.model || "副脑"}，${loop.steps.length} 步），已落盘编译`,
+        "ok",
+      );
+      this.modelId = "api-tools";
+      this.mode = "auto";
+      this.phase = "compiling";
+      await this.applyCode(code);
+      return true;
+    },
+
+    /**
      * 专家救场：网页 AI 连续修复失败（或代码截断/乱码）时，
      * 把「当前源码 + 编译报错 + 用户原始需求」打包交给副脑 API 全量重写。
      * 每个任务最多救场 1 次；成功后直接落盘编译，失败返回 false 由上层熔断。
@@ -1965,6 +2076,12 @@ export const useAgentStore = defineStore("agent", {
       try {
         // 组装救场上下文：原始需求 + 前两次失败对比（隔轮收缩，Codex 历史二次收缩思路） + 当前源码 + 编译报错
         const currentCode = usePreviewStore().code || usePreviewStore().versions[usePreviewStore().versions.length - 1]?.code || "";
+        // P1：先尝试工具闭环（读真实源码 → apply_patch）；不可用/失败再走整段重写
+        try {
+          if (await this.rescueWithTools(detail, currentCode)) return true;
+        } catch (e) {
+          log.push("AGENT", `工具闭环异常，改用整段重写：${errMsg(e)}`, "warn");
+        }
         const history = this.failHistory.slice(-2);
         const historyBlock = history.length
           ? [
@@ -2760,6 +2877,10 @@ export const useAgentStore = defineStore("agent", {
       const preview = usePreviewStore();
       const prev = preview.versions[preview.versions.length - 1]?.code;
       const msg = await useIngestStore().apply(code, `第 ${this.round} 轮`);
+      traceEvent("patch", msg.startsWith("已写入") || msg.startsWith("已应用补丁"), msg.slice(0, 120), {
+        round: this.round,
+        bytes: code.length,
+      });
       if (msg.startsWith("已写入") || msg.startsWith("已应用补丁")) {
         // Diff 模式下 preview.code 是打补丁后的完整源码，用它算改动量才准确
         const nowCode = usePreviewStore().code;
@@ -3728,6 +3849,13 @@ export const useAgentStore = defineStore("agent", {
       this.lastFailDetail = detail.slice(0, 600);
       const isStrike = !!this.lastErrorSignature && this.lastErrorSignature === sig;
       this.lastErrorSignature = sig;
+      // P0-2：结构化诊断摘要 + 失败指纹。同一指纹再次出现时，修复 Prompt 会强制换修复路径。
+      // 注意：指纹必须基于完整 detail（压缩后的 body 可能丢行），且历史要在本轮生成后再追加。
+      const diags = parseCompilerOutput(detail);
+      const fingerprint = diags.length ? failureFingerprint(diags) : "";
+      if (diags.length) {
+        log.push("AGENT", `🧭 结构化诊断：${summarizeDiagnostics(diags)}`, "warn");
+      }
       // 守护 Agent：同一报错连续出现 N 次直接熔断（阈值来自 agent_registry.json）
       useGuardianStore().noteError(sig);
       if (isStrike) {
@@ -3748,7 +3876,29 @@ export const useAgentStore = defineStore("agent", {
       const body = tooLong ? await this.squashErrors(detail) : detail;
       if (this.mode !== "auto") return;
       this.phase = "cooldown";
-      this.beginCooldown(failurePrompt(body));
+      // 结构化块基于完整 detail 生成；历史指纹不含本轮，首次失败不会误报「重复失败」。
+      let structured = diags.length
+        ? buildRepairPrompt(diags, {
+            language: useSkillsStore().language,
+            fingerprint,
+            previousFingerprints: this.diagFingerprints,
+          })
+        : "";
+      // P1：补「报错行属于哪个函数 / 类 + 相关符号是否已定义」，读文件失败则保持原 Prompt
+      if (structured) {
+        try {
+          const project = useProjectStore();
+          structured = await enrichRepairPrompt(structured, {
+            diagnostics: diags,
+            ctx: { root: project.root ?? undefined, language: useSkillsStore().language },
+            language: useSkillsStore().language,
+          });
+        } catch {
+          // 静态索引失败不影响修复主流程
+        }
+      }
+      if (fingerprint) this.diagFingerprints = [...this.diagFingerprints.slice(-3), fingerprint];
+      this.beginCooldown(failurePrompt(body, structured));
     },
 
     /**

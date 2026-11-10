@@ -2419,6 +2419,9 @@ pub struct IntentOutcome {
     pub language: String,
     /// console | gui | web | mobile | dashboard | ""（细分交付形态）
     pub ui_type: String,
+    /// WHAT 功能域语义（终极意图理解引擎）：game|tool|data|network|vision|audio|""
+    /// 副脑先判「用户到底要做什么」，再据域推导技术栈（WHY→HOW）。
+    pub domain: String,
     /// 置信度 0-100：<70 触发前端需求澄清弹窗（Grill-Me），不直接发主脑
     pub confidence: u8,
     pub note: Option<String>,
@@ -2428,16 +2431,28 @@ const INTENT_MAX_TOKENS: u32 = 320;
 
 const INTENT_SYSTEM: &str = "你是 WebToExe 平台意图路由器。请判断用户需求的技术意图，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"confidence\":0-100}。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
 规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/问答，无需编译；analyze 表示检查/分析现有代码。\
-2) language 仅在 intent_type=code 时有意义：cpp=原生 C++（控制台/桌面程序）；html=网页/大屏/H5；python=Python 脚本。\
-3) ui_type 仅在 code 时有意义：cpp 下 console=控制台、gui=窗口界面；html 下 web=通用网页、mobile=手机/移动端、dashboard=数据大屏/看板。\
-4) confidence 是你对判定的把握度 0-100：明确硬信号（文本点名 C++/控制台/网页/大屏）给 85-95；\
+2) 先判 domain（WHAT 功能域——用户到底要做什么），再据 domain 推导 language/ui_type（HOW——怎么做）：\
+domain=game 表示游戏/小游戏（打地鼠/贪吃蛇/五子棋/扫雷/井字棋等，可视需求给 html canvas 或 C++ 控制台）；\
+domain=tool 表示工具/实用程序（计算器/转换器/生成器/二维码等）；\
+domain=data 表示数据处理/可视化（数据大屏/看板/报表/图表，优先 html+dashboard）；\
+domain=network 表示网络/爬虫/抓取（python 爬虫或 C++ 网络请求）；\
+domain=vision 表示图像识别（人脸/OCR/车牌，优先 C++ OpenCV）；\
+domain=audio 表示音频/语音（播放器/录音/音效）；完全无法判断时留 \"\"。\
+3) language 仅在 intent_type=code 时有意义：cpp=原生 C++（控制台/桌面程序）；html=网页/大屏/H5；python=Python 脚本。\
+4) ui_type 仅在 code 时有意义：cpp 下 console=控制台、gui=窗口界面；html 下 web=通用网页、mobile=手机/移动端、dashboard=数据大屏/看板。\
+5) confidence 是你对判定的把握度 0-100：明确硬信号（文本点名 C++/控制台/网页/大屏）给 85-95；\
 仅凭上下文推断给 60-75；完全无法判断时 language 留空字符串 \"\" 且 confidence 给 20-40。\
-5) 无法判断时对应字段留空字符串 \"\"。";
+6) 无法判断时对应字段留空字符串 \"\"。\
+7) 输入可能含两段：先「对话上下文（之前几轮真实需求，仅供消歧义参考…）」再「本次需求：…」。\
+上下文是历史真实需求，用于消歧义指代（如『刚才那个方案』『和上次一样』指向上一轮的交付形态/语言），\
+但最终判定以「本次需求」为准，绝不让历史需求覆盖当前意图。";
 
 /// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
-pub async fn route_intent(raw: &str) -> IntentOutcome {
+/// `context`：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」），
+/// 当前需求仍以 `raw` 为准；本地关键词兜底只看 `raw`。
+pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
     let requirement = raw.trim();
     if requirement.is_empty() {
         return IntentOutcome {
@@ -2446,6 +2461,7 @@ pub async fn route_intent(raw: &str) -> IntentOutcome {
             intent_type: "chat".to_string(),
             language: String::new(),
             ui_type: String::new(),
+            domain: String::new(),
             confidence: 90,
             note: Some("空需求，按闲聊处理".to_string()),
         };
@@ -2459,7 +2475,16 @@ pub async fn route_intent(raw: &str) -> IntentOutcome {
             ..local
         };
     }
-    match chat(&cfg, INTENT_SYSTEM, requirement, INTENT_MAX_TOKENS).await {
+    // 对话上下文仅作消歧义线索，当前需求仍是判定主体（绝不让历史需求喧宾夺主）。
+    let prompt = match context {
+        Some(c) if !c.trim().is_empty() => format!(
+            "对话上下文（之前几轮真实需求，仅供消歧义参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
+            c.trim(),
+            requirement
+        ),
+        _ => requirement.to_string(),
+    };
+    match chat(&cfg, INTENT_SYSTEM, &prompt, INTENT_MAX_TOKENS).await {
         Ok(text) => match parse_intent(&text) {
             Some(parsed) => IntentOutcome {
                 ok: true,
@@ -2489,6 +2514,8 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         #[serde(default)]
         ui_type: String,
         #[serde(default)]
+        domain: String,
+        #[serde(default)]
         confidence: Option<u8>,
     }
     let start = content.find('{')?;
@@ -2500,6 +2527,7 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
     let intent_type = normalize_intent_type(&reply.intent_type);
     let language = normalize_language(&reply.language);
     let ui_type = normalize_ui_type(&reply.ui_type);
+    let domain = normalize_domain(&reply.domain);
     // 置信度：副脑给了就用（夹到 0-100）；语言为空（无法判断）时强制压到 <70 触发澄清
     let confidence = if language.is_empty() {
         reply.confidence.unwrap_or(35).min(69)
@@ -2512,6 +2540,7 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         intent_type,
         language,
         ui_type,
+        domain,
         confidence,
         note: None,
     })
@@ -2540,6 +2569,25 @@ fn normalize_ui_type(v: &str) -> String {
     let t = v.trim().to_lowercase();
     match t.as_str() {
         "console" | "gui" | "web" | "mobile" | "dashboard" => t.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// WHAT 功能域语义归一：game|tool|data|network|vision|audio|""（未知留空）。
+/// 副脑先判「用户到底要做什么」，再据域推导技术栈（WHY→HOW）。
+fn normalize_domain(v: &str) -> String {
+    let t = v.trim().to_lowercase();
+    match t.as_str() {
+        "game" | "games" | "play" => "game".to_string(),
+        "tool" | "tools" | "utility" | "utils" => "tool".to_string(),
+        "data" | "dashboard" | "visual" | "visualization" | "report" | "chart" | "stat" => {
+            "data".to_string()
+        }
+        "network" | "web" | "crawler" | "scraper" | "http" | "api" | "spider" => {
+            "network".to_string()
+        }
+        "vision" | "image" | "cv" | "opencv" | "face" | "ocr" => "vision".to_string(),
+        "audio" | "music" | "voice" | "sound" | "speech" | "player" => "audio".to_string(),
         _ => String::new(),
     }
 }
@@ -2586,6 +2634,48 @@ fn local_intent(raw: &str) -> IntentOutcome {
     ]
     .iter()
     .any(|k| lower.contains(k));
+
+    // WHAT 功能域语义（终极意图理解引擎）：先判「用户到底要做什么」，再据域推导技术栈（WHY→HOW）。
+    // 优先级：vision > network > audio > game > data > tool（越靠前语义越具体，首个命中即定域）。
+    let vision = ["人脸", "图像", "识别", "摄像头", "视觉", "opencv", "车牌", "ocr", "文字识别"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let network = ["爬虫", "抓取", "网络", "请求", "下载", "http", "api", "接口", "网页抓取"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let audio = ["音乐", "音频", "声音", "语音", "播放器", "录音", "音效", "midi", "唱歌"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let game = [
+        "打地鼠", "贪吃蛇", "五子棋", "扫雷", "井字棋", "小游戏", "游戏", "俄罗斯方块",
+        "飞机大战", "跳一跳", "2048",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    let data = [
+        "数据", "大屏", "看板", "dashboard", "驾驶舱", "可视化", "报表", "图表", "统计",
+        "可视化看板", "数据可视化",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    let tool = ["计算器", "工具", "记事本", "转换器", "二维码", "生成器", "编辑器", "闹钟", "倒计时"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let domain = if vision {
+        "vision"
+    } else if network {
+        "network"
+    } else if audio {
+        "audio"
+    } else if game {
+        "game"
+    } else if data {
+        "data"
+    } else if tool {
+        "tool"
+    } else {
+        ""
+    };
 
     let language = if cpp {
         "cpp"
@@ -2645,6 +2735,7 @@ fn local_intent(raw: &str) -> IntentOutcome {
         intent_type: intent_type.to_string(),
         language: language.to_string(),
         ui_type: ui_type.to_string(),
+        domain: domain.to_string(),
         confidence,
         note: None,
     }
@@ -3074,6 +3165,141 @@ fn clip_tail_chars(s: &str, max: usize) -> String {
     format!("…{tail}")
 }
 
+/// P1 函数调用：单个 tool_call（OpenAI 兼容结构）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallOut {
+    pub id: String,
+    pub name: String,
+    /// 模型给出的 JSON 字符串（前端解析后交给工具注册表）
+    pub arguments: String,
+}
+
+/// P1 函数调用轮次结果：模型要么给文本，要么给要执行的工具调用。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ToolChatOutcome {
+    pub ok: bool,
+    pub content: String,
+    pub tool_calls: Vec<ToolCallOut>,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// P1 带工具的副脑对话（OpenAI function calling）：
+/// 后端只做「请求 + 透传」，不执行任何工具；工具执行与循环由前端 Agent Loop 负责。
+/// 配置与 `generate_code` 共用「API 兜底」通道，未启用时返回结构化错误由前端降级。
+pub async fn chat_with_tools(
+    messages: Vec<serde_json::Value>,
+    tools: Vec<serde_json::Value>,
+    max_tokens: u32,
+) -> Result<ToolChatOutcome, AppError> {
+    let cfg = load_config();
+    let fb = cfg.api_fallback.clone();
+    if !fb.enabled {
+        return Err(AppError::new("API_FALLBACK_DISABLED", "API 兜底未启用")
+            .with_detail("工具循环需要可在设置中启用并保存 API 兜底配置"));
+    }
+    let base = normalize_fallback_addr(&fb.base_url);
+    let model = fb.model.trim().to_string();
+    if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(AppError::new(
+            "BRAIN_CONFIG_INVALID",
+            "API 兜底地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    if model.is_empty() {
+        return Err(AppError::new("BRAIN_CONFIG_INVALID", "API 兜底模型名称不能为空"));
+    }
+    if messages.is_empty() {
+        return Err(AppError::new("BRAIN_BAD_ARGS", "messages 不能为空"));
+    }
+    if tools.is_empty() {
+        return Err(AppError::new("BRAIN_BAD_ARGS", "tools 不能为空"));
+    }
+
+    let endpoint = format!("{}/chat/completions", base);
+    let host = host_of(&endpoint);
+    let direct = is_direct_host(&host);
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(
+        fb.timeout_ms.clamp(5_000, 180_000),
+    ));
+    if direct {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "工具调用客户端初始化失败").with_detail(e.to_string()))?;
+
+    let body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "temperature": 0.1,
+        "max_tokens": max_tokens.max(4096),
+        "stream": false,
+    });
+    let key = fb.api_key.trim();
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    diag(&format!("[brain] POST {endpoint} (tools) host={host} direct={direct}"));
+    let resp = req.send().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", format!("工具调用请求失败（{endpoint}）"))
+            .with_detail(e.to_string())
+    })?;
+    let status = resp.status();
+    let raw = resp.text().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "工具调用响应读取失败").with_detail(e.to_string())
+    })?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            "BRAIN_HTTP_ERROR",
+            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+        )
+        .with_detail(clip_chars(&raw, 300)));
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
+            .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
+    })?;
+    let message = &value["choices"][0]["message"];
+    let content = message["content"].as_str().unwrap_or("").trim().to_string();
+    let mut tool_calls = Vec::new();
+    if let Some(arr) = message["tool_calls"].as_array() {
+        for c in arr {
+            let name = c["function"]["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            tool_calls.push(ToolCallOut {
+                id: c["id"].as_str().unwrap_or("").to_string(),
+                name,
+                arguments: c["function"]["arguments"]
+                    .as_str()
+                    .unwrap_or("{}")
+                    .to_string(),
+            });
+        }
+    }
+    let note = if content.is_empty() && tool_calls.is_empty() {
+        Some("网关未返回文本或工具调用（可能不支持 function calling）".to_string())
+    } else {
+        None
+    };
+    Ok(ToolChatOutcome {
+        ok: !content.is_empty() || !tool_calls.is_empty(),
+        content,
+        tool_calls,
+        model,
+        note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3360,6 +3586,77 @@ mod tests {
         let out = local_intent("写个代码分析工具");
         assert_eq!(out.intent_type, "code");
         assert_eq!(out.language, "cpp");
+    }
+
+    /// WHAT 域：副脑返回的 domain 归一，未知值留空。
+    #[test]
+    fn parse_intent_normalizes_domain() {
+        let out = parse_intent(
+            "{\"intent_type\":\"code\",\"language\":\"html\",\"ui_type\":\"dashboard\",\"domain\":\"data\"}",
+        )
+        .expect("应解析 domain");
+        assert_eq!(out.domain, "data");
+        // 未知域 → 空串（不崩溃）
+        let bad = parse_intent(
+            "{\"intent_type\":\"code\",\"language\":\"cpp\",\"ui_type\":\"console\",\"domain\":\"quantum\"}",
+        )
+        .expect("应容忍未知域");
+        assert_eq!(bad.domain, "");
+        // 大小写/同义词归一
+        let syn = parse_intent(
+            "{\"intent_type\":\"code\",\"language\":\"python\",\"ui_type\":\"\",\"domain\":\"crawler\"}",
+        )
+        .expect("应归一网络域同义词");
+        assert_eq!(syn.domain, "network");
+    }
+
+    /// WHAT 域：游戏需求 → game。
+    #[test]
+    fn local_intent_domain_game() {
+        let out = local_intent("做一个打地鼠小游戏");
+        assert_eq!(out.domain, "game");
+    }
+
+    /// WHAT 域：数据可视化大屏 → data。
+    #[test]
+    fn local_intent_domain_data() {
+        let out = local_intent("做一个数据可视化大屏");
+        assert_eq!(out.domain, "data");
+    }
+
+    /// WHAT 域：爬虫（网络）优先于数据 → network（语义更具体者胜）。
+    #[test]
+    fn local_intent_domain_network_beats_data() {
+        let out = local_intent("写个爬虫抓取网页数据");
+        assert_eq!(out.domain, "network");
+    }
+
+    /// WHAT 域：图像识别 → vision。
+    #[test]
+    fn local_intent_domain_vision() {
+        let out = local_intent("实现一个人脸识别程序");
+        assert_eq!(out.domain, "vision");
+    }
+
+    /// WHAT 域：音频 → audio。
+    #[test]
+    fn local_intent_domain_audio() {
+        let out = local_intent("写个音乐播放器");
+        assert_eq!(out.domain, "audio");
+    }
+
+    /// WHAT 域：工具 → tool。
+    #[test]
+    fn local_intent_domain_tool() {
+        let out = local_intent("写个计算器");
+        assert_eq!(out.domain, "tool");
+    }
+
+    /// WHAT 域：无任何语义特征 → 空串（交回语言兜底）。
+    #[test]
+    fn local_intent_domain_empty() {
+        let out = local_intent("写个 Hello World");
+        assert_eq!(out.domain, "");
     }
 
     /// 备用 API 默认开箱即用：本地 8787 内置免费池，免 Key。

@@ -1,0 +1,88 @@
+{
+  "runAt": "2026-11-10 08:27:57",
+  "mode": "mock",
+  "mockDir": "D:\\WebUI编译器\\scripts\\acceptance\\fixtures",
+  "gateway": "http://127.0.0.1:8787/v1",
+  "model": "mock",
+  "rounds": 3,
+  "overall": {
+    "total": 3,
+    "firstPass": 3,
+    "firstPassRate": 1,
+    "finalPass": 3,
+    "avgRounds": "1.00"
+  },
+  "cpp": {
+    "total": 2,
+    "firstPass": 2,
+    "firstPassRate": 1,
+    "finalPass": 2,
+    "avgRounds": "1.00"
+  },
+  "h5": {
+    "total": 1,
+    "firstPass": 1,
+    "firstPassRate": 1,
+    "finalPass": 1,
+    "avgRounds": "1.00"
+  },
+  "cases": [
+    {
+      "id": "cpp_hello_console",
+      "lang": "cpp",
+      "title": "控制台 Hello World",
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "stage": "compile",
+          "truncated": false,
+          "detail": "g++ 编译通过，产物 app.exe",
+          "output": ""
+        }
+      ],
+      "firstPass": true,
+      "finalOk": true,
+      "passRound": 1,
+      "code": "#include <iostream>\n#include <string>\n\nint main() {\n    std::cout << \"Hello, World!\" << std::endl;\n#ifdef _WIN32\n    std::cout << \"Platform: Windows\" << std::endl;\n#else\n    std::cout << \"Platform: Other\" << std::endl;\n#endif\n    std::cout << \"Press Enter to exit...\" << std::endl;\n    std::string line;\n    std::getline(std::cin, line);\n    return 0;\n}"
+    },
+    {
+      "id": "cpp_win32_counter",
+      "lang": "cpp",
+      "title": "Win32 窗口计数器",
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "stage": "compile",
+          "truncated": false,
+          "detail": "g++ 编译通过，产物 app.exe",
+          "output": ""
+        }
+      ],
+      "firstPass": true,
+      "finalOk": true,
+      "passRound": 1,
+      "code": "#include <windows.h>\n\n#include <sstream>\n#include <string>\n\nstatic int g_count = 0;\nstatic HWND g_label = NULL;\n\nstatic std::string countText(int n) {\n    std::ostringstream os;\n    os << \"Count: \" << n;\n    return os.str();\n}\n\nLRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {\n    switch (msg) {\n    case WM_CREATE:\n        CreateWindowA(\"BUTTON\", \"+1\", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,\n                      20, 20, 120, 32, hwnd, (HMENU)1, GetModuleHandleA(NULL), NULL);\n        g_label = CreateWindowA(\"STATIC\", \"Count: 0\", WS_CHILD | WS_VISIBLE,\n                                20, 70, 200, 28, hwnd, NULL, GetModuleHandleA(NULL), NULL);\n        return 0;\n    case WM_COMMAND:\n        if (LOWORD(wParam) == 1) {\n            ++g_count;\n            SetWindowTextA(g_label, countText(g_count).c_str());\n        }\n        return 0;\n    case WM_DESTROY:\n        PostQuitMessage(0);\n        return 0;\n    default:\n        break;\n    }\n    return DefWindowProcA(hwnd, msg, wParam, lParam);\n}\n\nint WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {\n    const char* cls = \"CounterWindow\";\n    WNDCLASSA wc = {};\n    wc.lpfnWndProc = WndProc;\n    wc.hInstance = hInst;\n    wc.hCursor = LoadCursor(NULL, IDC_ARROW);\n    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);\n    wc.lpszClassName = cls;\n    if (!RegisterClassA(&wc)) return 1;\n\n    HWND hwnd = CreateWindowExA(0, cls, \"Counter\", WS_OVERLAPPEDWINDOW,\n                                CW_USEDEFAULT, CW_USEDEFAULT, 420, 220,\n                                NULL, NULL, hInst, NULL);\n    if (!hwnd) return 1;\n\n    ShowWindow(hwnd, nCmdShow);\n    UpdateWindow(hwnd);\n\n    MSG msg;\n    while (GetMessage(&msg, NULL, 0, 0) > 0) {\n        TranslateMessage(&msg);\n        DispatchMessage(&msg);\n    }\n    return (int)msg.wParam;\n}"
+    },
+    {
+      "id": "h5_todo_localstorage",
+      "lang": "h5",
+      "title": "localStorage 待办清单",
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "stage": "static",
+          "truncated": false,
+          "detail": "静态验收通过（脚本 1 段）",
+          "output": ""
+        }
+      ],
+      "firstPass": true,
+      "finalOk": true,
+      "passRound": 1,
+      "code": "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"UTF-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n<title>待办清单</title>\n<style>\n  * { box-sizing: border-box; }\n  body { margin: 0; min-height: 100vh; font-family: \"PingFang SC\", \"Microsoft YaHei\", sans-serif; background: linear-gradient(135deg, #eef2ff, #f8fafc); display: flex; align-items: center; justify-content: center; padding: 24px; }\n  .app { width: 100%; max-width: 520px; background: #fff; border-radius: 20px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12); padding: 28px; }\n  h1 { margin: 0 0 6px; font-size: 26px; color: #0f172a; }\n  .hint { margin: 0 0 20px; color: #64748b; font-size: 14px; }\n  .row { display: flex; gap: 10px; }\n  input { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 12px; font-size: 15px; outline: none; }\n  input:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15); }\n  button { border: 0; border-radius: 12px; cursor: pointer; font-size: 15px; }\n  #add { padding: 12px 18px; background: #6366f1; color: #fff; font-weight: 600; }\n  #add:active { transform: scale(0.97); }\n  .filters { display: flex; gap: 8px; margin: 18px 0 10px; }\n  .filters button { padding: 7px 14px; background: #f1f5f9; color: #475569; }\n  .filters button.active { background: #e0e7ff; color: #4338ca; font-weight: 600; }\n  ul { list-style: none; padding: 0; margin: 0; }\n  li { display: flex; align-items: center; gap: 10px; padding: 12px 4px; border-bottom: 1px solid #f1f5f9; }\n  li span { flex: 1; color: #1e293b; }\n  li.done span { color: #94a3b8; text-decoration: line-through; }\n  li .del { background: transparent; color: #ef4444; font-size: 18px; padding: 4px 8px; }\n  .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; color: #64748b; font-size: 14px; }\n  #empty { text-align: center; color: #94a3b8; padding: 28px 0; }\n</style>\n</head>\n<body>\n  <main class=\"app\">\n    <h1>我的待办</h1>\n    <p class=\"hint\">数据保存在本地，刷新不丢失</p>\n    <div class=\"row\">\n      <input id=\"text\" placeholder=\"今天要做什么？\" maxlength=\"60\" />\n      <button id=\"add\">添加</button>\n    </div>\n    <div class=\"filters\">\n      <button data-filter=\"all\" class=\"active\">全部</button>\n      <button data-filter=\"active\">未完成</button>\n      <button data-filter=\"done\">已完成</button>\n    </div>\n    <ul id=\"list\"></ul>\n    <div class=\"footer\">\n      <span id=\"left\">剩余 0 项</span>\n      <button id=\"clear\" class=\"del\">清除已完成</button>\n    </div>\n  </main>\n<script>\n(function () {\n  var KEY = \"acceptance.todos.v1\";\n  var todos = [];\n  var filter = \"all\";\n  var list = document.getElementById(\"list\");\n  var input = document.getElementById(\"text\");\n\n  try { todos = JSON.parse(localStorage.getItem(KEY) || \"[]\"); } catch (e) { todos = []; }\n  if (!Array.isArray(todos)) todos = [];\n\n  function save() { localStorage.setItem(KEY, JSON.stringify(todos)); }\n\n  function render() {\n    var shown = todos.filter(function (t) {\n      if (filter === \"active\") return !t.done;\n      if (filter === \"done\") return t.done;\n      return true;\n    });\n    list.innerHTML = \"\";\n    shown.forEach(function (t) {\n      var li = document.createElement(\"li\");\n      if (t.done) li.className = \"done\";\n      var box = document.createElement(\"input\");\n      box.type = \"checkbox\";\n      box.checked = t.done;\n      box.addEventListener(\"change\", function () { t.done = box.checked; save(); render(); });\n      var span = document.createElement(\"span\");\n      span.textContent = t.text;\n      var del = document.createElement(\"button\");\n      del.className = \"del\";\n      del.textContent = \"×\";\n      del.addEventListener(\"click\", function () {\n        todos = todos.filter(function (x) { return x.id !== t.id; });\n        save(); render();\n      });\n      li.appendChild(box); li.appendChild(span); li.appendChild(del);\n      list.appendChild(li);\n    });\n    if (!shown.length) {\n      var p = document.createElement(\"li\");\n      p.id = \"empty\";\n      p.textContent = \"暂无任务\";\n      list.appendChild(p);\n    }\n    var left = todos.filter(function (t) { return !t.done; }).length;\n    document.getElementById(\"left\").textContent = \"剩余 \" + left + \" 项\";\n  }\n\n  function add() {\n    var text = input.value.trim();\n    if (!text) return;\n    todos.unshift({ id: Date.now() + \"-\" + Math.random().toString(16).slice(2), text: text, done: false });\n    input.value = \"\";\n    save(); render();\n  }\n\n  document.getElementById(\"add\").addEventListener(\"click\", add);\n  input.addEventListener(\"keydown\", function (e) { if (e.key === \"Enter\") add(); });\n  document.querySelectorAll(\".filters button\").forEach(function (b) {\n    b.addEventListener(\"click\", function () {\n      filter = b.getAttribute(\"data-filter\");\n      document.querySelectorAll(\".filters button\").forEach(function (x) { x.classList.remove(\"active\"); });\n      b.classList.add(\"active\");\n      render();\n    });\n  });\n  document.getElementById(\"clear\").addEventListener(\"click\", function () {\n    todos = todos.filter(function (t) { return !t.done; });\n    save(); render();\n  });\n  render();\n})();\n</script>\n</body>\n</html>"
+    }
+  ]
+}

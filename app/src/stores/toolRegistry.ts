@@ -1,0 +1,366 @@
+// P0-3 工具注册表（Tool Registry）：把平台已经具备的本地能力（列目录 / 读文件 / 搜索 /
+// 语法检查 / 构建 / 落盘）包装成带 schema 的统一工具，供 Agent Loop 以「结构化调用」使用。
+//
+// P0 范围：只做注册、参数校验、统一结果结构与真实执行；不接入模型 tool_calls。
+// 未接入的能力（ask_user 澄清 UI）显式标记 available=false，返回结构化不可用错误，
+// 绝不静默假装成功。
+import { api, errMsg } from "../api/invoke";
+import { applyPatchText } from "./patchProtocol";
+import type { TaskLanguage } from "./taskspec";
+
+export interface ToolContext {
+  /** 项目根目录（绝对路径）；list_dir / read_file / grep / syntax_check / build / apply_patch 必需 */
+  root?: string;
+  /** 当前任务语言（决定默认构建流水线） */
+  language?: TaskLanguage;
+  /** 显式构建类型（cpp17 / python / web_exe / html_apk），缺省按 language 推导 */
+  buildType?: string;
+  /** grep 最多读取的总字节数（默认 128KB） */
+  maxBytes?: number;
+}
+
+export interface ToolArgSpec {
+  type: "string" | "number" | "boolean";
+  description: string;
+  required?: boolean;
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  args: Record<string, ToolArgSpec>;
+  /** false = 平台尚未接入（调用会返回 TOOL_UNAVAILABLE） */
+  available: boolean;
+}
+
+export interface ToolCall {
+  name: string;
+  args?: Record<string, unknown>;
+}
+
+export type ToolErrorCode = "TOOL_NOT_FOUND" | "TOOL_UNAVAILABLE" | "BAD_ARGS" | "EXEC_FAILED";
+
+export interface ToolResult {
+  ok: boolean;
+  tool: string;
+  data?: unknown;
+  error?: { code: ToolErrorCode; message: string };
+  elapsedMs: number;
+}
+
+type Executor = (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
+
+interface RegisteredTool {
+  spec: ToolSpec;
+  run: Executor;
+}
+
+const SOURCE_RE = /\.(cpp|cc|cxx|c|h|hpp|hh|hxx|py|html?|css|js|json|md|txt)$/i;
+
+function needRoot(ctx: ToolContext): string {
+  if (!ctx.root) throw Object.assign(new Error("缺少项目根目录（ctx.root）"), { code: "BAD_ARGS" });
+  return ctx.root;
+}
+
+function str(args: Record<string, unknown>, key: string): string {
+  const v = args[key];
+  if (typeof v !== "string" || !v.trim()) {
+    throw Object.assign(new Error(`参数 ${key} 必须是非空字符串`), { code: "BAD_ARGS" });
+  }
+  return v;
+}
+
+function num(args: Record<string, unknown>, key: string, fallback: number): number {
+  const v = args[key];
+  if (v === undefined || v === null) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw Object.assign(new Error(`参数 ${key} 必须是数字`), { code: "BAD_ARGS" });
+  return n;
+}
+
+/** 按语言推导构建类型（与 build.ts 的物理绝缘规则保持一致） */
+function buildTypeOf(ctx: ToolContext): string {
+  if (ctx.buildType) return ctx.buildType;
+  if (ctx.language === "python") return "python";
+  if (ctx.language === "html") return "web_exe";
+  return "cpp17";
+}
+
+const registry = new Map<string, RegisteredTool>();
+
+function register(spec: ToolSpec, run: Executor): void {
+  registry.set(spec.name, { spec, run });
+}
+
+// ---------- 内置工具 ----------
+
+register(
+  {
+    name: "list_dir",
+    description: "列出项目内源码文件（相对路径 + 字节数），可按前缀过滤",
+    args: {
+      prefix: { type: "string", description: "只返回该前缀下的文件，如 src/" },
+      limit: { type: "number", description: "最多返回条数，默认 200" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const prefix = typeof args.prefix === "string" ? args.prefix.replace(/\\/g, "/") : "";
+    const limit = Math.max(1, Math.min(500, num(args, "limit", 200)));
+    const a = await api.analyzeProject(root);
+    const files = a.files
+      .filter((f) => SOURCE_RE.test(f.path))
+      .filter((f) => !prefix || f.path.startsWith(prefix))
+      .slice(0, limit)
+      .map((f) => ({ path: f.path, bytes: f.bytes }));
+    return { files, totalBytes: a.totalBytes };
+  },
+);
+
+register(
+  {
+    name: "read_file",
+    description: "读取项目内单个文件的完整源码（后端白名单校验，越界拒绝）",
+    args: { path: { type: "string", description: "项目内相对路径，如 src/main.cpp", required: true } },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const path = str(args, "path");
+    const bundle = await api.readProjectFiles(root, [path]);
+    const file = bundle.files[0];
+    if (!file) throw new Error(`文件未找到或不可读：${path}`);
+    return { path: file.path, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
+  },
+);
+
+register(
+  {
+    name: "grep",
+    description: "在项目源码中按正则搜索，返回命中行（受 maxBytes 预算限制）",
+    args: {
+      pattern: { type: "string", description: "JavaScript 正则，如 WinMain|main\\s*\\(", required: true },
+      prefix: { type: "string", description: "只搜索该前缀下的文件" },
+      maxResults: { type: "number", description: "最多命中行数，默认 40" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const patternText = str(args, "pattern");
+    let re: RegExp;
+    try {
+      re = new RegExp(patternText, "i");
+    } catch {
+      throw Object.assign(new Error(`正则语法错误：${patternText}`), { code: "BAD_ARGS" });
+    }
+    const prefix = typeof args.prefix === "string" ? args.prefix.replace(/\\/g, "/") : "";
+    const maxResults = Math.max(1, Math.min(200, num(args, "maxResults", 40)));
+    const budget = Math.max(8 * 1024, Math.min(512 * 1024, ctx.maxBytes ?? 128 * 1024));
+    const a = await api.analyzeProject(root);
+    const targets = a.files
+      .filter((f) => SOURCE_RE.test(f.path))
+      .filter((f) => !prefix || f.path.startsWith(prefix))
+      .sort((x, y) => x.bytes - y.bytes);
+    const hits: Array<{ path: string; line: number; text: string }> = [];
+    let used = 0;
+    for (const f of targets) {
+      if (used >= budget || hits.length >= maxResults) break;
+      used += f.bytes;
+      const bundle = await api.readProjectFiles(root, [f.path]);
+      const code = bundle.files[0]?.code ?? "";
+      const lines = code.split(/\r?\n/);
+      for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
+        if (re.test(lines[i])) hits.push({ path: f.path, line: i + 1, text: lines[i].trim().slice(0, 200) });
+      }
+    }
+    return { pattern: patternText, hits, scannedBytes: used, truncated: used >= budget };
+  },
+);
+
+register(
+  {
+    name: "syntax_check",
+    description: "对项目 C++ 源文件执行 g++ -fsyntax-only 快检，返回每文件错误行",
+    args: {},
+    available: true,
+  },
+  async (_args, ctx) => {
+    const root = needRoot(ctx);
+    return api.syntaxCheck(root);
+  },
+);
+
+register(
+  {
+    name: "build",
+    description: "触发本地构建（cpp17 / python / web_exe / html_apk），返回 buildId",
+    args: {
+      type: { type: "string", description: "构建类型，缺省按当前语言推导" },
+      outputDir: { type: "string", description: "产物目录（可选）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const type = typeof args.type === "string" && args.type ? args.type : buildTypeOf(ctx);
+    const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
+    return api.startBuild(root, type, outputDir);
+  },
+);
+
+/** 按语言推导入口文件（与 write_code 的落盘规则一致） */
+function entryRelPath(ctx: ToolContext): string {
+  if (ctx.language === "python") return "src/main.py";
+  if (ctx.language === "html") return "src/index.html";
+  return "src/main.cpp";
+}
+
+register(
+  {
+    name: "apply_patch",
+    description:
+      "修改项目源码：优先提交 SEARCH/REPLACE 补丁块（唯一锚点校验、失败整批回滚）；无法用补丁表达时才传完整 code",
+    args: {
+      patch: { type: "string", description: "一个或多个 SEARCH/REPLACE 补丁块（与 code 二选一）" },
+      code: { type: "string", description: "完整源码（仅当补丁不可行时使用）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const patchText = typeof args.patch === "string" ? args.patch : "";
+    if (patchText.trim()) {
+      const relPath = entryRelPath(ctx);
+      const bundle = await api.readProjectFiles(root, [relPath]);
+      const current = bundle.files[0]?.code ?? "";
+      if (!current) throw new Error(`目标文件不存在或为空：${relPath}`);
+      const result = applyPatchText(current, patchText);
+      if (!result.ok) {
+        const f = result.failures[0];
+        throw Object.assign(
+          new Error(`补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`),
+          { code: "EXEC_FAILED" },
+        );
+      }
+      const r = await api.writeCode(root, result.newCode, ctx.language);
+      return {
+        entryPath: r.entryPath,
+        mode: "patch",
+        applied: result.applied,
+        files: r.files,
+        newCode: result.newCode,
+      };
+    }
+    const code = typeof args.code === "string" ? args.code : "";
+    if (code.trim().length < 20) throw Object.assign(new Error("code 太短，疑似片段"), { code: "BAD_ARGS" });
+    const r = await api.writeCode(root, code, ctx.language);
+    return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
+  },
+);
+
+register(
+  {
+    name: "ask_user",
+    description: "向用户澄清需求（P0 尚未接入澄清 UI，调用会返回 TOOL_UNAVAILABLE）",
+    args: { question: { type: "string", description: "要问用户的问题", required: true } },
+    available: false,
+  },
+  async () => {
+    throw Object.assign(new Error("ask_user 尚未接入澄清 UI（P0 仅注册）"), {
+      code: "TOOL_UNAVAILABLE",
+    });
+  },
+);
+
+register(
+  {
+    name: "finish",
+    description: "结束当前 Agent Loop，并给出总结",
+    args: { summary: { type: "string", description: "本轮完成情况" } },
+    available: true,
+  },
+  async (args) => ({ summary: typeof args.summary === "string" ? args.summary : "完成" }),
+);
+
+// ---------- 对外 API ----------
+
+export function listTools(): ToolSpec[] {
+  return [...registry.values()].map((t) => t.spec);
+}
+
+export function getTool(name: string): ToolSpec | null {
+  return registry.get(name)?.spec ?? null;
+}
+
+/** OpenAI function calling 的工具 schema（只暴露已接入的工具） */
+export interface ModelToolSchema {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: "object";
+      properties: Record<string, { type: string; description: string }>;
+      required: string[];
+    };
+  };
+}
+
+/** 把工具注册表转成模型可调用的 schema；不可用工具（ask_user）不下发 */
+export function toolSchemasForModel(): ModelToolSchema[] {
+  return listTools()
+    .filter((t) => t.available)
+    .map((t) => {
+      const properties: Record<string, { type: string; description: string }> = {};
+      const required: string[] = [];
+      for (const [key, spec] of Object.entries(t.args)) {
+        properties[key] = { type: spec.type, description: spec.description };
+        if (spec.required) required.push(key);
+      }
+      return {
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: { type: "object", properties, required },
+        },
+      };
+    });
+}
+
+/** 统一执行入口：参数 / 可用性 / 异常都收敛成 ToolResult，绝不向调用方抛错 */
+export async function executeTool(
+  call: ToolCall,
+  ctx: ToolContext = {},
+): Promise<ToolResult> {
+  const started = Date.now();
+  const tool = registry.get(call?.name);
+  const done = (patch: Omit<ToolResult, "tool" | "elapsedMs">): ToolResult => ({
+    tool: call?.name ?? "",
+    elapsedMs: Date.now() - started,
+    ...patch,
+  });
+  if (!tool) {
+    return done({
+      ok: false,
+      error: { code: "TOOL_NOT_FOUND", message: `未知工具：${call?.name ?? "(空)"}` },
+    });
+  }
+  if (!tool.spec.available) {
+    return done({
+      ok: false,
+      error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },
+    });
+  }
+  try {
+    const data = await tool.run(call.args ?? {}, ctx);
+    return done({ ok: true, data });
+  } catch (e) {
+    const raw = (e as { code?: string } | null)?.code;
+    const valid: ToolErrorCode[] = ["TOOL_NOT_FOUND", "TOOL_UNAVAILABLE", "BAD_ARGS", "EXEC_FAILED"];
+    const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";
+    return done({ ok: false, error: { code, message: errMsg(e) } });
+  }
+}

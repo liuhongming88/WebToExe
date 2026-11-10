@@ -1,0 +1,216 @@
+// P1-3 模型工具循环集成测试：用脚本化模型 + 内存项目，真实驱动五个工具闭环。
+import { describe, expect, it, vi } from "vitest";
+
+const FILES: Record<string, string> = {
+  "src/main.cpp": [
+    "#include <iostream>",
+    "int main() {",
+    '  std::cout << "hi" << std::endl;',
+    "  return 0;",
+    "}",
+  ].join("\n"),
+};
+
+vi.mock("../src/api/invoke", () => ({
+  errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  api: {
+    analyzeProject: async () => ({
+      files: Object.entries(FILES).map(([path, code]) => ({ path, bytes: code.length })),
+      totalBytes: Object.values(FILES).reduce((a, c) => a + c.length, 0),
+    }),
+    readProjectFiles: async (_root: string, paths: string[]) => ({
+      files: paths
+        .filter((p) => FILES[p] !== undefined)
+        .map((p) => ({ path: p, code: FILES[p], bytes: FILES[p].length })),
+      truncated: false,
+    }),
+    syntaxCheck: async () => ({
+      ok: true,
+      checked: 1,
+      files: [{ file: "src/main.cpp", ok: true, errors: [] }],
+      duration_ms: 1,
+    }),
+    writeCode: async (_root: string, code: string) => ({
+      entryPath: "src/main.cpp",
+      files: [{ path: "src/main.cpp", bytes: code.length }],
+      backup: null,
+      selfUpdate: false,
+      fixes: [],
+    }),
+  },
+}));
+
+import { runModelToolLoop, type ModelChatFn } from "../src/stores/toolLoop";
+import { toolSchemasForModel } from "../src/stores/toolRegistry";
+
+interface Reply {
+  content?: string;
+  calls?: Array<{ id?: string; name: string; args?: Record<string, unknown> }>;
+}
+
+/** 脚本化模型：按顺序返回预设回复，最后一条重复使用 */
+function scripted(replies: Reply[]): ModelChatFn {
+  let i = 0;
+  return async () => {
+    const r = replies[Math.min(i, replies.length - 1)];
+    i++;
+    return {
+      ok: true,
+      content: r.content ?? "",
+      tool_calls: (r.calls ?? []).map((c, j) => ({
+        id: c.id ?? `call_${i}_${j}`,
+        name: c.name,
+        arguments: JSON.stringify(c.args ?? {}),
+      })),
+      model: "fake-model",
+    };
+  };
+}
+
+const FIXED = [
+  "#include <iostream>",
+  "int wmain() {",
+  '  std::cout << "fixed" << std::endl;',
+  "  return 0;",
+  "}",
+].join("\n");
+
+describe("runModelToolLoop · 工具闭环", () => {
+  it("list_dir → read_file → grep → syntax_check → apply_patch → finish 全链路", async () => {
+    const chat = scripted([
+      { calls: [{ name: "list_dir", args: {} }] },
+      { calls: [{ name: "read_file", args: { path: "src/main.cpp" } }] },
+      { calls: [{ name: "grep", args: { pattern: "wmain|main" } }] },
+      { calls: [{ name: "syntax_check", args: {} }] },
+      { calls: [{ name: "apply_patch", args: { code: FIXED } }] },
+      { calls: [{ name: "finish", args: { summary: "已修复" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "修复",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.stopReason).toBe("final");
+    expect(r.content).toBe("已修复");
+    expect(r.steps.map((s) => s.call.name)).toEqual([
+      "list_dir",
+      "read_file",
+      "grep",
+      "syntax_check",
+      "apply_patch",
+      "finish",
+    ]);
+    expect(r.steps.every((s) => s.result.ok)).toBe(true);
+    // apply_patch 真实写入了修复后的源码
+    const patch = r.steps.find((s) => s.call.name === "apply_patch")!;
+    expect((patch.result.data as { entryPath: string }).entryPath).toBe("src/main.cpp");
+    // 工具结果按 OpenAI tool 消息回灌
+    expect(r.messages.some((m) => m.role === "tool" && m.name === "read_file")).toBe(true);
+  });
+
+  it("apply_patch 支持 SEARCH/REPLACE 补丁（唯一锚点 + 落盘）", async () => {
+    const patch = [
+      "<<<<<<< SEARCH",
+      "int main() {",
+      "=======",
+      "int wmain() {",
+      ">>>>>>> REPLACE",
+    ].join("\n");
+    const chat = scripted([
+      { calls: [{ name: "apply_patch", args: { patch } }] },
+      { calls: [{ name: "finish", args: { summary: "ok" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "修复入口",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    const step = r.steps[0];
+    expect(step.result.ok).toBe(true);
+    const data = step.result.data as { mode: string; applied: number; newCode: string };
+    expect(data.mode).toBe("patch");
+    expect(data.applied).toBe(1);
+    expect(data.newCode).toContain("int wmain()");
+  });
+
+  it("模型不再调用工具 → final", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: scripted([{ content: "```cpp\nint main(){return 0;}\n```" }]),
+    });
+    expect(r.ok).toBe(true);
+    expect(r.stopReason).toBe("final");
+    expect(r.content).toContain("int main");
+  });
+
+  it("ask_user（未接入）→ needs_user", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: scripted([{ calls: [{ name: "ask_user", args: { question: "要窗口吗" } }] }]),
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("needs_user");
+  });
+
+  it("未知工具连续失败 → tool_error（不无限重试）", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: scripted([{ calls: [{ name: "no_such_tool" }] }]),
+      maxTurns: 8,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("tool_error");
+  });
+
+  it("轮数用尽 → max_turns", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: scripted([{ calls: [{ name: "list_dir", args: {} }] }]),
+      root: "D:/proj",
+      maxTurns: 2,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("max_turns");
+    expect(r.steps).toHaveLength(2);
+  });
+
+  it("模型通道抛错 → chat_failed（不向上抛异常）", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: async () => {
+        throw new Error("gateway down");
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("chat_failed");
+    expect(r.content).toContain("gateway down");
+  });
+});
+
+describe("toolSchemasForModel · 下发给模型的 schema", () => {
+  const schemas = toolSchemasForModel();
+  it("包含核心工具且排除不可用工具", () => {
+    const names = schemas.map((s) => s.function.name);
+    for (const n of ["list_dir", "read_file", "grep", "syntax_check", "build", "apply_patch", "finish"]) {
+      expect(names).toContain(n);
+    }
+    expect(names).not.toContain("ask_user");
+  });
+
+  it("required 与参数声明一致", () => {
+    const read = schemas.find((s) => s.function.name === "read_file")!;
+    expect(read.function.parameters.required).toContain("path");
+    expect(read.function.parameters.properties.path.type).toBe("string");
+  });
+});

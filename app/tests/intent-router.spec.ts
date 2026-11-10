@@ -9,6 +9,8 @@ import {
   uiTypeFromLang,
   memoryDominantLanguage,
   shouldClarifyIntent,
+  domainFromText,
+  useRequirementStore,
   type IntentCtx,
 } from "../src/stores/requirement";
 import { useMemoryStore } from "../src/stores/memory";
@@ -21,12 +23,13 @@ const noCtx = (over: Partial<IntentCtx> = {}): IntentCtx => ({
   ...over,
 });
 
-const brain = (language: string, uiType = "", source = "brain", confidence = 75) => ({
+const brain = (language: string, uiType = "", source = "brain", confidence = 75, domain = "") => ({
   ok: true,
   source: source as "brain" | "local",
   intent_type: "code" as const,
   language: language as "cpp" | "html" | "python" | "",
   ui_type: uiType as "console" | "gui" | "web" | "mobile" | "dashboard" | "",
+  domain: domain as "game" | "tool" | "data" | "network" | "vision" | "audio" | "",
   confidence,
 });
 
@@ -274,5 +277,136 @@ describe("终极意图理解引擎 · 澄清闸门 shouldClarifyIntent", () => {
     expect(locked.confidence).toBe(90);
     expect(shouldClarifyIntent(locked)).toBe(false);
     // ④ 闭环成立：AI 自动猜 → 猜不准主动问 → 用户定 → 不再猜
+  });
+});
+
+describe("WHAT 功能域语义（domain）：先判「做什么」再推「怎么做」", () => {
+  it("domainFromText：游戏需求 → game", () => {
+    expect(domainFromText("做一个打地鼠小游戏")).toBe("game");
+    expect(domainFromText("写个贪吃蛇")).toBe("game");
+  });
+
+  it("domainFromText：数据可视化大屏 → data", () => {
+    expect(domainFromText("做一个数据可视化大屏")).toBe("data");
+    expect(domainFromText("做个销售数据看板")).toBe("data");
+  });
+
+  it("domainFromText：爬虫（网络）优先于数据 → network（语义更具体者胜）", () => {
+    expect(domainFromText("写个爬虫抓取网页数据")).toBe("network");
+  });
+
+  it("domainFromText：图像识别 → vision", () => {
+    expect(domainFromText("实现一个人脸识别程序")).toBe("vision");
+  });
+
+  it("domainFromText：音频 → audio", () => {
+    expect(domainFromText("写个音乐播放器")).toBe("audio");
+  });
+
+  it("domainFromText：工具 → tool", () => {
+    expect(domainFromText("写个计算器")).toBe("tool");
+  });
+
+  it("domainFromText：无任何语义特征 → 空串（交回语言兜底，不硬判域）", () => {
+    expect(domainFromText("写个 Hello World")).toBe("");
+  });
+
+  it("decideIntent：文本点名域最可靠，优先于副脑误判", () => {
+    // 用户亲口说「打地鼠」→ game；副脑却说 data（误判）→ 文本域胜
+    const d = decideIntent("做个打地鼠", noCtx({ brain: brain("html", "web", "brain", 85, "data") }));
+    expect(d.domain).toBe("game");
+    // 域与语言正交：即便域是 game，语言仍按既有规则（显式/副脑）决定
+    expect(d.language).toBe("html");
+  });
+
+  it("decideIntent：文本无语义特征 → 用副脑域；副脑也无 → 空", () => {
+    const fromBrain = decideIntent("帮我写个程序", noCtx({ brain: brain("cpp", "console", "brain", 75, "tool") }));
+    expect(fromBrain.domain).toBe("tool");
+    const none = decideIntent("帮我写个程序", noCtx());
+    expect(none.domain).toBe("");
+  });
+});
+
+describe("P2：对话上下文 + 真实对话记忆", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    // node 环境无 localStorage，但 requirement store 的 state 初始化会读取 → 打桩
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+  });
+
+  it("rememberDialogue：去重、最多保留 5 条、最新在尾", () => {
+    const req = useRequirementStore();
+    req.recentDialogue = [];
+    [
+      "写个贪吃蛇",
+      "做个计算器",
+      "写个贪吃蛇", // 重复 → 去重
+      "做数据大屏",
+      "写爬虫",
+      "做音乐播放器",
+    ].forEach((x) => req.rememberDialogue(x));
+    expect(req.recentDialogue).toHaveLength(5);
+    expect(req.recentDialogue[req.recentDialogue.length - 1]).toBe("做音乐播放器");
+    expect(req.recentDialogue.filter((x) => x === "写个贪吃蛇")).toHaveLength(1);
+  });
+
+  it("rememberDialogue：空/空白文本忽略，不污染历史", () => {
+    const req = useRequirementStore();
+    req.recentDialogue = [];
+    req.rememberDialogue("   ");
+    expect(req.recentDialogue).toHaveLength(0);
+  });
+
+  it("memoryDominantLanguage：最近对话主题参与加权（真实对话记忆）", () => {
+    // 无技能偏好，仅靠最近 3 条网页/大屏对话 → 记忆主导 html
+    expect(memoryDominantLanguage(["做个销售大屏", "写个网页", "做数据看板"])).toBe("html");
+    // 最近对话混合 C++/网页 → 无绝对多数 → null（不硬套先验）
+    expect(memoryDominantLanguage(["写个控制台", "做个大屏"])).toBe(null);
+    // 空主题 → 只按技能偏好（原行为），样本不足 → null
+    expect(memoryDominantLanguage([])).toBe(null);
+  });
+});
+
+describe("P3：分维置信度（language/domain/ui_type 独立校准）", () => {
+  it("显式点名：语言维拉满；WHAT 域无词则如实低分", () => {
+    const d = decideIntent("用 C++ 写个控制台程序", noCtx());
+    expect(d.confidence).toBe(90);
+    expect(d.language_conf).toBe(95);
+    expect(d.domain_conf).toBe(30); // 文本无功能域词 → WHAT 未知
+    expect(d.ui_type_conf).toBe(92);
+  });
+
+  it("显式点名 + 功能域词：domain_conf 拉满（先判做什么）", () => {
+    const d = decideIntent("用 HTML 写个数据大屏", noCtx());
+    expect(d.domain).toBe("data");
+    expect(d.domain_conf).toBe(95);
+    expect(d.ui_type_conf).toBe(92);
+  });
+
+  it("本地兜底：语言 60 / 域 30（WHAT 未知）/ 形态按默认", () => {
+    const d = decideIntent("帮我写个代码", noCtx());
+    expect(d.confidence).toBe(55);
+    expect(d.language_conf).toBe(60);
+    expect(d.domain_conf).toBe(30);
+    expect(d.ui_type_conf).toBeGreaterThanOrEqual(40);
+  });
+
+  it("副脑透传：语言维跟随副脑置信度", () => {
+    const d = decideIntent("做个东西", noCtx({ brain: brain("cpp", "console", "brain", 88) }));
+    expect(d.language_conf).toBe(88);
+    expect(d.confidence).toBe(88);
+  });
+
+  it("记忆唤醒：语言维 80、聚合 75（不打断）", () => {
+    const d = decideIntent("帮我写个程序", noCtx({ memoryLang: "cpp" }));
+    expect(d.language_conf).toBe(80);
+    expect(d.confidence).toBe(75);
   });
 });

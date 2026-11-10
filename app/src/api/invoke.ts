@@ -168,6 +168,22 @@ export interface ApiGenerateResult {
   note?: string;
 }
 
+/** P1 函数调用：模型返回的一个工具调用（arguments 是 JSON 字符串） */
+export interface ToolCallResult {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+/** P1 带工具的副脑对话结果 */
+export interface ToolChatResult {
+  ok: boolean;
+  content: string;
+  tool_calls: ToolCallResult[];
+  model: string;
+  note?: string;
+}
+
 /** 远程仓库页面文本抓取结果（开发者模式上下文注入用） */
 export interface FetchUrlResult {
   ok: boolean;
@@ -347,6 +363,8 @@ export interface IntentResult {
   language: "cpp" | "html" | "python" | "";
   /** console | gui | web | mobile | dashboard | ""（细分交付形态） */
   ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
+  /** WHAT 功能域语义：game|tool|data|network|vision|audio|""（副脑先判「做什么」，再推技术栈） */
+  domain: "game" | "tool" | "data" | "network" | "vision" | "audio" | "";
   /** 置信度 0-100：<70 触发需求澄清弹窗（Grill-Me），不直接发主脑 */
   confidence: number;
   note?: string;
@@ -768,6 +786,13 @@ export const api = {
   /** API 兜底生成：网页路由全部失败时直接调用保存的 OpenAI 兼容接口 */
   generateViaApi: (requirement: string) =>
     invoke<ApiGenerateResult>("generate_via_api", { requirement }),
+  /** P1 工具循环：带 OpenAI function calling 的副脑对话（后端只透传，工具由前端执行） */
+  chatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number) =>
+    invoke<ToolChatResult>("chat_with_tools", {
+      messages,
+      tools,
+      maxTokens: maxTokens ?? null,
+    }),
   /** 🚀 开发者模式：直连外脑网关生成代码（不受 API 兜底开关限制，按语言提取代码块）。
    * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略 */
   generateDevCode: (requirement: string, language: string, stage?: string) =>
@@ -787,9 +812,10 @@ export const api = {
   /** 需求路由：后端保证不抛错，副大脑不可用时按本地关键词兜底 */
   routePrompt: (requirement: string) =>
     invoke<RouteResult>("route_prompt", { requirement }),
-  /** 第三层：副脑意图路由（强制 JSON 判断；副脑不可用回退本地关键词） */
-  routeIntent: (requirement: string) =>
-    invoke<IntentResult>("route_intent", { requirement }),
+  /** 第三层：副脑意图路由（强制 JSON 判断；副脑不可用回退本地关键词）
+   * context：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」）。 */
+  routeIntent: (requirement: string, context?: string) =>
+    invoke<IntentResult>("route_intent", { requirement, context: context ?? null }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
   /**
    * 切换「运行时」窗口图标（任务栏 / 窗口左上角 / Alt+Tab）：

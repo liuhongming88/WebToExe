@@ -2,6 +2,8 @@
 // 对话代码块、剪贴板监听、以及未来的内嵌网页注入，都调用 apply()。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+// P0：编译失败 → 结构化诊断 → 读取报错行上下文 → 定点修复 Prompt
+import { diagnoseFailure } from "./agentloop";
 // 运行时才调用的循环引用（agent ↔ ingest）：仅函数体内使用 useAgentStore，模块顶层无依赖
 import { useAgentStore } from "./agent";
 import { useBuildStore } from "./build";
@@ -129,8 +131,32 @@ export const useIngestStore = defineStore("ingest", {
               const detail = bad
                 .map((f) => `【${f.file}】\n${f.errors.join("\n")}`)
                 .join("\n\n");
+              // P0：错误结构化。把每文件错误行拼成统一 stderr 交给诊断器，
+              // 读到出错行上下文后生成「分类 + 行列 + 定点规则」的修复指令；
+              // 解析失败（无结构化诊断）时自动回退到原始错误明细。
+              const rawError = bad
+                .flatMap((f) =>
+                  f.errors.length
+                    ? f.errors.map((e) => (e.includes(f.file) ? e : `${f.file}: ${e}`))
+                    : [`${f.file}: error: 语法检查未通过（无详细 stderr）`],
+                )
+                .join("\n");
+              const diagnosis = await diagnoseFailure({
+                errorText: rawError,
+                ctx: { root, language: "cpp" },
+                language: "cpp",
+                previousFingerprints: agent.diagFingerprints,
+              });
+              // 语法门禁与编译失败共用一份指纹历史：同一错误再次出现时，下一轮 Prompt 会强制换路径。
+              if (diagnosis.fingerprint && diagnosis.fingerprint !== "unknown") {
+                agent.diagFingerprints = [...agent.diagFingerprints.slice(-3), diagnosis.fingerprint];
+              }
               await agent.rejectToWeb(
-                `【编译失败（语法预检）】以下文件存在确定语法错误，未进入编译流程：\n${detail}\n请根据 g++ 报错的行号与原因修正后，重新输出完整代码块。`,
+                [
+                  "【编译失败（语法预检）】以下文件存在确定语法错误，未进入编译流程：",
+                  diagnosis.repairPrompt || detail,
+                  "请按上述定点规则修正后，重新输出完整代码块。",
+                ].join("\n"),
                 "语法预检门禁",
               );
               return "语法预检未通过，已打回 AI 重写（未消耗全量构建）";
