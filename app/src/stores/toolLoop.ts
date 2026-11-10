@@ -8,6 +8,7 @@
 // 网关不支持 function calling 时会返回空 tool_calls，循环自然以 final 结束（内容为空则降级）。
 import { api } from "../api/invoke";
 import { traceEvent } from "./trace";
+import { useLogStore } from "./log";
 import {
   executeTool,
   toolSchemasForModel,
@@ -21,6 +22,15 @@ import {
   parseToolCalls,
   type ParsedToolCall,
 } from "./toolProtocol";
+import {
+  PLAN_PROTOCOL_PROMPT,
+  bumpVersion,
+  diffPlans,
+  extractPlanFromText,
+  planDiffToLog,
+  planToSummary,
+  type Plan,
+} from "./planEvolution";
 
 export interface ModelMessage {
   role: "system" | "user" | "assistant" | "tool";
@@ -55,6 +65,12 @@ export interface ModelToolLoopOptions extends ToolContext {
   maxToolChars?: number;
   /** 可注入的模型通道（单测用；默认 api.chatWithTools） */
   chat?: ModelChatFn;
+  /** 模块三 · 初始计划；缺省时从空计划起步 */
+  initialPlan?: Plan;
+  /** 模块三 · 关联的 TaskSpec.id，用于给每次 plan 打标签 */
+  taskSpecId?: string | null;
+  /** 模块三 · 关掉 PLAN_PROTOCOL_PROMPT 注入（默认开启） */
+  disablePlanProtocol?: boolean;
 }
 
 export interface ModelToolStep {
@@ -73,6 +89,10 @@ export interface ModelToolLoopResult {
   model: string;
   steps: ModelToolStep[];
   messages: ModelMessage[];
+  /** 模块三 · 循环结束时的最新计划（从未更新则为 initialPlan 或 null） */
+  plan: Plan | null;
+  /** 模块三 · 循环期间发生过的所有 plan 演进（含版本变化） */
+  planHistory: Plan[];
 }
 
 const defaultChat: ModelChatFn = (messages, tools, maxTokens) =>
@@ -104,6 +124,46 @@ function resultPayload(result: ToolResult, maxChars: number): string {
 }
 
 /**
+ * 模块三 · 计划跟踪器：把「从回复抽 plan → 归一化 → diff → 打 trace → 推流到左栏 log」
+ * 收敛成一个可复用单元，两个工具循环共用。日志失败绝不影响主流程。
+ */
+function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
+  const history: Plan[] = initial ? [initial] : [];
+  let current: Plan | null = initial;
+  return {
+    get current() {
+      return current;
+    },
+    get history() {
+      return history;
+    },
+    /** 从模型文本回复里抽取计划；无变化返回 false */
+    ingest(replyText: string, turn: number): boolean {
+      const parsed = extractPlanFromText(replyText, taskSpecId);
+      if (!parsed) return false;
+      const next = bumpVersion(current, parsed);
+      const diff = diffPlans(current, next);
+      if (diff.empty && current && current.version === next.version) return false;
+      current = next;
+      history.push(next);
+      traceEvent("plan", true, `plan_v${next.version}_turn${turn}`, {
+        summary: planToSummary(next),
+        reason: next.reason,
+      });
+      try {
+        const log = useLogStore();
+        for (const line of planDiffToLog(diff, next.reason)) {
+          log.push("ORCHESTRATOR", line, next.steps.some((s) => s.status === "blocked") ? "warn" : "info");
+        }
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      return true;
+    },
+  };
+}
+
+/**
  * 驱动模型工具循环。
  * - 模型不再返回 tool_calls → final（ok = 内容非空）；
  * - 工具返回 TOOL_UNAVAILABLE → needs_user；
@@ -114,18 +174,28 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const chat = opts.chat ?? defaultChat;
   const maxTurns = Math.max(1, Math.min(16, opts.maxTurns ?? 6));
   const maxToolChars = Math.max(500, Math.min(20000, opts.maxToolChars ?? 6000));
+  const systemText = opts.disablePlanProtocol
+    ? opts.system
+    : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
   const messages: ModelMessage[] = [
-    { role: "system", content: opts.system },
+    { role: "system", content: systemText },
     { role: "user", content: opts.user },
   ];
   const tools = toolSchemasForModel();
   const steps: ModelToolStep[] = [];
+  const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
+  const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
   let model = "";
   let failures = 0;
   /** 统一出口：记录 trace 后再返回 */
-  const done = (r: ModelToolLoopResult): ModelToolLoopResult => {
-    traceEvent("finish", r.ok, r.stopReason, { steps: r.steps.length, model: r.model });
-    return r;
+  const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
+    const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
+    traceEvent("finish", full.ok, full.stopReason, {
+      steps: full.steps.length,
+      model: full.model,
+      planVersion: full.plan?.version ?? 0,
+    });
+    return full;
   };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
@@ -143,6 +213,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       });
     }
     model = r.model || model;
+    tracker.ingest(r.content ?? "", turn);
     const calls = r.tool_calls ?? [];
     if (!calls.length) {
       const content = (r.content ?? "").trim();
@@ -249,7 +320,7 @@ export interface TextChatMessage {
 export type TextChatFn = (messages: TextChatMessage[]) => Promise<string>;
 
 export interface TextToolLoopOptions extends ToolContext {
-  /** 基础 system Prompt（会拼上工具协议说明） */
+  /** 基础 system Prompt（会拼上工具协议说明 + Plan 协议） */
   system: string;
   user: string;
   chat: TextChatFn;
@@ -259,6 +330,12 @@ export interface TextToolLoopOptions extends ToolContext {
   maxObservationChars?: number;
   /** 连续工具失败上限（默认 3，达到即 tool_error 停止） */
   maxConsecutiveFailures?: number;
+  /** 模块三 · 初始计划 */
+  initialPlan?: Plan;
+  /** 模块三 · TaskSpec.id */
+  taskSpecId?: string | null;
+  /** 模块三 · 关闭 Plan 协议（默认开启） */
+  disablePlanProtocol?: boolean;
 }
 
 export interface TextToolStep {
@@ -284,28 +361,42 @@ export interface TextToolLoopResult {
   /** 完整对话历史，方便上层继续或复盘 */
   messages: TextChatMessage[];
   steps: TextToolStep[];
+  /** 模块三 · 循环结束时的最新计划 */
+  plan: Plan | null;
+  /** 模块三 · 循环期间的全部 plan 演进 */
+  planHistory: Plan[];
 }
 
 /**
  * 真·Plan→Act→Observe 循环：
- * ① 模型给文本 → ② 平台解析 tool JSON → ③ 执行工具 → ④ 观察结果作为新 user 消息 → ⑤ 再问模型。
+ * ① 模型给文本 → ② 平台解析 plan + tool JSON → ③ 执行工具 →
+ * ④ 观察结果作为新 user 消息 → ⑤ 再问模型。
  * 停止条件：finish 调用 / 模型给出非工具最终回答 / 连续工具失败 / 步数上限。
  */
 export async function runTextToolLoop(opts: TextToolLoopOptions): Promise<TextToolLoopResult> {
   const maxTurns = Math.max(1, Math.min(16, opts.maxTurns ?? 6));
   const maxObsChars = Math.max(500, Math.min(20000, opts.maxObservationChars ?? 6000));
   const maxConsecFail = Math.max(1, opts.maxConsecutiveFailures ?? 3);
-  const systemFull = `${opts.system.trim()}\n\n${TEXT_PROTOCOL_PROMPT}`.trim();
+  const protocol = opts.disablePlanProtocol
+    ? TEXT_PROTOCOL_PROMPT
+    : `${TEXT_PROTOCOL_PROMPT}\n\n${PLAN_PROTOCOL_PROMPT}`;
+  const systemFull = `${opts.system.trim()}\n\n${protocol}`.trim();
   const messages: TextChatMessage[] = [
     { role: "system", content: systemFull },
     { role: "user", content: opts.user },
   ];
   const steps: TextToolStep[] = [];
+  const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
+  const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
   let consecFail = 0;
 
-  const done = (r: TextToolLoopResult): TextToolLoopResult => {
-    traceEvent("finish", r.ok, `text_loop:${r.stopReason}`, { steps: r.steps.length });
-    return r;
+  const done = (r: Omit<TextToolLoopResult, "plan" | "planHistory">): TextToolLoopResult => {
+    const full: TextToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
+    traceEvent("finish", full.ok, `text_loop:${full.stopReason}`, {
+      steps: full.steps.length,
+      planVersion: full.plan?.version ?? 0,
+    });
+    return full;
   };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
@@ -323,6 +414,7 @@ export async function runTextToolLoop(opts: TextToolLoopOptions): Promise<TextTo
     }
     const replyText = String(reply ?? "");
     messages.push({ role: "assistant", content: replyText });
+    tracker.ingest(replyText, turn);
     const parsed = parseToolCalls(replyText);
 
     if (!parsed.calls.length) {

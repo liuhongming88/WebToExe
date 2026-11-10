@@ -42,6 +42,7 @@ import {
 } from "./diagnostics";
 import { enrichRepairPrompt } from "./agentloop";
 import { runModelToolLoop } from "./toolLoop";
+import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
@@ -155,8 +156,57 @@ function modeRules(): string {
       "④ 文案全用友好口语 + 表情（「开始 🎮」「你赢了 🎉」「再试一次 🔄」），禁止技术术语与英文报错。",
       "⑤ 控件间距 ≥ 14px、四周边距 ≥ 24px、按钮最小 120x44，主窗口最小 480x360 并居中显示。",
       "⑥ 若配置了应用图标：LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1)) 设置窗口类 hIcon，任务栏/标题栏显示马卡龙主题图标。",
-      "⑦ 上述任意一条缺失（无 LoadIcon / 无 WM_ERASEBKGND·WM_CTLCOLORSTATIC 浅色刷 / 无 CreateRoundRectRgn+SetWindowRgn 圆角 / 无 CreateFont 雅黑），平台将判定【界面不达标 = 编译失败】直接打回重写。",
-      "宁可功能简单一点，也绝不做灰扑扑的默认样式窗口。",
+      "⑦ 【防死循环】平台会在落盘时自动物理注入美化代码（圆角/图标/字体/背景刷），注入失败时打印 WARN 并放行编译——你尽量一次写对四项，但写漏了也不会被无限打回重写。",
+      "",
+      "【Win32 现代化窗口模板 · 儿童模式骨架】（模板优先套用，业务逻辑填空）：",
+      "```cpp",
+      "// 平台已把应用图标注入为整数资源 ID 1；窗口默认浅色背景、居中、圆角。",
+      "#include <windows.h>",
+      "#include <string>",
+      "const int R = 28;  // 儿童模式 28px 大圆角",
+      "const int W = 480, H = 360;",
+      "static HFONT __wte_font = nullptr;",
+      "static HBRUSH __wte_bgbrush = nullptr;",
+      "LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {",
+      "    switch (msg) {",
+      "    case WM_CREATE: {",
+      "        // 圆角窗口（在 CreateWindowEx 之后调用）",
+      "        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, W + 1, H + 1, R, R), TRUE);",
+      "        // 应用图标",
+      "        SendMessage(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(1)));",
+      "        SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(1)));",
+      "        // 微软雅黑字体",
+      "        __wte_font = CreateFont(-22,0,0,0,FW_BOLD,0,0,0,GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,\"微软雅黑\");",
+      "        // 浅色背景刷",
+      "        __wte_bgbrush = CreateSolidBrush(RGB(255,241,230)); // 奶油色",
+      "        // === 业务控件创建写在这里 === ...",
+      "        break;",
+      "    }",
+      "    case WM_ERASEBKGND: { FillRect((HDC)wp, NULL, __wte_bgbrush); return 1; }",
+      "    case WM_CTLCOLORSTATIC: { SetBkColor((HDC)wp, RGB(255,241,230)); return (LRESULT)__wte_bgbrush; }",
+      "    case WM_DESTROY: { PostQuitMessage(0); break; }",
+      "    default: return DefWindowProc(hwnd, msg, wp, lp);",
+      "    }",
+      "    return 0;",
+      "}",
+      "int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {",
+      "    WNDCLASSEXW wc = { sizeof(wc) };",
+      "    wc.style = CS_HREDRAW | CS_VREDRAW;",
+      "    wc.lpfnWndProc = WndProc;",
+      "    wc.hInstance = hi;",
+      "    wc.hCursor = LoadCursor(NULL, IDC_ARROW);",
+      "    wc.hIcon = wc.hIconSm = LoadIcon(hi, MAKEINTRESOURCE(1));  // 强制：应用图标",
+      "    wc.hbrBackground = NULL;  // 用 WM_ERASEBKGND 画，不走默认白底",
+      "    wc.lpszClassName = L\"AppWin\";",
+      "    RegisterClassExW(&wc);",
+      "    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);",
+      "    HWND hwnd = CreateWindowExW(0, L\"AppWin\", L\"标题\", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,",
+      "                                (sw - W) / 2, (sh - H) / 2, W, H, NULL, NULL, hi, NULL);",
+      "    ShowWindow(hwnd, SW_SHOW); UpdateWindow(hwnd);",
+      "    MSG m; while (GetMessage(&m, 0, 0, 0)) { TranslateMessage(&m); DispatchMessage(&m); }",
+      "    return (int)m.wParam;",
+      "}",
+      "```",
     ].join("\n");
   }
   if (useDevmodeStore().enabled) {
@@ -174,6 +224,7 @@ function modeRules(): string {
     "   SendMessage(WM_SETFONT) 绑定每个控件，杜绝默认 System 字体锯齿。",
     "③ 布局克制动线：控件间距 ≥ 10px、四周边距 ≥ 16px、按钮最小 100x36、主窗口最小 420x300 居中；圆角可选（CreateRoundRectRgn ≤ 8px，克制使用）。",
     "④ 若配置了应用图标：LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1)) 设置窗口类 hIcon。",
+    "⑤ 【防死循环】GUI 美化四项（圆角/图标/字体/背景刷）平台会自动物理注入；你写对了就跳过，写漏了也不会被打回重写。",
   ].join("\n");
 }
 
@@ -2009,6 +2060,16 @@ export const useAgentStore = defineStore("agent", {
         // 新项目无源码可备份：不阻断
       }
       log.push("AGENT", "副脑工具闭环修复：先读取真实源码，再定点修改…", "warn");
+      const reqStore = useRequirementStore();
+      const spec = reqStore.taskSpec;
+      const seedPlan = spec
+        ? buildInitialPlan(spec.id, spec.acceptance.length ? spec.acceptance : ["定位报错原因", "输出补丁"])
+        : buildInitialPlan(null, ["定位报错原因", "输出补丁"]);
+      useLogStore().push(
+        "ORCHESTRATOR",
+        `🗺 Plan v1 初始计划（依据 TaskSpec ${seedPlan.taskSpecId ?? "-"}）：${seedPlan.steps.map((s) => `${s.id}·${s.title}`).join(" → ")}`,
+        "info",
+      );
       const loop = await runModelToolLoop({
         system: TOOL_REPAIR_SYSTEM,
         user: [
@@ -2024,11 +2085,14 @@ export const useAgentStore = defineStore("agent", {
           detail.slice(0, 4000),
           "",
           "请先用 read_file / grep 核对报错位置，再提交 SEARCH/REPLACE 补丁（或完整修复源码）。",
+          "每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
         ].join("\n"),
         root,
         language: skills.language,
         maxTurns: 6,
         maxTokens: 8192,
+        taskSpecId: spec?.id ?? null,
+        initialPlan: seedPlan,
       });
       if (!loop.ok) {
         log.push("AGENT", `工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 120)}`, "warn");
