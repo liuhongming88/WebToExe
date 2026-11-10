@@ -457,6 +457,21 @@ export interface BootstrapSourceFile {
   content: string;
 }
 
+/** 模块二 · Rust 补丁失败明细 */
+export interface RustPatchFailure {
+  index: number;
+  code: "EMPTY_SEARCH" | "NOT_FOUND" | "AMBIGUOUS";
+  message: string;
+}
+
+/** 模块二 · Rust apply_search_replace 返回 */
+export interface RustApplyPatchResult {
+  ok: boolean;
+  newCode: string;
+  applied: number;
+  failures: RustPatchFailure[];
+}
+
 /** create_rae_project 返回的完整项目元信息（RAE 证据循环） */
 export interface ProjectMeta {
   /** 唯一 projectId（.wte/meta.json 落盘） */
@@ -867,6 +882,13 @@ export const api = {
     invoke<BootstrapSourceFile[]>("bootstrap_read_files", { root, paths }),
   /** 把修复 Prompt 发给副大脑，返回原始 Markdown（含 ```rust/ts 文件名 代码块） */
   bootstrapAskAi: (prompt: string) => invoke<string>("bootstrap_ask_ai", { prompt }),
+  /** 模块二 · Rust 补丁：读文件 → 应用 SEARCH/REPLACE → 成功回写 */
+  applySearchReplace: (root: string, path: string, patchText: string) =>
+    invoke<RustApplyPatchResult>("apply_search_replace", {
+      root,
+      path,
+      patchText,
+    }),
   /** 环境自治部署：授权后端下载并部署缺失依赖/大模型（进度经 env://install-progress 事件回传）。
    *  ok=false + error = 下载/部署失败；canceled=true = 用户中途取消；降级走 close，不触发本命令。 */
   installMissingEnv: (libName: string) =>

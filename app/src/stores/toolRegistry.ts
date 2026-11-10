@@ -5,7 +5,6 @@
 // 未接入的能力（ask_user 澄清 UI）显式标记 available=false，返回结构化不可用错误，
 // 绝不静默假装成功。
 import { api, errMsg } from "../api/invoke";
-import { applyPatchText } from "./patchProtocol";
 import type { TaskLanguage } from "./taskspec";
 
 export interface ToolContext {
@@ -221,9 +220,10 @@ register(
   {
     name: "apply_patch",
     description:
-      "修改项目源码：优先提交 SEARCH/REPLACE 补丁块（唯一锚点校验、失败整批回滚）；无法用补丁表达时才传完整 code",
+      "修改项目源码：提交 SEARCH/REPLACE 补丁块（Rust 端精确/归一化/忽略空白三级匹配，全有或全无）；无法用补丁表达时才传完整 code 走整份重写兜底",
     args: {
       patch: { type: "string", description: "一个或多个 SEARCH/REPLACE 补丁块（与 code 二选一）" },
+      path: { type: "string", description: "目标文件相对路径；缺省按语言推导入口文件" },
       code: { type: "string", description: "完整源码（仅当补丁不可行时使用）" },
     },
     available: true,
@@ -232,25 +232,25 @@ register(
     const root = needRoot(ctx);
     const patchText = typeof args.patch === "string" ? args.patch : "";
     if (patchText.trim()) {
-      const relPath = entryRelPath(ctx);
-      const bundle = await api.readProjectFiles(root, [relPath]);
-      const current = bundle.files[0]?.code ?? "";
-      if (!current) throw new Error(`目标文件不存在或为空：${relPath}`);
-      const result = applyPatchText(current, patchText);
-      if (!result.ok) {
-        const f = result.failures[0];
+      const relPath =
+        typeof args.path === "string" && args.path.trim() ? args.path.trim() : entryRelPath(ctx);
+      const r = await api.applySearchReplace(root, relPath, patchText);
+      if (!r.ok) {
+        const f = r.failures[0];
+        // 结构化抛回：Agent 循环会当作一次工具失败并打回 AI 重写补丁
         throw Object.assign(
-          new Error(`补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`),
-          { code: "EXEC_FAILED" },
+          new Error(
+            `补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`,
+          ),
+          { code: "EXEC_FAILED", failureCode: f?.code, failures: r.failures, path: relPath },
         );
       }
-      const r = await api.writeCode(root, result.newCode, ctx.language);
       return {
-        entryPath: r.entryPath,
+        entryPath: relPath,
         mode: "patch",
-        applied: result.applied,
-        files: r.files,
-        newCode: result.newCode,
+        applied: r.applied,
+        ok: true,
+        newCode: r.newCode,
       };
     }
     const code = typeof args.code === "string" ? args.code : "";

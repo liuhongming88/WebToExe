@@ -280,14 +280,6 @@ function indexCppSource(code: string, lines: string[], depths: number[]): CodeIn
     globals.push({ name, kind: "global", line: i + 1, endLine: i + 1, detail: text.slice(0, 120) });
   }
 
-  const includeSymbols: CodeSymbol[] = includes.map((h, i) => ({
-    name: h,
-    kind: "include",
-    line: i + 1,
-    endLine: i + 1,
-    detail: `#include ${h}`,
-  }));
-
   return {
     language: "cpp",
     symbols: [...includeSymbols, ...classes, ...functions, ...globals],

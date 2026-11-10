@@ -37,6 +37,19 @@ vi.mock("../src/api/invoke", () => ({
       selfUpdate: false,
       fixes: [],
     }),
+    // 模块二 · 生产走 Rust apply_search_replace，测试用 JS patchProtocol 复刻同等语义
+    applySearchReplace: async (_root: string, path: string, patchText: string) => {
+      const { applyPatchText } = await import("../src/stores/patchProtocol");
+      const original = FILES[path] ?? "";
+      const r = applyPatchText(original, patchText);
+      if (r.ok) FILES[path] = r.newCode;
+      return {
+        ok: r.ok,
+        newCode: r.newCode,
+        applied: r.applied,
+        failures: r.failures,
+      };
+    },
   },
 }));
 

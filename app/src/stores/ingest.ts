@@ -1,9 +1,11 @@
 // 代码摄入 store：所有「把一段代码写入项目并编译」的入口都收敛到这里。
 // 对话代码块、剪贴板监听、以及未来的内嵌网页注入，都调用 apply()。
+// 模块二 · 支持两种输入：SEARCH/REPLACE 补丁文本 → Rust 精准替换；纯代码 → 老整份重写路径。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 // P0：编译失败 → 结构化诊断 → 读取报错行上下文 → 定点修复 Prompt
 import { diagnoseFailure } from "./agentloop";
+import { hasSearchReplace } from "./patchProtocol";
 // 运行时才调用的循环引用（agent ↔ ingest）：仅函数体内使用 useAgentStore，模块顶层无依赖
 import { useAgentStore } from "./agent";
 import { useBuildStore } from "./build";

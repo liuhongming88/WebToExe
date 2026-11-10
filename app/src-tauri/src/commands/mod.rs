@@ -9,6 +9,7 @@ pub mod exe;
 pub mod fetch_url;
 pub mod icon;
 pub mod project;
+pub mod patch;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;

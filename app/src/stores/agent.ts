@@ -844,8 +844,10 @@ function debatePrompt(advice: string, error: string, round: number, max: number)
 }
 
 /** 编译/探针失败回传模板：自动区分 INTERNAL_ERROR 与普通错误；
- *  角色技能挂载时附上交付标准提醒（修复闭环：告诉 AI 违反了哪条 success_metrics） */
-function failurePrompt(detail: string, structuredBlock = ""): string {
+ *  角色技能挂载时附上交付标准提醒（修复闭环：告诉 AI 违反了哪条 success_metrics）
+ *  patchFeedback：上一轮 SEARCH/REPLACE 补丁未命中时，把失败原因（NOT_FOUND / AMBIGUOUS）
+ *  原样回喂，让模型调整锚点而不是推倒整份代码重写。 */
+function failurePrompt(detail: string, structuredBlock = "", patchFeedback = ""): string {
   const lower = detail.toLowerCase();
   const internalError =
     lower.includes("internal compiler error") ||
@@ -856,21 +858,36 @@ function failurePrompt(detail: string, structuredBlock = ""): string {
     ? "【编译器内部错误】上一次代码触发了 g++ 内部崩溃（这不是你的错，但说明你的系统 API 调用方式过于复杂）。"
     : "【编译失败】你的代码报错了，详情如下：";
   const tail = internalError
-    ? "请简化系统 API 调用方式（减少一次调用的系统库数量、避免复杂宏拼接），修复后重新输出完整的 ```cpp 代码块。"
-    : "请仔细分析原因，修复代码后重新输出完整的 ```cpp 代码块。注意必须遵守工程铁律。";
+    ? "请简化系统 API 调用方式（减少一次调用的系统库数量、避免复杂宏拼接），然后按下方【补丁格式】仅输出报错区域的 SEARCH/REPLACE 补丁块。"
+    : "请仔细分析原因，按下方【补丁格式】仅输出针对报错区域的最小补丁；不要输出整份源码。";
   // 探针判定乱码时的极端兜底：大模型偶尔不听话，最省事的解法是全英文输出
   const garbledFallback = detail.includes("PROBE_GARBLED")
     ? "【极端模式 · 乱码兜底】你的代码在 Windows 控制台出现了严重乱码。如果改完仍有乱码，请立刻把所有中文提示语、游戏界面、输出文字全部替换为纯英文（如 Welcome to the game），绝对不要出现任何一个中文字符——全英文输出可以从根本上消除编码乱码。"
     : "";
-  // 强制「先分析再出码」：逼 AI 理清根因与改法，而不是盲目瞎猜
+  // 强制「先分析再打补丁」：逼 AI 理清根因与改法，而不是盲目瞎猜
   const reflection = [
-    "【输出格式强制要求（先分析后出码）】",
+    "【输出格式强制要求（先分析后打补丁）】",
     "你必须严格按以下三段顺序输出，缺一不可：",
     "1. 【错误分析】说明这份代码为什么会编译失败（根因是什么，结合报错行）。",
-    "2. 【修复方案】说明你具体改了什么、为什么这样改。",
-    "3. 紧接着输出完整的 ```cpp 代码块（整份源码，不要只贴改动片段）。",
-    "如果你两次输出的代码触发了完全相同的编译错误，平台会判定你「罢工」并呼叫内部专家接管。",
+    "2. 【修复方案】说明你具体改了什么、为什么这样改（不超过 5 行）。",
+    "3. 针对每个需要修改的位置，输出一个 SEARCH/REPLACE 补丁块（可多个连续）：",
+    "```text",
+    "<<<<<<< SEARCH",
+    "(此处必须精确抄写原代码里连续几行——包括缩进、大小写、结尾分号)",
+    "=======",
+    "(修改后的这几行)",
+    ">>>>>>> REPLACE",
+    "```",
+    "禁止输出整份 cpp 源码；平台会用 Rust 补丁算法把 SEARCH 精确/归一化匹配后局部替换。",
+    "如果你两次输出的补丁触发完全相同的编译错误，或补丁始终未命中，平台会判定你「罢工」并呼叫内部专家接管。",
   ].join("\n");
+  const patchFeedbackBlock = patchFeedback
+    ? [
+        "【上一轮补丁未落地】",
+        patchFeedback,
+        "请调整 SEARCH 部分：更多上下文（前后各带 1-2 行）或修正缩进/分号，重新输出补丁块。",
+      ].join("\n")
+    : "";
   // 角色闭环（借鉴 Cursor 修 Bug 循环：身份 + 代码 + 报错 + 规则一起回传）：
   // 让 AI 知道自己是谁、违反了哪条规则，对照工作流 SOP 自查，而不是无头苍蝇式改错
   const skills = useSkillsStore();
@@ -882,11 +899,10 @@ function failurePrompt(detail: string, structuredBlock = ""): string {
       : "";
   const roleReminder = info?.successMetrics
     ? `【交付标准提醒】你（${info.role}）违反了交付标准：${info.successMetrics}。` +
-      (info.workflow ? `请对照工作流 SOP「${info.workflow}」定位出错的步骤，` : "") +
-      "修正后重新输出完整代码。"
+      (info.workflow ? `请对照工作流 SOP「${info.workflow}」定位出错的步骤，` : "")
     : "";
   // ENV_RULES 永远放在 Prompt 最前面：模型先看到环境约束，再看报错
-  return [envRules(), requirementContractBlock(detail), identity, prefix, structuredBlock, detail, garbledFallback, reflection, tail, roleReminder]
+  return [envRules(), requirementContractBlock(detail), identity, prefix, structuredBlock, detail, garbledFallback, patchFeedbackBlock, reflection, tail, roleReminder]
     .filter(Boolean)
     .join("\n");
 }
@@ -1009,6 +1025,10 @@ export const useAgentStore = defineStore("agent", {
     lastErrorSignature: "",
     /** P0 失败指纹历史（结构化诊断生成，最近 4 条）：用于识别「同一错误复读」 */
     diagFingerprints: [] as string[],
+    /** 模块二 · 上一轮 SEARCH/REPLACE 补丁失败原因（一次性，retryWith 消费后清空） */
+    lastPatchFeedback: "",
+    /** 模块二 · 连续补丁未落地次数：≥3 才降级为整份重写，之前坚持让 AI 修锚点重出补丁 */
+    patchFailures: 0,
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
     /**
@@ -2893,15 +2913,35 @@ export const useAgentStore = defineStore("agent", {
           : `第 ${this.round} 轮：已写入源码，正在编译…`;
         return;
       }
-      // Diff 补丁未命中：自动降级为「重新输出完整代码」，不让流程卡死
+      // Diff 补丁未命中：先坚持让 AI 修锚点重出补丁（模块二 · 打回重试），
+      // 只有连续 ≥3 次仍不命中才降级为整份重写，绝不一失败就丢格式。
       if (msg.startsWith("补丁未能应用")) {
-        useLogStore().push("AGENT", `⚠ ${msg} → 自动降级为全量重写`, "warn");
+        this.patchFailures += 1;
+        if (this.patchFailures < 3) {
+          useLogStore().push(
+            "AGENT",
+            `⚠ 补丁未命中（第 ${this.patchFailures} 次），要求 AI 调整 SEARCH 锚点重出补丁`,
+            "warn",
+          );
+          this.lastPatchFeedback = msg.replace(/^补丁未能应用[：:]?\s*/, "");
+          this.taskHadFail = true;
+          this.status = `补丁未命中（第 ${this.patchFailures} 次），正在要求 AI 重出补丁…`;
+          await this.retryWith(msg);
+          return;
+        }
+        useLogStore().push("AGENT", `⚠ ${msg} → 连续 3 次未命中，降级为全量重写`, "warn");
+        this.patchFailures = 0;
+        this.lastPatchFeedback = "";
         this.taskHadFail = true;
         this.status = "补丁未命中，正在要求网页改为输出完整代码…";
         await this.retryWith(
-          "上次的 Diff 补丁未能在本地文件中找到对应的 SEARCH 片段。请不要再输出 Diff，改为直接输出完整源码（完整文件），并放在一个代码块中。",
+          "上次的 Diff 补丁连续 3 轮未能在本地文件中找到对应的 SEARCH 片段。请不要再输出 Diff，改为直接输出完整源码（完整文件），并放在一个代码块中。",
         );
         return;
+      }
+      // 补丁成功落地：清零连续计数
+      if (msg.startsWith("已应用补丁")) {
+        this.patchFailures = 0;
       }
       // Rust 侧大括号配平校验判定为流式截断：不终止托管，回到等待态让网页继续输出
       if (msg.includes("截断")) {
@@ -3898,7 +3938,10 @@ export const useAgentStore = defineStore("agent", {
         }
       }
       if (fingerprint) this.diagFingerprints = [...this.diagFingerprints.slice(-3), fingerprint];
-      this.beginCooldown(failurePrompt(body, structured));
+      // 模块二 · 若上一轮补丁未命中，把失败原因作为一次性 patchFeedback 传给 failurePrompt
+      const patchFeedback = this.lastPatchFeedback;
+      this.lastPatchFeedback = "";
+      this.beginCooldown(failurePrompt(body, structured, patchFeedback));
     },
 
     /**

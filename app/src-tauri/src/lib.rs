@@ -160,6 +160,7 @@ pub fn run() {
             commands::brain::get_model_rank,
             commands::brain::record_model_stat,
             commands::brain::reset_model_stats,
+            commands::patch::apply_search_replace,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
