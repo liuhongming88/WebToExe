@@ -118,6 +118,20 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         "info",
       );
 
+      // 开发者模式：总控直接转交 API 流水线。
+      // 关键：绝不在这里调 requirement.analyze() —— 那会走一次不带 langOverride 的
+      // LLM routeIntent（0.5–10s），而 devmode.generate 内部会再 analyze(req, langOverride)
+      // 用终端硬指定语言把结果覆盖掉，等于第一次 LLM 完全白跑 + 双份环境探测 IPC。
+      // 依赖阻塞日志交给 devmode 自己的 analyze 承担。
+      const { useDevmodeStore } = await import("./devmode");
+      if (useDevmodeStore().enabled) {
+        this.phase = "generating";
+        log.push("ORCHESTRATOR", "👑 代码生成中：已转交 API 流水线（开发者模式）", "info");
+        void useDevmodeStore().generate(text);
+        this.running = false;
+        return true;
+      }
+
       // 派发 requirement：能力探测 + 三态决策（Qt / OpenCV / FFmpeg 等）
       try {
         await useRequirementStore().analyze(text);
@@ -141,16 +155,6 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           `👑 环境部署中：已派发 dep_fetch 检查 ${spec.deps.join("、")} …`,
           "info",
         );
-      }
-
-      // 开发者模式：总控直接转交 API 代码流水线，不经过网页注入
-      const { useDevmodeStore } = await import("./devmode");
-      if (useDevmodeStore().enabled) {
-        this.phase = "generating";
-        log.push("ORCHESTRATOR", "👑 代码生成中：已转交 API 流水线（开发者模式）", "info");
-        void useDevmodeStore().generate(text);
-        this.running = false;
-        return true;
       }
 
       // 派发 skills + 执行智能体：技能挂载与需求契约都在 routeAndSend 内完成
