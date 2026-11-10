@@ -107,6 +107,11 @@ export const useTaskStore = defineStore('task', {
           // 模型/插件调用：主脑换脑子（换插件）时最直观的展示点
           task.status = 'thinking';
           task.logs.push({ type: 'action', role, pluginId, message: message || `正在调用模型...`, timestamp: Date.now() });
+        } else if (action === 'log') {
+          // 主脑动作详情行（如 `[主脑动作] 写入 src/main.cpp -> [编译] 成功`），原样展示
+          if (message) {
+            task.logs.push({ type: 'action', role, pluginId, message, timestamp: Date.now() });
+          }
         }
       });
 

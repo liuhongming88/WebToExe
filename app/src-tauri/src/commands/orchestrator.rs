@@ -96,10 +96,18 @@ impl OrchestratorState {
 
 /// orchestrator_start(taskId, prompt, root) -> OrchestratorStartResult
 ///
-/// V6.0 主脑入口：登记任务 → 发射「主脑接管」日志 → 返回 accepted。
+/// V6.0 主脑入口：登记任务 → 发射「主脑接管」日志 → **spawn 后台任务驱动主脑协议循环**。
 /// 项目根经越界防护校验（与全部项目命令同一套安全边界）。
-/// 后续接入真实主脑循环时，在此 spawn 后台线程驱动 crate::orchestrator::run_loop，
-/// 并把 write_file / compile / done 映射为事件发射（emit_log / emit_code_updated / emit_done）。
+///
+/// 后台循环（`brain::brain_protocol_build`）：
+///   1. 首轮调用主脑（BRAIN_PROTOCOL_SYSTEM + 需求）→ 返回 write_file / apply_patch / finish JSON；
+///   2. write_file / apply_patch 落盘 → `gpp_build` 真实 g++ 全量编译；
+///   3. 编译失败 → 清洗 stderr → 回传主脑 → 主脑 apply_patch 修复 → 重新编译；
+///   4. 编译成功 → `orchestrator://done`（success=true, outputPath=exe）。
+///
+/// 每步经 `emit_log` 发射 `orchestrator://log`（action: write_file / compile / llm_call /
+/// compile_ok / compile_fail / done），前端 taskStore 据此切换状态并展示 `[主脑动作]` 日志。
+/// 取消经 `orchestrator_cancel` 置位取消标志，循环每轮轮询熔断。
 #[tauri::command]
 pub fn orchestrator_start(
     app: AppHandle,
@@ -109,7 +117,7 @@ pub fn orchestrator_start(
     root: String,
 ) -> Result<OrchestratorStartResult, AppError> {
     // 越界防护：与全部项目命令同一套安全边界
-    let _validated = security::validate_project_root(&root)?;
+    let root_path = security::validate_project_root(&root)?;
 
     // 登记任务（取消标志默认 false）
     let cancel = Arc::new(AtomicBool::new(false));
@@ -118,7 +126,7 @@ pub fn orchestrator_start(
             .tasks
             .lock()
             .map_err(|_| AppError::internal())?;
-        tasks.insert(task_id.clone(), cancel);
+        tasks.insert(task_id.clone(), cancel.clone());
     }
 
     // 主脑接管日志（首条，前端可见）
@@ -137,9 +145,56 @@ pub fn orchestrator_start(
             task_id: task_id.clone(),
             role: Some("主脑".to_string()),
             action: Some("dispatch".to_string()),
-            message: "🕸 已派发主脑调度骨架，等待 V6.0 执行循环接入…".to_string(),
+            message: "🕸 已派发主脑调度循环：写码 → 编译 → 修复闭环".to_string(),
         },
     );
+
+    // —— 后台驱动主脑协议循环（write_file / apply_patch / finish → 事件发射）——
+    let app2 = app.clone();
+    let task_id2 = task_id.clone();
+    let prompt2 = prompt.clone();
+    tauri::async_runtime::spawn(async move {
+        // 每个动作回调 → 映射为 orchestrator://log（action 驱动前端 task.status）
+        let mut on_event = |action: &str, path: String, message: String| {
+            emit_log(
+                &app2,
+                OrchestratorLog {
+                    task_id: task_id2.clone(),
+                    role: Some("主脑".to_string()),
+                    action: Some(action.to_string()),
+                    message,
+                },
+            );
+            let _ = path;
+        };
+        let max_turns = crate::orchestrator::DEFAULT_MAX_TURNS;
+        match crate::brain::brain_protocol_build(
+            &root_path,
+            &prompt2,
+            None,
+            max_turns,
+            Some(cancel),
+            &mut on_event,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                let output_path = outcome.exe_path.as_ref().map(|p| p.display().to_string());
+                emit_done(&app2, &task_id2, true, output_path, None);
+            }
+            Err(e) => {
+                let err = format!(
+                    "{}{}",
+                    e.message,
+                    e.detail
+                        .as_ref()
+                        .map(|d| format!("：{d}"))
+                        .unwrap_or_default()
+                );
+                emit_done(&app2, &task_id2, false, None, Some(err));
+            }
+        }
+    });
 
     Ok(OrchestratorStartResult {
         task_id,

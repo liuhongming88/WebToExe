@@ -210,39 +210,34 @@ pub fn sanitize_brain_text(text: &str) -> Option<String> {
     // 3) 尾随逗号修复：JSON 标准不允许对象/数组最后一个成员后有逗号，
     //    主脑偶发输出 `{...,}` → 剥掉最后一个逗号再交给 serde。
     let trimmed = raw.trim();
-    let fixed = strip_trailing_commas(trimmed);
-
-    Some(fixed.to_string())
+    Some(strip_trailing_commas(trimmed))
 }
 
 /// 剥离对象/数组内最后一个成员后的尾随逗号（只处理最外层最末一个逗号，足够应对主脑偶发）。
-fn strip_trailing_commas(json: &str) -> &str {
+///
+/// 只检查最外层最末的 `}` / `]`：若其前（跳过空白）紧跟一个逗号，则**只剥掉该逗号**，
+/// 保留闭合括号本身（早期实现 `&json[..j-1]` 会连闭合括号一起删掉，导致 EOF while parsing）。
+fn strip_trailing_commas(json: &str) -> String {
     let bytes = json.as_bytes();
     let n = bytes.len();
     if n == 0 {
-        return json;
+        return json.to_string();
     }
-    // 从后往前找「紧邻 } 或 ] 之前的一个逗号」
-    let mut i = n;
-    while i > 0 {
-        i -= 1;
-        match bytes[i] {
-            b'}' | b']' => {
-                // 往前跳过空白找逗号
-                let mut j = i;
-                while j > 0 && bytes[j - 1].is_ascii_whitespace() {
-                    j -= 1;
-                }
-                if j > 0 && bytes[j - 1] == b',' {
-                    return &json[..j - 1];
-                }
-                // 这个 } 不是对象末尾（可能是内层），继续往前找
-                continue;
-            }
-            _ => continue,
-        }
+    let last = bytes[n - 1];
+    if last != b'}' && last != b']' {
+        return json.to_string();
     }
-    json
+    // 从最末闭合括号往前跳过空白，找前一个有效字符
+    let mut j = n - 1;
+    while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+        j -= 1;
+    }
+    if j > 0 && bytes[j - 1] == b',' {
+        let c = j - 1; // 逗号下标
+        // 只移除逗号，保留其后（含闭合括号）的所有字符
+        return format!("{}{}", &json[..c], &json[c + 1..]);
+    }
+    json.to_string()
 }
 
 /// 解析大模型返回文本为 BrainAction（先走清洗）。
@@ -372,7 +367,7 @@ fn apply_patch(
 }
 
 /// 执行一个动作（不编译、不计数，纯副作用）。返回是否结束及消息。
-fn execute_action(
+pub(crate) fn execute_action(
     root: &Path,
     action: &BrainAction,
 ) -> Result<Option<String>, OrchestratorError> {
@@ -394,7 +389,7 @@ fn execute_action(
 }
 
 /// 动作名称（记录用）。
-fn action_kind(action: &BrainAction) -> &'static str {
+pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
     match action {
         BrainAction::WriteFile { .. } => "write_file",
         BrainAction::ApplyPatch { .. } => "apply_patch",
@@ -510,6 +505,10 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     }
     let includes = security::collect_include_dirs(root);
     let out_dir = root.join("out");
+    // 产物目录必须先建：ld 写 exe 时目录不存在会直接 "cannot open output file"
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        return CompileOutcome::new(false, format!("创建产物目录失败：{e}"));
+    }
     let name = crate::builder::product_name(root);
     let out_exe = out_dir.join(format!("{name}.exe"));
     let mut cmd = std::process::Command::new(&gpp);
@@ -569,6 +568,7 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
 ///   - 编译通过 → 立即返回成功；
 ///   - 编译失败 → 清洗 stderr，作为下一轮主脑输入继续循环。
 /// finish 动作直接返回成功。
+#[allow(dead_code)]
 pub fn run_loop(
     root: &Path,
     first_text: &str,
@@ -629,6 +629,7 @@ pub fn run_loop(
 // ---------------------------------------------------------------------------
 
 /// 主脑协议构建的结果。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrainBuildResult {
@@ -653,6 +654,7 @@ pub struct BrainBuildResult {
 ///
 /// `model`：入参为清洗后的 stderr（`clean_stderr`），返回下一轮主脑 JSON 文本。
 /// 生产异步侧（brain.rs `chat_stream`）用闭包桥接；测试侧注入 Mock。
+#[allow(dead_code)]
 pub fn brain_build(
     root: &Path,
     first_text: &str,

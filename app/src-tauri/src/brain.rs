@@ -8,7 +8,8 @@
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8787/v1";
@@ -1559,6 +1560,184 @@ where
     }
 }
 
+/// 主脑协议构建的结果（供 IPC 命令层发射 `orchestrator://done`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainProtocolOutcome {
+    pub success: bool,
+    /// 编译通过时 exe 的绝对路径
+    pub exe_path: Option<std::path::PathBuf>,
+    /// 逐动作日志：`[主脑动作] 写入 src/main.cpp -> [编译] 成功（...exe）`
+    pub log: Vec<String>,
+    /// 失败时的错误信息
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// 主脑协议构建闭环（异步版，供 V6.0 IPC 命令层驱动）。
+///
+/// 与 `orchestrator::brain_build`（同步纯核心）对应，但主脑调用走 `chat_stream`（异步流式）：
+///   1. 拼装 `BRAIN_PROTOCOL_SYSTEM`，首轮 User Prompt 只带需求；
+///   2. 解析主脑 JSON → write_file / apply_patch 落盘 → `gpp_build` 真实 g++ 全量编译；
+///   3. 编译失败 → `clean_stderr` → 作为下一轮 User Prompt 回传主脑 → 主脑 apply_patch 修复；
+///   4. 编译成功 / finish → 返回 `BrainProtocolOutcome`（含 exe 路径与逐动作日志）。
+///
+/// `on_event(action, path, message)` 每个动作回调一次，供 IPC 层映射为
+/// `orchestrator://log`（action: write_file / compile / llm_call / compile_ok / compile_fail / done）。
+/// `cancel` 每轮轮询，置位后立即熔断（配合 orchestrator_cancel）。
+pub async fn brain_protocol_build<F>(
+    root: &std::path::Path,
+    requirement: &str,
+    stage: Option<&str>,
+    max_turns: usize,
+    cancel: Option<Arc<AtomicBool>>,
+    mut on_event: F,
+) -> Result<BrainProtocolOutcome, AppError>
+where
+    F: FnMut(&str, String, String) + Send,
+{
+    // —— 配置：与 generate_dev_code 同款「顶层外脑网关」直连 ——
+    let mut cfg = load_config();
+    cfg.enabled = true;
+    cfg.timeout_ms = 180_000;
+    let base = resolve_base(&cfg);
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(AppError::new(
+            "BRAIN_CONFIG_INVALID",
+            "外脑网关地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    let req = requirement.trim();
+    if req.is_empty() {
+        return Err(AppError::new("API_FALLBACK_EMPTY", "需求为空，无法调用主脑"));
+    }
+
+    let system = crate::orchestrator::BRAIN_PROTOCOL_SYSTEM;
+    let mut log: Vec<String> = Vec::new();
+    let mut turns = 0usize;
+
+    // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
+    let mut text = call_brain(&cfg, system, &crate::orchestrator::build_brain_user_prompt(req, None), stage, &mut on_event)
+        .await?;
+
+    loop {
+        // 取消熔断：前端点了取消 → 立即终止
+        if let Some(c) = &cancel {
+            if c.load(Ordering::SeqCst) {
+                return Err(AppError::new("ORCH_CANCELED", "主脑任务已取消"));
+            }
+        }
+        if turns >= max_turns {
+            return Err(AppError::new(
+                "ORCH_MAX_TURNS",
+                format!("主脑超过最大轮次 {max_turns}，已熔断"),
+            ));
+        }
+
+        // 解析主脑 JSON（失败 → AI_PROTOCOL_ERROR，绝不崩溃）
+        let action = crate::orchestrator::parse_action(&text).map_err(AppError::from)?;
+        let kind = crate::orchestrator::action_kind(&action);
+        let path = match &action {
+            crate::orchestrator::BrainAction::WriteFile { path, .. }
+            | crate::orchestrator::BrainAction::ApplyPatch { path, .. } => path.clone(),
+            crate::orchestrator::BrainAction::Finish { .. } => String::new(),
+        };
+
+        // 执行动作（write_file / apply_patch 落盘 / finish 结束）
+        if let Some(message) = crate::orchestrator::execute_action(root, &action).map_err(AppError::from)? {
+            let line = format!("[主脑动作] {kind} -> [结束] {message}");
+            log.push(line.clone());
+            on_event("log", path, line);
+            return Ok(BrainProtocolOutcome {
+                success: true,
+                exe_path: None,
+                log,
+                error: None,
+            });
+        }
+        let verb = match kind {
+            "write_file" => "写入",
+            "apply_patch" => "补丁",
+            _ => kind,
+        };
+        on_event("log", path.clone(), format!("[主脑动作] {verb} {path}"));
+
+        // —— 触发真实 g++ 全量编译（产出 exe）——
+        on_event("compile", path.clone(), "正在调用编译器…".to_string());
+        let outcome = crate::orchestrator::gpp_build(root);
+        if outcome.ok {
+            let desc = outcome
+                .exe_path
+                .as_ref()
+                .map(|p| format!("（{}）", p.display()))
+                .unwrap_or_default();
+            let line = format!("[主脑动作] {verb} {path} -> [编译] 成功{desc}");
+            log.push(line.clone());
+            on_event("log", path, line);
+            return Ok(BrainProtocolOutcome {
+                success: true,
+                exe_path: outcome.exe_path,
+                log,
+                error: None,
+            });
+        }
+
+        // 编译失败：清洗 stderr → 下一轮主脑输入（apply_patch 修复）
+        let feedback = crate::orchestrator::clean_stderr(&outcome.stderr);
+        let line = format!("[主脑动作] {verb} {path} -> [编译] 失败");
+        log.push(line.clone());
+        on_event("log", path, line);
+        turns += 1;
+
+        text = call_brain(
+            &cfg,
+            system,
+            &crate::orchestrator::build_brain_user_prompt(req, Some(&feedback)),
+            stage,
+            &mut on_event,
+        )
+        .await?;
+    }
+}
+
+/// 调用一次主脑（OpenAI 兼容流式），增量与告警静默（主脑返回 JSON 动作，非流式代码块）。
+/// 流式中断时自动重试最多 2 次（共 3 次尝试），防止 JSON 被截断导致 AI_PROTOCOL_ERROR 误判。
+async fn call_brain<F>(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    stage: Option<&str>,
+    on_event: &mut F,
+) -> Result<String, AppError>
+where
+    F: FnMut(&str, String, String) + Send,
+{
+    on_event("llm_call", String::new(), "正在调用主脑模型…".to_string());
+    const MAX_RETRIES: u32 = 2;
+    let mut attempt: u32 = 0;
+    loop {
+        let mut noop_delta = |_: &str| {};
+        let mut noop_warn = |_: &str| {};
+        match chat_stream(
+            cfg,
+            system,
+            user,
+            MAX_TOKENS_GENERATION,
+            stage,
+            &mut noop_delta,
+            &mut noop_warn,
+        )
+        .await
+        {
+            Ok(t) => return Ok(t),
+            Err(e) if e.code == "BRAIN_STREAM_INTERRUPTED" && attempt < MAX_RETRIES => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// 开发者模式的意图识别前缀（放在系统提示最前面）。
 const DEV_INTENT_GUARD: &str = "你是一个强大的全栈 AI。请先判断用户意图：\
 如果是闲聊、问候、知识问答，请直接输出纯文本回复，【绝对不要】输出代码块。\
@@ -1566,7 +1745,6 @@ const DEV_INTENT_GUARD: &str = "你是一个强大的全栈 AI。请先判断用
 铁律：当用户要求写游戏 / 程序 / 代码时，即使你觉得需求非常困难、甚至超出了 Win32 API 的常规能力，\
 你也【绝对禁止】向用户解释难点、说教或给出替代方案！必须立刻使用你能力范围内最接近的方式\
 （例如用 ASCII 字符画模拟 3D、用 Win32 GDI 画线框），直接输出完整的代码块！\n\n";
-
 /// 是否属于「通道不可用」类错误（连接失败 / 超时 / 限流 / 5xx / 响应异常）。
 /// 这类错误应静默切换备用通道，而不是直接把红字甩给用户。
 fn is_channel_failure(e: &AppError) -> bool {
