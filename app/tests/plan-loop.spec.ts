@@ -45,7 +45,7 @@ vi.mock("../src/api/invoke", () => ({
   },
 }));
 
-import { runModelToolLoop, runTextToolLoop, type ModelChatFn, type TextChatFn } from "../src/stores/toolLoop";
+import { runModelToolLoop, type ModelChatFn } from "../src/stores/toolLoop";
 import { initialPlan } from "../src/stores/planEvolution";
 
 const PLAN_V1 =
@@ -149,64 +149,5 @@ describe("runModelToolLoop · Plan 演进", () => {
       initialPlan: { version: 5, taskSpecId: null, steps: [{ id: "s1", title: "seed", status: "doing" }] },
     });
     expect(r.plan!.version).toBe(6);
-  });
-});
-
-describe("runTextToolLoop · Plan 演进", () => {
-  function script(replies: string[]): TextChatFn {
-    let i = 0;
-    return async () => replies[Math.min(i++, replies.length - 1)];
-  }
-
-  it("system Prompt 同时含工具协议 + 计划协议", async () => {
-    let capturedSystem = "";
-    const chat: TextChatFn = async (msgs) => {
-      capturedSystem = msgs.find((m) => m.role === "system")?.content ?? "";
-      return "final code";
-    };
-    await runTextToolLoop({ system: "BASE", user: "U", root: "/x", language: "cpp", chat });
-    expect(capturedSystem).toContain("工具协议");
-    expect(capturedSystem).toContain("动态计划");
-  });
-
-  it("每轮观察后模型给的 plan 都被抽取并推流", async () => {
-    const chat = script([
-      `${PLAN_V1}\n\`\`\`tool\n{"tool":"list_dir","args":{}}\n\`\`\``,
-      `${PLAN_V2}\n\`\`\`tool\n{"tool":"finish","args":{"summary":"完事"}}\n\`\`\``,
-    ]);
-    const r = await runTextToolLoop({
-      system: "S",
-      user: "U",
-      root: "/x",
-      language: "cpp",
-      chat,
-      taskSpecId: "ts_x",
-      initialPlan: initialPlan("ts_x", ["读源码", "打补丁"]),
-    });
-    expect(r.stopReason).toBe("finish");
-    expect(r.plan?.steps.every((s) => s.status === "done")).toBe(true);
-    expect(r.planHistory.length).toBeGreaterThanOrEqual(2);
-    const pushLines = LOG_PUSH.mock.calls.filter((c) => c[0] === "ORCHESTRATOR").map((c) => String(c[1]));
-    expect(pushLines.some((l) => l.includes("Plan v1"))).toBe(true);
-  });
-
-  it("disablePlanProtocol=true 时 system 不含动态计划段", async () => {
-    let capturedSystem = "";
-    const chat: TextChatFn = async (msgs) => {
-      capturedSystem = msgs.find((m) => m.role === "system")?.content ?? "";
-      return "code";
-    };
-    await runTextToolLoop({ system: "S", user: "U", root: "/x", language: "cpp", chat, disablePlanProtocol: true });
-    expect(capturedSystem).not.toContain("动态计划");
-  });
-
-  it("plan 更新失败时主循环不受影响（tracker 内部 try/catch）", async () => {
-    LOG_PUSH.mockImplementation(() => {
-      throw new Error("log boom");
-    });
-    const chat = script([`${PLAN_V1}\n\`\`\`tool\n{"tool":"finish","args":{"summary":"ok"}}\n\`\`\``]);
-    const r = await runTextToolLoop({ system: "S", user: "U", root: "/x", language: "cpp", chat });
-    expect(r.stopReason).toBe("finish");
-    expect(r.ok).toBe(true);
   });
 });

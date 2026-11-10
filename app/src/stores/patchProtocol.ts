@@ -5,6 +5,10 @@
 //   ② 行号漂移容忍——精确匹配失败后按「逐行 trim」归一化匹配，容忍缩进/行尾空格差异；
 //   ③ 冲突回滚——任何一块失败则整批不落地，原文保持不变（全有或全无）。
 // 纯函数，无 IPC，便于单测与复用。
+//
+// ⚠️ 本文件不是死代码，请勿按「0 生产引用」删除：
+//   `parseSearchReplace` / `applyPatchText` 是 Rust `patch.rs::apply_blocks` 的测试参考实现，
+//   生产路径不经过此处；`hasSearchReplace` 是生产符号（ingest.ts 消费），勿删。
 
 export interface PatchBlock {
   /** 待替换的原文片段 */
