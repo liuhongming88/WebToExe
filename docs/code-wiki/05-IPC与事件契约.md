@@ -1,266 +1,288 @@
 # 05 · IPC 与事件契约
 
-前后端唯一通信渠道：
+前后端通过 Tauri 2 的 `invoke`（请求-响应）与 `event`（单向推送）通信。本文是联调与改接口时的唯一契约说明。
 
-- **Tauri 命令（invoke）**：请求-响应，用于触发动作；
-- **Tauri 事件（emit/listen）**：单向推送，用于进度、日志、终态、网页桥接。
+## 1. 命名与序列化规则
 
-| 端 | 位置 |
-|---|---|
-| 命令注册 | `app/src-tauri/src/lib.rs` → `invoke_handler` |
-| 命令实现 | `app/src-tauri/src/commands/` |
-| 事件发射 | `app/src-tauri/src/events.rs`、`clipboard_watch.rs`、`scripts/web_ai_bridge.js` |
-| 前端命令封装 | `app/src/api/invoke.ts` |
-| 前端事件封装 | `app/src/api/events.ts` |
+| 规则 | 说明 |
+| --- | --- |
+| 命令名 | snake_case，如 `start_build`、`set_web_chat_bounds` |
+| 参数名 | Rust 形参 `build_id`，前端传 `buildId`（Tauri 自动 camelCase） |
+| 返回 | 成功 `T`，失败 `AppError { code, message, detail? }` |
+| 事件名 | 域前缀 + `://` + 动作，如 `build://done`；网页/开发事件用连字符 |
+| 时间戳 | `ts` 为毫秒 Unix 时间 |
+| 可选字段 | 省略而非 `null` 的字段在 TS 类型中标记 `?` |
+| 二进制 | 不通过 IPC 传大文件；只传路径，前端用 `convertFileSrc` 或系统打开 |
 
----
+## 2. 核心命令契约
 
-## 1. 命令清单（20 条）
+### 2.1 构建
 
-> 参数名在前端按 camelCase 传递（Tauri 2 会把 Rust 的 `snake_case` 参数映射为 camelCase）。
+| 命令 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `start_build` | `root: string`、`type: "cpp17"\|"python"\|"html_apk"\|"web_exe"`、`outputDir?: string`、`buildId?: string` | `{ buildId, accepted }` | 异步启动；`outputDir` 必须在 root 内；`buildId` ≤64 且仅字母数字/-/_ |
+| `cancel_build` | `buildId: string` | `{ ok: boolean }` | 置位取消标志，子进程由构建循环 kill |
+| `get_build_output` | `buildId: string`、`offset: number` | `{ offset, lines[] }` | yield 增量拉取；无数据返回空数组 |
+| `prepare_project_src` | `root: string`、`language: string` | `number`（清理文件数） | 清理异语言残留 |
+| `syntax_check` | `root: string` | `{ ok, checked, errors[] }` | `checked=0` 视为放行 |
+| `run_exe_probe` | `path: string`、`timeoutMs?: number`、`input?: string`、`deepProbe?: boolean` | `{ exitCode?, timedOut, stdout, stderr, durationMs, interactive, inputSent, instantExit, pid, pixels? }` | GUI 超时视为正常 |
+| `run_test_cases` | `path: string`、`cases: {input,expected}[]`、`timeoutMs?: number` | `{ results[], passed, total, ok }` | 最多 10 条 |
+| `list_artifacts` | `root: string` | `Artifact[]` | 扫描 `dist/` |
+| `run_artifact` | `path: string` | `{ ok }` | 启动产物，不等待 |
+| `delete_artifact` | `path: string` | `{ ok }` | 仅允许 dist 内 exe/apk |
+| `save_output_as` | `path: string`、`targetDir?: string` | `{ path }` | 弹保存对话框 |
 
-### 1.1 项目（`commands/project.rs`）
+`BuildStart`：`{ buildId: string, accepted: boolean }`。
 
-| # | 命令 | 参数 | 返回 | 错误码 |
-|---|---|---|---|---|
-| 1 | `pick_project_dir` | — | `{ path: string \| null }` | — |
-| 2 | `validate_cpp_project` | `root: string` | `{ ok, entry_files: string[], errors: string[] }` | `PROJECT_NOT_FOUND` / `PROJECT_PATH_INVALID` |
-| 3 | `write_code` | `root: string, code: string` | `{ path, bytes, backup: string \| null }` | `WRITE_CODE_INVALID` / `WRITE_CODE_FAILED` / `PROJECT_*` |
+### 2.2 项目与代码
 
-`validate_cpp_project` 只要目录存在且是目录就返回 `ok:true`；缺 `src/` 不算失败。`write_code` 固定写 `src/main.cpp`，旧文件先备份为 `main.cpp.bak`。
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `pick_project_dir` | 无 | `{ path: string \| null }` |
+| `create_auto_project` | `name: string`、`baseDir?: string` | `{ root, name }`（重名自动加 `_2`…） |
+| `validate_cpp_project` | `root: string` | `{ ok, entryFiles[], errors[] }` |
+| `write_code` | `root: string`、`code: string`、`language?: string` | `WriteCodeResult` |
+| `apply_search_replace` | `root: string`、`path: string`、`patchText: string` | `{ ok, newCode, applied, failures[] }` |
+| `list_snapshots` | `root: string` | `Snapshot[]` |
+| `rollback_snapshot` | `root: string`、`name: string` | `{ ok }` |
+| `read_project_files` | `root: string` | `FileNode[]`（限深/限量） |
+| `read_project_sources` | `root: string` | `{ files: {path, content}[] }` |
+| `save_code_history` | `root: string`、`code: string`、`label?: string` | `HistoryMeta { id, label, ts, root, totalBytes, fileCount }` |
+| `get_code_history` | `id: string` | `HistoryEntry { id, label, ts, root, files[], totalBytes }` |
 
-### 1.2 工具链（`commands/toolchain.rs`）
+`WriteCodeResult`：`{ entryPath, files[], backup?, fixes[], diff?, selfUpdate }`。
 
-| # | 命令 | 参数 | 返回 | 错误码 |
-|---|---|---|---|---|
-| 4 | `get_toolchain_status` | `id: string` | `{ id, state, version?, installPath?, error? }` | 清单缺失时返回状态而非抛错 |
-| 5 | `install_toolchain` | `id: string` | `{ accepted: boolean }` | — |
-| 6 | `cancel_toolchain_install` | `id: string` | `{ ok: boolean }` | — |
+### 2.3 网页容器
 
-`state` 取值：`unknown` / `checking` / `missing` / `installing` / `ready` / `error`。
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `get_web_sites` | 无 | `{ defaultSite, sites[] }` |
+| `mount_web_chat` | `siteId?, x, y, width, height, themeMode?` | `{ ok, mounted, site? }` |
+| `set_web_chat_bounds` | `x, y, width, height` | `{ ok, mounted }` |
+| `set_web_chat_visible` | `visible: boolean` | `{ ok, mounted }` |
+| `reload_web_chat` | 无 | `{ ok }` |
+| `reinject_web_bridge` | 无 | `{ ok }` |
+| `send_web_prompt` | `text: string` | `{ ok, injected }` |
+| `send_web_brain_prompt` | `prompt: string`、`timeoutMs?: number` | `{ ok, text? }` |
+| `clear_web_input` | 无 | `{ ok }` |
+| `extract_web_dom` | 无 | `{ ok }`；DOM 通过 `web-ai-dom` 事件回传 |
+| `force_extract_web_code` | 无 | `{ ok }` |
+| `inject_real_paste` | `x, y, text` | `{ ok }` |
+| `inject_real_enter` | `x, y` | `{ ok }` |
+| `save_adapter_override` | `siteId, field, value` | `{ ok }` |
 
-### 1.3 构建（`commands/build.rs`）
+边界最小尺寸由 `MIN_W`/`MIN_H` 控制，过小返回 `WEB_CHAT_BOUNDS_INVALID`。
 
-| # | 命令 | 参数 | 返回 | 错误码 |
-|---|---|---|---|---|
-| 7 | `start_build` | `root: string, type: string, outputDir?: string, buildId?: string` | `{ buildId: string }` | `INTERNAL_ERROR`（类型/buildId 冲突）、`PROJECT_PATH_INVALID`（root/outputDir）、`PROJECT_NOT_FOUND` |
-| 8 | `cancel_build` | `buildId: string` | `{ ok: boolean }` | — |
-| 9 | `open_output_dir` | `path: string` | `{ ok: boolean }` | `PROJECT_PATH_INVALID` / `INTERNAL_ERROR` |
-| 10 | `save_output_as` | `path: string` | `{ saved: boolean, path?: string }` | `SAVE_INPUT_INVALID` / `SAVE_FAILED` / `INTERNAL_ERROR` |
-| 11 | `run_exe_probe` | `path: string, timeoutMs?: number` | `{ exitCode: number\|null, timedOut: boolean, stdout, stderr, durationMs }` | `PROBE_INVALID` / `BUILD_SPAWN_FAILED` / `INTERNAL_ERROR` |
+### 2.4 副脑
 
-`type` 目前只接受 `"cpp17"`。`outputDir` 必须是项目根内的绝对路径，默认 `<root>/dist`。
+| 命令 | 参数 | 返回 | 失败策略 |
+| --- | --- | --- | --- |
+| `get_brain_config` | 无 | `BrainConfig` | 读文件失败返回默认值 |
+| `save_brain_config` | `config: BrainConfig` | 规范化后的 `BrainConfig` | 校验 baseUrl/超时 |
+| `squash_errors` | `raw: string` | `{ text, usedBrain, note? }` | 永不抛错，回退原文 |
+| `generate_via_api` | `requirement: string` | `{ ok, code, model, kind, text?, note? }` | 可抛 `API_FALLBACK_*` |
+| `chat_with_tools` | `messages[], tools[], maxTokens?` | `{ content, toolCalls, usedBrain }` | 可抛 `BRAIN_*` |
+| `dev_generate_code` | `requirement, language, stage?` | `ApiGenerateOutcome { ok, code, model, kind }` | 流式 `dev-stream` |
+| `review_code` | `code, error` | `{ advice, usedBrain, reviewer, note? }` | 永不抛错 |
+| `route_prompt` | `requirement` | `{ siteId, prompt, reason }` | 本地兜底 |
+| `route_intent` | `requirement, context?` | `{ intent, confidence }` | 本地关键词兜底 |
+| `select_project_files` | `requirement, tree, candidates[]` | `{ files[] }` | 失败返回空 |
+| `generate_test_cases` | `root, language` | `{ cases[], usedBrain }` | 失败返回空 |
+| `test_brain_connection` | `config: BrainConfig` | `{ ok, latencyMs, model, error? }` | 返回错误而非抛 |
+| `fetch_gateway_models` | `baseUrl, apiKey` | `{ ok, models[], note? }` | 接口不支持时温和提示 |
+| `heal_selector` | `siteId, kind: "input"\|"reply", dom` | `{ selector }` | 失败返回空 |
+| `get_model_stats` / `get_model_rank` | 无 | `ModelStats` / `RankEntry[]` | 只读 |
+| `record_model_stat` | `model, event, latencyMs?` | `ModelStat` | 事件：`success/fixed/compile_fail/probe_fail/timeout` |
+| `reset_model_stats` | 无 | `{ ok }` | 清空 |
 
-### 1.4 应用与网页子 Webview（`commands/app.rs`）
+### 2.5 环境与工具链
 
-| # | 命令 | 参数 | 返回 | 错误码 |
-|---|---|---|---|---|
-| 12 | `get_app_info` | — | `{ version, platform }` | — |
-| 13 | `clear_cache` | — | `{ ok, freedBytes }` | `INTERNAL_ERROR`（安装进行中） |
-| 14 | `append_history_log` | `day: string, lines: string[]` | `{ ok }` | `INTERNAL_ERROR` |
-| 15 | `open_log_dir` | — | `{ ok }` | `INTERNAL_ERROR` |
-| 16 | `get_web_sites` | — | `{ defaultSite, sites: WebSiteInfo[] }` | `WEB_SITES_INVALID`（内嵌配置无效，启动期已 panic） |
-| 17 | `mount_web_chat` | `siteId?: string, x, y, width, height: number` | `{ ok, existed, siteId, url }` | `WEB_CHAT_BOUNDS_INVALID` / `WEB_SITES_INVALID` / `INTERNAL_ERROR` |
-| 18 | `set_web_chat_bounds` | `x, y, width, height: number` | `{ ok, mounted }` | `WEB_CHAT_BOUNDS_INVALID` / `INTERNAL_ERROR` |
-| 19 | `set_web_chat_visible` | `visible: boolean` | `{ ok, mounted, visible?: boolean }` | `INTERNAL_ERROR` |
-| 20 | `send_web_prompt` | `text: string` | `{ ok, mode: "direct"\|"file", chars, parts?, file? }` | `INTERNAL_ERROR`（子 Webview 未创建） |
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `get_toolchain_status` | `id: string` | `ToolchainStatus { id, state, version?, installPath?, error? }` |
+| `install_toolchain` | `id: string` | `{ accepted: boolean }` |
+| `cancel_toolchain_install` | `id: string` | `{ ok }` |
+| `uninstall_toolchain` | `id: string` | `{ ok }` |
+| `get_qt_env` / `save_qt_env` | 无 / `{ path }` | `{ path, valid, version? }` |
+| `get_ext_envs` / `save_ext_env` | 无 / `{ lib, path }` | `EnvEntry[]` |
+| `install_missing_env` | `libName: string` | `{ ok, include?, lib? }`，进度走 `env://install-progress` |
+| `pick_model_file` | `libName: string` | `{ path }` |
+| `adb_check` | 无 | `{ adb, devices[] }` |
+| `adb_install` | `path: string` | `{ ok }`，日志走 `adb://install-log` |
+| `apk_ready` | 无 | `{ ready, reason? }` |
 
-`get_web_sites` 只返回站点元信息（`id` / `name` / `category` / `description` / `url` / `hosts`），不暴露 DOM 选择器。`mount_web_chat` 省略 `siteId` 时使用 `adapters.json` 的 `defaultSite`：首次用 `Window::add_child` 创建子 Webview；已存在且当前域名属于目标站点时只更新矩形并显示，跨站点则导航。矩形小于 240×200 或坐标非法返回 `WEB_CHAT_BOUNDS_INVALID`。`set_web_chat_bounds` 只更新矩形、不改变显隐，未创建时返回 `{ ok: true, mounted: false }`。
+### 2.6 发布、更新、自举
 
----
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `get_publish_config` / `save_publish_config` | 无 / 配置对象 | 配置 |
+| `publish_release` | `{ provider, repo, tag, files[] }` | `{ url }`，日志 `publish://log` |
+| `get_bootstrap_config` / `save_bootstrap_config` | 无 / `{ sourceRoot }` | 配置 |
+| `bootstrap_apply_patches` | `{ patches[] }` | `{ applied[], backupDir }` |
+| `bootstrap_rollback` | `{ backupDir }` | `{ ok }` |
+| `bootstrap_read_files` | `{ sourceRoot, paths[] }` | `{ files[] }` |
+| `bootstrap_ask_ai` | `{ prompt, files }` | `{ patchText }` |
+| `package_self` | `root?: string` | `{ ok, artifacts[] }`，日志 `package://log` |
+| `apply_bootstrap_update` | `{ exePath }` | `{ ok }` |
 
-## 2. 事件清单（9 个）
+### 2.7 应用与图标
 
-### 2.1 工具链事件
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `get_app_info` | 无 | `{ version, platform }` |
+| `set_app_runtime_icon` | `mode: "kid"\|"main"` | `{ ok }` |
+| `clear_cache` | 无 | `{ ok, freedBytes }`（只清 cache，不动工具链） |
+| `get_storage_usage` | 无 | `{ root, cacheBytes, toolchainBytes }` |
+| `open_log_dir` | 无 | `{ ok }` |
+| `append_history_log` | `{ line }` | `{ ok }` |
+| `pick_app_icon` | `root` | `{ icoPath, sizes[] } \| null` |
+| `pick_app_splash` | `root` | `{ pngPath } \| null` |
+| `open_url` | `url` | `{ ok }`（仅 http/https） |
+| `analyze_exe` | `path` | PE 分析结果 |
+| `fetch_url_text` | `url` | `{ title, text }` |
 
-| 事件 | 触发 | payload |
-|---|---|---|
-| `toolchain://progress` | 下载/校验/解压/挂载各阶段、下载分块 | `{ id, stage, percent?, downloadedBytes?, totalBytes?, message? }` |
-| `toolchain://done` | 安装结束（成功/取消/失败） | `{ id, ok, state: "ready"\|"missing"\|"error", error? }` |
+完整 120 个命令的清单见 [03-后端模块与关键代码 §2](03-后端模块与关键代码.md#2-命令层一览)。
 
-`stage` 取值：`downloading`、`verifying`、`extracting`、`validating`、`moving`。
+## 3. 事件契约
 
-### 2.2 构建事件
+### 3.1 构建与工具链
 
-| 事件 | 触发 | payload |
-|---|---|---|
-| `build://progress` | 阶段切换 | `{ buildId, stage, message }` |
-| `build://log` | 编译 stdout/stderr 每一行 | `{ buildId, stream: "stdout"\|"stderr", line, ts }` |
-| `build://done` | 构建结束 | 成功：`{ buildId, ok:true, outputPath, exitCode, durationMs }`；失败：`{ buildId, ok:false, exitCode, error, durationMs }`；异常：额外带 `code`（如 `BUILD_CANCELED` / `BUILD_TIMEOUT` / `PROJECT_NO_SOURCE`） |
+| 事件 | payload | 频率/备注 |
+| --- | --- | --- |
+| `build://log` | `{ buildId, stream: "stdout"\|"stderr", line, ts }` | 100ms 或 20 行合并 |
+| `build://progress` | `{ buildId, stage, message? }` | stage 见下 |
+| `build://done` | `BuildDone` | 每个 buildId 恰好一次 |
+| `toolchain://progress` | `{ id, stage, percent?, message?, downloadedBytes?, totalBytes? }` | 下载/解压进度 |
+| `toolchain://done` | `{ id, ok, state, error? }` | 每任务一次 |
 
-`stage` 取值：`validating`、`checking_toolchain`、`installing_toolchain`、`compiling`、`collecting`。
+`stage` 取值：`validating`、`checking_toolchain`、`installing_toolchain`、`compiling`、`collecting`、`done`、`failed`。
 
-> 成功时 `BuildDone` 结构本身没有 `code` 字段；只有 `start_build` 的异常分支手动注入 `code`。前端 `BuildDone.code` 为可选。
-
-### 2.3 剪贴板事件
-
-| 事件 | 触发 | payload |
-|---|---|---|
-| `clipboard://code` | 后端轮询检测到 C++ 代码且与上次不同 | `{ code, bytes, source: "clipboard" }` |
-
-### 2.4 网页桥接事件（来自 `web-chat` 子 Webview）
-
-| 事件 | 触发 | payload |
-|---|---|---|
-| `web-ai-code` | 输出静默且括号配平后提取到新代码 | `{ code, bytes, source: "webview", afterPrompt, seq?, ts }` |
-| `web-ai-status` | 桥接生命周期/发送诊断 | `{ stage, message?, ts, seq? }` |
-| `web-ai-user-prompt` | 用户在网页主输入框手动提问 | `{ text, ts, seq? }` |
-
-`web-ai-status.stage` 常见值：`boot`、`ready`、`user-prompt`、`captured`、`login-ok`、`login-required`、`filled`、`fill-mismatch`、`click-send`、`press-enter`、`sent`、`send-failed`、`input-missing`、`waiting-input`、`generation-done`。
-
----
-
-## 3. 错误码全集
-
-### 3.1 `error.rs` 内置（13）
-
-| code | 触发场景 |
-|---|---|
-| `PROJECT_NOT_FOUND` | 项目目录不存在 |
-| `PROJECT_NO_SOURCE` | `src/` 下没有 `.cpp/.cc/.cxx` |
-| `PROJECT_PATH_INVALID` | 路径非法/越界/输出目录不在项目内/目录不存在 |
-| `TOOLCHAIN_MANIFEST_INVALID` | 清单解析失败或校验不通过 |
-| `TOOLCHAIN_DOWNLOAD_FAILED` | 网络错误、HTTP 非 2xx、30s 无数据、写盘失败 |
-| `TOOLCHAIN_CHECKSUM_MISMATCH` | SHA-256 与清单不一致（文件已删除） |
-| `TOOLCHAIN_EXTRACT_FAILED` | 7z 解压、目录提升、rename 挂载失败 |
-| `TOOLCHAIN_REQUIRED_FILE_MISSING` | `requiredFiles` 缺失，或 `gpp_path` 时工具链未 Ready |
-| `BUILD_SPAWN_FAILED` | `g++.exe` / 产物 exe 启动失败 |
-| `BUILD_TIMEOUT` | 编译超过 300s |
-| `BUILD_CANCELED` | 用户取消（安装或构建） |
-| `BUILD_NO_OUTPUT` | 预留，当前未调用 |
-| `INTERNAL_ERROR` | 兜底内部错误（也用于类型不支持、buildId 冲突、子 Webview 未创建等） |
-
-### 3.2 命令/模块内联（7）
-
-| code | 场景 |
-|---|---|
-| `WRITE_CODE_INVALID` | 代码为空 / 超过 1MiB |
-| `WRITE_CODE_FAILED` | 创建 src、备份、写入失败 |
-| `SAVE_INPUT_INVALID` | 另存为的源产物不存在 |
-| `SAVE_FAILED` | 复制到目标失败 |
-| `PROBE_INVALID` | 探针路径不是文件 / 不是 `.exe` |
-| `WEB_CHAT_BOUNDS_INVALID` | 子 Webview 矩形小于 240×200 或坐标非法 |
-| `WEB_SITES_INVALID` | 内嵌 `adapters.json` 解析/校验失败，或传入未知站点 id |
-
-### 3.3 前端使用方式
+`BuildDone` 关键字段：
 
 ```ts
-const x = e as AppErrorPayload;
-if (x && x.message) return x.message;   // 展示 message
+{
+  buildId: string; ok: boolean;
+  outputPath?: string; exitCode?: number;
+  code?: string;            // BUILD_CANCELED / BUILD_TIMEOUT / PROJECT_NO_SOURCE ...
+  error?: string;           // 失败时为完整 stderr 摘要
+  durationMs: number; gui?: boolean;
+  terminalReason?: "exit" | "cancelled";
+  auditDir?: string;
+}
 ```
 
-构建终态**不匹配错误文案**，只看 `build://done.code`（`BUILD_CANCELED`）与 `ok`。
+### 3.2 网页 AI（桥接 → 主界面）
 
----
+| 事件 | payload | 用途 |
+| --- | --- | --- |
+| `web-ai-status` | `{ stage, message?, ts, seq? }` | `ready` / `sent` / `captured` / `input-missing` / `bridge-missing` / `capture-empty` |
+| `web-ai-code` | `{ code, bytes, source, afterPrompt, seq?, ts }` | 自动抓取的完整代码块 |
+| `web-ai-reply` | `{ text, ts, seq? }` | 完整回复文本；同 seq 为更新 |
+| `web-ai-partial` | `{ code, bytes, seq?, lang?, reason?, ts }` | 流式中断抢救，**绝不可编译** |
+| `web-ai-manual-code` | `{ code, bytes, source, seq?, ts }` | 用户点"复制"，不自动编译 |
+| `web-ai-user-prompt` | `{ text, ts, seq? }` | 用户手动提问，平台同步轮次 |
+| `web-ai-realpaste` | `{ text, x?, y?, seq?, ts? }` | JS 注入失败，请求 OS 级粘贴 |
+| `web-ai-realenter` | `{ seq?, ts? }` | 请求 OS 级回车发送 |
+| `web-ai-reject` | `{ status: "sent"\|"blocked", reason?, ts, seq? }` | 自动打回结果 |
+| `web-ai-brain-reply` | `{ ok, text?, reason? }` | 副脑 RPA 回复 |
+| `web-ai-dom` | `{ dom: string }` | 精简 DOM，自愈用 |
 
-## 4. 字段命名规则
+**过滤规则（前端必须遵守）**：
 
-| 位置 | 规则 | 示例 |
-|---|---|---|
-| Rust struct → JSON | 显式 `#[serde(rename_all = "camelCase")]` | `installPath`、`buildId`、`outputPath`、`durationMs` |
-| 例外 | `ValidateResult` 未加 rename | 返回 `entry_files`，前端也按 `entry_files` 读取 |
-| `InstalledDb`（仅内部） | 保持 snake_case | `install_dir`、`installed_at`，不经 IPC |
-| 命令参数 | Tauri 自动 camelCase 映射 | 前端传 `outputDir` 对应 Rust `output_dir` |
-| 事件 payload | `emit_toolchain` 注入 `id`；`emit_build` 注入 `buildId` | 前端按 ID 过滤 |
+1. `afterPrompt === true` 且 `seq === 当前 seq` 才接受自动代码。
+2. `web-ai-reply` 同 `seq` 视为全文更新，覆盖而非追加。
+3. `web-ai-partial` 只存入 `partialAnchor`，不进入 `applyCode`。
+4. 缺失 `seq` 的代码只接受手动复制通道。
 
-> 历史教训：`ToolchainStatus` 曾漏加 camelCase，导致前端 `installPath` 永远为空；新增跨 IPC 结构体时必须检查 rename 属性。
+### 3.3 开发者模式（Rust → 前端）
 
----
+| 事件 | payload | 说明 |
+| --- | --- | --- |
+| `dev-stream` | `{ text }` | SSE token 增量 |
+| `dev-fallback` | `{ label? }` | 主通道失败，已切备用 |
+| `dev-warn` | `{ text }` | 断流/重试等黄色警告 |
 
-## 5. 时序图
+### 3.4 环境、发布与系统
 
-### 5.1 首次构建自动安装工具链
+| 事件 | payload |
+| --- | --- |
+| `missing_env_detected` | `{ libName, sizeMB?, source?, sourceUrl?, kind?: "lib"\|"model", message?, degradable?, buildId? }` |
+| `env://install-progress` | `{ libName, percent?, downloadedBytes?, totalBytes?, stage?, message?, failed? }` |
+| `adb://install-log` | `{ stream, line }` |
+| `publish://log` | `{ line }` |
+| `package://log` | `{ stream: "info"\|"stdout"\|"stderr", line, ts }` |
+| `tray-toast` | `{ text, level? }` |
 
-```
-前端 toolchain.install / build.start
-  │
-  ├─ invoke install_toolchain { id } ─────────────► 注册取消标志，spawn 安装任务
-  │                                                  │
-  │  ◄── toolchain://progress {downloading,...} ─────┤ 下载（可取消）
-  │  ◄── toolchain://progress {verifying,60} ────────┤ SHA-256
-  │  ◄── toolchain://progress {extracting,70} ───────┤ 7z + 目录提升
-  │  ◄── toolchain://progress {validating,85} ───────┤ requiredFiles
-  │  ◄── toolchain://progress {moving,95} ───────────┤ rename + installed.json
-  │  ◄── toolchain://done {ok:true,state:"ready"} ───┤
-  │                                                  ▼ 从 installs 表移除
-  └─ 前端 toolchain store 更新 chip；build 流水线继续
-```
+### 3.5 事件时序
 
-### 5.2 手动构建
+```text
+构建：
+  build://progress(compiling)
+  build://log × N          （批量，可能乱序于 progress）
+  build://done             （终态，必达）
 
-```
-ConsolePanel「开始构建」
-  → build.start(root)
-      buildId = randomUUID()（先写入 state）
-      invoke start_build { root, type:"cpp17", buildId }
-          ├─ 校验 root/outputDir/buildId
-          ├─ builds.insert(buildId, cancel)
-          └─ spawn Cpp17Builder::run
-  ◄─ build://progress {stage}
-  ◄─ build://log {stream,line,ts}   （多行）
-  ◄─ build://done {ok/outputPath/...}
-  → build.stage = done
-  → ConsolePanel watch → runtime.probe(outputPath)
-```
+网页抓码：
+  web-ai-status(sent, seq=3)
+  web-ai-reply(seq=3, 流式全文更新)
+  web-ai-code(afterPrompt=true, seq=3)
+  → agent.applyCode → ingest.apply → build.start
 
-### 5.3 自动托管一轮
-
-```
-网页用户提问
-  ◄─ web-ai-user-prompt {text, seq}
-  agent.begin → mode=auto, phase=waiting
-网页输出结束
-  ◄─ web-ai-code {code, afterPrompt:true, seq}
-  agent.onCode → ingest.apply
-      → write_code → start_build
-  ◄─ build://... → build.stage=done
-  agent.onBuildStage → runtime.probe
-      ├─ 通过 → finishSuccess
-      └─ 失败 → beginCooldown(15~30s)
-            → send_web_prompt(报错 + CODE_CONSTRAINTS)
-            → 网页重写 → 下一轮 web-ai-code
+自动打回：
+  web-ai-reject(sent, seq=4)
+  web-ai-status(sent, seq=4)
+  web-ai-code(seq=4, ...)
 ```
 
-### 5.4 子 Webview 挂载 / 更新矩形 / 显隐
+## 4. 错误模型
 
-```
-RightPanel.onMounted
-  → webchat.bindHost(#webview-container)   （ResizeObserver）
-  → webchat.attach()
-      → rect()：getBoundingClientRect → CSS 逻辑像素
-      → invoke mount_web_chat {siteId, x, y, width, height}
-          Rust：首次 Window::add_child（注入站点预置 + 桥接脚本）
-                已存在：同站点只更新矩形 + show；跨站点 navigate
-  → 400ms 后补一次 set_web_chat_bounds
+### 4.1 结构
 
-右栏尺寸变化（窗口缩放 / 分栏拖动）
-  → scheduleBounds(120ms) → invoke set_web_chat_bounds {x,y,w,h}
-      Rust：LogicalPosition / LogicalSize 更新矩形（不改显隐）
-
-打开「切换模型」弹窗
-  → webchat.setOverlay(true) → invoke set_web_chat_visible {visible:false}
-关闭弹窗
-  → webchat.setOverlay(false) → invoke set_web_chat_visible {visible:true}
-
-离开工作台（进入设置页）
-  → webchat.detach() → set_web_chat_visible {visible:false}（页面状态保留）
+```json
+{ "code": "MISSING_QT_ENV", "message": "未配置 Qt 环境", "detail": "请先在设置中选择 Qt 的 bin 目录" }
 ```
 
----
+- `code`：稳定字符串，前端用它分支（**不要匹配 message**）。
+- `message`：面向用户的大白话。
+- `detail`：诊断细节，仅在"查看详情"展开，可能含路径，不含 Token。
 
-## 6. 契约维护清单
+### 4.2 前端处理规范
 
-新增命令时：
+```ts
+try {
+  await invoke("start_build", { root, type, buildId });
+} catch (e) {
+  const code = (e as any)?.code;
+  if (code === "BUILD_CANCELED") return;       // 取消不算错误
+  toast.error((e as any)?.message ?? "构建启动失败");
+}
+```
 
-1. `commands/*.rs` 写 `#[tauri::command]`；
-2. `lib.rs` 的 `generate_handler!` 注册；
-3. `api/invoke.ts` 增加封装与返回类型；
-4. 跨 IPC 结构体检查 `#[serde(rename_all = "camelCase")]`；
-5. 文档本表同步更新。
+- 可恢复错误（`MISSING_QT_ENV`、`MISSING_EXT_ENV`）应弹配置向导，而不是 toast。
+- `BUILD_CANCELED` 是正常终态，不弹错误。
+- 副脑相关命令多数"永不抛错"，通过 `usedBrain=false`/`ok=false` 表达失败。
 
-新增事件时：
+### 4.3 错误码分类
 
-1. 后端用 `events::emit_*` 或 `app.emit`；
-2. `api/events.ts` 增加 `onXxx` 与 payload 类型；
-3. 在对应 store 的 `bind()` 中注册并做幂等守卫；
-4. 文档本表同步更新。
+见 [03 §14](03-后端模块与关键代码.md#14-错误码)。联调时优先按前缀判断域：
+
+`PROJECT_*` / `WRITE_*` / `BUILD_*` / `TOOLCHAIN_*` / `BRAIN_*` / `API_FALLBACK_*` / `SKILL_*` / `PUBLISH_*` / `UPDATE_*` / `DEP_*` / `ENV_*` / `ADB_*` / `WEB_*` / `PROBE_*` / `ARTIFACT_*`。
+
+## 5. 并发与幂等
+
+| 场景 | 契约 |
+| --- | --- |
+| 重复 `install_toolchain` | 返回 `{ accepted: false }`，不报错 |
+| 重复 `start_build` 同 buildId | 后端拒绝（ID 冲突） |
+| 重复 `package_self` | `PACKAGE_BUSY` |
+| `ingest.apply` 并发 | 前端 `applying` 互斥，后到请求排队 |
+| 取消后事件 | 仍会收到 `build://done`，`code=BUILD_CANCELED` |
+| 网页未挂载 | `send_web_prompt` 抛内部错误，前端应先 `mount` |
+
+## 6. 兼容性规则
+
+1. **只增不改**：事件 payload 新增字段可随意，删改字段必须同步升版本并更新 `events.ts`。
+2. **命令参数新增用 `Option<T>`**，保证旧前端调用不炸。
+3. **错误码不复用**：语义变化必须换新 code。
+4. **事件名不复用**：新语义用新事件，避免旧监听器误处理。
+5. **`BuildDone` 是唯一终态**：不得用 `build://log` 推断成功/失败。
+6. **网页事件必须带 `seq`**（除 `dom`/`status` 的早期阶段）；新增抓码通道必须遵守 same-seq 覆盖规则。
