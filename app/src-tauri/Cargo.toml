@@ -33,6 +33,7 @@ rsa = { version = "0.9", features = ["sha2", "pem"] }
 sha2 = "0.10"
 hex = "0.4"
 dirs = "6"
+log = "0.4"
 uuid = { version = "1", features = ["v4"] }
 sevenz-rust = "0.6"
 walkdir = "2"

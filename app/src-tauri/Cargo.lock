@@ -5257,6 +5257,7 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "log",
  "md-5",
  "pelite",
  "regex",
