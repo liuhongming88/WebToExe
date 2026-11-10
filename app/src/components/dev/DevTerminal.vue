@@ -82,6 +82,8 @@ const outEl = ref<HTMLElement | null>(null);
 const configOpen = ref(false);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+/** 头部 ⋯ 三点气泡：收纳外部抓取等终端操作（外脑网关已并入极客保险箱，不再放这里） */
+const headMenuOpen = ref(false);
 /** Scrapling 外部引擎手动接管：按钮 Loading 状态 */
 const scraplingBusy = ref(false);
 
@@ -163,6 +165,12 @@ function clearTerminal() {
   dev.clear();
 }
 
+/** 头部 ⋯ 气泡里的外部抓取：先关菜单再触发（抓取进度走 toast + 按钮 spinner） */
+function headScrapling() {
+  headMenuOpen.value = false;
+  void manualScraplingTakeover();
+}
+
 /** 点技能胶囊时：先刷新一次技能列表（让内置升级 / 外部安装立即生效），再展开下拉 */
 async function toggleSkillOpen() {
   // 已经打开就直接关（避免多余 IPC）
@@ -212,6 +220,7 @@ function onKeydown(e: KeyboardEvent) {
 function onDocClick() {
   menuOpen.value = false;
   skillOpen.value = false;
+  headMenuOpen.value = false;
 }
 
 onMounted(() => {
@@ -232,18 +241,25 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       <span class="path" :title="project.root || '尚未创建项目目录'">
         {{ projectPathLabel }}
       </span>
-      <button class="cfg" :class="{ open: configOpen }" @click="configOpen = !configOpen">
-        ⚙ 外脑网关
-      </button>
+      <!-- 头部 ⋯ 三点气泡：外脑网关已并入极客保险箱，这里只收终端操作（外部抓取） -->
       <button
-        class="cfg scrapling-btn"
-        :class="{ busy: scraplingBusy }"
+        class="dots-btn"
+        :class="{ open: headMenuOpen, busy: scraplingBusy }"
         :disabled="scraplingBusy"
-        :title="scraplingBusy ? 'Scrapling 正在抓取…' : '手动呼叫 Scrapling 外部抓取引擎（本地 127.0.0.1:8888）'"
-        @click="manualScraplingTakeover"
+        title="更多操作"
+        aria-label="更多操作"
+        @click.stop="headMenuOpen = !headMenuOpen"
       >
-        <span v-if="scraplingBusy" class="spinner" />🕷️ 外部引擎抓取
+        <span v-if="scraplingBusy" class="spinner" />
+        <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" />
+        </svg>
       </button>
+      <div v-if="headMenuOpen" class="pop head-pop" @click.stop>
+        <button class="pop-item" :disabled="scraplingBusy" @click="headScrapling">
+          🕷️ 外部引擎抓取{{ scraplingBusy ? "（抓取中…）" : "" }}
+        </button>
+      </div>
     </div>
 
     <!-- 外脑网关配置：OpenAI 兼容 /chat/completions；DSH 本地网关直接填 127.0.0.1 -->
@@ -373,25 +389,21 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   flex: 1; min-width: 0; max-width: 260px; font-size: 11px; color: #6e7d91;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.cfg {
-  flex-shrink: 0; padding: 4px 10px; border-radius: 6px; cursor: pointer;
-  border: 1px solid #263043; background: #131a26; color: #8ab4f8; font-size: 11.5px;
-  font-family: inherit;
+/* 头部 ⋯ 三点气泡按钮：替代原「外脑网关 / 外部抓取」两个文字按钮 */
+.dots-btn {
+  flex-shrink: 0; width: 30px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid #263043; border-radius: 8px; cursor: pointer;
+  background: #131a26; color: #8ab4f8;
 }
-.cfg:hover, .cfg.open { border-color: #4d8dff; color: #4d8dff; }
-/* 🕷️ Scrapling 外部引擎接管按钮：与网关按钮并排，绿色系区分 */
-.scrapling-btn {
-  border-color: #1f4d3a; color: #4ade80;
+.dots-btn:hover, .dots-btn.open { border-color: #4d8dff; color: #4d8dff; }
+.dots-btn.busy { cursor: wait; }
+.dots-btn .spinner {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid rgba(138, 180, 248, 0.3); border-top-color: #8ab4f8;
+  animation: dots-spin 0.8s linear infinite;
 }
-.scrapling-btn:hover { border-color: #4ade80; color: #4ade80; }
-.scrapling-btn:disabled { opacity: 0.6; cursor: wait; }
-.scrapling-btn .spinner {
-  display: inline-block; width: 10px; height: 10px; margin-right: 5px;
-  border: 2px solid rgba(74, 222, 128, 0.3); border-top-color: #4ade80;
-  border-radius: 50%; vertical-align: -1px;
-  animation: scrapling-spin 0.8s linear infinite;
-}
-@keyframes scrapling-spin { to { transform: rotate(360deg); } }
+@keyframes dots-spin { to { transform: rotate(360deg); } }
 
 .dev-cfg {
   display: flex; gap: 8px; align-items: center;
@@ -588,6 +600,8 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 .pop.skill-pop { left: 40px; min-width: 240px; max-height: 300px; overflow-y: auto; }
+/* 头部 ⋯ 气泡：从 dev-head 向下弹出，右对齐（覆盖 .pop 默认的向上/左对齐） */
+.pop.head-pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 12px; min-width: 180px; z-index: 95; }
 .pop-head { padding: 6px 10px 8px; font-size: 11px; color: #6e7d91; }
 .pop-item {
   text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
