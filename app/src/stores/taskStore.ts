@@ -1,0 +1,144 @@
+// V6.0 主脑架构 · 多任务状态容器（Task Store）
+//
+// 与 agentStore（项目经理 / 执行引擎，仍保留）分工：
+//   taskStore → 多任务并行骨架：每个任务一个 Tab，独立日志流 / 状态 / 代码
+//   agentStore → 现有执行引擎（需求分析、编译、修复闭环）不动
+//
+// 事件通道（与后端 orchestrator.rs 严格对齐）：
+//   orchestrator://log          后端主脑日志流（含 JSON 动作 write_file / compile）
+//   orchestrator://code_updated 代码落盘 / 打补丁后推送
+//   orchestrator://done         完成 / 报错
+import { defineStore } from 'pinia';
+import { listen } from '@tauri-apps/api/event';
+import { api } from '../api/invoke';
+
+export interface TaskLog {
+  type: 'info' | 'action' | 'error' | 'success';
+  role?: string; // 如：架构师、专家
+  message: string;
+  timestamp: number;
+  /** 主脑 action 携带的插件 id（如 provider-trae），AgentLog 渲染为小徽章 */
+  pluginId?: string;
+}
+
+export interface TaskContext {
+  id: string;
+  name: string;
+  status: 'idle' | 'thinking' | 'coding' | 'compiling' | 'error' | 'success';
+  logs: TaskLog[];
+  currentCode: string;
+  outputPath?: string;
+}
+
+export const useTaskStore = defineStore('task', {
+  state: () => ({
+    tasks: {} as Record<string, TaskContext>,
+    activeTaskId: '',
+    isBound: false,
+  }),
+
+  getters: {
+    activeTask(state): TaskContext | null {
+      return state.tasks[state.activeTaskId] || null;
+    },
+    taskList(state): TaskContext[] {
+      return Object.values(state.tasks);
+    },
+  },
+
+  actions: {
+    // 1. 创建新任务（新开 Tab）
+    createTask(name: string) {
+      const id = crypto.randomUUID();
+      this.tasks[id] = {
+        id,
+        name,
+        status: 'idle',
+        logs: [],
+        currentCode: '',
+      };
+      this.activeTaskId = id;
+      return id;
+    },
+
+    // 2. 切换 Tab
+    switchTask(id: string) {
+      this.activeTaskId = id;
+    },
+
+    // 3. 启动主脑循环（调用后端 orchestrator_start）
+    async startOrchestrator(prompt: string, projectRoot: string) {
+      if (!this.activeTaskId) return;
+      const task = this.tasks[this.activeTaskId];
+
+      task.logs = [];
+      task.status = 'thinking';
+      this.pushLog('info', `用户需求：${prompt}`);
+
+      if (!this.isBound) {
+        this.bindBackendEvents();
+        this.isBound = true;
+      }
+
+      try {
+        await api.orchestratorStart(task.id, prompt, projectRoot);
+      } catch (e) {
+        task.status = 'error';
+        this.pushLog('error', `启动失败: ${e}`);
+      }
+    },
+
+    // 4. 接收后端的流式推流
+    bindBackendEvents() {
+      // 监听日志（包含主脑的 JSON 动作）
+      listen('orchestrator://log', (event: any) => {
+        const { taskId, role, action, message, pluginId } = event.payload;
+        const task = this.tasks[taskId];
+        if (!task) return; // 忽略不属于当前任务的事件
+
+        // 根据主脑的动作，更新状态；action 携带 pluginId 时随日志带上，UI 渲染为调度徽章
+        if (action === 'write_file') {
+          task.status = 'coding';
+          task.logs.push({ type: 'action', role, pluginId, message: `正在生成文件...`, timestamp: Date.now() });
+        } else if (action === 'compile') {
+          task.status = 'compiling';
+          task.logs.push({ type: 'action', role, pluginId, message: `正在调用编译器...`, timestamp: Date.now() });
+        } else if (action === 'llm_call') {
+          // 模型/插件调用：主脑换脑子（换插件）时最直观的展示点
+          task.status = 'thinking';
+          task.logs.push({ type: 'action', role, pluginId, message: message || `正在调用模型...`, timestamp: Date.now() });
+        }
+      });
+
+      // 监听代码更新（落盘或打补丁后）
+      listen('orchestrator://code_updated', (event: any) => {
+        const { taskId, content } = event.payload;
+        if (this.tasks[taskId]) {
+          this.tasks[taskId].currentCode = content;
+        }
+      });
+
+      // 监听完成或报错
+      listen('orchestrator://done', (event: any) => {
+        const { taskId, success, outputPath, error } = event.payload;
+        const task = this.tasks[taskId];
+        if (!task) return;
+
+        task.status = success ? 'success' : 'error';
+        if (success) {
+          task.outputPath = outputPath;
+          this.pushLog('success', `✅ 编译成功，产物已生成！`, taskId);
+        } else {
+          this.pushLog('error', `❌ 运行失败：${error}`, taskId);
+        }
+      });
+    },
+
+    pushLog(type: TaskLog['type'], message: string, targetTaskId?: string) {
+      const id = targetTaskId || this.activeTaskId;
+      if (this.tasks[id]) {
+        this.tasks[id].logs.push({ type, message, timestamp: Date.now() });
+      }
+    },
+  },
+});

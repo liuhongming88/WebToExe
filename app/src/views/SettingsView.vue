@@ -18,6 +18,7 @@ import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
+import PluginManager from "../components/PluginManager.vue";
 
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
@@ -934,6 +935,11 @@ async function clearCache() {
         toolchains/ 占用：{{ sizeText(usage?.toolchainBytes) }}
         <span class="help" title="这是用于编译 C++ 的 MinGW 本地环境，请勿随意卸载，否则下次编译需重新下载。">[?]</span>
       </p>
+    </section>
+
+    <section>
+      <h2>🧩 插件与扩展中心</h2>
+      <PluginManager />
     </section>
 
     <section>

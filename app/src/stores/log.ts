@@ -36,6 +36,8 @@ export interface LogEntry {
   level: LogLevel;
   /** 折叠面板完整内容（初版代码 / 审查意见等），设置后日志行渲染为可展开面板 */
   detail?: string;
+  /** 主脑 action 携带的插件 id（来自插件调度事件），日志行渲染为小徽章 */
+  pluginId?: string;
 }
 
 let seq = 0;
@@ -78,9 +80,17 @@ export const useLogStore = defineStore("log", {
     entries: [] as LogEntry[],
   }),
   actions: {
-    push(tag: LogTag, text: string, level: LogLevel = "info", detail?: string) {
+    push(tag: LogTag, text: string, level: LogLevel = "info", detail?: string, pluginId?: string) {
       const time = stamp();
-      this.entries.push({ id: ++seq, time, tag, text, level, ...(detail ? { detail } : {}) });
+      this.entries.push({
+        id: ++seq,
+        time,
+        tag,
+        text,
+        level,
+        ...(detail ? { detail } : {}),
+        ...(pluginId ? { pluginId } : {}),
+      });
       if (this.entries.length > MAX_ENTRIES) {
         this.entries.splice(0, this.entries.length - MAX_ENTRIES);
       }

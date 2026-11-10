@@ -73,7 +73,13 @@ export const useRuntimeStore = defineStore("runtime", {
       return MOJIBAKE.test(text) || (text.length >= 40 && controlRatio(text) > 0.05);
     },
 
-    async probe(path: string, timeoutMs = 3000, input?: string, gui = false): Promise<ProbeReport> {
+    async probe(
+      path: string,
+      timeoutMs = 3000,
+      input?: string,
+      gui = false,
+      launcher = false,
+    ): Promise<ProbeReport> {
       const log = useLogStore();
       this.probing = true;
       // 面板里输入的字面量 \n 也按换行处理；只有空白时交回后端默认回车
@@ -81,7 +87,7 @@ export const useRuntimeStore = defineStore("runtime", {
       const seq = raw.trim() ? raw : undefined;
       log.push("BUILD", `🧪 运行探针：启动 exe（${Math.round(timeoutMs / 1000)} 秒超时）…`);
       try {
-        const r = await api.runExeProbe(path, timeoutMs, seq, gui);
+        const r = await api.runExeProbe(path, timeoutMs, seq, gui, launcher);
         const out = `${r.stdout}${r.stderr}`;
         const tail = out.trim().slice(-800);
         const base = {
@@ -134,7 +140,12 @@ export const useRuntimeStore = defineStore("runtime", {
             ...base,
           };
         }
-        // 秒退瞒报：退出码 0 但运行不足 0.5 秒且完全没有输出，不能算成功
+        // 秒退瞒报：退出码 0 但运行不足 0.5 秒且完全没有输出，不能算成功。
+        // 例外：H5 套壳的 exe 是「启动器」—— 释放页面后交给浏览器，自己立刻退出是设计行为。
+        if (r.instantExit && launcher) {
+          log.push("BUILD", "✅ 启动器已唤起浏览器（页面已投递，启动器按设计退出）", "ok");
+          return { ok: true, reason: "启动器已唤起浏览器打开页面", ...base };
+        }
         if (r.instantExit) {
           log.push("BUILD", "❌ [PROBE] 异常秒退（可能缺少主循环）", "err");
           return {

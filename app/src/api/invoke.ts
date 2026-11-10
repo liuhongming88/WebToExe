@@ -515,6 +515,42 @@ export interface ProjectMeta {
   compileReady: boolean;
 }
 
+// ================= 插件系统（万物皆可插件 · docs/plugin-contract.md） =================
+
+/** 插件类型：决定宿主如何调度与暴露该插件（契约 §2.1） */
+export type PluginType = "provider" | "toolchain" | "skill" | "linter";
+
+/** 插件运行状态（契约 §3.2） */
+export type PluginStatus =
+  | "installed"
+  | "running"
+  | "ready"
+  | "idle"
+  | "busy"
+  | "load_failed"
+  | "crashed"
+  | "disabled";
+
+/** 入口运行时（契约 §2.1） */
+export type PluginRuntime = "node" | "deno" | "bun" | "exe" | "none";
+
+/** 插件清单项（契约 §3.3 + manifest.author 供 UI 展示） */
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  type: PluginType;
+  runtime: PluginRuntime;
+  status: PluginStatus;
+  enabled: boolean;
+  methods: string[];
+  /** 毫秒时间戳 */
+  installedAt: number;
+  description: string;
+  /** 插件作者（来自 manifest.author，UI 展示用） */
+  author: string;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */
@@ -579,6 +615,15 @@ export const api = {
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
   installSkillFromGitee: (owner: string, repo: string) =>
     invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),
+  // ---------- 插件系统（docs/plugin-contract.md §3.1） ----------
+  /** 枚举已安装插件清单 */
+  getPlugins: () => invoke<PluginInfo[]>("get_plugins"),
+  /** 安装/更新插件（zip 包）；allowOverwrite 允许同名覆盖升级 */
+  installPluginZip: (archivePath: string, allowOverwrite = true) =>
+    invoke<PluginInfo>("install_plugin_zip", { archivePath, allowOverwrite }),
+  /** 切换插件启用/禁用（契约状态机，后端命令待实现） */
+  togglePlugin: (id: string, enable: boolean) =>
+    invoke<void>("toggle_plugin", { id, enable }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),
@@ -666,7 +711,7 @@ export const api = {
   openLogDir: () => invoke<{ ok: boolean }>("open_log_dir"),
   /** 运行探针：带超时启动 exe，捕获 stdout/stderr，用于运行时错误判定。
    *  deepProbe=true 时 GUI 分支会在 Kill 前抓一次窗口像素（模块四）。 */
-  runExeProbe: (path: string, timeoutMs = 3000, input?: string, deepProbe = false) =>
+  runExeProbe: (path: string, timeoutMs = 3000, input?: string, deepProbe = false, launcher = false) =>
     invoke<{
       exitCode: number | null;
       timedOut: boolean;
@@ -681,7 +726,13 @@ export const api = {
       pid: number;
       /** 模块四 · 深度 GUI 探针抓到的窗口像素；未开启或非 GUI 时为 null */
       pixels?: WindowPixels | null;
-    }>("run_exe_probe", { path, timeoutMs, input: input ?? null, deepProbe: deepProbe || null }),
+    }>("run_exe_probe", {
+      path,
+      timeoutMs,
+      input: input ?? null,
+      deepProbe: deepProbe || null,
+      launcher: launcher || null,
+    }),
   /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */
   captureWindowPixels: (pid: number) => invoke<WindowPixels>("capture_window_pixels", { pid }),
   /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
@@ -860,6 +911,16 @@ export const api = {
   routeIntent: (requirement: string, context?: string) =>
     invoke<IntentResult>("route_intent", { requirement, context: context ?? null }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
+  /** V6.0 主脑入口：登记任务并发射 orchestrator://log 接管事件（taskStore 用） */
+  orchestratorStart: (taskId: string, prompt: string, root: string) =>
+    invoke<{ taskId: string; accepted: boolean }>("orchestrator_start", {
+      taskId,
+      prompt,
+      root,
+    }),
+  /** 取消一个正在运行的主脑任务（置取消标志，后续主脑循环熔断） */
+  orchestratorCancel: (taskId: string) =>
+    invoke<boolean>("orchestrator_cancel", { taskId }),
   /**
    * 切换「运行时」窗口图标（任务栏 / 窗口左上角 / Alt+Tab）：
    * kid=粉色、dev=亮蓝、pro（专业/正常）=深蓝。

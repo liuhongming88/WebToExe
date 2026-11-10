@@ -3278,7 +3278,14 @@ export const useAgentStore = defineStore("agent", {
       const round = this.round;
       // GUI 程序（cpp_gui 技能 / 儿童模式）本来就没有控制台输出，必须把 gui 标志传给探针，
       // 否则窗口程序会被误判为「死循环/卡死」陷入无限回传修复
-      const report = await useRuntimeStore().probe(out, probeMs, undefined, useBuildStore().done?.gui === true);
+      const report = await useRuntimeStore().probe(
+        out,
+        probeMs,
+        undefined,
+        useBuildStore().done?.gui === true,
+        // H5 套壳 exe 是启动器：唤起浏览器后自身立刻退出，不能算「异常秒退」
+        useSkillsStore().language === "html",
+      );
       // 期间用户可能已接管或发送了新需求，旧结果不能覆盖新状态
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
 

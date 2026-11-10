@@ -8,6 +8,7 @@ import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import { useBootstrapStore } from "../../stores/bootstrap";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useSkillsStore } from "../../stores/skills";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -16,6 +17,7 @@ const runtime = useRuntimeStore();
 const toast = useToastStore();
 const bootstrap = useBootstrapStore();
 const devmode = useDevmodeStore();
+const skills = useSkillsStore();
 const list = ref<HTMLElement | null>(null);
 
 /** 🐛 捕获最近报错并交给副大脑修复（仅开发者自举模式可用） */
@@ -117,7 +119,8 @@ watch(
           );
         }
       } else if (d.outputPath) {
-        void runtime.probe(d.outputPath, 3000, undefined, d.gui === true);
+        // H5 套壳 exe 是启动器：唤起浏览器后自身立刻退出，不能算「异常秒退」
+        void runtime.probe(d.outputPath, 3000, undefined, d.gui === true, skills.language === "html");
       }
     } else {
       log.push("BUILD", `❌ 构建失败${d.error ? "：" + d.error : ""}`, "err");
@@ -162,6 +165,7 @@ watch(
           </details>
         </span>
         <span v-else class="txt">{{ e.text }}</span>
+        <span v-if="e.pluginId" class="plugin-badge" :title="`由插件 ${e.pluginId} 调度`">🧩 {{ e.pluginId }}</span>
       </div>
     </div>
 
@@ -199,6 +203,12 @@ watch(
 .tag.test { color: #4fc1ff; }
 .tag.queue { color: #ffa657; }
 .txt { flex: 1; min-width: 0; color: var(--text-main); white-space: pre-wrap; word-break: break-word; }
+/* 主脑 action 携带 pluginId 时的调度徽章：与 tag 同高，靠右独立着色 */
+.plugin-badge {
+  flex-shrink: 0; align-self: center; font-size: 11px; font-weight: 600;
+  padding: 0 7px; border-radius: 10px; line-height: 18px; white-space: nowrap;
+  color: #7cc7ff; background: rgba(86, 182, 194, 0.14); border: 1px solid rgba(86, 182, 194, 0.35);
+}
 /* 辩论折叠面板：▼ 标题行可点击展开完整代码/审查意见 */
 .fold summary { cursor: pointer; list-style: none; }
 .fold summary::-webkit-details-marker { display: none; }

@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Header from "./Header.vue";
+import TabBar from "../TabBar.vue";
+import AgentLog from "../AgentLog.vue";
 import CodePreview from "../code/CodePreview.vue";
 import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
@@ -27,6 +29,7 @@ import { useWebchatStore } from "../../stores/webchat";
 import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
+import { useTaskStore } from "../../stores/taskStore";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -38,6 +41,7 @@ const project = useProjectStore();
 const preview = usePreviewStore();
 const logs = useLogStore();
 const build = useBuildStore();
+const taskStore = useTaskStore();
 const router = useRouter();
 
 // 右栏不能停留在「代码预览 + 日志都关」的死状态：真到这一步就没有任何入口能把它撑开
@@ -144,6 +148,21 @@ function toggleRightCollapse() {
     rightW.value = 0;
     rightCollapsed.value = true;
   }
+}
+
+/** 主脑需求输入框：V6.0 多任务入口，经 taskStore 启动 orchestrator_start */
+const brainInput = ref("");
+async function handleBrainSend() {
+  const text = brainInput.value.trim();
+  if (!text) return;
+  // 没有激活任务时自动建一个（命名取需求前 12 字）
+  if (!taskStore.activeTaskId) {
+    taskStore.createTask(text.slice(0, 12) || "新任务");
+  }
+  // 未选项目目录时用默认工作区，保证后端有根路径可用
+  const rootPath = project.root || "D:/WebUI编译器/demo/default";
+  await taskStore.startOrchestrator(text, rootPath);
+  brainInput.value = "";
 }
 
 /**
@@ -277,6 +296,8 @@ onMounted(() => {
   <div class="layout">
     <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
     <Header v-if="kid.enabled" />
+    <!-- V6.0 多任务 Tab 栏：专业模式常驻，切换主脑任务 -->
+    <TabBar v-if="!kid.enabled && !dev.enabled" />
     <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
       <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }" :style="{ width: railW + 'px' }">
@@ -372,6 +393,19 @@ onMounted(() => {
             </section>
             <div v-show="!kid.enabled && !dev.enabled" class="center-web">
               <RightPanel />
+            </div>
+            <!-- V6.0 主脑面板：任务日志流 + 需求输入栏（多任务骨架，专业模式常驻） -->
+            <div v-show="!kid.enabled && !dev.enabled" class="brain-zone">
+              <AgentLog />
+              <div class="brain-input-bar">
+                <input
+                  v-model="brainInput"
+                  class="brain-input"
+                  placeholder="输入需求，主脑开始调度（Enter 发送）..."
+                  @keyup.enter="handleBrainSend"
+                />
+                <button class="brain-send" @click="handleBrainSend">发送</button>
+              </div>
             </div>
           </section>
         </div>
@@ -559,6 +593,47 @@ onMounted(() => {
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
 .center-web { flex: 1; min-height: 0; min-width: 0; display: flex; }
+/* V6.0 主脑面板：任务日志流 + 需求输入栏，悬浮在中栏底部（网页之上） */
+.brain-zone {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 40;
+  display: flex; flex-direction: column;
+  max-height: 46%; min-height: 120px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: rgba(17, 17, 17, 0.92);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.brain-zone .agent-log { min-height: 0; }
+.brain-input-bar {
+  flex-shrink: 0;
+  display: flex; gap: 8px; align-items: center;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(77, 141, 255, 0.3);
+  background: #17171c;
+}
+.brain-input {
+  flex: 1; min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #0f0f14;
+  color: var(--text-main);
+  font-size: 13px;
+  outline: none;
+}
+.brain-input:focus { border-color: var(--accent); }
+.brain-send {
+  flex-shrink: 0;
+  padding: 8px 18px;
+  border: none; border-radius: 8px;
+  background: var(--accent);
+  color: #fff; font-size: 13px; font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.brain-send:hover { opacity: 0.9; }
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */
