@@ -472,6 +472,27 @@ export interface RustApplyPatchResult {
   failures: RustPatchFailure[];
 }
 
+/** 模块四 · 深度 GUI 探针返回：EnumWindows + PrintWindow + GetDIBits 采样后统计 */
+export interface WindowPixels {
+  /** pid 名下是否找到可见窗口 */
+  found: boolean;
+  width: number;
+  height: number;
+  avgR: number;
+  avgG: number;
+  avgB: number;
+  /** 亮度标准差（0 = 纯色） */
+  stddev: number;
+  /** 4bit/通道量化后的颜色数 */
+  uniqueColors: number;
+  pureWhite: boolean;
+  pureBlack: boolean;
+  /** 综合空白判定（未找到 / 白 / 黑 / stddev<3 / unique≤2） */
+  isBlank: boolean;
+  sampleCount: number;
+  candidateWindows: number;
+}
+
 /** create_rae_project 返回的完整项目元信息（RAE 证据循环） */
 export interface ProjectMeta {
   /** 唯一 projectId（.wte/meta.json 落盘） */
@@ -643,8 +664,9 @@ export const api = {
     invoke<{ ok: boolean }>("append_history_log", { day, lines }),
   /** 在资源管理器中打开日志目录 */
   openLogDir: () => invoke<{ ok: boolean }>("open_log_dir"),
-  /** 运行探针：带超时启动 exe，捕获 stdout/stderr，用于运行时错误判定 */
-  runExeProbe: (path: string, timeoutMs = 3000, input?: string) =>
+  /** 运行探针：带超时启动 exe，捕获 stdout/stderr，用于运行时错误判定。
+   *  deepProbe=true 时 GUI 分支会在 Kill 前抓一次窗口像素（模块四）。 */
+  runExeProbe: (path: string, timeoutMs = 3000, input?: string, deepProbe = false) =>
     invoke<{
       exitCode: number | null;
       timedOut: boolean;
@@ -655,7 +677,13 @@ export const api = {
       inputSent: boolean;
       /** 异常秒退：退出码 0、运行不足 0.5 秒且无任何输出 */
       instantExit: boolean;
-    }>("run_exe_probe", { path, timeoutMs, input: input ?? null }),
+      /** 子进程 pid；0 = 未拿到 */
+      pid: number;
+      /** 模块四 · 深度 GUI 探针抓到的窗口像素；未开启或非 GUI 时为 null */
+      pixels?: WindowPixels | null;
+    }>("run_exe_probe", { path, timeoutMs, input: input ?? null, deepProbe: deepProbe || null }),
+  /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */
+  captureWindowPixels: (pid: number) => invoke<WindowPixels>("capture_window_pixels", { pid }),
   /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
   generateTestCases: (root: string, language: "cpp" | "python" | "html") =>
     invoke<{

@@ -7,6 +7,7 @@ pub mod build;
 pub mod env;
 pub mod exe;
 pub mod fetch_url;
+pub mod gui_probe;
 pub mod icon;
 pub mod project;
 pub mod patch;

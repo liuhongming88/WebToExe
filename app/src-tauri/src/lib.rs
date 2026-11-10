@@ -107,6 +107,7 @@ pub fn run() {
             commands::build::save_output_as,
             commands::build::run_exe_probe,
             commands::build::run_test_cases,
+            commands::gui_probe::capture_window_pixels,
             commands::app::get_app_info,
             commands::app::set_app_runtime_icon,
             commands::app::clear_cache,

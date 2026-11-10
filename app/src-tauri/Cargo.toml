@@ -47,6 +47,15 @@ md-5 = "0.10"
 # 应用图标资产流水线：PNG 读入/缩放/PNG 编码（ICO 容器手写，只用 png 解码器 + resize）
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+# 模块四 · 深度 GUI 探针：EnumWindows / PrintWindow / GetDIBits 抓像素判定白屏黑屏
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_Xps",
+] }
+
 [profile.release]
 opt-level = 2
 lto = true

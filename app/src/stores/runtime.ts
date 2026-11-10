@@ -8,7 +8,7 @@
 // 4) 超时且完全无输出       → 疑似死循环/卡死，判定失败并回传修复
 // 5) 超时无 stdout 但有 stderr → 疑似崩溃/异常，判定失败并回传修复
 import { defineStore } from "pinia";
-import { api, errMsg } from "../api/invoke";
+import { api, errMsg, type WindowPixels } from "../api/invoke";
 import { useLogStore } from "./log";
 
 /**
@@ -43,6 +43,10 @@ export interface ProbeReport {
   interactive?: boolean;
   /** 异常秒退（缺少主循环）：0.5 秒内退出且无任何输出 */
   instantExit?: boolean;
+  /** 模块四 · 深度探针：GUI 分支下抓到的窗口像素（非 GUI 或未开启时 undefined） */
+  pixels?: WindowPixels;
+  /** 模块四 · 子进程 pid（0 = 未拿到） */
+  pid?: number;
 }
 
 /** EOF 空转特征：同一行被重复输出（cin 读失败后死循环刷屏）≥20 次 */
@@ -77,7 +81,7 @@ export const useRuntimeStore = defineStore("runtime", {
       const seq = raw.trim() ? raw : undefined;
       log.push("BUILD", `🧪 运行探针：启动 exe（${Math.round(timeoutMs / 1000)} 秒超时）…`);
       try {
-        const r = await api.runExeProbe(path, timeoutMs, seq);
+        const r = await api.runExeProbe(path, timeoutMs, seq, gui);
         const out = `${r.stdout}${r.stderr}`;
         const tail = out.trim().slice(-800);
         const base = {
@@ -86,6 +90,8 @@ export const useRuntimeStore = defineStore("runtime", {
           exitCode: r.exitCode,
           interactive: r.interactive,
           instantExit: r.instantExit,
+          pid: r.pid,
+          ...(r.pixels ? { pixels: r.pixels } : {}),
         };
         if (r.inputSent) {
           log.push(
@@ -148,10 +154,74 @@ export const useRuntimeStore = defineStore("runtime", {
         }
         if (r.timedOut) {
           // GUI 程序（-mwindows）本来就没有控制台输出，窗口消息循环一直运行到超时被杀：
-          // 超时本身就是「已启动且未崩溃」的正常信号，不能再按死循环判错。
+          // 超时 + stderr 空 只是「没崩」，还得靠深度探针抓像素证明「画出来了」。
           if (gui && !r.stderr.trim()) {
-            log.push("BUILD", "✅ GUI 程序窗口已启动并持续运行，判定正常", "ok");
-            return { ok: true, reason: "GUI 程序已启动（窗口运行中）", ...base };
+            const px = r.pixels;
+            if (!px) {
+              log.push("BUILD", "✅ GUI 程序窗口已启动并持续运行（深度探针未返回像素，沿用旧判定）", "ok");
+              return { ok: true, reason: "GUI 程序已启动（窗口运行中）", ...base };
+            }
+            if (!px.found) {
+              log.push("BUILD", `❌ [PROBE_BLANK] GUI 程序未创建可见窗口（pid=${r.pid}，候选窗口 ${px.candidateWindows}）`, "err");
+              return {
+                ok: false,
+                reason:
+                  "[PROBE_BLANK] 程序运行到超时但未创建任何可见窗口，用户看不到任何东西。" +
+                  "常见原因：1) CreateWindowExW 返回 NULL 未检查；2) WNDCLASS 未注册或样式错误；" +
+                  "3) WinMain 里没进 GetMessage/DispatchMessage 消息循环就退出；" +
+                  "4) 只写了逻辑没实际调用窗口 API。请补齐窗口创建 + 消息循环后重新输出完整代码。",
+                ...base,
+              };
+            }
+            if (px.pureWhite) {
+              log.push(
+                "BUILD",
+                `❌ [PROBE_BLANK] 窗口一片白：${px.width}×${px.height} avg=(${px.avgR},${px.avgG},${px.avgB}) stddev=${px.stddev.toFixed(1)}`,
+                "err",
+              );
+              return {
+                ok: false,
+                reason:
+                  `[PROBE_BLANK] GUI 窗口一片白（${px.width}×${px.height}，均值 ${Math.round((px.avgR + px.avgG + px.avgB) / 3)}，标准差 ${px.stddev.toFixed(1)}）。` +
+                  "窗口建好了但完全没绘制内容。常见原因：1) WM_PAINT 里没 BeginPaint/EndPaint 或没画任何图元；" +
+                  "2) 只画在缓存位图上没 BitBlt 到窗口；3) 子控件全部被隐藏。请在 WM_PAINT 里至少绘制背景色 + 一段文字或一个控件。",
+                ...base,
+              };
+            }
+            if (px.pureBlack) {
+              log.push(
+                "BUILD",
+                `❌ [PROBE_BLANK] 窗口一片黑：${px.width}×${px.height} avg=(${px.avgR},${px.avgG},${px.avgB}) stddev=${px.stddev.toFixed(1)}`,
+                "err",
+              );
+              return {
+                ok: false,
+                reason:
+                  `[PROBE_BLANK] GUI 窗口一片黑（${px.width}×${px.height}，均值 ${Math.round((px.avgR + px.avgG + px.avgB) / 3)}）。` +
+                  "窗口存在但完全没绘制任何前景。请在 WM_PAINT 里画布背景色 + 文字/图形，或添加至少一个可见控件（按钮/编辑框）。",
+                ...base,
+              };
+            }
+            if (px.isBlank) {
+              log.push(
+                "BUILD",
+                `❌ [PROBE_BLANK] 窗口内容过于单一：uniqueColors=${px.uniqueColors} stddev=${px.stddev.toFixed(1)}`,
+                "err",
+              );
+              return {
+                ok: false,
+                reason:
+                  `[PROBE_BLANK] GUI 窗口几乎是纯色（颜色种类 ${px.uniqueColors}，亮度标准差 ${px.stddev.toFixed(1)}）。` +
+                  "窗口虽然存在，但没有可辨识的内容。请补充：背景色 + 标题文字 + 至少一个交互控件（按钮/编辑框/列表）。",
+                ...base,
+              };
+            }
+            log.push(
+              "BUILD",
+              `✅ GUI 窗口已绘制内容：${px.width}×${px.height} 颜色 ${px.uniqueColors} 种 stddev=${px.stddev.toFixed(1)}`,
+              "ok",
+            );
+            return { ok: true, reason: "GUI 程序已启动并绘制内容", ...base };
           }
           const stdout = r.stdout.trim();
           if (stdout) {

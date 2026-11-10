@@ -42,6 +42,11 @@ pub struct ProbeResult {
     pub input_sent: bool,
     /// 异常秒退：退出码 0、运行不足 0.5 秒且没有任何 stdout（通常缺少主循环）
     pub instant_exit: bool,
+    /// 子进程 pid（0 = 未能拿到）
+    pub pid: u32,
+    /// 模块四 · 深度探针：GUI 分支下在 Kill 之前抓一次窗口像素；未开启时为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<crate::commands::gui_probe::WindowPixels>,
 }
 
 /// 读取管道分片并实时推给主循环（探针 / 测试用例共用）。
@@ -737,6 +742,7 @@ pub async fn run_exe_probe(
     path: String,
     timeout_ms: Option<u64>,
     input: Option<String>,
+    deep_probe: Option<bool>,
 ) -> Result<ProbeResult, AppError> {
     use std::os::windows::process::CommandExt;
     use tokio::io::AsyncWriteExt;
@@ -766,6 +772,8 @@ pub async fn run_exe_probe(
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
+    let child_pid = child.id().unwrap_or(0);
+    let deep_probe = deep_probe.unwrap_or(false);
 
     // 智能探针：保持 stdin 打开；检测到交互提示语时自动写入预设输入（缺省为回车）。
     let mut stdin = child.stdin.take();
@@ -780,6 +788,7 @@ pub async fn run_exe_probe(
     let mut input_sent = false;
     let mut exit_code: Option<i32> = None;
     let mut timed_out = false;
+    let mut pixels: Option<crate::commands::gui_probe::WindowPixels> = None;
 
     let deadline = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
     tokio::pin!(deadline);
@@ -822,6 +831,10 @@ pub async fn run_exe_probe(
                 break;
             }
             _ = &mut deadline => {
+                // 模块四 · 深度 GUI 探针：Kill 之前抓一次窗口像素
+                if deep_probe && child_pid > 0 {
+                    pixels = Some(crate::commands::gui_probe::capture_pid_window(child_pid));
+                }
                 let _ = child.kill().await;
                 timed_out = true;
                 break;
@@ -859,6 +872,8 @@ pub async fn run_exe_probe(
         interactive,
         input_sent,
         instant_exit,
+        pid: child_pid,
+        pixels,
     })
 }
 
