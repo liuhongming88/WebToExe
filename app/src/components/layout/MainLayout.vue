@@ -40,6 +40,9 @@ const logs = useLogStore();
 const build = useBuildStore();
 const router = useRouter();
 
+// 右栏不能停留在「代码预览 + 日志都关」的死状态：真到这一步就没有任何入口能把它撑开
+if (!layout.showCode && !layout.showLog) layout.showCode = true;
+
 // 冷启动固定进入专业模式（不恢复上次的开发者/儿童模式）
 
 /**
@@ -177,8 +180,18 @@ async function newProject() {
 function toggleView(kind: "code" | "log") {
   if (kind === "code") layout.toggleCode();
   else layout.toggleLog();
+  // 面板打开后右栏必须真的有宽度：若被折叠或拖成 0 宽，顺手恢复，否则点了也看不见
+  if (layout.showCode || layout.showLog) {
+    if (rightCollapsed.value) {
+      rightCollapsed.value = false;
+      rightW.value = rightPrevW.value ?? null;
+    }
+    if (rightW.value === 0) rightW.value = rightPrevW.value ?? null;
+  }
 }
 
+/** 代码预览与日志都关掉时，右栏不再占 38% 空白，直接折叠把宽度还给中栏 */
+const rightEmpty = computed(() => !layout.showCode && !layout.showLog);
 /** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
 const kidAutoCollapsed = ref(false);
 
@@ -366,8 +379,14 @@ onMounted(() => {
         <!-- 右栏：代码预览（上，自适应高度）+ 执行日志抽屉（下，可折叠） -->
         <section
           class="right"
-          :class="{ collapsed: rightCollapsed }"
-          :style="rightW === null ? undefined : { width: rightW + 'px', minWidth: '0px' }"
+          :class="{ collapsed: rightCollapsed || rightEmpty }"
+          :style="
+            rightEmpty
+              ? { width: '0px', minWidth: '0px' }
+              : rightW === null
+                ? undefined
+                : { width: rightW + 'px', minWidth: '0px' }
+          "
         >
           <!-- 中/右分隔线：贴在右栏左边缘，宽度随右栏自适应（含 min-width 场景）；双击折叠/展开右栏 -->
           <div
@@ -557,10 +576,12 @@ onMounted(() => {
   display: flex; flex-direction: column;
   transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;
+  /* 右侧至少留 3mm 边：代码预览/日志不贴死窗口右缘，否则视觉上成了无边框栏 */
+  padding-right: 3mm;
 }
 /* 右栏折叠态：宽 0 时放开 overflow 让右分隔线（absolute left:0）仍贴在 main-content 右缘，
    供双击展开；内容（代码预览/日志抽屉）隐藏，只保留分隔线自身 */
-.right.collapsed { overflow: visible; }
+.right.collapsed { overflow: visible; padding-right: 0; }
 .right.collapsed > :not(.split) { display: none; }
 /* 拖拽调宽时关掉宽度过渡，避免跟手延迟 */
 .body.resizing .right { transition: none; }

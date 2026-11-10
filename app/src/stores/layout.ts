@@ -12,14 +12,20 @@ function readBool(key: string, fallback: boolean): boolean {
 }
 
 export const useLayoutStore = defineStore("layout", {
-  state: () => ({
-    /** 是否显示代码预览（默认开） */
-    showCode: readBool(LS_CODE, true),
-    /** 是否显示执行日志（默认开，占下半区一半高度） */
-    showLog: readBool(LS_LOG, true),
-    /** 是否显示构建产物（默认关，开启后与代码预览上下分屏） */
-    showArtifacts: readBool(LS_ARTIFACTS, false),
-  }),
+  state: () => {
+    const codeOn = readBool(LS_CODE, true);
+    const logOn = readBool(LS_LOG, true);
+    // 两个面板都被关掉时右栏只剩一片空白（异常持久化状态），回落默认全开，避免「右侧栏消失」
+    const blankRight = !codeOn && !logOn;
+    return {
+      /** 是否显示代码预览（默认开） */
+      showCode: blankRight ? true : codeOn,
+      /** 是否显示执行日志（默认开，占下半区一半高度） */
+      showLog: blankRight ? true : logOn,
+      /** 是否显示构建产物（默认关，开启后与代码预览上下分屏） */
+      showArtifacts: readBool(LS_ARTIFACTS, false),
+    };
+  },
   actions: {
     toggleCode() {
       this.showCode = !this.showCode;
