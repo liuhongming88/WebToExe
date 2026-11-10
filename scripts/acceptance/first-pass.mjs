@@ -137,22 +137,217 @@ function systemPrompt(lang) {
       ].join("\n");
 }
 
+/**
+ * Node 侧复刻版：平台级物理注入 Win32 GUI 美化代码
+ * （与 Rust 端 inject_gui_beautifiers 同职责，避免死循环）
+ *
+ * 注入策略：能匹配锚点就物理插入，匹配不到就返回 WARN——**绝不拒绝落盘**
+ *
+ * 4 项美化 + 锚点：
+ *   ① LoadIcon + WM_SETICON        → wc.hInstance = ...; 行末 + CreateWindowEx 后下一行
+ *   ② CreateRoundRectRgn+SetWindowRgn → ShowWindow/UpdateWindow 前
+ *   ③ CreateFont("微软雅黑") + WM_SETFONT → case WM_CREATE: 内 break; 前
+ *   ④ CreateSolidBrush + WM_ERASEBKGND/WM_CTLCOLORSTATIC → case WM_CREATE 内 break 前 + switch default 前
+ *
+ * @returns {{ code: string, msgs: string[] }} msgs 为 [FIX]/[WARN] 列表
+ */
+function injectGuiBeautifiers(code) {
+  let src = code;
+  const msgs = [];
+  const lower = src.toLowerCase();
+
+  // 只对真实 Win32 窗口程序生效（WinMain + CreateWindow）
+  const isGui = /winmain|wwinmain/.test(lower) && /createwindowex?\s*\(/.test(lower);
+  if (!isGui) return { code: src, msgs };
+
+  // --- ① 应用图标：wc.hIcon + WM_SETICON ---
+  if (!lower.includes("loadicon")) {
+    const iconAnchor = src.toLowerCase().indexOf("wc.hinstance");
+    if (iconAnchor >= 0) {
+      const lineEnd = src.indexOf("\n", iconAnchor);
+      const pos = lineEnd < 0 ? src.length : lineEnd;
+      const indent = extractIndent(src, iconAnchor);
+      src = src.slice(0, pos) +
+        `${indent}wc.hIcon   = LoadIcon(hInstance, MAKEINTRESOURCE(1));\n${indent}wc.hIconSm = LoadIcon(hInstance, MAKEINTRESOURCE(1));\n` +
+        src.slice(pos);
+      msgs.push("[FIX] 已物理注入 wc.hIcon/wc.hIconSm 应用图标");
+    } else {
+      msgs.push("[WARN] 缺少 LoadIcon 应用图标，锚点未匹配，已放行编译");
+    }
+
+    // WM_SETICON：在 CreateWindowEx 之后、ShowWindow 之前注入
+    const cwPos = src.toLowerCase().indexOf("createwindowex");
+    if (cwPos >= 0) {
+      const cwLineEnd = src.indexOf("\n", cwPos);
+      const insertPos = cwLineEnd < 0 ? src.length : cwLineEnd;
+      const indent = extractIndent(src, insertPos);
+      src = src.slice(0, insertPos) +
+        `${indent}// WebToExe 自动注入：WM_SETICON\n` +
+        `${indent}SendMessage(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));\n` +
+        `${indent}SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon(hInstance, MAKEINTRESOURCE(1)));\n` +
+        src.slice(insertPos);
+      msgs.push("[FIX] 已物理注入 WM_SETICON");
+    }
+  }
+
+  // --- ② 圆角窗口：从 CreateWindowEx 提取宽高 ---
+  if (!lower.includes("createroundrectrgn") || !lower.includes("setwindowrgn")) {
+    const size = extractWindowSize(src);
+    const [w, h] = size ? [size.w + 1, size.h + 1] : [521, 381];
+    const rgnPos = Math.max(
+      src.toLowerCase().indexOf("showwindow"),
+      src.toLowerCase().indexOf("updatewindow"),
+      src.length
+    );
+    if (rgnPos >= 0) {
+      const indent = extractIndent(src, rgnPos);
+      src = src.slice(0, rgnPos) +
+        `${indent}// WebToExe 自动注入：圆角窗口\n` +
+        `${indent}SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, ${w}, ${h}, 28, 28), TRUE);\n` +
+        src.slice(rgnPos);
+      msgs.push("[FIX] 已物理注入圆角窗口（28px）");
+    } else {
+      msgs.push("[WARN] 缺少 CreateRoundRectRgn 圆角，锚点未匹配，已放行编译");
+    }
+  }
+
+  // --- ③ 微软雅黑字体：在 WM_CREATE break 前 ---
+  if (!lower.includes("createfont")) {
+    const breakPos = findBreakInCase(lower, "wm_create");
+    if (breakPos >= 0) {
+      const indent = extractIndent(src, breakPos);
+      const blockIndent = indent + "    ";
+      src = src.slice(0, breakPos) +
+        `${blockIndent}// WebToExe 自动注入：微软雅黑字体\n` +
+        `${blockIndent}static HFONT __wte_font = CreateFont(-18,0,0,0,FW_BOLD,0,0,0,\n` +
+        `${blockIndent}    GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,\n` +
+        `${blockIndent}    CLEARTYPE_QUALITY,DEFAULT_PITCH,"微软雅黑");\n` +
+        `${blockIndent}SendMessage(hwnd, WM_SETFONT, (WPARAM)__wte_font, TRUE);\n` +
+        src.slice(breakPos);
+      msgs.push("[FIX] 已物理注入微软雅黑字体");
+    } else {
+      msgs.push("[WARN] 缺少 CreateFont 微软雅黑字体，WM_CREATE break 锚点未匹配，已放行编译");
+    }
+  }
+
+  // --- ④ 浅色背景刷 ---
+  if (!lower.includes("wm_erasebkgnd") && !lower.includes("wm_ctlcolorstatic")) {
+    // 4a: WM_CREATE 内创建 static HBRUSH
+    const breakPos = findBreakInCase(src.toLowerCase(), "wm_create");
+    if (breakPos >= 0) {
+      const indent = extractIndent(src, breakPos);
+      const blockIndent = indent + "    ";
+      src = src.slice(0, breakPos) +
+        `${blockIndent}// WebToExe 自动注入：浅色背景刷\n` +
+        `${blockIndent}static HBRUSH __wte_bgbrush = CreateSolidBrush(RGB(248, 250, 252));\n` +
+        src.slice(breakPos);
+      msgs.push("[FIX] 已物理注入浅色背景刷 HBRUSH 创建");
+    }
+
+    // 4b: switch(message) default: 之前插入两个 case
+    const defaultPos = findSwitchDefault(src);
+    if (defaultPos >= 0) {
+      const indent = extractIndent(src, defaultPos);
+      src = src.slice(0, defaultPos) +
+        `${indent}// WebToExe 自动注入：WM_ERASEBKGND + WM_CTLCOLORSTATIC\n` +
+        `${indent}case WM_ERASEBKGND: { FillRect((HDC)wParam, NULL, __wte_bgbrush); return 1; }\n` +
+        `${indent}case WM_CTLCOLORSTATIC: { SetBkColor((HDC)wParam, RGB(248,250,252)); return (LRESULT)__wte_bgbrush; }\n\n` +
+        src.slice(defaultPos);
+      msgs.push("[FIX] 已物理注入 WM_ERASEBKGND/WM_CTLCOLORSTATIC 处理");
+    } else {
+      msgs.push("[WARN] 缺少 WM_ERASEBKGND/WM_CTLCOLORSTATIC，switch default 锚点未匹配，已放行编译");
+    }
+  }
+
+  return { code: src, msgs };
+}
+
+/** 提取给定位置所在行的缩进 */
+function extractIndent(src, pos) {
+  const lineStart = src.lastIndexOf("\n", pos) + 1;
+  let i = lineStart;
+  while (i < pos && (src[i] === " " || src[i] === "\t")) i++;
+  return src.slice(lineStart, i);
+}
+
+/** 在 CreateWindowEx 调用参数里提取宽高（第 7、8 个参数，从 0 起） */
+function extractWindowSize(src) {
+  const m = src.match(/createwindowex[aw]?\s*\(([^)]*)\)/i);
+  if (!m) return null;
+  const parts = m[1].split(",");
+  if (parts.length < 8) return null;
+  const w = parseInt(parts[6].trim(), 10);
+  const h = parseInt(parts[7].trim(), 10);
+  if (Number.isNaN(w) || Number.isNaN(h)) return null;
+  return { w, h };
+}
+
+/** 在 case <label>: ... break; 里找到 break 行的起始位置 */
+function findBreakInCase(lower, label) {
+  const caseLabel = `case ${label}`;
+  let casePos = -1;
+  while (true) {
+    const hit = lower.indexOf(caseLabel, casePos + 1);
+    if (hit < 0) return -1;
+    // 确认是独立 case（前面是 ; { \n 或文件头）
+    const prev = hit > 0 ? lower[hit - 1] : "";
+    if (/[\n;{]/.test(prev) || hit === 0) {
+      const rest = lower.slice(hit);
+      const breakIdx = rest.indexOf("break");
+      if (breakIdx < 0) return -1;
+      // break 后必须有 ; 或换行才算有效
+      const afterBreak = hit + breakIdx + "break".length;
+      const afterChar = lower[afterBreak] || "";
+      if (/[;\s]/.test(afterChar)) return hit + breakIdx;
+    }
+    casePos = hit;
+  }
+}
+
+/** 在 switch(message) { ... default: 里找到 default 行起始位置 */
+function findSwitchDefault(src) {
+  const lower = src.toLowerCase();
+  const switchPos = lower.indexOf("switch");
+  if (switchPos < 0) return -1;
+  const braceOpen = lower.indexOf("{", switchPos);
+  if (braceOpen < 0) return -1;
+  const rest = lower.slice(braceOpen);
+  const defaultRel = rest.indexOf("default");
+  if (defaultRel < 0) return -1;
+  const defaultAbs = braceOpen + defaultRel;
+  return src.lastIndexOf("\n", defaultAbs) + 1;
+}
+
 function compileCpp(code, dir) {
+  // 1) 先跑平台级物理注入（与 Rust 端 write_code 链路同职责）
+  const injected = injectGuiBeautifiers(code);
+  const finalCode = injected.code;
+
+  // 2) 落盘 + 编译
   mkdirSync(path.join(dir, "src"), { recursive: true });
   const src = path.join(dir, "src", "main.cpp");
-  writeFileSync(src, code, "utf8");
+  writeFileSync(src, finalCode, "utf8");
   const exe = path.join(dir, "app.exe");
-  const gui = /WinMain|wWinMain|CreateWindow/i.test(code);
+  const gui = /WinMain|wWinMain|CreateWindow/i.test(finalCode);
   const flags = ["-std=c++17", "-O2", "-finput-charset=UTF-8", "-o", exe, src];
   if (gui && isWin) flags.push("-mwindows", "-luser32", "-lgdi32", "-lcomctl32", "-lole32");
   const r = spawnSync(gxx, flags, { encoding: "utf8", timeout: timeoutMs, windowsHide: true });
   const output = `${r.stderr || ""}${r.stdout || ""}${r.error ? String(r.error.message || r.error) : ""}`;
   const ok = r.status === 0 && existsSync(exe);
+
+  // 注入信息也带进去——让失败时能知道是不是注入出了问题
+  const injectSummary = injected.msgs.length
+    ? ` · 注入: ${injected.msgs.filter((m) => m.startsWith("[FIX]")).length}项FIX / ${injected.msgs.filter((m) => m.startsWith("[WARN]")).length}项WARN`
+    : "";
+
   return {
     ok,
     stage: "compile",
     output: ok ? "" : output || "编译失败（无输出）",
-    detail: ok ? `g++ 编译通过，产物 ${path.basename(exe)}` : "g++ 编译失败",
+    detail: ok
+      ? `g++ 编译通过${injectSummary}`
+      : `g++ 编译失败${injectSummary}`,
+    injectMsgs: injected.msgs,
   };
 }
 

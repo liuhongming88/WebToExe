@@ -1,0 +1,50 @@
+{
+  "runAt": "2026-11-10 09:49:45",
+  "mode": "mock",
+  "mockDir": "D:\\WebUI编译器\\scripts\\acceptance\\fixtures",
+  "gateway": "http://127.0.0.1:8787/v1",
+  "model": "mock",
+  "rounds": 1,
+  "overall": {
+    "total": 1,
+    "firstPass": 0,
+    "firstPassRate": 0,
+    "finalPass": 0,
+    "avgRounds": "—"
+  },
+  "cpp": {
+    "total": 1,
+    "firstPass": 0,
+    "firstPassRate": 0,
+    "finalPass": 0,
+    "avgRounds": "—"
+  },
+  "h5": {
+    "total": 0,
+    "firstPass": 0,
+    "firstPassRate": 0,
+    "finalPass": 0,
+    "avgRounds": "—"
+  },
+  "cases": [
+    {
+      "id": "cpp_win32_bare",
+      "lang": "cpp",
+      "title": "Win32 裸窗口计数器（测试注入引擎）",
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": false,
+          "stage": "compile",
+          "truncated": false,
+          "detail": "g++ 编译失败",
+          "output": "D:\\WebUI������\\scripts\\acceptance\\reports\\work\\cpp_win32_bare\\src\\main.cpp: In function 'LRESULT WndProc(HWND, UINT, WPARAM, LPARAM)':\nD:\\WebUI������\\scripts\\acceptance\\reports\\work\\cpp_win32_bare\\src\\main.cpp:22:13: error: '_snprintf_s' was not declared in this scope; did you mean 'wsprintfW'?\n   22 |             _snprintf_s(buf, \"Count: %d\", g_count);\n      |             ^~~~~~~~~~~\n      |             wsprintfW\n"
+        }
+      ],
+      "firstPass": false,
+      "finalOk": false,
+      "passRound": 0,
+      "code": "#include <windows.h>\n\n// 故意裸窗口：没有 LoadIcon、没有 CreateRoundRectRgn、没有 CreateFont、\n// 没有 WM_ERASEBKGND / WM_CTLCOLORSTATIC。\n// 目的：测试平台 inject_gui_beautifiers 能否物理注入这四项美化 API。\n\nstatic int g_count = 0;\nstatic HWND g_label = NULL;\n\nLRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {\n    switch (msg) {\n    case WM_CREATE:\n        CreateWindowA(\"BUTTON\", \"+1\", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,\n                      20, 20, 120, 32, hwnd, (HMENU)1, GetModuleHandleA(NULL), NULL);\n        g_label = CreateWindowA(\"STATIC\", \"Count: 0\", WS_CHILD | WS_VISIBLE,\n                                20, 70, 200, 28, hwnd, NULL, GetModuleHandleA(NULL), NULL);\n        break;\n    case WM_COMMAND:\n        if (LOWORD(wParam) == 1) {\n            ++g_count;\n            char buf[64];\n            _snprintf_s(buf, \"Count: %d\", g_count);\n            SetWindowTextA(g_label, buf);\n        }\n        break;\n    case WM_DESTROY:\n        PostQuitMessage(0);\n        break;\n    default:\n        break;\n    }\n    return DefWindowProcA(hwnd, msg, wParam, lParam);\n}\n\nint WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {\n    const char* cls = \"BareCounter\";\n    WNDCLASSEXA wc = { sizeof(wc) };\n    wc.style = CS_HREDRAW | CS_VREDRAW;\n    wc.lpfnWndProc = WndProc;\n    wc.hInstance = hInst;\n    wc.hCursor = LoadCursor(NULL, IDC_ARROW);\n    wc.lpszClassName = cls;\n    RegisterClassExA(&wc);\n\n    HWND hwnd = CreateWindowExA(0, cls, \"裸窗口计数器\", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,\n                                100, 100, 420, 300, NULL, NULL, hInst, NULL);\n    ShowWindow(hwnd, nCmdShow);\n    MSG msg;\n    while (GetMessage(&msg, NULL, 0, 0)) {\n        TranslateMessage(&msg);\n        DispatchMessage(&msg);\n    }\n    return (int)msg.wParam;\n}"
+    }
+  ]
+}

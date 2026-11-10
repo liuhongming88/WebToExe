@@ -34,5 +34,11 @@
     "lang": "cpp",
     "title": "Win32 计时器",
     "prompt": "用 C++17 + Win32 API 写一个 Windows 窗口秒表：使用 SetTimer 每 100ms 刷新一次，静态文本显示已运行的秒数（保留一位小数），提供「开始/暂停」和「重置」两个按钮，关闭窗口退出。只输出一个完整的 ```cpp 代码块。"
+  },
+  {
+    "id": "cpp_win32_bare",
+    "lang": "cpp",
+    "title": "Win32 裸窗口计数器（测试注入引擎）",
+    "prompt": "用 C++17 + Win32 API 写一个 Windows 窗口程序：窗口标题「裸窗口计数器」，一个「+1」按钮，一个显示计数的静态文本。**故意不要写** LoadIcon/CreateRoundRectRgn/CreateFont/WM_ERASEBKGND/WM_CTLCOLORSTATIC 这四项美化 API——平台会自动物理注入，我们测它能不能成功。只输出一个完整的 ```cpp 代码块。"
   }
 ]
