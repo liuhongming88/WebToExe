@@ -17,10 +17,39 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 const MAX_LINES = 260;
 /** 编译失败后最多再让网关修 2 次 */
 const MAX_FIX_ROUNDS = 2;
-/** 安检机判定「代码被截断（大括号不配平）」后，自动补要完整代码的次数 */
+/** 安检机判定「代码被截断」后，自动补要完整代码的次数 */
 const MAX_TRUNC_RETRY = 2;
-/** 写盘被拒的错误文案：命中即为输出截断，可自动补要，不必直接判失败 */
-const TRUNC_WRITE_RE = /不配平|疑似被截断/;
+/** 写盘被拒的错误文案：命中即为输出截断，可自动补要，不必直接判失败。
+ * C++ 由大括号配平判定（"右大括号不配平"）；HTML/H5 由 `html_fatal_problem` 判定
+ * （"缺少 </html> 结束标签（输出被截断）"）。两类都必须走补要，否则 HTML 截断只能人工重试。 */
+const TRUNC_WRITE_RE = /不配平|疑似被截断|输出被截断|HTML 不完整|缺少 <\/html>/i;
+/** 断点续写时回灌给模型的尾部字符数（够它锚定断点，又不会挤占输出预算） */
+const CONTINUE_TAIL_CHARS = 1200;
+/** 拼接去重的最短重叠长度：低于它的重复多为标点/短标签，强行去重会吃掉真实代码 */
+const STITCH_MIN_OVERLAP = 24;
+
+/**
+ * 续写拼接：把模型补的「剩余部分」接在已生成前缀后面。
+ * - 剥掉模型自作主张的 ``` 围栏；
+ * - 按「前缀的最长后缀 == 片段的最长前缀」消重，避免断点行重复；
+ * - 两者之间补一个换行，防止标签/语句粘在一起。
+ */
+export function stitchContinuation(prefix: string, segmentRaw: string): string {
+  let seg = segmentRaw.trim();
+  const openFence = seg.match(/^```[A-Za-z0-9_+-]*\s*\n?/);
+  if (openFence) seg = seg.slice(openFence[0].length);
+  seg = seg.replace(/\n?```\s*$/, "").trimEnd();
+  const max = Math.min(prefix.length, seg.length, 1500);
+  for (let n = max; n >= STITCH_MIN_OVERLAP; n--) {
+    if (prefix.endsWith(seg.slice(0, n))) {
+      seg = seg.slice(n);
+      break;
+    }
+  }
+  if (!seg) return prefix;
+  const glue = prefix.endsWith("\n") || seg.startsWith("\n") ? "" : "\n";
+  return prefix + glue + seg;
+}
 /** 单轮编译等待上限 */
 const BUILD_TIMEOUT_MS = 240_000;
 
@@ -406,6 +435,8 @@ export const useDevmodeStore = defineStore("devmode", {
         let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${localCtx}${repoCtx}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
+        // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
+        let continuationPrefix = "";
         let round = 0;
         while (round <= MAX_FIX_ROUNDS) {
           this.streamIndex = -1;
@@ -416,7 +447,9 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log(
             "sys",
             truncRetry > 0 && round === 0
-              ? `[API] 正在补要完整代码（第 ${truncRetry} 次）…`
+              ? continuationPrefix
+                ? `[API] 正在断点续写剩余部分（第 ${truncRetry + 1} 段，最多 ${MAX_TRUNC_RETRY + 1} 段）…`
+                : `[API] 正在补要完整代码（第 ${truncRetry} 次）…`
               : round === 0
                 ? "[API] 正在请求模型..."
                 : `[API] 正在请求第 ${round} 次编译修复…`,
@@ -458,6 +491,8 @@ export const useDevmodeStore = defineStore("devmode", {
             }
             this.streamIndex = -1;
             this.streamCount = 0;
+            // 下面要求的是【整份代码】，不能再与续写前缀拼接，否则会重复整页
+            continuationPrefix = "";
             this.log("warn", "[WARN] AI 在解释难点 / 给替代方案，正在强制要求直接输出代码...");
             r = await api.generateDevCode(
               `${prompt}\n\n【强制出码铁律】${FORCE_CODE_INSTRUCTION}`,
@@ -505,8 +540,8 @@ export const useDevmodeStore = defineStore("devmode", {
               }
               this.streamIndex = -1;
               this.streamCount = 0;
-              this.log("err", "[ERROR] 补要完整代码失败：模型仍未返回代码块，流水线中止");
-              toast.push("代码被截断且补要失败，请重试或换用输出上限更高的模型", 5000);
+              this.log("err", "[ERROR] 断点续写失败：模型未返回代码片段，流水线中止");
+              toast.push("代码被截断且续写失败，请重试或换用输出上限更高的模型", 5000);
               return;
             }
             const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
@@ -515,7 +550,16 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("sys", "[TEXT] 本轮未检测到代码块，仅返回文字说明（不建目录 / 不编译）");
             return;
           }
-          const code = r.code.trim();
+          // 断点续写：把本次片段拼到已生成前缀后面（去重），得到完整文件再落盘
+          const segment = r.code.trim();
+          let code = segment;
+          if (continuationPrefix) {
+            code = stitchContinuation(continuationPrefix, segment);
+            this.log(
+              "sys",
+              `[MERGE] 已拼接续写片段（本段 ${segment.length} 字符，累计 ${code.length} 字符）`,
+            );
+          }
           this.log("sys", `[API] ${r.model || "gateway"} 已返回 ${code.length} 字节代码`);
           // 网关支持 SSE 时，增量已经在 dev-stream 事件里实时写入终端；
           // 只有网关没走流式（一次性返回 JSON）时才做视觉打字。
@@ -560,13 +604,16 @@ export const useDevmodeStore = defineStore("devmode", {
             writeErr = errMsg(e);
           }
           if (writeErr) {
-            // 安检机拒绝写盘的唯一可自愈原因：模型输出被截断（大括号不配平）。
-            // 不直接判失败，而是把断点原样顶回网关，要求重新输出完整代码。
+            // 安检机拒绝写盘的唯一可自愈原因：模型输出被截断（C++ 大括号不配平 / HTML 缺 </html>）。
+            // 大页面整份重写大概率再次被上游掐断，所以改为「断点续写」：
+            // 把断点尾部顶回网关，只补剩余部分，平台拼接后再过安检。
             if (TRUNC_WRITE_RE.test(writeErr) && truncRetry < MAX_TRUNC_RETRY) {
               truncRetry += 1;
+              continuationPrefix = code;
+              const isHtml = skills.language === "html";
               this.log(
                 "warn",
-                `[WARN] 检测到代码输出被截断（右大括号不配平），已自动要求 API 重新输出完整代码（第 ${truncRetry}/${MAX_TRUNC_RETRY} 次）…`,
+                `[WARN] 检测到代码输出被截断（${isHtml ? "HTML 缺结束标签" : "右大括号不配平"}），改为断点续写（第 ${truncRetry + 1} 段，最多 ${MAX_TRUNC_RETRY + 1} 段）…`,
               );
               prompt = [
                 CONSTRAINT,
@@ -574,13 +621,15 @@ export const useDevmodeStore = defineStore("devmode", {
                 ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
                 requirement.promptBlock,
                 `【原始需求】${req}`,
-                `【上一次输出被截断】结尾片段如下（正是断在这里）：`,
+                "【断点续写】你上一次输出在中途被截断，已输出内容的最后片段如下（断点就在这里）：",
                 "```",
-                code.slice(-1200),
+                code.slice(-CONTINUE_TAIL_CHARS),
                 "```",
-                "【问题】你刚才输出的代码在结尾被截断了，右大括号没有配平，平台安检机拒绝写入。",
-                "请立刻重新输出【完整】代码块：必须包含所有函数、结构体与命名空间的收尾大括号；",
-                "不得省略任何已有功能，不得只给片段，不得用注释或省略号代替代码。",
+                isHtml
+                  ? "请只输出【断点之后剩余的内容】，从断点紧接着的位置继续，一直到 </body></html> 收尾。"
+                  : "请只输出【断点之后剩余的内容】，从断点紧接着的位置继续，一直到所有大括号闭合。",
+                "【硬性要求】不要重复已输出的任何代码；不要输出 ``` 围栏；不要任何解释文字；",
+                "第一行就必须是断点之后的内容，平台会把你的输出直接拼到断点后面。",
               ].join("\n");
               continue;
             }
@@ -590,8 +639,10 @@ export const useDevmodeStore = defineStore("devmode", {
             }
             return;
           }
+          // 落盘成功：退出续写模式，后续编译修复轮拿到的是完整文件，绝不能再拼接
+          continuationPrefix = "";
           if (truncRetry > 0) {
-            this.log("ok", `[SYS] 截断自愈成功：第 ${truncRetry} 次补要后代码完整并通过安检，继续编译`);
+            this.log("ok", `[SYS] 截断自愈成功：${truncRetry} 次续写拼接后代码完整并通过安检，继续编译`);
           }
           preview.set(code, round === 0 ? "开发者模式" : `开发者修复 ${round}`);
 
