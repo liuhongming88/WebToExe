@@ -182,45 +182,42 @@ fn find_normalized(haystack: &str, needle: &str) -> Vec<Located> {
 }
 
 /// 极端兜底：忽略所有空白字符做单串匹配。
+///
+/// 字符级实现（字符/字节统一，安全处理 UTF-8 中文）：
+///   - 去除空白后的 needle / haystack 各转成 char 向量；
+///   - 逐字符滑窗比对（允许重叠命中），记录每个非空白字符的字节 span；
+///   - 命中范围 = 首字符起点 .. 末字符终点，保证替换后不残留空白。
+/// `from` 每轮 +1，天然终止，绝无死循环（修复早期 `from = rel + len` 丢弃累计导致的内存爆炸）。
 fn find_whitespace_insensitive(haystack: &str, needle: &str) -> Vec<Located> {
-    let needle_ns: String = needle.chars().filter(|c| !c.is_whitespace()).collect();
-    if needle_ns.is_empty() {
+    let needle_chars: Vec<char> = needle.chars().filter(|c| !c.is_whitespace()).collect();
+    if needle_chars.is_empty() {
         return Vec::new();
     }
-    // 记录原文里非空白字符的字节起点
-    let mut positions: Vec<usize> = Vec::new();
+    // 记录每个非空白字符的 (字节起点, 字节终点)
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut byte = 0usize;
     for c in haystack.chars() {
         let blen = c.len_utf8();
         if !c.is_whitespace() {
-            positions.push(byte);
+            spans.push((byte, byte + blen));
         }
         byte += blen;
     }
-    let hay_ns: String = haystack.chars().filter(|c| !c.is_whitespace()).collect();
+    let hay_chars: Vec<char> = haystack.chars().filter(|c| !c.is_whitespace()).collect();
+    let n = needle_chars.len();
     let mut hits = Vec::new();
     let mut from = 0usize;
-    let nchars = needle_ns.chars().count();
-    while let Some(rel) = hay_ns[from..].find(&needle_ns) {
-        let start_char = from + rel;
-        let end_char = start_char + nchars;
-        if end_char == 0 || end_char - 1 >= positions.len() {
-            break;
+    while from + n <= hay_chars.len() {
+        if hay_chars[from..from + n] == needle_chars[..] {
+            let (sb, _) = spans[from];
+            let (_, eb) = spans[from + n - 1];
+            hits.push(Located {
+                start: sb,
+                end: eb,
+                indent: String::new(),
+            });
         }
-        let start_byte = positions[start_char];
-        let last_byte = positions[end_char - 1];
-        let last_char_len = needle_ns
-            .chars()
-            .last()
-            .map(|c| c.len_utf8())
-            .unwrap_or(1);
-        let end_byte = last_byte + last_char_len;
-        hits.push(Located {
-            start: start_byte,
-            end: end_byte,
-            indent: String::new(),
-        });
-        from = rel + needle_ns.len();
+        from += 1;
     }
     hits
 }
@@ -359,6 +356,86 @@ pub fn apply_blocks(original: &str, blocks: &[PatchBlock]) -> ApplyPatchResult {
         new_code: body,
         applied,
         failures: Vec::new(),
+    }
+}
+
+/// 主脑协议 · 模糊匹配补丁（纯函数）：**去除所有空白字符后比对**。
+///
+/// 这是 `orchestrator::apply_patch` 的主匹配策略（用户点名"重点优化 apply_patch"）：
+///   - search 与原文各自去掉全部空白（空格/Tab/换行/CRLF）后做单串匹配；
+///   - **唯一命中** → 用原文命中区间的原始范围替换为 replace（保留原文缩进语义），成功；
+///   - 命中 >1 次 → `AMBIGUOUS`（错误详情带命中次数，打回主脑补上下文）；
+///   - 命中 0 次 → `NOT_FOUND`（错误详情带 search 首行 snippet，打回主脑补上下文）。
+///
+/// 与 `apply_blocks` 的三档串行匹配不同：本函数**只走模糊档**，语义更贴近
+/// 「主脑给的 search 去除空白后唯一匹配才替换」的契约，便于精确反馈错误。
+pub fn apply_fuzzy_patch(original: &str, search: &str, replace: &str) -> ApplyPatchResult {
+    if search.trim().is_empty() {
+        return ApplyPatchResult {
+            ok: false,
+            new_code: original.to_string(),
+            applied: 0,
+            failures: vec![PatchFailure {
+                index: 0,
+                code: "EMPTY_SEARCH".into(),
+                message: "SEARCH 片段为空，无法模糊匹配".into(),
+            }],
+        };
+    }
+    let hits = find_whitespace_insensitive(original, search);
+    if hits.len() == 1 {
+        let loc = &hits[0];
+        let replacement = if loc.indent.is_empty() {
+            replace.to_string()
+        } else {
+            reindent(replace, &loc.indent)
+        };
+        let new_code = format!(
+            "{}{}{}",
+            &original[..loc.start],
+            replacement,
+            &original[loc.end..]
+        );
+        return ApplyPatchResult {
+            ok: true,
+            new_code,
+            applied: 1,
+            failures: Vec::new(),
+        };
+    }
+    if hits.len() > 1 {
+        return ApplyPatchResult {
+            ok: false,
+            new_code: original.to_string(),
+            applied: 0,
+            failures: vec![PatchFailure {
+                index: 0,
+                code: "AMBIGUOUS".into(),
+                message: format!(
+                    "模糊锚点不唯一：去除全部空白后命中 {} 处，请补充更多上下文使其唯一",
+                    hits.len()
+                ),
+            }],
+        };
+    }
+    // 0 次命中：给出 search 首行 snippet 便于主脑定位
+    let snippet: String = search
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    ApplyPatchResult {
+        ok: false,
+        new_code: original.to_string(),
+        applied: 0,
+        failures: vec![PatchFailure {
+            index: 0,
+            code: "NOT_FOUND".into(),
+            message: format!("找不到 SEARCH 片段「{snippet}」（去除全部空白后未命中）"),
+        }],
     }
 }
 
@@ -512,5 +589,59 @@ mod tests {
         let text = "<<<<<<< SEARCH\nold\n=======\nnew\n";
         let blocks = parse_blocks(text);
         assert_eq!(blocks.len(), 0);
+    }
+
+    // ---- apply_fuzzy_patch：去除全部空白后唯一命中 → 替换 ----
+    #[test]
+    fn fuzzy_unique_hit_replaces() {
+        let src = "int main() {\n    int x = 1;\n    return 0;\n}\n";
+        // search 与原文缩进/换行完全不同，但去除空白后唯一命中
+        let r = apply_fuzzy_patch(src, "  int x = 1;", "  int x = 42;");
+        assert!(r.ok, "失败：{:?}", r.failures);
+        assert_eq!(r.applied, 1);
+        assert!(r.new_code.contains("int x = 42;"));
+        assert!(!r.new_code.contains("int x = 1;"));
+        // 其余部分保留
+        assert!(r.new_code.contains("int main() {"));
+        assert!(r.new_code.contains("return 0;"));
+    }
+
+    // ---- apply_fuzzy_patch：去除空白后命中多处 → AMBIGUOUS + 详情 ----
+    #[test]
+    fn fuzzy_ambiguous_returns_detail() {
+        let src = "int a = 1;\nint a = 1;\n";
+        let r = apply_fuzzy_patch(src, "int a = 1;", "int a = 2;");
+        assert!(!r.ok);
+        assert_eq!(r.applied, 0);
+        assert_eq!(r.failures[0].code, "AMBIGUOUS");
+        assert!(r.failures[0].message.contains("命中 2 处"), "{}", r.failures[0].message);
+    }
+
+    // ---- apply_fuzzy_patch：未命中 → NOT_FOUND + snippet 详情 ----
+    #[test]
+    fn fuzzy_not_found_returns_snippet() {
+        let src = "int main() { return 0; }\n";
+        let r = apply_fuzzy_patch(src, "float y = 1;", "float z = 1;");
+        assert!(!r.ok);
+        assert_eq!(r.failures[0].code, "NOT_FOUND");
+        assert!(r.failures[0].message.contains("float y = 1;"), "{}", r.failures[0].message);
+    }
+
+    // ---- apply_fuzzy_patch：空 search → EMPTY_SEARCH ----
+    #[test]
+    fn fuzzy_empty_search_rejected() {
+        let r = apply_fuzzy_patch("int a = 1;", "   ", "x");
+        assert!(!r.ok);
+        assert_eq!(r.failures[0].code, "EMPTY_SEARCH");
+    }
+
+    // ---- apply_fuzzy_patch：跨行空白差异仍唯一命中（主脑常见）----
+    #[test]
+    fn fuzzy_cross_line_whitespace_drift() {
+        // search 跨行但原文缩进不同 → 去空白后唯一命中
+        let src = "int main() {\n    int x = 1;\n    return x;\n}\n";
+        let r = apply_fuzzy_patch(src, "int x = 1;\nreturn x;", "int x = 99;\nreturn x;");
+        assert!(r.ok, "失败：{:?}", r.failures);
+        assert!(r.new_code.contains("int x = 99;"));
     }
 }

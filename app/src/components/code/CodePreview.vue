@@ -49,6 +49,18 @@ const skills = useSkillsStore();
 const theme = useThemeStore();
 const toast = useToastStore();
 
+/** 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后显示 3 秒 */
+const fileUpdatedVisible = ref(false);
+let fileUpdatedTimer: ReturnType<typeof setTimeout> | null = null;
+watch(() => preview.fileUpdatedAt, (at) => {
+  if (!at) return;
+  fileUpdatedVisible.value = true;
+  if (fileUpdatedTimer !== null) clearTimeout(fileUpdatedTimer);
+  fileUpdatedTimer = setTimeout(() => {
+    fileUpdatedVisible.value = false;
+  }, 3000);
+});
+
 /** 应用图标选择中（PNG → 多尺寸 ICO） */
 const pickingIcon = ref(false);
 
@@ -369,6 +381,14 @@ onUnmounted(() => {
       >
         👑 {{ orchestrator.badge.text }}
       </span>
+      <!-- 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后实时提示 -->
+      <span
+        v-if="fileUpdatedVisible"
+        class="file-updated-dot"
+        :title="`主脑已更新：${preview.fileUpdatedPath || '代码文件'}`"
+      >
+        <i class="dot"></i>文件已更新
+      </span>
       <button
         class="tool icon-btn"
         :disabled="!project.root || pickingIcon"
@@ -520,6 +540,22 @@ onUnmounted(() => {
   0%, 100% { box-shadow: 0 0 0 0 rgba(214, 178, 86, 0); }
   50% { box-shadow: 0 0 0 3px rgba(214, 178, 86, 0.16); }
 }
+/* 「文件已更新」绿点徽章：主脑落盘后 3 秒提示 */
+.file-updated-dot {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; line-height: 1; padding: 4px 9px;
+  border: 1px solid rgba(34, 197, 94, 0.5); border-radius: 999px;
+  color: #7bdcb5; background: rgba(34, 197, 94, 0.12);
+  white-space: nowrap; user-select: none;
+  animation: fileUpdatedIn 0.2s ease;
+}
+.file-updated-dot .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #2ecc71; box-shadow: 0 0 6px rgba(46, 204, 113, 0.8);
+  animation: dotPulse 1.2s ease-in-out infinite;
+}
+@keyframes dotPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+@keyframes fileUpdatedIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;

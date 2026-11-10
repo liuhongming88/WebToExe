@@ -1615,6 +1615,9 @@ where
     let system = crate::orchestrator::BRAIN_PROTOCOL_SYSTEM;
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
+    // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复修不好同一处错误。
+    // 错误键用 `file:line:message` 归一化，跨轮次稳定，才能识别"同一报错"。
+    let mut guardian = crate::orchestrator::Guardian::new(2);
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
     let mut text = call_brain(&cfg, system, &crate::orchestrator::build_brain_user_prompt(req, None), stage, &mut on_event)
@@ -1641,7 +1644,13 @@ where
             crate::orchestrator::BrainAction::WriteFile { path, .. }
             | crate::orchestrator::BrainAction::ApplyPatch { path, .. } => path.clone(),
             crate::orchestrator::BrainAction::Finish { .. } => String::new(),
+            crate::orchestrator::BrainAction::Compile {} => String::new(),
         };
+
+        // —— 主脑思考可视化：把 action.thought 作为独立事件发射，前端打印 [主脑思考] ——
+        if let Some(thought) = crate::orchestrator::extract_thought(&text) {
+            on_event("thought", path.clone(), thought);
+        }
 
         // 执行动作（write_file / apply_patch 落盘 / finish 结束）
         if let Some(message) = crate::orchestrator::execute_action(root, &action).map_err(AppError::from)? {
@@ -1662,10 +1671,24 @@ where
         };
         on_event("log", path.clone(), format!("[主脑动作] {verb} {path}"));
 
+        // —— 代码实时刷新：write_file / apply_patch 落盘后把最新内容推给前端 Monaco ——
+        if matches!(
+            &action,
+            crate::orchestrator::BrainAction::WriteFile { .. }
+                | crate::orchestrator::BrainAction::ApplyPatch { .. }
+        ) {
+            if let Ok(target) = crate::security::normalize_inside(root, &path) {
+                if let Ok(content) = std::fs::read_to_string(&target) {
+                    on_event("code", path.clone(), content);
+                }
+            }
+        }
+
         // —— 触发真实 g++ 全量编译（产出 exe）——
         on_event("compile", path.clone(), "正在调用编译器…".to_string());
         let outcome = crate::orchestrator::gpp_build(root);
         if outcome.ok {
+            guardian.record_success();
             let desc = outcome
                 .exe_path
                 .as_ref()
@@ -1682,8 +1705,26 @@ where
             });
         }
 
-        // 编译失败：清洗 stderr → 下一轮主脑输入（apply_patch 修复）
+        // 编译失败：Guardian 判定连续同一报错 → 达 2 次立即熔断，不再让主脑撞同一堵墙
         let feedback = crate::orchestrator::clean_stderr(&outcome.stderr);
+        if guardian.record_failure(crate::orchestrator::guardian_compile_key(
+            &outcome.stderr,
+        )) {
+            let line = format!(
+                "[主脑动作] {verb} {path} -> [Guardian 熔断] 连续 {} 次同一编译错误",
+                guardian.threshold()
+            );
+            log.push(line.clone());
+            on_event("log", path, line);
+            return Err(AppError::new(
+                "ORCH_GUARDIAN_TRIPPED",
+                format!(
+                    "主脑连续 {} 次输出同一编译错误，Guardian 已熔断。最近反馈：{}",
+                    guardian.threshold(),
+                    feedback.chars().take(160).collect::<String>()
+                ),
+            ));
+        }
         let line = format!("[主脑动作] {verb} {path} -> [编译] 失败");
         log.push(line.clone());
         on_event("log", path, line);

@@ -40,6 +40,9 @@ export const usePreviewStore = defineStore("preview", {
     viewing: -1,
     /** 最近一次 Diff 补丁的绿色高亮信息；全量写入时清空 */
     patch: null as PatchHighlight | null,
+    /** 最近一次「文件已更新」时间戳与来源路径（CodePreview 右侧绿点提示，3 秒后自隐） */
+    fileUpdatedAt: null as number | null,
+    fileUpdatedPath: '',
   }),
   actions: {
     set(code: string, label?: string) {
@@ -61,6 +64,11 @@ export const usePreviewStore = defineStore("preview", {
       }
       this.code = code;
       this.viewing = -1;
+    },
+    /** 主脑 write_file / apply_patch 落盘后标记：驱动右侧「文件已更新」绿点 */
+    markFileUpdated(path: string) {
+      this.fileUpdatedPath = path;
+      this.fileUpdatedAt = Date.now();
     },
     /** Diff 补丁应用成功：展示打补丁后的完整源码，并记下绿色高亮行 */
     setPatched(code: string, label: string | undefined, patch: PatchHighlight) {

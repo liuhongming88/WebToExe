@@ -403,8 +403,10 @@ const TOOL_REPAIR_SYSTEM = [
   "必须先用工具观察真实代码，不要凭猜测修改：",
   "1. list_dir 查看项目文件；2. read_file / grep 定位报错行与相关符号；",
   "3. 需要时用 syntax_check 验证语法；",
-  "4. 优先用 apply_patch 提交 SEARCH/REPLACE 补丁块（SEARCH 必须唯一，可带多块）；补丁不可行时才写完整源码。",
-  "工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
+  "4. 局部修改优先用 apply_patch 提交 SEARCH/REPLACE 补丁块（SEARCH 必须唯一，可带多块）；",
+  "5. 整体重写才用 write_file 提交完整源码（整份落盘，自动备份）；",
+  "6. 改完必须用 compile 触发本地构建验证（syntax_check 只是语法快检，不能替代完整编译）；编译失败则按报错继续修复，成功后调用 finish。",
+  "7. 工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
 ].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
@@ -2093,7 +2095,7 @@ export const useAgentStore = defineStore("agent", {
           "【编译报错】",
           detail.slice(0, 4000),
           "",
-          "请先用 read_file / grep 核对报错位置，再提交 SEARCH/REPLACE 补丁（或完整修复源码）。",
+          "请先用 read_file / grep 核对报错位置，再提交 SEARCH/REPLACE 补丁（局部）或 write_file 完整源码（整体重写），改完用 compile 触发本地构建验证。",
           "每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
         ].join("\n"),
         root,

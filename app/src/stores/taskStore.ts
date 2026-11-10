@@ -11,9 +11,11 @@
 import { defineStore } from 'pinia';
 import { listen } from '@tauri-apps/api/event';
 import { api } from '../api/invoke';
+import { usePreviewStore } from './preview';
+import { useToastStore } from './toast';
 
 export interface TaskLog {
-  type: 'info' | 'action' | 'error' | 'success';
+  type: 'info' | 'action' | 'thought' | 'error' | 'success';
   role?: string; // 如：架构师、专家
   message: string;
   timestamp: number;
@@ -28,6 +30,9 @@ export interface TaskContext {
   logs: TaskLog[];
   currentCode: string;
   outputPath?: string;
+  /** 最近一次代码更新（write_file / apply_patch 落盘后），驱动右侧「文件已更新」绿点 */
+  fileUpdatedAt?: number;
+  fileUpdatedPath?: string;
 }
 
 export const useTaskStore = defineStore('task', {
@@ -107,6 +112,14 @@ export const useTaskStore = defineStore('task', {
           // 模型/插件调用：主脑换脑子（换插件）时最直观的展示点
           task.status = 'thinking';
           task.logs.push({ type: 'action', role, pluginId, message: message || `正在调用模型...`, timestamp: Date.now() });
+        } else if (action === 'thought') {
+          // 主脑思考过程可视化：独立样式打印 [主脑思考] ${thought}
+          task.logs.push({
+            type: 'thought',
+            role: '主脑',
+            message: `[主脑思考] ${message || ''}`,
+            timestamp: Date.now(),
+          });
         } else if (action === 'log') {
           // 主脑动作详情行（如 `[主脑动作] 写入 src/main.cpp -> [编译] 成功`），原样展示
           if (message) {
@@ -115,12 +128,18 @@ export const useTaskStore = defineStore('task', {
         }
       });
 
-      // 监听代码更新（落盘或打补丁后）
+      // 监听代码更新（write_file / apply_patch 落盘后）：Monaco 实时刷新 + 右侧「文件已更新」绿点
       listen('orchestrator://code_updated', (event: any) => {
-        const { taskId, content } = event.payload;
-        if (this.tasks[taskId]) {
-          this.tasks[taskId].currentCode = content;
-        }
+        const { taskId, content, path } = event.payload;
+        const task = this.tasks[taskId];
+        if (!task) return;
+        task.currentCode = content;
+        task.fileUpdatedAt = Date.now();
+        task.fileUpdatedPath = path || '';
+        // 同步进主代码编辑器（Monaco）：CodePreview 300ms 防抖后 setValue 实时刷新
+        usePreviewStore().set(content, path ? `主脑 · ${path}` : '主脑更新');
+        // 右侧「文件已更新」绿点：CodePreview watch preview.fileUpdatedAt 显示 3 秒
+        usePreviewStore().markFileUpdated(path || '');
       });
 
       // 监听完成或报错
@@ -129,11 +148,14 @@ export const useTaskStore = defineStore('task', {
         const task = this.tasks[taskId];
         if (!task) return;
 
-        task.status = success ? 'success' : 'error';
         if (success) {
+          // 主脑触发 finish：界面状态重置为 idle（Tab 圆点回灰），并弹出「任务完成」通知
+          task.status = 'idle';
           task.outputPath = outputPath;
-          this.pushLog('success', `✅ 编译成功，产物已生成！`, taskId);
+          this.pushLog('success', `✅ 主脑任务完成，产物已生成！`, taskId);
+          useToastStore().push('✅ 任务完成', 4000);
         } else {
+          task.status = 'error';
           this.pushLog('error', `❌ 运行失败：${error}`, taskId);
         }
       });

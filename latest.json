@@ -1,11 +1,11 @@
 {
-  "version": "5.1.1",
-  "notes": "WebToExe v5.1.1（终极意图引擎上线 + P0 bug 修复：三层叠加意图认知架构落地、意图路由与需求澄清强化、P0 缺陷清扫、Agent 主循环/工具注册/补丁协议/诊断/代码索引/任务规格全套 store 与测试、脚本工具集入库）",
-  "pub_date": "2026-11-10T15:00:00Z",
+  "version": "6.0.0",
+  "notes": "WebToExe v6.0.0 发布！新增万物皆可插件、主脑自驱动循环。",
+  "pub_date": "2026-11-11T12:00:00Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "PENDING_5.1.1_SIG",
-      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.1/WebToExe_5.1.1_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXhxT3ZKbEtuMnZXZjllaTVHTldUNnU0WmphNVlLYUFqbDEzSVJBV0U4V0tGMmQwcC95WUlxZFZKYzZHMDAyWDgydCtBTXRhWjVDZ2h4dHBLYkdEckE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MzMxNTkwCWZpbGU6V2ViVG9FeGVfNi4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMC4wCnIxRWY3R1NTVjRZUFFKU2RkQkQ2cEQzMVRxdWc5NjR6cG1USU1SaTdTeldzWG9rV0JUdzFoZG1pSmlSOU5RMCtqajFtaUx3VmZaaE9KeVJPdDU4NkNRPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.0.0/WebToExe_6.0.0_x64-setup.exe"
     }
   }
 }

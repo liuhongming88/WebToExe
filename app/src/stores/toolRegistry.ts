@@ -262,6 +262,59 @@ register(
 
 register(
   {
+    name: "write_file",
+    description:
+      "完整重写项目入口源码（整份落盘，旧文件自动备份）。用于「整体重写整个文件」；" +
+      "只改局部请优先用 apply_patch 提交 SEARCH/REPLACE 补丁（成本更低且保留用户手工改动）。" +
+      "写完必须用 compile 触发本地构建验证。",
+    args: {
+      code: { type: "string", description: "完整源码内容", required: true },
+      path: { type: "string", description: "目标文件相对路径；缺省按当前语言推导入口文件" },
+      language: { type: "string", description: "覆盖语言推导（cpp / python / html）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const code = str(args, "code");
+    const lang =
+      typeof args.language === "string" && args.language
+        ? (args.language as "cpp" | "python" | "html")
+        : ctx.language;
+    const r = await api.writeCode(root, code, lang);
+    return {
+      entryPath: r.entryPath,
+      mode: "write_file",
+      files: r.files,
+      fixes: r.fixes ?? [],
+      backup: r.backup,
+    };
+  },
+);
+
+register(
+  {
+    name: "compile",
+    description:
+      "触发本地构建（cpp17 / python / web_exe / html_apk），返回 buildId。" +
+      "编译失败会返回结构化错误（含编译器输出），需修复（apply_patch / write_file）后再调用；" +
+      "成功后再调用 finish 收尾。",
+    args: {
+      type: { type: "string", description: "构建类型，缺省按当前语言推导" },
+      outputDir: { type: "string", description: "产物目录（可选）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const type = typeof args.type === "string" && args.type ? args.type : buildTypeOf(ctx);
+    const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
+    return api.startBuild(root, type, outputDir);
+  },
+);
+
+register(
+  {
     name: "ask_user",
     description: "向用户澄清需求（P0 尚未接入澄清 UI，调用会返回 TOOL_UNAVAILABLE）",
     args: { question: { type: "string", description: "要问用户的问题", required: true } },

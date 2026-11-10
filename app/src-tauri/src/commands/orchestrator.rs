@@ -51,12 +51,11 @@ pub fn emit_log(app: &AppHandle, log: OrchestratorLog) {
 }
 
 /// 向前端推送代码更新（write_file / apply_patch 落盘后）。
-/// 骨架预留：V6.0 主循环接入后由 run_loop 驱动调用。
-#[allow(dead_code)]
-pub fn emit_code_updated(app: &AppHandle, task_id: &str, content: &str) {
+/// `path` 为相对工程根的文件路径（前端用它标记「文件已更新」来源）。
+pub fn emit_code_updated(app: &AppHandle, task_id: &str, content: &str, path: &str) {
     let _ = app.emit(
         "orchestrator://code_updated",
-        serde_json::json!({ "taskId": task_id, "content": content }),
+        serde_json::json!({ "taskId": task_id, "content": content, "path": path }),
     );
 }
 
@@ -93,6 +92,27 @@ impl OrchestratorState {
             tasks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
+}
+
+/// execute_agent_action(root, actionJson) -> AgentActionResult
+///
+/// 主脑协议执行引擎的 IPC 入口：解析主脑传来的 JSON 动作并**执行**，返回结构化结果。
+///   - write_file  → 落盘；
+///   - apply_patch → 模糊匹配（去除全部空白后唯一命中才替换），否则 NOT_FOUND/AMBIGUOUS 错误详情；
+///   - compile     → g++ 全量编译，失败时提取 file:line:col 错误详情回传主脑；
+///   - finish      → 结束。
+///
+/// 动作本身失败（补丁未命中 / 编译失败）**不抛错**，而是返回 `ok:false + error` 结构化详情，
+/// 由主脑/前端据此决定下一步；仅当 JSON 彻底无法解析才返回 Err（AI_PROTOCOL_ERROR）。
+///
+/// 核心逻辑在 `crate::orchestrator::execute_agent_action`（纯函数，可单测，无 AppHandle 依赖）。
+#[tauri::command]
+pub fn execute_agent_action(
+    root: String,
+    action_json: String,
+) -> Result<crate::orchestrator::AgentActionResult, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    crate::orchestrator::execute_agent_action(&root_path, &action_json).map_err(AppError::from)
 }
 
 /// orchestrator_start(taskId, prompt, root) -> OrchestratorStartResult
@@ -162,8 +182,13 @@ pub fn orchestrator_start(
     let task_id2 = task_id.clone();
     let prompt2 = prompt.clone();
     tauri::async_runtime::spawn(async move {
-        // 每个动作回调 → 映射为 orchestrator://log（action 驱动前端 task.status）
+        // 每个动作回调 → 映射为 orchestrator://log（action 驱动前端 task.status）；
+        // 特殊：code → 直接推 code_updated（Monaco 实时刷新 + 右侧绿点）；thought → 走 log（action=thought，前端打印 [主脑思考]）
         let mut on_event = |action: &str, path: String, message: String| {
+            if action == "code" {
+                emit_code_updated(&app2, &task_id2, &message, &path);
+                return;
+            }
             emit_log(
                 &app2,
                 OrchestratorLog {

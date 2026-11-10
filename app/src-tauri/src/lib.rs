@@ -167,6 +167,7 @@ pub fn run() {
             orchestrator::orchestrator_step,
             commands::orchestrator::orchestrator_start,
             commands::orchestrator::orchestrator_cancel,
+            commands::orchestrator::execute_agent_action,
             commands::plugins::get_plugins,
             commands::plugins::install_plugin_zip,
             commands::plugins::toggle_plugin,

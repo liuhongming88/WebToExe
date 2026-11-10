@@ -56,6 +56,7 @@ const formatTime = (ts: number) => {
 /* 不同类型的日志颜色 */
 .log-line.info .msg { color: #9cdcfe; }
 .log-line.action .msg { color: #4ec9b0; } /* 动作 - 绿色 */
+.log-line.thought .msg { color: #c39bff; font-style: italic; } /* 主脑思考 - 紫色斜体 */
 .log-line.error .msg { color: #f48771; } /* 报错 - 红色 */
 .log-line.success .msg { color: #b5cea8; font-weight: bold; } /* 成功 - 亮绿 */
 </style>
