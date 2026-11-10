@@ -18,6 +18,7 @@ import { api, errMsg, type RouteResult } from "../api/invoke";
 import {
   onWebAiCode,
   onWebAiManualCode,
+  onWebAiPartial,
   onWebAiRealEnter,
   onWebAiRealPaste,
   onWebAiReject,
@@ -25,6 +26,7 @@ import {
   onWebAiUserPrompt,
   type WebAiCode,
   type WebAiManualCode,
+  type WebAiPartial,
   type WebAiRealEnter,
   type WebAiRealPaste,
   type WebAiReject,
@@ -706,9 +708,13 @@ const RAG_BUDGET_BYTES = 96 * 1024;
  */
 async function buildProtocol(requirement: string, siteId?: string): Promise<string> {
   const project = useProjectStore();
-  if (!project.root) return systemProtocol(requirement, siteId);
-  const context = await ragContextBlock(project.root, requirement);
-  return systemProtocol(requirement, siteId, context);
+  const base = !project.root
+    ? systemProtocol(requirement, siteId)
+    : systemProtocol(requirement, siteId, await ragContextBlock(project.root, requirement));
+  // 断点续传：若本轮有「流式中断抢救的已生成部分代码」，作为锚点追加，让 AI 从断点续写，
+  // 而不是从头重新生成（保住已生成内容 + 省 token）。成功抓码 / 新需求时锚点自动清空。
+  const anchor = useAgentStore().partialResumeBlock();
+  return anchor ? base + "\n" + anchor : base;
 }
 
 /** Project RAG：analyze → 副大脑/启发式选文件 → readProjectFiles → 生成上下文块 */
@@ -993,6 +999,11 @@ export const useAgentStore = defineStore("agent", {
     noCodeRounds: 0,
     /** 最近一次「未抓到代码块」时桥接附带的可读文本：用于截断误判防护（max_tokens/思考过程 信号） */
     noCodeHint: "",
+    /**
+     * 流式中断兜底：桥接抢救到的「已生成部分代码」（web-ai-partial）。
+     * 只作断点续传锚点注入下一次提示词，绝不用于编译；成功抓到完整代码或新需求时清空。
+     */
+    partialFallback: null as null | { code: string; lang: string; seq: number; ts: number },
     /** 探针连续判定乱码的轮数：连续 3 次（即重试 2 轮仍没修好）就直接放行，不再无限回传 */
     garbledRounds: 0,
     /** 任务队列：待发需求（队首为下一个要执行的），非空表示队列模式进行中 */
@@ -1029,6 +1040,7 @@ export const useAgentStore = defineStore("agent", {
       unlisteners = await Promise.all([
         onWebAiCode((p) => this.onCode(p)),
         onWebAiManualCode((p) => this.onManualCode(p)),
+        onWebAiPartial((p) => this.onPartial(p)),
         onWebAiStatus((p) => this.onStatus(p)),
         onWebAiUserPrompt((p) => this.onUserPrompt(p)),
         onWebAiRealPaste((p) => this.onRealPaste(p)),
@@ -1059,8 +1071,10 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       log.push("USER", `需求：${text}`);
-      // 新需求开始：上一轮未编译的抓取快照已过期，丢弃，避免误编译旧代码
+      // 新需求开始：上一轮未编译的抓取快照已过期，丢弃，避免误编译旧代码；
+      // 流式中断的断点续传锚点也一并作废（新需求与旧半截代码无关）
       this.pendingWebCode = "";
+      this.partialFallback = null;
       if (p.seq) this.acceptSeq = p.seq;
       this.originalRequirement = text;
       this.noCodeRounds = 0;
@@ -1472,6 +1486,8 @@ export const useAgentStore = defineStore("agent", {
       this.originalRequirement = text;
       this.noCodeRounds = 0;
       this.garbledRounds = 0;
+      // 全新需求：流式中断的断点续传锚点作废（与上一段半截代码无关）
+      this.partialFallback = null;
       this.routing = true;
       log.push("USER", `需求：${text}`);
       log.push("BRAIN", "正在分析需求并路由…");
@@ -2080,6 +2096,8 @@ export const useAgentStore = defineStore("agent", {
       // 闲聊模式彻底熔断：不抓码、不建目录、不写文件、不编译（必须是第一行，绝不后置）
       if (this.intentMode === "chat") return;
       this.noCodeRounds = 0; // 抓到代码：连续空抓计数清零
+      // 抓到完整代码：流式中断的断点续传锚点使命完成，立即清空，避免污染后续轮次
+      this.partialFallback = null;
       const log = useLogStore();
       const preview = usePreviewStore();
 
@@ -2233,6 +2251,50 @@ export const useAgentStore = defineStore("agent", {
       this.status = "已捕获手动复制的代码片段：确认后点「💾 保存并编译」";
       log.push("WEB", "[RPA] 检测到用户点击了网页【复制】，已自动同步该代码块至右侧。", "ok");
       log.push("SYS", "已暂停自动循环：请确认代码后手动点击「💾 保存并编译」", "warn");
+    },
+
+    /**
+     * 流式中断抢救（web-ai-partial）：桥接把「已生成到一半被中断」的部分代码回传。
+     * 只保存为断点续传锚点，绝不编译半截代码；成功抓到完整代码 / 新需求时清空。
+     */
+    onPartial(p: WebAiPartial) {
+      // 🚀 开发者模式物理隔离：断点续传只服务于网页 RPA 流水线
+      if (useDevmodeStore().enabled) return;
+      if (this.intentMode === "chat") return;
+      const code = String(p.code ?? "").trim();
+      if (!code || code.length < 30) return;
+      this.partialFallback = {
+        code,
+        lang: p.lang || "html",
+        seq: p.seq ?? this.acceptSeq,
+        ts: p.ts || Date.now(),
+      };
+      useLogStore().push(
+        "WEB",
+        `[RPA] 流式输出中断（${p.reason || "未知原因"}）：已保存已生成的部分代码（${(code.length / 1024).toFixed(1)} KB）作为断点续传锚点，下次生成将从此继续`,
+        "warn",
+      );
+      useToastStore().push("检测到流式中断，已保存已生成代码，重试时将断点续传", 4000);
+    },
+
+    /** 构造【断点续传】锚点块：把流式中断前已生成的部分代码交给 AI，让其从断点续写 */
+    partialResumeBlock(): string {
+      const p = this.partialFallback;
+      if (!p) return "";
+      // 超过 90 秒视为陈旧：可能是很久之前的失败残留，不再续传
+      if (Date.now() - p.ts > 90_000) return "";
+      if (p.code.length < 30) return "";
+      const lang = /^(html|htm|cpp|c\+\+|py|python)$/.test(p.lang) ? p.lang.replace(/^(c\+\+|py)$/, (m) => (m === "c++" ? "cpp" : "python")) : "html";
+      const capped =
+        p.code.length > 24000 ? `${p.code.slice(0, 24000)}\n/* …(已生成部分过长，已截断，请从断点继续)… */` : p.code;
+      return [
+        "",
+        "【断点续传】检测到上一次生成到一半被中断（网络/后端异常）。以下是已生成的部分代码：",
+        "请【直接从这里继续补全】，不要从头重新生成，不要重复或删除已有内容：",
+        "```" + lang,
+        capped,
+        "```",
+      ].join("\n");
     },
 
     /** 等旧构建退出流水线：有旧任务先终止，最多等 ms 毫秒，避免「旧产物占线挡住新代码」 */
@@ -3576,6 +3638,17 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       this.round += 1;
+      // 流式中断兜底：若桥接已抢救到「已生成部分代码」，纠正指令改为「从断点续写」，
+      // 而不是笼统地让 AI 重新输出整个代码块（会丢掉已生成内容并重新烧 token）。
+      const resume = this.partialResumeBlock();
+      if (resume) {
+        log.push("AGENT", "流式输出中断：回传断点续传指令，让 AI 从已生成代码继续补全", "warn");
+        this.beginCooldown(
+          "错误：上一次生成到一半被中断，未拿到完整代码。请【直接从以下已生成代码继续补全】，不要从头重新生成，不要重复或删除已有内容：" +
+            resume,
+        );
+        return;
+      }
       log.push("AGENT", "网页未输出代码块：回传纠正指令", "warn");
       this.beginCooldown(NO_CODE_PROMPT);
     },

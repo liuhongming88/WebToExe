@@ -64,6 +64,25 @@ export interface WebAiManualCode {
 export function onWebAiManualCode(cb: (p: WebAiManualCode) => void): Promise<() => void> {
   return listen<WebAiManualCode>("web-ai-manual-code", (e) => cb(e.payload));
 }
+/**
+ * 流式中断抢救（web-ai-partial）：网页 AI 生成到一半被中断（网络/后端/刷新），
+ * 桥接已把「已生成的部分代码」抢救并补齐结构，作为断点续传锚点回传。
+ * 注意：这不是完整程序，绝不用于编译，只用于让下一次生成「从断点续写」。
+ */
+export interface WebAiPartial {
+  code: string;
+  bytes: number;
+  /** 提问序号：属于哪一轮被中断的生成 */
+  seq?: number;
+  /** 语言（html / cpp / python），用于续传锚点的代码围栏标签 */
+  lang?: string;
+  /** 中断原因（no-growth / reply-timeout 等） */
+  reason?: string;
+  ts: number;
+}
+export function onWebAiPartial(cb: (p: WebAiPartial) => void): Promise<() => void> {
+  return listen<WebAiPartial>("web-ai-partial", (e) => cb(e.payload));
+}
 /** 网页桥接状态（ready / sent / captured / input-missing 等） */
 export interface WebAiStatus {
   stage: string;

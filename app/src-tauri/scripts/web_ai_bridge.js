@@ -508,6 +508,16 @@
   let growthAccumAt = 0;        // 观察窗口起点
   let lastMeaningfulGrowthAt = 0; // 最后一次「有效增长」（累计 ≥15 字）的时间
   let lastStallReportAt = 0;    // 「强制提取但代码未闭合」提示的限流
+  // —— 流式中断检测：断点续传与已生成代码兜底 ——
+  // 桥接把「结构不完整」（围栏未闭合 / HTML 标签缺闭合 / 大括号未配平）一律当作
+  // 「AI 还在流式输出 → 继续等」。但流式响应真中断（网络抖动 / 后端异常 / 页面刷新）时
+  // 页面会永远停在半截代码上，等到 45s 超时 forceExtract 失败 → capture-aborted，
+  // 已生成的部分代码被直接丢弃。这里在「长时间无增长 + 结构仍不完整」时判定为中断，
+  // 抢救已生成部分代码并 emit web-ai-partial（不编译，只作断点续传锚点）。
+  // 窗口取 20s：远大于 3s 静默 + 5s 停摆，又远小于 45s 回复超时，足够区分「慢流式」与「真中断」。
+  const INTERRUPT_MS = 20000;
+  let partialReportedSeq = 0;   // 已抢救过的提问序号：同一轮只发一次 web-ai-partial
+  let partialReportedAt = 0;
   let lastUserText = "";
   let lastUserAt = 0;
   let suppressUser = false;   // 平台自动发送期间抑制「用户手动提问」检测
@@ -1313,9 +1323,12 @@
     ) {
       replyErrorReported = true;
       if (!forceExtract("timeout")) {
+        // 45s 兜底也抓不到完整代码：可能流式响应早已中断。若页面残留半截代码，
+        // 抢救作断点续传锚点（partialReportedSeq 守卫保证只发一次），再报超时。
+        salvagePartial("reply-timeout");
         status(
           "reply-timeout",
-          "[ERROR] 45 秒内网页没有任何新内容，也未抓到代码；请检查网页登录状态或网络",
+          "[ERROR] 45 秒内网页没有任何新内容，也未抓到完整代码；请检查网页登录状态或网络",
         );
       }
     }
@@ -1342,6 +1355,20 @@
           "[RPA] 网页 5 秒内几乎没有新增内容，但代码块尚未闭合，继续等待…",
         );
       }
+    }
+
+    // 【流式中断检测】5s 停摆窗口已过、围栏仍不闭合且 20s 无有效增长 → 不是「慢流式」，
+    // 而是流式响应真中断。抢救已生成部分代码作断点续传锚点（绝不编译半截代码）。
+    // 只在「无增长」路径触发：一旦页面再次增长，lastMeaningfulGrowthAt 会被刷新，等待自然重置。
+    if (
+      lastPromptAt > 0 &&
+      lastGrowthAt > lastPromptAt &&
+      capturedSeq < promptSeq &&
+      abortedSeq < promptSeq &&
+      partialReportedSeq < promptSeq &&
+      now - lastMeaningfulGrowthAt >= INTERRUPT_MS
+    ) {
+      salvagePartial("no-growth");
     }
 
     if (watched === lastWatchText) return;
@@ -1823,6 +1850,128 @@
       status("capture-error", "强制提取异常：" + (e && e.message ? e.message : String(e)));
       return false;
     }
+  }
+
+  // ---------- 流式中断：断点续传与已生成代码兜底 ----------
+  //
+  // 从「未闭合围栏」里抠出 AI 已生成到一半的部分代码（断点续传的锚点）。
+  // 从文本末尾往上找最后一个 ``` 行：它是未闭合的开栏行，其下方就是半截代码。
+  function openFenceContent(text) {
+    const lines = String(text || "").split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const m = lines[i].match(/^\s*```([^\n`]*)\s*$/);
+      if (m) {
+        const lang = (m[1] || "").trim().toLowerCase();
+        const code = lines
+          .slice(i + 1)
+          .join("\n")
+          .replace(/\u00a0/g, " ")
+          .trim();
+        return { code: code, lang: lang };
+      }
+    }
+    return null;
+  }
+
+  /** 未闭合的左大括号数量（忽略字符串/注释，与 bracesBalanced 同口径） */
+  function unmatchedOpenBraces(s) {
+    let depth = 0;
+    let quote = null;
+    let lineComment = false;
+    let blockComment = false;
+    let escape = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      const n = s[i + 1];
+      if (lineComment) { if (c === "\n") lineComment = false; continue; }
+      if (blockComment) { if (c === "*" && n === "/") { blockComment = false; i++; } continue; }
+      if (quote) {
+        if (escape) { escape = false; continue; }
+        if (c === "\\") { escape = true; continue; }
+        if (c === quote) quote = null;
+        continue;
+      }
+      if (c === "/" && n === "/") { lineComment = true; i++; continue; }
+      if (c === "/" && n === "*") { blockComment = true; i++; continue; }
+      if (c === '"' || c === "'") { quote = c; continue; }
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+    }
+    return depth > 0 ? depth : 0;
+  }
+
+  /** 把半截代码修到「可被 AI 续写」的干净状态：闭合围栏 / 补齐 HTML 标签 / 配平大括号 */
+  function repairPartial(code, lang) {
+    let out = String(code || "").replace(/\u00a0/g, " ").trim();
+    if (!out) return "";
+    let lower = out.toLowerCase();
+    const count = (needle) => lower.split(needle).length - 1;
+    // HTML：补齐未闭合的 <script>/<style>/<body>/<html>
+    if (/^(html|htm)$/.test(lang) || looksLikeHtmlPage(out)) {
+      while (count("<script") > count("</script>")) { out += "\n</script>"; lower = out.toLowerCase(); }
+      while (count("<style") > count("</style>")) { out += "\n</style>"; lower = out.toLowerCase(); }
+      if (lower.indexOf("</html>") < 0) {
+        if (lower.indexOf("</body>") < 0) out += "\n</body>";
+        out += "\n</html>";
+      }
+      if (lower.indexOf("<html") < 0) out = "<!DOCTYPE html>\n<html>\n" + out;
+      return out.trim();
+    }
+    // C++ / Python：大括号配平（最多补 60 个，防 AI 写出一屏 { 的极端情况）
+    const missing = unmatchedOpenBraces(out);
+    if (missing > 0) out += "\n" + new Array(Math.min(missing, 60) + 1).join("}");
+    return out.trim();
+  }
+
+  /**
+   * 流式中断抢救：长时间无增长 + 结构仍不完整 → 判定为「真中断」而非「慢流式」，
+   * 把已生成的部分代码抢救出来，emit web-ai-partial 供前端作断点续传锚点。
+   * 注意：绝不在这里 sendCode 编译——半截代码不是完整程序，编译必然失败；
+   * 它的价值是「保留已生成内容 + 让下一次生成从断点续写」。
+   */
+  function salvagePartial(reason) {
+    if (partialReportedSeq >= promptSeq) return false; // 同一轮只抢救一次
+    if (lastPromptAt === 0 || capturedSeq >= promptSeq || abortedSeq >= promptSeq) return false;
+    const full = replyText();
+    if (!full || !full.trim()) return false;
+    const fresh = freshReplyText(full);
+    if (!fresh.trim()) return false;
+
+    // 结构判定：围栏未闭合 / HTML 截断 / 大括号未配平，任一命中即视为中断残留
+    let partial = "";
+    let lang = "";
+    const openFence = openFenceContent(fresh);
+    if (openFence) {
+      partial = openFence.code;
+      lang = openFence.lang;
+    } else {
+      const code = unwrapCppHtml(extractCode(fresh));
+      if (!code) return false;
+      const badHtml = looksLikeHtmlPage(code) ? htmlIncompleteReason(code) : "";
+      const badBrace = looksLikeCpp(code) || looksLikePython(code) ? unmatchedOpenBraces(code) : 0;
+      if (!badHtml && badBrace === 0) return false; // 结构其实完整，不是中断，交给正常抓码
+      partial = code;
+      lang = looksLikeHtmlPage(code) ? "html" : looksLikePython(code) ? "python" : "cpp";
+    }
+    partial = repairPartial(partial, lang);
+    if (!partial || partial.length < 30) return false; // 抢救到的太少，没有续写价值
+
+    partialReportedSeq = promptSeq;
+    partialReportedAt = Date.now();
+    status(
+      "partial-salvaged",
+      "[RPA] 检测到流式输出中断（" + (reason || "no-growth") + "），已保存已生成的部分代码（"
+        + partial.length + " 字）作为断点续传锚点",
+    );
+    emit("web-ai-partial", {
+      code: partial,
+      bytes: partial.length,
+      seq: promptSeq,
+      lang: lang,
+      reason: reason || "interrupted",
+      ts: Date.now(),
+    });
+    return true;
   }
 
   // MutationObserver 只盯回复容器本身（不监听它的父/兄弟节点），

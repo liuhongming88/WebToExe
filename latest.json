@@ -1,10 +1,10 @@
 {
   "version": "5.1.0",
-  "notes": "WebToExe v5.1.0（圆角应用图标）",
-  "pub_date": "2026-11-09T16:57:36Z",
+  "notes": "WebToExe v5.1.0（圆角应用图标 + 流式中断续传）",
+  "pub_date": "2026-11-10T00:12:01Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTVhK0ljSVFlK2YrNmI3SUdSajZTb1hXZHFDYTBhbjZRckhKb054cmwrak1mRkpYSjJDQTM3eG1LMVJ0d1ZSd0pGQktYMnRqdklHRXFTTnc3RVByY1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjQzMzg1CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCjlIZGhGUkwrZTVSaUZma0o2Nm9lYXFFenI4aStwbWtMdThBaW02ZURhYVdVR0J4dytPV3hNaDAxa2x4c1d4ZTBnK2ZxUGFIcWVUMmhSRE9IT3RCTkRRPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQS9TQ3ZLZ2NnckFGeXYwQ0xsaXMxVEdWNWlKb0tIME5QTVdwVXR6d01TSjRkT2tOV2xzL2FEeXNsaXBlQTNodnVzaDNuOUZybFE4OExmZEx2TmZVRndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjY5MjA0CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCmxRdjd2T1lQd2hScmNxYklEcWF2L3l6USs0T3lWem9RcG1YVU0rQWZMOVoyaU1aNzdwaDdyR0JFdkRzSGdNUFNPa2dFNkJPYWxrK25MRTJHOXRSekFBPT0K",
       "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
     }
   }

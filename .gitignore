@@ -32,3 +32,9 @@ webtoexe-v4-report/
 .workbuddy/
 # nul (Git Bash 特殊设备名，勿删)
 nul
+
+# 备份与演示产物（不入库：旧源码备份 / 旧图标备份 / 生成演示页）
+backup/
+app/src-tauri/icons/backup-*/
+/kid-whack-a-mole.html
+/sales-dashboard.html
