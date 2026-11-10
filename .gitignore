@@ -38,3 +38,6 @@ backup/
 app/src-tauri/icons/backup-*/
 /kid-whack-a-mole.html
 /sales-dashboard.html
+
+# 私钥红线（绝不入库：APK 签名私钥本地备份于 ~/.tauri/apk-signing-key.pem.backup）
+app/src-tauri/resources/apk-signing-key.pem
