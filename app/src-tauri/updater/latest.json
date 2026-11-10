@@ -1,10 +1,10 @@
 {
   "version": "5.1.0",
-  "notes": "WebToExe v5.1.0（UI 净化：顶栏仅留 Logo 与状态，三态切换下沉到底部工具栏 👦|🛠|🚀，彻底移除闲聊模式；意图路由语言词优先；副大脑 60s 超时 + 重试并静默降级；仲裁中止清空重试队列回 idle，网络超时不触发自愈改码；编译参数清洗防 -lbz2/.lib/COPYING 污染）",
-  "pub_date": "2026-11-10T06:06:46Z",
+  "notes": "WebToExe v5.1.0（UI 净化：顶栏仅留 Logo 与状态；三态切换下沉到底部工具栏并归位到「技能」右侧；右栏分隔线双击折叠后可贴右缘寻边展开，与左栏一致；菜单遮罩在组件卸载时强制复位；彻底移除闲聊模式；意图路由语言词优先；副大脑 60s 超时 + 重试并静默降级；仲裁中止清空重试队列回 idle，网络超时不触发自愈改码；编译参数清洗防 -lbz2/.lib/COPYING 污染）",
+  "pub_date": "2026-11-10T06:29:00Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRuMTB2MldJRTFTeUZ1cEpxeXcvYVBDTGxqaXVtMWFxQTh0NVEydjZqMGRHVmkrYlU2NW9pRWhlS1BaWlVjcEZYSUpya3Y5N0lwZ3NuczVTZzY1T2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjkwNzk0CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCk1tSUVFUXJuKzZsUmZzT0lyT2YvOXQwZVcrWmhLa2pXc3lSZE9LZFFiTnFNbzJBMkx5eTNEV0VoUjFFcTdzYmJtQm10OXRuQ1ZHY2crTnJvZWxoVUJRPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTJBZFB2UjBZRGZGNVFRdkcyRXEvdjd0bllEVXcvQ2FCN0VuemcyTElIZkFsK0oveFhQUUxVVi9BM0tJaDJOcXdLTURmS2NURkRNR1RoNmRMaitBZ1FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjkyMTE3CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCkhWK2J6a3k2NzBTaDZLV2lHU2dHS1RuNVQyaTBOa0ZQdkpEeER1dlkyWVYralB0SGFsRHJOa2o2WVBCOVdXcHljWTJQRzIzY3R3SFpXd2RwSC9MWkJBPT0K",
       "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
     }
   }
