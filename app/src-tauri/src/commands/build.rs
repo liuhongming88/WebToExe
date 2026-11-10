@@ -831,9 +831,18 @@ pub async fn run_exe_probe(
                 break;
             }
             _ = &mut deadline => {
-                // 模块四 · 深度 GUI 探针：Kill 之前抓一次窗口像素
+                // 模块四 · 深度 GUI 探针：Kill 之前抓一次窗口像素。
+                // Win32 GDI 走 SendMessage/Synchronise 通道，最坏可达数秒；必须在
+                // spawn_blocking 里跑，否则会阻塞 tokio worker，把并发的 dev-stream
+                // SSE / build-log 事件一起拖住。
                 if deep_probe && child_pid > 0 {
-                    pixels = Some(crate::commands::gui_probe::capture_pid_window(child_pid));
+                    let pid = child_pid;
+                    let captured = tokio::task::spawn_blocking(move || {
+                        crate::commands::gui_probe::capture_pid_window(pid)
+                    })
+                    .await
+                    .ok();
+                    pixels = captured;
                 }
                 let _ = child.kill().await;
                 timed_out = true;

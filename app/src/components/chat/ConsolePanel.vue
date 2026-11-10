@@ -7,6 +7,7 @@ import { useRuntimeStore } from "../../stores/runtime";
 import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import { useBootstrapStore } from "../../stores/bootstrap";
+import { useDevmodeStore } from "../../stores/devmode";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -14,6 +15,7 @@ const log = useLogStore();
 const runtime = useRuntimeStore();
 const toast = useToastStore();
 const bootstrap = useBootstrapStore();
+const devmode = useDevmodeStore();
 const list = ref<HTMLElement | null>(null);
 
 /** 🐛 捕获最近报错并交给副大脑修复（仅开发者自举模式可用） */
@@ -104,7 +106,19 @@ watch(
     if (!d || agent.auto) return;
     if (d.ok) {
       log.push("BUILD", `✅ 构建成功：${d.outputPath ?? ""}`, "ok");
-      if (d.outputPath) void runtime.probe(d.outputPath, 3000, undefined, d.gui === true);
+      // 开发者模式：ConsolePanel 只是 v-show 隐藏，探针若照常触发，会白扔 3 秒
+      // 且深度 GUI 分支还要抓像素；改为用户主动点产物才跑，日志里显式说明。
+      if (devmode.enabled) {
+        if (d.outputPath) {
+          log.push(
+            "BUILD",
+            "🛠 开发者模式：已跳过自动运行探针（3s 等待）；需要验证产物请到「产物」面板点运行按钮",
+            "info",
+          );
+        }
+      } else if (d.outputPath) {
+        void runtime.probe(d.outputPath, 3000, undefined, d.gui === true);
+      }
     } else {
       log.push("BUILD", `❌ 构建失败${d.error ? "：" + d.error : ""}`, "err");
     }
