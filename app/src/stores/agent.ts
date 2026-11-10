@@ -954,8 +954,6 @@ export const useAgentStore = defineStore("agent", {
     scraplingAttempting: false,
     /** Scrapling 上次尝试时间戳（冷却，防反复呼叫离线引擎刷屏） */
     scraplingTriedAt: 0,
-    /** Scrapling 接管是否已在当前轮次尝试过（配合 noCodeRounds 判定） */
-    scraplingTriedThisRound: false,
     /** 用户原始需求：只由用户输入写入，用于协议包装与 API 兜底 */
     originalRequirement: "",
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
@@ -2532,7 +2530,12 @@ export const useAgentStore = defineStore("agent", {
         // 人工接管：网页已暂停自动操作，右侧浮层提示用户手动完成，平台不切站、不判失败
         this.captchaPending = true;
         log.push("WEB", p.message || "检测到网页安全验证，已暂停自动操作", "warn");
-        useToastStore().push("⚠️ 检测到安全验证：请在中间网页手动完成，完成后点「我已完成」继续。");
+        useToastStore().push(
+          "⚠️ 检测到安全验证：正在尝试 Scrapling 外部引擎接管，同时可手动完成验证。",
+        );
+        // 🕷️ 页面报 Cloudflare/安全验证 → 立即呼叫 Scrapling 外部引擎接管
+        //（StealthyFetcher 可穿透 Cloudflare Turnstile；离线则静默，不影响手动验证）
+        void this.scraplingTakeover();
       } else if (p.stage === "captcha-resolved") {
         this.captchaPending = false;
         log.push("WEB", p.message || "已确认完成验证，恢复自动发送", "ok");
@@ -3698,7 +3701,6 @@ export const useAgentStore = defineStore("agent", {
       if (useDevmodeStore().enabled) return false;
       this.scraplingAttempting = true;
       this.scraplingTriedAt = Date.now();
-      this.scraplingTriedThisRound = true;
       try {
         const log = useLogStore();
         const preview = usePreviewStore();
@@ -3784,10 +3786,23 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       this.noCodeRounds += 1;
-      if (this.noCodeRounds >= 2) {
-        log.push("SYS", "网页连续 2 轮未输出代码块，自动降级到备用 API 生成…", "warn");
+      // ③ 兜底决策点：连续 SCRAPLING_STRIKES 次检测不到代码块，或已遇 Cloudflare/安全验证
+      //（captchaPending）——内置 RPA 大概率因网页改版/反爬而报废。
+      // 先呼叫 Scrapling 外部引擎暴力抓取当前页；接管成功本轮完成。
+      // 接管失败（引擎离线/抓取失败）→ 直接落既有 API 降级，不再空耗下一轮。
+      if (this.noCodeRounds >= SCRAPLING_STRIKES || this.captchaPending) {
+        const taken = await this.scraplingTakeover();
+        if (taken) return;
+        log.push(
+          "SYS",
+          `网页连续 ${this.noCodeRounds} 轮未输出代码块，自动降级到备用 API 生成…`,
+          "warn",
+        );
         if (this.apiFallbackEnabled && this.originalRequirement) {
-          const ok = await this.fallbackToApi(this.originalRequirement, "网页连续 2 轮未抓到代码");
+          const ok = await this.fallbackToApi(
+            this.originalRequirement,
+            `网页连续 ${this.noCodeRounds} 轮未抓到代码`,
+          );
           if (ok) return;
           this.stop("failed", "网页连续多轮未输出代码，备用 API 兜底也失败");
           return;
@@ -3795,6 +3810,7 @@ export const useAgentStore = defineStore("agent", {
         this.stop("failed", "网页连续多轮未输出代码，且未启用备用 API");
         return;
       }
+      // ④ 前 2 轮：未到阈值，回传纠正指令让内置 RPA 继续重试
       if (this.round >= this.maxRounds) {
         log.push("SYS", `已重试 ${this.maxRounds} 轮仍未成功，自动托管停止`, "err");
         this.stop("failed", `已重试 ${this.maxRounds} 轮仍未拿到代码，自动托管停止`);

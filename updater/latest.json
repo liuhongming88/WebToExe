@@ -1,7 +1,7 @@
 ﻿{
     "version":  "5.1.0",
-    "notes":  "WebToExe v5.1.0（圆角应用图标）",
-    "pub_date":  "2026-11-10T02:10:08Z",
+    "notes":  "WebToExe v5.1.0（圆角应用图标 + 流式中断续传 + RAE 创建项目接口 + 网页监工 Agent 接管大屏完整性判定）",
+    "pub_date":  "2026-11-10T03:22:13Z",
     "platforms":  {
                       "windows-x86_64":  {
                                              "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTQvdFBzQnlSNXVZK3pvVkVkNzlJcXJrck5YODJKZzd6U2VSYmF2NkpNYkE1VWo5dHhEQ1g4em0rUUxlYnQ4TzVIaVVaTThMVW5aMnhPQUpUc3VpaEFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjgxNjk2CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wClQ1VGc2S1d6N2lDSlRuT3hpeHdGRnlkSFVpSTgyQUtLV2NzL1R2SVBhVWdXYmVmVFF2eGZ3SE41RzlFbmVuSGNuV0w0VWhLN05GQWd4aGtBc1M4ekR3PT0K",
