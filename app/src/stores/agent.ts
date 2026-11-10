@@ -44,8 +44,14 @@ import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { useRuntimeStore } from "./runtime";
-import { detectTechIntent, resolveWebTarget, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
-import { useSkillsStore } from "./skills";
+import {
+  detectTechIntent,
+  resolveWebTarget,
+  MODEL_FALLBACK_RULE,
+  useRequirementStore,
+  shouldClarifyIntent,
+} from "./requirement";
+import { useSkillsStore, type CodeLanguage } from "./skills";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { useOrchestratorStore } from "./orchestrator";
@@ -893,6 +899,26 @@ function failurePrompt(detail: string): string {
 let unlisteners: Array<() => void> = [];
 let stopWatch: (() => void) | null = null;
 
+/**
+ * 可自愈的瞬态失败判定：抓取超时、断流、派发失败、格式误判等，
+ * 都应当自动重试，绝不能让任务静默中止或退回手动模式。
+ */
+function isTransientFailure(status: string): boolean {
+  if (/已重试/.test(status)) return false; // 轮次耗尽属确定性失败，重试无意义
+  return /超时|timeout|中断|未确认接收|未找到输入框|网页未接收|路由派发失败|网络|连接失败|未输出代码|格式|截断|抓取/i.test(
+    status,
+  );
+}
+
+/**
+ * 副大脑「超时 / 网关未响应」判定：属于外部网络瞬态，绝不是代码受损。
+ * 命中后必须静默跳过专家救场（不弹「网关未启动」、不触发自愈改码），
+ * 让网页主脑继续修复，绝不能因为大脑超时把整条流水线卡死。
+ */
+function isBrainTimeoutNote(note: string): boolean {
+  return /超时|timeout|timed out|未响应|408|504/i.test(note);
+}
+
 export const useAgentStore = defineStore("agent", {
   state: () => ({
     mode: "manual" as AgentMode,
@@ -956,6 +982,18 @@ export const useAgentStore = defineStore("agent", {
     scraplingTriedAt: 0,
     /** 用户原始需求：只由用户输入写入，用于协议包装与 API 兜底 */
     originalRequirement: "",
+    /**
+     * 需求澄清面板（Grill-Me）· 终极意图理解引擎：
+     * 置信度 <70 或技术栈判定不了时置 true，流水线暂停，等用户在 4 个大按钮里选一个。
+     * AI 自动猜 → 猜错用户改 → 实在猜不准 AI 主动问 的完美闭环。
+     */
+    clarifyPending: false,
+    /** 澄清面板的恢复回调：用户选定后写入 originalRequirement 并继续流水线（null = 用户取消） */
+    clarifyResolve: null as ((choice: string | null) => void) | null,
+    /** 瞬态失败（超时/断流/派发失败）自动重试次数：最多 2 次，绝不直接中止任务 */
+    transientRetries: 0,
+    /** 瞬态重试定时器（用户手动暂停时取消） */
+    transientTimer: null as number | null,
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
@@ -1096,6 +1134,32 @@ export const useAgentStore = defineStore("agent", {
       }
       // 需求理解：网页侧手动提问也生成理解卡（非阻塞，不打断用户已发出的消息）
       await useRequirementStore().analyze(text);
+      // 终极意图理解引擎 · 置信度拦截：置信度 <70 或技术栈判定不了 → 暂停流水线，
+      // 弹出「需求澄清面板（Grill-Me）」让用户亲口选交付形态，而不是让主脑瞎猜。
+      // 用户选定后把选择写回 originalRequirement（如 "用 C++ 写个控制台程序，需求：…"），
+      // 重跑需求理解（显式点名 → 置信度 90），再继续 begin()。
+      const intent = useRequirementStore().intentDecision;
+      if (shouldClarifyIntent(intent)) {
+        this.clarifyPending = true;
+        useLogStore().push(
+          "BRAIN",
+          `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
+          "warn",
+        );
+        const choice = await new Promise<string | null>((resolve) => {
+          this.clarifyResolve = resolve;
+        });
+        this.clarifyPending = false;
+        this.clarifyResolve = null;
+        // 用户取消（Esc / 点遮罩）：放弃本轮，不进入流水线，不吞掉下一次输入
+        if (!choice) return;
+        // 显式点名回写：重跑需求理解，让 intentDecision 锁定用户亲口选的语言
+        this.originalRequirement = choice;
+        await useRequirementStore().analyze(choice);
+        // 同步路由技能（硬锁 C++/H5），确保编译流水线按用户选择的交付形态走
+        await this.routeSkill(choice);
+        useLogStore().push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
+      }
       // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
       {
         const project = useProjectStore();
@@ -1110,6 +1174,29 @@ export const useAgentStore = defineStore("agent", {
         }
       }
       await this.begin();
+    },
+
+    /**
+     * 需求澄清面板（Grill-Me）用户选定：把选择回写 originalRequirement 并放行流水线。
+     * choice 形如 "用 C++ 写个控制台程序，需求：<原始需求>"，由 ClarifyModal 组装。
+     * 直接调用 clarifyResolve 恢复被暂停的 onUserPrompt，继续 begin()。
+     */
+    resolveClarify(choice: string) {
+      const resolve = this.clarifyResolve;
+      this.clarifyPending = false;
+      this.clarifyResolve = null;
+      if (resolve) resolve(choice);
+    },
+
+    /**
+     * 需求澄清面板用户取消（Esc / 遮罩）：放弃本轮，放行但传 null，
+     * onUserPrompt 检测到 null 直接 return，不进入编译流水线。
+     */
+    cancelClarify() {
+      const resolve = this.clarifyResolve;
+      this.clarifyPending = false;
+      this.clarifyResolve = null;
+      if (resolve) resolve(null);
     },
 
     /**
@@ -1367,6 +1454,33 @@ export const useAgentStore = defineStore("agent", {
         );
         return;
       }
+      // 判断 A0（硬锁意图）：C++/cpp/console/控制台 是用户最明确的指令，优先级最高。
+      // 即使当前是手动模式且残留 H5/APK 技能，也必须强制切回 C++，
+      // 杜绝「用 C++ 写个控制台」被 mobile_web 吞成「单文件 H5 + 语言: H5」。
+      const hardIntent = detectTechIntent(requirement);
+      if (hardIntent.intent === "cpp" && !/\b(qt6?|qml)\b/i.test(requirement)) {
+        const cppTarget =
+          /(控制台|黑框|算法|底层|console)/i.test(requirement) && available.includes("cpp_console")
+            ? "cpp_console"
+            : available.includes("cpp_gui")
+              ? "cpp_gui"
+              : available.includes("cpp_console")
+                ? "cpp_console"
+                : "";
+        if (cppTarget) {
+          const detail =
+            `[Router] 硬锁 C++ 意图（命中「${hardIntent.words.join(" / ")}」→ ${skillDisplay(cppTarget)}）` +
+            (skills.isAuto ? "。" : "，已覆盖手动模式的旧技能。");
+          if (cppTarget === skills.current) {
+            skills.detected = cppTarget;
+            log.push("SKILL", detail, "ok");
+            return;
+          }
+          const err = await skills.applyAuto(cppTarget);
+          log.push("SKILL", err ? `[Router] 硬锁 C++ 切换失败：${err}` : detail, err ? "err" : "ok");
+          return;
+        }
+      }
       // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
       if (!skills.isAuto) return;
       // 判断 B（前置意图路由 Intent Routing）：发送需求前就定好技能与产物目标。
@@ -1458,7 +1572,7 @@ export const useAgentStore = defineStore("agent", {
      * 首选发送失败或 10 秒内未确认接收时，按得分顺延到下一个模型。
      */
     async routeAndSend(requirement: string): Promise<boolean> {
-      const text = requirement.trim();
+      let text = requirement.trim();
       if (!text) return false;
       const log = useLogStore();
       // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
@@ -1499,6 +1613,28 @@ export const useAgentStore = defineStore("agent", {
       if (!chatOnly) {
         const requirement = useRequirementStore();
         await requirement.analyze(text);
+        // 终极意图理解引擎 · 置信度拦截（与 onUserPrompt 同一套逻辑）：
+        // 置信度 <70 或技术栈判定不了 → 暂停流水线，弹「需求澄清面板（Grill-Me）」。
+        // 用户选定后把「显式点名短语 + 原始需求」回写，重跑分析并继续路由。
+        const intent = requirement.intentDecision;
+        if (shouldClarifyIntent(intent)) {
+          this.clarifyPending = true;
+          log.push(
+            "BRAIN",
+            `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
+            "warn",
+          );
+          const choice = await new Promise<string | null>((resolve) => {
+            this.clarifyResolve = resolve;
+          });
+          this.clarifyPending = false;
+          this.clarifyResolve = null;
+          if (!choice) return false; // 用户取消：放弃本轮
+          text = choice;
+          this.originalRequirement = choice;
+          await requirement.analyze(choice);
+          log.push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
+        }
         // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
         await this.routeSkill(text);
         requirement.applyLanguage(useSkillsStore().language);
@@ -1949,6 +2085,15 @@ export const useAgentStore = defineStore("agent", {
         const code = (r.code ?? "").trim();
         if (!r.ok || !code) {
           const note = r.note ?? "未返回代码";
+          // 超时 / 网关未响应：静默跳过专家救场，网页主脑继续修，绝不阻塞流水线
+          if (isBrainTimeoutNote(note)) {
+            log.push(
+              "AGENT",
+              `专家救场超时（${note}），已静默跳过；继续由网页主脑修复`,
+              "warn",
+            );
+            return false;
+          }
           log.push("AGENT", `专家介入失败：${note}`, "err");
           notifyLocalGatewayOffline(note);
           return false;
@@ -1966,6 +2111,11 @@ export const useAgentStore = defineStore("agent", {
         return true;
       } catch (e) {
         const m = errMsg(e);
+        // 超时 / 网关未响应：静默跳过，不判定代码问题、不弹离线提示
+        if (isBrainTimeoutNote(m)) {
+          log.push("AGENT", `专家救场超时（${m}），已静默跳过；继续由网页主脑修复`, "warn");
+          return false;
+        }
         log.push("AGENT", `专家介入异常：${m}`, "err");
         notifyLocalGatewayOffline(m);
         return false;
@@ -2114,6 +2264,31 @@ export const useAgentStore = defineStore("agent", {
         useLogStore().push("QUEUE", "已暂停接管：任务队列已清空", "warn");
         this.clearQueue();
       }
+    },
+
+    /**
+     * 总控仲裁「彻底中止」：立即清空所有排队中的重试 / 队列任务，状态机回到 idle。
+     * 只做机械清理（不弹通知、不唤自愈）—— Healer 是否动工由 Orchestrator 按原因决定，
+     * 防止网络超时这类外部瞬态被误当成「代码受损」而去改写正常文件。
+     */
+    hardAbort() {
+      this.stopTimers();
+      if (this.envRejectTimer !== null) {
+        clearTimeout(this.envRejectTimer);
+        this.envRejectTimer = null;
+      }
+      this.envRejectBusy = false;
+      if (this.queue.length > 0) {
+        useLogStore().push("QUEUE", `任务已彻底中止：清空排队重试（剩余 ${this.queue.length} 个）`, "warn");
+      }
+      this.clearQueue();
+      this.mode = "manual";
+      this.autoRunArmed = false;
+      this.clarifyPending = false;
+      this.clarifyResolve = null;
+      this.phase = "idle";
+      this.countdown = 0;
+      this.status = "已终止：排队重试已全部清空";
     },
 
     /** 网页注入脚本回传代码 */
@@ -2696,6 +2871,41 @@ export const useAgentStore = defineStore("agent", {
       }
       useLogStore().push("SYS", `写入失败：${msg}`, "err");
       this.stop("failed", `自动托管已停止：${msg}`);
+    },
+
+    /**
+     * 用户手动纠正语言（防呆安全网下拉）：更新需求理解卡 → 切对应技能 →
+     * 重置编译流水线重新编译。绝不重新生成代码（代码已在预览区），只重编译。
+     */
+    async recompileWithLanguage(language: CodeLanguage): Promise<void> {
+      const log = useLogStore();
+      const skills = useSkillsStore();
+      const req = useRequirementStore();
+      const preview = usePreviewStore();
+      const code = preview.code || "";
+      // 1. 更新需求理解卡（语言 / 交付形态 / 依赖清单 / 三态）
+      req.applyLanguage(language);
+      // 2. 切对应技能（决定 write_code 落盘目标与编译流水线）
+      const skillFor: Record<CodeLanguage, string> = {
+        cpp: "cpp_console",
+        html: "mobile_web",
+        python: "python",
+      };
+      const want = skillFor[language] ?? "cpp_console";
+      if (skills.current !== want) {
+        const err = await skills.select(want, false);
+        if (err) log.push("AGENT", `切换技能失败：${err}`, "warn");
+      }
+      // 3. 无代码可重编译：只更新意图卡，提示用户
+      if (!code.trim()) {
+        log.push("AGENT", `已按「${language}」更新意图，暂无代码可重新编译`, "info");
+        return;
+      }
+      // 4. 重置编译流水线并重新编译（复用 applyCode 的写盘 + 编译闭环）
+      log.push("AGENT", `意图已纠正为「${language}」，正在重置流水线重新编译…`, "warn");
+      this.phase = "compiling";
+      this.taskHadFail = false;
+      await this.applyCode(code);
     },
 
     /** 环境扫描：返回命中的第三方图形库名（合规返回 null），供手动保存前预检 */
@@ -3693,18 +3903,20 @@ export const useAgentStore = defineStore("agent", {
      * 暴力抓取当前页并回填代码。返回 true = 接管成功、已进编译流水线；false = 降级回内置。
      * 8888 未启动 → 后端返回 SCRAPLING_OFFLINE，此处静默降级，不打扰用户。
      */
-    async scraplingTakeover(): Promise<boolean> {
+    async scraplingTakeover(force = false): Promise<boolean> {
       if (this.scraplingAttempting) return false; // 防重入
       if (Date.now() - this.scraplingTriedAt < SCRAPLING_COOLDOWN_MS) return false; // 冷却
-      // 闲聊/开发者模式物理隔离：绝不接管（与 onCode 一致）
+      // 闲聊模式物理隔离：绝不接管（与 onCode 一致）
       if (this.intentMode === "chat") return false;
-      if (useDevmodeStore().enabled) return false;
+      // 开发者模式物理隔离：自动兜底时绝不接管；手动按钮（force=true）允许显式强制抓取
+      if (!force && useDevmodeStore().enabled) return false;
       this.scraplingAttempting = true;
       this.scraplingTriedAt = Date.now();
       try {
         const log = useLogStore();
         const preview = usePreviewStore();
-        if (this.mode !== "auto") return false;
+        // 自动兜底只在 auto 托管下触发；手动按钮（force=true）不受 mode 限制
+        if (!force && this.mode !== "auto") return false;
         log.push("AGENT", "🚨 内置 RPA 失效，正在呼叫 Scrapling 外部引擎接管…", "warn");
         this.status = "内置 RPA 失效：Scrapling 外部引擎正在暴力抓取当前页…";
         // 取当前页面 URL：优先真实 Webview URL，否则回退站点基址
@@ -4037,10 +4249,37 @@ export const useAgentStore = defineStore("agent", {
         clearInterval(this.ticker);
         this.ticker = null;
       }
+      if (this.transientTimer !== null) {
+        clearTimeout(this.transientTimer);
+        this.transientTimer = null;
+      }
     },
 
     stop(phase: AgentPhase, status: string) {
       this.stopTimers();
+      // 瞬态失败自愈：超时/断流/派发失败/格式误判绝不直接中止并退回手动，
+      // 保留自动托管并自动重试（最多 2 次），把控制权强制拉回流水线。
+      if (
+        phase === "failed" &&
+        this.originalRequirement &&
+        this.transientRetries < 2 &&
+        isTransientFailure(status)
+      ) {
+        this.transientRetries += 1;
+        const n = this.transientRetries;
+        this.phase = "waiting";
+        this.countdown = 0;
+        this.status = `⚠ ${status}；正在自动重试（${n}/2）…`;
+        useLogStore().push("AGENT", `[WARN] ${status}，正在自动重试（${n}/2）…`, "warn");
+        useOrchestratorStore().note("repairing");
+        this.transientTimer = window.setTimeout(() => {
+          this.transientTimer = null;
+          // routeAndSend 的防重入看 mode：先复位再重发，重试期间会重新 arm 回 auto
+          this.mode = "manual";
+          void this.routeAndSend(this.originalRequirement);
+        }, 2500);
+        return;
+      }
       this.mode = "manual";
       // 只有「任务成功」或「用户主动取消」才算本轮托管真正结束；
       // failed 只是当前轮失败，网页可能仍在生成代码，抓到后仍要恢复托管并编译。

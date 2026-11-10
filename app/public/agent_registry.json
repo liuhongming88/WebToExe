@@ -39,7 +39,7 @@
       "name": "系统守护者",
       "role": "全局熔断与安全审查：监控死循环、拦截危险技能包、唤醒自举修复",
       "triggers": {
-        "timeoutMs": 180000,
+        "timeoutMs": 240000,
         "repeatErrorTimes": 2,
         "dangerousExt": [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".dll", ".scr"]
       },

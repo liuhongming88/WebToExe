@@ -1,10 +1,15 @@
 <script setup lang="ts">
 // 需求理解卡：发送前把「我理解你要做的是 / 怎么交付 / 依赖怎么处理」摊开给用户看。
 // 非阻塞：只做提示，绝不停下任务；真实约束通过 Prompt 环境契约发给 AI。
+// 三层叠加认知架构：卡片头部展示意图来源（上下文/副脑/记忆/本地），
+// 语言支持防呆下拉纠正 —— 用户改语言后立即重置流水线重新编译。
 import { computed } from "vue";
-import { useRequirementStore } from "../../stores/requirement";
+import { useRequirementStore, type IntentSource } from "../../stores/requirement";
+import { useAgentStore } from "../../stores/agent";
+import type { CodeLanguage } from "../../stores/skills";
 
 const req = useRequirementStore();
+const agent = useAgentStore();
 
 const badge = computed(() => {
   const f = req.spec?.feasibility;
@@ -13,15 +18,32 @@ const badge = computed(() => {
   return { text: "可直接开工", cls: "ready" };
 });
 
-const langLabel = computed(() => {
-  const lang = req.spec?.language;
-  if (lang === "python") return "Python";
-  if (lang === "html") return "H5";
-  return "C++";
+/** 意图来源展示：三层叠加认知架构的判定标签 */
+const sourceMeta = computed<{ text: string; cls: string }>(() => {
+  const s: IntentSource | null = req.intentSource;
+  switch (s) {
+    case "context":
+      return { text: "上下文锚定", cls: "ctx" };
+    case "brain":
+      return { text: "副脑判断", cls: "brain" };
+    case "brain-local":
+      return { text: "副脑兜底", cls: "brain" };
+    case "memory":
+      return { text: "记忆唤醒", cls: "mem" };
+    default:
+      return { text: "本地识别", cls: "local" };
+  }
 });
 
 const stateText = (s: string): string =>
   s === "available" ? "可用" : s === "degradable" ? "降级" : "阻断";
+
+/** 用户手动纠正语言：更新意图卡 + 重置流水线重新编译（防呆安全网） */
+async function onLanguageChange(e: Event): Promise<void> {
+  const lang = (e.target as HTMLSelectElement).value as CodeLanguage;
+  if (!req.spec || req.spec.language === lang) return;
+  await agent.recompileWithLanguage(lang);
+}
 </script>
 
 <template>
@@ -38,7 +60,18 @@ const stateText = (s: string): string =>
       <p class="req-goal">「{{ req.spec.goal }}」</p>
       <div class="req-meta">
         <span class="chip">交付：{{ req.spec.deliverable }}</span>
-        <span class="chip">语言：{{ langLabel }}</span>
+        <label class="chip lang-chip" title="三层叠加意图判断，可手动纠正：改语言后立即重置流水线重新编译">
+          语言：
+          <select class="lang-select" :value="req.spec.language" @change="onLanguageChange">
+            <option value="cpp">C++</option>
+            <option value="html">H5</option>
+            <option value="python">Python</option>
+          </select>
+          <span class="caret">▾</span>
+        </label>
+        <span class="src-badge" :class="sourceMeta.cls" :title="'意图来源：' + sourceMeta.text">
+          {{ sourceMeta.text }}
+        </span>
         <span v-if="req.spec.gui" class="chip">界面：图形窗口</span>
         <span v-else-if="req.spec.language === 'cpp'" class="chip">界面：控制台</span>
       </div>
@@ -106,6 +139,31 @@ const stateText = (s: string): string =>
   color: var(--text-main); background: rgba(77, 141, 255, 0.12);
   border: 1px solid rgba(77, 141, 255, 0.24);
 }
+/* 语言防呆下拉：可点选纠正，改后立即重置流水线重编译 */
+.lang-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding-right: 5px; cursor: default;
+}
+.lang-select {
+  appearance: none; -webkit-appearance: none;
+  border: none; background: transparent; color: inherit;
+  font: inherit; font-size: 11px; font-weight: 700; padding: 0; cursor: pointer;
+  outline: none;
+}
+.lang-select option { color: #1a1a1a; background: #fff; }
+.caret { font-size: 9px; opacity: 0.7; pointer-events: none; }
+/* 三层叠加意图来源标签 */
+.src-badge {
+  flex-shrink: 0; padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; line-height: 1.5;
+}
+.src-badge.ctx { color: #a78bfa; background: rgba(139, 92, 246, 0.16); }
+.src-badge.brain { color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+.src-badge.mem { color: #fbbf24; background: rgba(250, 204, 21, 0.16); }
+.src-badge.local { color: #9ca3af; background: rgba(156, 163, 175, 0.16); }
+:global(:root[data-theme="light"]) .src-badge.ctx { color: #6d28d9; background: #ede9fe; }
+:global(:root[data-theme="light"]) .src-badge.brain { color: #0369a1; background: #e0f2fe; }
+:global(:root[data-theme="light"]) .src-badge.mem { color: #8a6100; background: #fef3c7; }
+:global(:root[data-theme="light"]) .src-badge.local { color: #4b5563; background: #f3f4f6; }
 .req-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
 .req-check {
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;

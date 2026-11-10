@@ -66,6 +66,129 @@ fn detect_gui(sources: &[PathBuf]) -> bool {
     false
 }
 
+/// Win32 SDK / CRT 里允许直接出现的系统头（不算第三方依赖）。
+const SYSTEM_HEADERS: &[&str] = &[
+    "windows.h",
+    "winsock2.h",
+    "winsock.h",
+    "ws2tcpip.h",
+    "mmsystem.h",
+    "mmdeviceapi.h",
+    "audioclient.h",
+    "audiopolicy.h",
+    "avrt.h",
+    "ksmedia.h",
+    "d3d11.h",
+    "dxgi.h",
+    "d3dcompiler.h",
+    "shellapi.h",
+    "shlobj.h",
+    "tchar.h",
+    "conio.h",
+    "io.h",
+    "direct.h",
+    "process.h",
+    "unistd.h",
+    "objbase.h",
+    "winbase.h",
+    "winuser.h",
+    "commctrl.h",
+    "commdlg.h",
+    "gdiplus.h",
+    "uxtheme.h",
+    "dwmapi.h",
+    "psapi.h",
+    "tlhelp32.h",
+    "winhttp.h",
+];
+
+/// 读取源码里所有 `#include` 的头文件名（小写）。
+fn included_headers(sources: &[PathBuf]) -> Vec<String> {
+    let mut out = Vec::new();
+    for path in sources {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let t = line.trim_start();
+            if !t.starts_with('#') {
+                continue;
+            }
+            let Some(pos) = t.find("include") else {
+                continue;
+            };
+            let rest = t[pos + "include".len()..].trim_start();
+            let mut chars = rest.chars();
+            let Some(open) = chars.next() else { continue };
+            if open != '<' && open != '"' {
+                continue;
+            }
+            let close_ch = if open == '<' { '>' } else { '"' };
+            let Some(end) = rest[1..].find(close_ch) else {
+                continue;
+            };
+            let name = rest[1..1 + end].trim().to_ascii_lowercase();
+            if !name.is_empty() {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// 是否引用了第三方头文件（决定要不要扫描已部署库）。
+///
+/// 判定：头文件名带 `.` 或 `/`，且不在 Win32 SDK 白名单、也不是 `sys/` `arpa/`
+/// `netinet/` 这些系统路径，就算第三方（`whisper.h`、`opencv2/opencv.hpp`、`SDL2/SDL.h`）。
+/// 纯标准库 + Win32 的 Hello World 返回 false → 完全跳过 -I/-L/-l 依赖注入。
+fn has_third_party_include(sources: &[PathBuf]) -> bool {
+    included_headers(sources).iter().any(|h| {
+        let is_system_path = h.starts_with("sys/")
+            || h.starts_with("arpa/")
+            || h.starts_with("netinet/")
+            || h.starts_with("winsock")
+            || SYSTEM_HEADERS.contains(&h.as_str());
+        (h.contains('.') || h.contains('/')) && !is_system_path
+    })
+}
+
+/// 源码里是否用到了 Winsock（决定要不要 -lws2_32）。
+fn uses_winsock(sources: &[PathBuf]) -> bool {
+    sources.iter().any(|p| {
+        std::fs::read_to_string(p)
+            .map(|t| {
+                let l = t.to_ascii_lowercase();
+                l.contains("winsock")
+                    || l.contains("ws2_32")
+                    || l.contains("ws2tcpip")
+                    || l.contains("socket")
+                    || l.contains("getaddrinfo")
+                    || l.contains("inet_")
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 源码里是否用到了 winmm（决定要不要 -lwinmm）。
+fn uses_winmm(sources: &[PathBuf]) -> bool {
+    sources.iter().any(|p| {
+        std::fs::read_to_string(p)
+            .map(|t| {
+                let l = t.to_ascii_lowercase();
+                l.contains("mmsystem")
+                    || l.contains("playsound")
+                    || l.contains("timebeginperiod")
+                    || l.contains("timeendperiod")
+                    || l.contains("waveout")
+                    || l.contains("wavein")
+                    || l.contains("midiout")
+                    || l.contains("mcisend")
+                    || l.contains("joyget")
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// 收集参与编译的源文件。没有任何源文件时直接拒绝构建，
 /// 不再自动创建占位 main()：空目录绝不能编译出一个「秒退的假程序」还报构建成功。
 fn ensure_sources(root: &Path) -> Result<Vec<PathBuf>, AppError> {
@@ -544,7 +667,20 @@ impl Cpp17Builder {
         // ---- 环境索引：项目引用了「已部署第三方库」→ 首发即注入其 -I / -L / -l ----
         // 复用 dep_fetch 的已部署库扫描（工具链缓存 %APPDATA%/WebToExe/toolchains 下含头/库的目录）。
         // 这样 Whisper 等绿色包只要部署过，g++ 第一轮就能过，无需先编译失败再自愈。
-        {
+        // 纯净编译闸门：源码没有任何第三方 #include 时，完全跳过依赖扫描，
+        // 保证 Hello World 的命令行里不会出现任何额外的 -I / -L / -l。
+        if !has_third_party_include(&sources) {
+            crate::events::emit_build(
+                app,
+                build_id,
+                "log",
+                serde_json::json!({
+                    "stream": "stdout",
+                    "line": "[SYS] 未检测到第三方 #include，跳过依赖扫描（纯净编译）",
+                    "ts": chrono_ms(),
+                }),
+            );
+        } else {
             let deployed_root = crate::builder::dep_fetch::toolchains_root();
             let dep_includes = crate::builder::dep_fetch::deployed_include_dirs(&deployed_root, &sources);
             let dep_links = crate::builder::dep_fetch::deployed_link_args(&deployed_root, &sources);
@@ -559,7 +695,8 @@ impl Cpp17Builder {
                         extra_link_dirs.push(dir);
                     }
                     for n in names {
-                        if !extra_libs.iter().any(|x| x == &n) {
+                        // 白名单校验：非法库名（含路径/许可证文件名）绝不进 -l
+                        if is_clean_lib_name(&n) && !extra_libs.iter().any(|x| x == &n) {
                             extra_libs.push(n);
                         }
                     }
@@ -653,9 +790,15 @@ impl Cpp17Builder {
         if gui {
             cmd.arg("-mwindows");
         }
-        // MinGW 系统库：空程序不会链接，但只要代码里用了 socket/thread，
-        // 不需要 AI 再额外写 -lws2_32，这里统一兜底。
-        cmd.args(["-lws2_32", "-mthreads", "-lwinmm"]);
+        // 线程安全运行时是编译选项（不是库）；系统库只在源码真的用到时才链接，
+        // 纯标准库的 Hello World 一个 -l 都不加。
+        cmd.arg("-mthreads");
+        if uses_winsock(&sources) {
+            cmd.arg("-lws2_32");
+        }
+        if uses_winmm(&sources) {
+            cmd.arg("-lwinmm");
+        }
         // 链接期宏（INITGUID 等，自愈轮生效）
         for d in &extra_defines {
             cmd.arg(format!("-D{d}"));
@@ -697,6 +840,32 @@ impl Cpp17Builder {
             }
             parts.join(" ")
         };
+
+        // ---- 参数白名单校验 + 完整命令行打印 ----
+        // 用户要求「底层到底给 g++ 传了什么」可见；一旦出现 .lib / licenses / COPYING
+        // 这类非代码文件，说明参数被污染，必须在 spawn 之前拦下来。
+        for a in cmd.as_std().get_args() {
+            let s = a.to_string_lossy();
+            let lower = s.replace('\\', "/").to_ascii_lowercase();
+            if lower.ends_with(".lib")
+                || lower.contains("/licenses/")
+                || lower.contains("copying")
+            {
+                return Err(AppError::internal().with_detail(format!(
+                    "编译参数被污染：{s}（已拦截，非代码文件禁止进入 g++ 命令行）"
+                )));
+            }
+        }
+        crate::events::emit_build(
+            app,
+            build_id,
+            "log",
+            serde_json::json!({
+                "stream": "stdout",
+                "line": format!("[SYS] g++ 命令行：{cmdline}"),
+                "ts": chrono_ms(),
+            }),
+        );
 
         let mut child = cmd
             .spawn()
@@ -1552,6 +1721,24 @@ fn source_has_audio_com(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// -l 参数白名单：库名只允许 ASCII 字母数字与 `_ - . +`，且不能含路径分隔符。
+/// 任何来自目录扫描 / 缓存 / 历史配置的脏名字（如 `direct-x-COPYING`）都在这里被挡掉。
+/// 纵深防御：`bz2`（libbz2.a 被误扫的经典污染，绝不让 `-lbz2` 进 g++ 命令行）。
+fn is_clean_lib_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !lower.contains("copying")
+        && !lower.contains("license")
+        && !lower.contains("licence")
+        && !lower.contains("bz2")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
+}
+
 /// 源码里出现 WASAPI 头文件时，首轮就带上 `-lole32 -luuid -lmmdevapi -lksuser -lavrt`，
 /// 不必等第一轮 undefined reference 再补。
 fn wasapi_libs_if_needed(sources: &[PathBuf]) -> Vec<String> {
@@ -1597,6 +1784,49 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("webtoexe-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// 纯净闸门：纯标准库 / Win32 的 Hello World 必须判定为「无第三方依赖」。
+    #[test]
+    fn pure_hello_world_has_no_third_party_include() {
+        let dir = tmp_dir("pure-hello");
+        let plain = dir.join("main.cpp");
+        std::fs::write(
+            &plain,
+            "#include <iostream>\n#include <vector>\nint main(){return 0;}\n",
+        )
+        .unwrap();
+        assert!(!has_third_party_include(&[plain.clone()]));
+        assert!(!uses_winsock(&[plain.clone()]));
+        assert!(!uses_winmm(&[plain]));
+
+        let win = dir.join("win.cpp");
+        std::fs::write(
+            &win,
+            "#include <windows.h>\nint main(){return 0;}\n",
+        )
+        .unwrap();
+        assert!(!has_third_party_include(&[win.clone()]), "windows.h 是系统头");
+
+        let dep = dir.join("dep.cpp");
+        std::fs::write(&dep, "#include <whisper.h>\nint main(){return 0;}\n").unwrap();
+        assert!(has_third_party_include(&[dep]), "第三方头必须触发依赖扫描");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 库名白名单纵深防御：`bz2`（libbz2.a 误扫污染）与许可证伪库必须被挡，
+    /// 绝不让 `-lbz2` 进 g++ 命令行；正常系统库名放行。
+    #[test]
+    fn is_clean_lib_name_rejects_bz2_and_pseudo_libs() {
+        assert!(!is_clean_lib_name("bz2"), "libbz2.a 误扫 → -lbz2 必须被挡");
+        assert!(!is_clean_lib_name("libbz2"));
+        assert!(!is_clean_lib_name("direct-x-COPYING"));
+        assert!(!is_clean_lib_name("COPYING"));
+        assert!(!is_clean_lib_name("zlib-license"));
+        assert!(is_clean_lib_name("kernel32"));
+        assert!(is_clean_lib_name("ws2_32"));
+        assert!(is_clean_lib_name("opencv_world"));
+        assert!(is_clean_lib_name("whisper"));
     }
 
     /// 应用图标的 .rc 必须用整数资源 ID 1（与加载端 LoadIcon(hInstance, MAKEINTRESOURCE(1))

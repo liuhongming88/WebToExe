@@ -44,6 +44,15 @@ const HEAVY_RE =
 const UI_RE =
   /(界面|窗口|按钮|页面|布局|样式|gui|html|css|vue|react|小程序|游戏|动画|圆角|主题|配色|h5)/i;
 
+/** 网络 / 超时 / 网关类中止原因：属于外部瞬态，绝不是代码受损，禁止触发自愈改码 */
+const NETWORK_REASON_RE =
+  /超时|timeout|timed out|未响应|网络|连接失败|断流|网关|gateway|8787|ETIMEDOUT|ECONN|408|504/i;
+
+/** 判定中止原因是否属于「网络 / 超时」类瞬态（供仲裁与单测复用） */
+export function isNetworkReason(reason: string): boolean {
+  return NETWORK_REASON_RE.test(reason);
+}
+
 /** 总控的最高优先级判定：闲聊 → 超纲 → UI → 普通代码（命中越靠前优先级越高） */
 export function classifyTask(text: string): TaskKind {
   const t = text.trim();
@@ -161,11 +170,20 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         "info",
       );
       const { useAgentStore } = await import("./agent");
-      const ok = await useAgentStore().routeAndSend(text);
+      const agent = useAgentStore();
+      agent.transientRetries = 0; // 新需求：瞬态重试预算重置
+      const ok = await agent.routeAndSend(text);
       this.running = false;
       if (!ok) {
-        this.phase = "aborted";
-        log.push("ORCHESTRATOR", "👑 派发失败：任务未启动（详见上方原因）", "warn");
+        // 执行智能体已安排瞬态自愈重试（phase=waiting）时，绝不能把总控标成「已中止」，
+        // 否则一次超时/派发抖动就会让界面误显示「已中止」并退回手动模式。
+        if (agent.phase === "waiting") {
+          this.phase = "repairing";
+          log.push("ORCHESTRATOR", "👑 派发未成功，已自动安排重试（任务不会中止）", "warn");
+        } else {
+          this.phase = "aborted";
+          log.push("ORCHESTRATOR", "👑 派发失败：任务未启动（详见上方原因）", "warn");
+        }
       }
       return ok;
     },
@@ -180,8 +198,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
      * 唯一仲裁入口：guardian / healer 触发时必须上报到这里。
      * 只有总控有权决定「彻底中止」还是「降级重试」，避免各模块互相打架。
      *
-     * 当前骨架保持 v5.1.0 原行为：熔断 → 中止自动流程 + 授权 healer 评估自举修复。
-     * v5.2.0 再开放「降级重试」分支。
+     * 防死锁铁律（v5.1.0）：
+     *   ① 一旦判定「彻底中止」，立即清空 agent 所有排队重试 / 队列，状态机回到 idle；
+     *   ② 网络 / 超时 / 网关类原因属于外部瞬态，绝不唤醒 Healer 改写正常代码；
+     *   ③ 只有真正的代码 / 编译受损，才授权 Healer 评估自举修复（仍需用户开启自举模式）。
      */
     async arbitrate(source: "guardian" | "healer", reason: string): Promise<"abort" | "retry"> {
       const log = useLogStore();
@@ -192,20 +212,34 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       );
       const decision: "abort" | "retry" = "abort";
       this.lastDecision = decision;
-      this.phase = "aborted";
+
+      // ① 彻底中止：清空所有排队重试，状态机回 idle（绝不让重试队列在后台死灰复燃）
+      const { useAgentStore } = await import("./agent");
+      try {
+        useAgentStore().hardAbort();
+      } catch {
+        // 清理失败不阻断仲裁结论
+      }
+      this.phase = "idle";
       this.running = false;
       log.push(
         "ORCHESTRATOR",
-        "👑 仲裁结果：彻底中止本轮任务（已阻止其他模块自行重试）",
+        "👑 仲裁结果：彻底中止本轮任务，已清空全部排队重试，状态机回到待命",
         "err",
       );
-      const { useAgentStore } = await import("./agent");
-      try {
-        useAgentStore().pause();
-      } catch {
-        // 暂停失败不阻断后续自愈评估
+
+      // ② 网络 / 超时：外部瞬态，不是代码受损 —— 跳过自愈，绝不改写正常文件
+      if (isNetworkReason(reason)) {
+        log.push(
+          "ORCHESTRATOR",
+          "👑 中止原因属于网络 / 超时，已跳过自愈：不改动任何代码，等待人工介入或下次重试",
+          "warn",
+        );
+        return decision;
       }
-      // healer 只能在总控授权后动工
+
+      // ③ 代码 / 编译受损：授权 Healer 评估（自举开关未开启时它只会记录、不改码）
+      log.push("ORCHESTRATOR", "👑 已授权 Healer 评估自举修复（仅用户开启自举模式时才会改码）", "warn");
       const { useHealerStore } = await import("./healer");
       await useHealerStore().wake(reason);
       return decision;

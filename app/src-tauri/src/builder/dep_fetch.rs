@@ -115,6 +115,53 @@ pub fn find_env_index(lib: &str) -> Option<EnvIndex> {
         .find(|l| l.lib.eq_ignore_ascii_case(lib))
 }
 
+/// 条目是否仍然可用：include 存在、lib_dir（若有）存在，
+/// 且没有落在 licenses / 工具链安装目录这类「伪库」路径里。
+fn env_index_entry_valid(e: &EnvIndex) -> bool {
+    if !e.include.is_dir() {
+        return false;
+    }
+    if let Some(d) = &e.lib_dir {
+        if !d.is_dir() {
+            return false;
+        }
+        let p = d.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if p.contains("/licenses/") || p.contains("/license/") || p.ends_with("/licenses") {
+            return false;
+        }
+        if looks_like_toolchain(d) {
+            return false;
+        }
+    }
+    !is_license_like_file(&e.lib.to_ascii_lowercase())
+}
+
+/// 过滤出仍然可用的条目（纯函数，便于测试）。
+pub fn sanitize_env_index_list(libs: Vec<EnvIndex>) -> Vec<EnvIndex> {
+    libs.into_iter().filter(|e| env_index_entry_valid(e)).collect()
+}
+
+/// 启动自检：清洗 `env-index.json` 里失效 / 非法的条目（目录已删除、
+/// 指向 licenses、或指向工具链安装根）。返回剔除条数。
+pub fn sanitize_env_index() -> usize {
+    let path = env_index_path();
+    if !path.is_file() {
+        return 0;
+    }
+    let libs = load_env_index_from(&path);
+    let before = libs.len();
+    let kept = sanitize_env_index_list(libs);
+    let removed = before - kept.len();
+    if removed > 0 {
+        if kept.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let _ = save_env_index_to(&path, &kept);
+        }
+    }
+    removed
+}
+
 /// 单次下载上限：200 MiB。绿色包（源码包 / 头文件包）足够，再大必是异常。
 const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
 /// 解压后总字节上限：防高压缩比的解压炸弹。
@@ -327,9 +374,83 @@ pub fn extract_included_headers(code: &str) -> Vec<String> {
     out
 }
 
+/// 非代码目录（许可证 / 文档 / 示例 / 测试 / 包管理元数据）。
+///
+/// 这些目录里没有可链接产物，反而常混入 `direct-x-COPYING.lib` 这类文本文件；
+/// 一旦被当作库文件塞进链接参数，g++ 直接报 `file not recognized`。
+fn is_non_code_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "licenses"
+            | "license"
+            | "copying"
+            | "docs"
+            | "doc"
+            | "share"
+            | "man"
+            | "examples"
+            | "example"
+            | "samples"
+            | "sample"
+            | "tests"
+            | "test"
+            | "benchmarks"
+            | "cmake"
+            | ".git"
+            | ".github"
+    )
+}
+
+/// 文件名带许可证 / 说明字样的「伪库文件」一律拒绝（大小写不敏感）。
+fn is_license_like_file(lower_name: &str) -> bool {
+    [
+        "copying",
+        "license",
+        "licence",
+        "readme",
+        "authors",
+        "changelog",
+        "notice",
+        "patents",
+    ]
+    .iter()
+    .any(|k| lower_name.contains(k))
+}
+
+/// 判断目录是否是编译器工具链安装根（含 bin/g++.exe 或 x86_64-w64-mingw32 布局）。
+/// 工具链自带的 include/ 与 lib/ 绝不能当作「已部署第三方库」，否则 Hello World
+/// 也会因为 `<bits/stdc++.h>` 命中而把整棵 MinGW lib 目录塞成 `-lbz2` 之类的参数。
+fn looks_like_toolchain(p: &Path) -> bool {
+    p.join("bin").join("g++.exe").is_file()
+        || p.join("bin").join("gcc.exe").is_file()
+        || p.join("x86_64-w64-mingw32").is_dir()
+        // Android SDK / NDK 布局（toolchains/android 等）：不是「已部署第三方库」，
+        // 递归扫描它既慢又会捞到一堆与 MinGW 无关的 .a
+        || p.join("source.properties").is_file()
+        || p.join("ndk-build.cmd").is_file()
+        || p.join("toolchains").join("llvm").is_dir()
+}
+
+/// 库名必须与源码 `#include` 的头文件名同名或互为子串（长度 ≥ 3）才算「被代码明确引用」。
+/// 这是 `-l` 参数的白名单校验：没有在代码里出现过的库，绝不自动追加。
+fn link_name_matches_headers(name: &str, headers: &[String]) -> bool {
+    let n = name.to_ascii_lowercase();
+    if n.len() < 3 {
+        return false;
+    }
+    headers.iter().any(|h| {
+        let stem = h
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(h)
+            .to_ascii_lowercase();
+        stem.len() >= 3 && (stem.contains(&n) || n.contains(&stem))
+    })
+}
+
 /// 有界递归收集一个已部署库目录内的「头文件目录」与「库文件」。
 /// - header_dirs：含 .h/.hpp 的目录（作为 -I 候选）
-/// - lib_files：.a / .dll.a / .lib 文件（用于 -L 目录与 -l 名）
+/// - lib_files：**.a / .dll.a** 文件（`.lib` 是 MSVC 格式，MinGW g++ 无法识别，一律不收）
 fn collect_deployed_content(dir: &Path, depth: usize, scanned: &mut usize,
     header_dirs: &mut Vec<PathBuf>, lib_files: &mut Vec<PathBuf>) {
     if depth > MAX_SCAN_DEPTH || *scanned >= MAX_SCAN_ENTRIES {
@@ -349,11 +470,18 @@ fn collect_deployed_content(dir: &Path, depth: usize, scanned: &mut usize,
                 let lower = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
                 if lower.ends_with(".h") || lower.ends_with(".hpp") {
                     has_header = true;
-                } else if lower.ends_with(".a") || lower.ends_with(".lib") {
+                } else if lower.ends_with(".a") && !is_license_like_file(&lower) {
+                    // 只收 MinGW 的 .a / .dll.a；`.lib`（MSVC）与 COPYING 之类伪库一律丢弃
                     lib_files.push(path);
                 }
             }
-            Ok(ft) if ft.is_dir() => subdirs.push(path),
+            Ok(ft) if ft.is_dir() => {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                // licenses / docs / share / examples 等非代码目录整棵跳过
+                if !is_non_code_dir(name) {
+                    subdirs.push(path);
+                }
+            }
             _ => {}
         }
     }
@@ -376,6 +504,10 @@ pub fn scan_deployed_lib_dirs(root: &Path) -> Vec<PathBuf> {
         if !p.is_dir() {
             continue;
         }
+        // 工具链安装目录（MinGW 自带 include/lib）绝不算「已部署第三方库」
+        if looks_like_toolchain(&p) {
+            continue;
+        }
         let mut header_dirs = Vec::new();
         let mut lib_files = Vec::new();
         let mut scanned = 0usize;
@@ -392,7 +524,6 @@ fn lib_link_name(file: &Path) -> Option<String> {
     let name = file.file_name()?.to_str()?;
     let stem = name
         .strip_suffix(".dll.a")
-        .or_else(|| name.strip_suffix(".lib"))
         .or_else(|| name.strip_suffix(".a"))?;
     let stem = stem.strip_prefix("lib").unwrap_or(stem);
     if stem.is_empty() {
@@ -429,6 +560,14 @@ pub fn deployed_include_dirs(root: &Path, sources: &[PathBuf]) -> Vec<PathBuf> {
 pub fn deployed_link_args(root: &Path, sources: &[PathBuf]) -> Vec<(PathBuf, Vec<String>)> {
     let libs = scan_deployed_lib_dirs(root);
     let incs = deployed_include_dirs(root, sources);
+    // 源码里真实出现的头文件名：`-l` 白名单依据。库名必须与某个 include 相关，
+    // 才能进链接参数；躺在一个目录里但没人引用的 libbz2.a 永远变不成 -lbz2。
+    let mut headers: Vec<String> = Vec::new();
+    for src in sources {
+        if let Ok(code) = std::fs::read_to_string(src) {
+            headers.extend(extract_included_headers(&code));
+        }
+    }
     let mut out: Vec<(PathBuf, Vec<String>)> = Vec::new();
     for lib in libs {
         let mut header_dirs = Vec::new();
@@ -450,10 +589,14 @@ pub fn deployed_link_args(root: &Path, sources: &[PathBuf]) -> Vec<(PathBuf, Vec
                 }
             }
             if let Some(n) = lib_link_name(f) {
-                if !names.iter().any(|x| x == &n) {
+                // 白名单校验：库名必须与源码 include 对得上（whisper.h → whisper）
+                if link_name_matches_headers(&n, &headers) && !names.iter().any(|x| x == &n) {
                     names.push(n);
                 }
             }
+        }
+        if names.is_empty() {
+            continue;
         }
         names.sort();
         for d in dirs {
@@ -1215,8 +1358,130 @@ mod tests {
         std::fs::remove_dir_all(&src).ok();
     }
 
-    // ---------- 任务 2：库文件定位 + 环境索引 + 两阶段授权 ----------
+    /// 回归：`licenses/mingw-w64/direct-x-COPYING.lib` 与 `COPYING.a` 绝不能变成链接参数。
+    #[test]
+    fn deployed_link_args_ignores_licenses_and_msvc_lib() {
+        let root = tmp_dir("licenses");
+        let inc = root.join("sdk").join("include");
+        let lib = root.join("sdk").join("lib");
+        let lic = root.join("sdk").join("licenses").join("mingw-w64");
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&lic).unwrap();
+        std::fs::write(inc.join("sdk.h"), b"// sdk").unwrap();
+        std::fs::write(lib.join("libsdk.a"), b"// lib").unwrap();
+        std::fs::write(lib.join("COPYING.a"), b"// fake lib").unwrap();
+        std::fs::write(lib.join("libsdk.lib"), b"// msvc").unwrap();
+        std::fs::write(lic.join("direct-x-COPYING.lib"), b"// license text").unwrap();
 
+        let src = tmp_dir("srcdir-lic");
+        let main = src.join("main.cpp");
+        std::fs::write(&main, "#include <sdk.h>\nint main(){return 0;}\n").unwrap();
+
+        let links = super::deployed_link_args(&root, &[main]);
+        let names: Vec<String> = links.iter().flat_map(|(_, n)| n.clone()).collect();
+        assert!(names.iter().any(|n| n == "sdk"), "应保留真的库，got {:?}", names);
+        assert!(
+            !names.iter().any(|n| n.contains("COPYING") || n.contains("direct-x")),
+            "许可证文件绝不能被当作库，got {:?}",
+            names
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&src).ok();
+    }
+
+    /// 回归：工具链安装目录（含 bin/g++.exe）不能被当成「已部署第三方库」扫描，
+    /// 否则 Hello World 也会因为 <bits/stdc++.h> 命中而带上 -lbz2。
+    /// 这里按真实 MinGW 布局复刻：opt/lib/libbz2.dll.a + licenses/mingw-w64/direct-x-COPYING.lib。
+    #[test]
+    fn scan_deployed_lib_dirs_skips_toolchain_install() {
+        let root = tmp_dir("toolchain-skip");
+        let tc = root.join("mingw64-13.2.0");
+        std::fs::create_dir_all(tc.join("bin")).unwrap();
+        std::fs::create_dir_all(tc.join("include").join("bits")).unwrap();
+        std::fs::create_dir_all(tc.join("lib")).unwrap();
+        std::fs::create_dir_all(tc.join("opt").join("lib")).unwrap();
+        std::fs::create_dir_all(tc.join("licenses").join("mingw-w64")).unwrap();
+        std::fs::write(tc.join("bin").join("g++.exe"), b"x").unwrap();
+        std::fs::write(tc.join("include").join("bits").join("stdc++.h"), b"x").unwrap();
+        std::fs::write(tc.join("lib").join("libbz2.a"), b"x").unwrap();
+        std::fs::write(tc.join("opt").join("lib").join("libbz2.dll.a"), b"x").unwrap();
+        std::fs::write(
+            tc.join("licenses").join("mingw-w64").join("direct-x-COPYING.lib"),
+            b"x",
+        )
+        .unwrap();
+
+        // Android SDK / NDK 布局同样不该被当成第三方库
+        let sdk = root.join("android");
+        std::fs::create_dir_all(sdk.join("lib")).unwrap();
+        std::fs::write(sdk.join("source.properties"), b"x").unwrap();
+        std::fs::write(sdk.join("lib").join("libbz2.a"), b"x").unwrap();
+
+        assert!(
+            super::scan_deployed_lib_dirs(&root).is_empty(),
+            "工具链安装目录 / SDK 目录必须被排除"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 回归：env-index.json 里落进 licenses / 已删除目录的脏条目，启动时必须被剔除。
+    #[test]
+    fn sanitize_env_index_drops_licenses_and_missing_paths() {
+        let alive = tmp_dir("env-idx-alive");
+        let inc = alive.join("include");
+        let lib = alive.join("lib");
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let bad_lic = alive.join("licenses").join("mingw-w64");
+        std::fs::create_dir_all(&bad_lic).unwrap();
+
+        let keep = super::EnvIndex {
+            lib: "whisper.cpp".into(),
+            header: "whisper.h".into(),
+            include: inc.clone(),
+            lib_dir: Some(lib.clone()),
+            installed_at: 1,
+        };
+        let mut dirty_lic = keep.clone();
+        dirty_lic.lib = "direct-x-COPYING".into();
+        dirty_lic.include = bad_lic.clone();
+        dirty_lic.lib_dir = Some(bad_lic.clone());
+        let mut dirty_missing = keep.clone();
+        dirty_missing.lib = "gone".into();
+        dirty_missing.include = alive.join("not-exist");
+        dirty_missing.lib_dir = None;
+
+        let kept = super::sanitize_env_index_list(vec![keep, dirty_lic, dirty_missing]);
+        assert_eq!(kept.len(), 1, "只应保留合法条目，got {:?}", kept);
+        assert_eq!(kept[0].lib, "whisper.cpp");
+
+        std::fs::remove_dir_all(&alive).ok();
+    }
+
+    /// 本机实测（默认忽略）：用真实的 `%APPDATA%/WebToExe/toolchains` 跑一遍扫描，
+    /// 断言工具链/SDK 目录不会给 Hello World 产出任何 -I / -L / -l。
+    #[test]
+    #[ignore = "需要本机真实 toolchains 目录"]
+    fn real_toolchains_root_yields_no_args() {
+        let root = super::toolchains_root();
+        if !root.is_dir() {
+            return;
+        }
+        let src = tmp_dir("real-scan");
+        let main = src.join("main.cpp");
+        std::fs::write(&main, "#include <iostream>\nint main(){return 0;}\n").unwrap();
+        let incs = super::deployed_include_dirs(&root, &[main.clone()]);
+        let links = super::deployed_link_args(&root, &[main]);
+        println!("real includes = {:?}", incs);
+        println!("real links = {:?}", links);
+        assert!(incs.is_empty(), "真实工具链目录不应产生 -I: {:?}", incs);
+        assert!(links.is_empty(), "真实工具链目录不应产生 -L/-l: {:?}", links);
+        std::fs::remove_dir_all(&src).ok();
+    }
+
+    // ---------- 任务 2：库文件定位 + 环境索引 + 两阶段授权 ----------
     #[test]
     fn locate_lib_dir_finds_lib_folder_and_none_for_header_only() {
         let root = tmp_dir("libdir");

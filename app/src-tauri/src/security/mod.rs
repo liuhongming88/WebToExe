@@ -82,6 +82,19 @@ fn is_skipped_dir(name: &str) -> bool {
             | "bin"
             | "cmake-build-debug"
             | "cmake-build-release"
+            // 非代码目录：许可证 / 文档 / 示例 / 测试里没有可编译单元，
+            // 混进来的 .txt / .lib 只会污染编译命令行。
+            | "licenses"
+            | "license"
+            | "docs"
+            | "doc"
+            | "share"
+            | "examples"
+            | "example"
+            | "samples"
+            | "sample"
+            | "tests"
+            | "test"
     ) || name.starts_with('.')
 }
 

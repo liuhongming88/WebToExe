@@ -61,6 +61,34 @@ pub fn load_ext_env(lib: &str) -> Option<PathBuf> {
     validate_ext_env(lib, &raw).map(|v| v.root).ok()
 }
 
+/// 启动自检：剔除 envs.json 中「路径不存在 / 目录布局非法」的条目。
+///
+/// 历史脏配置（比如曾指向 MinGW 工具链根、或已被删除的目录）会在后续构建里
+/// 继续注入错误的 -I / -L / -l 参数，必须在启动时一次性清洗。
+pub fn sanitize_saved_envs() -> usize {
+    let path = envs_path();
+    let Ok(body) = std::fs::read_to_string(&path) else {
+        return 0;
+    };
+    let Ok(mut doc) = serde_json::from_str::<ExtEnvs>(&body) else {
+        // 损坏的配置无法修复，直接删除，避免每次构建都读取脏数据
+        let _ = std::fs::remove_file(&path);
+        return 1;
+    };
+    let before = doc.map.len();
+    doc.map
+        .retain(|lib, root| validate_ext_env(lib, root).is_ok());
+    let removed = before - doc.map.len();
+    if removed > 0 {
+        if doc.map.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else if let Ok(text) = serde_json::to_string_pretty(&doc) {
+            let _ = std::fs::write(&path, text);
+        }
+    }
+    removed
+}
+
 /// 校验结果：root 为最终生效路径（自动修正后可能与用户输入不同）
 #[derive(Debug, Clone)]
 pub struct ValidatedEnv {
@@ -74,6 +102,17 @@ pub struct ValidatedEnv {
 ///   用户填了上级目录（如 C:\opencv）时自动向下探测一层子目录（如 build）。
 /// - FFmpeg：必须有 include/libavcodec 与 lib。
 pub fn validate_ext_env(lib: &str, root: &str) -> Result<ValidatedEnv, AppError> {
+    // 历史脏数据可能把「一整条链接参数」写进 envs.json（如 "-lbz2" 或 "xxx.lib"），
+    // 这类值必须在入口处直接拒绝，不能让它参与后续编译参数拼装。
+    let probe = root.trim().to_ascii_lowercase();
+    if probe.starts_with('-')
+        || probe.contains(" -l")
+        || probe.contains(".lib")
+        || probe.contains("bz2")
+        || probe.contains("licenses")
+    {
+        return Err(AppError::new("EXT_ENV_INVALID", "配置里含非法链接参数"));
+    }
     let p = PathBuf::from(root.trim());
     if !p.is_absolute() {
         return Err(AppError::new("EXT_ENV_INVALID", "路径必须是绝对路径"));
@@ -318,6 +357,19 @@ mod tests {
         let lib = base.join("x64").join("mingw").join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("libopencv_world4100.dll.a"), b"").unwrap();
+    }
+
+    #[test]
+    fn polluted_values_are_rejected() {
+        for raw in [
+            "-lbz2",
+            "D:/sdk -lbz2",
+            "C:/mingw/licenses/mingw-w64/direct-x-COPYING.lib",
+            "C:/mingw64/licenses",
+        ] {
+            let e = validate_ext_env("ffmpeg", raw).unwrap_err();
+            assert_eq!(e.code, "EXT_ENV_INVALID", "raw={raw}");
+        }
     }
 
     #[test]

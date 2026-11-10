@@ -3,8 +3,10 @@ import {
   buildCapChecks,
   buildPromptBlock,
   deliverableOf,
+  detectExplicitLanguage,
   detectRequirementDeps,
   detectRequirementLanguage,
+  detectTechIntent,
   feasibilityOf,
   isAnalyzeIntent,
   MODEL_FALLBACK_RULE,
@@ -52,6 +54,42 @@ describe("需求理解：依赖探测与三态决策", () => {
     expect(detectRequirementLanguage("做一个打地鼠 H5 小游戏")).toBe("html");
     expect(detectRequirementLanguage("用 Python 写个批量改名工具")).toBe("python");
     expect(detectRequirementLanguage("做一个带窗口的记事本")).toBe("cpp");
+  });
+
+  it("C++/控制台/console 硬锁：优先级最高，绝不被 H5 词覆盖", () => {
+    expect(detectTechIntent("用 C++ 写个控制台")).toEqual({
+      intent: "cpp",
+      words: ["C++", "控制台"],
+    });
+    expect(detectTechIntent("用 cpp 写个 console 程序").intent).toBe("cpp");
+    // 视觉词 + 原生词同时出现：原生词硬锁优先，不再走「视觉优先」降维
+    expect(detectTechIntent("用 C++ 写个好看的网页大屏").intent).toBe("cpp");
+    expect(detectRequirementLanguage("用 C++ 写个控制台")).toBe("cpp");
+    expect(detectRequirementLanguage("用 C++ 写个好看的网页大屏")).toBe("cpp");
+    expect(detectExplicitLanguage("用 C++ 写个控制台")).toBe("cpp");
+    expect(detectExplicitLanguage("写个好看的数据大屏")).toBe("html");
+  });
+
+  it("语言词 > 视觉词：C++ + 大屏 UI 必须锁 cpp17，视觉描述留作 Prompt 约束", () => {
+    const q = "用C++写个带大屏UI的程序";
+    expect(detectRequirementLanguage(q)).toBe("cpp");
+    expect(detectExplicitLanguage(q)).toBe("cpp");
+    expect(detectTechIntent(q).intent).toBe("cpp");
+    // 「大屏 UI」保留在原始需求文本里，交给上层注入视觉约束（不被路由改写）
+    expect(q).toContain("大屏UI");
+  });
+
+  it("Python + 控制台不会被判成 C++（语言名优先于原生倾向词）", () => {
+    expect(detectRequirementLanguage("用 Python 写个控制台程序")).toBe("python");
+    expect(detectExplicitLanguage("用 Python 写个控制台程序")).toBe("python");
+    // 显式点名 Python → 不抢 H5，也不判 C++，交回加权技能匹配
+    expect(detectTechIntent("用 Python 写个控制台程序").intent).toBeNull();
+  });
+
+  it("只有完全没提 C++/Python 时，网页/H5/大屏才走 H5 引擎", () => {
+    expect(detectTechIntent("写个好看的数据大屏").intent).toBe("h5");
+    expect(detectTechIntent("用 Python 写个网页爬虫").intent).toBeNull();
+    expect(detectRequirementLanguage("用 Python 写个网页爬虫")).toBe("python");
   });
 
   it("缺库默认先问用户要不要部署（pending），只有拒绝部署才降级", () => {

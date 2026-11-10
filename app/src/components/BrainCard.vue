@@ -54,7 +54,7 @@ const cfg = reactive<BrainConfig>({
   model: "auto",
   apiKey: LOCAL_KEY,
   crossReview: false,
-  timeoutMs: 5000,
+  timeoutMs: 60000,
   apiFallback: {
     enabled: true,
     baseUrl: "http://127.0.0.1:8787/v1",

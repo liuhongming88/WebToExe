@@ -262,7 +262,7 @@ const brain = ref<BrainConfig>({
   model: "auto",
   apiKey: "sk-not-needed",
   crossReview: false,
-  timeoutMs: 5000,
+  timeoutMs: 60000,
   apiFallback: {
     enabled: true,
     baseUrl: "http://127.0.0.1:8787/v1",
@@ -298,6 +298,28 @@ async function probeLocalGateway() {
       !/无法建立连接|本地网关未启动|请求超时|timed out|connection refused|10061|拒绝连接/i.test(r.message);
   } catch {
     gatewayOnline.value = false;
+  }
+}
+
+/** 🕷️ Scrapling 外部抓取引擎状态：null=检测中，true=http_ready（就绪），false=未启动（不影响内置 RPA） */
+const scraplingReady = ref<boolean | null>(null);
+/** Scrapling 是否装好隐形浏览器（stealth_ready），仅就绪时辅助展示 */
+const scraplingStealth = ref<boolean | null>(null);
+
+/** 探测本地 Scrapling 兜底引擎：/health 可达且 http_ready → 绿灯；连接失败 → 灰灯 */
+async function probeScrapling() {
+  try {
+    const h = await api.scraplingHealth();
+    if (!h.reachable) {
+      scraplingReady.value = false;
+      scraplingStealth.value = null;
+    } else {
+      scraplingReady.value = !!h.http_ready;
+      scraplingStealth.value = h.stealth_ready ?? null;
+    }
+  } catch {
+    scraplingReady.value = false;
+    scraplingStealth.value = null;
   }
 }
 
@@ -593,6 +615,7 @@ onMounted(() => {
     .catch(() => {})
     .finally(() => (brainLoading.value = false));
   void probeLocalGateway();
+  void probeScrapling();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
 });
 
@@ -795,6 +818,26 @@ async function clearCache() {
           <button class="btn" @click="openEnvWizard(e.id as 'opencv' | 'ffmpeg')">
             {{ e.configured ? "重新配置" : "配置" }}
           </button>
+        </div>
+        <!-- 🕷️ Scrapling 外部抓取引擎状态灯：内置 RPA 失效时的终极兜底通道 -->
+        <div class="env-row scrapling-row">
+          <span class="er-icon">🕷️</span>
+          <span class="er-main">
+            <span class="er-name">Scrapling 外部抓取引擎</span>
+            <span class="er-desc">
+              本地 127.0.0.1:8888 微服务：内置 RPA 失效（改版/Cloudflare）时暴力抓取当前页，可选独立组件
+            </span>
+          </span>
+          <span class="er-status" :class="{ ok: scraplingReady === true }">
+            {{
+              scraplingReady === null
+                ? "⚪ 检测中…"
+                : scraplingReady === true
+                  ? "🟢 Scrapling 外部抓取引擎已就绪"
+                  : "⚪ Scrapling 未启动（不影响内置 RPA）"
+            }}
+          </span>
+          <button class="btn" @click="probeScrapling">重新探测</button>
         </div>
       </div>
     </section>

@@ -96,6 +96,27 @@ where
     }
 }
 
+/// 启动自检：剔除 env_memory.json 中路径已不存在的环境记忆。
+///
+/// 这些记录会在后续构建里被当作「已部署库」重新注入 -I / -L / -l；
+/// 如果目录早已删除，就是纯污染源，启动时一次性清掉。
+pub fn sanitize_env_memory() -> usize {
+    let items = load::<EnvMemory>("env_memory.json");
+    if items.is_empty() {
+        return 0;
+    }
+    let before = items.len();
+    let kept: Vec<EnvMemory> = items
+        .into_iter()
+        .filter(|it| PathBuf::from(&it.path).is_dir())
+        .collect();
+    let removed = before - kept.len();
+    if removed > 0 {
+        let _ = save("env_memory.json", &kept);
+    }
+    removed
+}
+
 /// memory_load() -> { env, prefs, fixes }
 #[tauri::command]
 pub async fn memory_load() -> Result<MemoryBundle, AppError> {

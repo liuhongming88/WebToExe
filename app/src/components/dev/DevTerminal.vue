@@ -17,6 +17,8 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { skillShortLabel, useSkillsStore } from "../../stores/skills";
+import { useAgentStore } from "../../stores/agent";
+import { useToastStore } from "../../stores/toast";
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
 for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
@@ -59,11 +61,31 @@ function renderMarkdown(text: string): string {
 const dev = useDevmodeStore();
 const project = useProjectStore();
 const skills = useSkillsStore();
+const agent = useAgentStore();
+const toast = useToastStore();
 const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const configOpen = ref(false);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+/** Scrapling 外部引擎手动接管：按钮 Loading 状态 */
+const scraplingBusy = ref(false);
+
+/** 🕷️ 手动外部引擎抓取：显式强制调用 Scrapling 接管（force=true 绕过模式/开发者隔离） */
+async function manualScraplingTakeover() {
+  if (scraplingBusy.value) return;
+  scraplingBusy.value = true;
+  try {
+    const ok = await agent.scraplingTakeover(true);
+    if (ok) {
+      toast.push("🕷️ Scrapling 外部引擎已接管抓取，代码进入编译流水线", 4000);
+    } else {
+      toast.push("🕷️ Scrapling 引擎未接管（离线或未抓到代码），已保留内置 RPA", 4000);
+    }
+  } finally {
+    scraplingBusy.value = false;
+  }
+}
 
 const canSend = computed(() => !dev.busy && draft.value.trim().length > 0);
 
@@ -177,6 +199,15 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       </span>
       <button class="cfg" :class="{ open: configOpen }" @click="configOpen = !configOpen">
         ⚙ 外脑网关
+      </button>
+      <button
+        class="cfg scrapling-btn"
+        :class="{ busy: scraplingBusy }"
+        :disabled="scraplingBusy"
+        :title="scraplingBusy ? 'Scrapling 正在抓取…' : '手动呼叫 Scrapling 外部抓取引擎（本地 127.0.0.1:8888）'"
+        @click="manualScraplingTakeover"
+      >
+        <span v-if="scraplingBusy" class="spinner" />🕷️ 外部引擎抓取
       </button>
     </div>
 
@@ -307,6 +338,19 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   font-family: inherit;
 }
 .cfg:hover, .cfg.open { border-color: #4d8dff; color: #4d8dff; }
+/* 🕷️ Scrapling 外部引擎接管按钮：与网关按钮并排，绿色系区分 */
+.scrapling-btn {
+  border-color: #1f4d3a; color: #4ade80;
+}
+.scrapling-btn:hover { border-color: #4ade80; color: #4ade80; }
+.scrapling-btn:disabled { opacity: 0.6; cursor: wait; }
+.scrapling-btn .spinner {
+  display: inline-block; width: 10px; height: 10px; margin-right: 5px;
+  border: 2px solid rgba(74, 222, 128, 0.3); border-top-color: #4ade80;
+  border-radius: 50%; vertical-align: -1px;
+  animation: scrapling-spin 0.8s linear infinite;
+}
+@keyframes scrapling-spin { to { transform: rotate(360deg); } }
 
 .dev-cfg {
   display: flex; gap: 8px; align-items: center;

@@ -1,0 +1,182 @@
+<script setup lang="ts">
+/**
+ * 需求澄清面板（Grill-Me）· 终极意图理解引擎
+ * 置信度 <70 或技术栈判定不了时弹出：AI 不瞎猜，主动问用户要交付形态。
+ * 选完把「显式点名短语 + 原始需求」写回 originalRequirement，流水线继续。
+ * 关闭即放弃本轮（不进编译流水线，不吞下一次输入）。
+ */
+import { onBeforeUnmount, onMounted, computed } from "vue";
+import { useAgentStore } from "../../stores/agent";
+import { useRequirementStore } from "../../stores/requirement";
+
+const agent = useAgentStore();
+const requirement = useRequirementStore();
+
+interface ClarifyOption {
+  key: "console" | "gui" | "web" | "mobile";
+  icon: string;
+  title: string;
+  desc: string;
+  /** 显式点名短语：命中 detectExplicitLanguage → 置信度 90，语言锁定 */
+  phrase: string;
+}
+
+const OPTIONS: ClarifyOption[] = [
+  {
+    key: "console",
+    icon: "🖥️",
+    title: "控制台 C++",
+    desc: "黑框命令行程序 · 算法 / 工具 / 数据处理",
+    phrase: "用 C++ 写个控制台程序",
+  },
+  {
+    key: "gui",
+    icon: "🪟",
+    title: "桌面窗口 GUI",
+    desc: "带窗口的桌面应用 · 按钮 / 表单 / 可视化",
+    phrase: "用 C++ 写个桌面窗口程序",
+  },
+  {
+    key: "web",
+    icon: "🌐",
+    title: "网页大屏",
+    desc: "H5 网页 · 数据大屏 · 小游戏 · 看板",
+    phrase: "用 HTML 写个网页大屏",
+  },
+  {
+    key: "mobile",
+    icon: "📱",
+    title: "安卓 APK",
+    desc: "安卓 App · WebView 打包 · 移动端",
+    phrase: "用 HTML 写个安卓 App",
+  },
+];
+
+/** 原始用户需求（弹窗打开时未被改写） */
+const original = computed(() => agent.originalRequirement.trim());
+
+/** 组装最终需求：显式点名短语 + 原始需求，写回 originalRequirement */
+function buildChoice(opt: ClarifyOption): string {
+  return `${opt.phrase}，需求：${original.value}`;
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") agent.cancelClarify();
+}
+
+onMounted(() => document.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
+</script>
+
+<template>
+  <Teleport to="body">
+    <div v-if="agent.clarifyPending" class="mask" @click.self="agent.cancelClarify()">
+      <div class="modal" role="dialog" aria-modal="true" aria-label="需求澄清">
+        <div class="head">
+          <div>
+            <h2>🤔 我猜不准，你来定</h2>
+            <p class="sub">
+              意图置信度
+              <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
+              （低于 70）—— AI 无法确定你想要的交付形态，为避免「瞎猜」导致编译翻车，请选择：
+            </p>
+          </div>
+          <button class="close" title="放弃本轮（Esc）" @click="agent.cancelClarify()">×</button>
+        </div>
+
+        <div class="req">
+          <span class="req-label">你的需求</span>
+          <span class="req-text">{{ original || "（未识别到文本）" }}</span>
+        </div>
+
+        <div class="grid">
+          <button
+            v-for="opt in OPTIONS"
+            :key="opt.key"
+            class="card"
+            @click="agent.resolveClarify(buildChoice(opt))"
+          >
+            <span class="icon">{{ opt.icon }}</span>
+            <span class="title">{{ opt.title }}</span>
+            <span class="desc">{{ opt.desc }}</span>
+          </button>
+        </div>
+
+        <p class="foot">
+          选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。
+          也可点击右上角关闭放弃本轮。
+        </p>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.mask {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(2px);
+}
+.modal {
+  width: 620px;
+  max-width: calc(100vw - 48px);
+  padding: 22px;
+  border-radius: 12px;
+  border: 1px solid #35373c;
+  background: #17181b;
+  color: #e8e8e6;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+}
+.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.head h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
+.sub { margin: 6px 0 0; font-size: 12px; line-height: 1.7; color: #9b9b9b; }
+.conf { color: #ffd479; }
+.close {
+  width: 28px; height: 28px; border-radius: 6px; cursor: pointer; flex-shrink: 0;
+  border: 1px solid #35373c; background: transparent; color: #9b9b9b;
+  font-size: 18px; line-height: 1;
+}
+.close:hover { color: #fff; border-color: #4d6bfe; }
+
+.req {
+  display: flex; align-items: baseline; gap: 10px;
+  margin-top: 14px; padding: 10px 12px;
+  border-radius: 8px; background: #101114; border: 1px solid #26282d;
+}
+.req-label {
+  flex-shrink: 0; font-size: 11px; color: #7f7f7f;
+  padding: 1px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
+}
+.req-text { font-size: 12px; line-height: 1.6; color: #c8c8c6; word-break: break-all; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+@media (max-width: 520px) {
+  .grid { grid-template-columns: 1fr; }
+}
+.card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  padding: 16px; text-align: left;
+  border-radius: 10px;
+  border: 1px solid #2e3036;
+  background: #212327;
+  color: #e8e8e6;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.card:hover { border-color: #4d6bfe; background: #262a31; transform: translateY(-2px); }
+.icon { font-size: 26px; line-height: 1; }
+.title { font-size: 15px; font-weight: 650; }
+.desc { font-size: 11.5px; line-height: 1.5; color: #a8a8a6; }
+
+.foot { margin: 16px 0 0; font-size: 11px; line-height: 1.7; color: #757575; }
+</style>

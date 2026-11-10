@@ -2,7 +2,7 @@
 //!
 //! 设计原则：
 //! - 只做「可失败」的辅助任务（当前是编译报错清洗），失败绝不影响主流程；
-//! - 5 秒超时 + 本地正则兜底，网关未启动/超时/报错时自动降级；
+//! - 60 秒超时 + 2 次重试，网关未启动/连续超时时静默降级到内置免费池或本地正则兜底；
 //! - 配置持久化到 `%APPDATA%/WebToExe/brain.json`，不进入前端 localStorage。
 
 use crate::error::AppError;
@@ -13,7 +13,11 @@ use std::time::Duration;
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8787/v1";
 pub const DEFAULT_MODEL: &str = "auto";
-pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
+/// 副大脑请求默认超时（毫秒）。
+/// 本地 8787 网关在模型排队 / 长上下文时首包经常超过 5 秒，
+/// 默认值过短会把正常的慢响应误判成超时，进而触发「专家救场失败」的连锁雪崩。
+/// 现统一放宽到 60 秒，并由请求层再叠加 2 次自动重试（共 3 次尝试）。
+pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 /// 本地 8787 网关免 Key：填入占位值，前端输入框置灰。
 pub const LOCAL_PLACEHOLDER_KEY: &str = "sk-not-needed";
 
@@ -319,7 +323,7 @@ pub fn load_config() -> BrainConfig {
     if cfg.model.trim().is_empty() {
         cfg.model = DEFAULT_MODEL.to_string();
     }
-    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 15000);
+    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 120_000);
     normalize_fallback(&mut cfg.api_fallback);
     normalize_debate(&mut cfg.debate);
 
@@ -424,7 +428,7 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
     if cfg.model.is_empty() {
         return Err(AppError::new("BRAIN_CONFIG_INVALID", "模型名称不能为空"));
     }
-    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 15000);
+    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 120_000);
     normalize_fallback(&mut cfg.api_fallback);
     normalize_debate(&mut cfg.debate);
     // 没有 API Key 且网关不是本机免 Key 服务时，静默关闭副大脑 —— 避免每次报错刷屏
@@ -880,11 +884,38 @@ pub async fn chat(
     if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
-    let resp = req
-        .body(body.to_string())
-        .send()
-        .await
-        .map_err(|e| {
+    // 超时 / 连接失败自动重试：本地 8787 网关偶发抖动不应直接判定失败。
+    // 共 3 次尝试（1 次首发 + 2 次重试），退避 800ms / 1600ms。
+    let body_text = body.to_string();
+    let mut sent: Option<reqwest::Response> = None;
+    let mut last_err: Option<reqwest::Error> = None;
+    for attempt in 1..=3u32 {
+        let Some(this_req) = req.try_clone() else {
+            return Err(AppError::new("BRAIN_UNAVAILABLE", "请求体无法重放"));
+        };
+        match this_req.body(body_text.clone()).send().await {
+            Ok(r) => {
+                sent = Some(r);
+                break;
+            }
+            Err(e) => {
+                let retryable = e.is_timeout() || e.is_connect() || e.is_request();
+                diag(&format!(
+                    "[brain] POST {endpoint} 第 {attempt}/3 次失败：{e}"
+                ));
+                last_err = Some(e);
+                if attempt < 3 && retryable {
+                    tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt))).await;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let resp = match sent {
+        Some(r) => r,
+        None => {
+            let e = last_err.expect("失败路径必有错误");
             let kind = if e.is_timeout() {
                 "请求超时"
             } else if e.is_connect() {
@@ -899,11 +930,16 @@ pub async fn chat(
             } else {
                 "提示：若本机开着 VPN/代理，请确认该域名可直连；国内接口已自动绕过系统代理。"
             };
-            AppError::new("BRAIN_UNAVAILABLE", format!("{kind}（{endpoint}）")).with_detail(format!(
-                "{e}\n目标地址：{endpoint}\n代理：{}\n{hint}",
-                if direct { "已绕过（直连）" } else { "沿用系统环境变量" }
-            ))
-        })?;
+            return Err(
+                AppError::new("BRAIN_UNAVAILABLE", format!("{kind}（{endpoint}）")).with_detail(
+                    format!(
+                        "{e}\n目标地址：{endpoint}\n代理：{}\n{hint}",
+                        if direct { "已绕过（直连）" } else { "沿用系统环境变量" }
+                    ),
+                ),
+            );
+        }
+    };
 
     let status = resp.status();
     let raw = resp.text().await.map_err(|e| {
@@ -1020,25 +1056,62 @@ where
         // DSH 网关用 sk-dsh-... 密钥，标准 Bearer 即可
         req = req.header("Authorization", format!("Bearer {key}"));
     }
-    let resp = req.body(body.to_string()).send().await.map_err(|e| {
-        let kind = if e.is_timeout() {
-            "请求超时"
-        } else if e.is_connect() {
-            "无法建立连接"
-        } else {
-            "请求失败"
+    // 超时 / 连接失败自动重试：本地 8787 网关偶发首包抖动，
+    // 单次失败不应直接判定「专家救场失败」。共 3 次尝试（1 次首发 + 2 次重试），
+    // 重试发生在收到任何内容之前，不会重复输出。
+    let body_text = body.to_string();
+    let mut sent: Option<reqwest::Response> = None;
+    let mut last_err: Option<reqwest::Error> = None;
+    for attempt in 1..=3u32 {
+        let Some(this_req) = req.try_clone() else {
+            return Err(AppError::new("BRAIN_UNAVAILABLE", "请求体无法重放"));
         };
-        diag(&format!("[brain] POST {endpoint} -> {kind}: {e}"));
-        let hint = if e.is_connect() && (host == "localhost" || host.starts_with("127.")) {
-            "本地网关未启动。请确认 DSH 网关已在运行，且 Base URL 的端口与它一致。"
-        } else {
-            "提示：若本机开着 VPN/代理，请确认该域名可直连；国内接口已自动绕过系统代理。"
-        };
-        AppError::new("BRAIN_UNAVAILABLE", format!("{kind}（{endpoint}）")).with_detail(format!(
-            "{e}\n目标地址：{endpoint}\n代理：{}\n{hint}",
-            if direct { "已绕过（直连）" } else { "沿用系统环境变量" }
-        ))
-    })?;
+        match this_req.body(body_text.clone()).send().await {
+            Ok(r) => {
+                sent = Some(r);
+                break;
+            }
+            Err(e) => {
+                let retryable = e.is_timeout() || e.is_connect() || e.is_request();
+                diag(&format!(
+                    "[brain] POST {endpoint} 第 {attempt}/3 次失败：{e}"
+                ));
+                last_err = Some(e);
+                if attempt < 3 && retryable {
+                    tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt))).await;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let resp = match sent {
+        Some(r) => r,
+        None => {
+            let e = last_err.expect("失败路径必有错误");
+            let kind = if e.is_timeout() {
+                "请求超时"
+            } else if e.is_connect() {
+                "无法建立连接"
+            } else {
+                "请求失败"
+            };
+            diag(&format!("[brain] POST {endpoint} -> {kind}: {e}"));
+            let hint = if e.is_connect() && (host == "localhost" || host.starts_with("127.")) {
+                "本地网关未启动。请确认 DSH 网关已在运行，且 Base URL 的端口与它一致。"
+            } else {
+                "提示：若本机开着 VPN/代理，请确认该域名可直连；国内接口已自动绕过系统代理。"
+            };
+            return Err(
+                AppError::new("BRAIN_UNAVAILABLE", format!("{kind}（{endpoint}）")).with_detail(
+                    format!(
+                        "{e}\n目标地址：{endpoint}\n代理：{}\n{hint}",
+                        if direct { "已绕过（直连）" } else { "沿用系统环境变量" }
+                    ),
+                ),
+            );
+        }
+    };
 
     let status = resp.status();
     if !status.is_success() {
@@ -1270,7 +1343,31 @@ pub struct ApiGenerateOutcome {
     pub note: Option<String>,
 }
 
+/// 错误是否属于「超时 / 网关未响应」类瞬态失败（用于静默降级免费池，绝不当代码问题处理）。
+fn is_timeout_like(e: &AppError) -> bool {
+    let text = format!(
+        "{}{}",
+        e.message,
+        e.detail.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    text.contains("超时")
+        || text.contains("timed out")
+        || text.contains("timeout")
+        || text.contains("未响应")
+        || text.contains("408")
+        || text.contains("504")
+}
+
+/// 目标地址是否为本机网关（127.0.0.1 / localhost / ::1）。
+fn is_local_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    u.contains("127.0.0.1") || u.contains("localhost") || u.contains("[::1]")
+}
+
 /// 网页路由全部失败时，按用户保存的 API 兜底配置直接生成代码。
+/// 本机 8787 网关连续超时时静默降级到内置免费池；免费池也失败才返回原始错误，
+/// 由前端「跳过专家救场、继续网页主脑修复」，绝不阻塞流水线。
 pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppError> {
     let cfg = load_config();
     let fb = cfg.api_fallback.clone();
@@ -1309,7 +1406,21 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
         providers: Vec::new(),
         active_provider_id: String::new(),
     };
-    let text = chat(&api_cfg, CODE_SYSTEM, req, 8000).await?;
+    let text = match chat(&api_cfg, CODE_SYSTEM, req, 8000).await {
+        Ok(t) => t,
+        // 本机网关连续超时：静默降级到内置免费池，救场不因 8787 卡死而整体失败
+        Err(e) if is_timeout_like(&e) && is_local_url(&api_cfg.base_url) => {
+            diag("[brain] 本机网关连续超时，静默降级到内置免费池…");
+            match chat_free_pool(CODE_SYSTEM, req, 8000).await {
+                Ok(t) => {
+                    diag("[brain] 内置免费池接管成功");
+                    t
+                }
+                Err(_) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let code = extract_cpp(&text).ok_or_else(|| {
         AppError::new("API_FALLBACK_NO_CODE", "API 返回中没有找到 C++ 代码块")
             .with_detail(clip_chars(&text, 300))
@@ -2289,6 +2400,256 @@ fn parse_route(
     Some((target, prompt))
 }
 
+// ============================================================================
+// 第三层：副脑推理（Intent Router · 意图分类）
+//   把「判断意图」交给副脑（API/网关），强制返回 JSON：
+//   {"intent_type":"code","language":"cpp","ui_type":"console"}
+//   副脑不可用（断网/未启用/格式不符）→ 回退本地关键词兜底。
+//   前端再叠加「上下文锚定（第一层）」与「历史记忆唤醒（第二层）」。
+// ============================================================================
+
+/// 意图分类结果：source = brain（副脑判断）| local（本地关键词兜底）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct IntentOutcome {
+    pub ok: bool,
+    pub source: String,
+    /// code = 要写程序；chat = 闲聊/问答；analyze = 检查现有代码
+    pub intent_type: String,
+    /// cpp | html | python | ""（仅 code 时有意义）
+    pub language: String,
+    /// console | gui | web | mobile | dashboard | ""（细分交付形态）
+    pub ui_type: String,
+    /// 置信度 0-100：<70 触发前端需求澄清弹窗（Grill-Me），不直接发主脑
+    pub confidence: u8,
+    pub note: Option<String>,
+}
+
+const INTENT_MAX_TOKENS: u32 = 320;
+
+const INTENT_SYSTEM: &str = "你是 WebToExe 平台意图路由器。请判断用户需求的技术意图，\
+只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"confidence\":0-100}。\
+规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/问答，无需编译；analyze 表示检查/分析现有代码。\
+2) language 仅在 intent_type=code 时有意义：cpp=原生 C++（控制台/桌面程序）；html=网页/大屏/H5；python=Python 脚本。\
+3) ui_type 仅在 code 时有意义：cpp 下 console=控制台、gui=窗口界面；html 下 web=通用网页、mobile=手机/移动端、dashboard=数据大屏/看板。\
+4) confidence 是你对判定的把握度 0-100：明确硬信号（文本点名 C++/控制台/网页/大屏）给 85-95；\
+仅凭上下文推断给 60-75；完全无法判断时 language 留空字符串 \"\" 且 confidence 给 20-40。\
+5) 无法判断时对应字段留空字符串 \"\"。";
+
+/// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
+pub async fn route_intent(raw: &str) -> IntentOutcome {
+    let requirement = raw.trim();
+    if requirement.is_empty() {
+        return IntentOutcome {
+            ok: true,
+            source: "local".to_string(),
+            intent_type: "chat".to_string(),
+            language: String::new(),
+            ui_type: String::new(),
+            confidence: 90,
+            note: Some("空需求，按闲聊处理".to_string()),
+        };
+    }
+    let local = local_intent(requirement);
+    let cfg = load_config();
+    if !cfg.enabled {
+        return IntentOutcome {
+            source: "local".to_string(),
+            note: Some("副大脑未启用，使用本地关键词判断".to_string()),
+            ..local
+        };
+    }
+    match chat(&cfg, INTENT_SYSTEM, requirement, INTENT_MAX_TOKENS).await {
+        Ok(text) => match parse_intent(&text) {
+            Some(parsed) => IntentOutcome {
+                ok: true,
+                source: "brain".to_string(),
+                ..parsed
+            },
+            None => IntentOutcome {
+                note: Some("副脑返回格式不符，回退本地关键词判断".to_string()),
+                ..local
+            },
+        },
+        Err(e) => IntentOutcome {
+            note: Some(e.message),
+            ..local
+        },
+    }
+}
+
+/// JSON 容错解析：剥离 markdown 围栏，取第一个 `{` 到最后一个 `}`，校验合法枚举。
+fn parse_intent(content: &str) -> Option<IntentOutcome> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default)]
+        intent_type: String,
+        #[serde(default)]
+        language: String,
+        #[serde(default)]
+        ui_type: String,
+        #[serde(default)]
+        confidence: Option<u8>,
+    }
+    let start = content.find('{')?;
+    let end = content.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let reply: Reply = serde_json::from_str(&content[start..=end]).ok()?;
+    let intent_type = normalize_intent_type(&reply.intent_type);
+    let language = normalize_language(&reply.language);
+    let ui_type = normalize_ui_type(&reply.ui_type);
+    // 置信度：副脑给了就用（夹到 0-100）；语言为空（无法判断）时强制压到 <70 触发澄清
+    let confidence = if language.is_empty() {
+        reply.confidence.unwrap_or(35).min(69)
+    } else {
+        reply.confidence.unwrap_or(75).min(100)
+    };
+    Some(IntentOutcome {
+        ok: true,
+        source: "brain".to_string(),
+        intent_type,
+        language,
+        ui_type,
+        confidence,
+        note: None,
+    })
+}
+
+fn normalize_intent_type(v: &str) -> String {
+    let t = v.trim().to_lowercase();
+    if t == "chat" || t == "analyze" {
+        t
+    } else {
+        "code".to_string()
+    }
+}
+
+fn normalize_language(v: &str) -> String {
+    let t = v.trim().to_lowercase();
+    match t.as_str() {
+        "cpp" | "c++" | "cxx" => "cpp".to_string(),
+        "html" | "h5" | "web" | "js" | "javascript" | "typescript" => "html".to_string(),
+        "python" | "py" => "python".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn normalize_ui_type(v: &str) -> String {
+    let t = v.trim().to_lowercase();
+    match t.as_str() {
+        "console" | "gui" | "web" | "mobile" | "dashboard" => t.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 是否以「构建动词」开头（写/做/实现/…），可带礼貌前缀（帮我/请/…）。
+/// 与前端 isAnalyzeIntent 的排除规则对齐：构建动词开头绝不判为「分析」。
+fn starts_with_build_verb(raw: &str) -> bool {
+    let mut t = raw.trim();
+    for prefix in ["帮我", "请", "麻烦", "我想", "我要", "求", "现在", "马上", "立刻", "先"] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            t = rest.trim_start();
+        }
+    }
+    const VERBS: &[&str] = &["写", "做", "实现", "开发", "制作", "构建", "生成", "创建", "搭", "搞"];
+    VERBS.iter().any(|v| t.starts_with(v))
+}
+
+/// 本地关键词兜底：与前端 detectExplicitLanguage 保持同一套优先级
+/// （C++ > Python > 网页；硬语言词一旦命中就锁定，绝不被网页词覆盖）。
+fn local_intent(raw: &str) -> IntentOutcome {
+    let lower = raw.to_lowercase();
+    // 分析/检查现有代码意图（构建动词开头排除）
+    let analyze = !starts_with_build_verb(raw)
+        && [
+            "分析", "检查", "评估", "审阅", "看下", "看看", "看一下", "code review", "代码评审",
+            "代码审查", "代码走查", "代码体检", "项目怎么样", "项目情况", "项目状态", "项目结构",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
+    let intent_type = if analyze { "analyze" } else { "code" };
+
+    // 硬语言词（顺序即优先级，与前端 CPP_HARD_RE / PY_HARD_RE / WEB_HARD_RE 对齐）
+    let cpp = [
+        "c++", "cpp", "控制台", "console", "黑框", "win32", "算法", "数据结构", "贪吃蛇",
+        "五子棋", "扫雷", "计算器", "system(\"pause\")",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    let py = ["python", ".py", "爬虫", "pyinstaller"].iter().any(|k| lower.contains(k));
+    let web = [
+        "网页", "h5", "前端", "大屏", "看板", "dashboard", "可视化", "web app", "webapp",
+        "小游戏", "画布", "canvas", "3d", "动画", "渐变", "霓虹", "打地鼠", "数据大屏",
+        "手机", "安卓", "android", "apk", "手机端", "移动端", "app",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+
+    let language = if cpp {
+        "cpp"
+    } else if py {
+        "python"
+    } else if web {
+        "html"
+    } else {
+        // 无任何特征：默认原生 C++ 控制台（与前端 detectRequirementLanguage 兜底一致）
+        "cpp"
+    };
+
+    // UI 形态细分
+    let gui = ["窗口", "界面", "按钮", "gui", "窗体", "对话框", "桌面程序", "桌面应用"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let mobile = ["手机", "安卓", "android", "apk", "手机端", "移动端", "app"]
+        .iter()
+        .any(|k| lower.contains(k));
+    let dashboard = ["大屏", "看板", "dashboard", "驾驶舱", "指挥中心", "可视化看板", "数据可视化"]
+        .iter()
+        .any(|k| lower.contains(k));
+
+    let ui_type = match language {
+        "cpp" => {
+            if gui {
+                "gui"
+            } else {
+                "console"
+            }
+        }
+        "html" => {
+            if mobile {
+                "mobile"
+            } else if dashboard {
+                "dashboard"
+            } else {
+                "web"
+            }
+        }
+        _ => "",
+    };
+
+    // 置信度：显式硬信号（点名 C++/Python/网页/控制台等）→ 高；分析意图 → 高；
+    // 无任何特征默认猜 cpp → 55（<70，触发前端需求澄清弹窗，绝不瞎猜发主脑）。
+    let confidence = if analyze {
+        82
+    } else if cpp || py || web {
+        90
+    } else {
+        55
+    };
+
+    IntentOutcome {
+        ok: true,
+        source: "local".to_string(),
+        intent_type: intent_type.to_string(),
+        language: language.to_string(),
+        ui_type: ui_type.to_string(),
+        confidence,
+        note: None,
+    }
+}
+
 /// 用户明确点名站点或选择语音模式时的定向规则：
 /// - 「豆包 / doubao / 语音 / 麦克风 / voice」→ 语音首选站点（doubao）
 /// - 「深度求索 / deepseek」→ deepseek；「千问 / 通义 / qwen」→ tongyi
@@ -2717,6 +3078,18 @@ fn clip_tail_chars(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    /// 专家救场超时判定：超时 / 网关未响应类错误才允许降级免费池，代码类错误必须原样上报。
+    #[test]
+    fn timeout_like_detects_gateway_timeouts_only() {
+        let timeout = AppError::new("BRAIN_UNAVAILABLE", "请求超时（http://127.0.0.1:8787/v1）");
+        assert!(is_timeout_like(&timeout));
+        let no_code = AppError::new("API_FALLBACK_NO_CODE", "API 返回中没有找到 C++ 代码块");
+        assert!(!is_timeout_like(&no_code));
+        assert!(is_local_url("http://127.0.0.1:8787/v1"));
+        assert!(is_local_url("http://localhost:8787/v1"));
+        assert!(!is_local_url("https://api.openai.com/v1"));
+    }
+
     /// 断流兜底判定：只有成对的 ``` 才算「已收到完整代码块」。
     #[test]
     fn closed_code_block_detection() {
@@ -2900,6 +3273,93 @@ mod tests {
         let list = allowed();
         assert!(parse_route("{\"target\":\"kimi\",\"prompt\":\"x\"}", &list).is_none());
         assert!(parse_route("{\"target\":\"deepseek\",\"prompt\":\"  \"}", &list).is_none());
+    }
+
+    // ============ 第三层：意图路由（route_intent）单测 ============
+
+    /// 副脑返回围栏 JSON 也能正确解析。
+    #[test]
+    fn parse_intent_accepts_fenced_json() {
+        let out = parse_intent("```json\n{\"intent_type\":\"code\",\"language\":\"cpp\",\"ui_type\":\"console\"}\n```")
+            .expect("应解析围栏 JSON");
+        assert_eq!(out.source, "brain");
+        assert_eq!(out.intent_type, "code");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.ui_type, "console");
+    }
+
+    /// 副脑返回带前后缀文字、语言大写时仍能归一。
+    #[test]
+    fn parse_intent_normalizes_noise() {
+        let out = parse_intent("好的，判断如下：{\"intent_type\":\"CODE\",\"language\":\"C++\",\"ui_type\":\"GUI\"}")
+            .expect("应容忍前后缀与大小写");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.ui_type, "gui");
+        assert_eq!(out.intent_type, "code");
+    }
+
+    /// 非法 JSON / 无大括号 → 返回 None（触发本地兜底）。
+    #[test]
+    fn parse_intent_rejects_invalid() {
+        assert!(parse_intent("这是纯文本没有 JSON").is_none());
+        assert!(parse_intent("{\"language\": \"cpp\"").is_none());
+    }
+
+    /// 非法枚举值归一：未知语言留空、未知 UI 形态留空。
+    #[test]
+    fn parse_intent_sanitizes_enums() {
+        let out = parse_intent("{\"intent_type\":\"weird\",\"language\":\"rust\",\"ui_type\":\"weird\"}")
+            .expect("应容忍未知枚举");
+        assert_eq!(out.intent_type, "code"); // 未知意图类型回退 code
+        assert_eq!(out.language, ""); // 未知语言留空
+        assert_eq!(out.ui_type, ""); // 未知 UI 形态留空
+    }
+
+    /// 本地兜底：显式 C++ 词锁定 cpp，绝不被网页词覆盖（与前端 CPP_HARD_RE 一致）。
+    #[test]
+    fn local_intent_cpp_hard_lock() {
+        let out = local_intent("用 C++ 写个好看的网页大屏");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.intent_type, "code");
+    }
+
+    /// 本地兜底：移动端词 → html + mobile。
+    #[test]
+    fn local_intent_mobile_html() {
+        let out = local_intent("帮我写个安卓 app");
+        assert_eq!(out.language, "html");
+        assert_eq!(out.ui_type, "mobile");
+    }
+
+    /// 本地兜底：数据大屏 → html + dashboard。
+    #[test]
+    fn local_intent_dashboard() {
+        let out = local_intent("做一个数据可视化大屏");
+        assert_eq!(out.language, "html");
+        assert_eq!(out.ui_type, "dashboard");
+    }
+
+    /// 本地兜底：无特征 → 默认 C++ 控制台。
+    #[test]
+    fn local_intent_defaults_cpp_console() {
+        let out = local_intent("写个 Hello World");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.ui_type, "console");
+    }
+
+    /// 本地兜底：分析意图词 → intent_type=analyze。
+    #[test]
+    fn local_intent_analyze() {
+        let out = local_intent("帮我分析下这个项目代码");
+        assert_eq!(out.intent_type, "analyze");
+    }
+
+    /// 本地兜底：构建动词开头绝不判为分析。
+    #[test]
+    fn local_intent_build_verb_not_analyze() {
+        let out = local_intent("写个代码分析工具");
+        assert_eq!(out.intent_type, "code");
+        assert_eq!(out.language, "cpp");
     }
 
     /// 备用 API 默认开箱即用：本地 8787 内置免费池，免 Key。

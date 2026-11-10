@@ -6,8 +6,10 @@
 //
 // 这里只做「理解与决策」，不阻断发送：卡片是提示，Prompt 才是实际约束。
 import { defineStore } from "pinia";
-import { api, type ExtEnvInfo } from "../api/invoke";
-import { useSkillsStore, type CodeLanguage } from "./skills";
+import { api, type ExtEnvInfo, type IntentResult } from "../api/invoke";
+import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
+import { useMemoryStore } from "./memory";
+import { usePreviewStore } from "./preview";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
 export type CapState = "available" | "pending" | "degradable" | "blocked";
@@ -82,8 +84,35 @@ const DEP_META: Record<string, { name: string; kind: "env" | "heavy" }> = {
 
 const HTML_RE =
   /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game|小游戏|手机游戏|安卓|apk|webview|canvas|画布|3d|特效|打地鼠)\b/i;
-const PY_RE = /\bpython\b|\.py\b|爬虫|pyinstaller/i;
-const GUI_RE = /(窗口|界面|按钮|gui|可视化|窗体|对话框|桌面程序|桌面应用)/i;
+/**
+ * 语言名（第一优先级）：「用 C++ 写个带大屏 UI 的程序」必须锁定 cpp17，
+ * 「大屏 / 网页 / 好看」只能作为视觉约束注入 Prompt，绝不允许把 C++ 改道 H5。
+ */
+const CPP_NAME_RE = /c\+\+|(?<![a-z])cpp(?![a-z])|win\s*32/i;
+/** Python 语言名：与 C++ 同级，同样优先于任何视觉词 */
+const PY_NAME_RE = /\bpython\b|\.py\b|pyinstaller/i;
+/** 原生倾向词（第二优先级）：没点名语言时，控制台 / 黑框 / console 仍视为原生交付 */
+const NATIVE_HINT_RE = /控制台|\bconsole\b|黑框|原生/i;
+/** 明确要求网页/移动端交付的词（第三优先级：只在完全没提 C++/Python 时生效） */
+const WEB_HARD_RE =
+  /(?<![a-z])h5(?![a-z])|网页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|数据大屏|可视化|看板|dashboard/i;
+
+/**
+ * 文本里的显式语言（null = 没点名）。
+ * 严格按「语言词 > 视觉词 > 兜底」分层：
+ *   ① C++ / Python 语言名（用户亲口点名，最高优先）
+ *   ② 原生倾向词（控制台 / 黑框 / console）—— 仅在没点名 Python 时生效
+ *   ③ 网页 / H5 / 大屏等视觉词（只有完全没提原生语言时才走 H5 引擎）
+ */
+export function detectExplicitLanguage(text: string): CodeLanguage | null {
+  if (CPP_NAME_RE.test(text)) return "cpp";
+  if (PY_NAME_RE.test(text)) return "python";
+  if (NATIVE_HINT_RE.test(text)) return "cpp";
+  if (WEB_HARD_RE.test(text) || HTML_RE.test(text)) return "html";
+  return null;
+}
+/** UI 形态词（含「大屏 UI」这类只有 UI 没有「窗口/界面」的写法） */
+const GUI_RE = /(窗口|界面|按钮|gui|可视化|窗体|对话框|桌面程序|桌面应用|大屏|看板|仪表盘|面板|(?<![a-z])ui(?![a-z]))/i;
 const NET_RE = /(联网|网络请求|http|https|下载|爬虫|socket|websocket|请求接口|接口调用|api\s*调用)/i;
 
 /** 依赖探测规则（顺序稳定，便于卡片展示） */
@@ -101,12 +130,210 @@ const DEP_RULES: Array<{ id: string; re: RegExp }> = [
   { id: "whisper", re: /(whisper|语音识别|语音转文字|语音转写|转写文字)/i },
 ];
 
-/** 当前语言：手动锁定技能时尊重用户选择；自动模式按需求嗅探 */
+/** 当前语言：手动锁定技能时尊重用户选择；自动模式按「语言词 > 视觉词 > 兜底」嗅探 */
 export function detectRequirementLanguage(text: string, locked?: CodeLanguage): CodeLanguage {
   if (locked) return locked;
-  if (HTML_RE.test(text)) return "html";
-  if (PY_RE.test(text)) return "python";
+  // ① 语言词优先：点名 C++/Python 就锁定该语言，绝不被大屏/网页等视觉词覆盖
+  if (CPP_NAME_RE.test(text)) return "cpp";
+  if (PY_NAME_RE.test(text)) return "python";
+  // ② 原生倾向词：没点名 Python 时，控制台/黑框/console 仍判原生
+  if (NATIVE_HINT_RE.test(text)) return "cpp";
+  // ③ 视觉词兜底：只有完全没提 C++/Python 才允许走 H5
+  if (WEB_HARD_RE.test(text) || HTML_RE.test(text)) return "html";
   return "cpp";
+}
+
+// ============================================================================
+// 三层叠加认知架构 · 意图路由（Intent Router）
+//   第一层 上下文锚定（Context）：技能挂载 / 预览代码强制锁定语言
+//   第二层 历史记忆唤醒（Memory）：历史 C++ 占绝对多数时，模棱两可词优先 C++
+//   第三层 副脑推理（Brain · 核心）：判断权交给副脑，强制 JSON；不可用回退本地正则
+// ============================================================================
+
+/** 意图来源（前端日志 / 卡片展示用） */
+export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "local";
+
+export interface IntentDecision {
+  /** 最终语言（code 意图才有意义） */
+  language: CodeLanguage;
+  /** 意图类型：code / chat / analyze */
+  intent_type: "code" | "chat" | "analyze";
+  /** 交付形态细分：console / gui / web / mobile / dashboard / "" */
+  ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
+  /** 判定来源 */
+  source: IntentSource;
+  /** 副脑原始结果（source=brain 时存在，便于卡片展示「副脑判断」） */
+  brain: IntentResult | null;
+  /**
+   * 置信度 0-100（终极意图理解引擎）：
+   * - <70 视为「瞎猜」，触发需求澄清面板（Grill-Me），AI 主动问而不是赌。
+   * - 显式点名 90 / 上下文锚定 85 / 记忆唤醒 75 / 副脑透传 / 本地兜底 55（故意低于 70）。
+   */
+  confidence: number;
+}
+
+/** 三层决策的上下文输入（由 store 组装，纯函数只做组合逻辑，便于单测） */
+export interface IntentCtx {
+  /** 第一层：当前挂载技能对应的语言（manual 模式） */
+  contextLang: CodeLanguage | null;
+  /** 第一层：当前挂载技能名（决定 ui_type 细分） */
+  contextSkill?: string;
+  /** 第一层：中间终端当前预览代码的语言（auto 模式强信号） */
+  previewLang: CodeLanguage | null;
+  /** 第二层：历史记忆主导语言（C++ 占绝对多数时非空） */
+  memoryLang: CodeLanguage | null;
+  /** 第三层：副脑返回的意图结果（null = 副脑不可用/未调用） */
+  brain: IntentResult | null;
+}
+
+/** 技能名 → 目标语言（cpp_gui/cpp_qt/cpp_console → cpp；mobile/bigdata/kid → html；python → python） */
+export function skillLanguageOf(skill: string): CodeLanguage | null {
+  const s = (skill || "").toLowerCase();
+  if (/python/.test(s)) return "python";
+  if (/mobile|bigdata|dashboard|kid|game|html|web/.test(s)) return "html";
+  if (/cpp|qt|gui|console/.test(s)) return "cpp";
+  return null;
+}
+
+/** 技能名 → 交付形态（ui_type 细分，供卡片展示） */
+export function uiTypeFromSkill(skill: string): IntentDecision["ui_type"] {
+  const s = (skill || "").toLowerCase();
+  if (/qt|gui/.test(s)) return "gui";
+  if (/console/.test(s)) return "console";
+  if (/mobile/.test(s)) return "mobile";
+  if (/bigdata|dashboard/.test(s)) return "dashboard";
+  if (/kid|game|html|web/.test(s)) return "web";
+  return "";
+}
+
+/** 按语言 + 需求文本推导交付形态（无技能上下文时用） */
+export function uiTypeFromLang(lang: CodeLanguage, text: string): IntentDecision["ui_type"] {
+  if (lang === "cpp") return GUI_RE.test(text) ? "gui" : "console";
+  if (lang === "html") {
+    if (MOBILE_INTENT_RE.test(text)) return "mobile";
+    if (BOARD_INTENT_RE.test(text)) return "dashboard";
+    return "web";
+  }
+  return "";
+}
+
+/**
+ * 历史记忆主导语言：memory 偏好里 C++ 类技能占绝对多数（>60% 且 ≥2 条）→ "cpp"。
+ * 这是「这哥们是个 C++ 程序员」的先验，只在输入模棱两可时兜底。
+ */
+export function memoryDominantLanguage(): CodeLanguage | null {
+  const mem = useMemoryStore();
+  const langOf = (v: string): CodeLanguage | null => {
+    const s = (v || "").toLowerCase();
+    if (/(c\+\+|cpp|qt|gui|console|控制台|桌面程序|桌面应用)/.test(s)) return "cpp";
+    if (/(h5|网页|大屏|mobile|html|前端|web|小游戏|看板)/.test(s)) return "html";
+    if (/(python|\.py)/.test(s)) return "python";
+    return null;
+  };
+  const counts: Partial<Record<CodeLanguage, number>> = {};
+  for (const p of mem.prefs) {
+    const l = langOf(p.value);
+    if (l) counts[l] = (counts[l] ?? 0) + 1;
+  }
+  const entries = Object.entries(counts) as Array<[CodeLanguage, number]>;
+  const total = entries.reduce((a, [, n]) => a + n, 0);
+  if (total < 2) return null; // 样本不足，不硬套先验
+  const top = entries.sort((a, b) => b[1] - a[1])[0];
+  return top[1] / total > 0.6 ? top[0] : null;
+}
+
+/**
+ * 三层叠加决策（纯函数）：
+ *   ① 显式语言点名（detectExplicitLanguage）：用户文本明确说了 C++/Python/网页 → 最高优先，
+ *      副脑误判 / 上下文残留都不能覆盖「用户点名」（绝不把 C++ 识别成 H5）；
+ *   ② 上下文锚定：技能/预览锁定语言，且文本无点名 → 强制锁定（绝不无脑切换）；
+ *   ③ 副脑推理：副脑给出语言 → 采用（默认判断源）；
+ *   ④ 记忆唤醒：文本模棱两可（无点名）且历史主导语言明确 → 采用；
+ *   ⑤ 本地正则兜底：detectExplicitLanguage ?? "cpp"。
+ */
+export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
+  const explicit = detectExplicitLanguage(text);
+  // 第一层：上下文锚定（anchor = 手动技能 或 预览代码语言）
+  const anchor = ctx.contextLang ?? ctx.previewLang;
+  // ① 显式语言点名：优先级最高，副脑误判不能覆盖
+  if (explicit) {
+    const src: IntentSource = anchor === explicit ? "context" : "local";
+    return {
+      language: explicit,
+      intent_type: "code",
+      ui_type: ctx.contextSkill ? uiTypeFromSkill(ctx.contextSkill) : uiTypeFromLang(explicit, text),
+      source: src,
+      brain: ctx.brain,
+      // 用户亲口点名语言：零歧义，绝不触发澄清弹窗
+      confidence: 90,
+    };
+  }
+  // ② 上下文锚定：文本无点名 → 强制锁定当前语言
+  if (anchor) {
+    return {
+      language: anchor,
+      intent_type: "code",
+      ui_type: ctx.contextSkill ? uiTypeFromSkill(ctx.contextSkill) : uiTypeFromLang(anchor, text),
+      source: "context",
+      brain: ctx.brain,
+      // 用户已手动锁技能 / 中栏正在预览该语言代码：强信号，不打断
+      confidence: 85,
+    };
+  }
+  // ③ 副脑推理（副脑返回了语言 → 采用）
+  const brainLang = ctx.brain?.language ?? "";
+  if (brainLang) {
+    return {
+      language: brainLang,
+      intent_type: ctx.brain?.intent_type ?? "code",
+      ui_type: ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text),
+      source: ctx.brain?.source === "brain" ? "brain" : "brain-local",
+      brain: ctx.brain,
+      // 副脑置信度透传；副脑没给（老字段）→ 保守按 60，仍可能触发澄清
+      confidence: clampConfidence(ctx.brain?.confidence ?? 60),
+    };
+  }
+  // ④ 记忆唤醒（模棱两可 + 历史主导语言）
+  if (ctx.memoryLang) {
+    return {
+      language: ctx.memoryLang,
+      intent_type: "code",
+      ui_type: uiTypeFromLang(ctx.memoryLang, text),
+      source: "memory",
+      brain: ctx.brain,
+      // 记忆是合理线索但并非用户本意：给 75，超过 70 门槛但不高，不打断
+      confidence: 75,
+    };
+  }
+  // ⑤ 本地正则兜底（无任何信号，纯靠关键词猜）
+  const lang = "cpp";
+  return {
+    language: lang,
+    intent_type: "code",
+    ui_type: uiTypeFromLang(lang, text),
+    source: "local",
+    brain: ctx.brain,
+    // 无特征默认猜 C++：故意压在 70 以下，逼出「需求澄清面板」问用户
+    confidence: 55,
+  };
+}
+
+/** 置信度钳制到 0-100（防御副脑返回越界值） */
+function clampConfidence(v: number): number {
+  if (!Number.isFinite(v)) return 55;
+  return Math.max(0, Math.min(100, Math.round(v)));
+}
+
+/**
+ * 终极意图理解引擎 · 澄清闸门（Grill-Me 触发条件）：
+ * 代码类意图且（置信度 <70 或技术栈判定不了）→ 应弹「需求澄清面板」，AI 主动问而不是赌。
+ * 纯函数便于单测；agent.ts 的两处流水线入口（onUserPrompt / routeAndSend）共用同一闸门。
+ */
+export function shouldClarifyIntent(
+  intent: Pick<IntentDecision, "intent_type" | "language" | "confidence"> | null,
+): boolean {
+  if (!intent) return false;
+  return intent.intent_type === "code" && (intent.confidence < 70 || !intent.language);
 }
 
 // ---------- 意图自动路由（Intent Routing）：小白说大白话，平台自己挑引擎 ----------
@@ -140,21 +367,24 @@ const H5_INTENT_RULES: IntentWordRule[] = [
   { word: "霓虹", re: /霓虹/ },
 ];
 
-/** C++ / 原生倾向词：命中即认为用户明确要原生实现 */
+/** C++ / 原生倾向词：命中即认为用户明确要原生实现（只保留原生交付特征，视觉词不在此列） */
 const CPP_INTENT_RULES: IntentWordRule[] = [
   { word: "C++", re: /c\+\+/i },
   { word: "cpp", re: /(?<![a-z])cpp(?![a-z])/i },
+  { word: "console", re: /\bconsole\b/i },
   { word: "原生", re: /原生/ },
   { word: "控制台", re: /控制台/ },
   { word: "黑框", re: /黑框/ },
-  { word: "算法", re: /算法/ },
-  { word: "底层", re: /底层/ },
   { word: "Win32", re: /win\s*32/i },
 ];
 
 /**
  * 技术栈意图识别：只做关键词判定，不调用大模型（发送前必须零延迟）。
- * 两类词同时命中返回 conflict，由调用方执行「视觉优先」降维。
+ * 严格分层「语言词 > 视觉词 > 兜底」：
+ *   ① 点名 C++ → 锁定原生，「大屏/网页」仅作为视觉约束留在需求文本里；
+ *   ② 点名 Python → 不抢 H5、也不判 C++，交回加权技能匹配（python 技能）；
+ *   ③ 原生倾向词（控制台/黑框/console/原生/Win32）→ 原生；
+ *   ④ 只有完全没提原生语言时，网页/H5/大屏等视觉词才走 H5 引擎。
  */
 export function detectTechIntent(text: string): TechIntentResult {
   const t = text.trim();
@@ -163,9 +393,10 @@ export function detectTechIntent(text: string): TechIntentResult {
     rules.filter((r) => r.re.test(t)).map((r) => r.word);
   const h5 = hit(H5_INTENT_RULES);
   const cpp = hit(CPP_INTENT_RULES);
-  if (h5.length && cpp.length) return { intent: "conflict", words: [...h5, ...cpp] };
+  if (CPP_NAME_RE.test(t)) return { intent: "cpp", words: [...cpp, ...h5] };
+  if (PY_NAME_RE.test(t)) return { intent: null, words: [...cpp, ...h5] };
+  if (cpp.length) return { intent: "cpp", words: [...cpp, ...h5] };
   if (h5.length) return { intent: "h5", words: h5 };
-  if (cpp.length) return { intent: "cpp", words: cpp };
   return { intent: null, words: [] };
 }
 
@@ -512,6 +743,10 @@ export const useRequirementStore = defineStore("requirement", {
     deployed: readDeployed(),
     /** 正在等待用户决策的部署请求（null = 无） */
     deployAsk: null as DeployAsk | null,
+    /** 三层叠加意图路由：最近一次决策（UI 展示判定来源 / 语言下拉） */
+    intentDecision: null as IntentDecision | null,
+    /** 判定来源标签（context / brain / memory / local），卡片展示用 */
+    intentSource: null as IntentSource | null,
   }),
   getters: {
     promptBlock: (s): string => (s.spec ? buildPromptBlock(s.spec) : ""),
@@ -614,6 +849,40 @@ export const useRequirementStore = defineStore("requirement", {
     },
 
     /**
+     * 三层叠加意图路由：组装上下文（技能挂载 / 预览代码 / 历史记忆），
+     * 调副脑（第三层）拿强制 JSON 判断，再经 decideIntent 组合出最终语言。
+     * 副脑不可用（断网/未启用）时 routeIntent 已在 Rust 端回退本地关键词，
+     * 前端 decideIntent 再叠加上下文锚定与记忆唤醒，绝不让意图判断落空。
+     */
+    async resolveIntent(text: string): Promise<IntentDecision> {
+      const skills = useSkillsStore();
+      // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
+      let brain: IntentResult | null = null;
+      try {
+        const r = await api.routeIntent(text);
+        if (r && typeof r === "object" && "ok" in r) brain = r;
+      } catch {
+        brain = null;
+      }
+      // 第一层：上下文锚定（manual 模式 = 用户锁定技能；auto 模式 = 预览代码强信号）
+      const contextLang = skills.mode === "manual" ? skills.language : null;
+      const previewCode = usePreviewStore().code || "";
+      const previewLang = previewCode ? detectCodeLanguage(previewCode) : null;
+      // 第二层：历史记忆主导语言（C++ 占绝对多数 → 模棱两可词兜底 C++）
+      const memoryLang = memoryDominantLanguage();
+      const decision = decideIntent(text, {
+        contextLang,
+        contextSkill: skills.mode === "manual" ? skills.current : undefined,
+        previewLang,
+        memoryLang,
+        brain,
+      });
+      this.intentDecision = decision;
+      this.intentSource = decision.source;
+      return decision;
+    },
+
+    /**
      * 分析需求：结构化 + 能力探测 + 三态决策。
      * langOverride 用于开发者模式（语言由终端选择，而不是从文本推断）。
      */
@@ -647,8 +916,20 @@ export const useRequirementStore = defineStore("requirement", {
       this.ffmpegRoot = ff?.root ?? "";
 
       const skills = useSkillsStore();
-      const language =
-        langOverride ?? (skills.mode === "manual" ? skills.language : detectRequirementLanguage(clean));
+      // 三层叠加认知架构：上下文锚定 > 副脑推理 > 记忆唤醒 > 本地正则。
+      // 开发者模式指定（langOverride）永远最高优先级；否则走三层叠加决策。
+      const decision = langOverride
+        ? {
+            language: langOverride,
+            intent_type: "code" as const,
+            ui_type: uiTypeFromLang(langOverride, clean),
+            source: "local" as const,
+            brain: null,
+            // 开发者模式：语言由终端硬性指定，置信度拉满，绝不触发澄清弹窗
+            confidence: 100,
+          }
+        : await this.resolveIntent(clean);
+      const language = decision.language;
       const deps = detectRequirementDeps(clean);
       const gui = language === "cpp" && GUI_RE.test(clean);
       const network = NET_RE.test(clean);
@@ -656,13 +937,14 @@ export const useRequirementStore = defineStore("requirement", {
       this.spec = {
         goal: clean,
         language,
-        deliverable: deliverableOf(language, gui),
+        deliverable: deliverableOf(language, gui, skills.current),
         gui,
         deps,
         checks,
         notes: [],
         feasibility: feasibilityOf(checks),
       };
+      this.intentDecision = decision;
       this.lastFailIds = [];
       // 正常分析完成后默认收起：只在右侧保留一条窄条，绝不挤压代码预览区
       this.visible = false;

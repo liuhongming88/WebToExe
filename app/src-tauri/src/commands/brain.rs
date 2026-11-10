@@ -86,7 +86,7 @@ pub fn save_brain_config(config: BrainConfig) -> Result<BrainConfig, AppError> {
 #[tauri::command]
 pub async fn test_brain_connection(config: BrainConfig) -> ConnectionOutcome {
     let mut cfg = config;
-    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 15000);
+    cfg.timeout_ms = cfg.timeout_ms.clamp(1000, 120_000);
     brain::apply_active_provider(&mut cfg);
     brain::diag_test_request(&cfg);
     brain::test_connection(&cfg).await
@@ -200,6 +200,12 @@ pub async fn route_prompt(
     let targets = route_targets(&state);
     let ranked = model_stats::rank(&targets);
     Ok(brain::route_prompt(&requirement, &targets, &ranked).await)
+}
+
+/// 第三层：副脑意图路由。判断权交给副脑（强制 JSON），不可用时本地关键词兜底。永不抛错。
+#[tauri::command]
+pub async fn route_intent(requirement: String) -> brain::IntentOutcome {
+    brain::route_intent(&requirement).await
 }
 
 /// 路由候选站点：优先取 ROUTE_TARGET_IDS，配置缺失时退回全部站点。

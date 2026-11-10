@@ -336,6 +336,22 @@ export interface RouteResult {
   avgLatencyMs: number;
 }
 
+/** 第三层：副脑意图路由结果（source = brain 副脑判断 | local 本地关键词兜底） */
+export interface IntentResult {
+  ok: boolean;
+  /** brain = 副脑判断；local = 本地关键词兜底 */
+  source: "brain" | "local";
+  /** code = 写程序；chat = 闲聊；analyze = 检查现有代码 */
+  intent_type: "code" | "chat" | "analyze";
+  /** cpp | html | python | ""（仅 code 时有意义） */
+  language: "cpp" | "html" | "python" | "";
+  /** console | gui | web | mobile | dashboard | ""（细分交付形态） */
+  ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
+  /** 置信度 0-100：<70 触发需求澄清弹窗（Grill-Me），不直接发主脑 */
+  confidence: number;
+  note?: string;
+}
+
 /** Project RAG：单文件结构分析（路径 + 签名） */
 export interface AnalyzedFile {
   path: string;
@@ -771,6 +787,9 @@ export const api = {
   /** 需求路由：后端保证不抛错，副大脑不可用时按本地关键词兜底 */
   routePrompt: (requirement: string) =>
     invoke<RouteResult>("route_prompt", { requirement }),
+  /** 第三层：副脑意图路由（强制 JSON 判断；副脑不可用回退本地关键词） */
+  routeIntent: (requirement: string) =>
+    invoke<IntentResult>("route_intent", { requirement }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
   /**
    * 切换「运行时」窗口图标（任务栏 / 窗口左上角 / Alt+Tab）：

@@ -1,7 +1,7 @@
 // 全局守护 Agent（Guardian）：熔断保护 + 外部技能安全审查 + 唤醒自举修复。
 //
 // 角色与阈值来自 public/agent_registry.json（改 JSON 即可调参，无需重编前端）：
-//   - guardian_agent：编译 / API 请求超过 180 秒，或同一报错连续出现 2 次 → 强制熔断；
+//   - guardian_agent：编译 / API 请求超过 240 秒，或同一报错连续出现 2 次 → 强制熔断；
 //     外部技能包下载前审计文件类型（真正的白名单校验在 Rust 端强制，不可绕过）。
 //   - healer_agent：核心代码受损时被唤醒，读源码 → 生成补丁 → 重编译（骨架，默认静默）。
 import { defineStore } from "pinia";
@@ -29,8 +29,10 @@ interface Registry {
   agents?: Record<string, GuardianRole>;
 }
 
-/** 默认阈值：registry 读不到时兜底（180 秒 / 同一报错 2 次） */
-const DEFAULT_TIMEOUT_MS = 180000;
+/** 默认阈值：registry 读不到时兜底（240 秒 / 同一报错 2 次）
+ * 副大脑超时已放宽到 60 秒 × 3 次尝试（最坏 ≈ 190 秒），看门狗必须留足余量，
+ * 否则正常的专家救场会被误判成「卡死」反复熔断。 */
+const DEFAULT_TIMEOUT_MS = 240000;
 const DEFAULT_REPEAT = 2;
 /** 轮询间隔：太频繁没必要，3 秒足够发现「卡死」 */
 const POLL_MS = 3000;
@@ -81,6 +83,12 @@ export const useGuardianStore = defineStore("guardian", {
       if (this.tripped) return;
       const build = useBuildStore();
       const agent = useAgentStore();
+      // 专家救场自带 60s × 3 次硬超时：看门狗重复计时只会把正常等待误判成「卡死」，
+      // 因此救场期间暂停监控，由副大脑自己的超时机制兜底（超时会被静默跳过）。
+      if (agent.apiFallbackBusy) {
+        this.watching = null;
+        return;
+      }
       const label = build.busy ? "编译" : agent.reviewing ? "AI 请求" : "";
       if (!label) {
         this.watching = null;

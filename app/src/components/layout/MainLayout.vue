@@ -10,6 +10,7 @@ import QtEnvModal from "../workbench/QtEnvModal.vue";
 import EnvGuideModal from "../workbench/EnvGuideModal.vue";
 import AndroidEnvModal from "../workbench/AndroidEnvModal.vue";
 import EnvDeployModal from "../workbench/EnvDeployModal.vue";
+import ClarifyModal from "../workbench/ClarifyModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
@@ -405,6 +406,7 @@ onMounted(() => {
     <EnvGuideModal />
     <AndroidEnvModal />
     <EnvDeployModal />
+    <ClarifyModal />
     <SkillDiscoverModal />
     <ToastHost />
   </div>

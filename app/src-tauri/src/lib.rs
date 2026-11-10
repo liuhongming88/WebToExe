@@ -147,6 +147,7 @@ pub fn run() {
             commands::scrapling_bridge::get_web_chat_url,
             commands::exe::analyze_exe,
             commands::brain::route_prompt,
+            commands::brain::route_intent,
             commands::brain::select_project_files,
             commands::brain::review_code,
             commands::brain::heal_selector,
@@ -190,6 +191,17 @@ pub fn run() {
         .setup(|app| {
             // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
+
+            // 启动自检：清洗历史遗留的非法环境缓存（envs.json / env_memory.json），
+            // 防止已删除或非法的路径在后续构建里被重新注入 -I / -L / -l 参数。
+            let removed_envs = ext_env::sanitize_saved_envs();
+            let removed_mem = memory::sanitize_env_memory();
+            let removed_idx = builder::dep_fetch::sanitize_env_index();
+            if removed_envs + removed_mem + removed_idx > 0 {
+                eprintln!(
+                    "[启动自检] 已剔除失效环境缓存：envs.json {removed_envs} 项、env_memory.json {removed_mem} 项、env-index.json {removed_idx} 项"
+                );
+            }
 
             // 启动防白屏：窗口在配置里设为隐藏，网页首帧渲染完成后才显示；3 秒兜底强制显示
             let handle = app.handle().clone();
