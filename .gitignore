@@ -41,3 +41,10 @@ app/src-tauri/icons/backup-*/
 
 # 私钥红线（绝不入库：APK 签名私钥本地备份于 ~/.tauri/apk-signing-key.pem.backup）
 app/src-tauri/resources/apk-signing-key.pem
+
+# 死代码残骸（未接入任何模块的 ingest 占位文件，2026-11-10 判定为死代码）
+app/src-tauri/src/commands/ingest.rs
+app/src-tauri/src/commands/ingest.ts
+
+# 验收测试运行时工作目录（每次跑探针重新生成，不入库）
+scripts/acceptance/reports/work/
