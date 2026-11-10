@@ -156,8 +156,8 @@ export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "loc
 export interface IntentDecision {
   /** 最终语言（code 意图才有意义） */
   language: CodeLanguage;
-  /** 意图类型：code / chat / analyze */
-  intent_type: "code" | "chat" | "analyze";
+  /** 意图类型：所有需求一律进入开发流水线（保留 analyze 供能力探测复用） */
+  intent_type: "code" | "analyze";
   /** 交付形态细分：console / gui / web / mobile / dashboard / "" */
   ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
   /** 判定来源 */
@@ -285,7 +285,7 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   if (brainLang) {
     return {
       language: brainLang,
-      intent_type: ctx.brain?.intent_type ?? "code",
+      intent_type: "code",
       ui_type: ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text),
       source: ctx.brain?.source === "brain" ? "brain" : "brain-local",
       brain: ctx.brain,
@@ -412,7 +412,7 @@ export const BOARD_INTENT_RE =
 export const MOBILE_INTENT_RE =
   /(手机|安卓|android|apk|手机端|移动端|(?<![a-z])app(?![a-z]))/i;
 
-/** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复不判闲聊、不编译） */
+/** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复按分析结果处理、不编译） */
 export const ANALYZE_INTENT_RE =
   /((项目|代码|源码|工程|仓库|repo)(怎么样|如何|情况|状态|结构|概览|介绍|好不好|健康)|code\s*review|代码(评审|审查|走查|体检))|(分析|检查|评估|审阅|看下|看看|看一下|了解|熟悉)(一下|下|看)?(当前|这个|我的)?(项目|代码|源码|工程|仓库|repo)?/i;
 

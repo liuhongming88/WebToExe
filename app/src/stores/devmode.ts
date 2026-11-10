@@ -24,7 +24,7 @@ const TRUNC_WRITE_RE = /不配平|疑似被截断/;
 /** 单轮编译等待上限 */
 const BUILD_TIMEOUT_MS = 240_000;
 
-/** 每次请求都带上的环境约束：避免网关生成 Linux 专有库 / 第三方图形库（闲聊时不输出代码） */
+/** 每次请求都带上的环境约束：避免网关生成 Linux 专有库 / 第三方图形库（分析类请求可纯文本） */
 const CONSTRAINT = [
   "【平台环境约束】目标平台 Windows 11 + MinGW g++ -std=c++17。",
   "C++ 只允许标准库与 Win32 API；禁止 unistd.h / pthread.h 等 Linux 专有头文件；",
@@ -39,8 +39,8 @@ const CONSTRAINT = [
   "界面用最朴素的 Win32 标准控件即可（不需要视觉打磨），把代码预算全部花在功能与算法上；",
   "注释只写在真正难懂的地方（算法/坑点），禁止逐行注释；变量命名清晰自解释；",
   "优先现代 C++17 写法（auto/结构化绑定/algorithm/lambda），杜绝 C 风格手写循环能用标准库替代的场景。",
-  "仅在用户明确要求写代码 / 做程序时，才输出完整可编译源码（只给代码块，不要解释）；",
-  "如果用户只是闲聊、问候或知识问答，请直接输出纯文本回复，绝对不要输出代码块。",
+  "默认把用户的每一条需求都当作开发任务，输出完整可编译源码（只给代码块，不要解释）；",
+  "仅当用户明确要求「分析 / 检查代码、解释原理」时，才允许纯文本回复，此时不要输出代码块。",
   "铁律：用户要求写游戏 / 程序 / 代码时，即使需求非常困难、甚至超出 Win32 API 常规能力，",
   "也绝对禁止解释难点或给出替代方案！必须立刻用能力范围内最接近的方式（如 ASCII 字符画模拟 3D、Win32 GDI 画线框），",
   "直接输出完整代码块。",
@@ -384,8 +384,8 @@ export const useDevmodeStore = defineStore("devmode", {
             return;
           }
 
-          // —— 分析意图：AI 的纯文本回复 = 分析结果，绝不当作闲聊跳过，也不落盘/编译 ——
-          // 需求是「分析项目/检查代码」时，即使没输出代码块也不是闲聊：
+          // —— 分析意图：AI 的纯文本回复 = 分析结果，按文字说明展示，也不落盘/编译 ——
+          // 需求是「分析项目/检查代码」时，即使没输出代码块也是有效产出：
           // 把纯文本展示在终端，明确提示「分析已完成，未生成新代码」。
           if (analyze) {
             const reply =
@@ -422,9 +422,9 @@ export const useDevmodeStore = defineStore("devmode", {
             }
           }
 
-          // —— 输出截断误判防护（必须插在 [CHAT] 闲聊判定之前）——
+          // —— 输出截断误判防护（必须插在「无代码块」判定之前）——
           // API 返回的若是「max_tokens 不足 / 思考过程耗尽预算 / 正文没有产出」等截断信号，
-          // 绝不能当作闲聊处理——那是 [ERROR]，不是「没代码块 = 聊天」。
+          // 绝不能当作纯文本说明处理——那是 [ERROR]。
           // 后端已把生成 max_tokens 强制提高到 16384，这里仅做显式兜底并提示用户重试。
           const TRUNC_RE =
             /max_tokens|思考过程|正文没有产出|输出被截断|output.{0,12}truncat|finish_reason.{0,8}length|content_filter/i;
@@ -445,11 +445,11 @@ export const useDevmodeStore = defineStore("devmode", {
             return;
           }
 
-          // —— 意图识别拦截：没有代码块 = 闲聊 / 知识问答 ——
+          // —— 意图识别拦截：没有代码块 = 分析/说明类文本 ——
           // 只在终端展示文字回复，绝不建目录、绝不 write_code、绝不 build.start()
-          const isChat = r.kind === "chat" || !r.code.trim();
-          if (isChat) {
-            // 截断补要轮却仍拿不到代码块：不能当闲聊悄悄结束，必须明确报错
+          const noCode = r.kind === "chat" || !r.code.trim();
+          if (noCode) {
+            // 截断补要轮却仍拿不到代码块：不能当纯文本悄悄结束，必须明确报错
             if (truncRetry > 0) {
               if (this.streamIndex >= 0 && this.lines[this.streamIndex]?.kind === "stream") {
                 this.lines.splice(this.streamIndex, 1);
@@ -463,7 +463,7 @@ export const useDevmodeStore = defineStore("devmode", {
             const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
             // 网关没走 SSE（一次性返回 JSON）时做视觉打字，保持终端有反馈
             if (this.streamCount === 0) await this.streamCode(reply);
-            this.log("sys", "[CHAT] 未检测到代码块，按闲聊回复（不建目录 / 不编译）");
+            this.log("sys", "[TEXT] 本轮未检测到代码块，仅返回文字说明（不建目录 / 不编译）");
             return;
           }
           const code = r.code.trim();
@@ -472,7 +472,7 @@ export const useDevmodeStore = defineStore("devmode", {
           // 只有网关没走流式（一次性返回 JSON）时才做视觉打字。
           if (this.streamCount === 0) await this.streamCode(code);
 
-          // 2) 目录：确认是写代码需求后才建目录（闲聊不会触发 ensureAuto）
+          // 2) 目录：确认是写代码需求后才建目录（纯文本说明不会触发 ensureAuto）
           if (!project.root) {
             const ok = await project.ensureAuto(req);
             if (!ok) {

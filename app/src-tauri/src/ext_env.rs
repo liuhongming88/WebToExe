@@ -261,8 +261,26 @@ pub fn ffmpeg_compile_args(root: &Path) -> Vec<String> {
     args
 }
 
+/// 导入库名白名单：与 cpp17 的 `is_clean_lib_name` 同规则。
+/// OpenCV / FFmpeg 的 lib 目录里可能混入 `libbz2.dll.a`、`libCOPYING.dll.a`
+/// 这类与主库无关甚至纯许可证的文件，绝不能变成 `-lbz2` 之类的链接参数。
+fn is_clean_import_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !lower.contains("copying")
+        && !lower.contains("license")
+        && !lower.contains("licence")
+        && !lower.contains("bz2")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
+}
+
 /// 从 lib 目录提取导入库名：libopencv_world4100.dll.a → opencv_world4100；libavformat.dll.a → avformat。
-/// 去重并排序保证构建可复现。
+/// 去重并排序保证构建可复现；许可证 / bz2 等非主库名字直接丢弃。
 fn lib_import_names(lib_dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(lib_dir) {
@@ -272,7 +290,7 @@ fn lib_import_names(lib_dir: &Path) -> Vec<String> {
                 continue;
             };
             let stem = stem.strip_prefix("lib").unwrap_or(stem);
-            if !stem.is_empty() && !names_contains(&names, stem) {
+            if is_clean_import_name(stem) && !names_contains(&names, stem) {
                 names.push(stem.to_string());
             }
         }
@@ -382,6 +400,25 @@ mod tests {
         let args = opencv_compile_args(&v.root);
         assert!(args.iter().any(|a| a == "-lopencv_world4100"));
         assert!(args.iter().any(|a| a == "-I"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lib_import_names_drops_bz2_and_license_files() {
+        let dir = tmp_dir("cleanlibs");
+        for name in [
+            "libopencv_world4100.dll.a",
+            "libbz2.dll.a",
+            "libCOPYING.dll.a",
+            "libavformat.dll.a",
+        ] {
+            std::fs::write(dir.join(name), b"// fake").unwrap();
+        }
+        // bz2（libbz2.dll.a 误扫）与许可证伪库必须被过滤，主库名保留
+        assert_eq!(
+            lib_import_names(&dir),
+            vec!["avformat".to_string(), "opencv_world4100".to_string()]
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

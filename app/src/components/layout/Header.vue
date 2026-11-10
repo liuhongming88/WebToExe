@@ -1,11 +1,24 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { RouterLink } from "vue-router";
 import { useThemeStore } from "../../stores/theme";
 import { useOrchestratorStore } from "../../stores/orchestrator";
-import ModeSwitch from "../common/ModeSwitch.vue";
+import { useKidmodeStore } from "../../stores/kidmode";
+import { useDevmodeStore } from "../../stores/devmode";
 
 const theme = useThemeStore();
 const orchestrator = useOrchestratorStore();
+const kid = useKidmodeStore();
+const dev = useDevmodeStore();
+
+/** 当前模式状态（只读展示，切换入口在底部输入工具栏） */
+const mode = computed(() =>
+  kid.enabled
+    ? { icon: "👦", label: "儿童" }
+    : dev.enabled
+      ? { icon: "🚀", label: "开发者" }
+      : { icon: "🛠", label: "专业" },
+);
 </script>
 
 <template>
@@ -16,6 +29,10 @@ const orchestrator = useOrchestratorStore();
     </div>
 
     <div class="actions">
+      <!-- 当前模式状态（只读，随底部工具栏切换即时同步） -->
+      <span class="mode-chip" :title="`当前模式：${mode.label}（在底部输入工具栏切换）`">
+        {{ mode.icon }} {{ mode.label }}
+      </span>
       <!-- 总控徽标：所有任务唯一入口的实时状态（需求分析 / 环境部署 / 代码生成 / 修复） -->
       <span
         class="orch-pill"
@@ -24,8 +41,6 @@ const orchestrator = useOrchestratorStore();
       >
         👑 {{ orchestrator.badge.text }}
       </span>
-      <!-- 模式切换：儿童模式靠右，浅色药丸（与顶栏暖白背景一致） -->
-      <ModeSwitch class="header-seg" />
       <button
         class="icon-btn theme"
         disabled
@@ -67,6 +82,13 @@ const orchestrator = useOrchestratorStore();
   display: flex; align-items: center; gap: 8px;
   flex-wrap: wrap; flex-shrink: 0; margin-left: auto;
 }
+/* 当前模式状态：只读小胶囊，不承载任何切换入口 */
+.mode-chip {
+  flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
+  border: 1px solid var(--border-color); border-radius: 999px;
+  color: var(--text-muted); background: transparent;
+  white-space: nowrap; user-select: none;
+}
 /* 总控徽标：金色胶囊，busy 时呼吸脉冲 */
 .orch-pill {
   flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
@@ -82,8 +104,6 @@ const orchestrator = useOrchestratorStore();
   0%, 100% { box-shadow: 0 0 0 0 rgba(214, 178, 86, 0); }
   50% { box-shadow: 0 0 0 3px rgba(214, 178, 86, 0.16); }
 }
-/* 右侧模式分段控制器 */
-.header-seg { flex-shrink: 0; min-width: 236px; margin-right: 2px; }
 .gear { text-decoration: none; font-size: 16px; color: var(--text-muted); }
 .gear:hover { color: #fff; }
 .icon-btn {

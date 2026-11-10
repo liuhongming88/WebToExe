@@ -86,8 +86,6 @@ const PRE_REVIEW_MAX = 1;
 const DEBATE_UI_KEY = "webtoexe.debate.ui";
 /** 手动指定网页模型的 localStorage 键（空 = 自动路由） */
 const PIN_SITE_KEY = "webtoexe.sites.pinned";
-/** 意图模式（开发 / 闲聊）的 localStorage 键：跨会话记住用户习惯 */
-const INTENT_KEY = "webtoexe.intent";
 
 /**
  * 【终极环境上下文】所有「报错打回修复」类提示词（网页 AI / 副大脑 API / 审查员）
@@ -223,17 +221,6 @@ function requirementContractBlock(requirement: string): string {
 /** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
 let forceCaptureResolver: ((ok: boolean) => void) | null = null;
 
-/** 意图模式：dev = 全自动开发流水线；chat = 只聊不编译（固定走豆包） */
-export type IntentMode = "dev" | "chat";
-
-function loadIntentMode(): IntentMode {
-  try {
-    return localStorage.getItem(INTENT_KEY) === "chat" ? "chat" : "dev";
-  } catch {
-    return "dev";
-  }
-}
-
 /** 给 IPC 调用加超时兜底：webview 无响应时 reject，避免路由循环永久挂起 */
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -249,24 +236,6 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
       },
     );
   });
-}
-
-/** 开发意图关键词：命中任意一个就绝对不是闲聊 */
-const DEV_KEYWORDS =
-  /(写|做一?个|开发|代码|源码|游戏|软件|程序|app|exe|bug|报错|错误|修复|编译|运行|html|css|js|ts|c\+\+|cpp|python|java|界面|页面|窗口|按钮|功能|实现|生成|添加|增加|删除|修改|优化|重构|打包|安装|部署|数据库|接口|api)/i;
-/** 典型闲聊开头：你好 / 你是谁 / 在吗 … */
-const CHAT_PATTERN =
-  /^(你好|您好|hi|hello|hey|哈喽|嗨|在吗|在不在|你是谁|你叫什么|介绍一下你自己|谢谢|多谢|辛苦了|晚安|早安|早上好|下午好|晚上好|陪我聊|聊聊天|讲个笑话|无聊)/i;
-
-/**
- * 极简意图拦截：开发模式下如果用户发的是纯闲聊（「你好」「你是谁」），
- * 提示建议切闲聊模式，但尊重用户选择照常执行。
- * 判定：不含开发关键词，且（命中闲聊开头 或 长度 ≤ 6）。
- */
-export function isChitchat(text: string): boolean {
-  const t = text.trim();
-  if (!t || DEV_KEYWORDS.test(t)) return false;
-  return CHAT_PATTERN.test(t) || t.length <= 6;
 }
 
 /** AI 降维 Prompt：把 React/Vue/Vite 工程重构成 CDN 单文件 HTML（无需 npm / Vite / 构建） */
@@ -998,8 +967,6 @@ export const useAgentStore = defineStore("agent", {
     debateEnabled: false,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
     pinnedSite: localStorage.getItem(PIN_SITE_KEY) ?? "",
-    /** 意图模式：dev = 开发流水线（抓码→编译）；chat = 闲聊（固定豆包、不抓码不编译） */
-    intentMode: loadIntentMode() as IntentMode,
     /** 中栏 ⚔️ 辩论模式按钮（localStorage 持久化）：开启后强制「先审后编」 */
     debateUiOn: localStorage.getItem(DEBATE_UI_KEY) === "1",
     /** 副大脑配置里的辩论开关（arm 时读取），与 debateUiOn 共同决定 debateEnabled */
@@ -1108,9 +1075,6 @@ export const useAgentStore = defineStore("agent", {
       if (!text) return;
       // 🚀 开发者模式物理隔离：网页需求事件一律忽略（所有请求只走外脑网关）
       if (useDevmodeStore().enabled) return;
-      // 闲聊模式：网页侧提问就是纯聊天（气泡由对话 store 负责），
-      // 绝不能进托管/需求流程，更不能弹项目目录选择框
-      if (this.intentMode === "chat") return;
       const log = useLogStore();
       // 队列执行中：网页侧手动提问会打乱接力节奏，引导用户走平台输入框追加
       if (this.queue.length > 0 && this.mode === "auto") {
@@ -1295,8 +1259,6 @@ export const useAgentStore = defineStore("agent", {
 
     /** 进入托管等待：需求已经由用户在网页里发出，平台只负责收码与后续闭环 */
     async begin() {
-      // 闲聊模式彻底熔断：不建目录、不接管、不进入编译流水线
-      if (this.intentMode === "chat") return;
       // 重入保护：自动建目录期间 begin 会被 onCode 再次触发，这里只允许一轮
       if (this.beginning) return;
       this.beginning = true;
@@ -1580,19 +1542,16 @@ export const useAgentStore = defineStore("agent", {
         void useDevmodeStore().generate(text);
         return true;
       }
-      // 闲聊模式不占用开发流水线：即使有编译任务在跑也允许继续聊
-      const chatMode = this.intentMode === "chat";
-      if (!chatMode && (this.mode === "auto" || useBuildStore().busy)) {
+      // 所有需求统一进入开发流水线：有任务在跑时只做串行保护
+      if (this.mode === "auto" || useBuildStore().busy) {
         log.push("SYS", "当前有任务进行中：请等本轮结束后再下发新需求", "warn");
         return false;
       }
-      // 闲聊模式 = 纯聊天链路：不选目录、不包代码协议、不写盘、不编译
-      const chatOnly = chatMode;
-      // 开发模式：没目录就静默建；已有「平台自动建的项目」时新需求另开新项目——
+      // 没目录就静默建；已有「平台自动建的项目」时新需求另开新项目——
       // 绝不复用旧目录，否则新游戏会沿用旧项目名、旧 exe 残留还会被当成新产物运行
-      if (!chatMode) {
+      {
         const project = useProjectStore();
-        // 上一轮已经成功（游戏已产出）→ 这次是全新需求，另开项目；失败重试则留在原项目
+        // 上一轮已经成功（游戏已产出）→ 这是全新需求，另开项目；失败重试则留在原项目
         const needNew =
           project.autoCreated &&
           (this.phase === "success" || useBuildStore().stage === "done");
@@ -1602,15 +1561,11 @@ export const useAgentStore = defineStore("agent", {
           return false;
         }
       }
-      // 开发模式下检测到纯闲聊：提示建议切换，但尊重用户选择照常执行
-      if (!chatMode && isChitchat(text)) {
-        log.push("SYS", "检测到您在闲聊，建议切换到【闲聊模式】哦~", "warn");
-      }
-      if (!chatOnly && !(await this.prepare())) return false;
+      if (!(await this.prepare())) return false;
       this.webRequests = 0; // 新任务：请求预算清零（初次需求 + 报错修复合计最多 3 次）
       this.autoFetchTried = false; // 新任务：允许再尝试一次外部技能自动进货
       // 需求理解：先结构化 + 能力探测（非阻塞卡片），再按技能路由；Qt 未配置时可自动降级
-      if (!chatOnly) {
+      {
         const requirement = useRequirementStore();
         await requirement.analyze(text);
         // 终极意图理解引擎 · 置信度拦截（与 onUserPrompt 同一套逻辑）：
@@ -1638,9 +1593,6 @@ export const useAgentStore = defineStore("agent", {
         // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
         await this.routeSkill(text);
         requirement.applyLanguage(useSkillsStore().language);
-      } else {
-        // 闲聊不涉及需求理解：清掉上一轮卡片，避免遗留误导
-        useRequirementStore().clear();
       }
 
       const webchat = useWebchatStore();
@@ -1658,35 +1610,21 @@ export const useAgentStore = defineStore("agent", {
         let routed: RouteResult;
         try {
           // 对话框「模型」菜单：手动指定时跳过智能路由，直接发给该站点；空 = 自动路由
-          routed = chatMode
+          routed = this.pinnedSite
             ? {
-                // 闲聊固定走豆包（语音/聊天体验最好）；站点清单缺失时退回当前站点
-                target: webchat.sites.some((s) => s.id === "doubao")
-                  ? "doubao"
-                  : webchat.currentSite || webchat.defaultSite || "deepseek",
+                target: this.pinnedSite,
                 prompt: text,
                 usedBrain: false,
-                note: "闲聊模式固定豆包",
-                alternatives: [],
+                note: "手动指定模型",
+                // 手动指定失败时仍顺延其他可用站点，避免单点失败卡死流程
+                alternatives: webchat.sites
+                  .filter((s) => s.id !== this.pinnedSite)
+                  .map((s) => s.id),
                 rating: 0.5,
                 winRate: 0.5,
                 avgLatencyMs: 0,
               }
-            : this.pinnedSite
-              ? {
-                  target: this.pinnedSite,
-                  prompt: text,
-                  usedBrain: false,
-                  note: "手动指定模型",
-                  // 手动指定失败时仍顺延其他可用站点，避免单点失败卡死流程
-                  alternatives: webchat.sites
-                    .filter((s) => s.id !== this.pinnedSite)
-                    .map((s) => s.id),
-                  rating: 0.5,
-                  winRate: 0.5,
-                  avgLatencyMs: 0,
-                }
-              : await api.routePrompt(text);
+            : await api.routePrompt(text);
         } catch (e) {
           routed = {
             target: webchat.currentSite || webchat.defaultSite || "deepseek",
@@ -1767,9 +1705,6 @@ export const useAgentStore = defineStore("agent", {
             }
           }
           await withTimeout(webchat.attach(), 15000, `挂载网页（${name}）`).catch(() => null);
-          // 闲聊模式必须看得到网页：右栏折叠时先展开，
-          // 否则后面的真实输入兜底会把点击/回车打到主界面上
-          if (chatMode && webchat.collapsed) await webchat.toggleCollapse();
           if (!(await this.waitWebReady(webchat.readyTimeoutMs))) {
             // 严禁在网页加载/生成期间重新注入桥接：重注入会重置桥接快照、丢失已抓取的文本，
             // 还会让观察器短暂断开，表现就是「网页 DOM 清空、RPA 什么都抓不到」。
@@ -1785,19 +1720,17 @@ export const useAgentStore = defineStore("agent", {
             log.push("WEB", `${name} 网页就绪，耗时 ${((Date.now() - switchAt) / 1000).toFixed(1)} 秒`, "ok");
           }
 
-          if (!chatOnly) {
-            await this.arm(
-              `第 1 轮：正在向 ${name} 发送需求…`,
-              `已路由至 ${name}，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）`,
-            );
-            this.acceptSeq = 0; // 新一轮需求：序号由桥接的 sent 事件同步
-            // 不再自动点「新建对话」：需求直接在当前对话窗口发送，
-            // 避免网络卡顿时反复新建产生一堆空壳对话、丢失上下文。
-            // 只有用户手动点「清空对话」或切换 AI 模型时才触发新建。
-          }
+          await this.arm(
+            `第 1 轮：正在向 ${name} 发送需求…`,
+            `已路由至 ${name}，平台开始接管（收码 → 编译 → 运行测试 → 报错回传）`,
+          );
+          this.acceptSeq = 0; // 新一轮需求：序号由桥接的 sent 事件同步
+          // 不再自动点「新建对话」：需求直接在当前对话窗口发送，
+          // 避免网络卡顿时反复新建产生一堆空壳对话、丢失上下文。
+          // 只有用户手动点「清空对话」或切换 AI 模型时才触发新建。
           try {
             // 平台不再是“传话筒”：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
-            const protocol = chatOnly ? text : await buildProtocol(text, webchat.currentSite);
+            const protocol = await buildProtocol(text, webchat.currentSite);
             if (!this.guardWebRequest()) return false;
             this.pendingPrompt = protocol; // 自愈成功后重发用
             this.lastWebStatus = ""; // 发送前重置网页状态，避免上一轮残留影响判定
@@ -1873,7 +1806,7 @@ export const useAgentStore = defineStore("agent", {
             if (wasSendFailed) {
               // 文本已注入但发送按钮/模拟回车无效：先试 OS 级真实键盘回车，绝不切人
               // （切走会丢失已注入的文本，且当前站点的输入框是好的，换站点也没意义）
-              // 开发/闲聊模式都适用：realEnterFallback 内部自带 webview 可见性检查
+              // realEnterFallback 内部自带 webview 可见性检查
               if (await webchat.realEnterFallback()) {
                 // 真实输入后桥接不会补发 sent 事件：改用「中栏新气泡到达」判定发送成功
                 const chatStore = useChatStore();
@@ -1940,13 +1873,13 @@ export const useAgentStore = defineStore("agent", {
         }
 
         const reason = `路由派发失败：${lastErr || "没有可用站点"}`;
-        if (!chatOnly && (await this.fallbackToApi(text, reason))) return true;
+        if (await this.fallbackToApi(text, reason)) return true;
         this.stop("failed", reason);
         return false;
       } catch (e) {
         const reason = `路由派发失败：${errMsg(e)}`;
         log.push("SYS", reason, "err");
-        if (!chatOnly && (await this.fallbackToApi(text, reason))) return true;
+        if (await this.fallbackToApi(text, reason)) return true;
         this.stop("failed", reason);
         return false;
       } finally {
@@ -2295,8 +2228,6 @@ export const useAgentStore = defineStore("agent", {
     onCode(p: WebAiCode) {
       // 🚀 开发者模式物理隔离：绝不触发任何网页桥接逻辑（必须是第一行）
       if (useDevmodeStore().enabled) return;
-      // 闲聊模式彻底熔断：不抓码、不建目录、不写文件、不编译（必须是第一行，绝不后置）
-      if (this.intentMode === "chat") return;
       this.noCodeRounds = 0; // 抓到代码：连续空抓计数清零
       // 抓到完整代码：流式中断的断点续传锚点使命完成，立即清空，避免污染后续轮次
       this.partialFallback = null;
@@ -2435,8 +2366,6 @@ export const useAgentStore = defineStore("agent", {
     onManualCode(p: WebAiManualCode) {
       // 🚀 开发者模式物理隔离：手动复制事件同样绝不进入 RPA 流水线
       if (useDevmodeStore().enabled) return;
-      // 闲聊模式彻底熔断：不抓码、不建目录、不写文件、不编译（第一行）
-      if (this.intentMode === "chat") return;
       const log = useLogStore();
       const preview = usePreviewStore();
       const code = String(p.code ?? "").replace(/\r\n/g, "\n");
@@ -2462,7 +2391,6 @@ export const useAgentStore = defineStore("agent", {
     onPartial(p: WebAiPartial) {
       // 🚀 开发者模式物理隔离：断点续传只服务于网页 RPA 流水线
       if (useDevmodeStore().enabled) return;
-      if (this.intentMode === "chat") return;
       const code = String(p.code ?? "").trim();
       if (!code || code.length < 30) return;
       this.partialFallback = {
@@ -2778,8 +2706,6 @@ export const useAgentStore = defineStore("agent", {
     },
 
     async applyCode(code: string) {
-      // 闲聊模式彻底熔断：任何来源的代码都不落盘、不编译
-      if (this.intentMode === "chat") return;
       const log = useLogStore();
       const skills = useSkillsStore();
       // 代码已进入流水线：清空「等目录后补编译」的快照，避免重复消费
@@ -3639,34 +3565,6 @@ export const useAgentStore = defineStore("agent", {
       );
     },
 
-    /**
-     * 切换意图模式（持久化）：
-     * 进入闲聊模式时自动把中间网页切到豆包（语音/聊天体验最好）并展开右栏，
-     * 发送链路不再抓码、不再编译；切回开发模式恢复全自动流水线。
-     */
-    async setIntentMode(mode: IntentMode) {
-      if (this.intentMode === mode) return;
-      this.intentMode = mode;
-      try {
-        localStorage.setItem(INTENT_KEY, mode);
-      } catch {
-        // 写不进本地记忆不影响本次生效
-      }
-      const log = useLogStore();
-      const webchat = useWebchatStore();
-      if (mode === "chat") {
-        log.push("SYS", "已切换到闲聊模式：只聊天，不抓码、不编译（固定走豆包）", "ok");
-        if (webchat.sites.some((s) => s.id === "doubao") && webchat.currentSite !== "doubao") {
-          const err = await webchat.switchSite("doubao");
-          if (err) log.push("SYS", `切换豆包失败：${err}`, "err");
-        }
-        // 闲聊必须看得到豆包网页：右栏折叠时自动展开
-        if (webchat.collapsed) await webchat.toggleCollapse();
-      } else {
-        log.push("SYS", "已切换到开发模式：收码 → 编译 → 测试 全自动流水线", "ok");
-      }
-    },
-
     /** 中栏 ⚔️ 辩论模式开关：立即生效并跨会话持久化 */
     toggleDebate() {
       this.debateUiOn = !this.debateUiOn;
@@ -3906,8 +3804,6 @@ export const useAgentStore = defineStore("agent", {
     async scraplingTakeover(force = false): Promise<boolean> {
       if (this.scraplingAttempting) return false; // 防重入
       if (Date.now() - this.scraplingTriedAt < SCRAPLING_COOLDOWN_MS) return false; // 冷却
-      // 闲聊模式物理隔离：绝不接管（与 onCode 一致）
-      if (this.intentMode === "chat") return false;
       // 开发者模式物理隔离：自动兜底时绝不接管；手动按钮（force=true）允许显式强制抓取
       if (!force && useDevmodeStore().enabled) return false;
       this.scraplingAttempting = true;

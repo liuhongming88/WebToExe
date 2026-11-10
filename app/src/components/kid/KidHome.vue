@@ -12,6 +12,7 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
+import ModeSwitch from "../common/ModeSwitch.vue";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -378,6 +379,10 @@ function fmtSize(bytes: number): string {
         >
           {{ trialBusy ? "⏳ 生成中…" : "🎁 体验点我" }}
         </button>
+        <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者 -->
+        <div class="kid-seg-wrap">
+          <ModeSwitch tone="light" />
+        </div>
       </div>
 
       <p v-if="showTrial" class="trial-hint">
@@ -452,6 +457,8 @@ function fmtSize(bytes: number): string {
 
 /* 按钮均分整行宽度，和输入框对齐撑满窗口 */
 .big-actions { display: flex; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
+/* 模式切换：作为工具栏里的小胶囊，不抢孩子的主要操作按钮 */
+.kid-seg-wrap { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }
 .big-btn {
   flex: 1 1 0; min-width: 140px;
   display: inline-flex; align-items: center; justify-content: center;

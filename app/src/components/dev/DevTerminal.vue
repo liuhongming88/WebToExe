@@ -19,6 +19,7 @@ import { useProjectStore } from "../../stores/project";
 import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
+import ModeSwitch from "../common/ModeSwitch.vue";
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
 for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
@@ -241,12 +242,14 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           v-model="draft"
           class="box"
           rows="2"
-          placeholder="输入需求直接回车发送 / 也可以随便聊聊..."
+          placeholder="输入需求直接回车发送..."
           :disabled="dev.busy"
           @keydown="onKeydown"
         />
         <div class="bar">
           <div class="bar-left">
+            <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者 -->
+            <ModeSwitch class="dev-seg" tone="dark" />
             <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 网关 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
             <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -499,6 +502,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 .box:disabled { opacity: 0.6; }
 .bar { display: flex; align-items: center; gap: 8px; }
 .bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dev-seg { margin-right: 2px; }
 .bar-right { flex-shrink: 0; display: flex; align-items: center; gap: 10px; }
 .icon {
   flex-shrink: 0; width: 30px; height: 30px;

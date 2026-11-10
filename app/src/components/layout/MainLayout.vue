@@ -16,11 +16,9 @@ import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
-import ModeSwitch from "../common/ModeSwitch.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist } from "../../stores/layout";
-import { useAgentStore } from "../../stores/agent";
 import { useChatStore } from "../../stores/chat";
 import { api, errMsg } from "../../api/invoke";
 import { useThemeStore } from "../../stores/theme";
@@ -35,7 +33,6 @@ const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 const theme = useThemeStore();
 const layout = useLayoutStore();
-const agent = useAgentStore();
 const chat = useChatStore();
 const project = useProjectStore();
 const preview = usePreviewStore();
@@ -176,14 +173,8 @@ async function newProject() {
   }
 }
 
-/** 左栏视图开关：闲聊模式下中栏不显示代码/日志，点一下即切回开发模式并打开对应面板 */
+/** 左栏视图开关：代码预览 / 执行日志 */
 function toggleView(kind: "code" | "log") {
-  if (agent.intentMode === "chat") {
-    void agent.setIntentMode("dev");
-    if (kind === "code" && !layout.showCode) layout.toggleCode();
-    if (kind === "log" && !layout.showLog) layout.toggleLog();
-    return;
-  }
   if (kind === "code") layout.toggleCode();
   else layout.toggleLog();
 }
@@ -281,15 +272,13 @@ onMounted(() => {
           <span class="rail-brand-main">WebToExe</span>
           <span class="rail-brand-sub">AI 软件工厂</span>
         </div>
-        <!-- 模式切换统一收拢到左栏顶部：iOS 风格分段控制器（儿童模式由顶栏承担） -->
-        <ModeSwitch class="rail-seg" />
-        <!-- 构建产物列表（原中栏板块下沉到左栏）；闲聊模式隐藏，保持极简 -->
-        <div v-if="agent.intentMode !== 'chat'" class="rail-list">
+        <!-- 构建产物列表（原中栏板块下沉到左栏） -->
+        <div class="rail-list">
           <ArtifactsPanel />
         </div>
 
         <!-- 贴底工具组（margin-top: auto 自动推到底部）：
-             新建项目（未创建项目时对话框只聊天，不写代码）放在最上面一个 -->
+             新建项目（未创建项目时先选目录再写代码）放在最上面一个 -->
         <div class="rail-bottom">
           <button
             class="rail-btn new"
@@ -304,10 +293,8 @@ onMounted(() => {
           </button>
           <button
             class="rail-btn"
-            :class="{ active: agent.intentMode !== 'chat' && layout.showCode }"
-            :title="agent.intentMode === 'chat'
-              ? '闲聊模式下不显示代码区：点击即切回开发模式并打开'
-              : (layout.showCode ? '关闭上方代码区，让下方对话框变大' : '显示上方代码预览')"
+            :class="{ active: layout.showCode }"
+            :title="layout.showCode ? '关闭上方代码区，让下方对话框变大' : '显示上方代码预览'"
             @click="toggleView('code')"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -317,10 +304,8 @@ onMounted(() => {
           </button>
           <button
             class="rail-btn"
-            :class="{ active: agent.intentMode !== 'chat' && layout.showLog }"
-            :title="agent.intentMode === 'chat'
-              ? '闲聊模式下不显示执行日志：点击即切回开发模式并打开'
-              : (layout.showLog ? '关闭下方执行日志，让对话框变大' : '显示下方执行日志')"
+            :class="{ active: layout.showLog }"
+            :title="layout.showLog ? '关闭下方执行日志，让对话框变大' : '显示下方执行日志'"
             @click="toggleView('log')"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -445,6 +430,11 @@ onMounted(() => {
 /* 右分隔线的线固定在右栏左缘（覆盖上面居中定位） */
 .split.split-r::before { left: 0; transform: none; }
 .split.split-r:hover::before { width: 2px; }
+/* 右栏折叠后宽度归零：命中区必须贴在窗口右缘内侧，否则 7px 命中带会被挤出屏幕，
+   鼠标寻边找不到分隔线就无法展开。这里与左栏折叠态保持同一套「贴边仍可双击展开」逻辑。 */
+.split.split-r.collapsed { left: auto; right: 0; width: 10px; }
+.split.split-r.collapsed::before { left: auto; right: 4px; transform: none; }
+.split.split-r.collapsed:hover::before { width: 2px; }
 
 /* ========== 最左：构建产物列表 + 底部开关 ========== */
 /* 固定宽度：上半部分给产物列表，底部工具组贴底 */
@@ -509,8 +499,6 @@ onMounted(() => {
 /* 悬停整块品牌区：主标与中文副标一起点亮为高亮蓝 */
 .rail-brand:hover .rail-brand-main,
 .rail-brand:hover .rail-brand-sub { color: var(--accent); }
-/* 左栏顶部：iOS 分段控制器（模式切换唯一入口） */
-.rail-seg { flex-shrink: 0; margin-bottom: 8px; }
 /* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色（--bg-base），
    上方用一条与边框同色的极细线分隔，底边与另两条底栏横向平齐。
    宽度补齐左右各 8px 的内边距（calc(100% + 16px)），避免左侧短一截。 */

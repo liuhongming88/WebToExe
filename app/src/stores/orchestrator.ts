@@ -25,20 +25,15 @@ export type OrchestratorPhase =
   | "done" // 已完成
   | "aborted"; // 已中止
 
-/** 总控对需求的四种判定 */
-export type TaskKind = "chat" | "code" | "ui" | "heavy";
+/** 总控对需求的三种判定（所有需求一律进入开发流水线） */
+export type TaskKind = "code" | "ui" | "heavy";
 
 const KIND_LABEL: Record<TaskKind, string> = {
-  chat: "闲聊",
   code: "普通代码",
   ui: "带 UI 的代码",
   heavy: "超纲需求",
 };
 
-const DEV_HINT_RE =
-  /(写|做一?个|开发|代码|源码|游戏|软件|程序|app|exe|bug|报错|修复|编译|运行|html|css|js|ts|c\+\+|cpp|python|java|界面|页面|窗口|按钮|功能|实现|生成|添加|修改|优化|重构|打包|安装|部署|数据库|接口|api)/i;
-const CHAT_RE =
-  /^(你好|您好|hi|hello|hey|哈喽|嗨|在吗|在不在|你是谁|你叫什么|介绍一下你自己|谢谢|多谢|辛苦了|晚安|早安|早上好|下午好|晚上好|陪我聊|聊聊天|讲个笑话|无聊)/i;
 const HEAVY_RE =
   /(wasapi|mmdeviceapi|audioclient|音频捕获|音频采集|声卡|录音|麦克风|whisper|opencv|ffmpeg|语音识别|语音转写|模型文件|ggml|onnx|safetensors)/i;
 const UI_RE =
@@ -53,11 +48,9 @@ export function isNetworkReason(reason: string): boolean {
   return NETWORK_REASON_RE.test(reason);
 }
 
-/** 总控的最高优先级判定：闲聊 → 超纲 → UI → 普通代码（命中越靠前优先级越高） */
+/** 总控的最高优先级判定：超纲 → UI → 普通代码（命中越靠前优先级越高） */
 export function classifyTask(text: string): TaskKind {
   const t = text.trim();
-  const dev = DEV_HINT_RE.test(t);
-  if (!dev && (CHAT_RE.test(t) || t.length <= 6)) return "chat";
   if (HEAVY_RE.test(t)) return "heavy";
   if (UI_RE.test(t)) return "ui";
   return "code";
@@ -126,35 +119,33 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       );
 
       // 派发 requirement：能力探测 + 三态决策（Qt / OpenCV / FFmpeg 等）
-      if (this.taskKind !== "chat") {
-        try {
-          await useRequirementStore().analyze(text);
-        } catch {
-          // 探测失败不阻断：routeAndSend 内部还会再分析一次
-        }
-        const spec = useRequirementStore().spec;
-        const blocked = spec?.checks.find((c) => c.state === "blocked");
-        if (blocked) {
-          log.push(
-            "ORCHESTRATOR",
-            `👑 环境探测：${blocked.name} 不可用，已决定走降级方案（禁止硬依赖）`,
-            "warn",
-          );
-        }
-        if (spec && spec.deps.length) {
-          // 派发 dep_fetch：有第三方库就先进入「环境部署中」，把编译挂起在这之后
-          this.phase = "deploying";
-          log.push(
-            "ORCHESTRATOR",
-            `👑 环境部署中：已派发 dep_fetch 检查 ${spec.deps.join("、")} …`,
-            "info",
-          );
-        }
+      try {
+        await useRequirementStore().analyze(text);
+      } catch {
+        // 探测失败不阻断：routeAndSend 内部还会再分析一次
+      }
+      const spec = useRequirementStore().spec;
+      const blocked = spec?.checks.find((c) => c.state === "blocked");
+      if (blocked) {
+        log.push(
+          "ORCHESTRATOR",
+          `👑 环境探测：${blocked.name} 不可用，已决定走降级方案（禁止硬依赖）`,
+          "warn",
+        );
+      }
+      if (spec && spec.deps.length) {
+        // 派发 dep_fetch：有第三方库就先进入「环境部署中」，把编译挂起在这之后
+        this.phase = "deploying";
+        log.push(
+          "ORCHESTRATOR",
+          `👑 环境部署中：已派发 dep_fetch 检查 ${spec.deps.join("、")} …`,
+          "info",
+        );
       }
 
       // 开发者模式：总控直接转交 API 代码流水线，不经过网页注入
       const { useDevmodeStore } = await import("./devmode");
-      if (useDevmodeStore().enabled && this.taskKind !== "chat") {
+      if (useDevmodeStore().enabled) {
         this.phase = "generating";
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交 API 流水线（开发者模式）", "info");
         void useDevmodeStore().generate(text);

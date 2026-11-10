@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 开发闲聊 / 抓取节奏 / 自动编译 / 更多。
+// 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 模式切换 / 抓取节奏 / 自动编译 / 更多。
 // 它是中栏 HTML 文档流里的一行（不是悬浮窗），与面板同宽、紧贴原生网页下边框，
 // 因此永远不会被 HWND 盖住；停靠栏常驻可见，不再自动淡出。
 // 注意：任何下拉/弹窗展开时都要临时隐藏原生网页，否则会被 HWND 盖住。
@@ -8,6 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import MarkdownIt from "markdown-it";
 import { api, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
+import ModeSwitch from "../common/ModeSwitch.vue";
 import { useAgentStore } from "../../stores/agent";
 import { useDiscoverStore } from "../../stores/discover";
 import { useLogStore } from "../../stores/log";
@@ -40,11 +41,6 @@ async function chooseSpeed(mode: SpeedMode) {
   if (webchat.speedMode === mode) return;
   await webchat.setSpeedMode(mode);
   log.push("SYS", `抓取节奏已切换：${SPEED_META[mode].label}`, "ok");
-}
-
-// —— 开发 / 闲聊 ——
-function toggleMode() {
-  void agent.setIntentMode(agent.intentMode === "chat" ? "dev" : "chat");
 }
 
 // —— 自动编译（托管）——
@@ -157,7 +153,7 @@ async function flushVoice() {
   voiceText.value = "";
   interimText.value = "";
   if (!text) return;
-  // 语音是用户主动操作：统一交给总控拆解后派发（开发模式自动收码编译，闲聊模式纯聊天）
+  // 语音是用户主动操作：统一交给总控拆解后派发（自动收码编译）
   const ok = await orchestrator.dispatch(text);
   if (!ok) toast.push("语音内容发送失败，请直接在网页里重试");
 }
@@ -307,12 +303,15 @@ onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onKeydown);
   recognition.value?.stop();
+  // 组件卸载（如切到儿童/开发者模式）时，若菜单/语音浮标还开着，
+  // 必须解除网页遮罩，否则切回专业模式后原生网页会一直处于隐藏状态。
+  void webchat.setOverlay(false);
 });
 </script>
 
 <template>
   <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。 -->
-  <div class="dock-root" title="对话面板底部工具栏" @click.stop>
+  <div class="dock-root" title="输入工具栏" @click.stop>
     <div class="dock">
     <!-- 语音 -->
     <button
@@ -334,22 +333,6 @@ onUnmounted(() => {
       </svg>
     </button>
     <span class="dk-sep"></span>
-    <!-- 开发 / 闲聊 -->
-    <button
-      class="dk-btn mode"
-      :class="{ chat: agent.intentMode === 'chat' }"
-      :title="agent.intentMode === 'chat' ? '当前：闲聊模式（点击切回开发）' : '当前：开发模式（点击切到闲聊）'"
-      @click="toggleMode"
-    >
-      <svg v-if="agent.intentMode !== 'chat'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M14.5 4l5.5 5.5-9 9L5.5 13zM4 20l3-1-2-2z" />
-        <path d="M13 6l5 5" />
-      </svg>
-      <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 5h16v10h-8l-5 4v-4H4z" />
-      </svg>
-      <span class="dk-label">{{ agent.intentMode === "chat" ? "闲聊" : "开发" }}</span>
-    </button>
     <!-- 抓取节奏 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: speedOpen }" :title="`抓取节奏：${SPEED_META[webchat.speedMode].label}`" @click="speedOpen = !speedOpen">
@@ -423,6 +406,9 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <span class="dk-sep"></span>
+    <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者（纯切换按钮，落在技能右侧） -->
+    <ModeSwitch class="dock-seg" />
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 自定义指令 / 刷新网页 / 选图" @click="moreOpen = !moreOpen">
@@ -530,11 +516,10 @@ onUnmounted(() => {
 .dk-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .dk-btn.open { background: rgba(255, 255, 255, 0.18); color: #fff; }
-.dk-btn.mode { width: auto; padding: 0 12px; }
+.dock-seg { margin: 0 2px; }
 .dk-label { font-size: 12px; font-weight: 600; }
 /* 技能按钮：图标 + 「技能」字样，点开选择目标语言 */
 .dk-btn.skill { width: auto; max-width: 96px; padding: 0 10px; gap: 5px; }
-.dk-btn.mode.chat { color: #7cc7ff; }
 .dk-btn.listening { color: #ff6b6b; background: rgba(255, 107, 107, 0.18); animation: dk-pulse 1.1s ease-in-out infinite; }
 @keyframes dk-pulse { 50% { background: rgba(255, 107, 107, 0.34); } }
 .dk-btn.auto.on { color: #3ddc97; }

@@ -161,7 +161,7 @@ export interface ApiGenerateResult {
   ok: boolean;
   code: string;
   model: string;
-  /** code=检测到代码块；chat=纯文字回复（闲聊/问答，不落盘不编译） */
+  /** code=检测到代码块；chat=纯文字回复（分析/说明，不落盘不编译） */
   kind?: "code" | "chat";
   /** kind=chat 时的完整文字回复 */
   text?: string;
@@ -341,7 +341,7 @@ export interface IntentResult {
   ok: boolean;
   /** brain = 副脑判断；local = 本地关键词兜底 */
   source: "brain" | "local";
-  /** code = 写程序；chat = 闲聊；analyze = 检查现有代码 */
+  /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码 */
   intent_type: "code" | "chat" | "analyze";
   /** cpp | html | python | ""（仅 code 时有意义） */
   language: "cpp" | "html" | "python" | "";
