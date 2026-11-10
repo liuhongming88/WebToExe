@@ -1,10 +1,10 @@
 {
   "version": "5.1.0",
-  "notes": "WebToExe v5.1.0（意图路由：语言词 > 视觉词 > 兜底；副大脑 60s 超时 + 2 次重试并静默降级免费池；仲裁中止清空重试队列回 idle，网络超时不触发自愈改码）",
-  "pub_date": "2026-11-10T05:40:04Z",
+  "notes": "WebToExe v5.1.0（UI 净化：顶栏仅留 Logo 与状态，三态切换下沉到底部工具栏 👦|🛠|🚀，彻底移除闲聊模式；意图路由语言词优先；副大脑 60s 超时 + 重试并静默降级；仲裁中止清空重试队列回 idle，网络超时不触发自愈改码；编译参数清洗防 -lbz2/.lib/COPYING 污染）",
+  "pub_date": "2026-11-10T06:06:46Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTFodDhOZ3FDM3JweU1hNnJPK0FFREJVaVVQN3hFQndIdGM3b0F2VVhJL3AwNExxSHhHZXdVcGRVOXFWWGJqamdhUm40TEU1NlByWWtoYmJXWWZ1WncwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0Mjg5MTkwCWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCjVSQVVhK1FiL0tSNnpUNWFjQWYxbTNtOTNsWmtZRHFRSUMrMDBGMnJ5em5HSTFwemlUWFhTaTlUTkxCcnhRTUh2OXoyWGlVMVU2M2QzS09FN09VWkN3PT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRuMTB2MldJRTFTeUZ1cEpxeXcvYVBDTGxqaXVtMWFxQTh0NVEydjZqMGRHVmkrYlU2NW9pRWhlS1BaWlVjcEZYSUpya3Y5N0lwZ3NuczVTZzY1T2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MjkwNzk0CWZpbGU6V2ViVG9FeGVfNS4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjUuMS4wCk1tSUVFUXJuKzZsUmZzT0lyT2YvOXQwZVcrWmhLa2pXc3lSZE9LZFFiTnFNbzJBMkx5eTNEV0VoUjFFcTdzYmJtQm10OXRuQ1ZHY2crTnJvZWxoVUJRPT0K",
       "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v5.1.0/WebToExe_5.1.0_x64-setup.exe"
     }
   }
