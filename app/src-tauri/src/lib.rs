@@ -11,6 +11,7 @@ mod exe_analysis;
 mod ext_env;
 mod memory;
 mod model_stats;
+mod orchestrator;
 mod publish;
 mod security;
 mod skills;
@@ -55,6 +56,7 @@ pub fn run() {
             builds: Mutex::new(HashMap::new()),
             build_output: builder::yield_io::BuildOutputStore::new(),
         })
+        .manage(commands::orchestrator::OrchestratorState::new())
         // 后台剪贴板高频轮询已移除：改为用户点「从剪贴板读取」时按需读取（read_clipboard_code），
         // 避免无意义的轮询日志刷屏。
         .invoke_handler(tauri::generate_handler![
@@ -162,6 +164,9 @@ pub fn run() {
             commands::brain::record_model_stat,
             commands::brain::reset_model_stats,
             commands::patch::apply_search_replace,
+            orchestrator::orchestrator_step,
+            commands::orchestrator::orchestrator_start,
+            commands::orchestrator::orchestrator_cancel,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

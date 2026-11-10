@@ -75,6 +75,37 @@ static std::wstring exe_dir() {
     return (i == std::wstring::npos) ? std::wstring(L".") : s.substr(0, i);
 }
 
+// 本地路径 → 合法的 file:// URL（UTF-8 后 percent-encode 非保留字符）。
+// Chromium 的 --app= 参数走 GURL 解析，未编码的中文会让 URL 判为非法，
+// 表现为只打开一个空白新标签页。
+static std::wstring to_file_url(const std::wstring& path) {
+    int need = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), (int)path.size(), NULL, 0, NULL, NULL);
+    std::string utf8(need > 0 ? (size_t)need : 0, '\0');
+    if (need > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, path.c_str(), (int)path.size(), &utf8[0], need, NULL, NULL);
+    }
+    static const wchar_t* HEX = L"0123456789ABCDEF";
+    std::wstring url = L"file:///";
+    for (char c : utf8) {
+        unsigned char ch = (unsigned char)c;
+        if (ch == '\\') {
+            url.push_back(L'/');
+            continue;
+        }
+        const bool keep = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') || ch == '/' || ch == ':' || ch == '.' ||
+                          ch == '-' || ch == '_' || ch == '~';
+        if (keep) {
+            url.push_back((wchar_t)ch);
+        } else {
+            url.push_back(L'%');
+            url.push_back(HEX[ch >> 4]);
+            url.push_back(HEX[ch & 0x0F]);
+        }
+    }
+    return url;
+}
+
 // ---------- 启动屏：GDI+ 渲染内嵌 PNG，居中窗口显示约 1.2 秒 ----------
 static Gdiplus::Bitmap* g_splash_bmp = nullptr;
 
@@ -212,16 +243,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         show_splash(gdiplus_token, 1200);
     }
 
-    // file:///C:/... 形式（Edge 对反斜杠不友好）
-    std::wstring url = page;
-    for (size_t i = 0; i < url.size(); ++i) {
-        if (url[i] == L'\\') url[i] = L'/';
-    }
-    url = L"file:///" + url;
+    // file:///C:/... 形式，且必须 percent-encode：
+    // Chromium 对 --app 的地址做严格 GURL 校验，路径里的中文（项目名几乎都带中文）
+    // 会让整条 URL 判为非法 → 浏览器只弹一个空白「新建标签页」，看起来就是「运行是空的」。
+    std::wstring url = to_file_url(page);
 
     // 优先用 Chromium 内核浏览器的「应用窗口」打开（无地址栏，像独立桌面程序）。
-    // 先用 App Paths 里注册的名字（Edge / Edge Beta / Chrome 都注册过，覆盖非标准安装位置），
-    // 再用常见安装路径兜底。
     // 强制开启 DevTools（F12 被 --app 模式屏蔽时也能直接看 Console）；
     // 设置环境变量 WTE_NO_DEVTOOLS=1 可关闭，用于正式发布。
     bool with_devtools = true;
@@ -231,22 +258,58 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (n == 1 && flag[0] == L'1') with_devtools = false;
     }
     std::wstring args = L"--app=\"" + url + L"\" --window-size=1120,760";
-    if (with_devtools) args += L" --auto-open-devtools-for-tabs";
-    const wchar_t* by_name[] = {L"msedge.exe", L"chrome.exe"};
-    for (const wchar_t* name : by_name) {
-        INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", name, args.c_str(), dir.c_str(), SW_SHOWNORMAL);
-        if (r > 32) break;
+    if (with_devtools) args += L"--auto-open-devtools-for-tabs";
+
+    // 候选浏览器按「注册名 → 各渠道安装路径（系统级 + 用户级）→ 默认浏览器」三级兜底。
+    // 注意：不能只写 msedge.exe / chrome.exe 加 4 条固定路径 —— 只装了 Edge Beta/Dev 的机器
+    // 会全部落空，表现为双击 exe 后什么都没发生（页面空白/无窗口），必须覆盖渠道版本。
+    std::wstring local_appdata;
+    {
+        wchar_t buf[MAX_PATH] = {0};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) > 0) local_appdata = buf;
     }
-    const wchar_t* by_path[] = {
-        L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-        L"C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-        L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-        L"C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    std::wstring candidates[16];
+    int cand_n = 0;
+    auto add_candidate = [&](const std::wstring& p) {
+        if (!p.empty() && cand_n < 16) candidates[cand_n++] = p;
     };
-    for (const wchar_t* exe : by_path) {
-        if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) continue;
-        INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", exe, args.c_str(), dir.c_str(), SW_SHOWNORMAL);
-        if (r > 32) break;
+    add_candidate(L"msedge.exe");
+    add_candidate(L"chrome.exe");
+    for (const wchar_t* base : {L"C:\\Program Files (x86)", L"C:\\Program Files"}) {
+        add_candidate(std::wstring(base) + L"\\Microsoft\\Edge\\Application\\msedge.exe");
+        add_candidate(std::wstring(base) + L"\\Microsoft\\Edge Beta\\Application\\msedge.exe");
+        add_candidate(std::wstring(base) + L"\\Microsoft\\Edge Dev\\Application\\msedge.exe");
+        add_candidate(std::wstring(base) + L"\\Google\\Chrome\\Application\\chrome.exe");
+    }
+    if (!local_appdata.empty()) {
+        add_candidate(local_appdata + L"\\Microsoft\\Edge\\Application\\msedge.exe");
+        add_candidate(local_appdata + L"\\Microsoft\\Edge Beta\\Application\\msedge.exe");
+        add_candidate(local_appdata + L"\\Google\\Chrome\\Application\\chrome.exe");
+    }
+
+    bool opened = false;
+    for (int i = 0; i < cand_n && !opened; ++i) {
+        const std::wstring& browser = candidates[i];
+        // 带路径的候选先确认存在，少一次无效 ShellExecute；裸名交给系统自己找
+        if (browser.find(L'\\') != std::wstring::npos &&
+            GetFileAttributesW(browser.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", browser.c_str(), args.c_str(), dir.c_str(), SW_SHOWNORMAL);
+        if (r > 32) opened = true;
+    }
+    // 最后兜底：交给系统默认浏览器直接打开 index.html（非 Chromium 浏览器也能正常显示）
+    if (!opened) {
+        INT_PTR r = (INT_PTR)ShellExecuteW(NULL, L"open", page.c_str(), NULL, dir.c_str(), SW_SHOWNORMAL);
+        if (r > 32) opened = true;
+    }
+    if (!opened) {
+        MessageBoxW(NULL,
+                    L"没有找到可用浏览器（Edge / Chrome / 系统默认浏览器）。\n"
+                    L"请安装 Microsoft Edge 或 Google Chrome 后重新运行。",
+                    L"WebToExe", MB_ICONERROR | MB_OK);
+        if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);
+        return 2;
     }
 
     if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);

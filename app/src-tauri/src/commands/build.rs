@@ -743,11 +743,15 @@ pub async fn run_exe_probe(
     timeout_ms: Option<u64>,
     input: Option<String>,
     deep_probe: Option<bool>,
+    launcher: Option<bool>,
 ) -> Result<ProbeResult, AppError> {
     use std::os::windows::process::CommandExt;
     use tokio::io::AsyncWriteExt;
 
     const LIMIT: usize = 64 * 1024;
+    // H5 套壳 exe 是「启动器」：释放页面后交给浏览器，自身按设计立刻退出，
+    // 不能套用「0.5 秒内无声退出 = 异常秒退」的判据（否则每次构建都被误判失败）。
+    let is_launcher = launcher.unwrap_or(false);
 
     let exe = std::path::Path::new(&path);
     if !exe.is_file() {
@@ -869,8 +873,12 @@ pub async fn run_exe_probe(
     let duration_ms = started.elapsed().as_millis() as u64;
     // 秒退瞒报：程序 0.5 秒内结束、退出码 0 且没有任何标准输出，
     // 典型的「没有主循环/初始化后直接 return」，绝不能算运行成功。
-    let instant_exit =
-        exit_code == Some(0) && !timed_out && duration_ms < 500 && stdout.trim().is_empty();
+    // 启动器（H5 套壳）例外：它把页面交给浏览器后本来就该立刻退出。
+    let instant_exit = !is_launcher
+        && exit_code == Some(0)
+        && !timed_out
+        && duration_ms < 500
+        && stdout.trim().is_empty();
 
     Ok(ProbeResult {
         exit_code,
