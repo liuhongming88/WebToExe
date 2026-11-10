@@ -48,3 +48,6 @@ app/src-tauri/src/commands/ingest.ts
 
 # 验收测试运行时工作目录（每次跑探针重新生成，不入库）
 scripts/acceptance/reports/work/
+
+# 主脑 per-task 隔离工作目录（多 Tab 并发，运行时生成，不入库）
+.wte-tasks/
