@@ -87,7 +87,8 @@ interface StepView {
 
 const collapsed = ref(false);
 const steps = ref<StepView[]>([]);
-let unlisten: UnlistenFn | null = null;
+let unlisten: UnlistenFn | undefined;
+let cancelled = false;
 let seq = 0;
 
 /** 归一化一条事件：带 stepId 则更新既有步骤，否则追加 */
@@ -124,16 +125,18 @@ function clearSteps() {
   steps.value = [];
 }
 
-onMounted(() => {
-  void listen<TraceStepPayload>("plugin://trace", (event) => {
+onMounted(async () => {
+  const fn = await listen<TraceStepPayload>("plugin://trace", (event) => {
     onTrace(event.payload);
-  }).then((u) => {
-    unlisten = u;
   });
+  // 竞态防护：await 期间组件已卸载（HMR / 快速切换）→ 立即注销，避免泄漏或重复注册导致同一事件渲染两次
+  if (cancelled) fn();
+  else unlisten = fn;
 });
 onUnmounted(() => {
+  cancelled = true;
   unlisten?.();
-  unlisten = null;
+  unlisten = undefined;
 });
 </script>
 
