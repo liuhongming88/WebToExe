@@ -19,7 +19,10 @@
 
     <!-- 垂直时间线：执行中(转圈) / 成功(绿勾) / 失败(红叉) -->
     <div v-if="!collapsed" class="trace-body">
-      <div v-if="!steps.length" class="trace-empty">等待 AI 轨迹…</div>
+      <!-- 空态区分两态：未收到任何事件 →「等待」；收到但字段不合法 →「轨迹数据异常」+ 控制台 warn，
+           否则后端联调时会把后者误判成「没接通」。 -->
+      <div v-if="!steps.length && traceError" class="trace-empty error">⚠️ 轨迹数据异常</div>
+      <div v-else-if="!steps.length" class="trace-empty">等待 AI 轨迹…</div>
       <div
         v-for="(s, i) in steps"
         :key="s.key"
@@ -87,14 +90,45 @@ interface StepView {
 
 const collapsed = ref(false);
 const steps = ref<StepView[]>([]);
+/** 「收到事件但字段不合法」的异常态：与「零事件（等待）」区分，避免后端联调误判没接通 */
+const traceError = ref("");
 let unlisten: UnlistenFn | undefined;
 let cancelled = false;
 let seq = 0;
 
-/** 归一化一条事件：带 stepId 则更新既有步骤，否则追加 */
+/** trace 事件合法性：action 或 stepId 至少有一个；status 若存在必须 ∈ running/success/failed */
+function isValidTrace(p: TraceStepPayload): boolean {
+  const hasContent =
+    (typeof p.action === "string" && p.action.length > 0) || typeof p.stepId === "string";
+  const statusOk =
+    p.status === undefined ||
+    p.status === "running" ||
+    p.status === "success" ||
+    p.status === "failed";
+  return hasContent && statusOk;
+}
+
+/** 归一化一条事件：带 stepId 则更新既有步骤，否则追加。字段不合法 → 置 traceError + warn，不污染轨迹 */
 function onTrace(payload: TraceStepPayload | string) {
-  const p: TraceStepPayload =
-    typeof payload === "string" ? { action: payload } : (payload ?? { action: "未知步骤" });
+  // 区分「未收到任何事件（等待）」与「收到但字段不合法（轨迹数据异常）」：
+  // 后者必须显式标记 + console.warn，否则后端联调时会被误判成「没接通」。
+  let p: TraceStepPayload;
+  if (typeof payload === "string") {
+    p = { action: payload };
+  } else if (payload && typeof payload === "object") {
+    p = payload;
+  } else {
+    // 事件存在但无内容（null / undefined）
+    traceError.value = "轨迹数据异常（收到空事件）";
+    console.warn("[TraceTimeline] 收到空的 plugin://trace 事件", payload);
+    return;
+  }
+  if (!isValidTrace(p)) {
+    traceError.value = "轨迹数据异常（字段不合法）";
+    console.warn("[TraceTimeline] 非法 plugin://trace 事件", p);
+    return;
+  }
+  traceError.value = ""; // 合法事件：清除异常态，回到正常轨迹
   const status = p.status ?? "running";
   const key = p.stepId ? `s_${p.stepId}` : `t_${++seq}_${Date.now().toString(36)}`;
 
@@ -174,6 +208,9 @@ onUnmounted(() => {
   padding: 2px 12px 10px;
 }
 .trace-empty { padding: 10px 4px; font-size: 12px; color: var(--text-muted); }
+/* 「收到但字段不合法」：与「等待」视觉区分，红色加粗 */
+.trace-empty.error { color: #ff8f8f; font-weight: 600; }
+:global(:root[data-theme="light"]) .trace-empty.error { color: #c0392b; }
 
 /* 垂直时间线：左侧竖线 + 节点，卡片极简 */
 .trace-step { display: flex; gap: 8px; }

@@ -204,7 +204,11 @@ function syncDecorations() {
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
 async function saveAndBuild() {
   if (!editor || savingCode.value || build.busy) return;
-  // 大文件安全防护：未加载全文时 getValue() 只返回截断内容，直接保存会截断写盘 → 必须拦下
+  // ⚠️ 刻意为之，勿删：大文件未加载全文时 getValue() 只返回截断内容（resolveEditorValue 前 N 行），
+  // 直接保存会把截断代码写盘 → 必须拦下。加载全文（showFull=true）后 getValue() 返回完整内容，
+  // 此拦截放行、模板保存按钮恢复可用——所以「加载全文后保存」是允许的，不是 bug。
+  // 但大文件编辑器始终只读（editorReadOnly=isLargeFile），那是另一层刻意设计（防 Monaco 增量 diff/重排卡顿），
+  // 与保存无关。别因为「getValue 完整却不让存/不让编辑」看着像矛盾，就顺手删掉这里的拦截或只读限制。
   if (isLargeFile.value && !showFull.value) {
     toast.push(`文件过大（${lineCountOf(preview.code)} 行），请先点「加载全文」再保存，避免截断写盘`, 4200);
     return;
