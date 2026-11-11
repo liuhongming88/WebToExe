@@ -101,6 +101,13 @@ fn seed_builtin_to(base: &Path) {
 ///   - 已存在但**内置版本 > 本地版本** 或 **声明性内容（清单/入口，排除 enabled）有变化**
 ///     → 强制覆盖刷新，**保留用户 enabled 启停状态**；
 ///   - 否则跳过（幂等）。
+///
+/// **平台托管语义（已知取舍，勿当 bug）**：内置插件目录（`BUILTIN_PLUGINS` 对应的
+/// `<plugins>/<id>/`）视为**平台托管资产**——用户对内置插件清单/入口的**手动修改不保留**，
+/// 下次启动若与内置内容不一致会被覆盖回打包版本。这与「`plugins/` 是用户可编辑目录」的直觉
+/// 有张力，但有意为之：内置插件是随应用分发的受信代码，改坏会造成安全/稳定性问题；用户若需
+/// 自定义，应**复制一份**改成独立插件（改 id）或走 `install_plugin_zip` 安装升级包。
+/// 唯一被保留的用户态是 `enabled`（启停开关），见 `read_local_enabled` / `inject_enabled`。
 fn seed_one_builtin(base: &Path, bp: &BuiltinPlugin) {
     match find_plugin_dir(base, bp.id) {
         Some(dir) => {

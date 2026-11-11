@@ -1,0 +1,13 @@
+{
+  "id": "skill-gourmet-ui",
+  "name": "界面换肤大师（Gourmet UI）",
+  "version": "1.0.0",
+  "type": "skill",
+  "author": "WebToExe",
+  "description": "官方示例技能包：纯文本 Markdown 技能（runtime=none，无入口进程）。主脑加载 prompt.md 后，一键把目标页面按所选风格换肤（深色/浅色/渐变/毛玻璃）。纯配置包，绝不调用系统命令。",
+  "entry": "prompt.md",
+  "runtime": "none",
+  "enabled": true,
+  "methods": [],
+  "hostMinVersion": "6.0.0"
+}

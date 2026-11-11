@@ -1,0 +1,13 @@
+{
+  "id": "linter-win32",
+  "name": "Win32 圆角窗口检查 Linter",
+  "version": "1.0.0",
+  "type": "linter",
+  "author": "WebToExe",
+  "description": "官方示例 Linter：扫描传入的 C++ 代码，若缺少 CreateRoundRectRgn（Win32 圆角窗口必备 API）则返回错误 JSON 诊断，供插件中心与主脑识别报错。纯数据交互，绝不调用系统命令。",
+  "entry": "index.mjs",
+  "runtime": "node",
+  "enabled": true,
+  "methods": ["lint"],
+  "hostMinVersion": "6.0.0"
+}

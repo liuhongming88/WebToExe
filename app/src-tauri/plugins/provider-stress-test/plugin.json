@@ -1,0 +1,13 @@
+{
+  "id": "provider-stress-test",
+  "name": "压力测试 Provider（熔断验证）",
+  "version": "1.0.0",
+  "type": "provider",
+  "author": "WebToExe",
+  "description": "插件生态压测专用：收到 chatStream 后故意执行 60 秒 while 忙等或疯狂分配内存，且【故意不返回终态 done】，用于验证宿主 30 秒熔断（超时 kill / OOM 崩溃捕获）是否生效。纯 Node 内部运算，绝不调用系统命令。",
+  "entry": "index.mjs",
+  "runtime": "node",
+  "enabled": true,
+  "methods": ["listModels", "chatStream"],
+  "hostMinVersion": "6.0.0"
+}
