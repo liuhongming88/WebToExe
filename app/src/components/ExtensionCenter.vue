@@ -1,7 +1,8 @@
 <!-- 扩展中心：插件与免费大模型网关入口。
      Popover 版：从侧边栏「扩展中心」按钮向上展开的气泡卡片（父级须为 relative）。
      注：handleFreeProvider 采用「全自动网关发现」——调用 Rust auto_discover_gateway
-     （配置文件读取 + 8787-8791 端口盲扫双保险），客户端不写死端口。 -->
+     （配置文件读取 + 8787-8791 端口盲扫双保险），客户端不写死端口。
+     探测不到时自动调 ensure_gateway_running，拉起打包在安装包里的网关 exe（冷启动拉起）。 -->
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -43,6 +44,21 @@ async function applyGatewayToBrainConfig(gateway: GatewayInfo) {
   }
   cfg.activeProviderId = id;
   await api.saveBrainConfig(cfg);
+}
+
+/**
+ * 探测本地网关；探测不到时触发客户端「冷启动拉起」——
+ * Rust `ensure_gateway_running` 会自动启动打包在安装包里的 WebToExe-Gateway-Setup.exe
+ * （或已安装的 WebToExe-Gateway.exe --run），并轮询等待就绪（最长 20s）。
+ * 保证「一键连接本地网关」在用户没手动开网关时也能无感完成。
+ */
+async function ensureGateway(): Promise<GatewayInfo> {
+  try {
+    return await invoke<GatewayInfo>("auto_discover_gateway");
+  } catch {
+    // 探测不到 → 自动拉起打包的网关进程（生命周期管理冷启动）
+    return await invoke<GatewayInfo>("ensure_gateway_running");
+  }
 }
 
 const isDownloading = ref(false);
@@ -168,9 +184,9 @@ const installFreeFromGitee = async () => {
       installMsg.value = { ok: false, text: `安装失败：${err}` };
     } else {
       // 安装成功：自动探测网关并写入大模型配置（brain.json providers），让下拉框能读到模型。
-      // 网关未启动时降级为「仅装插件」提示，不阻断主流程。
+      // 探测不到时客户端自动拉起打包的网关（生命周期管理冷启动），全程无感。
       try {
-        const gateway = await invoke<GatewayInfo>("auto_discover_gateway");
+        const gateway = await ensureGateway();
         await applyGatewayToBrainConfig(gateway);
         installMsg.value = {
           ok: true,
@@ -181,7 +197,7 @@ const installFreeFromGitee = async () => {
       } catch {
         installMsg.value = {
           ok: true,
-          text: "✓ 已安装 provider-dsh-free（网关未启动，启动后点「探测本地网关」接入）",
+          text: "✓ 已安装 provider-dsh-free（网关启动失败，点「探测本地网关」重试）",
         };
       }
     }
@@ -196,14 +212,12 @@ function closeModal() {
   emit("update:visible", false);
 }
 
-/** 免费大模型：自动探测本地网关在哪（config + 端口盲扫），连上即接入 */
+/** 免费大模型：自动探测本地网关在哪（config + 端口盲扫），连上即接入；探测不到自动拉起 */
 const handleFreeProvider = async () => {
   isDownloading.value = true;
   try {
-    // 核心：自动探测网关在哪！
-    const gateway = await invoke<{ port: number; base_url: string; token: string }>(
-      "auto_discover_gateway",
-    );
+    // 核心：自动探测网关在哪；探测不到则客户端自动启动打包的网关（冷启动拉起）
+    const gateway = await ensureGateway();
 
     // 把自动拿到的 base_url 和 token 写入配置（devmode 网关 = agent 极速通道）
     dev.gateway.baseUrl = gateway.base_url;

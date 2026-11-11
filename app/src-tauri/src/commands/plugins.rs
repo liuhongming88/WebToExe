@@ -784,6 +784,91 @@ pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
 }
 
+// ---------------------------------------------------------------------------
+// 网关冷启动拉起（生命周期管理：探测不到 → 自动拉起打包的网关 exe）
+// ---------------------------------------------------------------------------
+
+/// 网关安装目录里的主程序：`%LOCALAPPDATA%/Programs/WebToExe-Gateway/WebToExe-Gateway.exe`。
+/// 安装过一次后，此文件存在，且不再依赖安装包里的资源副本。
+fn gateway_install_exe() -> PathBuf {
+    dirs::data_local_dir()
+        .map(|d| d.join("Programs").join("WebToExe-Gateway").join("WebToExe-Gateway.exe"))
+        .unwrap_or_default()
+}
+
+/// 打包进安装包的网关单文件 SEA exe 的运行时定位。
+///
+/// 安装版：`resource_dir()/WebToExe-Gateway-Setup.exe`（bundle.resources 映射目标名）。
+/// dev 模式：`resource_dir()` 不含 resources，回退到源码 `src-tauri/resources/`。
+fn gateway_bundle_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().resource_dir() {
+        let p = dir.join("WebToExe-Gateway-Setup.exe");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("WebToExe-Gateway-Setup.exe");
+    if src.exists() {
+        return Some(src);
+    }
+    None
+}
+
+/// 拉起网关进程（分离，不等待）：已安装过则 `--run` 直起；否则用打包的 Setup.exe
+/// 无参触发其内建「安装 + 后台启动」。进程为 GUI 子系统，不弹控制台窗口。
+fn spawn_gateway(app: &tauri::AppHandle) -> Result<(), AppError> {
+    // 1) 优先已安装的主程序（避免重复安装 / 重复写注册表）
+    let installed = gateway_install_exe();
+    if installed.exists() {
+        return std::process::Command::new(&installed)
+            .arg("--run")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| AppError::new("GATEWAY_SPAWN", format!("拉起已安装网关失败：{e}")));
+    }
+    // 2) 回退：安装包内嵌的单文件 exe（无参数 → 安装 + 自启 + 后台运行）
+    let bundle = gateway_bundle_exe(app).ok_or_else(|| {
+        AppError::new(
+            "GATEWAY_BUNDLE_MISSING",
+            "安装包内未找到网关程序（WebToExe-Gateway-Setup.exe）",
+        )
+    })?;
+    std::process::Command::new(&bundle)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| AppError::new("GATEWAY_SPAWN", format!("拉起打包网关失败：{e}")))
+}
+
+/// ensure_gateway_running() -> GatewayInfo
+///
+/// 网关生命周期管理的核心：保证「一键连接本地网关」永远可用。
+/// 1. 先走 `auto_discover_gateway`，在线直接返回；
+/// 2. 探测不到 → 自动拉起（已安装直起 `--run`，否则用打包的 Setup.exe 安装+启动）；
+/// 3. 轮询等待就绪（最长 20s，每 500ms），成功返回 GatewayInfo，超时报错。
+#[tauri::command]
+pub async fn ensure_gateway_running(app: tauri::AppHandle) -> Result<GatewayInfo, AppError> {
+    // 1) 已在线：直接返回
+    if let Ok(info) = auto_discover_gateway().await {
+        return Ok(info);
+    }
+    // 2) 拉起
+    spawn_gateway(&app)?;
+    // 3) 轮询就绪
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Ok(info) = auto_discover_gateway().await {
+            return Ok(info);
+        }
+    }
+    Err(AppError::new(
+        "GATEWAY_NOT_FOUND",
+        "网关已尝试拉起但 20 秒内未就绪",
+    ))
+}
+
 /// toggle_plugin(id, enabled) -> PluginInfo
 #[tauri::command]
 pub fn toggle_plugin(id: String, enabled: bool) -> Result<PluginInfo, AppError> {
