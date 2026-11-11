@@ -1,14 +1,22 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, watch } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
 
-defineProps<{ open: boolean }>();
+const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "select", siteId: string): void;
 }>();
 
 const webchat = useWebchatStore();
+
+// 弹窗开合：隐藏/恢复右侧原生 Webview，确保弹窗盖在网页之上
+watch(
+  () => props.open,
+  (v) => {
+    void webchat.setOverlay(v);
+  },
+);
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") emit("close");

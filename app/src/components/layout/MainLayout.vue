@@ -17,6 +17,7 @@ import ClarifyModal from "../workbench/ClarifyModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
+import ExtensionCenter from "../ExtensionCenter.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
@@ -44,6 +45,9 @@ const logs = useLogStore();
 const build = useBuildStore();
 const taskStore = useTaskStore();
 const router = useRouter();
+
+// 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
+const showExtension = ref(false);
 
 // 右栏不能停留在「代码预览 + 日志都关」的死状态：真到这一步就没有任何入口能把它撑开
 if (!layout.showCode && !layout.showLog) layout.showCode = true;
@@ -160,8 +164,20 @@ async function handleBrainSend() {
   if (!taskStore.activeTaskId) {
     taskStore.createTask(text.slice(0, 12) || "新任务");
   }
-  // 未选项目目录时用默认工作区，保证后端有根路径可用
-  const rootPath = project.root || "D:/WebUI编译器/demo/default";
+  // 未选项目目录：自动创建默认工作区（不报错），主脑有合法根路径可用
+  let rootPath = project.root;
+  if (!rootPath) {
+    try {
+      const proj = await api.createAutoProject(
+        text.slice(0, 12) || "主脑任务",
+        "D:/WebUI编译器/demo",
+      );
+      rootPath = proj.root;
+    } catch (e) {
+      alert(`自动创建项目失败：${errMsg(e)}`);
+      return;
+    }
+  }
   await taskStore.startOrchestrator(text, rootPath);
   brainInput.value = "";
 }
@@ -358,6 +374,21 @@ onMounted(() => {
             </svg>
             <span class="txt">主题切换</span>
           </button>
+          <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点 -->
+          <div class="ext-anchor">
+            <button
+              class="rail-btn"
+              :class="{ active: showExtension }"
+              title="扩展中心：插件与免费大模型网关"
+              @click="showExtension = !showExtension"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12L4 7.5" />
+              </svg>
+              <span class="txt">扩展中心</span>
+            </button>
+            <ExtensionCenter v-model:visible="showExtension" />
+          </div>
           <button class="rail-btn bottom" title="全局设置" @click="router.push('/settings')">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 7h8M16 7h4M4 17h4M12 17h8" />
@@ -528,6 +559,8 @@ onMounted(() => {
 /* 选中态只用底色区分，标题与图标保持白字，避免高饱和蓝字刺眼 */
 .rail-btn.active { background: var(--bg-elevated); color: var(--text-main); font-weight: 650; }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 扩展中心 Popover 锚点：按钮的 relative 父级，气泡从按钮上方展开 */
+.ext-anchor { position: relative; width: 100%; }
 /* 分隔线：素材 / 视图开关 / 能力 / 底部工具组 */
 .rail-sep { height: 1px; margin: 6px 2px; background: var(--border-color); }
 
@@ -586,21 +619,22 @@ onMounted(() => {
 
 .main-content { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 工作区容器：引导蒙层的定位锚点 */
-.work-zone { flex: 1; display: flex; min-width: 0; position: relative; }
+.work-zone { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; }
 
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
-  flex: 1; display: flex; flex-direction: column; min-width: 0;
+  flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   border-right: 1px solid rgba(77, 141, 255, 0.45); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
 .center-web { flex: 1; min-height: 0; min-width: 0; display: flex; }
-/* V6.0 主脑面板：任务日志流 + 需求输入栏，悬浮在中栏底部（网页之上） */
+/* V6.0 主脑面板：任务日志流 + 需求输入栏，中栏底部固定条（不悬浮覆盖网页——
+   原生 Webview 是 HWND，z-index 管不住会盖住气泡；改 flex 布局让网页占上、面板占下）。 */
 .brain-zone {
-  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 40;
-  display: flex; flex-direction: column;
-  max-height: 46%; min-height: 120px;
+  flex-shrink: 0; display: flex; flex-direction: column;
+  height: 240px; min-height: 120px; max-height: 46%;
+  margin: 0 12px 12px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: rgba(17, 17, 17, 0.92);

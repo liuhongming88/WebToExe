@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 中间栏「构建产物」板块：扫描当前项目 dist/ 目录下的产物，
 // 支持一键运行、打开目录、APK 一键安装到手机。显隐由左侧工具栏控制。
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { RouterLink } from "vue-router";
-import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
+import { api, errMsg, type Artifact } from "../../api/invoke";
 import { onAdbInstallLog, onPublishLog } from "../../api/events";
+import { useArtifactsStore } from "../../stores/artifacts";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
@@ -18,7 +19,9 @@ const project = useProjectStore();
 const taskStore = useTaskStore();
 const webchat = useWebchatStore();
 
-const artifacts = ref<Artifact[]>([]);
+const artifactsStore = useArtifactsStore();
+/** 产物列表：单一数据源在 artifactsStore（Pinia），构建完成/主脑 done 后由 store 刷新 */
+const artifacts = computed(() => artifactsStore.list);
 const installing = ref("");
 /** ADB 环境引导弹窗：点「一键安装」但未检测到 adb 时弹出 */
 const adbGuideOpen = ref(false);
@@ -33,7 +36,7 @@ const PLATFORM_TOOLS_ZIP = "https://dl.google.com/android/repository/platform-to
 async function refresh() {
   try {
     // 每个游戏/软件都是独立项目目录：汇总当前项目 + 最近项目的全部产物
-    artifacts.value = await listAllArtifacts(project.root);
+    await artifactsStore.refresh(project.root);
   } catch (e) {
     log.push("SYS", `读取构建产物失败：${errMsg(e)}`, "err");
   }
@@ -176,7 +179,7 @@ async function deleteArtifact(a: Artifact) {
   if (!window.confirm(`确定删除「${a.name}」吗？\n只会删除构建产物文件，源码不受影响。`)) return;
   try {
     await api.deleteArtifact(root, a.path);
-    artifacts.value = artifacts.value.filter((x) => x.path !== a.path);
+    artifactsStore.list = artifactsStore.list.filter((x) => x.path !== a.path);
     log.push("SYS", `已删除产物 ${a.name}`, "ok");
   } catch (e) {
     log.push("SYS", `删除产物失败：${errMsg(e)}`, "err");
@@ -217,7 +220,7 @@ watch(() => taskStore.lastArtifactDoneAt, (t) => {
   if (t) void refresh();
 });
 watch(() => project.root, () => {
-  artifacts.value = [];
+  artifactsStore.clear();
   void refresh();
 });
 

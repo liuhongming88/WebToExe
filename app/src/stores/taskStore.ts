@@ -13,6 +13,7 @@ import { listen } from '@tauri-apps/api/event';
 import { api, errMsg } from '../api/invoke';
 import { usePreviewStore } from './preview';
 import { useToastStore } from './toast';
+import { useArtifactsStore } from './artifacts';
 
 export interface TaskLog {
   type: 'info' | 'action' | 'thought' | 'error' | 'success';
@@ -33,6 +34,8 @@ export interface TaskContext {
   /** 最近一次代码更新（write_file / apply_patch 落盘后），驱动右侧「文件已更新」绿点 */
   fileUpdatedAt?: number;
   fileUpdatedPath?: string;
+  /** 本任务绑定的项目根（全英文路径），orchestrator://done 后用于刷新产物列表 */
+  projectRoot: string;
 }
 
 export const useTaskStore = defineStore('task', {
@@ -57,7 +60,7 @@ export const useTaskStore = defineStore('task', {
 
   actions: {
     // 1. 创建新任务（新开 Tab）
-    createTask(name: string) {
+    createTask(name: string, projectRoot = '') {
       const id = crypto.randomUUID();
       this.tasks[id] = {
         id,
@@ -65,6 +68,7 @@ export const useTaskStore = defineStore('task', {
         status: 'idle',
         logs: [],
         currentCode: '',
+        projectRoot,
       };
       this.activeTaskId = id;
       return id;
@@ -82,6 +86,8 @@ export const useTaskStore = defineStore('task', {
 
       task.logs = [];
       task.status = 'thinking';
+      // 绑定项目根（全英文）：orchestrator://done 后用它刷新产物列表
+      task.projectRoot = projectRoot;
       this.pushLog('info', `用户需求：${prompt}`);
 
       if (!this.isBound) {
@@ -161,6 +167,11 @@ export const useTaskStore = defineStore('task', {
           this.lastArtifactDoneAt = Date.now();
           this.pushLog('success', `✅ 主脑任务完成，产物已生成！`, taskId);
           useToastStore().push('✅ 任务完成', 4000);
+          // 用任务绑定的项目根直接刷新产物并压入 Pinia（正确根，非切换后可能变化的 project.root；
+          // artifactsStore.refresh 有幂等防护，与 lastArtifactDoneAt 通知不双刷）
+          if (task.projectRoot) {
+            void useArtifactsStore().refresh(task.projectRoot);
+          }
         } else {
           task.status = 'error';
           this.pushLog('error', `❌ 运行失败：${error}`, taskId);

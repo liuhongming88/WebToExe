@@ -5248,7 +5248,7 @@ dependencies = [
 
 [[package]]
 name = "web-to-exe"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "base64 0.22.1",
  "clipboard-win",

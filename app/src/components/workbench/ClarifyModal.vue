@@ -9,15 +9,19 @@
 import { onBeforeUnmount, onMounted, computed, ref, watch } from "vue";
 import { useAgentStore } from "../../stores/agent";
 import { useRequirementStore } from "../../stores/requirement";
+import { useWebchatStore } from "../../stores/webchat";
 
 const agent = useAgentStore();
 const requirement = useRequirementStore();
+const webchat = useWebchatStore();
 const freeText = ref("");
 
 // 每次打开时清空自由文本（组件常驻 MainLayout，仅内层 v-if 切换可见性）
 watch(
   () => agent.clarifyPending,
   (v) => {
+    // 弹窗开合：隐藏/恢复右侧原生 Webview，确保弹窗盖在网页之上
+    void webchat.setOverlay(v);
     if (v) freeText.value = "";
   },
 );

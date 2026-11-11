@@ -35,33 +35,40 @@ pub async fn pick_project_dir(
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutoProjectResult {
-    pub root: String,
+    /// 英文物理目录名（如 proj_1711111111），不含任何中文字符
     pub name: String,
+    /// 项目绝对路径（全英文，无中文段）
+    pub root: String,
+    /// 唯一项目 ID（uuid，落盘在 .wte/meta.json）
+    pub project_id: String,
+    /// 原始需求/项目标题（中文），前端左侧列表展示用
+    pub title: String,
 }
 
-/// 目录名净化：去掉 Windows 非法字符与控制字符，空格转下划线，限长 48 字符
-fn sanitize_project_name(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\t' | '\r' | '\n')
-            || ch == ' '
-        {
-            out.push('_');
-        } else {
-            out.push(ch);
-        }
+/// 英文物理目录名：`proj_{unix秒}`（同秒冲突追加 `_idx`），**彻底不含中文字符**。
+/// 中文需求/项目名一律不进入目录名，保证编译与运行链路无字符编码问题。
+fn ascii_project_dir(base: &Path, secs: u64) -> PathBuf {
+    let mut candidate = base.join(format!("proj_{secs}"));
+    let mut idx = 2u32;
+    while candidate.exists() && idx < 1000 {
+        candidate = base.join(format!("proj_{secs}_{idx}"));
+        idx += 1;
     }
-    let trimmed = out.trim_matches(|c| c == '_' || c == '.' || c == ' ');
-    let name: String = trimmed.chars().take(48).collect();
-    if name.is_empty() {
-        "WebToExe_项目".to_string()
-    } else {
-        name
-    }
+    candidate
+}
+
+/// 写 `.wte/meta.json`（项目元数据：唯一 projectId / 中文 title / 英文 dir / 创建时间）。
+fn write_project_meta(root: &Path, meta: &WteMeta) -> Result<(), AppError> {
+    let wte = root.join(".wte");
+    std::fs::create_dir_all(&wte).map_err(|e| {
+        AppError::new("META_WRITE_FAILED", "创建 .wte/ 目录失败").with_detail(e.to_string())
+    })?;
+    let body = serde_json::to_string_pretty(meta)
+        .map_err(|e| AppError::new("META_WRITE_FAILED", "序列化 meta.json 失败").with_detail(e.to_string()))?;
+    std::fs::write(wte.join("meta.json"), body)
+        .map_err(|e| AppError::new("META_WRITE_FAILED", "写入 meta.json 失败").with_detail(e.to_string()))
 }
 
 /// create_auto_project({ name, baseDir }) -> { root, name }
@@ -87,22 +94,40 @@ pub async fn create_auto_project(
             format!("创建默认工作区失败：{e}"),
         )
     })?;
-    let safe = sanitize_project_name(&name);
-    let mut candidate = base.join(&safe);
-    let mut idx = 2u32;
-    while candidate.exists() && idx < 1000 {
-        candidate = base.join(format!("{safe}_{idx}"));
-        idx += 1;
-    }
-    std::fs::create_dir_all(candidate.join("src")).map_err(|e| {
+    // 物理目录名改纯英文（proj_{秒}），中文需求只进 meta.json 的 title，绝不进目录名
+    let secs = now_ms() / 1000;
+    let dir = ascii_project_dir(&base, secs);
+    let dir_name = dir
+        .file_name()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("proj_{secs}"));
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| {
         AppError::new(
             "AUTO_PROJECT_CREATE_FAILED",
             format!("创建项目目录失败：{e}"),
         )
     })?;
+    // 元数据：唯一 projectId + 中文 title（展示层）+ 英文 dir + 创建时间
+    let project_id = uuid::Uuid::new_v4().to_string();
+    let created_at = now_ms() as i64;
+    let root_abs = dunce::simplified(&dir).to_string_lossy().to_string();
+    let meta = WteMeta {
+        project_id: project_id.clone(),
+        name: name.clone(),
+        title: name.clone(),
+        dir: dir_name.clone(),
+        template: "cpp".to_string(),
+        version: "v0.1.0".to_string(),
+        created_at,
+        entry_file: String::new(),
+        root: root_abs.clone(),
+    };
+    write_project_meta(&dir, &meta)?;
     Ok(AutoProjectResult {
-        root: candidate.to_string_lossy().to_string(),
-        name: safe,
+        name: dir_name,
+        root: root_abs,
+        project_id,
+        title: name,
     })
 }
 
@@ -150,7 +175,12 @@ fn placeholder_for_rae(tpl: &str) -> (&'static str, &'static str) {
 pub struct ProjectMeta {
     /// 唯一项目 ID（uuid，落盘在 .wte/meta.json）
     pub project_id: String,
+    /// 原始项目名（中文，兼容旧字段语义；展示建议用 `title`）
     pub name: String,
+    /// 原始项目/需求标题（中文），前端展示层用
+    pub title: String,
+    /// 英文物理目录名（proj_xxx），不含中文字符
+    pub dir: String,
     /// 项目绝对路径（规范化，无 \\?\ 前缀）
     pub root: String,
     pub template: String,
@@ -171,7 +201,12 @@ pub struct ProjectMeta {
 #[serde(rename_all = "camelCase")]
 struct WteMeta {
     project_id: String,
+    /// 原始项目名（中文）
     name: String,
+    /// 原始项目/需求标题（中文），前端展示层用
+    title: String,
+    /// 英文物理目录名（proj_xxx）
+    dir: String,
     template: String,
     version: String,
     created_at: i64,
@@ -215,15 +250,26 @@ pub async fn create_rae_project(
         }
     };
 
-    // --- 2. 项目名净化（防路径穿越）+ 双保险：最终路径必须在 base 内 ---
-    let safe = sanitize_project_name(&project_name);
-    if safe.is_empty() || safe == "." || safe == ".." {
+    // --- 2. 物理目录名纯英文（proj_{秒}，防穿越 + 双保险：最终路径必须在 base 内）---
+    // 中文项目名只进 meta.title / ProjectMeta.title，绝不进目录名——彻底规避编码问题。
+    let title = project_name.trim().to_string();
+    if title.is_empty() {
         return Err(AppError::new(
             "RAE_NAME_INVALID",
             "项目名不合法，请重新命名",
         ));
     }
-    let project_path = base.join(&safe);
+    let secs = now_ms() / 1000;
+    let mut project_path = base.join(format!("proj_{secs}"));
+    let mut dup_idx = 2u32;
+    while project_path.exists() && dup_idx < 1000 {
+        project_path = base.join(format!("proj_{secs}_{dup_idx}"));
+        dup_idx += 1;
+    }
+    let dir_name = project_path
+        .file_name()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("proj_{secs}"));
     let base_norm = dunce::simplified(&base);
     let proj_norm = dunce::simplified(&project_path);
     if !proj_norm.starts_with(&base_norm) {
@@ -232,13 +278,6 @@ pub async fn create_rae_project(
             "项目路径越界（禁止路径穿越），已拒绝创建",
         )
         .with_detail(format!("{} 不在 {} 内", proj_norm.display(), base_norm.display())));
-    }
-    if project_path.exists() {
-        return Err(AppError::new(
-            "RAE_PROJECT_EXISTS",
-            format!("项目「{safe}」已存在，为防污染请换一个名字"),
-        )
-        .with_detail(project_path.display().to_string()));
     }
 
     // --- 3. 标准骨架：src/ + .wte/ ---
@@ -273,7 +312,9 @@ pub async fn create_rae_project(
     let root_abs = dunce::simplified(&project_path).to_string_lossy().to_string();
     let meta = WteMeta {
         project_id: project_id.clone(),
-        name: safe.clone(),
+        name: title.clone(),
+        title: title.clone(),
+        dir: dir_name.clone(),
         template: tpl.to_string(),
         version: "v0.1.0".to_string(),
         created_at,
@@ -295,7 +336,9 @@ pub async fn create_rae_project(
 
     Ok(ProjectMeta {
         project_id,
-        name: safe,
+        name: title.clone(),
+        title,
+        dir: dir_name,
         root: root_abs,
         template: tpl.to_string(),
         version: "v0.1.0".to_string(),
@@ -4924,6 +4967,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         let m: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(m["projectId"], meta.project_id);
         assert_eq!(m["name"], "贪吃蛇");
+        assert_eq!(m["title"], "贪吃蛇");
+        assert!(m["dir"].as_str().unwrap().starts_with("proj_"), "物理目录名必须纯英文前缀");
         assert_eq!(m["template"], "cpp");
         assert_eq!(m["version"], "v0.1.0");
         assert_eq!(m["entryFile"], "src/main.cpp");
@@ -4935,15 +4980,17 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             "[]"
         );
 
-        // 同名目录已存在 → 绝不覆盖
+        // 同名项目：物理目录改英文时间戳后，重复创建落在独立目录，绝不覆盖原项目
         let dup = super::create_rae_project(
             "贪吃蛇".to_string(),
             Some(dir.to_string_lossy().to_string()),
             Some("cpp".to_string()),
         )
         .await
-        .expect_err("同名项目必须报错");
-        assert_eq!(dup.code, "RAE_PROJECT_EXISTS");
+        .expect("同名项目应创建独立英文目录（不再因目录名撞名报错）");
+        assert_ne!(dup.root, meta.root, "同名项目必须落在不同目录");
+        assert_eq!(dup.title, "贪吃蛇", "title 保留原始中文项目名");
+        assert!(dup.dir.starts_with("proj_"), "物理目录名必须纯英文前缀");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

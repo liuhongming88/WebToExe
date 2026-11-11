@@ -509,12 +509,6 @@ function closeUpdate() {
 const cacheMsg = ref("");
 const clearing = ref(false);
 const usage = ref<StorageUsage | null>(null);
-/** 「三步上手」引导卡片：默认展开，点击标题栏折叠；折叠状态记住到 localStorage */
-const GUIDE_KEY = "webtoexe.guide.collapsed";
-const guideOpen = ref(localStorage.getItem(GUIDE_KEY) !== "1");
-watch(guideOpen, (open) => {
-  localStorage.setItem(GUIDE_KEY, open ? "0" : "1");
-});
 
 async function loadUsage() {
   try {
@@ -651,13 +645,13 @@ async function clearCache() {
       <h1>设置</h1>
     </div>
 
-    <section class="guide-section">
-      <button class="guide-head" type="button" :aria-expanded="guideOpen" @click="guideOpen = !guideOpen">
-        <span class="caret" :class="{ open: guideOpen }">▸</span>
-        <h2>🚀 新手引导：3 步做出第一个程序</h2>
-        <span class="guide-tip">{{ guideOpen ? "点击收起" : "展开查看" }}</span>
-      </button>
-      <div v-if="guideOpen" class="guide-steps">
+    <details class="panel guide-section">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        <strong class="panel-title">🚀 新手引导：3 步做出第一个程序</strong>
+        <span class="guide-tip">点击标题展开 / 收起</span>
+      </summary>
+      <div class="guide-steps">
         <div class="step">
           <span class="no">1</span>
           <div class="txt">
@@ -690,10 +684,13 @@ async function clearCache() {
           💡 最小路径：选文件夹 → 登录网页 → 说需求 → 等 exe。全程不需要懂编程。
         </p>
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h2>发送节奏（拟人化 RPA）</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        发送节奏（拟人化 RPA）
+      </summary>
       <p class="note">
         平台代发需求时会模拟人工打字与发送节奏，避免瞬间完成被网页风控识别为机器人。
         选择会立即生效并记住（专业模式底部控制坞也可快速切换）。
@@ -713,9 +710,18 @@ async function clearCache() {
           </span>
         </button>
       </div>
-    </section>
+    </details>
 
-    <!-- 极客保险箱：小白只看到上面「新手引导」+「发送节奏」；以下全部内容需双击 6 次解锁 -->
+    <!-- 极客保险箱：独立折叠项，展开后显示锁定蒙层（未解锁）或全部高级设置（已解锁） -->
+    <details class="panel vault-panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        <strong class="panel-title">🔒 极客保险箱</strong>
+        <span class="vault-badge" :class="{ ok: vaultUnlocked }">
+          {{ vaultUnlocked ? "已解锁" : "锁定 · 双击解锁" }}
+        </span>
+      </summary>
+      <div class="panel-body">
     <div
       v-if="!vaultUnlocked"
       class="vault-lock"
@@ -729,8 +735,11 @@ async function clearCache() {
     </div>
 
     <template v-if="vaultUnlocked">
-    <section>
-      <h2>技术栈自动识别</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        技术栈自动识别
+      </summary>
       <p class="note">
         开启后，平台会在发送需求前先读懂你的大白话，自动挑选最合适的引擎：
         出现「好看 / 漂亮 / 炫酷 / 3D / 大屏 / 动画 / 小游戏 / 网页 / App / 渐变 / 霓虹」→ 自动切到 H5 套壳引擎；
@@ -742,10 +751,13 @@ async function clearCache() {
         <input type="checkbox" :checked="skills.isAuto" @change="toggleAutoRoute" />
         <span>{{ skills.isAuto ? "已开启（按需求自动匹配技术栈）" : "已关闭（只用手动选择的技能）" }}</span>
       </label>
-    </section>
+    </details>
 
-    <section>
-      <h2>依赖环境策略</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        依赖环境策略
+      </summary>
       <p class="note">
         默认策略：需求命中 OpenCV / FFmpeg / Whisper 等重型依赖且本地 <code>toolchains/</code> 未部署时，
         平台会<strong>暂停发送</strong>并弹出部署卡片，由你选择「一键部署（用真实完整代码编译）」或「强制降级（生成占位演示版）」。
@@ -755,10 +767,13 @@ async function clearCache() {
         <input type="checkbox" :checked="requirement.forceDegrade" @change="toggleForceDegrade" />
         <span>强制降级（不推荐：跳过部署询问，直接生成占位演示版）</span>
       </label>
-    </section>
+    </details>
 
-    <section>
-      <h2>技能库</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        技能库
+      </summary>
       <p class="note">
         技能约束会拼接到系统 Prompt 最前方。可在中栏控制坞「更多 → 🧩 发现技能」搜索并安装技能包，
         也可直接导入 zip（manifest.json + prompt.md）。
@@ -790,10 +805,13 @@ async function clearCache() {
         </div>
       </div>
       <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
-    </section>
+    </details>
 
-    <section>
-      <h2>🧩 第三方环境引导</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🧩 第三方环境引导
+      </summary>
       <p class="note">
         编译到 Qt / OpenCV / FFmpeg 代码时会自动检测环境；也可提前在这里配置。
         所有路径保存到 <code>%APPDATA%/WebToExe/envs.json</code>（Qt 单独存 qt_env.json）。
@@ -841,10 +859,13 @@ async function clearCache() {
           <button class="btn" @click="probeScrapling">重新探测</button>
         </div>
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h2>🖼️ 资产（应用图标）</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🖼️ 资产（应用图标）
+      </summary>
       <p class="note">
         选一张 PNG，自动生成 16/24/32/48/64/256 六种尺寸的 <code>app.ico</code> 写入项目
         <code>assets/</code>，下次构建经 <code>windres</code> 自动注入 exe，成为窗口 / 任务栏图标。
@@ -862,10 +883,13 @@ async function clearCache() {
         <span class="ir-meta">{{ iconResult.sizes.join(" / ") }} px · {{ (iconResult.bytes / 1024).toFixed(1) }} KB</span>
       </div>
       <p v-if="!project.root" class="note icon-empty">当前未打开项目，请先回主界面选择或新建一个项目目录。</p>
-    </section>
+    </details>
 
-    <section>
-      <h2>🖼️ 启动屏（Web 应用）</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🖼️ 启动屏（Web 应用）
+      </summary>
       <p class="note">
         选一张 PNG 作为 Web 桌面应用的启动屏：写入项目 <code>assets/splash.png</code>，下次
         H5→exe 构建以资源内嵌，启动器先显示约 1.2 秒再拉起浏览器，避免双击后的空白等待。
@@ -882,10 +906,13 @@ async function clearCache() {
         <code class="ir-path">{{ splashResult.pngPath }}</code>
         <span class="ir-meta">{{ (splashResult.bytes / 1024).toFixed(1) }} KB</span>
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h2>🚀 发布配置</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🚀 发布配置
+      </summary>
       <p class="note">
         「构建产物」里的 exe / apk 可一键发布到 Gitee / GitHub Release。
         Token 只保存在本机 <code>%APPDATA%/WebToExe/publish.json</code>，不会上传任何地方。
@@ -926,24 +953,33 @@ async function clearCache() {
           <span v-if="publishMsg" class="msg" :class="{ err: publishMsgErr }">{{ publishMsg }}</span>
         </div>
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h2>工具链</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        工具链
+      </summary>
       <ToolchainCard />
       <p class="note size">
         toolchains/ 占用：{{ sizeText(usage?.toolchainBytes) }}
         <span class="help" title="这是用于编译 C++ 的 MinGW 本地环境，请勿随意卸载，否则下次编译需重新下载。">[?]</span>
       </p>
-    </section>
+    </details>
 
-    <section>
-      <h2>🧩 插件与扩展中心</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🧩 插件与扩展中心
+      </summary>
       <PluginManager />
-    </section>
+    </details>
 
-    <section>
-      <h2>AI 报错自动修复（智能副驾）</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        AI 报错自动修复（智能副驾）
+      </summary>
       <div class="brain-card">
         <div class="bc-head">
           <span class="bc-title">AI 报错自动修复</span>
@@ -981,23 +1017,32 @@ async function clearCache() {
           </div>
         </details>
       </div>
-    </section>
+    </details>
 
-    <section>
-      <h2>模型战绩</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        模型战绩
+      </summary>
       <ModelLeaderboard />
-    </section>
+    </details>
 
-    <section>
-      <h2>历史记录</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        历史记录
+      </summary>
       <p class="note">
         执行日志自动保存到 <code>%APPDATA%/WebToExe/logs</code>，按天一个文件，重启不丢失。
       </p>
       <button class="btn" @click="openLogs">打开日志目录</button>
-    </section>
+    </details>
 
-    <section>
-      <h2>本地缓存</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        本地缓存
+      </summary>
       <p class="note">
         下载的工具链压缩包与解压中转文件存放在 <code>%APPDATA%/WebToExe/cache</code>，
         已安装工具链不受影响。
@@ -1007,20 +1052,26 @@ async function clearCache() {
         {{ clearing ? "清理中…" : "一键清理缓存" }}
       </button>
       <span v-if="cacheMsg" class="msg">{{ cacheMsg }}</span>
-    </section>
+    </details>
 
-    <section>
-      <h2>安装目录</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        安装目录
+      </summary>
       <p class="dir">
         %APPDATA%/WebToExe/<br />
         ├─ toolchains/（已安装工具链 + installed.json）<br />
         └─ cache/（下载 / 解压临时目录）
       </p>
       <p class="note">不写系统目录、不写 PATH、不改注册表。</p>
-    </section>
+    </details>
 
-    <section v-if="appInfo">
-      <h2>关于</h2>
+    <details class="panel" v-if="appInfo">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        关于
+      </summary>
       <p class="dir">WebToExe AI 软件工厂 v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
       <p class="credit">Copyright © 2026 WebToExe AI 软件工厂</p>
       <div class="update-row">
@@ -1038,10 +1089,13 @@ async function clearCache() {
         <li>大模型联动：DeepSeek / Kimi / 豆包 / 千问 动态路由</li>
         <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
       </ul>
-    </section>
+    </details>
 
-    <section>
-      <h2>🧰 核心开发者工具</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🧰 核心开发者工具
+      </summary>
       <p class="note">
         用当前源码重新打包平台自身（执行 <code>npx tauri build</code>），产物在
         <code>src-tauri/target/release/bundle/</code>。耗时较长，期间请勿重复点击。
@@ -1061,10 +1115,13 @@ async function clearCache() {
       <span v-if="updMsg" class="msg dev-msg" :class="{ err: updMsg.startsWith('更新失败') }">
         {{ updMsg }}
       </span>
-    </section>
+    </details>
 
-    <section>
-      <h2>🐛 开发者自举模式</h2>
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🐛 开发者自举模式
+      </summary>
       <p class="note">
         开启后，左侧执行日志区会出现 <code>🐛 捕获报错并修复</code> 按钮：一键把最近报错日志
         交给副大脑分析，自动生成修复补丁、备份原文件为 <code>.bak</code> 并重新编译；编译失败自动回滚。
@@ -1096,8 +1153,10 @@ async function clearCache() {
           <span v-if="bootMsg" class="msg" :class="{ err: bootMsgErr }">{{ bootMsg }}</span>
         </div>
       </div>
-    </section>
+    </details>
     </template>
+    </div>
+    </details>
 
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
@@ -1174,17 +1233,48 @@ async function clearCache() {
 .back { color: var(--text-muted); text-decoration: none; font-size: 12px; }
 .back:hover { color: var(--accent); }
 h1 { font-size: 18px; margin: 0; color: var(--text-main); }
-section { margin-bottom: 22px; }
-h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 600; }
-/* 三步上手：标题栏整行可点，内容折叠后不占用空间 */
-.guide-head {
-  width: 100%; display: flex; align-items: center; gap: 8px;
-  padding: 0; margin: 0 0 10px; border: none; background: transparent; cursor: pointer; text-align: left;
+/* ===== 折叠面板（Accordion）：点标题展开/收起，默认折叠 ===== */
+.panel {
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 14px;
 }
-.guide-head h2 { margin: 0; }
-.guide-head:hover h2 { color: var(--text-main); }
-.guide-head .caret { color: var(--text-muted); font-size: 11px; transition: transform 0.15s; }
-.guide-head .caret.open { transform: rotate(90deg); }
+.panel:last-child { border-bottom: none; }
+.panel summary.panel-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  list-style: none; cursor: pointer; user-select: none; text-align: left;
+  padding: 2px 0; margin: 0; background: transparent; border: none;
+  font-size: 13px; font-weight: 600; color: var(--text-muted);
+  transition: color 0.15s;
+}
+.panel summary.panel-head::-webkit-details-marker { display: none; }
+.panel summary.panel-head::marker { content: ""; }
+.panel summary.panel-head:hover { color: var(--text-main); }
+.panel .panel-title {
+  font-size: 13px; font-weight: 600; color: var(--text-muted);
+  transition: color 0.15s;
+}
+.panel summary.panel-head .caret {
+  color: var(--text-muted); font-size: 11px; flex-shrink: 0;
+  transition: transform 0.15s;
+}
+.panel[open] summary.panel-head .caret { transform: rotate(90deg); }
+.panel .panel-body { margin-top: 8px; }
+.panel .guide-tip, .panel .vault-badge {
+  margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0;
+}
+.panel .vault-badge.ok { color: var(--success); }
+.panel .note, .panel .speed-list { margin-top: 2px; }
+/* 展开淡入：details 原生折叠，用轻量动画补齐观感 */
+.panel[open] .panel-body,
+.panel[open] .guide-steps {
+  animation: panelIn 0.18s ease;
+}
+@keyframes panelIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 600; }
 .guide-tip { margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .guide-steps {
   display: flex; flex-direction: column; gap: 8px;

@@ -16,6 +16,10 @@ pub struct RecentProject {
     /// 最后状态备注（如「构建成功 · main.exe」）
     #[serde(default)]
     pub note: String,
+    /// 项目展示标题（读自 `<path>/.wte/meta.json` 的 `title`，中文需求名）。
+    /// 空串时前端回退用 path 末段（英文 proj_xxx）。旧记录无此字段由 serde default 兜底。
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,11 +61,17 @@ fn now_ms() -> u64 {
 }
 
 /// 同路径去重上移到最前；note 为空时保留旧状态；截断到 MAX_RECENT 条。
-fn upsert(list: &mut Vec<RecentProject>, path: &str, skill: &str, note: &str, ts: u64) {
+/// title（项目展示名）读自 meta.json，为空时保留旧值，避免旧记录被清空。
+fn upsert(list: &mut Vec<RecentProject>, path: &str, skill: &str, note: &str, ts: u64, title: &str) {
     let old_note = list
         .iter()
         .find(|p| p.path == path)
         .map(|p| p.note.clone())
+        .unwrap_or_default();
+    let old_title = list
+        .iter()
+        .find(|p| p.path == path)
+        .map(|p| p.title.clone())
         .unwrap_or_default();
     list.retain(|p| p.path != path);
     list.insert(
@@ -75,9 +85,26 @@ fn upsert(list: &mut Vec<RecentProject>, path: &str, skill: &str, note: &str, ts
             } else {
                 note.trim().to_string()
             },
+            title: if title.trim().is_empty() {
+                old_title
+            } else {
+                title.trim().to_string()
+            },
         },
     );
     list.truncate(MAX_RECENT);
+}
+
+/// 读 `<path>/.wte/meta.json` 的 `title`（项目展示名，中文）；读不到返回空串。
+fn meta_title(path: &str) -> String {
+    let meta = std::path::Path::new(path).join(".wte").join("meta.json");
+    let Ok(raw) = std::fs::read_to_string(&meta) else {
+        return String::new();
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default()
 }
 
 /// 最近项目列表（新→旧，最多 10 条）。
@@ -92,7 +119,8 @@ pub fn record_open(path: &str, skill: &str, note: &str) -> Result<(), crate::err
         return Ok(());
     }
     let mut ws = load();
-    upsert(&mut ws.recent, path, skill, note, now_ms());
+    let title = meta_title(path);
+    upsert(&mut ws.recent, path, skill, note, now_ms(), &title);
     save(&ws)
 }
 
@@ -106,6 +134,7 @@ mod tests {
             skill: "cpp_console".to_string(),
             ts,
             note: note.to_string(),
+            title: String::new(),
         }
     }
 
@@ -113,7 +142,7 @@ mod tests {
     #[test]
     fn upsert_dedups_and_moves_to_front() {
         let mut list = vec![item("a", "构建成功 · a.exe", 1), item("b", "", 2)];
-        upsert(&mut list, "b", "python_console", "", 3);
+        upsert(&mut list, "b", "python_console", "", 3, "");
         assert_eq!(list[0].path, "b");
         assert_eq!(list[0].skill, "python_console");
         assert_eq!(list[0].ts, 3);
@@ -124,9 +153,9 @@ mod tests {
     #[test]
     fn upsert_keeps_old_note_when_empty() {
         let mut list = vec![item("a", "构建成功", 1)];
-        upsert(&mut list, "a", "cpp_console", "", 2);
+        upsert(&mut list, "a", "cpp_console", "", 2, "");
         assert_eq!(list[0].note, "构建成功");
-        upsert(&mut list, "a", "cpp_console", "构建成功 · main.exe", 3);
+        upsert(&mut list, "a", "cpp_console", "构建成功 · main.exe", 3, "");
         assert_eq!(list[0].note, "构建成功 · main.exe");
     }
 
@@ -135,7 +164,7 @@ mod tests {
     fn upsert_truncates_to_ten() {
         let mut list = Vec::new();
         for i in 0..15 {
-            upsert(&mut list, &format!("p{i}"), "cpp_console", "", i as u64);
+            upsert(&mut list, &format!("p{i}"), "cpp_console", "", i as u64, "");
         }
         assert_eq!(list.len(), MAX_RECENT);
         assert_eq!(list[0].path, "p14");
