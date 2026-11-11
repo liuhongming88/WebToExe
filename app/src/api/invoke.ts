@@ -499,6 +499,10 @@ export interface ProjectMeta {
   projectId: string;
   /** 净化后的项目名 */
   name: string;
+  /** 原始项目/需求标题（中文），前端展示层用 */
+  title: string;
+  /** 英文物理目录名（proj_xxx），不含中文字符 */
+  dir: string;
   /** 项目绝对路径 */
   root: string;
   /** cpp | python | html | blank */
@@ -598,12 +602,15 @@ export interface PluginStreamEvent {
 
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
-  /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */
+  /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回英文物理目录名 */
   createAutoProject: (name: string, baseDir?: string) =>
-    invoke<{ root: string; name: string }>("create_auto_project", {
-      name,
-      baseDir: baseDir ?? null,
-    }),
+    invoke<{ root: string; name: string; projectId: string; title: string }>(
+      "create_auto_project",
+      {
+        name,
+        baseDir: baseDir ?? null,
+      },
+    ),
   /** RAE 规范项目创建：建 src/ + .wte/ 骨架，返回完整 ProjectMeta */
   createRaeProject: (projectName: string, rootDir?: string, template?: string) =>
     invoke<ProjectMeta>("create_rae_project", {
@@ -666,6 +673,9 @@ export const api = {
   /** 安装/更新插件（zip 包）；allowOverwrite 允许同名覆盖升级 */
   installPluginZip: (archivePath: string, allowOverwrite = true) =>
     invoke<PluginInfo>("install_plugin_zip", { archivePath, allowOverwrite }),
+  /** 从 URL 下载并安装/更新插件（http/https，复用 install_zip_to 防 Zip Slip）；fileName 可选（仅取扩展名） */
+  installPluginFromUrl: (url: string, fileName?: string) =>
+    invoke<PluginInfo>("install_plugin_from_url", { url, fileName: fileName ?? null }),
   /** 切换插件启用/禁用（契约状态机） */
   togglePlugin: (id: string, enable: boolean) =>
     invoke<void>("toggle_plugin", { id, enable }),

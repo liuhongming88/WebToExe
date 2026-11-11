@@ -55,6 +55,19 @@ export const usePluginStore = defineStore("plugin", {
         return errMsg(e);
       }
     },
+    // 2b. 从 URL 下载并安装插件（Gitee 直链等）；返回错误信息（成功为 null）
+    async installPluginFromUrl(url: string, fileName?: string): Promise<string | null> {
+      try {
+        const newPlugin = await api.installPluginFromUrl(url, fileName);
+        // 同名覆盖升级：替换旧条目，避免列表重复
+        const idx = this.plugins.findIndex((p) => p.id === newPlugin.id);
+        if (idx >= 0) this.plugins.splice(idx, 1, newPlugin);
+        else this.plugins.push(newPlugin);
+        return null;
+      } catch (e) {
+        return errMsg(e);
+      }
+    },
     // 3. 切换插件启用/禁用状态；返回错误信息（成功为 null）
     async togglePlugin(id: string, enable: boolean): Promise<string | null> {
       try {
