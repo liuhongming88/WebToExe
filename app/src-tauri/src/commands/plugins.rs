@@ -956,13 +956,18 @@ mod tests {
             );
             // 安装回执存在
             assert!(dir.join(".contract.json").is_file());
-            // 默认启用（toolchain-minimal 例外：有意默认禁用——示例插件，用户启用后才覆盖编译参数，
-            // 避免静默改变现有用户的默认编译行为）
-            if bp.id == "toolchain-minimal" {
-                assert!(!info.enabled, "{} 应默认禁用（示例插件）", bp.id);
-            } else {
-                assert!(info.enabled, "{} 应默认启用", bp.id);
-            }
+            // 内置插件的 enabled 必须与 manifest 声明一致（不用例外列表——例外列表会随
+            // 默认禁用插件增多而失去不变式约束力；manifest 写错或代码硬改 enabled 都会被抓住）
+            let declared: serde_json::Value = serde_json::from_str(bp.manifest).unwrap();
+            let declared_enabled = declared
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true); // manifest 缺省 enabled 视为 true
+            assert_eq!(
+                info.enabled, declared_enabled,
+                "{} 的 enabled 应与 manifest 声明一致",
+                bp.id
+            );
         }
 
         // 各类型覆盖断言

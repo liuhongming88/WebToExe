@@ -922,6 +922,17 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
 // 编译参数组装：toolchain 插件 > TOML 配置（本轮 TODO）> 硬编码
 // ---------------------------------------------------------------------------
 
+/// 宿主默认编译参数模板：插件**未覆盖**的字段沿用这些；档 3 硬编码回落也用它。
+const DEFAULT_ARGS: &[&str] = &[
+    "-std=c++17",
+    "-O2",
+    "-static",
+    "-static-libgcc",
+    "-static-libstdc++",
+    "-finput-charset=UTF-8",
+    "-fexec-charset=UTF-8",
+];
+
 /// 三档优先级组装编译参数：toolchain 插件 > TOML 配置（本轮 TODO）> 硬编码。
 fn assemble_compile_args(target: &str) -> Vec<String> {
     // 档 1：toolchain 插件声明（结构化，宿主组装命令行）
@@ -929,36 +940,44 @@ fn assemble_compile_args(target: &str) -> Vec<String> {
         return build_args_from_spec(spec);
     }
     // 档 2：TOML 配置本轮不实现，留作未来插第三档的位置。
-    // 档 3：硬编码回落（现状行为）。
-    vec![
-        "-std=c++17".into(),
-        "-O2".into(),
-        "-static".into(),
-        "-static-libgcc".into(),
-        "-static-libstdc++".into(),
-        "-finput-charset=UTF-8".into(),
-        "-fexec-charset=UTF-8".into(),
-    ]
+    // 档 3：硬编码回落（现状行为，即宿主默认模板）。
+    default_compile_args()
+}
+
+/// 宿主默认编译参数（档 3 硬编码回落；亦作为插件未覆盖字段的模板）。
+fn default_compile_args() -> Vec<String> {
+    DEFAULT_ARGS.iter().map(|s| s.to_string()).collect()
 }
 
 /// 从插件声明的结构化参数组装命令行（插件只声明意图，宿主拼参数）。
+///
+/// 缺省语义：**插件没说 = 保留宿主默认；插件说了 = 覆盖**。
+/// 从 `DEFAULT_ARGS` 模板出发、用 spec 覆盖对应字段——避免插件只改 `std` 时
+/// 丢掉 `-O2`/`-static`（那会产出动态链接 exe，换机缺 MinGW 运行时直接跑不起来）。
 fn build_args_from_spec(spec: crate::plugin_runtime::CompileArgsSpec) -> Vec<String> {
-    let mut a: Vec<String> = Vec::new();
+    let mut args = default_compile_args();
     if let Some(s) = spec.std {
-        a.push(format!("-std={s}"));
+        replace_or_push(&mut args, "-std=", format!("-std={s}"));
     }
     if let Some(o) = spec.opt_level {
-        a.push(format!("-{o}"));
+        replace_or_push(&mut args, "-O", format!("-{o}"));
     }
-    if spec.static_link.unwrap_or(false) {
-        a.extend(["-static", "-static-libgcc", "-static-libstdc++"].map(String::from));
+    // staticLink 必须**显式**声明 false 才去掉静态化（缺省 = 保留宿主默认静态，
+    // 与「enabled 缺省 = 保留」同一原则）；true 或未声明均保留默认。
+    if spec.static_link == Some(false) {
+        args.retain(|a| !a.starts_with("-static"));
     }
-    a.extend(spec.extra_args);
-    // 兜底：插件只给 optLevel 没给 std 时补 c++17，避免编出空/非法参数。
-    if !a.iter().any(|x| x.starts_with("-std=")) {
-        a.push("-std=c++17".into());
+    args.extend(spec.extra_args);
+    args
+}
+
+/// 若 `args` 已有以 `prefix` 开头的参数则原地替换，否则追加。
+fn replace_or_push(args: &mut Vec<String>, prefix: &str, value: String) {
+    if let Some(pos) = args.iter().position(|a| a.starts_with(prefix)) {
+        args[pos] = value;
+    } else {
+        args.push(value);
     }
-    a
 }
 
 // ---------------------------------------------------------------------------
@@ -1215,8 +1234,9 @@ mod tests {
         };
         let args = build_args_from_spec(spec);
         assert!(args.iter().any(|x| x == "-std=c++20"));
-        assert!(!args.iter().any(|x| x == "-O2"));
-        assert!(!args.iter().any(|x| x == "-static"));
+        // 插件没说 opt/static → 保留宿主默认（-O2 / -static 仍在）
+        assert!(args.iter().any(|x| x == "-O2"));
+        assert!(args.iter().any(|x| x == "-static"));
     }
 
     #[test]
@@ -1229,7 +1249,9 @@ mod tests {
         };
         let args = build_args_from_spec(spec);
         assert!(args.iter().any(|x| x == "-O1"));
-        // 只给 opt 没给 std → 兜底补 c++17，避免编出空参数
+        // 插件覆盖 opt → -O2 被替换，不再出现
+        assert!(!args.iter().any(|x| x == "-O2"));
+        // std 未声明 → 保留宿主默认 c++17
         assert!(args.iter().any(|x| x == "-std=c++17"));
     }
 
@@ -1254,8 +1276,48 @@ mod tests {
     fn build_args_empty_spec() {
         let spec = crate::plugin_runtime::CompileArgsSpec::default();
         let args = build_args_from_spec(spec);
-        // 全缺省 → 只补 c++17，不产出 -O / -static
-        assert_eq!(args, vec!["-std=c++17".to_string()]);
+        // 全缺省 → 完整宿主默认模板
+        assert_eq!(args, default_compile_args());
+    }
+
+    // —— review 补测：缺省语义「插件没说 = 保留宿主默认」——
+
+    #[test]
+    fn build_args_std_only_keeps_defaults() {
+        // 最常见的「我只想改标准」场景：其余默认参数必须全在
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: Some("c++20".into()),
+            opt_level: None,
+            static_link: None,
+            extra_args: vec![],
+        };
+        let args = build_args_from_spec(spec);
+        for keep in [
+            "-std=c++20",
+            "-O2",
+            "-static",
+            "-static-libgcc",
+            "-static-libstdc++",
+            "-finput-charset=UTF-8",
+            "-fexec-charset=UTF-8",
+        ] {
+            assert!(args.iter().any(|x| x == keep), "应保留默认参数 {keep}");
+        }
+    }
+
+    #[test]
+    fn build_args_static_false_removes_static() {
+        // 显式 staticLink:false → 去掉全部静态化参数，其余保留
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: None,
+            opt_level: None,
+            static_link: Some(false),
+            extra_args: vec![],
+        };
+        let args = build_args_from_spec(spec);
+        assert!(!args.iter().any(|x| x.starts_with("-static")), "staticLink:false 应移除全部 -static 参数");
+        assert!(args.iter().any(|x| x == "-std=c++17"));
+        assert!(args.iter().any(|x| x == "-O2"));
     }
 
     // —— Toolchain 插件 RPC + 真实编译（依赖 node + g++，本机可用才跑） ——

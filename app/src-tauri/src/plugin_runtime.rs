@@ -989,6 +989,13 @@ pub struct CompileArgsSpec {
 /// 查询编译参数的短超时：2s 不响应即回落，不让编译等插件卡死。
 const TOOLCHAIN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// 查询失败后的冷却时长：插件故障时 30s 内不再查询、直接回落硬编码，
+/// 避免每次编译都等 2s 超时（用户每编一次多等 2s）。
+const TOOLCHAIN_QUERY_COOLDOWN_DURATION: Duration = Duration::from_secs(30);
+
+/// 上次 toolchain 查询失败的时间（冷却状态；有插件但调用失败时记录）。
+static TOOLCHAIN_QUERY_COOLDOWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
 /// 查询已启用的 toolchain 插件（`type=toolchain` 且 methods 含 `getCompileArgs`）。
 ///
 /// 失败降级不报错：插件缺失/禁用/超时/畸形返回一律 `warn` 后返回 None，
@@ -999,6 +1006,15 @@ pub fn query_toolchain_compile_args(target: &str) -> Option<CompileArgsSpec> {
 
 /// 可注入插件目录的版本（生产走公开版；单元测试传临时目录以隔离 %APPDATA%）。
 pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<CompileArgsSpec> {
+    // 冷却：上次查询失败（有插件但调用失败）后 30s 内直接回落，不反复等超时。
+    {
+        let cooldown = TOOLCHAIN_QUERY_COOLDOWN.get_or_init(|| Mutex::new(None));
+        if let Some(last) = *cooldown.lock().unwrap() {
+            if last.elapsed() < TOOLCHAIN_QUERY_COOLDOWN_DURATION {
+                return None;
+            }
+        }
+    }
     let plugins = crate::commands::plugins::scan_plugins(base);
     let candidates: Vec<_> = plugins
         .iter()
@@ -1057,6 +1073,12 @@ pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<Comp
             }
         }
     }
+    // 有 toolchain 插件但全部失败 → 记录冷却时间，避免后续编译反复等超时。
+    let mut cooldown = TOOLCHAIN_QUERY_COOLDOWN
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap();
+    *cooldown = Some(Instant::now());
     None
 }
 
