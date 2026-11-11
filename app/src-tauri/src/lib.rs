@@ -171,6 +171,8 @@ pub fn run() {
             commands::orchestrator::execute_agent_action,
             commands::plugins::get_plugins,
             commands::plugins::install_plugin_zip,
+            commands::plugins::install_plugin_from_url,
+            commands::plugins::auto_discover_gateway,
             commands::plugins::toggle_plugin,
             commands::plugins::call_plugin_method,
             commands::plugins::uninstall_plugin,

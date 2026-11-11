@@ -634,6 +634,155 @@ pub async fn install_plugin_zip(archive_path: String) -> Result<PluginInfo, AppE
     install_zip_to(&plugins_dir(), Path::new(&archive_path))
 }
 
+/// install_plugin_from_url(url, fileName?) -> PluginInfo
+///
+/// 从远程 URL 下载插件 zip（仅 http/https），写入临时文件后复用 `install_zip_to`
+/// 解压安装（含防 Zip Slip / plugin.json 校验），安装完成无论成败都清理临时文件。
+#[tauri::command]
+pub async fn install_plugin_from_url(
+    url: String,
+    file_name: Option<String>,
+) -> Result<PluginInfo, AppError> {
+    // 1) 校验 URL：仅允许 http/https
+    let parsed = reqwest::Url::parse(&url)
+        .map_err(|e| AppError::new("PLUGIN_INVALID", format!("插件 URL 非法：{e}")))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        s => {
+            return Err(AppError::new(
+                "PLUGIN_INVALID",
+                format!("插件 URL 仅支持 http/https，实际为 {s}"),
+            ))
+        }
+    }
+
+    // 2) 下载（60s 超时，防止挂死）
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| AppError::new("PLUGIN_IO", format!("初始化 HTTP 客户端失败：{e}")))?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| AppError::new("PLUGIN_IO", format!("下载插件失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::new(
+            "PLUGIN_IO",
+            format!("下载插件失败：HTTP {}", resp.status()),
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::new("PLUGIN_IO", format!("读取插件响应失败：{e}")))?;
+
+    // 3) 写入临时文件（fileName 仅用于取扩展名，实际用 uuid 唯一命名防冲突）
+    let ext = file_name
+        .as_deref()
+        .and_then(|n| Path::new(n).extension().and_then(|e| e.to_str()))
+        .filter(|s| s.eq_ignore_ascii_case("zip"))
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "zip".to_string());
+    let tmp_path = std::env::temp_dir()
+        .join(format!("webtowex-plugin-{}.{}", uuid::Uuid::new_v4(), ext));
+    if let Err(e) = std::fs::write(&tmp_path, &bytes) {
+        return Err(AppError::new(
+            "PLUGIN_IO",
+            format!("写入临时插件包失败：{e}"),
+        ));
+    }
+
+    // 4) 解压安装 + 5) 清理临时文件（无论成败都不留垃圾）
+    let result = install_zip_to(&plugins_dir(), &tmp_path);
+    let _ = std::fs::remove_file(&tmp_path);
+    result
+}
+
+// ---------------------------------------------------------------------------
+// 网关自动发现（一键连接本地免 Key 网关）
+// ---------------------------------------------------------------------------
+
+/// 本地网关探测结果：端口、token 与 OpenAI 兼容基址（`/v1`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct GatewayInfo {
+    pub port: u16,
+    pub token: String,
+    pub base_url: String,
+}
+
+/// gateway.json 路径：`%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`。
+fn gateway_config_path() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("WebToExe-Gateway").join("gateway.json"))
+}
+
+/// 读取 gateway.json 的 `port` 与 `token`（token 可空，缺失返回 None）。
+fn read_gateway_config() -> Option<(u16, String)> {
+    let raw = std::fs::read_to_string(gateway_config_path()?).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let port = v.get("port")?.as_u64()?;
+    if port == 0 || port > u16::MAX as u64 {
+        return None;
+    }
+    let token = v
+        .get("token")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some((port as u16, token))
+}
+
+/// 探测单个端口：GET /health，500ms 超时，2xx 即认为网关在线。
+async fn probe_gateway_port(port: u16) -> bool {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(500))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let url = format!("http://127.0.0.1:{port}/health");
+    match client.get(&url).send().await {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+/// 组装 GatewayInfo：base_url 统一带 `/v1`（对齐 brain.rs DEFAULT_BASE_URL 与前端约定）。
+fn gateway_info(port: u16, token: String) -> GatewayInfo {
+    GatewayInfo {
+        port,
+        token,
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+    }
+}
+
+/// auto_discover_gateway() -> GatewayInfo
+///
+/// 自动发现本地免 Key 网关，客户端不硬编码端口：
+/// 1. 读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json` 的 port/token，探测该端口 /health；
+/// 2. 失败或 json 缺失则盲扫 `[8787, 8788, 8789, 8790, 8791]`，逐端口探测；
+/// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
+#[tauri::command]
+pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
+    // 1) gateway.json 优先
+    if let Some((port, token)) = read_gateway_config() {
+        if probe_gateway_port(port).await {
+            return Ok(gateway_info(port, token));
+        }
+    }
+    // 2) 盲扫固定端口段（json 缺失或端口探测失败都走这里）
+    for port in [8787u16, 8788, 8789, 8790, 8791] {
+        if probe_gateway_port(port).await {
+            // token 仍尝试从 json 读取（存在则用，否则留空）
+            let token = read_gateway_config().map(|(_, t)| t).unwrap_or_default();
+            return Ok(gateway_info(port, token));
+        }
+    }
+    // 3) 未找到
+    Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
+}
+
 /// toggle_plugin(id, enabled) -> PluginInfo
 #[tauri::command]
 pub fn toggle_plugin(id: String, enabled: bool) -> Result<PluginInfo, AppError> {
