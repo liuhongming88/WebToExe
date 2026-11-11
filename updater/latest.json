@@ -1,11 +1,11 @@
 {
-  "version": "6.0.0",
-  "notes": "WebToExe v6.0.0 发布！新增万物皆可插件、主脑自驱动循环。",
-  "pub_date": "2026-11-10T22:59:31Z",
+  "version": "6.1.0",
+  "notes": "WebToExe v6.1.0 发布！新增 provider-dsh-free 官方免费大模型插件（一键接入 DSH 免 Key 网关，30 款免费模型：硅基流动/智谱/免凭证池）、中文映射英文目录（proj_xxx 纯英文物理目录）、弹窗层级根治（setOverlay 隐藏原生 Webview）。",
+  "pub_date": "2026-11-11T15:58:59Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQStGbFhDZzUwTlhPUkFBek5acEdoR0sybnB6ZnAxRjUyMjRsekNXdWdHM05CSktzTEVaQnpZL2lNWXNwTnU1bHg4ZWI4MEwwc1dKUTN3OFRTN2lCVkE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MzUxNTcxCWZpbGU6V2ViVG9FeGVfNi4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMC4wCmtKOXdqS2ZpcWZKSkN5QjBEalkwQVdhR2daT2l5Wm42UGkwcU5STDJwUk92QVVMNmNDQ0NiMjBPUVZScVorcGFZWE15RC9DWjNYVXJ5MU1oN25XeEFnPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.0.0/WebToExe_6.0.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTA0M09rYnZOMHRITjZVM2pITm1xSzNXQXVQTGlFQWMwc0ZNbWlibW4zT0d5VGUxUXdCRCsybGhZYk13RmdJTC92MnVLNlFIMmxJY3BRU0ZwVWlNa3dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NDEyODYzCWZpbGU6V2ViVG9FeGVfNi4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMS4wCkdMTjVxVUdwMy9DQ0xvMnpscEM3dDh4NUpDT0RHUmo5Um5Tand1ZmF6ejNudWNHWUJhTENjWVBUMVlWS2k2T3k1TWxjNW03VzR0Yk1CcnZmTG1xbURnPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.1.0/WebToExe_6.1.0_x64-setup.exe"
     }
   }
 }
