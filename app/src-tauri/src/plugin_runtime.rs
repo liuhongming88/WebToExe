@@ -22,11 +22,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
@@ -40,11 +40,38 @@ pub const DEFAULT_HANDSHAKE: Duration = Duration::from_secs(5);
 pub const DEFAULT_INCREMENT: Duration = Duration::from_secs(30);
 /// 单次调用总时长上限（契约 §4.6：超过上限 → PLUGIN_RPC_TIMEOUT）。
 pub const DEFAULT_TOTAL: Duration = Duration::from_secs(600);
+/// 插件沙盒看门狗：单次方法调用硬超时（请求：>30s → kill + PLUGIN_RESOURCE_EXCEEDED）。
+pub const DEFAULT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(30);
+/// 插件沙盒看门狗：子进程内存硬上限（请求：>200MB → kill + PLUGIN_RESOURCE_EXCEEDED）。
+pub const DEFAULT_MEMORY_LIMIT_BYTES: u64 = 200 * 1024 * 1024;
+/// 看门狗轮询间隔（检测时长/内存的节拍）。
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// stderr 收集上限（只作为错误信息，不参与协议）。
 const MAX_STDERR: usize = 64 * 1024;
 /// Windows 下隐藏子进程控制台窗口（不弹黑框）。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 看门狗配置（默认值面向生产；测试注入短超时以便快速验证）。
+#[derive(Debug, Clone, Copy)]
+pub struct WatchdogConfig {
+    /// 单次方法调用硬超时（默认 30s）。
+    pub timeout: Duration,
+    /// 子进程工作集内存上限（默认 200MB）。
+    pub memory_limit_bytes: u64,
+    /// 检测轮询间隔（默认 100ms）。
+    pub poll_interval: Duration,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_WATCHDOG_TIMEOUT,
+            memory_limit_bytes: DEFAULT_MEMORY_LIMIT_BYTES,
+            poll_interval: DEFAULT_POLL_INTERVAL,
+        }
+    }
+}
 
 /// 时序配置（默认值面向生产；测试注入短超时以便快速验证）。
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +79,8 @@ pub struct RpcTimings {
     pub handshake: Duration,
     pub increment: Duration,
     pub total: Duration,
+    /// 插件沙盒看门狗（超时 / 内存熔断）。
+    pub watchdog: WatchdogConfig,
 }
 
 impl Default for RpcTimings {
@@ -60,6 +89,7 @@ impl Default for RpcTimings {
             handshake: DEFAULT_HANDSHAKE,
             increment: DEFAULT_INCREMENT,
             total: DEFAULT_TOTAL,
+            watchdog: WatchdogConfig::default(),
         }
     }
 }
@@ -281,7 +311,7 @@ pub fn parse_rpc_frame(line: &str) -> RpcFrame {
 }
 
 /// JSON-RPC 错误码 → PLUGIN_* 错误码（契约 §3.5）。
-pub fn map_rpc_error(code: i32, message: &str) -> String {
+pub fn map_rpc_error(code: i32, _message: &str) -> String {
     match code {
         -32601 => "PLUGIN_RPC_METHOD_NOT_FOUND".to_string(),
         -32600 | -32700 | -32602 => "PLUGIN_RPC_PARSE".to_string(),
@@ -423,6 +453,153 @@ fn emit_stream(app: Option<&dyn PluginEventSink>, ev: &str, plugin_id: &str, id:
         obj.insert("ts".into(), json!(now_ms()));
         a.emit_event(ev, Value::Object(obj));
     }
+}
+
+// ---------------------------------------------------------------------------
+// 插件沙盒看门狗：超时 30s → kill + PLUGIN_RPC_TIMEOUT；内存 200MB → kill + PLUGIN_RESOURCE_EXCEEDED
+// ---------------------------------------------------------------------------
+
+/// 看门狗触发原因（决定错误详情文案）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchdogCause {
+    /// 方法调用超过 timeout（默认 30s）。
+    Timeout { limit_secs: u64 },
+    /// 子进程内存超过 memory_limit_bytes（默认 200MB）。
+    MemoryExceeded { bytes: u64 },
+}
+
+impl WatchdogCause {
+    /// 归一化为 AppError（契约 §沙盒熔断）：
+    ///   - `Timeout`（30s 硬超时，插件未按时响应）→ `PLUGIN_RPC_TIMEOUT`；
+    ///   - `MemoryExceeded`（200MB 内存熔断，资源失控）→ `PLUGIN_RESOURCE_EXCEEDED`。
+    pub fn to_error(&self, method: &str) -> AppError {
+        match self {
+            WatchdogCause::Timeout { limit_secs } => AppError::new(
+                "PLUGIN_RPC_TIMEOUT",
+                format!(
+                    "插件方法 {method} 执行超过 {limit_secs}s 看门狗时限，已终止（防资源失控）"
+                ),
+            ),
+            WatchdogCause::MemoryExceeded { bytes } => AppError::new(
+                "PLUGIN_RESOURCE_EXCEEDED",
+                format!(
+                    "插件方法 {method} 内存超限（{:.1} MB > 上限），已终止（防内存熔断）",
+                    *bytes as f64 / (1024.0 * 1024.0)
+                ),
+            ),
+        }
+    }
+}
+
+/// 看门狗事件（经 channel 通知主线程；主线程收到即 kill）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchdogEvent {
+    /// 触发熔断。
+    Tripped(WatchdogCause),
+    /// 被监控进程已退出（看门狗提前结束，避免继续空转）。
+    Exited,
+}
+
+/// 读取子进程当前工作集内存（字节）。
+///
+/// 跨平台：
+///   - Windows：`OpenProcess` + `GetProcessMemoryInfo`（WorkingSetSize）；
+///   - Linux：`/proc/<pid>/status` 的 `VmRSS`；
+///   - 其它平台：返回 None（保守不熔断，仅超时看门狗生效）。
+#[cfg(windows)]
+fn process_memory_bytes(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let ok = GetProcessMemoryInfo(
+            handle,
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        );
+        CloseHandle(handle);
+        if ok != 0 {
+            Some(pmc.WorkingSetSize as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_memory_bytes(pid: u32) -> Option<u64> {
+    // Linux：/proc/<pid>/status → VmRSS: <kB>
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: u64 = rest
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse()
+                .ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "macos", all(not(unix), not(windows))))]
+fn process_memory_bytes(_pid: u32) -> Option<u64> {
+    // macOS / wasm / 其它：暂不采样内存（保守不熔断，仅超时看门狗生效）。
+    None
+}
+
+/// 启动看门狗线程：每 `poll_interval` 检查一次时长/内存，超限即发 `Tripped`。
+///
+/// 线程只做**检测**并通过 channel 通知主线程，由主线程执行 `child.kill()` ——
+/// 避免跨线程共享 `Child` 的所有权竞态。退出机制：
+///   - 触发熔断 → send `Tripped` 后结束；
+///   - 主线程收尾 `drop(tx)` → 下一次 `send` 失败 → 结束（≤ 1 个 poll_interval 延迟）；
+///   - 超时兜底（进程无法采样内存时，仅超时熔断生效）。
+fn start_watchdog(
+    pid: u32,
+    config: WatchdogConfig,
+    tx: mpsc::Sender<WatchdogEvent>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        loop {
+            // 1) 时长超限
+            if start.elapsed() >= config.timeout {
+                let _ = tx.send(WatchdogEvent::Tripped(WatchdogCause::Timeout {
+                    limit_secs: config.timeout.as_secs(),
+                }));
+                return;
+            }
+            // 2) 内存超限（采样失败视为未超限，仅超时兜底）
+            if let Some(bytes) = process_memory_bytes(pid) {
+                if bytes > config.memory_limit_bytes {
+                    let _ = tx.send(WatchdogEvent::Tripped(WatchdogCause::MemoryExceeded {
+                        bytes,
+                    }));
+                    return;
+                }
+            }
+            // 3) 主线程已收尾（drop tx）→ send 失败 → 退出
+            if tx
+                .send(WatchdogEvent::Exited)
+                .is_err()
+            {
+                return;
+            }
+            std::thread::sleep(config.poll_interval);
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -642,12 +819,32 @@ pub fn call_plugin_method_impl(
         .clone()
         .unwrap_or_else(|| "plugin://stream".to_string());
 
+    // —— 插件沙盒看门狗：超时 30s / 内存 200MB → kill + PLUGIN_RESOURCE_EXCEEDED ——
+    // 看门狗线程只做检测（时长/内存），通过 channel 通知本线程执行 kill，
+    // 避免跨线程共享 Child 所有权。主线程收尾 drop(tx) 后看门狗自动退出。
+    let wd_cfg = timings.watchdog;
+    let (wd_tx, wd_rx) = mpsc::channel::<WatchdogEvent>();
+    let wd_handle = start_watchdog(child.id(), wd_cfg, wd_tx.clone());
+    // 检测节拍：取看门狗轮询间隔与增量间隔的较小者，保证既不漏熔断也不漏增量超时。
+    let poll = wd_cfg.poll_interval.min(timings.increment);
+
     let start = Instant::now();
+    let mut last_frame_at = Instant::now();
     let mut last_result: Option<Value> = None;
     let mut last_error: Option<PluginRpcError> = None;
 
     loop {
-        // 总时长上限
+        // A) 看门狗熔断（最先检查：即使 stdout 阻塞也要先处理资源超限）
+        if let Ok(ev) = wd_rx.try_recv() {
+            if let WatchdogEvent::Tripped(cause) = ev {
+                let _ = child.kill();
+                let _ = child.wait();
+                emit_status(app, &params.plugin_id, "crashed", Some("资源超限".into()));
+                return Err(cause.to_error(&params.method));
+            }
+            // Exited：进程已退出，继续循环由 Disconnected 分支接管
+        }
+        // B) 总时长上限
         if start.elapsed() > timings.total {
             let _ = child.kill();
             let _ = child.wait();
@@ -657,47 +854,63 @@ pub fn call_plugin_method_impl(
                 format!("插件 {} 调用超时（总时长 > {:?}）", params.method, timings.total),
             ));
         }
-        match rx.recv_timeout(timings.increment) {
-            Ok(Ok(line)) => match parse_rpc_frame(&line) {
-                RpcFrame::Delta { delta, .. } => {
-                    emit_stream(
-                        app,
-                        &stream_ev,
-                        &params.plugin_id,
-                        req_id,
-                        json!({ "delta": delta }),
-                    );
+        // C) 增量帧间隔上限
+        if last_frame_at.elapsed() > timings.increment {
+            let _ = child.kill();
+            let _ = child.wait();
+            emit_status(app, &params.plugin_id, "crashed", Some("增量间隔超时".into()));
+            return Err(AppError::new(
+                "PLUGIN_RPC_TIMEOUT",
+                format!(
+                    "插件 {} 增量间隔 > {:?}，已终止",
+                    params.method, timings.increment
+                ),
+            ));
+        }
+        match rx.recv_timeout(poll) {
+            Ok(Ok(line)) => {
+                last_frame_at = Instant::now();
+                match parse_rpc_frame(&line) {
+                    RpcFrame::Delta { delta, .. } => {
+                        emit_stream(
+                            app,
+                            &stream_ev,
+                            &params.plugin_id,
+                            req_id,
+                            json!({ "delta": delta }),
+                        );
+                    }
+                    RpcFrame::Done { result, .. } => {
+                        emit_stream(
+                            app,
+                            &stream_ev,
+                            &params.plugin_id,
+                            req_id,
+                            json!({ "done": true, "result": result }),
+                        );
+                        last_result = result;
+                        break;
+                    }
+                    RpcFrame::Result { result, .. } => {
+                        last_result = Some(result);
+                        break;
+                    }
+                    RpcFrame::Error {
+                        code, message, data, ..
+                    } => {
+                        last_error = Some(PluginRpcError {
+                            code: map_rpc_error(code, &message),
+                            message,
+                            detail: data.map(|d| d.to_string()),
+                        });
+                        break;
+                    }
+                    RpcFrame::Malformed(_) => {
+                        // 畸形帧跳过，继续等待有效帧
+                        continue;
+                    }
                 }
-                RpcFrame::Done { result, .. } => {
-                    emit_stream(
-                        app,
-                        &stream_ev,
-                        &params.plugin_id,
-                        req_id,
-                        json!({ "done": true, "result": result }),
-                    );
-                    last_result = result;
-                    break;
-                }
-                RpcFrame::Result { result, .. } => {
-                    last_result = Some(result);
-                    break;
-                }
-                RpcFrame::Error {
-                    code, message, data, ..
-                } => {
-                    last_error = Some(PluginRpcError {
-                        code: map_rpc_error(code, &message),
-                        message,
-                        detail: data.map(|d| d.to_string()),
-                    });
-                    break;
-                }
-                RpcFrame::Malformed(_) => {
-                    // 畸形帧跳过，继续等待有效帧
-                    continue;
-                }
-            },
+            }
             Ok(Err(e)) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -708,16 +921,8 @@ pub fn call_plugin_method_impl(
                 ));
             }
             Err(RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                emit_status(app, &params.plugin_id, "crashed", Some("增量间隔超时".into()));
-                return Err(AppError::new(
-                    "PLUGIN_RPC_TIMEOUT",
-                    format!(
-                        "插件 {} 增量间隔 > {:?}，已终止",
-                        params.method, timings.increment
-                    ),
-                ));
+                // 无新帧：回到循环顶部检查看门狗 / 总时长 / 增量间隔
+                continue;
             }
             Err(RecvTimeoutError::Disconnected) => {
                 // stdout EOF 且未回终态 → 进程崩溃 / 提前退出
@@ -732,9 +937,12 @@ pub fn call_plugin_method_impl(
         }
     }
 
-    // 6. 收尾：kill 进程、join 读/stderr 线程
+    // 6. 收尾：kill 进程、停看门狗、join 读/stderr 线程
     let _ = child.kill();
     let _ = child.wait();
+    // 停看门狗：drop 发送端 → 看门狗下一次 send 失败退出（≤ 1 个 poll_interval）。
+    drop(wd_tx);
+    let _ = wd_handle.join();
     let _ = stdout_join.join();
     let stderr = stderr_join.join().unwrap_or_default();
 
@@ -766,6 +974,7 @@ pub fn call_plugin_method_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// 捕获型事件总线（UI 冒烟）：记录 (event, payload)，验证流式事件真实到达。
     struct CaptureSink {
@@ -985,6 +1194,11 @@ rl.on('line', (line) => {
                 handshake: Duration::from_secs(2),
                 increment: Duration::from_millis(800),
                 total: Duration::from_secs(5),
+                watchdog: WatchdogConfig {
+                    timeout: Duration::from_secs(5),
+                    memory_limit_bytes: 200 * 1024 * 1024,
+                    poll_interval: Duration::from_millis(50),
+                },
             },
         )
     }
@@ -1094,6 +1308,170 @@ rl.on('line', (line) => {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // ---- 看门狗：超时 → PLUGIN_RPC_TIMEOUT；内存熔断 → PLUGIN_RESOURCE_EXCEEDED ----
+
+    #[test]
+    fn watchdog_timeout_cause_maps_to_rpc_timeout() {
+        let e = WatchdogCause::Timeout { limit_secs: 30 }.to_error("listModels");
+        assert_eq!(e.code, "PLUGIN_RPC_TIMEOUT", "超时熔断错误码");
+        assert!(
+            e.message.contains("listModels") && e.message.contains("30"),
+            "错误详情应含方法名与时限，得到：{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn watchdog_memory_cause_maps_to_exceeded() {
+        let e = WatchdogCause::MemoryExceeded { bytes: 250 * 1024 * 1024 }.to_error("chat");
+        assert_eq!(e.code, "PLUGIN_RESOURCE_EXCEEDED", "内存熔断错误码");
+        assert!(
+            e.message.contains("250.0 MB"),
+            "错误详情应含实测内存，得到：{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn watchdog_defaults_are_30s_and_200mb() {
+        let wd = WatchdogConfig::default();
+        assert_eq!(wd.timeout, Duration::from_secs(30));
+        assert_eq!(wd.memory_limit_bytes, 200 * 1024 * 1024);
+    }
+
+    #[test]
+    fn rpc_watchdog_timeout_kills_process() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let dir = write_fake_plugin("wdhang");
+        let p = CallPluginParams {
+            plugin_id: "fake-wdhang".into(),
+            method: "hang".into(),
+            params: json!({}),
+            id: Some(9105),
+            stream_event: None,
+        };
+        // 看门狗 1s 超时 < 增量 5s / 总时长 10s → 看门狗应先熔断
+        let e = call_plugin_method_impl(
+            &p,
+            &dir,
+            None,
+            RpcTimings {
+                handshake: Duration::from_secs(2),
+                increment: Duration::from_secs(5),
+                total: Duration::from_secs(10),
+                watchdog: WatchdogConfig {
+                    timeout: Duration::from_secs(1),
+                    memory_limit_bytes: 200 * 1024 * 1024,
+                    poll_interval: Duration::from_millis(50),
+                },
+            },
+        )
+        .expect_err("看门狗应先于增量超时熔断");
+        assert_eq!(
+            e.code, "PLUGIN_RPC_TIMEOUT",
+            "看门狗超时熔断应为 RPC 超时，得到：{} {}",
+            e.code, e.message
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 超时熔断后绝不再发 done 终态事件（契约 §4.6 红线）。
+    /// 用一个「先吐一个 delta、随后永久挂起」的插件：流式已激活，看门狗 kill 后
+    /// 必须只回 PLUGIN_RPC_TIMEOUT，且 `plugin://stream` 上不得出现 `done:true` 终态帧。
+    #[test]
+    fn watchdog_timeout_emits_no_done_terminal() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        // 内联插件：handshake + hang（先发 delta，再永久挂起）
+        let dir = std::env::temp_dir().join(format!(
+            "wte-rpc-wdnodone-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "id": "fake-wdnodone",
+            "name": "挂起后无终态 Provider",
+            "version": "1.0.0",
+            "type": "provider",
+            "entry": "index.mjs",
+            "runtime": "node",
+            "enabled": true,
+            "methods": ["handshake", "hang"],
+        });
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let script = r#"
+import readline from 'readline';
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+rl.on('line', (line) => {
+  let msg; try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === 'handshake') {
+    send({ jsonrpc:'2.0', id: msg.id, result:{ contractVersion:'0.1.0', runtime:'node', methods:['handshake','hang'] } });
+  } else if (msg.method === 'hang') {
+    // 先吐一个增量（证明流式已激活），随后永久挂起、绝不回 done
+    send({ jsonrpc:'2.0', id: msg.id, method:'hang', params:{ delta:'开始挂起' } });
+  }
+});
+setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
+"#;
+        std::fs::write(dir.join("index.mjs"), script).unwrap();
+
+        let sink = CaptureSink::new();
+        let p = CallPluginParams {
+            plugin_id: "fake-wdnodone".into(),
+            method: "hang".into(),
+            params: json!({}),
+            id: Some(9107),
+            stream_event: Some("plugin://stream".into()),
+        };
+        // 看门狗 1s 超时 < 增量 5s / 总时长 10s → 看门狗先熔断
+        let e = call_plugin_method_impl(
+            &p,
+            &dir,
+            Some(&sink),
+            RpcTimings {
+                handshake: Duration::from_secs(2),
+                increment: Duration::from_secs(5),
+                total: Duration::from_secs(10),
+                watchdog: WatchdogConfig {
+                    timeout: Duration::from_secs(1),
+                    memory_limit_bytes: 200 * 1024 * 1024,
+                    poll_interval: Duration::from_millis(50),
+                },
+            },
+        )
+        .expect_err("看门狗应熔断");
+        assert_eq!(e.code, "PLUGIN_RPC_TIMEOUT", "超时熔断应为 RPC 超时");
+        // 流式确实激活过（delta 已发出），证明挂起发生在流中
+        let deltas = sink.stream_deltas("fake-wdnodone");
+        assert!(
+            deltas.iter().any(|d| d.contains("开始挂起")),
+            "应已发出增量帧，得到：{deltas:?}"
+        );
+        // 红线：kill 后绝不再发 done 终态事件
+        assert!(
+            !sink.stream_done("fake-wdnodone"),
+            "超时熔断后不得发射 done 终态事件，全部事件：{:?}",
+            sink.all()
+        );
+        // 状态机应走到 crashed（kill 路径）
+        assert!(
+            sink.statuses("fake-wdnodone").contains(&"crashed".to_string()),
+            "kill 后状态应为 crashed，得到：{:?}",
+            sink.statuses("fake-wdnodone")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn rpc_disabled_plugin_rejected() {
         let dir = write_fake_plugin("disabled");
@@ -1161,6 +1539,11 @@ rl.on('line', (line) => {
                 handshake: Duration::from_secs(2),
                 increment: Duration::from_millis(800),
                 total: Duration::from_secs(5),
+                watchdog: WatchdogConfig {
+                    timeout: Duration::from_secs(5),
+                    memory_limit_bytes: 200 * 1024 * 1024,
+                    poll_interval: Duration::from_millis(50),
+                },
             },
         )
         .expect("流式调用应成功");
@@ -1232,6 +1615,11 @@ rl.on('line', (line) => {
                 handshake: Duration::from_secs(2),
                 increment: Duration::from_millis(800),
                 total: Duration::from_secs(5),
+                watchdog: WatchdogConfig {
+                    timeout: Duration::from_secs(5),
+                    memory_limit_bytes: 200 * 1024 * 1024,
+                    poll_interval: Duration::from_millis(50),
+                },
             },
         )
         .expect("非流式调用应成功");

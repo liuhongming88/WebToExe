@@ -2995,6 +2995,9 @@ fn looks_like_main(path: &str) -> bool {
 
 /// 单次注入 AI 的历史源码上限：超过后按文件顺序截断，避免提示词无限膨胀
 const MAX_CONTEXT_BYTES: usize = 512 * 1024;
+/// 单文件读取硬上限（大文件防爆）：单个文件超过此值强制截断 + 警告，
+/// 防止超大文件（>2MB）被整体读入内存导致前端内存溢出。
+const MAX_FILE_READ_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONTEXT_FILES: usize = 32;
 /// history.json 最多保留的快照数量
 const HISTORY_MAX_ENTRIES: usize = 20;
@@ -3015,6 +3018,25 @@ pub struct SourceBundle {
     pub total_bytes: usize,
     /// 源码总量超过上限，已按文件顺序截断
     pub truncated: bool,
+    /// 截断/防爆警告（如「文件 X 超过 2MB 已截断」），供前端展示与排查
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// 按字节上限截断字符串（UTF-8 边界安全），返回（截断后内容，是否发生截断）。
+///
+/// 大文件防爆的核心纯函数：`code.len() > max_bytes` 时在不超过 `max_bytes` 的
+/// 最大字符边界截断，绝不破坏多字节 UTF-8 字符；未超限原样返回。
+fn truncate_code(code: &str, max_bytes: usize) -> (String, bool) {
+    if code.len() <= max_bytes {
+        return (code.to_string(), false);
+    }
+    let cut = code
+        .char_indices()
+        .find(|(i, _)| *i >= max_bytes)
+        .map(|(i, _)| i)
+        .unwrap_or(code.len());
+    (code[..cut].to_string(), true)
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -3142,9 +3164,10 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// read_project_sources({ root }) -> { files, totalBytes, truncated }
+/// read_project_sources({ root }) -> { files, totalBytes, truncated, warnings }
 ///
 /// 供 agent.ts 在每次发送需求前读取项目历史代码，包装进「系统指令 + 旧代码 + 新需求」。
+/// 大文件防爆：单文件 >2MB 强制截断（warnings 记录），跨文件仍受 512KB 累计预算。
 #[tauri::command]
 pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError> {
     let root = security::validate_project_root(&root)?;
@@ -3152,23 +3175,29 @@ pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError
     let mut files: Vec<SourceFile> = Vec::new();
     let mut total = 0usize;
     let mut truncated = false;
+    let mut warnings: Vec<String> = Vec::new();
     for mut f in all {
         if files.len() >= MAX_CONTEXT_FILES {
             truncated = true;
             break;
         }
-        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
-        if f.code.len() > remain {
-            // 按字符边界截断，避免破坏 UTF-8
-            let cut = f
-                .code
-                .char_indices()
-                .find(|(i, _)| *i >= remain)
-                .map(|(i, _)| i)
-                .unwrap_or(f.code.len());
-            f.code.truncate(cut);
+        // 1) 单文件 2MB 硬上限（大文件防爆：防止超大文件整体读入内存撑爆前端）
+        if f.code.len() > MAX_FILE_READ_BYTES {
+            let (c, _t) = truncate_code(&f.code, MAX_FILE_READ_BYTES);
+            f.code = c;
             f.bytes = f.code.len();
             truncated = true;
+            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", f.path));
+            log::warn!("read_project_sources 单文件超 2MB 截断: {}", f.path);
+        }
+        // 2) 跨文件累计预算（Prompt 膨胀防线）
+        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
+        if f.code.len() > remain {
+            let (c, _t) = truncate_code(&f.code, remain);
+            f.code = c;
+            f.bytes = f.code.len();
+            truncated = true;
+            warnings.push(format!("文件 {} 超过上下文预算，已截断", f.path));
         }
         total += f.bytes;
         files.push(f);
@@ -3180,6 +3209,7 @@ pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError
         files,
         total_bytes: total,
         truncated,
+        warnings,
     })
 }
 
@@ -3271,9 +3301,10 @@ pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     Ok(AnalyzeResult { files, total_bytes })
 }
 
-/// read_project_files({ root, paths }) -> { files, totalBytes, truncated }
+/// read_project_files({ root, paths }) -> { files, totalBytes, truncated, warnings }
 ///
 /// Project RAG 第二步：只读取主脑点名要修改的文件，避免全量塞入 Prompt。
+/// 大文件防爆：单文件 >2MB 强制截断（warnings 记录），跨文件仍受 512KB 累计预算。
 #[tauri::command]
 pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<SourceBundle, AppError> {
     let root = security::validate_project_root(&root)?;
@@ -3286,22 +3317,29 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
     let mut files: Vec<SourceFile> = Vec::new();
     let mut total = 0usize;
     let mut truncated = false;
+    let mut warnings: Vec<String> = Vec::new();
     for mut f in all.into_iter().filter(|f| wanted.contains(&f.path)) {
         if files.len() >= MAX_CONTEXT_FILES {
             truncated = true;
             break;
         }
-        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
-        if f.code.len() > remain {
-            let cut = f
-                .code
-                .char_indices()
-                .find(|(i, _)| *i >= remain)
-                .map(|(i, _)| i)
-                .unwrap_or(f.code.len());
-            f.code.truncate(cut);
+        // 1) 单文件 2MB 硬上限（大文件防爆：防止超大文件整体读入内存撑爆前端）
+        if f.code.len() > MAX_FILE_READ_BYTES {
+            let (c, _t) = truncate_code(&f.code, MAX_FILE_READ_BYTES);
+            f.code = c;
             f.bytes = f.code.len();
             truncated = true;
+            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", f.path));
+            log::warn!("read_project_files 单文件超 2MB 截断: {}", f.path);
+        }
+        // 2) 跨文件累计预算（Prompt 膨胀防线）
+        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
+        if f.code.len() > remain {
+            let (c, _t) = truncate_code(&f.code, remain);
+            f.code = c;
+            f.bytes = f.code.len();
+            truncated = true;
+            warnings.push(format!("文件 {} 超过上下文预算，已截断", f.path));
         }
         total += f.bytes;
         files.push(f);
@@ -3313,6 +3351,7 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
         files,
         total_bytes: total,
         truncated,
+        warnings,
     })
 }
 
@@ -3467,7 +3506,69 @@ pub async fn record_project_open(
 
 #[cfg(test)]
 mod tests {
-    use super::braces_unbalanced;
+    use super::{braces_unbalanced, read_project_files, truncate_code, MAX_CONTEXT_BYTES};
+
+    // ---- 大文件防爆：truncate_code / read_project_files 单文件 2MB 硬上限 ----
+
+    #[test]
+    fn truncate_code_keeps_short_untouched() {
+        let s = "hello 你好";
+        let (out, clipped) = truncate_code(s, 1024);
+        assert_eq!(out, s, "未超限应原样返回");
+        assert!(!clipped, "未超限不应标记截断");
+    }
+
+    #[test]
+    fn truncate_code_clips_over_limit() {
+        let s = "abcdefghij"; // 10 字节
+        let (out, clipped) = truncate_code(s, 5);
+        assert!(clipped, "超限应标记截断");
+        assert_eq!(out, "abcde", "ASCII 应按字节精确截断");
+        assert_eq!(out.len(), 5);
+    }
+
+    #[test]
+    fn truncate_code_is_utf8_boundary_safe() {
+        let s = "你好世界"; // 每字 3 字节
+        let (out, clipped) = truncate_code(s, 7);
+        assert!(clipped);
+        assert!(s.starts_with(&out), "截断结果必须是原串前缀");
+        assert!(
+            std::str::from_utf8(out.as_bytes()).is_ok(),
+            "不得在 UTF-8 多字节字符中间切断"
+        );
+        assert!(out.len() < s.len(), "确实发生截断");
+    }
+
+    #[test]
+    fn read_project_files_truncates_oversize_file() {
+        let base = std::env::temp_dir().join(format!("wte_bigfile_{}", std::process::id()));
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        // 构造 >2MB 文件（2MB + 100 字节），验证单文件防爆上限触发
+        let big = "A".repeat(2 * 1024 * 1024 + 100);
+        std::fs::write(src.join("big.cpp"), &big).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(read_project_files(
+            base.to_string_lossy().to_string(),
+            vec!["src/big.cpp".to_string()],
+        ));
+        let bundle = result.expect("读取应成功");
+        assert!(bundle.truncated, "超 2MB 文件应标记截断");
+        assert!(!bundle.files.is_empty(), "应返回文件");
+        assert!(
+            bundle.files[0].bytes <= MAX_CONTEXT_BYTES,
+            "单文件不得超过上下文预算，实际 {}",
+            bundle.files[0].bytes
+        );
+        assert!(
+            bundle.warnings.iter().any(|w| w.contains("超过 2MB")),
+            "应含 2MB 防爆警告，得到：{:?}",
+            bundle.warnings
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// 完整代码：字符串/字符/注释里的括号不参与计数，正常配平。
     #[test]

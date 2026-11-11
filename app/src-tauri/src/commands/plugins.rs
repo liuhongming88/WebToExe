@@ -26,30 +26,187 @@ pub fn plugins_dir() -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// 内置插件：provider-web-rpa（网页 RPA 白嫖通道）
+// 内置插件（编译期打包，随应用分发）
 // ---------------------------------------------------------------------------
 //
-// runtime="builtin"：真正执行由宿主 RPA 分支驱动（嵌入式网页 AI 抓取回复），
-// 插件中心可见、可启停；node 子进程不负责执行，仅作契约合法入口。
-// 首次启动（ensure_builtin_plugins）把清单与入口种子到插件目录。
+// 覆盖 plugin.json 的五种生态场景：
+//   - provider-web-rpa（runtime="builtin"）：网页 RPA 白嫖通道，真正执行由宿主 RPA 分支驱动
+//   - provider-ollama（runtime="node"）：连接本机 Ollama，纯 HTTP 数据交互（零系统命令）
+//   - provider-stress-test（runtime="node"）：熔断验证专用，故意忙等/OOM 且不返回终态
+//   - linter-win32（runtime="node"）：代码 Linter，拦截缺失圆角
+//   - skill-gourmet-ui（runtime="none"）：纯文本 Markdown 技能包（entry=prompt.md）
+// 首次启动（ensure_builtin_plugins）把各插件清单与入口种子到插件目录；
+// 种子幂等且支持版本/内容感知刷新（见 seed_one_builtin）。
 
-/// 内置插件清单（编译期打包，随应用分发）。
-const BUILTIN_PLUGIN_ID: &str = "provider-web-rpa";
-const BUILTIN_PLUGIN_MANIFEST: &str = include_str!("../../plugins/provider-web-rpa/plugin.json");
-const BUILTIN_PLUGIN_ENTRY: &str = include_str!("../../plugins/provider-web-rpa/index.mjs");
+/// 单个内置插件的编译期打包内容。
+struct BuiltinPlugin {
+    id: &'static str,
+    manifest: &'static str,
+    /// 入口文件名（index.mjs / prompt.md），按插件实际 entry 配置
+    entry_name: &'static str,
+    entry: &'static str,
+}
 
-/// 首次启动把内置插件种子到插件目录（已存在则跳过，保留用户启停状态）。
+/// 内置插件清单：编译期 include_str! 打包，随应用分发。
+const BUILTIN_PLUGINS: &[BuiltinPlugin] = &[
+    BuiltinPlugin {
+        id: "provider-web-rpa",
+        manifest: include_str!("../../plugins/provider-web-rpa/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/provider-web-rpa/index.mjs"),
+    },
+    BuiltinPlugin {
+        id: "provider-ollama",
+        manifest: include_str!("../../plugins/provider-ollama/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/provider-ollama/index.mjs"),
+    },
+    BuiltinPlugin {
+        id: "provider-stress-test",
+        manifest: include_str!("../../plugins/provider-stress-test/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/provider-stress-test/index.mjs"),
+    },
+    BuiltinPlugin {
+        id: "linter-win32",
+        manifest: include_str!("../../plugins/linter-win32/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/linter-win32/index.mjs"),
+    },
+    BuiltinPlugin {
+        id: "skill-gourmet-ui",
+        manifest: include_str!("../../plugins/skill-gourmet-ui/plugin.json"),
+        entry_name: "prompt.md",
+        entry: include_str!("../../plugins/skill-gourmet-ui/prompt.md"),
+    },
+];
+
+/// 首次启动把内置插件种子到插件目录（幂等 + 版本/内容感知刷新）。
 /// 失败不阻断启动：插件中心少一个内置项而已。
 pub fn ensure_builtin_plugins() {
     seed_builtin_to(&plugins_dir());
 }
 
-/// 把内置插件种子到指定根目录（测试可注入临时目录；生产传 plugins_dir）。
+/// 把全部内置插件种子到指定根目录（测试可注入临时目录；生产传 plugins_dir）。
 fn seed_builtin_to(base: &Path) {
-    if find_plugin_dir(base, BUILTIN_PLUGIN_ID).is_some() {
-        return;
+    for bp in BUILTIN_PLUGINS {
+        seed_one_builtin(base, bp);
     }
-    let dir = base.join(BUILTIN_PLUGIN_ID);
+}
+
+/// 种子单个内置插件。
+///
+/// 决策矩阵：
+///   - 目录不存在 → 全新安装（写清单 + 入口 + 安装回执）；
+///   - 已存在但**内置版本 > 本地版本** 或 **声明性内容（清单/入口，排除 enabled）有变化**
+///     → 强制覆盖刷新，**保留用户 enabled 启停状态**；
+///   - 否则跳过（幂等）。
+fn seed_one_builtin(base: &Path, bp: &BuiltinPlugin) {
+    match find_plugin_dir(base, bp.id) {
+        Some(dir) => {
+            if !builtin_needs_refresh(&dir, bp) {
+                return; // 已是最新，跳过
+            }
+            // 刷新：保留用户启停状态
+            let local_enabled = read_local_enabled(&dir);
+            write_builtin_files(base, bp, local_enabled);
+        }
+        None => {
+            // 全新安装（默认启用）
+            write_builtin_files(base, bp, None);
+        }
+    }
+}
+
+/// 判定内置插件是否需要刷新覆盖本地副本。
+///
+/// 任一条件成立即刷新：
+///   1. 内置 version > 本地 version（版本升级）；
+///   2. 清单声明性内容变化（排除 enabled——那是用户态）；
+///   3. 入口文件内容变化；
+///   4. 本地 plugin.json 缺失 / 不可解析（目录处于破损态，重新种子）。
+fn builtin_needs_refresh(dir: &Path, bp: &BuiltinPlugin) -> bool {
+    let local_raw = match std::fs::read_to_string(dir.join("plugin.json")) {
+        Ok(r) => r,
+        Err(_) => return true, // plugin.json 缺失 → 重新种子
+    };
+
+    // 1) version 比较：内置 > 本地 → 刷新
+    let builtin_ver = manifest_version(bp.manifest).unwrap_or_default();
+    let local_ver = manifest_version(&local_raw).unwrap_or_default();
+    if !builtin_ver.is_empty() && version_gt(&builtin_ver, &local_ver) {
+        return true;
+    }
+
+    // 2) 清单声明性内容比较（排除 enabled）；任一侧解析失败 → 刷新
+    match (
+        normalize_manifest(bp.manifest),
+        normalize_manifest(&local_raw),
+    ) {
+        (Some(bm), Some(lm)) => {
+            if bm != lm {
+                return true;
+            }
+        }
+        _ => return true,
+    }
+
+    // 3) 入口文件内容比较
+    let local_entry = std::fs::read_to_string(dir.join(bp.entry_name)).unwrap_or_default();
+    if local_entry != bp.entry {
+        return true;
+    }
+
+    false
+}
+
+/// 从 manifest 原始文本提取 version 字符串。
+fn manifest_version(raw: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    v.get("version")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+}
+
+/// 读取本地 plugin.json 的 enabled（用户启停状态）；缺失视为 None（按默认启用处理）。
+fn read_local_enabled(dir: &Path) -> Option<bool> {
+    let raw = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
+}
+
+/// 归一化 manifest：移除用户态字段（enabled），仅保留声明性内容用于一致性比较。
+fn normalize_manifest(raw: &str) -> Option<serde_json::Value> {
+    let mut v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("enabled");
+    }
+    Some(v)
+}
+
+/// 版本比较（"X.Y.Z" 数值段比较，兼容前导数字/预发布后缀截断）。
+/// 返回 `a > b`。
+fn version_gt(a: &str, b: &str) -> bool {
+    parse_version(a) > parse_version(b)
+}
+
+/// 把版本串拆成数值段（取每段前导数字，忽略预发布后缀）。
+fn parse_version(v: &str) -> Vec<u64> {
+    v.trim()
+        .split('.')
+        .filter_map(|seg| {
+            let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().ok()
+        })
+        .collect()
+}
+
+/// 写入内置插件文件（清单 + 入口 + 安装回执）。
+///
+/// `enabled` 传入 Some 时注入 plugin.json（保留用户启停）；None 用打包清单原样（默认启用）。
+fn write_builtin_files(base: &Path, bp: &BuiltinPlugin, enabled: Option<bool>) {
+    let dir = base.join(bp.id);
     if let Some(parent) = dir.parent() {
         if std::fs::create_dir_all(parent).is_err() {
             return;
@@ -58,8 +215,12 @@ fn seed_builtin_to(base: &Path) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let _ = std::fs::write(dir.join("plugin.json"), BUILTIN_PLUGIN_MANIFEST);
-    let _ = std::fs::write(dir.join("index.mjs"), BUILTIN_PLUGIN_ENTRY);
+    let manifest = match enabled {
+        Some(e) => inject_enabled(bp.manifest, e).unwrap_or_else(|| bp.manifest.to_string()),
+        None => bp.manifest.to_string(),
+    };
+    let _ = std::fs::write(dir.join("plugin.json"), manifest);
+    let _ = std::fs::write(dir.join(bp.entry_name), bp.entry);
     // 安装回执（契约 §1.4）：审计与幂等识别
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -74,6 +235,15 @@ fn seed_builtin_to(base: &Path) {
         dir.join(".contract.json"),
         serde_json::to_string(&contract).unwrap_or_else(|_| "{}".into()),
     );
+}
+
+/// 向 manifest 注入 enabled 字段（保留其余内容），失败返回 None（调用方回退原样写入）。
+fn inject_enabled(manifest: &str, enabled: bool) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("enabled".to_string(), serde_json::json!(enabled));
+    }
+    serde_json::to_string_pretty(&v).ok()
 }
 
 /// 插件清单（plugin.json）核心字段。
@@ -745,5 +915,181 @@ mod tests {
         let list = scan_plugins(&base);
         assert!(list.iter().any(|p| p.id == "provider-web-rpa"));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 内置插件种子（全部 4 个：provider-web-rpa / provider-ollama / linter-win32 / skill-gourmet-ui）----
+    #[test]
+    fn builtin_plugins_all_seeded() {
+        let base = tmp_dir("builtin-all");
+        seed_builtin_to(&base);
+
+        // 每个内置插件都须被种子到目录
+        for bp in BUILTIN_PLUGINS {
+            let dir = find_plugin_dir(&base, bp.id)
+                .unwrap_or_else(|| panic!("内置插件应被种子：{}", bp.id));
+            let info = parse_plugin_info(&dir)
+                .unwrap_or_else(|| panic!("{} manifest 应可解析", bp.id));
+            assert_eq!(info.id, bp.id);
+            // 入口文件已落盘（按 entry_name）
+            assert!(
+                dir.join(bp.entry_name).is_file(),
+                "{} 入口文件 {} 应落盘",
+                bp.id,
+                bp.entry_name
+            );
+            // 安装回执存在
+            assert!(dir.join(".contract.json").is_file());
+            // 默认启用
+            assert!(info.enabled);
+        }
+
+        // 各类型覆盖断言
+        let list = scan_plugins(&base);
+        assert_eq!(list.len(), BUILTIN_PLUGINS.len(), "应种子全部内置插件");
+        assert!(list.iter().any(|p| p.plugin_type == "provider"));
+        assert!(list.iter().any(|p| p.plugin_type == "linter"));
+        assert!(list.iter().any(|p| p.plugin_type == "skill"));
+
+        // skill 类型：runtime=none + entry=prompt.md（纯配置包，无入口进程）
+        let skill = find_plugin_dir(&base, "skill-gourmet-ui").unwrap();
+        let skill_info = parse_plugin_info(&skill).unwrap();
+        assert_eq!(skill_info.runtime, "none");
+        assert_eq!(skill_info.entry, "prompt.md");
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 内置插件种子：provider-stress-test（熔断验证专用）----
+    #[test]
+    fn builtin_provider_stress_test_seeded() {
+        let base = tmp_dir("builtin-stress");
+        seed_builtin_to(&base);
+        let dir = find_plugin_dir(&base, "provider-stress-test")
+            .expect("压力测试插件应被种子");
+        let info = parse_plugin_info(&dir).expect("manifest 应可解析");
+        assert_eq!(info.plugin_type, "provider");
+        assert_eq!(info.runtime, "node");
+        assert_eq!(info.entry, "index.mjs");
+        assert!(info.methods.contains(&"listModels".to_string()));
+        assert!(info.methods.contains(&"chatStream".to_string()));
+        assert!(dir.join("index.mjs").is_file(), "入口应落盘");
+        assert!(dir.join(".contract.json").is_file(), "安装回执应存在");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 种子刷新：内置版本 > 本地版本 → 强制覆盖 ----
+    #[test]
+    fn builtin_refresh_on_version_bump() {
+        let base = tmp_dir("builtin-bump");
+        let bp = BUILTIN_PLUGINS
+            .iter()
+            .find(|b| b.id == "provider-ollama")
+            .unwrap();
+        let dir = base.join("provider-ollama");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 预置旧版本（0.0.1 必低于内置 1.0.0）+ 正常入口
+        let mut v: serde_json::Value = serde_json::from_str(bp.manifest).unwrap();
+        v["version"] = serde_json::json!("0.0.1");
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&v).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.mjs"), bp.entry).unwrap();
+
+        seed_builtin_to(&base);
+        let info = parse_plugin_info(&dir).expect("刷新后应可解析");
+        let builtin_ver = manifest_version(bp.manifest).unwrap();
+        assert_eq!(info.version, builtin_ver, "应刷新为内置版本");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 种子刷新：同版本但清单内容变化（如 linter CSS→C++）→ 强制覆盖 ----
+    #[test]
+    fn builtin_refresh_on_content_drift() {
+        let base = tmp_dir("builtin-drift");
+        let bp = BUILTIN_PLUGINS
+            .iter()
+            .find(|b| b.id == "linter-win32")
+            .unwrap();
+        let dir = base.join("linter-win32");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 同版本（1.0.0）但内容变化：删掉 description
+        let mut v: serde_json::Value = serde_json::from_str(bp.manifest).unwrap();
+        v.as_object_mut().unwrap().remove("description");
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&v).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.mjs"), bp.entry).unwrap();
+
+        seed_builtin_to(&base);
+        let info = parse_plugin_info(&dir).expect("刷新后应可解析");
+        assert!(
+            info.description.is_some(),
+            "应刷新回内置清单（description 恢复）"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 种子刷新：保留用户 enabled 启停状态 ----
+    #[test]
+    fn builtin_preserves_enabled_on_refresh() {
+        let base = tmp_dir("builtin-enabled");
+        let bp = BUILTIN_PLUGINS
+            .iter()
+            .find(|b| b.id == "provider-ollama")
+            .unwrap();
+        let dir = base.join("provider-ollama");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 旧版本 + 用户已禁用
+        let mut v: serde_json::Value = serde_json::from_str(bp.manifest).unwrap();
+        v["version"] = serde_json::json!("0.0.1");
+        v["enabled"] = serde_json::json!(false);
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&v).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.mjs"), bp.entry).unwrap();
+
+        seed_builtin_to(&base);
+        let info = parse_plugin_info(&dir).expect("刷新后应可解析");
+        let builtin_ver = manifest_version(bp.manifest).unwrap();
+        assert_eq!(info.version, builtin_ver, "版本应刷新");
+        assert!(!info.enabled, "刷新必须保留用户禁用状态");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- 种子刷新：已最新（同版本同内容）→ 跳过（幂等）----
+    #[test]
+    fn builtin_skips_when_up_to_date() {
+        let base = tmp_dir("builtin-skip");
+        seed_builtin_to(&base); // 首次种子
+        let bp = BUILTIN_PLUGINS
+            .iter()
+            .find(|b| b.id == "linter-win32")
+            .unwrap();
+        let dir = find_plugin_dir(&base, bp.id).unwrap();
+        let before_manifest = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
+        let before_entry = std::fs::read_to_string(dir.join(bp.entry_name)).unwrap();
+        seed_builtin_to(&base); // 二次种子
+        let after_manifest = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
+        let after_entry = std::fs::read_to_string(dir.join(bp.entry_name)).unwrap();
+        assert_eq!(before_manifest, after_manifest, "已最新不应覆盖清单");
+        assert_eq!(before_entry, after_entry, "已最新不应覆盖入口");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- version_gt 段比较 ----
+    #[test]
+    fn version_gt_compares_segments() {
+        assert!(version_gt("1.1.0", "1.0.9"));
+        assert!(version_gt("2.0.0", "1.9.9"));
+        assert!(version_gt("1.0.0", "0.0.1"));
+        assert!(!version_gt("1.0.0", "1.0.0"));
+        assert!(!version_gt("0.9.0", "1.0.0"));
+        assert!(!version_gt("1.0.0", "1.0.1"));
     }
 }
