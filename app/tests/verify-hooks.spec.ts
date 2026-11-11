@@ -6,6 +6,7 @@ import {
   runVerifyPlugins,
   VERIFY_PLUGIN_TIMEOUT_MS,
   VERIFY_TOTAL_BUDGET_MS,
+  verifyEvidenceText,
 } from "../src/stores/verifyHooks";
 
 type Deps = Parameters<typeof runVerifyPlugins>[1];
@@ -41,6 +42,10 @@ describe("runVerifyPlugins · 验证阶段钩子核心", () => {
     expect(await runVerifyPlugins("dist/app.exe", d)).toBe(false);
     expect(d.onFail).toHaveBeenCalledTimes(1);
     expect(d.onFail).toHaveBeenCalledWith(expect.stringContaining("窗口未拉起"));
+    // 证据增强：失败文案应含产物路径 / 构建类型 / 插件名，让 AI 修复有据可依
+    expect(d.onFail).toHaveBeenCalledWith(expect.stringContaining("产物路径：dist/app.exe"));
+    expect(d.onFail).toHaveBeenCalledWith(expect.stringContaining("构建类型：web_exe"));
+    expect(d.onFail).toHaveBeenCalledWith(expect.stringContaining("冒烟"));
   });
 
   it("插件抛异常 → 判失败但文案标注「执行异常」（插件异常，非产物不合格）", async () => {
@@ -95,5 +100,24 @@ describe("runVerifyPlugins · 验证阶段钩子核心", () => {
     expect(VERIFY_PLUGIN_TIMEOUT_MS).toBe(2000);
     expect(VERIFY_TOTAL_BUDGET_MS).toBe(8000);
     expect(MAX_VERIFY_RETRIES).toBe(2);
+  });
+});
+
+describe("verifyEvidenceText · 失败回证据（纯函数，移植自 75902fb）", () => {
+  it("含产物路径 / 构建类型 / 插件名 / 插件返回详情", () => {
+    const t = verifyEvidenceText("dist/app.exe", "cpp17", "冒烟", {
+      ok: true,
+      error: { message: "窗口秒退" },
+      result: { ok: false, error: "退出码 3" },
+    });
+    expect(t).toContain("dist/app.exe");
+    expect(t).toContain("cpp17");
+    expect(t).toContain("冒烟");
+    expect(t).toContain("退出码 3");
+  });
+
+  it("无插件返回 → 标记无返回（不崩）", () => {
+    const t = verifyEvidenceText("x.exe", "cpp17", "冒烟");
+    expect(t).toContain("（无返回）");
   });
 });

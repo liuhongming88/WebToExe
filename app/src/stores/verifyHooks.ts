@@ -35,6 +35,33 @@ export interface VerifyDeps {
 
 const TIMEOUT_TOKEN = "__verify_timeout__";
 
+/** 验证失败回证据（纯函数，便于单测）：产物路径 + 构建类型 + 插件名 + 插件完整返回。
+ *  失败分支用它拼 onFail 的 detailOverride，让 AI 修复时有据可依
+ *  （不再只有一句「判定不通过」，而是知道具体插件、产物、构建类型与插件返回的判定依据）。
+ *  移植自 75902fb，并入纯函数化骨架。 */
+export function verifyEvidenceText(
+  out: string,
+  buildType: string,
+  label: string,
+  r?: { ok?: boolean; error?: { message?: string; code?: string; detail?: string }; result?: unknown },
+  reason = "判定不通过",
+): string {
+  let raw = "（无返回）";
+  if (r) {
+    try {
+      raw = JSON.stringify({ ok: r.ok, error: r.error, result: r.result }).slice(0, 2000);
+    } catch {
+      raw = "（插件返回无法序列化）";
+    }
+  }
+  return [
+    `【验证插件${reason}】${label}`,
+    `产物路径：${out}`,
+    `构建类型：${buildType}`,
+    `插件返回：${raw}`,
+  ].join("\n");
+}
+
 /** 构建后验证核心：串行调用启用中的 verify 插件（契约 §2.5）。
  *  - 无启用插件 → true（直通）；
  *  - 全部通过 → true；
@@ -68,17 +95,21 @@ export async function runVerifyPlugins(out: string, deps: VerifyDeps): Promise<b
         return deps.onFail(`验证插件 ${label} 调用超时（>${pluginTimeout}ms，插件异常，非产物不合格）`);
       }
       if (typeof r === "string") {
-        return deps.onFail(`验证插件 ${label} 调用异常：${r}`);
+        const evidence = verifyEvidenceText(out, deps.currentType, label, undefined, "调用异常");
+        return deps.onFail(`${evidence}\n验证错误：${r}`);
       }
       // 允许插件在 result 里细化判定（result.ok === false → 验证不通过）
       const body = (r.result ?? {}) as { ok?: boolean; error?: string; message?: string };
       const failMsg = r.error?.message ?? body.error ?? body.message;
       if (!r.ok || body.ok === false) {
-        return deps.onFail(`验证插件 ${label} 判定不通过：${failMsg ?? `${label} 验证未通过`}`);
+        // 回证据：产物路径 + 构建类型 + 插件完整返回，让 AI 修复有据可依
+        const evidence = verifyEvidenceText(out, deps.currentType, label, r);
+        return deps.onFail(`${evidence}\n验证错误：${failMsg ?? `${label} 验证未通过`}`);
       }
       deps.log?.(`验证插件 ${label} 通过。`, "ok");
     } catch (e) {
-      return deps.onFail(`验证插件 ${label} 执行异常：${errMsg(e)}`);
+      const evidence = verifyEvidenceText(out, deps.currentType, label, undefined, "执行异常");
+      return deps.onFail(`${evidence}\n验证错误：${errMsg(e)}`);
     }
   }
   return true;
