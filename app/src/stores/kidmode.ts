@@ -9,15 +9,105 @@ import { useSkillsStore } from "./skills";
 const LS_PREV_SKILL = "webtoexe.kidmode.prevSkill";
 /** 儿童模式强制使用的内置技能（马卡龙果冻风 H5 小游戏） */
 const KID_SKILL = "kid_game_ui";
+/** 🎨 魔法换色：主题色持久化 key */
+const LS_THEME = "webtoexe.kidmode.themeColor";
+/** 默认蜜桃粉 */
+export const KID_DEFAULT_COLOR = "#FFB6C1";
+/** 预设调色盘：大号色块（名字 + 颜色） */
+export const KID_PALETTE: { name: string; color: string }[] = [
+  { name: "蜜桃粉", color: "#FFB6C1" },
+  { name: "天空蓝", color: "#87CEEB" },
+  { name: "薄荷绿", color: "#98E6B0" },
+  { name: "鹅黄", color: "#FFE08A" },
+  { name: "香芋紫", color: "#C9A7F5" },
+];
+
+/** 归一化 hex：支持 #RGB / #RRGGBB，非法回退默认蜜桃粉 */
+export function normalizeHex(input: string): string {
+  let h = (input || "").trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(h)) h = h.split("").map((c) => c + c).join("");
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return KID_DEFAULT_COLOR;
+  return "#" + h.toUpperCase();
+}
+
+/** 主色拼透明度：hex + alpha(0~1) → 8 位 hex（如 #FFB6C1 + 0.2 → #FFB6C133） */
+export function withAlpha(hex: string, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  const v = Math.round(a * 255).toString(16).padStart(2, "0");
+  return normalizeHex(hex) + v.toUpperCase();
+}
+
+/** 相对亮度（WCAG 公式） */
+function luminance(hex: string): number {
+  const h = normalizeHex(hex);
+  const r = parseInt(h.slice(1, 3), 16) / 255;
+  const g = parseInt(h.slice(3, 5), 16) / 255;
+  const b = parseInt(h.slice(5, 7), 16) / 255;
+  const f = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+/** 视觉防呆：自动选对比文字色——浅底深字 / 深底浅字（防纯白/纯黑看不见） */
+export function contrastText(hex: string): string {
+  return luminance(hex) > 0.55 ? "#3A3040" : "#FFFFFF";
+}
+
+/** 加深（ratio>0）或提亮（ratio<0）主题色，用于标题/强调 */
+export function shade(hex: string, ratio: number): string {
+  const h = normalizeHex(hex);
+  const c = (i: number) => {
+    const v = parseInt(h.slice(i, i + 2), 16);
+    const out = ratio >= 0 ? v * (1 - ratio) : v + (255 - v) * -ratio;
+    return Math.max(0, Math.min(255, Math.round(out)));
+  };
+  return (
+    "#" +
+    [c(1), c(3), c(5)].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()
+  );
+}
+
+/** 背景中段色：向白色靠拢 55%，避免纯黑/纯白直接当背景（防瞎眼） */
+export function softBg(hex: string): string {
+  const h = normalizeHex(hex);
+  const c = (i: number) => {
+    const v = parseInt(h.slice(i, i + 2), 16);
+    return Math.round(v + (255 - v) * 0.55);
+  };
+  return (
+    "#" +
+    [c(1), c(3), c(5)].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase()
+  );
+}
+
+/** 启动时读取持久化主题色（SSR/异常安全） */
+function readTheme(): string {
+  try {
+    if (typeof localStorage === "undefined") return KID_DEFAULT_COLOR;
+    return normalizeHex(localStorage.getItem(LS_THEME) || KID_DEFAULT_COLOR);
+  } catch {
+    return KID_DEFAULT_COLOR;
+  }
+}
 
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
     // 冷启动固定进入专业模式：不恢复上次的儿童/开发者模式
     enabled: false,
+    // 🎨 魔法换色：主题色（本地持久化，默认蜜桃粉）
+    themeColor: readTheme(),
   }),
   actions: {
     async toggle(): Promise<void> {
       await this.set(!this.enabled);
+    },
+    /** 🎨 魔法换色：更新主题色并持久化 */
+    setThemeColor(color: string): void {
+      this.themeColor = normalizeHex(color);
+      try {
+        localStorage.setItem(LS_THEME, this.themeColor);
+      } catch {
+        // 存储失败不影响本次换色
+      }
     },
     async set(on: boolean): Promise<void> {
       this.enabled = on;

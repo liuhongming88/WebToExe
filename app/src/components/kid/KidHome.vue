@@ -2,12 +2,19 @@
 // 👦 儿童模式主页：巨大的卡通输入框 + 游戏模板卡片 + 游戏大厅。
 // 硬核的执行日志 / 代码预览 / 报错全部藏在这里看不到的地方，
 // 出错时只给孩子看可爱话术，绝不露出红色编译错误。
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
-import { useKidmodeStore } from "../../stores/kidmode";
+import {
+  contrastText,
+  KID_PALETTE,
+  shade,
+  softBg,
+  useKidmodeStore,
+  withAlpha,
+} from "../../stores/kidmode";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
@@ -25,6 +32,81 @@ const toast = useToastStore();
 const draft = ref("");
 const sending = ref(false);
 const shotBusy = ref(false);
+
+// —— 🎨 魔法换色：主题色 → CSS 变量，注入根节点驱动整个儿童模式 UI ——
+const palette = KID_PALETTE;
+const themeColor = computed(() => kid.themeColor);
+const kidStyle = computed<CSSProperties>(() => ({
+  "--kid-primary": themeColor.value,
+  "--kid-primary-light": withAlpha(themeColor.value, 0.2),
+  "--kid-primary-bg": softBg(themeColor.value),
+  "--kid-primary-deep": shade(themeColor.value, 0.35),
+  "--kid-on-primary": contrastText(themeColor.value),
+}));
+
+// 调色盘开关 + 点击外部关闭
+const paletteOpen = ref(false);
+function onDocClick() {
+  paletteOpen.value = false;
+}
+
+// 魔法棒挥动音效（Web Audio，无外部资源）
+let magicAudioCtx: AudioContext | null = null;
+function playMagicSfx() {
+  try {
+    const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctor) return;
+    if (!magicAudioCtx) magicAudioCtx = new Ctor();
+    const ctx = magicAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume();
+    const t0 = ctx.currentTime;
+    // 挥棒"嗖~"：快速上扬后下滑
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(500, t0);
+    o.frequency.exponentialRampToValueAtTime(1600, t0 + 0.09);
+    o.frequency.exponentialRampToValueAtTime(220, t0 + 0.4);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.22, t0 + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.42);
+    o.connect(g).connect(ctx.destination);
+    o.start(t0);
+    o.stop(t0 + 0.45);
+    // 星光"叮"
+    const o2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    o2.type = "triangle";
+    o2.frequency.setValueAtTime(1567.98, t0 + 0.12);
+    g2.gain.setValueAtTime(0.0001, t0 + 0.12);
+    g2.gain.exponentialRampToValueAtTime(0.12, t0 + 0.15);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.5);
+    o2.connect(g2).connect(ctx.destination);
+    o2.start(t0 + 0.12);
+    o2.stop(t0 + 0.55);
+  } catch {
+    // 无声环境忽略
+  }
+}
+
+// 全屏换色魔法闪光层
+const magicRef = ref<HTMLDivElement | null>(null);
+function triggerFlash(color: string) {
+  const el = magicRef.value;
+  if (!el) return;
+  el.style.background = `radial-gradient(circle at 30% 20%, ${withAlpha(color, 0.8)} 0%, ${withAlpha(color, 0.3)} 42%, transparent 74%)`;
+  el.classList.remove("magic-on");
+  // 强制回流后重新触发动画
+  void el.offsetWidth;
+  el.classList.add("magic-on");
+}
+
+/** 🎨 换色入口：更新主题 + 挥棒音效 + 全屏闪光 */
+function applyColor(color: string) {
+  kid.setThemeColor(color);
+  playMagicSfx();
+  triggerFlash(color);
+}
 
 // —— 💬 语音（Web Speech API，Tauri/WebView2 原生支持）——
 type SpeechRecognitionLike = {
@@ -166,6 +248,10 @@ function trialCountToday(): number {
 }
 onMounted(() => {
   trialUsed.value = trialCountToday();
+  document.addEventListener("click", onDocClick);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
 });
 
 /** 体验按钮可见：网页桥接未就绪（未登录/未挂载）时才出现 */
@@ -338,8 +424,47 @@ function fmtSize(bytes: number): string {
 </script>
 
 <template>
-  <div class="kid-home">
+  <div class="kid-home" :style="kidStyle">
+    <!-- 🎨 魔法换色：全屏闪光层（挥棒瞬间罩一层新色渐变后淡出） -->
+    <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
+
     <div class="hero">
+      <!-- 🎨 右上角：魔法换色调色盘 -->
+      <div class="palette-wrap">
+        <button
+          class="palette-toggle"
+          :class="{ open: paletteOpen }"
+          title="🎨 魔法换色"
+          aria-label="魔法换色"
+          @click.stop="paletteOpen = !paletteOpen"
+        >
+          🎨
+        </button>
+        <div v-if="paletteOpen" class="palette-panel" @click.stop>
+          <button
+            v-for="p in palette"
+            :key="p.color"
+            class="swatch"
+            :title="p.name"
+            :style="{ background: p.color, color: contrastText(p.color) }"
+            @click="applyColor(p.color)"
+          >
+            <span class="swatch-dot" :style="{ background: p.color }"></span>
+            <span class="swatch-name">{{ p.name }}</span>
+          </button>
+          <!-- 家长专属：任意颜色 -->
+          <label class="swatch custom" title="选任意颜色">
+            <input
+              type="color"
+              :value="themeColor"
+              @input="applyColor(($event.target as HTMLInputElement).value)"
+            />
+            <span class="swatch-dot rainbow"></span>
+            <span class="swatch-name">任意色</span>
+          </label>
+        </div>
+      </div>
+
       <h1 class="hello">你好呀！👋</h1>
       <p class="ask" :class="{ done: agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
 
@@ -431,27 +556,31 @@ function fmtSize(bytes: number): string {
 </template>
 
 <style scoped>
-/* 儿童模式专属配色：明亮渐变 + 超大圆角，和大人模式的暗色工具风彻底区分 */
+/* 儿童模式专属配色：主题色驱动（魔法换色），超大圆角，和大人模式的暗色工具风彻底区分 */
 .kid-home {
+  position: relative;
   height: 100%; overflow-y: auto;
   padding: 28px 32px 40px;
-  background: linear-gradient(160deg, #fff7e6 0%, #ffeef5 45%, #e8f4ff 100%);
+  /* 背景渐变中段随主题色平滑变化（@property 注册变量 → 渐变插值） */
+  background: linear-gradient(160deg, #fff7e6 0%, var(--kid-primary-bg) 55%, #eef6ff 100%);
   color: #3a3040;
+  transition: background 0.3s ease, color 0.3s ease;
 }
 /* 占满窗口宽度：孩子模式下内容不再挤在中间一条窄柱里 */
-.hero { width: 100%; margin: 0 auto; text-align: center; }
-.hello { margin: 0; font-size: 34px; font-weight: 800; color: #ff6b9d; }
+.hero { position: relative; width: 100%; margin: 0 auto; text-align: center; }
+.hello { margin: 0; font-size: 34px; font-weight: 800; color: var(--kid-primary-deep); transition: color 0.3s ease; }
 .ask { margin: 8px 0 16px; font-size: 19px; font-weight: 600; color: #5a4a6a; }
 .ask.done { color: #2fb344; }
 
 .big-input {
   width: 100%; box-sizing: border-box; resize: none;
   padding: 16px 20px; border-radius: 22px;
-  border: 3px solid #ffd1e3; background: #ffffff;
+  border: 3px solid var(--kid-primary-light); background: #ffffff;
   font-size: 17px; line-height: 1.6; color: #3a3a4a;
-  box-shadow: 0 4px 18px rgba(255, 107, 157, 0.14);
+  box-shadow: 0 4px 18px var(--kid-primary-light);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.big-input:focus { outline: none; border-color: #ff8fb5; box-shadow: 0 4px 22px rgba(255, 107, 157, 0.28); }
+.big-input:focus { outline: none; border-color: var(--kid-primary); box-shadow: 0 4px 22px var(--kid-primary-light); }
 .big-input:disabled { opacity: 0.6; }
 .big-input::placeholder { color: #b9a8c9; }
 
@@ -479,7 +608,13 @@ function fmtSize(bytes: number): string {
   50%      { box-shadow: 0 4px 22px rgba(224, 49, 49, 0.85); transform: scale(1.04); }
 }
 .big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); }
-.big-btn.go { background: linear-gradient(135deg, #51cf66, #2fb344); font-size: 19px; padding: 14px 34px; }
+/* 主 CTA 用主题色 + 自动对比文字（视觉防呆） */
+.big-btn.go {
+  background: var(--kid-primary); color: var(--kid-on-primary);
+  border: 2px solid rgba(0, 0, 0, 0.08);
+  font-size: 19px; padding: 14px 34px;
+  transition: background 0.3s ease, color 0.3s ease;
+}
 .big-btn.trial { background: linear-gradient(135deg, #b197fc, #845ef7); }
 .trial-hint {
   margin: 12px auto 0; max-width: 520px;
@@ -505,11 +640,11 @@ function fmtSize(bytes: number): string {
 .tpl-card {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 18px 10px; border-radius: 20px; cursor: pointer;
-  border: 3px solid #ffe3ef; background: #ffffff;
-  box-shadow: 0 3px 10px rgba(255, 107, 157, 0.10);
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  border: 3px solid var(--kid-primary-light); background: #ffffff;
+  box-shadow: 0 3px 10px var(--kid-primary-light);
+  transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.tpl-card:hover:not(:disabled) { transform: translateY(-3px); border-color: #ff8fb5; }
+.tpl-card:hover:not(:disabled) { transform: translateY(-3px); border-color: var(--kid-primary); }
 .tpl-card:disabled { opacity: 0.55; cursor: not-allowed; }
 .t-icon { font-size: 34px; }
 .t-title { font-size: 15px; font-weight: 700; color: #5a4a6a; }
@@ -519,11 +654,11 @@ function fmtSize(bytes: number): string {
 .game-card {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   padding: 14px 10px 12px; border-radius: 18px; cursor: pointer;
-  background: #ffffff; border: 3px solid #d8ebff;
-  box-shadow: 0 4px 14px rgba(77, 171, 255, 0.12);
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  background: #ffffff; border: 3px solid var(--kid-primary-light);
+  box-shadow: 0 4px 14px var(--kid-primary-light);
+  transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.game-card:hover { transform: translateY(-3px); border-color: #74c0fc; }
+.game-card:hover { transform: translateY(-3px); border-color: var(--kid-primary); }
 .g-icon { font-size: 26px; }
 /* 名字完整显示：不截断、不省略，长名字自动换行 */
 .g-name {
@@ -532,16 +667,84 @@ function fmtSize(bytes: number): string {
 }
 .g-size { font-size: 11px; color: #9aa8bd; }
 .play-btn {
-  margin-top: 6px; padding: 10px 22px; border-radius: 999px; border: none; cursor: pointer;
-  font-size: 15px; font-weight: 800; color: #fff;
-  background: linear-gradient(135deg, #51cf66, #2fb344);
-  box-shadow: 0 3px 10px rgba(47, 179, 68, 0.3);
-  transition: transform 0.12s ease;
+  margin-top: 6px; padding: 10px 22px; border-radius: 999px; border: 2px solid rgba(0, 0, 0, 0.08); cursor: pointer;
+  font-size: 15px; font-weight: 800;
+  color: var(--kid-on-primary); background: var(--kid-primary);
+  box-shadow: 0 3px 10px var(--kid-primary-light);
+  transition: transform 0.12s ease, background 0.3s ease, color 0.3s ease;
 }
 .play-btn:hover:not(:disabled) { transform: scale(1.08); }
 .play-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
+/* —— 🎨 魔法换色：右上角调色盘 —— */
+.palette-wrap { position: absolute; right: 0; top: 0; z-index: 5; }
+.palette-toggle {
+  width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.08);
+  background: var(--kid-primary); color: var(--kid-on-primary);
+  font-size: 22px; cursor: pointer; line-height: 1;
+  box-shadow: 0 4px 14px var(--kid-primary-light);
+  transition: transform 0.15s ease, background 0.3s ease, color 0.3s ease;
+}
+.palette-toggle:hover { transform: scale(1.12) rotate(8deg); }
+.palette-toggle.open { transform: scale(1.08); }
+
+.palette-panel {
+  position: absolute; right: 0; top: 54px;
+  display: flex; flex-wrap: wrap; gap: 10px;
+  padding: 14px; border-radius: 18px;
+  background: #ffffff; border: 2px solid var(--kid-primary-light);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  max-width: 320px;
+  animation: palette-pop 0.18s ease-out;
+}
+@keyframes palette-pop {
+  from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+.swatch {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  width: 56px; padding: 8px 4px 6px; border-radius: 14px; cursor: pointer;
+  border: none; background: transparent; position: relative;
+  transition: transform 0.12s ease;
+}
+.swatch:hover { transform: translateY(-3px) scale(1.06); }
+.swatch-dot {
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 2px solid rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+.swatch-dot.rainbow {
+  background: conic-gradient(#ff6b6b, #ffd43b, #69db7c, #4dabf7, #b197fc, #ff6b6b);
+}
+.swatch-name { font-size: 11px; font-weight: 700; color: #5a4a6a; }
+.swatch.custom { width: 56px; }
+.swatch.custom input[type="color"] {
+  position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+}
+
+/* —— 🎨 魔法换色：全屏闪光层（挥棒瞬间罩一层新色渐变后淡出） —— */
+.magic-flash {
+  position: fixed; inset: 0; z-index: 9999; pointer-events: none;
+  opacity: 0; transform: scale(0.92);
+}
+.magic-flash.magic-on { animation: magic-burst 0.6s ease-out; }
+@keyframes magic-burst {
+  0% { opacity: 0.9; transform: scale(0.92); }
+  100% { opacity: 0; transform: scale(1.18); }
+}
+
 @media (max-width: 720px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
+  .palette-panel { max-width: 260px; right: -6px; }
 }
+</style>
+
+<style>
+/* 🎨 魔法换色：注册 CSS 变量为 <color>，让渐变/边框/阴影随主题平滑插值。
+   必须放在非 scoped 块（@property 是全局注册，无选择器可作用域化）。 */
+@property --kid-primary { syntax: "<color>"; inherits: true; initial-value: #FFB6C1; }
+@property --kid-primary-light { syntax: "<color>"; inherits: true; initial-value: #FFB6C133; }
+@property --kid-primary-bg { syntax: "<color>"; inherits: true; initial-value: #FFDEE3; }
+@property --kid-primary-deep { syntax: "<color>"; inherits: true; initial-value: #A6767D; }
+@property --kid-on-primary { syntax: "<color>"; inherits: true; initial-value: #3A3040; }
 </style>
