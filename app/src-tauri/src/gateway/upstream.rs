@@ -1,0 +1,167 @@
+//! 上游调用 + SSE 透传（V6.2.0 网关引擎原生化 · 模块 1 之流式转发核心）
+//!
+//! 关键设计：上游（kilo / pollinations / OVH）返回的 SSE 字节流【原样透传】——
+//! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
+//! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
+
+use std::time::Duration;
+
+use axum::body::Body;
+use futures_util::stream;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+
+use super::catalog::{self, ModelEntry};
+
+/// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
+const AUTO_ATTEMPTS: usize = 6;
+/// auto 首字超时（普通 / fast）
+const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+const FAST_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
+/// 单次上游请求总超时
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 上游调用失败（带人类可读信息 + 是否限流，供 auto 冷却判断）
+#[derive(Debug, Clone)]
+pub struct ChatFailure {
+    pub message: String,
+    pub rate_limited: bool,
+}
+
+impl ChatFailure {
+    fn new(message: impl Into<String>) -> Self {
+        ChatFailure { message: message.into(), rate_limited: false }
+    }
+    fn rate_limited(message: impl Into<String>) -> Self {
+        ChatFailure { message: message.into(), rate_limited: true }
+    }
+}
+
+/// 免 Key 池条目 → 上游请求。OpenAI 兼容 body 原样转发（model 字段按需覆写）。
+async fn call_upstream(
+    entry: &ModelEntry,
+    mut body: Value,
+    api_key: Option<&str>,
+) -> Result<reqwest::Response, ChatFailure> {
+    // model 字段覆写为目录 id（auto/fast 候选时前端传的是 "auto"/"fast"，上游不识别）；
+    // 统一强制 stream:true —— 网关内部永远向上游请求流式（对齐 free-gateway.js 做法：
+    // 客户端非流式由网关聚合 SSE 后返回 JSON，上游一律走 SSE）。
+    if let Some(m) = body.as_object_mut() {
+        m.insert("model".into(), json!(entry.id));
+        m.insert("stream".into(), json!(true));
+    }
+    let mut req = reqwest::Client::new()
+        .post(entry.endpoint)
+        .json(&body)
+        .timeout(UPSTREAM_TIMEOUT);
+    // 免 Key 通道无鉴权；硅基流动（needsKey）带 Bearer
+    if entry.source == "siliconflow" {
+        if let Some(k) = api_key {
+            req = req.bearer_auth(k);
+        }
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| ChatFailure::new(format!("上游请求失败（{}）：{e}", entry.id)))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        let rate = status.as_u16() == 429;
+        let msg = format!("{} 上游 HTTP {}：{}", entry.id, status, truncate(&body_text, 200));
+        return Err(if rate { ChatFailure::rate_limited(msg) } else { ChatFailure::new(msg) });
+    }
+    Ok(resp)
+}
+
+/// 首块是否含有效增量内容（排除空 delta / [DONE] / 纯 role 帧）
+fn first_block_has_content(text: &str) -> bool {
+    let has_data = text.contains("\"delta\"") || text.contains("\"content\"");
+    let not_done = !text.contains("[DONE]");
+    let has_payload = text.contains("data:");
+    has_data && not_done && has_payload
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        s.to_string()
+    } else {
+        let mut out = s[..n].to_string();
+        out.push_str("…");
+        out
+    }
+}
+
+/// 具体模型：POST 上游 → SSE 字节流原样透传。
+pub async fn stream_model(
+    entry: &ModelEntry,
+    body: Value,
+    api_key: Option<String>,
+) -> Result<Body, ChatFailure> {
+    let resp = call_upstream(entry, body, api_key.as_deref()).await?;
+    let bytes = resp
+        .bytes_stream()
+        .map(|b| b.map_err(|e| axum::Error::new(e)));
+    Ok(Body::from_stream(bytes))
+}
+
+/// auto/fast：候选链逐个试首字，命中后返回「首块 + 剩余流」透传。
+pub async fn stream_auto(
+    body: Value,
+    api_key: Option<String>,
+    fast: bool,
+) -> Result<Body, ChatFailure> {
+    let candidates = catalog::auto_candidates();
+    let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
+    let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
+    let mut last_err = ChatFailure::new("免费池暂无候选模型");
+    let mut tried: Vec<String> = Vec::new();
+
+    for entry in candidates.iter().take(attempts) {
+        let resp = match call_upstream(entry, body.clone(), api_key.as_deref()).await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = e.clone();
+                tried.push(entry.id.to_string());
+                continue;
+            }
+        };
+        let mut stream = resp.bytes_stream();
+        // 首字超时兜底：免费池偶尔会挂住
+        let first = match tokio::time::timeout(first_timeout, stream.next()).await {
+            Ok(Some(Ok(b))) => b,
+            Ok(Some(Err(e))) => {
+                last_err = ChatFailure::new(format!("{} 读取首块失败：{e}", entry.id));
+                tried.push(entry.id.to_string());
+                continue;
+            }
+            Ok(None) => {
+                last_err = ChatFailure::new(format!("{} 空响应", entry.id));
+                tried.push(entry.id.to_string());
+                continue;
+            }
+            Err(_) => {
+                last_err = ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, first_timeout));
+                tried.push(entry.id.to_string());
+                continue;
+            }
+        };
+        let head_text = String::from_utf8_lossy(&first);
+        if !first_block_has_content(&head_text) {
+            last_err = ChatFailure::new(format!("{} 首块无正文", entry.id));
+            tried.push(entry.id.to_string());
+            continue;
+        }
+        // 命中：首块 + 剩余流 拼接透传
+        let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
+        let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
+        return Ok(Body::from_stream(combined));
+    }
+
+    Err(ChatFailure::new(format!(
+        "免费池全部失败（尝试 {} 个：{}）：{}",
+        tried.len(),
+        tried.join(", "),
+        last_err.message
+    )))
+}

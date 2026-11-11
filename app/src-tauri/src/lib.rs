@@ -9,6 +9,7 @@ mod error;
 mod events;
 mod exe_analysis;
 mod ext_env;
+pub mod gateway;
 mod memory;
 mod model_stats;
 mod orchestrator;
@@ -208,6 +209,23 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
+            // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
+            // 端口可用 WTE_GATEWAY_PORT 覆盖（默认 8787，占用自增到 8791）；
+            // 设 WTE_GATEWAY=off 可整体关闭（回退旧外挂网关方案）。
+            let gateway_on = std::env::var("WTE_GATEWAY").map(|s| s != "off").unwrap_or(true);
+            if gateway_on {
+                let port: u16 = std::env::var("WTE_GATEWAY_PORT")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(gateway::DEFAULT_PORT);
+                tauri::async_runtime::spawn(async move {
+                    match gateway::start_server(port, gateway::MAX_PORT).await {
+                        Ok(p) => println!("[gateway] 内嵌网关就绪：http://127.0.0.1:{p}/v1"),
+                        Err(e) => eprintln!("[gateway] 内嵌网关启动失败：{e}"),
+                    }
+                });
+            }
+
             // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
 

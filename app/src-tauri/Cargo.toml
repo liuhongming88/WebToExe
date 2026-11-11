@@ -29,6 +29,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
+# V6.2.0 网关引擎原生化：内嵌 axum HTTP Server（取代 Node 外挂网关）
+axum = { version = "0.7", features = ["macros"] }
+tower-http = { version = "0.5", features = ["cors"] }
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 sha2 = "0.10"
 hex = "0.4"
