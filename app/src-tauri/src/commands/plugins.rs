@@ -14,8 +14,11 @@
 //! 以 `base: &Path`（即 plugins 根目录）注入，便于单元测试在临时目录验证。
 
 use crate::error::AppError;
+use crate::plugin_runtime::{CallPluginParams, CallPluginResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+use tauri::AppHandle;
 
 /// 插件根目录：`%APPDATA%/WebToExe/plugins`。
 pub fn plugins_dir() -> PathBuf {
@@ -42,6 +45,28 @@ pub struct PluginInfo {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// 入口运行时：node / deno / bun / exe / none（契约 §2.1）
+    #[serde(default)]
+    pub runtime: String,
+    /// 入口文件（相对插件目录）
+    #[serde(default)]
+    pub entry: String,
+    /// 声明的 JSON-RPC 方法（契约 §2.1）
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// 运行状态：installed / running / ready / idle / busy / load_failed / crashed / disabled（契约 §3.2）
+    #[serde(default = "default_status")]
+    pub status: String,
+    /// 安装时间（毫秒，来自 .contract.json，回退 plugin.json mtime）
+    #[serde(default)]
+    pub installed_at: u64,
+    /// 插件作者（manifest.author）
+    #[serde(default)]
+    pub author: String,
+}
+
+fn default_status() -> String {
+    "installed".to_string()
 }
 
 /// 安装时用于读取 id 的严格清单（只需 id 字段，其余从 zip 内 plugin.json 全量保留）。
@@ -73,7 +98,34 @@ fn parse_plugin_info(dir: &Path) -> Option<PluginInfo> {
     info.dir = dir
         .file_name()
         .map(|s| s.to_string_lossy().to_string());
+    // 运行状态：未运行的插件由 enabled 推导（契约 §4.7：installed / disabled）。
+    if info.enabled {
+        info.status = "installed".to_string();
+    } else {
+        info.status = "disabled".to_string();
+    }
+    // 安装时间：优先 .contract.json 的 installedAt，否则回退 plugin.json mtime。
+    info.installed_at = read_installed_at(dir);
     Some(info)
+}
+
+/// 读取插件安装时间（毫秒）。
+fn read_installed_at(dir: &Path) -> u64 {
+    // 1) .contract.json（契约 §1.4）
+    if let Ok(raw) = std::fs::read_to_string(dir.join(".contract.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(ts) = v.get("installedAt").and_then(|x| x.as_u64()) {
+                return ts;
+            }
+        }
+    }
+    // 2) 回退：plugin.json 的 mtime（毫秒）
+    std::fs::metadata(dir.join("plugin.json"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +400,72 @@ pub async fn install_plugin_zip(archive_path: String) -> Result<PluginInfo, AppE
 #[tauri::command]
 pub fn toggle_plugin(id: String, enabled: bool) -> Result<PluginInfo, AppError> {
     toggle_plugin_in(&plugins_dir(), &id, enabled)
+}
+
+/// call_plugin_method(params) -> CallPluginResult（契约 §3.2）
+///
+/// 拉起插件进程（JSON-RPC over stdio）：握手 → 方法调用 → 杀进程。
+/// 流式方法经 `plugin://stream` 转发增量；超时/崩溃按契约 §4.6 处理。
+#[tauri::command]
+pub async fn call_plugin_method(
+    app: AppHandle,
+    params: CallPluginParams,
+) -> Result<CallPluginResult, AppError> {
+    let dir = find_plugin_dir(&plugins_dir(), &params.plugin_id).ok_or_else(|| {
+        AppError::new(
+            "PLUGIN_NOT_FOUND",
+            format!("未找到插件：{}", params.plugin_id),
+        )
+    })?;
+    crate::plugin_runtime::call_plugin_method_impl(&params, &dir, Some(&app), Default::default())
+}
+
+/// uninstall_plugin(pluginId, purgeData)（契约 §3.1 配套）
+///
+/// `purge_data = true` 整目录删除；`false` 保留插件目录内的 `data/`，仅删其余文件。
+#[tauri::command]
+pub fn uninstall_plugin(plugin_id: String, purge_data: bool) -> Result<(), AppError> {
+    let dir = find_plugin_dir(&plugins_dir(), &plugin_id).ok_or_else(|| {
+        AppError::new(
+            "PLUGIN_NOT_FOUND",
+            format!("未找到插件：{plugin_id}"),
+        )
+    })?;
+    if purge_data {
+        std::fs::remove_dir_all(&dir).map_err(|e| {
+            AppError::internal().with_detail(format!("删除插件目录失败：{e}"))
+        })?;
+        return Ok(());
+    }
+    // 保留 data/，删其余（文件 + 非 data 子目录）
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.file_name().map(|n| n == "data").unwrap_or(false) {
+                continue;
+            }
+            let _ = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+        }
+    }
+    Ok(())
+}
+
+/// get_plugin_detail(pluginId) -> PluginInfo（契约 §3.1 配套）
+#[tauri::command]
+pub fn get_plugin_detail(plugin_id: String) -> Result<PluginInfo, AppError> {
+    let dir = find_plugin_dir(&plugins_dir(), &plugin_id).ok_or_else(|| {
+        AppError::new(
+            "PLUGIN_NOT_FOUND",
+            format!("未找到插件：{plugin_id}"),
+        )
+    })?;
+    parse_plugin_info(&dir).ok_or_else(|| {
+        AppError::new("PLUGIN_JSON", format!("解析插件 {plugin_id} 失败"))
+    })
 }
 
 // ---------------------------------------------------------------------------

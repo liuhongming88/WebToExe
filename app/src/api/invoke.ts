@@ -551,6 +551,35 @@ export interface PluginInfo {
   author: string;
 }
 
+/** call_plugin_method 参数（契约 §3.3） */
+export interface CallPluginParams {
+  pluginId: string;
+  method: string;
+  /** 透传给插件，宿主不解释 */
+  params: Record<string, unknown>;
+  /** 可选 JSON-RPC id（缺省由宿主生成） */
+  id?: number;
+  /** 可选流式回调事件名（缺省 plugin://stream） */
+  streamEvent?: string;
+}
+
+/** 插件侧错误（稳定错误码，契约 §3.3） */
+export interface PluginRpcError {
+  code: string;
+  message: string;
+  detail?: string;
+}
+
+/** call_plugin_method 返回（契约 §3.3） */
+export interface CallPluginResult {
+  pluginId: string;
+  /** 回填请求 id */
+  id: number;
+  ok: boolean;
+  result?: unknown;
+  error?: PluginRpcError;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */
@@ -621,9 +650,18 @@ export const api = {
   /** 安装/更新插件（zip 包）；allowOverwrite 允许同名覆盖升级 */
   installPluginZip: (archivePath: string, allowOverwrite = true) =>
     invoke<PluginInfo>("install_plugin_zip", { archivePath, allowOverwrite }),
-  /** 切换插件启用/禁用（契约状态机，后端命令待实现） */
+  /** 切换插件启用/禁用（契约状态机） */
   togglePlugin: (id: string, enable: boolean) =>
     invoke<void>("toggle_plugin", { id, enable }),
+  /** 调用插件方法（JSON-RPC over stdio；流式增量经 plugin://stream 回调，契约 §3.1） */
+  callPluginMethod: (params: CallPluginParams) =>
+    invoke<CallPluginResult>("call_plugin_method", { params }),
+  /** 卸载插件；purgeData=true 整目录删除，false 保留插件内 data/（契约 §3.1） */
+  uninstallPlugin: (pluginId: string, purgeData = false) =>
+    invoke<void>("uninstall_plugin", { pluginId, purgeData }),
+  /** 读取单插件详情（元数据 + 运行状态，契约 §3.1） */
+  getPluginDetail: (pluginId: string) =>
+    invoke<PluginInfo>("get_plugin_detail", { pluginId }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),

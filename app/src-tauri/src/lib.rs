@@ -12,6 +12,7 @@ mod ext_env;
 mod memory;
 mod model_stats;
 mod orchestrator;
+mod plugin_runtime;
 mod publish;
 mod security;
 mod skills;
@@ -171,6 +172,9 @@ pub fn run() {
             commands::plugins::get_plugins,
             commands::plugins::install_plugin_zip,
             commands::plugins::toggle_plugin,
+            commands::plugins::call_plugin_method,
+            commands::plugins::uninstall_plugin,
+            commands::plugins::get_plugin_detail,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
