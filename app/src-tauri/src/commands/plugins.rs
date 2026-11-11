@@ -79,6 +79,12 @@ const BUILTIN_PLUGINS: &[BuiltinPlugin] = &[
         entry_name: "prompt.md",
         entry: include_str!("../../plugins/skill-gourmet-ui/prompt.md"),
     },
+    BuiltinPlugin {
+        id: "toolchain-minimal",
+        manifest: include_str!("../../plugins/toolchain-minimal/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/toolchain-minimal/index.mjs"),
+    },
 ];
 
 /// 首次启动把内置插件种子到插件目录（幂等 + 版本/内容感知刷新）。
@@ -950,8 +956,13 @@ mod tests {
             );
             // 安装回执存在
             assert!(dir.join(".contract.json").is_file());
-            // 默认启用
-            assert!(info.enabled);
+            // 默认启用（toolchain-minimal 例外：有意默认禁用——示例插件，用户启用后才覆盖编译参数，
+            // 避免静默改变现有用户的默认编译行为）
+            if bp.id == "toolchain-minimal" {
+                assert!(!info.enabled, "{} 应默认禁用（示例插件）", bp.id);
+            } else {
+                assert!(info.enabled, "{} 应默认启用", bp.id);
+            }
         }
 
         // 各类型覆盖断言
@@ -960,6 +971,8 @@ mod tests {
         assert!(list.iter().any(|p| p.plugin_type == "provider"));
         assert!(list.iter().any(|p| p.plugin_type == "linter"));
         assert!(list.iter().any(|p| p.plugin_type == "skill"));
+        // toolchain 类型：新增示例插件（默认禁用）
+        assert!(list.iter().any(|p| p.plugin_type == "toolchain"));
 
         // skill 类型：runtime=none + entry=prompt.md（纯配置包，无入口进程）
         let skill = find_plugin_dir(&base, "skill-gourmet-ui").unwrap();

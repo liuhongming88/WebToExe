@@ -1,0 +1,13 @@
+{
+  "id": "toolchain-minimal",
+  "name": "最小 Toolchain 示例",
+  "version": "1.0.0",
+  "type": "toolchain",
+  "author": "WebToExe",
+  "description": "官方示例 Toolchain：getCompileArgs 返回结构化编译参数（仅声明意图，命令行由宿主组装）。演示 Toolchain 插件契约，默认禁用；启用后覆盖宿主默认编译参数（-std=c++20 等）。",
+  "entry": "index.mjs",
+  "runtime": "node",
+  "enabled": false,
+  "methods": ["getCompileArgs"],
+  "hostMinVersion": "6.0.0"
+}

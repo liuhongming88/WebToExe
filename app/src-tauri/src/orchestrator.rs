@@ -1258,6 +1258,69 @@ mod tests {
         assert_eq!(args, vec!["-std=c++17".to_string()]);
     }
 
+    // —— Toolchain 插件 RPC + 真实编译（依赖 node + g++，本机可用才跑） ——
+
+    #[test]
+    fn toolchain_plugin_rpc_real_compile() {
+        // 探测依赖：无 node 或无 g++ 则跳过（不误报失败）
+        if std::process::Command::new("node").arg("--version").output().is_err() {
+            eprintln!("skip: 无 node，无法跑 toolchain 插件 RPC");
+            return;
+        }
+        let Some(gpp) = find_gpp() else {
+            eprintln!("skip: 无 g++ 工具链");
+            return;
+        };
+
+        // 1. 临时 plugins 目录，种子 toolchain-minimal（用真实仓库文件，enabled 改 true）
+        let base = tmp_dir("plugins");
+        let pdir = base.join("toolchain-minimal");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let manifest = include_str!("../plugins/toolchain-minimal/plugin.json")
+            .replace("\"enabled\": false", "\"enabled\": true");
+        std::fs::write(pdir.join("plugin.json"), manifest).unwrap();
+        std::fs::write(
+            pdir.join("index.mjs"),
+            include_str!("../plugins/toolchain-minimal/index.mjs"),
+        )
+        .unwrap();
+
+        // 2. RPC 查询（真实拉起 node 进程走 JSON-RPC）→ 结构化参数
+        let spec = crate::plugin_runtime::query_toolchain_compile_args_in(&base, "cpp17")
+            .expect("toolchain 插件应返回 CompileArgsSpec");
+        assert_eq!(spec.std.as_deref(), Some("c++20"));
+        assert_eq!(spec.opt_level.as_deref(), Some("O2"));
+        assert_eq!(spec.static_link, Some(true));
+
+        // 3. 宿主组装命令行（插件只声明意图，宿主拼参数）
+        let args = build_args_from_spec(spec);
+        assert!(args.iter().any(|x| x == "-std=c++20"));
+        assert!(args.iter().any(|x| x == "-O2"));
+        assert!(args.iter().any(|x| x == "-static"));
+        assert!(args.iter().any(|x| x == "-static-libgcc"));
+        assert!(args.iter().any(|x| x == "-static-libstdc++"));
+
+        // 4. 真实执行一次编译命令：src/main.cpp → exe
+        let proj = tmp_dir("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::write(proj.join("src").join("main.cpp"), "int main(){return 0;}").unwrap();
+        let out = proj.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let exe = out.join("app.exe");
+        let status = std::process::Command::new(&gpp)
+            .args(&args)
+            .arg("-I")
+            .arg(proj.join("src"))
+            .arg(proj.join("src").join("main.cpp"))
+            .arg("-o")
+            .arg(&exe)
+            .current_dir(&proj)
+            .output();
+        assert!(status.is_ok(), "g++ 应能启动");
+        assert!(status.unwrap().status.success(), "用插件参数真实编译应成功");
+        assert!(exe.exists(), "应产出 exe");
+    }
+
     fn tmp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "webtoexe-orch-{tag}-{}",
