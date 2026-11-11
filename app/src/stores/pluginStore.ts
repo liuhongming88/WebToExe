@@ -30,6 +30,8 @@ export const usePluginStore = defineStore("plugin", {
     toolchains: (state) => state.plugins.filter((p) => p.type === "toolchain"),
     skills: (state) => state.plugins.filter((p) => p.type === "skill"),
     linters: (state) => state.plugins.filter((p) => p.type === "linter"),
+    /** verify 类型插件：构建成功后由 agent.ts 验证阶段钩子调用（契约 §2.1） */
+    verifiers: (state) => state.plugins.filter((p) => p.type === "verify"),
   },
   actions: {
     // 1. 从 Rust 后端获取已安装插件列表

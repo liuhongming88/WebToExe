@@ -517,8 +517,9 @@ export interface ProjectMeta {
 
 // ================= 插件系统（万物皆可插件 · docs/plugin-contract.md） =================
 
-/** 插件类型：决定宿主如何调度与暴露该插件（契约 §2.1） */
-export type PluginType = "provider" | "toolchain" | "skill" | "linter";
+/** 插件类型：决定宿主如何调度与暴露该插件（契约 §2.1）
+ *  "verify"：构建后验证插件，由构建成功钩子（agent.ts runVerifyHooks）调用 */
+export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify";
 
 /** 插件运行状态（契约 §3.2） */
 export type PluginStatus =

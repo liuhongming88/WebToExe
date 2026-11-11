@@ -65,6 +65,7 @@ import { useSkillsStore, type CodeLanguage } from "./skills";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { useOrchestratorStore } from "./orchestrator";
+import { usePluginStore } from "./pluginStore";
 import { pickSkill } from "./skillAgent";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useWebchatStore } from "./webchat";
@@ -3315,23 +3316,9 @@ export const useAgentStore = defineStore("agent", {
         if (this.modelId === "api-expert") {
           useLogStore().push("AGENT", "✅ 专家介入成功，编译通过！", "ok");
         }
-        // APK 产物无法在 Windows 上运行探针/逻辑测试：打包成功即判定成功，跳过运行探针。
-        // 只有明确是 html_apk（安卓 APK）才跳过；桌面 Web 套壳（web_exe → .exe，如数据大屏）
-        // 必须走探针正常拉起窗口（web_exe 构建在 Rust 端已置 gui=true，超时视为正常）。
-        if (useBuildStore().currentType === "html_apk") {
-          useLogStore().push(
-            "BUILD",
-            "APK 产物已就绪，跳过运行探针（安卓包无法在 Windows 上直接运行）",
-            "ok",
-          );
-          this.finishSuccess(out, "APK 产物已就绪，可在产物中心一键安装到手机");
-          return;
-        }
-        this.phase = "testing";
-        const probeMs = useSkillsStore().language === "python" ? 12000 : PROBE_MS;
-        this.status = `第 ${this.round} 轮：编译通过，正在运行测试…`;
-        useLogStore().push("AGENT", `编译通过，开始运行测试（${Math.round(probeMs / 1000)} 秒超时）…`);
-        void this.probeAndFinish(out, probeMs);
+        // 验证阶段钩子（见 proceedAfterBuild）：先跑 verify 类型插件，通过后再决定
+        // 走 APK 免探针 / 桌面探针测试。验证失败在 runVerifyHooks 内喂回下一轮修复。
+        void this.proceedAfterBuild(out);
         return;
       }
       if (stage === "failed" || stage === "canceled") {
@@ -3348,6 +3335,78 @@ export const useAgentStore = defineStore("agent", {
         }
         void this.onBuildFailure(stage);
       }
+    },
+
+    /** 编译通过后的继续流程：先跑验证阶段钩子，通过后按产物类型走免探针/探针测试。
+     *  验证失败（runVerifyHooks 返回 false）时已喂回下一轮修复，直接返回。 */
+    async proceedAfterBuild(out: string) {
+      if (!(await this.runVerifyHooks(out))) return;
+      // APK 产物无法在 Windows 上运行探针/逻辑测试：打包成功即判定成功，跳过运行探针。
+      // 只有明确是 html_apk（安卓 APK）才跳过；桌面 Web 套壳（web_exe → .exe，如数据大屏）
+      // 必须走探针正常拉起窗口（web_exe 构建在 Rust 端已置 gui=true，超时视为正常）。
+      if (useBuildStore().currentType === "html_apk") {
+        useLogStore().push(
+          "BUILD",
+          "APK 产物已就绪，跳过运行探针（安卓包无法在 Windows 上直接运行）",
+          "ok",
+        );
+        this.finishSuccess(out, "APK 产物已就绪，可在产物中心一键安装到手机");
+        return;
+      }
+      this.phase = "testing";
+      const probeMs = useSkillsStore().language === "python" ? 12000 : PROBE_MS;
+      this.status = `第 ${this.round} 轮：编译通过，正在运行测试…`;
+      useLogStore().push("AGENT", `编译通过，开始运行测试（${Math.round(probeMs / 1000)} 秒超时）…`);
+      void this.probeAndFinish(out, probeMs);
+    },
+
+    /** 验证阶段钩子（接线，不含具体验证逻辑）：构建成功后检查 verify 类型插件，
+     *  经 call_plugin_method（pluginStore.callPlugin）传入产物路径调用其 verify 方法。
+     *  - 无启用 verify 插件 → 放行（true）；
+     *  - 全部通过 → 放行（true）；
+     *  - 任一失败 → 把插件返回的错误喂回下一轮修复 Prompt（onBuildFailure），返回 false。
+     *  具体判定由插件实现：方法名约定 "verify"，参数 { artifactPath, buildType }；
+     *  返回 CallPluginResult，r.ok=false 或 result.ok=false 视为验证不通过。 */
+    async runVerifyHooks(out: string): Promise<boolean> {
+      const plugin = usePluginStore();
+      const verifiers = plugin.verifiers.filter((p) => p.enabled);
+      if (verifiers.length === 0) return true;
+      this.phase = "testing";
+      this.status = `第 ${this.round} 轮：编译通过，正在执行验证插件…`;
+      useLogStore().push(
+        "AGENT",
+        `检测到 ${verifiers.length} 个验证插件，执行构建后验证（产物：${out}）…`,
+      );
+      for (const v of verifiers) {
+        const label = v.name || v.id;
+        try {
+          const r = await plugin.callPlugin({
+            pluginId: v.id,
+            method: "verify",
+            params: { artifactPath: out, buildType: useBuildStore().currentType },
+          });
+          if (typeof r === "string") {
+            useLogStore().push("AGENT", `验证插件 ${label} 调用异常：${r}`, "err");
+            void this.onBuildFailure("failed", `验证插件 ${label} 调用异常：${r}`);
+            return false;
+          }
+          // 允许插件在 result 里细化判定（result.ok === false → 验证不通过）
+          const body = (r.result ?? {}) as { ok?: boolean; error?: string; message?: string };
+          const failMsg = r.error?.message ?? body.error ?? body.message;
+          if (!r.ok || body.ok === false) {
+            const msg = failMsg ?? `${label} 验证未通过`;
+            useLogStore().push("AGENT", `验证插件 ${label} 判定不通过：${msg}`, "err");
+            void this.onBuildFailure("failed", `验证插件 ${label} 判定不通过：${msg}`);
+            return false;
+          }
+          useLogStore().push("AGENT", `验证插件 ${label} 通过。`, "ok");
+        } catch (e) {
+          useLogStore().push("AGENT", `验证插件 ${label} 执行异常：${errMsg(e)}`, "err");
+          void this.onBuildFailure("failed", `验证插件 ${label} 执行异常：${errMsg(e)}`);
+          return false;
+        }
+      }
+      return true;
     },
 
     /** 运行探针 → 通过后跑逻辑测试（探针 2.0）；任何一步不通过都回传网页 */
@@ -3559,9 +3618,11 @@ export const useAgentStore = defineStore("agent", {
       return true;
     },
 
-    /** 编译失败：不分类、不拦截，把 stderr 套进模板回传网页（AI 自己会修）。
-     *  即使没抓到结构化错误行也强制触发 retryWith，绝不在 auto 模式下停掉。 */
-    async onBuildFailure(stage: BuildStage) {
+    /** 编译失败/验证失败：不分类、不拦截，把 stderr 套进模板回传网页（AI 自己会修）。
+     *  即使没抓到结构化错误行也强制触发 retryWith，绝不在 auto 模式下停掉。
+     *  detailOverride：业务层注入的失败详情（如 verify 插件验证不通过），
+     *  优先于构建日志；此时调用方明确判定失败原因，不再从日志提取。 */
+    async onBuildFailure(stage: BuildStage, detailOverride?: string) {
       const log = useLogStore();
       if (stage === "canceled") {
         log.push("SYS", "构建已取消，自动托管已暂停", "warn");
@@ -3581,7 +3642,7 @@ export const useAgentStore = defineStore("agent", {
         .map((l) => l.line.trim())
         .filter(Boolean)
         .join("\n");
-      const detail = err || allLogs || "编译失败，但未能提取错误信息";
+      const detail = detailOverride || err || allLogs || "编译失败，但未能提取错误信息";
 
       // 失败快照（报错 + 当时的代码）：专家救场时把前两次失败一起打包，
       // 让副脑知道「哪两种改法已经试过且失败」，不再盲目重复。

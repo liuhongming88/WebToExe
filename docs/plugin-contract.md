@@ -85,7 +85,7 @@
 
 ```ts
 /** 插件类型：决定宿主如何调度与暴露该插件 */
-export type PluginType = "provider" | "toolchain" | "skill" | "linter";
+export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify";
 
 /** 权限声明：白名单式，未声明即默认拒绝 */
 export interface PluginPermissions {
@@ -141,6 +141,7 @@ pub enum PluginType {
     Toolchain,  // 工具链提供方
     Skill,      // 技能（Prompt/角色）
     Linter,     // 代码检查/格式化
+    Verify,     // 构建后验证（由宿主构建成功钩子调用，见 §2.5）
 }
 
 /// 权限声明（白名单式）
@@ -207,7 +208,7 @@ pub struct PluginManifest {
 | `id` | 必须 == 目录名；`^[a-z0-9_\-]+$` | `PLUGIN_MANIFEST_INVALID`，拒载 |
 | `name` | 非空，≤64 字符 | 同上 |
 | `version` | 合法 semver | 同上 |
-| `type` | 必须 ∈ 四类型 | 同上 |
+| `type` | 必须 ∈ 五类型（provider/toolchain/skill/linter/verify） | 同上 |
 | `entry` | 非空、相对路径、解析后落在插件目录内、文件存在 | 同上 |
 | `runtime` | `node/deno/bun/exe/none/builtin` | 同上 |
 | `methods` | 可选；若声明，宿主启动即预检（缺失→`load_failed`） | 预检失败→状态降级 |
@@ -235,6 +236,28 @@ pub struct PluginManifest {
   "icon": "assets/icon.png"
 }
 ```
+
+### 2.5 `verify` 类型插件的挂载语义（构建后验证钩子）
+
+`type="verify"` 的插件由宿主**构建成功后的验证阶段钩子**调度（前端 `agent.ts` 的 `runVerifyHooks`，经 `call_plugin_method` 调用）。宿主**不写死任何验证逻辑**，具体判定完全由插件实现。
+
+**调用协议**：
+
+| 项 | 约定 |
+| --- | --- |
+| 方法名 | `verify`（插件须在 `methods` 中声明） |
+| 参数 | `{ artifactPath: string, buildType: string }` —— 产物绝对路径 + 构建流水线类型（cpp17/python/web_exe/html_apk） |
+| 成功 | `CallPluginResult.ok === true` 且 `result.ok !== false` |
+| 失败 | `ok === false`，或 `result.ok === false`；错误文案取 `error.message` / `result.error` / `result.message` |
+
+**调度语义**：
+
+- 构建成功（`build://done` 且 `ok=true`）后、进入运行探针/免探针分支**之前**，宿主先执行全部**已启用**的 verify 插件（串行，按插件中心顺序）。
+- 无启用的 verify 插件 → 钩子直通，不改变原流程。
+- 全部通过 → 继续原流程（APK 免探针 / 桌面探针测试 → 成功结束）。
+- 任一失败 → 宿主把该插件返回的错误文本**喂回下一轮 AI 修复 Prompt**（复用既有编译失败修复链路，`compileFailCount` 计数并触发工具循环/专家救场/熔断）。
+
+> 典型用途：产物冒烟（拉起可执行检查窗口存活）、静态断言（产物体积/依赖注入/签名校验）、逻辑探针。插件不得修改产物，仅读取与判定。
 
 ---
 
@@ -740,7 +763,7 @@ pub struct PluginRpcErrorBody {
 | --- | --- | --- |
 | 插件根目录 | `%APPDATA%/WebToExe/plugins/<id>/` | 定义 |
 | 必备文件 | `plugin.json` + `entry` | 定义（§1.2） |
-| 类型枚举 | `provider/toolchain/skill/linter` | 定义（§2） |
+| 类型枚举 | `provider/toolchain/skill/linter/verify` | 定义（§2） |
 | 命令 | `get_plugins` / `install_plugin_zip` / `call_plugin_method` | 定义（§3） |
 | 事件 | `plugin://status_changed` | 定义（§3.4） |
 | 通信 | JSON-RPC 2.0 over stdio，`chatStream` 流式 | 定义（§4） |
