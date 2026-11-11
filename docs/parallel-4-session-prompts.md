@@ -199,6 +199,7 @@ payload（契约冻结版，勿改）：
 只写 docs/ 下的验收清单 + 假事件脚本 + 回滚方案。不修改任何 .vue/.rs。
 独立 worktree；只 commit 本会话文件，不 git add -A。
 本会话只做准备，真验收等 1/2/3 合入后串行跑。
+错误码验收判据：超时→PLUGIN_RPC_TIMEOUT / 内存→PLUGIN_RESOURCE_EXCEEDED；压测 mode=loop 触发 RPC_TIMEOUT；勿以 95d98fc message 为准。
 ```
 
 ---
