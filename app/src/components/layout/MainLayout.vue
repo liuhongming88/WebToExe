@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import Header from "./Header.vue";
 import TabBar from "../TabBar.vue";
 import AgentLog from "../AgentLog.vue";
+import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
 import LogDrawer from "../code/LogDrawer.vue";
 import ArtifactsPanel from "../code/ArtifactsPanel.vue";
@@ -396,6 +397,8 @@ onMounted(() => {
             </div>
             <!-- V6.0 主脑面板：任务日志流 + 需求输入栏（多任务骨架，专业模式常驻） -->
             <div v-show="!kid.enabled && !dev.enabled" class="brain-zone">
+              <!-- 🧠 AI 思考轨迹：监听 plugin://trace，渲染垂直时间线步骤卡片 -->
+              <TraceTimeline />
               <AgentLog />
               <div class="brain-input-bar">
                 <input

@@ -126,6 +126,51 @@ const lastSaveError = ref("");
 /** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
 const editorLoading = ref(true);
 
+// ---------- Monaco 大文件防卡顿（>2000 行不全量渲染） ----------
+// 超阈值时：降级为只读 + 截断显示前 N 行（不全量传 Monaco），可手动「加载全文」（仍只读）。
+// 配合大文件优化选项（largeFileOptimizations / 超长行 tokenize 上限 / 关校验），
+// 避免流式/大文件场景下 setValue 触发 Monaco 全量重排版导致 UI 卡死。
+const LARGE_FILE_LINES = 2000;
+
+/** 当前代码总行数 */
+const lineCountOf = (code: string) => (code ? code.split("\n").length : 0);
+const isLargeFile = computed(() => lineCountOf(preview.code) > LARGE_FILE_LINES);
+/** 是否已加载全文：大文件默认只显示前 N 行，点「加载全文」后全量（仍只读防卡顿） */
+const showFull = ref(false);
+/** 大文件一律只读：防止编辑时 Monaco 做增量 diff/重排卡顿 */
+const editorReadOnly = computed(() => isLargeFile.value);
+/** 传给 Monaco 的值：大文件且未加载全文 → 截断到前 N 行（不全量传） */
+function resolveEditorValue(): string {
+  const code = preview.code;
+  if (isLargeFile.value && !showFull.value) {
+    return code.split("\n").slice(0, LARGE_FILE_LINES).join("\n");
+  }
+  return code;
+}
+/** 大文件手动加载全文：仍保持只读（性能优先），允许保存（getValue 已是全量） */
+function loadFull() {
+  showFull.value = true;
+  toast.push(`已加载全文（${lineCountOf(preview.code)} 行，只读模式，防止大文件编辑卡顿）`, 3200);
+}
+// 切换截断/全文：立即刷新编辑器值并同步只读与软换行（不经过防抖，用户显式操作）
+watch(showFull, () => {
+  if (!editor) return;
+  editor.setValue(resolveEditorValue());
+  syncDecorations();
+  editor.updateOptions({
+    readOnly: editorReadOnly.value,
+    wordWrap: isLargeFile.value ? "off" : "on",
+  });
+});
+// 大文件状态变化（如新代码涌入）：同步只读与软换行配置
+watch(isLargeFile, () => {
+  if (!editor) return;
+  editor.updateOptions({
+    readOnly: editorReadOnly.value,
+    wordWrap: isLargeFile.value ? "off" : "on",
+  });
+});
+
 function monacoLanguage(): string {
   if (skills.language === "python") return "python";
   if (skills.language === "html") return "html";
@@ -157,6 +202,11 @@ function syncDecorations() {
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
 async function saveAndBuild() {
   if (!editor || savingCode.value || build.busy) return;
+  // 大文件安全防护：未加载全文时 getValue() 只返回截断内容，直接保存会截断写盘 → 必须拦下
+  if (isLargeFile.value && !showFull.value) {
+    toast.push(`文件过大（${lineCountOf(preview.code)} 行），请先点「加载全文」再保存，避免截断写盘`, 4200);
+    return;
+  }
   const code = editor.getValue();
   if (!code.trim()) {
     log.push("SYS", "编辑器为空，没有可保存的代码", "warn");
@@ -303,14 +353,15 @@ function onDocPointer(e: MouseEvent) {
 }
 
 // 网页回传 / 历史版本切换 / 回滚 → 同步进编辑器（内容相同则不动，保留用户光标）
-// 300ms 防抖：RPA 高频抓取/流式更新场景下避免每帧 setValue 触发 Monaco 全量重排版
+// 300ms 防抖：RPA 高频抓取/流式更新场景下避免每帧 setValue 触发 Monaco 全量重排版；
+// 大文件时 setValue 走 resolveEditorValue() 截断，不全量传 Monaco。
 let setValueTimer: ReturnType<typeof setTimeout> | null = null;
 watch(() => preview.code, (code) => {
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   setValueTimer = setTimeout(() => {
     setValueTimer = null;
-    if (!editor || editor.getValue() === code) return;
-    editor.setValue(code);
+    if (!editor || editor.getValue() === resolveEditorValue()) return;
+    editor.setValue(resolveEditorValue());
     syncDecorations();
     // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）
     const model = editor.getModel();
@@ -336,7 +387,7 @@ onMounted(() => {
     // await 期间组件可能已被卸载（比如切到聊天模式）：此时放弃创建
     if (!editorEl.value) return;
     editor = m.editor.create(editorEl.value, {
-      value: preview.code,
+      value: resolveEditorValue(),
       language: monacoLanguage(),
       theme: monacoTheme(),
       automaticLayout: true,
@@ -347,6 +398,11 @@ onMounted(() => {
       tabSize: 4,
       wordWrap: "on",
       padding: { top: 8 },
+      // 大文件防卡顿：只读 + 强制大文件优化 + 超长行 tokenize 上限 + 关校验装饰
+      readOnly: editorReadOnly.value,
+      largeFileOptimizations: true,
+      maxTokenizationLineLength: 20000,
+      renderValidationDecorations: "off",
     });
     decorations = editor.createDecorationsCollection();
     syncDecorations();
@@ -433,14 +489,25 @@ onUnmounted(() => {
       </div>
       <button
         class="tool primary"
-        :disabled="savingCode || build.busy"
+        :disabled="savingCode || build.busy || (isLargeFile && !showFull)"
         :title="project.root
-          ? '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）'
+          ? (isLargeFile && !showFull
+            ? `文件过大（${lineCountOf(preview.code)} 行），已折叠显示前 ${LARGE_FILE_LINES} 行（只读），请先「加载全文」再保存`
+            : '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）')
           : '请先选择项目目录'"
         @click="saveAndBuild"
       >
         {{ savingCode ? "保存中…" : "💾 保存并编译" }}
       </button>
+    </div>
+
+    <!-- 大文件防卡顿提示条：>2000 行时不全量渲染，只读 + 截断显示，可手动加载全文 -->
+    <div v-if="isLargeFile && !showFull" class="large-file-bar">
+      <span>
+        ⚠️ 大文件：共 {{ lineCountOf(preview.code) }} 行，仅显示前 {{ LARGE_FILE_LINES }} 行（只读，防卡顿）。
+        保存前请先加载全文，避免代码被截断。
+      </span>
+      <button class="tool" :disabled="savingCode || build.busy" @click="loadFull">📄 加载全文</button>
     </div>
 
     <!-- 需求理解卡：发送前展示平台对需求的结构化理解与能力三态（非阻塞） -->
@@ -581,6 +648,20 @@ onUnmounted(() => {
   border-color: #4d6bfe; background: rgba(77, 107, 254, 0.16); color: #2b46b8;
 }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 大文件防卡顿提示条：琥珀色，与超纲依赖提示同风格 */
+.large-file-bar {
+  flex-shrink: 0; display: flex; align-items: center; gap: 10px;
+  padding: 7px 12px; border-bottom: 1px solid rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.13);
+}
+.large-file-bar span {
+  flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; color: #ffd166;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+:global(:root[data-theme="light"]) .large-file-bar {
+  background: #fff8e1; border-bottom-color: #e6c35c;
+}
+:global(:root[data-theme="light"]) .large-file-bar span { color: #8a6100; }
 /* 超纲依赖软熔断提示：琥珀色提示条，明确平台能力边界 */
 .dep-limit {
   flex-shrink: 0; display: flex; align-items: center; gap: 8px;
