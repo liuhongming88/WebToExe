@@ -3,7 +3,8 @@
 //   覆盖 8a7f78f 引入的 verify 钩子接线，之前 runVerifyHooks 零单测。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useAgentStore, verifyEvidenceText } from "../src/stores/agent";
+import { useAgentStore } from "../src/stores/agent";
+import { verifyEvidenceText } from "../src/stores/verifyHooks";
 import { usePluginStore } from "../src/stores/pluginStore";
 import { useBuildStore } from "../src/stores/build";
 
