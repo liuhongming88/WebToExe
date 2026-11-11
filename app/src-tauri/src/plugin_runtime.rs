@@ -1038,8 +1038,12 @@ pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<Comp
             id: None,
             stream_event: None,
         };
+        // 两层超时**语义不同，值不共用**（勿再压成同一个 2s）：
+        //   - handshake 5s（DEFAULT_HANDSHAKE）：管「进程能不能起来」——冷启动 node（首次拉取、杀软扫描、
+        //     大 require 链）可能 1.5-3s，若用 2s 会误杀，导致「首次编译插件参数不生效、30s 冷却后再试才生效」；
+        //   - 方法调用 2s（TOOLCHAIN_QUERY_TIMEOUT）：管「插件响应快不快」——进程已起来，2s 不回即降级硬编码。
         let timings = RpcTimings {
-            handshake: TOOLCHAIN_QUERY_TIMEOUT,
+            handshake: DEFAULT_HANDSHAKE,
             increment: TOOLCHAIN_QUERY_TIMEOUT,
             total: TOOLCHAIN_QUERY_TIMEOUT,
             watchdog: WatchdogConfig {
