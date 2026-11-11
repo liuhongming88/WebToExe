@@ -1,0 +1,12 @@
+{
+  "plugins": [
+    {
+      "id": "provider-dsh-free",
+      "name": "DSH 免费大模型 Provider",
+      "version": "1.1.0",
+      "description": "官方免 Key 免费大模型 Provider：一键接入内嵌 Rust 网关（30 款免费模型：kilo/OVH/pollinations/OpenRouter 免凭证池），安装后模型下拉框即读 30 款。",
+      "downloadUrl": "https://gitee.com/WebToExe/dsh-ai-swe-full/releases/download/v1.1.0/provider.zip",
+      "sha256": "e2e023e0b06eaa639140abedeeabc017028143cc7ef08a35cb2a9e392a026313"
+    }
+  ]
+}
