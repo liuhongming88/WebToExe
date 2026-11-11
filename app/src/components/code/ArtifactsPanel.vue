@@ -9,11 +9,13 @@ import { onAdbInstallLog, onPublishLog } from "../../api/events";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
+import { useTaskStore } from "../../stores/taskStore";
 import { useWebchatStore } from "../../stores/webchat";
 
 const build = useBuildStore();
 const log = useLogStore();
 const project = useProjectStore();
+const taskStore = useTaskStore();
 const webchat = useWebchatStore();
 
 const artifacts = ref<Artifact[]>([]);
@@ -208,6 +210,11 @@ function fmtTime(ms: number): string {
 /** 构建完成 / 切换项目后自动刷新产物列表 */
 watch(() => build.stage, (s) => {
   if (s === "done") void refresh();
+});
+// 主脑流程完成走 orchestrator://done（不发 build://done），build.stage 不动 → 靠此信号刷新。
+// taskStore 在 orchestrator 成功时设 lastArtifactDoneAt，此处重新拉取 dist/（含主脑 stage 的产物）。
+watch(() => taskStore.lastArtifactDoneAt, (t) => {
+  if (t) void refresh();
 });
 watch(() => project.root, () => {
   artifacts.value = [];

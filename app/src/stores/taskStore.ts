@@ -10,7 +10,7 @@
 //   orchestrator://done         完成 / 报错
 import { defineStore } from 'pinia';
 import { listen } from '@tauri-apps/api/event';
-import { api } from '../api/invoke';
+import { api, errMsg } from '../api/invoke';
 import { usePreviewStore } from './preview';
 import { useToastStore } from './toast';
 
@@ -40,6 +40,10 @@ export const useTaskStore = defineStore('task', {
     tasks: {} as Record<string, TaskContext>,
     activeTaskId: '',
     isBound: false,
+    /** 最近一次主脑任务完成时间戳（orchestrator://done 成功时刷新）。
+     *  产物面板 watch 它重新拉取 dist/ 产物——主脑流程不发 build://done，
+     *  ArtifactsPanel 只 watch build.stage 会漏刷新，此信号补上。 */
+    lastArtifactDoneAt: 0,
   }),
 
   getters: {
@@ -89,7 +93,8 @@ export const useTaskStore = defineStore('task', {
         await api.orchestratorStart(task.id, prompt, projectRoot);
       } catch (e) {
         task.status = 'error';
-        this.pushLog('error', `启动失败: ${e}`);
+        // errMsg 提取后端 AppError 的 message（直接 `${e}` 会显示 [object Object]）
+        this.pushLog('error', `启动失败: ${errMsg(e)}`);
       }
     },
 
@@ -152,6 +157,8 @@ export const useTaskStore = defineStore('task', {
           // 主脑触发 finish：界面状态重置为 idle（Tab 圆点回灰），并弹出「任务完成」通知
           task.status = 'idle';
           task.outputPath = outputPath;
+          // 主脑完成 → 通知产物面板重新拉取（主脑流程不发 build://done，见 lastArtifactDoneAt）
+          this.lastArtifactDoneAt = Date.now();
           this.pushLog('success', `✅ 主脑任务完成，产物已生成！`, taskId);
           useToastStore().push('✅ 任务完成', 4000);
         } else {
