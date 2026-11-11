@@ -792,16 +792,17 @@ pub async fn write_code(
         }
     }
 
-    // --- 所有文件统一做 .cpp 括号配平（.h 不校验，声明可能不配平） ---
+    // --- 大括号配平弱告警（不再拒绝写入） ---
+    // 历史教训：RPA 抓取到「大括号未配平」的半截 C++ 时，这里返回 CODE_TRUNCATED 会让
+    // 前端进入「等待网页继续输出」的死等态——但网页已静默、不会再输出，导致平台永久卡死。
+    // 改为只打警告、照常写入：半截代码落盘后由编译器报错并触发 AI 修复，或由用户手动确认/重发，
+    // 控制权交还给用户，绝不无限死等。
     for (path, body) in &files {
         if is_cpp_source(path) && braces_unbalanced(body) {
-            return Err(AppError::new(
-                "CODE_TRUNCATED",
-                format!(
-                    "文件 {} 疑似被截断（{{ 与 }} 不配平），已拒绝写入。请等待网页输出完整代码后重试",
-                    path
-                ),
-            ));
+            eprintln!(
+                "[WARN] write_code: 文件 {} 的 {{ 与 }} 不配平（疑似流式截断），已降级为警告并照常写入，交由编译器/用户兜底",
+                path
+            );
         }
     }
 

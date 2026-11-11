@@ -506,6 +506,7 @@
   let baselinePreNorms = [];
   let lastEarlyAt = 0;        // 「生成中提前抓取」限流
   let earlyReported = false;  // 本轮是否已打印过早抓日志
+  let lastGenEndCheckAt = 0;  // 「停止生成按钮消失」结束信号检测限流（2 秒一次）
   // 网页监工 Agent：当前提问是否为大屏/看板需求；等待完整输出的日志每轮只打一次
   let currentBoardReq = false;
   let monitorWaitReported = false;
@@ -1382,6 +1383,24 @@
       salvagePartial("no-growth");
     }
 
+    // 【生成结束信号】「停止生成」按钮消失 = 网页输出完毕，提前结束静默等待。
+    // isGenerating 是全页扫描、开销较大，限流 2 秒一次；只在「已开始生成」后检测，
+    // 避免尚未生成时按钮不存在被误判为「已结束」。
+    if (
+      lastPromptAt > 0 &&
+      firstTokenSent &&
+      capturedSeq < promptSeq &&
+      abortedSeq < promptSeq &&
+      !partsActive &&
+      now - lastGenEndCheckAt >= 2000 &&
+      now - lastGrowthAt >= 1000 &&
+      !isGenerating()
+    ) {
+      lastGenEndCheckAt = now;
+      status("gen-end", "[RPA] 检测到「停止生成」按钮消失，判定网页输出结束，提前提取…");
+      tryCapture();
+    }
+
     if (watched === lastWatchText) return;
 
     lastWatchText = watched;
@@ -1469,7 +1488,7 @@
     // 先把完整回复回传给聊天模式（纯聊天没有代码块也能看到 AI 说了什么）
     sendReply(watched);
     status("rpa-quiet", "[RPA] 网页输出结束，正在提取代码…");
-    tryCapture();
+    tryCapture(true);
   }
 
   /** 抓取内容预览：日志带上前 30 个字符，一眼就能看出是不是抓到了 AI 的解释/废话 */
@@ -1529,8 +1548,11 @@
     return sendCode(code, "early");
   }
 
-  /** 静默结束后的提取 + 大括号配平校验；不完整就 3 秒后重试 */
-  function tryCapture() {
+  /** 静默结束后的提取 + 大括号配平校验；不完整就 3 秒后重试
+   *  forceBrace=true（真实 3 秒静默触发）：用户指令——大括号未配平也强制提取当前代码，
+   *  语法错交给下游「AI 报错自动修复」补括号，绝不在抓取阶段等括号配平（会永远卡死）。
+   *  重试路径（scheduleRetry）不传 → 保持严格校验，只有真实静默才宣告输出结束。 */
+  function tryCapture(forceBrace) {
     if (abortedSeq >= promptSeq) return; // 本轮已熔断，不再提取
     try {
       const full = replyText();
@@ -1568,6 +1590,16 @@
             "cpp-wrapped-html",
             "[RPA] AI 把 HTML 网页代码塞进了 C++ 字符串（" + check.reason + "），已拒绝编译。请重新发送需求（平台会强制要求纯 HTML 输出）。",
           );
+          return;
+        }
+        // 【用户指令·抓取不再卡大括号】3 秒静默 = 输出已结束：即使大括号未配平也强制提取，
+        // 语法错交给下游「AI 报错自动修复」补括号，绝不在抓取阶段等括号配平（会永远卡死）。
+        if (forceBrace && check.reason === "大括号未配平") {
+          status(
+            "force-brace",
+            "[RPA] 网页静默 3 秒但大括号未配平：按指令强制提取当前代码，交由 AI 报错自动修复补全。",
+          );
+          if (!sendCode(code, "force-brace")) return;
           return;
         }
         // 网页监工 Agent：结构未写完（截断 / 标签未闭合）→ 不熔断，强制多等一轮再抓，
@@ -1760,7 +1792,9 @@
     if (code.indexOf("{") < 0 || code.indexOf("}") < 0) {
       return { ok: false, reason: "缺少函数体" };
     }
-    if (!bracesBalanced(code)) return { ok: false, reason: "大括号未配平" };
+    // 大括号配平不再强校验：RPA 抓到半截 C++（{ 与 } 不配平）时拒绝会让平台
+    // 反复「等待网页继续输出」而网页已静默 → 永久死等。改为放行落盘，由编译器
+    // 报错触发 AI 修复，或由用户点「手动确认抓取完毕」兜底，绝不无限等待。
     return { ok: true, reason: "" };
   }
 
@@ -1881,7 +1915,7 @@
     return "";
   }
 
-  function forceExtract(reason) {
+  function forceExtract(reason, skipValidate) {
     try {
       baselineDone = true;
       // 时效性守卫：本轮提问之后页面必须确实有新内容，否则宁可不编译，
@@ -1900,13 +1934,31 @@
         status("capture-empty", "全页扫描到的代码与上一轮相同，已忽略旧代码");
         return false;
       }
-      const check = validateCode(code);
-      if (!check.ok) {
+      // 手动确认抓取完毕（skipValidate=true）：用户明确表示「网页已输出完毕」，
+      // 即使大括号未配平 / HTML 未闭合 / C++ 缺 main 也照常落盘，让编译器报错或用户手动处理，
+      // 绝不再因校验卡死。自动路径（skipValidate 为空）仍走原有校验。
+      if (!skipValidate) {
+        const check = validateCode(code);
+        if (!check.ok) {
+          status(
+            "code-incomplete",
+            "[RPA] 代码可能不完整，请重试或要求 AI 简短输出（" + check.reason + "）",
+          );
+          return false;
+        }
+        const issue = completenessIssue(code);
+        if (issue) {
+          status(
+            "code-incomplete",
+            "[RPA] 代码结构未完整，继续等待网页写全（" + issue + "）",
+          );
+          return false;
+        }
+      } else {
         status(
-          "code-incomplete",
-          "[RPA] 代码可能不完整，请重试或要求 AI 简短输出（" + check.reason + "）",
+          "manual-confirm",
+          "[RPA] 已手动确认抓取完毕：跳过完整性校验，直接回传当前代码（" + code.length + " 字）",
         );
-        return false;
       }
       if (!sendCode(code, "forced")) return false; // 命中系统提示词过滤：已报错并丢弃
       return true;

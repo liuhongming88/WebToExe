@@ -1734,6 +1734,21 @@ export const useAgentStore = defineStore("agent", {
         void useDevmodeStore().generate(text);
         return true;
       }
+      // 新需求软复位：上一轮若停在「已中止/死等」的 auto 托管态（网页已静默不再输出），
+      // 会卡在「等待网页继续输出」导致新需求被串行保护拒绝、无法再次发送。
+      // 此时把 mode 复位为 manual、phase 归 idle，允许重新启动；
+      // 若仍在正常生成（build busy / webGenerating）则不动，继续走串行保护。
+      if (this.mode === "auto" && !useBuildStore().busy && !this.webGenerating) {
+        this.mode = "manual";
+        this.phase = "idle";
+        this.autoRunArmed = false;
+        this.pendingWebCode = "";
+        log.push(
+          "SYS",
+          "检测到上一轮停留在自动托管态（可能已中止/死等），已复位状态机，允许重新发送需求",
+          "info",
+        );
+      }
       // 所有需求统一进入开发流水线：有任务在跑时只做串行保护
       if (this.mode === "auto" || useBuildStore().busy) {
         log.push("SYS", "当前有任务进行中：请等本轮结束后再下发新需求", "warn");
@@ -3098,11 +3113,16 @@ export const useAgentStore = defineStore("agent", {
       if (msg.startsWith("已应用补丁")) {
         this.patchFailures = 0;
       }
-      // Rust 侧大括号配平校验判定为流式截断：不终止托管，回到等待态让网页继续输出
+      // 历史：Rust 侧大括号配平校验返回「截断」会让平台进入「等待网页继续输出」死等态，
+      // 而网页早已静默不会再输出 → 永久卡死。现 Rust 已改为弱告警不阻断写入；
+      // 此处保留兼容分支：若仍收到截断类消息，绝不进入 waiting 死等，只提示用户兜底。
       if (msg.includes("截断")) {
-        useLogStore().push("AGENT", msg, "warn");
-        this.status = "检测到代码截断（大括号未配平），等待网页继续输出…";
-        this.phase = "waiting";
+        useLogStore().push(
+          "AGENT",
+          `${msg}（不再自动死等，可点「手动确认抓取完毕」或重新发送需求）`,
+          "warn",
+        );
+        this.status = "代码疑似截断：已停止自动等待，请手动确认或重新发送需求";
         return;
       }
       // 落盘被后端安检机拒绝（Linux 专有库 / 编码乱码 / 未产生源码）：

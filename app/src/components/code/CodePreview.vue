@@ -17,6 +17,7 @@ import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
 import { useToastStore } from "../../stores/toast";
+import { useWebchatStore } from "../../stores/webchat";
 
 // Monaco worker：本应用只用 C++/Python 语法高亮，一个 editorWorker 即可
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
@@ -48,6 +49,7 @@ const log = useLogStore();
 const skills = useSkillsStore();
 const theme = useThemeStore();
 const toast = useToastStore();
+const webchat = useWebchatStore();
 
 /** 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后显示 3 秒 */
 const fileUpdatedVisible = ref(false);
@@ -199,6 +201,29 @@ function syncDecorations() {
     }
   }
   decorations.set(ranges);
+}
+
+/** 「手动确认抓取完毕」：网页 AI 已输出完毕但自动抓取判定卡在静默/完整性校验时，
+ *  用户点击后强制把网页当前代码块抓回并回传编译（跳过大括号/完整性校验，绝不再死等）。
+ *  直接调桥接 forceExtract('manual-confirm', true)，经 web-ai-code 事件回流到 agent.onCode。 */
+const captureConfirming = ref(false);
+async function confirmCaptureDone() {
+  if (captureConfirming.value) return;
+  if (!webchat.mounted) {
+    toast.push("中间网页未挂载，请先打开工作台右栏的网页", 3600);
+    return;
+  }
+  captureConfirming.value = true;
+  try {
+    await api.execWebviewScript(
+      "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('manual-confirm', true);",
+    );
+    log.push("WEB", "已发送手动确认：强制抓取网页当前代码并回传（跳过完整性校验）", "ok");
+  } catch (e) {
+    log.push("SYS", `手动确认抓取失败：${errMsg(e)}`, "err");
+  } finally {
+    captureConfirming.value = false;
+  }
 }
 
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
@@ -493,6 +518,16 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <button
+        class="tool"
+        :disabled="captureConfirming || !webchat.mounted"
+        :title="webchat.mounted
+          ? '网页 AI 已输出完毕但平台卡在静默/完整性校验时，点击强制抓取当前代码并回传编译（跳过校验，绝不再死等）'
+          : '中间网页未挂载'"
+        @click="confirmCaptureDone"
+      >
+        {{ captureConfirming ? "抓取中…" : "✅ 手动确认抓取完毕" }}
+      </button>
       <button
         class="tool primary"
         :disabled="savingCode || build.busy || (isLargeFile && !showFull)"
