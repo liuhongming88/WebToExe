@@ -491,8 +491,21 @@ PLUGIN_RPC_METHOD_NOT_FOUND 方法未在 methods 声明 / 未实现
 PLUGIN_RPC_INTERNAL        插件内部错误（透传 error.code 时）
 PLUGIN_BUSY                插件正在处理中，拒绝并发
 PLUGIN_UNSUPPORTED_RUNTIME  runtime 不在支持列表
+PLUGIN_RPC_TIMEOUT         JSON-RPC 调用超时（未按时响应：增量间隔 / 总时长 / 看门狗 30s 硬超时）
+PLUGIN_RPC_PARSE           JSON-RPC 消息格式非法
+PLUGIN_RPC_METHOD_NOT_FOUND 方法未在 methods 声明 / 未实现
+PLUGIN_RPC_INTERNAL        插件内部错误（透传 error.code 时）
+PLUGIN_RESOURCE_EXCEEDED   资源越界（子进程内存 > 200MB / CPU 失控），宿主 kill 防熔断
+PLUGIN_BUSY                插件正在处理中，拒绝并发
+PLUGIN_UNSUPPORTED_RUNTIME  runtime 不在支持列表
 PLUGIN_PERMISSION_DENIED   超出 permissions 白名单的操作
 ```
+
+> **错误码语义边界（务必区分，勿合并）**
+> - `PLUGIN_RPC_TIMEOUT` = **响应超时**：插件未在时限内响应（增量间隔 >30s / 总时长超限 / 看门狗 30s 硬超时），宿主 kill。
+> - `PLUGIN_RESOURCE_EXCEEDED` = **资源越界**：插件行为消耗失控（子进程内存 >200MB、CPU 持续占满），宿主 kill 防熔断。
+> 二者是两类故障——"没理你"（超时） vs "理你了但把机器吃爆"（资源）。排查、前端分支、监控统计**按码区分**，不得混为一种"超时"。
+> **超时/资源 kill 后绝不再发 `done` 终态事件**：`plugin://stream` 上不出现 `done:true` 终态帧，仅 `plugin://status_changed` 状态置 `crashed`。
 
 前端按 `code` 分支（**不要匹配 message**），符合既有规范。
 
@@ -687,7 +700,9 @@ pub struct PluginRpcErrorBody {
 | **批处理** | 本契约**不支持**批处理（`capabilities.batch=false`）。每个 `id` 一条独立请求，宿主**串行**派发到同一插件（避免并发竞态）。 |
 | **并发** | 同一插件同一时刻只处理一个请求；宿主收到第二个请求时先回 `PLUGIN_BUSY`。 |
 | **取消** | 宿主发 `{ id, method: "cancel", params: { requestId: 42 } }`；插件应在下一增量帧前终止并回 `done:true`（`finishReason:"cancelled"`）。 |
-| **超时** | 增量间隔 > 30s 或总时长 > 上限，宿主回 `PLUGIN_RPC_TIMEOUT` 并 kill 插件进程（视为 `Crashed`）。 |
+| **超时** | 增量间隔 > 30s 或总时长 > 上限 → 宿主回 `PLUGIN_RPC_TIMEOUT` 并 kill（视为 `Crashed`）。看门狗 **30s 硬超时**同码。 |
+| **资源熔断** | 看门狗采样子进程内存 > **200MB**（或 CPU 持续失控）→ `PLUGIN_RESOURCE_EXCEEDED`，kill（视为 `Crashed`）。 |
+| **kill 后无终态** | 超时/资源 kill 后宿主**绝不再发** `done:true` 终态帧；仅 `plugin://status_changed` → `crashed`。 |
 | **进程崩溃** | 插件进程非零退出 / stdout 关闭未回终态 → `plugin://status_changed { status: "crashed" }`；宿主**不**自动重启。 |
 | **未知方法** | 插件回 `{ code: -32601, message: "method not found" }` → 宿主转 `PLUGIN_RPC_METHOD_NOT_FOUND`。 |
 | **stderr 日志** | 插件可向 stderr 写任意日志；宿主只收集，不解析，不进协议。 |
