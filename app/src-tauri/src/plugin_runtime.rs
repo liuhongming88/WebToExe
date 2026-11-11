@@ -380,6 +380,14 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // provider-dsh-free：注入网关环境变量（从 gateway.json 读 port/apiKey），
+    // 网关未来加鉴权时插件仍能连上（防 401）；gateway.json 缺失则回退插件内默认 8787。
+    if plugin_dir.file_name().and_then(|n| n.to_str()) == Some("provider-dsh-free") {
+        if let Some((port, api_key)) = crate::commands::plugins::read_gateway_config() {
+            cmd.env("DSH_FREE_BASE_URL", format!("http://127.0.0.1:{port}/v1"));
+            cmd.env("DSH_FREE_API_KEY", api_key);
+        }
+    }
     Ok(cmd)
 }
 

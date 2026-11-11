@@ -716,20 +716,21 @@ fn gateway_config_path() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("WebToExe-Gateway").join("gateway.json"))
 }
 
-/// 读取 gateway.json 的 `port` 与 `token`（token 可空，缺失返回 None）。
-fn read_gateway_config() -> Option<(u16, String)> {
+/// 读取 gateway.json 的 `port` 与 `apiKey`（真实字段为 `apiKey`，如 `sk-free`；缺失返回 None）。
+/// 供 `auto_discover_gateway` 与 `plugin_runtime` 环境变量注入共用。
+pub(crate) fn read_gateway_config() -> Option<(u16, String)> {
     let raw = std::fs::read_to_string(gateway_config_path()?).ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let port = v.get("port")?.as_u64()?;
     if port == 0 || port > u16::MAX as u64 {
         return None;
     }
-    let token = v
-        .get("token")
+    let api_key = v
+        .get("apiKey")
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
-    Some((port as u16, token))
+    Some((port as u16, api_key))
 }
 
 /// 探测单个端口：GET /health，500ms 超时，2xx 即认为网关在线。
