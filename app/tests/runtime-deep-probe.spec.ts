@@ -41,7 +41,8 @@ describe("runtime.probe · 深度 GUI 像素判定", () => {
     PROBE_IMPL.mockResolvedValue({ ...baseOk, pixels: { found: true, width: 800, height: 600, avgR: 120, avgG: 130, avgB: 140, stddev: 40, uniqueColors: 200, pureWhite: false, pureBlack: false, isBlank: false, sampleCount: 120000, candidateWindows: 1 } });
     const rt = useRuntimeStore();
     await rt.probe("dist/app.exe", 3000, "", true);
-    expect(PROBE_IMPL).toHaveBeenCalledWith("dist/app.exe", 3000, undefined, true);
+    // runExeProbe(path, timeoutMs, seq, gui, launcher)：空输入 → seq=undefined，launcher 缺省 false
+    expect(PROBE_IMPL).toHaveBeenCalledWith("dist/app.exe", 3000, undefined, true, false);
   });
 
   it("非 GUI 不请求像素（deepProbe=false）", async () => {
