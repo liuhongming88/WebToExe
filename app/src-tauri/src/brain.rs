@@ -1574,6 +1574,59 @@ pub struct BrainProtocolOutcome {
     pub error: Option<String>,
 }
 
+/// 本地技能全文单条上限：与外部插件同档，防用户自定义大技能包撑爆上下文。
+const MAX_LOCAL_SKILL_PROMPT_CHARS: usize = 10_000;
+
+/// 聚合主脑 System Prompt：`BRAIN_PROTOCOL_SYSTEM` 打底 + 本地技能全文 + 外部 skill 插件 systemPrompt。
+///
+/// **纯函数**（便于单测，不碰磁盘 / 不 spawn 进程）：
+/// - `local`: (技能名, 全文) 列表——来自 skills.rs 本地直读（散装 .md / 技能包 prompt.md）；
+/// - `external`: 插件 systemPrompt 文本列表——来自 plugin_runtime 契约（`type=skill` + `get_system_prompt`）。
+///
+/// 合并拼接注入，每条按各自上限截断（本地/外部均 10000 字符），绝不因单个来源超长撑爆上下文。
+fn aggregate_system_prompt(base: &str, local: &[(String, String)], external: &[String]) -> String {
+    let mut out = String::from(base);
+    out.push_str("\n\n【技能上下文（自动注入，供主脑参考的构建规范）】");
+    if !local.is_empty() {
+        out.push_str("\n\n## 本地技能（skills 目录直读）");
+        for (name, body) in local {
+            let truncated =
+                crate::plugin_runtime::truncate_chars(body, MAX_LOCAL_SKILL_PROMPT_CHARS);
+            out.push_str(&format!("\n\n### {name}\n{truncated}"));
+        }
+    }
+    if !external.is_empty() {
+        out.push_str("\n\n## 外部技能插件（plugin_runtime 契约）");
+        for (i, prompt) in external.iter().enumerate() {
+            out.push_str(&format!("\n\n### 外部技能插件 #{}\n{prompt}", i + 1));
+        }
+    }
+    out
+}
+
+/// 主脑 System Prompt 聚合器入口（混合架构）：
+/// 1. 内置/本地技能 → `skills.rs` 本地直读（`get_skills` 列表 + `read_skill` 全文，不 spawn 子进程）；
+/// 2. 外部 Skill 插件 → `plugin_runtime` RPC（`type=skill` + `get_system_prompt`，5s 握手 + 2s 调用）；
+/// 3. 合并拼接注入 `systemPrompt`（`BRAIN_PROTOCOL_SYSTEM` 打底）。
+///
+/// 任何一路失败只降级不报错：本地读失败跳过该技能，插件失败跳过该插件——主脑注入永不停摆。
+async fn build_brain_system_prompt() -> String {
+    let mut local: Vec<(String, String)> = Vec::new();
+    if let Ok(list) = crate::skills::get_skills().await {
+        for meta in &list {
+            if let Ok(body) = crate::skills::read_skill(meta.name.clone()).await {
+                local.push((meta.name.clone(), body));
+            }
+        }
+    }
+    let external = crate::plugin_runtime::query_external_skill_prompts();
+    aggregate_system_prompt(
+        crate::orchestrator::BRAIN_PROTOCOL_SYSTEM,
+        &local,
+        &external,
+    )
+}
+
 /// 主脑协议构建闭环（异步版，供 V6.0 IPC 命令层驱动）。
 ///
 /// 与 `orchestrator::brain_build`（同步纯核心）对应，但主脑调用走 `chat_stream`（异步流式）：
@@ -1612,7 +1665,8 @@ where
         return Err(AppError::new("API_FALLBACK_EMPTY", "需求为空，无法调用主脑"));
     }
 
-    let system = crate::orchestrator::BRAIN_PROTOCOL_SYSTEM;
+    // 聚合器：BRAIN_PROTOCOL_SYSTEM + 本地技能全文 + 外部 skill 插件 systemPrompt（混合架构）。
+    let system = build_brain_system_prompt().await;
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
     // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复修不好同一处错误。
@@ -1620,7 +1674,7 @@ where
     let mut guardian = crate::orchestrator::Guardian::new(2);
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
-    let mut text = call_brain(&cfg, system, &crate::orchestrator::build_brain_user_prompt(req, None), stage, &mut on_event)
+    let mut text = call_brain(&cfg, &system, &crate::orchestrator::build_brain_user_prompt(req, None), stage, &mut on_event)
         .await?;
 
     loop {
@@ -1732,7 +1786,7 @@ where
 
         text = call_brain(
             &cfg,
-            system,
+            &system,
             &crate::orchestrator::build_brain_user_prompt(req, Some(&feedback)),
             stage,
             &mut on_event,
@@ -3529,6 +3583,56 @@ pub async fn chat_with_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 聚合器：无本地技能、无外部插件 → 只有基础协议 + 技能上下文标题，不出现空章节。
+    #[test]
+    fn aggregate_with_no_skills_keeps_base_only() {
+        let out = aggregate_system_prompt("BASE", &[], &[]);
+        assert!(out.starts_with("BASE"));
+        assert!(out.contains("【技能上下文"));
+        assert!(!out.contains("## 本地技能"));
+        assert!(!out.contains("## 外部技能插件"));
+    }
+
+    /// 聚合器：本地 + 外部都注入 → 三个部分按序拼接，标题与内容都在。
+    #[test]
+    fn aggregate_merges_local_and_external() {
+        let local = vec![
+            ("cpp_gui".to_string(), "你是 C++ GUI 专家。".to_string()),
+            ("python".to_string(), "你是 Python 专家。".to_string()),
+        ];
+        let external = vec!["外部插件给主脑的规范。".to_string()];
+        let out = aggregate_system_prompt("BASE", &local, &external);
+        assert!(out.starts_with("BASE"));
+        // 顺序：基础 → 本地章节 → 外部章节
+        let base_at = out.find("BASE").unwrap();
+        let local_at = out.find("## 本地技能").unwrap();
+        let ext_at = out.find("## 外部技能插件").unwrap();
+        assert!(base_at < local_at && local_at < ext_at);
+        // 本地技能名与内容都在
+        assert!(out.contains("### cpp_gui"));
+        assert!(out.contains("你是 C++ GUI 专家。"));
+        assert!(out.contains("### python"));
+        // 外部章节编号与内容
+        assert!(out.contains("### 外部技能插件 #1"));
+        assert!(out.contains("外部插件给主脑的规范。"));
+    }
+
+    /// 聚合器：本地技能全文超长 → 截断到 10000 字符（UTF-8 安全，不炸上下文）。
+    #[test]
+    fn aggregate_truncates_overlong_local_skill() {
+        let huge = "很长的技能内容".repeat(3000); // 21000 字符 > 10000
+        let local = vec![("cpp_gui".to_string(), huge.clone())];
+        let out = aggregate_system_prompt("BASE", &local, &[]);
+        let seg = out
+            .split("### cpp_gui\n")
+            .nth(1)
+            .expect("技能内容段存在")
+            .trim_end();
+        // 截断后 ≤ 10000 字符（段内不含后续标题，这里只有这一个技能）
+        assert!(seg.chars().count() <= MAX_LOCAL_SKILL_PROMPT_CHARS);
+        assert!(seg.ends_with('…'));
+    }
 
     /// 专家救场超时判定：超时 / 网关未响应类错误才允许降级免费池，代码类错误必须原样上报。
     #[test]
