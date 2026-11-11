@@ -364,6 +364,7 @@ pub fn orchestrator_start(
             None,
             max_turns,
             Some(cancel),
+            None, // selected_skills：当前未按技能限定清单范围（None = 全量，向后兼容）
             &mut on_event,
         )
         .await;

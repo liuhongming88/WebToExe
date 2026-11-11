@@ -1087,121 +1087,130 @@ pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<Comp
 }
 
 // ---------------------------------------------------------------------------
-// Skill 插件：查询 systemPrompt（契约 §skill）
+// Skill 插件：清单元数据 + 按需加载全文（契约 §skill，lazy load）
 // ---------------------------------------------------------------------------
 
 /// 外部 Skill 插件返回的 systemPrompt 单条上限：超长截断，防止上下文爆炸
 /// （主脑系统提示被单个插件撑爆，挤掉后续轮次可用窗口）。
 pub const MAX_EXTERNAL_SKILL_PROMPT_CHARS: usize = 10_000;
 
-/// 查询 Skill 插件的短超时：与 toolchain 同档（2s 不响应即降级，不让主脑等插件）。
+/// 加载 Skill 插件全文的短超时：与 toolchain 同档（2s 不响应即降级，不让主脑等插件）。
 const SKILL_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Skill 查询失败后的冷却时长：插件故障时 30s 内不再查询、直接回落，
-/// 避免每次主脑调用都多等（5s 握手 + 2s 调用）≈ 7s。
-const SKILL_QUERY_COOLDOWN_DURATION: Duration = Duration::from_secs(30);
+/// 主脑一轮引用多个技能时，批量按需加载的整体预算：超了用已拿到的部分，
+/// 剩余插件本轮回退（下一轮主脑再引用时重试）——防止 N×7s 串行累加拖死主脑。
+const SKILL_LOAD_TOTAL_BUDGET: Duration = Duration::from_secs(8);
 
-/// 上次 Skill 查询失败的时间（冷却状态；有插件但调用失败时记录）。
-static SKILL_QUERY_COOLDOWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+/// 外部 Skill 插件的清单元数据（**不注入全文**；主脑按需引用 `[技能:id]` 后才加载全文）。
+#[derive(Debug, Clone)]
+pub struct SkillPluginMeta {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
 
-/// 查询已启用的 skill 插件（`type=skill` 且 methods 含 `get_system_prompt`），
-/// 返回各插件贡献的 systemPrompt 文本（每条已按 `MAX_EXTERNAL_SKILL_PROMPT_CHARS` 截断）。
+/// 列出已启用的 skill 插件元数据（`type=skill` 且 methods 含 `get_system_prompt`）。
 ///
-/// 失败降级不报错：单个插件缺失/禁用/超时/畸形返回一律 `warn` 后跳过该插件，
-/// 主脑注入绝不能因 skill 插件故障停摆——降级为「该插件不贡献技能上下文」。
-pub fn query_external_skill_prompts() -> Vec<String> {
-    query_external_skill_prompts_in(&crate::commands::plugins::plugins_dir())
+/// 纯本地 `scan_plugins`，**不 RPC、不 spawn 子进程**——聚合器常驻清单零延迟，
+/// 从根上消除「串行扫插件 7s×N 延迟累加」（点 3 的失败模式在此不存在）。
+pub fn query_external_skills() -> Vec<SkillPluginMeta> {
+    query_external_skills_in(&crate::commands::plugins::plugins_dir())
 }
 
 /// 可注入插件目录的版本（生产走公开版；单元测试传临时目录以隔离 %APPDATA%）。
-pub fn query_external_skill_prompts_in(base: &Path) -> Vec<String> {
-    // 冷却：上次查询失败（有插件但调用失败）后 30s 内直接回落，不反复等超时。
-    {
-        let cooldown = SKILL_QUERY_COOLDOWN.get_or_init(|| Mutex::new(None));
-        if let Some(last) = *cooldown.lock().unwrap() {
-            if last.elapsed() < SKILL_QUERY_COOLDOWN_DURATION {
-                return Vec::new();
-            }
-        }
-    }
+pub fn query_external_skills_in(base: &Path) -> Vec<SkillPluginMeta> {
     let plugins = crate::commands::plugins::scan_plugins(base);
-    let candidates: Vec<_> = plugins
+    plugins
         .iter()
         .filter(|p| {
             p.enabled
                 && p.plugin_type == "skill"
                 && p.methods.iter().any(|m| m == "get_system_prompt")
         })
-        .collect();
-    if candidates.is_empty() {
-        return Vec::new(); // 无 skill 插件 → 纯内置技能
-    }
-    let mut out: Vec<String> = Vec::new();
-    for p in candidates {
-        let Some(dir) = crate::commands::plugins::find_plugin_dir(base, &p.id) else {
-            continue;
-        };
-        let params = CallPluginParams {
-            plugin_id: p.id.clone(),
-            method: "get_system_prompt".to_string(),
-            params: json!({}),
-            id: None,
-            stream_event: None,
-        };
-        // 两层超时语义同 toolchain：handshake 5s 管进程能不能起来，方法 2s 管响应快慢。
-        let timings = RpcTimings {
-            handshake: DEFAULT_HANDSHAKE,
-            increment: SKILL_QUERY_TIMEOUT,
-            total: SKILL_QUERY_TIMEOUT,
-            watchdog: WatchdogConfig {
-                timeout: SKILL_QUERY_TIMEOUT,
-                ..WatchdogConfig::default()
-            },
-        };
-        match call_plugin_method_impl(&params, &dir, None, timings) {
-            Ok(r) if r.ok => {
-                if let Some(v) = r.result {
-                    // 契约：get_system_prompt 直接返回字符串，或 { systemPrompt: "..." }（两者都收）。
-                    let text = v
-                        .as_str()
+        .map(|p| SkillPluginMeta {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            description: p.description.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// 加载单个 skill 插件的 systemPrompt 全文（**按需**，RPC）。
+///
+/// 失败降级不报错：缺失/禁用/超时/畸形返回 `None`——主脑本轮回退该插件，绝不停摆。
+pub fn load_external_skill_prompt(id: &str) -> Option<String> {
+    load_external_skill_prompt_in(&crate::commands::plugins::plugins_dir(), id)
+}
+
+/// 可注入插件目录的版本（生产走公开版；单元测试传临时目录以隔离 %APPDATA%）。
+pub fn load_external_skill_prompt_in(base: &Path, id: &str) -> Option<String> {
+    let dir = crate::commands::plugins::find_plugin_dir(base, id)?;
+    let params = CallPluginParams {
+        plugin_id: id.to_string(),
+        method: "get_system_prompt".to_string(),
+        params: json!({}),
+        id: None,
+        stream_event: None,
+    };
+    // 两层超时语义同 toolchain：handshake 5s 管进程能不能起来，方法 2s 管响应快慢。
+    let timings = RpcTimings {
+        handshake: DEFAULT_HANDSHAKE,
+        increment: SKILL_QUERY_TIMEOUT,
+        total: SKILL_QUERY_TIMEOUT,
+        watchdog: WatchdogConfig {
+            timeout: SKILL_QUERY_TIMEOUT,
+            ..WatchdogConfig::default()
+        },
+    };
+    match call_plugin_method_impl(&params, &dir, None, timings) {
+        Ok(r) if r.ok => {
+            let v = r.result?;
+            // 契约：get_system_prompt 直接返回字符串，或 { systemPrompt: "..." }（两者都收）。
+            let text = v
+                .as_str()
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    v.get("systemPrompt")
+                        .and_then(|x| x.as_str())
                         .map(|s| s.to_string())
-                        .or_else(|| {
-                            v.get("systemPrompt")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.to_string())
-                        });
-                    match text {
-                        Some(t) if !t.trim().is_empty() => {
-                            out.push(truncate_chars(&t, MAX_EXTERNAL_SKILL_PROMPT_CHARS));
-                        }
-                        _ => {
-                            log::warn!("skill 插件 {} get_system_prompt 返回空或非字符串", p.id)
-                        }
-                    }
-                }
-            }
-            Ok(r) => {
-                log::warn!(
-                    "skill 插件 {} get_system_prompt 失败：{}",
-                    p.id,
-                    r.error
-                        .as_ref()
-                        .map(|e| e.message.as_str())
-                        .unwrap_or("未知错误")
-                );
-            }
-            Err(e) => {
-                log::warn!("skill 插件 {} 调用异常：{}", p.id, e.message);
-            }
+                });
+            text.filter(|t| !t.trim().is_empty())
+                .map(|t| truncate_chars(&t, MAX_EXTERNAL_SKILL_PROMPT_CHARS))
+        }
+        Ok(r) => {
+            log::warn!(
+                "skill 插件 {id} get_system_prompt 失败：{}",
+                r.error
+                    .as_ref()
+                    .map(|e| e.message.as_str())
+                    .unwrap_or("未知错误")
+            );
+            None
+        }
+        Err(e) => {
+            log::warn!("skill 插件 {id} 调用异常：{}", e.message);
+            None
         }
     }
-    if out.is_empty() {
-        // 有 skill 插件但全部失败 → 记录冷却时间，避免后续主脑调用反复等超时。
-        let mut cooldown = SKILL_QUERY_COOLDOWN
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .unwrap();
-        *cooldown = Some(Instant::now());
+}
+
+/// 批量加载多个 skill 插件全文（主脑一轮引用多技能时用）。
+/// 整体预算 `SKILL_LOAD_TOTAL_BUDGET`：超了停止、用已拿到的，剩余本轮回退。
+/// 返回 (插件 id, 全文) 列表（已按 `MAX_EXTERNAL_SKILL_PROMPT_CHARS` 截断）。
+pub fn load_external_skill_prompts_in(base: &Path, ids: &[String]) -> Vec<(String, String)> {
+    let deadline = Instant::now() + SKILL_LOAD_TOTAL_BUDGET;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for id in ids {
+        if Instant::now() >= deadline {
+            log::warn!(
+                "skill 批量加载超预算（8s），剩余 {} 个插件本轮回退",
+                ids.len() - out.len()
+            );
+            break;
+        }
+        if let Some(text) = load_external_skill_prompt_in(base, id) {
+            out.push((id.clone(), text));
+        }
     }
     out
 }
