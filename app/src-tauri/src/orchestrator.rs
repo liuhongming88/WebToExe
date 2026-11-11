@@ -888,15 +888,7 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     let name = crate::builder::product_name(root);
     let out_exe = out_dir.join(format!("{name}.exe"));
     let mut cmd = std::process::Command::new(&gpp);
-    cmd.args([
-        "-std=c++17",
-        "-O2",
-        "-static",
-        "-static-libgcc",
-        "-static-libstdc++",
-        "-finput-charset=UTF-8",
-        "-fexec-charset=UTF-8",
-    ]);
+    cmd.args(assemble_compile_args("cpp17"));
     for inc in &includes {
         cmd.arg("-I").arg(dunce::simplified(inc));
     }
@@ -924,6 +916,49 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
         }
         Err(e) => CompileOutcome::new(false, format!("g++ 启动失败：{e}")),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 编译参数组装：toolchain 插件 > TOML 配置（本轮 TODO）> 硬编码
+// ---------------------------------------------------------------------------
+
+/// 三档优先级组装编译参数：toolchain 插件 > TOML 配置（本轮 TODO）> 硬编码。
+fn assemble_compile_args(target: &str) -> Vec<String> {
+    // 档 1：toolchain 插件声明（结构化，宿主组装命令行）
+    if let Some(spec) = crate::plugin_runtime::query_toolchain_compile_args(target) {
+        return build_args_from_spec(spec);
+    }
+    // 档 2：TOML 配置本轮不实现，留作未来插第三档的位置。
+    // 档 3：硬编码回落（现状行为）。
+    vec![
+        "-std=c++17".into(),
+        "-O2".into(),
+        "-static".into(),
+        "-static-libgcc".into(),
+        "-static-libstdc++".into(),
+        "-finput-charset=UTF-8".into(),
+        "-fexec-charset=UTF-8".into(),
+    ]
+}
+
+/// 从插件声明的结构化参数组装命令行（插件只声明意图，宿主拼参数）。
+fn build_args_from_spec(spec: crate::plugin_runtime::CompileArgsSpec) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if let Some(s) = spec.std {
+        a.push(format!("-std={s}"));
+    }
+    if let Some(o) = spec.opt_level {
+        a.push(format!("-{o}"));
+    }
+    if spec.static_link.unwrap_or(false) {
+        a.extend(["-static", "-static-libgcc", "-static-libstdc++"].map(String::from));
+    }
+    a.extend(spec.extra_args);
+    // 兜底：插件只给 optLevel 没给 std 时补 c++17，避免编出空/非法参数。
+    if !a.iter().any(|x| x.starts_with("-std=")) {
+        a.push("-std=c++17".into());
+    }
+    a
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,6 +1202,61 @@ pub fn orchestrator_step(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // —— 编译参数组装：build_args_from_spec 四组覆盖 ——
+
+    #[test]
+    fn build_args_std_only() {
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: Some("c++20".into()),
+            opt_level: None,
+            static_link: None,
+            extra_args: vec![],
+        };
+        let args = build_args_from_spec(spec);
+        assert!(args.iter().any(|x| x == "-std=c++20"));
+        assert!(!args.iter().any(|x| x == "-O2"));
+        assert!(!args.iter().any(|x| x == "-static"));
+    }
+
+    #[test]
+    fn build_args_opt_only() {
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: None,
+            opt_level: Some("O1".into()),
+            static_link: None,
+            extra_args: vec![],
+        };
+        let args = build_args_from_spec(spec);
+        assert!(args.iter().any(|x| x == "-O1"));
+        // 只给 opt 没给 std → 兜底补 c++17，避免编出空参数
+        assert!(args.iter().any(|x| x == "-std=c++17"));
+    }
+
+    #[test]
+    fn build_args_full() {
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: Some("c++23".into()),
+            opt_level: Some("O3".into()),
+            static_link: Some(true),
+            extra_args: vec!["-fno-exceptions".into()],
+        };
+        let args = build_args_from_spec(spec);
+        assert!(args.iter().any(|x| x == "-std=c++23"));
+        assert!(args.iter().any(|x| x == "-O3"));
+        assert!(args.iter().any(|x| x == "-static"));
+        assert!(args.iter().any(|x| x == "-static-libgcc"));
+        assert!(args.iter().any(|x| x == "-static-libstdc++"));
+        assert!(args.iter().any(|x| x == "-fno-exceptions"));
+    }
+
+    #[test]
+    fn build_args_empty_spec() {
+        let spec = crate::plugin_runtime::CompileArgsSpec::default();
+        let args = build_args_from_spec(spec);
+        // 全缺省 → 只补 c++17，不产出 -O / -static
+        assert_eq!(args, vec!["-std=c++17".to_string()]);
+    }
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

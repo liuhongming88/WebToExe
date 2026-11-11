@@ -362,7 +362,9 @@ fn read_installed_at(dir: &Path) -> u64 {
 
 /// 扫描 `base` 下所有子目录，解析各 plugin.json 返回已启用/禁用的插件列表。
 /// 跳过隐藏目录（`.staging-*` 等）、无 plugin.json 或解析失败的目录。
-fn scan_plugins(base: &Path) -> Vec<PluginInfo> {
+///
+/// `pub`：`plugin_runtime::query_toolchain_compile_args` 复用注册表筛选 toolchain 插件。
+pub fn scan_plugins(base: &Path) -> Vec<PluginInfo> {
     let mut out: Vec<PluginInfo> = Vec::new();
     let Ok(entries) = std::fs::read_dir(base) else {
         return out; // plugins/ 不存在视为空
@@ -388,7 +390,9 @@ fn scan_plugins(base: &Path) -> Vec<PluginInfo> {
 }
 
 /// 查找 id 对应的插件目录（folder 名可能 ≠ id，故扫描匹配）。
-fn find_plugin_dir(base: &Path, id: &str) -> Option<PathBuf> {
+///
+/// `pub`：`plugin_runtime::query_toolchain_compile_args` 按 id 定位插件目录。
+pub fn find_plugin_dir(base: &Path, id: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(base).ok()?;
     for e in entries.flatten() {
         let p = e.path();

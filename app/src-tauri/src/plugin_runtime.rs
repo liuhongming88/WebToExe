@@ -968,6 +968,99 @@ pub fn call_plugin_method_impl(
 }
 
 // ---------------------------------------------------------------------------
+// Toolchain 插件：查询编译参数（契约 §toolchain）
+// ---------------------------------------------------------------------------
+
+/// Toolchain 插件声明的编译参数（结构化，插件不拼命令行；字段全可选，缺省走兜底）。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CompileArgsSpec {
+    /// C++ 标准，如 "c++17"（缺省走宿主默认）。
+    pub std: Option<String>,
+    /// 优化级别，如 "O2"（缺省走宿主默认）。
+    pub opt_level: Option<String>,
+    /// 是否静态链接（缺省走宿主默认）。
+    pub static_link: Option<bool>,
+    /// 额外参数（缺省空）。
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+/// 查询编译参数的短超时：2s 不响应即回落，不让编译等插件卡死。
+const TOOLCHAIN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 查询已启用的 toolchain 插件（`type=toolchain` 且 methods 含 `getCompileArgs`）。
+///
+/// 失败降级不报错：插件缺失/禁用/超时/畸形返回一律 `warn` 后返回 None，
+/// 编译回落硬编码参数——编译绝不能被 toolchain 插件故障拖死。
+pub fn query_toolchain_compile_args(target: &str) -> Option<CompileArgsSpec> {
+    query_toolchain_compile_args_in(&crate::commands::plugins::plugins_dir(), target)
+}
+
+/// 可注入插件目录的版本（生产走公开版；单元测试传临时目录以隔离 %APPDATA%）。
+pub fn query_toolchain_compile_args_in(base: &Path, target: &str) -> Option<CompileArgsSpec> {
+    let plugins = crate::commands::plugins::scan_plugins(base);
+    let candidates: Vec<_> = plugins
+        .iter()
+        .filter(|p| {
+            p.enabled
+                && p.plugin_type == "toolchain"
+                && p.methods.iter().any(|m| m == "getCompileArgs")
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None; // 无 toolchain 插件 → 走硬编码
+    }
+    for p in candidates {
+        let Some(dir) = crate::commands::plugins::find_plugin_dir(base, &p.id) else {
+            continue;
+        };
+        let params = CallPluginParams {
+            plugin_id: p.id.clone(),
+            method: "getCompileArgs".to_string(),
+            params: json!({ "target": target }),
+            id: None,
+            stream_event: None,
+        };
+        let timings = RpcTimings {
+            handshake: TOOLCHAIN_QUERY_TIMEOUT,
+            increment: TOOLCHAIN_QUERY_TIMEOUT,
+            total: TOOLCHAIN_QUERY_TIMEOUT,
+            watchdog: WatchdogConfig {
+                timeout: TOOLCHAIN_QUERY_TIMEOUT,
+                ..WatchdogConfig::default()
+            },
+        };
+        match call_plugin_method_impl(&params, &dir, None, timings) {
+            Ok(r) if r.ok => {
+                if let Some(v) = r.result {
+                    match serde_json::from_value::<CompileArgsSpec>(v) {
+                        Ok(spec) => return Some(spec),
+                        Err(e) => {
+                            log::warn!("toolchain 插件 {} 返回畸形编译参数：{e}", p.id)
+                        }
+                    }
+                }
+            }
+            Ok(r) => {
+                log::warn!(
+                    "toolchain 插件 {} getCompileArgs 失败：{}",
+                    p.id,
+                    r.error
+                        .as_ref()
+                        .map(|e| e.message.as_str())
+                        .unwrap_or("未知错误")
+                );
+            }
+            Err(e) => {
+                log::warn!("toolchain 插件 {} 调用异常：{}", p.id, e.message);
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
 // 单元测试：纯函数
 // ---------------------------------------------------------------------------
 
