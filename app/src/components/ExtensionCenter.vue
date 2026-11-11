@@ -1,11 +1,9 @@
 <!-- 扩展中心：插件与免费大模型网关入口。
      Popover 版：从侧边栏「扩展中心」按钮向上展开的气泡卡片（父级须为 relative）。
-     注：handleFreeProvider 采用「全自动网关发现」——调用 Rust auto_discover_gateway
-     （配置文件读取 + 8787-8791 端口盲扫双保险），客户端不写死端口。
-     探测不到时自动调 ensure_gateway_running，拉起打包在安装包里的网关 exe（冷启动拉起）。 -->
+     V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
+     不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。 -->
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount } from "vue";
-import { invoke } from "@tauri-apps/api/core";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
 import { useWebchatStore } from "../stores/webchat";
@@ -15,26 +13,23 @@ import { api, errMsg, type Provider } from "../api/invoke";
 const props = defineProps<{ visible: boolean }>();
 const emit = defineEmits<{ (e: "update:visible", v: boolean): void }>();
 
-/** auto_discover_gateway 返回结构（GatewayInfo；token 实为 gateway.json 的 apiKey，如 sk-free） */
-interface GatewayInfo {
-  port: number;
-  base_url: string;
-  token: string;
-}
+/** 内嵌网关默认基址与免 Key token（V6.2.0 写死，不读 gateway.json；网关与主程序同生共死） */
+const GATEWAY_BASE = "http://127.0.0.1:8787/v1";
+const GATEWAY_KEY = "sk-free";
 
 /**
- * 把探测到的网关写进大模型配置（brain.json 的 providers），让模型下拉框能读到模型。
- * token 即 gateway.json 的 apiKey（如 sk-free），作为 Provider 的 apiKey；本地免 Key 留空亦可。
+ * 把内嵌网关写进大模型配置（brain.json 的 providers），让模型下拉框能读到模型。
+ * baseUrl/apiKey 写死为默认值（不读 gateway.json）；本地免 Key 用 sk-free。
  */
-async function applyGatewayToBrainConfig(gateway: GatewayInfo) {
+async function applyGatewayToBrainConfig() {
   const cfg = await api.getBrainConfig();
   const id = "dsh-free";
   const existing = cfg.providers.find((p) => p.id === id);
   const provider: Provider = {
     id,
     name: "DSH 免费大模型网关",
-    baseUrl: gateway.base_url,
-    apiKey: gateway.token || "",
+    baseUrl: GATEWAY_BASE,
+    apiKey: GATEWAY_KEY,
     model: existing?.model || "auto",
   };
   if (existing) {
@@ -46,22 +41,6 @@ async function applyGatewayToBrainConfig(gateway: GatewayInfo) {
   await api.saveBrainConfig(cfg);
 }
 
-/**
- * 探测本地网关；探测不到时触发客户端「冷启动拉起」——
- * Rust `ensure_gateway_running` 会自动启动打包在安装包里的 WebToExe-Gateway-Setup.exe
- * （或已安装的 WebToExe-Gateway.exe --run），并轮询等待就绪（最长 20s）。
- * 保证「一键连接本地网关」在用户没手动开网关时也能无感完成。
- */
-async function ensureGateway(): Promise<GatewayInfo> {
-  try {
-    return await invoke<GatewayInfo>("auto_discover_gateway");
-  } catch {
-    // 探测不到 → 自动拉起打包的网关进程（生命周期管理冷启动）
-    return await invoke<GatewayInfo>("ensure_gateway_running");
-  }
-}
-
-const isDownloading = ref(false);
 const pluginStore = usePluginStore();
 // 子 Webview 遮罩：原生绘制层永远盖在 HTML 之上，弹窗打开时必须隐藏网页，否则会被盖死
 const webchat = useWebchatStore();
@@ -89,10 +68,9 @@ watch(
     if (v) {
       void webchat.setOverlay(true);
       pluginStore.fetchPlugins();
-      // 读回已保存的网关配置（baseUrl/apiKey），连上过就自动拉模型列表
-      void dev.loadGateway().then(() => {
-        if (dev.gateway.baseUrl.trim()) void loadGatewayModels();
-      });
+      // 读回网关配置（供开发者终端/设置页显示）；内嵌网关必定在线，直接拉模型列表
+      void dev.loadGateway();
+      void loadGatewayModels();
     } else {
       void webchat.setOverlay(false);
     }
@@ -106,27 +84,9 @@ onBeforeUnmount(() => {
 
 /** 拉取网关模型列表（GET {baseUrl}/v1/models → 30 多款免费模型），成功默认选第一款 */
 async function loadGatewayModels() {
-  let base = dev.gateway.baseUrl.trim();
-  let key = dev.gateway.apiKey;
-  // 兜底：dev 网关未读到时从 brain 配置读 dsh-free 激活 Provider
-  if (!base) {
-    try {
-      const cfg = await api.getBrainConfig();
-      const p =
-        cfg.providers.find((x) => x.id === "dsh-free") ??
-        cfg.providers.find((x) => x.id === cfg.activeProviderId);
-      if (p) {
-        base = p.baseUrl;
-        key = p.apiKey;
-      }
-    } catch {
-      /* 读不到配置时按未连接处理 */
-    }
-  }
-  if (!base) {
-    modelMsg.value = "请先连接网关（点「探测本地网关」）再拉取模型";
-    return;
-  }
+  // 网关内嵌在主程序里（同生共死，软件开即在线），直接写死默认基址拉取，无需探测
+  const base = GATEWAY_BASE;
+  const key = GATEWAY_KEY;
   modelLoading.value = true;
   modelMsg.value = "正在请求 /v1/models…";
   try {
@@ -183,23 +143,15 @@ const installFreeFromGitee = async () => {
     if (err) {
       installMsg.value = { ok: false, text: `安装失败：${err}` };
     } else {
-      // 安装成功：自动探测网关并写入大模型配置（brain.json providers），让下拉框能读到模型。
-      // 探测不到时客户端自动拉起打包的网关（生命周期管理冷启动），全程无感。
-      try {
-        const gateway = await ensureGateway();
-        await applyGatewayToBrainConfig(gateway);
-        installMsg.value = {
-          ok: true,
-          text: `✓ 已安装 provider-dsh-free，并接入网关 ${gateway.base_url}（下拉框可读模型）`,
-        };
-        // 装完插件顺带拉取 30 款免费模型，填充模型下拉
-        void loadGatewayModels();
-      } catch {
-        installMsg.value = {
-          ok: true,
-          text: "✓ 已安装 provider-dsh-free（网关启动失败，点「探测本地网关」重试）",
-        };
-      }
+      // 安装成功：直接写入内嵌网关配置（brain.json providers），下拉框即读模型；
+      // 网关与主程序同生共死，无需探测/拉起。
+      await applyGatewayToBrainConfig();
+      installMsg.value = {
+        ok: true,
+        text: "✓ 已安装 provider-dsh-free，已接入内嵌网关（下拉框可读模型）",
+      };
+      // 装完插件顺带拉取 30 款免费模型，填充模型下拉
+      void loadGatewayModels();
     }
     // 无论成败，重新拉取列表同步状态
     void pluginStore.fetchPlugins();
@@ -211,32 +163,6 @@ const installFreeFromGitee = async () => {
 function closeModal() {
   emit("update:visible", false);
 }
-
-/** 免费大模型：自动探测本地网关在哪（config + 端口盲扫），连上即接入；探测不到自动拉起 */
-const handleFreeProvider = async () => {
-  isDownloading.value = true;
-  try {
-    // 核心：自动探测网关在哪；探测不到则客户端自动启动打包的网关（冷启动拉起）
-    const gateway = await ensureGateway();
-
-    // 把自动拿到的 base_url 和 token 写入配置（devmode 网关 = agent 极速通道）
-    dev.gateway.baseUrl = gateway.base_url;
-    dev.gateway.apiKey = gateway.token;
-    await dev.saveGateway();
-    // 同时写入大模型配置（brain.json providers），让设置页/主界面模型下拉框能读到 30 款
-    await applyGatewayToBrainConfig(gateway);
-    // 连接后立即拉取 30 款免费模型，填充模型下拉；不关弹窗，让用户直接看到模型列表
-    void loadGatewayModels();
-    console.log("网关已连接:", gateway);
-    modelMsg.value = `✅ 已连接网关 ${gateway.base_url}，正在拉取模型列表…`;
-  } catch (error: any) {
-    // 探测失败，说明用户电脑上没开网关
-    console.error(error);
-    alert(`未检测到网关服务，请确认网关程序已启动！`);
-  } finally {
-    isDownloading.value = false;
-  }
-};
 </script>
 
 <template>
@@ -250,7 +176,7 @@ const handleFreeProvider = async () => {
       <div class="ext-hero">
         <div class="ext-hero-badge">AI 核心引擎</div>
         <div class="ext-hero-title">免 Key 免费大模型</div>
-        <div class="ext-hero-desc">一键安装官方 Provider，自动探测本地网关</div>
+        <div class="ext-hero-desc">一键安装官方 Provider，内嵌网关随程序常驻在线</div>
         <button
           class="ext-hero-btn"
           :disabled="isInstalling"
@@ -259,14 +185,6 @@ const handleFreeProvider = async () => {
           <span v-if="isInstalling" class="ext-spinner" />
           <span v-else class="ext-glow">⚡</span>
           {{ isInstalling ? "正在安装…" : "一键免费获取" }}
-        </button>
-        <button
-          class="ext-hero-btn ext-hero-btn-ghost"
-          :disabled="isDownloading"
-          @click="handleFreeProvider"
-        >
-          <span v-if="isDownloading" class="ext-spinner" />
-          {{ isDownloading ? "正在探测网关…" : "探测本地网关" }}
         </button>
         <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
           {{ installMsg.text }}
@@ -279,8 +197,8 @@ const handleFreeProvider = async () => {
           <span class="ext-model-title">免费模型（{{ gatewayModels.length }}）</span>
           <button
             class="ext-model-refresh"
-            :disabled="modelLoading || !dev.gateway.baseUrl"
-            :title="dev.gateway.baseUrl ? '重新拉取模型列表' : '请先连接网关'"
+            :disabled="modelLoading"
+            title="重新拉取模型列表"
             @click="loadGatewayModels"
           >
             {{ modelLoading ? "…" : "🔄" }}
@@ -294,9 +212,7 @@ const handleFreeProvider = async () => {
         >
           <option v-for="m in gatewayModels" :key="m" :value="m">{{ m }}</option>
         </select>
-        <div v-else class="ext-model-empty">
-          {{ dev.gateway.baseUrl ? "点「🔄」拉取模型列表" : "先连接网关，再拉取 30 款免费模型" }}
-        </div>
+        <div v-else class="ext-model-empty">点「🔄」拉取 30 款免费模型</div>
         <div v-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
           {{ modelMsg }}
         </div>
@@ -398,11 +314,6 @@ const handleFreeProvider = async () => {
 .ext-hero-btn:disabled {
   opacity: 0.6;
   cursor: wait;
-}
-.ext-hero-btn-ghost {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  font-weight: 500;
 }
 .ext-glow {
   filter: drop-shadow(0 0 6px rgba(255, 220, 120, 0.9));

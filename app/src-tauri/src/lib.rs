@@ -174,7 +174,6 @@ pub fn run() {
             commands::plugins::install_plugin_zip,
             commands::plugins::install_plugin_from_url,
             commands::plugins::auto_discover_gateway,
-            commands::plugins::ensure_gateway_running,
             commands::plugins::toggle_plugin,
             commands::plugins::call_plugin_method,
             commands::plugins::uninstall_plugin,
@@ -210,8 +209,9 @@ pub fn run() {
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
             // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
-            // 端口可用 WTE_GATEWAY_PORT 覆盖（默认 8787，占用自增到 8791）；
-            // 设 WTE_GATEWAY=off 可整体关闭（回退旧外挂网关方案）。
+            // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；8787 从此归 Rust 网关所有，
+            // 被占说明旧版外挂进程仍在运行，start_server 会报错提示用户去任务管理器结束。
+            // 设 WTE_GATEWAY=off 可整体关闭。
             let gateway_on = std::env::var("WTE_GATEWAY").map(|s| s != "off").unwrap_or(true);
             if gateway_on {
                 let port: u16 = std::env::var("WTE_GATEWAY_PORT")

@@ -496,7 +496,9 @@ fn extract_zip_safe(archive: &mut zip::ZipArchive<std::fs::File>, staging: &Path
 
 /// 安装 zip 插件到 `base`：解压到 staging → 校验 plugin.json → 移入 `base/<id>/`。
 /// 任一环节失败都会清理已解压文件并报错（绝不留下半成品 / 越界文件）。
-fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo, AppError> {
+/// 解压安装（含防 Zip Slip / plugin.json 校验），安装完成无论成败都清理临时文件。
+/// `pub(crate)`：供网关模块 `/api/market/download` 复用（V6.2.0 市场下载接管）。
+pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo, AppError> {
     let file = std::fs::File::open(zip_path)
         .map_err(|e| AppError::new("PLUGIN_IO", format!("无法打开插件包：{e}")))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -711,27 +713,10 @@ pub struct GatewayInfo {
     pub base_url: String,
 }
 
-/// gateway.json 路径：`%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`。
-fn gateway_config_path() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("WebToExe-Gateway").join("gateway.json"))
-}
-
-/// 读取 gateway.json 的 `port` 与 `apiKey`（真实字段为 `apiKey`，如 `sk-free`；缺失返回 None）。
-/// 供 `auto_discover_gateway` 与 `plugin_runtime` 环境变量注入共用。
-pub(crate) fn read_gateway_config() -> Option<(u16, String)> {
-    let raw = std::fs::read_to_string(gateway_config_path()?).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let port = v.get("port")?.as_u64()?;
-    if port == 0 || port > u16::MAX as u64 {
-        return None;
-    }
-    let api_key = v
-        .get("apiKey")
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string();
-    Some((port as u16, api_key))
-}
+/// 本地免 Key 网关默认凭据（V6.2.0 网关原生化后：网关与主程序同生共死，
+/// 不再读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`，直接写死默认基址与免 Key token）。
+pub(crate) const GATEWAY_DEFAULT_BASE: &str = "http://127.0.0.1:8787/v1";
+pub(crate) const GATEWAY_DEFAULT_TOKEN: &str = "sk-free";
 
 /// 探测单个端口：GET /health，500ms 超时，2xx 即认为网关在线。
 async fn probe_gateway_port(port: u16) -> bool {
@@ -761,113 +746,22 @@ fn gateway_info(port: u16, token: String) -> GatewayInfo {
 /// auto_discover_gateway() -> GatewayInfo
 ///
 /// 自动发现本地免 Key 网关，客户端不硬编码端口：
-/// 1. 读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json` 的 port/token，探测该端口 /health；
-/// 2. 失败或 json 缺失则盲扫 `[8787, 8788, 8789, 8790, 8791]`，逐端口探测；
+/// 1. 盲扫 `[8787, 8788, 8789, 8790, 8791]`，逐端口探测（内嵌网关 8787 起动态绑定）；
+/// 2. token 固定为默认免 Key（`sk-free`），不再读 gateway.json；
 /// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
 #[tauri::command]
 pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
-    // 1) gateway.json 优先
-    if let Some((port, token)) = read_gateway_config() {
-        if probe_gateway_port(port).await {
-            return Ok(gateway_info(port, token));
-        }
-    }
-    // 2) 盲扫固定端口段（json 缺失或端口探测失败都走这里）
     for port in [8787u16, 8788, 8789, 8790, 8791] {
         if probe_gateway_port(port).await {
-            // token 仍尝试从 json 读取（存在则用，否则留空）
-            let token = read_gateway_config().map(|(_, t)| t).unwrap_or_default();
-            return Ok(gateway_info(port, token));
+            return Ok(gateway_info(port, GATEWAY_DEFAULT_TOKEN.to_string()));
         }
     }
-    // 3) 未找到
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
 }
 
 // ---------------------------------------------------------------------------
-// 网关冷启动拉起（生命周期管理：探测不到 → 自动拉起打包的网关 exe）
+// 网关可用性（生命周期管理：内嵌网关与主程序同生共死，打开即在线）
 // ---------------------------------------------------------------------------
-
-/// 网关安装目录里的主程序：`%LOCALAPPDATA%/Programs/WebToExe-Gateway/WebToExe-Gateway.exe`。
-/// 安装过一次后，此文件存在，且不再依赖安装包里的资源副本。
-fn gateway_install_exe() -> PathBuf {
-    dirs::data_local_dir()
-        .map(|d| d.join("Programs").join("WebToExe-Gateway").join("WebToExe-Gateway.exe"))
-        .unwrap_or_default()
-}
-
-/// 打包进安装包的网关单文件 SEA exe 的运行时定位。
-///
-/// 安装版：`resource_dir()/WebToExe-Gateway-Setup.exe`（bundle.resources 映射目标名）。
-/// dev 模式：`resource_dir()` 不含 resources，回退到源码 `src-tauri/resources/`。
-fn gateway_bundle_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-    if let Ok(dir) = app.path().resource_dir() {
-        let p = dir.join("WebToExe-Gateway-Setup.exe");
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("WebToExe-Gateway-Setup.exe");
-    if src.exists() {
-        return Some(src);
-    }
-    None
-}
-
-/// 拉起网关进程（分离，不等待）：已安装过则 `--run` 直起；否则用打包的 Setup.exe
-/// 无参触发其内建「安装 + 后台启动」。进程为 GUI 子系统，不弹控制台窗口。
-fn spawn_gateway(app: &tauri::AppHandle) -> Result<(), AppError> {
-    // 1) 优先已安装的主程序（避免重复安装 / 重复写注册表）
-    let installed = gateway_install_exe();
-    if installed.exists() {
-        return std::process::Command::new(&installed)
-            .arg("--run")
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| AppError::new("GATEWAY_SPAWN", format!("拉起已安装网关失败：{e}")));
-    }
-    // 2) 回退：安装包内嵌的单文件 exe（无参数 → 安装 + 自启 + 后台运行）
-    let bundle = gateway_bundle_exe(app).ok_or_else(|| {
-        AppError::new(
-            "GATEWAY_BUNDLE_MISSING",
-            "安装包内未找到网关程序（WebToExe-Gateway-Setup.exe）",
-        )
-    })?;
-    std::process::Command::new(&bundle)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| AppError::new("GATEWAY_SPAWN", format!("拉起打包网关失败：{e}")))
-}
-
-/// ensure_gateway_running() -> GatewayInfo
-///
-/// 网关生命周期管理的核心：保证「一键连接本地网关」永远可用。
-/// 1. 先走 `auto_discover_gateway`，在线直接返回；
-/// 2. 探测不到 → 自动拉起（已安装直起 `--run`，否则用打包的 Setup.exe 安装+启动）；
-/// 3. 轮询等待就绪（最长 20s，每 500ms），成功返回 GatewayInfo，超时报错。
-#[tauri::command]
-pub async fn ensure_gateway_running(app: tauri::AppHandle) -> Result<GatewayInfo, AppError> {
-    // 1) 已在线：直接返回
-    if let Ok(info) = auto_discover_gateway().await {
-        return Ok(info);
-    }
-    // 2) 拉起
-    spawn_gateway(&app)?;
-    // 3) 轮询就绪
-    for _ in 0..40 {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        if let Ok(info) = auto_discover_gateway().await {
-            return Ok(info);
-        }
-    }
-    Err(AppError::new(
-        "GATEWAY_NOT_FOUND",
-        "网关已尝试拉起但 20 秒内未就绪",
-    ))
-}
 
 /// toggle_plugin(id, enabled) -> PluginInfo
 #[tauri::command]

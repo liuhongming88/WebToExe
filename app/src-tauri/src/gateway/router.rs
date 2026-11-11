@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::catalog;
+use super::market;
 use super::upstream;
 
 /// 网关共享状态（克隆到每个请求）。
@@ -36,6 +37,8 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/api/market/plugins", get(market::market_plugins))
+        .route("/api/market/download/:id", get(market::market_download))
         .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
 }
@@ -197,8 +200,8 @@ async fn collect_and_aggregate(body: Body) -> Result<Value, String> {
     }))
 }
 
-/// JSON 错误响应（对齐网关 error 结构）。
-fn json_error(status: u16, message: impl Into<String>, code: &str) -> Response {
+/// JSON 错误响应（对齐网关 error 结构）。`pub(crate)` 供 market 模块复用。
+pub(crate) fn json_error(status: u16, message: impl Into<String>, code: &str) -> Response {
     let body = json!({
         "error": {
             "message": message.into(),
