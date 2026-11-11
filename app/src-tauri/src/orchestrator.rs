@@ -1320,17 +1320,40 @@ mod tests {
         assert!(args.iter().any(|x| x == "-O2"));
     }
 
+    #[test]
+    fn build_args_extra_args_override_opt() {
+        // 插件同时给 optLevel:"O2" 与 extraArgs:["-O3"] → 命令行两个 -O，g++ 以后者为准。
+        // 这是显式 extraArgs 覆盖的**合法行为**（非 bug），单测钉死语义：extraArgs 追加在
+        // optLevel 之后，g++ 解析时以后出现的为准——后续读代码者不会误判为缺陷。
+        let spec = crate::plugin_runtime::CompileArgsSpec {
+            std: None,
+            opt_level: Some("O2".into()),
+            static_link: None,
+            extra_args: vec!["-O3".into()],
+        };
+        let args = build_args_from_spec(spec);
+        let o_count = args.iter().filter(|x| x.starts_with("-O")).count();
+        assert_eq!(o_count, 2, "应同时保留 optLevel 的 -O2 与 extraArgs 的 -O3");
+        assert!(args.iter().any(|x| x == "-O2"));
+        assert!(args.iter().any(|x| x == "-O3"));
+        // -O3 必须排在 -O2 之后（后者为准）
+        let p2 = args.iter().position(|x| x == "-O2").unwrap();
+        let p3 = args.iter().position(|x| x == "-O3").unwrap();
+        assert!(p3 > p2, "extraArgs 应追加在 optLevel 之后，g++ 以后者为准");
+    }
+
     // —— Toolchain 插件 RPC + 真实编译（依赖 node + g++，本机可用才跑） ——
 
     #[test]
     fn toolchain_plugin_rpc_real_compile() {
-        // 探测依赖：无 node 或无 g++ 则跳过（不误报失败）
+        // 探测依赖：无 node 或无 g++ 则跳过（不误报失败）。
+        // skip 输出 [SKIP] 前缀标记，CI 收集日志可 grep 统计跳过数（cargo test 里 return 也计 passed）。
         if std::process::Command::new("node").arg("--version").output().is_err() {
-            eprintln!("skip: 无 node，无法跑 toolchain 插件 RPC");
+            eprintln!("[SKIP] toolchain_plugin_rpc_real_compile: node not found（无 node 环境，跳过真 RPC 验证）");
             return;
         }
         let Some(gpp) = find_gpp() else {
-            eprintln!("skip: 无 g++ 工具链");
+            eprintln!("[SKIP] toolchain_plugin_rpc_real_compile: g++ toolchain not found（无 MinGW，跳过真编译验证）");
             return;
         };
 
