@@ -149,6 +149,8 @@ function resolveEditorValue(): string {
 }
 /** 大文件手动加载全文：仍保持只读（性能优先），允许保存（getValue 已是全量） */
 function loadFull() {
+  // 幂等护栏：已加载全文时重复点击无效
+  if (showFull.value) return;
   showFull.value = true;
   toast.push(`已加载全文（${lineCountOf(preview.code)} 行，只读模式，防止大文件编辑卡顿）`, 3200);
 }
@@ -501,13 +503,25 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- 大文件防卡顿提示条：>2000 行时不全量渲染，只读 + 截断显示，可手动加载全文 -->
-    <div v-if="isLargeFile && !showFull" class="large-file-bar">
+    <!-- 大文件防卡顿提示条：>2000 行时不全量渲染，只读 + 截断显示，可手动加载全文（终态可见：已加载后禁用+文案切换） -->
+    <div v-if="isLargeFile" class="large-file-bar">
       <span>
-        ⚠️ 大文件：共 {{ lineCountOf(preview.code) }} 行，仅显示前 {{ LARGE_FILE_LINES }} 行（只读，防卡顿）。
-        保存前请先加载全文，避免代码被截断。
+        <template v-if="!showFull">
+          ⚠️ 大文件：共 {{ lineCountOf(preview.code).toLocaleString() }} 行，仅显示前
+          {{ LARGE_FILE_LINES.toLocaleString() }} 行（只读，防卡顿）。保存前请先加载全文，避免代码被截断。
+        </template>
+        <template v-else>
+          ✅ 已加载全文（{{ lineCountOf(preview.code).toLocaleString() }} 行，只读模式）。可正常保存。
+        </template>
       </span>
-      <button class="tool" :disabled="savingCode || build.busy" @click="loadFull">📄 加载全文</button>
+      <button
+        class="tool"
+        :disabled="savingCode || build.busy || showFull"
+        :title="showFull ? '已加载全文（只读）' : `加载全部 ${lineCountOf(preview.code).toLocaleString()} 行（仍只读，防卡顿）`"
+        @click="loadFull"
+      >
+        {{ showFull ? "✓ 已加载全文" : "📄 加载全文" }}
+      </button>
     </div>
 
     <!-- 需求理解卡：发送前展示平台对需求的结构化理解与能力三态（非阻塞） -->
