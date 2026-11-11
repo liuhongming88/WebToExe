@@ -331,6 +331,12 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
                 "runtime=none（纯配置包）不可执行方法调用",
             ));
         }
+        "builtin" => {
+            return Err(AppError::new(
+                "PLUGIN_UNSUPPORTED_RUNTIME",
+                "runtime=builtin（宿主内置插件）由宿主分支执行，不拉起子进程",
+            ));
+        }
         other => {
             return Err(AppError::new(
                 "PLUGIN_UNSUPPORTED_RUNTIME",
@@ -372,6 +378,19 @@ pub fn validate_entry_rel(entry: &str) -> Result<(), AppError> {
 // 事件推送（plugin://status_changed / plugin://stream）
 // ---------------------------------------------------------------------------
 
+/// 事件总线抽象：生产路径由 `AppHandle`（tauri Emitter）承担，
+/// 测试注入捕获型 sink 验证流式事件真实到达事件总线（UI 冒烟）。
+pub trait PluginEventSink: Send + Sync {
+    fn emit_event(&self, event: &str, payload: Value);
+}
+
+/// 生产实现：AppHandle 直接把事件交给 tauri 事件系统。
+impl PluginEventSink for AppHandle {
+    fn emit_event(&self, event: &str, payload: Value) {
+        let _ = self.emit(event, payload);
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -379,9 +398,9 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn emit_status(app: Option<&AppHandle>, plugin_id: &str, status: &str, detail: Option<String>) {
+fn emit_status(app: Option<&dyn PluginEventSink>, plugin_id: &str, status: &str, detail: Option<String>) {
     if let Some(a) = app {
-        let _ = a.emit(
+        a.emit_event(
             "plugin://status_changed",
             json!({
                 "pluginId": plugin_id,
@@ -393,7 +412,7 @@ fn emit_status(app: Option<&AppHandle>, plugin_id: &str, status: &str, detail: O
     }
 }
 
-fn emit_stream(app: Option<&AppHandle>, ev: &str, plugin_id: &str, id: u64, payload: Value) {
+fn emit_stream(app: Option<&dyn PluginEventSink>, ev: &str, plugin_id: &str, id: u64, payload: Value) {
     if let Some(a) = app {
         let mut obj = match payload.as_object() {
             Some(o) => o.clone(),
@@ -402,7 +421,7 @@ fn emit_stream(app: Option<&AppHandle>, ev: &str, plugin_id: &str, id: u64, payl
         obj.insert("pluginId".into(), json!(plugin_id));
         obj.insert("id".into(), json!(id));
         obj.insert("ts".into(), json!(now_ms()));
-        let _ = a.emit(ev, Value::Object(obj));
+        a.emit_event(ev, Value::Object(obj));
     }
 }
 
@@ -477,7 +496,7 @@ fn default_true() -> bool {
 pub fn call_plugin_method_impl(
     params: &CallPluginParams,
     plugin_dir: &Path,
-    app: Option<&AppHandle>,
+    app: Option<&dyn PluginEventSink>,
     timings: RpcTimings,
 ) -> Result<CallPluginResult, AppError> {
     // 1. 并发闸门（RAII 自动释放）
@@ -747,6 +766,47 @@ pub fn call_plugin_method_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 捕获型事件总线（UI 冒烟）：记录 (event, payload)，验证流式事件真实到达。
+    struct CaptureSink {
+        events: std::sync::Mutex<Vec<(String, Value)>>,
+    }
+
+    impl CaptureSink {
+        fn new() -> Self {
+            Self {
+                events: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+        fn all(&self) -> Vec<(String, Value)> {
+            self.events.lock().unwrap().clone()
+        }
+        fn stream_deltas(&self, plugin_id: &str) -> Vec<String> {
+            self.all()
+                .into_iter()
+                .filter(|(ev, p)| ev == "plugin://stream" && p["pluginId"] == plugin_id)
+                .filter_map(|(_, p)| p["delta"].as_str().map(|s| s.to_string()))
+                .collect()
+        }
+        fn stream_done(&self, plugin_id: &str) -> bool {
+            self.all()
+                .into_iter()
+                .any(|(ev, p)| ev == "plugin://stream" && p["pluginId"] == plugin_id && p["done"] == true)
+        }
+        fn statuses(&self, plugin_id: &str) -> Vec<String> {
+            self.all()
+                .into_iter()
+                .filter(|(ev, p)| ev == "plugin://status_changed" && p["pluginId"] == plugin_id)
+                .map(|(_, p)| p["status"].as_str().unwrap_or("?").to_string())
+                .collect()
+        }
+    }
+
+    impl PluginEventSink for CaptureSink {
+        fn emit_event(&self, event: &str, payload: Value) {
+            self.events.lock().unwrap().push((event.to_string(), payload));
+        }
+    }
 
     fn frame_delta() -> RpcFrame {
         RpcFrame::Delta {
@@ -1071,6 +1131,119 @@ rl.on('line', (line) => {
         };
         let e = call(p, &dir).expect_err("缺入口应报错");
         assert_eq!(e.code, "PLUGIN_ENTRY_MISSING");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // -----------------------------------------------------------------------
+    // UI 冒烟：真实 node 插件进程 → plugin://stream 流式增量 → 事件总线捕获
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn smoke_stream_events_reach_bus() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let dir = write_fake_plugin("smoke");
+        let sink = CaptureSink::new();
+        let p = CallPluginParams {
+            plugin_id: "fake-smoke".into(),
+            method: "chatStream".into(),
+            params: json!({ "messages": [{ "role": "user", "content": "写一个 C++ 贪吃蛇" }], "stream": true }),
+            id: Some(9101),
+            stream_event: None,
+        };
+        let r = call_plugin_method_impl(
+            &p,
+            &dir,
+            Some(&sink),
+            RpcTimings {
+                handshake: Duration::from_secs(2),
+                increment: Duration::from_millis(800),
+                total: Duration::from_secs(5),
+            },
+        )
+        .expect("流式调用应成功");
+
+        // 1) 返回结果正确
+        assert!(r.ok);
+        assert_eq!(r.result.unwrap()["fullText"], "写一个C++ 贪吃蛇");
+
+        // 2) 流式增量逐帧到达事件总线（delta 顺序保持）
+        let deltas = sink.stream_deltas("fake-smoke");
+        assert_eq!(deltas, vec!["写一个", "C++ 贪吃蛇"]);
+
+        // 3) done 终态到达
+        assert!(sink.stream_done("fake-smoke"));
+
+        // 4) 状态机完整：running → ready → busy → idle（契约 §4.7）
+        let statuses = sink.statuses("fake-smoke");
+        assert!(
+            statuses.contains(&"running".to_string()),
+            "应发射 running 状态，实际 {statuses:?}"
+        );
+        assert!(
+            statuses.contains(&"ready".to_string()),
+            "应发射 ready 状态，实际 {statuses:?}"
+        );
+        assert!(
+            statuses.contains(&"busy".to_string()),
+            "应发射 busy 状态，实际 {statuses:?}"
+        );
+        assert!(
+            statuses.contains(&"idle".to_string()),
+            "应发射 idle 状态，实际 {statuses:?}"
+        );
+
+        // 5) 流式事件带宿主注入字段（pluginId / id / ts）
+        let stream_frames = sink
+            .all()
+            .into_iter()
+            .filter(|(ev, _)| ev == "plugin://stream")
+            .collect::<Vec<_>>();
+        assert!(!stream_frames.is_empty());
+        let (_, first) = &stream_frames[0];
+        assert_eq!(first["id"], 9101, "事件应回填请求 id");
+        assert!(first["ts"].as_u64().unwrap_or(0) > 0, "事件应带时间戳");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn smoke_nonstream_status_machine() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let dir = write_fake_plugin("smoke2");
+        let sink = CaptureSink::new();
+        let p = CallPluginParams {
+            plugin_id: "fake-smoke2".into(),
+            method: "listModels".into(),
+            params: json!({}),
+            id: Some(9102),
+            stream_event: None,
+        };
+        let r = call_plugin_method_impl(
+            &p,
+            &dir,
+            Some(&sink),
+            RpcTimings {
+                handshake: Duration::from_secs(2),
+                increment: Duration::from_millis(800),
+                total: Duration::from_secs(5),
+            },
+        )
+        .expect("非流式调用应成功");
+        assert!(r.ok);
+        assert_eq!(r.result.unwrap()["models"][0], "gpt-4o");
+        // 非流式方法不发 stream 事件
+        assert_eq!(sink.stream_deltas("fake-smoke2").len(), 0);
+        let statuses = sink.statuses("fake-smoke2");
+        assert!(
+            statuses.contains(&"busy".to_string()) && statuses.contains(&"idle".to_string()),
+            "状态机应含 busy/idle，实际 {statuses:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

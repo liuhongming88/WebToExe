@@ -43,6 +43,14 @@
         </div>
         <div class="card-actions">
           <button
+            v-if="plugin.type === 'provider'"
+            class="run-btn"
+            :disabled="running.pluginId === plugin.id"
+            @click="onRun(plugin)"
+          >
+            {{ running.pluginId === plugin.id ? "运行中…" : "▶ 试运行" }}
+          </button>
+          <button
             :class="['toggle-btn', { active: plugin.enabled }]"
             @click="onToggle(plugin)"
           >
@@ -55,6 +63,20 @@
     <div v-if="filteredPlugins.length === 0" class="empty">
       该分类下暂无插件，点击右上角导入。
     </div>
+
+    <!-- 试运行输出面板（UI 冒烟：plugin://stream 流式增量实时渲染） -->
+    <div v-if="running.active" class="run-panel">
+      <div class="run-header">
+        <span>▶ 试运行 <b>{{ running.pluginId }}</b> · {{ running.method }}</span>
+        <button class="run-close" @click="running.active = false">✕</button>
+      </div>
+      <div class="run-body">
+        <div v-if="running.stream" class="run-stream">{{ running.stream }}</div>
+        <div v-else class="run-waiting">等待插件流式输出…</div>
+        <div v-if="running.error" class="run-error">⚠ {{ running.error }}</div>
+        <div v-else-if="running.done" class="run-ok">✓ 调用完成</div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -66,6 +88,16 @@ import { open } from "@tauri-apps/plugin-dialog";
 const pluginStore = usePluginStore();
 const currentTab = ref<PluginType>("provider");
 
+// 试运行状态（UI 冒烟）：active 控制面板显隐；stream 为流式增量聚合。
+const running = ref({
+  active: false,
+  pluginId: "",
+  method: "chatStream",
+  stream: "",
+  done: false,
+  error: null as string | null,
+});
+
 onMounted(() => {
   pluginStore.fetchPlugins();
 });
@@ -73,6 +105,34 @@ onMounted(() => {
 const filteredPlugins = computed(() => {
   return pluginStore.plugins.filter((p) => p.type === currentTab.value);
 });
+
+/** 试运行：调 chatStream（无则 listModels），实时渲染 plugin://stream 流式增量。 */
+const onRun = async (plugin: { id: string; methods: string[] }) => {
+  const method = plugin.methods.includes("chatStream") ? "chatStream" : "listModels";
+  running.value = {
+    active: true,
+    pluginId: plugin.id,
+    method,
+    stream: "",
+    done: false,
+    error: null,
+  };
+  const params =
+    method === "chatStream"
+      ? {
+          messages: [{ role: "user", content: "用一句话介绍你自己" }],
+          stream: true,
+        }
+      : {};
+  const { result, stream, error } = await pluginStore.runPlugin({
+    pluginId: plugin.id,
+    method,
+    params,
+  });
+  running.value.stream = stream;
+  running.value.done = !!result?.ok;
+  running.value.error = error ?? result?.error?.message ?? null;
+};
 
 const getIcon = (type: PluginType) => {
   switch (type) {
@@ -129,8 +189,29 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 .author { font-size: 12px; color: #4ec9b0; margin-bottom: 6px; }
 .desc { font-size: 13px; color: #aaa; line-height: 1.4; }
 
-.card-actions { position: absolute; bottom: 16px; right: 16px; }
+.card-actions { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 8px; align-items: center; }
 .toggle-btn { background: #333; color: #aaa; border: none; padding: 4px 10px; border-radius: 12px; font-size: 12px; cursor: pointer; }
 .toggle-btn.active { background: rgba(46, 204, 113, 0.2); color: #2ecc71; }
+.run-btn { background: rgba(0, 122, 204, 0.18); color: #4fc1ff; border: 1px solid rgba(0, 122, 204, 0.5); padding: 4px 10px; border-radius: 12px; font-size: 12px; cursor: pointer; }
+.run-btn:hover:not(:disabled) { background: rgba(0, 122, 204, 0.32); }
+.run-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .empty { text-align: center; color: #666; margin-top: 40px; }
+
+/* 试运行输出面板 */
+.run-panel {
+  margin-top: 20px; background: #14141a; border: 1px solid #2a2a35; border-radius: 8px; overflow: hidden;
+}
+.run-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 14px; background: #1a1a22; border-bottom: 1px solid #2a2a35;
+  font-size: 13px; color: #aaa;
+}
+.run-header b { color: #4fc1ff; }
+.run-close { background: none; border: none; color: #888; font-size: 14px; cursor: pointer; }
+.run-close:hover { color: #fff; }
+.run-body { padding: 14px; min-height: 60px; max-height: 240px; overflow-y: auto; }
+.run-stream { font-family: Consolas, monospace; font-size: 13px; color: #d4d4d4; white-space: pre-wrap; line-height: 1.5; }
+.run-waiting { color: #666; font-size: 13px; }
+.run-ok { margin-top: 8px; color: #2ecc71; font-size: 12px; }
+.run-error { margin-top: 8px; color: #e74c3c; font-size: 12px; }
 </style>

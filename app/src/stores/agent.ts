@@ -461,7 +461,78 @@ function preReviewPrompt(advice: string): string {
 const RPA_TIMEOUT_MS = 30000;
 
 /**
- * 三级降级第 1 级：网页 RPA 副脑问答。
+ * 网页 RPA 白嫖通道提示语（v6.0 重新定位：网页 AI 降级为兜底备用引擎）。
+ * 每次切换到白嫖通道时 push 一次，提示用户可配置 API 获得极速体验。
+ */
+export const RPA_NOTICE =
+  "[SYS] 已启用网页 RPA 白嫖通道，速度较慢，建议在设置中配置 API 以获得极速体验";
+
+/**
+ * 通道决策（v6.0 三级优先级）：
+ *   第一优先级 极速通道 = 开发者模式 API 直连 / 8787 本地网关（useDevmodeStore().enabled）
+ *   第二优先级 兜底通道 = API 配置失败/余额耗尽/超时 → 自动降级 provider-web-rpa
+ *   第三优先级 小白默认 = 无 API 配置默认 provider-web-rpa 白嫖
+ * 返回 true 表示当前应走网页 RPA（provider-web-rpa）白嫖通道。
+ */
+export function shouldUseWebRpa(): boolean {
+  // 开发者模式 = 极速通道：绝不走 RPA
+  if (useDevmodeStore().enabled) return false;
+  // 有可用 API 配置（enabled + engine=api + baseUrl）→ 优先 API 极速，RPA 仅兜底
+  const brain = useBrainConfig();
+  if (brain.apiConfigured) return false;
+  // 无 API 配置 → 小白默认白嫖
+  return true;
+}
+
+/**
+ * 读取并缓存当前副脑配置（通道决策用）。apiConfigured 表示「有可用 API 网关」。
+ * 读取失败按未配置处理（安全默认走白嫖）。
+ */
+export function useBrainConfig(): {
+  enabled: boolean;
+  engine: string;
+  baseUrl: string;
+  model: string;
+  apiConfigured: boolean;
+} {
+  const cfg = cachedBrainConfig;
+  return {
+    enabled: cfg?.enabled ?? false,
+    engine: cfg?.engine ?? "rpa",
+    baseUrl: cfg?.baseUrl ?? "",
+    model: cfg?.model ?? "",
+    apiConfigured:
+      (cfg?.enabled ?? false) &&
+      (cfg?.engine === "api" || (cfg?.baseUrl?.trim()?.length ?? 0) > 0),
+  };
+}
+
+let cachedBrainConfig: {
+  enabled: boolean;
+  engine: string;
+  baseUrl: string;
+  model: string;
+} | null = null;
+
+/** 刷新通道决策缓存（启动 / 设置保存后调用）。 */
+export function refreshBrainConfigCache(): Promise<void> {
+  return api
+    .getBrainConfig()
+    .then((c) => {
+      cachedBrainConfig = {
+        enabled: c.enabled,
+        engine: c.engine,
+        baseUrl: c.baseUrl ?? "",
+        model: c.model ?? "",
+      };
+    })
+    .catch(() => {
+      cachedBrainConfig = null;
+    });
+}
+
+/**
+ * 三级降级第 1 级：网页 RPA 副脑问答（v6.0 起为「兜底备用引擎」，非默认通道）。
  * 返回 null 表示该通道不可用或超时（已打黄字警告），调用方继续走 API → 本地正则降级链。
  */
 async function rpaAsk(instruction: string): Promise<string | null> {
@@ -471,10 +542,14 @@ async function rpaAsk(instruction: string): Promise<string | null> {
   } catch {
     return null;
   }
+  // API 已配置（极速通道）时，RPA 只是兜底：若 engine=api 明确不启用 RPA 副脑；
+  // 仅当 engine=rpa（小白默认白嫖）或未配置 API 时走网页 RPA。
   if (!cfg.enabled || cfg.engine === "api") return null;
   const webchat = useWebchatStore();
   if (!webchat.mounted) return null;
   try {
+    // 切换到白嫖通道：提示一次（幂等由调用方日志去重，这里每次成功都提示不影响正确性）
+    useLogStore().push("SYS", RPA_NOTICE, "info");
     const text = await webchat.brainAsk(instruction, RPA_TIMEOUT_MS);
     return text.trim() ? text : null;
   } catch {

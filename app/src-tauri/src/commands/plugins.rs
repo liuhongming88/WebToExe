@@ -25,6 +25,57 @@ pub fn plugins_dir() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("plugins")
 }
 
+// ---------------------------------------------------------------------------
+// 内置插件：provider-web-rpa（网页 RPA 白嫖通道）
+// ---------------------------------------------------------------------------
+//
+// runtime="builtin"：真正执行由宿主 RPA 分支驱动（嵌入式网页 AI 抓取回复），
+// 插件中心可见、可启停；node 子进程不负责执行，仅作契约合法入口。
+// 首次启动（ensure_builtin_plugins）把清单与入口种子到插件目录。
+
+/// 内置插件清单（编译期打包，随应用分发）。
+const BUILTIN_PLUGIN_ID: &str = "provider-web-rpa";
+const BUILTIN_PLUGIN_MANIFEST: &str = include_str!("../../plugins/provider-web-rpa/plugin.json");
+const BUILTIN_PLUGIN_ENTRY: &str = include_str!("../../plugins/provider-web-rpa/index.mjs");
+
+/// 首次启动把内置插件种子到插件目录（已存在则跳过，保留用户启停状态）。
+/// 失败不阻断启动：插件中心少一个内置项而已。
+pub fn ensure_builtin_plugins() {
+    seed_builtin_to(&plugins_dir());
+}
+
+/// 把内置插件种子到指定根目录（测试可注入临时目录；生产传 plugins_dir）。
+fn seed_builtin_to(base: &Path) {
+    if find_plugin_dir(base, BUILTIN_PLUGIN_ID).is_some() {
+        return;
+    }
+    let dir = base.join(BUILTIN_PLUGIN_ID);
+    if let Some(parent) = dir.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let _ = std::fs::write(dir.join("plugin.json"), BUILTIN_PLUGIN_MANIFEST);
+    let _ = std::fs::write(dir.join("index.mjs"), BUILTIN_PLUGIN_ENTRY);
+    // 安装回执（契约 §1.4）：审计与幂等识别
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": now,
+        "builtin": true,
+    });
+    let _ = std::fs::write(
+        dir.join(".contract.json"),
+        serde_json::to_string(&contract).unwrap_or_else(|_| "{}".into()),
+    );
+}
+
 /// 插件清单（plugin.json）核心字段。
 ///
 /// `type` 是 Rust 保留字，用 `plugin_type` 承载、serde 映射回 `type`；
@@ -666,5 +717,33 @@ mod tests {
         assert!(!valid_plugin_id("a b"));
         assert!(!valid_plugin_id("中文id"));
         assert!(!valid_plugin_id(&"x".repeat(65)));
+    }
+
+    // ---- 内置插件种子（provider-web-rpa）----
+    #[test]
+    fn builtin_provider_web_rpa_seeded() {
+        let base = tmp_dir("builtin-seed");
+        seed_builtin_to(&base);
+        // 1) 种子成功：find_plugin_dir 能定位
+        let dir = find_plugin_dir(&base, "provider-web-rpa").expect("内置插件应被种子");
+        // 2) manifest 解析正确：provider 类型 + builtin runtime + 方法声明
+        let info = parse_plugin_info(&dir).expect("manifest 应可解析");
+        assert_eq!(info.id, "provider-web-rpa");
+        assert_eq!(info.plugin_type, "provider");
+        assert_eq!(info.runtime, "builtin");
+        assert!(info.methods.contains(&"chatStream".to_string()));
+        assert!(info.methods.contains(&"listModels".to_string()));
+        assert_eq!(info.status, "installed");
+        // 3) 安装回执存在
+        assert!(dir.join(".contract.json").is_file());
+        // 4) 幂等：再次种子不覆盖（保留原状态）
+        let before = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
+        seed_builtin_to(&base);
+        let after = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
+        assert_eq!(before, after, "二次种子应跳过（幂等）");
+        // 5) 扫描列表包含内置插件
+        let list = scan_plugins(&base);
+        assert!(list.iter().any(|p| p.id == "provider-web-rpa"));
+        std::fs::remove_dir_all(&base).ok();
     }
 }

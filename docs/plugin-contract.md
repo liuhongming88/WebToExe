@@ -113,8 +113,8 @@ export interface PluginManifest {
   type: PluginType;
   /** 入口文件：相对插件目录根，必须存在 */
   entry: string;
-  /** 入口运行时：node | deno | bun | exe | none（纯配置包用 none） */
-  runtime: "node" | "deno" | "bun" | "exe" | "none";
+  /** 入口运行时：node | deno | bun | exe | none（纯配置包用 none）| builtin（宿主内置，由宿主分支执行） */
+  runtime: "node" | "deno" | "bun" | "exe" | "none" | "builtin";
   /** 权限声明（白名单式，缺省=最小权限） */
   permissions?: PluginPermissions;
   /** 可选：插件作者 */
@@ -209,7 +209,7 @@ pub struct PluginManifest {
 | `version` | 合法 semver | 同上 |
 | `type` | 必须 ∈ 四类型 | 同上 |
 | `entry` | 非空、相对路径、解析后落在插件目录内、文件存在 | 同上 |
-| `runtime` | `node/deno/bun/exe/none` | 同上 |
+| `runtime` | `node/deno/bun/exe/none/builtin` | 同上 |
 | `methods` | 可选；若声明，宿主启动即预检（缺失→`load_failed`） | 预检失败→状态降级 |
 | 重复 id | 目录重名 | 宿主保留先装，后者 `install_plugin_zip` 返回 `PLUGIN_ID_CONFLICT` |
 
@@ -501,6 +501,12 @@ PLUGIN_PERMISSION_DENIED   超出 permissions 白名单的操作
 ## 4. 插件内部通信协议（JSON-RPC over stdio）
 
 宿主拉起插件入口进程（Node/Deno/Bun/exe）后，通过其 **stdin/stdout** 建立 JSON-RPC 通道。**stderr 仅作日志**（宿主收集到 `plugin://status_changed` 或内部日志），不参与协议。
+
+> **builtin 运行时（v6.0）**：`runtime="builtin"` 的插件由**宿主内置分支**执行，不拉起子进程。
+> 内置 Provider 通过宿主能力（如嵌入式网页 AI 抓取）提供服务。典型：`provider-web-rpa`
+> （网页 RPA 白嫖通道）。其 `plugin.json` 与入口仍须存在（契约 §2.2 校验不豁免），
+> 入口仅作协议兜底（被外部直接 spawn 时可握手）；真正调用由宿主识别 `runtime="builtin"`
+> 后走宿主实现。插件中心可见、可启停，`enabled=false` 时宿主拒绝调用（`PLUGIN_DISABLED`）。
 
 ### 4.1 传输与帧格式
 

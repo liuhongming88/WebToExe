@@ -2,14 +2,20 @@
 // 权威契约：docs/plugin-contract.md（命令 get_plugins / install_plugin_zip / toggle_plugin）。
 // 命名与既有 store 一致：错误经 errMsg 返回字符串（成功为 null），不在此弹 alert。
 import { defineStore } from "pinia";
+import { listen } from "@tauri-apps/api/event";
+import { useWebchatStore } from "./webchat";
 import {
   api,
   errMsg,
   type CallPluginParams,
   type CallPluginResult,
   type PluginInfo,
+  type PluginStreamEvent,
   type PluginType,
 } from "../api/invoke";
+
+/** 内置 provider-web-rpa 插件 id：执行走宿主网页 RPA 通道，不走 JSON-RPC 子进程 */
+export const BUILTIN_WEB_RPA_ID = "provider-web-rpa";
 
 export type { PluginInfo, PluginType };
 
@@ -80,6 +86,65 @@ export const usePluginStore = defineStore("plugin", {
         return null;
       } catch (e) {
         return errMsg(e);
+      }
+    },
+    // 6. 试运行插件（UI 冒烟）：监听 plugin://stream 流式增量并聚合，
+    //    调用 callPluginMethod，返回 { result, stream }（stream 为增量拼接的全文）。
+    //    provider-web-rpa 为内置插件：直接走宿主网页 RPA 通道（webchat.brainAsk）。
+    async runPlugin(params: CallPluginParams): Promise<{
+      result: CallPluginResult | null;
+      stream: string;
+      error: string | null;
+    }> {
+      const plugin = this.plugins.find((p) => p.id === params.pluginId);
+      if (plugin) plugin.status = "busy";
+
+      // ---- 内置 provider-web-rpa：宿主网页 RPA 通道（runtime=builtin）----
+      if (params.pluginId === BUILTIN_WEB_RPA_ID) {
+        try {
+          const webchat = useWebchatStore();
+          if (!webchat.mounted) {
+            // 未挂载时尝试挂载中间网页（白嫖通道的前提）
+            await webchat.attach();
+          }
+          // 从 params.messages[0].content 提取问题文本（透传参数，宿主不解释）
+          const raw = params.params as { messages?: Array<{ content?: unknown }> };
+          const content = raw?.messages?.[0]?.content;
+          const prompt =
+            typeof content === "string" && content.trim()
+              ? content
+              : "请简要介绍你自己。";
+          const text = await webchat.brainAsk(prompt, 30000);
+          if (plugin) plugin.status = "idle";
+          return {
+            result: { pluginId: params.pluginId, id: params.id ?? 0, ok: true, result: { fullText: text } },
+            stream: text,
+            error: null,
+          };
+        } catch (e) {
+          if (plugin) plugin.status = "crashed";
+          return { result: null, stream: "", error: errMsg(e) };
+        }
+      }
+
+      let stream = "";
+      const unlisten = await listen<PluginStreamEvent>("plugin://stream", (event) => {
+        const ev = event.payload;
+        // 只收本插件、本请求的增量
+        if (ev.pluginId !== params.pluginId) return;
+        if (typeof ev.delta === "string" && ev.delta.length > 0) {
+          stream += ev.delta;
+        }
+      });
+      try {
+        const result = await api.callPluginMethod(params);
+        if (plugin) plugin.status = result.ok ? "idle" : "crashed";
+        return { result, stream, error: null };
+      } catch (e) {
+        if (plugin) plugin.status = "crashed";
+        return { result: null, stream, error: errMsg(e) };
+      } finally {
+        unlisten();
       }
     },
   },

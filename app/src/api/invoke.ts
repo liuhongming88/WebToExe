@@ -580,6 +580,21 @@ export interface CallPluginResult {
   error?: PluginRpcError;
 }
 
+/** `plugin://stream` 事件负载（契约 §4.5：delta / done 增量帧，宿主注入 pluginId/id/ts） */
+export interface PluginStreamEvent {
+  pluginId: string;
+  /** 回填请求 id */
+  id: number;
+  /** 宿主注入时间戳 */
+  ts: number;
+  /** 流式增量文本 */
+  delta?: string;
+  /** 终态标记（携带 result） */
+  done?: boolean;
+  /** done 终态结果 */
+  result?: unknown;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回最终路径 */

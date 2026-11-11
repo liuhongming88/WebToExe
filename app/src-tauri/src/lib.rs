@@ -208,6 +208,10 @@ pub fn run() {
             // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
 
+            // 内置插件：首次启动把 provider-web-rpa（网页 RPA 白嫖通道）种子到插件目录，
+            // 插件中心可见、可启停；执行由宿主 RPA 分支驱动（runtime=builtin）。
+            commands::plugins::ensure_builtin_plugins();
+
             // 启动自检：清洗历史遗留的非法环境缓存（envs.json / env_memory.json），
             // 防止已删除或非法的路径在后续构建里被重新注入 -I / -L / -l 参数。
             let removed_envs = ext_env::sanitize_saved_envs();
