@@ -577,48 +577,79 @@ pub struct Artifact {
     pub modified_ms: u128,
 }
 
+/// 路径是否纯 ASCII（字母/数字/下划线/连字符/分隔符等）。中文等非 ASCII 一律视为需隔离，
+/// 用于产物扫描的「纯英文路径」约束——杜绝编码问题导致漏扫/误扫。
+fn path_is_ascii(p: &std::path::Path) -> bool {
+    p.to_string_lossy().chars().all(|c| c.is_ascii())
+}
+
+/// 扫描单个目录下的 exe/dll/apk 产物，追加到 out（最终由调用方按修改时间倒序排序）。
+/// 目录不存在时静默跳过（还没构建过，不算错误）。
+fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        // 纯英文路径隔离：产物文件名含非 ASCII（中文）即跳过，防编码问题漏扫/误扫
+        if !path_is_ascii(&p) {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext != "exe" && ext != "dll" && ext != "apk" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        out.push(Artifact {
+            name: p
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_else(|| "artifact".to_string()),
+            path: p.to_string_lossy().to_string(),
+            bytes: meta.len(),
+            modified_ms,
+        });
+    }
+}
+
 /// list_artifacts({ root }) -> Artifact[]
 ///
 /// 扫描 `<项目>/dist` 下生成的 exe/dll，按修改时间倒序返回。
 /// 目录不存在时返回空列表（还没构建过，不算错误）。
+/// 兜底补扫 `<项目>/.wte-tasks/*/out/`：主脑流程产物先落 `task_root/out/`，
+/// stage_artifact 拷到 dist/ 成功才删 task_root；若 stage 失败/中间态保留现场，
+/// 这里仍能扫到，避免「编译成功但产物列表空」。dist 产物带 `<task前8位>_` 前缀，
+/// .wte-tasks 产物无前缀，天然不重复。
 #[tauri::command]
 pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
     let root = crate::security::validate_project_root(&root)?;
-    let dist = root.join("dist");
-    if !dist.is_dir() {
+    // 纯英文路径隔离：root 含非 ASCII（中文段）直接返回空，绝不扫描（防编码问题）
+    if !path_is_ascii(&root) {
         return Ok(vec![]);
     }
     let mut out: Vec<Artifact> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dist) {
+    // 主产物：<项目>/dist/（方案 A，stage_artifact 拷入）
+    scan_artifact_dir(&root.join("dist"), &mut out);
+    // 兜底：<项目>/.wte-tasks/<task_id>/out/ 残留产物（stage 失败/中间态）
+    if let Ok(rd) = std::fs::read_dir(root.join(".wte-tasks")) {
         for entry in rd.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
+            let task_out = entry.path().join("out");
+            if task_out.is_dir() {
+                scan_artifact_dir(&task_out, &mut out);
             }
-            let ext = p
-                .extension()
-                .and_then(|x| x.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ext != "exe" && ext != "dll" && ext != "apk" {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let modified_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            out.push(Artifact {
-                name: p
-                    .file_name()
-                    .map(|x| x.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "artifact".to_string()),
-                path: p.to_string_lossy().to_string(),
-                bytes: meta.len(),
-                modified_ms,
-            });
         }
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
@@ -908,6 +939,30 @@ mod tests {
         assert!(!output_matches("请输入3个数字：\n", "3"));
         // 多行期望值整体匹配
         assert!(output_matches("提示\n1\n2\n", "1\n2"));
+    }
+
+    #[test]
+    fn scan_artifact_dir_finds_exe_skips_others_and_missing_dir() {
+        let base = std::env::temp_dir().join(format!("wte_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.exe"), b"FAKE").unwrap();
+        std::fs::write(dir.join("lib.dll"), b"FAKE").unwrap();
+        std::fs::write(dir.join("readme.txt"), b"skip").unwrap();
+        let mut out = Vec::new();
+        scan_artifact_dir(&dir, &mut out);
+        // 只扫 exe/dll（跳过 txt）；list_artifacts 的 .wte-tasks/*/out 兜底扫描依赖此行为
+        assert_eq!(out.len(), 2);
+        let names: Vec<&str> = out.iter().map(|a| a.name.as_str()).collect();
+        assert!(names.contains(&"app.exe"));
+        assert!(names.contains(&"lib.dll"));
+        assert!(!names.contains(&"readme.txt"));
+        // 目录不存在 → 静默空（不是错误）
+        let mut empty = Vec::new();
+        scan_artifact_dir(&base.join("nope"), &mut empty);
+        assert!(empty.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
