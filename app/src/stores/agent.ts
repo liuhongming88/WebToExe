@@ -68,6 +68,7 @@ import { useOrchestratorStore } from "./orchestrator";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill } from "./skillAgent";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
+import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { useWebchatStore } from "./webchat";
 
 export type AgentMode = "manual" | "auto";
@@ -564,31 +565,6 @@ async function rpaAsk(instruction: string): Promise<string | null> {
 }
 
 /** 技能名 → 中文可读名称 */
-/** verify 失败喂回证据（纯函数，便于单测）：产物路径 + 构建类型 + 插件完整返回。
- *  runVerifyHooks 失败分支用它拼 onBuildFailure 的 detailOverride，让 AI 修复时有据可依
- *  （不再只有一句"判定不通过"，而是知道具体插件、产物、构建类型与插件返回的判定依据）。 */
-export function verifyEvidenceText(
-  out: string,
-  buildType: string,
-  label: string,
-  r?: { ok?: boolean; error?: { message?: string; code?: string; detail?: string }; result?: unknown },
-): string {
-  let raw = "（无返回）";
-  if (r) {
-    try {
-      raw = JSON.stringify({ ok: r.ok, error: r.error, result: r.result }).slice(0, 2000);
-    } catch {
-      raw = "（插件返回无法序列化）";
-    }
-  }
-  return [
-    `【验证插件判定不通过】${label}`,
-    `产物路径：${out}`,
-    `构建类型：${buildType}`,
-    `插件返回：${raw}`,
-  ].join("\n");
-}
-
 export function skillDisplay(name: string): string {
   switch (name) {
     case "mobile_web":
@@ -1185,6 +1161,9 @@ export const useAgentStore = defineStore("agent", {
     patchFailures: 0,
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
+    /** 连续 verify 验证失败次数：≥ MAX_VERIFY_RETRIES 终止自动验证（防无限烧 token）。
+     *  仅在验证全部通过时清零；编译失败/修复不重置，保证熔断生效。 */
+    verifyFailCount: 0,
     /**
      * 模块一 · 主链接入：本轮任务是否已经跑过一次工具循环修复（runModelToolLoop）。
      * true 后不再重复尝试，避免修复失败 → 网页 AI 重试 → 再次工具循环 → 死循环。
@@ -3388,54 +3367,43 @@ export const useAgentStore = defineStore("agent", {
     /** 验证阶段钩子（接线，不含具体验证逻辑）：构建成功后检查 verify 类型插件，
      *  经 call_plugin_method（pluginStore.callPlugin）传入产物路径调用其 verify 方法。
      *  - 无启用 verify 插件 → 放行（true）；
-     *  - 全部通过 → 放行（true）；
-     *  - 任一失败 → 把插件返回的错误喂回下一轮修复 Prompt（onBuildFailure），返回 false。
-     *  具体判定由插件实现：方法名约定 "verify"，参数 { artifactPath, buildType }；
-     *  返回 CallPluginResult，r.ok=false 或 result.ok=false 视为验证不通过。 */
+     *  - 全部通过 → 放行（true），并清零 verifyFailCount；
+     *  - 任一失败 → 把插件返回的错误喂回下一轮修复 Prompt（onBuildFailure），返回 false；
+     *  - 连续失败 ≥ MAX_VERIFY_RETRIES → 终止自动验证（停止烧 token），报「验证多次未通过」。
+     *  具体判定与超时/预算由 runVerifyPlugins（verifyHooks.ts）实现，契约 §2.5。 */
     async runVerifyHooks(out: string): Promise<boolean> {
       const plugin = usePluginStore();
-      const verifiers = plugin.verifiers.filter((p) => p.enabled);
-      if (verifiers.length === 0) return true;
+      const enabledCount = plugin.verifiers.filter((p) => p.enabled).length;
+      if (enabledCount === 0) return true;
+      // 熔断：连续 verify 失败已达上限 → 不再喂回修复烧 token，直接终止
+      if (this.verifyFailCount >= MAX_VERIFY_RETRIES) {
+        useLogStore().push(
+          "AGENT",
+          `验证插件连续 ${this.verifyFailCount} 次未通过（上限 ${MAX_VERIFY_RETRIES}），停止自动验证`,
+          "err",
+        );
+        this.stop("failed", `产物验证多次未通过（${this.verifyFailCount} 次），请人工介入`);
+        return false;
+      }
       this.phase = "testing";
       this.status = `第 ${this.round} 轮：编译通过，正在执行验证插件…`;
       useLogStore().push(
         "AGENT",
-        `检测到 ${verifiers.length} 个验证插件，执行构建后验证（产物：${out}）…`,
+        `检测到 ${enabledCount} 个验证插件，执行构建后验证（产物：${out}）…`,
       );
-      for (const v of verifiers) {
-        const label = v.name || v.id;
-        try {
-          const r = await plugin.callPlugin({
-            pluginId: v.id,
-            method: "verify",
-            params: { artifactPath: out, buildType: useBuildStore().currentType },
-          });
-          if (typeof r === "string") {
-            const evidence = verifyEvidenceText(out, useBuildStore().currentType, label);
-            useLogStore().push("AGENT", `验证插件 ${label} 调用异常：${r}`, "err");
-            void this.onBuildFailure("failed", `${evidence}\n验证错误：${r}`);
-            return false;
-          }
-          // 允许插件在 result 里细化判定（result.ok === false → 验证不通过）
-          const body = (r.result ?? {}) as { ok?: boolean; error?: string; message?: string };
-          const failMsg = r.error?.message ?? body.error ?? body.message;
-          if (!r.ok || body.ok === false) {
-            const msg = failMsg ?? `${label} 验证未通过`;
-            // 回证据：产物路径 + 构建类型 + 插件完整返回，让 AI 修复有据可依
-            const evidence = verifyEvidenceText(out, useBuildStore().currentType, label, r);
-            useLogStore().push("AGENT", `验证插件 ${label} 判定不通过：${msg}`, "err");
-            void this.onBuildFailure("failed", `${evidence}\n验证错误：${msg}`);
-            return false;
-          }
-          useLogStore().push("AGENT", `验证插件 ${label} 通过。`, "ok");
-        } catch (e) {
-          const evidence = verifyEvidenceText(out, useBuildStore().currentType, label);
-          useLogStore().push("AGENT", `验证插件 ${label} 执行异常：${errMsg(e)}`, "err");
-          void this.onBuildFailure("failed", `${evidence}\n验证错误：${errMsg(e)}`);
+      const ok = await runVerifyPlugins(out, {
+        verifiers: plugin.verifiers,
+        callPlugin: (p) => plugin.callPlugin(p),
+        currentType: useBuildStore().currentType,
+        onFail: (msg) => {
+          this.verifyFailCount += 1;
+          void this.onBuildFailure("failed", msg);
           return false;
-        }
-      }
-      return true;
+        },
+        log: (msg, level) => useLogStore().push("AGENT", msg, level),
+      });
+      if (ok) this.verifyFailCount = 0;
+      return ok;
     },
 
     /** 运行探针 → 通过后跑逻辑测试（探针 2.0）；任何一步不通过都回传网页 */

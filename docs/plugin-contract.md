@@ -247,6 +247,7 @@ pub struct PluginManifest {
 | --- | --- |
 | 方法名 | `verify`（插件须在 `methods` 中声明） |
 | 参数 | `{ artifactPath: string, buildType: string }` —— 产物绝对路径 + 构建流水线类型（cpp17/python/web_exe/html_apk） |
+|  | **`artifactPath` 形态**：宿主保证为**绝对路径**且**已存在**；是**文件还是目录由 `buildType` 决定**（web_exe → 安装包 `.exe` 文件；html_apk → `.apk` 文件；cpp17/python → 构建输出目录；插件应据此选择打开/遍历方式，不得假设）。 |
 | 成功 | `CallPluginResult.ok === true` 且 `result.ok !== false` |
 | 失败 | `ok === false`，或 `result.ok === false`；错误文案取 `error.message` / `result.error` / `result.message` |
 
@@ -256,6 +257,9 @@ pub struct PluginManifest {
 - 无启用的 verify 插件 → 钩子直通，不改变原流程。
 - 全部通过 → 继续原流程（APK 免探针 / 桌面探针测试 → 成功结束）。
 - 任一失败 → 宿主把该插件返回的错误文本**喂回下一轮 AI 修复 Prompt**（复用既有编译失败修复链路，`compileFailCount` 计数并触发工具循环/专家救场/熔断）。
+- **重试上限 `maxVerifyRetries = 2`**：连续 verify 失败喂回修复后，累计失败轮次 ≥ 2 次时宿主**直接终止**构建（`stop("failed", "产物验证多次未通过…")`），不再喂回修复烧 token；仅当验证**全部通过**时清零。
+- **调用超时**：单插件 `2s`（`VERIFY_PLUGIN_TIMEOUT_MS`）+ 全部 verify 插件整体 `8s`（`VERIFY_TOTAL_BUDGET_MS`），对齐 toolchain RPC 超时语义；整体预算耗尽时即便插件仍在运行也直接短路判定失败。
+- **插件异常语义**：插件抛异常 / 调用超时 / 返回非对象，按「**验证未通过**」处理并**喂回修复**，但错误文案标注「**插件异常**」，与「产物不合格」区分，避免把插件自身故障误判为产物问题而带偏修复方向。
 
 > 典型用途：产物冒烟（拉起可执行检查窗口存活）、静态断言（产物体积/依赖注入/签名校验）、逻辑探针。插件不得修改产物，仅读取与判定。
 
