@@ -564,6 +564,31 @@ async function rpaAsk(instruction: string): Promise<string | null> {
 }
 
 /** 技能名 → 中文可读名称 */
+/** verify 失败喂回证据（纯函数，便于单测）：产物路径 + 构建类型 + 插件完整返回。
+ *  runVerifyHooks 失败分支用它拼 onBuildFailure 的 detailOverride，让 AI 修复时有据可依
+ *  （不再只有一句"判定不通过"，而是知道具体插件、产物、构建类型与插件返回的判定依据）。 */
+export function verifyEvidenceText(
+  out: string,
+  buildType: string,
+  label: string,
+  r?: { ok?: boolean; error?: { message?: string; code?: string; detail?: string }; result?: unknown },
+): string {
+  let raw = "（无返回）";
+  if (r) {
+    try {
+      raw = JSON.stringify({ ok: r.ok, error: r.error, result: r.result }).slice(0, 2000);
+    } catch {
+      raw = "（插件返回无法序列化）";
+    }
+  }
+  return [
+    `【验证插件判定不通过】${label}`,
+    `产物路径：${out}`,
+    `构建类型：${buildType}`,
+    `插件返回：${raw}`,
+  ].join("\n");
+}
+
 export function skillDisplay(name: string): string {
   switch (name) {
     case "mobile_web":
@@ -3386,8 +3411,9 @@ export const useAgentStore = defineStore("agent", {
             params: { artifactPath: out, buildType: useBuildStore().currentType },
           });
           if (typeof r === "string") {
+            const evidence = verifyEvidenceText(out, useBuildStore().currentType, label);
             useLogStore().push("AGENT", `验证插件 ${label} 调用异常：${r}`, "err");
-            void this.onBuildFailure("failed", `验证插件 ${label} 调用异常：${r}`);
+            void this.onBuildFailure("failed", `${evidence}\n验证错误：${r}`);
             return false;
           }
           // 允许插件在 result 里细化判定（result.ok === false → 验证不通过）
@@ -3395,14 +3421,17 @@ export const useAgentStore = defineStore("agent", {
           const failMsg = r.error?.message ?? body.error ?? body.message;
           if (!r.ok || body.ok === false) {
             const msg = failMsg ?? `${label} 验证未通过`;
+            // 回证据：产物路径 + 构建类型 + 插件完整返回，让 AI 修复有据可依
+            const evidence = verifyEvidenceText(out, useBuildStore().currentType, label, r);
             useLogStore().push("AGENT", `验证插件 ${label} 判定不通过：${msg}`, "err");
-            void this.onBuildFailure("failed", `验证插件 ${label} 判定不通过：${msg}`);
+            void this.onBuildFailure("failed", `${evidence}\n验证错误：${msg}`);
             return false;
           }
           useLogStore().push("AGENT", `验证插件 ${label} 通过。`, "ok");
         } catch (e) {
+          const evidence = verifyEvidenceText(out, useBuildStore().currentType, label);
           useLogStore().push("AGENT", `验证插件 ${label} 执行异常：${errMsg(e)}`, "err");
-          void this.onBuildFailure("failed", `验证插件 ${label} 执行异常：${errMsg(e)}`);
+          void this.onBuildFailure("failed", `${evidence}\n验证错误：${errMsg(e)}`);
           return false;
         }
       }
