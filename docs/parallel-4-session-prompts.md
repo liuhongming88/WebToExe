@@ -6,11 +6,13 @@
 > - 每会话只改自己矩阵列的文件；看到别人文件的问题**只写 comment 不直接改**。
 > - 只 `git add <自己的文件>`、commit 只含本会话文件，不跑 `git add -A`、不 `git push`、不 `git rebase/reset --hard`。
 > - **源码路径约定**：会话 prompt 里的路径相对 `app/` 目录（如 `src/components/code/CodePreview.vue` = `app/src/components/code/CodePreview.vue`）；git 命令里的路径带 `app/` 前缀（git 根 = 项目根）。
-> - **当前真实状态（实测 2026-11-11 11:23，供 C2 校准）**：
->   - `HEAD = 1589074`（模板定稿 commit，未推送）。
->   - **所有前序增量均已提交**：`95d98fc`（Rust 看门狗 30s/200MB + plugin://trace 链路）、`cc7ebcb`（两个 .vue）、`68c31f0`（内置插件源文件落盘）、`7c00a73`（contract 错误码拆分语义 §3.5）。⚠️ `95d98fc` 的 message 是旧文案，**实际代码已拆分**：超时=`PLUGIN_RPC_TIMEOUT`、内存=`PLUGIN_RESOURCE_EXCEEDED`（契约 §3.5，按码区分不得合并）。
->   - **唯一仍脏**：`docs/parallel-4-session-prompts.md`（本模板，M 状态）——C2 只需提交它。
->   - `cargo test --lib` 实测：**372 total / 368 passed / 0 failed / 4 ignored**（6.10s，11:20 基线）。
+> - **BASE 锚点（不变式；模板内不写任何会变的状态——HEAD 值、M 清单、ahead 数一律不写）**：
+>   - 4 个 worktree 钉在 `1589074`；会话开工前以**各自 worktree** 的 `git rev-parse HEAD == 1589074` 为准，
+>     **不看 main HEAD**（main 会因文档提交前进，与 worktree 基线无关）。
+>   - 前序增量已全量落库：`95d98fc`（Rust 看门狗 30s/200MB + plugin://trace 链路）、`cc7ebcb`（两个 .vue）、
+>     `68c31f0`（内置插件源文件）、`7c00a73`（contract 错误码语义）。⚠️ `95d98fc` 的 message 是旧文案，
+>     **实际代码已拆分**：超时=`PLUGIN_RPC_TIMEOUT`、内存=`PLUGIN_RESOURCE_EXCEEDED`（按码区分，不得合并）。
+>   - `cargo test --lib` 实测基线：**372 total / 368 passed / 0 failed / 4 ignored**（会话 3 验收下限 ≥368）。
 
 ---
 
@@ -67,6 +69,8 @@ git worktree add ../wte-task4 -b feat/verify $BASE
 你负责 TraceTimeline 补丁（会话 1/4，独立 worktree 中）。
 只改 app/src/components/trace/TraceTimeline.vue。
 不读也不改 app/src-tauri/ 和 app/src/components/code/CodePreview.vue。
+⚠️ 依赖前置：worktree 全新检出无 node_modules，先 `cd app && npm install` 再动工（不装 vue-tsc 必误报）。
+基线锚点：commit = `1589074`；开工前 `git rev-parse HEAD` 应 == `1589074`，不等就停下回报，勿自行重建。
 
 所有权：独占可写 TraceTimeline.vue；禁止触碰其余一切，尤其 Rust。
 隔离：独立 git worktree；只 commit 本文件，不跑 git add -A，不 reset/checkout 整树。
@@ -82,6 +86,8 @@ git worktree add ../wte-task4 -b feat/verify $BASE
 你负责 CodePreview 补丁（会话 2/4，独立 worktree 中）。
 只改 app/src/components/code/CodePreview.vue（在 code/ 子目录，已实测确认）。
 不读也不改 app/src-tauri/ 和 app/src/components/trace/ 目录。
+⚠️ 依赖前置：worktree 全新检出无 node_modules，先 `cd app && npm install` 再动工（不装 vue-tsc 必误报）。
+基线锚点：commit = `1589074`；开工前 `git rev-parse HEAD` 应 == `1589074`，不等就停下回报，勿自行重建。
 
 必备项（已定稿，勿丢）：大文件>2000 行 → resolveEditorValue 截断前 2000 行 + 只读(readOnly)
 + largeFileOptimizations + maxTokenizationLineLength 20000 + renderValidationDecorations off + wordWrap off；
@@ -103,6 +109,9 @@ git worktree add ../wte-task4 -b feat/verify $BASE
 cwd = worktree 根；Rust 命令在 cd app/src-tauri 下跑。
 只改 app/src-tauri/ 下相关文件（plugin_runtime.rs / commands/plugins.rs / lib.rs 的 emit 调用点）。
 前端契约已冻结，不要把前端文件复制进来或改动；不读不改 app/src/components/**。
+⚠️ 依赖前置：`cd app/src-tauri && cargo build`，首编耗时数分钟属正常（worktree 无 target 缓存）；
+   编译挂先查依赖/基线，不是代码问题。
+基线锚点：commit = `1589074`；开工前 `git rev-parse HEAD` 应 == `1589074`，不等就停下回报。
 
 所有权：独占可写 app/src-tauri/ 相关文件；禁止触碰 app/src/components/**。
 隔离：独立 git worktree；只 commit 本会话文件，不跑 git add -A。
@@ -124,6 +133,8 @@ payload（契约冻结版，勿改）：
 你负责验收准备（会话 4/4，非功能任务，独立 worktree 中）。
 只写 docs/ 下的验收清单 + 假事件脚本（手动 emit plugin://trace 的命令/Rust 片段）+ 回滚方案。
 不修改任何 .vue 或 .rs 源文件；docs/parallel-4-session-prompts.md 只作分发参考，你不负责它。
+⚠️ 依赖前置：无需（只写 docs/ 文档，不编译不测试）。
+基线锚点：commit = `1589074`；开工前 `git rev-parse HEAD` 应 == `1589074`，不等就停下回报。
 
 所有权：独占可写 docs/ 下新建的清单/脚本；禁止触碰所有源码文件。
 隔离：独立 git worktree；只 commit 本会话文件，不跑 git add -A。
