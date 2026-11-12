@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Header from "./Header.vue";
 import TabBar from "../TabBar.vue";
@@ -216,7 +216,24 @@ const VOICE_RE = /^语音(?:输入)?[。！!]?$/;
 /** 编译指令：纯文字「编译 / 构建 / 打包」直接本地编译（不走 AI） */
 const BUILD_RE = /^(?:编译|构建|打包)(?:代码|程序|项目)?[。！!]?$/;
 
+/** 控制台展开时的高度：两面板都收起时只按控制台是否展开决定（折叠=0，整块让给网页） */
+const brainZoneStyle = computed(() => {
+  const h =
+    layout.brainPanelMode === 0 ? (layout.consoleOpen ? 60 : 0) : layout.brainPanelHeight;
+  return { height: `${h}px` };
+});
+
 async function handleBrainSend() {
+  await sendBrainCommand();
+  // 发送完把焦点交回输入框（可连续下指令），并重置 5 秒休眠计时
+  if (layout.consoleOpen) {
+    await nextTick();
+    consoleInput.value?.focus();
+    armConsoleIdle();
+  }
+}
+
+async function sendBrainCommand() {
   const text = brainInput.value.trim();
   if (!text) return;
 
@@ -271,6 +288,77 @@ async function handleBrainSend() {
   }
   await taskStore.startOrchestrator(text, rootPath);
 }
+
+// ============ 悬浮控制台气泡：5 秒空闲自动休眠 + 失焦 1 秒收起 ============
+const consoleInput = ref<HTMLInputElement | null>(null);
+const consoleBox = ref<HTMLElement | null>(null);
+/** 5 秒无操作自动收回（有文字时绝不自动收回，直到发送或手动清空） */
+const CONSOLE_IDLE_MS = 5000;
+/** 失焦后宽限期：1 秒内点回来就不收 */
+const CONSOLE_BLUR_MS = 1000;
+let consoleIdleTimer: number | null = null;
+let consoleBlurTimer: number | null = null;
+
+/** 有未发送文字 → 锁死，任何自动收回都不允许 */
+function consoleLocked(): boolean {
+  return brainInput.value.trim().length > 0;
+}
+function clearConsoleTimers() {
+  if (consoleIdleTimer !== null) {
+    window.clearTimeout(consoleIdleTimer);
+    consoleIdleTimer = null;
+  }
+  if (consoleBlurTimer !== null) {
+    window.clearTimeout(consoleBlurTimer);
+    consoleBlurTimer = null;
+  }
+}
+/** 重新开始「5 秒空闲」倒计时：键盘输入、点击气泡内任意处都会续命 */
+function armConsoleIdle() {
+  clearConsoleTimers();
+  if (!layout.consoleOpen) return;
+  consoleIdleTimer = window.setTimeout(() => {
+    consoleIdleTimer = null;
+    if (!consoleLocked()) layout.setConsoleOpen(false);
+  }, CONSOLE_IDLE_MS);
+}
+/** 气泡内的任何键盘 / 指针活动都算「用户还在用」 */
+function touchConsole() {
+  armConsoleIdle();
+  if (consoleBlurTimer !== null) {
+    window.clearTimeout(consoleBlurTimer);
+    consoleBlurTimer = null;
+  }
+}
+function onConsoleFocus() {
+  clearConsoleTimers();
+  armConsoleIdle();
+}
+/** 失焦：1 秒内没点回来（也没重新聚焦）才收起；框里有字则始终保留 */
+function onConsoleBlur() {
+  if (consoleBlurTimer !== null) window.clearTimeout(consoleBlurTimer);
+  consoleBlurTimer = window.setTimeout(() => {
+    consoleBlurTimer = null;
+    if (!layout.consoleOpen || consoleLocked()) return;
+    // 焦点仍在气泡内（比如点了 🤖 / 🎤 / 发送键）不算离开
+    const active = document.activeElement as HTMLElement | null;
+    if (active && consoleBox.value?.contains(active)) return;
+    layout.setConsoleOpen(false);
+  }, CONSOLE_BLUR_MS);
+}
+
+// 展开 → 自动聚焦并开始倒计时；收起 → 清计时器
+watch(
+  () => layout.consoleOpen,
+  async (open) => {
+    clearConsoleTimers();
+    if (!open) return;
+    await nextTick();
+    consoleInput.value?.focus();
+    armConsoleIdle();
+  },
+);
+onBeforeUnmount(() => clearConsoleTimers());
 
 // ================= 麦克风语音输入（Web Speech API） =================
 // Tauri WebView2 支持 SpeechRecognition；TS lib.dom 未内置，这里做最小声明。
@@ -638,8 +726,9 @@ onMounted(() => {
                 'brain-collapsed': layout.brainPanelMode === 0,
                 'only-trace': layout.brainPanelMode === 1,
                 'only-log': layout.brainPanelMode === 2,
+                'brain-hidden': layout.brainPanelMode === 0 && !layout.consoleOpen,
               }"
-              :style="{ height: (layout.brainPanelMode === 0 ? 62 : layout.brainPanelHeight) + 'px' }"
+              :style="brainZoneStyle"
             >
               <!-- 上边缘拖动条：按住上下拉伸面板高度（向上变大，向下变小）；双击恢复默认 -->
               <div
@@ -653,9 +742,16 @@ onMounted(() => {
               <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
               <TraceTimeline v-show="layout.brainPanelMode === 1 || layout.brainPanelMode === 3" />
               <AgentLog v-show="layout.brainPanelMode === 2 || layout.brainPanelMode === 3" />
-              <!-- 🖥️ 主脑指令控制台：专业模式底部的单行终端栏（需求 / 吞噬 / 语音 / 编译）
-                   整条做成与输入框同高、两端全圆的胶囊：❯ 提示符 + 方形功能图标 + 输入框 + 方形路由徽标 + 圆形发送键 -->
-              <div class="brain-console" :class="{ scavenge: scavengeMode }">
+              <!-- 🖥️ 主脑指令控制台：折叠态完全隐藏（底部让给网页），点控制坞圆形终端图标才以气泡形式弹开 -->
+              <Transition name="bc-pop">
+                <div
+                  v-if="layout.consoleOpen"
+                  ref="consoleBox"
+                  class="brain-console"
+                  :class="{ scavenge: scavengeMode }"
+                  @pointerdown="touchConsole"
+                  @keydown="touchConsole"
+                >
                 <span class="bc-prompt" aria-hidden="true">❯</span>
                 <button
                   class="bc-btn"
@@ -680,6 +776,7 @@ onMounted(() => {
                   🎤
                 </button>
                 <input
+                  ref="consoleInput"
                   v-model="brainInput"
                   class="bc-input"
                   :placeholder="scavengeMode ? '输入软件名' : '请输入指令'"
@@ -690,6 +787,8 @@ onMounted(() => {
                   "
                   @keyup.enter="handleBrainSend"
                   @keydown.esc="scavengeMode = false"
+                  @focus="onConsoleFocus"
+                  @blur="onConsoleBlur"
                 />
                 <!-- 路由徽标：方形图标显示这行指令的去向，悬停给出引导说明 -->
                 <span class="bc-route" :title="routeTip" :aria-label="consoleHint">{{ routeIcon }}</span>
@@ -698,7 +797,8 @@ onMounted(() => {
                     <path d="M4 11.6 20.4 4.2 13.7 20l-2.3-6.1L4 11.6z" />
                   </svg>
                 </button>
-              </div>
+                </div>
+              </Transition>
             </div>
           </section>
         </div>
@@ -934,7 +1034,8 @@ onMounted(() => {
   overflow: hidden;
   position: relative;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  /* 控制台气泡弹出 / 收起时高度平滑过渡（拖动时由 .brain-resizing 关掉） */
+  transition: box-shadow 0.15s ease, border-color 0.15s ease, height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 :global(:root[data-theme="light"]) .brain-zone { background: rgba(250, 251, 253, 0.96); }
 /* 上边缘拖动条：极细亮蓝握把，悬停/拖动时点亮并加高命中区 */
@@ -954,9 +1055,18 @@ onMounted(() => {
   background: #4d8dff;
   box-shadow: 0 0 10px rgba(77, 141, 255, 0.9);
 }
-.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.5); }
-/* 两个面板都收起时只剩需求输入栏：高度自动压在 56px，拖动条隐藏（没内容可拉高） */
+.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.5); transition: none; }
+/* 两个面板都收起时只剩需求输入栏：高度自动压在 60px，拖动条隐藏（没内容可拉高） */
 .brain-zone.brain-collapsed .brain-resize { display: none; }
+/* 只剩控制台气泡：去掉顶部拖动条留白，气泡在条内垂直居中；
+   同时把面板底色/描边/投影去掉，让气泡真正「浮」在网页边上而不是坐在一条横条里 */
+.brain-zone.brain-collapsed {
+  justify-content: center; padding-top: 0;
+  background: transparent; border-color: transparent;
+  box-shadow: none; backdrop-filter: none; overflow: visible;
+}
+/* 折叠态（控制台也收起）：整块隐藏，底部空间全部还给网页，连边框都不留 */
+.brain-zone.brain-hidden { display: none; }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
   flex: 1; max-height: none; border-bottom: none; min-height: 0;
@@ -971,14 +1081,29 @@ onMounted(() => {
 .brain-console {
   flex-shrink: 0;
   display: flex; align-items: center; gap: 4px;
+  /* 悬浮气泡形态：与输入框同高、两端全圆，宽度收窄居中对齐，浮在底部而不是通栏色带 */
+  width: min(100% - 20px, 720px);
   height: 40px; box-sizing: border-box;
-  margin: 4px 10px 8px;
+  margin: 0 auto;
   padding: 0 5px 0 11px;
-  border: 1px solid rgba(77, 141, 255, 0.24);
+  border: 1px solid rgba(77, 141, 255, 0.28);
   border-radius: 999px;
   background: #080a0f; /* 比思考轨迹/日志再深一档，明确「这是平台自己的控制台」 */
   font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(77, 141, 255, 0.06);
+  transform-origin: bottom center;
   transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+/* 气泡开合动画：0.8 → 1.0 放大 + 透明度 0 → 1（收起反向，且不吃鼠标事件） */
+.bc-pop-enter-active,
+.bc-pop-leave-active {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+}
+.bc-pop-enter-from,
+.bc-pop-leave-to {
+  transform: scale(0.8) translateY(10px);
+  opacity: 0;
+  pointer-events: none;
 }
 /* 聚焦：整条胶囊亮一圈，提示「你可以在这儿下指令」 */
 .brain-console:focus-within {

@@ -523,6 +523,26 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 指令控制台开关：控制坞最右端的圆形终端图标。折叠态带呼吸光提示「主脑随时待命」，
+         点一下在底部弹出悬浮指令气泡，再点收起（也支持 5 秒空闲 / 失焦自动休眠） -->
+    <button
+      class="dk-btn console-btn"
+      :class="{ on: layout.consoleOpen }"
+      :aria-expanded="layout.consoleOpen"
+      :title="
+        layout.consoleOpen
+          ? '收起指令控制台（5 秒无输入或点外面会自动收回）'
+          : '打开指令控制台：在这儿给主脑下指令（需求 / 语音 / 吞噬 / 编译）'
+      "
+      @click="layout.toggleConsole()"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="4.5" width="19" height="15" rx="3.5" />
+        <path d="M6.6 9.6 9.6 12l-3 2.4" />
+        <path d="M12.6 14.9h4.6" />
+      </svg>
+    </button>
+
     <!-- 语音实时转写浮标 -->
     <div v-if="listening" class="voice-live">
       <span class="vl-dot"></span>
@@ -630,6 +650,22 @@ onUnmounted(() => {
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .dk-btn.open { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
 .dk-btn.expand.on { background: rgba(110, 168, 254, 0.18); }
+/* 指令控制台开关：折叠态常亮「呼吸光」（边框 + 光晕脉动），提示主脑在这里待命 */
+.dk-btn.console-btn:not(.on) {
+  border-color: rgba(77, 141, 255, 0.45);
+  animation: console-breathe 2.8s ease-in-out infinite;
+}
+@keyframes console-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(77, 141, 255, 0); border-color: rgba(77, 141, 255, 0.4); }
+  50% { box-shadow: 0 0 12px 2px rgba(77, 141, 255, 0.5); border-color: rgba(120, 175, 255, 0.95); }
+}
+/* 展开态：实线蓝环 + 淡蓝底，一眼看出气泡是它在管 */
+.dk-btn.console-btn.on {
+  border-style: solid;
+  border-color: var(--accent);
+  background: rgba(110, 168, 254, 0.22);
+  box-shadow: 0 0 12px rgba(77, 141, 255, 0.45);
+}
 /* 呼吸灯：悬停时边框与光晕亮度缓慢脉动，如呼吸 */
 @keyframes wte-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }

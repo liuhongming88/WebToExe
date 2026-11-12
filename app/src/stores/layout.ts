@@ -53,6 +53,12 @@ export const useLayoutStore = defineStore("layout", {
       brainPanelMode: 0 as number,
       /** 主脑面板高度（px）：鼠标按住面板上边缘上下拖动调整，持久化记忆；默认窗口高 30% */
       brainPanelHeight: readNum(LS_BRAIN_H, defaultBrainHeight(), BRAIN_MIN_H, BRAIN_MAX_H),
+      /**
+       * 指令控制台（底部终端输入条）是否展开。
+       * 默认折叠 = 底部整条让给网页，只在控制坞末端留一个圆形终端图标；点击才弹出气泡。
+       * 不持久化：每次启动回到折叠态（折叠态才是「省屏幕」的默认形态）。
+       */
+      consoleOpen: false,
     };
   },
   actions: {
@@ -68,6 +74,13 @@ export const useLayoutStore = defineStore("layout", {
     /** 主脑面板展开 4 态循环：都隐藏 → 思考轨迹 → 任务文本框 → 同时 → 都隐藏 */
     cycleBrainPanel() {
       this.brainPanelMode = (this.brainPanelMode + 1) % 4;
+    },
+    /** 控制台气泡开合（圆形终端图标点击 / 自动休眠收回都走这里） */
+    setConsoleOpen(open: boolean) {
+      this.consoleOpen = open;
+    },
+    toggleConsole() {
+      this.consoleOpen = !this.consoleOpen;
     },
     /** 设置主脑面板高度（拖动时连续调用，内部做上下限裁剪） */
     setBrainPanelHeight(h: number) {
