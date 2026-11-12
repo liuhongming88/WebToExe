@@ -3548,7 +3548,106 @@
       }
       status("ready", siteName() + " 网页桥接已就绪");
       watchLogin();
+      watchPageModal();
     }, BASELINE_MS);
+
+    // ---------- 网页弹窗探测：任何大覆盖弹窗出现 → 通知宿主隐藏 HTML 悬浮岛 ----------
+    let modalOpen = false;
+    let modalCheckTimer = null;
+    /** 候选元素是否算「大弹窗」：可见 + fixed/absolute + 覆盖视口 ≥15% + 不包含聊天输入框 */
+    function modalCandidate(el) {
+      if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
+      let cs;
+      try { cs = window.getComputedStyle(el); } catch (e) { return false; }
+      if (!cs || cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+      const pos = cs.position;
+      if (pos !== "fixed" && pos !== "absolute") return false;
+      const zi = parseInt(cs.zIndex, 10);
+      if (!isNaN(zi) && zi < 0) return false; // 负 z 的多是装饰背景层
+      const r = el.getBoundingClientRect();
+      if (r.width < 220 || r.height < 160) return false;
+      const ix = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      const iy = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+      if (ix * iy < window.innerWidth * window.innerHeight * 0.15) return false;
+      // 关键排除：聊天输入框所在的「应用骨架」不算弹窗（网页主容器常是 fixed 全屏）
+      const input = findInput();
+      if (input && (el.contains(input) || input.contains(el))) return false;
+      return true;
+    }
+    function detectPageModal() {
+      // 策略一：常见弹窗类名 / role 特征（覆盖绝大多数框架的 Modal/Dialog/Drawer）
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(
+          '[role="dialog"], [aria-modal="true"],' +
+          'div[class*="modal"], div[class*="Modal"], div[class*="dialog"], div[class*="Dialog"],' +
+          'div[class*="overlay"], div[class*="Overlay"], div[class*="mask"], div[class*="Mask"],' +
+          'div[class*="popup"], div[class*="Popup"], div[class*="drawer"], div[class*="Drawer"],' +
+          'div[class*="sheet"], div[class*="Sheet"]'
+        );
+      } catch (e) { /* ignore */ }
+      for (let i = 0; i < nodes.length; i++) {
+        if (modalCandidate(nodes[i])) return true;
+      }
+      // 策略二：类名对不上的自研弹窗（如 DeepSeek 登录框）——取视口中心栈里的
+      // fixed/absolute 高 z 大覆盖层（遮罩和对话框 z 一般 ≥100，装饰层 ≤0 被过滤）
+      let stacks;
+      try {
+        stacks = [
+          [window.innerWidth / 2, window.innerHeight / 2],
+          [window.innerWidth / 2, window.innerHeight / 3],
+          [window.innerWidth / 2, (window.innerHeight * 2) / 3],
+        ];
+      } catch (e) { return false; }
+      for (let p = 0; p < stacks.length; p++) {
+        let els = [];
+        try { els = document.elementsFromPoint(stacks[p][0], stacks[p][1]); } catch (e) { continue; }
+        for (let i = 0; i < Math.min(els.length, 12); i++) {
+          const el = els[i];
+          if (!el || el.nodeType !== 1) continue;
+          let cs;
+          try { cs = window.getComputedStyle(el); } catch (e) { continue; }
+          if (!cs) continue;
+          const zi = parseInt(cs.zIndex, 10);
+          if (isNaN(zi) || zi < 50) continue; // 中心栈策略只认高 z 层
+          const r = el.getBoundingClientRect();
+          if (r.width < 220 || r.height < 160) continue;
+          const cov = Math.min(r.width, window.innerWidth) * Math.min(r.height, window.innerHeight);
+          if (cov < window.innerWidth * window.innerHeight * 0.3) continue;
+          const input2 = findInput();
+          if (input2 && el.contains(input2)) continue;
+          return true;
+        }
+      }
+      return false;
+    }
+    function checkPageModal() {
+      let open = false;
+      try { open = detectPageModal(); } catch (e) { return; }
+      if (open === modalOpen) return;
+      modalOpen = open;
+      emit("web-ai-modal", { open: open, ts: Date.now() });
+      status(open ? "page-modal-open" : "page-modal-close", open ? "检测到网页弹窗，悬浮岛已临时隐藏" : "网页弹窗已关闭，悬浮岛恢复显示");
+    }
+    function watchPageModal() {
+      checkPageModal();
+      // DOM 变化防抖 300ms 后复查（弹窗插入/移除都会触发）
+      let mo = null;
+      try {
+        mo = new MutationObserver(function () {
+          if (modalCheckTimer) clearTimeout(modalCheckTimer);
+          modalCheckTimer = setTimeout(checkPageModal, 300);
+        });
+        mo.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+      } catch (e) { /* ignore */ }
+      // 兜底轮询：MutationObserver 漏报（纯 style 内联变化等）也能在 1.5s 内跟上
+      const poll = setInterval(checkPageModal, 1500);
+      onCleanup(function () {
+        if (mo) mo.disconnect();
+        clearInterval(poll);
+        if (modalCheckTimer) clearTimeout(modalCheckTimer);
+      });
+    }
 
     // ---------- 登录态检测 ----------
     let loginState = null; // null=未知 true=已登录 false=需要登录

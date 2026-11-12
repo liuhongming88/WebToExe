@@ -16,6 +16,7 @@ function reload() {
 
 onMounted(async () => {
   webchat.bindHost(host.value);
+  void webchat.bindModalWatch(); // 网页弹窗探测：弹窗开→悬浮岛自动隐藏，关→自动恢复
   await webchat.ensureSites();
   await webchat.attach();
 });
@@ -45,8 +46,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 底部停靠栏：与中栏同宽、紧贴网页下边框，属于 HTML 文档流，不会被原生 HWND 盖住 -->
-    <FloatingDock />
+    <!-- 底部停靠栏：与中栏同宽、紧贴网页下边框，属于 HTML 文档流，不会被原生 HWND 盖住。
+         网页自身弹窗（登录框/对话框/遮罩）打开时自动隐藏，弹窗关闭自动恢复 -->
+    <FloatingDock v-show="!webchat.pageModalOpen" />
   </div>
 </template>
 

@@ -7,7 +7,7 @@
 // 所以弹窗打开时需显式隐藏子 Webview（挂断后页面状态保留）。
 import { defineStore } from "pinia";
 import { api, errMsg, type WebSiteInfo } from "../api/invoke";
-import { onWebAiBrainReply, onWebAiDom } from "../api/events";
+import { onWebAiBrainReply, onWebAiDom, onWebAiModal } from "../api/events";
 import { useLogStore } from "./log";
 import { useThemeStore } from "./theme";
 import { useKidmodeStore } from "./kidmode";
@@ -18,6 +18,8 @@ export type WebThemeMode = "dark" | "light" | "kid";
 
 /** 右栏容器（由 RightPanel 挂载时注册） */
 let host: HTMLElement | null = null;
+/** 网页弹窗探测事件的反注册（bindModalWatch 幂等，全局只挂一次） */
+let modalUnlisten: (() => void) | null = null;
 let observer: ResizeObserver | null = null;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
 let windowResizeHandler: (() => void) | null = null;
@@ -108,6 +110,11 @@ export const useWebchatStore = defineStore("webchat", {
     overlay: false,
     /** 是否有 Toast 气泡正在显示（原生 Webview 图层永远盖住 HTML，气泡置顶期间临时隐藏网页） */
     toastOverlay: false,
+    /**
+     * 网页自身弹窗是否打开（登录框 / 对话框 / 全屏遮罩等，由桥接探测回传）。
+     * 打开时中栏的悬浮岛控制坞自动隐藏（避免和网页弹窗叠在一起），关闭后自动恢复。
+     */
+    pageModalOpen: false,
     /** 右栏是否被用户手动折叠（折叠时隐藏 Webview 但不 unmount，节省后台开销） */
     collapsed: false,
     /**
@@ -500,6 +507,21 @@ export const useWebchatStore = defineStore("webchat", {
       if (this.toastOverlay === open) return;
       this.toastOverlay = open;
       await this.applyVisibility();
+    },
+
+    /**
+     * 网页自身弹窗开/关（桥接 web-ai-modal 事件回传）：
+     * 只切换 pageModalOpen，中栏悬浮岛据此 v-show 自动隐藏/恢复，不碰网页可见性。
+     */
+    setPageModal(open: boolean) {
+      if (this.pageModalOpen === open) return;
+      this.pageModalOpen = open;
+    },
+
+    /** 订阅网页弹窗探测事件（幂等，RightPanel 挂载时调用） */
+    async bindModalWatch() {
+      if (modalUnlisten) return;
+      modalUnlisten = await onWebAiModal((p) => this.setPageModal(!!p.open));
     },
 
     /** 切换右栏折叠：折叠时隐藏 Webview 但保留挂载（后台静默运行） */

@@ -156,6 +156,14 @@ export function onWebAiUserPrompt(cb: (p: WebAiUserPrompt) => void): Promise<() 
 export function onWebAiRealPaste(cb: (p: WebAiRealPaste) => void): Promise<() => void> {
   return listen<WebAiRealPaste>("web-ai-realpaste", (e) => cb(e.payload));
 }
+/** 网页弹窗探测：页面内出现/关闭大覆盖弹窗（登录框、对话框、遮罩层等）时通知宿主 */
+export interface WebAiModal {
+  open: boolean;
+  ts?: number;
+}
+export function onWebAiModal(cb: (p: WebAiModal) => void): Promise<() => void> {
+  return listen<WebAiModal>("web-ai-modal", (e) => cb(e.payload));
+}
 /** 桥接请求：注入完成后立刻用 OS 级真实回车发送（不依赖网页自身的发送回调） */
 export interface WebAiRealEnter {
   seq?: number;
