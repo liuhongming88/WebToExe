@@ -19,7 +19,6 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
-import ModeSwitch from "../common/ModeSwitch.vue";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -106,6 +105,11 @@ function applyColor(color: string) {
   kid.setThemeColor(color);
   playMagicSfx();
   triggerFlash(color);
+}
+
+/** 🛠 一键切回专业模式（右上角按钮，替代原来的三态切换胶囊） */
+function exitToPro() {
+  void kid.set(false);
 }
 
 // —— 💬 语音（Web Speech API，Tauri/WebView2 原生支持）——
@@ -305,13 +309,6 @@ const TEMPLATES = [
       "电脑提示「大了」或「小了」，猜对了弹出彩纸祝贺弹窗并显示猜了几次。要马卡龙果冻风、大按钮、大字体。",
   },
   {
-    icon: "🐹",
-    title: "打地鼠",
-    prompt:
-      "做一个打地鼠小游戏：3×3 共 9 个洞，地鼠随机从洞里弹出来，" +
-      "鼠标点击打中得 1 分并播放清脆音效，30 秒倒计时结束后显示总分和重新开始按钮。草地和地洞用 CSS 绘制，不要图片素材。",
-  },
-  {
     icon: "🐍",
     title: "贪吃蛇",
     prompt:
@@ -324,6 +321,13 @@ const TEMPLATES = [
     prompt:
       "做一个算数大挑战游戏：随机出 10 道 100 以内的加减法题，" +
       "我点数字按钮写答案，答对加 10 分并播放欢呼音效，最后显示总分和一句夸奖我的话。界面要彩色果冻风、大字体。",
+  },
+  {
+    icon: "🐹",
+    title: "打地鼠",
+    prompt:
+      "做一个打地鼠小游戏：3×3 共 9 个洞，地鼠随机从洞里弹出来，" +
+      "鼠标点击打中得 1 分并播放清脆音效，30 秒倒计时结束后显示总分和重新开始按钮。草地和地洞用 CSS 绘制，不要图片素材。",
   },
 ];
 
@@ -496,39 +500,49 @@ function fmtSize(bytes: number): string {
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
 
     <div class="hero">
-      <!-- 🎨 右上角：魔法换色调色盘 -->
-      <div class="palette-wrap">
+      <!-- 🛠 右上角：一键切回专业模式 + 魔法换色调色盘 -->
+      <div class="top-actions">
         <button
-          class="palette-toggle"
-          :class="{ open: paletteOpen }"
-          title="🎨 魔法换色"
-          aria-label="魔法换色"
-          @click.stop="paletteOpen = !paletteOpen"
+          class="pro-exit"
+          title="点击切回专业工作台"
+          aria-label="切回专业模式"
+          @click="exitToPro"
         >
-          🎨
+          🛠 专业模式
         </button>
-        <div v-if="paletteOpen" class="palette-panel" @click.stop>
+        <div class="palette-wrap">
           <button
-            v-for="p in palette"
-            :key="p.color"
-            class="swatch"
-            :title="p.name"
-            :style="{ background: p.color, color: contrastText(p.color) }"
-            @click="applyColor(p.color)"
+            class="palette-toggle"
+            :class="{ open: paletteOpen }"
+            title="🎨 魔法换色"
+            aria-label="魔法换色"
+            @click.stop="paletteOpen = !paletteOpen"
           >
-            <span class="swatch-dot" :style="{ background: p.color }"></span>
-            <span class="swatch-name">{{ p.name }}</span>
+            🎨
           </button>
-          <!-- 家长专属：任意颜色 -->
-          <label class="swatch custom" title="选任意颜色">
-            <input
-              type="color"
-              :value="themeColor"
-              @input="applyColor(($event.target as HTMLInputElement).value)"
-            />
-            <span class="swatch-dot rainbow"></span>
-            <span class="swatch-name">任意色</span>
-          </label>
+          <div v-if="paletteOpen" class="palette-panel" @click.stop>
+            <button
+              v-for="p in palette"
+              :key="p.color"
+              class="swatch"
+              :title="p.name"
+              :style="{ background: p.color, color: contrastText(p.color) }"
+              @click="applyColor(p.color)"
+            >
+              <span class="swatch-dot" :style="{ background: p.color }"></span>
+              <span class="swatch-name">{{ p.name }}</span>
+            </button>
+            <!-- 家长专属：任意颜色 -->
+            <label class="swatch custom" title="选任意颜色">
+              <input
+                type="color"
+                :value="themeColor"
+                @input="applyColor(($event.target as HTMLInputElement).value)"
+              />
+              <span class="swatch-dot rainbow"></span>
+              <span class="swatch-name">任意色</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -571,12 +585,7 @@ function fmtSize(bytes: number): string {
         >
           {{ trialBusy ? "⏳ 生成中…" : "🎁 体验点我" }}
         </button>
-        <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者 -->
-        <div class="kid-seg-wrap">
-          <ModeSwitch tone="light" />
-        </div>
       </div>
-
       <p v-if="showTrial" class="trial-hint">
         🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录网页版即可免费无限次！
       </p>
@@ -603,6 +612,16 @@ function fmtSize(bytes: number): string {
           <span class="t-icon">{{ t.icon }}</span>
           <span class="t-title">{{ t.title }}</span>
         </button>
+        <!-- ➕ 我的模板：新建自定义模板入口（与打地鼠同一行） -->
+        <button
+          class="tpl-card tpl-add"
+          :disabled="busy || repairing"
+          title="保存一个常用游戏模板，下次一键调用"
+          @click="addTplOpen = true"
+        >
+          <span class="t-icon">➕</span>
+          <span class="t-title">我的模板</span>
+        </button>
         <!-- 🧩 自定义模板：孩子/家长自建，渲染在预设卡后面，支持删除 -->
         <button
           v-for="t in customTemplates"
@@ -622,16 +641,6 @@ function fmtSize(bytes: number): string {
           >
             ×
           </span>
-        </button>
-        <!-- ➕ 我的模板：新建自定义模板入口 -->
-        <button
-          class="tpl-card tpl-add"
-          :disabled="busy || repairing"
-          title="保存一个常用游戏模板，下次一键调用"
-          @click="addTplOpen = true"
-        >
-          <span class="t-icon">➕</span>
-          <span class="t-title">我的模板</span>
         </button>
       </div>
     </div>
@@ -720,8 +729,6 @@ function fmtSize(bytes: number): string {
 
 /* 按钮均分整行宽度，和输入框对齐撑满窗口 */
 .big-actions { display: flex; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
-/* 模式切换：作为工具栏里的小胶囊，不抢孩子的主要操作按钮 */
-.kid-seg-wrap { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }
 .big-btn {
   flex: 1 1 0; min-width: 140px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -770,18 +777,21 @@ function fmtSize(bytes: number): string {
 
 .sec-title { font-size: 16px; font-weight: 700; color: #8a6d9d; margin: 0 0 10px; }
 .templates { width: 100%; margin: 18px auto 0; }
-.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+/* 打地鼠（第 4 张）强制换到第二行：猜数字/贪吃蛇/算数大挑战占第一行，
+   第二行：打地鼠、我的模板、自定义模板… */
+.tpl-card:nth-child(4) { grid-column: 1; grid-row: 2; }
 .tpl-card {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 18px 10px; border-radius: 20px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 12px 8px; border-radius: 16px; cursor: pointer;
   border: 3px solid var(--kid-primary-light); background: #ffffff;
   box-shadow: 0 3px 10px var(--kid-primary-light);
   transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
 .tpl-card:hover:not(:disabled) { transform: translateY(-3px); border-color: var(--kid-primary); }
 .tpl-card:disabled { opacity: 0.55; cursor: not-allowed; }
-.t-icon { font-size: 34px; }
-.t-title { font-size: 15px; font-weight: 700; color: #5a4a6a; }
+.t-icon { font-size: 26px; line-height: 1.2; }
+.t-title { font-size: 13.5px; font-weight: 700; color: #5a4a6a; }
 
 /* —— 🧩 自定义模板卡片 —— */
 .tpl-card.custom { position: relative; }
@@ -888,8 +898,21 @@ function fmtSize(bytes: number): string {
 .play-btn:hover:not(:disabled) { transform: scale(1.08); }
 .play-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
-/* —— 🎨 魔法换色：右上角调色盘 —— */
-.palette-wrap { position: absolute; right: 0; top: 0; z-index: 5; }
+/* —— 右上角操作区：切回专业模式 + 魔法换色 —— */
+.top-actions { position: absolute; right: 0; top: 0; z-index: 5; display: flex; align-items: flex-start; gap: 10px; }
+.pro-exit {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 46px; padding: 0 18px; border-radius: 999px; cursor: pointer;
+  font-size: 15px; font-weight: 800; line-height: 1;
+  color: var(--kid-on-primary); background: #ffffff;
+  border: 2px solid var(--kid-primary-light);
+  box-shadow: 0 4px 14px var(--kid-primary-light);
+  transition: transform 0.15s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+.pro-exit:hover { transform: scale(1.06); border-color: var(--kid-primary); }
+.pro-exit:active { transform: scale(0.96); }
+
+.palette-wrap { position: relative; }
 .palette-toggle {
   width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.08);
   background: var(--kid-primary); color: var(--kid-on-primary);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 模式切换 / 抓取节奏 / 自动编译 / 更多。
+// 停靠在对话面板底部的横向控制坞：语音 / 截屏 / 模式切换 / 自动编译 / 更多。
 // 它是中栏 HTML 文档流里的一行（不是悬浮窗），与面板同宽、紧贴原生网页下边框，
 // 因此永远不会被 HWND 盖住；停靠栏常驻可见，不再自动淡出。
 // 注意：任何下拉/弹窗展开时都要临时隐藏原生网页，否则会被 HWND 盖住。
@@ -17,7 +17,7 @@ import { useMacrosStore, type MacroShortcut } from "../../stores/macros";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useSkillsStore } from "../../stores/skills";
 import { useToastStore } from "../../stores/toast";
-import { useWebchatStore, type SpeedMode } from "../../stores/webchat";
+import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
 import { useThemeStore } from "../../stores/theme";
 import FeatureGuide from "../common/FeatureGuide.vue";
@@ -54,21 +54,6 @@ function toggleTheme() {
   moreOpen.value = false;
   theme.toggle();
   toast.push(theme.isDark ? "已切换到深色主题" : "已切换到浅色主题");
-}
-
-// —— 抓取节奏（拟人化延时）——
-const SPEED_META: Record<SpeedMode, { label: string; tip: string }> = {
-  fast: { label: "极速", tip: "不加延时，抓取判定最快" },
-  normal: { label: "正常", tip: "模拟人类节奏，注入后停顿再判定" },
-  slow: { label: "慢速演示", tip: "每步约 2 秒，适合录视频看清全过程" },
-};
-const SPEED_KEYS: SpeedMode[] = ["fast", "normal", "slow"];
-const speedOpen = ref(false);
-async function chooseSpeed(mode: SpeedMode) {
-  speedOpen.value = false;
-  if (webchat.speedMode === mode) return;
-  await webchat.setSpeedMode(mode);
-  log.push("SYS", `抓取节奏已切换：${SPEED_META[mode].label}`, "ok");
 }
 
 // —— 自动编译（托管）——
@@ -319,7 +304,6 @@ async function runMacro(m: MacroShortcut) {
 // 现改为始终展开（不改变高度，不影响网页区域尺寸）。
 const menuOpen = computed(
   () =>
-    speedOpen.value ||
     skillOpen.value ||
     moreOpen.value ||
     listening.value ||
@@ -336,7 +320,6 @@ watch(menuOpen, (open) => {
 });
 
 function onDocClick() {
-  speedOpen.value = false;
   skillOpen.value = false;
   moreOpen.value = false;
 }
@@ -397,27 +380,6 @@ onUnmounted(() => {
       </svg>
     </button>
     <span class="dk-sep"></span>
-    <!-- 抓取节奏 -->
-    <div class="dk-wrap">
-      <button class="dk-btn" :class="{ open: speedOpen }" :title="`抓取节奏：${SPEED_META[webchat.speedMode].label}`" @click="speedOpen = !speedOpen">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M13 3L5 13h6l-1 8 8-10h-6z" />
-        </svg>
-      </button>
-      <div v-if="speedOpen" class="dk-pop">
-        <div class="dk-pop-head">抓取节奏</div>
-        <button
-          v-for="k in SPEED_KEYS"
-          :key="k"
-          class="dk-pop-item"
-          :class="{ active: webchat.speedMode === k }"
-          :title="SPEED_META[k].tip"
-          @click="chooseSpeed(k)"
-        >
-          {{ webchat.speedMode === k ? "✓ " : "" }}{{ SPEED_META[k].label }}
-        </button>
-      </div>
-    </div>
     <!-- 自动编译 -->
     <button
       class="dk-btn auto"

@@ -7,7 +7,6 @@ import { useToolchainStore } from "../stores/toolchain";
 import { useSkillsStore } from "../stores/skills";
 import { useRequirementStore } from "../stores/requirement";
 import { useEnvsStore } from "../stores/envs";
-import { useWebchatStore } from "../stores/webchat";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
 import { useToastStore } from "../stores/toast";
@@ -25,7 +24,6 @@ const toolchain = useToolchainStore();
 const skills = useSkillsStore();
 const requirement = useRequirementStore();
 const envs = useEnvsStore();
-const webchat = useWebchatStore();
 const layout = useLayoutStore();
 const log = useLogStore();
 const toast = useToastStore();
@@ -35,8 +33,8 @@ const skillBusy = ref("");
 /** 软件功能引导弹窗（头部按钮打开） */
 const guideOpen = ref(false);
 
-// ---------- 极客保险箱：所有人可见，双击 6 次解锁，状态永久记忆 ----------
-// v2：保险箱范围调整（改为覆盖发送节奏以下全部区块），旧版解锁状态不再沿用
+// ---------- 极客保险箱：所有人可见，6 连击解锁，状态永久记忆 ----------
+// v3：保险箱范围调整（锁定时下方全部高级设置隐藏，解锁后一次性展开），旧版解锁状态不再沿用
 const VAULT_KEY = "webtoexe.vault.unlocked.v2";
 /** 连击间隔超过 3 秒即清零，防止瞎点误触 */
 const VAULT_TIMEOUT_MS = 3000;
@@ -80,7 +78,6 @@ function bumpVault() {
   }
 
   toast.push(VAULT_HINTS[unlockCount.value - 1], 2600);
-  // 防手滑：3 秒内没有下一次双击就清零
   clearVaultTimer();
   vaultTimer = window.setTimeout(() => {
     unlockCount.value = 0;
@@ -239,13 +236,6 @@ async function applyBootstrapUpdate() {
     log.push("BUILD", `一键更新失败：${errMsg(e)}`, "err");
   }
 }
-
-/** 发送节奏三档（与左侧栏「发送节奏」共用同一份持久化设置） */
-const SPEED_OPTIONS = [
-  { id: "fast" as const, icon: "⚡", label: "极速", desc: "不添加任何延时，和旧版一样瞬间发送" },
-  { id: "normal" as const, icon: "🚶", label: "正常（默认）", desc: "注入后随机停顿 0.8~1.5 秒再点击，点击后再停 0.5 秒；分段之间休息 2 秒" },
-  { id: "slow" as const, icon: "🐢", label: "慢速演示", desc: "每步间隔约 2 秒，适合录视频时看清发包全过程" },
-];
 
 /**
  * 「自动识别技术栈」开关：开 = auto（发送前按需求自动切技能），
@@ -672,7 +662,7 @@ async function clearCache() {
       </div>
     </div>
 
-    <div class="cat-title"><span>引导与节奏</span></div>
+    <div class="cat-title"><span>新手引导</span></div>
 
     <details class="panel guide-section" open>
       <summary class="panel-head">
@@ -715,43 +705,8 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        发送节奏（拟人化 RPA）
-      </summary>
-      <p class="note">
-        平台代发需求时会模拟人工打字与发送节奏，避免瞬间完成被网页风控识别为机器人。
-        选择会立即生效并记住（专业模式底部控制坞也可快速切换）。
-      </p>
-      <div class="speed-list">
-        <button
-          v-for="opt in SPEED_OPTIONS"
-          :key="opt.id"
-          class="speed-opt"
-          :class="{ active: webchat.speedMode === opt.id }"
-          @click="void webchat.setSpeedMode(opt.id)"
-        >
-          <span class="so-icon">{{ opt.icon }}</span>
-          <span class="so-main">
-            <b>{{ opt.label }}{{ webchat.speedMode === opt.id ? " · 当前" : "" }}</b>
-            <span class="so-desc">{{ opt.desc }}</span>
-          </span>
-        </button>
-      </div>
-    </details>
-
-    <!-- 极客保险箱：锁着时只显示一把锁；解锁后露出技术栈/依赖/技能库等高级项，看完可一键上锁 -->
+    <!-- 极客保险箱：锁着时只有一把锁（下方全部高级设置隐藏）；6 连击解锁后「咧」地展开 -->
     <div class="cat-title"><span>极客保险箱</span></div>
-    <details class="panel vault-panel">
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        <strong class="panel-title">🔒 高级设置（极客保险箱）</strong>
-        <span class="vault-badge" :class="{ ok: vaultUnlocked }">
-          {{ vaultUnlocked ? "已解锁" : "锁定 · 双击解锁" }}
-        </span>
-      </summary>
-      <div class="panel-body">
     <div
       v-if="!vaultUnlocked"
       class="vault-lock"
@@ -760,12 +715,20 @@ async function clearCache() {
       @dblclick="bumpVault"
     >
       <div class="vl-lock-icon">🔒</div>
-      <div class="vl-title">极客保险箱已锁定</div>
-      <div class="vl-sub">里面是技术栈识别、依赖策略、技能库等高级开关。<br />知道怎么操作的话，双击这里解锁。</div>
+      <div class="vl-title">高级设置已锁定</div>
+      <div class="vl-sub">技术栈识别 / 依赖策略 / 环境配置 / 打包发布 / 自动修复等全部高级开关都在里面。<br />知道怎么操作的话，连击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
-    <template v-if="vaultUnlocked">
+    <!-- 解锁态：高级设置区「咧」地展开（含一键上锁条） -->
+    <div v-if="vaultUnlocked" class="vault-reveal">
+      <div class="vault-open-bar">
+        <span class="vault-badge ok">🔓 已解锁 · 全部高级设置已展开</span>
+        <button class="vault-lock-btn" @click="lockVault">
+          <span class="vlb-ico">🔒</span> 一键上锁
+        </button>
+      </div>
+
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
@@ -836,17 +799,6 @@ async function clearCache() {
         </div>
       </div>
       <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
-    </details>
-
-      <!-- 看完高级设置：点一下就上锁，避免一直敞着被误改 -->
-      <div class="vault-foot">
-        <span class="vault-foot-tip">高级设置用完记得上锁，下次需要重新双击解锁</span>
-        <button class="vault-lock-btn" @click="lockVault">
-          <span class="vlb-ico">🔒</span> 一键上锁
-        </button>
-      </div>
-    </template>
-      </div>
     </details>
 
     <div class="cat-title"><span>环境与工具</span></div>
@@ -1141,29 +1093,6 @@ async function clearCache() {
 
     <div class="cat-title"><span>极客调试</span></div>
 
-    <details class="panel vault-panel">
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        <strong class="panel-title">🧰 开发者工具（需解锁）</strong>
-        <span class="vault-badge" :class="{ ok: vaultUnlocked }">
-          {{ vaultUnlocked ? "已解锁" : "锁定" }}
-        </span>
-      </summary>
-      <div class="panel-body">
-        <div
-          v-if="!vaultUnlocked"
-          class="vault-lock"
-          :class="{ 'vault-shake': vaultShake }"
-          title="双击这里解锁"
-          @dblclick="bumpVault"
-        >
-          <div class="vl-lock-icon">🔒</div>
-          <div class="vl-title">开发者工具已锁定</div>
-          <div class="vl-sub">自举打包 / 开发者自举模式会改动平台自身源码，确认需要再解锁。</div>
-          <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
-        </div>
-        <template v-if="vaultUnlocked">
-
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
@@ -1227,16 +1156,7 @@ async function clearCache() {
         </div>
       </div>
     </details>
-        <!-- 开发者工具用完上锁 -->
-        <div class="vault-foot">
-          <span class="vault-foot-tip">用完请上锁，避免误触自举打包</span>
-          <button class="vault-lock-btn" @click="lockVault">
-            <span class="vlb-ico">🔒</span> 一键上锁
-          </button>
-        </div>
-        </template>
-      </div>
-    </details>
+    </div><!-- /vault-reveal -->
 
     <!-- 软件功能引导：头部「功能引导」按钮打开 -->
     <FeatureGuide v-model:open="guideOpen" />
@@ -1392,16 +1312,7 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
 }
 .panel[open] summary.panel-head .caret { transform: rotate(90deg); }
 .panel .panel-body { margin-top: 10px; }
-.panel .guide-tip, .panel .vault-badge {
-  margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0;
-}
-.panel .vault-badge {
-  padding: 2px 9px; border: 1px solid var(--border-color); border-radius: 999px;
-}
-.panel .vault-badge.ok {
-  color: var(--success); border-color: rgba(52, 199, 123, 0.45);
-  background: rgba(52, 199, 123, 0.1);
-}
+.panel .guide-tip { margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .panel .note, .panel .speed-list { margin-top: 2px; }
 /* 展开淡入：details 原生折叠，用轻量动画补齐观感 */
 .panel[open] .panel-body,
@@ -1433,19 +1344,6 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   color: var(--text-main); line-height: 1.8; margin: 0;
 }
 .note { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
-/* 发送节奏：三档卡片，当前项高亮 */
-.speed-list { display: flex; flex-direction: column; gap: 8px; }
-.speed-opt {
-  display: flex; align-items: flex-start; gap: 10px; text-align: left;
-  padding: 10px 14px; background: var(--bg-base); color: var(--text-main);
-  border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer;
-}
-.speed-opt:hover { border-color: var(--accent); }
-.speed-opt.active { border-color: var(--accent); background: rgba(110, 168, 254, 0.1); }
-.so-icon { font-size: 16px; line-height: 1.2; flex-shrink: 0; }
-.so-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.so-main b { font-size: 12.5px; }
-.so-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.6; }
 /* 检查更新：按钮行 + 状态提示 */
 .update-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
 .update-ok { font-size: 12px; color: var(--success); }
@@ -1561,9 +1459,9 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .bc-adv-body :deep(.card) {
   background: transparent; border: 0; border-radius: 0; padding: 0;
 }
-/* 极客保险箱：未解锁时的锁形面板 + 双击抖动反馈 */
+/* 极客保险箱：未解锁时只有一把锁 + 双击抖动反馈 */
 .vault-lock {
-  margin-top: 10px; padding: 18px 16px 16px;
+  margin-bottom: 10px; padding: 18px 16px 16px;
   border: 1px dashed rgba(77, 141, 255, 0.45); border-radius: 12px;
   background:
     radial-gradient(90% 120% at 50% 0%, rgba(77, 141, 255, 0.12) 0%, transparent 70%),
@@ -1589,13 +1487,22 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   60% { transform: translateX(-2px); }
   80% { transform: translateX(2px); }
 }
-/* 已解锁时的收尾条：用完点一下上锁 */
-.vault-foot {
-  display: flex; align-items: center; gap: 10px;
-  margin-top: 12px; padding-top: 10px;
-  border-top: 1px dashed var(--border-color);
+/* 解锁态：高级设置区整体「咧」地展开 + 顶部解锁条 */
+.vault-reveal { animation: vault-reveal-in 0.4s ease; }
+@keyframes vault-reveal-in {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: none; }
 }
-.vault-foot-tip { flex: 1; min-width: 0; font-size: 11px; color: var(--text-muted); }
+.vault-open-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 10px; padding: 8px 12px;
+  border: 1px dashed rgba(52, 199, 123, 0.5); border-radius: 12px;
+  background: rgba(52, 199, 123, 0.08);
+}
+.vault-badge {
+  font-size: 11.5px; color: var(--text-muted);
+}
+.vault-badge.ok { color: var(--success); font-weight: 600; }
 .vault-lock-btn {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;

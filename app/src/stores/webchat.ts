@@ -76,19 +76,8 @@ function scheduleBounds(delay = 50) {
   }, delay);
 }
 
-/** 发送节奏：fast=极速 / normal=模拟人类（默认）/ slow=慢速演示 */
-export type SpeedMode = "fast" | "normal" | "slow";
-const SPEED_STORAGE_KEY = "webtoexe.speed";
-
-function loadSpeedMode(): SpeedMode {
-  try {
-    const v = localStorage.getItem(SPEED_STORAGE_KEY);
-    if (v === "fast" || v === "normal" || v === "slow") return v;
-  } catch {
-    // 隐私模式等场景读不到 localStorage：用默认值
-  }
-  return "normal";
-}
+/** 发送节奏已固化「正常」档：注入后随机停顿 0.8~1.5 秒再点击，分段休息 2 秒（不再提供三档） */
+const FIXED_SPEED = "normal";
 
 /** 浏览器预览（Trae 预览 / 普通浏览器）里没有 Tauri 原生层，中间网页无法嵌入 */
 const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -122,8 +111,7 @@ export const useWebchatStore = defineStore("webchat", {
      * 与 collapsed 分开，避免开发者模式退出后把用户手动折叠的右栏强行展开。
      */
     modeHidden: false,
-    /** 拟人化发送节奏（持久化在 localStorage，切换后立即下发给网页桥接） */
-    speedMode: loadSpeedMode() as SpeedMode,
+    /** 发送节奏（已固化「正常」，仅用于挂载后向网页桥接下发一次） */
     /** 截图转代码上传中（左侧工具栏按钮据此禁用防连点） */
     shotBusy: false,
   }),
@@ -171,25 +159,14 @@ export const useWebchatStore = defineStore("webchat", {
       }
     },
 
-    /** 切换发送节奏：记住选择并立即下发给网页桥接 */
-    async setSpeedMode(mode: SpeedMode) {
-      this.speedMode = mode;
-      try {
-        localStorage.setItem(SPEED_STORAGE_KEY, mode);
-      } catch {
-        // 写不进本地记忆不影响本次生效
-      }
-      await this.applySpeedMode();
-    },
-
     /**
-     * 把当前发送节奏下发给网页桥接。
+     * 固化下发「正常」发送节奏给网页桥接。
      * 页面刚加载时桥接可能还没注入，脚本内部会每 250ms 重试（最多 30 秒）；
-     * 同时写入站点自身的 localStorage，页面刷新后桥接启动时可直接读到。
+     * 同时覆写站点自身 localStorage 里可能残留的 fast/slow 旧值。
      */
     async applySpeedMode() {
       if (!this.mounted) return;
-      const mode = this.speedMode;
+      const mode = FIXED_SPEED;
       const script = `
         (function() {
           var m = '${mode}';
@@ -418,7 +395,7 @@ export const useWebchatStore = defineStore("webchat", {
           await this.applyVisibility();
           // 页面初次加载可能触发 Webview 内部尺寸重置，稍后再同步一次
           scheduleBounds(300);
-          // 桥接通常在页面 DOMContentLoaded 后注入：挂载后补发一次发送节奏 / 主题
+          // 桥接通常在页面 DOMContentLoaded 后注入：挂载后补发一次发送节奏（固化正常档）/ 主题
           void this.applySpeedMode();
           void this.applyWebTheme();
           setTimeout(() => void this.applySpeedMode(), 1500);
@@ -445,7 +422,7 @@ export const useWebchatStore = defineStore("webchat", {
         await this.applyVisibility();
         // 新页面加载后尺寸可能被系统重置，稍后再同步一次
         scheduleBounds(600);
-        // 跨站点导航后桥接会重新注入：补发一次发送节奏 / 主题
+        // 跨站点导航后桥接会重新注入：补发一次发送节奏（固化正常档）/ 主题
         void this.applySpeedMode();
         void this.applyWebTheme();
         setTimeout(() => void this.applySpeedMode(), 1500);

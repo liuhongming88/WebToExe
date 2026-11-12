@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { RouterView } from "vue-router";
+import StartupSplash from "./components/StartupSplash.vue";
 import { listen } from "@tauri-apps/api/event";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
@@ -23,6 +24,9 @@ const toolchain = useToolchainStore();
 const bootstrap = useBootstrapStore();
 const guardian = useGuardianStore();
 const memory = useMemoryStore();
+
+/** 开机动画（赛博朋克启动屏）：完成后隐藏，点击/自动均可跳过 */
+const splashDone = ref(false);
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -102,6 +106,7 @@ onMounted(async () => {
 </script>
 
 <template>
+  <StartupSplash v-if="!splashDone" @finished="splashDone = true" />
   <RouterView />
 </template>
 
