@@ -87,11 +87,13 @@ const FIXED_SPEED = "normal";
  * 弹层候选选择器：类名/角色命中关键字的元素才参与判定，
  * 再经「可见 + 定位 + 最小尺寸 + 与网页矩形相交」四重过滤压误报。
  * 类名对齐现有弹层根类：rg-mask / fg-mask / up-mask / np-mask / mask / ext-popover / dk-pop / scav-bubble…
+ * 关键字尽量收敛（避免误伤常驻 UI）：modal / dialog / overlay / mask / pop / drawer / sheet /
+ * bubble / menu / dropdown / toast / gate / confirm / notice / alert。
  */
 const POPUP_SEL =
-  ["modal", "dialog", "overlay", "mask", "pop", "drawer", "sheet", "bubble", "menu", "dropdown", "toast"]
+  ["modal", "dialog", "overlay", "mask", "pop", "drawer", "sheet", "bubble", "menu", "dropdown", "toast", "gate", "confirm", "notice", "alert"]
     .map((k) => `[class*="${k}"],[class*="${k[0].toUpperCase() + k.slice(1)}"]`)
-    .join(",") + ',[role="dialog"],[role="menu"],[role="listbox"]';
+    .join(",") + ',[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]';
 
 /** 判定当前是否有宿主弹层盖在网页矩形上（命中任一即需临时隐藏原生层） */
 function evaluatePopups() {
@@ -103,19 +105,39 @@ function evaluatePopups() {
     const t = r.y;
     const rt = r.x + r.width;
     const bm = r.y + r.height;
-    for (const el of document.querySelectorAll(POPUP_SEL)) {
-      if (!(el instanceof HTMLElement)) continue;
-      if (host && host.contains(el)) continue; // 网页占位层本来就设计在原生层下面，跳过
+    const hits = (el: Element): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (host && host.contains(el)) return false; // 网页占位层本来就设计在原生层下面，跳过
       const cs = getComputedStyle(el);
-      if (cs.display === "none" || cs.visibility === "hidden") continue;
-      if (cs.pointerEvents === "none") continue; // 纯容器/穿透层不算弹层
-      if (cs.position !== "fixed" && cs.position !== "absolute") continue;
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      if (cs.pointerEvents === "none") return false; // 纯容器/穿透层不算弹层
+      if (cs.position !== "fixed" && cs.position !== "absolute") return false;
       const b = el.getBoundingClientRect();
       // 小于 100x50 的多为 tooltip / 小徽标：为它们闪藏网页不值得
-      if (b.width < 100 || b.height < 50) continue;
-      if (b.right <= l || b.left >= rt || b.bottom <= t || b.top >= bm) continue; // 不与网页相交
-      found = true;
-      break;
+      if (b.width < 100 || b.height < 50) return false;
+      if (b.right <= l || b.left >= rt || b.bottom <= t || b.top >= bm) return false; // 不与网页相交
+      return true;
+    };
+    // 第一轮：类名/角色命中的标准弹层
+    for (const el of document.querySelectorAll(POPUP_SEL)) {
+      if (hits(el)) {
+        found = true;
+        break;
+      }
+    }
+    // 第二轮几何兜底：关键字都没命中时，扫一遍固定定位元素，
+    // 覆盖 ≥70% 视口的「全屏遮罩」类也按弹层处理（防新弹窗类名不在关键字表里漏网）。
+    if (!found) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      for (const el of document.querySelectorAll('[style*="fixed"], [class*="overlay"], [class*="modal"], [class*="dialog"]')) {
+        if (!hits(el)) continue;
+        const b = el.getBoundingClientRect();
+        if (b.width >= vw * 0.7 && b.height >= vh * 0.7) {
+          found = true;
+          break;
+        }
+      }
     }
   }
   if (st.popupOpen !== found) {
