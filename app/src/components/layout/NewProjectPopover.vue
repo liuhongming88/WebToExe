@@ -26,6 +26,9 @@ const name = ref("");
 const template = ref<TemplateId>("cpp");
 const busy = ref(false);
 const errText = ref("");
+/** 空名提交标记：输入框红框 + 抖动，提示必须先起名（按钮不再因空名禁用——
+ *  禁用态点击零反馈，用户会误以为「创建不了项目」） */
+const nameInvalid = ref(false);
 const nameInput = ref<HTMLInputElement | null>(null);
 const cardLeft = ref(0);
 const cardBottom = ref(0);
@@ -90,6 +93,7 @@ async function submit() {
   if (busy.value) return;
   const title = name.value.trim();
   if (!title) {
+    nameInvalid.value = true;
     errText.value = "请先给项目起个名字";
     nameInput.value?.focus();
     return;
@@ -132,9 +136,11 @@ async function submit() {
             ref="nameInput"
             v-model="name"
             class="np-input"
+            :class="{ 'np-input-invalid': nameInvalid }"
             placeholder="例如：贪吃蛇 / 我的小工具"
             maxlength="40"
             spellcheck="false"
+            @input="nameInvalid = false"
             @keyup.enter="submit"
           />
         </label>
@@ -164,7 +170,7 @@ async function submit() {
           <span class="np-foot-tip">目录自动生成英文名，中文标题只做展示</span>
           <div class="np-foot-btns">
             <button class="np-cancel" @click="close">取消</button>
-            <button class="np-ok" :disabled="busy || !name.trim()" @click="submit">
+            <button class="np-ok" :disabled="busy" @click="submit">
               <span v-if="busy" class="np-spin"></span>
               {{ busy ? "创建中…" : "创建项目" }}
             </button>
@@ -234,6 +240,16 @@ async function submit() {
 .np-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(77, 141, 255, 0.16);
+}
+.np-input-invalid {
+  border-color: #f87171;
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.15);
+  animation: np-shake 0.28s ease;
+}
+@keyframes np-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
 }
 .np-tpl { display: flex; flex-direction: column; gap: 5px; }
 .np-tpl-item {
