@@ -1,11 +1,11 @@
 {
-  "version": "6.0.0",
-  "notes": "WebToExe v6.0.0 发布！新增万物皆可插件、主脑自驱动循环。",
-  "pub_date": "2026-11-10T22:59:31Z",
+  "version": "6.3.0",
+  "notes": "WebToExe v6.3.0：插件管家自主吞噬（Auto-Scavenge）+ Lazy Load 机制 + 免Key免费模型网关 + Tab隔离与运行时增强 + 像素级截图与矩形裁切 + 儿童模式 + 状态注入 + 极客锁 + 亮蓝虚线按钮体系",
+  "pub_date": "2026-11-12T04:58:58Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQStGbFhDZzUwTlhPUkFBek5acEdoR0sybnB6ZnAxRjUyMjRsekNXdWdHM05CSktzTEVaQnpZL2lNWXNwTnU1bHg4ZWI4MEwwc1dKUTN3OFRTN2lCVkE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MzUxNTcxCWZpbGU6V2ViVG9FeGVfNi4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMC4wCmtKOXdqS2ZpcWZKSkN5QjBEalkwQVdhR2daT2l5Wm42UGkwcU5STDJwUk92QVVMNmNDQ0NiMjBPUVZScVorcGFZWE15RC9DWjNYVXJ5MU1oN25XeEFnPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.0.0/WebToExe_6.0.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRibWZvcmc3YndDV1RubEo2a25YOS8xWmo4WWlJRGVZd3FXSlR0ZHNSM2I0U0Evem5JQWVTbkJTVmY1NTQzS3NhcWxoR1RDenhGNXhUUmp3K2VPand3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NDU5MjQ5CWZpbGU6V2ViVG9FeGVfNi4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMy4wCmRPVmZGQTVCY1haaTIwTk1VRW1saTh4MVFjWGpid2crS09nOFd4Y005VHg4VmowQitvQ2tjSkRaWm9acEpMWFlhMjVhdG8zTkE2dXdHUDBkTEUvZkRRPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.3.0/WebToExe_6.3.0_x64-setup.exe"
     }
   }
 }

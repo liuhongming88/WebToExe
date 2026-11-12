@@ -1,11 +1,11 @@
 {
-  "version": "6.1.0",
-  "notes": "WebToExe v6.1.0 发布！新增 provider-dsh-free 官方免费大模型插件（一键接入 DSH 免 Key 网关，30 款免费模型：硅基流动/智谱/免凭证池）、中文映射英文目录（proj_xxx 纯英文物理目录）、弹窗层级根治（setOverlay 隐藏原生 Webview）。",
-  "pub_date": "2026-11-11T15:58:59Z",
+  "version": "6.3.0",
+  "notes": "WebToExe v6.3.0：插件管家自主吞噬（Auto-Scavenge）+ Lazy Load 机制 + 免Key免费模型网关 + Tab隔离与运行时增强 + 像素级截图与矩形裁切 + 儿童模式 + 状态注入 + 极客锁 + 亮蓝虚线按钮体系",
+  "pub_date": "2026-11-12T04:58:58Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTA0M09rYnZOMHRITjZVM2pITm1xSzNXQXVQTGlFQWMwc0ZNbWlibW4zT0d5VGUxUXdCRCsybGhZYk13RmdJTC92MnVLNlFIMmxJY3BRU0ZwVWlNa3dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NDEyODYzCWZpbGU6V2ViVG9FeGVfNi4xLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMS4wCkdMTjVxVUdwMy9DQ0xvMnpscEM3dDh4NUpDT0RHUmo5Um5Tand1ZmF6ejNudWNHWUJhTENjWVBUMVlWS2k2T3k1TWxjNW03VzR0Yk1CcnZmTG1xbURnPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.1.0/WebToExe_6.1.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRibWZvcmc3YndDV1RubEo2a25YOS8xWmo4WWlJRGVZd3FXSlR0ZHNSM2I0U0Evem5JQWVTbkJTVmY1NTQzS3NhcWxoR1RDenhGNXhUUmp3K2VPand3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NDU5MjQ5CWZpbGU6V2ViVG9FeGVfNi4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMy4wCmRPVmZGQTVCY1haaTIwTk1VRW1saTh4MVFjWGpid2crS09nOFd4Y005VHg4VmowQitvQ2tjSkRaWm9acEpMWFlhMjVhdG8zTkE2dXdHUDBkTEUvZkRRPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.3.0/WebToExe_6.3.0_x64-setup.exe"
     }
   }
 }
