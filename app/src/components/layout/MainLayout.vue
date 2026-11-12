@@ -35,6 +35,8 @@ import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
+import { useOrchestratorStore } from "../../stores/orchestrator";
+import { useAutoScavengeStore } from "../../stores/autoScavenge";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -47,6 +49,8 @@ const preview = usePreviewStore();
 const logs = useLogStore();
 const build = useBuildStore();
 const taskStore = useTaskStore();
+const orchestrator = useOrchestratorStore();
+const autoScavenge = useAutoScavengeStore();
 const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
@@ -171,16 +175,67 @@ function toggleRightCollapse() {
   }
 }
 
-/** 主脑需求输入框：V6.0 多任务入口，经 taskStore 启动 orchestrator_start */
+/** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 吞噬 / 语音 / 编译」四类意图 */
 const brainInput = ref("");
+/** 🤖 吞噬模式：点一下进入，回车即把输入当作软件名去搜索+封装 */
+const scavengeMode = ref(false);
+/** 输入框右侧的路由提示：让用户知道这行字会去哪 */
+const consoleHint = computed(() => {
+  if (scavengeMode.value) return "吞噬 · 回车执行";
+  if (dev.enabled) return "开发者 · API 直连";
+  if (webchat.mounted) return "RPA · 直发网页 AI";
+  return "本机主脑 · API";
+});
+function toggleScavenge() {
+  scavengeMode.value = !scavengeMode.value;
+}
+/** 吞噬意图：自然语言「把 X 装进来 / 安装 X / 吞噬 X」 */
+const SCAVENGE_RE = /^(?:把|将).{1,30}(?:装进来|安装|导入|吞噬|封装)|^(?:安装|吞噬|装)\s*\S/;
+/** 语音指令：纯文字「语音输入」等同点麦克风 */
+const VOICE_RE = /^语音(?:输入)?[。！!]?$/;
+/** 编译指令：纯文字「编译 / 构建 / 打包」直接本地编译（不走 AI） */
+const BUILD_RE = /^(?:编译|构建|打包)(?:代码|程序|项目)?[。！!]?$/;
+
 async function handleBrainSend() {
   const text = brainInput.value.trim();
   if (!text) return;
-  // 没有激活任务时自动建一个（命名取需求前 12 字）
+
+  // ① 智能吞噬：🤖 模式开启，或自然语言命中「把 … 装进来」
+  if (scavengeMode.value || SCAVENGE_RE.test(text)) {
+    scavengeMode.value = false;
+    brainInput.value = "";
+    logs.push("SYS", `🤖 智能吞噬：${text}`, "info");
+    void autoScavenge.runFlow(text, "ext");
+    return;
+  }
+  // ② 平台指令：语音输入 / 编译代码——平台自己执行，不发给 AI
+  if (VOICE_RE.test(text)) {
+    brainInput.value = "";
+    toggleMic();
+    return;
+  }
+  if (BUILD_RE.test(text)) {
+    brainInput.value = "";
+    if (project.root) {
+      logs.push("SYS", "收到编译指令：本地编译当前项目", "info");
+      void build.start(project.root);
+    } else {
+      logs.push("SYS", "还没有项目目录：先点左侧「新建项目」，或直接在上面网页里提需求", "warn");
+    }
+    return;
+  }
+
+  brainInput.value = "";
+  // ③ 其余一律当需求：专业模式（网页已挂载）→ RPA 桥接把这句话填进上方网页 AI 并发送，
+  //    绝不自己调 API 主脑，让用户感觉「无论在下面哪个框打字，上面都在干活」。
+  if (webchat.mounted && !dev.enabled) {
+    void orchestrator.dispatch(text);
+    return;
+  }
+  // ④ 网页未挂载（浏览器预览等）：退回本机主脑 API 流水线
   if (!taskStore.activeTaskId) {
     taskStore.createTask(text.slice(0, 12) || "新任务");
   }
-  // 未选项目目录：自动创建默认工作区（不报错），主脑有合法根路径可用
   let rootPath = project.root;
   if (!rootPath) {
     try {
@@ -190,12 +245,11 @@ async function handleBrainSend() {
       );
       rootPath = proj.root;
     } catch (e) {
-      alert(`自动创建项目失败：${errMsg(e)}`);
+      logs.push("SYS", `自动创建项目失败：${errMsg(e)}`, "err");
       return;
     }
   }
   await taskStore.startOrchestrator(text, rootPath);
-  brainInput.value = "";
 }
 
 // ================= 麦克风语音输入（Web Speech API） =================
@@ -312,6 +366,11 @@ async function onProjectCreated(meta: ProjectMeta) {
   } catch (e) {
     logs.push("SYS", `创建项目失败：${errMsg(e)}`, "err");
   }
+}
+
+/** 双击拖条：恢复默认高度（窗口高 30%，与 70/30 布局一致） */
+function resetBrainHeight() {
+  layout.setBrainPanelHeight(Math.max(240, Math.round(window.innerHeight * 0.3)));
 }
 
 /**
@@ -567,35 +626,50 @@ onMounted(() => {
                 class="brain-resize"
                 title="按住上下拖动，调整面板高度（双击恢复默认）"
                 @pointerdown="startBrainResize"
-                @dblclick="layout.setBrainPanelHeight(240)"
+                @dblclick="resetBrainHeight"
               >
                 <span class="brain-grip"></span>
               </div>
               <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
               <TraceTimeline v-show="layout.brainPanelMode === 1 || layout.brainPanelMode === 3" />
               <AgentLog v-show="layout.brainPanelMode === 2 || layout.brainPanelMode === 3" />
-              <div class="brain-input-bar">
-                <input
-                  v-model="brainInput"
-                  class="brain-input"
-                  placeholder="输入需求，主脑开始调度（Enter 发送）..."
-                  @keyup.enter="handleBrainSend"
-                />
+              <!-- 🖥️ 主脑指令控制台：专业模式底部的单行终端栏（需求 / 吞噬 / 语音 / 编译） -->
+              <div class="brain-console" :class="{ scavenge: scavengeMode }">
+                <span class="bc-prompt" aria-hidden="true">❯</span>
                 <button
-                  class="brain-mic"
+                  class="bc-btn"
+                  :class="{ on: scavengeMode }"
+                  title="智能吞噬：点一下进入吞噬模式，输入软件名回车即搜索并封装为插件（也可直接打「把 Trae 装进来」）"
+                  @click="toggleScavenge"
+                >
+                  🤖
+                </button>
+                <button
+                  class="bc-btn mic"
                   :class="{ active: listening }"
                   :title="
                     micError
                       ? micError
                       : listening
                         ? '正在收音…点击停止'
-                        : '语音输入（点击说话）'
+                        : '语音输入（点击说话，或输入「语音输入」回车）'
                   "
                   @click="toggleMic"
                 >
                   🎤
                 </button>
-                <button class="brain-send" @click="handleBrainSend">发送</button>
+                <input
+                  v-model="brainInput"
+                  class="bc-input"
+                  :placeholder="
+                    scavengeMode
+                      ? '输入软件名（如 Trae / ffmpeg），回车即搜索并封装…'
+                      : '输入控制指令（如：把 Trae 装进来 / 语音输入 / 编译代码）'
+                  "
+                  @keyup.enter="handleBrainSend"
+                />
+                <span class="bc-hint">{{ consoleHint }}</span>
+                <button class="bc-send" title="发送（Enter）" @click="handleBrainSend">执行 ⏎</button>
               </div>
             </div>
           </section>
@@ -863,39 +937,42 @@ onMounted(() => {
 /* 只展开思考轨迹时，顶部留出拖动条命中区，避免标题被挡住 */
 .brain-zone.only-trace :deep(.trace-head) { padding-top: 4px; }
 .brain-zone .agent-log { min-height: 0; }
-.brain-input-bar {
+/* ===== 🖥️ 主脑指令控制台（专业模式底部单行终端栏） =====
+   与上方网页的聊天输入框在视觉上彻底区分：更深底色 + 等宽字体 + ❯ 提示符，像终端命令行 */
+.brain-console {
   flex-shrink: 0;
-  display: flex; gap: 8px; align-items: center;
-  padding: 8px 10px;
-  border-top: 1px solid rgba(77, 141, 255, 0.3);
-  background: #17171c;
+  display: flex; align-items: center; gap: 4px;
+  padding: 5px 10px;
+  border-top: 1px solid rgba(77, 141, 255, 0.28);
+  background: #080a0f; /* 比思考轨迹/日志再深一档，明确「这是平台自己的控制台」 */
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
-.brain-input {
-  flex: 1; min-width: 0;
-  padding: 8px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: #0f0f14;
-  color: var(--text-main);
-  font-size: 13px;
-  outline: none;
+:global(:root[data-theme="light"]) .brain-console { background: #eef2f9; }
+/* 吞噬模式：整条栏顶部点亮，提示当前输入会被当作软件名处理 */
+.brain-console.scavenge { border-top-color: rgba(52, 199, 123, 0.65); }
+.bc-prompt {
+  flex-shrink: 0; padding: 0 2px 0 0;
+  color: var(--accent); font-size: 13px; font-weight: 700;
+  user-select: none;
 }
-.brain-input:focus { border-color: var(--accent); }
-/* 麦克风：默认灰，录音时变红 + 呼吸脉动（用户点击后一眼看出在收音） */
-.brain-mic {
-  flex-shrink: 0;
-  width: 36px; height: 36px;
+.bc-btn {
+  flex-shrink: 0; width: 30px; height: 30px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: #0f0f14;
-  font-size: 16px;
+  border: 1px solid transparent; border-radius: 6px;
+  background: transparent; font-size: 14px; line-height: 1;
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
-.brain-mic:hover { border-color: var(--accent); }
-.brain-mic.active {
-  border-color: #ef4444;
+.bc-btn:hover { border: 1px dashed var(--accent); background: rgba(77, 141, 255, 0.1); }
+.bc-btn.on {
+  border: 1px solid rgba(52, 199, 123, 0.7);
+  background: rgba(52, 199, 123, 0.16);
+  box-shadow: 0 0 8px rgba(52, 199, 123, 0.35);
+}
+/* 麦克风：录音时变红 + 呼吸脉动（一眼看出在收音） */
+.bc-btn.mic.active {
+  border: 1px solid #ef4444;
   background: rgba(239, 68, 68, 0.18);
   animation: wte-mic-breathe 1.2s ease-in-out infinite;
 }
@@ -903,16 +980,35 @@ onMounted(() => {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
   50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
 }
-.brain-send {
-  flex-shrink: 0;
-  padding: 8px 18px;
-  border: none; border-radius: 8px;
-  background: var(--accent);
-  color: #fff; font-size: 13px; font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s;
+.bc-input {
+  flex: 1; min-width: 0; height: 32px;
+  padding: 0 6px;
+  border: none; background: transparent;
+  color: var(--text-main);
+  font-family: inherit; font-size: 13px;
+  outline: none; caret-color: var(--accent);
 }
-.brain-send:hover { opacity: 0.9; }
+.bc-input::placeholder { color: var(--text-muted); opacity: 0.75; }
+/* 路由提示：这行字会去哪（RPA 直发网页 / 吞噬 / API） */
+.bc-hint {
+  flex-shrink: 0; padding: 0 2px;
+  font-size: 10.5px; letter-spacing: 0.2px;
+  color: var(--text-muted); opacity: 0.75;
+  white-space: nowrap;
+}
+.bc-send {
+  flex-shrink: 0; height: 30px; padding: 0 12px;
+  border: 1px solid rgba(77, 141, 255, 0.45); border-radius: 6px;
+  background: rgba(77, 141, 255, 0.14); color: var(--accent);
+  font-family: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.2s;
+}
+.bc-send:hover {
+  background: rgba(77, 141, 255, 0.26);
+  border-color: var(--accent);
+  box-shadow: 0 0 10px rgba(77, 141, 255, 0.35);
+}
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */

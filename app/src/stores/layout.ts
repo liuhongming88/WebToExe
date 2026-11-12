@@ -5,7 +5,8 @@ import { defineStore } from "pinia";
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
-const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight";
+// v2：默认高度改为「窗口高 30%」（专业模式 70/30 布局），升 key 让旧值（240px）失效一次
+const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight.v2";
 
 /** 主脑面板高度上下限（拖动条用；上限再由窗口高度在组件里二次裁剪） */
 export const BRAIN_MIN_H = 120;
@@ -20,6 +21,15 @@ function readNum(key: string, fallback: number, min: number, max: number): numbe
   const v = Number(localStorage.getItem(key));
   if (!Number.isFinite(v) || v <= 0) return fallback;
   return Math.min(max, Math.max(min, Math.round(v)));
+}
+
+/**
+ * 主脑面板默认高度：窗口高度的 30%。
+ * 专业模式布局目标 = 上方网页约 70% + 下方指令台 + 轨迹/日志约 30%。
+ */
+function defaultBrainHeight(): number {
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  return Math.min(BRAIN_MAX_H, Math.max(240, Math.round(vh * 0.3)));
 }
 
 export const useLayoutStore = defineStore("layout", {
@@ -41,8 +51,8 @@ export const useLayoutStore = defineStore("layout", {
        * 由中栏控制坞的「展开」按钮循环切换（不持久化：每次启动都回到默认收起）。
        */
       brainPanelMode: 0 as number,
-      /** 主脑面板高度（px）：鼠标按住面板上边缘上下拖动调整，持久化记忆 */
-      brainPanelHeight: readNum(LS_BRAIN_H, 240, BRAIN_MIN_H, BRAIN_MAX_H),
+      /** 主脑面板高度（px）：鼠标按住面板上边缘上下拖动调整，持久化记忆；默认窗口高 30% */
+      brainPanelHeight: readNum(LS_BRAIN_H, defaultBrainHeight(), BRAIN_MIN_H, BRAIN_MAX_H),
     };
   },
   actions: {
