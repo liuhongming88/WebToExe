@@ -59,7 +59,7 @@ onBeforeUnmount(() => {
 
         <div class="up-meta">
           <span class="up-src" :class="usage.source">{{ usage.sourceLabel }}</span>
-          <span class="up-reset">每日 0 点自动重置（本机时区）</span>
+          <span class="up-reset">跨天自动归零（网关与本机各自按日切）</span>
         </div>
 
         <div v-if="usage.exhausted" class="up-alert">

@@ -131,22 +131,34 @@ export const useUsageStore = defineStore("usage", {
             resp.status === 429 ? "网关提示今日额度已用尽" : this.source === "local" ? "网关未提供用量接口" : `网关返回 ${resp.status}`;
           return;
         }
-        const data = (await resp.json()) as {
-          date?: string;
-          requests?: number;
-          tokens?: number;
-          total_tokens?: number;
-          limit_requests?: number;
-          limit_tokens?: number;
+        const raw = (await resp.json()) as Record<string, unknown>;
+        // 容错解析：后端字段名可能用 requests/tokens，也可能用 *_used / 嵌在 data / limits 里
+        const root = ((raw.data as Record<string, unknown>) ?? raw) as Record<string, unknown>;
+        const limits = (root.limits as Record<string, unknown>) ?? {};
+        const num = (...vals: unknown[]): number | undefined => {
+          for (const v of vals) {
+            const n = Number(v);
+            if (Number.isFinite(n) && n >= 0) return n;
+          }
+          return undefined;
         };
-        // 服务端日期与本机不同（跨时区）时仍以服务端为准
+        const reqUsed = num(root.requests, root.requests_used, root.request_count, root.count);
+        const tokUsed = num(root.tokens, root.total_tokens, root.tokens_used, root.token_count);
+        const reqMax = num(root.limit_requests, limits.requests, limits.request);
+        const tokMax = num(root.limit_tokens, limits.tokens, limits.token);
+        if (reqUsed === undefined && tokUsed === undefined) {
+          // 有响应但不是用量结构（例如只有 status）：保持本机估算，不误判为服务端数据
+          this.source = "local";
+          this.note = "网关未提供用量字段";
+          return;
+        }
         this.bucket = {
-          date: data.date || todayKey(),
-          requests: Math.max(0, Number(data.requests) || 0),
-          tokens: Math.max(0, Number(data.tokens ?? data.total_tokens) || 0),
+          date: typeof root.date === "string" ? root.date : todayKey(),
+          requests: Math.round(reqUsed ?? this.bucket.requests),
+          tokens: Math.round(tokUsed ?? this.bucket.tokens),
         };
-        if (Number(data.limit_requests) > 0) this.limitRequests = Number(data.limit_requests);
-        if (Number(data.limit_tokens) > 0) this.limitTokens = Number(data.limit_tokens);
+        if (reqMax && reqMax > 0) this.limitRequests = Math.round(reqMax);
+        if (tokMax && tokMax > 0) this.limitTokens = Math.round(tokMax);
         this.source = "server";
         this.syncedAt = Date.now();
         this.note = "";
