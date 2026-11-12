@@ -1,0 +1,65 @@
+# GitHub Actions：推一个版本 Tag（如 v6.3.0）即自动编译 Windows NSIS 安装包 + 签名 + 挂 Release
+#
+# 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
+#   TAURI_SIGNING_PRIVATE_KEY          —— ~/.tauri/webtoexe-nopass.key 的完整文件内容（nopass，无需密码）
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD —— 留空即可（私钥无密码）
+#
+# 说明：
+#   - 只构建 Windows x64（bundle targets = ["nsis"]）；
+#   - 产物同时含 .sig（updater artifacts，createUpdaterArtifacts=true）；
+#   - 默认发布为 Draft，人工确认后点 Publish；
+#   - 自动更新仍指向 Gitee 的 updater/latest.json，GitHub Release 只作备份/国际分发。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Setup Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust target
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Install frontend deps
+        working-directory: app
+        run: npm ci
+
+      - name: Build & publish Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: "WebToExe ${{ github.ref_name }}"
+          releaseBody: |
+            自动构建产物（Windows x64 NSIS 安装包，已签名）。
+
+            - 主仓库（国内加速）：https://gitee.com/WebToExe/WebToExe
+            - 本页为国际备份与流水线产物
+          releaseDraft: true
+          prerelease: false
