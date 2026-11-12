@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
 import { useAgentStore } from "../../stores/agent";
 import FloatingDock from "./FloatingDock.vue";
+import StartupSplash from "../StartupSplash.vue";
 
 const webchat = useWebchatStore();
 const agent = useAgentStore();
@@ -14,11 +15,19 @@ function reload() {
   void webchat.reload();
 }
 
+/** 启动动画播完：放行原生网页子窗口，网页随即出现在同一个位置 */
+function onSplashFinished() {
+  void webchat.markSplashReady();
+}
+
 onMounted(async () => {
   webchat.bindHost(host.value);
   void webchat.bindModalWatch(); // 网页弹窗探测：弹窗开→悬浮岛自动隐藏，关→自动恢复
   await webchat.ensureSites();
-  await webchat.attach();
+  // 不在首帧立刻挂载：应用刚启动时 WebView2 环境尚未就绪，add_child 会返回
+  // HRESULT 0x8007139F「组或资源状态不正确」，导致中栏红字「内部错误，请查看日志」。
+  // 启动屏播放期间网页本来就该隐藏，等播完由 onSplashFinished → markSplashReady()
+  // 触发首次 attach（此时 WebView2 已就绪），彻底避开启动竞态。
 });
 onBeforeUnmount(() => {
   void webchat.detach();
@@ -29,7 +38,10 @@ onBeforeUnmount(() => {
   <!-- 中栏主体：原生 Webview 占据整栏，底部让出 48px 给停靠式控制坞 -->
   <div class="web-pane">
     <div id="webview-container" ref="host" class="web-host">
-      <div v-if="!webchat.mounted || webchat.error" class="tip">
+      <!-- 启动动画只占「网页窗口」这一块：主界面其余部分照常显示、可交互。
+           播完 emit finished → markSplashReady() 放行原生子 Webview，网页就地出现。 -->
+      <StartupSplash v-if="!webchat.splashReady" @finished="onSplashFinished" />
+      <div v-if="webchat.splashReady && (!webchat.mounted || webchat.error)" class="tip">
         <p v-if="webchat.error" class="err">{{ webchat.error }}</p>
         <p v-else class="muted">{{ webchat.currentSiteName }} 网页正在加载…</p>
         <button v-if="desktop" class="btn" @click="webchat.attach()">重新加载网页</button>
@@ -60,6 +72,7 @@ onBeforeUnmount(() => {
   flex: 1; display: flex; align-items: center; justify-content: center;
   min-height: 0; overflow: hidden;
   margin: 0 20px;
+  position: relative; /* 启动动画作为网页窗口的绝对定位覆盖层，与原生网页矩形对齐 */
 }
 .tip { padding: 24px; max-width: 320px; text-align: center; }
 .tip p { font-size: 12px; line-height: 1.7; }

@@ -6,7 +6,7 @@
 // 不再有“网页永远置顶遮住弹窗”的问题；代价是原生绘制层仍盖在 HTML 之上，
 // 所以弹窗打开时需显式隐藏子 Webview（挂断后页面状态保留）。
 import { defineStore } from "pinia";
-import { api, errMsg, type WebSiteInfo } from "../api/invoke";
+import { api, errMsg, isTauriReady, type WebSiteInfo } from "../api/invoke";
 import { onWebAiBrainReply, onWebAiDom, onWebAiModal } from "../api/events";
 import { useLogStore } from "./log";
 import { useThemeStore } from "./theme";
@@ -228,7 +228,15 @@ export const useWebchatStore = defineStore("webchat", {
   actions: {
     /** 启动屏播放完毕：放行网页子窗口（挂载且条件满足时立即亮出，此前一直保持隐藏） */
     async markSplashReady() {
+      if (this.splashReady) return;
       this.splashReady = true;
+      // 启动阶段挂载失败（bridge 未就绪 / add_child 瞬时失败）时，放行瞬间自动补救一次：
+      // 否则中栏会一直停在「内部错误，请查看日志」，必须手点「重新加载网页」才恢复。
+      // Rust 的 mount_web_chat 对已存在 Webview 走幂等分支，重复挂载安全；
+      // attach 成功后会自行 applyVisibility() 亮出网页。
+      if (!this.mounted || this.error) {
+        void this.attach();
+      }
       await this.applyVisibility();
     },
 
@@ -478,6 +486,17 @@ export const useWebchatStore = defineStore("webchat", {
         this.error = "中间网页是桌面客户端专属功能；浏览器预览请直接访问 http://localhost:1420 查看界面。";
         return this.error;
       }
+      // 应用刚启动 / dev HMR 首帧期间 Tauri JS bridge 可能尚未注入：
+      // 此时直接 invoke 会抛错并显示「内部错误，请查看日志」，是中栏网页「加载失败」的主因。
+      // 先等桥接就绪（最多 3s），再进入挂载重试流程。
+      if (!isTauriReady()) {
+        for (let n = 0; n < 30 && !isTauriReady(); n++) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (!isTauriReady()) {
+          useLogStore().push("WEB", "Tauri 桥接 3s 内未就绪，网页挂载将按退避策略继续重试", "warn");
+        }
+      }
       const delays = [0, 2000, 5000, 10000];
       for (let i = 0; i < delays.length; i++) {
         if (i > 0) {
@@ -511,7 +530,22 @@ export const useWebchatStore = defineStore("webchat", {
           setTimeout(() => void this.applySpeedMode(), 1500);
           return this.error || null;
         } catch (e) {
-          this.error = errMsg(e);
+          // AppError::internal() 的 message 只有「内部错误，请查看日志」，
+          // 真正的 tauri 报错在 detail 里（tauri_err 放在 with_detail）。
+          // 这里把 detail 拼出来，避免红字提示没有任何可排查信息，并落盘到日志——
+          // 否则用户按提示「请查看日志」时什么也查不到。
+          const detail = (e as { detail?: string } | null)?.detail?.trim();
+          const code = (e as { code?: string } | null)?.code?.trim();
+          this.error = detail ? `${errMsg(e)}：${detail}` : errMsg(e);
+          useLogStore().push(
+            "WEB",
+            `[网页挂载失败] 第 ${i + 1}/${delays.length} 次 mount_web_chat：${this.error}`,
+            "warn",
+            [code && `code=${code}`, detail && `detail=${detail}`, `raw=${String(e)}`]
+              .filter(Boolean)
+              .join(" | "),
+          );
+          console.warn("[webchat] mount_web_chat 失败", e);
         }
       }
       return this.error || null;

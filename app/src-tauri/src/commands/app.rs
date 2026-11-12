@@ -691,7 +691,12 @@ pub async fn mount_web_chat(
             .get_window("main")
             .and_then(|w| w.scale_factor().ok())
             .unwrap_or(1.0);
-        apply_web_chat_bounds(&web, x, y, width, height, scale)?;
+        // 尺寸同步失败（渲染进程刚重启 / Webview 尚未就绪 / DPI 换算瞬时态）不是致命错误：
+        // 网页仍要照常显示，尺寸随后由前端 scheduleBounds(300) 补发一次即可。
+        // 直接 ? 抛出去会让前端弹「内部错误，请查看日志」红字，其实网页本身是好的。
+        if let Err(e) = apply_web_chat_bounds(&web, x, y, width, height, scale) {
+            eprintln!("[WebToExe] 子 Webview 尺寸同步暂未生效（忽略，稍后由前端补发）：{e}");
+        }
         if !same_site {
             web.navigate(target).map_err(tauri_err)?;
             // 兜底注入：个别站点（千问 www.qianwen.com）会拿不到 initialization_script
@@ -735,19 +740,40 @@ pub async fn mount_web_chat(
         state.adapters.bridge_prelude(),
         WEB_BRIDGE_SCRIPT
     );
-    let builder =
-        tauri::webview::WebviewBuilder::new(WEB_CHAT_LABEL, tauri::WebviewUrl::External(target))
-            .initialization_script(script);
     let window = app
         .get_window("main")
         .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
-    window
-        .add_child(
+    // WebView2 启动早期环境未就绪时 add_child 会返回 HRESULT 0x8007139F
+    // 「组或资源的状态不是执行请求操作的正确状态」。这里做 3 次短间隔重试，
+    // 把瞬时状态错误在原生层消化掉；仍失败才把真实原因抛给前端（前端会落盘日志）。
+    let mut last_err: Option<tauri::Error> = None;
+    for attempt in 1..=3 {
+        let builder = tauri::webview::WebviewBuilder::new(
+            WEB_CHAT_LABEL,
+            tauri::WebviewUrl::External(target.clone()),
+        )
+        .initialization_script(script.clone());
+        match window.add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
             tauri::LogicalSize::new(width, height),
-        )
-        .map_err(tauri_err)?;
+        ) {
+            Ok(_) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                eprintln!(
+                    "[WebToExe] mount_web_chat 创建子 Webview 失败（第 {attempt}/3 次）：{e}"
+                );
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        return Err(tauri_err(e));
+    }
 
     // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
@@ -841,7 +867,10 @@ pub async fn reload_web_chat(app: tauri::AppHandle) -> Result<serde_json::Value,
     let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
         return Ok(serde_json::json!({ "ok": true, "mounted": false }));
     };
-    web.eval("location.reload()").map_err(tauri_err)?;
+    // 原生 reload：即使渲染进程已崩溃（白屏/卡死/风控跳转后假死），WebView2 也能从控制层
+    // 重启渲染进程；而 web.eval("location.reload()") 依赖「活着的」渲染进程，崩溃后必然失败——
+    // 这正是「刷新网页无效、弹窗被残留 HWND 盖住点不动」的恢复缺口。
+    web.reload().map_err(tauri_err)?;
     Ok(serde_json::json!({ "ok": true, "mounted": true }))
 }
 
