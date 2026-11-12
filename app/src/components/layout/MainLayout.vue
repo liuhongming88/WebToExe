@@ -682,10 +682,11 @@ onMounted(() => {
                 <input
                   v-model="brainInput"
                   class="bc-input"
-                  :placeholder="
+                  :placeholder="scavengeMode ? '输入软件名' : '请输入指令'"
+                  :title="
                     scavengeMode
-                      ? '输入软件名（如 Trae / ffmpeg），回车即搜索并封装…'
-                      : '输入控制指令（如：把 Trae 装进来 / 语音输入 / 编译代码）'
+                      ? '输入软件名（如 Trae / ffmpeg），回车即搜索本机并封装为插件 · Esc 退出吞噬模式'
+                      : '输入控制指令，如：把 Trae 装进来 / 语音输入 / 编译代码 · Enter 发送'
                   "
                   @keyup.enter="handleBrainSend"
                   @keydown.esc="scavengeMode = false"
