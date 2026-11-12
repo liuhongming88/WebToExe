@@ -4,10 +4,11 @@
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。 -->
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
 import { useWebchatStore } from "../stores/webchat";
-import { api, errMsg, type Provider } from "../api/invoke";
+import { api, errMsg, type Provider, type PluginInfo } from "../api/invoke";
 
 // v-model:visible 受控协议：由侧边栏按钮切换显隐
 const props = defineProps<{ visible: boolean }>();
@@ -62,6 +63,19 @@ const installMsg = ref<{ ok: boolean; text: string } | null>(null);
 // 一键网页转插件：RPA 探测 → extractDom → 后端生成符合契约的插件并安装
 const webToolLoading = ref(false);
 const webToolMsg = ref<{ ok: boolean; text: string } | null>(null);
+
+// 一键本地 EXE 转插件：选 exe → 配置表单 → 生成插件（get_system_prompt 感知 + runExe 调用）
+const exeDialogOpen = ref(false);
+const exeLoading = ref(false);
+const exeMsg = ref<{ ok: boolean; text: string } | null>(null);
+const exeDraft = ref<{
+  exePath: string;
+  name: string;
+  description: string;
+  exeArgs: string;
+  toolType: "skill" | "toolchain";
+}>({ exePath: "", name: "", description: "", exeArgs: "", toolType: "skill" });
+const runningPluginId = ref("");
 
 // 展开/收起：联动子 Webview 遮罩。原生绘制层永远盖在 HTML 之上（web_chat 是原生 Tauri
 // Webview，CSS z-index 对它无效），弹窗打开时必须 setOverlay 隐藏网页，否则会被盖死。
@@ -196,6 +210,88 @@ async function webToPlugin() {
   }
 }
 
+/** 选择本地 exe 文件，填入配置表单草稿并打开配置弹窗 */
+async function pickExe() {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: "可执行文件", extensions: ["exe"] }],
+  });
+  if (typeof selected !== "string") return; // 用户取消
+  const file = selected.split(/[\\/]/).pop() ?? selected;
+  exeDraft.value = {
+    exePath: selected,
+    name: file.replace(/\.exe$/i, ""),
+    description: "",
+    exeArgs: "",
+    toolType: "skill",
+  };
+  exeMsg.value = null;
+  exeDialogOpen.value = true;
+}
+
+/** 提交配置：调后端 exe_to_plugin 生成并安装插件，成功后刷新列表 */
+async function submitExeToPlugin() {
+  const d = exeDraft.value;
+  if (!d.exePath) {
+    exeMsg.value = { ok: false, text: "请先选择 exe 文件" };
+    return;
+  }
+  if (!d.name.trim()) {
+    exeMsg.value = { ok: false, text: "请填写工具名称" };
+    return;
+  }
+  exeLoading.value = true;
+  exeMsg.value = null;
+  try {
+    const info = await api.exeToPlugin({
+      exePath: d.exePath,
+      name: d.name.trim(),
+      description: d.description.trim() || undefined,
+      exeArgs: d.exeArgs.trim() || undefined,
+      toolType: d.toolType,
+    });
+    exeDialogOpen.value = false;
+    exeMsg.value = {
+      ok: true,
+      text: `✓ 已生成插件「${info.name}」（${info.id} · ${info.type}）· 方法 ${info.methods.join("/")}`,
+    };
+    void pluginStore.fetchPlugins();
+  } catch (e) {
+    exeMsg.value = { ok: false, text: `导入失败：${errMsg(e)}` };
+  } finally {
+    exeLoading.value = false;
+  }
+}
+
+/** 运行 exe 插件（验证 runExe 通道）：调 call_plugin_method 拉起插件进程跑 exe */
+async function runExePlugin(p: PluginInfo) {
+  runningPluginId.value = p.id;
+  exeMsg.value = null;
+  try {
+    const r = await api.callPluginMethod({
+      pluginId: p.id,
+      method: "runExe",
+      params: { args: [] },
+      id: Date.now(),
+      streamEvent: undefined,
+    });
+    if (r.ok) {
+      const res = (r.result ?? {}) as { stdout?: string; stderr?: string; code?: number };
+      const out = (res.stdout ?? "").slice(0, 120) || "(无输出)";
+      exeMsg.value = {
+        ok: true,
+        text: `「${p.name}」运行完成：exit=${res.code ?? "?"} · ${out}`,
+      };
+    } else {
+      exeMsg.value = { ok: false, text: `「${p.name}」运行失败：${r.error?.message ?? "未知错误"}` };
+    }
+  } catch (e) {
+    exeMsg.value = { ok: false, text: `调用失败：${errMsg(e)}` };
+  } finally {
+    runningPluginId.value = "";
+  }
+}
+
 function closeModal() {
   emit("update:visible", false);
 }
@@ -273,6 +369,17 @@ function closeModal() {
         </div>
       </div>
 
+      <!-- 一键本地 EXE 转插件：选 exe → 配置 → 生成契约插件（get_system_prompt 感知 + runExe 调用） -->
+      <div class="ext-exe-tool">
+        <div class="ext-exe-tool-row">
+          <span class="ext-exe-tool-title">📦 本地 EXE → 插件</span>
+          <button class="ext-exe-tool-btn" @click="pickExe">导入本地 EXE</button>
+        </div>
+        <div v-if="exeMsg" :class="['ext-msg', exeMsg.ok ? 'ok' : 'err']">
+          {{ exeMsg.text }}
+        </div>
+      </div>
+
       <!-- 插件列表：单列紧凑卡片 -->
       <div class="ext-list">
         <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
@@ -280,10 +387,56 @@ function closeModal() {
             <span class="ext-card-name">{{ p.name }}</span>
             <span class="ext-card-type">{{ p.type }}</span>
           </div>
+          <button
+            v-if="p.methods.includes('runExe')"
+            class="ext-run-btn"
+            :disabled="runningPluginId === p.id"
+            :title="'运行 ' + p.name"
+            @click="runExePlugin(p)"
+          >
+            {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
+          </button>
           <span class="ext-status">已装</span>
         </div>
         <div v-if="!pluginStore.plugins.length" class="ext-empty">
           暂无插件 · 点击上方「一键免费获取」安装
+        </div>
+      </div>
+
+      <!-- EXE 配置弹窗：选择 exe 后填写名称/描述/默认参数/类型 -->
+      <div v-if="exeDialogOpen" class="ext-exe-modal" @click.self="exeDialogOpen = false">
+        <div class="ext-exe-modal-card">
+          <div class="ext-exe-modal-title">导入本地 EXE → 插件</div>
+          <label class="ext-exe-field">
+            <span class="ext-exe-label">工具名称 *</span>
+            <input v-model="exeDraft.name" class="ext-exe-input" placeholder="如 ffmpeg / 批量处理脚本" />
+          </label>
+          <label class="ext-exe-field">
+            <span class="ext-exe-label">用途描述</span>
+            <textarea
+              v-model="exeDraft.description"
+              class="ext-exe-input ext-exe-textarea"
+              placeholder="这个工具是干嘛的？（主脑将据此感知并调用）"
+            ></textarea>
+          </label>
+          <label class="ext-exe-field">
+            <span class="ext-exe-label">默认调用参数</span>
+            <input v-model="exeDraft.exeArgs" class="ext-exe-input" placeholder="如 -i input.mp4 output.mp4（空格分隔，可留空）" />
+          </label>
+          <label class="ext-exe-field">
+            <span class="ext-exe-label">插件类型</span>
+            <select v-model="exeDraft.toolType" class="ext-exe-input">
+              <option value="skill">skill（推荐 · 主脑感知并调用）</option>
+              <option value="toolchain">toolchain（参与编译参数）</option>
+            </select>
+          </label>
+          <div class="ext-exe-modal-actions">
+            <button class="ext-exe-cancel" :disabled="exeLoading" @click="exeDialogOpen = false">取消</button>
+            <button class="ext-exe-confirm" :disabled="exeLoading" @click="submitExeToPlugin">
+              <span v-if="exeLoading" class="ext-spinner" />
+              {{ exeLoading ? "生成中…" : "生成插件" }}
+            </button>
+          </div>
         </div>
       </div>
       </div>
@@ -474,6 +627,62 @@ function closeModal() {
   opacity: 0.6;
   cursor: wait;
 }
+/* ===== 一键本地 EXE 转插件 ===== */
+.ext-exe-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 0;
+}
+.ext-exe-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ext-exe-tool-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fbbf24;
+}
+.ext-exe-tool-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.1s;
+}
+.ext-exe-tool-btn:hover {
+  filter: brightness(1.15);
+  transform: translateY(-1px);
+}
+/* 插件卡片「▶ 运行」按钮（exe 插件） */
+.ext-run-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #93c5fd;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ext-run-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+.ext-run-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 /* ===== 插件列表 ===== */
 .ext-list {
   display: flex;
@@ -541,5 +750,93 @@ function closeModal() {
   to {
     transform: rotate(360deg);
   }
+}
+/* ===== EXE 配置弹窗（fixed 全屏遮罩，避开 ext-card 的 overflow 裁剪） ===== */
+.ext-exe-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.ext-exe-modal-card {
+  width: 100%;
+  max-width: 380px;
+  background: #1e1e1e;
+  border: 1px solid #374151;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  color: #e5e7eb;
+}
+.ext-exe-modal-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+.ext-exe-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ext-exe-label {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.ext-exe-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid #374151;
+  background: #262626;
+  color: #f3f4f6;
+  font-size: 12px;
+  outline: none;
+  box-sizing: border-box;
+}
+.ext-exe-input:focus {
+  border-color: #f59e0b;
+}
+.ext-exe-textarea {
+  min-height: 56px;
+  resize: vertical;
+}
+.ext-exe-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.ext-exe-cancel {
+  padding: 6px 14px;
+  border: 1px solid #374151;
+  border-radius: 7px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ext-exe-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  color: #1e1e1e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ext-exe-confirm:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 </style>

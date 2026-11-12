@@ -733,6 +733,249 @@ rl.on("line", (line) => {
 }
 
 // ---------------------------------------------------------------------------
+// exe_to_plugin（本地 EXE 转插件）
+// ---------------------------------------------------------------------------
+
+/// 生成 exe 插件的 get_system_prompt 文本：告诉主脑「这是什么工具 + 怎么调用」。
+fn exe_tool_system_prompt(id: &str, name: &str, desc: &str) -> String {
+    format!(
+        "你有一个本地 EXE 工具「{name}」（本地 EXE 转插件，id={id}）。\n\
+         用途：{desc}\n\
+         调用方式：当任务需要该工具时，通过 call_plugin_method 调用本插件的 runExe 方法，\n\
+         参数 {{ pluginId: \"{id}\", method: \"runExe\", params: {{ args: [\"参数1\",\"参数2\"] }} }}，\n\
+         返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。"
+    )
+}
+
+/// 生成 exe 插件的 index.mjs（JSON-RPC over stdio）。
+///
+/// 用 raw string + `__哨兵__` 替换（而非 format! 双写大括号），保证 JS 代码可读、零转义错位。
+fn exe_tool_index_mjs(id: &str, name: &str, desc: &str, kind: &str) -> String {
+    let methods = if kind == "toolchain" {
+        r#"["get_system_prompt", "getCompileArgs", "runExe"]"#
+    } else {
+        r#"["get_system_prompt", "runExe"]"#
+    };
+    let tpl = r#"// __ID__ · 本地 EXE 转插件（__KIND__）
+// 【安全说明】本插件用 child_process.spawn 调用插件目录 bin/ 下复制的 exe。
+//   遵守 docs/plugin-contract.md §4：JSON-RPC 2.0 over stdio（NDJSON 单行帧）。
+// 方法：
+//   - get_system_prompt → 返回描述（主脑感知本工具与调用方式）
+//   - runExe({args})   → spawn 本地 exe，返回 { stdout, stderr, code }
+//   - getCompileArgs   → 返回 { extraArgs }（toolchain 型：默认参数作额外编译参数）
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const manifest = JSON.parse(fs.readFileSync(path.join(here, "plugin.json"), "utf8"));
+const exePath = path.join(here, manifest.exePath || "bin");
+const defaultArgs = String(manifest.exeArgs || "").split(/\s+/).filter(Boolean);
+
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+
+const SYSTEM_PROMPT = "__SYSTEM_PROMPT__";
+
+function runExe(args) {
+  return new Promise((resolve) => {
+    const child = spawn(exePath, args, { windowsHide: true, cwd: here });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (code) => resolve({ stdout, stderr, code }));
+    child.on("error", (e) => resolve({ stdout, stderr, code: -1, error: String(e) }));
+  });
+}
+
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  const { id, method, params = {} } = msg || {};
+  if (method === "handshake") {
+    send({ jsonrpc: "2.0", id, result: { contractVersion: "0.1.0", runtime: "node", methods: __METHODS__ } });
+  } else if (method === "get_system_prompt") {
+    send({ jsonrpc: "2.0", id, result: { systemPrompt: SYSTEM_PROMPT } });
+  } else if (method === "runExe") {
+    const args = Array.isArray(params.args) ? params.args : defaultArgs;
+    const r = await runExe(args);
+    send({ jsonrpc: "2.0", id, result: r });
+  } else if (method === "getCompileArgs") {
+    send({ jsonrpc: "2.0", id, result: { extraArgs: defaultArgs } });
+  } else {
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method: " + method } });
+  }
+});
+"#;
+    // system_prompt 需转义为 JS 双引号字符串字面量（反斜杠 + 双引号）
+    let prompt = exe_tool_system_prompt(id, name, desc)
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    tpl.replace("__ID__", id)
+        .replace("__KIND__", kind)
+        .replace("__METHODS__", methods)
+        .replace("__SYSTEM_PROMPT__", &prompt)
+}
+
+/// 本地 EXE → 插件：复制 exe 到 `plugins/<id>/bin/`，生成符合契约的
+/// plugin.json（type=skill 或 toolchain）+ index.mjs + .contract.json，原子移入。
+///
+/// 契约约束（重要）：现有契约**没有**「主脑直接 spawn 本地 exe」的类型；
+/// 通用调用通道是 `call_plugin_method`（JSON-RPC over stdio）。因此 exe 插件
+/// 以 type=skill 让主脑感知（query_external_skills 按 methods 含 get_system_prompt
+/// 列出；主脑加载该 prompt 后知道本工具与调用方式），index.mjs 内部用
+/// child_process.spawn 调 bin/ 下 exe，对外暴露 runExe 方法。
+/// 可注入插件根目录的版本（生产走 `plugins_dir`；单测传临时目录隔离 %APPDATA%）。
+fn exe_to_plugin_in(
+    base: &Path,
+    exe_path: &str,
+    name: Option<String>,
+    description: Option<String>,
+    exe_args: Option<String>,
+    tool_type: Option<String>,
+) -> Result<PluginInfo, AppError> {
+    let src = Path::new(exe_path);
+    // 1) 校验源 exe 存在且为 .exe
+    if !src.is_file() {
+        return Err(AppError::new(
+            "EXE_TOOL_SRC",
+            format!("源文件不存在：{exe_path}"),
+        ));
+    }
+    let is_exe = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !is_exe {
+        return Err(AppError::new("EXE_TOOL_SRC", "仅支持 .exe 可执行文件"));
+    }
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| AppError::new("EXE_TOOL_SRC", "源文件名非 UTF-8"))?
+        .to_string();
+
+    // 2) id 白名单合法 + 显示名/描述/默认参数
+    let ts = now_millis();
+    let id = format!("local-tool-{ts}");
+    let display = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| file_name.trim_end_matches(".exe").to_string());
+    let desc = description
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("本地 EXE 工具：{file_name}"));
+    let default_args = exe_args.filter(|s| !s.trim().is_empty()).unwrap_or_default();
+    let kind = match tool_type.as_deref() {
+        Some("toolchain") => "toolchain",
+        _ => "skill", // 默认 skill：主脑感知最强（methods 含 get_system_prompt）
+    };
+
+    // 3) staging 原子写入 → rename 到 plugins/<id>/（避免半成品目录）
+    let plugins_root = base.to_path_buf();
+    if let Err(e) = std::fs::create_dir_all(&plugins_root) {
+        return Err(AppError::internal().with_detail(format!("创建插件目录失败：{e}")));
+    }
+    let staging = plugins_root.join(format!(".staging-exe-{ts}"));
+    let final_dir = plugins_root.join(&id);
+    let _ = std::fs::remove_dir_all(&staging); // 防御性清理历史 staging
+    let bin_dir = staging.join("bin");
+    if let Err(e) = std::fs::create_dir_all(&bin_dir) {
+        return Err(AppError::internal().with_detail(format!("创建 bin 目录失败：{e}")));
+    }
+    let dest_exe = bin_dir.join(&file_name);
+    if let Err(e) = std::fs::copy(src, &dest_exe) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::new("EXE_TOOL_COPY", format!("复制 exe 失败：{e}")));
+    }
+
+    // 4) plugin.json（含自定义 exeName/exePath/exeArgs/toolType，供 index.mjs 读取）
+    let methods: Vec<&str> = if kind == "toolchain" {
+        vec!["get_system_prompt", "getCompileArgs", "runExe"]
+    } else {
+        vec!["get_system_prompt", "runExe"]
+    };
+    let manifest = serde_json::json!({
+        "id": id,
+        "name": display,
+        "version": "1.0.0",
+        "type": kind,
+        "author": "WebToExe",
+        "description": desc,
+        "entry": "index.mjs",
+        "runtime": "node",
+        "enabled": true,
+        "methods": methods,
+        "hostMinVersion": "6.2.0",
+        // 自定义扩展字段：index.mjs 读自身 plugin.json 定位 bin exe 与默认参数
+        "exeName": file_name,
+        "exePath": format!("bin/{file_name}"),
+        "exeArgs": default_args,
+        "toolType": kind
+    });
+    let manifest_str = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
+    if let Err(e) = std::fs::write(staging.join("plugin.json"), manifest_str) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")));
+    }
+
+    // 5) index.mjs（JSON-RPC over stdio）
+    let index_mjs = exe_tool_index_mjs(&id, &display, &desc, kind);
+    if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")));
+    }
+
+    // 6) .contract.json（安装回执）
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": ts,
+        "source": "exe-to-plugin"
+    });
+    let contract_str = serde_json::to_string(&contract)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    if let Err(e) = std::fs::write(staging.join(".contract.json"), contract_str) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
+    }
+
+    // 7) 原子移入：目标已存在（同 ts 几乎不可能）则先删，再 rename
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+    }
+    if let Err(e) = std::fs::rename(&staging, &final_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::new("EXE_TOOL_RENAME", format!("移入插件目录失败：{e}")));
+    }
+
+    parse_plugin_info(&final_dir)
+        .ok_or_else(|| AppError::new("EXE_TOOL_JSON", "写入后解析 plugin.json 失败"))
+}
+
+/// 本地 EXE → 插件（IPC 入口，见 `exe_to_plugin_in` 契约说明）。
+#[tauri::command]
+pub async fn exe_to_plugin(
+    exe_path: String,
+    name: Option<String>,
+    description: Option<String>,
+    exe_args: Option<String>,
+    tool_type: Option<String>,
+) -> Result<PluginInfo, AppError> {
+    exe_to_plugin_in(
+        &plugins_dir(),
+        &exe_path,
+        name,
+        description,
+        exe_args,
+        tool_type,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // toggle_plugin
 // ---------------------------------------------------------------------------
 
@@ -1446,6 +1689,112 @@ mod tests {
         // 5) id 满足白名单（web-tool- 前缀 + 数字，字母/数字/连字符）
         assert!(valid_plugin_id(id));
 
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- exe 转插件：skill 型契约全链路（复制 exe + manifest + index.mjs + 安装）----
+    #[test]
+    fn exe_to_plugin_skill_contract() {
+        let base = tmp_dir("exetool");
+        // 假 exe（任意字节：仅校验扩展名 + 复制，不执行）
+        let exe = base.join("mytool.exe");
+        std::fs::write(&exe, b"MZ fake exe").unwrap();
+
+        let info = exe_to_plugin_in(
+            &base,
+            exe.to_str().unwrap(),
+            Some("我的工具".to_string()),
+            Some("处理视频".to_string()),
+            Some("-i in.mp4".to_string()),
+            Some("skill".to_string()),
+        )
+        .expect("导入应成功");
+        assert!(info.id.starts_with("local-tool-"), "id 应 local-tool- 前缀：{}", info.id);
+        assert_eq!(info.plugin_type, "skill");
+        assert_eq!(info.runtime, "node");
+        assert_eq!(info.entry, "index.mjs");
+        assert!(info.methods.contains(&"get_system_prompt".to_string()));
+        assert!(info.methods.contains(&"runExe".to_string()));
+        assert!(!info.methods.contains(&"getCompileArgs".to_string()));
+
+        // exe 复制到 bin/ 且内容原样
+        let dir = base.join(&info.id);
+        assert!(dir.join("bin/mytool.exe").is_file(), "exe 应复制到 bin/");
+        assert_eq!(
+            std::fs::read(dir.join("bin/mytool.exe")).unwrap(),
+            b"MZ fake exe"
+        );
+        assert!(dir.join("index.mjs").is_file());
+        assert!(dir.join(".contract.json").is_file());
+
+        // manifest 自定义字段 + systemPrompt 注入
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["exePath"], "bin/mytool.exe");
+        assert_eq!(manifest["exeName"], "mytool.exe");
+        assert_eq!(manifest["exeArgs"], "-i in.mp4");
+        assert_eq!(manifest["toolType"], "skill");
+        let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
+        assert!(idx.contains("runExe"), "index.mjs 应含 runExe");
+        assert!(idx.contains("child_process"), "index.mjs 应 import child_process");
+        assert!(idx.contains("我的工具"), "systemPrompt 应注入工具名");
+
+        // 扫描可见
+        let list = scan_plugins(&base);
+        assert!(list.iter().any(|p| p.id == info.id));
+        // 无残留 staging
+        let staging = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
+            .count();
+        assert_eq!(staging, 0, "不应残留 staging");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- exe 转插件：toolchain 型 methods 含 getCompileArgs + name 回退 ----
+    #[test]
+    fn exe_to_plugin_toolchain_methods() {
+        let base = tmp_dir("exetool-tc");
+        let exe = base.join("cc.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let info = exe_to_plugin_in(
+            &base,
+            exe.to_str().unwrap(),
+            None,
+            None,
+            Some("-O3".to_string()),
+            Some("toolchain".to_string()),
+        )
+        .expect("导入应成功");
+        assert_eq!(info.plugin_type, "toolchain");
+        assert!(info.methods.contains(&"getCompileArgs".to_string()));
+        assert!(info.methods.contains(&"runExe".to_string()));
+        assert_eq!(info.name, "cc", "name 应回退为 exe 文件名（去 .exe）");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- exe 转插件：拒绝非 exe / 不存在文件 ----
+    #[test]
+    fn exe_to_plugin_rejects_non_exe() {
+        let base = tmp_dir("exetool-bad");
+        let txt = base.join("notes.txt");
+        std::fs::write(&txt, b"hi").unwrap();
+        let err = exe_to_plugin_in(&base, txt.to_str().unwrap(), None, None, None, None)
+            .expect_err("非 exe 应报错");
+        assert_eq!(err.code, "EXE_TOOL_SRC");
+        let err2 = exe_to_plugin_in(
+            &base,
+            base.join("ghost.exe").to_str().unwrap(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("不存在应报错");
+        assert_eq!(err2.code, "EXE_TOOL_SRC");
         std::fs::remove_dir_all(&base).ok();
     }
 }

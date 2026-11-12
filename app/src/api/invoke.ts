@@ -713,6 +713,24 @@ export const api = {
    */
   webToPlugin: (dom: string, name?: string) =>
     invoke<PluginInfo>("web_to_plugin", { dom, name: name ?? null }),
+  /**
+   * 一键本地 EXE 转插件：复制 exe 到 plugins/<id>/bin/ + 生成符合契约的插件
+   * （type=skill|toolchain，get_system_prompt 让主脑感知 + runExe 调用 exe），返回 PluginInfo。
+   */
+  exeToPlugin: (opts: {
+    exePath: string;
+    name?: string;
+    description?: string;
+    exeArgs?: string;
+    toolType?: "skill" | "toolchain";
+  }) =>
+    invoke<PluginInfo>("exe_to_plugin", {
+      exePath: opts.exePath,
+      name: opts.name ?? null,
+      description: opts.description ?? null,
+      exeArgs: opts.exeArgs ?? null,
+      toolType: opts.toolType ?? null,
+    }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),
