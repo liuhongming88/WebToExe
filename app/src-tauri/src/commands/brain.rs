@@ -157,6 +157,14 @@ pub async fn generate_via_api(requirement: String) -> Result<brain::ApiGenerateO
     brain::generate_code(&requirement).await
 }
 
+/// Refiner 缝合：把网页 RPA 抓取的碎片代码（可能截断/未闭合）交给本地免 Key 免费网关
+/// （127.0.0.1:8787，auto）缝合补全成完整可编译代码。永不抛错：失败返回 ok=false，
+/// 调用方走「落盘原碎片 → 编译报错 → 打回重写」兜底。
+#[tauri::command]
+pub async fn refine_code(raw_code: String, language: Option<String>) -> brain::RefineOutcome {
+    brain::refine_code(&raw_code, language.as_deref()).await
+}
+
 /// P1 工具循环：带 OpenAI function calling 的一轮副脑对话。
 /// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
 #[tauri::command]

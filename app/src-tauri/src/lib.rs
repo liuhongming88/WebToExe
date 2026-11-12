@@ -147,6 +147,7 @@ pub fn run() {
             commands::brain::save_brain_config,
             commands::brain::squash_errors,
             commands::brain::generate_via_api,
+            commands::brain::refine_code,
             commands::brain::chat_with_tools,
             commands::brain::dev_generate_code,
             commands::fetch_url::fetch_url_text,

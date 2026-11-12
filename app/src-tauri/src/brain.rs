@@ -1502,6 +1502,113 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
     })
 }
 
+/// Refiner 缝合 System Prompt：把网页抓取的碎片代码合并补全成可编译的完整代码。
+/// 硬性要求：闭合所有标签/括号、补全缺失逻辑、只输出代码（禁止解释）。
+pub const REFINE_SYSTEM: &str = "你是一个代码合并专家。以下是从网页 AI 抓取到的碎片化代码，可能存在截断或未闭合。请分析需求，将其合并为完整的、可直接编译的代码。必须闭合所有标签和括号，补全缺失的逻辑，不要任何解释，只输出代码。";
+
+/// Refiner 缝合结果：匹配前端 `RefineResult`（refined=false 表示代码已完整、未调 API）。
+#[derive(serde::Serialize)]
+pub struct RefineOutcome {
+    pub ok: bool,
+    pub code: String,
+    pub model: String,
+    pub refined: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Refiner 缝合：把网页抓取的碎片代码交给本地免 Key 免费网关（127.0.0.1:8787，auto 模型）
+/// 缝合补全。永不抛错：网关不可用 / 返回空时返回 ok=false，调用方走「落盘原碎片 → 编译报错 → 打回重写」兜底。
+///
+/// 先做完整性体检（`orchestrator::code_needs_refine`，与 write_code 同源判定）：
+/// 代码已完整 → refined=false 原码直通，**绝不浪费一次 API 调用**；确实截断才调模型缝合。
+pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
+    let fail = |note: &str| RefineOutcome {
+        ok: false,
+        code: String::new(),
+        model: "auto".to_string(),
+        refined: false,
+        note: Some(note.to_string()),
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return fail("碎片代码为空，无法缝合");
+    }
+    // 完整性体检：已完整（refined=false）直接原码直通，绝不浪费一次 API 调用
+    if !crate::orchestrator::code_needs_refine(raw) {
+        return RefineOutcome {
+            ok: true,
+            code: raw.to_string(),
+            model: "auto".to_string(),
+            refined: false,
+            note: Some("代码已完整，无需缝合".to_string()),
+        };
+    }
+    // 缝合专用：强制指向本地免 Key 免费网关 + auto（自动挑最快模型）。
+    // 绝不受用户网关配置影响——缝合是编译前置的极速免费增强，不消耗用户积分。
+    let cfg = BrainConfig {
+        enabled: true,
+        engine: default_brain_engine(),
+        base_url: DEFAULT_BASE_URL.to_string(),
+        model: "auto".to_string(),
+        api_key: String::new(),
+        cross_review: false,
+        timeout_ms: 45_000,
+        api_fallback: ApiFallback::default(),
+        debate: DebateConfig::default(),
+        providers: Vec::new(),
+        active_provider_id: String::new(),
+    };
+    let user = format!(
+        "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
+        clip_chars(raw, 60_000)
+    );
+    let text = match chat(&cfg, REFINE_SYSTEM, &user, 8000).await {
+        Ok(t) => t,
+        // 本机网关连续超时：静默降级到内置免费池，救场不因 8787 卡死而整体失败
+        Err(e) if is_timeout_like(&e) && is_local_url(&cfg.base_url) => {
+            diag("[brain] Refiner 本机网关连续超时，静默降级到内置免费池…");
+            match chat_free_pool(REFINE_SYSTEM, &user, 8000).await {
+                Ok(t) => t,
+                Err(_) => return fail(&format!("缝合失败：本地网关与免费池均不可用（{}）", e.message)),
+            }
+        }
+        Err(e) => return fail(&format!("缝合失败：{}", e.message)),
+    };
+    let code = extract_refined_code(&text);
+    if code.is_empty() {
+        return fail("缝合接口返回空代码");
+    }
+    diag(&format!(
+        "[brain] Refiner 缝合完成（{} 字符，原碎片 {} 字符）",
+        code.len(),
+        raw.len()
+    ));
+    RefineOutcome {
+        ok: true,
+        code,
+        model: "auto".to_string(),
+        refined: true,
+        note: Some("已由 Refiner 缝合补全".to_string()),
+    }
+}
+
+/// 从缝合响应里提取最终代码：优先取最大的围栏块内容（缝合可能返回 ```html``` 等），
+/// 无围栏时整段即代码（Prompt 已要求「只输出代码」）。
+fn extract_refined_code(text: &str) -> String {
+    let t = text.trim();
+    if t.contains("```") {
+        let blocks = scan_fenced_blocks(t);
+        if let Some(b) = blocks.into_iter().max_by_key(|b| b.body.len()) {
+            let body = b.body.trim();
+            if !body.is_empty() {
+                return body.to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
 /// 🚀 开发者模式专用：直接用顶层「外脑网关」配置生成代码。
 ///
 /// 与 `generate_code`（API 兜底）的区别：

@@ -93,6 +93,81 @@ pub fn build_brain_user_prompt(requirement: &str, feedback: Option<&str>) -> Str
 }
 
 // ---------------------------------------------------------------------------
+// Draft & Refine：网页碎片代码「缝合」核心
+// ---------------------------------------------------------------------------
+//
+// 网页 RPA 抓取的代码可能因流式输出被截断（缺 </html> / <script> 未闭合 /
+// 大括号不配平）。原「边抓边编译」会在 write_code 里直接拦截并打回，导致
+// 平台与网页 AI 反复空转。V6.4 改为 Draft & Refine：
+//   1. 抓到的碎片代码【原封不动】传给 agentStore（Draft，不拦截）；
+//   2. 落盘前先调本地 API 模型「缝合」（Refine）：补全缺失标签 / 配平括号；
+//   3. 缝合成功才 write_file 落盘 → 编译；缝合失败或编译仍失败才打回网页。
+// 本段只提供缝合协议的纯核心（完整性判定），Prompt 组装与 API 调用在
+// `brain::refine_code`，前端编排在 `agent.refineCode`。
+
+/// 判定一段代码是否需要缝合（完整性体检）。
+///
+/// 与 `commands::project::html_fatal_problem` 同源判定：缺 </html>、<script>/<style>
+/// 未闭合、代码在标签中途结束都算碎片；C++/Python 看大括号配平。
+/// 纯函数可单测：完整代码返回 false，截断代码返回 true。
+pub(crate) fn code_needs_refine(raw: &str) -> bool {
+    let text = raw.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    // --- HTML 碎片判定 ---
+    let looks_html = lower.contains("<html")
+        || lower.contains("<!doctype")
+        || lower.contains("<body")
+        || lower.contains("<head")
+        || lower.contains("<script")
+        || lower.contains("<style");
+    if looks_html {
+        // 有 HTML 结构但缺 </html> → 截断
+        if lower.contains("<html") && !lower.contains("</html>") {
+            return true;
+        }
+        if tag_unclosed(&lower, "script") || tag_unclosed(&lower, "style") {
+            return true;
+        }
+        // 代码在标签中途结束（末尾不是 > 也不是换行+正常结尾）
+        let trimmed = raw.trim_end();
+        if !trimmed.ends_with('>') && !trimmed.ends_with("</html>") {
+            return true;
+        }
+        return false;
+    }
+    // --- C++ / Python / 通用：大括号配平 ---
+    braces_unbalanced(text)
+}
+
+/// 检测 `<tag>` 是否未闭合（raw text 感知：内容里的 `<tag` 字样不算标签）。
+fn tag_unclosed(lower: &str, tag: &str) -> bool {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut idx = 0usize;
+    while let Some(pos) = lower[idx..].find(&open) {
+        let start = idx + pos;
+        // 找到闭合标签
+        if let Some(cpos) = lower[start..].find(&close) {
+            idx = start + cpos + close.len();
+        } else {
+            return true; // 有开无闭
+        }
+    }
+    false
+}
+
+/// 大括号配平（简单计数，忽略字符串/注释的近似判定——缝合只做粗筛，
+/// 精确判定交给 write_code / 编译器，绝不因误判拦下合法代码）。
+fn braces_unbalanced(text: &str) -> bool {
+    let open = text.chars().filter(|&c| c == '{').count();
+    let close = text.chars().filter(|&c| c == '}').count();
+    open != close
+}
+
+// ---------------------------------------------------------------------------
 // 动作模型（严格 JSON 契约）
 // ---------------------------------------------------------------------------
 
@@ -1295,6 +1370,50 @@ pub fn orchestrator_step(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // —— Draft & Refine 缝合核心：code_needs_refine / build_refine_prompt ——
+
+    #[test]
+    fn refine_complete_html_needs_no_stitch() {
+        let ok = "<!DOCTYPE html>\n<html><head></head><body><script>let a=1;</script></body></html>";
+        assert!(!code_needs_refine(ok), "完整 HTML 不应缝合");
+    }
+
+    #[test]
+    fn refine_truncated_html_missing_close_needs_stitch() {
+        let truncated = "<!DOCTYPE html>\n<html><head></head><body><script>let a=1;";
+        assert!(code_needs_refine(truncated), "缺 </html>/</script> 应缝合");
+    }
+
+    #[test]
+    fn refine_truncated_html_unclosed_script_needs_stitch() {
+        // 缺 </script> 的典型碎片（script 开标签在，闭合丢失）
+        let no_close = "<html><body><script>function f(){ let x=1;";
+        assert!(code_needs_refine(no_close), "缺 </script> 应缝合");
+    }
+
+    #[test]
+    fn refine_balanced_cpp_needs_no_stitch() {
+        let ok = "#include <iostream>\nint main(){ return 0; }";
+        assert!(!code_needs_refine(ok), "大括号配平的 C++ 不应缝合");
+    }
+
+    #[test]
+    fn refine_unbalanced_cpp_needs_stitch() {
+        let truncated = "#include <iostream>\nint main(){ std::cout << 1;";
+        assert!(code_needs_refine(truncated), "大括号不配平应缝合");
+    }
+
+    #[test]
+    fn refine_empty_needs_no_stitch() {
+        assert!(!code_needs_refine("   "), "空代码不应缝合");
+    }
+
+    #[test]
+    fn refine_html_with_style_unclosed_needs_stitch() {
+        let truncated = "<html><head><style>.a{color:red}</style></head><body>hi";
+        assert!(code_needs_refine(truncated), "缺 </body>/</html> 且末尾非 > 应缝合");
+    }
 
     // —— 编译参数组装：build_args_from_spec 四组覆盖 ——
 
