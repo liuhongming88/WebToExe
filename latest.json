@@ -1,10 +1,10 @@
 {
   "version": "6.3.0",
-  "notes": "WebToExe v6.3.0：插件管家自主吞噬（Auto-Scavenge）+ Lazy Load 机制 + 免Key免费模型网关 + Tab隔离与运行时增强 + 像素级截图与矩形裁切 + 儿童模式 + 状态注入 + 极客锁 + 亮蓝虚线按钮体系",
-  "pub_date": "2026-11-12T04:58:58Z",
+  "notes": "WebToExe v6.3.0（重打包）：赛博星空启动视频 + Draft & Refine 代码缝合 + 防猝死熔断（风控识别/白屏守卫/失败退避）+ 网页加载失败修复 + 插件管家自主吞噬 + 免Key免费模型网关 + Tab隔离 + 像素级截图 + 儿童模式 + 状态注入 + 极客锁",
+  "pub_date": "2026-11-12T20:47:29Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRibWZvcmc3YndDV1RubEo2a25YOS8xWmo4WWlJRGVZd3FXSlR0ZHNSM2I0U0Evem5JQWVTbkJTVmY1NTQzS3NhcWxoR1RDenhGNXhUUmp3K2VPand3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NDU5MjQ5CWZpbGU6V2ViVG9FeGVfNi4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMy4wCmRPVmZGQTVCY1haaTIwTk1VRW1saTh4MVFjWGpid2crS09nOFd4Y005VHg4VmowQitvQ2tjSkRaWm9acEpMWFlhMjVhdG8zTkE2dXdHUDBkTEUvZkRRPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTU1Q0ZoMUJBQVFIR2gxckNMY0xUVElWS0NsRlRreWZYaGdyWm8vcVhEK1JtSG1rS3RMbHJpK29tN2Vyc1F6ZXhtbE0wZXFLWnh5V3ViQysxSllEQ0FVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NTE3MzkyCWZpbGU6V2ViVG9FeGVfNi4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMy4wClZ3S0RpK3NEdHRkMmxEUmw5ZWNZNm1yYUxjTUZrSTZ2UStlTGtsUnVQL1dEY3RjZ1ZPdXV0VitOc0NpTE9Jc056S2JpK01wd0RzR3BBSktoMWhjL0JBPT0K",
       "url": "https://gitee.com/WebToExe/WebToExe/releases/download/v6.3.0/WebToExe_6.3.0_x64-setup.exe"
     }
   }
