@@ -224,6 +224,8 @@ pub fn run() {
                         Err(e) => eprintln!("[gateway] 内嵌网关启动失败：{e}"),
                     }
                 });
+                // 插件市场真实轮询：定期拉 Gitee manifest.json 刷新内存缓存（与网关同生共死）
+                gateway::market::spawn_poller();
             }
 
             // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui

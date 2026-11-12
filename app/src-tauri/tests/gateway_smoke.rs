@@ -134,3 +134,44 @@ async fn smoke_chat_nonstream() {
         &content[..content.len().min(100)]
     );
 }
+
+/// 5) 插件市场真实轮询：refresh_market 拉真实 Gitee manifest 替换 seed，
+///    再经 /api/market/plugins 返回真实数据（真实 desc 含「Rust 网关」，seed 不含）。
+#[tokio::test(flavor = "multi_thread")]
+async fn smoke_market_poll() {
+    // 真实拉取 Gitee manifest（替换内置 seed）
+    let n = gateway::market::refresh_market()
+        .await
+        .expect("市场清单拉取失败");
+    assert!(n >= 1, "市场应至少 1 款，实际 {n}");
+    eprintln!("[market] refresh_market OK：{n} 款（真实 manifest 已替换 seed）");
+
+    let port = gateway::start_server(8794, 8794).await.expect("端口 8794 绑定失败");
+    let client = reqwest::Client::new();
+    let v: serde_json::Value = client
+        .get(format!("http://127.0.0.1:{port}/api/market/plugins"))
+        .send()
+        .await
+        .expect("市场请求失败")
+        .json()
+        .await
+        .expect("市场 JSON 解析失败");
+    let plugins = v["plugins"].as_array().expect("plugins 应为数组");
+    assert!(!plugins.is_empty(), "市场非空");
+    let has_provider = plugins.iter().any(|p| p["id"] == json!("provider-dsh-free"));
+    assert!(has_provider, "应含 provider-dsh-free");
+    let desc = plugins
+        .iter()
+        .find(|p| p["id"] == json!("provider-dsh-free"))
+        .and_then(|p| p["description"].as_str())
+        .unwrap_or("");
+    // 真实 manifest 的 description 含「Rust 网关」（seed 不含），证明 Mock 已被真实数据替换
+    assert!(
+        desc.contains("Rust 网关"),
+        "应来自真实 manifest（当前 desc={desc}）"
+    );
+    eprintln!(
+        "[market] 真实清单 OK：{} 款，provider-dsh-free desc 含「Rust 网关」",
+        plugins.len()
+    );
+}
