@@ -22,6 +22,7 @@ import NewProjectPopover from "./NewProjectPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
+import RiskGuard from "../common/RiskGuard.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
@@ -37,6 +38,7 @@ import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
+import { useSecurityStore } from "../../stores/security";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -51,6 +53,7 @@ const build = useBuildStore();
 const taskStore = useTaskStore();
 const orchestrator = useOrchestratorStore();
 const autoScavenge = useAutoScavengeStore();
+const security = useSecurityStore();
 const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
@@ -236,6 +239,24 @@ async function handleBrainSend() {
 async function sendBrainCommand() {
   const text = brainInput.value.trim();
   if (!text) return;
+
+  // 前端防线①：高危指令强提醒（删盘 / 改注册表 / 脚本宿主 / 提示词注入 …）。
+  // 命中不等于拒绝——用户必须勾选确认才继续；取消则保留原文，方便修改。
+  const hits = security.scanPrompt(text);
+  if (hits.length) {
+    const ok = await security.request({
+      title: `检测到 ${hits.length} 类高危指令`,
+      subtitle: "这条指令涉及系统级操作，主脑可能会在你的电脑上执行删除、改配置或运行脚本等动作。",
+      items: hits.map((h) => `${h.label}：${h.sample}`),
+      level: "danger",
+      confirmText: "我已知晓风险，仍要发送",
+    });
+    if (!ok) {
+      logs.push("SYS", "已拦截高危指令（未发送）。建议改成更具体的正常需求，或先备份项目目录。", "warn");
+      return;
+    }
+    logs.push("SYS", `用户已确认高危指令：${hits.map((h) => h.label).join(" / ")}`, "warn");
+  }
 
   // ① 智能吞噬：🤖 模式开启，或自然语言命中「把 … 装进来」
   if (scavengeMode.value || SCAVENGE_RE.test(text)) {
@@ -848,6 +869,8 @@ onMounted(() => {
     />
     <!-- 软件功能引导：首启自动弹一次，之后可从控制坞「更多」/设置页再次打开 -->
     <FeatureGuide v-model:open="showGuide" />
+    <!-- 全局风险确认弹窗：高危指令 / 未签名插件执行前强警告（前端防线） -->
+    <RiskGuard />
     <ToastHost />
     <!-- 主脑自主吞噬全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />

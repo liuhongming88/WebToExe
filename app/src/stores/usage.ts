@@ -1,0 +1,171 @@
+// 今日免费额度看板数据源（前端防线：让用户对「免费 Token 消耗」有感知）。
+// 权威数据在网关侧（单设备/单 IP 每日限额 + 429 熔断）；前端做两件事：
+//   1) 优先读网关 GET /v1/usage（后端补上即自动生效，无需改前端）；
+//   2) 网关暂未提供时，用本机计数兜底（按字符数粗估 token），并在 UI 上如实标注「本机估算」。
+// 只统计「走本地免费网关」的调用；RPA 走网页账号，不消耗平台额度。
+import { defineStore } from "pinia";
+
+/** 与后端约定的默认限额（服务端下发时以服务端为准） */
+export const DAILY_REQUEST_LIMIT = 100;
+export const DAILY_TOKEN_LIMIT = 100_000;
+/** 内嵌网关基址（与 ExtensionCenter / BrainCard 保持一致） */
+const GATEWAY_BASE = "http://127.0.0.1:8787";
+const LS_USAGE = "webtoexe.gateway.usage.v1";
+
+export type UsageSource = "server" | "local" | "offline";
+
+interface Bucket {
+  /** 本地日期 YYYY-MM-DD（跨天自动归零） */
+  date: string;
+  requests: number;
+  tokens: number;
+}
+
+function todayKey(): string {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function emptyBucket(): Bucket {
+  return { date: todayKey(), requests: 0, tokens: 0 };
+}
+
+function loadBucket(): Bucket {
+  try {
+    const raw = localStorage.getItem(LS_USAGE);
+    if (!raw) return emptyBucket();
+    const b = JSON.parse(raw) as Partial<Bucket>;
+    if (!b || b.date !== todayKey()) return emptyBucket();
+    return {
+      date: b.date,
+      requests: Math.max(0, Number(b.requests) || 0),
+      tokens: Math.max(0, Number(b.tokens) || 0),
+    };
+  } catch {
+    return emptyBucket();
+  }
+}
+
+/** 粗估 token：中日韩字符约 1 字 ≈ 1 token，英文约 4 字符 ≈ 1 token，混合按 0.6 系数折中 */
+export function estimateTokens(chars: number): number {
+  const n = Math.max(0, Math.round(chars));
+  return Math.round(n * 0.6);
+}
+
+export const useUsageStore = defineStore("usage", {
+  state: () => ({
+    bucket: loadBucket() as Bucket,
+    limitRequests: DAILY_REQUEST_LIMIT,
+    limitTokens: DAILY_TOKEN_LIMIT,
+    /** 数据来源：server=网关下发；local=本机估算；offline=网关没连上 */
+    source: "local" as UsageSource,
+    /** 上次同步时间（毫秒） */
+    syncedAt: 0,
+    syncing: false,
+    note: "" as string,
+  }),
+  getters: {
+    requests: (s) => s.bucket.requests,
+    tokens: (s) => s.bucket.tokens,
+    requestPct: (s) => Math.min(100, Math.round((s.bucket.requests / Math.max(1, s.limitRequests)) * 100)),
+    tokenPct: (s) => Math.min(100, Math.round((s.bucket.tokens / Math.max(1, s.limitTokens)) * 100)),
+    remainingTokens: (s) => Math.max(0, s.limitTokens - s.bucket.tokens),
+    /** 任一维度用满 → 网关会 429，UI 提示绑定自己的 Key */
+    exhausted(): boolean {
+      return this.requests >= this.limitRequests || this.tokens >= this.limitTokens;
+    },
+    /** 80% 以上进入「快用完了」告警态 */
+    warning(): boolean {
+      return this.requestPct >= 80 || this.tokenPct >= 80;
+    },
+    sourceLabel: (s) =>
+      s.source === "server" ? "网关实时下发" : s.source === "offline" ? "网关未连接 · 本机估算" : "本机估算",
+  },
+  actions: {
+    /** 跨天自动归零（每次读/写前调一次即可） */
+    ensureDay() {
+      if (this.bucket.date !== todayKey()) {
+        this.bucket = emptyBucket();
+        this.persist();
+      }
+    },
+    persist() {
+      try {
+        localStorage.setItem(LS_USAGE, JSON.stringify(this.bucket));
+      } catch {
+        /* 存储写满等情况直接忽略：计数只是展示，不影响主流程 */
+      }
+    },
+    /**
+     * 记一次「走免费网关」的调用（前端能直接看到的那部分：开发者模式 API 直连等）。
+     * token 按字符数粗估，仅用于让用户有感知；真实数值以网关 /v1/usage 为准。
+     */
+    recordCall(promptChars: number, outputChars: number) {
+      this.ensureDay();
+      this.bucket.requests += 1;
+      this.bucket.tokens += estimateTokens(promptChars) + estimateTokens(outputChars);
+      this.persist();
+      if (this.source === "server") this.source = "local"; // 本地新增了未同步的调用
+    },
+    /**
+     * 从网关同步今日额度：GET /v1/usage。
+     * 后端尚未实现时返回 404 → 保持本机计数（source=local），不报错、不打扰用户。
+     */
+    async sync(): Promise<void> {
+      this.ensureDay();
+      this.syncing = true;
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 2500);
+      try {
+        const resp = await fetch(`${GATEWAY_BASE}/v1/usage`, {
+          method: "GET",
+          signal: ctrl.signal,
+          headers: { "x-wte-client": "desktop" },
+        });
+        if (!resp.ok) {
+          // 404/501 = 网关还没做用量接口：本机估算继续兜底
+          this.source = resp.status === 404 || resp.status === 501 ? "local" : "offline";
+          this.note =
+            resp.status === 429 ? "网关提示今日额度已用尽" : this.source === "local" ? "网关未提供用量接口" : `网关返回 ${resp.status}`;
+          return;
+        }
+        const data = (await resp.json()) as {
+          date?: string;
+          requests?: number;
+          tokens?: number;
+          total_tokens?: number;
+          limit_requests?: number;
+          limit_tokens?: number;
+        };
+        // 服务端日期与本机不同（跨时区）时仍以服务端为准
+        this.bucket = {
+          date: data.date || todayKey(),
+          requests: Math.max(0, Number(data.requests) || 0),
+          tokens: Math.max(0, Number(data.tokens ?? data.total_tokens) || 0),
+        };
+        if (Number(data.limit_requests) > 0) this.limitRequests = Number(data.limit_requests);
+        if (Number(data.limit_tokens) > 0) this.limitTokens = Number(data.limit_tokens);
+        this.source = "server";
+        this.syncedAt = Date.now();
+        this.note = "";
+        this.persist();
+      } catch {
+        // 网关没起来 / 被代理拦：保持本机计数，等下次打开面板再试
+        this.source = "offline";
+        this.note = "网关未连接";
+      } finally {
+        window.clearTimeout(timer);
+        this.syncing = false;
+      }
+    },
+    /** 手动清零（调试用；正常情况每日 0 点自动重置） */
+    resetToday() {
+      this.bucket = emptyBucket();
+      this.source = "local";
+      this.note = "";
+      this.persist();
+    },
+  },
+});

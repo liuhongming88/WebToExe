@@ -12,6 +12,7 @@ import { useProjectStore } from "./project";
 import { isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { useSkillsStore } from "./skills";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
+import { useUsageStore } from "./usage";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -397,6 +398,8 @@ export const useDevmodeStore = defineStore("devmode", {
       const build = useBuildStore();
       const preview = usePreviewStore();
       const toast = useToastStore();
+      // 今日免费额度计数：开发者模式是唯一「前端直连网关」的路径，按字符数粗估 token
+      const usage = useUsageStore();
 
       this.busy = true;
       this.lines = [];
@@ -455,6 +458,7 @@ export const useDevmodeStore = defineStore("devmode", {
                 : `[API] 正在请求第 ${round} 次编译修复…`,
           );
           let r = await api.generateDevCode(prompt, skills.language, stage);
+          usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
           // 降级成功：事件可能晚于响应到达，这里兜底补打 WARN，再报告已切换通道
           if (/auto-fallback/.test(r.note ?? "")) {
             this.onFallback();
@@ -498,6 +502,10 @@ export const useDevmodeStore = defineStore("devmode", {
               `${prompt}\n\n【强制出码铁律】${FORCE_CODE_INSTRUCTION}`,
               skills.language,
               stage,
+            );
+            usage.recordCall(
+              prompt.length + FORCE_CODE_INSTRUCTION.length,
+              (r.code?.length ?? 0) + (r.text?.length ?? 0),
             );
             if (/auto-fallback/.test(r.note ?? "")) this.onFallback();
             if (!r.ok) {

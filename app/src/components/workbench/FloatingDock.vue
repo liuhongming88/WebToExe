@@ -21,6 +21,7 @@ import { useWebchatStore, type SpeedMode } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
 import { useThemeStore } from "../../stores/theme";
 import FeatureGuide from "../common/FeatureGuide.vue";
+import UsagePanel from "../common/UsagePanel.vue";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -39,6 +40,13 @@ const guideOpen = ref(false);
 function openGuide() {
   moreOpen.value = false;
   guideOpen.value = true;
+}
+
+// —— 今日免费额度看板（从「更多」菜单打开）：让用户对免费池消耗有感知 ——
+const usageOpen = ref(false);
+function openUsage() {
+  moreOpen.value = false;
+  usageOpen.value = true;
 }
 
 // —— 主题切换：由「更多」菜单触发（左下角按钮已移除） ——
@@ -516,6 +524,7 @@ onUnmounted(() => {
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">界面</div>
+        <button class="dk-pop-item" @click="openUsage">📊 今日免费额度</button>
         <button class="dk-pop-item" @click="toggleTheme">
           {{ theme.isDark ? "🌙 切换到浅色主题" : "☀️ 切换到深色主题" }}
         </button>
@@ -556,6 +565,8 @@ onUnmounted(() => {
   <CraftPixelPanel v-if="craftOpen" @close="craftOpen = false" />
   <!-- 软件功能引导：从「更多」菜单打开 -->
   <FeatureGuide v-model:open="guideOpen" />
+  <!-- 今日免费额度看板：进度条 + 剩余 token + 绑定自己的 Key 入口 -->
+  <UsagePanel v-model:open="usageOpen" />
 
   <!-- 技能说明弹窗：右键技能项打开，展示该技能的功能定位与使用方法（技能 md 原文渲染） -->
   <Teleport to="body">

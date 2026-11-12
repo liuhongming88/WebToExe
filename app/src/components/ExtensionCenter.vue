@@ -10,6 +10,9 @@ import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
 import { useWebchatStore } from "../stores/webchat";
 import { useAutoScavengeStore } from "../stores/autoScavenge";
+import { useSecurityStore } from "../stores/security";
+import { useUsageStore } from "../stores/usage";
+import UsagePanel from "./common/UsagePanel.vue";
 import { api, errMsg, type Provider, type PluginInfo } from "../api/invoke";
 
 // v-model:visible 受控协议：由侧边栏按钮切换显隐
@@ -45,6 +48,15 @@ async function applyGatewayToBrainConfig() {
 }
 
 const pluginStore = usePluginStore();
+// 前端防线②：插件风险判定（作者白名单 + runExe 能力），非官方/未签名插件标红并在运行前强制确认
+const security = useSecurityStore();
+/** 插件风险等级（模板里直接调用，纯函数无副作用） */
+function riskOf(p: PluginInfo) {
+  return security.pluginRisk(p);
+}
+// 今日免费额度：常驻小进度条在网关 Hero 里，点开看完整看板
+const usage = useUsageStore();
+const usageOpen = ref(false);
 // 子 Webview 遮罩：原生绘制层永远盖在 HTML 之上，弹窗打开时必须隐藏网页，否则会被盖死
 const webchat = useWebchatStore();
 // 开发者网关配置：连接后 baseUrl/apiKey 写在这里，模型下拉据此拉取 30 款免费模型
@@ -97,6 +109,8 @@ watch(
       // 读回网关配置（供开发者终端/设置页显示）；内嵌网关必定在线，直接拉模型列表
       void dev.loadGateway();
       void loadGatewayModels();
+      // 今日免费额度：打开扩展中心即向网关要一次（后端未提供接口时保持本机估算）
+      void usage.sync();
     } else {
       void webchat.setOverlay(false);
     }
@@ -248,6 +262,22 @@ async function submitExeToPlugin() {
     exeMsg.value = { ok: false, text: "请填写工具名称" };
     return;
   }
+  // 前端防线②：把任意 exe 封装成插件 = 授权主脑随时拉起它，导入前必须明确确认
+  const go = await security.request({
+    title: "确认把该 EXE 封装为插件？",
+    subtitle: "封装后主脑可以随时调用它，该程序将以你的用户权限在本机运行。",
+    items: [
+      `程序路径：${d.exePath}`,
+      `插件名称：${d.name.trim()}`,
+      "仅导入你自己信任的程序；来源不明的 exe 可能窃取文件或联网外传数据",
+    ],
+    level: "warn",
+    confirmText: "我确认该程序可信，继续封装",
+  });
+  if (!go) {
+    exeMsg.value = { ok: false, text: "已取消封装（风险未确认）" };
+    return;
+  }
   exeLoading.value = true;
   exeMsg.value = null;
   try {
@@ -283,6 +313,21 @@ function submitAutoInstall() {
 
 /** 运行 exe 插件（验证 runExe 通道）：调 call_plugin_method 拉起插件进程跑 exe */
 async function runExePlugin(p: PluginInfo) {
+  // 前端防线②：非官方 / 未签名插件，运行前必须让用户明确确认（Rust 侧还有黑名单 + 沙箱兜底）
+  const verdict = security.pluginRisk(p);
+  if (verdict.level !== "ok") {
+    const go = await security.request({
+      title: `即将运行${verdict.level === "danger" ? "非官方" : "未签名"}插件「${p.name}」`,
+      subtitle: "该插件会在你的电脑上拉起可执行文件，拥有与你本人同等的文件与网络权限。",
+      items: verdict.reasons,
+      level: verdict.level === "danger" ? "danger" : "warn",
+      confirmText: "我确认来源可信，继续运行",
+    });
+    if (!go) {
+      exeMsg.value = { ok: false, text: `已取消运行「${p.name}」（风险未确认）` };
+      return;
+    }
+  }
   runningPluginId.value = p.id;
   exeMsg.value = null;
   try {
@@ -327,6 +372,23 @@ function closeModal() {
         <div class="ext-hero-badge">AI 核心引擎</div>
         <div class="ext-hero-title">免 Key 免费大模型</div>
         <div class="ext-hero-desc">一键安装官方 Provider，内嵌网关随程序常驻在线</div>
+        <!-- 今日免费额度常驻小进度条：点开看完整看板（请求次数 / Token / 重置时间） -->
+        <div
+          class="ext-usage"
+          :class="{ warn: usage.warning, over: usage.exhausted }"
+          :title="`${usage.sourceLabel} · 点击查看今日免费额度明细`"
+          @click="usageOpen = true"
+        >
+          <span class="ext-usage-label">今日额度</span>
+          <span class="ext-usage-bar">
+            <i :style="{ width: Math.max(usage.requestPct, usage.tokenPct) + '%' }"></i>
+          </span>
+          <span class="ext-usage-num">
+            {{ usage.requests }}/{{ usage.limitRequests }} 次 · {{ (usage.tokens / 1000).toFixed(1) }}k/{{
+              Math.round(usage.limitTokens / 1000)
+            }}k
+          </span>
+        </div>
         <button
           class="ext-hero-btn"
           :disabled="isInstalling"
@@ -431,6 +493,15 @@ function closeModal() {
           <div class="ext-card-info">
             <span class="ext-card-name">{{ p.name }}</span>
             <span class="ext-card-type">{{ p.type }}</span>
+            <!-- 风险徽标：非官方来源标红、未签名标黄，悬停看具体原因 -->
+            <span
+              v-if="riskOf(p).level !== 'ok'"
+              class="ext-risk"
+              :class="riskOf(p).level"
+              :title="riskOf(p).reasons.join('\n')"
+            >
+              ⚠️ {{ riskOf(p).level === "danger" ? "风险插件" : "未签名" }}
+            </span>
           </div>
           <button
             v-if="p.methods.includes('runExe')"
@@ -487,6 +558,8 @@ function closeModal() {
 
       <!-- 主脑自主吞噬候选弹窗已上收至全局 AutoScavengeBubble（常驻应用根），
            扩展中心关闭时也能接住 Rust 主脑移交 / 网页 RPA 标记的候选确认。 -->
+      <!-- 今日免费额度完整看板（点 Hero 里的进度条打开） -->
+      <UsagePanel v-model:open="usageOpen" />
       </div>
     </div>
 </template>
@@ -548,6 +621,31 @@ function closeModal() {
   color: #9ca3af;
   margin-bottom: 4px;
 }
+/* 今日免费额度小条：让用户对消耗有感知（点击打开完整看板） */
+.ext-usage {
+  display: flex; align-items: center; gap: 6px;
+  margin: 6px 0 8px; padding: 5px 8px;
+  border-radius: 8px; cursor: pointer;
+  border: 1px solid rgba(77, 141, 255, 0.28);
+  background: rgba(77, 141, 255, 0.08);
+  transition: border-color 0.15s, background 0.15s;
+}
+.ext-usage:hover { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); }
+.ext-usage-label { font-size: 10.5px; color: #cfd8e6; flex-shrink: 0; }
+.ext-usage-bar {
+  flex: 1; min-width: 30px; height: 5px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12); overflow: hidden;
+}
+.ext-usage-bar i {
+  display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, #4d8dff, #78b3ff);
+  transition: width 0.35s ease;
+}
+.ext-usage-num { font-size: 10.5px; color: #9ca3af; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.ext-usage.warn { border-color: rgba(255, 179, 64, 0.5); background: rgba(255, 179, 64, 0.1); }
+.ext-usage.warn .ext-usage-bar i { background: linear-gradient(90deg, #ffb340, #ffd08a); }
+.ext-usage.over { border-color: rgba(255, 77, 79, 0.5); background: rgba(255, 77, 79, 0.12); }
+.ext-usage.over .ext-usage-bar i { background: linear-gradient(90deg, #ff4d4f, #ff8b8d); }
 .ext-hero-btn {
   display: inline-flex;
   align-items: center;
@@ -841,6 +939,22 @@ function closeModal() {
   color: #9ca3af;
   text-transform: uppercase;
   letter-spacing: 0.4px;
+}
+/* 风险徽标：danger 标红（非官方来源）/ warn 标黄（未签名），悬停显示具体原因 */
+.ext-risk {
+  padding: 1px 6px; border-radius: 999px;
+  font-size: 10px; font-weight: 600; white-space: nowrap;
+  cursor: help;
+}
+.ext-risk.danger {
+  color: #ff6b6d;
+  border: 1px solid rgba(255, 77, 79, 0.45);
+  background: rgba(255, 77, 79, 0.14);
+}
+.ext-risk.warn {
+  color: #ffb340;
+  border: 1px solid rgba(255, 179, 64, 0.42);
+  background: rgba(255, 179, 64, 0.12);
 }
 .ext-status {
   flex-shrink: 0;
