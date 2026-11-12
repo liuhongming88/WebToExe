@@ -5,6 +5,14 @@
 //    事件到达时即可按 ID 严格过滤，不存在「buildId 为 null 时放行全部事件」的窗口；
 // 2) 终态由后端回传的结构化 code 判定（BUILD_CANCELED），不再匹配错误文案；
 // 3) start 受理失败时直接落到 failed，避免永远停在 validating。
+//
+// V6.2.0 高并发 Tab 隔离（Step 1）：
+//   - 构建状态改 per-tab：`builds: Record<tabId, BuildState>`，日志/阶段/构建ID 全部按 tab 分桶；
+//   - 后端事件只带 buildId（无 tabId），用 `Map<buildId, tabId>` 反向映射精准投递，
+//     绝不全局广播（多 Tab 并发构建时 A 的日志不会进 B）；
+//   - 单构建互斥改 per-tab（`if (tab.buildId) return`），多 Tab 可各自并发构建；
+//   - 组件 API 兼容：`stage/logs/busy/buildId/done/startError` 全部改为读 activeTab 的 getter，
+//     单 Tab 调用方零改动（activeTabId 默认 'default'，TabBar 切换时 setActiveTab 同步）。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 import {
@@ -33,12 +41,42 @@ export type BuildStage =
 
 const MAX_LOG = 300;
 
-/** listen() 返回的取消函数；模块级存放，避免放进响应式 state */
-let unlisteners: Array<() => void> = [];
+/** 单 Tab 的构建状态（按 tabId 分桶；activeTabId 指向当前 Tab） */
+export interface BuildState {
+  buildId: string | null;
+  stage: BuildStage;
+  logs: BuildLog[];
+  done: BuildDone | null;
+  /** start 受理失败的原因（与构建完成后的 done.error 区分） */
+  startError: string | null;
+  /** 本次构建使用的流水线类型（失败时据此决定是否降级） */
+  currentType: string;
+  /** 启动参数缓存：降级重跑时复用 */
+  lastRoot: string;
+  lastOut: string;
+}
 
-/** M3-1 yield：增量拉取轮询定时器句柄 + 已拉取行数 offset（模块级，避免响应式） */
+function emptyBuildState(): BuildState {
+  return {
+    buildId: null,
+    stage: "idle",
+    logs: [],
+    done: null,
+    startError: null,
+    currentType: "",
+    lastRoot: "",
+    lastOut: "",
+  };
+}
+
+/** listen() 返回的取消函数；模块级存放，避免放进响应式 state（全局绑定一次，按 buildId 分发） */
+let unlisteners: Array<() => void> = [];
+/** 构建 ID → Tab ID 反向映射（后端事件只带 buildId，精准投递到对应 Tab） */
+const tabByBuildId = new Map<string, string>();
+/** M3-1 yield：增量拉取轮询定时器句柄（模块级，避免响应式） */
 let yieldTimer: number | null = null;
-let yieldOffset = 0;
+/** M3-1 yield：各构建的已拉取行数 offset（buildId → offset；多 Tab 各自独立） */
+const yieldOffsets = new Map<string, number>();
 
 /** 终态判定：ok=false 时只有 code 能区分「取消」与「失败」 */
 function settleStage(d: BuildDone): BuildStage {
@@ -52,48 +90,116 @@ function newBuildId(): string {
   return c.randomUUID?.() ?? `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** 裁剪日志到 MAX_LOG（per-tab 各自裁剪） */
+function trimLogs(tab: BuildState) {
+  if (tab.logs.length > MAX_LOG) {
+    tab.logs = tab.logs.slice(tab.logs.length - MAX_LOG);
+  }
+}
+
 export const useBuildStore = defineStore("build", {
   state: () => ({
-    buildId: null as string | null,
-    stage: "idle" as BuildStage,
-    logs: [] as BuildLog[],
-    done: null as BuildDone | null,
-    /** start 受理失败的原因（与构建完成后的 done.error 区分） */
-    startError: null as string | null,
-    /** 本次构建使用的流水线类型（失败时据此决定是否降级） */
-    currentType: "",
-    /** 启动参数缓存：降级重跑时复用 */
-    lastRoot: "",
-    lastOut: "",
+    /** 当前 Tab（缺省 'default'；TabBar 切换时 setActiveTab 同步为 task.id） */
+    activeTabId: "default",
+    /** 构建状态分桶：tabId → BuildState（预创建 'default'，保证 getter 永不读空桶） */
+    builds: { default: emptyBuildState() } as Record<string, BuildState>,
   }),
+
   getters: {
-    busy: (s): boolean =>
-      s.stage !== "idle" &&
-      s.stage !== "done" &&
-      s.stage !== "failed" &&
-      s.stage !== "canceled",
+    // ---- 兼容组件 API：全部读 activeTab 的构建状态（单 Tab 调用方零改动） ----
+    // 注意：getter 不能调用 action（getTab），直接按 activeTabId 读桶；
+    // 桶在 state 预创建 'default' + setActiveTab 惰性创建下恒存在。
+    busy(): boolean {
+      const s = this.builds[this.activeTabId];
+      return (
+        s.stage !== "idle" &&
+        s.stage !== "done" &&
+        s.stage !== "failed" &&
+        s.stage !== "canceled"
+      );
+    },
+    stage(): BuildStage {
+      return this.builds[this.activeTabId].stage;
+    },
+    logs(): BuildLog[] {
+      return this.builds[this.activeTabId].logs;
+    },
+    buildId(): string | null {
+      return this.builds[this.activeTabId].buildId;
+    },
+    done(): BuildDone | null {
+      return this.builds[this.activeTabId].done;
+    },
+    startError(): string | null {
+      return this.builds[this.activeTabId].startError;
+    },
+    /** 当前 Tab 本次构建使用的流水线类型（agent.ts 读取，用于降级判定） */
+    currentType(): string {
+      return this.builds[this.activeTabId].currentType;
+    },
   },
+
   actions: {
-    async start(root: string, outputDir?: string) {
+    /** 取（或惰性创建）指定 Tab 的构建状态；缺省用 activeTabId */
+    getTab(tabId?: string): BuildState {
+      const id = tabId || this.activeTabId;
+      if (!this.builds[id]) this.builds[id] = emptyBuildState();
+      return this.builds[id];
+    },
+    /** 指定 Tab（缺省 activeTab）是否正在构建 */
+    isBusy(tabId?: string): boolean {
+      const s = this.getTab(tabId);
+      return (
+        s.stage !== "idle" &&
+        s.stage !== "done" &&
+        s.stage !== "failed" &&
+        s.stage !== "canceled"
+      );
+    },
+    /** 切换当前 Tab（TabBar 调用；单 Tab 时恒指向唯一任务，行为不变） */
+    setActiveTab(tabId: string) {
+      // 惰性创建目标桶：切到尚无构建历史的 Tab 时，getter 也永不读空
+      if (!this.builds[tabId]) this.builds[tabId] = emptyBuildState();
+      this.activeTabId = tabId;
+    },
+    /** 关闭 Tab：清空该 Tab 构建状态 + 反向映射，防内存泄漏 */
+    disposeTab(tabId: string) {
+      const tab = this.builds[tabId];
+      // 该 Tab 构建仍在跑：best-effort 取消后端，避免关闭 Tab 后还继续空转产包
+      if (tab?.buildId) {
+        void api.cancelBuild(tab.buildId).catch(() => {});
+        tabByBuildId.delete(tab.buildId);
+      }
+      // 清掉该 tab 的所有 buildId 映射（防残留）
+      for (const [bid, tid] of tabByBuildId) if (tid === tabId) tabByBuildId.delete(bid);
+      for (const bid of yieldOffsets.keys()) if (bid.startsWith(tabId + ":")) yieldOffsets.delete(bid);
+      delete this.builds[tabId];
+      if (this.activeTabId === tabId) this.activeTabId = "default";
+    },
+
+    async start(root: string, outputDir?: string, tabId?: string) {
+      const tid = tabId || this.activeTabId;
+      const tab = this.getTab(tid);
       // 空目录绝不能发给 Rust 后端：这里先拦住，给出可读提示（后端另有 PROJECT_NOT_SELECTED 兜底）
       if (!root.trim()) {
-        this.startError = "请先选择项目目录";
+        tab.startError = "请先选择项目目录";
         useLogStore().push("SYS", "请先在左侧栏点「＋ 新建项目」，再开始构建", "err");
         return;
       }
       // 兜底：上一次构建已结束、但 buildId 没被清理（done 事件丢失 / 页面重载）时，
       // 不能静默吞掉新的构建请求——否则表现为「代码已经写入 src，却永远不编译」。
-      if (this.buildId && !this.busy) this.buildId = null;
-      if (this.buildId) return; // 单构建：进行中不允许重复启动
+      if (tab.buildId && !this.isBusy(tid)) tab.buildId = null;
+      if (tab.buildId) return; // 单构建（per-tab）：进行中不允许重复启动
 
       // 先确定 ID 再调用后端，早于首条事件到达
-      this.buildId = newBuildId();
-      this.stage = "validating";
-      this.logs = [];
-      this.done = null;
-      this.startError = null;
-      this.lastRoot = root;
-      this.lastOut = outputDir ?? "";
+      tab.buildId = newBuildId();
+      tabByBuildId.set(tab.buildId, tid);
+      tab.stage = "validating";
+      tab.logs = [];
+      tab.done = null;
+      tab.startError = null;
+      tab.lastRoot = root;
+      tab.lastOut = outputDir ?? "";
 
       try {
         // 按当前技能的语言选择流水线：python → PyInstaller，其余 → g++
@@ -132,7 +238,6 @@ export const useBuildStore = defineStore("build", {
           // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
         }
         // 网页监工 Agent：HTML 且未满足 APK 通道条件 → 明确锁定 web_exe，绝不落 APK。
-        // 覆盖「技能被自动识别为 mobile_web 但用户没手动选、需求也没说要手机端」的场景。
         if (lang === "html" && !goApk) {
           type = "web_exe";
           useLogStore().push(
@@ -145,9 +250,7 @@ export const useBuildStore = defineStore("build", {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");
         }
         if (type === "html_apk") {
-          // 只有【手动选移动端技能】或【明确要求手机/APK】才会走到这里（goApk=true）
           const why = explicitMobile ? "需求明确要求手机端/APK" : "已手动选择移动端技能";
-          // 没有可用的安卓打包环境时不报错，直接降级为 Windows 桌面 Web 应用
           const ready = await api.apkReady();
           if (ready) {
             useLogStore().push("BUILD", `检测到移动端意图（${why}），使用安卓 WebView 壳打包 APK…`);
@@ -163,36 +266,42 @@ export const useBuildStore = defineStore("build", {
         if (type === "web_exe") {
           useLogStore().push("BUILD", "检测到桌面 H5 技能，使用 web_exe 套壳生成 Windows exe…");
         }
-        await api.startBuild(root, type, outputDir, this.buildId);
-        this.currentType = type;
+        await api.startBuild(root, type, outputDir, tab.buildId);
+        tab.currentType = type;
       } catch (e) {
-        this.buildId = null;
-        this.stage = "failed";
-        this.startError = errMsg(e);
+        if (tab.buildId) tabByBuildId.delete(tab.buildId);
+        tab.buildId = null;
+        tab.stage = "failed";
+        tab.startError = errMsg(e);
       }
     },
     /** APK 链路失败 → 自动降级为 Windows 桌面 Web 应用（保留已完成日志，另起一个构建） */
-    async degradeToWebExe(reason: string) {
+    async degradeToWebExe(reason: string, tabId?: string) {
+      const tid = tabId || this.activeTabId;
+      const tab = this.getTab(tid);
       useLogStore().push(
         "BUILD",
         "安卓 SDK 缺失或打包失败，已自动降级生成 Windows 版桌面应用。",
         "warn",
         reason,
       );
-      this.buildId = newBuildId();
-      this.currentType = "web_exe";
-      this.stage = "validating";
-      this.done = null;
+      tab.buildId = newBuildId();
+      tabByBuildId.set(tab.buildId, tid);
+      tab.currentType = "web_exe";
+      tab.stage = "validating";
+      tab.done = null;
       try {
-        await api.startBuild(this.lastRoot, "web_exe", this.lastOut, this.buildId);
+        await api.startBuild(tab.lastRoot, "web_exe", tab.lastOut, tab.buildId);
       } catch (e) {
-        this.buildId = null;
-        this.stage = "failed";
-        this.startError = errMsg(e);
+        if (tab.buildId) tabByBuildId.delete(tab.buildId);
+        tab.buildId = null;
+        tab.stage = "failed";
+        tab.startError = errMsg(e);
       }
     },
-    async cancel() {
-      const id = this.buildId;
+    async cancel(tabId?: string) {
+      const tab = this.getTab(tabId);
+      const id = tab.buildId;
       if (!id) return;
       try {
         await api.cancelBuild(id);
@@ -204,71 +313,76 @@ export const useBuildStore = defineStore("build", {
       if (unlisteners.length > 0) return; // 幂等：重复调用直接返回
       unlisteners = await Promise.all([
         onBuildLog((l: BuildLog) => {
-          if (l.buildId !== this.buildId) return;
-          this.logs.push(l);
-          if (this.logs.length > MAX_LOG) {
-            this.logs = this.logs.slice(this.logs.length - MAX_LOG);
-          }
+          const tid = tabByBuildId.get(l.buildId);
+          if (!tid) return; // 不属于任何已知 Tab（如清理后迟到的帧），丢弃
+          const tab = this.getTab(tid);
+          tab.logs.push(l);
+          trimLogs(tab);
         }),
         onBuildProgress((p: BuildProgress) => {
-          if (p.buildId !== this.buildId) return;
-          this.stage = p.stage as BuildStage;
+          const tid = tabByBuildId.get(p.buildId);
+          if (!tid) return;
+          this.getTab(tid).stage = p.stage as BuildStage;
         }),
         onBuildDone((d: BuildDone) => {
-          if (d.buildId !== this.buildId) return;
+          const tid = tabByBuildId.get(d.buildId);
+          if (!tid) return;
+          const tab = this.getTab(tid);
           // H5 的 APK 链路任何一步失败（SDK 缺失 / 壳模板损坏 / 签名失败）：
           // 不卡死在安卓打包上，直接降级成 Windows 桌面 Web 应用
-          if (!d.ok && this.currentType === "html_apk" && d.code !== "BUILD_CANCELED") {
-            void this.degradeToWebExe(d.error ?? d.code ?? "未知错误");
+          if (!d.ok && tab.currentType === "html_apk" && d.code !== "BUILD_CANCELED") {
+            void this.degradeToWebExe(d.error ?? d.code ?? "未知错误", tid);
             return;
           }
-          this.done = d;
-          this.stage = settleStage(d);
-          this.buildId = null;
-          this.stopYieldPoll();
+          tab.done = d;
+          tab.stage = settleStage(d);
+          tabByBuildId.delete(d.buildId);
+          tab.buildId = null;
+          yieldOffsets.delete(d.buildId);
         }),
       ]);
       // M3-1 yield：构建期间增量拉取兜底（事件推送可能丢帧，拉取补齐历史）。
-      // 构建开始（buildId 非空）即轮询 getBuildOutput，append 到 logs；
-      // 构建结束（buildId 置 null / alive=false）即停。
       this.startYieldPoll();
     },
-    /** M3-1 yield：启动增量输出轮询拉取器（幂等） */
+    /** M3-1 yield：启动增量输出轮询拉取器（幂等，遍历所有活跃构建） */
     startYieldPoll() {
       if (yieldTimer) return;
       const poll = async () => {
-        const id = this.buildId;
-        if (!id) return;
-        try {
-          const slice = await api.getBuildOutput(id, yieldOffset);
-          if (slice.lines.length > 0) {
-            // 增量行转成 BuildLog 追加（与事件推送同构，前端日志面板统一消费）
-            for (const ln of slice.lines) {
-              const stream: "stdout" | "stderr" = ln.stream === "stderr" ? "stderr" : "stdout";
-              this.logs.push({ buildId: id, stream, line: ln.line, ts: Date.now() });
+        // 遍历所有非空 buildId 的 tab，各自独立增量拉取（多 Tab 并发互不干扰）
+        let anyAlive = false;
+        for (const tab of Object.values(this.builds)) {
+          const id = tab.buildId;
+          if (!id) continue;
+          anyAlive = true;
+          try {
+            const slice = await api.getBuildOutput(id, yieldOffsets.get(id) ?? 0);
+            if (slice.lines.length > 0) {
+              for (const ln of slice.lines) {
+                const stream: "stdout" | "stderr" = ln.stream === "stderr" ? "stderr" : "stdout";
+                tab.logs.push({ buildId: id, stream, line: ln.line, ts: Date.now() });
+              }
+              trimLogs(tab);
+              yieldOffsets.set(id, slice.nextOffset);
             }
-            if (this.logs.length > MAX_LOG) {
-              this.logs = this.logs.slice(this.logs.length - MAX_LOG);
-            }
-            yieldOffset = slice.nextOffset;
+            if (!slice.alive) yieldOffsets.delete(id);
+          } catch {
+            // 构建可能已结束、后端 store 已清理：删该构建 offset
+            yieldOffsets.delete(id);
           }
-          if (!slice.alive) {
-            this.stopYieldPoll();
-          }
-        } catch {
-          // 构建可能已结束、后端 store 已清理：停止轮询
+        }
+        if (!anyAlive) {
           this.stopYieldPoll();
         }
       };
       yieldTimer = window.setInterval(poll, 600);
     },
-    /** M3-1 yield：停止轮询并重置 offset */
+    /** M3-1 yield：停止轮询并重置（全部构建结束后调用） */
     stopYieldPoll() {
       if (yieldTimer) {
         window.clearInterval(yieldTimer);
         yieldTimer = null;
       }
-      yieldOffset = 0;
+      yieldOffsets.clear();
     },
     unbind() {
       unlisteners.forEach((f) => f());

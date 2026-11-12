@@ -7,7 +7,14 @@
       @click="taskStore.switchTask(task.id)"
     >
       <span class="status-dot" :class="task.status"></span>
-      {{ task.name }}
+      <span class="tab-name">{{ task.name }}</span>
+      <button
+        class="tab-close"
+        title="关闭任务"
+        @click.stop="handleCloseTask(task)"
+      >
+        ×
+      </button>
     </div>
     <!-- 新建任务按钮 -->
     <button class="new-tab-btn" @click="handleNewTask"> + </button>
@@ -15,11 +22,40 @@
 </template>
 
 <script setup lang="ts">
+import { watch } from 'vue';
 import { useTaskStore } from '../stores/taskStore';
+import { useBuildStore } from '../stores/build';
+import type { TaskContext } from '../stores/taskStore';
+
 const taskStore = useTaskStore();
+const buildStore = useBuildStore();
+
+// 关键同步：taskStore.activeTaskId 一变化，buildStore.activeTabId 必须跟随。
+// 否则切换 Tab 后 build 的 getters/start() 仍指向旧 Tab 的构建状态 → 日志串线（污染）。
+// immediate: 首次挂载（含单 Tab 场景）也强制对齐，杜绝 buildStore 滞留 'default' 造成误路由。
+watch(
+  () => taskStore.activeTaskId,
+  (id) => {
+    if (id) buildStore.setActiveTab(id);
+  },
+  { immediate: true },
+);
+
 const handleNewTask = () => {
   const name = prompt('请输入任务名称 (例如: 贪吃蛇大屏):');
   if (name) taskStore.createTask(name);
+};
+
+// Step 3 内存回收：关闭 Tab = 清 taskStore 数据 + 释放主脑互斥锁（运行中则先取消）
+// + 清 buildStore 该 Tab 的构建状态/反向映射。两者必须成对调用，防状态串线与泄漏。
+const handleCloseTask = (task: TaskContext) => {
+  const running =
+    task.status === 'thinking' || task.status === 'coding' || task.status === 'compiling';
+  if (running && !confirm(`任务「${task.name}」正在运行，关闭将中止该任务。确认关闭？`)) {
+    return;
+  }
+  taskStore.disposeTab(task.id);
+  buildStore.disposeTab(task.id);
 };
 </script>
 
@@ -35,28 +71,51 @@ const handleNewTask = () => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 16px;
+  padding: 6px 12px;
   background: #2a2a35;
   border-radius: 6px 6px 0 0;
   cursor: pointer;
   font-size: 13px;
   color: #aaa;
+  user-select: none;
 }
 .tab-item.active {
   background: #333342;
   color: #fff;
   border-top: 2px solid #007acc;
 }
+.tab-name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: #555;
+  flex-shrink: 0;
 }
 .status-dot.thinking { background: #f1c40f; }
 .status-dot.compiling { background: #3498db; }
 .status-dot.success { background: #2ecc71; }
 .status-dot.error { background: #e74c3c; }
+.tab-close {
+  background: transparent;
+  border: none;
+  color: #777;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.tab-close:hover {
+  background: #e74c3c;
+  color: #fff;
+}
 .new-tab-btn {
   background: transparent;
   border: none;

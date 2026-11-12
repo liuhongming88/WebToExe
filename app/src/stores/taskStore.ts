@@ -14,6 +14,7 @@ import { api, errMsg } from '../api/invoke';
 import { usePreviewStore } from './preview';
 import { useToastStore } from './toast';
 import { useArtifactsStore } from './artifacts';
+import { useAgentStore } from './agent';
 
 export interface TaskLog {
   type: 'info' | 'action' | 'thought' | 'error' | 'success';
@@ -79,10 +80,48 @@ export const useTaskStore = defineStore('task', {
       this.activeTaskId = id;
     },
 
+    // 2.5 关闭 Tab（Step 3 内存回收）：清理该任务数据 + 释放互斥锁 + 若在跑先取消主脑。
+    // 调用方（TabBar.vue）需同步调用 buildStore.disposeTab(taskId) 清构建状态。
+    disposeTab(taskId: string) {
+      const task = this.tasks[taskId];
+      if (!task) return;
+
+      // 该 Tab 正在跑主脑：先请求后端取消（best-effort），再立刻释放互斥锁。
+      // 锁必须立刻释放——否则关闭一个运行中 Tab 会让所有 Tab 永久死锁。
+      // 取消后的 orchestrator://done 会再次 releaseMain(taskId)：此时锁已被他人持有 → no-op，安全。
+      const running =
+        task.status === 'thinking' || task.status === 'coding' || task.status === 'compiling';
+      const agent = useAgentStore();
+      if (running && agent.mainTabId === taskId) {
+        void api.orchestratorCancel(taskId).catch(() => {});
+      }
+      agent.releaseMain(taskId);
+
+      delete this.tasks[taskId];
+
+      // 若关闭的是当前 Tab：切到剩余第一个；没有剩余则自动新建默认任务（保证恒有 1 个 Tab）
+      if (this.activeTaskId === taskId) {
+        const remaining = Object.keys(this.tasks);
+        if (remaining.length > 0) {
+          this.activeTaskId = remaining[0];
+        } else {
+          this.createTask('任务 1');
+        }
+      }
+    },
+
     // 3. 启动主脑循环（调用后端 orchestrator_start）
     async startOrchestrator(prompt: string, projectRoot: string) {
       if (!this.activeTaskId) return;
       const task = this.tasks[this.activeTaskId];
+
+      // V6.2.0 主脑互斥锁（agentStore 单例的过渡保护，见 agent.ts TODO(V6.3.0)）：
+      // 同一时间只允许一个 Tab 跑主脑调度。若其他 Tab 正在跑，弹提示并拒绝启动。
+      const agent = useAgentStore();
+      if (!agent.tryAcquireMain(task.id)) {
+        useToastStore().push('当前有其他任务正在运行，请等待完成或先中止该任务', 4000);
+        return;
+      }
 
       task.logs = [];
       task.status = 'thinking';
@@ -101,6 +140,8 @@ export const useTaskStore = defineStore('task', {
         task.status = 'error';
         // errMsg 提取后端 AppError 的 message（直接 `${e}` 会显示 [object Object]）
         this.pushLog('error', `启动失败: ${errMsg(e)}`);
+        // 启动失败不会有 orchestrator://done → 立刻释放互斥锁，避免锁死其他 Tab
+        agent.releaseMain(task.id);
       }
     },
 
@@ -158,6 +199,8 @@ export const useTaskStore = defineStore('task', {
         const { taskId, success, outputPath, error } = event.payload;
         const task = this.tasks[taskId];
         if (!task) return;
+        // 主脑结束（成功或失败）→ 释放互斥锁，允许其他 Tab 启动主脑
+        useAgentStore().releaseMain(taskId);
 
         if (success) {
           // 主脑触发 finish：界面状态重置为 idle（Tab 圆点回灰），并弹出「任务完成」通知

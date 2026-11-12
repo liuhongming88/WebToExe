@@ -1212,6 +1212,13 @@ export const useAgentStore = defineStore("agent", {
     queueTotal: 0,
     timer: null as ReturnType<typeof setTimeout> | null,
     ticker: null as ReturnType<typeof setInterval> | null,
+    /**
+     * 过渡性互斥锁（V6.2.0）：同一时间只允许一个 Tab 运行主脑调度。
+     * agentStore 仍是全局单例，多 Tab 并发主脑会串线；先用外层锁兜底，
+     * 保证「单 Tab 无回归 + 多 Tab 不乱跑」。
+     * TODO(V6.3.0): 彻底重构 agentStore，支持多实例并发（按 tabId 隔离），届时移除本锁。
+     */
+    mainTabId: null as string | null,
   }),
   getters: {
     auto: (s): boolean => s.mode === "auto",
@@ -1230,6 +1237,23 @@ export const useAgentStore = defineStore("agent", {
     },
   },
   actions: {
+    /**
+     * 尝试获取主脑互斥锁（过渡方案 V6.2.0）：仅当当前无任何 Tab 运行主脑时成功。
+     * @returns true = 拿到锁（调用方应开始主脑调度）；false = 已有其他 Tab 在运行。
+     */
+    tryAcquireMain(tabId: string): boolean {
+      if (this.mainTabId !== null && this.mainTabId !== tabId) {
+        // 已有其他 Tab 在运行主脑 → 拒绝，调用方负责弹窗提示
+        return false;
+      }
+      this.mainTabId = tabId;
+      return true;
+    },
+    /** 释放主脑互斥锁：主脑结束（成功或失败）时调用，允许其他 Tab 启动。 */
+    releaseMain(tabId: string): void {
+      if (this.mainTabId === tabId) this.mainTabId = null;
+    },
+
     async bind(): Promise<void> {
       if (unlisteners.length > 0) return; // 幂等
       const build = useBuildStore();
