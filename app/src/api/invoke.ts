@@ -889,7 +889,7 @@ export const api = {
     }>("run_test_cases", { path, cases, timeoutMs: timeoutMs ?? null }),
   /** 站点清单（「切换模型」弹窗使用） */
   getWebSites: () => invoke<WebSitesPayload>("get_web_sites"),
-  /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素 */
+  /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素；visible=启动屏/弹窗闸门（false 时原生层直接隐藏创建） */
   mountWebChat: (
     siteId: string | undefined,
     x: number,
@@ -897,6 +897,7 @@ export const api = {
     width: number,
     height: number,
     themeMode?: "dark" | "light" | "kid",
+    visible?: boolean,
   ) =>
     invoke<{ ok: boolean; existed: boolean; siteId: string; url: string }>("mount_web_chat", {
       siteId: siteId ?? null,
@@ -905,6 +906,7 @@ export const api = {
       width,
       height,
       themeMode: themeMode ?? null,
+      visible: visible ?? null,
     }),
   /** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的实际逻辑尺寸，用于判断是否真正落地 */
   setWebChatBounds: (x: number, y: number, width: number, height: number) =>

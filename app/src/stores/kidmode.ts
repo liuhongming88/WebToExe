@@ -91,7 +91,7 @@ function readTheme(): string {
 
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
-    // 冷启动固定进入专业模式：不恢复上次的儿童/开发者模式
+    // 冷启动默认专业模式；App.vue 会读启动模式记忆，上次用儿童模式时自动调 set(true) 恢复
     enabled: false,
     // 🎨 魔法换色：主题色（本地持久化，默认蜜桃粉）
     themeColor: readTheme(),

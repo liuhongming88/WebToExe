@@ -23,6 +23,10 @@ let modalUnlisten: (() => void) | null = null;
 let observer: ResizeObserver | null = null;
 let boundsTimer: ReturnType<typeof setTimeout> | null = null;
 let windowResizeHandler: (() => void) | null = null;
+/** 弹窗置顶守卫：宿主弹层盖住网页矩形时临时隐藏原生子 Webview（MutationObserver 驱动） */
+let popupObserver: MutationObserver | null = null;
+let popupEvalTimers: ReturnType<typeof setTimeout>[] = [];
+let popupGuardStarted = false;
 
 interface Rect {
   x: number;
@@ -79,6 +83,53 @@ function scheduleBounds(delay = 50) {
 /** 发送节奏已固化「正常」档：注入后随机停顿 0.8~1.5 秒再点击，分段休息 2 秒（不再提供三档） */
 const FIXED_SPEED = "normal";
 
+/**
+ * 弹层候选选择器：类名/角色命中关键字的元素才参与判定，
+ * 再经「可见 + 定位 + 最小尺寸 + 与网页矩形相交」四重过滤压误报。
+ * 类名对齐现有弹层根类：rg-mask / fg-mask / up-mask / np-mask / mask / ext-popover / dk-pop / scav-bubble…
+ */
+const POPUP_SEL =
+  ["modal", "dialog", "overlay", "mask", "pop", "drawer", "sheet", "bubble", "menu", "dropdown", "toast"]
+    .map((k) => `[class*="${k}"],[class*="${k[0].toUpperCase() + k.slice(1)}"]`)
+    .join(",") + ',[role="dialog"],[role="menu"],[role="listbox"]';
+
+/** 判定当前是否有宿主弹层盖在网页矩形上（命中任一即需临时隐藏原生层） */
+function evaluatePopups() {
+  const st = useWebchatStore();
+  let found = false;
+  const r = st.rect();
+  if (r) {
+    const l = r.x;
+    const t = r.y;
+    const rt = r.x + r.width;
+    const bm = r.y + r.height;
+    for (const el of document.querySelectorAll(POPUP_SEL)) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (host && host.contains(el)) continue; // 网页占位层本来就设计在原生层下面，跳过
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      if (cs.pointerEvents === "none") continue; // 纯容器/穿透层不算弹层
+      if (cs.position !== "fixed" && cs.position !== "absolute") continue;
+      const b = el.getBoundingClientRect();
+      // 小于 100x50 的多为 tooltip / 小徽标：为它们闪藏网页不值得
+      if (b.width < 100 || b.height < 50) continue;
+      if (b.right <= l || b.left >= rt || b.bottom <= t || b.top >= bm) continue; // 不与网页相交
+      found = true;
+      break;
+    }
+  }
+  if (st.popupOpen !== found) {
+    st.popupOpen = found;
+    void st.applyVisibility();
+  }
+}
+
+/** 弹层出现/消失带 CSS 过渡：防抖后再判，并补一次延迟判定兜底动画中间态 */
+function schedulePopupEval() {
+  for (const t of popupEvalTimers) clearTimeout(t);
+  popupEvalTimers = [90, 400].map((d) => setTimeout(evaluatePopups, d));
+}
+
 /** 浏览器预览（Trae 预览 / 普通浏览器）里没有 Tauri 原生层，中间网页无法嵌入 */
 const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -95,6 +146,10 @@ export const useWebchatStore = defineStore("webchat", {
     mounted: false,
     /** 工作台右栏是否挂载（离开工作台为 false） */
     onWorkbench: false,
+    /** 启动屏闸门：开机动画未播完前网页子窗口一律隐藏，播完 markSplashReady() 放行 */
+    splashReady: false,
+    /** 弹窗置顶守卫：宿主弹层正盖在网页矩形上（此刻原生子 Webview 必须让位） */
+    popupOpen: false,
     /** 弹窗等遮罩层是否打开（打开时隐藏子 Webview，确保弹窗完整可见） */
     overlay: false,
     /** 是否有 Toast 气泡正在显示（原生 Webview 图层永远盖住 HTML，气泡置顶期间临时隐藏网页） */
@@ -130,19 +185,51 @@ export const useWebchatStore = defineStore("webchat", {
     sendTimeoutMs(state): number {
       return state.sites.find((s) => s.id === state.currentSite)?.sendTimeoutMs ?? 30000;
     },
-    /** 子 Webview 当前是否应该可见 */
-    shouldShow(state): boolean {
+    /** 挂载瞬间的初始可见性判定（不含 mounted：attach 调用时还没置位） */
+    gateVisible(state): boolean {
       return (
+        state.splashReady &&
         state.onWorkbench &&
         !state.overlay &&
         !state.toastOverlay &&
-        state.mounted &&
+        !state.popupOpen &&
         !state.collapsed &&
         !state.modeHidden
       );
     },
+    /** 子 Webview 当前是否应该可见 */
+    shouldShow(): boolean {
+      // getter 之间用 this 互访（state 参数拿不到其他 getter）
+      return this.gateVisible && this.mounted;
+    },
   },
   actions: {
+    /** 启动屏播放完毕：放行网页子窗口（挂载且条件满足时立即亮出，此前一直保持隐藏） */
+    async markSplashReady() {
+      this.splashReady = true;
+      await this.applyVisibility();
+    },
+
+    /**
+     * 弹窗置顶守卫（桌面端一次性挂载）：监听宿主 DOM，
+     * 任何盖到网页矩形上的弹层（mask/pop/dialog/bubble…）都会临时隐藏原生子 Webview，
+     * 关闭后自动恢复。原生绘制层永远盖在 HTML 之上，这是让弹窗「始终在顶层」的唯一途径。
+     */
+    startPopupGuard() {
+      if (!DESKTOP || popupGuardStarted || typeof MutationObserver === "undefined") return;
+      popupGuardStarted = true;
+      popupObserver = new MutationObserver(schedulePopupEval);
+      popupObserver.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["class", "style"],
+      });
+      // 网页矩形随布局变化（折叠/拖动/最大化）也会改变相交关系，一并重判
+      window.addEventListener("resize", schedulePopupEval);
+      schedulePopupEval();
+    },
+
     /** 拉取站点清单（只请求一次）；失败时保留错误文案，不影响默认站点打开 */
     async ensureSites() {
       if (this.sitesLoaded) return;
@@ -389,6 +476,7 @@ export const useWebchatStore = defineStore("webchat", {
             r.width,
             r.height,
             this.hostThemeMode(),
+            this.gateVisible,
           );
           this.mounted = true;
           lastSent = null;
@@ -416,7 +504,7 @@ export const useWebchatStore = defineStore("webchat", {
       const r = this.rect() ?? this.fallbackRect();
       if (!host || !r) return null;
       try {
-        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.hostThemeMode());
+        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.hostThemeMode(), this.gateVisible);
         this.mounted = true;
         lastSent = null;
         await this.applyVisibility();

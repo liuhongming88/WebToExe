@@ -1,25 +1,22 @@
 <template>
   <transition name="fade-slow">
     <div v-if="visible" class="splash-screen" @click="finishSplash">
-      <!-- 背景极光，强制开启 GPU 加速 -->
+      <!-- 背景极光 -->
       <div class="aurora-bg"></div>
-
       <!-- CRT 扫描线 -->
       <div class="scanlines"></div>
 
       <div class="terminal-container">
-        <!-- 炫酷发光艺术字，加入硬件加速 -->
-        <pre class="ascii-art" :class="{ 'glitch-active': isGlitching }">{{ displayText }}<span class="cursor">█</span></pre>
+        <!-- 核心文字容器，带有 clip-path 扫描动画 -->
+        <div class="text-wrapper" :class="{ 'scan-done': isScanDone }">
+          <!-- 动态扫描激光束 -->
+          <div class="laser-beam"></div>
 
-        <!-- 底部终端加载日志 -->
-        <div class="boot-log">
-          <div v-for="(log, index) in logs" :key="index" class="log-line">
-            <span class="log-time">[{{ log.time }}]</span> {{ log.text }}
-          </div>
+          <pre class="ascii-art">{{ fullText }}</pre>
         </div>
       </div>
 
-      <div class="skip-hint">Click anywhere to skip_</div>
+      <div class="skip-hint" :class="{ 'show-hint': isScanDone }">Click anywhere to skip_</div>
     </div>
   </transition>
 </template>
@@ -29,7 +26,7 @@ import { ref, onMounted, onUnmounted } from "vue";
 
 const emit = defineEmits<{ (e: "finished"): void }>();
 const visible = ref(true);
-const isGlitching = ref(false);
+const isScanDone = ref(false);
 
 const artLines = [
   " _       __     __  ______      __  __          ",
@@ -39,102 +36,45 @@ const artLines = [
   "|__/|__/\\___/_.___/_/  \\____/_/ /_/\\____/_/|_|  ",
   "      由 liuhongming88 独立开发",
 ];
-
 const fullText = artLines.join("\n");
-const displayText = ref("");
-let reqId: number | null = null;
 
-// requestAnimationFrame 打字机：速度与屏幕刷新率同步，不掉帧
-let currentIndex = 0;
-let lastTime = 0;
-const charDelay = 12; // 每个字符间隔 12ms
-
-const typeWriter = (timestamp: number) => {
-  if (!lastTime) lastTime = timestamp;
-  const deltaTime = timestamp - lastTime;
-
-  // 达到时间间隔才输出字符
-  if (deltaTime >= charDelay) {
-    if (currentIndex < fullText.length) {
-      displayText.value += fullText[currentIndex];
-      currentIndex++;
-
-      // 2% 概率触发故障闪烁
-      if (Math.random() > 0.98) {
-        isGlitching.value = true;
-        setTimeout(() => (isGlitching.value = false), 50);
-      }
-      lastTime = timestamp;
-    } else {
-      // 打字结束：等日志放完再收场
-      setTimeout(finishSplash, 2000);
-      return;
-    }
-  }
-  reqId = requestAnimationFrame(typeWriter);
-};
-
-// 终端日志行：push 时固定时间戳，避免 v-for 重渲染导致全部漂移为「当前时间」
-interface BootLog {
-  text: string;
-  time: string;
-}
-const logs = ref<BootLog[]>([]);
-const bootSteps = [
-  "Initializing WebToExe Core...",
-  "Loading Rust Compiler Engine...",
-  "Connecting to AI Brain Gateway...",
-  "Injecting V6.3.0 Plugins...",
-  "System Ready. Welcome back, Creator.",
-];
-
-const getTime = () => {
-  const d = new Date();
-  return `${d.getHours().toString().padStart(2, "0")}:${d
-    .getMinutes()
-    .toString()
-    .padStart(2, "0")}:${d.getSeconds().toString().padStart(2, "0")}`;
-};
-
-let logTimer: ReturnType<typeof setInterval> | null = null;
+// 纯 CSS 动画（clip-path 扫描 + 激光束），JS 只管时序，零逐帧渲染开销
+let timeoutDone: ReturnType<typeof setTimeout> | null = null;
+let timeoutFinish: ReturnType<typeof setTimeout> | null = null;
 
 onMounted(() => {
-  reqId = requestAnimationFrame(typeWriter);
+  // 3 秒后扫描完成
+  timeoutDone = setTimeout(() => {
+    isScanDone.value = true;
+  }, 3000);
 
-  let logIndex = 0;
-  logTimer = setInterval(() => {
-    if (logIndex < bootSteps.length) {
-      logs.value.push({ text: bootSteps[logIndex], time: getTime() });
-      logIndex++;
-    } else {
-      if (logTimer) clearInterval(logTimer);
-      logTimer = null;
-    }
-  }, 350);
+  // 再停留 2 秒（总计 5 秒）后自动结束
+  timeoutFinish = setTimeout(() => {
+    finishSplash();
+  }, 5000);
 });
 
 const finishSplash = () => {
   if (!visible.value) return;
-  if (reqId) {
-    cancelAnimationFrame(reqId);
-    reqId = null;
+  if (timeoutDone) {
+    clearTimeout(timeoutDone);
+    timeoutDone = null;
   }
-  if (logTimer) {
-    clearInterval(logTimer);
-    logTimer = null;
+  if (timeoutFinish) {
+    clearTimeout(timeoutFinish);
+    timeoutFinish = null;
   }
   visible.value = false;
   emit("finished");
 };
 
 onUnmounted(() => {
-  if (reqId) cancelAnimationFrame(reqId);
-  if (logTimer) clearInterval(logTimer);
+  if (timeoutDone) clearTimeout(timeoutDone);
+  if (timeoutFinish) clearTimeout(timeoutFinish);
 });
 </script>
 
 <style scoped>
-/* 核心：强制开启 GPU 硬件加速，避免画面闪烁和卡顿 */
 .splash-screen {
   position: fixed;
   inset: 0;
@@ -149,7 +89,6 @@ onUnmounted(() => {
   will-change: opacity;
 }
 
-/* 背景赛博极光：will-change 开启硬件加速 */
 .aurora-bg {
   position: absolute;
   width: 800px;
@@ -166,7 +105,6 @@ onUnmounted(() => {
   will-change: transform, opacity;
 }
 
-/* CRT 显示器扫描线 */
 .scanlines {
   position: absolute;
   inset: 0;
@@ -184,63 +122,49 @@ onUnmounted(() => {
 .terminal-container {
   position: relative;
   z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
 }
 
-/* 赛博渐变文字：text-shadow 代替 filter drop-shadow，渲染更快 */
+/* 文字包裹层：clip-path 从左往右扫描显现 */
+.text-wrapper {
+  position: relative;
+  clip-path: inset(0 100% 0 0);
+  animation: scan-reveal 3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+/* 扫描完成后的霓虹呼吸 */
+.scan-done .ascii-art {
+  animation: glow-pulse 2s ease-in-out infinite alternate;
+}
+
 .ascii-art {
   font-family: "Fira Code", "Consolas", monospace;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.2;
   white-space: pre;
-  margin: 0 0 20px 0;
+  margin: 0;
 
-  /* 霓虹渐变流光 */
+  /* 赛博渐变流光 */
   background: linear-gradient(135deg, #00f3ff, #ff00ff, #00f3ff);
   background-size: 200% auto;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 
+  /* 霓虹发光：text-shadow 代替 filter，渲染更快 */
   text-shadow: 0 0 10px rgba(0, 243, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.3);
-  animation: shine 4s linear infinite;
-  will-change: background-position;
+  animation: shine 3s linear infinite;
 }
 
-/* 故障抖动效果：去掉 filter，改用 transform 实现 */
-.glitch-active {
-  transform: skewX(2deg) translateX(2px) scale(1.02);
-  text-shadow: 2px 0 0 rgba(255, 0, 0, 0.8), -2px 0 0 rgba(0, 255, 255, 0.8);
-}
-
-/* 光标 */
-.cursor {
-  animation: blink 1s step-end infinite;
-  -webkit-text-fill-color: #00f3ff;
-  color: #00f3ff;
-}
-
-/* 终端日志：min-height 锁定容器高度，防止逐行冒出时上下跳动 */
-.boot-log {
-  font-family: "Consolas", monospace;
-  color: #888;
-  font-size: 12px;
-  width: 100%;
-  max-width: 400px;
-  text-align: left;
-  margin-top: 20px;
-  min-height: 80px;
-}
-
-.log-line {
-  margin-bottom: 4px;
-  animation: slideIn 0.2s ease-out forwards;
-}
-
-.log-time {
-  color: #00f3ff;
-  margin-right: 8px;
+/* 激光束：跟着 clip-path 边缘移动 */
+.laser-beam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: #fff;
+  box-shadow: 0 0 15px 5px #00f3ff, 0 0 30px 10px #ff00ff;
+  opacity: 0;
+  animation: laser-move 3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 .skip-hint {
@@ -250,51 +174,74 @@ onUnmounted(() => {
   font-family: "Consolas", monospace;
   font-size: 12px;
   z-index: 20;
-  letter-spacing: 2px;
+  opacity: 0;
+  transition: opacity 0.5s;
 }
 
-/* 动画定义 */
+.show-hint {
+  opacity: 1;
+}
+
+/* ===== 核心动画定义 ===== */
+
+/* 1. 扫描显现（左至右揭开） */
+@keyframes scan-reveal {
+  0% {
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+/* 2. 激光束跟随移动，最后消失 */
+@keyframes laser-move {
+  0% {
+    left: 0;
+    opacity: 1;
+  }
+  95% {
+    left: 100%;
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+/* 3. 扫描完的呼吸灯（只闪光影，不改透明度） */
+@keyframes glow-pulse {
+  0% {
+    text-shadow: 0 0 10px rgba(0, 243, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.3);
+  }
+  100% {
+    text-shadow: 0 0 20px rgba(0, 243, 255, 0.8), 0 0 40px rgba(255, 0, 255, 0.6);
+  }
+}
+
+/* 背景极光 */
 @keyframes pulse {
   0% {
     transform: scale(1) translateZ(0);
-    opacity: 0.6;
+    opacity: 0.5;
   }
   100% {
-    transform: scale(1.5) translateZ(0);
-    opacity: 1;
+    transform: scale(1.3) translateZ(0);
+    opacity: 0.8;
   }
 }
 
+/* 渐变流光 */
 @keyframes shine {
   to {
     background-position: 200% center;
   }
 }
 
-@keyframes blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
-}
-
-@keyframes slideIn {
-  from {
-    opacity: 0;
-    transform: translateX(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-/* 整体淡出：1s 贝塞尔曲线，电影片尾式优雅淡出 */
+/* 整体淡出 */
 .fade-slow-leave-active {
-  transition: opacity 1s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: opacity 0.6s ease-in;
 }
 .fade-slow-leave-to {
   opacity: 0;

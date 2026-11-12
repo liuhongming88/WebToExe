@@ -13,6 +13,7 @@ import { useToolchainStore } from "./stores/toolchain";
 import { useBootstrapStore } from "./stores/bootstrap";
 import { useGuardianStore } from "./stores/guardian";
 import { useMemoryStore } from "./stores/memory";
+import { useWebchatStore } from "./stores/webchat";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -24,9 +25,42 @@ const toolchain = useToolchainStore();
 const bootstrap = useBootstrapStore();
 const guardian = useGuardianStore();
 const memory = useMemoryStore();
+const webchat = useWebchatStore();
 
 /** 开机动画（赛博朋克启动屏）：完成后隐藏，点击/自动均可跳过 */
 const splashDone = ref(false);
+
+/** 启动屏播完才放行网页子窗口：原生子 Webview 是原生绘制层，永远盖在 HTML 动画之上 */
+function onSplashFinished() {
+  splashDone.value = true;
+  void webchat.markSplashReady();
+}
+
+/** 启动模式记忆 key：pro=专业（默认）/ kid=儿童 / dev=开发者 */
+const LS_START_MODE = "webtoexe.startMode";
+
+// 启动模式记忆：默认专业版；上次退出前用儿童/开发者模式则重启直接进对应界面。
+// 复用 kid.set / dev.setEnabled 的完整初始化链（技能锁、主题切换、网页隐藏都会被监听器接管）
+try {
+  const saved = localStorage.getItem(LS_START_MODE);
+  if (saved === "kid") void kid.set(true);
+  else if (saved === "dev") dev.setEnabled(true);
+} catch {
+  // 读不到本地记忆：默认专业版
+}
+
+// 模式变化写回记忆（下次重启按最后一次使用的模式启动）
+watch(
+  () => [kid.enabled, dev.enabled] as const,
+  ([k, d]) => {
+    try {
+      localStorage.setItem(LS_START_MODE, d ? "dev" : k ? "kid" : "pro");
+    } catch {
+      // 写不进不影响本次运行
+    }
+  },
+  { immediate: true },
+);
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -77,6 +111,8 @@ watch(
 );
 
 onMounted(async () => {
+  // 弹窗置顶守卫：宿主弹层盖到网页矩形上时临时隐藏原生子 Webview（弹窗永远可见）
+  webchat.startPopupGuard();
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
   try {
     await Promise.all([build.bind(), toolchain.bind(), agent.bind()]);
@@ -106,7 +142,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <StartupSplash v-if="!splashDone" @finished="splashDone = true" />
+  <StartupSplash v-if="!splashDone" @finished="onSplashFinished" />
   <RouterView />
 </template>
 

@@ -663,6 +663,9 @@ pub async fn mount_web_chat(
     // 宿主实际渲染的主题模式（dark / light / kid）：随脚本一起注入网页，
     // 让页面在「自己加载完」的第一时间就拿到正确主题，不依赖前端 push 的时序。
     theme_mode: Option<String>,
+    // 初始可见性：启动屏（开机动画）未播完时前端传 false，
+    // 原生子 Webview 直接隐藏创建，绝不盖住 HTML 上的动画；缺省视为可见。
+    visible: Option<bool>,
 ) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
@@ -712,7 +715,13 @@ pub async fn mount_web_chat(
                 }
             });
         }
-        web.show().map_err(tauri_err)?;
+        // 按前端闸门决定显隐：启动屏未播完 / 弹窗置顶守卫命中时保持隐藏，
+        // 否则 web.show() 会把网页闪现在开机动画上
+        if visible.unwrap_or(true) {
+            web.show().map_err(tauri_err)?;
+        } else {
+            web.hide().map_err(tauri_err)?;
+        }
         return Ok(serde_json::json!({
             "ok": true,
             "existed": true,
@@ -742,6 +751,11 @@ pub async fn mount_web_chat(
 
     // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
+        // 启动屏闸门：前端要求初始隐藏时立即隐藏（add_child 默认可见，
+        // 不补这一刀网页会在开机动画上闪现一帧）
+        if visible == Some(false) {
+            let _ = web.hide();
+        }
         let guard = format!(
             "{theme_head}if (!window.__WTE_BRIDGE__) {{ {}\n{} }}\n\
              if (typeof window.__WTE_APPLY_THEME__ === 'function') {{ window.__WTE_APPLY_THEME__(window.__WTE_THEME_MODE__); }}",
