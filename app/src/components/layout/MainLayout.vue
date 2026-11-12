@@ -189,6 +189,26 @@ const consoleHint = computed(() => {
 function toggleScavenge() {
   scavengeMode.value = !scavengeMode.value;
 }
+/** 路由徽标图标：方形小图标，一眼看出这行指令会去哪（鼠标悬停显示完整说明） */
+const routeIcon = computed(() => {
+  if (scavengeMode.value) return "🤖";
+  if (dev.enabled) return "🔌";
+  if (webchat.mounted) return "🌐";
+  return "🧠";
+});
+/** 路由徽标的悬停引导：说清「这行字会怎么走」，而不只是一个标签 */
+const routeTip = computed(() => {
+  if (scavengeMode.value) {
+    return "吞噬模式：输入内容会当作软件名，回车即搜索本机 EXE 并封装成插件（Esc 或再点 🤖 退出）";
+  }
+  if (dev.enabled) {
+    return "开发者模式：指令走 API 直连，不经过网页桥接";
+  }
+  if (webchat.mounted) {
+    return "网页已挂载：指令经 RPA 桥接自动填进上方网页 AI 的输入框并回车发送，网页那边直接干活";
+  }
+  return "网页未挂载：指令回退到本机主脑流水线执行";
+});
 /** 吞噬意图：自然语言「把 X 装进来 / 安装 X / 吞噬 X」 */
 const SCAVENGE_RE = /^(?:把|将).{1,30}(?:装进来|安装|导入|吞噬|封装)|^(?:安装|吞噬|装)\s*\S/;
 /** 语音指令：纯文字「语音输入」等同点麦克风 */
@@ -633,7 +653,8 @@ onMounted(() => {
               <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
               <TraceTimeline v-show="layout.brainPanelMode === 1 || layout.brainPanelMode === 3" />
               <AgentLog v-show="layout.brainPanelMode === 2 || layout.brainPanelMode === 3" />
-              <!-- 🖥️ 主脑指令控制台：专业模式底部的单行终端栏（需求 / 吞噬 / 语音 / 编译） -->
+              <!-- 🖥️ 主脑指令控制台：专业模式底部的单行终端栏（需求 / 吞噬 / 语音 / 编译）
+                   整条做成与输入框同高、两端全圆的胶囊：❯ 提示符 + 方形功能图标 + 输入框 + 方形路由徽标 + 圆形发送键 -->
               <div class="brain-console" :class="{ scavenge: scavengeMode }">
                 <span class="bc-prompt" aria-hidden="true">❯</span>
                 <button
@@ -667,9 +688,15 @@ onMounted(() => {
                       : '输入控制指令（如：把 Trae 装进来 / 语音输入 / 编译代码）'
                   "
                   @keyup.enter="handleBrainSend"
+                  @keydown.esc="scavengeMode = false"
                 />
-                <span class="bc-hint">{{ consoleHint }}</span>
-                <button class="bc-send" title="发送（Enter）" @click="handleBrainSend">执行 ⏎</button>
+                <!-- 路由徽标：方形图标显示这行指令的去向，悬停给出引导说明 -->
+                <span class="bc-route" :title="routeTip" :aria-label="consoleHint">{{ routeIcon }}</span>
+                <button class="bc-send" title="发送（Enter）" aria-label="发送" @click="handleBrainSend">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 11.6 20.4 4.2 13.7 20l-2.3-6.1L4 11.6z" />
+                  </svg>
+                </button>
               </div>
             </div>
           </section>
@@ -938,29 +965,40 @@ onMounted(() => {
 .brain-zone.only-trace :deep(.trace-head) { padding-top: 4px; }
 .brain-zone .agent-log { min-height: 0; }
 /* ===== 🖥️ 主脑指令控制台（专业模式底部单行终端栏） =====
-   与上方网页的聊天输入框在视觉上彻底区分：更深底色 + 等宽字体 + ❯ 提示符，像终端命令行 */
+   与上方网页聊天框彻底区分：更深底色 + 等宽字体 + ❯ 提示符；
+   整条为「与输入框同高、两端全圆」的胶囊，不再是一条通栏色带 */
 .brain-console {
   flex-shrink: 0;
   display: flex; align-items: center; gap: 4px;
-  padding: 5px 10px;
-  border-top: 1px solid rgba(77, 141, 255, 0.28);
+  height: 40px; box-sizing: border-box;
+  margin: 4px 10px 8px;
+  padding: 0 5px 0 11px;
+  border: 1px solid rgba(77, 141, 255, 0.24);
+  border-radius: 999px;
   background: #080a0f; /* 比思考轨迹/日志再深一档，明确「这是平台自己的控制台」 */
   font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
-:global(:root[data-theme="light"]) .brain-console { background: #eef2f9; }
-/* 吞噬模式：整条栏顶部点亮，提示当前输入会被当作软件名处理 */
-.brain-console.scavenge { border-top-color: rgba(52, 199, 123, 0.65); }
+/* 聚焦：整条胶囊亮一圈，提示「你可以在这儿下指令」 */
+.brain-console:focus-within {
+  border-color: rgba(77, 141, 255, 0.62);
+  box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.16), 0 0 14px rgba(77, 141, 255, 0.14);
+}
+:global(:root[data-theme="light"]) .brain-console { background: #eef2f9; border-color: rgba(42, 109, 212, 0.28); }
+/* 吞噬模式：整条胶囊点亮，提示当前输入会被当作软件名处理 */
+.brain-console.scavenge { border-color: rgba(52, 199, 123, 0.7); }
+.brain-console.scavenge:focus-within { box-shadow: 0 0 0 1px rgba(52, 199, 123, 0.18), 0 0 14px rgba(52, 199, 123, 0.16); }
 .bc-prompt {
   flex-shrink: 0; padding: 0 2px 0 0;
   color: var(--accent); font-size: 13px; font-weight: 700;
   user-select: none;
 }
+/* 功能图标统一方形（小圆角方块），与右侧圆形发送键形成区分 */
 .bc-btn {
-  flex-shrink: 0; width: 30px; height: 30px;
+  flex-shrink: 0; width: 28px; height: 28px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid transparent; border-radius: 6px;
-  background: transparent; font-size: 14px; line-height: 1;
+  border: 1px solid transparent; border-radius: 7px;
+  background: transparent; font-size: 13px; line-height: 1;
   cursor: pointer;
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
@@ -981,34 +1019,41 @@ onMounted(() => {
   50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
 }
 .bc-input {
-  flex: 1; min-width: 0; height: 32px;
-  padding: 0 6px;
+  flex: 1; min-width: 0; height: 100%;
+  padding: 0 4px;
   border: none; background: transparent;
   color: var(--text-main);
   font-family: inherit; font-size: 13px;
   outline: none; caret-color: var(--accent);
 }
 .bc-input::placeholder { color: var(--text-muted); opacity: 0.75; }
-/* 路由提示：这行字会去哪（RPA 直发网页 / 吞噬 / API） */
-.bc-hint {
-  flex-shrink: 0; padding: 0 2px;
-  font-size: 10.5px; letter-spacing: 0.2px;
-  color: var(--text-muted); opacity: 0.75;
-  white-space: nowrap;
+/* 路由徽标：方形小图标显示这行字的去向（🌐 网页 RPA / 🤖 吞噬 / 🔌 开发者 API / 🧠 本机），悬停出引导说明 */
+.bc-route {
+  flex-shrink: 0; width: 22px; height: 22px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-color); border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 11px; line-height: 1; opacity: 0.8;
+  cursor: help; user-select: none;
+  transition: border-color 0.18s, background 0.18s, opacity 0.18s;
 }
+.bc-route:hover { opacity: 1; border-color: var(--accent); background: rgba(77, 141, 255, 0.14); }
+/* 发送：圆形图标键（纸飞机），与左侧方形功能键形成节奏对比 */
 .bc-send {
-  flex-shrink: 0; height: 30px; padding: 0 12px;
-  border: 1px solid rgba(77, 141, 255, 0.45); border-radius: 6px;
-  background: rgba(77, 141, 255, 0.14); color: var(--accent);
-  font-family: inherit; font-size: 12px; font-weight: 600;
+  flex-shrink: 0; width: 30px; height: 30px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid rgba(77, 141, 255, 0.5); border-radius: 50%;
+  background: rgba(77, 141, 255, 0.16); color: #cfe0ff;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.2s;
+  transition: background 0.18s, border-color 0.18s, box-shadow 0.25s, transform 0.18s;
 }
 .bc-send:hover {
-  background: rgba(77, 141, 255, 0.26);
+  background: rgba(77, 141, 255, 0.32);
   border-color: var(--accent);
-  box-shadow: 0 0 10px rgba(77, 141, 255, 0.35);
+  box-shadow: 0 0 12px rgba(77, 141, 255, 0.45);
+  transform: scale(1.06);
 }
+.bc-send:active { transform: scale(0.92); }
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */

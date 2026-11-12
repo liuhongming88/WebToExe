@@ -302,8 +302,8 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
         />
         <div class="bar">
           <div class="bar-left">
-            <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者 -->
-            <ModeSwitch class="dev-seg" tone="dark" />
+            <!-- 单图标模式切换：与浮动坞一致，一次只显示「专业 / 儿童」切换图标 -->
+            <ModeSwitch class="dev-seg" tone="dark" variant="single" />
             <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 网关 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
             <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
