@@ -59,6 +59,10 @@ const giteeProviderUrl =
 const isInstalling = ref(false);
 const installMsg = ref<{ ok: boolean; text: string } | null>(null);
 
+// 一键网页转插件：RPA 探测 → extractDom → 后端生成符合契约的插件并安装
+const webToolLoading = ref(false);
+const webToolMsg = ref<{ ok: boolean; text: string } | null>(null);
+
 // 展开/收起：联动子 Webview 遮罩。原生绘制层永远盖在 HTML 之上（web_chat 是原生 Tauri
 // Webview，CSS z-index 对它无效），弹窗打开时必须 setOverlay 隐藏网页，否则会被盖死。
 // 展开时顺带刷新插件列表 + 读回网关配置并自动拉取模型列表（重新拉取，不依赖旧内存数组）。
@@ -160,6 +164,38 @@ const installFreeFromGitee = async () => {
   }
 };
 
+/** 一键网页转插件：抓取右侧已挂载网页的精简 DOM → 生成 plugin.json + index.mjs + dom.html
+ *  → zip 安装 → 刷新插件列表。网页未挂载时给友好提示。 */
+async function webToPlugin() {
+  webToolLoading.value = true;
+  webToolMsg.value = null;
+  try {
+    if (!webchat.mounted) {
+      webToolMsg.value = {
+        ok: false,
+        text: "请先在右侧打开一个网页（AI 对话/站点），再执行转插件",
+      };
+      return;
+    }
+    // RPA 探测：抓取网页精简 DOM（过滤脚本样式，≤5000 字符）
+    const dom = await webchat.extractDom(10000);
+    if (!dom || !dom.trim()) {
+      webToolMsg.value = { ok: false, text: "未抓到有效 DOM，请先让网页加载完成再重试" };
+      return;
+    }
+    const info = await api.webToPlugin(dom);
+    webToolMsg.value = {
+      ok: true,
+      text: `✓ 已生成并安装插件「${info.name}」（${info.id}）· 方法 ${info.methods.join("/")}`,
+    };
+    void pluginStore.fetchPlugins();
+  } catch (e) {
+    webToolMsg.value = { ok: false, text: `转插件失败：${errMsg(e)}` };
+  } finally {
+    webToolLoading.value = false;
+  }
+}
+
 function closeModal() {
   emit("update:visible", false);
 }
@@ -215,6 +251,25 @@ function closeModal() {
         <div v-else class="ext-model-empty">点「🔄」拉取 30 款免费模型</div>
         <div v-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
           {{ modelMsg }}
+        </div>
+      </div>
+
+      <!-- 一键网页转插件：抓当前网页 DOM → 生成契约插件并安装 -->
+      <div class="ext-web-tool">
+        <div class="ext-web-tool-row">
+          <span class="ext-web-tool-title">🌐 网页 → 插件</span>
+          <button
+            class="ext-web-tool-btn"
+            :disabled="webToolLoading"
+            :title="webchat.mounted ? '抓取右侧网页 DOM 生成插件' : '需先挂载右侧网页'"
+            @click="webToPlugin"
+          >
+            <span v-if="webToolLoading" class="ext-spinner" />
+            {{ webToolLoading ? "生成中…" : "一键网页转插件" }}
+          </button>
+        </div>
+        <div v-if="webToolMsg" :class="['ext-msg', webToolMsg.ok ? 'ok' : 'err']">
+          {{ webToolMsg.text }}
         </div>
       </div>
 
@@ -377,6 +432,47 @@ function closeModal() {
   font-size: 11.5px;
   color: #6b7280;
   padding: 6px 2px;
+}
+/* ===== 一键网页转插件 ===== */
+.ext-web-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 0;
+}
+.ext-web-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ext-web-tool-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+.ext-web-tool-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(110, 231, 183, 0.35);
+  border-radius: 7px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.1s;
+}
+.ext-web-tool-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+  transform: translateY(-1px);
+}
+.ext-web-tool-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 /* ===== 插件列表 ===== */
 .ext-list {

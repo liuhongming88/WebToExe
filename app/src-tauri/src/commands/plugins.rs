@@ -596,6 +596,143 @@ pub(crate) fn install_zip_to(base: &Path, zip_path: &Path) -> Result<PluginInfo,
 }
 
 // ---------------------------------------------------------------------------
+// web_to_plugin：一键网页转插件（V6.2.0 模块七 · 最后的大招）
+// ---------------------------------------------------------------------------
+
+/// 当前毫秒时间戳（与 .contract.json installedAt 一致）。
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 把目录下所有文件打包成 zip（相对路径写 entry；根直出，兼容 install_zip_to 校验）。
+fn zip_directory(src: &Path, zip_path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let f = std::fs::File::create(zip_path).map_err(|e| e.to_string())?;
+    let mut w = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .to_string();
+                if p.is_dir() {
+                    walk(&p, base, out);
+                } else {
+                    out.push((rel, p));
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(src, src, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, abs) in files {
+        w.start_file(rel.replace('\\', "/"), opts).map_err(|e| e.to_string())?;
+        let data = std::fs::read(&abs).map_err(|e| e.to_string())?;
+        w.write_all(&data).map_err(|e| e.to_string())?;
+    }
+    w.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 一键网页转插件：把前端 extractDom 抓取的网页精简 DOM 打包成符合 plugin.json
+/// 契约的可安装插件（type=web-tool，暴露 getDom() 返回 DOM 结构）。
+///
+/// 链路：RPA 探测（extractDom）→ 前端传 dom → 生成 plugin.json + index.mjs + dom.html
+/// → zip → install_zip_to（复用 Zip Slip / plugin.json / id 校验）→ plugins/<id>/。
+#[tauri::command]
+pub async fn web_to_plugin(dom: String, name: Option<String>) -> Result<PluginInfo, AppError> {
+    if dom.trim().is_empty() {
+        return Err(AppError::new(
+            "WEB_TOOL_EMPTY_DOM",
+            "网页 DOM 为空，请先挂载网页并完成 RPA 探测",
+        ));
+    }
+    let ts = now_millis();
+    let id = format!("web-tool-{ts}");
+    let display = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "网页工具插件".to_string());
+
+    // 1) 生成插件文件到临时目录
+    let tmp = std::env::temp_dir().join(format!("wte-web-tool-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp)
+        .map_err(|e| AppError::internal().with_detail(format!("创建临时目录失败：{e}")))?;
+
+    let manifest = serde_json::json!({
+        "id": id,
+        "name": display,
+        "version": "1.0.0",
+        "type": "web-tool",
+        "author": "WebToExe",
+        "description": "一键从网页提取的 DOM 工具插件：getDom() 返回抓取时的网页精简结构（RPA 探测产物）。",
+        "entry": "index.mjs",
+        "runtime": "node",
+        "enabled": true,
+        "methods": ["getDom"],
+        "hostMinVersion": "6.2.0"
+    });
+    let manifest_str = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
+    std::fs::write(tmp.join("plugin.json"), manifest_str)
+        .map_err(|e| AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")))?;
+
+    let index_mjs = r#"// web-tool-<id> · 一键网页转插件（RPA 探测产物）
+import fs from "node:fs";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+rl.on("line", (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "handshake") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { contractVersion: "0.1.0", runtime: "node", methods: ["getDom"] } });
+  } else if (msg.method === "getDom") {
+    let dom = "";
+    try { dom = fs.readFileSync(new URL("./dom.html", import.meta.url), "utf8"); } catch {}
+    send({ jsonrpc: "2.0", id: msg.id, result: { dom } });
+  } else {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+  }
+});
+"#;
+    std::fs::write(tmp.join("index.mjs"), index_mjs)
+        .map_err(|e| AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")))?;
+    std::fs::write(tmp.join("dom.html"), dom.as_bytes())
+        .map_err(|e| AppError::internal().with_detail(format!("写 dom.html 失败：{e}")))?;
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": ts,
+        "source": "web-to-plugin"
+    });
+    let contract_str = serde_json::to_string(&contract)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(tmp.join(".contract.json"), contract_str)
+        .map_err(|e| AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")))?;
+
+    // 2) 打包 zip → install_zip_to（复用校验 + 原子移入）
+    let zip_path = std::env::temp_dir().join(format!("wte-web-tool-{ts}.zip"));
+    let pack = zip_directory(&tmp, &zip_path);
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Err(e) = pack {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(AppError::new("WEB_TOOL_PACK", format!("插件打包失败：{e}")));
+    }
+    let result = install_zip_to(&plugins_dir(), &zip_path);
+    let _ = std::fs::remove_file(&zip_path);
+    result
+}
+
+// ---------------------------------------------------------------------------
 // toggle_plugin
 // ---------------------------------------------------------------------------
 
@@ -1249,5 +1386,66 @@ mod tests {
         assert!(!version_gt("1.0.0", "1.0.0"));
         assert!(!version_gt("0.9.0", "1.0.0"));
         assert!(!version_gt("1.0.0", "1.0.1"));
+    }
+
+    // ---- 一键网页转插件：zip_directory → install_zip_to 全链路（web_to_plugin 产物契约）----
+    #[test]
+    fn web_tool_plugin_zip_pack_and_install() {
+        let base = tmp_dir("webtool");
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        // 1) 复刻 web_to_plugin 生成的插件目录（manifest + index.mjs + dom.html + .contract.json）
+        let id = "web-tool-1720000000000";
+        let manifest = serde_json::json!({
+            "id": id,
+            "name": "网页工具插件",
+            "version": "1.0.0",
+            "type": "web-tool",
+            "author": "WebToExe",
+            "description": "一键从网页提取的 DOM 工具插件",
+            "entry": "index.mjs",
+            "runtime": "node",
+            "enabled": true,
+            "methods": ["getDom"],
+            "hostMinVersion": "6.2.0"
+        });
+        std::fs::write(
+            src.join("plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(src.join("index.mjs"), b"// web-tool entry\n").unwrap();
+        std::fs::write(src.join("dom.html"), b"<div>hello</div>").unwrap();
+        std::fs::write(src.join(".contract.json"), br#"{"contractVersion":"0.1.0"}"#).unwrap();
+
+        // 2) zip_directory 打包
+        let zip = base.join("web-tool.zip");
+        zip_directory(&src, &zip).expect("打包应成功");
+        assert!(zip.is_file(), "zip 应落盘");
+
+        // 3) install_zip_to 安装到独立 base（不污染真实插件目录）
+        let install_base = base.join("plugins");
+        let info = install_zip_to(&install_base, &zip).expect("安装应成功");
+        assert_eq!(info.id, id);
+        assert_eq!(info.plugin_type, "web-tool", "type 应映射为 web-tool");
+        assert_eq!(info.runtime, "node");
+        assert_eq!(info.entry, "index.mjs");
+        assert!(info.methods.contains(&"getDom".to_string()), "应声明 getDom");
+        assert!(info.enabled);
+
+        // 4) 文件落盘且 dom.html 内容原样保留
+        let installed = install_base.join(id);
+        assert!(installed.join("index.mjs").is_file());
+        assert!(installed.join(".contract.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(installed.join("dom.html")).unwrap(),
+            "<div>hello</div>"
+        );
+
+        // 5) id 满足白名单（web-tool- 前缀 + 数字，字母/数字/连字符）
+        assert!(valid_plugin_id(id));
+
+        std::fs::remove_dir_all(&base).ok();
     }
 }

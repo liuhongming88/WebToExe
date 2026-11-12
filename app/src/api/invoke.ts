@@ -688,6 +688,13 @@ export const api = {
   /** 读取单插件详情（元数据 + 运行状态，契约 §3.1） */
   getPluginDetail: (pluginId: string) =>
     invoke<PluginInfo>("get_plugin_detail", { pluginId }),
+  /**
+   * 一键网页转插件：前端 extractDom 抓到的 DOM → 后端生成符合契约的插件
+   * （plugin.json + index.mjs + dom.html + .contract.json → zip → install_zip_to 安装），
+   * 返回安装后的插件清单项（契约 §3.3）。
+   */
+  webToPlugin: (dom: string, name?: string) =>
+    invoke<PluginInfo>("web_to_plugin", { dom, name: name ?? null }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),

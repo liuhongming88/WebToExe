@@ -178,6 +178,7 @@ pub fn run() {
             commands::plugins::call_plugin_method,
             commands::plugins::uninstall_plugin,
             commands::plugins::get_plugin_detail,
+            commands::plugins::web_to_plugin,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
