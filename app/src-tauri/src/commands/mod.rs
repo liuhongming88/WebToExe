@@ -4,6 +4,7 @@ pub mod android;
 pub mod app;
 pub mod brain;
 pub mod build;
+pub mod craft;
 pub mod env;
 pub mod exe;
 pub mod fetch_url;

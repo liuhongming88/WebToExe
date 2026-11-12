@@ -131,6 +131,8 @@ pub fn run() {
             commands::app::send_web_brain_prompt,
             commands::app::extract_web_dom,
             commands::app::close_web_chat,
+            commands::craft::capture_web_pixels,
+            commands::craft::save_pixel_png,
             commands::app::exec_webview_script,
             commands::app::inject_real_enter,
             commands::app::inject_real_paste,

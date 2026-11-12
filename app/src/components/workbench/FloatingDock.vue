@@ -9,6 +9,7 @@ import MarkdownIt from "markdown-it";
 import { api, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
 import ModeSwitch from "../common/ModeSwitch.vue";
+import CraftPixelPanel from "./CraftPixelPanel.vue";
 import { useAgentStore } from "../../stores/agent";
 import { useDiscoverStore } from "../../stores/discover";
 import { useLogStore } from "../../stores/log";
@@ -233,6 +234,8 @@ function useInfoSkill() {
 const moreOpen = ref(false);
 /** 自定义指令弹窗（由控制坞「更多」菜单打开） */
 const macroOpen = ref(false);
+/** Craft 像素裁图面板（由控制坞「更多」菜单打开） */
+const craftOpen = ref(false);
 async function pickSite(siteId: string) {
   moreOpen.value = false;
   agent.pinSite(siteId);
@@ -256,6 +259,11 @@ function openDiscover() {
 function openMacros() {
   moreOpen.value = false;
   macroOpen.value = true;
+}
+/** 打开 Craft 像素裁图面板 */
+function openCraft() {
+  moreOpen.value = false;
+  craftOpen.value = true;
 }
 
 /** 点击快捷指令：直接把预设 Prompt 发给网页 AI */
@@ -443,6 +451,7 @@ onUnmounted(() => {
         </button>
         <div class="dk-pop-sep"></div>
         <button class="dk-pop-item" @click="pickAndUpload">🖼️ 选择图片上传</button>
+        <button class="dk-pop-item" @click="openCraft">📐 像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
       </div>
     </div>
@@ -457,6 +466,7 @@ onUnmounted(() => {
 
   <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
   <MacroDialog :open="macroOpen" @close="macroOpen = false" />
+  <CraftPixelPanel v-if="craftOpen" @close="craftOpen = false" />
 
   <!-- 技能说明弹窗：右键技能项打开，展示该技能的功能定位与使用方法（技能 md 原文渲染） -->
   <Teleport to="body">

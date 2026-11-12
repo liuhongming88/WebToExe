@@ -472,6 +472,24 @@ export interface RustApplyPatchResult {
   failures: RustPatchFailure[];
 }
 
+/** Craft 像素裁图 · capture_web_pixels 返回：右侧已挂载网页的物理分辨率像素图 */
+export interface CaptureWebPixels {
+  /** 是否抓取成功 */
+  ok: boolean;
+  /** 右侧网页是否已挂载（false = 未挂载，应引导用户先打开网页） */
+  mounted: boolean;
+  /** 网页处于隐藏态（右栏折叠）时的提示 */
+  hidden?: boolean;
+  /** 失败/未就绪的提示文案 */
+  message?: string;
+  /** 完整分辨率 PNG（base64 data URI），供前端在原图像素坐标上精确裁切 */
+  image?: string;
+  /** 物理像素宽 */
+  pixelWidth?: number;
+  /** 物理像素高 */
+  pixelHeight?: number;
+}
+
 /** 模块四 · 深度 GUI 探针返回：EnumWindows + PrintWindow + GetDIBits 采样后统计 */
 export interface WindowPixels {
   /** pid 名下是否找到可见窗口 */
@@ -874,6 +892,14 @@ export const api = {
   pickImage: () => invoke<string | null>("pick_image"),
   /** 一键截屏：截取全屏并返回临时 PNG 路径 + 缩略图 dataURL */
   captureScreen: () => invoke<{ path: string; preview: string }>("capture_screen"),
+  /** Craft 像素裁图：抓右侧已挂载网页的物理分辨率像素图（base64 data URI，供精确框选裁切） */
+  captureWebPixels: () => invoke<CaptureWebPixels>("capture_web_pixels"),
+  /** Craft 像素裁图：把前端 canvas 裁切得到的 PNG（base64 data URI）弹「另存为」写盘 */
+  savePixelPng: (dataUri: string, defaultName?: string) =>
+    invoke<{ saved: boolean; path?: string }>("save_pixel_png", {
+      dataUri,
+      defaultName: defaultName ?? null,
+    }),
   /** 截图转代码：把本地图片经 RPA 注入网页附件框并自动发送指令 */
   sendWebImage: (imagePath: string, prompt?: string) =>
     invoke<{ ok: boolean; fileName: string; bytes: number }>("send_web_image", {
