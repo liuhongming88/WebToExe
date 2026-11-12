@@ -18,16 +18,35 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useSkillsStore } from "../../stores/skills";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore, type SpeedMode } from "../../stores/webchat";
+import { useLayoutStore } from "../../stores/layout";
+import { useThemeStore } from "../../stores/theme";
+import FeatureGuide from "../common/FeatureGuide.vue";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
 const webchat = useWebchatStore();
+const layout = useLayoutStore();
 const log = useLogStore();
 const toast = useToastStore();
+const theme = useThemeStore();
 const discover = useDiscoverStore();
 const macros = useMacrosStore();
 const skills = useSkillsStore();
 const desktop = "__TAURI_INTERNALS__" in window;
+
+// —— 软件功能引导（从「更多」菜单打开） ——
+const guideOpen = ref(false);
+function openGuide() {
+  moreOpen.value = false;
+  guideOpen.value = true;
+}
+
+// —— 主题切换：由「更多」菜单触发（左下角按钮已移除） ——
+function toggleTheme() {
+  moreOpen.value = false;
+  theme.toggle();
+  toast.push(theme.isDark ? "已切换到深色主题" : "已切换到浅色主题");
+}
 
 // —— 抓取节奏（拟人化延时）——
 const SPEED_META: Record<SpeedMode, { label: string; tip: string }> = {
@@ -55,6 +74,20 @@ function toggleAuto() {
     "已开启自动编译：网页输出的代码会自动收码 → 编译 → 测试",
   );
 }
+
+// —— 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 ——
+const expandTitle = computed(() => {
+  switch (layout.brainPanelMode) {
+    case 0:
+      return "展开主脑面板：点一下展开思考轨迹（再点切换任务文本框 / 同时展开 / 全部收起）";
+    case 1:
+      return "当前展开思考轨迹：再点一下切换为展开任务文本框";
+    case 2:
+      return "当前展开任务文本框：再点一下同时展开两个面板";
+    default:
+      return "当前两个面板都展开：再点一下全部收起";
+  }
+});
 
 // —— 截屏 / 选图：直接上传到网页附件区并自动发送 ——
 const capturing = ref(false);
@@ -284,6 +317,7 @@ const menuOpen = computed(
     listening.value ||
     macroOpen.value ||
     infoOpen.value ||
+    guideOpen.value ||
     discover.open,
 );
 
@@ -321,6 +355,20 @@ onUnmounted(() => {
   <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。 -->
   <div class="dock-root" title="输入工具栏" @click.stop>
     <div class="dock">
+    <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
+    <div
+      v-if="agent.wokenPlugins.length"
+      class="wake-chip"
+      title="主脑已按需加载以下插件的完整手册（点击 ✕ 清除）"
+    >
+      <span class="wake-dot"></span>
+      <span class="wake-label">
+        <template v-for="(p, i) in agent.wokenPlugins.slice(0, 3)" :key="p.id">
+          <template v-if="i > 0"> · </template>{{ p.name }}
+        </template>
+      </span>
+      <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()">✕</button>
+    </div>
     <!-- 语音 -->
     <button
       class="dk-btn"
@@ -415,11 +463,24 @@ onUnmounted(() => {
       </div>
     </div>
     <span class="dk-sep"></span>
-    <!-- 三态模式切换：👦 儿童 / 🛠 专业 / 🚀 开发者（纯切换按钮，落在技能右侧） -->
-    <ModeSwitch class="dock-seg" />
+    <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
+         专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标 -->
+    <ModeSwitch class="dock-seg" variant="single" />
+    <!-- 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 -->
+    <button
+      class="dk-btn expand"
+      :class="{ on: layout.brainPanelMode > 0 }"
+      :title="expandTitle"
+      @click="layout.cycleBrainPanel()"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M12 4v16" />
+      </svg>
+    </button>
     <!-- 更多 -->
     <div class="dk-wrap">
-      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 自定义指令 / 刷新网页 / 选图" @click="moreOpen = !moreOpen">
+      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
           <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
         </svg>
@@ -453,6 +514,12 @@ onUnmounted(() => {
         <button class="dk-pop-item" @click="pickAndUpload">🖼️ 选择图片上传</button>
         <button class="dk-pop-item" @click="openCraft">📐 像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
+        <div class="dk-pop-sep"></div>
+        <div class="dk-pop-head">界面</div>
+        <button class="dk-pop-item" @click="toggleTheme">
+          {{ theme.isDark ? "🌙 切换到浅色主题" : "☀️ 切换到深色主题" }}
+        </button>
+        <button class="dk-pop-item" @click="openGuide">🎓 软件功能引导</button>
       </div>
     </div>
 
@@ -467,6 +534,8 @@ onUnmounted(() => {
   <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
   <MacroDialog :open="macroOpen" @close="macroOpen = false" />
   <CraftPixelPanel v-if="craftOpen" @close="craftOpen = false" />
+  <!-- 软件功能引导：从「更多」菜单打开 -->
+  <FeatureGuide v-model:open="guideOpen" />
 
   <!-- 技能说明弹窗：右键技能项打开，展示该技能的功能定位与使用方法（技能 md 原文渲染） -->
   <Teleport to="body">
@@ -514,18 +583,58 @@ onUnmounted(() => {
   touch-action: none;
 }
 .dock * { user-select: none; }
+/* V6.3 插件唤醒芯片：主脑按需加载插件后点亮，绿点呼吸脉动 */
+.wake-chip {
+  display: flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 8px 0 10px; margin-right: 2px;
+  border-radius: 999px; flex-shrink: 0;
+  background: rgba(52, 199, 123, 0.12);
+  border: 1px solid rgba(52, 199, 123, 0.45);
+  color: #34c77b;
+  font-size: 12px; line-height: 1;
+  white-space: nowrap; max-width: 340px; overflow: hidden;
+}
+:global(:root[data-theme="light"]) .wake-chip {
+  background: rgba(22, 163, 74, 0.10);
+  border-color: rgba(22, 163, 74, 0.5);
+  color: #16a34a;
+}
+.wake-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  background: #34c77b;
+  box-shadow: 0 0 6px rgba(52, 199, 123, 0.9);
+  animation: wte-breathe 1.6s ease-in-out infinite;
+}
+.wake-label { overflow: hidden; text-overflow: ellipsis; }
+.wake-clear {
+  border: none; background: transparent; color: inherit;
+  cursor: pointer; font-size: 11px; opacity: 0.75; padding: 2px;
+  display: flex; align-items: center;
+}
+.wake-clear:hover { opacity: 1; }
 .dk-btn {
   position: relative;
   width: 36px; height: 36px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center; gap: 4px;
-  border: none; border-radius: 999px; cursor: pointer;
-  background: transparent; color: #e8eaf2;
-  transition: background 0.15s, color 0.15s;
+  /* 与「新建项目」按钮同款：极细亮蓝色虚线线框 */
+  border: 1px dashed var(--accent); border-radius: 999px; cursor: pointer;
+  background: transparent; color: var(--accent);
+  transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
 }
-:global(:root[data-theme="light"]) .dk-btn { color: #2a2f3a; }
-.dk-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+:global(:root[data-theme="light"]) .dk-btn { color: #2a6dd4; }
+/* 悬停：虚线变实线蓝框 + 呼吸灯效果（边框亮度与光晕脉动） */
+.dk-btn:hover:not(:disabled) {
+  border-style: solid;
+  animation: wte-breathe 1.8s ease-in-out infinite;
+}
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.dk-btn.open { background: rgba(255, 255, 255, 0.18); color: #fff; }
+.dk-btn.open { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
+.dk-btn.expand.on { background: rgba(110, 168, 254, 0.18); }
+/* 呼吸灯：悬停时边框与光晕亮度缓慢脉动，如呼吸 */
+@keyframes wte-breathe {
+  0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
+  50% { box-shadow: 0 0 9px 1px rgba(93, 158, 255, 0.8); border-color: rgba(93, 158, 255, 1); }
+}
 .dock-seg { margin: 0 2px; }
 .dk-label { font-size: 12px; font-weight: 600; }
 /* 技能按钮：图标 + 「技能」字样，点开选择目标语言 */

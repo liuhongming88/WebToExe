@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Header from "./Header.vue";
 import TabBar from "../TabBar.vue";
@@ -18,13 +18,16 @@ import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionCenter from "../ExtensionCenter.vue";
+import NewProjectPopover from "./NewProjectPopover.vue";
+import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
+import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
-import { useLayoutStore, watchLayoutPersist } from "../../stores/layout";
+import { useLayoutStore, watchLayoutPersist, BRAIN_MIN_H } from "../../stores/layout";
 import { useChatStore } from "../../stores/chat";
-import { api, errMsg } from "../../api/invoke";
+import { api, errMsg, type ProjectMeta } from "../../api/invoke";
 import { useThemeStore } from "../../stores/theme";
 import { useProjectStore } from "../../stores/project";
 import { useWebchatStore } from "../../stores/webchat";
@@ -48,6 +51,19 @@ const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
+// 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
+const showNewProject = ref(false);
+const newProjBtn = ref<HTMLElement | null>(null);
+// 功能引导：首次启动（已登录且没看过）自动弹一次；之后从控制坞「更多」或设置页进入
+const LS_GUIDE_SEEN = "webtoexe.feature_guide.seen";
+const showGuide = ref(false);
+if (
+  localStorage.getItem(LS_GUIDE_SEEN) !== "1" &&
+  localStorage.getItem("webtoexe.has_logged_in") === "1"
+) {
+  showGuide.value = true;
+  localStorage.setItem(LS_GUIDE_SEEN, "1");
+}
 
 // 右栏不能停留在「代码预览 + 日志都关」的死状态：真到这一步就没有任何入口能把它撑开
 if (!layout.showCode && !layout.showLog) layout.showCode = true;
@@ -182,17 +198,103 @@ async function handleBrainSend() {
   brainInput.value = "";
 }
 
+// ================= 麦克风语音输入（Web Speech API） =================
+// Tauri WebView2 支持 SpeechRecognition；TS lib.dom 未内置，这里做最小声明。
+// 注意：interimResults=true 实现"边说边渲染"；continuous=false 说完自动停。
+declare global {
+  interface Window {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  }
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  start(): void;
+  stop(): void;
+  abort(): void;
+  onresult:
+    | ((e: {
+        resultIndex: number;
+        results: {
+          length: number;
+          [i: number]: { isFinal: boolean; [j: number]: { transcript: string } };
+        };
+      }) => void)
+    | null;
+  onend: (() => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+}
+
+const listening = ref(false);
+const micError = ref("");
+let recognition: SpeechRecognitionLike | null = null;
+/** 开始录音时的输入基线：语音增量拼在其后，避免 interim 累积重复 */
+let micBase = "";
+
+function stopMic() {
+  recognition?.abort();
+  recognition = null;
+  listening.value = false;
+}
+
+/** 点击麦克风：未在听 → 开始；正在听 → 停止 */
+function toggleMic() {
+  if (listening.value) {
+    stopMic();
+    return;
+  }
+  const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+  if (!Ctor) {
+    micError.value = "当前环境不支持语音输入（需 Chromium 内核 WebView2）";
+    setTimeout(() => (micError.value = ""), 3000);
+    return;
+  }
+  micError.value = "";
+  const rec = new Ctor();
+  rec.lang = "zh-CN";
+  rec.interimResults = true; // 边说边渲染
+  rec.continuous = false; // 说完自动停
+  micBase = brainInput.value.trimEnd();
+  rec.onresult = (e) => {
+    let finalText = "";
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript;
+      else interim += r[0].transcript;
+    }
+    const spoken = finalText + interim;
+    brainInput.value = spoken ? (micBase ? `${micBase} ${spoken}` : spoken) : micBase;
+  };
+  rec.onend = () => {
+    listening.value = false;
+    recognition = null;
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "audio-capture") {
+      micError.value = "麦克风被拒绝：请在 系统设置 → 隐私 → 麦克风 允许「桌面应用访问麦克风」后重试";
+    } else {
+      micError.value = `语音识别出错：${e.error}`;
+    }
+    setTimeout(() => (micError.value = ""), 4000);
+    listening.value = false;
+    recognition = null;
+  };
+  recognition = rec;
+  listening.value = true;
+  rec.start();
+}
+
+onBeforeUnmount(() => stopMic());
+
 /**
- * 新建项目（RAE 规范）：调用 create_rae_project 建标准骨架（src/ + .wte/），
- * 而不是只弹目录选择框。创建成功立即切换项目上下文、刷新代码预览与产物面板。
+ * 新建项目（RAE 规范）：由「新建项目」按钮上方展开的面板提交，
+ * 创建成功立即切换项目上下文、刷新代码预览与产物面板。
  */
-async function newProject() {
-  const name = window.prompt("请输入新项目名称（将作为项目目录名）");
-  if (!name || !name.trim()) return; // 取消或空名
-  const tpl = window.prompt("选择模板：cpp / python / html / blank（默认 cpp）", "cpp");
-  const template = (tpl ?? "cpp").trim().toLowerCase() || "cpp";
+async function onProjectCreated(meta: ProjectMeta) {
   try {
-    const meta = await api.createRaeProject(name.trim(), undefined, template);
     // 切换当前项目上下文（清理 \\?\ 长路径前缀）
     project.root = meta.root.replace(/^\\\\\?\\/, "");
     project.autoCreated = false;
@@ -204,12 +306,43 @@ async function newProject() {
     // 产物面板 watch project.root 自动刷新，无需手动触发
     logs.push(
       "SYS",
-      `RAE 项目已创建：${meta.root}（模板 ${meta.template}，版本 ${meta.version}，projectId ${meta.projectId.slice(0, 8)}…）`,
+      `RAE 项目已创建：${meta.title || meta.name}（目录 ${meta.dir || meta.root}，模板 ${meta.template}，版本 ${meta.version}）`,
       "ok",
     );
   } catch (e) {
     logs.push("SYS", `创建项目失败：${errMsg(e)}`, "err");
   }
+}
+
+/**
+ * 主脑面板高度拖拽：按住面板上边缘上下拖动。
+ * 向上拖 = 变高（面板往上长，压缩上方网页区域），向下拖 = 变矮。
+ */
+const brainResizing = ref(false);
+function startBrainResize(e: PointerEvent) {
+  e.preventDefault();
+  const zone = (e.currentTarget as HTMLElement).parentElement;
+  if (!zone) return;
+  const startY = e.clientY;
+  const startH = zone.getBoundingClientRect().height;
+  // 上限：窗口高度的 62%（再高就把中间的 AI 网页挤没了）
+  const max = Math.max(BRAIN_MIN_H + 40, Math.round(window.innerHeight * 0.62));
+  brainResizing.value = true;
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  const move = (ev: PointerEvent) => {
+    const h = Math.min(max, Math.max(BRAIN_MIN_H, startH - (ev.clientY - startY)));
+    layout.setBrainPanelHeight(h);
+  };
+  const up = () => {
+    brainResizing.value = false;
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
 }
 
 /** 左栏视图开关：代码预览 / 执行日志 */
@@ -332,17 +465,17 @@ onMounted(() => {
              新建项目（未创建项目时先选目录再写代码）放在最上面一个 -->
         <div class="rail-bottom">
           <button
+            ref="newProjBtn"
             class="rail-btn new"
             :class="{ active: !!project.root }"
             :title="project.root ? project.root : '选择工作目录，开始生成代码'"
-            @click="newProject"
+            @click="showNewProject = !showNewProject"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
               <path d="M12 5v14M5 12h14" />
             </svg>
             <span class="txt">{{ project.root ? "切换项目" : "新建项目" }}</span>
-          </button>
-          <button
+          </button>          <button
             class="rail-btn"
             :class="{ active: layout.showCode }"
             :title="layout.showCode ? '关闭上方代码区，让下方对话框变大' : '显示上方代码预览'"
@@ -364,16 +497,7 @@ onMounted(() => {
             </svg>
             <span class="txt">执行日志</span>
           </button>
-          <button
-            class="rail-btn"
-            :title="theme.isDark ? '切换到浅色主题' : '切换到深色主题'"
-            @click="theme.toggle()"
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />
-            </svg>
-            <span class="txt">主题切换</span>
-          </button>
+          <!-- 主题切换已移入中栏控制坞「更多」菜单，左下角不再占位 -->
           <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点 -->
           <div class="ext-anchor">
             <button
@@ -427,10 +551,29 @@ onMounted(() => {
               <RightPanel />
             </div>
             <!-- V6.0 主脑面板：任务日志流 + 需求输入栏（多任务骨架，专业模式常驻） -->
-            <div v-show="!kid.enabled && !dev.enabled" class="brain-zone">
-              <!-- 🧠 AI 思考轨迹：监听 plugin://trace，渲染垂直时间线步骤卡片 -->
-              <TraceTimeline />
-              <AgentLog />
+            <div
+              v-show="!kid.enabled && !dev.enabled"
+              class="brain-zone"
+              :class="{
+                'brain-resizing': brainResizing,
+                'brain-collapsed': layout.brainPanelMode === 0,
+                'only-trace': layout.brainPanelMode === 1,
+                'only-log': layout.brainPanelMode === 2,
+              }"
+              :style="{ height: (layout.brainPanelMode === 0 ? 62 : layout.brainPanelHeight) + 'px' }"
+            >
+              <!-- 上边缘拖动条：按住上下拉伸面板高度（向上变大，向下变小）；双击恢复默认 -->
+              <div
+                class="brain-resize"
+                title="按住上下拖动，调整面板高度（双击恢复默认）"
+                @pointerdown="startBrainResize"
+                @dblclick="layout.setBrainPanelHeight(240)"
+              >
+                <span class="brain-grip"></span>
+              </div>
+              <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
+              <TraceTimeline v-show="layout.brainPanelMode === 1 || layout.brainPanelMode === 3" />
+              <AgentLog v-show="layout.brainPanelMode === 2 || layout.brainPanelMode === 3" />
               <div class="brain-input-bar">
                 <input
                   v-model="brainInput"
@@ -438,6 +581,20 @@ onMounted(() => {
                   placeholder="输入需求，主脑开始调度（Enter 发送）..."
                   @keyup.enter="handleBrainSend"
                 />
+                <button
+                  class="brain-mic"
+                  :class="{ active: listening }"
+                  :title="
+                    micError
+                      ? micError
+                      : listening
+                        ? '正在收音…点击停止'
+                        : '语音输入（点击说话）'
+                  "
+                  @click="toggleMic"
+                >
+                  🎤
+                </button>
                 <button class="brain-send" @click="handleBrainSend">发送</button>
               </div>
             </div>
@@ -480,7 +637,18 @@ onMounted(() => {
     <EnvDeployModal />
     <ClarifyModal />
     <SkillDiscoverModal />
+    <!-- 新建项目面板：从左侧栏按钮上方展开（替代被网页遮挡的 window.prompt） -->
+    <NewProjectPopover
+      :visible="showNewProject"
+      :anchor-el="newProjBtn"
+      @update:visible="showNewProject = $event"
+      @created="onProjectCreated"
+    />
+    <!-- 软件功能引导：首启自动弹一次，之后可从控制坞「更多」/设置页再次打开 -->
+    <FeatureGuide v-model:open="showGuide" />
     <ToastHost />
+    <!-- 主脑自主吞噬全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
+    <AutoScavengeBubble />
   </div>
 </template>
 
@@ -538,24 +706,36 @@ onMounted(() => {
 .rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-/* 底部工具组最上面的新建项目：图标 + 文字，选目录后进入写代码模式 */
+/* 底部工具组最上面的新建项目：极细亮蓝色虚线线框，悬停变实线蓝框 + 呼吸灯（所有按钮统一样式基准） */
 .rail-btn.new {
-  border: 1px dashed var(--border-color);
+  border: 1px dashed var(--accent);
   margin-bottom: 6px;
+  color: var(--accent);
 }
 .rail-btn.new.active { border-style: solid; }
-.rail-btn.new:hover { border-color: var(--accent); }
+.rail-btn.new:hover {
+  border-style: solid;
+  animation: rail-breathe 1.8s ease-in-out infinite;
+}
+@keyframes rail-breathe {
+  0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
+  50% { box-shadow: 0 0 9px 1px rgba(93, 158, 255, 0.8); border-color: rgba(93, 158, 255, 1); }
+}
 .rail-btn {
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
-  padding: 9px 10px; border: none; border-radius: 8px;
+  padding: 9px 10px; border: 1px dashed var(--accent); border-radius: 8px;
   background: transparent; color: var(--text-main);
   font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap;
-  cursor: pointer; transition: background 0.15s, color 0.15s;
+  cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
 }
 .rail-btn svg { flex-shrink: 0; }
 .rail-btn .txt { overflow: hidden; text-overflow: ellipsis; }
-.rail-btn:hover { background: var(--bg-elevated); color: var(--text-main); }
+.rail-btn:hover {
+  background: var(--bg-elevated); color: var(--text-main);
+  border-style: solid;
+  animation: rail-breathe 1.8s ease-in-out infinite;
+}
 /* 选中态只用底色区分，标题与图标保持白字，避免高饱和蓝字刺眼 */
 .rail-btn.active { background: var(--bg-elevated); color: var(--text-main); font-weight: 650; }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -594,7 +774,7 @@ onMounted(() => {
 .rail-btn.bottom {
   width: calc(100% + 16px); height: 48px; box-sizing: border-box;
   margin: 0 -8px -8px; padding: 0 18px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px dashed var(--accent);
   border-radius: 0;
 }
 .rail-btn.bottom:hover { background: var(--bg-panel); }
@@ -633,15 +813,49 @@ onMounted(() => {
    原生 Webview 是 HWND，z-index 管不住会盖住气泡；改 flex 布局让网页占上、面板占下）。 */
 .brain-zone {
   flex-shrink: 0; display: flex; flex-direction: column;
-  height: 240px; min-height: 120px; max-height: 46%;
+  /* 高度由 layout.brainPanelHeight 内联控制（上边缘拖动条可上下拉伸）；
+     最小 56px = 只剩需求输入栏（思考轨迹/任务日志都收起时的默认态） */
+  min-height: 56px; max-height: 62%;
+  /* 顶部 6px 留给拖动条命中区，不遮住思考轨迹的标题行 */
+  padding-top: 6px;
   margin: 0 12px 12px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: rgba(17, 17, 17, 0.92);
   backdrop-filter: blur(6px);
   overflow: hidden;
+  position: relative;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
+:global(:root[data-theme="light"]) .brain-zone { background: rgba(250, 251, 253, 0.96); }
+/* 上边缘拖动条：极细亮蓝握把，悬停/拖动时点亮并加高命中区 */
+.brain-resize {
+  position: absolute; top: 0; left: 0; right: 0; height: 9px;
+  z-index: 5; cursor: row-resize; touch-action: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.brain-grip {
+  width: 42px; height: 3px; border-radius: 999px;
+  background: rgba(77, 141, 255, 0.45);
+  transition: background 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
+}
+.brain-resize:hover .brain-grip,
+.brain-zone.brain-resizing .brain-grip {
+  width: 64px;
+  background: #4d8dff;
+  box-shadow: 0 0 10px rgba(77, 141, 255, 0.9);
+}
+.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.5); }
+/* 两个面板都收起时只剩需求输入栏：高度自动压在 56px，拖动条隐藏（没内容可拉高） */
+.brain-zone.brain-collapsed .brain-resize { display: none; }
+/* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
+.brain-zone.only-trace :deep(.trace) {
+  flex: 1; max-height: none; border-bottom: none; min-height: 0;
+}
+.brain-zone.only-log :deep(.agent-log) { min-height: 0; }
+/* 只展开思考轨迹时，顶部留出拖动条命中区，避免标题被挡住 */
+.brain-zone.only-trace :deep(.trace-head) { padding-top: 4px; }
 .brain-zone .agent-log { min-height: 0; }
 .brain-input-bar {
   flex-shrink: 0;
@@ -661,6 +875,28 @@ onMounted(() => {
   outline: none;
 }
 .brain-input:focus { border-color: var(--accent); }
+/* 麦克风：默认灰，录音时变红 + 呼吸脉动（用户点击后一眼看出在收音） */
+.brain-mic {
+  flex-shrink: 0;
+  width: 36px; height: 36px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #0f0f14;
+  font-size: 16px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+}
+.brain-mic:hover { border-color: var(--accent); }
+.brain-mic.active {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  animation: wte-mic-breathe 1.2s ease-in-out infinite;
+}
+@keyframes wte-mic-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
 .brain-send {
   flex-shrink: 0;
   padding: 8px 18px;

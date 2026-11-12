@@ -19,6 +19,7 @@ import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 import PluginManager from "../components/PluginManager.vue";
+import FeatureGuide from "../components/common/FeatureGuide.vue";
 
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
@@ -31,6 +32,8 @@ const toast = useToastStore();
 const route = useRoute();
 const skillMsg = ref("");
 const skillBusy = ref("");
+/** 软件功能引导弹窗（头部按钮打开） */
+const guideOpen = ref(false);
 
 // ---------- 极客保险箱：所有人可见，双击 6 次解锁，状态永久记忆 ----------
 // v2：保险箱范围调整（改为覆盖发送节奏以下全部区块），旧版解锁状态不再沿用
@@ -87,6 +90,19 @@ function bumpVault() {
 }
 
 onUnmounted(() => clearVaultTimer());
+
+/**
+ * 一键上锁：把极客保险箱立刻收回锁定态。
+ * 解锁不再是「一次解锁永久开放」——看完高级设置点一下上锁就归还，避免误改。
+ */
+function lockVault() {
+  if (!vaultUnlocked.value) return;
+  clearVaultTimer();
+  unlockCount.value = 0;
+  vaultUnlocked.value = false;
+  localStorage.setItem(VAULT_KEY, "0");
+  toast.push("🔒 极客保险箱已上锁", 3000);
+}
 
 // ---------- 开发者自举模式：开关 + 绑定源码根 ----------
 const bootstrap = useBootstrapStore();
@@ -640,12 +656,25 @@ async function clearCache() {
 
 <template>
   <div class="settings">
-    <div class="head">
-      <RouterLink to="/" class="back">← 返回工作台</RouterLink>
-      <h1>设置</h1>
+    <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
+    <div class="hero">
+      <div class="hero-main">
+        <RouterLink to="/" class="back">← 返回工作台</RouterLink>
+        <h1>全局设置</h1>
+        <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExe，不写注册表、不改系统环境变量</p>
+      </div>
+      <div class="hero-actions">
+        <span v-if="appInfo" class="hero-ver">v{{ appInfo.version }}</span>
+        <button class="hero-btn" @click="guideOpen = true">
+          <span class="hero-btn-ico">🎓</span>
+          功能引导
+        </button>
+      </div>
     </div>
 
-    <details class="panel guide-section">
+    <div class="cat-title"><span>引导与节奏</span></div>
+
+    <details class="panel guide-section" open>
       <summary class="panel-head">
         <span class="caret">▸</span>
         <strong class="panel-title">🚀 新手引导：3 步做出第一个程序</strong>
@@ -655,8 +684,8 @@ async function clearCache() {
         <div class="step">
           <span class="no">1</span>
           <div class="txt">
-            <b>建一个空文件夹</b>
-            <p>回到主界面，点左侧栏顶部的「＋ 新建项目」，随便选一个空文件夹（比如桌面新建一个）。平台会把代码写到这里。</p>
+            <b>新建项目</b>
+            <p>点左侧栏的「新建项目」，在向上弹出的面板里起个名字、选一种起点（C++ / Python / 网页 / 空白），平台自动建好标准目录骨架。</p>
           </div>
         </div>
         <div class="step">
@@ -670,7 +699,7 @@ async function clearCache() {
           <span class="no">3</span>
           <div class="txt">
             <b>说一句话，自动生成</b>
-            <p>直接在中间网页里对 AI 说你要什么，比如「用 C++ 写个贪吃蛇」。平台会自动把代码抓到右侧预览，开启「自动接管」后全自动编译、报错、修复，直到出 exe。</p>
+            <p>直接在中间网页里对 AI 说你要什么，比如「用 C++ 写个贪吃蛇」。平台会自动把代码抓到右侧预览，开启「自动编译」后全自动编译、报错、修复，直到出 exe。</p>
           </div>
         </div>
         <div class="step highlight">
@@ -681,7 +710,7 @@ async function clearCache() {
           </div>
         </div>
         <p class="guide-foot">
-          💡 最小路径：选文件夹 → 登录网页 → 说需求 → 等 exe。全程不需要懂编程。
+          💡 最小路径：新建项目 → 登录网页 → 说需求 → 等 exe。全程不需要懂编程。
         </p>
       </div>
     </details>
@@ -712,11 +741,12 @@ async function clearCache() {
       </div>
     </details>
 
-    <!-- 极客保险箱：独立折叠项，展开后显示锁定蒙层（未解锁）或全部高级设置（已解锁） -->
+    <!-- 极客保险箱：锁着时只显示一把锁；解锁后露出技术栈/依赖/技能库等高级项，看完可一键上锁 -->
+    <div class="cat-title"><span>极客保险箱</span></div>
     <details class="panel vault-panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        <strong class="panel-title">🔒 极客保险箱</strong>
+        <strong class="panel-title">🔒 高级设置（极客保险箱）</strong>
         <span class="vault-badge" :class="{ ok: vaultUnlocked }">
           {{ vaultUnlocked ? "已解锁" : "锁定 · 双击解锁" }}
         </span>
@@ -729,8 +759,9 @@ async function clearCache() {
       title="如果你知道怎么操作，双击这里解锁"
       @dblclick="bumpVault"
     >
-      <div class="vl-title">🔒 极客保险箱已锁定</div>
-      <div class="vl-sub">如果你知道怎么操作，双击这里解锁。</div>
+      <div class="vl-lock-icon">🔒</div>
+      <div class="vl-title">极客保险箱已锁定</div>
+      <div class="vl-sub">里面是技术栈识别、依赖策略、技能库等高级开关。<br />知道怎么操作的话，双击这里解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
@@ -807,6 +838,19 @@ async function clearCache() {
       <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
     </details>
 
+      <!-- 看完高级设置：点一下就上锁，避免一直敞着被误改 -->
+      <div class="vault-foot">
+        <span class="vault-foot-tip">高级设置用完记得上锁，下次需要重新双击解锁</span>
+        <button class="vault-lock-btn" @click="lockVault">
+          <span class="vlb-ico">🔒</span> 一键上锁
+        </button>
+      </div>
+    </template>
+      </div>
+    </details>
+
+    <div class="cat-title"><span>环境与工具</span></div>
+
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
@@ -860,6 +904,8 @@ async function clearCache() {
         </div>
       </div>
     </details>
+
+    <div class="cat-title"><span>打包与发布</span></div>
 
     <details class="panel">
       <summary class="panel-head">
@@ -1027,6 +1073,8 @@ async function clearCache() {
       <ModelLeaderboard />
     </details>
 
+    <div class="cat-title"><span>运行与维护</span></div>
+
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
@@ -1091,6 +1139,31 @@ async function clearCache() {
       </ul>
     </details>
 
+    <div class="cat-title"><span>极客调试</span></div>
+
+    <details class="panel vault-panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        <strong class="panel-title">🧰 开发者工具（需解锁）</strong>
+        <span class="vault-badge" :class="{ ok: vaultUnlocked }">
+          {{ vaultUnlocked ? "已解锁" : "锁定" }}
+        </span>
+      </summary>
+      <div class="panel-body">
+        <div
+          v-if="!vaultUnlocked"
+          class="vault-lock"
+          :class="{ 'vault-shake': vaultShake }"
+          title="双击这里解锁"
+          @dblclick="bumpVault"
+        >
+          <div class="vl-lock-icon">🔒</div>
+          <div class="vl-title">开发者工具已锁定</div>
+          <div class="vl-sub">自举打包 / 开发者自举模式会改动平台自身源码，确认需要再解锁。</div>
+          <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
+        </div>
+        <template v-if="vaultUnlocked">
+
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
@@ -1154,9 +1227,19 @@ async function clearCache() {
         </div>
       </div>
     </details>
-    </template>
-    </div>
+        <!-- 开发者工具用完上锁 -->
+        <div class="vault-foot">
+          <span class="vault-foot-tip">用完请上锁，避免误触自举打包</span>
+          <button class="vault-lock-btn" @click="lockVault">
+            <span class="vlb-ico">🔒</span> 一键上锁
+          </button>
+        </div>
+        </template>
+      </div>
     </details>
+
+    <!-- 软件功能引导：头部「功能引导」按钮打开 -->
+    <FeatureGuide v-model:open="guideOpen" />
 
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
@@ -1228,30 +1311,78 @@ async function clearCache() {
 </template>
 
 <style scoped>
-.settings { max-width: 760px; margin: 0 auto; padding: 20px 24px; height: 100vh; overflow: auto; }
-.head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+.settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+
+/* ===== 头部 Hero：标题 / 版本 / 功能引导入口 ===== */
+.hero {
+  display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;
+  margin-bottom: 16px; padding: 16px 18px;
+  border: 1px solid rgba(77, 141, 255, 0.28);
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 150% at 0% 0%, rgba(77, 141, 255, 0.18) 0%, transparent 62%),
+    var(--bg-panel);
+}
+.hero-main { flex: 1; min-width: 0; }
 .back { color: var(--text-muted); text-decoration: none; font-size: 12px; }
 .back:hover { color: var(--accent); }
-h1 { font-size: 18px; margin: 0; color: var(--text-main); }
-/* ===== 折叠面板（Accordion）：点标题展开/收起，默认折叠 ===== */
-.panel {
-  margin-bottom: 18px;
-  border-bottom: 1px solid var(--border-color);
-  padding-bottom: 14px;
+h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing: 0.2px; }
+.hero-sub { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+.hero-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.hero-ver {
+  font-size: 11px; color: var(--text-muted); font-family: Consolas, monospace;
+  padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 999px;
 }
-.panel:last-child { border-bottom: none; }
+.hero-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 15px; font-size: 12px; font-weight: 600; cursor: pointer;
+  color: var(--accent); background: rgba(77, 141, 255, 0.1);
+  border: 1px dashed var(--accent); border-radius: 999px;
+  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.hero-btn:hover {
+  border-style: solid;
+  background: rgba(77, 141, 255, 0.18);
+  box-shadow: 0 0 12px rgba(77, 141, 255, 0.4);
+}
+.hero-btn-ico { font-size: 13px; }
+
+/* ===== 分类标题：分组之间的细标题 + 渐隐分隔线 ===== */
+.cat-title {
+  display: flex; align-items: center; gap: 10px;
+  margin: 22px 0 10px;
+  font-size: 11.5px; font-weight: 700; letter-spacing: 1px;
+  color: var(--text-muted);
+}
+.cat-title::after {
+  content: ""; flex: 1; height: 1px;
+  background: linear-gradient(90deg, rgba(77, 141, 255, 0.45), transparent);
+}
+.cat-title:first-of-type { margin-top: 4px; }
+
+/* ===== 折叠面板：卡片化，悬停亮蓝描边，展开加投影 ===== */
+.panel {
+  margin-bottom: 10px; padding: 12px 14px;
+  border: 1px solid var(--border-color); border-radius: 12px;
+  background: var(--bg-panel);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.panel:hover { border-color: rgba(77, 141, 255, 0.4); }
+.panel[open] { border-color: rgba(77, 141, 255, 0.5); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
+/* 保险箱内部嵌套的卡片用更深的底色，形成层次 */
+.panel .panel { background: var(--bg-base); }
 .panel summary.panel-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
   list-style: none; cursor: pointer; user-select: none; text-align: left;
   padding: 2px 0; margin: 0; background: transparent; border: none;
-  font-size: 13px; font-weight: 600; color: var(--text-muted);
+  font-size: 13px; font-weight: 600; color: var(--text-main);
   transition: color 0.15s;
 }
 .panel summary.panel-head::-webkit-details-marker { display: none; }
 .panel summary.panel-head::marker { content: ""; }
-.panel summary.panel-head:hover { color: var(--text-main); }
+.panel summary.panel-head:hover { color: var(--accent); }
 .panel .panel-title {
-  font-size: 13px; font-weight: 600; color: var(--text-muted);
+  font-size: 13px; font-weight: 600; color: var(--text-main);
   transition: color 0.15s;
 }
 .panel summary.panel-head .caret {
@@ -1259,11 +1390,17 @@ h1 { font-size: 18px; margin: 0; color: var(--text-main); }
   transition: transform 0.15s;
 }
 .panel[open] summary.panel-head .caret { transform: rotate(90deg); }
-.panel .panel-body { margin-top: 8px; }
+.panel .panel-body { margin-top: 10px; }
 .panel .guide-tip, .panel .vault-badge {
   margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0;
 }
-.panel .vault-badge.ok { color: var(--success); }
+.panel .vault-badge {
+  padding: 2px 9px; border: 1px solid var(--border-color); border-radius: 999px;
+}
+.panel .vault-badge.ok {
+  color: var(--success); border-color: rgba(52, 199, 123, 0.45);
+  background: rgba(52, 199, 123, 0.1);
+}
 .panel .note, .panel .speed-list { margin-top: 2px; }
 /* 展开淡入：details 原生折叠，用轻量动画补齐观感 */
 .panel[open] .panel-body,
@@ -1278,8 +1415,8 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .guide-tip { margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .guide-steps {
   display: flex; flex-direction: column; gap: 8px;
-  background: var(--bg-panel); border: 1px solid var(--border-color); border-left: 3px solid var(--accent);
-  border-radius: 6px; padding: 12px 14px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-left: 3px solid var(--accent);
+  border-radius: 10px; padding: 12px 14px;
 }
 .step { display: flex; align-items: flex-start; gap: 10px; }
 .step .no {
@@ -1290,7 +1427,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .step .txt b { font-size: 12.5px; color: var(--text-main); }
 .step .txt p { margin: 2px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
 .dir {
-  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
   padding: 12px 14px; font-family: Consolas, monospace; font-size: 12px;
   color: var(--text-main); line-height: 1.8; margin: 0;
 }
@@ -1299,7 +1436,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .speed-list { display: flex; flex-direction: column; gap: 8px; }
 .speed-opt {
   display: flex; align-items: flex-start; gap: 10px; text-align: left;
-  padding: 10px 14px; background: var(--bg-panel); color: var(--text-main);
+  padding: 10px 14px; background: var(--bg-base); color: var(--text-main);
   border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer;
 }
 .speed-opt:hover { border-color: var(--accent); }
@@ -1368,7 +1505,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 /* 发布配置表单 */
 .pub-form {
   display: flex; flex-direction: column; gap: 10px;
-  background: var(--bg-panel); border: 1px solid var(--border-color);
+  background: var(--bg-base); border: 1px solid var(--border-color);
   border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
 }
 .pf-row { display: flex; align-items: center; gap: 10px; }
@@ -1391,7 +1528,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 }
 /* 副大脑：默认只显示一张极简卡片，输入项收进「高级设置」折叠区 */
 .brain-card {
-  background: var(--bg-panel); border: 1px solid var(--border-color);
+  background: var(--bg-base); border: 1px solid var(--border-color);
   border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
 }
 .bc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -1425,15 +1562,25 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 }
 /* 极客保险箱：未解锁时的锁形面板 + 双击抖动反馈 */
 .vault-lock {
-  margin-top: 12px; padding: 14px 16px;
-  border: 1px dashed var(--border-color); border-radius: 10px;
-  background: var(--bg-elevated); user-select: none; text-align: center;
-  transition: border-color 0.2s ease;
+  margin-top: 10px; padding: 18px 16px 16px;
+  border: 1px dashed rgba(77, 141, 255, 0.45); border-radius: 12px;
+  background:
+    radial-gradient(90% 120% at 50% 0%, rgba(77, 141, 255, 0.12) 0%, transparent 70%),
+    var(--bg-base);
+  user-select: none; text-align: center; cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.vault-lock:hover { border-color: var(--accent); }
-.vl-title { font-size: 13px; font-weight: 600; color: var(--text-main); }
-.vl-sub { margin-top: 4px; font-size: 11.5px; color: var(--text-muted); }
-.vl-count { margin-top: 6px; font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
+.vault-lock:hover {
+  border-color: var(--accent); border-style: solid;
+  box-shadow: 0 0 16px rgba(77, 141, 255, 0.25);
+}
+.vl-lock-icon {
+  font-size: 26px; line-height: 1; margin-bottom: 8px;
+  filter: drop-shadow(0 0 10px rgba(77, 141, 255, 0.5));
+}
+.vl-title { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
+.vl-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
+.vl-count { margin-top: 8px; font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
 .vault-shake { animation: vault-shake 0.26s ease; }
 @keyframes vault-shake {
   0%, 100% { transform: translateX(0); }
@@ -1441,11 +1588,31 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   60% { transform: translateX(-2px); }
   80% { transform: translateX(2px); }
 }
+/* 已解锁时的收尾条：用完点一下上锁 */
+.vault-foot {
+  display: flex; align-items: center; gap: 10px;
+  margin-top: 12px; padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.vault-foot-tip { flex: 1; min-width: 0; font-size: 11px; color: var(--text-muted); }
+.vault-lock-btn {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+  color: var(--accent); background: rgba(77, 141, 255, 0.1);
+  border: 1px dashed var(--accent); border-radius: 999px;
+  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.vault-lock-btn:hover {
+  border-style: solid;
+  background: rgba(77, 141, 255, 0.18);
+  box-shadow: 0 0 10px rgba(77, 141, 255, 0.35);
+}
+.vlb-ico { font-size: 12px; }
 /* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
 .skill-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .skill-row {
   display: flex; align-items: center; gap: 10px; padding: 8px 12px;
-  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
 }
 .sr-icon { flex-shrink: 0; }
 .sr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1467,7 +1634,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .env-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .env-row {
   display: flex; align-items: center; gap: 12px; padding: 10px 14px;
-  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
 }
 .er-icon { flex-shrink: 0; }
 .er-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1503,7 +1670,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .icon-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .icon-result {
   margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 12px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 12px;
 }
 .ir-label { font-size: 12px; color: var(--text-muted); }
 .ir-path { font-size: 11.5px; color: var(--accent); font-family: Consolas, monospace; word-break: break-all; }

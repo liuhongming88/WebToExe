@@ -5,10 +5,21 @@ import { defineStore } from "pinia";
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
+const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight";
+
+/** 主脑面板高度上下限（拖动条用；上限再由窗口高度在组件里二次裁剪） */
+export const BRAIN_MIN_H = 120;
+export const BRAIN_MAX_H = 720;
 
 function readBool(key: string, fallback: boolean): boolean {
   const v = localStorage.getItem(key);
   return v === null ? fallback : v === "1";
+}
+
+function readNum(key: string, fallback: number, min: number, max: number): number {
+  const v = Number(localStorage.getItem(key));
+  if (!Number.isFinite(v) || v <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.round(v)));
 }
 
 export const useLayoutStore = defineStore("layout", {
@@ -24,6 +35,14 @@ export const useLayoutStore = defineStore("layout", {
       showLog: blankRight ? true : logOn,
       /** 是否显示构建产物（默认关，开启后与代码预览上下分屏） */
       showArtifacts: readBool(LS_ARTIFACTS, false),
+      /**
+       * 主脑面板展开模式（默认不展开）：
+       * 0=思考轨迹+任务文本框都隐藏；1=只展开思考轨迹；2=只展开任务文本框；3=同时展开。
+       * 由中栏控制坞的「展开」按钮循环切换（不持久化：每次启动都回到默认收起）。
+       */
+      brainPanelMode: 0 as number,
+      /** 主脑面板高度（px）：鼠标按住面板上边缘上下拖动调整，持久化记忆 */
+      brainPanelHeight: readNum(LS_BRAIN_H, 240, BRAIN_MIN_H, BRAIN_MAX_H),
     };
   },
   actions: {
@@ -36,6 +55,14 @@ export const useLayoutStore = defineStore("layout", {
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
     },
+    /** 主脑面板展开 4 态循环：都隐藏 → 思考轨迹 → 任务文本框 → 同时 → 都隐藏 */
+    cycleBrainPanel() {
+      this.brainPanelMode = (this.brainPanelMode + 1) % 4;
+    },
+    /** 设置主脑面板高度（拖动时连续调用，内部做上下限裁剪） */
+    setBrainPanelHeight(h: number) {
+      this.brainPanelHeight = Math.min(BRAIN_MAX_H, Math.max(BRAIN_MIN_H, Math.round(h)));
+    },
   },
 });
 
@@ -46,5 +73,6 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_CODE, state.showCode ? "1" : "0");
     localStorage.setItem(LS_LOG, state.showLog ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
+    localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
   });
 }
