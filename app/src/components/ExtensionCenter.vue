@@ -375,6 +375,9 @@ function closeModal() {
           <span class="ext-exe-tool-title">📦 本地 EXE → 插件</span>
           <button class="ext-exe-tool-btn" @click="pickExe">导入本地 EXE</button>
         </div>
+        <div class="ext-exe-hint">
+          例：导入 <code>git.exe</code> · 用途「查看代码版本」· 默认参数 <code>status</code> → 主脑即可帮你查 Git 状态
+        </div>
         <div v-if="exeMsg" :class="['ext-msg', exeMsg.ok ? 'ok' : 'err']">
           {{ exeMsg.text }}
         </div>
@@ -663,6 +666,19 @@ function closeModal() {
 .ext-exe-tool-btn:hover {
   filter: brightness(1.15);
   transform: translateY(-1px);
+}
+.ext-exe-hint {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #6b7280;
+  padding: 2px 2px 0;
+}
+.ext-exe-hint code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #374151;
+  color: #fbbf24;
+  font-size: 10px;
 }
 /* 插件卡片「▶ 运行」按钮（exe 插件） */
 .ext-run-btn {
