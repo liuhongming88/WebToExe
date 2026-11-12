@@ -927,7 +927,10 @@ rl.on("line", async (line) => {
   }
 });
 "#;
-    // system_prompt 需转义为 JS 双引号字符串字面量（反斜杠 + 双引号）
+    // system_prompt 需转义为 JS 双引号字符串字面量（反斜杠 + 双引号 + 换行）。
+    // 【V6.3 修复】此前漏转义换行：exe_tool_system_prompt 用 Rust `\n\` 续行生成
+    // 多行 prompt，含真实 \n；替换进 `const SYSTEM_PROMPT = "..."` 后字符串跨行，
+    // 触发 `SyntaxError: Invalid or unexpected token`，Node 启动即崩 → 「未回握手」。
     let mut prompt = exe_tool_system_prompt(id, name, desc);
     if let Some(h) = help {
         prompt.push_str(&format!(
@@ -936,7 +939,9 @@ rl.on("line", async (line) => {
     }
     let prompt = prompt
         .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
     tpl.replace("__ID__", id)
         .replace("__KIND__", kind)
         .replace("__METHODS__", methods)

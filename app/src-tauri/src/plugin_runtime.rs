@@ -996,9 +996,25 @@ fn spawn_handshake(
             let _ = child.kill();
             let _ = child.wait();
             let _ = stdout_join.join();
-            let _ = stderr_join.join();
+            // 【V6.3 修复】此前 `let _ = stderr_join.join()` 丢弃 stderr：插件启动即崩
+            // （Node SyntaxError / 缺模块 / 路径问题）时只报「未回握手」，看不到崩溃原因。
+            // 现在把 stderr 尾部（200 字符）拼进错误信息，如「未回握手；stderr: SyntaxError...」。
+            let stderr = stderr_join.join().unwrap_or_default();
+            let detail = if stderr.trim().is_empty() {
+                "插件进程提前退出，未回握手".to_string()
+            } else {
+                let tail: String = stderr
+                    .chars()
+                    .rev()
+                    .take(200)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                format!("插件进程提前退出，未回握手；stderr: {}", tail.trim())
+            };
             emit_status(app, &params.plugin_id, "crashed", Some("插件启动即退出".into()));
-            return Err(AppError::new("PLUGIN_RPC_INTERNAL", "插件进程提前退出，未回握手"));
+            return Err(AppError::new("PLUGIN_RPC_INTERNAL", detail));
         }
     }
 
