@@ -125,6 +125,8 @@ let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
 /** 最近一次保存/编译失败的报错：用于展示错误条并提供「强制请求 AI 重写」入口 */
 const lastSaveError = ref("");
+/** 最近一次保存失败是否为 HTML 完整性校验拦截：决定是否展示【强制忽略校验并编译】逃生口 */
+const htmlValidationBlocked = ref(false);
 /** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
 const editorLoading = ref(true);
 
@@ -266,6 +268,7 @@ async function saveAndBuild() {
   }
   savingCode.value = true;
   lastSaveError.value = "";
+  htmlValidationBlocked.value = false;
   try {
     // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
     if (agent.auto) agent.pause();
@@ -298,6 +301,49 @@ async function saveAndBuild() {
       "ok",
     );
     await build.start(root);
+    if (build.startError) {
+      lastSaveError.value = build.startError;
+      log.push("SYS", `构建受理失败：${build.startError}`, "err");
+    }
+  } catch (e) {
+    lastSaveError.value = errMsg(e);
+    // 命中 HTML 完整性体检 → 展示【强制忽略校验并编译】逃生口
+    htmlValidationBlocked.value = /HTML 不完整|HTML_INCOMPLETE/.test(lastSaveError.value);
+    log.push("SYS", `保存失败：${errMsg(e)}`, "err");
+  } finally {
+    savingCode.value = false;
+  }
+}
+
+/**
+ * 强制忽略 HTML 完整性校验并编译（用户点选的逃生口）：
+ * 后端在 html_fatal_problem 命中时本会拒绝落盘，此按钮带 skip_html_validation=true 重试，
+ * 直接落盘并编译（风险自负）。用于「肉眼确认代码完整、但体检误报未闭合」的场景。
+ */
+async function forceSaveIgnoringValidation() {
+  if (!editor || savingCode.value || build.busy || !project.root) return;
+  const code = editor.getValue();
+  if (!code.trim()) {
+    lastSaveError.value = "编辑器为空，没有可保存的代码";
+    return;
+  }
+  savingCode.value = true;
+  lastSaveError.value = "";
+  htmlValidationBlocked.value = false;
+  try {
+    const r = await api.writeCode(project.root, code, skills.language, true);
+    if (!r.entryPath || !r.files?.length) {
+      lastSaveError.value = "写入失败：后端未返回任何源码文件，已取消编译";
+      log.push("SYS", lastSaveError.value, "err");
+      return;
+    }
+    preview.set(code, "强制忽略校验");
+    log.push(
+      "BUILD",
+      "已【强制忽略完整性校验】并落盘，开始本地编译…（用户确认代码完整，风险自负）",
+      "warn",
+    );
+    await build.start(project.root);
     if (build.startError) {
       lastSaveError.value = build.startError;
       log.push("SYS", `构建受理失败：${build.startError}`, "err");
@@ -380,7 +426,8 @@ async function restoreHistory(h: HistoryMeta) {
 
 function onDocPointer(e: MouseEvent) {
   if (!historyOpen.value) return;
-  if (!(e.target as HTMLElement | null)?.closest(".hist-wrap")) historyOpen.value = false;
+  const t = e.target as HTMLElement | null;
+  if (!t?.closest(".hist-wrap")) historyOpen.value = false;
 }
 
 // 网页回传 / 历史版本切换 / 回滚 → 同步进编辑器（内容相同则不动，保留用户光标）
@@ -476,26 +523,37 @@ onUnmounted(() => {
       >
         <i class="dot"></i>文件已更新
       </span>
+      <!-- 右侧弹性占位：把图标按钮组推到行尾 -->
+      <span class="bar-flex"></span>
+      <!-- 图标按钮组：只显示图标不显示文字，鼠标悬停经 title 浮出说明 -->
       <button
-        class="tool icon-btn"
-        :disabled="!project.root || pickingIcon"
-        :title="project.root
-          ? '选择一张 PNG 作为应用图标：转成多尺寸 ICO，下次编译自动注入 exe 的窗口/任务栏图标'
-          : '请先选择项目目录'"
-        @click="pickIcon"
+        class="tool icon-only"
+        :class="{ busy: captureConfirming }"
+        :disabled="captureConfirming || !webchat.mounted"
+        :title="webchat.mounted
+          ? '手动确认抓取完毕：网页 AI 已输出完毕但平台卡在静默/完整性校验时，点击强制抓取当前代码并回传编译（跳过校验，绝不再死等）'
+          : '中间网页未挂载'"
+        @click="confirmCaptureDone"
       >
-        {{ pickingIcon ? "转换中…" : "🎨 设置图标" }}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M8.5 12.5l2.5 2.5 5-5" />
+        </svg>
       </button>
       <div class="hist-wrap">
         <button
-          class="tool"
+          class="tool icon-only"
+          :class="{ busy: !!restoringId }"
           :disabled="!project.root || !!restoringId"
           :title="project.root
             ? '历史版本：每次写入代码前自动备份，可一键回滚'
             : '请先选择项目目录'"
           @click="toggleHistory"
         >
-          {{ restoringId ? "回滚中…" : "🕘 历史版本" }}
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3.5 2" />
+          </svg>
         </button>
         <div v-if="historyOpen" class="hist-menu">
           <div class="hist-head">历史版本（新 → 旧）</div>
@@ -519,26 +577,36 @@ onUnmounted(() => {
         </div>
       </div>
       <button
-        class="tool"
-        :disabled="captureConfirming || !webchat.mounted"
-        :title="webchat.mounted
-          ? '网页 AI 已输出完毕但平台卡在静默/完整性校验时，点击强制抓取当前代码并回传编译（跳过校验，绝不再死等）'
-          : '中间网页未挂载'"
-        @click="confirmCaptureDone"
+        class="tool icon-only"
+        :class="{ busy: pickingIcon }"
+        :disabled="!project.root || pickingIcon"
+        :title="project.root
+          ? '设置图标：选择一张 PNG 作为应用图标，转成多尺寸 ICO，下次编译自动注入 exe 的窗口/任务栏图标'
+          : '请先选择项目目录'"
+        @click="pickIcon"
       >
-        {{ captureConfirming ? "抓取中…" : "✅ 手动确认抓取完毕" }}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <path d="M21 15l-5-5L5 21" />
+        </svg>
       </button>
       <button
-        class="tool primary"
+        class="tool primary icon-only"
+        :class="{ busy: savingCode || build.busy }"
         :disabled="savingCode || build.busy || (isLargeFile && !showFull)"
         :title="project.root
           ? (isLargeFile && !showFull
             ? `文件过大（${lineCountOf(preview.code)} 行），已折叠显示前 ${LARGE_FILE_LINES} 行（只读），请先「加载全文」再保存`
-            : '把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）')
+            : '保存并编译：把编辑器中的最新代码覆盖写入本地文件，并立即触发一次本地编译（不走 AI）')
           : '请先选择项目目录'"
         @click="saveAndBuild"
       >
-        {{ savingCode ? "保存中…" : "💾 保存并编译" }}
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z" />
+          <path d="M17 21v-8H7v8" />
+          <path d="M7 3v5h8" />
+        </svg>
       </button>
     </div>
 
@@ -572,9 +640,18 @@ onUnmounted(() => {
       <button class="dep-limit-close" title="关闭提示" @click="agent.depLimitTip = ''">×</button>
     </div>
 
-    <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写 -->
+    <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写；HTML 体检拦截时额外给强制忽略逃生口 -->
     <div v-if="lastSaveError" class="save-error">
       <span class="save-error-text" :title="lastSaveError">❌ {{ lastSaveError }}</span>
+      <button
+        v-if="htmlValidationBlocked"
+        class="tool force"
+        :disabled="savingCode || build.busy"
+        title="肉眼确认编辑器代码完整但体检误报未闭合时使用：跳过 HTML 完整性体检直接落盘并编译（风险自负）"
+        @click="forceSaveIgnoringValidation"
+      >
+        {{ savingCode ? "保存中…" : "🧨 强制忽略校验并编译" }}
+      </button>
       <button
         class="tool rewrite"
         :disabled="savingCode || agent.envRejectBusy"
@@ -628,7 +705,20 @@ onUnmounted(() => {
   padding: 6px 10px; border-bottom: 1px solid var(--border-color);
   background: var(--bg-base); position: relative; z-index: 20;
 }
-.code-bar .hist-wrap { margin-right: auto; }
+/* 右侧弹性占位：把主按钮与三点气泡推到行尾 */
+.bar-flex { flex: 1; min-width: 0; }
+/* 图标按钮：只显示 SVG 不显示文字，悬停 title 浮出说明 */
+.tool.icon-only {
+  width: 30px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.tool.icon-only svg { display: block; }
+/* 忙碌反馈：图标旋转 */
+.tool.icon-only.busy svg { animation: iconSpin 0.9s linear infinite; }
+@keyframes iconSpin { to { transform: rotate(360deg); } }
+/* 历史版本下拉靠行尾：菜单改为向左对齐，避免溢出右边界 */
+.code-bar .hist-menu { left: auto; right: 0; }
 /* 代码来源徽标：手动复制通道用橙色高亮，提醒此时代码不会自动编译 */
 .code-badge {
   flex-shrink: 1; min-width: 0; max-width: 42%;
@@ -750,6 +840,15 @@ onUnmounted(() => {
 }
 .tool.rewrite:hover:not(:disabled) {
   border-color: #ffc98a; background: rgba(255, 184, 107, 0.26); color: #ffd7a6;
+}
+/* 强制忽略校验并编译：HTML 体检拦截时的逃生口（醒目的琥珀色，区别于 AI 重写的橙色） */
+.tool.force {
+  border-color: rgba(120, 144, 255, 0.65);
+  background: rgba(120, 144, 255, 0.14);
+  color: #9fb0ff; font-weight: 600;
+}
+.tool.force:hover:not(:disabled) {
+  border-color: #b9c4ff; background: rgba(120, 144, 255, 0.26); color: #cdd6ff;
 }
 /* 历史版本下拉：与发送节奏菜单同款浮层 */
 .hist-wrap { position: relative; flex-shrink: 0; }

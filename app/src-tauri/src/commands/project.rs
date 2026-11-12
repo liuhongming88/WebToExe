@@ -474,6 +474,8 @@ pub async fn write_code(
     root: String,
     code: String,
     language: Option<String>,
+    // 逃生口：true 时跳过 HTML 完整性体检直接落盘（用户主动选择【强制忽略校验并编译】）
+    skip_html_validation: Option<bool>,
 ) -> Result<WriteCodeResult, AppError> {
     if code.trim().is_empty() {
         return Err(AppError::new("WRITE_CODE_INVALID", "代码为空，未写入"));
@@ -643,13 +645,33 @@ pub async fn write_code(
         //    页面 CSS 照常渲染（看起来 UI 正常），但 JS 永远不执行（按钮全失效）。
         //    这种半成品绝不落盘，直接打回让 AI 重写。
         if let Some(reason) = html_fatal_problem(&body) {
-            return Err(AppError::new(
-                "HTML_INCOMPLETE",
-                format!(
-                    "[ERROR] 生成的 HTML 不完整（{}），请重试。已拒绝写入半成品。",
-                    reason
-                ),
-            ));
+            // 诊断日志：报错时打印实际长度 + 末尾 50 字符，用于区分「真截断」与「误报」。
+            // 真截断 → tail 会在标签中途戛然而止；误报 → tail 完整含 </script></body></html>。
+            let tail: String = body
+                .chars()
+                .rev()
+                .take(50)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            eprintln!(
+                "[BUILD] HTML 完整性校验失败：{}；len={}，tail={:?}",
+                reason,
+                body.len(),
+                tail
+            );
+            if skip_html_validation.unwrap_or(false) {
+                eprintln!("[BUILD] 用户选择【强制忽略校验并编译】，已放行（风险自负）");
+            } else {
+                return Err(AppError::new(
+                    "HTML_INCOMPLETE",
+                    format!(
+                        "[ERROR] 生成的 HTML 不完整（{}），请重试。已拒绝写入半成品。",
+                        reason
+                    ),
+                ));
+            }
         }
         // 5. 注入 JS 错误浮层：打包后的 exe 在浏览器里运行，Console 无法回传平台，
         //    把报错直接画在页面上（红色横幅），排查「点了没反应」不用再靠猜。
@@ -2507,14 +2529,10 @@ fn html_fatal_problem(html: &str) -> Option<&'static str> {
     if lower.find("</html>").is_none() {
         return Some("缺少 </html> 结束标签（输出被截断）");
     }
-    let script_open = lower.matches("<script").count();
-    let script_close = lower.matches("</script>").count();
-    if script_open > script_close {
+    if html_tag_unclosed(&lower, "script") {
         return Some("存在未闭合的 <script> 标签（输出被截断，JS 不会执行）");
     }
-    let style_open = lower.matches("<style").count();
-    let style_close = lower.matches("</style>").count();
-    if style_open > style_close {
+    if html_tag_unclosed(&lower, "style") {
         return Some("存在未闭合的 <style> 标签（输出被截断）");
     }
     let trimmed = html.trim_end();
@@ -2525,6 +2543,44 @@ fn html_fatal_problem(html: &str) -> Option<&'static str> {
         return Some("代码在标签中途结束（输出被截断）");
     }
     None
+}
+
+/// 检测 `<tag>` 是否未闭合（HTML raw text 感知）。
+///
+/// `<script>/<style>` 的内容是 raw text：真正的标签只有开 `<tag>` 和第一个 `</tag>`，
+/// 内容里出现的 `<tag` 字样（如 JS 字符串 `'<script src="...">'`、动态注入脚本）
+/// **不是标签**。旧实现用 `matches("<tag").count()` 子串计数，会把 JS 里的 `<tag`
+/// 误计为开标签，虚增计数导致「完整页面被误报未闭合」。本函数逐个真实开标签
+/// 找它的闭合，找不到才判定未闭合——彻底消除 JS/样式内容污染。
+fn html_tag_unclosed(lower: &str, tag: &str) -> bool {
+    let open_marker = format!("<{tag}");
+    let close_marker = format!("</{tag}>");
+    let mut rest = lower;
+    loop {
+        let Some(idx) = rest.find('<') else { return false };
+        rest = &rest[idx..];
+        if rest.starts_with(&open_marker) && tag_boundary(&rest[open_marker.len()..]) {
+            // 真实开标签：raw text 直到第一个 </tag>（HTML 规范：第一个即结束）
+            match rest[open_marker.len()..].find(&close_marker) {
+                Some(j) => rest = &rest[open_marker.len() + j + close_marker.len()..],
+                None => return true, // 无闭合 → 未闭合
+            }
+        } else if rest.starts_with(&close_marker) {
+            // 孤立闭合（无匹配开标签）：跳过，避免死循环
+            rest = &rest[close_marker.len()..];
+        } else {
+            rest = &rest[1..];
+        }
+    }
+}
+
+/// `<tag` 后必须是标签边界：`>`、空格、`/`、`\t`、`\n`、`\r` 或结尾。
+/// 避免把 `<scripting>`、`<styleguide>` 这类前缀同形的词误当标签。
+fn tag_boundary(after: &str) -> bool {
+    match after.chars().next() {
+        None => true,
+        Some(c) => matches!(c, '>' | ' ' | '/' | '\t' | '\n' | '\r'),
+    }
 }
 
 /// 注入「JS 错误浮层」：把 window.onerror / unhandledrejection / 资源加载失败
@@ -3748,6 +3804,7 @@ int main() {
             dir.to_string_lossy().to_string(),
             diff.to_string(),
             Some("python".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -3801,6 +3858,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -3871,6 +3929,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -4005,6 +4064,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             dir.to_string_lossy().to_string(),
             code.to_string(),
             Some("html".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -4033,6 +4093,7 @@ int main() { return 0; }
             dir.to_string_lossy().to_string(),
             code.to_string(),
             Some("html".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -4055,6 +4116,7 @@ int main() { return 0; }
             dir.to_string_lossy().to_string(),
             diff.to_string(),
             Some("python".to_string()),
+            None,
         )
         .await
         .unwrap_err();
@@ -4533,6 +4595,26 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         assert!(super::html_fatal_problem(ok).is_none());
     }
 
+    /// BUG 复现：JS 内容里出现 `<script` 字样（动态加载脚本的常见写法），
+    /// 旧实现用 `matches("<script").count()` 子串计数，把 JS 字符串里的
+    /// `<script src="...">` 误计为开标签 → 虚增 script_open → 误报「未闭合」。
+    /// 完整页面（含 </script></body></html>）被拒绝，导致 500 行 HTML 编译不了。
+    #[test]
+    fn html_script_literal_in_js_is_not_false_positive() {
+        let html = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body>\
+<button id=\"b\">打</button>\
+<script>\
+  // 动态注入脚本：JS 字符串里出现 <script 字样\
+  var s = '<script src=\"https://cdn.example/x.js\"></' + 'script>';\
+  document.write(s);\
+</script>\
+</body></html>";
+        assert!(
+            super::html_fatal_problem(html).is_none(),
+            "JS 内容含 <script 字样不应误报「未闭合 <script>」"
+        );
+    }
+
     /// 缺少 </html> 说明输出被截断：必须拒绝落盘，等待/重试
     #[test]
     fn html_missing_closing_html_is_rejected() {
@@ -4769,6 +4851,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             dir.to_string_lossy().to_string(),
             "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n".to_string(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4792,6 +4875,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n".to_string(),
+            None,
             None,
         )
         .await
@@ -4818,6 +4902,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             dir.to_string_lossy().to_string(),
             "// round-3\n#include <iostream>\nint main() { std::cout << 3; return 0; }\n".to_string(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4836,6 +4921,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "#include <iostream>\nint main() { std::cout << \"first\"; return 0; }\n".to_string(),
+            None,
             None,
         )
         .await

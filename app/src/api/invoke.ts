@@ -640,7 +640,12 @@ export const api = {
     invoke<{ ok: boolean; entry_files: string[]; errors: string[] }>("validate_cpp_project", {
       root,
     }),
-  writeCode: (root: string, code: string, language?: "cpp" | "python" | "html") =>
+  writeCode: (
+    root: string,
+    code: string,
+    language?: "cpp" | "python" | "html",
+    skipHtmlValidation?: boolean,
+  ) =>
     invoke<{
       entryPath: string;
       files: Array<{ path: string; bytes: number }>;
@@ -657,7 +662,12 @@ export const api = {
       };
       /** 落盘前的本地自动修复记录（MinGW 宽字符 L"" 等），无修复时不返回 */
       fixes?: string[];
-    }>("write_code", { root, code, language: language ?? null }),
+    }>("write_code", {
+      root,
+      code,
+      language: language ?? null,
+      skipHtmlValidation: skipHtmlValidation ?? null,
+    }),
   /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
   readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),
   /** Project RAG 第一步：递归 src/ 提取目录树 + 函数/类签名 */
