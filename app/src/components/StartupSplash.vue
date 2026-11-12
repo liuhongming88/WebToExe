@@ -1,14 +1,14 @@
 <template>
-  <transition name="fade">
+  <transition name="fade-slow">
     <div v-if="visible" class="splash-screen" @click="finishSplash">
-      <!-- 背景极光光晕 -->
+      <!-- 背景极光，强制开启 GPU 加速 -->
       <div class="aurora-bg"></div>
 
-      <!-- CRT 扫描线滤镜 -->
+      <!-- CRT 扫描线 -->
       <div class="scanlines"></div>
 
       <div class="terminal-container">
-        <!-- 炫酷发光艺术字 -->
+        <!-- 炫酷发光艺术字，加入硬件加速 -->
         <pre class="ascii-art" :class="{ 'glitch-active': isGlitching }">{{ displayText }}<span class="cursor">█</span></pre>
 
         <!-- 底部终端加载日志 -->
@@ -42,11 +42,39 @@ const artLines = [
 
 const fullText = artLines.join("\n");
 const displayText = ref("");
-let typeTimer: ReturnType<typeof setInterval> | null = null;
-let logTimer: ReturnType<typeof setInterval> | null = null;
-let currentIndex = 0;
+let reqId: number | null = null;
 
-/** 终端日志行：push 时固定时间戳，避免 v-for 重渲染导致全部漂移为"当前时间" */
+// requestAnimationFrame 打字机：速度与屏幕刷新率同步，不掉帧
+let currentIndex = 0;
+let lastTime = 0;
+const charDelay = 12; // 每个字符间隔 12ms
+
+const typeWriter = (timestamp: number) => {
+  if (!lastTime) lastTime = timestamp;
+  const deltaTime = timestamp - lastTime;
+
+  // 达到时间间隔才输出字符
+  if (deltaTime >= charDelay) {
+    if (currentIndex < fullText.length) {
+      displayText.value += fullText[currentIndex];
+      currentIndex++;
+
+      // 2% 概率触发故障闪烁
+      if (Math.random() > 0.98) {
+        isGlitching.value = true;
+        setTimeout(() => (isGlitching.value = false), 50);
+      }
+      lastTime = timestamp;
+    } else {
+      // 打字结束：等日志放完再收场
+      setTimeout(finishSplash, 2000);
+      return;
+    }
+  }
+  reqId = requestAnimationFrame(typeWriter);
+};
+
+// 终端日志行：push 时固定时间戳，避免 v-for 重渲染导致全部漂移为「当前时间」
 interface BootLog {
   text: string;
   time: string;
@@ -68,29 +96,12 @@ const getTime = () => {
     .padStart(2, "0")}:${d.getSeconds().toString().padStart(2, "0")}`;
 };
 
-let logIndex = 0;
+let logTimer: ReturnType<typeof setInterval> | null = null;
 
 onMounted(() => {
-  // 打字机效果
-  typeTimer = setInterval(() => {
-    if (currentIndex < fullText.length) {
-      displayText.value += fullText[currentIndex];
-      currentIndex++;
+  reqId = requestAnimationFrame(typeWriter);
 
-      // 随机触发一下故障闪烁效果
-      if (Math.random() > 0.95) {
-        isGlitching.value = true;
-        setTimeout(() => (isGlitching.value = false), 100);
-      }
-    } else {
-      if (typeTimer) clearInterval(typeTimer);
-      typeTimer = null;
-      // 等待所有日志打完后再结束
-      setTimeout(finishSplash, 2000);
-    }
-  }, 10);
-
-  // 模拟终端加载日志
+  let logIndex = 0;
   logTimer = setInterval(() => {
     if (logIndex < bootSteps.length) {
       logs.value.push({ text: bootSteps[logIndex], time: getTime() });
@@ -99,14 +110,14 @@ onMounted(() => {
       if (logTimer) clearInterval(logTimer);
       logTimer = null;
     }
-  }, 400);
+  }, 350);
 });
 
 const finishSplash = () => {
   if (!visible.value) return;
-  if (typeTimer) {
-    clearInterval(typeTimer);
-    typeTimer = null;
+  if (reqId) {
+    cancelAnimationFrame(reqId);
+    reqId = null;
   }
   if (logTimer) {
     clearInterval(logTimer);
@@ -117,12 +128,13 @@ const finishSplash = () => {
 };
 
 onUnmounted(() => {
-  if (typeTimer) clearInterval(typeTimer);
+  if (reqId) cancelAnimationFrame(reqId);
   if (logTimer) clearInterval(logTimer);
 });
 </script>
 
 <style scoped>
+/* 核心：强制开启 GPU 硬件加速，避免画面闪烁和卡顿 */
 .splash-screen {
   position: fixed;
   inset: 0;
@@ -134,22 +146,24 @@ onUnmounted(() => {
   align-items: center;
   cursor: pointer;
   overflow: hidden;
+  will-change: opacity;
 }
 
-/* 背景赛博极光 */
+/* 背景赛博极光：will-change 开启硬件加速 */
 .aurora-bg {
   position: absolute;
   width: 800px;
   height: 800px;
   background: radial-gradient(
     circle,
-    rgba(0, 255, 255, 0.15) 0%,
+    rgba(0, 243, 255, 0.15) 0%,
     rgba(255, 0, 255, 0.1) 40%,
     transparent 70%
   );
   filter: blur(80px);
   animation: pulse 4s ease-in-out infinite alternate;
   z-index: 1;
+  will-change: transform, opacity;
 }
 
 /* CRT 显示器扫描线 */
@@ -175,7 +189,7 @@ onUnmounted(() => {
   align-items: center;
 }
 
-/* 赛博渐变文字 */
+/* 赛博渐变文字：text-shadow 代替 filter drop-shadow，渲染更快 */
 .ascii-art {
   font-family: "Fira Code", "Consolas", monospace;
   font-size: 14px;
@@ -183,23 +197,21 @@ onUnmounted(() => {
   white-space: pre;
   margin: 0 0 20px 0;
 
-  /* 霓虹渐变色 */
+  /* 霓虹渐变流光 */
   background: linear-gradient(135deg, #00f3ff, #ff00ff, #00f3ff);
   background-size: 200% auto;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 
-  /* 文字发光阴影 */
-  filter: drop-shadow(0 0 8px rgba(0, 243, 255, 0.8))
-    drop-shadow(0 0 20px rgba(255, 0, 255, 0.5));
-  animation: shine 3s linear infinite;
+  text-shadow: 0 0 10px rgba(0, 243, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.3);
+  animation: shine 4s linear infinite;
+  will-change: background-position;
 }
 
-/* 故障抖动效果 */
+/* 故障抖动效果：去掉 filter，改用 transform 实现 */
 .glitch-active {
-  transform: skewX(2deg) translateX(2px);
-  filter: drop-shadow(2px 0 0 rgba(255, 0, 0, 0.8))
-    drop-shadow(-2px 0 0 rgba(0, 255, 255, 0.8));
+  transform: skewX(2deg) translateX(2px) scale(1.02);
+  text-shadow: 2px 0 0 rgba(255, 0, 0, 0.8), -2px 0 0 rgba(0, 255, 255, 0.8);
 }
 
 /* 光标 */
@@ -209,7 +221,7 @@ onUnmounted(() => {
   color: #00f3ff;
 }
 
-/* 终端日志打字效果 */
+/* 终端日志：min-height 锁定容器高度，防止逐行冒出时上下跳动 */
 .boot-log {
   font-family: "Consolas", monospace;
   color: #888;
@@ -218,11 +230,12 @@ onUnmounted(() => {
   max-width: 400px;
   text-align: left;
   margin-top: 20px;
+  min-height: 80px;
 }
 
 .log-line {
   margin-bottom: 4px;
-  animation: fadeIn 0.3s ease-out;
+  animation: slideIn 0.2s ease-out forwards;
 }
 
 .log-time {
@@ -243,11 +256,11 @@ onUnmounted(() => {
 /* 动画定义 */
 @keyframes pulse {
   0% {
-    transform: scale(1);
+    transform: scale(1) translateZ(0);
     opacity: 0.6;
   }
   100% {
-    transform: scale(1.5);
+    transform: scale(1.5) translateZ(0);
     opacity: 1;
   }
 }
@@ -268,22 +281,22 @@ onUnmounted(() => {
   }
 }
 
-@keyframes fadeIn {
+@keyframes slideIn {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateX(-10px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
   }
 }
 
-/* 整体淡出 */
-.fade-leave-active {
-  transition: opacity 0.8s ease;
+/* 整体淡出：1s 贝塞尔曲线，电影片尾式优雅淡出 */
+.fade-slow-leave-active {
+  transition: opacity 1s cubic-bezier(0.4, 0, 0.2, 1);
 }
-.fade-leave-to {
+.fade-slow-leave-to {
   opacity: 0;
 }
 </style>
