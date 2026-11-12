@@ -706,17 +706,14 @@ onMounted(() => {
 .rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-/* 底部工具组最上面的新建项目：极细亮蓝色虚线线框，悬停变实线蓝框 + 呼吸灯（所有按钮统一样式基准） */
+/* 底部工具组最上面的新建项目：默认无边框，悬停才亮起极细亮蓝虚线框 + 呼吸灯 */
 .rail-btn.new {
-  border: 1px dashed var(--accent);
+  border: 1px solid transparent;
   margin-bottom: 6px;
   color: var(--accent);
 }
-.rail-btn.new.active { border-style: solid; }
-.rail-btn.new:hover {
-  border-style: solid;
-  animation: rail-breathe 1.8s ease-in-out infinite;
-}
+/* 当前已有项目：只用淡蓝底标出，不常显边框 */
+.rail-btn.new.active { background: rgba(77, 141, 255, 0.12); }
 @keyframes rail-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
   50% { box-shadow: 0 0 9px 1px rgba(93, 158, 255, 0.8); border-color: rgba(93, 158, 255, 1); }
@@ -724,7 +721,8 @@ onMounted(() => {
 .rail-btn {
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
-  padding: 9px 10px; border: 1px dashed var(--accent); border-radius: 8px;
+  /* 默认透明边框（占位不塌陷），悬停才显示极细亮蓝虚线框 */
+  padding: 9px 10px; border: 1px solid transparent; border-radius: 8px;
   background: transparent; color: var(--text-main);
   font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap;
   cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
@@ -733,7 +731,7 @@ onMounted(() => {
 .rail-btn .txt { overflow: hidden; text-overflow: ellipsis; }
 .rail-btn:hover {
   background: var(--bg-elevated); color: var(--text-main);
-  border-style: solid;
+  border: 1px dashed var(--accent);
   animation: rail-breathe 1.8s ease-in-out infinite;
 }
 /* 选中态只用底色区分，标题与图标保持白字，避免高饱和蓝字刺眼 */
@@ -774,10 +772,18 @@ onMounted(() => {
 .rail-btn.bottom {
   width: calc(100% + 16px); height: 48px; box-sizing: border-box;
   margin: 0 -8px -8px; padding: 0 18px;
-  border-top: 1px dashed var(--accent);
+  /* 通栏贴底按钮：默认只有一条极细分隔线，悬停才变亮蓝虚线 */
+  border: none;
+  border-top: 1px solid var(--border-color);
   border-radius: 0;
 }
-.rail-btn.bottom:hover { background: var(--bg-panel); }
+.rail-btn.bottom:hover {
+  background: var(--bg-panel);
+  border: none;
+  border-top: 1px dashed var(--accent);
+  animation: none;
+  box-shadow: none;
+}
 
 /* 自定义指令下拉：从工具条右侧展开，不撑宽左栏 */
 .rail-menu-wrap { position: relative; }

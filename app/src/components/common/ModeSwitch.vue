@@ -43,7 +43,7 @@ function onEnter() {
   hoverAlt.value = false;
   altTimer = setInterval(() => {
     hoverAlt.value = !hoverAlt.value;
-  }, 550);
+  }, 1100);
 }
 function onLeave() {
   hoverOn.value = false;
@@ -117,7 +117,8 @@ function cycle() {
   background: rgba(0, 0, 0, 0.22);
   font-size: 16px; line-height: 1; cursor: pointer;
   user-select: none;
-  transition: opacity 0.15s ease, transform 0.12s ease, background 0.2s ease;
+  /* 过渡节奏放慢一倍（0.15/0.12/0.2 → 0.3/0.24/0.4），悬停不再抢眼 */
+  transition: opacity 0.3s ease, transform 0.24s ease, background 0.4s ease;
 }
 .one:hover { transform: scale(1.08); }
 .one:active { transform: scale(0.94); }
@@ -141,7 +142,7 @@ function cycle() {
   position: absolute; top: 2px; bottom: 2px; left: 2px;
   width: calc((100% - 4px) / 3);
   border-radius: 7px; background: rgba(255, 255, 255, 0.16);
-  transition: transform 0.2s ease;
+  transition: transform 0.4s ease;
   pointer-events: none;
 }
 .seg-item {
@@ -151,7 +152,7 @@ function cycle() {
   border: none; border-radius: 7px; background: transparent;
   color: #9aa0ab; font-size: 13px; line-height: 1;
   cursor: pointer; opacity: 0.62;
-  transition: opacity 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  transition: opacity 0.3s ease, color 0.3s ease, transform 0.24s ease;
 }
 .seg-item:hover { opacity: 0.9; }
 .seg-item:active { transform: scale(0.94); }

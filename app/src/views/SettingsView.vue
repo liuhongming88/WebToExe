@@ -1337,11 +1337,12 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
   display: inline-flex; align-items: center; gap: 6px;
   padding: 7px 15px; font-size: 12px; font-weight: 600; cursor: pointer;
   color: var(--accent); background: rgba(77, 141, 255, 0.1);
-  border: 1px dashed var(--accent); border-radius: 999px;
+  /* 默认透明边框，悬停才亮起极细蓝虚线框 */
+  border: 1px solid transparent; border-radius: 999px;
   transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
 }
 .hero-btn:hover {
-  border-style: solid;
+  border: 1px dashed var(--accent);
   background: rgba(77, 141, 255, 0.18);
   box-shadow: 0 0 12px rgba(77, 141, 255, 0.4);
 }
@@ -1599,11 +1600,12 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
   color: var(--accent); background: rgba(77, 141, 255, 0.1);
-  border: 1px dashed var(--accent); border-radius: 999px;
+  /* 默认透明边框，悬停才亮起极细蓝虚线框 */
+  border: 1px solid transparent; border-radius: 999px;
   transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
 }
 .vault-lock-btn:hover {
-  border-style: solid;
+  border: 1px dashed var(--accent);
   background: rgba(77, 141, 255, 0.18);
   box-shadow: 0 0 10px rgba(77, 141, 255, 0.35);
 }

@@ -616,15 +616,15 @@ onUnmounted(() => {
   position: relative;
   width: 36px; height: 36px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center; gap: 4px;
-  /* 与「新建项目」按钮同款：极细亮蓝色虚线线框 */
-  border: 1px dashed var(--accent); border-radius: 999px; cursor: pointer;
+  /* 默认透明边框（占位不塌陷），悬停才显示极细亮蓝虚线圆环 */
+  border: 1px solid transparent; border-radius: 999px; cursor: pointer;
   background: transparent; color: var(--accent);
   transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
 }
 :global(:root[data-theme="light"]) .dk-btn { color: #2a6dd4; }
-/* 悬停：虚线变实线蓝框 + 呼吸灯效果（边框亮度与光晕脉动） */
+/* 悬停：出现极细蓝虚线圆环 + 呼吸灯效果（边框亮度与光晕脉动） */
 .dk-btn:hover:not(:disabled) {
-  border-style: solid;
+  border: 1px dashed var(--accent);
   animation: wte-breathe 1.8s ease-in-out infinite;
 }
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
