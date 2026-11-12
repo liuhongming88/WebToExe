@@ -215,6 +215,9 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
+            // 自身完整性校验（反篡改）：启动最早期验签 WebToExe.exe，失败闪退。
+            // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
+            gateway::integrity::verify_self_integrity();
             // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
             // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；8787 从此归 Rust 网关所有，
             // 被占说明旧版外挂进程仍在运行，start_server 会报错提示用户去任务管理器结束。

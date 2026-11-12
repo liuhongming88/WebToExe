@@ -9,6 +9,7 @@
 
 pub mod catalog;
 pub mod circuit;
+pub mod integrity;
 pub mod market;
 pub mod quota;
 pub mod router;

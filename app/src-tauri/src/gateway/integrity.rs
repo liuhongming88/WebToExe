@@ -1,0 +1,254 @@
+//! 自身完整性校验（反篡改）——防开源逆向后破解配额/黑名单的「硬门槛」。
+//!
+//! 背景：纯本地开源架构（无云端调度），攻击者可逆向客户端二进制绕过本地
+//! 每日限额/黑名单。本机制在程序启动**最早期**校验 `WebToExe.exe` 自身的
+//! minisign 签名，校验失败（二进制被篡改 / 发布未签名）立即闪退 exit(1)。
+//!
+//! 为什么用「公钥验签」而非「自身哈希」：
+//! - 自身哈希的校验逻辑 + 哈希值都在同一二进制内，攻击者可同步改哈希值或
+//!   patch 掉校验分支——是表演性防御；
+//! - 公钥验签用项目既有 Ed25519/minisign 签名体系：发布时 `wte_sign` bin 用
+//!   私钥（`webtoexe-nopass.key`）对 exe 签名生成 `<exe>.sig`，运行时内嵌
+//!   公钥验签。攻击者无私钥无法伪造合法签名，只能完整逆向重签——门槛显著更高。
+//! - debug 构建跳过（开发者每次 `cargo build` 产物哈希/签名都会变，未签名不误杀）。
+//!
+//! 边界（诚实说明）：公钥与验签逻辑都在源码/二进制内，攻击者仍可「完整逆向 +
+//! 用自己密钥重签」绕过。本机制防的是**随手改字节的普通篡改**、显著抬高逆向成本；
+//! 且上游免费 Key 未暴露，即使被绕过消耗的也只是公共白嫖池——这是极客博弈，
+//! 非绝对防线（详见 docs/安全四阵地）。
+
+use base64::Engine as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// 密钥文件可能是「整个文件 base64 编码成一行」存储（本项目约定，
+/// `webtoexe-nopass.key` / `.pub` 均是）。若是，先解码得到标准 minisign 文件
+/// （`untrusted comment: ...` + base64 行）；否则原样返回。
+pub fn decode_key_file(raw: &str) -> String {
+    if raw.contains("untrusted comment") {
+        return raw.to_string();
+    }
+    if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(raw.trim()) {
+        if let Ok(s) = String::from_utf8(decoded) {
+            if s.contains("untrusted comment") {
+                return s;
+            }
+        }
+    }
+    raw.to_string()
+}
+
+/// 内嵌发布公钥（minisign 公钥文件 base64 行；keyid=`03E3A3C1AE139FE5`）。
+/// 对应私钥 `webtoexe-nopass.key`（Ed25519 / minisign prehashed）。
+const SELF_PUBKEY_B64: &str =
+    "RWTlnxOuwaPjAz4vRsh3LOgDBQu7viZq3joh9lftM6VYQkduLpNjIudF";
+
+/// 程序启动最早期调用：校验自身签名，失败闪退（exit 1）。
+///
+/// - debug 构建：跳过（未签名不误杀开发者）。
+/// - release 构建：找不到 `.sig` 或验签失败 → `std::process::exit(1)`。
+#[cfg(debug_assertions)]
+pub fn verify_self_integrity() {
+    log::debug!("[integrity] debug 构建，跳过自身完整性校验");
+}
+
+/// release 版本：真正校验自身签名，失败闪退（见模块文档）。
+#[cfg(not(debug_assertions))]
+pub fn verify_self_integrity() {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            log::error!("[integrity] 无法获取当前 exe 路径: {e}，跳过校验");
+            return;
+        }
+    };
+    match verify_exe(&exe) {
+        Ok(()) => log::info!("[integrity] 自身签名校验通过: {:?}", exe),
+        Err(e) => {
+            log::error!("[integrity] 自身完整性校验失败: {e}");
+            log::error!("[integrity] 检测到程序可能被篡改（或发布未签名），即将退出");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// 逐一尝试候选签名文件验签；任一通过即 OK。
+pub fn verify_exe(exe: &Path) -> Result<(), String> {
+    let candidates = candidate_sig_paths(exe);
+    let mut last_err = String::new();
+    for sig_path in &candidates {
+        if !sig_path.exists() {
+            continue;
+        }
+        match verify_exe_with(exe, sig_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(if last_err.is_empty() {
+        format!("未找到签名文件（候选: {candidates:?}）")
+    } else {
+        last_err
+    })
+}
+
+/// 用指定签名文件校验 exe（minisign prehashed + 全局签名，拒绝 legacy）。
+pub fn verify_exe_with(exe: &Path, sig_path: &Path) -> Result<(), String> {
+    let sig_str = std::fs::read_to_string(sig_path)
+        .map_err(|e| format!("读取签名文件 {} 失败: {e}", sig_path.display()))?;
+    let sig = minisign::SignatureBox::from_string(&sig_str)
+        .map_err(|e| format!("解析签名失败: {e}"))?;
+    let pk = minisign::PublicKey::from_base64(SELF_PUBKEY_B64)
+        .map_err(|e| format!("内嵌公钥解析失败: {e}"))?;
+    let file = std::fs::File::open(exe)
+        .map_err(|e| format!("打开 exe {} 失败: {e}", exe.display()))?;
+    // quiet=true 抑制 minisign 的 stderr 状态输出；output=false 不转发数据；
+    // allow_legacy=false 拒绝 legacy 签名（只用 prehashed）。
+    minisign::verify(&pk, &sig, file, true, false, false)
+        .map_err(|e| format!("验签失败: {e}"))
+}
+
+/// 签名文件候选路径：exe 同目录 `<name>.sig` 优先，其次 `resources/<name>.sig`。
+/// （发布时 `.sig` 随安装包分发；NSIS 下资源在 `$INSTDIR/resources/`。）
+fn candidate_sig_paths(exe: &Path) -> Vec<PathBuf> {
+    let stem = exe
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("WebToExe");
+    let mut v = vec![exe.with_extension("sig")];
+    if let Ok(res) = resource_dir() {
+        v.push(res.join(format!("{stem}.sig")));
+    }
+    v
+}
+
+/// tauri 资源目录（NSIS 安装为 `$INSTDIR/resources/`，读一次缓存）。
+static RESOURCE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+fn resource_dir() -> Result<PathBuf, String> {
+    let cached = RESOURCE_DIR.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("resources")))
+    });
+    cached.clone().ok_or_else(|| "无法确定资源目录".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minisign::KeyPair;
+    use std::io::Cursor;
+
+    /// round-trip：随机密钥签名 → 验签通过；篡改 → 拒绝。
+    /// 验证 prehashed + 全局签名链路正确（与发布签名同路径）。
+    #[test]
+    fn minisign_roundtrip_verify() {
+        let kp = KeyPair::generate_unencrypted_keypair().unwrap();
+        let data = b"WebToExe self-integrity test payload".to_vec();
+
+        let sig = minisign::sign(Some(&kp.pk), &kp.sk, Cursor::new(&data), None, None)
+            .expect("签名失败");
+        minisign::verify(&kp.pk, &sig, Cursor::new(&data), true, false, false)
+            .expect("验签应通过");
+
+        let mut tampered = data.clone();
+        tampered[5] ^= 0xFF;
+        assert!(
+            minisign::verify(&kp.pk, &sig, Cursor::new(&tampered), true, false, false).is_err(),
+            "篡改后验签应失败"
+        );
+    }
+
+    /// 内嵌发布公钥能解析，且 keyid 与 v6.3.0 验签公钥一致（03E3A3C1AE139FE5）。
+    #[test]
+    fn embedded_pubkey_parses() {
+        let pk = minisign::PublicKey::from_base64(SELF_PUBKEY_B64).expect("内嵌公钥解析失败");
+        // keynum 8 字节（minisign 用小端存储）
+        assert_eq!(pk.keynum().len(), 8);
+        // 与公钥文件 untrusted comment 中的 keyid 一致
+        let keyid_le = pk.keynum();
+        let keyid_u64 = u64::from_le_bytes(keyid_le.try_into().unwrap());
+        assert_eq!(keyid_u64, 0x03E3_A3C1_AE13_9FE5);
+    }
+
+    /// 签名文件缺失时返回「未找到」错误（release 无签名 = 闪退路径）。
+    #[test]
+    fn verify_exe_missing_sig_reports_error() {
+        let exe = Path::new("C:\\nonexistent\\WebToExe.exe");
+        let err = verify_exe(exe).unwrap_err();
+        assert!(err.contains("未找到签名文件") || err.contains("验签失败") || err.contains("失败"));
+    }
+
+    /// 发布链路校验：真实私钥（`webtoexe-nopass.key`，存在时）派生的公钥必须与
+    /// 内嵌公钥完全一致——否则发布时 wte_sign 签出的 `.sig` 会被运行时验签拒绝，
+    /// 导致发布版启动闪退。CI/无私钥环境自动跳过。
+    #[test]
+    fn real_pubkey_matches_private_key() {
+        let home = std::env::var("USERPROFILE")
+            .unwrap_or_else(|_| "C:/Users/Administrator".to_string());
+        let key_path = std::path::PathBuf::from(home)
+            .join(".tauri")
+            .join("webtoexe-nopass.key");
+        if !key_path.exists() {
+            eprintln!("私钥不存在（{}），跳过发布链路校验", key_path.display());
+            return;
+        }
+        let raw = std::fs::read_to_string(&key_path).expect("私钥文件读取失败");
+        let content = decode_key_file(&raw);
+        // nopass：空密码解密（unencrypted key 会忽略密码）
+        let sk_box = minisign::SecretKeyBox::from_string(&content)
+            .expect("私钥解析失败（decode_key_file 后应为标准 minisign 格式）");
+        let sk = sk_box
+            .into_secret_key(Some(String::new()))
+            .expect("私钥解密失败（nopass 空密码）");
+        let pk_from_sk = minisign::PublicKey::from_secret_key(&sk).expect("公钥派生失败");
+        let pk_embedded = minisign::PublicKey::from_base64(SELF_PUBKEY_B64)
+            .expect("内嵌公钥解析失败");
+        assert_eq!(
+            pk_from_sk, pk_embedded,
+            "内嵌公钥与真实私钥不匹配！发布签名会被运行时验签拒绝，发布版将闪退"
+        );
+        // 同时比对 keyid（双保险：Ed25519 公钥字节 + keyid）
+        assert_eq!(pk_from_sk.keynum(), pk_embedded.keynum(), "keyid 不一致");
+    }
+
+    /// 完整端到端：真实私钥签名临时文件 → 内嵌公钥 `verify_exe_with` 验签通过 →
+    /// 篡改后拒绝。最接近真实「发布签名 → 运行时验签」路径。
+    #[test]
+    fn e2e_sign_with_real_key_then_verify() {
+        let home = std::env::var("USERPROFILE")
+            .unwrap_or_else(|_| "C:/Users/Administrator".to_string());
+        let key_path = std::path::PathBuf::from(home)
+            .join(".tauri")
+            .join("webtoexe-nopass.key");
+        if !key_path.exists() {
+            eprintln!("私钥不存在，跳过端到端校验");
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("wte_e2e_{}.bin", std::process::id()));
+        std::fs::write(&tmp, b"WebToExe e2e self-integrity payload").unwrap();
+
+        let raw = std::fs::read_to_string(&key_path).unwrap();
+        let content = decode_key_file(&raw);
+        let sk = minisign::SecretKeyBox::from_string(&content)
+            .unwrap()
+            .into_secret_key(Some(String::new()))
+            .unwrap();
+        let pk = minisign::PublicKey::from_secret_key(&sk).unwrap();
+        let file = std::fs::File::open(&tmp).unwrap();
+        let sig = minisign::sign(Some(&pk), &sk, file, None, None).unwrap();
+        let sig_path = tmp.with_extension("sig");
+        std::fs::write(&sig_path, sig.to_string()).unwrap();
+
+        verify_exe_with(&tmp, &sig_path).expect("端到端验签应通过（内嵌公钥）");
+
+        // 篡改 → 拒绝
+        let mut t = std::fs::read(&tmp).unwrap();
+        t[0] ^= 0xFF;
+        std::fs::write(&tmp, &t).unwrap();
+        assert!(verify_exe_with(&tmp, &sig_path).is_err(), "篡改后应拒绝");
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&sig_path);
+    }
+}
