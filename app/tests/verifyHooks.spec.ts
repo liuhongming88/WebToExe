@@ -80,7 +80,8 @@ describe("runVerifyHooks · 构建后验证钩子", () => {
     plugin.callPlugin = vi.fn(async () =>
       rp({ result: { ok: false, error: "窗口秒退，退出码 3" } }),
     );
-    useBuildStore().currentType = "cpp17";
+    // V6.2.0：currentType 改为 per-tab 桶内字段（getter 只读代理），写入须落进 activeTab 桶
+    useBuildStore().builds[useBuildStore().activeTabId].currentType = "cpp17";
     expect(await store.runVerifyHooks("dist/app.exe")).toBe(false);
     expect(onFail).toHaveBeenCalledTimes(1);
     const [stage, detail] = onFail.mock.calls[0];

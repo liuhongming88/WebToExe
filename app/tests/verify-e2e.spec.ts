@@ -51,13 +51,15 @@ describe("verify 钩子 E2E 冒烟（主流程）", () => {
     project.root = "D:/proj/web";
 
     // 2. 构建成功状态：产物绝对路径 + 构建类型
-    buildStore.done = {
+    // V6.2.0：done/currentType 改为 per-tab 桶内字段（getter 只读代理），写入须落进 activeTab 桶
+    const tab = buildStore.builds[buildStore.activeTabId];
+    tab.done = {
       ok: true,
       outputPath: OUT,
       code: "SUCCESS",
       terminalReason: undefined,
     } as any;
-    buildStore.currentType = "web_exe";
+    tab.currentType = "web_exe";
 
     // 3. verify 插件：故意判定失败（窗口秒退）
     plugin.plugins = [v("v1", "冒烟")];
@@ -97,7 +99,8 @@ describe("verify 钩子 E2E 冒烟（主流程）", () => {
     const store = useAgentStore();
     const plugin = usePluginStore();
     const buildStore = useBuildStore();
-    buildStore.currentType = "web_exe";
+    // V6.2.0：currentType 写入落进 activeTab 桶
+    buildStore.builds[buildStore.activeTabId].currentType = "web_exe";
     plugin.plugins = [v("v1", "冒烟")];
     plugin.callPlugin = vi.fn(async () => rp({ result: { ok: true } }));
     const onBuildFailureSpy = vi
