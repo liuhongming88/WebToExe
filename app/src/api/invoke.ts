@@ -731,6 +731,28 @@ export const api = {
       exeArgs: opts.exeArgs ?? null,
       toolType: opts.toolType ?? null,
     }),
+  /**
+   * 主脑自主吞噬（V6.3）：按关键字搜索本机 exe（常用目录递归 + where 兜底）。
+   * 返回多个候选时前端弹窗让用户确认选哪个。
+   */
+  searchLocalExe: (keyword: string) =>
+    invoke<Array<{ path: string; name: string }>>("search_local_exe", { keyword }),
+  /**
+   * 主脑自动吞噬编排：搜索 → 唯一则直接封装成插件（status=installed），
+   * 多个则返回候选取舍（status=needs_choice，前端弹窗确认后再 confirmAutoInstall）。
+   */
+  autoInstallExe: (keyword: string) =>
+    invoke<
+      | { status: "installed"; info: PluginInfo }
+      | {
+          status: "needs_choice";
+          keyword: string;
+          candidates: Array<{ path: string; name: string }>;
+        }
+    >("auto_install_exe", { keyword }),
+  /** 用户在候选弹窗点选后恢复封装（后端复验黑名单） */
+  confirmAutoInstall: (exePath: string) =>
+    invoke<PluginInfo>("confirm_auto_install", { exePath }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),

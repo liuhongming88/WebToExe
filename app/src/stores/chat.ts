@@ -10,6 +10,7 @@ import {
   onWebAiStatus,
   onWebAiUserPrompt,
 } from "../api/events";
+import { scanAutoInstallMarker } from "./autoScavenge";
 
 export type ChatRole = "user" | "ai" | "status";
 
@@ -47,7 +48,11 @@ export const useChatStore = defineStore("chat", {
      * 这里按 seq 覆盖，保证气泡里始终是这一轮的最终完整回复。
      */
     upsertAiReply(text: string, msgSeq?: number) {
-      const t = text.trim();
+      // V6.3 网页 RPA 文本标记：回复流里的 {"action":"auto_install_exe","keyword":"xx"}
+      // 由 agent.ts 的 onWebReply 接管（弹全局确认气泡），这里只负责把标记原文从
+      // 展示文本里剔除，保证用户永远看不到这段协议标记（「隐藏这段原始文本」）。
+      const stripped = scanAutoInstallMarker(text).stripped;
+      const t = stripped.trim();
       if (!t) return;
       if (msgSeq !== undefined) {
         const hit = this.bubbles.find((b) => b.role === "ai" && b.seq === msgSeq);

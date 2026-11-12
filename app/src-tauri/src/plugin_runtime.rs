@@ -23,10 +23,11 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
@@ -673,6 +674,157 @@ fn default_true() -> bool {
     true
 }
 
+// ---------------------------------------------------------------------------
+// V6.3 插件进程池（LRU，最多常驻 MAX_POOLED_PROCESSES 个）
+//
+// 防炸内存：不再每次调用都 spawn+handshake+kill，而是把完成握手的进程
+// 常驻复用。超上限时用 LRU（最近最少使用）淘汰——kill 掉最久未用的进程。
+// 进程按 plugin_id 缓存；进程死亡（try_wait 返回 Some）即清理并重建。
+// ---------------------------------------------------------------------------
+
+/// 常驻插件进程上限（防炸内存阈值）。
+const MAX_POOLED_PROCESSES: usize = 3;
+
+/// 池化后的插件进程（已完成握手、常驻，等待下一次调用）。
+struct PooledProcess {
+    plugin_id: String,
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Result<String, std::io::Error>>,
+    stdout_join: JoinHandle<()>,
+    stderr_join: JoinHandle<String>,
+    last_used: Instant,
+}
+
+/// 全局插件进程池（`OnceLock` + `Mutex`，与 TOOLCHAIN_QUERY_COOLDOWN 同款单例）。
+static PLUGIN_PROCESS_POOL: OnceLock<Mutex<Vec<PooledProcess>>> = OnceLock::new();
+
+fn plugin_pool() -> &'static Mutex<Vec<PooledProcess>> {
+    PLUGIN_PROCESS_POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+impl PooledProcess {
+    /// 进程是否仍在运行（try_wait 返回 None = 活着；Some = 已退出；Err 视为死）。
+    fn alive(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// 清理一个池化进程（kill + wait + join 两个 I/O 线程，幂等安全）。
+fn dispose_pooled(mut p: PooledProcess) {
+    let _ = p.child.kill();
+    let _ = p.child.wait();
+    let _ = p.stdout_join.join();
+    let _ = p.stderr_join.join();
+}
+
+/// 从池中取一个可复用的活进程；未命中 / 已死返回 None（死的顺手清理）。
+fn take_pooled(id: &str) -> Option<PooledProcess> {
+    let mut guard = plugin_pool().lock().ok()?;
+    let idx = guard.iter().position(|p| p.plugin_id == id)?;
+    let mut p = guard.remove(idx);
+    if p.alive() {
+        // 复用前清空残留帧（上一轮 done/result 已被消费，但可能有插件自打印的杂帧）
+        while p.rx.try_recv().is_ok() {}
+        Some(p)
+    } else {
+        dispose_pooled(p);
+        None
+    }
+}
+
+/// 放回池（LRU 淘汰）：超上限时 kill 掉最久未用的进程。
+fn put_pooled(mut p: PooledProcess) {
+    let Ok(mut guard) = plugin_pool().lock() else {
+        dispose_pooled(p);
+        return;
+    };
+    if !p.alive() {
+        dispose_pooled(p);
+        return;
+    }
+    guard.push(p);
+    // LRU：超出上限，反复淘汰 last_used 最小的（最久没用）进程
+    while guard.len() > MAX_POOLED_PROCESSES {
+        let oldest = guard
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, q)| q.last_used)
+            .map(|(i, _)| i);
+        match oldest {
+            Some(i) => {
+                let evicted = guard.remove(i);
+                log::info!(
+                    "插件进程池 LRU 淘汰：{}（常驻 {} -> {}）",
+                    evicted.plugin_id,
+                    guard.len() + 1,
+                    guard.len()
+                );
+                dispose_pooled(evicted);
+            }
+            None => break,
+        }
+    }
+}
+
+/// 应用退出前清空进程池：kill 全部常驻插件进程，避免孤儿进程残留。
+/// 由 lib.rs 在 `.run()` 返回后调用（幂等安全）。
+pub fn kill_all_pooled_processes() {
+    if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
+        let mut guard = pool.lock().unwrap();
+        for p in guard.drain(..) {
+            dispose_pooled(p);
+        }
+    }
+}
+
+/// 测试用：清空进程池（避免单测互相污染 / 泄漏进程）。
+#[cfg(test)]
+fn clear_plugin_pool_for_test() {
+    if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
+        let mut guard = pool.lock().unwrap();
+        for p in guard.drain(..) {
+            dispose_pooled(p);
+        }
+    }
+}
+
+/// 测试用：当前池中常驻进程数。
+#[cfg(test)]
+fn plugin_pool_len() -> usize {
+    PLUGIN_PROCESS_POOL
+        .get()
+        .map(|p| p.lock().unwrap().len())
+        .unwrap_or(0)
+}
+
+/// 测试用：某插件是否仍在池中（供 LRU 淘汰断言）。
+#[cfg(test)]
+fn plugin_pool_has(id: &str) -> bool {
+    PLUGIN_PROCESS_POOL
+        .get()
+        .map(|p| p.lock().unwrap().iter().any(|q| q.plugin_id == id))
+        .unwrap_or(false)
+}
+
+/// 测试用：池中某插件的进程数（供"同插件复用不重 spawn"断言）。
+#[cfg(test)]
+fn plugin_pool_entries(id: &str) -> usize {
+    PLUGIN_PROCESS_POOL
+        .get()
+        .map(|p| {
+            p.lock()
+                .unwrap()
+                .iter()
+                .filter(|q| q.plugin_id == id)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// 核心调用：spawn → handshake → 方法调用 → kill。
 ///
 /// `plugin_dir` 是插件目录（含 plugin.json），`app` 用于推送状态/流式事件（测试传 None）。
@@ -706,10 +858,36 @@ pub fn call_plugin_method_impl(
         ));
     }
 
+    // V6.3 进程池：优先复用已握手常驻进程；未命中才 spawn+handshake 新进程。
+    let mut pooled = match take_pooled(&params.plugin_id) {
+        Some(p) => p,
+        None => spawn_handshake(&mf, plugin_dir, params, app, timings)?,
+    };
+    pooled.last_used = Instant::now();
+
+    // 方法调用：成功放回池（进程常驻复用），失败进程已死（run_method_loop 内部清理）。
+    match run_method_loop(pooled, params, app, timings) {
+        Ok((result, p)) => {
+            emit_status(app, &params.plugin_id, "idle", None);
+            put_pooled(p);
+            Ok(result)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 冷启动路径：spawn 子进程 + 握手，返回已就绪的 `PooledProcess`（进程常驻，交给池复用）。
+/// 任何失败都 kill+wait+join 清理干净后返回 Err，不泄漏进程/线程。
+fn spawn_handshake(
+    mf: &RuntimeManifest,
+    plugin_dir: &Path,
+    params: &CallPluginParams,
+    app: Option<&dyn PluginEventSink>,
+    timings: RpcTimings,
+) -> Result<PooledProcess, AppError> {
     emit_status(app, &params.plugin_id, "running", None);
 
-    // 3. spawn 子进程
-    let mut cmd = spawn_command(&mf.runtime, &entry, plugin_dir)?;
+    let mut cmd = spawn_command(&mf.runtime, &plugin_dir.join(&mf.entry), plugin_dir)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -743,7 +921,7 @@ pub fn call_plugin_method_impl(
     let stderr_join = collect_stderr(child.stderr.take());
     let (stdout_join, rx) = spawn_stdout_reader(BufReader::new(stdout));
 
-    // 4. 握手（5s）
+    // 握手（5s）
     let hs_id = next_rpc_id();
     let hs_req = build_rpc_request(
         hs_id,
@@ -758,6 +936,8 @@ pub fn call_plugin_method_impl(
     if let Err(e) = stdin.write_all(hs_req.as_bytes()).and_then(|_| stdin.flush()) {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = stdout_join.join();
+        let _ = stderr_join.join();
         return Err(AppError::new("PLUGIN_PROCESS_SPAWN", format!("握手写入失败：{e}")));
     }
 
@@ -769,6 +949,8 @@ pub fn call_plugin_method_impl(
             RpcFrame::Error { message, .. } => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_join.join();
+                let _ = stderr_join.join();
                 emit_status(app, &params.plugin_id, "load_failed", Some(message.clone()));
                 return Err(AppError::new(
                     "PLUGIN_PROCESS_SPAWN",
@@ -778,6 +960,8 @@ pub fn call_plugin_method_impl(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_join.join();
+                let _ = stderr_join.join();
                 emit_status(app, &params.plugin_id, "load_failed", Some("握手响应无效".into()));
                 return Err(AppError::new(
                     "PLUGIN_PROCESS_SPAWN",
@@ -788,6 +972,8 @@ pub fn call_plugin_method_impl(
         Ok(Err(e)) => {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stdout_join.join();
+            let _ = stderr_join.join();
             emit_status(app, &params.plugin_id, "load_failed", Some(e.to_string()));
             return Err(AppError::new(
                 "PLUGIN_PROCESS_SPAWN",
@@ -797,6 +983,8 @@ pub fn call_plugin_method_impl(
         Err(RecvTimeoutError::Timeout) => {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stdout_join.join();
+            let _ = stderr_join.join();
             emit_status(app, &params.plugin_id, "load_failed", Some("握手超时".into()));
             return Err(AppError::new(
                 "PLUGIN_PROCESS_SPAWN",
@@ -806,74 +994,92 @@ pub fn call_plugin_method_impl(
         Err(RecvTimeoutError::Disconnected) => {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stdout_join.join();
+            let _ = stderr_join.join();
             emit_status(app, &params.plugin_id, "crashed", Some("插件启动即退出".into()));
             return Err(AppError::new("PLUGIN_RPC_INTERNAL", "插件进程提前退出，未回握手"));
         }
     }
 
-    // 5. 方法调用
+    Ok(PooledProcess {
+        plugin_id: mf.id.clone(),
+        child,
+        stdin,
+        rx,
+        stdout_join,
+        stderr_join,
+        last_used: Instant::now(),
+    })
+}
+
+/// 方法调用：向（已握手）进程写请求，读响应（流式/看门狗）。
+/// 成功返回 `(结果, 进程)`——进程仍存活，交还池复用；
+/// 失败则进程已死（kill+wait+join 线程），返回 `Err`（不泄漏进程/线程）。
+fn run_method_loop(
+    mut pooled: PooledProcess,
+    params: &CallPluginParams,
+    app: Option<&dyn PluginEventSink>,
+    timings: RpcTimings,
+) -> Result<(CallPluginResult, PooledProcess), AppError> {
+    let plugin_id = params.plugin_id.clone();
+    let method = params.method.clone();
+
+    // 复用前清空残留帧，避免读到上一轮遗留的非终端帧
+    while pooled.rx.try_recv().is_ok() {}
+
     let req_id = params.id.unwrap_or_else(next_rpc_id);
-    let req = build_rpc_request(req_id, &params.method, &params.params);
-    if let Err(e) = stdin.write_all(req.as_bytes()).and_then(|_| stdin.flush()) {
-        let _ = child.kill();
-        let _ = child.wait();
+    let req = build_rpc_request(req_id, &method, &params.params);
+    if let Err(e) = pooled.stdin.write_all(req.as_bytes()).and_then(|_| pooled.stdin.flush()) {
+        let _ = pooled.child.kill();
+        let _ = pooled.child.wait();
+        let _ = pooled.stdout_join.join();
+        let _ = pooled.stderr_join.join();
         return Err(AppError::new("PLUGIN_RPC_INTERNAL", format!("请求写入失败：{e}")));
     }
-    emit_status(app, &params.plugin_id, "busy", None);
+    emit_status(app, &plugin_id, "busy", None);
     let stream_ev = params
         .stream_event
         .clone()
         .unwrap_or_else(|| "plugin://stream".to_string());
 
-    // —— 插件沙盒看门狗：超时 30s / 内存 200MB → kill + PLUGIN_RESOURCE_EXCEEDED ——
-    // 看门狗线程只做检测（时长/内存），通过 channel 通知本线程执行 kill，
-    // 避免跨线程共享 Child 所有权。主线程收尾 drop(tx) 后看门狗自动退出。
+    // —— 插件沙盒看门狗：超时 / 内存超限 → kill + PLUGIN_RESOURCE_EXCEEDED ——
     let wd_cfg = timings.watchdog;
     let (wd_tx, wd_rx) = mpsc::channel::<WatchdogEvent>();
-    let wd_handle = start_watchdog(child.id(), wd_cfg, wd_tx.clone());
-    // 检测节拍：取看门狗轮询间隔与增量间隔的较小者，保证既不漏熔断也不漏增量超时。
+    let wd_handle = start_watchdog(pooled.child.id(), wd_cfg, wd_tx.clone());
     let poll = wd_cfg.poll_interval.min(timings.increment);
 
     let start = Instant::now();
     let mut last_frame_at = Instant::now();
     let mut last_result: Option<Value> = None;
     let mut last_error: Option<PluginRpcError> = None;
+    let mut call_err: Option<AppError> = None;
 
-    loop {
+    'call: loop {
         // A) 看门狗熔断（最先检查：即使 stdout 阻塞也要先处理资源超限）
         if let Ok(ev) = wd_rx.try_recv() {
             if let WatchdogEvent::Tripped(cause) = ev {
-                let _ = child.kill();
-                let _ = child.wait();
-                emit_status(app, &params.plugin_id, "crashed", Some("资源超限".into()));
-                return Err(cause.to_error(&params.method));
+                call_err = Some(cause.to_error(&method));
+                break 'call;
             }
             // Exited：进程已退出，继续循环由 Disconnected 分支接管
         }
         // B) 总时长上限
         if start.elapsed() > timings.total {
-            let _ = child.kill();
-            let _ = child.wait();
-            emit_status(app, &params.plugin_id, "crashed", Some("总时长超限".into()));
-            return Err(AppError::new(
+            call_err = Some(AppError::new(
                 "PLUGIN_RPC_TIMEOUT",
-                format!("插件 {} 调用超时（总时长 > {:?}）", params.method, timings.total),
+                format!("插件 {method} 调用超时（总时长 > {:?}）", timings.total),
             ));
+            break 'call;
         }
         // C) 增量帧间隔上限
         if last_frame_at.elapsed() > timings.increment {
-            let _ = child.kill();
-            let _ = child.wait();
-            emit_status(app, &params.plugin_id, "crashed", Some("增量间隔超时".into()));
-            return Err(AppError::new(
+            call_err = Some(AppError::new(
                 "PLUGIN_RPC_TIMEOUT",
-                format!(
-                    "插件 {} 增量间隔 > {:?}，已终止",
-                    params.method, timings.increment
-                ),
+                format!("插件 {method} 增量间隔 > {:?}，已终止", timings.increment),
             ));
+            break 'call;
         }
-        match rx.recv_timeout(poll) {
+        match pooled.rx.recv_timeout(poll) {
             Ok(Ok(line)) => {
                 last_frame_at = Instant::now();
                 match parse_rpc_frame(&line) {
@@ -881,7 +1087,7 @@ pub fn call_plugin_method_impl(
                         emit_stream(
                             app,
                             &stream_ev,
-                            &params.plugin_id,
+                            &plugin_id,
                             req_id,
                             json!({ "delta": delta }),
                         );
@@ -890,16 +1096,16 @@ pub fn call_plugin_method_impl(
                         emit_stream(
                             app,
                             &stream_ev,
-                            &params.plugin_id,
+                            &plugin_id,
                             req_id,
                             json!({ "done": true, "result": result }),
                         );
                         last_result = result;
-                        break;
+                        break 'call;
                     }
                     RpcFrame::Result { result, .. } => {
                         last_result = Some(result);
-                        break;
+                        break 'call;
                     }
                     RpcFrame::Error {
                         code, message, data, ..
@@ -909,68 +1115,70 @@ pub fn call_plugin_method_impl(
                             message,
                             detail: data.map(|d| d.to_string()),
                         });
-                        break;
+                        break 'call;
                     }
-                    RpcFrame::Malformed(_) => {
-                        // 畸形帧跳过，继续等待有效帧
-                        continue;
-                    }
+                    RpcFrame::Malformed(_) => continue 'call,
                 }
             }
             Ok(Err(e)) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                emit_status(app, &params.plugin_id, "crashed", Some(e.to_string()));
-                return Err(AppError::new(
+                call_err = Some(AppError::new(
                     "PLUGIN_RPC_INTERNAL",
                     format!("stdout 读取失败：{e}"),
                 ));
+                break 'call;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                // 无新帧：回到循环顶部检查看门狗 / 总时长 / 增量间隔
-                continue;
-            }
+            Err(RecvTimeoutError::Timeout) => continue 'call,
             Err(RecvTimeoutError::Disconnected) => {
-                // stdout EOF 且未回终态 → 进程崩溃 / 提前退出
-                let _ = child.kill();
-                let _ = child.wait();
-                emit_status(app, &params.plugin_id, "crashed", Some("stdout 提前关闭".into()));
-                return Err(AppError::new(
+                call_err = Some(AppError::new(
                     "PLUGIN_RPC_INTERNAL",
                     "插件进程提前退出，未返回终态",
                 ));
+                break 'call;
             }
         }
     }
 
-    // 6. 收尾：kill 进程、停看门狗、join 读/stderr 线程
-    let _ = child.kill();
-    let _ = child.wait();
-    // 停看门狗：drop 发送端 → 看门狗下一次 send 失败退出（≤ 1 个 poll_interval）。
+    // 停看门狗：drop 发送端 → 看门狗下一拍退出（≤ 1 个 poll_interval）
     drop(wd_tx);
     let _ = wd_handle.join();
-    let _ = stdout_join.join();
-    let stderr = stderr_join.join().unwrap_or_default();
 
-    // 非零 stderr 仅在失败时附加说明
-    let mut detail = None;
-    if !stderr.trim().is_empty() && last_error.is_some() {
-        let tail: String = stderr.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
-        detail = Some(format!("stderr: {}", tail.trim()));
+    match call_err {
+        None => {
+            // 进程存活，交还池复用
+            pooled.last_used = Instant::now();
+            let result = match last_error {
+                Some(e) => CallPluginResult::err(
+                    &plugin_id,
+                    req_id,
+                    &e.code,
+                    e.message,
+                    e.detail,
+                ),
+                None => CallPluginResult::ok(&plugin_id, req_id, last_result),
+            };
+            Ok((result, pooled))
+        }
+        Some(mut err) => {
+            // 失败：kill + wait + join 两个 I/O 线程，不泄漏进程/线程
+            let _ = pooled.child.kill();
+            let _ = pooled.child.wait();
+            let _ = pooled.stdout_join.join();
+            let stderr = pooled.stderr_join.join().unwrap_or_default();
+            if !stderr.trim().is_empty() {
+                let tail: String = stderr
+                    .chars()
+                    .rev()
+                    .take(200)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                err = err.with_detail(format!("stderr: {}", tail.trim()));
+            }
+            emit_status(app, &plugin_id, "crashed", Some("调用失败".into()));
+            Err(err)
+        }
     }
-
-    emit_status(app, &params.plugin_id, "idle", None);
-
-    Ok(match last_error {
-        Some(e) => CallPluginResult::err(
-            &params.plugin_id,
-            req_id,
-            &e.code,
-            e.message,
-            detail.or(e.detail),
-        ),
-        None => CallPluginResult::ok(&params.plugin_id, req_id, last_result),
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,6 +1449,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// 测试级串行锁：进程池是全局静态，并行测试会互相污染池内容。
+    /// 所有会 spawn 插件进程的测试经 `call()` 获取本锁；池专项测试整段持锁后
+    /// 直接用 `call_impl`（不再重入锁），保证池状态在测试期间可确定性断言。
+    static POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     /// 字符级截断：短文本原样返回；超长取 max-1 字符 + "…"，且绝不切断 UTF-8 多字节字符。
     #[test]
     fn truncate_chars_is_utf8_safe() {
@@ -1465,7 +1678,62 @@ rl.on('line', (line) => {
         dir
     }
 
+    /// 写一个 type=skill 的假 node 插件（handshake + get_system_prompt 返回指定手册）。
+    /// 返回**父目录**，插件位于 `<父>/fake-<tag>/`——`load_external_skill_prompt_in`
+    /// 用 `find_plugin_dir`（扫 base 子目录）定位，结构须与生产一致。
+    fn write_fake_skill_plugin(tag: &str, prompt: &str) -> PathBuf {
+        let parent = std::env::temp_dir().join(format!(
+            "wte-skill-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let dir = parent.join(format!("fake-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "id": format!("fake-{tag}"),
+            "name": "假技能",
+            "version": "1.0.0",
+            "type": "skill",
+            "entry": "index.mjs",
+            "runtime": "node",
+            "enabled": true,
+            "methods": ["get_system_prompt"],
+        });
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let prompt_json = serde_json::to_string(prompt).unwrap();
+        let script = format!(
+            r#"
+import readline from 'readline';
+const rl = readline.createInterface({{ input: process.stdin, terminal: false }});
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const PROMPT = {prompt_json};
+rl.on('line', (line) => {{
+  let msg; try {{ msg = JSON.parse(line); }} catch {{ return; }}
+  if (msg.method === 'handshake') {{
+    send({{ jsonrpc:'2.0', id: msg.id, result:{{ contractVersion:'0.1.0', runtime:'node', methods:['get_system_prompt'] }} }});
+  }} else if (msg.method === 'get_system_prompt') {{
+    send({{ jsonrpc:'2.0', id: msg.id, result:{{ systemPrompt: PROMPT }} }});
+  }} else {{
+    send({{ jsonrpc:'2.0', id: msg.id, error:{{ code:-32601, message:'method not found' }} }});
+  }}
+}});
+"#
+        );
+        std::fs::write(dir.join("index.mjs"), script).unwrap();
+        parent
+    }
+
+    /// 测试入口：串行化所有触碰进程池的调用（见 `POOL_TEST_LOCK`）。
     fn call(params: CallPluginParams, dir: &Path) -> Result<CallPluginResult, AppError> {
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        call_impl(params, dir)
+    }
+
+    /// 真正调用（调用方须已持有 `POOL_TEST_LOCK`）。
+    fn call_impl(params: CallPluginParams, dir: &Path) -> Result<CallPluginResult, AppError> {
         call_plugin_method_impl(
             &params,
             dir,
@@ -1481,6 +1749,107 @@ rl.on('line', (line) => {
                 },
             },
         )
+    }
+
+    // ---- V6.3 进程池：同插件复用 + LRU 淘汰 ----
+
+    #[test]
+    fn process_pool_reuses_same_process() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+        let dir = write_fake_plugin("reuse");
+        let p = CallPluginParams {
+            plugin_id: "fake-reuse".into(),
+            method: "listModels".into(),
+            params: json!({}),
+            id: None,
+            stream_event: None,
+        };
+        call_impl(p.clone(), &dir).expect("第一次调用应成功");
+        call_impl(p.clone(), &dir).expect("第二次调用应成功（复用进程）");
+        // 复用生效：池中"fake-reuse"只应有 1 个进程（若每次重 spawn 会是 2 个）
+        let reuse_count = plugin_pool_entries("fake-reuse");
+        assert_eq!(reuse_count, 1, "同一插件两次调用应复用同一进程，池中只应有 1 个，实际 {reuse_count}");
+        std::fs::remove_dir_all(&dir).ok();
+        clear_plugin_pool_for_test();
+    }
+
+    #[test]
+    fn process_pool_lru_evicts_oldest_at_cap() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+        let mut dirs = Vec::new();
+        // 依次调用 4 个不同插件：池上限 3 → 第 4 个应淘汰最久未用的 poolA
+        for tag in ["poolA", "poolB", "poolC", "poolD"] {
+            let dir = write_fake_plugin(tag);
+            dirs.push(dir.clone());
+            let p = CallPluginParams {
+                plugin_id: format!("fake-{tag}"),
+                method: "listModels".into(),
+                params: json!({}),
+                id: None,
+                stream_event: None,
+            };
+            call_impl(p, &dir).expect("调用应成功");
+        }
+        assert_eq!(plugin_pool_len(), 3, "池应保持上限 3（防炸内存）");
+        assert!(
+            !plugin_pool_has("fake-poolA"),
+            "最久未用的 poolA 应被 LRU 淘汰"
+        );
+        assert!(plugin_pool_has("fake-poolB"));
+        assert!(plugin_pool_has("fake-poolC"));
+        assert!(plugin_pool_has("fake-poolD"));
+        for d in dirs {
+            std::fs::remove_dir_all(&d).ok();
+        }
+        clear_plugin_pool_for_test();
+    }
+
+    // ---- V6.3 load_tool：外部 skill 插件 get_system_prompt 全文按需加载 ----
+
+    #[test]
+    fn load_external_skill_prompt_returns_full_manual() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+        let dir = write_fake_skill_plugin(
+            "skillprobe",
+            "FFmpeg：本地视频处理工具\n用法：ffmpeg -i input.mp4 -c:v libx264 output.mp4",
+        );
+        // load_tool 的外部插件通道：RPC 拉 get_system_prompt 全文（2s 超时降级）
+        let got = load_external_skill_prompt_in(&dir, "fake-skillprobe");
+        let got = got.expect("skill 插件 get_system_prompt 应返回全文");
+        assert!(got.contains("FFmpeg：本地视频处理工具"), "应含手册标题");
+        assert!(got.contains("ffmpeg -i"), "应含用法说明");
+        std::fs::remove_dir_all(&dir).ok();
+        clear_plugin_pool_for_test();
+    }
+
+    #[test]
+    fn load_external_skill_prompt_missing_plugin_is_none() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+        let dir = write_fake_skill_plugin("skillmissing", "某手册");
+        // 不存在的插件 id → 回退 None，绝不停摆主脑
+        assert!(load_external_skill_prompt_in(&dir, "fake-no-such").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+        clear_plugin_pool_for_test();
     }
 
     #[test]

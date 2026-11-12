@@ -993,6 +993,15 @@ pub async fn chat(
 
 /// 与 `chat` 相同的 OpenAI 请求形态，但以 `stream: true` 发起：
 /// 兼容 `text/event-stream`（逐块回调增量）与「网关忽略 stream、仍返回完整 JSON」两种实现。
+//
+// —— V6.3 超时熔断（Pain2：首字超时死锁）——
+// 此前 SSE 读循环没有任何"首字/卡顿"超时：模型接口挂起时（如 DeepSeek 高并发卡顿、
+// 网关断流但 TCP 未复位），`stream.next()` 永远不返回 → orchestrator://done 永不发射
+// → 前端 loading 永不复位、输入框锁死。这两档超时保证任何一次模型调用必然在
+// 15s（首字）/ 30s（卡顿）内终止，错误经 BRAIN_STREAM_INTERRUPTED 回传触发重试/熔断。
+const FIRST_TOKEN_TIMEOUT_MS: u64 = 15_000; // 发出请求后 15s 内收不到首字 → 判定超时
+const STALL_TIMEOUT_MS: u64 = 30_000; // 已收到首字后，任意 30s 内无新 chunk → 判定卡顿
+
 pub async fn chat_stream<F>(
     cfg: &BrainConfig,
     system: &str,
@@ -1153,9 +1162,23 @@ where
         let mut buf = String::new();
         let mut interrupted: Option<String> = None;
         let mut stream = resp.bytes_stream();
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(bytes) => {
+        // —— V6.3 首字/卡顿超时看门狗：任何一次读取都包在 tokio::time::timeout 里 ——
+        // 未收到首字 → FIRST_TOKEN_TIMEOUT_MS（15s）；已收到 → 每 chunk 距上次数据
+        // STALL_TIMEOUT_MS（30s）。超时即中断流，绝不无限等待。
+        let started = std::time::Instant::now();
+        let mut got_first = false;
+        loop {
+            let budget_ms = if got_first { STALL_TIMEOUT_MS } else { FIRST_TOKEN_TIMEOUT_MS };
+            let next = tokio::time::timeout(Duration::from_millis(budget_ms), stream.next()).await;
+            match next {
+                Ok(Some(Ok(bytes))) => {
+                    if !got_first {
+                        got_first = true;
+                        diag(&format!(
+                            "[brain] 首字延迟 {}ms（预算 {budget_ms}ms）",
+                            started.elapsed().as_millis()
+                        ));
+                    }
                     buf.push_str(&String::from_utf8_lossy(&bytes));
                     while let Some(pos) = buf.find('\n') {
                         let line = buf[..pos].trim_end_matches('\r').to_string();
@@ -1164,11 +1187,22 @@ where
                     }
                 }
                 // 流被网关/网络掐断：先记下来，已收到的内容不丢
-                Err(e) => {
+                Ok(Some(Err(e))) => {
                     interrupted = Some(if e.is_timeout() {
                         format!("读取超时：{e}")
                     } else {
                         e.to_string()
+                    });
+                    break;
+                }
+                // 流正常结束
+                Ok(None) => break,
+                // 看门狗超时：首字未到 / 卡顿 —— 立即中断，绝不无限等待
+                Err(_) => {
+                    interrupted = Some(if got_first {
+                        format!("流式卡顿超时（>{STALL_TIMEOUT_MS}ms 无新数据，已中断）")
+                    } else {
+                        format!("首字超时（>{FIRST_TOKEN_TIMEOUT_MS}ms 未收到首字，已中断）")
                     });
                     break;
                 }
@@ -1332,7 +1366,8 @@ const CODE_SYSTEM: &str = "你是 C++17 代码生成器。请根据用户需求�
 2) 代码需要输出中文时，在 main 第一行调用 system(\"chcp 65001 > nul\"); 并 #include <windows.h> 与 <cstdlib>；\
 3) 不要用 std::wcout / std::wstring；\
 4) 交互输入只用 std::cin，读取前先打印提示语，读到 EOF 时退出循环，不得空转刷屏；\
-5) 【MinGW 宽字符】MinGW 默认不开 UNICODE 宏：SetConsoleTitle / SetWindowText 等 API 绝对不要使用 L\"宽字符\"，\
+5) 【外观铁律 - 控制台】控制台输出必须整齐：用格式化对齐/居中（printf 的 %-Ns、std::setw、std::setfill）、分隔线（= 或 -）分节，禁止无脑 cout 堆砌；如需彩色字符，必须先开启 Windows 虚拟终端（GetConsoleMode/SetConsoleMode + ENABLE_VIRTUAL_TERMINAL_PROCESSING）再用 \\033[31m 等 ANSI 转义码，未开启 VT 直接使用视为不合格；\
+6) 【MinGW 宽字符】MinGW 默认不开 UNICODE 宏：SetConsoleTitle / SetWindowText 等 API 绝对不要使用 L\"宽字符\"，\
 必须传普通 \"字符串\"，或显式调用 ...W 版本（.W 版本才允许 L\"字符串\"）。";
 
 /// API 兜底生成结果：`code` 为已提取的单个 C++ 源文件。
@@ -1675,6 +1710,22 @@ fn in_selected(name: &str, selected: Option<&[String]>) -> bool {
     selected.map_or(true, |sel| sel.iter().any(|s| s == name))
 }
 
+/// V6.3 按需加载：取单个工具/插件的完整手册（主脑 `load_tool` 元动作用）。
+///
+/// 本地技能走 `read_skill`（磁盘快读，同步命中）；本地没有的按外部插件 RPC 加载
+/// （`load_external_skill_prompt_in`，2s 超时降级）。全文统一截断到安全上限。
+/// 失败（缺失/禁用/超时/畸形）返回 `None`——主脑回退该插件，绝不停摆。
+async fn load_tool_manual(tool_id: &str) -> Option<String> {
+    if let Ok(full) = crate::skills::read_skill(tool_id.to_string()).await {
+        return Some(crate::plugin_runtime::truncate_chars(
+            &full,
+            MAX_LOCAL_SKILL_PROMPT_CHARS,
+        ));
+    }
+    let base = crate::commands::plugins::plugins_dir();
+    crate::plugin_runtime::load_external_skill_prompt_in(&base, tool_id)
+}
+
 /// 主脑协议构建闭环（异步版，供 V6.0 IPC 命令层驱动）。
 ///
 /// 与 `orchestrator::brain_build`（同步纯核心）对应，但主脑调用走 `chat_stream`（异步流式）：
@@ -1725,8 +1776,16 @@ where
     let mut guardian = crate::orchestrator::Guardian::new(2);
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
-    let mut text = call_brain(&cfg, &system, &crate::orchestrator::build_brain_user_prompt(req, None), stage, &mut on_event)
-        .await?;
+    // 状态注入（防呆护栏）：把项目根 root 传给 call_brain，空项目时在 user prompt 最前面注入状态标记。
+    let mut text = call_brain(
+        root,
+        &cfg,
+        &system,
+        &crate::orchestrator::build_brain_user_prompt(req, None),
+        stage,
+        &mut on_event,
+    )
+    .await?;
 
     loop {
         // 取消熔断：前端点了取消 → 立即终止
@@ -1764,7 +1823,9 @@ where
                 let base = crate::commands::plugins::plugins_dir();
                 for (id, full) in crate::plugin_runtime::load_external_skill_prompts_in(&base, &ext_ids) {
                     system.push_str(&format!("\n\n### 技能全文（按需加载）：{id}\n{full}"));
-                    loaded_skills.insert(id);
+                    loaded_skills.insert(id.clone());
+                    // V6.3 前端呼吸灯：外部插件被按需唤醒
+                    on_event("plugin_wake", id.clone(), id.clone());
                 }
             }
         }
@@ -1777,7 +1838,82 @@ where
             | crate::orchestrator::BrainAction::ApplyPatch { path, .. } => path.clone(),
             crate::orchestrator::BrainAction::Finish { .. } => String::new(),
             crate::orchestrator::BrainAction::Compile {} => String::new(),
+            crate::orchestrator::BrainAction::LoadTool { tool_id } => tool_id.clone(),
+            crate::orchestrator::BrainAction::AutoInstallExe { keyword } => keyword.clone(),
         };
+
+        // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
+        // 这是"给主脑补手册"的元动作：拉起插件 Node 进程取 get_system_prompt 全文，
+        // 追加进 system prompt 后直接进入下一轮。**不落盘、不编译**，绝不下沉到 execute_action。
+        if let crate::orchestrator::BrainAction::LoadTool { tool_id } = &action {
+            let tool_id = tool_id.clone();
+            if loaded_skills.contains(&tool_id) {
+                // 已加载过：不重复追加，直接让主脑带着既有上下文继续。
+                let line = format!("[主脑动作] load_tool {tool_id} -> 已在上下文中，跳过重复加载");
+                on_event("log", tool_id.clone(), line);
+            } else {
+                let manual = load_tool_manual(&tool_id).await;
+                match manual {
+                    Some(full) => {
+                        system.push_str(&format!("\n\n### 技能全文（按需加载）：{tool_id}\n{full}"));
+                        loaded_skills.insert(tool_id.clone());
+                        let line = format!(
+                            "[主脑动作] load_tool {tool_id} -> 已加载全文（{} 字）",
+                            full.chars().count()
+                        );
+                        log.push(line.clone());
+                        on_event("log", tool_id.clone(), line);
+                        // V6.3 前端呼吸灯：已唤醒的插件 id 推给前端
+                        on_event("plugin_wake", tool_id.clone(), tool_id.clone());
+                        on_event(
+                            "thought",
+                            tool_id.clone(),
+                            format!("已按需加载工具 {tool_id} 的完整手册，继续执行需求"),
+                        );
+                    }
+                    None => {
+                        // 加载失败（缺失/禁用/超时）：回退该插件，绝不阻断主脑。
+                        let line = format!("[主脑动作] load_tool {tool_id} -> 加载失败，回退本插件");
+                        log.push(line.clone());
+                        on_event("log", tool_id, line);
+                    }
+                }
+            }
+            // 下一轮：把（可能新增的）手册带进对话，让主脑基于全文继续决策。
+            turns += 1;
+            text = call_brain(
+                root,
+                &cfg,
+                &system,
+                &crate::orchestrator::build_brain_user_prompt(req, None),
+                stage,
+                &mut on_event,
+            )
+            .await?;
+            continue;
+        }
+
+        // —— V6.3 主脑自主吞噬（Auto-Scavenge）移交：主脑输出 {"action":"auto_install_exe","keyword":"xx"} ——
+        // 这是「把安装交给插件管家」的元动作：C++ 主脑绝不亲手装插件（决策①）。
+        // 平台只做移交：emit `plugin_auto_install` 事件给前端，前端据此唤起 PluginAgent，
+        // 调 `auto_install_exe(keyword)` IPC（已实现）→ 唯一候选直接封装 / 多候选挂起弹窗 /
+        // 用户点选后 `confirm_auto_install(exe_path)` 恢复封装。本循环随即挂起（返回 PENDING）。
+        if let crate::orchestrator::BrainAction::AutoInstallExe { keyword } = &action {
+            let keyword = keyword.clone();
+            let line = format!("[插件管家] 收到 auto_install_exe({keyword})，已移交插件管家流程");
+            log.push(line.clone());
+            on_event("log", keyword.clone(), line);
+            // 前端收到此事件后接管：搜索 → 弹窗确认 → confirm_auto_install 封装。
+            on_event("plugin_auto_install", keyword.clone(), keyword.clone());
+            return Ok(BrainProtocolOutcome {
+                success: false,
+                exe_path: None,
+                log,
+                error: Some(format!(
+                    "PLUGIN_AGENT_PENDING_CHOICE|{keyword}"
+                )),
+            });
+        }
 
         // —— 主脑思考可视化：把 action.thought 作为独立事件发射，前端打印 [主脑思考] ——
         if let Some(thought) = crate::orchestrator::extract_thought(&text) {
@@ -1863,6 +1999,7 @@ where
         turns += 1;
 
         text = call_brain(
+            root,
             &cfg,
             &system,
             &crate::orchestrator::build_brain_user_prompt(req, Some(&feedback)),
@@ -1873,9 +2010,47 @@ where
     }
 }
 
+/// 空项目状态标记（注入到 user prompt 最前面）：主脑据此走「从零新建」分支。
+/// 对应 BRAIN_PROTOCOL_SYSTEM 铁律 8「空项目铁律」。
+const EMPTY_PROJECT_MARKER: &str =
+    "[系统状态：当前项目为空。用户如果提到修改某代码，视为新建需求。]";
+
+/// 代码文件扩展名（判断"项目是否为空"）：主脑要生成/修改的目标语言全集。
+const CODE_FILE_EXTS: &[&str] = &[
+    "cpp", "hpp", "h", "cc", "cxx", "c", "hh", "hxx", "inl",
+    "py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "scss",
+    "rs", "java", "go", "cs", "m", "mm", "swift", "kt", "vb", "php",
+];
+
+/// 主脑工作根目录下是否已有代码文件（递归扫描，忽略隐藏/二进制目录）。
+/// 空项目 = 根目录下没有任何代码文件 → 主脑首轮只能从零 write_file。
+fn project_has_code(root: &std::path::Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return false;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if project_has_code(&p) {
+                return true;
+            }
+        } else if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
+            if CODE_FILE_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 调用一次主脑（OpenAI 兼容流式），增量与告警静默（主脑返回 JSON 动作，非流式代码块）。
 /// 流式中断时自动重试最多 2 次（共 3 次尝试），防止 JSON 被截断导致 AI_PROTOCOL_ERROR 误判。
+///
+/// 状态注入（防呆护栏）：发起请求前检查主脑工作根目录 `root` 是否已有代码文件。
+/// 若无（空项目）→ 在 user prompt 最前面强制注入【系统状态：当前项目为空】标记，
+/// 主脑据此走「从零新建」分支（对应 BRAIN_PROTOCOL_SYSTEM 铁律 8），不再瞎改代码。
 async fn call_brain<F>(
+    root: &std::path::Path,
     cfg: &BrainConfig,
     system: &str,
     user: &str,
@@ -1885,6 +2060,15 @@ async fn call_brain<F>(
 where
     F: FnMut(&str, String, String) + Send,
 {
+    // 状态注入：空项目 → 在 user prompt 最前面强制注入状态标记（每轮动态判断）
+    let (system, user) = if project_has_code(root) {
+        (system.to_string(), user.to_string())
+    } else {
+        (
+            system.to_string(),
+            format!("{EMPTY_PROJECT_MARKER}\n\n{user}"),
+        )
+    };
     on_event("llm_call", String::new(), "正在调用主脑模型…".to_string());
     const MAX_RETRIES: u32 = 2;
     let mut attempt: u32 = 0;
@@ -1893,8 +2077,8 @@ where
         let mut noop_warn = |_: &str| {};
         match chat_stream(
             cfg,
-            system,
-            user,
+            &system,
+            &user,
             MAX_TOKENS_GENERATION,
             stage,
             &mut noop_delta,
@@ -2075,6 +2259,10 @@ const DEV_SYSTEM_CPP: &str = "你是资深 C++17 程序员，为 Windows 11 + Mi
 建议隐藏光标（GetStdHandle(STD_OUTPUT_HANDLE) + CONSOLE_CURSOR_INFO）并在程序退出时恢复。\
 【防秒退铁律】控制台程序：必须在 main 函数 return 前加上 system(\"pause\");（或 cin.get() 等阻塞代码），否则双击后窗口一闪而过；\
 Win32 GUI 程序：必须有标准的 while (GetMessage(...)) 消息循环并调用 TranslateMessage / DispatchMessage，否则窗口立即销毁。\
+【外观铁律 - GUI】若用户要求窗口界面：窗口尺寸必须 ≥ 800×600（CreateWindowExW 用 800×600 或更大），禁止默认 300×200 小窗；\
+必须使用现代风格（深色或渐变背景、圆角控件、统一配色）、禁止丑陋的系统默认白灰窗口；\
+字体用 Segoe UI / Microsoft YaHei（CreateFontW / WM_SETFONT），字号 ≥ 12pt，禁止 System / 宋体等默认丑字体；\
+背景 / 控件 / 文字同色系 + 单一强调色，禁止纯黑底配刺眼纯白文本。\
 【MinGW 宽字符】MinGW 默认不开 UNICODE 宏：SetConsoleTitle / SetWindowText 等 API 绝对不要使用 L\"宽字符\"，\
 必须传普通 \"字符串\"，或显式调用 ...W 版本（.W 版本才允许 L\"字符串\"）。";
 
@@ -3670,6 +3858,77 @@ mod tests {
         assert!(out.contains("【技能上下文"));
         assert!(!out.contains("## 本地技能"));
         assert!(!out.contains("## 外部技能插件"));
+    }
+
+    // —— 空项目状态注入（防呆护栏）：project_has_code 判定 + 标记常量 ——
+
+    /// 标记常量：必须包含「当前项目为空」字样，主脑据此走「从零新建」分支。
+    #[test]
+    fn empty_project_marker_mentions_empty_state() {
+        assert!(EMPTY_PROJECT_MARKER.contains("当前项目为空"));
+        assert!(EMPTY_PROJECT_MARKER.starts_with("[系统状态："));
+    }
+
+    /// 空目录 / 不存在目录 → 视为空项目（无代码文件）。
+    #[test]
+    fn project_has_code_empty_dir_is_false() {
+        let dir = tempdir();
+        assert!(!project_has_code(&dir));
+        let missing = dir.join("no_such_sub");
+        assert!(!project_has_code(&missing));
+    }
+
+    /// 只有非代码文件（readme / 数据 / 配置）→ 仍视为空项目。
+    #[test]
+    fn project_has_code_non_code_files_is_false() {
+        let dir = tempdir();
+        std::fs::write(dir.join("README.md"), "# hello").unwrap();
+        std::fs::write(dir.join("data.json"), "{}").unwrap();
+        std::fs::write(dir.join("config.toml"), "x = 1").unwrap();
+        assert!(!project_has_code(&dir));
+    }
+
+    /// 根目录直接有代码文件 → 非空。
+    #[test]
+    fn project_has_code_root_code_file_is_true() {
+        let dir = tempdir();
+        std::fs::write(dir.join("main.cpp"), "int main() { return 0; }").unwrap();
+        assert!(project_has_code(&dir));
+    }
+
+    /// 代码文件藏在深层子目录（含隐藏目录）→ 递归识别非空。
+    #[test]
+    fn project_has_code_nested_code_file_is_true() {
+        let dir = tempdir();
+        let nested = dir.join("src").join("deep").join("lib");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("mod.rs"), "pub fn f() {}").unwrap();
+        assert!(project_has_code(&dir));
+    }
+
+    /// 扩展名大小写不敏感（.CPP / .Ts 也算代码）。
+    #[test]
+    fn project_has_code_case_insensitive_ext() {
+        let dir = tempdir();
+        std::fs::write(dir.join("a.CPP"), "int main(){}").unwrap();
+        assert!(project_has_code(&dir));
+        let dir2 = tempdir();
+        std::fs::write(dir2.join("b.Ts"), "let x = 1;").unwrap();
+        assert!(project_has_code(&dir2));
+    }
+
+    /// 临时目录助手：独立唯一路径，测试结束清理。
+    fn tempdir() -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "wte_empty_proj_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
     }
 
     fn skill_meta(name: &str, title: &str, desc: &str) -> crate::skills::SkillMeta {

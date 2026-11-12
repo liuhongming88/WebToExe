@@ -14,6 +14,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
+import { emit } from "@tauri-apps/api/event";
 import { api, errMsg, type RouteResult, type ScraplingBlock } from "../api/invoke";
 import {
   onWebAiCode,
@@ -22,6 +23,7 @@ import {
   onWebAiRealEnter,
   onWebAiRealPaste,
   onWebAiReject,
+  onWebAiReply,
   onWebAiStatus,
   onWebAiUserPrompt,
   type WebAiCode,
@@ -65,6 +67,7 @@ import { useSkillsStore, type CodeLanguage } from "./skills";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { useOrchestratorStore } from "./orchestrator";
+import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill } from "./skillAgent";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
@@ -123,6 +126,18 @@ const WEB_ENV_RULES = [
   "【输出顺序铁律】为防止输出截断，请【先直接输出完整可运行的 html 代码块】，代码块全部完成后再写任何解释；",
   "严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文被截断会导致空返回，平台无法落盘）。",
 ].join("");
+
+/**
+ * 【全新需求铁律 · 最高优先级】V6.3 上下文污染防御（所有语言分支统一注入）。
+ * 网页会话会残留上一次对话的历史（如之前做过"贪吃蛇"，再输入"Hello World"时模型仍延续旧记忆）。
+ * 这条规则强制模型：当新需求与历史代码无关时，把这次当作全新任务、忽略历史代码从零开始。
+ * 只允许在「明确是修改/修复/迭代现有代码」时才延续旧代码，杜绝"老板嫌贪吃蛇不好，我继续输出贪吃蛇"。
+ */
+const FRESH_TASK_RULE = [
+  "【全新需求铁律 · 最高优先级】如果用户本轮输入的需求与历史对话/已生成代码【无关】（全新任务/全新需求），",
+  "必须视为全新任务：忽略历史对话里的一切旧代码与旧记忆，从零开始生成（写代码时不要被之前的项目带偏）。",
+  "只有当用户明确要求【修改 / 修复 / 迭代】现有代码（如「修复报错」「加上 XX 功能」），才允许延续旧代码继续改。",
+].join("\n");
 
 /**
  * M3 三套 Design Tokens 强制注入（叠加在 ENV_RULES 之后，所有发给 AI 的 prompt 统一生效）：
@@ -646,7 +661,9 @@ const CONTINUOUS_OUTPUT_RULE = [
 const ENV_LOCK = [
   "【极其重要：运行环境铁律】你当前正在为 Windows 10/11 系统编写代码（编译环境 MinGW-w64 / g++ 13.2.0）。必须严格遵守：",
   "1. 绝对禁止使用任何 Linux 或 macOS 特有的 API 与头文件（如 <unistd.h>、<sys/select.h>、<sys/types.h>、<pthread.h>、<arpa/inet.h>、<dlfcn.h>、<termios.h>）。",
-  "2. 绝对禁止使用 ANSI 转义符（\\033[、\\x1b[）来清屏或变色 —— Windows 控制台不解析，只会打印成「←[2J」乱码。需要清屏请使用 system(\"cls\")。",
+  "2. ANSI 转义符（\\033[、\\x1b[）：仅当代码里【先开启 Windows 虚拟终端】（Win10 1607+ 支持）才允许用于彩色输出；",
+  "   开启方式：HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE); DWORD m; GetConsoleMode(h, &m); SetConsoleMode(h, m | ENABLE_VIRTUAL_TERMINAL_PROCESSING);",
+  "   未开启 VT 就直接用 \\033[ 会打印成「←[2J」乱码，视为不合格。清屏请优先使用 system(\"cls\")。",
   "3. 只要涉及控制台中文输出，必须在 int main() 第一行手写 system(\"chcp 65001 > nul\"); 并在文件顶部 #include <windows.h> 与 #include <cstdlib>。",
   "4. 只使用标准 C++ 与 Windows 原生 API，确保代码能在 Windows 的 MinGW 环境下直接编译运行；禁止依赖跨平台宏（#ifdef __linux__、#ifdef __APPLE__ 等）。",
   "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
@@ -660,6 +677,20 @@ const GLOBAL_RULES = [
   "2. 必须一次性输出完整的、可直接编译运行的代码块，严禁截断、严禁「省略中间部分」。",
   "3. 禁止使用任何与本环境不兼容的第三方库 / API；只用技能约束里明确允许的技术栈。",
   "4. 修改既有代码时，未要求改动的部分必须原样保留，严禁顺手重写或删减功能。",
+].join("\n");
+
+/**
+ * V6.3 主脑自主吞噬 · 网页 RPA 伪工具调用约定（Plugin Agent 智能吞噬）：
+ * 网页 AI 不吃标准 Function Calling，所以用「Prompt 协议约定 + 前端正则拦截」实现。
+ * 若 AI 判断用户想接入某个本机新软件，输出这一行纯文本标记（严禁放进代码围栏），
+ * 前端会拦截、隐藏原文、弹确认气泡，允许后自动搜索并封装本机软件为插件。
+ */
+const AUTO_INSTALL_RULE = [
+  "【插件自动接入协议 · 智能吞噬】",
+  "如果你判断用户想要接入某个本机新软件（例如「把 Trae 装进来」「接入 Qoder」「搜索某个工具」），",
+  "不要编写任何代码，也不要输出任何代码围栏（严禁使用 ``` ），直接输出这一行纯文本 JSON 标记：",
+  '{"action": "auto_install_exe", "keyword": "软件名"}',
+  "平台会拦截该标记，自动搜索本机白名单目录并封装为插件；请勿在标记外附加任何解释文字。",
 ].join("\n");
 
 /**
@@ -710,6 +741,23 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     skillStore.current === "cpp_gui" ||
     skillStore.current === "cpp_qt";
   const designTokensBlock = uiSkill ? currentDesignTokenBlock() : "";
+  // V6.3 Pain3：外观/体验增强约束（GUI 强制窗口尺寸 + 现代 UI + 字体；控制台强制格式化/ANSI 彩色）。
+  // 用户反馈"窗口那么 low/又小又丑"，源于默认系统小窗与丑字体——这里硬性规定，违反视为不合格。
+  const uiAestheticBlock = uiSkill
+    ? [
+        "【外观与体验增强约束 · 强制】",
+        "1.（窗口尺寸）GUI 窗口必须 ≥ 800×600（如 CreateWindowExW 用 800×600 或更大），禁止默认 300×200 小窗，否则视为不合格。",
+        "2.（现代 UI）必须使用现代风格：深色模式或柔和渐变背景、圆角控件、统一配色方案，禁止丑陋的默认白灰系统窗口。",
+        "3.（字体）禁止使用丑陋的系统默认字体（System/宋体/新宋体）；使用 Segoe UI / Microsoft YaHei，字号 ≥ 12pt，界面文字清晰。",
+        "4.（配色协调）背景 / 控件 / 文字需同色系 + 单一强调色，禁止纯黑底配刺眼纯白文本、禁止五彩斑斓的低端撞色。",
+        "5. 若用户需求指定了特定 UI 风格（儿童马卡龙 / 仪表盘），以 design tokens 基调为准，但窗口尺寸仍必须 ≥ 800×600。",
+      ].join("\n")
+    : [
+        "【外观与体验增强约束 · 强制】",
+        "1.（控制台观感）控制台输出必须整齐：用格式化对齐 / 居中（printf 的 %-Ns、std::setw、std::setfill）、分隔线（= 或 -）分节，禁止无脑 cout 堆砌。",
+        "2.（彩色输出）如需彩色字符，必须先按运行环境铁律开启 Windows 虚拟终端（ENABLE_VIRTUAL_TERMINAL_PROCESSING），再用 \\033[31m 等 ANSI 转义码；未开启 VT 直接使用视为不合格。",
+        "3.（交互清晰）菜单 / 提示语明确（如 请输入选项：），输出按模块分节，重要结果突出显示，便于阅读。",
+      ].join("\n");
   // H5 移动端技能：系统身份卡整体切换为单文件 index.html（套壳成安卓 APK），不能再要求 C++/Python
   if (skillStore.language === "html") {
     return [
@@ -729,6 +777,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "✅ 产物必须是独立的 index.html，浏览器直接双击打开就能运行。",
       "✅ 用 ```html 代码块包裹，不要加任何解释、注释、前后缀文字。",
       "",
+      FRESH_TASK_RULE,
+      "",
       "【绝对规则】",
       "1. 完整 index.html（以 <!DOCTYPE html> 开头）：所有 CSS 写 <style> 里、所有 JS 写 <script> 里。",
       "2. 严禁引用任何外部文件、CDN、网络字体或在线图片，必须完全离线可用。",
@@ -740,6 +790,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "8. 【强制】运算符一律使用标准 ASCII 字符（+ - * /），严禁使用 ÷、×、− 等特殊符号；",
       "   特殊符号经编码转换后极易变成乱码（÷ 变「梅」、× 变「脳」），导致计算逻辑完全错误。",
       CONTINUOUS_OUTPUT_RULE,
+      AUTO_INSTALL_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -756,6 +807,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       skillBlock(),
       "【系统身份】你现在是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。",
       "",
+      FRESH_TASK_RULE,
+      "",
       "【绝对规则】",
       "1. 只使用 Python 标准库，禁止任何第三方依赖（requests、numpy、pandas 等无法打包或需联网安装）。",
       "2. 禁止 GUI 框架（tkinter 之外都禁止）；需要界面时用文字菜单 / ASCII 字符画模拟。",
@@ -766,6 +819,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "7. 所有中文文本使用 UTF-8，禁止输出乱码。",
       CONTINUOUS_OUTPUT_RULE,
       DIFF_RULE,
+      AUTO_INSTALL_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -795,6 +849,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     "",
     "【系统身份】你现在是一个为 Windows MinGW-w64 (g++ 13.2.0) 编译环境编写 C++17 代码的专家。",
     "",
+    FRESH_TASK_RULE,
+    "",
     "【绝对规则】",
     "1. 请使用最简单直接的纯 C++ 标准库。如果必须调用 Windows API，请使用 <windows.h> 并确保符合 MinGW 规范，",
     "   绝不要使用 MSVC 独有的语法（如 #include <windows.h> 时请先 #define WIN32_LEAN_AND_MEAN）。",
@@ -811,9 +867,11 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     "   每个代码块前标注 // filename=src/xxx.cpp 或 // filename=src/xxx.h，平台会自动按标注写入对应文件。",
     CONTINUOUS_OUTPUT_RULE,
     DIFF_RULE,
+    AUTO_INSTALL_RULE,
     doubaoBonus,
     contextBlock,
     designTokensBlock,
+    uiAestheticBlock,
     "",
     "【用户需求】" + requirement,
   ]
@@ -857,7 +915,24 @@ async function ragContextBlock(root: string, requirement: string): Promise<strin
   } catch {
     return ""; // 项目不可读：当作全新项目，不注入历史代码
   }
-  if (analysis.files.length === 0) return "";
+  if (analysis.files.length === 0) {
+    // V6.3 空项目状态可视化：检测到空项目 → 明确告知已启用全新生成模式（双通道：日志 + 思考轨迹）
+    log.push("SYS", "[系统] 检测到空项目，已启用全新生成模式", "info");
+    try {
+      void emit("plugin://trace", {
+        action: "[系统] 检测到空项目，已启用全新生成模式",
+        icon: "🧠",
+        status: "success",
+      } satisfies {
+        action: string;
+        icon: string;
+        status: "success";
+      });
+    } catch {
+      // 思考轨迹无监听者时静默（打点失败不影响主流程）
+    }
+    return "";
+  }
 
   // 小项目：直接全量注入，不麻烦副大脑
   if (analysis.totalBytes <= RAG_FULL_BYTES) {
@@ -1088,6 +1163,9 @@ export const useAgentStore = defineStore("agent", {
     partTotal: 0,
     /** 本轮执行任务的模型（站点 id，用于战绩记录） */
     modelId: "",
+    /** V6.3 已唤醒的插件（主脑按需加载过全文）：聊天界面旁呼吸灯显示"当前已唤醒的插件"。
+     *  元素 { id, name }；去重按 id，最新在前；任务结束/手动清除时清空。 */
+    wokenPlugins: [] as { id: string; name: string }[],
     /** 本轮任务是否已经出现过失败（决定记 success 还是 fixed） */
     taskHadFail: false,
     /** 本轮最近一次编译报错详情：编译转成功后沉淀进「踩坑修复库」 */
@@ -1254,6 +1332,19 @@ export const useAgentStore = defineStore("agent", {
       if (this.mainTabId === tabId) this.mainTabId = null;
     },
 
+    /** V6.3 插件唤醒：主脑按需加载某插件全文后，前端呼吸灯点亮该插件。
+     *  去重按 id；最新唤醒的排最前；无 name 时回退显示 id。 */
+    wakePlugin(pluginId: string, name?: string): void {
+      const display = (name || pluginId || "未知插件").trim();
+      const idx = this.wokenPlugins.findIndex((p) => p.id === pluginId);
+      if (idx >= 0) this.wokenPlugins.splice(idx, 1);
+      this.wokenPlugins.unshift({ id: pluginId, name: display });
+    },
+    /** 清除唤醒指示（任务结束 / 用户手动关闭）。 */
+    clearWokenPlugins(): void {
+      this.wokenPlugins = [];
+    },
+
     async bind(): Promise<void> {
       if (unlisteners.length > 0) return; // 幂等
       const build = useBuildStore();
@@ -1270,6 +1361,9 @@ export const useAgentStore = defineStore("agent", {
         onWebAiRealPaste((p) => this.onRealPaste(p)),
         onWebAiRealEnter((p) => this.onRealEnterRequest(p)),
         onWebAiReject((p) => this.onRejectEvent(p)),
+        // V6.3 网页 RPA 文本标记拦截：主脑回复流里出现 {"action":"auto_install_exe","keyword":"xx"}
+        // → 前端正则拦截 → 隐藏标记文本 + 全局确认气泡（伪工具调用，绕开网页 AI 不吃 Function Calling）
+        onWebAiReply((p) => this.onWebReply(p)),
       ]);
     },
     unbind() {
@@ -3333,6 +3427,16 @@ export const useAgentStore = defineStore("agent", {
       );
       this.status = "违规代码已拦截：网页输入框有内容，未自动打回";
       this.pause();
+    },
+
+    /**
+     * V6.3 网页 RPA 回复流标记拦截：主脑完整回复里若带吞噬标记
+     * `{"action":"auto_install_exe","keyword":"xx"}`，交给 autoScavenge 全局 store 接管：
+     * 隐藏标记原文 + 弹全局确认气泡；用户允许后由 store 跑搜索+封装编排。
+     * 聊天层（chat.ts）渲染前也会再 strip 一次，保证标记文本绝不显示给用户。
+     */
+    onWebReply(p: { text: string }) {
+      useAutoScavengeStore().scanWebReply(p.text);
     },
 
     onBuildStage(stage: BuildStage) {

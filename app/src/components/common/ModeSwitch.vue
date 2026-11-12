@@ -1,38 +1,94 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 
-withDefaults(defineProps<{ tone?: "auto" | "dark" | "light" }>(), { tone: "auto" });
+withDefaults(
+  defineProps<{ tone?: "auto" | "dark" | "light"; variant?: "tri" | "single" }>(),
+  { tone: "auto", variant: "tri" },
+);
 
 type ModeKey = "kid" | "pro" | "dev";
 
 /** 当前模式：儿童 > 开发者 > 专业（专业即正常模式） */
 const current = computed<ModeKey>(() => (kid.enabled ? "kid" : dev.enabled ? "dev" : "pro"));
-const index = computed(() => ({ kid: 0, pro: 1, dev: 2 })[current.value]);
 
+// ---------- 三态分段（variant="tri"，儿童页 / 开发者终端用） ----------
+const index = computed(() => ({ kid: 0, pro: 1, dev: 2 })[current.value]);
 const MODES: Array<{ key: ModeKey; icon: string; label: string; tip: string }> = [
   { key: "kid", icon: "👦", label: "儿童", tip: "儿童模式：极简界面" },
   { key: "pro", icon: "🛠", label: "专业", tip: "专业模式：网页 RPA 工作台" },
   { key: "dev", icon: "🚀", label: "开发者", tip: "开发者模式：纯 API 终端，不碰网页桥接" },
 ];
 
-/**
- * 三模式互斥切换（逻辑与原先完全一致，仅 UI 换成极简图标分段控制器）。
- */
+// ---------- 单图标循环（variant="single"，浮动坞用） ----------
+/** 点击目标：儿童/开发者 → 专业；专业 → 儿童（默认）或开发者（悬停显示🚀时） */
+const target = computed<ModeKey>(() => {
+  if (current.value === "pro") return hoverOn.value && hoverAlt.value ? "dev" : "kid";
+  return "pro";
+});
+/** 按钮图标：专业显示「儿童」（悬停交替儿童↔开发者）；儿童/开发者显示「专业」 */
+const icon = computed<string>(() => (current.value === "pro" ? "👦" : "🛠"));
+const tip = computed(() => `切换模式（下一个：${MODES.find((m) => m.key === target.value)?.label ?? ""}）`);
+/** 专业模式悬停：图标在「儿童 ↔ 开发者」间自动交替 */
+const hoverOn = ref(false);
+const hoverAlt = ref(false);
+let altTimer: ReturnType<typeof setInterval> | null = null;
+function onEnter() {
+  if (current.value !== "pro") return;
+  hoverOn.value = true;
+  hoverAlt.value = false;
+  altTimer = setInterval(() => {
+    hoverAlt.value = !hoverAlt.value;
+  }, 550);
+}
+function onLeave() {
+  hoverOn.value = false;
+  hoverAlt.value = false;
+  if (altTimer) {
+    clearInterval(altTimer);
+    altTimer = null;
+  }
+}
+onBeforeUnmount(() => {
+  if (altTimer) clearInterval(altTimer);
+});
+
+/** 三模式互斥切换（逻辑与原先完全一致） */
 function select(target: ModeKey) {
   if (target !== "dev" && dev.enabled) dev.setEnabled(false);
   if (target !== "kid" && kid.enabled) void kid.toggle();
   if (target === "kid" && !kid.enabled) void kid.toggle();
   if (target === "dev" && !dev.enabled) dev.setEnabled(true);
 }
+/** 单按钮点击：儿童/开发者回专业；专业默认切儿童、悬停显示🚀时切开发者 */
+function cycle() {
+  select(target.value);
+}
 </script>
 
 <template>
-  <div class="seg" :class="tone" role="tablist" aria-label="模式切换">
+  <!-- 单图标版：一次只显示一个图标，点击三态循环；专业模式悬停自动交替儿童/开发者 -->
+  <button
+    v-if="variant === 'single'"
+    class="one"
+    :class="tone"
+    role="tab"
+    :aria-label="tip"
+    :title="tip"
+    @click.stop="cycle()"
+    @mouseenter="onEnter"
+    @mouseleave="onLeave"
+  >
+    <span v-if="current === 'pro' && hoverOn" class="alt">{{ hoverAlt ? "🚀" : "👦" }}</span>
+    <span v-else>{{ icon }}</span>
+  </button>
+
+  <!-- 三态分段版：儿童 / 专业 / 开发者（儿童页、开发者终端） -->
+  <div v-else class="seg" :class="tone" role="tablist" aria-label="模式切换">
     <span class="thumb" :style="{ transform: `translateX(${index * 100}%)` }" aria-hidden="true" />
     <button
       v-for="m in MODES"
@@ -52,6 +108,28 @@ function select(target: ModeKey) {
 </template>
 
 <style scoped>
+/* ===== 单图标循环版（浮动坞） ===== */
+.one {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+  width: 32px; height: 32px; padding: 0;
+  border: none; border-radius: 9px;
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 16px; line-height: 1; cursor: pointer;
+  user-select: none;
+  transition: opacity 0.15s ease, transform 0.12s ease, background 0.2s ease;
+}
+.one:hover { transform: scale(1.08); }
+.one:active { transform: scale(0.94); }
+.one .alt { display: inline-block; }
+
+.one.dark { background: rgba(255, 255, 255, 0.07); }
+.one.light { background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4; }
+:global(:root[data-theme="light"]) .one.auto {
+  background: #eef0f4; box-shadow: inset 0 0 0 1px #d9dde4;
+}
+
+/* ===== 三态分段版 ===== */
 .seg {
   position: relative;
   display: inline-flex; align-items: stretch; flex-shrink: 0;

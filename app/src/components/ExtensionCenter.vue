@@ -4,10 +4,12 @@
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。 -->
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount } from "vue";
+import { storeToRefs } from "pinia";
 import { open } from "@tauri-apps/plugin-dialog";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
 import { useWebchatStore } from "../stores/webchat";
+import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { api, errMsg, type Provider, type PluginInfo } from "../api/invoke";
 
 // v-model:visible 受控协议：由侧边栏按钮切换显隐
@@ -76,6 +78,12 @@ const exeDraft = ref<{
   toolType: "skill" | "toolchain";
 }>({ exePath: "", name: "", description: "", exeArgs: "", toolType: "skill" });
 const runningPluginId = ref("");
+
+// 主脑自主吞噬（V6.3 Auto-Scavenge）：统一数据源在 autoScavenge 全局 store。
+// 扩展中心这里只负责「输入 + 提交」，搜索/封装/候选弹窗/结果展示全由全局气泡接管，
+// 保证扩展中心、Rust 主脑移交、网页 RPA 标记三条入口走同一套流程。
+const autoStore = useAutoScavengeStore();
+const { keyword: autoKeyword, loading: autoLoading } = storeToRefs(autoStore);
 
 // 展开/收起：联动子 Webview 遮罩。原生绘制层永远盖在 HTML 之上（web_chat 是原生 Tauri
 // Webview，CSS z-index 对它无效），弹窗打开时必须 setOverlay 隐藏网页，否则会被盖死。
@@ -263,6 +271,16 @@ async function submitExeToPlugin() {
   }
 }
 
+// ================= 主脑自主吞噬（V6.3 Auto-Scavenge） =================
+// 一句话搜索 + 封装：用户说「把 Trae 装进来」→ 提取 Trae → 本机白名单目录搜索
+// → 唯一候选直接封装成 skill 插件；多个候选弹窗确认；零命中报错。黑名单在 Rust 侧双保险。
+// 逻辑已上收至 autoScavenge 全局 store（与 Rust 主脑移交 / 网页 RPA 标记共用一套编排）。
+
+/** 输入框提交：交给全局 store 跑搜索+封装，结果由全局气泡展示 */
+function submitAutoInstall() {
+  void autoStore.runFlow(autoKeyword.value, "ext");
+}
+
 /** 运行 exe 插件（验证 runExe 通道）：调 call_plugin_method 拉起插件进程跑 exe */
 async function runExePlugin(p: PluginInfo) {
   runningPluginId.value = p.id;
@@ -320,6 +338,30 @@ function closeModal() {
         </button>
         <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
           {{ installMsg.text }}
+        </div>
+      </div>
+
+      <!-- 🤖 主脑自主吞噬（V6.3 最显眼入口）：一句话搜索+封装——说「把 Trae 装进来」→ 本机白名单目录搜索 → 弹窗确认 -->
+      <div class="ext-exe-tool ext-auto-hero">
+        <div class="ext-exe-tool-row">
+          <span class="ext-exe-tool-title">🤖 主脑自主吞噬</span>
+          <span class="ext-auto-badge">一句话装软件</span>
+        </div>
+        <div class="ext-exe-auto-row">
+          <input
+            v-model="autoKeyword"
+            class="ext-exe-input"
+            placeholder="如 把 Trae 装进来 / ffmpeg"
+            @keyup.enter="submitAutoInstall"
+          />
+          <button class="ext-exe-tool-btn" :disabled="autoLoading" @click="submitAutoInstall">
+            <span v-if="autoLoading" class="ext-spinner" />
+            {{ autoLoading ? "吞噬中…" : "一键吞噬" }}
+          </button>
+        </div>
+        <div class="ext-exe-hint">
+          输入软件名 → 平台自动搜索 <code>Program Files</code> / <code>AppData</code> 等白名单目录，
+          唯一命中直接封装，多个命中弹窗确认。系统高危工具（cmd/powershell/regedit 等）已被平台黑名单拦截。
         </div>
       </div>
 
@@ -442,6 +484,9 @@ function closeModal() {
           </div>
         </div>
       </div>
+
+      <!-- 主脑自主吞噬候选弹窗已上收至全局 AutoScavengeBubble（常驻应用根），
+           扩展中心关闭时也能接住 Rust 主脑移交 / 网页 RPA 标记的候选确认。 -->
       </div>
     </div>
 </template>
@@ -666,6 +711,65 @@ function closeModal() {
 .ext-exe-tool-btn:hover {
   filter: brightness(1.15);
   transform: translateY(-1px);
+}
+.ext-exe-tool-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+/* 主脑自主吞噬：输入行 + 候选列表 */
+.ext-exe-auto-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ext-exe-auto-row .ext-exe-input {
+  flex: 1;
+  min-width: 0;
+}
+.ext-auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ext-auto-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid rgba(107, 114, 128, 0.35);
+  border-radius: 7px;
+  background: #1f2937;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.ext-auto-item:hover {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: #273244;
+}
+.ext-auto-item:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.ext-auto-item-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e5e7eb;
+  flex-shrink: 0;
+}
+.ext-auto-item-path {
+  font-size: 10px;
+  color: #6b7280;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  direction: rtl;
 }
 .ext-exe-hint {
   font-size: 10.5px;

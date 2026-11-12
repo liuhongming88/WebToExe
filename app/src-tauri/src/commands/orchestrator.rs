@@ -59,6 +59,35 @@ pub fn emit_code_updated(app: &AppHandle, task_id: &str, content: &str, path: &s
     );
 }
 
+/// V6.3 按需加载：向前端推送「插件已唤醒」事件。
+///
+/// 主脑本轮通过 `load_tool` / `[技能:xxx]` 引用了某插件并成功加载全文后发射，
+/// 前端聊天界面旁的呼吸灯据此点亮，显示"当前已唤醒的插件"。
+/// 负载：`{ taskId, pluginId, name? }`——name 缺失时前端回退显示 pluginId。
+pub fn emit_plugin_wake(app: &AppHandle, task_id: &str, plugin_id: &str, name: Option<&str>) {
+    let _ = app.emit(
+        "plugin://wake",
+        serde_json::json!({
+            "taskId": task_id,
+            "pluginId": plugin_id,
+            "name": name,
+        }),
+    );
+}
+
+/// V6.3 主脑自主吞噬（Auto-Scavenge）移交：向前端推送「请确认自动安装」事件。
+///
+/// 主脑本轮通过 `auto_install_exe` 引用某关键字后，由 brain.rs 拦截发射；
+/// 前端收到后调 `auto_install_exe(keyword)` IPC（搜索→封装/挂起），多候选时弹窗，
+/// 用户点选后调 `confirm_auto_install(exe_path)` 恢复封装。
+/// 负载：`{ taskId, keyword }`。
+pub fn emit_auto_install(app: &AppHandle, task_id: &str, keyword: &str) {
+    let _ = app.emit(
+        "plugin://auto-install",
+        serde_json::json!({ "taskId": task_id, "keyword": keyword }),
+    );
+}
+
 /// 向前端推送完成 / 报错。
 /// 骨架预留：V6.0 主循环接入后由 run_loop 驱动调用。
 #[allow(dead_code)]
@@ -341,9 +370,20 @@ pub fn orchestrator_start(
     tauri::async_runtime::spawn(async move {
         // 每个动作回调 → 映射为 orchestrator://log（action 驱动前端 task.status）；
         // 特殊：code → 直接推 code_updated（Monaco 实时刷新 + 右侧绿点）；thought → 走 log（action=thought，前端打印 [主脑思考]）
+        // V6.3：plugin_wake → 直接推 plugin://wake（前端呼吸灯点亮当前已唤醒插件）
         let mut on_event = |action: &str, path: String, message: String| {
             if action == "code" {
                 emit_code_updated(&app2, &task_id2, &message, &path);
+                return;
+            }
+            if action == "plugin_wake" {
+                // message = 插件 id（name 由前端从 pluginStore 反查）
+                emit_plugin_wake(&app2, &task_id2, &message, None);
+                return;
+            }
+            if action == "plugin_auto_install" {
+                // V6.3 主脑自主吞噬移交：message = 搜索关键字，前端接管搜索→弹窗→确认封装
+                emit_auto_install(&app2, &task_id2, &message);
                 return;
             }
             emit_log(

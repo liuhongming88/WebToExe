@@ -46,7 +46,31 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议�
 3. apply_patch 的 search 必须在目标文件里精确存在；search 与 replace 之间的空白/缩进差异会被平台容忍，但内容必须唯一。
 4. 编译报错会以用户消息回传（g++ error 行）；请据此用 apply_patch 精准修复，不要重写整份文件，除非改动面太大。
 5. 只有确认工程已完整且可编译时才发 finish；否则继续 write_file / apply_patch。
-6. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [主脑思考] {thought} 实时展示给用户，让思考过程可见。"##;
+6. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [主脑思考] {thought} 实时展示给用户，让思考过程可见。
+7. 【全新需求铁律 · 最高优先级】如果用户本轮输入的需求与当前已生成代码【无关】（全新任务/全新需求），必须视为全新任务：忽略历史对话里的一切旧代码与旧记忆，用 write_file 整份覆盖重写，绝不延续旧项目/旧会话的代码。只有当新需求明确是对现有代码的修改/修复/迭代（如"修复报错""加上 XX 功能"）时，才允许 apply_patch 基于现有代码继续。
+8. 【空项目铁律】当 user prompt 带【系统状态：当前项目为空】标记时（工作目录无任何代码文件），必须视为从零新建：根据用户的需求（哪怕用户是在抱怨/发牢骚），用 write_file 从零生成完整可编译源码；绝不 apply_patch（空项目没有可打的补丁）。只有写完首份代码后才允许进入正常 write_file / apply_patch 闭环。
+9. 【图形界面 UI 铁律】如果要写图形界面（GUI / 窗口 / 带界面的程序），强制使用现代深色 UI（深色背景 + 高对比强调色），窗口尺寸 > 800x600，禁止使用丑陋的默认样式（灰白 Win32 控件默认外观）。"##;
+
+/// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
+///
+/// **与 C++ 主脑协议完全隔离**（决策①：不让 C++ 主脑干杂活）。本协议只暴露
+/// 插件类动作：`auto_install_exe`（主脑自主吞噬）/ `load_tool`（按需加载插件手册）。
+/// 同样遵守「整段回复必须就是 JSON 本身」铁律。
+pub const PLUGIN_AGENT_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「插件管家」（PluginAgent），专职管理插件与工具生态的数字员工。
+【唯一输出格式】每次只输出一个 JSON 对象，两种动作之一（每个对象必须带 thought 字段）：
+  {"action": "auto_install_exe", "keyword": "Trae", "thought": "一句话说明本次推理"}
+  {"action": "load_tool",        "tool_id": "ffmpeg", "thought": "一句话说明本次推理"}
+【动作语义】
+1. auto_install_exe：用户说"把 XX 软件装进来"时使用。keyword 用安装目录里的可执行文件名/目录名关键词（如 Trae、ffmpeg、VSCode）。
+   - 平台会先在本机白名单目录（Program Files / AppData\Local\Programs 等）搜索该关键词；
+   - 搜到唯一候选 → 平台自动封装成插件（写 plugin.json + 索引 + contract）；
+   - 搜到多个候选 → 平台挂起并把候选列表发给你/用户确认；
+   - 一个都没有 → 平台返回 NOT_FOUND，请换关键词或提示用户手动安装。
+2. load_tool：主脑需要某插件完整手册时使用。平台会拉起该插件 Node 进程取 get_system_prompt 全文追加进上下文。
+【铁律】
+1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
+2. 绝不封装系统高危工具（cmd/powershell/regedit/taskkill 等已在平台黑名单，平台直接拒绝）。
+3. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [插件管家思考] {thought} 实时展示给用户。"##;
 
 /// 组装发给主脑的 User Prompt。
 ///
@@ -94,6 +118,22 @@ pub enum BrainAction {
     /// 检查当前代码可否编译；失败时 `execute_agent_action` 会把提取出的
     /// `file:line:col` 错误详情随结果返回给主脑。
     Compile {},
+    /// V6.3 按需加载（Lazy Load Agent）：主脑需要某插件完整手册时输出此 JSON，
+    /// 如 `{"action":"load_tool","tool_id":"ffmpeg"}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环 `brain_protocol_build` 拦截后
+    /// 拉起插件 Node 进程取 `get_system_prompt` 全文，追加进 system prompt 后
+    /// 继续下一轮（跳过编译）。`execute_action` 里的分支只是穷举兜底。
+    LoadTool { tool_id: String },
+    /// V6.3 主脑自主吞噬（Auto-Scavenge）：插件管家协议动作。主脑/用户说"把 XX 软件装进来"时
+    /// 输出此 JSON，如 `{"action":"auto_install_exe","keyword":"Trae"}`。
+    ///
+    /// **同样不会到达 `execute_action`**——由插件管家主循环 `auto_install_exe` 拦截：
+    /// 调 `search_local_exe_impl(keyword)` → 0 候选返回 `AUTO_INSTALL_NOT_FOUND`；
+    /// 唯一候选直接 `exe_to_plugin_in` 封装；多候选返回 `NeedsChoice{keyword,candidates}`
+    /// 挂起当前循环并 `emit` 事件到前端，用户点选后走 `confirm_auto_install(exe_path)`
+    /// 恢复封装。`execute_action` 里的分支只是穷举兜底。
+    AutoInstallExe { keyword: String },
 }
 
 /// 已执行动作的记录（供上层展示）。
@@ -422,6 +462,12 @@ pub(crate) fn execute_action(
                 ))
             }
         }
+        BrainAction::LoadTool { .. } => Err(OrchestratorError::UnknownAction(
+            "load_tool 应由主循环拦截，不应到达 execute_action".into(),
+        )),
+        BrainAction::AutoInstallExe { .. } => Err(OrchestratorError::UnknownAction(
+            "auto_install_exe 应由插件管家主循环拦截，不应到达 execute_action".into(),
+        )),
     }
 }
 
@@ -432,6 +478,8 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::ApplyPatch { .. } => "apply_patch",
         BrainAction::Finish { .. } => "finish",
         BrainAction::Compile {} => "compile",
+        BrainAction::LoadTool { .. } => "load_tool",
+        BrainAction::AutoInstallExe { .. } => "auto_install_exe",
     }
 }
 
@@ -685,6 +733,22 @@ pub fn execute_agent_action(
         BrainAction::Finish { message } => {
             Ok(AgentActionResult::done("finish", None, Some(message.clone())))
         }
+        // V6.3：load_tool 需异步拉起插件 Node 进程加载全文，单步 IPC 无此上下文。
+        // 返回结构化失败码，调用方识别后走 `brain_protocol_build` 主循环拦截路径。
+        BrainAction::LoadTool { tool_id } => Ok(AgentActionResult::failed(
+            "load_tool",
+            Some(tool_id.clone()),
+            "LOAD_TOOL_INTERCEPTED",
+            "load_tool 应由主循环拦截加载插件全文，不能作为独立单步动作执行".into(),
+        )),
+        // V6.3：auto_install_exe 需异步搜索 + 可能挂起等待用户点选，单步 IPC 无此上下文。
+        // 返回结构化失败码，插件管家主循环识别后走搜索/封装/挂起路径。
+        BrainAction::AutoInstallExe { keyword } => Ok(AgentActionResult::failed(
+            "auto_install_exe",
+            Some(keyword.clone()),
+            "AUTO_INSTALL_INTERCEPTED",
+            "auto_install_exe 应由插件管家主循环拦截执行（搜索→封装/挂起），不能作为独立单步动作执行".into(),
+        )),
     }
 }
 
@@ -1025,6 +1089,10 @@ pub fn run_loop(
             }
             BrainAction::Finish { .. } => {}
             BrainAction::Compile {} => {}
+            // V6.3：同步 legacy 循环不处理 load_tool / auto_install_exe（应由异步主循环拦截），
+            // 这里仅保证穷举——落到 execute_action 会返回 UnknownAction。
+            BrainAction::LoadTool { .. } => {}
+            BrainAction::AutoInstallExe { .. } => {}
         }
 
         if let Some(message) = execute_action(root, &action)? {
@@ -1115,6 +1183,8 @@ pub fn brain_build(
             }
             BrainAction::Finish { .. } => String::new(),
             BrainAction::Compile {} => String::new(),
+            BrainAction::LoadTool { tool_id } => tool_id.clone(),
+            BrainAction::AutoInstallExe { keyword } => keyword.clone(),
         };
         actions.push(ExecutedAction {
             kind: kind.to_string(),
@@ -1192,6 +1262,8 @@ pub fn orchestrator_step(
         | BrainAction::ApplyPatch { path, .. } => path.clone(),
         BrainAction::Finish { .. } => String::new(),
         BrainAction::Compile {} => String::new(),
+        BrainAction::LoadTool { tool_id } => tool_id.clone(),
+        BrainAction::AutoInstallExe { keyword } => keyword.clone(),
     };
     if let Some(message) = execute_action(&root, &action)? {
         // finish：无编译步骤
@@ -1460,6 +1532,18 @@ mod tests {
             BrainAction::Finish { message } => assert_eq!(message, "任务已完成"),
             _ => panic!("应为 Finish"),
         }
+    }
+
+    #[test]
+    fn parse_load_tool_action() {
+        // V6.3：主脑输出 load_tool 元动作，Rust 拦截后加载插件全文
+        let text = r#"{"action": "load_tool", "tool_id": "ffmpeg"}"#;
+        let action = parse_action(text).unwrap();
+        match action {
+            BrainAction::LoadTool { ref tool_id } => assert_eq!(tool_id, "ffmpeg"),
+            other => panic!("应为 LoadTool，实际 {other:?}"),
+        }
+        assert_eq!(action_kind(&action), "load_tool");
     }
 
     #[test]

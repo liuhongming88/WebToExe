@@ -182,6 +182,9 @@ pub fn run() {
             commands::plugins::get_plugin_detail,
             commands::plugins::web_to_plugin,
             commands::plugins::exe_to_plugin,
+            commands::plugins::search_local_exe,
+            commands::plugins::auto_install_exe,
+            commands::plugins::confirm_auto_install,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
@@ -333,4 +336,7 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running WebToExe");
+
+    // V6.3 插件进程池清理：应用退出前 kill 全部常驻插件进程，避免孤儿进程残留。
+    crate::plugin_runtime::kill_all_pooled_processes();
 }

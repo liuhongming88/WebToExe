@@ -16,6 +16,7 @@
 use crate::error::AppError;
 use crate::plugin_runtime::{CallPluginParams, CallPluginResult};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tauri::AppHandle;
@@ -750,10 +751,64 @@ fn exe_tool_system_prompt(id: &str, name: &str, desc: &str) -> String {
     )
 }
 
+/// V6.3 toolchain 型 `--help` 探测：跑一次 `exe --help`，3s 超时强杀子进程。
+/// 返回 stdout/stderr 非空合并文本（截断 2000 字符）；GUI 程序卡死/无输出 → None（跳过 --help）。
+fn probe_help_output(exe_path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut cmd = Command::new(exe_path);
+    cmd.arg("--help")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    // Windows：防 GUI 程序跑 --help 时弹控制台窗口
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let start = Instant::now();
+    // 3s 超时轮询 try_wait；超时强杀（GUI 程序 --help 会挂起弹窗）
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= Duration::from_secs(3) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None; // 超时：视为无 help（GUI/卡死），跳过
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut out = String::new();
+    let mut err = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        let _ = so.read_to_string(&mut out);
+    }
+    if let Some(mut se) = child.stderr.take() {
+        let _ = se.read_to_string(&mut err);
+    }
+    let combined = if !out.trim().is_empty() { out } else { err };
+    let combined = combined.trim();
+    if combined.is_empty() {
+        return None;
+    }
+    Some(crate::plugin_runtime::truncate_chars(combined, 2000))
+}
+
 /// 生成 exe 插件的 index.mjs（JSON-RPC over stdio）。
 ///
+/// `help` 为 `--help` 实测输出（仅 toolchain 型，3s 超时强杀抓取）；有值时附加进
+/// get_system_prompt，让主脑下一秒就知道这个命令行工具的参数/子命令。
 /// 用 raw string + `__哨兵__` 替换（而非 format! 双写大括号），保证 JS 代码可读、零转义错位。
-fn exe_tool_index_mjs(id: &str, name: &str, desc: &str, kind: &str) -> String {
+fn exe_tool_index_mjs(id: &str, name: &str, desc: &str, kind: &str, help: Option<&str>) -> String {
     let methods = if kind == "toolchain" {
         r#"["get_system_prompt", "getCompileArgs", "runExe"]"#
     } else {
@@ -833,7 +888,13 @@ rl.on("line", async (line) => {
 });
 "#;
     // system_prompt 需转义为 JS 双引号字符串字面量（反斜杠 + 双引号）
-    let prompt = exe_tool_system_prompt(id, name, desc)
+    let mut prompt = exe_tool_system_prompt(id, name, desc);
+    if let Some(h) = help {
+        prompt.push_str(&format!(
+            "\n\n--- `--help` 实测输出（封装时自动抓取，供主脑了解本工具参数/子命令）---\n{h}"
+        ));
+    }
+    let prompt = prompt
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     tpl.replace("__ID__", id)
@@ -881,6 +942,16 @@ fn exe_to_plugin_in(
         .ok_or_else(|| AppError::new("EXE_TOOL_SRC", "源文件名非 UTF-8"))?
         .to_string();
 
+    // 安全红线①（V6.3 插件管家）：系统高危工具黑名单，绝对禁止封装为插件。
+    // 双保险：手动导入（ExtensionCenter 手选）与自动吞噬（auto_install_exe）都过这里，
+    // 防止主脑失控/被 Prompt Injection 诱导，把 cmd/powershell 等封装成插件搞崩系统。
+    if is_blacklisted_exe(&file_name) {
+        return Err(AppError::new(
+            "EXE_TOOL_BLACKLIST",
+            format!("「{file_name}」在系统高危黑名单内，禁止封装为插件"),
+        ));
+    }
+
     // 2) id 白名单合法 + 显示名/描述/默认参数
     let ts = now_millis();
     let id = format!("local-tool-{ts}");
@@ -894,6 +965,15 @@ fn exe_to_plugin_in(
     let kind = match tool_type.as_deref() {
         Some("toolchain") => "toolchain",
         _ => "skill", // 默认 skill：主脑感知最强（methods 含 get_system_prompt）
+    };
+
+    // V6.3：toolchain 型跑一次 --help（3s 超时强杀）抓取输出，附加进 get_system_prompt。
+    // GUI 程序（如 Trae）跑 --help 会弹窗卡死——超时即强杀并跳过，绝不阻塞封装。
+    // skill 型直接用用户填写的用途描述（现状），不跑 --help。
+    let help_out = if kind == "toolchain" {
+        probe_help_output(&src)
+    } else {
+        None
     };
 
     // 3) staging 原子写入 → rename 到 plugins/<id>/（避免半成品目录）
@@ -946,7 +1026,7 @@ fn exe_to_plugin_in(
     }
 
     // 5) index.mjs（JSON-RPC over stdio）
-    let index_mjs = exe_tool_index_mjs(&id, &display, &desc, kind);
+    let index_mjs = exe_tool_index_mjs(&id, &display, &desc, kind, help_out.as_deref());
     if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")));
@@ -995,6 +1075,262 @@ pub async fn exe_to_plugin(
         exe_args,
         tool_type,
     )
+}
+
+// ---------------------------------------------------------------------------
+// search_local_exe（主脑自主吞噬 V6.3：按关键字扫本机 exe）
+// ---------------------------------------------------------------------------
+
+/// 本地 EXE 搜索结果（供前端弹窗确认多结果）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalExeHit {
+    pub path: String,
+    pub name: String,
+}
+
+/// 系统高危工具黑名单：拥有极高系统权限，禁止封装为插件（安全红线①）。
+/// 黑名单同时作用于 search_local_exe 过滤、auto_install/confirm 入口与
+/// exe_to_plugin_in 统一拦截（双保险），防止主脑失控/被诱导把系统工具封装成插件。
+const EXE_BLACKLIST: &[&str] = &[
+    "cmd", "powershell", "pwsh", "regedit", "reg", "taskkill", "taskmgr", "shutdown",
+    "diskpart", "format", "rmdir", "cipher", "takeown", "icacls", "attrib", "bcdedit",
+    "bootcfg", "wmic", "cscript", "mshta", "rundll32", "systemreset", "msconfig",
+];
+
+/// 文件名（去扩展名、小写）是否命中系统高危黑名单（安全红线①）。
+fn is_blacklisted_exe(file_name: &str) -> bool {
+    let stem = file_name
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(file_name)
+        .to_lowercase();
+    EXE_BLACKLIST.contains(&stem.as_str())
+}
+
+/// 扫描深度 / 条目 / 命中上限：大目录（Program Files）递归极易卡，必须硬上限防卡死。
+const SEARCH_MAX_DEPTH: usize = 6;
+const SEARCH_MAX_VISIT: usize = 20_000;
+const SEARCH_MAX_HITS: usize = 30;
+
+/// 常用搜索根目录（存在才加入，避免缺目录时报错）。
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA", "APPDATA"] {
+        if let Ok(p) = std::env::var(var) {
+            let b = PathBuf::from(p);
+            if b.is_dir() {
+                roots.push(b);
+            }
+        }
+    }
+    // 每用户安装默认目录（LOCALAPPDATA\Programs），单独补一条避免重复扫描整个 LOCALAPPDATA
+    if let Ok(app) = std::env::var("LOCALAPPDATA") {
+        let prog = PathBuf::from(app).join("Programs");
+        if prog.is_dir() {
+            roots.push(prog);
+        }
+    }
+    roots
+}
+
+/// 文件名（含路径段）是否命中关键字（大小写不敏感子串）。
+fn exe_name_hits(path: &Path, kw_lower: &str) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_lowercase().contains(kw_lower))
+        .unwrap_or(false)
+}
+
+/// 递归扫描单个根目录，收集文件名含关键字且 .exe 结尾的命中。
+fn walk_exe_dir(
+    dir: &Path,
+    kw_lower: &str,
+    depth: usize,
+    visited: &mut usize,
+    hits: &mut Vec<LocalExeHit>,
+    seen: &mut HashSet<String>,
+) {
+    if depth > SEARCH_MAX_DEPTH || *visited >= SEARCH_MAX_VISIT || hits.len() >= SEARCH_MAX_HITS {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if *visited >= SEARCH_MAX_VISIT || hits.len() >= SEARCH_MAX_HITS {
+            return;
+        }
+        *visited += 1;
+        let p = e.path();
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // 跳过点目录 / Windows 系统目录（避免钻进 System32 大海捞针）
+        if fname.starts_with('.')
+            || fname.eq_ignore_ascii_case("Windows")
+            || fname.eq_ignore_ascii_case("System32")
+        {
+            continue;
+        }
+        if p.is_dir() {
+            walk_exe_dir(&p, kw_lower, depth + 1, visited, hits, seen);
+        } else if p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false)
+            && exe_name_hits(&p, kw_lower)
+            && !is_blacklisted_exe(fname)
+        {
+            let canon = p.to_string_lossy().to_lowercase();
+            if seen.insert(canon) {
+                hits.push(LocalExeHit {
+                    path: p.to_string_lossy().to_string(),
+                    name: fname.to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// `where` 兜底：PATH 上能直接命中的 exe（目录扫描覆盖不到的注册入口）。
+#[cfg(windows)]
+fn where_fallback(keyword: &str) -> Vec<LocalExeHit> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut out = Vec::new();
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "where", keyword])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    if let Ok(output) = output {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let p = Path::new(line);
+            if p
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false)
+                && !is_blacklisted_exe(
+                    p.file_name().and_then(|n| n.to_str()).unwrap_or(line),
+                )
+            {
+                out.push(LocalExeHit {
+                    path: line.to_string(),
+                    name: p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(line)
+                        .to_string(),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn where_fallback(_keyword: &str) -> Vec<LocalExeHit> {
+    Vec::new()
+}
+
+/// 搜索核心（纯函数，命令与自动吞噬编排共用）：白名单目录递归 + `where` 兜底，
+/// 黑名单（安全红线①）已在 walk_exe_dir / where_fallback 过滤。
+fn search_local_exe_impl(keyword: &str) -> Result<Vec<LocalExeHit>, AppError> {
+    let kw = keyword.trim();
+    if kw.is_empty() {
+        return Err(AppError::new("SEARCH_EMPTY_KEYWORD", "搜索关键字不能为空"));
+    }
+    let kw_lower = kw.to_lowercase();
+    let mut hits: Vec<LocalExeHit> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut visited: usize = 0;
+    for root in search_roots() {
+        walk_exe_dir(&root, &kw_lower, 0, &mut visited, &mut hits, &mut seen);
+        if hits.len() >= SEARCH_MAX_HITS {
+            break;
+        }
+    }
+    // `where` 兜底补漏（PATH 命中），去重
+    if hits.len() < SEARCH_MAX_HITS {
+        for h in where_fallback(kw) {
+            if hits.iter().all(|x| x.path.to_lowercase() != h.path.to_lowercase()) {
+                hits.push(h);
+                if hits.len() >= SEARCH_MAX_HITS {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// IPC：按关键字搜索本机 exe（常用目录递归 + `where` 兜底，多结果交前端弹窗确认）。
+#[tauri::command]
+pub async fn search_local_exe(keyword: String) -> Result<Vec<LocalExeHit>, AppError> {
+    search_local_exe_impl(&keyword)
+}
+
+/// 自动吞噬（Auto-Scavenge）结果：已封装 / 需要用户从候选中确认（两阶段异步）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum AutoInstallOutcome {
+    Installed { info: PluginInfo },
+    NeedsChoice { keyword: String, candidates: Vec<LocalExeHit> },
+}
+
+/// 主脑「自动吞噬」编排：搜索 → 唯一则封装，多个则返回候选取舍，零个则报错。
+/// 纯函数（base 注入），便于单测。
+pub(crate) fn auto_install_exe_in(
+    base: &Path,
+    keyword: &str,
+) -> Result<AutoInstallOutcome, AppError> {
+    let hits = search_local_exe_impl(keyword)?;
+    match hits.len() {
+        0 => Err(AppError::new(
+            "AUTO_INSTALL_NOT_FOUND",
+            format!("未找到包含「{keyword}」的可执行文件（仅搜白名单常用目录）"),
+        )),
+        1 => {
+            let info = exe_to_plugin_in(base, &hits[0].path, None, None, None, Some("skill".to_string()))?;
+            Ok(AutoInstallOutcome::Installed { info })
+        }
+        _ => Ok(AutoInstallOutcome::NeedsChoice {
+            keyword: keyword.trim().to_string(),
+            candidates: hits,
+        }),
+    }
+}
+
+/// 用户从候选中确认后恢复：复验黑名单（防前端绕过）→ 封装。
+pub(crate) fn confirm_auto_install_in(base: &Path, exe_path: &str) -> Result<PluginInfo, AppError> {
+    let file_name = Path::new(exe_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if is_blacklisted_exe(file_name) {
+        return Err(AppError::new(
+            "EXE_TOOL_BLACKLIST",
+            format!("「{exe_path}」在黑名单内，禁止封装为插件"),
+        ));
+    }
+    exe_to_plugin_in(base, exe_path, None, None, None, Some("skill".to_string()))
+}
+
+/// 插件管家「自动吞噬」：搜索 → 唯一则直接封装，多个则返回候选取舍。
+#[tauri::command]
+pub async fn auto_install_exe(keyword: String) -> Result<AutoInstallOutcome, AppError> {
+    auto_install_exe_in(&plugins_dir(), &keyword)
+}
+
+/// 插件管家：用户在候选弹窗中点选后恢复封装（复验黑名单）。
+#[tauri::command]
+pub async fn confirm_auto_install(exe_path: String) -> Result<PluginInfo, AppError> {
+    confirm_auto_install_in(&plugins_dir(), &exe_path)
 }
 
 // ---------------------------------------------------------------------------
@@ -1824,6 +2160,40 @@ mod tests {
         )
         .expect_err("不存在应报错");
         assert_eq!(err2.code, "EXE_TOOL_SRC");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- V6.3 主脑自主吞噬：系统高危黑名单拦截（安全红线①，双保险） ----
+    #[test]
+    fn blacklist_rejects_system_tools() {
+        // 纯函数：文件名（去扩展名、小写）命中黑名单
+        for name in [
+            "cmd.exe", "powershell.exe", "PWSh.EXE", "regedit.exe", "taskkill.exe",
+            "diskpart.exe", "format.exe", "mshta.exe", "rundll32.exe",
+        ] {
+            assert!(is_blacklisted_exe(name), "{name} 应在黑名单");
+        }
+        // 安全工具不受影响
+        for name in ["ffmpeg.exe", "node.exe", "git.exe", "Trae.exe", "code.exe", "python.exe"] {
+            assert!(!is_blacklisted_exe(name), "{name} 不应在黑名单");
+        }
+        // 入口统一拦截：exe_to_plugin_in 对黑名单 exe 直接拒绝（第一道保险）
+        let base = tmp_dir("blacklist");
+        let cmd = base.join("cmd.exe");
+        std::fs::write(&cmd, b"MZ fake").unwrap();
+        let err = exe_to_plugin_in(&base, cmd.to_str().unwrap(), None, None, None, None)
+            .expect_err("黑名单 exe 应被 exe_to_plugin_in 拒绝");
+        assert_eq!(err.code, "EXE_TOOL_BLACKLIST");
+        // confirm_auto_install_in 复验黑名单（第二道保险：即使绕过搜索直接确认也被拒）
+        let err2 = confirm_auto_install_in(&base, cmd.to_str().unwrap())
+            .expect_err("confirm_auto_install 应复验黑名单");
+        assert_eq!(err2.code, "EXE_TOOL_BLACKLIST");
+        // 非黑名单正常 exe 可被 confirm 封装（路径存在性校验后续由 exe_to_plugin_in 承担）
+        let ok = base.join("ffmpeg.exe");
+        std::fs::write(&ok, b"MZ fake").unwrap();
+        let info = confirm_auto_install_in(&base, ok.to_str().unwrap())
+            .expect("非黑名单 exe 应封装成功");
+        assert!(info.id.starts_with("local-tool-"));
         std::fs::remove_dir_all(&base).ok();
     }
 }

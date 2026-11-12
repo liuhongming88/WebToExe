@@ -1,0 +1,211 @@
+<script setup lang="ts">
+// 主脑自主吞噬全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后，
+// 在全局浮层里完成「确认 → 候选 → 结果」三段式交互。
+// 原生 Webview 图层永远盖住同矩形 HTML，故显示期间驱动 webchat.setToastOverlay 临时隐藏网页。
+import { watch, onBeforeUnmount } from "vue";
+import { listen } from "@tauri-apps/api/event";
+import { useAutoScavengeStore } from "../../stores/autoScavenge";
+import { useWebchatStore } from "../../stores/webchat";
+
+const auto = useAutoScavengeStore();
+const webchat = useWebchatStore();
+
+watch(
+  () => auto.stage !== "idle",
+  (active) => void webchat.setToastOverlay(active),
+  { immediate: true },
+);
+
+// Rust 主脑移交（brain.rs AutoInstallExe → plugin://auto-install）：本组件常驻应用根，
+// 事件在这里接管而不是扩展中心（扩展中心是弹层，关闭时收不到事件）。
+let unlistenBrain: (() => void) | null = null;
+void listen<{ taskId?: string; keyword?: string }>("plugin://auto-install", (event) => {
+  const kw = event.payload?.keyword;
+  if (kw) void auto.runFlow(kw, "brain");
+}).then((un) => (unlistenBrain = un));
+
+onBeforeUnmount(() => {
+  void webchat.setToastOverlay(false);
+  unlistenBrain?.();
+});
+</script>
+
+<template>
+  <!-- 只有非 idle 时才渲染，且必须高于一切 HTML 浮层 -->
+  <div v-if="auto.stage !== 'idle'" class="scav-bubble-host">
+    <div class="scav-card">
+      <!-- 确认阶段：等用户允许 -->
+      <div v-if="auto.stage === 'confirm'" class="scav-body">
+        <div class="scav-title">🤖 主脑请求吞噬</div>
+        <div class="scav-text">
+          检测到主脑想要接入新软件：<b class="scav-kw">「{{ auto.pendingKeyword }}」</b>，是否允许平台搜索本机并封装为插件？
+        </div>
+        <div class="scav-actions">
+          <button class="scav-btn reject" :disabled="auto.loading" @click="auto.rejectConfirm()">拒绝</button>
+          <button class="scav-btn allow" :disabled="auto.loading" @click="auto.allowConfirm()">
+            <span v-if="auto.loading" class="scav-spinner" />
+            {{ auto.loading ? "吞噬中…" : "允许吞噬" }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 候选阶段：多个命中让用户选 -->
+      <div v-else-if="auto.stage === 'picking'" class="scav-body">
+        <div class="scav-title">🤖 主脑发现多个候选（{{ auto.candidates.length }} 个）</div>
+        <div class="scav-text">关键字「{{ auto.pendingKeyword }}」命中多个可执行文件，请确认要吞噬哪一个：</div>
+        <div class="scav-list">
+          <button
+            v-for="c in auto.candidates"
+            :key="c.path"
+            class="scav-item"
+            :disabled="!!auto.picking"
+            @click="auto.confirmChoice(c.path)"
+          >
+            <span class="scav-item-name">{{ c.name }}</span>
+            <span class="scav-item-path">{{ c.path }}</span>
+            <span v-if="auto.picking === c.path" class="scav-spinner" />
+          </button>
+        </div>
+        <div class="scav-actions">
+          <button class="scav-btn reject" :disabled="!!auto.picking" @click="auto.cancelPicking()">取消</button>
+        </div>
+      </div>
+
+      <!-- 结果阶段：成功 / 失败 -->
+      <div v-else-if="auto.stage === 'done' && auto.result" class="scav-body">
+        <div class="scav-title">{{ auto.result.ok ? "✅ 吞噬完成" : "❌ 吞噬未完成" }}</div>
+        <div class="scav-text">{{ auto.result.text }}</div>
+        <div class="scav-actions">
+          <button class="scav-btn allow" @click="auto.dismiss()">知道了</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.scav-bubble-host {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2100;
+  width: min(460px, calc(100vw - 32px));
+}
+.scav-card {
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  padding: 16px 18px;
+  animation: scav-in 0.25s ease;
+}
+.scav-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scav-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.scav-text {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-sub);
+  word-break: break-word;
+}
+.scav-kw {
+  color: var(--accent-color, #4f8cff);
+}
+.scav-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+.scav-btn {
+  padding: 7px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-base);
+  color: var(--text-main);
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.scav-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.scav-btn.allow {
+  background: var(--accent-color, #4f8cff);
+  color: #fff;
+  border-color: transparent;
+}
+.scav-btn.reject {
+  background: transparent;
+}
+.scav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.scav-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-base);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+}
+.scav-item:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.scav-item:hover:not(:disabled) {
+  border-color: var(--accent-color, #4f8cff);
+}
+.scav-item-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.scav-item-path {
+  font-size: 11px;
+  color: var(--text-sub);
+  word-break: break-all;
+}
+.scav-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: scav-spin 0.7s linear infinite;
+}
+@keyframes scav-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes scav-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+</style>

@@ -59,6 +59,12 @@ vi.mock("../src/api/events", () => ({
   },
 }));
 
+// taskStore 的 bindBackendEvents 用 @tauri-apps/api/event 的 listen 注册 orchestrator://* 事件；
+// jsdom 无 Tauri 后端，真实 listen 会 reject（未处理拒绝噪音）。mock 成静默成功。
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
 /** 触发某 buildId 的一条后端日志（模拟 build://log 到达） */
 function emitLog(buildId: string, line: string) {
   const handler = mocks.logHandlers[0];
@@ -202,5 +208,58 @@ describe("Tab 隔离 · agentStore 主脑互斥锁（过渡方案）", () => {
     await task.startOrchestrator("做个计算器", "D:/proj");
     // 被拒绝：未调用后端 orchestratorStart
     expect(mocks.orchestratorStart).not.toHaveBeenCalled();
+  });
+});
+
+describe("V6.3 · 主脑超时看门狗（Pain2 兜底：输入框绝不锁死）", () => {
+  it("主脑启动后事件静默超过 3 分钟 → 强制失败 + 释放互斥锁 + 复位 loading", async () => {
+    vi.useFakeTimers();
+    const task = useTaskStore();
+    const agent = useAgentStore();
+    task.createTask("任务 A");
+    const idA = task.activeTaskId;
+
+    // 正常路径：拿到锁，orchestratorStart 成功 → 看门狗启动
+    const startPromise = task.startOrchestrator("写个 Hello World", "D:/proj");
+    await vi.runAllTicks(); // 让 orchestratorStart 的 resolved promise 微任务落地
+    await startPromise;
+
+    expect(mocks.orchestratorStart).toHaveBeenCalledWith(idA, "写个 Hello World", "D:/proj");
+    expect(task.tasks[idA].status).toBe("thinking");
+
+    // 模拟模型接口挂起：3 分钟内无任何事件 → 看门狗应熔断
+    vi.advanceTimersByTime(3 * 60 * 1000 + 20 * 1000);
+    expect(task.tasks[idA].status).toBe("error");
+    expect(agent.mainTabId).toBeNull(); // 互斥锁已释放，其他 Tab 可接管
+    expect(task.watchdogTimer).toBeNull(); // 看门狗已停止
+
+    vi.useRealTimers();
+  });
+
+  it("事件持续到达（kickWatchdog）则看门狗不误伤", async () => {
+    vi.useFakeTimers();
+    const task = useTaskStore();
+    const agent = useAgentStore();
+    task.createTask("任务 A");
+    const idA = task.activeTaskId;
+
+    const startPromise = task.startOrchestrator("写个 Hello World", "D:/proj");
+    await vi.runAllTicks();
+    await startPromise;
+
+    // 每隔 1 分钟来一个事件（模拟慢但活着的模型流），推进 4 分钟
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(60 * 1000);
+      task.kickWatchdog();
+    }
+    // 未触发熔断：状态仍是 thinking，锁仍被持有
+    expect(task.tasks[idA].status).toBe("thinking");
+    expect(agent.mainTabId).toBe(idA);
+    expect(task.watchdogTimer).not.toBeNull();
+
+    // 收尾：done 事件停掉看门狗
+    task.stopWatchdog();
+    expect(task.watchdogTimer).toBeNull();
+    vi.useRealTimers();
   });
 });

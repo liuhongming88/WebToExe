@@ -18,6 +18,10 @@
     </div>
     <!-- 新建任务按钮 -->
     <button class="new-tab-btn" @click="handleNewTask"> + </button>
+    <!-- V6.3 上下文污染防御：显眼的「清空会话」按钮（清掉中间网页历史对话 + 复位当前任务态） -->
+    <button class="clear-chat-btn" title="清空当前会话（重置中间网页对话，避免历史代码污染新需求）" @click="handleClearConversation">
+      🧹 清空会话
+    </button>
   </div>
 </template>
 
@@ -25,10 +29,13 @@
 import { watch } from 'vue';
 import { useTaskStore } from '../stores/taskStore';
 import { useBuildStore } from '../stores/build';
+import { useAgentStore } from '../stores/agent';
+import { api } from '../api/invoke';
 import type { TaskContext } from '../stores/taskStore';
 
 const taskStore = useTaskStore();
 const buildStore = useBuildStore();
+const agentStore = useAgentStore();
 
 // 关键同步：taskStore.activeTaskId 一变化，buildStore.activeTabId 必须跟随。
 // 否则切换 Tab 后 build 的 getters/start() 仍指向旧 Tab 的构建状态 → 日志串线（污染）。
@@ -44,6 +51,34 @@ watch(
 const handleNewTask = () => {
   const name = prompt('请输入任务名称 (例如: 贪吃蛇大屏):');
   if (name) taskStore.createTask(name);
+};
+
+// V6.3 上下文污染防御：显眼清空会话按钮。
+// 清掉中间网页的历史对话（贪吃蛇等旧记忆）+ 复位当前任务状态，让下一条需求从零开始。
+const handleClearConversation = () => {
+  const task = taskStore.activeTask;
+  if (!task) return;
+  const running =
+    task.status === 'thinking' || task.status === 'coding' || task.status === 'compiling';
+  if (running) {
+    // 正在跑主脑：先请求后端取消（best-effort）+ 释放互斥锁 + 停看门狗，再原地复位
+    void api.orchestratorCancel(task.id).catch(() => {});
+    agentStore.releaseMain(task.id);
+    taskStore.stopWatchdog();
+  }
+  // 让中间网页开新对话（桥接未就绪时静默降级，不阻断）
+  void agentStore.ensureFreshChat().catch(() => {});
+  // 复位当前任务态：清空日志/代码/状态，输入框解锁
+  task.logs = [];
+  task.currentCode = '';
+  task.status = 'idle';
+  task.outputPath = undefined;
+  task.fileUpdatedAt = undefined;
+  task.fileUpdatedPath = undefined;
+  // 同步清掉预览区的旧代码，避免残留"贪吃蛇"误导新任务
+  void import('../stores/preview').then(({ usePreviewStore }) => {
+    usePreviewStore().set('', '');
+  });
 };
 
 // Step 3 内存回收：关闭 Tab = 清 taskStore 数据 + 释放主脑互斥锁（运行中则先取消）
@@ -125,4 +160,19 @@ const handleCloseTask = (task: TaskContext) => {
   padding: 0 10px;
 }
 .new-tab-btn:hover { color: #fff; }
+.clear-chat-btn {
+  margin-left: 8px;
+  background: transparent;
+  border: 1px solid #7f5a1e;
+  color: #e8b64c;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.clear-chat-btn:hover {
+  background: #7f5a1e;
+  color: #fff;
+}
 </style>
