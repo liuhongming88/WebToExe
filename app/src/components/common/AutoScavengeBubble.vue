@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 主脑自主吞噬全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后，
+// 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后，
 // 在全局浮层里完成「确认 → 候选 → 结果」三段式交互。
 // 原生 Webview 图层永远盖住同矩形 HTML，故显示期间驱动 webchat.setToastOverlay 临时隐藏网页。
 import { watch, onBeforeUnmount } from "vue";
@@ -36,7 +36,7 @@ onBeforeUnmount(() => {
     <div class="scav-card">
       <!-- 确认阶段：等用户允许 -->
       <div v-if="auto.stage === 'confirm'" class="scav-body">
-        <div class="scav-title">🤖 主脑请求吞噬</div>
+        <div class="scav-title">🤖 万物皆可插件 · 主脑请求封装</div>
         <div class="scav-text">
           检测到主脑想要接入新软件：<b class="scav-kw">「{{ auto.pendingKeyword }}」</b>，是否允许平台搜索本机并封装为插件？
         </div>
@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
           <button class="scav-btn reject" :disabled="auto.loading" @click="auto.rejectConfirm()">拒绝</button>
           <button class="scav-btn allow" :disabled="auto.loading" @click="auto.allowConfirm()">
             <span v-if="auto.loading" class="scav-spinner" />
-            {{ auto.loading ? "吞噬中…" : "允许吞噬" }}
+            {{ auto.loading ? "封装中…" : "允许，装进插件库" }}
           </button>
         </div>
       </div>
@@ -52,7 +52,7 @@ onBeforeUnmount(() => {
       <!-- 候选阶段：多个命中让用户选 -->
       <div v-else-if="auto.stage === 'picking'" class="scav-body">
         <div class="scav-title">🤖 主脑发现多个候选（{{ auto.candidates.length }} 个）</div>
-        <div class="scav-text">关键字「{{ auto.pendingKeyword }}」命中多个可执行文件，请确认要吞噬哪一个：</div>
+        <div class="scav-text">关键字「{{ auto.pendingKeyword }}」命中多个可执行文件，请确认要封装哪一个：</div>
         <div class="scav-list">
           <button
             v-for="c in auto.candidates"
@@ -73,7 +73,7 @@ onBeforeUnmount(() => {
 
       <!-- 结果阶段：成功 / 失败 -->
       <div v-else-if="auto.stage === 'done' && auto.result" class="scav-body">
-        <div class="scav-title">{{ auto.result.ok ? "✅ 吞噬完成" : "❌ 吞噬未完成" }}</div>
+        <div class="scav-title">{{ auto.result.ok ? "✅ 已装进插件库" : "❌ 封装未完成" }}</div>
         <div class="scav-text">{{ auto.result.text }}</div>
         <div class="scav-actions">
           <button class="scav-btn allow" @click="auto.dismiss()">知道了</button>

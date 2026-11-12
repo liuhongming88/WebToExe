@@ -541,7 +541,7 @@ onUnmounted(() => {
       :title="
         layout.consoleOpen
           ? '收起指令控制台（5 秒无输入或点外面会自动收回）'
-          : '打开指令控制台：在这儿给主脑下指令（需求 / 语音 / 吞噬 / 编译）'
+          : '打开指令控制台：在这儿给主脑下指令（需求 / 语音 / 装软件 / 编译）'
       "
       @click="layout.toggleConsole()"
     >

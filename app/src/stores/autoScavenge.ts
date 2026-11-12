@@ -117,7 +117,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
           this.stage = "done";
           this.result = {
             ok: true,
-            text: `✓ 主脑已吞噬「${r.info.name}」（${r.info.id} · ${r.info.type}）· 方法 ${r.info.methods.join("/")}`,
+            text: `✓ 「${r.info.name}」已装进插件库（${r.info.id} · ${r.info.type}）· 方法 ${r.info.methods.join("/")}`,
           };
           void usePluginStore().fetchPlugins();
         } else {
@@ -129,7 +129,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
         }
       } catch (e) {
         this.stage = "done";
-        this.result = { ok: false, text: `自动吞噬失败：${errMsg(e)}` };
+        this.result = { ok: false, text: `封装失败：${errMsg(e)}` };
       } finally {
         this.loading = false;
       }
@@ -143,7 +143,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
         this.stage = "done";
         this.result = {
           ok: true,
-          text: `✓ 主脑已吞噬「${info.name}」（${info.id} · ${info.type}）· 方法 ${info.methods.join("/")}`,
+          text: `✓ 「${info.name}」已装进插件库（${info.id} · ${info.type}）· 方法 ${info.methods.join("/")}`,
         };
         void usePluginStore().fetchPlugins();
       } catch (e) {
@@ -157,7 +157,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
     /** 候选弹窗取消 */
     cancelPicking() {
       this.stage = "done";
-      this.result = { ok: false, text: "已取消吞噬" };
+      this.result = { ok: false, text: "已取消封装" };
       this.candidates = [];
     },
 

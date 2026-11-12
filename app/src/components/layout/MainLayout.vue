@@ -178,13 +178,13 @@ function toggleRightCollapse() {
   }
 }
 
-/** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 吞噬 / 语音 / 编译」四类意图 */
+/** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 装软件 / 语音 / 编译」四类意图 */
 const brainInput = ref("");
-/** 🤖 吞噬模式：点一下进入，回车即把输入当作软件名去搜索+封装 */
+/** 🤖 装软件模式（万物皆可插件）：点一下进入，回车即把输入当作软件名去搜索+封装 */
 const scavengeMode = ref(false);
 /** 输入框右侧的路由提示：让用户知道这行字会去哪 */
 const consoleHint = computed(() => {
-  if (scavengeMode.value) return "吞噬 · 回车执行";
+  if (scavengeMode.value) return "装软件 · 回车执行";
   if (dev.enabled) return "开发者 · API 直连";
   if (webchat.mounted) return "RPA · 直发网页 AI";
   return "本机主脑 · API";
@@ -202,7 +202,7 @@ const routeIcon = computed(() => {
 /** 路由徽标的悬停引导：说清「这行字会怎么走」，而不只是一个标签 */
 const routeTip = computed(() => {
   if (scavengeMode.value) {
-    return "吞噬模式：输入内容会当作软件名，回车即搜索本机 EXE 并封装成插件（Esc 或再点 🤖 退出）";
+    return "装软件模式 · 万物皆可插件：输入内容会当作软件名，回车即搜索本机 EXE 并装进插件库（Esc 或再点 🤖 退出）";
   }
   if (dev.enabled) {
     return "开发者模式：指令走 API 直连，不经过网页桥接";
@@ -258,11 +258,11 @@ async function sendBrainCommand() {
     logs.push("SYS", `用户已确认高危指令：${hits.map((h) => h.label).join(" / ")}`, "warn");
   }
 
-  // ① 智能吞噬：🤖 模式开启，或自然语言命中「把 … 装进来」
+  // ① 万物皆可插件：🤖 模式开启，或自然语言命中「把 … 装进来」
   if (scavengeMode.value || SCAVENGE_RE.test(text)) {
     scavengeMode.value = false;
     brainInput.value = "";
-    logs.push("SYS", `🤖 智能吞噬：${text}`, "info");
+    logs.push("SYS", `🤖 万物皆可插件 · 开始封装：${text}`, "info");
     void autoScavenge.runFlow(text, "ext");
     return;
   }
@@ -777,7 +777,7 @@ onMounted(() => {
                 <button
                   class="bc-btn"
                   :class="{ on: scavengeMode }"
-                  title="智能吞噬：点一下进入吞噬模式，输入软件名回车即搜索并封装为插件（也可直接打「把 Trae 装进来」）"
+                  title="万物皆可插件：点一下进入装软件模式，输入软件名回车即搜索本机并封装为插件（也可直接打「把 Trae 装进来」）"
                   @click="toggleScavenge"
                 >
                   🤖
@@ -803,7 +803,7 @@ onMounted(() => {
                   :placeholder="scavengeMode ? '输入软件名' : '请输入指令'"
                   :title="
                     scavengeMode
-                      ? '输入软件名（如 Trae / ffmpeg），回车即搜索本机并封装为插件 · Esc 退出吞噬模式'
+                      ? '输入软件名（如 Trae / ffmpeg），回车即搜索本机并封装为插件 · Esc 退出装软件模式'
                       : '输入控制指令，如：把 Trae 装进来 / 语音输入 / 编译代码 · Enter 发送'
                   "
                   @keyup.enter="handleBrainSend"
@@ -872,7 +872,7 @@ onMounted(() => {
     <!-- 全局风险确认弹窗：高危指令 / 未签名插件执行前强警告（前端防线） -->
     <RiskGuard />
     <ToastHost />
-    <!-- 主脑自主吞噬全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
+    <!-- 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />
   </div>
 </template>
@@ -1134,7 +1134,7 @@ onMounted(() => {
   box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.16), 0 0 14px rgba(77, 141, 255, 0.14);
 }
 :global(:root[data-theme="light"]) .brain-console { background: #eef2f9; border-color: rgba(42, 109, 212, 0.28); }
-/* 吞噬模式：整条胶囊点亮，提示当前输入会被当作软件名处理 */
+/* 装软件模式：整条胶囊点亮，提示当前输入会被当作软件名处理 */
 .brain-console.scavenge { border-color: rgba(52, 199, 123, 0.7); }
 .brain-console.scavenge:focus-within { box-shadow: 0 0 0 1px rgba(52, 199, 123, 0.18), 0 0 14px rgba(52, 199, 123, 0.16); }
 .bc-prompt {
@@ -1176,7 +1176,7 @@ onMounted(() => {
   outline: none; caret-color: var(--accent);
 }
 .bc-input::placeholder { color: var(--text-muted); opacity: 0.75; }
-/* 路由徽标：方形小图标显示这行字的去向（🌐 网页 RPA / 🤖 吞噬 / 🔌 开发者 API / 🧠 本机），悬停出引导说明 */
+/* 路由徽标：方形小图标显示这行字的去向（🌐 网页 RPA / 🤖 装软件 / 🔌 开发者 API / 🧠 本机），悬停出引导说明 */
 .bc-route {
   flex-shrink: 0; width: 22px; height: 22px;
   display: inline-flex; align-items: center; justify-content: center;

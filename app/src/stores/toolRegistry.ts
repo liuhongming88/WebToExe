@@ -352,7 +352,7 @@ register(
   {
     name: "auto_install_exe",
     description:
-      "主脑自主吞噬（Auto-Scavenge）：按关键字搜索本机已安装的可执行程序（常用目录 + PATH 兜底），" +
+      "万物皆可插件（Auto-Scavenge）：按关键字搜索本机已安装的可执行程序（常用目录 + PATH 兜底），" +
       "唯一命中则直接封装为 skill 插件并刷新插件列表；多个命中返回候选（调用方注入确认器弹窗让用户选）；" +
       "零命中报错。封装成功后主脑下一轮即可通过 load_tool 加载该插件的完整手册。",
     args: {
@@ -362,22 +362,22 @@ register(
   },
   async (args, ctx) => {
     const keyword = str(args, "keyword");
-    ctx.onProgress?.(`主脑自主吞噬：正在搜索本地磁盘的「${keyword}」…`);
+    ctx.onProgress?.(`万物皆可插件：正在搜索本机的「${keyword}」…`);
     const r = await api.autoInstallExe(keyword);
     if (r.status === "installed") {
-      ctx.onProgress?.(`主脑自主吞噬：已将「${r.info.name}」封装为插件并刷新扩展中心`);
+      ctx.onProgress?.(`万物皆可插件：已将「${r.info.name}」封装为插件并刷新扩展中心`);
       return { status: "installed", info: r.info };
     }
     // 多候选：UI 层注入的确认器弹窗让用户选一个；无注入则返回候选交调用方处理。
-    ctx.onProgress?.(`主脑自主吞噬：发现 ${r.candidates.length} 个候选，请用户确认`);
+    ctx.onProgress?.(`万物皆可插件：发现 ${r.candidates.length} 个候选，请用户确认`);
     if (ctx.chooseAutoInstallTarget) {
       const chosen = await ctx.chooseAutoInstallTarget(r.keyword, r.candidates);
       if (!chosen) {
-        ctx.onProgress?.("主脑自主吞噬：用户取消选择，未封装任何程序");
+        ctx.onProgress?.("万物皆可插件：用户取消选择，未封装任何程序");
         throw Object.assign(new Error("用户取消选择，未封装任何程序"), { code: "EXEC_FAILED" });
       }
       const info = await api.confirmAutoInstall(chosen);
-      ctx.onProgress?.(`主脑自主吞噬：已将「${info.name}」封装为插件并刷新扩展中心`);
+      ctx.onProgress?.(`万物皆可插件：已将「${info.name}」封装为插件并刷新扩展中心`);
       return { status: "installed", info };
     }
     return { status: "needs_choice", keyword: r.keyword, candidates: r.candidates };

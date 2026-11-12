@@ -306,7 +306,7 @@ async function submitExeToPlugin() {
   }
 }
 
-// ================= 主脑自主吞噬（V6.3 Auto-Scavenge） =================
+// ================= 万物皆可插件（V6.3 Auto-Scavenge） =================
 // 一句话搜索 + 封装：用户说「把 Trae 装进来」→ 提取 Trae → 本机白名单目录搜索
 // → 唯一候选直接封装成 skill 插件；多个候选弹窗确认；零命中报错。黑名单在 Rust 侧双保险。
 // 逻辑已上收至 autoScavenge 全局 store（与 Rust 主脑移交 / 网页 RPA 标记共用一套编排）。
@@ -408,10 +408,10 @@ function closeModal() {
         </div>
       </div>
 
-      <!-- 🤖 主脑自主吞噬（V6.3 最显眼入口）：一句话搜索+封装——说「把 Trae 装进来」→ 本机白名单目录搜索 → 弹窗确认 -->
+      <!-- 🤖 万物皆可插件（V6.3 最显眼入口）：一句话搜索+封装——说「把 Trae 装进来」→ 本机白名单目录搜索 → 弹窗确认 -->
       <div class="ext-exe-tool ext-auto-hero">
         <div class="ext-exe-tool-row">
-          <span class="ext-exe-tool-title">🤖 主脑自主吞噬</span>
+          <span class="ext-exe-tool-title">🤖 万物皆可插件</span>
           <span class="ext-auto-badge">一句话装软件</span>
         </div>
         <div class="ext-exe-auto-row">
@@ -423,7 +423,7 @@ function closeModal() {
           />
           <button class="ext-exe-tool-btn" :disabled="autoLoading" @click="submitAutoInstall">
             <span v-if="autoLoading" class="ext-spinner" />
-            {{ autoLoading ? "吞噬中…" : "一键吞噬" }}
+            {{ autoLoading ? "封装中…" : "一键封装" }}
           </button>
         </div>
         <div class="ext-exe-hint">
@@ -561,7 +561,7 @@ function closeModal() {
         </div>
       </div>
 
-      <!-- 主脑自主吞噬候选弹窗已上收至全局 AutoScavengeBubble（常驻应用根），
+      <!-- 万物皆可插件候选弹窗已上收至全局 AutoScavengeBubble（常驻应用根），
            扩展中心关闭时也能接住 Rust 主脑移交 / 网页 RPA 标记的候选确认。 -->
       <!-- 今日免费额度完整看板（点 Hero 里的进度条打开） -->
       <UsagePanel v-model:open="usageOpen" />
