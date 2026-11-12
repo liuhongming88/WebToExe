@@ -4,6 +4,8 @@ version = "6.3.0"
 description = "WebToExe - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExe"]
 edition = "2021"
+# 多 binary 并存（src/main.rs + src/bin/wte_sign.rs）时，明确默认运行目标
+default-run = "web-to-exe"
 
 [lib]
 name = "web_to_exe_lib"
