@@ -604,10 +604,24 @@ pub struct Artifact {
     pub mode: Option<String>,
 }
 
-/// 路径是否纯 ASCII（字母/数字/下划线/连字符/分隔符等）。中文等非 ASCII 一律视为需隔离，
-/// 用于产物扫描的「纯英文路径」约束——杜绝编码问题导致漏扫/误扫。
+/// 路径是否纯 ASCII（字母/数字/下划线/连字符/分隔符等）。
+/// 仅用于 `list_artifacts` 的 **root 基目录** 隔离（项目根须纯英文 proj_xxx，
+/// 防编码问题漏扫/误扫）；产物 **文件名** 过滤已放宽为 [`file_name_sane`]（允许中文，
+/// 因 product_name 优先读 meta.title 产出中文名）。
 fn path_is_ascii(p: &std::path::Path) -> bool {
     p.to_string_lossy().chars().all(|c| c.is_ascii())
+}
+
+/// 产物文件名是否可用于扫描/展示：允许中文等任意非控制字符，
+/// 仅排除控制字符（含 NUL）与路径分隔（防穿越/编码问题）。
+/// 产物名现可为中文（product_name 优先读 meta.title），不再强制纯 ASCII——
+/// 否则中文命名的产物会被漏扫，列表里看不到「植物大战僵尸」这类产物。
+fn file_name_sane(p: &std::path::Path) -> bool {
+    let name = p.file_name().and_then(|x| x.to_str()).unwrap_or("");
+    !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name.chars().all(|c| c != '\0' && !c.is_control())
 }
 
 /// 扫描单个目录下的 exe/dll/apk 产物，追加到 out（最终由调用方按修改时间倒序排序）。
@@ -621,8 +635,8 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
         if !p.is_file() {
             continue;
         }
-        // 纯英文路径隔离：产物文件名含非 ASCII（中文）即跳过，防编码问题漏扫/误扫
-        if !path_is_ascii(&p) {
+        // 文件名清洗：允许中文（产物名可读 meta.title），仅排除控制字符/路径分隔
+        if !file_name_sane(&p) {
             continue;
         }
         let ext = p
@@ -1003,6 +1017,23 @@ mod tests {
         let mut empty = Vec::new();
         scan_artifact_dir(&base.join("nope"), &mut empty);
         assert!(empty.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 中文命名的产物必须能扫到（product_name 读 meta.title 产出中文名，
+    /// 若仍强制纯 ASCII 会漏扫——用户看不到「植物大战僵尸.exe」这类产物）。
+    #[test]
+    fn scan_artifact_dir_accepts_chinese_filename() {
+        let base = std::env::temp_dir().join(format!("wte_scan_cn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("植物大战僵尸.exe"), b"FAKE").unwrap();
+        std::fs::write(dir.join("贪吃蛇.html"), b"FAKE").unwrap(); // 非产物扩展名仍应跳过
+        let mut out = Vec::new();
+        scan_artifact_dir(&dir, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "植物大战僵尸.exe");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
