@@ -200,9 +200,7 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
     };
 
     // 2) SHA256 校验（防篡改 / 防错误资产）
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let digest = hex::encode(hasher.finalize());
+    let digest = sha256_hex(&bytes);
     if digest != entry.sha256 {
         return json_error(
             400,
@@ -229,5 +227,45 @@ pub async fn market_download(Path(id): Path<String>) -> Response {
         }))
         .into_response(),
         Err(e) => json_error(500, format!("市场插件安装失败：{e}"), "install_failed"),
+    }
+}
+
+/// 计算字节的 SHA256 hex（防篡改校验；独立纯函数便于单测）。
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SHA256 校验：内容一致 → 匹配；内容被篡改 → 不匹配（CDN 劫持投毒防线）。
+    #[test]
+    fn sha256_verify_rejects_tampered() {
+        let bytes = b"provider-dsh-free.zip-content";
+        let good = sha256_hex(bytes);
+        assert_eq!(good, sha256_hex(bytes), "同一内容应稳定");
+
+        // 篡改一个字节 → 哈希必然不同
+        let mut tampered = bytes.to_vec();
+        tampered[0] ^= 0x01;
+        assert_ne!(good, sha256_hex(&tampered), "篡改后哈希应不同");
+
+        // 篡改中间字节
+        let mut t2 = bytes.to_vec();
+        let mid = t2.len() / 2;
+        t2[mid] = b'X';
+        assert_ne!(good, sha256_hex(&t2), "中间篡改哈希应不同");
+    }
+
+    /// 已知向量：sha256("abc") 权威值，验证算法实现正确。
+    #[test]
+    fn sha256_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

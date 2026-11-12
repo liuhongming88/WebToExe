@@ -12,14 +12,17 @@
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
 use super::catalog;
+use super::circuit::CircuitBreaker;
 use super::market;
+use super::quota::{estimate_tokens, QuotaDecision, QuotaState};
 use super::upstream;
 
 /// 网关共享状态（克隆到每个请求）。
@@ -28,6 +31,12 @@ pub struct GatewayState {
     pub port: u16,
     /// 硅基流动 API Key（POC 从环境变量 SILICONFLOW_API_KEY 读；免 Key 通道不需要）
     pub siliconflow_key: Option<String>,
+    /// 动态鉴权 token（网关启动自签发；请求须带 `Authorization: Bearer <token>`）。
+    pub token: String,
+    /// 每日配额熔断（单设备限额：请求次数 / Token 估算，跨天重置）。
+    pub quota: Arc<Mutex<QuotaState>>,
+    /// 渠道级熔断 + 健康缓存（auto/fast 候选跳过冷宫、命中冷宫快速失败、健康优先）。
+    pub circuit: Arc<CircuitBreaker>,
 }
 
 /// 组装路由器（供 start_server 监听）。
@@ -37,9 +46,30 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/usage", get(usage))
         .route("/api/market/plugins", get(market::market_plugins))
         .route("/api/market/download/:id", get(market::market_download))
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(
+            // CORS 收窄（V6.3 安全加固）：只允许官方客户端 origin，拒绝任意跨域。
+            // 打包版 WebView 是 tauri://localhost / https://tauri.localhost，dev 是 http://localhost:1420。
+            tower_http::cors::CorsLayer::new()
+                .allow_origin([
+                    "tauri://localhost".parse().unwrap(),
+                    "https://tauri.localhost".parse().unwrap(),
+                    "http://localhost:1420".parse().unwrap(),
+                    "http://127.0.0.1:1420".parse().unwrap(),
+                ])
+                .allow_methods([
+                    axum::http::Method::GET,
+                    axum::http::Method::POST,
+                    axum::http::Method::OPTIONS,
+                ])
+                .allow_headers([
+                    header::CONTENT_TYPE,
+                    header::AUTHORIZATION,
+                    header::ACCEPT,
+                ]),
+        )
         .with_state(state)
 }
 
@@ -52,7 +82,56 @@ async fn health(State(state): State<GatewayState>) -> impl IntoResponse {
         "host": "127.0.0.1",
         "port": state.port,
         "version": "6.2.0-rust",
+        "auth": "dynamic-token",
     }))
+}
+
+/// GET /v1/usage —— 当日配额用量（前端 Token 看板）。
+/// 返回 { date, requests, tokens, requestLimit, tokenLimit, remaining }。
+async fn usage(State(state): State<GatewayState>) -> impl IntoResponse {
+    let (requests, tokens, req_limit, tok_limit) = {
+        let q = state.quota.lock().unwrap();
+        q.usage()
+    };
+    Json(json!({
+        "date": state.quota.lock().unwrap().date,
+        "requests": requests,
+        "tokens": tokens,
+        "requestLimit": req_limit,
+        "tokenLimit": tok_limit,
+        "requestsRemaining": req_limit.saturating_sub(requests),
+        "tokensRemaining": tok_limit.saturating_sub(tokens),
+    }))
+}
+
+/// 校验动态 token（Authorization: Bearer <token>）。401 统一提示。
+fn check_auth(headers: &HeaderMap, expect: &str) -> bool {
+    let Some(v) = headers.get(header::AUTHORIZATION) else {
+        return false;
+    };
+    let Ok(s) = v.to_str() else {
+        return false;
+    };
+    let bearer = s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer "));
+    bearer == Some(expect)
+}
+
+/// 配额检查：超限返回 429 错误响应，放行返回 None。
+fn check_quota(quota: &Mutex<QuotaState>) -> Option<Response> {
+    let mut q = quota.lock().unwrap();
+    match q.check() {
+        QuotaDecision::Allow { .. } => None,
+        QuotaDecision::ExceededRequests { limit } => Some(json_error(
+            429,
+            format!("今日免费额度已用完（单设备每日 {limit} 次请求）。请绑定自己的 API Key 继续使用。"),
+            "quota_exceeded",
+        )),
+        QuotaDecision::ExceededTokens { limit } => Some(json_error(
+            429,
+            format!("今日免费 Token 已用完（单设备每日约 {limit} Token）。请绑定自己的 API Key 继续使用。"),
+            "quota_exceeded",
+        )),
+    }
 }
 
 /// GET /v1/models —— 返回免 Key 池目录 + auto/fast 伪模型（对齐运行中网关 28 款）。
@@ -71,7 +150,7 @@ async fn models() -> impl IntoResponse {
             "inputModalities": ["text", "image"],
         }),
     ];
-    for m in catalog::POOL_MODELS {
+    for m in catalog::pool() {
         let modalities = if m.vision { json!(["text", "image"]) } else { json!(["text"]) };
         data.push(json!({
             "id": m.id, "object": "model", "created": 0, "owned_by": "free-pool",
@@ -85,8 +164,22 @@ async fn models() -> impl IntoResponse {
 /// POST /v1/chat/completions
 async fn chat_completions(
     State(state): State<GatewayState>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    // —— 动态 Token 鉴权（安全加固）：不匹配 → 401 ——
+    if !check_auth(&headers, &state.token) {
+        return json_error(401, "未授权：缺少或错误的动态 Token。请从客户端获取 token。", "unauthorized");
+    }
+    // —— 每日配额熔断（防脚本爆破）：超限 → 429 ——
+    if let Some(err) = check_quota(&state.quota) {
+        return err;
+    }
+    // 记账：请求次数 +1（请求进入即计，与后续校验/上游成败无关——
+    // 防爆破必须按「进入网关」计，否则空消息等无效请求可无限刷）。
+    state.quota.lock().unwrap().record_request();
+    let quota = state.quota.clone();
+
     // messages 非空校验（契约 bad_messages）
     let messages_ok = body
         .get("messages")
@@ -101,14 +194,14 @@ async fn chat_completions(
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("auto");
     let model = model.trim();
 
-    // 解析目标模型 → 上游调用
+    // 解析目标模型 → 上游调用（熔断：冷宫渠道快速失败 / 候选链跳过）
     let call: Result<Body, upstream::ChatFailure> = if model == "auto" {
-        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), false).await
+        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), false, &state.circuit).await
     } else if model == "fast" {
-        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), true).await
+        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), true, &state.circuit).await
     } else {
         match catalog::find_pool_model(model) {
-            Some(entry) => upstream::stream_model(entry, body.clone(), state.siliconflow_key.clone()).await,
+            Some(entry) => upstream::stream_model(entry, body.clone(), state.siliconflow_key.clone(), &state.circuit).await,
             None => {
                 return json_error(
                     400,
@@ -121,20 +214,45 @@ async fn chat_completions(
         }
     };
 
+    // 记账：token 按响应量估算在下面累加（请求次数已提前计）
     match call {
         Ok(stream_body) => {
             if is_stream {
-                sse_response(stream_body)
+                // 流式透传：wrap body 按字节估算 token，响应结束后累加
+                let counting = counting_body(stream_body, quota.clone());
+                sse_response(counting)
             } else {
                 // 非流式：收集 SSE 字节，解析拼接 content/reasoning，返回 chat.completion JSON
                 match collect_and_aggregate(stream_body).await {
-                    Ok(agg) => Json(agg).into_response(),
+                    Ok(agg) => {
+                        // 估算 token：content + reasoning 字节 /4
+                        let est = agg["choices"][0]["message"]["content"]
+                            .as_str()
+                            .map(|s| estimate_tokens(s.len()))
+                            .unwrap_or(0);
+                        quota.lock().unwrap().add_tokens(est);
+                        Json(agg).into_response()
+                    }
                     Err(e) => json_error(502, e, "upstream_failed"),
                 }
             }
         }
         Err(f) => json_error(502, f.message, "upstream_failed"),
     }
+}
+
+/// 流式 body 计数包装：逐块累加响应字节 → 估算 token → 计入配额。
+fn counting_body(body: Body, quota: Arc<Mutex<QuotaState>>) -> Body {
+    use futures_util::StreamExt;
+    let stream = body.into_data_stream().inspect(move |chunk| {
+        if let Ok(bytes) = chunk {
+            let est = estimate_tokens(bytes.len());
+            if est > 0 {
+                quota.lock().unwrap().add_tokens(est);
+            }
+        }
+    });
+    Body::from_stream(stream)
 }
 
 /// SSE 响应（Content-Type text/event-stream，透传上游字节流）。

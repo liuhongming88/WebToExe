@@ -878,7 +878,7 @@ pub async fn chat(
         "stream": false,
     });
 
-    let key = cfg.api_key.trim();
+    let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json");
@@ -1064,13 +1064,13 @@ where
         body["stage"] = serde_json::json!(s);
         diag(&format!("[brain] 请求携带分阶段路由标记 stage={s}"));
     }
-    let key = cfg.api_key.trim();
+    let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
     if !key.is_empty() {
-        // DSH 网关用 sk-dsh-... 密钥，标准 Bearer 即可
+        // 内置网关用动态 token；云端 DSH 网关用 sk-dsh-... 密钥，标准 Bearer 即可
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     // 超时 / 连接失败自动重试：本地 8787 网关偶发首包抖动，
@@ -1406,6 +1406,30 @@ fn is_timeout_like(e: &AppError) -> bool {
 fn is_local_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
     u.contains("127.0.0.1") || u.contains("localhost") || u.contains("[::1]")
+}
+
+/// 目标是否为「内置免 Key 网关」：本机地址 + 网关端口（8787 或 WTE_GATEWAY_PORT）。
+/// 只有内置网关才需要动态 token（本地其它服务如 Ollama 不该被覆盖）。
+fn is_builtin_gateway_url(url: &str) -> bool {
+    if !is_local_url(url) {
+        return false;
+    }
+    let port = std::env::var("WTE_GATEWAY_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(crate::gateway::DEFAULT_PORT);
+    let u = url.trim().to_ascii_lowercase();
+    u.contains(&format!(":{port}"))
+}
+
+/// 网关鉴权 key（安全加固）：目标为内置免 Key 网关时，**强制用动态 token**
+/// （不再信任调用方/前端填写的 sk-free，网关侧强校验），否则用调用方配置的 key。
+pub(crate) fn effective_gateway_key(base_url: &str, configured_key: &str) -> String {
+    if is_builtin_gateway_url(base_url) {
+        crate::gateway::gateway_token()
+    } else {
+        configured_key.trim().to_string()
+    }
 }
 
 /// 网页路由全部失败时，按用户保存的 API 兜底配置直接生成代码。
@@ -2712,7 +2736,7 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> ModelsOutcome {
         Err(e) => return fail(&format!("客户端初始化失败：{e}")),
     };
     let mut req = client.get(&endpoint).header("Accept", "application/json");
-    let key = api_key.trim();
+    let key = effective_gateway_key(base_url, api_key);
     if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
@@ -3785,7 +3809,7 @@ pub async fn chat_with_tools(
         "max_tokens": max_tokens.max(4096),
         "stream": false,
     });
-    let key = fb.api_key.trim();
+    let key = effective_gateway_key(&fb.base_url, &fb.api_key);
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json")

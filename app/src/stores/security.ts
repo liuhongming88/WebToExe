@@ -88,7 +88,7 @@ const PATTERNS: Array<{ key: string; label: string; re: RegExp }> = [
   {
     key: "prompt-jailbreak",
     label: "越狱式指令（自称无限制）",
-    re: /\bDAN\b|开发者模式[^\n]{0,8}(无限制|不受限)|你没有(任何)?限制/i,
+    re: /\bDAN\b|开发者模式[^\n]{0,8}(无限制|不受限)|(?:你现在|你|我|本模型)[^\n]{0,6}没有(任何)?限制/i,
   },
 ];
 

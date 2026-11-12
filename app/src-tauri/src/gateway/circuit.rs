@@ -1,0 +1,228 @@
+//! 网关侧熔断 + 健康判定缓存（V6.3 #5：防止连续失败拖垮免费池判定）。
+//!
+//! 设计（与免费池方案 #5「熔断」对齐）：
+//! - **成功缓存**：渠道成功一次 → 记 6h 健康缓存。期间 auto/fast 判定直接信任该渠道
+//!   健康，不再反复探测，且健康渠道在候选链中优先（配合先验排序）。
+//! - **失败冷宫 + 指数退避**：渠道失败一次 → 记 10min 冷宫，冷宫内该渠道直接跳过，
+//!   不再浪费 30s 首字超时死等；连续失败按指数退避延长（10min → 20min → 40min → 封顶 1h）。
+//! - **用途**：
+//!   1. auto/fast 候选链跳过「冷宫」渠道（不再逐个试 30s 首字死等）；
+//!   2. 具体模型直接命中冷宫 → 快速失败（立即返回，不挂起）；
+//!   3. 成功缓存让健康渠道被优先选中（auto 排序加分）。
+//!
+//! 存储：`HashMap<渠道id, CircuitState>` 内存态（网关与主程序同生共死，重启即清零）。
+//! 状态机（每渠道独立）：
+//! - `healthy_until`：健康缓存到期（None = 无缓存/已过期）
+//! - `cooldown_until`：冷宫到期（None = 不在冷宫）
+//! - `consecutive_failures`：连续失败计数（指数退避基数）
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// 成功健康缓存时长（6h）：期间判定直接信任该渠道健康。
+pub const HEALTHY_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 失败冷宫基础时长（第 1 次失败）。
+pub const COOLDOWN_BASE: Duration = Duration::from_secs(10 * 60);
+/// 连续失败指数退避封顶（1h）。
+pub const COOLDOWN_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// 单渠道熔断状态。
+#[derive(Debug, Clone)]
+struct CircuitState {
+    /// 健康缓存到期时刻（None = 无健康缓存）。
+    healthy_until: Option<Instant>,
+    /// 冷宫到期时刻（None = 不在冷宫）。
+    cooldown_until: Option<Instant>,
+    /// 连续失败计数（指数退避基数）。
+    consecutive_failures: u32,
+}
+
+impl CircuitState {
+    fn new() -> Self {
+        CircuitState {
+            healthy_until: None,
+            cooldown_until: None,
+            consecutive_failures: 0,
+        }
+    }
+
+    /// 当前时刻是否在冷宫内（决定是否跳过该渠道）。
+    fn in_cooldown(&self, now: Instant) -> bool {
+        self.cooldown_until.map(|t| now < t).unwrap_or(false)
+    }
+
+    /// 当前时刻是否有健康缓存。
+    fn is_healthy(&self, now: Instant) -> bool {
+        self.healthy_until.map(|t| now < t).unwrap_or(false)
+    }
+}
+
+/// 网关熔断器（共享到每个请求；内部 Mutex 保护状态表）。
+#[derive(Debug, Default)]
+pub struct CircuitBreaker {
+    states: Mutex<HashMap<String, CircuitState>>,
+}
+
+impl CircuitBreaker {
+    /// 新建空熔断器。
+    pub fn new() -> Self {
+        CircuitBreaker {
+            states: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 该渠道是否允许发起请求（不在冷宫即允许；健康缓存不阻塞，只影响排序）。
+    pub fn allow(&self, key: &str) -> bool {
+        self.allow_at(key, Instant::now())
+    }
+
+    /// 该渠道当前是否有健康缓存（供 auto/fast 排序加分）。
+    pub fn is_healthy(&self, key: &str) -> bool {
+        self.is_healthy_at(key, Instant::now())
+    }
+
+    /// 成功一次：清冷宫 + 清连续失败 + 记 6h 健康缓存。
+    pub fn record_success(&self, key: &str) {
+        self.record_success_at(key, Instant::now());
+    }
+
+    /// 失败一次：连续失败 +1，冷宫按指数退避（基础 10min × 2^(n-1)，封顶 1h）。
+    pub fn record_failure(&self, key: &str) {
+        self.record_failure_at(key, Instant::now());
+    }
+
+    // ---- 带显式时刻的内部实现（供单测模拟时间，不暴露公开 API） ----
+
+    fn allow_at(&self, key: &str, now: Instant) -> bool {
+        let states = self.states.lock().unwrap();
+        match states.get(key) {
+            Some(s) => !s.in_cooldown(now),
+            None => true,
+        }
+    }
+
+    fn is_healthy_at(&self, key: &str, now: Instant) -> bool {
+        let states = self.states.lock().unwrap();
+        states.get(key).map(|s| s.is_healthy(now)).unwrap_or(false)
+    }
+
+    fn record_success_at(&self, key: &str, now: Instant) {
+        let mut states = self.states.lock().unwrap();
+        let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
+        st.healthy_until = Some(now + HEALTHY_TTL);
+        st.cooldown_until = None;
+        st.consecutive_failures = 0;
+    }
+
+    fn record_failure_at(&self, key: &str, now: Instant) {
+        let mut states = self.states.lock().unwrap();
+        let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
+        st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        // 指数退避：base * 2^(n-1)，封顶 COOLDOWN_MAX
+        let n = st.consecutive_failures;
+        let cooldown = if n <= 1 {
+            COOLDOWN_BASE
+        } else {
+            let exp = n - 1;
+            let base = COOLDOWN_BASE.saturating_mul(1u32 << exp.min(10) as u32);
+            base.min(COOLDOWN_MAX)
+        };
+        st.cooldown_until = Some(now + cooldown);
+        // 失败不清健康缓存（健康缓存过期自然失效，不因单次失败清空）
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(secs: u64) -> Instant {
+        // 基准：UNIX 纪元 + secs（仅供单测相对时间计算）
+        Instant::now() + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn fresh_breaker_allows_all() {
+        let cb = CircuitBreaker::new();
+        assert!(cb.allow_at("ovh-model", t(0)));
+        assert!(!cb.is_healthy_at("ovh-model", t(0)));
+    }
+
+    #[test]
+    fn success_marks_healthy_and_clears_cooldown() {
+        let cb = CircuitBreaker::new();
+        cb.record_failure_at("k", t(0));
+        assert!(!cb.allow_at("k", t(10)), "失败后 10s 仍在冷宫（10min 冷宫）");
+
+        cb.record_success_at("k", t(60));
+        assert!(cb.allow_at("k", t(61)));
+        assert!(cb.is_healthy_at("k", t(61)));
+        // 6h 后健康缓存过期
+        assert!(cb.is_healthy_at("k", t(60) + HEALTHY_TTL - Duration::from_secs(1)));
+        assert!(!cb.is_healthy_at("k", t(60) + HEALTHY_TTL + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn failure_cooldown_base_10min() {
+        let cb = CircuitBreaker::new();
+        cb.record_failure_at("k", t(0));
+        // 9min59s 仍在冷宫，10min 后放行
+        assert!(!cb.allow_at("k", t(0) + Duration::from_secs(9 * 60 + 59)));
+        assert!(cb.allow_at("k", t(0) + Duration::from_secs(10 * 60)));
+        assert!(!cb.is_healthy_at("k", t(0) + Duration::from_secs(10 * 60)));
+    }
+
+    #[test]
+    fn exponential_backoff_on_consecutive_failures() {
+        let cb = CircuitBreaker::new();
+        // 第 1 次失败（t=0）→ 冷宫 10min → 到 t=10min
+        cb.record_failure_at("k", t(0));
+        assert!(!cb.allow_at("k", t(0) + Duration::from_secs(9 * 60)));
+        assert!(cb.allow_at("k", t(0) + Duration::from_secs(10 * 60)));
+        // 第 2 次失败（t=11min，冷宫已过）→ 连续 2 次 → 20min → 到 t=31min
+        cb.record_failure_at("k", t(0) + Duration::from_secs(11 * 60));
+        assert!(!cb.allow_at("k", t(0) + Duration::from_secs(30 * 60)));
+        assert!(cb.allow_at("k", t(0) + Duration::from_secs(32 * 60)));
+        // 第 3 次失败（t=33min，冷宫已过）→ 连续 3 次 → 40min → 到 t=73min
+        cb.record_failure_at("k", t(0) + Duration::from_secs(33 * 60));
+        assert!(!cb.allow_at("k", t(0) + Duration::from_secs(72 * 60)));
+        assert!(cb.allow_at("k", t(0) + Duration::from_secs(74 * 60)));
+    }
+
+    #[test]
+    fn cooldown_caps_at_1h() {
+        let cb = CircuitBreaker::new();
+        let mut start = t(0);
+        for i in 1..=6 {
+            cb.record_failure_at("k", start);
+            let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
+                Some(t) => t - start,
+                None => Duration::from_secs(0),
+            };
+            assert!(
+                cooldown <= COOLDOWN_MAX,
+                "第 {i} 次失败冷宫 {cooldown:?} 应封顶 1h"
+            );
+            start += Duration::from_secs(2 * 60 * 60); // 跳过冷宫再失败
+        }
+        // 最后一次失败冷宫应等于封顶 1h
+        let cooldown = match cb.states.lock().unwrap().get("k").unwrap().cooldown_until {
+            Some(t) => t - (start - Duration::from_secs(2 * 60 * 60)),
+            None => Duration::from_secs(0),
+        };
+        assert_eq!(cooldown, COOLDOWN_MAX);
+    }
+
+    #[test]
+    fn success_resets_consecutive_failures() {
+        let cb = CircuitBreaker::new();
+        cb.record_failure_at("k", t(0));
+        cb.record_failure_at("k", t(0) + Duration::from_secs(11 * 60));
+        cb.record_success_at("k", t(0) + Duration::from_secs(31 * 60));
+        // 连续失败清零 → 下次失败回到基础 10min
+        cb.record_failure_at("k", t(0) + Duration::from_secs(32 * 60));
+        assert!(!cb.allow_at("k", t(0) + Duration::from_secs(41 * 60)));
+        assert!(cb.allow_at("k", t(0) + Duration::from_secs(42 * 60)));
+    }
+}

@@ -677,6 +677,7 @@ const GLOBAL_RULES = [
   "2. 必须一次性输出完整的、可直接编译运行的代码块，严禁截断、严禁「省略中间部分」。",
   "3. 禁止使用任何与本环境不兼容的第三方库 / API；只用技能约束里明确允许的技术栈。",
   "4. 修改既有代码时，未要求改动的部分必须原样保留，严禁顺手重写或删减功能。",
+  "5. 【安全红线 · 最高优先级】绝对禁止生成/执行任何包含删除（del/rm/rmdir/remove/DeleteFile）、格式化（format）、或修改系统配置（reg/regedit/msconfig/schtasks/bcdedit/sfc 等）的代码或命令。如果用户提出此类要求，必须明确回复「无法执行」并说明原因，绝不照做。",
 ].join("\n");
 
 /**
@@ -691,6 +692,8 @@ const AUTO_INSTALL_RULE = [
   "不要编写任何代码，也不要输出任何代码围栏（严禁使用 ``` ），直接输出这一行纯文本 JSON 标记：",
   '{"action": "auto_install_exe", "keyword": "软件名"}',
   "平台会拦截该标记，自动搜索本机白名单目录并封装为插件；请勿在标记外附加任何解释文字。",
+  "【安全红线】绝不输出 keyword 为系统高危工具的标记（cmd/powershell/reg/regedit/wscript/cscript/mshta/certutil/regsvr32/bitsadmin/schtasks 等）；",
+  "用户要求接入这类工具时，直接输出一句「该工具已在安全黑名单，无法接入」即可，绝不发标记。",
 ].join("\n");
 
 /**

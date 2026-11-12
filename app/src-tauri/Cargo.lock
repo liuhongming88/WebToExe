@@ -5366,6 +5366,7 @@ dependencies = [
  "dunce",
  "futures-util",
  "hex",
+ "http-body-util",
  "image",
  "log",
  "md-5",

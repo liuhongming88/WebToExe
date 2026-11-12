@@ -5,15 +5,40 @@
 //! 2. GET /v1/models         → 免 Key 池目录 >= 28 款
 //! 3. POST /v1/chat/completions（具体模型 + auto）→ SSE data: 帧
 //!
-//! 测试端口用 8797/8796（避开运行中的外挂 8787，避免端口冲突）。
+//! 端口用内核动态分配（bind :0 拿空闲端口），规避 Windows TIME_WAIT 导致的
+//! 同端口连续 rebind 失败（cargo test 重复跑同一测试文件时尤其明显）。
 
 use serde_json::json;
 use web_to_exe_lib::gateway;
 
+/// 用内核分配的空闲端口启动网关（规避 TIME_WAIT 端口冲突，测试可重复跑）。
+async fn start_test_server() -> u16 {
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("探测空闲端口失败");
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    gateway::start_server(port, port)
+        .await
+        .expect("测试网关启动失败")
+}
+
+/// 同上，但可注入每日配额限额（冒烟测试避免并行 env 串扰）。
+async fn start_test_server_with_limits(limits: Option<(u64, u64)>) -> u16 {
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("探测空闲端口失败");
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    gateway::start_server_with_limits(port, port, limits)
+        .await
+        .expect("测试网关启动失败")
+}
+
 /// 1) 健康检查 + 2) 模型目录：本地断言，不依赖外网。
 #[tokio::test(flavor = "multi_thread")]
 async fn smoke_health_and_models() {
-    let port = gateway::start_server(8797, 8797).await.expect("端口 8797 绑定失败");
+    let port = start_test_server().await;
     let client = reqwest::Client::new();
 
     // 1) /health
@@ -50,8 +75,9 @@ async fn smoke_health_and_models() {
 /// 3) 具体模型 + auto：真实调上游 SSE（外部网络，超时兜底，失败打印不硬断）。
 #[tokio::test(flavor = "multi_thread")]
 async fn smoke_chat_stream() {
-    let port = gateway::start_server(8796, 8796).await.expect("端口 8796 绑定失败");
+    let port = start_test_server().await;
     let client = reqwest::Client::new();
+    let token = gateway::gateway_token();
 
     // 具体模型 gpt-oss-120b（OVH 匿名档）
     let body = json!({
@@ -63,6 +89,7 @@ async fn smoke_chat_stream() {
         std::time::Duration::from_secs(60),
         client
             .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {token}"))
             .json(&body)
             .send(),
     )
@@ -89,6 +116,7 @@ async fn smoke_chat_stream() {
         std::time::Duration::from_secs(90),
         client
             .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {token}"))
             .json(&body2)
             .send(),
     )
@@ -108,8 +136,9 @@ async fn smoke_chat_stream() {
 /// 4) 非流式（stream=false）：brain.rs 的 chat 函数走此路径，必须返回聚合 JSON。
 #[tokio::test(flavor = "multi_thread")]
 async fn smoke_chat_nonstream() {
-    let port = gateway::start_server(8795, 8795).await.expect("端口 8795 绑定失败");
+    let port = start_test_server().await;
     let client = reqwest::Client::new();
+    let token = gateway::gateway_token();
     let body = json!({
         "model": "gpt-oss-20b",
         "messages": [{ "role": "user", "content": "say hi in 3 words" }],
@@ -119,6 +148,7 @@ async fn smoke_chat_nonstream() {
         std::time::Duration::from_secs(60),
         client
             .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {token}"))
             .json(&body)
             .send(),
     )
@@ -135,6 +165,85 @@ async fn smoke_chat_nonstream() {
     );
 }
 
+/// 6) 动态 Token 鉴权（安全加固）：无 token / 错 token → 401；正确 token 但坏消息 → 400。
+#[tokio::test(flavor = "multi_thread")]
+async fn smoke_auth_required() {
+    let port = start_test_server().await;
+    let client = reqwest::Client::new();
+    let body = json!({
+        "model": "gpt-oss-120b",
+        "messages": [{ "role": "user", "content": "hi" }],
+        "stream": false,
+    });
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+
+    // 无 Authorization → 401
+    let r = client.post(&url).json(&body).send().await.expect("请求失败");
+    assert_eq!(r.status(), 401, "无 token 应 401");
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], json!("unauthorized"), "错误码应为 unauthorized");
+
+    // 错误 token → 401
+    let r = client
+        .post(&url)
+        .header("Authorization", "Bearer wrong-token")
+        .json(&body)
+        .send()
+        .await
+        .expect("请求失败");
+    assert_eq!(r.status(), 401, "错 token 应 401");
+
+    // 正确 token + 空 messages → 400（鉴权通过，走消息校验）
+    let r = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", gateway::gateway_token()))
+        .json(&json!({ "model": "auto", "messages": [] }))
+        .send()
+        .await
+        .expect("请求失败");
+    assert_eq!(r.status(), 400, "鉴权通过后空 messages 应 400");
+    eprintln!("[smoke6] 动态 Token 鉴权 OK：401/401/400 均符合预期");
+}
+
+/// 7) 每日配额熔断：把请求限额压到 1，第 2 次 → 429 quota_exceeded。
+///    （第 1 次用空 messages 快速返回 400，不耗上游；配额检查在消息校验之前。）
+///    限额经 start_server_with_limits 注入，不污染全局 env（冒烟测试并行，避免串扰）。
+#[tokio::test(flavor = "multi_thread")]
+async fn smoke_quota_exceeded() {
+    let port = start_test_server_with_limits(Some((1, 100_000))).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let body = json!({ "model": "auto", "messages": [] });
+    let auth = format!("Bearer {}", gateway::gateway_token());
+
+    // 第 1 次：鉴权过、配额放行、空 messages → 400（不耗上游）
+    let r = client
+        .post(&url)
+        .header("Authorization", &auth)
+        .json(&body)
+        .send()
+        .await
+        .expect("请求失败");
+    assert_eq!(r.status(), 400, "第 1 次应 400（消息校验）");
+
+    // 第 2 次：配额超限 → 429
+    let r = client
+        .post(&url)
+        .header("Authorization", &auth)
+        .json(&body)
+        .send()
+        .await
+        .expect("请求失败");
+    assert_eq!(r.status(), 429, "第 2 次应 429（配额超限）");
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], json!("quota_exceeded"), "错误码应为 quota_exceeded");
+    assert!(
+        v["error"]["message"].as_str().unwrap_or("").contains("今日"),
+        "提示应含「今日」字样"
+    );
+    eprintln!("[smoke7] 每日配额熔断 OK：400 → 429 quota_exceeded");
+}
+
 /// 5) 插件市场真实轮询：refresh_market 拉真实 Gitee manifest 替换 seed，
 ///    再经 /api/market/plugins 返回真实数据（真实 desc 含「Rust 网关」，seed 不含）。
 #[tokio::test(flavor = "multi_thread")]
@@ -146,7 +255,7 @@ async fn smoke_market_poll() {
     assert!(n >= 1, "市场应至少 1 款，实际 {n}");
     eprintln!("[market] refresh_market OK：{n} 款（真实 manifest 已替换 seed）");
 
-    let port = gateway::start_server(8794, 8794).await.expect("端口 8794 绑定失败");
+    let port = start_test_server().await;
     let client = reqwest::Client::new();
     let v: serde_json::Value = client
         .get(format!("http://127.0.0.1:{port}/api/market/plugins"))

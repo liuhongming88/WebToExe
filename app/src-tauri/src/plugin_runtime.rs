@@ -381,11 +381,12 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    // provider-dsh-free：注入网关环境变量（V6.2.0 网关原生化后不再读 gateway.json，
-    // 直接写死默认基址与免 Key token；网关与主程序同生共死，软件开即在线）。
+    // provider-dsh-free：注入网关环境变量（V6.2.0 网关原生化后不再读 gateway.json；
+    // V6.3 安全加固：apiKey 用网关启动自签发的动态 token，不再写死 sk-free，
+    // 插件进程经此拿到与网关强校验一致的凭据）。
     if plugin_dir.file_name().and_then(|n| n.to_str()) == Some("provider-dsh-free") {
         cmd.env("DSH_FREE_BASE_URL", crate::commands::plugins::GATEWAY_DEFAULT_BASE);
-        cmd.env("DSH_FREE_API_KEY", crate::commands::plugins::GATEWAY_DEFAULT_TOKEN);
+        cmd.env("DSH_FREE_API_KEY", crate::gateway::gateway_token());
     }
     Ok(cmd)
 }

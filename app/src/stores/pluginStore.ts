@@ -3,6 +3,7 @@
 // 命名与既有 store 一致：错误经 errMsg 返回字符串（成功为 null），不在此弹 alert。
 import { defineStore } from "pinia";
 import { listen } from "@tauri-apps/api/event";
+import { useSecurityStore } from "./security";
 import { useWebchatStore } from "./webchat";
 import {
   api,
@@ -81,8 +82,23 @@ export const usePluginStore = defineStore("plugin", {
     },
     // 4. 调用插件方法（JSON-RPC over stdio，契约 §3.1）
     //    成功返回 CallPluginResult；抛错返回错误信息字符串；调用前 busy、结束后恢复。
+    //    前端防线②：非官方/未签名插件触发 runExe（拉起本机进程）时，即使主脑自动调用也强确认。
     async callPlugin(params: CallPluginParams): Promise<CallPluginResult | string> {
       const plugin = this.plugins.find((p) => p.id === params.pluginId);
+      if (plugin && params.method === "runExe") {
+        const security = useSecurityStore();
+        const verdict = security.pluginRisk(plugin);
+        if (verdict.level !== "ok") {
+          const go = await security.request({
+            title: `主脑即将${verdict.level === "danger" ? "运行非官方" : "运行未签名"}插件「${plugin.name}」`,
+            subtitle: "该插件会拉起本机可执行文件，拥有与你本人同等的文件与网络权限。",
+            items: verdict.reasons,
+            level: verdict.level === "danger" ? "danger" : "warn",
+            confirmText: "我确认来源可信，继续运行",
+          });
+          if (!go) return "已取消（风险未确认）";
+        }
+      }
       if (plugin) plugin.status = "busy";
       try {
         const result = await api.callPluginMethod(params);

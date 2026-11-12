@@ -834,8 +834,17 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, "plugin.json"), "utf
 const exePath = path.join(here, manifest.exePath || "bin");
 const defaultArgs = String(manifest.exeArgs || "").split(/\s+/).filter(Boolean);
 
-// 危险命令清单（exe 名或参数 token 命中即拦截；全等匹配避免误伤 deliver.txt 之类）
-const DANGEROUS = ["rm", "del", "format", "shutdown", "rd", "rmdir", "diskpart", "taskkill", "cipher"];
+// 危险命令清单（exe 名或参数 token 命中即拦截；全等匹配避免误伤 deliver.txt 之类）。
+// V6.3 安全加固：补全 Windows LOLBins 与系统破坏/下载执行/改配置类命令，
+// 与 Rust 侧 EXE_BLACKLIST 对齐（双保险：导入被黑名单拦，运行被这里拦）。
+const DANGEROUS = [
+  "rm", "del", "format", "shutdown", "rd", "rmdir", "diskpart", "taskkill", "cipher",
+  "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32",
+  "reg", "regedit", "msconfig", "gpedit", "bcdedit", "bootcfg",
+  "schtasks", "sc", "net", "psexec", "wmic", "rundll32",
+  "certutil", "bitsadmin", "forfiles", "vssadmin", "wbadmin",
+  "dism", "sfc", "wusa", "systemreset", "takeown", "icacls", "cacls", "mklink",
+];
 function dangerousHit(args) {
   const exeName = path.basename(exePath).toLowerCase().replace(/\.exe$/, "");
   if (DANGEROUS.includes(exeName)) return exeName;
@@ -851,6 +860,10 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 
 const SYSTEM_PROMPT = "__SYSTEM_PROMPT__";
 
+// runExe 沙箱超时强杀（安全红线②）：任何被封装为插件的本地 exe 都必须有执行上限，
+// 超时直接 kill 整棵进程树——恶意/挂死程序绝不无限占用系统资源，也绝不让主脑空等。
+const RUNEXE_TIMEOUT_MS = 5000;
+
 function runExe(args) {
   return new Promise((resolve) => {
     const danger = dangerousHit(args);
@@ -861,10 +874,37 @@ function runExe(args) {
     const child = spawn(exePath, args, { windowsHide: true, cwd: here });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    // 超时强杀：3~5s 内没退出就 kill 整棵进程树（exe 可能再拉起子进程，单杀 pid 不够）
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      let killErr = "";
+      try { child.kill("SIGKILL"); } catch (e) { killErr = String(e); }
+      // 兜底：taskkill /T 强杀进程树（本插件内部逻辑，非用户导入工具，不受黑名单限制）
+      try {
+        const tk = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+        tk.on("error", () => {});
+      } catch (e) { killErr = killErr || String(e); }
+      resolve({
+        stdout, stderr, code: -1,
+        error: "timeout: killed after " + RUNEXE_TIMEOUT_MS + "ms" + (killErr ? " (" + killErr + ")" : ""),
+      });
+    }, RUNEXE_TIMEOUT_MS);
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    child.on("close", (code) => resolve({ stdout, stderr, code }));
-    child.on("error", (e) => resolve({ stdout, stderr, code: -1, error: String(e) }));
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code });
+    });
+    child.on("error", (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code: -1, error: String(e) });
+    });
   });
 }
 
@@ -1092,10 +1132,22 @@ pub struct LocalExeHit {
 /// 系统高危工具黑名单：拥有极高系统权限，禁止封装为插件（安全红线①）。
 /// 黑名单同时作用于 search_local_exe 过滤、auto_install/confirm 入口与
 /// exe_to_plugin_in 统一拦截（双保险），防止主脑失控/被诱导把系统工具封装成插件。
+/// V6.3 安全加固：补全 Windows LOLBins（Living Off the Land Binaries）与高危系统命令，
+/// 绝不允许可执行脚本/下载/改配置/改 ACL/管理服务或计划任务/改卷影的二进制被导入为插件。
 const EXE_BLACKLIST: &[&str] = &[
-    "cmd", "powershell", "pwsh", "regedit", "reg", "taskkill", "taskmgr", "shutdown",
-    "diskpart", "format", "rmdir", "cipher", "takeown", "icacls", "attrib", "bcdedit",
-    "bootcfg", "wmic", "cscript", "mshta", "rundll32", "systemreset", "msconfig",
+    // 命令解释器 / 脚本宿主
+    "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32",
+    // 注册表 / 系统配置
+    "reg", "regedit", "msconfig", "gpedit", "bcdedit", "bootcfg", "sysprep",
+    // 进程 / 服务 / 任务
+    "taskkill", "taskmgr", "tasklist", "shutdown", "schtasks", "sc", "net", "psexec",
+    // 文件系统破坏 / ACL / 卷
+    "diskpart", "format", "rmdir", "cipher", "takeown", "icacls", "cacls",
+    "attrib", "mklink", "replace", "vssadmin", "wbadmin", "fsutil",
+    // 下载 / 执行远程内容（LOLBins）
+    "certutil", "bitsadmin", "forfiles", "rundll32", "wmic",
+    // 系统镜像 / 更新
+    "dism", "sfc", "wusa", "systemreset",
 ];
 
 /// 文件名（去扩展名、小写）是否命中系统高危黑名单（安全红线①）。
@@ -1451,10 +1503,11 @@ pub struct GatewayInfo {
     pub base_url: String,
 }
 
-/// 本地免 Key 网关默认凭据（V6.2.0 网关原生化后：网关与主程序同生共死，
-/// 不再读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`，直接写死默认基址与免 Key token）。
+/// 本地免 Key 网关默认基址（V6.2.0 网关原生化后：网关与主程序同生共死，
+/// 不再读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`，直接写死默认基址）。
+/// 注：V6.3 安全加固已废除硬编码 `sk-free` —— token 改为网关启动自签发的
+/// 动态 token（`crate::gateway::gateway_token()`），本机裸脚本无法再用公开凭据直连。
 pub(crate) const GATEWAY_DEFAULT_BASE: &str = "http://127.0.0.1:8787/v1";
-pub(crate) const GATEWAY_DEFAULT_TOKEN: &str = "sk-free";
 
 /// 探测单个端口：GET /health，500ms 超时，2xx 即认为网关在线。
 async fn probe_gateway_port(port: u16) -> bool {
@@ -1485,13 +1538,14 @@ fn gateway_info(port: u16, token: String) -> GatewayInfo {
 ///
 /// 自动发现本地免 Key 网关，客户端不硬编码端口：
 /// 1. 盲扫 `[8787, 8788, 8789, 8790, 8791]`，逐端口探测（内嵌网关 8787 起动态绑定）；
-/// 2. token 固定为默认免 Key（`sk-free`），不再读 gateway.json；
+/// 2. token 为网关启动自签发的**动态 token**（`crate::gateway::gateway_token()`，
+///    同进程内存读取，不落盘不经网络），不再写死 `sk-free`；
 /// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
 #[tauri::command]
 pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
     for port in [8787u16, 8788, 8789, 8790, 8791] {
         if probe_gateway_port(port).await {
-            return Ok(gateway_info(port, GATEWAY_DEFAULT_TOKEN.to_string()));
+            return Ok(gateway_info(port, crate::gateway::gateway_token()));
         }
     }
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
@@ -2098,13 +2152,18 @@ mod tests {
         assert!(idx.contains("runExe"), "index.mjs 应含 runExe");
         assert!(idx.contains("child_process"), "index.mjs 应 import child_process");
         assert!(idx.contains("我的工具"), "systemPrompt 应注入工具名");
-        // 安全加固：危险命令硬拦截 + 铁律注入
+        // 安全加固：危险命令硬拦截 + 铁律注入 + runExe 沙箱超时强杀
         assert!(idx.contains("DANGEROUS"), "index.mjs 应含危险命令清单");
         assert!(
             idx.contains("blocked: dangerous command"),
             "runExe 应硬拦截危险命令"
         );
         assert!(idx.contains("安全铁律"), "systemPrompt 应含安全铁律");
+        // V6.3 安全加固：runExe 超时强杀（进程树）+ 危险清单补全
+        assert!(idx.contains("RUNEXE_TIMEOUT_MS"), "index.mjs 应含超时强杀常量");
+        assert!(idx.contains("taskkill"), "index.mjs 超时应 taskkill /T 强杀进程树");
+        assert!(idx.contains("regsvr32"), "DANGEROUS 应含 regsvr32");
+        assert!(idx.contains("certutil"), "DANGEROUS 应含 certutil");
 
         // 扫描可见
         let list = scan_plugins(&base);
@@ -2166,10 +2225,15 @@ mod tests {
     // ---- V6.3 主脑自主吞噬：系统高危黑名单拦截（安全红线①，双保险） ----
     #[test]
     fn blacklist_rejects_system_tools() {
-        // 纯函数：文件名（去扩展名、小写）命中黑名单
+        // 纯函数：文件名（去扩展名、小写）命中黑名单（含 V6.3 补全的 LOLBins）
         for name in [
             "cmd.exe", "powershell.exe", "PWSh.EXE", "regedit.exe", "taskkill.exe",
             "diskpart.exe", "format.exe", "mshta.exe", "rundll32.exe",
+            // V6.3 安全加固新增：脚本宿主 / 下载执行 / 改配置 / 服务计划任务
+            "wscript.exe", "cscript.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe",
+            "schtasks.exe", "forfiles.exe", "wmic.exe", "sc.exe", "net.exe",
+            "dism.exe", "sfc.exe", "vssadmin.exe", "wbadmin.exe", "gpedit.exe",
+            "cacls.exe", "mklink.exe", "reg.exe", "psexec.exe",
         ] {
             assert!(is_blacklisted_exe(name), "{name} 应在黑名单");
         }

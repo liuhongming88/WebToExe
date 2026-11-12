@@ -19,13 +19,18 @@ import { api, errMsg, type Provider, type PluginInfo } from "../api/invoke";
 const props = defineProps<{ visible: boolean }>();
 const emit = defineEmits<{ (e: "update:visible", v: boolean): void }>();
 
-/** 内嵌网关默认基址与免 Key token（V6.2.0 写死，不读 gateway.json；网关与主程序同生共死） */
+/** 内嵌网关默认基址（V6.2.0 写死，不读 gateway.json；网关与主程序同生共死） */
 const GATEWAY_BASE = "http://127.0.0.1:8787/v1";
+/**
+ * 免 Key token 占位（V6.3 安全加固已废除真实 sk-free）：
+ * 网关启动自签发动态 token，客户端经 Rust IPC 时由后端对本地网关自动替换
+ * （brain.effective_gateway_key），此值仅作占位、不再被网关信任。
+ */
 const GATEWAY_KEY = "sk-free";
 
 /**
  * 把内嵌网关写进大模型配置（brain.json 的 providers），让模型下拉框能读到模型。
- * baseUrl/apiKey 写死为默认值（不读 gateway.json）；本地免 Key 用 sk-free。
+ * baseUrl 写死为默认值（不读 gateway.json）；apiKey 由后端对本地网关自动注入动态 token。
  */
 async function applyGatewayToBrainConfig() {
   const cfg = await api.getBrainConfig();

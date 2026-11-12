@@ -12,6 +12,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::catalog::{self, ModelEntry};
+use super::circuit::CircuitBreaker;
 
 /// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
 const AUTO_ATTEMPTS: usize = 6;
@@ -51,7 +52,7 @@ async fn call_upstream(
         m.insert("stream".into(), json!(true));
     }
     let mut req = reqwest::Client::new()
-        .post(entry.endpoint)
+        .post(entry.endpoint.as_str())
         .json(&body)
         .timeout(UPSTREAM_TIMEOUT);
     // 免 Key 通道无鉴权；硅基流动（needsKey）带 Bearer
@@ -93,23 +94,44 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 /// 具体模型：POST 上游 → SSE 字节流原样透传。
+///
+/// 熔断：该渠道在冷宫 → 直接快速失败（不挂起 30s）；成功 → 记健康缓存 6h。
 pub async fn stream_model(
     entry: &ModelEntry,
     body: Value,
     api_key: Option<String>,
+    circuit: &CircuitBreaker,
 ) -> Result<Body, ChatFailure> {
-    let resp = call_upstream(entry, body, api_key.as_deref()).await?;
-    let bytes = resp
-        .bytes_stream()
-        .map(|b| b.map_err(|e| axum::Error::new(e)));
-    Ok(Body::from_stream(bytes))
+    if !circuit.allow(&entry.id) {
+        return Err(ChatFailure::new(format!(
+            "{} 渠道正在熔断冷宫（连续失败退避中），已跳过以保护免费池。",
+            entry.id
+        )));
+    }
+    match call_upstream(entry, body, api_key.as_deref()).await {
+        Ok(resp) => {
+            circuit.record_success(&entry.id);
+            let bytes = resp
+                .bytes_stream()
+                .map(|b| b.map_err(|e| axum::Error::new(e)));
+            Ok(Body::from_stream(bytes))
+        }
+        Err(e) => {
+            circuit.record_failure(&entry.id);
+            Err(e)
+        }
+    }
 }
 
 /// auto/fast：候选链逐个试首字，命中后返回「首块 + 剩余流」透传。
+///
+/// 熔断（V6.3 #5）：候选链先跳过「冷宫」渠道（不再 30s 首字死等），
+/// 健康缓存的渠道优先（配合 catalog 先验排序）；成功记健康、失败记冷宫。
 pub async fn stream_auto(
     body: Value,
     api_key: Option<String>,
     fast: bool,
+    circuit: &CircuitBreaker,
 ) -> Result<Body, ChatFailure> {
     let candidates = catalog::auto_candidates();
     let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
@@ -118,9 +140,15 @@ pub async fn stream_auto(
     let mut tried: Vec<String> = Vec::new();
 
     for entry in candidates.iter().take(attempts) {
+        // 熔断：冷宫渠道直接跳过，不再浪费首字超时
+        if !circuit.allow(&entry.id) {
+            tried.push(format!("{}[熔断]", entry.id));
+            continue;
+        }
         let resp = match call_upstream(entry, body.clone(), api_key.as_deref()).await {
             Ok(r) => r,
             Err(e) => {
+                circuit.record_failure(&entry.id);
                 last_err = e.clone();
                 tried.push(entry.id.to_string());
                 continue;
@@ -131,16 +159,19 @@ pub async fn stream_auto(
         let first = match tokio::time::timeout(first_timeout, stream.next()).await {
             Ok(Some(Ok(b))) => b,
             Ok(Some(Err(e))) => {
+                circuit.record_failure(&entry.id);
                 last_err = ChatFailure::new(format!("{} 读取首块失败：{e}", entry.id));
                 tried.push(entry.id.to_string());
                 continue;
             }
             Ok(None) => {
+                circuit.record_failure(&entry.id);
                 last_err = ChatFailure::new(format!("{} 空响应", entry.id));
                 tried.push(entry.id.to_string());
                 continue;
             }
             Err(_) => {
+                circuit.record_failure(&entry.id);
                 last_err = ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, first_timeout));
                 tried.push(entry.id.to_string());
                 continue;
@@ -148,11 +179,13 @@ pub async fn stream_auto(
         };
         let head_text = String::from_utf8_lossy(&first);
         if !first_block_has_content(&head_text) {
+            circuit.record_failure(&entry.id);
             last_err = ChatFailure::new(format!("{} 首块无正文", entry.id));
             tried.push(entry.id.to_string());
             continue;
         }
-        // 命中：首块 + 剩余流 拼接透传
+        // 命中：记健康缓存 6h + 首块 + 剩余流 拼接透传
+        circuit.record_success(&entry.id);
         let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
         let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
         return Ok(Body::from_stream(combined));

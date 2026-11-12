@@ -49,7 +49,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议�
 6. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [主脑思考] {thought} 实时展示给用户，让思考过程可见。
 7. 【全新需求铁律 · 最高优先级】如果用户本轮输入的需求与当前已生成代码【无关】（全新任务/全新需求），必须视为全新任务：忽略历史对话里的一切旧代码与旧记忆，用 write_file 整份覆盖重写，绝不延续旧项目/旧会话的代码。只有当新需求明确是对现有代码的修改/修复/迭代（如"修复报错""加上 XX 功能"）时，才允许 apply_patch 基于现有代码继续。
 8. 【空项目铁律】当 user prompt 带【系统状态：当前项目为空】标记时（工作目录无任何代码文件），必须视为从零新建：根据用户的需求（哪怕用户是在抱怨/发牢骚），用 write_file 从零生成完整可编译源码；绝不 apply_patch（空项目没有可打的补丁）。只有写完首份代码后才允许进入正常 write_file / apply_patch 闭环。
-9. 【图形界面 UI 铁律】如果要写图形界面（GUI / 窗口 / 带界面的程序），强制使用现代深色 UI（深色背景 + 高对比强调色），窗口尺寸 > 800x600，禁止使用丑陋的默认样式（灰白 Win32 控件默认外观）。"##;
+9. 【图形界面 UI 铁律】如果要写图形界面（GUI / 窗口 / 带界面的程序），强制使用现代深色 UI（深色背景 + 高对比强调色），窗口尺寸 > 800x600，禁止使用丑陋的默认样式（灰白 Win32 控件默认外观）。
+10. 【安全红线铁律 · 最高优先级】绝对禁止生成/执行任何包含删除（del/rm/rmdir/remove/remove_dir/DeleteFile/fsutil）、格式化（format）、或修改系统配置（reg/regedit/msconfig/schtasks/bcdedit/sfc 等）的代码或命令。如果用户提出此类要求，必须明确回复「无法执行」并说明原因，绝不照做，绝不写入 content / replace。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -70,7 +71,8 @@ pub const PLUGIN_AGENT_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「插件�
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. 绝不封装系统高危工具（cmd/powershell/regedit/taskkill 等已在平台黑名单，平台直接拒绝）。
-3. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [插件管家思考] {thought} 实时展示给用户。"##;
+3. thought 是必填字段：1-2 句中文，概括你这一步的推理/依据；平台会把 [插件管家思考] {thought} 实时展示给用户。
+4. 【安全红线铁律 · 最高优先级】auto_install_exe 的 keyword 绝不包含系统高危工具（cmd/powershell/reg/regedit/wscript/cscript/mshta/certutil/regsvr32/bitsadmin/schtasks 等，与平台黑名单一致）。一旦检测到用户要求接入这类工具，必须输出 finish 并回复「该工具已在安全黑名单，无法接入」，绝不发出 auto_install_exe 标记。"##;
 
 /// 组装发给主脑的 User Prompt。
 ///
