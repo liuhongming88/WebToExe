@@ -327,6 +327,73 @@ const TEMPLATES = [
   },
 ];
 
+// —— 🧩 自定义模板：孩子/家长自建，localStorage 持久化，渲染在预设卡后面 ——
+interface KidTemplate {
+  id: string;
+  icon: string;
+  title: string;
+  prompt: string;
+}
+const LS_CUSTOM_TPL = "webtoexe.kidmode.customTemplates";
+const customTemplates = ref<KidTemplate[]>([]);
+/** 添加模板弹窗开关 */
+const addTplOpen = ref(false);
+/** 弹窗草稿 */
+const tplDraft = ref<{ title: string; prompt: string }>({ title: "", prompt: "" });
+
+function loadCustomTemplates() {
+  try {
+    const raw = localStorage.getItem(LS_CUSTOM_TPL);
+    if (!raw) {
+      customTemplates.value = [];
+      return;
+    }
+    const arr = JSON.parse(raw);
+    customTemplates.value = Array.isArray(arr)
+      ? arr.filter(
+          (t: any): t is KidTemplate =>
+            t && typeof t.title === "string" && typeof t.prompt === "string",
+        )
+      : [];
+  } catch {
+    customTemplates.value = [];
+  }
+}
+function persistCustomTemplates() {
+  try {
+    localStorage.setItem(LS_CUSTOM_TPL, JSON.stringify(customTemplates.value));
+  } catch {
+    // 存储失败不影响本次使用
+  }
+}
+/** 保存自定义模板：入列 + 持久化 + 自动填进输入框 */
+function addCustomTemplate() {
+  const title = tplDraft.value.title.trim();
+  const prompt = tplDraft.value.prompt.trim();
+  if (!title || !prompt) return;
+  customTemplates.value.push({
+    id: `ct-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    icon: "⭐",
+    title,
+    prompt,
+  });
+  persistCustomTemplates();
+  addTplOpen.value = false;
+  tplDraft.value = { title: "", prompt: "" };
+  draft.value = prompt;
+  toast.push(`✅ 已保存模板「${title}」，点卡片就能用～`, 3000);
+}
+function removeCustomTemplate(id: string) {
+  customTemplates.value = customTemplates.value.filter((t) => t.id !== id);
+  persistCustomTemplates();
+}
+/** 点自定义模板：一键填进输入框（与预设卡一致） */
+function useCustomTemplate(t: KidTemplate) {
+  draft.value = t.prompt;
+}
+// 启动时读回已保存的自定义模板
+loadCustomTemplates();
+
 /** 当前产物列表（游戏大厅数据源）：按修改时间倒序，最新的在最前 */
 const artifacts = ref<Artifact[]>([]);
 
@@ -536,6 +603,73 @@ function fmtSize(bytes: number): string {
           <span class="t-icon">{{ t.icon }}</span>
           <span class="t-title">{{ t.title }}</span>
         </button>
+        <!-- 🧩 自定义模板：孩子/家长自建，渲染在预设卡后面，支持删除 -->
+        <button
+          v-for="t in customTemplates"
+          :key="t.id"
+          class="tpl-card custom"
+          :disabled="busy || repairing"
+          :title="t.prompt"
+          @click="useCustomTemplate(t)"
+        >
+          <span class="t-icon">{{ t.icon }}</span>
+          <span class="t-title">{{ t.title }}</span>
+          <span
+            class="tpl-del"
+            title="删除这个模板"
+            aria-label="删除模板"
+            @click.stop="removeCustomTemplate(t.id)"
+          >
+            ×
+          </span>
+        </button>
+        <!-- ➕ 我的模板：新建自定义模板入口 -->
+        <button
+          class="tpl-card tpl-add"
+          :disabled="busy || repairing"
+          title="保存一个常用游戏模板，下次一键调用"
+          @click="addTplOpen = true"
+        >
+          <span class="t-icon">➕</span>
+          <span class="t-title">我的模板</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 🧩 添加自定义模板弹窗 -->
+    <div v-if="addTplOpen" class="tpl-modal" @click.self="addTplOpen = false">
+      <div class="tpl-modal-card" role="dialog" aria-modal="true" aria-label="添加我的模板">
+        <h3 class="tpl-modal-title">🧩 保存我的模板</h3>
+        <label class="tpl-field">
+          <span class="tpl-label">模板名字</span>
+          <input
+            v-model="tplDraft.title"
+            class="tpl-input"
+            type="text"
+            maxlength="20"
+            placeholder="比如：恐龙快跑"
+            @keydown.enter.prevent="addCustomTemplate"
+          />
+        </label>
+        <label class="tpl-field">
+          <span class="tpl-label">想做什么？（提示词）</span>
+          <textarea
+            v-model="tplDraft.prompt"
+            class="tpl-input tpl-textarea"
+            rows="4"
+            placeholder="把你想做的小游戏用一句话写清楚，存下来以后点卡片就能一键填进去～"
+          />
+        </label>
+        <div class="tpl-modal-actions">
+          <button class="tpl-btn ghost" @click="addTplOpen = false">取消</button>
+          <button
+            class="tpl-btn primary"
+            :disabled="!tplDraft.title.trim() || !tplDraft.prompt.trim()"
+            @click="addCustomTemplate"
+          >
+            ✅ 保存并使用
+          </button>
+        </div>
       </div>
     </div>
 
@@ -648,6 +782,84 @@ function fmtSize(bytes: number): string {
 .tpl-card:disabled { opacity: 0.55; cursor: not-allowed; }
 .t-icon { font-size: 34px; }
 .t-title { font-size: 15px; font-weight: 700; color: #5a4a6a; }
+
+/* —— 🧩 自定义模板卡片 —— */
+.tpl-card.custom { position: relative; }
+/* 删除按钮：默认淡出，悬停卡片时浮现，右上角小圆点 */
+.tpl-del {
+  position: absolute; top: 6px; right: 6px;
+  width: 22px; height: 22px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 800; line-height: 1;
+  color: #fff; background: #ff8787; cursor: pointer;
+  opacity: 0; transition: opacity 0.15s ease, transform 0.15s ease;
+  user-select: none;
+}
+.tpl-card.custom:hover .tpl-del { opacity: 1; }
+.tpl-del:hover { transform: scale(1.15); background: #e8590c; }
+.tpl-del:active { transform: scale(0.95); }
+
+/* ➕ 我的模板：虚线入口，弱化但醒目 */
+.tpl-card.tpl-add {
+  border: 3px dashed var(--kid-primary);
+  background: var(--kid-primary-bg);
+  box-shadow: none;
+}
+.tpl-card.tpl-add:hover:not(:disabled) {
+  border-color: var(--kid-primary-deep);
+  background: #ffffff;
+}
+.tpl-card.tpl-add .t-title { color: var(--kid-primary-deep); }
+
+/* —— 🧩 添加自定义模板弹窗 —— */
+.tpl-modal {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(58, 48, 64, 0.45);
+  padding: 20px;
+  animation: modal-fade 0.18s ease-out;
+}
+@keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
+.tpl-modal-card {
+  width: min(460px, 100%);
+  padding: 22px 24px 20px; border-radius: 24px;
+  background: #ffffff; border: 3px solid var(--kid-primary-light);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
+  animation: modal-pop 0.2s ease-out;
+  box-sizing: border-box;
+}
+@keyframes modal-pop {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+.tpl-modal-title { margin: 0 0 16px; font-size: 20px; font-weight: 800; color: var(--kid-primary-deep); }
+.tpl-field { display: block; margin-bottom: 14px; }
+.tpl-label {
+  display: block; margin-bottom: 6px;
+  font-size: 13px; font-weight: 700; color: #5a4a6a;
+}
+.tpl-input {
+  width: 100%; box-sizing: border-box;
+  padding: 11px 14px; border-radius: 14px;
+  border: 2px solid var(--kid-primary-light); background: #fffdf7;
+  font-size: 15px; color: #3a3a4a;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.tpl-input:focus { outline: none; border-color: var(--kid-primary); box-shadow: 0 0 0 3px var(--kid-primary-light); }
+.tpl-textarea { resize: none; line-height: 1.5; }
+.tpl-modal-actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 6px; }
+.tpl-btn {
+  padding: 11px 22px; border-radius: 999px; cursor: pointer;
+  font-size: 15px; font-weight: 800; border: 2px solid transparent;
+  transition: transform 0.12s ease, opacity 0.2s ease;
+}
+.tpl-btn:hover:not(:disabled) { transform: scale(1.05); }
+.tpl-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.tpl-btn.ghost { background: #f1edf7; color: #5a4a6a; border-color: #e2d8ec; }
+.tpl-btn.primary {
+  background: var(--kid-primary); color: var(--kid-on-primary);
+  border-color: rgba(0, 0, 0, 0.08);
+}
 
 .hall { width: 100%; margin: 20px auto 0; }
 .games { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
