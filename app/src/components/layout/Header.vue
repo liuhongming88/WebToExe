@@ -11,10 +11,10 @@ const orchestrator = useOrchestratorStore();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 
-/** 当前模式状态（儿童模式顶栏只显示儿童；点击胶囊切回专业工作台） */
+/** 当前模式状态（儿童模式顶栏只显示「专业」胶囊；点击一键切回专业工作台） */
 const mode = computed(() =>
   kid.enabled
-    ? { icon: "👦", label: "儿童" }
+    ? { icon: "🛠", label: "专业" }
     : dev.enabled
       ? { icon: "🚀", label: "开发者" }
       : { icon: "🛠", label: "专业" },
@@ -34,11 +34,11 @@ function exitToPro() {
     </div>
 
     <div class="actions">
-      <!-- 当前模式胶囊：儿童模式下点击切回专业工作台 -->
+      <!-- 当前模式胶囊：儿童模式下显示「专业」图标，点击一键切回专业工作台 -->
       <button
         class="mode-chip"
-        :title="`当前模式：${mode.label}（点击切回专业工作台）`"
-        aria-label="点击切回专业工作台"
+        :title="`当前模式：儿童 · 点击切换到专业工作台`"
+        aria-label="点击切换到专业工作台"
         @click="exitToPro"
       >
         {{ mode.icon }} {{ mode.label }}

@@ -1,22 +1,29 @@
 <template>
   <transition name="fade-slow">
-    <div v-if="visible" class="splash-screen" @click="finishSplash">
-      <!-- 背景极光 -->
-      <div class="aurora-bg"></div>
-      <!-- CRT 扫描线 -->
-      <div class="scanlines"></div>
-
-      <div class="terminal-container">
-        <!-- 核心文字容器，带有 clip-path 扫描动画 -->
-        <div class="text-wrapper" :class="{ 'scan-done': isScanDone }">
-          <!-- 动态扫描激光束 -->
-          <div class="laser-beam"></div>
-
-          <pre class="ascii-art">{{ fullText }}</pre>
+    <div v-if="visible" ref="rootRef" class="splash-screen" @click="finishSplash">
+      <!-- 启动动画 = 中栏「网页窗口」的内容：主界面其余部分照常显示、照常可交互。
+           视频按 1280×720 原生尺寸为上限居中播放，绝不放大。顶栏只是窗口边框，
+           不是旧动画叠层（极光 / CRT 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示已全部清除）。 -->
+      <div class="video-window">
+        <div class="window-bar">
+          <span class="w-dot close"></span>
+          <span class="w-dot min"></span>
+          <span class="w-dot max"></span>
+          <span class="w-address"></span>
+        </div>
+        <div class="video-body">
+          <video
+            ref="videoRef"
+            class="window-video"
+            src="/splash-cyber.mp4"
+            autoplay
+            playsinline
+            preload="auto"
+            @ended="onVideoEnded"
+            @error="finishSplash"
+          ></video>
         </div>
       </div>
-
-      <div class="skip-hint" :class="{ 'show-hint': isScanDone }">Click anywhere to skip_</div>
     </div>
   </transition>
 </template>
@@ -26,218 +33,150 @@ import { ref, onMounted, onUnmounted } from "vue";
 
 const emit = defineEmits<{ (e: "finished"): void }>();
 const visible = ref(true);
-const isScanDone = ref(false);
+const rootRef = ref<HTMLElement | null>(null);
+const videoRef = ref<HTMLVideoElement | null>(null);
 
-const artLines = [
-  " _       __     __  ______      __  __          ",
-  "| |     / /__  / /_/_  __/___  / / / /____  _  __",
-  "| | /| / / _ \\/ __ \\/ / / __ \\/ /_/ / __ \\| |/_/",
-  "| |/ |/ /  __/ /_/ / / / /_/ / __  / /_/ />  <  ",
-  "|__/|__/\\___/_.___/_/  \\____/_/ /_/\\____/_/|_|  ",
-  "      由 liuhongming88 独立开发",
-];
-const fullText = artLines.join("\n");
+// 启动节奏：视频实测 3.000s（splash-cyber.mp4 mvhd 3000/1000），
+// 播完定格最后一帧 2s → 共 5s 后放行网页。兜底 6s（比正常流程多 1s 容差），
+// 只在加载异常 / ended 不触发时生效，不会在正常流程里抢跑。
+const HOLD_MS = 2000;
+const FALLBACK_MS = 6000;
+let holdTimer: ReturnType<typeof setTimeout> | null = null;
+let timeoutFallback: ReturnType<typeof setTimeout> | null = null;
 
-// 纯 CSS 动画（clip-path 扫描 + 激光束），JS 只管时序，零逐帧渲染开销
-let timeoutDone: ReturnType<typeof setTimeout> | null = null;
-let timeoutFinish: ReturnType<typeof setTimeout> | null = null;
-
-onMounted(() => {
-  // 3 秒后扫描完成
-  timeoutDone = setTimeout(() => {
-    isScanDone.value = true;
-  }, 3000);
-
-  // 再停留 2 秒（总计 5 秒）后自动结束
-  timeoutFinish = setTimeout(() => {
-    finishSplash();
-  }, 5000);
-});
-
+// finishSplash 幂等，@ended→定格 / @error / 点击 / 兜底四路汇合，谁先到都只执行一次。
 const finishSplash = () => {
   if (!visible.value) return;
-  if (timeoutDone) {
-    clearTimeout(timeoutDone);
-    timeoutDone = null;
+  if (holdTimer) {
+    clearTimeout(holdTimer);
+    holdTimer = null;
   }
-  if (timeoutFinish) {
-    clearTimeout(timeoutFinish);
-    timeoutFinish = null;
+  if (timeoutFallback) {
+    clearTimeout(timeoutFallback);
+    timeoutFallback = null;
   }
   visible.value = false;
-  emit("finished");
+  emit("finished"); // → RightPanel 调 webchat.markSplashReady()，网页就地出现
 };
 
+/** 视频播完：不立刻切，让最后一帧停留 2s，形成「3s 动画 + 2s 定格」的 5s 节奏 */
+const onVideoEnded = () => {
+  if (!visible.value || holdTimer) return;
+  holdTimer = setTimeout(finishSplash, HOLD_MS);
+};
+
+onMounted(() => {
+  // 网页窗口当前不可见（儿童 / 开发者模式、非工作台路由）：不放动画，立即放行网页子窗口，
+  // 避免 splashReady 闸门卡死导致原生 WebView 永远不挂载。
+  const root = rootRef.value;
+  if (!root || root.getBoundingClientRect().width < 2) {
+    finishSplash();
+    return;
+  }
+  // 视频自带音轨（splash-cyber.mp4）：显式取消静音并拉满音量。
+  const v = videoRef.value;
+  if (v) {
+    v.muted = false;
+    v.volume = 1;
+    v.play().catch(async () => {
+      // 个别 WebView2 版本拦截「带声音自动播放」：降级静音，至少保证动画能放
+      try {
+        v.muted = true;
+        await v.play();
+      } catch {
+        // 仍失败：交给 6s 绝对兜底放行
+      }
+    });
+  }
+  timeoutFallback = setTimeout(finishSplash, FALLBACK_MS);
+});
+
 onUnmounted(() => {
-  if (timeoutDone) clearTimeout(timeoutDone);
-  if (timeoutFinish) clearTimeout(timeoutFinish);
+  if (holdTimer) clearTimeout(holdTimer);
+  if (timeoutFallback) clearTimeout(timeoutFallback);
+  // 停掉视频播放，避免离开后仍后台解码耗资源
+  videoRef.value?.pause();
 });
 </script>
 
 <style scoped>
+/* 只覆盖「网页窗口」这一块（父级 .web-host 为 position:relative），
+   主界面其余部分完全照常显示、照常可交互。不透明黑底遮住「网页正在加载…」占位提示。 */
 .splash-screen {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 99999;
-  background-color: #030303;
+  z-index: 10;
+  background: #000;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
   cursor: pointer;
   overflow: hidden;
   will-change: opacity;
 }
 
-.aurora-bg {
-  position: absolute;
-  width: 800px;
-  height: 800px;
-  background: radial-gradient(
-    circle,
-    rgba(0, 243, 255, 0.15) 0%,
-    rgba(255, 0, 255, 0.1) 40%,
-    transparent 70%
-  );
-  filter: blur(80px);
-  animation: pulse 4s ease-in-out infinite alternate;
-  z-index: 1;
-  will-change: transform, opacity;
-}
-
-.scanlines {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0) 50%,
-    rgba(0, 0, 0, 0.3) 50%
-  );
-  background-size: 100% 4px;
-  z-index: 10;
-  pointer-events: none;
-  opacity: 0.6;
-}
-
-.terminal-container {
+/* 视频窗口就是网页窗口：铺满该区域，不做浮窗、不加全屏幕布 */
+.video-window {
   position: relative;
-  z-index: 20;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid rgba(140, 180, 255, 0.18);
 }
 
-/* 文字包裹层：clip-path 从左往右扫描显现 */
-.text-wrapper {
-  position: relative;
-  clip-path: inset(0 100% 0 0);
-  animation: scan-reveal 3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+/* 窗口顶栏：三点 + 地址条占位，纯窗口边框，不含任何文字/动画 */
+.window-bar {
+  flex: 0 0 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  background: #171b2b;
+  border-bottom: 1px solid rgba(140, 180, 255, 0.12);
+}
+.w-dot { width: 8px; height: 8px; border-radius: 50%; opacity: 0.85; }
+.w-dot.close { background: #ff605c; }
+.w-dot.min { background: #ffbd44; }
+.w-dot.max { background: #28c840; }
+.w-address {
+  flex: 1;
+  height: 14px;
+  margin-left: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.045);
 }
 
-/* 扫描完成后的霓虹呼吸 */
-.scan-done .ascii-art {
-  animation: glow-pulse 2s ease-in-out infinite alternate;
+/* 画面区吃掉顶栏以外的全部空间；视频居中、等比 contain，且不超过原生 1280×720 → 清晰 */
+.video-body {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.window-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 1280px;
+  max-height: 720px;
+  object-fit: contain;
+  background: #000;
+  pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }
 
-.ascii-art {
-  font-family: "Fira Code", "Consolas", monospace;
-  font-size: 16px;
-  line-height: 1.2;
-  white-space: pre;
-  margin: 0;
-
-  /* 赛博渐变流光 */
-  background: linear-gradient(135deg, #00f3ff, #ff00ff, #00f3ff);
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-
-  /* 霓虹发光：text-shadow 代替 filter，渲染更快 */
-  text-shadow: 0 0 10px rgba(0, 243, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.3);
-  animation: shine 3s linear infinite;
+@media (max-width: 720px) {
+  .window-bar { flex-basis: 22px; height: 22px; padding: 0 8px; }
 }
 
-/* 激光束：跟着 clip-path 边缘移动 */
-.laser-beam {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 4px;
-  background: #fff;
-  box-shadow: 0 0 15px 5px #00f3ff, 0 0 30px 10px #ff00ff;
-  opacity: 0;
-  animation: laser-move 3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
-}
-
-.skip-hint {
-  position: absolute;
-  bottom: 30px;
-  color: #555;
-  font-family: "Consolas", monospace;
-  font-size: 12px;
-  z-index: 20;
-  opacity: 0;
-  transition: opacity 0.5s;
-}
-
-.show-hint {
-  opacity: 1;
-}
-
-/* ===== 核心动画定义 ===== */
-
-/* 1. 扫描显现（左至右揭开） */
-@keyframes scan-reveal {
-  0% {
-    clip-path: inset(0 100% 0 0);
-  }
-  100% {
-    clip-path: inset(0 0 0 0);
-  }
-}
-
-/* 2. 激光束跟随移动，最后消失 */
-@keyframes laser-move {
-  0% {
-    left: 0;
-    opacity: 1;
-  }
-  95% {
-    left: 100%;
-    opacity: 1;
-  }
-  100% {
-    left: 100%;
-    opacity: 0;
-  }
-}
-
-/* 3. 扫描完的呼吸灯（只闪光影，不改透明度） */
-@keyframes glow-pulse {
-  0% {
-    text-shadow: 0 0 10px rgba(0, 243, 255, 0.5), 0 0 20px rgba(255, 0, 255, 0.3);
-  }
-  100% {
-    text-shadow: 0 0 20px rgba(0, 243, 255, 0.8), 0 0 40px rgba(255, 0, 255, 0.6);
-  }
-}
-
-/* 背景极光 */
-@keyframes pulse {
-  0% {
-    transform: scale(1) translateZ(0);
-    opacity: 0.5;
-  }
-  100% {
-    transform: scale(1.3) translateZ(0);
-    opacity: 0.8;
-  }
-}
-
-/* 渐变流光 */
-@keyframes shine {
-  to {
-    background-position: 200% center;
-  }
-}
+/* 旧动画（极光 / 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示）已全部移除，
+   启动屏只剩窗口内的一层视频；fade-slow 仅为主界面进场过渡，不是旧动画。 */
 
 /* 整体淡出 */
 .fade-slow-leave-active {

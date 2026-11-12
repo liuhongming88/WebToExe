@@ -766,6 +766,39 @@ pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppErr
     Ok(SimpleOk { ok: true })
 }
 
+/// reveal_artifact({ root, path }) -> { ok }
+///
+/// 在系统文件管理器中定位并选中构建产物（儿童模式产物卡片「打开」按钮）。
+/// 安全限制与 run_artifact 一致：只允许定位 `<项目>/dist` 目录下真实存在的文件，
+/// 防止前端传来任意路径被打开定位。
+#[tauri::command]
+pub async fn reveal_artifact(root: String, path: String) -> Result<SimpleOk, AppError> {
+    use std::process::Command as StdCommand;
+    let root = crate::security::validate_project_root(&root)?;
+    let dist = dunce::canonicalize(root.join("dist"))
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "dist/ 目录不存在").with_detail(e.to_string()))?;
+    let target = dunce::canonicalize(&path)
+        .map_err(|e| AppError::new("ARTIFACT_INVALID", "产物不存在").with_detail(e.to_string()))?;
+    if !target.starts_with(&dist) || !target.is_file() {
+        return Err(AppError::new("ARTIFACT_INVALID", "只能定位 dist/ 目录下的构建产物"));
+    }
+    let display = target.to_string_lossy().to_string();
+    let spawned = if cfg!(windows) {
+        // Windows：资源管理器「在文件夹中显示」，/select 选中目标文件
+        StdCommand::new("explorer").arg(format!("/select,{display}")).spawn()
+    } else if cfg!(target_os = "macos") {
+        StdCommand::new("open").arg("-R").arg(&display).spawn()
+    } else {
+        match target.parent() {
+            Some(parent) => StdCommand::new("xdg-open").arg(parent).spawn(),
+            None => return Err(AppError::new("ARTIFACT_INVALID", "产物路径异常")),
+        }
+    };
+    spawned
+        .map_err(|e| AppError::new("ARTIFACT_REVEAL_FAILED", "打开产物所在文件夹失败").with_detail(e.to_string()))?;
+    Ok(SimpleOk { ok: true })
+}
+
 /// save_output_as({ path }) -> { saved, path? }
 ///
 /// 编译产物固定输出在 `<项目>/dist/<项目名>.exe`，这里弹出系统「另存为」对话框，

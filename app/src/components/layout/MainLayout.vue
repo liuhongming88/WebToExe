@@ -95,11 +95,13 @@ watch(
 );
 
 /** 左右栏宽度：拖拽亮蓝分隔线调整；rightW = null 时沿用默认 38% */
-const railW = ref(232);
+// 左栏默认 340px：扩展中心弹窗严格落在左栏 HTML 带内（原生 Webview 只在中栏），
+// 加宽后输入框/按钮不再被挤成两截，也不必把弹窗越界到网页区域去。
+const railW = ref(340);
 const rightW = ref<number | null>(null);
 const resizing = ref(false);
 
-/** 拖拽左分隔线：调整左栏宽度（180~420px） */
+/** 拖拽左分隔线：调整左栏宽度（240~520px，下限保证扩展中心弹窗仍可用） */
 function startRailDrag(e: PointerEvent) {
   e.preventDefault();
   const body = (e.currentTarget as HTMLElement).closest(".body") as HTMLElement | null;
@@ -113,7 +115,7 @@ function startRailDrag(e: PointerEvent) {
     if (!dragging && Math.abs(ev.clientX - startX) < 5) return;
     dragging = true;
     railCollapsed.value = false; // 真正拖拽才退出折叠态
-    railW.value = Math.round(Math.min(420, Math.max(180, ev.clientX - left)));
+    railW.value = Math.round(Math.min(520, Math.max(240, ev.clientX - left)));
   };
   const up = () => {
     resizing.value = false;
@@ -152,13 +154,13 @@ function startRightDrag(e: PointerEvent) {
 
 /** 左栏折叠态：双击左分隔线把宽度切到 0，再双击恢复原始宽度 */
 const railCollapsed = ref(false);
-const railPrevW = ref(232);
+const railPrevW = ref(340);
 function toggleRailCollapse() {
   if (railCollapsed.value) {
     railW.value = railPrevW.value;
     railCollapsed.value = false;
   } else {
-    railPrevW.value = railW.value || 232;
+    railPrevW.value = railW.value || 340;
     railW.value = 0;
     railCollapsed.value = true;
   }
@@ -634,8 +636,8 @@ onMounted(() => {
   <div class="layout">
     <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
     <Header v-if="kid.enabled" />
-    <!-- V6.0 多任务 Tab 栏：专业模式常驻，切换主脑任务 -->
-    <TabBar v-if="!kid.enabled && !dev.enabled" />
+    <!-- V6.0 多任务 Tab 栏：专业/开发者模式常驻；新建任务 + 仅开发者模式在栏右端显示 -->
+    <TabBar v-if="!kid.enabled" />
     <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
       <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }" :style="{ width: railW + 'px' }">
@@ -920,7 +922,7 @@ onMounted(() => {
 /* 固定宽度：上半部分给产物列表，底部工具组贴底 */
 /* 底色与中栏/右侧保持一致，去掉左右两块的色差 */
 .rail {
-  width: 232px; flex-shrink: 0; min-width: 180px;
+  width: 340px; flex-shrink: 0; min-width: 240px;
   display: flex; flex-direction: column;
   padding: 8px; background: var(--bg-base);
   border-right: 1px solid rgba(77, 141, 255, 0.45);

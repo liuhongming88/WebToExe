@@ -997,6 +997,17 @@ fn exe_to_plugin_in(
         ));
     }
 
+    // 安全红线④（V6.3 插件管家）：GUI 子系统程序（Trae 等桌面客户端）无法作为命令行工具。
+    // 搜索封装时即拦截并标记「No CLI」，避免用户装完点运行才报错。
+    if crate::exe_analysis::is_gui_subsystem(&src.to_string_lossy()) {
+        return Err(AppError::new(
+            "EXE_NO_CLI",
+            format!(
+                "「{file_name}」是图形界面程序，无法作为命令行工具调用（No CLI）——请改用自带 CLI 的版本或命令行封装"
+            ),
+        ));
+    }
+
     // 2) id 白名单合法 + 显示名/描述/默认参数
     let ts = now_millis();
     let id = format!("local-tool-{ts}");
@@ -1350,7 +1361,7 @@ pub(crate) fn auto_install_exe_in(
     match hits.len() {
         0 => Err(AppError::new(
             "AUTO_INSTALL_NOT_FOUND",
-            format!("未找到包含「{keyword}」的可执行文件（仅搜白名单常用目录）"),
+            format!("未在常用目录找到「{keyword}」，请确认已安装"),
         )),
         1 => {
             let info = exe_to_plugin_in(base, &hits[0].path, None, None, None, Some("skill".to_string()))?;
@@ -1587,6 +1598,7 @@ pub async fn call_plugin_method(
 /// uninstall_plugin(pluginId, purgeData)（契约 §3.1 配套）
 ///
 /// `purge_data = true` 整目录删除；`false` 保留插件目录内的 `data/`，仅删其余文件。
+/// 删除成功后刷新 plugin_runtime 进程池缓存（驱逐该插件常驻进程，避免复用已删目录进程）。
 #[tauri::command]
 pub fn uninstall_plugin(plugin_id: String, purge_data: bool) -> Result<(), AppError> {
     let dir = find_plugin_dir(&plugins_dir(), &plugin_id).ok_or_else(|| {
@@ -1599,22 +1611,24 @@ pub fn uninstall_plugin(plugin_id: String, purge_data: bool) -> Result<(), AppEr
         std::fs::remove_dir_all(&dir).map_err(|e| {
             AppError::internal().with_detail(format!("删除插件目录失败：{e}"))
         })?;
-        return Ok(());
-    }
-    // 保留 data/，删其余（文件 + 非 data 子目录）
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.file_name().map(|n| n == "data").unwrap_or(false) {
-                continue;
+    } else {
+        // 保留 data/，删其余（文件 + 非 data 子目录）
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.file_name().map(|n| n == "data").unwrap_or(false) {
+                    continue;
+                }
+                let _ = if p.is_dir() {
+                    std::fs::remove_dir_all(&p)
+                } else {
+                    std::fs::remove_file(&p)
+                };
             }
-            let _ = if p.is_dir() {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            };
         }
     }
+    // 刷新 plugin_runtime 缓存：驱逐该插件的常驻进程（目录已删，进程必须清掉）
+    crate::plugin_runtime::evict_plugin_pooled(&plugin_id);
     Ok(())
 }
 
@@ -2224,6 +2238,41 @@ mod tests {
         )
         .expect_err("不存在应报错");
         assert_eq!(err2.code, "EXE_TOOL_SRC");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 真实环境：搜索 git 应命中（本机已安装），且命中项均为 console 子系统（可直接封装运行）。
+    #[test]
+    fn search_git_finds_console_exe() {
+        let hits = search_local_exe_impl("git").expect("搜索 git 失败");
+        assert!(!hits.is_empty(), "本机应能搜到 git");
+        for h in &hits {
+            let lower = h.path.to_lowercase();
+            assert!(
+                !crate::exe_analysis::is_gui_subsystem(&h.path),
+                "git 应为 console 工具，而非 GUI：{}",
+                lower
+            );
+        }
+        assert!(
+            hits.iter().any(|h| {
+                h.name.to_lowercase().starts_with("git")
+                    || h.path.to_lowercase().contains("git")
+            }),
+            "命中项应包含 git"
+        );
+    }
+
+    /// GUI 子系统程序（notepad.exe）封装时应被 No CLI 拦截，避免装完点运行才报错。
+    #[test]
+    fn exe_to_plugin_rejects_gui_subsystem() {
+        let gui = r"C:\Windows\System32\notepad.exe";
+        if !Path::new(gui).is_file() {
+            return; // 非 Windows 跳过
+        }
+        let base = tmp_dir("exetool-gui");
+        let err = exe_to_plugin_in(&base, gui, None, None, None, None).expect_err("GUI 应被拦截");
+        assert_eq!(err.code, "EXE_NO_CLI");
         std::fs::remove_dir_all(&base).ok();
     }
 

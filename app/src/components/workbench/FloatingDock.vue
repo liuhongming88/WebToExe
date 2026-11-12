@@ -6,7 +6,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import MarkdownIt from "markdown-it";
-import { api, type SkillMeta } from "../../api/invoke";
+import { api, errMsg, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
 import ModeSwitch from "../common/ModeSwitch.vue";
 import CraftPixelPanel from "./CraftPixelPanel.vue";
@@ -20,6 +20,8 @@ import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
 import { useThemeStore } from "../../stores/theme";
+import { useTaskStore } from "../../stores/taskStore";
+import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
 
@@ -33,7 +35,70 @@ const theme = useThemeStore();
 const discover = useDiscoverStore();
 const macros = useMacrosStore();
 const skills = useSkillsStore();
+const taskStore = useTaskStore();
+const pluginStore = usePluginStore();
 const desktop = "__TAURI_INTERNALS__" in window;
+
+// —— 分任务 / 接口注入（「更多」菜单内的二级展开） ——
+const taskPickOpen = ref(false);
+const injectOpen = ref(false);
+/** 已启用的插件清单（接口注入候选） */
+const enabledPlugins = computed(() => pluginStore.plugins.filter((p) => p.enabled));
+function toggleTaskPick() {
+  taskPickOpen.value = !taskPickOpen.value;
+  injectOpen.value = false;
+}
+function toggleInject() {
+  injectOpen.value = !injectOpen.value;
+  taskPickOpen.value = false;
+  if (injectOpen.value && !pluginStore.plugins.length) void pluginStore.fetchPlugins();
+}
+/** 选择任务：切到该任务 Tab（分任务 = 点按钮选任务） */
+function switchToTask(id: string) {
+  taskStore.switchTask(id);
+  moreOpen.value = false;
+  taskPickOpen.value = false;
+}
+/** 从控制坞直接新建任务（专业模式顶栏没有 +，这里是常驻入口） */
+function newTaskFromDock() {
+  const name = prompt("请输入任务名称 (例如: 贪吃蛇大屏):");
+  if (name) taskStore.createTask(name);
+  moreOpen.value = false;
+  taskPickOpen.value = false;
+}
+const PLUGIN_TYPE_ICON: Record<string, string> = {
+  provider: "🔌",
+  toolchain: "🧰",
+  skill: "🎓",
+  linter: "🔍",
+  verify: "✅",
+};
+function pluginTypeIcon(t: string): string {
+  return PLUGIN_TYPE_ICON[t] ?? "🧩";
+}
+/**
+ * 接口注入：把选中插件的工具接口说明作为一条消息发进当前网页对话，
+ * 让网页 AI 知道平台挂载了哪些可调用的工具接口。
+ */
+async function injectPlugin(p: { id: string; name: string; version: string; type: string; description: string; methods: string[] }) {
+  moreOpen.value = false;
+  injectOpen.value = false;
+  const text = [
+    "【工具接口注入】平台已挂载以下工具接口，你可以在需要时使用：",
+    `- 接口名称：${p.name}（id: ${p.id}，类型: ${p.type}，版本: v${p.version}）`,
+    `- 功能说明：${p.description || "（无描述）"}`,
+    `- 可用方法：${p.methods.length ? p.methods.join("、") : "（无）"}`,
+    "当你需要调用该工具时，请在回复中明确说明要平台调用上述接口。",
+  ].join("\n");
+  try {
+    await api.execWebviewScript(
+      `window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPrompt(${JSON.stringify(text)});`,
+    );
+    log.push("SYS", `已把插件「${p.name}」的工具接口注入当前网页对话`, "ok");
+  } catch (e) {
+    log.push("SYS", `接口注入失败：${errMsg(e)}`, "err");
+  }
+}
 
 // —— 软件功能引导（从「更多」菜单打开） ——
 const guideOpen = ref(false);
@@ -481,6 +546,38 @@ onUnmounted(() => {
           ⚡ {{ m.label }}
         </button>
         <div class="dk-pop-sep"></div>
+        <div class="dk-pop-head">任务与接口</div>
+        <button class="dk-pop-item" @click="toggleTaskPick">🔀 分任务（选择任务）</button>
+        <template v-if="taskPickOpen">
+          <button
+            v-for="t in taskStore.taskList"
+            :key="t.id"
+            class="dk-pop-item sub"
+            :class="{ active: t.id === taskStore.activeTaskId }"
+            @click="switchToTask(t.id)"
+          >
+            <span class="dot" :class="t.status"></span>{{ t.name }}
+          </button>
+          <div v-if="!taskStore.taskList.length" class="dk-pop-empty">还没有任务，新建一个吧</div>
+          <button class="dk-pop-item sub" @click="newTaskFromDock">➕ 新建任务</button>
+        </template>
+        <button class="dk-pop-item" @click="toggleInject">🔌 接口注入（工具接口）</button>
+        <template v-if="injectOpen">
+          <div v-if="!enabledPlugins.length" class="dk-pop-empty">
+            没有已启用的插件，请先到「扩展中心」安装或启用
+          </div>
+          <button
+            v-for="p in enabledPlugins"
+            :key="p.id"
+            class="dk-pop-item sub"
+            :title="p.description || p.id"
+            @click="injectPlugin(p)"
+          >
+            {{ pluginTypeIcon(p.type) }} {{ p.name }}
+            <span class="dk-pop-meta">v{{ p.version }} · {{ p.methods.length }} 方法</span>
+          </button>
+        </template>
+        <div class="dk-pop-sep"></div>
         <button class="dk-pop-item" @click="pickAndUpload">🖼️ 选择图片上传</button>
         <button class="dk-pop-item" @click="openCraft">📐 像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
@@ -671,6 +768,19 @@ onUnmounted(() => {
 .dk-pop-item:hover { background: var(--bg-panel); }
 .dk-pop-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
 .dk-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
+/* 二级展开项（分任务 / 接口注入的子列表）与空态、元信息 */
+.dk-pop-item.sub { padding-left: 22px; font-size: 12px; }
+.dk-pop-empty { padding: 7px 10px 9px; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }
+.dk-pop-meta { margin-left: auto; font-size: 10.5px; color: var(--text-muted); }
+.dk-pop-item.sub .dot {
+  width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; flex-shrink: 0;
+  background: #555; display: inline-block;
+}
+.dk-pop-item.sub .dot.thinking { background: #f1c40f; }
+.dk-pop-item.sub .dot.coding { background: #f1c40f; }
+.dk-pop-item.sub .dot.compiling { background: #3498db; }
+.dk-pop-item.sub .dot.success { background: #2ecc71; }
+.dk-pop-item.sub .dot.error { background: #e74c3c; }
 .voice-live {
   position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 8px; max-width: 320px;

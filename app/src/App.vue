@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { onMounted, watch } from "vue";
 import { RouterView } from "vue-router";
-import StartupSplash from "./components/StartupSplash.vue";
 import { listen } from "@tauri-apps/api/event";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
@@ -27,14 +26,9 @@ const guardian = useGuardianStore();
 const memory = useMemoryStore();
 const webchat = useWebchatStore();
 
-/** 开机动画（赛博朋克启动屏）：完成后隐藏，点击/自动均可跳过 */
-const splashDone = ref(false);
-
-/** 启动屏播完才放行网页子窗口：原生子 Webview 是原生绘制层，永远盖在 HTML 动画之上 */
-function onSplashFinished() {
-  splashDone.value = true;
-  void webchat.markSplashReady();
-}
+/** 启动动画不再覆盖整个界面：它渲染在中栏「网页窗口」位置（RightPanel 内），
+    播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
+    主界面在此期间照常显示、照常可交互。 */
 
 /** 启动模式记忆 key：pro=专业（默认）/ kid=儿童 / dev=开发者 */
 const LS_START_MODE = "webtoexe.startMode";
@@ -113,6 +107,12 @@ watch(
 onMounted(async () => {
   // 弹窗置顶守卫：宿主弹层盖到网页矩形上时临时隐藏原生子 Webview（弹窗永远可见）
   webchat.startPopupGuard();
+  // 死锁兜底：若启动时网页窗口容器未挂载（例如直接落在非工作台路由），启动动画组件不会渲染，
+  // 7s 后强制放行网页子窗口，避免 splashReady 永远为 false。
+  // 正常流程是「3s 视频 + 2s 定格 = 5s」放行，组件自身 6s 兜底，这里再晚 1s 只作最后保险。
+  setTimeout(() => {
+    if (!webchat.splashReady) void webchat.markSplashReady();
+  }, 7000);
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
   try {
     await Promise.all([build.bind(), toolchain.bind(), agent.bind()]);
@@ -142,7 +142,6 @@ onMounted(async () => {
 </script>
 
 <template>
-  <StartupSplash v-if="!splashDone" @finished="onSplashFinished" />
   <RouterView />
 </template>
 

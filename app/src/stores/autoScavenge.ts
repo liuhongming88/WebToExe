@@ -117,7 +117,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
           this.stage = "done";
           this.result = {
             ok: true,
-            text: `✓ 「${r.info.name}」已装进插件库（${r.info.id} · ${r.info.type}）· 方法 ${r.info.methods.join("/")}`,
+            text: `✓ 「${r.info.name}」已装进插件库（${r.info.type}）`,
           };
           void usePluginStore().fetchPlugins();
         } else {
@@ -143,7 +143,7 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
         this.stage = "done";
         this.result = {
           ok: true,
-          text: `✓ 「${info.name}」已装进插件库（${info.id} · ${info.type}）· 方法 ${info.methods.join("/")}`,
+          text: `✓ 「${info.name}」已装进插件库（${info.type}）`,
         };
         void usePluginStore().fetchPlugins();
       } catch (e) {

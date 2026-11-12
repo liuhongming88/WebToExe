@@ -2,9 +2,12 @@
      入口：控制坞「更多 → 🎓 软件功能引导」、设置页头部按钮；首次启动（已登录且未看过）自动弹一次。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useWebchatStore } from "../../stores/webchat";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: "update:open", v: boolean): void }>();
+
+const webchat = useWebchatStore();
 
 const LS_SEEN = "webtoexe.feature_guide.seen";
 
@@ -161,6 +164,8 @@ function onKey(e: KeyboardEvent) {
 watch(
   () => props.open,
   (v) => {
+    // 原生 Webview 永远盖住同矩形 HTML：引导弹窗打开时须隐藏网页，否则会被盖死（z-index 对原生层无效）
+    void webchat.setOverlay(v);
     if (v) {
       active.value = GROUPS[0].id;
       window.addEventListener("keydown", onKey);
@@ -170,7 +175,10 @@ watch(
   },
   { immediate: true },
 );
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKey);
+  void webchat.setOverlay(false);
+});
 </script>
 
 <template>

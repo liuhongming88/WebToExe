@@ -17,7 +17,10 @@
       "https://inscode.net/*",
       "https://yiyan.baidu.com/*",
       "https://www.doubao.com/*",
-      "https://doubao.com/*"
+      "https://doubao.com/*",
+      "https://www.qianwen.com/*",
+      "https://qianwen.com/*",
+      "https://qianwen.aliyun.com/*"
     ]
   },
   "permissions": [

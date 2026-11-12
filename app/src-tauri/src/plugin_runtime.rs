@@ -782,6 +782,24 @@ pub fn kill_all_pooled_processes() {
     }
 }
 
+/// 驱逐某个插件的全部常驻进程（卸载插件后调用）：kill + 移出进程池，
+/// 防止已删除目录的插件进程被后续调用复用。幂等安全（未池化则无操作）。
+pub fn evict_plugin_pooled(plugin_id: &str) {
+    if let Some(pool) = PLUGIN_PROCESS_POOL.get() {
+        let mut guard = pool.lock().unwrap();
+        let mut i = 0;
+        while i < guard.len() {
+            if guard[i].plugin_id == plugin_id {
+                let p = guard.remove(i);
+                log::info!("插件进程池驱逐（卸载）：{plugin_id}");
+                dispose_pooled(p);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
 /// 测试用：清空进程池（避免单测互相污染 / 泄漏进程）。
 #[cfg(test)]
 fn clear_plugin_pool_for_test() {
@@ -1369,11 +1387,7 @@ pub fn query_external_skills_in(base: &Path) -> Vec<SkillPluginMeta> {
 /// 加载单个 skill 插件的 systemPrompt 全文（**按需**，RPC）。
 ///
 /// 失败降级不报错：缺失/禁用/超时/畸形返回 `None`——主脑本轮回退该插件，绝不停摆。
-pub fn load_external_skill_prompt(id: &str) -> Option<String> {
-    load_external_skill_prompt_in(&crate::commands::plugins::plugins_dir(), id)
-}
-
-/// 可注入插件目录的版本（生产走公开版；单元测试传临时目录以隔离 %APPDATA%）。
+/// 可注入插件目录：生产由 brain.rs 传入 plugins_dir，单元测试传临时目录隔离 %APPDATA%。
 pub fn load_external_skill_prompt_in(base: &Path, id: &str) -> Option<String> {
     let dir = crate::commands::plugins::find_plugin_dir(base, id)?;
     let params = CallPluginParams {

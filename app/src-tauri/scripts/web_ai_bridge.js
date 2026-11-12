@@ -282,22 +282,10 @@
   const BOARD_INTENT_RE =
     /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
 
-  // ---------- 拟人化发送节奏（降低风控概率 + 让用户看清过程） ----------
-  // fast=极速（保留原有行为，全部 0 延迟）；normal=模拟人类（默认）；slow=慢速演示（每步 2 秒左右）
-  const SPEED_PRESETS = {
-    fast:   { preMin: 0,    preMax: 0,    postClick: 0,    gap: 0 },
-    normal: { preMin: 800,  preMax: 1500, postClick: 500,  gap: 2000 },
-    slow:   { preMin: 2000, preMax: 3000, postClick: 2000, gap: 2000 },
-  };
-  const SPEED_KEY = "wte:speed";
-  function normalizeSpeed(mode) {
-    const m = String(mode || "").toLowerCase();
-    return SPEED_PRESETS[m] ? m : "normal";
-  }
-  // 站点页面自身会记住上次选择（同一域名刷新后仍生效），前端挂载后还会主动下发一次
-  let speedMode = "normal";
-  try { speedMode = normalizeSpeed(localStorage.getItem(SPEED_KEY)); } catch (e) { /* ignore */ }
-  function speedCfg() { return SPEED_PRESETS[speedMode] || SPEED_PRESETS.normal; }
+  // ---------- 拟人化发送节奏（已固化「正常」档，不再提供三档切换） ----------
+  // 注入后随机停顿 0.8~1.5 秒再点击，点击后再停 0.5 秒；分段之间休息 2 秒。
+  const SPEED = { preMin: 800, preMax: 1500, postClick: 500, gap: 2000 };
+  function speedCfg() { return SPEED; }
   /** 在 [min,max] 间取随机毫秒数；极速模式下为 0 */
   function randMs(min, max) {
     if (max <= 0) return 0;
@@ -305,13 +293,8 @@
     const hi = Math.max(lo, max);
     return lo + Math.floor(Math.random() * (hi - lo + 1));
   }
-  /** 前端/用户切换发送节奏：fast | normal | slow */
-  function setSpeed(mode) {
-    speedMode = normalizeSpeed(mode);
-    try { localStorage.setItem(SPEED_KEY, speedMode); } catch (e) { /* ignore */ }
-    console.log("[WTE] speed mode =", speedMode);
-    return speedMode;
-  }
+  /** 旧接口保留为 no-op：节奏已固化，忽略任何入参 */
+  function setSpeed() { return "normal"; }
 
   /** 当前站点输入框可安全承载的字符数；站点未配置时退到全局保守值 */
   function inputCap() {
@@ -1592,17 +1575,18 @@
           );
           return;
         }
-        // 【用户指令·抓取不再卡大括号】3 秒静默 = 输出已结束：即使大括号未配平也强制提取，
-        // 语法错交给下游「AI 报错自动修复」补括号，绝不在抓取阶段等括号配平（会永远卡死）。
-        if (forceBrace && check.reason === "大括号未配平") {
+        // 【用户指令·抓取不再卡截断】3 秒静默 = 网页输出已结束：无论大括号未配平 / HTML 未闭合 /
+        // 结构不完整，都强制提取当前代码交给后端缝合（Draft & Refine）补全，
+        // 绝不在抓取阶段死等标签闭合（会永远卡死）。语法错交由后端缝合 + 编译器/打回兜底。
+        if (forceBrace) {
           status(
             "force-brace",
-            "[RPA] 网页静默 3 秒但大括号未配平：按指令强制提取当前代码，交由 AI 报错自动修复补全。",
+            "[RPA] 网页静默 3 秒但代码不完整（" + check.reason + "）：按指令强制提取，交由后端缝合补全。",
           );
           if (!sendCode(code, "force-brace")) return;
           return;
         }
-        // 网页监工 Agent：结构未写完（截断 / 标签未闭合）→ 不熔断，强制多等一轮再抓，
+        // 非强制路径：网页监工 Agent：结构未写完（截断 / 标签未闭合）→ 不熔断，强制多等一轮再抓，
         // 绝不把半截代码落盘。走 reportEmpty 的 3 次熔断器，避免无限重试。
         reportMonitorWait(check.reason);
         reportEmpty(full, "代码未完整，网页监工强制多等（" + check.reason + "）");
@@ -1611,6 +1595,16 @@
       // 网页监工：结构完整性再校验（大屏 </script>/</body>、C++ main()）——不完整绝不落盘
       const issue = completenessIssue(code);
       if (issue) {
+        // 【用户指令·抓取不再卡截断】静默后结构仍不完整（缺 </html>/</script>/main()）：
+        // 同样强制放行，交给后端缝合补全，绝不在抓取阶段死等。
+        if (forceBrace) {
+          status(
+            "force-brace",
+            "[RPA] 网页静默 3 秒但结构未完整（" + issue + "）：强制提取，交由后端缝合补全。",
+          );
+          if (!sendCode(code, "force-brace")) return;
+          return;
+        }
         reportMonitorWait(issue);
         reportEmpty(full, issue);
         return;
@@ -1883,6 +1877,9 @@
       afterPrompt: lastPromptAt > 0,
       seq: promptSeq,
       ts: Date.now(),
+      // 架构级重构：原始全量回复文本（含 markdown 标记与全部碎片）原样回传，
+      // 前端不做任何截断校验，全部交给后端 refine_web_code 缝合。
+      raw: lastReplyText,
     });
     const msg = source === "forced"
       ? "[RPA] 强制提取校验通过（" + code.length + " 字），已回传平台。"
@@ -2886,9 +2883,84 @@
     return false;
   }
 
+  // ---------- RPA 风控/非对话页检测：注入前熔断（防死循环） ----------
+  /**
+   * 检测网页是否已进入风控/非对话页（注入前必查，命中立即熔断）。
+   * 返回原因字符串（"risk-page" | "no-input"），正常返回 ""。
+   *  - 明确风控文案（验证码/访问异常/“有什么我能帮你的吗”等）→ 立即熔断；
+   *  - 找不到聊天输入框：仅当页面已渲染完成（非加载中）才判，避免误杀正常导航。
+   */
+  function detectRiskControl() {
+    try {
+      const bodyText = ((document.body && document.body.innerText) || "").slice(0, 3000);
+      const riskRe = /(有什么我能帮你的吗|请完成.{0,12}验证|安全验证|人机验证|访问异常|请求过于频繁|操作频繁|异常访问|安全检测|verify\s*you|captcha|滑动验证|图形验证|重新登录)/i;
+      if (riskRe.test(bodyText)) return "risk-page";
+      if (document.readyState === "complete" && !findInput()) return "no-input";
+      return "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /** RPA 熔断：停止本轮全部自动重试 + 大红字报错 + 通知宿主停止注入循环（防死循环） */
+  function rpaAbort(reason) {
+    abortedSeq = promptSeq; // 该轮不再抓取，也不再自动重试
+    if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    status("rpa-abort", "[RPA] 网页状态异常或被风控，请手动刷新或更换网页！(" + reason + ")");
+    emit("web-ai-rpa-abort", { reason: reason, ts: Date.now(), seq: promptSeq });
+  }
+
+  // ---------- Webview 白屏监测：页面大面积空白 → 自动 reload（防白屏崩溃） ----------
+  let whiteStreak = 0;
+  let lastReloadAt = 0;
+  const WHITE_CHECK_MS = 3000;         // 检测周期
+  const WHITE_STREAK_MAX = 2;          // 连续 2 个周期（约 6s）仍空白才判白屏，避免误杀加载中
+  const WHITE_RELOAD_COOLDOWN = 30000; // 30 秒内最多自动 reload 一次，防止 reload 后仍白屏的无限循环
+  /** 页面是否疑似白屏：无聊天输入框 + 无实质文字 + 无可视子元素 */
+  function pageLooksBlank() {
+    try {
+      if (!document.body) return false;
+      if (document.readyState === "loading") return false; // 加载中不判
+      if (findInput()) return false; // 有聊天输入框 → 绝不是白屏
+      const text = (document.body.innerText || "").trim();
+      if (text.length >= 30) return false; // 有实质文字内容 → 非白屏
+      let visible = 0;
+      for (let i = 0; i < document.body.children.length; i++) {
+        const r = document.body.children[i].getBoundingClientRect();
+        if (r.width > 8 && r.height > 8) { visible += 1; break; }
+      }
+      return visible === 0;
+    } catch (e) {
+      return false;
+    }
+  }
+  function startWhiteScreenGuard() {
+    setInterval(function () {
+      if (pageLooksBlank()) {
+        whiteStreak += 1;
+        if (whiteStreak >= WHITE_STREAK_MAX) {
+          whiteStreak = 0;
+          if (Date.now() - lastReloadAt < WHITE_RELOAD_COOLDOWN) return; // 冷却期内不重复 reload
+          lastReloadAt = Date.now();
+          console.log("[WTE] white-screen detected, reloading webview");
+          status("white-screen", "检测到页面白屏（无输入框且无内容），自动刷新网页…");
+          emit("web-ai-whitescreen", { ts: Date.now() });
+          try { window.location.reload(); } catch (e) { /* noop */ }
+        }
+      } else {
+        whiteStreak = 0;
+      }
+    }, WHITE_CHECK_MS);
+  }
+
   function deliver(payload) {
     const text = String(payload == null ? "" : payload);
     if (!text.trim()) return;
+    // RPA 防死循环：注入前先检测风控/非对话页，命中明确风控文案立即熔断（绝不死循环注入重试）。
+    // "no-input"（页面可能仍在加载）不在此熔断，交给 attempt 的等待逻辑继续按次数探测。
+    const risk0 = detectRiskControl();
+    if (risk0 === "risk-page") { rpaAbort(risk0); return; }
     // 注意：不重置 captchaActive —— 用户还没完成验证时，新发送也应继续暂停等待
     chatEntryTried = false;  // 每次发送重置「进入聊天界面」尝试状态
     markPlatformSend();
@@ -3011,6 +3083,9 @@
       }
       const el = findInput();
       if (!el) {
+        // RPA 防死循环：每次等待都先检测风控/非对话页，命中立即熔断（不再无脑重试 20 次）
+        const risk = detectRiskControl();
+        if (risk) { rpaAbort(risk); return; }
         if (++tries <= 20) {
           // 第 3 次仍找不到输入框：尝试点击「日常」/「新建对话」进入聊天界面（千问工作台场景）
           if (tries === 3) tryEnterChatMode();
@@ -3499,7 +3574,7 @@
     forceExtract: forceExtract,
     /** 拟人化发送节奏：fast（极速）| normal（正常，默认）| slow（慢速演示） */
     setSpeed: setSpeed,
-    getSpeed: function () { return speedMode; },
+    getSpeed: function () { return "normal"; },
     /** 任务隔离：点击网页「新建对话」，返回是否成功 */
     newChat: newChat,
     /** 人工接管：用户完成验证码后恢复自动流程 */
@@ -3535,11 +3610,19 @@
     /** 自动打回：输入框占用检测 + 纠错指令注入发送（结果通过 web-ai-reject 事件回传） */
     hasComposerText: composerHasText,
     sendCorrection: sendCorrection,
+    /** 单元测试/调试入口：RPA 风控检测与白屏判定（产品自动流程不直接调用） */
+    _risk: {
+      detect: detectRiskControl,
+      blank: pageLooksBlank,
+      abort: rpaAbort,
+    },
     emit: emit,
   };
 
   function boot() {
     bootObserver();
+    // Webview 白屏监测：页面大面积空白 → 自动 reload（防白屏崩溃）
+    startWhiteScreenGuard();
     // 历史对话可能已含代码块：先建立基线，之后只回传“新出现”的代码
     setTimeout(function () {
       if (!baselineDone) {

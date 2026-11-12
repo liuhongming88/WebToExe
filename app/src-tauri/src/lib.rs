@@ -106,6 +106,7 @@ pub fn run() {
             commands::build::list_artifacts,
             commands::build::run_artifact,
             commands::build::delete_artifact,
+            commands::build::reveal_artifact,
             commands::android::adb_check,
             commands::android::adb_install,
             commands::build::save_output_as,

@@ -15,6 +15,7 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { emit } from "@tauri-apps/api/event";
+import { confirm as dialogConfirm } from "@tauri-apps/plugin-dialog";
 import { api, errMsg, type RouteResult, type ScraplingBlock } from "../api/invoke";
 import {
   onWebAiCode,
@@ -2778,7 +2779,12 @@ export const useAgentStore = defineStore("agent", {
             this.phase = "waiting";
             return;
           }
-          await this.applyCode(p.code);
+          // 🧵 主脑缝合前置步骤（Draft & Refine）：抓取到的代码（桥接已提取/解围栏，未做前端截断校验）
+          // 先交给后端 refine_code 体检/缝合补全，再落盘编译；缝合失败回退原始代码，绝不丢结果。
+          // 用 p.code（干净代码）而非 p.raw（含围栏全文）：后端 code_needs_refine 与直通路径
+          // 均以干净代码为设计输入，raw 仅留作诊断与未来多块打包场景。
+          const merged = await this.refineCode(p.code || p.raw || "");
+          if (merged) await this.applyCode(merged);
         } finally {
           this.extracting = false;
         }
@@ -2980,6 +2986,16 @@ export const useAgentStore = defineStore("agent", {
         if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
         return;
       }
+      if (p.stage === "rpa-abort") {
+        // RPA 风控/非对话页熔断：立即停止自动重试，绝不死循环注入（防猝死）
+        this.noCodeHint = "";
+        log.push("WEB", p.message || "[RPA] 网页状态异常或被风控，请手动刷新或更换网页！", "err");
+        this.status = "⚠ 网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页";
+        if (this.mode === "auto") {
+          this.stop("failed", "网页状态异常或被风控，已停止自动重试。请手动刷新或更换网页后重新发起");
+        }
+        return;
+      }
       if (p.stage === "capture-error") {
         log.push("WEB", p.message || "提取代码异常", "err");
         return;
@@ -3131,6 +3147,49 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       this.stop("failed", p.message || "网页输入框不可用，请人工接管");
+    },
+
+    /**
+     * 🧵 主脑缝合（Draft & Refine）：把网页抓取到的碎片化代码（含 markdown 标记、未做任何前端
+     * 截断校验）交给后端 `refine_code` 缝合，补全截断/未闭合的标签与大括号后返回可编译代码。
+     *
+     * 后端 `orchestrator::code_needs_refine` 先做完整性体检：代码已完整 → refined=false 原码直通
+     * （不浪费一次 API 调用）；确实截断才调模型缝合（refined=true）。
+     * 这是「抓取 → 写盘 → 编译」链路的固定前置步骤：每次抓取都先体检/缝合再落盘。
+     * 缝合通道失败（API 兜底未启用 / 网关未就绪 / 模型异常）时回退用原始抓取代码，绝不丢结果——
+     * 宁可让编译器报错走原报错打回流程，也不让抓取成果付诸东流。
+     * @returns 待落盘编译的代码；输入为空时原样返回空串（调用方据此跳过编译）
+     */
+    async refineCode(rawCode: string): Promise<string> {
+      const log = useLogStore();
+      const raw = String(rawCode ?? "").trim();
+      if (!raw) return raw;
+      log.push("AGENT", "[主脑] 正在接管网页碎片代码，进行 API 极速缝合…", "warn");
+      this.status = "主脑正在缝合网页碎片代码（补全截断/未闭合标签）…";
+      try {
+        const r = await api.refineCode(raw);
+        if (r?.ok && r.code && r.code.trim()) {
+          if (r.refined) {
+            log.push(
+              "AGENT",
+              `[主脑] 代码缝合成功，已补全缺失标签（${(r.code.length / 1024).toFixed(1)} KB），正在编译…`,
+              "ok",
+            );
+          } else {
+            log.push(
+              "AGENT",
+              `[主脑] 完整性体检通过，代码无需缝合，直接编译（${(r.code.length / 1024).toFixed(1)} KB）`,
+              "ok",
+            );
+          }
+          return r.code;
+        }
+        log.push("AGENT", "[主脑] 缝合通道未返回可编译代码，已回退用原始抓取代码编译", "warn");
+        return raw;
+      } catch (e) {
+        log.push("AGENT", `[主脑] 缝合通道异常（${errMsg(e)}），已回退用原始抓取代码编译`, "warn");
+        return raw;
+      }
     },
 
     async applyCode(code: string) {
@@ -4477,6 +4536,30 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       this.noCodeRounds += 1;
+      // —— 失败退避（防封号）：第 3 轮仍未抓到代码 → 停下来弹确认框，让用户决定是否继续重试 ——
+      // 连续自动重试极易触发风控/封号，绝不在用户不知情时无限注入。选「否」立即停，选「是」重置计数再继续。
+      if (this.noCodeRounds >= 3) {
+        // 原生对话框（plugin-dialog）：异步 + 始终置顶，绝不阻塞主线程，也不会被原生子 Webview 盖住。
+        // 同步 window.confirm 在「子 Webview 层叠于 HTML 之上」的架构里会被 Webview 的 HWND 遮住，
+        // 用户看不到也点不到 → 主线程挂死 → 整个平台按钮失灵。这是防猝死熔断的关键一环。
+        let goOn = false;
+        try {
+          goOn = await dialogConfirm(
+            "网页已经连续 3 轮没有吐出代码。\n\n继续重试可能触发风控/封号。\n\n是否继续重试？",
+            { title: "确认继续重试？", kind: "warning" },
+          );
+        } catch (e) {
+          log.push("SYS", `确认框调用失败，按「停止重试」处理：${errMsg(e)}`, "err");
+          goOn = false;
+        }
+        if (!goOn) {
+          log.push("SYS", "用户选择停止重试：网页连续 3 轮未产出代码，自动托管停止", "err");
+          this.stop("failed", "网页连续 3 轮未吐出代码，已按用户选择停止重试");
+          return;
+        }
+        log.push("SYS", "用户选择继续重试：已重置连续空抓计数，重新发起一轮", "warn");
+        this.noCodeRounds = 0;
+      }
       // ③ 兜底决策点：连续 SCRAPLING_STRIKES 次检测不到代码块，或已遇 Cloudflare/安全验证
       //（captchaPending）——内置 RPA 大概率因网页改版/反爬而报废。
       // 先呼叫 Scrapling 外部引擎暴力抓取当前页；接管成功本轮完成。

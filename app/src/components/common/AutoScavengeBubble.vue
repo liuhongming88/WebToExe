@@ -71,6 +71,18 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- 执行中：runFlow 把 stage 置 done 但 result 尚未落地，此前这里是张空白卡片，
+           用户完全看不到「生成技能」的加载。补一行人话 + 进度指示。 -->
+      <div v-else-if="auto.loading" class="scav-body">
+        <div class="scav-title">🧠 正在生成技能插件…</div>
+        <div class="scav-text">
+          正在搜索本机已安装的软件，并把它封装成主脑可调用的技能（SKILL）。
+        </div>
+        <div class="scav-progress">
+          <span class="scav-spinner" /> 搜索本机 → 生成技能 → 装进插件库
+        </div>
+      </div>
+
       <!-- 结果阶段：成功 / 失败 -->
       <div v-else-if="auto.stage === 'done' && auto.result" class="scav-body">
         <div class="scav-title">{{ auto.result.ok ? "✅ 已装进插件库" : "❌ 封装未完成" }}</div>
@@ -117,6 +129,13 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 .scav-kw {
+  color: var(--accent-color, #4f8cff);
+}
+.scav-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
   color: var(--accent-color, #4f8cff);
 }
 .scav-actions {

@@ -103,7 +103,8 @@ onMounted(() => {
 });
 
 const filteredPlugins = computed(() => {
-  return pluginStore.plugins.filter((p) => p.type === currentTab.value);
+  // store 在测试桩 / 首帧未 hydrate 时 plugins 可能尚未初始化，兜底空数组避免渲染期抛错
+  return (pluginStore.plugins ?? []).filter((p) => p.type === currentTab.value);
 });
 
 /** 试运行：调 chatStream（无则 listModels），实时渲染 plugin://stream 流式增量。 */

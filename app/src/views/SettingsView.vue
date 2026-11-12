@@ -19,6 +19,7 @@ import BrainCard from "../components/BrainCard.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 import PluginManager from "../components/PluginManager.vue";
 import FeatureGuide from "../components/common/FeatureGuide.vue";
+import SystemMatrix from "../components/SystemMatrix.vue";
 
 const toolchain = useToolchainStore();
 const skills = useSkillsStore();
@@ -32,6 +33,8 @@ const skillMsg = ref("");
 const skillBusy = ref("");
 /** 软件功能引导弹窗（头部按钮打开） */
 const guideOpen = ref(false);
+/** 数据大屏（System Matrix）弹窗：由顶部赛博朋克流光按钮唤起 */
+const showMatrix = ref(false);
 
 // ---------- 极客保险箱：所有人可见，6 连击解锁，状态永久记忆 ----------
 // v3：保险箱范围调整（锁定时下方全部高级设置隐藏，解锁后一次性展开），旧版解锁状态不再沿用
@@ -646,6 +649,20 @@ async function clearCache() {
 
 <template>
   <div class="settings">
+    <!-- 「关于 WebToExe」横条按钮：与设置窗口同宽，点击弹出 SystemMatrix 数据大屏 -->
+    <button type="button" class="about-gate" @click="showMatrix = true">
+      <span class="ag-sheen" aria-hidden="true"></span>
+      <span class="ag-ico" aria-hidden="true">
+        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+      </span>
+      <span class="ag-main">
+        <span class="ag-title">关于 WebToExe</span>
+        <span class="ag-sub">数据大屏 · Crafted by liuhongming88</span>
+      </span>
+      <span class="ag-ver">v{{ appInfo?.version ?? "—" }}</span>
+      <svg class="ag-arrow" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+    </button>
+
     <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
     <div class="hero">
       <div class="hero-main">
@@ -1161,6 +1178,9 @@ async function clearCache() {
     <!-- 软件功能引导：头部「功能引导」按钮打开 -->
     <FeatureGuide v-model:open="guideOpen" />
 
+    <!-- SystemMatrix 数据大屏：顶部「关于 WebToExe」按钮唤起，v-model:visible 控制显隐 -->
+    <SystemMatrix v-model:visible="showMatrix" :version="appInfo?.version" />
+
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
       <div class="pkg-modal" @click.stop>
@@ -1232,6 +1252,47 @@ async function clearCache() {
 
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+
+/* ===== 「关于 WebToExe」横条按钮（System Matrix 数据大屏入口）===== */
+.about-gate {
+  position: relative; display: flex; align-items: center; gap: 12px;
+  width: 100%; height: 52px; padding: 0 18px; margin: 0 0 16px;
+  border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 12px;
+  background: #0a0a0a; overflow: hidden; cursor: pointer; text-align: left;
+  transition: border-color 0.25s, box-shadow 0.25s;
+}
+.about-gate:hover {
+  border-color: #00f3ff;
+  box-shadow: 0 0 22px rgba(0, 243, 255, 0.35);
+}
+/* hover 时背后流光从左扫到右 */
+.ag-sheen {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, rgba(232, 121, 249, 0.18) 50%, transparent 100%);
+  transform: translateX(-100%);
+}
+.about-gate:hover .ag-sheen { animation: shimmer 2s infinite; }
+.ag-ico {
+  width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: #00f3ff; background: rgba(0, 243, 255, 0.1);
+  border: 1px solid rgba(0, 243, 255, 0.45);
+}
+.ag-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.ag-title {
+  font-size: 14px; font-weight: 700; letter-spacing: 1px;
+  background: linear-gradient(90deg, #00f3ff, #ffffff);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.ag-sub { font-size: 11px; color: rgba(0, 243, 255, 0.55); font-family: Consolas, monospace; margin-top: 1px; }
+.ag-ver {
+  font-size: 12px; font-family: Consolas, monospace; color: #00f3ff; flex-shrink: 0;
+  border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 6px;
+  padding: 2px 8px; background: rgba(0, 243, 255, 0.08);
+}
+.ag-arrow { color: #00f3ff; flex-shrink: 0; transition: transform 0.25s; }
+.about-gate:hover .ag-arrow { transform: translateX(3px); }
+@keyframes shimmer { 100% { transform: translateX(100%); } }
 
 /* ===== 头部 Hero：标题 / 版本 / 功能引导入口 ===== */
 .hero {

@@ -1,11 +1,14 @@
 <!-- 扩展中心：插件与免费大模型网关入口。
      Popover 版：从侧边栏「扩展中心」按钮向上展开的气泡卡片（父级须为 relative）。
      V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
-     不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。 -->
+     不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。
+     V6.3 极简重构：面板按「三个极简区块（类似 iOS 设置）」组织——
+       A 大模型：下拉框 + 一键获取（成功打勾），今日额度压缩为一行小字；
+       B 接入新工具：单输入框（网址→网页插件 / 软件名→skill 插件），彻底废弃手动选文件；
+       C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { storeToRefs } from "pinia";
-import { open } from "@tauri-apps/plugin-dialog";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
 import { useWebchatStore } from "../stores/webchat";
@@ -13,7 +16,7 @@ import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { useSecurityStore } from "../stores/security";
 import { useUsageStore } from "../stores/usage";
 import UsagePanel from "./common/UsagePanel.vue";
-import { api, errMsg, type Provider, type PluginInfo } from "../api/invoke";
+import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo } from "../api/invoke";
 
 // v-model:visible 受控协议：由侧边栏按钮切换显隐
 const props = defineProps<{ visible: boolean }>();
@@ -59,7 +62,7 @@ const security = useSecurityStore();
 function riskOf(p: PluginInfo) {
   return security.pluginRisk(p);
 }
-// 今日免费额度：常驻小进度条在网关 Hero 里，点开看完整看板
+// 今日免费额度：极简一行小字，点开看完整看板
 const usage = useUsageStore();
 const usageOpen = ref(false);
 // 子 Webview 遮罩：原生绘制层永远盖在 HTML 之上，弹窗打开时必须隐藏网页，否则会被盖死
@@ -67,7 +70,7 @@ const webchat = useWebchatStore();
 // 开发者网关配置：连接后 baseUrl/apiKey 写在这里，模型下拉据此拉取 30 款免费模型
 const dev = useDevmodeStore();
 
-// 网关模型下拉：拉取 /v1/models，默认选第一款，选中即持久化到 brain 配置（发送带此 ID）
+// ================= 区块 A · 大模型 =================
 const gatewayModels = ref<string[]>([]);
 const selectedModel = ref("");
 const modelLoading = ref(false);
@@ -79,42 +82,104 @@ const giteeProviderUrl =
 const isInstalling = ref(false);
 const installMsg = ref<{ ok: boolean; text: string } | null>(null);
 
-// 一键网页转插件：RPA 探测 → extractDom → 后端生成符合契约的插件并安装
-const webToolLoading = ref(false);
-const webToolMsg = ref<{ ok: boolean; text: string } | null>(null);
+// ================= 区块 B · 接入新工具 =================
+// 单输入框承担两类接入：网址 → 网页插件（抓取该网页 DOM 生成）；软件名 → 主脑自主吞噬
+// （search_local_exe 白名单搜索 → 唯一直接封装 skill 插件 / 多候选弹窗确认 / 零命中报错）。
+const toolKeyword = ref("");
+const toolBusy = ref(false);
+const toolMsg = ref<{ ok: boolean; text: string } | null>(null);
 
-// 一键本地 EXE 转插件：选 exe → 配置表单 → 生成插件（get_system_prompt 感知 + runExe 调用）
-const exeDialogOpen = ref(false);
-const exeLoading = ref(false);
-const exeMsg = ref<{ ok: boolean; text: string } | null>(null);
-const exeDraft = ref<{
-  exePath: string;
-  name: string;
-  description: string;
-  exeArgs: string;
-  toolType: "skill" | "toolchain";
-}>({ exePath: "", name: "", description: "", exeArgs: "", toolType: "skill" });
+// ================= 区块 C · 我的插件 =================
 const runningPluginId = ref("");
+const listMsg = ref<{ ok: boolean; text: string } | null>(null);
+/** 正在卸载的插件 id（防连点 + 按钮 loading） */
+const uninstallingId = ref("");
 
 // 主脑自主吞噬（V6.3 Auto-Scavenge）：统一数据源在 autoScavenge 全局 store。
 // 扩展中心这里只负责「输入 + 提交」，搜索/封装/候选弹窗/结果展示全由全局气泡接管，
 // 保证扩展中心、Rust 主脑移交、网页 RPA 标记三条入口走同一套流程。
 const autoStore = useAutoScavengeStore();
-const { keyword: autoKeyword, loading: autoLoading } = storeToRefs(autoStore);
+const {
+  loading: autoLoading,
+  stage: autoStage,
+  result: autoResult,
+  source: autoSource,
+  candidates: autoCandidates,
+} = storeToRefs(autoStore);
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ---- 接入模式 + 生成进度（让「生成技能」在面板内可见，不再只靠顶部全局气泡） ----
+/** 输入预判：网址/内置站点名 → 网页插件；其余 → 技能（SKILL）插件 */
+const toolKind = computed<"web" | "skill" | null>(() => {
+  const kw = toolKeyword.value.trim();
+  if (!kw) return null;
+  return matchSite(kw) || looksLikeUrl(kw) ? "web" : "skill";
+});
+/** 最近一次提交的接入类型（进度区标题按它切换） */
+const lastFlowKind = ref<"web" | "skill" | null>(null);
+/** 是否展开进度区（提交后展开，可手动收起） */
+const flowVisible = ref(false);
+/** 任一接入链路正在执行 */
+const flowBusy = computed(() => toolBusy.value || autoLoading.value);
+/** 三步流水线：搜索/抓取 → 生成 → 装进插件库 */
+const flowSteps = computed(() => {
+  const web = lastFlowKind.value === "web";
+  const labels = web
+    ? ["打开网页", "抓取页面", "生成网页插件"]
+    : ["搜索本机软件", "生成技能插件", "装进插件库"];
+  const busy = flowBusy.value;
+  const finished = !busy && (web ? !!toolMsg.value : !!autoResult.value);
+  const picking = !web && autoStage.value === "picking" && autoSource.value === "ext";
+  const ok = web ? toolMsg.value?.ok === true : autoResult.value?.ok === true;
+  return labels.map((label, i) => ({
+    label,
+    state: busy
+      ? i < 2
+        ? "doing"
+        : "wait"
+      : picking
+        ? i < 2
+          ? "done"
+          : "doing"
+        : finished
+          ? ok
+            ? "done"
+            : i < 2
+              ? "done"
+              : "fail"
+          : "wait",
+  }));
+});
+/** 进度区的一行人话状态 */
+const flowStateText = computed(() => {
+  if (flowBusy.value) {
+    return lastFlowKind.value === "web"
+      ? "正在打开网页并抓取页面…"
+      : "正在搜索本机软件并生成技能插件…";
+  }
+  if (lastFlowKind.value === "skill") {
+    if (autoStage.value === "picking") return "发现多个候选，请在顶部弹窗选择要封装的程序";
+    if (autoSource.value !== "ext") return "";
+    return autoResult.value?.ok
+      ? `${autoResult.value.text} · 可在下方「我的插件」里运行`
+      : (autoResult.value?.text ?? "");
+  }
+  return toolMsg.value?.text ?? "";
+});
 
 // 展开/收起：联动子 Webview 遮罩。原生绘制层永远盖在 HTML 之上（web_chat 是原生 Tauri
 // Webview，CSS z-index 对它无效），弹窗打开时必须 setOverlay 隐藏网页，否则会被盖死。
-// 展开时顺带刷新插件列表 + 读回网关配置并自动拉取模型列表（重新拉取，不依赖旧内存数组）。
+// 展开时顺带刷新插件列表 + 读回网关配置并自动拉取模型列表 + 站点清单（供网址判断）。
 watch(
   () => props.visible,
   (v) => {
     if (v) {
       void webchat.setOverlay(true);
       pluginStore.fetchPlugins();
-      // 读回网关配置（供开发者终端/设置页显示）；内嵌网关必定在线，直接拉模型列表
       void dev.loadGateway();
       void loadGatewayModels();
-      // 今日免费额度：打开扩展中心即向网关要一次（后端未提供接口时保持本机估算）
+      void webchat.ensureSites();
       void usage.sync();
     } else {
       void webchat.setOverlay(false);
@@ -129,7 +194,6 @@ onBeforeUnmount(() => {
 
 /** 拉取网关模型列表（GET {baseUrl}/v1/models → 30 多款免费模型），成功默认选第一款 */
 async function loadGatewayModels() {
-  // 网关内嵌在主程序里（同生共死，软件开即在线），直接写死默认基址拉取，无需探测
   const base = GATEWAY_BASE;
   const key = GATEWAY_KEY;
   modelLoading.value = true;
@@ -139,7 +203,6 @@ async function loadGatewayModels() {
     gatewayModels.value = r.models;
     modelMsg.value = r.ok ? `✅ ${r.message}` : r.message;
     if (r.models.length) {
-      // 默认选中第一款；当前选择仍在列表内则保留（不打断用户已做的选择）
       const cur = selectedModel.value;
       if (!cur || !r.models.includes(cur)) {
         selectedModel.value = r.models[0];
@@ -163,10 +226,8 @@ async function persistModel(model: string) {
       cfg.activeProviderId = "dsh-free";
       await api.saveBrainConfig(cfg);
     }
-    // 同步开发者终端/设置页的网关模型显示
     dev.gateway.model = model;
   } catch (e) {
-    // 持久化失败不阻断交互，仅提示
     modelMsg.value = `保存模型失败：${errMsg(e)}`;
   }
 }
@@ -188,137 +249,124 @@ const installFreeFromGitee = async () => {
     if (err) {
       installMsg.value = { ok: false, text: `安装失败：${err}` };
     } else {
-      // 安装成功：直接写入内嵌网关配置（brain.json providers），下拉框即读模型；
-      // 网关与主程序同生共死，无需探测/拉起。
       await applyGatewayToBrainConfig();
-      installMsg.value = {
-        ok: true,
-        text: "✓ 已安装 provider-dsh-free，已接入内嵌网关（下拉框可读模型）",
-      };
-      // 装完插件顺带拉取 30 款免费模型，填充模型下拉
+      installMsg.value = { ok: true, text: "✓ 免 Key 大模型网关已接入" };
       void loadGatewayModels();
     }
-    // 无论成败，重新拉取列表同步状态
     void pluginStore.fetchPlugins();
   } finally {
     isInstalling.value = false;
   }
 };
 
-/** 一键网页转插件：抓取右侧已挂载网页的精简 DOM → 生成 plugin.json + index.mjs + dom.html
- *  → zip 安装 → 刷新插件列表。网页未挂载时给友好提示。 */
-async function webToPlugin() {
-  webToolLoading.value = true;
-  webToolMsg.value = null;
+// ================= 区块 B · 主输入框：网址 or 软件名 =================
+
+/** 判断输入是否像网址（http(s):// 前缀，或域名形态 xxx.yyy[.zzz][/path]） */
+function looksLikeUrl(s: string): boolean {
+  const t = (s || "").trim();
+  if (!t) return false;
+  if (/^https?:\/\//i.test(t)) return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(t);
+}
+
+/** 输入是否命中内置站点（按 name / url / hosts 匹配），命中则返回该站点用于切换 */
+function matchSite(raw: string): WebSiteInfo | null {
+  const t = (raw || "").trim().toLowerCase();
+  if (!t) return null;
+  for (const s of webchat.sites) {
+    const name = (s.name || "").toLowerCase();
+    const url = (s.url || "").toLowerCase().replace(/^https?:\/\//, "");
+    const hosts = (s.hosts || []).map((h) => h.toLowerCase());
+    if (name && t.includes(name)) return s;
+    if (url && t.includes(url)) return s;
+    if (hosts.some((h) => t.includes(h))) return s;
+  }
+  return null;
+}
+
+/** 主入口：判断网址 / 软件名，分别走网页插件 or 主脑自主吞噬 */
+async function submitTool() {
+  const kw = toolKeyword.value.trim();
+  if (!kw) {
+    toolMsg.value = { ok: false, text: "请输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）" };
+    return;
+  }
+  const site = matchSite(kw);
+  const isWeb = !!site || looksLikeUrl(kw);
+  // 每次提交都把进度区展开并按类型切标题，用户能直接看到「生成技能」走到哪一步
+  lastFlowKind.value = isWeb ? "web" : "skill";
+  flowVisible.value = true;
+  toolMsg.value = null;
+  if (isWeb) {
+    await runWebToPlugin(kw, site);
+  } else {
+    // 软件名 → 全局自动吞噬编排（search_local_exe + 唯一封装/多候选弹窗/零命中报错）
+    toolKeyword.value = "";
+    await autoStore.runFlow(kw, "ext");
+  }
+}
+
+/**
+ * 网址 → 网页插件：命中内置站点先切换过去，抓取该网页精简 DOM（RPA 探测），
+ * 后端生成符合契约的插件（plugin.json + index.mjs + dom.html → zip → 安装）。
+ */
+async function runWebToPlugin(raw: string, site: WebSiteInfo | null) {
+  toolBusy.value = true;
+  toolMsg.value = null;
   try {
+    if (site) {
+      const err = await webchat.switchSite(site.id);
+      if (err) {
+        toolMsg.value = { ok: false, text: `打开站点「${site.name}」失败：${err}` };
+        return;
+      }
+      // 等页面加载 + 桥接注入（extractDom 走 RPA 事件，需要桥接就绪）
+      await sleep(2000);
+    }
     if (!webchat.mounted) {
-      webToolMsg.value = {
+      toolMsg.value = {
         ok: false,
-        text: "请先在右侧打开一个网页（AI 对话/站点），再执行转插件",
+        text: "请先在右侧打开该网页（或输入内置站点名如 WorkBuddy），再执行接入",
       };
       return;
     }
-    // RPA 探测：抓取网页精简 DOM（过滤脚本样式，≤5000 字符）
     const dom = await webchat.extractDom(10000);
     if (!dom || !dom.trim()) {
-      webToolMsg.value = { ok: false, text: "未抓到有效 DOM，请先让网页加载完成再重试" };
+      toolMsg.value = { ok: false, text: "未抓到有效 DOM，请让网页加载完成再重试" };
       return;
     }
-    const info = await api.webToPlugin(dom);
-    webToolMsg.value = {
-      ok: true,
-      text: `✓ 已生成并安装插件「${info.name}」（${info.id}）· 方法 ${info.methods.join("/")}`,
-    };
+    const info = await api.webToPlugin(dom, site?.name || undefined);
+    toolMsg.value = { ok: true, text: `✓ 「${info.name}」已接入 · 网页插件` };
+    toolKeyword.value = "";
     void pluginStore.fetchPlugins();
   } catch (e) {
-    webToolMsg.value = { ok: false, text: `转插件失败：${errMsg(e)}` };
+    toolMsg.value = { ok: false, text: `接入失败：${errMsg(e)}` };
   } finally {
-    webToolLoading.value = false;
+    toolBusy.value = false;
   }
 }
 
-/** 选择本地 exe 文件，填入配置表单草稿并打开配置弹窗 */
-async function pickExe() {
-  const selected = await open({
-    multiple: false,
-    filters: [{ name: "可执行文件", extensions: ["exe"] }],
-  });
-  if (typeof selected !== "string") return; // 用户取消
-  const file = selected.split(/[\\/]/).pop() ?? selected;
-  exeDraft.value = {
-    exePath: selected,
-    name: file.replace(/\.exe$/i, ""),
-    description: "",
-    exeArgs: "",
-    toolType: "skill",
-  };
-  exeMsg.value = null;
-  exeDialogOpen.value = true;
-}
+// ================= 区块 C · 插件卡片 =================
 
-/** 提交配置：调后端 exe_to_plugin 生成并安装插件，成功后刷新列表 */
-async function submitExeToPlugin() {
-  const d = exeDraft.value;
-  if (!d.exePath) {
-    exeMsg.value = { ok: false, text: "请先选择 exe 文件" };
-    return;
+/** 图标：按插件类型映射（无 icon 字段，用类型 emoji 作图标） */
+function iconOf(p: PluginInfo): string {
+  switch (p.type) {
+    case "provider":
+      return "🤖";
+    case "toolchain":
+      return "🔧";
+    case "linter":
+      return "🧪";
+    case "verify":
+      return "✅";
+    case "skill":
+    default:
+      return p.methods.includes("runExe") ? "📦" : "🧩";
   }
-  if (!d.name.trim()) {
-    exeMsg.value = { ok: false, text: "请填写工具名称" };
-    return;
-  }
-  // 前端防线②：把任意 exe 封装成插件 = 授权主脑随时拉起它，导入前必须明确确认
-  const go = await security.request({
-    title: "确认把该 EXE 封装为插件？",
-    subtitle: "封装后主脑可以随时调用它，该程序将以你的用户权限在本机运行。",
-    items: [
-      `程序路径：${d.exePath}`,
-      `插件名称：${d.name.trim()}`,
-      "仅导入你自己信任的程序；来源不明的 exe 可能窃取文件或联网外传数据",
-    ],
-    level: "warn",
-    confirmText: "我确认该程序可信，继续封装",
-  });
-  if (!go) {
-    exeMsg.value = { ok: false, text: "已取消封装（风险未确认）" };
-    return;
-  }
-  exeLoading.value = true;
-  exeMsg.value = null;
-  try {
-    const info = await api.exeToPlugin({
-      exePath: d.exePath,
-      name: d.name.trim(),
-      description: d.description.trim() || undefined,
-      exeArgs: d.exeArgs.trim() || undefined,
-      toolType: d.toolType,
-    });
-    exeDialogOpen.value = false;
-    exeMsg.value = {
-      ok: true,
-      text: `✓ 已生成插件「${info.name}」（${info.id} · ${info.type}）· 方法 ${info.methods.join("/")}`,
-    };
-    void pluginStore.fetchPlugins();
-  } catch (e) {
-    exeMsg.value = { ok: false, text: `导入失败：${errMsg(e)}` };
-  } finally {
-    exeLoading.value = false;
-  }
-}
-
-// ================= 万物皆可插件（V6.3 Auto-Scavenge） =================
-// 一句话搜索 + 封装：用户说「把 Trae 装进来」→ 提取 Trae → 本机白名单目录搜索
-// → 唯一候选直接封装成 skill 插件；多个候选弹窗确认；零命中报错。黑名单在 Rust 侧双保险。
-// 逻辑已上收至 autoScavenge 全局 store（与 Rust 主脑移交 / 网页 RPA 标记共用一套编排）。
-
-/** 输入框提交：交给全局 store 跑搜索+封装，结果由全局气泡展示 */
-function submitAutoInstall() {
-  void autoStore.runFlow(autoKeyword.value, "ext");
 }
 
 /** 运行 exe 插件（验证 runExe 通道）：调 call_plugin_method 拉起插件进程跑 exe */
 async function runExePlugin(p: PluginInfo) {
-  // 前端防线②：非官方 / 未签名插件，运行前必须让用户明确确认（Rust 侧还有黑名单 + 沙箱兜底）
   const verdict = security.pluginRisk(p);
   if (verdict.level !== "ok") {
     const go = await security.request({
@@ -329,12 +377,12 @@ async function runExePlugin(p: PluginInfo) {
       confirmText: "我确认来源可信，继续运行",
     });
     if (!go) {
-      exeMsg.value = { ok: false, text: `已取消运行「${p.name}」（风险未确认）` };
+      listMsg.value = { ok: false, text: `已取消运行「${p.name}」（风险未确认）` };
       return;
     }
   }
   runningPluginId.value = p.id;
-  exeMsg.value = null;
+  listMsg.value = null;
   try {
     const r = await api.callPluginMethod({
       pluginId: p.id,
@@ -345,18 +393,49 @@ async function runExePlugin(p: PluginInfo) {
     });
     if (r.ok) {
       const res = (r.result ?? {}) as { stdout?: string; stderr?: string; code?: number };
-      const out = (res.stdout ?? "").slice(0, 120) || "(无输出)";
-      exeMsg.value = {
-        ok: true,
-        text: `「${p.name}」运行完成：exit=${res.code ?? "?"} · ${out}`,
-      };
+      const code = res.code ?? -1;
+      if (code === 0) {
+        const out = (res.stdout ?? "").slice(0, 120) || "(无输出)";
+        listMsg.value = { ok: true, text: `「${p.name}」运行完成 · ${out}` };
+      } else if (code < 0 || code > 255) {
+        // Windows 进程异常退出（负数或超大无符号码，如 2147483651）→ 友好化，隐藏底层码
+        listMsg.value = { ok: false, text: "❌ 插件启动失败：该软件不支持后台运行" };
+      } else {
+        listMsg.value = { ok: false, text: `「${p.name}」运行结束：exit=${code}` };
+      }
     } else {
-      exeMsg.value = { ok: false, text: `「${p.name}」运行失败：${r.error?.message ?? "未知错误"}` };
+      listMsg.value = { ok: false, text: `❌ 插件启动失败：${r.error?.message ?? "未知错误"}` };
     }
   } catch (e) {
-    exeMsg.value = { ok: false, text: `调用失败：${errMsg(e)}` };
+    listMsg.value = { ok: false, text: `调用失败：${errMsg(e)}` };
   } finally {
     runningPluginId.value = "";
+  }
+}
+
+/** 卸载插件：右侧红【卸载】按钮，确认后整目录删除（purgeData=true）+ 刷新运行时列表 */
+async function uninstallPlugin(p: PluginInfo) {
+  if (uninstallingId.value === p.id) return;
+  const go = await security.request({
+    title: `卸载插件「${p.name}」？`,
+    subtitle: "将从插件库移除该插件及其程序文件，主脑将无法再调用它。",
+    items: [`插件：${p.name}（${p.type}）`, "此操作不可撤销"],
+    level: "danger",
+    confirmText: "确认卸载",
+  });
+  if (!go) {
+    listMsg.value = { ok: false, text: `已取消卸载「${p.name}」` };
+    return;
+  }
+  uninstallingId.value = p.id;
+  listMsg.value = null;
+  try {
+    const err = await pluginStore.uninstallPlugin(p.id, true);
+    listMsg.value = err
+      ? { ok: false, text: `卸载失败：${err}` }
+      : { ok: true, text: `✓ 「${p.name}」已卸载` };
+  } finally {
+    uninstallingId.value = "";
   }
 }
 
@@ -366,78 +445,40 @@ function closeModal() {
 </script>
 
 <template>
-  <!-- Popover：从按钮上方展开，宽度与按钮（.ext-anchor）完全对齐，落在左栏 HTML 带内 -->
+  <!-- Popover 必须严格落在左栏 HTML 带内：原生 Webview 画在中栏且永远盖住同矩形 HTML，
+       弹窗一旦越界到中栏就会被网页挡住。宽度 = 左栏宽度（由 MainLayout 的 railW 控制）。 -->
   <div v-if="visible" class="ext-popover">
     <!-- 透明遮罩：盖住整页，点任意处关闭（位于卡片下方） -->
     <div class="ext-backdrop" @click="closeModal"></div>
 
     <div class="ext-card">
-      <!-- 顶部渐变 Hero：AI 核心引擎 + 一键免费获取 -->
-      <div class="ext-hero">
-        <div class="ext-hero-badge">AI 核心引擎</div>
-        <div class="ext-hero-title">免 Key 免费大模型</div>
-        <div class="ext-hero-desc">一键安装官方 Provider，内嵌网关随程序常驻在线</div>
-        <!-- 今日免费额度常驻小进度条：点开看完整看板（请求次数 / Token / 重置时间） -->
-        <div
-          class="ext-usage"
-          :class="{ warn: usage.warning, over: usage.exhausted }"
-          :title="`${usage.sourceLabel} · 点击查看今日免费额度明细`"
-          @click="usageOpen = true"
-        >
-          <span class="ext-usage-label">今日额度</span>
-          <span class="ext-usage-bar">
-            <i :style="{ width: Math.max(usage.requestPct, usage.tokenPct) + '%' }"></i>
-          </span>
-          <span class="ext-usage-num">
-            {{ usage.requests }}/{{ usage.limitRequests }} 次 · {{ (usage.tokens / 1000).toFixed(1) }}k/{{
-              Math.round(usage.limitTokens / 1000)
-            }}k
-          </span>
-        </div>
-        <button
-          class="ext-hero-btn"
-          :disabled="isInstalling"
-          @click="installFreeFromGitee"
-        >
-          <span v-if="isInstalling" class="ext-spinner" />
-          <span v-else class="ext-glow">⚡</span>
-          {{ isInstalling ? "正在安装…" : "一键免费获取" }}
-        </button>
-        <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
-          {{ installMsg.text }}
-        </div>
-      </div>
-
-      <!-- 🤖 万物皆可插件（V6.3 最显眼入口）：一句话搜索+封装——说「把 Trae 装进来」→ 本机白名单目录搜索 → 弹窗确认 -->
-      <div class="ext-exe-tool ext-auto-hero">
-        <div class="ext-exe-tool-row">
-          <span class="ext-exe-tool-title">🤖 万物皆可插件</span>
-          <span class="ext-auto-badge">一句话装软件</span>
-        </div>
-        <div class="ext-exe-auto-row">
-          <input
-            v-model="autoKeyword"
-            class="ext-exe-input"
-            placeholder="如 把 Trae 装进来 / ffmpeg"
-            @keyup.enter="submitAutoInstall"
-          />
-          <button class="ext-exe-tool-btn" :disabled="autoLoading" @click="submitAutoInstall">
-            <span v-if="autoLoading" class="ext-spinner" />
-            {{ autoLoading ? "封装中…" : "一键封装" }}
-          </button>
-        </div>
-        <div class="ext-exe-hint">
-          输入软件名 → 平台自动搜索 <code>Program Files</code> / <code>AppData</code> 等白名单目录，
-          唯一命中直接封装，多个命中弹窗确认。系统高危工具（cmd/powershell/regedit 等）已被平台黑名单拦截。
-        </div>
-      </div>
-
-      <!-- 网关模型下拉：连接后自动拉取 30 款免费模型，默认选第一款，发送带此模型 ID -->
-      <div class="ext-model">
-        <div class="ext-model-head">
-          <span class="ext-model-title">免费模型（{{ gatewayModels.length }}）</span>
+      <!-- ============ 区块 A · 大模型 ============ -->
+      <div class="ext-section">
+        <div class="ext-section-title">大模型</div>
+        <div class="ext-model-row">
+          <select
+            v-if="gatewayModels.length"
+            class="ext-model-select"
+            :value="selectedModel"
+            :disabled="modelLoading"
+            title="免费模型下拉：选中即发送"
+            @change="onModelChange"
+          >
+            <option v-for="m in gatewayModels" :key="m" :value="m">{{ m }}</option>
+          </select>
+          <div v-else class="ext-model-empty">未拉取模型</div>
           <button
-            class="ext-model-refresh"
+            class="ext-get-btn"
+            :disabled="isInstalling || modelLoading"
+            title="一键下载安装官方免 Key Provider，接入内嵌网关"
+            @click="installFreeFromGitee"
+          >
+            <span v-if="isInstalling" class="ext-spinner" />
+            <span v-else>⚡</span>
+            {{ isInstalling ? "获取中…" : "一键获取" }}
+          </button>
+          <button
+            class="ext-refresh-btn"
             :disabled="modelLoading"
             title="重新拉取模型列表"
             @click="loadGatewayModels"
@@ -445,132 +486,145 @@ function closeModal() {
             {{ modelLoading ? "…" : "🔄" }}
           </button>
         </div>
-        <select
-          v-if="gatewayModels.length"
-          class="ext-model-select"
-          :value="selectedModel"
-          @change="onModelChange"
-        >
-          <option v-for="m in gatewayModels" :key="m" :value="m">{{ m }}</option>
-        </select>
-        <div v-else class="ext-model-empty">点「🔄」拉取 30 款免费模型</div>
-        <div v-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
+        <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
+          {{ installMsg.text }}
+        </div>
+        <div v-else-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
           {{ modelMsg }}
         </div>
+        <!-- 今日免费额度：极简一行小字，点开完整看板 -->
+        <div
+          class="ext-usage-line"
+          :class="{ warn: usage.warning, over: usage.exhausted }"
+          :title="`${usage.sourceLabel} · 点击查看今日免费额度明细`"
+          @click="usageOpen = true"
+        >
+          今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
+          {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
+        </div>
       </div>
 
-      <!-- 一键网页转插件：抓当前网页 DOM → 生成契约插件并安装 -->
-      <div class="ext-web-tool">
-        <div class="ext-web-tool-row">
-          <span class="ext-web-tool-title">🌐 网页 → 插件</span>
-          <button
-            class="ext-web-tool-btn"
-            :disabled="webToolLoading"
-            :title="webchat.mounted ? '抓取右侧网页 DOM 生成插件' : '需先挂载右侧网页'"
-            @click="webToPlugin"
-          >
-            <span v-if="webToolLoading" class="ext-spinner" />
-            {{ webToolLoading ? "生成中…" : "一键网页转插件" }}
+      <!-- ============ 区块 B · 接入新工具 ============ -->
+      <div class="ext-section">
+        <div class="ext-section-title">接入新工具</div>
+        <div class="ext-tool-row">
+          <input
+            v-model="toolKeyword"
+            class="ext-tool-input"
+            placeholder="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）…"
+            title="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）"
+            :disabled="toolBusy || autoLoading"
+            @keyup.enter="submitTool"
+          />
+          <button class="ext-tool-btn" :disabled="toolBusy || autoLoading" @click="submitTool">
+            <span v-if="toolBusy || autoLoading" class="ext-spinner" />
+            <span v-else>✨</span>
+            <span>{{ toolBusy ? "接入中…" : autoLoading ? "生成中…" : "搜索并接入" }}</span>
           </button>
         </div>
-        <div v-if="webToolMsg" :class="['ext-msg', webToolMsg.ok ? 'ok' : 'err']">
-          {{ webToolMsg.text }}
+        <!-- 模式标记：把「输入软件名 = 生成技能」明示出来，随输入实时高亮 -->
+        <div class="ext-mode-row">
+          <span class="ext-mode-chip" :class="{ on: toolKind === 'web' }">🧩 网页插件</span>
+          <span class="ext-mode-chip" :class="{ on: toolKind === 'skill' }">🧠 生成技能 · SKILL</span>
+          <span class="ext-mode-tip">
+            {{
+              toolKind === "web"
+                ? "抓页面 → 网页插件"
+                : toolKind === "skill"
+                  ? "封装本机软件 → 技能"
+                  : "输入后自动判断"
+            }}
+          </span>
         </div>
-      </div>
-
-      <!-- 一键本地 EXE 转插件：选 exe → 配置 → 生成契约插件（get_system_prompt 感知 + runExe 调用） -->
-      <div class="ext-exe-tool">
-        <div class="ext-exe-tool-row">
-          <span class="ext-exe-tool-title">📦 本地 EXE → 插件</span>
-          <button class="ext-exe-tool-btn" @click="pickExe">导入本地 EXE</button>
-        </div>
-        <div class="ext-exe-hint">
-          例：导入 <code>git.exe</code> · 用途「查看代码版本」· 默认参数 <code>status</code> → 主脑即可帮你查 Git 状态
-        </div>
-        <div v-if="exeMsg" :class="['ext-msg', exeMsg.ok ? 'ok' : 'err']">
-          {{ exeMsg.text }}
-        </div>
-      </div>
-
-      <!-- 插件列表：单列紧凑卡片 -->
-      <div class="ext-list">
-        <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
-          <div class="ext-card-info">
-            <span class="ext-card-name">{{ p.name }}</span>
-            <span class="ext-card-type">{{ p.type }}</span>
-            <!-- 风险徽标：非官方来源标红、未签名标黄，悬停看具体原因 -->
+        <div class="ext-tool-hint">💡 支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
+        <!-- 接入进度：三步流水线，技能生成走到哪一步在面板内直接可见 -->
+        <div v-if="flowVisible" class="ext-flow">
+          <div class="ext-flow-head">
+            <span class="ext-flow-title">{{ lastFlowKind === "web" ? "🧩 生成网页插件" : "🧠 生成技能" }}</span>
+            <span class="ext-flow-state">
+              <span v-if="flowBusy" class="ext-spinner dark" />
+              {{ flowStateText || (flowBusy ? "处理中…" : "等待提交") }}
+            </span>
+            <button class="ext-flow-close" title="收起进度" @click="flowVisible = false">×</button>
+          </div>
+          <div class="ext-flow-steps">
             <span
-              v-if="riskOf(p).level !== 'ok'"
-              class="ext-risk"
-              :class="riskOf(p).level"
-              :title="riskOf(p).reasons.join('\n')"
+              v-for="s in flowSteps"
+              :key="s.label"
+              class="ext-flow-step"
+              :class="s.state"
             >
-              ⚠️ {{ riskOf(p).level === "danger" ? "风险插件" : "未签名" }}
+              <span class="ext-flow-dot">{{
+                s.state === "done" ? "✓" : s.state === "fail" ? "✕" : s.state === "doing" ? "●" : "○"
+              }}</span>{{ s.label }}
             </span>
           </div>
-          <button
-            v-if="p.methods.includes('runExe')"
-            class="ext-run-btn"
-            :disabled="runningPluginId === p.id"
-            :title="'运行 ' + p.name"
-            @click="runExePlugin(p)"
-          >
-            {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
-          </button>
-          <span class="ext-status">已装</span>
-        </div>
-        <div v-if="!pluginStore.plugins.length" class="ext-empty">
-          暂无插件 · 点击上方「一键免费获取」安装
-        </div>
-      </div>
-
-      <!-- EXE 配置弹窗：选择 exe 后填写名称/描述/默认参数/类型 -->
-      <div v-if="exeDialogOpen" class="ext-exe-modal" @click.self="exeDialogOpen = false">
-        <div class="ext-exe-modal-card">
-          <div class="ext-exe-modal-title">导入本地 EXE → 插件</div>
-          <label class="ext-exe-field">
-            <span class="ext-exe-label">工具名称 *</span>
-            <input v-model="exeDraft.name" class="ext-exe-input" placeholder="如 ffmpeg / 批量处理脚本" />
-          </label>
-          <label class="ext-exe-field">
-            <span class="ext-exe-label">用途描述</span>
-            <textarea
-              v-model="exeDraft.description"
-              class="ext-exe-input ext-exe-textarea"
-              placeholder="这个工具是干嘛的？（主脑将据此感知并调用）"
-            ></textarea>
-          </label>
-          <label class="ext-exe-field">
-            <span class="ext-exe-label">默认调用参数</span>
-            <input v-model="exeDraft.exeArgs" class="ext-exe-input" placeholder="如 -i input.mp4 output.mp4（空格分隔，可留空）" />
-          </label>
-          <label class="ext-exe-field">
-            <span class="ext-exe-label">插件类型</span>
-            <select v-model="exeDraft.toolType" class="ext-exe-input">
-              <option value="skill">skill（推荐 · 主脑感知并调用）</option>
-              <option value="toolchain">toolchain（参与编译参数）</option>
-            </select>
-          </label>
-          <div class="ext-exe-modal-actions">
-            <button class="ext-exe-cancel" :disabled="exeLoading" @click="exeDialogOpen = false">取消</button>
-            <button class="ext-exe-confirm" :disabled="exeLoading" @click="submitExeToPlugin">
-              <span v-if="exeLoading" class="ext-spinner" />
-              {{ exeLoading ? "生成中…" : "生成插件" }}
-            </button>
+          <div v-if="autoStage === 'picking' && autoSource === 'ext'" class="ext-flow-more">
+            命中 {{ autoCandidates.length }} 个程序，请在页面顶部的候选弹窗中选择要封装的那个。
           </div>
         </div>
+        <div v-if="toolMsg && lastFlowKind === 'web'" :class="['ext-msg', toolMsg.ok ? 'ok' : 'err']">
+          {{ toolMsg.text }}
+        </div>
       </div>
 
-      <!-- 万物皆可插件候选弹窗已上收至全局 AutoScavengeBubble（常驻应用根），
-           扩展中心关闭时也能接住 Rust 主脑移交 / 网页 RPA 标记的候选确认。 -->
-      <!-- 今日免费额度完整看板（点 Hero 里的进度条打开） -->
-      <UsagePanel v-model:open="usageOpen" />
+      <!-- ============ 区块 C · 我的插件 ============ -->
+      <div class="ext-section">
+        <div class="ext-section-title">我的插件（{{ pluginStore.plugins.length }}）</div>
+        <div class="ext-list">
+          <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
+            <span class="ext-ico">{{ iconOf(p) }}</span>
+            <div class="ext-card-main">
+              <div class="ext-card-name-row">
+                <span class="ext-card-name" :title="p.name">{{ p.name }}</span>
+                <span class="ext-card-type" :title="p.type">{{ p.type }}</span>
+                <span
+                  v-if="riskOf(p).level !== 'ok'"
+                  class="ext-risk"
+                  :class="riskOf(p).level"
+                  :title="riskOf(p).reasons.join('\n')"
+                >
+                  ⚠️
+                </span>
+              </div>
+              <div v-if="p.description" class="ext-card-desc">{{ p.description }}</div>
+            </div>
+            <button
+              v-if="p.methods.includes('runExe')"
+              class="ext-run-btn"
+              :disabled="runningPluginId === p.id"
+              :title="'运行 ' + p.name"
+              @click="runExePlugin(p)"
+            >
+              {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
+            </button>
+            <button
+              class="ext-uninstall-btn"
+              :disabled="uninstallingId === p.id"
+              :title="'卸载 ' + p.name"
+              @click="uninstallPlugin(p)"
+            >
+              <span v-if="uninstallingId === p.id" class="ext-spinner" />
+              {{ uninstallingId === p.id ? "" : "卸载" }}
+            </button>
+          </div>
+          <div v-if="!pluginStore.plugins.length" class="ext-empty">
+            暂无插件 · 在上方输入网址或软件名接入
+          </div>
+        </div>
+        <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
+          {{ listMsg.text }}
+        </div>
       </div>
+
+      <!-- 今日免费额度完整看板（点区块 A 里的额度行打开） -->
+      <UsagePanel v-model:open="usageOpen" />
     </div>
+  </div>
 </template>
 
 <style scoped>
-/* ===== Popover：从按钮上方展开，宽度与按钮（.ext-anchor）完全对齐 ===== */
+/* ===== Popover：宽度严格等于左栏，不越界到中栏原生 Webview 区域 ===== */
 .ext-popover {
   position: absolute;
   left: 0;
@@ -591,136 +645,40 @@ function closeModal() {
   background: #1e1e1e;
   border: 1px solid #374151;
   border-radius: 12px;
-  max-height: 70vh;
+  /* 弹窗在左栏内向上展开，留足顶部余量，避免被 .rail 的 overflow:hidden 裁掉 */
+  max-height: min(66vh, calc(100vh - 96px));
   overflow: auto;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
   color: #e5e7eb;
+  padding: 4px 0 8px;
 }
-/* ===== Hero：渐变顶部 ===== */
-.ext-hero {
-  padding: 14px 14px 16px;
-  border-radius: 11px 11px 0 0;
-  background: linear-gradient(160deg, #312e81 0%, #1e1b4b 55%, #111827 100%);
+/* ===== 区块（iOS 设置式分组） ===== */
+.ext-section {
+  padding: 12px 14px 4px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-.ext-hero-badge {
-  align-self: flex-start;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  color: #c7d2fe;
-  background: rgba(99, 102, 241, 0.22);
-  border: 1px solid rgba(129, 140, 248, 0.4);
-}
-.ext-hero-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: #f9fafb;
-}
-.ext-hero-desc {
-  font-size: 11.5px;
-  color: #9ca3af;
-  margin-bottom: 4px;
-}
-/* 今日免费额度小条：让用户对消耗有感知（点击打开完整看板） */
-.ext-usage {
-  display: flex; align-items: center; gap: 6px;
-  margin: 6px 0 8px; padding: 5px 8px;
-  border-radius: 8px; cursor: pointer;
-  border: 1px solid rgba(77, 141, 255, 0.28);
-  background: rgba(77, 141, 255, 0.08);
-  transition: border-color 0.15s, background 0.15s;
-}
-.ext-usage:hover { border-color: var(--accent); background: rgba(77, 141, 255, 0.16); }
-.ext-usage-label { font-size: 10.5px; color: #cfd8e6; flex-shrink: 0; }
-.ext-usage-bar {
-  flex: 1; min-width: 30px; height: 5px; border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12); overflow: hidden;
-}
-.ext-usage-bar i {
-  display: block; height: 100%; border-radius: 999px;
-  background: linear-gradient(90deg, #4d8dff, #78b3ff);
-  transition: width 0.35s ease;
-}
-.ext-usage-num { font-size: 10.5px; color: #9ca3af; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.ext-usage.warn { border-color: rgba(255, 179, 64, 0.5); background: rgba(255, 179, 64, 0.1); }
-.ext-usage.warn .ext-usage-bar i { background: linear-gradient(90deg, #ffb340, #ffd08a); }
-.ext-usage.over { border-color: rgba(255, 77, 79, 0.5); background: rgba(255, 77, 79, 0.12); }
-.ext-usage.over .ext-usage-bar i { background: linear-gradient(90deg, #ff4d4f, #ff8b8d); }
-.ext-hero-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border: none;
-  border-radius: 8px;
-  background: linear-gradient(90deg, #6366f1, #8b5cf6);
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: filter 0.15s, transform 0.1s;
-}
-.ext-hero-btn:hover:not(:disabled) {
-  filter: brightness(1.1);
-  transform: translateY(-1px);
-}
-.ext-hero-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-.ext-glow {
-  filter: drop-shadow(0 0 6px rgba(255, 220, 120, 0.9));
-  font-size: 13px;
-}
-.ext-msg {
-  font-size: 11.5px;
-}
-.ext-msg.ok {
-  color: #4ade80;
-}
-.ext-msg.err {
-  color: #f87171;
-}
-/* ===== 网关模型下拉 ===== */
-.ext-model {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px 0;
-}
-.ext-model-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
-.ext-model-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #c7d2fe;
+.ext-section + .ext-section {
+  border-top: 1px solid rgba(55, 65, 81, 0.6);
+  margin-top: 8px;
 }
-.ext-model-refresh {
-  flex-shrink: 0;
-  padding: 2px 8px;
-  border: 1px solid #374151;
-  border-radius: 6px;
-  background: transparent;
+.ext-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
   color: #9ca3af;
-  font-size: 12px;
-  cursor: pointer;
+  text-transform: uppercase;
 }
-.ext-model-refresh:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+/* ===== 区块 A · 大模型 ===== */
+.ext-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .ext-model-select {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid #374151;
@@ -733,203 +691,286 @@ function closeModal() {
   border-color: #6366f1;
 }
 .ext-model-empty {
+  flex: 1;
   font-size: 11.5px;
   color: #6b7280;
-  padding: 6px 2px;
+  padding: 4px 2px;
 }
-/* ===== 一键网页转插件 ===== */
-.ext-web-tool {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px 0;
-}
-.ext-web-tool-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ext-web-tool-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #6ee7b7;
-}
-.ext-web-tool-btn {
+.ext-get-btn {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
-  border: 1px solid rgba(110, 231, 183, 0.35);
-  border-radius: 7px;
-  background: rgba(16, 185, 129, 0.12);
-  color: #6ee7b7;
-  font-size: 11.5px;
+  padding: 7px 12px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  color: #fff;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: filter 0.15s, transform 0.1s;
 }
-.ext-web-tool-btn:hover:not(:disabled) {
-  filter: brightness(1.15);
+.ext-get-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
   transform: translateY(-1px);
 }
-.ext-web-tool-btn:disabled {
+.ext-get-btn:disabled {
   opacity: 0.6;
   cursor: wait;
 }
-/* ===== 一键本地 EXE 转插件 ===== */
-.ext-exe-tool {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px 0;
+.ext-refresh-btn {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  cursor: pointer;
 }
-.ext-exe-tool-row {
+.ext-refresh-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* 今日额度：极简一行小字 */
+.ext-usage-line {
+  font-size: 10.5px;
+  color: #6b7280;
+  cursor: pointer;
+  padding: 1px 2px;
+  font-variant-numeric: tabular-nums;
+}
+.ext-usage-line:hover {
+  color: #9ca3af;
+}
+.ext-usage-line.warn {
+  color: #ffb340;
+}
+.ext-usage-line.over {
+  color: #ff6b6d;
+}
+/* ===== 区块 B · 接入新工具 ===== */
+.ext-tool-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
-.ext-exe-tool-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #fbbf24;
+.ext-tool-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #262626;
+  color: #f3f4f6;
+  font-size: 11.5px;
+  outline: none;
 }
-.ext-exe-tool-btn {
-  flex-shrink: 0;
+.ext-tool-input::placeholder {
+  color: #6b7280;
+  font-size: 11px;
+}
+.ext-tool-input:focus {
+  border-color: #8b5cf6;
+}
+.ext-tool-btn {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  border-radius: 7px;
-  background: rgba(245, 158, 11, 0.12);
-  color: #fbbf24;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #8b5cf6, #d946ef);
+  color: #fff;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: filter 0.15s, transform 0.1s;
 }
-.ext-exe-tool-btn:hover {
-  filter: brightness(1.15);
+.ext-tool-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
   transform: translateY(-1px);
 }
-.ext-exe-tool-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  transform: none;
+.ext-tool-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
-/* 主脑自主吞噬：输入行 + 候选列表 */
-.ext-exe-auto-row {
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
-}
-.ext-exe-auto-row .ext-exe-input {
-  flex: 1;
-  min-width: 0;
-}
-.ext-auto-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 10px 0;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.ext-auto-item {
+/* 模式标记：网页插件 / 生成技能，让技能入口有明确可见的落点 */
+.ext-mode-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border: 1px solid rgba(107, 114, 128, 0.35);
-  border-radius: 7px;
-  background: #1f2937;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
-.ext-auto-item:hover {
-  border-color: rgba(251, 191, 36, 0.5);
-  background: #273244;
-}
-.ext-auto-item:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.ext-auto-item-name {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #e5e7eb;
+.ext-mode-chip {
   flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #6b7280;
+  background: rgba(107, 114, 128, 0.1);
+  border: 1px solid rgba(107, 114, 128, 0.28);
+  transition: all 0.15s;
 }
-.ext-auto-item-path {
+.ext-mode-chip.on {
+  color: #e9d5ff;
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(139, 92, 246, 0.6);
+}
+.ext-mode-tip {
   font-size: 10px;
   color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ext-tool-hint {
+  font-size: 10.5px;
+  color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 接入进度：三步流水线（搜索/抓取 → 生成 → 装进插件库） */
+.ext-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(139, 92, 246, 0.07);
+  border: 1px solid rgba(139, 92, 246, 0.28);
+}
+.ext-flow-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ext-flow-title {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ddd6fe;
+}
+.ext-flow-state {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #a1a1aa;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
-  min-width: 0;
-  direction: rtl;
 }
-.ext-exe-hint {
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: #6b7280;
-  padding: 2px 2px 0;
-}
-.ext-exe-hint code {
-  padding: 0 3px;
-  border-radius: 4px;
-  background: #374151;
-  color: #fbbf24;
-  font-size: 10px;
-}
-/* 插件卡片「▶ 运行」按钮（exe 插件） */
-.ext-run-btn {
+.ext-flow-close {
   flex-shrink: 0;
-  padding: 4px 8px;
-  border: 1px solid rgba(96, 165, 250, 0.35);
-  border-radius: 6px;
-  background: rgba(59, 130, 246, 0.12);
-  color: #93c5fd;
-  font-size: 10.5px;
-  font-weight: 600;
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 14px;
   cursor: pointer;
 }
-.ext-run-btn:hover:not(:disabled) {
-  filter: brightness(1.15);
+.ext-flow-close:hover {
+  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.08);
 }
-.ext-run-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
+.ext-flow-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
-/* ===== 插件列表 ===== */
+.ext-flow-step {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ext-flow-step.doing {
+  color: #c4b5fd;
+  animation: ext-flow-pulse 1.2s ease-in-out infinite;
+}
+.ext-flow-step.done {
+  color: #4ade80;
+}
+.ext-flow-step.fail {
+  color: #f87171;
+}
+.ext-flow-dot {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+@keyframes ext-flow-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+.ext-flow-more {
+  font-size: 10.5px;
+  color: #ffb340;
+  line-height: 1.4;
+}
+.ext-spinner.dark {
+  border-color: rgba(196, 181, 253, 0.3);
+  border-top-color: #c4b5fd;
+}
+/* ===== 区块 C · 我的插件 ===== */
 .ext-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px 14px 14px;
 }
 .ext-card-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 9px 10px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: #262626;
   border: 1px solid #374151;
 }
-.ext-card-info {
+.ext-ico {
+  flex-shrink: 0;
+  font-size: 16px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+}
+.ext-card-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.ext-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  /* 左侧文字区自动收缩（min-w-0 + flex-1），右侧状态固定不被挤出 */
-  flex: 1;
 }
 .ext-card-name {
   font-size: 12.5px;
@@ -939,16 +980,24 @@ function closeModal() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 类型小标签（LINTER / SKILL / TOOLCHAIN / PROVIDER）：小号贴名字旁边 */
 .ext-card-type {
-  font-size: 10px;
-  color: #9ca3af;
-  text-transform: uppercase;
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 600;
   letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #9ca3af;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(107, 114, 128, 0.16);
+  border: 1px solid rgba(107, 114, 128, 0.3);
 }
-/* 风险徽标：danger 标红（非官方来源）/ warn 标黄（未签名），悬停显示具体原因 */
 .ext-risk {
-  padding: 1px 6px; border-radius: 999px;
-  font-size: 10px; font-weight: 600; white-space: nowrap;
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
   cursor: help;
 }
 .ext-risk.danger {
@@ -961,21 +1010,75 @@ function closeModal() {
   border: 1px solid rgba(255, 179, 64, 0.42);
   background: rgba(255, 179, 64, 0.12);
 }
-.ext-status {
+.ext-card-desc {
+  font-size: 10.5px;
+  color: #6b7280;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 运行按钮 */
+.ext-run-btn {
   flex-shrink: 0;
-  font-size: 10px;
+  padding: 4px 9px;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #93c5fd;
+  font-size: 10.5px;
   font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+.ext-run-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+.ext-run-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+/* 卸载按钮：红色 Hover 效果 */
+.ext-uninstall-btn {
+  flex-shrink: 0;
+  min-width: 40px;
+  padding: 4px 9px;
+  border: 1px solid rgba(107, 114, 128, 0.35);
+  border-radius: 6px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.ext-uninstall-btn:hover:not(:disabled) {
+  border-color: rgba(255, 77, 79, 0.55);
+  background: rgba(255, 77, 79, 0.14);
+  color: #ff6b6d;
+}
+.ext-uninstall-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+/* ===== 通用 ===== */
+.ext-msg {
+  font-size: 11.5px;
+}
+.ext-msg.ok {
   color: #4ade80;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(74, 222, 128, 0.12);
-  border: 1px solid rgba(74, 222, 128, 0.35);
+}
+.ext-msg.err {
+  color: #f87171;
 }
 .ext-empty {
   font-size: 11.5px;
   color: #6b7280;
   text-align: center;
-  padding: 10px 0 4px;
+  padding: 8px 0 2px;
 }
 .ext-spinner {
   width: 12px;
@@ -984,98 +1087,11 @@ function closeModal() {
   border-top-color: #fff;
   border-radius: 50%;
   animation: ext-spin 0.8s linear infinite;
+  flex-shrink: 0;
 }
 @keyframes ext-spin {
   to {
     transform: rotate(360deg);
   }
-}
-/* ===== EXE 配置弹窗（fixed 全屏遮罩，避开 ext-card 的 overflow 裁剪） ===== */
-.ext-exe-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  background: rgba(0, 0, 0, 0.55);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-.ext-exe-modal-card {
-  width: 100%;
-  max-width: 380px;
-  background: #1e1e1e;
-  border: 1px solid #374151;
-  border-radius: 12px;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
-  color: #e5e7eb;
-}
-.ext-exe-modal-title {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: #fbbf24;
-}
-.ext-exe-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ext-exe-label {
-  font-size: 11px;
-  color: #9ca3af;
-}
-.ext-exe-input {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid #374151;
-  background: #262626;
-  color: #f3f4f6;
-  font-size: 12px;
-  outline: none;
-  box-sizing: border-box;
-}
-.ext-exe-input:focus {
-  border-color: #f59e0b;
-}
-.ext-exe-textarea {
-  min-height: 56px;
-  resize: vertical;
-}
-.ext-exe-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
-}
-.ext-exe-cancel {
-  padding: 6px 14px;
-  border: 1px solid #374151;
-  border-radius: 7px;
-  background: transparent;
-  color: #9ca3af;
-  font-size: 12px;
-  cursor: pointer;
-}
-.ext-exe-confirm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border: none;
-  border-radius: 7px;
-  background: linear-gradient(90deg, #f59e0b, #fbbf24);
-  color: #1e1e1e;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.ext-exe-confirm:disabled {
-  opacity: 0.6;
-  cursor: wait;
 }
 </style>

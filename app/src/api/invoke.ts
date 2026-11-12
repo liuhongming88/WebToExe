@@ -177,6 +177,15 @@ export interface ToolCallResult {
   arguments: string;
 }
 
+/** Draft & Refine：网页碎片代码缝合结果（refined=false 表示代码已完整未调 API） */
+export interface RefineResult {
+  ok: boolean;
+  code: string;
+  model: string;
+  refined: boolean;
+  note?: string;
+}
+
 /** P1 带工具的副脑对话结果 */
 export interface ToolChatResult {
   ok: boolean;
@@ -831,6 +840,9 @@ export const api = {
   /** 删除 dist/ 下的某个构建产物（产物列表的垃圾桶按钮） */
   deleteArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("delete_artifact", { root, path }),
+  /** 在系统文件管理器中定位并选中 dist/ 下的构建产物（「打开」按钮） */
+  revealArtifact: (root: string, path: string) =>
+    invoke<{ ok: boolean }>("reveal_artifact", { root, path }),
   /** 检测 ADB 与已连接手机（available=false 时 note 为环境引导话术） */
   adbCheck: () => invoke<{ available: boolean; devices: string[]; note: string }>("adb_check"),
   /** 把 dist/ 下的 APK 一键安装到已连接手机 */
@@ -1032,6 +1044,9 @@ export const api = {
   /** API 兜底生成：网页路由全部失败时直接调用保存的 OpenAI 兼容接口 */
   generateViaApi: (requirement: string) =>
     invoke<ApiGenerateResult>("generate_via_api", { requirement }),
+  /** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
+  refineCode: (raw: string) =>
+    invoke<RefineResult>("refine_code", { rawCode: raw }),
   /** P1 工具循环：带 OpenAI function calling 的副脑对话（后端只透传，工具由前端执行） */
   chatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number) =>
     invoke<ToolChatResult>("chat_with_tools", {

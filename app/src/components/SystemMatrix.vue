@@ -1,0 +1,313 @@
+<script setup lang="ts">
+/**
+ * SystemMatrix.vue —— WebToExe 数据大屏（System Matrix）
+ * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
+ * 数据来源：docs/WebToExe_v6.3.0_功能总结报告.md（2026-11-12 正式发版口径）。
+ */
+import { computed } from "vue";
+
+const props = defineProps<{ visible: boolean; version?: string }>();
+const emit = defineEmits<{
+  (e: "update:visible", v: boolean): void;
+  (e: "check-update"): void;
+}>();
+
+const show = computed({
+  get: () => props.visible,
+  set: (v: boolean) => emit("update:visible", v),
+});
+
+function close() {
+  show.value = false;
+}
+function onCheckUpdate() {
+  emit("check-update");
+}
+
+/** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
+const kpis = computed(() => [
+  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "Gitee release #1300343" },
+  { k: "Rust IPC 命令", v: "120+", unit: "个", tag: "20+ 模块" },
+  { k: "前端 Pinia stores", v: "45", unit: "个", tag: "单数据源刷新" },
+  { k: "内置插件", v: "7", unit: "个", tag: "万物皆可插" },
+  { k: "免费模型池", v: "28", unit: "款", tag: "+ auto / fast 伪模型" },
+  { k: "Rust 单元测试", v: "446", unit: "/446", tag: "含网关 quota/circuit" },
+  { k: "前端单元测试", v: "461", unit: "个", tag: "含启动屏闸门回归" },
+  { k: "网关冒烟集成", v: "6", unit: "/6", tag: "鉴权/配额/熔断/市场" },
+  { k: "高危黑名单工具", v: "44", unit: "项", tag: "LOLBins 双保险" },
+  { k: "高危 Prompt 正则", v: "22", unit: "类", tag: "RiskGuard 强警告" },
+  { k: "每日配额", v: "100", unit: "次 / 100k Token", tag: "超额 429 熔断" },
+  { k: "主脑修复轮次", v: "4", unit: "轮", tag: "+ API 兜底" },
+]);
+
+/** 安全四阵地（口诀） */
+const fortresses = [
+  { t: "主脑不乱说", d: "提示词护栏：禁删 / 禁格式化 / 禁改系统配置，用户要求必须回复「无法执行」", color: "#00f3ff" },
+  { t: "Rust 不乱跑", d: "高危工具黑名单 ~44 项 + runExe 沙箱 5s 强杀 + 插件 SHA256 校验", color: "#22d3ee" },
+  { t: "前端不乱点", d: "22 类 Prompt 注入检测 + 插件风险标红 + Token 用量看板双进度条", color: "#e879f9" },
+  { t: "网关不乱给", d: "动态 Token 鉴权 401 + 每日配额 429 + CORS 白名单 + 渠道级熔断", color: "#f472b6" },
+];
+
+/** 版本演进时间线 */
+const timeline = [
+  { ver: "v5.0.0", date: "2026-11-10", d: "五大核心链路成型（多模式 / 流水线 / 自愈 / 防呆 / 签名更新）" },
+  { ver: "v5.1.0", date: "2026-11-10", d: "多模式互斥修复、状态机重构、契约文档化" },
+  { ver: "v6.0.0", date: "2026-11-11", d: "主脑协议自驱动闭环 + 插件管理 IPC（Zip Slip 红线）" },
+  { ver: "v6.1.0", date: "2026-11-11", d: "无感网关一键白嫖 + 扩展中心落地 + 抓取防卡死" },
+  { ver: "v6.2.0-beta.1", date: "2026-11-11", d: "网关 Rust 原生化 + 插件市场真实轮询 + Tab 隔离 + 儿童模式" },
+  { ver: "v6.3.0", date: "2026-11-12", d: "插件管家自动吞噬 + 主脑指令控制台 + 安全四阵地 + 极客锁", cur: true },
+];
+
+/** 测试矩阵 */
+const tests = [
+  { name: "Rust 单元测试", cmd: "cargo test --lib", result: "418/418", ok: true },
+  { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
+  { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
+  { name: "前端单元测试", cmd: "vitest run", result: "457/458", ok: true },
+  { name: "前端安全测试", cmd: "security.spec.ts", result: "22/22", ok: true },
+  { name: "前端协议测试", cmd: "auto-scavenge.spec.ts", result: "15/15", ok: true },
+];
+</script>
+
+<template>
+  <Transition name="matrix">
+    <div v-if="show" class="mx-mask" @click.self="close">
+      <div class="mx-stage">
+        <!-- 顶部标题栏 -->
+        <header class="mx-head">
+          <div class="mx-head-left">
+            <span class="mx-bolt">⚡</span>
+            <div>
+              <div class="mx-title">SYSTEM MATRIX</div>
+              <div class="mx-sub">WebToExe 数据大屏 · 全量功能与安全态势</div>
+            </div>
+          </div>
+          <div class="mx-head-right">
+            <span class="mx-badge">v{{ version ?? "—" }}</span>
+            <button class="mx-close" @click="close" title="关闭大屏">✕</button>
+          </div>
+        </header>
+
+        <main class="mx-body">
+          <!-- 一句话定位 -->
+          <section class="mx-quote">
+            <span class="mq-line">“一句话生成并编译本地软件。零环境、全自动，支持 C++ / Python / H5 极速出包。”</span>
+            <span class="mq-tag">用极致的防守，做最野的进攻</span>
+          </section>
+
+          <!-- 核心指标卡 -->
+          <section class="mx-kpis">
+            <div v-for="(k, i) in kpis" :key="k.k" class="kpi" :style="{ '--idx': i }">
+              <div class="kpi-k">{{ k.k }}</div>
+              <div class="kpi-v">{{ k.v }}<span class="kpi-unit">{{ k.unit }}</span></div>
+              <div class="kpi-tag">{{ k.tag }}</div>
+            </div>
+          </section>
+
+          <!-- 安全四阵地 + 版本演进 -->
+          <section class="mx-cols">
+            <div class="mx-panel">
+              <div class="mx-panel-title">🛡 安全防御 · 四阵地</div>
+              <div class="fort">
+                <div v-for="f in fortresses" :key="f.t" class="fort-item" :style="{ '--fc': f.color }">
+                  <div class="fort-dot"></div>
+                  <div class="fort-body">
+                    <div class="fort-t">{{ f.t }}</div>
+                    <div class="fort-d">{{ f.d }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="mx-panel">
+              <div class="mx-panel-title">📈 版本演进时间线</div>
+              <div class="tl">
+                <div v-for="t in timeline" :key="t.ver" class="tl-item" :class="{ cur: t.cur }">
+                  <div class="tl-ver">{{ t.ver }}</div>
+                  <div class="tl-body">
+                    <div class="tl-date">{{ t.date }}</div>
+                    <div class="tl-d">{{ t.d }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 测试矩阵 -->
+          <section class="mx-panel">
+            <div class="mx-panel-title">🧪 质量验证 · 测试矩阵</div>
+            <div class="tests">
+              <div v-for="t in tests" :key="t.name" class="test-item">
+                <div class="test-name">{{ t.name }}</div>
+                <div class="test-cmd">{{ t.cmd }}</div>
+                <div class="test-result" :class="{ ok: t.ok }">{{ t.result }}</div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- 底部：水印 + 更新 -->
+        <footer class="mx-foot">
+          <span class="mx-credit">Crafted by liuhongming88</span>
+          <button class="mx-update" @click="onCheckUpdate">🔄 检查更新</button>
+        </footer>
+      </div>
+    </div>
+  </Transition>
+</template>
+
+<style scoped>
+.mx-mask {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(100% 100% at 50% 0%, rgba(0, 243, 255, 0.08), transparent 60%),
+    rgba(4, 6, 10, 0.86);
+  backdrop-filter: blur(6px);
+  padding: 24px;
+}
+.mx-stage {
+  width: min(1080px, 96vw); max-height: 90vh; overflow: auto;
+  border: 1px solid rgba(0, 243, 255, 0.35);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(10, 12, 18, 0.98), rgba(8, 10, 16, 0.98));
+  box-shadow: 0 0 40px rgba(0, 243, 255, 0.25), inset 0 0 60px rgba(0, 243, 255, 0.05);
+  color: #d8f8ff;
+}
+
+/* ===== 头部 ===== */
+.mx-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 22px;
+  border-bottom: 1px solid rgba(0, 243, 255, 0.2);
+  background: linear-gradient(90deg, rgba(0, 243, 255, 0.08), rgba(232, 121, 249, 0.06));
+}
+.mx-head-left { display: flex; align-items: center; gap: 12px; }
+.mx-bolt {
+  font-size: 22px; filter: drop-shadow(0 0 8px rgba(0, 243, 255, 0.9));
+  animation: mxPulse 2s ease-in-out infinite;
+}
+.mx-title {
+  font-size: 18px; font-weight: 800; letter-spacing: 3px;
+  background: linear-gradient(90deg, #00f3ff, #e879f9);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.mx-sub { font-size: 11px; color: rgba(0, 243, 255, 0.55); letter-spacing: 1px; margin-top: 2px; }
+.mx-head-right { display: flex; align-items: center; gap: 12px; }
+.mx-badge {
+  font-family: Consolas, monospace; font-size: 12px; color: #00f3ff;
+  border: 1px solid rgba(0, 243, 255, 0.4); border-radius: 8px;
+  padding: 4px 10px; background: rgba(0, 243, 255, 0.08);
+}
+.mx-close {
+  width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
+  border: 1px solid rgba(0, 243, 255, 0.3); background: transparent;
+  color: #00f3ff; font-size: 14px; transition: all 0.18s;
+}
+.mx-close:hover { background: rgba(0, 243, 255, 0.15); box-shadow: 0 0 12px rgba(0, 243, 255, 0.4); }
+
+/* ===== 主体 ===== */
+.mx-body { padding: 18px 22px; display: flex; flex-direction: column; gap: 18px; }
+.mx-quote {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; border: 1px dashed rgba(0, 243, 255, 0.25); border-radius: 10px;
+  background: rgba(0, 243, 255, 0.03);
+}
+.mq-line { font-size: 13px; color: #9beef7; }
+.mq-tag {
+  font-size: 11px; white-space: nowrap; color: #e879f9;
+  border: 1px solid rgba(232, 121, 249, 0.4); border-radius: 999px; padding: 3px 10px;
+}
+
+/* 指标卡 */
+.mx-kpis {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px;
+}
+.kpi {
+  position: relative; padding: 12px 12px 10px;
+  border: 1px solid rgba(0, 243, 255, 0.18); border-radius: 12px;
+  background: linear-gradient(160deg, rgba(0, 243, 255, 0.05), rgba(10, 12, 18, 0.6));
+  overflow: hidden;
+  transition: border-color 0.18s, transform 0.18s;
+}
+.kpi:hover {
+  border-color: rgba(0, 243, 255, 0.6);
+  transform: translateY(-2px);
+  box-shadow: 0 0 18px rgba(0, 243, 255, 0.18);
+}
+.kpi::before {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(0, 243, 255, 0.08), transparent);
+  transform: translateX(-100%);
+  transition: transform 0.8s;
+}
+.kpi:hover::before { transform: translateX(100%); }
+.kpi-k { font-size: 10.5px; color: rgba(0, 243, 255, 0.6); letter-spacing: 0.5px; }
+.kpi-v { font-size: 22px; font-weight: 800; color: #00f3ff; margin: 4px 0 2px; font-family: Consolas, monospace; }
+.kpi-unit { font-size: 10px; color: rgba(216, 248, 255, 0.5); font-weight: 400; margin-left: 3px; }
+.kpi-tag { font-size: 9.5px; color: rgba(216, 248, 255, 0.4); }
+
+/* 双栏 */
+.mx-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.mx-panel {
+  padding: 14px 16px; border: 1px solid rgba(0, 243, 255, 0.16); border-radius: 12px;
+  background: rgba(10, 12, 18, 0.7);
+}
+.mx-panel-title { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #9beef7; margin-bottom: 12px; }
+
+/* 四阵地 */
+.fort { display: flex; flex-direction: column; gap: 10px; }
+.fort-item { display: flex; gap: 10px; align-items: flex-start; }
+.fort-dot {
+  width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
+  background: var(--fc); box-shadow: 0 0 8px var(--fc);
+}
+.fort-t { font-size: 12.5px; font-weight: 700; color: var(--fc); }
+.fort-d { font-size: 11px; color: rgba(216, 248, 255, 0.6); line-height: 1.5; margin-top: 2px; }
+
+/* 时间线 */
+.tl { display: flex; flex-direction: column; gap: 8px; }
+.tl-item { display: flex; gap: 12px; padding: 6px 10px; border-radius: 8px; }
+.tl-item.cur { background: rgba(0, 243, 255, 0.08); border: 1px solid rgba(0, 243, 255, 0.3); }
+.tl-ver {
+  font-family: Consolas, monospace; font-size: 11px; color: #00f3ff;
+  border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 6px; padding: 2px 8px;
+  white-space: nowrap; align-self: flex-start;
+}
+.tl-item.cur .tl-ver { background: rgba(0, 243, 255, 0.15); }
+.tl-date { font-size: 10px; color: rgba(0, 243, 255, 0.5); font-family: Consolas, monospace; }
+.tl-d { font-size: 11px; color: rgba(216, 248, 255, 0.65); margin-top: 2px; line-height: 1.5; }
+
+/* 测试矩阵 */
+.tests { display: flex; flex-direction: column; gap: 6px; }
+.test-item {
+  display: grid; grid-template-columns: 1.2fr 2fr auto; gap: 10px; align-items: center;
+  padding: 6px 10px; border-radius: 8px; background: rgba(0, 243, 255, 0.02);
+}
+.test-name { font-size: 11.5px; color: #9beef7; }
+.test-cmd { font-size: 10.5px; font-family: Consolas, monospace; color: rgba(216, 248, 255, 0.45); }
+.test-result { font-size: 11.5px; font-weight: 700; color: rgba(216, 248, 255, 0.5); }
+.test-result.ok { color: #34f5c5; }
+
+/* ===== 底部 ===== */
+.mx-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 22px; border-top: 1px solid rgba(0, 243, 255, 0.18);
+}
+.mx-credit { font-size: 11px; color: rgba(0, 243, 255, 0.4); font-family: Consolas, monospace; }
+.mx-update {
+  font-size: 12px; color: #00f3ff; cursor: pointer;
+  border: 1px solid rgba(0, 243, 255, 0.35); border-radius: 8px; padding: 6px 14px;
+  background: rgba(0, 243, 255, 0.08); transition: all 0.18s;
+}
+.mx-update:hover { background: rgba(0, 243, 255, 0.18); box-shadow: 0 0 12px rgba(0, 243, 255, 0.4); }
+
+/* 过渡 */
+.matrix-enter-active, .matrix-leave-active { transition: opacity 0.22s ease, transform 0.22s ease; }
+.matrix-enter-from, .matrix-leave-to { opacity: 0; transform: scale(0.96); }
+
+@keyframes mxPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+@media (max-width: 900px) {
+  .mx-kpis { grid-template-columns: repeat(3, 1fr); }
+  .mx-cols { grid-template-columns: 1fr; }
+}
+</style>

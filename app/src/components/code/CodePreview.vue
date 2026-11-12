@@ -126,8 +126,6 @@ let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
 const savingCode = ref(false);
 /** 最近一次保存/编译失败的报错：用于展示错误条并提供「强制请求 AI 重写」入口 */
 const lastSaveError = ref("");
-/** 最近一次保存失败是否为 HTML 完整性校验拦截：决定是否展示【强制忽略校验并编译】逃生口 */
-const htmlValidationBlocked = ref(false);
 /** monaco 动态加载中：代码区先显示加载提示，避免短暂空白 */
 const editorLoading = ref(true);
 
@@ -269,7 +267,6 @@ async function saveAndBuild() {
   }
   savingCode.value = true;
   lastSaveError.value = "";
-  htmlValidationBlocked.value = false;
   try {
     // 人工介入时先接管：避免自动托管的状态机挡住后续编译结果日志
     if (agent.auto) agent.pause();
@@ -308,54 +305,12 @@ async function saveAndBuild() {
     }
   } catch (e) {
     lastSaveError.value = errMsg(e);
-    // 命中 HTML 完整性体检 → 展示【强制忽略校验并编译】逃生口
-    htmlValidationBlocked.value = /HTML 不完整|HTML_INCOMPLETE/.test(lastSaveError.value);
     log.push("SYS", `保存失败：${errMsg(e)}`, "err");
   } finally {
     savingCode.value = false;
   }
 }
 
-/**
- * 强制忽略 HTML 完整性校验并编译（用户点选的逃生口）：
- * 后端在 html_fatal_problem 命中时本会拒绝落盘，此按钮带 skip_html_validation=true 重试，
- * 直接落盘并编译（风险自负）。用于「肉眼确认代码完整、但体检误报未闭合」的场景。
- */
-async function forceSaveIgnoringValidation() {
-  if (!editor || savingCode.value || build.busy || !project.root) return;
-  const code = editor.getValue();
-  if (!code.trim()) {
-    lastSaveError.value = "编辑器为空，没有可保存的代码";
-    return;
-  }
-  savingCode.value = true;
-  lastSaveError.value = "";
-  htmlValidationBlocked.value = false;
-  try {
-    const r = await api.writeCode(project.root, code, skills.language, true);
-    if (!r.entryPath || !r.files?.length) {
-      lastSaveError.value = "写入失败：后端未返回任何源码文件，已取消编译";
-      log.push("SYS", lastSaveError.value, "err");
-      return;
-    }
-    preview.set(code, "强制忽略校验");
-    log.push(
-      "BUILD",
-      "已【强制忽略完整性校验】并落盘，开始本地编译…（用户确认代码完整，风险自负）",
-      "warn",
-    );
-    await build.start(project.root);
-    if (build.startError) {
-      lastSaveError.value = build.startError;
-      log.push("SYS", `构建受理失败：${build.startError}`, "err");
-    }
-  } catch (e) {
-    lastSaveError.value = errMsg(e);
-    log.push("SYS", `保存失败：${errMsg(e)}`, "err");
-  } finally {
-    savingCode.value = false;
-  }
-}
 
 /** 保存失败后的兜底：把当前报错原样反馈网页 AI 要求重写，并恢复自动循环 */
 async function forceRewrite(): Promise<void> {
@@ -643,18 +598,9 @@ onUnmounted(() => {
       <button class="dep-limit-close" title="关闭提示" @click="agent.depLimitTip = ''">×</button>
     </div>
 
-    <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写；HTML 体检拦截时额外给强制忽略逃生口 -->
+    <!-- 保存/编译失败：展示后端原始报错，并提供一键打回网页 AI 重写 -->
     <div v-if="lastSaveError" class="save-error">
       <span class="save-error-text" :title="lastSaveError">❌ {{ lastSaveError }}</span>
-      <button
-        v-if="htmlValidationBlocked"
-        class="tool force"
-        :disabled="savingCode || build.busy"
-        title="肉眼确认编辑器代码完整但体检误报未闭合时使用：跳过 HTML 完整性体检直接落盘并编译（风险自负）"
-        @click="forceSaveIgnoringValidation"
-      >
-        {{ savingCode ? "保存中…" : "🧨 强制忽略校验并编译" }}
-      </button>
       <button
         class="tool rewrite"
         :disabled="savingCode || agent.envRejectBusy"
@@ -843,15 +789,6 @@ onUnmounted(() => {
 }
 .tool.rewrite:hover:not(:disabled) {
   border-color: #ffc98a; background: rgba(255, 184, 107, 0.26); color: #ffd7a6;
-}
-/* 强制忽略校验并编译：HTML 体检拦截时的逃生口（醒目的琥珀色，区别于 AI 重写的橙色） */
-.tool.force {
-  border-color: rgba(120, 144, 255, 0.65);
-  background: rgba(120, 144, 255, 0.14);
-  color: #9fb0ff; font-weight: 600;
-}
-.tool.force:hover:not(:disabled) {
-  border-color: #b9c4ff; background: rgba(120, 144, 255, 0.26); color: #cdd6ff;
 }
 /* 历史版本下拉：与发送节奏菜单同款浮层 */
 .hist-wrap { position: relative; flex-shrink: 0; }

@@ -10,10 +10,14 @@ import { useWebchatStore } from "../src/stores/webchat";
 
 function store() {
   setActivePinia(createPinia());
-  return useWebchatStore();
+  const w = useWebchatStore();
+  // 绝大多数场景是「启动动画已播完」。启动屏闸门单独在下方 describe 覆盖，
+  // 这里置 true 避免 32 组真值表被闸门一票否决而失去意义。
+  w.splashReady = true;
+  return w;
 }
 
-/** 期望公式：在工作台、已挂载、且无弹窗/气泡/折叠遮挡时才可见 */
+/** 期望公式：启动屏放行后，在工作台、已挂载、且无弹窗/气泡/折叠遮挡时才可见 */
 function expected(s: {
   onWorkbench: boolean;
   mounted: boolean;
@@ -80,5 +84,39 @@ describe("Toast 气泡置顶回归（原生 Webview 会盖住同矩形 HTML）",
     expect(w.toastOverlay).toBe(true);
     await w.setToastOverlay(false);
     expect(w.toastOverlay).toBe(false);
+  });
+});
+
+describe("启动屏闸门回归（动画播完前原生 Webview 必须保持隐藏）", () => {
+  it("条件全满足但启动屏未播完 → 仍然隐藏", () => {
+    const w = store();
+    Object.assign(w, { onWorkbench: true, mounted: true, splashReady: false });
+    expect(w.gateVisible).toBe(false);
+    expect(w.shouldShow).toBe(false);
+  });
+
+  it("markSplashReady() 放行后网页立即可见", async () => {
+    const w = store();
+    Object.assign(w, { onWorkbench: true, mounted: true, splashReady: false });
+    expect(w.shouldShow).toBe(false);
+    await w.markSplashReady();
+    expect(w.splashReady).toBe(true);
+    expect(w.shouldShow).toBe(true);
+  });
+
+  it("启动屏期间弹窗关闭也不能误放行网页", async () => {
+    const w = store();
+    Object.assign(w, {
+      onWorkbench: true,
+      mounted: true,
+      splashReady: false,
+      overlay: true,
+      toastOverlay: true,
+    });
+    w.overlay = false;
+    w.toastOverlay = false;
+    expect(w.shouldShow).toBe(false); // 闸门还锁着
+    await w.markSplashReady();
+    expect(w.shouldShow).toBe(true);
   });
 });

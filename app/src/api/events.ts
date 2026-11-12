@@ -52,6 +52,11 @@ export interface WebAiCode {
   /** 提问序号：代码属于哪一轮提问（用户手动提问/平台代发都会自增） */
   seq?: number;
   ts: number;
+  /**
+   * 原始全量回复文本（含 markdown 标记与全部碎片代码块，未做任何前端截断校验）。
+   * 架构级重构：抓取到的一切原样传给后端 refine_web_code 缝合，绝不在前端做半吊子校验。
+   */
+  raw?: string;
 }
 /** 用户手动点击网页代码块「复制」后精准回传的片段（与自动抓取分开，不自动编译） */
 export interface WebAiManualCode {

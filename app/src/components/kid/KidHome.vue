@@ -484,6 +484,37 @@ async function play(a: Artifact) {
   }
 }
 
+/** 📂 打开：在系统文件管理器中定位并选中产物（「打开」按钮） */
+async function reveal(a: Artifact) {
+  const root = a.root ?? project.root;
+  if (!root) return;
+  try {
+    await api.revealArtifact(root, a.path);
+  } catch (e) {
+    // 定位失败也给孩子看得见的反馈（多数情况是产物被挪走/已删）
+    toast.push("没找到这个游戏的位置，请家长看看～", 3000);
+    console.warn("打开产物位置失败", errMsg(e));
+  }
+}
+
+/** 🗑 删除：删掉 dist/ 下的产物并刷新列表（「删除」按钮） */
+const deleting = ref("");
+async function remove(a: Artifact) {
+  const root = a.root ?? project.root;
+  if (!root || deleting.value) return;
+  deleting.value = a.path;
+  try {
+    await api.deleteArtifact(root, a.path);
+    toast.push("已删除这个游戏～", 2500);
+    void refreshArtifacts();
+  } catch (e) {
+    toast.push("删除没成功，请再试一次～", 3000);
+    console.warn("删除产物失败", errMsg(e));
+  } finally {
+    deleting.value = "";
+  }
+}
+
 function fmtSize(bytes: number): string {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
 }
@@ -672,13 +703,40 @@ function fmtSize(bytes: number): string {
     <div v-if="artifacts.length" class="hall">
       <p class="sec-title">🎮 游戏大厅</p>
       <div class="games">
-        <div v-for="a in artifacts" :key="a.path" class="game-card" title="点一下就能玩" @click="play(a)">
+        <div v-for="a in artifacts" :key="a.path" class="game-card">
           <span class="g-icon">🎮</span>
           <span class="g-name" :title="a.path">{{ a.name.replace(/\.exe$/i, "") }}</span>
           <span class="g-size">{{ fmtSize(a.bytes) }}</span>
-          <button class="play-btn" :disabled="Boolean(launching)" @click.stop="play(a)">
-            {{ launching === a.path ? "⏳ 启动中" : "▶ 开始玩" }}
-          </button>
+          <!-- 三按钮：全部纯图标——开始玩(▶)/ 打开文件夹(📂) / 删除(🗑)；点卡片本体不再误触播放 -->
+          <div class="g-actions">
+            <button
+              class="g-btn play"
+              title="开始玩"
+              aria-label="开始玩"
+              :disabled="Boolean(launching)"
+              @click.stop="play(a)"
+            >
+              {{ launching === a.path ? "⏳" : "▶" }}
+            </button>
+            <button
+              class="g-btn open"
+              title="打开所在文件夹"
+              aria-label="打开所在文件夹"
+              :disabled="Boolean(launching)"
+              @click.stop="reveal(a)"
+            >
+              📂
+            </button>
+            <button
+              class="g-btn del"
+              title="删除这个游戏"
+              aria-label="删除这个游戏"
+              :disabled="Boolean(deleting) || launching === a.path"
+              @click.stop="remove(a)"
+            >
+              {{ deleting === a.path ? "⏳" : "🗑" }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -764,10 +822,12 @@ function fmtSize(bytes: number): string {
 
 .sec-title { font-size: 16px; font-weight: 700; color: #8a6d9d; margin: 0 0 10px; }
 .templates { width: 100%; margin: 18px auto 0; }
-.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-/* 打地鼠（第 4 张）强制换到第二行：猜数字/贪吃蛇/算数大挑战占第一行，
-   第二行：打地鼠、我的模板、自定义模板… */
-.tpl-card:nth-child(4) { grid-column: 1; grid-row: 2; }
+.cards {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
+}
+/* 预置模板一行 5 个、布满内容区宽度（正常大小，不缩、不居中限宽）；
+   「➕ 我的模板」（新建预置）紧跟在预置之后、始终在自定义模板前面，
+   自定义模板自然换行到下一行起。 */
 .tpl-card {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 12px 8px; border-radius: 16px; cursor: pointer;
@@ -859,31 +919,47 @@ function fmtSize(bytes: number): string {
 }
 
 .hall { width: 100%; margin: 20px auto 0; }
-.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+/* —— 产物卡片：缩小到约四分之一大小（紧凑小卡），卡片/按钮同步变小防「爆」 —— */
+.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
 .game-card {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 14px 10px 12px; border-radius: 18px; cursor: pointer;
-  background: #ffffff; border: 3px solid var(--kid-primary-light);
-  box-shadow: 0 4px 14px var(--kid-primary-light);
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 8px 6px; border-radius: 12px; cursor: pointer;
+  background: #ffffff; border: 2px solid var(--kid-primary-light);
+  box-shadow: 0 2px 8px var(--kid-primary-light);
   transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.game-card:hover { transform: translateY(-3px); border-color: var(--kid-primary); }
-.g-icon { font-size: 26px; }
+.game-card:hover { transform: translateY(-2px); border-color: var(--kid-primary); }
+.g-icon { font-size: 18px; }
 /* 名字完整显示：不截断、不省略，长名字自动换行 */
 .g-name {
-  font-size: 14px; font-weight: 700; color: #3a4a6a;
+  font-size: 11px; font-weight: 700; color: #3a4a6a;
   max-width: 100%; text-align: center; line-height: 1.35; word-break: break-all;
 }
-.g-size { font-size: 11px; color: #9aa8bd; }
-.play-btn {
-  margin-top: 6px; padding: 10px 22px; border-radius: 999px; border: 2px solid rgba(0, 0, 0, 0.08); cursor: pointer;
-  font-size: 15px; font-weight: 800;
-  color: var(--kid-on-primary); background: var(--kid-primary);
-  box-shadow: 0 3px 10px var(--kid-primary-light);
-  transition: transform 0.12s ease, background 0.3s ease, color 0.3s ease;
+.g-size { font-size: 9px; color: #9aa8bd; }
+/* —— 三按钮：开始玩（主 CTA）+ 打开文件夹 + 删除 —— */
+.g-actions { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.g-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid rgba(0, 0, 0, 0.08); cursor: pointer; line-height: 1;
+  border-radius: 999px; font-weight: 800;
+  transition: transform 0.12s ease, background 0.3s ease, color 0.3s ease, opacity 0.2s ease;
 }
-.play-btn:hover:not(:disabled) { transform: scale(1.08); }
-.play-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.g-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.g-btn:not(:disabled):hover { transform: scale(1.08); }
+/* 开始玩：主按钮（纯图标，主题色圆钮区分），其余两个是浅底图标钮 */
+.g-btn.play {
+  width: 24px; height: 24px; font-size: 12px;
+  color: var(--kid-on-primary); background: var(--kid-primary);
+  box-shadow: 0 2px 6px var(--kid-primary-light);
+}
+/* 打开 / 删除：小圆钮，次要图标 */
+.g-btn.open, .g-btn.del {
+  width: 24px; height: 24px; font-size: 12px; background: #f3eef7;
+}
+.g-btn.open { color: #4dabf5; }
+.g-btn.open:not(:disabled):hover { background: #e2f1ff; }
+.g-btn.del { color: #e8590c; }
+.g-btn.del:not(:disabled):hover { background: #ffe8dd; }
 
 /* —— 右上角操作区：魔法换色（切回专业入口在顶栏「👦 儿童」胶囊） —— */
 .top-actions { position: absolute; right: 0; top: 0; z-index: 5; display: flex; align-items: flex-start; gap: 10px; }
