@@ -7,6 +7,7 @@
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "node scripts/sign-self-before-bundle.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -37,6 +38,9 @@
     "copyright": "Copyright © 2026 WebToExe AI 软件工厂",
     "targets": [
       "nsis"
+    ],
+    "resources": [
+      "resources/*"
     ],
     "createUpdaterArtifacts": true,
     "icon": [
