@@ -1,5 +1,5 @@
 <template>
-  <div class="craft-mask" @click.self="close">
+  <div class="craft-mask" :class="{ 'craft-grabbing': grabbing }" @click.self="close">
     <div class="craft-modal">
       <div class="craft-head">
         <span class="craft-title">📐 Craft 像素裁图</span>
@@ -60,7 +60,7 @@
 
           <!-- 操作行 -->
           <div class="craft-actions">
-            <button class="craft-btn" :disabled="!selBox || !result" @click="crop">
+            <button class="craft-btn" :disabled="!sel" @click="crop">
               ✂️ 裁切选区
             </button>
             <button
@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { api, errMsg } from '../../api/invoke';
 import { useWebchatStore } from '../../stores/webchat';
 import type { CaptureWebPixels } from '../../api/invoke';
@@ -99,6 +99,8 @@ const webchat = useWebchatStore();
 
 const captured = ref<CaptureWebPixels | null>(null);
 const loading = ref(false);
+/** 抓取瞬间面板隐身：让被弹窗守卫藏起来的原生网页重新露出，PrintWindow 才抓得到真实网页内容 */
+const grabbing = ref(false);
 const saving = ref(false);
 const msg = ref<{ ok: boolean; text: string } | null>(null);
 const savedPath = ref('');
@@ -119,14 +121,26 @@ function scale(): number {
   return img.clientWidth / captured.value.pixelWidth;
 }
 
-/** 选区（显示坐标）是否有效（至少 2×2 显示像素） */
+/** 选区（显示坐标）：拖拽中用实时 drag，松手后回退到已确定的 sel，保证选区框不消失 */
 const selBox = computed(() => {
-  if (!drag.value) return null;
-  const { sx, sy, cx, cy } = drag.value;
-  const w = Math.abs(cx - sx);
-  const h = Math.abs(cy - sy);
-  if (w < 2 || h < 2) return null;
-  return { x: Math.min(sx, cx), y: Math.min(sy, cy), w, h };
+  if (drag.value) {
+    const { sx, sy, cx, cy } = drag.value;
+    const w = Math.abs(cx - sx);
+    const h = Math.abs(cy - sy);
+    if (w < 2 || h < 2) return null;
+    return { x: Math.min(sx, cx), y: Math.min(sy, cy), w, h };
+  }
+  // 松手后把原始像素坐标换算回显示坐标，用户能一直看见自己框了哪一块
+  if (sel.value && captured.value) {
+    const s = scale();
+    return {
+      x: sel.value.x * s,
+      y: sel.value.y * s,
+      w: sel.value.w * s,
+      h: sel.value.h * s,
+    };
+  }
+  return null;
 });
 
 const selBoxStyle = computed(() => {
@@ -199,6 +213,12 @@ async function capture() {
       msg.value = { ok: false, text: '请先在右侧打开一个网页（AI 对话/站点），再截取像素' };
       return;
     }
+    // 裁图面板本身是全屏遮罩，会被「弹窗置顶守卫」判定为弹层 → 原生子 Webview
+    // 被临时隐藏，PrintWindow 只能抓到黑块 + 面板残影。抓取瞬间把面板隐身，
+    // 守卫放行网页，等原生层显示并完成一帧合成后再抓，抓完自动恢复面板。
+    grabbing.value = true;
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 450));
     const r = await api.captureWebPixels();
     if (!r.ok) {
       msg.value = { ok: false, text: r.message || '截取失败，请稍后再试' };
@@ -208,6 +228,7 @@ async function capture() {
   } catch (e) {
     msg.value = { ok: false, text: `截取失败：${errMsg(e)}` };
   } finally {
+    grabbing.value = false;
     loading.value = false;
   }
 }
@@ -265,6 +286,12 @@ function close() {
 </script>
 
 <style scoped>
+/* 抓取瞬间整面板隐身：visibility:hidden 会让弹窗守卫跳过它，从而放行网页原生层。
+   不能用 opacity（守卫仍判定为可见弹层，网页依旧被藏），也不用 display:none（会丢失布局）。 */
+.craft-grabbing {
+  visibility: hidden;
+}
+
 .craft-mask {
   position: fixed;
   inset: 0;
