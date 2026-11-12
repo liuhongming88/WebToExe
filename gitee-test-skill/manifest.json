@@ -1,7 +1,0 @@
-{
-  "id": "gitee_test_hitmouse",
-  "name": "打地鼠小游戏（Gitee 测试）",
-  "version": "1.0.0",
-  "description": "用于验证 Gitee 一键安装链路的测试技能",
-  "language": "cpp"
-}
