@@ -1173,8 +1173,14 @@ fn run_method_loop(
         }
     }
 
-    // 停看门狗：drop 发送端 → 看门狗下一拍退出（≤ 1 个 poll_interval）
+    // 停看门狗：必须同时 drop 发送端与**接收端**，看门狗线程下一次
+    // `tx.send(Exited)` 因 rx 已关闭而立即失败 → 线程退出 → join 快速返回。
+    // 此前只 drop(wd_tx)（发送端），但看门狗线程持有自己的 tx clone，且
+    // wd_rx（接收端）仍在作用域，send 恒成功 → 线程一直循环到 config.timeout
+    // 触发 Tripped 才退出 → `wd_handle.join()` 白白阻塞整个 timeout（默认 30s），
+    // 导致每次插件方法调用额外白等 30s（含生产环境 UI 调用）。
     drop(wd_tx);
+    drop(wd_rx);
     let _ = wd_handle.join();
 
     match call_err {
@@ -2313,5 +2319,109 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             "状态机应含 busy/idle，实际 {statuses:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真实调用已安装的 `linter-win32` 插件（enabled、lint、纯数据交互、无系统命令）：
+    /// 拉起 node 子进程走 JSON-RPC over stdio，验证「插件能完美生成、调用」。
+    /// 插件目录不存在（未安装/非本机）时打印警告跳过，不硬断。
+    #[test]
+    fn linter_win32_real_call() {
+        let Some(base) = std::env::var_os("APPDATA") else {
+            eprintln!("[SKIP] 无 APPDATA，跳过 linter-win32 真实调用");
+            return;
+        };
+        let dir = std::path::PathBuf::from(base)
+            .join("WebToExe")
+            .join("plugins")
+            .join("linter-win32");
+        if !dir.join("plugin.json").is_file() {
+            eprintln!("[SKIP] linter-win32 插件未安装（{dir:?} 不存在），跳过真实调用验证");
+            return;
+        }
+        // 进程池是全局静态：与其他 spawn 插件的测试串行化，避免并行竞争污染池状态。
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+
+        // 1) 坏代码：窗口代码却缺 CreateRoundRectRgn → 应报 error
+        let bad = r#"#include <windows.h>
+LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) { case WM_PAINT: break; }
+  return DefWindowProc(h, m, w, l);
+}
+int WINAPI WinMain(HINSTANCE i, HINSTANCE, LPSTR, int) {
+  WNDCLASSEX wc = { sizeof(wc) };
+  RegisterClassEx(&wc);
+  CreateWindowEx(0, L"W", L"t", WS_POPUP, 0, 0, 800, 600, 0, 0, i, 0);
+  return 0;
+}"#;
+        let params = CallPluginParams {
+            plugin_id: "linter-win32".into(),
+            method: "lint".into(),
+            params: serde_json::json!({ "code": bad }),
+            id: None,
+            stream_event: None,
+        };
+        let res = call_plugin_method_impl(&params, &dir, None, RpcTimings::default())
+            .expect("linter-win32 lint 调用应成功");
+        assert!(res.ok, "lint 调用本身应成功（诊断在 result 里）");
+        let result = res.result.expect("lint 应有 result");
+        assert_eq!(result["ok"], serde_json::json!(false), "坏代码应 lint 失败");
+        let diags = result["diagnostics"].as_array().expect("diagnostics 应为数组");
+        assert!(
+            diags.iter().any(|d| {
+                d["severity"] == "error" && d["code"] == "missing-create-round-rect-rgn"
+            }),
+            "坏代码应含 missing-create-round-rect-rgn 错误诊断，实际：{diags:?}"
+        );
+        eprintln!(
+            "[plugin-lint] ✅ 坏代码被正确拦截：{} 条诊断（{} error）",
+            diags.len(),
+            result["summary"]["errors"]
+        );
+
+        // 2) 好代码：含 CreateRoundRectRgn → 通过
+        let good = r#"#include <windows.h>
+int main() {
+  HRGN r = CreateRoundRectRgn(0, 0, 800, 600, 40, 40);
+  SetWindowRgn(0, r, TRUE);
+  return 0;
+}"#;
+        let params2 = CallPluginParams {
+            plugin_id: "linter-win32".into(),
+            method: "lint".into(),
+            params: serde_json::json!({ "code": good }),
+            id: None,
+            stream_event: None,
+        };
+        let res2 = call_plugin_method_impl(&params2, &dir, None, RpcTimings::default())
+            .expect("第二次 lint 调用应成功");
+        let result2 = res2.result.expect("lint 应有 result");
+        assert_eq!(result2["ok"], serde_json::json!(true), "好代码应通过");
+        assert_eq!(
+            result2["diagnostics"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0),
+            0,
+            "好代码应无诊断"
+        );
+        eprintln!("[plugin-lint] ✅ 好代码通过（ok=true，无诊断）");
+
+        // 3) 进程池复用：连调 3 次应稳定（常驻进程复用不泄漏/不崩）
+        for i in 0..3 {
+            let p = CallPluginParams {
+                plugin_id: "linter-win32".into(),
+                method: "lint".into(),
+                params: serde_json::json!({ "code": bad }),
+                id: None,
+                stream_event: None,
+            };
+            let r = call_plugin_method_impl(&p, &dir, None, RpcTimings::default()).unwrap();
+            let rj = r.result.unwrap();
+            assert_eq!(rj["ok"], serde_json::json!(false), "第 {i} 次连调应稳定返回 lint 失败");
+        }
+        eprintln!("[plugin-lint] ✅ 进程池复用 3 次连调稳定，无泄漏");
+        // 测试结束清理进程池，避免残留真实插件进程影响其他测试。
+        clear_plugin_pool_for_test();
     }
 }

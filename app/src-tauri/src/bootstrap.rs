@@ -246,3 +246,114 @@ pub async fn bootstrap_ask_ai(prompt: String) -> Result<String, AppError> {
     let cfg = pick_brain_config();
     crate::brain::chat(&cfg, BOOTSTRAP_SYSTEM, &prompt, crate::brain::MAX_TOKENS_GENERATION).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// 在 PATH 里找 g++（Windows 补 .exe）。
+    fn find_gpp() -> Option<PathBuf> {
+        let exe = if cfg!(windows) { "g++.exe" } else { "g++" };
+        let path = std::env::var("PATH").ok()?;
+        for dir in std::env::split_paths(&path) {
+            let cand = dir.join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        // 常见 MinGW 兜底
+        for p in [
+            r"C:\Qt\Tools\mingw1120_64\bin\g++.exe",
+            r"C:\msys64\mingw64\bin\g++.exe",
+            r"C:\mingw64\bin\g++.exe",
+        ] {
+            let b = PathBuf::from(p);
+            if b.is_file() {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    /// E2E 自举修复闭环：真实编译失败 → bootstrap_read_files 读源码 →
+    /// bootstrap_apply_patches 应用补丁（含 .bak 备份）→ 重编译成功 →
+    /// bootstrap_rollback 还原。验证「编译失败 → 自举修复 → 重新打包」全链路。
+    #[test]
+    fn bootstrap_fix_compile_failure_e2e() {
+        let Some(gpp) = find_gpp() else {
+            eprintln!("[SKIP] 无 g++，跳过自举修复 E2E");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("wte-bootstrap-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).expect("创建项目 src 失败");
+
+        // 1) 有编译错误的源码（undefined_var 未声明）
+        let broken = "int main() { return undefined_var; }\n";
+        std::fs::write(root.join("src/main.cpp"), broken).expect("写错误源码失败");
+
+        let root_str = root.to_string_lossy().to_string();
+        let mut path_env: Vec<PathBuf> = vec![gpp.parent().unwrap().to_path_buf()];
+        if let Ok(p) = std::env::var("PATH") {
+            path_env.extend(std::env::split_paths(&p));
+        }
+        let path_env = std::env::join_paths(path_env).unwrap_or_default();
+
+        let compile = |src: &PathBuf, out: &PathBuf| -> (bool, String) {
+            let o = Command::new(&gpp)
+                .env("PATH", &path_env)
+                .args(["-std=c++17", "-o"])
+                .arg(out.to_string_lossy().to_string())
+                .arg(src.to_string_lossy().to_string())
+                .output();
+            match o {
+                Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string()),
+                Err(e) => (false, e.to_string()),
+            }
+        };
+
+        // 2) 首次编译：必须失败
+        let out_exe = root.join("a.exe");
+        let (ok1, err1) = compile(&root.join("src/main.cpp"), &out_exe);
+        assert!(!ok1, "坏源码首次编译应失败，stderr：{err1}");
+        assert!(err1.contains("error") || err1.contains("undefined"), "应报编译错误：{err1}");
+        eprintln!("[bootstrap-e2e] ✅ 坏源码编译失败（符合预期）：{}", err1.lines().next().unwrap_or(""));
+
+        // 3) bootstrap_read_files 读源码
+        let files = bootstrap_read_files(root_str.clone(), vec!["src/main.cpp".into()]).unwrap();
+        assert_eq!(files.len(), 1, "应读到 1 个源文件");
+        assert!(files[0].content.contains("undefined_var"), "应读到坏源码");
+        eprintln!("[bootstrap-e2e] ✅ bootstrap_read_files 读到源码（{} B）", files[0].content.len());
+
+        // 4) 自举补丁：修复为合法源码
+        let fixed = "int main() { return 0; }\n";
+        let apply = bootstrap_apply_patches(
+            root_str.clone(),
+            vec![Patch { path: "src/main.cpp".into(), content: fixed.into() }],
+        )
+        .expect("apply_patches 应成功");
+        assert!(apply.applied.contains(&"src/main.cpp".to_string()), "应记录应用的文件");
+        assert!(apply.backups.contains(&"src/main.cpp".to_string()), "应生成 .bak 备份");
+        // 备份内容应是坏源码
+        let bak = std::fs::read_to_string(root.join("src/main.cpp.bak")).unwrap();
+        assert!(bak.contains("undefined_var"), "备份应保留坏源码");
+        eprintln!("[bootstrap-e2e] ✅ bootstrap_apply_patches 应用补丁 + 生成 .bak 备份");
+
+        // 5) 重编译：必须成功
+        let (ok2, err2) = compile(&root.join("src/main.cpp"), &out_exe);
+        assert!(ok2, "修复后重编译应成功，stderr：{err2}");
+        assert!(out_exe.is_file(), "应产出 exe");
+        eprintln!("[bootstrap-e2e] ✅ 修复后重编译成功，产出 {}", out_exe.display());
+
+        // 6) bootstrap_rollback 还原（可选：验证失败回滚）
+        let roll = bootstrap_rollback(root_str.clone(), vec!["src/main.cpp".into()]).unwrap();
+        assert!(roll.iter().any(|p| p == "src/main.cpp"), "应回滚 src/main.cpp");
+        let restored = std::fs::read_to_string(root.join("src/main.cpp")).unwrap();
+        assert!(restored.contains("undefined_var"), "回滚应还原坏源码");
+        eprintln!("[bootstrap-e2e] ✅ bootstrap_rollback 回滚还原成功");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

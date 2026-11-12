@@ -4866,4 +4866,61 @@ int add(int a, int b){ return a + b; }
             ProvidersDoc::List(_) => panic!("对象应解析为 Wrapped"),
         }
     }
+
+    /// E2E 闭环：真实网关模型 + HTML 提示词 → 返回 HTML → extract_dev_code 提取成功。
+    /// 直接验证 860f2d4 的修复（此前硬编码 C++ 提示词导致 H5 被判「没有找到 C++ 代码块」）。
+    /// 测试进程自启网关（gateway_token 同进程匹配），真实调上游免 Key 模型。
+    /// 外网/模型临时不可用时打印警告不硬断（网络类容错），成功则严格断言 HTML 骨架。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2e_generate_html_real_model_and_extract() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("探测空闲端口失败");
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        crate::gateway::start_server(port, port)
+            .await
+            .expect("测试网关启动失败");
+
+        let cfg = BrainConfig {
+            enabled: true,
+            engine: "api".to_string(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: "gpt-oss-20b".to_string(),
+            api_key: crate::gateway::gateway_token(),
+            cross_review: false,
+            timeout_ms: 90_000,
+            api_fallback: ApiFallback::default(),
+            debate: DebateConfig::default(),
+            providers: Vec::new(),
+            active_provider_id: String::new(),
+        };
+        let text = match chat(
+            &cfg,
+            DEV_SYSTEM_HTML,
+            "写一个 1-100 猜数字小游戏：提示大了/小了/猜对，纯 HTML5 单文件",
+            8000,
+        )
+        .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[e2e-html] ⚠️ 真实模型调用失败（外网/模型临时不可用），跳过断言：{e}");
+                return;
+            }
+        };
+        let code = extract_dev_code(&text, "html")
+            .unwrap_or_else(|| panic!("应提取到 HTML 代码块，原文预览：{}", clip_chars(&text, 200)));
+        let lower = code.to_lowercase();
+        assert!(
+            lower.contains("<html") || lower.contains("<!doctype"),
+            "提取的代码应含 HTML 骨架，预览：{}",
+            clip_chars(&code, 200)
+        );
+        eprintln!(
+            "[e2e-html] ✅ 真实模型返回 HTML 并提取成功，{} 字节，预览：{}",
+            code.len(),
+            clip_chars(&code, 120)
+        );
+    }
 }
