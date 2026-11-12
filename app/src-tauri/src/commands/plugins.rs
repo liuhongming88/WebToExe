@@ -743,7 +743,10 @@ fn exe_tool_system_prompt(id: &str, name: &str, desc: &str) -> String {
          用途：{desc}\n\
          调用方式：当任务需要该工具时，通过 call_plugin_method 调用本插件的 runExe 方法，\n\
          参数 {{ pluginId: \"{id}\", method: \"runExe\", params: {{ args: [\"参数1\",\"参数2\"] }} }}，\n\
-         返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。"
+         返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。\n\
+         安全铁律（必须遵守）：使用 runExe 时，绝对禁止执行包含 rm / del / format / shutdown /\
+          rd / rmdir / diskpart / taskkill / cipher 等破坏性危险命令；如果确需执行，必须先请求用户二次确认。\
+         底层已硬拦截：命中危险命令直接拒绝，不会真正执行。"
     )
 }
 
@@ -763,6 +766,8 @@ fn exe_tool_index_mjs(id: &str, name: &str, desc: &str, kind: &str) -> String {
 //   - get_system_prompt → 返回描述（主脑感知本工具与调用方式）
 //   - runExe({args})   → spawn 本地 exe，返回 { stdout, stderr, code }
 //   - getCompileArgs   → 返回 { extraArgs }（toolchain 型：默认参数作额外编译参数）
+// 【安全红线】runExe 硬拦截破坏性命令（rm/del/format/shutdown/...），命中直接拒绝——
+//   即使主脑被 Prompt Injection 诱导执行高危命令，底层也不会真的执行。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -774,6 +779,18 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, "plugin.json"), "utf
 const exePath = path.join(here, manifest.exePath || "bin");
 const defaultArgs = String(manifest.exeArgs || "").split(/\s+/).filter(Boolean);
 
+// 危险命令清单（exe 名或参数 token 命中即拦截；全等匹配避免误伤 deliver.txt 之类）
+const DANGEROUS = ["rm", "del", "format", "shutdown", "rd", "rmdir", "diskpart", "taskkill", "cipher"];
+function dangerousHit(args) {
+  const exeName = path.basename(exePath).toLowerCase().replace(/\.exe$/, "");
+  if (DANGEROUS.includes(exeName)) return exeName;
+  for (const a of args || []) {
+    const t = String(a).toLowerCase();
+    if (DANGEROUS.includes(t)) return t;
+  }
+  return null;
+}
+
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 
@@ -781,6 +798,11 @@ const SYSTEM_PROMPT = "__SYSTEM_PROMPT__";
 
 function runExe(args) {
   return new Promise((resolve) => {
+    const danger = dangerousHit(args);
+    if (danger) {
+      resolve({ stdout: "", stderr: "", code: -1, error: "blocked: dangerous command: " + danger });
+      return;
+    }
     const child = spawn(exePath, args, { windowsHide: true, cwd: here });
     let stdout = "";
     let stderr = "";
@@ -1740,6 +1762,13 @@ mod tests {
         assert!(idx.contains("runExe"), "index.mjs 应含 runExe");
         assert!(idx.contains("child_process"), "index.mjs 应 import child_process");
         assert!(idx.contains("我的工具"), "systemPrompt 应注入工具名");
+        // 安全加固：危险命令硬拦截 + 铁律注入
+        assert!(idx.contains("DANGEROUS"), "index.mjs 应含危险命令清单");
+        assert!(
+            idx.contains("blocked: dangerous command"),
+            "runExe 应硬拦截危险命令"
+        );
+        assert!(idx.contains("安全铁律"), "systemPrompt 应含安全铁律");
 
         // 扫描可见
         let list = scan_plugins(&base);
