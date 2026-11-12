@@ -12,6 +12,7 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import RequirementCard from "../workbench/RequirementCard.vue";
+import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
@@ -608,6 +609,8 @@ onUnmounted(() => {
           <path d="M7 3v5h8" />
         </svg>
       </button>
+      <!-- 更多操作（竖三点）：从顶栏迁入工具栏行尾，与图标按钮同排 -->
+      <KebabMenu />
     </div>
 
     <!-- 大文件防卡顿提示条：>2000 行时不全量渲染，只读 + 截断显示，可手动加载全文（终态可见：已加载后禁用+文案切换） -->
