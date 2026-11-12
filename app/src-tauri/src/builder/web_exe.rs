@@ -458,3 +458,44 @@ impl WebExeBuilder {
 fn work_dir(build_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("wte-webexe-{build_id}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favicon_injects_when_absent() {
+        let html = "<html><head><title>T</title></head><body></body></html>";
+        let out = inject_favicon(html, "pro");
+        assert!(out.contains("rel=\"icon\""));
+        assert!(out.contains("data:image/png;base64,"));
+        assert!(!out.contains("favicon\" href=\"http")); // 不是外链
+        // 已存在 favicon：替换而非重复
+        let html2 = r#"<html><head><link rel="icon" href="http://a.com/f.ico"><title>T</title></head><body></body></html>"#;
+        let out2 = inject_favicon(html2, "kid");
+        assert_eq!(out2.matches("rel=\"icon\"").count(), 1);
+        assert!(out2.contains("data:image/png;base64,"));
+        assert!(!out2.contains("http://a.com/f.ico"));
+    }
+
+    #[test]
+    fn kid_title_gets_emoji_prefix() {
+        let html = "<html><head><title>贪吃蛇</title></head><body></body></html>";
+        let out = inject_kid_title(html);
+        assert!(out.contains("<title>🎮 贪吃蛇</title>"));
+        // 已带 Emoji 不再重复
+        let out2 = inject_kid_title(&out);
+        assert_eq!(out2.matches("🎮").count(), 1);
+        // 无 title 不动
+        let no_title = "<html><body></body></html>";
+        assert_eq!(inject_kid_title(no_title), no_title);
+    }
+
+    #[test]
+    fn mode_icon_mapping() {
+        assert_eq!(mode_ico("kid").len(), KID_ICO.len());
+        assert_eq!(mode_ico("dev").len(), DEV_ICO.len());
+        assert_eq!(mode_ico("pro").len(), PRO_ICO.len());
+        assert_eq!(mode_ico("").len(), PRO_ICO.len()); // 缺省 pro
+    }
+}
