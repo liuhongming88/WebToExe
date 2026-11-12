@@ -107,11 +107,6 @@ function applyColor(color: string) {
   triggerFlash(color);
 }
 
-/** 🛠 一键切回专业模式（右上角按钮，替代原来的三态切换胶囊） */
-function exitToPro() {
-  void kid.set(false);
-}
-
 // —— 💬 语音（Web Speech API，Tauri/WebView2 原生支持）——
 type SpeechRecognitionLike = {
   continuous: boolean;
@@ -500,16 +495,8 @@ function fmtSize(bytes: number): string {
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
 
     <div class="hero">
-      <!-- 🛠 右上角：一键切回专业模式 + 魔法换色调色盘 -->
+      <!-- 🛠 右上角：魔法换色调色盘（切回专业工作台入口已移至顶栏「👦 儿童」胶囊） -->
       <div class="top-actions">
-        <button
-          class="pro-exit"
-          title="点击切回专业工作台"
-          aria-label="切回专业模式"
-          @click="exitToPro"
-        >
-          🛠 专业模式
-        </button>
         <div class="palette-wrap">
           <button
             class="palette-toggle"
@@ -898,19 +885,8 @@ function fmtSize(bytes: number): string {
 .play-btn:hover:not(:disabled) { transform: scale(1.08); }
 .play-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
-/* —— 右上角操作区：切回专业模式 + 魔法换色 —— */
+/* —— 右上角操作区：魔法换色（切回专业入口在顶栏「👦 儿童」胶囊） —— */
 .top-actions { position: absolute; right: 0; top: 0; z-index: 5; display: flex; align-items: flex-start; gap: 10px; }
-.pro-exit {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 46px; padding: 0 18px; border-radius: 999px; cursor: pointer;
-  font-size: 15px; font-weight: 800; line-height: 1;
-  color: var(--kid-on-primary); background: #ffffff;
-  border: 2px solid var(--kid-primary-light);
-  box-shadow: 0 4px 14px var(--kid-primary-light);
-  transition: transform 0.15s ease, border-color 0.3s ease, box-shadow 0.3s ease;
-}
-.pro-exit:hover { transform: scale(1.06); border-color: var(--kid-primary); }
-.pro-exit:active { transform: scale(0.96); }
 
 .palette-wrap { position: relative; }
 .palette-toggle {

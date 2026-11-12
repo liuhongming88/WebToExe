@@ -11,7 +11,7 @@ const orchestrator = useOrchestratorStore();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
 
-/** 当前模式状态（只读展示，切换入口在底部输入工具栏） */
+/** 当前模式状态（儿童模式顶栏只显示儿童；点击胶囊切回专业工作台） */
 const mode = computed(() =>
   kid.enabled
     ? { icon: "👦", label: "儿童" }
@@ -19,6 +19,11 @@ const mode = computed(() =>
       ? { icon: "🚀", label: "开发者" }
       : { icon: "🛠", label: "专业" },
 );
+
+/** 点击模式胶囊：儿童模式 → 一键切回专业工作台（原 KidHome 右上角「🛠 专业模式」入口移植至此） */
+function exitToPro() {
+  if (kid.enabled) void kid.set(false);
+}
 </script>
 
 <template>
@@ -29,10 +34,15 @@ const mode = computed(() =>
     </div>
 
     <div class="actions">
-      <!-- 当前模式状态（只读，随底部工具栏切换即时同步） -->
-      <span class="mode-chip" :title="`当前模式：${mode.label}（在底部输入工具栏切换）`">
+      <!-- 当前模式胶囊：儿童模式下点击切回专业工作台 -->
+      <button
+        class="mode-chip"
+        :title="`当前模式：${mode.label}（点击切回专业工作台）`"
+        aria-label="点击切回专业工作台"
+        @click="exitToPro"
+      >
         {{ mode.icon }} {{ mode.label }}
-      </span>
+      </button>
       <!-- 总控徽标：所有任务唯一入口的实时状态（需求分析 / 环境部署 / 代码生成 / 修复） -->
       <span
         class="orch-pill"
@@ -82,12 +92,18 @@ const mode = computed(() =>
   display: flex; align-items: center; gap: 8px;
   flex-wrap: wrap; flex-shrink: 0; margin-left: auto;
 }
-/* 当前模式状态：只读小胶囊，不承载任何切换入口 */
+/* 当前模式胶囊：儿童模式下可点击切回专业工作台 */
 .mode-chip {
   flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
   border: 1px solid var(--border-color); border-radius: 999px;
   color: var(--text-muted); background: transparent;
-  white-space: nowrap; user-select: none;
+  white-space: nowrap; user-select: none; cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+.mode-chip:hover {
+  color: var(--text-main);
+  border-color: var(--accent);
+  background: rgba(77, 141, 255, 0.1);
 }
 /* 总控徽标：金色胶囊，busy 时呼吸脉冲 */
 .orch-pill {
