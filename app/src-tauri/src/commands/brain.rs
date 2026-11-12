@@ -151,10 +151,15 @@ pub async fn generate_test_cases(root: String, language: String) -> brain::TestC
     brain::generate_test_cases(&code, &language).await
 }
 
-/// API 兜底生成：网页路由全部失败时，用保存的 OpenAI 兼容配置直接生成 C++ 代码。
+/// API 兜底生成：网页路由全部失败时，用保存的 OpenAI 兼容配置直接生成代码。
+/// `language` 由前端按当前技能传入（cpp / python / html）——H5 项目不能再用 C++ 提示词，
+/// 否则儿童模式/大屏生成的 HTML 会被 extract_cpp 判成「没有找到 C++ 代码块」。
 #[tauri::command]
-pub async fn generate_via_api(requirement: String) -> Result<brain::ApiGenerateOutcome, AppError> {
-    brain::generate_code(&requirement).await
+pub async fn generate_via_api(
+    requirement: String,
+    language: Option<String>,
+) -> Result<brain::ApiGenerateOutcome, AppError> {
+    brain::generate_code(&requirement, language.as_deref()).await
 }
 
 /// Refiner 缝合：把网页 RPA 抓取的碎片代码（可能截断/未闭合）交给本地免 Key 免费网关

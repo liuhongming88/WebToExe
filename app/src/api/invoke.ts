@@ -1042,8 +1042,9 @@ export const api = {
   applyBootstrapUpdate: (setupPath: string, appExePath?: string | null) =>
     invoke<void>("apply_bootstrap_update", { setupPath, appExePath: appExePath ?? null }),
   /** API 兜底生成：网页路由全部失败时直接调用保存的 OpenAI 兼容接口 */
-  generateViaApi: (requirement: string) =>
-    invoke<ApiGenerateResult>("generate_via_api", { requirement }),
+  /** language 按当前技能传 cpp/python/html：H5 兜底必须生成 HTML，不能按 C++ 提取 */
+  generateViaApi: (requirement: string, language?: string) =>
+    invoke<ApiGenerateResult>("generate_via_api", { requirement, language }),
   /** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
   refineCode: (raw: string) =>
     invoke<RefineResult>("refine_code", { rawCode: raw }),

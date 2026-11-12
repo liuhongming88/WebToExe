@@ -2238,7 +2238,12 @@ export const useAgentStore = defineStore("agent", {
       log.push("SYS", `${reason}，启用 API 兜底生成…`, "warn");
       this.status = "网页不可用：正在用 API 兜底生成代码…";
       try {
-        const r = await api.generateViaApi(await buildProtocol(req, webchat.currentSite));
+        // 带上当前技能语言：H5/Python 项目走各自的提示词与代码块提取，
+        // 否则副脑按 C++ 生成，儿童模式的 HTML 游戏会被判「没有找到 C++ 代码块」。
+        const r = await api.generateViaApi(
+          await buildProtocol(req, webchat.currentSite),
+          useSkillsStore().language,
+        );
         const code = (r.code ?? "").trim();
         if (!r.ok || !code) {
           const note = r.note ?? "未返回代码";

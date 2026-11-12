@@ -1435,7 +1435,23 @@ pub(crate) fn effective_gateway_key(base_url: &str, configured_key: &str) -> Str
 /// 网页路由全部失败时，按用户保存的 API 兜底配置直接生成代码。
 /// 本机 8787 网关连续超时时静默降级到内置免费池；免费池也失败才返回原始错误，
 /// 由前端「跳过专家救场、继续网页主脑修复」，绝不阻塞流水线。
-pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppError> {
+/// API 兜底按当前技能语言选提示词与提取器。
+/// 网页 RPA 全挂时，儿童模式 / 大屏等 H5 项目必须生成 HTML 而不是 C++——
+/// 此前硬编码 C++ 提示词 + extract_cpp，导致「API 兜底异常：没有找到 C++ 代码块」。
+/// 返回 (system_prompt, 归一化语言, 代码块类型名)；未知语言按 C++ 兼容旧行为。
+fn fallback_code_system(language: Option<&str>) -> (&'static str, &'static str, &'static str) {
+    match language.unwrap_or("cpp").trim().to_ascii_lowercase().as_str() {
+        "html" | "htm" | "h5" | "web" => (DEV_SYSTEM_HTML, "html", "HTML"),
+        "python" | "py" => (DEV_SYSTEM_PY, "python", "Python"),
+        _ => (CODE_SYSTEM, "cpp", "C++"),
+    }
+}
+
+pub async fn generate_code(
+    requirement: &str,
+    language: Option<&str>,
+) -> Result<ApiGenerateOutcome, AppError> {
+    let (system, lang, label) = fallback_code_system(language);
     let cfg = load_config();
     let fb = cfg.api_fallback.clone();
     if !fb.enabled {
@@ -1473,12 +1489,12 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
         providers: Vec::new(),
         active_provider_id: String::new(),
     };
-    let text = match chat(&api_cfg, CODE_SYSTEM, req, 8000).await {
+    let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
         // 本机网关连续超时：静默降级到内置免费池，救场不因 8787 卡死而整体失败
         Err(e) if is_timeout_like(&e) && is_local_url(&api_cfg.base_url) => {
             diag("[brain] 本机网关连续超时，静默降级到内置免费池…");
-            match chat_free_pool(CODE_SYSTEM, req, 8000).await {
+            match chat_free_pool(system, req, 8000).await {
                 Ok(t) => {
                     diag("[brain] 内置免费池接管成功");
                     t
@@ -1488,9 +1504,12 @@ pub async fn generate_code(requirement: &str) -> Result<ApiGenerateOutcome, AppE
         }
         Err(e) => return Err(e),
     };
-    let code = extract_cpp(&text).ok_or_else(|| {
-        AppError::new("API_FALLBACK_NO_CODE", "API 返回中没有找到 C++ 代码块")
-            .with_detail(clip_chars(&text, 300))
+    let code = extract_dev_code(&text, lang).ok_or_else(|| {
+        AppError::new(
+            "API_FALLBACK_NO_CODE",
+            format!("API 返回中没有找到 {label} 代码块"),
+        )
+        .with_detail(clip_chars(&text, 300))
     })?;
     Ok(ApiGenerateOutcome {
         ok: true,
@@ -3980,6 +3999,37 @@ pub async fn chat_with_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：网页兜底必须按技能语言走。儿童模式/大屏是 H5，此前硬编码 C++ 提示词 +
+    /// extract_cpp，导致「API 返回中没有找到 C++ 代码块」而生成失败。
+    #[test]
+    fn fallback_code_system_routes_by_language() {
+        let (sys, lang, label) = fallback_code_system(Some("html"));
+        assert!(sys.contains("HTML5"), "H5 必须用前端提示词");
+        assert_eq!(lang, "html");
+        assert_eq!(label, "HTML");
+        let html = "<!DOCTYPE html><html><body>hi</body></html>";
+        let reply = format!("```html\n{html}\n```");
+        assert_eq!(extract_dev_code(&reply, lang).as_deref(), Some(html));
+        // 模型偶尔省略围栏：整段纯 HTML 也要能识别（looks_code 分支）
+        assert_eq!(extract_dev_code(html, lang).as_deref(), Some(html));
+
+        let (py_sys, py_lang, _) = fallback_code_system(Some("python"));
+        assert!(py_sys.contains("Python 程序员"));
+        assert_eq!(py_lang, "python");
+        assert_eq!(
+            extract_dev_code("```python\nprint(1)\n```", py_lang).as_deref(),
+            Some("print(1)")
+        );
+
+        // 缺省/未知语言保持旧行为：C++ 提示词 + 多文件提取
+        let (cpp_sys, cpp_lang, cpp_label) = fallback_code_system(None);
+        assert!(cpp_sys.contains("C++17"));
+        assert_eq!(cpp_lang, "cpp");
+        assert_eq!(cpp_label, "C++");
+        assert_eq!(fallback_code_system(Some("H5")).1, "html");
+        assert_eq!(fallback_code_system(Some("weird")).1, "cpp");
+    }
 
     /// 聚合器：无本地技能、无外部插件 → 只有基础协议 + 技能上下文说明，不出现空章节。
     #[test]
