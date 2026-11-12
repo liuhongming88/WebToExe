@@ -18,24 +18,53 @@
     </div>
     <!-- 新建任务按钮 -->
     <button class="new-tab-btn" @click="handleNewTask"> + </button>
-    <!-- V6.3 上下文污染防御：显眼的「清空会话」按钮（清掉中间网页历史对话 + 复位当前任务态） -->
-    <button class="clear-chat-btn" title="清空当前会话（重置中间网页对话，避免历史代码污染新需求）" @click="handleClearConversation">
-      🧹 清空会话
+    <!-- 更多操作：竖三点，悬停/点击弹毛玻璃气泡菜单（原「清空会话」按钮已收敛进此菜单） -->
+    <button
+      class="kebab-btn"
+      title="更多操作"
+      aria-label="更多操作"
+      @mouseenter="openMenu"
+      @click="toggleMenu"
+    >
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+        <circle cx="12" cy="5" r="1.7" />
+        <circle cx="12" cy="12" r="1.7" />
+        <circle cx="12" cy="19" r="1.7" />
+      </svg>
     </button>
   </div>
+
+  <!-- 三点气泡菜单：毛玻璃 + 顶层 z-index，Teleport 到 body 避免被父级 overflow 裁剪。
+       打开时隐藏原生 Webview（z-index 对原生层无效，须走 Tauri 隐藏），关闭后恢复。 -->
+  <Teleport to="body">
+    <div v-if="menuOpen" class="kebab-backdrop" @click="closeMenu"></div>
+    <div v-if="menuOpen" class="kebab-menu" @mouseleave="onMenuLeave">
+      <button class="kebab-item" @click="doClearConversation"><span class="ki">🧹</span><span>清空当前会话</span></button>
+      <button class="kebab-item" @click="goSettings"><span class="ki">📸</span><span>设置</span></button>
+      <button class="kebab-item" @click="openHistory"><span class="ki">🕒</span><span>历史版本</span></button>
+      <button class="kebab-item" @click="doManualConfirm"><span class="ki">✅</span><span>手动确认抓取完毕</span></button>
+      <button class="kebab-item" @click="doMore"><span class="ki">⚙️</span><span>其他操作</span></button>
+    </div>
+  </Teleport>
 </template>
 
 <script setup lang="ts">
-import { watch } from 'vue';
-import { useTaskStore } from '../stores/taskStore';
-import { useBuildStore } from '../stores/build';
-import { useAgentStore } from '../stores/agent';
-import { api } from '../api/invoke';
-import type { TaskContext } from '../stores/taskStore';
+import { ref, watch } from "vue";
+import { useRouter } from "vue-router";
+import { useTaskStore } from "../stores/taskStore";
+import { useBuildStore } from "../stores/build";
+import { useAgentStore } from "../stores/agent";
+import { useWebchatStore } from "../stores/webchat";
+import { useLayoutStore } from "../stores/layout";
+import { api } from "../api/invoke";
+import type { TaskContext } from "../stores/taskStore";
 
 const taskStore = useTaskStore();
 const buildStore = useBuildStore();
 const agentStore = useAgentStore();
+const webchat = useWebchatStore();
+const layout = useLayoutStore();
+const router = useRouter();
 
 // 关键同步：taskStore.activeTaskId 一变化，buildStore.activeTabId 必须跟随。
 // 否则切换 Tab 后 build 的 getters/start() 仍指向旧 Tab 的构建状态 → 日志串线（污染）。
@@ -49,17 +78,17 @@ watch(
 );
 
 const handleNewTask = () => {
-  const name = prompt('请输入任务名称 (例如: 贪吃蛇大屏):');
+  const name = prompt("请输入任务名称 (例如: 贪吃蛇大屏):");
   if (name) taskStore.createTask(name);
 };
 
-// V6.3 上下文污染防御：显眼清空会话按钮。
-// 清掉中间网页的历史对话（贪吃蛇等旧记忆）+ 复位当前任务状态，让下一条需求从零开始。
+// V6.3 上下文污染防御：清空会话（清掉中间网页历史对话 + 复位当前任务状态）。
+// 现在收纳在顶栏「更多操作」气泡菜单里，不再常驻占位。
 const handleClearConversation = () => {
   const task = taskStore.activeTask;
   if (!task) return;
   const running =
-    task.status === 'thinking' || task.status === 'coding' || task.status === 'compiling';
+    task.status === "thinking" || task.status === "coding" || task.status === "compiling";
   if (running) {
     // 正在跑主脑：先请求后端取消（best-effort）+ 释放互斥锁 + 停看门狗，再原地复位
     void api.orchestratorCancel(task.id).catch(() => {});
@@ -70,14 +99,14 @@ const handleClearConversation = () => {
   void agentStore.ensureFreshChat().catch(() => {});
   // 复位当前任务态：清空日志/代码/状态，输入框解锁
   task.logs = [];
-  task.currentCode = '';
-  task.status = 'idle';
+  task.currentCode = "";
+  task.status = "idle";
   task.outputPath = undefined;
   task.fileUpdatedAt = undefined;
   task.fileUpdatedPath = undefined;
   // 同步清掉预览区的旧代码，避免残留"贪吃蛇"误导新任务
-  void import('../stores/preview').then(({ usePreviewStore }) => {
-    usePreviewStore().set('', '');
+  void import("../stores/preview").then(({ usePreviewStore }) => {
+    usePreviewStore().set("", "");
   });
 };
 
@@ -85,13 +114,68 @@ const handleClearConversation = () => {
 // + 清 buildStore 该 Tab 的构建状态/反向映射。两者必须成对调用，防状态串线与泄漏。
 const handleCloseTask = (task: TaskContext) => {
   const running =
-    task.status === 'thinking' || task.status === 'coding' || task.status === 'compiling';
+    task.status === "thinking" || task.status === "coding" || task.status === "compiling";
   if (running && !confirm(`任务「${task.name}」正在运行，关闭将中止该任务。确认关闭？`)) {
     return;
   }
   taskStore.disposeTab(task.id);
   buildStore.disposeTab(task.id);
 };
+
+// ---- 三点气泡菜单 ----
+const menuOpen = ref(false);
+let menuLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function openMenu() {
+  menuOpen.value = true;
+  void webchat.setOverlay(true);
+}
+function closeMenu() {
+  if (!menuOpen.value) return;
+  menuOpen.value = false;
+  void webchat.setOverlay(false);
+}
+function toggleMenu() {
+  menuOpen.value ? closeMenu() : openMenu();
+}
+/** 悬停移出菜单延迟关闭，给光标从三点划到菜单留时间 */
+function onMenuLeave() {
+  if (menuLeaveTimer) clearTimeout(menuLeaveTimer);
+  menuLeaveTimer = setTimeout(() => closeMenu(), 220);
+}
+function goSettings() {
+  closeMenu();
+  void router.push("/settings");
+}
+function doClearConversation() {
+  closeMenu();
+  handleClearConversation();
+}
+/** 历史版本：打开右栏执行日志（含历史任务记录） */
+function openHistory() {
+  closeMenu();
+  layout.toggleLog();
+}
+const manualBusy = ref(false);
+/** 手动确认抓取完毕：桥接 forceExtract 强制把网页当前代码抓回（跳过完整性校验，不再死等） */
+async function doManualConfirm() {
+  if (manualBusy.value) return;
+  manualBusy.value = true;
+  closeMenu();
+  try {
+    await api.execWebviewScript(
+      "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('manual-confirm', true);",
+    );
+  } catch {
+    /* 静默：桥接未就绪时点击无副作用 */
+  } finally {
+    manualBusy.value = false;
+  }
+}
+/** 其他操作：预留占位，后续接入更多入口 */
+function doMore() {
+  closeMenu();
+}
 </script>
 
 <style scoped>
@@ -160,19 +244,38 @@ const handleCloseTask = (task: TaskContext) => {
   padding: 0 10px;
 }
 .new-tab-btn:hover { color: #fff; }
-.clear-chat-btn {
-  margin-left: 8px;
-  background: transparent;
-  border: 1px solid #7f5a1e;
-  color: #e8b64c;
-  font-size: 12px;
-  cursor: pointer;
-  padding: 4px 10px;
-  border-radius: 4px;
-  white-space: nowrap;
+/* 竖三点按钮 */
+.kebab-btn {
+  margin-left: 6px;
+  width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: #aaa; cursor: pointer;
+  flex-shrink: 0;
 }
-.clear-chat-btn:hover {
-  background: #7f5a1e;
-  color: #fff;
+.kebab-btn:hover { background: #333342; color: #fff; }
+/* 气泡菜单遮罩：点击空白处关闭 */
+.kebab-backdrop {
+  position: fixed; inset: 0; z-index: 99998; background: transparent;
 }
+/* 毛玻璃气泡菜单：backdrop-blur + 半透明底 + 顶层 z-index */
+.kebab-menu {
+  position: fixed; top: 52px; right: 12px; z-index: 99999;
+  width: 212px; padding: 6px;
+  background: rgba(30, 30, 30, 0.95);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid #444; border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.kebab-item {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 9px 12px;
+  background: transparent; border: none; border-radius: 6px;
+  color: #d9d9d9; font-size: 13px; text-align: left; cursor: pointer;
+  font-family: inherit;
+}
+.kebab-item:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.kebab-item .ki { font-size: 14px; width: 18px; text-align: center; flex-shrink: 0; }
 </style>
