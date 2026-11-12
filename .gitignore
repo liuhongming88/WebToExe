@@ -6,6 +6,15 @@ app/node_modules/
 app/src-tauri/target/
 app/src-tauri/gen/
 
+# 密钥红线（绝不入库：签名私钥本地存于 C:\Users\Administrator\.tauri\）
+*.key
+*.pem
+*.sig
+.env
+.env.*
+gateway.json
+publish.json
+
 # 工具链压缩包（体积大，可分发性差）
 *.7z
 *.zip
