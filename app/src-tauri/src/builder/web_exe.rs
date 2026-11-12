@@ -31,6 +31,75 @@ const CSP_META: &str = r#"<meta http-equiv="Content-Security-Policy" content="de
 /// ECharts 兜底：首屏容器宽度可能还是 0，load 后强制触发一次 resize 让它重新测量
 const RESIZE_FALLBACK_JS: &str = r#"<script>window.addEventListener('load',function(){setTimeout(function(){window.dispatchEvent(new Event('resize'));},300);});</script>"#;
 
+// ---- 模式专属图标：构建时按当前模式注入对应 Logo（kid=儿童 / pro=专业 / dev=开发者） ----
+/// 三套 exe 图标（多尺寸 ICO，编译期内嵌，构建时落盘到临时目录）
+const KID_ICO: &[u8] = include_bytes!("../../icons/kid.ico");
+const PRO_ICO: &[u8] = include_bytes!("../../icons/pro.ico");
+const DEV_ICO: &[u8] = include_bytes!("../../icons/dev.ico");
+/// 三套 32px favicon（HTML <head> 以 Base64 注入，避免产物依赖外部文件）
+const KID_FAVICON: &[u8] = include_bytes!("../../icons/kid-32.png");
+const PRO_FAVICON: &[u8] = include_bytes!("../../icons/pro-32.png");
+const DEV_FAVICON: &[u8] = include_bytes!("../../icons/dev-32.png");
+
+/// mode -> 应用图标字节（缺省/未知一律 pro）
+fn mode_ico(mode: &str) -> &'static [u8] {
+    match mode {
+        "kid" => KID_ICO,
+        "dev" => DEV_ICO,
+        _ => PRO_ICO,
+    }
+}
+/// mode -> 32px favicon 字节
+fn mode_favicon(mode: &str) -> &'static [u8] {
+    match mode {
+        "kid" => KID_FAVICON,
+        "dev" => DEV_FAVICON,
+        _ => PRO_FAVICON,
+    }
+}
+
+/// 向 HTML <head> 注入模式专属 favicon（Base64 data URI，无外部依赖）。
+/// 已存在 <link rel="icon"> 时替换其 href，否则在 <head> 末尾新增。
+fn inject_favicon(html: &str, mode: &str) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(mode_favicon(mode));
+    let uri = format!("data:image/png;base64,{b64}");
+    let link = format!(r#"<link rel="icon" type="image/png" href="{uri}">"#);
+    // 已有 favicon link：替换 href（保留原有属性）
+    let re = Regex::new(r#"(?is)<link\b[^>]*\brel\s*=\s*["'](?:shortcut\s+)?icon["'][^>]*>"#).unwrap();
+    if let Some(m) = re.find(html) {
+        let mut new_attr = m.as_str().to_string();
+        let href_re = Regex::new(r#"\shref\s*=\s*["'][^"']*["']"#).unwrap();
+        if href_re.is_match(&new_attr) {
+            new_attr = href_re.replace(&new_attr, format!(r#" href="{uri}""#)).to_string();
+        } else {
+            new_attr = new_attr.replacen('>', format!(r#" href="{uri}">"#).as_str(), 1);
+        }
+        return html.replacen(m.as_str(), &new_attr, 1);
+    }
+    // 无 favicon：插到 </head> 前（无 </head> 则插到开头）
+    if let Some(i) = html.find("</head>") {
+        return format!("{}{link}</head>{}", &html[..i], &html[i + "</head>".len()..]);
+    }
+    format!("{link}{html}")
+}
+
+/// 儿童模式：把 <title> 加上 🎮 前缀（窗口标题 = 页面标题，差异化体验做到底）。
+/// 已含 Emoji / 无 <title> 时不动。
+fn inject_kid_title(html: &str) -> String {
+    let re = Regex::new(r#"(?is)<title[^>]*>(.*?)</title>"#).unwrap();
+    match re.captures(html) {
+        Some(c) => {
+            let cur = c.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+            if cur.is_empty() || cur.starts_with('🎮') {
+                return html.to_string();
+            }
+            html.replacen(c.get(0).unwrap().as_str(), &format!("<title>🎮 {cur}</title>"), 1)
+        }
+        None => html.to_string(),
+    }
+}
+
 fn chrono_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -195,6 +264,7 @@ impl WebExeBuilder {
         cancel: Arc<AtomicBool>,
         toolchain: &ToolchainManager,
         manifest: &Manifest,
+        mode: &str,
     ) -> Result<BuildDone, AppError> {
         let started = Instant::now();
         let stage = |name: &str, msg: &str| {
@@ -258,12 +328,23 @@ impl WebExeBuilder {
         // ---- 落盘前加工：CDN 依赖本地化 + CSP 放行内联脚本 + ECharts resize 兜底 ----
         stage("collecting", "本地化外部依赖并注入兜底脚本");
         let (html, assets) = prepare_html(app, build_id, &html).await;
+        // 模式专属 favicon：<link rel="icon"> Base64 注入（产物无需外部图标文件）
+        let html = inject_favicon(&html, mode);
+        // 儿童模式：窗口标题 = 页面标题，加 🎮 前缀把差异化体验做到底
+        let html = if mode == "kid" { inject_kid_title(&html) } else { html };
         std::fs::write(work.join("index.html"), html.as_bytes())
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入页面资源失败").with_detail(e.to_string()))?;
 
         // 启动屏：项目 assets/splash.png 存在时一并内嵌（APP_SPLASH RCDATA），
         // 启动器先显示启动屏再拉起浏览器，避免双击后到页面出现前的空白等待。
         let mut rc_body = String::from(APP_RC);
+        // 模式专属应用图标：把当前模式的 .ico 写入临时目录，以整数资源 ID 1 注入 exe
+        // （与 cpp17 加载端 LoadIconW(MAKEINTRESOURCEW(1)) 约定一致；windres current_dir=work，
+        //  .rc 里用相对路径 "app.ico"，避免中文项目路径/绝对路径的编码与转义问题）。
+        let ico_bytes = mode_ico(mode);
+        std::fs::write(work.join("app.ico"), ico_bytes)
+            .map_err(|e| AppError::new("COMPILE_FAILED", "写入模式图标失败").with_detail(e.to_string()))?;
+        rc_body.push_str("1 ICON \"app.ico\"\n");
         // 本地化资源：逐个以 ASSETn RCDATA 内嵌，并写一份「资源名|文件名」清单供启动器释放
         if !assets.is_empty() {
             let assets_dir = work.join("assets");

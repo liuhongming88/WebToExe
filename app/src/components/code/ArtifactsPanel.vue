@@ -12,6 +12,17 @@ import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
 import { useTaskStore } from "../../stores/taskStore";
 import { useWebchatStore } from "../../stores/webchat";
+// 模式专属 Logo：产物卡片按构建模式（kid/pro/dev）显示对应图标，不再用系统默认
+import kidLogo from "../../assets/mode-icons/kid.png";
+import proLogo from "../../assets/mode-icons/pro.png";
+import devLogo from "../../assets/mode-icons/dev.png";
+
+/** 产物模式 Logo：kid/pro/dev → 对应图标；未知/旧产物按专业版兜底 */
+function modeLogo(mode?: string): string {
+  if (mode === "kid") return kidLogo;
+  if (mode === "dev") return devLogo;
+  return proLogo;
+}
 
 const build = useBuildStore();
 const log = useLogStore();
@@ -233,6 +244,7 @@ onMounted(() => {
   <div class="panel">
     <div class="artifacts">
       <div v-for="a in artifacts" :key="a.path" class="art">
+        <img class="art-logo" :src="modeLogo(a.mode)" alt="" :title="`${a.mode === 'kid' ? '儿童模式' : a.mode === 'dev' ? '开发者模式' : '专业模式'}产物`" />
         <span class="art-name" :title="a.path">{{ a.name }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
         <div class="art-actions">
@@ -349,6 +361,11 @@ onMounted(() => {
   border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
 }
 .art-name { flex: 1; font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; word-break: break-all; }
+/* 模式专属 Logo：20px 小图，置于名称左侧 */
+.art-logo {
+  width: 20px; height: 20px; flex-shrink: 0; border-radius: 4px;
+  object-fit: contain; image-rendering: auto;
+}
 /* 左栏只有 232px：文件大小与时间独占一行，按钮靠左换行 */
 .art-meta { width: 100%; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
 /* 运行 / 发布 / 打开目录：缩到原来一半，只留小图标，悬停高亮 */

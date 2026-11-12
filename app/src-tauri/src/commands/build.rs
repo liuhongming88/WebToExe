@@ -358,7 +358,14 @@ pub async fn start_build(
     r#type: String,
     output_dir: Option<String>,
     build_id: Option<String>,
+    mode: Option<String>,
 ) -> Result<BuildStart, AppError> {
+    // 构建模式：kid=儿童 / dev=开发者 / 其余（含缺省）一律 pro。决定注入的专属 Logo 与儿童标题 Emoji。
+    let mode = match mode.as_deref() {
+        Some("kid") => "kid",
+        Some("dev") => "dev",
+        _ => "pro",
+    };
     if r#type != "cpp17" && r#type != "python" && r#type != "html_apk" && r#type != "web_exe" {
         return Err(AppError::new(
             "INTERNAL_ERROR",
@@ -437,7 +444,15 @@ pub async fn start_build(
         let started = std::time::Instant::now();
         let result = match build_type.as_str() {
             "python" => {
-                PythonBuilder::run(&handle, &bid, &root_path, &output_dir, cancel.clone()).await
+                PythonBuilder::run(
+                    &handle,
+                    &bid,
+                    &root_path,
+                    &output_dir,
+                    cancel.clone(),
+                    mode,
+                )
+                .await
             }
             "html_apk" => {
                 crate::builder::apk::ApkBuilder::run(
@@ -458,6 +473,7 @@ pub async fn start_build(
                     cancel.clone(),
                     &mgr,
                     &manifest,
+                    mode,
                 )
                 .await
             }
@@ -470,6 +486,7 @@ pub async fn start_build(
                     cancel.clone(),
                     &mgr,
                     &manifest,
+                    mode,
                 )
                 .await
             }
@@ -477,6 +494,13 @@ pub async fn start_build(
 
         match result {
             Ok(done) => {
+                // 产物模式侧车元数据：<产物>.wte-meta.json = {"mode": kid|pro|dev}，
+                // 供 list_artifacts 回传 mode，前端产物列表据此渲染三款专属 Logo。
+                if let Some(path) = &done.output_path {
+                    if let Ok(meta) = serde_json::to_string(&serde_json::json!({ "mode": mode })) {
+                        let _ = std::fs::write(format!("{path}.wte-meta.json"), meta);
+                    }
+                }
                 crate::events::emit_build(&handle, &bid, "done", serde_json::to_value(&done).unwrap());
             }
             Err(e) => {
@@ -575,6 +599,9 @@ pub struct Artifact {
     pub bytes: u64,
     /// 文件修改时间（毫秒时间戳）
     pub modified_ms: u128,
+    /// 构建模式（kid/pro/dev）：构建成功时写入 <产物>.wte-meta.json 侧车，
+    /// 前端产物列表据此渲染对应的专属 Logo；缺省/读取失败为 None（按专业版兜底）。
+    pub mode: Option<String>,
 }
 
 /// 路径是否纯 ASCII（字母/数字/下划线/连字符/分隔符等）。中文等非 ASCII 一律视为需隔离，
@@ -621,7 +648,21 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
             path: p.to_string_lossy().to_string(),
             bytes: meta.len(),
             modified_ms,
+            mode: read_artifact_mode(&p),
         });
+    }
+}
+
+/// 读取产物侧车元数据 `<产物>.wte-meta.json` 里的 mode 字段（kid/pro/dev）。
+/// 构建成功时由 start_build 写入；旧产物/解析失败返回 None（前端按专业版兜底）。
+fn read_artifact_mode(artifact: &std::path::Path) -> Option<String> {
+    let meta_path = format!("{}.wte-meta.json", artifact.to_string_lossy());
+    let text = std::fs::read_to_string(&meta_path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let m = v.get("mode")?.as_str()?;
+    match m {
+        "kid" | "pro" | "dev" => Some(m.to_string()),
+        _ => None,
     }
 }
 

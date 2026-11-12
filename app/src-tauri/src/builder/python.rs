@@ -84,6 +84,7 @@ impl PythonBuilder {
         root: &Path,
         output_dir: &Path,
         cancel: Arc<AtomicBool>,
+        mode: &str,
     ) -> Result<BuildDone, AppError> {
         let started = Instant::now();
 
@@ -172,6 +173,19 @@ except Exception:
         let hook_path = work_dir.join("utf8_stdio_hook.py");
         let _ = std::fs::write(&hook_path, UTF8_HOOK);
 
+        // 模式专属应用图标：把当前模式的 .ico 写入工作目录，经 --icon 绝对路径注入 exe
+        // （PyInstaller 需要可访问的文件路径，绝对路径避免临时目录相对解析失败）。
+        let ico_bytes: &[u8] = match mode {
+            "kid" => include_bytes!("../../icons/kid.ico"),
+            "dev" => include_bytes!("../../icons/dev.ico"),
+            _ => include_bytes!("../../icons/pro.ico"),
+        };
+        let ico_path = work_dir.join("app.ico");
+        if let Err(e) = std::fs::write(&ico_path, ico_bytes) {
+            let msg = format!("写入模式图标失败（忽略，继续无图标构建）：{e}");
+            log_line(app, build_id, "stderr", &msg);
+        }
+
         let mut cmd = Command::new(&python);
         cmd.arg("-m")
             .arg("PyInstaller")
@@ -186,8 +200,12 @@ except Exception:
             .arg(dunce::simplified(&work_dir))
             .arg("-n")
             .arg(&project_name)
-            .arg(dunce::simplified(&entry))
-            .stdout(Stdio::piped())
+            .arg(dunce::simplified(&entry));
+        // 图标存在才注入（写失败时跳过，不阻断构建）
+        if ico_path.is_file() {
+            cmd.arg("--icon").arg(dunce::simplified(&ico_path));
+        }
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(dunce::simplified(&root));
         cmd.as_std_mut().creation_flags(CREATE_NO_WINDOW);

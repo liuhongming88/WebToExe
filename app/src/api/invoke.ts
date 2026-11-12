@@ -146,6 +146,8 @@ export interface Artifact {
   modifiedMs: number;
   /** 产物所属的项目根（跨项目产物列表用；单项目查询时不填） */
   root?: string;
+  /** 构建模式（kid/pro/dev）：由构建时写下的 <产物>.wte-meta.json 侧车回传，产物列表据此渲染专属 Logo */
+  mode?: string;
 }
 
 /** 自举打包结果 */
@@ -802,8 +804,9 @@ export const api = {
     invoke<{ ok: boolean; freedBytes: number }>("uninstall_toolchain", { id }),
   /** 缓存与工具链目录的实际占用 */
   getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
-  startBuild: (root: string, type: string, outputDir?: string, buildId?: string) =>
-    invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId }),
+  /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
+  startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev") =>
+    invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro" }),
   /**
    * 语言物理绝缘：写入前清理 src/ 里其它语言的残留源码（有残留时连 dist/ 旧产物一起清空），
    * 返回删除的源码文件数；0 表示没有残留、未做任何改动。

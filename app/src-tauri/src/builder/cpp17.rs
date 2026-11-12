@@ -303,6 +303,7 @@ impl Cpp17Builder {
         cancel: Arc<AtomicBool>,
         toolchain: &ToolchainManager,
         manifest: &crate::toolchain::Manifest,
+        mode: &str,
     ) -> Result<BuildDone, AppError> {
         let started = Instant::now();
         let stage = |name: &str, msg: &str| {
@@ -518,7 +519,7 @@ impl Cpp17Builder {
         // ---- 应用图标注入：assets/app.ico 存在时生成 icon.rc → windres 编译 → 链接进 exe ----
         // 与 version.rc 同一套降级策略：失败仅记日志，绝不阻断构建。
         // windres 设 current_dir=项目根，让 icon.rc 里的相对路径 assets\app.ico 可解析。
-        let icon_obj = match write_icon_rc(&root) {
+        let icon_obj = match write_icon_rc(&root, mode) {
             Ok(Some(rc)) => {
                 let windres = gpp.with_file_name("windres.exe");
                 let obj = root.join("icon.o");
@@ -1364,16 +1365,16 @@ END
 /// 而非整数 1 存在，加载端按整数 ID 1 查不到 → 图标缺失。
 ///
 /// 图标来源：项目根 assets/app.ico（用户经 [🎨 设置图标] 选的）优先；
-/// **项目没选时兜底注入内置 WebToExe 默认图标**（include_bytes! icon-main.ico），
-/// 保证生成的软件总是带图标，无需用户手动配置。写默认图标失败时返回 Ok(None)，
-/// 保持无图标（不阻断构建）。
+/// **项目没选时按当前模式注入专属图标**（kid/pro/dev，编译期内嵌），
+/// 保证生成的软件总是带图标、且模式差异化可见，无需用户手动配置。
+/// 写默认图标失败时返回 Ok(None)，保持无图标（不阻断构建）。
 ///
 /// 路径用相对路径 + windres 工作目录=项目根：即使项目根含中文，.rc 内容也不含路径，
 /// windres 通过 OS 层的 Unicode 工作目录解析，避免 .rc 文本编码问题。
-fn write_icon_rc(root: &Path) -> Result<Option<PathBuf>, AppError> {
+fn write_icon_rc(root: &Path, mode: &str) -> Result<Option<PathBuf>, AppError> {
     let ico = root.join("assets").join("app.ico");
     if !ico.is_file() {
-        // 默认品牌图标兜底：首次编译时落盘 assets/app.ico，后续编译直接复用。
+        // 模式专属图标兜底：首次编译时落盘 assets/app.ico，后续编译直接复用。
         // 写失败（只读目录/磁盘满等）静默降级为无图标，绝不阻断构建。
         if let Some(parent) = ico.parent() {
             if !parent.exists() {
@@ -1382,7 +1383,12 @@ fn write_icon_rc(root: &Path) -> Result<Option<PathBuf>, AppError> {
                 }
             }
         }
-        if std::fs::write(&ico, include_bytes!("../../icons/icon-main.ico")).is_err() {
+        let bytes: &[u8] = match mode {
+            "kid" => include_bytes!("../../icons/kid.ico"),
+            "dev" => include_bytes!("../../icons/dev.ico"),
+            _ => include_bytes!("../../icons/pro.ico"),
+        };
+        if std::fs::write(&ico, bytes).is_err() {
             return Ok(None);
         }
     }
@@ -1839,7 +1845,7 @@ mod tests {
         // 提供 assets/app.ico，使 write_icon_rc 走「用户已选图标」分支
         std::fs::write(dir.join("assets").join("app.ico"), b"\x00\x00\x01\x00\x01\x00").unwrap();
 
-        let rc = write_icon_rc(&dir).unwrap().expect("应生成 icon.rc");
+        let rc = write_icon_rc(&dir, "pro").unwrap().expect("应生成 icon.rc");
         let body = std::fs::read_to_string(&rc).unwrap();
         assert!(
             body.contains("1 ICON \"assets\\\\app.ico\""),

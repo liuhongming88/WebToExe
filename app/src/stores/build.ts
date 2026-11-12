@@ -26,7 +26,20 @@ import {
 import { useLogStore } from "./log";
 import { useSkillsStore } from "./skills";
 import { useAgentStore } from "./agent";
+import { useKidmodeStore } from "./kidmode";
+import { useDevmodeStore } from "./devmode";
 import { MOBILE_INTENT_RE } from "./requirement";
+
+/** 当前构建模式（决定产物专属 Logo / 儿童标题 Emoji）：kid=儿童 / dev=开发者 / 其余 pro（默认） */
+function currentBuildMode(): "kid" | "pro" | "dev" {
+  try {
+    if (useDevmodeStore().enabled) return "dev";
+    if (useKidmodeStore().enabled) return "kid";
+  } catch {
+    // store 未就绪时按默认专业版处理
+  }
+  return "pro";
+}
 
 export type BuildStage =
   | "idle"
@@ -266,7 +279,7 @@ export const useBuildStore = defineStore("build", {
         if (type === "web_exe") {
           useLogStore().push("BUILD", "检测到桌面 H5 技能，使用 web_exe 套壳生成 Windows exe…");
         }
-        await api.startBuild(root, type, outputDir, tab.buildId);
+        await api.startBuild(root, type, outputDir, tab.buildId, currentBuildMode());
         tab.currentType = type;
       } catch (e) {
         if (tab.buildId) tabByBuildId.delete(tab.buildId);
@@ -291,7 +304,7 @@ export const useBuildStore = defineStore("build", {
       tab.stage = "validating";
       tab.done = null;
       try {
-        await api.startBuild(tab.lastRoot, "web_exe", tab.lastOut, tab.buildId);
+        await api.startBuild(tab.lastRoot, "web_exe", tab.lastOut, tab.buildId, currentBuildMode());
       } catch (e) {
         if (tab.buildId) tabByBuildId.delete(tab.buildId);
         tab.buildId = null;
