@@ -2324,7 +2324,13 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
     /// 真实调用已安装的 `linter-win32` 插件（enabled、lint、纯数据交互、无系统命令）：
     /// 拉起 node 子进程走 JSON-RPC over stdio，验证「插件能完美生成、调用」。
     /// 插件目录不存在（未安装/非本机）时打印警告跳过，不硬断。
+    /// 真实调用已安装的 `linter-win32` 插件（enabled、lint、纯数据交互、无系统命令）：
+    /// 拉起 node 子进程走 JSON-RPC over stdio，验证「插件能完美生成、调用」。
+    /// 依赖本地 node + 已安装插件（%APPDATA%/WebToExe/plugins），在 CI 上大概率
+    /// 无法复现 → 标 `#[ignore]` 只在本地手动跑（`cargo test -- --ignored`），
+    /// 不进入核心测试套件。插件目录不存在时打印警告跳过，不硬断。
     #[test]
+    #[ignore]
     fn linter_win32_real_call() {
         let Some(base) = std::env::var_os("APPDATA") else {
             eprintln!("[SKIP] 无 APPDATA，跳过 linter-win32 真实调用");
