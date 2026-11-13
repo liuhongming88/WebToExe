@@ -221,7 +221,7 @@ pub async fn put_gitee_contents_manifest(
 // ---- RFC3339 时间戳（不引入 chrono：epoch → 公历，纯算法） ----
 
 /// 当前 UTC 时间的 RFC3339 字符串，如 `2026-11-09T12:00:00Z`
-fn rfc3339_now() -> String {
+pub fn rfc3339_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -230,7 +230,8 @@ fn rfc3339_now() -> String {
 }
 
 /// epoch 秒 → `YYYY-MM-DDThh:mm:ssZ`（UTC）
-fn rfc3339_from_epoch(secs: i64) -> String {
+/// 全库唯一的时间戳实现：updater_manifest 与 reports 共用，避免两处各自维护一份算法。
+pub fn rfc3339_from_epoch(secs: i64) -> String {
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
     let (h, m, s) = (rem / 3600, rem % 3600 / 60, rem % 60);
