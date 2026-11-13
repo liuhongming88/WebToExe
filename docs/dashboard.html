@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebToExe v6.3.0 · 数据大屏看板</title>
+<style>
+  :root{
+    --bg:#060b1a; --bg2:#0a1226; --card:#0e1832cc; --line:#1d2c52;
+    --cy:#22d3ee; --cy2:#0891b2; --vio:#a78bfa; --grn:#34d399; --amb:#fbbf24; --red:#f87171;
+    --t1:#e6f1ff; --t2:#9fb3d9; --t3:#647aa8;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    background:
+      radial-gradient(1200px 600px at 15% -10%, #0e2a5555, transparent 60%),
+      radial-gradient(1000px 500px at 90% 0%, #123a6b44, transparent 60%),
+      linear-gradient(180deg,var(--bg),var(--bg2));
+    color:var(--t1); min-height:100vh; padding:22px 26px 40px;
+  }
+  .grid-bg{position:fixed;inset:0;pointer-events:none;opacity:.16;
+    background-image:linear-gradient(#22d3ee22 1px,transparent 1px),linear-gradient(90deg,#22d3ee22 1px,transparent 1px);
+    background-size:44px 44px;}
+  header{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;position:relative}
+  h1{font-size:30px;letter-spacing:1px;
+    background:linear-gradient(90deg,#7dd3fc,#22d3ee 40%,#a78bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .tag{font-size:12px;color:var(--cy);border:1px solid #22d3ee55;border-radius:999px;padding:3px 10px;background:#22d3ee14}
+  .sub{width:100%;color:var(--t2);font-size:13px;margin-top:2px}
+  .sub b{color:var(--t1)}
+
+  .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:20px;position:relative}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+    backdrop-filter:blur(6px);position:relative;overflow:hidden}
+  .kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,var(--cy),var(--vio))}
+  .kpi .v{font-size:32px;font-weight:800;color:#fff;line-height:1.1}
+  .kpi .v small{font-size:15px;color:var(--t2);font-weight:600;margin-left:3px}
+  .kpi .k{font-size:12.5px;color:var(--t2);margin-top:7px}
+  .kpi .d{font-size:11px;margin-top:5px;color:var(--grn)}
+  .kpi .d.warn{color:var(--amb)}
+
+  section{position:relative;margin-top:22px}
+  .sec-t{font-size:15px;color:var(--t1);margin-bottom:11px;display:flex;align-items:center;gap:9px}
+  .sec-t::before{content:"";width:6px;height:16px;border-radius:2px;background:linear-gradient(180deg,var(--cy),var(--vio))}
+  .sec-t span{color:var(--t3);font-size:12px;font-weight:400}
+
+  .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .mode{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .mode h3{font-size:16px;display:flex;align-items:center;gap:8px}
+  .mode .ic{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:14px}
+  .mode p{font-size:12.5px;color:var(--t2);line-height:1.75;margin-top:9px}
+  .mode .out{margin-top:10px;font-size:12px;color:var(--cy);border-top:1px dashed #1d2c52;padding-top:9px}
+
+  .cols{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  .cap{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .cap .c{border:1px solid #1d2c52;border-radius:11px;padding:11px 12px;background:#0b1428aa}
+  .cap .c .n{font-size:19px;font-weight:800;color:#fff}
+  .cap .c .l{font-size:11.5px;color:var(--t2);margin-top:4px}
+
+  table{width:100%;border-collapse:collapse;font-size:12.6px}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid #16233f}
+  th{color:var(--t3);font-weight:600;font-size:11.5px}
+  td .ok{color:var(--grn);font-weight:700}
+  td .st{color:var(--t2)}
+  tr:last-child td{border-bottom:0}
+
+  .bars{display:flex;flex-direction:column;gap:12px;margin-top:4px}
+  .bar .h{display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:5px}
+  .bar .h b{color:#fff;font-weight:700}
+  .track{height:9px;border-radius:6px;background:#0b1428;overflow:hidden;border:1px solid #16233f}
+  .fill{height:100%;border-radius:6px;background:linear-gradient(90deg,var(--cy),var(--vio));
+    animation:grow 1.1s cubic-bezier(.2,.8,.2,1) both}
+  .fill.g{background:linear-gradient(90deg,#34d399,#22d3ee)}
+  @keyframes grow{from{width:0!important}}
+
+  .flow{display:flex;align-items:stretch;gap:8px;overflow-x:auto;padding-bottom:4px}
+  .step{flex:1;min-width:132px;border:1px solid #1d2c52;border-radius:11px;padding:11px 12px;background:#0b1428aa;position:relative}
+  .step .i{font-size:11px;color:var(--cy);letter-spacing:1px}
+  .step .t{font-size:13px;color:#fff;font-weight:700;margin-top:5px}
+  .step .s{font-size:11.5px;color:var(--t2);margin-top:5px;line-height:1.6}
+  .arrow{display:grid;place-items:center;color:var(--t3);font-size:15px}
+
+  footer{margin-top:26px;display:flex;flex-wrap:wrap;gap:10px 18px;font-size:12px;color:var(--t3);
+    border-top:1px solid #16233f;padding-top:14px}
+  footer b{color:var(--t2);font-weight:600}
+  @media(max-width:1100px){.kpis{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}.cap{grid-template-columns:repeat(2,1fr)}.modes{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="grid-bg"></div>
+
+<header>
+  <h1>WebToExe v6.3.0 · AI 软件工厂数据大屏</h1>
+  <span class="tag">正式版</span>
+  <span class="tag">minisign Ed25519 签名 VALID</span>
+  <span class="tag">2026-11-13 验收通过</span>
+  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows 软件</b>。零环境、全自动、带密码学自动更新。</div>
+</header>
+
+<!-- KPI -->
+<div class="kpis">
+  <div class="kpi"><div class="v">452<small>项</small></div><div class="k">Rust 单元 / 集成测试</div><div class="d">全部通过 · 0 failed</div></div>
+  <div class="kpi"><div class="v">267<small>×</small></div><div class="k">插件调用提速</div><div class="d">看门狗白等 30s 已消除</div></div>
+  <div class="kpi"><div class="v">10.2<small>MB</small></div><div class="k">安装包体积</div><div class="d">含自签名 + 自动更新</div></div>
+  <div class="kpi"><div class="v">4<small>形态</small></div><div class="k">C++ / Python / H5 / 大屏</div><div class="d">儿童 · 专业 · 开发者</div></div>
+  <div class="kpi"><div class="v">3<small>字节</small></div><div class="k">NSIS patch 已对齐</div><div class="d">安装版 = 编译版 + UNK→NSS</div></div>
+</div>
+
+<!-- 三模式 -->
+<section>
+  <div class="sec-t">三大工作台模式 <span>顶栏一键切换，同一套流水线</span></div>
+  <div class="modes">
+    <div class="mode">
+      <h3><span class="ic" style="background:#f9a8d422;color:#f9a8d4">🧒</span>儿童模式</h3>
+      <p>极简漂亮 UI，🎮 标题 + 儿童图标注入，编译产物自带 Base64 favicon，双击即玩。</p>
+      <div class="out">实测产物：猜数字大挑战.exe（804,994 B）</div>
+    </div>
+    <div class="mode">
+      <h3><span class="ic" style="background:#22d3ee22;color:#22d3ee">💼</span>专业模式</h3>
+      <p>网页 AI 白嫖：内置桥接自动填词、分段发送、验证码等待、代码围栏完整性判定。</p>
+      <div class="out">45s 无输出熔断 · 3 次提取失败中止 · 拒绝旧代码当结果</div>
+    </div>
+    <div class="mode">
+      <h3><span class="ic" style="background:#a78bfa22;color:#a78bfa">🧑‍💻</span>开发者模式</h3>
+      <p>API 极速直连，免 Key 网关 127.0.0.1:8787，几十款免费模型可选，按语言兜底生成。</p>
+      <div class="out">网关未启动自动拉起 · 20s 冷启动就绪</div>
+    </div>
+  </div>
+</section>
+
+<!-- 能力矩阵 + 质量 -->
+<section>
+  <div class="cols">
+    <div class="panel">
+      <div class="sec-t">v6.3.0 能力矩阵 <span>本轮新增 / 加固</span></div>
+      <table>
+        <tr><th>能力</th><th>机制</th><th>状态</th></tr>
+        <tr><td>插件管家自主吞噬</td><td class="st">Auto-Scavenge：白名单扫描 → 封装 → 黑名单复验</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>插件调用看门狗</td><td class="st">同时释放收发两端，消除 30s 白等</td><td><span class="ok">✓ 267×</span></td></tr>
+        <tr><td>自举修复闭环</td><td class="st">读源码 → 打补丁（留 .bak）→ 重编译 → 可回滚</td><td><span class="ok">✓ E2E</span></td></tr>
+        <tr><td>验证阶段钩子</td><td class="st">单插件 2s / 整体 8s 超时，最多重试 2 次熔断</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>网页抓取防卡死</td><td class="st">5s 停摆看门狗 + 20s 无增长断点续传</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>大括号死等修复</td><td class="st">3s 静默 / 停止按钮消失即强制提取</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>自身完整性校验</td><td class="st">release 启动最早期 minisign 验签，失败即退出</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>儿童 / 极客锁</td><td class="st">模式隔离 Tab、像素级截图、状态注入</td><td><span class="ok">✓ 生效</span></td></tr>
+      </table>
+    </div>
+    <div class="panel">
+      <div class="sec-t">交付质量看板</div>
+      <div class="cap">
+        <div class="c"><div class="n">0</div><div class="l">测试失败数</div></div>
+        <div class="c"><div class="n">5</div><div class="l">本地手动测试（ignore）</div></div>
+        <div class="c"><div class="n">6.55s</div><div class="l">前端生产构建</div></div>
+        <div class="c"><div class="n">279 B</div><div class="l">自签名 .sig 随包分发</div></div>
+      </div>
+      <div class="bars" style="margin-top:16px">
+        <div class="bar"><div class="h"><span>cargo test 通过率</span><b>452 / 452</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>安装版字节一致性</span><b>SHA256 完全相同</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>插件调用耗时（修复后）</span><b>0.15s</b></div><div class="track"><div class="fill" style="width:5%"></div></div></div>
+        <div class="bar"><div class="h"><span>签名验签（minisign prehashed）</span><b>Ed25519 VALID</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 流水线 -->
+<section>
+  <div class="sec-t">全自动流水线 <span>一句话到 .exe，全程无需配置环境</span></div>
+  <div class="flow">
+    <div class="step"><div class="i">01</div><div class="t">需求解析</div><div class="s">意图识别 → 澄清面板 → 技能路由（C++/Python/H5/大屏/APK）</div></div>
+    <div class="arrow">▶</div>
+    <div class="step"><div class="i">02</div><div class="t">代码生成</div><div class="s">网页白嫖 / API 直连 / 主脑编排三通道</div></div>
+    <div class="arrow">▶</div>
+    <div class="step"><div class="i">03</div><div class="t">门禁校验</div><div class="s">语法预检 · 围栏配平 · 完整性判定</div></div>
+    <div class="arrow">▶</div>
+    <div class="step"><div class="i">04</div><div class="t">本地编译</div><div class="s">g++ / MinGW 静态链接 · 控制台乱码物理级防呆</div></div>
+    <div class="arrow">▶</div>
+    <div class="step"><div class="i">05</div><div class="t">运行探针</div><div class="s">秒退黑框自动消除 · 报错回传 AI 自愈</div></div>
+    <div class="arrow">▶</div>
+    <div class="step"><div class="i">06</div><div class="t">出包</div><div class="s">签名 .exe + 自动更新 + 检查点回滚</div></div>
+  </div>
+</section>
+
+<footer>
+  <div><b>下载</b> Gitee Releases · WebToExe_6.3.0_x64-setup.exe</div>
+  <div><b>签名</b> keyid 03E3A3C1AE139FE5 · minisign prehashed / Ed25519</div>
+  <div><b>技术栈</b> Tauri 2 + Rust + Vue 3 + TypeScript</div>
+  <div><b>配套</b> DSH 免 Key 免费模型网关 127.0.0.1:8787</div>
+</footer>
+</body>
+</html>
