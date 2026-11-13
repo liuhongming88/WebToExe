@@ -27,6 +27,8 @@ import {
   onWebAiReply,
   onWebAiStatus,
   onWebAiUserPrompt,
+  onAskUser,
+  type AskUserPayload,
   type WebAiCode,
   type WebAiManualCode,
   type WebAiPartial,
@@ -1213,6 +1215,11 @@ export const useAgentStore = defineStore("agent", {
     clarifyPending: false,
     /** 澄清面板的恢复回调：用户选定后写入 originalRequirement 并继续流水线（null = 用户取消） */
     clarifyResolve: null as ((choice: string | null) => void) | null,
+    /**
+     * 主脑推理中途提问（orchestrator://ask_user）payload：
+     * null = 构建前闸门模式（固定 4 交付形态）；非 null = 泛化 ask_user 面板（question/options 由主脑生成）。
+     */
+    clarifyPayload: null as AskUserPayload | null,
     /** 瞬态失败（超时/断流/派发失败）自动重试次数：最多 2 次，绝不直接中止任务 */
     transientRetries: 0,
     /** 瞬态重试定时器（用户手动暂停时取消） */
@@ -1368,6 +1375,8 @@ export const useAgentStore = defineStore("agent", {
         // V6.3 网页 RPA 文本标记拦截：主脑回复流里出现 {"action":"auto_install_exe","keyword":"xx"}
         // → 前端正则拦截 → 隐藏标记文本 + 全局确认气泡（伪工具调用，绕开网页 AI 不吃 Function Calling）
         onWebAiReply((p) => this.onWebReply(p)),
+        // 主脑推理中途提问（ask_user）：后端把 ask_user 下沉为双向对话工具
+        onAskUser((p) => this.handleAskUser(p)),
       ]);
     },
     unbind() {
@@ -1451,25 +1460,59 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
+     * 主脑推理中途提问（orchestrator://ask_user）：置泛化澄清面板，等用户回答。
+     * 与构建前闸门（shouldClarifyIntent）共用 clarifyPending，但走不同的 resolve 语义：
+     * 后端恢复循环 vs 前端回写 originalRequirement。
+     */
+    handleAskUser(payload: AskUserPayload) {
+      // 已有澄清在弹（构建前闸门）时忽略中途提问，避免互相覆盖
+      if (this.clarifyPending) return;
+      this.clarifyPayload = payload;
+      this.clarifyPending = true;
+      useLogStore().push(
+        "BRAIN",
+        `主脑提问：${payload.question || "请选择"}`,
+        "warn",
+      );
+    },
+
+    /**
      * 需求澄清面板（Grill-Me）用户选定：把选择回写 originalRequirement 并放行流水线。
      * choice 形如 "用 C++ 写个控制台程序，需求：<原始需求>"，由 ClarifyModal 组装。
      * 直接调用 clarifyResolve 恢复被暂停的 onUserPrompt，继续 begin()。
+     * 主脑中途提问（clarifyPayload 非空）时：改为回传 resolve_ask_user，不重跑意图路由。
      */
     resolveClarify(choice: string) {
+      const payload = this.clarifyPayload;
       const resolve = this.clarifyResolve;
       this.clarifyPending = false;
       this.clarifyResolve = null;
+      this.clarifyPayload = null;
+      // 后端推理中途提问：把选择回传主脑，恢复其循环（不重跑意图路由）
+      if (payload?.id) {
+        void api.resolveAskUser(payload.id, choice).catch((e) => {
+          useLogStore().push("BRAIN", `回传提问失败：${errMsg(e)}`, "err");
+        });
+        return;
+      }
       if (resolve) resolve(choice);
     },
 
     /**
      * 需求澄清面板用户取消（Esc / 遮罩）：放弃本轮，放行但传 null，
      * onUserPrompt 检测到 null 直接 return，不进入编译流水线。
+     * 主脑中途提问取消：回传空串（= 用户跳过），由后端决定重问或继续。
      */
     cancelClarify() {
+      const payload = this.clarifyPayload;
       const resolve = this.clarifyResolve;
       this.clarifyPending = false;
       this.clarifyResolve = null;
+      this.clarifyPayload = null;
+      if (payload?.id) {
+        void api.resolveAskUser(payload.id, "").catch(() => {});
+        return;
+      }
       if (resolve) resolve(null);
     },
 

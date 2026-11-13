@@ -1924,6 +1924,8 @@ where
     // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复修不好同一处错误。
     // 错误键用 `file:line:message` 归一化，跨轮次稳定，才能识别"同一报错"。
     let mut guardian = crate::orchestrator::Guardian::new(2);
+    // V6.8 感知动作连读护栏：连续读同一目标超上限即熔断（防只看不改的死循环）
+    let mut read_guard = crate::orchestrator::ReadGuard::new(3);
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
     // 状态注入（防呆护栏）：把项目根 root 传给 call_brain，空项目时在 user prompt 最前面注入状态标记。
@@ -1990,6 +1992,11 @@ where
             crate::orchestrator::BrainAction::Compile {} => String::new(),
             crate::orchestrator::BrainAction::LoadTool { tool_id } => tool_id.clone(),
             crate::orchestrator::BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+            crate::orchestrator::BrainAction::ListDir { path } => path.clone(),
+            crate::orchestrator::BrainAction::ReadFile { path } => path.clone(),
+            crate::orchestrator::BrainAction::SearchCode { path, .. } => path.clone(),
+            crate::orchestrator::BrainAction::RunTest { cmd } => cmd.clone(),
+            crate::orchestrator::BrainAction::AskUser { question, .. } => question.clone(),
         };
 
         // —— V6.3 按需加载（Lazy Load Agent）：主脑输出 {"action":"load_tool","tool_id":"xxx"} ——
@@ -2070,6 +2077,102 @@ where
             on_event("thought", path.clone(), thought);
         }
 
+        // —— V6.8 主脑中途提问（ask_user）：把「需求澄清」从构建前闸门下沉为推理中途的双向对话 ——
+        // 主脑写到一半发现需求确实歧义（且无法从项目现状判断）→ 停下问用户，而不是猜。
+        // 流程：发射 ask_user 事件（前端泛化澄清面板渲染）→ 挂起 await 用户选择 →
+        //       把「【用户回答】{choice}」注入下一轮 user prompt 后继续。
+        // 挂起期间轮询 cancel 标志（150ms 一次），用户点取消即摘除通道并熔断，绝不空等。
+        if let crate::orchestrator::BrainAction::AskUser { question, options } = &action {
+            let question = question.clone();
+            let ask_id = crate::orchestrator::new_ask_id();
+            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+            crate::orchestrator::register_ask(&ask_id, tx);
+            // 前端契约（AskUserPayload）：id + question + options[{key,title,desc,phrase}]
+            let payload = serde_json::json!({
+                "id": ask_id,
+                "question": question,
+                "options": options,
+            });
+            on_event("ask", ask_id.clone(), payload.to_string());
+            let line = format!("[主脑动作] ask_user -> [挂起] 等待用户回答：{question}");
+            log.push(line);
+
+            tokio::pin!(rx);
+            let choice = loop {
+                tokio::select! {
+                    r = &mut rx => {
+                        break r.unwrap_or_default();
+                    }
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {
+                        if let Some(c) = &cancel {
+                            if c.load(Ordering::SeqCst) {
+                                crate::orchestrator::drop_ask(&ask_id);
+                                return Err(AppError::new(
+                                    "ORCH_CANCELED",
+                                    "主脑任务已取消（中断在等待用户回答）",
+                                ));
+                            }
+                        }
+                    }
+                }
+            };
+
+            let answer = if choice.trim().is_empty() {
+                // 空串 = 用户跳过此问：让主脑自行判断继续，而不是死等。
+                "（用户未明确选择，请按你判断最合理的方案继续，不要再次就同一问题追问）".to_string()
+            } else {
+                choice
+            };
+            let line = format!("[主脑动作] ask_user -> [用户回答] {answer}");
+            log.push(line);
+            turns += 1;
+            read_guard.reset();
+            // 用户回答作为下一轮输入回灌（保留原始需求）
+            let next_user = format!(
+                "【用户回答】\n{answer}\n\n{}",
+                crate::orchestrator::build_brain_user_prompt(req, None)
+            );
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
+            continue;
+        }
+
+        // —— V6.8 感知动作（只读）：list_dir / read_file / search_code / run_test ——
+        // 执行完不触发编译，结果作为下一轮 user prompt 回灌主脑（参考 feedback 回灌方式），
+        // 主脑据此看清磁盘再决定 write_file / apply_patch，不再「盲改」。
+        if crate::orchestrator::is_observe_action(&action) {
+            let observe =
+                crate::orchestrator::observe_action(root, &action).map_err(AppError::from)?;
+            let observe_text = observe.unwrap_or_default();
+            // 连读护栏：同动作同目标连续读取超上限 → 熔断，防只看不改的死循环
+            let read_key = crate::orchestrator::observe_key(&action);
+            if read_guard.record(&read_key) {
+                return Err(AppError::new(
+                    "ORCH_LOOP_GUARD",
+                    format!(
+                        "主脑连续读取同一目标超过 {} 次（可能只看不改），已熔断。目标：{read_key}",
+                        read_guard.limit()
+                    ),
+                ));
+            }
+            let line = format!(
+                "[主脑动作] {kind} {path} -> [感知] 已回灌主脑（{} 字）",
+                observe_text.chars().count()
+            );
+            log.push(line.clone());
+            on_event("log", path.clone(), line);
+            turns += 1;
+            // 感知结果作为「观察结果」注入下一轮 user prompt（保留原始需求）
+            let next_user = format!(
+                "【观察结果】\n{observe_text}\n\n{}",
+                crate::orchestrator::build_brain_user_prompt(req, None)
+            );
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
+            continue;
+        }
+
+        // 非感知动作（write/apply/compile/finish）：写入即「读→写」闭环，重置连读护栏
+        read_guard.reset();
+
         // 执行动作（write_file / apply_patch 落盘 / finish 结束）
         if let Some(message) = crate::orchestrator::execute_action(root, &action).map_err(AppError::from)? {
             let line = format!("[主脑动作] {kind} -> [结束] {message}");
@@ -2148,11 +2251,19 @@ where
         on_event("log", path, line);
         turns += 1;
 
+        // 历史修复召回：error_fixes 库里有与本次报错特征匹配的历史修复时，
+        // 作为【历史修复经验】前缀注入 user prompt，让主脑不再是「盲改」——
+        // 它能先看到上次同类错误是怎么修好的，再决定 write_file / apply_patch。
+        let user_prompt = crate::orchestrator::build_brain_user_prompt(req, Some(&feedback));
+        let user_prompt = match crate::memory::recall_fix(&feedback) {
+            Some(fix) => format!("【历史修复经验】\n{fix}\n\n{user_prompt}"),
+            None => user_prompt,
+        };
         text = call_brain(
             root,
             &cfg,
             &system,
-            &crate::orchestrator::build_brain_user_prompt(req, Some(&feedback)),
+            &user_prompt,
             stage,
             &mut on_event,
         )

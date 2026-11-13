@@ -64,7 +64,8 @@ pub fn is_cpp_unit(path: &Path) -> bool {
 /// 递归遍历时需要跳过的目录名：版本库 / 构建产物 / 备份 / 依赖缓存 / 快照。
 /// 这些目录里常有几千个 .cpp（node_modules、target），一旦被收进 g++ 命令行就会炸掉。
 /// 兜底规则：任何以 `.` 开头的目录（.wte-snapshots、.git 等）一律不进编译。
-fn is_skipped_dir(name: &str) -> bool {
+/// `pub(crate)`：orchestrator 的感知动作 search_code 复用同一套跳过规则。
+pub(crate) fn is_skipped_dir(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         ".git"

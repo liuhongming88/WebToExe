@@ -19,15 +19,30 @@
 
 use crate::error::AppError;
 use crate::security;
+use crate::security::is_skipped_dir;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tokio::sync::oneshot;
 
 /// 默认最大轮次：超过即熔断，防止主脑反复失败导致死循环。
+///
+/// **为什么是 8 而不是更小的值**：每一类动作都消耗一轮——write_file / apply_patch /
+/// compile / list_dir / read_file / search_code / run_test / **ask_user**。
+/// 主脑「看清现状 → 提问确认 → 动手写码 → 编译修复」这一真实链路最短也要
+/// 3~4 轮，加上一次编译失败修复的往返，5 轮会在正常推理中途就被熔断
+/// （表现为「需求还没写就报超过最大轮次」）。取 8 给这条链路留出余量。
+///
+/// 无限循环风险不靠这个数字兜底：真正的护栏是
+/// `Guardian`（连续 2 次同一编译错误即熔断）与 `ReadGuard`（同目标连读 3 次熔断），
+/// 放宽轮次不会削弱它们——反复撞同一堵墙早在第 3 轮就被拦下。
 ///
 /// 生产 IPC 单步入口由前端持有轮次计数；完整循环 `run_loop` 也以此作为建议上限。
 /// `#[allow(dead_code)]`：目前生产走单步 `orchestrator_step`，此常量供前端/完整循环接入时使用。
 #[allow(dead_code)]
-pub const DEFAULT_MAX_TURNS: usize = 5;
+pub const DEFAULT_MAX_TURNS: usize = 8;
 /// 单轮编译 stderr 清洗后回传主脑的错误行上限（g++ note/caret 很啰嗦，只保留 error: 行）。
 const MAX_FEEDBACK_LINES: usize = 30;
 
@@ -36,10 +51,15 @@ const MAX_FEEDBACK_LINES: usize = 30;
 /// 核心约束：整段回复必须就是 JSON 本身——禁止 ```json 代码块、禁止解释文字、禁止多对象。
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议执行器」，负责把用户需求逐步落成可编译的 C++ 工程。
-【唯一输出格式】每次只输出一个 JSON 对象，三种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，八种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "finish",      "message": "任务完成说明", "thought": "一句话说明本次推理"}
+  {"action": "list_dir",    "path": "src", "thought": "先看清目录结构再动手"}
+  {"action": "read_file",   "path": "src/main.cpp", "thought": "读取现有代码确认上下文"}
+  {"action": "search_code", "path": "src", "pattern": "TODO", "thought": "定位需要修改的位置"}
+  {"action": "run_test",    "cmd": "g++ src/main.cpp -o main", "thought": "编译自检当前工程"}
+  {"action": "ask_user",    "question": "需要用户拍板的歧义点", "options": [{"key": "a", "title": "选项A", "desc": "说明", "phrase": "选它等价于用户说了这句话"}], "thought": "确实判断不了才问"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -50,7 +70,9 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议�
 7. 【全新需求铁律 · 最高优先级】如果用户本轮输入的需求与当前已生成代码【无关】（全新任务/全新需求），必须视为全新任务：忽略历史对话里的一切旧代码与旧记忆，用 write_file 整份覆盖重写，绝不延续旧项目/旧会话的代码。只有当新需求明确是对现有代码的修改/修复/迭代（如"修复报错""加上 XX 功能"）时，才允许 apply_patch 基于现有代码继续。
 8. 【空项目铁律】当 user prompt 带【系统状态：当前项目为空】标记时（工作目录无任何代码文件），必须视为从零新建：根据用户的需求（哪怕用户是在抱怨/发牢骚），用 write_file 从零生成完整可编译源码；绝不 apply_patch（空项目没有可打的补丁）。只有写完首份代码后才允许进入正常 write_file / apply_patch 闭环。
 9. 【图形界面 UI 铁律】如果要写图形界面（GUI / 窗口 / 带界面的程序），强制使用现代深色 UI（深色背景 + 高对比强调色），窗口尺寸 > 800x600，禁止使用丑陋的默认样式（灰白 Win32 控件默认外观）。
-10. 【安全红线铁律 · 最高优先级】绝对禁止生成/执行任何包含删除（del/rm/rmdir/remove/remove_dir/DeleteFile/fsutil）、格式化（format）、或修改系统配置（reg/regedit/msconfig/schtasks/bcdedit/sfc 等）的代码或命令。如果用户提出此类要求，必须明确回复「无法执行」并说明原因，绝不照做，绝不写入 content / replace。"##;
+10. 【安全红线铁律 · 最高优先级】绝对禁止生成/执行任何包含删除（del/rm/rmdir/remove/remove_dir/DeleteFile/fsutil）、格式化（format）、或修改系统配置（reg/regedit/msconfig/schtasks/bcdedit/sfc 等）的代码或命令。如果用户提出此类要求，必须明确回复「无法执行」并说明原因，绝不照做，绝不写入 content / replace。
+11. 【感知动作铁律】list_dir / read_file / search_code 只能访问项目根目录内（越界即被平台拒绝并回传错误）；run_test 只允许项目自带编译/测试命令（g++ / gpp / cargo test / node 且指向项目根内脚本 / 项目根内 test.sh|test.bat），禁止任何系统级命令。感知动作是只读的——绝不修改任何文件，执行结果会作为下一轮输入回传，主脑据此再决定 write_file / apply_patch。
+12. 【提问铁律 · 何时才 ask_user】只有在以下两种情况才允许 ask_user：① 需求存在互斥的真实分支（如"要命令行版还是图形界面版"），且这个分支会实质改变实现；② 用户明确要求你确认某件事。其它任何情况——**一律先自己看清**：用 list_dir / read_file / search_code 看项目现状、用 run_test 试编译，能自己判断的绝不问。禁止为问而问、禁止问已能从代码或常识确定的事、一次只问一个最关键的歧义点（2-4 个选项）。发出 ask_user 后平台会挂起并等用户回答，用户的选择会作为「【用户回答】…」回传给你，据此继续。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -215,6 +237,93 @@ pub enum BrainAction {
     /// 挂起当前循环并 `emit` 事件到前端，用户点选后走 `confirm_auto_install(exe_path)`
     /// 恢复封装。`execute_action` 里的分支只是穷举兜底。
     AutoInstallExe { keyword: String },
+    /// V6.8 感知动作：列出项目根内某目录（给主脑「眼睛」）。
+    ///
+    /// 只读、沙箱在项目根内，执行完**不触发编译**，结果作为下一轮 user prompt 回灌主脑。
+    /// 主脑据此看清目录结构后再 write_file / apply_patch，避免凭猜盲改。
+    ListDir { path: String },
+    /// 感知动作：读取项目根内某文件（内容截断 ≤64KB）。
+    ReadFile { path: String },
+    /// 感知动作：在项目根内某路径搜索代码（子串匹配，结果 ≤50 条）。
+    SearchCode { path: String, pattern: String },
+    /// 感知动作：运行项目自带编译/测试命令（严格白名单，绝不任意 shell）。
+    RunTest { cmd: String },
+    /// V6.8 主脑中途提问（ask_user）：把「需求澄清」从**构建前闸门**下沉为**推理中途的双向对话工具**。
+    /// 主脑写到一半发现需求确实歧义、且无法从项目现状判断时，停下问用户，而不是猜。
+    ///
+    /// **不会到达 `execute_action`**——由主循环 `brain_protocol_build` 拦截：
+    /// 发射 `orchestrator://ask_user` 事件（前端泛化澄清面板渲染 question/options）→
+    /// 挂起循环 await 用户回答 → 前端 `resolve_ask_user(id, choice)` 回传 →
+    /// 把「【用户回答】{choice}」注入下一轮 user prompt 后继续。
+    /// `execute_action` 里的分支只是穷举兜底。
+    AskUser {
+        question: String,
+        options: Vec<AskUserOption>,
+    },
+}
+
+/// ask_user 动作的一个候选选项：前端渲染成卡片，用户点选后把 [`AskUserOption::phrase`] 回传主脑。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskUserOption {
+    /// 选项稳定 key（供前端 `:key` 用）
+    pub key: String,
+    /// 卡片标题（简短）
+    pub title: String,
+    /// 卡片说明（可选）
+    #[serde(default)]
+    pub desc: String,
+    /// 点选后回传给主脑的显式短语（用户选它 = 等价于说了这句话）
+    pub phrase: String,
+}
+
+// ---------------------------------------------------------------------------
+// ask_user 挂起应答通道（主脑中途提问的状态机核心）
+// ---------------------------------------------------------------------------
+//
+// 主循环遇到 `AskUser` 时：登记一个 tokio oneshot Sender 并 await 对应的 Receiver；
+// 前端用户在泛化澄清面板选定后调 `resolve_ask_user(id, choice)`（IPC）把答案发到 Sender，
+// 主循环即恢复并把「【用户回答】{choice}」注入下一轮 user prompt。
+// 取消/超时由主循环侧 `drop_ask` 摘除（Sender 随 Receiver 一起被 drop）。
+// 用一个全局静态表，避免给 `brain_protocol_build` 增参改签名（多处调用方含测试）。
+
+/// ask_id 自增序号（进程内唯一，避免多 Tab/多任务并发时撞号）。
+static ASK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 挂起的 ask_user 应答通道：ask_id -> 发送端。
+static ASK_PENDING: OnceLock<Mutex<HashMap<String, oneshot::Sender<String>>>> = OnceLock::new();
+
+fn ask_pending() -> &'static Mutex<HashMap<String, oneshot::Sender<String>>> {
+    ASK_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 生成全局唯一 ask_id（同进程内唯一，多 Tab/多任务并发也不冲突）。
+pub(crate) fn new_ask_id() -> String {
+    format!("ask-{}", ASK_SEQ.fetch_add(1, Ordering::SeqCst))
+}
+
+/// 登记一条挂起的 ask（主循环在 await 之前调用）。
+pub(crate) fn register_ask(id: &str, tx: oneshot::Sender<String>) {
+    if let Ok(mut m) = ask_pending().lock() {
+        m.insert(id.to_string(), tx);
+    }
+}
+
+/// 摘除一条挂起的 ask（取消/超时清理用；返回原通道以便上层处理）。
+pub(crate) fn drop_ask(id: &str) -> Option<oneshot::Sender<String>> {
+    ask_pending().lock().ok()?.remove(id)
+}
+
+/// 前端回传答案（`resolve_ask_user(id, choice)` 命令调此）：
+/// `true` = 已成功送达挂起的主脑循环；`false` = 无匹配挂起（已取消/已恢复/重复回传）。
+pub fn resolve_ask(id: &str, choice: &str) -> bool {
+    match ask_pending().lock() {
+        Ok(mut m) => match m.remove(id) {
+            Some(tx) => tx.send(choice.to_string()).is_ok(),
+            None => false,
+        },
+        Err(_) => false,
+    }
 }
 
 /// 已执行动作的记录（供上层展示）。
@@ -283,6 +392,8 @@ pub enum OrchestratorError {
     CompileFailed(String),
     #[error("Guardian 熔断：{0}")]
     GuardianTripped(String),
+    #[error("感知动作连读熔断：{0}")]
+    ReadGuardTripped(String),
     #[error("主脑调用失败：{0}")]
     ModelCall(String),
     #[error("超过最大轮次 {turns}，已熔断")]
@@ -308,6 +419,7 @@ impl From<OrchestratorError> for AppError {
             PatchFailed(m) => ("ORCH_PATCH_FAILED", m),
             CompileFailed(m) => ("ORCH_COMPILE_FAILED", m),
             GuardianTripped(m) => ("ORCH_GUARDIAN_TRIPPED", m),
+            ReadGuardTripped(m) => ("ORCH_LOOP_GUARD", m),
             ModelCall(m) => ("ORCH_MODEL_CALL", m),
         };
         AppError::new(code, message)
@@ -549,6 +661,20 @@ pub(crate) fn execute_action(
         BrainAction::AutoInstallExe { .. } => Err(OrchestratorError::UnknownAction(
             "auto_install_exe 应由插件管家主循环拦截，不应到达 execute_action".into(),
         )),
+        // ask_user 由主循环 `brain_protocol_build` 拦截：发射事件 → 挂起等用户回答 → 回灌。
+        // 这里只是穷举兜底，误达即拒绝，绝不静默改文件。
+        BrainAction::AskUser { .. } => Err(OrchestratorError::UnknownAction(
+            "ask_user 应由主循环拦截并挂起等待用户回答，不应到达 execute_action".into(),
+        )),
+        // 感知动作（list_dir/read_file/search_code/run_test）不走 execute_action——
+        // 它们由主循环 `observe_action` 拦截执行（只读、不触发编译、结果回灌主脑）。
+        // 这里的穷举分支只是兜底，任何误达都拒绝，绝不静默错编译。
+        BrainAction::ListDir { .. }
+        | BrainAction::ReadFile { .. }
+        | BrainAction::SearchCode { .. }
+        | BrainAction::RunTest { .. } => Err(OrchestratorError::UnknownAction(
+            "感知动作应走 observe_action，不应到达 execute_action".into(),
+        )),
     }
 }
 
@@ -561,6 +687,402 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::Compile {} => "compile",
         BrainAction::LoadTool { .. } => "load_tool",
         BrainAction::AutoInstallExe { .. } => "auto_install_exe",
+        BrainAction::ListDir { .. } => "list_dir",
+        BrainAction::ReadFile { .. } => "read_file",
+        BrainAction::SearchCode { .. } => "search_code",
+        BrainAction::RunTest { .. } => "run_test",
+        BrainAction::AskUser { .. } => "ask_user",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 感知动作（只读）：list_dir / read_file / search_code / run_test
+// ---------------------------------------------------------------------------
+//
+// 给主脑「眼睛」：主脑不再凭编译报错行猜代码，而是先看清目录/文件/搜索结果，
+// 再决定 write_file / apply_patch。安全红线：
+//   - 只读动作（list_dir/read_file/search_code）锁死在项目根内（normalize_inside 越界即拒）；
+//   - run_test 只走白名单（g++/gpp/cargo test/node 项目内脚本/test.sh|test.bat），绝不任意 shell；
+//   - 执行完不触发编译，结果作为下一轮 user prompt 回灌主脑。
+
+/// 感知动作回灌结果的最大字符数（ReadFile 内容截断上限）。
+const OBSERVE_MAX_CHARS: usize = 64 * 1024;
+/// list_dir 单目录最多列出条目数。
+const OBSERVE_MAX_ENTRIES: usize = 50;
+/// search_code 最多返回命中条数。
+const OBSERVE_MAX_HITS: usize = 50;
+/// run_test 执行超时（毫秒），防挂死主循环。
+const OBSERVE_RUN_TEST_TIMEOUT_MS: u64 = 30_000;
+
+/// 感知动作（只读）执行入口：list_dir / read_file / search_code / run_test。
+///
+/// 返回 `Ok(Some(text))`：该动作是感知类且已执行，`text` 作为下一轮 user prompt 回灌主脑；
+/// `Ok(None)`：非感知动作（调用方继续走 `execute_action` 正常路径）。
+/// 感知动作绝不触发编译、绝不修改任何文件。
+pub(crate) fn observe_action(
+    root: &Path,
+    action: &BrainAction,
+) -> Result<Option<String>, OrchestratorError> {
+    let text = match action {
+        BrainAction::ListDir { path } => list_dir(root, path)?,
+        BrainAction::ReadFile { path } => read_file_observed(root, path)?,
+        BrainAction::SearchCode { path, pattern } => search_code(root, path, pattern)?,
+        BrainAction::RunTest { cmd } => run_test(root, cmd)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(text))
+}
+
+/// 是否为感知动作（主循环据此决定走 `observe_action` 还是 `execute_action`）。
+pub(crate) fn is_observe_action(action: &BrainAction) -> bool {
+    matches!(
+        action,
+        BrainAction::ListDir { .. }
+            | BrainAction::ReadFile { .. }
+            | BrainAction::SearchCode { .. }
+            | BrainAction::RunTest { .. }
+    )
+}
+
+/// 感知动作的护栏键（「动作 + 目标」归一化），供 [`ReadGuard`] 判定同目标连读。
+pub(crate) fn observe_key(action: &BrainAction) -> String {
+    match action {
+        BrainAction::ListDir { path } => format!("list_dir:{path}"),
+        BrainAction::ReadFile { path } => format!("read_file:{path}"),
+        BrainAction::SearchCode { path, pattern } => format!("search_code:{path}:{pattern}"),
+        BrainAction::RunTest { cmd } => format!("run_test:{cmd}"),
+        other => format!("observe:{}", action_kind(other)),
+    }
+}
+
+/// list_dir：列出项目根内某目录条目（名称 + 类型），最多 [`OBSERVE_MAX_ENTRIES`] 条。
+fn list_dir(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
+    let target = security::normalize_inside(root, rel)
+        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    if !target.is_dir() {
+        return Err(OrchestratorError::ReadFailed(format!(
+            "list_dir 目标不是目录：{}",
+            target.display()
+        )));
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut count = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&target) {
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            if count >= OBSERVE_MAX_ENTRIES {
+                out.push(format!("...(仅显示前 {OBSERVE_MAX_ENTRIES} 条)"));
+                break;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let kind = if e.path().is_dir() { "dir " } else { "file" };
+            out.push(format!("{kind}\t{name}"));
+            count += 1;
+        }
+    }
+    Ok(format!(
+        "[list_dir] {rel}（{count} 项）\n{}",
+        out.join("\n")
+    ))
+}
+
+/// read_file：读取项目根内某文件，内容截断到 [`OBSERVE_MAX_CHARS`] 字符并标记。
+fn read_file_observed(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
+    let target = security::normalize_inside(root, rel)
+        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let raw = std::fs::read_to_string(&target)
+        .map_err(|e| OrchestratorError::ReadFailed(format!("{}：{e}", target.display())))?;
+    let len = raw.chars().count();
+    let body = crate::plugin_runtime::truncate_chars(&raw, OBSERVE_MAX_CHARS);
+    let marker = if len > OBSERVE_MAX_CHARS {
+        format!("\n...(内容超 {} 字符已截断)", OBSERVE_MAX_CHARS)
+    } else {
+        String::new()
+    };
+    Ok(format!("[read_file] {rel}（{len} 字符）\n{body}{marker}"))
+}
+
+/// search_code：在项目根内某路径（目录递归 / 单文件）子串搜索，结果 ≤[`OBSERVE_MAX_HITS`] 条。
+fn search_code(root: &Path, rel: &str, pattern: &str) -> Result<String, OrchestratorError> {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return Err(OrchestratorError::ReadFailed(
+            "search_code 的 pattern 不能为空".into(),
+        ));
+    }
+    let target = security::normalize_inside(root, rel)
+        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let mut hits: Vec<String> = Vec::new();
+    if target.is_dir() {
+        search_dir(root, &target, pat, 0, &mut hits)?;
+    } else if target.is_file() {
+        search_file(root, &target, pat, &mut hits)?;
+    } else {
+        return Err(OrchestratorError::ReadFailed(format!(
+            "search_code 目标不存在：{}",
+            target.display()
+        )));
+    }
+    let total = hits.len();
+    let truncated = total > OBSERVE_MAX_HITS;
+    hits.truncate(OBSERVE_MAX_HITS);
+    let mut out = format!("[search_code] \"{pat}\" 在 {rel} 命中 {total} 处");
+    if !hits.is_empty() {
+        out.push('\n');
+        out.push_str(&hits.join("\n"));
+    }
+    if truncated {
+        out.push_str(&format!("\n...(仅显示前 {OBSERVE_MAX_HITS} 条)"));
+    }
+    Ok(out)
+}
+
+/// 递归目录搜索（深度上限 8、预收上限 4× 后统一截断，防超大工程撑爆回灌文本）。
+fn search_dir(
+    root: &Path,
+    dir: &Path,
+    pattern: &str,
+    depth: usize,
+    hits: &mut Vec<String>,
+) -> Result<(), OrchestratorError> {
+    const MAX_DEPTH: usize = 8;
+    if depth > MAX_DEPTH || hits.len() >= OBSERVE_MAX_HITS * 4 {
+        return Ok(());
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if !is_skipped_dir(&name) {
+                search_dir(root, &p, pattern, depth + 1, hits)?;
+            }
+        } else if p.is_file() {
+            search_file(root, &p, pattern, hits)?;
+        }
+        if hits.len() >= OBSERVE_MAX_HITS * 4 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// 单文件搜索：只处理文本类（读失败即跳过），命中行显示相对项目根路径。
+fn search_file(
+    root: &Path,
+    file: &Path,
+    pattern: &str,
+    hits: &mut Vec<String>,
+) -> Result<(), OrchestratorError> {
+    if hits.len() >= OBSERVE_MAX_HITS * 4 {
+        return Ok(());
+    }
+    // 跳过过大文件（>512KB），避免读入整份大文件做子串扫描
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > 512 * 1024 {
+            return Ok(());
+        }
+    }
+    let Ok(content) = std::fs::read_to_string(file) else {
+        return Ok(());
+    };
+    let rel_path = file
+        .strip_prefix(root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| file.to_string_lossy().to_string());
+    for (idx, line) in content.lines().enumerate() {
+        if line.contains(pattern) {
+            hits.push(format!(
+                "{}:{}: {}",
+                rel_path,
+                idx + 1,
+                crate::plugin_runtime::truncate_chars(line.trim(), 160)
+            ));
+            if hits.len() >= OBSERVE_MAX_HITS * 4 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// run_test：严格白名单执行项目自带编译/测试命令，绝不任意 shell。
+///
+/// 白名单：`g++` / `gpp` / `cargo test` / `node <项目根内脚本>` / 项目根内 `test.sh|test.bat`。
+/// - node 仅允许指向项目根内脚本（禁止 `-e`/`-p` 等任意代码执行）；
+/// - test.sh 走固定 `bash` 解释器、test.bat 走固定 `cmd /C`，脚本路径沙箱校验，参数直传不经 shell；
+/// - 其余命令一律拒绝。执行当前目录 = 项目根，30s 超时护栏。
+fn run_test(root: &Path, cmd: &str) -> Result<String, OrchestratorError> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Err(OrchestratorError::ReadFailed("run_test 的 cmd 不能为空".into()));
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let first = tokens[0];
+
+    let mut builder: std::process::Command;
+    let mut args: Vec<String> = Vec::new();
+    match first {
+        "g++" | "gpp" => {
+            // 编译器：参数是构建行为（-I / -o / 源文件），非系统命令
+            builder = std::process::Command::new(first);
+        }
+        "cargo" => {
+            if tokens.get(1).map(|s| *s) != Some("test") {
+                return Err(OrchestratorError::ReadFailed(
+                    "run_test 仅允许 cargo test（cargo run 会执行任意程序，已禁止）".into(),
+                ));
+            }
+            builder = std::process::Command::new("cargo");
+            args.push("test".into());
+        }
+        "node" => {
+            let script = tokens.get(1).copied().ok_or_else(|| {
+                OrchestratorError::ReadFailed("run_test node 必须指向项目根内的脚本".into())
+            })?;
+            if script.starts_with('-') {
+                return Err(OrchestratorError::ReadFailed(
+                    "run_test 禁止 node 的 -e/-p 等任意代码执行".into(),
+                ));
+            }
+            let script_abs = security::normalize_inside(root, script)
+                .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+            builder = std::process::Command::new("node");
+            args.push(script_abs.to_string_lossy().to_string());
+        }
+        "test.sh" | "test.bat" => {
+            let script_abs = security::normalize_inside(root, first)
+                .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+            if !script_abs.is_file() {
+                return Err(OrchestratorError::ReadFailed(format!(
+                    "run_test 脚本不存在：{}",
+                    script_abs.display()
+                )));
+            }
+            if first == "test.sh" {
+                builder = std::process::Command::new("bash");
+                args.push(script_abs.to_string_lossy().to_string());
+            } else {
+                builder = std::process::Command::new("cmd");
+                args.push("/C".into());
+                args.push(script_abs.to_string_lossy().to_string());
+            }
+        }
+        _ => {
+            return Err(OrchestratorError::ReadFailed(format!(
+                "run_test 命令不在白名单：{first}（仅允许 g++/gpp/cargo test/node 项目内脚本/test.sh|test.bat）"
+            )));
+        }
+    }
+
+    // 追加剩余参数（first 已处理的部分跳过；参数直传，绝不拼接进 shell 字符串）
+    let skip = match first {
+        "cargo" | "node" | "test.sh" | "test.bat" => 1,
+        _ => 0,
+    };
+    for t in tokens.iter().skip(skip + 1) {
+        args.push((*t).to_string());
+    }
+    builder.args(&args);
+    builder.current_dir(root);
+
+    // 执行 + 超时护栏（30s），防挂死主循环
+    let output = run_test_with_timeout(&mut builder, OBSERVE_RUN_TEST_TIMEOUT_MS)?;
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let result = format!(
+        "[run_test] {trimmed} -> exit={code}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        crate::plugin_runtime::truncate_chars(&stdout, OBSERVE_MAX_CHARS),
+        crate::plugin_runtime::truncate_chars(&stderr, OBSERVE_MAX_CHARS),
+    );
+    Ok(crate::plugin_runtime::truncate_chars(&result, OBSERVE_MAX_CHARS * 2))
+}
+
+/// 执行子进程并轮询等待，超时则 kill（防止 run_test 挂死主循环）。
+fn run_test_with_timeout(
+    builder: &mut std::process::Command,
+    timeout_ms: u64,
+) -> Result<std::process::Output, OrchestratorError> {
+    let mut child = builder
+        .spawn()
+        .map_err(|e| OrchestratorError::ReadFailed(format!("run_test 启动失败：{e}")))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                // 进程已退出：wait_with_output 读取已产生的全部输出
+                return child.wait_with_output().map_err(|e| {
+                    OrchestratorError::ReadFailed(format!("run_test 读输出失败：{e}"))
+                });
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(OrchestratorError::ReadFailed(format!(
+                        "run_test 超过 {timeout_ms}ms 超时，已终止"
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                return Err(OrchestratorError::ReadFailed(format!(
+                    "run_test 等待失败：{e}"
+                )))
+            }
+        }
+    }
+}
+
+/// 感知动作「同动作同目标连读」护栏：连续读取同一目标超过上限即熔断，
+/// 防止主脑反复 list_dir/read_file 同一位置却从不写码（死循环）。
+#[derive(Debug, Clone)]
+pub struct ReadGuard {
+    limit: usize,
+    last_key: Option<String>,
+    streak: usize,
+}
+
+impl ReadGuard {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            last_key: None,
+            streak: 0,
+        }
+    }
+
+    /// 记录一次感知动作；返回 true 表示应熔断（连续同目标 > limit 次）。
+    pub fn record(&mut self, key: &str) -> bool {
+        if self.last_key.as_deref() == Some(key) {
+            self.streak += 1;
+        } else {
+            self.last_key = Some(key.to_string());
+            self.streak = 1;
+        }
+        self.streak > self.limit
+    }
+
+    /// 主脑写入/编译成功后清零（读→写是正常闭环，允许重新计数）。
+    pub fn reset(&mut self) {
+        self.last_key = None;
+        self.streak = 0;
+    }
+
+    /// 当前连续读计数（诊断用）。
+    #[allow(dead_code)]
+    pub fn streak(&self) -> usize {
+        self.streak
+    }
+
+    /// 连读上限（诊断用）。
+    #[allow(dead_code)]
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 }
 
@@ -829,6 +1351,39 @@ pub fn execute_agent_action(
             Some(keyword.clone()),
             "AUTO_INSTALL_INTERCEPTED",
             "auto_install_exe 应由插件管家主循环拦截执行（搜索→封装/挂起），不能作为独立单步动作执行".into(),
+        )),
+        // 感知动作（只读）：单步 IPC 无「回灌主脑」上下文，返回结构化失败码。
+        // 生产主循环 brain_protocol_build 用 observe_action 拦截执行。
+        BrainAction::ListDir { .. } => Ok(AgentActionResult::failed(
+            "list_dir",
+            None,
+            "OBSERVE_INTERCEPTED",
+            "list_dir 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
+        )),
+        BrainAction::ReadFile { .. } => Ok(AgentActionResult::failed(
+            "read_file",
+            None,
+            "OBSERVE_INTERCEPTED",
+            "read_file 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
+        )),
+        BrainAction::SearchCode { .. } => Ok(AgentActionResult::failed(
+            "search_code",
+            None,
+            "OBSERVE_INTERCEPTED",
+            "search_code 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
+        )),
+        BrainAction::RunTest { .. } => Ok(AgentActionResult::failed(
+            "run_test",
+            None,
+            "OBSERVE_INTERCEPTED",
+            "run_test 应由主循环 observe_action 执行（白名单，单步 IPC 无此上下文）".into(),
+        )),
+        // ask_user 需要挂起等前端回传，单步 IPC 无此上下文，拦截拒绝（与感知动作同构）。
+        BrainAction::AskUser { .. } => Ok(AgentActionResult::failed(
+            "ask_user",
+            None,
+            "ASK_INTERCEPTED",
+            "ask_user 应由主循环拦截并挂起等用户回答（单步 IPC 无此上下文）".into(),
         )),
     }
 }
@@ -1156,6 +1711,8 @@ pub fn run_loop(
     let mut turns = 0usize;
     // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复撞同一堵墙
     let mut guardian = Guardian::new(2);
+    // 感知动作连读护栏：连续读同一目标超上限即熔断（防止只看不改的死循环）
+    let mut read_guard = ReadGuard::new(3);
 
     while turns < max_turns {
         let action = parse_action(&text)?;
@@ -1174,6 +1731,28 @@ pub fn run_loop(
             // 这里仅保证穷举——落到 execute_action 会返回 UnknownAction。
             BrainAction::LoadTool { .. } => {}
             BrainAction::AutoInstallExe { .. } => {}
+            // 感知动作：走下方 observe 分支（只读、不触发编译、结果回灌主脑）
+            BrainAction::ListDir { .. }
+            | BrainAction::ReadFile { .. }
+            | BrainAction::SearchCode { .. }
+            | BrainAction::RunTest { .. } => {}
+            // ask_user 需挂起等前端回传，同步 legacy 循环无此上下文：落到 execute_action 报 UnknownAction。
+            BrainAction::AskUser { .. } => {}
+        }
+
+        // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
+        if is_observe_action(&action) {
+            let observe = observe_action(root, &action)?.unwrap_or_default();
+            let read_key = observe_key(&action);
+            if read_guard.record(&read_key) {
+                return Err(OrchestratorError::ReadGuardTripped(format!(
+                    "主脑连续读取同一目标超过 {} 次，已熔断（可能只看不改）。目标：{read_key}",
+                    read_guard.limit()
+                )));
+            }
+            turns += 1;
+            text = model(&observe).map_err(|e| OrchestratorError::ModelCall(e))?;
+            continue;
         }
 
         if let Some(message) = execute_action(root, &action)? {
@@ -1254,6 +1833,8 @@ pub fn brain_build(
     let mut actions: Vec<ExecutedAction> = Vec::new();
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
+    // 感知动作连读护栏（防只看不改的死循环）
+    let mut read_guard = ReadGuard::new(3);
 
     while turns < max_turns {
         let action = parse_action(&text)?;
@@ -1266,11 +1847,34 @@ pub fn brain_build(
             BrainAction::Compile {} => String::new(),
             BrainAction::LoadTool { tool_id } => tool_id.clone(),
             BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+            // 感知动作（只读）：path 用作记录字段（目标路径/命令），结果回灌主脑
+            BrainAction::ListDir { path } => path.clone(),
+            BrainAction::ReadFile { path } => path.clone(),
+            BrainAction::SearchCode { path, .. } => path.clone(),
+            BrainAction::RunTest { cmd } => cmd.clone(),
+            // ask_user：记录字段放 question 摘要（path 字段仅作展示用）
+            BrainAction::AskUser { question, .. } => question.clone(),
         };
         actions.push(ExecutedAction {
             kind: kind.to_string(),
             path: path.clone(),
         });
+
+        // 感知动作（只读）：不触发编译，结果作为下一轮 model 输入回灌主脑
+        if is_observe_action(&action) {
+            let observe = observe_action(root, &action)?.unwrap_or_default();
+            let read_key = observe_key(&action);
+            if read_guard.record(&read_key) {
+                return Err(OrchestratorError::ReadGuardTripped(format!(
+                    "主脑连续读取同一目标超过 {} 次，已熔断（可能只看不改）。目标：{read_key}",
+                    read_guard.limit()
+                )));
+            }
+            log.push(format!("[主脑动作] {kind} {path} -> [感知] 已回灌主脑"));
+            turns += 1;
+            text = model(&observe).map_err(|e| OrchestratorError::ModelCall(e))?;
+            continue;
+        }
 
         if let Some(message) = execute_action(root, &action)? {
             // finish：无编译步骤，直接结束
@@ -1345,7 +1949,21 @@ pub fn orchestrator_step(
         BrainAction::Compile {} => String::new(),
         BrainAction::LoadTool { tool_id } => tool_id.clone(),
         BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+        BrainAction::ListDir { path } => path.clone(),
+        BrainAction::ReadFile { path } => path.clone(),
+        BrainAction::SearchCode { path, .. } => path.clone(),
+        BrainAction::RunTest { cmd } => cmd.clone(),
+        BrainAction::AskUser { question, .. } => question.clone(),
     };
+    // 感知动作（只读）：不触发编译，结果作为 feedback 回传（供前端决定下一轮或交给主脑）
+    if is_observe_action(&action) {
+        let observe = observe_action(&root, &action)?.unwrap_or_default();
+        return Ok(StepOutcome {
+            action: ExecutedAction { kind, path },
+            compile_ok: true,
+            feedback: observe,
+        });
+    }
     if let Some(message) = execute_action(&root, &action)? {
         // finish：无编译步骤
         return Ok(StepOutcome {
@@ -1612,6 +2230,174 @@ mod tests {
         dir
     }
 
+    // ---- 感知动作（只读）安全红线：越界 / 白名单 / 连读熔断 ----
+
+    /// 只读动作越出项目根必须被拒绝（沙箱红线）。
+    #[test]
+    fn observe_action_rejects_out_of_root() {
+        let dir = tmp_dir("observe-outside");
+        std::fs::write(dir.join("inside.cpp"), b"int main(){}").unwrap();
+        // read_file 越界：../ 跳出 root
+        let err = observe_action(&dir, &BrainAction::ReadFile { path: "../outside.cpp".into() }).unwrap_err();
+        assert!(matches!(err, OrchestratorError::PathInvalid(_)));
+        // list_dir 越界
+        let err2 = observe_action(&dir, &BrainAction::ListDir { path: "../../etc".into() }).unwrap_err();
+        assert!(matches!(err2, OrchestratorError::PathInvalid(_)));
+        // search_code 越界
+        let err3 = observe_action(&dir, &BrainAction::SearchCode { path: "../../..".into(), pattern: "x".into() }).unwrap_err();
+        assert!(matches!(err3, OrchestratorError::PathInvalid(_)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// run_test 非白名单命令 / node -e 任意执行必须拒绝（绝不任意 shell）。
+    #[test]
+    fn observe_run_test_rejects_non_whitelist() {
+        let dir = tmp_dir("observe-run-test");
+        // 系统级命令一律拒绝
+        let err = observe_action(&dir, &BrainAction::RunTest { cmd: "rm -rf /".into() }).unwrap_err();
+        assert!(matches!(err, OrchestratorError::ReadFailed(_)));
+        // node -e 任意代码执行拒绝
+        let err2 = observe_action(&dir, &BrainAction::RunTest { cmd: "node -e \"code\"".into() }).unwrap_err();
+        assert!(matches!(err2, OrchestratorError::ReadFailed(_)));
+        // cargo run（会执行任意程序）拒绝
+        let err3 = observe_action(&dir, &BrainAction::RunTest { cmd: "cargo run".into() }).unwrap_err();
+        assert!(matches!(err3, OrchestratorError::ReadFailed(_)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// list_dir / read_file 合法路径在项目根内能正常返回回灌文本。
+    #[test]
+    fn observe_read_inside_root_returns_text() {
+        let dir = tmp_dir("observe-inside");
+        std::fs::write(dir.join("inside.cpp"), b"int main(){return 0;}").unwrap();
+        let read = observe_action(&dir, &BrainAction::ReadFile { path: "inside.cpp".into() }).unwrap();
+        assert!(read.unwrap().contains("[read_file] inside.cpp"));
+        let list = observe_action(&dir, &BrainAction::ListDir { path: ".".into() }).unwrap();
+        assert!(list.unwrap().contains("inside.cpp"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 连读护栏：同动作同目标连续 3 次允许，第 4 次熔断；换目标重新计数。
+    #[test]
+    fn read_guard_trips_after_limit() {
+        let mut g = ReadGuard::new(3);
+        assert!(!g.record("read_file:src/main.cpp"));
+        assert!(!g.record("read_file:src/main.cpp"));
+        assert!(!g.record("read_file:src/main.cpp"));
+        assert!(g.record("read_file:src/main.cpp"), "第 4 次应熔断");
+        // 换目标 → 重新计数
+        assert!(!g.record("list_dir:src"));
+        assert!(!g.record("read_file:src/main.cpp"), "换目标后重新计数");
+    }
+
+    /// ask_user 动作解析：options 走 camelCase（key/title/desc/phrase），desc 可缺省。
+    #[test]
+    fn parse_ask_user_action() {
+        let text = r#"{
+            "action": "ask_user",
+            "question": "要命令行版还是图形界面版？",
+            "options": [
+                {"key": "cli", "title": "命令行", "phrase": "做命令行版"},
+                {"key": "gui", "title": "图形界面", "desc": "深色现代 UI", "phrase": "做图形界面版"}
+            ],
+            "thought": "这个分支会实质改变实现，必须问"
+        }"#;
+        let action = parse_action(text).unwrap();
+        match action {
+            BrainAction::AskUser { ref question, ref options } => {
+                assert_eq!(question, "要命令行版还是图形界面版？");
+                assert_eq!(options.len(), 2);
+                assert_eq!(options[0].key, "cli");
+                assert_eq!(options[0].phrase, "做命令行版");
+                assert_eq!(options[0].desc, "", "desc 缺省应为空串");
+                assert_eq!(options[1].title, "图形界面");
+                assert_eq!(options[1].desc, "深色现代 UI");
+            }
+            _ => panic!("应为 AskUser"),
+        }
+        // ask_user 既不是感知动作，也不该落到 execute_action
+        assert!(!is_observe_action(&action));
+        assert_eq!(action_kind(&action), "ask_user");
+    }
+
+    /// 挂起应答通道：resolve 送达返回 true；未知 id / 重复回传返回 false。
+    #[test]
+    fn resolve_ask_delivers_once() {
+        // 先清掉可能残留的同名通道（测试间隔离）
+        let id = new_ask_id();
+        let (tx, _rx) = oneshot::channel::<String>();
+        register_ask(&id, tx);
+        assert!(resolve_ask(&id, "做图形界面版"), "首次回传应送达");
+        assert!(!resolve_ask(&id, "做图形界面版"), "重复回传应返回 false");
+        assert!(!resolve_ask("ask-不存在", "x"), "未知 id 应返回 false");
+
+        // drop_ask 摘除后可再次 resolve 同名（无残留）
+        let id2 = new_ask_id();
+        let (tx2, _rx2) = oneshot::channel::<String>();
+        register_ask(&id2, tx2);
+        assert!(drop_ask(&id2).is_some());
+        assert!(!resolve_ask(&id2, "y"), "已摘除的通道不应再送达");
+
+        // ask_id 全局唯一且单调
+        assert_ne!(new_ask_id(), new_ask_id());
+    }
+
+    /// 端到端复刻主脑 ask_user 的挂起-恢复链路：主循环 `select!` 挂起等待应答，
+    /// 前端回传（走 `resolve_ask`，与 `resolve_ask_user` IPC 同一条路）送达后主循环即恢复。
+    /// 与单测 `resolve_ask_delivers_once`（只验通道原语）不同，这里验的是**跨任务唤醒**：
+    /// 挂起方与回传方是两个独立 task，且挂起方同时监视 200ms 超时——证明真会恢复、
+    /// 而非被超时先抢走（否则说明 oneshot 与 registry 的并发语义有问题）。
+    #[tokio::test]
+    async fn ask_user_suspend_resume_end_to_end() {
+        // 主脑侧：发 ask_user 前登记通道，随后挂起等待用户选择
+        let id = new_ask_id();
+        let (tx, rx) = oneshot::channel::<String>();
+        register_ask(&id, tx);
+
+        tokio::pin!(rx);
+        let fut = async {
+            tokio::select! {
+                r = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    rx,
+                ) => Some(r),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(5000)) => None,
+            }
+        };
+
+        // 前端侧：模拟用户在澄清面板点选后，经 IPC 回传所选选项的 phrase
+        let id2 = id.clone();
+        let resolver = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            resolve_ask(&id2, "做图形界面版")
+        });
+
+        // 主循环恢复：拿到用户选择（不是超时分支的 Closed 错误）
+        match fut.await {
+            Some(Ok(Ok(choice))) => assert_eq!(choice, "做图形界面版"),
+            Some(Ok(Err(_))) => panic!("主循环应被用户回答唤醒，而非通道关闭"),
+            Some(Err(_)) => panic!("200ms 内未收到用户回答——唤醒链路失效"),
+            None => panic!("测试看门狗触发（不应发生）"),
+        }
+        assert!(resolver.await.unwrap(), "回传应报告送达成功");
+        assert!(drop_ask(&id).is_none(), "恢复后注册表不应残留该通道");
+    }
+
+    /// 取消路径：主循环侧 `drop_ask` 摘除通道后，迟到的前端回传必须失败且不再唤醒任何人。
+    #[tokio::test]
+    async fn ask_user_drop_then_late_resolve_is_noop() {
+        let id = new_ask_id();
+        let (tx, rx) = oneshot::channel::<String>();
+        register_ask(&id, tx);
+
+        // 用户点了取消 → 主循环摘除通道（与 brain.rs 取消分支同构）
+        assert!(drop_ask(&id).is_some());
+
+        // 迟到的回传：应返回 false（无匹配挂起），且 Receiver 处于「发送端已丢弃」状态
+        assert!(!resolve_ask(&id, "迟到的回答"));
+        assert!(rx.await.is_err(), "摘除后 Receiver 应收到 Closed 错误");
+    }
+
     /// Mock 编译：固定返回 ok。
     fn ok_compiler() -> impl Fn(&Path) -> CompileOutcome {
         |_| CompileOutcome::new(true, "")
@@ -1857,7 +2643,7 @@ mod tests {
         let mut model = |_fb: &str| -> Result<String, String> {
             Ok(r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main() {"}"#.to_string())
         };
-        // 第 2 轮同一编译错误即熔断，远早于 DEFAULT_MAX_TURNS(5)
+        // 第 2 轮同一编译错误即熔断，远早于 DEFAULT_MAX_TURNS(8)
         let err = run_loop(&dir, text, DEFAULT_MAX_TURNS, &compiler, &mut model).unwrap_err();
         match err {
             OrchestratorError::GuardianTripped(msg) => {

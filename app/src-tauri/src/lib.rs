@@ -15,6 +15,7 @@ mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
 mod publish;
+mod reports;
 mod security;
 mod skills;
 mod qt;
@@ -175,6 +176,7 @@ pub fn run() {
             orchestrator::orchestrator_step,
             commands::orchestrator::orchestrator_start,
             commands::orchestrator::orchestrator_cancel,
+            commands::orchestrator::resolve_ask_user,
             commands::orchestrator::execute_agent_action,
             commands::plugins::get_plugins,
             commands::plugins::install_plugin_zip,

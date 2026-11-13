@@ -66,11 +66,31 @@ const OPTIONS: ClarifyOption[] = [
   },
 ];
 
+/** 主脑推理中途提问 payload（非空 = 泛化 ask_user 面板；空 = 构建前闸门固定 4 形态） */
+const ask = computed(() => agent.clarifyPayload);
+
 /** 原始用户需求（弹窗打开时未被改写） */
 const original = computed(() => agent.originalRequirement.trim());
 
-/** 分维置信度（P3）：哪个维度最弱，澄清就针对哪个维度 */
+/** 展示的选项：主脑中途提问用后端给的 options，否则回退固定 4 交付形态 */
+const options = computed<ClarifyOption[]>(() => {
+  const opts = ask.value?.options;
+  if (opts?.length) {
+    return opts.map((o) => ({
+      key: o.key as ClarifyOption["key"],
+      icon: "",
+      title: o.title,
+      desc: o.desc ?? "",
+      phrase: o.phrase,
+    }));
+  }
+  return OPTIONS;
+});
+
+/** 分维置信度（P3）：哪个维度最弱，澄清就针对哪个维度；主脑中途提问用后端给的 dims */
 const dims = computed(() => {
+  const ds = ask.value?.dims;
+  if (ds?.length) return ds;
   const d = requirement.intentDecision;
   return [
     { label: "语言", val: d?.language_conf ?? 0 },
@@ -79,12 +99,17 @@ const dims = computed(() => {
   ];
 });
 
-/** 组装最终需求：显式点名短语 + 原始需求，写回 originalRequirement */
+/** 组装最终需求：显式点名短语 + 原始需求，写回 originalRequirement（构建前闸门用） */
 function buildChoice(opt: ClarifyOption): string {
   return `${opt.phrase}，需求：${original.value}`;
 }
 
-/** P3：用户自由输入交付形态/技术栈，直接作为新需求回写 */
+/** 卡片点选：主脑中途提问直接回传 phrase；构建前闸门仍走「点名短语+原始需求」 */
+function choose(opt: ClarifyOption) {
+  agent.resolveClarify(ask.value ? opt.phrase : buildChoice(opt));
+}
+
+/** P3：用户自由输入交付形态/技术栈，直接作为新需求回写（主脑中途提问则作为答案回传） */
 function submitFree() {
   const t = freeText.value.trim();
   if (!t) return;
@@ -105,12 +130,13 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       <div class="modal" role="dialog" aria-modal="true" aria-label="需求澄清">
         <div class="head">
           <div>
-            <h2>🤔 我猜不准，你来定</h2>
-            <p class="sub">
+            <h2>{{ ask ? "🤔 主脑需要你定" : "🤔 我猜不准，你来定" }}</h2>
+            <p v-if="!ask" class="sub">
               意图置信度
               <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
               （低于 70）—— AI 无法确定你想要的交付形态，为避免「瞎猜」导致编译翻车，请选择：
             </p>
+            <p v-else class="sub">{{ ask.question }}</p>
             <div class="dims">
               <span
                 v-for="d in dims"
@@ -127,16 +153,16 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         </div>
 
         <div class="req">
-          <span class="req-label">你的需求</span>
-          <span class="req-text">{{ original || "（未识别到文本）" }}</span>
+          <span class="req-label">{{ ask ? "主脑提问" : "你的需求" }}</span>
+          <span class="req-text">{{ ask ? ask.question : (original || "（未识别到文本）") }}</span>
         </div>
 
         <div class="grid">
           <button
-            v-for="opt in OPTIONS"
+            v-for="opt in options"
             :key="opt.key"
             class="card"
-            @click="agent.resolveClarify(buildChoice(opt))"
+            @click="choose(opt)"
           >
             <span class="icon">{{ opt.icon }}</span>
             <span class="title">{{ opt.title }}</span>
@@ -156,8 +182,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         </div>
 
         <p class="foot">
-          选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。
-          也可直接输入你的完整想法（P3 自由文本）。右上角关闭 = 放弃本轮。
+          {{
+            ask
+              ? "你的选择将直接回传给主脑，继续当前推理。也可自由输入回答；右上角关闭 = 跳过本轮提问。"
+              : "选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。也可直接输入你的完整想法（P3 自由文本）。右上角关闭 = 放弃本轮。"
+          }}
         </p>
       </div>
     </div>

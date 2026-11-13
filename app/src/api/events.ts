@@ -284,3 +284,32 @@ export interface EnvInstallProgress {
 export function onEnvInstallProgress(cb: (p: EnvInstallProgress) => void): Promise<() => void> {
   return listen<EnvInstallProgress>("env://install-progress", (e) => cb(e.payload));
 }
+
+/**
+ * 主脑推理中途提问（orchestrator://ask_user）· 契约（与后端 resolve_ask_user 成对）：
+ * 后端把 ask_user 动作从主脑协议下沉为「双向对话工具」，推理中途停下来问用户，
+ * 前端用 ClarifyModal（泛化版 Grill-Me）渲染 question/options，选定后回传 resolve_ask_user。
+ * options 可空 = 纯自由文本提问；dims 可空 = 不展示分维置信度。
+ */
+export interface AskUserOption {
+  /** 选项稳定 key（console/gui/... 或后端自定义） */
+  key: string;
+  title: string;
+  desc?: string;
+  /** 点选后回传给主脑的显式短语（用户选它即代表这句意图） */
+  phrase: string;
+}
+export interface AskUserDim {
+  label: string;
+  val: number;
+}
+export interface AskUserPayload {
+  /** 本次提问 id：回传 resolve_ask_user 时原样带出，供后端恢复对应循环 */
+  id: string;
+  question: string;
+  options?: AskUserOption[];
+  dims?: AskUserDim[];
+}
+export function onAskUser(cb: (p: AskUserPayload) => void): Promise<() => void> {
+  return listen<AskUserPayload>("orchestrator://ask_user", (e) => cb(e.payload));
+}

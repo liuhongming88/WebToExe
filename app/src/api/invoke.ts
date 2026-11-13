@@ -1105,6 +1105,13 @@ export const api = {
   orchestratorCancel: (taskId: string) =>
     invoke<boolean>("orchestrator_cancel", { taskId }),
   /**
+   * 主脑推理中途提问（ask_user）回传：把用户选择交给后端，恢复被暂停的主脑循环。
+   * 契约：id = orchestrator://ask_user 事件里的 id；choice = 点选的 phrase 或自由文本。
+   * 空串 = 用户取消/跳过，由后端决定重问或继续。
+   */
+  resolveAskUser: (id: string, choice: string) =>
+    invoke<{ ok: boolean }>("resolve_ask_user", { id, choice }),
+  /**
    * 切换「运行时」窗口图标（任务栏 / 窗口左上角 / Alt+Tab）：
    * kid=粉色、dev=亮蓝、pro（专业/正常）=深蓝。
    * 只改运行中窗口，绝不修改桌面 .lnk 快捷方式。

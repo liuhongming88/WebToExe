@@ -88,6 +88,22 @@ pub fn emit_auto_install(app: &AppHandle, task_id: &str, keyword: &str) {
     );
 }
 
+/// V6.8 主脑中途提问（ask_user）：向前端推送「泛化澄清面板」载荷。
+///
+/// 主脑本轮输出 `ask_user`（推理中途发现真实歧义）→ brain.rs 拦截并挂起等待 →
+/// 本事件把 `{ id, question, options }` 交给前端渲染成选项卡片；用户选定后调
+/// `resolve_ask_user(id, choice)` IPC 回传，挂起的主脑循环即恢复。
+/// 负载：`{ taskId, id, question, options }`（taskId 供前端按 Tab 定位弹窗）。
+pub fn emit_ask_user(app: &AppHandle, task_id: &str, payload: &serde_json::Value) {
+    let enriched = serde_json::json!({
+        "taskId": task_id,
+        "id": payload.get("id").and_then(|v| v.as_str()).unwrap_or_default(),
+        "question": payload.get("question").and_then(|v| v.as_str()).unwrap_or_default(),
+        "options": payload.get("options").cloned().unwrap_or_else(|| serde_json::json!([])),
+    });
+    let _ = app.emit("orchestrator://ask_user", enriched);
+}
+
 /// 向前端推送完成 / 报错。
 /// 骨架预留：V6.0 主循环接入后由 run_loop 驱动调用。
 #[allow(dead_code)]
@@ -386,6 +402,16 @@ pub fn orchestrator_start(
                 emit_auto_install(&app2, &task_id2, &message);
                 return;
             }
+            if action == "ask" {
+                // V6.8 主脑中途提问：message = ask_user 载荷 JSON（id/question/options），
+                // 前端泛化澄清面板渲染选项；用户选定后 resolve_ask_user 回传，主脑循环恢复。
+                if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&message) {
+                    emit_ask_user(&app2, &task_id2, &payload);
+                } else {
+                    log::warn!("ask_user 载荷解析失败，已忽略：{message}");
+                }
+                return;
+            }
             emit_log(
                 &app2,
                 OrchestratorLog {
@@ -485,6 +511,20 @@ pub fn orchestrator_cancel(
     } else {
         Ok(false)
     }
+}
+
+/// resolve_ask_user(id, choice) -> { ok }
+///
+/// V6.8 主脑中途提问的回传入口：用户在泛化澄清面板选定某选项后，前端把该选项的
+/// `phrase`（等价于用户亲口说的话）通过本命令送回，唤醒挂起的主脑循环并注入下一轮输入。
+/// `ok=false` 表示无匹配的挂起请求（已取消 / 已恢复 / 重复回传），前端应静默忽略。
+#[tauri::command]
+pub fn resolve_ask_user(id: String, choice: String) -> serde_json::Value {
+    let ok = crate::orchestrator::resolve_ask(&id, &choice);
+    if !ok {
+        log::debug!("resolve_ask_user 无匹配的挂起 ask（已取消/已恢复/重复）：{id}");
+    }
+    serde_json::json!({ "ok": ok })
 }
 
 /// 把主脑产物从任务目录 stage 到 `<项目>/dist/<task_id前8位>_<exe_name>`（方案 A）。
