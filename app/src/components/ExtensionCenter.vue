@@ -15,8 +15,55 @@ import { useWebchatStore } from "../stores/webchat";
 import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { useSecurityStore } from "../stores/security";
 import { useUsageStore } from "../stores/usage";
+import { useProjectStore } from "../stores/project";
+import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import UsagePanel from "./common/UsagePanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo } from "../api/invoke";
+
+// V6.5-3 长文本归纳入口：收集项目源码 → Map-Reduce → 架构说明书
+const docBusy = ref(false);
+const docResult = ref("");
+const SRC_RE = /\.(cpp|cc|cxx|c|h|hpp|hh|py|html?|js|ts|json|md|txt)$/i;
+
+async function analyzeProjectDocs() {
+  const proj = useProjectStore();
+  const root = proj.root;
+  if (!root) {
+    docResult.value = "请先选择一个项目目录（顶部切换项目）。";
+    return;
+  }
+  docBusy.value = true;
+  docResult.value = "正在收集项目源码…";
+  try {
+    const a = await api.analyzeProject(root);
+    const srcs: SummarizeSource[] = [];
+    let total = 0;
+    for (const f of a.files.filter((x) => SRC_RE.test(x.path)).slice(0, 15)) {
+      if (total > 200_000) break;
+      total += f.bytes;
+      const b = await api.readProjectFiles(root, [f.path]);
+      const code = b.files[0]?.code ?? "";
+      if (code.trim()) srcs.push({ name: f.path, text: code });
+    }
+    if (!srcs.length) {
+      docResult.value = "项目内没有可分析的源码文件。";
+      return;
+    }
+    docResult.value = `已收集 ${srcs.length} 份源码，开始 Map-Reduce 归纳…`;
+    const r = await summarizeMapReduce(srcs, "生成项目架构说明书", {
+      onProgress: (d, t, n) => {
+        docResult.value = `Map 阶段 ${d}/${t}：${n}`;
+      },
+    });
+    docResult.value = r.ok
+      ? `${r.final}\n\n— 共 ${r.successChunks}/${r.totalChunks} 块，模型 ${r.model || "-"}`
+      : `分析失败：${r.error ?? "未知"}`;
+  } catch (e) {
+    docResult.value = `分析失败：${errMsg(e)}`;
+  } finally {
+    docBusy.value = false;
+  }
+}
 
 // v-model:visible 受控协议：由侧边栏按钮切换显隐
 const props = defineProps<{ visible: boolean }>();
@@ -537,6 +584,26 @@ function closeModal() {
           </span>
         </div>
         <div class="ext-tool-hint">💡 支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
+        <!-- V6.5-3 长文本归纳：一键生成项目架构说明书（Map-Reduce） -->
+        <div class="ext-tool-row" style="margin-top: 8px">
+          <button
+            class="ext-tool-btn"
+            :disabled="docBusy"
+            title="收集当前项目全部源码，Map-Reduce 归纳生成架构说明书"
+            @click="analyzeProjectDocs"
+          >
+            <span v-if="docBusy" class="ext-spinner" />
+            <span v-else>📖</span>
+            <span>{{ docBusy ? "分析中…" : "一键生成项目架构说明书" }}</span>
+          </button>
+        </div>
+        <div
+          v-if="docResult"
+          class="ext-flow"
+          style="max-height: 220px; overflow: auto; margin-top: 8px"
+        >
+          <pre style="white-space: pre-wrap; font-size: 11px; margin: 0">{{ docResult }}</pre>
+        </div>
         <!-- 接入进度：三步流水线，技能生成走到哪一步在面板内直接可见 -->
         <div v-if="flowVisible" class="ext-flow">
           <div class="ext-flow-head">

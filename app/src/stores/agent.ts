@@ -427,6 +427,8 @@ const TOOL_REPAIR_SYSTEM = [
   "5. 整体重写才用 write_file 提交完整源码（整份落盘，自动备份）；",
   "6. 改完必须用 compile 触发本地构建验证（syntax_check 只是语法快检，不能替代完整编译）；编译失败则按报错继续修复，成功后调用 finish。",
   "7. 工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
+  "8. OS 级文件整理铁律：涉及 move_file / delete_entry / open_app 时，必须先 list_dir 确认目标与源存在；严禁操作 C 盘系统目录（Windows / Program Files / ProgramData）与项目骨架（.wte / src / build / dist / target）；delete_entry 必须先传 confirm:false 拿到 preview（将删条目数）核对后，再传 confirm:true 真正执行。",
+  "9. 环境自给铁律：遇到缺头文件 / 缺库 / 缺工具链报错，先调用 check_env 确认缺什么，再调 install_env 静默安装；安装完成（状态 ready）后再重新 compile，禁止直接放弃或让用户手动装。",
 ].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */

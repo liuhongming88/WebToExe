@@ -384,6 +384,127 @@ register(
   },
 );
 
+register(
+  {
+    name: "open_app",
+    description:
+      "OS 级：打开外部应用（浏览器 / 编辑器 / 系统应用白名单，或项目/用户目录内的可执行文件）。" +
+      "用于「打开浏览器搜一下天气」「用记事本打开配置」等场景；沙箱内直接 spawn，无 shell 展开。",
+    args: {
+      target: { type: "string", description: "应用名（chrome/msedge/notepad/explorer 等）或可执行文件绝对路径", required: true },
+      args: { type: "string", description: "可选启动参数，空格分隔，如 `https://example.com`" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const target = str(args, "target");
+    const argsText = typeof args.args === "string" && args.args.trim() ? args.args.trim() : "";
+    const extra = argsText ? argsText.split(/\s+/).filter(Boolean) : undefined;
+    return api.osOpenApp(target, extra, ctx.root);
+  },
+);
+
+register(
+  {
+    name: "move_file",
+    description:
+      "OS 级：跨盘符/同盘移动或重命名文件。铁律：全路径拦截——只允许在项目根 / 用户目录 / 临时目录内，" +
+      "禁止触碰 C 盘系统目录与项目骨架（.wte / src / build / dist / target）。移动前须先用 list_dir 核对源与目标。",
+    args: {
+      src: { type: "string", description: "源文件绝对路径（在允许范围内）", required: true },
+      dst: { type: "string", description: "目标路径（含新文件名，在允许范围内）", required: true },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const src = str(args, "src");
+    const dst = str(args, "dst");
+    return api.osMoveFile(src, dst, ctx.root);
+  },
+);
+
+register(
+  {
+    name: "delete_entry",
+    description:
+      "OS 级：删除文件或目录。安全铁律（双重强制）：① 必须先 list_dir 确认目标存在；" +
+      "② 必须传 confirm: true 才真正执行，否则只返回 preview（将删条目数）供核对；" +
+      "删除目录需 recursive: true。禁止删除系统目录与项目骨架。",
+    args: {
+      path: { type: "string", description: "目标绝对路径（在允许范围内）", required: true },
+      confirm: { type: "boolean", description: "确认删除（false 只返回预览不删除）", required: true },
+      recursive: { type: "boolean", description: "删除目录时置 true（单文件忽略）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const path = str(args, "path");
+    const confirm = args.confirm === true;
+    const recursive = args.recursive === true;
+    return api.osDeleteEntry(path, confirm, recursive, ctx.root);
+  },
+);
+
+register(
+  {
+    name: "check_env",
+    description:
+      "环境自给：检查当前缺什么（工具链 mingw/qt/node/python 与依赖库）。" +
+      "返回 { items: [{id, kind, present, version?}], missing: [...] }。" +
+      "编译报缺头文件/缺库时先调本工具确认，再调 install_env 静默安装。",
+    args: {
+      lib: { type: "string", description: "可选：只检查指定依赖库名，如 whisper.cpp / qt" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const items = await api.envScan();
+    const filterLib = typeof args.lib === "string" && args.lib.trim() ? args.lib.trim() : "";
+    const filtered = filterLib
+      ? items.filter((i) => i.kind === "lib" && i.id === `lib:${filterLib}`)
+      : items;
+    const missing = filtered
+      .filter((i) => !i.present)
+      .map((i) => ({ id: i.id, kind: i.kind }));
+    return { items: filtered, missing };
+  },
+);
+
+register(
+  {
+    name: "install_env",
+    description:
+      "环境自给：静默安装缺失的工具链或依赖库（内部下载器，https + 域名白名单 + 200MiB 上限 + 防 Zip Slip）。" +
+      "target 传 lib:<name> 部署依赖库，传 toolchain:<id> 装工具链。安装进度经 env://install-progress 回传。" +
+      "完成后应重新调用 check_env 确认 present，再继续 compile。",
+    args: {
+      target: { type: "string", description: "lib:<name> 或 toolchain:<id>，如 lib:qt / toolchain:mingw", required: true },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const target = str(args, "target");
+    ctx.onProgress?.(`环境自给：开始静默安装「${target}」…`);
+    if (target.startsWith("lib:")) {
+      const lib = target.slice(4).trim();
+      const r = await api.installMissingEnv(lib);
+      ctx.onProgress?.(
+        r.ok ? `环境自给：「${lib}」部署完成` : `环境自给：「${lib}」部署失败：${r.error ?? "未知"}`,
+      );
+      return { ok: r.ok, target, libName: lib, error: r.error ?? null };
+    }
+    if (target.startsWith("toolchain:")) {
+      const id = target.slice(10).trim();
+      const r = await api.installToolchain(id);
+      ctx.onProgress?.(`环境自给：「${id}」安装已提交（后台执行，完成经 toolchain://done 回传）`);
+      return { ok: r.accepted, target, toolchainId: id };
+    }
+    throw Object.assign(new Error(`target 须为 lib:<name> 或 toolchain:<id>，收到：${target}`), {
+      code: "BAD_ARGS",
+    });
+  },
+);
+
 // ---------- 对外 API ----------
 
 export function listTools(): ToolSpec[] {

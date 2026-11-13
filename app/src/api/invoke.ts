@@ -789,6 +789,40 @@ export const api = {
   /** 用户在候选弹窗点选后恢复封装（后端复验黑名单） */
   confirmAutoInstall: (exePath: string) =>
     invoke<PluginInfo>("confirm_auto_install", { exePath }),
+  /**
+   * OS 级移动/重命名（跨盘符）。全路径拦截：系统目录 / 项目骨架一律拒绝。
+   * projectRoot 为空时仅允许在用户目录与临时目录内操作。
+   */
+  osMoveFile: (src: string, dst: string, projectRoot?: string) =>
+    invoke<{ ok: boolean; src: string; dst: string }>("os_move_file", {
+      src,
+      dst,
+      projectRoot: projectRoot ?? null,
+    }),
+  /**
+   * OS 级删除。confirm != true 只返回 preview（文件数）不删除——
+   * 铁律「先 list_dir 确认再删」由主脑 Prompt + 本参数双重保证。
+   */
+  osDeleteEntry: (
+    path: string,
+    confirm: boolean,
+    recursive: boolean,
+    projectRoot?: string,
+  ) =>
+    invoke<{
+      ok: boolean;
+      path: string;
+      deleted: boolean;
+      preview: number | null;
+      freedBytes: number;
+    }>("os_delete_entry", { path, confirm, recursive, projectRoot: projectRoot ?? null }),
+  /** 打开外部应用（白名单：浏览器 / 编辑器 / 系统应用，或允许目录内可执行文件） */
+  osOpenApp: (target: string, args?: string[], projectRoot?: string) =>
+    invoke<{ ok: boolean; target: string; launched: boolean }>("os_open_app", {
+      target,
+      args: args ?? null,
+      projectRoot: projectRoot ?? null,
+    }),
   /** 编译成功后保存当前源码快照到 history.json */
   saveCodeHistory: (root: string, label: string) =>
     invoke<HistoryMeta>("save_code_history", { root, label }),
@@ -1175,6 +1209,17 @@ export const api = {
       "install_missing_env",
       { libName },
     ),
+  /** V6.5 环境全自动供给：返回全部已部署依赖库 + 工具链可用状态（主脑 check_env 数据源） */
+  envScan: () =>
+    invoke<
+      Array<{
+        id: string;
+        kind: "lib" | "toolchain";
+        present: boolean;
+        version?: string;
+        includeDir?: string;
+      }>
+    >("env_scan"),
   /** 环境自治部署：为 Whisper 等大模型选择本地模型文件（.bin / .gguf / .onnx / .pt 等）。
    *  返回 null = 用户取消；ok=false + error = 选择后处理失败。 */
   pickModelFile: (libName?: string) =>

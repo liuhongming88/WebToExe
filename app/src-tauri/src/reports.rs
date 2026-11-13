@@ -14,12 +14,12 @@
 //! - `reports_pending.json`  待发送报告（按指纹去重）
 //! - `reports_sent.json`     已上报指纹（防抖，FIFO 上限 500）
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 use crate::error::AppError;
 use crate::updater_manifest::rfc3339_now;
-
 /// 报告 schema 版本
 pub const SCHEMA: &str = "webtoexe.report/1";
 
@@ -518,6 +518,185 @@ pub fn pending_count() -> usize {
 }
 
 // ---------------------------------------------------------------------------
+// P2 上行通道：report_config.json + put_report（复用 updater_manifest contents API）
+// ---------------------------------------------------------------------------
+
+/// 上报配置（独立文件，**不进 latest.json**——架构师拍板：更新清单保持纯净）。
+/// token 由发布方签发（只给收集仓库 repo 权限、可吊销轮换），用户无感。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportConfig {
+    /// 总开关（默认 false：用户确认自举更新才发报告）
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub branch: String,
+    /// 上报专用 token（最小权限，仅收集仓库）
+    #[serde(default)]
+    pub token: String,
+    /// API 基址，默认 gitee.com
+    #[serde(default)]
+    pub endpoint: String,
+}
+
+fn report_config_path() -> std::path::PathBuf {
+    app_data().join("report_config.json")
+}
+
+/// 读取上报配置；文件缺失时返回默认（enabled=false，绝不自动上报）。
+pub fn load_report_config() -> ReportConfig {
+    let Ok(raw) = std::fs::read_to_string(report_config_path()) else {
+        return ReportConfig::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+/// 保存上报配置（设置页开关 / P3 下行写 token 用）。
+pub fn save_report_config(cfg: &ReportConfig) -> Result<(), AppError> {
+    let path = report_config_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    let body = serde_json::to_string_pretty(cfg)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&path, body)
+        .map_err(|e| AppError::new("REPORT_CFG_WRITE_FAILED", "上报配置写入失败")
+            .with_detail(e.to_string()))
+}
+
+/// 报告在收集仓库的路径：`reports/<YYYY-MM-DD>/<fingerprint>.json`
+pub fn report_repo_path(report: &Report) -> String {
+    let date = report
+        .reported_at
+        .get(..10)
+        .filter(|s| s.len() == 10)
+        .unwrap_or("unknown")
+        .to_string();
+    format!("reports/{date}/{}.json", report.fingerprint)
+}
+
+/// 上报单份报告到收集仓库（contents API PUT）。
+///
+/// 复用 [`crate::updater_manifest::contents_update_params`] 与
+/// [`crate::updater_manifest::detect_default_branch`]，零新增通道逻辑。
+/// 分支探测失败按 main→master 兜底（与 latest.json 发布同一套）。
+pub async fn put_report(
+    client: &reqwest::Client,
+    report: &Report,
+    cfg: &ReportConfig,
+) -> Result<(), AppError> {
+    if cfg.token.trim().is_empty() {
+        return Err(AppError::new("REPORT_NO_TOKEN", "上报 token 未配置（report_config.json 缺失 token）"));
+    }
+    if cfg.owner.trim().is_empty() || cfg.repo.trim().is_empty() {
+        return Err(AppError::new("REPORT_CFG_INVALID", "report_config.json 缺 owner/repo"));
+    }
+    let api = format!(
+        "{}/api/v5/repos/{}/{}/contents/{}",
+        cfg.endpoint.trim_end_matches('/'),
+        cfg.owner,
+        cfg.repo,
+        report_repo_path(report)
+    );
+    let body = serde_json::to_vec(report)
+        .map_err(|e| AppError::internal().with_detail(format!("报告序列化失败: {e}")))?;
+    let content_b64 = base64::engine::general_purpose::STANDARD.encode(body);
+
+    // 分支探测（默认分支优先，失败兜底 main→master）
+    let detected = crate::updater_manifest::detect_default_branch(client, &cfg.token, &cfg.owner, &cfg.repo).await;
+    let candidates: Vec<String> = match detected {
+        Some(b) => vec![b],
+        None => crate::updater_manifest::MANIFEST_BRANCH_CANDIDATES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    };
+
+    let message = format!("report: {} {} ({} {})", report.stage, report.error_class, report.app_version, report.machine);
+    let mut last_err: Option<AppError> = None;
+
+    for branch in &candidates {
+        // GET 拿 sha（已存在则更新）
+        let sha = match client
+            .get(&api)
+            .query(&[("access_token", cfg.token.as_str()), ("ref", branch.as_str())])
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp
+                .text()
+                .await
+                .ok()
+                .and_then(|t| {
+                    serde_json::from_str::<serde_json::Value>(&t)
+                        .ok()
+                        .and_then(|v| v.get("sha").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                }),
+            _ => None,
+        };
+        let params = crate::updater_manifest::contents_update_params(
+            &cfg.token,
+            &content_b64,
+            &message,
+            sha.as_deref(),
+            branch,
+        );
+        match client.put(&api).json(&params).send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(()),
+            Ok(resp) => {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                last_err = Some(crate::publish::friendly_http_error(status, &text));
+            }
+            Err(e) => {
+                last_err = Some(AppError::new("REPORT_NET", "报告上传失败（网络）").with_detail(e.to_string()));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| AppError::new("REPORT_UPLOAD", "报告上传失败：所有候选分支均不可用")))
+}
+
+/// 批量上报暂存：取 pending → 逐个上传 → 成功 mark_sent / 失败写回。
+/// 返回 `(sent, failed)`。
+pub async fn flush_pending_reports(client: &reqwest::Client) -> (usize, usize) {
+    let cfg = load_report_config();
+    if !cfg.enabled {
+        return (0, 0);
+    }
+    let pending = pending_take_all();
+    if pending.is_empty() {
+        return (0, 0);
+    }
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    let mut sent_reports: Vec<Report> = Vec::new();
+    let mut rest: Vec<Report> = Vec::new();
+    for r in pending {
+        match put_report(client, &r, &cfg).await {
+            Ok(()) => {
+                sent += 1;
+                sent_reports.push(r);
+            }
+            Err(_) => {
+                failed += 1;
+                rest.push(r);
+            }
+        }
+    }
+    if !sent_reports.is_empty() {
+        mark_sent(&sent_reports);
+    }
+    if !rest.is_empty() {
+        let _ = pending_restore(rest);
+    }
+    (sent, failed)
+}
+
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 
@@ -582,6 +761,44 @@ mod tests {
         assert!(got.contains("\"abc\""), "短串应保留: {got}");
     }
 
+    #[test]
+    fn normalize_pure_digit_is_number_not_hex() {
+        // 纯数字串（行号/计数）必须走 <n>，不能被误判成十六进制地址（设计 §4 步骤 3/4 的分界）
+        let got = normalize("error at line 1234");
+        assert!(got.contains("<n>"), "纯数字应归一为 <n>: {got}");
+        assert!(!got.contains("<hex>"), "纯数字不得当 hex: {got}");
+    }
+
+    #[test]
+    fn normalize_0x_prefixed_hex_is_hex() {
+        let got = normalize("addr 0x7ff3a1b2 fault");
+        assert!(got.contains("<hex>"), "0x 前缀十六进制应归一为 <hex>: {got}");
+        assert!(!got.contains("0x7ff3a1b2"), "原文不得残留: {got}");
+    }
+
+    #[test]
+    fn normalize_hex_is_case_insensitive_and_0x_counts() {
+        // 大写 0X 前缀 + 大写 hex：同样归一为 <hex>
+        let got = normalize("at 0XDEADBEEF");
+        assert!(got.contains("<hex>"), "大写 0X 十六进制应归一: {got}");
+        // 0x1234：x 是字母（alpha 判定为真），属十六进制形态 → 归一，留给 <n> 的只是纯数字
+        let got2 = normalize("val 0x1234");
+        assert!(got2.contains("<hex>"), "0x1234 含 x 属十六进制形态，应归一: {got2}");
+    }
+
+    #[test]
+    fn normalize_empty_and_whitespace_only() {
+        assert_eq!(normalize(""), "", "空输入应返回空");
+        assert_eq!(normalize("   \t\n  "), "", "纯空白应折叠为空");
+    }
+
+    #[test]
+    fn normalize_folds_case_and_whitespace() {
+        // 路径 / 数字 / 大小写 / 制表 / 换行 全部收敛
+        let got = normalize("  Error:\tAt C:\\Users\\A\\x.cpp\n  Line 12  ");
+        assert_eq!(got, "error: at <path> line <n>", "应精确折叠: {got}");
+    }
+
     // ---- 指纹 ----
 
     #[test]
@@ -604,6 +821,38 @@ mod tests {
         let c = fingerprint("compile", "validate_unbalanced", sig);
         assert_ne!(a, b, "阶段不同指纹必须不同");
         assert_ne!(a, c, "错误类别不同指纹必须不同");
+    }
+
+    #[test]
+    fn fingerprint_converges_across_machines_full() {
+        // 两台机器：路径 / 十六进制地址 / 行号 全不同 → 仍应收敛（六步归一化的完整效果）
+        let a = fingerprint(
+            "compile",
+            "rustc_missing_dep",
+            "error[E0433]: failed to resolve at C:\\Users\\Alice\\proj\\src\\main.rs:12, addr 0x7ff3a1b2",
+        );
+        let b = fingerprint(
+            "compile",
+            "rustc_missing_dep",
+            "error[E0433]: failed to resolve at D:\\Code\\Bob\\app\\src\\app.rs:987, addr 0xdeadbeef",
+        );
+        assert_eq!(a, b, "跨机器（路径+地址+行号全不同）必须收敛成同一指纹");
+        assert_eq!(a.len(), FINGERPRINT_LEN);
+    }
+
+    #[test]
+    fn fingerprint_trims_stage_and_class() {
+        let a = fingerprint(" compile ", " rustc_missing_dep ", "error: x");
+        let b = fingerprint("compile", "rustc_missing_dep", "error: x");
+        assert_eq!(a, b, "stage/error_class 前后空白不应影响指纹");
+    }
+
+    #[test]
+    fn fingerprint_is_deterministic() {
+        let a = fingerprint("fetch", "selector_mismatch", "selector not found: #app .btn");
+        let b = fingerprint("fetch", "selector_mismatch", "selector not found: #app .btn");
+        assert_eq!(a, b, "同一输入必须产出同一指纹");
+        assert_eq!(a.len(), FINGERPRINT_LEN);
     }
 
     // ---- 隐私剔除 ----

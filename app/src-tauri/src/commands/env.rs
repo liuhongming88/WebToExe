@@ -192,6 +192,61 @@ pub async fn install_missing_env(
     }
 }
 
+/// `env_scan` 返回单条环境状态（工具链或已部署依赖库）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvScanItem {
+    /// 标识：`lib:<name>` 或 `toolchain:<id>`
+    pub id: String,
+    pub kind: String,
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_dir: Option<String>,
+}
+
+/// `env_scan()`：V6.5 环境全自动供给 —— 返回全部已部署依赖库 + 工具链可用状态。
+///
+/// 主脑 `check_env` 工具调用它判断「缺什么」，再据此调 `install_env` 静默部署。
+/// 工具链目录是否存在直接用文件系统探测（幂等、无下载副作用）。
+#[tauri::command]
+pub fn env_scan() -> Result<Vec<EnvScanItem>, AppError> {
+    let mut items = Vec::new();
+    for entry in dep_fetch::load_env_index() {
+        let present = entry.include.is_dir();
+        items.push(EnvScanItem {
+            id: format!("lib:{}", entry.lib),
+            kind: "lib".into(),
+            present,
+            version: None,
+            include_dir: Some(entry.include.to_string_lossy().into_owned()),
+        });
+    }
+    // 工具链目录探测（与 ToolchainManager::status 同路径逻辑，此处不查 manifest 版本）
+    for (id, dir) in toolchain_dirs() {
+        items.push(EnvScanItem {
+            id: format!("toolchain:{id}"),
+            kind: "toolchain".into(),
+            present: dir.is_dir(),
+            version: None,
+            include_dir: None,
+        });
+    }
+    Ok(items)
+}
+
+/// 已知工具链安装目录（mingw / qt / node / python，按实际部署路径）。
+fn toolchain_dirs() -> Vec<(&'static str, std::path::PathBuf)> {
+    let root = crate::toolchain::manager::app_data_root().join("toolchains");
+    vec![
+        ("mingw", root.join("mingw64")),
+        ("qt", root.join("qt")),
+        ("node", root.join("node")),
+        ("python", root.join("python")),
+    ]
+}
+
 /// 弹出文件对话框选择本地模型文件（Whisper 的 ggml-*.bin / *.gguf 等）。
 ///
 /// 返回 None 表示用户取消；Some(ok=false) 表示选中后读取失败。
