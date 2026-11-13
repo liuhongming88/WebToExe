@@ -1,4 +1,4 @@
-// 插件系统 store：%APPDATA%/WebToExe/plugins/<id>/ 的插件清单数据源。
+// 插件系统 store：%APPDATA%/WebToExeLhm/plugins/<id>/ 的插件清单数据源。
 // 权威契约：docs/plugin-contract.md（命令 get_plugins / install_plugin_zip / toggle_plugin）。
 // 命名与既有 store 一致：错误经 errMsg 返回字符串（成功为 null），不在此弹 alert。
 import { defineStore } from "pinia";

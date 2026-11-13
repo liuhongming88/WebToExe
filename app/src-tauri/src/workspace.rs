@@ -1,4 +1,4 @@
-//! 最近项目工作区记忆：`%APPDATA%/WebToExe/workspace.json`
+//! 最近项目工作区记忆：`%APPDATA%/WebToExeLhm/workspace.json`
 //! 记录最近打开的 10 个项目路径 + 对应技能（C++/Python）+ 最后状态，
 //! 供顶栏「🕘 历史」下拉快速切回工作区。
 

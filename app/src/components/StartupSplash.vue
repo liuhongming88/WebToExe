@@ -74,11 +74,12 @@ function toggleMute() {
 }
 
 // 启动节奏：视频实测 3.000s（splash-cyber.mp4 mvhd 3000/1000）。
-// ① 视频播完（3.0s）立刻挂载网页子窗口——定格帧垫底，加载过程绝不露白；
-// ② 定格到 4.8s（+1.8s）展开网页：网页此时已就绪，定格帧淡出、网页就地浮现 → 无空窗期。
-const HOLD_MS = 1800; // 视频结束 → 展开：定格 1.8s，总 4.8s 展开网页
-const RENDER_MS = 200; // 网页刚挂载（就绪不足此时长）再补的渲染缓冲
-const FALLBACK_MS = 6000; // 整体兜底（只在加载异常 / ended 不触发时生效）
+// 网页已在视频播放期间预热挂载（RightPanel onMounted 延迟 attach），视频播完只是「显示」已就绪的网页。
+// ① 视频播完（3.0s）立即 markSplashReady → 显示 HWND（资源已就绪，仅需首帧合成）；
+// ② 定格帧继续垫底 2.0s（总 5.0s）让首帧渲染稳定，再淡出 → 无缝露出网页，无白块。
+const HOLD_MS = 2000; // 视频结束 → 展开：定格 2.0s，总 5.0s
+const RENDER_MS = 200; // 网页刚就绪（不足此时长）再补的渲染缓冲
+const FALLBACK_MS = 9000; // 整体兜底（只在加载异常 / ended 不触发时生效，不抢跑常规流程）
 let holdTimer: ReturnType<typeof setTimeout> | null = null;
 let revealTimer: ReturnType<typeof setTimeout> | null = null;
 let timeoutFallback: ReturnType<typeof setTimeout> | null = null;
@@ -286,9 +287,9 @@ onUnmounted(() => {
 /* 旧动画（极光 / 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示）已全部移除，
    启动屏只剩窗口内的一层视频；fade-slow 仅为主界面进场过渡，不是旧动画。 */
 
-/* 整体淡出 */
+/* 整体淡出：短促，尽量少露白 */
 .fade-slow-leave-active {
-  transition: opacity 0.6s ease-in;
+  transition: opacity 0.35s ease-in;
 }
 .fade-slow-leave-to {
   opacity: 0;

@@ -50,7 +50,7 @@ const MAX_FEEDBACK_LINES: usize = 30;
 ///
 /// 核心约束：整段回复必须就是 JSON 本身——禁止 ```json 代码块、禁止解释文字、禁止多对象。
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
-pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议执行器」，负责把用户需求逐步落成可编译的 C++ 工程。
+pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExeLhm 的「主脑协议执行器」，负责把用户需求逐步落成可编译的 C++ 工程。
 【唯一输出格式】每次只输出一个 JSON 对象，八种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
@@ -83,7 +83,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「主脑协议�
 /// 当前采用「主脑移交制」：主脑输出 `auto_install_exe` 后由前端唤起插件管家流程，
 /// 尚未开启独立 LLM 通道。此常量是预留给该通道的协议资产，暂不接线（勿误删）。
 #[allow(dead_code)]
-pub const PLUGIN_AGENT_PROTOCOL_SYSTEM: &str = r##"你是 WebToExe 的「插件管家」（PluginAgent），专职管理插件与工具生态的数字员工。
+pub const PLUGIN_AGENT_PROTOCOL_SYSTEM: &str = r##"你是 WebToExeLhm 的「插件管家」（PluginAgent），专职管理插件与工具生态的数字员工。
 【唯一输出格式】每次只输出一个 JSON 对象，两种动作之一（每个对象必须带 thought 字段）：
   {"action": "auto_install_exe", "keyword": "Trae", "thought": "一句话说明本次推理"}
   {"action": "load_tool",        "tool_id": "ffmpeg", "thought": "一句话说明本次推理"}

@@ -343,7 +343,7 @@ export interface ModelStats {
   models: Record<string, ModelStat>;
 }
 
-/** 最近项目（工作区记忆，%APPDATA%/WebToExe/workspace.json，新→旧最多 10 条） */
+/** 最近项目（工作区记忆，%APPDATA%/WebToExeLhm/workspace.json，新→旧最多 10 条） */
 export interface RecentProject {
   path: string;
   /** 最后使用的技能名（决定 C++/Python 流水线） */
@@ -443,7 +443,7 @@ export interface SelectFilesResult {
   note?: string;
 }
 
-/** 一键发布配置（存 %APPDATA%/WebToExe/publish.json） */
+/** 一键发布配置（存 %APPDATA%/WebToExeLhm/publish.json） */
 export interface PublishConfig {
   /** 平台：gitee | github */
   platform: string;
@@ -453,7 +453,7 @@ export interface PublishConfig {
   repo: string;
 }
 
-/** 开发者自举配置（存 %APPDATA%/WebToExe/bootstrap.json） */
+/** 开发者自举配置（存 %APPDATA%/WebToExeLhm/bootstrap.json） */
 export interface BootstrapConfig {
   /** 是否开启开发者自举模式 */
   enabled: boolean;
@@ -594,6 +594,12 @@ export interface PluginInfo {
   description: string;
   /** 插件作者（来自 manifest.author，UI 展示用） */
   author: string;
+  /** V6.5 GUI 插件：交互类型 "cli"（默认，命令行/stdout）| "gui"（图形界面，无 stdout） */
+  interactionType?: string;
+  /** V6.5 GUI 插件：启动参数模板（如 `--input {input} --output {output}`），主脑用 vars 替换 */
+  exeArgsTemplate?: string;
+  /** V6.5 GUI 插件：产物联动检查清单（预期输出文件） */
+  outputFiles?: string[];
 }
 
 /** call_plugin_method 参数（契约 §3.3） */
@@ -704,7 +710,7 @@ export const api = {
   /** 副大脑 RAG 选文件：按「目录树+签名」挑出相关文件，失败返回空列表走启发式 */
   selectProjectFiles: (requirement: string, tree: string, candidates: string[]) =>
     invoke<SelectFilesResult>("select_project_files", { requirement, tree, candidates }),
-  /** 技能列表（%APPDATA%/WebToExe/skills/*.md） */
+  /** 技能列表（%APPDATA%/WebToExeLhm/skills/*.md） */
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
   /** 读取技能 md 全文（拼到系统 Prompt 最前方） */
   readSkill: (name: string) => invoke<string>("read_skill", { name }),
@@ -715,7 +721,7 @@ export const api = {
     invoke<SkillMeta>("install_skill_package", { zipPath }),
   /** 卸载技能：删除技能包目录或散装 md（内置技能不可卸载） */
   uninstallSkill: (name: string) => invoke<void>("uninstall_skill", { name }),
-  /** Gitee 技能搜索：query 为空时后端默认搜 WebToExe-Skill */
+  /** Gitee 技能搜索：query 为空时后端默认搜 WebToExeLhm-Skill */
   searchGiteeSkills: (query: string) =>
     invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
@@ -759,6 +765,12 @@ export const api = {
     description?: string;
     exeArgs?: string;
     toolType?: "skill" | "toolchain";
+    /** V6.5 GUI 插件：交互类型（cli/gui），GUI 程序未指定时自动升级 gui */
+    interactionType?: "cli" | "gui";
+    /** V6.5 GUI 插件：启动参数模板（如 `--input {input} --output {output}`） */
+    exeArgsTemplate?: string;
+    /** V6.5 GUI 插件：产物联动检查清单 */
+    outputFiles?: string[];
   }) =>
     invoke<PluginInfo>("exe_to_plugin", {
       exePath: opts.exePath,
@@ -766,6 +778,9 @@ export const api = {
       description: opts.description ?? null,
       exeArgs: opts.exeArgs ?? null,
       toolType: opts.toolType ?? null,
+      interactionType: opts.interactionType ?? null,
+      exeArgsTemplate: opts.exeArgsTemplate ?? null,
+      outputFiles: opts.outputFiles ?? null,
     }),
   /**
    * 主脑自主吞噬（V6.3）：按关键字搜索本机 exe（常用目录递归 + where 兜底）。
@@ -1040,6 +1055,13 @@ export const api = {
   extractWebDom: () => invoke<{ ok: boolean }>("extract_web_dom"),
   /** 自愈：关闭右侧网页 webview（下次挂载按新选择器重建） */
   closeWebChat: () => invoke<{ ok: boolean }>("close_web_chat"),
+  /** 后台 RPA 探测：拉起不可见 Webview 加载目标 URL（网页插件接入用，不占可见网页区） */
+  spawnRpaProbe: (url: string, themeMode?: string | null) =>
+    invoke<{ ok: boolean }>("spawn_rpa_probe", { url, themeMode: themeMode ?? null }),
+  /** 后台 RPA 探测：在不可见 Webview 里提取精简 DOM（web-ai-dom 事件回传） */
+  extractRpaDom: () => invoke<{ ok: boolean }>("extract_rpa_dom"),
+  /** 后台 RPA 探测：关闭不可见 Webview（拿完结果 / 出错都调用，避免残留） */
+  closeRpaProbe: () => invoke<{ ok: boolean }>("close_rpa_probe"),
   /** 向前端子 Webview 注入任意 JS（主题 CSS 注入、bridge 方法调用等） */
   execWebviewScript: (script: string) =>
     invoke<{ ok: boolean; mounted: boolean; error?: string }>("exec_webview_script", { script }),

@@ -281,7 +281,7 @@ mod tests {
     async fn latest_json_is_valid_updater_manifest() {
         let dir = std::env::temp_dir().join("webtoexe_updater_manifest_test");
         std::fs::create_dir_all(&dir).unwrap();
-        let artifact = dir.join("WebToExe_5.0.1_x64-setup.exe");
+        let artifact = dir.join("WebToExeLhm_5.0.1_x64-setup.exe");
         std::fs::write(&artifact, b"fake-installer").unwrap();
         // minisign .sig 文件实际含注释行 + base64 行，验证整体 trim
         std::fs::write(sig_path(&artifact), "\nuntrusted comment: sig\nRWQF+Xk9c2lnbmF0dXJlCg==\n").unwrap();
@@ -289,7 +289,7 @@ mod tests {
         let json = build_latest_json(
             "5.0.1",
             "修复自动更新断链",
-            "https://gitee.com/a/b/releases/download/v5.0.1/WebToExe_5.0.1_x64-setup.exe",
+            "https://gitee.com/a/b/releases/download/v5.0.1/WebToExeLhm_5.0.1_x64-setup.exe",
             &artifact,
         )
         .await
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(plat["signature"].as_str().unwrap(), "untrusted comment: sig\nRWQF+Xk9c2lnbmF0dXJlCg==");
         assert_eq!(
             plat["url"].as_str().unwrap(),
-            "https://gitee.com/a/b/releases/download/v5.0.1/WebToExe_5.0.1_x64-setup.exe"
+            "https://gitee.com/a/b/releases/download/v5.0.1/WebToExeLhm_5.0.1_x64-setup.exe"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

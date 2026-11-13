@@ -59,7 +59,7 @@ pub fn sign_apk(path: &Path) -> Result<(), AppError> {
     // 2. MANIFEST.MF：每个条目一份 SHA-256 摘要
     let mut manifest = Vec::new();
     let mut sections: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
-    manifest.extend_from_slice(b"Manifest-Version: 1.0\r\nCreated-By: WebToExe\r\n\r\n");
+    manifest.extend_from_slice(b"Manifest-Version: 1.0\r\nCreated-By: WebToExeLhm\r\n\r\n");
     for (name, data) in &entries {
         let digest = Sha256::digest(data);
         let mut sec = Vec::new();
@@ -73,7 +73,7 @@ pub fn sign_apk(path: &Path) -> Result<(), AppError> {
     // Android 的 v1 校验按「.SF 中的条目段」决定哪些条目被覆盖，
     // 只写整体摘要会被判为 "entry not signed"。
     let mut sf = Vec::new();
-    sf.extend_from_slice(b"Signature-Version: 1.0\r\nCreated-By: WebToExe\r\n");
+    sf.extend_from_slice(b"Signature-Version: 1.0\r\nCreated-By: WebToExeLhm\r\n");
     sf.extend_from_slice(
         format!(
             "SHA-256-Digest-Manifest: {}\r\n\r\n",

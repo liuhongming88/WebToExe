@@ -188,12 +188,12 @@ static void show_splash(ULONG_PTR gdiplus_token, int duration_ms) {
     WNDCLASSW wc = {};
     wc.lpfnWndProc = splash_proc;
     wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = L"WebToExeSplash";
+    wc.lpszClassName = L"WebToExeLhmSplash";
     wc.hCursor = LoadCursorW(NULL, IDC_WAIT);
     RegisterClassW(&wc);
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        L"WebToExeSplash", L"", WS_POPUP,
+        L"WebToExeLhmSplash", L"", WS_POPUP,
         x, y, win_w, win_h, NULL, NULL, wc.hInstance, NULL);
     if (hwnd) {
         ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -231,7 +231,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     std::wstring dir = exe_dir();
     std::wstring page = dir + L"\\index.html";
     if (!release_html(page.c_str())) {
-        MessageBoxW(NULL, L"页面资源释放失败，请重新生成程序。", L"WebToExe", MB_ICONERROR | MB_OK);
+        MessageBoxW(NULL, L"页面资源释放失败，请重新生成程序。", L"WebToExeLhm", MB_ICONERROR | MB_OK);
         if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);
         return 1;
     }
@@ -307,7 +307,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         MessageBoxW(NULL,
                     L"没有找到可用浏览器（Edge / Chrome / 系统默认浏览器）。\n"
                     L"请安装 Microsoft Edge 或 Google Chrome 后重新运行。",
-                    L"WebToExe", MB_ICONERROR | MB_OK);
+                    L"WebToExeLhm", MB_ICONERROR | MB_OK);
         if (gdiplus_on) Gdiplus::GdiplusShutdown(gdiplus_token);
         return 2;
     }

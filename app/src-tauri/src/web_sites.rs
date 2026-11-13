@@ -17,7 +17,7 @@ fn default_ready_timeout() -> u64 { 12000 }
 /// 默认发送确认等待超时：10 秒
 fn default_send_timeout() -> u64 { 10000 }
 
-/// 自愈覆盖层文件：%APPDATA%/WebToExe/adapters_override.json
+/// 自愈覆盖层文件：%APPDATA%/WebToExeLhm/adapters_override.json
 /// 结构：{ "doubao": { "input_selector": "...", "reply_selector": "...", "send_selector": "..." } }
 fn overrides_path() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("adapters_override.json")

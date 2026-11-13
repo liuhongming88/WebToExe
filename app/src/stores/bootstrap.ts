@@ -170,7 +170,7 @@ export const useBootstrapStore = defineStore("bootstrap", {
         // 3) 组装 Prompt 并问 AI
         this.stage = "asking";
         const prompt = [
-          "这是 WebToExe 平台自身的报错日志和相关源码，请分析根因并输出完整修复代码块。",
+          "这是 WebToExeLhm 平台自身的报错日志和相关源码，请分析根因并输出完整修复代码块。",
           "",
           "## 报错日志",
           errorText,

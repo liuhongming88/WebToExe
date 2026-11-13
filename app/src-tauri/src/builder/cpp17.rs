@@ -35,7 +35,7 @@ pub struct BuildDone {
     /// "cancelled" = 被用户取消（kill，此时 error 是降级文案，不能当编译失败回传修复模型）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_reason: Option<String>,
-    /// 审计目录（%APPDATA%/WebToExe/builds/<build_id>/，含 meta.json 等四件套）
+    /// 审计目录（%APPDATA%/WebToExeLhm/builds/<build_id>/，含 meta.json 等四件套）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit_dir: Option<String>,
     /// 结构化错误码（取消路径带 BUILD_CANCELED，保持前端 settleStage 终态判定不回退）
@@ -282,7 +282,7 @@ fn patch_console_utf8(sources: &[PathBuf]) -> Vec<String> {
         let mut fixed = out;
         fixed.insert_str(
             brace + 1,
-            "\n    system(\"chcp 65001 > nul\"); // WebToExe 本地注入：控制台切 UTF-8，消除中文乱码\n",
+            "\n    system(\"chcp 65001 > nul\"); // WebToExeLhm 本地注入：控制台切 UTF-8，消除中文乱码\n",
         );
         if std::fs::write(path, &fixed).is_ok() {
             patched.push(
@@ -446,7 +446,7 @@ impl Cpp17Builder {
         fs_remove_output(output_dir, &out_exe)?;
 
         // ---- 创作者署名：生成 version.rc → windres 编译为 .o → 链接进 exe ----
-        // 右键产物属性可见 CompanyName / LegalCopyright（WebToExe）。
+        // 右键产物属性可见 CompanyName / LegalCopyright（WebToExeLhm）。
         // windres 与 g++ 同目录（MinGW bin/），失败不阻断构建（仅记日志降级）。
         let ver_obj = match write_version_rc(&root, &project_name) {
             Ok(rc) => {
@@ -467,7 +467,7 @@ impl Cpp17Builder {
                             "log",
                             serde_json::json!({
                                 "stream": "stdout",
-                                "line": "已注入创作者版本信息（WebToExe）",
+                                "line": "已注入创作者版本信息（WebToExeLhm）",
                                 "ts": chrono_ms(),
                             }),
                         );
@@ -666,7 +666,7 @@ impl Cpp17Builder {
         let mut resolved_headers: Vec<String> = Vec::new();
         let mut auto_round: u32 = 0;
         // ---- 环境索引：项目引用了「已部署第三方库」→ 首发即注入其 -I / -L / -l ----
-        // 复用 dep_fetch 的已部署库扫描（工具链缓存 %APPDATA%/WebToExe/toolchains 下含头/库的目录）。
+        // 复用 dep_fetch 的已部署库扫描（工具链缓存 %APPDATA%/WebToExeLhm/toolchains 下含头/库的目录）。
         // 这样 Whisper 等绿色包只要部署过，g++ 第一轮就能过，无需先编译失败再自愈。
         // 纯净编译闸门：源码没有任何第三方 #include 时，完全跳过依赖扫描，
         // 保证 Hello World 的命令行里不会出现任何额外的 -I / -L / -l。
@@ -960,7 +960,7 @@ impl Cpp17Builder {
                     Some(audit_dir_str)
                 }
                 Err(e) => {
-                    eprintln!("[WebToExe] 构建审计落盘失败：{e}");
+                    eprintln!("[WebToExeLhm] 构建审计落盘失败：{e}");
                     None
                 }
             }
@@ -1334,13 +1334,13 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "WebToExe\0"
+            VALUE "CompanyName", "WebToExeLhm\0"
             VALUE "FileDescription", "{safe_name}\0"
             VALUE "FileVersion", "4.6.2.0\0"
             VALUE "InternalName", "{safe_name}\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 WebToExe. All rights reserved.\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 WebToExeLhm. All rights reserved.\0"
             VALUE "OriginalFilename", "{safe_name}.exe\0"
-            VALUE "ProductName", "WebToExe Generated App\0"
+            VALUE "ProductName", "WebToExeLhm Generated App\0"
             VALUE "ProductVersion", "4.6.2.0\0"
         END
     END

@@ -2,7 +2,7 @@
 //!
 //! 设计原则：
 //! - 不依赖 git，全程 HTTPS REST 调用（reqwest）；
-//! - Token 只存在本机 %APPDATA%/WebToExe/publish.json，不进日志、不上遥测；
+//! - Token 只存在本机 %APPDATA%/WebToExeLhm/publish.json，不进日志、不上遥测；
 //! - 只允许发布 .exe / .msi / .apk 文件，防任意文件上传；
 //! - Windows 安装包发布后自动生成带签名的 latest.json（见 updater_manifest），
 //!   闭环自动更新（对标 ToDesktop）；
@@ -51,7 +51,7 @@ pub fn save_config(mut cfg: PublishConfig) -> Result<PublishConfig, AppError> {
     if !cfg.repo.is_empty() && !is_valid_repo(&cfg.repo) {
         return Err(AppError::new(
             "PUBLISH_CONFIG_INVALID",
-            "仓库格式应为 owner/name，例如 WebToExe/min-gw",
+            "仓库格式应为 owner/name，例如 WebToExeLhm/min-gw",
         ));
     }
     let path = config_path();
@@ -93,7 +93,7 @@ pub struct PublishResult {
 /// 发布进度日志事件 → 前端 [PUBLISH]
 fn emit_log(app: &tauri::AppHandle, line: &str) {
     if let Err(e) = app.emit("publish://log", serde_json::json!({ "line": line })) {
-        eprintln!("[WebToExe] publish 日志事件发射失败: {e}");
+        eprintln!("[WebToExeLhm] publish 日志事件发射失败: {e}");
     }
 }
 
@@ -165,7 +165,7 @@ pub async fn publish_release(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
-        .user_agent("WebToExe-Publisher")
+        .user_agent("WebToExeLhm-Publisher")
         .build()
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
 
@@ -465,7 +465,7 @@ mod tests {
     /// repo 格式校验：owner/name 合法；空段、多斜杠、空串一律拒绝
     #[test]
     fn repo_format_validation() {
-        assert!(is_valid_repo("WebToExe/min-gw"));
+        assert!(is_valid_repo("WebToExeLhm/min-gw"));
         assert!(is_valid_repo("a/b"));
         assert!(!is_valid_repo(""));
         assert!(!is_valid_repo("a"));

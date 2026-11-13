@@ -28,8 +28,8 @@ function exitToPro() {
 
 <template>
   <header class="header">
-    <div class="brand" title="WebToExe AI 软件工厂">
-      <span class="tag">WebToExe</span>
+    <div class="brand" title="WebToExeLhm AI 软件工厂">
+      <span class="tag">WebToExeLhm</span>
       <span class="brand-sub">AI 软件工厂</span>
     </div>
 

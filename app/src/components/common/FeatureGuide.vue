@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
       <div class="fg-card">
         <div class="fg-hero">
           <div class="fg-hero-text">
-            <div class="fg-badge">WebToExe · AI 软件工厂</div>
+            <div class="fg-badge">WebToExeLhm · AI 软件工厂</div>
             <div class="fg-title">软件功能引导</div>
             <div class="fg-sub">说一句话，平台自动写代码、编译、修错，直到产出可运行的软件</div>
           </div>

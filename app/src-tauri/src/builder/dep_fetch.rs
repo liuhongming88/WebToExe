@@ -34,7 +34,7 @@ pub struct FetchedDep {
 
 /// 环境索引记录：某个依赖库安装后，其 include / lib 目录的**绝对路径**。
 ///
-/// 落盘到 `%APPDATA%/WebToExe/env-index.json`，供后续构建直接读取复用，
+/// 落盘到 `%APPDATA%/WebToExeLhm/env-index.json`，供后续构建直接读取复用，
 /// 而不必重新问 AI 要直链或重复下载。由 [`resolve_dep_authorized`] 在解压成功后写入。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +51,7 @@ pub struct EnvIndex {
     pub installed_at: i64,
 }
 
-/// 环境索引文件路径：`%APPDATA%/WebToExe/env-index.json`。
+/// 环境索引文件路径：`%APPDATA%/WebToExeLhm/env-index.json`。
 pub fn env_index_path() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("env-index.json")
 }
@@ -187,7 +187,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "sourceforge.net",
 ];
 
-/// 工具链根目录：`%APPDATA%/WebToExe/toolchains`。
+/// 工具链根目录：`%APPDATA%/WebToExeLhm/toolchains`。
 pub fn toolchains_root() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("toolchains")
 }
@@ -1460,7 +1460,7 @@ mod tests {
         std::fs::remove_dir_all(&alive).ok();
     }
 
-    /// 本机实测（默认忽略）：用真实的 `%APPDATA%/WebToExe/toolchains` 跑一遍扫描，
+    /// 本机实测（默认忽略）：用真实的 `%APPDATA%/WebToExeLhm/toolchains` 跑一遍扫描，
     /// 断言工具链/SDK 目录不会给 Hello World 产出任何 -I / -L / -l。
     #[test]
     #[ignore = "需要本机真实 toolchains 目录"]

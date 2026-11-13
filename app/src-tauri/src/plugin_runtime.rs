@@ -2326,7 +2326,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
     /// 插件目录不存在（未安装/非本机）时打印警告跳过，不硬断。
     /// 真实调用已安装的 `linter-win32` 插件（enabled、lint、纯数据交互、无系统命令）：
     /// 拉起 node 子进程走 JSON-RPC over stdio，验证「插件能完美生成、调用」。
-    /// 依赖本地 node + 已安装插件（%APPDATA%/WebToExe/plugins），在 CI 上大概率
+    /// 依赖本地 node + 已安装插件（%APPDATA%/WebToExeLhm/plugins），在 CI 上大概率
     /// 无法复现 → 标 `#[ignore]` 只在本地手动跑（`cargo test -- --ignored`），
     /// 不进入核心测试套件。插件目录不存在时打印警告跳过，不硬断。
     #[test]
@@ -2337,7 +2337,7 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             return;
         };
         let dir = std::path::PathBuf::from(base)
-            .join("WebToExe")
+            .join("WebToExeLhm")
             .join("plugins")
             .join("linter-win32");
         if !dir.join("plugin.json").is_file() {

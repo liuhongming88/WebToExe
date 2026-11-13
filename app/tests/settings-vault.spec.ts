@@ -82,7 +82,7 @@ describe("极客保险箱：未解锁（小白视角）", () => {
     expect(wrapper.text()).toContain("新手引导");
     // 「发送节奏」已固化并迁出设置页（现由 webchat store 下发到网页桥接），
     // 小白视角下设置页只剩基础引导 + 关于入口 + 锁面板。
-    expect(wrapper.text()).toContain("关于 WebToExe");
+    expect(wrapper.text()).toContain("关于 WebToExeLhm");
     expect(wrapper.text()).toContain("极客保险箱");
     expect(wrapper.find(".vault-lock").exists()).toBe(true);
     // 发送节奏以下的区块均不渲染

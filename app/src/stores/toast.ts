@@ -11,7 +11,7 @@ let seq = 0;
 
 /** 本地 8787 网关未启动时给小白看的统一提示。 */
 export const LOCAL_GATEWAY_OFFLINE_TEXT =
-  "⚠️ 本地免费网关未启动。请先前往仓库下载并安装 WebToExe-Gateway 安装包，或在设置中更换为「内置免费池」或填入自己的 API Key。";
+  "⚠️ 本地免费网关未启动。请先前往仓库下载并安装 WebToExeLhm-Gateway 安装包，或在设置中更换为「内置免费池」或填入自己的 API Key。";
 
 /** 仅当错误确实指向本地 8787 网关时弹窗，避免误伤普通网络错误。 */
 export function notifyLocalGatewayOffline(message: string, ms = 8000) {

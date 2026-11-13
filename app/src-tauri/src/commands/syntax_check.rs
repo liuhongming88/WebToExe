@@ -6,7 +6,7 @@
 //!
 //! 与 builder::cpp17 复用同一套解析与参数约定：
 //! - g++ 来源：ToolchainManager（内置安装记录 → 系统 MinGW 探测），兜底直连
-//!   %APPDATA%/WebToExe/toolchains/<install_dir>/bin/g++.exe，最后扫 PATH；
+//!   %APPDATA%/WebToExeLhm/toolchains/<install_dir>/bin/g++.exe，最后扫 PATH；
 //! - 字符集：与编译流水线一致带 `-finput-charset=UTF-8`（UTF-8 中文注释不误报），
 //!   语法检查不产出可执行文件，无需 -fexec-charset；
 //! - -I：src/ 本身 + 所有含头文件的子目录（security::collect_include_dirs）。
@@ -219,7 +219,7 @@ mod tests {
         dir
     }
 
-    /// 测试依赖真实 g++（内置安装 %APPDATA%/WebToExe/toolchains/mingw64-13.2.0 或系统 PATH）
+    /// 测试依赖真实 g++（内置安装 %APPDATA%/WebToExeLhm/toolchains/mingw64-13.2.0 或系统 PATH）
     fn test_gpp() -> PathBuf {
         let manifest = crate::toolchain::Manifest::builtin().expect("内置清单必须有效");
         find_gpp(&manifest).expect("测试机必须装有 MinGW（内置安装或系统 PATH）")

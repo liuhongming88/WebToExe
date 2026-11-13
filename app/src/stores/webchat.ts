@@ -451,9 +451,16 @@ export const useWebchatStore = defineStore("webchat", {
       this.modeHidden = true;
       if (!this.mounted) return;
       try {
-        // 先 hide（Tauri 原生层消失），再移到屏幕外（双保险）
+        // 先 hide（Tauri 原生层消失），再移到屏幕外（双保险）。
+        // 保留当前宽高、只做平移（-10000,-10000），不再缩小成 320×200：
+        // 否则恢复时 HWND 要从 320×200 放大回真实尺寸，WebView2 重定位会闪白。
         await api.setWebChatVisible(false);
-        await api.setWebChatBounds(-10000, -10000, 320, 200);
+        const r = this.rect();
+        if (r) {
+          await api.setWebChatBounds(-10000, -10000, r.width, r.height);
+        } else {
+          await api.setWebChatBounds(-10000, -10000, 320, 200);
+        }
         lastSent = null; // 位置已改：自检缓存失效，恢复时重新下发
       } catch (e) {
         this.error = errMsg(e);
@@ -465,13 +472,23 @@ export const useWebchatStore = defineStore("webchat", {
      * 右栏这时正在播放 220ms 宽度过渡：先等布局落位，再在隐藏状态下定位，最后显示，
      * 避免过渡期反复下发 / 显示后再 resize 造成的卡顿。
      */
-    async restoreWebview() {
+    /**
+     * 从折叠 / 儿童模式 / 开发者模式恢复 Webview 到右栏正确位置。
+     * @param animate 是否等待右栏宽度过渡（手动折叠展开有 220ms CSS 过渡才需要）。
+     *   模式切换走 v-show（容器直接 display:block，无宽度过渡），传 false 可跳过 240ms
+     *   死等——否则中栏会先空一截 app 背景色、再「啪」地弹出 WebView，造成切到专业模式闪一下。
+     */
+    async restoreWebview(animate = true) {
       // 解除模式级隐藏（开发者模式退出 / 儿童模式退出）
       this.modeHidden = false;
       if (!this.mounted) return;
-      panelAnimating = true;
-      await new Promise((r) => setTimeout(r, PANEL_ANIM_MS));
-      panelAnimating = false;
+      if (animate) {
+        // 右栏正在播放 220ms 宽度过渡：先等布局落位，再在隐藏状态下定位，最后显示，
+        // 避免过渡期反复下发 / 显示后再 resize 造成的卡顿。
+        panelAnimating = true;
+        await new Promise((r) => setTimeout(r, PANEL_ANIM_MS));
+        panelAnimating = false;
+      }
       if (this.collapsed) return; // 期间又被折叠，保持隐藏
       lastSent = null;
       await this.updateBounds(true);
@@ -772,6 +789,32 @@ export const useWebchatStore = defineStore("webchat", {
           else reject(new Error("empty-dom"));
         }).then((fn) => (un = fn));
         api.extractWebDom().catch((e) => {
+          clearTimeout(timer);
+          un?.();
+          reject(e);
+        });
+      });
+    },
+
+    /**
+     * 后台 RPA 探测提取精简 DOM：不要求 web-chat 挂载，专用于网页插件接入的
+     * 不可见 Webview（wte-rpa-probe）。与 extractDom 唯一区别是不检查 this.mounted，
+     * 事件源是后端 spawn_rpa_probe 拉起的后台探测实例（web-ai-dom 同事件复用）。
+     */
+    async rpaProbeExtractDom(timeoutMs = 10000): Promise<string> {
+      return new Promise<string>((resolve, reject) => {
+        let un: (() => void) | null = null;
+        const timer = setTimeout(() => {
+          un?.();
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        onWebAiDom((p) => {
+          clearTimeout(timer);
+          un?.();
+          if (p.dom && p.dom.trim()) resolve(p.dom);
+          else reject(new Error("empty-dom"));
+        }).then((fn) => (un = fn));
+        api.extractRpaDom().catch((e) => {
           clearTimeout(timer);
           un?.();
           reject(e);

@@ -1,4 +1,4 @@
-//! 技能系统：把写死在代码里的 Prompt 约束抽离为 %APPDATA%/WebToExe/skills/ 下的 md 文件。
+//! 技能系统：把写死在代码里的 Prompt 约束抽离为 %APPDATA%/WebToExeLhm/skills/ 下的 md 文件。
 //!
 //! - 首次启动自动内置 cpp_console.md（纯控制台）与 cpp_gui.md（Win32 GUI）两个技能；
 //! - 用户可在该目录自由增删 .md 文件，前端下拉框实时列出；
@@ -867,7 +867,7 @@ pub async fn pick_skill_package(
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
 }
 
-/// 安装技能包：解压 zip 到 %APPDATA%/WebToExe/skills/<id>/。
+/// 安装技能包：解压 zip 到 %APPDATA%/WebToExeLhm/skills/<id>/。
 ///
 /// zip 结构：manifest.json（id/name/version/description/language）+ prompt.md，
 /// 允许包外多一层目录前缀（如 myskill/manifest.json、Gitee 仓库的 repo-master/ 套层）。
@@ -1130,7 +1130,7 @@ fn valid_gitee_segment(s: &str, max_len: usize) -> bool {
         && s != ".."
 }
 
-/// 搜索 Gitee 技能仓库：query 为空时默认 "WebToExe-Skill"，按 star 数降序取前 20 条。
+/// 搜索 Gitee 技能仓库：query 为空时默认 "WebToExeLhm-Skill"，按 star 数降序取前 20 条。
 /// 注意：Gitee 匿名搜索可能返回空列表（官方限制），前端需引导用户确认网络或稍后再试。
 #[tauri::command]
 pub async fn search_gitee_skills(
@@ -1140,7 +1140,7 @@ pub async fn search_gitee_skills(
 
     let q = {
         let t = query.trim();
-        if t.is_empty() { "WebToExe-Skill" } else { t }
+        if t.is_empty() { "WebToExeLhm-Skill" } else { t }
     };
     // Gitee v5：sort 指定排序字段（stars_count），order 只接受 asc / desc
     let url = format!(
@@ -1149,7 +1149,7 @@ pub async fn search_gitee_skills(
     );
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("WebToExe/1.0 (Windows; skill discover)")
+        .user_agent("WebToExeLhm/1.0 (Windows; skill discover)")
         .build()
         .map_err(|e| {
             AppError::new("GITEE_SEARCH_FAILED", "Gitee 客户端初始化失败")
@@ -1255,7 +1255,7 @@ fn find_asset_url(release: &GiteeRelease, filename: &str) -> Option<String> {
 ///
 /// 技能文件的两种发布方式，按优先级尝试（均为匿名可访问，实测通过）：
 ///   ① 发行版附件：`/api/v5/repos/{owner}/{repo}/releases/latest` → `releases/download/{tag}/prompt.md`
-///      （技能作者用 Release 发布最省事，官方测试仓库 WebToExe/min-gw 就是这种方式）
+///      （技能作者用 Release 发布最省事，官方测试仓库 WebToExeLhm/min-gw 就是这种方式）
 ///   ② 仓库源码：`raw/{master|main}/prompt.md`（文件直接提交在仓库根目录时）
 /// manifest.json 同样两级回退，两者都缺时按仓库名合成清单（剥 -master/-main 后缀）。
 #[tauri::command]
@@ -1276,7 +1276,7 @@ pub async fn install_skill_from_gitee(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent("WebToExe/1.0 (Windows; skill install)")
+        .user_agent("WebToExeLhm/1.0 (Windows; skill install)")
         .build()
         .map_err(|e| {
             AppError::new("SKILL_GITEE_DOWNLOAD_FAILED", "Gitee 客户端初始化失败")
@@ -1725,14 +1725,14 @@ mod tests {
     }
 
     /// 联网实测（默认忽略）：cargo test --lib live_gitee -- --ignored --nocapture
-    /// 对真实仓库 WebToExe/min-gw 跑一键安装：该仓库把 prompt.md / manifest.json
+    /// 对真实仓库 WebToExeLhm/min-gw 跑一键安装：该仓库把 prompt.md / manifest.json
     /// 作为 4.6.1 发行版附件发布，应走「Release 附件」分支安装成功。
     #[tokio::test]
     #[ignore = "需要联网访问 Gitee"]
     async fn live_gitee_install_mingw_repo() {
-        let meta = install_skill_from_gitee("WebToExe".to_string(), "min-gw".to_string())
+        let meta = install_skill_from_gitee("WebToExeLhm".to_string(), "min-gw".to_string())
             .await
-            .expect("从 WebToExe/min-gw 安装技能失败");
+            .expect("从 WebToExeLhm/min-gw 安装技能失败");
         println!(
             "✅ 安装成功：{} -> skills/{}（v{}）",
             meta.title, meta.name, meta.version
@@ -1748,7 +1748,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "需要联网访问 Gitee"]
     async fn live_gitee_search() {
-        let r = search_gitee_skills("WebToExe-Skill".to_string()).await;
+        let r = search_gitee_skills("WebToExeLhm-Skill".to_string()).await;
         assert!(r.is_ok(), "搜索请求失败：{:?}", r.err());
         println!("搜索返回 {} 条结果", r.unwrap().len());
     }

@@ -1,7 +1,7 @@
 //! 第三方扩展环境引导（OpenCV / FFmpeg）。
 //!
 //! 与 qt.rs 同构的「嗅探 → 引导 → 编译联动」机制：
-//! 1. 配置统一存 %APPDATA%/WebToExe/envs.json（{ "opencv": "...", "ffmpeg": "..." }）；
+//! 1. 配置统一存 %APPDATA%/WebToExeLhm/envs.json（{ "opencv": "...", "ffmpeg": "..." }）；
 //! 2. save_ext_env 保存前严格校验（OpenCV 拦截 MSVC 版本；填错根目录时自动向下探测一层修正）；
 //! 3. cpp17.rs 编译前嗅探源码 #include <opencv2/...> / <libav.../...>，未配置则中断报
 //!    MISSING_EXT_ENV（detail 里带库标识，前端据此弹配置向导）；已配置则自动拼装 -I/-L/-l。

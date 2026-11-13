@@ -55,7 +55,7 @@ jobs:
         with:
           projectPath: app
           tagName: ${{ github.ref_name }}
-          releaseName: "WebToExe ${{ github.ref_name }}"
+          releaseName: "WebToExeLhm ${{ github.ref_name }}"
           releaseBody: |
             自动构建产物（Windows x64 NSIS 安装包，已签名）。
 

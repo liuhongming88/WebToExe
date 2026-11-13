@@ -36,14 +36,14 @@ function close() {
         <ol>
           <li>确认已装 <b>JDK 17</b>（约 300MB）和 <b>Android SDK</b>（约 3GB），并设置 <code>ANDROID_HOME</code></li>
           <li>在项目根目录执行：<code>powershell -ExecutionPolicy Bypass -File toolchains\android-shell\build.ps1</code></li>
-          <li>脚本会自动编译并把 <code>apk-template.apk</code> 放到 <code>%APPDATA%/WebToExe/toolchains/android/</code></li>
+          <li>脚本会自动编译并把 <code>apk-template.apk</code> 放到 <code>%APPDATA%/WebToExeLhm/toolchains/android/</code></li>
         </ol>
 
         <p class="sec">方式二（不用命令行）：Android Studio 手动构建</p>
         <ol>
           <li>用 Android Studio 打开仓库里的 <code>toolchains/android-shell</code> 目录</li>
           <li>点 Build → Build APK(s)，得到 <code>app/build/outputs/apk/debug/app-debug.apk</code></li>
-          <li>把它重命名为 <code>apk-template.apk</code>，放入 <code>%APPDATA%/WebToExe/toolchains/android/</code></li>
+          <li>把它重命名为 <code>apk-template.apk</code>，放入 <code>%APPDATA%/WebToExeLhm/toolchains/android/</code></li>
         </ol>
 
         <p class="sec">方式三：安装到手机（可选）</p>

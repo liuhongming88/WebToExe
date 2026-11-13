@@ -3,7 +3,7 @@
 //! 安全基线：
 //! - 所有补丁路径必须落在用户绑定的源码根目录内（禁绝对路径 / `..` 越界）；
 //! - 写入前先把原文件备份为 `<file>.bak`，编译失败可用 `bootstrap_rollback` 还原；
-//! - 配置只存本机 %APPDATA%/WebToExe/bootstrap.json，不进日志、不上遥测。
+//! - 配置只存本机 %APPDATA%/WebToExeLhm/bootstrap.json，不进日志、不上遥测。
 //!
 //! 注意：项目侧 `write_code` 只允许写 `<root>/src/`，无法补丁平台自身的
 //! `src-tauri/src/...`；故自举写入走本模块独立的受限写入器。
@@ -199,7 +199,7 @@ pub fn bootstrap_read_files(root: String, paths: Vec<String>) -> Result<Vec<Sour
     Ok(out)
 }
 
-const BOOTSTRAP_SYSTEM: &str = "你是 WebToExe 平台（Tauri 2 + Vue 3 + Rust）的资深维护工程师。\
+const BOOTSTRAP_SYSTEM: &str = "你是 WebToExeLhm 平台（Tauri 2 + Vue 3 + Rust）的资深维护工程师。\
 用户会给你平台的报错日志和相关源码，请分析根因并给出修复。\
 输出要求：1) 先用一两句话说明根因；2) 每个需要修改的文件输出一个完整代码块，\
 用 ```rust 或 ```ts 包裹，并在代码块第一行用 `// filename=相对源码根的路径` 注明文件名\

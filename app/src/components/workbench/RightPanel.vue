@@ -16,8 +16,8 @@ function reload() {
 }
 
 /** 启动屏两段式（消除空窗期）：
- *  ready@4.8s：先挂载网页子窗口，但定格帧仍垫底，画面不中断；
- *  finished@网页挂载完成：淡出定格帧，露出已就绪的网页。 */
+ *  ready@3.0s：视频播完即显示「已预热好」的网页子窗口（定格帧垫底，画面不中断）；
+ *  finished@5.0s：定格帧淡出，露出已就绪的网页。 */
 const splashDone = ref(false);
 function onSplashReady() {
   void webchat.markSplashReady();
@@ -30,10 +30,12 @@ onMounted(async () => {
   webchat.bindHost(host.value);
   void webchat.bindModalWatch(); // 网页弹窗探测：弹窗开→悬浮岛自动隐藏，关→自动恢复
   await webchat.ensureSites();
-  // 不在首帧立刻挂载：应用刚启动时 WebView2 环境尚未就绪，add_child 会返回
-  // HRESULT 0x8007139F「组或资源状态不正确」，导致中栏红字「内部错误，请查看日志」。
-  // 启动屏播放期间网页本来就该隐藏，等播完由 onSplashFinished → markSplashReady()
-  // 触发首次 attach（此时 WebView2 已就绪），彻底避开启动竞态。
+  // 提前预热挂载网页子窗口：启动屏播放期间就创建 HWND 并后台加载（此时 splashReady=false，
+  // HWND 隐藏但已在下载资源 / 解析 DOM），这样视频播完只需「显示」而非「首次挂载」，
+  // 彻底消除之前「视频播完才挂载 → 白块闪一秒才切换网页」的问题。
+  // 延迟 1.5s 避开应用首帧 WebView2 未就绪的 add_child 竞态（HRESULT 0x8007139F）；
+  // 若仍失败，attach 自带 0/2/5/10s 退避重试，且 markSplashReady 会兜底再挂载。
+  setTimeout(() => void webchat.attach(), 1500);
 });
 onBeforeUnmount(() => {
   void webchat.detach();

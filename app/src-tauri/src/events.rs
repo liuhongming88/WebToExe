@@ -9,7 +9,7 @@ pub fn emit_toolchain(app: &tauri::AppHandle, id: &str, event: &str, payload: se
         obj.insert("id".to_string(), serde_json::json!(id));
     }
     if let Err(e) = app.emit(&name, p) {
-        eprintln!("[WebToExe] toolchain 事件发射失败 {}: {}", name, e);
+        eprintln!("[WebToExeLhm] toolchain 事件发射失败 {}: {}", name, e);
     }
 }
 
@@ -20,7 +20,7 @@ pub fn emit_build(app: &tauri::AppHandle, build_id: &str, event: &str, payload: 
         obj.insert("buildId".to_string(), serde_json::json!(build_id));
     }
     if let Err(e) = app.emit(&name, p) {
-        eprintln!("[WebToExe] build 事件发射失败 {}: {}", name, e);
+        eprintln!("[WebToExeLhm] build 事件发射失败 {}: {}", name, e);
     }
 }
 

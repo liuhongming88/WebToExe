@@ -119,12 +119,12 @@ onMounted(async () => {
   try {
     await Promise.all([build.bind(), toolchain.bind(), agent.bind()]);
   } catch (e) {
-    console.error("[WebToExe] 事件监听注册失败", e);
+    console.error("[WebToExeLhm] 事件监听注册失败", e);
   }
   try {
     await toolchain.refresh();
   } catch (e) {
-    console.error("[WebToExe] 工具链状态刷新失败", e);
+    console.error("[WebToExeLhm] 工具链状态刷新失败", e);
   }
   // 开发者自举配置（开关 + 绑定源码根）：供日志区 🐛 按钮与设置页共用
   await bootstrap.loadConfig();

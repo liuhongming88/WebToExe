@@ -1,7 +1,7 @@
 // 执行日志 store：左侧「智能体执行日志」的数据源。
 // 取代原来的本地 Mock 对话，只记录真实发生的三方交互：
 // 用户需求 → 平台动作 → 网页状态 → 构建结果。
-// 同时批量落盘到 %APPDATA%/WebToExe/logs/webtoexe-YYYYMMDD.log（历史记录，重启保留）。
+// 同时批量落盘到 %APPDATA%/WebToExeLhm/logs/webtoexe-YYYYMMDD.log（历史记录，重启保留）。
 import { defineStore } from "pinia";
 import { api } from "../api/invoke";
 

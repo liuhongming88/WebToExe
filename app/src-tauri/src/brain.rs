@@ -3,7 +3,7 @@
 //! 设计原则：
 //! - 只做「可失败」的辅助任务（当前是编译报错清洗），失败绝不影响主流程；
 //! - 60 秒超时 + 2 次重试，网关未启动/连续超时时静默降级到内置免费池或本地正则兜底；
-//! - 配置持久化到 `%APPDATA%/WebToExe/brain.json`，不进入前端 localStorage。
+//! - 配置持久化到 `%APPDATA%/WebToExeLhm/brain.json`，不进入前端 localStorage。
 
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -1339,7 +1339,7 @@ fn is_direct_host(host: &str) -> bool {
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
-/// 请求诊断日志：GUI 进程没有可见 stderr，写入 `%APPDATA%/WebToExe/logs/brain.log`。
+/// 请求诊断日志：GUI 进程没有可见 stderr，写入 `%APPDATA%/WebToExeLhm/logs/brain.log`。
 fn diag(line: &str) {
     use std::io::Write;
     let dir = crate::toolchain::manager::app_data_root().join("logs");
@@ -3236,7 +3236,7 @@ pub struct IntentOutcome {
 
 const INTENT_MAX_TOKENS: u32 = 320;
 
-const INTENT_SYSTEM: &str = "你是 WebToExe 平台意图路由器。请判断用户需求的技术意图，\
+const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图路由器。请判断用户需求的技术意图，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
 字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
 规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/问答，无需编译；analyze 表示检查/分析现有代码。\
@@ -5183,7 +5183,7 @@ int add(int a, int b){ return a + b; }
                 // 保留产物供截图：复制到 docs/media/scene_snake.exe
                 if let Some(exe) = &o.exe_path {
                     let dest = std::path::Path::new(
-                        "D:\\WebToExe 工业级多智能体工作台\\docs\\media\\scene_snake.exe",
+                        "D:\\WebToExeLhm 工业级多智能体工作台\\docs\\media\\scene_snake.exe",
                     );
                     if let Ok(_) = std::fs::copy(exe, dest) {
                         eprintln!("[sceneA2] 📸 产物已保留：{}", dest.display());

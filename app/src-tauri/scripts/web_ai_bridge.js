@@ -1,4 +1,4 @@
-// WebToExe 网页桥接脚本（多站点注入）
+// WebToExeLhm 网页桥接脚本（多站点注入）
 // 职责：
 // 1) 按当前域名读取 window.__WTE_ADAPTERS__ 中的站点规则，观察回复容器的文本；
 // 2) 容器文本静默 3 秒判定本轮生成结束，用 innerText + 代码围栏正则提取完整代码块；
@@ -1668,7 +1668,7 @@
   /**
    * 检测 AI 的「C++ 包装 HTML」幻觉：
    * AI 有时会输出 #include <iostream> + R"HTML(<html>...</html>)" 这种 C++ 包装的 HTML，
-   * 这对 WebToExe 来说是致命错误——我们需要的是单文件 index.html，不是 C++ 程序。
+   * 这对 WebToExeLhm 来说是致命错误——我们需要的是单文件 index.html，不是 C++ 程序。
    * 检测到后直接拒绝发送，不要无限重试（AI 幻觉重试没用）。
    */
   function isCppWrappingHtml(code) {

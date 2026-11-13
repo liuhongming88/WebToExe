@@ -74,7 +74,7 @@ fn write_project_meta(root: &Path, meta: &WteMeta) -> Result<(), AppError> {
 /// create_auto_project({ name, baseDir }) -> { root, name }
 ///
 /// 用户没有手动选目录时，由前端按「需求词 + 时间戳」生成目录名，
-/// 这里负责在默认工作区（文档\WebToExe_Projects）落盘建目录（含 src/），
+/// 这里负责在默认工作区（文档\WebToExeLhm_Projects）落盘建目录（含 src/），
 /// 同名目录自动追加序号，绝不覆盖已有项目。
 #[tauri::command]
 pub async fn create_auto_project(
@@ -86,7 +86,7 @@ pub async fn create_auto_project(
         _ => dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("WebToExe_Projects"),
+            .join("WebToExeLhm_Projects"),
     };
     std::fs::create_dir_all(&base).map_err(|e| {
         AppError::new(
@@ -154,17 +154,17 @@ fn placeholder_for_rae(tpl: &str) -> (&'static str, &'static str) {
     match tpl {
         "python" => (
             "src/main.py",
-            "# WebToExe RAE 初始占位：证明 Python 环境完整\nprint(\"Hello from WebToExe!\")\n",
+            "# WebToExeLhm RAE 初始占位：证明 Python 环境完整\nprint(\"Hello from WebToExeLhm!\")\n",
         ),
         "html" => (
             "src/index.html",
-            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>WebToExe 新项目</title>\n</head>\n<body>\n  <h1>Hello from WebToExe!</h1>\n</body>\n</html>\n",
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>WebToExeLhm 新项目</title>\n</head>\n<body>\n  <h1>Hello from WebToExeLhm!</h1>\n</body>\n</html>\n",
         ),
         "blank" => ("", ""),
         // cpp（默认）：最小可编译入口，仅依赖 <iostream>
         _ => (
             "src/main.cpp",
-            "// WebToExe RAE 初始占位：证明 MinGW C++ 环境完整（可直接编译通过）\n#include <iostream>\n\nint main() {\n    std::cout << \"Hello from WebToExe!\" << std::endl;\n    return 0;\n}\n",
+            "// WebToExeLhm RAE 初始占位：证明 MinGW C++ 环境完整（可直接编译通过）\n#include <iostream>\n\nint main() {\n    std::cout << \"Hello from WebToExeLhm!\" << std::endl;\n    return 0;\n}\n",
         ),
     }
 }
@@ -217,7 +217,7 @@ struct WteMeta {
 /// create_rae_project({ projectName, rootDir?, template? }) -> ProjectMeta
 ///
 /// RAE 规范的项目创建接口：
-/// 1. 校验并规范化 rootDir（默认 `文档/WebToExe_Projects`），project_name 净化防路径穿越；
+/// 1. 校验并规范化 rootDir（默认 `文档/WebToExeLhm_Projects`），project_name 净化防路径穿越；
 /// 2. 在 `rootDir/<project_name>` 建标准骨架：`src/` + `.wte/`（隐藏状态目录）；
 /// 3. `.wte/meta.json` 记录创建时间/项目类型/初始版本 v0.1.0；`.wte/history.json` 置空（检查点）；
 /// 4. cpp/python/html 模板写极简入口占位文件，初始状态即可编译（证明环境完整）；
@@ -239,7 +239,7 @@ pub async fn create_rae_project(
             let d = dirs::document_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(|| std::path::Path::new(".").to_path_buf())
-                .join("WebToExe_Projects");
+                .join("WebToExeLhm_Projects");
             std::fs::create_dir_all(&d).map_err(|e| {
                 AppError::new(
                     "RAE_BASE_CREATE_FAILED",
@@ -1744,7 +1744,7 @@ fn ensure_console_utf8(code: &str) -> String {
     let brace = main_pos + brace_rel;
     src.insert_str(
         brace + 1,
-        "\n    system(\"chcp 65001 > nul\"); // WebToExe 自动注入：控制台切 UTF-8，消除中文乱码\n",
+        "\n    system(\"chcp 65001 > nul\"); // WebToExeLhm 自动注入：控制台切 UTF-8，消除中文乱码\n",
     );
     src
 }
@@ -2070,7 +2070,7 @@ fn inject_wm_seticon(src: &mut String) -> bool {
     };
     let indent = indent_of(src, p);
     let insert = format!(
-        "\n{indent}// WebToExe 自动注入：应用图标\n\
+        "\n{indent}// WebToExeLhm 自动注入：应用图标\n\
          {indent}SendMessage({hwnd_var}, WM_SETICON, ICON_BIG,   (LPARAM)LoadIcon({inst_var}, MAKEINTRESOURCE(1)));\n\
          {indent}SendMessage({hwnd_var}, WM_SETICON, ICON_SMALL, (LPARAM)LoadIcon({inst_var}, MAKEINTRESOURCE(1)));\n"
     );
@@ -2094,7 +2094,7 @@ fn inject_round_rgn(src: &mut String) -> bool {
     let line_start = src[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let indent = indent_of(src, line_start);
     let insert = format!(
-        "{indent}// WebToExe 自动注入：圆角窗口\n\
+        "{indent}// WebToExeLhm 自动注入：圆角窗口\n\
          {indent}RECT __wte_rc; GetClientRect({hwnd_var}, &__wte_rc);\n\
          {indent}SetWindowRgn({hwnd_var}, CreateRoundRectRgn(0, 0, __wte_rc.right + 1, __wte_rc.bottom + 1, 28, 28), TRUE);\n"
     );
@@ -2190,7 +2190,7 @@ fn inject_yahei_font(src: &mut String) -> bool {
     let block_indent = format!("{line_indent}    ");
 
     let insert = format!(
-        "{line_indent}// WebToExe 自动注入：微软雅黑字体\n\
+        "{line_indent}// WebToExeLhm 自动注入：微软雅黑字体\n\
          {line_indent}{{\n\
          {block_indent}static HFONT __wte_font = CreateFont(-18,0,0,0,FW_BOLD,0,0,0,\n\
          {block_indent}    GB2312_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,\n\
@@ -2254,7 +2254,7 @@ fn inject_erase_brush_cases(src: &mut String) -> bool {
     let block_indent = format!("{line_indent}    ");
 
     let insert = format!(
-        "{line_indent}// WebToExe 自动注入：浅色背景刷处理\n\
+        "{line_indent}// WebToExeLhm 自动注入：浅色背景刷处理\n\
          {line_indent}case WM_ERASEBKGND: {{\n\
          {block_indent}static HBRUSH __wte_bg = CreateSolidBrush(RGB(248, 250, 252));\n\
          {block_indent}FillRect((HDC)wParam, NULL, __wte_bg);\n\
@@ -2297,7 +2297,7 @@ fn ensure_no_fast_exit(code: &str) -> Option<String> {
         .collect();
     src.insert_str(
         idx,
-        &format!("system(\"pause\"); // WebToExe 自动注入：防止控制台程序闪退\n{indent}"),
+        &format!("system(\"pause\"); // WebToExeLhm 自动注入：防止控制台程序闪退\n{indent}"),
     );
     let lower_src = src.to_ascii_lowercase();
     if !(lower_src.contains("<cstdlib>") || lower_src.contains("<stdlib.h>")) {
@@ -2594,7 +2594,7 @@ fn inject_error_overlay(html: &str) -> String {
         return html.to_string();
     }
     const SNIPPET: &str = r##"<script>
-/* WebToExe 注入 · JS 错误浮层：打包后的程序在独立浏览器里运行，报错无法回传平台 */
+/* WebToExeLhm 注入 · JS 错误浮层：打包后的程序在独立浏览器里运行，报错无法回传平台 */
 (function () {
   if (window.__wte_err_overlay) return;
   window.__wte_err_overlay = 1;
@@ -2607,7 +2607,7 @@ fn inject_error_overlay(html: &str) -> String {
         bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#c92a2a;color:#fff;font:13px/1.5 "Segoe UI",system-ui,sans-serif;padding:10px 14px;white-space:pre-wrap;box-shadow:0 2px 8px rgba(0,0,0,.45)';
         (document.body || document.documentElement).appendChild(bar);
       }
-      bar.textContent = '[' + kind + '] ' + msg + (extra ? '\n' + extra : '') + '\n（WebToExe 调试提示，可发送控制台报错以定位问题）';
+      bar.textContent = '[' + kind + '] ' + msg + (extra ? '\n' + extra : '') + '\n（WebToExeLhm 调试提示，可发送控制台报错以定位问题）';
       document.title = '⚠️ ' + kind;
     } catch (e) {}
   }
@@ -3698,7 +3698,7 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
 
 /// save_code_history({ root, label }) -> 快照元信息
 ///
-/// 编译/运行全部通过后调用，把当前 src/ 全量源码写入 `%APPDATA%/WebToExe/history.json`。
+/// 编译/运行全部通过后调用，把当前 src/ 全量源码写入 `%APPDATA%/WebToExeLhm/history.json`。
 #[tauri::command]
 pub async fn save_code_history(root: String, label: String) -> Result<HistoryMeta, AppError> {
     let root_path = security::validate_project_root(&root)?;
@@ -3899,7 +3899,7 @@ mod tests {
         assert!(install_dir_reason(std::path::Path::new(r"D:\projects\my_game")).is_none());
         assert!(
             install_dir_reason(std::path::Path::new(
-                r"C:\Users\me\Documents\WebToExe_Projects\贪吃蛇_20261113"
+                r"C:\Users\me\Documents\WebToExeLhm_Projects\贪吃蛇_20261113"
             ))
             .is_none()
         );
@@ -4293,7 +4293,7 @@ int add(int a, int b) { return a + b; }
 
     /// 内置 MinGW 的 g++.exe（用户机器上由工具链管理器安装）
     fn bundled_gpp() -> Option<std::path::PathBuf> {
-        let base = dirs::data_dir()?.join("WebToExe").join("toolchains");
+        let base = dirs::data_dir()?.join("WebToExeLhm").join("toolchains");
         let entries = std::fs::read_dir(base).ok()?;
         for e in entries.flatten() {
             let g = e.path().join("bin").join("g++.exe");
@@ -4731,7 +4731,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             code.contains("SendMessage(hWnd, WM_SETFONT, (WPARAM)__wte_font, TRUE);"),
             "got:\n{code}"
         );
-        let comment = code.find("// WebToExe 自动注入：微软雅黑字体").unwrap();
+        let comment = code.find("// WebToExeLhm 自动注入：微软雅黑字体").unwrap();
         let after_comment = code[comment..].find('\n').unwrap() + comment + 1;
         assert!(
             code[after_comment..].trim_start().starts_with('{'),

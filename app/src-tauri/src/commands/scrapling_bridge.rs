@@ -1,6 +1,6 @@
 //! scrapling_bridge：本地 Scrapling 兜底抓取引擎调用。
 //!
-//! WebToExe 内置 RPA 失效（网页改版 / Cloudflare 验证 / 连续无代码）时，前端呼叫
+//! WebToExeLhm 内置 RPA 失效（网页改版 / Cloudflare 验证 / 连续无代码）时，前端呼叫
 //! 本命令，由它 POST 到 `http://127.0.0.1:8888/fetch`，让 Scrapling 外部引擎
 //! （StealthyFetcher + 自适应选择器）暴力抓取当前页面并返回干净代码/文本。
 //!

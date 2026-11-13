@@ -2,9 +2,9 @@
 //!
 //! 用法：`wte_sign <私钥路径> <exe路径> [trusted_comment]`
 //!
-//! 对 `WebToExe.exe` 用 minisign **prehashed** 签名（与项目既有 `.sig` 发布签名同格式），
+//! 对 `web-to-exe.exe` 用 minisign **prehashed** 签名（与项目既有 `.sig` 发布签名同格式），
 //! 生成 `<exe>.sig`（与 exe 同目录）。发布流程：
-//!   1. `cargo build --release` 得到 target/release/WebToExe.exe
+//!   1. `cargo build --release` 得到 target/release/web-to-exe.exe
 //!   2. `cargo run --release --bin wte_sign -- <私钥> <exe>` 生成 `<exe>.sig`
 //!   3. 把 `<exe>.sig` 随安装包分发（exe 同目录或 `resources/`），
 //!      运行时 `gateway::integrity::verify_self_integrity()` 验签，失败闪退。
@@ -18,7 +18,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
         eprintln!("用法: wte_sign <私钥路径> <exe路径> [trusted_comment]");
-        eprintln!("示例: wte_sign C:\\Users\\<user>\\.tauri\\webtoexe-nopass.key target\\release\\WebToExe.exe");
+        eprintln!("示例: wte_sign C:\\Users\\<user>\\.tauri\\webtoexe-nopass.key target\\release\\web-to-exe.exe");
         exit(2);
     }
     let key_path = &args[1];

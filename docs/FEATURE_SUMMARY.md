@@ -1,7 +1,7 @@
-# WebToExe 软件功能总结
+# WebToExeLhm 软件功能总结
 
 > 归档：2026-11-13 · 对应代码：main `963eb1d`（含 v6.4 开发线）· 线上稳定版：v6.3.0
-> 本文是 WebToExe 全部核心功能的**权威总览**，七大板块覆盖从网页到可执行程序的完整链路。
+> 本文是 WebToExeLhm 全部核心功能的**权威总览**，七大板块覆盖从网页到可执行程序的完整链路。
 
 **一句话定位**：网页大模型 → 本地可执行程序 的工业级自动流水线工作台。你不写代码，在右侧内嵌 AI 网页里描述需求，平台自动抓码、落盘、编译、验证、交付。技术栈：Tauri 2 + Rust + Vue 3 + Pinia + TS。
 
@@ -25,7 +25,7 @@
 - **护栏**：Guardian 同错 2 次熔断、ReadGuard 同目标连读 3 次熔断、DEFAULT_MAX_TURNS=8
 
 ### ③ 万物皆可插件生态
-- **插件契约 v0.1**：唯一权威契约（`%APPDATA%/WebToExe/plugins/[id]/`、plugin.json、JSON-RPC）
+- **插件契约 v0.1**：唯一权威契约（`%APPDATA%/WebToExeLhm/plugins/[id]/`、plugin.json、JSON-RPC）
 - **插件管家 Agent**：专职数字员工 `PluginAgent` + 独立协议，与 C++ 主脑**隔离**
 - **主脑自主吞噬**：主脑输出 `auto_install_exe` → 白名单目录搜索 → 唯一候选自动封装/多候选弹窗/无候选 NOT_FOUND → `confirm_auto_install` 恢复
 - **黑名单**：EXE_BLACKLIST（cmd/powershell/regedit/taskkill 等 23 项 LOLBins）双保险拦截

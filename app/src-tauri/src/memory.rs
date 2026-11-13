@@ -1,6 +1,6 @@
 //! 记忆管理 Agent 的存储层：环境经验 / 用户偏好 / 踩坑修复 三本长期记忆库。
 //!
-//! 落地位置：`%APPDATA%/WebToExe/memory/` 下的
+//! 落地位置：`%APPDATA%/WebToExeLhm/memory/` 下的
 //! `env_memory.json`、`user_prefs.json`、`error_fixes.json`。
 //! 全部是纯 JSON 数组，单库上限 [`CAP`] 条，写入时按 key 去重并刷新时间戳（新的在前）。
 //! 不在这里做「每周总结压缩」——那一步需要大模型参与，由前端触发后整库回写。

@@ -135,6 +135,9 @@ pub fn run() {
             commands::app::send_web_brain_prompt,
             commands::app::extract_web_dom,
             commands::app::close_web_chat,
+            commands::app::spawn_rpa_probe,
+            commands::app::extract_rpa_dom,
+            commands::app::close_rpa_probe,
             commands::craft::capture_web_pixels,
             commands::craft::save_pixel_png,
             commands::app::exec_webview_script,
@@ -225,7 +228,7 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
-            // 自身完整性校验（反篡改）：启动最早期验签 WebToExe.exe，失败闪退。
+            // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。
             // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
             gateway::integrity::verify_self_integrity();
             // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
@@ -248,7 +251,40 @@ pub fn run() {
                 gateway::market::spawn_poller();
             }
 
-            // 技能系统：首次启动在 %APPDATA%/WebToExe/skills/ 写入内置 cpp_console/cpp_gui
+            // 联邦自愈下行（P3）：启动后异步拉取 reports-index.json → minisign 验签 →
+            // 白名单热重载（adapters_override.json / providers.json）。验签不过或网络失败
+            // 一律静默跳过——自愈是锦上添花，绝不影响主流程，也绝不应用未验签内容。
+            {
+                let _app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let client = reqwest::Client::builder()
+                        .user_agent(concat!("WebToExeLhm/", env!("CARGO_PKG_VERSION")))
+                        .timeout(std::time::Duration::from_secs(12))
+                        .build()
+                        .unwrap_or_else(|_| reqwest::Client::new());
+                    match reports::download_apply_reports(&client).await {
+                        Ok((applied, pending)) => {
+                            if !applied.is_empty() {
+                                println!(
+                                    "[federated] 联邦自愈已应用 {} 个修复（白名单热重载，落盘 federated_applied.json）",
+                                    applied.len()
+                                );
+                            }
+                            if !pending.is_empty() {
+                                println!(
+                                    "[federated] {} 个联邦修复待人工确认（非白名单，落盘 federated_pending_confirm.json）",
+                                    pending.len()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[federated] 联邦自愈检查跳过（{e}）");
+                        }
+                    }
+                });
+            }
+
+            // 技能系统：首次启动在 %APPDATA%/WebToExeLhm/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
 
             // 内置插件：首次启动把 provider-web-rpa（网页 RPA 白嫖通道）种子到插件目录，
@@ -276,11 +312,11 @@ pub fn run() {
             });
 
             let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExe", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExeLhm", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
-                .tooltip("WebToExe AI 软件工厂")
+                .tooltip("WebToExeLhm AI 软件工厂")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -348,7 +384,7 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running WebToExe");
+        .expect("error while running WebToExeLhm");
 
     // V6.3 插件进程池清理：应用退出前 kill 全部常驻插件进程，避免孤儿进程残留。
     crate::plugin_runtime::kill_all_pooled_processes();

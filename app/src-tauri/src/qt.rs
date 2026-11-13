@@ -1,7 +1,7 @@
 //! Qt 环境引导与构建支持。
 //!
 //! 机制：依赖嗅探（源码出现 `#include <Q...>`）→ 未配置环境则中断并报 MISSING_QT_ENV
-//! → 前端弹窗引导用户填入 Qt MinGW 路径（存 %APPDATA%/WebToExe/qt_env.json）
+//! → 前端弹窗引导用户填入 Qt MinGW 路径（存 %APPDATA%/WebToExeLhm/qt_env.json）
 //! → 编译时自动追加 -I/-L/-l 参数 → 成功后调 windeployqt 打包 DLL。
 
 use crate::error::AppError;

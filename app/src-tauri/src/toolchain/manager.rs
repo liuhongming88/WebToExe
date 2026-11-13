@@ -1,6 +1,6 @@
 //! 工具链管理器：下载安装状态机 + installed.json 记录。
 //!
-//! 安装目录约定：`%APPDATA%/WebToExe/`，不写系统目录 / PATH / 注册表。
+//! 安装目录约定：`%APPDATA%/WebToExeLhm/`，不写系统目录 / PATH / 注册表。
 //! 状态机：unknown → checking → missing → downloading → verifying
 //!        → extracting → validating → moving → ready / error
 
@@ -50,10 +50,10 @@ pub struct InstalledDb {
     pub toolchains: std::collections::HashMap<String, InstalledRecord>,
 }
 
-/// 工具链根目录：%APPDATA%/WebToExe
+/// 工具链根目录：%APPDATA%/WebToExeLhm
 pub fn app_data_root() -> PathBuf {
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("WebToExe")
+    base.join("WebToExeLhm")
 }
 
 pub struct ToolchainManager {

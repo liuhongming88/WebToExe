@@ -13,7 +13,7 @@ const skills = useSkillsStore();
 const toast = useToastStore();
 const webchat = useWebchatStore();
 
-const DEFAULT_QUERY = "WebToExe-Skill";
+const DEFAULT_QUERY = "WebToExeLhm-Skill";
 const query = ref(DEFAULT_QUERY);
 const list = ref<GiteeSkillRepo[]>([]);
 const searching = ref(false);
@@ -29,14 +29,14 @@ const OFFICIAL_SKILLS = [
   {
     icon: "🔨",
     name: "打地鼠小游戏技能",
-    owner: "WebToExe",
+    owner: "WebToExeLhm",
     repo: "min-gw",
     desc: "Win32 打地鼠小游戏，纯 API 绘制，大字体可爱风格",
   },
   {
     icon: "🧰",
     name: "C++ 控制台扩展技能",
-    owner: "WebToExe",
+    owner: "WebToExeLhm",
     repo: "cpp-ext",
     desc: "C++ 控制台工具集扩展技能包",
   },
@@ -71,7 +71,7 @@ function installDirect() {
     .replace(/\/+$/, "");
   const parts = raw.split("/").filter(Boolean);
   if (parts.length < 2) {
-    directErr.value = "格式不对，请输入 owner/repo，例如 WebToExe/min-gw";
+    directErr.value = "格式不对，请输入 owner/repo，例如 WebToExeLhm/min-gw";
     return;
   }
   directErr.value = "";
@@ -133,7 +133,7 @@ watch(
           <input
             v-model="query"
             class="input"
-            placeholder="搜索 Gitee 技能仓库，如 WebToExe-Skill"
+            placeholder="搜索 Gitee 技能仓库，如 WebToExeLhm-Skill"
             spellcheck="false"
             @keyup.enter="search"
           />
@@ -147,7 +147,7 @@ watch(
           <input
             v-model="directRepo"
             class="input"
-            placeholder="直接输入 Gitee 仓库 owner/repo，如 WebToExe/min-gw（也支持粘贴仓库链接）"
+            placeholder="直接输入 Gitee 仓库 owner/repo，如 WebToExeLhm/min-gw（也支持粘贴仓库链接）"
             spellcheck="false"
             @keyup.enter="installDirect"
           />
@@ -212,7 +212,7 @@ watch(
         <p class="foot">
           安装优先读取仓库最新发行版里的 <code>prompt.md</code> / <code>manifest.json</code> 附件；
           仓库没有发行版时回退到源码根目录（master / main）。文件按技能包规范写入
-          <code>%APPDATA%/WebToExe/skills/</code>。
+          <code>%APPDATA%/WebToExeLhm/skills/</code>。
         </p>
       </div>
     </div>

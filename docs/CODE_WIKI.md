@@ -1,4 +1,4 @@
-# WebToExe Code Wiki
+# WebToExeLhm Code Wiki
 
 > 版本：4.6.0 · 技术栈：Tauri 2 + Rust + Vue 3 + Pinia + TypeScript
 >
@@ -8,7 +8,7 @@
 
 ## 1. 项目概览
 
-WebToExe 是一个「网页大模型 → 本地可执行程序」的自动流水线工作台。
+WebToExeLhm 是一个「网页大模型 → 本地可执行程序」的自动流水线工作台。
 
 它不提供模型，也不要求用户会编程。用户只需在右侧内嵌的 AI 网页（豆包 / DeepSeek 等）里描述需求，平台就会：
 
@@ -51,7 +51,7 @@ WebToExe 是一个「网页大模型 → 本地可执行程序」的自动流水
 └──────────────────────┬───────────────────────────┬───────────────────────┘
                        │ spawn g++ / windres / pip │ WebView2 子窗口 + 桥接 JS
                        ▼                           ▼
-                %APPDATA%/WebToExe/...         豆包 / DeepSeek 网页
+                %APPDATA%/WebToExeLhm/...         豆包 / DeepSeek 网页
 ```
 
 ### 核心数据流
@@ -212,11 +212,11 @@ d:\WebUI编译器\
 探测 `python` → 检查 PyInstaller（缺失自动 `pip install`，5 分钟超时）→ `python -m PyInstaller --onefile` → `dist/*.exe`。
 
 **apk.rs** `run(app, build_id, root, output_dir, cancel)`
-校验 `src/index.html` → 读 `%APPDATA%/WebToExe/toolchains/android/apk-template.apk` → `spawn_blocking` 中复制 zip 全部条目、仅替换 `assets/www/index.html` → 输出 `dist/app.apk` → 回读校验。**无需 Android SDK**，JDK 只是可选提示。
+校验 `src/index.html` → 读 `%APPDATA%/WebToExeLhm/toolchains/android/apk-template.apk` → `spawn_blocking` 中复制 zip 全部条目、仅替换 `assets/www/index.html` → 输出 `dist/app.apk` → 回读校验。**无需 Android SDK**，JDK 只是可选提示。
 
 ### 5.3 工具链与环境
 
-- `toolchain/manager.rs`：`app_data_root()` = `%APPDATA%/WebToExe`；`toolchains/installed.json` 记录已装工具链，按 manifest 的 `required_files` 校验，暴露 `gpp_path`。
+- `toolchain/manager.rs`：`app_data_root()` = `%APPDATA%/WebToExeLhm`；`toolchains/installed.json` 记录已装工具链，按 manifest 的 `required_files` 校验，暴露 `gpp_path`。
 - `toolchain/manifest.rs`：构建期由 `build.rs` 生成 `toolchain-manifest.json` 并 `include_str!` 嵌入。
 - `qt.rs`：校验 Qt 路径（绝对路径 + 存在性）。
 - `ext_env.rs`：校验 OpenCV / FFmpeg 等扩展（如 `include/opencv2` 存在；发现 `vc16` 目录则提示改用 MinGW 版）。
@@ -283,7 +283,7 @@ input-missing / 15s 抓不到回复
 
 ## 7. 数据与配置
 
-### 7.1 `%APPDATA%/WebToExe/`
+### 7.1 `%APPDATA%/WebToExeLhm/`
 
 | 文件 / 目录 | 内容 |
 |---|---|
@@ -325,7 +325,7 @@ cd app; npm test             # vitest
 cd app\src-tauri; cargo test # Rust 单测
 
 # 打包安装包
-cd app; npx tauri build      # 产物：app\src-tauri\target\release\bundle\nsis\WebToExe_<ver>_x64-setup.exe
+cd app; npx tauri build      # 产物：app\src-tauri\target\release\bundle\nsis\WebToExeLhm_<ver>_x64-setup.exe
 ```
 
 安卓壳模板（首次启用 H5 打包前执行一次）：

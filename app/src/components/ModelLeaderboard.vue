@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 模型战绩面板：读取 %APPDATA%/WebToExe/model_stats.json，展示自动路由使用的评分依据。
+// 模型战绩面板：读取 %APPDATA%/WebToExeLhm/model_stats.json，展示自动路由使用的评分依据。
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, errMsg, type ModelStat, type WebSiteInfo } from "../api/invoke";
 
@@ -142,7 +142,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 
     <p class="note">
       综合得分 = 编译成功率 × 0.7 + 首字延迟得分 × 0.3；无样本时按中性值 50 分参与冷启动排序。
-      数据保存在 <code>%APPDATA%/WebToExe/model_stats.json</code>。
+      数据保存在 <code>%APPDATA%/WebToExeLhm/model_stats.json</code>。
     </p>
 
     <div v-if="empty" class="empty">暂无战绩数据：完成一轮「生成 → 编译 → 探针」后会自动记录。</div>

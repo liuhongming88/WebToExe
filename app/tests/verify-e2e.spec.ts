@@ -29,7 +29,7 @@ vi.stubGlobal("localStorage", {
   },
 });
 
-const OUT = "D:/proj/web/dist/WebToExe_6.0.0_x64-setup.exe";
+const OUT = "D:/proj/web/dist/WebToExeLhm_6.0.0_x64-setup.exe";
 
 function v(id: string, name: string, enabled = true) {
   return { id, name, type: "verify", enabled } as any;

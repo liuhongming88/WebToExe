@@ -1,4 +1,4 @@
-// 技能系统：%APPDATA%/WebToExe/skills/*.md 为可扩展技能库。
+// 技能系统：%APPDATA%/WebToExeLhm/skills/*.md 为可扩展技能库。
 // 选中的技能内容会拼接到系统 Prompt 最前方，约束网页主脑的代码风格。
 // 技能模式：auto（默认，按需求关键词自动识别）/ manual（用户手动指定，绝对尊重）。
 import { defineStore } from "pinia";

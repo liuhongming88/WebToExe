@@ -59,7 +59,7 @@ export const useProjectStore = defineStore("project", {
   }),
   actions: {
     /**
-     * 全自动静默建项目：未选目录时在默认工作区（文档\WebToExe_Projects）建一个
+     * 全自动静默建项目：未选目录时在默认工作区（文档\WebToExeLhm_Projects）建一个
      * 「需求词_时间戳」目录并设为当前项目，不再弹系统对话框。
      * 用户手动「切换项目」优先：root 已存在时直接返回 true。
      * forceNew：给新需求另开一个项目目录（旧目录不会被新游戏污染）。
@@ -73,7 +73,7 @@ export const useProjectStore = defineStore("project", {
       const log = useLogStore();
       const hint = extractProjectHint(req);
       const stamp = projectStamp();
-      const name = hint ? `${hint}_${stamp}` : `WebToExe_项目_${stamp}`;
+      const name = hint ? `${hint}_${stamp}` : `WebToExeLhm_项目_${stamp}`;
       const forNewReq = Boolean(this.root) && forceNew;
       autoCreateInflight = (async () => {
         log.push(

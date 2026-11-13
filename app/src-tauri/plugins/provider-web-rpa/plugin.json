@@ -3,7 +3,7 @@
   "name": "网页 RPA 白嫖通道",
   "version": "1.0.0",
   "type": "provider",
-  "author": "WebToExe",
+  "author": "WebToExeLhm",
   "description": "内置兜底 Provider：通过嵌入式网页 AI 抓取回复（零 API Key，纯白嫖）。速度较慢，仅在 API 不可用/未配置时作为备用引擎，适合小白默认通道。",
   "entry": "index.mjs",
   "runtime": "builtin",

@@ -475,7 +475,7 @@ async function testConnection() {
     const localTarget = /127\.0\.0\.1|localhost/i.test(targetBase);
     if (localTarget && /无法建立连接|请求超时|连接失败/.test(r.message)) {
       testMsg.value =
-        "❌ 无法连接本地网关。请确保您已下载并启动了 WebToExe-Gateway，或者在设置中更换其他 API 通道。";
+        "❌ 无法连接本地网关。请确保您已下载并启动了 WebToExeLhm-Gateway，或者在设置中更换其他 API 通道。";
       notifyLocalGatewayOffline(r.message);
       return;
     }

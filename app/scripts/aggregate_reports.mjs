@@ -140,7 +140,7 @@ function main() {
 
   // 人工待修清单
   const md = [
-    `# WebToExe 联邦自愈 · 待修问题清单`,
+    `# WebToExeLhm 联邦自愈 · 待修问题清单`,
     ``,
     `生成时间: ${index.built_at} · 报告 ${sources} 份 · 独立问题 ${groups.size} 个 · 可自动下发 ${proposed.length} 个`,
     ``,

@@ -1,4 +1,4 @@
-# WebToExe Code Wiki
+# WebToExeLhm Code Wiki
 
 > 面向开发者的代码级说明文档。基于 **v5.1.1** 源码快照（2026-11-10）生成，描述的是"代码实际做了什么"，而不是产品宣传口径。
 >
@@ -21,7 +21,7 @@
 
 ## 一页速览
 
-WebToExe 是一个 **Windows 桌面端"自然语言 → 可执行程序"的自动化编译工作台**：
+WebToExeLhm 是一个 **Windows 桌面端"自然语言 → 可执行程序"的自动化编译工作台**：
 
 1. 用户在输入框说需求（例如"做一个 3D 射击游戏"）。
 2. 平台通过 **右侧内嵌 WebView** 打开网页版 AI（DeepSeek / 豆包 / Kimi / 千问等），用注入脚本自动代填 Prompt、点击发送、抓取回复里的代码块。
@@ -63,7 +63,7 @@ WebUI编译器/
 | 项 | 值 | 位置 |
 | --- | --- | --- |
 | 应用版本 | `5.1.1` | [package.json](../../app/package.json)、[Cargo.toml](../../app/src-tauri/Cargo.toml)、[tauri.conf.json](../../app/src-tauri/tauri.conf.json) |
-| 产品名 / 标识 | `WebToExe` / `com.webtoexe.desktop` | tauri.conf.json |
+| 产品名 / 标识 | `WebToExeLhm` / `com.webtoexe.desktop` | tauri.conf.json |
 | Tauri 命令数 | **120** | [lib.rs](../../app/src-tauri/src/lib.rs#L60-L181) |
 | Pinia store | 25 个 `defineStore` + 13 个纯逻辑模块 | `app/src/stores/` |
 | Vue 组件 | 25 个 | `app/src/components/` |
@@ -79,7 +79,7 @@ WebUI编译器/
 | 主脑 / 网页 AI | 右侧 WebView 中的网页版大模型，负责生成代码 |
 | 副大脑（brain） | 本地 OpenAI 兼容网关，负责报错清洗、审查、路由、API 兜底 |
 | 桥接（bridge） | 注入到网页的 JS，负责填 Prompt、点击、抓代码、回传事件 |
-| 技能（skill） | `%APPDATA%/WebToExe/skills/` 下的 md Prompt 包，决定语言与代码规范 |
+| 技能（skill） | `%APPDATA%/WebToExeLhm/skills/` 下的 md Prompt 包，决定语言与代码规范 |
 | 适配器（adapter） | 每个 AI 站点的 URL 与 DOM 选择器配置（`adapters.json`） |
 | 轮次（round） | 一次"生成 → 落盘 → 编译"；上限 4 轮（`MAX_ROUNDS`） |
 | 自愈（heal） | 编译失败后自动打回网页 AI 重写并重编 |

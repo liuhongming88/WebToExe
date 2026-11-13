@@ -19,6 +19,74 @@ import { useProjectStore } from "../stores/project";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import UsagePanel from "./common/UsagePanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo } from "../api/invoke";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+
+// ---- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）----
+// 用户明确知道软件支持命令行传参（如 xxx.exe --input file）时，可在此填写启动参数模板；
+// GUI 程序选择「GUI 交互」模式，主脑经 open_app + 截图 + 键鼠模拟操作，调用后 checkOutput 核验产物。
+const manualExeOpen = ref(false);
+const manualExeBusy = ref(false);
+const manualExePath = ref("");
+const manualExeName = ref("");
+const manualExeDesc = ref("");
+const manualExeInteraction = ref<"cli" | "gui">("cli");
+const manualExeArgsTemplate = ref("");
+const manualExeOutput = ref("");
+const manualExeMsg = ref<{ ok: boolean; text: string } | null>(null);
+
+/** 选择本地 exe 文件 */
+async function pickExeFile() {
+  const sel = await openDialog({
+    multiple: false,
+    title: "选择要封装的可执行文件",
+    filters: [{ name: "可执行文件", extensions: ["exe"] }],
+  });
+  if (sel && typeof sel === "string") {
+    manualExePath.value = sel;
+    if (!manualExeName.value) {
+      manualExeName.value = sel.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") ?? "";
+    }
+  }
+}
+
+/** 提交手动封装：调 api.exeToPlugin（传交互类型/参数模板/输出文件） */
+async function submitManualExe() {
+  if (!manualExePath.value) {
+    manualExeMsg.value = { ok: false, text: "请先选择要封装的 .exe 文件" };
+    return;
+  }
+  manualExeBusy.value = true;
+  manualExeMsg.value = null;
+  try {
+    const outputs = manualExeOutput.value
+      .split(/[,;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const info = await api.exeToPlugin({
+      exePath: manualExePath.value,
+      name: manualExeName.value || undefined,
+      description: manualExeDesc.value || undefined,
+      interactionType: manualExeInteraction.value,
+      exeArgsTemplate: manualExeArgsTemplate.value || undefined,
+      outputFiles: outputs.length ? outputs : undefined,
+    });
+    manualExeMsg.value = {
+      ok: true,
+      text:
+        info.interactionType === "gui"
+          ? `✓ 「${info.name}」已封装为 GUI 交互插件（主脑可用 open_app + 截图 + 键鼠操作它）`
+          : `✓ 「${info.name}」已封装为命令行工具`,
+    };
+    manualExePath.value = "";
+    manualExeArgsTemplate.value = "";
+    manualExeOutput.value = "";
+    void pluginStore.fetchPlugins();
+  } catch (e) {
+    manualExeMsg.value = { ok: false, text: `封装失败：${errMsg(e)}` };
+  } finally {
+    manualExeBusy.value = false;
+  }
+}
 
 // V6.5-3 长文本归纳入口：收集项目源码 → Map-Reduce → 架构说明书
 const docBusy = ref(false);
@@ -354,30 +422,25 @@ async function submitTool() {
 }
 
 /**
- * 网址 → 网页插件：命中内置站点先切换过去，抓取该网页精简 DOM（RPA 探测），
- * 后端生成符合契约的插件（plugin.json + index.mjs + dom.html → zip → 安装）。
+ * 网址 → 网页插件（V6.3 后台化）：不再切换/占用主界面可见网页区（web-chat），
+ * 而是用后端拉起的**不可见**子 Webview（wte-rpa-probe）加载目标 URL + 抓精简 DOM，
+ * 抓完即关闭；只在本面板输出进度。内置站点直接取其 url，裸网址补 https://。
  */
 async function runWebToPlugin(raw: string, site: WebSiteInfo | null) {
   toolBusy.value = true;
   toolMsg.value = null;
   try {
-    if (site) {
-      const err = await webchat.switchSite(site.id);
-      if (err) {
-        toolMsg.value = { ok: false, text: `打开站点「${site.name}」失败：${err}` };
-        return;
-      }
-      // 等页面加载 + 桥接注入（extractDom 走 RPA 事件，需要桥接就绪）
-      await sleep(2000);
-    }
-    if (!webchat.mounted) {
-      toolMsg.value = {
-        ok: false,
-        text: "请先在右侧打开该网页（或输入内置站点名如 WorkBuddy），再执行接入",
-      };
-      return;
-    }
-    const dom = await webchat.extractDom(10000);
+    const url = site ? site.url : normalizeUrl(raw);
+    // 1) 后台不可见 Webview 加载目标网页（与用户当前浏览的中间网页区完全隔离）
+    toolMsg.value = { ok: true, text: `⏳ 后台加载「${site?.name || url}」…` };
+    await api.spawnRpaProbe(url);
+    // 等页面加载 + 桥接注入（extractDom 走 RPA 事件，需要桥接就绪）
+    await sleep(3000);
+    // 2) 后台抓取精简 DOM（web-ai-dom 事件回传，不依赖 web-chat 挂载）
+    toolMsg.value = { ok: true, text: "⏳ 正在后台提取网页结构（RPA）…" };
+    const dom = await webchat.rpaProbeExtractDom(12000);
+    // 3) 无论成败都关闭后台探测实例，避免残留
+    await api.closeRpaProbe();
     if (!dom || !dom.trim()) {
       toolMsg.value = { ok: false, text: "未抓到有效 DOM，请让网页加载完成再重试" };
       return;
@@ -387,10 +450,19 @@ async function runWebToPlugin(raw: string, site: WebSiteInfo | null) {
     toolKeyword.value = "";
     void pluginStore.fetchPlugins();
   } catch (e) {
+    // 出错也要确保后台探测实例关闭（不残留占用）
+    await api.closeRpaProbe().catch(() => null);
     toolMsg.value = { ok: false, text: `接入失败：${errMsg(e)}` };
   } finally {
     toolBusy.value = false;
   }
+}
+
+/** 把用户输入的裸网址规范化为完整 URL（内置站点已带协议，裸域名补 https://） */
+function normalizeUrl(raw: string): string {
+  const t = (raw || "").trim();
+  if (/^https?:\/\//i.test(t)) return t;
+  return `https://${t}`;
 }
 
 // ================= 区块 C · 插件卡片 =================
@@ -439,7 +511,21 @@ async function runExePlugin(p: PluginInfo) {
       streamEvent: undefined,
     });
     if (r.ok) {
-      const res = (r.result ?? {}) as { stdout?: string; stderr?: string; code?: number };
+      const res = (r.result ?? {}) as {
+        stdout?: string;
+        stderr?: string;
+        code?: number;
+        launched?: boolean;
+        pid?: number;
+      };
+      // V6.5 GUI 插件：runExe 返回 { launched: true, pid }（进程常驻，无 stdout）→ 直接报启动成功
+      if (res.launched) {
+        listMsg.value = {
+          ok: true,
+          text: `🖥️ 「${p.name}」已启动（GUI，pid=${res.pid ?? "?"}）——请切换到它的窗口用键鼠操作，完成后再点「核验输出」`,
+        };
+        return;
+      }
       const code = res.code ?? -1;
       if (code === 0) {
         const out = (res.stdout ?? "").slice(0, 120) || "(无输出)";
@@ -455,6 +541,42 @@ async function runExePlugin(p: PluginInfo) {
     }
   } catch (e) {
     listMsg.value = { ok: false, text: `调用失败：${errMsg(e)}` };
+  } finally {
+    runningPluginId.value = "";
+  }
+}
+
+/** GUI 插件：核验预期输出文件（产物联动）——调 checkOutput 检查 outputFiles 是否生成 */
+async function checkGuiOutput(p: PluginInfo) {
+  runningPluginId.value = p.id;
+  listMsg.value = null;
+  try {
+    const r = await api.callPluginMethod({
+      pluginId: p.id,
+      method: "checkOutput",
+      params: { paths: p.outputFiles ?? [] },
+      id: Date.now(),
+      streamEvent: undefined,
+    });
+    if (r.ok) {
+      const res = (r.result ?? {}) as {
+        results?: Array<{ path: string; exists: boolean }>;
+        allExist?: boolean;
+      };
+      if (res.allExist) {
+        listMsg.value = { ok: true, text: `✓ 「${p.name}」全部预期输出文件已生成（${res.results?.length ?? 0} 个）` };
+      } else {
+        const missing = (res.results ?? []).filter((x) => !x.exists).map((x) => x.path);
+        listMsg.value = {
+          ok: false,
+          text: `⚠️ 有 ${missing.length} 个预期输出文件未生成：${missing.join("、")}`,
+        };
+      }
+    } else {
+      listMsg.value = { ok: false, text: `❌ 核验失败：${r.error?.message ?? "未知错误"}` };
+    }
+  } catch (e) {
+    listMsg.value = { ok: false, text: `核验失败：${errMsg(e)}` };
   } finally {
     runningPluginId.value = "";
   }
@@ -633,6 +755,73 @@ function closeModal() {
         <div v-if="toolMsg && lastFlowKind === 'web'" :class="['ext-msg', toolMsg.ok ? 'ok' : 'err']">
           {{ toolMsg.text }}
         </div>
+
+        <!-- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）：选文件 + 交互类型 + 参数模板 + 产物清单 -->
+        <div class="ext-gui-wrap">
+          <button class="ext-gui-toggle" @click="manualExeOpen = !manualExeOpen">
+            <span>{{ manualExeOpen ? "▾" : "▸" }}</span>
+            高级：手动封装本地 EXE（GUI / 命令行）
+          </button>
+          <div v-if="manualExeOpen" class="ext-gui-panel">
+            <div class="ext-gui-row">
+              <input
+                v-model="manualExePath"
+                class="ext-tool-input"
+                placeholder="选择 .exe 路径…"
+                :disabled="manualExeBusy"
+              />
+              <button class="ext-tool-btn" :disabled="manualExeBusy" @click="pickExeFile">
+                <span v-if="manualExeBusy" class="ext-spinner" />
+                <span v-else>📂</span>
+                <span>选择</span>
+              </button>
+            </div>
+            <div class="ext-gui-row">
+              <input v-model="manualExeName" class="ext-tool-input" placeholder="显示名（默认=文件名）" :disabled="manualExeBusy" />
+              <input v-model="manualExeDesc" class="ext-tool-input" placeholder="用途描述（可选）" :disabled="manualExeBusy" />
+            </div>
+            <div class="ext-gui-row">
+              <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'cli' }">
+                <input v-model="manualExeInteraction" type="radio" value="cli" :disabled="manualExeBusy" />
+                命令行（CLI，可拿 stdout）
+              </label>
+              <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'gui' }">
+                <input v-model="manualExeInteraction" type="radio" value="gui" :disabled="manualExeBusy" />
+                GUI 交互（无 stdout，open_app + 截图 + 键鼠）
+              </label>
+            </div>
+            <template v-if="manualExeInteraction === 'gui'">
+              <div class="ext-gui-row">
+                <input
+                  v-model="manualExeArgsTemplate"
+                  class="ext-tool-input"
+                  placeholder="启动参数模板，如 --input {input} --output {output}"
+                  :disabled="manualExeBusy"
+                  title="主脑调用时用 vars 替换 {占位符}"
+                />
+              </div>
+              <div class="ext-gui-row">
+                <input
+                  v-model="manualExeOutput"
+                  class="ext-tool-input"
+                  placeholder="预期输出文件（逗号分隔），如 out/result.json, out/log.txt"
+                  :disabled="manualExeBusy"
+                  title="调用完 GUI 后 checkOutput / list_dir 核验这些文件"
+                />
+              </div>
+            </template>
+            <div class="ext-gui-actions">
+              <button class="ext-tool-btn" :disabled="manualExeBusy" @click="submitManualExe">
+                <span v-if="manualExeBusy" class="ext-spinner" />
+                <span v-else>📦</span>
+                <span>{{ manualExeBusy ? "封装中…" : "封装为插件" }}</span>
+              </button>
+            </div>
+            <div v-if="manualExeMsg" :class="['ext-msg', manualExeMsg.ok ? 'ok' : 'err']">
+              {{ manualExeMsg.text }}
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- ============ 区块 C · 我的插件 ============ -->
@@ -645,6 +834,13 @@ function closeModal() {
               <div class="ext-card-name-row">
                 <span class="ext-card-name" :title="p.name">{{ p.name }}</span>
                 <span class="ext-card-type" :title="p.type">{{ p.type }}</span>
+                <span
+                  v-if="p.interactionType === 'gui'"
+                  class="ext-gui-badge"
+                  title="GUI 交互插件：无 stdout，主脑用 open_app + 截图 + 键鼠操作"
+                >
+                  GUI
+                </span>
                 <span
                   v-if="riskOf(p).level !== 'ok'"
                   class="ext-risk"
@@ -664,6 +860,15 @@ function closeModal() {
               @click="runExePlugin(p)"
             >
               {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
+            </button>
+            <button
+              v-if="p.interactionType === 'gui' && p.methods.includes('checkOutput')"
+              class="ext-run-btn"
+              :disabled="runningPluginId === p.id"
+              :title="'核验 ' + p.name + ' 的预期输出文件'"
+              @click="checkGuiOutput(p)"
+            >
+              {{ runningPluginId === p.id ? "核验中…" : "◎ 核验输出" }}
             </button>
             <button
               class="ext-uninstall-btn"
@@ -1160,5 +1365,75 @@ function closeModal() {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ===== V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）===== */
+.ext-gui-wrap {
+  margin-top: 10px;
+  border-top: 1px dashed rgba(107, 114, 128, 0.25);
+  padding-top: 8px;
+}
+.ext-gui-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: #9ca3af;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+}
+.ext-gui-toggle:hover {
+  color: #e5e7eb;
+}
+.ext-gui-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(107, 114, 128, 0.08);
+}
+.ext-gui-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ext-gui-radio {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: #9ca3af;
+  border-radius: 8px;
+  border: 1px solid rgba(107, 114, 128, 0.3);
+  cursor: pointer;
+}
+.ext-gui-radio.on {
+  color: #e5e7eb;
+  border-color: rgba(79, 140, 255, 0.6);
+  background: rgba(79, 140, 255, 0.12);
+}
+.ext-gui-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+/* GUI 交互徽标（插件卡片名字旁） */
+.ext-gui-badge {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #7cc7ff;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(79, 140, 255, 0.14);
+  border: 1px solid rgba(79, 140, 255, 0.45);
 }
 </style>

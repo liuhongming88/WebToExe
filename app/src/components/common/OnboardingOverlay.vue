@@ -66,7 +66,7 @@ async function next() {
   <div v-if="visible" class="onboard">
     <div class="card">
       <div class="emoji">👋</div>
-      <h2>欢迎使用 WebToExe！</h2>
+      <h2>欢迎使用 WebToExeLhm！</h2>
       <p class="tip">
         <template v-if="stepIndex === 0">
           请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />

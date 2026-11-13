@@ -1,6 +1,6 @@
 //! 网关引擎原生化（V6.2.0 模块 1：统一大模型免 Key 网关，内置平台核心）
 //!
-//! 取代 Node 外挂网关（WebToExe-Gateway-Setup.exe 93MB）：
+//! 取代 Node 外挂网关（WebToExeLhm-Gateway-Setup.exe 93MB）：
 //! - 不 spawn 子进程，不依赖 gateway.json 文件通信；
 //! - 在 Tauri 主程序启动时，用 tokio 异步运行时在后台线程拉起内嵌 axum HTTP Server；
 //! - 端口 8787 起动态绑定（占用自增），与旧 auto_discover 的 [8787..8791] 一致。
@@ -87,11 +87,11 @@ pub async fn start_server_with_limits(
                 .local_addr()
                 .map_err(|e| format!("读取监听地址失败：{e}"))?;
             println!(
-                "[gateway-rust] 免费模型网关已就绪：http://{addr}/v1（动态 Token 鉴权 + 每日配额熔断）"
+                "[WebToExeLhm] 免费模型网关已就绪：http://{addr}/v1（动态 Token 鉴权 + 每日配额熔断）"
             );
             tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, router).await {
-                    eprintln!("[gateway-rust] 服务异常退出：{e}");
+                    eprintln!("[WebToExeLhm] 服务异常退出：{e}");
                 }
             });
             Ok(port)

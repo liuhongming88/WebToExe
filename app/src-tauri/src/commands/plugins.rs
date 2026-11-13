@@ -1,4 +1,4 @@
-//! 插件管理系统：扫描 / 安装 / 启停 `%APPDATA%/WebToExe/plugins/` 下的插件。
+//! 插件管理系统：扫描 / 安装 / 启停 `%APPDATA%/WebToExeLhm/plugins/` 下的插件。
 //!
 //! 三个 IPC 命令：
 //!   - `get_plugins`      扫描 plugins/ 子目录，读取各 plugin.json，返回 `Vec<PluginInfo>`
@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tauri::AppHandle;
 
-/// 插件根目录：`%APPDATA%/WebToExe/plugins`。
+/// 插件根目录：`%APPDATA%/WebToExeLhm/plugins`。
 pub fn plugins_dir() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("plugins")
 }
@@ -298,6 +298,22 @@ pub struct PluginInfo {
     /// 插件作者（manifest.author）
     #[serde(default)]
     pub author: String,
+    /// 交互类型（V6.5 GUI 插件）："cli"（默认，命令行/stdout 交互）| "gui"（图形界面，
+    /// 无 stdout，主脑需用 open_app + 截图 + 键鼠模拟操作）。缺省视为 "cli"。
+    #[serde(default = "default_interaction_type")]
+    pub interaction_type: String,
+    /// GUI 插件：启动参数模板（如 `--input {input} --output {output}`），主脑调用时
+    /// 用 params.vars 替换 `{占位符}`（V6.5 参数注入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_args_template: Option<String>,
+    /// GUI 插件：产物联动检查清单（预期输出文件路径，相对插件目录或绝对路径）。
+    /// 调用完 GUI 后主脑用 checkOutput / check_env / list_dir 核验（V6.5 产物联动）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_files: Vec<String>,
+}
+
+fn default_interaction_type() -> String {
+    "cli".to_string()
 }
 
 fn default_status() -> String {
@@ -674,7 +690,7 @@ pub async fn web_to_plugin(dom: String, name: Option<String>) -> Result<PluginIn
         "name": display,
         "version": "1.0.0",
         "type": "web-tool",
-        "author": "WebToExe",
+        "author": "WebToExeLhm",
         "description": "一键从网页提取的 DOM 工具插件：getDom() 返回抓取时的网页精简结构（RPA 探测产物）。",
         "entry": "index.mjs",
         "runtime": "node",
@@ -738,17 +754,59 @@ rl.on("line", (line) => {
 // ---------------------------------------------------------------------------
 
 /// 生成 exe 插件的 get_system_prompt 文本：告诉主脑「这是什么工具 + 怎么调用」。
-fn exe_tool_system_prompt(id: &str, name: &str, desc: &str) -> String {
-    format!(
-        "你有一个本地 EXE 工具「{name}」（本地 EXE 转插件，id={id}）。\n\
-         用途：{desc}\n\
-         调用方式：当任务需要该工具时，通过 call_plugin_method 调用本插件的 runExe 方法，\n\
-         参数 {{ pluginId: \"{id}\", method: \"runExe\", params: {{ args: [\"参数1\",\"参数2\"] }} }}，\n\
-         返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。\n\
-         安全铁律（必须遵守）：使用 runExe 时，绝对禁止执行包含 rm / del / format / shutdown /\
-          rd / rmdir / diskpart / taskkill / cipher 等破坏性危险命令；如果确需执行，必须先请求用户二次确认。\
-         底层已硬拦截：命中危险命令直接拒绝，不会真正执行。"
-    )
+///
+/// V6.5 GUI 插件：`interaction == "gui"` 时生成「无 stdout，用 open_app + 截图 + 键鼠模拟
+/// 操作」的专属指引，让主脑知道不能直接拿返回值；`"cli"` 走原 runExe 通道。
+fn exe_tool_system_prompt(
+    id: &str,
+    name: &str,
+    desc: &str,
+    interaction: &str,
+    exe_args_template: Option<&str>,
+    output_files: &[String],
+) -> String {
+    if interaction == "gui" {
+        let template_hint = exe_args_template
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| {
+                format!(
+                    "\n         启动参数模板：`{t}`（可用 vars 替换 `{{占位符}}`，如 {{ input }}、{{ output }}）"
+                )
+            })
+            .unwrap_or_default();
+        let output_hint = if output_files.is_empty() {
+            "\n         预期输出：插件未声明 outputFiles，调用后请用 list_dir 检查插件目录或用户指定路径。".to_string()
+        } else {
+            format!(
+                "\n         预期输出（产物联动）：调用后必须检查以下文件是否生成：{}（用 checkOutput / list_dir 核验）。",
+                output_files.join("、")
+            )
+        };
+        format!(
+            "你有一个本地 GUI 工具「{name}」（GUI 交互插件，id={id}）。\n\
+             用途：{desc}\n\
+             ⚠️【GUI 交互铁律】这是一个图形界面程序——你【无法直接获取它的返回值/stdout】。\n\
+             调用方式（三步）：\n\
+             1. 用 open_app 启动它（传启动参数模板，或 params={{ vars: {{ input: \"...\", output: \"...\" }} }} 注入参数）；{template_hint}\n\
+             2. 启动后用截图工具（wte_shot / 平台截图）查看界面当前状态，判断是否已就绪；\n\
+             3. 用键鼠模拟（simulate_click / simulate_type / simulate_key）操作界面完成交互；\n\
+             4. 若是文件交互（--input/--output），操作完成后调用 checkOutput 或 list_dir / check_env 核验输出文件是否生成。{output_hint}\n\
+             安全铁律（必须遵守）：该工具可能弹出窗口或修改文件，操作前先确认窗口标题；\
+             绝对禁止向 GUI 注入包含 rm / del / format / shutdown / taskkill 等破坏性命令的输入。\
+             底层已硬拦截：危险命令命中直接拒绝。"
+        )
+    } else {
+        format!(
+            "你有一个本地 EXE 工具「{name}」（本地 EXE 转插件，id={id}）。\n\
+             用途：{desc}\n\
+             调用方式：当任务需要该工具时，通过 call_plugin_method 调用本插件的 runExe 方法，\n\
+             参数 {{ pluginId: \"{id}\", method: \"runExe\", params: {{ args: [\"参数1\",\"参数2\"] }} }}，\n\
+             返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。\n\
+             安全铁律（必须遵守）：使用 runExe 时，绝对禁止执行包含 rm / del / format / shutdown /\
+             rd / rmdir / diskpart / taskkill / cipher 等破坏性危险命令；如果确需执行，必须先请求用户二次确认。\
+             底层已硬拦截：命中危险命令直接拒绝，不会真正执行。"
+        )
+    }
 }
 
 /// V6.3 toolchain 型 `--help` 探测：跑一次 `exe --help`，3s 超时强杀子进程。
@@ -807,10 +865,23 @@ fn probe_help_output(exe_path: &Path) -> Option<String> {
 ///
 /// `help` 为 `--help` 实测输出（仅 toolchain 型，3s 超时强杀抓取）；有值时附加进
 /// get_system_prompt，让主脑下一秒就知道这个命令行工具的参数/子命令。
+/// V6.5 GUI 插件：`interaction == "gui"` 时 runExe 改为「启动探测」（进程常驻不等待退出，
+/// 2s 内存活即返回 { launched, pid }），并新增 checkOutput 产物联动方法与参数模板替换。
 /// 用 raw string + `__哨兵__` 替换（而非 format! 双写大括号），保证 JS 代码可读、零转义错位。
-fn exe_tool_index_mjs(id: &str, name: &str, desc: &str, kind: &str, help: Option<&str>) -> String {
+fn exe_tool_index_mjs(
+    id: &str,
+    name: &str,
+    desc: &str,
+    kind: &str,
+    interaction: &str,
+    exe_args_template: Option<&str>,
+    output_files: &[String],
+    help: Option<&str>,
+) -> String {
     let methods = if kind == "toolchain" {
         r#"["get_system_prompt", "getCompileArgs", "runExe"]"#
+    } else if interaction == "gui" {
+        r#"["get_system_prompt", "runExe", "checkOutput"]"#
     } else {
         r#"["get_system_prompt", "runExe"]"#
     };
@@ -833,6 +904,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(here, "plugin.json"), "utf8"));
 const exePath = path.join(here, manifest.exePath || "bin");
 const defaultArgs = String(manifest.exeArgs || "").split(/\s+/).filter(Boolean);
+// V6.5 GUI 插件：启动参数模板（含 {占位符}，主脑经 params.vars 替换）+ 产物联动清单。
+const EXE_ARGS_TEMPLATE = "__EXE_ARGS_TEMPLATE__";
+const OUTPUT_FILES = __OUTPUT_FILES__;
+const IS_GUI = __IS_GUI__;
 
 // 危险命令清单（exe 名或参数 token 命中即拦截；全等匹配避免误伤 deliver.txt 之类）。
 // V6.3 安全加固：补全 Windows LOLBins 与系统破坏/下载执行/改配置类命令，
@@ -863,8 +938,41 @@ const SYSTEM_PROMPT = "__SYSTEM_PROMPT__";
 // runExe 沙箱超时强杀（安全红线②）：任何被封装为插件的本地 exe 都必须有执行上限，
 // 超时直接 kill 整棵进程树——恶意/挂死程序绝不无限占用系统资源，也绝不让主脑空等。
 const RUNEXE_TIMEOUT_MS = 5000;
+// GUI 启动探测窗口：GUI 进程常驻不退出，2s 内存活即视为启动成功（不等待退出/不抓 stdout）。
+const GUI_LAUNCH_DETECT_MS = 2000;
 
-function runExe(args) {
+// V6.5 参数注入：把启动参数模板里的 {占位符} 用 params.vars 替换。
+// 优先级：显式 args 数组 > 模板替换（EXE_ARGS_TEMPLATE 非空且含 {占位符}）> 默认 exeArgs。
+function resolveArgs(params) {
+  if (Array.isArray(params.args) && params.args.length) return params.args;
+  if (EXE_ARGS_TEMPLATE) {
+    const vars = params.vars || {};
+    let t = EXE_ARGS_TEMPLATE;
+    for (const [k, v] of Object.entries(vars)) {
+      t = t.split("{" + k + "}").join(String(v));
+    }
+    const parts = t.split(/\s+/).filter(Boolean);
+    if (parts.length) return parts;
+  }
+  return defaultArgs;
+}
+
+// V6.5 产物联动：检查预期输出文件是否生成（相对插件目录 or 绝对路径）。
+function checkOutput(paths) {
+  const list = Array.isArray(paths) && paths.length ? paths : OUTPUT_FILES;
+  const results = list.map((p) => {
+    const abs = path.isAbsolute(p) ? p : path.join(here, p);
+    return { path: p, exists: fs.existsSync(abs) };
+  });
+  return {
+    results,
+    allExist: results.length > 0 && results.every((r) => r.exists),
+    total: results.length,
+  };
+}
+
+function runExe(params) {
+  const args = resolveArgs(params || {});
   return new Promise((resolve) => {
     const danger = dangerousHit(args);
     if (danger) {
@@ -875,7 +983,41 @@ function runExe(args) {
     let stdout = "";
     let stderr = "";
     let settled = false;
-    // 超时强杀：3~5s 内没退出就 kill 整棵进程树（exe 可能再拉起子进程，单杀 pid 不够）
+
+    // ---- V6.5 GUI 分支：进程常驻，2s 内存活即返回 { launched, pid }，不等待退出 ----
+    if (IS_GUI) {
+      const launchTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve({
+          launched: true,
+          pid: child.pid,
+          args,
+          note: "gui launched (detached, no stdout)",
+        });
+      }, GUI_LAUNCH_DETECT_MS);
+      child.on("exit", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(launchTimer);
+        // 2s 内退出：code 0 视为「瞬退成功」（GUI 可能自检后退出），非 0 视为启动失败
+        resolve({
+          launched: false,
+          code,
+          args,
+          note: code === 0 ? "gui exited immediately (code 0)" : "gui failed to launch",
+        });
+      });
+      child.on("error", (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(launchTimer);
+        resolve({ launched: false, code: -1, args, error: String(e) });
+      });
+      return;
+    }
+
+    // ---- CLI 分支（原逻辑）：超时强杀整棵进程树 ----
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -917,9 +1059,10 @@ rl.on("line", async (line) => {
   } else if (method === "get_system_prompt") {
     send({ jsonrpc: "2.0", id, result: { systemPrompt: SYSTEM_PROMPT } });
   } else if (method === "runExe") {
-    const args = Array.isArray(params.args) ? params.args : defaultArgs;
-    const r = await runExe(args);
+    const r = await runExe(params || {});
     send({ jsonrpc: "2.0", id, result: r });
+  } else if (method === "checkOutput") {
+    send({ jsonrpc: "2.0", id, result: checkOutput(params.paths) });
   } else if (method === "getCompileArgs") {
     send({ jsonrpc: "2.0", id, result: { extraArgs: defaultArgs } });
   } else {
@@ -931,7 +1074,7 @@ rl.on("line", async (line) => {
     // 【V6.3 修复】此前漏转义换行：exe_tool_system_prompt 用 Rust `\n\` 续行生成
     // 多行 prompt，含真实 \n；替换进 `const SYSTEM_PROMPT = "..."` 后字符串跨行，
     // 触发 `SyntaxError: Invalid or unexpected token`，Node 启动即崩 → 「未回握手」。
-    let mut prompt = exe_tool_system_prompt(id, name, desc);
+    let mut prompt = exe_tool_system_prompt(id, name, desc, interaction, exe_args_template, output_files);
     if let Some(h) = help {
         prompt.push_str(&format!(
             "\n\n--- `--help` 实测输出（封装时自动抓取，供主脑了解本工具参数/子命令）---\n{h}"
@@ -942,9 +1085,18 @@ rl.on("line", async (line) => {
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r");
+    // GUI 常量注入：模板字面量（JSON 数组 / 布尔 / 字符串），无转义风险。
+    let output_files_json = serde_json::to_string(output_files)
+        .unwrap_or_else(|_| "[]".to_string());
+    let template_literal = exe_args_template
+        .map(|t| format!("{t}"))
+        .unwrap_or_default();
     tpl.replace("__ID__", id)
         .replace("__KIND__", kind)
         .replace("__METHODS__", methods)
+        .replace("__EXE_ARGS_TEMPLATE__", &template_literal)
+        .replace("__OUTPUT_FILES__", &output_files_json)
+        .replace("__IS_GUI__", if interaction == "gui" { "true" } else { "false" })
         .replace("__SYSTEM_PROMPT__", &prompt)
 }
 
@@ -964,6 +1116,9 @@ fn exe_to_plugin_in(
     description: Option<String>,
     exe_args: Option<String>,
     tool_type: Option<String>,
+    interaction_type: Option<String>,
+    exe_args_template: Option<String>,
+    output_files: Option<Vec<String>>,
 ) -> Result<PluginInfo, AppError> {
     let src = Path::new(exe_path);
     // 1) 校验源 exe 存在且为 .exe
@@ -997,16 +1152,26 @@ fn exe_to_plugin_in(
         ));
     }
 
-    // 安全红线④（V6.3 插件管家）：GUI 子系统程序（Trae 等桌面客户端）无法作为命令行工具。
-    // 搜索封装时即拦截并标记「No CLI」，避免用户装完点运行才报错。
-    if crate::exe_analysis::is_gui_subsystem(&src.to_string_lossy()) {
-        return Err(AppError::new(
-            "EXE_NO_CLI",
-            format!(
-                "「{file_name}」是图形界面程序，无法作为命令行工具调用（No CLI）——请改用自带 CLI 的版本或命令行封装"
-            ),
-        ));
-    }
+    // 交互类型解析（V6.5 GUI 插件）：显式 "gui" 放行；GUI 子系统程序自动升级为 gui 模式
+    // （不再一刀切 EXE_NO_CLI 拒绝——GUI 程序经 open_app + 截图 + 键鼠模拟可被主脑操作）；
+    // 显式 "cli" 且是 GUI 子系统 → 仍拒绝（用户明确要 CLI，程序给不了 stdout）。
+    let is_gui_subsystem = crate::exe_analysis::is_gui_subsystem(&src.to_string_lossy());
+    let interaction = match interaction_type.as_deref() {
+        Some("gui") => "gui",
+        Some("cli") => {
+            if is_gui_subsystem {
+                return Err(AppError::new(
+                    "EXE_NO_CLI",
+                    format!(
+                        "「{file_name}」是图形界面程序，无法作为命令行工具调用（No CLI）——请改用 GUI 交互模式封装或自带 CLI 的版本"
+                    ),
+                ));
+            }
+            "cli"
+        }
+        _ if is_gui_subsystem => "gui", // 未指定但检测到 GUI → 自动升级 gui
+        _ => "cli",
+    };
 
     // 2) id 白名单合法 + 显示名/描述/默认参数
     let ts = now_millis();
@@ -1050,18 +1215,27 @@ fn exe_to_plugin_in(
         return Err(AppError::new("EXE_TOOL_COPY", format!("复制 exe 失败：{e}")));
     }
 
-    // 4) plugin.json（含自定义 exeName/exePath/exeArgs/toolType，供 index.mjs 读取）
+    // 4) plugin.json（含自定义 exeName/exePath/exeArgs/toolType/interactionType，供 index.mjs 读取）
     let methods: Vec<&str> = if kind == "toolchain" {
         vec!["get_system_prompt", "getCompileArgs", "runExe"]
+    } else if interaction == "gui" {
+        vec!["get_system_prompt", "runExe", "checkOutput"]
     } else {
         vec!["get_system_prompt", "runExe"]
     };
-    let manifest = serde_json::json!({
+    // GUI 插件：默认参数模板与产物清单（过滤空值，避免塞 null/[] 进 manifest）
+    let template = exe_args_template.filter(|t| !t.trim().is_empty());
+    let outputs: Vec<String> = output_files
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let mut manifest = serde_json::json!({
         "id": id,
         "name": display,
         "version": "1.0.0",
         "type": kind,
-        "author": "WebToExe",
+        "author": "WebToExeLhm",
         "description": desc,
         "entry": "index.mjs",
         "runtime": "node",
@@ -1072,8 +1246,16 @@ fn exe_to_plugin_in(
         "exeName": file_name,
         "exePath": format!("bin/{file_name}"),
         "exeArgs": default_args,
-        "toolType": kind
+        "toolType": kind,
+        // V6.5 GUI 插件：交互类型（cli/gui）+ 参数注入模板 + 产物联动清单
+        "interactionType": interaction
     });
+    if let Some(t) = &template {
+        manifest["exeArgsTemplate"] = serde_json::json!(t);
+    }
+    if !outputs.is_empty() {
+        manifest["outputFiles"] = serde_json::json!(outputs);
+    }
     let manifest_str = serde_json::to_string_pretty(&manifest)
         .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
     if let Err(e) = std::fs::write(staging.join("plugin.json"), manifest_str) {
@@ -1081,8 +1263,17 @@ fn exe_to_plugin_in(
         return Err(AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")));
     }
 
-    // 5) index.mjs（JSON-RPC over stdio）
-    let index_mjs = exe_tool_index_mjs(&id, &display, &desc, kind, help_out.as_deref());
+    // 5) index.mjs（JSON-RPC over stdio；GUI 模式注入模板 + 产物清单 + 启动探测）
+    let index_mjs = exe_tool_index_mjs(
+        &id,
+        &display,
+        &desc,
+        kind,
+        interaction,
+        template.as_deref(),
+        &outputs,
+        help_out.as_deref(),
+    );
     if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")));
@@ -1115,6 +1306,10 @@ fn exe_to_plugin_in(
 }
 
 /// 本地 EXE → 插件（IPC 入口，见 `exe_to_plugin_in` 契约说明）。
+///
+/// V6.5 GUI 插件：`interaction_type` = "gui" 时允许封装 GUI 子系统程序（Trae 等），
+/// 生成 GUI 交互模板（open_app + 截图 + 键鼠模拟指引）；`exe_args_template` 为启动参数
+/// 模板（如 `--input {input}`），`output_files` 为产物联动检查清单。
 #[tauri::command]
 pub async fn exe_to_plugin(
     exe_path: String,
@@ -1122,6 +1317,9 @@ pub async fn exe_to_plugin(
     description: Option<String>,
     exe_args: Option<String>,
     tool_type: Option<String>,
+    interaction_type: Option<String>,
+    exe_args_template: Option<String>,
+    output_files: Option<Vec<String>>,
 ) -> Result<PluginInfo, AppError> {
     exe_to_plugin_in(
         &plugins_dir(),
@@ -1130,6 +1328,9 @@ pub async fn exe_to_plugin(
         description,
         exe_args,
         tool_type,
+        interaction_type,
+        exe_args_template,
+        output_files,
     )
 }
 
@@ -1364,7 +1565,7 @@ pub(crate) fn auto_install_exe_in(
             format!("未在常用目录找到「{keyword}」，请确认已安装"),
         )),
         1 => {
-            let info = exe_to_plugin_in(base, &hits[0].path, None, None, None, Some("skill".to_string()))?;
+            let info = exe_to_plugin_in(base, &hits[0].path, None, None, None, Some("skill".to_string()), None, None, None)?;
             Ok(AutoInstallOutcome::Installed { info })
         }
         _ => Ok(AutoInstallOutcome::NeedsChoice {
@@ -1386,7 +1587,7 @@ pub(crate) fn confirm_auto_install_in(base: &Path, exe_path: &str) -> Result<Plu
             format!("「{exe_path}」在黑名单内，禁止封装为插件"),
         ));
     }
-    exe_to_plugin_in(base, exe_path, None, None, None, Some("skill".to_string()))
+    exe_to_plugin_in(base, exe_path, None, None, None, Some("skill".to_string()), None, None, None)
 }
 
 /// 插件管家「自动吞噬」：搜索 → 唯一则直接封装，多个则返回候选取舍。
@@ -1520,7 +1721,7 @@ pub struct GatewayInfo {
 }
 
 /// 本地免 Key 网关默认基址（V6.2.0 网关原生化后：网关与主程序同生共死，
-/// 不再读 `%LOCALAPPDATA%/WebToExe-Gateway/gateway.json`，直接写死默认基址）。
+/// 不再读 `%LOCALAPPDATA%/WebToExeLhm-Gateway/gateway.json`，直接写死默认基址）。
 /// 注：V6.3 安全加固已废除硬编码 `sk-free` —— token 改为网关启动自签发的
 /// 动态 token（`crate::gateway::gateway_token()`），本机裸脚本无法再用公开凭据直连。
 pub(crate) const GATEWAY_DEFAULT_BASE: &str = "http://127.0.0.1:8787/v1";
@@ -2076,7 +2277,7 @@ mod tests {
             "name": "网页工具插件",
             "version": "1.0.0",
             "type": "web-tool",
-            "author": "WebToExe",
+            "author": "WebToExeLhm",
             "description": "一键从网页提取的 DOM 工具插件",
             "entry": "index.mjs",
             "runtime": "node",
@@ -2138,6 +2339,9 @@ mod tests {
             Some("处理视频".to_string()),
             Some("-i in.mp4".to_string()),
             Some("skill".to_string()),
+            None,
+            None,
+            None,
         )
         .expect("导入应成功");
         assert!(info.id.starts_with("local-tool-"), "id 应 local-tool- 前缀：{}", info.id);
@@ -2210,6 +2414,9 @@ mod tests {
             None,
             Some("-O3".to_string()),
             Some("toolchain".to_string()),
+            None,
+            None,
+            None,
         )
         .expect("导入应成功");
         assert_eq!(info.plugin_type, "toolchain");
@@ -2225,12 +2432,15 @@ mod tests {
         let base = tmp_dir("exetool-bad");
         let txt = base.join("notes.txt");
         std::fs::write(&txt, b"hi").unwrap();
-        let err = exe_to_plugin_in(&base, txt.to_str().unwrap(), None, None, None, None)
+        let err = exe_to_plugin_in(&base, txt.to_str().unwrap(), None, None, None, None, None, None, None)
             .expect_err("非 exe 应报错");
         assert_eq!(err.code, "EXE_TOOL_SRC");
         let err2 = exe_to_plugin_in(
             &base,
             base.join("ghost.exe").to_str().unwrap(),
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -2263,16 +2473,147 @@ mod tests {
         );
     }
 
-    /// GUI 子系统程序（notepad.exe）封装时应被 No CLI 拦截，避免装完点运行才报错。
+    /// GUI 子系统程序（notepad.exe）：V6.5 起不再一刀切拒绝——未指定时自动升级 gui 模式；
+    /// 显式 "cli" 才报 No CLI。
     #[test]
-    fn exe_to_plugin_rejects_gui_subsystem() {
+    fn exe_to_plugin_gui_auto_upgrade() {
         let gui = r"C:\Windows\System32\notepad.exe";
         if !Path::new(gui).is_file() {
             return; // 非 Windows 跳过
         }
         let base = tmp_dir("exetool-gui");
-        let err = exe_to_plugin_in(&base, gui, None, None, None, None).expect_err("GUI 应被拦截");
+        // 1) 未指定交互类型 + GUI 子系统 → 自动升级 gui（不再 EXE_NO_CLI）
+        let info = exe_to_plugin_in(&base, gui, None, None, None, None, None, None, None)
+            .expect("GUI 应自动升级为 gui 模式");
+        assert_eq!(info.interaction_type, "gui", "GUI 子系统应自动标 gui");
+        assert!(
+            info.methods.contains(&"checkOutput".to_string()),
+            "GUI 模式 methods 应含 checkOutput"
+        );
+        assert!(info.methods.contains(&"runExe".to_string()));
+        // manifest 写入 interactionType=gui
+        let dir = base.join(&info.id);
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["interactionType"], "gui");
+        // index.mjs 注入 GUI 常量 + checkOutput + 启动探测
+        let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
+        assert!(idx.contains("const IS_GUI = true"), "GUI 模式 IS_GUI 应为 true");
+        assert!(idx.contains("function checkOutput"), "index.mjs 应含 checkOutput");
+        assert!(idx.contains("GUI_LAUNCH_DETECT_MS"), "应含 GUI 启动探测常量");
+        assert!(idx.contains("launched"), "runExe 应返回 launched 标记");
+        // systemPrompt 注入 GUI 指引
+        assert!(idx.contains("GUI 交互铁律"), "systemPrompt 应含 GUI 铁律");
+        assert!(idx.contains("open_app"), "systemPrompt 应指引用 open_app 启动");
+        assert!(idx.contains("wte_shot"), "systemPrompt 应指引截图");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 显式 interaction_type="cli" 但程序是 GUI 子系统 → 仍报 No CLI（用户明确要 CLI）。
+    #[test]
+    fn exe_to_plugin_explicit_cli_gui_rejected() {
+        let gui = r"C:\Windows\System32\notepad.exe";
+        if !Path::new(gui).is_file() {
+            return; // 非 Windows 跳过
+        }
+        let base = tmp_dir("exetool-gui-cli");
+        let err = exe_to_plugin_in(
+            &base,
+            gui,
+            None,
+            None,
+            None,
+            None,
+            Some("cli".to_string()),
+            None,
+            None,
+        )
+        .expect_err("显式 cli + GUI 应报 No CLI");
         assert_eq!(err.code, "EXE_NO_CLI");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// GUI 模式参数注入 + 产物联动：manifest 写入 exeArgsTemplate/outputFiles，
+    /// index.mjs 注入模板替换与 checkOutput 清单。
+    #[test]
+    fn exe_to_plugin_gui_template_and_output() {
+        let base = tmp_dir("exetool-gui-tpl");
+        let exe = base.join("mygui.exe");
+        std::fs::write(&exe, b"MZ fake gui").unwrap();
+        let info = exe_to_plugin_in(
+            &base,
+            exe.to_str().unwrap(),
+            Some("GUI 工具".to_string()),
+            None,
+            None,
+            None,
+            Some("gui".to_string()),
+            Some("--input {input} --output {output}".to_string()),
+            Some(vec!["out/result.json".to_string(), "out/log.txt".to_string()]),
+        )
+        .expect("GUI 封装应成功");
+        assert_eq!(info.interaction_type, "gui");
+        assert_eq!(
+            info.exe_args_template.as_deref(),
+            Some("--input {input} --output {output}"),
+            "exeArgsTemplate 应写入"
+        );
+        assert_eq!(info.output_files.len(), 2, "outputFiles 应写入");
+
+        let dir = base.join(&info.id);
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["exeArgsTemplate"], "--input {input} --output {output}");
+        assert_eq!(manifest["outputFiles"].as_array().map(|a| a.len()), Some(2));
+        let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
+        assert!(idx.contains("EXE_ARGS_TEMPLATE"), "应含模板常量");
+        assert!(idx.contains("--input {input} --output {output}"), "模板应注入");
+        assert!(idx.contains("resolveArgs"), "应含参数模板解析函数");
+        assert!(idx.contains("OUTPUT_FILES"), "应含产物清单常量");
+        assert!(idx.contains("out/result.json"), "产物清单应注入");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 完整生成的 GUI index.mjs 必须是合法 JS（防转义错位：SYSTEM_PROMPT 含换行/引号/反斜杠，
+    /// 若转义漏了会 SyntaxError，Node 启动即崩 → 未回握手）。用 node --check 实测。
+    #[test]
+    fn gui_index_mjs_is_valid_js() {
+        let base = tmp_dir("exetool-gui-js");
+        let exe = base.join("mygui.exe");
+        std::fs::write(&exe, b"MZ fake gui").unwrap();
+        let info = exe_to_plugin_in(
+            &base,
+            exe.to_str().unwrap(),
+            Some("GUI 工具 \"with quotes\" & <angle>".to_string()),
+            Some("用途：处理 {input} -> {output}（含特殊字符 \\ 与换行）".to_string()),
+            None,
+            None,
+            Some("gui".to_string()),
+            Some("--input {input} --output {output}".to_string()),
+            Some(vec!["out/result.json".to_string()]),
+        )
+        .expect("GUI 封装应成功");
+        let dir = base.join(&info.id);
+        let idx_path = dir.join("index.mjs");
+        let idx = std::fs::read_to_string(&idx_path).unwrap();
+
+        // 用 node --check 验证 JS 语法（node 不在 PATH 时跳过，不阻断 CI）
+        let node_check = std::process::Command::new("node")
+            .args(["--check", idx_path.to_str().unwrap()])
+            .output();
+        if let Ok(output) = node_check {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "GUI index.mjs 应为合法 JS：\n{stderr}\n---\n{idx}"
+            );
+        } else {
+            eprintln!("[skip] node 不在 PATH，跳过 JS 语法检查");
+        }
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -2299,7 +2640,7 @@ mod tests {
         let base = tmp_dir("blacklist");
         let cmd = base.join("cmd.exe");
         std::fs::write(&cmd, b"MZ fake").unwrap();
-        let err = exe_to_plugin_in(&base, cmd.to_str().unwrap(), None, None, None, None)
+        let err = exe_to_plugin_in(&base, cmd.to_str().unwrap(), None, None, None, None, None, None, None)
             .expect_err("黑名单 exe 应被 exe_to_plugin_in 拒绝");
         assert_eq!(err.code, "EXE_TOOL_BLACKLIST");
         // confirm_auto_install_in 复验黑名单（第二道保险：即使绕过搜索直接确认也被拒）

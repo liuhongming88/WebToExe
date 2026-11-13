@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WebToExe v6.3.0 · 数据大屏看板</title>
+<title>WebToExeLhm v6.4.0-dev · 数据大屏看板</title>
 <style>
   :root{
     --bg:#060b1a; --bg2:#0a1226; --card:#0e1832cc; --line:#1d2c52;
@@ -91,20 +91,20 @@
 <div class="grid-bg"></div>
 
 <header>
-  <h1>WebToExe v6.3.0 · AI 软件工厂数据大屏</h1>
-  <span class="tag">正式版</span>
+  <h1>WebToExeLhm v6.4.0-dev · AI 软件工厂数据大屏</h1>
+  <span class="tag">开发线（v6.3.0 线上）</span>
   <span class="tag">minisign Ed25519 签名 VALID</span>
-  <span class="tag">2026-11-13 验收通过</span>
+  <span class="tag">2026-11-13 复验通过</span>
   <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows 软件</b>。零环境、全自动、带密码学自动更新。</div>
 </header>
 
 <!-- KPI -->
 <div class="kpis">
-  <div class="kpi"><div class="v">452<small>项</small></div><div class="k">Rust 单元 / 集成测试</div><div class="d">全部通过 · 0 failed</div></div>
-  <div class="kpi"><div class="v">267<small>×</small></div><div class="k">插件调用提速</div><div class="d">看门狗白等 30s 已消除</div></div>
+  <div class="kpi"><div class="v">474<small>项</small></div><div class="k">Rust 单元 / 集成测试</div><div class="d">全部通过 · 0 failed · 5 ignore</div></div>
+  <div class="kpi"><div class="v">8<small>种</small></div><div class="k">主脑协议动作</div><div class="d">含感知四眼 + 中途提问</div></div>
   <div class="kpi"><div class="v">10.2<small>MB</small></div><div class="k">安装包体积</div><div class="d">含自签名 + 自动更新</div></div>
   <div class="kpi"><div class="v">4<small>形态</small></div><div class="k">C++ / Python / H5 / 大屏</div><div class="d">儿童 · 专业 · 开发者</div></div>
-  <div class="kpi"><div class="v">3<small>字节</small></div><div class="k">NSIS patch 已对齐</div><div class="d">安装版 = 编译版 + UNK→NSS</div></div>
+  <div class="kpi"><div class="v">8<small>轮</small></div><div class="k">主脑轮次上限</div><div class="d">Guardian 同错 2 次熔断</div></div>
 </div>
 
 <!-- 三模式 -->
@@ -133,17 +133,17 @@
 <section>
   <div class="cols">
     <div class="panel">
-      <div class="sec-t">v6.3.0 能力矩阵 <span>本轮新增 / 加固</span></div>
+      <div class="sec-t">v6.4.0 能力矩阵 <span>开发线：多智体意图大脑 · 感知 / 记忆 / 提问</span></div>
       <table>
         <tr><th>能力</th><th>机制</th><th>状态</th></tr>
+        <tr><td>感知四眼</td><td class="st">list_dir/read_file/search_code/run_test 只读回灌，主脑先看清再动手</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>结构化记忆召回</td><td class="st">编译失败 recall_fix 加权匹配（码3分/符号2分/文件1分）注入修复经验</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>中途提问状态机</td><td class="st">ask_user 挂起等用户选择，答案【用户回答】回灌下一轮</td><td><span class="ok">✓ 契约通</span></td></tr>
+        <tr><td>何时才问铁律</td><td class="st">仅互斥真实分支才问，其余先自己看清，禁止为问而问</td><td><span class="ok">✓ 协议</span></td></tr>
+        <tr><td>连读护栏</td><td class="st">ReadGuard 同目标连读 3 次熔断 + Guardian 同错 2 次熔断</td><td><span class="ok">✓ 生效</span></td></tr>
         <tr><td>插件管家自主吞噬</td><td class="st">Auto-Scavenge：白名单扫描 → 封装 → 黑名单复验</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>插件调用看门狗</td><td class="st">同时释放收发两端，消除 30s 白等</td><td><span class="ok">✓ 267×</span></td></tr>
-        <tr><td>自举修复闭环</td><td class="st">读源码 → 打补丁（留 .bak）→ 重编译 → 可回滚</td><td><span class="ok">✓ E2E</span></td></tr>
-        <tr><td>验证阶段钩子</td><td class="st">单插件 2s / 整体 8s 超时，最多重试 2 次熔断</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>网页抓取防卡死</td><td class="st">5s 停摆看门狗 + 20s 无增长断点续传</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>大括号死等修复</td><td class="st">3s 静默 / 停止按钮消失即强制提取</td><td><span class="ok">✓ 生效</span></td></tr>
+        <tr><td>网页抓取防卡死</td><td class="st">5s 停摆看门狗 + 20s 无增长断点续传 + 大括号配平</td><td><span class="ok">✓ 生效</span></td></tr>
         <tr><td>自身完整性校验</td><td class="st">release 启动最早期 minisign 验签，失败即退出</td><td><span class="ok">✓ 通过</span></td></tr>
-        <tr><td>儿童 / 极客锁</td><td class="st">模式隔离 Tab、像素级截图、状态注入</td><td><span class="ok">✓ 生效</span></td></tr>
       </table>
     </div>
     <div class="panel">
@@ -155,7 +155,7 @@
         <div class="c"><div class="n">279 B</div><div class="l">自签名 .sig 随包分发</div></div>
       </div>
       <div class="bars" style="margin-top:16px">
-        <div class="bar"><div class="h"><span>cargo test 通过率</span><b>452 / 452</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>cargo test 通过率</span><b>474 / 474</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
         <div class="bar"><div class="h"><span>安装版字节一致性</span><b>SHA256 完全相同</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
         <div class="bar"><div class="h"><span>插件调用耗时（修复后）</span><b>0.15s</b></div><div class="track"><div class="fill" style="width:5%"></div></div></div>
         <div class="bar"><div class="h"><span>签名验签（minisign prehashed）</span><b>Ed25519 VALID</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
@@ -168,7 +168,7 @@
 <section>
   <div class="sec-t">全自动流水线 <span>一句话到 .exe，全程无需配置环境</span></div>
   <div class="flow">
-    <div class="step"><div class="i">01</div><div class="t">需求解析</div><div class="s">意图识别 → 澄清面板 → 技能路由（C++/Python/H5/大屏/APK）</div></div>
+    <div class="step"><div class="i">01</div><div class="t">需求解析</div><div class="s">意图识别 → 澄清面板 / ask_user 中途提问 → 技能路由（C++/Python/H5/大屏/APK）</div></div>
     <div class="arrow">▶</div>
     <div class="step"><div class="i">02</div><div class="t">代码生成</div><div class="s">网页白嫖 / API 直连 / 主脑编排三通道</div></div>
     <div class="arrow">▶</div>
@@ -183,7 +183,7 @@
 </section>
 
 <footer>
-  <div><b>下载</b> Gitee Releases · WebToExe_6.3.0_x64-setup.exe</div>
+  <div><b>下载</b> Gitee Releases · WebToExeLhm_6.3.0_x64-setup.exe（v6.4.0-dev 开发线开发中）</div>
   <div><b>签名</b> keyid 03E3A3C1AE139FE5 · minisign prehashed / Ed25519</div>
   <div><b>技术栈</b> Tauri 2 + Rust + Vue 3 + TypeScript</div>
   <div><b>配套</b> DSH 免 Key 免费模型网关 127.0.0.1:8787</div>

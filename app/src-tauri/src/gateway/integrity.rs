@@ -1,7 +1,7 @@
 //! 自身完整性校验（反篡改）——防开源逆向后破解配额/黑名单的「硬门槛」。
 //!
 //! 背景：纯本地开源架构（无云端调度），攻击者可逆向客户端二进制绕过本地
-//! 每日限额/黑名单。本机制在程序启动**最早期**校验 `WebToExe.exe` 自身的
+//! 每日限额/黑名单。本机制在程序启动**最早期**校验 `web-to-exe.exe` 自身的
 //! minisign 签名，校验失败（二进制被篡改 / 发布未签名）立即闪退 exit(1)。
 //!
 //! 为什么用「公钥验签」而非「自身哈希」：
@@ -126,7 +126,7 @@ fn candidate_sig_paths(exe: &Path) -> Vec<PathBuf> {
     let stem = exe
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("WebToExe");
+        .unwrap_or("web-to-exe");
     let mut v = vec![exe.with_extension("sig")];
     if let Ok(res) = resource_dir() {
         v.push(res.join(format!("{stem}.sig")));
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn minisign_roundtrip_verify() {
         let kp = KeyPair::generate_unencrypted_keypair().unwrap();
-        let data = b"WebToExe self-integrity test payload".to_vec();
+        let data = b"web-to-exe self-integrity test payload".to_vec();
 
         let sig = minisign::sign(Some(&kp.pk), &kp.sk, Cursor::new(&data), None, None)
             .expect("签名失败");
@@ -186,7 +186,7 @@ mod tests {
     /// 签名文件缺失时返回「未找到」错误（release 无签名 = 闪退路径）。
     #[test]
     fn verify_exe_missing_sig_reports_error() {
-        let exe = Path::new("C:\\nonexistent\\WebToExe.exe");
+        let exe = Path::new("C:\\nonexistent\\web-to-exe.exe");
         let err = verify_exe(exe).unwrap_err();
         assert!(err.contains("未找到签名文件") || err.contains("验签失败") || err.contains("失败"));
     }
@@ -238,7 +238,7 @@ mod tests {
             return;
         }
         let tmp = std::env::temp_dir().join(format!("wte_e2e_{}.bin", std::process::id()));
-        std::fs::write(&tmp, b"WebToExe e2e self-integrity payload").unwrap();
+        std::fs::write(&tmp, b"web-to-exe e2e self-integrity payload").unwrap();
 
         let raw = std::fs::read_to_string(&key_path).unwrap();
         let content = decode_key_file(&raw);

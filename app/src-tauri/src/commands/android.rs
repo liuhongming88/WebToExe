@@ -92,7 +92,7 @@ fn emit_install_log(app: &tauri::AppHandle, stream: &str, line: &str) {
     use tauri::Emitter;
     let payload = serde_json::json!({ "stream": stream, "line": line });
     if let Err(e) = app.emit("adb://install-log", payload) {
-        eprintln!("[WebToExe] adb 日志事件发射失败: {e}");
+        eprintln!("[WebToExeLhm] adb 日志事件发射失败: {e}");
     }
 }
 

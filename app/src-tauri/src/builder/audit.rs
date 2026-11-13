@@ -1,12 +1,12 @@
 //! g++ 构建审计落盘 + 退出码归因（对标 TRAE 的 execution.json 模式）。
 //!
-//! 每次构建在 `%APPDATA%/WebToExe/builds/<build_id>/` 写四件套：
+//! 每次构建在 `%APPDATA%/WebToExeLhm/builds/<build_id>/` 写四件套：
 //! - `meta.json`：命令、源文件清单、退出码、terminal_reason、起止时间戳、输出字节数
 //! - `output.log` / `stderr.log`：g++ 完整原始输出（不受前端 300 行日志上限影响）
 //! - `cmdline.txt`：完整命令行（含 -I / -l / -static 等全部参数，可复现）
 //!
 //! 目录按 mtime 保留最新 50 个（`prune_builds`），防止长期使用撑爆磁盘。
-//! 根目录与工具链一致：`crate::toolchain::manager::app_data_root()`（%APPDATA%/WebToExe）。
+//! 根目录与工具链一致：`crate::toolchain::manager::app_data_root()`（%APPDATA%/WebToExeLhm）。
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub struct AuditMeta {
     pub output_path: Option<String>,
 }
 
-/// 审计目录：`%APPDATA%/WebToExe/builds/<build_id>/`。
+/// 审计目录：`%APPDATA%/WebToExeLhm/builds/<build_id>/`。
 /// 与 toolchain 的 app_data_root 同源；app 句柄保留在签名里（调用侧已持有）。
 pub fn audit_dir(_app: &tauri::AppHandle, build_id: &str) -> PathBuf {
     crate::toolchain::manager::app_data_root()

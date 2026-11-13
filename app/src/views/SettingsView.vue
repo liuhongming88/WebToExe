@@ -435,7 +435,7 @@ const publishSaving = ref(false);
 const publishMsg = ref("");
 const publishMsgErr = ref(false);
 
-/** 保存发布配置：落盘 %APPDATA%/WebToExe/publish.json（Token 只存本机） */
+/** 保存发布配置：落盘 %APPDATA%/WebToExeLhm/publish.json（Token 只存本机） */
 async function savePublishCfg() {
   if (publishSaving.value) return;
   publishSaving.value = true;
@@ -649,14 +649,14 @@ async function clearCache() {
 
 <template>
   <div class="settings">
-    <!-- 「关于 WebToExe」横条按钮：与设置窗口同宽，点击弹出 SystemMatrix 数据大屏 -->
+    <!-- 「关于 WebToExeLhm」横条按钮：与设置窗口同宽，点击弹出 SystemMatrix 数据大屏 -->
     <button type="button" class="about-gate" @click="showMatrix = true">
       <span class="ag-sheen" aria-hidden="true"></span>
       <span class="ag-ico" aria-hidden="true">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
       </span>
       <span class="ag-main">
-        <span class="ag-title">关于 WebToExe</span>
+        <span class="ag-title">关于 WebToExeLhm</span>
         <span class="ag-sub">数据大屏 · Crafted by liuhongming88</span>
       </span>
       <span class="ag-ver">v{{ appInfo?.version ?? "—" }}</span>
@@ -668,7 +668,7 @@ async function clearCache() {
       <div class="hero-main">
         <RouterLink to="/" class="back">← 返回工作台</RouterLink>
         <h1>全局设置</h1>
-        <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExe，不写注册表、不改系统环境变量</p>
+        <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExeLhm，不写注册表、不改系统环境变量</p>
       </div>
       <div class="hero-actions">
         <span v-if="appInfo" class="hero-ver">v{{ appInfo.version }}</span>
@@ -827,7 +827,7 @@ async function clearCache() {
       </summary>
       <p class="note">
         编译到 Qt / OpenCV / FFmpeg 代码时会自动检测环境；也可提前在这里配置。
-        所有路径保存到 <code>%APPDATA%/WebToExe/envs.json</code>（Qt 单独存 qt_env.json）。
+        所有路径保存到 <code>%APPDATA%/WebToExeLhm/envs.json</code>（Qt 单独存 qt_env.json）。
       </p>
       <div class="env-list">
         <div class="env-row">
@@ -930,7 +930,7 @@ async function clearCache() {
       </summary>
       <p class="note">
         「构建产物」里的 exe / apk 可一键发布到 Gitee / GitHub Release。
-        Token 只保存在本机 <code>%APPDATA%/WebToExe/publish.json</code>，不会上传任何地方。
+        Token 只保存在本机 <code>%APPDATA%/WebToExeLhm/publish.json</code>，不会上传任何地方。
       </p>
       <div class="pub-form">
         <div class="pf-row">
@@ -956,7 +956,7 @@ async function clearCache() {
           <input
             v-model="publishCfg.repo"
             class="pf-input"
-            placeholder="owner/name，例如 WebToExe/min-gw"
+            placeholder="owner/name，例如 WebToExeLhm/min-gw"
             spellcheck="false"
             @keyup.enter="savePublishCfg"
           />
@@ -1050,7 +1050,7 @@ async function clearCache() {
         历史记录
       </summary>
       <p class="note">
-        执行日志自动保存到 <code>%APPDATA%/WebToExe/logs</code>，按天一个文件，重启不丢失。
+        执行日志自动保存到 <code>%APPDATA%/WebToExeLhm/logs</code>，按天一个文件，重启不丢失。
       </p>
       <button class="btn" @click="openLogs">打开日志目录</button>
     </details>
@@ -1061,7 +1061,7 @@ async function clearCache() {
         本地缓存
       </summary>
       <p class="note">
-        下载的工具链压缩包与解压中转文件存放在 <code>%APPDATA%/WebToExe/cache</code>，
+        下载的工具链压缩包与解压中转文件存放在 <code>%APPDATA%/WebToExeLhm/cache</code>，
         已安装工具链不受影响。
       </p>
       <p class="note size">cache/ 占用：{{ sizeText(usage?.cacheBytes) }}</p>
@@ -1077,7 +1077,7 @@ async function clearCache() {
         安装目录
       </summary>
       <p class="dir">
-        %APPDATA%/WebToExe/<br />
+        %APPDATA%/WebToExeLhm/<br />
         ├─ toolchains/（已安装工具链 + installed.json）<br />
         └─ cache/（下载 / 解压临时目录）
       </p>
@@ -1089,8 +1089,8 @@ async function clearCache() {
         <span class="caret">▸</span>
         关于
       </summary>
-      <p class="dir">WebToExe AI 软件工厂 v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
-      <p class="credit">Copyright © 2026 WebToExe AI 软件工厂</p>
+      <p class="dir">WebToExeLhm AI 软件工厂 v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
+      <p class="credit">Copyright © 2026 WebToExeLhm AI 软件工厂</p>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
           {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
@@ -1178,7 +1178,7 @@ async function clearCache() {
     <!-- 软件功能引导：头部「功能引导」按钮打开 -->
     <FeatureGuide v-model:open="guideOpen" />
 
-    <!-- SystemMatrix 数据大屏：顶部「关于 WebToExe」按钮唤起，v-model:visible 控制显隐 -->
+    <!-- SystemMatrix 数据大屏：顶部「关于 WebToExeLhm」按钮唤起，v-model:visible 控制显隐 -->
     <SystemMatrix v-model:visible="showMatrix" :version="appInfo?.version" />
 
     <!-- 自举打包实时日志 -->
@@ -1253,7 +1253,7 @@ async function clearCache() {
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
 
-/* ===== 「关于 WebToExe」横条按钮（System Matrix 数据大屏入口）===== */
+/* ===== 「关于 WebToExeLhm」横条按钮（System Matrix 数据大屏入口）===== */
 .about-gate {
   position: relative; display: flex; align-items: center; gap: 12px;
   width: 100%; height: 52px; padding: 0 18px; margin: 0 0 16px;

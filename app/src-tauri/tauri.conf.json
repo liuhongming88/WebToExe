@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "WebToExe",
-  "version": "6.3.0",
-  "identifier": "com.webtoexe.desktop",
+  "productName": "WebToExeLhm",
+  "version": "7.0.0",
+  "identifier": "com.liuhongming88.webtoexelhm",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "WebToExe",
+        "title": "WebToExeLhm",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
@@ -32,10 +32,10 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "WebToExe",
-    "shortDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件",
-    "longDescription": "WebToExe AI 软件工厂：一句话生成并编译本地软件。在中间网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
-    "copyright": "Copyright © 2026 WebToExe AI 软件工厂",
+    "publisher": "WebToExeLhm",
+    "shortDescription": "WebToExeLhm AI 软件工厂：一句话生成并编译本地软件",
+    "longDescription": "WebToExeLhm AI 软件工厂：一句话生成并编译本地软件。在中间网页里描述需求，平台自动抓取代码、本地编译成 exe 或安卓安装包。",
+    "copyright": "Copyright © 2026 WebToExeLhm AI 软件工厂",
     "targets": [
       "nsis"
     ],

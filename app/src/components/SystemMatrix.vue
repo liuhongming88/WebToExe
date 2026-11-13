@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * SystemMatrix.vue —— WebToExe 数据大屏（System Matrix）
+ * SystemMatrix.vue —— WebToExeLhm 数据大屏（System Matrix）
  * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
- * 数据来源：docs/WebToExe_v6.3.0_功能总结报告.md（2026-11-12 正式发版口径）。
+ * 数据来源：docs/WebToExeLhm_v6.3.0_功能总结报告.md（2026-11-12 正式发版口径）。
  */
 import { computed } from "vue";
 
@@ -79,7 +79,7 @@ const tests = [
             <span class="mx-bolt">⚡</span>
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
-              <div class="mx-sub">WebToExe 数据大屏 · 全量功能与安全态势</div>
+              <div class="mx-sub">WebToExeLhm 数据大屏 · 全量功能与安全态势</div>
             </div>
           </div>
           <div class="mx-head-right">

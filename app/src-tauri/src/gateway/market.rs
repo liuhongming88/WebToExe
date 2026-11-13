@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use super::router::json_error;
 
-/// 市场清单源：Gitee WebToExe 仓库 `updater/plugins/manifest.json`（v6.2.0 开发线）。
+/// 市场清单源：Gitee WebToExeLhm 仓库 `updater/plugins/manifest.json`（v6.2.0 开发线）。
 const MANIFEST_URL: &str =
     "https://gitee.com/WebToExe/WebToExe/raw/v6.2.0/updater/plugins/manifest.json";
 /// 兜底源：main 分支（v6.2.0 合并 main 后主用；当前作为网络/分支回退）。

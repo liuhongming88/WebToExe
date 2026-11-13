@@ -3,7 +3,7 @@
 //! 策略：不走 Gradle 全量编译，直接把「预置 WebView 壳模板 APK」里的
 //! `assets/www/index.html` 替换为 AI 生成的页面，产出 dist/app.apk。
 //! 壳模板随安装包内嵌（`resources/apk-template.apk`，12.5 KB），首次使用时释放到
-//! %APPDATA%/WebToExe/toolchains/android/apk-template.apk，用户侧不需要 Android SDK。
+//! %APPDATA%/WebToExeLhm/toolchains/android/apk-template.apk，用户侧不需要 Android SDK。
 //! 改写 zip 会破坏模板原签名，因此打包后用内置调试密钥做 v1（JAR）重签（见 apk_sign）。
 
 use std::io::{Read, Write};
@@ -52,7 +52,7 @@ fn stage(app: &AppHandle, build_id: &str, name: &str, message: &str) {
     );
 }
 
-/// 壳模板路径：%APPDATA%/WebToExe/toolchains/android/apk-template.apk
+/// 壳模板路径：%APPDATA%/WebToExeLhm/toolchains/android/apk-template.apk
 pub fn template_path() -> PathBuf {
     app_data_root().join("toolchains").join(TEMPLATE_REL)
 }

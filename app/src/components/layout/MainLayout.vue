@@ -578,7 +578,7 @@ watch(
       // 开发者模式接管中：中间网页保持隐藏，由 dev 的 watch 负责
       if (!dev.enabled) {
         // 先让 Webview show 出来 + 同步到正确 bounds
-        void webchat.restoreWebview();
+        void webchat.restoreWebview(false);
         void webchat.updateBounds();
       }
     }
@@ -641,9 +641,9 @@ onMounted(() => {
     <div class="body" :class="{ resizing }">
       <!-- 最左侧：构建产物列表占满上半部分，底部只留视图/接管开关与系统工具 -->
       <nav v-if="!kid.enabled" class="rail" :class="{ collapsed: railCollapsed }" :style="{ width: railW + 'px' }">
-        <!-- 左上角品牌区：主标 WebToExe + 灰色副标 AI 软件工厂 -->
-        <div class="rail-brand" title="WebToExe AI 软件工厂">
-          <span class="rail-brand-main">WebToExe</span>
+        <!-- 左上角品牌区：主标 WebToExeLhm + 灰色副标 AI 软件工厂 -->
+        <div class="rail-brand" title="WebToExeLhm AI 软件工厂">
+          <span class="rail-brand-main">WebToExeLhm</span>
           <span class="rail-brand-sub">AI 软件工厂</span>
         </div>
         <!-- 构建产物列表（原中栏板块下沉到左栏） -->

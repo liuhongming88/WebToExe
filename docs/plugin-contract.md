@@ -1,7 +1,7 @@
 # 插件契约 · Plugin Contract
 
 > **版本**：0.1.0（契约草案，**不包含任何实现**）
-> **适用范围**：WebToExe「万物皆可插件」架构重构 —— 定义主程序与插件之间的一切边界。
+> **适用范围**：WebToExeLhm「万物皆可插件」架构重构 —— 定义主程序与插件之间的一切边界。
 > **性质**：本文件是唯一权威契约。任何插件目录、`plugin.json`、IPC 命令/事件、插件内部通信协议均以本文为准；与本文件冲突的实现一律视为违约。
 >
 > 本文只定义**标准与类型**，**不写任何实现代码**。所有接口用 TypeScript `interface` 与 Rust `struct` 语法表达，供后端（Rust/Tauri）与前端（Vue/TS）及插件作者（Node.js 等）共同遵守。
@@ -12,9 +12,9 @@
 
 | 术语 | 含义 |
 | --- | --- |
-| **宿主 / Host** | WebToExe 主程序（Rust 后端 + Vue 前端），负责安装、发现、调度插件 |
+| **宿主 / Host** | WebToExeLhm 主程序（Rust 后端 + Vue 前端），负责安装、发现、调度插件 |
 | **插件 / Plugin** | 遵循本契约、可被宿主加载的独立能力单元（Node.js 进程 / 独立可执行 / 纯配置包） |
-| **插件目录** | `%APPDATA%/WebToExe/plugins/[plugin_id]/`，插件唯一安装位置 |
+| **插件目录** | `%APPDATA%/WebToExeLhm/plugins/[plugin_id]/`，插件唯一安装位置 |
 | **入口 / entry** | `plugin.json` 声明的可执行入口文件，插件被宿主拉起的启动点 |
 | **JSON-RPC** | 插件与宿主进程间基于 stdin/stdout 的请求-响应与流式通信协议 |
 
@@ -27,17 +27,17 @@
 所有插件**唯一合法安装位置**：
 
 ```
-%APPDATA%/WebToExe/plugins/<plugin_id>/
+%APPDATA%/WebToExeLhm/plugins/<plugin_id>/
 ```
 
 - `plugin_id`：**稳定、小写、`[a-z0-9_\-]`**，全局唯一，不得含空格 / 中文 / 大写。
 - 宿主启动时递归扫描 `plugins/` 下一级目录，读取每个 `<plugin_id>/plugin.json`；解析失败或缺失则跳过该目录（**不影响宿主启动**），并发出 `plugin://status_changed`（`status="load_failed"`）。
-- 与既有体系并列：`%APPDATA%/WebToExe/skills/`（技能 Prompt）、`%APPDATA%/WebToExe/toolchain/`（工具链）。插件目录**独立**，不得混入 skills / toolchain。
+- 与既有体系并列：`%APPDATA%/WebToExeLhm/skills/`（技能 Prompt）、`%APPDATA%/WebToExeLhm/toolchain/`（工具链）。插件目录**独立**，不得混入 skills / toolchain。
 
 ### 1.2 目录最小结构
 
 ```
-%APPDATA%/WebToExe/plugins/<plugin_id>/
+%APPDATA%/WebToExeLhm/plugins/<plugin_id>/
 ├── plugin.json          # 必须：契约元数据（见 §2）
 ├── <entry>              # 必须：入口文件，路径由 plugin.json.entry 指定
 ├── assets/              # 可选：静态资源（图标、模板、示例）
@@ -127,6 +127,15 @@ export interface PluginManifest {
   methods?: string[];
   /** 可选：图标（相对 assets/） */
   icon?: string;
+  /** 可选：交互类型（V6.5 GUI 插件）。"cli"（默认）：命令行/stdout 交互；"gui"：图形界面，
+   *  无 stdout，主脑需用 open_app + 截图 + 键鼠模拟操作，经 get_system_prompt 告知调用方式 */
+  interactionType?: "cli" | "gui";
+  /** 可选：GUI/EXE 插件启动参数模板（如 `--input {input} --output {output}`），
+   *  主脑调用 runExe 时用 params.vars 替换 {占位符}（参数注入） */
+  exeArgsTemplate?: string;
+  /** 可选：GUI 插件产物联动检查清单（预期输出文件路径，相对插件目录或绝对路径），
+   *  调用完 GUI 后主脑用 checkOutput / list_dir 核验是否生成（产物联动） */
+  outputFiles?: string[];
 }
 ```
 
@@ -765,7 +774,7 @@ pub struct PluginRpcErrorBody {
 
 | 项 | 契约要求 | 是否满足 |
 | --- | --- | --- |
-| 插件根目录 | `%APPDATA%/WebToExe/plugins/<id>/` | 定义 |
+| 插件根目录 | `%APPDATA%/WebToExeLhm/plugins/<id>/` | 定义 |
 | 必备文件 | `plugin.json` + `entry` | 定义（§1.2） |
 | 类型枚举 | `provider/toolchain/skill/linter/verify` | 定义（§2） |
 | 命令 | `get_plugins` / `install_plugin_zip` / `call_plugin_method` | 定义（§3） |
@@ -774,6 +783,7 @@ pub struct PluginRpcErrorBody {
 | 错误模型 | `AppError { code, message, detail? }`，`PLUGIN_*` 前缀 | 定义（§3.5） |
 | 命名 | 命令 snake_case、事件 `域://动作`、时间戳 `ts` 毫秒 | 与既有 05-wiki 一致 |
 | 兼容性 | 新参数 `Option<T>`；事件只增不改 | 与既有 05-wiki §6 一致 |
+| GUI 插件 | `interactionType: "cli"|"gui"`（缺省 cli）+ `exeArgsTemplate` + `outputFiles`；GUI 无 stdout，runExe 返回 `{ launched, pid }`，主脑经 open_app + 截图 + 键鼠操作 + checkOutput 核验产物 | 定义（§2） |
 | 实现代码 | **本文不含任何实现** | 遵守 |
 
 ---

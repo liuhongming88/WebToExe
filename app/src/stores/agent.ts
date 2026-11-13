@@ -429,6 +429,7 @@ const TOOL_REPAIR_SYSTEM = [
   "7. 工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
   "8. OS 级文件整理铁律：涉及 move_file / delete_entry / open_app 时，必须先 list_dir 确认目标与源存在；严禁操作 C 盘系统目录（Windows / Program Files / ProgramData）与项目骨架（.wte / src / build / dist / target）；delete_entry 必须先传 confirm:false 拿到 preview（将删条目数）核对后，再传 confirm:true 真正执行。",
   "9. 环境自给铁律：遇到缺头文件 / 缺库 / 缺工具链报错，先调用 check_env 确认缺什么，再调 install_env 静默安装；安装完成（状态 ready）后再重新 compile，禁止直接放弃或让用户手动装。",
+  "10. GUI 插件操作铁律（interactionType=gui 的插件）：你无法直接获取它的返回值/stdout。操作步骤：先用 open_app 启动它（可按 plugin.json 的 exeArgsTemplate 传 vars 注入参数），再配合截图工具（wte_shot）与键鼠模拟（simulate_click / simulate_type / simulate_key）操作界面；若插件声明了 outputFiles，操作完成后必须调用 checkOutput 或 list_dir / check_env 核验这些预期输出文件是否生成，未生成视为操作失败，禁止谎报成功。",
 ].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
@@ -459,10 +460,10 @@ export async function notifyBuildResult(ok: boolean, successCount: number): Prom
     }
     if (!granted) return;
     sendNotification({
-      title: ok ? "WebToExe 构建完成" : "WebToExe 构建失败",
+      title: ok ? "WebToExeLhm 构建完成" : "WebToExeLhm 构建失败",
       body: ok
-        ? `✅ WebToExe 构建完成：共 ${successCount} 个任务成功。`
-        : "❌ WebToExe 构建失败：请返回查看日志。",
+        ? `✅ WebToExeLhm 构建完成：共 ${successCount} 个任务成功。`
+        : "❌ WebToExeLhm 构建失败：请返回查看日志。",
     });
   } catch {
     // 系统通知不可用（如极简 Windows 环境）：静默忽略

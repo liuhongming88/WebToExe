@@ -208,7 +208,7 @@ async function pickAndSendImage() {
     // 儿童模式下 Webview 被硬隐藏到屏幕外；选好图后临时拉回来注入图片
     if (!webchat.mounted || kid.enabled) {
       needHideAgain = kid.enabled && webchat.mounted;
-      await webchat.restoreWebview();
+      await webchat.restoreWebview(false);
       // 等 Webview 真的可见、DOM 能接收注入脚本
       await new Promise((r) => setTimeout(r, 350));
       if (!webchat.mounted) {

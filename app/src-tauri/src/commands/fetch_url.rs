@@ -101,7 +101,7 @@ pub async fn fetch_url_text(url: String) -> Result<FetchUrlResult, AppError> {
         });
     }
     let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebToExe/5")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebToExeLhm/v7.0.0")
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .build()
         .map_err(|e| AppError::new("FETCH_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;

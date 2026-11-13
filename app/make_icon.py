@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生成 WebToExe 应用图标 icon.ico（Tauri 编译必需）。"""
+"""生成 WebToExeLhm 应用图标 icon.ico（Tauri 编译必需）。"""
 from PIL import Image, ImageDraw, ImageFont
 
 SIZE = 256
@@ -31,6 +31,6 @@ d.rounded_rectangle((158, 176, 224, 224), radius=10, fill=(24, 36, 90, 255))
 d.text((176, 188), "exe", fill=(255, 255, 255, 255), font=None)
 
 # 保存多尺寸 ico
-img.save(r"C:\证照之星\WebToExe-2026-11-01\app\src-tauri\icons\icon.ico",
+img.save(r"C:\证照之星\WebToExeLhm-2026-11-01\app\src-tauri\icons\icon.ico",
          format="ICO", sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
 print("icon.ico 生成完成")

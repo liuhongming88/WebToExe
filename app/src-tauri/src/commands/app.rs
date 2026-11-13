@@ -30,7 +30,7 @@ pub async fn get_app_info() -> Result<AppInfo, AppError> {
 
 /// clear_cache() -> { ok, freedBytes }
 ///
-/// 删除 `%APPDATA%/WebToExe/cache`（下载包与解压中转），不影响已安装工具链。
+/// 删除 `%APPDATA%/WebToExeLhm/cache`（下载包与解压中转），不影响已安装工具链。
 #[tauri::command]
 pub async fn clear_cache(state: tauri::State<'_, AppState>) -> Result<CacheClear, AppError> {
     if !state.installs.lock().unwrap().is_empty() {
@@ -47,7 +47,7 @@ pub async fn clear_cache(state: tauri::State<'_, AppState>) -> Result<CacheClear
 
 /// append_history_log({ day, lines }) -> { ok }
 ///
-/// 执行日志持久化：追加写入 `%APPDATA%/WebToExe/logs/webtoexe-<day>.log`，
+/// 执行日志持久化：追加写入 `%APPDATA%/WebToExeLhm/logs/webtoexe-<day>.log`，
 /// 前端批量推送（每 1.5s flush 一次，day 形如 20261102），重启后日志文件仍保留。
 #[tauri::command]
 pub async fn append_history_log(
@@ -125,7 +125,7 @@ pub struct StorageUsage {
 
 /// get_storage_usage() -> { root, cacheBytes, toolchainBytes }
 ///
-/// 设置页展示 `%APPDATA%/WebToExe/` 下 cache 与 toolchains 两个目录的实际占用。
+/// 设置页展示 `%APPDATA%/WebToExeLhm/` 下 cache 与 toolchains 两个目录的实际占用。
 #[tauri::command]
 pub async fn get_storage_usage() -> Result<StorageUsage, AppError> {
     let root = crate::toolchain::manager::app_data_root();
@@ -248,7 +248,7 @@ fn emit_package_log(app: &tauri::AppHandle, stream: &str, line: &str) {
     use tauri::Emitter;
     let payload = serde_json::json!({ "stream": stream, "line": line, "ts": now_ms() });
     if let Err(e) = app.emit("package://log", payload) {
-        eprintln!("[WebToExe] package 事件发射失败: {e}");
+        eprintln!("[WebToExeLhm] package 事件发射失败: {e}");
     }
 }
 
@@ -552,6 +552,10 @@ pub async fn apply_bootstrap_update(
 /// 嵌入式子 Webview 标签（与 capabilities/web-chat.json 中的 `webviews` 保持一致）。
 pub const WEB_CHAT_LABEL: &str = "web-chat";
 
+/// 后台 RPA 探测 Webview 标签：网页插件（web-tool）接入时用**不可见**子 Webview 抓取
+/// 目标网页精简 DOM，绝不占用主界面可见的 web-chat 网页区（避免与用户当前浏览冲突）。
+pub const RPA_PROBE_LABEL: &str = "wte-rpa-probe";
+
 /// 注入脚本：拦截网页输出、回传代码，并暴露 __WTE_BRIDGE__.sendPrompt。
 /// 远程页面只能通过 capabilities/web-chat.json 授权的 `core:event` 发事件，
 /// 无法调用本项目任何自定义命令。
@@ -634,7 +638,7 @@ fn apply_web_chat_bounds(
     }
     if !ok {
         eprintln!(
-            "[WebToExe] 子 Webview 尺寸未生效：期望 {want_w}×{want_h}（逻辑 {width:.0}×{height:.0}，scale={scale}）"
+            "[WebToExeLhm] 子 Webview 尺寸未生效：期望 {want_w}×{want_h}（逻辑 {width:.0}×{height:.0}，scale={scale}）"
         );
     }
 
@@ -695,7 +699,7 @@ pub async fn mount_web_chat(
         // 网页仍要照常显示，尺寸随后由前端 scheduleBounds(300) 补发一次即可。
         // 直接 ? 抛出去会让前端弹「内部错误，请查看日志」红字，其实网页本身是好的。
         if let Err(e) = apply_web_chat_bounds(&web, x, y, width, height, scale) {
-            eprintln!("[WebToExe] 子 Webview 尺寸同步暂未生效（忽略，稍后由前端补发）：{e}");
+            eprintln!("[WebToExeLhm] 子 Webview 尺寸同步暂未生效（忽略，稍后由前端补发）：{e}");
         }
         if !same_site {
             web.navigate(target).map_err(tauri_err)?;
@@ -764,7 +768,7 @@ pub async fn mount_web_chat(
             }
             Err(e) => {
                 eprintln!(
-                    "[WebToExe] mount_web_chat 创建子 Webview 失败（第 {attempt}/3 次）：{e}"
+                    "[WebToExeLhm] mount_web_chat 创建子 Webview 失败（第 {attempt}/3 次）：{e}"
                 );
                 last_err = Some(e);
                 std::thread::sleep(std::time::Duration::from_millis(700));
@@ -1388,6 +1392,101 @@ pub async fn close_web_chat(app: tauri::AppHandle) -> Result<serde_json::Value, 
     Ok(serde_json::json!({ "ok": true }))
 }
 
+// ---------------------------------------------------------------------------
+// 后台 RPA 探测（V6.3 · 网页插件后台化）：网页插件接入不再占用主界面可见网页区。
+// 用独立不可见子 Webview（RPA_PROBE_LABEL）加载目标 URL + 注入桥接，抓完精简 DOM
+// 即关闭，只在中间栏日志输出进度。与 web-chat（用户正在浏览的网页）完全隔离。
+// ---------------------------------------------------------------------------
+
+/// 后台拉起不可见 Webview 加载目标 URL（网页插件 RPA 探测用）。
+/// 复用 web-chat 的桥接注入（theme_head + bridge_prelude + WEB_BRIDGE_SCRIPT），
+/// 创建后立即隐藏、位置放屏幕外，绝不与主界面可见网页区冲突。
+#[tauri::command]
+pub async fn spawn_rpa_probe(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    theme_mode: Option<String>,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    // 先关旧探测（重复接入时复用干净实例）
+    if let Some(web) = app.get_webview(RPA_PROBE_LABEL) {
+        let _ = web.close();
+    }
+    let theme_mode = normalize_theme_mode(theme_mode.as_deref());
+    let theme_head = format!("window.__WTE_THEME_MODE__ = \"{theme_mode}\";\n");
+    let target: tauri::Url = url.parse().map_err(|e| {
+        AppError::internal().with_detail(format!("URL 解析失败: {e}"))
+    })?;
+    let script = format!(
+        "{theme_head}{}\n{}",
+        state.adapters.bridge_prelude(),
+        WEB_BRIDGE_SCRIPT
+    );
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
+    let builder = tauri::webview::WebviewBuilder::new(
+        RPA_PROBE_LABEL,
+        tauri::WebviewUrl::External(target),
+    )
+    .initialization_script(script);
+    // 屏幕外坐标 + 完整尺寸：WebView2 离屏仍能正常渲染桥接/JS，不抢占可见区域
+    window
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(-32000.0, -32000.0),
+            tauri::LogicalSize::new(1024.0, 768.0),
+        )
+        .map_err(tauri_err)?;
+    // 立即隐藏，双保险（位置已在屏幕外）
+    if let Some(web) = app.get_webview(RPA_PROBE_LABEL) {
+        let _ = web.hide();
+        // 兜底注入：同 mount_web_chat 的 guard 模式（个别站点会丢 initialization_script）
+        let guard = format!(
+            "{theme_head}if (!window.__WTE_BRIDGE__) {{ {}\n{} }}",
+            state.adapters.bridge_prelude(),
+            WEB_BRIDGE_SCRIPT
+        );
+        let web2 = web.clone();
+        std::thread::spawn(move || {
+            for delay in [2_500u64, 5_000] {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if web2.eval(&guard).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 后台 RPA 探测：在不可见 Webview 里提取精简 DOM（web-ai-dom 事件回传前端）。
+#[tauri::command]
+pub async fn extract_rpa_dom(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    let web = app.get_webview(RPA_PROBE_LABEL).ok_or_else(|| {
+        AppError::internal().with_detail("后台 RPA 探测尚未就绪")
+    })?;
+    web.eval("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.reportDom();")
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 关闭后台 RPA 探测 Webview（拿到结果 / 出错时都调用，避免残留占用）。
+#[tauri::command]
+pub async fn close_rpa_probe(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    if let Some(web) = app.get_webview(RPA_PROBE_LABEL) {
+        web.close()
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 /// exec_webview_script({ script }) -> { ok }
 ///
 /// 向前端子 Webview 注入任意 JS（执行 bridge 内部方法或操作 DOM）。
@@ -1488,7 +1587,7 @@ mod tests {
         // 已安装发行版：exe 在 AppData → 放行
         assert!(!is_build_output_locked(
             root,
-            Path::new("C:/Users/A/AppData/Local/WebToExe/web-to-exe.exe")
+            Path::new("C:/Users/A/AppData/Local/WebToExeLhm/web-to-exe.exe")
         ));
         // 同在 D 盘但不在 target 内 → 放行
         assert!(!is_build_output_locked(
