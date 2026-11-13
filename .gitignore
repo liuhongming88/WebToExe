@@ -61,3 +61,7 @@ scripts/acceptance/reports/work/
 
 # 主脑 per-task 隔离工作目录（多 Tab 并发，运行时生成，不入库）
 .wte-tasks/
+
+# 宣传素材（README 截图，显式入库）
+!docs/media/
+!docs/media/**
