@@ -85,6 +85,8 @@ pub fn run() {
             ext_env::get_ext_envs,
             ext_env::save_ext_env,
             commands::project::read_project_sources,
+            commands::project::read_project_sources_all,
+            commands::project::probe_project_root,
             commands::project::save_code_history,
             commands::project::list_code_history,
             commands::project::get_code_history,

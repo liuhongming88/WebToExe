@@ -134,7 +134,9 @@ async function buildLocalProjectContext(root: string): Promise<string> {
   if (!root) return "";
   let bundle;
   try {
-    bundle = await api.readProjectSources(root);
+    // 全量扫描（扫整个项目根、认全量语言）：分析任意项目时能把前端/脚本项目
+    // 的真实源码注入上下文，而不是得到「暂无源码文件」让模型反过来瞎问。
+    bundle = await api.readProjectSourcesAll(root);
   } catch {
     return "\n【当前项目本地上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
   }
@@ -416,8 +418,19 @@ export const useDevmodeStore = defineStore("devmode", {
         const analyze = isAnalyzeIntent(req);
         let localCtx = "";
         if (analyze && project.root) {
+          // 项目目录体检（第一只眼睛）：选错目录 / 空目录当场阻断，
+          // 不让模型拿到空上下文后反过来追问用户一堆无关问题。
+          const probe = await project.probe();
+          if (probe && (probe.looksLikeInstallDir || probe.sourceFiles === 0)) {
+            this.log(
+              "warn",
+              `[CTX] 项目目录体检未通过：${probe.reason}（扫到 ${probe.sourceFiles} 个源码文件，顶层 ${probe.topEntries} 项）。请点左侧「切换项目」重新选择真实项目目录后再分析。`,
+            );
+            return;
+          }
           localCtx = await buildLocalProjectContext(project.root);
           if (localCtx) this.log("sys", `[CTX] 已自动注入当前项目本地上下文（${project.root}）`);
+          else this.log("warn", `[CTX] 目录体检通过但本地上下文为空：平台当前只能注入 C++/Python 源码（${probe?.sourceFiles ?? 0} 个源码文件未能进入上下文）`);
         } else if (analyze && !project.root) {
           this.log("warn", "[CTX] 尚未选择项目目录，跳过本地源码注入（点左侧「切换项目」后再分析）");
         }

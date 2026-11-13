@@ -3313,6 +3313,247 @@ pub async fn read_project_sources(root: String) -> Result<SourceBundle, AppError
     })
 }
 
+// ---------- 项目目录体检（平台的「第一只眼睛」） ----------
+
+/// 体检一个候选项目目录：它是不是真的「项目源码目录」，还是被误选成了程序安装目录。
+///
+/// 背景：用户让平台"分析项目"时，平台此前从不体检所选目录，直接把
+/// `read_project_sources` 的结果（可能 0 个文件）喂给模型，模型拿到空上下文后
+/// 反过来追问用户"您想分析哪方面"——完全没按用户要求来。
+/// 体检让平台**选完目录就知道**：0 源码、或命中程序安装目录特征，当场拦下并提示，
+/// 不让模型在空上下文里瞎猜。
+///
+/// 与 [`read_source_files`] 的区别：后者只为平台自建的 C++ 工程服务（只扫 `src/`、
+/// 只认 C++/Python 扩展名）；体检必须认**全量语言**、扫**整个项目根**，因为它要回答
+/// "这个目录是不是项目"而非"这个项目能不能编译"。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootProbe {
+    /// 目录是否存在且可访问
+    pub exists: bool,
+    /// 扫到的源码文件数（全量扩展名，限深 6 层、限 2 万文件）
+    pub source_files: usize,
+    /// 顶层条目数
+    pub top_entries: usize,
+    /// 顶层条目预览（最多 12 项），供前端提示用户核对
+    pub preview: Vec<String>,
+    /// 是否命中「程序安装目录」特征
+    pub looks_like_install_dir: bool,
+    /// 结论说明（空 = 正常；非空 = 选错目录的具体原因）
+    pub reason: String,
+}
+
+/// 体检用的全量源码扩展名：不止 C++/Python，凡能被人读、能进 Prompt 的语言都算。
+fn is_probe_source_ext(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(),
+        Some("c") | Some("cpp") | Some("cc") | Some("cxx") | Some("c++") | Some("h") | Some("hpp")
+            | Some("hh") | Some("hxx") | Some("py") | Some("pyw")
+            | Some("js") | Some("jsx") | Some("ts") | Some("tsx") | Some("mjs") | Some("cjs")
+            | Some("vue") | Some("svelte")
+            | Some("html") | Some("htm") | Some("css") | Some("scss") | Some("less")
+            | Some("json") | Some("md") | Some("mdx")
+            | Some("rs") | Some("go") | Some("java") | Some("kt") | Some("swift")
+            | Some("cs") | Some("rb") | Some("php") | Some("sh") | Some("ps1")
+            | Some("yml") | Some("yaml") | Some("toml") | Some("ini")
+    )
+}
+
+/// 程序安装目录特征识别：命中即返回原因说明。
+///
+/// 这类目录里可能有 .exe / .asar / 大量二进制，但没有任何源码。用户误选后 AI
+/// 只会拿到空上下文，然后反问一堆无关问题。
+fn install_dir_reason(root: &Path) -> Option<&'static str> {
+    let p = root
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    if p.contains("\\program files") {
+        return Some("位于 Program Files 下（系统程序安装目录）");
+    }
+    if p.contains("\\appdata\\local\\programs\\") {
+        return Some("位于 AppData\\Local\\Programs 下（绿色/便携软件安装目录）");
+    }
+    if p.contains("\\appdata\\roaming\\") {
+        return Some("位于 AppData\\Roaming 下（应用私有配置目录）");
+    }
+    None
+}
+
+/// probe_project_root({ root }) -> { exists, sourceFiles, topEntries, preview,
+///                                  looksLikeInstallDir, reason }
+///
+/// 纯只读、无副作用，可对任意路径调用（不调 `validate_project_root` 的合法性校验，
+/// 因为体检的目的正是发现"这根本不是合法项目根"）。
+#[tauri::command]
+pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
+    let path = std::path::PathBuf::from(&root);
+    if !path.is_dir() {
+        return Ok(RootProbe {
+            exists: false,
+            source_files: 0,
+            top_entries: 0,
+            preview: Vec::new(),
+            looks_like_install_dir: false,
+            reason: "目录不存在或无法访问".into(),
+        });
+    }
+    let install = install_dir_reason(&path);
+    let mut source_files = 0usize;
+    let mut top_entries = 0usize;
+    let mut preview: Vec<String> = Vec::new();
+    let mut scanned = 0usize;
+    for e in walkdir::WalkDir::new(&path)
+        .follow_links(false)
+        .max_depth(6)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        scanned += 1;
+        if scanned > 20_000 {
+            break; // 防爆：2 万条目足够判定目录性质
+        }
+        if e.depth() == 0 {
+            continue;
+        }
+        if e.depth() == 1 {
+            top_entries += 1;
+            if preview.len() < 12 {
+                preview.push(e.file_name().to_string_lossy().to_string());
+            }
+        }
+        if e.file_type().is_file() && is_probe_source_ext(e.path()) {
+            source_files += 1;
+            if source_files >= 20_000 {
+                break;
+            }
+        }
+    }
+    let looks_like_install_dir = install.is_some();
+    let reason = if let Some(r) = install {
+        r.to_string()
+    } else if source_files == 0 {
+        "目录下没有找到任何源码文件（可能选错了目录，或该项目源码在其他位置）".to_string()
+    } else {
+        String::new()
+    };
+    Ok(RootProbe {
+        exists: true,
+        source_files,
+        top_entries,
+        preview,
+        looks_like_install_dir,
+        reason,
+    })
+}
+
+/// 全量源码扫描要跳过的噪声目录：这些目录里的文件不该进上下文（会爆预算且无信息量）。
+fn is_noise_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules" | ".git" | ".svn" | ".hg" | "target" | "dist" | "build" | "out"
+            | "__pycache__" | ".venv" | "venv" | "env" | ".idea" | ".vscode" | ".next" | ".nuxt"
+            | ".gradle" | ".cargo" | "Pods" | "vendor" | "obj" | "bin" | ".cache" | ".turbo"
+    )
+}
+
+/// 全量扫描要跳过的噪声文件：巨型生成物/锁文件不进上下文（预算留给真正的源码）。
+fn is_noise_file(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    lower.ends_with("package-lock.json")
+        || lower.ends_with("pnpm-lock.yaml")
+        || lower.ends_with("yarn.lock")
+        || lower.ends_with("cargo.lock")
+        || lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".map")
+}
+
+/// read_project_sources_all({ root }) -> SourceBundle
+///
+/// 与 [`read_project_sources`] 的区别：扫**整个项目根**而非只 `src/`，认**全量语言**
+/// （`is_probe_source_ext`）而非只 C++/Python。供开发者模式「分析任意项目」使用——
+/// 用户选一个前端/脚本项目目录也能把真实源码注入上下文，而不是得到「暂无源码文件」。
+/// 噪声目录（node_modules/.git/target 等）整体剪枝；预算/防爆策略与 read_project_sources 一致。
+#[tauri::command]
+pub async fn read_project_sources_all(root: String) -> Result<SourceBundle, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut total = 0usize;
+    let mut truncated = false;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut scanned = 0usize;
+    let walker = walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_dir() && is_noise_dir(&e.file_name().to_string_lossy()) {
+                return false; // 剪枝：整个噪声目录不进遍历
+            }
+            true
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        scanned += 1;
+        if scanned > 60_000 || files.len() >= MAX_CONTEXT_FILES {
+            truncated = true;
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(&root)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let Ok(code) = std::fs::read_to_string(f.path()) else {
+            continue;
+        };
+        let mut sf = SourceFile {
+            path: rel,
+            bytes: code.len(),
+            code,
+        };
+        // 1) 单文件 2MB 硬上限（防前端内存溢出）
+        if sf.code.len() > MAX_FILE_READ_BYTES {
+            let (c, _t) = truncate_code(&sf.code, MAX_FILE_READ_BYTES);
+            sf.code = c;
+            sf.bytes = sf.code.len();
+            truncated = true;
+            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", sf.path));
+        }
+        // 2) 跨文件累计预算（Prompt 膨胀防线）
+        let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
+        if sf.code.len() > remain {
+            let (c, _t) = truncate_code(&sf.code, remain);
+            sf.code = c;
+            sf.bytes = sf.code.len();
+            truncated = true;
+            warnings.push(format!("文件 {} 超过上下文预算，已截断", sf.path));
+        }
+        total += sf.bytes;
+        files.push(sf);
+        if truncated {
+            break;
+        }
+    }
+    Ok(SourceBundle {
+        files,
+        total_bytes: total,
+        truncated,
+        warnings,
+    })
+}
+
 // ---------- 模块一：Project RAG ----------
 
 #[derive(Debug, Serialize)]
@@ -3606,7 +3847,63 @@ pub async fn record_project_open(
 
 #[cfg(test)]
 mod tests {
-    use super::{braces_unbalanced, read_project_files, truncate_code, MAX_CONTEXT_BYTES};
+    use super::{
+        braces_unbalanced, install_dir_reason, is_probe_source_ext, read_project_files, truncate_code,
+        MAX_CONTEXT_BYTES,
+    };
+
+    // ---- 项目目录体检：is_probe_source_ext / install_dir_reason ----
+
+    #[test]
+    fn probe_ext_accepts_all_languages() {
+        for c in [
+            "a.cpp", "a.cc", "a.h", "a.hpp", "a.py", "a.js", "a.ts", "a.tsx", "a.vue", "a.html",
+            "a.css", "a.json", "a.md", "a.rs", "a.go", "a.java", "a.kt", "a.cs", "a.rb", "a.php",
+            "a.yml", "a.toml", "a.sh", "a.ps1", "a.svelte", "a.mjs",
+        ] {
+            assert!(is_probe_source_ext(std::path::Path::new(c)), "应识别 {c} 为源码");
+        }
+    }
+
+    #[test]
+    fn probe_ext_rejects_binary_and_unknown() {
+        for c in [
+            "a.exe", "a.dll", "a.ico", "a.png", "a.asar", "a.zip", "a.bin", "a.o", "a.obj", "a.dat",
+            "a.woff2", "a.log", "a.txt", "a.gitignore",
+        ] {
+            assert!(!is_probe_source_ext(std::path::Path::new(c)), "不应识别 {c} 为源码");
+        }
+    }
+
+    #[test]
+    fn probe_ext_case_insensitive() {
+        assert!(is_probe_source_ext(std::path::Path::new("MAIN.CPP")));
+        assert!(is_probe_source_ext(std::path::Path::new("App.Vue")));
+        assert!(is_probe_source_ext(std::path::Path::new("README.MD")));
+    }
+
+    #[test]
+    fn install_dir_reason_hits_programs_and_appdata() {
+        assert!(install_dir_reason(std::path::Path::new(r"C:\Program Files\Trae CN")).is_some());
+        assert!(
+            install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Local\Programs\Trae CN"))
+                .is_some()
+        );
+        assert!(
+            install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Roaming\SomeApp")).is_some()
+        );
+    }
+
+    #[test]
+    fn install_dir_reason_none_for_normal_projects() {
+        assert!(install_dir_reason(std::path::Path::new(r"D:\projects\my_game")).is_none());
+        assert!(
+            install_dir_reason(std::path::Path::new(
+                r"C:\Users\me\Documents\WebToExe_Projects\贪吃蛇_20261113"
+            ))
+            .is_none()
+        );
+    }
 
     // ---- 大文件防爆：truncate_code / read_project_files 单文件 2MB 硬上限 ----
 

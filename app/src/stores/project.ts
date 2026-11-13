@@ -1,6 +1,6 @@
 // 项目 store：当前项目、校验结果。
 import { defineStore } from "pinia";
-import { api, errMsg } from "../api/invoke";
+import { api, errMsg, type RootProbe } from "../api/invoke";
 import { useLogStore } from "./log";
 import { useSkillsStore } from "./skills";
 
@@ -109,6 +109,15 @@ export const useProjectStore = defineStore("project", {
         autoCreateInflight = null;
       }
     },
+    /** 项目目录体检（第一只眼睛）：全量语言扫整个项目根，回答「这是不是真的项目源码目录」 */
+    async probe(): Promise<RootProbe | null> {
+      if (!this.root) return null;
+      try {
+        return await api.probeProjectRoot(this.root);
+      } catch {
+        return null;
+      }
+    },
     async pick() {
       if (this.picking) return;
       this.picking = true;
@@ -122,6 +131,15 @@ export const useProjectStore = defineStore("project", {
           this.autoCreatedFor = "";
           await this.validate();
           void this.recordOpen();
+          // 选完目录立即体检：发现是程序安装目录 / 无源码 → 当场提示，别等模型瞎问
+          const probe = await this.probe();
+          if (probe?.reason) {
+            useLogStore().push(
+              "SYS",
+              `⚠️ 所选目录可能不是项目源码目录：${probe.reason}（扫到 ${probe.sourceFiles} 个源码文件，顶层 ${probe.topEntries} 项）`,
+              "warn",
+            );
+          }
         }
       } finally {
         this.picking = false;

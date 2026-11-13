@@ -276,6 +276,17 @@ export interface SourceBundle {
   truncated: boolean;
 }
 
+/** 项目目录体检结果：选完目录就知道它是不是真的「项目源码目录」 */
+export interface RootProbe {
+  exists: boolean;
+  sourceFiles: number;
+  topEntries: number;
+  preview: string[];
+  looksLikeInstallDir: boolean;
+  /** 空 = 正常；非空 = 选错目录的具体原因 */
+  reason: string;
+}
+
 /** history.json 中的快照元信息 */
 export interface HistoryMeta {
   id: string;
@@ -681,6 +692,10 @@ export const api = {
     }),
   /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
   readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),
+  /** 项目目录体检：全量语言扫整个项目根，回答「这是不是真的项目源码目录」 */
+  probeProjectRoot: (root: string) => invoke<RootProbe>("probe_project_root", { root }),
+  /** 全量源码读取：扫整个项目根（非 C++ 专用），供分析任意项目注入真实源码 */
+  readProjectSourcesAll: (root: string) => invoke<SourceBundle>("read_project_sources_all", { root }),
   /** Project RAG 第一步：递归 src/ 提取目录树 + 函数/类签名 */
   analyzeProject: (root: string) => invoke<AnalyzeResult>("analyze_project", { root }),
   /** Project RAG 第二步：只读取点名文件的完整源码（白名单过滤） */
