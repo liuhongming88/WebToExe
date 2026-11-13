@@ -15,9 +15,15 @@ function reload() {
   void webchat.reload();
 }
 
-/** 启动动画播完：放行原生网页子窗口，网页随即出现在同一个位置 */
-function onSplashFinished() {
+/** 启动屏两段式（消除空窗期）：
+ *  ready@4.8s：先挂载网页子窗口，但定格帧仍垫底，画面不中断；
+ *  finished@网页挂载完成：淡出定格帧，露出已就绪的网页。 */
+const splashDone = ref(false);
+function onSplashReady() {
   void webchat.markSplashReady();
+}
+function onSplashFinished() {
+  splashDone.value = true;
 }
 
 onMounted(async () => {
@@ -39,8 +45,12 @@ onBeforeUnmount(() => {
   <div class="web-pane">
     <div id="webview-container" ref="host" class="web-host">
       <!-- 启动动画只占「网页窗口」这一块：主界面其余部分照常显示、可交互。
-           播完 emit finished → markSplashReady() 放行原生子 Webview，网页就地出现。 -->
-      <StartupSplash v-if="!webchat.splashReady" @finished="onSplashFinished" />
+           两段式：ready@4.8s 挂载网页（定格帧垫底）→ finished 淡出定格帧，网页就地出现。 -->
+      <StartupSplash
+        v-if="!splashDone"
+        @ready="onSplashReady"
+        @finished="onSplashFinished"
+      />
       <div v-if="webchat.splashReady && (!webchat.mounted || webchat.error)" class="tip">
         <p v-if="webchat.error" class="err">{{ webchat.error }}</p>
         <p v-else class="muted">{{ webchat.currentSiteName }} 网页正在加载…</p>

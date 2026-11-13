@@ -17,8 +17,6 @@
         ×
       </button>
     </div>
-    <!-- 新建任务按钮：仅开发者模式显示（专业模式不占位），收纳到任务栏最右端 -->
-    <button v-if="dev.enabled" class="new-tab-btn new-tab-right" title="新建任务" @click="handleNewTask"> + </button>
   </div>
 </template>
 
@@ -43,11 +41,6 @@ watch(
   },
   { immediate: true },
 );
-
-const handleNewTask = () => {
-  const name = prompt("请输入任务名称 (例如: 贪吃蛇大屏):");
-  if (name) taskStore.createTask(name);
-};
 
 // Step 3 内存回收：关闭 Tab = 清 taskStore 数据 + 释放主脑互斥锁（运行中则先取消）
 // + 清 buildStore 该 Tab 的构建状态/反向映射。两者必须成对调用，防状态串线与泄漏。
@@ -120,15 +113,4 @@ const handleCloseTask = (task: TaskContext) => {
   background: #e74c3c;
   color: #fff;
 }
-.new-tab-btn {
-  background: transparent;
-  border: none;
-  color: #aaa;
-  font-size: 18px;
-  cursor: pointer;
-  padding: 0 10px;
-}
-.new-tab-btn:hover { color: #fff; }
-/* 开发者模式的 + ：推到任务栏最右端 */
-.new-tab-btn.new-tab-right { margin-left: auto; }
 </style>

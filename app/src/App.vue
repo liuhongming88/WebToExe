@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
 import { useDevmodeStore } from "./stores/devmode";
+import { encodeStartMode, resolveStartMode } from "./stores/startMode";
 import { useKidmodeStore } from "./stores/kidmode";
 import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
@@ -30,15 +31,16 @@ const webchat = useWebchatStore();
     播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
     主界面在此期间照常显示、照常可交互。 */
 
-/** 启动模式记忆 key：pro=专业（默认）/ kid=儿童 / dev=开发者 */
+/** 启动模式：记忆只用于恢复上次的选择；读不到记忆（首次安装运行）→ 默认专业模式。
+    解析逻辑在 stores/startMode.ts（纯函数，有单测护栏），这里只负责按结果调对应初始化链。 */
 const LS_START_MODE = "webtoexe.startMode";
+const startMode = resolveStartMode();
 
 // 启动模式记忆：默认专业版；上次退出前用儿童/开发者模式则重启直接进对应界面。
 // 复用 kid.set / dev.setEnabled 的完整初始化链（技能锁、主题切换、网页隐藏都会被监听器接管）
 try {
-  const saved = localStorage.getItem(LS_START_MODE);
-  if (saved === "kid") void kid.set(true);
-  else if (saved === "dev") dev.setEnabled(true);
+  if (startMode === "kid") void kid.set(true);
+  else if (startMode === "dev") dev.setEnabled(true);
 } catch {
   // 读不到本地记忆：默认专业版
 }
@@ -48,7 +50,7 @@ watch(
   () => [kid.enabled, dev.enabled] as const,
   ([k, d]) => {
     try {
-      localStorage.setItem(LS_START_MODE, d ? "dev" : k ? "kid" : "pro");
+      localStorage.setItem(LS_START_MODE, encodeStartMode(k, d));
     } catch {
       // 写不进不影响本次运行
     }
