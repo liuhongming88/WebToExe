@@ -59,7 +59,7 @@ jobs:
           releaseBody: |
             自动构建产物（Windows x64 NSIS 安装包，已签名）。
 
-            - 主仓库（国内加速）：https://gitee.com/WebToExe/WebToExe
+            - 主仓库（国内加速）：https://gitee.com/WebToExe/WebToExeLhm
             - 本页为国际备份与流水线产物
           releaseDraft: true
           prerelease: false

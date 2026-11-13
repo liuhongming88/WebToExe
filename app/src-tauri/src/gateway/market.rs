@@ -23,10 +23,10 @@ use super::router::json_error;
 
 /// 市场清单源：Gitee WebToExeLhm 仓库 `updater/plugins/manifest.json`（v6.2.0 开发线）。
 const MANIFEST_URL: &str =
-    "https://gitee.com/WebToExe/WebToExe/raw/v6.2.0/updater/plugins/manifest.json";
+    "https://gitee.com/WebToExe/WebToExeLhm/raw/v6.2.0/updater/plugins/manifest.json";
 /// 兜底源：main 分支（v6.2.0 合并 main 后主用；当前作为网络/分支回退）。
 const MANIFEST_URL_FALLBACK: &str =
-    "https://gitee.com/WebToExe/WebToExe/raw/main/updater/plugins/manifest.json";
+    "https://gitee.com/WebToExe/WebToExeLhm/raw/main/updater/plugins/manifest.json";
 /// 轮询间隔：10 分钟。
 const POLL_INTERVAL: Duration = Duration::from_secs(600);
 
