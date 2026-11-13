@@ -2,7 +2,7 @@
 /**
  * SystemMatrix.vue —— WebToExeLhm 数据大屏（System Matrix）
  * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
- * 数据来源：docs/WebToExeLhm_v6.3.0_功能总结报告.md（2026-11-12 正式发版口径）。
+ * 数据来源：docs/v7.0.1-测试报告.md + docs/FEATURE_SUMMARY.md（2026-11-13 v7.0.1 满血包口径）。
  */
 import { computed } from "vue";
 
@@ -26,13 +26,13 @@ function onCheckUpdate() {
 
 /** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
 const kpis = computed(() => [
-  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "Gitee release #1300343" },
+  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · Gitee release #1306002" },
   { k: "Rust IPC 命令", v: "120+", unit: "个", tag: "20+ 模块" },
   { k: "前端 Pinia stores", v: "45", unit: "个", tag: "单数据源刷新" },
   { k: "内置插件", v: "7", unit: "个", tag: "万物皆可插" },
   { k: "免费模型池", v: "28", unit: "款", tag: "+ auto / fast 伪模型" },
-  { k: "Rust 单元测试", v: "446", unit: "/446", tag: "含网关 quota/circuit" },
-  { k: "前端单元测试", v: "461", unit: "个", tag: "含启动屏闸门回归" },
+  { k: "Rust 单元测试", v: "501", unit: "/510", tag: "9 ignored · 网关 quota/circuit" },
+  { k: "前端单元测试", v: "473", unit: "/473", tag: "44 个 spec 全绿" },
   { k: "网关冒烟集成", v: "6", unit: "/6", tag: "鉴权/配额/熔断/市场" },
   { k: "高危黑名单工具", v: "44", unit: "项", tag: "LOLBins 双保险" },
   { k: "高危 Prompt 正则", v: "22", unit: "类", tag: "RiskGuard 强警告" },
@@ -51,19 +51,21 @@ const fortresses = [
 /** 版本演进时间线 */
 const timeline = [
   { ver: "v5.0.0", date: "2026-11-10", d: "五大核心链路成型（多模式 / 流水线 / 自愈 / 防呆 / 签名更新）" },
-  { ver: "v5.1.0", date: "2026-11-10", d: "多模式互斥修复、状态机重构、契约文档化" },
   { ver: "v6.0.0", date: "2026-11-11", d: "主脑协议自驱动闭环 + 插件管理 IPC（Zip Slip 红线）" },
   { ver: "v6.1.0", date: "2026-11-11", d: "无感网关一键白嫖 + 扩展中心落地 + 抓取防卡死" },
-  { ver: "v6.2.0-beta.1", date: "2026-11-11", d: "网关 Rust 原生化 + 插件市场真实轮询 + Tab 隔离 + 儿童模式" },
-  { ver: "v6.3.0", date: "2026-11-12", d: "插件管家自动吞噬 + 主脑指令控制台 + 安全四阵地 + 极客锁", cur: true },
+  { ver: "v6.3.0", date: "2026-11-12", d: "插件管家自动吞噬 + 主脑指令控制台 + 安全四阵地 + 极客锁" },
+  { ver: "v6.4", date: "2026-11-13", d: "多智体意图大脑：感知四眼 + 结构化记忆召回 + 中途提问状态机" },
+  { ver: "v6.5", date: "2026-11-13", d: "联邦自愈 P2/P3/P4 下行 + OS Tools 沙箱 + Map-Reduce 长文归纳" },
+  { ver: "v7.0.0", date: "2026-11-13", d: "改名 WebToExeLhm + 品牌视频 + 更新/市场链接同步" },
+  { ver: "v7.0.1", date: "2026-11-13", d: "根因层修复 HTML 误报 C++ + AGPL-3.0 开源 + 满血纯净包", cur: true },
 ];
 
 /** 测试矩阵 */
 const tests = [
-  { name: "Rust 单元测试", cmd: "cargo test --lib", result: "418/418", ok: true },
+  { name: "Rust 单元测试", cmd: "cargo test --lib", result: "501/510", ok: true },
   { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
   { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
-  { name: "前端单元测试", cmd: "vitest run", result: "457/458", ok: true },
+  { name: "前端单元测试", cmd: "vitest run", result: "473/473", ok: true },
   { name: "前端安全测试", cmd: "security.spec.ts", result: "22/22", ok: true },
   { name: "前端协议测试", cmd: "auto-scavenge.spec.ts", result: "15/15", ok: true },
 ];
@@ -92,7 +94,7 @@ const tests = [
           <!-- 一句话定位 -->
           <section class="mx-quote">
             <span class="mq-line">“一句话生成并编译本地软件。零环境、全自动，支持 C++ / Python / H5 极速出包。”</span>
-            <span class="mq-tag">用极致的防守，做最野的进攻</span>
+            <span class="mq-tag">AGPL-3.0 开源 · 用极致的防守，做最野的进攻</span>
           </section>
 
           <!-- 核心指标卡 -->

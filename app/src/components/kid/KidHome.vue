@@ -166,6 +166,7 @@ function createRecognition(): SpeechRecognitionLike | null {
 
 /** 点一下开始/停止录音：直接用 Web Speech API，结果填入输入框 */
 function toggleVoice() {
+  playMagicSfx();
   if (!speechSupported.value) {
     toast.push("这个系统暂时不支持语音识别，请打字告诉我吧～", 3500);
     return;
@@ -200,6 +201,7 @@ function toggleVoice() {
 // —— 📸 选张图（复用现有 sendWebImage；儿童模式下自动恢复/隐藏 Webview）——
 async function pickAndSendImage() {
   if (shotBusy.value) return;
+  playMagicSfx();
   shotBusy.value = true;
   let needHideAgain = false;
   try {
@@ -258,6 +260,7 @@ const showTrial = computed(() => !agent.webReady);
 
 async function trial() {
   if (trialBusy.value) return;
+  playMagicSfx();
   if (!draft.value.trim()) {
     toast.push("先在上方告诉我你想做什么游戏哦～");
     return;
@@ -370,6 +373,7 @@ function addCustomTemplate() {
   const title = tplDraft.value.title.trim();
   const prompt = tplDraft.value.prompt.trim();
   if (!title || !prompt) return;
+  playMagicSfx();
   customTemplates.value.push({
     id: `ct-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     icon: "⭐",
@@ -383,11 +387,13 @@ function addCustomTemplate() {
   toast.push(`✅ 已保存模板「${title}」，点卡片就能用～`, 3000);
 }
 function removeCustomTemplate(id: string) {
+  playMagicSfx();
   customTemplates.value = customTemplates.value.filter((t) => t.id !== id);
   persistCustomTemplates();
 }
 /** 点自定义模板：一键填进输入框（与预设卡一致） */
 function useCustomTemplate(t: KidTemplate) {
+  playMagicSfx();
   draft.value = t.prompt;
 }
 // 启动时读回已保存的自定义模板
@@ -443,6 +449,7 @@ const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !re
 /** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针） */
 async function dispatch() {
   if (!canSend.value) return;
+  playMagicSfx();
   // 游戏要有个家：没有目录时平台自动建一个，不再弹系统对话框
   if (!project.root) {
     const ok = await project.ensureAuto(draft.value.trim());
@@ -467,6 +474,7 @@ const launching = ref("");
 async function play(a: Artifact) {
   const root = a.root ?? project.root;
   if (!root || launching.value) return;
+  playMagicSfx();
   launching.value = a.path;
   try {
     await api.runArtifact(root, a.path);
@@ -488,6 +496,7 @@ async function play(a: Artifact) {
 async function reveal(a: Artifact) {
   const root = a.root ?? project.root;
   if (!root) return;
+  playMagicSfx();
   try {
     await api.revealArtifact(root, a.path);
   } catch (e) {
@@ -502,6 +511,7 @@ const deleting = ref("");
 async function remove(a: Artifact) {
   const root = a.root ?? project.root;
   if (!root || deleting.value) return;
+  playMagicSfx();
   deleting.value = a.path;
   try {
     await api.deleteArtifact(root, a.path);
@@ -534,7 +544,7 @@ function fmtSize(bytes: number): string {
             :class="{ open: paletteOpen }"
             title="🎨 魔法换色"
             aria-label="魔法换色"
-            @click.stop="paletteOpen = !paletteOpen"
+            @click.stop="playMagicSfx(); paletteOpen = !paletteOpen"
           >
             🎨
           </button>
@@ -625,7 +635,7 @@ function fmtSize(bytes: number): string {
           :key="t.title"
           class="tpl-card"
           :disabled="busy || repairing"
-          @click="draft = t.prompt"
+          @click="playMagicSfx(); draft = t.prompt"
         >
           <span class="t-icon">{{ t.icon }}</span>
           <span class="t-title">{{ t.title }}</span>
@@ -635,7 +645,7 @@ function fmtSize(bytes: number): string {
           class="tpl-card tpl-add"
           :disabled="busy || repairing"
           title="保存一个常用游戏模板，下次一键调用"
-          @click="addTplOpen = true"
+          @click="playMagicSfx(); addTplOpen = true"
         >
           <span class="t-icon">➕</span>
           <span class="t-title">我的模板</span>
@@ -655,7 +665,7 @@ function fmtSize(bytes: number): string {
             class="tpl-del"
             title="删除这个模板"
             aria-label="删除模板"
-            @click.stop="removeCustomTemplate(t.id)"
+            @click.stop="playMagicSfx(); removeCustomTemplate(t.id)"
           >
             ×
           </span>
@@ -688,7 +698,7 @@ function fmtSize(bytes: number): string {
           />
         </label>
         <div class="tpl-modal-actions">
-          <button class="tpl-btn ghost" @click="addTplOpen = false">取消</button>
+          <button class="tpl-btn ghost" @click="playMagicSfx(); addTplOpen = false">取消</button>
           <button
             class="tpl-btn primary"
             :disabled="!tplDraft.title.trim() || !tplDraft.prompt.trim()"

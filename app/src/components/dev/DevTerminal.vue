@@ -79,7 +79,6 @@ const agent = useAgentStore();
 const toast = useToastStore();
 const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
-const configOpen = ref(false);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
 /** 头部 ⋯ 三点气泡：收纳外部抓取等终端操作（外脑网关已并入极客保险箱，不再放这里） */
@@ -155,11 +154,6 @@ function pickProject() {
   void project.pick();
 }
 
-function openGateway() {
-  menuOpen.value = false;
-  configOpen.value = true;
-}
-
 function clearTerminal() {
   menuOpen.value = false;
   dev.clear();
@@ -205,10 +199,6 @@ async function send() {
   await useOrchestratorStore().dispatch(text);
 }
 
-async function saveGateway() {
-  await dev.saveGateway();
-}
-
 function onKeydown(e: KeyboardEvent) {
   // Enter 发送，Shift+Enter 换行（终端习惯）
   if (e.key === "Enter" && !e.shiftKey) {
@@ -224,7 +214,6 @@ function onDocClick() {
 }
 
 onMounted(() => {
-  void dev.loadGateway();
   void skills.ensure();
   document.addEventListener("click", onDocClick);
 });
@@ -262,14 +251,6 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
       </div>
     </div>
 
-    <!-- 外脑网关配置：OpenAI 兼容 /chat/completions；DSH 本地网关直接填 127.0.0.1 -->
-    <div v-if="configOpen" class="dev-cfg">
-      <input v-model="dev.gateway.baseUrl" class="cfg-input grow" placeholder="http://127.0.0.1:8787/v1（本地 DSH 网关）" />
-      <input v-model="dev.gateway.model" class="cfg-input" placeholder="模型名（如 auto / fast）" />
-      <input v-model="dev.gateway.apiKey" class="cfg-input" type="password" placeholder="本地网关免 Key，可留空" />
-      <button class="cfg-save" @click="saveGateway">保存</button>
-    </div>
-
     <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字。
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
@@ -304,7 +285,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           <div class="bar-left">
             <!-- 单图标模式切换：与浮动坞一致，一次只显示「专业 / 儿童」切换图标 -->
             <ModeSwitch class="dev-seg" tone="dark" variant="single" />
-            <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 网关 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
+            <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
             <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 4h2a2 2 0 0 1 0 4h-2v4H7a2 2 0 0 0 0 4h2v2h4v-2a2 2 0 0 1 4 0v2h2v-4h2a2 2 0 0 1 0-4h-2V8h2a2 2 0 0 0 0-4h-2V2h-4v2a2 2 0 0 1-4 0V2H9z" />
@@ -325,7 +306,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           </div>
         </div>
 
-        <!-- ＋ 菜单：收纳项目 / 全部允许 / 网关 / 清空终端 -->
+        <!-- ＋ 菜单：收纳项目 / 全部允许 / 清空终端 -->
         <div v-if="menuOpen" class="pop" @click.stop>
           <button class="pop-item" :title="project.root || '未选择项目：点击切换 / 新建目录'" @click="pickProject">
             📁 项目：{{ projectLabel }}
@@ -333,7 +314,6 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
             ✔️ 全部允许（全自动）
           </div>
-          <button class="pop-item" @click="openGateway">⚙ 外脑网关配置</button>
           <button class="pop-item" @click="clearTerminal">🧹 清空终端</button>
         </div>
 
@@ -404,23 +384,6 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   animation: dots-spin 0.8s linear infinite;
 }
 @keyframes dots-spin { to { transform: rotate(360deg); } }
-
-.dev-cfg {
-  display: flex; gap: 8px; align-items: center;
-  padding: 10px 14px; border-bottom: 1px solid #1f2633; background: #0d1119;
-}
-.cfg-input {
-  width: 190px; padding: 6px 9px; border-radius: 6px;
-  border: 1px solid #263043; background: #0a0f17; color: #c9d1d9;
-  font-family: inherit; font-size: 12px; outline: none;
-}
-.cfg-input.grow { flex: 1; width: auto; min-width: 0; }
-.cfg-input:focus { border-color: #4d8dff; }
-.cfg-save {
-  flex-shrink: 0; padding: 6px 14px; border-radius: 6px; cursor: pointer;
-  border: 1px solid #4d8dff; background: #16324f; color: #8ab4f8; font-family: inherit; font-size: 12px;
-}
-.cfg-save:hover { background: #4d8dff; color: #fff; }
 
 .dev-out {
   flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;

@@ -33,7 +33,7 @@ describe("首启登录引导", () => {
   it("默认停在 DeepSeek，按钮显示「登录豆包」", async () => {
     const { wrapper } = await mountOverlay();
     expect(wrapper.text()).toContain("DeepSeek");
-    expect(wrapper.find("button").text()).toContain("登录豆包");
+    expect(wrapper.find("button").text()).toContain("我已登录 DeepSeek，下一步");
     expect(wrapper.find("button").text()).not.toContain("登录完成");
   });
 
@@ -43,7 +43,7 @@ describe("首启登录引导", () => {
     await wrapper.find("button").trigger("click");
     await flushPromises();
     expect(switchSite).toHaveBeenLastCalledWith("doubao");
-    expect(wrapper.find("button").text()).toContain("登录千问");
+    expect(wrapper.find("button").text()).toContain("我已登录 豆包，下一步");
 
     await wrapper.find("button").trigger("click");
     await flushPromises();
