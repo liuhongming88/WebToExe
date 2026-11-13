@@ -24,9 +24,10 @@ const busy = ref(false);
 
 const current = computed(() => STEPS[stepIndex.value]);
 const isLast = computed(() => stepIndex.value === STEPS.length - 1);
-/** 最后一步显示「登录完成」，其余显示下一家（登录豆包 / 登录千问） */
+/** 最后一步显示「登录完成」，其余显示「我已登录 <当前>，下一步」——
+ *  与上方 tip「请先在中间登录 <当前>」严格对齐，消除「登 DeepSeek 还是登豆包」的认知错乱 */
 const buttonText = computed(() =>
-  isLast.value ? "✅ 登录完成" : `登录${STEPS[stepIndex.value + 1].name}`,
+  isLast.value ? "✅ 登录完成" : `我已登录 ${current.value.name}，下一步`,
 );
 
 onMounted(async () => {
@@ -70,7 +71,7 @@ async function next() {
       <p class="tip">
         <template v-if="stepIndex === 0">
           请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />
-          登录后继续设置豆包与千问
+          完成后点下方按钮，继续设置豆包与千问
         </template>
         <template v-else>
           中间网页已切换到 <b>{{ current.name }}</b> 登录页<br />

@@ -408,8 +408,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。 -->
-  <div class="dock-root" title="输入工具栏" @click.stop>
+  <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。
+       无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
+  <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div class="dock">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
     <div
@@ -653,7 +654,9 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 停靠栏：中栏文档流里的一行，与面板同宽，常驻可见。 */
+/* 停靠栏：中栏文档流里的一行，与面板同宽，常驻可见。
+   无鼠标悬停时自动变淡半透明（让中间网页显得更开阔），悬停或菜单/语音展开时恢复全透明。
+   半透明仍可点击（opacity 不影响事件），功能入口不丢失。 */
 .dock-root {
   flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
@@ -661,7 +664,11 @@ onUnmounted(() => {
   background: var(--bg-base);
   border-top: 1px solid var(--border-color);
   pointer-events: auto;
+  opacity: 0.38;
+  transition: opacity 0.28s ease;
 }
+.dock-root:hover,
+.dock-root.menu-open { opacity: 1; }
 .dock {
   position: relative;
   display: flex; align-items: center; gap: 4px;

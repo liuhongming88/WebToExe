@@ -5,11 +5,18 @@
            视频按 1280×720 原生尺寸为上限居中播放，绝不放大。顶栏只是窗口边框，
            不是旧动画叠层（极光 / CRT 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示已全部清除）。 -->
       <div class="video-window">
-        <div class="window-bar">
-          <span class="w-dot close"></span>
-          <span class="w-dot min"></span>
-          <span class="w-dot max"></span>
-          <span class="w-address"></span>
+      <div class="window-bar">
+        <!-- Windows 风格窗口栏（替代 Mac 红黄绿三圆点）：跳过按钮 + 地址条 + 静音，
+             不模拟 Mac 窗口控件，避免 Windows 系统下违和；「跳过」是真实可用的入口 -->
+        <button
+          class="skip-btn"
+          title="跳过启动动画，直接进入"
+          aria-label="跳过启动动画"
+          @click.stop="emitFinished"
+        >
+          ⏭ 跳过
+        </button>
+        <span class="w-address"></span>
           <!-- 关闭声音：用户不想要声音可点关，localStorage 记住，下次不再开声 -->
           <button
             class="mute-btn"
@@ -203,7 +210,7 @@ onUnmounted(() => {
   border: 1px solid rgba(140, 180, 255, 0.18);
 }
 
-/* 窗口顶栏：三点 + 地址条占位，纯窗口边框，不含任何文字/动画 */
+/* 窗口顶栏：跳过按钮 + 地址条占位，纯 Windows 风格窗口边框，不含任何文字/动画 */
 .window-bar {
   flex: 0 0 28px;
   height: 28px;
@@ -214,10 +221,26 @@ onUnmounted(() => {
   background: #171b2b;
   border-bottom: 1px solid rgba(140, 180, 255, 0.12);
 }
-.w-dot { width: 8px; height: 8px; border-radius: 50%; opacity: 0.85; }
-.w-dot.close { background: #ff605c; }
-.w-dot.min { background: #ffbd44; }
-.w-dot.max { background: #28c840; }
+/* 跳过启动动画：中性 Windows 风小按钮，真实可点（不模拟 Mac 窗口控件） */
+.skip-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
+}
+.skip-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
 .w-address {
   flex: 1;
   height: 14px;
