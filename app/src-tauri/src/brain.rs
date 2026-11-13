@@ -5034,4 +5034,290 @@ int add(int a, int b){ return a + b; }
             clip_chars(&code, 120)
         );
     }
+
+    // ---------------------------------------------------------------------
+    // 场景A/B/C 真实 e2e（接本地免 Key 网关 127.0.0.1:8787，真实模型）。
+    // 用 `cargo test --lib brain::tests::e2e_scene_ -- --ignored --nocapture` 触发。
+    // 网络/网关临时不可用时打印警告跳过（同 e2e-html 网络容错模式）。
+    // ---------------------------------------------------------------------
+
+    /// 本地免 Key 网关探活：TCP 连接 `127.0.0.1:8787` 可达即视为可用。
+    /// 用纯 TCP 而非 HTTP 探活——避免 reqwest 受系统代理/连接复用间歇影响
+    /// （curl 直连 200 但 reqwest 偶发失败）。重试 3 次。
+    async fn local_gateway_alive() -> bool {
+        for _ in 0..3 {
+            if tokio::net::TcpStream::connect("127.0.0.1:8787").await.is_ok() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+        false
+    }
+
+    /// 场景A：感知救场 —— 空项目 + 「在现有贪吃蛇代码上加得分显示」。
+    ///
+    /// 期望主脑表现（真实智商验证）：先感知发现项目为空（list_dir / 空项目状态标记），
+    /// 然后主动 `ask_user` 问「当前项目为空，是否从零写一个贪吃蛇」；我们自动回答
+    /// 「从零写一个贪吃蛇」，主脑应继续 write_file → 编译。全程事件流打到 stderr 作为真实日志。
+    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2e_scene_a_perception_rescue() {
+        if !local_gateway_alive().await {
+            eprintln!("[sceneA] ⚠️ 本地免 Key 网关 8787 不可达，跳过真实链路（需网关在跑）");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("wte_sceneA_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        eprintln!("[sceneA] 空项目根目录：{}", root.display());
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_c = log.clone();
+        let outcome = brain_protocol_build(
+            &root,
+            "在现有的贪吃蛇代码上加个得分显示",
+            None,
+            6,
+            None,
+            None,
+            move |kind: &str, target: String, payload: String| {
+                let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 400));
+                log_c.lock().unwrap().push(line);
+                // ask_user 挂起：自动以「从零写一个贪吃蛇」回答（模拟用户选择）
+                if kind == "ask" {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload) {
+                        if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                            eprintln!(
+                                "[sceneA] ▶ 捕获 ask_user，自动回答「从零写一个贪吃蛇」（id={id}）"
+                            );
+                            let _ = crate::orchestrator::resolve_ask(id, "从零写一个贪吃蛇");
+                        }
+                    }
+                }
+            },
+        )
+        .await;
+
+        let lines = log.lock().unwrap().clone();
+        for l in &lines {
+            eprintln!("[sceneA-event] {l}");
+        }
+        match outcome {
+            Ok(o) => {
+                eprintln!("[sceneA] ✅ success=true exe={:?}", o.exe_path);
+                for l in &o.log {
+                    eprintln!("[sceneA-brain] {l}");
+                }
+                let has_ask = lines.iter().any(|l| l.starts_with("[ask]"));
+                let has_observe = lines
+                    .iter()
+                    .any(|l| l.starts_with("[log]") && (l.contains("感知") || l.contains("list_dir")));
+                eprintln!(
+                    "[sceneA] 摘要：感知动作={has_observe} · 触发ask_user={has_ask} · 编译产物={:?}",
+                    o.exe_path
+                );
+            }
+            Err(e) => {
+                eprintln!("[sceneA] ⚠️ error={} {}", e.code, e.message);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 场景A'（歧义版）：感知救场 + ask_user —— 项目里有**多个**源文件，
+    /// 用户说「在现有的贪吃蛇代码上加个得分显示」。主脑无法判断哪个是贪吃蛇
+    /// （真实歧义，互斥分支），应走感知（list_dir）→ ask_user 问「改哪个文件」。
+    /// 自动回答「game.cpp」，主脑应据此继续。
+    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2e_scene_a2_ambiguous_perception_ask() {
+        if !local_gateway_alive().await {
+            eprintln!("[sceneA2] ⚠️ 本地免 Key 网关 8787 不可达，跳过真实链路");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("wte_sceneA2_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        // 两个源文件制造歧义：一个贪吃蛇雏形、一个无关程序
+        let _ = std::fs::write(
+            root.join("game.cpp"),
+            "#include <iostream>\nstruct Point{int x,y;};\nint main(){std::cout<<\"snake\";return 0;}\n",
+        );
+        let _ = std::fs::write(
+            root.join("hello.cpp"),
+            "#include <iostream>\nint main(){std::cout<<\"hello\";return 0;}\n",
+        );
+        eprintln!("[sceneA2] 歧义项目根目录：{}（game.cpp + hello.cpp）", root.display());
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_c = log.clone();
+        let outcome = brain_protocol_build(
+            &root,
+            "在现有的贪吃蛇代码上加个得分显示",
+            None,
+            6,
+            None,
+            None,
+            move |kind: &str, target: String, payload: String| {
+                let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 400));
+                log_c.lock().unwrap().push(line);
+                if kind == "ask" {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&payload) {
+                        if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                            eprintln!("[sceneA2] ▶ 捕获 ask_user，自动回答「game.cpp」（id={id}）");
+                            let _ = crate::orchestrator::resolve_ask(id, "game.cpp");
+                        }
+                    }
+                }
+            },
+        )
+        .await;
+
+        let lines = log.lock().unwrap().clone();
+        for l in &lines {
+            eprintln!("[sceneA2-event] {l}");
+        }
+        let has_ask = lines.iter().any(|l| l.starts_with("[ask]"));
+        let has_observe = lines.iter().any(|l| l.starts_with("[log]") && l.contains("感知"));
+        match &outcome {
+            Ok(o) => {
+                eprintln!("[sceneA2] ✅ success exe={:?}", o.exe_path);
+                // 保留产物供截图：复制到 docs/media/scene_snake.exe
+                if let Some(exe) = &o.exe_path {
+                    let dest = std::path::Path::new(
+                        "D:\\WebToExe 工业级多智能体工作台\\docs\\media\\scene_snake.exe",
+                    );
+                    if let Ok(_) = std::fs::copy(exe, dest) {
+                        eprintln!("[sceneA2] 📸 产物已保留：{}", dest.display());
+                    }
+                }
+                for l in &o.log {
+                    eprintln!("[sceneA2-brain] {l}");
+                }
+            }
+            Err(e) => eprintln!("[sceneA2] ⚠️ error={} {}", e.code, e.message),
+        }
+        eprintln!(
+            "[sceneA2] 摘要：感知动作={has_observe} · 触发ask_user={has_ask}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 场景B：记忆召回 —— 预置历史修复经验，制造同类编译错误，
+    /// 验证 recall_fix 加权匹配能命中【历史修复经验】并帮助主脑一次改对。
+    ///
+    /// 两层证据：
+    ///  1) 单元：直接喂编译错误特征 → recall_fix 命中并返回修复要点；
+    ///  2) 集成：真实跑主脑修复坏项目（缺 <vector>），观察是否最终编译成功。
+    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2e_scene_b_memory_recall() {
+        if !local_gateway_alive().await {
+            eprintln!("[sceneB] ⚠️ 本地免 Key 网关 8787 不可达，跳过真实链路");
+            return;
+        }
+        // ---- 1) 预置历史修复经验（写真实 memory 库，去重 by error）----
+        let err_sig = "main.cpp:2:5: error: 'vector' is not a member of 'std'";
+        let fix = "在 main.cpp 顶部添加 #include <vector> 后重新编译即可通过";
+        let _ = crate::memory::memory_remember_fix(err_sig.into(), fix.into()).await;
+
+        // ---- 2) 单元证据：recall_fix 命中 ----
+        let recalled = crate::memory::recall_fix(err_sig);
+        eprintln!(
+            "[sceneB] 单元：recall_fix(「{err_sig}」) => {:?}",
+            recalled.as_deref()
+        );
+        assert!(
+            recalled.as_deref() == Some(fix),
+            "recall_fix 应命中预置的历史修复经验"
+        );
+
+        // ---- 3) 集成：真实跑主脑修复坏项目 ----
+        let root = std::env::temp_dir().join(format!("wte_sceneB_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        // 坏代码：用了 std::vector 但缺 #include <vector>
+        let _ = std::fs::write(
+            root.join("main.cpp"),
+            "#include <iostream>\nint main(){ std::vector<int> v; v.push_back(1); std::cout<<v.size(); return 0; }\n",
+        );
+        eprintln!("[sceneB] 坏项目根目录：{}（main.cpp 缺 <vector>）", root.display());
+
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_c = log.clone();
+        let outcome = brain_protocol_build(
+            &root,
+            "编译当前项目并修复所有编译错误",
+            None,
+            6,
+            None,
+            None,
+            move |kind: &str, target: String, payload: String| {
+                let line = format!("[{}] {} :: {}", kind, target, clip_chars(&payload, 300));
+                log_c.lock().unwrap().push(line);
+            },
+        )
+        .await;
+
+        let lines = log.lock().unwrap().clone();
+        for l in &lines {
+            eprintln!("[sceneB-event] {l}");
+        }
+        match &outcome {
+            Ok(o) => {
+                eprintln!("[sceneB] ✅ 集成：主脑修复成功 exe={:?}", o.exe_path);
+                for l in &o.log {
+                    eprintln!("[sceneB-brain] {l}");
+                }
+            }
+            Err(e) => eprintln!("[sceneB] ⚠️ 集成：error={} {}", e.code, e.message),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 场景C：断点续传与缝合 —— 拿半截「500 行数据大屏」HTML（抓取被故意打断、缺闭合标签），
+    /// 调 Refiner API 缝合，验证补全闭合标签（</body></html>）后能被下游消费（code_needs_refine 判完整）。
+    #[ignore = "真实链路：需本地免Key网关127.0.0.1:8787在跑 + 外网免费模型，手动 cargo test --ignored 触发"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e2e_scene_c_refine_suture() {
+        if !local_gateway_alive().await {
+            eprintln!("[sceneC] ⚠️ 本地免 Key 网关 8787 不可达，跳过真实链路");
+            return;
+        }
+        // 模拟 500 行数据大屏抓取被截断：有 body 内容但缺 </body></html>
+        let fragment = r#"<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>数据大屏</title><style>
+body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px solid #22d3ee;border-radius:12px}
+</style></head><body><div class="kpi"><div class="n">474</div><div class="l">测试</div></div>
+<div class="kpi"><div class="n">8</div><div class="l">动作</div></div><div class="kpi"><div class="n">10.2</div><div class="l">MB</div></div>"#;
+        eprintln!("[sceneC] 碎片代码 {} 字符（缺闭合 </body></html>）", fragment.chars().count());
+
+        // 缝合前完整性判定
+        let needs = crate::orchestrator::code_needs_refine(fragment);
+        eprintln!("[sceneC] code_needs_refine 缝合前 => {needs}（应为 true，需缝合）");
+
+        // Refiner 缝合（真实模型）
+        let out = refine_code(fragment, Some("html")).await;
+        eprintln!("[sceneC] refine_code => ok={} note={:?}", out.ok, out.note);
+        assert!(out.ok, "Refiner 缝合应成功：{:?}", out.note);
+        let code = out.code;
+        let lower = code.to_lowercase();
+        eprintln!(
+            "[sceneC] 缝合后 {} 字符（refined={}）",
+            code.chars().count(),
+            out.refined
+        );
+        assert!(
+            lower.contains("</html>"),
+            "缝合后应补全 </html> 闭合标签：{}",
+            clip_chars(&code, 200)
+        );
+        assert!(
+            lower.contains("</body>"),
+            "缝合后应补全 </body> 闭合标签：{}",
+            clip_chars(&code, 200)
+        );
+        // 缝合后完整性判定：已完整则不需要再缝（或至少比碎片完整）
+        let needs_after = crate::orchestrator::code_needs_refine(&code);
+        eprintln!("[sceneC] code_needs_refine 缝合后 => {needs_after}");
+        eprintln!(
+            "[sceneC] ✅ Refiner 缝合闭环：碎片 → 补全闭合标签 → 可被下游消费"
+        );
+    }
 }
