@@ -1,11 +1,11 @@
 {
-  "version": "6.3.0",
-  "notes": "WebToExe v6.3.0（最终版，2026-11-13）：插件调用看门狗白等 30s 已修复（约 267× 提速）+ 补全儿童编译/插件调用/自举修复 E2E + 自身完整性校验（minisign 验签随包分发）+ 插件管家自主吞噬 + 免Key免费模型网关 + 三模式工作台（儿童/专业/开发者）",
-  "pub_date": "2026-11-12T23:47:16Z",
+  "version": "7.0.0",
+  "notes": "WebToExeLhm v7.0.0：全量品牌改名 WebToExe→WebToExeLhm；联邦自愈 P2 上行/P3 下行/P4 聚合脚本对齐数据收集仓库 web-to-exe-lhm-reports；启动动画品牌化（WebToExeLhm 赛博视频）；后台隐藏 Webview 使儿童/开发者切回专业模式不再闪；版本提升至 7.0.0。",
+  "pub_date": "2026-11-13T09:51:16Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQStyMGVrb3J0SytRTnJtNm5WY2RTRHZJakF5M2MyMzdTQmdhS3RwMnhIQ1YwK2kxWUgraTF5VUlTcGlzM0hzRzRNKzg3emF6Z1VCSGF4bHBleHgydFF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NTI3MjM2CWZpbGU6V2ViVG9FeGVfNi4zLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjYuMy4wCjVIR2tIUW5CUHl6OVV6NmVXZEp5ZnVKZWlVRzVGT1pOSnhtdEdLUVpmZUdFMkM0OFFmSXhDVW56ZUxGQmJIbDNIWUtoWW5iMFBLSmZMNTVaOHptckF3PT0K",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v6.3.0/WebToExe_6.3.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQS84eUxlNWpoSFBqOTZzbDRKSE5WT1NRMm1WU0pQVmNvUWdJTHZqQUVrcCszUUd5RGpqRUREcEN2Um9uSDJwZWVEYlBlRUZoeEtEYjJUekZwSi9TWXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NTYzNDc2CWZpbGU6V2ViVG9FeGVMaG1fNy4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjcuMC4wClgvRjcwcmxyZTZTUm9KalJ3b2ZmTnJibHFsOG9vZExOL3VvcklBdGpzNlBYNGpUQ2p3TWwyTDJEUExlc1ZWRmV1WVh4ZjNaQlk1bDFRTnU5dGlkL0NnPT0K",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v7.0.0/WebToExeLhm_7.0.0_x64-setup.exe"
     }
   }
 }
