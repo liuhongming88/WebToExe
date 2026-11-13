@@ -26,7 +26,7 @@ function onCheckUpdate() {
 
 /** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
 const kpis = computed(() => [
-  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · Gitee release #1306002" },
+  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · Gitee release #1306014" },
   { k: "Rust IPC 命令", v: "120+", unit: "个", tag: "20+ 模块" },
   { k: "前端 Pinia stores", v: "45", unit: "个", tag: "单数据源刷新" },
   { k: "内置插件", v: "7", unit: "个", tag: "万物皆可插" },
