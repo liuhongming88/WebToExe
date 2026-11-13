@@ -65,3 +65,16 @@ scripts/acceptance/reports/work/
 # 宣传素材（README 截图，显式入库）
 !docs/media/
 !docs/media/**
+
+# 仓库完美态：根目录仅保留 app/ docs/ updater/ README.md LICENSE .gitignore .github/
+# 以下为本地保留、不上传（git rm --cached 移出跟踪，文件仍在本机）
+# 根目录重复配置，updater/latest.json 为权威
+/latest.json
+# 验收测试工具（first-pass/levels/cases/fixtures）
+/scripts/
+# Android 打包壳（gradle 工程，本地构建用）
+/toolchains/
+# 验收运行截图与产物二进制，非门面素材
+docs/media/scene_snake*
+# 本地工作文档（测试报告/真机验收手册），入 docs/ 才入库
+v7.0.1-*.md
