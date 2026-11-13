@@ -28,6 +28,7 @@ import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist, BRAIN_MIN_H } from "../../stores/layout";
 import { useChatStore } from "../../stores/chat";
+import { useSkillsStore } from "../../stores/skills";
 import { api, errMsg, type ProjectMeta } from "../../api/invoke";
 import { useThemeStore } from "../../stores/theme";
 import { useProjectStore } from "../../stores/project";
@@ -488,6 +489,9 @@ async function onProjectCreated(meta: ProjectMeta) {
     void project.recordOpen();
     // 刷新左侧代码预览：写入初始占位源码（blank 模板为空则不覆盖）
     if (meta.initialCode) preview.set(meta.initialCode, "新建项目");
+    // 按「起点模板」同步技能：新建「网页应用」项目必须切到大屏/H5 技能，
+    // 否则残留的 cpp_console 会把后续需求当成 C++ 落盘成 main.cpp（稳定复现 bug）。
+    void useSkillsStore().syncForTemplate(meta.template);
     // 产物面板 watch project.root 自动刷新，无需手动触发
     logs.push(
       "SYS",

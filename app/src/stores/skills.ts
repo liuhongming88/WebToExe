@@ -262,6 +262,32 @@ export const useSkillsStore = defineStore("skills", {
         return errMsg(e);
       }
     },
+    /**
+     * 新建项目时按「起点模板」同步技能（RAE 模板即用户明确意图，覆盖手动残留技能）。
+     * 关键修复：之前新建「网页应用」项目后 skills.current 仍是默认 cpp_console，
+     * 导致「写个深色大屏数据看板」被 write_code 当 C++ 落盘成 main.cpp（稳定复现 bug）。
+     * - html → 桌面大屏技能（web_exe 出 .exe）优先，其次移动端 H5；
+     * - python → Python 技能；
+     * - cpp → C++ 控制台（当前不是 C++ 语言时）；
+     * - blank → 不动（交给发送时 routeSkill 按需求识别）。
+     */
+    async syncForTemplate(template: string): Promise<void> {
+      await this.ensure();
+      const has = (n: string) => this.list.some((s) => s.name === n);
+      if (template === "html") {
+        const want = has("bigdata_dashboard")
+          ? "bigdata_dashboard"
+          : has("mobile_web")
+            ? "mobile_web"
+            : "";
+        if (want && this.current !== want) await this.applyAuto(want);
+      } else if (template === "python") {
+        if (has("python") && this.current !== "python") await this.applyAuto("python");
+      } else if (template === "cpp") {
+        if (this.language !== "cpp" && has("cpp_console")) await this.applyAuto("cpp_console");
+      }
+      // blank：不预设语言，交给发送时的意图路由
+    },
     /** 刷新技能列表（导入 / 卸载后调用），保持 current 合法 */
     async refresh(): Promise<void> {
       try {
