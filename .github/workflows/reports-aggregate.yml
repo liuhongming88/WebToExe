@@ -1,0 +1,82 @@
+# P4 联邦自愈聚合：每 6 小时跑聚合脚本 + 官方私钥签名 reports-index.json + 提交回收集仓库。
+#
+# 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
+#   REPORT_SIGNING_KEY   —— ~/.tauri/webtoexe-nopass.key 的完整文件内容（minisign prehashed 私钥，nopass）
+#   REPORTS_PUSH_TOKEN   —— 有收集仓库（WebToExe/webtoexe-reports）写权限的 PAT
+#
+# 流程：
+#   1. checkout 主仓库（拿 app/scripts/aggregate_reports.mjs）
+#   2. git clone 收集仓库（拿 reports/**/*.json）
+#   3. node aggregate_reports.mjs → reports-index.json + reports-issue.md
+#   4. cargo run --bin wte_sign 用官方私钥对 reports-index.json 做 minisign prehashed 签名
+#      （复用 release.yml 的 Rust target 缓存，增量编译很快）
+#   5. 提交回收集仓库
+name: Reports-Aggregate
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  aggregate:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout main repo (聚合脚本)
+        uses: actions/checkout@v4
+        with:
+          path: main
+
+      - name: Clone reports repo (输入报告)
+        shell: bash
+        run: |
+          git clone --depth 1 "https://x-access-token:${{ secrets.REPORTS_PUSH_TOKEN }}@gitee.com/WebToExe/webtoexe-reports.git" reports
+          echo "=== 报告数 ==="
+          find reports/reports -name "*.json" | wc -l
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust target (与 release.yml 同键复用)
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Aggregate reports
+        shell: bash
+        working-directory: main
+        run: |
+          node app/scripts/aggregate_reports.mjs --in ../reports/reports --out ../reports
+
+      - name: Sign reports-index.json (minisign prehashed, 项目自有 wte_sign)
+        shell: bash
+        working-directory: main/app/src-tauri
+        env:
+          REPORT_SIGNING_KEY: ${{ secrets.REPORT_SIGNING_KEY }}
+        run: |
+          # 私钥内容写临时文件（GitHub secret 不可直接作路径）
+          printf '%s' "$REPORT_SIGNING_KEY" > "$RUNNER_TEMP/report-signing.key"
+          cargo run --bin wte_sign -- "$RUNNER_TEMP/report-signing.key" ../../..//reports/reports-index.json "WebToExeLhm federated self-heal index"
+          ls -la ../../../reports/reports-index.json*
+
+      - name: Push back to reports repo
+        shell: bash
+        working-directory: reports
+        run: |
+          git config user.name "webtoexe-bot"
+          git config user.email "bot@webtoexe.local"
+          git add reports-index.json reports-index.json.sig reports-issue.md 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "无新增/变更，跳过提交"
+          else
+            git commit -m "chore(reports): 聚合 $(date -u +%Y-%m-%dT%H:%M:%SZ) · 独立问题 $(node -e "const j=require('./reports-index.json');process.stdout.write(String(j.unique_problems))") 个"
+            git push origin HEAD
+          fi

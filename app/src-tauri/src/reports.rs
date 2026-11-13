@@ -9,7 +9,7 @@
 //! 2. 防抖：同一指纹只暂存一份、只发送一次（防把自己仓库 DDoS）；
 //! 3. 体积：单报告硬上限 8KB，signature ≤200 字符，detail ≤2KB。
 //!
-//! 落盘位置 `%APPDATA%/WebToExe/`：
+//! 落盘位置 `%APPDATA%/WebToExeLhm/`：
 //! - `machine_id`            匿名机器 id（8 hex，与账号体系无关）
 //! - `reports_pending.json`  待发送报告（按指纹去重）
 //! - `reports_sent.json`     已上报指纹（防抖，FIFO 上限 500）
@@ -694,6 +694,180 @@ pub async fn flush_pending_reports(client: &reqwest::Client) -> (usize, usize) {
         let _ = pending_restore(rest);
     }
     (sent, failed)
+}
+
+// ---------------------------------------------------------------------------
+// P3 下行通道：拉 reports-index.json → minisign 验签 → 白名单热重载
+// ---------------------------------------------------------------------------
+
+/// 可自动热重载的配置白名单（与 security 的选择器覆写白名单同源策略）。
+/// 只有这两个文件允许「验签通过后自动应用」；其余一律返回人工确认列表。
+const AUTO_APPLY_TARGETS: &[&str] = &["adapters_override.json", "providers.json"];
+
+/// 聚合索引中的可下发修复
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProposedFix {
+    pub fingerprint: String,
+    pub stage: String,
+    pub error_class: String,
+    pub reporters: u32,
+    pub fix: FixAction,
+}
+
+/// 聚合索引（reports-index.json，P4 产出，带签名）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportIndex {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub built_at: String,
+    #[serde(default)]
+    pub sources: u32,
+    #[serde(default)]
+    pub unique_problems: u32,
+    #[serde(default)]
+    pub proposed_fixes: Vec<ProposedFix>,
+    #[serde(default)]
+    pub issues: Vec<serde_json::Value>,
+}
+
+fn reports_index_url(cfg: &ReportConfig) -> String {
+    format!(
+        "{}/WebToExe/webtoexe-reports/raw/{}/reports-index.json",
+        cfg.endpoint.trim_end_matches('/'),
+        if cfg.branch.trim().is_empty() { "main" } else { &cfg.branch }
+    )
+}
+
+/// 匿名拉取 reports-index.json（公开仓库 raw，HTTP 200 零成本——与 updater 同通道）。
+pub async fn fetch_reports_index(client: &reqwest::Client, cfg: &ReportConfig) -> Result<Vec<u8>, AppError> {
+    let url = reports_index_url(cfg);
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::new("REPORT_DOWN_NET", "拉取 reports-index.json 失败（网络）")
+            .with_detail(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(crate::publish::friendly_http_error(resp.status(), &resp.text().await.unwrap_or_default()));
+    }
+    resp.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| AppError::new("REPORT_DOWN_READ", "读取 reports-index.json 失败").with_detail(e.to_string()))
+}
+
+/// 验签：reports-index.json + 其 `.sig` 文本。验签不过 = 拒绝任何应用。
+pub fn verify_reports_index(index_bytes: &[u8], sig_str: &str) -> Result<(), AppError> {
+    crate::gateway::integrity::verify_index_sig(index_bytes, sig_str.trim())
+        .map_err(|e| AppError::new("REPORT_INDEX_BAD_SIG", "reports-index.json 验签失败（拒绝应用）")
+            .with_detail(e))
+}
+
+/// 解析索引（验签通过后调用）。
+pub fn parse_reports_index(index_bytes: &[u8]) -> Result<ReportIndex, AppError> {
+    serde_json::from_slice(index_bytes)
+        .map_err(|e| AppError::new("REPORT_INDEX_PARSE", "reports-index.json 解析失败").with_detail(e.to_string()))
+}
+
+/// 白名单热重载：把验签通过的 proposed_fixes 应用到本地配置层。
+///
+/// - target ∈ AUTO_APPLY_TARGETS：写入 `%APPDATA%/WebToExeLhm/<target>`（覆盖式合并 JSON），返回 applied 列表；
+/// - 其余 target：返回需要人工确认的列表（不自动写）。
+pub fn apply_proposed_fixes(index: &ReportIndex) -> Result<Vec<ProposedFix>, AppError> {
+    let root = app_data();
+    std::fs::create_dir_all(&root)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let mut applied = Vec::new();
+    let mut manual = Vec::new();
+
+    for p in &index.proposed_fixes {
+        let target = p.fix.target.as_deref().unwrap_or("");
+        if target.is_empty() {
+            manual.push(p.clone());
+            continue;
+        }
+        if !AUTO_APPLY_TARGETS.contains(&target) {
+            manual.push(p.clone());
+            continue;
+        }
+        let target_path = root.join(target);
+        // 合并写：保留已有键，只覆写 fix 描述的补丁（description 暂作为配置片段写入）
+        let mut merged: serde_json::Value = if target_path.exists() {
+            std::fs::read_to_string(&target_path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(serde_json::Value::Object(Default::default()))
+        } else {
+            serde_json::Value::Object(Default::default())
+        };
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert(
+                format!("federated_fix:{}", p.fingerprint),
+                serde_json::json!({
+                    "stage": p.stage,
+                    "error_class": p.error_class,
+                    "reporters": p.reporters,
+                    "applied_at": rfc3339_now(),
+                    "fix": p.fix,
+                }),
+            );
+        }
+        std::fs::write(&target_path, serde_json::to_string_pretty(&merged)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?)
+            .map_err(|e| AppError::new("REPORT_APPLY_WRITE", "热重载写入失败").with_detail(e.to_string()))?;
+        applied.push(p.clone());
+    }
+
+    if !applied.is_empty() {
+        // 写入一条回执到日志（便于 P2 反向追溯：这台机器应用了哪些联邦修复）
+        let _ = std::fs::write(
+            root.join("federated_applied.json"),
+            serde_json::to_string_pretty(&applied)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        );
+    }
+    // 非白名单只记录，交调用方提示用户人工确认（返回列表，不写盘）
+    if !manual.is_empty() {
+        let _ = std::fs::write(
+            root.join("federated_pending_confirm.json"),
+            serde_json::to_string_pretty(&manual)
+                .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+        );
+    }
+    Ok(applied)
+}
+
+/// P3 组合入口：拉取 → 验签 → 解析 → 白名单热重载。
+/// 返回 `(applied, pending_confirm)`；验签失败返回 Err（绝不应用）。
+pub async fn download_apply_reports(client: &reqwest::Client) -> Result<(Vec<ProposedFix>, Vec<ProposedFix>), AppError> {
+    let cfg = load_report_config();
+    let bytes = fetch_reports_index(client, &cfg).await?;
+    // 签名随索引同目录 `<name>.sig`，需额外拉取
+    let sig_url = format!("{}.sig", reports_index_url(&cfg));
+    let sig_resp = client
+        .get(&sig_url)
+        .send()
+        .await
+        .map_err(|e| AppError::new("REPORT_DOWN_NET", "拉取 reports-index.json.sig 失败（网络）")
+            .with_detail(e.to_string()))?;
+    if !sig_resp.status().is_success() {
+        return Err(crate::publish::friendly_http_error(sig_resp.status(), &sig_resp.text().await.unwrap_or_default()));
+    }
+    let sig_str = sig_resp.text().await.unwrap_or_default();
+    verify_reports_index(&bytes, &sig_str)?;
+    let index = parse_reports_index(&bytes)?;
+    let applied = apply_proposed_fixes(&index)?;
+    let pending_confirm: Vec<ProposedFix> = index
+        .proposed_fixes
+        .iter()
+        .filter(|p| {
+            let t = p.fix.target.as_deref().unwrap_or("");
+            t.is_empty() || !AUTO_APPLY_TARGETS.contains(&t)
+        })
+        .cloned()
+        .collect();
+    Ok((applied, pending_confirm))
 }
 
 // ---------------------------------------------------------------------------

@@ -108,6 +108,18 @@ pub fn verify_exe_with(exe: &Path, sig_path: &Path) -> Result<(), String> {
         .map_err(|e| format!("验签失败: {e}"))
 }
 
+/// 校验任意数据块的 minisign 签名（P3 联邦自愈下行：reports-index.json 验签）。
+///
+/// 用与 [`verify_exe_with`] 完全相同的内嵌公钥与 prehashed 策略，拒绝 legacy。
+pub fn verify_index_sig(data: &[u8], sig_str: &str) -> Result<(), String> {
+    let sig = minisign::SignatureBox::from_string(sig_str)
+        .map_err(|e| format!("解析签名失败: {e}"))?;
+    let pk = minisign::PublicKey::from_base64(SELF_PUBKEY_B64)
+        .map_err(|e| format!("内嵌公钥解析失败: {e}"))?;
+    minisign::verify(&pk, &sig, std::io::Cursor::new(data), true, false, false)
+        .map_err(|e| format!("验签失败: {e}"))
+}
+
 /// 签名文件候选路径：exe 同目录 `<name>.sig` 优先，其次 `resources/<name>.sig`。
 /// （发布时 `.sig` 随安装包分发；NSIS 下资源在 `$INSTDIR/resources/`。）
 fn candidate_sig_paths(exe: &Path) -> Vec<PathBuf> {
