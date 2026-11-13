@@ -732,15 +732,18 @@ pub struct ReportIndex {
 }
 
 fn reports_index_url(cfg: &ReportConfig) -> String {
-    // endpoint 未配置时回退 Gitee 主站（P4 收集仓库 WebToExeLhm/webtoexe-reports 的 raw 通道）
+    // 收集仓库（P4 产出 reports-index.json 的 raw 通道）：
+    // 配置优先（report_config.json 的 owner/repo），缺省回退到官方仓库 WebToExe/web-to-exe-lhm-reports。
+    let owner = if cfg.owner.trim().is_empty() { "WebToExe" } else { cfg.owner.trim() };
+    let repo = if cfg.repo.trim().is_empty() { "web-to-exe-lhm-reports" } else { cfg.repo.trim() };
     let endpoint = if cfg.endpoint.trim().is_empty() {
         "https://gitee.com"
     } else {
         cfg.endpoint.trim_end_matches('/')
     };
+    let branch = if cfg.branch.trim().is_empty() { "main" } else { cfg.branch.trim() };
     format!(
-        "{endpoint}/WebToExeLhm/webtoexe-reports/raw/{}/reports-index.json",
-        if cfg.branch.trim().is_empty() { "main" } else { &cfg.branch }
+        "{endpoint}/{owner}/{repo}/raw/{branch}/reports-index.json",
     )
 }
 
@@ -1337,7 +1340,7 @@ mod tests {
             ..ReportConfig::default()
         };
         let url = reports_index_url(&cfg);
-        assert!(url.ends_with("/WebToExeLhm/webtoexe-reports/raw/main/reports-index.json"), "{url}");
+        assert!(url.ends_with("/WebToExe/web-to-exe-lhm-reports/raw/main/reports-index.json"), "{url}");
         let cfg2 = ReportConfig {
             endpoint: "https://gitee.com".into(),
             branch: "dev".into(),

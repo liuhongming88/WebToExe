@@ -2,7 +2,7 @@
 #
 # 需要的仓库 Secrets（Settings → Secrets and variables → Actions）：
 #   REPORT_SIGNING_KEY   —— ~/.tauri/webtoexe-nopass.key 的完整文件内容（minisign prehashed 私钥，nopass）
-#   REPORTS_PUSH_TOKEN   —— 有收集仓库（WebToExe/webtoexe-reports）写权限的 PAT
+#   REPORTS_PUSH_TOKEN   —— 有收集仓库（WebToExe/web-to-exe-lhm-reports）写权限的 PAT
 #
 # 流程：
 #   1. checkout 主仓库（拿 app/scripts/aggregate_reports.mjs）
@@ -33,7 +33,7 @@ jobs:
       - name: Clone reports repo (输入报告)
         shell: bash
         run: |
-          git clone --depth 1 "https://x-access-token:${{ secrets.REPORTS_PUSH_TOKEN }}@gitee.com/WebToExe/webtoexe-reports.git" reports
+          git clone --depth 1 "https://x-access-token:${{ secrets.REPORTS_PUSH_TOKEN }}@gitee.com/WebToExe/web-to-exe-lhm-reports.git" reports
           echo "=== 报告数 ==="
           find reports/reports -name "*.json" | wc -l
 
