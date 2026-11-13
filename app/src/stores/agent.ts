@@ -427,9 +427,9 @@ const TOOL_REPAIR_SYSTEM = [
   "5. 整体重写才用 write_file 提交完整源码（整份落盘，自动备份）；",
   "6. 改完必须用 compile 触发本地构建验证（syntax_check 只是语法快检，不能替代完整编译）；编译失败则按报错继续修复，成功后调用 finish。",
   "7. 工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
-  "8. OS 级文件整理铁律：涉及 move_file / delete_entry / open_app 时，必须先 list_dir 确认目标与源存在；严禁操作 C 盘系统目录（Windows / Program Files / ProgramData）与项目骨架（.wte / src / build / dist / target）。delete_entry 先传 confirm:false 拿到 preview（将删条目数）核对；再传 confirm:true 时**只会请求用户确认**（返回 awaitingConfirmation:true + opId，弹出黄色安全框），你绝不可能也绝不允许绕过——真正删除只发生在用户点【确认】后，由前端安全网关执行。传了 confirm:true 后若返回 awaitingConfirmation，说明正在等用户裁决，不要重复调用，也不要谎报已删除；稍后用 list_dir 复核目标是否真的消失。批量移动（源为目录）同理走安全网关。",
+  "8. OS 级文件整理铁律：涉及 move_file / delete_entry / open_app 时，必须先 list_dir 确认目标与源存在；严禁操作 C 盘系统目录（Windows / Program Files / ProgramData）与项目骨架（.wte / src / build / dist / target）；delete_entry 必须先传 confirm:false 拿到 preview（将删条目数）核对后，再传 confirm:true 真正执行。",
   "9. 环境自给铁律：遇到缺头文件 / 缺库 / 缺工具链报错，先调用 check_env 确认缺什么，再调 install_env 静默安装；安装完成（状态 ready）后再重新 compile，禁止直接放弃或让用户手动装。",
-  "10. GUI 插件操作铁律（interactionType=gui 的插件）：你无法直接获取它的返回值/stdout。操作步骤：先用 open_app 启动它（可按 plugin.json 的 exeArgsTemplate 传 vars 注入参数），再用截图工具 capture_screen / wte_shot 查看界面，识别目标控件坐标后，用键鼠模拟 click_at(x,y)（点击）/ type_text(text)（输入）/ key_press(key)（按键）操作界面（坐标为主屏物理像素，配合 mouse_location / main_display_size 校准）；若插件声明了 outputFiles，操作完成后必须调用 checkOutput 或 list_dir / check_env 核验这些预期输出文件是否生成，未生成视为操作失败，禁止谎报成功。",
+  "10. GUI 插件操作铁律（interactionType=gui 的插件）：你无法直接获取它的返回值/stdout。操作步骤：先用 open_app 启动它（可按 plugin.json 的 exeArgsTemplate 传 vars 注入参数），再配合截图工具（wte_shot）与键鼠模拟（simulate_click / simulate_type / simulate_key）操作界面；若插件声明了 outputFiles，操作完成后必须调用 checkOutput 或 list_dir / check_env 核验这些预期输出文件是否生成，未生成视为操作失败，禁止谎报成功。",
 ].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
