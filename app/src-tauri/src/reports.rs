@@ -775,8 +775,12 @@ pub fn parse_reports_index(index_bytes: &[u8]) -> Result<ReportIndex, AppError> 
 /// - target ∈ AUTO_APPLY_TARGETS：写入 `%APPDATA%/WebToExeLhm/<target>`（覆盖式合并 JSON），返回 applied 列表；
 /// - 其余 target：返回需要人工确认的列表（不自动写）。
 pub fn apply_proposed_fixes(index: &ReportIndex) -> Result<Vec<ProposedFix>, AppError> {
-    let root = app_data();
-    std::fs::create_dir_all(&root)
+    apply_proposed_fixes_in(&app_data(), index)
+}
+
+/// 路径注入版（单测用临时目录隔离，绝不触碰真实 %APPDATA%）。
+fn apply_proposed_fixes_in(root: &std::path::Path, index: &ReportIndex) -> Result<Vec<ProposedFix>, AppError> {
+    std::fs::create_dir_all(root)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     let mut applied = Vec::new();
     let mut manual = Vec::new();
@@ -843,8 +847,8 @@ pub fn apply_proposed_fixes(index: &ReportIndex) -> Result<Vec<ProposedFix>, App
 pub async fn download_apply_reports(client: &reqwest::Client) -> Result<(Vec<ProposedFix>, Vec<ProposedFix>), AppError> {
     let cfg = load_report_config();
     let bytes = fetch_reports_index(client, &cfg).await?;
-    // 签名随索引同目录 `<name>.sig`，需额外拉取
-    let sig_url = format!("{}.sig", reports_index_url(&cfg));
+    // 签名随索引同目录 `<name>.sig`（wte_sign 用 with_extension("sig")，把 .json 换成 .sig）
+    let sig_url = format!("{}.sig", reports_index_url(&cfg).trim_end_matches(".json"));
     let sig_resp = client
         .get(&sig_url)
         .send()
@@ -1168,5 +1172,172 @@ mod tests {
         let b = machine_id();
         assert_eq!(a, b, "机器 id 必须稳定");
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    // -----------------------------------------------------------------
+    // P3 下行通道：验签 / 白名单热重载 / 索引解析
+    // -----------------------------------------------------------------
+
+    /// 用真实发布私钥给数据块签名（私钥存在才返回 Some，否则 None）。
+    /// 复用 integrity 的 decode_key_file 解析逻辑，保证与发布完全一致。
+    fn sign_with_real_key(data: &[u8]) -> Option<String> {
+        let home = std::env::var("USERPROFILE")
+            .unwrap_or_else(|_| "C:/Users/Administrator".to_string());
+        let key_path = std::path::PathBuf::from(home)
+            .join(".tauri")
+            .join("webtoexe-nopass.key");
+        if !key_path.exists() {
+            eprintln!("私钥不存在（{}），跳过签名依赖断言", key_path.display());
+            return None;
+        }
+        let raw = std::fs::read_to_string(&key_path).ok()?;
+        let content = crate::gateway::integrity::decode_key_file(&raw);
+        let sk = minisign::SecretKeyBox::from_string(&content)
+            .ok()?
+            .into_secret_key(Some(String::new()))
+            .ok()?;
+        let pk = minisign::PublicKey::from_secret_key(&sk).ok()?;
+        let sig = minisign::sign(Some(&pk), &sk, std::io::Cursor::new(data), None, None).ok()?;
+        Some(sig.to_string())
+    }
+
+    fn sample_index() -> ReportIndex {
+        ReportIndex {
+            schema: "webtoexe.index/1".into(),
+            built_at: "2026-11-13T00:00:00Z".into(),
+            sources: 5,
+            unique_problems: 2,
+            proposed_fixes: vec![
+                ProposedFix {
+                    fingerprint: "aaaaaaaaaaaaaaaa".into(),
+                    stage: "compile".into(),
+                    error_class: "rustc_missing_dep".into(),
+                    reporters: 4,
+                    fix: FixAction {
+                        kind: "config".into(),
+                        applied: true,
+                        target: Some("providers.json".into()),
+                        description: Some("补 registry 镜像".into()),
+                    },
+                },
+                ProposedFix {
+                    fingerprint: "bbbbbbbbbbbbbbbb".into(),
+                    stage: "run".into(),
+                    error_class: "dll_missing".into(),
+                    reporters: 3,
+                    fix: FixAction {
+                        kind: "plugin".into(),
+                        applied: true,
+                        target: Some("not_in_whitelist.json".into()),
+                        description: Some("第三方补丁".into()),
+                    },
+                },
+            ],
+            issues: vec![],
+        }
+    }
+
+    /// 验签通过：真实私钥签名的索引可被内嵌公钥接受。
+    #[test]
+    fn verify_reports_index_accepts_good_sig() {
+        let bytes = serde_json::to_vec(&sample_index()).unwrap();
+        let Some(sig) = sign_with_real_key(&bytes) else {
+            eprintln!("无私钥，跳过");
+            return;
+        };
+        verify_reports_index(&bytes, &sig).expect("合法签名应通过验签");
+    }
+
+    /// 篡改拒绝：改一个字节后验签必须失败（防投毒核心断言）。
+    #[test]
+    fn verify_reports_index_rejects_tampered() {
+        let mut bytes = serde_json::to_vec(&sample_index()).unwrap();
+        let Some(sig) = sign_with_real_key(&bytes) else {
+            eprintln!("无私钥，跳过");
+            return;
+        };
+        let idx = bytes.len() / 2;
+        bytes[idx] ^= 0xFF;
+        let err = verify_reports_index(&bytes, &sig).unwrap_err();
+        assert!(err.code == "REPORT_INDEX_BAD_SIG", "应报验签错误码: {}", err.code);
+    }
+
+    /// 无签名/空签名必须拒绝（不解析、不应用）。
+    #[test]
+    fn verify_reports_index_rejects_empty_sig() {
+        let bytes = serde_json::to_vec(&sample_index()).unwrap();
+        assert!(verify_reports_index(&bytes, "").is_err());
+        assert!(verify_reports_index(&bytes, "garbage").is_err());
+    }
+
+    /// 索引解析：合法 JSON 可解析；垃圾输入报错。
+    #[test]
+    fn parse_reports_index_ok_and_rejects_garbage() {
+        let idx = parse_reports_index(&serde_json::to_vec(&sample_index()).unwrap()).unwrap();
+        assert_eq!(idx.proposed_fixes.len(), 2);
+        assert_eq!(idx.unique_problems, 2);
+
+        let err = parse_reports_index(b"{ not json").unwrap_err();
+        assert!(err.code == "REPORT_INDEX_PARSE", "应报解析错误码: {}", err.code);
+    }
+
+    /// 白名单热重载：白名单 target 落盘，非白名单进人工确认，绝不写盘。
+    #[test]
+    fn apply_proposed_fixes_whitelist_only() {
+        let root = temp_root();
+        let idx = sample_index();
+        let applied = apply_proposed_fixes_in(&root, &idx).unwrap();
+
+        // 白名单（providers.json）应被应用并写入
+        assert_eq!(applied.len(), 1, "只有白名单 target 应自动应用");
+        assert_eq!(applied[0].fingerprint, "aaaaaaaaaaaaaaaa");
+        let written = std::fs::read_to_string(root.join("providers.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert!(v.get("federated_fix:aaaaaaaaaaaaaaaa").is_some(), "白名单修复应写入合并配置");
+
+        // 非白名单 target 绝不写盘，只进人工确认回执
+        assert!(!root.join("not_in_whitelist.json").exists(), "非白名单不得写盘");
+        assert!(root.join("federated_pending_confirm.json").exists(), "应生成人工确认回执");
+        let pending: Vec<ProposedFix> = serde_json::from_str(
+            &std::fs::read_to_string(root.join("federated_pending_confirm.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].fingerprint, "bbbbbbbbbbbbbbbb");
+
+        // 应用回执也应存在
+        assert!(root.join("federated_applied.json").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 空 target 一律走人工确认（不自动写）。
+    #[test]
+    fn apply_proposed_fixes_empty_target_goes_manual() {
+        let root = temp_root();
+        let mut idx = sample_index();
+        idx.proposed_fixes[0].fix.target = None;
+        let applied = apply_proposed_fixes_in(&root, &idx).unwrap();
+        assert!(applied.is_empty(), "空 target 不应自动应用");
+        assert!(!root.join("providers.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 聚合索引 URL 构造：默认 main 分支、endpoint 去尾斜杠。
+    #[test]
+    fn reports_index_url_builds_correctly() {
+        let cfg = ReportConfig {
+            endpoint: "https://gitee.com/".into(),
+            branch: String::new(),
+            ..ReportConfig::default()
+        };
+        let url = reports_index_url(&cfg);
+        assert!(url.ends_with("/WebToExe/webtoexe-reports/raw/main/reports-index.json"), "{url}");
+        let cfg2 = ReportConfig {
+            endpoint: "https://gitee.com".into(),
+            branch: "dev".into(),
+            ..ReportConfig::default()
+        };
+        assert!(reports_index_url(&cfg2).contains("/raw/dev/reports-index.json"));
     }
 }

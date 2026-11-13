@@ -73,7 +73,7 @@ jobs:
         run: |
           git config user.name "webtoexe-bot"
           git config user.email "bot@webtoexe.local"
-          git add reports-index.json reports-index.json.sig reports-issue.md 2>/dev/null || true
+          git add reports-index.json reports-index.sig reports-issue.md 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "无新增/变更，跳过提交"
           else
