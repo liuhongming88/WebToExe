@@ -61,11 +61,13 @@
           bg: "#1e1e24", fg: "#cccccc", scheme: "dark",
           inputBg: "#26262c", inputBorder: "#3a3a42",
           codeBg: "#2a2a31", codeFg: "#d4d4d4",
+          panelBg: "#252526", // 登录/卡片/弹窗等次级容器底（比主底 #1e1e24 略亮，区分层次）
         }
       : {
           bg: "#ffffff", fg: "#333333", scheme: "light",
           inputBg: "#ffffff", inputBorder: "#d0d0d6",
           codeBg: "#f5f5f7", codeFg: "#333333",
+          panelBg: "#ffffff",
         };
   }
 
@@ -74,7 +76,8 @@
    *  （#root/#__next/侧栏/聊天区/消息区）+ DeepSeek 专属类名。 */
   function forcedCss(mode) {
     var p = palette(mode);
-    return (
+    var dark = mode === "dark" || mode === "kid";
+    var out =
       "html{color-scheme:" + p.scheme + " !important;background-color:" + p.bg + " !important}" +
       "body,#root,#__next,#app,main,#main,.main-container,.app,.page,header,nav,aside," +
       "[class*=\"sidebar\"],[class*=\"chat\"],[class*=\"message\"],[class*=\"conversation\"],[class*=\"markdown\"]" +
@@ -82,8 +85,25 @@
       "input,textarea,select{background-color:" + p.inputBg + " !important;color:" + p.fg + " !important;border-color:" + p.inputBorder + " !important}" +
       "pre,code{background-color:" + p.codeBg + " !important;color:" + p.codeFg + " !important}" +
       // DeepSeek 专属：markdown 正文与滚动区透明跟随容器（同优先级写在后者胜）
-      ".ds-markdown,.ds-scroll-area{background-color:transparent !important}"
-    );
+      ".ds-markdown,.ds-scroll-area{background-color:transparent !important}" +
+      // 登录/认证页白底根治：豆包/千问/第三方登录容器（login/auth/account/passport/扫码/验证码/注册）
+      // 深色下统一压成面板底色，绝不让登录页一块纯白割裂视觉（用户诉求：豆包/千问登录页纯白）
+      ".login-container,[class*=\"login\"],[class*=\"account\"],[class*=\"auth\"],[class*=\"passport\"]," +
+      "[class*=\"signin\"],[class*=\"sign-in\"],[class*=\"signup\"],[class*=\"sign-up\"]," +
+      "[class*=\"captcha\"],[class*=\"verify\"],[class*=\"qrcode\"],[class*=\"scan\"]" +
+      "{background-color:" + p.panelBg + " !important;color:" + p.fg + " !important}" +
+      // 白色卡片/弹窗一并深色化（用户点名：页面有白色卡片也一并干掉）
+      "[class*=\"card\"],[class*=\"modal\"],[class*=\"dialog\"],[class*=\"popup\"],[class*=\"dropdown\"]" +
+      "{background-color:" + p.panelBg + " !important}";
+    // 仅深色：登录容器里的按钮也压暗（白色「登录/扫码」主按钮在深底上仍会刺眼）。
+    // 浅色模式绝不加这条，避免把站点原本的彩色主按钮刷白造成回归。
+    if (dark) {
+      out +=
+        "[class*=\"login\"] button,[class*=\"account\"] button,[class*=\"auth\"] button," +
+        "[class*=\"qrcode\"] button,[class*=\"scan\"] button,[class*=\"passport\"] button" +
+        "{background-color:" + p.inputBg + " !important;color:" + p.fg + " !important}";
+    }
+    return out;
   }
 
   /** 原生化尝试：切站点自己的主题开关（html 类名 / data-* / color-scheme / 自家 localStorage）。 */
@@ -998,9 +1018,9 @@
     return /<<<<<<< SEARCH/.test(text) && />>>>>>> REPLACE/.test(text);
   }
 
-  /** 任意受支持语言的代码（C++ / Python / Diff 补丁） */
+  /** 任意受支持语言的代码（C++ / Python / HTML 网页 / Diff 补丁） */
   function looksLikeCode(text) {
-    return looksLikeDiff(text) || looksLikeCpp(text) || looksLikePython(text);
+    return looksLikeDiff(text) || looksLikeCpp(text) || looksLikePython(text) || looksLikeHtmlPage(text);
   }
 
   /** 大括号配平（忽略字符串与注释），用于判断代码块是否仍在流式输出 */
@@ -1182,12 +1202,29 @@
 
   /**
    * 自我纠错兜底：回复里完全没有围栏，但正文明显带代码特征
-   * （#include / int main / def xxx）→ 直接当代码强行落盘，
+   * （#include / int main / def xxx，或 H5 任务的裸 HTML）→ 直接当代码强行落盘，
    * 绝不允许再报「没有输出代码块」把任务卡死。
+   * ⚠️ 用户指令（阻断级 Bug）：H5 任务网页 AI 常不包 markdown 围栏、直接吐裸 HTML，
+   * 只要提取到 <html>~</html>（或 <!doctype>/<body> 起始）就必须按代码返回交给后端缝合，
+   * 不再傻等「标准代码块」——否则右侧已有完整 HTML 仍被判「没吐代码」反复重试。
    */
   function salvageRawCode(text) {
     const t = String(text || "");
     if (!t || !allFencesClosed(t)) return "";
+    // HTML 分支：无围栏裸 HTML（H5 任务常见）→ 从第一个 HTML 特征提取到 </html> 或末尾
+    if (looksLikeHtmlPage(t)) {
+      const start = t.search(/<!doctype\s+html|<html\b|<body\b|<head\b/i);
+      if (start >= 0) {
+        // lastIndexOf 大小写不敏感：AI 可能输出 <!DOCTYPE>（大写）或 </HTML>（全大写）
+        const lower = t.toLowerCase();
+        const close = lower.lastIndexOf("</html>");
+        const seg = close > start ? t.slice(start, close + "</html>".length) : t.slice(start);
+        if (seg.trim().length >= 20) {
+          status("raw-html-salvaged", "[RPA] 回复没有围栏，但检测到 HTML 特征，已按网页代码强行提取（交由后端缝合）");
+          return seg.replace(/\n{3,}/g, "\n\n").trim();
+        }
+      }
+    }
     const hasCode = /(^|\n)\s*#include\s*[<"]/.test(t) || /\bint\s+main\s*\(/.test(t) ||
       /(^|\n)\s*def\s+\w+\s*\(/.test(t);
     if (!hasCode) return "";
@@ -1901,6 +1938,15 @@
     const body = stripComposerText(plainText(document.body || document.documentElement));
     const fenced = extractCode(body);
     if (fenced) return fenced;
+    // HTML 兜底（H5 任务网页 AI 常吐裸 HTML 无围栏）：从 <!doctype>/<html>/<body>/<head 起始提取
+    const htmlAt = body.search(/<!doctype\s+html|<html\b|<body\b|<head\b/i);
+    if (htmlAt >= 0) {
+      const seg = body.slice(htmlAt);
+      const lower = seg.toLowerCase();
+      const htmlEnd = lower.lastIndexOf("</html>");
+      const found = (htmlEnd > 0 ? seg.slice(0, htmlEnd + "</html>".length) : seg).trim();
+      if (found && !isOldCodeText(found) && !isSystemPromptText(found)) return found;
+    }
     const at = body.lastIndexOf("#include");
     if (at >= 0) {
       const seg = body.slice(at);
