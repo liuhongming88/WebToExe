@@ -1812,6 +1812,29 @@ export const useAgentStore = defineStore("agent", {
           return;
         }
       }
+      // 判断 A1（硬锁网页意图）：与 A0 的 C++ 硬锁对称。
+      // 大屏/看板/可视化/网页/H5/移动端 是用户明确的「要网页交付」意愿——
+      // 即使手动模式残留 C++/Python 技能，也按用户本次需求强制切到桌面大屏
+      // （web_exe 出 .exe）或移动端 H5，杜绝「写个深色大屏数据看板」被残留技能
+      // 落盘成 main.cpp。仅硬锁「明确交付意图」（resolveWebTarget 命中）；
+      // 纯通用视觉词（好看/漂亮/炫酷）不在此列，仍尊重手动锁定。
+      const webHard = detectTechIntent(requirement);
+      if (webHard.intent === "h5" && !/\b(qt6?|qml)\b/i.test(requirement)) {
+        const wt = resolveWebTarget(requirement, available)?.target ?? "";
+        if (wt) {
+          const wdet =
+            `[Router] 硬锁网页意图（命中「${webHard.words.join(" / ")}」→ ${skillDisplay(wt)}）` +
+            (skills.isAuto ? "。" : "，已覆盖手动模式的旧技能。");
+          if (wt === skills.current) {
+            skills.detected = wt;
+            log.push("SKILL", wdet, "ok");
+            return;
+          }
+          const werr = await skills.applyAuto(wt);
+          log.push("SKILL", werr ? `[Router] 硬锁网页切换失败：${werr}` : wdet, werr ? "err" : "ok");
+          return;
+        }
+      }
       // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
       if (!skills.isAuto) return;
       // 判断 B（前置意图路由 Intent Routing）：发送需求前就定好技能与产物目标。
