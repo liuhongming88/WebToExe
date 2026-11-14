@@ -782,7 +782,11 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
 
 /// 免费池单次请求：POST 到 OpenAI 兼容端点，解析 `choices[0].message.content`。
 async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value) -> Result<String, AppError> {
+    // 免 Key 免费池端点（pollinations / OVH）均在境外，必须直连。
+    // 否则 reqwest 拾取环境变量系统代理（WorkBuddy 沙箱注入的 127.0.0.1:52881，
+    // 拦截境外域名）→ 请求失败 → 主脑免费池降级失败。
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(FREE_POOL_TIMEOUT_MS))
         .build()
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "免费池客户端初始化失败").with_detail(e.to_string()))?;

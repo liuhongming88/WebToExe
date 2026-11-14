@@ -51,7 +51,13 @@ async fn call_upstream(
         m.insert("model".into(), json!(entry.id));
         m.insert("stream".into(), json!(true));
     }
-    let mut req = reqwest::Client::new()
+    // 免 Key 上游（OVH 匿名档）强制直连：实测 OVH 直连 200，而走系统代理反而失败
+    // （网关进程环境变量 HTTP_PROXY 可能指向已失效端口 → 免费池全灭 → 502 upstream_failed）。
+    // 对齐 brain.rs 客户端侧 is_direct_host + no_proxy 的既定策略，从根上消除 502。
+    let mut req = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| ChatFailure::new(format!("上游客户端初始化失败：{e}")))?
         .post(entry.endpoint.as_str())
         .json(&body)
         .timeout(UPSTREAM_TIMEOUT);
