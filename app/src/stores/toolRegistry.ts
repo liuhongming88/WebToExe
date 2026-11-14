@@ -74,11 +74,16 @@ function needRoot(ctx: ToolContext): string {
 }
 
 /**
- * Self-Improving 级别三 · 源码自举工具可用性：read_self_source / apply_self_patch
- * 受开发者模式【允许主脑修改自身源码】动态控制（静态 available 不足以表达「运行时开关」）。
+ * Self-Improving 级别三/四 · 源码自举工具可用性：read_self_source / apply_self_patch /
+ * rollback_self_patch 受开发者模式【允许主脑修改自身源码】动态控制
+ * （静态 available 不足以表达「运行时开关」）。
  */
 function isToolAvailable(spec: ToolSpec): boolean {
-  if (spec.name === "read_self_source" || spec.name === "apply_self_patch") {
+  if (
+    spec.name === "read_self_source" ||
+    spec.name === "apply_self_patch" ||
+    spec.name === "rollback_self_patch"
+  ) {
     return useDevmodeStore().allowBrainSelfEdit;
   }
   return spec.available;
@@ -378,7 +383,8 @@ register(
         { code: "BAD_ARGS" },
       );
     }
-    const r = await api.applySearchReplace(root, relPath, patchText);
+    // 源码自举走自举沙箱：写入前快照原始内容，改坏可用 rollback_self_patch 一键还原。
+    const r = await api.applySearchReplace(root, relPath, patchText, true);
     if (!r.ok) {
       const f = r.failures[0];
       throw Object.assign(
@@ -393,6 +399,30 @@ register(
       ok: true,
       newCode: r.newCode,
       // 源码自举标注：前端改动热重载 / Rust 改动需重启
+      selfUpdateHint: /\.(rs)$/i.test(relPath) ? "Rust 改动需重启 tauri 生效" : "前端改动热重载",
+    };
+  },
+);
+
+register(
+  {
+    name: "rollback_self_patch",
+    description:
+      "自举沙箱：把平台自身源码文件还原到最近一次自改前的快照（apply_self_patch 已自动快照）。" +
+      "改坏自身源码时一键撤销；还原后该文件的历史快照被清空。仅源码自举域可用。",
+    args: {
+      path: { type: "string", description: "源码根内相对路径，如 app/src-tauri/src/memory.rs", required: true },
+    },
+    available: true,
+  },
+  async (args) => {
+    const root = await selfSourceRoot();
+    const relPath = str(args, "path");
+    const r = await api.rollbackSelfPatch(root, relPath);
+    return {
+      ok: r.ok,
+      path: r.path,
+      restoredBytes: r.restoredBytes,
       selfUpdateHint: /\.(rs)$/i.test(relPath) ? "Rust 改动需重启 tauri 生效" : "前端改动热重载",
     };
   },

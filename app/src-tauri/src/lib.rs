@@ -382,6 +382,7 @@ pub fn run() {
             commands::brain::record_model_stat,
             commands::brain::reset_model_stats,
             commands::patch::apply_search_replace,
+            commands::patch::rollback_self_patch,
             orchestrator::orchestrator_step,
             commands::orchestrator::orchestrator_start,
             commands::orchestrator::orchestrator_cancel,

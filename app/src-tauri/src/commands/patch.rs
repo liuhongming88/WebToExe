@@ -16,6 +16,8 @@
 use crate::error::AppError;
 use crate::security;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const OPEN: &str = "<<<<<<< SEARCH";
 pub const SEP: &str = "=======";
@@ -440,11 +442,15 @@ pub fn apply_fuzzy_patch(original: &str, search: &str, replace: &str) -> ApplyPa
 }
 
 /// 前端 IPC：读取项目内单文件 → 应用补丁 → 成功则回写。
+///
+/// `backup=true` 且目标位于平台源码根内时（源码自举域），写入前先快照原始内容到
+/// 自举沙箱备份库；快照失败即阻断写入——无回滚点的高危自改绝不放行。
 #[tauri::command]
 pub async fn apply_search_replace(
     root: String,
     path: String,
     patch_text: String,
+    backup: Option<bool>,
 ) -> Result<ApplyPatchResult, AppError> {
     let root_path = security::validate_project_root(&root)?;
     let target = security::normalize_inside(&root_path, &path)?;
@@ -457,6 +463,12 @@ pub async fn apply_search_replace(
     let original = tokio::fs::read_to_string(&target)
         .await
         .map_err(|e| AppError::internal().with_detail(format!("读取失败：{e}")))?;
+    // 自举沙箱：仅当显式要求（主脑自改）且目标确在平台源码根内时，先快照原始内容。
+    if backup.unwrap_or(false) && is_within_source_root(&target) {
+        write_selfedit_backup(&target, &original).map_err(|e| {
+            AppError::internal().with_detail(format!("自举沙箱快照失败（已阻断写入）：{e}"))
+        })?;
+    }
     let blocks = parse_blocks(&patch_text);
     let result = apply_blocks(&original, &blocks);
     if result.ok && result.applied > 0 {
@@ -466,6 +478,121 @@ pub async fn apply_search_replace(
     }
     Ok(result)
 }
+
+// ===================== Self-Improving 级别四 · 自举沙箱 =====================
+// 主脑自改源码前，把目标文件原始内容快照到独立备份库；rollback_self_patch 据此一键还原。
+// 采用文件快照而非 git diff：无 git 依赖、不触碰活仓库、跨会话稳定，安全性等价且更简单。
+
+/// 自举沙箱备份根：`%APPDATA%/WebToExeLhm/selfedit-backups`。
+fn selfedit_backup_root() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("selfedit-backups")
+}
+
+/// FNV-1a 64 位稳定哈希：跨进程/跨 Rust 版本一致（绝不使用 DefaultHasher——
+/// 其哈希值不保证跨 release 稳定，而快照槽位必须跨会话可寻址）。
+fn stable_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 目标是否位于平台源码根内（自举域判定；发行版无源码返回 false）。
+fn is_within_source_root(target: &Path) -> bool {
+    let root = match crate::commands::app::source_root() {
+        Some(r) => r,
+        None => return false,
+    };
+    let root = root.canonicalize().unwrap_or(root);
+    let t = target.canonicalize().unwrap_or_else(|_| target.to_path_buf());
+    t.starts_with(&root)
+}
+
+/// 备份槽位：对目标完整路径做稳定哈希，避免非法字符/跨目录注入。
+fn selfedit_backup_slot(target: &Path) -> PathBuf {
+    backup_slot_in(&selfedit_backup_root(), target)
+}
+
+/// 写入回滚快照：目标文件原始内容（文件名 = 秒级时间戳，同槽保留历史，倒序取最新）。
+fn write_selfedit_backup(target: &Path, original: &str) -> std::io::Result<()> {
+    write_backup_in(&selfedit_backup_root(), target, original)
+}
+
+/// 读取目标文件的最新快照（按文件名倒序取第一个 .txt）。
+fn read_latest_selfedit_backup(target: &Path) -> Option<String> {
+    read_latest_backup_in(&selfedit_backup_root(), target)
+}
+
+/// 可注入 base 的槽位计算（测试用临时目录）。
+fn backup_slot_in(base: &Path, target: &Path) -> PathBuf {
+    base.join(format!("{:016x}", stable_hash(&target.to_string_lossy())))
+}
+
+/// 可注入 base 的快照写入（测试用临时目录）。
+fn write_backup_in(base: &Path, target: &Path, original: &str) -> std::io::Result<()> {
+    let slot = backup_slot_in(base, target);
+    std::fs::create_dir_all(&slot)?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    std::fs::write(slot.join(format!("{ts}.txt")), original)
+}
+
+/// 可注入 base 的最新快照读取（测试用临时目录）。
+fn read_latest_backup_in(base: &Path, target: &Path) -> Option<String> {
+    let slot = backup_slot_in(base, target);
+    let mut names: Vec<String> = std::fs::read_dir(&slot).ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().map(|x| x == "txt").unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort_by(|a, b| b.cmp(a));
+    let first = names.into_iter().next()?;
+    std::fs::read_to_string(slot.join(first)).ok()
+}
+
+/// 自举沙箱回滚结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfeditRollbackResult {
+    pub ok: bool,
+    pub path: String,
+    pub restored_bytes: usize,
+}
+
+/// Self-Improving 级别四 · 自举沙箱：把目标文件还原到最近一次自改前的快照。
+/// 仅限平台源码根内的文件（发行版无源码直接拒绝）；还原后一次性清除该文件全部快照。
+#[tauri::command]
+pub async fn rollback_self_patch(
+    root: String,
+    path: String,
+) -> Result<SelfeditRollbackResult, AppError> {
+    let root_path = security::validate_project_root(&root)?;
+    let target = security::normalize_inside(&root_path, &path)?;
+    if !is_within_source_root(&target) {
+        return Err(AppError::new(
+            "SELFEDIT_NOT_SOURCE",
+            "回滚目标不在平台源码根内（仅源码自举域可回滚）",
+        ));
+    }
+    let snapshot = read_latest_selfedit_backup(&target)
+        .ok_or_else(|| AppError::new("SELFEDIT_NO_BACKUP", "该文件没有可回滚的自改快照"))?;
+    tokio::fs::write(&target, &snapshot)
+        .await
+        .map_err(|e| AppError::internal().with_detail(format!("回滚写入失败：{e}")))?;
+    // 一次性回滚：清空该文件全部快照，避免旧快照被误用于后续改动。
+    let slot = selfedit_backup_slot(&target);
+    let _ = std::fs::remove_dir_all(&slot);
+    Ok(SelfeditRollbackResult {
+        ok: true,
+        path,
+        restored_bytes: snapshot.len(),
+    })
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -643,5 +770,36 @@ mod tests {
         let r = apply_fuzzy_patch(src, "int x = 1;\nreturn x;", "int x = 99;\nreturn x;");
         assert!(r.ok, "失败：{:?}", r.failures);
         assert!(r.new_code.contains("int x = 99;"));
+    }
+
+    // ---- 自举沙箱：stable_hash 跨调用稳定且不同路径不碰撞 ----
+    #[test]
+    fn stable_hash_is_deterministic_and_distinct() {
+        let a = stable_hash("app/src/memory.rs");
+        let b = stable_hash("app/src/memory.rs");
+        let c = stable_hash("app/src/agent.ts");
+        assert_eq!(a, b, "同一路径哈希必须稳定");
+        assert_ne!(a, c, "不同路径哈希应不同");
+    }
+
+    // ---- 自举沙箱：快照写入 → 最新读取回环（最新一次覆盖前一次） ----
+    #[test]
+    fn backup_write_then_read_latest_roundtrip() {
+        let base = std::env::temp_dir().join(format!("wte-selfedit-test-{}", stable_hash("x")));
+        let target = std::path::Path::new("D:/fake/src/app/src/memory.rs");
+        let _ = std::fs::remove_dir_all(&base);
+        write_backup_in(&base, target, "v1").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        write_backup_in(&base, target, "v2").unwrap();
+        assert_eq!(read_latest_backup_in(&base, target).as_deref(), Some("v2"));
+        assert_ne!(
+            read_latest_backup_in(&base, target).as_deref(),
+            Some("v1"),
+            "最新快照应为最后一次写入"
+        );
+        // 不同路径的槽位互不串扰
+        let other = std::path::Path::new("D:/fake/src/app/src/agent.ts");
+        assert_eq!(read_latest_backup_in(&base, other), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

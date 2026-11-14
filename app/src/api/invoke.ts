@@ -1453,12 +1453,20 @@ export const api = {
     invoke<BootstrapSourceFile[]>("bootstrap_read_files", { root, paths }),
   /** 把修复 Prompt 发给副大脑，返回原始 Markdown（含 ```rust/ts 文件名 代码块） */
   bootstrapAskAi: (prompt: string) => invoke<string>("bootstrap_ask_ai", { prompt }),
-  /** 模块二 · Rust 补丁：读文件 → 应用 SEARCH/REPLACE → 成功回写 */
-  applySearchReplace: (root: string, path: string, patchText: string) =>
+  /** 模块二 · Rust 补丁：读文件 → 应用 SEARCH/REPLACE → 成功回写。
+   *  backup=true（源码自举域）时，写入前先快照原始内容到自举沙箱，供 rollbackSelfPatch 一键还原。 */
+  applySearchReplace: (root: string, path: string, patchText: string, backup = false) =>
     invoke<RustApplyPatchResult>("apply_search_replace", {
       root,
       path,
       patchText,
+      backup,
+    }),
+  /** Self-Improving 级别四 · 自举沙箱：把平台自身源码文件还原到最近一次自改前的快照。 */
+  rollbackSelfPatch: (root: string, path: string) =>
+    invoke<{ ok: boolean; path: string; restoredBytes: number }>("rollback_self_patch", {
+      root,
+      path,
     }),
   /** 环境自治部署：授权后端下载并部署缺失依赖/大模型（进度经 env://install-progress 事件回传）。
    *  ok=false + error = 下载/部署失败；canceled=true = 用户中途取消；降级走 close，不触发本命令。 */

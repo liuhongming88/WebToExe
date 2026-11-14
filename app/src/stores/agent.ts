@@ -958,8 +958,9 @@ function selfEvoSystemBlock(): string {
     "【源码自举 · 最高优先级警告】",
     "✅ 你的工作区是 WebToExeLhm 源码（开发者模式已开启【允许主脑修改自身源码】）。",
     "✅ 你可以修改自己：用 read_self_source 读自身源码、apply_self_patch 提交 SEARCH/REPLACE 精确补丁。",
+    "✅ 自举沙箱已生效：apply_self_patch 每次自改前自动快照原始内容，改坏可用 rollback_self_patch 一键还原。",
     "⚠️ 只允许精确补丁，禁止整文件覆盖自身源码；Rust 改动（.rs）需重启 tauri 生效，前端改动热重载。",
-    "⚠️ 高危能力：修改自身源码前必须先 read_self_source 确认现状；补丁失败绝不重试硬改。",
+    "⚠️ 高危能力：修改自身源码前必须先 read_self_source 确认现状；补丁失败绝不重试硬改，改坏先 rollback_self_patch 还原。",
   ].join("\n");
 }
 
