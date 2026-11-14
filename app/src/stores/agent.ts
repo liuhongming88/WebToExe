@@ -500,6 +500,8 @@ export const RPA_NOTICE =
 export function shouldUseWebRpa(): boolean {
   // 开发者模式 = 极速通道：绝不走 RPA
   if (useDevmodeStore().enabled) return false;
+  // API 手动配置模式：除网页 AI 外全部直连 API，绝不走 RPA（绕过本地网关）
+  if (useBrainConfig().manualApiMode) return false;
   // 有可用 API 配置（enabled + engine=api + baseUrl）→ 优先 API 极速，RPA 仅兜底
   const brain = useBrainConfig();
   if (brain.apiConfigured) return false;
@@ -516,17 +518,21 @@ export function useBrainConfig(): {
   engine: string;
   baseUrl: string;
   model: string;
+  manualApiMode: boolean;
   apiConfigured: boolean;
 } {
   const cfg = cachedBrainConfig;
+  const manual = cfg?.manualApiMode ?? false;
   return {
     enabled: cfg?.enabled ?? false,
-    engine: cfg?.engine ?? "rpa",
+    engine: manual ? "api" : (cfg?.engine ?? "rpa"),
     baseUrl: cfg?.baseUrl ?? "",
     model: cfg?.model ?? "",
+    manualApiMode: manual,
     apiConfigured:
-      (cfg?.enabled ?? false) &&
-      (cfg?.engine === "api" || (cfg?.baseUrl?.trim()?.length ?? 0) > 0),
+      manual ||
+      ((cfg?.enabled ?? false) &&
+        (cfg?.engine === "api" || (cfg?.baseUrl?.trim()?.length ?? 0) > 0)),
   };
 }
 
@@ -535,6 +541,7 @@ let cachedBrainConfig: {
   engine: string;
   baseUrl: string;
   model: string;
+  manualApiMode: boolean;
 } | null = null;
 
 /** 刷新通道决策缓存（启动 / 设置保存后调用）。 */
@@ -547,6 +554,7 @@ export function refreshBrainConfigCache(): Promise<void> {
         engine: c.engine,
         baseUrl: c.baseUrl ?? "",
         model: c.model ?? "",
+        manualApiMode: !!c.manualApiMode,
       };
     })
     .catch(() => {
@@ -566,8 +574,9 @@ async function rpaAsk(instruction: string): Promise<string | null> {
     return null;
   }
   // API 已配置（极速通道）时，RPA 只是兜底：若 engine=api 明确不启用 RPA 副脑；
+  // API 手动配置模式勾选后同样强制直连 API，不走网页 RPA；
   // 仅当 engine=rpa（小白默认白嫖）或未配置 API 时走网页 RPA。
-  if (!cfg.enabled || cfg.engine === "api") return null;
+  if (!cfg.enabled || cfg.engine === "api" || cfg.manualApiMode) return null;
   const webchat = useWebchatStore();
   if (!webchat.mounted) return null;
   try {
@@ -2017,6 +2026,12 @@ export const useAgentStore = defineStore("agent", {
       this.routing = true;
       log.push("USER", `需求：${text}`);
       log.push("BRAIN", "正在分析需求并路由…");
+      // API 手动配置模式：主脑先直连 API 生成（绕过本地 8787 网关，质量优先），
+      // 失败再降级网页 AI（web AI 兜底，不阻断主流程）。
+      if (useBrainConfig().manualApiMode) {
+        if (await this.manualApiGenerate(text)) return true;
+        log.push("SYS", "API 手动模式未产出代码，降级网页 AI 通道", "warn");
+      }
       try {
         let routed: RouteResult;
         try {
@@ -2346,6 +2361,53 @@ export const useAgentStore = defineStore("agent", {
       } catch (e) {
         const m = errMsg(e);
         log.push("SYS", `API 兜底异常：${m}`, "err");
+        notifyLocalGatewayOffline(m);
+        return false;
+      } finally {
+        this.apiFallbackBusy = false;
+      }
+    },
+
+    /**
+     * API 手动配置模式：主脑直连所选 API 平台生成（绕过本地 8787 网关），
+     * 成功即进入本地编译；失败返回 false，由调用方降级网页 AI（web AI 兜底）。
+     * 与 fallbackToApi 的区别：以 manualApiMode 为闸门，不依赖 apiFallbackEnabled。
+     */
+    async manualApiGenerate(requirement: string): Promise<boolean> {
+      const log = useLogStore();
+      const webchat = useWebchatStore();
+      const req = requirement.trim();
+      if (!useBrainConfig().manualApiMode) return false;
+      if (this.apiFallbackBusy || !req) return false;
+      this.apiFallbackBusy = true;
+      log.push("SYS", "API 手动配置模式：主脑直连 API 生成…", "ok");
+      this.status = "API 手动模式：正在生成代码…";
+      try {
+        const r = await api.generateViaApi(
+          await buildProtocol(req, webchat.currentSite),
+          useSkillsStore().language,
+        );
+        const code = (r.code ?? "").trim();
+        if (!r.ok || !code) {
+          const note = r.note ?? "未返回代码";
+          log.push("SYS", `API 手动模式生成失败：${note}，降级网页 AI`, "warn");
+          notifyLocalGatewayOffline(note);
+          return false;
+        }
+        log.push(
+          "SYS",
+          `API 手动模式生成成功（${r.model || "未知模型"}，${(code.length / 1024).toFixed(1)} KB），进入本地编译`,
+          "ok",
+        );
+        this.modelId = "api-manual";
+        this.mode = "auto";
+        this.phase = "compiling";
+        this.taskHadFail = false;
+        await this.applyCode(code);
+        return true;
+      } catch (e) {
+        const m = errMsg(e);
+        log.push("SYS", `API 手动模式生成异常：${m}，降级网页 AI`, "warn");
         notifyLocalGatewayOffline(m);
         return false;
       } finally {

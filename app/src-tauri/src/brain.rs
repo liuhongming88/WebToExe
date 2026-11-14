@@ -174,6 +174,10 @@ pub struct BrainConfig {
     /// 当前激活的 Provider id
     #[serde(default)]
     pub active_provider_id: String,
+    /// API 手动配置模式：勾选后（除网页 AI 外）大脑/副脑全部直连所选 API 平台，
+    /// 绕过本地 8787 免 Key 网关；取消勾选恢复本地网关流程。
+    #[serde(default)]
+    pub manual_api_mode: bool,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -198,6 +202,7 @@ impl Default for BrainConfig {
             debate: DebateConfig::default(),
             providers: Vec::new(),
             active_provider_id: String::new(),
+            manual_api_mode: false,
         }
     }
 }
@@ -1492,6 +1497,7 @@ pub async fn generate_code(
         debate: DebateConfig::default(),
         providers: Vec::new(),
         active_provider_id: String::new(),
+        manual_api_mode: false,
     };
     let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
@@ -1581,6 +1587,7 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
         debate: DebateConfig::default(),
         providers: Vec::new(),
         active_provider_id: String::new(),
+        manual_api_mode: false,
     };
     let user = format!(
         "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
@@ -2430,6 +2437,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 debate: DebateConfig::default(),
                 providers: Vec::new(),
                 active_provider_id: String::new(),
+                manual_api_mode: false,
             },
         ));
     }

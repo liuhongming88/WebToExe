@@ -127,6 +127,8 @@ export interface BrainConfig {
   providers: Provider[];
   /** 当前激活的 Provider id */
   activeProviderId: string;
+  /** API 手动配置模式：勾选后（除网页 AI 外）大脑/副脑全部直连所选 API 平台，绕过本地 8787 网关 */
+  manualApiMode?: boolean;
 }
 
 /** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */

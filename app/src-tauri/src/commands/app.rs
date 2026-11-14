@@ -599,6 +599,35 @@ fn normalize_theme_mode(mode: Option<&str>) -> &'static str {
     }
 }
 
+/// 为子 Webview 分配独立的 WebView2 user data directory。
+///
+/// ## 为什么必须隔离
+///
+/// 同一 user data folder 同一时刻只能被**一个** `CoreWebView2Environment` 的浏览器进程
+/// 持有。主窗口 Webview 创建时已占用默认 user data folder（tauri.conf.json 未配置
+/// `webview.dataDirectory` 时走 WebView2 默认目录）；若 web-chat / RPA 探测子 Webview
+/// 也复用同一目录，wry 的 `create_environment`（每次 `add_child` 都会新建独立
+/// environment，无缓存复用）再调 `CreateCoreWebView2EnvironmentWithOptions` 就会返回
+/// HRESULT `0x8007139F`（「组或资源的状态不是执行请求操作的正确状态」）。
+///
+/// 微软官方确认：多 WebView2 实例共享同一 user data folder 时，第二个 environment
+/// 创建失败（WebView2Feedback #5356 / Microsoft Learn）。解决模式即「各实例使用不同
+/// user data folder」。这里给每个子 Webview 分配
+/// `app_data_dir/webview-user-data/<label>`，与主窗口默认目录天然隔离。
+fn sub_webview_data_dir(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, AppError> {
+    use tauri::Manager;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::internal().with_detail(format!("app_data_dir 解析失败: {e}")))?;
+    let dir = base.join("webview-user-data").join(label);
+    // WebView2 会自动创建不存在的 user data folder，这里 ensure 一下仅为提前暴露
+    // 权限/路径异常（避免失败发生在环境创建深处、错误信息难读）。
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::internal().with_detail(format!("创建子 Webview 数据目录失败: {e}")))?;
+    Ok(dir)
+}
+
 /// 把矩形真正落到子 Webview 上，并回读校验实际生效的尺寸。
 ///
 /// Windows 高 DPI（125%/150% 缩放）下，子 Webview 的 `set_size(LogicalSize)` 有时只
@@ -756,7 +785,10 @@ pub async fn mount_web_chat(
             WEB_CHAT_LABEL,
             tauri::WebviewUrl::External(target.clone()),
         )
-        .initialization_script(script.clone());
+        .initialization_script(script.clone())
+        // 独立 user data folder：主窗口 Webview 已占用默认目录，子 Webview 若复用会
+        // 因第二个 CoreWebView2Environment 创建冲突返回 0x8007139F。隔离后各自独立。
+        .data_directory(sub_webview_data_dir(&app, WEB_CHAT_LABEL)?);
         match window.add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
@@ -1431,7 +1463,10 @@ pub async fn spawn_rpa_probe(
         RPA_PROBE_LABEL,
         tauri::WebviewUrl::External(target),
     )
-    .initialization_script(script);
+    .initialization_script(script)
+    // 独立 user data folder：与 web-chat / 主窗口默认目录隔离，避免第二个
+    // CoreWebView2Environment 创建冲突返回 0x8007139F。
+    .data_directory(sub_webview_data_dir(&app, RPA_PROBE_LABEL)?);
     // 屏幕外坐标 + 完整尺寸：WebView2 离屏仍能正常渲染桥接/JS，不抢占可见区域
     window
         .add_child(

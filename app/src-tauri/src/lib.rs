@@ -370,6 +370,15 @@ pub fn run() {
                         .lock()
                         .map(|m| !m.is_empty())
                         .unwrap_or(false);
+                // 诊断：任何 CloseRequested 都落一行日志，便于排查「静默退出」是否由窗口关闭触发
+                eprintln!(
+                    "[WebToExeLhm] CloseRequested 触发（busy={busy}）—— {}",
+                    if busy {
+                        "有任务在跑，隐藏到托盘"
+                    } else {
+                        "空闲，允许关闭退出"
+                    }
+                );
                 if busy {
                     api.prevent_close();
                     if let Some(win) = app.get_webview_window("main") {

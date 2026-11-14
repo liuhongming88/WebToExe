@@ -16,6 +16,7 @@ import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import BrainCard from "../components/BrainCard.vue";
+import ApiManualConfig from "../components/ApiManualConfig.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 import PluginManager from "../components/PluginManager.vue";
 import FeatureGuide from "../components/common/FeatureGuide.vue";
@@ -745,6 +746,21 @@ async function clearCache() {
           <span class="vlb-ico">🔒</span> 一键上锁
         </button>
       </div>
+
+    <!-- 极客保险箱第一栏：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        API 平台模型手动配置
+      </summary>
+      <p class="note">
+        选择平台（智谱 / 硅基流动 / DeepSeek / 阿里云百炼）→ 连接地址与 Key 可手动修改 → 模型下拉自选。
+        勾选 <strong>API 手动配置模式</strong> 后，除网页 AI 外大脑（生成）与副脑（报错修复）全部
+        <strong>直连所选 API 平台</strong>，绕过本地 8787 免 Key 网关，生成与编译质量更有保证；
+        取消勾选即恢复本地网关。
+      </p>
+      <ApiManualConfig />
+    </details>
 
     <details class="panel">
       <summary class="panel-head">

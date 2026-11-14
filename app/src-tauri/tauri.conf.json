@@ -23,7 +23,8 @@
         "devtools": false,
         "theme": "Dark",
         "backgroundColor": "#0f1117",
-        "visible": false
+        "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       }
     ],
     "security": {

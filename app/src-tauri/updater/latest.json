@@ -1,10 +1,10 @@
 {
   "version": "7.0.2",
   "notes": "WebToExeLhm v7.0.1（2026-11-13）：修复「网页明明有 HTML 代码却报错要求 C++ 代码」——noCodePrompt 按目标语言动态生成纠正指令（html/h5→```html、python→```python、默认 cpp）+ web_ai_bridge 裸 HTML 提取（</html> 大小写不敏感截取）+ 登录/认证页深色主题专项深色化。纯净出包：v7.0.0 干净基线 + 仅 HTML 修复 + UI 优化，排除全部 V6.6 未完成代码。",
-  "pub_date": "2026-11-14T02:23:02Z",
+  "pub_date": "2026-11-14T06:45:50Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQS9kQXk4dmEvSzBEWldNY2hNQlo3UGZFT0N0S1h4aGlNYStSd3V6VEZ3WnRuUFZPN2RESkMvVVdmRHlPb3UrVkYwOHc5NFVjejVlb0UzVVJLQStxU3dBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NjIyOTgyCWZpbGU6V2ViVG9FeGVMaG1fNy4wLjJfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjcuMC4yCnY4dVZlV29aSWp5NkNrbG5kS0FhOTdCcDBlMXlXb3ZybmZOSzdyS1RUcVFUanZCMElPSnFLNWh0K3dkVm9FMHlaWkFYcjRlaGhsc0tvdVZJc0Rob0NnPT0K",
+      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVhsUGNtaHpOVkkyVTJaQ1JUUkNVbkY2TjBGUFEyOXphVVJQYVRJdlZ6RlliRzkwUWl0VlMwRnlja2x6UWtZd0wybFFUR2w1TW1GRU1qSk9VMnd2WTNSV2VsaGhTV05oWmxsTE0wNDVaV1l3YVRabWVVRlpQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME5qTTROelV3Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmTnk0d0xqSmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pjdU1DNHlDbmRVVnpsUU5saG1USFZuZERGRVdDOWljMGhRZDFVeGRWSlBLMVkyYjJabVQxRlNSMjlVYlZsNVkxQk5kMFJPZEc5RlRERnhSazVITm5BdmFsZDJhWFJRTldwbU9XaDRRVmwxV1ZoVVV6aFljMkpaU0VGM1BUMEs=",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v7.0.2/WebToExeLhm_7.0.2_x64-setup.exe"
     }
   }

@@ -21,6 +21,8 @@ const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 const FAST_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
 /// 单次上游请求总超时
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
+/// 单次上游 TCP/TLS 连接超时（防 DNS/握手挂死；独立于整体超时，快速暴露连接层问题）
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 上游调用失败（带人类可读信息 + 是否限流，供 auto 冷却判断）
 #[derive(Debug, Clone)]
@@ -56,6 +58,7 @@ async fn call_upstream(
     // 对齐 brain.rs 客户端侧 is_direct_host + no_proxy 的既定策略，从根上消除 502。
     let mut req = reqwest::Client::builder()
         .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|e| ChatFailure::new(format!("上游客户端初始化失败：{e}")))?
         .post(entry.endpoint.as_str())
@@ -70,10 +73,24 @@ async fn call_upstream(
     let resp = req
         .send()
         .await
-        .map_err(|e| ChatFailure::new(format!("上游请求失败（{}）：{e}", entry.id)))?;
+        .map_err(|e| {
+            // 完整 error 落控制台（超时/连接/DNS/TLS 握手各归其因，杜绝裸 502 甩锅）
+            eprintln!(
+                "[gateway] 上游请求失败 {} -> {}: {:?}",
+                entry.id, entry.endpoint, e
+            );
+            ChatFailure::new(format!("上游请求失败（{}）：{e}", entry.id))
+        })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
+        eprintln!(
+            "[gateway] 上游 HTTP 非 2xx {} -> {}: {} {}",
+            entry.id,
+            entry.endpoint,
+            status,
+            truncate(&body_text, 200)
+        );
         let rate = status.as_u16() == 429;
         let msg = format!("{} 上游 HTTP {}：{}", entry.id, status, truncate(&body_text, 200));
         return Err(if rate { ChatFailure::rate_limited(msg) } else { ChatFailure::new(msg) });

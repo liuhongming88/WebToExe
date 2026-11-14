@@ -233,11 +233,17 @@ async fn chat_completions(
                         quota.lock().unwrap().add_tokens(est);
                         Json(agg).into_response()
                     }
-                    Err(e) => json_error(502, e, "upstream_failed"),
+                    Err(e) => {
+                        eprintln!("[gateway] 502 上游聚合失败: {e}");
+                        json_error(502, e, "upstream_failed")
+                    }
                 }
             }
         }
-        Err(f) => json_error(502, f.message, "upstream_failed"),
+        Err(f) => {
+            eprintln!("[gateway] 502 上游失败: {}", f.message);
+            json_error(502, f.message, "upstream_failed")
+        }
     }
 }
 
