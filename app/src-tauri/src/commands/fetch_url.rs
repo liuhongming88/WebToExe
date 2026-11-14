@@ -87,6 +87,62 @@ fn strip_html(html: &str) -> String {
     out.trim().to_string()
 }
 
+/// fetch_raw_text({ url }) -> { ok, text, error? }
+///
+/// V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本。
+/// 与 fetch_url_text 不同——**不做 HTML 剥离**（strip_html 的 `<[^>]+>` 正则
+/// 会误删 JSON 描述里的尖括号，且折叠空白会破坏字符串），原样返回 body 供 JSON.parse。
+/// 必须 no_proxy 直连：沙箱会注入 HTTP_PROXY(127.0.0.1:60006)，境外 GitHub 走代理必挂，
+/// 境内 Gitee 也直连更稳（502 双层修复同款语义）。
+#[tauri::command]
+pub async fn fetch_raw_text(url: String) -> Result<FetchUrlResult, AppError> {
+    let trimmed = url.trim().to_string();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some("仅支持 http/https 链接".to_string()),
+        });
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebToExeLhm/v8.0.0")
+        .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
+        .build()
+        .map_err(|e| AppError::new("FETCH_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
+    let resp = client
+        .get(&trimmed)
+        .send()
+        .await
+        .map_err(|e| AppError::new("FETCH_FAIL", format!("请求失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some(format!("目标返回 HTTP {}", resp.status().as_u16())),
+        });
+    }
+    let body = resp.text().await.unwrap_or_default();
+    // 天梯 JSON 上限放大到 1MB（Top 50 含描述/README 摘录时体积可观），原样返回
+    const RAW_MAX: usize = 1024 * 1024;
+    let mut text = body;
+    if text.len() > RAW_MAX {
+        text.truncate(RAW_MAX);
+    }
+    if text.trim().is_empty() {
+        return Ok(FetchUrlResult {
+            ok: false,
+            text: String::new(),
+            error: Some("目标返回空内容".to_string()),
+        });
+    }
+    Ok(FetchUrlResult {
+        ok: true,
+        text,
+        error: None,
+    })
+}
+
 /// fetch_url_text({ url }) -> { ok, text, error? }
 ///
 /// 仅支持 http/https；网络失败/非 2xx 时 ok=false 且带可读原因（不抛异常，便于前端提示）。

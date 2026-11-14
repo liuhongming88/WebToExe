@@ -1,0 +1,602 @@
+<script setup lang="ts">
+// SkillRankPanel · 扩展中心第六大 Tab：【🔥 Skill 天梯热榜】
+//
+// 可内嵌内容面板（扩展中心 Tab 内容，非独立弹窗壳）。
+// 与 SkillDiscoverModal（发现新技能）的本质区别：
+//   发现 = 按用户即时需求搜索仓库（慢、频控、结果不定）；
+//   天梯 = 官方（刘总）每日维护的 Top 50 必装技能，前端直接拉取 skill-rank.json 渲染。
+//
+// UI：极客排行榜风格——领奖台（Top 3 金银铜）+ 排行榜列表（4+）。
+//   每张卡片：排名（No.1…）、技能名、作者、GitHub Star 数、一句话描述，
+//   右侧大【一键吞噬/安装】按钮；已安装 → 绿色【已安装】状态。
+// 数据源：Rust fetch_raw_text 拉取（no_proxy 直连、原样返回 JSON），不爬 GitHub API。
+import { computed, onMounted } from "vue";
+import { storeToRefs } from "pinia";
+import { useSkillRankStore, type RankSkill } from "../../stores/skillRank";
+import { useToastStore } from "../../stores/toast";
+import { useSkillsStore } from "../../stores/skills";
+import { usePluginStore } from "../../stores/pluginStore";
+
+const rankStore = useSkillRankStore();
+const { items, loading, error, updatedAt, sourceNote, installingKey } = storeToRefs(rankStore);
+const toast = useToastStore();
+const skills = useSkillsStore();
+const pluginStore = usePluginStore();
+
+/** 领奖台前三名（金银铜），空时返回 [] */
+const podium = computed(() => items.value.slice(0, 3));
+/** 排行榜其余（4 名起） */
+const rest = computed(() => items.value.slice(3));
+
+/** 顶部徽标文案：来源 + 更新时间 */
+const metaLine = computed(() => {
+  const parts: string[] = [];
+  if (sourceNote.value) parts.push(sourceNote.value);
+  if (updatedAt.value) parts.push(`更新于 ${updatedAt.value.slice(0, 10)}`);
+  return parts.join(" · ");
+});
+
+/** 卡片图标：条目自带 icon，否则按来源给默认 */
+function iconOf(s: RankSkill): string {
+  return s.icon || (s.source === "github" ? "📦" : "🧩");
+}
+
+/** 排名徽标文案（No.1 / No.2 …） */
+function rankNo(n: number): string {
+  return `No.${n}`;
+}
+
+/** 一键吞噬/安装：按来源分流，成功/失败均 toast */
+async function installSkill(s: RankSkill) {
+  if (rankStore.isInstalled(s)) return;
+  const label = `${s.name}（${s.owner}/${s.repo}）`;
+  const r = await rankStore.install(s);
+  if (r.ok) {
+    toast.push(`🔥 天梯吞噬成功：${label}`);
+  } else {
+    toast.push(`吞噬失败：${r.error ?? "未知错误"}`);
+  }
+}
+
+/** 打开时预取插件/技能库（已安装标记需要最新列表）+ 首次拉取榜单 */
+async function load() {
+  await Promise.all([pluginStore.fetchPlugins().catch(() => null), skills.ensure().catch(() => null)]);
+  await rankStore.load();
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="rank">
+    <!-- 头部：标题 + 元信息 + 重试 -->
+    <div class="rank-head">
+      <div class="rank-title-row">
+        <span class="rank-flame">🔥</span>
+        <h3 class="rank-title">Skill 天梯热榜</h3>
+        <span class="rank-badge">官方每日精选 · Top 50</span>
+      </div>
+      <div class="rank-meta">
+        <span v-if="metaLine" class="rank-meta-text">{{ metaLine }}</span>
+        <span v-else-if="loading" class="rank-meta-text">正在从官方源拉取…</span>
+        <button
+          class="rank-refresh"
+          :disabled="loading"
+          :title="`重新拉取榜单（${sourceNote || '主源 → 备源'}）`"
+          @click="load"
+        >
+          <span v-if="loading" class="rank-spinner" />
+          <span v-else>🔄</span>
+          {{ loading ? "拉取中…" : "刷新" }}
+        </button>
+      </div>
+      <p v-if="error" class="rank-err">
+        {{ error }}
+        <button class="rank-retry" :disabled="loading" @click="load">重试</button>
+      </p>
+    </div>
+
+    <!-- 加载骨架 -->
+    <div v-if="loading && !items.length" class="rank-loading">
+      <div class="rank-skel" />
+      <div class="rank-skel" />
+      <div class="rank-skel" />
+    </div>
+
+    <template v-else-if="items.length">
+      <!-- 领奖台：Top 3（金银铜） -->
+      <div class="podium">
+        <div
+          v-for="(s, i) in podium"
+          :key="`${s.source}:${s.owner}/${s.repo}`"
+          class="podium-col"
+          :class="`podium-${i + 1}`"
+        >
+          <div class="podium-medal">{{ i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉" }}</div>
+          <div class="podium-card">
+            <div class="podium-rank">{{ rankNo(s.rank) }}</div>
+            <span class="podium-icon">{{ iconOf(s) }}</span>
+            <div class="podium-name" :title="s.name">{{ s.name }}</div>
+            <div class="podium-author">{{ s.author }}</div>
+            <div class="podium-stars">⭐ {{ s.stars }}</div>
+            <p class="podium-desc" :title="s.desc">{{ s.desc }}</p>
+            <button
+              class="rank-btn"
+              :class="{ installed: rankStore.isInstalled(s) }"
+              :disabled="rankStore.isInstalled(s) || !!installingKey"
+              @click="installSkill(s)"
+            >
+              <span v-if="installingKey === `${s.source}:${s.owner}/${s.repo}`" class="rank-spinner light" />
+              {{ rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬" }}
+            </button>
+          </div>
+          <div class="podium-base" />
+        </div>
+      </div>
+
+      <!-- 排行榜：4 名起 -->
+      <div class="rank-list">
+        <div
+          v-for="s in rest"
+          :key="`${s.source}:${s.owner}/${s.repo}`"
+          class="rank-row"
+        >
+          <div class="rank-no" :title="rankNo(s.rank)">{{ rankNo(s.rank) }}</div>
+          <span class="rank-ico">{{ iconOf(s) }}</span>
+          <div class="rank-main">
+            <div class="rank-row-top">
+              <span class="rank-name" :title="s.name">{{ s.name }}</span>
+              <span class="rank-src" :class="s.source">{{ s.source === "github" ? "GH" : "GT" }}</span>
+              <span class="rank-stars">⭐ {{ s.stars }}</span>
+            </div>
+            <div class="rank-row-sub">
+              <span class="rank-author">{{ s.author }}</span>
+              <span class="rank-repo">{{ s.owner }}/{{ s.repo }}</span>
+            </div>
+            <p class="rank-desc" :title="s.desc">{{ s.desc || "（无描述）" }}</p>
+          </div>
+          <button
+            class="rank-btn"
+            :class="{ installed: rankStore.isInstalled(s) }"
+            :disabled="rankStore.isInstalled(s) || !!installingKey"
+            @click="installSkill(s)"
+          >
+            <span v-if="installingKey === `${s.source}:${s.owner}/${s.repo}`" class="rank-spinner light" />
+            {{ rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬" }}
+          </button>
+        </div>
+      </div>
+
+      <p class="rank-foot">
+        榜单由官方每日筛选维护（{{ sourceNote }}）· 点击【一键吞噬】按来源安装：
+        Gitee → 技能库（skills/），GitHub → 技能插件（plugins/，安全扫描 + 热重载）
+      </p>
+    </template>
+
+    <!-- 空态 -->
+    <div v-else class="rank-empty">
+      <p class="rank-empty-ico">📭</p>
+      <p>暂无天梯数据{{ error ? "" : "，点击上方【刷新】拉取官方榜单" }}</p>
+      <p v-if="error" class="rank-empty-err">{{ error }}</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.rank {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 260px;
+}
+/* ===== 头部 ===== */
+.rank-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rank-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rank-flame {
+  font-size: 16px;
+  animation: rank-glow 1.6s ease-in-out infinite;
+}
+@keyframes rank-glow {
+  50% {
+    filter: brightness(1.4);
+  }
+}
+.rank-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.rank-badge {
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #ffb340;
+  background: rgba(255, 179, 64, 0.12);
+  border: 1px solid rgba(255, 179, 64, 0.4);
+}
+.rank-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.rank-meta-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rank-refresh {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-main);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.rank-refresh:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.rank-refresh:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.rank-err {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--error);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rank-retry {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.rank-retry:disabled {
+  opacity: 0.5;
+}
+/* ===== 加载骨架 ===== */
+.rank-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rank-skel {
+  height: 64px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-base) 50%, var(--bg-elevated) 75%);
+  background-size: 200% 100%;
+  animation: rank-shimmer 1.4s linear infinite;
+}
+@keyframes rank-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+/* ===== 领奖台 ===== */
+.podium {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+.podium-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.podium-medal {
+  font-size: 26px;
+  line-height: 1;
+}
+.podium-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  text-align: center;
+}
+/* 金银铜强调边框 */
+.podium-1 .podium-card {
+  border-color: rgba(255, 196, 0, 0.6);
+  box-shadow: 0 0 18px rgba(255, 196, 0, 0.14);
+}
+.podium-2 .podium-card {
+  border-color: rgba(192, 198, 210, 0.55);
+}
+.podium-3 .podium-card {
+  border-color: rgba(205, 127, 50, 0.55);
+}
+.podium-1 .podium-base {
+  height: 26px;
+  background: linear-gradient(180deg, rgba(255, 196, 0, 0.5), rgba(255, 196, 0, 0.14));
+}
+.podium-2 .podium-base {
+  height: 18px;
+  background: linear-gradient(180deg, rgba(192, 198, 210, 0.42), rgba(192, 198, 210, 0.1));
+}
+.podium-3 .podium-base {
+  height: 12px;
+  background: linear-gradient(180deg, rgba(205, 127, 50, 0.42), rgba(205, 127, 50, 0.1));
+}
+.podium-base {
+  width: 100%;
+  border-radius: 0 0 8px 8px;
+}
+.podium-rank {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+.podium-icon {
+  font-size: 22px;
+  line-height: 1;
+}
+.podium-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.podium-author {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.podium-stars {
+  font-size: 11px;
+  color: #e8b34b;
+}
+.podium-desc {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.9em;
+}
+/* ===== 排行榜列表 ===== */
+.rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-base);
+  transition: border-color 0.15s, transform 0.1s;
+}
+.rank-row:hover {
+  border-color: var(--accent);
+  transform: translateX(2px);
+}
+.rank-no {
+  flex-shrink: 0;
+  width: 42px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+  font-family: Consolas, monospace;
+}
+.rank-ico {
+  flex-shrink: 0;
+  font-size: 18px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+}
+.rank-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rank-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rank-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rank-src {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: Consolas, monospace;
+}
+.rank-src.github {
+  background: rgba(110, 84, 148, 0.18);
+  color: #a78bfa;
+}
+.rank-src.gitee {
+  background: rgba(200, 80, 60, 0.16);
+  color: #e07a5f;
+}
+.rank-stars {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #e8b34b;
+}
+.rank-row-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rank-author {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.rank-repo {
+  font-size: 10px;
+  color: var(--text-muted);
+  opacity: 0.8;
+  font-family: Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rank-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* ===== 一键吞噬 / 已安装 ===== */
+.rank-btn {
+  flex-shrink: 0;
+  min-width: 92px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #4f8cff, #7a5cff);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.1s;
+  white-space: nowrap;
+}
+.rank-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+.rank-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+/* 已安装：绿色状态 */
+.rank-btn.installed {
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.5);
+}
+.rank-btn.installed:disabled {
+  opacity: 1;
+  cursor: default;
+}
+/* ===== 底部说明 / 空态 ===== */
+.rank-foot {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+.rank-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 40px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+.rank-empty-ico {
+  margin: 0;
+  font-size: 34px;
+}
+.rank-empty-err {
+  margin: 0;
+  font-size: 11px;
+  color: var(--error);
+  max-width: 420px;
+}
+.rank-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: rank-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+.rank-spinner.light {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+}
+@keyframes rank-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 560px) {
+  .podium {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

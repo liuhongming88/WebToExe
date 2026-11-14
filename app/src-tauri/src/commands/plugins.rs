@@ -1335,6 +1335,393 @@ pub async fn exe_to_plugin(
 }
 
 // ---------------------------------------------------------------------------
+// V8.0 · API / MCP 插件（Agent Reach）：URL 或 MCP 启动命令 → 自动生成适配器
+// ---------------------------------------------------------------------------
+// 需求：扩展中心可接入外部 API（https://api.xxx.com）或 MCP 服务（启动命令），
+// 平台自动生成 plugin.json + index.mjs 适配器；API Key 用 DPAPI（Windows 系统级
+// 加密，绑定本机+本用户）加密落盘，绝不明文写入 plugin.json / 前端日志——
+// 只在插件进程 spawn 时解密注入环境变量 WTE_PLUGIN_SECRET（本进程内存态）。
+
+/// 密钥保险箱目录：`%APPDATA%/WebToExeLhm/secrets/<plugin_id>.bin`（DPAPI 密文）。
+fn secret_dir() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("secrets")
+}
+
+/// DPAPI 加密（仅 Windows；非 Windows 退化为明文前加标记，开发机可测）。
+#[cfg(windows)]
+fn dpapi_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPT_INTEGER_BLOB as DATA_BLOB,
+    };
+    let in_blob = DATA_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let mut out_blob: DATA_BLOB = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptProtectData 失败".to_string());
+    }
+    let out = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe {
+        windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
+    }
+    Ok(out)
+}
+
+/// DPAPI 解密。
+#[cfg(windows)]
+fn dpapi_decrypt(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPT_INTEGER_BLOB as DATA_BLOB,
+    };
+    let in_blob = DATA_BLOB {
+        cbData: cipher.len() as u32,
+        pbData: cipher.as_ptr() as *mut u8,
+    };
+    let mut out_blob: DATA_BLOB = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptUnprotectData 失败".to_string());
+    }
+    let out = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe {
+        windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
+    }
+    Ok(out)
+}
+
+/// 加密存储 API Key（DPAPI 密文落盘到 secrets/<plugin_id>.bin）。
+/// 明文只存在于本次调用栈，绝不写盘、不写日志。
+pub fn secret_save(plugin_id: &str, plaintext: &str) -> Result<(), AppError> {
+    let dir = secret_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::internal().with_detail(format!("创建密钥目录失败：{e}")))?;
+    #[cfg(windows)]
+    let cipher = dpapi_encrypt(plaintext.as_bytes())
+        .map_err(|e| AppError::new("API_KEY_ENC", format!("加密 API Key 失败：{e}")))?;
+    #[cfg(not(windows))]
+    let cipher = {
+        let mut v = b"plain:".to_vec();
+        v.extend_from_slice(plaintext.as_bytes());
+        v
+    };
+    let path = dir.join(format!("{plugin_id}.bin"));
+    std::fs::write(&path, &cipher)
+        .map_err(|e| AppError::internal().with_detail(format!("写密钥文件失败：{e}")))?;
+    Ok(())
+}
+
+/// 读取并解密 API Key；不存在/解密失败返回 None（调用方按"未配置密钥"处理，绝不报明文）。
+pub fn secret_load(plugin_id: &str) -> Option<String> {
+    let path = secret_dir().join(format!("{plugin_id}.bin"));
+    let cipher = std::fs::read(&path).ok()?;
+    #[cfg(windows)]
+    let plain = dpapi_decrypt(&cipher).ok()?;
+    #[cfg(not(windows))]
+    let plain = cipher;
+    String::from_utf8(plain).ok()
+}
+
+/// 删除密钥（卸载插件时调用；幂等）。
+pub fn secret_clear(plugin_id: &str) {
+    let _ = std::fs::remove_file(secret_dir().join(format!("{plugin_id}.bin")));
+}
+
+/// 校验 API 插件输入：rest 必须 http(s):// + 主机名含点；mcp 命令非空。
+fn validate_api_endpoint(endpoint: &str, api_kind: &str) -> Result<(), AppError> {
+    let e = endpoint.trim();
+    if e.is_empty() {
+        return Err(AppError::new("API_TOOL_SRC", "请填写 API 地址或 MCP 启动命令"));
+    }
+    if api_kind == "mcp" {
+        return Ok(()); // 启动命令自由输入，危险命令由适配器运行时拦截
+    }
+    let lower = e.to_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(AppError::new("API_TOOL_SRC", "API 地址必须以 http:// 或 https:// 开头"));
+    }
+    let host = e
+        .split("://")
+        .nth(1)
+        .and_then(|s| s.split(['/', '?', '#']).next())
+        .unwrap_or("");
+    if !host.contains('.') {
+        return Err(AppError::new("API_TOOL_SRC", "API 地址的主机名无效（需含 .，如 api.xxx.com）"));
+    }
+    Ok(())
+}
+
+/// 生成 API / MCP 插件适配器 index.mjs。
+///
+/// - rest：Node 22 全局 fetch 发请求，Key 从环境变量 WTE_PLUGIN_SECRET 读取（进程内存态）；
+///   响应统一 { ok, status, ms, json, text }。
+/// - mcp：spawn 启动命令（危险命令黑名单拦截），返回 { stdout, stderr, code }。
+fn api_tool_index_mjs(id: &str, display: &str, desc: &str, api_kind: &str) -> String {
+    let prompt = format!(
+        "你是一个外部 {kind} 插件「{display}」。\n描述：{desc}\n调用方式：callApi({args_hint})\n返回 JSON-RPC 结果。\n【安全】API Key 由平台加密保管，仅在调用时注入进程，你无需也不应回显它。",
+        kind = if api_kind == "mcp" { "MCP 服务" } else { "REST API" },
+        args_hint = if api_kind == "mcp" { "{command?}：MCP 启动命令（缺省用 manifest.endpoint）" } else { "{method, path?, body?, headers?}" },
+    );
+    let call_impl = if api_kind == "mcp" {
+        r#"async function callApi(params) {
+  const cmdline = String(params.command || manifest.endpoint || "").trim();
+  if (!cmdline) return { ok: false, error: "未配置 MCP 启动命令" };
+  const parts = cmdline.split(/\s+/).filter(Boolean);
+  const exe = parts[0];
+  const args = parts.slice(1);
+  const exeName = path.basename(exe).toLowerCase().replace(/\.exe$/, "");
+  if (DANGEROUS.includes(exeName)) return { ok: false, error: "blocked: dangerous command: " + exeName };
+  return new Promise((resolve) => {
+    const child = spawn(exe, args, { windowsHide: true, cwd: here });
+    let out = "", err = "";
+    const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ ok: false, error: "timeout 5000ms", stdout: out, stderr: err }); }, 5000);
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) => { clearTimeout(timer); resolve({ ok: false, error: String(e && e.message || e) }); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ ok: true, code, stdout: out.slice(0, 20000), stderr: err.slice(0, 20000) }); });
+  });
+}"#
+    } else {
+        r#"async function callApi(params) {
+  const method = String(params.method || "GET").toUpperCase();
+  const base = String(manifest.endpoint || "").replace(/\/+$/, "");
+  const url = params.path ? base + "/" + String(params.path).replace(/^\/+/, "") : base;
+  const headers = Object.assign({ "content-type": "application/json" }, params.headers || {});
+  if (KEY) headers["Authorization"] = "Bearer " + KEY;
+  const body = params.body !== undefined ? JSON.stringify(params.body) : undefined;
+  const t0 = Date.now();
+  try {
+    const res = await fetch(url, { method, headers, body });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    return { ok: res.ok, status: res.status, ms: Date.now() - t0, json, text: text.slice(0, 20000) };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, error: String((e && e.message) || e) };
+  }
+}"#
+    };
+    let mut mcp_extra = "";
+    if api_kind == "mcp" {
+        mcp_extra = r#"
+import { spawn } from "node:child_process";
+const DANGEROUS = ["rm","del","format","shutdown","rd","rmdir","diskpart","taskkill","cipher","cmd","powershell","pwsh","wscript","cscript","mshta","regsvr32","reg","regedit","msconfig","gpedit","bcdedit","bootcfg","schtasks","sc","net","psexec","wmic","rundll32","certutil","bitsadmin","forfiles","vssadmin","wbadmin","dism","sfc","wusa","systemreset","takeown","icacls","cacls","mklink"];"#;
+    }
+    format!(
+        r#"// {id} · {kind} 插件（Agent Reach · 平台自动生成）
+// 契约：JSON-RPC 2.0 over stdio（NDJSON 单行帧），见 docs/plugin-contract.md §4。
+// 方法：
+//   - get_system_prompt → 返回描述（主脑感知本 API/MCP 服务）
+//   - callApi({{ method, path?, body?, headers? }}) → REST 请求；MCP 形态为 ({{ command? }}) → spawn 命令
+// 【安全】API Key 由宿主 DPAPI 加密保管，仅在 spawn 时注入 WTE_PLUGIN_SECRET（本进程内存态），
+//   不落盘、不进日志；本适配器绝不打印该变量。
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import {{ fileURLToPath }} from "node:url";
+{mcp_extra}
+const here = path.dirname(fileURLToPath(import.meta.url));
+const manifest = JSON.parse(fs.readFileSync(path.join(here, "plugin.json"), "utf8"));
+const KEY = process.env.WTE_PLUGIN_SECRET || "";
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+const rl = readline.createInterface({{ input: process.stdin, terminal: false }});
+const SYSTEM_PROMPT = `{prompt}`;
+
+{call_impl}
+
+rl.on("line", async (line) => {{
+  let req; try {{ req = JSON.parse(line); }} catch {{ return; }}
+  const {{ id, method, params }} = req;
+  try {{
+    let result;
+    if (method === "get_system_prompt") result = {{ prompt: SYSTEM_PROMPT }};
+    else if (method === "callApi") result = await callApi(params || {{}});
+    else result = {{ error: "unknown method: " + method }};
+    send({{ id, result }});
+  }} catch (e) {{
+    send({{ id, error: {{ code: "PLUGIN_CALL_FAILED", message: String((e && e.message) || e) }} }});
+  }}
+}});
+"#,
+        id = id,
+        kind = if api_kind == "mcp" { "MCP 服务" } else { "REST API" },
+        mcp_extra = mcp_extra,
+        prompt = prompt.replace('`', "'").replace("${", "\\${"),
+        call_impl = call_impl,
+    )
+}
+
+/// API / MCP 地址 → 插件（纯逻辑，base=plugins 根目录，便于单测）。
+pub fn api_to_plugin_in(
+    base: &Path,
+    endpoint: &str,
+    api_kind: &str,
+    name: Option<String>,
+    description: Option<String>,
+    api_key: Option<String>,
+) -> Result<PluginInfo, AppError> {
+    let kind = if api_kind == "mcp" { "mcp" } else { "rest" };
+    let endpoint = endpoint.trim().to_string();
+    validate_api_endpoint(&endpoint, kind)?;
+
+    let ts = now_millis();
+    let id = format!("local-api-{ts}");
+    let display = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if kind == "mcp" {
+                endpoint
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("mcp")
+                    .to_string()
+            } else {
+                endpoint.clone()
+            }
+        });
+    let desc = description
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if kind == "mcp" {
+                format!("MCP 服务插件：{endpoint}")
+            } else {
+                format!("API 插件：{endpoint}")
+            }
+        });
+
+    // staging 原子写入 → rename 到 plugins/<id>/
+    let plugins_root = base.to_path_buf();
+    if let Err(e) = std::fs::create_dir_all(&plugins_root) {
+        return Err(AppError::internal().with_detail(format!("创建插件目录失败：{e}")));
+    }
+    let staging = plugins_root.join(format!(".staging-api-{ts}"));
+    let final_dir = plugins_root.join(&id);
+    let _ = std::fs::remove_dir_all(&staging);
+    if let Err(e) = std::fs::create_dir_all(&staging) {
+        return Err(AppError::internal().with_detail(format!("创建 staging 失败：{e}")));
+    }
+
+    let methods: Vec<&str> = vec!["get_system_prompt", "callApi"];
+    let mut manifest = serde_json::json!({
+        "id": id,
+        "name": display,
+        "version": "1.0.0",
+        "type": "api",
+        "author": "WebToExeLhm",
+        "description": desc,
+        "entry": "index.mjs",
+        "runtime": "node",
+        "enabled": true,
+        "methods": methods,
+        "hostMinVersion": "8.0.0",
+        "apiKind": kind,
+        "endpoint": endpoint,
+    });
+    // API Key：DPAPI 加密落盘；plugin.json 只留引用，绝不明文。
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        if let Err(e) = secret_save(&id, key.trim()) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+        manifest["credentialRef"] = serde_json::json!(format!("secrets/{id}.bin"));
+        manifest["credentialKind"] = serde_json::json!("dpapi");
+    }
+
+    let manifest_str = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
+    if let Err(e) = std::fs::write(staging.join("plugin.json"), manifest_str) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")));
+    }
+
+    let index_mjs = api_tool_index_mjs(&id, &display, &desc, kind);
+    if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")));
+    }
+
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": ts,
+        "source": "api-to-plugin"
+    });
+    if let Err(e) = std::fs::write(
+        staging.join(".contract.json"),
+        serde_json::to_string(&contract).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
+    ) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
+    }
+
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+    }
+    if let Err(e) = std::fs::rename(&staging, &final_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::new("API_TOOL_RENAME", format!("移入插件目录失败：{e}")));
+    }
+
+    parse_plugin_info(&final_dir)
+        .ok_or_else(|| AppError::new("API_TOOL_JSON", "写入后解析 plugin.json 失败"))
+}
+
+/// API / MCP 地址 → 插件（IPC 入口）。
+#[tauri::command]
+pub async fn api_to_plugin(
+    endpoint: String,
+    api_kind: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
+    api_key: Option<String>,
+) -> Result<PluginInfo, AppError> {
+    api_to_plugin_in(
+        &plugins_dir(),
+        &endpoint,
+        api_kind.as_deref().unwrap_or("rest"),
+        name,
+        description,
+        api_key,
+    )
+}
+
+/// 更新 / 设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等）。
+#[tauri::command]
+pub async fn api_key_set(plugin_id: String, api_key: String) -> Result<super::build::SimpleOk, AppError> {
+    if api_key.trim().is_empty() {
+        return Err(AppError::new("API_KEY_EMPTY", "密钥不能为空"));
+    }
+    secret_save(&plugin_id, api_key.trim())?;
+    Ok(super::build::SimpleOk { ok: true })
+}
+
+/// 清除已安装 API 插件的密钥（卸载时调用，幂等）。
+#[tauri::command]
+pub async fn api_key_clear(plugin_id: String) -> Result<super::build::SimpleOk, AppError> {
+    secret_clear(&plugin_id);
+    Ok(super::build::SimpleOk { ok: true })
+}
+
+// ---------------------------------------------------------------------------
 // search_local_exe（主脑自主吞噬 V6.3：按关键字扫本机 exe）
 // ---------------------------------------------------------------------------
 
@@ -3439,6 +3826,151 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
+    // ---- Agent Reach（V8.0）：API 插件生成 + DPAPI 密钥保险箱 ----
+
+    /// REST API → 插件：plugin.json 含 type=api/apiKind/endpoint/credentialRef，
+    /// 且**绝不明文**出现 Key；index.mjs 用 fetch + 读 WTE_PLUGIN_SECRET；密文落盘到 secrets/。
+    #[test]
+    fn api_to_plugin_rest_clean_manifest_and_secret() {
+        let base = tmp_dir("api-rest");
+        const KEY: &str = "sk-secret-123456";
+        let info = api_to_plugin_in(
+            &base,
+            "https://api.xxx.com/v1",
+            "rest",
+            Some("天气服务".into()),
+            Some("测试 REST API".into()),
+            Some(KEY.into()),
+        )
+        .expect("rest API 应封装成功");
+
+        assert_eq!(info.plugin_type, "api", "插件类型应为 api");
+        assert!(info.id.starts_with("local-api-"), "id 应为 local-api-*：{}", info.id);
+
+        // plugin.json：结构 + 无明文 Key
+        let manifest_raw = std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap();
+        assert!(
+            !manifest_raw.contains(KEY),
+            "plugin.json 绝不允许出现明文 API Key"
+        );
+        let m: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+        assert_eq!(m["type"], "api");
+        assert_eq!(m["apiKind"], "rest");
+        assert_eq!(m["endpoint"], "https://api.xxx.com/v1");
+        assert_eq!(m["credentialKind"], "dpapi");
+        assert!(
+            m["credentialRef"].as_str().unwrap().contains("secrets/"),
+            "credentialRef 应指向 secrets/：{}",
+            m["credentialRef"]
+        );
+        assert_eq!(m["runtime"], "node", "适配器跑 Node");
+        assert_eq!(m["entry"], "index.mjs");
+
+        // index.mjs：fetch 形态 + 安全注释
+        let adapter = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
+        assert!(adapter.contains("callApi"), "适配器应实现 callApi");
+        assert!(adapter.contains("fetch("), "REST 形态应使用全局 fetch");
+        assert!(adapter.contains("WTE_PLUGIN_SECRET"), "适配器应引用 WTE_PLUGIN_SECRET");
+        assert!(adapter.contains("Authorization"), "应注入 Bearer 头");
+        assert!(!adapter.contains(KEY), "适配器源码绝不允许内嵌明文 Key");
+
+        // 密钥密文落盘：存在、非空、不含明文（DPAPI 密文是二进制）
+        let secret_path = secret_dir().join(format!("{}.bin", info.id));
+        assert!(secret_path.exists(), "secrets/<id>.bin 应已落盘");
+        let cipher = std::fs::read(&secret_path).unwrap();
+        assert!(!cipher.is_empty(), "密文不能为空");
+        assert!(
+            !cipher.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+            "密文文件绝不允许含明文 Key 子串"
+        );
+
+        // 清理：临时插件目录 + 真实 secrets 文件
+        std::fs::remove_dir_all(&base).ok();
+        secret_clear(&info.id);
+    }
+
+    /// MCP 启动命令 → 插件：index.mjs 用 child_process.spawn + DANGEROUS 黑名单 + 5s 超时。
+    #[test]
+    fn api_to_plugin_mcp_generates_spawn_adapter() {
+        let base = tmp_dir("api-mcp");
+        let info = api_to_plugin_in(
+            &base,
+            "npx -y @modelcontextprotocol/server-filesystem ./data",
+            "mcp",
+            None,
+            None,
+            None,
+        )
+        .expect("mcp 应封装成功");
+        assert_eq!(info.plugin_type, "api");
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(m["apiKind"], "mcp");
+        assert_eq!(m["runtime"], "node");
+
+        let adapter = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
+        assert!(adapter.contains("child_process"), "MCP 形态应 import child_process");
+        assert!(adapter.contains("spawn("), "MCP 形态应使用 spawn");
+        assert!(adapter.contains("DANGEROUS"), "应带危险命令黑名单");
+        assert!(adapter.contains("blocked: dangerous"), "应拦截危险命令");
+        assert!(adapter.contains("5000"), "应带 5s 超时强杀");
+        assert!(adapter.contains("get_system_prompt"), "应实现 get_system_prompt");
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// DPAPI 加解密往返：加密后能还原原文（Windows 专属；非 Windows 不编这个测试）。
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_roundtrip_preserves_secret() {
+        let plain = "sk-roundtrip-测试密钥-xyz";
+        let cipher = dpapi_encrypt(plain.as_bytes()).expect("加密不应失败");
+        assert!(!cipher.is_empty());
+        let dec = dpapi_decrypt(&cipher).expect("解密不应失败");
+        assert_eq!(String::from_utf8(dec).unwrap(), plain, "往返应还原原文");
+        assert!(
+            !cipher.windows(plain.len()).any(|w| w == plain.as_bytes()),
+            "密文不应含明文子串"
+        );
+    }
+
+    /// 生成的 index.mjs 必须通过 `node --check`（真实语法可解析），REST + MCP 双形态都验。
+    /// node 缺失时跳过（不因测试机无 node 而失败）。
+    #[test]
+    fn api_adapter_passes_node_syntax_check() {
+        // node 可用性探测
+        let has_node = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !has_node {
+            eprintln!("node 不在 PATH，跳过 index.mjs 语法检查");
+            return;
+        }
+
+        for (kind, ep) in [
+            ("rest", "https://api.xxx.com/v1"),
+            ("mcp", "npx -y @modelcontextprotocol/server-filesystem ./data"),
+        ] {
+            let base = tmp_dir(&format!("api-syntax-{kind}"));
+            let info = api_to_plugin_in(&base, ep, kind, None, None, None).expect("应生成插件");
+            let mjs = base.join(&info.id).join("index.mjs");
+            let out = std::process::Command::new("node")
+                .arg("--check")
+                .arg(&mjs)
+                .output()
+                .expect("node --check 应可执行");
+            assert!(
+                out.status.success(),
+                "{kind} 适配器 node --check 失败：{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::remove_dir_all(&base).ok();
+        }
+    }
+
     // ---- Self-Improving 级别二 · 组合技能自组装 ----
     #[test]
     fn combo_assemble_creates_skill_plugin() {
@@ -3479,6 +4011,171 @@ mod tests {
         let base = tmp_dir("combo-empty");
         let err = assemble_combo_skill_in(&base, "空技能", "", "", &[]).unwrap_err();
         assert_eq!(err.code, "COMBO_EMPTY_STEPS", "空步骤应报 COMBO_EMPTY_STEPS");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 真实端到端（REST）：生成插件 → 真实 spawn node 适配器（注入 WTE_PLUGIN_SECRET）→
+    /// 真实 JSON-RPC 调 callApi → 命中本地 HTTP 端点，服务器端确认收到 Bearer 密钥注入。
+    #[test]
+    fn api_end_to_end_rest_callapi_hits_local_server_with_bearer() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        // node 不可用则跳过（不因测试机无 node 失败）
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            eprintln!("node 不在 PATH，跳过 REST 端到端");
+            return;
+        }
+
+        // 1) 本地 HTTP 端点：读满请求头，记录 Authorization，回 JSON
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("接受连接");
+            let mut req = Vec::new();
+            let mut buf = [0u8; 2048];
+            // 读到请求头结束（\r\n\r\n），GET 无 body
+            loop {
+                let n = sock.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&req).to_string();
+            let auth = req
+                .lines()
+                .find(|l| l.to_lowercase().starts_with("authorization:"))
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default();
+            let body = r#"{"pong":true,"echo":"e2e"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            (auth, req)
+        });
+
+        const KEY: &str = "sk-e2e-secret-xyz";
+        let base = tmp_dir("e2e-rest");
+        let info = api_to_plugin_in(
+            &base,
+            &format!("http://{addr}/v1"),
+            "rest",
+            Some("端到端".into()),
+            None,
+            Some(KEY.into()),
+        )
+        .expect("应生成插件");
+
+        // 2) 真实 spawn node 适配器（镜像 plugin_runtime：cwd=插件目录 + WTE_PLUGIN_SECRET）
+        let entry = base.join(&info.id).join("index.mjs");
+        let mut child = std::process::Command::new("node")
+            .arg(&entry)
+            .current_dir(base.join(&info.id))
+            .env("WTE_PLUGIN_SECRET", KEY)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn node 适配器");
+
+        // 3) 发 JSON-RPC：callApi GET /ping
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(
+                stdin,
+                r#"{{"id":1,"method":"callApi","params":{{"method":"GET","path":"/ping"}}}}"#
+            )
+            .unwrap();
+        }
+
+        // 4) 读响应
+        let stdout = child.stdout.take().unwrap();
+        let mut line = String::new();
+        {
+            use std::io::{BufRead, BufReader};
+            BufReader::new(stdout).read_line(&mut line).expect("读响应行");
+        }
+        let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(resp["id"], 1);
+        assert_eq!(resp["result"]["ok"], true, "callApi 应成功：{line}");
+        assert_eq!(resp["result"]["status"], 200);
+        assert_eq!(resp["result"]["json"]["pong"], true, "应拿到服务器回显：{line}");
+
+        // 5) 服务器端确认 Bearer 注入生效
+        let (auth, req) = server.join().expect("服务器线程");
+        assert!(
+            auth.contains(&format!("Bearer {KEY}")),
+            "适配器应注入 Bearer 密钥，实际：{auth}"
+        );
+        assert!(
+            req.to_lowercase().contains("get /v1/ping"),
+            "应请求 /v1/ping：{req}"
+        );
+
+        // 6) 清理
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::remove_dir_all(&base).ok();
+        secret_clear(&info.id);
+    }
+
+    /// 真实端到端（MCP）：生成 mcp 插件 → spawn 适配器 → callApi 捕获子进程 stdout。
+    #[test]
+    fn api_end_to_end_mcp_spawn_captures_stdout() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            eprintln!("node 不在 PATH，跳过 MCP 端到端");
+            return;
+        }
+        let base = tmp_dir("e2e-mcp");
+        let info = api_to_plugin_in(&base, "node -e console.log(42)", "mcp", None, None, None)
+            .expect("生成 mcp 插件");
+        let entry = base.join(&info.id).join("index.mjs");
+        let mut child = std::process::Command::new("node")
+            .arg(&entry)
+            .current_dir(base.join(&info.id))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn 适配器");
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(stdin, r#"{{"id":1,"method":"callApi","params":{{}}}}"#).unwrap();
+        }
+        let stdout = child.stdout.take().unwrap();
+        let mut line = String::new();
+        {
+            use std::io::{BufRead, BufReader};
+            BufReader::new(stdout).read_line(&mut line).expect("读响应行");
+        }
+        let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(resp["id"], 1);
+        assert_eq!(resp["result"]["ok"], true, "callApi 应成功：{line}");
+        assert!(
+            resp["result"]["stdout"].as_str().unwrap_or("").contains("42"),
+            "应捕获子进程 stdout：{line}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
         std::fs::remove_dir_all(&base).ok();
     }
 }

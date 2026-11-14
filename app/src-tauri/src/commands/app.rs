@@ -103,6 +103,21 @@ pub async fn set_app_runtime_icon(
     Ok(super::build::SimpleOk { ok: true })
 }
 
+/// app_front_ready() -> { ok }
+///
+/// 前端「首帧已上屏」的回执：Vue 挂载 + 两次 requestAnimationFrame 之后才调用，
+/// 收到才把主窗口 show 出来。
+///
+/// 为什么不由后端自己判断时机：`on_page_load(PageLoadEvent::Finished)` 只代表
+/// HTML/JS/CSS 资源加载完成，此刻 JS 还没解析、Vue 还没挂载，窗口露出来的是
+/// `tauri.conf.json` 的 `backgroundColor`（#0f1117，近黑）—— 用户感知即「启动黑屏」。
+/// 改由前端就绪后回执，窗口第一次出现就已经是有内容的画面。
+#[tauri::command]
+pub async fn app_front_ready(app: tauri::AppHandle) -> Result<super::build::SimpleOk, AppError> {
+    crate::reveal_main_window(&app, "front-ready");
+    Ok(super::build::SimpleOk { ok: true })
+}
+
 /// open_log_dir() -> { ok }：在资源管理器中打开日志目录
 #[tauri::command]
 pub async fn open_log_dir() -> Result<super::build::SimpleOk, AppError> {

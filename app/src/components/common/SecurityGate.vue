@@ -1,0 +1,177 @@
+<!-- 全局键鼠动作审批弹窗（V8.0 安全底线）：
+     主脑要调 click_at / type_text / key_press / mouse_scroll 时，Rust 后端挂起并发
+     security://approval 事件；本组件弹窗，用户点【允许】才回传一次性 Token，
+     底层才真正执行动作。拒绝 / 超时一律不执行——绝不裸放键鼠动作机。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { useWebchatStore } from "../../stores/webchat";
+import { api, errMsg } from "../../api/invoke";
+
+interface SecurityRequest {
+  /** 后端 emit 的 payload 为 serde_json 原样（snake_case，不自动转 camelCase） */
+  op_id: string;
+  kind: string;
+  desc: string;
+  token: string;
+}
+
+const webchat = useWebchatStore();
+/** 待审批队列（FIFO）：一次只显示队首；后端 MAX_PENDING=64，超限拒绝新请求 */
+const queue = ref<SecurityRequest[]>([]);
+const current = computed(() => queue.value[0] ?? null);
+const busy = ref(false);
+
+/** 动作类别 → 中文名 */
+const KIND_LABEL: Record<string, string> = {
+  click_at: "鼠标点击",
+  type_text: "文本输入",
+  key_press: "按下按键",
+  mouse_scroll: "鼠标滚动",
+};
+const kindLabel = computed(() =>
+  current.value ? (KIND_LABEL[current.value.kind] ?? current.value.kind) : "",
+);
+
+let unlisten: UnlistenFn | null = null;
+
+onMounted(async () => {
+  unlisten = await listen<SecurityRequest>("security://approval", (event) => {
+    const p = event?.payload;
+    if (!p?.op_id) return;
+    queue.value.push({
+      op_id: p.op_id,
+      kind: p.kind ?? "",
+      desc: p.desc ?? "",
+      token: p.token ?? "",
+    });
+  });
+});
+onBeforeUnmount(() => {
+  unlisten?.();
+  unlisten = null;
+});
+
+// 弹窗打开期间临时隐藏原生网页（它是 HWND，永远盖住 HTML 弹窗）
+watch(
+  current,
+  (c) => {
+    void webchat.setOverlay(!!c);
+  },
+  { immediate: true },
+);
+
+/** 用户点击【允许 / 拒绝】：回传一次性 Token，底层据此执行 / 不执行 */
+async function resolve(approve: boolean) {
+  const c = current.value;
+  if (!c || busy.value) return;
+  busy.value = true;
+  try {
+    await api.securityResolve(c.op_id, approve, c.token);
+  } catch (e) {
+    // 令牌已失效 / 请求已超时 / 通道已关：仍出队，避免卡住后续请求
+    console.warn("security_resolve failed:", errMsg(e));
+  } finally {
+    busy.value = false;
+    queue.value.shift();
+  }
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div v-if="current" class="sg-mask" @keydown.esc="resolve(false)">
+      <div class="sg-card" role="alertdialog" aria-modal="true" aria-label="键鼠动作安全确认">
+        <div class="sg-head">
+          <span class="sg-icon" aria-hidden="true">🖱️</span>
+          <div class="sg-titles">
+            <div class="sg-title">安全确认 · {{ kindLabel }}</div>
+            <div class="sg-sub">主脑正在尝试操作你的键鼠，需要你亲自确认</div>
+          </div>
+        </div>
+
+        <div class="sg-body">
+          <div class="sg-desc">
+            <span class="sg-desc-label">即将执行</span>
+            <span class="sg-desc-text">{{ current.desc }}</span>
+          </div>
+          <div class="sg-tip">
+            · 只有点击【允许】才会真正执行；【拒绝】或 5 分钟无响应都会取消操作。<br />
+            · 确认令牌为一次性：用完即失效，无法被主脑重放。<br />
+            · 提示：如非你本意，请立即【拒绝】并检查主脑指令来源。
+          </div>
+        </div>
+
+        <div class="sg-foot">
+          <button class="sg-btn deny" :disabled="busy" @click="resolve(false)">拒绝</button>
+          <button class="sg-btn allow" :disabled="busy" @click="resolve(true)">
+            {{ busy ? "处理中…" : "允许执行" }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.sg-mask {
+  position: fixed; inset: 0; z-index: 3300;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  background: rgba(4, 6, 10, 0.62);
+  backdrop-filter: blur(3px);
+  animation: sgFade 0.16s ease;
+}
+@keyframes sgFade { from { opacity: 0; } to { opacity: 1; } }
+.sg-card {
+  width: min(500px, 94vw);
+  max-height: 86vh; overflow: auto;
+  padding: 18px 20px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(77, 141, 255, 0.55);
+  border-left: 4px solid #4d8dff;
+  background: #14161c;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  animation: sgPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes sgPop { from { transform: scale(0.94) translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+:global(:root[data-theme="light"]) .sg-card { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
+
+.sg-head { display: flex; align-items: flex-start; gap: 10px; }
+.sg-icon { font-size: 22px; line-height: 1.2; flex-shrink: 0; }
+.sg-titles { min-width: 0; }
+.sg-title { font-size: 15px; font-weight: 700; color: var(--text-main); }
+.sg-sub { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+
+.sg-body { margin-top: 12px; }
+.sg-desc {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(77, 141, 255, 0.28);
+  background: rgba(77, 141, 255, 0.08);
+}
+.sg-desc-label { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.4px; }
+.sg-desc-text { font-size: 13px; line-height: 1.6; color: var(--text-main); word-break: break-word; }
+
+.sg-tip {
+  margin-top: 10px; padding: 0 2px;
+  font-size: 11px; line-height: 1.7; color: var(--text-muted); opacity: 0.9;
+}
+
+.sg-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.sg-btn {
+  padding: 7px 18px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+.sg-btn.deny:hover { border-color: #ff4d4f; background: rgba(255, 77, 79, 0.1); }
+.sg-btn.allow {
+  border-color: rgba(77, 141, 255, 0.65);
+  background: rgba(77, 141, 255, 0.2);
+  color: #cfe0ff;
+}
+.sg-btn.allow:hover:not(:disabled) { filter: brightness(1.15); }
+.sg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>

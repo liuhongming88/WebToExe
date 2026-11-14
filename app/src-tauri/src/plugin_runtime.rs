@@ -18,6 +18,7 @@
 //! 每次调用成功/失败都会释放 busy 标记（RAII），不会卡死后续调用。
 
 use crate::error::AppError;
+use crate::security::gate;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -311,6 +312,22 @@ pub fn parse_rpc_frame(line: &str) -> RpcFrame {
     RpcFrame::Malformed("无法识别的响应帧".to_string())
 }
 
+/// 从 handshake 响应里提取插件声明的 `methods` 数组（字符串列表）。
+///
+/// 契约预检（阶段 A1）依赖它判定插件是否裸暴露键鼠动作；提取失败返回空列表
+/// （保守放行——无 methods 声明即无键鼠入口，交给后续具体调用时再拦截）。
+pub fn extract_methods(result: &Value) -> Vec<String> {
+    result
+        .get("methods")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// JSON-RPC 错误码 → PLUGIN_* 错误码（契约 §3.5）。
 pub fn map_rpc_error(code: i32, _message: &str) -> String {
     match code {
@@ -401,6 +418,19 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
     if plugin_dir.file_name().and_then(|n| n.to_str()) == Some("provider-dsh-free") {
         cmd.env("DSH_FREE_BASE_URL", crate::commands::plugins::GATEWAY_DEFAULT_BASE);
         cmd.env("DSH_FREE_API_KEY", crate::gateway::gateway_token());
+    }
+    // V8.0 Agent Reach：API / MCP 插件的密钥经 DPAPI 解密后仅注入本进程环境变量
+    // （进程内存态），绝不落盘、绝不写日志；适配器从 WTE_PLUGIN_SECRET 读取。
+    if let Some(meta) = std::fs::read_to_string(plugin_dir.join("plugin.json")).ok() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&meta) {
+            if v.get("type").and_then(|t| t.as_str()) == Some("api") {
+                if let Some(pid) = v.get("id").and_then(|i| i.as_str()) {
+                    if let Some(key) = crate::commands::plugins::secret_load(pid) {
+                        cmd.env("WTE_PLUGIN_SECRET", key);
+                    }
+                }
+            }
+        }
     }
     Ok(cmd)
 }
@@ -976,7 +1006,19 @@ fn spawn_handshake(
 
     match rx.recv_timeout(timings.handshake) {
         Ok(Ok(line)) => match parse_rpc_frame(&line) {
-            RpcFrame::Result { .. } => {
+            RpcFrame::Result { result, .. } => {
+                // 阶段 A1 契约预检：插件 handshake 声明的 methods 里，
+                // 绝对不允许裸暴露 click_at / type_text / key_press / mouse_scroll
+                // （须声明 approval_gateway 且提供 *_approved 入口，走统一审批封装）。
+                let declared = extract_methods(&result);
+                if let Err(e) = gate::contract_check(&declared) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_join.join();
+                    let _ = stderr_join.join();
+                    emit_status(app, &params.plugin_id, "load_failed", Some(e.message.clone()));
+                    return Err(e);
+                }
                 emit_status(app, &params.plugin_id, "ready", Some("handshake ok".into()));
             }
             RpcFrame::Error { message, .. } => {

@@ -2,6 +2,7 @@
 import { onMounted, watch } from "vue";
 import { RouterView } from "vue-router";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
 import { useDevmodeStore } from "./stores/devmode";
@@ -118,7 +119,31 @@ watch(
   { immediate: true },
 );
 
+/** 首帧上屏后回执后端，让主窗口显示出来（窗口在 tauri.conf 里是 visible:false）。
+ *
+ * 双 rAF：第一帧提交渲染树，第二帧确保首屏像素已合成 —— 此时 show 出来就是成品画面。
+ * 400ms 定时兜底：窗口隐藏时 Chromium 可能节流 rAF，定时器保证一定能回执；
+ * 后端另有 1200ms / 3s 两级兜底，所以这里即使失败也不影响窗口最终出现。
+ */
+function revealWindowWhenPainted() {
+  let sent = false;
+  const fire = () => {
+    if (sent) return;
+    sent = true;
+    void invoke("app_front_ready").catch((e) => {
+      console.error("[WebToExeLhm] 通知主窗口显示失败", e);
+    });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(fire));
+  setTimeout(fire, 400);
+}
+
 onMounted(async () => {
+  // 首帧回执：窗口在 tauri.conf 里是 visible:false，后端原本在 PageLoadEvent::Finished
+  // 就 show —— 那时 JS 还没跑、Vue 还没挂载，露出的是 backgroundColor(#0f1117 近黑)，
+  // 即用户看到的「启动黑屏」。改为这里（DOM 已插入、首帧即将上屏）回执，
+  // 后端收到才显示，窗口第一次出现就是有内容的画面。
+  revealWindowWhenPainted();
   // 弹窗置顶守卫：宿主弹层盖到网页矩形上时临时隐藏原生子 Webview（弹窗永远可见）
   webchat.startPopupGuard();
   // 死锁兜底：若启动时网页窗口容器未挂载（例如直接落在非工作台路由），启动动画组件不会渲染，

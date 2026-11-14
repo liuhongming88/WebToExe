@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WebToExeLhm · 项目数据看板 v8.0.0</title>
+<style>
+  :root{
+    --bg:#06080d;
+    --bg2:#0b0f18;
+    --panel:rgba(18,23,34,.78);
+    --panel-2:rgba(24,30,44,.62);
+    --line:rgba(90,120,180,.18);
+    --line-strong:rgba(96,140,220,.42);
+    --text:#e9eef8;
+    --muted:#8794ab;
+    --dim:#5b6880;
+    --cyan:#38bdf8;
+    --blue:#4d6bfe;
+    --violet:#a78bfa;
+    --green:#4ade80;
+    --amber:#fbbf24;
+    --rose:#fb7185;
+    --mono:"JetBrains Mono","Cascadia Code",Consolas,"SF Mono",Monaco,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(1200px 600px at 12% -10%, rgba(77,107,254,.16), transparent 60%),
+      radial-gradient(1000px 520px at 92% 0%, rgba(56,189,248,.10), transparent 60%),
+      radial-gradient(900px 700px at 50% 120%, rgba(167,139,250,.08), transparent 60%),
+      linear-gradient(180deg,var(--bg),var(--bg2) 60%,#05070c);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    min-height:100vh;
+    padding:10px clamp(16px,2.4vw,42px) 10px;
+    overflow-x:hidden;
+  }
+  /* 背景网格 + 噪点 */
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+    background-image:
+      linear-gradient(rgba(90,120,180,.055) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(90,120,180,.055) 1px,transparent 1px);
+    background-size:46px 46px;
+    mask-image:radial-gradient(circle at 50% 30%,#000 0%,transparent 78%);
+  }
+  .wrap{position:relative;z-index:1;max-width:1760px;margin:0 auto}
+
+  /* ===== 顶部 ===== */
+  header{
+    display:flex;align-items:flex-end;justify-content:space-between;gap:20px;
+    flex-wrap:wrap;padding-bottom:11px;margin-bottom:12px;
+    border-bottom:1px solid var(--line);
+    position:relative;
+  }
+  header::after{
+    content:"";position:absolute;left:0;bottom:-1px;height:2px;width:220px;
+    background:linear-gradient(90deg,var(--cyan),var(--blue),transparent);
+    box-shadow:0 0 14px rgba(56,189,248,.6);
+  }
+  .brand{display:flex;align-items:center;gap:16px}
+  .logo{
+    width:52px;height:52px;border-radius:14px;flex:none;
+    background:linear-gradient(145deg,rgba(77,107,254,.9),rgba(56,189,248,.72));
+    display:grid;place-items:center;font-size:26px;
+    box-shadow:0 0 26px rgba(77,107,254,.5),inset 0 0 18px rgba(255,255,255,.18);
+  }
+  h1{font-size:clamp(20px,2vw,27px);letter-spacing:.4px;font-weight:800}
+  h1 .sub{display:block;font-size:12.5px;font-weight:500;color:var(--muted);letter-spacing:2.4px;margin-top:5px;text-transform:uppercase}
+  .meta{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+  .pill{
+    font-family:var(--mono);font-size:12px;padding:6px 13px;border-radius:999px;
+    border:1px solid var(--line-strong);color:var(--cyan);
+    background:rgba(56,189,248,.07);white-space:nowrap;
+  }
+  .pill.v{color:var(--green);border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.08)}
+  .pill.b{color:var(--violet);border-color:rgba(167,139,250,.4);background:rgba(167,139,250,.08)}
+  .pill.time{color:var(--dim);border-color:var(--line)}
+
+  /* ===== KPI ===== */
+  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:11px}
+  .kpi{
+    position:relative;overflow:hidden;
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    padding:11px 16px 10px;backdrop-filter:blur(9px);
+    transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease;
+  }
+  .kpi:hover{transform:translateY(-3px);border-color:var(--line-strong);box-shadow:0 12px 30px -14px rgba(56,189,248,.5)}
+  .kpi::before{
+    content:"";position:absolute;left:0;top:0;width:100%;height:2px;
+    background:linear-gradient(90deg,transparent,var(--cyan),transparent);opacity:.55;
+  }
+  .kpi .k-label{font-size:11.5px;color:var(--muted);letter-spacing:1.2px;text-transform:uppercase}
+  .kpi .k-val{
+    font-family:var(--mono);font-size:clamp(22px,2.2vw,30px);font-weight:800;
+    line-height:1.15;margin:5px 0 2px;letter-spacing:-.5px;
+    background:linear-gradient(180deg,#fff,#9fc7ff);
+    -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+  }
+  .kpi .k-unit{font-size:12px;color:var(--muted);margin-left:5px;-webkit-text-fill-color:var(--muted)}
+  .kpi .k-note{font-size:11.5px;color:var(--dim);font-family:var(--mono)}
+  .kpi.c-cyan::before{background:linear-gradient(90deg,transparent,var(--cyan),transparent)}
+  .kpi.c-blue::before{background:linear-gradient(90deg,transparent,var(--blue),transparent)}
+  .kpi.c-violet::before{background:linear-gradient(90deg,transparent,var(--violet),transparent)}
+  .kpi.c-green::before{background:linear-gradient(90deg,transparent,var(--green),transparent)}
+  .kpi.c-amber::before{background:linear-gradient(90deg,transparent,var(--amber),transparent)}
+  .kpi.c-rose::before{background:linear-gradient(90deg,transparent,var(--rose),transparent)}
+
+  /* ===== 通用面板 ===== */
+  .grid{display:grid;gap:11px;margin-bottom:11px}
+  .g-3{grid-template-columns:1.05fr 1.35fr 1.1fr}
+  .g-2{grid-template-columns:1.25fr 1fr}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    padding:13px 18px;backdrop-filter:blur(9px);position:relative;overflow:hidden;
+  }
+  .card h2{
+    font-size:13.5px;font-weight:700;letter-spacing:1.4px;color:#cfe0ff;
+    text-transform:uppercase;display:flex;align-items:center;gap:9px;margin-bottom:11px;
+  }
+  .card h2::before{content:"";width:3px;height:14px;border-radius:2px;background:linear-gradient(180deg,var(--cyan),var(--blue));box-shadow:0 0 8px var(--cyan)}
+  .card h2 .tag{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--dim);letter-spacing:0;text-transform:none}
+
+  /* ===== 环形图 ===== */
+  .donut-wrap{display:flex;align-items:center;gap:18px}
+  .donut{position:relative;width:186px;height:186px;flex:none}
+  .donut svg{transform:rotate(-90deg)}
+  .donut .center{
+    position:absolute;inset:0;display:grid;place-content:center;text-align:center;
+  }
+  .donut .center .n{font-family:var(--mono);font-size:25px;font-weight:800;letter-spacing:-.5px}
+  .donut .center .t{font-size:11px;color:var(--muted);letter-spacing:1.5px;margin-top:2px}
+  .legend{display:flex;flex-direction:column;gap:11px;flex:1;min-width:0}
+  .lg{display:flex;align-items:center;gap:9px;font-size:12.5px}
+  .lg .dot{width:10px;height:10px;border-radius:3px;flex:none;box-shadow:0 0 8px currentColor}
+  .lg .nm{color:var(--muted);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lg .vv{font-family:var(--mono);font-weight:700;color:var(--text)}
+  .lg .pc{font-family:var(--mono);font-size:11px;color:var(--dim);width:42px;text-align:right}
+
+  /* ===== 条形排行 ===== */
+  .bars{display:flex;flex-direction:column;gap:7px}
+  .bar-row{display:grid;grid-template-columns:118px 1fr 62px;align-items:center;gap:11px}
+  .bar-row .nm{font-family:var(--mono);font-size:11.5px;color:#b7c4da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar-track{height:12px;border-radius:5px;background:rgba(90,120,180,.11);overflow:hidden;position:relative}
+  .bar-fill{
+    height:100%;width:0;border-radius:5px;
+    background:linear-gradient(90deg,rgba(77,107,254,.65),var(--cyan));
+    box-shadow:0 0 12px rgba(56,189,248,.4);
+    transition:width 1.1s cubic-bezier(.22,1,.36,1);
+    position:relative;
+  }
+  .bar-fill::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);opacity:.5}
+  .bar-row .vv{font-family:var(--mono);font-size:11.5px;color:var(--cyan);text-align:right}
+  .bar-row:nth-child(2) .bar-fill{background:linear-gradient(90deg,rgba(167,139,250,.6),#c4b5fd)}
+  .bar-row:nth-child(3) .bar-fill{background:linear-gradient(90deg,rgba(74,222,128,.55),#86efac)}
+  .bar-row:nth-child(4) .bar-fill{background:linear-gradient(90deg,rgba(251,191,36,.5),#fde68a)}
+  .bar-row:nth-child(n+5) .bar-fill{background:linear-gradient(90deg,rgba(56,189,248,.35),#7dd3fc)}
+
+  /* ===== 测试 / 分布小块 ===== */
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .mini{
+    background:var(--panel-2);border:1px solid var(--line);border-radius:13px;padding:10px 13px;
+  }
+  .mini .mv{font-family:var(--mono);font-size:24px;font-weight:800;letter-spacing:-.5px}
+  .mini .ml{font-size:11.5px;color:var(--muted);margin-top:3px}
+  .mini .md{font-size:11px;color:var(--dim);font-family:var(--mono);margin-top:6px}
+  .stack{height:10px;border-radius:6px;overflow:hidden;display:flex;background:rgba(90,120,180,.12);margin-top:10px}
+  .stack i{height:100%}
+  .stack i:first-child{background:linear-gradient(90deg,var(--blue),var(--cyan))}
+  .stack i:last-child{background:linear-gradient(90deg,var(--violet),#c4b5fd)}
+
+  /* ===== 能力矩阵 ===== */
+  .caps{display:grid;grid-template-columns:repeat(7,1fr);gap:9px}
+  .cap{
+    background:var(--panel-2);border:1px solid var(--line);border-radius:12px;
+    padding:12px 13px 13px;position:relative;overflow:hidden;
+    transition:border-color .22s,transform .22s;
+  }
+  .cap:hover{border-color:var(--line-strong);transform:translateY(-2px)}
+  .cap .cn{
+    font-family:var(--mono);font-size:11px;color:var(--dim);
+  }
+  .cap .ct{font-size:12.5px;font-weight:700;margin:5px 0 5px;color:#dbe7fb;line-height:1.32}
+  .cap .cd{font-size:11px;color:var(--muted);line-height:1.42}
+  .cap::after{content:"";position:absolute;right:-18px;top:-18px;width:46px;height:46px;border-radius:50%;background:radial-gradient(circle,rgba(56,189,248,.28),transparent 70%)}
+
+  /* ===== 底部三块 ===== */
+  .chips{display:flex;flex-wrap:wrap;gap:9px}
+  .chip{
+    font-family:var(--mono);font-size:12px;padding:7px 12px;border-radius:9px;
+    background:var(--panel-2);border:1px solid var(--line);color:#c3d3ee;
+    display:flex;align-items:center;gap:7px;
+  }
+  .chip b{color:var(--cyan);font-weight:700}
+  .chip .c-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+
+  /* ===== 文档清单 ===== */
+  .doclist{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .doc{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:6px 10px;border-radius:8px;background:var(--panel-2);
+    border:1px solid var(--line);font-size:11.5px;
+  }
+  .doc .dn{color:#c3d3ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .doc .dt{font-family:var(--mono);font-size:10.5px;color:var(--dim);white-space:nowrap}
+
+  footer{margin-top:6px;padding-top:6px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);font-family:var(--mono)}
+
+  @media (max-width:1440px){
+    .kpis{grid-template-columns:repeat(3,1fr)}
+    .g-3{grid-template-columns:1fr 1fr}
+    .caps{grid-template-columns:repeat(4,1fr)}
+  }
+  @media (max-width:960px){
+    .kpis{grid-template-columns:repeat(2,1fr)}
+    .g-3,.g-2{grid-template-columns:1fr}
+    .caps{grid-template-columns:repeat(2,1fr)}
+    .donut-wrap{flex-direction:column}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <div class="logo">🏭</div>
+      <div>
+        <h1>WebToExeLhm · 项目数据看板
+          <span class="sub">AI Software Factory — Codebase Intelligence</span>
+        </h1>
+      </div>
+    </div>
+    <div class="meta">
+      <span class="pill v">v8.0.0</span>
+      <span class="pill b">main</span>
+      <span class="pill">Rust + Tauri 2 + Vue 3</span>
+      <span class="pill time">生成于 <span id="ts">--</span></span>
+    </div>
+  </header>
+
+  <!-- ===== KPI ===== -->
+  <section class="kpis">
+    <div class="kpi c-cyan">
+      <div class="k-label">总源码行数</div>
+      <div class="k-val" data-count="82244">0</div>
+      <div class="k-note">165 个源文件</div>
+    </div>
+    <div class="kpi c-blue">
+      <div class="k-label">Tauri 命令</div>
+      <div class="k-val" data-count="131">0</div>
+      <div class="k-note">前端 invoke 封装 163 处</div>
+    </div>
+    <div class="kpi c-violet">
+      <div class="k-label">测试用例</div>
+      <div class="k-val" data-count="981">0</div>
+      <div class="k-note">Rust 529 · 前端 452</div>
+    </div>
+    <div class="kpi c-green">
+      <div class="k-label">Pinia 状态仓库</div>
+      <div class="k-val" data-count="47">0</div>
+      <div class="k-note">agent / webchat / taskStore…</div>
+    </div>
+    <div class="kpi c-amber">
+      <div class="k-label">免 Key 免费模型</div>
+      <div class="k-val" data-count="28">0</div>
+      <div class="k-note">8787 /v1 OpenAI 兼容</div>
+    </div>
+    <div class="kpi c-rose">
+      <div class="k-label">第三方依赖</div>
+      <div class="k-val" data-count="81">0</div>
+      <div class="k-note">Cargo 49 · npm 32</div>
+    </div>
+  </section>
+
+  <!-- ===== 三栏 ===== -->
+  <section class="grid g-3">
+    <!-- 代码构成 -->
+    <div class="card">
+      <h2>代码构成 <span class="tag">BY LANGUAGE</span></h2>
+      <div class="donut-wrap">
+        <div class="donut">
+          <svg width="186" height="186" viewBox="0 0 186 186">
+            <circle cx="93" cy="93" r="74" fill="none" stroke="rgba(90,120,180,.13)" stroke-width="17"/>
+            <circle id="a-rust" cx="93" cy="93" r="74" fill="none" stroke="url(#gr)" stroke-width="17"
+                    stroke-linecap="round" stroke-dasharray="0 999" />
+            <circle id="a-vue"  cx="93" cy="93" r="74" fill="none" stroke="url(#gv)" stroke-width="17"
+                    stroke-linecap="round" stroke-dasharray="0 999" />
+            <circle id="a-ts"   cx="93" cy="93" r="74" fill="none" stroke="url(#gt)" stroke-width="17"
+                    stroke-linecap="round" stroke-dasharray="0 999" />
+            <defs>
+              <linearGradient id="gr" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#4d6bfe"/><stop offset="1" stop-color="#38bdf8"/>
+              </linearGradient>
+              <linearGradient id="gv" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#c4b5fd"/>
+              </linearGradient>
+              <linearGradient id="gt" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#4ade80"/><stop offset="1" stop-color="#86efac"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <div class="center">
+            <div class="n">82.2k</div>
+            <div class="t">TOTAL LOC</div>
+          </div>
+        </div>
+        <div class="legend">
+          <div class="lg"><span class="dot" style="color:#38bdf8;background:#38bdf8"></span><span class="nm">Rust 后端</span><span class="vv">46,549</span><span class="pc">56.6%</span></div>
+          <div class="lg"><span class="dot" style="color:#4ade80;background:#4ade80"></span><span class="nm">TypeScript</span><span class="vv">18,605</span><span class="pc">22.6%</span></div>
+          <div class="lg"><span class="dot" style="color:#a78bfa;background:#a78bfa"></span><span class="nm">Vue 组件</span><span class="vv">17,090</span><span class="pc">20.8%</span></div>
+          <div class="lg" style="margin-top:4px;border-top:1px dashed var(--line);padding-top:11px">
+            <span class="nm" style="color:var(--dim)">文件数</span>
+            <span class="vv" style="color:var(--muted)">66 · 56 · 43</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 后端模块排行 -->
+    <div class="card">
+      <h2>后端模块规模 <span class="tag">RUST / LOC</span></h2>
+      <div class="bars" id="backend-bars">
+        <div class="bar-row"><span class="nm">commands/</span><div class="bar-track"><div class="bar-fill" data-w="100"></div></div><span class="vv">16,284</span></div>
+        <div class="bar-row"><span class="nm">builder/</span><div class="bar-track"><div class="bar-fill" data-w="36"></div></div><span class="vv">5,855</span></div>
+        <div class="bar-row"><span class="nm">brain.rs</span><div class="bar-track"><div class="bar-fill" data-w="33"></div></div><span class="vv">5,358</span></div>
+        <div class="bar-row"><span class="nm">gateway/</span><div class="bar-track"><div class="bar-fill" data-w="22"></div></div><span class="vv">3,538</span></div>
+        <div class="bar-row"><span class="nm">orchestrator.rs</span><div class="bar-track"><div class="bar-fill" data-w="19"></div></div><span class="vv">3,025</span></div>
+        <div class="bar-row"><span class="nm">skills.rs</span><div class="bar-track"><div class="bar-fill" data-w="12"></div></div><span class="vv">2,003</span></div>
+        <div class="bar-row"><span class="nm">toolchain/</span><div class="bar-track"><div class="bar-fill" data-w="8"></div></div><span class="vv">1,369</span></div>
+        <div class="bar-row"><span class="nm">memory.rs</span><div class="bar-track"><div class="bar-fill" data-w="4"></div></div><span class="vv">559</span></div>
+        <div class="bar-row"><span class="nm">security/</span><div class="bar-track"><div class="bar-fill" data-w="2"></div></div><span class="vv">331</span></div>
+      </div>
+    </div>
+
+    <!-- 测试与结构 -->
+    <div class="card">
+      <h2>质量与结构 <span class="tag">QA / STRUCTURE</span></h2>
+      <div class="split">
+        <div class="mini">
+          <div class="mv" style="color:#4d6bfe">529</div>
+          <div class="ml">Rust 单元测试</div>
+          <div class="md">47 个测试模块</div>
+        </div>
+        <div class="mini">
+          <div class="mv" style="color:#a78bfa">452</div>
+          <div class="ml">前端测试用例</div>
+          <div class="md">46 个 spec 文件</div>
+        </div>
+      </div>
+      <div style="margin-top:14px">
+        <div style="font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;margin-bottom:7px">
+          <span>测试总量分布</span><span class="mono" style="font-family:var(--mono);color:var(--dim)">981</span>
+        </div>
+        <div class="stack"><i style="width:53.9%"></i><i style="width:46.1%"></i></div>
+      </div>
+      <div class="split" style="margin-top:14px">
+        <div class="mini">
+          <div class="mv" style="color:#38bdf8">47</div>
+          <div class="ml">Pinia Store</div>
+          <div class="md">前端状态层</div>
+        </div>
+        <div class="mini">
+          <div class="mv" style="color:#4ade80">23</div>
+          <div class="ml">模型可用工具</div>
+          <div class="md">toolRegistry</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 七大板块 ===== -->
+  <section class="card" style="margin-bottom:16px">
+    <h2>七大能力板块 <span class="tag">CAPABILITY MATRIX</span></h2>
+    <div class="caps">
+      <div class="cap"><div class="cn">① CORE</div><div class="ct">核心流水线</div><div class="cd">网页→exe：RPA 桥接、Draft&amp;Refine、verifyHooks 验证、产物管理</div></div>
+      <div class="cap"><div class="cn">② BRAIN</div><div class="ct">多智体大脑</div><div class="cd">主脑 8 动作协议、感知四眼、结构化记忆召回、中途提问状态机</div></div>
+      <div class="cap"><div class="cn">③ PLUGIN</div><div class="ct">插件生态</div><div class="cd">插件契约 v0.1、插件管家 Agent、自主吞噬、LOLBins 黑名单</div></div>
+      <div class="cap"><div class="cn">④ GATEWAY</div><div class="ct">免 Key 网关</div><div class="cd">127.0.0.1:8787 OpenAI 兼容、28 款免费池、自动降级熔断</div></div>
+      <div class="cap"><div class="cn">⑤ TOOLCHAIN</div><div class="ct">工具链环境</div><div class="cd">MinGW / Qt / Node / Python 检测、镜像源、环境体检</div></div>
+      <div class="cap"><div class="cn">⑥ SAFETY</div><div class="ct">体验与安全</div><div class="cd">启动屏、三模式、多 Tab 隔离、强制安全网关、仪表盘</div></div>
+      <div class="cap"><div class="cn">⑦ RELEASE</div><div class="ct">发版形态</div><div class="cd">NSIS + minisign Ed25519、Gitee 通道、应用内自动更新</div></div>
+    </div>
+  </section>
+
+  <!-- ===== 底部两栏 ===== -->
+  <section class="grid g-2">
+    <div class="card">
+      <h2>构建目标 <span class="tag">BUILD TARGETS</span></h2>
+      <div class="chips">
+        <span class="chip"><span class="c-dot"></span><b>C++17</b> cpp17.rs · MinGW 静态链接</span>
+        <span class="chip"><span class="c-dot"></span><b>Python</b> python.rs · PyInstaller</span>
+        <span class="chip"><span class="c-dot"></span><b>H5 / Web</b> web_exe.rs · WebView 壳</span>
+        <span class="chip"><span class="c-dot"></span><b>APK</b> apk.rs · apk_sign.rs</span>
+        <span class="chip"><span class="c-dot"></span><b>audit</b> 产物审计</span>
+        <span class="chip"><span class="c-dot"></span><b>dep_fetch</b> 依赖拉取</span>
+        <span class="chip"><span class="c-dot"></span><b>yield_io</b> 流式 IO</span>
+      </div>
+      <div style="margin-top:16px">
+        <h2 style="margin-bottom:12px">前端组件分层 <span class="tag">VUE MODULES</span></h2>
+        <div class="chips">
+          <span class="chip"><b>workbench</b> 10</span>
+          <span class="chip"><b>common</b> 7</span>
+          <span class="chip"><b>code</b> 4</span>
+          <span class="chip"><b>layout</b> 4</span>
+          <span class="chip"><b>chat</b> 1</span>
+          <span class="chip"><b>dev</b> 1</span>
+          <span class="chip"><b>kid</b> 1</span>
+          <span class="chip"><b>skills</b> 1</span>
+          <span class="chip"><b>trace</b> 1</span>
+        </div>
+      </div>
+      <div style="margin-top:16px">
+        <h2 style="margin-bottom:12px">发版链路 <span class="tag">RELEASE PIPELINE</span></h2>
+        <div class="chips">
+          <span class="chip"><span class="c-dot"></span><b>NSIS</b> x64-setup.exe</span>
+          <span class="chip"><span class="c-dot"></span><b>minisign</b> Ed25519 预哈希</span>
+          <span class="chip"><span class="c-dot"></span><b>latest.json</b> 四点位同步</span>
+          <span class="chip"><span class="c-dot"></span><b>Gitee</b> release 附件</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>技术栈与交付物 <span class="tag">STACK &amp; DELIVERABLES</span></h2>
+      <div class="chips">
+        <span class="chip"><b>Rust</b> 后端引擎</span>
+        <span class="chip"><b>Tauri 2</b> 桌面框架</span>
+        <span class="chip"><b>Vue 3.5</b> + Pinia 2.3</span>
+        <span class="chip"><b>Monaco</b> 代码编辑器</span>
+        <span class="chip"><b>Vite</b> 构建</span>
+        <span class="chip"><b>WebView2</b> 内嵌网页</span>
+        <span class="chip"><b>minisign</b> Ed25519 签名</span>
+        <span class="chip"><b>SQLite</b> 军火库</span>
+      </div>
+      <div style="margin-top:14px">
+        <h2 style="margin-bottom:11px">交付文档 <span class="tag">DOCS / 20+</span></h2>
+        <div class="doclist">
+          <div class="doc"><span class="dn">发版报告</span><span class="dt">v8.0.0</span></div>
+          <div class="doc"><span class="dn">六关真机验收</span><span class="dt">981 用例</span></div>
+          <div class="doc"><span class="dn">能力自补清单</span><span class="dt">gap</span></div>
+          <div class="doc"><span class="dn">代码 Wiki</span><span class="dt">main</span></div>
+          <div class="doc"><span class="dn">插件契约</span><span class="dt">v0.1</span></div>
+          <div class="doc"><span class="dn">架构总览</span><span class="dt">v8</span></div>
+        </div>
+      </div>
+      <div class="split" style="margin-top:14px">
+        <div class="mini">
+          <div class="mv" style="color:#38bdf8">131</div>
+          <div class="ml">IPC 命令通道</div>
+          <div class="md">20 个 commands 模块</div>
+        </div>
+        <div class="mini">
+          <div class="mv" style="color:#a78bfa">8.0.0</div>
+          <div class="ml">当前版本</div>
+          <div class="md">main · e4188d3</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>WebToExeLhm v8.0.0 · main · Rust 66 / TS 56 / Vue 43 · 82,244 LOC</span>
+    <span>数据源：本地源码静态盘点 · 提交 e4188d3</span>
+  </footer>
+</div>
+
+<script>
+  // 生成时间
+  (function(){
+    const d = new Date();
+    const p = n => String(n).padStart(2,'0');
+    document.getElementById('ts').textContent =
+      `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  })();
+
+  // 数字滚动
+  function animateCount(el){
+    const target = +el.dataset.count;
+    const dur = 1400;
+    const t0 = performance.now();
+    function step(t){
+      // 注意：rAF 回调时间戳是「帧起始时间」，可能早于注册时的 performance.now()，
+      // 不夹住下界会算出负的缓动值 → 首帧显示负数（如 -8,421）。必须 clamp 到 [0,1]。
+      const k = Math.min(1, Math.max(0, (t-t0)/dur));
+      const e = 1-Math.pow(1-k,3);
+      const v = Math.round(target*e);
+      el.textContent = v.toLocaleString('en-US');
+      if(k<1) requestAnimationFrame(step);
+      else el.textContent = target.toLocaleString('en-US');
+    }
+    requestAnimationFrame(step);
+  }
+
+  // 环形图：三段拼接（dasharray 控制弧长，dashoffset 控制起点）
+  function ring(id, percent, offsetPercent){
+    const el = document.getElementById(id);
+    const C = 2*Math.PI*74;                 // 周长（半径 74）
+    const gap = 4;                          // 段间留白
+    const len = Math.max(0, C*percent/100 - gap);
+    el.style.strokeDashoffset = -C*offsetPercent/100;   // 起点（负值顺时针推进）
+    el.style.transition = 'stroke-dasharray 1.4s cubic-bezier(.22,1,.36,1)';
+    el.style.strokeDasharray = `0 ${C}`;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      el.style.strokeDasharray = `${len} ${C-len}`;
+    }));
+  }
+
+  // 条形
+  function growBars(){
+    document.querySelectorAll('.bar-fill').forEach((el,i)=>{
+      setTimeout(()=>{ el.style.width = el.dataset.w + '%'; }, 120 + i*70);
+    });
+  }
+
+  window.addEventListener('load', ()=>{
+    document.querySelectorAll('.k-val').forEach((el,i)=>setTimeout(()=>animateCount(el), 150+i*90));
+    // Rust 56.6% 起于 0；TS 22.6% 起于 56.6；Vue 20.8% 起于 79.2
+    setTimeout(()=>{ ring('a-rust',56.6,0); }, 300);
+    setTimeout(()=>{ ring('a-ts',22.6,56.6); }, 550);
+    setTimeout(()=>{ ring('a-vue',20.8,79.2); }, 800);
+    growBars();
+  });
+</script>
+</body>
+</html>

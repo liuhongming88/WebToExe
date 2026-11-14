@@ -17,6 +17,7 @@ pub mod os_tools;
 pub mod project;
 pub mod patch;
 pub mod plugins;
+pub mod prompt_mcp;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;

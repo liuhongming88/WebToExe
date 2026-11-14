@@ -23,6 +23,7 @@ import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
 import RiskGuard from "../common/RiskGuard.vue";
+import SecurityGate from "../common/SecurityGate.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
@@ -987,6 +988,9 @@ onMounted(() => {
     <FeatureGuide v-model:open="showGuide" />
     <!-- 全局风险确认弹窗：高危指令 / 未签名插件执行前强警告（前端防线） -->
     <RiskGuard />
+    <!-- V8.0 键鼠动作审批弹窗：主脑调 click/type_text/press_key 时 Rust 挂起，
+         用户点【允许】回传一次性 Token 才真正执行（安全底线，绝不裸放动作机） -->
+    <SecurityGate />
     <ToastHost />
     <!-- 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />

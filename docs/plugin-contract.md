@@ -84,8 +84,9 @@
 ### 2.1 TypeScript Interface
 
 ```ts
-/** 插件类型：决定宿主如何调度与暴露该插件 */
-export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify";
+/** 插件类型：决定宿主如何调度与暴露该插件
+ *  "api"（V8.0 Agent Reach）：直连外部 API/MCP 服务，主脑可经 callApi 触达 */
+export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify" | "api";
 
 /** 权限声明：白名单式，未声明即默认拒绝 */
 export interface PluginPermissions {
@@ -151,6 +152,7 @@ pub enum PluginType {
     Skill,      // 技能（Prompt/角色）
     Linter,     // 代码检查/格式化
     Verify,     // 构建后验证（由宿主构建成功钩子调用，见 §2.5）
+    Api,        // 直连外部 API/MCP 服务（V8.0 Agent Reach，见 §2.6）
 }
 
 /// 权限声明（白名单式）
@@ -217,7 +219,7 @@ pub struct PluginManifest {
 | `id` | 必须 == 目录名；`^[a-z0-9_\-]+$` | `PLUGIN_MANIFEST_INVALID`，拒载 |
 | `name` | 非空，≤64 字符 | 同上 |
 | `version` | 合法 semver | 同上 |
-| `type` | 必须 ∈ 五类型（provider/toolchain/skill/linter/verify） | 同上 |
+| `type` | 必须 ∈ 六类型（provider/toolchain/skill/linter/verify/api） | 同上 |
 | `entry` | 非空、相对路径、解析后落在插件目录内、文件存在 | 同上 |
 | `runtime` | `node/deno/bun/exe/none/builtin` | 同上 |
 | `methods` | 可选；若声明，宿主启动即预检（缺失→`load_failed`） | 预检失败→状态降级 |
@@ -246,6 +248,30 @@ pub struct PluginManifest {
 }
 ```
 
+**`type="api"`（Agent Reach，V8.0）参考样例**：
+
+```json
+{
+  "id": "local-api-1719000000000",
+  "name": "天气服务",
+  "version": "1.0.0",
+  "type": "api",
+  "entry": "index.mjs",
+  "runtime": "node",
+  "description": "API 插件：https://api.xxx.com/v1",
+  "hostMinVersion": "8.0.0",
+  "methods": ["get_system_prompt", "callApi"],
+  "apiKind": "rest",
+  "endpoint": "https://api.xxx.com/v1",
+  "credentialRef": "secrets/local-api-1719000000000.bin",
+  "credentialKind": "dpapi"
+}
+```
+
+> **密钥保密**：`credentialRef` 指向宿主 DPAPI 加密保险箱内的密文文件（`%APPDATA%/WebToExeLhm/secrets/<id>.bin`），
+> `credentialKind: "dpapi"` 声明加密方式。**plugin.json 与任何日志绝不出现明文 Key**；
+> Key 仅在插件进程 spawn 时解密注入环境变量 `WTE_PLUGIN_SECRET`（进程内存态），适配器从该变量读取。
+
 ### 2.5 `verify` 类型插件的挂载语义（构建后验证钩子）
 
 `type="verify"` 的插件由宿主**构建成功后的验证阶段钩子**调度（前端 `agent.ts` 的 `runVerifyHooks`，经 `call_plugin_method` 调用）。宿主**不写死任何验证逻辑**，具体判定完全由插件实现。
@@ -271,6 +297,27 @@ pub struct PluginManifest {
 - **插件异常语义**：插件抛异常 / 调用超时 / 返回非对象，按「**验证未通过**」处理并**喂回修复**，但错误文案标注「**插件异常**」，与「产物不合格」区分，避免把插件自身故障误判为产物问题而带偏修复方向。
 
 > 典型用途：产物冒烟（拉起可执行检查窗口存活）、静态断言（产物体积/依赖注入/签名校验）、逻辑探针。插件不得修改产物，仅读取与判定。
+
+### 2.6 `api` 类型插件的挂载语义（Agent Reach，V8.0）
+
+`type="api"` 是**最后一种插件形态**：让主脑不仅能操作电脑，还能**直连外部 API / MCP 服务**（刘总「Agent Reach」概念）。平台自动生成 `plugin.json` + `index.mjs` 适配器，无需用户手写任何代码。
+
+**调用协议**（JSON-RPC 2.0 over stdio，NDJSON 单行帧，同 §4）：
+
+| 项 | 约定 |
+| --- | --- |
+| 方法名 | `get_system_prompt`（主脑感知本服务） + `callApi`（真正触达） |
+| `apiKind: "rest"` | `callApi({ method?, path?, body?, headers? })` → 用 Node 22 全局 `fetch` 请求 `endpoint`；响应 `{ ok, status, ms, json, text }`；Key 注入 `Authorization: Bearer <KEY>` |
+| `apiKind: "mcp"` | `callApi({ command? })` → `child_process.spawn` 启动 MCP 服务命令；`DANGEROUS` 危险命令黑名单（rm/del/format/shutdown/cmd/powershell/… 40+ 项）**运行时拦截**；`5s` 超时强杀；响应 `{ stdout, stderr, code }` |
+| 密钥 | `credentialRef` 指向 DPAPI 保险箱；`spawn` 时解密注入 `WTE_PLUGIN_SECRET`（进程内存态），**不落盘、不进日志、适配器绝不打印** |
+
+**安全要点**：
+- `rest` 的 `endpoint` 必须 `http(s)://` + 主机名含 `.`（后端 `validate_api_endpoint` 强校验）。
+- `mcp` 的启动命令自由输入，但危险命令由适配器 `DANGEROUS` 黑名单拦截（与 EXE 插件同一套）。
+- API Key 经 Windows DPAPI（`CryptProtectData`，绑定本机 + 本用户）加密落盘到 `secrets/<id>.bin`；`plugin.json` 只写 `credentialRef` + `credentialKind: "dpapi"` 引用，**绝不明文**。
+- 非 Windows 退化：明文前加 `plain:` 前缀（仅开发机可测，正式发布仅 Windows 用 DPAPI）。
+
+**调用方式**：主脑与其它 node 插件同一通道 —— 前端 `call_plugin_method({ pluginId, method: "callApi", params })`；插件进程由宿主 spawn，带 `WTE_PLUGIN_SECRET` 环境变量。
 
 ---
 
