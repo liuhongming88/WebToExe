@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { useThemeStore } from "../../stores/theme";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
+import MobileRemotePanel from "../common/MobileRemotePanel.vue";
 
 const theme = useThemeStore();
 const orchestrator = useOrchestratorStore();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
+/** 多端协同弹窗开关（手机遥控入口） */
+const showRemote = ref(false);
 
 /** 当前模式状态（儿童模式顶栏只显示「专业」胶囊；点击一键切回专业工作台） */
 const mode = computed(() =>
@@ -59,8 +62,19 @@ function exitToPro() {
       >
         {{ theme.toggleIcon }}
       </button>
+      <!-- 多端协同 · 手机遥控入口：弹出配对码/二维码面板，手机扫码远程指挥 -->
+      <button
+        class="remote-btn"
+        title="多端协同 · 手机遥控（扫码远程指挥电脑）"
+        aria-label="多端协同 · 手机遥控"
+        @click="showRemote = true"
+      >
+        📱 手机遥控
+      </button>
       <RouterLink to="/settings" class="gear" title="设置">⚙</RouterLink>
     </div>
+
+    <MobileRemotePanel v-if="showRemote" @close="showRemote = false" />
   </header>
 </template>
 
@@ -122,6 +136,18 @@ function exitToPro() {
 }
 .gear { text-decoration: none; font-size: 16px; color: var(--text-muted); }
 .gear:hover { color: #fff; }
+/* 多端协同 · 手机遥控入口：青色霓虹胶囊 */
+.remote-btn {
+  flex-shrink: 0; font-size: 11.5px; line-height: 1; padding: 6px 11px;
+  border: 1px solid rgba(35, 213, 213, 0.55); border-radius: 999px;
+  color: #23d5d5; background: rgba(35, 213, 213, 0.08);
+  white-space: nowrap; user-select: none; cursor: pointer;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+.remote-btn:hover {
+  background: rgba(35, 213, 213, 0.18);
+  box-shadow: 0 0 10px rgba(35, 213, 213, 0.35);
+}
 .icon-btn {
   width: 28px; height: 28px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;

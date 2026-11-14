@@ -17,6 +17,12 @@
         ×
       </button>
     </div>
+    <!-- 多端协同 · 手机遥控入口：推到右端，手机扫码远程指挥电脑 -->
+    <button class="remote-btn" title="多端协同 · 手机遥控（扫码远程指挥电脑）" @click="showRemote = true">
+      📱 手机遥控
+    </button>
+
+    <MobileRemotePanel v-if="showRemote" @close="showRemote = false" />
   </div>
 </template>
 
@@ -26,10 +32,13 @@ import { useTaskStore } from "../stores/taskStore";
 import { useBuildStore } from "../stores/build";
 import { useDevmodeStore } from "../stores/devmode";
 import type { TaskContext } from "../stores/taskStore";
+import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 
 const taskStore = useTaskStore();
 const buildStore = useBuildStore();
 const dev = useDevmodeStore();
+/** 多端协同弹窗开关（手机遥控入口） */
+const showRemote = ref(false);
 
 // 关键同步：taskStore.activeTaskId 一变化，buildStore.activeTabId 必须跟随。
 // 否则切换 Tab 后 build 的 getters/start() 仍指向旧 Tab 的构建状态 → 日志串线（污染）。
@@ -59,10 +68,24 @@ const handleCloseTask = (task: TaskContext) => {
 <style scoped>
 .tab-bar {
   display: flex;
+  align-items: center;
   background: #1e1e24;
   padding: 4px 8px;
   gap: 4px;
   border-bottom: 1px solid #333;
+}
+/* 多端协同 · 手机遥控入口：右端青色胶囊 */
+.remote-btn {
+  margin-left: auto;
+  flex-shrink: 0; font-size: 11.5px; line-height: 1; padding: 6px 11px;
+  border: 1px solid rgba(35, 213, 213, 0.55); border-radius: 999px;
+  color: #23d5d5; background: rgba(35, 213, 213, 0.08);
+  white-space: nowrap; user-select: none; cursor: pointer;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+.remote-btn:hover {
+  background: rgba(35, 213, 213, 0.18);
+  box-shadow: 0 0 10px rgba(35, 213, 213, 0.35);
 }
 .tab-item {
   display: flex;
