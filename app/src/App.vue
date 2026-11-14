@@ -61,6 +61,18 @@ watch(
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
 
+// 平台主题切换 → 同步中栏网页（web_chat 原生 Webview）：
+// 之前 theme.setMode() 只改了 <html data-theme> 和原生标题栏，从不调 webchat.applyWebTheme()，
+// 导致用户切深/浅色时「网页主题始终和平台不同步」。这里在常驻根组件监听 theme.mode，
+// 覆盖所有切换入口（控制坞「更多」菜单、设置页、儿童/开发者模式强制切换——它们都走 setMode）。
+// applyWebTheme 内部：网页未挂载（mounted=false）自动跳过；桥接未落地时脚本轮询 30s 补上。
+watch(
+  () => theme.mode,
+  () => {
+    void webchat.applyWebTheme();
+  },
+);
+
 /** 进入儿童模式前的主题：退出时恢复（不落盘，避免污染用户偏好） */
 let themeBeforeKid: ThemeMode | null = null;
 
