@@ -139,7 +139,7 @@ pub async fn stream_auto(
     fast: bool,
     circuit: &CircuitBreaker,
 ) -> Result<Body, ChatFailure> {
-    let candidates = catalog::auto_candidates();
+    let candidates = catalog::interleave_candidates(&catalog::auto_candidates());
     let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
     let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
     let mut last_err = ChatFailure::new("免费池暂无候选模型");
