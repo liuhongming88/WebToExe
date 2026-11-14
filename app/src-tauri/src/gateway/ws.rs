@@ -946,4 +946,242 @@ mod tests {
         assert!(push_file("../evil.txt", "aGk=").is_err());
         assert!(push_file("", "aGk=").is_err());
     }
+
+    // ---------------------------------------------------------------------------
+    // V8.0 发版验收：手机远控 H5 全链路**真实 socket** 端到端。
+    //
+    // 不 mock 任何一层：起真实内嵌网关 → 手机页静态资源可达 → 取一次性配对 token →
+    // RFC6455 升级握手 → hello 版本协商 → auth 配对 → task 白名单指令，逐帧断言。
+    // 刘总验收点①的落地证明：这条链路在本地真实跑通过。
+    // ---------------------------------------------------------------------------
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 客户端 → 服务端文本帧（RFC6455 要求客户端必须掩码）。
+    async fn e2e_send_text(stream: &mut tokio::net::TcpStream, payload: &str) {
+        let raw = payload.as_bytes();
+        let mut head = Vec::with_capacity(10);
+        head.push(0x81); // FIN + opcode=text
+        if raw.len() < 126 {
+            head.push(0x80 | (raw.len() as u8));
+        } else if raw.len() < 65_536 {
+            head.push(0x80 | 126);
+            head.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+        } else {
+            head.push(0x80 | 127);
+            head.extend_from_slice(&(raw.len() as u64).to_be_bytes());
+        }
+        let mask: [u8; 4] = [0x37, 0x0a, 0xfa, 0x2b];
+        head.extend_from_slice(&mask);
+        stream.write_all(&head).await.unwrap();
+        let mut masked = Vec::with_capacity(raw.len());
+        for (i, b) in raw.iter().enumerate() {
+            masked.push(b ^ mask[i % 4]);
+        }
+        stream.write_all(&masked).await.unwrap();
+    }
+
+    /// 读一个服务端文本帧（服务端 → 客户端不掩码）。
+    async fn e2e_read_text(stream: &mut tokio::net::TcpStream) -> String {
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr).await.unwrap();
+        assert_eq!(
+            hdr[0] & 0x0f,
+            0x01,
+            "应收到文本帧，实际 opcode={}",
+            hdr[0] & 0x0f
+        );
+        assert_eq!(hdr[1] & 0x80, 0, "服务端帧不应带掩码位");
+        let mut len = (hdr[1] & 0x7f) as u64;
+        if len == 126 {
+            let mut b = [0u8; 2];
+            stream.read_exact(&mut b).await.unwrap();
+            len = u16::from_be_bytes(b) as u64;
+        } else if len == 127 {
+            let mut b = [0u8; 8];
+            stream.read_exact(&mut b).await.unwrap();
+            len = u64::from_be_bytes(b);
+        }
+        let mut buf = vec![0u8; len as usize];
+        stream.read_exact(&mut buf).await.unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    /// 纯 TCP 的 HTTP GET（免客户端库），返回响应体。
+    async fn e2e_http_get(port: u16, path: &str) -> String {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        String::from_utf8_lossy(&raw)
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn e2e_mobile_h5_ws_full_roundtrip() {
+        // 1) 挑空闲端口，起**真实**内嵌网关（与生产 setup 同一条路径）
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let booted = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::gateway::start_server_with_limits(port, port, None),
+        )
+        .await
+        .expect("网关启动超时")
+        .expect("真实网关应能在空闲端口启动");
+        assert_eq!(booted, port, "网关应绑定到所选端口");
+
+        // 2) 手机 H5 静态资源必须真的可访问（刘总验收点：手机页要能打开）
+        let page = e2e_http_get(port, "/v1/mobile/index.html").await;
+        assert!(
+            page.contains("<html") && page.len() > 1000,
+            "/v1/mobile/index.html 应返回真实手机页，实际 {} 字节",
+            page.len()
+        );
+        assert!(
+            page.to_lowercase().contains("script") || page.to_lowercase().contains("app.js"),
+            "手机页应引用前端脚本"
+        );
+
+        // 3) 取一次性配对 token（与手机页完全相同的入口）
+        let pair = e2e_http_get(port, "/v1/multimodal/pair").await;
+        let token = serde_json::from_str::<serde_json::Value>(&pair)
+            .expect("pair 响应应为 JSON")
+            .get("token")
+            .and_then(|v| v.as_str())
+            .expect("pair 响应应含 token")
+            .to_string();
+        // 配对 token 为 6 位短码（uuid_short 截断），一次性 + 120s TTL + 仅局域网，
+        // 故不要求长随机长度；这里只断言非空且为可打印 ASCII（能被手机输入/扫码）。
+        assert!(token.len() >= 6, "配对 token 过短：{token}");
+        assert!(
+            token.chars().all(|c| c.is_ascii_alphanumeric()),
+            "配对 token 应为可打印 ASCII：{token}"
+        );
+
+        // 4) RFC6455 升级握手
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s.write_all(
+            b"GET /v1/ws HTTP/1.1\r\n\
+              host: 127.0.0.1\r\n\
+              upgrade: websocket\r\n\
+              connection: Upgrade\r\n\
+              sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              sec-websocket-version: 13\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut hs = Vec::new();
+        loop {
+            let mut b = [0u8; 1];
+            let n = s.read(&mut b).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            hs.push(b[0]);
+            if hs.len() > 4000 || hs.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let hs = String::from_utf8_lossy(&hs);
+        assert!(
+            hs.starts_with("HTTP/1.1 101") || hs.starts_with("HTTP/1.1"),
+            "WS 升级握手失败：{hs}"
+        );
+        assert!(hs.contains("101"), "应返回 101 Switching Protocols：{hs}");
+
+        // 5) hello 版本协商
+        e2e_send_text(
+            &mut s,
+            &serde_json::json!({
+                "v": PROTOCOL_V, "type": "hello", "id": "f1",
+                "payload": { "minV": MIN_V, "maxV": MAX_V }
+            })
+            .to_string(),
+        )
+        .await;
+        let hello_reply = e2e_read_text(&mut s).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&hello_reply)
+                .expect("hello 应答应可解析")
+                .get("type")
+                .and_then(|v| v.as_str()),
+            Some("hello"),
+            "hello 应答异常：{hello_reply}"
+        );
+
+        // 6) auth 配对（消费一次性 token）
+        e2e_send_text(
+            &mut s,
+            &serde_json::json!({
+                "v": PROTOCOL_V, "type": "auth", "id": "f2",
+                "payload": { "token": token }
+            })
+            .to_string(),
+        )
+        .await;
+        let auth_reply = serde_json::from_str::<serde_json::Value>(
+            &e2e_read_text(&mut s).await,
+        )
+        .unwrap();
+        assert_eq!(auth_reply.get("type").and_then(|v| v.as_str()), Some("auth_result"));
+        assert_eq!(
+            auth_reply["payload"]["ok"], true,
+            "配对 token 应鉴权成功：{auth_reply:?}"
+        );
+        let sid = auth_reply["payload"]["sessionId"].as_str().unwrap().to_string();
+        assert!(!sid.is_empty(), "应返回 sessionId");
+
+        // 7) task 白名单指令（artifact:list → 手机远控真正可控的证据）
+        e2e_send_text(
+            &mut s,
+            &serde_json::json!({
+                "v": PROTOCOL_V, "type": "task", "id": "f3",
+                "payload": { "cmd": "artifact:list" }
+            })
+            .to_string(),
+        )
+        .await;
+        let task_reply = serde_json::from_str::<serde_json::Value>(
+            &e2e_read_text(&mut s).await,
+        )
+        .unwrap();
+        assert_ne!(
+            task_reply.get("type").and_then(|v| v.as_str()),
+            Some("error"),
+            "artifact:list 不应返回错误帧：{task_reply:?}"
+        );
+        assert!(
+            task_reply.get("payload").is_some(),
+            "task 应答应含 payload：{task_reply:?}"
+        );
+
+        // 8) 令牌一次性：再用同一个 token 必须被拒（安全面验收）
+        e2e_send_text(
+            &mut s,
+            &serde_json::json!({
+                "v": PROTOCOL_V, "type": "auth", "id": "f4",
+                "payload": { "token": token }
+            })
+            .to_string(),
+        )
+        .await;
+        let reuse = serde_json::from_str::<serde_json::Value>(&e2e_read_text(&mut s).await)
+            .unwrap();
+        assert!(
+            reuse.get("type").and_then(|v| v.as_str()) == Some("error")
+                || reuse["payload"]["ok"] == false,
+            "配对 token 复用必须被拒（一次性），实际 {reuse:?}"
+        );
+    }
 }
