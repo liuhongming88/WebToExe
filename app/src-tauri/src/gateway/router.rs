@@ -84,11 +84,26 @@ pub fn build_router(state: GatewayState) -> Router {
         .with_state(state)
 }
 
-/// 手机端静态目录（dev 源码相对路径；WTE_MOBILE_DIR 可覆盖；打包版后续走资源目录）。
+/// 手机端静态目录（优先级：WTE_MOBILE_DIR 覆盖 > 打包资源目录 > dev 源码相对路径）。
+/// 打包版把 public/mobile 复制进 resources/mobile（见 scripts/sign-self-before-bundle.mjs），
+/// 安装到任意机器后 current_exe()/resources/mobile 恒存在，/v1/mobile 不再 404。
 fn mobile_dir() -> String {
-    std::env::var("WTE_MOBILE_DIR").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../public/mobile").to_string()
-    })
+    if let Ok(d) = std::env::var("WTE_MOBILE_DIR") {
+        if !d.is_empty() {
+            return d;
+        }
+    }
+    // 打包版：exe 同目录下 resources/mobile（NSIS 安装为 $INSTDIR/resources/）。
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let res = parent.join("resources").join("mobile");
+            if res.join("index.html").is_file() {
+                return res.to_string_lossy().into_owned();
+            }
+        }
+    }
+    // dev 兜底：源码相对路径（构建机）。
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../public/mobile").to_string()
 }
 
 /// 本机局域网 IPv4（hostname 解析，挑非回环）；多网卡取第一个，失败 None。

@@ -24,6 +24,10 @@ const signer = path.join(releaseDir, "wte_sign.exe");
 const key = process.env.WTE_SIGN_KEY || path.join(os.homedir(), ".tauri", "webtoexe-nopass.key");
 const resourcesDir = path.join(tauriDir, "resources");
 const sigOut = path.join(resourcesDir, "web-to-exe.sig");
+// 手机远控静态页（P4/P5）：打包版必须随资源分发，否则安装到其他机器后
+// /v1/mobile 因 CARGO_MANIFEST_DIR 硬编码路径不存在而 404（手机端"看似没并入"）。
+const mobileSrc = path.join(appDir, "public", "mobile");
+const mobileOut = path.join(resourcesDir, "mobile");
 
 for (const [label, p] of [["主程序", exe], ["签名工具", signer], ["私钥", key]]) {
   if (!fs.existsSync(p)) throw new Error(`[sign-self] 缺少${label}: ${p}`);
@@ -52,3 +56,14 @@ try {
     try { fs.rmSync(p); } catch { /* 忽略清理失败 */ }
   }
 }
+
+// 手机远控静态页复制进 resources/mobile（随 resources/* 打包分发）。
+if (!fs.existsSync(mobileSrc)) {
+  throw new Error(`[sign-self] 缺少手机远控静态页: ${mobileSrc}`);
+}
+fs.rmSync(mobileOut, { recursive: true, force: true });
+fs.mkdirSync(mobileOut, { recursive: true });
+for (const f of fs.readdirSync(mobileSrc)) {
+  fs.copyFileSync(path.join(mobileSrc, f), path.join(mobileOut, f));
+}
+console.log(`[sign-self] 手机远控静态页已复制 -> ${mobileOut}（${fs.readdirSync(mobileOut).length} 个文件）`);
