@@ -1,4 +1,10 @@
 //! 安全基线：路径规范化、越界防护、命令白名单。
+//!
+//! 子模块：
+//! - [`gate`]：computer_use（键鼠/屏幕控制）审批网关——主脑调用 click/type_text/press_key
+//!   必须先经用户二次确认（一次性 Token），绝不裸放键鼠动作机。
+
+pub mod gate;
 
 use crate::error::AppError;
 use std::path::{Component, Path, PathBuf};
