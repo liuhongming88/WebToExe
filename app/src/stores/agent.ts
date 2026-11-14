@@ -4003,6 +4003,12 @@ export const useAgentStore = defineStore("agent", {
         );
         this.lastFailDetail = "";
       }
+      // Self-Improving 级别四 · 演进①：组合技能自动触发。
+      // 开关开启（默认开）且本轮工具闭环成功产出步骤 → 静默把成功步骤自动打包成
+      // 可复用组合技能插件（fire-and-forget，绝不阻塞成功收尾，绝不占用前台）。
+      if (useDevmodeStore().autoComboSkill && this.lastComboSteps.length > 0) {
+        void this.autoAssembleCombo();
+      }
       this.stop("success", `✅ 完成：${out}`);
       // 工作区记忆：记录「构建成功」状态到最近项目
       const file = out.split(/[\\/]/).pop() ?? "";
@@ -4096,6 +4102,50 @@ export const useAgentStore = defineStore("agent", {
         return text.length >= 8 ? text.slice(0, 300) : "";
       } catch {
         return "";
+      }
+    },
+
+    /**
+     * Self-Improving 级别四 · 演进①：组合技能自动触发（静默）。
+     * 复杂任务成功闭环（toolLoop 有成功步骤）后，把成功调用步骤自动打包成可复用
+     * 组合技能插件（与 ExtensionHub 手动一键组装共用同一契约 api.assembleComboSkill）。
+     * fire-and-forget：绝不阻塞成功收尾、绝不占用前台；失败仅记日志，不影响任务结果。
+     * 名字自动取「用户需求前 24 字」，避免用户命名；每步均须 result.ok 才算数。
+     */
+    async autoAssembleCombo(): Promise<void> {
+      const log = useLogStore();
+      const steps = this.lastComboSteps
+        .filter(
+          (s) =>
+            s &&
+            s.call &&
+            s.result &&
+            s.result.ok &&
+            /^(apply_patch|write_file|read_file|compile|run|build|check_env|grep)$/.test(s.call.name),
+        )
+        .map((s) => ({ name: s.call.name, args: (s.call.args ?? {}) as Record<string, unknown> }));
+      this.lastComboSteps = []; // 防重复触发：本闭环只打包一次
+      if (!steps.length) return;
+      const reqHead = (this.originalRequirement || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 24);
+      const name = `自动·${reqHead || `技能${Date.now().toString(36).slice(-4)}`}`;
+      const desc = `由成功闭环自动组装：${steps.length} 步（${steps.map((s) => s.name).join(" → ")}）`;
+      try {
+        const info = await api.assembleComboSkill({
+          name,
+          description: desc,
+          requirement: this.originalRequirement || "",
+          steps,
+        });
+        log.push(
+          "AGENT",
+          `🧩 组合技能自动组装成功：「${info.name}」（${steps.length} 步），可从技能列表感知`,
+          "ok",
+        );
+      } catch (e) {
+        log.push("AGENT", `组合技能自动组装失败（不影响本次任务）：${errMsg(e)}`, "warn");
       }
     },
 

@@ -245,6 +245,8 @@ function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> 
 const DEVMODE_KEY = "__wte_devmode";
 /** Self-Improving 级别三 · 源码自举危险开关持久化 key */
 const SELFEDIT_KEY = "__wte_brain_selfedit";
+/** Self-Improving 级别四 · 组合技能自动触发开关持久化 key */
+const AUTOCOMBO_KEY = "__wte_brain_autocombo";
 /** 读取上次的开发者模式选择（无记录 → 关） */
 function readDevmodePersisted(): boolean {
   try {
@@ -261,6 +263,16 @@ function readSelfEditPersisted(): boolean {
     return false;
   }
 }
+/** 读取组合技能自动触发开关（默认开：用户决策——复杂任务成功闭环后自动打包技能；
+ * "0" 显式关闭，"1" 或从未设置均视为开，保证升级用户拿到的是开）。 */
+function readAutoComboPersisted(): boolean {
+  try {
+    const v = localStorage.getItem(AUTOCOMBO_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
+}
 
 export const useDevmodeStore = defineStore("devmode", {
   state: () => ({
@@ -275,6 +287,12 @@ export const useDevmodeStore = defineStore("devmode", {
      * 危险：主脑可自改 WebToExeLhm 源码（前端改动热重载，Rust 改动需重启）。
      */
     allowBrainSelfEdit: readSelfEditPersisted(),
+    /**
+     * Self-Improving 级别四 · 组合技能自动触发开关。
+     * 默认开（用户决策）：复杂任务成功闭环（toolLoop 有成功步骤）后，静默把步骤
+     * 自动打包成可复用组合技能插件；关闭则回到 ExtensionHub 手动一键组装。
+     */
+    autoComboSkill: readAutoComboPersisted(),
     /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
     forceDegrade: false,
     busy: false,
@@ -312,6 +330,15 @@ export const useDevmodeStore = defineStore("devmode", {
       this.allowBrainSelfEdit = on;
       try {
         localStorage.setItem(SELFEDIT_KEY, on ? "1" : "0");
+      } catch {
+        /* 持久化失败不影响本次会话 */
+      }
+    },
+    /** Self-Improving 级别四：切换组合技能自动触发开关（持久化） */
+    setAutoComboSkill(on: boolean) {
+      this.autoComboSkill = on;
+      try {
+        localStorage.setItem(AUTOCOMBO_KEY, on ? "1" : "0");
       } catch {
         /* 持久化失败不影响本次会话 */
       }

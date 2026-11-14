@@ -316,8 +316,7 @@ const comboSteps = computed(() =>
 );
 
 /** 一键组装：把成功步骤序列打包成可复用技能插件，成功后刷新插件列表 */
-async function assembleCombo() {
-  if (!comboSteps.value.length) {
+async function assembleCombo() {  if (!comboSteps.value.length) {
     comboMsg.value = {
       ok: false,
       text: "暂无成功工具步骤可组装——请先让主脑跑通一次「编译失败→工具改码→编译成功」闭环",
@@ -349,6 +348,11 @@ async function assembleCombo() {
   } finally {
     comboBusy.value = false;
   }
+}
+
+/** Self-Improving 级别四 · 演进①：切换「成功后自动组装」开关（写 devmode 持久化） */
+function toggleAutoCombo(ev: Event) {
+  dev.setAutoComboSkill((ev.target as HTMLInputElement).checked);
 }
 
 
@@ -1211,6 +1215,11 @@ async function usePrompt(p: PromptHit) {
                 <div class="combo-sub">
                   主脑最近一次「编译失败→工具改码→编译成功」闭环的成功调用步骤，可一键打包成可复用技能。
                 </div>
+                <!-- Self-Improving 级别四 · 演进①：自动触发开关（默认开，持久化） -->
+                <label class="combo-auto">
+                  <input type="checkbox" :checked="dev.autoComboSkill" @change="toggleAutoCombo" />
+                  <span>成功后自动组装（关闭则只保留下方手动一键）</span>
+                </label>
               </div>
               <div class="combo-steps">
                 <div v-if="!comboSteps.length" class="ext-empty">
@@ -1611,6 +1620,20 @@ async function usePrompt(p: PromptHit) {
   font-size: 11.5px;
   color: #9ca3af;
   line-height: 1.5;
+}
+.combo-auto {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #b9c0cc;
+  cursor: pointer;
+  user-select: none;
+}
+.combo-auto input {
+  accent-color: #6c7cff;
+  cursor: pointer;
 }
 .combo-steps {
   display: flex;
