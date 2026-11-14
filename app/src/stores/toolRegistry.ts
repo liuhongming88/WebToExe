@@ -5,6 +5,7 @@
 // 未接入的能力（ask_user 澄清 UI）显式标记 available=false，返回结构化不可用错误，
 // 绝不静默假装成功。
 import { api, errMsg } from "../api/invoke";
+import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
 
@@ -706,6 +707,39 @@ register(
     throw Object.assign(new Error(`target 须为 lib:<name> 或 toolchain:<id>，收到：${target}`), {
       code: "BAD_ARGS",
     });
+  },
+);
+
+register(
+  {
+    name: "analyze_ui_style",
+    description:
+      "🎨 UI Cloner：从截图（imagePath，本地绝对路径）或网址（url，http(s)）提取界面设计语言——" +
+      "主色调 / 背景 / 文字色 / 强调渐变 / 圆角 / 字体 / 深色模式 / 布局。" +
+      "提取结果写入 designTokens（强约束注入块），后续代码生成将严格复刻该 UI 风格。" +
+      "用于「照着这张图/这个网站做个一样风格的…」等复刻指令。",
+    args: {
+      imagePath: { type: "string", description: "本地截图绝对路径（与 url 二选一）" },
+      url: { type: "string", description: "参考网址 http(s)（与 imagePath 二选一）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const imagePath =
+      typeof args.imagePath === "string" && args.imagePath.trim() ? args.imagePath.trim() : undefined;
+    const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
+    ctx.onProgress?.("🎨 UI Cloner：正在提取界面设计语言…");
+    const r = await api.analyzeUiStyle(imagePath ?? null, url ?? null);
+    if (!r.ok || !r.tokens) {
+      throw Object.assign(new Error(r.message || "UI 风格提取失败"), {
+        code: "EXEC_FAILED",
+        outcome: r,
+      });
+    }
+    // 写入 designTokens：后续生成自动携带「UI 设计规范 · 强制」注入块
+    setCloneTokens(r.tokens, r.source);
+    ctx.onProgress?.(`🎨 UI Cloner：已提取设计令牌（${r.tokens.summary}）`);
+    return r;
   },
 );
 

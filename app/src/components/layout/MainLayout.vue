@@ -25,6 +25,7 @@ import ToastHost from "../common/ToastHost.vue";
 import RiskGuard from "../common/RiskGuard.vue";
 import SecurityGate from "../common/SecurityGate.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
+import UiClonerModal from "../common/UiClonerModal.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist, BRAIN_MIN_H } from "../../stores/layout";
@@ -186,6 +187,16 @@ function toggleRightCollapse() {
 
 /** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 装软件 / 语音 / 编译」四类意图 */
 const brainInput = ref("");
+
+/** 🎨 UI Cloner 弹窗显隐 */
+const showCloner = ref(false);
+
+/** 复刻成功 → 把指令填入主脑输入框并立即发送（带风格写码） */
+function onClonerGenerated(prompt: string) {
+  showCloner.value = false;
+  brainInput.value = prompt;
+  void handleBrainSend();
+}
 /** 🤖 装软件模式（万物皆可插件）：点一下进入，回车即把输入当作软件名去搜索+封装 */
 const scavengeMode = ref(false);
 /** 输入框右侧的路由提示：让用户知道这行字会去哪 */
@@ -909,6 +920,14 @@ onMounted(() => {
                   @focus="onConsoleFocus"
                   @blur="onConsoleBlur"
                 />
+                <!-- 🎨 复刻优秀 UI：传截图 / 贴网址 → 提取设计令牌 → 一键带风格写码 -->
+                <button
+                  class="bc-btn clone"
+                  title="复刻优秀 UI：上传截图或贴网址，提取主色调/圆角/字体，让主脑按这个风格写代码"
+                  @click="showCloner = true"
+                >
+                  🎨
+                </button>
                 <!-- 路由徽标：方形图标显示这行指令的去向，悬停给出引导说明 -->
                 <span class="bc-route" :title="routeTip" :aria-label="consoleHint">{{ routeIcon }}</span>
                 <button class="bc-send" title="发送（Enter）" aria-label="发送" @click="handleBrainSend">
@@ -994,6 +1013,8 @@ onMounted(() => {
     <ToastHost />
     <!-- 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />
+    <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
+    <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
   </div>
 </template>
 
@@ -1283,6 +1304,15 @@ onMounted(() => {
   border: 1px solid #ef4444;
   background: rgba(239, 68, 68, 0.18);
   animation: wte-mic-breathe 1.2s ease-in-out infinite;
+}
+/* 🎨 复刻 UI：紫色系强调（一眼区分于蓝 🤖 与红 🎤） */
+.bc-btn.clone {
+  border: 1px solid rgba(124, 58, 237, 0.5);
+  background: rgba(124, 58, 237, 0.14);
+}
+.bc-btn.clone:hover {
+  border: 1px dashed #a78bfa;
+  background: rgba(124, 58, 237, 0.22);
 }
 @keyframes wte-mic-breathe {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }

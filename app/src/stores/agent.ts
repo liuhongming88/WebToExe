@@ -51,7 +51,7 @@ import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
-import { currentDesignTokenBlock } from "./designTokens";
+import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
 import { useDevmodeStore } from "./devmode";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
@@ -804,7 +804,9 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     skillStore.language === "html" ||
     skillStore.current === "cpp_gui" ||
     skillStore.current === "cpp_qt";
-  const designTokensBlock = uiSkill ? currentDesignTokenBlock() : "";
+  // 🎨 UI Cloner 复刻令牌最高优先级：只要用户显式复刻过某 UI，无论技能是否 UI 类都强制注入，
+  // 确保「一键复刻优秀 UI」的强约束真正落到代码生成流（否则切到非 html 技能会静默失效）。
+  const designTokensBlock = uiSkill || hasCloneTokens() ? currentDesignTokenBlock() : "";
   // V6.3 Pain3：外观/体验增强约束（GUI 强制窗口尺寸 + 现代 UI + 字体；控制台强制格式化/ANSI 彩色）。
   // 用户反馈"窗口那么 low/又小又丑"，源于默认系统小窗与丑字体——这里硬性规定，违反视为不合格。
   const uiAestheticBlock = uiSkill

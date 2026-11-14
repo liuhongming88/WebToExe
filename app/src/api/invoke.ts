@@ -1302,6 +1302,14 @@ export const api = {
   /** 拉取网关模型列表（GET {baseUrl}/models）；404 时返回 ok=false 的温和提示 */
   fetchGatewayModels: (baseUrl: string, apiKey: string) =>
     invoke<GatewayModels>("fetch_gateway_models", { baseUrl, apiKey }),
+  /** 🎨 UI Cloner：截图或网址 → 设计令牌（Rust 原生，零新依赖）。
+   *  imagePath 传本地截图绝对路径；url 传 http(s) 网址。二者给其一。
+   *  成功时 tokens 含强约束注入块（tokensBlock），前端写入 designTokens 后随下次代码生成注入 System Prompt。 */
+  analyzeUiStyle: (imagePath?: string | null, url?: string | null) =>
+    invoke<UiStyleOutcome>("analyze_ui_style", {
+      imagePath: imagePath ?? null,
+      url: url ?? null,
+    }),
   getModelStats: () => invoke<ModelStats>("get_model_stats"),
   /** 模型排名（交叉审查选备选模型、战绩排序共用） */
   getModelRank: () => invoke<ModelRankEntry[]>("get_model_rank"),
@@ -1557,6 +1565,32 @@ export interface MemoryBundle {
   env: EnvMemory[];
   prefs: PrefMemory[];
   fixes: FixMemory[];
+}
+
+/** 🎨 UI Cloner 设计令牌（Rust 后端 analyze_ui_style 返回，camelCase） */
+export interface UiStyleTokens {
+  primaryColor: string;
+  bgColor: string;
+  textColor: string;
+  accentGradient: string;
+  borderRadius: string;
+  fontFamily: string;
+  fontSize: string;
+  darkMode: boolean;
+  spacing: string;
+  layoutHint: string;
+  summary: string;
+  /** 强约束注入块（agent.ts 拼进 System Prompt 的「界面设计规范 · 强制」） */
+  tokensBlock: string;
+}
+
+/** 🎨 UI Cloner 结果（ok=false 时 tokens 为 null，message 带原因） */
+export interface UiStyleOutcome {
+  ok: boolean;
+  tokens: UiStyleTokens | null;
+  raw: string;
+  source: string;
+  message: string;
 }
 
 /**

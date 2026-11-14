@@ -21,3 +21,4 @@ pub mod prompt_mcp;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;
+pub mod ui_cloner;

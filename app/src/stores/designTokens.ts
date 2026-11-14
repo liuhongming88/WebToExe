@@ -10,6 +10,7 @@
 import { defineStore } from "pinia";
 import { useKidmodeStore } from "./kidmode";
 import { useDevmodeStore } from "./devmode";
+import type { UiStyleTokens } from "../api/invoke";
 
 export type DesignTokenId = "minimal" | "dashboard" | "kid";
 
@@ -18,6 +19,41 @@ export interface DesignTokenPreset {
   name: string;
   /** 注入 agent.ts 协议的提示块（RAG 层后一格） */
   block: string;
+}
+
+/**
+ * 🎨 UI Cloner 复刻得到的设计令牌（运行时状态，非 Pinia）。
+ * 模块级变量即可——agent.ts 在发送前读取最新值，无需响应式重算。
+ * source：复刻来源（网址 / 截图文件路径 / 视觉模型），供 UI 标注与测试断言。
+ */
+let cloneTokens: UiStyleTokens | null = null;
+let cloneSource = "";
+
+/** 写入克隆令牌（UI Cloner 成功提取后调用），source 为复刻来源标注 */
+export function setCloneTokens(tokens: UiStyleTokens, source: string): void {
+  cloneTokens = tokens;
+  cloneSource = source;
+}
+
+/** 清除克隆令牌（用户点「取消复刻」/ 新会话时调用） */
+export function clearCloneTokens(): void {
+  cloneTokens = null;
+  cloneSource = "";
+}
+
+/** 当前是否有生效的克隆令牌 */
+export function hasCloneTokens(): boolean {
+  return cloneTokens !== null;
+}
+
+/** 当前克隆令牌（只读，无则 null） */
+export function currentCloneTokens(): UiStyleTokens | null {
+  return cloneTokens;
+}
+
+/** 当前克隆来源标注 */
+export function currentCloneSource(): string {
+  return cloneSource;
 }
 
 /** 三套 design tokens 预设（天花板 3.1 简化版） */
@@ -72,6 +108,8 @@ export const DESIGN_TOKEN_PRESETS: Record<DesignTokenId, DesignTokenPreset> = {
  *   - 专业/普通 (pro，默认) → 仪表盘：数据密集型控制台，指标卡 + 图表
  */
 export function currentDesignTokenBlock(): string {
+  // 🎨 UI Cloner 复刻令牌最高优先级：用户显式复刻某 UI，强制按它复刻
+  if (cloneTokens && cloneTokens.tokensBlock) return cloneTokens.tokensBlock;
   const kid = useKidmodeStore();
   if (kid.enabled) return DESIGN_TOKEN_PRESETS.kid.block;
   const dev = useDevmodeStore();
