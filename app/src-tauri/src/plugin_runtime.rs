@@ -1931,6 +1931,38 @@ rl.on('line', (line) => {{
     }
 
     #[test]
+    fn builtin_toolknit_skill_query_and_load_prompt() {
+        if !node_available() {
+            eprintln!("skip: node 不可用");
+            return;
+        }
+        let _g = POOL_TEST_LOCK.lock().unwrap();
+        clear_plugin_pool_for_test();
+        // 把真实内置 toolknit 插件复制到临时目录（隔离 %APPDATA%，结构同生产）
+        let parent = std::env::temp_dir().join(format!("wte-toolknit-{}", uuid::Uuid::new_v4()));
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/plugins/web-tool-toolknit");
+        let dir = parent.join("web-tool-toolknit");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["plugin.json", "index.mjs"] {
+            std::fs::copy(format!("{src}/{f}"), dir.join(f)).unwrap();
+        }
+        // ① query_external_skills 应列出（type=skill + methods 含 get_system_prompt）
+        let metas = query_external_skills_in(&parent);
+        assert!(
+            metas.iter().any(|m| m.id == "web-tool-toolknit"),
+            "内置 toolknit 应被 query_external_skills 列出，实际 {metas:?}"
+        );
+        // ② load get_system_prompt 全文（RPC 拉起 index.mjs）
+        let got = load_external_skill_prompt_in(&parent, "web-tool-toolknit");
+        let got = got.expect("toolknit get_system_prompt 应返回全文");
+        assert!(got.contains("ToolKnit"), "应含 ToolKnit 标题");
+        assert!(got.contains("openTool"), "应含 openTool 调用方式");
+        assert!(got.contains("pdf-to-word"), "应含工具 URL 映射");
+        std::fs::remove_dir_all(&parent).ok();
+        clear_plugin_pool_for_test();
+    }
+
+    #[test]
     fn load_external_skill_prompt_missing_plugin_is_none() {
         if !node_available() {
             eprintln!("skip: node 不可用");

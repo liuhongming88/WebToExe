@@ -86,6 +86,12 @@ const BUILTIN_PLUGINS: &[BuiltinPlugin] = &[
         entry_name: "index.mjs",
         entry: include_str!("../../plugins/toolchain-minimal/index.mjs"),
     },
+    BuiltinPlugin {
+        id: "web-tool-toolknit",
+        manifest: include_str!("../../plugins/web-tool-toolknit/plugin.json"),
+        entry_name: "index.mjs",
+        entry: include_str!("../../plugins/web-tool-toolknit/index.mjs"),
+    },
 ];
 
 /// 首次启动把内置插件种子到插件目录（幂等 + 版本/内容感知刷新）。
