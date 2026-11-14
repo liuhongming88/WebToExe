@@ -19,29 +19,29 @@ app/public/mobile/
 ## 协议对齐（P0 契约）
 
 - **帧信封**：`{ v, type, id, ts, payload }`
-- **type**：`hello|auth|heartbeat|task|task_ack|stream|done|error|ping|pong`
-- **版本协商**：`hello.payload = { min_v, max_v, client:"wte-mobile" }`
-- **配对**：`auth.payload = { token }`；服务端回 `done.payload = { ok:true, session… }`
-- **心跳**：客户端每 20s 发 `ping`；60s 未收 `pong` → 断线重连（指数退避 1s→15s 封顶）
-- **指令白名单**（`task.payload.command`）：
+- **type**：`hello|auth|auth_result|heartbeat|task|task_ack|stream|done|error|ping|pong`
+- **版本协商**：`hello.payload = { minV, maxV, client:"wte-mobile", capabilities:["task","artifact","screen"] }`
+- **配对**：`auth.payload = { token }`；服务端回 `auth_result.payload = { ok:true, sessionId, expiresAt }`（失败 `{ ok:false, code:"bad_token" }` + close）
+- **心跳（§8）**：客户端每 20s 发 `heartbeat { status, lastTaskId }`；服务端 `ping`→客户端回 `pong`；60s 无服务端活动 → 断线重连（指数退避 1s→2s→4s→8s，上限 30s）
+- **指令白名单**（`task.payload.cmd` 枚举，**禁任意命令**）：
   `task:start | task:status | artifact:list | artifact:get | screen:capture | file:push | file:pull`
-- **@员工**：免费文本（`task:start.payload.text`）直接透传，桌面侧 P1/P2 解析 `@<员工> <指令>`；
-  H5 提供 `@` 快捷插入按钮，不做本地解析（与 P1/P2 单点解析对齐，避免双写）。
+- **@员工（§5/§7）**：`task:start.payload = { prompt, employee? }`；输入 `@员工 指令` → 客户端拆出 `employee` + `prompt`，桌面直接路由（避免双解析）。
 
-## 客户端指令 payload 约定（P3/P5 对照）
+## 客户端指令 payload 约定（P0 §5 权威字段，P3/P5 对照）
 
-| command | payload 字段 | 说明 |
+| cmd | payload 字段 | 说明 |
 |---|---|---|
-| `task:start` | `{ command, text }` | text 可为 `@员工 指令` 或普通任务描述 |
-| `task:status` | `{ command, arg? }` | arg=任务 id（空=最近任务） |
-| `artifact:list` | `{ command }` | 列出产物 |
-| `artifact:get` | `{ command, arg }` | arg=产物相对路径 |
-| `screen:capture` | `{ command }` | 截图，结果以 `stream`/`done` 回传（建议 base64 图片） |
-| `file:push` | `{ command, name, content }` | content 为文本内容（base64 可选，见 P0） |
-| `file:pull` | `{ command, arg }` | arg=文件相对路径 |
+| `task:start` | `{ prompt, employee? }` | prompt=任务描述；`@员工 指令` 时拆出 employee |
+| `task:status` | `{ taskId }` | 查询任务状态 → `done { status, progress }` |
+| `artifact:list` | `{}` | 列出产物 → `done { artifacts:[{id,name,kind,size,updatedAt}] }` |
+| `artifact:get` | `{ artifactId }` | 获取产物 → `done { artifact }` |
+| `screen:capture` | `{}` | 截图 → `done { imageBase64, width, height }`（PNG base64） |
+| `file:push` | `{ path, dataBase64 }` | 推送文件（UTF-8 base64），限白名单目录 |
+| `file:pull` | `{ path }` | 拉取文件 → `done { dataBase64, name }` |
 
-> 服务端回包约定：`task_ack`（受理）→ `stream`（增量 chunk，`payload.chunk|delta|data`）→ `done`（`payload.ok/result/message`）。
-> 白名单外指令 → `error` 帧（`payload.code="not_allowed"`）。鉴权失败 → `error`（token 无效）。
+> 服务端回包约定：`task_ack { taskId }`（受理）→ `stream { chunk }`（增量）→ `done { ok, … }`（收尾）。
+> 白名单外 cmd / 越界 path → `error` 帧（`payload.code="not_allowed"|"path_denied"`）。
+> 鉴权失败 → `error { code:"bad_token"|"not_authed" }`。版本不兼容 → `error { code:"bad_version" }`。
 
 ## 二维码连接格式（桌面端 P3/P5 生成）
 
@@ -55,9 +55,9 @@ app/public/mobile/
 ## 交互流程（验收对应）
 
 1. 打开页面（扫码或手动）→ 填配对码 → 【连接并配对】
-2. `hello` 版本协商 → `auth` 配对 → `done` 确认 → 「✅ 配对成功」
-3. 指令面板点指令 → `task` 帧 → `task_ack` 受理 → `stream` 流式看结果 → `done` 收尾
-4. 底部输入框可发 `@技能调度 帮我做一个深色大屏`（透传桌面解析）
+2. `hello` 版本协商 → `auth` 配对 → `auth_result { ok:true }` 确认 → 「✅ 配对成功」
+3. 指令面板点指令 → `task { cmd }` 帧 → `task_ack { taskId }` 受理 → `stream { chunk }` 流式看结果 → `done` 收尾
+4. 底部输入框可发 `@技能调度 帮我做一个深色大屏`（客户端拆出 employee+prompt，桌面直接路由）
 5. 断网/心跳超时 → 自动重连（指数退避），重连后沿用配对码
 6. 白名单外指令 / token 无效 / 版本不匹配 → 友好错误提示（不崩溃）
 

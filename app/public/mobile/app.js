@@ -1,22 +1,23 @@
 /* ============================================================
    WebToExeLhm 手机远控 · 客户端逻辑
-   协议 v1（对齐 P0 任务卡）：
+   协议 v1（P0 定稿 docs/multimodal-protocol-v1.md）：
      - 帧信封 { v, type, id, ts, payload }
-     - type ∈ hello|auth|heartbeat|task|task_ack|stream|done|error|ping|pong
-     - 配对：一次性 token → auth 帧 → 会话建立
-     - 心跳：ping/pong 20s；60s 无 pong → 重连
-     - 指令白名单：task:start|task:status|artifact:list|artifact:get|
+     - type ∈ hello|auth|auth_result|heartbeat|task|task_ack|stream|done|error|ping|pong
+     - 配对：一次性 token → auth 帧 → auth_result { ok, sessionId, expiresAt }
+     - 心跳：客户端发 heartbeat{status,lastTaskId} 20s；服务端 ping→客户端回 pong；
+             60s 无活动 → 断线重连
+     - 指令白名单（payload.cmd）：task:start|task:status|artifact:list|artifact:get|
                     screen:capture|file:push|file:pull
    ============================================================ */
 (function () {
   "use strict";
 
   var V = 1;                    // 协议版本
-  var MIN_V = 1, MAX_V = 1;     // 版本协商窗口
+  var MIN_V = 1, MAX_V = 1;     // 版本协商窗口（hello.minV/maxV）
   var HEARTBEAT_MS = 20000;     // 20s 心跳
-  var HEARTBEAT_TIMEOUT_MS = 60000; // 60s 无 pong → 重连
-  var RECONNECT_BASE_MS = 1000; // 重连指数退避
-  var RECONNECT_MAX_MS = 15000;
+  var HEARTBEAT_TIMEOUT_MS = 60000; // 60s 无服务端活动 → 重连
+  var RECONNECT_BASE_MS = 1000; // 重连指数退避（协议 §3：1s→2s→4s→8s，上限 30s）
+  var RECONNECT_MAX_MS = 30000;
   var LS_KEY = "wte_mobile_conn";
 
   var COMMANDS = [
@@ -66,6 +67,7 @@
   var heartbeatTimer = null;
   var heartbeatTimeoutTimer = null;
   var lastPongAt = 0;
+  var lastServerActivity = 0;  // 最近一次收到服务端任意帧的时间戳（§8 判定断连）
   var reconnectTimer = null;
   var reconnectAttempt = 0;
   var manualClose = false;
@@ -74,6 +76,7 @@
   var activeStreamEl = null;   // 正在追加的 stream 气泡
   var activeStreamPre = null;  // stream 气泡内的 pre（chunk 累加点）
   var pendingArgCmd = null;
+  var lastTaskId = null;       // 最近一次受理的任务 id（heartbeat 上报用）
 
   // ============================================================
   // 工具
@@ -240,10 +243,14 @@
     ws = socket;
 
     socket.onopen = function () {
-      // 握手：先 hello（版本协商），再 auth（配对）
+      // 握手：先 hello（版本协商 minV/maxV + 能力声明，协议 §3），再 auth（配对）
       state = "connecting";
       addSys("已建立 WS 连接，正在协商版本…");
-      sendRaw(frame("hello", { min_v: MIN_V, max_v: MAX_V, client: "wte-mobile" }));
+      sendRaw(frame("hello", {
+        minV: MIN_V, maxV: MAX_V,
+        client: "wte-mobile",
+        capabilities: ["task", "artifact", "screen"]
+      }));
     };
 
     socket.onmessage = function (ev) { handleFrame(ev.data); };
@@ -288,22 +295,25 @@
     var f = safeJson(raw);
     if (!f) { addErr("收到无法解析的帧"); return; }
 
-    // 心跳回包
+    // 协议 §8：任意服务端帧都算「活动」，刷新断连计时
+    lastServerActivity = Date.now();
+
+    // 服务端 ping（S→C）→ 客户端回 pong（C→S）
     if (f.type === "pong") { lastPongAt = Date.now(); return; }
     if (f.type === "ping") { sendRaw(frame("pong")); return; }
 
     switch (f.type) {
       case "hello":
-        // 服务端 hello ack（可能带版本协商结果）→ 进入 auth
+        // 服务端 hello ack（协议 §9.1 ②：{ minV, maxV, server, pairRequired }）→ 进入 auth
         if (state === "connecting") {
           var p = f.payload || {};
-          // 版本协商：服务端窗口与客户端窗口必须重叠，否则友好报错
-          if (p.min_v != null && p.max_v != null) {
-            var overlap = Math.max(MIN_V, p.min_v) <= Math.min(MAX_V, p.max_v);
+          // 版本协商：服务端窗口与客户端窗口必须重叠，否则友好报错（error:bad_version）
+          if (p.minV != null && p.maxV != null) {
+            var overlap = Math.max(MIN_V, p.minV) <= Math.min(MAX_V, p.maxV);
             if (!overlap) {
               state = "disconnected";
               setConnUI("版本不兼容", "dot-off");
-              addErr("版本不兼容：客户端 v" + MIN_V + "~v" + MAX_V + "，服务端 v" + p.min_v + "~v" + p.max_v + "。请升级页面。");
+              addErr("版本不兼容：客户端 v" + MIN_V + "~v" + MAX_V + "，服务端 v" + p.minV + "~v" + p.maxV + "。请升级页面。");
               showScreen("connect");
               showConnectHint("err", "版本不兼容，请升级手机端页面后重试。");
               closeWs();
@@ -312,7 +322,7 @@
           }
           state = "authing";
           setConnUI("正在配对…", "dot-connecting");
-          addSys("版本协商完成（服务端 min_v=" + p.min_v + " max_v=" + p.max_v + "），发送配对码…");
+          addSys("版本协商完成（服务端 minV=" + p.minV + " maxV=" + p.maxV + "），发送配对码…");
           sendRaw(frame("auth", { token: connCfg.pair || "" }));
         }
         break;
@@ -390,14 +400,23 @@
 
   function onErrorFrame(f) {
     var p = f.payload || {};
-    var code = p.code || p.error || "";
+    var code = p.code || "";
     var message = p.message || p.error || "未知错误";
-    // 白名单外 / 鉴权失败等，统一友好提示
+    // 协议 §6 错误码表 → 友好提示
     var text = message;
-    if (code === "not_allowed" || /not_allowed|not permitted/.test(String(message))) {
-      text = "指令不在白名单内，已拒绝";
-    } else if (/token|auth|pair/.test(String(message))) {
-      text = "配对失败：" + message;
+    switch (code) {
+      case "bad_version": text = "版本不兼容，请升级手机端页面"; break;
+      case "bad_frame": text = "帧格式有误：" + message; break;
+      case "not_authed": text = "未配对，请重新连接"; break;
+      case "bad_token": text = "配对码错误或已过期"; break;
+      case "not_allowed": text = "指令不在白名单内或路径越界，已拒绝"; break;
+      case "rate_limited": text = "操作过于频繁，请稍后再试"; break;
+      case "path_denied": text = "路径越界，已拒绝"; break;
+      case "payload_too_large": text = "回传内容超限"; break;
+      default:
+        if (/not_allowed|not permitted|白名单/.test(String(message))) text = "指令不在白名单内，已拒绝";
+        else if (/bad_token|token|配对码|auth|pair/i.test(String(message))) text = "配对失败：" + message;
+        else if (/bad_version|版本/i.test(String(message))) text = "版本不兼容：" + message;
     }
     addErr(text);
     if (state === "authing" || state === "connecting") {
@@ -408,13 +427,16 @@
     }
   }
 
-  // ---------- 心跳 ----------
+  // ---------- 心跳（协议 §8）----------
+  // 客户端每 20s 发 heartbeat{status,lastTaskId}；服务端 ping→客户端回 pong；
+  // 60s 无服务端活动（ping/heartbeat/任何帧）→ 主动重连。
   function startHeartbeat() {
     lastPongAt = Date.now();
+    lastServerActivity = Date.now();
     stopHeartbeat();
     heartbeatTimer = setInterval(function () {
-      sendRaw(frame("ping"));
-      if (Date.now() - lastPongAt > HEARTBEAT_TIMEOUT_MS) {
+      sendRaw(frame("heartbeat", { status: "idle", lastTaskId: lastTaskId }));
+      if (Date.now() - lastServerActivity > HEARTBEAT_TIMEOUT_MS) {
         addSys("心跳超时，正在重连…");
         forceReconnect();
       }
@@ -442,20 +464,29 @@
     scheduleReconnect(1006);
   }
 
-  // ---------- 指令 ----------
+  // ---------- 指令（协议 §5：payload.cmd 枚举 + 各命令字段） ----------
+  // UTF-8 安全 base64（file:push.dataBase64）
+  function toBase64(s) {
+    try { return btoa(unescape(encodeURIComponent(s))); }
+    catch (e) { return btoa(String(s)); }
+  }
   function sendCommand(cmd, arg) {
-    var payload = { command: cmd };
-    if (arg != null && arg !== "") {
-      if (cmd === "file:push") {
-        // 推送文件：arg 为文件名，内容从 composer 取
-        payload.name = arg;
-        payload.content = el.composer.value;
-        el.composer.value = "";
-      } else if (cmd === "task:start" || cmd === "artifact:get" || cmd === "task:status" || cmd === "file:pull") {
-        payload.arg = arg;
-      } else {
-        payload.arg = arg;
-      }
+    var payload = { cmd: cmd };
+    if (cmd === "file:push") {
+      // 协议 §5：{ path, dataBase64 }；arg=文件名，内容从 composer 取
+      payload.path = arg;
+      payload.dataBase64 = toBase64(el.composer.value);
+      el.composer.value = "";
+    } else if (cmd === "task:start") {
+      payload.prompt = arg;           // { prompt }
+    } else if (cmd === "task:status") {
+      payload.taskId = arg;           // { taskId }
+    } else if (cmd === "artifact:get") {
+      payload.artifactId = arg;       // { artifactId }
+    } else if (cmd === "file:pull") {
+      payload.path = arg;             // { path }
+    } else if (arg != null && arg !== "") {
+      payload.arg = arg;              // 其它（artifact:list/screen:capture 无参）
     }
     var f = frame("task", payload);
     if (!sendRaw(f)) { addErr("未连接，发送失败"); return; }
@@ -466,7 +497,8 @@
 
   function onTaskAck(f) {
     var p = f.payload || {};
-    addRecv("任务已受理：" + (p.taskId || p.id || ""), "ack " + (p.command || ""));
+    if (p.taskId) lastTaskId = p.taskId;
+    addRecv("任务已受理：" + (p.taskId || p.id || ""), "ack " + (p.cmd || ""));
   }
   function onStreamFrame(f) {
     var p = f.payload || {};
@@ -480,18 +512,46 @@
   function onCommandDone(f) {
     var p = f.payload || {};
     var ok = p.ok !== false;
-    var meta = "done · " + (p.command || "");
-    if (ok) {
-      // 若是结构化结果且非纯文本流，展示 JSON
-      if (p.result && typeof p.result === "object") {
-        addRecv(JSON.stringify(p.result, null, 2), meta);
-      } else if (p.result != null) {
-        addRecv(String(p.result), meta);
-      } else {
-        addRecv("完成", meta);
-      }
-    } else {
+    var meta = "done · " + (p.cmd || "");
+    if (!ok) {
       addErr("执行失败：" + (p.message || p.error || "未知"));
+      closeStream();
+      return;
+    }
+    // 协议 §5 各命令的 done 负载结构渲染
+    if (p.imageBase64) {
+      // screen:capture → done { imageBase64, width, height }
+      var img = document.createElement("img");
+      img.src = "data:image/png;base64," + p.imageBase64;
+      img.style.maxWidth = "100%";
+      img.style.borderRadius = "8px";
+      img.style.display = "block";
+      img.style.margin = "4px 0";
+      var box = addMsg("recv", '<div class="tag">截图 · ' + esc(nowTime()) + "</div>");
+      box.appendChild(img);
+      if (p.width || p.height) {
+        var m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = (p.width || "?") + "×" + (p.height || "?") + " PNG";
+        box.appendChild(m);
+      }
+    } else if (Array.isArray(p.artifacts)) {
+      // artifact:list → done { artifacts: [{id,name,kind,size,updatedAt}] }
+      var list = p.artifacts.map(function (a) {
+        return "· " + (a.name || a.id) + " (" + (a.kind || "") + " " + (a.size || "") + ")";
+      }).join("\n");
+      addRecv(list || "（无产物）", meta);
+    } else if (p.status != null) {
+      // task:status → done { status, progress }
+      addRecv("状态：" + p.status + (p.progress != null ? " · " + p.progress : ""), meta);
+    } else if (p.result && typeof p.result === "object") {
+      addRecv(JSON.stringify(p.result, null, 2), meta);
+    } else if (p.result != null) {
+      addRecv(String(p.result), meta);
+    } else if (p.message) {
+      addRecv(p.message, meta);
+    } else {
+      addRecv("完成", meta);
     }
     closeStream();
   }
@@ -608,7 +668,16 @@
   function sendFreeText() {
     var text = el.composer.value.trim();
     if (!text) return;
-    if (!sendRaw(frame("task", { command: "task:start", text: text }))) {
+    // 协议 §5/§7：task:start { prompt, employee? }；`@员工 指令` → 拆出 employee
+    var payload = { cmd: "task:start" };
+    var m = text.match(/^@([^\s@]+)\s*(.*)$/);
+    if (m) {
+      payload.employee = m[1];
+      payload.prompt = m[2] || "";
+    } else {
+      payload.prompt = text;
+    }
+    if (!sendRaw(frame("task", payload))) {
       addErr("未连接，发送失败");
       return;
     }
