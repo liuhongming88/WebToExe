@@ -1659,7 +1659,9 @@ pub(crate) enum ScavengeOutcome {
 
 /// GitHub API 搜索仓库（Star 排序），返回顶部候选列表。
 async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
-    let client = reqwest::Client::new();
+    // GitHub API 在境外：必须直连，否则 reqwest 拾取沙箱注入的 HTTP_PROXY(127.0.0.1:52881)
+    // 拦截境外域名 → 搜索失败。对齐 pollinations 502 修复（no_proxy 强制直连）。
+    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化 GitHub 客户端失败：{e}")))?;
     let resp = client
         .get(format!("{GITHUB_API}/search/repositories"))
         .header("User-Agent", "WebToExeLhm")
@@ -1706,7 +1708,8 @@ async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
 
 /// 拉取仓库 README（raw.githubusercontent，HEAD 解析默认分支）。
 async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, AppError> {
-    let client = reqwest::Client::new();
+    // raw.githubusercontent.com 境外：no_proxy 直连（对齐 502 修复）。
+    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化 README 客户端失败：{e}")))?;
     for candidate in [
         format!("{GITHUB_RAW}/{owner}/{repo}/{branch}/README.md"),
         format!("{GITHUB_RAW}/{owner}/{repo}/HEAD/README.md"),
@@ -1752,7 +1755,7 @@ async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool,
             { "role": "user", "content": format!("任务关键字：{keyword}\n\nREADME 摘要（最多 4000 字）：\n{}", &readme[..readme.len().min(4000)]) }
         ]
     });
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化评估客户端失败：{e}")))?;
     let resp = client
         .post(format!("http://127.0.0.1:{}/v1/chat/completions", crate::gateway::DEFAULT_PORT))
         .bearer_auth(&token)
@@ -1900,7 +1903,7 @@ async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -
     let (owner, repo) = parse_github_repo(repo_url)?;
 
     // 1) 下载 ZIP（codeload，HEAD 解析默认分支）
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化下载客户端失败：{e}")))?;
     let zip_url = format!("{GITHUB_ZIP}/{owner}/{repo}/zip/refs/heads/HEAD");
     let resp = client
         .get(&zip_url)
