@@ -5,6 +5,9 @@
 //! - 在 Tauri 主程序启动时，用 tokio 异步运行时在后台线程拉起内嵌 axum HTTP Server；
 //! - 端口 8787 起动态绑定（占用自增），与旧 auto_discover 的 [8787..8791] 一致。
 //!
+//! 多端协同（第三战役 P3/P5）：绑定 0.0.0.0，局域网内手机可直连
+//! `ws://<局域网IP>:<port>/v1/ws` 与静态页面 `/v1/mobile/`（配对 token 保护，见 ws.rs）。
+//!
 //! 契约 100% 对齐 free-gateway.js v1.0.0（/health、/v1/models、/v1/chat/completions SSE）。
 
 pub mod catalog;
@@ -70,7 +73,9 @@ pub async fn start_server_with_limits(
 ) -> Result<u16, String> {
     let siliconflow_key = std::env::var("SILICONFLOW_API_KEY").ok();
 
-    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+    // 多端协同（P3/P5）：绑 0.0.0.0 供局域网手机直连（/v1/ws + /v1/mobile/）。
+    // 鉴权面不受影响：/v1/chat/completions 仍强制 Bearer token + 配额熔断；/v1/ws 走一次性配对 token。
+    match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => {
             let quota_state = match quota_limits {
                 Some((req, tok)) => quota::QuotaState::with_limits(req, tok),

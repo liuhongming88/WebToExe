@@ -189,6 +189,12 @@ impl WsShared {
         self.sessions.lock().unwrap().get(sid).map(|s| s.tx.clone())
     }
 
+    /// 订阅会话后台推送（socket 循环转发 stream/done 给手机）。
+    /// P5 联调修复：consume_pair_token 原先丢弃 rx，后台广播无人消费。
+    pub fn subscribe_session(&self, sid: &str) -> Option<broadcast::Receiver<Value>> {
+        self.sessions.lock().unwrap().get(sid).map(|s| s.tx.subscribe())
+    }
+
     /// 清理过期会话（回收）。
     fn gc_sessions(&self) {
         let mut sessions = self.sessions.lock().unwrap();
@@ -226,6 +232,29 @@ pub trait CommandDispatcher: Send + Sync {
 /// 默认 InMemory 执行器（P3 独立可测；P5 接主脑桥时经 `with_dispatcher` 替换）。
 #[derive(Default)]
 pub struct InMemoryDispatcher;
+
+/// 定位 g++（PATH 搜 + 常见 MinGW 兜底；Windows 补 .exe）。@Coder 编译用。
+fn find_gpp_exe() -> Option<String> {
+    let exe = if cfg!(windows) { "g++.exe" } else { "g++" };
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let cand = dir.join(exe);
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+    }
+    for p in [
+        r"C:\Qt\Tools\mingw1120_64\bin\g++.exe",
+        r"C:\msys64\mingw64\bin\g++.exe",
+        r"C:\mingw64\bin\g++.exe",
+    ] {
+        if std::path::Path::new(p).is_file() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
 
 /// 内存任务表（InMemory 演示用；P5 换主脑后废弃）。
 static TASKS: Mutex<Option<HashMap<String, InMemoryTask>>> = Mutex::new(None);
@@ -281,6 +310,104 @@ impl InMemoryDispatcher {
             }
         });
     }
+
+    /// @Coder 员工（P5 联调真实路径）：生成 Hello World 源码 → 真实 g++ 编译 →
+    /// 逐行 stream 编译日志 → done。无网络依赖，稳定可演示。
+    /// P6 接入主脑后此处可替换为「LLM 生成代码 + 主脑编译流水线」。
+    fn spawn_coder_build(&self, sid: &str, prompt: &str) {
+        let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let prompt = prompt.to_string();
+        {
+            let mut guard = TASKS.lock().unwrap();
+            guard.get_or_insert_with(HashMap::new).insert(
+                task_id.clone(),
+                InMemoryTask { status: "compiling".into(), chunks: 0 },
+            );
+        }
+        let tx = get_session_tx(sid);
+        let tid = task_id.clone();
+        tokio::spawn(async move {
+            // 同步阻塞编译放 spawn_blocking（g++ 是阻塞子进程）。
+            let _ = tokio::task::spawn_blocking(move || {
+                let push = |ty: &str, payload: Value| {
+                    if let Some(tx) = &tx {
+                        let _ = tx.send(frame(ty, &tid, payload));
+                    }
+                };
+                let Some(gpp) = find_gpp_exe() else {
+                    push("stream", json!({"taskId":tid,"chunk":"[SYS] 未找到 g++（MinGW-w64），无法编译。请先安装 MinGW 或确认 PATH。\n"}));
+                    push("done", json!({"taskId":tid,"status":"failed","error":"g++ not found"}));
+                    return;
+                };
+                let dir = std::env::temp_dir().join(format!("wte-mobile-{}", tid));
+                let _ = std::fs::create_dir_all(&dir);
+                let src = dir.join("hello.cpp");
+                let code = "#include <iostream>\nint main() {\n    std::cout << \"Hello World from WebToExeLhm @Coder!\" << std::endl;\n    return 0;\n}\n";
+                if let Err(e) = std::fs::write(&src, code) {
+                    push("stream", json!({"taskId":tid,"chunk":format!("[SYS] 写源码失败: {e}\n")}));
+                    push("done", json!({"taskId":tid,"status":"failed","error":e.to_string()}));
+                    return;
+                }
+                push("stream", json!({"taskId":tid,"chunk":format!("[SYS] 收到 @Coder 指令：{}\n", truncate(&prompt, 60))}));
+                push("stream", json!({"taskId":tid,"chunk":format!("[BUILD] {gpp} -std=c++17 -O2 hello.cpp -o hello.exe\n")}));
+                let out = dir.join("hello.exe");
+                let mut cmd = std::process::Command::new(&gpp);
+                cmd.args(["-std=c++17", "-O2"]).arg(&src).arg("-o").arg(&out);
+                cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        push("done", json!({"taskId":tid,"status":"failed","error":format!("启动 g++ 失败 {e}")}));
+                        return;
+                    }
+                };
+                use std::io::BufRead;
+                if let Some(stdout) = child.stdout.take() {
+                    for line in std::io::BufReader::new(stdout).lines() {
+                        if let Ok(l) = line {
+                            if !l.trim().is_empty() {
+                                push("stream", json!({"taskId":tid,"chunk":format!("{l}\n")}));
+                            }
+                        }
+                    }
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    for line in std::io::BufReader::new(stderr).lines() {
+                        if let Ok(l) = line {
+                            if !l.trim().is_empty() {
+                                push("stream", json!({"taskId":tid,"chunk":format!("{l}\n")}));
+                            }
+                        }
+                    }
+                }
+                match child.wait() {
+                    Ok(st) if st.success() => {
+                        if let Some(g) = TASKS.lock().unwrap().as_mut() {
+                            if let Some(t) = g.get_mut(&tid) {
+                                t.status = "completed".into();
+                            }
+                        }
+                        push("done", json!({"taskId":tid,"status":"completed","result":{
+                            "summary":"@Coder 已生成并编译 Hello World（hello.exe）",
+                            "artifacts":[{"id":tid,"name":"hello.exe","kind":"exe","size":0,"path":out.to_string_lossy().to_string()}]
+                        }}));
+                    }
+                    Ok(st) => {
+                        if let Some(g) = TASKS.lock().unwrap().as_mut() {
+                            if let Some(t) = g.get_mut(&tid) {
+                                t.status = "failed".into();
+                            }
+                        }
+                        push("done", json!({"taskId":tid,"status":"failed","error":format!("g++ 退出码 {}", st.code().unwrap_or(-1))}));
+                    }
+                    Err(e) => {
+                        push("done", json!({"taskId":tid,"status":"failed","error":format!("编译等待失败 {e}")}));
+                    }
+                }
+            })
+            .await;
+        });
+    }
 }
 
 impl CommandDispatcher for InMemoryDispatcher {
@@ -288,6 +415,7 @@ impl CommandDispatcher for InMemoryDispatcher {
         match cmd {
             "task:start" => {
                 let prompt = payload.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let employee = payload.get("employee").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 // 立即回 task_ack
                 let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
                 {
@@ -297,8 +425,19 @@ impl CommandDispatcher for InMemoryDispatcher {
                         InMemoryTask { status: "running".into(), chunks: 0 },
                     );
                 }
-                // 后台流式推送
-                self.spawn_demo_task(sid, &prompt);
+                // @Coder / 编程意图 → 真实 g++ 编译；否则演示（P5 联调）
+                let lower_prompt = prompt.to_lowercase();
+                let is_coder = employee.to_lowercase().contains("coder")
+                    || employee.contains("代码")
+                    || employee.contains("编程")
+                    || lower_prompt.contains("hello world")
+                    || lower_prompt.contains("编译")
+                    || lower_prompt.contains("写个");
+                if is_coder {
+                    self.spawn_coder_build(sid, &prompt);
+                } else {
+                    self.spawn_demo_task(sid, &prompt);
+                }
                 vec![frame("task_ack", &task_id, json!({ "taskId": task_id, "status": "running" }))]
             }
             "task:status" => {
@@ -394,9 +533,11 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
     let mut authed_sid: Option<String> = None;
     let mut hello_done = false;
     let mut last_activity = Instant::now();
+    // 会话后台推送订阅（auth 成功后建立；转发 stream/done 给手机）。
+    let mut rx: Option<broadcast::Receiver<Value>> = None;
 
     loop {
-        // select：收帧 + 心跳超时
+        // select：收帧 + 心跳超时 + 后台推送转发
         let recv = tokio::select! {
             msg = socket.recv() => msg,
             _ = tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)) => {
@@ -408,6 +549,21 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                 // 服务端 ping 探活
                 let _ = socket.send(Message::Text(frame("ping", &uuid_short(), json!({})).to_string())).await;
                 continue;
+            }
+            // 后台广播（dispatcher 推 stream/done）→ 转发 socket
+            pushed = async {
+                match rx.as_mut() {
+                    Some(r) => r.recv().await,
+                    None => std::future::pending::<Result<Value, broadcast::error::RecvError>>().await,
+                }
+            } => {
+                match pushed {
+                    Ok(v) => {
+                        let _ = socket.send(Message::Text(v.to_string())).await;
+                        continue;
+                    }
+                    Err(_) => continue, // lagged / 关闭：忽略
+                }
             }
         };
 
@@ -474,6 +630,7 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                 if let Some(sid) = session {
                     if shared.resume_session(&sid) {
                         authed_sid = Some(sid.clone());
+                        rx = shared.subscribe_session(&sid);
                         let _ = socket.send(Message::Text(frame("auth_result", &fid, json!({
                             "ok": true, "sessionId": sid, "expiresAt": now_secs() + SESSION_TTL_SECS
                         })).to_string())).await;
@@ -483,6 +640,7 @@ async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
                 match shared.consume_pair_token(&token) {
                     Ok(sid) => {
                         authed_sid = Some(sid.clone());
+                        rx = shared.subscribe_session(&sid);
                         let _ = socket.send(Message::Text(frame("auth_result", &fid, json!({
                             "ok": true, "sessionId": sid, "expiresAt": now_secs() + SESSION_TTL_SECS
                         })).to_string())).await;

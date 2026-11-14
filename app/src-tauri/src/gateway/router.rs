@@ -13,11 +13,13 @@
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
+use tower_http::services::ServeDir;
 
 use super::catalog;
 use super::circuit::CircuitBreaker;
@@ -54,6 +56,10 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/api/market/download/:id", get(market::market_download))
         // 多端协同 WS（第三战役 P3）：内嵌 axum WS，与网关同生共死
         .route("/v1/ws", get(ws::ws_handler))
+        // 多端协同（P4/P5）：手机静态页面托管 + 电脑端配对码/二维码
+        .route("/v1/multimodal", get(multimodal_page))
+        .route("/v1/multimodal/pair", get(multimodal_pair))
+        .nest_service("/v1/mobile", ServeDir::new(mobile_dir()))
         .layer(
             // CORS 收窄（V6.3 安全加固）：只允许官方客户端 origin，拒绝任意跨域。
             // 打包版 WebView 是 tauri://localhost / https://tauri.localhost，dev 是 http://localhost:1420。
@@ -76,6 +82,81 @@ pub fn build_router(state: GatewayState) -> Router {
                 ]),
         )
         .with_state(state)
+}
+
+/// 手机端静态目录（dev 源码相对路径；WTE_MOBILE_DIR 可覆盖；打包版后续走资源目录）。
+fn mobile_dir() -> String {
+    std::env::var("WTE_MOBILE_DIR").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../public/mobile").to_string()
+    })
+}
+
+/// 本机局域网 IPv4（hostname 解析，挑非回环）；多网卡取第一个，失败 None。
+fn local_lan_ip() -> Option<String> {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "localhost".into());
+    (host.as_str(), 0u16)
+        .to_socket_addrs()
+        .ok()?
+        .filter(|a| a.is_ipv4() && !a.ip().is_loopback())
+        .map(|a| a.ip().to_string())
+        .next()
+}
+
+/// GET /v1/multimodal/pair —— 生成一次性配对 token + 二维码内容（完整 URL）。
+async fn multimodal_pair(State(state): State<GatewayState>) -> impl IntoResponse {
+    let (token, expiry) = state.ws.gen_pair_token();
+    let ip = local_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
+    let url = format!("http://{ip}:{}/v1/mobile/index.html?pair={}", state.port, token);
+    let ws = format!("ws://{ip}:{}/v1/ws", state.port);
+    Json(json!({
+        "token": token,
+        "expiresAt": expiry,
+        "url": url,
+        "ws": ws,
+        "hint": "把 url 发给手机（同一 WiFi）扫码打开，或手动输入 token 连接。",
+    }))
+}
+
+/// GET /v1/multimodal —— 电脑端配对码展示页（浏览器打开即得，无需前端 Vue build）。
+async fn multimodal_page(State(state): State<GatewayState>) -> impl IntoResponse {
+    let (token, _expiry) = state.ws.gen_pair_token();
+    let ip = local_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
+    let url = format!("http://{ip}:{}/v1/mobile/index.html?pair={}", state.port, token);
+    let ws = format!("ws://{ip}:{}/v1/ws", state.port);
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多端协同 · 配对码</title>
+<style>body{{font-family:system-ui,'Segoe UI','Microsoft YaHei';background:#0a0f1e;color:#e6f1ff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}}
+.card{{background:#111a2e;border:1px solid #23d5d5;border-radius:16px;padding:32px;max-width:520px;width:90%}}
+h1{{font-size:20px;color:#23d5d5;margin:0 0 8px}} p{{color:#8aa0c0;font-size:14px;line-height:1.6}}
+.code{{font-size:32px;letter-spacing:6px;background:#0a0f1e;border:1px dashed #23d5d5;border-radius:10px;padding:16px;text-align:center;margin:16px 0;font-family:Consolas,monospace;color:#fff}}
+.url{{word-break:break-all;background:#0a0f1e;border-radius:8px;padding:10px;font-size:13px;color:#9fd7d7}}
+.meta{{font-size:12px;color:#5a6f8f;margin-top:12px}} .tip{{color:#23d5d5;font-size:13px;margin-top:16px}}
+#qr{{display:flex;justify-content:center;margin:12px 0}} img{{image-rendering:pixelated}}
+</style></head><body><div class="card">
+<h1>📱 多端协同 · 手机远控配对</h1>
+<p>手机与电脑连<b>同一 WiFi</b>，用相机扫下方二维码，或手动输入配对码连接。</p>
+<div id="qr"></div>
+<div class="code" id="tok">{token}</div>
+<p class="url" id="url">{url}</p>
+<p class="meta">WS：{ws} · 配对码一次性，120 秒内使用</p>
+<p class="tip">手机连上后即可远程指挥：发 <b>@Coder 写个 Hello World</b> 触发编译。</p>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<script>
+try {{
+  var qr = qrcode(0, 'M'); qr.addData('{url}'); qr.make();
+  document.getElementById('qr').innerHTML = qr.createImgTag(6, 16);
+}} catch(e) {{ /* CDN 失败降级：仅显示配对码文本，可手动输入 */ }}
+</script></body></html>"#,
+        token = token,
+        url = url,
+        ws = ws
+    );
+    Html(html)
 }
 
 /// GET /health
