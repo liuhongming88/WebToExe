@@ -291,7 +291,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         const store = useAutoScavengeStore();
         const installed = await (opts.onCapabilityGap
           ? opts.onCapabilityGap({ keyword: data.keyword, repo: data.repo, task: data.task })
-          : store.requestGithubInstall(data.repo, data.task));
+          : store.requestGithubInstall(data.keyword, data.repo, data.task));
         if (installed) {
           messages[messages.length - 1] = {
             role: "tool",

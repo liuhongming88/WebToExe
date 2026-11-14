@@ -192,13 +192,15 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
      * 请求用户确认安装 GitHub 技能（黄卡【允许/拒绝】）。
      * 返回 Promise<boolean>：true=已安装并热重载（调用方可继续循环），false=用户拒绝/失败。
      * 由 toolLoop 在 scavenge_skill 返回 awaiting 时调用，await 用户决策。
+     * @param keyword 能力缺口关键字（透传给 confirm_scavenge_skill，安装时用）
      */
-    requestGithubInstall(repo: GithubCandidate, task: string): Promise<boolean> {
+    requestGithubInstall(keyword: string, repo: GithubCandidate, task: string): Promise<boolean> {
       // 清掉上一次未决的 resolver（防泄漏）
       if (this.githubResolver) {
         this.githubResolver(false);
         this.githubResolver = null;
       }
+      this.pendingKeyword = keyword;
       this.pendingGithubRepo = repo;
       this.pendingTask = task;
       this.source = "brain";
@@ -212,11 +214,12 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
     async allowGithubInstall(): Promise<void> {
       const repo = this.pendingGithubRepo;
       const task = this.pendingTask;
+      const kw = this.pendingKeyword;
       const resolver = this.githubResolver;
       if (!repo || !resolver) return;
       this.loading = true;
       try {
-        const info = await api.confirmScavengeSkill(repo.htmlUrl, this.keyword);
+        const info = await api.confirmScavengeSkill(repo.htmlUrl, kw);
         this.stage = "done";
         this.result = { ok: true, text: `✓ 「${info.name}」已安装并热重载，主脑恢复执行：${task || "原任务"}` };
         void usePluginStore().fetchPlugins();
