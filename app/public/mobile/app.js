@@ -57,7 +57,14 @@
     composer: $("composer-text"),
     btnSend: $("btn-send"),
     btnAt: $("btn-at"),
-    toast: $("toast")
+    toast: $("toast"),
+    pet: $("pet"),
+    petMini: $("pet-mini"),
+    petEmoji: $("pet-emoji"),
+    petMiniEmoji: $("pet-mini-emoji"),
+    petLabel: $("pet-label"),
+    petMood: $("pet-mood"),
+    petSub: $("pet-sub")
   };
 
   // ---------- 状态 ----------
@@ -104,6 +111,31 @@
     el.toast.hidden = false;
     clearTimeout(toast._t);
     toast._t = setTimeout(function () { el.toast.hidden = true; }, 2600);
+  }
+
+  // ---------- 宠物气泡状态 ----------
+  var PET_STATES = ["idle", "connecting", "connected", "compiling", "done", "err"];
+  var PETS = {
+    idle:       { emoji: "🐣", label: "等配对码",   mood: "待命中",     sub: "连接后即可远程指挥桌面端" },
+    connecting: { emoji: "👀", label: "连接中",     mood: "正在连接…",  sub: "协商版本并发送配对码" },
+    connected:  { emoji: "🐥", label: "已连接",     mood: "已就位",     sub: "随时可以下发指令" },
+    compiling:  { emoji: "⚙️", label: "编译中",     mood: "忙起来了…",  sub: "桌面端正在编译你的指令" },
+    done:       { emoji: "🎉", label: "完成",       mood: "搞定！",     sub: "任务完成，看看成果吧" },
+    err:        { emoji: "😵", label: "出错",       mood: "遇到问题",   sub: "检查网络或配对码后重试" }
+  };
+  function setPet(mood) {
+    var p = PETS[mood] || PETS.idle;
+    var state = "pet-state-" + mood;
+    [el.pet, el.petMini].forEach(function (node) {
+      if (!node) return;
+      PET_STATES.forEach(function (s) { node.classList.remove("pet-state-" + s); });
+      node.classList.add(state);
+    });
+    if (el.petEmoji) el.petEmoji.textContent = p.emoji;
+    if (el.petMiniEmoji) el.petMiniEmoji.textContent = p.emoji;
+    if (el.petLabel) el.petLabel.textContent = p.label;
+    if (el.petMood) el.petMood.textContent = p.mood;
+    if (el.petSub) el.petSub.textContent = p.sub;
   }
 
   // 同源默认 WS 地址（若本页由桌面 WS 服务托管，自动取当前 host）
@@ -191,6 +223,13 @@
   function setConnUI(status, dotCls) {
     el.connStatus.textContent = status;
     el.connDot.className = "dot " + dotCls;
+    // 宠物随连接状态联动
+    var s = String(status || "");
+    var mood = "idle";
+    if (/连接中|重连|配对/.test(s)) mood = "connecting";
+    else if (/已连接|已配对|就位/.test(s)) mood = "connected";
+    else if (/失败|断开|不兼容/.test(s)) mood = "err";
+    setPet(mood);
   }
   function setConnectBusy(busy) {
     el.btnConnect.disabled = busy;
@@ -491,6 +530,8 @@
     var f = frame("task", payload);
     if (!sendRaw(f)) { addErr("未连接，发送失败"); return; }
     addSent(cmd + (arg ? " · " + arg : ""));
+    // task:start 会触发桌面端编译 → 宠物进入编译状态
+    if (cmd === "task:start") setPet("compiling");
     // 新指令 → 关闭上一个未闭合的 stream 气泡
     closeStream();
   }
@@ -514,10 +555,12 @@
     var ok = p.ok !== false;
     var meta = "done · " + (p.cmd || "");
     if (!ok) {
+      setPet("err");
       addErr("执行失败：" + (p.message || p.error || "未知"));
       closeStream();
       return;
     }
+    setPet("done");
     // 协议 §5 各命令的 done 负载结构渲染
     if (p.imageBase64) {
       // screen:capture → done { imageBase64, width, height }
@@ -614,6 +657,7 @@
     closeWs();
     state = "disconnected";
     setConnUI("已断开", "dot-off");
+    setPet("idle");
     stopHeartbeat();
     closeStream();
     showScreen("connect");
@@ -683,6 +727,7 @@
     }
     addSent(text);
     el.composer.value = "";
+    setPet("compiling");
     closeStream();
   }
 

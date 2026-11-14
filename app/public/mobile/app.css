@@ -66,24 +66,113 @@ body {
     var(--bg);
 }
 
-.brand { text-align: center; margin-bottom: 28px; }
-.brand-mark {
-  width: 66px; height: 66px; margin: 0 auto 14px;
+.brand { text-align: center; margin-bottom: 30px; }
+
+/* ---------- 宠物气泡 ---------- */
+.pet {
+  position: relative;
+  width: 100px; height: 100px;
+  margin: 0 auto;
+  border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  border-radius: 18px;
-  background: linear-gradient(135deg, #23d5d5, #2a7bff);
-  color: #04121f; font-weight: 800; font-size: 20px; letter-spacing: 1px;
-  box-shadow: 0 12px 30px rgba(35, 213, 213, 0.28);
+  background: linear-gradient(160deg, #2b4a86, #16213c);
+  border: 2px solid rgba(90, 120, 190, 0.55);
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.45),
+    inset 0 -10px 20px rgba(0, 0, 0, 0.4),
+    inset 0 8px 14px rgba(255, 255, 255, 0.14);
+  animation: pet-bob 3.2s ease-in-out infinite;
+  transition: border-color 0.3s, background 0.3s;
 }
+.pet::before {
+  /* 气泡高光 */
+  content: ""; position: absolute; top: 12%; left: 18%;
+  width: 30%; height: 22%; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.5), transparent 70%);
+  pointer-events: none;
+}
+.pet-emoji {
+  font-size: 46px; line-height: 1;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.45));
+  transition: transform 0.25s;
+}
+.pet-tail {
+  position: absolute; bottom: -10px; left: 50%;
+  width: 0; height: 0;
+  transform: translateX(-50%);
+  border-left: 10px solid transparent;
+  border-right: 10px solid transparent;
+  border-top: 13px solid #16213c;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.3));
+  transition: border-top-color 0.3s;
+}
+.pet-bub {
+  position: absolute; border-radius: 50%;
+  background: rgba(35, 213, 213, 0.55);
+  animation: pet-float 2.8s ease-in infinite;
+  opacity: 0;
+}
+.pet-bub.b1 { width: 10px; height: 10px; left: 14%; bottom: 14%; animation-delay: 0s; }
+.pet-bub.b2 { width: 7px;  height: 7px;  left: 80%; bottom: 26%; animation-delay: 0.7s; }
+.pet-bub.b3 { width: 5px;  height: 5px;  left: 60%; bottom: 10%; animation-delay: 1.4s; }
+
+@keyframes pet-float {
+  0%   { transform: translateY(0); opacity: 0; }
+  25%  { opacity: 0.95; }
+  100% { transform: translateY(-36px); opacity: 0; }
+}
+@keyframes pet-bob {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
+
+/* 宠物状态色 */
+.pet-state-idle       { border-color: rgba(120, 150, 220, 0.55); background: linear-gradient(160deg, #2b4a86, #16213c); }
+.pet-state-connecting { border-color: rgba(240, 180, 41, 0.6);  background: linear-gradient(160deg, #6b4a1f, #1d1728); }
+.pet-state-connected  { border-color: rgba(55, 214, 122, 0.6);  background: linear-gradient(160deg, #1f6b46, #12203a); }
+.pet-state-compiling  { border-color: rgba(35, 213, 213, 0.7);  background: linear-gradient(160deg, #1f6b6b, #12203a); }
+.pet-state-done       { border-color: rgba(55, 214, 122, 0.8);  background: linear-gradient(160deg, #1f6b46, #12203a); }
+.pet-state-err        { border-color: rgba(255, 92, 108, 0.7);  background: linear-gradient(160deg, #6b2a2a, #1d1628); }
+
+.pet-state-compiling .pet-bub { animation-duration: 1.4s; }
+.pet-state-connecting .pet-emoji,
+.pet-state-compiling .pet-emoji { animation: pet-wiggle 0.9s ease-in-out infinite; }
+.pet-state-done .pet-emoji { animation: pet-pop 0.5s ease; }
+
+@keyframes pet-wiggle { 0%,100% { transform: rotate(0deg); } 25% { transform: rotate(-8deg); } 75% { transform: rotate(8deg); } }
+@keyframes pet-pop { 0% { transform: scale(1); } 40% { transform: scale(1.25); } 100% { transform: scale(1); } }
+
+.pet-label {
+  font-size: 13px; color: var(--text-dim);
+  margin: 12px 0 4px; font-weight: 600; letter-spacing: 0.3px;
+}
+
+/* 会话屏宠物状态条 */
+.pet-statusbar {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.pet-mini { width: 54px; height: 54px; margin: 0; flex: none; }
+.pet-mini .pet-emoji { font-size: 26px; }
+.pet-mini .pet-tail { border-width: 6px; border-top-width: 8px; bottom: -7px; border-left-width: 6px; border-right-width: 6px; }
+.pet-mini .pet-bub.b1 { width: 6px; height: 6px; }
+.pet-mini .pet-bub.b2 { width: 4px; height: 4px; }
+.pet-status-text { min-width: 0; }
+.pet-mood { font-size: 14px; font-weight: 700; }
+.pet-sub { font-size: 11.5px; color: var(--text-faint); margin-top: 2px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .brand-name { font-size: 20px; font-weight: 700; }
 .brand-sub { color: var(--text-dim); font-size: 13px; margin-top: 6px; }
 
 .card {
-  background: var(--panel);
+  background: rgba(17, 26, 48, 0.86);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 22px;
   padding: 18px 16px;
   box-shadow: var(--shadow);
+  backdrop-filter: blur(8px);
 }
 .field { margin-bottom: 14px; }
 .field label {
@@ -217,26 +306,73 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   scroll-behavior: smooth;
 }
 .msg {
-  max-width: 86%;
-  border-radius: 12px;
-  padding: 9px 12px;
-  font-size: 13.5px;
+  position: relative;
+  max-width: 84%;
+  border-radius: 18px;
+  padding: 9px 13px;
+  font-size: 14px;
   line-height: 1.55;
   word-break: break-word;
-  animation: fadein 0.18s ease;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  animation: fadein 0.2s ease;
 }
-@keyframes fadein { from { opacity: 0; transform: translateY(4px); } }
-.msg.sent { align-self: flex-end; background: var(--accent-dim); border: 1px solid rgba(35,213,213,0.35); color: var(--text); border-bottom-right-radius: 4px; }
-.msg.recv { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 4px; }
+@keyframes fadein { from { opacity: 0; transform: translateY(5px); } }
+.msg.sent {
+  align-self: flex-end;
+  background: linear-gradient(135deg, rgba(35,213,213,0.2), rgba(35,213,213,0.1));
+  border: 1px solid rgba(35,213,213,0.4);
+  color: var(--text);
+  border-bottom-right-radius: 5px;
+}
+.msg.sent::after {
+  content: ""; position: absolute; bottom: -6px; right: 16px;
+  width: 0; height: 0;
+  border-left: 7px solid transparent; border-right: 7px solid transparent;
+  border-top: 7px solid rgba(35,213,213,0.4);
+}
+.msg.recv {
+  align-self: flex-start;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-bottom-left-radius: 5px;
+}
+.msg.recv::after {
+  content: ""; position: absolute; bottom: -6px; left: 16px;
+  width: 0; height: 0;
+  border-left: 7px solid transparent; border-right: 7px solid transparent;
+  border-top: 7px solid var(--border);
+}
 .msg.recv.plain { color: var(--text-dim); }
-.msg.sys { align-self: center; background: transparent; color: var(--text-faint); font-size: 12px; text-align: center; padding: 2px 6px; }
-.msg.err { align-self: flex-start; background: rgba(255,92,108,0.1); border: 1px solid rgba(255,92,108,0.35); color: #ffc2c8; }
+.msg.sys {
+  align-self: center; background: transparent; color: var(--text-faint);
+  font-size: 12px; text-align: center; padding: 2px 8px;
+  box-shadow: none; border-radius: 12px;
+}
+.msg.err {
+  align-self: flex-start; background: rgba(255,92,108,0.12);
+  border: 1px solid rgba(255,92,108,0.35); color: #ffc2c8;
+  border-bottom-left-radius: 5px;
+}
+.msg.err::after {
+  content: ""; position: absolute; bottom: -6px; left: 16px;
+  width: 0; height: 0;
+  border-left: 7px solid transparent; border-right: 7px solid transparent;
+  border-top: 7px solid rgba(255,92,108,0.35);
+}
 .msg.stream {
   align-self: flex-start; background: var(--panel-2);
   border: 1px solid var(--border-2); color: var(--text);
   font-family: var(--mono); font-size: 12.5px;
   white-space: pre-wrap;
   max-width: 100%;
+  border-bottom-left-radius: 5px;
+}
+.msg.stream::after {
+  content: ""; position: absolute; bottom: -6px; left: 16px;
+  width: 0; height: 0;
+  border-left: 7px solid transparent; border-right: 7px solid transparent;
+  border-top: 7px solid var(--border-2);
 }
 .msg .tag {
   display: inline-block; font-size: 10px; color: var(--text-faint);

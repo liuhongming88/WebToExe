@@ -11,9 +11,17 @@
   <!-- ============ 连接屏 ============ -->
   <section id="screen-connect" class="screen screen-connect">
     <div class="brand">
-      <div class="brand-mark">WTE</div>
+      <!-- 宠物气泡主角 -->
+      <div id="pet" class="pet pet-state-idle" aria-hidden="true">
+        <span class="pet-bub b1"></span>
+        <span class="pet-bub b2"></span>
+        <span class="pet-bub b3"></span>
+        <div class="pet-emoji" id="pet-emoji">🐣</div>
+        <div class="pet-tail"></div>
+      </div>
+      <div class="pet-label" id="pet-label">等配对码</div>
       <div class="brand-name">WebToExeLhm 手机远控</div>
-      <div class="brand-sub">通过扫码配对，远程指挥桌面端</div>
+      <div class="brand-sub">扫码配对 · 远程指挥桌面端</div>
     </div>
 
     <form id="connect-form" class="card" autocomplete="off">
@@ -64,6 +72,20 @@
         <button id="btn-disconnect" class="btn-ghost" type="button">断开</button>
       </div>
     </header>
+
+    <!-- 宠物状态条 -->
+    <div class="pet-statusbar">
+      <div id="pet-mini" class="pet pet-mini pet-state-idle" aria-hidden="true">
+        <span class="pet-bub b1"></span>
+        <span class="pet-bub b2"></span>
+        <div class="pet-emoji" id="pet-mini-emoji">🐣</div>
+        <div class="pet-tail"></div>
+      </div>
+      <div class="pet-status-text">
+        <div id="pet-mood" class="pet-mood">待命中</div>
+        <div id="pet-sub" class="pet-sub">连接后即可远程指挥桌面端</div>
+      </div>
+    </div>
 
     <!-- 指令面板 -->
     <div class="cmd-panel">
