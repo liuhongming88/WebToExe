@@ -43,7 +43,18 @@ export function extractAutoKeyword(text: string): string {
 }
 
 /** 气泡/弹窗的阶段：idle=无 / confirm=等用户允许 / picking=候选确认 / done=结果（成功或失败） */
-export type AutoStage = "idle" | "confirm" | "picking" | "done";
+export type AutoStage = "idle" | "confirm" | "picking" | "done" | "github_confirm";
+
+/** GitHub 技能候选（scavenge_skill 返回的 repo 结构，供黄卡展示）。 */
+export interface GithubCandidate {
+  fullName: string;
+  htmlUrl: string;
+  stars: number;
+  description: string;
+  defaultBranch: string;
+  readmeExcerpt: string;
+  reason: string;
+}
 
 export const useAutoScavengeStore = defineStore("autoScavenge", {
   state: () => ({
@@ -63,6 +74,12 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
     loading: false,
     /** done 阶段结果 */
     result: null as { ok: boolean; text: string } | null,
+    /** github_confirm 阶段：候选仓库（黄卡展示） */
+    pendingGithubRepo: null as GithubCandidate | null,
+    /** github_confirm 阶段：待恢复的受阻任务 */
+    pendingTask: "",
+    /** github_confirm 阶段：Promise 解析器（用户点允许/拒绝后 resolve） */
+    githubResolver: null as ((ok: boolean) => void) | null,
   }),
   actions: {
     /**
@@ -168,5 +185,83 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
       this.candidates = [];
       this.pendingKeyword = "";
     },
+
+    // ---------- V8.0 GitHub 技能自主补全（Promise 化黄卡，供 toolLoop 恢复执行） ----------
+
+    /**
+     * 请求用户确认安装 GitHub 技能（黄卡【允许/拒绝】）。
+     * 返回 Promise<boolean>：true=已安装并热重载（调用方可继续循环），false=用户拒绝/失败。
+     * 由 toolLoop 在 scavenge_skill 返回 awaiting 时调用，await 用户决策。
+     */
+    requestGithubInstall(repo: GithubCandidate, task: string): Promise<boolean> {
+      // 清掉上一次未决的 resolver（防泄漏）
+      if (this.githubResolver) {
+        this.githubResolver(false);
+        this.githubResolver = null;
+      }
+      this.pendingGithubRepo = repo;
+      this.pendingTask = task;
+      this.source = "brain";
+      this.stage = "github_confirm";
+      return new Promise<boolean>((resolve) => {
+        this.githubResolver = resolve;
+      });
+    },
+
+    /** 用户点【允许并安装】：确认安装 → 成功 resolve(true)，失败 resolve(false)。 */
+    async allowGithubInstall(): Promise<void> {
+      const repo = this.pendingGithubRepo;
+      const task = this.pendingTask;
+      const resolver = this.githubResolver;
+      if (!repo || !resolver) return;
+      this.loading = true;
+      try {
+        const info = await api.confirmScavengeSkill(repo.htmlUrl, this.keyword);
+        this.stage = "done";
+        this.result = { ok: true, text: `✓ 「${info.name}」已安装并热重载，主脑恢复执行：${task || "原任务"}` };
+        void usePluginStore().fetchPlugins();
+        this.githubResolver = null;
+        resolver(true);
+        // 安装完成 → 唤醒主脑恢复中断任务（toolLoop 已通过 requestGithubInstall await，此处仅广播日志）
+        emitResumeSignal(task);
+      } catch (e) {
+        this.stage = "done";
+        this.result = { ok: false, text: `安装失败：${errMsg(e)}` };
+        this.githubResolver = null;
+        resolver(false);
+      } finally {
+        this.loading = false;
+        this.pendingGithubRepo = null;
+        this.pendingTask = "";
+      }
+    },
+
+    /** 用户点【拒绝】：resolve(false)，不安装。 */
+    rejectGithubInstall(): void {
+      const resolver = this.githubResolver;
+      this.githubResolver = null;
+      this.stage = "idle";
+      this.pendingGithubRepo = null;
+      this.pendingTask = "";
+      if (resolver) resolver(false);
+    },
   },
 });
+
+// ---------- V8.0 恢复执行信号（模块级单例回调，主脑循环注册） ----------
+
+let resumeHandler: ((task: string) => void) | null = null;
+
+/** 主脑循环注册恢复处理器：安装完成后被调用，带着受阻任务上下文重新进入循环。 */
+export function registerResumeHandler(fn: (task: string) => void): void {
+  resumeHandler = fn;
+}
+
+/** 安装完成 → 通知主脑恢复中断任务（内部使用）。 */
+function emitResumeSignal(task: string): void {
+  try {
+    resumeHandler?.(task);
+  } catch {
+    /* 恢复回调异常不影响安装结果展示 */
+  }
+}

@@ -1996,6 +1996,7 @@ where
             crate::orchestrator::BrainAction::Compile {} => String::new(),
             crate::orchestrator::BrainAction::LoadTool { tool_id } => tool_id.clone(),
             crate::orchestrator::BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+            crate::orchestrator::BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
             crate::orchestrator::BrainAction::ListDir { path } => path.clone(),
             crate::orchestrator::BrainAction::ReadFile { path } => path.clone(),
             crate::orchestrator::BrainAction::SearchCode { path, .. } => path.clone(),
@@ -2073,6 +2074,27 @@ where
                 error: Some(format!(
                     "PLUGIN_AGENT_PENDING_CHOICE|{keyword}"
                 )),
+            });
+        }
+
+        // —— V8.0 能力缺口自主补全移交：主脑输出 {"action":"scavenge_skill","keyword":"xx","task":"yy"} ——
+        // 这是「主脑缺能力 → 自主搜索 GitHub 技能」的元动作。C++ 主脑绝不亲手下载/装仓库（决策①）。
+        // 平台只做移交：emit `plugin_scavenge_skill` 事件给前端，前端据此唤起 PluginAgent，
+        // 调 `scavenge_skill(keyword)` IPC（GitHub 搜索 + Star 排序 + README + 免费 LLM 评估）→
+        // 黄卡【允许/拒绝】→ 允许后 `confirm_scavenge_skill(repo_url, keyword)` 下载 + 安全扫描 +
+        // 契约 + 热重载。本循环随即挂起（返回 PENDING），安装完成经前端 resume 恢复执行。
+        if let crate::orchestrator::BrainAction::ScavengeSkill { keyword, task } = &action {
+            let keyword = keyword.clone();
+            let task = task.clone();
+            let line = format!("[插件管家] 收到 scavenge_skill({keyword})，已移交能力缺口补全流程");
+            log.push(line.clone());
+            on_event("log", keyword.clone(), line);
+            on_event("plugin_scavenge_skill", keyword.clone(), serde_json::json!({ "keyword": keyword, "task": task }).to_string());
+            return Ok(BrainProtocolOutcome {
+                success: false,
+                exe_path: None,
+                log,
+                error: Some(format!("SCAVENGE_PENDING|{keyword}")),
             });
         }
 

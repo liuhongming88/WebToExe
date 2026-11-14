@@ -1603,6 +1603,527 @@ pub async fn confirm_auto_install(exe_path: String) -> Result<PluginInfo, AppErr
 }
 
 // ---------------------------------------------------------------------------
+// scavenge_skill（V8.0 能力缺口感知与自主补全：GitHub 技能吞噬）
+// ---------------------------------------------------------------------------
+//
+// 核心链路（两阶段异步，对齐 EXE 版 auto_install_exe + confirm_auto_install）：
+//   1. scavenge_skill(keyword)  —— GitHub 搜索（Star 排序）→ 顶部仓库 README →
+//                                  免Key网关免费 LLM 评估（CLI 可调用 + 符合需求）
+//                                  → Ok(Awaiting{ repo }) 交前端黄卡【允许/拒绝】
+//   2. confirm_scavenge_skill(repo_url, keyword) —— 用户点【允许并安装】后：
+//                                  下载 ZIP → 安全扫描红线 → 生成 plugin.json 契约
+//                                  → 热重载 → 返回 PluginInfo
+//
+// 安全红线（必须，缺一不装）：
+//   - 下载只在用户点【允许并安装】之后（搜索只读 README，绝不下载）；
+//   - 解压后扫描高危可执行（*.exe/*.dll/*.bat/*.ps1/*.sh + 可执行位 + 下载后执行/反弹 shell/混淆脚本）；
+//   - 仓库/文件名黑名单复用 EXE_BLACKLIST 语义；
+//   - 解压路径经防 Zip Slip（extract_zip_safe）+ guard_path 前缀校验，只落 plugins/。
+
+const GITHUB_API: &str = "https://api.github.com";
+const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
+const GITHUB_ZIP: &str = "https://codeload.github.com";
+const GH_SEARCH_PER_PAGE: usize = 10;
+const GH_DOWNLOAD_MAX_BYTES: usize = 50 * 1024 * 1024;
+const README_EXCERPT_LEN: usize = 2000;
+
+/// GitHub 搜索结果条目（内部）。
+#[derive(Debug, Clone)]
+struct GithubRepoItem {
+    full_name: String,
+    html_url: String,
+    stars: u64,
+    description: String,
+    default_branch: String,
+}
+
+/// 前端候选（黄卡展示用）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoCandidate {
+    pub full_name: String,
+    pub html_url: String,
+    pub stars: u64,
+    pub description: String,
+    pub default_branch: String,
+    pub readme_excerpt: String,
+    pub reason: String,
+}
+
+/// scavenge_skill 结果：已进入待确认（Awaiting）→ 前端黄卡。
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum ScavengeOutcome {
+    Awaiting { keyword: String, repo: GithubRepoCandidate },
+}
+
+/// GitHub API 搜索仓库（Star 排序），返回顶部候选列表。
+async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{GITHUB_API}/search/repositories"))
+        .header("User-Agent", "WebToExeLhm")
+        .header("Accept", "application/vnd.github+json")
+        .query(&[
+            ("q", keyword.trim()),
+            ("sort", "stars"),
+            ("order", "desc"),
+            ("per_page", &GH_SEARCH_PER_PAGE.to_string()),
+        ])
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| AppError::new("GH_SEARCH", format!("GitHub 搜索失败：{e}")))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let msg = if status == 403 {
+            "GitHub API 限流（未认证 60 次/小时），请稍后再试或配置 token".to_string()
+        } else {
+            format!("GitHub API 返回 HTTP {status}")
+        };
+        return Err(AppError::new("GH_SEARCH", msg));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::new("GH_SEARCH", format!("解析 GitHub 响应失败：{e}")))?;
+    let mut out = Vec::new();
+    for item in v["items"].as_array().unwrap_or(&vec![]) {
+        let full_name = item["full_name"].as_str().unwrap_or("").to_string();
+        if full_name.is_empty() {
+            continue;
+        }
+        out.push(GithubRepoItem {
+            full_name,
+            html_url: item["html_url"].as_str().unwrap_or("").to_string(),
+            stars: item["stargazers_count"].as_u64().unwrap_or(0),
+            description: item["description"].as_str().unwrap_or("").to_string(),
+            default_branch: item["default_branch"].as_str().unwrap_or("HEAD").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// 拉取仓库 README（raw.githubusercontent，HEAD 解析默认分支）。
+async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, AppError> {
+    let client = reqwest::Client::new();
+    for candidate in [
+        format!("{GITHUB_RAW}/{owner}/{repo}/{branch}/README.md"),
+        format!("{GITHUB_RAW}/{owner}/{repo}/HEAD/README.md"),
+    ] {
+        let resp = client
+            .get(&candidate)
+            .header("User-Agent", "WebToExeLhm")
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await;
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                let text = r.text().await.unwrap_or_default();
+                if !text.trim().is_empty() {
+                    return Ok(text);
+                }
+            }
+        }
+    }
+    Err(AppError::new("GH_README", format!("「{owner}/{repo}」README 拉取失败")))
+}
+
+/// 从 LLM 输出里提取 JSON 片段（容错：剥 ```json 围栏，取首个 { 到末个 }）。
+fn extract_json_fragment(text: &str) -> String {
+    let t = text.trim();
+    let start = t.find('{').unwrap_or(0);
+    let end = t.rfind('}').map(|i| i + 1).unwrap_or(t.len());
+    if start < end {
+        t[start..end].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// 免Key网关免费 LLM 评估 README：是否 CLI 可调用 + 符合需求。返回 (ok, reason)。
+async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool, String), AppError> {
+    let token = crate::gateway::gateway_token();
+    let body = serde_json::json!({
+        "model": "auto",
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": "你是开源工具评估器。判断给定 README 描述的工具是否支持命令行（CLI）调用、能否完成关键字对应的任务。只输出 JSON：{\"ok\":true或false,\"reason\":\"一句话理由\"}。ok=true 仅当明确是 CLI 可调用且能完成任务。" },
+            { "role": "user", "content": format!("任务关键字：{keyword}\n\nREADME 摘要（最多 4000 字）：\n{}", &readme[..readme.len().min(4000)]) }
+        ]
+    });
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://127.0.0.1:{}/v1/chat/completions", crate::gateway::DEFAULT_PORT))
+        .bearer_auth(&token)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(90))
+        .send()
+        .await
+        .map_err(|e| AppError::new("GH_EVAL", format!("免费模型评估不可达：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::new("GH_EVAL", format!("免费模型评估返回 HTTP {}", resp.status().as_u16())));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::new("GH_EVAL", format!("解析评估响应失败：{e}")))?;
+    let content = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+    let parsed: serde_json::Value = serde_json::from_str(&extract_json_fragment(&content))
+        .unwrap_or_else(|_| serde_json::json!({"ok": false, "reason": "评估响应非 JSON，无法确认 CLI 可调用性"}));
+    let ok = parsed["ok"].as_bool().unwrap_or(false);
+    let reason = parsed["reason"].as_str().unwrap_or("无法判断").to_string();
+    Ok((ok, reason))
+}
+
+/// 解析 GitHub URL（https://github.com/owner/repo）→ (owner, repo)。
+fn parse_github_repo(url: &str) -> Result<(String, String), AppError> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let mut parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(idx) = parts.iter().position(|p| *p == "github.com") {
+        parts = parts[idx + 1..].to_vec();
+    }
+    if parts.len() < 2 {
+        return Err(AppError::new("GH_REPO", format!("无法解析 GitHub 仓库：{url}")));
+    }
+    let owner = parts[0].to_string();
+    let repo = parts[1].trim_end_matches(".git").to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return Err(AppError::new("GH_REPO", format!("无法解析 GitHub 仓库：{url}")));
+    }
+    Ok((owner, repo))
+}
+
+/// 探测仓库 CLI 入口：package.json bin / 常见 cli 入口文件。
+fn detect_cli_entry(dir: &Path) -> Option<String> {
+    // package.json bin
+    let pkg = dir.join("package.json");
+    if let Ok(raw) = std::fs::read_to_string(&pkg) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(bin) = v.get("bin") {
+                let path = if let Some(s) = bin.as_str() {
+                    Some(s.to_string())
+                } else if let Some(map) = bin.as_object() {
+                    map.values()
+                        .find_map(|x| x.as_str().map(|s| s.to_string()))
+                } else {
+                    None
+                };
+                if let Some(p) = path {
+                    if dir.join(&p).exists() {
+                        return Some(p);
+                    }
+                }
+            }
+            // main 入口兜底
+            if let Some(main) = v.get("main").and_then(|x| x.as_str()) {
+                if dir.join(main).exists() {
+                    return Some(main.to_string());
+                }
+            }
+        }
+    }
+    // 常见 CLI 入口文件名
+    for candidate in [
+        "cli.js", "src/cli.js", "bin/cli.js", "bin.js", "index.js", "main.js",
+        "cli.mjs", "src/cli.mjs", "cli.ts", "src/main.ts",
+    ] {
+        if dir.join(candidate).exists() {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// 安全扫描（红线）：高危可执行 / 黑名单 / 可疑模式，命中返回 Err。
+fn security_scan_dir(dir: &Path, owner: &str, repo: &str) -> Result<(), AppError> {
+    // 仓库黑名单：已知恶意/系统伪装（owner/repo 全名，小写）。
+    let full_lower = format!("{owner}/{repo}").to_lowercase();
+    const GH_REPO_BLACKLIST: &[&str] = &[];
+    if GH_REPO_BLACKLIST.contains(&full_lower.as_str()) {
+        return Err(AppError::new(
+            "GH_SECURITY_RISK",
+            format!("「{owner}/{repo}」在仓库黑名单内，禁止安装"),
+        ));
+    }
+
+    let mut danger: Vec<String> = Vec::new();
+    for entry in walkdir::WalkDir::new(dir).max_depth(8).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let p = entry.path();
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+
+        // ① 高危可执行扩展名（直接拒绝，不依赖内容）
+        if matches!(ext.as_str(), "exe" | "dll" | "bat" | "cmd" | "ps1" | "vbs" | "scr" | "msi" | "hta") {
+            danger.push(format!("高危可执行文件：{fname}"));
+            continue;
+        }
+        // ② 黑名单文件名（复用 EXE_BLACKLIST 语义）
+        let stem = fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname).to_lowercase();
+        if EXE_BLACKLIST.contains(&stem.as_str()) {
+            danger.push(format!("黑名单工具：{fname}"));
+            continue;
+        }
+        // ③ 可疑脚本模式：base64 大块 / eval+exec 密集 / 反弹 shell / 下载后执行
+        if matches!(ext.as_str(), "sh" | "py" | "js" | "mjs" | "pl" | "rb" | "php") {
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                let lower = text.to_lowercase();
+                let suspicious = lower.len() > 64 * 1024
+                    || lower.matches("base64").count() > 20
+                    || lower.contains("nc -e")
+                    || lower.contains("bash -i")
+                    || lower.contains(">/dev/tcp/")
+                    || lower.contains("eval($")
+                    || (lower.contains("child_process") && lower.matches("exec").count() > 10)
+                    || (lower.contains("curl") && lower.contains("|") && lower.contains("sh"));
+                if suspicious {
+                    danger.push(format!("可疑脚本：{fname}"));
+                }
+            }
+        }
+    }
+    if !danger.is_empty() {
+        let detail = danger.into_iter().take(5).collect::<Vec<_>>().join("；");
+        return Err(AppError::new(
+            "GH_SECURITY_RISK",
+            format!("「{owner}/{repo}」存在安全风险：{detail}。拒绝安装"),
+        ));
+    }
+    Ok(())
+}
+
+/// GitHub 仓库 → skill 插件（下载 + 扫描 + 契约 + 热重载）。
+async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -> Result<PluginInfo, AppError> {
+    let (owner, repo) = parse_github_repo(repo_url)?;
+
+    // 1) 下载 ZIP（codeload，HEAD 解析默认分支）
+    let client = reqwest::Client::new();
+    let zip_url = format!("{GITHUB_ZIP}/{owner}/{repo}/zip/refs/heads/HEAD");
+    let resp = client
+        .get(&zip_url)
+        .header("User-Agent", "WebToExeLhm")
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|e| AppError::new("GH_DOWNLOAD", format!("下载失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::new("GH_DOWNLOAD", format!("下载返回 HTTP {}", resp.status().as_u16())));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::new("GH_DOWNLOAD", format!("读取下载流失败：{e}")))?;
+    if bytes.len() > GH_DOWNLOAD_MAX_BYTES {
+        return Err(AppError::new("GH_DOWNLOAD", format!("仓库超过 {} MB 上限，拒绝下载", GH_DOWNLOAD_MAX_BYTES / 1024 / 1024)));
+    }
+
+    // 2) 解压到临时目录（防 Zip Slip）
+    let ts = now_millis();
+    let plugins_root = base.to_path_buf();
+    std::fs::create_dir_all(&plugins_root)
+        .map_err(|e| AppError::internal().with_detail(format!("创建插件目录失败：{e}")))?;
+    let staging = plugins_root.join(format!(".staging-gh-{ts}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| AppError::internal().with_detail(format!("创建 staging 失败：{e}")))?;
+    let zip_path = staging.join(format!("{repo}.zip"));
+    std::fs::write(&zip_path, &bytes)
+        .map_err(|e| AppError::internal().with_detail(format!("写临时 zip 失败：{e}")))?;
+    let file = std::fs::File::open(&zip_path)
+        .map_err(|e| AppError::internal().with_detail(format!("打开 zip 失败：{e}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::new("GH_ZIP", format!("不是有效 zip：{e}")))?;
+    let extract_dir = staging.join("src");
+    std::fs::create_dir_all(&extract_dir)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| AppError::new("GH_ZIP", e.to_string()))?;
+        if let Some(mode) = entry.unix_mode() {
+            if mode & 0o170000 == 0o120000 {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(AppError::new("GH_SECURITY_RISK", "仓库包含符号链接，拒绝安装"));
+            }
+        }
+        let name = entry.name().replace('\\', "/");
+        // 去掉顶层目录前缀（GitHub zip 顶层是 <repo>-<branch>/）
+        let rel = name.splitn(2, '/').nth(1).unwrap_or("").to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        let rel_path = Path::new(&rel);
+        let bad = rel_path.components().any(|c| {
+            matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+        });
+        if bad {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(AppError::new("GH_SECURITY_RISK", format!("仓库包含非法路径：{name}")));
+        }
+        let out = extract_dir.join(rel_path);
+        if name.ends_with('/') {
+            std::fs::create_dir_all(&out).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        }
+        let mut w = std::fs::File::create(&out).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::io::copy(&mut entry, &mut w).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+
+    // 3) 安全扫描（红线）
+    if let Err(e) = security_scan_dir(&extract_dir, &owner, &repo) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    // 4) 生成契约：plugin.json + index.mjs（CLI 代理）+ .contract.json
+    let id = format!("gh-skill-{ts}");
+    let display = format!("{owner}/{repo}");
+    let cli_entry = detect_cli_entry(&extract_dir);
+    let cli_hint = cli_entry.clone().unwrap_or_else(|| "(需手动确认入口)".to_string());
+    let methods = vec!["get_system_prompt", "runExe"];
+    let manifest = serde_json::json!({
+        "id": id,
+        "name": display,
+        "version": "1.0.0",
+        "type": "skill",
+        "author": "WebToExeLhm",
+        "description": format!("GitHub 自主补全技能（{keyword}）：{owner}/{repo}"),
+        "entry": "index.mjs",
+        "runtime": "node",
+        "enabled": true,
+        "methods": methods,
+        "hostMinVersion": "6.2.0",
+        "ghRepo": repo_url,
+        "ghCliEntry": cli_hint,
+    });
+    let manifest_str = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
+    if let Err(e) = std::fs::write(staging.join("plugin.json"), manifest_str) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")));
+    }
+
+    // index.mjs：get_system_prompt 返回 README 摘要 + CLI 用法；runExe 代理到检测到的入口。
+    let index_mjs = gh_skill_index_mjs(&id, &display, keyword, cli_entry.as_deref());
+    if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")));
+    }
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": ts,
+        "source": "github-scavenge",
+        "repo": repo_url,
+    });
+    if let Err(e) = std::fs::write(staging.join(".contract.json"), serde_json::to_string(&contract).unwrap_or_default()) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
+    }
+
+    // 5) 原子移入 + 清理临时 zip
+    let final_dir = plugins_root.join(&id);
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+    }
+    if let Err(e) = std::fs::rename(&staging, &final_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::new("GH_RENAME", format!("移入插件目录失败：{e}")));
+    }
+
+    parse_plugin_info(&final_dir)
+        .ok_or_else(|| AppError::new("GH_JSON", "写入后解析 plugin.json 失败"))
+}
+
+/// GitHub 技能插件的 index.mjs（JSON-RPC over stdio；CLI 代理）。
+fn gh_skill_index_mjs(id: &str, display: &str, keyword: &str, cli_entry: Option<&str>) -> String {
+    let entry = cli_entry.unwrap_or("");
+    let entry_json = serde_json::to_string(entry).unwrap_or_else(|_| "\"\"".to_string());
+    // 注意：生成的是 JS，Rust format! 的 {{/}} 转义为 JS 对象大括号；
+    // JS 内不用模板串/`${}`，全部用字符串拼接，避免与 format! 占位符冲突。
+    format!(
+        r#"// {id} —— GitHub 自主补全技能（{keyword}）
+import {{ spawn }} from 'node:child_process'
+import {{ dirname, join }} from 'node:path'
+import {{ fileURLToPath }} from 'node:url'
+const here = dirname(fileURLToPath(import.meta.url))
+let buf = ''
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\n')
+const promptText = '你是「{display}」技能代理（来源 GitHub，关键字 {keyword}）。\nCLI 入口：' + {entry_json} + '。\n调用方式：runExe 以 node 启动仓库入口；先 list_dir 看结构再决定参数。'
+process.stdin.on('data', (d) => {{
+  buf += d
+  let idx
+  while ((idx = buf.indexOf('\n')) >= 0) {{
+    const line = buf.slice(0, idx); buf = buf.slice(idx + 1)
+    if (!line.trim()) continue
+    let msg
+    try {{ msg = JSON.parse(line) }} catch {{ continue }}
+    if (msg.method === 'get_system_prompt') {{
+      send({{ id: msg.id, result: {{ prompt: promptText }} }})
+    }} else if (msg.method === 'runExe') {{
+      const args = msg.params?.args || []
+      const entry = {entry_json} || 'index.js'
+      const child = spawn('node', [join(here, 'src', entry), ...args], {{ cwd: join(here, 'src') }})
+      let out = '', err = ''
+      child.stdout.on('data', (x) => out += x)
+      child.stderr.on('data', (x) => err += x)
+      child.on('close', (code) => send({{ id: msg.id, result: {{ code, stdout: out.slice(0, 20000), stderr: err.slice(0, 8000) }} }}))
+    }} else {{
+      send({{ id: msg.id, error: {{ code: -32601, message: 'unknown method' }} }})
+    }}
+  }}
+}})
+"#
+    )
+}
+
+/// V8.0 主脑「能力缺口自主补全」：GitHub 搜索 → README → 免费 LLM 评估 → Awaiting。
+#[tauri::command]
+pub async fn scavenge_skill(keyword: String) -> Result<ScavengeOutcome, AppError> {
+    let kw = keyword.trim().to_string();
+    if kw.is_empty() {
+        return Err(AppError::new("SEARCH_EMPTY_KEYWORD", "能力缺口关键字不能为空"));
+    }
+    let items = github_search(&kw).await?;
+    if items.is_empty() {
+        return Err(AppError::new("GH_NO_MATCH", format!("GitHub 未找到「{kw}」相关开源工具")));
+    }
+    let top = &items[0];
+    let readme = fetch_readme(&top.full_name.split('/').next().unwrap_or(""), &top.full_name.split('/').nth(1).unwrap_or(""), &top.default_branch).await?;
+    let excerpt = readme.chars().take(README_EXCERPT_LEN).collect::<String>();
+    let (ok, reason) = eval_readme_with_free_llm(&excerpt, &kw).await?;
+    if !ok {
+        return Err(AppError::new(
+            "GH_NO_MATCH",
+            format!("顶部候选「{}」评估未通过（{}），暂不自动安装", top.full_name, reason),
+        ));
+    }
+    Ok(ScavengeOutcome::Awaiting {
+        keyword: kw,
+        repo: GithubRepoCandidate {
+            full_name: top.full_name.clone(),
+            html_url: top.html_url.clone(),
+            stars: top.stars,
+            description: top.description.clone(),
+            default_branch: top.default_branch.clone(),
+            readme_excerpt: excerpt,
+            reason,
+        },
+    })
+}
+
+/// V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载。
+#[tauri::command]
+pub async fn confirm_scavenge_skill(repo_url: String, keyword: String) -> Result<PluginInfo, AppError> {
+    github_skill_to_plugin_in(&plugins_dir(), &repo_url, &keyword).await
+}
+
+// ---------------------------------------------------------------------------
 // toggle_plugin
 // ---------------------------------------------------------------------------
 

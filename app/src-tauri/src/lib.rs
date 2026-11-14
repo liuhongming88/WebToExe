@@ -114,6 +114,9 @@ pub fn run() {
             commands::android::adb_install,
             commands::build::save_output_as,
             commands::build::run_exe_probe,
+            // [并行任务半成品暂禁] commands::build::run_console_probe 在 build.rs 中未实现
+            // （build.rs 仅有 run_exe_probe），该引用导致编译失败。如需恢复请先实现该函数。
+            // commands::build::run_console_probe,
             commands::build::run_test_cases,
             commands::gui_probe::capture_window_pixels,
             commands::app::get_app_info,
@@ -194,6 +197,8 @@ pub fn run() {
             commands::plugins::search_local_exe,
             commands::plugins::auto_install_exe,
             commands::plugins::confirm_auto_install,
+            commands::plugins::scavenge_skill,
+            commands::plugins::confirm_scavenge_skill,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

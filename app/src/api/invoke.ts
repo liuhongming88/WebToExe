@@ -805,6 +805,29 @@ export const api = {
   confirmAutoInstall: (exePath: string) =>
     invoke<PluginInfo>("confirm_auto_install", { exePath }),
   /**
+   * V8.0 能力缺口自主补全：GitHub 搜索（Star 排序）→ 顶部仓库 README → 免费 LLM 评估。
+   * 评估通过返回 status=awaiting（前端黄卡【允许/拒绝】），评估不通过报错。
+   */
+  scavengeSkill: (keyword: string) =>
+    invoke<
+      | {
+          status: "awaiting";
+          keyword: string;
+          repo: {
+            fullName: string;
+            htmlUrl: string;
+            stars: number;
+            description: string;
+            defaultBranch: string;
+            readmeExcerpt: string;
+            reason: string;
+          };
+        }
+    >("scavenge_skill", { keyword }),
+  /** V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载，返回 PluginInfo */
+  confirmScavengeSkill: (repoUrl: string, keyword: string) =>
+    invoke<PluginInfo>("confirm_scavenge_skill", { repoUrl, keyword }),
+  /**
    * OS 级移动/重命名（跨盘符）。全路径拦截：系统目录 / 项目骨架一律拒绝。
    * projectRoot 为空时仅允许在用户目录与临时目录内操作。
    */
