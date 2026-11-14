@@ -12,9 +12,11 @@ import { useLogStore } from "../stores/log";
 import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
+import { useMemoryStore } from "../stores/memory";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
+import EnvHealthPanel from "../components/EnvHealthPanel.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ApiManualConfig from "../components/ApiManualConfig.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
@@ -30,8 +32,83 @@ const layout = useLayoutStore();
 const log = useLogStore();
 const toast = useToastStore();
 const route = useRoute();
+const memory = useMemoryStore();
 const skillMsg = ref("");
 const skillBusy = ref("");
+
+// ---------- 第二战 dsh-mnemon：记忆库面板 ----------
+/** 记忆操作忙（删除/清空/编辑中），防连点 */
+const memBusy = ref("");
+/** 记忆操作提示 */
+const memMsg = ref("");
+/** 正在编辑的偏好 key（空 = 未编辑） */
+const editPrefKey = ref("");
+/** 编辑输入值 */
+const editPrefVal = ref("");
+
+/** 时间戳 → 短日期（记忆行展示） */
+function fmtTs(ts: number): string {
+  if (!ts) return "";
+  try {
+    const d = new Date(ts * 1000);
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  } catch {
+    return "";
+  }
+}
+
+/** 删除一条偏好 */
+async function onRemovePref(key: string) {
+  if (memBusy.value) return;
+  memBusy.value = `pref:${key}`;
+  const err = await memory.removePref(key);
+  memBusy.value = "";
+  memMsg.value = err ? `删除失败：${err}` : `✅ 已删除偏好 ${key}`;
+}
+
+/** 删除一条踩坑 */
+async function onRemoveFix(error: string) {
+  if (memBusy.value) return;
+  memBusy.value = `fix:${error}`;
+  const err = await memory.removeFix(error);
+  memBusy.value = "";
+  memMsg.value = err ? `删除失败：${err}` : "✅ 已删除踩坑记录";
+}
+
+/** 删除一条环境经验 */
+async function onRemoveEnv(lib: string) {
+  if (memBusy.value) return;
+  memBusy.value = `env:${lib}`;
+  const err = await memory.removeEnv(lib);
+  memBusy.value = "";
+  memMsg.value = err ? `删除失败：${err}` : `✅ 已删除环境经验 ${lib}`;
+}
+
+/** 开始编辑偏好 */
+function startEditPref(key: string, value: string) {
+  editPrefKey.value = key;
+  editPrefVal.value = value;
+  memMsg.value = "";
+}
+
+/** 保存偏好编辑 */
+async function saveEditPref() {
+  if (!editPrefKey.value) return;
+  const err = await memory.updatePref(editPrefKey.value, editPrefVal.value);
+  editPrefKey.value = "";
+  memMsg.value = err ? `保存失败：${err}` : "✅ 已更新偏好";
+}
+
+/** 一键清空（单库 / 全部） */
+async function onClearMem(kind: "env" | "prefs" | "fixes" | "all") {
+  if (memBusy.value) return;
+  const label = kind === "all" ? "全部记忆" : kind === "prefs" ? "偏好库" : kind === "fixes" ? "踩坑库" : "环境库";
+  if (!confirm(`确定清空${label}？此操作不可撤销。`)) return;
+  memBusy.value = `clear:${kind}`;
+  const err = await memory.clearAll(kind);
+  memBusy.value = "";
+  memMsg.value = err ? `清空失败：${err}` : `✅ 已清空${label}`;
+}
 /** 软件功能引导弹窗（头部按钮打开） */
 const guideOpen = ref(false);
 /** 数据大屏（System Matrix）弹窗：由顶部赛博朋克流光按钮唤起 */
@@ -286,7 +363,6 @@ const brain = ref<BrainConfig>({
   activeProviderId: "",
 });
 const brainLoading = ref(true);
-const brainAdvOpen = ref(false);
 /** 本地 8787 网关状态：null=检测中，true=已连接，false=未检测到 */
 const gatewayOnline = ref<boolean | null>(null);
 
@@ -332,11 +408,6 @@ async function probeScrapling() {
     scraplingReady.value = false;
     scraplingStealth.value = null;
   }
-}
-
-/** 高级设置折叠：只有展开时才渲染表单 */
-function onBrainAdvToggle(e: Event) {
-  brainAdvOpen.value = (e.target as HTMLDetailsElement).open;
 }
 
 /** 高级设置里保存成功后同步顶部状态 */
@@ -612,6 +683,7 @@ onMounted(() => {
   loadUsage();
   void skills.ensure();
   void envs.refresh();
+  void memory.load();
   api.getQtEnv().then((r) => (qtEnv.value = r)).catch(() => {});
   api.getAppInfo().then((i) => (appInfo.value = i)).catch(() => {});
   api
@@ -989,6 +1061,14 @@ async function clearCache() {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
+        环境体检
+      </summary>
+      <EnvHealthPanel />
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
         工具链
       </summary>
       <ToolchainCard />
@@ -1040,13 +1120,14 @@ async function clearCache() {
           }}
         </p>
 
-        <!-- 高级设置：解锁极客保险箱后才可见 -->
-        <details class="bc-adv" @toggle="onBrainAdvToggle">
-          <summary>高级设置</summary>
-          <div v-if="brainAdvOpen" class="bc-adv-body">
-            <BrainCard @saved="onBrainSaved" />
-          </div>
-        </details>
+        <!-- 大模型平台 API 配置：解锁极客保险箱后直接可见（预置智谱/硅基流动/阿里云/DeepSeek，填 Key 即可；也支持自定义地址+Key+模型） -->
+        <p class="bc-tip">
+          大模型平台 API 配置：预置 <b>智谱 / 硅基流动 / 阿里云 / DeepSeek</b> 填 Key 即可，
+          也可<b>自定义</b>地址 + Key + 模型。
+        </p>
+        <div class="bc-adv-body">
+          <BrainCard @saved="onBrainSaved" />
+        </div>
       </div>
     </details>
 
@@ -1098,6 +1179,101 @@ async function clearCache() {
         └─ cache/（下载 / 解压临时目录）
       </p>
       <p class="note">不写系统目录、不写 PATH、不改注册表。</p>
+    </details>
+
+    <!-- 第二战 dsh-mnemon：记忆库面板（查看偏好/踩坑/环境，删除/编辑/一键清空） -->
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🧠 记忆库（{{ memory.env.length + memory.prefs.length + memory.fixes.length }}）
+      </summary>
+      <p class="note">
+        主脑长期记忆：环境经验（已部署库路径）、用户偏好（UI 风格 / 常用参数）、踩坑修复（报错 → 解决方案）。
+        错误记忆可手动删除或一键清空，防止主脑记错东西。
+      </p>
+
+      <!-- 用户偏好 -->
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>👤 用户偏好（{{ memory.prefs.length }}）</strong>
+          <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('prefs')">清空</button>
+        </div>
+        <div v-if="memory.prefs.length" class="mem-list">
+          <div v-for="p in memory.prefs" :key="p.key" class="mem-row">
+            <template v-if="editPrefKey === p.key">
+              <input
+                v-model="editPrefVal"
+                class="mem-edit"
+                spellcheck="false"
+                @keyup.enter="saveEditPref"
+              />
+              <button class="btn mini primary" :disabled="!!memBusy" @click="saveEditPref">✓</button>
+              <button class="btn mini" @click="editPrefKey = ''">✕</button>
+            </template>
+            <template v-else>
+              <span class="mem-key">{{ p.key }}</span>
+              <span class="mem-val">{{ p.value }}</span>
+              <span class="mem-ts">{{ fmtTs(p.ts) }}</span>
+              <button class="btn mini" :disabled="!!memBusy" @click="startEditPref(p.key, p.value)">✎ 编辑</button>
+              <button
+                class="btn mini danger"
+                :disabled="!!memBusy"
+                @click="onRemovePref(p.key)"
+              >{{ memBusy === `pref:${p.key}` ? "…" : "删" }}</button>
+            </template>
+          </div>
+        </div>
+        <p v-else class="mem-empty">暂无偏好记忆。</p>
+      </div>
+
+      <!-- 踩坑修复 -->
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>🐛 踩坑修复（{{ memory.fixes.length }}）</strong>
+          <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('fixes')">清空</button>
+        </div>
+        <div v-if="memory.fixes.length" class="mem-list">
+          <div v-for="f in memory.fixes" :key="f.error" class="mem-row">
+            <span class="mem-key err">{{ f.error }}</span>
+            <span class="mem-val fix">{{ f.fix }}</span>
+            <span class="mem-ts">{{ fmtTs(f.ts) }}</span>
+            <button
+              class="btn mini danger"
+              :disabled="!!memBusy"
+              @click="onRemoveFix(f.error)"
+            >{{ memBusy === `fix:${f.error}` ? "…" : "删" }}</button>
+          </div>
+        </div>
+        <p v-else class="mem-empty">暂无踩坑记忆。</p>
+      </div>
+
+      <!-- 环境经验 -->
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>📂 环境经验（{{ memory.env.length }}）</strong>
+          <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('env')">清空</button>
+        </div>
+        <div v-if="memory.env.length" class="mem-list">
+          <div v-for="e in memory.env" :key="e.lib" class="mem-row">
+            <span class="mem-key">{{ e.lib }}</span>
+            <span class="mem-val path">{{ e.path }}</span>
+            <span class="mem-ts">{{ fmtTs(e.ts) }}</span>
+            <button
+              class="btn mini danger"
+              :disabled="!!memBusy"
+              @click="onRemoveEnv(e.lib)"
+            >{{ memBusy === `env:${e.lib}` ? "…" : "删" }}</button>
+          </div>
+        </div>
+        <p v-else class="mem-empty">暂无环境经验。</p>
+      </div>
+
+      <div class="mem-foot">
+        <button class="btn danger" :disabled="!!memBusy" @click="onClearMem('all')">
+          {{ memBusy === "clear:all" ? "清空中…" : "⚠ 一键清空全部记忆" }}
+        </button>
+        <span v-if="memMsg" class="msg">{{ memMsg }}</span>
+      </div>
     </details>
 
     <details class="panel" v-if="appInfo">
@@ -1268,6 +1444,32 @@ async function clearCache() {
 
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+
+/* ===== 第二战 dsh-mnemon：记忆库面板 ===== */
+.mem-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-color, #333); }
+.mem-block:first-of-type { border-top: none; padding-top: 0; }
+.mem-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mem-head strong { font-size: 13px; color: var(--text-main, #e8e8e8); }
+.mem-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; max-height: 260px; overflow-y: auto; }
+.mem-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border: 1px solid var(--border-color, #333); border-radius: 6px;
+  background: var(--bg-base, #1a1a22); font-size: 12px;
+}
+.mem-key { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4fc1ff; font-family: Consolas, monospace; }
+.mem-key.err { color: #e74c3c; }
+.mem-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d4d4d4; }
+.mem-val.fix { color: #2ecc71; }
+.mem-val.path { color: #d4d4d4; font-family: Consolas, monospace; font-size: 11px; }
+.mem-ts { flex-shrink: 0; font-size: 10px; color: #777; }
+.mem-edit { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid #007acc; border-radius: 4px; background: #14141a; color: #fff; font-size: 12px; outline: none; }
+.mem-empty { margin: 8px 0 0; font-size: 11.5px; color: #666; }
+.mem-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.btn.mini { padding: 3px 8px; font-size: 11px; }
+.btn.mini.primary { background: #007acc; border-color: #007acc; color: #fff; }
+.btn.mini.danger:hover:not(:disabled) { border-color: #e74c3c; color: #e74c3c; }
+.btn.danger { border-color: #e74c3c; color: #e74c3c; }
+.btn.danger:hover:not(:disabled) { background: rgba(231, 76, 60, 0.14); color: #ff6b5e; }
 
 /* ===== 「关于 WebToExeLhm」横条按钮（System Matrix 数据大屏入口）===== */
 .about-gate {
@@ -1523,16 +1725,14 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .bc-state.on { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .bc-main { margin: 8px 0 4px; font-size: 12.5px; line-height: 1.7; color: var(--text-main); }
 .bc-sub { margin: 0; font-size: 11.5px; color: var(--text-muted); }
-.bc-adv { margin-top: 12px; border-top: 1px dashed var(--border-color); padding-top: 10px; }
-.bc-adv summary {
-  cursor: pointer; font-size: 12px; color: var(--text-muted);
-  list-style: none; user-select: none;
+/* 大模型平台 API 配置提示行（预置平台 + 自定义说明） */
+.bc-tip {
+  margin: 10px 0 0; font-size: 11.5px; line-height: 1.7; color: var(--text-muted);
+  border-top: 1px dashed var(--border-color); padding-top: 10px;
 }
-.bc-adv summary::before { content: "▸ "; }
-.bc-adv[open] summary::before { content: "▾ "; }
-.bc-adv summary:hover { color: var(--accent); }
-/* 高级设置展开后挂载完整 BrainCard：去掉它自身的卡片外壳，避免双重边框 */
-.bc-adv-body { margin-top: 12px; }
+.bc-tip b { color: var(--accent); }
+/* BrainCard 直接可见后：去掉它自身的卡片外壳，避免双重边框 */
+.bc-adv-body { margin-top: 10px; }
 .bc-adv-body :deep(.card) {
   background: transparent; border: 0; border-radius: 0; padding: 0;
 }

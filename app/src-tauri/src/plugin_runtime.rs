@@ -341,9 +341,23 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
         .ok_or_else(|| AppError::new("PLUGIN_ENTRY_MISSING", "入口路径含非 UTF-8 字符"))?;
     let mut cmd = match runtime {
         "node" => {
-            let mut c = Command::new("node");
-            c.arg(entry_str);
-            c
+            // 平台优先用自己部署的托管 Node（绿色包，绝对路径 + 注入 bin 到局部 PATH，
+            // 供插件内部 spawn('node') / npm 解析）；未安装则回退系统 PATH 的 node。
+            if let Some(managed) = crate::toolchain::preferred_node() {
+                let mut c = Command::new(&managed);
+                if let Some(dir) = managed.parent() {
+                    if let Ok(existing) = std::env::var("PATH") {
+                        let sep = if cfg!(windows) { ";" } else { ":" };
+                        c.env("PATH", format!("{}{}{}", dir.display(), sep, existing));
+                    }
+                }
+                c.arg(entry_str);
+                c
+            } else {
+                let mut c = Command::new("node");
+                c.arg(entry_str);
+                c
+            }
         }
         "deno" => {
             let mut c = Command::new("deno");

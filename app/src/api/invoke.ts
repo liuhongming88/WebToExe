@@ -438,6 +438,30 @@ export interface GiteeSkillRepo {
   htmlUrl: string;
 }
 
+/** 技能仓库候选（Gitee + GitHub 双源合并后的统一结构） */
+export interface SkillRepo {
+  /** 来源："gitee" | "github" */
+  source: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  stars: number;
+  updatedAt: string;
+  htmlUrl: string;
+  /** GitHub 默认分支；Gitee 源为空串 */
+  defaultBranch: string;
+}
+
+/** 双源搜索分页结果（懒加载） */
+export interface SkillRepoPage {
+  items: SkillRepo[];
+  page: number;
+  perPage: number;
+  hasMore: boolean;
+  total: number;
+}
+
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
 export interface SelectFilesResult {
   files: string[];
@@ -726,6 +750,9 @@ export const api = {
   /** Gitee 技能搜索：query 为空时后端默认搜 WebToExeLhm-Skill */
   searchGiteeSkills: (query: string) =>
     invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
+  /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */
+  searchSkillRepos: (query: string, page: number, perPage = 20) =>
+    invoke<SkillRepoPage>("search_skill_repos", { query, page, perPage }),
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
   installSkillFromGitee: (owner: string, repo: string) =>
     invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),
@@ -807,6 +834,29 @@ export const api = {
   confirmAutoInstall: (exePath: string) =>
     invoke<PluginInfo>("confirm_auto_install", { exePath }),
   /**
+   * V8.0 能力缺口自主补全：GitHub 搜索（Star 排序）→ 顶部仓库 README → 免费 LLM 评估。
+   * 评估通过返回 status=awaiting（前端黄卡【允许/拒绝】），评估不通过报错。
+   */
+  scavengeSkill: (keyword: string) =>
+    invoke<
+      | {
+          status: "awaiting";
+          keyword: string;
+          repo: {
+            fullName: string;
+            htmlUrl: string;
+            stars: number;
+            description: string;
+            defaultBranch: string;
+            readmeExcerpt: string;
+            reason: string;
+          };
+        }
+    >("scavenge_skill", { keyword }),
+  /** V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载，返回 PluginInfo */
+  confirmScavengeSkill: (repoUrl: string, keyword: string) =>
+    invoke<PluginInfo>("confirm_scavenge_skill", { repoUrl, keyword }),
+  /**
    * OS 级移动/重命名（跨盘符）。全路径拦截：系统目录 / 项目骨架一律拒绝。
    * projectRoot 为空时仅允许在用户目录与临时目录内操作。
    */
@@ -877,6 +927,41 @@ export const api = {
   /** 卸载工具链：删除安装目录并清除安装记录 */
   uninstallToolchain: (id: string) =>
     invoke<{ ok: boolean; freedBytes: number }>("uninstall_toolchain", { id }),
+  /** 静默确保运行时就绪（已就绪直接返回，否则自动下载安装）；供触发点无感调用 */
+  ensureRuntime: (id: string) =>
+    invoke<{
+      id: string;
+      state: "missing" | "ready" | "error";
+      version?: string;
+      installPath?: string;
+      error?: string;
+    }>("ensure_runtime", { id }),
+  /** 环境体检：Node / Python / Git / MinGW 四件套状态（只读，无下载副作用） */
+  getEnvHealth: () =>
+    invoke<
+      {
+        id: string;
+        displayName: string;
+        state: "missing" | "ready" | "error";
+        version?: string;
+        installPath?: string;
+        error?: string;
+      }[]
+    >("get_env_health"),
+  /** 一键修复：静默补齐所有缺失运行时，返回修复后体检清单 */
+  fixAllEnv: () =>
+    invoke<
+      {
+        id: string;
+        displayName: string;
+        state: "missing" | "ready" | "error";
+        version?: string;
+        installPath?: string;
+        error?: string;
+      }[]
+    >("fix_all_env"),
+  /** 解析运行时主 bin 绝对路径（空串表示未就绪） */
+  runtimeBinPath: (id: string) => invoke<string>("runtime_bin_path", { id }),
   /** 缓存与工具链目录的实际占用 */
   getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
   /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
@@ -1268,6 +1353,14 @@ export const api = {
     invoke<number>("memory_remember_fix", { error, fix }),
   /** 记忆管理 Agent：扫描项目内已部署的库目录并沉淀成环境经验，返回新增条数 */
   memoryCaptureEnv: (root: string) => invoke<number>("memory_capture_env", { root }),
+  /** 记忆管理 Agent：删除一条用户偏好，返回剩余条数 */
+  memoryRemovePref: (key: string) => invoke<number>("memory_remove_pref", { key }),
+  /** 记忆管理 Agent：删除一条踩坑修复，返回剩余条数 */
+  memoryRemoveFix: (error: string) => invoke<number>("memory_remove_fix", { error }),
+  /** 记忆管理 Agent：删除一条环境经验（按库名），返回剩余条数 */
+  memoryRemoveEnv: (lib: string) => invoke<number>("memory_remove_env", { lib }),
+  /** 记忆管理 Agent：一键清空记忆库（env | prefs | fixes | all） */
+  memoryClear: (kind: string) => invoke<void>("memory_clear", { kind }),
 };
 
 /** 环境经验：某个第三方库部署在哪个目录 */

@@ -71,6 +71,29 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- V8.0 能力缺口自主补全：GitHub 候选黄卡（等用户允许/拒绝） -->
+      <div v-else-if="auto.stage === 'github_confirm' && auto.pendingGithubRepo" class="scav-body">
+        <div class="scav-title">🧩 能力缺口自主补全 · 发现开源技能</div>
+        <div class="scav-text">
+          主脑任务「<b class="scav-kw">{{ auto.pendingTask }}</b>」缺少能力
+          <b class="scav-kw">「{{ auto.pendingKeyword }}」</b>，GitHub 候选如下：
+        </div>
+        <div class="scav-list">
+          <div class="scav-item">
+            <span class="scav-item-name">{{ auto.pendingGithubRepo.fullName }} · ⭐ {{ auto.pendingGithubRepo.stars }}</span>
+            <span class="scav-item-path">{{ auto.pendingGithubRepo.description }}</span>
+            <span class="scav-item-path">评估：{{ auto.pendingGithubRepo.reason }}</span>
+          </div>
+        </div>
+        <div class="scav-actions">
+          <button class="scav-btn reject" :disabled="auto.loading" @click="auto.rejectGithubInstall()">拒绝</button>
+          <button class="scav-btn allow" :disabled="auto.loading" @click="auto.allowGithubInstall()">
+            <span v-if="auto.loading" class="scav-spinner" />
+            {{ auto.loading ? "安装中…" : "允许并安装" }}
+          </button>
+        </div>
+      </div>
+
       <!-- 执行中：runFlow 把 stage 置 done 但 result 尚未落地，此前这里是张空白卡片，
            用户完全看不到「生成技能」的加载。补一行人话 + 进度指示。 -->
       <div v-else-if="auto.loading" class="scav-body">

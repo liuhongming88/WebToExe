@@ -230,6 +230,7 @@ pub fn run() {
             skills::install_skill_package,
             skills::uninstall_skill,
             skills::search_gitee_skills,
+            skills::search_skill_repos,
             skills::install_skill_from_gitee,
             qt::get_qt_env,
             qt::save_qt_env,
@@ -250,6 +251,12 @@ pub fn run() {
             commands::toolchain::install_toolchain,
             commands::toolchain::cancel_toolchain_install,
             commands::toolchain::uninstall_toolchain,
+            // 第一战役（V8.0 绿色运行时自动检测）：体检面板 + 缺失运行时静默自装。
+            commands::toolchain::get_env_health,
+            commands::toolchain::ensure_runtime,
+            commands::toolchain::fix_all_env,
+            commands::toolchain::startup_auto_ensure,
+            commands::toolchain::runtime_bin_path,
             commands::build::start_build,
             commands::build::prepare_project_src,
             commands::build::cancel_build,
@@ -344,6 +351,9 @@ pub fn run() {
             commands::plugins::search_local_exe,
             commands::plugins::auto_install_exe,
             commands::plugins::confirm_auto_install,
+            // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
+            commands::plugins::scavenge_skill,
+            commands::plugins::confirm_scavenge_skill,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
@@ -364,6 +374,10 @@ pub fn run() {
             memory::memory_remember_pref,
             memory::memory_remember_fix,
             memory::memory_capture_env,
+            memory::memory_remove_pref,
+            memory::memory_remove_fix,
+            memory::memory_remove_env,
+            memory::memory_clear,
         ])
         // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
         .on_page_load(|webview, payload| {
@@ -385,6 +399,35 @@ pub fn run() {
             // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。
             // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
             gateway::integrity::verify_self_integrity();
+            // 第一战役（V8.0 绿色运行时自动检测）：启动 3s 后静默探测 node/python/git/mingw，
+            // 缺失的 node（Provider / 网关 / 网页插件的核心依赖）后台自动下载安装，
+            // 其余缺项交给前端「环境体检」面板一键修复。全程后台，不阻塞启动。
+            {
+                let _app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = _app.state::<crate::AppState>();
+                    match commands::toolchain::startup_auto_ensure(_app.clone(), state).await {
+                        Ok(items) => {
+                            let missing: Vec<String> = items
+                                .iter()
+                                .filter(|it| {
+                                    it.state != crate::toolchain::ToolchainState::Ready
+                                })
+                                .map(|it| it.id.clone())
+                                .collect();
+                            if missing.is_empty() {
+                                println!("[runtime] 启动自动检测：绿色运行时就绪");
+                            } else {
+                                println!(
+                                    "[runtime] 启动自动检测：缺失运行时 {:?}（node 已静默安装，其余见体检面板）",
+                                    missing
+                                );
+                            }
+                        }
+                        Err(e) => eprintln!("[runtime] 启动自动检测失败：{e}"),
+                    }
+                });
+            }
             // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
             // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；8787 从此归 Rust 网关所有，
             // 被占说明旧版外挂进程仍在运行，start_server 会报错提示用户去任务管理器结束。

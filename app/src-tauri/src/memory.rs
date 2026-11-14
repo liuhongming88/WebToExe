@@ -231,6 +231,62 @@ pub async fn memory_capture_env(root: String) -> Result<usize, AppError> {
 }
 
 // ---------------------------------------------------------------------------
+// 记忆管理 UI（第二战 dsh-mnemon）：手动删除 / 一键清空
+// ---------------------------------------------------------------------------
+
+/// memory_remove_pref({ key }) -> 删除一条用户偏好，返回剩余条数。
+#[tauri::command]
+pub async fn memory_remove_pref(key: String) -> Result<usize, AppError> {
+    let mut items = load::<PrefMemory>("user_prefs.json");
+    let before = items.len();
+    items.retain(|it| it.key != key);
+    if items.len() != before {
+        save("user_prefs.json", &items)?;
+    }
+    Ok(items.len())
+}
+
+/// memory_remove_fix({ error }) -> 删除一条踩坑修复，返回剩余条数。
+#[tauri::command]
+pub async fn memory_remove_fix(error: String) -> Result<usize, AppError> {
+    let mut items = load::<FixMemory>("error_fixes.json");
+    let before = items.len();
+    items.retain(|it| it.error != error);
+    if items.len() != before {
+        save("error_fixes.json", &items)?;
+    }
+    Ok(items.len())
+}
+
+/// memory_remove_env({ lib }) -> 删除一条环境经验（按库名），返回剩余条数。
+#[tauri::command]
+pub async fn memory_remove_env(lib: String) -> Result<usize, AppError> {
+    let mut items = load::<EnvMemory>("env_memory.json");
+    let before = items.len();
+    items.retain(|it| it.lib != lib);
+    if items.len() != before {
+        save("env_memory.json", &items)?;
+    }
+    Ok(items.len())
+}
+
+/// memory_clear({ kind }) -> 一键清空记忆库。kind = env | prefs | fixes | all。
+#[tauri::command]
+pub async fn memory_clear(kind: String) -> Result<(), AppError> {
+    match kind.as_str() {
+        "env" => save("env_memory.json", &Vec::<EnvMemory>::new())?,
+        "prefs" => save("user_prefs.json", &Vec::<PrefMemory>::new())?,
+        "fixes" => save("error_fixes.json", &Vec::<FixMemory>::new())?,
+        _ => {
+            save("env_memory.json", &Vec::<EnvMemory>::new())?;
+            save("user_prefs.json", &Vec::<PrefMemory>::new())?;
+            save("error_fixes.json", &Vec::<FixMemory>::new())?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // 记忆召回：按报错特征匹配历史修复（结构化/模糊，绝不抛错）
 // ---------------------------------------------------------------------------
 

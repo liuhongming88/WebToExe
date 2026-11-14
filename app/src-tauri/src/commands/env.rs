@@ -236,14 +236,16 @@ pub fn env_scan() -> Result<Vec<EnvScanItem>, AppError> {
     Ok(items)
 }
 
-/// 已知工具链安装目录（mingw / qt / node / python，按实际部署路径）。
+/// 已知工具链安装目录（mingw 在 toolchains/，node/python/git 绿色运行时在 runtimes/）。
+/// 与 manifest 的 installDir 保持一致，供 env_scan / check_env 探测。
 fn toolchain_dirs() -> Vec<(&'static str, std::path::PathBuf)> {
-    let root = crate::toolchain::manager::app_data_root().join("toolchains");
+    let root = crate::toolchain::manager::app_data_root();
     vec![
-        ("mingw", root.join("mingw64")),
-        ("qt", root.join("qt")),
-        ("node", root.join("node")),
-        ("python", root.join("python")),
+        ("mingw", root.join("toolchains").join("mingw64")),
+        ("qt", root.join("toolchains").join("qt")),
+        ("node", root.join("runtimes").join("node-v22.14.0")),
+        ("python", root.join("runtimes").join("python-3.12.8")),
+        ("git", root.join("runtimes").join("git-2.47.1")),
     ]
 }
 

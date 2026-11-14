@@ -237,6 +237,16 @@ pub enum BrainAction {
     /// 挂起当前循环并 `emit` 事件到前端，用户点选后走 `confirm_auto_install(exe_path)`
     /// 恢复封装。`execute_action` 里的分支只是穷举兜底。
     AutoInstallExe { keyword: String },
+    /// V8.0 能力缺口感知与自主补全（GitHub 技能吞噬）：主脑任务受阻时自主搜索 GitHub
+    /// 开源工具、免费 LLM 评估 README，确认后黄卡请示用户【允许并安装】，安装 + 热重载后
+    /// 主脑恢复执行中断任务。如 `{"action":"scavenge_skill","keyword":"video to gif cli","task":"把 mp4 转 gif"}`。
+    ///
+    /// **不会到达 `execute_action`**——由插件管家主循环 `scavenge_skill` 拦截（对齐 AutoInstallExe）：
+    /// 调 `github_search(keyword)` → Star 排序 → 顶部仓库 README → `eval_readme_with_free_llm`
+    /// 评估 → `Awaiting{repo}` 挂起并 `emit` 事件到前端黄卡 → 用户【允许并安装】后走
+    /// `confirm_scavenge_skill(repo_url, keyword)` 下载 + 安全扫描 + 契约 + 热重载。
+    /// `execute_action` 里的分支只是穷举兜底。
+    ScavengeSkill { keyword: String, task: String },
     /// V6.8 感知动作：列出项目根内某目录（给主脑「眼睛」）。
     ///
     /// 只读、沙箱在项目根内，执行完**不触发编译**，结果作为下一轮 user prompt 回灌主脑。
@@ -661,6 +671,9 @@ pub(crate) fn execute_action(
         BrainAction::AutoInstallExe { .. } => Err(OrchestratorError::UnknownAction(
             "auto_install_exe 应由插件管家主循环拦截，不应到达 execute_action".into(),
         )),
+        BrainAction::ScavengeSkill { .. } => Err(OrchestratorError::UnknownAction(
+            "scavenge_skill 应由插件管家主循环拦截（GitHub 搜索 + 免费 LLM 评估 + 黄卡），不应到达 execute_action".into(),
+        )),
         // ask_user 由主循环 `brain_protocol_build` 拦截：发射事件 → 挂起等用户回答 → 回灌。
         // 这里只是穷举兜底，误达即拒绝，绝不静默改文件。
         BrainAction::AskUser { .. } => Err(OrchestratorError::UnknownAction(
@@ -687,6 +700,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::Compile {} => "compile",
         BrainAction::LoadTool { .. } => "load_tool",
         BrainAction::AutoInstallExe { .. } => "auto_install_exe",
+        BrainAction::ScavengeSkill { .. } => "scavenge_skill",
         BrainAction::ListDir { .. } => "list_dir",
         BrainAction::ReadFile { .. } => "read_file",
         BrainAction::SearchCode { .. } => "search_code",
@@ -1352,6 +1366,12 @@ pub fn execute_agent_action(
             "AUTO_INSTALL_INTERCEPTED",
             "auto_install_exe 应由插件管家主循环拦截执行（搜索→封装/挂起），不能作为独立单步动作执行".into(),
         )),
+        BrainAction::ScavengeSkill { keyword, task } => Ok(AgentActionResult::failed(
+            "scavenge_skill",
+            Some(format!("{keyword}|{task}")),
+            "SCAVENGE_INTERCEPTED",
+            "scavenge_skill 应由插件管家主循环拦截执行（GitHub 搜索→评估→黄卡→安装→恢复），不能作为独立单步动作执行".into(),
+        )),
         // 感知动作（只读）：单步 IPC 无「回灌主脑」上下文，返回结构化失败码。
         // 生产主循环 brain_protocol_build 用 observe_action 拦截执行。
         BrainAction::ListDir { .. } => Ok(AgentActionResult::failed(
@@ -1751,6 +1771,7 @@ pub fn run_loop(
             // 这里仅保证穷举——落到 execute_action 会返回 UnknownAction。
             BrainAction::LoadTool { .. } => {}
             BrainAction::AutoInstallExe { .. } => {}
+            BrainAction::ScavengeSkill { .. } => {}
             // 感知动作：走下方 observe 分支（只读、不触发编译、结果回灌主脑）
             BrainAction::ListDir { .. }
             | BrainAction::ReadFile { .. }
@@ -1867,6 +1888,7 @@ pub fn brain_build(
             BrainAction::Compile {} => String::new(),
             BrainAction::LoadTool { tool_id } => tool_id.clone(),
             BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+            BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
             // 感知动作（只读）：path 用作记录字段（目标路径/命令），结果回灌主脑
             BrainAction::ListDir { path } => path.clone(),
             BrainAction::ReadFile { path } => path.clone(),
@@ -1969,6 +1991,7 @@ pub fn orchestrator_step(
         BrainAction::Compile {} => String::new(),
         BrainAction::LoadTool { tool_id } => tool_id.clone(),
         BrainAction::AutoInstallExe { keyword } => keyword.clone(),
+        BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
         BrainAction::ListDir { path } => path.clone(),
         BrainAction::ReadFile { path } => path.clone(),
         BrainAction::SearchCode { path, .. } => path.clone(),

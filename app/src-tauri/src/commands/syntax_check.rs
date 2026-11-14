@@ -72,11 +72,13 @@ fn find_gpp(manifest: &Manifest) -> Option<PathBuf> {
     }
     // 2. 直连内置安装目录（installed.json 损坏 / 记录丢失但文件还在）
     if let Some(spec) = manifest.toolchains.get(TOOLCHAIN_ID) {
-        let p = crate::toolchain::manager::app_data_root()
-            .join(&spec.install_dir)
-            .join(&spec.executables.gpp);
-        if p.is_file() {
-            return Some(p);
+        if let Some(exes) = &spec.executables {
+            let p = crate::toolchain::manager::app_data_root()
+                .join(&spec.install_dir)
+                .join(&exes.gpp);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     // 3. 扫 PATH

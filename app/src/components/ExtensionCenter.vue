@@ -7,7 +7,7 @@
        B 接入新工具：单输入框（网址→网页插件 / 软件名→skill 插件），彻底废弃手动选文件；
        C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
-import { ref, computed, watch, onBeforeUnmount } from "vue";
+import { ref, computed, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
@@ -283,29 +283,22 @@ const flowStateText = computed(() => {
   return toolMsg.value?.text ?? "";
 });
 
-// 展开/收起：联动子 Webview 遮罩。原生绘制层永远盖在 HTML 之上（web_chat 是原生 Tauri
-// Webview，CSS z-index 对它无效），弹窗打开时必须 setOverlay 隐藏网页，否则会被盖死。
-// 展开时顺带刷新插件列表 + 读回网关配置并自动拉取模型列表 + 站点清单（供网址判断）。
+// 展开时刷新插件列表 + 读回网关配置并自动拉取模型列表 + 站点清单（供网址判断）。
+// 注：扩展中心 Popover 严格落在左栏宽度内（见 .ext-popover width:100%），从不越界到中栏
+// 的原生 Webview，二者无几何重叠，因此打开弹窗**不需要** setOverlay 隐藏网页——之前
+// 的 setOverlay(true) 会在点「扩展中心」按钮时把整个网页面板藏掉，用户感知为 bug。
 watch(
   () => props.visible,
   (v) => {
     if (v) {
-      void webchat.setOverlay(true);
       pluginStore.fetchPlugins();
       void dev.loadGateway();
       void loadGatewayModels();
       void webchat.ensureSites();
       void usage.sync();
-    } else {
-      void webchat.setOverlay(false);
     }
   },
 );
-
-// 组件卸载时若弹窗仍开着，恢复子 Webview，避免遮罩状态泄漏
-onBeforeUnmount(() => {
-  if (props.visible) void webchat.setOverlay(false);
-});
 
 /** 拉取网关模型列表（GET {baseUrl}/v1/models → 30 多款免费模型），成功默认选第一款 */
 async function loadGatewayModels() {
@@ -360,6 +353,23 @@ const installFreeFromGitee = async () => {
   isInstalling.value = true;
   installMsg.value = null;
   try {
+    // 无感前置：静默确保 Node 运行时（模型 Provider / 网关 / 网页插件以 node 运行）。
+    // 系统已有 node 直接返回；没有则平台自动下载绿色包，全程不用用户点按钮。
+    installMsg.value = { ok: false, text: "正在确保 Node.js 运行时…" };
+    try {
+      const nodeSt = await api.ensureRuntime("node");
+      if (nodeSt.state !== "ready") {
+        installMsg.value = {
+          ok: false,
+          text: `Node.js 运行时不可用（${nodeSt.state}${nodeSt.error ? "：" + nodeSt.error : ""}），请检查网络后重试`,
+        };
+        return;
+      }
+    } catch (e) {
+      installMsg.value = { ok: false, text: `Node.js 运行时确保失败：${errMsg(e)}` };
+      return;
+    }
+    installMsg.value = null;
     const err = await pluginStore.installPluginFromUrl(giteeProviderUrl);
     if (err) {
       installMsg.value = { ok: false, text: `安装失败：${err}` };

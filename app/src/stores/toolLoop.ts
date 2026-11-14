@@ -17,6 +17,10 @@ import {
   type ToolResult,
 } from "./toolRegistry";
 import {
+  useAutoScavengeStore,
+  type GithubCandidate,
+} from "./autoScavenge";
+import {
   PLAN_PROTOCOL_PROMPT,
   bumpVersion,
   diffPlans,
@@ -65,6 +69,16 @@ export interface ModelToolLoopOptions extends ToolContext {
   taskSpecId?: string | null;
   /** 模块三 · 关掉 PLAN_PROTOCOL_PROMPT 注入（默认开启） */
   disablePlanProtocol?: boolean;
+  /**
+   * V8.0 能力缺口自主补全：scavenge_skill 返回 awaiting 时回调（黄卡【允许/拒绝】）。
+   * 返回 true=已安装并热重载（循环继续下一轮，模型带新工具重试），false=用户拒绝（降级 needs_user）。
+   * 缺省回退到 autoScavenge store 的 Promise 化黄卡。
+   */
+  onCapabilityGap?: (info: {
+    keyword: string;
+    repo: GithubCandidate;
+    task: string;
+  }) => Promise<boolean>;
 }
 
 export interface ModelToolStep {
@@ -264,6 +278,40 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
         });
       }
+
+      // V8.0 能力缺口自主补全：scavenge_skill 返回 awaiting → 黄卡【允许/拒绝】。
+      // 允许并安装 → 回灌「已安装，请继续」+ 继续下一轮（模型带新工具重试）；
+      // 拒绝 → 降级 needs_user（不提前终止原任务，交上层提示）。
+      if (result.ok && (result.data as { status?: string } | undefined)?.status === "awaiting") {
+        const data = result.data as {
+          keyword: string;
+          repo: GithubCandidate;
+          task?: string;
+        };
+        const store = useAutoScavengeStore();
+        const installed = await (opts.onCapabilityGap
+          ? opts.onCapabilityGap({ keyword: data.keyword, repo: data.repo, task: data.task ?? "" })
+          : store.requestGithubInstall(data.keyword, data.repo, data.task ?? ""));
+        if (installed) {
+          messages[messages.length - 1] = {
+            role: "tool",
+            tool_call_id: c.id,
+            name: c.name,
+            content: JSON.stringify({ ok: true, status: "installed", note: "已安装并热重载，请带着新技能继续原任务" }),
+          };
+          failures = 0;
+          break; // 跳出本轮 tool_calls，外层 for 继续下一轮
+        }
+        return done({
+          ok: false,
+          stopReason: "needs_user",
+          content: "用户拒绝了技能安装，任务降级（可手动搜索替代方案）",
+          model,
+          steps,
+          messages,
+        });
+      }
+
       if (result.error?.code === "TOOL_UNAVAILABLE") {
         return done({
           ok: false,

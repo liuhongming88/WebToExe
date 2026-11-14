@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-01T00:00:00Z",
+  "updatedAt": "2026-11-14T04:00:00Z",
   "toolchains": {
     "mingw64-cpp17": {
       "id": "mingw64-cpp17",
@@ -28,6 +28,61 @@
       "env": {
         "PATH_PREPEND": ["bin"]
       }
+    },
+    "node": {
+      "id": "node",
+      "displayName": "Node.js",
+      "version": "22.14.0",
+      "platform": "windows-x64",
+      "minAppVersion": "0.1.0",
+      "downloadUrl": "https://cdn.npmmirror.com/binaries/node/v22.14.0/node-v22.14.0-win-x64.zip",
+      "fallbackUrls": [
+        "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip"
+      ],
+      "sha256": "55b639295920b219bb2acbcfa00f90393a2789095b7323f79475c9f34795f217",
+      "sizeBytes": 34906389,
+      "archiveType": "zip",
+      "installDir": "runtimes/node-v22.14.0",
+      "bins": ["node.exe", "npm.cmd"],
+      "requiredFiles": ["node.exe"],
+      "probe": { "bin": "node.exe", "args": ["--version"] },
+      "env": { "PATH_PREPEND": ["."] }
+    },
+    "python": {
+      "id": "python",
+      "displayName": "Python 3",
+      "version": "3.12.8",
+      "platform": "windows-x64",
+      "minAppVersion": "0.1.0",
+      "downloadUrl": "https://mirrors.huaweicloud.com/python/3.12.8/python-3.12.8-amd64.zip",
+      "fallbackUrls": [],
+      "sha256": "348bb8d57d26c7d739bd7b145beff17cb9d40c45d03527869fc726f76c81e6c1",
+      "sizeBytes": 32478936,
+      "archiveType": "zip",
+      "installDir": "runtimes/python-3.12.8",
+      "bins": ["python.exe"],
+      "requiredFiles": ["python.exe"],
+      "probe": { "bin": "python.exe", "args": ["--version"] },
+      "env": { "PATH_PREPEND": ["."] }
+    },
+    "git": {
+      "id": "git",
+      "displayName": "Git",
+      "version": "2.47.1",
+      "platform": "windows-x64",
+      "minAppVersion": "0.1.0",
+      "downloadUrl": "https://mirrors.huaweicloud.com/git-for-windows/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip",
+      "fallbackUrls": [
+        "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip"
+      ],
+      "sha256": "50b04b55425b5c465d076cdb184f63a0cd0f86f6ec8bb4d5860114a713d2c29a",
+      "sizeBytes": 47241394,
+      "archiveType": "zip",
+      "installDir": "runtimes/git-2.47.1",
+      "bins": ["mingw64/bin/git.exe"],
+      "requiredFiles": ["mingw64/bin/git.exe"],
+      "probe": { "bin": "mingw64/bin/git.exe", "args": ["--version"] },
+      "env": { "PATH_PREPEND": ["mingw64/bin"] }
     }
   }
 }

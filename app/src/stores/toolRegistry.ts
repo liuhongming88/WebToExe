@@ -386,6 +386,30 @@ register(
 
 register(
   {
+    name: "scavenge_skill",
+    description:
+      "V8.0 能力缺口自主补全：按关键字搜索 GitHub 开源工具（Star 排序），免费 LLM 评估 README，" +
+      "确认 CLI 可调用后请示用户【允许并安装】；安装 + 热重载后返回，主脑继续原任务。" +
+      "用于「主脑缺某能力」时自动搬救兵。",
+    args: {
+      keyword: { type: "string", description: "能力缺口关键字，如 video to gif cli", required: true },
+      task: { type: "string", description: "当前受阻任务描述（安装后恢复上下文）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const keyword = str(args, "keyword");
+    const task = typeof args.task === "string" && args.task.trim() ? args.task.trim() : "";
+    ctx.onProgress?.(`能力缺口补全：搜索 GitHub「${keyword}」…`);
+    const r = await api.scavengeSkill(keyword);
+    // 评估通过 → 交 UI 层黄卡【允许/拒绝】；安装后经 resumeAfterInstall 恢复任务。
+    ctx.onProgress?.(`能力缺口补全：找到「${r.repo.fullName}」(${r.repo.stars}⭐)，等待用户确认`);
+    return { status: "awaiting", keyword: r.keyword, repo: r.repo, task };
+  },
+);
+
+register(
+  {
     name: "open_app",
     description:
       "OS 级：打开外部应用（浏览器 / 编辑器 / 系统应用白名单，或项目/用户目录内的可执行文件）。" +

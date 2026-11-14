@@ -101,10 +101,41 @@ impl PythonBuilder {
 
         // ---- checking_toolchain ----
         stage(app, build_id, "checking_toolchain", "检查 Python 环境");
-        let Some(python) = find_python().await else {
+        // 1) 系统 Python（PATH 上的 python/python3/py）
+        let mut python: Option<String> = find_python().await;
+        // 2) 无系统 Python → 静默部署托管 Python 运行时（绿色包，自动下载解压，无需手动安装）
+        if python.is_none() {
+            stage(
+                app,
+                build_id,
+                "checking_toolchain",
+                "未检测到系统 Python，正在静默部署内置 Python 运行时…",
+            );
+            match crate::toolchain::ensure_and_bin("python", app).await {
+                Ok(p) => {
+                    let p = p.to_string_lossy().to_string();
+                    log_line(
+                        app,
+                        build_id,
+                        "stdout",
+                        &format!("已部署内置 Python 运行时：{p}"),
+                    );
+                    python = Some(p);
+                }
+                Err(e) => {
+                    log_line(
+                        app,
+                        build_id,
+                        "stderr",
+                        &format!("内置 Python 运行时部署失败：{}", e.message),
+                    );
+                }
+            }
+        }
+        let Some(python) = python else {
             return Err(AppError::new(
                 "PYTHON_NOT_FOUND",
-                "未检测到 Python 环境。请安装 Python 3.9+（安装时勾选 Add Python to PATH），安装后重启平台再试",
+                "未检测到 Python 环境，且内置 Python 运行时部署失败。请检查网络后重试（平台会自动静默部署，无需手动安装）",
             ));
         };
         log_line(app, build_id, "stdout", &format!("Python 环境：{python}"));
