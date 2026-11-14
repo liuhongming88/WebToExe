@@ -1,10 +1,10 @@
 {
   "version": "8.0.0",
-  "notes": "WebToExeLhm v8.0.0：手机远控 H5（WebSocket 多端协同，一次性配对 token + 白名单指令）；绿色运行时自动检测（node 缺失后台静默安装 + 环境体检面板）；技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认）；长期记忆增删清空；孤儿 msedgewebview2 启动前精准清理（按数据目录标记，不误杀 Edge）；子 Webview 数据目录失败自愈轮换（根治 0x8007139F 与网页加载失败）；纯净出包（移除调试端口）。",
-  "pub_date": "2026-11-14T09:49:22Z",
+  "notes": "WebToExeLhm v8.0.0 正式版：① 网关原生健康度打分路由（成功率 100% 优先 → 延迟低者优先，5xx/429 自动降级 5 分钟）+ 渠道频控账本（每渠道 20 次/60s，防 IP 封禁）；② Tool Call 救援插件（围栏 JSON / 半截 JSON / 纯文本工具调用兜底解析，小模型不再因格式乱飘罢工）；③ 扩展中心重构为全屏 ExtensionHub 六大 Tab（已安装 / 发现新技能 / 添加本地技能 / 手机遥控 / 免费模型池 / Skill 天梯热榜），免费模型池内置算力健康度看板（绿黄红点 + 延迟 + 频控水位）；④ 手机远控 H5（WebSocket 多端协同，一次性配对 token + 白名单指令）；⑤ 绿色运行时自动检测；⑥ 长期记忆增删清空；⑦ 孤儿 msedgewebview2 启动前精准清理；⑧ 纯净出包。",
+  "pub_date": "2026-11-14T14:48:22Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVM5U1FtUjZablF6U0VwUlRYSmpMMVZCTUZCb1NFY3hkMGhMU1RoVVUwcDBiV0UzVjFWUmRHRmFPRGxaU2tWMU0ybElWMlU1YkVzeGNUaHZRUzluVUZGcU9HWmFWRGd5T1dJeE9YSXhPVXd6U2tGV1VtZHJQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME5qUTVOell5Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmT0M0d0xqQmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pndU1DNHdDbWxsZEhWTGJ6UTVXVVF4VWt0MFVsTkJZMlY2WkdKMlZtNUZLMDFOWkcwNVYwSXllblJMUTA1WVJ6Tk1lbXBYT1RkMWFrWnBSbWQzV1V4bFRVdEZUVTVFTW5wblVtRndiR1ZtWVVOT05EQnpOMEpHTlVKUlBUMEs=",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQS9IM051ZVJpSTBpdGFzbUNUZ1hRdkRnYnVIQnRZclBUa3BYcDB0VUc1Nm9YNktyLzdpUEpxSWxwZkt3NXBQYzk2NVFJWWcyaXFBQ0xmWXBiQ1FxWmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NjY3NzAyCWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wClM5VVlRYUhXVXBaNmlGRVRHc0FlOTlIYko2V3VhL3BtcmpZM0RQZEdpY2k2TnI5ODVQQW5uWUNhWHdtUDd6alhBSm1QOVE0TURIL3NCN2lHSk5ZYUJRPT0K",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
     }
   }
