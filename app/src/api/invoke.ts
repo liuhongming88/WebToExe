@@ -1337,6 +1337,14 @@ export const api = {
       tools,
       maxTokens: maxTokens ?? null,
     }),
+  /** P1 工具循环 · 开发者模式：走「开发者网关」配置（顶层 baseUrl/model/apiKey），
+   *  不受 API 兜底开关限制；DevTerminal 需求经 toolRegistry 调 write_file / compile。 */
+  devChatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number) =>
+    invoke<ToolChatResult>("dev_chat_with_tools", {
+      messages,
+      tools,
+      maxTokens: maxTokens ?? null,
+    }),
   /** 🚀 开发者模式：直连外脑网关生成代码（不受 API 兜底开关限制，按语言提取代码块）。
    * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略 */
   generateDevCode: (requirement: string, language: string, stage?: string) =>

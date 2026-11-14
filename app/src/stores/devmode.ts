@@ -13,6 +13,7 @@ import { isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./req
 import { useSkillsStore } from "./skills";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
+import { runModelToolLoop } from "./toolLoop";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -88,6 +89,24 @@ const FORCE_DEGRADE_RULE = [
   "④ 严禁把模型二进制写死进源码、严禁依赖平台自动下载超大模型；",
   "⑤ 确实需要第三方头文件时，用 #if __has_include(<xxx.h>) 条件编译提供无该库的降级实现；",
   "⑥ 「编译通过 + 无模型时优雅降级 + UI 完整」是硬性验收标准，缺一即不合格。",
+].join("\n");
+
+/**
+ * 开发者模式工具闭环系统提示（问题②：DevTerminal 必须像专业模式一样走 toolRegistry）。
+ * 与 TOOL_REPAIR_SYSTEM 的区别：这是「从零生成」，不是「修复已有代码」，
+ * 因此首推 write_file 整份落盘，再 compile 本地构建验证，成功 finish 收尾。
+ */
+const DEV_TOOLS_SYSTEM = [
+  "你是内部专家工程师，负责把用户的开发需求落地为【可编译通过】的源码。",
+  "必须按以下流程推进，严禁只给代码块就收尾：",
+  "1. 明确入口文件后，优先用 write_file 提交完整源码（整份落盘，自动备份）；局部追加/修改可用 apply_patch 提交 SEARCH/REPLACE 补丁块；",
+  "2. 写完必须用 compile 触发本地构建验证（syntax_check 只是语法快检，不能替代完整编译）；编译失败则按报错继续修复（apply_patch / write_file），成功后再次 compile；",
+  "3. 编译成功后调用 finish 收尾，给出简短总结；",
+  "4. 需要了解项目现状时可用 list_dir / read_file / grep / syntax_check；",
+  "5. 遇到缺头文件 / 缺库 / 缺工具链报错，先 check_env 确认缺什么，再 install_env 静默安装；安装完成（ready）后重新 compile，禁止直接放弃或让用户手动装；",
+  "6. 工具失败时换一种方式，禁止重复同一调用；",
+  "7. 每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
+  CONSTRAINT,
 ].join("\n");
 
 /** 用户明确在要程序 / 游戏 / 代码的意图关键词 */
@@ -458,6 +477,154 @@ export const useDevmodeStore = defineStore("devmode", {
       const total = Math.min(code.length, 20000);
       const shown = code.length > total ? `${code.slice(0, total)}\n…（输出过长，终端只显示前 20000 字符）` : code;
       this.log("stream", shown);
+    },
+
+    /**
+     * 开发者工具闭环（问题② · DevTerminal 接入 toolRegistry）：
+     * 用户输入「生成需求」时像专业模式一样走 runModelToolLoop——模型经 toolRegistry
+     * 调 write_file / apply_patch 落盘、compile 本地构建验证、finish 收尾，而不是
+     * 只做纯文本聊天。通道打到开发者网关（devChatWithTools），不受 API 兜底开关限制。
+     *
+     * 回退策略：分析类意图 / 网关不支持 function calling / 循环失败 → 回退 generate
+     * （纯 API 流水线）。成功则复用 waitBuildDone 等跟踪构建结果。
+     */
+    async generateWithTools(requirement: string): Promise<boolean> {
+      const req = requirement.trim();
+      if (!req || this.busy) return false;
+      // 分析类意图不需要工具（纯文本回复，不落盘不编译）→ 直接走原 API 流水线
+      if (isAnalyzeIntent(req)) {
+        await this.generate(req);
+        return true;
+      }
+
+      const project = useProjectStore();
+      const skills = useSkillsStore();
+      const build = useBuildStore();
+      const preview = usePreviewStore();
+      const toast = useToastStore();
+      const usage = useUsageStore();
+
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        // 需求理解：与 generate 一致（探测 + 能力契约），再拼工具闭环提示
+        const requirement = useRequirementStore();
+        await requirement.analyze(req, skills.language);
+
+        // 目录：写码前确保项目根存在（与 generate 同规则）
+        if (!project.root) {
+          const ok = await project.ensureAuto(req);
+          if (!ok) {
+            this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
+            return false;
+          }
+        } else if (project.autoCreated && build.stage === "done") {
+          const ok = await project.ensureAuto(req, true);
+          if (!ok) {
+            this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
+            return false;
+          }
+        }
+        const root = project.root;
+        if (!root) {
+          this.log("err", "项目目录不可用");
+          return false;
+        }
+        // 清理旧源码，避免残留文件干扰构建（与 generate 一致）
+        try {
+          await api.prepareProjectSrc(root, skills.language);
+        } catch (e) {
+          this.log("err", `清理旧源码失败：${errMsg(e)}`);
+        }
+
+        this.log("sys", "[TOOLS] 开发者工具闭环已就绪：模型将经 toolRegistry 落盘并编译");
+        const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
+        const user = [
+          "【用户原始需求】",
+          req,
+          "",
+          "请完成该需求：先用 list_dir / read_file 了解项目现状（可选），再用 write_file 提交完整可编译源码，然后 compile 本地构建验证；",
+          "编译失败则按报错继续修复（apply_patch / write_file），成功后再次 compile；编译通过后调用 finish 收尾。",
+          "每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
+        ].join("\n");
+
+        const loop = await runModelToolLoop({
+          system: `${DEV_TOOLS_SYSTEM}${degradeRule}`,
+          user,
+          root,
+          language: skills.language,
+          expectBuild: true,
+          maxTurns: 8,
+          maxTokens: 8192,
+          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          onProgress: (m) => this.log("sys", m),
+        });
+
+        if (!loop.ok) {
+          this.log(
+            "warn",
+            `[TOOLS] 工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}，回退纯 API 流水线`,
+          );
+          // 先释放 busy，generate 内部会重新置位并清空终端
+          this.busy = false;
+          await this.generate(req);
+          return false;
+        }
+
+        // 工具循环成功（已 write_file + compile + finish）：提取落盘源码给预览
+        const written = [...loop.steps]
+          .reverse()
+          .find((s) => (s.call.name === "write_file" || s.call.name === "apply_patch") && s.result.ok);
+        let code = "";
+        const entry = (written?.result.data as { entryPath?: string } | undefined)?.entryPath;
+        if (entry) {
+          try {
+            const bundle = await api.readProjectFiles(root, [entry]);
+            code = bundle.files[0]?.code ?? "";
+          } catch {
+            // 读回失败则退用模型最终文本
+          }
+        }
+        if (!code) {
+          const m = loop.content.match(/```(?:cpp|c\+\+|html)?\s*([\s\S]*?)```/i);
+          code = m ? m[1].trim() : "";
+        }
+        if (code) {
+          preview.set(code, "开发者模式");
+          usage.recordCall(req.length, code.length);
+        }
+
+        // 循环内 compile 触发的是原始 startBuild（未跟踪），这里走 build store 做有跟踪的可见构建
+        this.log("sys", "[BUILD] 开始本地编译（工具闭环产物）…");
+        await build.start(root);
+        if (build.startError) {
+          this.log("err", `构建受理失败：${build.startError}`);
+          return false;
+        }
+        const done = await waitBuildDone();
+        if (done?.ok) {
+          this.log("ok", `✅ 编译成功，产物在 ${root}\\dist`);
+          toast.push("🎉 编译成功！", 3000);
+          return true;
+        }
+        const err =
+          done?.error?.trim() ||
+          (done ? `构建失败（${done.code ?? "未知"}）` : "编译超时：请查看右侧执行日志");
+        this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
+        toast.push("编译失败，详见开发者终端", 5000);
+        return false;
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `开发者工具闭环异常：${m}`);
+        notifyLocalGatewayOffline(m);
+        return false;
+      } finally {
+        this.busy = false;
+      }
     },
 
     /**

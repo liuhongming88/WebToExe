@@ -127,8 +127,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       const { useDevmodeStore } = await import("./devmode");
       if (useDevmodeStore().enabled) {
         this.phase = "generating";
-        log.push("ORCHESTRATOR", "👑 代码生成中：已转交 API 流水线（开发者模式）", "info");
-        void useDevmodeStore().generate(text);
+        log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
+        // 问题②：开发者模式经 runModelToolLoop + toolRegistry（write_file / compile），
+        // 不是纯文本聊天；工具闭环失败时 generateWithTools 内部自动回退纯 API 流水线。
+        void useDevmodeStore().generateWithTools(text);
         this.running = false;
         return true;
       }

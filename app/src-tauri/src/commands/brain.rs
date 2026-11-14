@@ -181,6 +181,18 @@ pub async fn chat_with_tools(
     brain::chat_with_tools(messages, tools, max_tokens.unwrap_or(8192)).await
 }
 
+/// P1 工具循环 · 开发者模式：带 OpenAI function calling 的对话，走「开发者网关」配置
+/// （顶层 baseUrl / model / apiKey，来源与 dev_generate_code 一致），不受 API 兜底开关限制。
+/// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
+#[tauri::command]
+pub async fn dev_chat_with_tools(
+    messages: Vec<serde_json::Value>,
+    tools: Vec<serde_json::Value>,
+    max_tokens: Option<u32>,
+) -> Result<brain::ToolChatOutcome, AppError> {
+    brain::chat_with_tools_dev(messages, tools, max_tokens.unwrap_or(8192)).await
+}
+
 /// 🚀 开发者模式直连外脑网关：用顶层网关配置（Base URL / Model / Key）生成代码，
 /// 不受「API 兜底」开关限制；按 skills 语言（cpp / python / html）提取代码块。
 /// 以 `stream: true` 请求，增量通过 `dev-stream` 事件实时推送到开发者终端；

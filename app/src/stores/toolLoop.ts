@@ -71,6 +71,13 @@ export interface ModelToolLoopOptions extends ToolContext {
   /** 模块三 · 关掉 PLAN_PROTOCOL_PROMPT 注入（默认开启） */
   disablePlanProtocol?: boolean;
   /**
+   * V8.0 收尾：任务需要产出构建产物（EXE）时置 true。
+   * 模型写入源码（write_file/apply_patch）成功却提前 final（未调用 compile）时，
+   * 不再直接收尾，而是自动把状态推入下一轮推理，强制模型调用 compile 完成构建验证；
+   * 编译成功后再由模型调 finish。最多自动推进 2 次，仍无 compile 则抛出「无法自动完成构建」。
+   */
+  expectBuild?: boolean;
+  /**
    * V8.0 能力缺口自主补全：scavenge_skill 返回 awaiting 时回调（黄卡【允许/拒绝】）。
    * 返回 true=已安装并热重载（循环继续下一轮，模型带新工具重试），false=用户拒绝（降级 needs_user）。
    * 缺省回退到 autoScavenge store 的 Promise 化黄卡。
@@ -196,6 +203,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
   let model = "";
   let failures = 0;
+  /** V8.0 收尾：本轮是否已写入源码 / 已编译 / 已自动推进次数 */
+  let wroteSource = false;
+  let compiled = false;
+  let buildNudges = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -244,6 +255,28 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     }
     if (!calls.length) {
       const content = (r.content ?? "").trim();
+      // V8.0 收尾：write 后未编译且 expectBuild → 自动推下一轮强制编译，绝不提前 final。
+      // 这是「复合指令（先分析再写码 → 编译 → EXE）干一半就停」的根治：
+      // 模型写完源码若不再调工具，平台替它把「继续构建」推回去，直到 compile+finish。
+      if (opts.expectBuild && wroteSource && !compiled) {
+        if (buildNudges < 2) {
+          buildNudges++;
+          messages.push({
+            role: "user",
+            content:
+              "【继续构建】你已写入源码但尚未调用 compile。请立即调用 compile 完成本地构建验证；编译失败则按报错继续修复，成功后调用 finish 收尾。不要输出代码块，直接调用工具。",
+          });
+          continue;
+        }
+        return done({
+          ok: false,
+          stopReason: "tool_error",
+          content: "已写入源码但模型多次未调用 compile，无法自动完成构建（已停止，请人工检查）",
+          model,
+          steps,
+          messages,
+        });
+      }
       return done({
         ok: !!content,
         stopReason: content ? "final" : "chat_failed",
@@ -275,6 +308,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         result = await executeTool(call, opts);
       }
       steps.push({ turn, call, result });
+      // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建
+      if (c.name === "write_file" || c.name === "apply_patch") wroteSource = true;
+      if (c.name === "compile" || c.name === "build") compiled = true;
       traceEvent("tool", result.ok, c.name, {
         turn,
         code: result.error?.code,

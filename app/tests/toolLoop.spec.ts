@@ -243,6 +243,58 @@ describe("runModelToolLoop · 工具闭环", () => {
   });
 });
 
+describe("runModelToolLoop · expectBuild 自动推进（V8.0 复合指令闭环）", () => {
+  it("write_file 后模型提前 final（未 compile）→ 自动推下一轮强制 compile → finish", async () => {
+    const chat = scripted([
+      // ① 写入源码
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ② 模型以为完成，只回文本（无工具）→ 平台应拦截，不提前 final
+      { content: "代码已写好" },
+      // ③ 平台 nudge 后，模型继续调 compile
+      { calls: [{ name: "compile", args: {} }] },
+      // ④ 编译完成 → finish
+      { calls: [{ name: "finish", args: { summary: "构建成功" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "先分析，再写一个 Hello World，编译出 EXE",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: true,
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.stopReason).toBe("final");
+    // 关键：write_file 之后确实继续走到了 compile，而不是停在 write 后
+    const names = r.steps.map((s) => s.call.name);
+    expect(names).toContain("write_file");
+    expect(names).toContain("compile");
+    expect(names.indexOf("write_file")).toBeLessThan(names.indexOf("compile"));
+    // nudge 消息已注入（模型收到「继续构建」）
+    expect(r.messages.some((m) => m.role === "user" && /继续构建/.test(m.content))).toBe(true);
+  });
+
+  it("write_file 后模型一直不 compile → 自动推进 2 次后抛出无法自动构建", async () => {
+    const chat = scripted([
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      { content: "a" }, // final#1 → nudge
+      { content: "b" }, // final#2 → nudge
+      { content: "c" }, // final#3 → 超限 → tool_error
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "写代码并编译",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: true,
+      chat,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("tool_error");
+    expect(r.content).toContain("无法自动完成构建");
+  });
+});
+
 describe("toolSchemasForModel · 下发给模型的 schema", () => {
   const schemas = toolSchemasForModel();
   it("包含核心工具且排除不可用工具", () => {

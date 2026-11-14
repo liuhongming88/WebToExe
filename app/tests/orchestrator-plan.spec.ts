@@ -30,7 +30,7 @@ vi.mock("../src/stores/requirement", () => ({
 
 // devmode 关闭 → 走常规分支（agent.routeAndSend）
 vi.mock("../src/stores/devmode", () => ({
-  useDevmodeStore: () => ({ enabled: false, generate: vi.fn() }),
+  useDevmodeStore: () => ({ enabled: false, generate: vi.fn(), generateWithTools: vi.fn() }),
 }));
 
 // agent.routeAndSend 只断言被调用一次；Plan v1 播种要在 dispatch 之前完成
@@ -80,7 +80,7 @@ describe("模块三 主链：orchestrator.dispatch 播种 Plan v1", () => {
   it("开发者模式下不播种 Plan v1（analyze 由 devmode.generate 单跑）", async () => {
     vi.resetModules();
     vi.doMock("../src/stores/devmode", () => ({
-      useDevmodeStore: () => ({ enabled: true, generate: vi.fn() }),
+      useDevmodeStore: () => ({ enabled: true, generate: vi.fn(), generateWithTools: vi.fn() }),
     }));
     vi.doMock("../src/stores/requirement", () => ({
       useRequirementStore: () => ({ spec: null, taskSpec: null, analyze: async () => {} }),

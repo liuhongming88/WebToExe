@@ -4141,6 +4141,119 @@ pub async fn chat_with_tools(
     })
 }
 
+/// P1 工具循环 · 开发者模式：同 `chat_with_tools` 但走「开发者网关」配置
+/// （顶层 base_url / model / api_key，来源与 `generate_dev_code` 一致），
+/// 不受 `api_fallback` 开关限制。开发者模式（DevTerminal）的用户输入需求
+/// 必须像专业模式一样通过 toolRegistry 调 write_file / compile，而不是
+/// 只做纯文本聊天——本函数让该工具循环打到开发者自己配置的网关通道上。
+/// 超时放宽到 180s（生成代码 + 工具往返，`load_config` 默认 15s 会被掐断）。
+pub async fn chat_with_tools_dev(
+    messages: Vec<serde_json::Value>,
+    tools: Vec<serde_json::Value>,
+    max_tokens: u32,
+) -> Result<ToolChatOutcome, AppError> {
+    let mut cfg = load_config();
+    cfg.enabled = true;
+    cfg.timeout_ms = 180_000;
+    let base = resolve_base(&cfg);
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(AppError::new(
+            "BRAIN_CONFIG_INVALID",
+            "外脑网关地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    let model = cfg.model.trim().to_string();
+    if model.is_empty() {
+        return Err(AppError::new("BRAIN_CONFIG_INVALID", "外脑网关模型名称不能为空"));
+    }
+    if messages.is_empty() {
+        return Err(AppError::new("BRAIN_BAD_ARGS", "messages 不能为空"));
+    }
+    if tools.is_empty() {
+        return Err(AppError::new("BRAIN_BAD_ARGS", "tools 不能为空"));
+    }
+
+    let endpoint = format!("{}/chat/completions", base);
+    let host = host_of(&endpoint);
+    let direct = is_direct_host(&host);
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(180_000));
+    if direct {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "工具调用客户端初始化失败").with_detail(e.to_string()))?;
+
+    let body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "temperature": 0.1,
+        "max_tokens": max_tokens.max(4096),
+        "stream": false,
+    });
+    let key = effective_gateway_key(&base, &cfg.api_key);
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    diag(&format!("[brain] POST {endpoint} (dev tools) host={host} direct={direct}"));
+    let resp = req.send().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", format!("工具调用请求失败（{endpoint}）"))
+            .with_detail(e.to_string())
+    })?;
+    let status = resp.status();
+    let raw = resp.text().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "工具调用响应读取失败").with_detail(e.to_string())
+    })?;
+    if !status.is_success() {
+        return Err(AppError::new(
+            "BRAIN_HTTP_ERROR",
+            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+        )
+        .with_detail(clip_chars(&raw, 300)));
+    }
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
+            .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
+    })?;
+    let message = &value["choices"][0]["message"];
+    let content = message["content"].as_str().unwrap_or("").trim().to_string();
+    let mut tool_calls = Vec::new();
+    if let Some(arr) = message["tool_calls"].as_array() {
+        for c in arr {
+            let name = c["function"]["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            tool_calls.push(ToolCallOut {
+                id: c["id"].as_str().unwrap_or("").to_string(),
+                name,
+                arguments: c["function"]["arguments"]
+                    .as_str()
+                    .unwrap_or("{}")
+                    .to_string(),
+            });
+        }
+    }
+    let note = if content.is_empty() && tool_calls.is_empty() {
+        Some("网关未返回文本或工具调用（可能不支持 function calling）".to_string())
+    } else {
+        None
+    };
+    Ok(ToolChatOutcome {
+        ok: !content.is_empty() || !tool_calls.is_empty(),
+        content,
+        tool_calls,
+        model,
+        note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
