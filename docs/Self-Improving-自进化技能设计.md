@@ -114,7 +114,7 @@ plugins/combo-<ts>/
 | 组合技能自动触发 | 复杂任务成功后**自动**打包（当前手动一键），或按「同类报错命中」自动加载组合技能 | 级别二 + 报错指纹匹配 |
 | 跨会话技能持久化 | 组合技能 + FixMemory 随发行版同步（Gitee 下发 skill-rank 同通道） | 级别二 + 发布流 |
 | 自举沙箱 | apply_self_patch 自改前**自动快照原始内容**到独立备份库，改坏用 `rollback_self_patch` 一键还原（✅ 已落地：`patch.rs` 文件快照实现——无 git 依赖、不触活仓库、跨会话稳定，安全性等价且比 git diff 更简单） | 级别三 + 备份库 |
-| 自进化评估 | 记录「自进化后同类任务成功率」统计，量化进化收益 | 级别一 + trace |
+| 自进化评估 | 记录「自进化修复后任务成功率」+ FixMemory 沉淀数，量化进化收益（✅ 已落地：`evoMetrics.ts`——selfEvoCtx 建立记应用、finishSuccess 记胜、stop(failed) 记败、selfReflect 记沉淀；localStorage 跨会话累计，ExtensionHub 组合面板展示） | 级别一 + trace |
 
 ---
 

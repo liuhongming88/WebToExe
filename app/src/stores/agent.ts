@@ -53,6 +53,7 @@ import { useBuildStore, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
 import { useDevmodeStore } from "./devmode";
+import { useEvoMetricsStore } from "./evoMetrics";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
@@ -2606,6 +2607,8 @@ export const useAgentStore = defineStore("agent", {
           error: detail.slice(0, 2000),
           fixSummary: summarizeToolSteps(loop.steps),
         };
+        // 自进化评估：一次自进化修复被应用（成败待 finishSuccess / stop 结算）
+        useEvoMetricsStore().noteApply();
       }
       // Self-Improving 级别二 · 技能自组装：同步缓存成功步骤序列（含 apply_patch/
       // write_file/read_file/compile 等），供 ExtensionHub「组合技能」面板一键打包。
@@ -3992,6 +3995,14 @@ export const useAgentStore = defineStore("agent", {
         this.selfEvoCtx = null;
         this.lastFailDetail = ""; // 交给自进化总结，避免与硬编码兜底重复写库
         void this.selfReflect(ctx);
+        // 自进化评估：应用自进化修复的任务最终成功 → 记一胜 + 当前累计成功率
+        const evo = useEvoMetricsStore();
+        evo.noteWin();
+        useLogStore().push(
+          "AGENT",
+          `🧪 自进化评估：修复成功率 ${evo.repairSuccessRate}%（${evo.stats.wins}/${evo.repairTotal} 胜），FixMemory 累计沉淀 ${evo.stats.fixWrites} 条`,
+          "info",
+        );
       } else if (this.lastFailDetail) {
         const firstErr =
           this.lastFailDetail
@@ -4068,6 +4079,8 @@ export const useAgentStore = defineStore("agent", {
         const summary = await this.selfReflectSummary(ctx);
         if (summary) {
           await memory.rememberFix(firstErr, summary, ctx.req);
+          // 自进化评估：策略自进化成功沉淀一条 FixMemory
+          useEvoMetricsStore().noteFixWrite();
           log.push(
             "MEMORY",
             "🧠 Self-Improving：已完成一次策略自进化，沉淀「报错→修复」记忆（含用户需求）",
@@ -4079,6 +4092,8 @@ export const useAgentStore = defineStore("agent", {
         // 模型不可用 → 回退硬编码兜底
       }
       await memory.rememberFix(firstErr, fallback, ctx.req);
+      // 自进化评估：兜底路径同样沉淀一条 FixMemory（绝不丢记忆）
+      useEvoMetricsStore().noteFixWrite();
     },
 
     /**
@@ -5228,6 +5243,12 @@ export const useAgentStore = defineStore("agent", {
       this.phase = phase;
       this.countdown = 0;
       this.status = status;
+      // 自进化评估：任务失败且本轮用过自进化修复 → 记一败。失败即丢弃反思上下文，
+      // 避免陈旧 selfEvoCtx 污染下一轮成功（顺带修掉潜在陈旧上下文误触发自进化）。
+      if (phase === "failed" && this.selfEvoCtx) {
+        this.selfEvoCtx = null;
+        useEvoMetricsStore().noteLoss();
+      }
       // 总控徽标同步：成功 / 中止 / 暂停 由执行智能体回报给 Orchestrator
       const orch = useOrchestratorStore();
       if (phase === "success") orch.note("done");

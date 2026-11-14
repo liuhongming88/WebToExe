@@ -18,6 +18,7 @@ import { ref, computed, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
+import { useEvoMetricsStore } from "../stores/evoMetrics";
 import { useWebchatStore } from "../stores/webchat";
 import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { useSecurityStore } from "../stores/security";
@@ -250,6 +251,8 @@ const usageOpen = ref(false);
 const webchat = useWebchatStore();
 // 开发者网关配置：连接后 baseUrl/apiKey 写在这里，模型下拉据此拉取 30 款免费模型
 const dev = useDevmodeStore();
+// Self-Improving 级别四 · 自进化评估：跟踪修复成功率（量化进化收益）
+const evo = useEvoMetricsStore();
 
 // ================= 区块 A · 大模型 =================
 const gatewayModels = ref<string[]>([]);
@@ -1220,6 +1223,13 @@ async function usePrompt(p: PromptHit) {
                   <input type="checkbox" :checked="dev.autoComboSkill" @change="toggleAutoCombo" />
                   <span>成功后自动组装（关闭则只保留下方手动一键）</span>
                 </label>
+                <!-- Self-Improving 级别四 · 演进④：自进化评估（量化进化收益） -->
+                <div class="combo-eval">
+                  🧪 自进化评估：修复成功率 <b>{{ evo.repairSuccessRate }}%</b>
+                  <span class="combo-eval-sub">
+                    （{{ evo.stats.wins }}/{{ evo.repairTotal }} 胜 · FixMemory 沉淀 {{ evo.stats.fixWrites }} 条）
+                  </span>
+                </div>
               </div>
               <div class="combo-steps">
                 <div v-if="!comboSteps.length" class="ext-empty">
@@ -1634,6 +1644,17 @@ async function usePrompt(p: PromptHit) {
 .combo-auto input {
   accent-color: #6c7cff;
   cursor: pointer;
+}
+.combo-eval {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #b9c0cc;
+}
+.combo-eval b {
+  color: #7ee2a8;
+}
+.combo-eval-sub {
+  color: #9ca3af;
 }
 .combo-steps {
   display: flex;
