@@ -9,6 +9,12 @@
 //   3. 双源（Gitee / GitHub）候选统一展示，安装后实时刷新技能列表（Gitee → skills/，
 //      GitHub → plugins/），已安装行自动标记。
 import { ref, watch, nextTick, onBeforeUnmount } from "vue";
+
+/**
+ * embedded=true：以「内嵌面板」形态渲染（供【扩展中心 → 发现新技能】Tab 使用），
+ * 不 Teleport、不铺遮罩、不固定尺寸，由外层容器给空间；关闭仍走 discover.close。
+ */
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 import { api, errMsg, type SkillRepo } from "../../api/invoke";
 import { extractWishKeyword } from "../../stores/autoScavenge";
 import { useDiscoverStore } from "../../stores/discover";
@@ -285,9 +291,18 @@ watch(
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="discover.open" class="mask" @click.self="close">
-      <div class="modal" role="dialog" aria-modal="true" aria-label="发现技能">
+  <Teleport to="body" :disabled="props.embedded">
+    <div
+      v-if="props.embedded || discover.open"
+      :class="props.embedded ? 'mask mask-embedded' : 'mask'"
+      @click.self="props.embedded ? undefined : close()"
+    >
+      <div
+        :class="props.embedded ? 'modal modal-embedded' : 'modal'"
+        role="dialog"
+        aria-modal="true"
+        aria-label="发现技能"
+      >
         <div class="head">
           <div>
             <h2>发现技能</h2>
@@ -485,6 +500,25 @@ watch(
   justify-content: center;
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(2px);
+}
+/* 内嵌形态：撑满外层 Tab，去掉遮罩与浮层视觉 */
+.mask-embedded {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  backdrop-filter: none;
+  display: block;
+}
+.modal-embedded {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
 }
 .modal {
   width: 680px;

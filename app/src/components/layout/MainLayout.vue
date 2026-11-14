@@ -17,7 +17,7 @@ import ClarifyModal from "../workbench/ClarifyModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
-import ExtensionCenter from "../ExtensionCenter.vue";
+import ExtensionHub from "../ExtensionHub.vue";
 import NewProjectPopover from "./NewProjectPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
@@ -796,7 +796,7 @@ onMounted(() => {
               </svg>
               <span class="txt">扩展中心</span>
             </button>
-            <ExtensionCenter v-model:visible="showExtension" />
+            <ExtensionHub v-model:visible="showExtension" />
           </div>
           <button class="rail-btn bottom" title="全局设置" @click="router.push('/settings')">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

@@ -12,6 +12,12 @@ import { useToastStore } from "../../stores/toast";
 
 const emit = defineEmits<{ close: [] }>();
 
+/**
+ * embedded=true：以「内嵌面板」形态渲染（供【扩展中心 → 📱 手机遥控】Tab 使用），
+ * 去掉全屏遮罩与浮层阴影，由外层容器给尺寸。
+ */
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
+
 const toast = useToastStore();
 const open = ref(true);
 const busy = ref(false);
@@ -73,8 +79,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="open" class="mm-mask" @click.self="close" @keydown.esc="close">
-    <div class="mm-card" role="dialog" aria-modal="true" aria-label="多端协同 · 手机遥控">
+  <div
+    v-if="open"
+    :class="props.embedded ? 'mm-mask mm-mask-embedded' : 'mm-mask'"
+    @click.self="props.embedded ? undefined : close()"
+    @keydown.esc="props.embedded ? undefined : close()"
+  >
+    <div
+      :class="props.embedded ? 'mm-card mm-card-embedded' : 'mm-card'"
+      role="dialog"
+      aria-modal="true"
+      aria-label="多端协同 · 手机遥控"
+    >
       <div class="mm-head">
         <span class="mm-title">📱 多端协同 · 手机遥控</span>
         <button class="mm-x" aria-label="关闭" @click="close">✕</button>
@@ -119,6 +135,23 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: center;
   background: rgba(5, 8, 16, 0.62);
   backdrop-filter: blur(3px);
+}
+/* 内嵌形态：撑满外层 Tab，去掉遮罩与浮层视觉 */
+.mm-mask-embedded {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  background: transparent;
+  backdrop-filter: none;
+  display: block;
+}
+.mm-card-embedded {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  border: none;
+  box-shadow: none;
+  background: transparent;
 }
 .mm-card {
   width: min(460px, 92vw);

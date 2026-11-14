@@ -369,6 +369,7 @@ pub fn run() {
             commands::os_tools::os_move_file,
             commands::os_tools::os_delete_entry,
             commands::os_tools::os_open_app,
+            commands::gateway::gateway_provider_health,
             memory::memory_load,
             memory::memory_remember_env,
             memory::memory_remember_pref,

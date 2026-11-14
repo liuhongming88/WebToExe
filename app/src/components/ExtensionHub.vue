@@ -1,5 +1,12 @@
-<!-- 扩展中心：插件与免费大模型网关入口。
-     Popover 版：从侧边栏「扩展中心」按钮向上展开的气泡卡片（父级须为 relative）。
+<!-- 扩展中心 · Extension Hub（V8.0 大 UI 重构）——
+     从侧边栏「扩展中心」按钮打开的全屏大弹窗，六个大 Tab 一次搭齐：
+       ① 📦 已安装（插件/技能：运行 · 核验 · 卸载）
+       ② 🔍 发现新技能（按意愿搜索 Gitee/GitHub，内嵌 SkillDiscoverModal）
+       ③ ✨ 添加本地技能（网址→网页插件 / 软件名→技能 / 手动封装 EXE）
+       ④ 📱 手机遥控（同 WiFi 扫码配对，内嵌 MobileRemotePanel）
+       ⑤ 🧠 免费模型池（算力健康度看板：绿/黄/红点 + 延迟 + 频控水位）
+       ⑥ 🔥 Skill 天梯热榜（官方每日精选，一键吞噬）
+     历史沿革：Popover → 居中 Modal → 本版全屏 Hub。
      V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。
      V6.3 极简重构：面板按「三个极简区块（类似 iOS 设置）」组织——
@@ -18,6 +25,10 @@ import { useUsageStore } from "../stores/usage";
 import { useProjectStore } from "../stores/project";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import UsagePanel from "./common/UsagePanel.vue";
+import SkillRankPanel from "./skills/SkillRankPanel.vue";
+import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
+import MobileRemotePanel from "./common/MobileRemotePanel.vue";
+import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
@@ -85,6 +96,58 @@ async function submitManualExe() {
     manualExeMsg.value = { ok: false, text: `封装失败：${errMsg(e)}` };
   } finally {
     manualExeBusy.value = false;
+  }
+}
+
+// ---- V8.0 Agent Reach · API/MCP 插件（最后一种插件形态）----
+// 允许用户直接填 API 地址（rest）或 MCP 启动命令（mcp），平台自动生成
+// plugin.json（type=api + apiKind + endpoint + credentialRef）+ index.mjs 适配器；
+// API Key 经后端 DPAPI 加密落盘（secrets/<id>.bin），plugin.json 与前端日志绝不明文。
+const apiFormOpen = ref(false);
+const apiBusy = ref(false);
+const apiEndpoint = ref("");
+const apiKind = ref<"rest" | "mcp">("rest");
+const apiName = ref("");
+const apiDesc = ref("");
+const apiKey = ref("");
+const apiMsg = ref<{ ok: boolean; text: string } | null>(null);
+
+/** 提交 API/MCP 接入：调 api.apiToPlugin（Key 后端 DPAPI 加密，前端不回显） */
+async function submitApiPlugin() {
+  if (!apiEndpoint.value.trim()) {
+    apiMsg.value = { ok: false, text: "请先填写 API 地址或 MCP 启动命令" };
+    return;
+  }
+  if (apiKind.value === "rest" && !/^https?:\/\//i.test(apiEndpoint.value.trim())) {
+    apiMsg.value = { ok: false, text: "REST API 地址需以 http:// 或 https:// 开头" };
+    return;
+  }
+  apiBusy.value = true;
+  apiMsg.value = null;
+  try {
+    const info = await api.apiToPlugin({
+      endpoint: apiEndpoint.value.trim(),
+      apiKind: apiKind.value,
+      name: apiName.value || undefined,
+      description: apiDesc.value || undefined,
+      apiKey: apiKey.value || undefined,
+    });
+    apiMsg.value = {
+      ok: true,
+      text:
+        apiKind.value === "mcp"
+          ? `✓ 「${info.name}」已接入为 MCP 服务插件（主脑可经 callApi 直连，Key 已入保险箱）`
+          : `✓ 「${info.name}」已接入为 API 插件（主脑可经 callApi 直连，Key 已入保险箱）`,
+    };
+    apiEndpoint.value = "";
+    apiName.value = "";
+    apiDesc.value = "";
+    apiKey.value = "";
+    void pluginStore.fetchPlugins();
+  } catch (e) {
+    apiMsg.value = { ok: false, text: `接入失败：${errMsg(e)}` };
+  } finally {
+    apiBusy.value = false;
   }
 }
 
@@ -284,18 +347,22 @@ const flowStateText = computed(() => {
 });
 
 // 展开时刷新插件列表 + 读回网关配置并自动拉取模型列表 + 站点清单（供网址判断）。
-// 注：扩展中心 Popover 严格落在左栏宽度内（见 .ext-popover width:100%），从不越界到中栏
-// 的原生 Webview，二者无几何重叠，因此打开弹窗**不需要** setOverlay 隐藏网页——之前
-// 的 setOverlay(true) 会在点「扩展中心」按钮时把整个网页面板藏掉，用户感知为 bug。
+// V8.0 升级为居中大 Modal（覆盖中栏原生 Webview 区域）→ 打开时必须 setOverlay(true)
+// 隐藏网页，否则原生层永远盖在 HTML 之上，用户感知为「弹窗被网页盖死」。
 watch(
   () => props.visible,
   (v) => {
     if (v) {
-      pluginStore.fetchPlugins();
+      void webchat.setOverlay(true);
+      void pluginStore.fetchPlugins();
       void dev.loadGateway();
       void loadGatewayModels();
       void webchat.ensureSites();
       void usage.sync();
+      // 预取技能库（天梯已安装标记 + 我的插件 Tab 依赖）
+      void import("../stores/skills").then((m) => m.useSkillsStore().ensure());
+    } else {
+      void webchat.setOverlay(false);
     }
   },
 );
@@ -488,6 +555,9 @@ function iconOf(p: PluginInfo): string {
       return "🧪";
     case "verify":
       return "✅";
+    case "api":
+      // V8.0 Agent Reach：直连外部 API/MCP 服务
+      return "🔌";
     case "skill":
     default:
       return p.methods.includes("runExe") ? "📦" : "🧩";
@@ -621,329 +691,565 @@ async function uninstallPlugin(p: PluginInfo) {
 function closeModal() {
   emit("update:visible", false);
 }
+
+// ================= V8.0 · Tab 化大弹窗 =================
+// 扩展中心从 Popover 三区块升级为居中大 Modal + 顶部大 Tab 导航。
+// Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
+// 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
+//（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
+type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank";
+const activeTab = ref<ExtTab>("installed");
+const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
+  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
+  { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
+  { id: "addlocal", label: "添加本地技能", icon: "✨", tip: "网址→网页插件 / 软件名→技能，含手动封装本地 EXE" },
+  { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码配对，用手机远程指挥电脑" },
+  { id: "models", label: "免费模型池", icon: "🧠", tip: "算力健康度：每个免费渠道的通断 / 延迟 / 频控水位" },
+  { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
+];
+function switchTab(id: ExtTab) {
+  activeTab.value = id;
+  if (id === "installed") void pluginStore.fetchPlugins();
+}
+
 </script>
 
 <template>
-  <!-- Popover 必须严格落在左栏 HTML 带内：原生 Webview 画在中栏且永远盖住同矩形 HTML，
-       弹窗一旦越界到中栏就会被网页挡住。宽度 = 左栏宽度（由 MainLayout 的 railW 控制）。 -->
-  <div v-if="visible" class="ext-popover">
-    <!-- 透明遮罩：盖住整页，点任意处关闭（位于卡片下方） -->
-    <div class="ext-backdrop" @click="closeModal"></div>
-
-    <div class="ext-card">
-      <!-- ============ 区块 A · 大模型 ============ -->
-      <div class="ext-section">
-        <div class="ext-section-title">大模型</div>
-        <div class="ext-model-row">
-          <select
-            v-if="gatewayModels.length"
-            class="ext-model-select"
-            :value="selectedModel"
-            :disabled="modelLoading"
-            title="免费模型下拉：选中即发送"
-            @change="onModelChange"
-          >
-            <option v-for="m in gatewayModels" :key="m" :value="m">{{ m }}</option>
-          </select>
-          <div v-else class="ext-model-empty">未拉取模型</div>
-          <button
-            class="ext-get-btn"
-            :disabled="isInstalling || modelLoading"
-            title="一键下载安装官方免 Key Provider，接入内嵌网关"
-            @click="installFreeFromGitee"
-          >
-            <span v-if="isInstalling" class="ext-spinner" />
-            <span v-else>⚡</span>
-            {{ isInstalling ? "获取中…" : "一键获取" }}
-          </button>
-          <button
-            class="ext-refresh-btn"
-            :disabled="modelLoading"
-            title="重新拉取模型列表"
-            @click="loadGatewayModels"
-          >
-            {{ modelLoading ? "…" : "🔄" }}
-          </button>
-        </div>
-        <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
-          {{ installMsg.text }}
-        </div>
-        <div v-else-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
-          {{ modelMsg }}
-        </div>
-        <!-- 今日免费额度：极简一行小字，点开完整看板 -->
-        <div
-          class="ext-usage-line"
-          :class="{ warn: usage.warning, over: usage.exhausted }"
-          :title="`${usage.sourceLabel} · 点击查看今日免费额度明细`"
-          @click="usageOpen = true"
-        >
-          今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
-          {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
-        </div>
-      </div>
-
-      <!-- ============ 区块 B · 接入新工具 ============ -->
-      <div class="ext-section">
-        <div class="ext-section-title">接入新工具</div>
-        <div class="ext-tool-row">
-          <input
-            v-model="toolKeyword"
-            class="ext-tool-input"
-            placeholder="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）…"
-            title="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）"
-            :disabled="toolBusy || autoLoading"
-            @keyup.enter="submitTool"
-          />
-          <button class="ext-tool-btn" :disabled="toolBusy || autoLoading" @click="submitTool">
-            <span v-if="toolBusy || autoLoading" class="ext-spinner" />
-            <span v-else>✨</span>
-            <span>{{ toolBusy ? "接入中…" : autoLoading ? "生成中…" : "搜索并接入" }}</span>
-          </button>
-        </div>
-        <!-- 模式标记：把「输入软件名 = 生成技能」明示出来，随输入实时高亮 -->
-        <div class="ext-mode-row">
-          <span class="ext-mode-chip" :class="{ on: toolKind === 'web' }">🧩 网页插件</span>
-          <span class="ext-mode-chip" :class="{ on: toolKind === 'skill' }">🧠 生成技能 · SKILL</span>
-          <span class="ext-mode-tip">
-            {{
-              toolKind === "web"
-                ? "抓页面 → 网页插件"
-                : toolKind === "skill"
-                  ? "封装本机软件 → 技能"
-                  : "输入后自动判断"
-            }}
-          </span>
-        </div>
-        <div class="ext-tool-hint">💡 支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
-        <!-- V6.5-3 长文本归纳：一键生成项目架构说明书（Map-Reduce） -->
-        <div class="ext-tool-row" style="margin-top: 8px">
-          <button
-            class="ext-tool-btn"
-            :disabled="docBusy"
-            title="收集当前项目全部源码，Map-Reduce 归纳生成架构说明书"
-            @click="analyzeProjectDocs"
-          >
-            <span v-if="docBusy" class="ext-spinner" />
-            <span v-else>📖</span>
-            <span>{{ docBusy ? "分析中…" : "一键生成项目架构说明书" }}</span>
-          </button>
-        </div>
-        <div
-          v-if="docResult"
-          class="ext-flow"
-          style="max-height: 220px; overflow: auto; margin-top: 8px"
-        >
-          <pre style="white-space: pre-wrap; font-size: 11px; margin: 0">{{ docResult }}</pre>
-        </div>
-        <!-- 接入进度：三步流水线，技能生成走到哪一步在面板内直接可见 -->
-        <div v-if="flowVisible" class="ext-flow">
-          <div class="ext-flow-head">
-            <span class="ext-flow-title">{{ lastFlowKind === "web" ? "🧩 生成网页插件" : "🧠 生成技能" }}</span>
-            <span class="ext-flow-state">
-              <span v-if="flowBusy" class="ext-spinner dark" />
-              {{ flowStateText || (flowBusy ? "处理中…" : "等待提交") }}
-            </span>
-            <button class="ext-flow-close" title="收起进度" @click="flowVisible = false">×</button>
+  <!-- V8.0 升级：居中大 Modal（Teleport to body），顶部大 Tab 导航。
+       旧版 Popover 严格落在左栏 340px 内；改为全屏 Modal 后覆盖中栏原生 Webview，
+       因此打开时 setOverlay(true) 隐藏网页（见 watch(visible)）。 -->
+  <Teleport to="body">
+    <div v-if="visible" class="ext-mask" @click.self="closeModal">
+      <div class="ext-modal" role="dialog" aria-modal="true" aria-label="扩展中心">
+        <!-- ============ 头部 ============ -->
+        <div class="ext-head">
+          <div class="ext-head-title">
+            <span class="ext-head-ico">🧩</span>
+            <h2>扩展中心</h2>
+            <span class="ext-head-sub">已安装 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜</span>
           </div>
-          <div class="ext-flow-steps">
-            <span
-              v-for="s in flowSteps"
-              :key="s.label"
-              class="ext-flow-step"
-              :class="s.state"
+          <button class="ext-close" title="关闭" @click="closeModal">×</button>
+        </div>
+
+        <!-- ============ 顶部大 Tab 导航 ============ -->
+        <div class="ext-tabs">
+          <button
+            v-for="t in tabs"
+            :key="t.id"
+            class="ext-tab"
+            :class="{ active: activeTab === t.id, 'ext-tab-hot': t.id === 'rank' }"
+            :title="t.tip"
+            @click="switchTab(t.id)"
+          >
+            <span class="ext-tab-ico">{{ t.icon }}</span>
+            <span class="ext-tab-label">{{ t.label }}</span>
+          </button>
+        </div>
+
+        <!-- ============ Tab 内容 ============ -->
+        <div class="ext-body">
+          <!-- ---- Tab · 大模型 ---- -->
+          <div v-show="activeTab === 'models'" class="ext-section">
+            <!-- 算力健康度看板（IPC 直读网关 ProviderHealthPool + RateLedger） -->
+            <ProviderPoolBlock />
+            <div class="ext-section-title">当前会话模型</div>
+            <div class="ext-model-row">
+              <select
+                v-if="gatewayModels.length"
+                class="ext-model-select"
+                :value="selectedModel"
+                :disabled="modelLoading"
+                title="免费模型下拉：选中即发送"
+                @change="onModelChange"
+              >
+                <option v-for="m in gatewayModels" :key="m" :value="m">{{ m }}</option>
+              </select>
+              <div v-else class="ext-model-empty">未拉取模型</div>
+              <button
+                class="ext-get-btn"
+                :disabled="isInstalling || modelLoading"
+                title="一键下载安装官方免 Key Provider，接入内嵌网关"
+                @click="installFreeFromGitee"
+              >
+                <span v-if="isInstalling" class="ext-spinner" />
+                <span v-else>⚡</span>
+                {{ isInstalling ? "获取中…" : "一键获取" }}
+              </button>
+              <button
+                class="ext-refresh-btn"
+                :disabled="modelLoading"
+                title="重新拉取模型列表"
+                @click="loadGatewayModels"
+              >
+                {{ modelLoading ? "…" : "🔄" }}
+              </button>
+            </div>
+            <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
+              {{ installMsg.text }}
+            </div>
+            <div v-else-if="modelMsg" :class="['ext-msg', modelMsg.startsWith('✅') ? 'ok' : 'err']">
+              {{ modelMsg }}
+            </div>
+            <!-- 今日免费额度：极简一行小字，点开完整看板 -->
+            <div
+              class="ext-usage-line"
+              :class="{ warn: usage.warning, over: usage.exhausted }"
+              :title="`${usage.sourceLabel} · 点击查看今日免费额度明细`"
+              @click="usageOpen = true"
             >
-              <span class="ext-flow-dot">{{
-                s.state === "done" ? "✓" : s.state === "fail" ? "✕" : s.state === "doing" ? "●" : "○"
-              }}</span>{{ s.label }}
-            </span>
+              今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
+              {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
+            </div>
           </div>
-          <div v-if="autoStage === 'picking' && autoSource === 'ext'" class="ext-flow-more">
-            命中 {{ autoCandidates.length }} 个程序，请在页面顶部的候选弹窗中选择要封装的那个。
-          </div>
-        </div>
-        <div v-if="toolMsg && lastFlowKind === 'web'" :class="['ext-msg', toolMsg.ok ? 'ok' : 'err']">
-          {{ toolMsg.text }}
-        </div>
 
-        <!-- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）：选文件 + 交互类型 + 参数模板 + 产物清单 -->
-        <div class="ext-gui-wrap">
-          <button class="ext-gui-toggle" @click="manualExeOpen = !manualExeOpen">
-            <span>{{ manualExeOpen ? "▾" : "▸" }}</span>
-            高级：手动封装本地 EXE（GUI / 命令行）
-          </button>
-          <div v-if="manualExeOpen" class="ext-gui-panel">
-            <div class="ext-gui-row">
+          <!-- ---- Tab · 接入新工具 ---- -->
+          <div v-show="activeTab === 'addlocal'" class="ext-section">
+            <div class="ext-section-title">接入新工具</div>
+            <div class="ext-tool-row">
               <input
-                v-model="manualExePath"
+                v-model="toolKeyword"
                 class="ext-tool-input"
-                placeholder="选择 .exe 路径…"
-                :disabled="manualExeBusy"
+                placeholder="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）…"
+                title="输入网址（如 WorkBuddy）或软件名（如 git、ffmpeg）"
+                :disabled="toolBusy || autoLoading"
+                @keyup.enter="submitTool"
               />
-              <button class="ext-tool-btn" :disabled="manualExeBusy" @click="pickExeFile">
-                <span v-if="manualExeBusy" class="ext-spinner" />
-                <span v-else>📂</span>
-                <span>选择</span>
+              <button class="ext-tool-btn" :disabled="toolBusy || autoLoading" @click="submitTool">
+                <span v-if="toolBusy || autoLoading" class="ext-spinner" />
+                <span v-else>✨</span>
+                <span>{{ toolBusy ? "接入中…" : autoLoading ? "生成中…" : "搜索并接入" }}</span>
               </button>
             </div>
-            <div class="ext-gui-row">
-              <input v-model="manualExeName" class="ext-tool-input" placeholder="显示名（默认=文件名）" :disabled="manualExeBusy" />
-              <input v-model="manualExeDesc" class="ext-tool-input" placeholder="用途描述（可选）" :disabled="manualExeBusy" />
+            <!-- 模式标记：把「输入软件名 = 生成技能」明示出来，随输入实时高亮 -->
+            <div class="ext-mode-row">
+              <span class="ext-mode-chip" :class="{ on: toolKind === 'web' }">🧩 网页插件</span>
+              <span class="ext-mode-chip" :class="{ on: toolKind === 'skill' }">🧠 生成技能 · SKILL</span>
+              <span class="ext-mode-tip">
+                {{
+                  toolKind === "web"
+                    ? "抓页面 → 网页插件"
+                    : toolKind === "skill"
+                      ? "封装本机软件 → 技能"
+                      : "输入后自动判断"
+                }}
+              </span>
             </div>
-            <div class="ext-gui-row">
-              <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'cli' }">
-                <input v-model="manualExeInteraction" type="radio" value="cli" :disabled="manualExeBusy" />
-                命令行（CLI，可拿 stdout）
-              </label>
-              <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'gui' }">
-                <input v-model="manualExeInteraction" type="radio" value="gui" :disabled="manualExeBusy" />
-                GUI 交互（无 stdout，open_app + 截图 + 键鼠）
-              </label>
-            </div>
-            <template v-if="manualExeInteraction === 'gui'">
-              <div class="ext-gui-row">
-                <input
-                  v-model="manualExeArgsTemplate"
-                  class="ext-tool-input"
-                  placeholder="启动参数模板，如 --input {input} --output {output}"
-                  :disabled="manualExeBusy"
-                  title="主脑调用时用 vars 替换 {占位符}"
-                />
-              </div>
-              <div class="ext-gui-row">
-                <input
-                  v-model="manualExeOutput"
-                  class="ext-tool-input"
-                  placeholder="预期输出文件（逗号分隔），如 out/result.json, out/log.txt"
-                  :disabled="manualExeBusy"
-                  title="调用完 GUI 后 checkOutput / list_dir 核验这些文件"
-                />
-              </div>
-            </template>
-            <div class="ext-gui-actions">
-              <button class="ext-tool-btn" :disabled="manualExeBusy" @click="submitManualExe">
-                <span v-if="manualExeBusy" class="ext-spinner" />
-                <span v-else>📦</span>
-                <span>{{ manualExeBusy ? "封装中…" : "封装为插件" }}</span>
+            <div class="ext-tool-hint">💡 支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
+            <!-- V6.5-3 长文本归纳：一键生成项目架构说明书（Map-Reduce） -->
+            <div class="ext-tool-row" style="margin-top: 8px">
+              <button
+                class="ext-tool-btn"
+                :disabled="docBusy"
+                title="收集当前项目全部源码，Map-Reduce 归纳生成架构说明书"
+                @click="analyzeProjectDocs"
+              >
+                <span v-if="docBusy" class="ext-spinner" />
+                <span v-else>📖</span>
+                <span>{{ docBusy ? "分析中…" : "一键生成项目架构说明书" }}</span>
               </button>
             </div>
-            <div v-if="manualExeMsg" :class="['ext-msg', manualExeMsg.ok ? 'ok' : 'err']">
-              {{ manualExeMsg.text }}
+            <div
+              v-if="docResult"
+              class="ext-flow"
+              style="max-height: 220px; overflow: auto; margin-top: 8px"
+            >
+              <pre style="white-space: pre-wrap; font-size: 11px; margin: 0">{{ docResult }}</pre>
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ============ 区块 C · 我的插件 ============ -->
-      <div class="ext-section">
-        <div class="ext-section-title">我的插件（{{ pluginStore.plugins.length }}）</div>
-        <div class="ext-list">
-          <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
-            <span class="ext-ico">{{ iconOf(p) }}</span>
-            <div class="ext-card-main">
-              <div class="ext-card-name-row">
-                <span class="ext-card-name" :title="p.name">{{ p.name }}</span>
-                <span class="ext-card-type" :title="p.type">{{ p.type }}</span>
-                <span
-                  v-if="p.interactionType === 'gui'"
-                  class="ext-gui-badge"
-                  title="GUI 交互插件：无 stdout，主脑用 open_app + 截图 + 键鼠操作"
-                >
-                  GUI
+            <!-- 接入进度：三步流水线，技能生成走到哪一步在面板内直接可见 -->
+            <div v-if="flowVisible" class="ext-flow">
+              <div class="ext-flow-head">
+                <span class="ext-flow-title">{{ lastFlowKind === "web" ? "🧩 生成网页插件" : "🧠 生成技能" }}</span>
+                <span class="ext-flow-state">
+                  <span v-if="flowBusy" class="ext-spinner dark" />
+                  {{ flowStateText || (flowBusy ? "处理中…" : "等待提交") }}
                 </span>
+                <button class="ext-flow-close" title="收起进度" @click="flowVisible = false">×</button>
+              </div>
+              <div class="ext-flow-steps">
                 <span
-                  v-if="riskOf(p).level !== 'ok'"
-                  class="ext-risk"
-                  :class="riskOf(p).level"
-                  :title="riskOf(p).reasons.join('\n')"
+                  v-for="s in flowSteps"
+                  :key="s.label"
+                  class="ext-flow-step"
+                  :class="s.state"
                 >
-                  ⚠️
+                  <span class="ext-flow-dot">{{
+                    s.state === "done" ? "✓" : s.state === "fail" ? "✕" : s.state === "doing" ? "●" : "○"
+                  }}</span>{{ s.label }}
                 </span>
               </div>
-              <div v-if="p.description" class="ext-card-desc">{{ p.description }}</div>
+              <div v-if="autoStage === 'picking' && autoSource === 'ext'" class="ext-flow-more">
+                命中 {{ autoCandidates.length }} 个程序，请在页面顶部的候选弹窗中选择要封装的那个。
+              </div>
             </div>
-            <button
-              v-if="p.methods.includes('runExe')"
-              class="ext-run-btn"
-              :disabled="runningPluginId === p.id"
-              :title="'运行 ' + p.name"
-              @click="runExePlugin(p)"
-            >
-              {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
-            </button>
-            <button
-              v-if="p.interactionType === 'gui' && p.methods.includes('checkOutput')"
-              class="ext-run-btn"
-              :disabled="runningPluginId === p.id"
-              :title="'核验 ' + p.name + ' 的预期输出文件'"
-              @click="checkGuiOutput(p)"
-            >
-              {{ runningPluginId === p.id ? "核验中…" : "◎ 核验输出" }}
-            </button>
-            <button
-              class="ext-uninstall-btn"
-              :disabled="uninstallingId === p.id"
-              :title="'卸载 ' + p.name"
-              @click="uninstallPlugin(p)"
-            >
-              <span v-if="uninstallingId === p.id" class="ext-spinner" />
-              {{ uninstallingId === p.id ? "" : "卸载" }}
-            </button>
-          </div>
-          <div v-if="!pluginStore.plugins.length" class="ext-empty">
-            暂无插件 · 在上方输入网址或软件名接入
-          </div>
-        </div>
-        <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
-          {{ listMsg.text }}
-        </div>
-      </div>
+            <div v-if="toolMsg && lastFlowKind === 'web'" :class="['ext-msg', toolMsg.ok ? 'ok' : 'err']">
+              {{ toolMsg.text }}
+            </div>
 
-      <!-- 今日免费额度完整看板（点区块 A 里的额度行打开） -->
-      <UsagePanel v-model:open="usageOpen" />
+            <!-- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）：选文件 + 交互类型 + 参数模板 + 产物清单 -->
+            <div class="ext-gui-wrap">
+              <button class="ext-gui-toggle" @click="manualExeOpen = !manualExeOpen">
+                <span>{{ manualExeOpen ? "▾" : "▸" }}</span>
+                高级：手动封装本地 EXE（GUI / 命令行）
+              </button>
+              <div v-if="manualExeOpen" class="ext-gui-panel">
+                <div class="ext-gui-row">
+                  <input
+                    v-model="manualExePath"
+                    class="ext-tool-input"
+                    placeholder="选择 .exe 路径…"
+                    :disabled="manualExeBusy"
+                  />
+                  <button class="ext-tool-btn" :disabled="manualExeBusy" @click="pickExeFile">
+                    <span v-if="manualExeBusy" class="ext-spinner" />
+                    <span v-else>📂</span>
+                    <span>选择</span>
+                  </button>
+                </div>
+                <div class="ext-gui-row">
+                  <input v-model="manualExeName" class="ext-tool-input" placeholder="显示名（默认=文件名）" :disabled="manualExeBusy" />
+                  <input v-model="manualExeDesc" class="ext-tool-input" placeholder="用途描述（可选）" :disabled="manualExeBusy" />
+                </div>
+                <div class="ext-gui-row">
+                  <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'cli' }">
+                    <input v-model="manualExeInteraction" type="radio" value="cli" :disabled="manualExeBusy" />
+                    命令行（CLI，可拿 stdout）
+                  </label>
+                  <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'gui' }">
+                    <input v-model="manualExeInteraction" type="radio" value="gui" :disabled="manualExeBusy" />
+                    GUI 交互（无 stdout，open_app + 截图 + 键鼠）
+                  </label>
+                </div>
+                <template v-if="manualExeInteraction === 'gui'">
+                  <div class="ext-gui-row">
+                    <input
+                      v-model="manualExeArgsTemplate"
+                      class="ext-tool-input"
+                      placeholder="启动参数模板，如 --input {input} --output {output}"
+                      :disabled="manualExeBusy"
+                      title="主脑调用时用 vars 替换 {占位符}"
+                    />
+                  </div>
+                  <div class="ext-gui-row">
+                    <input
+                      v-model="manualExeOutput"
+                      class="ext-tool-input"
+                      placeholder="预期输出文件（逗号分隔），如 out/result.json, out/log.txt"
+                      :disabled="manualExeBusy"
+                      title="调用完 GUI 后 checkOutput / list_dir 核验这些文件"
+                    />
+                  </div>
+                </template>
+                <div class="ext-gui-actions">
+                  <button class="ext-tool-btn" :disabled="manualExeBusy" @click="submitManualExe">
+                    <span v-if="manualExeBusy" class="ext-spinner" />
+                    <span v-else>📦</span>
+                    <span>{{ manualExeBusy ? "封装中…" : "封装为插件" }}</span>
+                  </button>
+                </div>
+                <div v-if="manualExeMsg" :class="['ext-msg', manualExeMsg.ok ? 'ok' : 'err']">
+                  {{ manualExeMsg.text }}
+                </div>
+              </div>
+            </div>
+
+            <!-- V8.0 Agent Reach · API/MCP 插件（最后一种插件形态）：直连外部服务，Key 入 DPAPI 保险箱 -->
+            <div class="ext-gui-wrap" style="margin-top: 10px">
+              <button class="ext-gui-toggle" @click="apiFormOpen = !apiFormOpen">
+                <span>{{ apiFormOpen ? "▾" : "▸" }}</span>
+                Agent Reach：接入 API / MCP 服务插件
+              </button>
+              <div v-if="apiFormOpen" class="ext-gui-panel">
+                <div class="ext-gui-row">
+                  <label class="ext-gui-radio" :class="{ on: apiKind === 'rest' }">
+                    <input v-model="apiKind" type="radio" value="rest" :disabled="apiBusy" />
+                    REST API（http/https）
+                  </label>
+                  <label class="ext-gui-radio" :class="{ on: apiKind === 'mcp' }">
+                    <input v-model="apiKind" type="radio" value="mcp" :disabled="apiBusy" />
+                    MCP 服务（启动命令）
+                  </label>
+                </div>
+                <div class="ext-gui-row">
+                  <input
+                    v-model="apiEndpoint"
+                    class="ext-tool-input"
+                    :placeholder="apiKind === 'rest' ? 'API 地址，如 https://api.xxx.com/v1' : 'MCP 启动命令，如 npx -y @modelcontextprotocol/server-filesystem ./data'"
+                    :disabled="apiBusy"
+                    title="REST：http(s):// 开头；MCP：任意可启动 MCP 服务器的命令"
+                  />
+                </div>
+                <div class="ext-gui-row">
+                  <input v-model="apiName" class="ext-tool-input" placeholder="显示名（可选）" :disabled="apiBusy" />
+                  <input v-model="apiDesc" class="ext-tool-input" placeholder="用途描述（可选）" :disabled="apiBusy" />
+                </div>
+                <div class="ext-gui-row">
+                  <input
+                    v-model="apiKey"
+                    class="ext-tool-input"
+                    type="password"
+                    placeholder="API Key（可选，DPAPI 加密入极客保险箱，绝不明文落盘）"
+                    :disabled="apiBusy"
+                    title="Key 只在生成时传给后端 DPAPI 加密落盘 secrets/<id>.bin；前端日志与 plugin.json 都不出现明文"
+                  />
+                </div>
+                <div class="ext-gui-actions">
+                  <button class="ext-tool-btn" :disabled="apiBusy" @click="submitApiPlugin">
+                    <span v-if="apiBusy" class="ext-spinner" />
+                    <span v-else>🔌</span>
+                    <span>{{ apiBusy ? "接入中…" : "接入为插件" }}</span>
+                  </button>
+                </div>
+                <div class="ext-gui-tip">
+                  🔒 API Key 由 Windows DPAPI 加密保管（绑定本机 + 本用户），仅当主脑调用该插件时在
+                  <b>进程内存</b> 注入 <code>WTE_PLUGIN_SECRET</code>，绝不写入 plugin.json / 前端日志。
+                </div>
+                <div v-if="apiMsg" :class="['ext-msg', apiMsg.ok ? 'ok' : 'err']">
+                  {{ apiMsg.text }}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ---- Tab · 我的插件 ---- -->
+          <div v-show="activeTab === 'installed'" class="ext-section">
+            <div class="ext-section-title">我的插件（{{ pluginStore.plugins.length }}）</div>
+            <div class="ext-list">
+              <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
+                <span class="ext-ico">{{ iconOf(p) }}</span>
+                <div class="ext-card-main">
+                  <div class="ext-card-name-row">
+                    <span class="ext-card-name" :title="p.name">{{ p.name }}</span>
+                    <span class="ext-card-type" :title="p.type">{{ p.type }}</span>
+                    <span
+                      v-if="p.type === 'api'"
+                      class="ext-api-badge"
+                      title="API/MCP 插件：主脑可直连外部服务（callApi），Key 存于 DPAPI 保险箱"
+                    >
+                      [API]
+                    </span>
+                    <span
+                      v-if="p.interactionType === 'gui'"
+                      class="ext-gui-badge"
+                      title="GUI 交互插件：无 stdout，主脑用 open_app + 截图 + 键鼠操作"
+                    >
+                      GUI
+                    </span>
+                    <span
+                      v-if="riskOf(p).level !== 'ok'"
+                      class="ext-risk"
+                      :class="riskOf(p).level"
+                      :title="riskOf(p).reasons.join('\n')"
+                    >
+                      ⚠️
+                    </span>
+                  </div>
+                  <div v-if="p.description" class="ext-card-desc">{{ p.description }}</div>
+                </div>
+                <button
+                  v-if="p.methods.includes('runExe')"
+                  class="ext-run-btn"
+                  :disabled="runningPluginId === p.id"
+                  :title="'运行 ' + p.name"
+                  @click="runExePlugin(p)"
+                >
+                  {{ runningPluginId === p.id ? "运行中…" : "▶ 运行" }}
+                </button>
+                <button
+                  v-if="p.interactionType === 'gui' && p.methods.includes('checkOutput')"
+                  class="ext-run-btn"
+                  :disabled="runningPluginId === p.id"
+                  :title="'核验 ' + p.name + ' 的预期输出文件'"
+                  @click="checkGuiOutput(p)"
+                >
+                  {{ runningPluginId === p.id ? "核验中…" : "◎ 核验输出" }}
+                </button>
+                <button
+                  class="ext-uninstall-btn"
+                  :disabled="uninstallingId === p.id"
+                  :title="'卸载 ' + p.name"
+                  @click="uninstallPlugin(p)"
+                >
+                  <span v-if="uninstallingId === p.id" class="ext-spinner" />
+                  {{ uninstallingId === p.id ? "" : "卸载" }}
+                </button>
+              </div>
+              <div v-if="!pluginStore.plugins.length" class="ext-empty">
+                暂无插件 · 在「接入新工具」输入网址或软件名接入
+              </div>
+            </div>
+            <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
+              {{ listMsg.text }}
+            </div>
+          </div>
+
+          <!-- ---- Tab · 🔍 发现新技能（内嵌技能发现面板，不再另开弹窗） ---- -->
+          <div v-show="activeTab === 'discover'" class="ext-section ext-section-embed">
+            <SkillDiscoverModal embedded />
+          </div>
+
+          <!-- ---- Tab · 📱 手机遥控（内嵌多端协同面板） ---- -->
+          <div v-show="activeTab === 'mobile'" class="ext-section ext-section-embed">
+            <MobileRemotePanel embedded />
+          </div>
+
+          <!-- ---- Tab · 🔥 Skill 天梯热榜 ---- -->
+          <div v-show="activeTab === 'rank'" class="ext-section ext-section-rank">
+            <SkillRankPanel />
+          </div>
+        </div>
+
+        <!-- 今日免费额度完整看板（点区块 A 里的额度行打开） -->
+        <UsagePanel v-model:open="usageOpen" />
+      </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-/* ===== Popover：宽度严格等于左栏，不越界到中栏原生 Webview 区域 ===== */
-.ext-popover {
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  margin-bottom: 8px;
-  width: 100%;
-  /* 最高层级：任何弹窗必须盖在网页之上（原生 Webview 由 setOverlay 隐藏兜底） */
-  z-index: 9999;
-}
-/* 透明遮罩：盖住整页，点任意处关闭（在卡片下方） */
-.ext-backdrop {
+/* ===== V8.0 居中大 Modal（Teleport to body）：覆盖中栏，打开时 setOverlay(true) 隐藏网页 ===== */
+.ext-mask {
   position: fixed;
   inset: 0;
-  z-index: -10;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
 }
-.ext-card {
-  position: relative;
+.ext-modal {
+  /* 全屏大弹窗：宽度吃满 1320px（窄屏自适应），高度占满视口留 24px 呼吸位 */
+  width: min(1320px, calc(100vw - 32px));
+  max-width: none;
+  height: calc(100vh - 48px);
+  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
   background: #1e1e1e;
   border: 1px solid #374151;
-  border-radius: 12px;
-  /* 弹窗在左栏内向上展开，留足顶部余量，避免被 .rail 的 overflow:hidden 裁掉 */
-  max-height: min(66vh, calc(100vh - 96px));
-  overflow: auto;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  border-radius: 14px;
+  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.6);
   color: #e5e7eb;
-  padding: 4px 0 8px;
+  overflow: hidden;
 }
-/* ===== 区块（iOS 设置式分组） ===== */
+/* ===== 头部 ===== */
+.ext-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 10px;
+  flex-shrink: 0;
+}
+.ext-head-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.ext-head-ico {
+  font-size: 16px;
+}
+.ext-head-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f3f4f6;
+}
+.ext-head-sub {
+  font-size: 11px;
+  color: #9ca3af;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ext-close {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #374151;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ext-close:hover {
+  color: #f3f4f6;
+  border-color: #8b5cf6;
+}
+/* ===== 顶部大 Tab 导航 ===== */
+.ext-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0 14px 10px;
+  border-bottom: 1px solid rgba(55, 65, 81, 0.6);
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+.ext-tab {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.ext-tab:hover {
+  color: #e5e7eb;
+  background: rgba(255, 255, 255, 0.05);
+}
+.ext-tab.active {
+  color: #fff;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(217, 70, 239, 0.2));
+  border-color: rgba(139, 92, 246, 0.55);
+}
+.ext-tab-ico {
+  font-size: 14px;
+  line-height: 1;
+}
+/* 🔥 天梯 Tab 特写：火焰脉冲 */
+.ext-tab-hot.active .ext-tab-ico {
+  animation: ext-flame 1.4s ease-in-out infinite;
+}
+@keyframes ext-flame {
+  50% {
+    filter: brightness(1.5);
+    transform: scale(1.12);
+  }
+}
+/* ===== Tab 内容区：可滚动 ===== */
+.ext-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 10px;
+}
+/* ===== 区块（iOS 设置式分组；Tab 内独立，不再有区块间分隔） ===== */
 .ext-section {
-  padding: 12px 14px 4px;
+  padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.ext-section + .ext-section {
-  border-top: 1px solid rgba(55, 65, 81, 0.6);
-  margin-top: 8px;
+/* 天梯热榜面板：占满 Tab 内容区，无额外内边距（自身已有布局） */
+.ext-section-embed {
+  /* 内嵌面板（技能发现 / 手机遥控）：撑满 Tab 剩余高度，滚动交给面板自身 */
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+}
+.ext-section-rank {
+  padding: 8px 16px 12px;
 }
 .ext-section-title {
   font-size: 11px;
@@ -1445,5 +1751,96 @@ function closeModal() {
   border-radius: 999px;
   background: rgba(79, 140, 255, 0.14);
   border: 1px solid rgba(79, 140, 255, 0.45);
+}
+/* V8.0 Agent Reach · API/MCP 插件徽标（插件卡片名字旁，青色系区分本地 EXE/网页） */
+.ext-api-badge {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #4be3c3;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+}
+/* API/MCP 表单安全提示条 */
+.ext-gui-tip {
+  margin-top: 8px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #9ca3af;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.07);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+.ext-gui-tip code {
+  color: #4be3c3;
+  background: rgba(16, 185, 129, 0.12);
+  padding: 0 3px;
+  border-radius: 4px;
+}
+/* ===== Tab · 发现新技能（入口卡片） ===== */
+.ext-discover-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.3);
+}
+.ext-discover-ico {
+  flex-shrink: 0;
+  font-size: 26px;
+}
+.ext-discover-main {
+  flex: 1;
+  min-width: 0;
+}
+.ext-discover-main h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e5e7eb;
+}
+.ext-discover-main p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #9ca3af;
+}
+.ext-discover-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.15s, transform 0.1s;
+}
+.ext-discover-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+.ext-discover-tip {
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: #6b7280;
+  padding: 0 2px;
+}
+@media (max-width: 560px) {
+  .ext-discover-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 </style>

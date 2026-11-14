@@ -672,6 +672,42 @@ export interface PluginStreamEvent {
   result?: unknown;
 }
 
+/** 免费渠道健康度单项（后端 `gateway::health::HealthSnapshot`，经 IPC 直读，零 HTTP） */
+export interface ProviderHealthItem {
+  id: string;
+  name: string;
+  /** 渠道来源：free / free-tier / key … */
+  source: string;
+  /** 健康度评分；降级中为 null（后端 -inf 不合法 JSON） */
+  score: number | null;
+  success_rate: number;
+  latency_ms: number;
+  success: number;
+  total: number;
+  /** healthy / degraded / unknown */
+  state: string;
+  /** 降级剩余秒数（0 = 未降级） */
+  degraded_secs_left: number;
+  last_error: string | null;
+}
+
+/** 渠道频控账本单项（后端 `gateway::ratelimit::RateSnapshot`） */
+export interface ProviderRateItem {
+  id: string;
+  used: number;
+  limit: number;
+  window_secs: number;
+  reset_in_secs: number;
+  exhausted: boolean;
+}
+
+export interface ProviderHealthPayload {
+  ok: boolean;
+  providers: ProviderHealthItem[];
+  rate: ProviderRateItem[];
+  note: string;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回英文物理目录名 */
@@ -964,6 +1000,11 @@ export const api = {
   runtimeBinPath: (id: string) => invoke<string>("runtime_bin_path", { id }),
   /** 缓存与工具链目录的实际占用 */
   getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
+  /**
+   * 算力健康度（V8.0 步骤 4）：直读网关侧 ProviderHealthPool + RateLedger 内存态。
+   * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
+   */
+  gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
   /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
   startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev") =>
     invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro" }),
