@@ -314,6 +314,15 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
             ✔️ 全部允许（全自动）
           </div>
+          <!-- Self-Improving 级别三 · 源码自举危险开关（开发者模式专属） -->
+          <button
+            class="pop-item danger"
+            :class="{ 'danger-on': dev.allowBrainSelfEdit }"
+            :title="'允许主脑修改 WebToExeLhm 自身源码（高危：主脑可自改源码，Rust 改动需重启）'"
+            @click="dev.setAllowBrainSelfEdit(!dev.allowBrainSelfEdit)"
+          >
+            {{ dev.allowBrainSelfEdit ? "🧬 源码自举：已开启（主脑可改自身源码）" : "🧬 源码自举：关闭" }}
+          </button>
           <button class="pop-item" @click="clearTerminal">🧹 清空终端</button>
         </div>
 
@@ -575,4 +584,9 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 .pop-item.active { background: rgba(77, 141, 255, 0.14); color: #8ab4f8; }
 .pop-item.static { cursor: default; color: #8b98ab; }
 .pop-item.static:hover { background: transparent; color: #8b98ab; }
+.pop-item.danger { color: #d98c8c; }
+.pop-item.danger:hover { background: rgba(255, 90, 90, 0.1); color: #ff9d9d; }
+.pop-item.danger.danger-on {
+  background: rgba(255, 90, 90, 0.14); color: #ff9d9d; font-weight: 600;
+}
 </style>

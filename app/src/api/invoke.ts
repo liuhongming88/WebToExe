@@ -628,6 +628,14 @@ export interface PluginInfo {
   outputFiles?: string[];
 }
 
+/** Self-Improving 级别二：组合技能的一个工具步骤（来自主脑 toolLoop 成功调用） */
+export interface ComboStep {
+  /** 工具名（apply_patch / write_file / read_file / compile …） */
+  name: string;
+  /** 调用参数（JSON 对象，直接透传记录） */
+  args: Record<string, unknown>;
+}
+
 /** call_plugin_method 参数（契约 §3.3） */
 export interface CallPluginParams {
   pluginId: string;
@@ -892,6 +900,28 @@ export const api = {
   /** V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载，返回 PluginInfo */
   confirmScavengeSkill: (repoUrl: string, keyword: string) =>
     invoke<PluginInfo>("confirm_scavenge_skill", { repoUrl, keyword }),
+  /**
+   * Self-Improving 级别二 · 技能自组装：把主脑最近一次复杂任务中成功执行的
+   * 工具调用序列（JSON-RPC 式调用）打包成一个可复用的 .js 技能插件。
+   * 返回组装后的 PluginInfo（type=skill，主脑经 getSystemPrompt 感知）。
+   */
+  assembleComboSkill: (opts: {
+    name: string;
+    description?: string;
+    requirement?: string;
+    steps: ComboStep[];
+  }) =>
+    invoke<PluginInfo>("assemble_combo_skill", {
+      name: opts.name,
+      description: opts.description ?? "",
+      requirement: opts.requirement ?? "",
+      steps: opts.steps,
+    }),
+  /**
+   * Self-Improving 级别三 · 源码自举：返回平台自身源码根（已安装发行版无源码返回 null）。
+   * 主脑经 read_self_source / apply_self_patch 自改源码。
+   */
+  getSelfSourceRoot: () => invoke<string | null>("get_self_source_root"),
   /**
    * OS 级移动/重命名（跨盘符）。全路径拦截：系统目录 / 项目骨架一律拒绝。
    * projectRoot 为空时仅允许在用户目录与临时目录内操作。

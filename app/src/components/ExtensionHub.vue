@@ -23,6 +23,7 @@ import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { useSecurityStore } from "../stores/security";
 import { useUsageStore } from "../stores/usage";
 import { useProjectStore } from "../stores/project";
+import { useAgentStore } from "../stores/agent";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
 import UsagePanel from "./common/UsagePanel.vue";
 import SkillRankPanel from "./skills/SkillRankPanel.vue";
@@ -286,6 +287,68 @@ const {
 } = storeToRefs(autoStore);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ================= Self-Improving 级别二 · 组合技能（自组装） =================
+// 把主脑最近一次「编译失败→工具改码→编译成功」闭环的成功调用步骤打包成 .js 技能。
+// 数据源：agentStore.lastComboSteps（rescueWithTools 成功处缓存）；落点：api.assembleComboSkill。
+const agentStore = useAgentStore();
+/** 已安装 Tab 子标签：plugins（插件/技能）| combo（组合技能） */
+const instSub = ref<"plugins" | "combo">("plugins");
+const comboName = ref("");
+const comboDesc = ref("");
+const comboBusy = ref(false);
+const comboMsg = ref<{ ok: boolean; text: string } | null>(null);
+
+/** 可组装的步骤：只取成功执行的真实动作类调用（剔除读类/查询类噪音） */
+const comboSteps = computed(() =>
+  agentStore.lastComboSteps
+    .filter(
+      (s) =>
+        s &&
+        s.call &&
+        s.result &&
+        s.result.ok &&
+        /^(apply_patch|write_file|read_file|compile|run|build|check_env|grep)$/.test(s.call.name),
+    )
+    .map((s) => ({ name: s.call.name, args: (s.call.args ?? {}) as Record<string, unknown> })),
+);
+
+/** 一键组装：把成功步骤序列打包成可复用技能插件，成功后刷新插件列表 */
+async function assembleCombo() {
+  if (!comboSteps.value.length) {
+    comboMsg.value = {
+      ok: false,
+      text: "暂无成功工具步骤可组装——请先让主脑跑通一次「编译失败→工具改码→编译成功」闭环",
+    };
+    return;
+  }
+  if (!comboName.value.trim()) {
+    comboMsg.value = { ok: false, text: "请给组合技能起个名字" };
+    return;
+  }
+  comboBusy.value = true;
+  comboMsg.value = null;
+  try {
+    const info = await api.assembleComboSkill({
+      name: comboName.value.trim(),
+      description: comboDesc.value.trim(),
+      requirement: agentStore.originalRequirement || "",
+      steps: comboSteps.value,
+    });
+    comboMsg.value = {
+      ok: true,
+      text: `✓ 组合技能「${info.name}」已组装（${comboSteps.value.length} 步），主脑可从技能列表感知`,
+    };
+    comboName.value = "";
+    comboDesc.value = "";
+    void pluginStore.fetchPlugins();
+  } catch (e) {
+    comboMsg.value = { ok: false, text: `组装失败：${errMsg(e)}` };
+  } finally {
+    comboBusy.value = false;
+  }
+}
+
 
 // ---- 接入模式 + 生成进度（让「生成技能」在面板内可见，不再只靠顶部全局气泡） ----
 /** 输入预判：网址/内置站点名 → 网页插件；其余 → 技能（SKILL）插件 */
@@ -1012,8 +1075,24 @@ function switchTab(id: ExtTab) {
 
           <!-- ---- Tab · 我的插件 ---- -->
           <div v-show="activeTab === 'installed'" class="ext-section">
-            <div class="ext-section-title">我的插件（{{ pluginStore.plugins.length }}）</div>
-            <div class="ext-list">
+            <!-- Self-Improving 级别二：已安装 Tab 内部子标签（插件/技能 | 组合技能） -->
+            <div class="inst-subtabs">
+              <button
+                class="inst-subtab"
+                :class="{ active: instSub === 'plugins' }"
+                @click="instSub = 'plugins'"
+              >
+                📦 插件/技能（{{ pluginStore.plugins.length }}）
+              </button>
+              <button
+                class="inst-subtab"
+                :class="{ active: instSub === 'combo' }"
+                @click="instSub = 'combo'"
+              >
+                🧩 组合技能（{{ comboSteps.length }} 步可组装）
+              </button>
+            </div>
+            <div v-show="instSub === 'plugins'" class="ext-list">
               <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
                 <span class="ext-ico">{{ iconOf(p) }}</span>
                 <div class="ext-card-main">
@@ -1075,6 +1154,45 @@ function switchTab(id: ExtTab) {
               </div>
               <div v-if="!pluginStore.plugins.length" class="ext-empty">
                 暂无插件 · 在「接入新工具」输入网址或软件名接入
+              </div>
+            </div>
+            <!-- Self-Improving 级别二 · 组合技能：把主脑最近一次成功步骤打包成 .js 技能 -->
+            <div v-show="instSub === 'combo'" class="combo-panel">
+              <div class="combo-head">
+                <div class="combo-title">🧩 技能自组装（Self-Improving 级别二）</div>
+                <div class="combo-sub">
+                  主脑最近一次「编译失败→工具改码→编译成功」闭环的成功调用步骤，可一键打包成可复用技能。
+                </div>
+              </div>
+              <div class="combo-steps">
+                <div v-if="!comboSteps.length" class="ext-empty">
+                  暂无成功工具步骤——请先让主脑跑通一次「编译失败→工具改码→编译成功」闭环，这里会自动记录可组装的步骤。
+                </div>
+                <div v-for="(st, i) in comboSteps" :key="i" class="combo-step">
+                  <span class="combo-step-idx">{{ i + 1 }}</span>
+                  <code class="combo-step-name">{{ st.name }}</code>
+                  <span class="combo-step-args">{{ JSON.stringify(st.args).slice(0, 90) }}</span>
+                </div>
+              </div>
+              <div class="combo-form">
+                <input
+                  v-model="comboName"
+                  class="combo-input"
+                  placeholder="技能名（如：Qt 编译报错修复 SOP）"
+                  maxlength="40"
+                />
+                <input
+                  v-model="comboDesc"
+                  class="combo-input"
+                  placeholder="用途描述（可选）"
+                  maxlength="120"
+                />
+                <button class="combo-btn" :disabled="comboBusy" @click="assembleCombo">
+                  {{ comboBusy ? "组装中…" : "⚙ 一键组装为技能" }}
+                </button>
+              </div>
+              <div v-if="comboMsg" :class="['ext-msg', comboMsg.ok ? 'ok' : 'err']">
+                {{ comboMsg.text }}
               </div>
             </div>
             <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
@@ -1257,6 +1375,128 @@ function switchTab(id: ExtTab) {
   letter-spacing: 0.5px;
   color: #9ca3af;
   text-transform: uppercase;
+}
+/* ===== Self-Improving 级别二 · 已安装 Tab 子标签 + 组合技能面板 ===== */
+.inst-subtabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.inst-subtab {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #b8bcc4;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.inst-subtab:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.inst-subtab.active {
+  background: linear-gradient(135deg, #f5b942, #e8923a);
+  color: #1c1c22;
+  border-color: transparent;
+  font-weight: 600;
+}
+.combo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.combo-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.combo-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #e9e9ee;
+}
+.combo-sub {
+  font-size: 11.5px;
+  color: #9ca3af;
+  line-height: 1.5;
+}
+.combo-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+}
+.combo-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  padding: 3px 4px;
+  border-radius: 5px;
+}
+.combo-step:nth-child(odd) {
+  background: rgba(255, 255, 255, 0.03);
+}
+.combo-step-idx {
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(245, 185, 66, 0.16);
+  color: #f5b942;
+  font-size: 10px;
+  font-weight: 700;
+}
+.combo-step-name {
+  font-family: ui-monospace, Consolas, monospace;
+  color: #7dd3fc;
+  font-size: 11px;
+}
+.combo-step-args {
+  color: #6b7280;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.combo-form {
+  display: flex;
+  gap: 6px;
+}
+.combo-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e9e9ee;
+  font-size: 12px;
+}
+.combo-input::placeholder {
+  color: #6b7280;
+}
+.combo-btn {
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: none;
+  background: linear-gradient(135deg, #f5b942, #e8923a);
+  color: #1c1c22;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.combo-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 /* ===== 区块 A · 大模型 ===== */
 .ext-model-row {

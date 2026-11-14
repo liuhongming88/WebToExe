@@ -6,6 +6,7 @@
 // 绝不静默假装成功。
 import { api, errMsg } from "../api/invoke";
 import type { TaskLanguage } from "./taskspec";
+import { useDevmodeStore } from "./devmode";
 
 export interface ToolContext {
   /** 项目根目录（绝对路径）；list_dir / read_file / grep / syntax_check / build / apply_patch 必需 */
@@ -70,6 +71,17 @@ const SOURCE_RE = /\.(cpp|cc|cxx|c|h|hpp|hh|hxx|py|html?|css|js|json|md|txt)$/i;
 function needRoot(ctx: ToolContext): string {
   if (!ctx.root) throw Object.assign(new Error("缺少项目根目录（ctx.root）"), { code: "BAD_ARGS" });
   return ctx.root;
+}
+
+/**
+ * Self-Improving 级别三 · 源码自举工具可用性：read_self_source / apply_self_patch
+ * 受开发者模式【允许主脑修改自身源码】动态控制（静态 available 不足以表达「运行时开关」）。
+ */
+function isToolAvailable(spec: ToolSpec): boolean {
+  if (spec.name === "read_self_source" || spec.name === "apply_self_patch") {
+    return useDevmodeStore().allowBrainSelfEdit;
+  }
+  return spec.available;
 }
 
 function str(args: Record<string, unknown>, key: string): string {
@@ -303,6 +315,89 @@ register(
   },
 );
 
+// ---------------------------------------------------------------------------
+// Self-Improving 级别三 · 源码自举（允许主脑修改 WebToExeLhm 自身源码）
+// ---------------------------------------------------------------------------
+// 仅在开发者模式【允许主脑修改自身源码】开启时可用（toolSchemasForModel/executeTool
+// 按 isToolAvailable 动态过滤）。源码自举 = 高危：apply_self_patch 只支持精确补丁
+// 模式（SEARCH/REPLACE），拒绝整文件覆盖——防止主脑失控把自身源码写坏。
+// 复用 app::source_root 定位源码根；read/apply 走既有后端命令（白名单校验）。
+
+/** 定位平台自身源码根（源码自举专用）；已安装发行版无源码 → 抛结构化错误 */
+async function selfSourceRoot(): Promise<string> {
+  const root = await api.getSelfSourceRoot();
+  if (!root) {
+    throw Object.assign(
+      new Error("未定位到 WebToExeLhm 源码根（当前是已安装发行版，无源码可自举）"),
+      { code: "EXEC_FAILED" },
+    );
+  }
+  return root;
+}
+
+register(
+  {
+    name: "read_self_source",
+    description:
+      "读取 WebToExeLhm 平台自身源码（源码自举专用，需开发者模式开启【允许主脑修改自身源码】）",
+    args: {
+      path: { type: "string", description: "源码根内相对路径，如 app/src-tauri/src/memory.rs", required: true },
+    },
+    available: true,
+  },
+  async (args) => {
+    const root = await selfSourceRoot();
+    const path = str(args, "path");
+    const bundle = await api.readProjectFiles(root, [path]);
+    const file = bundle.files[0];
+    if (!file) throw new Error(`源码文件未找到或不可读：${path}`);
+    return { path: file.path, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
+  },
+);
+
+register(
+  {
+    name: "apply_self_patch",
+    description:
+      "修改 WebToExeLhm 平台自身源码（源码自举专用，需开发者模式开启【允许主脑修改自身源码】）。" +
+      "仅支持 SEARCH/REPLACE 精确补丁，拒绝整文件覆盖。前端改动热重载，Rust 改动需重启生效。",
+    args: {
+      patch: { type: "string", description: "一个或多个 SEARCH/REPLACE 补丁块（必填，无整写）", required: true },
+      path: { type: "string", description: "源码根内相对路径，如 app/src-tauri/src/memory.rs", required: true },
+    },
+    available: true,
+  },
+  async (args) => {
+    const root = await selfSourceRoot();
+    const patchText = str(args, "patch");
+    const relPath = str(args, "path");
+    // 源码自举只允许补丁，拒绝整文件 code 覆盖（防写坏自身源码）
+    if (typeof args.code === "string" && args.code.trim()) {
+      throw Object.assign(
+        new Error("源码自举禁止整文件覆盖（code）——请用 SEARCH/REPLACE 精确补丁"),
+        { code: "BAD_ARGS" },
+      );
+    }
+    const r = await api.applySearchReplace(root, relPath, patchText);
+    if (!r.ok) {
+      const f = r.failures[0];
+      throw Object.assign(
+        new Error(`补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`),
+        { code: "EXEC_FAILED", failureCode: f?.code, failures: r.failures, path: relPath },
+      );
+    }
+    return {
+      entryPath: relPath,
+      mode: "patch",
+      applied: r.applied,
+      ok: true,
+      newCode: r.newCode,
+      // 源码自举标注：前端改动热重载 / Rust 改动需重启
+      selfUpdateHint: /\.(rs)$/i.test(relPath) ? "Rust 改动需重启 tauri 生效" : "前端改动热重载",
+    };
+  },
+);
+
 register(
   {
     name: "compile",
@@ -405,6 +500,94 @@ register(
     // 评估通过 → 交 UI 层黄卡【允许/拒绝】；安装后经 resumeAfterInstall 恢复任务。
     ctx.onProgress?.(`能力缺口补全：找到「${r.repo.fullName}」(${r.repo.stars}⭐)，等待用户确认`);
     return { status: "awaiting", keyword: r.keyword, repo: r.repo, task };
+  },
+);
+
+register(
+  {
+    name: "prompt_search",
+    description:
+      "V8.0 生态王牌：从 prompts.chat 提示词库按关键字搜索现成 AI 提示词（社区 CC0 公共领域，可商用）。" +
+      "用于「找一份别人写好的 X 提示词」——返回标题/简介/作者/分类/标签/内容预览，附资源链接。" +
+      "取完整模板请用 get_prompt 按 id 获取（支持 ${变量} 替换）。纯 HTTP 无状态，零体积增量。",
+    args: {
+      query: { type: "string", description: "搜索关键字，如 code review / landing page", required: true },
+      limit: { type: "number", description: "最多返回条数，默认 10，上限 50" },
+      type: { type: "string", description: "过滤类型：TEXT / STRUCTURED / IMAGE / VIDEO / AUDIO" },
+      category: { type: "string", description: "过滤分类 slug，如 coding / marketing" },
+      tag: { type: "string", description: "过滤标签 slug，如 chatgpt / writing" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const query = str(args, "query");
+    const limit = Math.max(1, Math.min(50, num(args, "limit", 10)));
+    const optional = (k: string): string | undefined =>
+      typeof args[k] === "string" && (args[k] as string).trim()
+        ? (args[k] as string).trim()
+        : undefined;
+    const r = await api.promptSearch({
+      query,
+      limit,
+      promptType: optional("type"),
+      category: optional("category"),
+      tag: optional("tag"),
+    });
+    if (!r.ok) {
+      throw Object.assign(new Error(r.error ?? "prompts.chat 搜索失败"), { code: "EXEC_FAILED" });
+    }
+    return {
+      query: r.query,
+      count: r.count,
+      elapsedMs: r.elapsedMs,
+      nextCursor: r.nextCursor ?? null,
+      prompts: r.prompts.map((p) => ({
+        id: p.id,
+        title: p.title,
+        type: p.type,
+        author: p.author,
+        category: p.category ?? null,
+        tags: p.tags,
+        description: p.description ?? "",
+        contentPreview: p.contentPreview ?? "",
+        link: p.link ?? null,
+      })),
+    };
+  },
+);
+
+register(
+  {
+    name: "prompt_search",
+    description:
+      "生态王牌：搜索 prompts.chat 提示词库（MCP 远程 HTTP 端点，无需 key、零体积增量）。" +
+      "按关键词/类型/分类/标签检索 AI 提示词，返回标题/作者/类别/标签/内容预览/链接。" +
+      "用于「找一个代码审查提示词」「搜 linux 终端人格提示词」等场景；limit 默认 10 上限 50，" +
+      "传上次结果 nextCursor 可取下一页。返回 { ok, query, count, prompts, nextCursor, error }。",
+    args: {
+      query: { type: "string", description: "搜索关键词（如 `code review` / `linux terminal`）", required: true },
+      limit: { type: "number", description: "最多返回条数（默认 10，上限 50）" },
+      type: { type: "string", description: "可选过滤：提示词类型（如 TASTE / CODE）" },
+      category: { type: "string", description: "可选过滤：分类（如 coding / marketing）" },
+      tag: { type: "string", description: "可选过滤：标签（如 chatgpt / writing）" },
+      cursor: { type: "string", description: "可选：分页游标（传上次结果 nextCursor 取下一页）" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const opt = (k: string): string | undefined => {
+      const v = args[k];
+      return typeof v === "string" && v.trim() ? v.trim() : undefined;
+    };
+    // Rust 端保证失败时也返回 { ok:false, error } 而非抛 IPC 异常 → executeTool 收敛为 data，不触发 catch
+    return api.promptSearch({
+      query: str(args, "query"),
+      limit: num(args, "limit", 10),
+      promptType: opt("type"),
+      category: opt("category"),
+      tag: opt("tag"),
+      cursor: opt("cursor"),
+    });
   },
 );
 
@@ -553,10 +736,10 @@ export interface ModelToolSchema {
   };
 }
 
-/** 把工具注册表转成模型可调用的 schema；不可用工具（ask_user）不下发 */
+/** 把工具注册表转成模型可调用的 schema；不可用工具（ask_user / 开关未开的源码自举）不下发 */
 export function toolSchemasForModel(): ModelToolSchema[] {
   return listTools()
-    .filter((t) => t.available)
+    .filter((t) => isToolAvailable(t))
     .map((t) => {
       const properties: Record<string, { type: string; description: string }> = {};
       const required: string[] = [];
@@ -593,7 +776,7 @@ export async function executeTool(
       error: { code: "TOOL_NOT_FOUND", message: `未知工具：${call?.name ?? "(空)"}` },
     });
   }
-  if (!tool.spec.available) {
+  if (!isToolAvailable(tool.spec)) {
     return done({
       ok: false,
       error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },

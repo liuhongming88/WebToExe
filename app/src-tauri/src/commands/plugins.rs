@@ -2178,6 +2178,214 @@ pub async fn confirm_scavenge_skill(repo_url: String, keyword: String) -> Result
 }
 
 // ---------------------------------------------------------------------------
+// Self-Improving 级别二 · 技能自组装（组合技能）
+// ---------------------------------------------------------------------------
+//
+// 把主脑在一次复杂任务中**成功执行的工具调用序列**（toolLoop.steps，即一段段
+// JSON-RPC 式调用）打包成一个可复用的 .js 技能插件：
+//   - plugin.json（type=skill + methods=["getSystemPrompt","runSteps"]）
+//   - index.mjs（JSON-RPC over stdio：get_system_prompt 返回由步骤序列翻译成的
+//     执行 SOP 提示；runSteps 返回步骤元数据供前端/主脑复现）
+//   - .contract.json（安装回执，source="combo-assemble"）
+// 主脑经 query_external_skills（methods 含 getSystemPrompt）感知该技能，选中后
+// 获得这套「怎么改对的」步骤 SOP——这就是「自组装：把成功经验固化为技能」。
+
+/// 组合技能的一个工具步骤（来自主脑 toolLoop 成功执行的调用）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComboStep {
+    /// 工具名（apply_patch / write_file / read_file / compile …）
+    pub name: String,
+    /// 调用参数（JSON 对象，直接透传记录）
+    pub args: serde_json::Value,
+}
+
+/// 组合技能：把 steps 序列翻译成 index.mjs 里的执行 SOP + 步骤元数据。
+/// 占位符替换方式（不用 format! 大括号转义），JS 内字符串全部用 JSON 字面量安全转义。
+fn combo_skill_index_mjs(
+    id: &str,
+    display: &str,
+    description: &str,
+    requirement: &str,
+    steps: &[ComboStep],
+) -> String {
+    // 步骤摘要（每个工具一行，供 get_system_prompt 引用；参数裁剪防 Prompt 膨胀）
+    let mut lines = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        let args_text = serde_json::to_string(&s.args).unwrap_or_else(|_| "{}".to_string());
+        let clipped: String = args_text.chars().take(180).collect();
+        lines.push(format!("  步骤{}：{} {}", i + 1, s.name, clipped));
+    }
+    let steps_text = lines.join("\n");
+    // JSON 字符串字面量（安全转义 \ 与 "），嵌入 JS
+    let id_lit = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
+    let display_lit = serde_json::to_string(display).unwrap_or_else(|_| "\"\"".to_string());
+    let desc_lit = serde_json::to_string(description).unwrap_or_else(|_| "\"\"".to_string());
+    let req_lit = serde_json::to_string(requirement).unwrap_or_else(|_| "\"\"".to_string());
+    let steps_lit = serde_json::to_string(steps).unwrap_or_else(|_| "[]".to_string());
+    let steps_text_lit = serde_json::to_string(&steps_text).unwrap_or_else(|_| "\"\"".to_string());
+    let count = steps.len();
+
+    let template = r#"// __ID__ —— Self-Improving 组合技能（__DISPLAY__）
+// 由主脑最近一次复杂任务的「编译失败→工具改码→编译成功」闭环成功步骤自组装而来。
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const here = dirname(fileURLToPath(import.meta.url))
+let buf = ''
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\n')
+const STEPS = __STEPS__
+const promptText = '【组合技能 · __DISPLAY__】\n' + __DESC__ +
+  '\n\n【组装来源需求】\n' + __REQ__ +
+  '\n\n【预设工具步骤（成功复现路径）】\n' + __STEPSTEXT__ +
+  '\n\n你是本技能代理：当用户提出同类需求时，严格按上述步骤逻辑执行（步骤是主脑此前「怎么改对的」成功经验，先诊断再动手）。'
+process.stdin.on('data', (d) => {
+  buf += d
+  let idx
+  while ((idx = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, idx); buf = buf.slice(idx + 1)
+    if (!line.trim()) continue
+    let msg
+    try { msg = JSON.parse(line) } catch { continue }
+    if (msg.method === 'get_system_prompt') {
+      send({ id: msg.id, result: { prompt: promptText } })
+    } else if (msg.method === 'runSteps') {
+      send({ id: msg.id, result: { steps: STEPS, count: STEPS.length } })
+    } else {
+      send({ id: msg.id, error: { code: -32601, message: 'unknown method' } })
+    }
+  }
+})
+"#;
+    template
+        .replace("__ID__", &id_lit)
+        .replace("__DISPLAY__", &display_lit)
+        .replace("__DESC__", &desc_lit)
+        .replace("__REQ__", &req_lit)
+        .replace("__STEPS__", &steps_lit)
+        .replace("__STEPSTEXT__", &steps_text_lit)
+        .replace("__COUNT__", &count.to_string())
+}
+
+/// 组装组合技能到指定插件根（可注入临时目录；生产走 plugins_dir）。
+/// 校验 → staging 原子写入 → rename → parse_plugin_info。
+fn assemble_combo_skill_in(
+    base: &Path,
+    name: &str,
+    description: &str,
+    requirement: &str,
+    steps: &[ComboStep],
+) -> Result<PluginInfo, AppError> {
+    let display = name.trim();
+    if display.is_empty() {
+        return Err(AppError::new("COMBO_EMPTY_NAME", "组合技能名称不能为空"));
+    }
+    if steps.is_empty() {
+        return Err(AppError::new(
+            "COMBO_EMPTY_STEPS",
+            "没有可组装的工具步骤（主脑本轮未执行任何成功调用）",
+        ));
+    }
+    // 只保留有名字的步骤，且裁剪到 64 步（防恶意/失控 Prompt 膨胀）
+    let clean: Vec<ComboStep> = steps
+        .iter()
+        .filter(|s| !s.name.trim().is_empty())
+        .take(64)
+        .cloned()
+        .collect();
+    if clean.is_empty() {
+        return Err(AppError::new("COMBO_EMPTY_STEPS", "步骤均为空名，无可组装"));
+    }
+
+    let ts = now_millis();
+    let id = format!("combo-{ts}");
+    let desc = if description.trim().is_empty() {
+        format!("组合技能（自组装自 {} 步成功工具调用）", clean.len())
+    } else {
+        description.trim().to_string()
+    };
+
+    // staging 原子写入 → rename（与 exe_to_plugin_in 同模式，避免半成品目录）
+    let plugins_root = base.to_path_buf();
+    std::fs::create_dir_all(&plugins_root).map_err(|e| {
+        AppError::internal().with_detail(format!("创建插件目录失败：{e}"))
+    })?;
+    let staging = plugins_root.join(format!(".staging-combo-{ts}"));
+    let final_dir = plugins_root.join(&id);
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| AppError::internal().with_detail(format!("创建 staging 失败：{e}")))?;
+
+    let manifest = serde_json::json!({
+        "id": id,
+        "name": display,
+        "version": "1.0.0",
+        "type": "skill",
+        "author": "WebToExeLhm",
+        "description": desc,
+        "entry": "index.mjs",
+        "runtime": "node",
+        "enabled": true,
+        "methods": ["get_system_prompt", "runSteps"],
+        "hostMinVersion": "8.0.0",
+        // 组合技能来源标注：主脑成功步骤自组装（供 UI/主脑识别）
+        "combo": true,
+        "comboStepCount": clean.len()
+    });
+    let manifest_str = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| AppError::internal().with_detail(format!("序列化 plugin.json 失败：{e}")))?;
+    std::fs::write(staging.join("plugin.json"), manifest_str)
+        .map_err(|e| AppError::internal().with_detail(format!("写 plugin.json 失败：{e}")))?;
+
+    let index_mjs = combo_skill_index_mjs(&id, display, &desc, requirement, &clean);
+    std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes())
+        .map_err(|e| AppError::internal().with_detail(format!("写 index.mjs 失败：{e}")))?;
+
+    let contract = serde_json::json!({
+        "contractVersion": "0.1.0",
+        "installedAt": ts,
+        "source": "combo-assemble",
+        "stepCount": clean.len()
+    });
+    std::fs::write(staging.join(".contract.json"), serde_json::to_string(&contract).map_err(|e| AppError::internal().with_detail(e.to_string()))?)
+        .map_err(|e| AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")))?;
+
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_dir);
+    }
+    if let Err(e) = std::fs::rename(&staging, &final_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::new("COMBO_RENAME", format!("移入插件目录失败：{e}")));
+    }
+    parse_plugin_info(&final_dir)
+        .ok_or_else(|| AppError::new("COMBO_JSON", "写入后解析 plugin.json 失败"))
+}
+
+/// 组合技能 · IPC 入口：把主脑成功工具调用序列打包成新技能插件。
+#[tauri::command]
+pub async fn assemble_combo_skill(
+    name: String,
+    description: String,
+    requirement: String,
+    steps: Vec<ComboStep>,
+) -> Result<PluginInfo, AppError> {
+    assemble_combo_skill_in(
+        &plugins_dir(),
+        &name,
+        &description,
+        &requirement,
+        &steps,
+    )
+}
+
+/// Self-Improving 级别三 · 源码自举：返回平台自身源码根（复用 `app::source_root`）。
+/// 已安装发行版（无源码可打包）返回 None；主脑用 `read_self_source`/`apply_self_patch`
+/// 在开发者模式【允许主脑修改自身源码】开启时自改源码。
+#[tauri::command]
+pub fn get_self_source_root() -> Option<String> {
+    crate::commands::app::source_root().map(|p| p.to_string_lossy().to_string())
+}
+
+// ---------------------------------------------------------------------------
 // toggle_plugin
 // ---------------------------------------------------------------------------
 
@@ -3228,6 +3436,49 @@ mod tests {
         let info = confirm_auto_install_in(&base, ok.to_str().unwrap())
             .expect("非黑名单 exe 应封装成功");
         assert!(info.id.starts_with("local-tool-"));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- Self-Improving 级别二 · 组合技能自组装 ----
+    #[test]
+    fn combo_assemble_creates_skill_plugin() {
+        let base = tmp_dir("combo-assemble");
+        let steps = vec![
+            ComboStep { name: "apply_patch".into(), args: serde_json::json!({"path": "src/main.cpp", "patch": "SEARCH\nREPLACE"}) },
+            ComboStep { name: "write_file".into(), args: serde_json::json!({"code": "int main(){}"}) },
+            ComboStep { name: "compile".into(), args: serde_json::json!({}) },
+        ];
+        let info = assemble_combo_skill_in(&base, "Qt 编译报错修复 SOP", "复现 Qt 修复路径", "做一个 Qt 程序", &steps)
+            .expect("组装应成功");
+        assert_eq!(info.plugin_type, "skill");
+        assert!(info.id.starts_with("combo-"), "id 应为 combo- 前缀");
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(base.join(&info.id).join("plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["type"], "skill");
+        assert_eq!(manifest["combo"], true, "应打 combo 标记");
+        assert_eq!(manifest["comboStepCount"], 3);
+        assert_eq!(manifest["methods"][0], "get_system_prompt");
+        assert_eq!(manifest["methods"][1], "runSteps");
+
+        let mjs = std::fs::read_to_string(base.join(&info.id).join("index.mjs")).unwrap();
+        assert!(mjs.contains("get_system_prompt"), "应实现 get_system_prompt");
+        assert!(mjs.contains("runSteps"), "应实现 runSteps");
+        assert!(mjs.contains("apply_patch"), "应内嵌步骤名");
+        assert!(mjs.contains("STEPS"), "应内嵌 STEPS 数组");
+        assert!(mjs.contains("组合技能"), "应内嵌组合技能提示");
+
+        assert!(base.join(&info.id).join(".contract.json").is_file(), "应有安装回执");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn combo_assemble_rejects_empty_steps() {
+        let base = tmp_dir("combo-empty");
+        let err = assemble_combo_skill_in(&base, "空技能", "", "", &[]).unwrap_err();
+        assert_eq!(err.code, "COMBO_EMPTY_STEPS", "空步骤应报 COMBO_EMPTY_STEPS");
         std::fs::remove_dir_all(&base).ok();
     }
 }

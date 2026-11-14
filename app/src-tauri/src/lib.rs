@@ -354,6 +354,8 @@ pub fn run() {
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
             commands::plugins::scavenge_skill,
             commands::plugins::confirm_scavenge_skill,
+            commands::plugins::assemble_combo_skill,
+            commands::plugins::get_self_source_root,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

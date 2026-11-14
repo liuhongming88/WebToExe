@@ -243,10 +243,20 @@ function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> 
 
 /** 开发者模式持久化 key（localStorage） */
 const DEVMODE_KEY = "__wte_devmode";
+/** Self-Improving 级别三 · 源码自举危险开关持久化 key */
+const SELFEDIT_KEY = "__wte_brain_selfedit";
 /** 读取上次的开发者模式选择（无记录 → 关） */
 function readDevmodePersisted(): boolean {
   try {
     return localStorage.getItem(DEVMODE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+/** 读取源码自举危险开关（默认关：危险操作必须显式开启，绝不默认放行） */
+function readSelfEditPersisted(): boolean {
+  try {
+    return localStorage.getItem(SELFEDIT_KEY) === "1";
   } catch {
     return false;
   }
@@ -258,6 +268,13 @@ export const useDevmodeStore = defineStore("devmode", {
     // 每次重启都回 false 会让「纯 API 终端」用户被迫走网页桥接（mount_web_chat），
     // 在本机 WebView2 环境异常时甚至导致启动失败——所以记住选择。
     enabled: readDevmodePersisted(),
+    /**
+     * Self-Improving 级别三 · 源码自举危险开关【允许主脑修改自身源码】。
+     * 默认关：开启后主脑 System Prompt 注入「你的工作区是 WebToExeLhm 源码，
+     * 你可以修改自己」，并暴露 read_self_source / apply_self_patch 工具。
+     * 危险：主脑可自改 WebToExeLhm 源码（前端改动热重载，Rust 改动需重启）。
+     */
+    allowBrainSelfEdit: readSelfEditPersisted(),
     /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
     forceDegrade: false,
     busy: false,
@@ -289,6 +306,15 @@ export const useDevmodeStore = defineStore("devmode", {
     },
     setForceDegrade(on: boolean) {
       this.forceDegrade = on;
+    },
+    /** Self-Improving 级别三：切换源码自举危险开关（持久化 + 仅影响工具可用性与 Prompt 注入） */
+    setAllowBrainSelfEdit(on: boolean) {
+      this.allowBrainSelfEdit = on;
+      try {
+        localStorage.setItem(SELFEDIT_KEY, on ? "1" : "0");
+      } catch {
+        /* 持久化失败不影响本次会话 */
+      }
     },
     toggle() {
       this.setEnabled(!this.enabled);

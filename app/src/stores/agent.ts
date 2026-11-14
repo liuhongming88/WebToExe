@@ -946,6 +946,23 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     .join("\n");
 }
 
+/**
+ * Self-Improving 级别三 · 源码自举：开发者模式【允许主脑修改自身源码】开启时，
+ * 注入「你的工作区是 WebToExeLhm 源码，你可以修改自己」特殊 System Prompt，
+ * 并声明 read_self_source / apply_self_patch 用法。默认关闭，绝不默认放行。
+ */
+function selfEvoSystemBlock(): string {
+  if (!useDevmodeStore().allowBrainSelfEdit) return "";
+  return [
+    "",
+    "【源码自举 · 最高优先级警告】",
+    "✅ 你的工作区是 WebToExeLhm 源码（开发者模式已开启【允许主脑修改自身源码】）。",
+    "✅ 你可以修改自己：用 read_self_source 读自身源码、apply_self_patch 提交 SEARCH/REPLACE 精确补丁。",
+    "⚠️ 只允许精确补丁，禁止整文件覆盖自身源码；Rust 改动（.rs）需重启 tauri 生效，前端改动热重载。",
+    "⚠️ 高危能力：修改自身源码前必须先 read_self_source 确认现状；补丁失败绝不重试硬改。",
+  ].join("\n");
+}
+
 /** 全量注入阈值：项目源码总量在此之下时不做选择，直接全量发给主脑 */
 const RAG_FULL_BYTES = 48 * 1024;
 /** 定向注入预算：选中文件合计不超过该值，避免 Prompt 无限膨胀 */
@@ -970,7 +987,12 @@ async function buildProtocol(requirement: string, siteId?: string): Promise<stri
   // 断点续传：若本轮有「流式中断抢救的已生成部分代码」，作为锚点追加，让 AI 从断点续写，
   // 而不是从头重新生成（保住已生成内容 + 省 token）。成功抓码 / 新需求时锚点自动清空。
   const anchor = useAgentStore().partialResumeBlock();
-  return anchor ? withSpec + "\n" + anchor : withSpec;
+  // Self-Improving 级别三 · 源码自举：开关开启时在【用户需求】前注入特殊 System Prompt
+  const selfEvoBlock = selfEvoSystemBlock();
+  const withSelf = selfEvoBlock
+    ? withSpec.replace("\n【用户需求】", `\n${selfEvoBlock}\n\n【用户需求】`)
+    : withSpec;
+  return anchor ? withSelf + "\n" + anchor : withSelf;
 }
 
 /** Project RAG：analyze → 副大脑/启发式选文件 → readProjectFiles → 生成上下文块 */
@@ -1330,6 +1352,13 @@ export const useAgentStore = defineStore("agent", {
      * （用户需求 / 报错 / 最终改法）并作为一条 FixMemory 写入 error_fixes.json。
      */
     selfEvoCtx: null as { req: string; error: string; fixSummary: string } | null,
+    /**
+     * Self-Improving 级别二 · 技能自组装：最近一次「工具循环成功修复」的调用步骤缓存。
+     * 由 rescueWithTools 成功处写入（与 selfEvoCtx 同步），ExtensionHub【已安装】里的
+     * 「组合技能」面板读取它，供用户一键打包成可复用的 .js 技能插件。任务结束后保留
+     * 供组装（不自动清空，避免用户还没来得及打包就丢了成功经验）。
+     */
+    lastComboSteps: [] as ModelToolStep[],
     /** 连续 verify 验证失败次数：≥ MAX_VERIFY_RETRIES 终止自动验证（防无限烧 token）。
      *  仅在验证全部通过时清零；编译失败/修复不重置，保证熔断生效。 */
     verifyFailCount: 0,
@@ -2574,6 +2603,11 @@ export const useAgentStore = defineStore("agent", {
           error: detail.slice(0, 2000),
           fixSummary: summarizeToolSteps(loop.steps),
         };
+      }
+      // Self-Improving 级别二 · 技能自组装：同步缓存成功步骤序列（含 apply_patch/
+      // write_file/read_file/compile 等），供 ExtensionHub「组合技能」面板一键打包。
+      if (loop.steps.length) {
+        this.lastComboSteps = loop.steps.slice();
       }
       this.modelId = "api-tools";
       this.mode = "auto";
