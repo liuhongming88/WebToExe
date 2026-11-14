@@ -925,6 +925,41 @@ export const api = {
   /** 卸载工具链：删除安装目录并清除安装记录 */
   uninstallToolchain: (id: string) =>
     invoke<{ ok: boolean; freedBytes: number }>("uninstall_toolchain", { id }),
+  /** 静默确保运行时就绪（已就绪直接返回，否则自动下载安装）；供触发点无感调用 */
+  ensureRuntime: (id: string) =>
+    invoke<{
+      id: string;
+      state: "missing" | "ready" | "error";
+      version?: string;
+      installPath?: string;
+      error?: string;
+    }>("ensure_runtime", { id }),
+  /** 环境体检：Node / Python / Git / MinGW 四件套状态（只读，无下载副作用） */
+  getEnvHealth: () =>
+    invoke<
+      {
+        id: string;
+        displayName: string;
+        state: "missing" | "ready" | "error";
+        version?: string;
+        installPath?: string;
+        error?: string;
+      }[]
+    >("get_env_health"),
+  /** 一键修复：静默补齐所有缺失运行时，返回修复后体检清单 */
+  fixAllEnv: () =>
+    invoke<
+      {
+        id: string;
+        displayName: string;
+        state: "missing" | "ready" | "error";
+        version?: string;
+        installPath?: string;
+        error?: string;
+      }[]
+    >("fix_all_env"),
+  /** 解析运行时主 bin 绝对路径（空串表示未就绪） */
+  runtimeBinPath: (id: string) => invoke<string>("runtime_bin_path", { id }),
   /** 缓存与工具链目录的实际占用 */
   getStorageUsage: () => invoke<StorageUsage>("get_storage_usage"),
   /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
@@ -1316,6 +1351,14 @@ export const api = {
     invoke<number>("memory_remember_fix", { error, fix }),
   /** 记忆管理 Agent：扫描项目内已部署的库目录并沉淀成环境经验，返回新增条数 */
   memoryCaptureEnv: (root: string) => invoke<number>("memory_capture_env", { root }),
+  /** 记忆管理 Agent：删除一条用户偏好，返回剩余条数 */
+  memoryRemovePref: (key: string) => invoke<number>("memory_remove_pref", { key }),
+  /** 记忆管理 Agent：删除一条踩坑修复，返回剩余条数 */
+  memoryRemoveFix: (error: string) => invoke<number>("memory_remove_fix", { error }),
+  /** 记忆管理 Agent：删除一条环境经验（按库名），返回剩余条数 */
+  memoryRemoveEnv: (lib: string) => invoke<number>("memory_remove_env", { lib }),
+  /** 记忆管理 Agent：一键清空记忆库（env | prefs | fixes | all） */
+  memoryClear: (kind: string) => invoke<void>("memory_clear", { kind }),
 };
 
 /** 环境经验：某个第三方库部署在哪个目录 */

@@ -497,6 +497,9 @@ export const useWebchatStore = defineStore("webchat", {
 
     /** 挂载到右栏矩形（幂等）；失败按 0/2/5/10s 退避自动重连 */
     async attach(): Promise<string | null> {
+      // 开发者模式纯 API 终端：不挂载中间网页桥（不创建子 Webview，规避本机 WebView2
+      // 环境异常导致的 0x8007139F 反复失败，也让「纯 API 终端」用户不被无谓重连打扰）。
+      if (useDevmodeStore().enabled) return null;
       this.error = "";
       // 浏览器预览没有原生 Webview 层：直接说明原因，不做无意义的重连
       if (!DESKTOP) {
@@ -876,14 +879,23 @@ export const useWebchatStore = defineStore("webchat", {
       }
     },
 
-    /** 自愈重挂载：关闭子 Webview 后重新 attach（新注入的桥接带上修复后的选择器） */
+    /** 自愈重挂载：关闭子 Webview 后重新 attach（新注入的桥接带上修复后的选择器）。
+     *  注意：web.close() 是异步销毁，旧 WebView2 环境释放 user data（EBWebView）锁需要时间，
+     *  立即用同一 data_directory 重建会 0x8007139F —— 这正是「网页经常加载不起」的元凶
+     *  （自愈 remount 的 close→立即 rebuild 竞态）。因此 close 后先等旧环境释放再 attach；
+     *  Rust 侧 mount_web_chat 另带 data_directory 轮换兜底。 */
     async remount(): Promise<string | null> {
+      const log = useLogStore();
       try {
         await api.closeWebChat();
       } catch {
         // 已关闭则忽略
       }
       this.mounted = false;
+      // 等待旧 WebView2 环境销毁、EBWebView user data 锁释放（0.5~1.5s 典型），
+      // 避开「同 user data 立即重建 → 0x8007139F」竞态
+      log.push("WEB", "[自愈] 已关闭旧网页环境，等待其释放 user data 后重建…", "info");
+      await new Promise((r) => setTimeout(r, 1200));
       return this.attach();
     },
   },

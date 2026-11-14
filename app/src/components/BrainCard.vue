@@ -42,6 +42,20 @@ const PRESETS: Preset[] = [
     model: "deepseek-chat",
     models: ["deepseek-chat", "deepseek-reasoner"],
   },
+  {
+    id: "zhipu",
+    label: "智谱 AI (需 Key)",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash",
+    models: ["glm-4-flash", "glm-4-plus", "glm-4-air"],
+  },
+  {
+    id: "aliyun",
+    label: "阿里云百炼 (需 Key)",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+    models: ["qwen-plus", "qwen-turbo", "qwen-max"],
+  },
 ];
 
 /** 本地 8787 网关免 Key：自动填充占位值并禁用输入框 */

@@ -104,6 +104,38 @@ fn sort_candidates(v: &mut Vec<&ModelEntry>) {
     v.sort_by_key(|m| m.priority);
 }
 
+/// 跨 source 兜底混合（502 根治）：
+/// 旧逻辑只按 priority 取前 N 个，而 OVH（priority=1）占满前 6 → 单模型
+/// 候选链全是 OVH，OVH 上游间歇故障时「免费池全部失败 → 502」且轮不到
+/// kilo/pollinations 兜底。此函数把候选重排为：
+///   OVH 前 3 → kilo 前 2 → pollinations 前 1 → 其余原序。
+/// 这样任何单一 source 抖动（OVH 限流 / pollinations 超时 / kilo 过载）
+/// 都不至于让 auto 链全灭；正常时 OVH 前 3 就命中，几乎不增加延迟。
+pub fn interleave_candidates(v: &[&'static ModelEntry]) -> Vec<&'static ModelEntry> {
+    let mut ovh: Vec<&ModelEntry> = Vec::new();
+    let mut kilo: Vec<&ModelEntry> = Vec::new();
+    let mut polli: Vec<&ModelEntry> = Vec::new();
+    let mut other: Vec<&ModelEntry> = Vec::new();
+    for m in v {
+        match m.source.as_str() {
+            "ovh" => ovh.push(m),
+            "kilo" => kilo.push(m),
+            "pollinations" => polli.push(m),
+            _ => other.push(m),
+        }
+    }
+    let mut out: Vec<&ModelEntry> = Vec::with_capacity(v.len());
+    out.extend(ovh.iter().take(3));
+    out.extend(kilo.iter().take(2));
+    out.extend(polli.iter().take(1));
+    // 补充剩余候选（保持各自 source 内原序），填满至原候选数
+    out.extend(ovh.iter().skip(3));
+    out.extend(kilo.iter().skip(2));
+    out.extend(polli.iter().skip(1));
+    out.extend(other);
+    out
+}
+
 /// 来源先验排名（越小越优先）。
 fn source_rank(source: &str) -> u8 {
     match source {

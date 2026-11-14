@@ -1246,8 +1246,6 @@ pub async fn search_skill_repos(
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<SkillRepoPage, crate::error::AppError> {
-    use crate::error::AppError;
-
     let q = {
         let t = query.trim();
         if t.is_empty() { "WebToExeLhm-Skill" } else { t }

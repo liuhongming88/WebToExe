@@ -140,5 +140,64 @@ export const useMemoryStore = defineStore("memory", {
         // 踩坑记录失败不影响主流程
       }
     },
+
+    // ---------- 第二战 dsh-mnemon：记忆管理面板（删除 / 编辑 / 清空） ----------
+
+    /** 删除一条用户偏好；返回错误信息（成功为 null） */
+    async removePref(key: string): Promise<string | null> {
+      try {
+        await api.memoryRemovePref(key);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    /** 编辑一条用户偏好（同 key 更新 value）；返回错误信息（成功为 null） */
+    async updatePref(key: string, value: string): Promise<string | null> {
+      const v = value.trim();
+      if (!v) return "偏好值不能为空";
+      try {
+        await api.memoryRememberPref(key, v);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    /** 删除一条踩坑修复；返回错误信息（成功为 null） */
+    async removeFix(error: string): Promise<string | null> {
+      try {
+        await api.memoryRemoveFix(error);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    /** 删除一条环境经验（按库名）；返回错误信息（成功为 null） */
+    async removeEnv(lib: string): Promise<string | null> {
+      try {
+        await api.memoryRemoveEnv(lib);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
+
+    /** 一键清空记忆库（kind = env | prefs | fixes | all）；返回错误信息（成功为 null） */
+    async clearAll(kind: "env" | "prefs" | "fixes" | "all"): Promise<string | null> {
+      try {
+        await api.memoryClear(kind);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
+      }
+    },
   },
 });

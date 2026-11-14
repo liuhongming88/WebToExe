@@ -26,12 +26,31 @@ pub struct ToolchainSpec {
     pub fallback_urls: Vec<String>,
     pub sha256: String,
     pub size_bytes: u64,
+    /// "7z"（MinGW 等）或 "zip"（Node/Python/Git 绿色包）
     pub archive_type: String,
     pub install_dir: String,
-    pub executables: Executables,
+    /// MinGW 专用（g++/gcc/ar），其它运行时用 `bins`。
+    #[serde(default)]
+    pub executables: Option<Executables>,
+    /// 通用可执行文件相对路径列表（Node/Python/Git 用），如 ["node.exe"] / ["mingw64/bin/git.exe"]。
+    #[serde(default)]
+    pub bins: Vec<String>,
     pub required_files: Vec<String>,
     #[serde(default)]
     pub env: EnvSpec,
+    /// 版本探测规格（系统探测与 bin 路径解析用）：
+    /// `bin` 是相对安装根的路径，`args` 是探测参数（如 ["--version"]）。
+    /// 系统探测时取 bin 的文件名（node/python/git）在 PATH 上运行。
+    #[serde(default)]
+    pub probe: Option<ProbeSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSpec {
+    pub bin: String,
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,16 +104,33 @@ impl Manifest {
                 return Err(AppError::manifest_invalid()
                     .with_detail(format!("[{}] installDir 必须为相对路径且禁止 ..", tc.id)));
             }
-            // 8. executables 路径必须在 installDir 内
-            for exe in [&tc.executables.gpp, &tc.executables.gcc, &tc.executables.ar] {
-                if exe.starts_with('/') || exe.starts_with('\\') || exe.contains("..") {
-                    return Err(AppError::manifest_invalid()
-                        .with_detail(format!("[{}] 可执行文件路径越界", tc.id)));
+            // 8. executables / bins / probe 路径必须在 installDir 内（相对路径且不含 ..）
+            if let Some(exes) = &tc.executables {
+                for exe in [&exes.gpp, &exes.gcc, &exes.ar] {
+                    if exe.starts_with('/') || exe.starts_with('\\') || exe.contains("..") {
+                        return Err(AppError::manifest_invalid()
+                            .with_detail(format!("[{}] 可执行文件路径越界", tc.id)));
+                    }
                 }
             }
-            if tc.archive_type != "7z" {
+            for bin in &tc.bins {
+                if bin.starts_with('/') || bin.starts_with('\\') || bin.contains("..") {
+                    return Err(AppError::manifest_invalid()
+                        .with_detail(format!("[{}] bins 路径越界：{}", tc.id, bin)));
+                }
+            }
+            if let Some(probe) = &tc.probe {
+                if probe.bin.starts_with('/')
+                    || probe.bin.starts_with('\\')
+                    || probe.bin.contains("..")
+                {
+                    return Err(AppError::manifest_invalid()
+                        .with_detail(format!("[{}] probe.bin 路径越界", tc.id)));
+                }
+            }
+            if tc.archive_type != "7z" && tc.archive_type != "zip" {
                 return Err(AppError::manifest_invalid()
-                    .with_detail(format!("[{}] 暂只支持 7z 归档", tc.id)));
+                    .with_detail(format!("[{}] 暂只支持 7z / zip 归档", tc.id)));
             }
         }
         Ok(())

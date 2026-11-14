@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0f1e" />
+  <title>WebToExeLhm 手机远控</title>
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <!-- ============ 连接屏 ============ -->
+  <section id="screen-connect" class="screen screen-connect">
+    <div class="brand">
+      <div class="brand-mark">WTE</div>
+      <div class="brand-name">WebToExeLhm 手机远控</div>
+      <div class="brand-sub">通过扫码配对，远程指挥桌面端</div>
+    </div>
+
+    <form id="connect-form" class="card" autocomplete="off">
+      <div class="field">
+        <label for="inp-server">服务器地址</label>
+        <div class="row">
+          <input id="inp-server" type="text" inputmode="url" placeholder="192.168.1.100" />
+          <input id="inp-port" type="number" inputmode="numeric" placeholder="8787" class="port" />
+        </div>
+        <p class="hint">默认同源自动取当前页面地址；手机与桌面须同一局域网</p>
+      </div>
+
+      <div class="field">
+        <label for="inp-pair">配对码 / Token</label>
+        <input id="inp-pair" type="text" inputmode="text" placeholder="桌面扫码页显示的一次性配对码" autocapitalize="off" spellcheck="false" />
+      </div>
+
+      <div class="field">
+        <label for="inp-path">WS 路径</label>
+        <input id="inp-path" type="text" inputmode="url" value="/v1/ws" />
+      </div>
+
+      <button id="btn-connect" type="submit" class="btn btn-primary">
+        <span class="btn-label">连接并配对</span>
+        <span class="btn-spinner" hidden></span>
+      </button>
+
+      <div id="connect-hint" class="hint-line" hidden></div>
+    </form>
+
+    <div class="foot-note">
+      <p>没有配对码？在桌面端 WebToExeLhm 打开「多端协同」，扫码即得。</p>
+      <p>二维码可直接用手机相机扫码打开本页并自动带码。</p>
+    </div>
+  </section>
+
+  <!-- ============ 会话屏 ============ -->
+  <section id="screen-session" class="screen screen-session" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span id="conn-dot" class="dot dot-off"></span>
+        <div class="topbar-title">
+          <div id="conn-status" class="conn-status">未连接</div>
+          <div id="conn-addr" class="conn-addr">—</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-disconnect" class="btn-ghost" type="button">断开</button>
+      </div>
+    </header>
+
+    <!-- 指令面板 -->
+    <div class="cmd-panel">
+      <div class="cmd-chips" id="cmd-chips">
+        <button class="chip" data-cmd="task:start">发起任务</button>
+        <button class="chip" data-cmd="task:status">任务状态</button>
+        <button class="chip" data-cmd="artifact:list">产物列表</button>
+        <button class="chip" data-cmd="artifact:get">取产物</button>
+        <button class="chip" data-cmd="screen:capture">截图</button>
+        <button class="chip" data-cmd="file:push">推送文件</button>
+        <button class="chip" data-cmd="file:pull">拉取文件</button>
+      </div>
+      <div id="cmd-argbar" class="cmd-argbar" hidden>
+        <input id="cmd-arg" type="text" placeholder="参数（可选）" />
+        <button id="btn-cmd-go" class="btn btn-sm btn-primary" type="button">发送</button>
+        <button id="btn-cmd-cancel" class="btn btn-sm btn-ghost2" type="button">取消</button>
+      </div>
+    </div>
+
+    <!-- 日志 / 流 -->
+    <main id="stream" class="stream" aria-live="polite"></main>
+
+    <!-- 底部自由输入 -->
+    <footer class="composer">
+      <button id="btn-at" class="at-btn" type="button" title="插入 @员工">@</button>
+      <textarea id="composer-text" rows="1" placeholder="输入指令，如：@技能调度 帮我做一个深色大屏" enterkeyhint="send"></textarea>
+      <button id="btn-send" class="btn btn-primary" type="button">发送</button>
+    </footer>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <div class="landscape-tip">
+    <div>
+      <div style="font-size:30px;margin-bottom:14px;">📱</div>
+      请将手机竖屏使用<br />
+      <span style="font-size:13px;color:var(--text-faint)">手机远控为竖屏优化界面</span>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

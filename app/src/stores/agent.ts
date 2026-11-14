@@ -703,6 +703,24 @@ const AUTO_INSTALL_RULE = [
 ].join("\n");
 
 /**
+ * V8.0 能力缺口自主补全：主脑遇到「用户明确要求本地 CLI 工具 / 真实文件产出，但本机缺该工具、
+ * 内置能力（网页/代码/编译）无法满足」时，必须发起对 scavenge_skill 的工具调用去 GitHub 搬救兵，
+ * 而不是用网页 / 模拟方案敷衍。注入所有语言分支（html / python / cpp）。
+ */
+const CAPABILITY_GAP_RULE = [
+  "【能力缺口自主补全 · V8.0 最高优先级】",
+  "【先分清两类缺口】用户说「用 ffmpeg 转码 / 用 XX 命令行工具」，指的就是【现成的命令行程序】（如 ffmpeg.exe），",
+  "【不是】让你写 C++ 代码链接 FFmpeg 库（libavcodec / libavformat 等）。前者是【工具缺口】→ 走 scavenge_skill；后者是【库缺口】→ 走 check_env / install_env。",
+  "当用户明确要求「用本地命令行工具 / 本地程序执行某任务」（ffmpeg 转码、python 脚本、node 工具、特定 CLI 工具、真实生成某类文件）时：",
+  "① 先调用 check_env 或 open_app / list_dir 确认该命令行工具是否存在（如 ffmpeg 是否在 PATH）；",
+  "② 若不存在，必须发起对 scavenge_skill 工具的工具调用（tool_call），keyword 传能反映缺口的关键字（如 video to gif cli），",
+  "   让平台去 GitHub 搜索现成开源 CLI、免费 LLM 评估并请示用户【允许并安装】；",
+  "③ 安装 + 热重载完成后，带新技能继续原任务，此时才用该工具执行用户的明确要求。",
+  "【严禁①】用户明确要求「本地命令行工具 / 真实文件产出」时，用网页 / HTML 模拟方案敷衍——那不算完成任务，用户要的是真实生成的文件。",
+  "【严禁②】用户明确要求「用 ffmpeg 命令行」时，写 C++ / Python 代码链接 FFmpeg 库假装完成——用户要的是现成命令行工具，不是重新造轮子链接库；那是库缺口，应走 install_env 而非冒充工具。",
+].join("\n");
+
+/**
  * 长期记忆块：由记忆管理 Agent 在组装 System Prompt 时介入，
  * 把「已部署的库 / 用户偏好 / 踩坑修复」拼到 Prompt 顶部，避免 AI 失忆重复踩坑。
  */
@@ -800,6 +818,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       "   特殊符号经编码转换后极易变成乱码（÷ 变「梅」、× 变「脳」），导致计算逻辑完全错误。",
       CONTINUOUS_OUTPUT_RULE,
       AUTO_INSTALL_RULE,
+      CAPABILITY_GAP_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -829,6 +848,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       CONTINUOUS_OUTPUT_RULE,
       DIFF_RULE,
       AUTO_INSTALL_RULE,
+      CAPABILITY_GAP_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -877,6 +897,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     CONTINUOUS_OUTPUT_RULE,
     DIFF_RULE,
     AUTO_INSTALL_RULE,
+    CAPABILITY_GAP_RULE,
     doubaoBonus,
     contextBlock,
     designTokensBlock,

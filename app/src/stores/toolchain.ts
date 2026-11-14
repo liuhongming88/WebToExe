@@ -17,6 +17,27 @@ export type TcState =
   | "ready"
   | "error";
 
+/** 环境体检单项（get_env_health / fix_all_env 返回） */
+export interface EnvHealthItem {
+  id: string;
+  displayName: string;
+  state: "missing" | "ready" | "error";
+  version?: string;
+  installPath?: string;
+  error?: string;
+}
+
+/** 环境体检面板的展示元数据 */
+export const ENV_ITEMS: Record<
+  string,
+  { icon: string; hint: string; needs: string }
+> = {
+  node: { icon: "🟩", hint: "模型 Provider / 网关 / 网页插件运行所需", needs: "一键获取大模型" },
+  python: { icon: "🐍", hint: "Python 项目编译（PyInstaller）所需", needs: "编译 Python" },
+  git: { icon: "🔀", hint: "GitHub 技能吞噬（V8.0）与 CLI 工具所需", needs: "GitHub 技能搜索" },
+  "mingw64-cpp17": { icon: "🛠️", hint: "C++ 项目编译（g++ / gcc）所需", needs: "编译 C++" },
+};
+
 interface TcInfo {
   state: TcState;
   version?: string;
@@ -43,6 +64,9 @@ export const useToolchainStore = defineStore("toolchain", {
     installing: false,
     uninstalling: false,
     bound: false,
+    // 环境体检（Node / Python / Git / MinGW 四件套）
+    envHealth: [] as EnvHealthItem[],
+    fixing: false,
   }),
   actions: {
     async refresh() {
@@ -68,6 +92,22 @@ export const useToolchainStore = defineStore("toolchain", {
       } finally {
         this.uninstalling = false;
       }
+    },
+    /** 刷新环境体检（只读，无下载副作用） */
+    async refreshEnv() {
+      const items = await api.getEnvHealth();
+      if (Array.isArray(items)) this.envHealth = items;
+    },
+    /** 一键修复：静默补齐所有缺失运行时，返回修复后清单 */
+    async fixAllEnv() {
+      this.fixing = true;
+      try {
+        const items = await api.fixAllEnv();
+        if (Array.isArray(items)) this.envHealth = items;
+      } finally {
+        this.fixing = false;
+      }
+      await this.refresh();
     },
     async bind(): Promise<void> {
       // 应用级只注册一次监听（App.vue 调用），重复调用直接忽略，避免监听器累积

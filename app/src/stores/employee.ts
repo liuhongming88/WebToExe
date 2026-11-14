@@ -1,0 +1,319 @@
+// 员工注册表 + @员工 路由（第三战役 · P1 @解析器 / P2 路由执行器）。
+//
+// 对齐 P0 协议 §7（docs/multimodal-protocol-v1.md）：
+//   - 员工 id 基准 = app/public/agent_registry.json 的 agents.<id> 键（实测 6 个 Agent）
+//   - 中文名别名 = agents.<id>.name（精确匹配 + 去「 Agent/专家」后缀的别名匹配 + 模糊候选）
+//   - parseEmployeeMention(text) → { employeeId, rest } | { employeeId: null, rest: null }（未命中 → @not_found）
+//   - 路由规则：Expert → 专家会话；Agent → 对应 agent 流水线（走总控 orchestrator.dispatch）；
+//     Plugin → 插件方法（pluginStore.runPlugin）；路由失败 → 降级总控调度，明确提示不静默。
+//   - 防死循环：@ 嵌套 @ 上限 1 层（runEmployeeCommand 是唯一重入点，仅由发送入口调用一次）。
+import { defineStore } from "pinia";
+import { errMsg } from "../api/invoke";
+import { useChatStore } from "./chat";
+import { useLogStore } from "./log";
+import { usePluginStore } from "./pluginStore";
+
+/** 员工类型：内置 Agent（agent_registry.json）/ 专家（Expert 中心）/ 插件（PluginAgent） */
+export type EmployeeKind = "agent" | "expert" | "plugin";
+
+/** 员工元数据（@ 菜单候选与路由用） */
+export interface EmployeeMeta {
+  /** 员工 id（与 agent_registry.json agents.<id> 键 / 插件 id 对齐） */
+  id: string;
+  /** 展示名（中文名或插件名） */
+  name: string;
+  kind: EmployeeKind;
+  /** 角色/职责说明（@ 菜单副标题） */
+  role?: string;
+  /** 子标签（插件类型 / 内置标记） */
+  sub?: string;
+}
+
+/** @ 解析结果（P0 §7.2） */
+export interface MentionParse {
+  /** 命中的员工规范 id；未命中为 null */
+  employeeId: string | null;
+  /** 去掉 @<员工> 前缀后的剩余指令（trim 后可为空串）；未命中为 null */
+  rest: string | null;
+}
+
+/** @ 高亮分段（渲染用） */
+export interface MentionSegment {
+  text: string;
+  mention: boolean;
+}
+
+/** 员工清单（getter 聚合结果类型） */
+export interface EmployeeList {
+  agents: EmployeeMeta[];
+  experts: EmployeeMeta[];
+  plugins: EmployeeMeta[];
+}
+
+/** agent_registry.json 结构（只取本模块关心的字段） */
+interface RegistryDoc {
+  version?: string;
+  agents?: Record<string, { id?: string; name?: string; role?: string }>;
+}
+
+/** 中文名别名：去掉「 Agent / 专家 / Agent」等后缀，得到 `@技能调度` 这类可打简称 */
+export function nameAlias(name: string): string {
+  return (name || "").replace(/\s*(Agent|代理|专家|Assistant|助手)$/i, "").trim() || name;
+}
+
+/** 单个员工的可匹配键集合（id + name + 别名），供解析/候选复用 */
+function matchKeys(e: EmployeeMeta): string[] {
+  return [...new Set([e.id, e.name, nameAlias(e.name)].map((s) => s.trim()).filter(Boolean))];
+}
+
+/**
+ * 语法解析：从文本开头提取 `@<token> <rest>`。
+ * 纯语法层——不感知员工清单，token 可能是 id、中文名或未知串。
+ * 未命中（不以 @ 开头 / token 为空）→ { token: null, rest: "" }。
+ */
+export function matchMention(text: string): { token: string | null; rest: string } {
+  const t = (text || "").trim();
+  const m = /^@([\w\u4e00-\u9fa5-]+)\s*(.*)$/.exec(t);
+  if (!m) return { token: null, rest: "" };
+  return { token: m[1], rest: m[2].trim() };
+}
+
+/**
+ * 解析员工：token → 规范员工 id。
+ * 匹配优先级：id 精确（大小写不敏感）→ name 精确 → 中文名别名精确。
+ * 未命中 → null（调用方走 @not_found 友好提示 + 回退总控）。
+ */
+export function resolveMention(token: string, employees: EmployeeMeta[]): EmployeeMeta | null {
+  if (!token) return null;
+  const t = token.trim().toLowerCase();
+  return (
+    employees.find((e) => e.id.toLowerCase() === t) ??
+    employees.find((e) => e.name.trim().toLowerCase() === t) ??
+    employees.find((e) => nameAlias(e.name).toLowerCase() === t) ??
+    null
+  );
+}
+
+/**
+ * 完整解析（P0 §7.2 契约）：text → { employeeId, rest }。
+ * 需传入员工清单；未命中 → { employeeId: null, rest: null }。
+ */
+export function parseEmployeeMention(text: string, employees: EmployeeMeta[]): MentionParse {
+  const m = matchMention(text);
+  if (!m.token) return { employeeId: null, rest: null };
+  const emp = resolveMention(m.token, employees);
+  if (!emp) return { employeeId: null, rest: null };
+  return { employeeId: emp.id, rest: m.rest };
+}
+
+/** 当前正在输入的 @ 前缀（@ 后的子串）；非 @ 输入 / 前缀含空格 → null */
+export function activeMentionToken(input: string): string | null {
+  const t = input || "";
+  const at = t.lastIndexOf("@");
+  if (at < 0) return null;
+  // @ 必须位于词首（行首或前一个字符是空白），否则是邮箱等普通文本里的 @
+  if (at > 0 && !/\s/.test(t[at - 1])) return null;
+  const prefix = t.slice(at + 1);
+  if (prefix.includes(" ")) return null; // 已输入完整 token + 空格，关闭候选
+  return prefix;
+}
+
+/**
+ * @ 菜单候选：按当前输入的前缀过滤（id / name / 中文别名 模糊匹配）。
+ * 纯函数，供组件与单测复用；最多返回 limit 条。
+ */
+export function mentionCandidates(input: string, employees: EmployeeMeta[], limit = 8): EmployeeMeta[] {
+  const prefix = activeMentionToken(input);
+  if (prefix === null) return [];
+  const q = prefix.trim().toLowerCase();
+  if (!q) return employees.slice(0, limit);
+  const scored = employees
+    .map((e) => {
+      const keys = matchKeys(e);
+      // 前缀命中 > 包含命中；按 id 或 name 开头优先
+      const score = keys.some((k) => k.toLowerCase().startsWith(q)) ? 2 : keys.some((k) => k.toLowerCase().includes(q)) ? 1 : 0;
+      return { e, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((x) => x.e);
+}
+
+/** 正则转义（员工 id / 名可能含 - 等特殊字符） */
+function escRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * @ 高亮分段：把文本按已知员工提及（@id / @中文名 / @别名）切成高亮/普通段。
+ * 纯函数；token 按长度降序，避免短 token 先匹配吃掉长 token 的前缀。
+ */
+export function highlightMentions(text: string, employees: EmployeeMeta[]): MentionSegment[] {
+  if (!text) return [];
+  const tokens = [...new Set(employees.flatMap(matchKeys))].sort((a, b) => b.length - a.length);
+  if (!tokens.length) return [{ text, mention: false }];
+  const re = new RegExp(`@(${tokens.map(escRe).join("|")})(?![\\w\\u4e00-\\u9fa5-])`, "g");
+  const segments: MentionSegment[] = [];
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) segments.push({ text: text.slice(last, m.index), mention: false });
+    segments.push({ text: m[0], mention: true });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) segments.push({ text: text.slice(last), mention: false });
+  return segments;
+}
+
+export const useEmployeeStore = defineStore("employee", {
+  state: () => ({
+    agents: [] as EmployeeMeta[],
+    experts: [] as EmployeeMeta[],
+    plugins: [] as EmployeeMeta[],
+    loaded: false,
+    /** agent_registry.json 版本号（日志/排查用） */
+    registryVersion: "",
+  }),
+  getters: {
+    /** 全量员工清单（agents ∪ experts ∪ plugins） */
+    all(state): EmployeeMeta[] {
+      return [...state.agents, ...state.experts, ...state.plugins];
+    },
+  },
+  actions: {
+    /** 拉取员工清单：agent_registry.json + 已装插件（enabled）合并；幂等 */
+    async loadEmployees(): Promise<void> {
+      // agent_registry.json：员工 id 基准（guardian.ts 同源加载模式）
+      try {
+        const res = await fetch(`${import.meta.env.BASE_URL}agent_registry.json`);
+        if (res.ok) {
+          const data = (await res.json()) as RegistryDoc;
+          this.registryVersion = data.version ?? "";
+          this.agents = Object.entries(data.agents ?? {}).map(([id, a]) => ({
+            id: a?.id ?? id,
+            name: a?.name ?? id,
+            kind: "agent" as const,
+            role: a?.role ?? "内置数字员工",
+            sub: "内置 Agent",
+          }));
+        }
+      } catch {
+        // 读不到注册表：保留空 agents，插件/专家仍可参与路由
+      }
+      // 已装插件（PluginAgent）：仅启用项可被 @ 路由
+      const pluginStore = usePluginStore();
+      if (pluginStore.plugins.length === 0) {
+        await pluginStore.fetchPlugins().catch(() => {});
+      }
+      this.plugins = pluginStore.plugins
+        .filter((p) => p.enabled)
+        .map((p) => ({
+          id: p.id,
+          name: p.name || p.id,
+          kind: "plugin" as const,
+          role: p.description || `插件（${p.type}）`,
+          sub: p.type,
+        }));
+      // 专家中心：当前代码库尚无独立专家会话系统，保留空数组作为未来扩展位
+      // （Expert 中心接入后由外部填充 this.experts，路由分支已就绪）
+      this.loaded = true;
+    },
+
+    /** 按 token 解析员工（未命中 → null） */
+    resolve(token: string): EmployeeMeta | null {
+      return resolveMention(token, this.all);
+    },
+
+    /**
+     * 员工路由执行器（P2）：按类型路由到 Expert / Agent / Plugin。
+     * 返回给对话流回灌的文本；路由失败 → 降级总控调度并明确提示（不静默）。
+     */
+    async routeEmployee(emp: EmployeeMeta, rest: string): Promise<string> {
+      const log = useLogStore();
+      const target = rest.trim();
+      try {
+        // Agent → 对应 agent 流水线（走总控 orchestrator.dispatch，内部含技能调度）
+        if (emp.kind === "agent") {
+          if (!target) {
+            return `已路由到「${emp.name}」。请输入具体指令，例如：@${emp.name} 帮我做一个深色大屏`;
+          }
+          const { useOrchestratorStore } = await import("./orchestrator");
+          const ok = await useOrchestratorStore().dispatch(target);
+          return ok
+            ? `已派发「${emp.name}」执行：${target}`
+            : `「${emp.name}」派发未成功，已降级总控调度`;
+        }
+        // Plugin → 插件方法（runPlugin 聚合流式增量）
+        if (emp.kind === "plugin") {
+          const pluginStore = usePluginStore();
+          const plugin = pluginStore.plugins.find((p) => p.id === emp.id);
+          const method = plugin?.methods?.[0] ?? "run";
+          const r = await pluginStore.runPlugin({
+            pluginId: emp.id,
+            method,
+            params: target ? { prompt: target } : {},
+          });
+          if (r.error) {
+            const { useOrchestratorStore } = await import("./orchestrator");
+            await useOrchestratorStore().dispatch(target || `@${emp.name}`);
+            return `插件「${emp.name}」执行失败：${r.error}（已降级总控调度）`;
+          }
+          const text = r.stream?.trim() || String(r.result?.result ?? "");
+          return `【@${emp.name} 插件执行】${text.trim() ? `\n${text.trim()}` : "（已完成，无文本输出）"}`;
+        }
+        // Expert → 专家会话（当前无独立专家系统，降级总控）
+        log.push("SYS", `@专家「${emp.name}」暂无会话通道，降级总控调度`, "warn");
+        const { useOrchestratorStore } = await import("./orchestrator");
+        await useOrchestratorStore().dispatch(target || `@${emp.name}`);
+        return `专家「${emp.name}」暂无会话通道，已降级总控调度`;
+      } catch (e) {
+        const msg = errMsg(e);
+        log.push("SYS", `@${emp.name} 路由异常（${msg}），已降级总控调度`, "warn");
+        const { useOrchestratorStore } = await import("./orchestrator");
+        await useOrchestratorStore().dispatch(target || `@${emp.name}`);
+        return `⚠️ @${emp.name} 不可用（${msg}），已降级总控调度`;
+      }
+    },
+
+    /**
+     * 员工指令总入口（P1 + P2）：text → 解析 → 路由 → 结果回灌对话流。
+     * 返回 true = 本指令已被员工体系接管（调用方不再走常规派发）。
+     * @not_found：友好提示 + 候选清单 + 回退原样发给总控（P0 §7.2，不静默）。
+     * 防死循环：本函数是 @ 路由的唯一重入点，只由发送入口调用一次；rest 内再出现的
+     * @ 视为普通文本（交给总控 dispatch 处理，不再二次路由）→ 嵌套上限 1 层。
+     */
+    async runEmployeeCommand(text: string): Promise<boolean> {
+      const trimmed = (text || "").trim();
+      if (!trimmed.startsWith("@")) return false;
+      if (!this.loaded) await this.loadEmployees();
+
+      const chat = useChatStore();
+      const log = useLogStore();
+      const m = matchMention(trimmed);
+      if (!m.token) return false;
+
+      const emp = this.resolve(m.token);
+      if (!emp) {
+        // @not_found：友好错误（建议候选清单），不静默吞掉，回退原样发给总控调度
+        const candidates = this.all
+          .slice(0, 8)
+          .map((e) => `@${nameAlias(e.name) || e.id}`)
+          .join(" ");
+        const tip = candidates
+          ? `未找到员工「${m.token}」。可用：${candidates}（已回退总控调度处理）`
+          : `未找到员工「${m.token}」，且当前无可路由员工（已回退总控调度处理）`;
+        chat.push("status", tip);
+        log.push("SYS", `@员工未命中「${m.token}」，回退总控调度：${trimmed}`, "warn");
+        const { useOrchestratorStore } = await import("./orchestrator");
+        await useOrchestratorStore().dispatch(trimmed);
+        return true;
+      }
+
+      // 命中：用户气泡 + 路由 + 员工身份回灌
+      chat.push("user", trimmed);
+      log.push("SYS", `@员工路由：${emp.name}（${emp.kind}）← ${m.rest || "（无附加指令）"}`, "info");
+      const result = await this.routeEmployee(emp, m.rest);
+      chat.push("ai", result);
+      return true;
+    },
+  },
+});

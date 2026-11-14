@@ -1,0 +1,669 @@
+/* ============================================================
+   WebToExeLhm 手机远控 · 客户端逻辑
+   协议 v1（对齐 P0 任务卡）：
+     - 帧信封 { v, type, id, ts, payload }
+     - type ∈ hello|auth|heartbeat|task|task_ack|stream|done|error|ping|pong
+     - 配对：一次性 token → auth 帧 → 会话建立
+     - 心跳：ping/pong 20s；60s 无 pong → 重连
+     - 指令白名单：task:start|task:status|artifact:list|artifact:get|
+                    screen:capture|file:push|file:pull
+   ============================================================ */
+(function () {
+  "use strict";
+
+  var V = 1;                    // 协议版本
+  var MIN_V = 1, MAX_V = 1;     // 版本协商窗口
+  var HEARTBEAT_MS = 20000;     // 20s 心跳
+  var HEARTBEAT_TIMEOUT_MS = 60000; // 60s 无 pong → 重连
+  var RECONNECT_BASE_MS = 1000; // 重连指数退避
+  var RECONNECT_MAX_MS = 15000;
+  var LS_KEY = "wte_mobile_conn";
+
+  var COMMANDS = [
+    { cmd: "task:start", label: "发起任务", argHint: "任务描述（可带 @员工 前缀）" },
+    { cmd: "task:status", label: "任务状态", argHint: "任务 id（可选，空=最近任务）" },
+    { cmd: "artifact:list", label: "产物列表", argHint: "" },
+    { cmd: "artifact:get", label: "取产物", argHint: "产物相对路径" },
+    { cmd: "screen:capture", label: "截图", argHint: "" },
+    { cmd: "file:push", label: "推送文件", argHint: "文件名（内容在下方输入）" },
+    { cmd: "file:pull", label: "拉取文件", argHint: "文件相对路径" }
+  ];
+
+  // ---------- DOM ----------
+  var $ = function (id) { return document.getElementById(id); };
+  var el = {
+    screenConnect: $("screen-connect"),
+    screenSession: $("screen-session"),
+    connectForm: $("connect-form"),
+    inpServer: $("inp-server"),
+    inpPort: $("inp-port"),
+    inpPair: $("inp-pair"),
+    inpPath: $("inp-path"),
+    btnConnect: $("btn-connect"),
+    btnConnectLabel: $("btn-connect").querySelector(".btn-label"),
+    btnConnectSpin: $("btn-connect").querySelector(".btn-spinner"),
+    connectHint: $("connect-hint"),
+    connDot: $("conn-dot"),
+    connStatus: $("conn-status"),
+    connAddr: $("conn-addr"),
+    btnDisconnect: $("btn-disconnect"),
+    cmdChips: $("cmd-chips"),
+    cmdArgbar: $("cmd-argbar"),
+    cmdArg: $("cmd-arg"),
+    btnCmdGo: $("btn-cmd-go"),
+    btnCmdCancel: $("btn-cmd-cancel"),
+    stream: $("stream"),
+    composer: $("composer-text"),
+    btnSend: $("btn-send"),
+    btnAt: $("btn-at"),
+    toast: $("toast")
+  };
+
+  // ---------- 状态 ----------
+  var ws = null;
+  var state = "disconnected"; // disconnected|connecting|authing|connected|reconnecting
+  var connCfg = null;
+  var heartbeatTimer = null;
+  var heartbeatTimeoutTimer = null;
+  var lastPongAt = 0;
+  var reconnectTimer = null;
+  var reconnectAttempt = 0;
+  var manualClose = false;
+  var msgId = 0;
+  var activeCmd = null;        // 当前选中的指令 chip
+  var activeStreamEl = null;   // 正在追加的 stream 气泡
+  var activeStreamPre = null;  // stream 气泡内的 pre（chunk 累加点）
+  var pendingArgCmd = null;
+
+  // ============================================================
+  // 工具
+  // ============================================================
+  function nextId() { return "m" + (++msgId) + "_" + Date.now().toString(36); }
+  function ts() { return Date.now(); }
+  function frame(type, payload) {
+    return { v: V, type: type, id: nextId(), ts: ts(), payload: payload || {} };
+  }
+  function safeJson(str) {
+    try { return JSON.parse(str); } catch (e) { return null; }
+  }
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function nowTime() {
+    var d = new Date();
+    function p(n) { return n < 10 ? "0" + n : "" + n; }
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+  function toast(msg) {
+    el.toast.textContent = msg;
+    el.toast.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.toast.hidden = true; }, 2600);
+  }
+
+  // 同源默认 WS 地址（若本页由桌面 WS 服务托管，自动取当前 host）
+  function defaultWsUrl() {
+    var proto = location.protocol === "https:" ? "wss" : "ws";
+    return proto + "://" + location.host + "/v1/ws";
+  }
+  function hostFromLocation() { return location.hostname || ""; }
+  function portFromLocation() { return location.port || ""; }
+
+  // 解析 URL 参数（?pair=&host=&port=&path= 或 #/connect?…）
+  function urlParams() {
+    var q = {};
+    var hash = location.hash.indexOf("?") >= 0 ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
+    var search = (location.search || "").replace(/^\?/, "");
+    [search, hash].forEach(function (s) {
+      s.split("&").forEach(function (kv) {
+        if (!kv) return;
+        var i = kv.indexOf("=");
+        if (i < 0) { q[decodeURIComponent(kv)] = ""; return; }
+        var k = decodeURIComponent(kv.slice(0, i));
+        var v = decodeURIComponent(kv.slice(i + 1));
+        if (!(k in q)) q[k] = v;
+      });
+    });
+    return q;
+  }
+
+  // ---------- 日志渲染 ----------
+  function addMsg(cls, html) {
+    var d = document.createElement("div");
+    d.className = "msg " + cls;
+    d.innerHTML = html;
+    el.stream.appendChild(d);
+    scrollToBottom();
+    return d;
+  }
+  function addSys(text) {
+    return addMsg("sys", esc(text));
+  }
+  function addSent(text) {
+    return addMsg("sent", '<div class="tag">' + esc(text) + "</div>");
+  }
+  function addRecv(text, meta) {
+    return addMsg("recv", '<div class="tag">桌面端 · ' + esc(nowTime()) + "</div>" + esc(text) +
+      (meta ? '<div class="meta">' + esc(meta) + "</div>" : ""));
+  }
+  function addErr(text) {
+    return addMsg("err", '⚠ ' + esc(text));
+  }
+  function scrollToBottom() {
+    el.stream.scrollTop = el.stream.scrollHeight;
+  }
+
+  // 追加流式 chunk 到上一个 stream 气泡
+  function appendStream(text) {
+    if (!activeStreamEl || !activeStreamEl.isConnected) {
+      activeStreamEl = addMsg("stream", "");
+      var tag = document.createElement("div");
+      tag.className = "tag";
+      tag.textContent = "流式 · " + nowTime();
+      activeStreamPre = document.createElement("pre");
+      activeStreamEl.appendChild(tag);
+      activeStreamEl.appendChild(activeStreamPre);
+    }
+    activeStreamPre.textContent += text;
+    scrollToBottom();
+  }
+  function closeStream(meta) {
+    if (activeStreamEl && activeStreamEl.isConnected) {
+      if (meta) {
+        var m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = meta;
+        activeStreamEl.appendChild(m);
+      }
+    }
+    activeStreamEl = null;
+    activeStreamPre = null;
+  }
+
+  // ============================================================
+  // 状态机渲染
+  // ============================================================
+  function setConnUI(status, dotCls) {
+    el.connStatus.textContent = status;
+    el.connDot.className = "dot " + dotCls;
+  }
+  function setConnectBusy(busy) {
+    el.btnConnect.disabled = busy;
+    el.btnConnectLabel.textContent = busy ? "连接中…" : "连接并配对";
+    el.btnConnectSpin.hidden = !busy;
+  }
+  function showScreen(screen) {
+    el.screenConnect.hidden = screen !== "connect";
+    el.screenSession.hidden = screen !== "session";
+  }
+  function showConnectHint(kind, text) {
+    el.connectHint.hidden = !text;
+    el.connectHint.className = "hint-line" + (kind ? " " + kind : "");
+    el.connectHint.textContent = text || "";
+  }
+
+  // ============================================================
+  // WS 连接 + 握手
+  // ============================================================
+  function buildWsUrl(cfg) {
+    var proto = cfg.wss ? "wss" : "ws";
+    var host = (cfg.host || "127.0.0.1");
+    var port = cfg.port ? (":" + cfg.port) : "";
+    var path = (cfg.path || "/v1/ws");
+    if (path.charAt(0) !== "/") path = "/" + path;
+    return proto + "://" + host + port + path;
+  }
+
+  function connect(cfg, opts) {
+    opts = opts || {};
+    clearTimers();
+    manualClose = false;
+    state = "connecting";
+    connCfg = cfg;
+    reconnectAttempt = opts.reconnect ? reconnectAttempt : 0;
+    setConnUI("连接中…", "dot-connecting");
+    showScreen("session");
+    setConnectBusy(false);
+
+    var url = buildWsUrl(cfg);
+    el.connAddr.textContent = url;
+
+    var socket;
+    try {
+      socket = new WebSocket(url);
+    } catch (e) {
+      onWsError(new Error("无法建立连接：" + e.message));
+      return;
+    }
+    ws = socket;
+
+    socket.onopen = function () {
+      // 握手：先 hello（版本协商），再 auth（配对）
+      state = "connecting";
+      addSys("已建立 WS 连接，正在协商版本…");
+      sendRaw(frame("hello", { min_v: MIN_V, max_v: MAX_V, client: "wte-mobile" }));
+    };
+
+    socket.onmessage = function (ev) { handleFrame(ev.data); };
+
+    socket.onclose = function (ev) {
+      var wasConnected = state === "connected" || state === "authing";
+      var wasReconnect = state === "reconnecting";
+      ws = null;
+      stopHeartbeat();
+      closeStream("连接已断开");
+      if (manualClose) {
+        state = "disconnected";
+        setConnUI("已断开", "dot-off");
+        addSys("已主动断开连接");
+        return;
+      }
+      if (!opts.noReconnect && (wasConnected || wasReconnect || reconnectAttempt > 0)) {
+        scheduleReconnect(ev.code);
+      } else {
+        state = "disconnected";
+        setConnUI("连接断开", "dot-off");
+        showScreen("connect");
+        showConnectHint("err", "连接已断开" + (ev.reason ? "：" + ev.reason : "") + "。请重试。");
+      }
+    };
+
+    socket.onerror = function () {
+      // onclose 会跟着触发；这里只做兜底提示
+      if (state !== "connected") {
+        setConnUI("连接失败", "dot-off");
+      }
+    };
+  }
+
+  function sendRaw(obj) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(obj));
+    return true;
+  }
+
+  function handleFrame(raw) {
+    var f = safeJson(raw);
+    if (!f) { addErr("收到无法解析的帧"); return; }
+
+    // 心跳回包
+    if (f.type === "pong") { lastPongAt = Date.now(); return; }
+    if (f.type === "ping") { sendRaw(frame("pong")); return; }
+
+    switch (f.type) {
+      case "hello":
+        // 服务端 hello ack（可能带版本协商结果）→ 进入 auth
+        if (state === "connecting") {
+          var p = f.payload || {};
+          // 版本协商：服务端窗口与客户端窗口必须重叠，否则友好报错
+          if (p.min_v != null && p.max_v != null) {
+            var overlap = Math.max(MIN_V, p.min_v) <= Math.min(MAX_V, p.max_v);
+            if (!overlap) {
+              state = "disconnected";
+              setConnUI("版本不兼容", "dot-off");
+              addErr("版本不兼容：客户端 v" + MIN_V + "~v" + MAX_V + "，服务端 v" + p.min_v + "~v" + p.max_v + "。请升级页面。");
+              showScreen("connect");
+              showConnectHint("err", "版本不兼容，请升级手机端页面后重试。");
+              closeWs();
+              break;
+            }
+          }
+          state = "authing";
+          setConnUI("正在配对…", "dot-connecting");
+          addSys("版本协商完成（服务端 min_v=" + p.min_v + " max_v=" + p.max_v + "），发送配对码…");
+          sendRaw(frame("auth", { token: connCfg.pair || "" }));
+        }
+        break;
+
+      case "auth_ack":
+      case "done":
+        // 服务端确认会话建立
+        if (state === "authing" || state === "connecting") {
+          var ok = f.payload && f.payload.ok;
+          if (ok === false || f.payload && f.payload.error) {
+            onAuthFail(f.payload);
+          } else {
+            onConnected(f.payload);
+          }
+        } else if (state === "connected") {
+          // 执行结果完成
+          onCommandDone(f);
+        }
+        break;
+
+      case "auth":
+        // 服务端可能主动要求 auth
+        if (state === "connecting") {
+          state = "authing";
+          setConnUI("正在配对…", "dot-connecting");
+          sendRaw(frame("auth", { token: connCfg.pair || "" }));
+        }
+        break;
+
+      case "task_ack":
+        onTaskAck(f);
+        break;
+
+      case "stream":
+        onStreamFrame(f);
+        break;
+
+      case "error":
+        onErrorFrame(f);
+        break;
+
+      default:
+        // 未知类型：宽容显示
+        addRecv(JSON.stringify(f.payload || f, null, 2), "type=" + f.type);
+    }
+  }
+
+  function onConnected(payload) {
+    state = "connected";
+    reconnectAttempt = 0;
+    setConnUI("已连接 · 已配对", "dot-on");
+    addSys("✅ 配对成功，会话已建立。可以下发指令。");
+    startHeartbeat();
+    saveConn(connCfg);
+    showConnectHint("", "");
+    // 展示会话信息
+    if (payload && (payload.session || payload.device || payload.sessionId)) {
+      addSys("会话：" + JSON.stringify(payload));
+    }
+  }
+
+  function onAuthFail(payload) {
+    state = "disconnected";
+    setConnUI("配对失败", "dot-off");
+    var msg = (payload && (payload.message || payload.error)) || "配对失败";
+    addErr(msg);
+    showScreen("connect");
+    showConnectHint("err", "配对失败：" + msg + "。请确认配对码未过期。");
+    stopHeartbeat();
+    closeWs();
+  }
+
+  function onErrorFrame(f) {
+    var p = f.payload || {};
+    var code = p.code || p.error || "";
+    var message = p.message || p.error || "未知错误";
+    // 白名单外 / 鉴权失败等，统一友好提示
+    var text = message;
+    if (code === "not_allowed" || /not_allowed|not permitted/.test(String(message))) {
+      text = "指令不在白名单内，已拒绝";
+    } else if (/token|auth|pair/.test(String(message))) {
+      text = "配对失败：" + message;
+    }
+    addErr(text);
+    if (state === "authing" || state === "connecting") {
+      state = "disconnected";
+      setConnUI("配对失败", "dot-off");
+      showScreen("connect");
+      showConnectHint("err", "配对失败：" + message);
+    }
+  }
+
+  // ---------- 心跳 ----------
+  function startHeartbeat() {
+    lastPongAt = Date.now();
+    stopHeartbeat();
+    heartbeatTimer = setInterval(function () {
+      sendRaw(frame("ping"));
+      if (Date.now() - lastPongAt > HEARTBEAT_TIMEOUT_MS) {
+        addSys("心跳超时，正在重连…");
+        forceReconnect();
+      }
+    }, HEARTBEAT_MS);
+  }
+  function stopHeartbeat() {
+    clearInterval(heartbeatTimer);
+    clearTimeout(heartbeatTimeoutTimer);
+    heartbeatTimer = heartbeatTimeoutTimer = null;
+  }
+
+  // ---------- 重连 ----------
+  function scheduleReconnect(code) {
+    var delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, reconnectAttempt), RECONNECT_MAX_MS);
+    reconnectAttempt++;
+    setConnUI("连接断开，重连中…", "dot-connecting");
+    addSys("连接断开（code=" + code + "），" + Math.round(delay / 1000) + "s 后重连…");
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(function () {
+      connect(connCfg, { reconnect: true });
+    }, delay);
+  }
+  function forceReconnect() {
+    closeWs();
+    scheduleReconnect(1006);
+  }
+
+  // ---------- 指令 ----------
+  function sendCommand(cmd, arg) {
+    var payload = { command: cmd };
+    if (arg != null && arg !== "") {
+      if (cmd === "file:push") {
+        // 推送文件：arg 为文件名，内容从 composer 取
+        payload.name = arg;
+        payload.content = el.composer.value;
+        el.composer.value = "";
+      } else if (cmd === "task:start" || cmd === "artifact:get" || cmd === "task:status" || cmd === "file:pull") {
+        payload.arg = arg;
+      } else {
+        payload.arg = arg;
+      }
+    }
+    var f = frame("task", payload);
+    if (!sendRaw(f)) { addErr("未连接，发送失败"); return; }
+    addSent(cmd + (arg ? " · " + arg : ""));
+    // 新指令 → 关闭上一个未闭合的 stream 气泡
+    closeStream();
+  }
+
+  function onTaskAck(f) {
+    var p = f.payload || {};
+    addRecv("任务已受理：" + (p.taskId || p.id || ""), "ack " + (p.command || ""));
+  }
+  function onStreamFrame(f) {
+    var p = f.payload || {};
+    var chunk = p.chunk != null ? p.chunk : (p.delta != null ? p.delta : "");
+    if (chunk === "" && p.data != null) chunk = p.data;
+    if (typeof chunk !== "string") {
+      try { chunk = JSON.stringify(chunk); } catch (e) { chunk = String(chunk); }
+    }
+    appendStream(chunk);
+  }
+  function onCommandDone(f) {
+    var p = f.payload || {};
+    var ok = p.ok !== false;
+    var meta = "done · " + (p.command || "");
+    if (ok) {
+      // 若是结构化结果且非纯文本流，展示 JSON
+      if (p.result && typeof p.result === "object") {
+        addRecv(JSON.stringify(p.result, null, 2), meta);
+      } else if (p.result != null) {
+        addRecv(String(p.result), meta);
+      } else {
+        addRecv("完成", meta);
+      }
+    } else {
+      addErr("执行失败：" + (p.message || p.error || "未知"));
+    }
+    closeStream();
+  }
+
+  // ---------- 持久化 ----------
+  function saveConn(cfg) {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        host: cfg.host, port: cfg.port, path: cfg.path, wss: cfg.wss
+      }));
+    } catch (e) {}
+  }
+  function loadConn() {
+    try {
+      var s = localStorage.getItem(LS_KEY);
+      if (!s) return null;
+      var c = safeJson(s);
+      return c && c.host ? c : null;
+    } catch (e) { return null; }
+  }
+
+  // ============================================================
+  // UI 绑定
+  // ============================================================
+  function fillForm(cfg) {
+    if (cfg.host) el.inpServer.value = cfg.host;
+    if (cfg.port) el.inpPort.value = cfg.port;
+    if (cfg.path) el.inpPath.value = cfg.path;
+    if (cfg.pair) el.inpPair.value = cfg.pair;
+  }
+
+  function readForm() {
+    var host = (el.inpServer.value || "").trim();
+    if (!host) host = hostFromLocation() || "127.0.0.1";
+    var port = (el.inpPort.value || "").trim() || portFromLocation();
+    var path = (el.inpPath.value || "").trim() || "/v1/ws";
+    var pair = (el.inpPair.value || "").trim();
+    var cfg = { host: host, port: port, path: path, pair: pair, wss: location.protocol === "https:" };
+    return cfg;
+  }
+
+  function connectFromForm() {
+    if (!el.inpPair.value.trim()) {
+      showConnectHint("err", "请先输入配对码（在桌面端扫码页获取）");
+      el.inpPair.focus();
+      return;
+    }
+    showConnectHint("", "");
+    var cfg = readForm();
+    if (el.inpPair.value.trim().length < 4) {
+      showConnectHint("err", "配对码过短，请确认完整 token");
+      return;
+    }
+    saveConn(cfg);
+    connect(cfg);
+  }
+
+  function disconnect() {
+    manualClose = true;
+    closeWs();
+    state = "disconnected";
+    setConnUI("已断开", "dot-off");
+    stopHeartbeat();
+    closeStream();
+    showScreen("connect");
+  }
+
+  function closeWs() {
+    clearTimeout(reconnectTimer);
+    if (ws) {
+      try { ws.onclose = null; ws.onmessage = null; ws.onerror = null; ws.onopen = null; } catch (e) {}
+      try { ws.close(); } catch (e) {}
+      ws = null;
+    }
+  }
+  function clearTimers() {
+    clearTimeout(reconnectTimer);
+    stopHeartbeat();
+  }
+
+  function selectCmd(cmd) {
+    activeCmd = cmd;
+    var chips = el.cmdChips.querySelectorAll(".chip");
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].classList.toggle("active", chips[i].getAttribute("data-cmd") === cmd);
+    }
+    // 无参数指令直接发送
+    var needArg = /^(task:status|artifact:get|file:pull|file:push)$/.test(cmd);
+    if (!needArg) {
+      el.cmdArgbar.hidden = true;
+      sendCommand(cmd);
+      return;
+    }
+    // 有参数指令展示参数栏
+    var meta = COMMANDS.filter(function (c) { return c.cmd === cmd; })[0];
+    el.cmdArg.value = "";
+    el.cmdArg.placeholder = (meta && meta.argHint) || "参数";
+    el.cmdArgbar.hidden = false;
+    pendingArgCmd = cmd;
+    el.cmdArg.focus();
+  }
+
+  function runPendingArgCmd() {
+    var cmd = pendingArgCmd;
+    if (!cmd) return;
+    var arg = el.cmdArg.value.trim();
+    if (cmd === "file:push" && !arg) { toast("请填写文件名"); return; }
+    sendCommand(cmd, arg);
+    pendingArgCmd = null;
+    el.cmdArgbar.hidden = true;
+    el.cmdArg.value = "";
+  }
+
+  function sendFreeText() {
+    var text = el.composer.value.trim();
+    if (!text) return;
+    if (!sendRaw(frame("task", { command: "task:start", text: text }))) {
+      addErr("未连接，发送失败");
+      return;
+    }
+    addSent(text);
+    el.composer.value = "";
+    closeStream();
+  }
+
+  function init() {
+    // 自动读取 URL 参数（二维码携带）
+    var q = urlParams();
+    var saved = loadConn();
+    var cfg = { host: q.host || (saved && saved.host) || hostFromLocation(), port: q.port || (saved && saved.port) || portFromLocation(), path: q.path || (saved && saved.path) || "/v1/ws", pair: q.pair || "" };
+    if (q.pair) cfg.host = q.host || hostFromLocation();
+    fillForm(cfg);
+
+    // 事件绑定
+    el.connectForm.addEventListener("submit", function (e) { e.preventDefault(); connectFromForm(); });
+    el.btnDisconnect.addEventListener("click", disconnect);
+
+    el.cmdChips.addEventListener("click", function (e) {
+      var chip = e.target.closest(".chip");
+      if (chip) selectCmd(chip.getAttribute("data-cmd"));
+    });
+    el.btnCmdGo.addEventListener("click", runPendingArgCmd);
+    el.btnCmdCancel.addEventListener("click", function () {
+      pendingArgCmd = null; el.cmdArgbar.hidden = true; el.cmdArg.value = "";
+      var chips = el.cmdChips.querySelectorAll(".chip");
+      for (var i = 0; i < chips.length; i++) chips[i].classList.remove("active");
+      activeCmd = null;
+    });
+    el.cmdArg.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); runPendingArgCmd(); }
+    });
+
+    el.btnSend.addEventListener("click", sendFreeText);
+    el.composer.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFreeText(); }
+    });
+    el.composer.addEventListener("input", function () {
+      el.composer.style.height = "auto";
+      el.composer.style.height = Math.min(el.composer.scrollHeight, 96) + "px";
+    });
+    el.btnAt.addEventListener("click", function () {
+      el.composer.focus();
+      var v = el.composer.value;
+      el.composer.value = (v && !v.endsWith(" ") ? v + " " : v) + "@";
+      el.composer.selectionStart = el.composer.selectionEnd = el.composer.value.length;
+    });
+
+    // 二维码带码 → 自动连接
+    if (q.pair) {
+      setTimeout(function () {
+        showConnectHint("ok", "检测到配对码，正在自动连接…");
+        connectFromForm();
+      }, 400);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

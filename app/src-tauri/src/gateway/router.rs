@@ -24,6 +24,7 @@ use super::circuit::CircuitBreaker;
 use super::market;
 use super::quota::{estimate_tokens, QuotaDecision, QuotaState};
 use super::upstream;
+use super::ws::{self, WsShared};
 
 /// 网关共享状态（克隆到每个请求）。
 #[derive(Clone)]
@@ -37,6 +38,8 @@ pub struct GatewayState {
     pub quota: Arc<Mutex<QuotaState>>,
     /// 渠道级熔断 + 健康缓存（auto/fast 候选跳过冷宫、命中冷宫快速失败、健康优先）。
     pub circuit: Arc<CircuitBreaker>,
+    /// 多端协同 WS（第三战役 P3：与网关同生共死，`/v1/ws`）。
+    pub ws: Arc<WsShared>,
 }
 
 /// 组装路由器（供 start_server 监听）。
@@ -49,6 +52,8 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/v1/usage", get(usage))
         .route("/api/market/plugins", get(market::market_plugins))
         .route("/api/market/download/:id", get(market::market_download))
+        // 多端协同 WS（第三战役 P3）：内嵌 axum WS，与网关同生共死
+        .route("/v1/ws", get(ws::ws_handler))
         .layer(
             // CORS 收窄（V6.3 安全加固）：只允许官方客户端 origin，拒绝任意跨域。
             // 打包版 WebView 是 tauri://localhost / https://tauri.localhost，dev 是 http://localhost:1420。

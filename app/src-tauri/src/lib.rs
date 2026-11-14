@@ -101,6 +101,11 @@ pub fn run() {
             commands::toolchain::install_toolchain,
             commands::toolchain::cancel_toolchain_install,
             commands::toolchain::uninstall_toolchain,
+            commands::toolchain::get_env_health,
+            commands::toolchain::ensure_runtime,
+            commands::toolchain::fix_all_env,
+            commands::toolchain::startup_auto_ensure,
+            commands::toolchain::runtime_bin_path,
             commands::build::start_build,
             commands::build::prepare_project_src,
             commands::build::cancel_build,
@@ -220,6 +225,10 @@ pub fn run() {
             memory::memory_remember_pref,
             memory::memory_remember_fix,
             memory::memory_capture_env,
+            memory::memory_remove_pref,
+            memory::memory_remove_fix,
+            memory::memory_remove_env,
+            memory::memory_clear,
         ])
         // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
         .on_page_load(|webview, payload| {
@@ -234,6 +243,16 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
+            // 窗口创建（conf.json create:false，改由这里 from_config 重建）。
+            // 仅 WTE_SMOKE_CDP=1 时给 WebView2 附加 --remote-debugging-port=9222
+            // （冒烟测试 CDP 注入用；正常启动不带该参数，行为等价）。
+            if let Some(win_cfg) = app.config().app.windows.first() {
+                let mut b = tauri::WebviewWindowBuilder::from_config(app.handle(), win_cfg)?;
+                if std::env::var("WTE_SMOKE_CDP").is_ok() {
+                    b = b.additional_browser_args("--remote-debugging-port=9222");
+                }
+                b.build()?;
+            }
             // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。
             // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
             gateway::integrity::verify_self_integrity();
@@ -290,9 +309,37 @@ pub fn run() {
                 });
             }
 
+            // 绿色运行时自动检测（第一战役）：启动后静默探测 node/python/git/mingw，
+            // 缺失的 node（核心依赖）后台自动下载安装，其余交给体检面板一键修复。
+            {
+                let _app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = _app.state::<AppState>();
+                    match commands::toolchain::startup_auto_ensure(_app.clone(), state).await {
+                        Ok(items) => {
+                            let missing: Vec<String> = items
+                                .iter()
+                                .filter(|it| {
+                                    it.state != crate::toolchain::ToolchainState::Ready
+                                })
+                                .map(|it| it.id.clone())
+                                .collect();
+                            if !missing.is_empty() {
+                                println!(
+                                    "[runtime] 启动自动检测：缺失运行时 {:?}（node 已静默安装，其余见体检面板）",
+                                    missing
+                                );
+                            } else {
+                                println!("[runtime] 启动自动检测：绿色运行时就绪");
+                            }
+                        }
+                        Err(e) => eprintln!("[runtime] 启动自动检测失败：{e}"),
+                    }
+                });
+            }
+
             // 技能系统：首次启动在 %APPDATA%/WebToExeLhm/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
-
             // 内置插件：首次启动把 provider-web-rpa（网页 RPA 白嫖通道）种子到插件目录，
             // 插件中心可见、可启停；执行由宿主 RPA 分支驱动（runtime=builtin）。
             commands::plugins::ensure_builtin_plugins();

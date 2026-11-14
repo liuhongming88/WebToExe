@@ -15,6 +15,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -118,6 +120,18 @@ impl ToolchainManager {
                 };
             }
         }
+        // 通用系统探测（Node/Python/Git 等带 probe 的运行时）：在 PATH 上运行 probe 命令
+        if let Some(probe) = &spec.probe {
+            if let Some((ver, dir)) = probe_system(probe) {
+                return ToolchainStatus {
+                    id: id.to_string(),
+                    state: ToolchainState::Ready,
+                    version: Some(format!("system ({})", ver)),
+                    install_path: Some(dir),
+                    error: None,
+                };
+            }
+        }
         // 内部未装 → 兜底探测系统已安装的 MinGW（PATH / 常见目录）
         if let Some(sys_root) = detect_system_mingw() {
             let all_present = spec
@@ -125,8 +139,12 @@ impl ToolchainManager {
                 .iter()
                 .all(|rf| sys_root.join(rf).exists());
             if all_present {
-                let ver = std::process::Command::new(sys_root.join("bin").join("g++.exe"))
-                    .arg("--version")
+                let mut cmd = std::process::Command::new(sys_root.join("bin").join("g++.exe"));
+                cmd.arg("--version");
+                // CREATE_NO_WINDOW：版本探测不弹控制台黑框（打开设置页时闪现 1-2 秒的元凶）
+                #[cfg(windows)]
+                cmd.creation_flags(0x0800_0000);
+                let ver = cmd
                     .output()
                     .ok()
                     .and_then(|o| {
@@ -166,15 +184,70 @@ impl ToolchainManager {
             .install_path
             .map(PathBuf::from)
             .ok_or_else(AppError::required_file_missing)?;
+        let gpp_rel = &spec
+            .executables
+            .as_ref()
+            .ok_or_else(AppError::required_file_missing)?
+            .gpp;
         // 内部安装：install 位于 app_data_root 内，走 normalize_inside 防路径越界
         let install_norm = security::normalize_abs(&install);
         let root_norm = security::normalize_abs(&self.root);
         if install_norm.starts_with(&root_norm) {
-            security::normalize_inside(&install, &spec.executables.gpp)
+            security::normalize_inside(&install, gpp_rel)
         } else {
             // 系统 MinGW：绝对路径不在 app_data_root 内，直接 join。
             // manifest 已校验 executables 路径为相对路径且不含 ".."，不会越界。
-            Ok(install.join(&spec.executables.gpp))
+            Ok(install.join(gpp_rel))
+        }
+    }
+
+    /// 解析运行时主 bin 的绝对路径（Node/Python/Git 用）。
+    /// 优先内部安装（root/installDir/probe.bin），否则系统探测路径（PATH 目录/文件名）。
+    /// 供构建流水线与静默部署使用。
+    pub fn runtime_bin_path(&self, id: &str, manifest: &Manifest) -> Result<PathBuf, AppError> {
+        let st = self.status(id, manifest);
+        if st.state != ToolchainState::Ready {
+            return Err(AppError::required_file_missing());
+        }
+        let spec = manifest
+            .toolchains
+            .get(id)
+            .ok_or_else(AppError::manifest_invalid)?;
+        let probe = spec
+            .probe
+            .as_ref()
+            .ok_or_else(AppError::required_file_missing)?;
+        let install = PathBuf::from(st.install_path.ok_or_else(AppError::required_file_missing)?);
+        let install_norm = security::normalize_abs(&install);
+        let root_norm = security::normalize_abs(&self.root);
+        if install_norm.starts_with(&root_norm) {
+            security::normalize_inside(&install, &probe.bin)
+        } else {
+            // 系统运行时：bin 就在 install_path（PATH 目录）下，用文件名
+            let fname = Path::new(&probe.bin)
+                .file_name()
+                .ok_or_else(AppError::required_file_missing)?;
+            Ok(install.join(fname))
+        }
+    }
+
+    /// 仅查内部安装（不探测系统，无子进程开销）：返回托管运行时主 bin 绝对路径（若已安装）。
+    /// 供插件 spawn 等热路径用——平台已装自己的运行时则优先用托管路径，否则回退系统。
+    pub fn managed_bin_if_installed(
+        &self,
+        id: &str,
+        manifest: &Manifest,
+    ) -> Option<PathBuf> {
+        let db = self.read_db();
+        let rec = db.toolchains.get(id)?;
+        let install = self.root.join(&rec.install_dir);
+        let spec = manifest.toolchains.get(id)?;
+        let probe = spec.probe.as_ref()?;
+        let p = security::normalize_inside(&install, &probe.bin).ok()?;
+        if p.is_file() {
+            Some(p)
+        } else {
+            None
         }
     }
 
@@ -293,7 +366,12 @@ impl ToolchainManager {
             fs::remove_dir_all(&extract_dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
         }
         fs::create_dir_all(&extract_dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-        sevenz_extract(&final_archive, &extract_dir).map_err(|e| AppError::extract_failed().with_detail(e.to_string()))?;
+        match spec.archive_type.as_str() {
+            "zip" => zip_extract(&final_archive, &extract_dir)
+                .map_err(|e| AppError::extract_failed().with_detail(e.to_string()))?,
+            _ => sevenz_extract(&final_archive, &extract_dir)
+                .map_err(|e| AppError::extract_failed().with_detail(e.to_string()))?,
+        }
 
         // 提升嵌套顶层目录（如 niXman 包解压出 mingw64/），使 bin/ 位于解压根，供后续校验/挂载使用
         flatten_extract_root(&extract_dir)?;
@@ -890,6 +968,67 @@ fn sevenz_extract(archive: &Path, dest: &Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+/// zip 解压（Node/Python/Git 绿色包），防 Zip Slip：
+/// `entry.enclosed_name()` 拒绝 `..` / 绝对路径 / Windows 盘符，返回 None 即越界。
+fn zip_extract(archive: &Path, dest: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::fs::File::open(archive)?;
+    let mut z = zip::ZipArchive::new(file)?;
+    for i in 0..z.len() {
+        let mut entry = z.by_index(i)?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(format!("zip entry 越界（拒绝 .. / 绝对路径 / 盘符）").into());
+        };
+        let out_path = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(p) = out_path.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let mut out = std::fs::File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out)?;
+        }
+    }
+    Ok(())
+}
+
+/// 通用系统探测：在 PATH 上运行 probe 的 bin（取文件名）与 args，成功即返回 (版本, bin 所在目录)。
+fn probe_system(probe: &crate::toolchain::manifest::ProbeSpec) -> Option<(String, String)> {
+    let bin_stem = Path::new(&probe.bin)
+        .file_stem()?
+        .to_string_lossy()
+        .to_string();
+    let mut cmd = std::process::Command::new(&bin_stem);
+    cmd.args(&probe.args);
+    // CREATE_NO_WINDOW：系统探测（python/node/java --version）不弹控制台黑框
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let dir = which_in_path(&bin_stem)?;
+    Some((ver, dir))
+}
+
+/// 在 PATH 中定位 bin（自动补 .exe），返回其所在目录的绝对路径。
+fn which_in_path(bin: &str) -> Option<String> {
+    let exe = if bin.to_ascii_lowercase().ends_with(".exe") {
+        bin.to_string()
+    } else {
+        format!("{bin}.exe")
+    };
+    let path_env = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_env) {
+        let p = dir.join(&exe);
+        if p.exists() {
+            return Some(dir.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 /// 若解压目录根只有一个顶层目录（如 mingw64/），把其内容提升到根目录。
 /// 目的是让 bin/、include/ 等直接位于解压根，与 manifest 的 requiredFiles / executables 路径匹配。
 fn flatten_extract_root(dir: &Path) -> Result<(), AppError> {
@@ -985,5 +1124,80 @@ mod mirror_tests {
             assert!(root.join("bin").join("g++.exe").exists());
             assert!(root.join("bin").join("gcc.exe").exists());
         }
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::toolchain::manifest::ProbeSpec;
+
+    /// 内置 manifest 必须含 4 件套（minGW + node + python + git），且新运行时带 probe / zip。
+    #[test]
+    fn builtin_manifest_has_all_four_runtimes() {
+        let m = Manifest::builtin().expect("内置 manifest 必须合法");
+        assert!(m.toolchains.contains_key("mingw64-cpp17"));
+        assert!(m.toolchains.contains_key("node"));
+        assert!(m.toolchains.contains_key("python"));
+        assert!(m.toolchains.contains_key("git"));
+        for id in ["node", "python", "git"] {
+            let tc = &m.toolchains[id];
+            assert_eq!(tc.archive_type, "zip", "[{id}] 应为 zip 绿色包");
+            assert!(tc.probe.is_some(), "[{id}] 应有 probe 探测规格");
+            assert!(tc.bins.len() >= 1, "[{id}] 应有 bins");
+        }
+        // 所有 installDir 落在合法根内（toolchains/ 或 runtimes/）
+        for (id, tc) in &m.toolchains {
+            let d = &tc.install_dir;
+            assert!(!d.starts_with('/') && !d.starts_with('\\') && !d.contains(".."),
+                "[{id}] installDir 越界：{d}");
+        }
+    }
+
+    /// 系统探测：本机 PATH 上有 node/python/git 时 probe_system 应命中。
+    #[test]
+    fn probe_system_hits_when_on_path() {
+        let m = Manifest::builtin().expect("manifest");
+        for id in ["node", "python", "git"] {
+            let probe = m.toolchains[id].probe.as_ref().unwrap().clone();
+            if let Some((ver, dir)) = probe_system(&probe) {
+                assert!(!ver.is_empty(), "[{id}] 版本非空");
+                assert!(dir.ends_with(".exe") == false || dir.contains('\\') || dir.contains('/'),
+                    "[{id}] 目录含分隔符：{dir}");
+            }
+            // 本机未装则不强制（CI/无该运行时环境也能过）
+        }
+    }
+
+    /// 探测规格：git 的 bin 文件名应为 git（系统 PATH 命令名）。
+    #[test]
+    fn probe_bin_stem_resolves_command_name() {
+        let p = ProbeSpec { bin: "mingw64/bin/git.exe".into(), args: vec!["--version".into()] };
+        assert_eq!(Path::new(&p.bin).file_stem().unwrap(), "git");
+        let pn = ProbeSpec { bin: "node.exe".into(), args: vec!["--version".into()] };
+        assert_eq!(Path::new(&pn.bin).file_stem().unwrap(), "node");
+    }
+
+    /// zip_extract + flatten_extract_root：对真实 node 绿色包解压，node.exe 必须出现在解压根。
+    #[test]
+    fn zip_extract_and_flatten_node() {
+        let zip = Path::new("../../.workbuddy/tmp/env-manifest/node-v22.14.0-win-x64.zip");
+        if !zip.exists() {
+            eprintln!("跳过：未找到 node 绿色包 {}", zip.display());
+            return;
+        }
+        let dest = std::env::temp_dir().join("wte-zip-test-node");
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).unwrap();
+        zip_extract(zip, &dest).expect("zip 解压");
+        flatten_extract_root(&dest).expect("flatten");
+        assert!(dest.join("node.exe").is_file(), "flatten 后 node.exe 应在解压根");
+        // 运行 node --version 验证绿色包可用
+        let out = std::process::Command::new(dest.join("node.exe"))
+            .arg("--version").output().expect("node --version");
+        assert!(out.status.success());
+        let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(ver.starts_with("v22.14.0"), "node 版本应为 v22.14.0，实得 {ver}");
+        let _ = fs::remove_dir_all(&dest);
     }
 }

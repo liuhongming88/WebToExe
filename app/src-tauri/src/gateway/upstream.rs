@@ -50,6 +50,13 @@ async fn call_upstream(
     if let Some(m) = body.as_object_mut() {
         m.insert("model".into(), json!(entry.id));
         m.insert("stream".into(), json!(true));
+        // 剥离网关内部专用字段（stage 等），避免原样透传给上游：
+        // 实测 OVH 匿名上游对扩展参数 `stage:module` 返回 400
+        //   feature 'extra arguments: {"stage":"module"}' is not currently supported
+        // → 免费池全灭 → 502 upstream_failed → 主脑被迫降级，生成不稳。
+        // stage 是 brain.rs 的分阶段路由标记（architect/module/race/repair），
+        // 仅供网关内部选模型用，绝不应当发送给上游。
+        m.remove("stage");
     }
     // 免 Key 上游（OVH 匿名档）强制直连：实测 OVH 直连 200，而走系统代理反而失败
     // （网关进程环境变量 HTTP_PROXY 可能指向已失效端口 → 免费池全灭 → 502 upstream_failed）。
@@ -139,7 +146,7 @@ pub async fn stream_auto(
     fast: bool,
     circuit: &CircuitBreaker,
 ) -> Result<Body, ChatFailure> {
-    let candidates = catalog::auto_candidates();
+    let candidates = catalog::interleave_candidates(&catalog::auto_candidates());
     let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
     let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
     let mut last_err = ChatFailure::new("免费池暂无候选模型");

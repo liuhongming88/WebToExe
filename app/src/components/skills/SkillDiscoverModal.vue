@@ -44,6 +44,57 @@ const directErr = ref("");
 /** 懒加载哨兵元素 */
 const sentinelEl = ref<HTMLElement | null>(null);
 
+// ---------- dshfind 面板：推荐 / 已安装 双 Tab ----------
+/** 当前面板 Tab：market=技能推荐（懒加载双源列表），installed=已安装（技能+插件管理） */
+const tab = ref<"market" | "installed">("market");
+/** 正在卸载的 key（skill:name / plugin:id），防连点 */
+const uninstalling = ref("");
+
+/** 切到「已安装」Tab 时刷新技能库与插件库 */
+function refreshInstalled() {
+  void skills.ensure();
+  void pluginStore.fetchPlugins();
+}
+
+/** 卸载角色技能 */
+async function uninstallSkill(name: string) {
+  if (uninstalling.value) return;
+  uninstalling.value = `skill:${name}`;
+  try {
+    const err = await skills.uninstall(name);
+    if (err) toast.push(`卸载失败：${err}`);
+    else toast.push(`✅ 已卸载技能：${name}`);
+  } finally {
+    uninstalling.value = "";
+  }
+}
+
+/** 卸载插件 */
+async function uninstallPlugin(id: string) {
+  if (uninstalling.value) return;
+  uninstalling.value = `plugin:${id}`;
+  try {
+    const err = await pluginStore.uninstallPlugin(id);
+    if (err) toast.push(`卸载失败：${err}`);
+    else toast.push(`✅ 已卸载插件：${id}`);
+  } finally {
+    uninstalling.value = "";
+  }
+}
+
+/** 启用/禁用插件 */
+async function togglePlugin(id: string, enabled: boolean) {
+  const err = await pluginStore.togglePlugin(id, !enabled);
+  if (err) toast.push(`切换失败：${err}`);
+}
+
+/** 挂载技能（切换到手动模式，用户选择绝对优先） */
+async function selectSkill(name: string) {
+  const err = await skills.select(name);
+  if (err) toast.push(`切换失败：${err}`);
+  else toast.push(`✅ 已挂载技能：${skills.currentTitle}`);
+}
+
 /** 官方推荐技能源：前端硬编码，绕开搜索限流，点击即装 */
 const OFFICIAL_SKILLS = [
   {
@@ -245,6 +296,19 @@ watch(
           <button class="close" title="关闭" @click="close">×</button>
         </div>
 
+        <!-- dshfind 面板双 Tab：推荐（GitHub/Gitee 懒加载）/ 已安装（管理） -->
+        <div class="tabs">
+          <div :class="['tab', { active: tab === 'market' }]" @click="tab = 'market'">
+            🛒 技能推荐
+          </div>
+          <div :class="['tab', { active: tab === 'installed' }]" @click="tab = 'installed'; refreshInstalled()">
+            📦 已安装（{{ skills.list.length + pluginStore.plugins.length }}）
+          </div>
+        </div>
+
+        <!-- 推荐：AI 意愿搜索 + 精确搜索 + 手动直达 + 官方推荐 + 懒加载双源列表 -->
+        <template v-if="tab === 'market'">
+
         <!-- AI 员工按意愿搜索：输入自然语言，自动提取关键词 -->
         <div class="wish">
           <input
@@ -355,6 +419,57 @@ watch(
           Gitee 仓库安装进 <code>%APPDATA%/WebToExeLhm/skills/</code>（技能包，prompt.md + manifest.json）；
           GitHub 仓库走安全扫描 + 契约校验后进 <code>plugins/</code>（技能插件，热重载）。
         </p>
+        </template>
+
+        <!-- 已安装：角色技能 + 插件 管理面板 -->
+        <div v-else class="installed-pane">
+          <h3 class="pane-title">🎭 角色技能（{{ skills.list.length }}）</h3>
+          <div v-if="skills.list.length" class="inst-list">
+            <div v-for="s in skills.list" :key="s.name" class="inst-row">
+              <div class="inst-main">
+                <span class="inst-name">{{ s.title || s.name }}</span>
+                <span class="inst-meta">{{ s.language }}<template v-if="s.version"> · v{{ s.version }}</template></span>
+                <span v-if="skills.current === s.name" class="inst-cur on">当前挂载</span>
+              </div>
+              <div class="inst-actions">
+                <button
+                  v-if="skills.current !== s.name"
+                  class="btn mini"
+                  :disabled="!!uninstalling"
+                  @click="selectSkill(s.name)"
+                >挂载</button>
+                <button
+                  class="btn mini danger"
+                  :disabled="!!uninstalling"
+                  @click="uninstallSkill(s.name)"
+                >{{ uninstalling === `skill:${s.name}` ? "卸载中…" : "卸载" }}</button>
+              </div>
+            </div>
+          </div>
+          <p v-else class="muted-pane">暂无角色技能，去「技能推荐」找或导入技能包。</p>
+
+          <h3 class="pane-title">🧩 插件（{{ pluginStore.plugins.length }}）</h3>
+          <div v-if="pluginStore.plugins.length" class="inst-list">
+            <div v-for="p in pluginStore.plugins" :key="p.id" class="inst-row">
+              <div class="inst-main">
+                <span class="inst-name">{{ p.name }}</span>
+                <span class="inst-meta">{{ p.type }}<template v-if="p.version"> · v{{ p.version }}</template></span>
+                <span :class="['inst-cur', p.enabled ? 'on' : 'off']">{{ p.enabled ? "已启用" : "已禁用" }}</span>
+              </div>
+              <div class="inst-actions">
+                <button class="btn mini" @click="togglePlugin(p.id, p.enabled)">
+                  {{ p.enabled ? "禁用" : "启用" }}
+                </button>
+                <button
+                  class="btn mini danger"
+                  :disabled="!!uninstalling"
+                  @click="uninstallPlugin(p.id)"
+                >{{ uninstalling === `plugin:${p.id}` ? "卸载中…" : "卸载" }}</button>
+              </div>
+            </div>
+          </div>
+          <p v-else class="muted-pane">暂无插件，去「技能推荐」一键安装 GitHub 技能。</p>
+        </div>
       </div>
     </div>
   </Teleport>
@@ -392,6 +507,35 @@ watch(
   font-size: 18px; line-height: 1;
 }
 .close:hover { color: var(--text-main); border-color: var(--accent); }
+/* dshfind 双 Tab */
+.tabs { display: flex; gap: 6px; margin-top: 14px; border-bottom: 1px solid var(--border-color); }
+.tab {
+  padding: 6px 14px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 12.5px;
+  color: var(--text-muted); border: 1px solid transparent; border-bottom: none;
+}
+.tab:hover { color: var(--text-main); }
+.tab.active {
+  color: var(--text-main); font-weight: 650; background: var(--bg-base);
+  border-color: var(--border-color);
+}
+/* 已安装管理面板 */
+.installed-pane { margin-top: 14px; }
+.pane-title { margin: 10px 0 8px; font-size: 13px; font-weight: 650; color: var(--text-main); }
+.inst-list { display: flex; flex-direction: column; gap: 6px; }
+.inst-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-base);
+}
+.inst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inst-name { font-size: 12.5px; font-weight: 650; color: var(--text-main); }
+.inst-meta { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; }
+.inst-cur { flex-shrink: 0; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; font-weight: 650; }
+.inst-cur.on { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+.inst-cur.off { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
+.inst-actions { flex-shrink: 0; display: flex; gap: 6px; }
+.btn.mini { padding: 4px 10px; font-size: 11.5px; }
+.btn.mini.danger:hover:not(:disabled) { color: var(--error); border-color: var(--error); }
+.muted-pane { margin: 4px 0 0; font-size: 11.5px; color: var(--text-muted); }
 /* 意愿搜索行：AI 员工按用户意愿提取关键词 */
 .wish { display: flex; gap: 10px; margin-top: 16px; }
 /* 精确搜索行：输入框 + 搜索按钮 */

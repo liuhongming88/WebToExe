@@ -1,0 +1,784 @@
+//! 多端协同 WS 服务端（第三战役 · P3）
+//!
+//! 内嵌 axum WebSocket（复用网关同栈），与网关同生共死（同一 tokio runtime）。
+//! 协议 100% 对照 `docs/multimodal-protocol-v1.md`：
+//! - 帧信封 `{v,type,id,ts,payload}`，type ∈ hello|auth|auth_result|heartbeat|ping|pong|task|task_ack|stream|done|error
+//! - 配对：一次性 token（UUID 短码，TTL 120s，用后即焚）+ 防重放哈希窗口
+//! - 心跳：ping/pong 20s，60s 无响应断连；断线重连用 sessionId 续接
+//! - 指令白名单枚举：task:start|task:status|artifact:list|artifact:get|screen:capture|file:push|file:pull
+//! - 错误码表（bad_version|bad_frame|not_authed|bad_token|not_allowed|rate_limited|not_found|@not_found|timeout|upstream_failed|payload_too_large|internal）
+//!
+//! 冲突规避（第三战役任务卡 P3）：本文件为**新增**，不碰 catalog.rs/upstream.rs；
+//! 挂载（mod.rs `pub mod ws;` + router.rs `/v1/ws` + lib.rs spawn）与 Cargo.toml 加
+//! `axum` 的 `ws` feature，均推迟到 `wait-parallel-idle.sh` 判空闲窗口执行。
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast;
+
+use super::router::GatewayState;
+
+/// 协议版本（对齐 multimodal-protocol-v1.md §1）。
+pub const PROTOCOL_V: u32 = 1;
+/// 版本协商窗口（服务端支持范围，§10）。
+pub const MIN_V: u32 = 1;
+pub const MAX_V: u32 = 1;
+
+/// 配对 token TTL（§4.1）：120 秒。
+const PAIR_TTL_SECS: u64 = 120;
+/// 会话默认有效期（§4.3）：1 小时。
+const SESSION_TTL_SECS: u64 = 3600;
+/// 心跳：ping 周期（§8）：20s。
+const HEARTBEAT_SECS: u64 = 20;
+/// 心跳超时（§8）：60s 无 pong/heartbeat 断连。
+const HEARTBEAT_TIMEOUT_SECS: u64 = 60;
+/// 速率限制：单会话 task 帧 ≤ 5 次/分钟（§5）。
+const RATE_LIMIT_TASKS: usize = 5;
+const RATE_LIMIT_WINDOW_SECS: u64 = 60;
+/// 防重放：token 消费哈希保留窗口（§4.3）：60s。
+const ANTI_REPLAY_WINDOW_SECS: u64 = 60;
+/// 流式回传上限（§5）：8MB。
+const STREAM_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// 指令白名单（§5，枚举，禁止任意命令）。
+pub const ALLOWED_CMDS: &[&str] = &[
+    "task:start",
+    "task:status",
+    "artifact:list",
+    "artifact:get",
+    "screen:capture",
+    "file:push",
+    "file:pull",
+];
+
+// ---------------------------------------------------------------------------
+// 共享状态
+// ---------------------------------------------------------------------------
+
+/// 待消费配对 token。
+#[derive(Clone)]
+struct PairToken {
+    expiry: u64,
+    used: bool,
+}
+
+/// 活跃会话。
+#[derive(Clone)]
+struct Session {
+    id: String,
+    created: u64,
+    last_active: Instant,
+    rate_stamps: VecDeque<Instant>,
+    /// 后台推送通道（dispatcher 往里发 stream/done，socket 循环转发给手机）。
+    tx: broadcast::Sender<Value>,
+}
+
+/// WS 服务端共享状态（每连接 clone）。
+pub struct WsShared {
+    /// 待配对 token：token -> 状态。
+    pair_tokens: Mutex<HashMap<String, PairToken>>,
+    /// 已消费 token 哈希 + 时间（防重放）。
+    consumed: Mutex<HashMap<String, u64>>,
+    /// 活跃会话：sessionId -> session。
+    sessions: Mutex<HashMap<String, Session>>,
+    /// 指令执行器（P3 默认 InMemory；P5 可由主脑桥替换）。
+    dispatcher: Arc<dyn CommandDispatcher>,
+}
+
+impl WsShared {
+    /// 新建共享状态（默认 InMemory dispatcher）。
+    pub fn new() -> Self {
+        Self::with_dispatcher(Arc::new(InMemoryDispatcher::default()))
+    }
+
+    /// 新建共享状态并注入自定义指令执行器（P5 接主脑桥用）。
+    pub fn with_dispatcher(d: Arc<dyn CommandDispatcher>) -> Self {
+        Self {
+            pair_tokens: Mutex::new(HashMap::new()),
+            consumed: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            dispatcher: d,
+        }
+    }
+
+    /// 生成一次性配对 token（UUID 前 6 位大写十六进制，TTL 120s）。
+    pub fn gen_pair_token(&self) -> (String, u64) {
+        let raw = uuid::Uuid::new_v4().simple().to_string();
+        let token = raw[..6].to_uppercase();
+        let expiry = now_secs() + PAIR_TTL_SECS;
+        self.pair_tokens.lock().unwrap().insert(token.clone(), PairToken { expiry, used: false });
+        (token, expiry)
+    }
+
+    /// 校验并消费配对 token（一次性 + 未过期 + 防重放）。成功返回新 sessionId。
+    fn consume_pair_token(&self, token: &str) -> Result<String, (String, String)> {
+        let t = token.trim().to_uppercase();
+        if t.len() < 6 {
+            return Err(("bad_token".into(), "配对码格式错误".into()));
+        }
+        // 防重放：已消费哈希窗口内 → 拒绝
+        {
+            let consumed = self.consumed.lock().unwrap();
+            if let Some(ts) = consumed.get(&t) {
+                if now_secs().saturating_sub(*ts) < ANTI_REPLAY_WINDOW_SECS {
+                    return Err(("bad_token".into(), "配对码已被使用（防重放）".into()));
+                }
+            }
+        }
+        // 一次性 + 过期校验
+        {
+            let mut tokens = self.pair_tokens.lock().unwrap();
+            let Some(pt) = tokens.get_mut(&t) else {
+                return Err(("bad_token".into(), "配对码不存在".into()));
+            };
+            if pt.used {
+                return Err(("bad_token".into(), "配对码已被使用".into()));
+            }
+            if now_secs() > pt.expiry {
+                tokens.remove(&t);
+                return Err(("bad_token".into(), "配对码已过期，请重新生成".into()));
+            }
+            pt.used = true;
+        }
+        // 记入防重放哈希
+        self.consumed.lock().unwrap().insert(t.clone(), now_secs());
+        // 建会话
+        let sid = format!("s-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let (tx, _rx) = broadcast::channel(128);
+        let sess = Session {
+            id: sid.clone(),
+            created: now_secs(),
+            last_active: Instant::now(),
+            rate_stamps: VecDeque::new(),
+            tx,
+        };
+        self.sessions.lock().unwrap().insert(sid.clone(), sess);
+        Ok(sid)
+    }
+
+    /// 断线重连续接：sessionId 存活且未过期 → 复用会话（不新增）。
+    fn resume_session(&self, sid: &str) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(s) = sessions.get_mut(sid) else { return false };
+        if now_secs().saturating_sub(s.created) > SESSION_TTL_SECS {
+            sessions.remove(sid);
+            return false;
+        }
+        s.last_active = Instant::now();
+        true
+    }
+
+    /// 速率检查：task 帧限 5 次/分钟。
+    fn rate_ok(&self, sid: &str) -> bool {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(s) = sessions.get_mut(sid) else { return false };
+        let now = Instant::now();
+        s.rate_stamps.retain(|t| now.duration_since(*t).as_secs() < RATE_LIMIT_WINDOW_SECS);
+        if s.rate_stamps.len() >= RATE_LIMIT_TASKS {
+            return false;
+        }
+        s.rate_stamps.push_back(now);
+        true
+    }
+
+    /// 会话的推送通道（dispatcher 后台广播用）。
+    fn session_tx(&self, sid: &str) -> Option<broadcast::Sender<Value>> {
+        self.sessions.lock().unwrap().get(sid).map(|s| s.tx.clone())
+    }
+
+    /// 清理过期会话（回收）。
+    fn gc_sessions(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, s| {
+            now_secs().saturating_sub(s.created) <= SESSION_TTL_SECS
+                && s.last_active.elapsed().as_secs() < HEARTBEAT_TIMEOUT_SECS
+        });
+    }
+}
+
+impl Default for WsShared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 指令执行器 trait（P5 可替换为真实主脑桥）
+// ---------------------------------------------------------------------------
+
+/// 一次指令执行的输出：`reply` 为立即回帧（task_ack / 结果），`spawn` 为后台流式推送
+/// （dispatcher 通过 `push` 回调往会话广播 stream/done）。
+pub trait CommandDispatcher: Send + Sync {
+    /// 执行白名单内指令。返回立即回帧（若无则空 Vec）。
+    /// `push` 为异步推送回调（往会话 tx 广播，socket 循环转发）；`sid` 为会话 id。
+    fn dispatch(
+        &self,
+        sid: &str,
+        cmd: &str,
+        payload: &Value,
+        push: &dyn Fn(Value),
+    ) -> Vec<Value>;
+}
+
+/// 默认 InMemory 执行器（P3 独立可测；P5 接主脑桥时经 `with_dispatcher` 替换）。
+#[derive(Default)]
+pub struct InMemoryDispatcher;
+
+/// 内存任务表（InMemory 演示用；P5 换主脑后废弃）。
+static TASKS: Mutex<Option<HashMap<String, InMemoryTask>>> = Mutex::new(None);
+
+struct InMemoryTask {
+    created: u64,
+    status: String,
+    chunks: usize,
+}
+
+impl InMemoryDispatcher {
+    /// 任务执行演示：后台每 250ms 推一个 stream chunk，共 5 个，再 done。
+    fn spawn_demo_task(&self, sid: &str, prompt: &str) {
+        let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let prompt = prompt.to_string(); // owned，避免逃逸借用
+        // 登记内存任务
+        {
+            let mut guard = TASKS.lock().unwrap();
+            guard.get_or_insert_with(HashMap::new).insert(
+                task_id.clone(),
+                InMemoryTask { created: now_secs(), status: "running".into(), chunks: 0 },
+            );
+        }
+        let tx = get_session_tx(sid);
+        let tid = task_id.clone();
+        tokio::spawn(async move {
+            let mut sent = 0usize;
+            for i in 1..=5u32 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let chunk = format!("[演示] 步骤 {i}/5 · 处理「{}」…", truncate(&prompt, 40));
+                sent += 1;
+                if let Some(tx) = tx.clone() {
+                    let _ = tx.send(frame("stream", &tid, json!({
+                        "taskId": tid, "chunk": chunk
+                    })));
+                }
+                // 更新进度
+                if let Some(guard) = TASKS.lock().unwrap().as_mut() {
+                    if let Some(t) = guard.get_mut(&tid) {
+                        t.chunks = sent;
+                    }
+                }
+            }
+            if let Some(guard) = TASKS.lock().unwrap().as_mut() {
+                if let Some(t) = guard.get_mut(&tid) {
+                    t.status = "completed".into();
+                }
+            }
+            if let Some(tx) = tx {
+                let _ = tx.send(frame("done", &tid, json!({
+                    "taskId": tid, "status": "completed",
+                    "result": { "summary": "演示任务完成（P5 接入主脑桥后为真实结果）", "artifacts": [] }
+                })));
+            }
+        });
+    }
+}
+
+impl CommandDispatcher for InMemoryDispatcher {
+    fn dispatch(&self, sid: &str, cmd: &str, payload: &Value, _push: &dyn Fn(Value)) -> Vec<Value> {
+        match cmd {
+            "task:start" => {
+                let prompt = payload.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                // 立即回 task_ack
+                let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                {
+                    let mut guard = TASKS.lock().unwrap();
+                    guard.get_or_insert_with(HashMap::new).insert(
+                        task_id.clone(),
+                        InMemoryTask { created: now_secs(), status: "running".into(), chunks: 0 },
+                    );
+                }
+                // 后台流式推送
+                self.spawn_demo_task(sid, &prompt);
+                vec![frame("task_ack", &task_id, json!({ "taskId": task_id, "status": "running" }))]
+            }
+            "task:status" => {
+                let task_id = payload.get("taskId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let guard = TASKS.lock().unwrap();
+                let status = guard.as_ref()
+                    .and_then(|m| m.get(&task_id))
+                    .map(|t| t.status.clone())
+                    .unwrap_or_else(|| "unknown".into());
+                vec![frame("done", &task_id, json!({ "taskId": task_id, "status": status }))]
+            }
+            "artifact:list" => {
+                let artifacts = scan_artifacts();
+                vec![frame("done", &uuid_short(), json!({ "artifacts": artifacts }))]
+            }
+            "artifact:get" => {
+                let artifact_id = payload.get("artifactId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                vec![frame("done", &artifact_id, json!({
+                    "artifact": { "id": artifact_id, "name": artifact_id, "kind": "exe", "size": 0, "note": "P5 接入主脑桥后返回真实产物元数据" }
+                }))]
+            }
+            "screen:capture" => {
+                match capture_screen_base64() {
+                    Ok(img) => vec![frame("done", &uuid_short(), json!({
+                        "imageBase64": img, "width": 0, "height": 0
+                    }))],
+                    Err(e) => vec![error_frame(&uuid_short(), "upstream_failed", &e, true)],
+                }
+            }
+            "file:push" => {
+                let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let data = payload.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                match push_file(&path, &data) {
+                    Ok(saved) => vec![frame("done", &uuid_short(), json!({ "saved": true, "path": saved }))],
+                    Err(e) => vec![error_frame(&uuid_short(), "not_allowed", &e, false)],
+                }
+            }
+            "file:pull" => {
+                let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                match pull_file(&path) {
+                    Ok((b64, name)) => vec![frame("done", &uuid_short(), json!({ "dataBase64": b64, "name": name }))],
+                    Err(e) => vec![error_frame(&uuid_short(), "not_allowed", &e, false)],
+                }
+            }
+            _ => vec![error_frame(&uuid_short(), "not_allowed", "指令不在白名单内", false)],
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 挂载入口（router.rs 调用，挂载推迟到空闲窗口）
+// ---------------------------------------------------------------------------
+
+/// 生成 axum WebSocket 升级处理器（router.rs `.route("/v1/ws", get(ws_handler))`）。
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<GatewayState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state.ws.clone()))
+}
+
+/// 供 InMemoryDispatcher 后台推送取会话 tx（模块内跨函数用）。
+fn get_session_tx(sid: &str) -> Option<broadcast::Sender<Value>> {
+    // 通过全局共享取（InMemoryDispatcher 无 WsShared 引用，走静态桥）
+    GLOBAL_SHARED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|s| s.session_tx(sid))
+}
+
+/// 静态共享句柄（InMemoryDispatcher 后台推送用；start_server 时注册）。
+static GLOBAL_SHARED: Mutex<Option<Arc<WsShared>>> = Mutex::new(None);
+
+/// 启动 WS 服务端（挂载到网关路由；与网关同生共死）。由 lib.rs 在网关 spawn 时一并调用。
+pub fn start_ws_server(shared: Arc<WsShared>) {
+    *GLOBAL_SHARED.lock().unwrap() = Some(shared.clone());
+    println!("[multimodal] 多端协同 WS 服务端已就绪（/v1/ws，协议 v{PROTOCOL_V}，配对 token 120s）");
+}
+
+/// 注册全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）。
+/// 由 `start_server_with_limits` 构造 GatewayState 后调用。
+pub fn register_global(shared: Arc<WsShared>) {
+    *GLOBAL_SHARED.lock().unwrap() = Some(shared);
+}
+
+// ---------------------------------------------------------------------------
+// socket 主循环
+// ---------------------------------------------------------------------------
+
+async fn handle_socket(mut socket: WebSocket, shared: Arc<WsShared>) {
+    // 状态机：未握手 hello → 未鉴权 auth → 已鉴权会话
+    let mut authed_sid: Option<String> = None;
+    let mut hello_done = false;
+    let mut last_activity = Instant::now();
+
+    loop {
+        // select：收帧 + 心跳超时
+        let recv = tokio::select! {
+            msg = socket.recv() => msg,
+            _ = tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)) => {
+                // 周期心跳：超过超时未活跃 → 断连
+                if last_activity.elapsed().as_secs() > HEARTBEAT_TIMEOUT_SECS {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+                // 服务端 ping 探活
+                let _ = socket.send(Message::Text(frame("ping", &uuid_short(), json!({})).to_string())).await;
+                continue;
+            }
+        };
+
+        let Some(Ok(msg)) = recv else {
+            break; // 连接关闭或错误
+        };
+        last_activity = Instant::now();
+
+        let text = match msg {
+            Message::Text(t) => t,
+            Message::Ping(p) => {
+                let _ = socket.send(Message::Pong(p)).await;
+                continue;
+            }
+            Message::Pong(_) => continue,
+            Message::Close(_) => break,
+            Message::Binary(_) => {
+                let _ = socket.send(Message::Text(
+                    error_frame(&uuid_short(), "bad_frame", "不支持二进制帧", false).to_string(),
+                )).await;
+                continue;
+            }
+        };
+
+        // 解析帧
+        let Ok(frame_val) = serde_json::from_str::<Value>(&text) else {
+            let _ = socket.send(Message::Text(
+                error_frame(&uuid_short(), "bad_frame", "JSON 解析失败", false).to_string(),
+            )).await;
+            continue;
+        };
+
+        let ftype = frame_val.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let fid = frame_val.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let payload = frame_val.get("payload").cloned().unwrap_or_else(|| json!({}));
+
+        match ftype.as_str() {
+            "hello" => {
+                // 版本协商（§10）：交集为空 → bad_version + close
+                let minv = payload.get("minV").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                let maxv = payload.get("maxV").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                if maxv < MIN_V || minv > MAX_V {
+                    let _ = socket.send(Message::Text(
+                        error_frame(&fid, "bad_version", "版本不兼容", false).to_string(),
+                    )).await;
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+                hello_done = true;
+                let _ = socket.send(Message::Text(frame("hello", &fid, json!({
+                    "minV": MIN_V, "maxV": MAX_V, "server": "wte-desktop", "pairRequired": true
+                })).to_string())).await;
+            }
+            "auth" => {
+                if !hello_done {
+                    let _ = socket.send(Message::Text(
+                        error_frame(&fid, "bad_frame", "必须先 hello", false).to_string(),
+                    )).await;
+                    continue;
+                }
+                let token = payload.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let session = payload.get("sessionId").and_then(|v| v.as_str()).map(|s| s.to_string());
+                // 断线重连：有 sessionId 且存活 → 续接
+                if let Some(sid) = session {
+                    if shared.resume_session(&sid) {
+                        authed_sid = Some(sid.clone());
+                        let _ = socket.send(Message::Text(frame("auth_result", &fid, json!({
+                            "ok": true, "sessionId": sid, "expiresAt": now_secs() + SESSION_TTL_SECS
+                        })).to_string())).await;
+                        continue;
+                    }
+                }
+                match shared.consume_pair_token(&token) {
+                    Ok(sid) => {
+                        authed_sid = Some(sid.clone());
+                        let _ = socket.send(Message::Text(frame("auth_result", &fid, json!({
+                            "ok": true, "sessionId": sid, "expiresAt": now_secs() + SESSION_TTL_SECS
+                        })).to_string())).await;
+                    }
+                    Err((code, msg)) => {
+                        let _ = socket.send(Message::Text(
+                            error_frame(&fid, &code, &msg, false).to_string(),
+                        )).await;
+                        let _ = socket.send(Message::Close(None)).await;
+                        break;
+                    }
+                }
+            }
+            "heartbeat" | "pong" => {
+                // 保活：更新活跃时间（无需回帧）
+            }
+            "task" => {
+                let Some(sid) = authed_sid.clone() else {
+                    let _ = socket.send(Message::Text(
+                        error_frame(&fid, "not_authed", "未鉴权，禁止下发指令", false).to_string(),
+                    )).await;
+                    continue;
+                };
+                // 白名单校验（§5）
+                let cmd = payload.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if !ALLOWED_CMDS.contains(&cmd.as_str()) {
+                    let _ = socket.send(Message::Text(
+                        error_frame(&fid, "not_allowed", &format!("指令不在白名单内：{cmd}"), false).to_string(),
+                    )).await;
+                    continue;
+                }
+                // 速率限制
+                if !shared.rate_ok(&sid) {
+                    let _ = socket.send(Message::Text(
+                        error_frame(&fid, "rate_limited", "指令过于频繁（≤5 次/分钟）", true).to_string(),
+                    )).await;
+                    continue;
+                }
+                // 执行：立即回帧直接回；后台流式经会话 tx 广播
+                let tx = shared.session_tx(&sid);
+                let push = move |v: Value| { let _ = tx.clone().map(|t| t.send(v)); };
+                let replies = shared.dispatcher.dispatch(&sid, &cmd, &payload, &push);
+                for r in replies {
+                    let _ = socket.send(Message::Text(r.to_string())).await;
+                }
+            }
+            _ => {
+                // 非白名单帧类型
+                let _ = socket.send(Message::Text(
+                    error_frame(&fid, "bad_frame", &format!("未知帧类型：{ftype}"), false).to_string(),
+                )).await;
+            }
+        }
+    }
+
+    // 会话结束：标记（gc 时回收）
+    shared.gc_sessions();
+}
+
+// ---------------------------------------------------------------------------
+// 帧构造工具（camelCase，对齐协议 §1）
+// ---------------------------------------------------------------------------
+
+/// 构造标准帧信封。
+pub fn frame(ftype: &str, id: &str, payload: Value) -> Value {
+    json!({ "v": PROTOCOL_V, "type": ftype, "id": id, "ts": now_secs(), "payload": payload })
+}
+
+/// 构造 error 帧（§6）。
+pub fn error_frame(id: &str, code: &str, message: &str, retryable: bool) -> Value {
+    frame("error", id, json!({ "code": code, "message": message, "retryable": retryable }))
+}
+
+// ---------------------------------------------------------------------------
+// 工具
+// ---------------------------------------------------------------------------
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn uuid_short() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    if cs.len() <= n { s.to_string() } else { cs[..n].iter().collect::<String>() + "…" }
+}
+
+/// 扫描产物（dist/ + .wte-tasks/*/out/ 的 exe/dll，按修改时间倒序）——对齐 build.rs 兜底语义。
+fn scan_artifacts() -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    for dir in ["dist", ".wte-tasks"] {
+        let base = cwd.join(dir);
+        if !base.is_dir() { continue; }
+        // dist 下直接扫；.wte-tasks 下扫 <id>/out
+        let mut scan_roots: Vec<std::path::PathBuf> = vec![base.clone()];
+        if dir == ".wte-tasks" {
+            scan_roots.clear();
+            if let Ok(rd) = std::fs::read_dir(&base) {
+                for entry in rd.flatten() {
+                    let task_out = entry.path().join("out");
+                    if task_out.is_dir() { scan_roots.push(task_out); }
+                }
+            }
+        }
+        for root in scan_roots {
+            if let Ok(rd) = std::fs::read_dir(&root) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+                    if ext != "exe" && ext != "dll" { continue; }
+                    let meta = p.metadata().ok();
+                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    let modified = meta.and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    out.push(json!({
+                        "id": uuid_short(),
+                        "name": p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                        "kind": ext,
+                        "size": size,
+                        "updatedAt": modified,
+                        "path": p.to_string_lossy().to_string(),
+                    }));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b["updatedAt"].as_u64().unwrap_or(0).cmp(&a["updatedAt"].as_u64().unwrap_or(0)));
+    out
+}
+
+/// 截图回传（PNG base64）。优先复用 wte_shot 二进制；无则返回错误（P5 接主脑桥补全）。
+fn capture_screen_base64() -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!("wte-remote-shot-{}.png", uuid_short()));
+    // 尝试 wte_shot（debug 构建或已安装工具）；失败给清晰错误
+    let shot = std::env::current_exe()
+        .ok()
+        .map(|p| p.parent().map(|d| d.join("wte_shot.exe")).unwrap_or_default())
+        .unwrap_or_default();
+    let use_shot = shot.exists();
+    if !use_shot {
+        return Err("截图工具未就绪（P5 接入主脑桥后可用）".into());
+    }
+    let status = std::process::Command::new(&shot)
+        .arg(&tmp)
+        .status()
+        .map_err(|e| format!("截图失败：{e}"))?;
+    if !status.success() || !tmp.exists() {
+        return Err("截图失败（wte_shot 非零退出）".into());
+    }
+    let bytes = std::fs::read(&tmp).map_err(|e| format!("读取截图失败：{e}"))?;
+    let _ = std::fs::remove_file(&tmp);
+    Ok(base64_encode(&bytes))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// 文件推送白名单目录（§5）：%USERPROFILE%\Downloads\wte-remote\。
+fn remote_dir() -> Result<std::path::PathBuf, String> {
+    let base = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .ok_or("无法定位下载目录")?;
+    let dir = base.join("wte-remote");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建远程目录失败：{e}"))?;
+    Ok(dir)
+}
+
+fn push_file(path: &str, data_b64: &str) -> Result<String, String> {
+    // 仅允许文件名（拒绝路径穿越）
+    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
+    if name.is_empty() || name.contains("..") {
+        return Err("文件路径不合法".into());
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .map_err(|e| format!("base64 解码失败：{e}"))?;
+    if bytes.len() > STREAM_MAX_BYTES {
+        return Err("文件过大（≤8MB）".into());
+    }
+    let dir = remote_dir()?;
+    let target = dir.join(name);
+    std::fs::write(&target, &bytes).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn pull_file(path: &str) -> Result<(String, String), String> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
+    if name.is_empty() || name.contains("..") {
+        return Err("文件路径不合法".into());
+    }
+    let dir = remote_dir()?;
+    let target = dir.join(name);
+    let bytes = std::fs::read(&target).map_err(|e| format!("读取失败：{e}"))?;
+    if bytes.len() > STREAM_MAX_BYTES {
+        return Err("文件过大（≤8MB）".into());
+    }
+    Ok((base64_encode(&bytes), name.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// 单元测试（不依赖网关并行线，纯协议逻辑）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_frame_envelope() {
+        let f = frame("ping", "abc", json!({}));
+        assert_eq!(f["v"], 1);
+        assert_eq!(f["type"], "ping");
+        assert_eq!(f["id"], "abc");
+        assert!(f["ts"].is_u64());
+    }
+
+    #[test]
+    fn test_error_frame() {
+        let f = error_frame("e1", "not_allowed", "指令不在白名单内", false);
+        assert_eq!(f["payload"]["code"], "not_allowed");
+        assert_eq!(f["payload"]["retryable"], false);
+    }
+
+    #[test]
+    fn test_whitelist() {
+        assert!(ALLOWED_CMDS.contains(&"task:start"));
+        assert!(ALLOWED_CMDS.contains(&"screen:capture"));
+        assert!(!ALLOWED_CMDS.contains(&"shell:exec"));
+    }
+
+    #[test]
+    fn test_pair_token_one_time_and_ttl() {
+        let shared = WsShared::new();
+        let (token, expiry) = shared.gen_pair_token();
+        assert_eq!(token.len(), 6);
+        assert!(expiry > now_secs());
+        // 首次消费成功
+        let sid = shared.consume_pair_token(&token).unwrap();
+        assert!(sid.starts_with("s-"));
+        // 二次消费失败（一次性）
+        assert!(shared.consume_pair_token(&token).is_err());
+    }
+
+    #[test]
+    fn test_pair_token_expired() {
+        let shared = WsShared::new();
+        // 直接注入已过期 token
+        shared.pair_tokens.lock().unwrap().insert(
+            "ZZZZZZ".into(),
+            PairToken { expiry: now_secs() - 10, used: false },
+        );
+        assert!(shared.consume_pair_token("ZZZZZZ").is_err());
+    }
+
+    #[test]
+    fn test_resume_session() {
+        let shared = WsShared::new();
+        let (token, _) = shared.gen_pair_token();
+        let sid = shared.consume_pair_token(&token).unwrap();
+        assert!(shared.resume_session(&sid));
+        assert!(!shared.resume_session("s-nonexist"));
+    }
+
+    #[test]
+    fn test_rate_limit() {
+        let shared = WsShared::new();
+        let (token, _) = shared.gen_pair_token();
+        let sid = shared.consume_pair_token(&token).unwrap();
+        for _ in 0..RATE_LIMIT_TASKS {
+            assert!(shared.rate_ok(&sid));
+        }
+        assert!(!shared.rate_ok(&sid)); // 第 6 次超限
+    }
+
+    #[test]
+    fn test_truncate() {
+        assert_eq!(truncate("abc", 5), "abc");
+        assert_eq!(truncate("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn test_push_file_rejects_traversal() {
+        // 路径穿越被拒
+        assert!(push_file("../evil.txt", "aGk=").is_err());
+        assert!(push_file("", "aGk=").is_err());
+    }
+}

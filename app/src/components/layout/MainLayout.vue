@@ -40,6 +40,7 @@ import { useTaskStore } from "../../stores/taskStore";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
+import { useEmployeeStore, mentionCandidates, activeMentionToken, nameAlias, type EmployeeMeta } from "../../stores/employee";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -55,6 +56,7 @@ const taskStore = useTaskStore();
 const orchestrator = useOrchestratorStore();
 const autoScavenge = useAutoScavengeStore();
 const security = useSecurityStore();
+const employee = useEmployeeStore();
 const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
@@ -286,6 +288,17 @@ async function sendBrainCommand() {
     return;
   }
 
+  // @员工 路由（第三战役 P1/P2）：以 @ 开头的指令交给员工体系——解析员工、
+  // 按类型路由（Expert/Agent/Plugin）、结果以员工身份回灌对话流；@not_found 友好提示
+  // 并回退总控调度（不静默吞掉）。命中则本函数直接返回，不再走常规派发。
+  if (text.startsWith("@")) {
+    const handled = await employee.runEmployeeCommand(text);
+    if (handled) {
+      brainInput.value = "";
+      return;
+    }
+  }
+
   brainInput.value = "";
   // ③ 其余一律当需求：专业模式（网页已挂载）→ RPA 桥接把这句话填进上方网页 AI 并发送，
   //    绝不自己调 API 主脑，让用户感觉「无论在下面哪个框打字，上面都在干活」。
@@ -311,6 +324,79 @@ async function sendBrainCommand() {
     }
   }
   await taskStore.startOrchestrator(text, rootPath);
+}
+
+// ============ @员工 路由菜单（P1：@ 解析器 + 员工注册表） ============
+/** @ 菜单是否打开（正在输入 @ 且命中候选） */
+const mentionOpen = ref(false);
+/** 当前高亮候选索引（↑↓ 导航） */
+const mentionIndex = ref(0);
+/** @ 候选列表（纯函数 mentionCandidates 按前缀过滤） */
+const mentionList = computed(() => mentionCandidates(brainInput.value, employee.all));
+/** 输入变化 → 开关菜单（activeMentionToken 为 null 时候选为空自动关闭） */
+watch(
+  mentionList,
+  (list) => {
+    if (list.length && activeMentionToken(brainInput.value) !== null) {
+      mentionOpen.value = true;
+      mentionIndex.value = Math.min(mentionIndex.value, list.length - 1);
+    } else {
+      mentionOpen.value = false;
+      mentionIndex.value = 0;
+    }
+  },
+  { immediate: true },
+);
+/** 键盘导航：菜单打开时 ↑↓ 选人 / Tab·Enter 选中 / Esc 关闭；菜单关闭时 Enter 发送 */
+function onConsoleKeydown(e: KeyboardEvent) {
+  if (mentionOpen.value && mentionList.value.length) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      mentionIndex.value = (mentionIndex.value + 1) % mentionList.value.length;
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      mentionIndex.value = (mentionIndex.value - 1 + mentionList.value.length) % mentionList.value.length;
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      insertMention(mentionList.value[mentionIndex.value]);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      insertMention(mentionList.value[mentionIndex.value]);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      mentionOpen.value = false;
+      return;
+    }
+  }
+  // 菜单关闭 → 回车发送（中文输入法组词期间不发送）
+  if (e.key === "Enter") {
+    if (e.isComposing) return;
+    e.preventDefault();
+    void handleBrainSend();
+  }
+}
+/** 选中候选：把 @<token> 替换为 @<中文别名>（保留剩余指令），并把光标移到末尾 */
+function insertMention(emp: EmployeeMeta) {
+  const t = brainInput.value;
+  const at = t.lastIndexOf("@");
+  const prefix = at >= 0 ? t.slice(0, at) : t;
+  const alias = nameAlias(emp.name) || emp.id;
+  brainInput.value = `${prefix}@${alias} `;
+  mentionOpen.value = false;
+  mentionIndex.value = 0;
+  void nextTick(() => {
+    consoleInput.value?.focus();
+    const len = brainInput.value.length;
+    consoleInput.value?.setSelectionRange(len, len);
+  });
 }
 
 // ============ 悬浮控制台气泡：5 秒空闲自动休眠 + 失焦 1 秒收起 ============
@@ -360,6 +446,8 @@ function onConsoleFocus() {
 }
 /** 失焦：1 秒内没点回来（也没重新聚焦）才收起；框里有字则始终保留 */
 function onConsoleBlur() {
+  // 失焦即关 @ 菜单（点候选时用 mousedown 先行选中，不会误关）
+  mentionOpen.value = false;
   if (consoleBlurTimer !== null) window.clearTimeout(consoleBlurTimer);
   consoleBlurTimer = window.setTimeout(() => {
     consoleBlurTimer = null;
@@ -633,6 +721,8 @@ onMounted(() => {
   void chat.hook();
   // 折叠状态变化自动落盘（重启后保持用户的布局习惯）
   watchLayoutPersist();
+  // 员工注册表：@ 菜单候选与路由（agent_registry.json + 已装插件，幂等）
+  void employee.loadEmployees();
 });
 </script>
 
@@ -812,7 +902,7 @@ onMounted(() => {
                       ? '输入软件名（如 Trae / ffmpeg），回车即搜索本机并封装为插件 · Esc 退出装软件模式'
                       : '输入控制指令，如：把 Trae 装进来 / 语音输入 / 编译代码 · Enter 发送'
                   "
-                  @keyup.enter="handleBrainSend"
+                  @keydown="onConsoleKeydown"
                   @keydown.esc="scavengeMode = false"
                   @focus="onConsoleFocus"
                   @blur="onConsoleBlur"
@@ -824,6 +914,25 @@ onMounted(() => {
                     <path d="M4 11.6 20.4 4.2 13.7 20l-2.3-6.1L4 11.6z" />
                   </svg>
                 </button>
+                <!-- @员工 候选菜单（P1）：绝对定位在控制台气泡上方，↑↓导航 / Tab·Enter·点击选中 -->
+                <Transition name="bc-mention">
+                  <div v-if="mentionOpen && mentionList.length" class="bc-mention" role="listbox">
+                    <div
+                      v-for="(emp, i) in mentionList"
+                      :key="emp.id"
+                      class="bc-mention-item"
+                      :class="{ active: i === mentionIndex }"
+                      role="option"
+                      :aria-selected="i === mentionIndex"
+                      @mousedown.prevent="insertMention(emp)"
+                      @mousemove="mentionIndex = i"
+                    >
+                      <span class="bc-mention-name">@{{ nameAlias(emp.name) || emp.id }}</span>
+                      <span class="bc-mention-sub">{{ emp.sub || emp.kind }}</span>
+                      <span class="bc-mention-role">{{ emp.role }}</span>
+                    </div>
+                  </div>
+                </Transition>
                 </div>
               </Transition>
             </div>
@@ -1109,6 +1218,7 @@ onMounted(() => {
    整条为「与输入框同高、两端全圆」的胶囊，不再是一条通栏色带 */
 .brain-console {
   flex-shrink: 0;
+  position: relative; /* @员工 候选菜单以本气泡为定位基准 */
   display: flex; align-items: center; gap: 4px;
   /* 悬浮气泡形态：与输入框同高、两端全圆，宽度收窄居中对齐，浮在底部而不是通栏色带 */
   width: min(100% - 20px, 720px);
@@ -1209,6 +1319,28 @@ onMounted(() => {
   transform: scale(1.06);
 }
 .bc-send:active { transform: scale(0.92); }
+/* @员工 候选菜单（P1）：浮在控制台气泡正上方，宽度与气泡对齐 */
+.bc-mention {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
+  max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column;
+  border: 1px solid rgba(77, 141, 255, 0.3); border-radius: 12px;
+  background: #0d1220; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
+  z-index: 30;
+}
+:global(:root[data-theme="light"]) .bc-mention { background: #ffffff; border-color: rgba(42, 109, 212, 0.3); }
+.bc-mention-item {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 8px 12px; cursor: pointer; user-select: none;
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+}
+.bc-mention-item + .bc-mention-item { border-top: 1px solid rgba(255, 255, 255, 0.05); }
+.bc-mention-item.active { background: rgba(77, 141, 255, 0.16); }
+.bc-mention-name { color: var(--accent); font-size: 13px; font-weight: 700; white-space: nowrap; }
+.bc-mention-sub { font-size: 10px; color: #8fa0c0; flex-shrink: 0; }
+.bc-mention-role { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-mention-enter-active, .bc-mention-leave-active { transition: opacity 0.12s ease, transform 0.12s ease; }
+.bc-mention-enter-from, .bc-mention-leave-to { opacity: 0; transform: translateY(4px); }
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; min-width: 0; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */

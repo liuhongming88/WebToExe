@@ -1708,8 +1708,37 @@ async fn github_search(keyword: &str) -> Result<Vec<GithubRepoItem>, AppError> {
 
 /// 拉取仓库 README（raw.githubusercontent，HEAD 解析默认分支）。
 async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, AppError> {
-    // raw.githubusercontent.com 境外：no_proxy 直连（对齐 502 修复）。
+    use base64::Engine;
+    // 境外直连 no_proxy（对齐 502 修复）。实测：raw.githubusercontent.com 在本环境
+    // 完全不可达（直连/代理均 HTTP 000/56），而 api.github.com 直连可达——故优先
+    // 走 api /repos/{owner}/{repo}/readme（base64 解码），raw 仅作 fallback。
     let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化 README 客户端失败：{e}")))?;
+    let api_url = format!("{GITHUB_API}/repos/{owner}/{repo}/readme");
+    if let Ok(r) = client
+        .get(&api_url)
+        .header("User-Agent", "WebToExeLhm")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if let Some(content) = v["content"].as_str() {
+                    // base64 正文可能带换行分段，先去空白再解码
+                    let compact: String = content.split_whitespace().collect();
+                    if let Ok(bytes) =
+                        base64::engine::general_purpose::STANDARD.decode(&compact)
+                    {
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        if !text.trim().is_empty() {
+                            return Ok(text);
+                        }
+                    }
+                }
+            }
+        }
+    }
     for candidate in [
         format!("{GITHUB_RAW}/{owner}/{repo}/{branch}/README.md"),
         format!("{GITHUB_RAW}/{owner}/{repo}/HEAD/README.md"),
@@ -1729,7 +1758,29 @@ async fn fetch_readme(owner: &str, repo: &str, branch: &str) -> Result<String, A
             }
         }
     }
-    Err(AppError::new("GH_README", format!("「{owner}/{repo}」README 拉取失败")))
+    // Gitee 兜底：候选来自 Gitee 双源搜索时，GitHub api/raw 必然 404/不可达。
+    // Gitee 境内直连，raw 直接返回文本（非 base64）。
+    for candidate in [
+        format!("https://gitee.com/{owner}/{repo}/raw/{branch}/README.md"),
+        format!("https://gitee.com/{owner}/{repo}/raw/{branch}/README"),
+        format!("https://gitee.com/{owner}/{repo}/raw/HEAD/README.md"),
+    ] {
+        let resp = client
+            .get(&candidate)
+            .header("User-Agent", "WebToExeLhm")
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await;
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                let text = r.text().await.unwrap_or_default();
+                if !text.trim().is_empty() {
+                    return Ok(text);
+                }
+            }
+        }
+    }
+    Err(AppError::new("GH_README", format!("「{owner}/{repo}」README 拉取失败（GitHub api/raw + Gitee raw 均不可达或 404）")))
 }
 
 /// 从 LLM 输出里提取 JSON 片段（容错：剥 ```json 围栏，取首个 { 到末个 }）。

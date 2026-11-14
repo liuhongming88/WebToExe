@@ -14,6 +14,7 @@ pub mod market;
 pub mod quota;
 pub mod router;
 pub mod upstream;
+pub mod ws;
 
 use router::{build_router, GatewayState};
 
@@ -81,13 +82,21 @@ pub async fn start_server_with_limits(
                 token: gateway_token(),
                 quota: std::sync::Arc::new(std::sync::Mutex::new(quota_state)),
                 circuit: std::sync::Arc::new(circuit::CircuitBreaker::new()),
+                // 多端协同 WS（第三战役 P3）：复用网关 axum 同栈，与网关同生共死
+                ws: std::sync::Arc::new(ws::WsShared::new()),
             };
+            // 注册 WS 全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）
+            ws::register_global(state.ws.clone());
             let router = build_router(state);
             let addr = listener
                 .local_addr()
                 .map_err(|e| format!("读取监听地址失败：{e}"))?;
             println!(
                 "[WebToExeLhm] 免费模型网关已就绪：http://{addr}/v1（动态 Token 鉴权 + 每日配额熔断）"
+            );
+            println!(
+                "[WebToExeLhm] 多端协同 WS 已就绪：ws://{addr}/v1/ws（协议 v{}，配对 token 120s）",
+                ws::PROTOCOL_V
             );
             tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, router).await {

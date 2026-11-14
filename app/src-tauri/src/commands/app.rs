@@ -4,7 +4,7 @@ use crate::error::AppError;
 use crate::AppState;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
@@ -748,15 +748,34 @@ pub async fn mount_web_chat(
         .get_window("main")
         .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
     // WebView2 启动早期环境未就绪时 add_child 会返回 HRESULT 0x8007139F
-    // 「组或资源的状态不是执行请求操作的正确状态」。这里做 3 次短间隔重试，
+    // 「组或资源的状态不是执行请求操作的正确状态」。这里做 4 次短间隔重试，
     // 把瞬时状态错误在原生层消化掉；仍失败才把真实原因抛给前端（前端会落盘日志）。
+    //
+    // 0x8007139F 的另一常见根因是「同一 user data 目录被前一 WebView2 环境占用/锁未释放」：
+    // web.close() 是异步销毁，旧 msedgewebview2 进程退出、EBWebView 的锁释放需要时间，
+    // 立即用同一 data_directory 重建就会 0x8007139F——自愈 remount 的「close→立即 rebuild」
+    // 正是「网页经常加载不起」的元凶。因此失败时轮换到带序号的 data_directory 重试，
+    // 只要有一个目录可用就能挂上；成功则固定复用当前目录（尽量保留站点登录态）。
     let mut last_err: Option<tauri::Error> = None;
-    for attempt in 1..=3 {
+    let webchat_base = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("webchat-profile"));
+    // 同一进程内持续递增：失败才 +1，成功则下次复用当前值（登录态尽量保留）
+    static WEBCHAT_PROFILE_EPOCH: AtomicU32 = AtomicU32::new(0);
+    for attempt in 1..=4 {
+        let epoch = WEBCHAT_PROFILE_EPOCH.load(Ordering::Relaxed);
+        let webchat_data_dir = if epoch == 0 {
+            webchat_base.join("webchat-profile")
+        } else {
+            webchat_base.join(format!("webchat-profile-{epoch}"))
+        };
         let builder = tauri::webview::WebviewBuilder::new(
             WEB_CHAT_LABEL,
             tauri::WebviewUrl::External(target.clone()),
         )
-        .initialization_script(script.clone());
+        .initialization_script(script.clone())
+        .data_directory(webchat_data_dir);
         match window.add_child(
             builder,
             tauri::LogicalPosition::new(x, y),
@@ -768,10 +787,12 @@ pub async fn mount_web_chat(
             }
             Err(e) => {
                 eprintln!(
-                    "[WebToExeLhm] mount_web_chat 创建子 Webview 失败（第 {attempt}/3 次）：{e}"
+                    "[WebToExeLhm] mount_web_chat 创建子 Webview 失败（第 {attempt}/4 次，user-data epoch={epoch}）：{e}"
                 );
                 last_err = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(700));
+                // 失败即轮换 user data 目录，并加长等待给旧环境释放锁的时间
+                WEBCHAT_PROFILE_EPOCH.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(1500));
             }
         }
     }
@@ -1427,11 +1448,18 @@ pub async fn spawn_rpa_probe(
     let window = app
         .get_window("main")
         .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
+    let probe_data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("rpa-probe-profile"))
+        .join("rpa-probe-profile");
     let builder = tauri::webview::WebviewBuilder::new(
         RPA_PROBE_LABEL,
         tauri::WebviewUrl::External(target),
     )
-    .initialization_script(script);
+    .initialization_script(script)
+    // 独立 user data：与 mount_web_chat 同理，避免同 user data 双环境 0x8007139F
+    .data_directory(probe_data_dir);
     // 屏幕外坐标 + 完整尺寸：WebView2 离屏仍能正常渲染桥接/JS，不抢占可见区域
     window
         .add_child(
