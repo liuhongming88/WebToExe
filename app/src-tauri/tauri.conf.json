@@ -41,7 +41,8 @@
       "nsis"
     ],
     "resources": [
-      "resources/*"
+      "resources/*",
+      "resources/mobile/*"
     ],
     "createUpdaterArtifacts": true,
     "icon": [
