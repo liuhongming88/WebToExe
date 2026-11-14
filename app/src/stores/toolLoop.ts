@@ -20,6 +20,7 @@ import {
   useAutoScavengeStore,
   type GithubCandidate,
 } from "./autoScavenge";
+import { rescueArguments, salvageToolCalls } from "./toolSalvage";
 import {
   PLAN_PROTOCOL_PROMPT,
   bumpVersion,
@@ -222,7 +223,25 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     }
     model = r.model || model;
     tracker.ingest(r.content ?? "", turn);
-    const calls = r.tool_calls ?? [];
+    // 步骤 3 · Tool Call 救援：免费池小模型常把调用写成围栏 JSON / 半截 JSON / 纯文本，
+    // 网关严格解析后 tool_calls 为空。此时先兜底还原，还原不出来才按 final 收尾。
+    let calls = r.tool_calls ?? [];
+    if (!calls.length) {
+      const rescue = salvageToolCalls(r.content ?? "");
+      if (rescue.calls.length) {
+        calls = rescue.calls;
+        traceEvent("tool", true, "salvage_tool_calls", {
+          turn,
+          strategy: rescue.strategy,
+          count: calls.length,
+        });
+        try {
+          useLogStore().push("ORCHESTRATOR", `🔧 工具调用救援（${rescue.strategy}）：${rescue.note}`, "warn");
+        } catch {
+          /* 单测 / 非 Pinia 环境忽略 */
+        }
+      }
+    }
     if (!calls.length) {
       const content = (r.content ?? "").trim();
       return done({
@@ -246,9 +265,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     });
 
     for (const c of calls) {
-      const call: ToolCall = { name: c.name, args: parseArgs(c.arguments) };
+      // 参数容错：半截 JSON / 尾随逗号 / 单引号 / 同义词键（content→code）都先整形一次
+      const argText = rescueArguments(c.arguments ?? "", c.name);
+      const call: ToolCall = { name: c.name, args: parseArgs(argText) };
       let result: ToolResult;
-      if (c.arguments && !c.arguments.trim().startsWith("{")) {
+      if (argText && !argText.trim().startsWith("{")) {
         result = badArgsResult(c.name, "工具参数不是合法 JSON 对象");
       } else {
         result = await executeTool(call, opts);

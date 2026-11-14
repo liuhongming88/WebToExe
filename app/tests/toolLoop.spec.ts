@@ -163,6 +163,33 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect(r.content).toContain("int main");
   });
 
+  it("工具调用写在围栏 JSON 里（无原生 tool_calls）→ 救援后继续执行", async () => {
+    const chat = scripted([
+      { content: '我来读入口文件：\n```json\n{"name":"read_file","arguments":{"path":"src/main.cpp"}}\n```' },
+      { content: '```json\n{"name":"finish","arguments":{"summary":"读到了"}}\n```' },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "看看入口",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.stopReason).toBe("final");
+    expect(r.content).toBe("读到了");
+    expect(r.steps.map((s) => s.call.name)).toEqual(["read_file", "finish"]);
+    expect(r.steps[0].result.ok).toBe(true);
+  });
+
+  it("半截参数的 finish 也能救回来（不再直接罢工）", async () => {
+    const chat = scripted([{ content: '{"name":"finish","arguments":{"summary":"半截总结' }]);
+    const r = await runModelToolLoop({ system: "sys", user: "hi", chat });
+    expect(r.ok).toBe(true);
+    expect(r.stopReason).toBe("final");
+    expect(r.content).toContain("半截总结");
+  });
+
   it("ask_user（未接入）→ needs_user", async () => {
     const r = await runModelToolLoop({
       system: "sys",
