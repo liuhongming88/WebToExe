@@ -25,12 +25,14 @@ import { useUsageStore } from "../stores/usage";
 import { useProjectStore } from "../stores/project";
 import { useAgentStore } from "../stores/agent";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
+import { useOrchestratorStore } from "../stores/orchestrator";
+import { useToastStore } from "../stores/toast";
 import UsagePanel from "./common/UsagePanel.vue";
 import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
-import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo } from "../api/invoke";
+import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 // ---- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）----
@@ -760,7 +762,7 @@ function closeModal() {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank";
+type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts";
 const activeTab = ref<ExtTab>("installed");
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
@@ -769,10 +771,56 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码配对，用手机远程指挥电脑" },
   { id: "models", label: "免费模型池", icon: "🧠", tip: "算力健康度：每个免费渠道的通断 / 延迟 / 频控水位" },
   { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
+  { id: "prompts", label: "找提示词", icon: "🔍", tip: "搜索 prompts.chat 提示词库（CC0 可商用），一键注入主脑对话" },
 ];
 function switchTab(id: ExtTab) {
   activeTab.value = id;
   if (id === "installed") void pluginStore.fetchPlugins();
+}
+
+// ===== V8.0 生态王牌 · 找提示词（prompts.chat 提示词库，方案一 MCP 远程 HTTP） =====
+const orchestrator = useOrchestratorStore();
+const toast = useToastStore();
+const promptQuery = ref("");
+const promptResults = ref<PromptHit[]>([]);
+const promptSearching = ref(false);
+const promptError = ref("");
+const promptSearched = ref(false);
+
+async function searchPrompts() {
+  const q = promptQuery.value.trim();
+  if (!q) {
+    promptError.value = "请输入关键词";
+    return;
+  }
+  promptSearching.value = true;
+  promptError.value = "";
+  try {
+    const r = await api.promptSearch({ query: q, limit: 12 });
+    if (!r.ok) {
+      promptError.value = r.error ?? "搜索失败，请检查网络";
+      promptResults.value = [];
+    } else {
+      promptResults.value = r.prompts;
+      promptSearched.value = true;
+    }
+  } catch (e) {
+    promptError.value = errMsg(e);
+  } finally {
+    promptSearching.value = false;
+  }
+}
+
+/** 把选中的提示词（标题 + 内容预览/简介）作为指令注入主脑对话 */
+async function usePrompt(p: PromptHit) {
+  const body = (p.contentPreview || p.description || "").trim();
+  const text = body ? `${p.title}：${body}` : p.title;
+  if (!text.trim()) {
+    toast.push("该提示词没有可用内容");
+    return;
+  }
+  const ok = await orchestrator.dispatch(text);
+  toast.push(ok ? `已把「${p.title}」注入主脑对话` : "注入失败，请查看主脑状态");
 }
 
 </script>
@@ -1214,6 +1262,38 @@ function switchTab(id: ExtTab) {
           <div v-show="activeTab === 'rank'" class="ext-section ext-section-rank">
             <SkillRankPanel />
           </div>
+
+          <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
+          <div v-show="activeTab === 'prompts'" class="ext-section ext-section-prompts">
+            <div class="prompt-search-bar">
+              <input
+                v-model="promptQuery"
+                class="prompt-search-input"
+                placeholder="输入关键词，如 code review / landing page"
+                @keydown.enter="searchPrompts"
+              />
+              <button class="prompt-search-btn" :disabled="promptSearching" @click="searchPrompts">
+                {{ promptSearching ? "搜索中…" : "🔍 搜索" }}
+              </button>
+            </div>
+            <p class="prompt-hint">来自 prompts.chat 提示词库（社区 CC0 可商用），点击结果一键注入主脑对话</p>
+            <div v-if="promptError" class="prompt-error">⚠️ {{ promptError }}</div>
+            <div v-if="promptSearched && !promptResults.length && !promptSearching" class="prompt-empty">
+              没有找到匹配的提示词，换个关键词试试。
+            </div>
+            <ul class="prompt-list">
+              <li v-for="p in promptResults" :key="p.id" class="prompt-item" @click="usePrompt(p)">
+                <div class="prompt-item-title">💡 {{ p.title }}</div>
+                <div class="prompt-item-meta">
+                  @{{ p.author }} · {{ p.type }}<template v-if="p.category"> · {{ p.category }}</template>
+                </div>
+                <div v-if="p.description" class="prompt-item-desc">{{ p.description }}</div>
+                <div v-if="p.tags && p.tags.length" class="prompt-item-tags">
+                  <span v-for="t in p.tags" :key="t" class="prompt-tag">{{ t }}</span>
+                </div>
+              </li>
+            </ul>
+          </div>
         </div>
 
         <!-- 今日免费额度完整看板（点区块 A 里的额度行打开） -->
@@ -1368,6 +1448,117 @@ function switchTab(id: ExtTab) {
 }
 .ext-section-rank {
   padding: 8px 16px 12px;
+}
+/* ===== V8.0 生态王牌 · 找提示词（prompts.chat）面板 ===== */
+.ext-section-prompts {
+  padding: 10px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prompt-search-bar {
+  display: flex;
+  gap: 8px;
+}
+.prompt-search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(77, 141, 255, 0.3);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text-main, #e5e7eb);
+  font-size: 13px;
+  outline: none;
+}
+.prompt-search-input:focus {
+  border-color: var(--accent, #4d8dff);
+  box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.18);
+}
+.prompt-search-btn {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border: 1px solid rgba(77, 141, 255, 0.5);
+  border-radius: 8px;
+  background: rgba(77, 141, 255, 0.16);
+  color: #cfe0ff;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.18s, border-color 0.18s;
+}
+.prompt-search-btn:hover:not(:disabled) {
+  background: rgba(77, 141, 255, 0.32);
+  border-color: var(--accent, #4d8dff);
+}
+.prompt-search-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.prompt-hint {
+  font-size: 11.5px;
+  color: var(--text-muted, #9ca3af);
+  margin: 0;
+}
+.prompt-error {
+  font-size: 12.5px;
+  color: #f87171;
+}
+.prompt-empty {
+  font-size: 12.5px;
+  color: var(--text-muted, #9ca3af);
+  padding: 12px 0;
+  text-align: center;
+}
+.prompt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.prompt-item {
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.prompt-item:hover {
+  background: rgba(77, 141, 255, 0.1);
+  border-color: rgba(77, 141, 255, 0.35);
+}
+.prompt-item-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main, #e5e7eb);
+}
+.prompt-item-meta {
+  font-size: 11px;
+  color: var(--text-muted, #9ca3af);
+  margin-top: 2px;
+}
+.prompt-item-desc {
+  font-size: 12px;
+  color: var(--text-main, #e5e7eb);
+  margin-top: 4px;
+  line-height: 1.5;
+}
+.prompt-item-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.prompt-tag {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(77, 141, 255, 0.12);
+  color: var(--accent, #4d8dff);
 }
 .ext-section-title {
   font-size: 11px;
