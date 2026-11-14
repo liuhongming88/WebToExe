@@ -46,7 +46,7 @@ import {
   summarizeDiagnostics,
 } from "./diagnostics";
 import { enrichRepairPrompt } from "./agentloop";
-import { runModelToolLoop } from "./toolLoop";
+import { runModelToolLoop, type ModelToolStep } from "./toolLoop";
 import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, type BuildStage } from "./build";
@@ -90,6 +90,34 @@ export type AgentPhase =
 
 /** 最高重试轮次：4 轮（初次需求 + 3 次报错自愈），超过才熔断 */
 const MAX_ROUNDS = 4;
+
+/**
+ * Self-Improving 级别一：从工具循环 steps 提取「最终修复动作」摘要。
+ * 只取成功执行的 apply_patch（补丁）/ write_file（整写）概况，供后台反思总结引用。
+ */
+function summarizeToolSteps(steps: ModelToolStep[]): string {
+  if (!Array.isArray(steps) || !steps.length) return "";
+  const parts: string[] = [];
+  let patched = 0;
+  let written = 0;
+  for (const s of steps) {
+    if (!s || !s.result?.ok) continue;
+    const name = s.call?.name;
+    if (name === "apply_patch") {
+      patched++;
+      const args = (s.call?.args ?? {}) as Record<string, unknown>;
+      const file = typeof args.file === "string" ? args.file : typeof args.path === "string" ? args.path : "";
+      if (file && parts.length < 8) parts.push(`补丁 ${file}`);
+    } else if (name === "write_file") {
+      written++;
+      const args = (s.call?.args ?? {}) as Record<string, unknown>;
+      const file = typeof args.path === "string" ? args.path : "";
+      if (file && parts.length < 8) parts.push(`重写 ${file}`);
+    }
+  }
+  const head = parts.slice(0, 8).join("；");
+  return [head, `共 ${patched} 处补丁 + ${written} 处整写`].filter(Boolean).join("。");
+}
 /** 单次任务允许向网页发送的请求硬上限（含初次需求、报错修复、自愈重发） */
 const WEB_REQUEST_LIMIT = 4;
 const COOLDOWN_MIN = 15000;
@@ -1295,6 +1323,13 @@ export const useAgentStore = defineStore("agent", {
     patchFailures: 0,
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
+    /**
+     * Self-Improving 级别一 · 策略自进化：工具循环修复成功后暂存的反思上下文。
+     * 由 rescueWithTools 写入、finishSuccess（最终编译/测试通过）消费——闭环
+     * 「编译失败 → 工具改码 → 编译成功」达成后，后台静默 API 总结三要素
+     * （用户需求 / 报错 / 最终改法）并作为一条 FixMemory 写入 error_fixes.json。
+     */
+    selfEvoCtx: null as { req: string; error: string; fixSummary: string } | null,
     /** 连续 verify 验证失败次数：≥ MAX_VERIFY_RETRIES 终止自动验证（防无限烧 token）。
      *  仅在验证全部通过时清零；编译失败/修复不重置，保证熔断生效。 */
     verifyFailCount: 0,
@@ -2530,6 +2565,16 @@ export const useAgentStore = defineStore("agent", {
         `工具闭环修复完成（${loop.model || "副脑"}，${loop.steps.length} 步），已落盘编译`,
         "ok",
       );
+      // Self-Improving 级别一 · 策略自进化：工具循环已产出修复代码（闭环「编译失败→
+      // 工具改码」达成前半程）。暂存反思上下文，等 finishSuccess（编译/测试最终通过）
+      // 确认闭环完整后，后台静默 API 总结三要素写入 FixMemory——这里不 await、不阻塞。
+      if (this.originalRequirement && detail) {
+        this.selfEvoCtx = {
+          req: this.originalRequirement.slice(0, 500),
+          error: detail.slice(0, 2000),
+          fixSummary: summarizeToolSteps(loop.steps),
+        };
+      }
       this.modelId = "api-tools";
       this.mode = "auto";
       this.phase = "compiling";
@@ -3900,8 +3945,17 @@ export const useAgentStore = defineStore("agent", {
 
     finishSuccess(out: string, note = "") {
       useLogStore().push("BUILD", `✅ 构建成功${note ? "：" + note : ""} → ${out}`, "ok");
-      // 记忆管理 Agent（场景 C）：本任务曾失败、最终修复成功 → 沉淀「报错 → 解决方案」
-      if (this.lastFailDetail) {
+      // 记忆管理 Agent（场景 C）+ Self-Improving 级别一 · 策略自进化：
+      // 本任务曾失败、最终修复成功 → 沉淀「报错 → 解决方案」。
+      // 若本次闭环经由工具循环修复（selfEvoCtx，即「编译失败 → 工具改码 → 编译成功」
+      // 完整达成），用后台 API 总结三要素（用户需求 / 报错 / 最终改法）写入 FixMemory，
+      // 静默 fire-and-forget，绝不占用前台；否则回退既有硬编码文案兜底。
+      if (this.selfEvoCtx) {
+        const ctx = this.selfEvoCtx;
+        this.selfEvoCtx = null;
+        this.lastFailDetail = ""; // 交给自进化总结，避免与硬编码兜底重复写库
+        void this.selfReflect(ctx);
+      } else if (this.lastFailDetail) {
         const firstErr =
           this.lastFailDetail
             .split("\n")
@@ -3947,6 +4001,67 @@ export const useAgentStore = defineStore("agent", {
       } else {
         // 单次长任务（无队列）：编译结束也弹系统通知
         void notifyBuildResult(true, 1);
+      }
+    },
+
+    /**
+     * Self-Improving 级别一 · 策略自进化（静默）：闭环「编译失败 → 工具改码 → 编译成功」
+     * 完整达成后，后台调用免费模型总结三要素（用户需求 / 报错 / 最终改法），作为一条
+     * FixMemory 写入 error_fixes.json。fire-and-forget：绝不阻塞、绝不占用前台等待时间；
+     * 模型不可用时回退既有硬编码文案兜底，绝不丢记忆。
+     */
+    async selfReflect(ctx: { req: string; error: string; fixSummary: string }): Promise<void> {
+      const log = useLogStore();
+      const memory = useMemoryStore();
+      const fallback = `按平台回传的完整编译报错修复成功：要求 AI 先【错误分析】再【修复方案】后重写完整源码（第 ${this.round} 轮通过）。`;
+      const firstErr =
+        ctx.error
+          .split("\n")
+          .map((l) => l.trim())
+          .find((l) => /error|undefined reference|fatal|no such file/i.test(l)) ??
+        ctx.error.split("\n")[0] ??
+        ctx.error;
+      try {
+        const summary = await this.selfReflectSummary(ctx);
+        if (summary) {
+          await memory.rememberFix(firstErr, summary, ctx.req);
+          log.push(
+            "MEMORY",
+            "🧠 Self-Improving：已完成一次策略自进化，沉淀「报错→修复」记忆（含用户需求）",
+            "info",
+          );
+          return;
+        }
+      } catch {
+        // 模型不可用 → 回退硬编码兜底
+      }
+      await memory.rememberFix(firstErr, fallback, ctx.req);
+    },
+
+    /**
+     * Self-Improving 级别一：后台 API 总结「最终怎么改对的」。走 dev 网关 chat_with_tools
+     * （与 DevTerminal 同源，不受 API 兜底开关限制）；模型不可用返回空串。
+     */
+    async selfReflectSummary(ctx: { req: string; error: string; fixSummary: string }): Promise<string> {
+      const prompt = [
+        "【Self-Improving · 策略自进化】以下是一次「编译失败 → 工具改码 → 编译成功」闭环记录。",
+        "请用一句话总结最终是怎么改对的（≤90 字），重点说明修改动作与报错根因的对应关系，直接输出结论，不要任何前缀。",
+        "",
+        "【用户需求】",
+        ctx.req,
+        "",
+        "【编译报错】",
+        ctx.error,
+        "",
+        "【最终修复动作】",
+        ctx.fixSummary || "（无详细补丁记录）",
+      ].join("\n");
+      try {
+        const r = await api.chatWithTools([{ role: "user", content: prompt }], [], 1024);
+        const text = (r?.content || "").trim();
+        return text.length >= 8 ? text.slice(0, 300) : "";
+      } catch {
+        return "";
       }
     },
 

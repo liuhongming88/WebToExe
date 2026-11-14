@@ -5252,7 +5252,7 @@ int add(int a, int b){ return a + b; }
         // ---- 1) 预置历史修复经验（写真实 memory 库，去重 by error）----
         let err_sig = "main.cpp:2:5: error: 'vector' is not a member of 'std'";
         let fix = "在 main.cpp 顶部添加 #include <vector> 后重新编译即可通过";
-        let _ = crate::memory::memory_remember_fix(err_sig.into(), fix.into()).await;
+        let _ = crate::memory::memory_remember_fix(err_sig.into(), fix.into(), None).await;
 
         // ---- 2) 单元证据：recall_fix 命中 ----
         let recalled = crate::memory::recall_fix(err_sig);

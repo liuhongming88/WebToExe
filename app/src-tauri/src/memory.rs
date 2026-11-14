@@ -41,6 +41,9 @@ pub struct FixMemory {
     pub error: String,
     /// 生效的修复要点
     pub fix: String,
+    /// Self-Improving 级别一：触发修复的用户需求（旧库无此字段，反序列化默认空）
+    #[serde(default)]
+    pub req: String,
     pub ts: u64,
 }
 
@@ -173,16 +176,16 @@ pub async fn memory_remember_pref(key: String, value: String) -> Result<usize, A
     Ok(items.len())
 }
 
-/// memory_remember_fix({ error, fix }) -> { ok, count }
+/// memory_remember_fix({ error, fix, req }) -> { ok, count }
 #[tauri::command]
-pub async fn memory_remember_fix(error: String, fix: String) -> Result<usize, AppError> {
+pub async fn memory_remember_fix(error: String, fix: String, req: Option<String>) -> Result<usize, AppError> {
     let mut items = load::<FixMemory>("error_fixes.json");
     let head: String = error.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(120).collect();
     let h = head.clone();
     upsert(
         &mut items,
         |it| it.error == h,
-        FixMemory { error: head, fix, ts: now_secs() },
+        FixMemory { error: head, fix, req: req.unwrap_or_default(), ts: now_secs() },
     );
     save("error_fixes.json", &items)?;
     Ok(items.len())
@@ -517,7 +520,7 @@ mod tests {
     }
 
     fn fix(error: &str, fix: &str) -> FixMemory {
-        FixMemory { error: error.into(), fix: fix.into(), ts: 1 }
+        FixMemory { error: error.into(), fix: fix.into(), req: String::new(), ts: 1 }
     }
 
     /// 匹配样本：按「错误码 + 符号名 + 文件名」命中正确的历史修复，不匹配则 None。

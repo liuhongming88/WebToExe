@@ -128,13 +128,14 @@ export const useMemoryStore = defineStore("memory", {
         // 偏好落盘失败不影响主流程
       }
     },
-    /** 场景 C（踩坑）：编译报错被某次修复解决后，记录「报错 → 解决方案」 */
-    async rememberFix(error: string, fix: string) {
+    /** 场景 C（踩坑）：编译报错被某次修复解决后，记录「报错 → 解决方案」。
+     *  req 为 Self-Improving 级别一补充的触发需求（可选，旧路径不传）。 */
+    async rememberFix(error: string, fix: string, req?: string) {
       const e = error.trim();
       const f = fix.trim();
       if (!e || !f) return;
       try {
-        await api.memoryRememberFix(e, f);
+        await api.memoryRememberFix(e, f, req);
         await this.load();
       } catch {
         // 踩坑记录失败不影响主流程

@@ -1349,8 +1349,8 @@ export const api = {
   memoryRememberPref: (key: string, value: string) =>
     invoke<number>("memory_remember_pref", { key, value }),
   /** 记忆管理 Agent：记录一条「报错 → 解决方案」，返回当前条数 */
-  memoryRememberFix: (error: string, fix: string) =>
-    invoke<number>("memory_remember_fix", { error, fix }),
+  memoryRememberFix: (error: string, fix: string, req?: string) =>
+    invoke<number>("memory_remember_fix", { error, fix, req: req ?? null }),
   /** 记忆管理 Agent：扫描项目内已部署的库目录并沉淀成环境经验，返回新增条数 */
   memoryCaptureEnv: (root: string) => invoke<number>("memory_capture_env", { root }),
   /** 记忆管理 Agent：删除一条用户偏好，返回剩余条数 */
@@ -1382,6 +1382,8 @@ export interface PrefMemory {
 export interface FixMemory {
   error: string;
   fix: string;
+  /** Self-Improving 级别一：触发修复的用户需求（旧库可能为空） */
+  req?: string;
   ts: number;
 }
 
