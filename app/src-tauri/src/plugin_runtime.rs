@@ -2045,6 +2045,9 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
+        // 进程池是全局静态：本测试直调 call_plugin_method_impl（不经会加锁的 `call()`），
+        // 若不持锁就会与 LRU 淘汰等测试并行互踩——多塞一个条目进池，池上限淘汰对象就错位。
+        let _g = POOL_TEST_LOCK.lock().unwrap();
         let dir = write_fake_plugin("wdhang");
         let p = CallPluginParams {
             plugin_id: "fake-wdhang".into(),
@@ -2087,6 +2090,8 @@ rl.on('line', (line) => {{
             eprintln!("skip: node 不可用");
             return;
         }
+        // 同上：直调 impl 会污染全局进程池，须持 POOL_TEST_LOCK 串行化。
+        let _g = POOL_TEST_LOCK.lock().unwrap();
         // 内联插件：handshake + hang（先发 delta，再永久挂起）
         let dir = std::env::temp_dir().join(format!(
             "wte-rpc-wdnodone-{}",
@@ -2222,6 +2227,8 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             eprintln!("skip: node 不可用");
             return;
         }
+        // 进程池是全局静态：直调 impl 须持锁，否则会污染 LRU 淘汰等并行测试的池状态。
+        let _g = POOL_TEST_LOCK.lock().unwrap();
         let dir = write_fake_plugin("smoke");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
@@ -2298,6 +2305,8 @@ setInterval(() => {}, 1 << 30); // 保持进程存活，永不退出
             eprintln!("skip: node 不可用");
             return;
         }
+        // 同上：本测试成功调用的插件进程会入池，必须持锁串行化。
+        let _g = POOL_TEST_LOCK.lock().unwrap();
         let dir = write_fake_plugin("smoke2");
         let sink = CaptureSink::new();
         let p = CallPluginParams {
