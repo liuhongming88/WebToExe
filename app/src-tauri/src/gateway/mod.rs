@@ -12,9 +12,11 @@
 
 pub mod catalog;
 pub mod circuit;
+pub mod health;
 pub mod integrity;
 pub mod market;
 pub mod quota;
+pub mod ratelimit;
 pub mod router;
 pub mod upstream;
 pub mod ws;
@@ -87,9 +89,15 @@ pub async fn start_server_with_limits(
                 token: gateway_token(),
                 quota: std::sync::Arc::new(std::sync::Mutex::new(quota_state)),
                 circuit: std::sync::Arc::new(circuit::CircuitBreaker::new()),
+                // 健康度打分路由 + 渠道频控账本（Rust 原生调度核心）
+                health: std::sync::Arc::new(health::ProviderHealthPool::new()),
+                ratelimit: std::sync::Arc::new(ratelimit::RateLedger::new()),
                 // 多端协同 WS（第三战役 P3）：复用网关 axum 同栈，与网关同生共死
                 ws: std::sync::Arc::new(ws::WsShared::new()),
             };
+            // 注册健康度/频控全局句柄（供前端 IPC「算力健康度」页读取）
+            health::register_global(state.health.clone());
+            ratelimit::register_global(state.ratelimit.clone());
             // 注册 WS 全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）
             ws::register_global(state.ws.clone());
             let router = build_router(state);

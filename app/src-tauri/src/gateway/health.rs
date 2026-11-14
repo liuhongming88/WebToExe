@@ -1,0 +1,378 @@
+//! 渠道健康度状态池 —— Rust 原生调度核心（取代外部 FreeLLMAPI 服务）。
+//!
+//! 刘总拍板：**不引入外部 FreeLLMAPI，把核心调度能力 Rust 原生植入内置网关**，
+//! 保持安装包极简（零新增依赖）。本模块负责「健康度打分路由」：
+//!
+//! - 每渠道维护 **EMA 延迟** + **成功/失败计数** + **降级冷却**。
+//! - 路由按 `score` 降序：**成功率 100% 优先**，同层内 **延迟低者优先**（用户要求）。
+//! - 请求返回 **5xx 或 429**（以及连接层失败）→ 标记 `Degraded`，冷却 **5 分钟**；
+//!   冷却期内 score = `-inf`，排到最后（不硬删，冷却后半开探测自然恢复）。
+//!
+//! 与既有 `circuit.rs` 的分工：
+//! - `circuit`（熔断）：二元「通/断」+ 指数退避冷宫，是**安全阀**；
+//! - `health`（本模块）：连续打分排序，是**择优器**；
+//! 二者叠加：先按 health 排序，再受 circuit 放行约束。
+//!
+//! 存储：内存态 `HashMap<渠道id, ProviderStats>`（与网关同生共死，重启清零）。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+/// 5xx / 429 / 连接失败触发的降级冷却时长（用户要求 5 分钟）。
+pub const DEGRADE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+/// 延迟 EMA 平滑系数（越大越跟随新采样）。
+const LATENCY_EMA_ALPHA: f64 = 0.4;
+/// 延迟惩罚上限（ms），防止极慢渠道分数无限负。
+const LATENCY_CAP_MS: f64 = 8000.0;
+/// 从未请求过的渠道给「中性偏上」分（未知不代表坏，但略低于已验证 100% 的满分）。
+const UNKNOWN_SCORE: f64 = 1000.0;
+/// 100% 成功率层的基线分（严格高于任何非 100% 渠道，满足「成功率 100% 优先」）。
+const FULL_RATE_BASE: f64 = 2000.0;
+
+/// 单渠道健康统计。
+#[derive(Debug, Clone, Default)]
+pub struct ProviderStats {
+    /// 延迟指数移动平均（ms）。
+    pub latency_ms_ema: f64,
+    /// 成功次数。
+    pub success: u64,
+    /// 总次数（成功 + 失败）。
+    pub total: u64,
+    /// 降级到期时刻（None = 未降级）。
+    pub degraded_until: Option<Instant>,
+    /// 最近一次失败原因（人类可读，供看板展示）。
+    pub last_error: Option<String>,
+    /// 最近一次更新时间。
+    pub last_update: Option<Instant>,
+}
+
+impl ProviderStats {
+    /// 当前时刻是否处于降级冷却。
+    pub fn degraded(&self, now: Instant) -> bool {
+        self.degraded_until.map(|t| now < t).unwrap_or(false)
+    }
+
+    /// 成功率（从未请求 = 1.0 中性）。
+    pub fn success_rate(&self) -> f64 {
+        if self.total == 0 {
+            1.0
+        } else {
+            self.success as f64 / self.total as f64
+        }
+    }
+
+    /// 健康度评分（越高越优先）。
+    ///
+    /// 分层设计，严格满足用户「成功率 100% 优先，其次延迟低」：
+    /// - 降级中 → `-inf`（排最后）；
+    /// - 成功率 == 100% → `2000 - 延迟惩罚`（任何延迟都优于非满分渠道）；
+    /// - 其余 → `成功率*1000 - 延迟惩罚`（最高不超过 1000）。
+    /// 延迟惩罚 = min(latency_ms_ema, 8000) / 10，封顶 800 分。
+    pub fn score(&self, now: Instant) -> f64 {
+        if self.degraded(now) {
+            return f64::NEG_INFINITY;
+        }
+        let rate = self.success_rate();
+        let lat_pen = self.latency_ms_ema.min(LATENCY_CAP_MS) / 10.0;
+        if rate >= 0.9999 {
+            FULL_RATE_BASE - lat_pen
+        } else {
+            rate * 1000.0 - lat_pen
+        }
+    }
+
+    /// 更新延迟 EMA（`total` 必须已 +1，`total<=1` 视为首采样直接赋值）。
+    fn update_latency(&mut self, latency_ms: u64) {
+        let v = latency_ms as f64;
+        if self.total <= 1 || self.latency_ms_ema <= 0.0 {
+            self.latency_ms_ema = v;
+        } else {
+            self.latency_ms_ema = self.latency_ms_ema * (1.0 - LATENCY_EMA_ALPHA) + v * LATENCY_EMA_ALPHA;
+        }
+    }
+}
+
+/// 供前端「算力健康度」页读取的渠道快照。
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthSnapshot {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    /// 健康度评分（-inf 表示降级，JSON 序列化为 null 由前端处理）。
+    pub score: f64,
+    pub success_rate: f64,
+    pub latency_ms: u64,
+    pub success: u64,
+    pub total: u64,
+    /// 状态：healthy / degraded / unknown。
+    pub state: String,
+    /// 降级剩余秒数（0 = 未降级）。
+    pub degraded_secs_left: u64,
+    pub last_error: Option<String>,
+}
+
+/// 健康度状态池（共享到每个请求；内部 Mutex 保护状态表）。
+#[derive(Debug, Default)]
+pub struct ProviderHealthPool {
+    states: Mutex<HashMap<String, ProviderStats>>,
+}
+
+impl ProviderHealthPool {
+    /// 新建空池。
+    pub fn new() -> Self {
+        ProviderHealthPool {
+            states: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 该渠道当前评分（未知渠道返回中性分）。
+    pub fn score(&self, key: &str) -> f64 {
+        self.score_at(key, Instant::now())
+    }
+
+    fn score_at(&self, key: &str, now: Instant) -> f64 {
+        let states = self.states.lock().unwrap();
+        states
+            .get(key)
+            .map(|s| s.score(now))
+            .unwrap_or(UNKNOWN_SCORE)
+    }
+
+    /// 该渠道是否可用（未降级）。
+    pub fn is_available(&self, key: &str) -> bool {
+        self.is_available_at(key, Instant::now())
+    }
+
+    fn is_available_at(&self, key: &str, now: Instant) -> bool {
+        let states = self.states.lock().unwrap();
+        !states.get(key).map(|s| s.degraded(now)).unwrap_or(false)
+    }
+
+    /// 一次性取全部已知渠道评分快照（避免排序时反复加锁）。
+    pub fn ranks(&self) -> HashMap<String, f64> {
+        let now = Instant::now();
+        let states = self.states.lock().unwrap();
+        states
+            .iter()
+            .map(|(k, s)| (k.clone(), s.score(now)))
+            .collect()
+    }
+
+    /// 记录一次成功：清降级 + 成功计数 + 更新延迟 EMA。
+    pub fn note_success(&self, key: &str, latency_ms: u64) {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let s = states.entry(key.to_string()).or_default();
+        s.total = s.total.saturating_add(1);
+        s.success = s.success.saturating_add(1);
+        s.degraded_until = None;
+        s.last_error = None;
+        s.last_update = Some(now);
+        s.update_latency(latency_ms);
+    }
+
+    /// 记录一次失败：失败计数 + 更新延迟；命中 5xx/429/连接失败 → 降级 5 分钟。
+    ///
+    /// `status = None` 表示连接层失败（DNS/超时/TLS 握手），同样降级以保护免费池与 IP。
+    pub fn note_failure(&self, key: &str, status: Option<u16>, latency_ms: u64, err: &str) {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let s = states.entry(key.to_string()).or_default();
+        s.total = s.total.saturating_add(1);
+        s.last_error = Some(err.to_string());
+        s.last_update = Some(now);
+        s.update_latency(latency_ms);
+        let trigger = match status {
+            Some(c) => c >= 500 || c == 429,
+            None => true,
+        };
+        if trigger {
+            s.degraded_until = Some(now + DEGRADE_COOLDOWN);
+        }
+    }
+
+    /// 全量渠道快照（结合 catalog：展示每个免费渠道的通断状态，含从未请求的）。
+    pub fn snapshot_all(&self) -> Vec<HealthSnapshot> {
+        let now = Instant::now();
+        let states = self.states.lock().unwrap();
+        super::catalog::pool()
+            .iter()
+            .map(|e| {
+                let st = states.get(&e.id);
+                let (score, rate, lat, succ, total, state, left, err) = match st {
+                    Some(s) => {
+                        let left = s
+                            .degraded_until
+                            .and_then(|t| t.checked_duration_since(now))
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let state = if s.degraded(now) {
+                            "degraded"
+                        } else if s.total == 0 {
+                            "unknown"
+                        } else {
+                            "healthy"
+                        };
+                        (
+                            s.score(now),
+                            s.success_rate(),
+                            s.latency_ms_ema.round() as u64,
+                            s.success,
+                            s.total,
+                            state,
+                            left,
+                            s.last_error.clone(),
+                        )
+                    }
+                    None => (UNKNOWN_SCORE, 1.0, 0, 0, 0, "unknown", 0, None),
+                };
+                HealthSnapshot {
+                    id: e.id.clone(),
+                    name: e.name.clone(),
+                    source: e.source.clone(),
+                    score,
+                    success_rate: rate,
+                    latency_ms: lat,
+                    success: succ,
+                    total,
+                    state: state.to_string(),
+                    degraded_secs_left: left,
+                    last_error: err,
+                }
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 全局注册（供 Tauri IPC 读后端健康度；与 ws::register_global 同模式）。
+// ---------------------------------------------------------------------------
+static GLOBAL: OnceLock<Arc<ProviderHealthPool>> = OnceLock::new();
+
+/// 网关启动时注册全局句柄（多次调用幂等，仅首次生效）。
+pub fn register_global(pool: Arc<ProviderHealthPool>) {
+    let _ = GLOBAL.set(pool);
+}
+
+/// 读取全局健康度池（未注册返回 None）。
+pub fn global() -> Option<&'static Arc<ProviderHealthPool>> {
+    GLOBAL.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn success_rate_and_score_100pct_priority() {
+        let base = Instant::now();
+        // 100% 成功率但慢（3000ms）
+        let mut a = ProviderStats::default();
+        a.total = 4;
+        a.success = 4;
+        a.latency_ms_ema = 3000.0;
+        // 90% 成功率但快（100ms）
+        let mut b = ProviderStats::default();
+        b.total = 10;
+        b.success = 9;
+        b.latency_ms_ema = 100.0;
+        // 用户要求「成功率 100% 优先」→ a 必须高于 b
+        assert!(
+            a.score(base) > b.score(base),
+            "100%成功率(慢) 应优先于 90%成功率(快)：a={} b={}",
+            a.score(base),
+            b.score(base)
+        );
+    }
+
+    #[test]
+    fn same_rate_lower_latency_wins() {
+        let base = Instant::now();
+        let mut fast = ProviderStats::default();
+        fast.total = 5;
+        fast.success = 5;
+        fast.latency_ms_ema = 200.0;
+        let mut slow = ProviderStats::default();
+        slow.total = 5;
+        slow.success = 5;
+        slow.latency_ms_ema = 4000.0;
+        assert!(fast.score(base) > slow.score(base), "同成功率下延迟低者优先");
+    }
+
+    #[test]
+    fn failure_5xx_degrades_5min() {
+        let pool = ProviderHealthPool::new();
+        pool.note_failure("ovh-x", Some(503), 120, "boom");
+        assert!(!pool.is_available("ovh-x"), "5xx 应降级");
+        // 4分59秒仍在降级
+        assert!(pool.score("ovh-x").is_infinite() && pool.score("ovh-x").is_sign_negative());
+    }
+
+    #[test]
+    fn failure_429_degrades() {
+        let pool = ProviderHealthPool::new();
+        pool.note_failure("kilo-x", Some(429), 80, "rate limited");
+        assert!(!pool.is_available("kilo-x"), "429 应降级");
+    }
+
+    #[test]
+    fn failure_400_does_not_degrade() {
+        let pool = ProviderHealthPool::new();
+        pool.note_failure("ovh-y", Some(400), 50, "bad request");
+        assert!(pool.is_available("ovh-y"), "4xx(非429) 不应降级");
+    }
+
+    #[test]
+    fn success_recovers_from_degrade() {
+        let pool = ProviderHealthPool::new();
+        pool.note_failure("ovh-z", Some(500), 100, "err");
+        assert!(!pool.is_available("ovh-z"));
+        pool.note_success("ovh-z", 150);
+        assert!(pool.is_available("ovh-z"), "成功一次应清除降级");
+        assert!(pool.score("ovh-z") > 0.0);
+    }
+
+    #[test]
+    fn unknown_channel_neutral() {
+        let pool = ProviderHealthPool::new();
+        assert!(pool.is_available("never-touched"));
+        assert_eq!(pool.score("never-touched"), UNKNOWN_SCORE);
+    }
+
+    #[test]
+    fn degrades_expire_after_cooldown() {
+        let base = Instant::now();
+        let mut s = ProviderStats::default();
+        s.degraded_until = Some(at(base, 300));
+        assert!(s.degraded(at(base, 299)));
+        assert!(!s.degraded(at(base, 300)), "5 分钟后降级自动失效（半开探测）");
+    }
+
+    #[test]
+    fn latency_ema_smooths() {
+        let pool = ProviderHealthPool::new();
+        pool.note_success("k", 1000);
+        assert_eq!(pool.states.lock().unwrap().get("k").unwrap().latency_ms_ema, 1000.0);
+        pool.note_success("k", 2000);
+        // EMA: 1000*0.6 + 2000*0.4 = 1400
+        let ema = pool.states.lock().unwrap().get("k").unwrap().latency_ms_ema;
+        assert!((ema - 1400.0).abs() < 1.0, "EMA 平滑计算，得到 {ema}");
+    }
+
+    #[test]
+    fn ranks_snapshot_contains_all() {
+        let pool = ProviderHealthPool::new();
+        pool.note_success("some-id", 100);
+        let ranks = pool.ranks();
+        assert_eq!(ranks.get("some-id").copied(), Some(FULL_RATE_BASE - 10.0)); // 100% 层, 100ms/10=10
+        let snap = pool.snapshot_all();
+        assert!(!snap.is_empty(), "快照应覆盖 catalog 全量渠道");
+    }
+}

@@ -4,7 +4,7 @@
 //! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
 //! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use futures_util::stream;
@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 
 use super::catalog::{self, ModelEntry};
 use super::circuit::CircuitBreaker;
+use super::health::ProviderHealthPool;
+use super::ratelimit::RateLedger;
 
 /// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
 const AUTO_ATTEMPTS: usize = 6;
@@ -24,19 +26,27 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
 /// 单次上游 TCP/TLS 连接超时（防 DNS/握手挂死；独立于整体超时，快速暴露连接层问题）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// 上游调用失败（带人类可读信息 + 是否限流，供 auto 冷却判断）
+/// 上游调用失败（带人类可读信息 + 是否限流 + HTTP 状态码，供 auto 冷却/健康度判断）
 #[derive(Debug, Clone)]
 pub struct ChatFailure {
     pub message: String,
     pub rate_limited: bool,
+    /// HTTP 状态码（None = 连接层失败：DNS/超时/TLS 握手）。
+    /// 健康度池据此判断是否降级：5xx / 429 / None → Degraded 5 分钟。
+    pub status: Option<u16>,
 }
 
 impl ChatFailure {
     fn new(message: impl Into<String>) -> Self {
-        ChatFailure { message: message.into(), rate_limited: false }
+        ChatFailure { message: message.into(), rate_limited: false, status: None }
     }
-    fn rate_limited(message: impl Into<String>) -> Self {
-        ChatFailure { message: message.into(), rate_limited: true }
+    /// 带 HTTP 状态码的失败（5xx / 4xx 区分；429 自动标记限流）。
+    fn with_status(message: impl Into<String>, status: u16) -> Self {
+        ChatFailure {
+            message: message.into(),
+            rate_limited: status == 429,
+            status: Some(status),
+        }
     }
 }
 
@@ -100,7 +110,8 @@ async fn call_upstream(
         );
         let rate = status.as_u16() == 429;
         let msg = format!("{} 上游 HTTP {}：{}", entry.id, status, truncate(&body_text, 200));
-        return Err(if rate { ChatFailure::rate_limited(msg) } else { ChatFailure::new(msg) });
+        let _ = rate;
+        return Err(ChatFailure::with_status(msg, status.as_u16()));
     }
     Ok(resp)
 }
@@ -125,12 +136,18 @@ fn truncate(s: &str, n: usize) -> String {
 
 /// 具体模型：POST 上游 → SSE 字节流原样透传。
 ///
-/// 熔断：该渠道在冷宫 → 直接快速失败（不挂起 30s）；成功 → 记健康缓存 6h。
+/// 三重保护（依次）：
+/// 1. 熔断：该渠道在冷宫 → 快速失败（不挂起 30s）；
+/// 2. 频控：本渠道窗口内请求超阈值 → 跳过（保护 IP 不被封）；
+/// 3. 健康度：该渠道降级中（5xx/429 冷却）→ 跳过。
+/// 成功记健康缓存 + 延迟 EMA；失败按状态码决定是否降级。
 pub async fn stream_model(
     entry: &ModelEntry,
     body: Value,
     api_key: Option<String>,
     circuit: &CircuitBreaker,
+    health: &ProviderHealthPool,
+    rate: &RateLedger,
 ) -> Result<Body, ChatFailure> {
     if !circuit.allow(&entry.id) {
         return Err(ChatFailure::new(format!(
@@ -138,87 +155,157 @@ pub async fn stream_model(
             entry.id
         )));
     }
+    if !rate.allow(&entry.id) {
+        return Err(ChatFailure::new(format!(
+            "{} 渠道频控已达上限（本窗口 {} 次），跳过以保护 IP。",
+            entry.id,
+            rate.used(&entry.id)
+        )));
+    }
+    if !health.is_available(&entry.id) {
+        return Err(ChatFailure::new(format!(
+            "{} 渠道健康度降级（5xx/429 冷却 5 分钟中），已跳过。",
+            entry.id
+        )));
+    }
+    let t0 = Instant::now();
     match call_upstream(entry, body, api_key.as_deref()).await {
         Ok(resp) => {
+            let ms = t0.elapsed().as_millis() as u64;
             circuit.record_success(&entry.id);
+            health.note_success(&entry.id, ms);
             let bytes = resp
                 .bytes_stream()
                 .map(|b| b.map_err(|e| axum::Error::new(e)));
             Ok(Body::from_stream(bytes))
         }
         Err(e) => {
+            let ms = t0.elapsed().as_millis() as u64;
             circuit.record_failure(&entry.id);
+            health.note_failure(&entry.id, e.status, ms, &e.message);
             Err(e)
         }
     }
 }
 
-/// auto/fast：候选链逐个试首字，命中后返回「首块 + 剩余流」透传。
+/// auto/fast：候选链按【健康度打分】排序后逐个试首字，命中后返回「首块 + 剩余流」透传。
 ///
-/// 熔断（V6.3 #5）：候选链先跳过「冷宫」渠道（不再 30s 首字死等），
-/// 健康缓存的渠道优先（配合 catalog 先验排序）；成功记健康、失败记冷宫。
+/// 调度（Rust 原生，取代外部 FreeLLMAPI）：
+/// - **健康度排序**：先按 `health.score` 降序（100% 成功率优先，其次延迟低）；
+/// - **跳过降级**：5xx/429 冷却中的渠道排最后并在第一轮跳过；
+/// - **频控保护**：单渠道窗口内超阈值直接跳过（防 IP 被封）；
+/// - **半开兜底**：第一轮健康渠道全灭时，对降级渠道各试 1 次（最多 2 个），避免全渠道冷却期服务完全不可用；
+/// - 成功记延迟 EMA + 健康缓存；失败按状态码决定是否降级 5 分钟。
 pub async fn stream_auto(
     body: Value,
     api_key: Option<String>,
     fast: bool,
     circuit: &CircuitBreaker,
+    health: &ProviderHealthPool,
+    rate: &RateLedger,
 ) -> Result<Body, ChatFailure> {
-    let candidates = catalog::interleave_candidates(&catalog::auto_candidates());
+    // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
+    let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
+    // 2) 健康度打分重排：score 降序（降级 = -inf 自然排最后）
+    let ranks = health.ranks();
+    candidates.sort_by(|a, b| {
+        let sa = ranks.get(&a.id).copied().unwrap_or(1000.0);
+        let sb = ranks.get(&b.id).copied().unwrap_or(1000.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
     let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
     let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
     let mut last_err = ChatFailure::new("免费池暂无候选模型");
     let mut tried: Vec<String> = Vec::new();
 
-    for entry in candidates.iter().take(attempts) {
-        // 熔断：冷宫渠道直接跳过，不再浪费首字超时
-        if !circuit.allow(&entry.id) {
-            tried.push(format!("{}[熔断]", entry.id));
-            continue;
+    // 两轮：①健康渠道优先（attempts 个）；②健康全灭时对降级渠道半开探测（≤2 个）。
+    for round in 0..2 {
+        let limit = if round == 0 { attempts } else { 2 };
+        let mut attempted = 0usize;
+        for entry in candidates.iter() {
+            if attempted >= limit {
+                break;
+            }
+            if !circuit.allow(&entry.id) {
+                if round == 0 {
+                    tried.push(format!("{}[熔断]", entry.id));
+                }
+                continue;
+            }
+            let available = health.is_available(&entry.id);
+            if round == 0 && !available {
+                tried.push(format!("{}[降级]", entry.id));
+                continue;
+            }
+            if round == 1 && available {
+                continue;
+            }
+            if !rate.allow(&entry.id) {
+                tried.push(format!("{}[频控]", entry.id));
+                continue;
+            }
+            attempted += 1;
+            let t0 = Instant::now();
+            let resp = match call_upstream(entry, body.clone(), api_key.as_deref()).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    circuit.record_failure(&entry.id);
+                    health.note_failure(&entry.id, e.status, ms, &e.message);
+                    last_err = e.clone();
+                    tried.push(entry.id.to_string());
+                    continue;
+                }
+            };
+            let mut stream = resp.bytes_stream();
+            // 首字超时兜底：免费池偶尔会挂住
+            let first = match tokio::time::timeout(first_timeout, stream.next()).await {
+                Ok(Some(Ok(b))) => b,
+                Ok(Some(Err(e))) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    circuit.record_failure(&entry.id);
+                    health.note_failure(&entry.id, None, ms, &format!("读取首块失败：{e}"));
+                    last_err = ChatFailure::new(format!("{} 读取首块失败：{e}", entry.id));
+                    tried.push(entry.id.to_string());
+                    continue;
+                }
+                Ok(None) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    circuit.record_failure(&entry.id);
+                    health.note_failure(&entry.id, None, ms, "空响应");
+                    last_err = ChatFailure::new(format!("{} 空响应", entry.id));
+                    tried.push(entry.id.to_string());
+                    continue;
+                }
+                Err(_) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    circuit.record_failure(&entry.id);
+                    health.note_failure(&entry.id, None, ms, "首字超时");
+                    last_err =
+                        ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, first_timeout));
+                    tried.push(entry.id.to_string());
+                    continue;
+                }
+            };
+            let head_text = String::from_utf8_lossy(&first);
+            if !first_block_has_content(&head_text) {
+                let ms = t0.elapsed().as_millis() as u64;
+                circuit.record_failure(&entry.id);
+                health.note_failure(&entry.id, None, ms, "首块无正文");
+                last_err = ChatFailure::new(format!("{} 首块无正文", entry.id));
+                tried.push(entry.id.to_string());
+                continue;
+            }
+            // 命中：记延迟 EMA + 健康缓存 6h + 首块 + 剩余流 拼接透传
+            let ms = t0.elapsed().as_millis() as u64;
+            circuit.record_success(&entry.id);
+            health.note_success(&entry.id, ms);
+            let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
+            let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
+            return Ok(Body::from_stream(combined));
         }
-        let resp = match call_upstream(entry, body.clone(), api_key.as_deref()).await {
-            Ok(r) => r,
-            Err(e) => {
-                circuit.record_failure(&entry.id);
-                last_err = e.clone();
-                tried.push(entry.id.to_string());
-                continue;
-            }
-        };
-        let mut stream = resp.bytes_stream();
-        // 首字超时兜底：免费池偶尔会挂住
-        let first = match tokio::time::timeout(first_timeout, stream.next()).await {
-            Ok(Some(Ok(b))) => b,
-            Ok(Some(Err(e))) => {
-                circuit.record_failure(&entry.id);
-                last_err = ChatFailure::new(format!("{} 读取首块失败：{e}", entry.id));
-                tried.push(entry.id.to_string());
-                continue;
-            }
-            Ok(None) => {
-                circuit.record_failure(&entry.id);
-                last_err = ChatFailure::new(format!("{} 空响应", entry.id));
-                tried.push(entry.id.to_string());
-                continue;
-            }
-            Err(_) => {
-                circuit.record_failure(&entry.id);
-                last_err = ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, first_timeout));
-                tried.push(entry.id.to_string());
-                continue;
-            }
-        };
-        let head_text = String::from_utf8_lossy(&first);
-        if !first_block_has_content(&head_text) {
-            circuit.record_failure(&entry.id);
-            last_err = ChatFailure::new(format!("{} 首块无正文", entry.id));
-            tried.push(entry.id.to_string());
-            continue;
-        }
-        // 命中：记健康缓存 6h + 首块 + 剩余流 拼接透传
-        circuit.record_success(&entry.id);
-        let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
-        let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
-        return Ok(Body::from_stream(combined));
+        // 第一轮 attempted==0 说明全部被降级/频控/熔断挡住 → 进入第二轮半开
     }
 
     Err(ChatFailure::new(format!(

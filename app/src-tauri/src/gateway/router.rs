@@ -23,8 +23,10 @@ use tower_http::services::ServeDir;
 
 use super::catalog;
 use super::circuit::CircuitBreaker;
+use super::health::ProviderHealthPool;
 use super::market;
 use super::quota::{estimate_tokens, QuotaDecision, QuotaState};
+use super::ratelimit::RateLedger;
 use super::upstream;
 use super::ws::{self, WsShared};
 
@@ -40,6 +42,10 @@ pub struct GatewayState {
     pub quota: Arc<Mutex<QuotaState>>,
     /// 渠道级熔断 + 健康缓存（auto/fast 候选跳过冷宫、命中冷宫快速失败、健康优先）。
     pub circuit: Arc<CircuitBreaker>,
+    /// 健康度打分状态池（Rust 原生调度核心：成功率 100% 优先 + 延迟低优先）。
+    pub health: Arc<ProviderHealthPool>,
+    /// 渠道级频控账本（每渠道窗口内超阈值跳过，防 IP 被封）。
+    pub ratelimit: Arc<RateLedger>,
     /// 多端协同 WS（第三战役 P3：与网关同生共死，`/v1/ws`）。
     pub ws: Arc<WsShared>,
 }
@@ -52,6 +58,8 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/usage", get(usage))
+        // 算力健康度（Rust 原生调度）：各免费渠道评分/延迟/成功率/降级 + 频控用量
+        .route("/v1/provider-health", get(provider_health))
         .route("/api/market/plugins", get(market::market_plugins))
         .route("/api/market/download/:id", get(market::market_download))
         // 多端协同 WS（第三战役 P3）：内嵌 axum WS，与网关同生共死
@@ -205,6 +213,21 @@ async fn usage(State(state): State<GatewayState>) -> impl IntoResponse {
     }))
 }
 
+/// GET /v1/provider-health —— 算力健康度看板数据（Rust 原生调度）。
+///
+/// 返回每个免费渠道的：健康度评分 / 成功率 / 延迟 EMA / 降级状态 / 频控用量。
+/// 前端「扩展中心 · 算力健康度」Tab 经 Tauri IPC 或直接 fetch 本端点读取。
+async fn provider_health(State(state): State<GatewayState>) -> impl IntoResponse {
+    let providers = state.health.snapshot_all();
+    let ids: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
+    let rate = state.ratelimit.snapshot(&ids);
+    Json(json!({
+        "ok": true,
+        "providers": providers,
+        "rate": rate,
+    }))
+}
+
 /// 校验动态 token（Authorization: Bearer <token>）。401 统一提示。
 fn check_auth(headers: &HeaderMap, expect: &str) -> bool {
     let Some(v) = headers.get(header::AUTHORIZATION) else {
@@ -295,14 +318,40 @@ async fn chat_completions(
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("auto");
     let model = model.trim();
 
-    // 解析目标模型 → 上游调用（熔断：冷宫渠道快速失败 / 候选链跳过）
+    // 解析目标模型 → 上游调用（健康度排序 + 频控 + 熔断）
     let call: Result<Body, upstream::ChatFailure> = if model == "auto" {
-        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), false, &state.circuit).await
+        upstream::stream_auto(
+            body.clone(),
+            state.siliconflow_key.clone(),
+            false,
+            &state.circuit,
+            &state.health,
+            &state.ratelimit,
+        )
+        .await
     } else if model == "fast" {
-        upstream::stream_auto(body.clone(), state.siliconflow_key.clone(), true, &state.circuit).await
+        upstream::stream_auto(
+            body.clone(),
+            state.siliconflow_key.clone(),
+            true,
+            &state.circuit,
+            &state.health,
+            &state.ratelimit,
+        )
+        .await
     } else {
         match catalog::find_pool_model(model) {
-            Some(entry) => upstream::stream_model(entry, body.clone(), state.siliconflow_key.clone(), &state.circuit).await,
+            Some(entry) => {
+                upstream::stream_model(
+                    entry,
+                    body.clone(),
+                    state.siliconflow_key.clone(),
+                    &state.circuit,
+                    &state.health,
+                    &state.ratelimit,
+                )
+                .await
+            }
             None => {
                 return json_error(
                     400,
@@ -471,4 +520,40 @@ fn chrono_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod provider_health_tests {
+    use super::*;
+    use crate::gateway::start_server_with_limits;
+
+    /// 端到端：启动真实网关 → GET /v1/provider-health → 断言返回各渠道健康度结构。
+    #[tokio::test]
+    async fn provider_health_endpoint_returns_json() {
+        let port = 18787u16;
+        if start_server_with_limits(port, port, Some((100, 100_000)))
+            .await
+            .is_err()
+        {
+            eprintln!("端口 {port} 被占用，跳过端到端健康度测试");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/v1/provider-health"))
+            .send()
+            .await
+            .expect("请求 /v1/provider-health 失败");
+        assert!(resp.status().is_success(), "端点应 200");
+        let body: Value = resp.json().await.expect("解析 JSON 失败");
+        assert_eq!(body["ok"], true);
+        let providers = body["providers"].as_array().expect("providers 应为数组");
+        assert!(!providers.is_empty(), "应至少有一个免费渠道");
+        let p0 = &providers[0];
+        for key in ["id", "score", "success_rate", "latency_ms", "state"] {
+            assert!(p0.get(key).is_some(), "渠道快照缺少字段 {key}");
+        }
+        assert!(body["rate"].as_array().is_some(), "rate 应为数组");
+    }
 }
