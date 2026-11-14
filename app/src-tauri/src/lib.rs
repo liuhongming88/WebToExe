@@ -43,6 +43,45 @@ pub struct AppState {
     pub build_output: builder::yield_io::BuildOutputStore,
 }
 
+/// 主窗口「首次显示」的一次性开关：前端首帧回执 / 兜底超时，谁先到都只 show 一次。
+///
+/// 用 `swap` 而不是 load+store，避免两个线程同时判定通过、连续两次 show 抢焦点。
+static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// 进程启动时刻，仅用于启动耗时打点（排除"启动黑屏"这类时序问题时直接看日志）。
+static BOOT_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// 记录启动基准时刻（run() 最开始调一次，重复调用无副作用）。
+pub fn mark_boot_start() {
+    BOOT_AT.get_or_init(std::time::Instant::now);
+}
+
+/// 启动耗时打点：输出 `[boot] <事件> +<毫秒>ms`，debug 直接看控制台，release 无控制台时丢弃。
+fn boot_trace(event: &str) {
+    let ms = BOOT_AT.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+    eprintln!("[boot] {event} +{ms}ms");
+}
+
+/// 首次显示主窗口（幂等）。
+///
+/// 正常路径：前端 Vue 挂载并完成首帧渲染后调 `app_front_ready` → 这里 show，
+/// 保证窗口第一次出现就已经有画面，不再先露 `backgroundColor`（#0f1117 近黑）——
+/// 那正是用户感知到的「启动黑屏」。
+///
+/// 兜底路径：`on_page_load` 后 1200ms 仍没收到回执（前端 JS 报错 / 白屏 / 资源缺失），
+/// 由定时线程强制 show，避免窗口永远不出现。
+pub fn reveal_main_window(app: &tauri::AppHandle, from: &str) {
+    if MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    boot_trace(&format!("window-show (trigger={from})"));
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+
 /// 本应用的 WebView2 数据目录标记。
 ///
 /// WebToExe 拉起的 `msedgewebview2.exe` 命令行必带
@@ -194,6 +233,14 @@ fn kill_orphan_webview2() {
 fn kill_orphan_webview2() {}
 
 pub fn run() {
+    // 启动耗时基准：后续 page-load / window-show 打点都以这一刻为 0ms
+    mark_boot_start();
+    // 孤儿 msedgewebview2 清理：必须在 tauri 窗口/WebView2 创建**之前**执行。
+    // 若放在 setup 回调里（tauri.conf.json 的 windows 已在 setup 前自动创建，WebView2 进程
+    // 命令行已带本应用数据目录标记），慢路径按标记精确杀会把**本实例刚创建的 WebView2**
+    // 一起杀掉 → 主窗口一片空白（黑屏）。放这里 Builder 尚未构建窗口，只杀上一次的孤儿。
+    kill_orphan_webview2();
+
     let manifest = Manifest::builtin().expect("内置工具链清单缺失或无效");
     let adapters = web_sites::Adapters::builtin().expect("内置网页适配器配置缺失或无效");
 
@@ -279,6 +326,7 @@ pub fn run() {
             commands::app::get_storage_usage,
             commands::app::append_history_log,
             commands::app::open_log_dir,
+            commands::app::app_front_ready,
             commands::app::package_self,
             commands::app::apply_bootstrap_update,
             commands::app::get_web_sites,
@@ -314,6 +362,7 @@ pub fn run() {
             commands::brain::refine_code,
             commands::brain::chat_with_tools,
             commands::brain::dev_generate_code,
+            commands::fetch_url::fetch_raw_text,
             commands::fetch_url::fetch_url_text,
             commands::scrapling_bridge::fetch_via_scrapling,
             commands::scrapling_bridge::scrapling_health,
@@ -351,6 +400,10 @@ pub fn run() {
             commands::plugins::search_local_exe,
             commands::plugins::auto_install_exe,
             commands::plugins::confirm_auto_install,
+            // Agent Reach（V8.0 插件形态四）：API/MCP 插件 + DPAPI 密钥保险箱
+            commands::plugins::api_to_plugin,
+            commands::plugins::api_key_set,
+            commands::plugins::api_key_clear,
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
             commands::plugins::scavenge_skill,
             commands::plugins::confirm_scavenge_skill,
@@ -371,6 +424,17 @@ pub fn run() {
             commands::os_tools::os_move_file,
             commands::os_tools::os_delete_entry,
             commands::os_tools::os_open_app,
+            // V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key/无体积增量）
+            commands::prompt_mcp::prompt_search,
+            // 安全底线（V8.0）：键鼠动作必须先经前端二次确认（security://approval）
+            // → 用户点【允许】→ security_resolve(token) → 才真正执行。
+            commands::computer_use::computer_click,
+            commands::computer_use::computer_type_text,
+            commands::computer_use::computer_key_press,
+            commands::computer_use::computer_mouse_scroll,
+            commands::computer_use::computer_mouse_location,
+            commands::computer_use::computer_main_display_size,
+            security::gate::security_resolve,
             commands::gateway::gateway_provider_health,
             memory::memory_load,
             memory::memory_remember_env,
@@ -382,23 +446,28 @@ pub fn run() {
             memory::memory_remove_env,
             memory::memory_clear,
         ])
-        // 主窗口首帧加载完成后才显示（配合 visible:false 消除启动白屏）
+        // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
+        // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，
+        // 窗口先露出的是 backgroundColor（#0f1117 近黑）—— 即「启动黑屏」。
+        // 现在改为：前端 Vue 首帧上屏后回执 `app_front_ready` 才显示；
+        // 这里只留 1200ms 兜底，防止前端 JS 异常导致窗口永远不出现。
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
-                let win = webview.window();
-                let _ = win.show();
-                let _ = win.set_focus();
+                boot_trace("page-load-finished");
+                let app = webview.app_handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    reveal_main_window(&app, "page-load-1200ms");
+                });
             }
         })
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
-            // 孤儿 msedgewebview2 清理（在 WebView2 环境创建之前）：上一次异常退出留下的
-            // 渲染子进程会占着 user data folder 的锁，导致本次启动环境创建失败 → 秒退/空白。
-            // 只清命令行带本应用数据目录标记的孤儿，双实例在跑则不碰，全程 best-effort。
-            kill_orphan_webview2();
+            // 孤儿 msedgewebview2 清理已移到 run() 最开头（Builder 构建窗口之前执行），
+            // 避免在 setup 里执行时把 tauri.conf.json 已自动创建的本实例 WebView2 误杀。
             // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。
             // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
             gateway::integrity::verify_self_integrity();
@@ -502,13 +571,13 @@ pub fn run() {
                 );
             }
 
-            // 启动防白屏：窗口在配置里设为隐藏，网页首帧渲染完成后才显示；3 秒兜底强制显示
+            // 启动防白屏：窗口在配置里设为隐藏，前端首帧回执（app_front_ready）后才显示。
+            // 这里保留 3s 二级兜底（on_page_load 里有 1200ms 一级兜底），覆盖
+            // 「页面压根没加载完」的极端情况；reveal_main_window 幂等，不会重复显示抢焦点。
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                if let Some(w) = handle.get_webview_window("main") {
-                    let _ = w.show();
-                }
+                reveal_main_window(&handle, "setup-3000ms");
             });
 
             let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;

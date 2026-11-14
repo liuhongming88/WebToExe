@@ -206,6 +206,32 @@ export interface FetchUrlResult {
   error?: string | null;
 }
 
+/** prompts.chat 提示词单条命中（V8.0 生态王牌） */
+export interface PromptHit {
+  id: string;
+  slug: string;
+  title: string;
+  description?: string | null;
+  type: string;
+  author: string;
+  category?: string | null;
+  tags: string[];
+  votes: number;
+  contentPreview?: string | null;
+  link?: string | null;
+}
+
+/** prompts.chat 提示词搜索结果（MCP 远程端点，ok=false 时 error 可读） */
+export interface PromptSearchResult {
+  ok: boolean;
+  query: string;
+  count: number;
+  prompts: PromptHit[];
+  nextCursor?: string | null;
+  error?: string | null;
+  elapsedMs: number;
+}
+
 /** Scrapling 兜底引擎返回的单个代码块（code 模式） */
 export interface ScraplingBlock {
   lang: string;
@@ -588,8 +614,9 @@ export interface ProjectMeta {
 // ================= 插件系统（万物皆可插件 · docs/plugin-contract.md） =================
 
 /** 插件类型：决定宿主如何调度与暴露该插件（契约 §2.1）
- *  "verify"：构建后验证插件，由构建成功钩子（agent.ts runVerifyHooks）调用 */
-export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify";
+ *  "verify"：构建后验证插件，由构建成功钩子（agent.ts runVerifyHooks）调用
+ *  "api"（V8.0 Agent Reach）：直连外部 API/MCP 服务，主脑可经 callApi 触达 */
+export type PluginType = "provider" | "toolchain" | "skill" | "linter" | "verify" | "api";
 
 /** 插件运行状态（契约 §3.2） */
 export type PluginStatus =
@@ -877,6 +904,32 @@ export const api = {
   /** 用户在候选弹窗点选后恢复封装（后端复验黑名单） */
   confirmAutoInstall: (exePath: string) =>
     invoke<PluginInfo>("confirm_auto_install", { exePath }),
+  /**
+   * V8.0 Agent Reach · 一键 API/MCP 转插件：填 API 地址（rest）或 MCP 启动命令（mcp），
+   * 平台自动生成 plugin.json（type=api + apiKind + endpoint + credentialRef）+ index.mjs 适配器。
+   * apiKey 非空时后端 DPAPI 加密落盘到 secrets/<id>.bin，plugin.json 只留引用，绝不明文。
+   * 返回安装后的 PluginInfo（type="api"）。
+   */
+  apiToPlugin: (opts: {
+    endpoint: string;
+    apiKind?: "rest" | "mcp";
+    name?: string;
+    description?: string;
+    apiKey?: string;
+  }) =>
+    invoke<PluginInfo>("api_to_plugin", {
+      endpoint: opts.endpoint,
+      apiKind: opts.apiKind ?? "rest",
+      name: opts.name ?? null,
+      description: opts.description ?? null,
+      apiKey: opts.apiKey ?? null,
+    }),
+  /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
+  apiKeySet: (pluginId: string, apiKey: string) =>
+    invoke<{ ok: boolean }>("api_key_set", { pluginId, apiKey }),
+  /** V8.0 Agent Reach · 清除已安装 API 插件的密钥（卸载时调用，幂等） */
+  apiKeyClear: (pluginId: string) =>
+    invoke<{ ok: boolean }>("api_key_clear", { pluginId }),
   /**
    * V8.0 能力缺口自主补全：GitHub 搜索（Star 排序）→ 顶部仓库 README → 免费 LLM 评估。
    * 评估通过返回 status=awaiting（前端黄卡【允许/拒绝】），评估不通过报错。
@@ -1290,6 +1343,31 @@ export const api = {
     invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
   /** 开发者模式：抓取远程仓库页面文本（http/https，Rust 端 reqwest 去标签后返回可读文本） */
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
+  /** V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本（no_proxy 直连，不剥 HTML，供 JSON.parse） */
+  fetchRawText: (url: string) => invoke<FetchUrlResult>("fetch_raw_text", { url }),
+  /** V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key、零体积增量）。
+   *  纯 HTTP 无状态 JSON-RPC tools/call；limit 默认 10 上限 50；type/category/tag/cursor 可选。 */
+  promptSearch: (args: {
+    query: string;
+    limit?: number;
+    promptType?: string;
+    category?: string;
+    tag?: string;
+    cursor?: string;
+  }) =>
+    invoke<PromptSearchResult>("prompt_search", {
+      query: args.query,
+      limit: args.limit ?? 10,
+      promptType: args.promptType ?? null,
+      category: args.category ?? null,
+      tag: args.tag ?? null,
+      cursor: args.cursor ?? null,
+    }),
+  /** V8.0 安全网关：主脑调键鼠动作时 Rust 挂起并发 security://approval 事件；
+   *  用户点【允许/拒绝】后回传一次性 Token（opId = 事件里的 op_id），底层才真正执行。
+   *  注意：本命令不上 toolRegistry——主脑永远拿不到 token。 */
+  securityResolve: (opId: string, approve: boolean, token: string) =>
+    invoke<void>("security_resolve", { opId, approve, token }),
   /** Scrapling 兜底引擎：抓取当前页面并返回代码块/文本（mode 默认 markdown；自动兜底传 code） */
   fetchViaScrapling: (url: string, mode: string) =>
     invoke<ScraplingFetchResult>("fetch_via_scrapling", { url, mode }),

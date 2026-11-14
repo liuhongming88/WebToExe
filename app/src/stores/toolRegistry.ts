@@ -516,6 +516,7 @@ register(
       type: { type: "string", description: "过滤类型：TEXT / STRUCTURED / IMAGE / VIDEO / AUDIO" },
       category: { type: "string", description: "过滤分类 slug，如 coding / marketing" },
       tag: { type: "string", description: "过滤标签 slug，如 chatgpt / writing" },
+      cursor: { type: "string", description: "可选：分页游标（传上次结果 nextCursor 取下一页）" },
     },
     available: true,
   },
@@ -532,6 +533,7 @@ register(
       promptType: optional("type"),
       category: optional("category"),
       tag: optional("tag"),
+      cursor: optional("cursor"),
     });
     if (!r.ok) {
       throw Object.assign(new Error(r.error ?? "prompts.chat 搜索失败"), { code: "EXEC_FAILED" });
@@ -553,41 +555,6 @@ register(
         link: p.link ?? null,
       })),
     };
-  },
-);
-
-register(
-  {
-    name: "prompt_search",
-    description:
-      "生态王牌：搜索 prompts.chat 提示词库（MCP 远程 HTTP 端点，无需 key、零体积增量）。" +
-      "按关键词/类型/分类/标签检索 AI 提示词，返回标题/作者/类别/标签/内容预览/链接。" +
-      "用于「找一个代码审查提示词」「搜 linux 终端人格提示词」等场景；limit 默认 10 上限 50，" +
-      "传上次结果 nextCursor 可取下一页。返回 { ok, query, count, prompts, nextCursor, error }。",
-    args: {
-      query: { type: "string", description: "搜索关键词（如 `code review` / `linux terminal`）", required: true },
-      limit: { type: "number", description: "最多返回条数（默认 10，上限 50）" },
-      type: { type: "string", description: "可选过滤：提示词类型（如 TASTE / CODE）" },
-      category: { type: "string", description: "可选过滤：分类（如 coding / marketing）" },
-      tag: { type: "string", description: "可选过滤：标签（如 chatgpt / writing）" },
-      cursor: { type: "string", description: "可选：分页游标（传上次结果 nextCursor 取下一页）" },
-    },
-    available: true,
-  },
-  async (args) => {
-    const opt = (k: string): string | undefined => {
-      const v = args[k];
-      return typeof v === "string" && v.trim() ? v.trim() : undefined;
-    };
-    // Rust 端保证失败时也返回 { ok:false, error } 而非抛 IPC 异常 → executeTool 收敛为 data，不触发 catch
-    return api.promptSearch({
-      query: str(args, "query"),
-      limit: num(args, "limit", 10),
-      promptType: opt("type"),
-      category: opt("category"),
-      tag: opt("tag"),
-      cursor: opt("cursor"),
-    });
   },
 );
 

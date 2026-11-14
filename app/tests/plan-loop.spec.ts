@@ -47,6 +47,11 @@ vi.mock("../src/api/invoke", () => ({
 
 import { runModelToolLoop, type ModelChatFn } from "../src/stores/toolLoop";
 import { initialPlan } from "../src/stores/planEvolution";
+import { createPinia, setActivePinia } from "pinia";
+
+// isToolAvailable 对 read_self_source / apply_self_patch 调 useDevmodeStore()，
+// 需 active pinia（并行线新增 Self-Improving 级别三开关后暴露此依赖；测试基建补上）
+setActivePinia(createPinia());
 
 const PLAN_V1 =
   '```plan\n{"version":1,"steps":[{"id":"s1","title":"读源码","status":"doing"},{"id":"s2","title":"打补丁","status":"pending"}]}\n```';

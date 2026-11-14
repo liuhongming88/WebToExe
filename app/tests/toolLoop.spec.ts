@@ -55,6 +55,7 @@ vi.mock("../src/api/invoke", () => ({
 
 import { runModelToolLoop, type ModelChatFn } from "../src/stores/toolLoop";
 import { toolSchemasForModel } from "../src/stores/toolRegistry";
+import { createPinia, setActivePinia } from "pinia";
 
 interface Reply {
   content?: string;
@@ -87,6 +88,10 @@ const FIXED = [
   "  return 0;",
   "}",
 ].join("\n");
+
+// isToolAvailable 对 read_self_source / apply_self_patch 调 useDevmodeStore()，
+// 需 active pinia（并行线新增 Self-Improving 级别三开关后暴露此依赖；测试基建补上）
+setActivePinia(createPinia());
 
 describe("runModelToolLoop · 工具闭环", () => {
   it("list_dir → read_file → grep → syntax_check → apply_patch → finish 全链路", async () => {
@@ -252,5 +257,14 @@ describe("toolSchemasForModel · 下发给模型的 schema", () => {
     const read = schemas.find((s) => s.function.name === "read_file")!;
     expect(read.function.parameters.required).toContain("path");
     expect(read.function.parameters.properties.path.type).toBe("string");
+  });
+
+  it("prompt_search（prompts.chat 生态王牌）已注册且 schema 正确", () => {
+    const p = schemas.find((s) => s.function.name === "prompt_search");
+    expect(p).toBeDefined();
+    expect(p!.function.parameters.required).toContain("query");
+    expect(p!.function.parameters.properties.query.type).toBe("string");
+    expect(p!.function.parameters.properties.limit.type).toBe("number");
+    expect(p!.function.description).toContain("prompts.chat");
   });
 });
