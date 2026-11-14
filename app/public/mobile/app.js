@@ -317,9 +317,8 @@
         }
         break;
 
-      case "auth_ack":
-      case "done":
-        // 服务端确认会话建立
+      case "auth_result":
+        // 服务端配对确认（协议 §2 auth_result，S→C）
         if (state === "authing" || state === "connecting") {
           var ok = f.payload && f.payload.ok;
           if (ok === false || f.payload && f.payload.error) {
@@ -327,8 +326,12 @@
           } else {
             onConnected(f.payload);
           }
-        } else if (state === "connected") {
-          // 执行结果完成
+        }
+        break;
+
+      case "done":
+        // 流式任务终帧（协议 §2 done，S→C）：仅 connected 态下是任务完成
+        if (state === "connected") {
           onCommandDone(f);
         }
         break;

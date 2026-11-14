@@ -70,7 +70,6 @@ struct PairToken {
 /// 活跃会话。
 #[derive(Clone)]
 struct Session {
-    id: String,
     created: u64,
     last_active: Instant,
     rate_stamps: VecDeque<Instant>,
@@ -151,7 +150,6 @@ impl WsShared {
         let sid = format!("s-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let (tx, _rx) = broadcast::channel(128);
         let sess = Session {
-            id: sid.clone(),
             created: now_secs(),
             last_active: Instant::now(),
             rate_stamps: VecDeque::new(),
@@ -233,7 +231,6 @@ pub struct InMemoryDispatcher;
 static TASKS: Mutex<Option<HashMap<String, InMemoryTask>>> = Mutex::new(None);
 
 struct InMemoryTask {
-    created: u64,
     status: String,
     chunks: usize,
 }
@@ -248,7 +245,7 @@ impl InMemoryDispatcher {
             let mut guard = TASKS.lock().unwrap();
             guard.get_or_insert_with(HashMap::new).insert(
                 task_id.clone(),
-                InMemoryTask { created: now_secs(), status: "running".into(), chunks: 0 },
+                InMemoryTask { status: "running".into(), chunks: 0 },
             );
         }
         let tx = get_session_tx(sid);
@@ -297,7 +294,7 @@ impl CommandDispatcher for InMemoryDispatcher {
                     let mut guard = TASKS.lock().unwrap();
                     guard.get_or_insert_with(HashMap::new).insert(
                         task_id.clone(),
-                        InMemoryTask { created: now_secs(), status: "running".into(), chunks: 0 },
+                        InMemoryTask { status: "running".into(), chunks: 0 },
                     );
                 }
                 // 后台流式推送
@@ -662,10 +659,15 @@ fn remote_dir() -> Result<std::path::PathBuf, String> {
 }
 
 fn push_file(path: &str, data_b64: &str) -> Result<String, String> {
-    // 仅允许文件名（拒绝路径穿越）
-    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
-    if name.is_empty() || name.contains("..") {
-        return Err("文件路径不合法".into());
+    // 仅允许纯文件名：整体拒绝任何分隔符 / 路径穿越片段（../、..\、/、\）
+    let name = path.trim();
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains(":")
+    {
+        return Err("文件路径不合法（仅允许纯文件名，拒绝目录穿越）".into());
     }
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -681,9 +683,14 @@ fn push_file(path: &str, data_b64: &str) -> Result<String, String> {
 }
 
 fn pull_file(path: &str) -> Result<(String, String), String> {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
-    if name.is_empty() || name.contains("..") {
-        return Err("文件路径不合法".into());
+    let name = path.trim();
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains(":")
+    {
+        return Err("文件路径不合法（仅允许纯文件名，拒绝目录穿越）".into());
     }
     let dir = remote_dir()?;
     let target = dir.join(name);

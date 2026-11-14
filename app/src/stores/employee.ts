@@ -230,17 +230,19 @@ export const useEmployeeStore = defineStore("employee", {
     async routeEmployee(emp: EmployeeMeta, rest: string): Promise<string> {
       const log = useLogStore();
       const target = rest.trim();
+      // 回灌气泡用 @中文别名 标注员工身份（对齐 P0 §7 示例 @技能调度）
+      const alias = nameAlias(emp.name) || emp.id;
       try {
         // Agent → 对应 agent 流水线（走总控 orchestrator.dispatch，内部含技能调度）
         if (emp.kind === "agent") {
           if (!target) {
-            return `已路由到「${emp.name}」。请输入具体指令，例如：@${emp.name} 帮我做一个深色大屏`;
+            return `已路由到「@${alias}」。请输入具体指令，例如：@${alias} 帮我做一个深色大屏`;
           }
           const { useOrchestratorStore } = await import("./orchestrator");
           const ok = await useOrchestratorStore().dispatch(target);
           return ok
-            ? `已派发「${emp.name}」执行：${target}`
-            : `「${emp.name}」派发未成功，已降级总控调度`;
+            ? `【@${alias}】已派发执行：${target}`
+            : `【@${alias}】派发未成功，已降级总控调度`;
         }
         // Plugin → 插件方法（runPlugin 聚合流式增量）
         if (emp.kind === "plugin") {
@@ -254,23 +256,23 @@ export const useEmployeeStore = defineStore("employee", {
           });
           if (r.error) {
             const { useOrchestratorStore } = await import("./orchestrator");
-            await useOrchestratorStore().dispatch(target || `@${emp.name}`);
-            return `插件「${emp.name}」执行失败：${r.error}（已降级总控调度）`;
+            await useOrchestratorStore().dispatch(target || `@${alias}`);
+            return `插件「@${alias}」执行失败：${r.error}（已降级总控调度）`;
           }
           const text = r.stream?.trim() || String(r.result?.result ?? "");
-          return `【@${emp.name} 插件执行】${text.trim() ? `\n${text.trim()}` : "（已完成，无文本输出）"}`;
+          return `【@${alias} 插件执行】${text.trim() ? `\n${text.trim()}` : "（已完成，无文本输出）"}`;
         }
         // Expert → 专家会话（当前无独立专家系统，降级总控）
         log.push("SYS", `@专家「${emp.name}」暂无会话通道，降级总控调度`, "warn");
         const { useOrchestratorStore } = await import("./orchestrator");
-        await useOrchestratorStore().dispatch(target || `@${emp.name}`);
-        return `专家「${emp.name}」暂无会话通道，已降级总控调度`;
+        await useOrchestratorStore().dispatch(target || `@${alias}`);
+        return `专家「@${alias}」暂无会话通道，已降级总控调度`;
       } catch (e) {
         const msg = errMsg(e);
         log.push("SYS", `@${emp.name} 路由异常（${msg}），已降级总控调度`, "warn");
         const { useOrchestratorStore } = await import("./orchestrator");
-        await useOrchestratorStore().dispatch(target || `@${emp.name}`);
-        return `⚠️ @${emp.name} 不可用（${msg}），已降级总控调度`;
+        await useOrchestratorStore().dispatch(target || `@${alias}`);
+        return `⚠️ @${alias} 不可用（${msg}），已降级总控调度`;
       }
     },
 
