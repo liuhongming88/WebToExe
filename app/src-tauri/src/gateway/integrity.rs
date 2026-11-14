@@ -263,4 +263,115 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(&sig_path);
     }
+
+    /// 在 `hay` 中找 `pat` 的首次出现偏移（自签字节复算用；避免引第三方查找库）。
+    fn find_subslice(hay: &[u8], pat: &[u8]) -> Option<usize> {
+        hay.windows(pat.len()).position(|w| w == pat)
+    }
+
+    /// 把「外层 base64 包裹的 minisign 文本」解成内层文本；解不出则原样返回。
+    fn b64_text(s: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(s.trim())
+            .map_or_else(|_| s.to_string(), |b| {
+                String::from_utf8_lossy(&b).to_string()
+            })
+    }
+
+    /// **发布产物验签（产物存在才执行）**：直接复用产品代码路径，验真发布包。
+    ///
+    /// ① 启动自签：`resources/web-to-exe.sig` ↔「patch 后的最终 exe 字节」。
+    ///    这就是 release 启动 `verify_self_integrity()` 会走的校验——不通过即 `exit(1)`，
+    ///    所以这里通过等于证明「安装包不会启动即闪退」；并做反证（自签不得匹配未 patch 字节）。
+    /// ② 应用内自动更新：NSIS 安装包 ↔ `.sig`（走 `verify_index_sig` 同款 minisign 校验）。
+    /// 产物不存在（开发机未打包）时静默跳过，不影响日常 `cargo test`。
+    #[test]
+    fn release_artifacts_verify_if_present() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let rel = manifest.join("target/release");
+        let raw_exe = rel.join("web-to-exe.exe");
+        let self_sig = manifest.join("resources/web-to-exe.sig");
+
+        if raw_exe.is_file() && self_sig.is_file() {
+            let bytes = std::fs::read(&raw_exe).unwrap();
+            let unk = b"__TAURI_BUNDLE_TYPE_VAR_UNK";
+            let nss = b"__TAURI_BUNDLE_TYPE_VAR_NSS";
+            assert_eq!(unk.len(), nss.len(), "两种 bundle-type 标记必须等长（原位替换）");
+            let at = find_subslice(&bytes, unk)
+                .expect("裸 exe 应含 Tauri bundle-type 占位符，否则自签无法复算最终字节");
+            let mut patched = bytes.clone();
+            patched[at..at + nss.len()].copy_from_slice(nss);
+
+            let stem = raw_exe
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("web-to-exe");
+            let t_patched =
+                std::env::temp_dir().join(format!("wte_rel_verify_{stem}_final.exe"));
+            let t_raw = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_raw.exe"));
+            std::fs::write(&t_patched, &patched).unwrap();
+            std::fs::write(&t_raw, &bytes).unwrap();
+
+            verify_exe_with(&t_patched, &self_sig)
+                .unwrap_or_else(|e| panic!("❌ 启动自签验签失败：{e}（release 会启动即 exit(1)）"));
+            assert!(
+                verify_exe_with(&t_raw, &self_sig).is_err(),
+                "反证失败：自签若能匹配未 patch 的裸字节，说明签名对象搞错了"
+            );
+            let _ = std::fs::remove_file(&t_patched);
+            let _ = std::fs::remove_file(&t_raw);
+            println!("[release-verify] ① 启动自签通过（patch 后字节），且未 patch 字节被正确拒绝");
+        }
+
+        let nsis = rel.join("bundle/nsis");
+        // 只认**当前 crate 版本**的安装包：nsis 目录会残留历史版本（如 7.0.0），
+        // 无脑取第一个会验到旧包上，等于没验。
+        let ver = env!("CARGO_PKG_VERSION");
+        let installer: Option<PathBuf> = std::fs::read_dir(&nsis)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                let name = p.file_name().map(|s| s.to_string_lossy().to_string());
+                matches!(&name, Some(n) if n.ends_with("-setup.exe") && n.contains(&format!("_{}_", ver)))
+            });
+
+        if installer.is_none() && raw_exe.is_file() {
+            panic!(
+                "① 已跑但找不到当前版本（{}）的安装包于 {} —— 发版产物不完整",
+                ver,
+                nsis.display()
+            );
+        }
+        if let Some(installer) = installer {
+            // Tauri 的签名文件是「安装包全名 + .sig」，不是把 .exe 换成 .sig
+            let sig_name = format!(
+                "{}.sig",
+                installer.file_name().unwrap().to_string_lossy()
+            );
+            let sig_path = installer.with_file_name(sig_name);
+            if !sig_path.is_file() && raw_exe.is_file() {
+                panic!("找到安装包 {} 但缺同名 .sig —— 应用内自动更新必然验签失败", sig_path.display());
+            }
+            if sig_path.is_file() {
+                let content = std::fs::read_to_string(&sig_path).unwrap();
+                // Tauri 的 `.sig` 是「外层 base64 包裹 minisign 文本」；minisign 需要内层文本
+                let decoded = b64_text(&content);
+                let sig_str = if content.trim().contains("untrusted comment") {
+                    content
+                } else if decoded.contains("untrusted comment") {
+                    decoded
+                } else {
+                    content
+                };
+                let data = std::fs::read(&installer).unwrap();
+                let name = installer.file_name().unwrap().to_string_lossy();
+                verify_index_sig(&data, &sig_str)
+                    .unwrap_or_else(|e| panic!("❌ 安装包 updater 签名验签失败（{name}）：{e}"));
+                println!("[release-verify] ② 安装包 updater 签名通过：{name}（{} 字节）", data.len());
+            }
+        }
+    }
 }

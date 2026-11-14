@@ -1,11 +1,11 @@
 {
-  "version": "7.0.2",
-  "notes": "WebToExeLhm v7.0.1（2026-11-13）：修复「网页明明有 HTML 代码却报错要求 C++ 代码」——noCodePrompt 按目标语言动态生成纠正指令（html/h5→```html、python→```python、默认 cpp）+ web_ai_bridge 裸 HTML 提取（</html> 大小写不敏感截取）+ 登录/认证页深色主题专项深色化。纯净出包：v7.0.0 干净基线 + 仅 HTML 修复 + UI 优化，排除全部 V6.6 未完成代码。",
-  "pub_date": "2026-11-14T06:45:50Z",
+  "version": "8.0.0",
+  "notes": "WebToExeLhm v8.0.0：手机远控 H5（WebSocket 多端协同，一次性配对 token + 白名单指令 + 断线续接）；绿色运行时自动检测（node 缺失后台静默安装 + 环境体检面板）；技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认）；长期记忆增删清空；孤儿 msedgewebview2 启动前精准清理（按数据目录标记，不误杀 Edge）；子 Webview 数据目录失败自愈轮换（根治 0x8007139F 与网页加载失败）；纯净出包（移除调试端口）。",
+  "pub_date": "2026-11-14T09:07:21Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVhsUGNtaHpOVkkyVTJaQ1JUUkNVbkY2TjBGUFEyOXphVVJQYVRJdlZ6RlliRzkwUWl0VlMwRnlja2x6UWtZd0wybFFUR2w1TW1GRU1qSk9VMnd2WTNSV2VsaGhTV05oWmxsTE0wNDVaV1l3YVRabWVVRlpQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME5qTTROelV3Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmTnk0d0xqSmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pjdU1DNHlDbmRVVnpsUU5saG1USFZuZERGRVdDOWljMGhRZDFVeGRWSlBLMVkyYjJabVQxRlNSMjlVYlZsNVkxQk5kMFJPZEc5RlRERnhSazVITm5BdmFsZDJhWFJRTldwbU9XaDRRVmwxV1ZoVVV6aFljMkpaU0VGM1BUMEs=",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v7.0.2/WebToExeLhm_7.0.2_x64-setup.exe"
+      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVRWb09YbExWa3hqUlRsNFRDdGhWVnBDUkV0aWMzUmxOaXQ2TnlzeldtMVFaMDFLTkc5TU1UaHplVXBZTVdGbU9GUklWbVpTYzJ3clRHeFhiazVQVVdGMFkwaDFjbGMwWlM4MGJVZHlhVEZITmpSMlltZFpQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME5qUTNNalF4Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmT0M0d0xqQmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pndU1DNHdDbGwxV0d4RWRXaGFRVGt4UVVVclNqbDVXRUZUV1U0d01ISXdMMmgzVVVZNFZUSXhWelZwWlc1NU1DODJjRzkxYUdGTFVpOTFRblIyV0hsUFdsaFZRMVpKYjIxd2NsWmFTSFJWWjBJNE1WUkRiMkpPVTBGM1BUMEs=",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
     }
   }
 }
