@@ -436,6 +436,30 @@ export interface GiteeSkillRepo {
   htmlUrl: string;
 }
 
+/** 技能仓库候选（Gitee + GitHub 双源合并后的统一结构） */
+export interface SkillRepo {
+  /** 来源："gitee" | "github" */
+  source: string;
+  owner: string;
+  repo: string;
+  name: string;
+  description: string;
+  stars: number;
+  updatedAt: string;
+  htmlUrl: string;
+  /** GitHub 默认分支；Gitee 源为空串 */
+  defaultBranch: string;
+}
+
+/** 双源搜索分页结果（懒加载） */
+export interface SkillRepoPage {
+  items: SkillRepo[];
+  page: number;
+  perPage: number;
+  hasMore: boolean;
+  total: number;
+}
+
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
 export interface SelectFilesResult {
   files: string[];
@@ -724,6 +748,9 @@ export const api = {
   /** Gitee 技能搜索：query 为空时后端默认搜 WebToExeLhm-Skill */
   searchGiteeSkills: (query: string) =>
     invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
+  /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */
+  searchSkillRepos: (query: string, page: number, perPage = 20) =>
+    invoke<SkillRepoPage>("search_skill_repos", { query, page, perPage }),
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
   installSkillFromGitee: (owner: string, repo: string) =>
     invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),

@@ -42,6 +42,28 @@ export function extractAutoKeyword(text: string): string {
   return t;
 }
 
+/**
+ * 从用户「意愿」自然语言里提取仓库搜索关键词（V8.0 技能发现懒加载列表用）。
+ * 与 extractAutoKeyword 的「把X装进来/安装X」窄句式不同，本函数面向更宽泛的
+ * 意愿表达：「我要/我想要/给我/帮我/需要/来一个 X 技能」等，提取核心名词；
+ * 提取不到时整句兜底（交由后端搜索，宁宽勿漏）。
+ */
+export function extractWishKeyword(text: string): string {
+  const t = (text || "").trim();
+  if (!t) return "";
+  // 意愿句式：意图词 + [量词] + 核心词 + [类型后缀]
+  const m = t.match(
+    /(?:我想要|我要|我想|给我|帮我|需要一个|需要|来一个|来个|来款|做个|做?一个|写个|写一个|生成一个|生成个|生成一款)\s*(?:一?个|一款|一份|个|款)?\s*([^\s，。！？,\.!\?]+?)\s*(?:技能|插件|工具|软件|应用|程序|仓库|小游戏|游戏|项目)?\s*$/i,
+  );
+  if (m?.[1]) return m[1].trim();
+  // 祈使句含「找/搜/装/下载」：取动作后的第一个实义词（跳过紧跟量词）
+  const m2 = t.match(
+    /(?:找|搜|搜索|搜一下|找一下|安装|装|下载|导入)\s*(?:一?个|一款|一份|个|款)?\s*([^\s，。！？,\.!\?]+)/i,
+  );
+  if (m2?.[1]) return m2[1].trim();
+  return t;
+}
+
 /** 气泡/弹窗的阶段：idle=无 / confirm=等用户允许 / picking=候选确认 / done=结果（成功或失败） */
 export type AutoStage = "idle" | "confirm" | "picking" | "done" | "github_confirm";
 

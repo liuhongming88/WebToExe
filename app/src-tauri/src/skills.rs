@@ -1206,6 +1206,227 @@ pub async fn search_gitee_skills(
         .collect())
 }
 
+// ---------- V8.0 技能仓库双源懒加载搜索（Gitee + GitHub 合并分页） ----------
+
+/// 技能仓库候选（双源合并后的统一结构，字段前端 camelCase）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRepo {
+    /// 来源："gitee" | "github"
+    pub source: String,
+    pub owner: String,
+    pub repo: String,
+    pub name: String,
+    pub description: String,
+    pub stars: u64,
+    pub updated_at: String,
+    pub html_url: String,
+    /// GitHub 默认分支（GitHub 源用；Gitee 源为空串）
+    pub default_branch: String,
+}
+
+/// 双源搜索分页结果（懒加载：前端滚动到底 → page+1 → has_more 为真继续）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRepoPage {
+    pub items: Vec<SkillRepo>,
+    pub page: u32,
+    pub per_page: u32,
+    pub has_more: bool,
+    pub total: usize,
+}
+
+/// 搜索技能仓库：Gitee + GitHub 双源并行合并，按 star 降序，支持懒加载分页。
+/// - query 为空时默认 "WebToExeLhm-Skill"；
+/// - page 从 1 开始；per_page 默认 20（上限 50）；
+/// - has_more = 任一源本次返回满页（说明该源可能还有下一页）。
+#[tauri::command]
+pub async fn search_skill_repos(
+    query: String,
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<SkillRepoPage, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let q = {
+        let t = query.trim();
+        if t.is_empty() { "WebToExeLhm-Skill" } else { t }
+    };
+    let page = page.unwrap_or(1).max(1);
+    let per_page = per_page.unwrap_or(20).clamp(1, 50);
+
+    // 双源并行：各自请求当前页，单源失败不拖垮整体（错误按空页处理）
+    let (gitee_res, github_res) =
+        tokio::join!(fetch_gitee_page(q, page, per_page), fetch_github_page(q, page, per_page));
+
+    let mut items: Vec<SkillRepo> = Vec::new();
+    let mut has_more = false;
+    if let Ok(g) = gitee_res {
+        has_more |= g.len() as u32 >= per_page;
+        items.extend(g);
+    }
+    if let Ok(gh) = github_res {
+        has_more |= gh.len() as u32 >= per_page;
+        items.extend(gh);
+    }
+    // 去重（owner/repo 不区分大小写），按 star 降序，同星按名字字典序
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|r| {
+        let key = format!("{}/{}", r.owner.to_lowercase(), r.repo.to_lowercase());
+        seen.insert(key)
+    });
+    items.sort_by(|a, b| b.stars.cmp(&a.stars).then_with(|| a.name.cmp(&b.name)));
+    let total = items.len();
+
+    Ok(SkillRepoPage { items, page, per_page, has_more, total })
+}
+
+/// Gitee 搜索一页 → SkillRepo（复用 search_gitee_skills 的请求语义，仅加 page 参数）。
+async fn fetch_gitee_page(
+    q: &str,
+    page: u32,
+    per_page: u32,
+) -> Result<Vec<SkillRepo>, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let url = format!(
+        "https://gitee.com/api/v5/search/repositories?q={}&sort=stars_count&order=desc&per_page={}&page={}",
+        url_encode(q),
+        per_page,
+        page
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("WebToExeLhm/1.0 (Windows; skill discover)")
+        .build()
+        .map_err(|e| {
+            AppError::new("GITEE_SEARCH_FAILED", "Gitee 客户端初始化失败")
+                .with_detail(e.to_string())
+        })?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索请求失败，请检查网络")
+                .with_detail(e.to_string())
+        })?;
+    if !resp.status().is_success() {
+        return Err(AppError::new(
+            "GITEE_SEARCH_FAILED",
+            format!("Gitee 搜索失败：HTTP {}", resp.status()),
+        ));
+    }
+    let body = resp.text().await.map_err(|e| {
+        AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索响应读取失败").with_detail(e.to_string())
+    })?;
+    let raws: Vec<GiteeRepoRaw> = serde_json::from_str(&body).map_err(|e| {
+        AppError::new("GITEE_SEARCH_FAILED", "Gitee 搜索结果解析失败")
+            .with_detail(e.to_string())
+    })?;
+
+    Ok(raws
+        .into_iter()
+        .filter_map(|r| {
+            let full = r.full_name.trim().to_string();
+            let mut parts = full.splitn(2, '/');
+            let owner = parts.next().unwrap_or("").trim().to_string();
+            let repo = parts
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| r.name.trim().to_string());
+            if owner.is_empty() || repo.is_empty() {
+                return None;
+            }
+            let name = if r.name.trim().is_empty() { full } else { r.name };
+            Some(SkillRepo {
+                source: "gitee".to_string(),
+                owner,
+                repo,
+                name,
+                description: r.description,
+                stars: r.stargazers_count,
+                updated_at: r.updated_at,
+                html_url: r.html_url,
+                default_branch: String::new(),
+            })
+        })
+        .collect())
+}
+
+/// GitHub 搜索一页 → SkillRepo（境外直连 no_proxy，对齐 pollinations 502 修复；
+/// 与 plugins.rs github_search 同语义，仅加 page 参数并映射为 SkillRepo）。
+async fn fetch_github_page(
+    q: &str,
+    page: u32,
+    per_page: u32,
+) -> Result<Vec<SkillRepo>, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("GH_CLIENT", format!("初始化 GitHub 客户端失败：{e}")))?;
+    let resp = client
+        .get("https://api.github.com/search/repositories")
+        .header("User-Agent", "WebToExeLhm")
+        .header("Accept", "application/vnd.github+json")
+        .query(&[
+            ("q", q),
+            ("sort", "stars"),
+            ("order", "desc"),
+            ("per_page", &per_page.to_string()),
+            ("page", &page.to_string()),
+        ])
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| AppError::new("GH_SEARCH", format!("GitHub 搜索失败：{e}")))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let msg = if status == 403 {
+            "GitHub API 限流（未认证 60 次/小时），请稍后再试或配置 token".to_string()
+        } else {
+            format!("GitHub API 返回 HTTP {status}")
+        };
+        return Err(AppError::new("GH_SEARCH", msg));
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::new("GH_SEARCH", format!("解析 GitHub 响应失败：{e}")))?;
+
+    let mut out = Vec::new();
+    if let Some(items) = v["items"].as_array() {
+        for item in items {
+            let full_name = item["full_name"].as_str().unwrap_or("").to_string();
+            if full_name.is_empty() {
+                continue;
+            }
+            let mut parts = full_name.splitn(2, '/');
+            let owner = parts.next().unwrap_or("").to_string();
+            let repo = parts.next().unwrap_or("").to_string();
+            if owner.is_empty() || repo.is_empty() {
+                continue;
+            }
+            out.push(SkillRepo {
+                source: "github".to_string(),
+                owner,
+                repo,
+                name: full_name,
+                description: item["description"].as_str().unwrap_or("").to_string(),
+                stars: item["stargazers_count"].as_u64().unwrap_or(0),
+                updated_at: item["updated_at"].as_str().unwrap_or("").to_string(),
+                html_url: item["html_url"].as_str().unwrap_or("").to_string(),
+                default_branch: item["default_branch"].as_str().unwrap_or("HEAD").to_string(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// Gitee 发行版（Release）里的单个附件
 #[derive(Debug, Clone, serde::Deserialize)]
 struct GiteeReleaseAsset {

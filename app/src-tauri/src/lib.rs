@@ -80,6 +80,7 @@ pub fn run() {
             skills::install_skill_package,
             skills::uninstall_skill,
             skills::search_gitee_skills,
+            skills::search_skill_repos,
             skills::install_skill_from_gitee,
             qt::get_qt_env,
             qt::save_qt_env,
