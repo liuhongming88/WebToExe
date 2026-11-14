@@ -1038,7 +1038,8 @@ function renderContext(files: Array<{ path: string; code: string }>, truncated: 
  *  按当前目标语言动态生成：H5 强制要求 ```html、Python 要求 ```python、C++ 默认 ```cpp，
  *  绝不再写死 C++（否则 H5 任务收到「只输出 cpp」的误导指令，反复重试永远抓不到）。 */
 export function noCodePrompt(lang: string | undefined): string {
-  const l = (lang || "").toLowerCase();
+  // 防御性清洗：语言串可能带首尾空白（如 " html "），.trim() 后才不会落入默认 cpp 分支
+  const l = (lang || "").trim().toLowerCase();
   if (l === "html" || l === "h5") {
     return "错误：你没有输出代码块。请严格按照要求，只输出 ```html 代码块（<!DOCTYPE html> 开头，含完整 </html> 闭合）！";
   }

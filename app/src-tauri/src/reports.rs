@@ -13,8 +13,15 @@
 //! - `machine_id`            匿名机器 id（8 hex，与账号体系无关）
 //! - `reports_pending.json`  待发送报告（按指纹去重）
 //! - `reports_sent.json`     已上报指纹（防抖，FIFO 上限 500）
+//!
+//! # 死代码策略
+//! P1 上报收集链路（normalize/scrub/fingerprint/build_report 等）设计已定稿、单测覆盖，
+//! 但当前**尚未接入应用**（应用只启用了 P3 下行 `download_apply_reports`），属待接入的休眠特性。
+//! 故对本模块保留的 P1 原语统一 `allow(dead_code)`——它们是「已定稿、有测试、待接入」的资产，
+//! 绝非垃圾；P2 上行通道（put_report/flush_pending_reports 等）与暂存/防抖衔接机械已按
+//! v7.0.2 核查 F1 删除。P3 下行为活路径，无死代码。
+#![allow(dead_code)]
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -29,8 +36,6 @@ const MAX_REPORT_BYTES: usize = 8 * 1024;
 const MAX_SIGNATURE_CHARS: usize = 200;
 /// detail 字节上限
 const MAX_DETAIL_BYTES: usize = 2 * 1024;
-/// 已上报指纹清单上限（FIFO 淘汰最旧）
-const SENT_LIST_CAP: usize = 500;
 /// 指纹长度（hex 字符数）
 const FINGERPRINT_LEN: usize = 16;
 
@@ -370,159 +375,21 @@ pub fn machine_id() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 暂存与防抖（本地）
+// 本地数据根目录与匿名机器 id
 // ---------------------------------------------------------------------------
 
 fn app_data() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root()
 }
 
-fn pending_path() -> std::path::PathBuf {
-    pending_path_in(&app_data())
-}
-
-fn pending_path_in(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("reports_pending.json")
-}
-
-fn sent_path() -> std::path::PathBuf {
-    sent_path_in(&app_data())
-}
-
-fn sent_path_in(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("reports_sent.json")
-}
-
 fn machine_id_path() -> std::path::PathBuf {
     app_data().join("machine_id")
 }
 
-/// 已上报指纹清单
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct SentList {
-    #[serde(default)]
-    fingerprints: Vec<String>,
-}
-
-/// 已上报指纹集合
-pub fn sent_fingerprints() -> Vec<String> {
-    sent_fingerprints_in(&app_data())
-}
-
-fn sent_fingerprints_in(root: &std::path::Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(sent_path_in(root)) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<SentList>(&raw)
-        .map(|l| l.fingerprints)
-        .unwrap_or_default()
-}
-
-/// 该指纹是否已上报过（上报防抖判据）
-pub fn is_already_sent(fingerprint: &str) -> bool {
-    is_already_sent_in(&app_data(), fingerprint)
-}
-
-fn is_already_sent_in(root: &std::path::Path, fingerprint: &str) -> bool {
-    sent_fingerprints_in(root).contains(&fingerprint.trim().to_string())
-}
-
-/// 标记一批报告为已上报（FIFO 上限，超出淘汰最旧）
-pub fn mark_sent(reports: &[Report]) {
-    mark_sent_in(&app_data(), reports)
-}
-
-fn mark_sent_in(root: &std::path::Path, reports: &[Report]) {
-    let mut list = SentList {
-        fingerprints: sent_fingerprints_in(root),
-    };
-    for r in reports {
-        if !list.fingerprints.contains(&r.fingerprint) {
-            list.fingerprints.push(r.fingerprint.clone());
-        }
-    }
-    if list.fingerprints.len() > SENT_LIST_CAP {
-        let excess = list.fingerprints.len() - SENT_LIST_CAP;
-        list.fingerprints.drain(0..excess);
-    }
-    let path = sent_path_in(root);
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
-    if let Ok(body) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(path, body);
-    }
-}
-
-/// 暂存一份报告（按指纹去重 + 已上报判重）。返回当前暂存总数。
-///
-/// 返回 `Ok(None)` 表示被防抖拦下（同指纹已暂存或已上报过），未写入磁盘。
-pub fn record_pending(report: Report) -> Result<Option<usize>, AppError> {
-    record_pending_in(&app_data(), report)
-}
-
-fn record_pending_in(root: &std::path::Path, report: Report) -> Result<Option<usize>, AppError> {
-    if is_already_sent_in(root, &report.fingerprint) {
-        return Ok(None);
-    }
-    let mut pending = load_pending_in(root);
-    if pending.iter().any(|r| r.fingerprint == report.fingerprint) {
-        return Ok(None);
-    }
-    pending.push(report);
-    save_pending_in(root, &pending)
-}
-
-fn load_pending_in(root: &std::path::Path) -> Vec<Report> {
-    let Ok(raw) = std::fs::read_to_string(pending_path_in(root)) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<Report>>(&raw).unwrap_or_default()
-}
-
-fn save_pending_in(root: &std::path::Path, pending: &[Report]) -> Result<Option<usize>, AppError> {
-    let path = pending_path_in(root);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    }
-    let body = serde_json::to_string_pretty(pending)
-        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    std::fs::write(&path, body)
-        .map_err(|e| AppError::new("REPORT_WRITE_FAILED", "待发送报告写入失败")
-            .with_detail(e.to_string()))?;
-    Ok(Some(pending.len()))
-}
-
-/// 取走全部待发送报告并清空暂存（上报成功后调用；失败时应重新写回）
-pub fn pending_take_all() -> Vec<Report> {
-    let root = app_data();
-    let v = load_pending_in(&root);
-    let _ = save_pending_in(&root, &[]);
-    v
-}
-
-/// 把取走但未发送成功的报告写回暂存（去重）
-pub fn pending_restore(reports: Vec<Report>) -> Result<Option<usize>, AppError> {
-    let root = app_data();
-    let mut pending = load_pending_in(&root);
-    for r in reports {
-        if !pending.iter().any(|p| p.fingerprint == r.fingerprint) {
-            pending.push(r);
-        }
-    }
-    save_pending_in(&root, &pending)
-}
-
-/// 当前暂存报告数量（设置页展示用）
-pub fn pending_count() -> usize {
-    load_pending_in(&app_data()).len()
-}
-
 // ---------------------------------------------------------------------------
-// P2 上行通道：report_config.json + put_report（复用 updater_manifest contents API）
+// 上报配置（P3 下行用）。独立文件，**不进 latest.json**——架构师拍板：更新清单保持纯净。
+// token 由发布方签发（只给收集仓库 repo 权限、可吊销轮换），用户无感。
 // ---------------------------------------------------------------------------
-
-/// 上报配置（独立文件，**不进 latest.json**——架构师拍板：更新清单保持纯净）。
-/// token 由发布方签发（只给收集仓库 repo 权限、可吊销轮换），用户无感。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReportConfig {
     /// 总开关（默认 false：用户确认自举更新才发报告）
@@ -552,148 +419,6 @@ pub fn load_report_config() -> ReportConfig {
         return ReportConfig::default();
     };
     serde_json::from_str(&raw).unwrap_or_default()
-}
-
-/// 保存上报配置（设置页开关 / P3 下行写 token 用）。
-pub fn save_report_config(cfg: &ReportConfig) -> Result<(), AppError> {
-    let path = report_config_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    }
-    let body = serde_json::to_string_pretty(cfg)
-        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
-    std::fs::write(&path, body)
-        .map_err(|e| AppError::new("REPORT_CFG_WRITE_FAILED", "上报配置写入失败")
-            .with_detail(e.to_string()))
-}
-
-/// 报告在收集仓库的路径：`reports/<YYYY-MM-DD>/<fingerprint>.json`
-pub fn report_repo_path(report: &Report) -> String {
-    let date = report
-        .reported_at
-        .get(..10)
-        .filter(|s| s.len() == 10)
-        .unwrap_or("unknown")
-        .to_string();
-    format!("reports/{date}/{}.json", report.fingerprint)
-}
-
-/// 上报单份报告到收集仓库（contents API PUT）。
-///
-/// 复用 [`crate::updater_manifest::contents_update_params`] 与
-/// [`crate::updater_manifest::detect_default_branch`]，零新增通道逻辑。
-/// 分支探测失败按 main→master 兜底（与 latest.json 发布同一套）。
-pub async fn put_report(
-    client: &reqwest::Client,
-    report: &Report,
-    cfg: &ReportConfig,
-) -> Result<(), AppError> {
-    if cfg.token.trim().is_empty() {
-        return Err(AppError::new("REPORT_NO_TOKEN", "上报 token 未配置（report_config.json 缺失 token）"));
-    }
-    if cfg.owner.trim().is_empty() || cfg.repo.trim().is_empty() {
-        return Err(AppError::new("REPORT_CFG_INVALID", "report_config.json 缺 owner/repo"));
-    }
-    let api = format!(
-        "{}/api/v5/repos/{}/{}/contents/{}",
-        cfg.endpoint.trim_end_matches('/'),
-        cfg.owner,
-        cfg.repo,
-        report_repo_path(report)
-    );
-    let body = serde_json::to_vec(report)
-        .map_err(|e| AppError::internal().with_detail(format!("报告序列化失败: {e}")))?;
-    let content_b64 = base64::engine::general_purpose::STANDARD.encode(body);
-
-    // 分支探测（默认分支优先，失败兜底 main→master）
-    let detected = crate::updater_manifest::detect_default_branch(client, &cfg.token, &cfg.owner, &cfg.repo).await;
-    let candidates: Vec<String> = match detected {
-        Some(b) => vec![b],
-        None => crate::updater_manifest::MANIFEST_BRANCH_CANDIDATES
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-    };
-
-    let message = format!("report: {} {} ({} {})", report.stage, report.error_class, report.app_version, report.machine);
-    let mut last_err: Option<AppError> = None;
-
-    for branch in &candidates {
-        // GET 拿 sha（已存在则更新）
-        let sha = match client
-            .get(&api)
-            .query(&[("access_token", cfg.token.as_str()), ("ref", branch.as_str())])
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => resp
-                .text()
-                .await
-                .ok()
-                .and_then(|t| {
-                    serde_json::from_str::<serde_json::Value>(&t)
-                        .ok()
-                        .and_then(|v| v.get("sha").and_then(|s| s.as_str()).map(|s| s.to_string()))
-                }),
-            _ => None,
-        };
-        let params = crate::updater_manifest::contents_update_params(
-            &cfg.token,
-            &content_b64,
-            &message,
-            sha.as_deref(),
-            branch,
-        );
-        match client.put(&api).json(&params).send().await {
-            Ok(resp) if resp.status().is_success() => return Ok(()),
-            Ok(resp) => {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                last_err = Some(crate::publish::friendly_http_error(status, &text));
-            }
-            Err(e) => {
-                last_err = Some(AppError::new("REPORT_NET", "报告上传失败（网络）").with_detail(e.to_string()));
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| AppError::new("REPORT_UPLOAD", "报告上传失败：所有候选分支均不可用")))
-}
-
-/// 批量上报暂存：取 pending → 逐个上传 → 成功 mark_sent / 失败写回。
-/// 返回 `(sent, failed)`。
-pub async fn flush_pending_reports(client: &reqwest::Client) -> (usize, usize) {
-    let cfg = load_report_config();
-    if !cfg.enabled {
-        return (0, 0);
-    }
-    let pending = pending_take_all();
-    if pending.is_empty() {
-        return (0, 0);
-    }
-    let mut sent = 0usize;
-    let mut failed = 0usize;
-    let mut sent_reports: Vec<Report> = Vec::new();
-    let mut rest: Vec<Report> = Vec::new();
-    for r in pending {
-        match put_report(client, &r, &cfg).await {
-            Ok(()) => {
-                sent += 1;
-                sent_reports.push(r);
-            }
-            Err(_) => {
-                failed += 1;
-                rest.push(r);
-            }
-        }
-    }
-    if !sent_reports.is_empty() {
-        mark_sent(&sent_reports);
-    }
-    if !rest.is_empty() {
-        let _ = pending_restore(rest);
-    }
-    (sent, failed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,47 +856,6 @@ mod tests {
         let r = build_report(d).unwrap();
         let bytes = serde_json::to_vec(&r).unwrap();
         assert!(bytes.len() <= MAX_REPORT_BYTES, "单报告超限: {}", bytes.len());
-    }
-
-    // ---- 落盘与防抖 ----
-
-    #[test]
-    fn record_pending_dedups_and_sent_filter() {
-        // 走路径注入版本：全程只写临时目录，绝不触碰真实 %APPDATA%（可重复运行）
-        let root = temp_root();
-        let r1 = build_report(draft("error: case one")).unwrap();
-
-        // 首次暂存应成功
-        let first = record_pending_in(&root, r1.clone()).unwrap();
-        assert_eq!(first, Some(1), "首次暂存应成功");
-
-        // 同指纹再来一份 → 被拦
-        let dup = record_pending_in(&root, r1.clone()).unwrap();
-        assert!(dup.is_none(), "同指纹应被防抖拦下");
-        assert_eq!(load_pending_in(&root).len(), 1);
-
-        // 标记已上报后，同指纹不再接受
-        mark_sent_in(&root, &[r1.clone()]);
-        assert!(is_already_sent_in(&root, &r1.fingerprint));
-        assert!(
-            record_pending_in(&root, r1).unwrap().is_none(),
-            "已上报指纹不得再暂存"
-        );
-
-        // 恢复写回同样被已上报判重拦下（防「上报失败重发 + 已发过」的重复风暴）
-        let restored = save_pending_in(&root, &[build_report(draft("error: case two")).unwrap()]).unwrap();
-        assert_eq!(restored, Some(1), "换指纹的报告可正常暂存");
-
-        // 未上报的新指纹可正常取走
-        let took = {
-            let v = load_pending_in(&root);
-            save_pending_in(&root, &[]).unwrap();
-            v
-        };
-        assert_eq!(took.len(), 1);
-        assert!(load_pending_in(&root).is_empty(), "取走后暂存应为空");
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
