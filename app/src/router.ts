@@ -1,6 +1,8 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import MainLayout from "./components/layout/MainLayout.vue";
 import SettingsView from "./views/SettingsView.vue";
+import { pinia } from "./stores/pinia";
+import { useWebchatStore } from "./stores/webchat";
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -8,6 +10,24 @@ const router = createRouter({
     { path: "/", name: "workspace", component: MainLayout },
     { path: "/settings", name: "settings", component: SettingsView },
   ],
+});
+
+// 离开工作台（/ → /settings）时，在路由确认前先隐藏原生子 Webview。
+// 根因：RightPanel onBeforeUnmount 里的 detach() 是路由切换【后】才异步执行，
+// setWebChatVisible(false) 是 async invoke，完成前原生 webview 仍残影盖在设置页右侧，
+// 肉眼感知为「打开全局闪一下窗口」。这里在 beforeEach 提前 await 隐藏，
+// 保证 RouterView 换到设置页时原生层已消失、无残影帧。
+router.beforeEach(async (to, from) => {
+  if (from.path === "/" && to.path !== "/") {
+    try {
+      const webchat = useWebchatStore(pinia);
+      await webchat.detach();
+    } catch (e) {
+      // 隐藏失败不阻断导航：设置页照常打开，最坏情况是仍有一帧残影（可接受）
+      console.error("[WebToExeLhm] 离开工作台隐藏网页失败", e);
+    }
+  }
+  return true;
 });
 
 export default router;

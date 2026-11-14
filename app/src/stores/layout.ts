@@ -5,6 +5,8 @@ import { defineStore } from "pinia";
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
+// 心流模式（Vibe Mode）：小白模式——隐藏右侧代码/日志，只留大对话框 + 运行入口
+const LS_VIBE = "webtoexe.layout.vibe";
 // v2：默认高度改为「窗口高 30%」（专业模式 70/30 布局），升 key 让旧值（240px）失效一次
 const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight.v2";
 
@@ -59,6 +61,12 @@ export const useLayoutStore = defineStore("layout", {
        * 不持久化：每次启动回到折叠态（折叠态才是「省屏幕」的默认形态）。
        */
       consoleOpen: false,
+      /**
+       * 心流模式（Vibe Mode）：小白体验「只提需求 → 后台生成 → 丢 EXE」。
+       * 开启后隐藏右侧代码预览与执行日志，只留大对话框 + 控制坞「编译成功·运行」胶囊。
+       * 持久化（用户偏好），与 showCode/showLog 互不干扰——退出心流即恢复原分屏。
+       */
+      vibe: readBool(LS_VIBE, false),
     };
   },
   actions: {
@@ -82,6 +90,10 @@ export const useLayoutStore = defineStore("layout", {
     toggleConsole() {
       this.consoleOpen = !this.consoleOpen;
     },
+    /** 心流模式开关：只改标志位，右栏收起/恢复由 MainLayout 的 v-show 响应 */
+    toggleVibe() {
+      this.vibe = !this.vibe;
+    },
     /** 设置主脑面板高度（拖动时连续调用，内部做上下限裁剪） */
     setBrainPanelHeight(h: number) {
       this.brainPanelHeight = Math.min(BRAIN_MAX_H, Math.max(BRAIN_MIN_H, Math.round(h)));
@@ -97,5 +109,6 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_LOG, state.showLog ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
+    localStorage.setItem(LS_VIBE, state.vibe ? "1" : "0");
   });
 }

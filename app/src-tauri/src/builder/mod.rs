@@ -20,9 +20,10 @@ pub use web_exe::WebExeBuilder;
 /// 物理目录名（proj_{秒}）是纯英文的，但用户要的是需求里的中文名——meta.title
 /// 落盘时已记录原始需求标题，这里读回来作为产物名，避免产物列表全是 proj_xxx。
 pub fn product_name(root: &std::path::Path) -> String {
-    // 优先：`.wte/meta.json` 的 title 字段（中文需求名），清洗非法字符后作产物名
+    // 优先：`.wte/meta.json` 的 title 字段（中文需求名），剥离自动时间戳后缀后作产物名
     if let Some(title) = read_meta_title(root) {
-        if let Some(clean) = sanitize_file_name(&title) {
+        let stripped = strip_title_timestamp(&title);
+        if let Some(clean) = sanitize_file_name(&stripped) {
             return clean;
         }
     }
@@ -62,6 +63,30 @@ fn read_meta_title(root: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(meta).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     v.get("title")?.as_str().map(|s| s.trim().to_string())
+}
+
+/// 剥离需求标题末尾的自动时间戳后缀 `_YYYYMMDD_HHMM`（或 `_YYYYMMDD_HHMMSS`）。
+///
+/// 用户输入「数字大屏看板」落盘成 title「数字大屏看板_20261112_1544」（自动追加建项目时间），
+/// 产物名应只反映需求本身——「数字看板/打地鼠游戏」，而非带英文数字尾缀。
+/// 无匹配（如「贪吃蛇」「验收测试小游戏」）原样返回，绝不误伤。
+fn strip_title_timestamp(raw: &str) -> String {
+    let parts: Vec<&str> = raw.split('_').collect();
+    if parts.len() < 2 {
+        return raw.to_string();
+    }
+    let last = parts[parts.len() - 1];
+    let is_time = (last.len() == 4 || last.len() == 6)
+        && last.chars().all(|c| c.is_ascii_digit());
+    if !is_time {
+        return raw.to_string();
+    }
+    let prev = parts[parts.len() - 2];
+    let is_date = prev.len() == 8 && prev.chars().all(|c| c.is_ascii_digit());
+    if !is_date {
+        return raw.to_string();
+    }
+    parts[..parts.len() - 2].join("_")
 }
 
 /// 清洗为 Windows 合法文件名：剔除路径分隔/非法字符（\/:*?"<>| 及 NUL）、
@@ -117,6 +142,33 @@ mod tests {
         let root = tmp_root();
         write_meta(&root, "植物大战僵尸");
         assert_eq!(product_name(&root), "植物大战僵尸");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 需求标题带自动时间戳后缀（数字看板_20261112_1544）→ 剥离，产物名=需求本身
+    #[test]
+    fn product_name_strips_title_timestamp() {
+        let root = tmp_root();
+        write_meta(&root, "数字看板_20261112_1544");
+        assert_eq!(product_name(&root), "数字看板");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 需求标题带 _YYYYMMDD_HHMMSS 后缀 → 剥离
+    #[test]
+    fn product_name_strips_title_timestamp_seconds() {
+        let root = tmp_root();
+        write_meta(&root, "打地鼠游戏_20261112_210843");
+        assert_eq!(product_name(&root), "打地鼠游戏");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 无时间戳尾缀（贪吃蛇）→ 原样，绝不误伤
+    #[test]
+    fn product_name_keeps_title_without_timestamp() {
+        let root = tmp_root();
+        write_meta(&root, "贪吃蛇");
+        assert_eq!(product_name(&root), "贪吃蛇");
         std::fs::remove_dir_all(&root).ok();
     }
 

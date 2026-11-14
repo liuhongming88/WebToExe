@@ -1560,6 +1560,21 @@ pub fn gpp_compile(root: &Path) -> CompileOutcome {
     }
 }
 
+/// 从 task_root 沿父目录向上（≤3 层）找第一个含 `.wte/meta.json` 的目录（项目根）。
+///
+/// task_root = `<项目>/.wte-tasks/<uuid>`，其上两层即项目根；单测的临时目录无 meta 则返回
+/// None，调用方回退用 root 本身。产物名必须以**项目根**的 meta.title 为准，否则回退成
+/// task_root 目录名（UUID）→ 产物全是英文数字。
+fn find_meta_root(mut p: &Path) -> Option<&Path> {
+    for _ in 0..4 {
+        if p.join(".wte").join("meta.json").is_file() {
+            return Some(p);
+        }
+        p = p.parent()?;
+    }
+    None
+}
+
 /// 干净的全量编译：`g++ -std=c++17 -O2 -static ... <sources> -o <root>/out/<name>.exe`。
 ///
 /// 与 cpp17.rs 主构建保持同一套「干净参数」，确保主脑产出的 exe 与正式构建行为一致：
@@ -1585,7 +1600,12 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         return CompileOutcome::new(false, format!("创建产物目录失败：{e}"));
     }
-    let name = crate::builder::product_name(root);
+    // 产物名用**项目根**的 meta.title（中文需求名）。root 是 task_root
+    // （<项目>/.wte-tasks/<uuid>），它**没有** .wte/meta.json——直接 product_name(root)
+    // 会回退到目录名 <uuid>，产物全是英文数字（8388a617_<uuid>.exe）。
+    // 沿父目录向上找含 .wte/meta.json 的项目根，让产物名=「数字看板」这类中文需求名。
+    let name_root = find_meta_root(root).unwrap_or(root);
+    let name = crate::builder::product_name(name_root);
     let out_exe = out_dir.join(format!("{name}.exe"));
     let mut cmd = std::process::Command::new(&gpp);
     cmd.args(assemble_compile_args("cpp17"));
@@ -1992,6 +2012,34 @@ pub fn orchestrator_step(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // —— 产物名定位：find_meta_root 沿父目录向上找项目根 ——
+
+    /// task_root = <项目>/.wte-tasks/<uuid>，其上两层即含 meta.json 的项目根。
+    #[test]
+    fn find_meta_root_walks_up_to_project_root() {
+        let base = std::env::temp_dir().join(format!("wte_meta_root_{}", std::process::id()));
+        let proj = base.join("proj_123456");
+        let task_root = proj.join(".wte-tasks").join("8388a617-b3bd-44ad-8107-9f25fabb5afe");
+        std::fs::create_dir_all(&task_root).unwrap();
+        // 项目根有 .wte/meta.json，task_root 没有 → find_meta_root 应走到项目根
+        std::fs::create_dir_all(proj.join(".wte")).unwrap();
+        std::fs::write(proj.join(".wte/meta.json"), r#"{"title":"数字看板"}"#).unwrap();
+
+        let found = find_meta_root(&task_root).unwrap();
+        assert_eq!(found, proj.as_path(), "应向上定位到含 meta.json 的项目根");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// task_root 与项目根都没有 meta.json → 回退 None（调用方用 root 本身，单测临时目录）
+    #[test]
+    fn find_meta_root_none_without_meta() {
+        let base = std::env::temp_dir().join(format!("wte_meta_none_{}", std::process::id()));
+        let task_root = base.join(".wte-tasks").join("abc");
+        std::fs::create_dir_all(&task_root).unwrap();
+        assert!(find_meta_root(&task_root).is_none(), "无 meta.json 应返回 None");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     // —— Draft & Refine 缝合核心：code_needs_refine / build_refine_prompt ——
 
@@ -2870,6 +2918,56 @@ mod tests {
         let name = crate::builder::product_name(&dir);
         assert_eq!(exe.file_name().unwrap().to_string_lossy(), format!("{name}.exe"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- 真实 e2e：task_root（.wte-tasks/<uuid>，无 meta.json）+ 项目根有中文 title ----
+    // 主脑流程产物名必须以**项目根** meta.title 为准（中文需求名），而非 task_root 目录名（UUID）。
+    // 这是「产物列表全是英文数字」修复的最终验收点。
+    #[test]
+    fn gpp_build_uses_project_root_meta_title() {
+        let Some(_gpp) = find_gpp() else {
+            eprintln!("[skip] 本机无 g++，跳过真实编译集成测试");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!(
+            "wte_meta_title_e2e_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // 项目根：.wte/meta.json 带中文需求 title（含自动时间戳后缀，应剥离）
+        let proj = base.join("proj_1794555456");
+        std::fs::create_dir_all(proj.join(".wte")).unwrap();
+        std::fs::write(
+            proj.join(".wte/meta.json"),
+            r#"{"projectId":"t","name":"数字看板","title":"数字看板_20261112_1544","dir":"proj_1794555456","template":"cpp","version":"v0.1.0","createdAt":0,"entryFile":"main.cpp","root":""}"#,
+        )
+        .unwrap();
+        // task_root = 项目根/.wte-tasks/<uuid>，无 .wte/meta.json
+        let task_root = proj
+            .join(".wte-tasks")
+            .join("8388a617-b3bd-44ad-8107-9f25fabb5afe");
+        std::fs::create_dir_all(task_root.join("src")).unwrap();
+        std::fs::write(
+            task_root.join("src/main.cpp"),
+            "#include <iostream>\nint main() { std::cout << \"hi\" << std::endl; return 0; }\n",
+        )
+        .unwrap();
+
+        let outcome = gpp_build(&task_root);
+        assert!(outcome.ok, "真实 g++ 编译应成功：{}", outcome.stderr);
+        let exe = outcome.exe_path.expect("编译通过应产出 exe");
+        // 产物名 = 项目根中文 title（剥离 _20261112_1544 时间戳），而非 UUID/task_root 目录名
+        assert_eq!(
+            exe.file_name().unwrap().to_string_lossy(),
+            "数字看板.exe",
+            "产物名应为项目根中文需求名，实际：{}",
+            exe.file_name().unwrap().to_string_lossy()
+        );
+        assert!(exe.is_file());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     // ---- 真实失败案例：坏 JSON 不崩溃，统一映射 AI_PROTOCOL_ERROR ----

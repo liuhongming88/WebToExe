@@ -1446,6 +1446,7 @@ export const useAgentStore = defineStore("agent", {
       // 用户选定后把选择写回 originalRequirement（如 "用 C++ 写个控制台程序，需求：…"），
       // 重跑需求理解（显式点名 → 置信度 90），再继续 begin()。
       const intent = useRequirementStore().intentDecision;
+      let clarified = false;
       if (shouldClarifyIntent(intent)) {
         this.clarifyPending = true;
         useLogStore().push(
@@ -1466,7 +1467,14 @@ export const useAgentStore = defineStore("agent", {
         // 同步路由技能（硬锁 C++/H5），确保编译流水线按用户选择的交付形态走
         await this.routeSkill(choice);
         useLogStore().push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
+        clarified = true;
       }
+      // 发送前技能路由：网页手动提问也必须按本次需求意图路由技能
+      // （与 routeAndSend 的发送前路由 line 2013 对齐）。
+      // 需求已由用户发出，主脑不重发；但 skills.language 决定落盘校验（C++/HTML）
+      // 与打回重写的协议约束。缺失会导致「大屏/看板」被残留 C++ 技能误判成
+      // PROJECT_NO_SOURCE（A1），贪吃蛇同理无法 100% 锁定 C++ 技能协议（方案 B）。
+      if (!clarified) await this.routeSkill(text);
       // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
       {
         const project = useProjectStore();

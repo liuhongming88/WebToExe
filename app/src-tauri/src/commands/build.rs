@@ -686,8 +686,9 @@ fn read_artifact_mode(artifact: &std::path::Path) -> Option<String> {
 /// 目录不存在时返回空列表（还没构建过，不算错误）。
 /// 兜底补扫 `<项目>/.wte-tasks/*/out/`：主脑流程产物先落 `task_root/out/`，
 /// stage_artifact 拷到 dist/ 成功才删 task_root；若 stage 失败/中间态保留现场，
-/// 这里仍能扫到，避免「编译成功但产物列表空」。dist 产物带 `<task前8位>_` 前缀，
-/// .wte-tasks 产物无前缀，天然不重复。
+/// 这里仍能扫到，避免「编译成功但产物列表空」。dist 产物与 .wte-tasks 产物
+/// 同名（都是中文需求名如「数字看板.exe」），成功态 task_root 已删、无重复；
+/// 失败态可能同现（dist 已拷 + 现场保留），属可接受的兜底扫描。
 #[tauri::command]
 pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
     let root = crate::security::validate_project_root(&root)?;

@@ -212,6 +212,175 @@
     (document.head || document.documentElement).appendChild(s);
   }
 
+  // ---------- 顽固白底根治（手段 3 主力 + 手段 1 反色滤镜兜底）----------
+  // 千问等站点把白底写死在内联 style（甚至 inline !important），forcedCss 的
+  // CSS 选择器 !important 压不住——选择器 important 会输给 inline important。
+  // 根治：
+  //   手段 3（主力）：MutationObserver 遍历大块容器，命中「白色系背景」就用
+  //     el.style.setProperty('background-color', X, 'important') 以 inline important
+  //     覆盖回去（同元素 style 属性后写者胜，任何站点内联都压得住），且只改
+  //     背景绝不动 filter——图片/头像/图表永远是原色。浅色模式恢复原值，绝不残留。
+  //   手段 1（兜底）：手段 3 覆盖后页面整体仍顽固泛白（observer 盖不到的
+  //     iframe/伪元素/canvas 背景等），升级「暴力暗黑」——html 挂 invert(1)
+  //     hue-rotate(180deg)，图片/视频/画布反色回来。升级时摘掉 forcedCss 与
+  //     手段 3 覆盖，避免反色互叠。仅当站点真色仍 >0.85 亮度才触发。
+  var _wteWf = {
+    mode: null,      // 当前启用模式（'dark' / null）
+    observer: null,  // 手段 3 MutationObserver
+    list: null,      // [{el, old}] 被覆盖元素（只存覆盖过的，量小）
+    upgraded: false, // 手段 1 已升级
+    timers: [],      // 兜底升级检测定时器
+  };
+
+  /** 是否白色系背景（rgb 分量均 ≥240 且不透明）——比精确匹配 rgb(255,255,255)
+   *  更耐打：千问可能用 #fff / white / rgba(255,255,255,1) 各种写法。 */
+  function wfIsWhiteish(c) {
+    var m = /rgba?\(([^)]+)\)/.exec(String(c || ""));
+    if (!m) return false;
+    var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+    if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) return false;
+    if (p.length >= 4 && p[3] < 0.5) return false; // 半透明以下忽略
+    return p[0] >= 240 && p[1] >= 240 && p[2] >= 240;
+  }
+
+  /** 层次底色：卡片/弹窗/登录容器用 panelBg 略亮区分层次，其余用主 bg。 */
+  function wfLayerBg(p, el) {
+    var cls = String(el.getAttribute("class") || "") + " " + String(el.id || "");
+    if (/card|modal|dialog|popup|dropdown|panel|menu|tip|tooltip|login|auth|account|passport/i.test(cls)) {
+      return p.panelBg;
+    }
+    return p.bg;
+  }
+
+  /** 手段 3 扫描：处理「大块可见白色容器」（面积 ≥ max(160x100, 5% 视口)）。 */
+  function wfScan(p) {
+    var els;
+    try {
+      els = document.querySelectorAll("div,main,section,article,aside,form,header,nav");
+    } catch (e) {
+      return;
+    }
+    var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    var minArea = Math.max(160 * 100, vw * vh * 0.05);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el === document.body || el === document.documentElement) continue; // 由 forcedCss 管
+      if (el.__wteWfDone) continue;
+      var rect;
+      try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
+      if (!rect.width || !rect.height) continue;
+      if (rect.width * rect.height < minArea) continue;
+      var bg;
+      try { bg = getComputedStyle(el).backgroundColor; } catch (e) { continue; }
+      if (!wfIsWhiteish(bg)) continue;
+      // 命中白色大块 → inline important 覆盖（同元素后写者胜，压住站点内联）
+      if (!_wteWf.list) _wteWf.list = [];
+      var old = "";
+      try { old = el.style.getPropertyValue("background-color"); } catch (e) { old = ""; }
+      _wteWf.list.push({ el: el, old: old });
+      try { el.style.setProperty("background-color", wfLayerBg(p, el), "important"); } catch (e) { /* noop */ }
+      el.__wteWfDone = true;
+    }
+  }
+
+  function wfStart(p) {
+    if (_wteWf.observer) {
+      try { _wteWf.observer.disconnect(); } catch (e) { /* noop */ }
+      _wteWf.observer = null;
+    }
+    if (typeof MutationObserver === "undefined") return;
+    var scheduled = false;
+    _wteWf.observer = new MutationObserver(function () {
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(function () { scheduled = false; wfScan(p); }, 200);
+    });
+    try {
+      _wteWf.observer.observe(document.body || document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+    } catch (e) { /* noop */ }
+    wfScan(p);
+  }
+
+  /** 恢复所有被覆盖元素的 inline 背景（浅色模式 / 升级手段 1 时）。 */
+  function wfRestore() {
+    if (_wteWf.list) {
+      for (var i = 0; i < _wteWf.list.length; i++) {
+        var it = _wteWf.list[i];
+        try {
+          if (it.old) it.el.style.setProperty("background-color", it.old, "important");
+          else it.el.style.removeProperty("background-color");
+        } catch (e) { /* noop */ }
+        it.el.__wteWfDone = false;
+      }
+    }
+    _wteWf.list = [];
+  }
+
+  /** 站点真色亮度（摘掉我们的强制样式再读）——true 侧顽固泛白。 */
+  function wfStubbornWhite() {
+    var s = document.getElementById("__wte_theme");
+    if (s) s.remove();
+    var lum = pageLuminance();
+    if (s) (document.head || document.documentElement).appendChild(s);
+    return lum !== null && lum > 0.85;
+  }
+
+  /** 手段 1 升级：停手段 3、摘 forcedCss、挂反色滤镜（图片/视频/画布反色回来）。 */
+  function wfUpgrade() {
+    if (_wteWf.upgraded) return;
+    _wteWf.upgraded = true;
+    if (_wteWf.observer) {
+      try { _wteWf.observer.disconnect(); } catch (e) { /* noop */ }
+      _wteWf.observer = null;
+    }
+    wfRestore();
+    var old = document.getElementById("__wte_theme");
+    if (old) old.remove();
+    var inv = document.getElementById("__wte_invert");
+    if (inv) inv.remove();
+    inv = document.createElement("style");
+    inv.id = "__wte_invert";
+    inv.setAttribute("data-wte", "theme-invert");
+    inv.textContent =
+      scrollbarCss("dark") +
+      // html 默认白 → invert 成黑底；黑字 → 白字。不设背景色，避免反色互叠。
+      "html{filter:invert(1) hue-rotate(180deg) !important}" +
+      // 图片/视频/画布反色回来，保持原色（暴力暗黑的唯一让步）
+      "img,video,canvas,svg{filter:invert(1) hue-rotate(180deg) !important}";
+    (document.head || document.documentElement).appendChild(inv);
+  }
+
+  /** 兜底升级调度：手段 3 覆盖后仍顽固泛白 → 手段 1。 */
+  function wfScheduleUpgrade() {
+    [2500, 6000].forEach(function (ms) {
+      var t = setTimeout(function () {
+        if (_wteWf.upgraded) return;
+        if (window.__WTE_THEME_MODE__ !== "dark") return;
+        if (wfStubbornWhite()) wfUpgrade();
+      }, ms);
+      _wteWf.timers.push(t);
+    });
+  }
+
+  /** 完全拆卸：停 observer、恢复覆盖、摘反色滤镜、清定时器。幂等。 */
+  function wfTeardown() {
+    if (_wteWf.observer) {
+      try { _wteWf.observer.disconnect(); } catch (e) { /* noop */ }
+      _wteWf.observer = null;
+    }
+    wfRestore();
+    _wteWf.upgraded = false;
+    _wteWf.mode = null;
+    for (var i = 0; i < _wteWf.timers.length; i++) clearTimeout(_wteWf.timers[i]);
+    _wteWf.timers = [];
+    var inv = document.getElementById("__wte_invert");
+    if (inv) inv.remove();
+  }
+
   var _lastApplied = null; // 上次完整应用过的模式（去重）
   function applyHostTheme(mode) {
     mode = mode === "dark" || mode === "kid" ? mode : "light";
@@ -240,6 +409,7 @@
 
     if (mode === "kid") {
       // 儿童模式：站点保持原生浅色 + 粉色渐变铺底（不上强制调色板）
+      wfTeardown(); // 儿童模式不干预顽固白底（浅色渐变铺底自有观感）
       setThemeStyle(
         scrollbarCss("kid") +
         "html,body{background:linear-gradient(180deg,#fff5f7 0%,#ffe4ec 100%) !important}",
@@ -255,6 +425,16 @@
     setThemeStyle(scrollbarCss(mode) + forcedCss(mode));
     // 2) 拨站点原生开关（html.dark / data-theme / color-scheme / 站点主题 localStorage）
     nativeApply(dark);
+    // 2.5) 顽固白底根治：深色下手段 3（inline important 覆盖白色系大块，唯一能
+    //      压住千问内联白底的手段）；手段 3 覆盖后仍顽固泛白 → 手段 1 反色滤镜兜底。
+    //      浅色模式白底正常，撤掉一切，绝不残留。
+    if (dark) {
+      wfTeardown(); // 清残留（上次可能停在手段 1 / 手段 3）
+      wfStart(palette(mode)); // 手段 3 主力
+      wfScheduleUpgrade(); // 手段 1 兜底检测
+    } else {
+      wfTeardown();
+    }
     // 3) 站点方向与期望不符 → 三轮找它自己的主题按钮模拟点击（原生换肤最完美）。
     //    每轮点前重新探测：确认仍不符才点；判断不了/已对齐 → 绝不点（防点反）。
     //    token 防止连续切换时旧轮的定时器误点。

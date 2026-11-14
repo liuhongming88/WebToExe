@@ -39,6 +39,13 @@ const adbGuideOpen = ref(false);
 
 const isApk = (a: Artifact) => a.name.toLowerCase().endsWith(".apk");
 
+/** 产物显示名：去掉 .exe/.apk/.dll 后缀，只留中文需求名（数字看板.exe → 数字看板）。
+ *  兼容旧版产物名 `<task前8位>_数字看板.exe`：剥掉 8 位 hex 前缀，只展示需求名。 */
+function displayName(a: Artifact): string {
+  let n = a.name.replace(/\.(exe|apk|dll)$/i, "");
+  return n.replace(/^[0-9a-fA-F]{8}_/, "");
+}
+
 /** Platform-Tools 官方下载页（含 Win/Mac/Linux 直链） */
 const PLATFORM_TOOLS_PAGE = "https://developer.android.com/tools/releases/platform-tools";
 /** Windows 版直链 zip（约 15MB） */
@@ -245,7 +252,7 @@ onMounted(() => {
     <div class="artifacts">
       <div v-for="a in artifacts" :key="a.path" class="art">
         <img class="art-logo" :src="modeLogo(a.mode)" alt="" :title="`${a.mode === 'kid' ? '儿童模式' : a.mode === 'dev' ? '开发者模式' : '专业模式'}产物`" />
-        <span class="art-name" :title="a.path">{{ a.name }}</span>
+        <span class="art-name" :title="a.path">{{ displayName(a) }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
         <div class="art-actions">
           <button

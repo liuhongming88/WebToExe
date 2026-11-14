@@ -5017,6 +5017,7 @@ int add(int a, int b){ return a + b; }
             debate: DebateConfig::default(),
             providers: Vec::new(),
             active_provider_id: String::new(),
+            manual_api_mode: false,
         };
         let text = match chat(
             &cfg,

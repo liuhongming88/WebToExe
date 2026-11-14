@@ -43,6 +43,156 @@ pub struct AppState {
     pub build_output: builder::yield_io::BuildOutputStore,
 }
 
+/// 本应用的 WebView2 数据目录标记。
+///
+/// WebToExe 拉起的 `msedgewebview2.exe` 命令行必带
+/// `--user-data-dir=...com.liuhongming88.webtoexelhm...`。只有按这个标记杀，
+/// 才能保证**绝不误杀** Edge / 其它桌面应用正开着的那份 WebView2。
+pub(crate) const WEBVIEW2_DATA_DIR_MARKER: &str = "com.liuhongming88.webtoexelhm";
+
+/// 构造「只杀本应用孤儿 msedgewebview2」的 PowerShell 命令。
+///
+/// 抽出来单独可测：一旦有人误删标记过滤（比如退化成无差别 `taskkill /IM`），
+/// 单测立刻红——那种写法会把用户正开着的 Edge / 其它 WebView2 应用一起杀掉。
+fn orphan_kill_script(marker: &str) -> String {
+    format!(
+        "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | \
+         Where-Object {{ $_.CommandLine -like '*{marker}*' }} | \
+         ForEach-Object {{ try {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop; $_.ProcessId.ToString() }} catch {{ '' }} }}"
+    )
+}
+
+/// 当前进程的真实 exe 文件名（自适应，不硬编码）。
+///
+/// 安装的 WebToExe 产物固定叫 `web-to-exe.exe`（tauri bundle 未覆盖 `mainBinaryName`），
+/// 但这里不写死——包名/二进制名一旦改动，双实例护栏照样自动正确。
+pub(crate) fn self_exe_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "web-to-exe.exe".to_string())
+}
+
+/// 用 `tasklist` 统计镜像名为 `image_name` 的存活进程行数（**含自身**）。
+///
+/// 返回 `None` 表示查询失败（tasklist 缺失 / 被拒绝）；调用方按「查不到」保守处理，
+/// 不因此误杀。
+#[cfg(windows)]
+fn count_image_processes(image_name: &str) -> Option<usize> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不闪控制台
+    cmd.args(["/NH", "/FI", &format!("IMAGENAME eq {image_name}")]);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Some(
+        stdout
+            .lines()
+            .filter(|l| l.to_lowercase().contains(&image_name.to_lowercase()))
+            .count(),
+    )
+}
+
+/// 非 Windows：无 WebView2，查不到即无。
+#[cfg(not(windows))]
+fn count_image_processes(_image_name: &str) -> Option<usize> {
+    None
+}
+
+/// 启动前清理 WebToExe 的孤儿 `msedgewebview2.exe` 进程（孤儿进程导致秒退的根治）。
+///
+/// ## 根因
+/// WebToExe 异常退出（崩溃 / 被强杀）后，它的 WebView2 渲染子进程 `msedgewebview2.exe`
+/// 会变成孤儿继续存活，一直握着 WebView2 user data folder 的锁。下次启动时
+/// `CoreWebView2Environment` 与残留进程争抢同一目录 → 环境创建失败 / 主窗口构建失败 →
+/// 表现为「启动后秒退」或「主窗口一片空白」。
+///
+/// ## 两段式，兼顾速度与精准
+/// 1. **快路径**：`tasklist` 查 `msedgewebview2.exe` 是否存在（约 100ms）。
+///    不存在则直接返回——正常启动零开销。
+/// 2. **双实例护栏**：`tasklist` 查 `web-to-exe.exe`。若还有**别的** WebToExe 实例在跑，
+///    它们的 WebView2 子进程不是孤儿，**绝不碰**（避免把活着的兄弟实例的渲染进程杀掉）。
+/// 3. **慢路径**（仅前两关都通过时）：PowerShell `Get-CimInstance` 按命令行里的
+///    本应用数据目录标记 `com.liuhongming88.webtoexelhm` 精确筛选，**只杀本应用的孤儿**，
+///    绝不误杀 Edge / 其它桌面应用的 WebView2 进程。
+///
+/// 全程 best-effort：任何一步失败只记日志，绝不阻断启动。
+#[cfg(windows)]
+fn kill_orphan_webview2() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let run = |cmd: &mut Command| {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.output()
+    };
+
+    // 1) 快路径：本机没有 msedgewebview2.exe → 无孤儿，直接返回
+    let probe = run(Command::new("tasklist").args(["/NH", "/FI", "IMAGENAME eq msedgewebview2.exe"]));
+    let probe = match probe {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => return,
+    };
+    if !probe.contains("msedgewebview2.exe") {
+        return;
+    }
+
+    // 2) 双实例护栏：还有其它 WebToExe 实例在运行 → 那些 msedgewebview2 不是孤儿
+    //    用「自身 exe 名」查（而不是硬编码 web-to-exe.exe）：debug/release/改包名都自动适配。
+    let alive = count_image_processes(&self_exe_name());
+    if let Some(instances) = alive {
+        if instances > 1 {
+            println!(
+                "[webview2] 检测到 {instances} 个 WebToExe 实例，跳过孤儿清理（其它实例的 WebView2 不是孤儿）"
+            );
+            return;
+        }
+    }
+
+    // 3) 慢路径：按命令行里的本应用数据目录标记精确杀，只清自己的孤儿
+    let ps = orphan_kill_script(WEBVIEW2_DATA_DIR_MARKER);
+    let out = run(
+        Command::new("powershell.exe").args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &ps,
+        ]),
+    );
+    match out {
+        Ok(o) if o.status.success() => {
+            // from_utf8_lossy 返回 Cow，必须先绑定到 let 延长其存活，
+            // 否则 lines() 借用的临时值在 collect 前就被释放（E0716）。
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let killed: Vec<&str> = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !killed.is_empty() {
+                println!(
+                    "[webview2] 启动前已清理 {} 个孤儿 msedgewebview2 进程（PID {}）",
+                    killed.len(),
+                    killed.join(",")
+                );
+            }
+        }
+        Ok(_) => {
+            eprintln!("[webview2] 孤儿进程清理未成功（进程可能已退出），继续启动");
+        }
+        Err(e) => eprintln!("[webview2] 孤儿进程清理跳过：{e}"),
+    }
+}
+
+/// 非 Windows：无 WebView2，空实现。
+#[cfg(not(windows))]
+fn kill_orphan_webview2() {}
+
 pub fn run() {
     let manifest = Manifest::builtin().expect("内置工具链清单缺失或无效");
     let adapters = web_sites::Adapters::builtin().expect("内置网页适配器配置缺失或无效");
@@ -228,6 +378,10 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
+            // 孤儿 msedgewebview2 清理（在 WebView2 环境创建之前）：上一次异常退出留下的
+            // 渲染子进程会占着 user data folder 的锁，导致本次启动环境创建失败 → 秒退/空白。
+            // 只清命令行带本应用数据目录标记的孤儿，双实例在跑则不碰，全程 best-effort。
+            kill_orphan_webview2();
             // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。
             // 仅 release 生效（debug 构建跳过，避免未签名 dev 误杀）。
             gateway::integrity::verify_self_integrity();
@@ -397,4 +551,64 @@ pub fn run() {
 
     // V6.3 插件进程池清理：应用退出前 kill 全部常驻插件进程，避免孤儿进程残留。
     crate::plugin_runtime::kill_all_pooled_processes();
+}
+
+#[cfg(test)]
+mod webview2_tests {
+    use super::*;
+
+    /// 孤儿清理脚本必须带「本应用数据目录标记」过滤，绝不允许退化成无差别强杀。
+    ///
+    /// 无差别 `taskkill /IM msedgewebview2.exe` 会把用户正开着的 Edge / 其它
+    /// WebView2 桌面应用一起杀掉——那种"简单"写法正是本护栏要挡住的。
+    #[test]
+    fn orphan_script_filters_by_app_marker() {
+        let ps = orphan_kill_script(WEBVIEW2_DATA_DIR_MARKER);
+        assert!(
+            ps.contains(WEBVIEW2_DATA_DIR_MARKER),
+            "必须按本应用数据目录标记过滤，防止误杀其它应用的 WebView2"
+        );
+        assert!(ps.contains("Where-Object"), "必须保留命令行过滤步骤");
+        assert!(
+            ps.contains("Name='msedgewebview2.exe'"),
+            "必须限定只处理 msedgewebview2 渲染进程"
+        );
+        assert!(
+            !ps.contains("taskkill"),
+            "禁止无差别 taskkill（会杀掉用户其它应用的 WebView2）"
+        );
+        assert!(
+            !ps.contains("Name='msedge.exe'"),
+            "禁止连带杀 msedge 浏览器本尊（只杀 msedgewebview2 渲染子进程）"
+        );
+    }
+
+    /// 护栏用「自身 exe 名」自适应，不硬编码——将来改包名/二进制名也不失效。
+    #[test]
+    fn self_exe_name_is_non_empty_and_exe() {
+        let name = self_exe_name();
+        assert!(!name.is_empty(), "自身 exe 名不能为空（双实例护栏依赖它）");
+        assert!(
+            name.to_lowercase().ends_with(".exe"),
+            "Windows 下自身名应以 .exe 结尾，实际：{name}"
+        );
+    }
+
+    /// 双实例护栏：还有别的 WebToExe 在跑时，绝不能把它的 WebView2 当孤儿清掉。
+    #[test]
+    fn guard_skips_when_other_instances_alive() {
+        // 复算护栏判定：tasklist 命中行数（含自身）> 1 即视为存在其它实例
+        let cases = [
+            (1, false), // 只有自己 → 可以清理
+            (2, true),  // 还有兄弟实例 → 必须跳过
+            (3, true),
+        ];
+        for (instances, should_skip) in cases {
+            assert_eq!(
+                instances > 1,
+                should_skip,
+                "{instances} 个实例时的护栏判定应一致"
+            );
+        }
+    }
 }

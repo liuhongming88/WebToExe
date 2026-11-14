@@ -454,7 +454,7 @@ pub fn orchestrator_start(
                             log::warn!("主脑产物无文件名，保留任务目录: {}", exe.display());
                             Some(exe.display().to_string())
                         } else {
-                            match stage_artifact(&task_root, &root_path.join("dist"), &exe_name, &task_id2) {
+                            match stage_artifact(&task_root, &root_path.join("dist"), &exe_name) {
                                 Ok(dst) => {
                                     // 成功才删任务目录（产物已持久化到 dist/）
                                     let _ = std::fs::remove_dir_all(&task_root);
@@ -527,29 +527,50 @@ pub fn resolve_ask_user(id: String, choice: String) -> serde_json::Value {
     serde_json::json!({ "ok": ok })
 }
 
-/// 把主脑产物从任务目录 stage 到 `<项目>/dist/<task_id前8位>_<exe_name>`（方案 A）。
+/// 把主脑产物从任务目录 stage 到 `<项目>/dist/<exe_name>`（方案 A）。
 ///
 /// 纯函数可单测。约定：
-///   · `exe_name` 取自已产出的 exe_path.file_name()（命名规则在 `gpp_build`，勿重新拼）；
-///   · tag 取 task_id 前 8 个字母数字字符（UUID 前 8 位是 hex，本安全；过滤防未来格式变）；
+///   · `exe_name` 取自已产出的 exe_path.file_name()（命名规则在 `gpp_build`：已是
+///     **中文需求名**如「数字看板.exe」，勿重新拼、勿加前缀）；
+///   · 目标名直接用 `exe_name`（产物列表要显示用户要求的中文名，不带 `<task前8位>_`
+///     英文前缀）；同项目重复构建同名产物时追加 `_2`/`_3` 序号防覆盖；
 ///   · dist 不存在则先 `create_dir_all`（新项目根没有 dist 目录，直接 copy 会报错）；
 ///   · 返回 dst 绝对路径；任何一步失败返回带上下文的 Err（**调用方据此决定是否保留现场**）。
-fn stage_artifact(
-    task_root: &Path,
-    dist: &Path,
-    exe_name: &str,
-    task_id: &str,
-) -> Result<PathBuf, String> {
+fn stage_artifact(task_root: &Path, dist: &Path, exe_name: &str) -> Result<PathBuf, String> {
     let src = task_root.join("out").join(exe_name);
     std::fs::create_dir_all(dist).map_err(|e| format!("建 dist 失败: {e}"))?;
-    let tag: String = task_id
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .take(8)
-        .collect();
-    let dst = dist.join(format!("{tag}_{exe_name}"));
+    let dst = unique_dest(dist, exe_name);
     std::fs::copy(&src, &dst).map_err(|e| format!("复制产物失败: {e}"))?;
     Ok(dst)
+}
+
+/// 目标路径：`dist/<exe_name>`，已存在则追加 `_2`/`_3`…（同项目重复构建同名产物防覆盖）。
+fn unique_dest(dist: &Path, exe_name: &str) -> PathBuf {
+    let direct = dist.join(exe_name);
+    if !direct.exists() {
+        return direct;
+    }
+    let path = std::path::Path::new(exe_name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| exe_name.to_string());
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut n = 2;
+    loop {
+        let cand = if ext.is_empty() {
+            dist.join(format!("{stem}_{n}"))
+        } else {
+            dist.join(format!("{stem}_{n}.{ext}"))
+        };
+        if !cand.exists() {
+            return cand;
+        }
+        n += 1;
+    }
 }
 
 /// 截断长文本（日志友好展示）。
@@ -664,23 +685,40 @@ mod tests {
         assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    // ---- 方案 A：stage_artifact 落 dist/ + task 前缀，多 Tab 不覆盖 + 产物面板可见 ----
+    // ---- 方案 A：stage_artifact 落 dist/ 且产物名=中文需求名（不带英文前缀）----
     #[test]
-    fn stage_artifact_copies_to_dist_with_prefix() {
+    fn stage_artifact_copies_to_dist_with_product_name() {
         let base = std::env::temp_dir().join(format!("wte_stage_ok_{}", std::process::id()));
-        let task_id = "01234567-89ab-cdef-0123-456789abcdef";
-        let task_root = base.join(".wte-tasks").join(task_id);
+        let task_root = base.join(".wte-tasks").join("01234567-89ab-cdef-0123-456789abcdef");
         let dist = base.join("dist");
         std::fs::create_dir_all(task_root.join("out")).unwrap();
-        std::fs::write(task_root.join("out").join("app.exe"), b"FAKE-EXE-BYTES").unwrap();
+        // 主脑 gpp_build 产出的 exe 名已是中文需求名（数字看板.exe），stage 不再拼前缀
+        std::fs::write(task_root.join("out").join("数字看板.exe"), b"FAKE-EXE-BYTES").unwrap();
 
-        let dst = stage_artifact(&task_root, &dist, "app.exe", task_id).unwrap();
+        let dst = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
 
-        // 产物名 = <task_id 前 8 位 hex>_<exe_name>，落在 dist/（产物面板扫描目录）
-        assert_eq!(dst.file_name().unwrap().to_str().unwrap(), "01234567_app.exe");
+        // 产物名 = 中文需求名，落在 dist/（产物面板扫描目录）
+        assert_eq!(dst.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
         assert!(dst.starts_with(&dist));
         // 内容一致（非仅存在）
         assert_eq!(std::fs::read(&dst).unwrap(), b"FAKE-EXE-BYTES");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- 同名重复构建 → 追加 _2 序号，绝不覆盖 ---- 
+    #[test]
+    fn stage_artifact_collision_appends_suffix() {
+        let base = std::env::temp_dir().join(format!("wte_stage_coll_{}", std::process::id()));
+        let task_root = base.join(".wte-tasks").join("01234567-89ab-cdef-0123-456789abcdef");
+        let dist = base.join("dist");
+        std::fs::create_dir_all(task_root.join("out")).unwrap();
+        std::fs::write(task_root.join("out").join("数字看板.exe"), b"FAKE-EXE-BYTES").unwrap();
+
+        let first = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
+        assert_eq!(first.file_name().unwrap().to_str().unwrap(), "数字看板.exe");
+        // 第二次同名构建 → 数字看板_2.exe
+        let second = stage_artifact(&task_root, &dist, "数字看板.exe").unwrap();
+        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "数字看板_2.exe");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -691,7 +729,7 @@ mod tests {
         let task_root = base.join(".wte-tasks").join("task-x");
         let dist = base.join("dist");
         // 未创建 out/，src 必然缺失
-        let err = stage_artifact(&task_root, &dist, "app.exe", "task-x").unwrap_err();
+        let err = stage_artifact(&task_root, &dist, "app.exe").unwrap_err();
         assert!(err.contains("复制产物失败"), "应报复制失败，得到：{err}");
         let _ = std::fs::remove_dir_all(&base);
     }
