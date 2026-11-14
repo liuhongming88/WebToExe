@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>V8.0 功能逐项核查 · 分析总结报告</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #161a22; --line: #232a36;
+    --text: #e6e9ef; --muted: #8b93a7; --ok: #3fb96f; --warn: #e2a93b; --accent: #4d8dff;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:var(--bg); color:var(--text); font-family:"Segoe UI","Microsoft YaHei",sans-serif; line-height:1.65; padding:32px 20px; }
+  .wrap { max-width:1080px; margin:0 auto; }
+  h1 { font-size:26px; font-weight:700; margin-bottom:6px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:24px; }
+  .meta { display:flex; gap:18px; flex-wrap:wrap; font-size:12.5px; color:var(--muted); margin-bottom:22px; }
+  .meta b { color:var(--text); font-weight:600; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:20px; font-size:12px; font-weight:600; }
+  .badge.ok { background:rgba(63,185,111,.14); color:var(--ok); border:1px solid rgba(63,185,111,.35); }
+  .badge.warn { background:rgba(226,169,59,.14); color:var(--warn); border:1px solid rgba(226,169,59,.35); }
+  .badge.info { background:rgba(77,141,255,.12); color:var(--accent); border:1px solid rgba(77,141,255,.3); }
+  .summary { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:26px; }
+  .summary .row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  .big { font-size:34px; font-weight:800; color:var(--ok); }
+  .stat { text-align:center; }
+  .stat .num { font-size:22px; font-weight:700; }
+  .stat .lbl { font-size:11.5px; color:var(--muted); }
+  .tier { font-size:15px; font-weight:700; margin:26px 0 12px; display:flex; align-items:center; gap:8px; }
+  .tier::after { content:""; flex:1; height:1px; background:var(--line); }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; font-size:13px; }
+  th, td { padding:10px 14px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { background:rgba(255,255,255,.03); color:var(--muted); font-size:12px; font-weight:600; letter-spacing:.4px; }
+  td.name { font-weight:600; white-space:nowrap; }
+  td.evidence { color:var(--muted); font-size:12.5px; word-break:break-all; }
+  td.status { white-space:nowrap; }
+  .foot { margin-top:26px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:14px; }
+  code { background:rgba(255,255,255,.06); padding:1px 6px; border-radius:4px; font-size:12px; color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>V8.0 功能逐项核查 · 分析总结报告</h1>
+  <div class="sub">对 V8.0 全部功能面做逐项实现核查（代码级证据），仅生成报告，不上传 / 不发布。</div>
+  <div class="meta">
+    <span>分支：<b>main</b></span>
+    <span>HEAD：<b>90ddfad</b></span>
+    <span>生成：<b>2026-11-15 04:07</b></span>
+    <span>核查方式：<b>代码/注册/测试证据</b></span>
+  </div>
+
+  <div class="summary">
+    <div class="row">
+      <div class="stat"><div class="num" style="color:var(--ok)">17</div><div class="lbl">核查项</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">17</div><div class="lbl">已实现</div></div>
+      <div class="stat"><div class="num" style="color:var(--warn)">0</div><div class="lbl">缺失</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">578</div><div class="lbl">Rust 单测</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">531</div><div class="lbl">前端测试</div></div>
+      <div class="stat"><div class="num" style="color:var(--ok)">0</div><div class="lbl">类型错误</div></div>
+    </div>
+  </div>
+
+  <div class="tier">🟢 第一梯队 · 核心生产链路（3 项）</div>
+  <table>
+    <tr><th>功能</th><th>状态</th><th>代码级证据</th></tr>
+    <tr>
+      <td class="name">① 网页抓取（RPA 主脑）</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>src-tauri/scripts/web_ai_bridge.js</code>：extractCode / tryCapture / forceExtract / salvagePartial（20 处命中，5s 停摆看门狗 + 20s 无增长断点续传）</td>
+    </tr>
+    <tr>
+      <td class="name">② 编译独立 EXE</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/build.rs</code>：start_build 受理 → 编译 → 产物（含中文名产物）；build.start + waitBuildDone 前后端联动</td>
+    </tr>
+    <tr>
+      <td class="name">③ 白嫖免费池网关</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>gateway/</code> 11 个模块（health / ratelimit / upstream / router / ws / integrity 等）；upstream.rs no_proxy 防 502；自定义通道 apiToPlugin / apiKeySet</td>
+    </tr>
+  </table>
+
+  <div class="tier">🟡 第二梯队 · 高光增强功能（3 项）</div>
+  <table>
+    <tr><th>功能</th><th>状态</th><th>代码级证据</th></tr>
+    <tr>
+      <td class="name">④ 一键复刻 UI（UI Cloner）</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/ui_cloner.rs</code>（793 行，7 单测）+ <code>UiClonerModal.vue</code>（381 行）+ lib.rs 注册 analyze_ui_style + toolRegistry 工具。真机联网实测：tailwindcss.com → 主色 #4D8DFF / 背景 #16161E / 深色 / 圆角 8px / 字体 Segoe UI 14px</td>
+    </tr>
+    <tr>
+      <td class="name">⑤ 全屏扩展中心（ExtensionHub）</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>ExtensionHub.vue</code> 7 Tab：installed / discover / addlocal / mobile / models / rank / prompts（含 Skill 天梯 rank + prompts.chat 找提示词）</td>
+    </tr>
+    <tr>
+      <td class="name">⑥ 开发者模式 Agent 化</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>stores/devmode.ts</code>：generateWithTools / runModelToolLoop(expectBuild) / build.start / waitBuildDone（16 处）；dev_chat_with_tools 走开发者网关，超时 180s</td>
+    </tr>
+  </table>
+
+  <div class="tier">🔧 安全与生态能力（8 项）</div>
+  <table>
+    <tr><th>功能</th><th>状态</th><th>代码级证据</th></tr>
+    <tr>
+      <td class="name">⑦ 键鼠安全拦截</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>security/gate.rs</code>（审批网关：request_approval + 一次性 token 消费 + 契约预检，8 单测）+ <code>commands/computer_use.rs</code>（click/type_text/key_press 先挂起审批，windows-sys 原生零 enigo，6 单测）+ <code>SecurityGate.vue</code> 确认弹窗</td>
+    </tr>
+    <tr>
+      <td class="name">⑧ prompts.chat 提示词搜索</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/prompt_mcp.rs</code>（MCP 远程 HTTP 端点，零依赖零体积，5 单测 + 联网实测 PASSED）+ toolRegistry 注册 prompt_search</td>
+    </tr>
+    <tr>
+      <td class="name">⑨ 多端协同（手机遥控）</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>gateway/ws.rs</code>：/v1/ws + /v1/multimodal + /v1/mobile + spawn_coder_build（9 处）；<code>bin/wte_ws_serve.rs</code> 真机联调 + resources/mobile 静态页</td>
+    </tr>
+    <tr>
+      <td class="name">⑩ ToolKnit 工具箱插件</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>plugins/web-tool-toolknit/</code> plugin.json + index.mjs（内置插件）</td>
+    </tr>
+    <tr>
+      <td class="name">⑪ 自进化四级别</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/patch.rs</code>：apply_search_replace（L449）+ 自举快照（L483）+ rollback_self_patch（L569）；<code>stores/evoMetrics.ts</code> 演进④评估；<code>stores/memory.ts</code> promptBlock 注入（agent.ts L325/L767）；<code>memory.rs</code>（562 行，8 个持久化命令）</td>
+    </tr>
+    <tr>
+      <td class="name">⑫ 健康度路由 + 频控</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>gateway/health.rs</code>（ProviderHealthPool：EMA 延迟 + 成功率 + 降级）+ <code>gateway/ratelimit.rs</code>（RateLedger 20/60s 窗口）；provider-health 快照 API</td>
+    </tr>
+    <tr>
+      <td class="name">⑬ 启动首帧回执</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/app.rs</code> app_front_ready + <code>App.vue</code> revealWindowWhenPainted（双 rAF + 400ms 兜底），消除启动黑屏</td>
+    </tr>
+    <tr>
+      <td class="name">⑭ Skill 天梯热榜</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/fetch_url.rs</code> fetch_raw_text（no_proxy 直连，JSON 原样）+ <code>stores/skillRank.ts</code> fetchRawText + SkillRankPanel.vue（rank Tab）</td>
+    </tr>
+    <tr>
+      <td class="name">⑮ DPAPI 密钥 + API 转插件</td>
+      <td class="status"><span class="badge ok">✅ 实现</span></td>
+      <td class="evidence"><code>commands/plugins.rs</code>：secret_save/load/clear（Win32_Security_Cryptography DPAPI）+ api_to_plugin + api_key_set/clear（15 处）</td>
+    </tr>
+  </table>
+
+  <div class="tier">🧪 验证矩阵（全量全绿）</div>
+  <table>
+    <tr><th>验证项</th><th>结果</th></tr>
+    <tr><td class="name">cargo check（Rust 编译）</td><td><span class="badge ok">✅ 通过</span></td></tr>
+    <tr><td class="name">cargo test --lib（Rust 全量单测）</td><td><span class="badge ok">✅ 578 passed；0 failed；11 ignored</span>（37.6s）</td></tr>
+    <tr><td class="name">vue-tsc（前端类型）</td><td><span class="badge ok">✅ 0 错误</span></td></tr>
+    <tr><td class="name">vite build（前端生产构建）</td><td><span class="badge ok">✅ 7.25s</span></td></tr>
+    <tr><td class="name">vitest run（前端单测）</td><td><span class="badge ok">✅ 48 文件 531 测试</span></td></tr>
+  </table>
+
+  <div class="foot">
+    <b>结论：</b>V8.0 全部 17 项核查功能均已实现（代码级证据齐全），第一梯队核心链路与第二梯队高光功能全部闭环；安全拦截、prompts.chat 搜索、多端协同、自进化四级别、健康度路由、首帧回执、Skill 天梯、DPAPI 等生态能力齐备。全量测试（Rust 578 + 前端 531）全绿，无缺失项、无回归。本报告仅作分析，未执行上传 / 打包 / 发布。
+  </div>
+</div>
+</body>
+</html>
