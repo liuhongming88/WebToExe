@@ -24,6 +24,7 @@ import {
   type BuildProgress,
 } from "../api/events";
 import { useLogStore } from "./log";
+import { useToastStore } from "./toast";
 import { useSkillsStore } from "./skills";
 import { useAgentStore } from "./agent";
 import { useKidmodeStore } from "./kidmode";
@@ -81,6 +82,29 @@ function emptyBuildState(): BuildState {
     lastOut: "",
   };
 }
+
+/**
+ * V8.0 空目录优雅提示：构建失败且属于「无源码 / 空目录」类错误码时，
+ * 前端弹气泡「主脑，当前目录是空的，请先生成代码哦~」，绝不甩红字。
+ * Rust 侧错误码：PROJECT_NO_SOURCE（C++ src/main.cpp 不存在 / 未捕获到代码）。
+ */
+export function isNoSourceBuild(done: BuildDone | null | undefined): boolean {
+  if (!done || done.ok) return false;
+  if (
+    done.code === "PROJECT_NO_SOURCE" ||
+    done.code === "BOOTSTRAP_NO_SOURCE" ||
+    done.code === "NO_SOURCE_CODE"
+  )
+    return true;
+  // 兜底：按错误文案命中（不同构建器文案略有差异）
+  const err = (done.error || "") + " " + (done.code || "");
+  return /没有找到任何源码|缺少源码|无源码|main\.cpp 不存在|目录是空的|目录为空|目录下没有找到任何源码文件/i.test(
+    err,
+  );
+}
+
+/** 空目录气泡文案（集中管理，避免各处散落不同说法） */
+export const NO_SOURCE_TOAST_TEXT = "主脑，当前目录是空的，请先生成代码哦~";
 
 /** listen() 返回的取消函数；模块级存放，避免放进响应式 state（全局绑定一次，按 buildId 分发） */
 let unlisteners: Array<() => void> = [];
@@ -360,6 +384,10 @@ export const useBuildStore = defineStore("build", {
           tabByBuildId.delete(d.buildId);
           tab.buildId = null;
           yieldOffsets.delete(d.buildId);
+          // V8.0 空目录优雅提示：无源码类失败不甩红字，弹「请先生成代码」气泡
+          if (isNoSourceBuild(d)) {
+            useToastStore().push(NO_SOURCE_TOAST_TEXT, 5000);
+          }
         }),
       ]);
       // M3-1 yield：构建期间增量拉取兜底（事件推送可能丢帧，拉取补齐历史）。

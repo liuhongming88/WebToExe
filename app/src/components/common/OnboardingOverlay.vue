@@ -2,25 +2,33 @@
 // 首次启动智能引导蒙层：只盖住右侧代码区（中间 AI 网页必须露出，否则没法登录）。
 // 三段式登录：打开软件默认停在 DeepSeek → 按钮「登录豆包」→ 中间网页切豆包 →
 // 按钮「登录千问」→ 中间网页切千问 → 按钮「登录完成」→ 蒙层消失并弹出欢迎提示。
+//
+// V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible
+// （全局），且必须与开发者模式互斥——dev.enabled 时绝不渲染，避免引导卡片与
+// DevTerminal 重叠错乱。
 import { computed, onMounted, ref } from "vue";
 import { useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
 import { useToastStore } from "../../stores/toast";
+import { useLayoutStore } from "../../stores/layout";
+import { useDevmodeStore } from "../../stores/devmode";
 
-const LS_KEY = "webtoexe.has_logged_in";
-/** 登录顺序：默认 DeepSeek，接着豆包，最后千问 */
 const STEPS = [
   { id: "deepseek", name: "DeepSeek" },
   { id: "doubao", name: "豆包" },
   { id: "tongyi", name: "千问" },
 ] as const;
 
-const visible = ref(localStorage.getItem(LS_KEY) !== "1");
+const layout = useLayoutStore();
+const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 const toast = useToastStore();
 const theme = useThemeStore();
 const stepIndex = ref(0);
 const busy = ref(false);
+
+/** 全局可见性：引导未完成 且 不在开发者模式（互斥铁律） */
+const visible = computed(() => layout.onboardVisible && !dev.enabled);
 
 const current = computed(() => STEPS[stepIndex.value]);
 const isLast = computed(() => stepIndex.value === STEPS.length - 1);
@@ -53,10 +61,10 @@ async function next() {
     stepIndex.value += 1;
     return;
   }
-  localStorage.setItem(LS_KEY, "1");
+  // 全局完成：写 localStorage + 关闭遮罩（走 store，不再本地散落）
+  layout.markOnboardDone();
   // 蒙层存在期间可能污染 CSS 变量：消失前强制重新挂一遍主题，确保专业模式样式干净
   theme.refresh();
-  visible.value = false;
   // 右侧自动加载默认网页（幂等：已挂载则直接返回）
   await webchat.attach();
   toast.push("登录完成，奇思妙想和愿望我都可以帮你实现！", 6000);

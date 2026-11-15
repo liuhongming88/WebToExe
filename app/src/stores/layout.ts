@@ -7,6 +7,8 @@ const LS_LOG = "webtoexe.layout.showLog";
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
 // 心流模式（Vibe Mode）：小白模式——隐藏右侧代码/日志，只留大对话框 + 运行入口
 const LS_VIBE = "webtoexe.layout.vibe";
+// 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
+const LS_ONBOARD_DONE = "webtoexe.has_logged_in";
 // v2：默认高度改为「窗口高 30%」（专业模式 70/30 布局），升 key 让旧值（240px）失效一次
 const LS_BRAIN_H = "webtoexe.layout.brainPanelHeight.v2";
 
@@ -67,6 +69,19 @@ export const useLayoutStore = defineStore("layout", {
        * 持久化（用户偏好），与 showCode/showLog 互不干扰——退出心流即恢复原分屏。
        */
       vibe: readBool(LS_VIBE, false),
+      /**
+       * 新手引导遮罩是否可见（V8.0 全局状态管理）：
+       * 不再由 OnboardingOverlay 组件本地 ref 自行判定——进入开发者模式（DevTerminal）时
+       * 必须能强制关闭，否则引导卡片与终端同时渲染会造成界面状态重叠错乱。
+       * 初始值 = 尚未完成登录（localStorage 无 "1"）。
+       */
+      onboardVisible: (() => {
+        try {
+          return localStorage.getItem(LS_ONBOARD_DONE) !== "1";
+        } catch {
+          return false;
+        }
+      })(),
     };
   },
   actions: {
@@ -97,6 +112,19 @@ export const useLayoutStore = defineStore("layout", {
     /** 设置主脑面板高度（拖动时连续调用，内部做上下限裁剪） */
     setBrainPanelHeight(h: number) {
       this.brainPanelHeight = Math.min(BRAIN_MAX_H, Math.max(BRAIN_MIN_H, Math.round(h)));
+    },
+    /** 引导完成：全局关闭遮罩并持久化（与旧 localStorage key 兼容，老用户不重复弹） */
+    markOnboardDone() {
+      this.onboardVisible = false;
+      try {
+        localStorage.setItem(LS_ONBOARD_DONE, "1");
+      } catch {
+        /* 持久化失败仅影响下次启动，不影响本次 */
+      }
+    },
+    /** 强制关闭引导遮罩（进入开发者模式 / 重置工作区时调用；不写 localStorage，不视为已完成） */
+    forceHideOnboard() {
+      this.onboardVisible = false;
     },
   },
 });

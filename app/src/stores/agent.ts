@@ -49,7 +49,7 @@ import { enrichRepairPrompt } from "./agentloop";
 import { runModelToolLoop, type ModelToolStep } from "./toolLoop";
 import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { startTrace, traceEvent } from "./trace";
-import { useBuildStore, type BuildStage } from "./build";
+import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
 import { useDevmodeStore } from "./devmode";
@@ -4237,6 +4237,15 @@ export const useAgentStore = defineStore("agent", {
       if (stage === "canceled") {
         log.push("SYS", "构建已取消，自动托管已暂停", "warn");
         this.stop("paused", "构建已取消，自动托管已暂停");
+        return;
+      }
+      // V8.0 空目录优雅提示：无源码类失败不甩红字、不进修复重试循环（重试也编不出东西），
+      // 直接暂停托管并弹「请先生成代码」气泡。
+      const buildStore = useBuildStore();
+      if (isNoSourceBuild(buildStore.done)) {
+        log.push("SYS", "当前目录是空的：本轮没有可编译的源码，已暂停自动托管", "warn");
+        useToastStore().push(NO_SOURCE_TOAST_TEXT, 5000);
+        this.stop("paused", "当前目录是空的，请先生成代码");
         return;
       }
       this.taskHadFail = true;

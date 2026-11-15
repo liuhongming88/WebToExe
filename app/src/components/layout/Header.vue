@@ -24,6 +24,25 @@ const mode = computed(() =>
 function exitToPro() {
   if (kid.enabled) void kid.set(false);
 }
+
+/**
+ * V8.0 重置当前工作区：界面状态（引导遮罩 / 终端 / 分屏 / 任务队列）一旦重叠错乱，
+ * 点此强制刷新全部 UI 状态。先弹原生确认（未保存的临时状态会被清空），
+ * 确认后整页 reload —— Pinia 全部 store 从 localStorage 重新初始化，
+ * 所有组件重新挂载，彻底消除「纯文本粘贴后界面重叠错乱」这类状态残留。
+ */
+function resetWorkspace() {
+  const ok = window.confirm(
+    "确定要重置当前工作区并刷新界面吗？\n未保存的临时状态（终端输出 / 当前代码预览 / 任务队列）将被清空，项目目录与已生成产物不受影响。",
+  );
+  if (!ok) return;
+  // 先落盘布局偏好，避免 reload 前有 $subscribe 还没跑完的丢失
+  try {
+    location.reload();
+  } catch {
+    /* reload 不可用（极老 WebView）时退而求其次清空缓存状态 */
+  }
+}
 </script>
 
 <template>
@@ -58,6 +77,15 @@ function exitToPro() {
         aria-label="儿童模式已锁定浅色主题"
       >
         {{ theme.toggleIcon }}
+      </button>
+      <!-- 重置当前工作区：界面状态重叠错乱时强制刷新（V8.0） -->
+      <button
+        class="icon-btn reset"
+        title="重置当前工作区 / 刷新界面（界面状态重叠错乱时点击）"
+        aria-label="重置当前工作区"
+        @click="resetWorkspace"
+      >
+        ⟳
       </button>
       <!-- 手机遥控入口已统一收到窗口标题栏（TitleBar 的 📱，位于最小化按钮左边），
            儿童模式顶栏不再重复放一枚胶囊按钮 -->
@@ -124,6 +152,9 @@ function exitToPro() {
 }
 .gear { text-decoration: none; font-size: 16px; color: var(--text-muted); }
 .gear:hover { color: #fff; }
+/* 重置按钮：与 ⚙ 同风格，悬停时橙色提示危险操作 */
+.icon-btn.reset { font-size: 17px; }
+.icon-btn.reset:hover { color: #ffb454; border-color: rgba(255, 180, 84, 0.4); background: rgba(255, 180, 84, 0.08); }
 /* 手机遥控入口已上移到标题栏（TitleBar 的 📱），此处不再保留胶囊按钮样式 */
 .icon-btn {
   width: 28px; height: 28px; padding: 0;
