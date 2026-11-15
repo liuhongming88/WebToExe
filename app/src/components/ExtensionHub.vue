@@ -781,7 +781,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "models", label: "免费模型池", icon: "🧠", tip: "算力健康度：每个免费渠道的通断 / 延迟 / 频控水位" },
   { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
   { id: "prompts", label: "找提示词", icon: "🔍", tip: "搜索 prompts.chat 提示词库（CC0 可商用），一键注入主脑对话" },
-  { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡，连续打卡升级白/蓝/金/闪卡" },
+  { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡升级白/蓝/金/闪卡；支持真实抓取核实活动状态（后端 HTTP 探测 + 本地 JSON 落盘）" },
 ];
 function switchTab(id: ExtTab) {
   activeTab.value = id;

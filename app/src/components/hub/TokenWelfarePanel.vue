@@ -1,11 +1,13 @@
-<!-- 🎁 Token 福利卡牌面板（V8.0 用户增长 · Demo）
+<!-- 🎁 Token 福利卡牌面板（V8.0 用户增长 · 正式版）
      扩展中心【Token 福利】Tab 的内嵌面板：
        · 顶部横幅：已连续领取 X 天 + 距离下一级卡牌还差 Y 天 + 进度条 + 当前卡牌等级
        · 卡牌网格：未领取灰色带锁 → 点「一键领取」翻转点亮；
                    已领取卡面随连续天数进化（白 → 蓝 → 金 → 闪，CSS 流光）
-       · 点卡牌：弹出详情（额度 / 说明 / 截止 / 前往官方领取页）
+       · 数据源：后端 commands/welfare.rs，落盘 %APPDATA%/WebToExeLhm/welfare/state.json
+       · 抓取并核实：Rust 并发 HTTP 探测 8 家平台活动页 → 角标显示 在线/已结束/待确认/不可达
+       · 点卡牌：详情（额度/说明/截止/核实结果/代领三步指引/打开官方页）
        · Demo：演示连续天数 + 一键点亮全部，方便一眼看全四级卡面
-     纯前端 Demo（localStorage 持久化），不影响 V8.0 编译/构建主线。 -->
+     不触碰编译/构建/主脑工具链。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { api } from "../../api/invoke";
@@ -522,6 +524,22 @@ function demoLightAll() {
   filter: grayscale(0.55);
 }
 .tw-lock { position: absolute; top: 8px; right: 10px; font-size: 13px; opacity: 0.66; }
+/* 核实角标：左上角，颜色随状态变 */
+.tw-probe {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  cursor: help;
+}
+.tw-probe.ok { background: rgba(88, 214, 141, 0.18); color: #6ee7a8; border: 1px solid rgba(88, 214, 141, 0.45); }
+.tw-probe.dead { background: rgba(255, 107, 107, 0.16); color: #ff8f8f; border: 1px solid rgba(255, 107, 107, 0.4); }
+.tw-probe.warn { background: rgba(255, 196, 92, 0.16); color: #ffcf6b; border: 1px solid rgba(255, 196, 92, 0.4); }
+.tw-probe.bad { background: rgba(150, 160, 180, 0.16); color: #a8b3c6; border: 1px solid rgba(150, 160, 180, 0.35); }
 .tw-front-emoji { font-size: 34px; opacity: 0.55; filter: grayscale(1); }
 .tw-front-platform {
   margin-top: 8px;
@@ -680,8 +698,41 @@ function demoLightAll() {
   border: 1px solid rgba(90, 160, 255, 0.3);
 }
 .tw-detail-actions { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+/* 核实结果条 */
+.tw-verify {
+  margin-top: 12px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  border: 1px solid rgba(150, 170, 200, 0.3);
+  background: rgba(255, 255, 255, 0.04);
+}
+.tw-verify.ok { border-color: rgba(88, 214, 141, 0.45); background: rgba(88, 214, 141, 0.1); }
+.tw-verify.dead { border-color: rgba(255, 107, 107, 0.45); background: rgba(255, 107, 107, 0.1); }
+.tw-verify.warn { border-color: rgba(255, 196, 92, 0.45); background: rgba(255, 196, 92, 0.1); }
+.tw-verify.ok b { color: #6ee7a8; }
+.tw-verify.dead b { color: #ff8f8f; }
+.tw-verify.warn b { color: #ffcf6b; }
+.tw-verify-detail { color: #9aa6bb; font-size: 11.5px; }
+/* 代领指引 */
+.tw-guide {
+  margin-top: 14px;
+  padding: 12px 14px 10px;
+  border-radius: 12px;
+  border: 1px dashed rgba(150, 170, 200, 0.35);
+  background: rgba(90, 160, 255, 0.06);
+}
+.tw-guide-title { font-size: 12.5px; font-weight: 700; color: #9fc4ff; }
+.tw-guide ol { margin: 8px 0 0; padding-left: 20px; }
+.tw-guide li { font-size: 12.5px; line-height: 1.8; color: #c3ccdb; }
+.tw-guide li::marker { color: #5aa0ff; font-weight: 700; }
 .tw-btn-primary,
-.tw-btn-go {
+.tw-btn-go,
+.tw-btn-plain {
   padding: 11px 16px;
   border: none;
   border-radius: 10px;
@@ -700,9 +751,19 @@ function demoLightAll() {
   color: #dbe3f0;
   border: 1px solid rgba(150, 170, 200, 0.35);
 }
+.tw-btn-plain {
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: transparent;
+  color: #8b96ab;
+  border: 1px dashed rgba(150, 170, 200, 0.3);
+}
 .tw-btn-primary:hover,
-.tw-btn-go:hover { transform: translateY(-1px); }
+.tw-btn-go:hover,
+.tw-btn-plain:hover { transform: translateY(-1px); }
 .tw-btn-go:hover { background: rgba(255, 255, 255, 0.14); }
+.tw-btn-plain:hover { color: #c3ccdb; border-color: rgba(150, 170, 200, 0.55); }
 .tw-detail-note { margin: 14px 0 0; font-size: 11.5px; line-height: 1.6; color: #77839a; }
 
 /* ===================== 窄屏自适应 ===================== */

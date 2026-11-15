@@ -347,6 +347,11 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       } catch {
         this.storage = "local";
       }
+      // 距上次抓取超过 24 小时：面板首次打开时静默刷新一次（不弹 toast，不阻塞 UI）
+      const DAY_MS = 86_400_000;
+      if (this.storage === "json" && Date.now() - this.lastSync > DAY_MS) {
+        void this.sync();
+      }
     },
     /**
      * 领取一张卡：点亮卡面并推进连续天数。

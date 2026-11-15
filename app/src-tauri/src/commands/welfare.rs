@@ -30,16 +30,24 @@ const SCHEMA: u32 = 1;
 const MAX_BODY: usize = 100 * 1024;
 
 /// 活动「已结束」判定词（命中任一即判死，优先级高于在线词）
+///
+/// **必须带「活动/额度/赠送」语境**：长页面上「已下线」「已过期」常指别的旧模型或旧接口，
+/// 裸词会让整页误判成活动结束（实测 DeepSeek 文档页 / 千帆首页就被「已下线」误伤）。
+/// 判死是最重的结论，宁严不宽——不确定就留给 unknown 让用户自己看。
 const ENDED_WORDS: &[&str] = &[
-    "已结束",
+    "活动已结束",
     "活动结束",
-    "已过期",
-    "已下线",
+    "活动已过期",
+    "活动已下线",
+    "活动已停止",
+    "活动已截止",
+    "本活动已下线",
+    "免费额度已结束",
+    "赠送活动已结束",
+    "活动不在有效期内",
     "已领完",
     "已抢完",
     "名额已满",
-    "暂停发放",
-    "活动已停止",
 ];
 
 /// 活动「在线」判定词（命中任一即视为有效活动）
@@ -212,7 +220,8 @@ pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
                 "左侧「充值 / 账单」页查看赠送余额是否到账".into(),
                 "回到「API keys」新建密钥，粘贴到扩展中心 · 模型接入即可".into(),
             ],
-            probe_url: "https://platform.deepseek.com/".into(),
+            // 控制台是 SPA 空壳（2.7KB），核实锚点改文档站价格页（静态、含「赠送」文案）
+            probe_url: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing".into(),
             probe_keywords: vec!["deepseek".into(), "赠送".into()],
         },
         WelfareCampaign {
@@ -246,7 +255,8 @@ pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
                 "「模型广场」逐个点开通，开通即自动发放免费额度".into(),
                 "「API-KEY 管理」创建密钥（注意地域：北京/新加坡分开）".into(),
             ],
-            probe_url: "https://bailian.console.aliyun.com/".into(),
+            // 控制台要登录（未登录只剩壳），核实锚点改帮助文档「模型大全」（含免费额度表）
+            probe_url: "https://help.aliyun.com/zh/model-studio/getting-started/models".into(),
             probe_keywords: vec!["百炼".into(), "通义".into()],
         },
         WelfareCampaign {
@@ -263,7 +273,7 @@ pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
                 "「账户总览」查看赠送余额与有效期".into(),
                 "「API Key 管理」新建密钥后填入模型接入".into(),
             ],
-            probe_url: "https://platform.moonshot.cn/".into(),
+            probe_url: "https://platform.moonshot.cn/docs/pricing/chat".into(),
             probe_keywords: vec!["moonshot".into(), "kimi".into()],
         },
         WelfareCampaign {
@@ -280,7 +290,8 @@ pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
                 "「开通管理」逐个开通模型，勾选即送免费额度".into(),
                 "「API Key 管理」创建密钥（需先创建推理接入点）".into(),
             ],
-            probe_url: "https://www.volcengine.com/product/ark".into(),
+            // 产品落地页无正文（纯营销壳），核实锚点改方舟文档（含免费额度章节）
+            probe_url: "https://www.volcengine.com/docs/82379/1099320".into(),
             probe_keywords: vec!["方舟".into(), "豆包".into()],
         },
         WelfareCampaign {
@@ -297,7 +308,7 @@ pub fn builtin_campaigns() -> Vec<WelfareCampaign> {
                 "「财务中心 / 资源包」查看赠送额度到账情况".into(),
                 "「API Keys」新建密钥；免费模型名形如 glm-4-flash".into(),
             ],
-            probe_url: "https://open.bigmodel.cn/pricing".into(),
+            probe_url: "https://docs.bigmodel.cn/cn/guide/start/model-overview".into(),
             probe_keywords: vec!["glm".into(), "深度求索".into()],
         },
         WelfareCampaign {
@@ -660,10 +671,20 @@ mod tests {
 
     #[test]
     fn ended_beats_live() {
-        // 页面里既有「免费」也有「已结束」→ 必须判死
+        // 页面里既有「免费」也有「活动已结束」→ 必须判死
         let (s, m) = judge_status("免费额度活动已结束，感谢参与", &[]);
         assert_eq!(s, "ended");
-        assert_eq!(m, "已结束");
+        assert_eq!(m, "活动已结束");
+    }
+
+    #[test]
+    fn bare_offline_word_does_not_kill_page() {
+        // 实测踩坑：DeepSeek 文档页 / 千帆首页都有「某接口已下线」，
+        // 不能因此把整页福利判成已结束 → 应回落 live / unknown
+        let (s, _) = judge_status("注意：旧版 completions 接口已下线，请迁移到 chat", &[]);
+        assert_ne!(s, "ended");
+        let (s2, _) = judge_status("旧模型已下线；新用户赠送 token 额度", &[]);
+        assert_eq!(s2, "live");
     }
 
     #[test]
@@ -737,5 +758,23 @@ mod tests {
             assert!(c.claim_url.starts_with("https://"), "{} 链接必须 https", c.id);
             assert!(!c.guide.is_empty(), "{} 缺代领指引", c.id);
         }
+    }
+
+    /// 联网手动实测（默认 ignore，不进常规单测）：
+    /// `cargo test --lib welfare_live -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn welfare_live_probe_all() {
+        let client = http_client().unwrap();
+        let list = builtin_campaigns();
+        let futs = list.iter().map(|c| probe_one(&client, c));
+        let results = futures_util::future::join_all(futs).await;
+        for r in &results {
+            println!(
+                "{:12} {:12} http={:<4} {:>5}ms matched={:12} deadline={:?} title={:?} err={:?}",
+                r.id, r.status, r.http, r.latency_ms, r.matched, r.deadline, r.title, r.error
+            );
+        }
+        assert_eq!(results.len(), list.len());
     }
 }
