@@ -76,8 +76,9 @@ pub async fn proxy_gateway_get(
     path: String,
     headers: Option<std::collections::HashMap<String, String>>,
 ) -> Result<serde_json::Value, AppError> {
-    // 端口候选：8787 优先，再 8788、8789（对齐用户要求；网关 MAX_PORT 内自增占用）
-    const CANDIDATES: [u16; 3] = [8787, 8788, 8789];
+    // 端口候选：真实端口优先（网关被占时会自动上浮），再兜底扫 8787/8788/8789
+    let mut candidates: Vec<u16> = vec![crate::gateway::active_port(), 8787, 8788, 8789];
+    candidates.dedup();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
@@ -85,7 +86,7 @@ pub async fn proxy_gateway_get(
 
     let rel = normalize_gateway_path(&path);
     let mut last_err = String::new();
-    for port in CANDIDATES {
+    for port in candidates {
         let url = format!("http://127.0.0.1:{port}{rel}");
         let mut req = client.get(&url);
         if let Some(h) = &headers {

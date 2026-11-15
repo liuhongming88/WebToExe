@@ -2201,7 +2201,7 @@ async fn eval_readme_with_free_llm(readme: &str, keyword: &str) -> Result<(bool,
     });
     let client = reqwest::Client::builder().no_proxy().build().map_err(|e| AppError::new("GH_CLIENT", format!("初始化评估客户端失败：{e}")))?;
     let resp = client
-        .post(format!("http://127.0.0.1:{}/v1/chat/completions", crate::gateway::DEFAULT_PORT))
+        .post(format!("http://127.0.0.1:{}/v1/chat/completions", crate::gateway::active_port()))
         .bearer_auth(&token)
         .json(&body)
         .timeout(std::time::Duration::from_secs(90))

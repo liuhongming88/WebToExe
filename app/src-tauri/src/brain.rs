@@ -539,7 +539,8 @@ fn normalize_base_url(raw: &str) -> String {
     if s.is_empty() {
         s = DEFAULT_BASE_URL.to_string();
     }
-    s
+    // 网关被迫上浮时（8787 被第三方软件抢占），把写死的本机 8787 纠正到真实端口
+    crate::gateway::rewrite_local_url(&s)
 }
 
 /// 地址规范化：去掉尾部斜杠与误粘贴的 `/chat/completions`，允许为空。
@@ -549,7 +550,7 @@ fn normalize_endpoint_addr(raw: &str) -> String {
     if let Some(prefix) = s.strip_suffix("/chat/completions") {
         s = prefix.trim_end_matches('/').to_string();
     }
-    s
+    crate::gateway::rewrite_local_url(&s)
 }
 
 /// API 兜底地址：同样去掉端点后缀，但允许为空（表示用户还没填写）。
@@ -1466,7 +1467,9 @@ fn is_builtin_gateway_url(url: &str) -> bool {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(crate::gateway::DEFAULT_PORT);
     let u = url.trim().to_ascii_lowercase();
-    u.contains(&format!(":{port}"))
+    // 默认端口（可能已被上浮）与真实端口都算内置网关：上浮场景下地址会被
+    // rewrite_local_url 纠正到真实端口，鉴权仍必须用动态 token。
+    u.contains(&format!(":{port}")) || u.contains(&format!(":{}", crate::gateway::active_port()))
 }
 
 /// 网关鉴权 key（安全加固）：目标为内置免 Key 网关时，**强制用动态 token**

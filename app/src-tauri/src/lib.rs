@@ -513,8 +513,8 @@ pub fn run() {
                 });
             }
             // 网关引擎原生化（V6.2.0 模块 1）：内嵌 axum 免 Key 网关，取代 Node 外挂。
-            // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；8787 从此归 Rust 网关所有，
-            // 被占说明旧版外挂进程仍在运行，start_server 会报错提示用户去任务管理器结束。
+            // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；被占用时自动上浮到 8791 之前，
+            // 真实端口由 gateway::active_port() 回写，Rust 侧请求地址自动纠正。
             // 设 WTE_GATEWAY=off 可整体关闭。
             let gateway_on = std::env::var("WTE_GATEWAY").map(|s| s != "off").unwrap_or(true);
             if gateway_on {
