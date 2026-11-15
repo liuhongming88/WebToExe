@@ -26,7 +26,6 @@ let menuLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function openMenu() {
   menuOpen.value = true;
-  void webchat.setOverlay(true);
   await nextTick();
   const b = btnEl.value?.getBoundingClientRect();
   if (b) menuStyle.value = { top: `${b.bottom + 6}px`, right: `${window.innerWidth - b.right}px` };
@@ -34,7 +33,6 @@ async function openMenu() {
 function closeMenu() {
   if (!menuOpen.value) return;
   menuOpen.value = false;
-  void webchat.setOverlay(false);
 }
 function toggleMenu() {
   menuOpen.value ? closeMenu() : void openMenu();

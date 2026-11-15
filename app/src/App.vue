@@ -6,8 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
 import { useDevmodeStore } from "./stores/devmode";
-import { encodeStartMode, resolveStartMode } from "./stores/startMode";
 import { useKidmodeStore } from "./stores/kidmode";
+import { useSkillsStore } from "./stores/skills";
 import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
 import { useToolchainStore } from "./stores/toolchain";
@@ -32,32 +32,9 @@ const webchat = useWebchatStore();
     播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
     主界面在此期间照常显示、照常可交互。 */
 
-/** 启动模式：记忆只用于恢复上次的选择；读不到记忆（首次安装运行）→ 默认专业模式。
-    解析逻辑在 stores/startMode.ts（纯函数，有单测护栏），这里只负责按结果调对应初始化链。 */
-const LS_START_MODE = "webtoexe.startMode";
-const startMode = resolveStartMode();
-
-// 启动模式记忆：默认专业版；上次退出前用儿童/开发者模式则重启直接进对应界面。
-// 复用 kid.set / dev.setEnabled 的完整初始化链（技能锁、主题切换、网页隐藏都会被监听器接管）
-try {
-  if (startMode === "kid") void kid.set(true);
-  else if (startMode === "dev") dev.setEnabled(true);
-} catch {
-  // 读不到本地记忆：默认专业版
-}
-
-// 模式变化写回记忆（下次重启按最后一次使用的模式启动）
-watch(
-  () => [kid.enabled, dev.enabled] as const,
-  ([k, d]) => {
-    try {
-      localStorage.setItem(LS_START_MODE, encodeStartMode(k, d));
-    } catch {
-      // 写不进不影响本次运行
-    }
-  },
-  { immediate: true },
-);
+/** 启动模式：V8.0 起固定以「专业模式」开机。
+    不再恢复上次停留的开发者/儿童模式——三模式是会话内切换的功能，不是持久化的界面状态，
+    否则用户上次测完开发者模式、下次打开直接落进终端，会被当成「软件坏了」。 */
 
 // setup 阶段即应用主题，避免首帧闪白；具体模式来自 localStorage
 theme.init();
@@ -144,6 +121,9 @@ onMounted(async () => {
   // 即用户看到的「启动黑屏」。改为这里（DOM 已插入、首帧即将上屏）回执，
   // 后端收到才显示，窗口第一次出现就是有内容的画面。
   revealWindowWhenPainted();
+  // V8.0 启动姿态：技能始终从「自动识别」开始（不恢复上次手动锁定的技能）
+  const skills = useSkillsStore();
+  if (!skills.isAuto) skills.selectAuto();
   // 弹窗置顶守卫：宿主弹层盖到网页矩形上时临时隐藏原生子 Webview（弹窗永远可见）
   webchat.startPopupGuard();
   // 死锁兜底：若启动时网页窗口容器未挂载（例如直接落在非工作台路由），启动动画组件不会渲染，

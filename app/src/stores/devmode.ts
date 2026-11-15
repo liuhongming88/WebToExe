@@ -9,7 +9,7 @@ import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
-import { classifyUserIntent, decomposeRequirement, isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 import { useSkillsStore } from "./skills";
@@ -304,20 +304,10 @@ function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> 
   });
 }
 
-/** 开发者模式持久化 key（localStorage） */
-const DEVMODE_KEY = "__wte_devmode";
 /** Self-Improving 级别三 · 源码自举危险开关持久化 key */
 const SELFEDIT_KEY = "__wte_brain_selfedit";
 /** Self-Improving 级别四 · 组合技能自动触发开关持久化 key */
 const AUTOCOMBO_KEY = "__wte_brain_autocombo";
-/** 读取上次的开发者模式选择（无记录 → 关） */
-function readDevmodePersisted(): boolean {
-  try {
-    return localStorage.getItem(DEVMODE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
 /** 读取源码自举危险开关（默认关：危险操作必须显式开启，绝不默认放行） */
 function readSelfEditPersisted(): boolean {
   try {
@@ -339,10 +329,9 @@ function readAutoComboPersisted(): boolean {
 
 export const useDevmodeStore = defineStore("devmode", {
   state: () => ({
-    // 持久化：记住用户上次的开发者模式选择（默认关）。
-    // 每次重启都回 false 会让「纯 API 终端」用户被迫走网页桥接（mount_web_chat），
-    // 在本机 WebView2 环境异常时甚至导致启动失败——所以记住选择。
-    enabled: readDevmodePersisted(),
+    // V8.0 启动姿态：开发者模式是会话内功能，开机一律回专业模式，不恢复上次选择。
+    // （保留持久化会让用户「上次测完终端、下次打开直接落进终端」，被当成软件故障。）
+    enabled: false,
     /**
      * Self-Improving 级别三 · 源码自举危险开关【允许主脑修改自身源码】。
      * 默认关：开启后主脑 System Prompt 注入「你的工作区是 WebToExeLhm 源码，
@@ -390,11 +379,6 @@ export const useDevmodeStore = defineStore("devmode", {
   actions: {
     setEnabled(on: boolean) {
       this.enabled = on;
-      try {
-        localStorage.setItem(DEVMODE_KEY, on ? "1" : "0");
-      } catch {
-        /* 持久化失败不影响本次会话 */
-      }
       // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
       // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
       if (on) {
@@ -750,6 +734,12 @@ export const useDevmodeStore = defineStore("devmode", {
         const q = useTaskQueueStore();
         q.enqueue(req);
         this.log("sys", `[QUEUE] 当前任务执行中，已排队（前面还有 ${q.pending.length - 1} 个）：${req.slice(0, 60)}`);
+        return true;
+      }
+      // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
+      // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
+      if (isPureChatTurn(req)) {
+        await this.chatOnly(req);
         return true;
       }
       const intent = classifyUserIntent(req);

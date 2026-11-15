@@ -555,12 +555,21 @@ const EXEC_PHRASE_RE =
 const EXEC_OBJECT_RE =
   /(写|做|实现|开发|制作|构建|生成|创建|搭建|运行|编译|打包|修复|修改|优化|重构|部署|安装)(一个|个|一下|下|一份|一套|整套|完整|新的)?\s*[A-Za-z0-9_\u4e00-\u9fa5]{0,12}(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api)/i;
 
+/** 长文只在「开头窗口」里找执行信号（刘总实测：粘贴的技术讨论末尾出现「实现 XX 工具」被当成任务） */
+const CHAT_ONLY_HEAD_CHARS = 400;
+
+/** 「需要/想要 + 交付物」：用户写「我需要一个库存管理系统」这类需求不能当讨论放走 */
+const NEED_DELIVERABLE_RE =
+  /(需要|想要|希望|要求)[^。；\n]{0,24}(系统|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|程序|模块|界面|接口|api)/i;
+
 /**
  * 是否「纯聊天」意图（CHAT_ONLY）。
  *
  * 判定规则（刘总反馈：粘贴技术分析文本竟触发 [BUILD]）：
  * - 只拦大段纯文本（去空白后 > 100 字），短指令不受影响；
- * - 出现代码块 / 命令式执行短语 / 「动词+交付物」→ 仍是执行任务；
+ * - 出现代码块 → 仍是执行任务；
+ * - 执行信号只看**开头 400 字**：真正的需求/指令都写在开头，长文后半段出现的
+ *   「实现 XX 工具」「改造校验逻辑」属于讨论正文，不能据此判成生成任务；
  * - 其余（技术说明、架构讨论、长段提问）判定为纯聊天：只回复对话，
  *   严禁进入 toolLoop、严禁写盘、严禁调用编译器。
  */
@@ -570,7 +579,9 @@ export function isChatOnlyIntent(text: string): boolean {
   const chars = t.replace(/\s+/g, "").length;
   if (chars <= CHAT_ONLY_MIN_CHARS) return false;
   if (/```/.test(t)) return false;
-  if (EXEC_PHRASE_RE.test(t) || EXEC_OBJECT_RE.test(t)) return false;
+  const head = t.slice(0, CHAT_ONLY_HEAD_CHARS);
+  if (EXEC_PHRASE_RE.test(head) || EXEC_OBJECT_RE.test(head) || NEED_DELIVERABLE_RE.test(head))
+    return false;
   return true;
 }
 
@@ -623,8 +634,12 @@ const GREETING_RE =
 export function isPureChatTurn(text: string): boolean {
   const t = String(text || "").trim();
   if (!t) return false;
+  // 长文且「开头 400 字」没有任何执行信号 → 讨论/说明文本。
+  // 不再要求 classifyUserIntent 返回 CHAT：粘贴的技术讨论后半段常出现「实现 XX 工具」，
+  // 会被判成 CREATE，从而误触发代码流水线（刘总实测：发给网页 AI 的讨论被生成成代码）。
+  if (isChatOnlyIntent(t)) return true;
   if (classifyUserIntent(t) !== "CHAT") return false;
-  return isChatOnlyIntent(t) || GREETING_RE.test(t);
+  return GREETING_RE.test(t);
 }
 
 /* ---------------- 复杂任务拆解 ---------------- */

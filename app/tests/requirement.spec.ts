@@ -250,6 +250,21 @@ describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
     expect(isPureChatTurn(pasted)).toBe(true);
   });
 
+  it("粘贴的讨论正文里出现「实现 XX 工具」也不再判成生成任务（只看开头 400 字）", () => {
+    const padding = "这段是讨论正文，说明架构与取舍。".repeat(30);
+    const pasted =
+      "你遇到的网关 401 错误是本地环境问题，与 dsh-ops 的分析无关。" +
+      padding +
+      "最后：在 registry 中注册该工具，实现 discover_tools 元工具。";
+    expect(isPureChatTurn(pasted)).toBe(true);
+  });
+
+  it("长需求「我需要一个 XX 系统」仍按任务处理，不算纯聊天", () => {
+    const req =
+      "我需要一个库存管理系统，支持入库、出库、盘点、报表导出，并且能按仓库和品类统计。".repeat(4);
+    expect(isPureChatTurn(req)).toBe(false);
+  });
+
   it("只打名词的极短输入 → 不算纯聊天（保留专业模式原有出码习惯）", () => {
     expect(isPureChatTurn("贪吃蛇")).toBe(false);
     expect(isPureChatTurn("计算器")).toBe(false);

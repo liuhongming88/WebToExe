@@ -135,6 +135,35 @@ export const useSkillRankStore = defineStore("skillRank", {
             failures.push(`${sourceLabel(url)}：JSON 解析失败（${errMsg(e)}）`);
           }
         }
+        // 官方源全部不可用时的兜底：用「发现新技能」同一套双源搜索，按 Star 排序生成热榜。
+        // 官方 repo（WebToExe/skill-rank）尚未上线，不能让整个 Tab 永远标红。
+        try {
+          const page = await api.searchSkillRepos("skill", 1, 20);
+          const items = (page.items ?? [])
+            .slice()
+            .sort((a, b) => (b.stars || 0) - (a.stars || 0))
+            .map((r, i): RankSkill => ({
+              rank: i + 1,
+              name: r.name || r.repo,
+              author: r.owner,
+              owner: r.owner,
+              repo: r.repo,
+              source: r.source === "gitee" ? "gitee" : "github",
+              stars: r.stars || 0,
+              downloads: 0,
+              desc: r.description || "",
+              icon: "",
+            }));
+          if (items.length) {
+            this.items = items;
+            this.updatedAt = new Date().toISOString();
+            this.sourceNote = "技能仓库热榜兜底（官方源不可用）";
+            this.error = "";
+            return;
+          }
+        } catch (e) {
+          failures.push(`仓库热榜兜底失败：${errMsg(e)}`);
+        }
         this.items = [];
         this.error = `天梯拉取失败：${failures.join("；")}`;
       } catch (e) {
