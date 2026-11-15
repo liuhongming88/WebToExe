@@ -589,6 +589,11 @@ mod ghost_guard {
     /// 挂载时捕获的 web-chat（及附属）WebView2 容器 HWND。
     static CONTAINERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
+    /// controller 的父窗口是否已被改成主窗口（见 `bind_parent`）。
+    /// 一旦改过，controller 的坐标系就是主窗口客户区，矩形必须由
+    /// `apply_controller_bounds` 用同一坐标系重新下发。
+    static REPARENTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
     /// 枚举指定窗口的所有 WRY_WEBVIEW 类子窗口 HWND（wry WebView2 宿主容器）。
     pub fn wry_child_hwnds(window: &tauri::Window) -> HashSet<isize> {
         let Ok(h) = window.hwnd() else {
@@ -647,11 +652,42 @@ mod ghost_guard {
                 }
                 let target = windows::Win32::Foundation::HWND(main_hwnd_ptr as *mut _);
                 match c.SetParentWindow(target) {
-                    Ok(_) => eprintln!(
-                        "[幽灵窗口] SetParentWindow -> 主窗口 {:#x}（子 Webview 已视作主窗附属）",
-                        main_hwnd_ptr as usize
-                    ),
+                    Ok(_) => {
+                        REPARENTED.store(true, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!(
+                            "[幽灵窗口] SetParentWindow -> 主窗口 {:#x}（子 Webview 已视作主窗附属）",
+                            main_hwnd_ptr as usize
+                        );
+                    }
                     Err(e) => eprintln!("[幽灵窗口] SetParentWindow 失败: {e}"),
+                }
+            }
+        });
+    }
+
+    /// 把 WebView2 内容宿主钉到（主窗口客户区坐标系下的）物理像素矩形。
+    ///
+    /// ## 为什么必须有这一步（2026-11-15 刘总实测「网页跑到左侧工具栏」）
+    /// wry 创建子 Webview 时 controller 的父窗口 = WRY 容器，`set_bounds_inner` 里
+    /// `controller.SetBounds(0,0,w,h)` 的坐标系就是「controller 的父窗口」。
+    /// `bind_parent` 把父窗口换成主窗口后，这句 (0,0) 变成了主窗口左上角 ——
+    /// 渲染内容整体压到左侧工具栏；而 wry 的 `position()` 读的是 WRY 容器（容器没动），
+    /// 回读永远「看起来正确」，前端自检也就永远发现不了这个偏位。
+    /// 所以绑定父窗之后，必须用 controller 自己的坐标系重新 SetBounds。
+    pub fn apply_controller_bounds(web: &tauri::Webview, x: i32, y: i32, width: i32, height: i32) {
+        if !REPARENTED.load(std::sync::atomic::Ordering::Relaxed) {
+            return; // 未换过父窗：wry 自己的 set_bounds 已经是对的，重复下发会二次偏移
+        }
+        let _ = web.with_webview(move |pw| {
+            let c = pw.controller();
+            unsafe {
+                if let Err(e) = c.SetBounds(windows::Win32::Foundation::RECT {
+                    left: x,
+                    top: y,
+                    right: x + width,
+                    bottom: y + height,
+                }) {
+                    eprintln!("[WebToExeLhm] controller.SetBounds 失败：{e}");
                 }
             }
         });
@@ -858,16 +894,14 @@ fn apply_web_chat_bounds(
         );
     }
 
-    // 返回读回的实际矩形，前端据此判断是否需要再补发一次
-    let (ax, ay) = web
-        .position()
-        .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
-        .unwrap_or((x, y));
-    let (aw, ah) = web
-        .size()
-        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
-        .unwrap_or((width, height));
-    Ok((ax, ay, aw, ah))
+    // 🔑 关键一步：controller 的父窗已被 `bind_parent` 换成主窗口，wry 的 set_bounds
+    // 只把 (0,0) 写进新父窗 → 渲染内容压到左侧工具栏。这里用同一坐标系把内容宿主钉回目标矩形。
+    #[cfg(windows)]
+    ghost_guard::apply_controller_bounds(web, want_x, want_y, want_w as i32, want_h as i32);
+
+    // 以「请求的矩形」为准返回：原生侧已由 SetBounds 钉死实际位置；
+    // wry 的容器回读在换父窗后不再反映真实渲染位置，信它只会让前端反复补发。
+    Ok((x, y, width, height))
 }
 
 /// mount_web_chat({ siteId?, x, y, width, height, themeMode? }) -> { ok, existed, siteId, url }
@@ -916,6 +950,13 @@ pub async fn mount_web_chat(
             .get_window("main")
             .and_then(|w| w.scale_factor().ok())
             .unwrap_or(1.0);
+        // 幽灵窗口：先显式绑定父窗（幂等），再落矩形。
+        // 顺序不能反：SetParentWindow 会把 controller 坐标系换成主窗口左上角，
+        // 先钉矩形再换父窗 → 网页整体跑到左侧工具栏上（且回读发现不了）。
+        #[cfg(windows)]
+        if let Some(main_hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
+            ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
+        }
         // 尺寸同步失败（渲染进程刚重启 / Webview 尚未就绪 / DPI 换算瞬时态）不是致命错误：
         // 网页仍要照常显示，尺寸随后由前端 scheduleBounds(300) 补发一次即可。
         // 直接 ? 抛出去会让前端弹「内部错误，请查看日志」红字，其实网页本身是好的。
@@ -951,11 +992,6 @@ pub async fn mount_web_chat(
             web.show().map_err(tauri_err)?;
         } else {
             web.hide().map_err(tauri_err)?;
-        }
-        // 幽灵窗口：即使已存在也重新显式绑定父窗口 = 主窗口（幂等，防绑定丢失）
-        #[cfg(windows)]
-        if let Some(main_hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
-            ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
         }
         return Ok(serde_json::json!({
             "ok": true,
