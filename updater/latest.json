@@ -1,10 +1,10 @@
 {
   "version": "8.0.0",
   "notes": "WebToExeLhm v8.0.0（正式封版）：统一意图分类（CHAT/ANALYZE/CREATE/MODIFY/BUILD），杜绝粘贴文本误触发构建；compile 等待真实 BuildDone、失败结构化回灌、未成功禁止 finish；工具渐进式披露（core/on-demand + load_tool）；ToolError(code/message/context) 前后端统一，编译错误自动解析文件/行号/修复建议；任务队列（排队/取消/断点续跑）；项目记忆按项目根隔离持久化；force_extract_web 接入 Agent 决策链，代码截断时自动跳过完整性校验静默强制抓取；修复网关聚合丢失 tool_calls 导致真实模型 Function Calling 失效；首启引导卡居中于中栏且不拦截网页点击。",
-  "pub_date": "2026-11-15T11:22:29Z",
+  "pub_date": "2026-11-15T13:42:06Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQThLUlBicEkxTDROQWNUSk13elR5dTVKL0hhZXdJeEx3Ym4xUXl2N1pXWXJTTGp0NnhqQ2hCSnVjdHRRWWNPRlM4Mm1sRld6UmtYS3NieDNIR3A5dUFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzQxNzQ5CWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCk9MMTA5cjA0QjkrOHkxTG9GSVM0ZE5UNVdVSFpVZ2NWRG4zSHBpOXVIeU5qTjlmRDQyUDJhMmo0SGZQRXVVV2RJeExCamZRS0FNL0JmRDMxMDMyVURRPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTFCSlVRTDE1TkxscTZRWjZSejVoSmlvSWlGZzRsbHN2RVhrK1ZXWUZuZEVhVDhnSFg2b3UrU3Y4TDJhRGdseWIrK2ludU9VdkZlZXVhWU16Vk9zRmc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzUwMTI2CWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCkphMk11Nm1rNGFmR1RPMWZ4VDJRU1JLZ2kyeHFhOVlWdERhZGdUbXcwNTdqWURtSXFaeHV2bEhKbWxWckVrTDNmVXdWTlRTc2tSdjlHcUpkUmhZdEJBPT0K",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
     }
   }
