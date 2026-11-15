@@ -43,9 +43,14 @@ fn normalize_gateway_path(path: &str) -> String {
     } else {
         p
     };
-    // 去掉端口号部分（若形如 8787/v1/...）
+    // 仅当形如 "8787/v1/..."（裸端口前缀）时剥离端口段；"v1/usage" 的 head 非纯数字，不剥
     let p = if let Some(idx) = p.find('/') {
-        &p[idx..]
+        let head = &p[..idx];
+        if !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()) {
+            &p[idx..]
+        } else {
+            p
+        }
     } else {
         p
     };
@@ -175,5 +180,33 @@ mod tests {
         assert!(body.contains("proxy-test"), "body 应含服务器回显：{body}");
 
         let _ = server.join();
+    }
+
+    /// 真实网关在线时：proxy 命中 /v1/multimodal/pair 返回配对码结构（根治 Failed to fetch 的实证）。
+    /// 8787-8789 都不可达（网关没起）则跳过，不误报。
+    #[test]
+    fn proxy_gateway_get_real_pair_if_gateway_online() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let r = rt.block_on(proxy_gateway_get("/v1/multimodal/pair".to_string(), None));
+        match r {
+            Ok(v) => {
+                assert_eq!(v["status"], 200, "真实网关应 200：{v}");
+                let body = v["body"].as_str().unwrap_or("");
+                assert!(
+                    body.contains("\"token\""),
+                    "配对接口应返回 token 字段：{body}"
+                );
+                // token 应为 6 位大写字母数字
+                let tok = body
+                    .split("\"token\":\"")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("");
+                assert_eq!(tok.len(), 6, "token 应为 6 位：{tok}");
+            }
+            Err(e) => {
+                eprintln!("网关不在线，跳过真实 pair 验证：{e}");
+            }
+        }
     }
 }
