@@ -1807,24 +1807,46 @@ pub fn save_adapter_override(
     Ok(serde_json::json!({ "ok": true }))
 }
 
+/// 构造注入网页的强制抓取脚本。
+///
+/// `skip_validate` 决定桥接是否跳过完整性校验：
+/// - 手动按钮 / 主脑已判定「代码被截断」→ true：把现有代码抓回来交给 Refiner 修，不能因为
+///   校验不通过就永远抓不到（这正是自动兜底此前失效的原因）；
+/// - 45 秒超时等「不确定是否完整」的场景 → false：保留校验，宁可继续等也不把半截代码当结果。
+fn force_extract_script(reason: &str, skip_validate: bool) -> String {
+    // reason 由平台自己产生（不含用户输入），这里仍做一次转义，避免将来接用户文本时注入
+    let safe = reason.replace('\\', "\\\\").replace('\'', "\\'");
+    let flag = if skip_validate { ", true" } else { "" };
+    format!(
+        concat!(
+            "if (window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract) {{",
+            "  window.__WTE_BRIDGE__.forceExtract('{reason}'{flag});",
+            "}} else if (window.__TAURI_INTERNALS__) {{",
+            "  window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {{ event: 'web-ai-status',",
+            "    payload: {{ stage: 'capture-empty', message: '桥接脚本未注入，强制扫描不可用（请刷新网页）',",
+            "    ts: Date.now(), seq: 0 }} }});",
+            "}}"
+        ),
+        reason = safe,
+        flag = flag
+    )
+}
+
 /// 手动兜底：让网页桥接立即全页扫描 `pre/code`，把最底部的代码块通过
 /// `web-ai-code` 事件回传。桥接未注入时同样发一条 `web-ai-status` 让左侧报错。
 #[tauri::command]
-pub async fn force_extract_web_code(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+pub async fn force_extract_web_code(
+    app: tauri::AppHandle,
+    skip_validate: Option<bool>,
+) -> Result<serde_json::Value, AppError> {
     use tauri::Manager;
 
     let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
         AppError::internal().with_detail("网页尚未加载，请先切换到「网页对话」标签")
     })?;
-    let script = concat!(
-        "if (window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract) {",
-        "  window.__WTE_BRIDGE__.forceExtract('手动强制扫描');",
-        "} else if (window.__TAURI_INTERNALS__) {",
-        "  window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'web-ai-status',",
-        "    payload: { stage: 'capture-empty', message: '桥接脚本未注入，强制扫描不可用（请刷新网页）',",
-        "    ts: Date.now(), seq: 0 } });",
-        "}"
-    );
+    let skip = skip_validate.unwrap_or(false);
+    let reason = if skip { "自动强制抓取（跳过完整性校验）" } else { "手动强制扫描" };
+    let script = force_extract_script(reason, skip);
     web.eval(script)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(serde_json::json!({ "ok": true }))
@@ -1849,6 +1871,30 @@ mod tests {
         assert_eq!(signing_key_from(None, Some(dir.join("missing.key").as_path())), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 强制抓取脚本必须把 skip_validate 透传给桥接：
+    /// 自动兜底（已判定截断）必须跳过校验，否则桥接会以「代码不完整」为由拒收，
+    /// 自动链路永远抓不到东西。
+    #[test]
+    fn force_extract_script_passes_skip_validate() {
+        let skip = force_extract_script("自动强制抓取", true);
+        assert!(skip.contains("forceExtract('自动强制抓取', true)"), "{skip}");
+
+        let strict = force_extract_script("手动强制扫描", false);
+        assert!(strict.contains("forceExtract('手动强制扫描')"), "{strict}");
+        assert!(!strict.contains(", true)"), "未要求跳过校验时不得带 true：{strict}");
+
+        // 桥接未注入时仍要发状态事件（否则用户完全看不到失败原因）
+        assert!(skip.contains("web-ai-status"));
+        assert!(strict.contains("web-ai-status"));
+    }
+
+    /// reason 里的引号/反斜杠必须转义，避免拼出坏脚本。
+    #[test]
+    fn force_extract_script_escapes_reason() {
+        let s = force_extract_script("a'b\\c", false);
+        assert!(s.contains("a\\'b\\\\c"), "{s}");
     }
 
     /// 防死锁判定真值表：运行 exe 在源码 target 内 → 锁定；发行版（AppData）→ 放行。

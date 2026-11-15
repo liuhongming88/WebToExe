@@ -2580,7 +2580,7 @@ export const useAgentStore = defineStore("agent", {
         initialPlan: seedPlan,
         // 主脑可在工具循环里主动调用 force_extract_web 做底层暴力抓取
         forceExtract: async () => {
-          const ok = await this.tryForceCapture();
+          const ok = await this.tryForceCapture(true);
           return {
             ok,
             note: ok
@@ -2847,14 +2847,17 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
-     * 45 秒超时前的全页暴力抓取：由桥接直接扫 <pre> / document.body.innerText 里的 ``` 代码块。
+     * 全页暴力抓取：由桥接直接扫 <pre> / document.body.innerText 里的 ``` 代码块。
      * 只有真正收到 web-ai-code 事件（代码已推送到中栏）才返回 true；
      * 命令自身返回 ok 不代表抓到代码，绝不能拿它当成功去跳过编译。
+     *
+     * @param skipValidate 已知代码被截断 / 主脑明确要求时传 true：跳过桥接的完整性校验，
+     *   否则桥接会以「代码不完整」拒收，截断兜底永远抓不到东西。
      */
-    async tryForceCapture(): Promise<boolean> {
+    async tryForceCapture(skipValidate = false): Promise<boolean> {
       if (forceCaptureResolver) return false; // 已有一次等待在进行，避免重复触发
       try {
-        await api.forceExtractWebCode();
+        await api.forceExtractWebCode(skipValidate);
       } catch {
         return false;
       }
@@ -4377,7 +4380,7 @@ export const useAgentStore = defineStore("agent", {
       if (isTruncated && !this.forceExtractUsed) {
         this.forceExtractUsed = true;
         log.push("WEB", "常规抓取受挫（代码不完整），正在启动底层强制抓取…", "warn");
-        const got = await this.tryForceCapture();
+        const got = await this.tryForceCapture(true);
         if (got) {
           log.push("WEB", "常规抓取受挫，已自动启动底层强制抓取并修复代码", "ok");
           // 新代码已推送到中栏并触发下一轮构建，本轮不再重复回灌同一份残缺代码

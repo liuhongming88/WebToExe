@@ -1368,8 +1368,13 @@ export const api = {
     ),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
-  /** 手动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传 */
-  forceExtractWebCode: () => invoke<{ ok: boolean }>("force_extract_web_code"),
+  /**
+   * 手动/自动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传。
+   * @param skipValidate true = 跳过桥接的完整性校验（已知代码被截断时用，否则桥接会拒收，
+   *   自动兜底永远抓不到东西）；false/缺省 = 保留校验（不确定是否完整时用）。
+   */
+  forceExtractWebCode: (skipValidate = false) =>
+    invoke<{ ok: boolean }>("force_extract_web_code", { skipValidate }),
   getBrainConfig: () => invoke<BrainConfig>("get_brain_config"),
   saveBrainConfig: (config: BrainConfig) =>
     invoke<BrainConfig>("save_brain_config", { config }),
