@@ -371,6 +371,7 @@ pub fn run() {
             commands::exe::analyze_exe,
             commands::brain::route_prompt,
             commands::brain::route_intent,
+            commands::brain::free_pool_intent,
             commands::brain::select_project_files,
             commands::brain::review_code,
             commands::brain::heal_selector,

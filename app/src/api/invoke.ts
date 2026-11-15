@@ -405,8 +405,8 @@ export interface RouteResult {
 /** 第三层：副脑意图路由结果（source = brain 副脑判断 | local 本地关键词兜底） */
 export interface IntentResult {
   ok: boolean;
-  /** brain = 副脑判断；local = 本地关键词兜底 */
-  source: "brain" | "local";
+  /** brain = 副脑判断；local = 本地关键词兜底；free-pool = 免 Key 免费池兜底（方案①） */
+  source: "brain" | "local" | "free-pool";
   /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码 */
   intent_type: "code" | "chat" | "analyze";
   /** cpp | html | python | ""（仅 code 时有意义） */
@@ -1401,6 +1401,10 @@ export const api = {
    * context：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」）。 */
   routeIntent: (requirement: string, context?: string) =>
     invoke<IntentResult>("route_intent", { requirement, context: context ?? null }),
+  /** 免 Key 免费池意图兜底（方案①）：副脑不可用/未命中语言时，免费池静默判断用户意图。
+   * 零成本、免配置、永不抛错（失败静默回退本地关键词）。 */
+  freePoolIntent: (requirement: string, context?: string) =>
+    invoke<IntentResult>("free_pool_intent", { requirement, context: context ?? null }),
   getAppInfo: () => invoke<{ version: string; platform: string }>("get_app_info"),
   /** V6.0 主脑入口：登记任务并发射 orchestrator://log 接管事件（taskStore 用） */
   orchestratorStart: (taskId: string, prompt: string, root: string) =>

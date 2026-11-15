@@ -9,7 +9,7 @@
 export type TaskLanguage = "cpp" | "html" | "python";
 export type TaskUi = "console" | "gui" | "web" | "mobile" | "dashboard" | "";
 export type TaskDomain = "game" | "tool" | "data" | "network" | "vision" | "audio" | "";
-export type TaskSpecSource = "context" | "brain" | "brain-local" | "memory" | "local" | "user";
+export type TaskSpecSource = "context" | "brain" | "brain-local" | "memory" | "local" | "user" | "free-pool";
 
 /** 构建 TaskSpec 的事实输入（来自意图路由 + 需求分析，全部可选以便单测） */
 export interface TaskSpecFacts {

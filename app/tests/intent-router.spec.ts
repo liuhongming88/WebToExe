@@ -280,6 +280,67 @@ describe("终极意图理解引擎 · 澄清闸门 shouldClarifyIntent", () => {
   });
 });
 
+describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () => {
+  const freePool = (
+    language: string,
+    uiType = "",
+    source = "free-pool" as "free-pool" | "brain" | "local",
+    confidence = 78,
+    domain = "",
+  ) => ({
+    ok: true,
+    source,
+    intent_type: "code" as const,
+    language: language as "cpp" | "html" | "python" | "",
+    ui_type: uiType as "console" | "gui" | "web" | "mobile" | "dashboard" | "",
+    domain: domain as "game" | "tool" | "data" | "network" | "vision" | "audio" | "",
+    confidence,
+  });
+
+  it("规则没命中 + 免费池命中 html → 采用，source=free-pool，置信度 78（≥70 不弹窗）", () => {
+    const d = decideIntent("帮我写个代码", noCtx({ freePool: freePool("html", "dashboard", "free-pool", 78, "data") }));
+    expect(d.language).toBe("html");
+    expect(d.source).toBe("free-pool");
+    expect(d.confidence).toBe(78);
+    expect(shouldClarifyIntent(d)).toBe(false); // 78 ≥70 → 不触发 Grill-Me
+  });
+
+  it("免费池兜底拉高置信度：规则 55 → 免费池 78，体验更顺滑不被打断", () => {
+    const bare = decideIntent("帮我写个代码", noCtx());
+    expect(bare.confidence).toBe(55); // 无兜底：55 → 弹窗
+    expect(shouldClarifyIntent(bare)).toBe(true);
+    const withPool = decideIntent("帮我写个代码", noCtx({ freePool: freePool("cpp", "console") }));
+    expect(withPool.confidence).toBe(78); // 有兜底：78 → 不弹窗
+    expect(shouldClarifyIntent(withPool)).toBe(false);
+  });
+
+  it("免费池命中 cpp → ui_type 按文本推导（console）", () => {
+    const d = decideIntent("写个控制台程序", noCtx({ freePool: freePool("cpp") }));
+    expect(d.language).toBe("cpp");
+    expect(d.ui_type).toBe("console");
+  });
+
+  it("副脑命中时免费池不覆盖（副脑优先，freePool 仅在 brain 未命中时生效）", () => {
+    const d = decideIntent("做个东西", noCtx({
+      brain: brain("cpp", "console", "brain", 88),
+      freePool: freePool("html", "dashboard"),
+    }));
+    expect(d.language).toBe("cpp");
+    expect(d.source).toBe("brain");
+  });
+
+  it("免费池未命中（language 空）→ 落本地兜底，不误用 freePool", () => {
+    const d = decideIntent("帮我写个代码", noCtx({ freePool: freePool("") }));
+    expect(d.source).toBe("local");
+    expect(d.confidence).toBe(55);
+  });
+
+  it("免费池兜底 domain 融合：文本/副脑均未判域时用免费池域", () => {
+    const d = decideIntent("做个东西", noCtx({ freePool: freePool("html", "dashboard", "free-pool", 78, "data") }));
+    expect(d.domain).toBe("data");
+  });
+});
+
 describe("WHAT 功能域语义（domain）：先判「做什么」再推「怎么做」", () => {
   it("domainFromText：游戏需求 → game", () => {
     expect(domainFromText("做一个打地鼠小游戏")).toBe("game");

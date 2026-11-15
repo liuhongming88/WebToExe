@@ -244,6 +244,13 @@ pub async fn route_intent(requirement: String, context: Option<String>) -> brain
     brain::route_intent(&requirement, context.as_deref()).await
 }
 
+/// 免 Key 免费池意图兜底（方案①）：副脑不可用/未命中语言时，免费池静默判断用户意图。
+/// 零成本、免配置、永不抛错（失败静默回退本地关键词）。
+#[tauri::command]
+pub async fn free_pool_intent(requirement: String, context: Option<String>) -> brain::IntentOutcome {
+    brain::free_pool_intent(&requirement, context.as_deref()).await
+}
+
 /// 路由候选站点：优先取 ROUTE_TARGET_IDS，配置缺失时退回全部站点。
 fn route_targets(state: &AppState) -> Vec<(String, String, String)> {
     let mut list: Vec<(String, String, String)> = state

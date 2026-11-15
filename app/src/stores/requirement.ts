@@ -152,7 +152,7 @@ export function detectRequirementLanguage(text: string, locked?: CodeLanguage): 
 // ============================================================================
 
 /** 意图来源（前端日志 / 卡片展示用） */
-export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "local";
+export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "local" | "free-pool";
 
 /**
  * WHAT 功能域语义（终极意图理解引擎 · 骨架）：
@@ -200,6 +200,8 @@ export interface IntentCtx {
   memoryLang: CodeLanguage | null;
   /** 第三层：副脑返回的意图结果（null = 副脑不可用/未调用） */
   brain: IntentResult | null;
+  /** ③.5 层：免 Key 免费池兜底结果（方案①：副脑未命中语言时免费池静默判断；null = 未调用/失败） */
+  freePool?: IntentResult | null;
 }
 
 /** 技能名 → 目标语言（cpp_gui/cpp_qt/cpp_console → cpp；mobile/bigdata/kid → html；python → python） */
@@ -256,7 +258,7 @@ export function domainFromText(text: string): IntentDomain {
  * 维度缺失（domain/ui_type 为空）→ 该维给低分，如实反映「不知道做什么」。
  */
 function dimConfs(
-  branch: "explicit" | "context" | "brain" | "memory" | "local",
+  branch: "explicit" | "context" | "brain" | "memory" | "local" | "free-pool",
   domain: IntentDomain,
   ui_type: IntentDecision["ui_type"],
   brainConf = 60,
@@ -267,6 +269,7 @@ function dimConfs(
     brain: clampConfidence(brainConf),
     memory: 80,
     local: 60,
+    "free-pool": 82,
   }[branch];
   // 域/形态：文本或上下文明确给出 → 高；否则低（如实反映该维不确定）
   const confident = branch === "explicit" || branch === "context";
@@ -320,7 +323,8 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   const explicit = detectExplicitLanguage(text);
   // WHAT 功能域语义：文本点名（用户亲口说「做什么」）最可靠，其次副脑判断；都不明则留空。
   // 与语言判定正交——先定域、再据域推导技术栈（WHY→HOW）。
-  const domain: IntentDomain = domainFromText(text) || ctx.brain?.domain || "";
+  const domain: IntentDomain =
+    domainFromText(text) || ctx.brain?.domain || (ctx.freePool?.domain as IntentDomain) || "";
   // 第一层：上下文锚定（anchor = 手动技能 或 预览代码语言）
   const anchor = ctx.contextLang ?? ctx.previewLang;
   // ① 显式语言点名：优先级最高，副脑误判不能覆盖
@@ -373,6 +377,23 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
       // 副脑置信度透传；副脑没给（老字段）→ 保守按 60，仍可能触发澄清
       confidence: brainConf,
       ...dimConfs("brain", domain, ui_type, brainConf),
+    };
+  }
+  // ③.5 免 Key 免费池兜底（方案①）：副脑未命中语言时，免费池 LLM 静默判断命中 → 采用。
+  // 免费池判断是「合理线索但非用户亲口」：给 78（≥70 不触发 Grill-Me），
+  // 弱于上下文锚定（85）、强于记忆唤醒（75）——规则没命中 + 免费池命中 → 顺畅不弹窗。
+  const freeLang = ctx.freePool?.language ?? "";
+  if (freeLang) {
+    const ui_type = ctx.freePool?.ui_type ?? uiTypeFromLang(freeLang as CodeLanguage, text);
+    return {
+      language: freeLang as CodeLanguage,
+      intent_type: "code",
+      ui_type,
+      domain,
+      source: "free-pool",
+      brain: ctx.brain,
+      confidence: 78,
+      ...dimConfs("free-pool", domain, ui_type),
     };
   }
   // ④ 记忆唤醒（模棱两可 + 历史主导语言）
@@ -991,13 +1012,25 @@ export const useRequirementStore = defineStore("requirement", {
       const skills = useSkillsStore();
       // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
       let brain: IntentResult | null = null;
+      // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
+      const context = this.recentDialogue.filter((x) => x.trim() !== text.trim()).join("\n");
       try {
-        // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
-        const context = this.recentDialogue.filter((x) => x.trim() !== text.trim()).join("\n");
         const r = await api.routeIntent(text, context || undefined);
         if (r && typeof r === "object" && "ok" in r) brain = r;
       } catch {
         brain = null;
+      }
+      // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：副脑未命中语言
+      // （不可用/未启用/空判断）时，免费池静默判断用户到底要做什么——零成本、免配置。
+      // 只有在规则也没命中时才可能走到这里（副脑命中则 brain.language 非空，直接采用）。
+      let freePool: IntentResult | null = null;
+      if (!brain || !brain.language) {
+        try {
+          const fr = await api.freePoolIntent(text, context || undefined);
+          if (fr && typeof fr === "object" && "ok" in fr) freePool = fr;
+        } catch {
+          freePool = null;
+        }
       }
       // 第一层：上下文锚定（manual 模式 = 用户锁定技能；auto 模式 = 预览代码强信号）
       const contextLang = skills.mode === "manual" ? skills.language : null;
@@ -1011,6 +1044,7 @@ export const useRequirementStore = defineStore("requirement", {
         previewLang,
         memoryLang,
         brain,
+        freePool,
       });
       this.intentDecision = decision;
       this.intentSource = decision.source;

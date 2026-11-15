@@ -39,6 +39,9 @@ const FREE_OVH_URL: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/cha
 const FREE_OVH_MODEL: &str = "gpt-oss-20b";
 /// 免费池单次请求超时（毫秒）。公共池不稳定，超时即静默降级。
 const FREE_POOL_TIMEOUT_MS: u64 = 4000;
+/// 意图兜底专用超时：境外免费端点首包常 >4s（实测 OVH 6.76s），主脑 4s 会误判超时。
+/// 意图路由是静默低频路径（仅规则没命中时触发），10s 预算可接受，换取真实命中率。
+const FREE_POOL_INTENT_TIMEOUT_MS: u64 = 10000;
 
 const MAX_INPUT_CHARS: usize = 6000;
 const MAX_OUTPUT_LINES: usize = 6;
@@ -745,6 +748,16 @@ fn parse_new_selector(text: &str) -> Result<String, AppError> {
 /// 内置免费池请求：Pollinations（首选）→ OVH（备选），两级降级。
 /// 两级都失败时返回 Err，由调用方（squash_with_config）走本地正则兜底，绝不阻塞主流程。
 async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<String, AppError> {
+    chat_free_pool_with_timeout(system, user, max_tokens, FREE_POOL_TIMEOUT_MS).await
+}
+
+/// 免 Key 免费池补全（带超时）：主脑走 4s 快速失败；意图兜底走 10s（境外端点首包常 >4s）。
+async fn chat_free_pool_with_timeout(
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    timeout_ms: u64,
+) -> Result<String, AppError> {
     // 同一个 CHAT_GATE 闸门：避免免费池被并发打爆
     let _permit = CHAT_GATE.acquire().await;
 
@@ -759,7 +772,7 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
     });
 
     // 首选 Pollinations
-    match free_pool_once(FREE_POLL_URL, FREE_POLL_MODEL, &body).await {
+    match free_pool_once(FREE_POLL_URL, FREE_POLL_MODEL, &body, timeout_ms).await {
         Ok(text) if !text.trim().is_empty() => {
             diag(&format!("[brain] free-pool Pollinations OK ({} chars)", text.len()));
             return Ok(text);
@@ -769,7 +782,7 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
     }
 
     // 备选 OVH
-    match free_pool_once(FREE_OVH_URL, FREE_OVH_MODEL, &body).await {
+    match free_pool_once(FREE_OVH_URL, FREE_OVH_MODEL, &body, timeout_ms).await {
         Ok(text) if !text.trim().is_empty() => {
             diag(&format!("[brain] free-pool OVH OK ({} chars)", text.len()));
             return Ok(text);
@@ -786,13 +799,15 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
 }
 
 /// 免费池单次请求：POST 到 OpenAI 兼容端点，解析 `choices[0].message.content`。
-async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value) -> Result<String, AppError> {
+/// `timeout_ms`：意图兜底走更长超时（境外端点首包常 >4s，见 FREE_POOL_INTENT_TIMEOUT_MS），
+/// 主脑生成/修复保持快速失败（FREE_POOL_TIMEOUT_MS）。
+async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value, timeout_ms: u64) -> Result<String, AppError> {
     // 免 Key 免费池端点（pollinations / OVH）均在境外，必须直连。
     // 否则 reqwest 拾取环境变量系统代理（WorkBuddy 沙箱注入的 127.0.0.1:52881，
     // 拦截境外域名）→ 请求失败 → 主脑免费池降级失败。
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_millis(FREE_POOL_TIMEOUT_MS))
+        .timeout(Duration::from_millis(timeout_ms))
         .build()
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "免费池客户端初始化失败").with_detail(e.to_string()))?;
 
@@ -3344,6 +3359,53 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
     }
 }
 
+/// 免 Key 免费池意图兜底（方案① · 架构师最高裁决）：
+/// 规则没命中且副脑不可用/未启用时，用免 Key 免费池静默判断用户到底要做什么。
+/// 零成本（免 Key 端点 no_proxy 直连 + CHAT_GATE 闸门）、免配置（不依赖用户 API key、
+/// 不依赖本地 8787 网关是否在线）。永不抛错——失败/格式不符静默回退本地关键词。
+/// `context`：之前几轮真实需求（对话上下文），仅供消歧义；当前需求仍以 `raw` 为准。
+pub async fn free_pool_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
+    let requirement = raw.trim();
+    if requirement.is_empty() {
+        return IntentOutcome {
+            ok: true,
+            source: "local".to_string(),
+            intent_type: "chat".to_string(),
+            language: String::new(),
+            ui_type: String::new(),
+            domain: String::new(),
+            confidence: 90,
+            note: Some("空需求，按闲聊处理".to_string()),
+        };
+    }
+    let local = local_intent(requirement);
+    let prompt = match context {
+        Some(c) if !c.trim().is_empty() => format!(
+            "对话上下文（之前几轮真实需求，仅供消歧义参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
+            c.trim(),
+            requirement
+        ),
+        _ => requirement.to_string(),
+    };
+    match chat_free_pool_with_timeout(INTENT_SYSTEM, &prompt, INTENT_MAX_TOKENS, FREE_POOL_INTENT_TIMEOUT_MS).await {
+        Ok(text) => match parse_intent(&text) {
+            Some(parsed) => IntentOutcome {
+                ok: true,
+                source: "free-pool".to_string(),
+                ..parsed
+            },
+            None => IntentOutcome {
+                note: Some("免费池返回格式不符，回退本地关键词判断".to_string()),
+                ..local
+            },
+        },
+        Err(e) => IntentOutcome {
+            note: Some(e.message),
+            ..local
+        },
+    }
+}
+
 /// JSON 容错解析：剥离 markdown 围栏，取第一个 `{` 到最后一个 `}`，校验合法枚举。
 fn parse_intent(content: &str) -> Option<IntentOutcome> {
     #[derive(Deserialize)]
@@ -4567,6 +4629,54 @@ mod tests {
         assert!(!outcome.used_brain);
         assert!(outcome.text.contains("error:"));
         assert_eq!(outcome.note.as_deref(), Some("副大脑未启用"));
+    }
+
+    /// 联网实测（#[ignore]）：免 Key 免费池意图兜底（方案①）真实拆解复合指令。
+    /// 手动跑：cargo test --lib brain::tests::free_pool_intent_live_composite -- --ignored --nocapture
+    /// 零成本（OVH gpt-oss-20b 免 Key 端点，no_proxy 直连），不依赖用户 API key、不依赖本地 8787 网关在线。
+    #[tokio::test]
+    #[ignore]
+    async fn free_pool_intent_live_composite() {
+        let req = "先分析项目，再写个大屏";
+        let r = free_pool_intent(req, None).await;
+        println!(
+            "RESULT: source={} intent_type={} language={} ui_type={} domain={} confidence={} note={:?}",
+            r.source, r.intent_type, r.language, r.ui_type, r.domain, r.confidence, r.note
+        );
+        // 复合指令主意图是「写个大屏」：免费池应判出语言（html）与 data 域 + dashboard 形态。
+        // 断言宽松：只要免费池真实联网命中（source=free-pool）且判出语言即视为拆解成功；
+        // 具体 domain/ui_type 作趋势断言（LLM 可能给合理变体，不因措辞差异误报）。
+        assert_eq!(r.source, "free-pool", "免费池应真实联网命中（而非本地关键词兜底）");
+        assert!(!r.language.is_empty(), "复合指令应判出语言，而非空（LLM 兜底未接管）");
+        if r.language == "html" {
+            assert_eq!(r.ui_type, "dashboard", "写大屏 → dashboard 交付形态");
+            assert_eq!(r.domain, "data", "写大屏 → data 功能域");
+        }
+        println!(
+            "COMPOSITE_OK: language={} ui_type={} domain={} confidence={}",
+            r.language, r.ui_type, r.domain, r.confidence
+        );
+        // ② 真正的增量场景：「规则判不出」的换说法需求（无大屏/C++/控制台关键词）——
+        // 这是用户痛点（detectTechIntent 死记硬背，换个说法就懵）。免费池应兜底判出 html。
+        let vague = "帮我搞个能看数据的漂亮页面";
+        let rv = free_pool_intent(vague, None).await;
+        println!(
+            "VAGUE RESULT: source={} intent_type={} language={} ui_type={} domain={} confidence={} note={:?}",
+            rv.source, rv.intent_type, rv.language, rv.ui_type, rv.domain, rv.confidence, rv.note
+        );
+        assert_eq!(rv.source, "free-pool", "换说法需求应被免费池兜底命中（而非本地正则/弹窗）");
+        assert!(!rv.language.is_empty(), "换说法需求应判出语言（免费池泛化能力）");
+        if rv.language == "html" {
+            assert!(
+                rv.ui_type == "web" || rv.ui_type == "dashboard",
+                "统计页面 → web/dashboard 形态，得 {}",
+                rv.ui_type
+            );
+        }
+        println!(
+            "VAGUE_OK: language={} ui_type={} domain={} confidence={}",
+            rv.language, rv.ui_type, rv.domain, rv.confidence
+        );
     }
 
     /// 旧版 brain.json 没有 debate 字段时仍能反序列化（向后兼容，默认关闭）
