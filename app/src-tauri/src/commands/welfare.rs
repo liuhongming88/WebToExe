@@ -668,9 +668,10 @@ mod tests {
 
     #[test]
     fn live_on_quota_words() {
+        // 词表按序命中：「额度」排在「注册即送」之前
         let (s, m) = judge_status("新用户注册即送 14 元额度", &[]);
         assert_eq!(s, "live");
-        assert_eq!(m, "注册即送");
+        assert_eq!(m, "额度");
     }
 
     #[test]

@@ -1,36 +1,23 @@
-// 🎁 Token 福利聚合 + 卡牌养成（V8.0 用户增长功能，Demo 版）
+// 🎁 Token 福利聚合 + 卡牌养成（V8.0 用户增长功能）
 //
 // 定位：把「全网免费 Token 福利」做成可收集的卡牌，用每日领取的连续天数驱动
 // 卡牌等级进化（白卡 1–6 天 → 蓝卡 7 天 → 金卡 15 天 → 闪卡 30 天），
 // 让用户直观感到「这软件在帮我省钱」，提升留存。
 //
-// 稳定性约束：本 Demo 纯前端实现——福利清单为内置种子数据（模拟「福利聚合任务」的
-// 产出），领取状态与连续天数落 localStorage；不触碰 V8.0 编译/构建主线。
-// 后续可无缝接入后端 RPA 聚合（web_to_plugin）+ 本地 SQLite：把 seedCampaigns()
-// 换成 `await api.fetchWelfare()`、把 persist() 换成落盘即可，UI 与卡牌逻辑保持不变。
+// 数据来源（V8.0 正式版）：
+// - 活动清单 / 领取状态 / 连续天数 **以后端 `commands/welfare.rs` 为唯一数据源**，
+//   落盘在 `%APPDATA%/WebToExeLhm/welfare/state.json`（原子写）；
+// - 本文件的 `seedCampaigns()` 只是「后端不可用」时的离线兜底（浏览器预览 / 单测环境）；
+// - localStorage 保留为第二副本：JSON 落盘失败时至少不丢当日领取状态。
+//
+// 稳定性约束：纯前端 + 一个独立 JSON 文件，不触碰编译/构建/主脑工具链。
 import { defineStore } from "pinia";
+import { api, errMsg, type WelfareCampaignDto, type WelfareProbeDto } from "../api/invoke";
 
 const LS_KEY = "webtoexe.token.welfare.v1";
 
-/** 单张福利卡牌的数据形态（对应后端聚合产出的字段） */
-export interface WelfareCampaign {
-  /** 稳定 id（领取状态以它为键） */
-  id: string;
-  /** 平台名，如「DeepSeek 深度求索」 */
-  platform: string;
-  /** 卡面 emoji（无需外链 logo，纯离线可渲染） */
-  emoji: string;
-  /** 额度文案，如「500 万 tokens」「¥50 体验金」 */
-  quota: string;
-  /** 领取 / 活动页链接 */
-  claimUrl: string;
-  /** 截止日期文案，如「长期有效」「2026-12-31」 */
-  deadline: string;
-  /** 一句话说明 */
-  desc: string;
-  /** 标签，如「限新用户」「需实名」 */
-  tags: string[];
-}
+/** 单张福利卡牌的数据形态（与后端 WelfareCampaign 一一对应） */
+export type WelfareCampaign = WelfareCampaignDto;
 
 /** 卡牌等级：0 白卡 / 1 蓝卡 / 2 金卡 / 3 闪卡 */
 export type CardLevel = 0 | 1 | 2 | 3;
@@ -43,88 +30,99 @@ export const LEVEL_THRESHOLDS: Array<{ level: CardLevel; min: number; label: str
   { level: 3, min: 30, label: "传说闪卡", short: "闪卡" },
 ];
 
-/** 内置种子福利数据（Demo：真实上线由聚合任务每日刷新） */
+/**
+ * 离线兜底福利清单 —— 仅在后端命令不可用时使用。
+ * 正式数据源是 Rust 侧 `builtin_campaigns()`（含分步代领指引与核实锚点）。
+ */
 function seedCampaigns(): WelfareCampaign[] {
   return [
     {
       id: "deepseek",
-      platform: "DeepSeek 深度求索",
+      platform: "DeepSeek 开放平台",
       emoji: "🐋",
-      quota: "500 万 tokens 体验额度",
+      quota: "新用户赠送余额",
       claimUrl: "https://platform.deepseek.com/",
-      deadline: "长期有效",
-      desc: "新用户注册即赠体验额度，deepseek-chat / reasoner 通用，接口完全兼容 OpenAI。",
-      tags: ["限新用户"],
+      deadline: "以官方公告为准",
+      desc: "DeepSeek 官方 API，推理与代码能力强，单价低。",
+      tags: ["官方直连", "代码强"],
+      guide: ["登录控制台", "查看赠送余额", "新建 API Key"],
     },
     {
       id: "siliconflow",
       platform: "硅基流动 SiliconFlow",
-      emoji: "🧪",
-      quota: "2000 万 tokens（部分模型）",
+      emoji: "🌊",
+      quota: "新用户赠送额度",
       claimUrl: "https://cloud.siliconflow.cn/",
-      deadline: "长期有效",
-      desc: "聚合多家开源大模型，注册赠送额度，Qwen / DeepSeek / DeepSeek 等可直接调用。",
-      tags: ["限新用户", "含免费模型"],
+      deadline: "以官方公告为准",
+      desc: "聚合多家开源大模型，OpenAI 兼容接口。",
+      tags: ["OpenAI 兼容", "模型多"],
+      guide: ["注册并实名", "查看赠送额度", "新建 API 密钥"],
     },
     {
       id: "bailian",
-      platform: "阿里百炼 Bailian",
+      platform: "阿里云百炼",
       emoji: "☁️",
-      quota: "各模型 100 万 tokens",
+      quota: "各模型免费额度",
       claimUrl: "https://bailian.console.aliyun.com/",
-      deadline: "长期有效",
-      desc: "通义千问全系模型免费试用额度，企业级 SLA，适合稳定生产接入。",
-      tags: ["需实名"],
+      deadline: "以官方公告为准",
+      desc: "通义千问全系模型免费试用额度。",
+      tags: ["按模型领"],
+      guide: ["登录阿里云", "模型广场逐个开通", "创建 API-KEY"],
     },
     {
       id: "moonshot",
       platform: "月之暗面 Kimi",
       emoji: "🌙",
-      quota: "¥15 体验金",
+      quota: "新用户体验额度",
       claimUrl: "https://platform.moonshot.cn/",
-      deadline: "长期有效",
-      desc: "Kimi 开放平台新用户体验金，长上下文能力强，适合长文档处理。",
-      tags: ["限新用户"],
+      deadline: "以官方公告为准",
+      desc: "长上下文能力强，适合长文档处理。",
+      tags: ["长上下文"],
+      guide: ["注册账号", "查看赠送余额", "新建 API Key"],
     },
     {
       id: "volcengine",
-      platform: "火山方舟 · 豆包",
+      platform: "火山方舟",
       emoji: "🌋",
-      quota: "每模型 50 万 tokens",
+      quota: "每模型免费额度",
       claimUrl: "https://console.volcengine.com/ark",
-      deadline: "长期有效",
-      desc: "字节跳动豆包大模型，免费额度充足，响应速度快，适合日常对话与写作。",
-      tags: ["需实名"],
+      deadline: "以官方公告为准",
+      desc: "豆包大模型，免费额度充足，响应快。",
+      tags: ["低延迟"],
+      guide: ["登录火山引擎", "开通管理逐个开通", "创建 API Key"],
     },
     {
       id: "bigmodel",
-      platform: "深度求索 BigModel DeepSeek",
+      platform: "深度求索 BigModel",
       emoji: "🧠",
-      quota: "2000 万 tokens",
+      quota: "Flash 系列免费",
       claimUrl: "https://open.bigmodel.cn/",
-      deadline: "长期有效",
-      desc: "DeepSeek 系列新用户赠送额度，中文理解强，支持工具调用与多模态。",
-      tags: ["限新用户"],
+      deadline: "以官方公告为准",
+      desc: "轻量模型长期免费，中文理解好。",
+      tags: ["Flash 免费"],
+      guide: ["注册并实名", "查看资源包", "创建 API Key"],
     },
     {
       id: "qianfan",
       platform: "百度千帆",
       emoji: "⛵",
       quota: "ERNIE 系列免费额度",
-      claimUrl: "https://console.bce.baidu.com/qianfan/",
-      deadline: "长期有效",
-      desc: "文心一言 ERNIE 全系模型免费试用，中文语料丰富，适合本土化场景。",
-      tags: ["需实名"],
+      claimUrl: "https://qianfan.cloud.baidu.com/",
+      deadline: "以官方公告为准",
+      desc: "文心一言系列，中文问答稳。",
+      tags: ["文心系"],
+      guide: ["登录百度智能云", "开通在线服务", "创建 API Key"],
     },
     {
       id: "hunyuan",
-      platform: "腾讯混元 Hunyuan",
+      platform: "腾讯混元",
       emoji: "🐧",
-      quota: "新用户资源包",
+      quota: "混元 lite 免费额度",
       claimUrl: "https://cloud.tencent.com/product/hunyuan",
-      deadline: "长期有效",
-      desc: "腾讯混元大模型新用户资源包，与腾讯云生态打通，适合企业集成。",
-      tags: ["需实名"],
+      deadline: "以官方公告为准",
+      desc: "混元 lite 长期低价/免费。",
+      tags: ["腾讯云"],
+      guide: ["登录腾讯云", "开通混元服务", "创建 CAM 密钥"],
     },
   ];
 }
@@ -190,6 +188,14 @@ function levelLabelOf(streak: number): string {
   return LEVEL_THRESHOLDS[lv].label;
 }
 
+/** 核实状态的中文短标签（UI 角标用） */
+export const PROBE_LABEL: Record<string, { text: string; tone: "ok" | "dead" | "warn" | "bad" }> = {
+  live: { text: "活动在线", tone: "ok" },
+  ended: { text: "已结束", tone: "dead" },
+  unknown: { text: "待确认", tone: "warn" },
+  unreachable: { text: "不可达", tone: "bad" },
+};
+
 export const useTokenWelfareStore = defineStore("tokenWelfare", {
   state: () => {
     const p = loadPersisted();
@@ -198,9 +204,18 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       claimed: p.claimed as Record<string, string>,
       streak: p.streak,
       lastClaimDate: p.lastClaimDate,
-      lastChecked: p.lastChecked,
-      /** 是否正在「刷新福利源」（Demo：模拟聚合任务拉取） */
-      refreshing: false,
+      /** 上次抓取/核实时间（毫秒） */
+      lastSync: p.lastChecked,
+      /** 每张卡的核实结果：id -> probe */
+      probes: {} as Record<string, WelfareProbeDto>,
+      /** 后端 JSON 库路径（空=未连上后端） */
+      storePath: "",
+      /** 数据落在哪：json=后端落盘 / local=浏览器预览（仅 localStorage） */
+      storage: "local" as "json" | "local",
+      /** 是否已尝试过后端加载（避免重复 init） */
+      inited: false,
+      /** 正在抓取福利源 */
+      syncing: false,
       /** Demo 用：临时覆盖连续天数（<0 表示不覆盖，用真实值），方便一眼看全四级卡面 */
       demoStreak: -1,
     };
@@ -266,19 +281,71 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
     cardLevel(state) {
       return (id: string): CardLevel => (state.claimed[id] ? this.level : 0);
     },
+    /** 某张卡的核实结果（没核实过返回 undefined） */
+    probeOf(state) {
+      return (id: string): WelfareProbeDto | undefined => state.probes[id];
+    },
+    /** 在线活动数（核实结果为 live 的条数） */
+    liveCount(state): number {
+      return Object.values(state.probes).filter((p) => p.status === "live").length;
+    },
   },
   actions: {
-    persist() {
+    /** 仅写 localStorage 副本（后端落盘失败时的保命兜底） */
+    persistLocal() {
       try {
         const data: Persisted = {
           claimed: this.claimed,
           streak: this.streak,
           lastClaimDate: this.lastClaimDate,
-          lastChecked: this.lastChecked,
+          lastChecked: this.lastSync,
         };
         localStorage.setItem(LS_KEY, JSON.stringify(data));
       } catch {
         /* 持久化失败仅影响下次启动，不影响本次交互 */
+      }
+    },
+    /** 落盘：localStorage 即时写 + 后端 JSON 异步写（不阻塞 UI） */
+    persist() {
+      this.persistLocal();
+      if (this.storage !== "json") return;
+      void api
+        .welfareSave(this.claimed, this.streak, this.lastClaimDate)
+        .then((r) => {
+          if (r?.path) this.storePath = r.path;
+        })
+        .catch(() => {
+          /* 落盘失败不影响交互；下次 claim 会重试 */
+        });
+    },
+    /**
+     * 启动初始化：从后端 JSON 库加载（首次运行则后端返回内置清单）。
+     * 后端不可用（浏览器预览 / 非 Tauri 环境）→ 保持 seed + localStorage。
+     */
+    async init(): Promise<void> {
+      if (this.inited) return;
+      this.inited = true;
+      try {
+        const d = await api.welfareLoad();
+        if (!d || !Array.isArray(d.campaigns) || d.campaigns.length === 0) return;
+        this.campaigns = d.campaigns;
+        // 后端有记录则以后端为准；后端为空而本地有记录（首次升级）则把本地推上去
+        const backendHasState = !!d.lastClaimDate || Object.keys(d.claimed || {}).length > 0;
+        if (backendHasState) {
+          this.claimed = d.claimed || {};
+          this.streak = d.streak || 0;
+          this.lastClaimDate = d.lastClaimDate || "";
+        }
+        this.lastSync = d.lastSync || this.lastSync;
+        this.storePath = d.storePath || "";
+        this.storage = "json";
+        if (!backendHasState && (Object.keys(this.claimed).length > 0 || this.lastClaimDate)) {
+          this.persist(); // 首次升级：把 localStorage 里的旧战绩迁移到 JSON 库
+        } else {
+          this.persistLocal();
+        }
+      } catch {
+        this.storage = "local";
       }
     },
     /**
@@ -304,26 +371,57 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       this.persist();
       return { ok: true, already: alreadyCard };
     },
-    /** 刷新福利源（Demo：模拟聚合任务拉取，更新 lastChecked 并保留领取状态） */
-    async refresh(): Promise<void> {
-      if (this.refreshing) return;
-      this.refreshing = true;
-      try {
-        // 真实上线：const list = await api.fetchWelfare(); this.campaigns = list;
-        await new Promise((r) => setTimeout(r, 650));
-        // 保留本地领取状态；仅把清单重置为最新种子（模拟「聚合任务」的每日产出）
-        this.campaigns = seedCampaigns();
-        this.lastChecked = Date.now();
-        this.persist();
-      } finally {
-        this.refreshing = false;
+    /**
+     * 抓取福利源 + 全量核实（真实 HTTP）：并发探测各平台活动页，
+     * 判定 live/ended/unknown/unreachable，抓到截止日则刷新卡面。
+     */
+    async sync(): Promise<{ ok: boolean; msg: string }> {
+      if (this.syncing) return { ok: false, msg: "正在抓取中，请稍候…" };
+      if (this.storage !== "json") {
+        return { ok: false, msg: "浏览器预览模式无法抓取，请在软件内使用" };
       }
+      this.syncing = true;
+      try {
+        const r = await api.welfareSync();
+        this.campaigns = r.campaigns;
+        const map: Record<string, WelfareProbeDto> = {};
+        for (const p of r.results) map[p.id] = p;
+        this.probes = map;
+        this.lastSync = r.lastSync;
+        this.persistLocal();
+        const secs = (r.elapsedMs / 1000).toFixed(1);
+        return {
+          ok: true,
+          msg: `已核实 ${r.checked} 家：在线 ${r.live} / 已结束 ${r.ended} / 待确认 ${r.unknown} / 不可达 ${r.unreachable}（${secs}s）`,
+        };
+      } catch (e) {
+        return { ok: false, msg: "抓取失败：" + errMsg(e) };
+      } finally {
+        this.syncing = false;
+      }
+    },
+    /** 单条重新核实 */
+    async verify(id: string): Promise<{ ok: boolean; msg: string }> {
+      if (this.storage !== "json") return { ok: false, msg: "浏览器预览模式无法核实" };
+      try {
+        const p = await api.welfareVerify(id);
+        this.probes = { ...this.probes, [id]: p };
+        const label = PROBE_LABEL[p.status]?.text ?? p.status;
+        const extra = p.matched ? `（命中「${p.matched}」）` : "";
+        return { ok: true, msg: `${label}${extra} · HTTP ${p.http || "-"} · ${p.latencyMs}ms` };
+      } catch (e) {
+        return { ok: false, msg: "核实失败：" + errMsg(e) };
+      }
+    },
+    /** 兼容旧调用：等价于 sync() */
+    async refresh(): Promise<void> {
+      await this.sync();
     },
     /** Demo：模拟连续天数（预览白/蓝/金/闪四级卡面），传 -1 恢复正常 */
     setDemoStreak(n: number) {
       this.demoStreak = n;
     },
-    /** Demo：清空领取记录与连续天数（方便反复演示） */
+    /** Demo：清空领取记录与连续天数（方便反复演示；同时写回后端库） */
     resetAll() {
       this.claimed = {};
       this.streak = 0;

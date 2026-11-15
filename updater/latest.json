@@ -1,10 +1,10 @@
 {
   "version": "8.0.0",
-  "notes": "WebToExeLhm v8.0.0（修复重出包）：① 修复「粘贴技术分析文本竟直接触发 [BUILD] 并报找不到 main.cpp」——新增大段纯文本 CHAT_ONLY 判定，只对话不调工具链；② compile / build 增加编译前置校验：目录为空或缺 src/main.cpp、src/main.py、src/index.html 时直接返回 NO_SOURCE_CODE，绝不调用底层编译器；③ 落实 dsh-ops 重操作分级：compile 必须先有本会话 write_file / apply_patch 成功落盘；④ 工具循环无落盘时跳过可见构建；⑤ Rust start_build 为 web_exe / html_apk 补齐 PROJECT_NO_SOURCE 硬断言。另含：网关原生健康度路由 + 渠道频控、Tool Call 救援、ExtensionHub 六大 Tab、手机远控 H5、长期记忆、孤儿 WebView2 清理。",
-  "pub_date": "2026-11-15T07:07:24Z",
+  "notes": "WebToExeLhm v8.0.0（正式封版）：统一意图分类（CHAT/ANALYZE/CREATE/MODIFY/BUILD），杜绝粘贴文本误触发构建；compile 等待真实 BuildDone、失败结构化回灌、未成功禁止 finish；工具渐进式披露（core/on-demand + load_tool）；ToolError(code/message/context) 前后端统一，编译错误自动解析文件/行号/修复建议；任务队列（排队/取消/断点续跑）；项目记忆按项目根隔离持久化；force_extract_web 接入 Agent 决策链，代码截断时自动静默强制抓取；修复网关聚合丢失 tool_calls 导致真实模型 Function Calling 失效；首启引导卡居中于中栏且不拦截网页点击。",
+  "pub_date": "2026-11-15T11:08:13Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTl3MWNNdmhqWExjSUxkVE5PTGVBdXRCTWluTTBRYlJBREV0c1ZaNzhWT0FLSlRTMjhsWEpQQUdjQVV2Qmx0YUZpY1V4YmxybVJvSTRyblJ4dVZ1U0FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzI2NDQ0CWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCjFXSjN3dEJ1d0lOclA4MlZHSTRWTVY1b0ZncVJSNmxXUEoxWE9BWlppSXFTazE4T0VPMVowWGF0SldyRGdGVzlYR29jNVA4OWxTeUExb3IzU3M0b0RBPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXdETnFlaFhhQkNScS93QTNZM3ozTFY2YkNYQ0JCc3pHR3UwNms3ZEVTMkJOTjhrR3JLdGhoV0JBYjVnODA3bDN5QjBDY01pVjdsUjJmalZPOFQ5elE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzQwODAwCWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCkdkM3RlZ3daMFhXZzZTQS9rQmRqbHVIZ0FzcTJGTHkzNFFFWjFQcHZncUV3YjBCeGtLYVlwSDBiUUVoOXpuVS9ET3UrWklaWCtKYnhpR3E1MERCYUF3PT0K",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
     }
   }

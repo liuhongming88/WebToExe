@@ -7,12 +7,13 @@
        · Demo：演示连续天数 + 一键点亮全部，方便一眼看全四级卡面
      纯前端 Demo（localStorage 持久化），不影响 V8.0 编译/构建主线。 -->
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import {
   useTokenWelfareStore,
   LEVEL_THRESHOLDS,
+  PROBE_LABEL,
   type WelfareCampaign,
 } from "../../stores/tokenWelfare";
 
@@ -25,10 +26,15 @@ const detail = ref<WelfareCampaign | null>(null);
 /** 演示连续天数预设（覆盖 0/白/蓝/金/闪 各级） */
 const demoOptions = [0, 3, 8, 18, 33];
 
-/** 距上次刷新福利源多久（模拟聚合任务） */
+/** 启动即从后端 JSON 库加载（首次运行后端返回内置清单） */
+onMounted(() => {
+  void store.init();
+});
+
+/** 距上次抓取/核实多久 */
 const checkedAgo = computed(() => {
-  if (!store.lastChecked) return "";
-  const ms = Date.now() - store.lastChecked;
+  if (!store.lastSync) return "";
+  const ms = Date.now() - store.lastSync;
   const m = Math.floor(ms / 60000);
   if (m < 1) return "刚刚";
   if (m < 60) return `${m} 分钟前`;
@@ -41,6 +47,28 @@ const checkedAgo = computed(() => {
 function cardLevelShort(id: string): string {
   if (!store.isClaimed(id)) return "";
   return LEVEL_THRESHOLDS[store.cardLevel(id)].short;
+}
+
+/** 核实角标文案（没核实过返回空） */
+function probeText(id: string): string {
+  const p = store.probeOf(id);
+  return p ? (PROBE_LABEL[p.status]?.text ?? p.status) : "";
+}
+
+/** 核实角标色调 */
+function probeTone(id: string): string {
+  const p = store.probeOf(id);
+  return p ? (PROBE_LABEL[p.status]?.tone ?? "warn") : "";
+}
+
+/** 核实角标 tooltip */
+function probeTip(id: string): string {
+  const p = store.probeOf(id);
+  if (!p) return "尚未核实";
+  const parts = [`状态：${PROBE_LABEL[p.status]?.text ?? p.status}`, `HTTP ${p.http || "-"}`, `${p.latencyMs}ms`];
+  if (p.matched) parts.push(`命中「${p.matched}」`);
+  if (p.error) parts.push(p.error);
+  return parts.join(" · ");
 }
 
 /** 领取一张卡（点亮 + 推进连续天数），随后弹详情引导去官方页领取 */
@@ -68,10 +96,28 @@ async function gotoClaim(c: WelfareCampaign) {
   }
 }
 
-/** 刷新福利源（模拟聚合任务） */
+/** 单条重新核实（真实 HTTP 探测活动是否仍在线） */
+async function verifyOne(c: WelfareCampaign) {
+  const r = await store.verify(c.id);
+  toast.push(r.ok ? `「${c.platform}」${r.msg}` : r.msg, r.ok ? 4200 : 5000);
+}
+
+/**
+ * 代领：打开官方页 + 同时核实活动状态 + 弹出分步指引。
+ * 不做模拟点击（各平台必需登录态，视觉代领必然失败），把「点哪、填什么」讲清楚。
+ */
+async function assistClaim(c: WelfareCampaign) {
+  detail.value = c;
+  toast.push(`已打开「${c.platform}」领取页，按指引走 3 步即可`, 3600);
+  await gotoClaim(c);
+  const r = await store.verify(c.id);
+  if (!r.ok) toast.push(r.msg, 4500);
+}
+
+/** 抓取福利源（真实 HTTP：并发核实 8 家平台的活动页） */
 async function refresh() {
-  await store.refresh();
-  toast.push("福利源已刷新（演示数据）", 2200);
+  const r = await store.sync();
+  toast.push(r.msg, r.ok ? 5200 : 4200);
 }
 
 /** Demo：设置演示连续天数 */
@@ -122,14 +168,24 @@ function demoLightAll() {
       </div>
     </div>
 
-    <!-- ===== 工具条：刷新 + 演示控制 ===== -->
+    <!-- ===== 工具条：抓取核实 + 数据源 + 演示控制 ===== -->
     <div class="tw-toolbar">
-      <button class="tw-refresh" :disabled="store.refreshing" @click="refresh">
-        <span v-if="store.refreshing" class="tw-spin" />
+      <button class="tw-refresh" :disabled="store.syncing" @click="refresh">
+        <span v-if="store.syncing" class="tw-spin" />
         <span v-else>🔄</span>
-        刷新福利源
+        {{ store.syncing ? "抓取核实中…" : "抓取并核实福利源" }}
       </button>
-      <span v-if="checkedAgo" class="tw-checked">更新于 {{ checkedAgo }}</span>
+      <span v-if="checkedAgo" class="tw-checked">核实于 {{ checkedAgo }}</span>
+      <span
+        class="tw-store"
+        :class="{ local: store.storage !== 'json' }"
+        :title="store.storePath || '浏览器预览模式：仅写 localStorage'"
+      >
+        {{ store.storage === "json" ? "💾 本地 JSON 库" : "🧪 预览模式" }}
+        <template v-if="store.storage === 'json' && store.liveCount">
+          · 在线 {{ store.liveCount }}
+        </template>
+      </span>
       <div class="tw-demo">
         <span class="tw-demo-label">🎚️ 演示连续天数</span>
         <button
@@ -161,6 +217,15 @@ function demoLightAll() {
           <!-- 正面：未领取（灰色带锁） -->
           <div class="tw-face tw-front">
             <div class="tw-lock">🔒</div>
+            <!-- 核实角标：抓取后显示活动在线 / 已结束 / 待确认 / 不可达 -->
+            <span
+              v-if="probeText(c.id)"
+              class="tw-probe"
+              :class="probeTone(c.id)"
+              :title="probeTip(c.id)"
+            >
+              {{ probeText(c.id) }}
+            </span>
             <div class="tw-front-emoji">{{ c.emoji }}</div>
             <div class="tw-front-platform">{{ c.platform }}</div>
             <div class="tw-front-quota">{{ c.quota }}</div>
@@ -200,15 +265,31 @@ function demoLightAll() {
           <span class="tw-meta-item">⏳ 截止：{{ detail.deadline }}</span>
           <span v-for="t in detail.tags" :key="t" class="tw-tag">{{ t }}</span>
         </div>
+
+        <!-- 核实结果：抓取或单条核实后显示（真实 HTTP 探测） -->
+        <div v-if="probeText(detail.id)" class="tw-verify" :class="probeTone(detail.id)">
+          <b>{{ probeText(detail.id) }}</b>
+          <span class="tw-verify-detail">{{ probeTip(detail.id) }}</span>
+        </div>
+
+        <!-- 代领指引：打开官方页后照着走（各平台要登录，模拟点击不可靠） -->
+        <div v-if="detail.guide && detail.guide.length" class="tw-guide">
+          <div class="tw-guide-title">🤖 代领指引 · 打开页面后照走</div>
+          <ol>
+            <li v-for="(g, i) in detail.guide" :key="i">{{ g }}</li>
+          </ol>
+        </div>
+
         <div class="tw-detail-actions">
           <button v-if="!store.isClaimed(detail.id)" class="tw-btn-primary" @click="claim(detail)">
             一键领取并点亮
           </button>
-          <button class="tw-btn-go" @click="gotoClaim(detail)">🚀 前往官方领取页</button>
+          <button class="tw-btn-go" @click="assistClaim(detail)">🤖 打开领取页 + 核实活动状态</button>
+          <button class="tw-btn-plain" @click="verifyOne(detail)">🔍 只核实（不打开浏览器）</button>
         </div>
         <p class="tw-detail-note">
-          提示：本页为福利聚合导航，领取动作以各平台官方活动页为准。
-          （自动核实 / OSWorker 代领为后续增强项）
+          「一键领取」= 点亮本软件内卡牌并推进连续天数；真实领取以各平台官方页为准（需登录/实名）。
+          核实由后端并发 HTTP 探测活动页，判定「在线 / 已结束 / 待确认 / 不可达」，抓不到不臆断。
         </p>
       </div>
     </div>
@@ -351,6 +432,21 @@ function demoLightAll() {
 }
 @keyframes tw-rot { to { transform: rotate(360deg); } }
 .tw-checked { color: #7d89a0; }
+/* 数据源标识：💾 本地 JSON 库 / 🧪 预览模式 */
+.tw-store {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 220, 170, 0.35);
+  background: rgba(120, 220, 170, 0.1);
+  color: #8fe0b4;
+  font-size: 11px;
+  cursor: help;
+}
+.tw-store.local {
+  border-color: rgba(200, 180, 110, 0.35);
+  background: rgba(200, 180, 110, 0.1);
+  color: #d8c684;
+}
 .tw-demo {
   margin-left: auto;
   display: inline-flex;

@@ -206,6 +206,66 @@ export interface FetchUrlResult {
   error?: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// 🎁 Token 福利聚合（V8.0 用户增长）—— 后端 commands/welfare.rs 为唯一数据源
+// ---------------------------------------------------------------------------
+
+/** 一条福利活动（前端一张卡牌） */
+export interface WelfareCampaignDto {
+  id: string;
+  platform: string;
+  emoji: string;
+  quota: string;
+  claimUrl: string;
+  deadline: string;
+  desc: string;
+  tags: string[];
+  /** 分步领取指引（代领照着走） */
+  guide?: string[];
+  probeUrl?: string;
+  probeKeywords?: string[];
+}
+
+/** 活动核实状态：在线 / 已结束 / 未识别（SPA 空壳或拦截）/ 不可达 */
+export type WelfareProbeStatus = "live" | "ended" | "unknown" | "unreachable";
+
+/** 单条核实结果 */
+export interface WelfareProbeDto {
+  id: string;
+  status: WelfareProbeStatus;
+  http: number;
+  title: string;
+  latencyMs: number;
+  /** 命中的判定词（空=未命中） */
+  matched: string;
+  deadline?: string | null;
+  error?: string | null;
+}
+
+/** welfare_load 返回：活动列表 + 领取状态 + 落盘路径 */
+export interface WelfareLoadDto {
+  campaigns: WelfareCampaignDto[];
+  claimed: Record<string, string>;
+  streak: number;
+  lastClaimDate: string;
+  lastSync: number;
+  storePath: string;
+  fresh: boolean;
+}
+
+/** welfare_sync 返回：全量核实汇总 */
+export interface WelfareSyncDto {
+  checked: number;
+  live: number;
+  ended: number;
+  unknown: number;
+  unreachable: number;
+  results: WelfareProbeDto[];
+  campaigns: WelfareCampaignDto[];
+  lastSync: number;
+  elapsedMs: number;
+}
+
 /** prompts.chat 提示词单条命中（V8.0 生态王牌） */
 export interface PromptHit {
   id: string;
@@ -1378,6 +1438,17 @@ export const api = {
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
   /** V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本（no_proxy 直连，不剥 HTML，供 JSON.parse） */
   fetchRawText: (url: string) => invoke<FetchUrlResult>("fetch_raw_text", { url }),
+  /** 🎁 Token 福利：读取本地 JSON 库（活动列表 + 领取状态 + 连续天数 + 上次同步） */
+  welfareLoad: () => invoke<WelfareLoadDto>("welfare_load"),
+  /** 🎁 Token 福利：领取状态落盘（%APPDATA%/WebToExeLhm/welfare/state.json，原子写） */
+  welfareSave: (claimed: Record<string, string>, streak: number, lastClaimDate: string) =>
+    invoke<{ ok: boolean; path: string }>("welfare_save", {
+      state: { claimed, streak, lastClaimDate },
+    }),
+  /** 🎁 Token 福利：并发抓取全部福利源（真实 HTTP 核实活动是否在线，结果缓存落盘） */
+  welfareSync: () => invoke<WelfareSyncDto>("welfare_sync"),
+  /** 🎁 Token 福利：单条重新核实 */
+  welfareVerify: (id: string) => invoke<WelfareProbeDto>("welfare_verify", { id }),
   /** V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key、零体积增量）。
    *  纯 HTTP 无状态 JSON-RPC tools/call；limit 默认 10 上限 50；type/category/tag/cursor 可选。 */
   promptSearch: (args: {
