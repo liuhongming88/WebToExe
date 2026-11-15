@@ -501,8 +501,11 @@ watch(
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(2px);
 }
-/* 内嵌形态：撑满外层 Tab，去掉遮罩与浮层视觉 */
-.mask-embedded {
+/* 内嵌形态：撑满外层 Tab，去掉遮罩与浮层视觉。
+   用双类选择器(.mask.mask-embedded / .modal.modal-embedded)提高优先级，
+   确保覆盖下方 .mask / .modal 基础样式（同单类优先级时后者会覆盖前者，
+   曾导致 embedded 宽度被 .modal 的 width:680px 压回固定值 → 面板只占左边一小块）。 */
+.mask.mask-embedded {
   position: static;
   inset: auto;
   z-index: auto;
@@ -510,12 +513,13 @@ watch(
   backdrop-filter: none;
   display: block;
 }
-.modal-embedded {
+.modal.modal-embedded {
   width: 100%;
   max-width: none;
   max-height: none;
   height: 100%;
   border: none;
+  border-radius: 0;
   box-shadow: none;
   background: transparent;
   padding: 0;
