@@ -18,6 +18,7 @@ mod publish;
 mod reports;
 mod security;
 mod skills;
+pub mod tool_error;
 mod qt;
 mod toolchain;
 mod updater_manifest;
@@ -451,6 +452,11 @@ pub fn run() {
             memory::memory_remove_fix,
             memory::memory_remove_env,
             memory::memory_clear,
+            // V8.0 用户增长：Token 福利聚合（本地 JSON 落盘 + 福利源抓取 + 自动核实）
+            commands::welfare::welfare_load,
+            commands::welfare::welfare_save,
+            commands::welfare::welfare_sync,
+            commands::welfare::welfare_verify,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，

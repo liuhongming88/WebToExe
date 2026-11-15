@@ -108,8 +108,14 @@ describe("salvageToolCalls · 必须拒绝的情形", () => {
     expect(r.calls).toHaveLength(0);
   });
 
-  it("不可用工具（ask_user）丢弃", () => {
+  it("ask_user 已接入澄清 UI：带 question 时可被救援", () => {
     const r = salvageToolCalls('{"name":"ask_user","arguments":{"question":"要继续吗"}}');
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].name).toBe("ask_user");
+  });
+
+  it("未注册工具名丢弃", () => {
+    const r = salvageToolCalls('{"name":"totally_not_a_tool","arguments":{"x":1}}');
     expect(r.calls).toHaveLength(0);
   });
 

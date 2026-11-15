@@ -20,6 +20,32 @@ import { useLogStore } from "./log";
 const PROMPT_ENV_LIMIT = 12;
 const PROMPT_FIX_LIMIT = 5;
 const PROMPT_PREF_LIMIT = 20;
+/** Prompt 里最多携带的项目事实条数 */
+const PROMPT_PROJECT_LIMIT = 8;
+
+/** 项目记忆的 key 前缀：proj.<项目 hash>.<字段>，与全局偏好同库存放，注入时按前缀隔离 */
+const PROJECT_PREFIX = "proj.";
+
+/** 项目字段的展示名与固定顺序（未知字段排在后面） */
+const PROJECT_FIELD_LABEL: Record<string, string> = {
+  stack: "技术栈",
+  entry: "入口文件",
+  artifact: "上次产物",
+  last: "上次完成",
+  note: "项目约定",
+};
+const PROJECT_FIELD_ORDER = ["stack", "entry", "artifact", "last", "note"];
+
+/**
+ * 项目路径 → 短稳定 hash（djb2 / base36）。
+ * 用 hash 而不是整条路径，是为了让偏好面板里的 key 不至于长到无法阅读。
+ */
+export function projectKeyOf(root: string): string {
+  const p = String(root || "").trim().toLowerCase();
+  let h = 5381;
+  for (let i = 0; i < p.length; i++) h = ((h << 5) + h + p.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
 
 export const useMemoryStore = defineStore("memory", {
   state: () => ({
@@ -40,9 +66,11 @@ export const useMemoryStore = defineStore("memory", {
     /**
      * 注入 System Prompt 顶部的长期记忆块。
      * 只挑「当前还用得上」的：环境经验（库→路径）、UI 偏好、最近踩过的坑。
+     * 项目记忆（proj. 前缀）单独走 projectPromptBlock，避免挤占全局偏好的预算。
      */
     promptBlock: (s): string => {
       if (!s.env.length && !s.prefs.length && !s.fixes.length) return "";
+      const globalPrefs = s.prefs.filter((p) => !p.key.startsWith(PROJECT_PREFIX));
       const lines = ["【长期记忆 · 平台已沉淀的经验（优先复用，禁止重复踩坑）】"];
       if (s.env.length) {
         lines.push("已部署可用库（编译时可直接引用，无需重新下载）：");
@@ -50,9 +78,9 @@ export const useMemoryStore = defineStore("memory", {
           lines.push(`- ${e.lib}：${e.path}`);
         }
       }
-      if (s.prefs.length) {
+      if (globalPrefs.length) {
         lines.push("用户偏好（除非本次需求明确要求改变，否则默认沿用）：");
-        for (const p of s.prefs.slice(0, PROMPT_PREF_LIMIT)) {
+        for (const p of globalPrefs.slice(0, PROMPT_PREF_LIMIT)) {
           lines.push(`- ${p.key}：${p.value}`);
         }
       }
@@ -61,6 +89,34 @@ export const useMemoryStore = defineStore("memory", {
         for (const f of s.fixes.slice(0, PROMPT_FIX_LIMIT)) {
           lines.push(`- 报错「${f.error}」→ 修复：${f.fix}`);
         }
+      }
+      return lines.join("\n");
+    },
+
+    /**
+     * 当前项目的记忆块（按项目根隔离）。
+     * 换项目时自动只带该项目的事实，不会把 A 项目的技术栈套到 B 项目上。
+     */
+    projectPromptBlock: (s) => (root: string | null | undefined): string => {
+      const key = projectKeyOf(root ?? "");
+      if (!root || !key) return "";
+      const prefix = `${PROJECT_PREFIX}${key}.`;
+      const facts = s.prefs
+        .filter((p) => p.key.startsWith(prefix))
+        .map((p) => ({ field: p.key.slice(prefix.length), value: p.value }))
+        .filter((f) => f.field && f.value);
+      if (!facts.length) return "";
+      const rank = (field: string) => {
+        const i = PROJECT_FIELD_ORDER.indexOf(field);
+        return i === -1 ? PROJECT_FIELD_ORDER.length : i;
+      };
+      facts.sort((a, b) => rank(a.field) - rank(b.field));
+      const lines = [
+        "【项目记忆 · 本项目的既有事实（沿用，不要在无明确要求时推翻）】",
+        `项目目录：${root}`,
+      ];
+      for (const f of facts.slice(0, PROMPT_PROJECT_LIMIT)) {
+        lines.push(`- ${PROJECT_FIELD_LABEL[f.field] ?? f.field}：${f.value}`);
       }
       return lines.join("\n");
     },
@@ -114,6 +170,33 @@ export const useMemoryStore = defineStore("memory", {
         return 0;
       }
     },
+    /**
+     * 沉淀一组项目事实（stack / entry / artifact / last / note）。
+     * 与全局偏好同库（proj.<hash>.<字段>），只是 key 带项目前缀；
+     * 值没变化就跳过，最后统一 reload 一次，避免 N 次 IPC。
+     */
+    async rememberProjectFacts(root: string | null | undefined, facts: Record<string, string>) {
+      const key = projectKeyOf(root ?? "");
+      if (!root || !key) return;
+      const entries = Object.entries(facts)
+        .map(([f, v]) => [f.trim(), String(v ?? "").trim()] as const)
+        .filter(([f, v]) => f && v);
+      if (!entries.length) return;
+      let changed = false;
+      try {
+        for (const [field, value] of entries) {
+          const k = `${PROJECT_PREFIX}${key}.${field}`;
+          const old = this.prefs.find((p) => p.key === k);
+          if (old && old.value === value) continue; // 无变化不重复落盘
+          await api.memoryRememberPref(k, value);
+          changed = true;
+        }
+        if (changed) await this.load();
+      } catch {
+        // 项目记忆落盘失败不影响主流程
+      }
+    },
+
     /** 场景 B（偏好）：记录一条用户偏好（如 ui.theme = dark） */
     async rememberPref(key: string, value: string) {
       const k = key.trim();

@@ -981,6 +981,8 @@ onMounted(() => {
                 </div>
               </Transition>
             </div>
+            <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
+            <OnboardingOverlay />
           </section>
         </div>
 
@@ -1009,8 +1011,6 @@ onMounted(() => {
             <CodePreview />
           </div>
           <LogDrawer v-show="layout.showLog && !layout.vibe" />
-          <!-- 首启引导蒙层只盖右栏代码区，中间网页必须露出供用户登录 -->
-          <OnboardingOverlay />
         </section>
       </div>
     </div>

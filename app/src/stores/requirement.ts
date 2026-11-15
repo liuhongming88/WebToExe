@@ -539,6 +539,130 @@ export function isAnalyzeIntent(text: string): boolean {
   return ANALYZE_INTENT_RE.test(t);
 }
 
+// ---------- 纯聊天（CHAT_ONLY）判定：大段纯文本绝不触发工具链 ----------
+
+/** 启用 CHAT_ONLY 判定的最小字数（去空白后）：短指令一律按原流程走 */
+export const CHAT_ONLY_MIN_CHARS = 100;
+
+/**
+ * 命令式执行短语：「请/帮我 + 动词」。
+ * 只收录明确的命令式搭配，避免技术文章里顺带出现的「生成」「执行」被误判成任务。
+ */
+const EXEC_PHRASE_RE =
+  /(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接)\s*(写|做|实现|开发|制作|构建|生成|创建|搭建|搭|搞|运行|执行|编译|打包|修复|修改|优化|重构|部署|安装|跑)/;
+
+/** 「动词 + 交付物」：如「生成一个贪吃蛇游戏」「写个工具」 */
+const EXEC_OBJECT_RE =
+  /(写|做|实现|开发|制作|构建|生成|创建|搭建|运行|编译|打包|修复|修改|优化|重构|部署|安装)(一个|个|一下|下|一份|一套|整套|完整|新的)?\s*[A-Za-z0-9_\u4e00-\u9fa5]{0,12}(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api)/i;
+
+/**
+ * 是否「纯聊天」意图（CHAT_ONLY）。
+ *
+ * 判定规则（刘总反馈：粘贴技术分析文本竟触发 [BUILD]）：
+ * - 只拦大段纯文本（去空白后 > 100 字），短指令不受影响；
+ * - 出现代码块 / 命令式执行短语 / 「动词+交付物」→ 仍是执行任务；
+ * - 其余（技术说明、架构讨论、长段提问）判定为纯聊天：只回复对话，
+ *   严禁进入 toolLoop、严禁写盘、严禁调用编译器。
+ */
+export function isChatOnlyIntent(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t) return false;
+  const chars = t.replace(/\s+/g, "").length;
+  if (chars <= CHAT_ONLY_MIN_CHARS) return false;
+  if (/```/.test(t)) return false;
+  if (EXEC_PHRASE_RE.test(t) || EXEC_OBJECT_RE.test(t)) return false;
+  return true;
+}
+
+/** 开发者终端统一意图：默认 CHAT，只有明确执行信号才允许进入写盘或构建链路。 */
+export type UserIntent = "CHAT" | "ANALYZE" | "CREATE" | "MODIFY" | "BUILD";
+
+const CREATE_PREFIX_RE =
+  /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(写|做|实现|开发|制作|生成|创建|搭建|搭|搞)(一个|个|一下|下|一份|一套|整套|完整|新的)?/i;
+const CREATE_BUILD_OBJECT_RE =
+  /^(帮我|请|麻烦|给我|替我|我要|我想|需要你)?\s*构建(一个|个|一份|一套|整套|完整|新的)/i;
+const MODIFY_PREFIX_RE =
+  /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(再|继续|接着)?\s*(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改一下|改下)/i;
+const MODIFY_OBJECT_RE = /^(把|将).{0,40}(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为)/i;
+const BUILD_PREFIX_RE =
+  /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(重新|再次|再|继续)?\s*(编译|构建|打包)(一下|下)?/i;
+const BUILD_OBJECT_RE =
+  /^(把|将)(当前|这个|已有|现有)?(项目|工程|代码|源码|程序|应用)?(重新|再次|再)?(编译|构建|打包)(一下|下)?/i;
+
+/**
+ * 统一意图分类（同步、确定性、可单测）：
+ * 1. 创建 / 修改优先于构建，避免「写代码并编译」被截成只编译旧项目；
+ * 2. 显式构建指令优先于长文本聊天判定；
+ * 3. 分析优先于 CHAT_ONLY，确保项目分析仍注入本地源码；
+ * 4. 没有明确执行信号时一律 CHAT，绝不靠猜测触发工具链。
+ */
+export function classifyUserIntent(text: string): UserIntent {
+  const t = String(text || "").trim();
+  if (!t) return "CHAT";
+  if (CREATE_PREFIX_RE.test(t) || CREATE_BUILD_OBJECT_RE.test(t)) return "CREATE";
+  if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t)) return "MODIFY";
+  if (BUILD_PREFIX_RE.test(t) || BUILD_OBJECT_RE.test(t)) return "BUILD";
+  if (isAnalyzeIntent(t)) return "ANALYZE";
+  return "CHAT";
+}
+
+/** 纯寒暄 / 致谢 / 身份询问：短句也应当只回话，不进开发流水线 */
+const GREETING_RE =
+  /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么)[!！?？。.~\s]*$/i;
+
+/**
+ * 三模式共享的「纯聊天回合」判定。
+ *
+ * 为什么不直接用 `classifyUserIntent(...) === "CHAT"`：
+ * 专业 / 儿童模式的用户习惯只打一个名词（如「贪吃蛇」）就要求出码，
+ * 这类极短输入交给既有网页流水线仍然是对的。因此只有两类才判定为纯聊天：
+ *   ① 长段纯文本且没有执行信号（`isChatOnlyIntent`，粘贴技术分析文本的典型场景）；
+ *   ② 明确的寒暄 / 致谢 / 身份询问。
+ * 其余 CHAT 结果保持原流水线，避免把「只打名词」误伤成聊天。
+ */
+export function isPureChatTurn(text: string): boolean {
+  const t = String(text || "").trim();
+  if (!t) return false;
+  if (classifyUserIntent(t) !== "CHAT") return false;
+  return isChatOnlyIntent(t) || GREETING_RE.test(t);
+}
+
+/* ---------------- 复杂任务拆解 ---------------- */
+
+/** 行首枚举：1. / 1、/ 1) / （1）/ ① / - / * / • */
+const ENUM_LINE_RE = /^\s*(?:\d{1,2}[.、)）]|[(（]\d{1,2}[)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[-*•·])\s*(.+)$/;
+
+/**
+ * 把复杂需求拆成可逐步执行的子任务（不调模型，纯规则，稳定可测）。
+ *
+ * 只认**显式枚举**，不猜语义：
+ *   ① 多行枚举列表（1. / 一、/ ① / - 开头）；
+ *   ② 单行分号枚举（「支持 A；支持 B；支持 C」，至少 3 段且每段足够长）。
+ * 拿不准时返回空数组 —— 宁可整段交给模型，也不要把一句话切碎成假的待办。
+ */
+export function decomposeRequirement(text: string, max = 6): string[] {
+  const src = String(text || "");
+  let items: string[] = [];
+
+  for (const line of src.split(/\r?\n/)) {
+    const m = line.match(ENUM_LINE_RE);
+    if (m) items.push(m[1]);
+  }
+
+  if (items.length < 2) {
+    const parts = src
+      .split(/[；;]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // 分号兜底要求 3 段以上：两段分号往往只是一句正常的话，不是任务清单
+    if (parts.length >= 3) items = parts;
+  }
+
+  const cleaned = [...new Set(items.map((s) => s.replace(/[。.；;，,\s]+$/, "").trim()))]
+    .filter((s) => s.length >= 4 && s.length <= 120);
+  return cleaned.length >= 2 ? cleaned.slice(0, max) : [];
+}
+
 export interface WebTargetPick {
   target: string;
   /** 给用户看的 [Router] 提示文案 */

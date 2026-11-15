@@ -11,6 +11,7 @@ import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import {
   executeTool,
+  onDemandToolSummaries,
   toolSchemasForModel,
   type ToolCall,
   type ToolContext,
@@ -26,6 +27,7 @@ import {
   bumpVersion,
   diffPlans,
   extractPlanFromText,
+  isPlanSettled,
   planDiffToLog,
   planToSummary,
   type Plan,
@@ -57,6 +59,8 @@ export type ModelChatFn = (
 export interface ModelToolLoopOptions extends ToolContext {
   system: string;
   user: string;
+  /** 已裁剪的最近对话与执行摘要；只允许 user / assistant，绝不携带历史工具调用或大段源码。 */
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
   /** 最多往返轮数（默认 6） */
   maxTurns?: number;
   maxTokens?: number;
@@ -78,6 +82,11 @@ export interface ModelToolLoopOptions extends ToolContext {
    */
   expectBuild?: boolean;
   /**
+   * 协作式取消：每轮开头调用一次，返回 true 则停止循环并返回 stopReason="canceled"。
+   * 放在轮次边界而不是工具内部，保证不会把一次进行中的落盘/编译切成半截。
+   */
+  shouldStop?: () => boolean;
+  /**
    * V8.0 能力缺口自主补全：scavenge_skill 返回 awaiting 时回调（黄卡【允许/拒绝】）。
    * 返回 true=已安装并热重载（循环继续下一轮，模型带新工具重试），false=用户拒绝（降级 needs_user）。
    * 缺省回退到 autoScavenge store 的 Promise 化黄卡。
@@ -95,7 +104,16 @@ export interface ModelToolStep {
   result: ToolResult;
 }
 
-export type ModelLoopStopReason = "final" | "max_turns" | "tool_error" | "needs_user" | "chat_failed";
+export type ModelLoopStopReason =
+  | "final"
+  | "max_turns"
+  | "tool_error"
+  | "needs_user"
+  | "chat_failed"
+  /** 模型/网关不支持 Function Calling：只输出代码块文本，一次工具都没调 → 交给上层代码块流水线降级 */
+  | "no_tool_calling"
+  /** 用户取消：每轮开头检查 shouldStop，命中后干净退出（不硬杀进行中的编译） */
+  | "canceled";
 
 export interface ModelToolLoopResult {
   ok: boolean;
@@ -193,11 +211,36 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const systemText = opts.disablePlanProtocol
     ? opts.system
     : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
+  // 渐进式披露：on-demand 工具只给一行摘要 + 展开指令，完整 schema 由 load_tool 按需拉取
+  const onDemand = onDemandToolSummaries();
+  const disclosureBlock = [
+    "",
+    onDemand
+      ? [
+          "【按需工具（渐进式披露）】以下工具只给摘要，未下发参数定义：",
+          onDemand,
+          "需要用到其中某个工具时，先调用 load_tool 展开它的完整参数，再调用该工具；不要凭猜测填参数。",
+        ].join("\n")
+      : "",
+    "【结构化错误铁律】当工具返回 ok:false / success:false 时：",
+    "① 优先读 error.context.suggestion 与 error.context.file/line 定位问题并定点修复；",
+    "② 禁止在错误信息不明确时盲目重复上一次调用；",
+    "③ 同一工具连续失败 2 次必须改变策略（换工具 / 先 read_file 确认现状 / 用 load_tool 查参数）。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const history = (opts.history ?? [])
+    .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim())
+    .slice(-12)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
   const messages: ModelMessage[] = [
-    { role: "system", content: systemText },
+    { role: "system", content: `${systemText}${disclosureBlock}` },
+    ...history,
     { role: "user", content: opts.user },
   ];
-  const tools = toolSchemasForModel();
+  /** 本次会话已展开的 on-demand 工具（load_tool 写入；每轮据此重算 schema） */
+  const disclosed = new Set<string>();
+  const toolCtx: ToolContext = { ...opts, disclosedTools: disclosed };
   const steps: ModelToolStep[] = [];
   const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
   const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
@@ -207,6 +250,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let wroteSource = false;
   let compiled = false;
   let buildNudges = 0;
+  /** 计划驱动：模型带着未完成步骤提前 finish 时的推进次数 */
+  let planNudges = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -219,9 +264,21 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
+    // 协作式取消：轮次边界检查，避免把进行中的落盘 / 编译切成半截
+    if (opts.shouldStop?.()) {
+      return done({
+        ok: false,
+        stopReason: "canceled",
+        content: "任务已被用户取消",
+        model,
+        steps,
+        messages,
+      });
+    }
     let r: ModelChatResponse;
     try {
-      r = await chat(messages, tools, opts.maxTokens);
+      // 每轮重算：load_tool 展开后，下一轮立即带上完整 schema
+      r = await chat(messages, toolSchemasForModel({ disclosed }), opts.maxTokens);
     } catch (e) {
       return done({
         ok: false,
@@ -277,6 +334,20 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
         });
       }
+      // V8.0 无 Tool Calling 降级：这是「模型/网关不支持 function calling」的可靠兜底。
+      // 特征：本轮要产出构建物，但模型从第一轮起就一次工具都没调过，却直接吐了代码块。
+      // 此前会当成 final(ok=true) 收尾，上层误判「本轮没落盘 → 跳过编译」，任务静默半途而废。
+      // 现在明确返回 no_tool_calling，交给调用方的代码块流水线（写盘 → 编译 → 修复）降级完成。
+      if (opts.expectBuild && steps.length === 0 && /```[a-zA-Z0-9_+-]*[ \t]*\r?\n[\s\S]*?```/.test(content)) {
+        return done({
+          ok: false,
+          stopReason: "no_tool_calling",
+          content: "当前模型/网关未返回 tool_calls（可能不支持 Function Calling），仅有代码块文本，交由上层代码块流水线降级执行",
+          model,
+          steps,
+          messages,
+        });
+      }
       return done({
         ok: !!content,
         stopReason: content ? "final" : "chat_failed",
@@ -309,25 +380,32 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         // 模型若在 analyze_ui_style / list_dir 等前置分析步骤未完成时就调用 compile，
         // 平台绝不提前触发真实构建（否则会在空目录或旧产物上误编译），
         // 而是结构化打回让模型先写码，严格按 plan 步骤顺序推进。
+        // V8.0 纯文本拦截（刘总反馈）：粘贴大段纯文本/说明文时模型可能上来就调 compile，
+        // 本轮没有任何 write_file/apply_patch 落盘成功 → 明确判定「没有待编译的源码」，
+        // 直接拦截并给可读提示，避免在空目录上误编译导致界面状态错乱。
         result = {
           ok: false,
           tool: c.name,
           error: {
-            code: "EXEC_FAILED",
+            code: "NO_SOURCE_CODE",
             message:
-              "构建顺序错误：还没有写入源码。请先调用 write_file / apply_patch 落盘可编译源码，再调用 compile。平台已跳过本次构建，避免在旧产物上误编译。",
+              "当前没有待编译的源码：本轮尚未执行 write_file / apply_patch 落盘任何代码文件。若你只是想分析或提问，直接回复文本即可，无需编译；若要生成程序，请先调用 write_file / apply_patch 落盘可编译源码，再调用 compile。平台已跳过本次构建，避免在空目录或旧产物上误编译。",
           },
           elapsedMs: 0,
         };
       } else {
-        result = await executeTool(call, opts);
+        result = await executeTool(call, toolCtx);
       }
       steps.push({ turn, call, result });
       // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建。
       // compiled 只认「真正触发成功的构建」——被门禁拦下或失败的 compile 不置位，
       // 这样 expectBuild 的自动推进仍能在「写完源码但没编译成」时把任务推回模型。
-      if (c.name === "write_file" || c.name === "apply_patch") wroteSource = true;
-      if ((c.name === "compile" || c.name === "build") && result.ok) compiled = true;
+      if ((c.name === "write_file" || c.name === "apply_patch") && result.ok) wroteSource = true;
+      if (c.name === "compile" || c.name === "build") {
+        const data = result.data as { ok?: boolean; durationMs?: number } | undefined;
+        // startBuild 的 { buildId } 只代表受理；只有 BuildDone(ok:true) 才算构建成功。
+        compiled = result.ok && data?.ok === true && typeof data.durationMs === "number";
+      }
       traceEvent("tool", result.ok, c.name, {
         turn,
         code: result.error?.code,
@@ -340,8 +418,50 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         content: resultPayload(result, maxToolChars),
       });
 
-      // 结束语义：finish 成功 → 直接收尾
+      // 结束语义：需要构建时，只有真实 BuildDone(ok:true) 才允许 finish。
       if (c.name === "finish" && result.ok) {
+        if (opts.expectBuild && wroteSource && !compiled) {
+          if (buildNudges >= 2) {
+            return done({
+              ok: false,
+              stopReason: "tool_error",
+              content: "源码已写入，但构建尚未成功；模型多次尝试提前收尾，已停止并请人工检查",
+              model,
+              steps,
+              messages,
+            });
+          }
+          buildNudges++;
+          messages.push({
+            role: "user",
+            content:
+              "【构建尚未成功】不能调用 finish 收尾。请根据最近一次 compile 的结构化错误继续修复源码，然后重新 compile；只有收到 ok:true 的真实构建终态后才能 finish。",
+          });
+          break;
+        }
+        // 计划驱动执行：模型自己播种的计划还有未结束步骤时，不允许直接 finish。
+        // 这是「计划只写在日志里、执行却随心所欲」的根治：最多推进 2 次，
+        // 仍不收敛就带警告放行（计划是辅助，不能反而卡死真实任务）。
+        const planned = tracker.current;
+        if (planned && planned.steps.length && !isPlanSettled(planned) && planNudges < 2) {
+          const pending = planned.steps.filter(
+            (s) => s.status !== "done" && s.status !== "skipped" && s.status !== "blocked",
+          );
+          if (pending.length) {
+            planNudges++;
+            traceEvent("plan", false, "plan_unsettled_finish", {
+              pending: pending.map((s) => s.id),
+            });
+            messages.push({
+              role: "user",
+              content:
+                `【计划未完成】当前计划还有 ${pending.length} 步没有结束：` +
+                `${pending.map((s) => `${s.id}·${s.title}`).join("；")}。` +
+                "请先完成这些步骤，并把 ```plan 里的 status 更新为 done；确实不需要的步骤标为 skipped。然后再调用 finish。",
+            });
+            break;
+          }
+        }
         const data = result.data as { summary?: string } | undefined;
         return done({
           ok: true,

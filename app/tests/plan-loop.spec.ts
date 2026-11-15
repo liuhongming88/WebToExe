@@ -142,8 +142,9 @@ describe("runModelToolLoop · Plan 演进", () => {
   });
 
   it("version 倒退由 bumpVersion 修正", async () => {
+    // 步骤标记 done：本用例只验证版本回退修正，不应被「计划未完成」门禁推进
     const chat = script([
-      { content: '```plan\n{"version":1,"steps":[{"id":"s1","title":"a","status":"doing"}]}\n```', calls: [{ name: "finish", args: { summary: "OK" } }] },
+      { content: '```plan\n{"version":1,"steps":[{"id":"s1","title":"a","status":"done"}]}\n```', calls: [{ name: "finish", args: { summary: "OK" } }] },
     ]);
     const r = await runModelToolLoop({
       system: "S",

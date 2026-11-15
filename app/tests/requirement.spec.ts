@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildCapChecks,
   buildPromptBlock,
+  classifyUserIntent,
+  decomposeRequirement,
   deliverableOf,
   detectExplicitLanguage,
   detectRequirementDeps,
@@ -9,6 +11,7 @@ import {
   detectTechIntent,
   feasibilityOf,
   isAnalyzeIntent,
+  isPureChatTurn,
   MODEL_FALLBACK_RULE,
   resolveWebTarget,
   type RequirementSpec,
@@ -202,5 +205,111 @@ describe("分析意图判定：分析项目/检查代码 vs 写/做构建", () =
     expect(isAnalyzeIntent("")).toBe(false);
     expect(isAnalyzeIntent("你好")).toBe(false);
     expect(isAnalyzeIntent("你是谁")).toBe(false);
+  });
+});
+
+describe("统一用户意图分类", () => {
+  it("无明确执行信号时默认 CHAT（包括短闲聊与长技术文本）", () => {
+    expect(classifyUserIntent("你好")).toBe("CHAT");
+    expect(classifyUserIntent("工具分级负责约束重操作。".repeat(10))).toBe("CHAT");
+  });
+
+  it("分析优先于长文本聊天，保留项目源码上下文路由", () => {
+    const text = `请分析当前项目的架构，${"重点说明模块职责和依赖关系。".repeat(8)}`;
+    expect(classifyUserIntent(text)).toBe("ANALYZE");
+  });
+
+  it("创建与复合创建指令不会被截成旧项目构建", () => {
+    expect(classifyUserIntent("写一个贪吃蛇并编译")).toBe("CREATE");
+    expect(classifyUserIntent("构建一个桌面应用")).toBe("CREATE");
+  });
+
+  it("修改与连续追问进入 MODIFY", () => {
+    expect(classifyUserIntent("修复当前项目的编译错误")).toBe("MODIFY");
+    expect(classifyUserIntent("把按钮改成红色")).toBe("MODIFY");
+  });
+
+  it("显式已有项目构建进入 BUILD", () => {
+    expect(classifyUserIntent("重新编译")).toBe("BUILD");
+    expect(classifyUserIntent("构建当前项目")).toBe("BUILD");
+    expect(classifyUserIntent("把当前项目重新编译一下")).toBe("BUILD");
+    expect(classifyUserIntent("打包 APK")).toBe("BUILD");
+  });
+});
+
+describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
+  it("寒暄 / 致谢 / 身份询问 → 纯聊天", () => {
+    expect(isPureChatTurn("你好")).toBe(true);
+    expect(isPureChatTurn("谢谢！")).toBe(true);
+    expect(isPureChatTurn("在吗？")).toBe(true);
+    expect(isPureChatTurn("你能做什么")).toBe(true);
+  });
+
+  it("长段技术说明文本（无执行信号）→ 纯聊天，不触发构建", () => {
+    const pasted = "工具分级是当前智能体架构的核心议题。".repeat(12);
+    expect(isPureChatTurn(pasted)).toBe(true);
+  });
+
+  it("只打名词的极短输入 → 不算纯聊天（保留专业模式原有出码习惯）", () => {
+    expect(isPureChatTurn("贪吃蛇")).toBe(false);
+    expect(isPureChatTurn("计算器")).toBe(false);
+  });
+
+  it("任何带执行语义的输入 → 不是纯聊天", () => {
+    expect(isPureChatTurn("帮我写一个贪吃蛇")).toBe(false);
+    expect(isPureChatTurn("重新编译")).toBe(false);
+    expect(isPureChatTurn("分析一下这个项目")).toBe(false);
+  });
+
+  it("空输入 → 不是纯聊天（交给上层提示）", () => {
+    expect(isPureChatTurn("   ")).toBe(false);
+  });
+});
+
+describe("decomposeRequirement · 复杂任务拆解", () => {
+  it("多行编号列表 → 按条拆成子任务", () => {
+    const r = decomposeRequirement(`做一个记账软件：
+1. 支持新增收支记录
+2. 支持按月统计汇总
+3. 支持导出 CSV 报表`);
+    expect(r).toEqual(["支持新增收支记录", "支持按月统计汇总", "支持导出 CSV 报表"]);
+  });
+
+  it("中文序号 / 圆括号 / 勾选符号 都能识别", () => {
+    const r = decomposeRequirement(`需求：
+① 支持登录注册
+② 支持修改密码
+③ 支持退出登录`);
+    expect(r).toHaveLength(3);
+    expect(r[0]).toBe("支持登录注册");
+  });
+
+  it("单行分号枚举（3 段以上）→ 拆解", () => {
+    const r = decomposeRequirement("实现待办清单：支持添加任务；支持标记完成；支持按状态筛选");
+    expect(r).toHaveLength(3);
+    expect(r[2]).toBe("支持按状态筛选");
+  });
+
+  it("只有两个分号段（普通长句）→ 不拆解", () => {
+    expect(decomposeRequirement("先读取配置文件，然后根据内容初始化界面；最后进入主循环")).toEqual([]);
+  });
+
+  it("纯叙述需求 → 不拆解（宁可整段交给模型）", () => {
+    expect(decomposeRequirement("帮我写一个能跑的贪吃蛇小游戏")).toEqual([]);
+  });
+
+  it("去重并按上限截断", () => {
+    const r = decomposeRequirement(`1. 支持新增记录
+2. 支持新增记录
+3. 支持删除记录
+4. 支持编辑记录`, 2);
+    expect(r).toHaveLength(2);
+    expect(r[0]).toBe("支持新增记录");
+  });
+
+  it("过短的条目会被过滤（不生成无意义待办）", () => {
+    const r = decomposeRequirement(`1. 好
+2. 支持完整的增删改查功能`);
+    expect(r).toEqual([]);
   });
 });

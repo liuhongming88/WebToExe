@@ -3,14 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   impl: (async () => ({})) as (...args: unknown[]) => unknown,
+  artifacts: (async () => [] as unknown[]) as (...args: unknown[]) => unknown,
 }));
 
 vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  api: { runExeProbe: (...args: unknown[]) => h.impl(...args) },
+  api: {
+    runExeProbe: (...args: unknown[]) => h.impl(...args),
+    listArtifacts: (...args: unknown[]) => h.artifacts(...args),
+  },
 }));
 
-import { probeCpp, probeHtml } from "../src/stores/verify";
+import { acceptBuild, probeCpp, probeHtml } from "../src/stores/verify";
 
 const GOOD_HTML = `<!doctype html>
 <html>
@@ -111,5 +115,108 @@ describe("probeHtml · H5 静态行为断言", () => {
     expect(r.ok).toBe(false);
     const failed = r.assertions.filter((a) => !a.ok).map((a) => a.name);
     expect(failed).toEqual(expect.arrayContaining(["html-root", "body"]));
+  });
+});
+
+describe("acceptBuild · 产物验收", () => {
+  const goodExe = { name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 2 };
+  const probeOk = {
+    exitCode: 0,
+    timedOut: false,
+    stdout: "hello",
+    stderr: "",
+    durationMs: 30,
+    interactive: false,
+    inputSent: false,
+    instantExit: false,
+    pid: 1,
+  };
+
+  beforeEach(() => {
+    h.artifacts = async () => [goodExe];
+    h.impl = async () => probeOk;
+  });
+
+  it("产物存在、非空、可正常退出 → 通过", async () => {
+    const r = await acceptBuild({ root: "D:/proj", outputPath: "D:/proj/dist/app.exe", language: "cpp" });
+    expect(r.ok).toBe(true);
+    expect(r.artifactPath).toBe(goodExe.path);
+    expect(r.summary).toContain("可运行");
+  });
+
+  it("dist 下没有任何产物 → 失败（编译成功不等于产物可用）", async () => {
+    h.artifacts = async () => [];
+    const r = await acceptBuild({ root: "D:/proj" });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("找不到任何产物文件");
+  });
+
+  it("产物 0 字节 → 失败", async () => {
+    h.artifacts = async () => [{ ...goodExe, bytes: 0 }];
+    const r = await acceptBuild({ root: "D:/proj" });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("0 字节");
+  });
+
+  it("产物启动即崩溃（退出码非 0）→ 失败", async () => {
+    h.impl = async () => ({ ...probeOk, exitCode: 1, stdout: "", stderr: "boom" });
+    const r = await acceptBuild({ root: "D:/proj", code: "int main(){return 1;}" });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("异常退出");
+  });
+
+  it("产物异常秒退 → 失败", async () => {
+    h.impl = async () => ({ ...probeOk, exitCode: 0, instantExit: true });
+    const r = await acceptBuild({ root: "D:/proj", code: "int main(){return 0;}" });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("秒退");
+  });
+
+  it("GUI 程序超时驻留 → 通过（窗口正常开着）", async () => {
+    h.impl = async () => ({ ...probeOk, exitCode: null, timedOut: true, durationMs: 1500 });
+    const r = await acceptBuild({
+      root: "D:/proj",
+      code: "int WinMain(){ while(GetMessage(&m,0,0,0)){} return 0; }",
+    });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain("窗口程序正常驻留");
+  });
+
+  it("控制台程序超时未退出（交互/常驻）→ 通过但标注原因", async () => {
+    h.impl = async () => ({ ...probeOk, exitCode: null, timedOut: true });
+    const r = await acceptBuild({ root: "D:/proj", code: "int main(){ std::cin.get(); }" });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain("超时未退出");
+  });
+
+  it("探针通道异常 → 降级为仅校验存在与非空，不否定编译成果", async () => {
+    h.impl = async () => {
+      throw new Error("ipc down");
+    };
+    const r = await acceptBuild({ root: "D:/proj", code: "int main(){return 0;}" });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain("探针不可用");
+  });
+
+  it("产物目录读取失败 → 跳过验收而非误判失败", async () => {
+    h.artifacts = async () => {
+      throw new Error("nope");
+    };
+    const r = await acceptBuild({ root: "D:/proj" });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain("跳过");
+  });
+
+  it("H5：结构损坏时验收失败", async () => {
+    h.artifacts = async () => [{ name: "index.html", path: "D:/proj/dist/index.html", bytes: 512, modifiedMs: 1 }];
+    const r = await acceptBuild({ root: "D:/proj", language: "html", code: `<div id="a"></div>` });
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("H5");
+  });
+
+  it("H5：结构完整时验收通过", async () => {
+    h.artifacts = async () => [{ name: "index.html", path: "D:/proj/dist/index.html", bytes: 512, modifiedMs: 1 }];
+    const r = await acceptBuild({ root: "D:/proj", language: "html", code: GOOD_HTML });
+    expect(r.ok).toBe(true);
   });
 });

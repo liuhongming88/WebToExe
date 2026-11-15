@@ -12,9 +12,32 @@
 // 骨架原则：只做「分类 + 派发 + 仲裁 + 状态广播」，不复制既有逻辑，
 // 因此不会破坏现有 210 个全绿测试。v5.1.0 首发版本保持原行为。
 import { defineStore } from "pinia";
+import { api, errMsg } from "../api/invoke";
 import { useLogStore } from "./log";
-import { useRequirementStore } from "./requirement";
+import {
+  classifyUserIntent,
+  isPureChatTurn,
+  useRequirementStore,
+  type UserIntent,
+} from "./requirement";
 import { initialPlan as buildInitialPlan } from "./planEvolution";
+
+/** 三模式共享的意图文案（总控日志 / 徽标统一口径） */
+const INTENT_LABEL: Record<UserIntent, string> = {
+  CHAT: "闲聊 / 讨论（不写盘、不编译）",
+  ANALYZE: "分析（注入项目上下文，纯文本答复）",
+  CREATE: "创建（生成完整源码并构建）",
+  MODIFY: "修改（保留现有源码，最小补丁）",
+  BUILD: "构建（已有项目直接编译）",
+};
+
+/** 纯聊天回合的系统约束：只对话，绝不输出代码块或触发工具链 */
+const CHAT_TURN_SYSTEM = [
+  "【纯聊天模式】用户本轮是在闲聊、讨论或粘贴技术说明，没有要求执行开发任务。",
+  "请用简体中文直接回复、解释或讨论。",
+  "严禁输出 ``` 代码围栏，严禁声称已写入文件或已编译。",
+  "如果用户确实想生成程序，请在回复末尾用一句话提示：「如需直接生成程序，请明确说：帮我写 / 生成 / 运行…」。",
+].join("\n");
 
 /** 总控状态机（徽标文案一一对应） */
 export type OrchestratorPhase =
@@ -61,6 +84,8 @@ export const useOrchestratorStore = defineStore("orchestrator", {
   state: () => ({
     phase: "idle" as OrchestratorPhase,
     taskKind: "code" as TaskKind,
+    /** 三模式统一意图判定结果（总控是唯一入口，各模式共享同一结论） */
+    intent: "CHAT" as UserIntent,
     lastPrompt: "",
     /** dispatch 是否正在执行（只覆盖「拆解 + 派发」这一段） */
     running: false,
@@ -108,6 +133,9 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");
       this.taskKind = classifyTask(text);
+      // 三模式统一意图：总控是唯一判定入口，专业 / 儿童 / 开发者共享同一结论与日志口径
+      this.intent = classifyUserIntent(text);
+      log.push("ORCHESTRATOR", `👑 意图判定：${INTENT_LABEL[this.intent]}`, "info");
       this.lastPrompt = text;
       this.running = true;
       this.degraded = false;
@@ -132,6 +160,13 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         // 不是纯文本聊天；工具闭环失败时 generateWithTools 内部自动回退纯 API 流水线。
         void useDevmodeStore().generateWithTools(text);
         this.running = false;
+        return true;
+      }
+
+      // 纯聊天回合（长段说明文 / 寒暄）：三模式统一拦截，绝不进入写盘 + 编译流水线。
+      // 这是「粘贴技术分析文本 → 误触发构建」在专业 / 儿童模式的同类防线。
+      if (isPureChatTurn(text)) {
+        await this.replyChat(text);
         return true;
       }
 
@@ -208,6 +243,33 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     note(phase: OrchestratorPhase) {
       this.phase = phase;
       if (phase === "done" || phase === "aborted" || phase === "idle") this.running = false;
+    },
+
+    /**
+     * 纯聊天回合：直接走网关对话通道，不落盘、不编译、不派发任何 Agent。
+     * 三模式（儿童 / 专业）共用，语义与开发者模式的 chatOnly 保持一致。
+     * 网关不可用时不抛错打断 UI，只在日志里说明原因。
+     */
+    async replyChat(text: string): Promise<void> {
+      const log = useLogStore();
+      this.phase = "generating";
+      log.push("ORCHESTRATOR", "💬 本轮判定为闲聊 / 讨论：不写盘、不编译，只回复对话", "info");
+      try {
+        const r = await api.chatWithTools(
+          [
+            { role: "system", content: CHAT_TURN_SYSTEM },
+            { role: "user", content: text },
+          ],
+          [],
+          1200,
+        );
+        const reply = (r.content ?? "").trim();
+        log.push("BRAIN", reply || "（模型未返回内容，请重试或换个说法）", reply ? "ok" : "warn");
+      } catch (e) {
+        log.push("BRAIN", `对话失败：${errMsg(e)}`, "err");
+      }
+      this.running = false;
+      this.phase = "done";
     },
 
     /**

@@ -17,6 +17,7 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { skillShortLabel, useSkillsStore } from "../../stores/skills";
+import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
 import ModeSwitch from "../common/ModeSwitch.vue";
@@ -86,6 +87,33 @@ const headMenuOpen = ref(false);
 /** Scrapling 外部引擎手动接管：按钮 Loading 状态 */
 const scraplingBusy = ref(false);
 
+/* —— 主脑 ask_user 澄清面板（开发者模式工具循环内提问） —— */
+const askDraft = ref("");
+/** 面板打开时清空自由输入；自动聚焦输入框 */
+watch(
+  () => dev.askUserPending,
+  (v) => {
+    if (v) askDraft.value = "";
+  },
+);
+function pickAskOption(opt: string) {
+  dev.resolveAskUser(opt);
+}
+function submitAsk() {
+  const t = askDraft.value.trim();
+  if (!t) return;
+  dev.resolveAskUser(t);
+}
+function skipAsk() {
+  dev.resolveAskUser(null);
+}
+function onAskKeydown(e: KeyboardEvent) {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submitAsk();
+  }
+}
+
 /** 🕷️ 手动外部引擎抓取：显式强制调用 Scrapling 接管（force=true 绕过模式/开发者隔离） */
 async function manualScraplingTakeover() {
   if (scraplingBusy.value) return;
@@ -102,7 +130,10 @@ async function manualScraplingTakeover() {
   }
 }
 
-const canSend = computed(() => !dev.busy && draft.value.trim().length > 0);
+const canSend = computed(() => draft.value.trim().length > 0);
+/** 任务队列：排队 / 停止 / 续跑 */
+const queue = useTaskQueueStore();
+const canResume = computed(() => !dev.busy && !!queue.resumable);
 
 /**
  * 尾部渲染：终端只渲染最近 TAIL_LIMIT 行；早期行折叠成一行"前 N 行已折叠"提示。
@@ -199,6 +230,15 @@ async function send() {
   await useOrchestratorStore().dispatch(text);
 }
 
+/** 忙时点圆形按钮 = 停止当前任务（并取消排队中的任务） */
+function onPrimaryAction() {
+  if (dev.busy) {
+    dev.cancelCurrent();
+    return;
+  }
+  void send();
+}
+
 function onKeydown(e: KeyboardEvent) {
   // Enter 发送，Shift+Enter 换行（终端习惯）
   if (e.key === "Enter" && !e.shiftKey) {
@@ -213,11 +253,22 @@ function onDocClick() {
   headMenuOpen.value = false;
 }
 
+/** 全局 Esc：提问面板打开时跳过本轮 ask_user，否则关闭所有菜单 */
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && dev.askUserPending) {
+    skipAsk();
+  }
+}
+
 onMounted(() => {
   void skills.ensure();
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKeydown);
 });
-onUnmounted(() => document.removeEventListener("click", onDocClick));
+onUnmounted(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKeydown);
+});
 </script>
 
 <template>
@@ -262,14 +313,50 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </template>
       <span v-if="dev.busy" class="cursor">▍</span>
+
+      <!-- 主脑 ask_user 澄清面板：工具循环内提问时出现，选项 + 自由输入 + 跳过 -->
+      <div v-if="dev.askUserPending" class="ask-panel" @click.stop>
+        <div class="ask-head">
+          <span class="ask-badge">主脑提问</span>
+          <button class="ask-skip" title="跳过本轮提问（Esc）" @click="skipAsk">跳过</button>
+        </div>
+        <p class="ask-q">{{ dev.askUserQuestion }}</p>
+        <div v-if="dev.askUserOptions.length" class="ask-options">
+          <button
+            v-for="(opt, i) in dev.askUserOptions"
+            :key="i"
+            class="ask-opt"
+            @click="pickAskOption(opt)"
+          >
+            {{ opt }}
+          </button>
+        </div>
+        <div class="ask-free">
+          <input
+            v-model="askDraft"
+            class="ask-input"
+            type="text"
+            placeholder="或直接输入你的回答…"
+            @keydown="onAskKeydown"
+          />
+          <button class="ask-submit" :disabled="!askDraft.trim()" @click="submitAsk">提交</button>
+        </div>
+      </div>
     </div>
 
     <!-- 底部指令框：深色圆角 Composer（＋ / 项目 / 技能 / 全部允许 / ⋯ → 三模式切换 → 圆形发送） -->
     <div class="composer-wrap">
+      <!-- 续跑：上一个任务被取消 / 失败后出现 -->
+      <div v-if="canResume" class="queue-hint">
+        <button class="resume-btn" title="从中断处继续上一个任务" @click.stop="dev.resumeLast()">
+          ↻ 继续上次任务
+        </button>
+      </div>
       <!-- 生成中提示：只在 Enter 发送后的忙碌状态下出现 -->
       <div v-if="dev.busy" class="gen-hint">
         <span class="wand">🪄</span>
         <span>正在极速生成中</span>
+        <span v-if="queue.pending.length" class="queue-count">· 已排队 {{ queue.pending.length }}</span>
         <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
@@ -277,8 +364,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           v-model="draft"
           class="box"
           rows="2"
-          placeholder="输入需求直接回车发送..."
-          :disabled="dev.busy"
+          :placeholder="dev.busy ? '当前任务执行中，输入后回车可加入队列…' : '输入需求直接回车发送...'"
           @keydown="onKeydown"
         />
         <div class="bar">
@@ -295,12 +381,28 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
           </div>
 
           <div class="bar-right">
-            <button class="send" :disabled="!canSend" :title="dev.busy ? '生成中…' : '发送（Enter）'" @click.stop="send">
+            <!-- 忙时：有内容可「排队」，圆形按钮变「停止」 -->
+            <button
+              v-if="dev.busy"
+              class="queue-btn"
+              :disabled="!canSend"
+              title="当前任务结束后执行（Enter）"
+              @click.stop="send"
+            >
+              排队
+            </button>
+            <button
+              class="send"
+              :class="{ stop: dev.busy }"
+              :disabled="!dev.busy && !canSend"
+              :title="dev.busy ? '停止当前任务' : '发送（Enter）'"
+              @click.stop="onPrimaryAction"
+            >
               <svg v-if="!dev.busy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 19V5M5 12l7-7 7 7" />
               </svg>
-              <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <path d="M12 3a9 9 0 1 0 9 9" />
+              <svg v-else viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
               </svg>
             </button>
           </div>
@@ -589,4 +691,89 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
 .pop-item.danger.danger-on {
   background: rgba(255, 90, 90, 0.14); color: #ff9d9d; font-weight: 600;
 }
+
+/* —— 主脑 ask_user 澄清面板：终端内联卡片，深色主题 —— */
+.ask-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(77, 141, 255, 0.35);
+  background: linear-gradient(180deg, rgba(77, 141, 255, 0.08), rgba(13, 17, 23, 0.9));
+  box-shadow: 0 0 24px rgba(77, 141, 255, 0.12);
+  animation: ask-in 0.18s ease-out;
+}
+@keyframes ask-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.ask-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.ask-badge {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  padding: 2px 8px; border-radius: 6px;
+  background: rgba(77, 141, 255, 0.18); color: #8ab4f8;
+  border: 1px solid rgba(77, 141, 255, 0.3);
+}
+.ask-skip {
+  font-size: 11.5px; padding: 2px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #2b3547; background: transparent; color: #8b98ab;
+  font-family: inherit;
+}
+.ask-skip:hover { color: #c9d1d9; border-color: #4d6bfe; }
+.ask-q {
+  margin: 4px 0 12px;
+  font-size: 13px; line-height: 1.65; color: #e6edf3;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  word-break: break-word;
+}
+.ask-options {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
+}
+.ask-opt {
+  padding: 7px 14px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #2b3547; background: #1d2330; color: #c9d1d9;
+  font-family: inherit; font-size: 12.5px; line-height: 1.4;
+  transition: border-color 0.12s, background 0.12s, transform 0.12s;
+}
+.ask-opt:hover {
+  border-color: #4d8dff; background: #222a39; transform: translateY(-1px); color: #fff;
+}
+.ask-free {
+  display: flex; gap: 8px;
+}
+.ask-input {
+  flex: 1; min-width: 0; padding: 8px 12px;
+  border-radius: 8px; border: 1px solid #2b3547; background: #0b1017;
+  color: #e6edf3; font-family: inherit; font-size: 12.5px; line-height: 1.5;
+}
+.ask-input::placeholder { color: #6b7a90; }
+.ask-input:focus { outline: none; border-color: #4d8dff; }
+.ask-submit {
+  flex-shrink: 0; padding: 0 16px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #4d8dff; background: #4d8dff; color: #fff;
+  font-family: inherit; font-size: 12.5px; font-weight: 600;
+}
+.ask-submit:disabled { opacity: 0.4; cursor: not-allowed; }
+.ask-submit:not(:disabled):hover { background: #5d7bff; }
+
+/* —— 任务队列：排队 / 停止 / 续跑 —— */
+.queue-count { color: #8ab4f8; }
+.queue-btn {
+  flex-shrink: 0; padding: 0 12px; height: 30px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #3a4658; background: #222a39; color: #c9d1d9;
+  font-family: inherit; font-size: 12.5px;
+}
+.queue-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.queue-btn:not(:disabled):hover { border-color: #4d8dff; color: #fff; }
+.send.stop { background: #e5484d; border-color: #e5484d; }
+.send.stop:hover { background: #f2555a; }
+.queue-hint { display: flex; justify-content: center; margin-bottom: 8px; }
+.resume-btn {
+  padding: 5px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(77, 141, 255, 0.45); background: rgba(77, 141, 255, 0.12);
+  color: #8ab4f8; font-family: inherit; font-size: 12px;
+}
+.resume-btn:hover { background: rgba(77, 141, 255, 0.22); color: #fff; }
 </style>

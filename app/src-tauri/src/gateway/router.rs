@@ -434,6 +434,10 @@ async fn collect_and_aggregate(body: Body) -> Result<Value, String> {
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut finish_reason = "stop".to_string();
+    // 工具调用分片聚合：SSE 里 tool_calls 按 index 分块下发（name 只来一次，arguments 逐片拼接），
+    // 早期版本只拼 content，导致「上游明明返回了工具调用，聚合后却什么都没有」，
+    // 前端只能走文本降级 —— 真实模型的 Function Calling 因此完全失效。
+    let mut tool_calls: std::collections::BTreeMap<u64, Value> = std::collections::BTreeMap::new();
 
     for line in text.lines() {
         let line = line.trim();
@@ -453,6 +457,35 @@ async fn collect_and_aggregate(body: Body) -> Result<Value, String> {
             if let Some(t) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
                 reasoning.push_str(t);
             }
+            if let Some(arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in arr {
+                    let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let entry = tool_calls.entry(idx).or_insert_with(|| {
+                        json!({ "id": "", "type": "function", "function": { "name": "", "arguments": "" } })
+                    });
+                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                        if !id.is_empty() {
+                            entry["id"] = json!(id);
+                        }
+                    }
+                    if let Some(t) = tc.get("type").and_then(|v| v.as_str()) {
+                        if !t.is_empty() {
+                            entry["type"] = json!(t);
+                        }
+                    }
+                    if let Some(f) = tc.get("function") {
+                        if let Some(n) = f.get("name").and_then(|v| v.as_str()) {
+                            if !n.is_empty() {
+                                entry["function"]["name"] = json!(n);
+                            }
+                        }
+                        if let Some(a) = f.get("arguments").and_then(|v| v.as_str()) {
+                            let cur = entry["function"]["arguments"].as_str().unwrap_or("");
+                            entry["function"]["arguments"] = json!(format!("{cur}{a}"));
+                        }
+                    }
+                }
+            }
         }
         if let Some(fr) = choice.and_then(|c| c.get("finish_reason")).and_then(|v| v.as_str()) {
             if !fr.is_empty() {
@@ -464,6 +497,20 @@ async fn collect_and_aggregate(body: Body) -> Result<Value, String> {
     let mut message = json!({ "role": "assistant", "content": content });
     if !reasoning.is_empty() {
         message["reasoning_content"] = json!(reasoning);
+    }
+    if !tool_calls.is_empty() {
+        // 补齐 id：个别上游只给 index 不给 id，前端按 OpenAI 契约需要稳定 id 回灌
+        let mut out: Vec<Value> = Vec::with_capacity(tool_calls.len());
+        for (i, (_, mut v)) in tool_calls.into_iter().enumerate() {
+            if v["id"].as_str().unwrap_or("").is_empty() {
+                v["id"] = json!(format!("call_{}_{}", uuid_like(), i));
+            }
+            out.push(v);
+        }
+        message["tool_calls"] = json!(out);
+        if finish_reason == "stop" {
+            finish_reason = "tool_calls".to_string();
+        }
     }
     Ok(json!({
         "id": format!("chatcmpl-rust-{}", uuid_like()),
@@ -555,5 +602,217 @@ mod provider_health_tests {
             assert!(p0.get(key).is_some(), "渠道快照缺少字段 {key}");
         }
         assert!(body["rate"].as_array().is_some(), "rate 应为数组");
+    }
+}
+
+/// 非流式聚合的回归测试（不依赖网络）：工具调用分片必须被拼回完整 tool_calls。
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+    use axum::body::Body;
+
+    fn sse(frames: &[&str]) -> Body {
+        let mut raw = String::new();
+        for f in frames {
+            raw.push_str(&format!("data: {f}\n\n"));
+        }
+        raw.push_str("data: [DONE]\n\n");
+        Body::from(raw)
+    }
+
+    #[tokio::test]
+    async fn aggregates_streamed_tool_call_fragments() {
+        let body = sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.cpp\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        let out = collect_and_aggregate(body).await.expect("聚合应成功");
+        let msg = &out["choices"][0]["message"];
+        let calls = msg["tool_calls"].as_array().expect("tool_calls 必须被保留");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "call_1");
+        assert_eq!(calls[0]["type"], "function");
+        assert_eq!(calls[0]["function"]["name"], "write_file");
+        assert_eq!(calls[0]["function"]["arguments"], "{\"path\":\"a.cpp\"}");
+        assert_eq!(out["choices"][0]["finish_reason"], "tool_calls");
+    }
+
+    #[tokio::test]
+    async fn keeps_multiple_tool_calls_in_index_order() {
+        let body = sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"finish","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"list_dir","arguments":"{}"}}]}}]}"#,
+        ]);
+        let out = collect_and_aggregate(body).await.expect("聚合应成功");
+        let calls = out["choices"][0]["message"]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls[0]["id"], "a");
+        assert_eq!(calls[1]["id"], "b");
+    }
+
+    #[tokio::test]
+    async fn plain_text_stream_still_aggregates() {
+        let body = sse(&[
+            r#"{"choices":[{"delta":{"content":"你好"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"，世界"},"finish_reason":"stop"}]}"#,
+        ]);
+        let out = collect_and_aggregate(body).await.expect("聚合应成功");
+        assert_eq!(out["choices"][0]["message"]["content"], "你好，世界");
+        assert!(out["choices"][0]["message"].get("tool_calls").is_none());
+    }
+
+    #[tokio::test]
+    async fn fills_missing_tool_call_id() {
+        let body = sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"finish","arguments":"{}"}}]}}]}"#,
+        ]);
+        let out = collect_and_aggregate(body).await.expect("聚合应成功");
+        let id = out["choices"][0]["message"]["tool_calls"][0]["id"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(!id.is_empty(), "缺失 id 时必须补齐，否则前端无法回灌");
+    }
+}
+
+/// 真实模型端到端（默认忽略：依赖外网与免费池可用性，按需手动跑）。
+/// 跑法：`cargo test --lib real_model_chat_roundtrip -- --ignored --nocapture`
+/// 验证链路：内嵌网关鉴权 → 免费池上游 → 真实模型回复 / 工具调用。
+#[cfg(test)]
+mod real_model_e2e {
+    use super::*;
+    use crate::gateway::{gateway_token, start_server_with_limits};
+
+    #[tokio::test]
+    #[ignore = "依赖外网与免费池，手动执行：cargo test --lib real_model_chat_roundtrip -- --ignored"]
+    async fn real_model_chat_roundtrip() {
+        let port = 18899u16;
+        let started = start_server_with_limits(port, port, Some((50, 200_000))).await;
+        if started.is_err() {
+            eprintln!("端口 {port} 被占用，跳过真实模型端到端");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        // max_tokens 必须给够：免费池多为思考模型，预算太小会全烧在推理上、
+        // 正文为空（finish_reason=length），看起来像「模型没说话」。
+        let body = serde_json::json!({
+            "model": "auto",
+            "stream": false,
+            "max_tokens": 800,
+            "messages": [
+                { "role": "user", "content": "只回复两个字：收到" }
+            ]
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .unwrap();
+        let resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth(gateway_token())
+            .json(&body)
+            .send()
+            .await
+            .expect("请求内嵌网关失败（网络不可达？）");
+
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        eprintln!("[e2e] status={status} body={}", &text[..text.len().min(600)]);
+        assert!(status.is_success(), "真实模型端到端失败：{status} {text}");
+        let json: Value = serde_json::from_str(&text).expect("网关应返回 JSON");
+        let content = json["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(!content.trim().is_empty(), "模型应返回非空内容：{text}");
+    }
+
+    /// 真实模型是否真的支持 Function Calling（P0-06 降级策略的前提）。
+    ///
+    /// 跑法：`cargo test --lib real_model_tool_call_roundtrip -- --ignored --nocapture`
+    /// 现象解读：若返回 tool_calls 为空，说明该免费模型不支持工具调用，
+    /// 前端会走「代码块文本」降级链，而不是假装成功。
+    #[tokio::test]
+    #[ignore = "依赖外网与免费池，手动执行：cargo test --lib real_model_tool_call_roundtrip -- --ignored"]
+    async fn real_model_tool_call_roundtrip() {
+        let port = 18900u16;
+        if start_server_with_limits(port, port, Some((50, 200_000)))
+            .await
+            .is_err()
+        {
+            eprintln!("端口 {port} 被占用，跳过真实模型工具调用端到端");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let body = serde_json::json!({
+            "model": "auto",
+            "stream": false,
+            "max_tokens": 800,
+            "messages": [
+                { "role": "system", "content": "必须调用工具完成，不要用文字回答。" },
+                { "role": "user", "content": "把 hello 写入 src/main.cpp，然后收尾。" }
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "写入源码文件",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["path", "content"]
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "finish",
+                        "description": "任务完成",
+                        "parameters": {
+                            "type": "object",
+                            "properties": { "summary": { "type": "string" } },
+                            "required": ["summary"]
+                        }
+                    }
+                }
+            ]
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .unwrap();
+        let resp = client
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth(gateway_token())
+            .json(&body)
+            .send()
+            .await
+            .expect("请求内嵌网关失败（网络不可达？）");
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        eprintln!(
+            "[e2e-tools] status={status} body={}",
+            &text[..text.len().min(800)]
+        );
+        assert!(status.is_success(), "真实模型工具调用失败：{status} {text}");
+        let json: Value = serde_json::from_str(&text).expect("网关应返回 JSON");
+        let calls = json["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !calls.is_empty(),
+            "免费池模型未返回 tool_calls（不支持 FC，前端应走文本降级）：{text}"
+        );
+        let name = calls[0]["function"]["name"].as_str().unwrap_or_default();
+        eprintln!("[e2e-tools] 命中工具：{name}");
     }
 }

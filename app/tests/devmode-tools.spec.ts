@@ -8,27 +8,60 @@ import { setActivePinia, createPinia } from "pinia";
 const LOOP = vi.hoisted(() => ({
   result: null as { ok: boolean; stopReason: string; content: string; steps: unknown[] } | null,
   opts: null as Record<string, unknown> | null,
+  /** 每次工具循环调用记录一次（队列排空断言用） */
+  calls: [] as string[],
 }));
 const DEV_CHAT = vi.hoisted(() => vi.fn(async () => ({ ok: true, content: "", tool_calls: [], model: "dev-gw" })));
 const GENERATE_FALLBACK = vi.hoisted(() => vi.fn(async () => {}));
+const EXECUTE_TOOL = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/stores/toolLoop", () => ({
   runModelToolLoop: async (opts: Record<string, unknown>) => {
     LOOP.opts = opts;
+    LOOP.calls.push(String(opts.user ?? ""));
     return (
       LOOP.result ?? { ok: true, stopReason: "final", content: "完成", steps: [] }
     );
   },
 }));
 
+vi.mock("../src/stores/toolRegistry", () => ({
+  executeTool: EXECUTE_TOOL,
+}));
+
+const ARTIFACTS = vi.hoisted(() => ({
+  list: [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 1 }] as Array<{
+    name: string;
+    path: string;
+    bytes: number;
+    modifiedMs: number;
+  }>,
+}));
+
+/** prepare_project_src 返回值（清理掉的残留源码数） */
+const CLEANED = vi.hoisted(() => ({ n: 0 }));
+
 vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     devChatWithTools: DEV_CHAT,
-    prepareProjectSrc: async () => {},
+    prepareProjectSrc: async () => CLEANED.n,
+    generateDevCode: async () => ({ ok: true, code: "", text: "这是纯聊天回复", model: "dev-gw", note: "" }),
     readProjectFiles: async (_root: string, paths: string[]) => ({
       files: paths.map((p) => ({ path: p, code: "int main(){return 0;}", bytes: 20 })),
       truncated: false,
+    }),
+    listArtifacts: async () => ARTIFACTS.list,
+    runExeProbe: async () => ({
+      exitCode: 0,
+      timedOut: false,
+      stdout: "hi",
+      stderr: "",
+      durationMs: 20,
+      interactive: false,
+      inputSent: false,
+      instantExit: false,
+      pid: 1,
     }),
   },
 }));
@@ -52,7 +85,7 @@ vi.mock("../src/stores/skills", () => ({
 }));
 
 const BUILD = vi.hoisted(() => ({
-  done: { ok: true, code: "ok", error: null as string | null, auditDir: "" },
+  done: { buildId: "b1", ok: true, code: "ok", error: null as string | null, durationMs: 1, outputPath: "D:/proj/dist/app.exe", auditDir: "" },
   stage: "idle",
   startError: "",
   start: vi.fn(async () => {}),
@@ -73,6 +106,8 @@ vi.mock("../src/stores/build", () => ({
     },
     start: BUILD.start,
   }),
+  isNoSourceBuild: () => false,
+  NO_SOURCE_TOAST_TEXT: "主脑，当前目录是空的，请先生成代码哦~",
 }));
 
 vi.mock("../src/stores/preview", () => ({
@@ -88,16 +123,30 @@ vi.mock("../src/stores/usage", () => ({
   useUsageStore: () => ({ recordCall: vi.fn() }),
 }));
 
-vi.mock("../src/stores/requirement", () => ({
-  useRequirementStore: () => ({
-    analyze: async () => {},
-    promptBlock: "",
-  }),
-  isAnalyzeIntent: (t: string) => /分析|检查代码|解释原理/.test(t),
-}));
+vi.mock("../src/stores/requirement", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/stores/requirement")>();
+  return {
+    ...actual,
+    useRequirementStore: () => ({
+      analyze: async () => {},
+      promptBlock: "",
+    }),
+    isAnalyzeIntent: (t: string) => /分析|检查代码|解释原理/.test(t),
+    isChatOnlyIntent: (t: string) => t.replace(/\s+/g, "").length > 100 && !/写|生成|运行/.test(t),
+    classifyUserIntent: (t: string) => {
+      if (/^(请|帮我)?\s*(重新|再次|再)?\s*(编译|构建|打包)/.test(t) || /^把当前项目.*(编译|构建|打包)/.test(t)) return "BUILD";
+      if (/分析|检查代码|解释原理/.test(t)) return "ANALYZE";
+      if (/修复|修改|优化|重构/.test(t)) return "MODIFY";
+      if (/写|做|实现|开发|生成|创建/.test(t)) return "CREATE";
+      return "CHAT";
+    },
+    MODEL_FALLBACK_RULE: "",
+  };
+});
 
 // 真实 store（Pinia），用于替换 generate 为 spy 以断言回退
 import { useDevmodeStore } from "../src/stores/devmode";
+import { useTaskQueueStore } from "../src/stores/taskQueue";
 
 describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
   beforeEach(() => {
@@ -106,9 +155,22 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     LOOP.opts = null;
     DEV_CHAT.mockClear();
     BUILD.start.mockClear();
-    BUILD.done = { ok: true, code: "ok", error: null, auditDir: "" };
+    BUILD.done = { buildId: "b1", ok: true, code: "ok", error: null, durationMs: 1, outputPath: "D:/proj/dist/app.exe", auditDir: "" };
     BUILD.startError = "";
+    EXECUTE_TOOL.mockReset();
+    EXECUTE_TOOL.mockImplementation(async (
+      _call: unknown,
+      ctx: { root: string; waitForBuild: (root: string, type: string) => Promise<{ ok: boolean }> },
+    ) => {
+      const done = await ctx.waitForBuild(ctx.root, "cpp17");
+      return done.ok
+        ? { ok: true, tool: "compile", data: done, elapsedMs: 1 }
+        : { ok: false, tool: "compile", error: { code: "EXEC_FAILED", message: "构建失败" }, elapsedMs: 1 };
+    });
     GENERATE_FALLBACK.mockClear();
+    ARTIFACTS.list = [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 1 }];
+    CLEANED.n = 0;
+    LOOP.calls.length = 0;
   });
 
   it("以 expectBuild:true 调 runModelToolLoop，并把 chat 接到开发者网关", async () => {
@@ -127,7 +189,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
         {
           turn: 1,
           call: { name: "compile", args: {} },
-          result: { ok: true, data: { buildId: "b1" } },
+          result: { ok: true, data: { buildId: "b1", ok: true, durationMs: 1, outputPath: "D:/proj/dist/app.exe" } },
         },
       ],
     };
@@ -140,8 +202,9 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     const chat = LOOP.opts?.chat as (m: unknown[], t: unknown[], mt?: number) => Promise<unknown>;
     await chat([{ role: "user", content: "hi" }], [{ type: "function" }], 8192);
     expect(DEV_CHAT).toHaveBeenCalledTimes(1);
-    // 工具闭环成功 → 走 build store 做有跟踪的可见构建
-    expect(BUILD.start).toHaveBeenCalledTimes(1);
+    // 工具循环内已经得到真实 BuildDone，结束后绝不重复 build.start
+    expect(BUILD.start).not.toHaveBeenCalled();
+    expect(LOOP.opts?.waitForBuild).toEqual(expect.any(Function));
   });
 
   it("循环失败时回退纯 API 流水线（generate）", async () => {
@@ -153,6 +216,129 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
   });
 
+  it("清理残留源码后提示已备份到 .wte-backup", async () => {
+    const store = useDevmodeStore();
+    CLEANED.n = 3;
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    await store.generateWithTools("写一个 Hello World");
+    expect(store.lines.some((l) => l.text.includes(".wte-backup") && l.text.includes("3"))).toBe(true);
+  });
+
+  it("产物验收未通过（dist 无产物）→ 不得宣称成功", async () => {
+    const store = useDevmodeStore();
+    ARTIFACTS.list = [];
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "完成",
+      steps: [
+        {
+          turn: 1,
+          call: { name: "write_file", args: { code: "int main(){return 0;}" } },
+          result: { ok: true, data: { entryPath: "src/main.cpp" } },
+        },
+        {
+          turn: 1,
+          call: { name: "compile", args: {} },
+          result: { ok: true, data: { buildId: "b1", ok: true, durationMs: 1, outputPath: "D:/proj/dist/app.exe" } },
+        },
+      ],
+    };
+    const ok = await store.generateWithTools("写一个 Hello World");
+    expect(ok).toBe(false);
+    expect(store.lines.some((l) => l.text.includes("产物验收未通过"))).toBe(true);
+  });
+
+  it("模型不支持 Tool Calling（no_tool_calling）→ 自动降级到代码块流水线", async () => {
+    const store = useDevmodeStore();
+    vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = {
+      ok: false,
+      stopReason: "no_tool_calling",
+      content: "当前模型/网关未返回 tool_calls（可能不支持 Function Calling）",
+      steps: [],
+    };
+    const ok = await store.generateWithTools("写一个 Hello World 并编译");
+    expect(ok).toBe(false);
+    expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
+    expect(store.lines.some((l) => l.text.includes("不支持 Function Calling"))).toBe(true);
+  });
+
+  it("复杂需求（显式枚举）→ 拆解成计划步骤并注入模型提示", async () => {
+    const store = useDevmodeStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    await store.generateWithTools(`做一个记账软件：
+1. 支持新增收支记录
+2. 支持按月统计汇总
+3. 支持导出 CSV 报表`);
+    expect(LOOP.opts?.initialPlan?.steps.map((s) => s.title)).toEqual([
+      "支持新增收支记录",
+      "支持按月统计汇总",
+      "支持导出 CSV 报表",
+    ]);
+    expect(String(LOOP.opts?.user)).toContain("【任务拆解（按顺序完成，禁止跳步）】");
+    expect(store.lines.some((l) => l.text.includes("复杂需求已拆解为 3 步"))).toBe(true);
+  });
+
+  it("普通一句话需求不拆解（不塞假计划）", async () => {
+    const store = useDevmodeStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    await store.generateWithTools("写一个贪吃蛇小游戏");
+    expect(LOOP.opts?.initialPlan).toBeUndefined();
+    expect(String(LOOP.opts?.user)).not.toContain("【任务拆解");
+  });
+
+  it("忙时新需求入队而不是丢弃，并在结束后串行执行", async () => {
+    const store = useDevmodeStore();
+    const q = useTaskQueueStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    // 模拟「正在执行」：直接占用 busy
+    store.busy = true;
+    const accepted = await store.generateWithTools("写第二个任务");
+    expect(accepted).toBe(true);
+    expect(q.pending.map((t) => t.prompt)).toEqual(["写第二个任务"]);
+    expect(store.lines.some((l) => l.text.includes("[QUEUE]"))).toBe(true);
+    // 释放后可排空
+    store.busy = false;
+    const callsBefore = LOOP.calls.length;
+    await store.drainQueue();
+    expect(LOOP.calls.length).toBeGreaterThan(callsBefore);
+    expect(q.pending).toHaveLength(0);
+  });
+
+  it("取消：不降级到代码块流水线，也不重复构建", async () => {
+    const store = useDevmodeStore();
+    vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = { ok: false, stopReason: "canceled", content: "任务已被用户取消", steps: [] };
+    const ok = await store.generateWithTools("写个 Hello");
+    expect(ok).toBe(false);
+    expect(GENERATE_FALLBACK).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("任务已按你的要求取消"))).toBe(true);
+  });
+
+  it("续跑：把中断任务的原需求与摘要交回模型", async () => {
+    const store = useDevmodeStore();
+    const q = useTaskQueueStore();
+    q.enqueue("写一个记账软件");
+    const t = q.next()!;
+    q.finish(t.id, { ok: false, canceled: true, summary: "已写入 src/main.cpp" });
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    const ok = await store.resumeLast();
+    expect(ok).toBe(true);
+    expect(String(LOOP.opts?.user)).toContain("【续跑】");
+    expect(String(LOOP.opts?.user)).toContain("已写入 src/main.cpp");
+    expect(q.buildResumePrompt()).toBeNull();
+  });
+
+  it("没有可续跑任务时给出提示且不执行", async () => {
+    const store = useDevmodeStore();
+    const before = LOOP.calls.length;
+    const ok = await store.resumeLast();
+    expect(ok).toBe(false);
+    expect(LOOP.calls.length).toBe(before);
+    expect(store.lines.some((l) => l.text.includes("没有可续跑的任务"))).toBe(true);
+  });
+
   it("分析类意图直接走 generate（不需要工具）", async () => {
     const store = useDevmodeStore();
     vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
@@ -160,5 +346,92 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(ok).toBe(true);
     expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
     expect(LOOP.opts).toBeNull(); // 不启动工具循环
+  });
+
+  it("大段纯文本（CHAT_ONLY）只对话：不启动工具循环、不编译", async () => {
+    const store = useDevmodeStore();
+    const longText = "工具分级是本次设计的核心理念，".repeat(10);
+    const ok = await store.generateWithTools(longText);
+    expect(ok).toBe(true);
+    expect(LOOP.opts).toBeNull();
+    expect(BUILD.start).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("意图判定：CHAT"))).toBe(true);
+  });
+
+  it("工具循环成功但没有 write_file 落盘 → 跳过编译（绝不调用编译器）", async () => {
+    const store = useDevmodeStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "这只是一段解释", steps: [] };
+    const ok = await store.generateWithTools("帮我做点事情");
+    expect(ok).toBe(true);
+    expect(BUILD.start).not.toHaveBeenCalled();
+  });
+
+  it("已有项目显式重新编译 → 直接构建，不要求本轮 write_file", async () => {
+    const store = useDevmodeStore();
+    const ok = await store.generateWithTools("重新编译当前项目");
+    expect(ok).toBe(true);
+    expect(EXECUTE_TOOL).toHaveBeenCalledTimes(1);
+    expect(LOOP.opts).toBeNull();
+    expect(BUILD.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("后续工具循环会收到最近对话与执行摘要", async () => {
+    const store = useDevmodeStore();
+    await store.generateWithTools("你好");
+    LOOP.result = { ok: true, stopReason: "final", content: "本轮仅说明", steps: [] };
+    await store.generateWithTools("写一个 Hello World");
+    const history = LOOP.opts?.history as Array<{ role: string; content: string }>;
+    expect(history.some((m) => m.role === "user" && m.content === "你好")).toBe(true);
+    expect(history.some((m) => m.role === "assistant" && m.content.includes("纯聊天回复"))).toBe(true);
+  });
+
+  it("会话历史最多保留 6 轮，且不会重复携带代码块", () => {
+    const store = useDevmodeStore();
+    for (let i = 0; i < 7; i++) {
+      store.rememberTurn(`问题 ${i}`, `\`\`\`cpp\nint main(){return 0;}\n\`\`\`\n摘要 ${i}`);
+    }
+    expect(store.history).toHaveLength(12);
+    expect(store.history[0].content).toBe("问题 1");
+    expect(store.history.at(-1)?.content).toContain("摘要 6");
+    expect(store.history.at(-1)?.content).not.toContain("int main");
+  });
+
+  it("askUser 挂起提问状态并返回 Promise，resolveAskUser 作答后清空", async () => {
+    const store = useDevmodeStore();
+    const p = store.askUser("用哪种语言？", ["C++", "Python"]);
+    expect(store.askUserPending).toBe(true);
+    expect(store.askUserQuestion).toBe("用哪种语言？");
+    expect(store.askUserOptions).toEqual(["C++", "Python"]);
+    store.resolveAskUser("C++");
+    const resolved = await p;
+    expect(resolved).toBe("C++");
+    expect(store.askUserPending).toBe(false);
+    expect(store.askUserQuestion).toBe("");
+    expect(store.askUserOptions).toEqual([]);
+  });
+
+  it("resolveAskUser(null) 表示跳过，返回 null", async () => {
+    const store = useDevmodeStore();
+    const p = store.askUser("继续吗？");
+    store.resolveAskUser(null);
+    const resolved = await p;
+    expect(resolved).toBeNull();
+    expect(store.askUserPending).toBe(false);
+  });
+
+  it("clear() 时若有挂起提问，以 null  resolve 避免工具循环永久挂起", async () => {
+    const store = useDevmodeStore();
+    const p = store.askUser("继续吗？");
+    store.clear();
+    const resolved = await p;
+    expect(resolved).toBeNull();
+    expect(store.askUserPending).toBe(false);
+  });
+
+  it("工具循环注入了 askUser 回调", async () => {
+    const store = useDevmodeStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "ok", steps: [] };
+    await store.generateWithTools("写个 Hello");
+    expect(LOOP.opts?.askUser).toEqual(expect.any(Function));
   });
 });

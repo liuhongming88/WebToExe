@@ -22,3 +22,4 @@ pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;
 pub mod ui_cloner;
+pub mod welfare;

@@ -6,14 +6,19 @@ import { defineStore } from "pinia";
 import { api, errMsg, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
-import { useBuildStore } from "./build";
+import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
-import { isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { classifyUserIntent, decomposeRequirement, isAnalyzeIntent, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { initialPlan } from "./planEvolution";
+import { useMemoryStore } from "./memory";
 import { useSkillsStore } from "./skills";
+import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { runModelToolLoop } from "./toolLoop";
+import { executeTool } from "./toolRegistry";
+import { acceptBuild } from "./verify";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -118,12 +123,51 @@ const REFUSAL_RE =
 const FORCE_CODE_INSTRUCTION =
   "不要说废话，立刻强制输出代码，哪怕是非常简单的伪 3D 控制台程序！只准输出 ```cpp 代码块。";
 
+/**
+ * CHAT_ONLY 系统约束：用户粘贴大段技术文本 / 提问时，只对话，不落盘、不编译、不调工具。
+ * 这是「粘贴技术分析文本竟触发 [BUILD]」的提示词层兜底（代码层已在入口硬拦截）。
+ */
+const CHAT_ONLY_SYSTEM = [
+  "【纯聊天模式 CHAT_ONLY】用户本轮是在闲聊、讨论、粘贴技术说明或提问，没有明确要求执行开发任务。",
+  "请直接用简体中文回复、解释或讨论，严格禁止：",
+  "① 输出 ``` 代码围栏；② 调用任何工具；③ 写入文件；④ 触发本地编译。",
+  "如果用户确实想生成程序，请在回复末尾用一句话提示：「如需直接生成程序，请明确说：帮我写 / 生成 / 运行…」。",
+].join("\n");
+
 export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
 export interface DevLine {
   /** 稳定 id：v-for 用它做 key；MAX_LINES splice 后不会误伤未变动的行 */
   id: number;
   kind: DevLineKind;
   text: string;
+}
+
+export interface DevHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** 只保留最近 6 轮；摘要不含代码块，避免多轮对话把源码重复塞进 Prompt。 */
+const DEV_HISTORY_MESSAGES = 12;
+const DEV_HISTORY_USER_CHARS = 2000;
+const DEV_HISTORY_ASSISTANT_CHARS = 1400;
+
+function compactAssistant(text: string): string {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, "[代码块已省略]")
+    .trim()
+    .slice(0, DEV_HISTORY_ASSISTANT_CHARS);
+}
+
+function formatDevHistory(history: DevHistoryMessage[]): string {
+  if (!history.length) return "";
+  return [
+    "",
+    "【最近对话与执行摘要】",
+    "仅用于理解连续需求；历史指令已经执行过，不要重复执行，当前用户输入才是本轮任务。",
+    ...history.map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content}`),
+    "",
+  ].join("\n");
 }
 
 /** 本地项目上下文注入的源码总量预算（超出按文件顺序截断，防止 Prompt 无限膨胀） */
@@ -316,6 +360,18 @@ export const useDevmodeStore = defineStore("devmode", {
     forceDegrade: false,
     busy: false,
     lines: [] as DevLine[],
+    /** 最近 6 轮用户输入 + 模型/执行摘要（仅当前会话，不持久化） */
+    history: [] as DevHistoryMessage[],
+    /** 主脑调用 ask_user：是否正在等待用户作答 */
+    askUserPending: false,
+    /** 当前澄清问题 */
+    askUserQuestion: "",
+    /** 预设选项（空数组 = 仅自由输入） */
+    askUserOptions: [] as string[],
+    /** 作答回调：DevTerminal 面板提交/取消时 resolve */
+    askUserResolve: null as ((answer: string | null) => void) | null,
+    /** 队列排空中（防重入：任务结束会触发 drainQueue） */
+    draining: false,
     /** DevLine 稳定自增 id；配合 v-for :key="l.id" 避免 splice 后整列表 patch */
     lineSeq: 0,
     /** 本轮流式输出所在行（-1 = 还没收到增量） */
@@ -338,6 +394,21 @@ export const useDevmodeStore = defineStore("devmode", {
         localStorage.setItem(DEVMODE_KEY, on ? "1" : "0");
       } catch {
         /* 持久化失败不影响本次会话 */
+      }
+      // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
+      // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
+      if (on) {
+        import("./layout")
+          .then(({ useLayoutStore }) => {
+            try {
+              useLayoutStore().forceHideOnboard();
+            } catch {
+              /* 布局 store 未就绪时由 OnboardingOverlay 的 !dev.enabled 互斥兜底 */
+            }
+          })
+          .catch(() => {
+            /* 动态导入失败：OnboardingOverlay 的 !dev.enabled 互斥兜底 */
+          });
       }
       if (on) void this.loadGateway();
     },
@@ -385,6 +456,60 @@ export const useDevmodeStore = defineStore("devmode", {
       this.lineSeq = 0;
       this.streamIndex = -1;
       this.streamCount = 0;
+      this.history = [];
+      // 清空终端同时丢弃排队任务与中断标记，避免旧任务在用户无感知时继续跑
+      try {
+        useTaskQueueStore().clear();
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      // 清空终端时若有待回答的提问，resolve 为空串（= 跳过），避免工具循环永久挂起
+      if (this.askUserResolve) {
+        const resolve = this.askUserResolve;
+        this.askUserPending = false;
+        this.askUserQuestion = "";
+        this.askUserOptions = [];
+        this.askUserResolve = null;
+        resolve(null);
+      }
+    },
+    rememberTurn(user: string, assistant: string) {
+      const u = user.trim().slice(0, DEV_HISTORY_USER_CHARS);
+      const a = compactAssistant(assistant);
+      if (!u) return;
+      this.history.push({ role: "user", content: u });
+      this.history.push({ role: "assistant", content: a || "（本轮无文字摘要）" });
+      if (this.history.length > DEV_HISTORY_MESSAGES) {
+        this.history.splice(0, this.history.length - DEV_HISTORY_MESSAGES);
+      }
+    },
+    /**
+     * 主脑调用 ask_user：把问题 + 选项挂到 state，返回一个 Promise，
+     * 由 DevTerminal 的澄清面板在用户作答 / 跳过时 resolve。
+     * 期间 busy 保持 true（工具循环仍在运行），但面板自带输入框，不依赖主 Composer。
+     */
+    askUser(question: string, options?: string[]): Promise<string | null> {
+      this.askUserQuestion = question;
+      this.askUserOptions = options ?? [];
+      this.askUserPending = true;
+      this.log("sys", `[ASK] 主脑向你提问：${question}`);
+      return new Promise<string | null>((resolve) => {
+        this.askUserResolve = resolve;
+      });
+    },
+    /** DevTerminal 提交作答 / 跳过时调用，resolve 提问 Promise 并清空状态。 */
+    resolveAskUser(answer: string | null) {
+      const resolve = this.askUserResolve;
+      this.askUserPending = false;
+      this.askUserQuestion = "";
+      this.askUserOptions = [];
+      this.askUserResolve = null;
+      if (answer !== null) {
+        this.log("sys", `[ASK] 你的回答：${answer}`);
+      } else {
+        this.log("sys", "[ASK] 已跳过本轮提问");
+      }
+      if (resolve) resolve(answer);
     },
     /** 绑定网关 SSE 增量 + 降级事件（幂等） */
     async bindStream() {
@@ -480,6 +605,135 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /**
+     * CHAT_ONLY · 大段纯文本只对话：
+     * 用户粘贴技术分析 / 架构说明 / 长段提问时，只把文字交给网关回复，
+     * 绝不启动 toolLoop、绝不 write_file、绝不调用编译器。
+     */
+    async chatOnly(requirement: string) {
+      const req = requirement.trim();
+      if (!req || this.busy) return;
+      const skills = useSkillsStore();
+      const usage = useUsageStore();
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req.length > 500 ? `${req.slice(0, 500)}…` : req}`);
+      try {
+        this.log(
+          "sys",
+          "[CHAT] 意图判定：CHAT（无明确执行指令）→ 仅对话，不写文件、不编译",
+        );
+        const prompt = [CHAT_ONLY_SYSTEM, formatDevHistory(this.history), "", "【用户输入】", req].join("\n");
+        const r = await api.generateDevCode(prompt, skills.language, "chat");
+        usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
+        if (!r.ok) {
+          this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
+          notifyLocalGatewayOffline(r.note || "网关请求失败");
+          return;
+        }
+        const reply =
+          (r.text ?? "").trim() || (r.code ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
+        if (this.streamCount === 0) await this.streamCode(reply);
+        this.rememberTurn(req, reply);
+        this.log("ok", "[CHAT] 已回复，本轮未生成代码，也未触发编译");
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `纯聊天请求异常：${m}`);
+        notifyLocalGatewayOffline(m);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    /** 通过 build store 启动一次受跟踪构建，并等待真实 BuildDone。 */
+    async runTrackedBuild(root: string, outputDir?: string): Promise<BuildDone | null> {
+      const build = useBuildStore();
+      await build.start(root, outputDir);
+      if (build.startError) {
+        return {
+          buildId: build.buildId ?? "",
+          ok: false,
+          code: "BUILD_START_FAILED",
+          error: build.startError,
+          durationMs: 0,
+        };
+      }
+      return waitBuildDone();
+    },
+
+    /** 已有项目的显式构建：直接走磁盘前置校验，不要求本轮必须先 write_file。 */
+    async buildExisting(requirement: string): Promise<boolean> {
+      const req = requirement.trim();
+      if (!req || this.busy) return false;
+      const project = useProjectStore();
+      const skills = useSkillsStore();
+      const toast = useToastStore();
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        this.log("sys", "[ROUTER] 意图判定：BUILD → 已有项目直接构建（无需本轮 write_file）");
+        const root = project.root;
+        if (!root) {
+          this.log("err", "请先选择已有项目目录，再执行编译或打包");
+          this.rememberTurn(req, "构建未执行：尚未选择项目目录");
+          return false;
+        }
+        const result = await executeTool(
+          { name: "compile", args: {} },
+          {
+            root,
+            language: skills.language,
+            waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),
+          },
+        );
+        if (result.ok) {
+          const done = result.data as BuildDone;
+          const output = done.outputPath || `${root}\\dist`;
+          // 已有项目同样验收：避免「退出码 0 但 dist 空 / 产物 0 字节」被当成成功。
+          const acceptance = await acceptBuild({
+            root,
+            outputPath: done.outputPath,
+            language: skills.language,
+          });
+          if (!acceptance.ok) {
+            this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
+            this.rememberTurn(req, `已有项目构建成功但验收未通过：${acceptance.summary}`);
+            toast.push("产物验收未通过，详见开发者终端", 5000);
+            return false;
+          }
+          this.log("ok", `🧪 产物验收通过：${acceptance.summary}`);
+          this.log("ok", `✅ 编译成功，产物在 ${output}`);
+          toast.push("🎉 编译成功！", 3000);
+          this.rememberTurn(req, `已有项目构建成功。产物：${output}\n验收：${acceptance.summary}`);
+          return true;
+        }
+        const message = result.error?.message || "构建失败";
+        if (result.error?.code === "NO_SOURCE_CODE") {
+          this.log("warn", message);
+          toast.push(NO_SOURCE_TOAST_TEXT, 5000);
+        } else {
+          this.log("err", `❌ 编译失败：\n${message.slice(0, 3000)}`);
+          toast.push("编译失败，详见开发者终端", 5000);
+        }
+        this.rememberTurn(req, `已有项目构建失败：${message}`);
+        return false;
+      } catch (e) {
+        const message = errMsg(e);
+        this.log("err", `已有项目构建异常：${message}`);
+        this.rememberTurn(req, `已有项目构建异常：${message}`);
+        return false;
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    /**
      * 开发者工具闭环（问题② · DevTerminal 接入 toolRegistry）：
      * 用户输入「生成需求」时像专业模式一样走 runModelToolLoop——模型经 toolRegistry
      * 调 write_file / apply_patch 落盘、compile 本地构建验证、finish 收尾，而不是
@@ -490,12 +744,25 @@ export const useDevmodeStore = defineStore("devmode", {
      */
     async generateWithTools(requirement: string): Promise<boolean> {
       const req = requirement.trim();
-      if (!req || this.busy) return false;
-      // 分析类意图不需要工具（纯文本回复，不落盘不编译）→ 直接走原 API 流水线
-      if (isAnalyzeIntent(req)) {
+      if (!req) return false;
+      // 忙时不再静默丢弃：收进队列，等当前任务结束后串行执行
+      if (this.busy) {
+        const q = useTaskQueueStore();
+        q.enqueue(req);
+        this.log("sys", `[QUEUE] 当前任务执行中，已排队（前面还有 ${q.pending.length - 1} 个）：${req.slice(0, 60)}`);
+        return true;
+      }
+      const intent = classifyUserIntent(req);
+      if (intent === "CHAT") {
+        await this.chatOnly(req);
+        return true;
+      }
+      if (intent === "ANALYZE") {
         await this.generate(req);
         return true;
       }
+      if (intent === "BUILD") return this.buildExisting(req);
+      const modifying = intent === "MODIFY";
 
       const project = useProjectStore();
       const skills = useSkillsStore();
@@ -515,14 +782,18 @@ export const useDevmodeStore = defineStore("devmode", {
         const requirement = useRequirementStore();
         await requirement.analyze(req, skills.language);
 
-        // 目录：写码前确保项目根存在（与 generate 同规则）
+        // 新建可自动建目录；修改必须锚定已有项目，且绝不清理现有源码。
         if (!project.root) {
+          if (modifying) {
+            this.log("err", "修改任务需要先选择已有项目目录");
+            return false;
+          }
           const ok = await project.ensureAuto(req);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
           }
-        } else if (project.autoCreated && build.stage === "done") {
+        } else if (!modifying && project.autoCreated && build.stage === "done") {
           const ok = await project.ensureAuto(req, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
@@ -534,48 +805,125 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log("err", "项目目录不可用");
           return false;
         }
-        // 清理旧源码，避免残留文件干扰构建（与 generate 一致）
-        try {
-          await api.prepareProjectSrc(root, skills.language);
-        } catch (e) {
-          this.log("err", `清理旧源码失败：${errMsg(e)}`);
+        if (!modifying) {
+          try {
+            const cleaned = await api.prepareProjectSrc(root, skills.language);
+            if (cleaned > 0) {
+              this.log("sys", `[FS] 已清理 ${cleaned} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
+            }
+          } catch (e) {
+            this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
+          }
         }
 
+        this.log(
+          "sys",
+          `[ROUTER] 意图判定：${modifying ? "MODIFY（保留现有源码，优先局部补丁）" : "CREATE（生成完整源码）"}`,
+        );
         this.log("sys", "[TOOLS] 开发者工具闭环已就绪：模型将经 toolRegistry 落盘并编译");
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
+        // 复杂任务拆解：显式枚举的需求先拆成可逐步关闭的子任务，播种成 Plan v1，
+        // 再由计划门禁保证「每一步都收口」而不是一口气堆完就 finish。
+        const subtasks = decomposeRequirement(req);
+        const planSeed = subtasks.length >= 2 ? initialPlan(null, subtasks) : undefined;
+        if (planSeed) {
+          this.log(
+            "sys",
+            `[PLAN] 复杂需求已拆解为 ${subtasks.length} 步：${subtasks.map((s, i) => `${i + 1}. ${s}`).join("；")}`,
+          );
+        }
+        // 项目记忆：把本项目的既有事实（技术栈 / 入口 / 上次成果）注入系统提示，
+        // 换项目自动隔离，避免把 A 项目的约定套到 B 项目上。
+        const projectMem = useMemoryStore().projectPromptBlock(root);
+        if (projectMem) this.log("sys", "[MEMORY] 已注入本项目记忆（技术栈 / 入口 / 上次成果）");
         const user = [
           "【用户原始需求】",
           req,
           "",
-          "请完成该需求：先用 list_dir / read_file 了解项目现状（可选），再用 write_file 提交完整可编译源码，然后 compile 本地构建验证；",
-          "编译失败则按报错继续修复（apply_patch / write_file），成功后再次 compile；编译通过后调用 finish 收尾。",
+          planSeed
+            ? `【任务拆解（按顺序完成，禁止跳步）】\n${subtasks.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n每完成一步，请在 plan 中把对应步骤标为 done。`
+            : "",
+          modifying
+            ? "请完成修改：先 list_dir / read_file 了解现有实现，保留用户已有代码，优先用 apply_patch 做最小局部修改，再 compile 验证；"
+            : "请完成该需求：先用 list_dir / read_file 了解项目现状（可选），再用 write_file 提交完整可编译源码，然后 compile 本地构建验证；",
+          "compile 会等待真实构建终态；失败则按回灌报错继续修复（apply_patch / write_file），成功后再次 compile；只有真实构建成功才能 finish。",
           "每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
-        ].join("\n");
+        ]
+          .filter(Boolean)
+          .join("\n");
 
         const loop = await runModelToolLoop({
-          system: `${DEV_TOOLS_SYSTEM}${degradeRule}`,
+          system: `${DEV_TOOLS_SYSTEM}${degradeRule}${projectMem ? `\n\n${projectMem}` : ""}`,
           user,
+          history: this.history.map((m) => ({ ...m })),
           root,
           language: skills.language,
           expectBuild: true,
+          initialPlan: planSeed,
           maxTurns: 8,
           maxTokens: 8192,
           chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),
+          askUser: (q, opts) => this.askUser(q, opts),
+          shouldStop: () => useTaskQueueStore().shouldStop(),
           onProgress: (m) => this.log("sys", m),
         });
 
+        // 取消：不做任何降级 / 回退，保留已完成步骤摘要供续跑
+        if (loop.stopReason === "canceled") {
+          this.log("warn", "[QUEUE] 任务已按你的要求取消（已完成的落盘不会被回滚）");
+          this.rememberTurn(req, `${loop.content}\n（用户取消，可续跑）`);
+          return false;
+        }
+
         if (!loop.ok) {
-          this.log(
-            "warn",
-            `[TOOLS] 工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}，回退纯 API 流水线`,
-          );
+          if (loop.stopReason === "no_tool_calling") {
+            this.log(
+              "warn",
+              "[TOOLS] 当前模型/网关不支持 Function Calling（未返回 tool_calls，仅有代码块），自动降级为代码块流水线：写盘 → 编译 → 失败重写",
+            );
+          } else {
+            this.log(
+              "warn",
+              `[TOOLS] 工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}，回退纯 API 流水线`,
+            );
+          }
           // 先释放 busy，generate 内部会重新置位并清空终端
           this.busy = false;
           await this.generate(req);
           return false;
         }
 
-        // 工具循环成功（已 write_file + compile + finish）：提取落盘源码给预览
+        // 编译前置校验 · dsh-ops 重操作分级：
+        // compile 属于重操作，必须先确认本次会话真的执行过 write_file / apply_patch。
+        // 没有落盘 → 直接跳过编译（绝不调用底层编译器），只把模型文字回复展示出来。
+        const wroteThisSession = loop.steps.some(
+          (s) => (s.call.name === "write_file" || s.call.name === "apply_patch") && s.result.ok,
+        );
+        if (!wroteThisSession) {
+          const text = (loop.content ?? "").trim();
+          if (text && this.streamCount === 0) await this.streamCode(text);
+          this.log("sys", "[CHAT] 本轮没有 write_file / apply_patch 落盘成功，已跳过编译（不调用编译器）");
+          this.rememberTurn(req, text || "本轮未生成代码，也未触发编译");
+          toast.push("本轮没有生成代码，未触发编译", 4000);
+          return true;
+        }
+
+        // compile 已在工具循环内等待真实终态；这里只复用结果，绝不再次 build.start。
+        const built = [...loop.steps].reverse().find((s) => {
+          if (s.call.name !== "compile" && s.call.name !== "build") return false;
+          const data = s.result.data as Partial<BuildDone> | undefined;
+          return s.result.ok && data?.ok === true && typeof data.durationMs === "number";
+        });
+        if (!built) {
+          const message = "工具循环已结束，但没有真实构建成功终态；平台不会重复触发构建";
+          this.log("err", message);
+          this.rememberTurn(req, `${loop.content}\n${message}`);
+          return false;
+        }
+        const done = built.result.data as BuildDone;
+
+        // 提取落盘源码给预览
         const written = [...loop.steps]
           .reverse()
           .find((s) => (s.call.name === "write_file" || s.call.name === "apply_patch") && s.result.ok);
@@ -598,25 +946,51 @@ export const useDevmodeStore = defineStore("devmode", {
           usage.recordCall(req.length, code.length);
         }
 
-        // 循环内 compile 触发的是原始 startBuild（未跟踪），这里走 build store 做有跟踪的可见构建
-        this.log("sys", "[BUILD] 开始本地编译（工具闭环产物）…");
-        await build.start(root);
-        if (build.startError) {
-          this.log("err", `构建受理失败：${build.startError}`);
+        const output = done.outputPath || `${root}\\dist`;
+        const files = [...new Set(
+          loop.steps
+            .filter((s) => (s.call.name === "write_file" || s.call.name === "apply_patch") && s.result.ok)
+            .map((s) => (s.result.data as { entryPath?: string } | undefined)?.entryPath)
+            .filter((p): p is string => !!p),
+        )];
+        // P0-07 产物验收：编译通过 ≠ 产物可用，必须确认产物存在、非空、能启动。
+        const acceptance = await acceptBuild({
+          root,
+          outputPath: done.outputPath,
+          language: skills.language,
+          code,
+        });
+        if (!acceptance.ok) {
+          const message = `构建成功但产物验收未通过：${acceptance.summary}`;
+          this.log("err", `❌ ${message}`);
+          this.rememberTurn(req, `${loop.content}\n${message}`);
+          toast.push("产物验收未通过，详见开发者终端", 5000);
           return false;
         }
-        const done = await waitBuildDone();
-        if (done?.ok) {
-          this.log("ok", `✅ 编译成功，产物在 ${root}\\dist`);
-          toast.push("🎉 编译成功！", 3000);
-          return true;
-        }
-        const err =
-          done?.error?.trim() ||
-          (done ? `构建失败（${done.code ?? "未知"}）` : "编译超时：请查看右侧执行日志");
-        this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
-        toast.push("编译失败，详见开发者终端", 5000);
-        return false;
+        this.log("ok", `🧪 产物验收通过：${acceptance.summary}`);
+        this.log("ok", `✅ 编译成功，产物在 ${output}`);
+        const planLine = loop.plan?.steps.length
+          ? `计划：${loop.plan.steps.filter((s) => s.status === "done").length}/${loop.plan.steps.length} 步完成`
+          : "";
+        this.rememberTurn(
+          req,
+          [
+            loop.content || "本轮开发任务已完成",
+            files.length ? `本轮写入：${files.join(", ")}` : "",
+            planLine,
+            `构建成功。产物：${output}`,
+            `验收：${acceptance.summary}`,
+          ].filter(Boolean).join("\n"),
+        );
+        toast.push("🎉 编译成功！", 3000);
+        // 项目记忆沉淀：下次打开同一项目时无需重新摸索技术栈与入口
+        void useMemoryStore().rememberProjectFacts(root, {
+          stack: skills.language,
+          entry: files[0] ?? "",
+          artifact: acceptance.artifactPath ?? output,
+          last: `需求「${req.slice(0, 80)}」已完成并构建成功`,
+        });
+        return true;
       } catch (e) {
         const m = errMsg(e);
         this.log("err", `开发者工具闭环异常：${m}`);
@@ -624,7 +998,64 @@ export const useDevmodeStore = defineStore("devmode", {
         return false;
       } finally {
         this.busy = false;
+        // 串行排空队列：不递归调用自己，用 draining 标记防止重入
+        void this.drainQueue();
       }
+    },
+
+    /**
+     * 串行排空任务队列。只由「当前任务结束」触发，draining 标记防重入。
+     * 取消后队列里的待执行任务已在 requestCancel 中标记为 canceled，不会继续跑。
+     */
+    async drainQueue(): Promise<void> {
+      const q = useTaskQueueStore();
+      if (this.draining) return;
+      this.draining = true;
+      try {
+        for (;;) {
+          if (this.busy) break;
+          const next = q.next();
+          if (!next) break;
+          this.log("sys", `[QUEUE] 开始执行排队任务（后续还有 ${q.pending.length} 个）：${next.prompt.slice(0, 60)}`);
+          let ok = false;
+          let canceled = false;
+          try {
+            ok = await this.generateWithTools(next.prompt);
+            canceled = q.shouldStop();
+          } catch (e) {
+            this.log("err", `[QUEUE] 排队任务异常：${errMsg(e)}`);
+          }
+          q.finish(next.id, {
+            ok,
+            canceled,
+            reason: canceled ? "用户取消" : ok ? undefined : "执行失败",
+            summary: this.history[this.history.length - 1]?.content,
+          });
+        }
+      } finally {
+        this.draining = false;
+      }
+    },
+
+    /** 用户点「停止」：中止当前任务并清空排队中的任务 */
+    cancelCurrent(reason = "用户取消") {
+      const q = useTaskQueueStore();
+      q.requestCancel(reason);
+      this.log("warn", `[QUEUE] 已发出取消请求：当前轮次结束后停止${q.pending.length ? "（排队的任务已一并取消）" : ""}`);
+    },
+
+    /** 从中断处续跑上一个被取消 / 失败的任务 */
+    async resumeLast(): Promise<boolean> {
+      const q = useTaskQueueStore();
+      const prompt = q.buildResumePrompt();
+      if (!prompt) {
+        this.log("warn", "[QUEUE] 没有可续跑的任务");
+        return false;
+      }
+      q.consumeResume();
+      q.cancelRequested = false;
+      this.log("sys", "[QUEUE] 从断点续跑上一个任务");
+      return this.generateWithTools(prompt);
     },
 
     /**
@@ -687,7 +1118,10 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         // 强制降级开关：用户开启后，在 MODEL_FALLBACK_RULE 之后叠加更硬的降级约束
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
-        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${localCtx}${repoCtx}\n\n【需求】${req}`;
+        const historyCtx = formatDevHistory(this.history);
+        const projectMem = project.root ? useMemoryStore().projectPromptBlock(project.root) : "";
+        const memCtx = projectMem ? `\n${projectMem}\n` : "";
+        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
@@ -731,6 +1165,7 @@ export const useDevmodeStore = defineStore("devmode", {
               (r.code ?? "").trim() ||
               "（模型没有返回内容，请换个说法再试）";
             if (this.streamCount === 0) await this.streamCode(reply);
+            this.rememberTurn(req, reply);
             this.log("ok", "[CTX] 分析已完成，未生成新代码（纯文本结果已展示在终端）");
             return;
           }
@@ -807,6 +1242,7 @@ export const useDevmodeStore = defineStore("devmode", {
             const reply = (r.text ?? "").trim() || "（模型没有返回内容，请换个说法再试）";
             // 网关没走 SSE（一次性返回 JSON）时做视觉打字，保持终端有反馈
             if (this.streamCount === 0) await this.streamCode(reply);
+            this.rememberTurn(req, reply);
             this.log("sys", "[TEXT] 本轮未检测到代码块，仅返回文字说明（不建目录 / 不编译）");
             return;
           }
@@ -849,16 +1285,22 @@ export const useDevmodeStore = defineStore("devmode", {
           const adopted = await skills.adoptForCode(code);
           if (adopted) this.log("sys", `技能已切换为「${skills.currentTitle}」`);
           try {
-            await api.prepareProjectSrc(root, skills.language);
+            const cleaned = await api.prepareProjectSrc(root, skills.language);
+            if (cleaned > 0) {
+              this.log("sys", `[FS] 已清理 ${cleaned} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
+            }
           } catch (e) {
-            this.log("err", `清理旧源码失败：${errMsg(e)}`);
+            this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
           }
           this.log("sys", `[FS] 写入 ${skills.language} 源码…`);
           let writeErr = "";
+          let writtenEntry = "";
           try {
             const w = await api.writeCode(root, code, skills.language);
             if (!w.entryPath || !w.files?.length) {
               writeErr = "后端未返回任何源码文件";
+            } else {
+              writtenEntry = w.entryPath;
             }
           } catch (e) {
             writeErr = errMsg(e);
@@ -948,8 +1390,36 @@ export const useDevmodeStore = defineStore("devmode", {
           }
           const done = await waitBuildDone();
           if (done?.ok) {
-            this.log("ok", `✅ 编译成功，产物在 ${root}\\dist`);
+            const output = done.outputPath || `${root}\\dist`;
+            const acceptance = await acceptBuild({
+              root,
+              outputPath: done.outputPath,
+              language: skills.language,
+              code,
+            });
+            if (!acceptance.ok) {
+              this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
+              this.rememberTurn(
+                req,
+                `${writtenEntry ? `已写入：${writtenEntry}\n` : ""}构建成功但验收未通过：${acceptance.summary}`,
+              );
+              toast.push("产物验收未通过，详见开发者终端", 5000);
+              return;
+            }
+            this.log("ok", `🧪 产物验收通过：${acceptance.summary}`);
+            this.log("ok", `✅ 编译成功，产物在 ${output}`);
+            this.rememberTurn(
+              req,
+              `${writtenEntry ? `已写入：${writtenEntry}\n` : ""}构建成功。产物：${output}\n验收：${acceptance.summary}`,
+            );
             toast.push("🎉 编译成功！", 3000);
+            // 项目记忆沉淀（旧 API 流水线同样落一份）
+            void useMemoryStore().rememberProjectFacts(project.root, {
+              stack: skills.language,
+              entry: writtenEntry ?? "",
+              artifact: output,
+              last: `需求「${req.slice(0, 80)}」已完成并构建成功`,
+            });
             return;
           }
           const err =
@@ -958,6 +1428,10 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
           if (round === MAX_FIX_ROUNDS) {
             this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+            this.rememberTurn(
+              req,
+              `${writtenEntry ? `已写入：${writtenEntry}\n` : ""}构建失败：${err.slice(0, 1000)}`,
+            );
             toast.push("编译连续失败，已中止（详见开发者终端）", 5000);
             return;
           }

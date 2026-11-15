@@ -4,12 +4,12 @@ import { diagnoseFailure, runAgentLoop } from "../src/stores/agentloop";
 import { executeTool, getTool, listTools } from "../src/stores/toolRegistry";
 
 describe("Tool Registry · 注册与可用性", () => {
-  it("核心工具全部注册，ask_user 在 P0 标记为不可用", () => {
+  it("核心工具全部注册，ask_user 已接入澄清 UI（可用）", () => {
     const names = listTools().map((t) => t.name);
     for (const n of ["list_dir", "read_file", "grep", "syntax_check", "build", "apply_patch", "finish", "ask_user"]) {
       expect(names).toContain(n);
     }
-    expect(getTool("ask_user")?.available).toBe(false);
+    expect(getTool("ask_user")?.available).toBe(true);
     expect(getTool("finish")?.available).toBe(true);
   });
 

@@ -287,16 +287,65 @@ fn has_source_ext(dir: &std::path::Path, exts: &[&str]) -> bool {
     walk(dir, exts, 0)
 }
 
+/// 清理前备份目录（相对项目根）：被清掉的旧源码/旧产物先移到这里，用户可随时找回。
+const BACKUP_DIR: &str = ".wte-backup";
+
+/// 生成本次清理的备份目录：`<root>/.wte-backup/<unix_ts>/`。
+/// 同一秒内多次清理时追加序号，避免互相覆盖。
+fn backup_dir_for(root: &std::path::Path) -> std::path::PathBuf {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base = root.join(BACKUP_DIR);
+    let mut target = base.join(ts.to_string());
+    let mut n = 1;
+    while target.exists() {
+        target = base.join(format!("{ts}-{n}"));
+        n += 1;
+    }
+    target
+}
+
+/// 把单个文件移入备份目录（保留相对 root 的路径）。
+/// 同分区走 rename；跨分区或文件被占用时退化为「复制 + 删除」；
+/// 复制也失败时返回 false 且**不动原文件**，宁可少清理也不误删。
+fn move_to_backup(file: &std::path::Path, root: &std::path::Path, backup: &std::path::Path) -> bool {
+    let rel = match file.strip_prefix(root) {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    let dest = backup.join(rel);
+    if let Some(parent) = dest.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    if std::fs::rename(file, &dest).is_ok() {
+        return true;
+    }
+    if std::fs::copy(file, &dest).is_err() {
+        return false;
+    }
+    std::fs::remove_file(file).is_ok()
+}
+
 /// 语言物理绝缘：写入新代码前清理 src/ 里其它语言的残留源码；
 /// 确有残留时连 dist/ 旧产物一起清空，避免把上一个项目的 exe 当成本轮产物运行。
-/// 返回删除的源码文件数。
+/// **清理前一律先备份**到 `.wte-backup/<时间戳>/`，绝不直接物理删除。
+/// 返回删除（已备份）的源码文件数。
 #[tauri::command]
 pub async fn prepare_project_src(root: String, language: String) -> Result<usize, AppError> {
     let root_path = crate::security::validate_project_root(&root)?;
+    prepare_src_blocking(&root_path, &language)
+        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))
+}
+
+/// prepare_project_src 的同步实现（便于单测直接跑真实文件系统）。
+fn prepare_src_blocking(root_path: &std::path::Path, language: &str) -> std::io::Result<usize> {
     let src = root_path.join("src");
-    std::fs::create_dir_all(&src)
-        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("创建 src 目录失败：{e}")))?;
-    let want: &[&str] = match language.as_str() {
+    std::fs::create_dir_all(&src)?;
+    let want: &[&str] = match language {
         "python" => &["py"],
         "html" => &["html", "htm", "css", "js"],
         _ => &["cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hxx", "hh", "inl", "ipp"],
@@ -307,6 +356,8 @@ pub async fn prepare_project_src(root: String, language: String) -> Result<usize
     ];
     fn clean(
         dir: &std::path::Path,
+        root: &std::path::Path,
+        backup: &std::path::Path,
         want: &[&str],
         depth: u8,
         removed: &mut usize,
@@ -318,14 +369,14 @@ pub async fn prepare_project_src(root: String, language: String) -> Result<usize
             let p = entry.path();
             if p.is_dir() {
                 if depth < 3 {
-                    clean(&p, want, depth + 1, removed);
+                    clean(&p, root, backup, want, depth + 1, removed);
                 }
             } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
                 let ext = ext.to_ascii_lowercase();
                 let is_src = SRC_EXTS.iter().any(|x| x.eq_ignore_ascii_case(&ext));
                 if is_src
                     && !want.iter().any(|x| x.eq_ignore_ascii_case(&ext))
-                    && std::fs::remove_file(&p).is_ok()
+                    && move_to_backup(&p, root, backup)
                 {
                     *removed += 1;
                 }
@@ -333,12 +384,14 @@ pub async fn prepare_project_src(root: String, language: String) -> Result<usize
         }
     }
     let mut removed = 0usize;
-    clean(&src, want, 0, &mut removed);
+    // 延迟创建备份目录：没有需要清理的文件时不留空目录
+    let backup = backup_dir_for(root_path);
+    clean(&src, root_path, &backup, want, 0, &mut removed);
     if removed > 0 {
         if let Ok(rd) = std::fs::read_dir(root_path.join("dist")) {
             for entry in rd.flatten() {
                 if entry.path().is_file() {
-                    let _ = std::fs::remove_file(entry.path());
+                    let _ = move_to_backup(&entry.path(), root_path, &backup);
                 }
             }
         }
@@ -428,6 +481,20 @@ pub async fn start_build(
         return Err(AppError::new(
             "PROJECT_NO_SOURCE",
             "Python 构建缺少 .py 源码，已拒绝调用 PyInstaller",
+        ));
+    }
+    // Web 类构建（桌面 Web 套壳 / 安卓 APK）同样先做前置校验：
+    // src/index.html 不存在时绝不进入打包器，直接返回结构化「无源码」。
+    if build_type == "web_exe" && !has_html {
+        return Err(AppError::new(
+            "PROJECT_NO_SOURCE",
+            "Web 构建缺少源码：src/index.html 不存在，已拒绝调用 web_exe 打包器",
+        ));
+    }
+    if build_type == "html_apk" && !has_html {
+        return Err(AppError::new(
+            "PROJECT_NO_SOURCE",
+            "APK 构建缺少源码：src/index.html 不存在，已拒绝调用安卓打包器",
         ));
     }
 
@@ -1022,6 +1089,69 @@ pub async fn run_exe_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 清理前备份：旧语言源码不能直接消失，必须能在 .wte-backup/<ts>/ 下找回。
+    #[test]
+    fn prepare_src_backs_up_removed_sources_instead_of_deleting() {
+        let base = std::env::temp_dir().join(format!("wte_prepare_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("old.py"), "print('old')").unwrap();
+        std::fs::write(src.join("main.cpp"), "int main(){return 0;}").unwrap();
+
+        // 切到 cpp：old.py 属于「其它语言残留」，应被移入备份而不是删除
+        let removed = prepare_src_blocking(&base, "cpp").unwrap();
+        assert_eq!(removed, 1);
+        assert!(!src.join("old.py").exists(), "残留源码应已从 src 移走");
+        assert!(src.join("main.cpp").exists(), "目标语言源码必须保留");
+
+        let backup_root = base.join(BACKUP_DIR);
+        let mut hits = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&backup_root) {
+            for e in rd.flatten() {
+                let p = e.path().join("src").join("old.py");
+                if p.exists() {
+                    hits.push(p);
+                }
+            }
+        }
+        assert_eq!(hits.len(), 1, "被清理的源码必须能在备份目录找回");
+        assert_eq!(std::fs::read_to_string(&hits[0]).unwrap(), "print('old')");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 没有残留时不留空备份目录（避免污染项目根）。
+    #[test]
+    fn prepare_src_leaves_no_backup_dir_when_nothing_removed() {
+        let base = std::env::temp_dir().join(format!("wte_prepare_clean_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.cpp"), "int main(){return 0;}").unwrap();
+
+        let removed = prepare_src_blocking(&base, "cpp").unwrap();
+        assert_eq!(removed, 0);
+        assert!(!base.join(BACKUP_DIR).exists(), "无需清理时不应创建备份目录");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 清理旧源码时同步把 dist 旧产物也备份走（避免误当本轮产物）。
+    #[test]
+    fn prepare_src_moves_stale_dist_artifacts_to_backup() {
+        let base = std::env::temp_dir().join(format!("wte_prepare_dist_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join("dist")).unwrap();
+        std::fs::write(base.join("src").join("old.py"), "print(1)").unwrap();
+        std::fs::write(base.join("dist").join("app.exe"), b"OLD").unwrap();
+
+        let removed = prepare_src_blocking(&base, "cpp").unwrap();
+        assert_eq!(removed, 1);
+        assert!(!base.join("dist").join("app.exe").exists(), "旧产物应已移出 dist");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn expected_output_matches_with_prompts() {

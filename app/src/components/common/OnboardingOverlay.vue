@@ -92,14 +92,18 @@ async function next() {
 </template>
 
 <style scoped>
+/* 挂在「中栏」里：水平居中于软件中间，垂直落在开机视频下方；
+   z-index 低于开机视频（10），且整层不拦截鼠标（只有卡片本身可点），
+   用户能一边看引导一边操作中间的登录页。 */
 .onboard {
-  position: absolute; inset: 0; z-index: 800;
-  background: rgba(12, 13, 16, 0.82);
-  backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center;
+  position: absolute; inset: 0; z-index: 5;
+  pointer-events: none;
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 0 24px 96px;
 }
 .card {
-  text-align: center; padding: 40px 48px;
+  pointer-events: auto;
+  text-align: center; padding: 28px 40px;
   background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 20px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
 }

@@ -128,3 +128,124 @@ export function probeHtml(code: string): H5ProbeResult {
       : assertions.filter((a) => !a.ok).map((a) => a.message).join("；"),
   };
 }
+
+/* ---------------- 产物验收：把「编译通过」升级为「产物真实可用」 ---------------- */
+
+export interface BuildAcceptance {
+  /** 验收是否通过；false 时调用方不得宣称任务成功 */
+  ok: boolean;
+  /** 一句话结论（写终端 / 执行摘要） */
+  summary: string;
+  /** 验收命中的产物绝对路径；未找到为 null */
+  artifactPath: string | null;
+  /** 产物字节数 */
+  bytes: number;
+}
+
+function normPath(p: string): string {
+  return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** GUI 程序判定：命中窗口 API 就按「超时未退出 = 窗口正常驻留」验收，避免把正常 GUI 判成卡死 */
+const GUI_RE = /CreateWindow\w*|GetMessage\w*|WinMain|wWinMain|ShowWindow|RegisterClass/i;
+
+/**
+ * 构建产物验收（P0-07）。
+ *
+ * 背景：`BuildDone(ok:true)` 只代表「编译器退出码为 0」，不代表产物真的存在、非空、能起来。
+ * 这里补上三道确定性检查：
+ *   ① 产物存在（dist 下确实有文件，且与构建返回的 outputPath 对得上）；
+ *   ② 产物非空（0 字节视为失败）；
+ *   ③ 运行探针（exe 真跑一次；崩溃 / 异常秒退直接失败，超时驻留按 GUI 或交互程序放行）。
+ * 任何一步不确定都收敛为可读结论，绝不向上抛错。
+ */
+export async function acceptBuild(opts: {
+  root: string;
+  /** 构建返回的产物路径（可能是 exe 文件，也可能是 dist 目录） */
+  outputPath?: string;
+  language?: string;
+  /** 本轮落盘源码：用于 GUI 判定与 H5 静态断言 */
+  code?: string;
+  /** 是否执行运行探针（默认 true；H5 静态断言不受此开关影响） */
+  runProbe?: boolean;
+}): Promise<BuildAcceptance> {
+  const fail = (summary: string, artifactPath: string | null = null, bytes = 0): BuildAcceptance => ({
+    ok: false,
+    summary,
+    artifactPath,
+    bytes,
+  });
+
+  let artifacts;
+  try {
+    artifacts = await api.listArtifacts(opts.root);
+  } catch {
+    // 读不到产物目录（后端不可用 / 目录刚被清理）时不误判为失败，只跳过验收
+    return { ok: true, summary: "产物验收跳过（无法读取产物目录）", artifactPath: null, bytes: 0 };
+  }
+  if (!artifacts.length) {
+    return fail("构建声称成功，但 dist 下找不到任何产物文件");
+  }
+
+  const sorted = [...artifacts].sort((a, b) => b.modifiedMs - a.modifiedMs);
+  const want = normPath(opts.outputPath ?? "");
+  const target =
+    (want && sorted.find((a) => normPath(a.path) === want)) ||
+    (want && sorted.find((a) => normPath(a.path).startsWith(`${want}/`))) ||
+    sorted[0];
+
+  if (!target) return fail("构建声称成功，但没有匹配到任何产物文件");
+  if (!target.bytes) return fail(`产物为空（0 字节）：${target.path}`, target.path, 0);
+
+  // H5：源码可得时做静态断言（DOM 引用 / 内联事件 / script），比只看文件存在更有信息量
+  if (opts.language === "html" && opts.code?.trim()) {
+    const h5 = probeHtml(opts.code);
+    if (!h5.ok) return fail(`H5 行为断言未通过：${h5.summary}`, target.path, target.bytes);
+    return { ok: true, summary: `产物就绪（${target.name}，${target.bytes} 字节）；${h5.summary}`, artifactPath: target.path, bytes: target.bytes };
+  }
+
+  // exe：真跑一次。崩溃 / 异常秒退直接失败；超时驻留（GUI / 交互程序）放行。
+  if (opts.runProbe !== false && /\.exe$/i.test(target.path)) {
+    const gui = GUI_RE.test(opts.code ?? "");
+    try {
+      const r = await api.runExeProbe(target.path, gui ? 1500 : 3000, undefined, gui);
+      if (r.exitCode !== null && r.exitCode !== 0) {
+        const tail = `${r.stdout}${r.stderr}`.trim().slice(-400);
+        return fail(
+          `产物启动即异常退出（退出码 ${r.exitCode}）${tail ? `：${tail}` : ""}`,
+          target.path,
+          target.bytes,
+        );
+      }
+      if (r.instantExit) {
+        return fail("产物异常秒退：退出码 0、运行不足 0.5 秒且无任何输出", target.path, target.bytes);
+      }
+      const note = r.timedOut
+        ? gui
+          ? "窗口程序正常驻留"
+          : "运行超时未退出（交互式 / 常驻程序）"
+        : `正常退出（${r.durationMs}ms）`;
+      return {
+        ok: true,
+        summary: `产物可运行：${target.name}，${note}`,
+        artifactPath: target.path,
+        bytes: target.bytes,
+      };
+    } catch (e) {
+      // 探针通道不可用不该否定编译成果：降级为「仅校验存在与非空」
+      return {
+        ok: true,
+        summary: `产物就绪（${target.name}，${target.bytes} 字节）；运行探针不可用：${(e as Error)?.message ?? String(e)}`,
+        artifactPath: target.path,
+        bytes: target.bytes,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    summary: `产物就绪（${target.name}，${target.bytes} 字节）`,
+    artifactPath: target.path,
+    bytes: target.bytes,
+  };
+}

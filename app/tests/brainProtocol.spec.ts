@@ -269,8 +269,11 @@ describe("主脑协议闭环 · ④ 暴露给模型的工具 Schema 包含 write
     // 独立编译工具：type/outputDir 可选（缺省按语言推导）
     const compile = schemas.find((s) => s.function.name === "compile")!;
     expect(compile.function.description).toMatch(/buildId|构建/i);
-    // 旧工具仍保留（兼容既有流程），但 ask_user 依然不下发
+    // 旧工具仍保留（兼容既有流程）；ask_user 已接入澄清 UI，正常下发
     expect(names).toContain("apply_patch");
-    expect(names).not.toContain("ask_user");
+    expect(names).toContain("ask_user");
+    const ask = schemas.find((s) => s.function.name === "ask_user")!;
+    expect(ask.function.parameters.required).toContain("question");
+    expect(ask.function.parameters.properties.options.type).toBe("array");
   });
 });

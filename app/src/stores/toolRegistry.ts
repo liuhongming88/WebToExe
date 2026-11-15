@@ -2,12 +2,20 @@
 // 语法检查 / 构建 / 落盘）包装成带 schema 的统一工具，供 Agent Loop 以「结构化调用」使用。
 //
 // P0 范围：只做注册、参数校验、统一结果结构与真实执行；不接入模型 tool_calls。
-// 未接入的能力（ask_user 澄清 UI）显式标记 available=false，返回结构化不可用错误，
-// 绝不静默假装成功。
+// ask_user 等需要 UI 介入的工具通过 ToolContext 注入回调（上层未注入时返回 TOOL_UNAVAILABLE）。
 import { api, errMsg } from "../api/invoke";
+import type { BuildDone } from "../api/events";
 import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
+import {
+  structureBuildFailure,
+  toolError,
+  type ToolErrorCode,
+  type ToolErrorContext,
+} from "./toolError";
+
+export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolError";
 
 export interface ToolContext {
   /** 项目根目录（绝对路径）；list_dir / read_file / grep / syntax_check / build / apply_patch 必需 */
@@ -29,10 +37,31 @@ export interface ToolContext {
   ) => Promise<string | null>;
   /** 长耗时工具的进度回调（UI 层注入，推送进度气泡到主脑面板 / 左栏日志） */
   onProgress?: (message: string) => void;
+  /**
+   * 受跟踪构建器：由上层启动构建并等待真实终态。
+   * 注入后 compile/build 不再把「后端已受理」误当成功；失败会作为工具错误回灌模型。
+   */
+  waitForBuild?: (root: string, type: string, outputDir?: string) => Promise<BuildDone | null>;
+  /**
+   * 需求澄清器：模型调用 ask_user 时由上层（DevTerminal）弹出面板让用户作答。
+   * 返回用户选择的选项 / 自由文本；null 表示用户跳过本轮提问。
+   * 未注入时 ask_user 返回 TOOL_UNAVAILABLE。
+   */
+  askUser?: (question: string, options?: string[]) => Promise<string | null>;
+  /**
+   * 底层暴力抓取（RPA 兜底）：扫描网页当前 DOM / 裸 HTML 里的代码块并回传中栏。
+   * 未注入时工具返回 TOOL_UNAVAILABLE —— 开发者模式纯 API，不应出现该工具。
+   */
+  forceExtract?: () => Promise<{ ok: boolean; note?: string }>;
+  /**
+   * 本次会话已通过 load_tool 展开的 on-demand 工具名。
+   * 工具循环每轮据此决定哪些工具下发完整 schema（渐进式披露）。
+   */
+  disclosedTools?: Set<string>;
 }
 
 export interface ToolArgSpec {
-  type: "string" | "number" | "boolean";
+  type: "string" | "number" | "boolean" | "array";
   description: string;
   required?: boolean;
 }
@@ -43,6 +72,13 @@ export interface ToolSpec {
   args: Record<string, ToolArgSpec>;
   /** false = 平台尚未接入（调用会返回 TOOL_UNAVAILABLE） */
   available: boolean;
+  /**
+   * 渐进式披露层级（移植 dsh-ops 的 progressive disclosure）：
+   * - core：完整参数定义常驻系统提示词；
+   * - on-demand：系统提示词里只留一行摘要，模型需要时用 load_tool 拉取完整定义。
+   * 缺省视为 core，保证旧工具行为不变。
+   */
+  tier?: "core" | "on-demand";
 }
 
 export interface ToolCall {
@@ -50,13 +86,11 @@ export interface ToolCall {
   args?: Record<string, unknown>;
 }
 
-export type ToolErrorCode = "TOOL_NOT_FOUND" | "TOOL_UNAVAILABLE" | "BAD_ARGS" | "EXEC_FAILED";
-
 export interface ToolResult {
   ok: boolean;
   tool: string;
   data?: unknown;
-  error?: { code: ToolErrorCode; message: string };
+  error?: { code: ToolErrorCode; message: string; context?: ToolErrorContext };
   elapsedMs: number;
 }
 
@@ -99,6 +133,10 @@ function isToolAvailable(spec: ToolSpec): boolean {
     spec.name === "rollback_self_patch"
   ) {
     return useDevmodeStore().allowBrainSelfEdit;
+  }
+  // 开发者模式纯 API，不碰网页桥接：暴力抓取工具不应出现
+  if (spec.name === "force_extract_web") {
+    return !useDevmodeStore().enabled;
   }
   return spec.available;
 }
@@ -153,10 +191,101 @@ async function resolveBuildType(
   return buildTypeOf(ctx);
 }
 
+/** 各构建类型的核心入口文件规则（与 write_code 的落盘规则保持一致） */
+const ENTRY_RULES: Record<string, { re: RegExp; label: string }> = {
+  cpp17: { re: /\.(cpp|cc|cxx|c)$/i, label: "src/main.cpp" },
+  python: { re: /\.py$/i, label: "src/main.py" },
+  web_exe: { re: /\.html?$/i, label: "src/index.html" },
+  html_apk: { re: /\.html?$/i, label: "src/index.html" },
+};
+
+/**
+ * 编译前置校验（硬拦截）：目录为空 / 缺核心入口文件时，绝不调用底层编译器。
+ *
+ * 这是「刘总粘贴技术分析文本 → 系统直接 [BUILD] → 找不到 main.cpp」的根治：
+ * compile 是重操作，必须在真正触发 g++ / PyInstaller / Web 打包器之前，
+ * 用磁盘源码确认「确实有待编译的东西」，否则返回结构化 NO_SOURCE_CODE。
+ */
+async function assertBuildable(root: string, type: string): Promise<void> {
+  let files: string[];
+  try {
+    const bundle = await api.readProjectSources(root);
+    files = bundle.files.map((f) => f.path);
+  } catch {
+    // 读不到源码目录时不在这里误伤，交给后端 start_build 的硬断言兜底
+    return;
+  }
+  if (!files.length) {
+    throw Object.assign(new Error("当前目录为空，请先生成代码"), { code: "NO_SOURCE_CODE" });
+  }
+  const rule = ENTRY_RULES[type];
+  if (rule && !files.some((p) => rule.re.test(p))) {
+    throw Object.assign(
+      new Error(`当前目录缺少核心入口文件（${rule.label}），请先生成代码`),
+      { code: "NO_SOURCE_CODE" },
+    );
+  }
+}
+
+/** build / compile 共用入口：先校验磁盘源码，再按上下文选择「真实终态」或「仅受理」。 */
+async function runBuildTool(args: Record<string, unknown>, ctx: ToolContext): Promise<unknown> {
+  const root = needRoot(ctx);
+  const type = await resolveBuildType(root, ctx, args.type);
+  await assertBuildable(root, type);
+  const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
+  if (!ctx.waitForBuild) return api.startBuild(root, type, outputDir);
+  const done = await ctx.waitForBuild(root, type, outputDir);
+  if (!done) {
+    throw Object.assign(new Error("构建等待超时，请查看执行日志后重试"), { code: "EXEC_FAILED" });
+  }
+  if (!done.ok) {
+    const noSource = /NO_SOURCE/.test(done.code ?? "");
+    if (noSource) {
+      throw toolError(
+        "NO_SOURCE_CODE",
+        done.error?.trim() || `当前目录没有可编译的源码（${done.code ?? "NO_SOURCE"}）`,
+        { suggestion: "先用 write_file 生成入口文件（如 src/main.cpp），再调用 compile。" },
+      );
+    }
+    // 结构化错误：把编译器输出解析成「文件 + 行号 + 建议」，而不是把整段 stderr 丢给模型
+    const structured = structureBuildFailure({
+      code: done.code,
+      error: done.error,
+      exitCode: done.exitCode,
+    });
+    throw toolError(structured.code, structured.message, structured.context);
+  }
+  return done;
+}
+
 const registry = new Map<string, RegisteredTool>();
 
+/**
+ * 渐进式披露分层：默认 core，下列高频但「不必常驻」的重操作 / 低频工具走 on-demand。
+ * 名单集中在此处维护，避免在每个 register 块里散落 tier 字段。
+ */
+const ON_DEMAND_TOOLS = new Set<string>([
+  "build", // 与 compile 同义，有 compile 就够
+  "syntax_check", // compile 已覆盖完整校验
+  "read_self_source",
+  "apply_self_patch",
+  "rollback_self_patch",
+  "auto_install_exe",
+  "scavenge_skill",
+  "prompt_search",
+  "open_app",
+  "move_file",
+  "delete_entry",
+  "check_env",
+  "install_env",
+  "analyze_ui_style",
+]);
+
 function register(spec: ToolSpec, run: Executor): void {
-  registry.set(spec.name, { spec, run });
+  registry.set(spec.name, {
+    spec: { ...spec, tier: spec.tier ?? (ON_DEMAND_TOOLS.has(spec.name) ? "on-demand" : "core") },
+    run,
+  });
 }
 
 // ---------- 内置工具 ----------
@@ -269,12 +398,7 @@ register(
     },
     available: true,
   },
-  async (args, ctx) => {
-    const root = needRoot(ctx);
-    const type = await resolveBuildType(root, ctx, args.type);
-    const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
-    return api.startBuild(root, type, outputDir);
-  },
+  async (args, ctx) => runBuildTool(args, ctx),
 );
 
 /** 按语言推导入口文件（与 write_code 的落盘规则一致） */
@@ -306,11 +430,15 @@ register(
       if (!r.ok) {
         const f = r.failures[0];
         // 结构化抛回：Agent 循环会当作一次工具失败并打回 AI 重写补丁
-        throw Object.assign(
-          new Error(
-            `补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`,
-          ),
-          { code: "EXEC_FAILED", failureCode: f?.code, failures: r.failures, path: relPath },
+        throw toolError(
+          "PATCH_MISMATCH",
+          `补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`,
+          {
+            file: relPath,
+            suggestion:
+              "SEARCH 块必须与文件中的现有文本逐字符一致（含缩进）。请先 read_file 复制原文再改，或改用 write_file 整份重写。",
+            raw: JSON.stringify(r.failures.slice(0, 3)),
+          },
         );
       }
       return {
@@ -481,25 +609,41 @@ register(
     },
     available: true,
   },
-  async (args, ctx) => {
-    const root = needRoot(ctx);
-    const type = await resolveBuildType(root, ctx, args.type);
-    const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
-    return api.startBuild(root, type, outputDir);
-  },
+  async (args, ctx) => runBuildTool(args, ctx),
 );
 
 register(
   {
     name: "ask_user",
-    description: "向用户澄清需求（P0 尚未接入澄清 UI，调用会返回 TOOL_UNAVAILABLE）",
-    args: { question: { type: "string", description: "要问用户的问题", required: true } },
-    available: false,
+    description:
+      "向用户澄清需求：弹出问题让用户在预设选项中选择或自由输入，返回用户的回答（跳过返回空串）。" +
+      "仅当你确实需要用户决策才能继续时调用（如技术栈二选一、功能范围确认）。",
+    args: {
+      question: { type: "string", description: "要问用户的问题（清晰、单句）", required: true },
+      options: {
+        type: "array",
+        description: "可选的预设选项列表（字符串数组）；不提供则用户只能自由输入",
+      },
+    },
+    available: true,
   },
-  async () => {
-    throw Object.assign(new Error("ask_user 尚未接入澄清 UI（P0 仅注册）"), {
-      code: "TOOL_UNAVAILABLE",
-    });
+  async (args, ctx) => {
+    const question = str(args, "question");
+    const rawOpts = args.options;
+    let options: string[] | undefined;
+    if (Array.isArray(rawOpts)) {
+      options = rawOpts
+        .filter((o): o is string => typeof o === "string" && !!o.trim())
+        .map((o) => o.trim());
+    }
+    if (!ctx.askUser) {
+      throw Object.assign(new Error("当前运行环境未接入澄清 UI（askUser 未注入）"), {
+        code: "TOOL_UNAVAILABLE",
+      });
+    }
+    const answer = await ctx.askUser(question, options);
+    // null = 用户跳过本轮提问；模型拿到空串后自行决定继续或重问。
+    return { answer: answer ?? "" };
   },
 );
 
@@ -511,6 +655,72 @@ register(
     available: true,
   },
   async (args) => ({ summary: typeof args.summary === "string" ? args.summary : "完成" }),
+);
+
+register(
+  {
+    name: "load_tool",
+    description:
+      "展开一个 on-demand 工具的完整参数定义（渐进式披露）。系统提示词里只列了这些工具的一行摘要，" +
+      "需要用到某个摘要里的工具时，先调用 load_tool 拿到完整参数，再调用该工具。",
+    args: { name: { type: "string", description: "要展开的工具名，如 install_env", required: true } },
+    available: true,
+    // 披露工具本身必须常驻，否则模型无从得知可以展开
+    tier: "core",
+  },
+  async (args, ctx) => {
+    const name = str(args, "name").trim();
+    const spec = getTool(name);
+    if (!spec) {
+      throw toolError("TOOL_NOT_FOUND", `未知工具：${name}`, {
+        suggestion: "先按系统提示词里的工具摘要选择正确的工具名，再调用 load_tool。",
+      });
+    }
+    const item = registry.get(name);
+    if (!item || !isToolAvailable(spec)) {
+      throw toolError("TOOL_UNAVAILABLE", `工具当前不可用：${name}`, {
+        suggestion: "该工具需要特定的平台开关或外部回调，请改用其他方式完成当前步骤。",
+      });
+    }
+    ctx.disclosedTools?.add(name);
+    ctx.onProgress?.(`已展开工具定义：${name}`);
+    return { name, tier: spec.tier ?? "core", schema: toModelSchema(spec) };
+  },
+);
+
+register(
+  {
+    name: "force_extract_web",
+    description:
+      "底层暴力抓取：跳过常规 RPA 的完整性校验，直接扫描网页当前 DOM 与裸 HTML 里残留的代码块并回传。" +
+      "常规抓取拿不到完整代码、HTML 被截断（缺 </html> / 未闭合标签）、或页面卡在静默时使用。",
+    args: {
+      reason: {
+        type: "string",
+        description: "为什么需要暴力抓取（如：HTML 缺少闭合标签、输出被截断）",
+        required: false,
+      },
+    },
+    available: true,
+    tier: "on-demand",
+  },
+  async (args, ctx) => {
+    if (!ctx.forceExtract) {
+      throw toolError("TOOL_UNAVAILABLE", "当前通道不支持网页暴力抓取（纯 API 模式）", {
+        suggestion: "改用 write_file 直接提交完整源码，或先 read_file 确认现有实现。",
+      });
+    }
+    const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+    ctx.onProgress?.(`启动底层强制抓取${reason ? `：${reason}` : ""}`);
+    const r = await ctx.forceExtract();
+    if (!r.ok) {
+      throw toolError("EXEC_FAILED", r.note || "暴力抓取未回传代码（页面可能确实没有完整代码块）", {
+        suggestion:
+          "不要重复调用 force_extract_web；改为用 write_file 按已有片段补齐完整代码，或 ask_user 让用户确认页面状态。",
+      });
+    }
+    return { ok: true, note: r.note || "已强制抓取当前页面代码并回传中栏" };
+  },
 );
 
 register(
@@ -806,32 +1016,61 @@ export interface ModelToolSchema {
     description: string;
     parameters: {
       type: "object";
-      properties: Record<string, { type: string; description: string }>;
+      properties: Record<string, { type: string; description: string; items?: { type: string } }>;
       required: string[];
     };
   };
 }
 
-/** 把工具注册表转成模型可调用的 schema；不可用工具（ask_user / 开关未开的源码自举）不下发 */
-export function toolSchemasForModel(): ModelToolSchema[] {
+/** 单个工具转 OpenAI function schema（load_tool 展开时复用同一实现） */
+function toModelSchema(t: ToolSpec): ModelToolSchema {
+  const properties: Record<string, { type: string; description: string; items?: { type: string } }> = {};
+  const required: string[] = [];
+  for (const [key, spec] of Object.entries(t.args)) {
+    if (spec.type === "array") {
+      properties[key] = {
+        type: "array",
+        description: spec.description,
+        items: { type: "string" },
+      };
+    } else {
+      properties[key] = { type: spec.type, description: spec.description };
+    }
+    if (spec.required) required.push(key);
+  }
+  return {
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: { type: "object", properties, required },
+    },
+  };
+}
+
+/**
+ * 把工具注册表转成模型可调用的 schema；不可用工具（未注入回调的 ask_user / 开关未开的源码自举）不下发。
+ *
+ * 渐进式披露：默认只下发 core 工具 + 本次会话已 load_tool 展开的 on-demand 工具。
+ * `disclosed` 为 undefined 时退化为「全量下发」，保证老调用方行为不变。
+ */
+export function toolSchemasForModel(opts?: { disclosed?: ReadonlySet<string> }): ModelToolSchema[] {
+  const disclosed = opts?.disclosed;
   return listTools()
     .filter((t) => isToolAvailable(t))
-    .map((t) => {
-      const properties: Record<string, { type: string; description: string }> = {};
-      const required: string[] = [];
-      for (const [key, spec] of Object.entries(t.args)) {
-        properties[key] = { type: spec.type, description: spec.description };
-        if (spec.required) required.push(key);
-      }
-      return {
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: { type: "object", properties, required },
-        },
-      };
-    });
+    .filter((t) => !disclosed || t.tier !== "on-demand" || disclosed.has(t.name))
+    .map(toModelSchema);
+}
+
+/**
+ * on-demand 工具的「一行摘要」清单：拼进系统提示词，
+ * 让模型知道有哪些能力可按需展开，但不为它们付完整 schema 的 Token。
+ */
+export function onDemandToolSummaries(): string {
+  const lines = listTools()
+    .filter((t) => t.tier === "on-demand" && isToolAvailable(t))
+    .map((t) => `- ${t.name}：${t.description.split(/[。；;]/)[0]}`);
+  return lines.length ? lines.join("\n") : "";
 }
 
 /** 统一执行入口：参数 / 可用性 / 异常都收敛成 ToolResult，绝不向调用方抛错 */
@@ -862,9 +1101,22 @@ export async function executeTool(
     const data = await tool.run(call.args ?? {}, ctx);
     return done({ ok: true, data });
   } catch (e) {
-    const raw = (e as { code?: string } | null)?.code;
-    const valid: ToolErrorCode[] = ["TOOL_NOT_FOUND", "TOOL_UNAVAILABLE", "BAD_ARGS", "EXEC_FAILED"];
+    const raw = (e as { code?: string; context?: ToolErrorContext } | null)?.code;
+    const valid: ToolErrorCode[] = [
+      "TOOL_NOT_FOUND",
+      "TOOL_UNAVAILABLE",
+      "BAD_ARGS",
+      "EXEC_FAILED",
+      "NO_SOURCE_CODE",
+      "COMPILE_ERROR",
+      "PATCH_MISMATCH",
+    ];
     const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";
-    return done({ ok: false, error: { code, message: errMsg(e) } });
+    // 保留结构化上下文（文件 / 行号 / 修复建议）：这是模型「定点修复」的唯一依据
+    const context = (e as { context?: ToolErrorContext } | null)?.context;
+    return done({
+      ok: false,
+      error: { code, message: errMsg(e), ...(context ? { context } : {}) },
+    });
   }
 }

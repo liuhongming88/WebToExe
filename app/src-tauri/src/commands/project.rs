@@ -3448,12 +3448,14 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
 }
 
 /// 全量源码扫描要跳过的噪声目录：这些目录里的文件不该进上下文（会爆预算且无信息量）。
+/// `.wte-backup` 是 prepare_project_src 清理前的旧源码/旧产物备份，绝不能当成当前项目源码。
 fn is_noise_dir(name: &str) -> bool {
     matches!(
         name,
         "node_modules" | ".git" | ".svn" | ".hg" | "target" | "dist" | "build" | "out"
             | "__pycache__" | ".venv" | "venv" | "env" | ".idea" | ".vscode" | ".next" | ".nuxt"
             | ".gradle" | ".cargo" | "Pods" | "vendor" | "obj" | "bin" | ".cache" | ".turbo"
+            | ".wte-backup"
     )
 }
 

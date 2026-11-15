@@ -1397,6 +1397,8 @@ export const useAgentStore = defineStore("agent", {
     beginning: false,
     /** 本任务是否已用过 API 专家救场（每个任务最多救场 1 次，避免 API 死循环） */
     rescueUsed: false,
+    /** 本任务是否已自动触发过底层强制抓取（截断兜底，每个任务最多 1 次） */
+    forceExtractUsed: false,
     /** 连续「网页没抓到代码块」的轮数：满 2 轮直接降级到备用 API，不再干等网页 */
     noCodeRounds: 0,
     /** 最近一次「未抓到代码块」时桥接附带的可读文本：用于截断误判防护（max_tokens/思考过程 信号） */
@@ -1801,6 +1803,7 @@ export const useAgentStore = defineStore("agent", {
         this.envRejectTimer = null;
       }
       this.rescueUsed = false;
+      this.forceExtractUsed = false;
       this.status = status;
       useLogStore().push("SYS", note);
       try {
@@ -2575,6 +2578,16 @@ export const useAgentStore = defineStore("agent", {
         maxTokens: 8192,
         taskSpecId: spec?.id ?? null,
         initialPlan: seedPlan,
+        // 主脑可在工具循环里主动调用 force_extract_web 做底层暴力抓取
+        forceExtract: async () => {
+          const ok = await this.tryForceCapture();
+          return {
+            ok,
+            note: ok
+              ? "已强制抓取页面残留代码并回传中栏"
+              : "页面当前没有可抓取的完整代码块（可能仍在生成或输出已中断）",
+          };
+        },
       });
       if (!loop.ok) {
         log.push("AGENT", `工具闭环未完成（${loop.stopReason}）：${loop.content.slice(0, 120)}`, "warn");
@@ -4357,6 +4370,21 @@ export const useAgentStore = defineStore("agent", {
       }
       // 检查点提示（M1-D）：本轮落盘前已自动快照，用户可随时回到之前的轮次
       void this.logSnapshots();
+
+      // 自动兜底：判定为「代码被截断」时，先静默启动底层暴力抓取（force_extract_web），
+      // 把页面里残留的完整代码扒回来再走后续恢复；用户无需知道有这回事。
+      // 只尝试一次，避免在同一份残缺页面上反复扫。
+      if (isTruncated && !this.forceExtractUsed) {
+        this.forceExtractUsed = true;
+        log.push("WEB", "常规抓取受挫（代码不完整），正在启动底层强制抓取…", "warn");
+        const got = await this.tryForceCapture();
+        if (got) {
+          log.push("WEB", "常规抓取受挫，已自动启动底层强制抓取并修复代码", "ok");
+          // 新代码已推送到中栏并触发下一轮构建，本轮不再重复回灌同一份残缺代码
+          return;
+        }
+        log.push("WEB", "底层强制抓取也未拿到完整代码，继续按原策略恢复", "warn");
+      }
 
       // 自动路由降级：INTERNAL_ERROR 或严重截断 → 当前站点救不了 → 切 DeepSeek
       if ((isInternal || isTruncated) && this.round === 0) {
