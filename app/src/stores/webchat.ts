@@ -44,6 +44,8 @@ let lastSent: Rect | null = null;
  * 光比对 DOM 永远发现不了。自检必须拿「原生实际值」和「DOM 值」比。
  */
 let lastApplied: Rect | null = null;
+/** 矩形不一致日志的节流时间戳（毫秒） */
+let lastDriftLog = 0;
 /** 尺寸补发定时器（窗口最大化/还原过渡期连发几次） */
 let burstTimers: ReturnType<typeof setTimeout>[] = [];
 /** 自检轮询：窗口尺寸变化的原生事件在最大化时可能丢失，兜底保证最终一致 */
@@ -574,6 +576,12 @@ export const useWebchatStore = defineStore("webchat", {
           this.mounted = true;
           lastSent = null;
           lastApplied = null;
+          // 落盘诊断：把挂载时用的矩形记下来，出「偏位」问题时可直接比对
+          useLogStore().push(
+            "WEB",
+            `[网页挂载] 目标矩形 (${r.x},${r.y}) ${r.width}×${r.height}`,
+            "info",
+          );
           await this.applyVisibility();
           // 页面初次加载可能触发 Webview 内部尺寸重置；且原生侧 add_child 之后还会
           // 发生 SetParentWindow（坐标重定基），所以挂载后连发几轮矩形把它钉住。
@@ -664,6 +672,19 @@ export const useWebchatStore = defineStore("webchat", {
             `网页区域同步未生效（原生 (${Math.round(applied.x)},${Math.round(applied.y)}) ` +
             `${Math.round(applied.width)}×${Math.round(applied.height)} ≠ 布局 ` +
             `(${r.x},${r.y}) ${r.width}×${r.height}），正在重试…`;
+          // 落盘诊断：原生层与 DOM 不一致是「网页偏到左边」这类问题的唯一线索。
+          // 3s 节流，避免自检轮询把日志刷爆。
+          const nowMs = Date.now();
+          if (nowMs - lastDriftLog > 3000) {
+            lastDriftLog = nowMs;
+            useLogStore().push(
+              "WEB",
+              `[网页矩形] 原生 (${Math.round(applied.x)},${Math.round(applied.y)}) ` +
+                `${Math.round(applied.width)}×${Math.round(applied.height)} ≠ 布局 ` +
+                `(${r.x},${r.y}) ${r.width}×${r.height}，已要求重发`,
+              "warn",
+            );
+          }
           return;
         }
         if (this.error.startsWith("网页区域同步未生效")) this.error = "";
