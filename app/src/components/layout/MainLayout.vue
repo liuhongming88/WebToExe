@@ -74,6 +74,16 @@ async function openMobileFromTitle() {
   await nextTick();
   extHubRef.value?.focusTab?.("mobile");
 }
+/**
+ * 👦 儿童模式右上角 🎁：打开扩展中心并直达【Token 福利】Tab。
+ * 儿童模式下 rail 不渲染，扩展中心实例已提到根级（Teleport to body），所以照样能弹。
+ * 等一帧确保 Modal 已挂载再切 Tab（否则 focusTab 打在上一个实例上无效）。
+ */
+async function openTokenFromKid() {
+  showExtension.value = true;
+  await nextTick();
+  extHubRef.value?.focusTab?.("token");
+}
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
@@ -809,7 +819,9 @@ onMounted(() => {
             <span class="txt">执行日志</span>
           </button>
           <!-- 主题切换已移入中栏控制坞「更多」菜单，左下角不再占位 -->
-          <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点 -->
+          <!-- 扩展中心：按钮 + 从按钮上方展开的 Popover，包进 relative 锚点。
+               注：ExtensionHub 实例本身已提到根级（儿童模式也要能直达 Token 福利 Tab，
+               而 rail 在儿童模式下 v-if 不渲染） -->
           <div class="ext-anchor">
             <button
               class="rail-btn"
@@ -822,7 +834,6 @@ onMounted(() => {
               </svg>
               <span class="txt">扩展中心</span>
             </button>
-            <ExtensionHub ref="extHubRef" v-model:visible="showExtension" />
           </div>
           <button class="rail-btn bottom" title="全局设置" @click="router.push('/settings')">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -852,7 +863,7 @@ onMounted(() => {
                RightPanel 用 v-show 常驻挂载（儿童模式下后台静默跑 RPA，不能卸载 Webview） -->
           <section class="center">
             <section v-if="kid.enabled" class="kid-center">
-              <KidHome />
+              <KidHome @open-welfare="openTokenFromKid" />
             </section>
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接） -->
             <section v-else-if="dev.enabled" class="dev-center">
@@ -1035,6 +1046,9 @@ onMounted(() => {
          用户点【允许】回传一次性 Token 才真正执行（安全底线，绝不裸放动作机） -->
     <SecurityGate />
     <ToastHost />
+    <!-- 🧩 扩展中心（Teleport to body 的居中大 Modal）：提到根级，专业/儿童模式共用一个实例。
+         儿童模式右上角 🎁 点击 → showExtension=true + focusTab("token") 直达【Token 福利】 -->
+    <ExtensionHub ref="extHubRef" v-model:visible="showExtension" />
     <!-- 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->

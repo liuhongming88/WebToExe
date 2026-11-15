@@ -28,6 +28,12 @@ const project = useProjectStore();
 const webchat = useWebchatStore();
 const toast = useToastStore();
 
+/**
+ * 🎁 右上角直达【Token 福利】：本组件不直接持有扩展中心，
+ * 交给 MainLayout（它统管 ExtensionHub 实例）打开并 focusTab("token")。
+ */
+const emit = defineEmits<{ (e: "open-welfare"): void }>();
+
 const draft = ref("");
 const sending = ref(false);
 const shotBusy = ref(false);
@@ -536,8 +542,18 @@ function fmtSize(bytes: number): string {
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
 
     <div class="hero">
-      <!-- 🛠 右上角：魔法换色调色盘（切回专业工作台入口已移至顶栏「👦 儿童」胶囊） -->
+      <!-- 🛠 右上角：🎁 Token 福利直达 + 魔法换色调色盘
+           （切回专业工作台入口已移至顶栏「👦 儿童」胶囊） -->
       <div class="top-actions">
+        <!-- 🎁 一键直达扩展中心【Token 福利】Tab：聚合全网免费额度，每日领取集卡 -->
+        <button
+          class="welfare-btn"
+          title="🎁 Token 福利：聚合全网免费大模型额度，每日领取集卡（白→蓝→金→闪）"
+          aria-label="Token 福利"
+          @click.stop="playMagicSfx(); emit('open-welfare')"
+        >
+          🎁
+        </button>
         <div class="palette-wrap">
           <button
             class="palette-toggle"
@@ -975,6 +991,18 @@ function fmtSize(bytes: number): string {
 .top-actions { position: absolute; right: 0; top: 0; z-index: 5; display: flex; align-items: flex-start; gap: 10px; }
 
 .palette-wrap { position: relative; }
+
+/* 🎁 Token 福利直达按钮：金橙渐变，与主题色按钮区分开（一眼能找到、不抢调色盘风头） */
+.welfare-btn {
+  width: 46px; height: 46px; border-radius: 50%;
+  border: 2px solid rgba(0, 0, 0, 0.08);
+  background: linear-gradient(135deg, #FFE08A 0%, #FFB26B 100%);
+  color: #7A4B00; font-size: 22px; line-height: 1; cursor: pointer;
+  box-shadow: 0 4px 14px rgba(255, 178, 107, 0.45);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.welfare-btn:hover { transform: scale(1.12) rotate(-8deg); box-shadow: 0 6px 20px rgba(255, 178, 107, 0.6); }
+.welfare-btn:active { transform: scale(0.96); }
 .palette-toggle {
   width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.08);
   background: var(--kid-primary); color: var(--kid-on-primary);
