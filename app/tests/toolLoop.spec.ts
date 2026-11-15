@@ -295,6 +295,65 @@ describe("runModelToolLoop · expectBuild 自动推进（V8.0 复合指令闭环
   });
 });
 
+describe("runModelToolLoop · Bug2 时序门禁（compile 必须先落盘源码）", () => {
+  it("未写码就调 compile → 门禁拦截（绝不触发真实构建），写码后再 compile 才放行", async () => {
+    const { api } = await import("../src/api/invoke");
+    const startBuild = vi.fn(async () => ({ buildId: "b1", ok: true }));
+    // 测试注入：给 mock api 挂上 startBuild（compile 执行器经它触发真实构建）
+    (api as unknown as { startBuild: unknown }).startBuild = startBuild;
+
+    const chat = scripted([
+      // ① 模型犯错：第一步就调 compile，还没写任何源码（Bug2 现象）
+      { calls: [{ name: "compile", args: {} }] },
+      // ② 门禁打回后，模型先落盘源码
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ③ 写码后再 compile → 应真实触发
+      { calls: [{ name: "compile", args: {} }] },
+      { calls: [{ name: "finish", args: { summary: "done" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "生成 EXE",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    const compileSteps = r.steps.filter((s) => s.call.name === "compile");
+    expect(compileSteps).toHaveLength(2);
+    // ① 第一次 compile（未写码）被门禁拦截：结构化报错，且没到 api.startBuild
+    expect(compileSteps[0].result.ok).toBe(false);
+    expect((compileSteps[0].result.error as { message: string }).message).toContain("构建顺序错误");
+    // ② 第二次 compile（已写码）真实放行
+    expect(compileSteps[1].result.ok).toBe(true);
+    // 真实构建只被触发 1 次：第一次被门禁挡住，绝不提前 BUILD
+    expect(startBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it("write_file → compile 正常链路不受门禁影响（仍能触发构建）", async () => {
+    const { api } = await import("../src/api/invoke");
+    const startBuild = vi.fn(async () => ({ buildId: "b2", ok: true }));
+    (api as unknown as { startBuild: unknown }).startBuild = startBuild;
+
+    const chat = scripted([
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      { calls: [{ name: "compile", args: {} }] },
+      { calls: [{ name: "finish", args: { summary: "ok" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "写码编译",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    const compileStep = r.steps.find((s) => s.call.name === "compile")!;
+    expect(compileStep.result.ok).toBe(true);
+    expect(startBuild).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("toolSchemasForModel · 下发给模型的 schema", () => {
   const schemas = toolSchemasForModel();
   it("包含核心工具且排除不可用工具", () => {

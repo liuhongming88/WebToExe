@@ -304,13 +304,30 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       let result: ToolResult;
       if (argText && !argText.trim().startsWith("{")) {
         result = badArgsResult(c.name, "工具参数不是合法 JSON 对象");
+      } else if ((c.name === "compile" || c.name === "build") && !wroteSource) {
+        // Bug2 执行时序错乱修复：compile/build 必须先等源码落盘（write_file/apply_patch）。
+        // 模型若在 analyze_ui_style / list_dir 等前置分析步骤未完成时就调用 compile，
+        // 平台绝不提前触发真实构建（否则会在空目录或旧产物上误编译），
+        // 而是结构化打回让模型先写码，严格按 plan 步骤顺序推进。
+        result = {
+          ok: false,
+          tool: c.name,
+          error: {
+            code: "EXEC_FAILED",
+            message:
+              "构建顺序错误：还没有写入源码。请先调用 write_file / apply_patch 落盘可编译源码，再调用 compile。平台已跳过本次构建，避免在旧产物上误编译。",
+          },
+          elapsedMs: 0,
+        };
       } else {
         result = await executeTool(call, opts);
       }
       steps.push({ turn, call, result });
-      // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建
+      // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建。
+      // compiled 只认「真正触发成功的构建」——被门禁拦下或失败的 compile 不置位，
+      // 这样 expectBuild 的自动推进仍能在「写完源码但没编译成」时把任务推回模型。
       if (c.name === "write_file" || c.name === "apply_patch") wroteSource = true;
-      if (c.name === "compile" || c.name === "build") compiled = true;
+      if ((c.name === "compile" || c.name === "build") && result.ok) compiled = true;
       traceEvent("tool", result.ok, c.name, {
         turn,
         code: result.error?.code,
