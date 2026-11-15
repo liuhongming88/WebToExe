@@ -644,12 +644,13 @@ pub fn run() {
             // 主窗口最小化/恢复时，内嵌 WebView2 子窗口（web-chat）必须同步显隐，
             // 否则最小化后子窗口会悬浮桌面变「幽灵窗口」。
             // 用 tauri is_minimized()（Windows IsIconic）判断，min 与 restore 都会触发
-            // Resized/Moved/ScaleFactorChanged；sync 内部只在状态翻转时执行一次 hide/show。
+            // Resized/Moved/ScaleFactorChanged/Focused；sync 内部只在状态翻转时执行一次 hide/show。
             if matches!(
                 event,
                 tauri::WindowEvent::Resized(_)
                     | tauri::WindowEvent::Moved(_)
                     | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    | tauri::WindowEvent::Focused(_)
             ) {
                 crate::commands::app::sync_child_webview_visibility(app);
             }

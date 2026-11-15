@@ -572,6 +572,112 @@ pub const WEB_CHAT_LABEL: &str = "web-chat";
 /// 连环触发刷 IPC，也避免在启动屏（子 Webview 本就隐藏）期间被误显示。
 static LAST_WIN_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
+/// 幽灵窗口根治（刘总实测阻断级 Bug）——原生层三保险：
+/// ① SetParentWindow 显式绑定子 Webview 父窗口 = 主窗口（Windows 原生视作附属，随主窗最小化）；
+/// ② 挂载时快照 WRY_WEBVIEW 容器 HWND，最小化时原生 ShowWindow(SW_HIDE)（WebView2 put_IsVisible
+///    只隐内容、宿主 HWND 可能残留，需原生层兜底）；
+/// ③ on_window_event(Resized/Moved/Focused) + is_minimized()（IsIconic）检测翻转（同步函数内）。
+#[cfg(windows)]
+mod ghost_guard {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetClassNameW, ShowWindow, SW_HIDE, SW_SHOWNA,
+    };
+
+    /// 挂载时捕获的 web-chat（及附属）WebView2 容器 HWND。
+    static CONTAINERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    /// 枚举指定窗口的所有 WRY_WEBVIEW 类子窗口 HWND（wry WebView2 宿主容器）。
+    pub fn wry_child_hwnds(window: &tauri::Window) -> HashSet<isize> {
+        let Ok(h) = window.hwnd() else {
+            return HashSet::new();
+        };
+        let root: *mut core::ffi::c_void = h.0;
+        let mut out: HashSet<isize> = HashSet::new();
+        unsafe extern "system" fn cb(
+            hwnd: *mut core::ffi::c_void,
+            lp: LPARAM,
+        ) -> i32 {
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if n > 0 {
+                let s = String::from_utf16_lossy(&buf[..n as usize]);
+                if s == "WRY_WEBVIEW" {
+                    let set = unsafe { &mut *(lp as *mut HashSet<isize>) };
+                    set.insert(hwnd as isize);
+                }
+            }
+            1
+        }
+        unsafe {
+            EnumChildWindows(root, Some(cb), &mut out as *mut _ as isize);
+        }
+        out
+    }
+
+    /// 挂载时捕获 web-chat 容器 HWND：add_child 前后枚举差集 = 本次新建的容器。
+    pub fn capture_containers(window: &tauri::Window, before: HashSet<isize>) {
+        let after = wry_child_hwnds(window);
+        let new_ones: Vec<isize> = after.difference(&before).copied().collect();
+        if !new_ones.is_empty() {
+            eprintln!(
+                "[幽灵窗口] 捕获 web-chat 容器 HWND: {} 个 {:x?}",
+                new_ones.len(),
+                new_ones
+            );
+            *CONTAINERS.lock().unwrap() = new_ones;
+        }
+    }
+
+    /// 显式绑定子 Webview 的父窗口 = 主窗口（WebView2 控制器 SetParentWindow）。
+    /// main_hwnd 传主窗口 HWND 的裸指针地址（isize），闭包内重建 windows::HWND
+    /// （windows::HWND 含裸指针非 Send，不能跨线程捕获，故以 isize 传入）。
+    pub fn bind_parent(web: &tauri::Webview, main_hwnd_ptr: isize) {
+        let _ = web.with_webview(move |pw| {
+            let c = pw.controller();
+            unsafe {
+                let mut cur = windows::Win32::Foundation::HWND(std::ptr::null_mut());
+                if c.ParentWindow(&mut cur).is_ok() {
+                    eprintln!(
+                        "[幽灵窗口] 绑定前 web-chat ParentWindow = {:#x}",
+                        cur.0 as usize
+                    );
+                }
+                let target = windows::Win32::Foundation::HWND(main_hwnd_ptr as *mut _);
+                match c.SetParentWindow(target) {
+                    Ok(_) => eprintln!(
+                        "[幽灵窗口] SetParentWindow -> 主窗口 {:#x}（子 Webview 已视作主窗附属）",
+                        main_hwnd_ptr as usize
+                    ),
+                    Err(e) => eprintln!("[幽灵窗口] SetParentWindow 失败: {e}"),
+                }
+            }
+        });
+    }
+
+    /// 最小化：原生隐藏已捕获的容器 HWND（ShowWindow SW_HIDE，不依赖 WebView2 put_IsVisible）。
+    pub fn hide_native() {
+        let list = CONTAINERS.lock().unwrap().clone();
+        for hwnd in &list {
+            unsafe {
+                ShowWindow(*hwnd as *mut core::ffi::c_void, SW_HIDE);
+            }
+        }
+    }
+
+    /// 恢复：原生重新显示容器 HWND（SW_SHOWNA 不抢焦点）。
+    pub fn show_native() {
+        let list = CONTAINERS.lock().unwrap().clone();
+        for hwnd in &list {
+            unsafe {
+                ShowWindow(*hwnd as *mut core::ffi::c_void, SW_SHOWNA);
+            }
+        }
+    }
+}
+
 /// 原生窗口联动（刘总实测「幽灵窗口」Bug 修复）：
 /// 主窗口最小化时，内嵌 WebView2 子窗口（web-chat）不会自动跟随，会变成
 /// 悬浮在桌面上的「幽灵窗口」——即使主窗口缩成任务栏图标，网页仍浮在屏幕上。
@@ -599,10 +705,16 @@ pub fn sync_child_webview_visibility(win: &tauri::Window) {
         // 主窗口最小化：立即隐藏子 Webview，杜绝「幽灵窗口」悬浮桌面
         eprintln!("[WebToExeLhm] 主窗口最小化 → 隐藏内嵌 Webview2 子窗口（防幽灵窗口）");
         let _ = web.hide();
+        // 原生层兜底：ShowWindow(SW_HIDE) 直接作用于容器 HWND——
+        // WebView2 put_IsVisible 只隐内容，宿主窗口可能残留成幽灵窗口，原生层强制隐掉。
+        #[cfg(windows)]
+        ghost_guard::hide_native();
     } else {
         // 主窗口恢复：立即重新显示子 Webview
         eprintln!("[WebToExeLhm] 主窗口恢复 → 显示内嵌 Webview2 子窗口");
         let _ = web.show();
+        #[cfg(windows)]
+        ghost_guard::show_native();
     }
 }
 
@@ -819,6 +931,11 @@ pub async fn mount_web_chat(
         } else {
             web.hide().map_err(tauri_err)?;
         }
+        // 幽灵窗口：即使已存在也重新显式绑定父窗口 = 主窗口（幂等，防绑定丢失）
+        #[cfg(windows)]
+        if let Some(main_hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
+            ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
+        }
         return Ok(serde_json::json!({
             "ok": true,
             "existed": true,
@@ -845,6 +962,9 @@ pub async fn mount_web_chat(
     // 正是「网页经常加载不起」的元凶。因此失败时轮换到带序号的 data_directory 重试，
     // 只要有一个目录可用就能挂上；成功则固定复用当前目录（尽量保留站点登录态）。
     let mut last_err: Option<tauri::Error> = None;
+    // 幽灵窗口：add_child 前快照 WRY_WEBVIEW 容器，用于差集捕获 web-chat 容器 HWND
+    #[cfg(windows)]
+    let before_containers = ghost_guard::wry_child_hwnds(&window);
     let webchat_base = app
         .path()
         .app_data_dir()
@@ -892,6 +1012,14 @@ pub async fn mount_web_chat(
 
     // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
+        // 幽灵窗口：捕获本次新建的容器 HWND + 显式绑定父窗口 = 主窗口（刘总要求 #3）
+        #[cfg(windows)]
+        {
+            ghost_guard::capture_containers(&window, before_containers);
+            if let Ok(main_hwnd) = window.hwnd() {
+                ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
+            }
+        }
         // 启动屏闸门：前端要求初始隐藏时立即隐藏（add_child 默认可见，
         // 不补这一刀网页会在开机动画上闪现一帧）
         if visible == Some(false) {
