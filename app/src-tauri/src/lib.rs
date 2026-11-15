@@ -440,6 +440,8 @@ pub fn run() {
             commands::computer_use::computer_main_display_size,
             security::gate::security_resolve,
             commands::gateway::gateway_provider_health,
+            // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
+            commands::gateway::proxy_gateway_get,
             memory::memory_load,
             memory::memory_remember_env,
             memory::memory_remember_pref,

@@ -238,7 +238,15 @@ export const useBuildStore = defineStore("build", {
           const files = bundle.files.map((f) => f.path);
           const hasPy = files.some((p) => /\.py$/i.test(p));
           const hasCpp = files.some((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
-          const decided = hasPy && !hasCpp ? "python" : hasCpp && !hasPy ? "cpp17" : type;
+          const hasHtml = files.some((p) => /\.html?$/i.test(p));
+          const decided =
+            hasPy && !hasCpp
+              ? "python"
+              : hasCpp && !hasPy
+                ? "cpp17"
+                : hasHtml && !hasCpp && !hasPy
+                  ? "web_exe"
+                  : type;
           if (decided !== type) {
             useLogStore().push(
               "BUILD",

@@ -74,6 +74,19 @@ function needRoot(ctx: ToolContext): string {
   return ctx.root;
 }
 
+/** 前端兜底超时：长耗时工具（如 UI Cloner 网页抓取）超过阈值时抛可读错误，绝不无限挂起 */
+async function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(Object.assign(new Error(msg), { code: "EXEC_FAILED" })), ms);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Self-Improving 级别三/四 · 源码自举工具可用性：read_self_source / apply_self_patch /
  * rollback_self_patch 受开发者模式【允许主脑修改自身源码】动态控制
@@ -112,6 +125,32 @@ function buildTypeOf(ctx: ToolContext): string {
   if (ctx.language === "python") return "python";
   if (ctx.language === "html") return "web_exe";
   return "cpp17";
+}
+
+/**
+ * 技术栈路由撕裂修复：按项目【磁盘源码】推导构建类型（物理绝缘，磁盘是唯一真相）。
+ * src 有 .html → web_exe（绝不 g++）；.py → python；.cpp → cpp17。
+ * argsType 显式传入时优先（模型明确指定）；读不到源码退回按语言推导。
+ */
+async function resolveBuildType(
+  root: string,
+  ctx: ToolContext,
+  argsType?: unknown,
+): Promise<string> {
+  if (typeof argsType === "string" && argsType) return argsType;
+  try {
+    const bundle = await api.readProjectSources(root);
+    const files = bundle.files.map((f) => f.path);
+    const hasHtml = files.some((p) => /\.html?$/i.test(p));
+    const hasPy = files.some((p) => /\.py$/i.test(p));
+    const hasCpp = files.some((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
+    if (hasPy && !hasCpp) return "python";
+    if (hasCpp && !hasPy) return "cpp17";
+    if (hasHtml) return "web_exe";
+  } catch {
+    // 读不到源码就按语言推导
+  }
+  return buildTypeOf(ctx);
 }
 
 const registry = new Map<string, RegisteredTool>();
@@ -232,7 +271,7 @@ register(
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
-    const type = typeof args.type === "string" && args.type ? args.type : buildTypeOf(ctx);
+    const type = await resolveBuildType(root, ctx, args.type);
     const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
     return api.startBuild(root, type, outputDir);
   },
@@ -444,7 +483,7 @@ register(
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
-    const type = typeof args.type === "string" && args.type ? args.type : buildTypeOf(ctx);
+    const type = await resolveBuildType(root, ctx, args.type);
     const outputDir = typeof args.outputDir === "string" && args.outputDir ? args.outputDir : undefined;
     return api.startBuild(root, type, outputDir);
   },
@@ -729,7 +768,13 @@ register(
       typeof args.imagePath === "string" && args.imagePath.trim() ? args.imagePath.trim() : undefined;
     const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
     ctx.onProgress?.("🎨 UI Cloner：正在提取界面设计语言…");
-    const r = await api.analyzeUiStyle(imagePath ?? null, url ?? null);
+    // 前端兜底超时：后端有 12s 超时，但 invoke 层仍可能长期等待 → 这里 10s 截断，
+    // 失败进 error 状态（EXEC_FAILED + 可读提示），绝不无限挂起。
+    const r = await withTimeout(
+      api.analyzeUiStyle(imagePath ?? null, url ?? null),
+      10_000,
+      "🎨 UI Cloner 超时（>10s）：网页抓取失败或无法访问，请确认网址可访问后重试（或改用本地截图）",
+    );
     if (!r.ok || !r.tokens) {
       throw Object.assign(new Error(r.message || "UI 风格提取失败"), {
         code: "EXEC_FAILED",

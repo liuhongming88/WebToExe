@@ -407,11 +407,16 @@ pub async fn start_build(
     let src_dir = root_path.join("src");
     let has_cpp = has_source_ext(&src_dir, &["cpp", "cc", "cxx", "c"]);
     let has_py = has_source_ext(&src_dir, &["py"]);
+    let has_html = has_source_ext(&src_dir, &["html", "htm"]);
     let mut build_type = r#type.clone();
     if build_type == "cpp17" {
         if has_py && !has_cpp {
             // 技能状态残留曾把 Python 当 C++ 编译：这里硬改回 PyInstaller 流水线
             build_type = "python".to_string();
+        } else if has_html && !has_cpp && !has_py {
+            // 技术栈路由撕裂修复：Vue/H5 需求（src 有 .html）被误传 cpp17 时，
+            // 绝不调用 MinGW / g++，强制改走 WebView2 web_exe 打包器（磁盘源码是唯一真相）
+            build_type = "web_exe".to_string();
         } else if !has_cpp {
             return Err(AppError::new(
                 "PROJECT_NO_SOURCE",
