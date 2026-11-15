@@ -1088,6 +1088,16 @@ export const api = {
    * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
    */
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
+  /**
+   * V8.0 阻断修复：本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）。
+   * Rust 底层请求 127.0.0.1:8787，不通自动扫 8788/8789；前端绝不直连端口。
+   * 返回 { ok, status, body, port }；body 为原始字符串，调用方自行 JSON.parse。
+   */
+  proxyGatewayGet: (path: string, headers?: Record<string, string>) =>
+    invoke<{ ok: boolean; status: number; body: string; port: number }>("proxy_gateway_get", {
+      path,
+      headers: headers ?? null,
+    }),
   /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
   startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev") =>
     invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro" }),

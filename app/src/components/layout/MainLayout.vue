@@ -18,6 +18,7 @@ import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionHub from "../ExtensionHub.vue";
+import TitleBar from "./TitleBar.vue";
 import NewProjectPopover from "./NewProjectPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
@@ -65,6 +66,13 @@ const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
+// V8.0 顶栏快捷入口：扩展中心组件实例 ref（TitleBar 📱 点击时定位【手机遥控】Tab）
+const extHubRef = ref<InstanceType<typeof ExtensionHub> | null>(null);
+/** TitleBar 📱：打开扩展中心并直达【手机遥控】Tab */
+function openMobileFromTitle() {
+  showExtension.value = true;
+  extHubRef.value?.focusTab?.("mobile");
+}
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
@@ -743,6 +751,9 @@ onMounted(() => {
 
 <template>
   <div class="layout">
+    <!-- V8.0 顶栏快捷入口：自定义标题栏（Overlay，保留系统 - □ × 悬浮按钮），
+         右侧在原生按钮左侧放 📱 手机远控入口 + 分割线 -->
+    <TitleBar @open-mobile="openMobileFromTitle" />
     <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
     <Header v-if="kid.enabled" />
     <!-- V6.0 多任务 Tab 栏：专业/开发者模式常驻；新建任务 + 仅开发者模式在栏右端显示 -->
@@ -810,7 +821,7 @@ onMounted(() => {
               </svg>
               <span class="txt">扩展中心</span>
             </button>
-            <ExtensionHub v-model:visible="showExtension" />
+            <ExtensionHub ref="extHubRef" v-model:visible="showExtension" />
           </div>
           <button class="rail-btn bottom" title="全局设置" @click="router.push('/settings')">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

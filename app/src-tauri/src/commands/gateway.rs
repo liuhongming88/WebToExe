@@ -114,3 +114,66 @@ pub async fn proxy_gateway_get(
         format!("本地网关不可达：{last_err}（已扫 8787/8788/8789）"),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 路径规范化：兼容裸路径 / 完整 URL / 带端口前缀 / 空串。
+    #[test]
+    fn normalize_path_variants() {
+        assert_eq!(normalize_gateway_path("/v1/multimodal/pair"), "/v1/multimodal/pair");
+        assert_eq!(normalize_gateway_path("v1/usage"), "/v1/usage");
+        // 完整 URL：剥离 127.0.0.1 前缀与端口
+        assert_eq!(
+            normalize_gateway_path("http://127.0.0.1:8787/v1/models"),
+            "/v1/models"
+        );
+        // 裸「端口/路径」形态
+        assert_eq!(normalize_gateway_path("8787/v1/health"), "/v1/health");
+        // 空串 → 根
+        assert_eq!(normalize_gateway_path(""), "/");
+        assert_eq!(normalize_gateway_path("   "), "/");
+    }
+
+    /// 真实端口代理（8787 空闲时）：起本地微型 HTTP 服务器 → proxy_gateway_get 命中。
+    /// 8787 已被占用（如测试机网关在跑）则跳过——不因环境误报。
+    #[test]
+    fn proxy_gateway_get_hits_local_server_when_free() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 尝试独占 8787：失败说明被占（网关在跑/其它服务），跳过
+        let listener = match TcpListener::bind("127.0.0.1:8787") {
+            Ok(l) => l,
+            Err(_) => {
+                eprintln!("127.0.0.1:8787 已被占用，跳过 proxy 成功路径测试");
+                return;
+            }
+        };
+        let server = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                let body = r#"{"pong":true,"via":"proxy-test"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let r = rt
+            .block_on(proxy_gateway_get("/v1/test".to_string(), None))
+            .expect("proxy 应成功命中本地服务器");
+        assert_eq!(r["status"], 200, "应拿到 200：{r}");
+        assert_eq!(r["port"], 8787, "应命中 8787：{r}");
+        let body = r["body"].as_str().unwrap_or("");
+        assert!(body.contains("proxy-test"), "body 应含服务器回显：{body}");
+
+        let _ = server.join();
+    }
+}

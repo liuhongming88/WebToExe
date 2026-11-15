@@ -26,7 +26,8 @@ const pairCode = ref("");
 const err = ref("");
 const GATEWAY_PORT = 8787; // 网关默认端口（与 gateway::DEFAULT_PORT 对齐）
 
-/** 拉取本机配对页地址（网关在 0.0.0.0:8787，本机可 127.0.0.1 直连） */
+/** 拉取本机配对页地址（V8.0 根治 Failed to fetch：前端不再直连 8787，
+ *  改经 invoke('proxy_gateway_get') 由 Rust 底层请求，8787 不通自动扫 8788/8789） */
 async function loadPair() {
   busy.value = true;
   err.value = "";
@@ -34,11 +35,9 @@ async function loadPair() {
   pairCode.value = "";
   try {
     // 网关 /v1/multimodal/pair 返回 JSON { token, url, ws, hint }
-    const res = await fetch(`http://127.0.0.1:${GATEWAY_PORT}/v1/multimodal/pair`, {
-      headers: { accept: "application/json" },
-    });
-    if (!res.ok) throw new Error(`网关 ${res.status}`);
-    const j = (await res.json()) as { token?: string; url?: string; ws?: string };
+    const r = await api.proxyGatewayGet("/v1/multimodal/pair", { accept: "application/json" });
+    if (r.status < 200 || r.status >= 300) throw new Error(`网关 ${r.status}`);
+    const j = JSON.parse(r.body || "{}") as { token?: string; url?: string; ws?: string };
     pairCode.value = j.token || "";
     pairUrl.value = j.url || "";
   } catch (e) {

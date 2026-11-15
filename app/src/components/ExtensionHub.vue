@@ -785,6 +785,15 @@ function switchTab(id: ExtTab) {
   if (id === "installed") void pluginStore.fetchPlugins();
 }
 
+/**
+ * V8.0 顶栏快捷入口：外部（TitleBar 📱）定位到指定 Tab。
+ * 用于「点击顶栏手机图标 → 打开扩展中心并直达【手机遥控】」。
+ */
+function focusTab(id: ExtTab) {
+  activeTab.value = id;
+}
+defineExpose({ focusTab });
+
 // ===== V8.0 生态王牌 · 找提示词（prompts.chat 提示词库，方案一 MCP 远程 HTTP） =====
 const orchestrator = useOrchestratorStore();
 const toast = useToastStore();

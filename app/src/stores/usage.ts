@@ -4,6 +4,7 @@
 //   2) 网关暂未提供时，用本机计数兜底（按字符数粗估 token），并在 UI 上如实标注「本机估算」。
 // 只统计「走本地免费网关」的调用；RPA 走网页账号，不消耗平台额度。
 import { defineStore } from "pinia";
+import { api } from "../api/invoke";
 
 /** 与后端约定的默认限额（服务端下发时以服务端为准） */
 export const DAILY_REQUEST_LIMIT = 100;
@@ -116,22 +117,19 @@ export const useUsageStore = defineStore("usage", {
     async sync(): Promise<void> {
       this.ensureDay();
       this.syncing = true;
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 2500);
       try {
-        const resp = await fetch(`${GATEWAY_BASE}/v1/usage`, {
-          method: "GET",
-          signal: ctrl.signal,
-          headers: { "x-wte-client": "desktop" },
-        });
-        if (!resp.ok) {
+        // V8.0 根治 Failed to fetch：不再前端直连 8787，改经 Rust 代理
+        // （proxy 内部 2s 超时 + 8787→8788→8789 端口扫描），前端绝不直连端口。
+        const r = await api.proxyGatewayGet("/v1/usage", { "x-wte-client": "desktop" });
+        const st = r.status;
+        if (st < 200 || st >= 300) {
           // 404/501 = 网关还没做用量接口：本机估算继续兜底
-          this.source = resp.status === 404 || resp.status === 501 ? "local" : "offline";
+          this.source = st === 404 || st === 501 ? "local" : "offline";
           this.note =
-            resp.status === 429 ? "网关提示今日额度已用尽" : this.source === "local" ? "网关未提供用量接口" : `网关返回 ${resp.status}`;
+            st === 429 ? "网关提示今日额度已用尽" : this.source === "local" ? "网关未提供用量接口" : `网关返回 ${st}`;
           return;
         }
-        const raw = (await resp.json()) as Record<string, unknown>;
+        const raw = JSON.parse(r.body || "{}") as Record<string, unknown>;
         // 容错解析：后端字段名可能用 requests/tokens，也可能用 *_used / 嵌在 data / limits 里
         const root = ((raw.data as Record<string, unknown>) ?? raw) as Record<string, unknown>;
         const limits = (root.limits as Record<string, unknown>) ?? {};
@@ -168,7 +166,6 @@ export const useUsageStore = defineStore("usage", {
         this.source = "offline";
         this.note = "网关未连接";
       } finally {
-        window.clearTimeout(timer);
         this.syncing = false;
       }
     },
