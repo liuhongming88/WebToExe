@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /**
- * 自定义标题栏（V8.0 刘总产品体验优化 · 顶栏快捷入口）
+ * 窗口标题栏（V8.0 刘总产品体验优化 · 顶栏快捷入口）
  *
  * 配合 tauri.conf.json `titleBarStyle: "Overlay"`：系统标题栏被隐藏，
  * 但原生窗口控制按钮（最小化 - / 最大化 □ / 关闭 ×）仍由系统悬浮在右上角。
- * 本组件占据窗口顶部：
+ * 本组件占据窗口顶部「原生标题栏」高度带（与 - □ × 同一水平线）：
+ *   - 透明背景 + 无标题文字 + 无边框：不再画成一条内容工具栏，
+ *     视觉上只是窗口顶部原生标题栏区域（不额外「占一行」）；
  *   - 整条可拖拽（data-tauri-drag-region）+ 双击最大化/还原；
  *   - 右端（原生按钮左侧）放 📱 手机远控快捷入口 + 竖向分割线 |；
  *   - 右侧预留 ~140px 空间避开悬浮的系统 - □ × 按钮。
@@ -30,10 +32,8 @@ async function toggleMax() {
 
 <template>
   <div class="tb" data-tauri-drag-region @dblclick="toggleMax">
-    <span class="tb-title" data-tauri-drag-region>WebToExeLhm</span>
-    <span class="tb-sub" data-tauri-drag-region>AI 软件工厂</span>
+    <!-- 仅右上角：📱 手机远控快捷入口 + 竖向分割线，其余区域透明（原生标题栏带，无内容行） -->
     <div class="tb-right" data-tauri-drag-region>
-      <!-- 📱 手机远控快捷入口：点击 → 扩展中心【手机遥控】Tab -->
       <button class="tb-phone" title="手机远控" aria-label="手机远控" @click.stop="openMobile" @mousedown.stop>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="7" y="3" width="10" height="18" rx="2.5" />
@@ -47,37 +47,24 @@ async function toggleMax() {
 </template>
 
 <style scoped>
+/* 原生标题栏带：透明、无文字、无边框——只在右上角放 📱 + 分隔线，
+   视觉上不占用「另一行」，只是窗口顶部原生按钮所在的那条高度带 */
 .tb {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end; /* 📱 推到右端（原生按钮左侧） */
   height: 34px;
-  padding: 0 4px 0 12px;
   /* 右侧预留系统悬浮按钮区（最小化/最大化/关闭约 138px），📱 与分割线在按钮左侧 */
   padding-right: 140px;
-  background: var(--bg-header, #212327);
-  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.06));
+  background: transparent;
+  border-bottom: none;
   user-select: none;
   -webkit-user-select: none;
   flex-shrink: 0;
 }
-.tb-title {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  color: var(--text-main, #e6f1ff);
-  white-space: nowrap;
-}
-.tb-sub {
-  font-size: 10px;
-  color: var(--text-muted, #8aa0c0);
-  white-space: nowrap;
-  margin-top: 1px;
-}
 .tb-right {
   display: flex;
   align-items: center;
-  margin-left: auto;
   gap: 6px;
 }
 /* 📱 图标：悬停青色高亮（科技感），对齐深色赛博风格 */
