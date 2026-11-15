@@ -25,6 +25,34 @@ const pairUrl = ref("");
 const pairCode = ref("");
 const err = ref("");
 const GATEWAY_PORT = 8787; // 网关默认端口（与 gateway::DEFAULT_PORT 对齐）
+/** 一键生成 APK 的进度与结果提示 */
+const apkBusy = ref(false);
+const apkMsg = ref("");
+
+/** 一键生成手机端 APK：内置 H5 + 平台内置壳模板（无需 Android SDK），产物直接落桌面 */
+async function makeApk() {
+  if (apkBusy.value) return;
+  apkBusy.value = true;
+  apkMsg.value = "";
+  try {
+    const r = await api.buildMobileApk();
+    apkMsg.value = r.ok ? `✅ ${r.note}` : `生成失败：${r.note}`;
+  } catch (e) {
+    apkMsg.value = `生成失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    apkBusy.value = false;
+  }
+}
+
+/** 一键放行防火墙：弹 UAC 添加 8787 入站规则（手机配对连不上时最常见的原因） */
+async function allowFirewall() {
+  try {
+    await api.openFirewallPort();
+    apkMsg.value = "已请求管理员权限：请在 UAC 弹窗点「是」完成放行（点「否」则不会生效）";
+  } catch (e) {
+    apkMsg.value = `放行失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
 
 /** 拉取本机配对页地址（V8.0 根治 Failed to fetch：前端不再直连 8787，
  *  改经 invoke('proxy_gateway_get') 由 Rust 底层请求，8787 不通自动扫 8788/8789） */
@@ -118,6 +146,13 @@ onBeforeUnmount(() => {
             </button>
             <button class="mm-btn ghost" @click="loadPair">🔄 刷新</button>
           </div>
+          <div class="mm-actions">
+            <button class="mm-btn" :disabled="apkBusy" @click="makeApk">
+              {{ apkBusy ? "正在生成…" : "📦 一键生成手机端 APK（存桌面）" }}
+            </button>
+            <button class="mm-btn ghost" @click="allowFirewall">🛡 一键放行防火墙</button>
+          </div>
+          <p v-if="apkMsg" class="mm-hint">{{ apkMsg }}</p>
           <p class="mm-hint">
             打开配对页后，手机相机扫码即可跳转手机端页面；或手机浏览器直接访问配对页里的
             URL 手动输码。

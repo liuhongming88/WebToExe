@@ -514,7 +514,6 @@ onUnmounted(() => {
           <path d="M12 3.5l1.7 4.1L18 9.3l-4.3 1.7L12 15l-1.7-4L6 9.3l4.3-1.7z" />
           <path d="M18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />
         </svg>
-        <span class="dk-label">技能</span>
       </button>
       <div v-if="skillOpen" class="dk-pop wide">
         <div class="dk-pop-head">技能 / 目标语言 · 右键看说明</div>
@@ -556,9 +555,8 @@ onUnmounted(() => {
       @click="onToggleVibe"
     >
       <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-        <path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z" />
+        <path d="M12 20.5s-7.6-4.7-7.6-9.7A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.6 3.2c0 5-7.6 9.7-7.6 9.7z" />
       </svg>
-      <span class="dk-label">心流</span>
     </button>
     <!-- 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 -->
     <button

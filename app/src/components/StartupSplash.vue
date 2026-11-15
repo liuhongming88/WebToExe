@@ -59,7 +59,12 @@ import { ref, onMounted, onUnmounted, watch } from "vue";
 import { useWebchatStore } from "../stores/webchat";
 
 const emit = defineEmits<{ (e: "ready"): void; (e: "finished"): void }>();
-const visible = ref(true);
+
+/** 本次进程是否已播过开机动画：模块级变量，路由切换（如全局设置→返回工作台）
+ *  重建组件实例时仍然保留 → 只有软件启动那一次播放，返回工作台不再重播。 */
+let playedThisLaunch = false;
+
+const visible = ref(!playedThisLaunch);
 const rootRef = ref<HTMLElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
 const webchat = useWebchatStore();
@@ -138,6 +143,7 @@ onMounted(() => {
     emitFinished();
     return;
   }
+  playedThisLaunch = true;
   // 视频自带音轨（splash-cyber.mp4）：尊重持久化偏好（muted 则默认无声），否则取消静音并拉满音量。
   const v = videoRef.value;
   if (v) {

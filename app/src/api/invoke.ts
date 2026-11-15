@@ -1193,6 +1193,12 @@ export const api = {
   /** 把 dist/ 下的 APK 一键安装到已连接手机 */
   adbInstall: (root: string, path: string) =>
     invoke<{ ok: boolean; output: string }>("adb_install", { root, path }),
+  /** 一键生成手机端 APK：内置单文件 H5 + 平台内置壳模板（无需 Android SDK），产物复制到桌面 */
+  buildMobileApk: () =>
+    invoke<{ ok: boolean; apkPath: string; note: string }>("build_mobile_apk"),
+  /** 一键放行防火墙入站端口（弹 UAC，供手机配对访问网关） */
+  openFirewallPort: (port?: number) =>
+    invoke<{ ok: boolean }>("open_firewall_port", { port: port ?? null }),
 
   // ---- 一键发布（Gitee / GitHub Release）----
   getPublishConfig: () => invoke<PublishConfig>("get_publish_config"),

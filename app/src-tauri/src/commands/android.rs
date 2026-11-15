@@ -28,6 +28,106 @@ pub struct AdbInstallResult {
     pub output: String,
 }
 
+// ---------------------------------------------------------------------------
+// 一键生成手机端 APK（内置单文件 H5 + 平台内置壳模板，用户侧零 Android SDK）
+// ---------------------------------------------------------------------------
+
+/// 手机端 H5 三件套：与 /v1/mobile 同源页面同一份源码
+const MOBILE_HTML: &str = include_str!("../../resources/mobile/index.html");
+const MOBILE_JS: &str = include_str!("../../resources/mobile/app.js");
+const MOBILE_CSS: &str = include_str!("../../resources/mobile/app.css");
+
+/// 合成单文件 HTML：APK 壳只注入 assets/www/index.html，外链 app.js/app.css 会 404。
+pub fn mobile_single_file() -> String {
+    MOBILE_HTML
+        .replace(
+            r#"<link rel="stylesheet" href="./app.css" />"#,
+            &format!("<style>{MOBILE_CSS}</style>"),
+        )
+        .replace(
+            r#"<script src="./app.js"></script>"#,
+            &format!("<script>{MOBILE_JS}</script>"),
+        )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileApkResult {
+    pub ok: bool,
+    /// 桌面上的 APK 绝对路径（用户直接拖到手机 / 用微信发给自己安装）
+    pub apk_path: String,
+    pub note: String,
+}
+
+/// build_mobile_apk() -> { ok, apkPath, note }
+///
+/// 用平台内置的 WebView 壳模板（resources/apk-template.apk）把内置手机端页面套成 APK，
+/// 全程不依赖 Android SDK / Gradle；产物复制到桌面供用户自己装到手机。
+#[tauri::command]
+pub async fn build_mobile_apk(app: tauri::AppHandle) -> Result<MobileApkResult, AppError> {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tauri::Manager;
+
+    let root = crate::toolchain::manager::app_data_root().join("mobile-apk");
+    let src = root.join("src");
+    std::fs::create_dir_all(&src)
+        .map_err(|e| AppError::internal().with_detail(format!("创建手机端工程失败：{e}")))?;
+    std::fs::write(src.join("index.html"), mobile_single_file())
+        .map_err(|e| AppError::internal().with_detail(format!("写入手机端页面失败：{e}")))?;
+    let out = root.join("dist");
+    std::fs::create_dir_all(&out)
+        .map_err(|e| AppError::internal().with_detail(format!("创建产物目录失败：{e}")))?;
+
+    let done = crate::builder::apk::ApkBuilder::run(
+        &app,
+        "mobile-apk",
+        &root,
+        &out,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await?;
+    if !done.ok {
+        return Err(AppError::new("APK_FAILED", "手机端 APK 生成失败")
+            .with_detail(done.error.unwrap_or_else(|| "未知原因".into())));
+    }
+    let built = done
+        .output_path
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| out.join("app.apk"));
+    if !built.is_file() {
+        return Err(AppError::new("APK_FAILED", "构建完成但未找到 app.apk"));
+    }
+
+    let desktop = app
+        .path()
+        .desktop_dir()
+        .map_err(|e| AppError::internal().with_detail(format!("获取桌面目录失败：{e}")))?;
+    let dest = desktop.join("WebToExe手机遥控.apk");
+    std::fs::copy(&built, &dest)
+        .map_err(|e| AppError::internal().with_detail(format!("复制 APK 到桌面失败：{e}")))?;
+    Ok(MobileApkResult {
+        ok: true,
+        apk_path: dest.to_string_lossy().to_string(),
+        note: "已生成到桌面：拖到手机或发微信给自己安装（首次安装需允许「未知来源」）".into(),
+    })
+}
+
+#[cfg(test)]
+mod mobile_tests {
+    use super::*;
+
+    #[test]
+    fn single_file_inlines_assets() {
+        let html = mobile_single_file();
+        assert!(html.contains("<style>"), "样式未内联");
+        assert!(html.contains("WebSocket") || html.contains("<script>"), "脚本未内联");
+        assert!(!html.contains(r#"href="./app.css""#), "仍有外链样式");
+        assert!(!html.contains(r#"src="./app.js""#), "仍有外链脚本");
+    }
+}
+
 /// 无弹窗执行 adb（Windows 下禁止闪现控制台黑框）
 fn adb_cmd() -> StdCommand {
     let mut cmd = StdCommand::new("adb");

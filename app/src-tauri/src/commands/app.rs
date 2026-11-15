@@ -19,6 +19,33 @@ pub struct CacheClear {
     pub freed_bytes: u64,
 }
 
+/// open_firewall_port({ port }) -> { ok }
+///
+/// 以管理员权限给 Windows 防火墙添加入站放行规则（弹 UAC）。
+/// 手机配对连不上最常见的原因是防火墙拦了网关入站端口；让用户自己进「高级安全防火墙」
+/// 加规则门槛太高，这里用 `netsh advfirewall` + `Start-Process -Verb RunAs` 一键完成。
+/// 注意：UAC 被拒绝时本命令仍返回 ok（无法感知用户在弹窗里的选择），前端提示语需说明这一点。
+#[tauri::command]
+pub async fn open_firewall_port(port: Option<u16>) -> Result<super::build::SimpleOk, AppError> {
+    let port = port.unwrap_or_else(crate::gateway::active_port);
+    let script = format!(
+        "Start-Process -FilePath netsh -ArgumentList @(\
+         'advfirewall','firewall','add','rule','name=WebToExeLhm 手机遥控',\
+         'dir=in','action=allow','protocol=TCP','localport={port}','profile=private') \
+         -Verb RunAs -WindowStyle Hidden"
+    );
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW：不闪黑框
+    }
+    cmd.spawn()
+        .map_err(|e| AppError::internal().with_detail(format!("启动提权失败：{e}")))?;
+    Ok(super::build::SimpleOk { ok: true })
+}
+
 /// get_app_info() -> { version, platform }
 #[tauri::command]
 pub async fn get_app_info() -> Result<AppInfo, AppError> {
