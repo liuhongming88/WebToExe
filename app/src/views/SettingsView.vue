@@ -739,7 +739,6 @@ async function clearCache() {
     <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
     <div class="hero">
       <div class="hero-main">
-        <RouterLink to="/" class="back">← 返回工作台</RouterLink>
         <h1>全局设置</h1>
         <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExeLhm，不写注册表、不改系统环境变量</p>
       </div>
@@ -749,6 +748,15 @@ async function clearCache() {
           <span class="hero-btn-ico">🎓</span>
           功能引导
         </button>
+        <!-- 返回工作台：右上角主页按钮（原左上角「← 返回工作台」字号太小，几乎看不见） -->
+        <RouterLink to="/" class="home-btn" title="返回工作台" aria-label="返回工作台">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5" />
+            <path d="M5.5 9.5V21h13V9.5" />
+          </svg>
+          <span>返回工作台</span>
+        </RouterLink>
       </div>
     </div>
 
@@ -1523,8 +1531,23 @@ async function clearCache() {
     var(--bg-panel);
 }
 .hero-main { flex: 1; min-width: 0; }
-.back { color: var(--text-muted); text-decoration: none; font-size: 12px; }
-.back:hover { color: var(--accent); }
+/* 返回工作台：右上角实心胶囊 + 主页图标，比原来 12px 的灰色小字显眼得多 */
+.home-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 15px; font-size: 12px; font-weight: 600;
+  color: #fff; background: var(--accent); text-decoration: none;
+  border: 1px solid var(--accent); border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(77, 107, 254, 0.35);
+  transition: background 0.18s, box-shadow 0.18s, transform 0.18s;
+}
+.home-btn:hover {
+  background: var(--accent-hover); color: #fff;
+  box-shadow: 0 6px 18px rgba(77, 107, 254, 0.5);
+  transform: translateY(-1px);
+}
+.home-btn:active { transform: translateY(0); }
+.home-btn svg { flex-shrink: 0; }
+.home-btn span { white-space: nowrap; }
 h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing: 0.2px; }
 .hero-sub { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
 .hero-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }

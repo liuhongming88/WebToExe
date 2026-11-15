@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // 竖三点「更多操作」菜单：从顶栏 TabBar 迁入代码工具栏行尾（图标按钮右侧）。
-// 收纳：清空会话 / 设置 / 历史版本 / 手动确认抓取完毕 / 其他操作。
+// 收纳：清空会话 / 历史版本 / 手动确认抓取完毕 / 其他操作。
+// 「设置」已移除：左栏已有「全局设置」常驻入口，菜单里重复。
 // 打开时隐藏原生 Webview（z-index 对原生层无效，须走 Tauri 隐藏），关闭后恢复。
 import { nextTick, ref } from "vue";
-import { useRouter } from "vue-router";
 import { useTaskStore } from "../../stores/taskStore";
 import { useAgentStore } from "../../stores/agent";
 import { useWebchatStore } from "../../stores/webchat";
@@ -16,7 +16,6 @@ const agentStore = useAgentStore();
 const webchat = useWebchatStore();
 const layout = useLayoutStore();
 const preview = usePreviewStore();
-const router = useRouter();
 
 // ---- 三点气泡菜单 ----
 const menuOpen = ref(false);
@@ -44,10 +43,6 @@ function toggleMenu() {
 function onMenuLeave() {
   if (menuLeaveTimer) clearTimeout(menuLeaveTimer);
   menuLeaveTimer = setTimeout(() => closeMenu(), 220);
-}
-function goSettings() {
-  closeMenu();
-  void router.push("/settings");
 }
 /** V6.3 上下文污染防御：清空会话（清掉中间网页历史对话 + 复位当前任务状态） */
 function doClearConversation() {
@@ -106,7 +101,7 @@ function doMore() {
     ref="btnEl"
     class="kebab-btn"
     :class="{ open: menuOpen }"
-    title="更多操作：清空会话 / 设置 / 历史版本 / 手动确认抓取"
+    title="更多操作：清空会话 / 历史版本 / 手动确认抓取"
     aria-label="更多操作"
     @mouseenter="openMenu"
     @click="toggleMenu"
@@ -123,7 +118,6 @@ function doMore() {
     <div v-if="menuOpen" class="kebab-backdrop" @click="closeMenu"></div>
     <div v-if="menuOpen" class="kebab-menu" :style="menuStyle" @mouseleave="onMenuLeave">
       <button class="kebab-item" @click="doClearConversation"><span class="ki">🧹</span><span>清空当前会话</span></button>
-      <button class="kebab-item" @click="goSettings"><span class="ki">📸</span><span>设置</span></button>
       <button class="kebab-item" @click="openHistory"><span class="ki">🕒</span><span>历史版本</span></button>
       <button class="kebab-item" @click="doManualConfirm"><span class="ki">✅</span><span>手动确认抓取完毕</span></button>
       <button class="kebab-item" @click="doMore"><span class="ki">⚙️</span><span>其他操作</span></button>
