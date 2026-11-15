@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Token 福利卡牌 · 静态预览 Demo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 600px at 20% -10%, #1a2436 0%, #0b0e14 55%, #070a10 100%);
+    color: #e5e7eb;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    padding: 26px 18px 60px;
+  }
+  .demo-shell { max-width: 1080px; margin: 0 auto; }
+  .demo-banner {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 10px 16px;
+    border: 1px dashed rgba(150,160,185,.4); border-radius: 12px;
+    background: rgba(255,255,255,.02); font-size: 12.5px; color: #9aa6bb;
+  }
+  .demo-banner b { color: #ffcf6b; }
+  .demo-banner .tag {
+    font-size: 11px; padding: 2px 9px; border-radius: 999px;
+    background: rgba(90,160,255,.14); color: #9fc4ff; border: 1px solid rgba(90,160,255,.3);
+  }
+
+  /* ================= 顶部横幅 ================= */
+  .tw-hero {
+    position: relative; display: flex; align-items: center; gap: 20px;
+    padding: 18px 22px; border-radius: 16px; overflow: hidden;
+    border: 1px solid rgba(120,140,180,.28);
+    background: linear-gradient(135deg, #1a2030 0%, #141a26 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .tw-hero.lv1 { border-color: rgba(90,160,255,.5); }
+  .tw-hero.lv2 { border-color: rgba(240,190,90,.6); }
+  .tw-hero.lv3 { border-color: rgba(190,120,255,.65); }
+  .tw-hero-glow {
+    position: absolute; inset: -40% -10% auto auto; width: 260px; height: 260px;
+    border-radius: 50%; filter: blur(60px); opacity: .35;
+    background: radial-gradient(circle, #5aa0ff, transparent 70%); pointer-events: none;
+  }
+  .tw-hero.lv2 .tw-hero-glow { background: radial-gradient(circle, #f0be5a, transparent 70%); }
+  .tw-hero.lv3 .tw-hero-glow { background: radial-gradient(circle, #be78ff, transparent 70%); }
+  .tw-hero-left { flex-shrink: 0; text-align: center; min-width: 74px; }
+  .tw-streak-num {
+    font-size: 40px; line-height: 1; font-weight: 800;
+    background: linear-gradient(135deg, #ffd479, #ff8a5b);
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: transparent;
+  }
+  .tw-streak-num span { font-size: 14px; font-weight: 600; margin-left: 2px; -webkit-text-fill-color: #c7cede; }
+  .tw-streak-cap { font-size: 11px; color: #8b96ab; margin-top: 4px; letter-spacing: 1px; }
+  .tw-hero-mid { flex: 1; min-width: 0; }
+  .tw-status { font-size: 14px; line-height: 1.5; color: #d7deec; }
+  .tw-status b { color: #fff; }
+  .tw-next-label { color: #ffcf6b; }
+  .tw-bar { margin: 9px 0 7px; height: 8px; border-radius: 999px; background: rgba(0,0,0,.35); overflow: hidden; }
+  .tw-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #5aa0ff, #9b6bff); transition: width .6s cubic-bezier(.22,1,.36,1); }
+  .tw-hero.lv2 .tw-bar i { background: linear-gradient(90deg, #ffb648, #ff7a45); }
+  .tw-hero.lv3 .tw-bar i { background: linear-gradient(90deg, #be78ff, #ff6bd6); }
+  .tw-sub { font-size: 12px; color: #9aa6bb; }
+  .tw-sub b { color: #e5e7eb; }
+  .tw-level-badge {
+    flex-shrink: 0; width: 66px; height: 66px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; font-weight: 800; color: #0b0e14;
+    background: linear-gradient(135deg, #e9eef7, #c3c9d6);
+    box-shadow: 0 6px 18px rgba(0,0,0,.35);
+  }
+  .tw-level-badge.lv1 { background: linear-gradient(135deg, #8ec5ff, #4d8dff); color: #06121f; }
+  .tw-level-badge.lv2 { background: linear-gradient(135deg, #ffe08a, #f0a30a); color: #2a1a00; }
+  .tw-level-badge.lv3 { background: conic-gradient(from 0deg, #ff6bd6, #be78ff, #6bd6ff, #ff6bd6); color: #14061f; animation: tw-badge-spin 4s linear infinite; }
+  @keyframes tw-badge-spin { to { filter: hue-rotate(360deg); } }
+
+  /* ================= 工具条 ================= */
+  .tw-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; margin: 14px 0; }
+  .tw-refresh {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
+    border: 1px solid rgba(90,160,255,.4); border-radius: 999px;
+    background: rgba(90,160,255,.12); color: #9fc4ff; font-size: 12.5px; cursor: pointer;
+  }
+  .tw-refresh:hover { background: rgba(90,160,255,.22); border-color: #5aa0ff; }
+  .tw-checked { color: #7d89a0; }
+  .tw-demo {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border: 1px dashed rgba(150,160,185,.4); border-radius: 10px;
+    background: rgba(255,255,255,.02);
+  }
+  .tw-demo-label { color: #8b96ab; }
+  .tw-demo-btn {
+    min-width: 26px; padding: 2px 7px; border: 1px solid rgba(150,160,185,.3);
+    border-radius: 6px; background: transparent; color: #aebbd0; font-size: 11.5px; cursor: pointer;
+  }
+  .tw-demo-btn.on { background: rgba(90,160,255,.25); border-color: #5aa0ff; color: #fff; }
+  .tw-demo-light {
+    margin-left: 4px; padding: 4px 10px; border: 1px solid rgba(255,190,90,.45);
+    border-radius: 8px; background: rgba(255,190,90,.12); color: #ffcf6b; font-size: 11.5px; cursor: pointer;
+  }
+  .tw-demo-light:hover { background: rgba(255,190,90,.22); }
+  .tw-reset {
+    margin-left: 4px; padding: 4px 10px; border: 1px solid rgba(200,90,90,.45);
+    border-radius: 8px; background: rgba(200,90,90,.1); color: #ff9d9d; font-size: 11.5px; cursor: pointer;
+  }
+
+  /* ================= 卡牌网格 ================= */
+  .tw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+  .tw-card-wrap { perspective: 900px; aspect-ratio: 3 / 4; cursor: pointer; }
+  .tw-card-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .65s cubic-bezier(.22,1,.36,1); }
+  .tw-card-wrap.is-claimed .tw-card-inner { transform: rotateY(180deg); }
+  .tw-face {
+    position: absolute; inset: 0; border-radius: 14px; backface-visibility: hidden;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 14px 12px; text-align: center; overflow: hidden;
+  }
+  .tw-front { border: 1px dashed rgba(140,150,170,.45); background: linear-gradient(160deg, #1b2028 0%, #14181f 100%); filter: grayscale(.55); }
+  .tw-lock { position: absolute; top: 8px; right: 10px; font-size: 13px; opacity: .66; }
+  .tw-front-emoji { font-size: 34px; opacity: .55; filter: grayscale(1); }
+  .tw-front-platform { margin-top: 8px; font-size: 13px; font-weight: 700; color: #c3ccdb; word-break: break-all; }
+  .tw-front-quota { margin-top: 4px; font-size: 11.5px; color: #8b96ab; }
+  .tw-claim-btn {
+    margin-top: 14px; padding: 6px 16px; border: none; border-radius: 999px;
+    background: linear-gradient(135deg, #5aa0ff, #7a6bff); color: #fff;
+    font-size: 12.5px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px rgba(90,160,255,.35);
+  }
+  .tw-claim-btn:hover { transform: scale(1.06); }
+  .tw-back { transform: rotateY(180deg); border: 1px solid rgba(200,210,230,.6); background: linear-gradient(160deg, #f3f6fb 0%, #dfe6f2 100%); color: #1a2230; box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+  .tw-back.lv0 { border-color: rgba(210,218,232,.9); }
+  .tw-back.lv1 { border-color: #4d8dff; background: linear-gradient(160deg, #dbeafe 0%, #b9d4ff 100%); box-shadow: 0 0 22px rgba(77,141,255,.55), 0 8px 24px rgba(0,0,0,.3); }
+  .tw-back.lv2 { border-color: #f0b429; background: linear-gradient(160deg, #fff4d6 0%, #ffe1a1 100%); box-shadow: 0 0 26px rgba(240,180,41,.6), 0 8px 24px rgba(0,0,0,.3); }
+  .tw-back.lv3 { border-color: #c98bff; background: linear-gradient(160deg, #f3e6ff 0%, #e2c9ff 100%); box-shadow: 0 0 30px rgba(190,120,255,.7), 0 8px 24px rgba(0,0,0,.3); }
+  .tw-shine {
+    position: absolute; inset: -50%;
+    background: linear-gradient(115deg, transparent 38%, rgba(255,255,255,.85) 48%, rgba(255,255,255,.2) 54%, transparent 62%);
+    transform: translateX(-120%); animation: tw-shine-sweep 2.6s ease-in-out infinite; pointer-events: none;
+  }
+  @keyframes tw-shine-sweep { 0% { transform: translateX(-120%); } 55%,100% { transform: translateX(120%); } }
+  .tw-back-top { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0 2px; }
+  .tw-back-emoji { font-size: 30px; }
+  .tw-back-tier { font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.12); color: #3a4760; }
+  .tw-back.lv1 .tw-back-tier { background: rgba(77,141,255,.9); color: #fff; }
+  .tw-back.lv2 .tw-back-tier { background: rgba(240,160,10,.95); color: #2a1a00; }
+  .tw-back.lv3 .tw-back-tier { background: linear-gradient(135deg, #be78ff, #ff6bd6); color: #fff; }
+  .tw-back-platform { margin-top: 10px; font-size: 13px; font-weight: 800; word-break: break-all; }
+  .tw-back-quota { margin-top: 4px; font-size: 11.5px; color: #48566e; }
+  .tw-back-foot { margin-top: 12px; font-size: 11px; color: #5d6a80; }
+
+  /* ================= 详情弹窗 ================= */
+  .tw-mask { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(6,8,12,.62); backdrop-filter: blur(3px); }
+  .tw-mask[hidden] { display: none; }
+  .tw-detail {
+    position: relative; width: min(460px, 92vw); max-height: 86vh; overflow-y: auto;
+    padding: 22px 24px 18px; border-radius: 18px;
+    background: linear-gradient(160deg, #1c2330 0%, #151a24 100%);
+    border: 1px solid rgba(120,140,180,.35); box-shadow: 0 24px 60px rgba(0,0,0,.6);
+  }
+  .tw-detail.lv1 { border-color: rgba(90,160,255,.6); }
+  .tw-detail.lv2 { border-color: rgba(240,190,90,.65); }
+  .tw-detail.lv3 { border-color: rgba(190,120,255,.7); }
+  .tw-detail-close { position: absolute; top: 12px; right: 14px; width: 26px; height: 26px; border: none; border-radius: 50%; background: rgba(255,255,255,.08); color: #aebbd0; cursor: pointer; }
+  .tw-detail-head { display: flex; align-items: center; gap: 14px; }
+  .tw-detail-emoji { font-size: 44px; }
+  .tw-detail-platform { font-size: 19px; font-weight: 800; color: #fff; }
+  .tw-detail-tier { margin-top: 3px; font-size: 12px; color: #9aa6bb; }
+  .tw-detail-quota { margin-top: 16px; font-size: 17px; font-weight: 800; color: #ffcf6b; }
+  .tw-detail-desc { margin: 10px 0 12px; font-size: 13px; line-height: 1.75; color: #c3ccdb; }
+  .tw-detail-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .tw-meta-item { font-size: 12px; color: #9aa6bb; }
+  .tw-tag { font-size: 11px; padding: 2px 9px; border-radius: 999px; background: rgba(90,160,255,.14); color: #9fc4ff; border: 1px solid rgba(90,160,255,.3); }
+  .tw-detail-actions { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+  .tw-btn-primary, .tw-btn-go { padding: 11px 16px; border: none; border-radius: 10px; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .tw-btn-primary { background: linear-gradient(135deg, #5aa0ff, #7a6bff); color: #fff; box-shadow: 0 6px 16px rgba(90,160,255,.35); }
+  .tw-btn-go { background: rgba(255,255,255,.08); color: #dbe3f0; border: 1px solid rgba(150,170,200,.35); }
+  .tw-btn-primary:hover, .tw-btn-go:hover { transform: translateY(-1px); }
+  .tw-detail-note { margin: 14px 0 0; font-size: 11.5px; line-height: 1.6; color: #77839a; }
+
+  @media (max-width: 640px) {
+    .tw-hero { flex-wrap: wrap; gap: 14px; }
+    .tw-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<div class="demo-shell">
+  <div class="demo-banner">
+    <span class="tag">静态预览 Demo</span>
+    <span>这是「扩展中心 · 🎁 Token 福利」Tab 的可交互预览（与软件内视觉一致）。点卡牌「一键领取」翻转点亮；用右上「演示连续天数」切换 <b>白卡 / 蓝卡 / 金卡 / 闪卡</b> 四级进化。</span>
+  </div>
+
+  <div class="tw-hero" id="hero">
+    <div class="tw-hero-glow"></div>
+    <div class="tw-hero-left">
+      <div class="tw-streak-num"><b id="streakNum">0</b><span>天</span></div>
+      <div class="tw-streak-cap">连续领取</div>
+    </div>
+    <div class="tw-hero-mid">
+      <div class="tw-status" id="statusLine"></div>
+      <div class="tw-bar"><i id="barFill" style="width:0%"></i></div>
+      <div class="tw-sub" id="subLine"></div>
+    </div>
+    <div class="tw-level-badge lv0" id="levelBadge"><span id="levelName">白卡</span></div>
+  </div>
+
+  <div class="tw-toolbar">
+    <button class="tw-refresh" id="refreshBtn">🔄 刷新福利源</button>
+    <span class="tw-checked" id="checkedAgo"></span>
+    <div class="tw-demo">
+      <span class="tw-demo-label">🎚️ 演示连续天数</span>
+      <button class="tw-demo-btn" data-demo="0">0</button>
+      <button class="tw-demo-btn" data-demo="3">3</button>
+      <button class="tw-demo-btn" data-demo="8">8</button>
+      <button class="tw-demo-btn" data-demo="18">18</button>
+      <button class="tw-demo-btn" data-demo="33">33</button>
+      <button class="tw-demo-btn on" data-demo="-1">真实</button>
+      <button class="tw-demo-light" id="lightAll">✨ 一键点亮全部</button>
+      <button class="tw-reset" id="resetAll">清空</button>
+    </div>
+  </div>
+
+  <div class="tw-grid" id="grid"></div>
+</div>
+
+<div class="tw-mask" id="mask" hidden>
+  <div class="tw-detail" id="detail"></div>
+</div>
+
+<script>
+(function () {
+  const LEVELS = [
+    { min: 1, label: "普通白卡", short: "白卡" },
+    { min: 7, label: "稀有蓝卡", short: "蓝卡" },
+    { min: 15, label: "史诗金卡", short: "金卡" },
+    { min: 30, label: "传说闪卡", short: "闪卡" },
+  ];
+  const SEED = [
+    { id: "deepseek", platform: "DeepSeek 深度求索", emoji: "🐋", quota: "500 万 tokens 体验额度", claimUrl: "https://platform.deepseek.com/", deadline: "长期有效", desc: "新用户注册即赠体验额度，deepseek-chat / reasoner 通用，接口完全兼容 OpenAI。", tags: ["限新用户"] },
+    { id: "siliconflow", platform: "硅基流动 SiliconFlow", emoji: "🧪", quota: "2000 万 tokens（部分模型）", claimUrl: "https://cloud.siliconflow.cn/", deadline: "长期有效", desc: "聚合多家开源大模型，注册赠送额度，Qwen / DeepSeek 等可直接调用。", tags: ["限新用户", "含免费模型"] },
+    { id: "bailian", platform: "阿里百炼 Bailian", emoji: "☁️", quota: "各模型 100 万 tokens", claimUrl: "https://bailian.console.aliyun.com/", deadline: "长期有效", desc: "通义千问全系模型免费试用额度，企业级 SLA，适合稳定生产接入。", tags: ["需实名"] },
+    { id: "moonshot", platform: "月之暗面 Kimi", emoji: "🌙", quota: "¥15 体验金", claimUrl: "https://platform.moonshot.cn/", deadline: "长期有效", desc: "Kimi 开放平台新用户体验金，长上下文能力强，适合长文档处理。", tags: ["限新用户"] },
+    { id: "volcengine", platform: "火山方舟 · 豆包", emoji: "🌋", quota: "每模型 50 万 tokens", claimUrl: "https://console.volcengine.com/ark", deadline: "长期有效", desc: "字节跳动豆包大模型，免费额度充足，响应速度快，适合日常对话与写作。", tags: ["需实名"] },
+    { id: "bigmodel", platform: "BigModel DeepSeek", emoji: "🧠", quota: "2000 万 tokens", claimUrl: "https://open.bigmodel.cn/", deadline: "长期有效", desc: "DeepSeek 系列新用户赠送额度，中文理解强，支持工具调用与多模态。", tags: ["限新用户"] },
+    { id: "qianfan", platform: "百度千帆", emoji: "⛵", quota: "ERNIE 系列免费额度", claimUrl: "https://console.bce.baidu.com/qianfan/", deadline: "长期有效", desc: "文心一言 ERNIE 全系模型免费试用，中文语料丰富，适合本土化场景。", tags: ["需实名"] },
+    { id: "hunyuan", platform: "腾讯混元 Hunyuan", emoji: "🐧", quota: "新用户资源包", claimUrl: "https://cloud.tencent.com/product/hunyuan", deadline: "长期有效", desc: "腾讯混元大模型新用户资源包，与腾讯云生态打通，适合企业集成。", tags: ["需实名"] },
+  ];
+
+  const state = { claimed: {}, streak: 0, lastClaimDate: "", demoStreak: -1, lastChecked: 0 };
+  let detailId = null;
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = () => { const d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+  const dateBack = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+  const levelOf = (s) => s >= 30 ? 3 : s >= 15 ? 2 : s >= 7 ? 1 : 0;
+  const effectiveStreak = () => {
+    if (state.demoStreak >= 0) return state.demoStreak;
+    const t = todayStr(), y = dateBack(1);
+    if (state.lastClaimDate === t || state.lastClaimDate === y) return state.streak;
+    return 0;
+  };
+  const nextLevel = (s) => {
+    for (const t of [7, 15, 30]) if (s < t) return { next: t, days: t - s, label: LEVELS[levelOf(t)].label };
+    return { next: null, days: 0, label: "" };
+  };
+  const progressPct = (s) => {
+    if (s >= 30) return 100;
+    const order = [1, 7, 15, 30];
+    let lo = 1, hi = 7;
+    for (let i = 0; i < order.length; i++) { if (s < order[i]) { hi = order[i]; lo = i === 0 ? 0 : order[i - 1]; break; } }
+    return hi <= lo ? 100 : Math.max(0, Math.min(100, Math.round(((s - lo) / (hi - lo)) * 100)));
+  };
+  const isClaimed = (id) => !!state.claimed[id];
+  const cardLevel = (id) => isClaimed(id) ? levelOf(effectiveStreak()) : 0;
+  const cardTierShort = (id) => isClaimed(id) ? LEVELS[cardLevel(id)].short : "";
+
+  function claim(id) {
+    const t = todayStr(), y = dateBack(1);
+    const alreadyToday = state.lastClaimDate === t;
+    if (!alreadyToday) { state.streak = (state.lastClaimDate === y) ? Math.max(1, state.streak + 1) : 1; state.lastClaimDate = t; }
+    state.claimed[id] = t;
+    render();
+    detailId = id;
+    renderDetail();
+  }
+
+  function renderHero() {
+    const s = effectiveStreak();
+    const lv = levelOf(s);
+    const nl = nextLevel(s);
+    const hero = document.getElementById("hero");
+    hero.className = "tw-hero lv" + lv;
+    document.getElementById("streakNum").textContent = s;
+    document.getElementById("statusLine").innerHTML = "已连续领取 <b>" + s + "</b> 天，" +
+      (nl.next ? "距离 <b class='tw-next-label'>" + nl.label + "</b> 还差 <b>" + nl.days + "</b> 天" : "已达成最高级「传说闪卡」🏆");
+    document.getElementById("barFill").style.width = progressPct(s) + "%";
+    document.getElementById("subLine").innerHTML = "已收集 <b>" + Object.keys(state.claimed).length + "/" + SEED.length + "</b> 张 · 当前卡牌 <b>" + LEVELS[lv].label + "</b> · " + (state.lastClaimDate === todayStr() ? "今日已领取 ✅" : "今日还未领取，点任意卡牌一键领取");
+    const badge = document.getElementById("levelBadge");
+    badge.className = "tw-level-badge lv" + lv;
+    document.getElementById("levelName").textContent = LEVELS[lv].short;
+    document.querySelectorAll(".tw-demo-btn").forEach((b) => b.classList.toggle("on", Number(b.dataset.demo) === state.demoStreak));
+    document.getElementById("checkedAgo").textContent = state.lastChecked ? "更新于 刚刚" : "";
+  }
+
+  function renderGrid() {
+    const grid = document.getElementById("grid");
+    grid.innerHTML = SEED.map((c) => {
+      const claimed = isClaimed(c.id);
+      const lv = cardLevel(c.id);
+      return '<div class="tw-card-wrap' + (claimed ? " is-claimed" : "") + '" data-id="' + c.id + '">' +
+        '<div class="tw-card-inner">' +
+          '<div class="tw-face tw-front">' +
+            '<div class="tw-lock">🔒</div>' +
+            '<div class="tw-front-emoji">' + c.emoji + '</div>' +
+            '<div class="tw-front-platform">' + c.platform + '</div>' +
+            '<div class="tw-front-quota">' + c.quota + '</div>' +
+            '<button class="tw-claim-btn" data-claim="' + c.id + '">一键领取</button>' +
+          '</div>' +
+          '<div class="tw-face tw-back lv' + lv + '">' +
+            (lv === 3 ? '<span class="tw-shine"></span>' : '') +
+            '<div class="tw-back-top"><span class="tw-back-emoji">' + c.emoji + '</span><span class="tw-back-tier">' + cardTierShort(c.id) + '</span></div>' +
+            '<div class="tw-back-platform">' + c.platform + '</div>' +
+            '<div class="tw-back-quota">' + c.quota + '</div>' +
+            '<div class="tw-back-foot">已领取 · 点击查看</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+    grid.querySelectorAll(".tw-claim-btn").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); claim(b.dataset.claim); }));
+    grid.querySelectorAll(".tw-card-wrap").forEach((el) => el.addEventListener("click", () => { detailId = el.dataset.id; renderDetail(); }));
+  }
+
+  function renderDetail() {
+    const mask = document.getElementById("mask");
+    if (!detailId) { mask.hidden = true; return; }
+    const c = SEED.find((x) => x.id === detailId);
+    if (!c) { mask.hidden = true; return; }
+    const claimed = isClaimed(c.id);
+    const lv = cardLevel(c.id);
+    const d = document.getElementById("detail");
+    d.className = "tw-detail lv" + lv;
+    d.innerHTML =
+      '<button class="tw-detail-close" id="detailClose">✕</button>' +
+      '<div class="tw-detail-head"><span class="tw-detail-emoji">' + c.emoji + '</span><div>' +
+        '<div class="tw-detail-platform">' + c.platform + '</div>' +
+        '<div class="tw-detail-tier">' + (claimed ? cardTierShort(c.id) + " · 已点亮" : "未领取 · 灰色待点亮") + '</div>' +
+      '</div></div>' +
+      '<div class="tw-detail-quota">' + c.quota + '</div>' +
+      '<p class="tw-detail-desc">' + c.desc + '</p>' +
+      '<div class="tw-detail-meta"><span class="tw-meta-item">⏳ 截止：' + c.deadline + '</span>' + c.tags.map((t) => '<span class="tw-tag">' + t + '</span>').join("") + '</div>' +
+      '<div class="tw-detail-actions">' +
+        (claimed ? '' : '<button class="tw-btn-primary" id="detailClaim">一键领取并点亮</button>') +
+        '<button class="tw-btn-go" id="detailGo">🚀 前往官方领取页</button>' +
+      '</div>' +
+      '<p class="tw-detail-note">提示：本页为福利聚合导航，领取动作以各平台官方活动页为准。（自动核实 / OSWorker 代领为后续增强项）</p>';
+    mask.hidden = false;
+    document.getElementById("detailClose").onclick = () => { detailId = null; renderDetail(); };
+    const dc = document.getElementById("detailClaim");
+    if (dc) dc.onclick = () => claim(c.id);
+    document.getElementById("detailGo").onclick = () => { window.open(c.claimUrl, "_blank"); };
+  }
+
+  function render() { renderHero(); renderGrid(); }
+
+  // 事件绑定
+  document.getElementById("lightAll").onclick = () => { SEED.forEach((c) => { if (!isClaimed(c.id)) state.claimed[c.id] = todayStr(); }); render(); };
+  document.getElementById("resetAll").onclick = () => { state.claimed = {}; state.streak = 0; state.lastClaimDate = ""; state.demoStreak = -1; render(); };
+  document.getElementById("refreshBtn").onclick = () => { state.lastChecked = Date.now(); render(); };
+  document.querySelectorAll(".tw-demo-btn").forEach((b) => b.addEventListener("click", () => { state.demoStreak = Number(b.dataset.demo); render(); }));
+  document.getElementById("mask").addEventListener("click", (e) => { if (e.target.id === "mask") { detailId = null; renderDetail(); } });
+
+  render();
+})();
+</script>
+</body>
+</html>

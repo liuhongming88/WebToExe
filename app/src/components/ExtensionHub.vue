@@ -6,6 +6,7 @@
        ④ 📱 手机遥控（同 WiFi 扫码配对，内嵌 MobileRemotePanel）
        ⑤ 🧠 免费模型池（算力健康度看板：绿/黄/红点 + 延迟 + 频控水位）
        ⑥ 🔥 Skill 天梯热榜（官方每日精选，一键吞噬）
+       ⑦ 🎁 Token 福利（聚合全网免费 Token，每日领取集卡进化 白/蓝/金/闪）
      历史沿革：Popover → 居中 Modal → 本版全屏 Hub。
      V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。
@@ -32,6 +33,7 @@ import UsagePanel from "./common/UsagePanel.vue";
 import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
+import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -769,7 +771,7 @@ function closeModal() {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts";
+type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token";
 const activeTab = ref<ExtTab>("installed");
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
@@ -779,6 +781,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "models", label: "免费模型池", icon: "🧠", tip: "算力健康度：每个免费渠道的通断 / 延迟 / 频控水位" },
   { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
   { id: "prompts", label: "找提示词", icon: "🔍", tip: "搜索 prompts.chat 提示词库（CC0 可商用），一键注入主脑对话" },
+  { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡，连续打卡升级白/蓝/金/闪卡" },
 ];
 function switchTab(id: ExtTab) {
   activeTab.value = id;
@@ -853,7 +856,7 @@ async function usePrompt(p: PromptHit) {
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜</span>
+            <span class="ext-head-sub">已安装 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜 · Token 福利</span>
           </div>
           <button class="ext-close" title="关闭" @click="closeModal">×</button>
         </div>
@@ -1291,6 +1294,11 @@ async function usePrompt(p: PromptHit) {
             <SkillRankPanel />
           </div>
 
+          <!-- ---- Tab · 🎁 Token 福利（卡牌养成：聚合免费 Token + 每日领取进化） ---- -->
+          <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
+            <TokenWelfarePanel />
+          </div>
+
           <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
           <div v-show="activeTab === 'prompts'" class="ext-section ext-section-prompts">
             <div class="prompt-search-bar">
@@ -1486,6 +1494,10 @@ async function usePrompt(p: PromptHit) {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+/* ===== V8.0 用户增长 · Token 福利卡牌面板 ===== */
+.ext-section-token {
+  padding: 12px 16px 16px;
 }
 .prompt-search-bar {
   display: flex;
