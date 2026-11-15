@@ -1335,25 +1335,23 @@ async function usePrompt(p: PromptHit) {
 /* ===== V8.0 居中大 Modal（Teleport to body）：覆盖中栏，打开时 setOverlay(true) 隐藏网页 ===== */
 .ext-mask {
   position: fixed;
-  inset: 0;
+  /* 从自绘标题栏（TitleBar 36px）下方开始：遮罩不再盖住 📱 与 - □ ×，
+     窗口控制任何时候都可用；同时不再需要「预留 52px 安全区」那套 Overlay 时代的避让 */
+  inset: 36px 0 0 0;
   z-index: 9999;
   display: flex;
   align-items: center;
   justify-content: center;
-  /* V8.0 Overlay 修复：顶部预留 52px 安全区，避让悬浮的系统窗口按钮（- □ ×）。
-     系统按钮区高约 34px（CSS），125%~150% DPI 缩放后可达 ~51px，若不避让会
-     压住 modal 顶部边框/关闭按钮，导致「扩展中心打开 UI 乱」。
-     （1200x800 默认窗口下 modal 顶 y=24 < 按钮区底，视觉交叠。） */
-  padding: 52px 16px 24px;
+  padding: 16px;
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(2px);
 }
 .ext-modal {
-  /* 全屏大弹窗：宽度吃满 1320px（窄屏自适应），高度扣除顶部安全区(52)与底部呼吸位(24) */
+  /* 全屏大弹窗：宽度吃满 1320px（窄屏自适应），高度扣除标题栏(36)与上下呼吸位(32) */
   width: min(1320px, calc(100vw - 32px));
   max-width: none;
-  height: calc(100vh - 76px);
-  max-height: calc(100vh - 76px);
+  height: calc(100vh - 68px);
+  max-height: calc(100vh - 68px);
   display: flex;
   flex-direction: column;
   background: #1e1e1e;

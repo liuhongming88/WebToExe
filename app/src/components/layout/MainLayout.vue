@@ -68,9 +68,10 @@ const router = useRouter();
 const showExtension = ref(false);
 // V8.0 顶栏快捷入口：扩展中心组件实例 ref（TitleBar 📱 点击时定位【手机遥控】Tab）
 const extHubRef = ref<InstanceType<typeof ExtensionHub> | null>(null);
-/** TitleBar 📱：打开扩展中心并直达【手机遥控】Tab */
-function openMobileFromTitle() {
+/** TitleBar 📱：打开扩展中心并直达【手机遥控】Tab（等一帧，确保弹层已渲染可切 Tab） */
+async function openMobileFromTitle() {
   showExtension.value = true;
+  await nextTick();
   extHubRef.value?.focusTab?.("mobile");
 }
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
@@ -751,8 +752,8 @@ onMounted(() => {
 
 <template>
   <div class="layout">
-    <!-- V8.0 顶栏快捷入口：自定义标题栏（Overlay，保留系统 - □ × 悬浮按钮），
-         右侧在原生按钮左侧放 📱 手机远控入口 + 分割线 -->
+    <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
+         📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
     <TitleBar @open-mobile="openMobileFromTitle" />
     <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
     <Header v-if="kid.enabled" />
@@ -1042,7 +1043,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+/* 无边框窗口（decorations:false）没有系统描边与阴影，用 1px 内描边收边，
+   否则深色界面会和桌面糊在一起、看不出窗口边界 */
+.layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 /* 最外层三栏 Flex 容器：min-width:0 允许中栏在 flex 里收缩到 0，
    否则长代码行会把中栏按 min-content 撑宽，挤爆右栏（最大化不换行 Bug 的根因） */
 .body { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }

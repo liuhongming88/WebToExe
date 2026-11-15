@@ -24,7 +24,7 @@
         "theme": "Dark",
         "backgroundColor": "#0f1117",
         "visible": false,
-        "titleBarStyle": "Overlay",
+        "decorations": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
       }
     ],

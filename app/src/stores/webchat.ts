@@ -370,12 +370,36 @@ export const useWebchatStore = defineStore("webchat", {
      * 右栏折叠后 host 尺寸归零，rect() 会返回 null；但 Webview 仍必须挂载
      * （儿童模式下要在后台静默跑，才能接住 agent 发来的需求），
      * 所以用一个最小可用矩形先建起来，随后由 applyVisibility 隐藏。
+     *
+     * ## 必须守住「窗口还未完成首帧布局」这一关
+     * 启动屏阶段窗口是 `visible: false` 创建、前端首帧还没排完，`window.innerWidth`
+     * 可能仍是 0；此时 `max(0, 0 - 320)` 会算出 **x=0**，子 Webview 直接落在窗口
+     * 左上角——用户看到的就是「打开软件，网页跑到左侧工具栏上了」。
+     * 所以窗口尺寸不合理时一律返回 null，让调用方等布局就绪，绝不猜坐标。
      */
     fallbackRect() {
       if (!host) return null;
+      // 尺寸不可信（启动屏 / 首帧布局未完成 / 窗口被最小化）→ 不猜位置
+      if (window.innerWidth < 640 || window.innerHeight < 480) return null;
       const w = 320;
       const h = Math.max(200, window.innerHeight - 120);
-      return { x: Math.max(0, window.innerWidth - w), y: 60, width: w, height: h };
+      // y 让过标题栏（TitleBar 36px），保证兜底位置也不会压住顶栏
+      return { x: Math.max(0, window.innerWidth - w), y: 48, width: w, height: h };
+    },
+
+    /**
+     * 挂载前等待一个「可靠的右栏矩形」。
+     * 布局未就绪时（rect 与 fallbackRect 都返回 null）按 120ms 轮询，最多等 timeoutMs；
+     * 等不到就放弃本次挂载，交给外层退避重试——宁可不挂，也不要把网页丢到左上角。
+     */
+    async waitMountRect(timeoutMs = 4000): Promise<Rect | null> {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const r = this.rect() ?? this.fallbackRect();
+        if (r) return r;
+        if (Date.now() >= deadline) return null;
+        await new Promise((res) => setTimeout(res, 120));
+      }
     },
 
     /**
@@ -527,7 +551,7 @@ export const useWebchatStore = defineStore("webchat", {
         }
         try {
           await this.ensureSites();
-          const r = this.rect() ?? this.fallbackRect();
+          const r = await this.waitMountRect();
           if (!r) return this.error || null;
           // 主题随挂载一起下发：网页自己加载完的第一时间就拿到正确模式，不依赖 push 时序
           await api.mountWebChat(
@@ -577,7 +601,7 @@ export const useWebchatStore = defineStore("webchat", {
       if (!this.sites.some((s) => s.id === siteId)) return "未找到该站点";
       this.currentSite = siteId;
       this.error = "";
-      const r = this.rect() ?? this.fallbackRect();
+      const r = await this.waitMountRect();
       if (!host || !r) return null;
       try {
         await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.hostThemeMode(), this.gateVisible);
