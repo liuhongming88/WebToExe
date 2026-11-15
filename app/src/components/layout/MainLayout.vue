@@ -72,7 +72,9 @@ const extHubRef = ref<InstanceType<typeof ExtensionHub> | null>(null);
 async function openMobileFromTitle() {
   showExtension.value = true;
   await nextTick();
-  extHubRef.value?.focusTab?.("mobile");
+  // 带上来源界面名：返回按钮提示「返回开发者模式 / 儿童模式 / 专业模式」
+  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  extHubRef.value?.focusTab?.("mobile", origin);
 }
 /**
  * 👦 儿童模式右上角 🎁：打开扩展中心并直达【Token 福利】Tab。
@@ -82,7 +84,7 @@ async function openMobileFromTitle() {
 async function openTokenFromKid() {
   showExtension.value = true;
   await nextTick();
-  extHubRef.value?.focusTab?.("token");
+  extHubRef.value?.focusTab?.("token", "儿童模式");
 }
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);

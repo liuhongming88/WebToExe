@@ -35,7 +35,7 @@ describe("儿童模式 🎁 直达 Token 福利 Tab", () => {
     expect(at, "找不到 openTokenFromKid").toBeGreaterThan(-1);
     const fn = src.slice(at, at + 500);
     expect(fn).toContain("showExtension.value = true");
-    expect(fn).toContain('focusTab?.("token")');
+    expect(fn).toContain('focusTab?.("token", "儿童模式")');
     // 必须先等一帧再切 Tab，否则打在上一个实例上无效
     expect(fn).toContain("await nextTick()");
   });
@@ -57,5 +57,40 @@ describe("儿童模式 🎁 直达 Token 福利 Tab", () => {
     expect(src).toContain("defineExpose({ focusTab })");
     expect(src).toMatch(/type ExtTab = [^;]*"token"/);
     expect(src).toContain('{ id: "token"');
+  });
+});
+
+// 返回按钮（关闭按钮左边）：一点回上一事件 —— 儿童模式 🎁 进福利分页 → 回儿童模式，
+// 开发者页 📱 进手机配对 → 回开发者模式；在弹层内部切过 Tab 则先逐级退回。
+describe("扩展中心 · 返回按钮", () => {
+  it("返回按钮位于关闭按钮左边", () => {
+    const src = read(HUB);
+    const back = src.indexOf('class="ext-back"');
+    const close = src.indexOf('class="ext-close"');
+    expect(back, "找不到返回按钮").toBeGreaterThan(-1);
+    expect(close).toBeGreaterThan(-1);
+    expect(back).toBeLessThan(close);
+  });
+
+  it("返回先退 Tab 历史栈，栈空才关闭弹层", () => {
+    const src = read(HUB);
+    const at = src.indexOf("function goBack()");
+    expect(at).toBeGreaterThan(-1);
+    const fn = src.slice(at, at + 400);
+    expect(fn).toContain("tabHistory.value.pop()");
+    expect(fn).toContain("closeModal()");
+    // 切 Tab 要压栈，否则返回无从谈起
+    const sw = src.indexOf("function switchTab(");
+    expect(sw).toBeGreaterThan(-1);
+    expect(src.slice(sw, sw + 300)).toContain("tabHistory.value.push(activeTab.value)");
+  });
+
+  it("外部入口传入来源界面名（返回按钮提示 + 返回即回到来源界面）", () => {
+    const src = read(LAYOUT);
+    expect(src).toContain('focusTab?.("mobile", origin)');
+    expect(src).toContain("开发者模式");
+    expect(src).toContain("儿童模式");
+    // 弹层关闭后清空历史与来源，下次打开是全新一次
+    expect(read(HUB)).toContain("openedFrom.value = \"\"");
   });
 });

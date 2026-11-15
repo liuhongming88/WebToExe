@@ -773,6 +773,29 @@ function closeModal() {
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
 type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token";
 const activeTab = ref<ExtTab>("installed");
+/**
+ * 返回按钮（关闭按钮左边）的历史栈：
+ * - 随手切 Tab（已安装 → 手机遥控 → …）时压栈，返回逐级退回到上一个 Tab；
+ * - 栈空时返回 = 关闭扩展中心，回到打开它的那个界面
+ *   （儿童模式 🎁 进来 → 回儿童模式；开发者页 📱 进来 → 回开发者模式）。
+ */
+const tabHistory = ref<ExtTab[]>([]);
+/** 外部入口进来时的来源界面名（"儿童模式" / "开发者模式"…），仅用于返回按钮的悬停提示 */
+const openedFrom = ref("");
+const backTip = computed(() => `返回${openedFrom.value || "上一页"}`);
+/** 栈空时返回按钮视觉上弱化（仍可点：等同关闭弹层回上一界面） */
+const canBack = computed(() => tabHistory.value.length > 0);
+
+/** 返回上一事件：先退 Tab，退无可退则关闭弹层回到来源界面 */
+function goBack() {
+  const prev = tabHistory.value.pop();
+  if (prev) {
+    activeTab.value = prev;
+    if (prev === "installed") void pluginStore.fetchPlugins();
+    return;
+  }
+  closeModal();
+}
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
   { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
@@ -784,18 +807,35 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡升级白/蓝/金/闪卡；支持真实抓取核实活动状态（后端 HTTP 探测 + 本地 JSON 落盘）" },
 ];
 function switchTab(id: ExtTab) {
+  if (id === activeTab.value) return;
+  tabHistory.value.push(activeTab.value);
   activeTab.value = id;
   if (id === "installed") void pluginStore.fetchPlugins();
 }
 
 /**
- * V8.0 顶栏快捷入口：外部（TitleBar 📱）定位到指定 Tab。
+ * V8.0 顶栏快捷入口：外部（TitleBar 📱 / 儿童模式 🎁）定位到指定 Tab。
  * 用于「点击顶栏手机图标 → 打开扩展中心并直达【手机遥控】」。
+ * origin：来源界面名，返回按钮据此提示「返回开发者模式 / 返回儿童模式」。
+ * 外部直达视为一次全新的进入，清空 Tab 历史，返回即关闭弹层回到来源界面。
  */
-function focusTab(id: ExtTab) {
+function focusTab(id: ExtTab, origin = "") {
+  tabHistory.value = [];
+  openedFrom.value = origin;
   activeTab.value = id;
 }
 defineExpose({ focusTab });
+
+// 弹层关闭时清空返回栈与来源：下次从侧边栏打开是全新一次，返回即回到底层界面
+watch(
+  () => props.visible,
+  (v) => {
+    if (!v) {
+      tabHistory.value = [];
+      openedFrom.value = "";
+    }
+  },
+);
 
 // ===== V8.0 生态王牌 · 找提示词（prompts.chat 提示词库，方案一 MCP 远程 HTTP） =====
 const orchestrator = useOrchestratorStore();
@@ -858,6 +898,13 @@ async function usePrompt(p: PromptHit) {
             <h2>扩展中心</h2>
             <span class="ext-head-sub">已安装 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜 · Token 福利</span>
           </div>
+          <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
+          <button
+            class="ext-back"
+            :class="{ 'ext-back-weak': !canBack }"
+            :title="backTip"
+            @click="goBack"
+          >←</button>
           <button class="ext-close" title="关闭" @click="closeModal">×</button>
         </div>
 
@@ -1412,9 +1459,32 @@ async function usePrompt(p: PromptHit) {
   line-height: 1;
   cursor: pointer;
 }
-.ext-close:hover {
+/* 返回按钮：贴在关闭按钮左边，同一套尺寸与 hover 风格 */
+.ext-back {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border-radius: 6px;
+  border: 1px solid #374151;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+}
+/* 没有可退回的 Tab 时弱化（仍可点：等同关闭弹层、回到来源界面） */
+.ext-back-weak {
+  opacity: 0.5;
+}
+.ext-close:hover,
+.ext-back:hover {
   color: #f3f4f6;
   border-color: #8b5cf6;
+}
+.ext-back-weak:hover {
+  opacity: 1;
 }
 /* ===== 顶部大 Tab 导航 ===== */
 .ext-tabs {
