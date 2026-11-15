@@ -431,6 +431,33 @@ export interface ModelStats {
   models: Record<string, ModelStat>;
 }
 
+/** 联邦问题报告（后端 reports.rs Report；字段 snake_case，含脱敏后的 signature） */
+export interface FederationReport {
+  schema: string;
+  fingerprint: string;
+  reported_at: string;
+  platform: string;
+  app_version: string;
+  os_build: string;
+  stage: string;
+  error_class: string;
+  signature: string;
+  detail?: string;
+  machine: string;
+}
+
+/** 联邦上报状态（不返回 token） */
+export interface FederationStatus {
+  /** 本地待发送报告条数 */
+  pending: number;
+  /** report_config.json 总开关 */
+  enabled: boolean;
+  /** enabled + owner/repo/token 齐备，才允许真正上行 */
+  configured: boolean;
+  /** 收集仓库 owner/repo（未配置为空串） */
+  repo: string;
+}
+
 /** 最近项目（工作区记忆，%APPDATA%/WebToExeLhm/workspace.json，新→旧最多 10 条） */
 export interface RecentProject {
   path: string;
@@ -1408,6 +1435,33 @@ export const api = {
     latencyMs?: number,
   ) => invoke<ModelStat>("record_model_stat", { model, event, latencyMs: latencyMs ?? null }),
   resetModelStats: () => invoke<{ ok: boolean }>("reset_model_stats"),
+  // ---- 联邦自进化（P1 采集 / P2 上行）：报告只落本地，默认不外发 ----
+  /** 采集一份脱敏问题报告（写本地 pending，不发网络） */
+  reportIssue: (args: {
+    stage: string;
+    errorClass: string;
+    signature: string;
+    detail?: string | null;
+    repro?: unknown;
+    fixAction?: { kind: string; applied: boolean; target?: string; description?: string } | null;
+    usage?: unknown;
+  }) =>
+    invoke<FederationReport>("report_issue", {
+      stage: args.stage,
+      errorClass: args.errorClass,
+      signature: args.signature,
+      detail: args.detail ?? null,
+      repro: args.repro ?? null,
+      fixAction: args.fixAction ?? null,
+      usage: args.usage ?? null,
+    }),
+  /** 联邦上报状态：待发送条数 + 通道是否已配置（不返回 token） */
+  federationStatus: () => invoke<FederationStatus>("report_status"),
+  /** 清空本地待发送报告 */
+  clearPendingReports: () => invoke<number>("clear_pending_report_cache"),
+  /** 立即上报（仅 report_config.json 已启用且配置完整时可用） */
+  flushReportsNow: () =>
+    invoke<{ sent: number; failed: number; remaining: number }>("flush_reports_now"),
   /** 编译报错清洗：后端保证不抛错，失败时返回本地正则压缩结果 */
   squashErrors: (raw: string) => invoke<SquashResult>("squash_errors", { raw }),
   /** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */

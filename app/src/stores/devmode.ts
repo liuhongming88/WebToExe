@@ -19,6 +19,7 @@ import { useUsageStore } from "./usage";
 import { runModelToolLoop } from "./toolLoop";
 import { executeTool } from "./toolRegistry";
 import { acceptBuild } from "./verify";
+import { useFederationStore } from "./federation";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -1418,6 +1419,14 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
           if (round === MAX_FIX_ROUNDS) {
             this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+            // 联邦自进化 P1：连续修复失败才采集（首轮失败属于正常自修，不入库）
+            void useFederationStore().capture({
+              stage: "compile",
+              errorClass: done?.code || "dev_compile_failed",
+              signature: err.split("\n")[0] ?? err,
+              detail: err.slice(0, 2000),
+              repro: { mode: "dev", model: done?.code ?? "", target: useSkillsStore().language },
+            });
             this.rememberTurn(
               req,
               `${writtenEntry ? `已写入：${writtenEntry}\n` : ""}构建失败：${err.slice(0, 1000)}`,

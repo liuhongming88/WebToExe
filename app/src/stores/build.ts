@@ -29,6 +29,7 @@ import { useSkillsStore } from "./skills";
 import { useAgentStore } from "./agent";
 import { useKidmodeStore } from "./kidmode";
 import { useDevmodeStore } from "./devmode";
+import { useFederationStore } from "./federation";
 import { MOBILE_INTENT_RE } from "./requirement";
 
 /** 当前构建模式（决定产物专属 Logo / 儿童标题 Emoji）：kid=儿童 / dev=开发者 / 其余 pro（默认） */
@@ -384,6 +385,23 @@ export const useBuildStore = defineStore("build", {
           tabByBuildId.delete(d.buildId);
           tab.buildId = null;
           yieldOffsets.delete(d.buildId);
+          // 联邦自进化 P1：真失败（非取消/非空目录）采集一条脱敏报告到本地 pending。
+          // 只落盘不发网络，失败也不影响构建结果展示。
+          if (!d.ok && d.code !== "BUILD_CANCELED" && !isNoSourceBuild(d)) {
+            const stderrTail = tab.logs
+              .filter((l) => l.stream === "stderr")
+              .slice(-6)
+              .map((l) => l.line)
+              .join("\n");
+            const raw = (d.error || stderrTail || `构建失败（${d.code ?? "未知"}）`).trim();
+            void useFederationStore().capture({
+              stage: "compile",
+              errorClass: d.code || "build_failed",
+              signature: raw.split("\n")[0] ?? raw,
+              detail: raw.slice(0, 2000),
+              repro: { mode: currentBuildMode(), target: tab.currentType },
+            });
+          }
           // V8.0 空目录优雅提示：无源码类失败不甩红字，弹「请先生成代码」气泡
           if (isNoSourceBuild(d)) {
             useToastStore().push(NO_SOURCE_TOAST_TEXT, 5000);

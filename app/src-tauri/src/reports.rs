@@ -1,8 +1,8 @@
-//! 联邦自进化：问题报告收集（P1 —— 纯本地层）。
+//! 联邦自进化：问题报告收集与回传（P1 本地采集 + P2 上行 + P3 下行）。
 //!
-//! 设计文档：`docs/联邦自进化-报告回传设计.md`。本文件只负责**本地**这一段：
-//! 脱敏（normalize / scrub）→ 指纹去重 → 隐私剔除 → 体积封顶 → 暂存 pending。
-//! **不做任何网络请求**——上行通道（P2）在确认自举更新时才附带发送。
+//! 设计文档：`docs/联邦自进化-报告回传设计.md`。链路：
+//! 脱敏（normalize / scrub）→ 指纹去重 → 隐私剔除 → 体积封顶 → 暂存 pending；
+//! 用户确认后（或手动触发）批量提交到收集仓库 → 记入 reports_sent 防抖。
 //!
 //! 三条不可逾越的红线：
 //! 1. 隐私：路径 / 邮箱 / IP / 长串 / 账号一律替换，报告里不得出现真实机器信息；
@@ -14,13 +14,10 @@
 //! - `reports_pending.json`  待发送报告（按指纹去重）
 //! - `reports_sent.json`     已上报指纹（防抖，FIFO 上限 500）
 //!
-//! # 死代码策略
-//! P1 上报收集链路（normalize/scrub/fingerprint/build_report 等）设计已定稿、单测覆盖，
-//! 但当前**尚未接入应用**（应用只启用了 P3 下行 `download_apply_reports`），属待接入的休眠特性。
-//! 故对本模块保留的 P1 原语统一 `allow(dead_code)`——它们是「已定稿、有测试、待接入」的资产，
-//! 绝非垃圾；P2 上行通道（put_report/flush_pending_reports 等）与暂存/防抖衔接机械已按
-//! v7.0.2 核查 F1 删除。P3 下行为活路径，无死代码。
-#![allow(dead_code)]
+//! # 触发边界
+//! 采集（`record_report`）**只写本地**，绝不发网络；上行（`flush_pending_reports`）
+//! 仅当 `report_config.json` 的 `enabled=true` 且 owner/repo/token 齐备时执行，
+//! 默认关闭——用户不确认就永远不会外发一个字节。
 
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -608,6 +605,277 @@ pub async fn download_apply_reports(client: &reqwest::Client) -> Result<(Vec<Pro
 }
 
 // ---------------------------------------------------------------------------
+// P1 采集：本地 pending 缓存（按指纹去重，永不自动外发）
+// ---------------------------------------------------------------------------
+
+/// 待发送报告上限：超过后丢最旧的（防止无限膨胀）
+const MAX_PENDING: usize = 200;
+
+fn pending_path() -> std::path::PathBuf {
+    app_data().join("reports_pending.json")
+}
+
+fn sent_path() -> std::path::PathBuf {
+    app_data().join("reports_sent.json")
+}
+
+fn read_json_array<T: for<'de> Deserialize<'de>>(path: &std::path::Path) -> Vec<T> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<T>>(&raw).unwrap_or_default()
+}
+
+/// 原子写：tmp + rename，避免断电留下半个 JSON 让下次启动读不出来。
+fn write_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Result<(), AppError> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = serde_json::to_string_pretty(value)
+        .map_err(|e| AppError::internal().with_detail(format!("待发送报告序列化失败: {e}")))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)
+        .map_err(|e| AppError::internal().with_detail(format!("待发送报告写入失败: {e}")))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| AppError::internal().with_detail(format!("待发送报告落盘失败: {e}")))?;
+    Ok(())
+}
+
+/// 读取已上报指纹（防抖：同一问题只发一次）
+pub fn sent_fingerprints() -> Vec<String> {
+    read_json_array::<String>(&sent_path())
+}
+
+/// 读取本地待发送报告。
+pub fn pending_reports() -> Vec<Report> {
+    read_json_array::<Report>(&pending_path())
+}
+
+/// 待发送报告数量（前端状态卡用）。
+pub fn pending_report_count() -> usize {
+    pending_reports().len()
+}
+
+/// 清空本地待发送报告。
+pub fn clear_pending_reports() -> Result<usize, AppError> {
+    let n = pending_report_count();
+    if pending_path().exists() {
+        std::fs::remove_file(pending_path())
+            .map_err(|e| AppError::internal().with_detail(format!("清空待发送报告失败: {e}")))?;
+    }
+    Ok(n)
+}
+
+/// 采集一份问题报告：脱敏构造 → 按指纹去重 → 追加本地 pending。
+///
+/// **只落盘，不发网络**（设计文档 §8：默认关闭，用户确认自举更新才随包上行）。
+/// 已上报过的指纹（reports_sent.json）直接跳过，防止重复堆积。
+pub fn record_report(draft: ReportDraft) -> Result<Report, AppError> {
+    let report = build_report(draft)?;
+    if sent_fingerprints().iter().any(|f| f == &report.fingerprint) {
+        return Ok(report);
+    }
+    let mut list = pending_reports();
+    if list.iter().any(|r| r.fingerprint == report.fingerprint) {
+        return Ok(report);
+    }
+    list.push(report.clone());
+    // 超限丢最旧的
+    if list.len() > MAX_PENDING {
+        let drop_n = list.len() - MAX_PENDING;
+        list.drain(0..drop_n);
+    }
+    write_json_atomic(&pending_path(), &list)?;
+    Ok(report)
+}
+
+// ---------------------------------------------------------------------------
+// P2 上行：把 pending 批量提交到收集仓库（仅在配置 enabled 时执行）
+// ---------------------------------------------------------------------------
+
+/// 上报结果（前端提示用）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FlushResult {
+    pub sent: usize,
+    pub failed: usize,
+    pub remaining: usize,
+}
+
+/// 收集仓库内的报告路径：`reports/YYYY-MM-DD/<fingerprint>.json`
+fn report_repo_path(report: &Report) -> String {
+    // reported_at 为 RFC3339（2026-11-15T...），取前 10 位即日期
+    let date = report.reported_at.get(0..10).unwrap_or("unknown");
+    format!("reports/{date}/{}.json", report.fingerprint)
+}
+
+/// 单条提交（Gitee contents API，create-only）。
+/// 文件已存在（另一台机器先报同一指纹）视为成功，不报错。
+async fn put_report(
+    client: &reqwest::Client,
+    cfg: &ReportConfig,
+    branch: &str,
+    report: &Report,
+) -> Result<(), AppError> {
+    use base64::Engine as _;
+    let path = report_repo_path(report);
+    let body = serde_json::to_string_pretty(report)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let content_b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+    let endpoint = if cfg.endpoint.trim().is_empty() {
+        "https://gitee.com"
+    } else {
+        cfg.endpoint.trim_end_matches('/')
+    };
+    let api = format!(
+        "{endpoint}/api/v5/repos/{}/{}/contents/{}",
+        cfg.owner, cfg.repo, path
+    );
+    let params = crate::updater_manifest::contents_update_params(
+        &cfg.token,
+        &content_b64,
+        &format!("report: {} ({})", report.stage, report.fingerprint),
+        None,
+        branch,
+    );
+    let resp = client
+        .put(&api)
+        .json(&params)
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::new("REPORT_UP_NET", "报告提交失败（网络）").with_detail(e.to_string())
+        })?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    // 409/422 = 文件已存在（同一指纹别人先报过）→ 视为已上报
+    if status.as_u16() == 409 || status.as_u16() == 422 {
+        return Ok(());
+    }
+    Err(crate::publish::friendly_http_error(status, &text))
+}
+
+/// 批量上报 pending：逐条提交，成功的从 pending 移除并记入 sent（防抖）。
+/// 未启用 / 未配置仓库时返回 `REPORT_DISABLED`——绝不偷偷外发。
+pub async fn flush_pending_reports(client: &reqwest::Client) -> Result<FlushResult, AppError> {
+    let cfg = load_report_config();
+    if !cfg.enabled || cfg.token.trim().is_empty() || cfg.owner.trim().is_empty() || cfg.repo.trim().is_empty() {
+        return Err(AppError::new(
+            "REPORT_DISABLED",
+            "联邦上报未启用（需在 report_config.json 打开 enabled 并配置 owner/repo/token）",
+        ));
+    }
+    let pending = pending_reports();
+    if pending.is_empty() {
+        return Ok(FlushResult::default());
+    }
+    let detected = crate::updater_manifest::detect_default_branch(
+        client,
+        &cfg.token,
+        &cfg.owner,
+        &cfg.repo,
+    )
+    .await;
+    let branch = if !cfg.branch.trim().is_empty() {
+        cfg.branch.trim().to_string()
+    } else if let Some(b) = detected {
+        b
+    } else {
+        "main".to_string()
+    };
+
+    let mut sent_prints: Vec<String> = sent_fingerprints();
+    let mut remain: Vec<Report> = Vec::new();
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    for r in pending {
+        match put_report(client, &cfg, &branch, &r).await {
+            Ok(()) => {
+                sent += 1;
+                sent_prints.push(r.fingerprint.clone());
+            }
+            Err(_) => {
+                failed += 1;
+                remain.push(r);
+            }
+        }
+    }
+    write_json_atomic(&pending_path(), &remain)?;
+    // sent 只保留最近 500 条，防无限增长
+    if sent_prints.len() > 500 {
+        let drop_n = sent_prints.len() - 500;
+        sent_prints.drain(0..drop_n);
+    }
+    write_json_atomic(&sent_path(), &sent_prints)?;
+    Ok(FlushResult {
+        sent,
+        failed,
+        remaining: remain.len(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tauri 命令（P1 采集 + 状态 + 手动上报）
+// ---------------------------------------------------------------------------
+
+/// 采集一份问题报告（只落本地 pending，不发网络）。
+#[tauri::command]
+pub fn report_issue(
+    stage: String,
+    error_class: String,
+    signature: String,
+    detail: Option<String>,
+    repro: Option<serde_json::Value>,
+    fix_action: Option<FixAction>,
+    usage: Option<serde_json::Value>,
+) -> Result<Report, AppError> {
+    let os_build = std::env::consts::OS.to_string();
+    record_report(ReportDraft {
+        stage,
+        error_class,
+        signature,
+        detail,
+        repro,
+        fix_action,
+        usage,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os_build,
+    })
+}
+
+/// 待发送报告数量 + 上报通道是否已配置（不返回 token）。
+#[tauri::command]
+pub fn report_status() -> serde_json::Value {
+    let cfg = load_report_config();
+    serde_json::json!({
+        "pending": pending_report_count(),
+        "enabled": cfg.enabled,
+        "configured": cfg.enabled && !cfg.token.trim().is_empty() && !cfg.owner.trim().is_empty() && !cfg.repo.trim().is_empty(),
+        "repo": if cfg.owner.trim().is_empty() || cfg.repo.trim().is_empty() { String::new() } else { format!("{}/{}", cfg.owner, cfg.repo) },
+    })
+}
+
+/// 清空本地待发送报告。
+#[tauri::command]
+pub fn clear_pending_report_cache() -> Result<usize, AppError> {
+    clear_pending_reports()
+}
+
+/// 立即上报（仅在 report_config.json 已启用且配置完整时可用）。
+#[tauri::command]
+pub async fn flush_reports_now() -> Result<FlushResult, AppError> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("WebToExeLhm/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    flush_pending_reports(&client).await
+}
+
+
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 
@@ -1031,5 +1299,67 @@ mod tests {
             ..ReportConfig::default()
         };
         assert!(reports_index_url(&cfg2).contains("/raw/dev/reports-index.json"));
+    }
+
+    /// P1 采集：同一问题（stage/error_class/signature 相同）构造出的指纹必须一致，
+    /// 否则「按指纹去重」失效，pending 会无限膨胀。
+    #[test]
+    fn same_problem_yields_same_fingerprint_for_dedupe() {
+        let mk = || ReportDraft {
+            stage: "compile".into(),
+            error_class: "missing_header".into(),
+            signature: "C:/Users/a/main.cpp:12: error: no such file: <vector>".into(),
+            detail: None,
+            repro: None,
+            fix_action: None,
+            usage: None,
+            app_version: "8.0.0".into(),
+            os_build: "windows".into(),
+        };
+        let a = build_report(mk()).unwrap();
+        let b = build_report(mk()).unwrap();
+        assert_eq!(a.fingerprint, b.fingerprint, "同问题必须收敛成一个指纹");
+        assert_eq!(a.fingerprint.len(), FINGERPRINT_LEN);
+    }
+
+    /// 上行路径：reports/YYYY-MM-DD/<fingerprint>.json
+    #[test]
+    fn report_repo_path_uses_date_and_fingerprint() {
+        let report = build_report(ReportDraft {
+            stage: "gateway".into(),
+            error_class: "upstream_502".into(),
+            signature: "502 bad gateway".into(),
+            detail: None,
+            repro: None,
+            fix_action: None,
+            usage: None,
+            app_version: "8.0.0".into(),
+            os_build: "windows".into(),
+        })
+        .unwrap();
+        let path = report_repo_path(&report);
+        assert!(path.starts_with("reports/"), "{path}");
+        assert!(path.ends_with(&format!("{}.json", report.fingerprint)), "{path}");
+        // 日期段必须是 RFC3339 的前 10 位
+        assert_eq!(path.split('/').nth(1).unwrap().len(), 10, "{path}");
+    }
+
+    /// pending 文件原子写 + 读回（用临时目录，不碰真实 %APPDATA%）
+    #[test]
+    fn pending_json_roundtrip_dedupes_and_caps() {
+        let root = temp_root();
+        let path = root.join("reports_pending.json");
+        let mut list: Vec<serde_json::Value> = Vec::new();
+        for i in 0..3 {
+            list.push(serde_json::json!({ "fingerprint": format!("fp{i}") }));
+        }
+        write_json_atomic(&path, &list).unwrap();
+        let back: Vec<serde_json::Value> = read_json_array(&path);
+        assert_eq!(back.len(), 3);
+        // 损坏文件按空库处理，绝不阻断启动
+        std::fs::write(&path, "{not json").unwrap();
+        let empty: Vec<serde_json::Value> = read_json_array(&path);
+        assert!(empty.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -34,6 +34,7 @@ import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
+import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -771,7 +772,7 @@ function closeModal() {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token";
+type ExtTab = "installed" | "experts" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token";
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -798,6 +799,7 @@ function goBack() {
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
+  { id: "experts", label: "专家中心", icon: "🧑‍💼", tip: "内置 6 位数字专家（需求/编译/界面/环境/插件/安全），选人下任务即召唤" },
   { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
   { id: "addlocal", label: "添加本地技能", icon: "✨", tip: "网址→网页插件 / 软件名→技能，含手动封装本地 EXE" },
   { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码配对，用手机远程指挥电脑" },
@@ -896,7 +898,7 @@ async function usePrompt(p: PromptHit) {
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜 · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家中心 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜 · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1324,6 +1326,11 @@ async function usePrompt(p: PromptHit) {
             <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
               {{ listMsg.text }}
             </div>
+          </div>
+
+          <!-- ---- Tab · 🧑‍💼 专家中心（内置 6 位专家，选人下任务即召唤） ---- -->
+          <div v-show="activeTab === 'experts'" class="ext-section">
+            <ExpertCenterPanel />
           </div>
 
           <!-- ---- Tab · 🔍 发现新技能（内嵌技能发现面板，不再另开弹窗） ---- -->

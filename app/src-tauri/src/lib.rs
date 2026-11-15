@@ -387,6 +387,11 @@ pub fn run() {
             commands::brain::get_model_rank,
             commands::brain::record_model_stat,
             commands::brain::reset_model_stats,
+            // 联邦自进化（P1 采集 + P2 上行）：本地 pending / 状态 / 清空 / 手动上报
+            reports::report_issue,
+            reports::report_status,
+            reports::clear_pending_report_cache,
+            reports::flush_reports_now,
             commands::patch::apply_search_replace,
             commands::patch::rollback_self_patch,
             orchestrator::orchestrator_step,

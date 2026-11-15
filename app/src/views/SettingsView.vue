@@ -13,6 +13,7 @@ import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
 import { useMemoryStore } from "../stores/memory";
+import { useFederationStore } from "../stores/federation";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
@@ -524,6 +525,44 @@ async function savePublishCfg() {
   }
 }
 
+// ---------- 联邦自进化（P1 本地采集 + P2 手动上行） ----------
+const federation = useFederationStore();
+const fedMsg = ref("");
+const fedMsgErr = ref(false);
+const fedBusy = ref(false);
+
+/** 清空本地待发送报告 */
+async function clearFedReports() {
+  fedBusy.value = true;
+  fedMsg.value = "";
+  try {
+    const n = await federation.clear();
+    fedMsg.value = `已清空 ${n} 条本地报告`;
+    fedMsgErr.value = false;
+  } catch (e) {
+    fedMsg.value = errMsg(e);
+    fedMsgErr.value = true;
+  } finally {
+    fedBusy.value = false;
+  }
+}
+
+/** 立即上报（未配置通道时后端会明确拒绝，绝不静默外发） */
+async function flushFedReports() {
+  fedBusy.value = true;
+  fedMsg.value = "";
+  try {
+    const r = await federation.flush();
+    fedMsg.value = `已上报 ${r.sent} 条，失败 ${r.failed} 条，剩余 ${r.remaining} 条`;
+    fedMsgErr.value = r.failed > 0;
+  } catch (e) {
+    fedMsg.value = errMsg(e);
+    fedMsgErr.value = true;
+  } finally {
+    fedBusy.value = false;
+  }
+}
+
 // ---------- 应用内自动更新 ----------
 /** idle=未检查 checking=检查中 none=已是最新 error=失败（详情见 updateErr） */
 const updateState = ref<"idle" | "checking" | "none" | "error">("idle");
@@ -694,6 +733,7 @@ onMounted(() => {
   void probeLocalGateway();
   void probeScrapling();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
+  void federation.refresh();
 });
 
 // 安装 / 卸载完成后刷新占用，无需用户手动点刷新
@@ -1063,6 +1103,37 @@ async function clearCache() {
           </button>
           <span v-if="publishMsg" class="msg" :class="{ err: publishMsgErr }">{{ publishMsg }}</span>
         </div>
+      </div>
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🧬 联邦自进化（问题报告）
+      </summary>
+      <p class="note">
+        编译 / 抓取 / 插件失败时会自动采集一条<b>已脱敏</b>的问题报告（路径、邮箱、IP、长串全部替换），
+        只保存在本机 <code>%APPDATA%/WebToExeLhm/reports_pending.json</code>。
+        默认<span class="help" title="设计文档 §8：用户不确认就永远不会外发一个字节">不外发</span>；
+        上报通道未配置时「立即上报」会被明确拒绝。
+      </p>
+      <div class="icon-row">
+        <span class="msg">
+          待发送：<b>{{ federation.status.pending }}</b> 条 · 通道：{{
+            federation.status.configured
+              ? `已配置（${federation.status.repo}）`
+              : federation.status.enabled
+                ? "已启用但缺 owner/repo/token"
+                : "未启用（默认不外发）"
+          }}
+        </span>
+        <button class="btn" :disabled="fedBusy || !federation.status.pending" @click="flushFedReports">
+          📤 立即上报
+        </button>
+        <button class="btn" :disabled="fedBusy || !federation.status.pending" @click="clearFedReports">
+          🗑️ 清空本地
+        </button>
+        <span v-if="fedMsg" class="msg" :class="{ err: fedMsgErr }">{{ fedMsg }}</span>
       </div>
     </details>
 

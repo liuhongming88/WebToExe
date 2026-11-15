@@ -56,6 +56,15 @@ interface RegistryDoc {
   agents?: Record<string, { id?: string; name?: string; role?: string }>;
 }
 
+/** experts.json 结构：专家中心（内置专家人设，可被 @ 召唤） */
+interface ExpertsDoc {
+  version?: string;
+  experts?: Record<
+    string,
+    { id?: string; name?: string; role?: string; prompt?: string; skills?: string[]; tags?: string[] }
+  >;
+}
+
 /** 中文名别名：去掉「 Agent / 专家 / Agent」等后缀，得到 `@技能调度` 这类可打简称 */
 export function nameAlias(name: string): string {
   return (name || "").replace(/\s*(Agent|代理|专家|Assistant|助手)$/i, "").trim() || name;
@@ -169,6 +178,8 @@ export const useEmployeeStore = defineStore("employee", {
     agents: [] as EmployeeMeta[],
     experts: [] as EmployeeMeta[],
     plugins: [] as EmployeeMeta[],
+    /** 专家人设提示词（id → prompt），@ 召唤时注入派发文本 */
+    expertPrompts: {} as Record<string, string>,
     loaded: false,
     /** agent_registry.json 版本号（日志/排查用） */
     registryVersion: "",
@@ -213,8 +224,28 @@ export const useEmployeeStore = defineStore("employee", {
           role: p.description || `插件（${p.type}）`,
           sub: p.type,
         }));
-      // 专家中心：当前代码库尚无独立专家会话系统，保留空数组作为未来扩展位
-      // （Expert 中心接入后由外部填充 this.experts，路由分支已就绪）
+      // 专家中心：读内置 experts.json（人设 + 职责 + 偏好技能），供 @ 召唤与专家中心面板使用
+      try {
+        const res = await fetch(`${import.meta.env.BASE_URL}experts.json`);
+        if (res.ok) {
+          const data = (await res.json()) as ExpertsDoc;
+          const prompts: Record<string, string> = {};
+          this.experts = Object.entries(data.experts ?? {}).map(([id, e]) => {
+            const eid = e?.id ?? id;
+            if (e?.prompt) prompts[eid] = e.prompt;
+            return {
+              id: eid,
+              name: e?.name ?? eid,
+              kind: "expert" as const,
+              role: e?.role ?? "内置专家",
+              sub: e?.tags?.length ? e.tags.join(" · ") : "专家",
+            };
+          });
+          this.expertPrompts = prompts;
+        }
+      } catch {
+        // 读不到专家清单：不影响 Agent / 插件路由
+      }
       this.loaded = true;
     },
 
@@ -262,11 +293,26 @@ export const useEmployeeStore = defineStore("employee", {
           const text = r.stream?.trim() || String(r.result?.result ?? "");
           return `【@${alias} 插件执行】${text.trim() ? `\n${text.trim()}` : "（已完成，无文本输出）"}`;
         }
-        // Expert → 专家会话（当前无独立专家系统，降级总控）
-        log.push("SYS", `@专家「${emp.name}」暂无会话通道，降级总控调度`, "warn");
+        // Expert → 专家会话：把人设提示词注入派发文本，走同一总控流水线（专家中心已接入）
+        if (emp.kind === "expert") {
+          if (!target) {
+            return `已召唤「@${alias}」。请描述你的问题，例如：@${alias} 帮我定位这个编译报错`;
+          }
+          const persona = this.expertPrompts[emp.id] ?? "";
+          const text = persona
+            ? `【专家模式 · ${emp.name}】${persona}\n\n【任务】${target}`
+            : target;
+          log.push("SYS", `🧑‍💼 专家「${emp.name}」接管：${target}`, "info");
+          const { useOrchestratorStore } = await import("./orchestrator");
+          const ok = await useOrchestratorStore().dispatch(text);
+          return ok
+            ? `【@${alias}】已接管：${target}`
+            : `【@${alias}】派发未成功，已降级总控调度`;
+        }
+        // 兜底：未知员工类型（理论不可达）→ 降级总控，绝不静默
         const { useOrchestratorStore } = await import("./orchestrator");
         await useOrchestratorStore().dispatch(target || `@${alias}`);
-        return `专家「@${alias}」暂无会话通道，已降级总控调度`;
+        return `【@${alias}】已降级总控调度`;
       } catch (e) {
         const msg = errMsg(e);
         log.push("SYS", `@${emp.name} 路由异常（${msg}），已降级总控调度`, "warn");
@@ -274,6 +320,14 @@ export const useEmployeeStore = defineStore("employee", {
         await useOrchestratorStore().dispatch(target || `@${alias}`);
         return `⚠️ @${alias} 不可用（${msg}），已降级总控调度`;
       }
+    },
+
+    /** 专家中心面板：按 id 召唤专家并派发任务，返回给 UI 的提示文本 */
+    async dispatchExpert(expertId: string, task: string): Promise<string> {
+      if (!this.loaded) await this.loadEmployees();
+      const emp = this.experts.find((e) => e.id === expertId);
+      if (!emp) return "专家不存在或清单未加载";
+      return this.routeEmployee(emp, task);
     },
 
     /**
