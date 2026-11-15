@@ -810,12 +810,22 @@ fn ensure_zip_package(kind: Option<&str>, url: &str) -> Result<(), AppError> {
 
 // ---------- 7. 下载 ----------
 
+/// 下载进度回调：`(已下载字节, 总字节)`。`None` = 静默下载（主脑自愈），不通知 UI。
+/// `Send + Sync`：闭包可能捕获 AppHandle，跨 await 传递。
+pub type DownloadProgress = Box<dyn Fn(u64, u64) + Send + Sync>;
+
 /// 流式下载到本地临时文件。
 ///
 /// - 总超时 10 分钟（reqwest client timeout）；
 /// - Content-Length > 200 MiB 直接拒绝；
 /// - 边下边统计字节，超过 200 MiB 立即中止（防 Content-Length 谎报）。
-async fn download_zip(url: &str, dest: &Path) -> Result<(), AppError> {
+/// - `progress`：下载进度回调（已下载字节, 总字节），按 ~1% 粒度节流调用；
+///   `None` = 静默下载（主脑自愈路径），不发射任何 UI 事件。
+async fn download_zip(
+    url: &str,
+    dest: &Path,
+    progress: Option<&DownloadProgress>,
+) -> Result<(), AppError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -840,10 +850,13 @@ async fn download_zip(url: &str, dest: &Path) -> Result<(), AppError> {
         }
     }
 
+    let total = resp.content_length().unwrap_or(0);
     let mut file = std::fs::File::create(dest)
         .map_err(|e| AppError::internal().with_detail(format!("创建临时文件失败：{e}")))?;
     let mut stream = resp.bytes_stream();
     let mut done: u64 = 0;
+    // 进度节流：1% 粒度（100 事件封顶），避免大文件（数百 MB）刷爆 IPC
+    let mut last_pct: u64 = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| {
             AppError::new("DEP_DOWNLOAD_FAILED", "下载中断").with_detail(e.to_string())
@@ -857,6 +870,16 @@ async fn download_zip(url: &str, dest: &Path) -> Result<(), AppError> {
         }
         file.write_all(&chunk)
             .map_err(|e| AppError::internal().with_detail(format!("写入临时文件失败：{e}")))?;
+        // 🎯 实时进度：把「正在下载依赖 (xx%)」emit 到前端，消除环境自愈黑盒（体验黑洞#2）
+        if let Some(p) = progress {
+            if total > 0 {
+                let pct = (done * 100 / total).min(100);
+                if pct != last_pct {
+                    last_pct = pct;
+                    p(done, total);
+                }
+            }
+        }
     }
     file.flush()
         .map_err(|e| AppError::internal().with_detail(format!("写入临时文件失败：{e}")))?;
@@ -962,7 +985,11 @@ fn safe_entry_path(raw: &str) -> Option<PathBuf> {
 ///
 /// 成功后返回头文件所在目录（调用方拼 `-I`），并删除临时 zip。
 /// 本函数不做任何 UI/事件通知，日志由调用方负责。
-pub async fn resolve_dep(header: &str) -> Result<FetchedDep, AppError> {
+/// `progress`：下载进度回调（授权路径传 Some，主脑静默自愈传 None）。
+pub async fn resolve_dep(
+    header: &str,
+    progress: Option<&DownloadProgress>,
+) -> Result<FetchedDep, AppError> {
     let file = header_file_name(header);
     if file.is_empty() {
         return Err(AppError::new("DEP_HEADER_INVALID", "缺失头文件名称为空"));
@@ -990,7 +1017,7 @@ pub async fn resolve_dep(header: &str) -> Result<FetchedDep, AppError> {
 
     // 4~5. 下载 + 解压；任一步失败都清理临时文件与半成品目录
     let outcome = async {
-        download_zip(&advice.url, &tmp_zip).await?;
+        download_zip(&advice.url, &tmp_zip, progress).await?;
         if target.exists() {
             std::fs::remove_dir_all(&target)
                 .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -1046,8 +1073,12 @@ fn now_ms() -> i64 {
 /// 由命令层 `install_missing_env` 在用户点击「授权下载并部署」后调用；
 /// `lib_name` 是前端给的库名（用于索引），
 /// 允许与头文件去扩展名不一致（如 libName=`whisper.cpp` 而 header=`whisper.h`）。
-pub async fn resolve_dep_authorized(header: &str, lib_name: &str) -> Result<FetchedDep, AppError> {
-    let dep = resolve_dep(header).await?;
+pub async fn resolve_dep_authorized(
+    header: &str,
+    lib_name: &str,
+    progress: Option<&DownloadProgress>,
+) -> Result<FetchedDep, AppError> {
+    let dep = resolve_dep(header, progress).await?;
     let stem = header_stem(header).unwrap_or_else(|| "dep".to_string());
     let target = toolchains_root().join(&stem);
     let lib_dir = locate_lib_dir(&target);

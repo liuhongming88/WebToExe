@@ -45,6 +45,16 @@ export const usePreviewStore = defineStore("preview", {
     fileUpdatedPath: '',
   }),
   actions: {
+    /** 多步状态机隔离（体验黑洞#3）：新需求开始时清空预览/版本/Diff 高亮，
+     *  避免上一轮「分析（长文本）」或旧代码残留进本轮代码流步骤造成串台。 */
+    reset() {
+      this.code = "";
+      this.versions = [];
+      this.viewing = -1;
+      this.patch = null;
+      this.fileUpdatedAt = null;
+      this.fileUpdatedPath = "";
+    },
     set(code: string, label?: string) {
       if (!code) return;
       this.patch = null;

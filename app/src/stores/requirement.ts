@@ -856,6 +856,9 @@ export const useRequirementStore = defineStore("requirement", {
     intentDecision: null as IntentDecision | null,
     /** 判定来源标签（context / brain / memory / local），卡片展示用 */
     intentSource: null as IntentSource | null,
+    /** 🧠 意图拆解在途（主脑正在思考）：路由/兜底未返回时置真，
+     *  UI 据此显示流式「思考气泡」，让用户知道主脑在思考而非死机（14.56s 延迟修复） */
+    intentThinking: false,
     /** P0：意图结构化产物（目标 / 必须满足 / 禁止 / 验收标准 / 未确定项） */
     taskSpec: null as TaskSpec | null,
     /** P2：最近几轮真实需求（对话上下文，供副脑消歧义 + 记忆主题加权），去重、最多 5 条 */
@@ -1010,45 +1013,52 @@ export const useRequirementStore = defineStore("requirement", {
      */
     async resolveIntent(text: string): Promise<IntentDecision> {
       const skills = useSkillsStore();
-      // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
-      let brain: IntentResult | null = null;
-      // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
-      const context = this.recentDialogue.filter((x) => x.trim() !== text.trim()).join("\n");
+      // 🧠 思考气泡：意图拆解在途（路由 + 兜底可能数秒），让 UI 显示「主脑思考中」
+      this.intentThinking = true;
       try {
-        const r = await api.routeIntent(text, context || undefined);
-        if (r && typeof r === "object" && "ok" in r) brain = r;
-      } catch {
-        brain = null;
-      }
-      // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：副脑未命中语言
-      // （不可用/未启用/空判断）时，免费池静默判断用户到底要做什么——零成本、免配置。
-      // 只有在规则也没命中时才可能走到这里（副脑命中则 brain.language 非空，直接采用）。
-      let freePool: IntentResult | null = null;
-      if (!brain || !brain.language) {
+        // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
+        let brain: IntentResult | null = null;
+        // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
+        const context = this.recentDialogue.filter((x) => x.trim() !== text.trim()).join("\n");
         try {
-          const fr = await api.freePoolIntent(text, context || undefined);
-          if (fr && typeof fr === "object" && "ok" in fr) freePool = fr;
+          const r = await api.routeIntent(text, context || undefined);
+          if (r && typeof r === "object" && "ok" in r) brain = r;
         } catch {
-          freePool = null;
+          brain = null;
         }
+        // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：副脑未命中语言
+        // （不可用/未启用/空判断）时，免费池静默判断用户到底要做什么——零成本、免配置。
+        // 只有在规则也没命中时才可能走到这里（副脑命中则 brain.language 非空，直接采用）。
+        let freePool: IntentResult | null = null;
+        if (!brain || !brain.language) {
+          try {
+            const fr = await api.freePoolIntent(text, context || undefined);
+            if (fr && typeof fr === "object" && "ok" in fr) freePool = fr;
+          } catch {
+            freePool = null;
+          }
+        }
+        // 第一层：上下文锚定（manual 模式 = 用户锁定技能；auto 模式 = 预览代码强信号）
+        const contextLang = skills.mode === "manual" ? skills.language : null;
+        const previewCode = usePreviewStore().code || "";
+        const previewLang = previewCode ? detectCodeLanguage(previewCode) : null;
+        // 第二层：历史记忆主导语言（技能偏好 + 最近对话主题共同加权 → 模棱两可词兜底）
+        const memoryLang = memoryDominantLanguage(this.recentDialogue);
+        const decision = decideIntent(text, {
+          contextLang,
+          contextSkill: skills.mode === "manual" ? skills.current : undefined,
+          previewLang,
+          memoryLang,
+          brain,
+          freePool,
+        });
+        this.intentDecision = decision;
+        this.intentSource = decision.source;
+        return decision;
+      } finally {
+        // 意图拆解完成/异常：收起思考气泡（无论命中/降级/异常）
+        this.intentThinking = false;
       }
-      // 第一层：上下文锚定（manual 模式 = 用户锁定技能；auto 模式 = 预览代码强信号）
-      const contextLang = skills.mode === "manual" ? skills.language : null;
-      const previewCode = usePreviewStore().code || "";
-      const previewLang = previewCode ? detectCodeLanguage(previewCode) : null;
-      // 第二层：历史记忆主导语言（技能偏好 + 最近对话主题共同加权 → 模棱两可词兜底）
-      const memoryLang = memoryDominantLanguage(this.recentDialogue);
-      const decision = decideIntent(text, {
-        contextLang,
-        contextSkill: skills.mode === "manual" ? skills.current : undefined,
-        previewLang,
-        memoryLang,
-        brain,
-        freePool,
-      });
-      this.intentDecision = decision;
-      this.intentSource = decision.source;
-      return decision;
     },
 
     /**

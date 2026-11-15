@@ -2927,21 +2927,31 @@ fn gateway_info(port: u16, token: String) -> GatewayInfo {
     }
 }
 
-/// auto_discover_gateway() -> GatewayInfo
-///
-/// 自动发现本地免 Key 网关，客户端不硬编码端口：
-/// 1. 盲扫 `[8787, 8788, 8789, 8790, 8791]`，逐端口探测（内嵌网关 8787 起动态绑定）；
-/// 2. token 为网关启动自签发的**动态 token**（`crate::gateway::gateway_token()`，
-///    同进程内存读取，不落盘不经网络），不再写死 `sk-free`；
-/// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
-#[tauri::command]
-pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
-    for port in [8787u16, 8788, 8789, 8790, 8791] {
+/// 默认发现端口列表：内嵌网关 8787 起，顺延 8788-8791（与旧 auto_discover 一致）。
+/// 意图兜底等客户端统一经 `discover_gateway_on_ports` 盲扫，**绝不硬编码单端口**。
+pub const GATEWAY_DISCOVER_PORTS: [u16; 5] = [8787, 8788, 8789, 8790, 8791];
+
+/// 盲扫指定端口列表，返回第一个在线网关（可注入端口供测试验证「8788 顺延」）。
+/// token 为网关启动自签发的**动态 token**（`crate::gateway::gateway_token()`，
+/// 同进程内存读取，不落盘不经网络），不再写死 `sk-free`。
+pub async fn discover_gateway_on_ports(ports: &[u16]) -> Result<GatewayInfo, AppError> {
+    for &port in ports {
         if probe_gateway_port(port).await {
             return Ok(gateway_info(port, crate::gateway::gateway_token()));
         }
     }
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
+}
+
+/// auto_discover_gateway() -> GatewayInfo
+///
+/// 自动发现本地免 Key 网关，客户端不硬编码端口：
+/// 1. 盲扫 `GATEWAY_DISCOVER_PORTS`（8787-8791），逐端口探测（内嵌网关 8787 起动态绑定）；
+/// 2. token 为网关启动自签发的**动态 token**（同进程内存读取），不再写死 `sk-free`；
+/// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
+#[tauri::command]
+pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
+    discover_gateway_on_ports(&GATEWAY_DISCOVER_PORTS).await
 }
 
 // ---------------------------------------------------------------------------

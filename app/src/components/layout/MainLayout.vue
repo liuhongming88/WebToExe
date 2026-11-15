@@ -43,6 +43,7 @@ import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, nameAlias, type EmployeeMeta } from "../../stores/employee";
+import { useRequirementStore } from "../../stores/requirement";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -50,6 +51,7 @@ const webchat = useWebchatStore();
 const theme = useThemeStore();
 const layout = useLayoutStore();
 const chat = useChatStore();
+const requirement = useRequirementStore();
 const project = useProjectStore();
 const preview = usePreviewStore();
 const logs = useLogStore();
@@ -935,6 +937,16 @@ onMounted(() => {
                     <path d="M4 11.6 20.4 4.2 13.7 20l-2.3-6.1L4 11.6z" />
                   </svg>
                 </button>
+                <!-- 🧠 意图拆解思考气泡：主脑在拆解意图时悬浮显示，
+                     让用户知道主脑在思考而不是「死机」（14.56s 延迟体验修复） -->
+                <Transition name="bc-think">
+                  <div v-if="requirement.intentThinking" class="bc-think" role="status" aria-live="polite">
+                    <span class="bc-think-dot"></span>
+                    <span class="bc-think-dot"></span>
+                    <span class="bc-think-dot"></span>
+                    <span class="bc-think-label">主脑思考中…</span>
+                  </div>
+                </Transition>
                 <!-- @员工 候选菜单（P1）：绝对定位在控制台气泡上方，↑↓导航 / Tab·Enter·点击选中 -->
                 <Transition name="bc-mention">
                   <div v-if="mentionOpen && mentionList.length" class="bc-mention" role="listbox">
@@ -1354,6 +1366,32 @@ onMounted(() => {
   transform: scale(1.06);
 }
 .bc-send:active { transform: scale(0.92); }
+/* 🧠 意图拆解思考气泡：浮在控制台正上方，3 点跳动动画，提示主脑在思考（防「死机」错觉） */
+.bc-think {
+  position: absolute; left: 10px; bottom: calc(100% + 8px);
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 10px; border-radius: 999px;
+  border: 1px solid rgba(160, 120, 255, 0.5);
+  background: rgba(24, 18, 44, 0.96);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5), 0 0 12px rgba(160, 120, 255, 0.18);
+  color: #d8ccff; font-size: 11px; line-height: 1;
+  pointer-events: none; z-index: 28; white-space: nowrap;
+}
+:global(:root[data-theme="light"]) .bc-think { background: #ffffff; border-color: rgba(120, 90, 220, 0.4); color: #5b3fa8; }
+.bc-think-dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: #a78bfa;
+  animation: bc-think-bounce 1.1s infinite ease-in-out;
+}
+.bc-think-dot:nth-child(2) { animation-delay: 0.18s; }
+.bc-think-dot:nth-child(3) { animation-delay: 0.36s; }
+.bc-think-label { margin-left: 3px; }
+@keyframes bc-think-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+.bc-think-enter-active, .bc-think-leave-active { transition: opacity 0.18s, transform 0.18s; }
+.bc-think-enter-from, .bc-think-leave-to { opacity: 0; transform: translateY(4px); }
 /* @员工 候选菜单（P1）：浮在控制台气泡正上方，宽度与气泡对齐 */
 .bc-mention {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);

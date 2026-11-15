@@ -1090,7 +1090,7 @@ impl Cpp17Builder {
                             "ts": chrono_ms(),
                         }),
                     );
-                    match crate::builder::dep_fetch::resolve_dep(header).await {
+                    match crate::builder::dep_fetch::resolve_dep(header, None).await {
                         Ok(dep) => {
                             crate::events::emit_build(
                                 app,

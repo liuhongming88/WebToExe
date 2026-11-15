@@ -1518,6 +1518,9 @@ export const useAgentStore = defineStore("agent", {
       this.partialFallback = null;
       if (p.seq) this.acceptSeq = p.seq;
       this.originalRequirement = text;
+      // 多步状态机隔离（体验黑洞#3）：网页侧新需求同样先重置预览，
+      // 防止上一轮分析/代码串台进本轮代码流。
+      usePreviewStore().reset();
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       this.noCodeRounds = 0;
@@ -2042,6 +2045,12 @@ export const useAgentStore = defineStore("agent", {
       if (useDevmodeStore().enabled) {
         void useDevmodeStore().generate(text);
         return true;
+      }
+      // 多步状态机隔离（体验黑洞#3）：新需求（非重试，text ≠ 当前任务）先重置预览，
+      // 避免上一轮「分析（长文本）」/旧代码残留进本轮代码流步骤造成串台。
+      // 重试（routeAndSend(originalRequirement)）文本相同，不重置，保留当前代码。
+      if (text !== this.originalRequirement) {
+        usePreviewStore().reset();
       }
       // 新需求软复位：上一轮若停在「已中止/死等」的 auto 托管态（网页已静默不再输出），
       // 会卡在「等待网页继续输出」导致新需求被串行保护拒绝、无法再次发送。

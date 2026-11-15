@@ -5,12 +5,13 @@
 //! - 60 秒超时 + 2 次重试，网关未启动/连续超时时静默降级到内置免费池或本地正则兜底；
 //! - 配置持久化到 `%APPDATA%/WebToExeLhm/brain.json`，不进入前端 localStorage。
 
+use crate::commands::plugins::{discover_gateway_on_ports, GATEWAY_DISCOVER_PORTS};
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8787/v1";
 pub const DEFAULT_MODEL: &str = "auto";
@@ -39,9 +40,31 @@ const FREE_OVH_URL: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/cha
 const FREE_OVH_MODEL: &str = "gpt-oss-20b";
 /// 免费池单次请求超时（毫秒）。公共池不稳定，超时即静默降级。
 const FREE_POOL_TIMEOUT_MS: u64 = 4000;
-/// 意图兜底专用超时：境外免费端点首包常 >4s（实测 OVH 6.76s），主脑 4s 会误判超时。
-/// 意图路由是静默低频路径（仅规则没命中时触发），10s 预算可接受，换取真实命中率。
-const FREE_POOL_INTENT_TIMEOUT_MS: u64 = 10000;
+
+// ---------- 意图兜底 · 本地免 Key 网关（刘总端口自愈整改）----------
+/// 意图兜底走**本地免 Key 网关**（auto_discover 8787-8791 + 全局缓存），
+/// 而非直连境外免费端点——旧实现直连 Pollinations/OVH 10s 超时，曾致实测 14.56s 延迟。
+/// 发现失败/超时 **2s 内快速降级**本地正则，绝不复现「卡住主线程 14 秒」。
+const INTENT_GATEWAY_DISCOVER_TIMEOUT_MS: u64 = 2000;
+/// 本地网关意图请求预算（发现成功后单次请求；本地代理国内免费模型，应远快于此）。
+const INTENT_GATEWAY_TIMEOUT_MS: u64 = 4000;
+/// 发现成功缓存 TTL：30s 内复用已发现基址，避免每次意图都盲扫 5 端口。
+const INTENT_GATEWAY_UP_TTL_SECS: u64 = 30;
+/// 发现失败负缓存 TTL：5s 内不再重扫（网关未启动时避免每次意图都等 2s 发现）。
+const INTENT_GATEWAY_DOWN_TTL_SECS: u64 = 5;
+
+/// 意图兜底 · 网关发现结果缓存（全局，对齐「全局缓存 GATEWAY_BASE_URL」诉求）。
+enum IntentGatewayCache {
+    /// 在线：(base_url, token, 发现时刻)
+    Up(String, String, Instant),
+    /// 离线（发现失败）：(失败时刻)，5s 内直接降级不再重扫
+    Down(Instant),
+}
+static INTENT_GATEWAY_CACHE: OnceLock<Mutex<Option<IntentGatewayCache>>> = OnceLock::new();
+
+fn intent_gateway_cache() -> &'static Mutex<Option<IntentGatewayCache>> {
+    INTENT_GATEWAY_CACHE.get_or_init(|| Mutex::new(None))
+}
 
 const MAX_INPUT_CHARS: usize = 6000;
 const MAX_OUTPUT_LINES: usize = 6;
@@ -799,8 +822,8 @@ async fn chat_free_pool_with_timeout(
 }
 
 /// 免费池单次请求：POST 到 OpenAI 兼容端点，解析 `choices[0].message.content`。
-/// `timeout_ms`：意图兜底走更长超时（境外端点首包常 >4s，见 FREE_POOL_INTENT_TIMEOUT_MS），
-/// 主脑生成/修复保持快速失败（FREE_POOL_TIMEOUT_MS）。
+/// `timeout_ms`：主脑生成/修复保持快速失败（FREE_POOL_TIMEOUT_MS）；
+/// 意图兜底已改为走本地免 Key 网关（见 `free_pool_intent`），不再经此直连境外端点。
 async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value, timeout_ms: u64) -> Result<String, AppError> {
     // 免 Key 免费池端点（pollinations / OVH）均在境外，必须直连。
     // 否则 reqwest 拾取环境变量系统代理（WorkBuddy 沙箱注入的 127.0.0.1:52881，
@@ -3359,12 +3382,133 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
     }
 }
 
-/// 免 Key 免费池意图兜底（方案① · 架构师最高裁决）：
-/// 规则没命中且副脑不可用/未启用时，用免 Key 免费池静默判断用户到底要做什么。
-/// 零成本（免 Key 端点 no_proxy 直连 + CHAT_GATE 闸门）、免配置（不依赖用户 API key、
-/// 不依赖本地 8787 网关是否在线）。永不抛错——失败/格式不符静默回退本地关键词。
-/// `context`：之前几轮真实需求（对话上下文），仅供消歧义；当前需求仍以 `raw` 为准。
+/// 意图兜底 · 本地网关发现（带缓存 + 2s 硬上限）。
+/// 返回 `(base_url, token)`：
+/// - 缓存命中（30s 内 Up / 5s 内 Down）直接复用，不再盲扫；
+/// - 否则 `timeout(2s, discover_gateway_on_ports(ports))`；
+/// - 发现失败/超时返回 None（调用方立即降级本地正则，**绝不卡主流程**）。
+/// `ports` 传默认列表走缓存；测试可注入自定义端口（如 8788 顺延验证），注入时跳过缓存。
+async fn discover_intent_gateway(ports: &[u16]) -> Option<(String, String)> {
+    let use_cache = ports == GATEWAY_DISCOVER_PORTS;
+    if use_cache {
+        if let Some(c) = intent_gateway_cache().lock().unwrap().as_ref() {
+            match c {
+                IntentGatewayCache::Up(base, token, at) => {
+                    if at.elapsed() < Duration::from_secs(INTENT_GATEWAY_UP_TTL_SECS) {
+                        return Some((base.clone(), token.clone()));
+                    }
+                }
+                IntentGatewayCache::Down(at) => {
+                    if at.elapsed() < Duration::from_secs(INTENT_GATEWAY_DOWN_TTL_SECS) {
+                        return None; // 刚失败过：5s 内直接降级，不再等 2s 发现
+                    }
+                }
+            }
+        }
+    }
+    match tokio::time::timeout(
+        Duration::from_millis(INTENT_GATEWAY_DISCOVER_TIMEOUT_MS),
+        discover_gateway_on_ports(ports),
+    )
+    .await
+    {
+        Ok(Ok(info)) => {
+            let pair = (info.base_url.clone(), info.token.clone());
+            if use_cache {
+                *intent_gateway_cache().lock().unwrap() =
+                    Some(IntentGatewayCache::Up(info.base_url, info.token, Instant::now()));
+            }
+            Some(pair)
+        }
+        Ok(Err(_)) | Err(_) => {
+            if use_cache {
+                *intent_gateway_cache().lock().unwrap() =
+                    Some(IntentGatewayCache::Down(Instant::now()));
+            }
+            None
+        }
+    }
+}
+
+/// 意图兜底 · 本地网关单次请求（OpenAI 兼容 `/v1/chat/completions`，model=auto）。
+/// 免 Key、no_proxy 直连、Bearer 动态 token（网关启动自签发）；超时 INTENT_GATEWAY_TIMEOUT_MS。
+async fn gateway_intent_once(
+    base_url: &str,
+    token: &str,
+    prompt: &str,
+) -> Result<String, AppError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(INTENT_GATEWAY_TIMEOUT_MS))
+        .build()
+        .map_err(|e| {
+            AppError::new("BRAIN_UNAVAILABLE", "意图网关客户端初始化失败")
+                .with_detail(e.to_string())
+        })?;
+    let body = serde_json::json!({
+        "model": "auto",
+        "stream": false,
+        "temperature": 0.1,
+        "max_tokens": INTENT_MAX_TOKENS,
+        "messages": [
+            { "role": "system", "content": INTENT_SYSTEM },
+            { "role": "user", "content": prompt },
+        ],
+    });
+    let resp = client
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| {
+            let kind = if e.is_timeout() {
+                "意图网关请求超时"
+            } else if e.is_connect() {
+                "意图网关无法连接"
+            } else {
+                "意图网关请求失败"
+            };
+            AppError::new("BRAIN_UNAVAILABLE", kind)
+        })?;
+    let status = resp.status();
+    if status == 429 {
+        return Err(AppError::new("BRAIN_RATE_LIMITED", "意图网关限流 (429)"));
+    }
+    if !status.is_success() {
+        return Err(AppError::new(
+            "BRAIN_UNAVAILABLE",
+            format!("意图网关 HTTP {}", status.as_u16()),
+        ));
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|e| {
+        AppError::new("BRAIN_UNAVAILABLE", "意图网关响应解析失败")
+            .with_detail(e.to_string())
+    })?;
+    let text = json
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(text)
+}
+
+/// 免 Key 本地网关意图兜底（方案① · 架构师最高裁决 · 刘总端口自愈整改）：
+/// 规则没命中且副脑不可用/未启用时，用**本地免 Key 网关**（`auto_discover_gateway`
+/// 自动发现 8787-8791 + 全局缓存 GATEWAY_BASE_URL）静默判断用户到底要做什么。
+/// - 移除旧硬编码 `127.0.0.1:8787` 与直连境外端点（10s 超时曾致实测 14.56s 延迟）；
+/// - 发现失败/超时 **2s 内快速降级**本地正则（绝不复现卡死主线程）；
+/// - 永不抛错——失败/格式不符静默回退本地关键词。`context` 仅供消歧义，以 `raw` 为准。
 pub async fn free_pool_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
+    free_pool_intent_on(raw, context, &GATEWAY_DISCOVER_PORTS).await
+}
+
+/// `free_pool_intent` 的内核（端口可注入，供测试验证「8788 顺延」等非默认端口场景）。
+async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) -> IntentOutcome {
     let requirement = raw.trim();
     if requirement.is_empty() {
         return IntentOutcome {
@@ -3387,20 +3531,30 @@ pub async fn free_pool_intent(raw: &str, context: Option<&str>) -> IntentOutcome
         ),
         _ => requirement.to_string(),
     };
-    match chat_free_pool_with_timeout(INTENT_SYSTEM, &prompt, INTENT_MAX_TOKENS, FREE_POOL_INTENT_TIMEOUT_MS).await {
-        Ok(text) => match parse_intent(&text) {
-            Some(parsed) => IntentOutcome {
-                ok: true,
-                source: "free-pool".to_string(),
-                ..parsed
+    // ① 本地免 Key 网关（自动发现 + 缓存，2s 硬上限）：绝不复现旧「卡 14 秒」路径
+    match discover_intent_gateway(ports).await {
+        Some((base_url, token)) => match gateway_intent_once(&base_url, &token, &prompt).await {
+            Ok(text) => match parse_intent(&text) {
+                Some(parsed) => IntentOutcome {
+                    ok: true,
+                    source: "free-pool".to_string(),
+                    ..parsed
+                },
+                None => IntentOutcome {
+                    note: Some("本地网关返回格式不符，回退本地关键词判断".to_string()),
+                    ..local
+                },
             },
-            None => IntentOutcome {
-                note: Some("免费池返回格式不符，回退本地关键词判断".to_string()),
+            Err(e) => IntentOutcome {
+                note: Some(format!(
+                    "本地网关请求失败（{}），回退本地关键词判断",
+                    e.message
+                )),
                 ..local
             },
         },
-        Err(e) => IntentOutcome {
-            note: Some(e.message),
+        None => IntentOutcome {
+            note: Some("本地网关未就绪，2s 内快速降级本地关键词判断".to_string()),
             ..local
         },
     }
@@ -4631,9 +4785,10 @@ mod tests {
         assert_eq!(outcome.note.as_deref(), Some("副大脑未启用"));
     }
 
-    /// 联网实测（#[ignore]）：免 Key 免费池意图兜底（方案①）真实拆解复合指令。
+    /// 联网实测（#[ignore]）：本地免 Key 网关意图兜底真实拆解复合指令（刘总端口自愈整改后）。
     /// 手动跑：cargo test --lib brain::tests::free_pool_intent_live_composite -- --ignored --nocapture
-    /// 零成本（OVH gpt-oss-20b 免 Key 端点，no_proxy 直连），不依赖用户 API key、不依赖本地 8787 网关在线。
+    /// 需本地免 Key 网关在线（auto_discover 8787-8791，内嵌网关开应用即在线），
+    /// 验证「网关顺延到任意端口（含 8788）意图拆解依然正常」。
     #[tokio::test]
     #[ignore]
     async fn free_pool_intent_live_composite() {
@@ -4677,6 +4832,72 @@ mod tests {
             "VAGUE_OK: language={} ui_type={} domain={} confidence={}",
             rv.language, rv.ui_type, rv.domain, rv.confidence
         );
+    }
+
+    /// 确定性离线回归（刘总端口自愈整改核心）：
+    /// 意图兜底必须走**本地网关自动发现**，且能顺延到非默认端口（如 8788），
+    /// 而不是硬编码 127.0.0.1:8787 / 直连境外端点。
+    /// 用 axum 起一个 mock 网关（非默认端口），`free_pool_intent_on` 注入该端口，
+    /// 验证「网关顺延 → 发现命中 → 意图拆解成功」全链路，零真实网关依赖。
+    #[tokio::test]
+    async fn free_pool_intent_uses_discovered_gateway_port() {
+        use axum::extract::State;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        // mock 网关：/health 200（探活）+ /v1/chat/completions 返回合法意图 JSON
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits2 = hits.clone();
+        async fn health() -> &'static str {
+            "ok"
+        }
+        async fn completions(
+            State(h): State<std::sync::Arc<AtomicUsize>>,
+            Json(_body): Json<serde_json::Value>,
+        ) -> Json<serde_json::Value> {
+            h.fetch_add(1, AtomicOrdering::SeqCst);
+            Json(serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": r#"{"intent_type":"code","language":"html","ui_type":"dashboard","domain":"data","confidence":90}"#
+                    }
+                }]
+            }))
+        }
+        let app = Router::new()
+            .route("/health", get(health))
+            .route("/v1/chat/completions", post(completions))
+            .with_state(hits2);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // ① 关键回归：mock 网关在【非默认端口】——等价于「8787 被占、网关顺延 8788」。
+        //    注入该端口验证发现能顺延命中，而非写死 8787。
+        let r = free_pool_intent_on("帮我搞个能看数据的漂亮页面", None, &[port]).await;
+        println!(
+            "DISCOVERED PORT RESULT: source={} language={} ui_type={} domain={} confidence={} note={:?}",
+            r.source, r.language, r.ui_type, r.domain, r.confidence, r.note
+        );
+        assert_eq!(r.source, "free-pool", "应经本地网关命中（而非降级本地正则）");
+        assert_eq!(r.language, "html", "换说法需求应由本地网关判出 html");
+        assert_eq!(r.ui_type, "dashboard", "统计页面 → dashboard 交付形态");
+        assert_eq!(r.domain, "data", "统计页面 → data 功能域");
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 1, "应恰好命中 mock 网关一次");
+
+        // ② 网关不可达（端口无服务）→ 快速降级本地正则，绝不抛错/卡死。
+        let r2 = free_pool_intent_on("帮我搞个能看数据的漂亮页面", None, &[1u16]).await;
+        println!(
+            "DOWN RESULT: source={} note={:?}",
+            r2.source, r2.note
+        );
+        assert_eq!(r2.source, "local", "网关不可达应降级本地关键词（source=local）");
+        assert!(r2.note.is_some(), "应携带降级说明");
+
+        server.abort();
     }
 
     /// 旧版 brain.json 没有 debate 字段时仍能反序列化（向后兼容，默认关闭）

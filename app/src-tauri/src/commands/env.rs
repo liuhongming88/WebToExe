@@ -159,7 +159,27 @@ pub async fn install_missing_env(
         false,
     );
 
-    match dep_fetch::resolve_dep_authorized(&header, &lib).await {
+    // 🎯 实时进度：下载闭包把「正在下载依赖 (xx%)」逐 1% 发到前端，
+    // 消除环境自愈黑盒（体验黑洞#2）。闭包克隆 AppHandle/lib 供事件发射。
+    let app_prog = app.clone();
+    let lib_prog = lib.clone();
+    let progress: dep_fetch::DownloadProgress = Box::new(move |done, total| {
+        let pct = if total > 0 {
+            Some((done as f64 / total as f64) * 100.0)
+        } else {
+            None
+        };
+        emit_progress(
+            &app_prog,
+            &lib_prog,
+            "下载中",
+            pct,
+            Some(format!("正在下载依赖（{:.0}%）…", pct.unwrap_or(0.0))),
+            false,
+        );
+    });
+
+    match dep_fetch::resolve_dep_authorized(&header, &lib, Some(&progress)).await {
         Ok(dep) => {
             emit_progress(
                 &app,
