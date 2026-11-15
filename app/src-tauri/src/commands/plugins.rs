@@ -2943,17 +2943,6 @@ pub async fn discover_gateway_on_ports(ports: &[u16]) -> Result<GatewayInfo, App
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
 }
 
-/// auto_discover_gateway() -> GatewayInfo
-///
-/// 自动发现本地免 Key 网关，客户端不硬编码端口：
-/// 1. 盲扫 `GATEWAY_DISCOVER_PORTS`（8787-8791），逐端口探测（内嵌网关 8787 起动态绑定）；
-/// 2. token 为网关启动自签发的**动态 token**（同进程内存读取），不再写死 `sk-free`；
-/// 3. 全扫不到返回 `GATEWAY_NOT_FOUND`。
-#[tauri::command]
-pub async fn auto_discover_gateway() -> Result<GatewayInfo, AppError> {
-    discover_gateway_on_ports(&GATEWAY_DISCOVER_PORTS).await
-}
-
 // ---------------------------------------------------------------------------
 // 网关可用性（生命周期管理：内嵌网关与主程序同生共死，打开即在线）
 // ---------------------------------------------------------------------------

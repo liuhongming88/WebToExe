@@ -190,7 +190,8 @@ async fn health(State(state): State<GatewayState>) -> impl IntoResponse {
         "pool": "free-pool",
         "host": "127.0.0.1",
         "port": state.port,
-        "version": "6.2.0-rust",
+        // 跟随 Cargo 包版本，避免发版后 /health 仍报旧号（曾硬编码 6.2.0-rust）
+        "version": concat!(env!("CARGO_PKG_VERSION"), "-rust"),
         "auth": "dynamic-token",
     }))
 }

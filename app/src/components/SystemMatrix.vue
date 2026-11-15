@@ -2,7 +2,7 @@
 /**
  * SystemMatrix.vue —— WebToExeLhm 数据大屏（System Matrix）
  * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
- * 数据来源：docs/v7.0.1-测试报告.md + docs/FEATURE_SUMMARY.md（2026-11-13 v7.0.1 满血包口径）。
+ * 数据来源：docs/QA-全量测试报告-2026-11-15.md + docs/FEATURE_SUMMARY.md（V8.0.0 全量测试口径）。
  */
 import { computed } from "vue";
 
@@ -26,18 +26,18 @@ function onCheckUpdate() {
 
 /** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
 const kpis = computed(() => [
-  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · Gitee release #1306014" },
-  { k: "Rust IPC 命令", v: "120+", unit: "个", tag: "20+ 模块" },
-  { k: "前端 Pinia stores", v: "45", unit: "个", tag: "单数据源刷新" },
-  { k: "内置插件", v: "7", unit: "个", tag: "万物皆可插" },
+  { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · NSIS 签名包" },
+  { k: "自动化测试", v: "1,297", unit: "通过", tag: "621 Rust + 676 前端 · 0 失败" },
+  { k: "Rust 测试", v: "621", unit: "项", tag: "614 单元 + 6 网关 + 1 真编译" },
+  { k: "前端测试", v: "676", unit: "项", tag: "57 个 spec 全绿" },
+  { k: "功能落地", v: "23", unit: "项", tag: "17 全绿 · 6 需真机/配置" },
+  { k: "IPC 命令", v: "193", unit: "个", tag: "已清 1 个遗留 · 0 断链" },
+  { k: "内嵌网页落位", v: "30.2%", unit: "", tag: "中栏 420×716（非左栏）" },
+  { k: "安装包", v: "12.08", unit: "MB", tag: "SHA256 7E0F1F7B…" },
+  { k: "网关接口", v: "9", unit: "/9", tag: "401 鉴权 · WS 101" },
+  { k: "已装插件", v: "8", unit: "个", tag: "真实子进程调用通过" },
   { k: "免费模型池", v: "28", unit: "款", tag: "+ auto / fast 伪模型" },
-  { k: "Rust 单元测试", v: "501", unit: "/510", tag: "9 ignored · 网关 quota/circuit" },
-  { k: "前端单元测试", v: "473", unit: "/473", tag: "44 个 spec 全绿" },
-  { k: "网关冒烟集成", v: "6", unit: "/6", tag: "鉴权/配额/熔断/市场" },
-  { k: "高危黑名单工具", v: "44", unit: "项", tag: "LOLBins 双保险" },
-  { k: "高危 Prompt 正则", v: "22", unit: "类", tag: "RiskGuard 强警告" },
   { k: "每日配额", v: "100", unit: "次 / 100k Token", tag: "超额 429 熔断" },
-  { k: "主脑修复轮次", v: "4", unit: "轮", tag: "+ API 兜底" },
 ]);
 
 /** 安全四阵地（口诀） */
@@ -57,17 +57,36 @@ const timeline = [
   { ver: "v6.4", date: "2026-11-13", d: "多智体意图大脑：感知四眼 + 结构化记忆召回 + 中途提问状态机" },
   { ver: "v6.5", date: "2026-11-13", d: "联邦自愈 P2/P3/P4 下行 + OS Tools 沙箱 + Map-Reduce 长文归纳" },
   { ver: "v7.0.0", date: "2026-11-13", d: "改名 WebToExeLhm + 品牌视频 + 更新/市场链接同步" },
-  { ver: "v7.0.1", date: "2026-11-13", d: "根因层修复 HTML 误报 C++ + AGPL-3.0 开源 + 满血纯净包", cur: true },
+  { ver: "v7.0.1", date: "2026-11-13", d: "根因层修复 HTML 误报 C++ + AGPL-3.0 开源 + 满血纯净包" },
+  { ver: "v8.0.0", date: "2026-11-15", d: "专家中心 6 位专家 + 联邦报告接入 + 扩展中心返回栈 + 全量测试 1,294 项通过", cur: true },
 ];
 
 /** 测试矩阵 */
 const tests = [
-  { name: "Rust 单元测试", cmd: "cargo test --lib", result: "501/510", ok: true },
+  { name: "Rust 全量（--all-targets）", cmd: "cargo test --all-targets", result: "621/621", ok: true },
   { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
+  { name: "真实工具链编译", cmd: "web_exe_kid_compile.rs", result: "1/1", ok: true },
   { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
-  { name: "前端单元测试", cmd: "vitest run", result: "473/473", ok: true },
-  { name: "前端安全测试", cmd: "security.spec.ts", result: "22/22", ok: true },
-  { name: "前端协议测试", cmd: "auto-scavenge.spec.ts", result: "15/15", ok: true },
+  { name: "前端单元测试", cmd: "vitest run", result: "676/676", ok: true },
+  { name: "IPC 一致性", cmd: "check_ipc 比对", result: "0 断链", ok: true },
+];
+
+/** 功能落地分布（本次全量测试 23 项） */
+const landing = [
+  { label: "完全通过", n: 17, color: "#34f5c5" },
+  { label: "需真机 / 外部配置", n: 6, color: "#fbbf24" },
+  { label: "未通过", n: 0, color: "#f472b6" },
+];
+const landingTotal = computed(() => landing.reduce((s, x) => s + x.n, 0));
+const landingPct = (n: number) => Math.round((n / (landingTotal.value || 1)) * 100);
+
+/** 本次 QA 结论要点 */
+const qaPoints = [
+  { t: "自动化 0 失败", d: "Rust 621 + 前端 676 全绿，类型检查零错误，生产构建成功", ok: true },
+  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；latest.json 签名已与新包对齐", ok: true },
+  { t: "内嵌网页回归", d: "AI 网页稳定落在中栏 30.2% 处（420×716），不再挤入左侧工具栏", ok: true },
+  { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
+  { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
 ];
 </script>
 
@@ -81,7 +100,7 @@ const tests = [
             <span class="mx-bolt">⚡</span>
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
-              <div class="mx-sub">WebToExeLhm 数据大屏 · 全量功能与安全态势</div>
+              <div class="mx-sub">WebToExeLhm 数据大屏 · V8.0.0 全量测试与功能落地态势</div>
             </div>
           </div>
           <div class="mx-head-right">
@@ -142,6 +161,44 @@ const tests = [
                 <div class="test-name">{{ t.name }}</div>
                 <div class="test-cmd">{{ t.cmd }}</div>
                 <div class="test-result" :class="{ ok: t.ok }">{{ t.result }}</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 功能落地分布 + 本次 QA 结论 -->
+          <section class="mx-cols">
+            <div class="mx-panel">
+              <div class="mx-panel-title">🧭 功能落地 · {{ landingTotal }} 项</div>
+              <div class="land-bar">
+                <div
+                  v-for="l in landing"
+                  :key="l.label"
+                  class="land-seg"
+                  :style="{ width: landingPct(l.n) + '%', background: l.color }"
+                  :title="`${l.label}：${l.n} 项`"
+                ></div>
+              </div>
+              <div class="land-legend">
+                <div v-for="l in landing" :key="l.label" class="land-item">
+                  <span class="land-dot" :style="{ background: l.color }"></span>
+                  <span class="land-label">{{ l.label }}</span>
+                  <span class="land-n" :style="{ color: l.color }">{{ l.n }}</span>
+                </div>
+              </div>
+              <div class="land-hint">
+                数据取自 2026-11-15 全量测试：23 项功能逐条核验，未通过 0 项；其余 6 项需真机或外部配置才能闭环。
+              </div>
+            </div>
+            <div class="mx-panel">
+              <div class="mx-panel-title">✅ 本次 QA 结论（V8.0.0）</div>
+              <div class="qa-list">
+                <div v-for="q in qaPoints" :key="q.t" class="qa-item" :class="{ warn: !q.ok }">
+                  <span class="qa-mark">{{ q.ok ? "✓" : "!" }}</span>
+                  <div>
+                    <div class="qa-t">{{ q.t }}</div>
+                    <div class="qa-d">{{ q.d }}</div>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -288,6 +345,38 @@ const tests = [
 .test-cmd { font-size: 10.5px; font-family: Consolas, monospace; color: rgba(216, 248, 255, 0.45); }
 .test-result { font-size: 11.5px; font-weight: 700; color: rgba(216, 248, 255, 0.5); }
 .test-result.ok { color: #34f5c5; }
+
+/* 功能落地分布 */
+.land-bar {
+  display: flex; height: 14px; border-radius: 999px; overflow: hidden;
+  border: 1px solid rgba(0, 243, 255, 0.2); background: rgba(0, 243, 255, 0.05);
+}
+.land-seg { height: 100%; transition: width 0.5s ease; }
+.land-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; }
+.land-item { display: flex; align-items: center; gap: 6px; }
+.land-dot { width: 8px; height: 8px; border-radius: 50%; }
+.land-label { font-size: 11px; color: rgba(216, 248, 255, 0.65); }
+.land-n { font-size: 13px; font-weight: 800; font-family: Consolas, monospace; }
+.land-hint {
+  margin-top: 10px; font-size: 10.5px; line-height: 1.6;
+  color: rgba(216, 248, 255, 0.45); border-top: 1px dashed rgba(0, 243, 255, 0.15); padding-top: 9px;
+}
+
+/* 本次 QA 结论 */
+.qa-list { display: flex; flex-direction: column; gap: 9px; }
+.qa-item { display: flex; gap: 9px; align-items: flex-start; }
+.qa-mark {
+  width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 800; border-radius: 50%;
+  color: #34f5c5; border: 1px solid rgba(52, 245, 197, 0.5); background: rgba(52, 245, 197, 0.1);
+}
+.qa-item.warn .qa-mark {
+  color: #fbbf24; border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.1);
+}
+.qa-t { font-size: 12px; font-weight: 700; color: #9beef7; }
+.qa-item.warn .qa-t { color: #fbbf24; }
+.qa-d { font-size: 10.5px; color: rgba(216, 248, 255, 0.55); line-height: 1.55; margin-top: 2px; }
 
 /* ===== 底部 ===== */
 .mx-foot {

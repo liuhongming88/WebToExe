@@ -152,8 +152,8 @@
 ## 十五、质量底账
 
 - Rust：`cargo test --lib` 614 passed（含手机 H5 WS 真实 socket 端到端、发布产物验签、进程池并发、联邦报告指纹/落盘）。
-- 前端：vitest 673 passed（含返回按钮、专家中心、联邦采集接线契约）；`vue-tsc --noEmit` 零错误。
-- 发版：V8.0.0 NSIS 安装包 12.08 MB（12,661,557 B），SHA256 `7E0F1F7B…36497A`，自签 + updater 双签名验证通过（latest.json 已同步本次签名）。
+- 前端：vitest 676 passed（含返回按钮、专家中心、联邦采集接线契约、数据大屏口径）；`vue-tsc --noEmit` 零错误。
+- 发版：V8.0.0 NSIS 安装包 12.07 MB（12,654,251 B），SHA256 `BCB227CA…5E445B`，自签 + updater 双签名验证通过（latest.json 已同步本次签名）。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
 
