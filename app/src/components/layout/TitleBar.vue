@@ -133,7 +133,9 @@ async function closeWin() {
 </template>
 
 <style scoped>
-/* 唯一一条标题栏：36px，深色底 + 底部一条极细分割线（无边框窗口没有原生描边，靠它收边） */
+/* 唯一一条标题栏：36px，底色跟随主题变量（深色渐变 / 浅色白底），
+   底部一条极细分割线（无边框窗口没有原生描边，靠它收边）。
+   以前这里写死深色渐变，儿童模式（浅色）下标题栏仍是黑的——刘总实测问题之一。 */
 .tb {
   display: flex;
   align-items: center;
@@ -240,5 +242,35 @@ async function closeWin() {
 }
 .tb-ctl.close:active {
   background: #c50f1f;
+}
+
+/* ---- 浅色主题（儿童模式 / 手动切换）：标题栏跟着变白，文字转深 ---- */
+:global(:root[data-theme="light"]) .tb {
+  background: linear-gradient(180deg, #ffffff, #f6f7f9);
+  border-bottom-color: #e3e6eb;
+}
+:global(:root[data-theme="light"]) .tb-name {
+  color: #1d1e20;
+}
+:global(:root[data-theme="light"]) .tb-phone {
+  color: #5b6472;
+}
+:global(:root[data-theme="light"]) .tb-phone:hover {
+  color: #4d6bfe;
+  background: rgba(77, 107, 254, 0.1);
+  box-shadow: 0 0 0 1px rgba(77, 107, 254, 0.32) inset;
+}
+:global(:root[data-theme="light"]) .tb-sep {
+  background: rgba(0, 0, 0, 0.12);
+}
+:global(:root[data-theme="light"]) .tb-ctl {
+  color: #3c424c;
+}
+:global(:root[data-theme="light"]) .tb-ctl:hover {
+  background: rgba(0, 0, 0, 0.07);
+  color: #111;
+}
+:global(:root[data-theme="light"]) .tb-ctl:active {
+  background: rgba(0, 0, 0, 0.04);
 }
 </style>

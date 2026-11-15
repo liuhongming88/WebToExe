@@ -243,6 +243,16 @@
     return p[0] >= 240 && p[1] >= 240 && p[2] >= 240;
   }
 
+  /** 文字色是否很暗（深灰/黑）——深色模式下这类文字压深底后必须转浅。 */
+  function wfColorDark(c) {
+    var m = /rgba?\(([^)]+)\)/.exec(String(c || ""));
+    if (!m) return false;
+    var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+    if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) return false;
+    if (p.length >= 4 && p[3] < 0.5) return false;
+    return (p[0] + p[1] + p[2]) / 3 < 110;
+  }
+
   /** 层次底色：卡片/弹窗/登录容器用 panelBg 略亮区分层次，其余用主 bg。 */
   function wfLayerBg(p, el) {
     var cls = String(el.getAttribute("class") || "") + " " + String(el.id || "");
@@ -262,25 +272,54 @@
     }
     var vw = window.innerWidth || document.documentElement.clientWidth || 0;
     var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-    var minArea = Math.max(160 * 100, vw * vh * 0.05);
+    var minArea = Math.max(120 * 80, vw * vh * 0.02);
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (el === document.body || el === document.documentElement) continue; // 由 forcedCss 管
-      if (el.__wteWfDone) continue;
       var rect;
       try { rect = el.getBoundingClientRect(); } catch (e) { continue; }
       if (!rect.width || !rect.height) continue;
       if (rect.width * rect.height < minArea) continue;
-      var bg;
-      try { bg = getComputedStyle(el).backgroundColor; } catch (e) { continue; }
-      if (!wfIsWhiteish(bg)) continue;
-      // 命中白色大块 → inline important 覆盖（同元素后写者胜，压住站点内联）
+      var bg = "", fgc = "", fgDark = false;
+      try {
+        var cs = getComputedStyle(el);
+        bg = cs.backgroundColor;
+        fgc = cs.color;
+        fgDark = wfColorDark(fgc);
+      } catch (e) { continue; }
+      var isWhite = wfIsWhiteish(bg);
+      var isTransparent = bg === "rgba(0, 0, 0, 0)" || bg === "transparent";
+      // 白底大块 → 压深；透明底大块上的深色文字 → 转浅。
+      // 千问这类站点的标题色写死在容器上（不继承 body 的强制色），只改 body 是压不住的。
+      if (!isWhite && !(fgDark && isTransparent)) continue;
+      var want = wfLayerBg(p, el);
+      var cur = "";
+      try { cur = el.style.getPropertyValue("background-color"); } catch (e) { cur = ""; }
+      var curFg = "";
+      try { curFg = el.style.getPropertyValue("color"); } catch (e) { curFg = ""; }
+      // 幂等：已覆盖且 inline 还在 → 跳过；被站点水合冲掉 → 补回
+      // （千问这类 React 应用会重建节点，inline 覆盖丢失正是「深色下网页又变白」的根因）
+      var needBg = isWhite && !(el.__wteWfDone && cur === want);
+      var needFg = fgDark && (isWhite || isTransparent) && !(el.__wteWfFgDone && curFg === p.fg);
+      if (!needBg && !needFg) continue;
       if (!_wteWf.list) _wteWf.list = [];
-      var old = "";
-      try { old = el.style.getPropertyValue("background-color"); } catch (e) { old = ""; }
-      _wteWf.list.push({ el: el, old: old });
-      try { el.style.setProperty("background-color", wfLayerBg(p, el), "important"); } catch (e) { /* noop */ }
-      el.__wteWfDone = true;
+      // 同一元素只留一条恢复记录（背景色 + 文字色共用一个 entry）
+      var entry = null;
+      for (var k = 0; k < _wteWf.list.length; k++) {
+        if (_wteWf.list[k].el === el) { entry = _wteWf.list[k]; break; }
+      }
+      if (!entry) {
+        entry = { el: el, old: cur, oldFg: curFg };
+        _wteWf.list.push(entry);
+      }
+      if (needBg) {
+        try { el.style.setProperty("background-color", want, "important"); } catch (e) { /* noop */ }
+        el.__wteWfDone = true;
+      }
+      if (needFg) {
+        try { el.style.setProperty("color", p.fg, "important"); } catch (e) { /* noop */ }
+        el.__wteWfFgDone = true;
+      }
     }
   }
 
@@ -313,58 +352,19 @@
         try {
           if (it.old) it.el.style.setProperty("background-color", it.old, "important");
           else it.el.style.removeProperty("background-color");
+          if (it.oldFg) it.el.style.setProperty("color", it.oldFg, "important");
+          else it.el.style.removeProperty("color");
         } catch (e) { /* noop */ }
         it.el.__wteWfDone = false;
+        it.el.__wteWfFgDone = false;
       }
     }
     _wteWf.list = [];
   }
 
-  /** 站点真色亮度（摘掉我们的强制样式再读）——true 侧顽固泛白。 */
-  function wfStubbornWhite() {
-    var s = document.getElementById("__wte_theme");
-    if (s) s.remove();
-    var lum = pageLuminance();
-    if (s) (document.head || document.documentElement).appendChild(s);
-    return lum !== null && lum > 0.85;
-  }
-
-  /** 手段 1 升级：停手段 3、摘 forcedCss、挂反色滤镜（图片/视频/画布反色回来）。 */
-  function wfUpgrade() {
-    if (_wteWf.upgraded) return;
-    _wteWf.upgraded = true;
-    if (_wteWf.observer) {
-      try { _wteWf.observer.disconnect(); } catch (e) { /* noop */ }
-      _wteWf.observer = null;
-    }
-    wfRestore();
-    var old = document.getElementById("__wte_theme");
-    if (old) old.remove();
-    var inv = document.getElementById("__wte_invert");
-    if (inv) inv.remove();
-    inv = document.createElement("style");
-    inv.id = "__wte_invert";
-    inv.setAttribute("data-wte", "theme-invert");
-    inv.textContent =
-      scrollbarCss("dark") +
-      // html 默认白 → invert 成黑底；黑字 → 白字。不设背景色，避免反色互叠。
-      "html{filter:invert(1) hue-rotate(180deg) !important}" +
-      // 图片/视频/画布反色回来，保持原色（暴力暗黑的唯一让步）
-      "img,video,canvas,svg{filter:invert(1) hue-rotate(180deg) !important}";
-    (document.head || document.documentElement).appendChild(inv);
-  }
-
-  /** 兜底升级调度：手段 3 覆盖后仍顽固泛白 → 手段 1。 */
-  function wfScheduleUpgrade() {
-    [2500, 6000].forEach(function (ms) {
-      var t = setTimeout(function () {
-        if (_wteWf.upgraded) return;
-        if (window.__WTE_THEME_MODE__ !== "dark") return;
-        if (wfStubbornWhite()) wfUpgrade();
-      }, ms);
-      _wteWf.timers.push(t);
-    });
-  }
+  /** 旧「顽固白底 → 反色滤镜」升级已移除：
+   *  反色会把已经 inline 覆盖成深色的容器再翻回浅色，且与站点水合反复打架。
+   *  现在统一由 wfScan（幂等覆盖）+ 主题看门狗负责，禁止再引入 filter 方案。 */
 
   /** 完全拆卸：停 observer、恢复覆盖、摘反色滤镜、清定时器。幂等。 */
   function wfTeardown() {
@@ -425,13 +425,12 @@
     setThemeStyle(scrollbarCss(mode) + forcedCss(mode));
     // 2) 拨站点原生开关（html.dark / data-theme / color-scheme / 站点主题 localStorage）
     nativeApply(dark);
-    // 2.5) 顽固白底根治：深色下手段 3（inline important 覆盖白色系大块，唯一能
-    //      压住千问内联白底的手段）；手段 3 覆盖后仍顽固泛白 → 手段 1 反色滤镜兜底。
-    //      浅色模式白底正常，撤掉一切，绝不残留。
+    // 2.5) 顽固白底根治：深色下手段 3（inline important 覆盖白色系大块）。
+    //      注意：不再做「反色滤镜」升级——它会把已覆盖成深色的元素再反成浅色，
+    //      且与站点水合互相打架，表现为「深色主题下网页仍是浅灰」。缺的覆盖由看门狗补。
     if (dark) {
       wfTeardown(); // 清残留（上次可能停在手段 1 / 手段 3）
       wfStart(palette(mode)); // 手段 3 主力
-      wfScheduleUpgrade(); // 手段 1 兜底检测
     } else {
       wfTeardown();
     }
@@ -472,6 +471,35 @@
   const BASELINE_MS = 3000;   // 页面历史渲染完成后建立基线，避免把旧代码当成新输出
   const MAX_PART_CHARS = 2000; // 分段发送时每段的最大字符数（保守值：输入框字数限制通常在 2000 上下）
   const PART_WAIT_MS = 30000;  // 分段发送后等待网页开始响应/完成的上限
+
+  // ---------- 主题看门狗：SPA 水合会冲掉注入的 <style> 与 inline 覆盖 ----------
+  // 旧机制只在「模式变化」时全量重放；千问这类 React 应用 hydrate 时重建 <head>，
+  // #__wte_theme 被删后再也没人补 → 平台深色、网页一白到底（刘总实测）。
+  // 看门狗只补样式与覆盖，绝不重复点站点主题按钮，避免来回横跳。
+  // 注意：本段刻意放在主题模块之外，主题模块被单测整段截取执行时不依赖 onCleanup。
+  if (!window.__WTE_THEME_WD__) {
+    window.__WTE_THEME_WD__ = setInterval(function () {
+      var m = window.__WTE_THEME_MODE__;
+      if (!m || !document.documentElement) return;
+      if (!document.getElementById("__wte_theme")) {
+        if (m === "kid") {
+          setThemeStyle(
+            scrollbarCss("kid") +
+            "html,body{background:linear-gradient(180deg,#fff5f7 0%,#ffe4ec 100%) !important}",
+          );
+        } else {
+          setThemeStyle(scrollbarCss(m) + forcedCss(m));
+          if (m === "dark") wfScan(palette(m));
+        }
+      } else if (m === "dark") {
+        wfScan(palette(m)); // 幂等：新节点补覆盖，丢失的 inline 覆盖补回
+      }
+    }, 1500);
+    onCleanup(function () {
+      clearInterval(window.__WTE_THEME_WD__);
+      window.__WTE_THEME_WD__ = null;
+    });
+  }
   const TICK_MIN_MS = 150;     // tick 最小间隔，避免 MutationObserver 高频回调重复读取 innerText
   const MAX_EMPTY_STREAK = 3;      // 连续 3 次静默都没抓到代码块 → 熔断，不再死循环重试
   const PREVIEW_CHARS = 30;        // 日志里附带的抓取内容预览长度
