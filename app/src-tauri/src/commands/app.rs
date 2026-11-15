@@ -567,6 +567,45 @@ pub async fn apply_bootstrap_update(
 /// 嵌入式子 Webview 标签（与 capabilities/web-chat.json 中的 `webviews` 保持一致）。
 pub const WEB_CHAT_LABEL: &str = "web-chat";
 
+/// 上次同步时主窗口是否处于最小化状态（状态翻转缓存）：
+/// 只有最小化↔恢复翻转时才 hide/show 子 Webview，避免 Resized/Moved/ScaleFactorChanged
+/// 连环触发刷 IPC，也避免在启动屏（子 Webview 本就隐藏）期间被误显示。
+static LAST_WIN_MINIMIZED: AtomicBool = AtomicBool::new(false);
+
+/// 原生窗口联动（刘总实测「幽灵窗口」Bug 修复）：
+/// 主窗口最小化时，内嵌 WebView2 子窗口（web-chat）不会自动跟随，会变成
+/// 悬浮在桌面上的「幽灵窗口」——即使主窗口缩成任务栏图标，网页仍浮在屏幕上。
+///
+/// 修复：用 tauri `is_minimized()`（Windows 底层 `IsIconic`，不靠猜尺寸）判断
+/// 主窗口真实状态；最小化 → 立即 `web.hide()`（WebView2 put_IsVisible=false），
+/// 恢复 → 立即 `web.show()`。显式 put_IsVisible 是 WebView2 唯一可靠的视觉同步，
+/// 因为其独立 composition 宿主窗口（Chrome_WidgetWin_0）并不自动跟随宿主最小化。
+///
+/// 触发事件：`WindowEvent::Resized / Moved / ScaleFactorChanged`（最小化与恢复都会触发）。
+/// 幂等：仅在状态翻转时执行一次 hide/show，重复事件无副作用。
+pub fn sync_child_webview_visibility(win: &tauri::Window) {
+    use tauri::Manager;
+    let minimized = win.is_minimized().unwrap_or(false);
+    // 子 Webview 尚未挂载（网页未加载/未创建）时也静默返回，且不更新翻转缓存
+    let Some(web) = win.get_webview(WEB_CHAT_LABEL) else {
+        return;
+    };
+    let prev = LAST_WIN_MINIMIZED.load(Ordering::Relaxed);
+    if minimized == prev {
+        return; // 状态没翻转，不动（幂等）
+    }
+    LAST_WIN_MINIMIZED.store(minimized, Ordering::Relaxed);
+    if minimized {
+        // 主窗口最小化：立即隐藏子 Webview，杜绝「幽灵窗口」悬浮桌面
+        eprintln!("[WebToExeLhm] 主窗口最小化 → 隐藏内嵌 Webview2 子窗口（防幽灵窗口）");
+        let _ = web.hide();
+    } else {
+        // 主窗口恢复：立即重新显示子 Webview
+        eprintln!("[WebToExeLhm] 主窗口恢复 → 显示内嵌 Webview2 子窗口");
+        let _ = web.show();
+    }
+}
+
 /// 后台 RPA 探测 Webview 标签：网页插件（web-tool）接入时用**不可见**子 Webview 抓取
 /// 目标网页精简 DOM，绝不占用主界面可见的 web-chat 网页区（避免与用户当前浏览冲突）。
 pub const RPA_PROBE_LABEL: &str = "wte-rpa-probe";
@@ -858,6 +897,9 @@ pub async fn mount_web_chat(
         if visible == Some(false) {
             let _ = web.hide();
         }
+        // 🪟 创建即联动：若主窗口此刻已处于最小化状态（用户最小化主窗后首次挂网页），
+        // 立即隐藏子 Webview，避免「创建即幽灵窗口」；未最小化则维持 visible 语义。
+        sync_child_webview_visibility(&window);
         let guard = format!(
             "{theme_head}if (!window.__WTE_BRIDGE__) {{ {}\n{} }}\n\
              if (typeof window.__WTE_APPLY_THEME__ === 'function') {{ window.__WTE_APPLY_THEME__(window.__WTE_THEME_MODE__); }}",

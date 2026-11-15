@@ -615,6 +615,13 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
+                            // 🪟 托盘恢复时同步显示内嵌 Webview2 子窗口：
+                            // WebView2 独立 composition 宿主不保证跟随 WS_CHILD 自动恢复，
+                            // 显式 show() 兜底（幂等），杜绝恢复后子窗口仍不可见。
+                            if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL)
+                            {
+                                let _ = web.show();
+                            }
                         }
                     }
                 });
@@ -631,6 +638,19 @@ pub fn run() {
         })
         // 关闭窗口：空闲时正常退出；有构建/安装任务在跑时才隐藏到托盘，避免误杀流程
         .on_window_event(|app, event| {
+            // 🪟 原生窗口联动（刘总实测幽灵窗口 Bug）：
+            // 主窗口最小化/恢复时，内嵌 WebView2 子窗口（web-chat）必须同步显隐，
+            // 否则最小化后子窗口会悬浮桌面变「幽灵窗口」。
+            // 用 tauri is_minimized()（Windows IsIconic）判断，min 与 restore 都会触发
+            // Resized/Moved/ScaleFactorChanged；sync 内部只在状态翻转时执行一次 hide/show。
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                crate::commands::app::sync_child_webview_visibility(app);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = app.state::<AppState>();
                 let busy = state
@@ -656,6 +676,10 @@ pub fn run() {
                     api.prevent_close();
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.hide();
+                        // 🪟 隐藏到托盘时同步隐藏内嵌 Webview2 子窗口，防止其残留成幽灵窗口
+                        if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
+                            let _ = web.hide();
+                        }
                         let _ = app.emit(
                             "tray-toast",
                             "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）",
