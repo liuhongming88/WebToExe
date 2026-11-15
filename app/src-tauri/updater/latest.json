@@ -1,10 +1,10 @@
 {
   "version": "8.0.0",
-  "notes": "WebToExeLhm v8.0.0 正式版：① 网关原生健康度打分路由（成功率 100% 优先 → 延迟低者优先，5xx/429 自动降级 5 分钟）+ 渠道频控账本（每渠道 20 次/60s，防 IP 封禁）；② Tool Call 救援插件（围栏 JSON / 半截 JSON / 纯文本工具调用兜底解析，小模型不再因格式乱飘罢工）；③ 扩展中心重构为全屏 ExtensionHub 六大 Tab（已安装 / 发现新技能 / 添加本地技能 / 手机遥控 / 免费模型池 / Skill 天梯热榜），免费模型池内置算力健康度看板（绿黄红点 + 延迟 + 频控水位）；④ 手机远控 H5（WebSocket 多端协同，一次性配对 token + 白名单指令）；⑤ 绿色运行时自动检测；⑥ 长期记忆增删清空；⑦ 孤儿 msedgewebview2 启动前精准清理；⑧ 纯净出包。",
-  "pub_date": "2026-11-14T14:48:22Z",
+  "notes": "WebToExeLhm v8.0.0（正式封版）：统一意图分类（CHAT/ANALYZE/CREATE/MODIFY/BUILD），杜绝粘贴文本误触发构建；compile 等待真实 BuildDone、失败结构化回灌、未成功禁止 finish；工具渐进式披露（core/on-demand + load_tool）；ToolError(code/message/context) 前后端统一，编译错误自动解析文件/行号/修复建议；任务队列（排队/取消/断点续跑）；项目记忆按项目根隔离持久化；force_extract_web 接入 Agent 决策链，代码截断时自动跳过完整性校验静默强制抓取；修复网关聚合丢失 tool_calls 导致真实模型 Function Calling 失效；首启引导卡居中于中栏且不拦截网页点击。",
+  "pub_date": "2026-11-15T14:29:54Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQS9IM051ZVJpSTBpdGFzbUNUZ1hRdkRnYnVIQnRZclBUa3BYcDB0VUc1Nm9YNktyLzdpUEpxSWxwZkt3NXBQYzk2NVFJWWcyaXFBQ0xmWXBiQ1FxWmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NjY3NzAyCWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wClM5VVlRYUhXVXBaNmlGRVRHc0FlOTlIYko2V3VhL3BtcmpZM0RQZEdpY2k2TnI5ODVQQW5uWUNhWHdtUDd6alhBSm1QOVE0TURIL3NCN2lHSk5ZYUJRPT0K",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRLVDdFM0ZZL0M0TXF5cGV3bXNwN3FhZFhnaXpxVlBpUktERk8rd0luN0g3L0pSTmFXb3k4NjEwRzU3NjNPVytoMU1yKy9uVlFWUzdmTGplakFUNXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzUyOTk0CWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCkFrZGNOSU9oalNuZlFWNWcrMkErR2w0bmZnR1doTEJNZks1SUs0QXdhdVlDdmtNUm0rbW9QTjlHVzY1elFSTFI0RTlLcWk3MVIyaG1WU1NiZDZPbUFnPT0K",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
     }
   }
