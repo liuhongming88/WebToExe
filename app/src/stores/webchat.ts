@@ -37,6 +37,13 @@ interface Rect {
 
 /** 最后一次成功生效的矩形：自检轮询发现与当前布局不一致时就补发一次 */
 let lastSent: Rect | null = null;
+/**
+ * 原生层**回读**到的实际矩形（Rust 回传）。
+ * 用途：原生层可能和 DOM 悄悄不一致——最典型的是 WebView2 `SetParentWindow`
+ * 之后坐标基准被重定基（网页整体偏到左边），此时 DOM 没变、`lastSent` 也没变，
+ * 光比对 DOM 永远发现不了。自检必须拿「原生实际值」和「DOM 值」比。
+ */
+let lastApplied: Rect | null = null;
 /** 尺寸补发定时器（窗口最大化/还原过渡期连发几次） */
 let burstTimers: ReturnType<typeof setTimeout>[] = [];
 /** 自检轮询：窗口尺寸变化的原生事件在最大化时可能丢失，兜底保证最终一致 */
@@ -307,6 +314,7 @@ export const useWebchatStore = defineStore("webchat", {
       host = el;
       this.onWorkbench = Boolean(el);
       lastSent = null;
+      lastApplied = null;
       observer?.disconnect();
       observer = null;
       // 清理旧的 window resize 监听
@@ -565,9 +573,13 @@ export const useWebchatStore = defineStore("webchat", {
           );
           this.mounted = true;
           lastSent = null;
+          lastApplied = null;
           await this.applyVisibility();
-          // 页面初次加载可能触发 Webview 内部尺寸重置，稍后再同步一次
-          scheduleBounds(300);
+          // 页面初次加载可能触发 Webview 内部尺寸重置；且原生侧 add_child 之后还会
+          // 发生 SetParentWindow（坐标重定基），所以挂载后连发几轮矩形把它钉住。
+          for (const delay of [300, 900, 1800]) {
+            setTimeout(() => void this.updateBounds(true), delay);
+          }
           // 桥接通常在页面 DOMContentLoaded 后注入：挂载后补发一次发送节奏（固化正常档）/ 主题
           void this.applySpeedMode();
           void this.applyWebTheme();
@@ -636,13 +648,22 @@ export const useWebchatStore = defineStore("webchat", {
       try {
         const res = await api.setWebChatBounds(r.x, r.y, r.width, r.height);
         if (!res.mounted) return;
-        // Rust 侧会回读实际生效的尺寸：仍对不上说明这次没落地，清空缓存让自检继续补发
-        // （不设上限：回读在 WebView2 里是异步的，需要多试几次才追上最终尺寸）
-        const appliedW = res.width ?? r.width;
-        const appliedH = res.height ?? r.height;
-        if (Math.abs(appliedW - r.width) > 2 || Math.abs(appliedH - r.height) > 2) {
+        // Rust 侧回读**位置 + 尺寸**：任一维对不上都说明原生层没落到 DOM 的位置上
+        // （SetParentWindow 重定基 / 高 DPI 尺寸未生效），清空缓存让自检继续补发
+        // （不设上限：WebView2 的回写在原生侧是异步的，需要多试几次才追上最终值）
+        const applied: Rect = {
+          x: res.x ?? r.x,
+          y: res.y ?? r.y,
+          width: res.width ?? r.width,
+          height: res.height ?? r.height,
+        };
+        lastApplied = applied;
+        if (!sameRect(applied, r)) {
           lastSent = null;
-          this.error = `网页区域同步未生效（${Math.round(appliedW)}×${Math.round(appliedH)} ≠ ${r.width}×${r.height}），正在重试…`;
+          this.error =
+            `网页区域同步未生效（原生 (${Math.round(applied.x)},${Math.round(applied.y)}) ` +
+            `${Math.round(applied.width)}×${Math.round(applied.height)} ≠ 布局 ` +
+            `(${r.x},${r.y}) ${r.width}×${r.height}），正在重试…`;
           return;
         }
         if (this.error.startsWith("网页区域同步未生效")) this.error = "";
@@ -653,12 +674,16 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     /** 自检：布局矩形和最后一次生效的矩形不一致就强制补发一次。
-     *  原生 Webview 在窗口最大化时可能「回报成功但实际没落地」，所以这里用 force 绕过缓存。 */
+     *  原生 Webview 在窗口最大化时可能「回报成功但实际没落地」，所以这里用 force 绕过缓存。
+     *  另外必须比对 **lastApplied（原生回读值）**：原生层被重定基时会悄悄偏位，
+     *  DOM 没变化，只比 lastSent 永远修不回来。 */
     selfCheckBounds() {
       if (!this.mounted || !host || !this.shouldShow) return;
       const r = this.rect();
       if (!r) return;
-      if (!lastSent || !sameRect(lastSent, r)) void this.updateBounds(true);
+      if (!lastSent || !sameRect(lastSent, r) || !lastApplied || !sameRect(lastApplied, r)) {
+        void this.updateBounds(true);
+      }
     },
 
     /** 弹窗打开/关闭：隐藏子 Webview，保证模态框能完整覆盖网页区域 */

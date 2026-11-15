@@ -799,12 +799,19 @@ fn sub_webview_data_dir(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, 
     Ok(dir)
 }
 
-/// 把矩形真正落到子 Webview 上，并回读校验实际生效的尺寸。
+/// 把矩形真正落到子 Webview 上，回读校验**位置与尺寸**，不达标就强制纠正一次。
 ///
-/// Windows 高 DPI（125%/150% 缩放）下，子 Webview 的 `set_size(LogicalSize)` 有时只
-/// 生效一部分：窗口最大化后位置跟上了、宽度却停在挂载时的旧值（右侧留一大片空白）。
-/// 所以这里不信任返回值，强制回读物理尺寸；偏差超过 2px 就改用物理像素再设一次。
-/// 返回实际生效的逻辑尺寸（读不到时退回入参）。
+/// ## 为什么位置也要回读（2026-11-15 刘总实测「网页跑到左边」）
+/// Windows 上子 Webview 的坐标是**相对其父窗客户区**的。`mount_web_chat` 里为了根治
+/// 「幽灵窗口」会调 WebView2 的 `SetParentWindow(主窗口)`——一旦父窗换掉，坐标系就被
+/// 重定基，之前 `set_position` 落下的位置随即失效，网页会整体偏到左侧。
+/// 更麻烦的是前端只在「DOM 矩形变了」时才补发（`lastSent` 缓存），原生层歪了就永远不自愈。
+/// 所以这里不再信任 set_* 的返回值：位置/尺寸都回读，偏差 >2px 就用物理像素再钉一次，
+/// 并把**实际生效**的矩形回传前端，由前端决定是否继续补发。
+///
+/// 高 DPI（125%/150%）下 `set_size(LogicalSize)` 有时只生效一部分（最大化后宽度停在旧值），
+/// 同理靠回读 + 物理像素兜底。
+/// 返回实际生效的 (x, y, width, height)（逻辑像素，读不到时退回入参）。
 fn apply_web_chat_bounds(
     web: &tauri::Webview,
     x: f64,
@@ -812,41 +819,55 @@ fn apply_web_chat_bounds(
     width: f64,
     height: f64,
     scale: f64,
-) -> Result<(f64, f64), AppError> {
+) -> Result<(f64, f64, f64, f64), AppError> {
     web.set_position(tauri::LogicalPosition::new(x, y))
         .map_err(tauri_err)?;
     web.set_size(tauri::LogicalSize::new(width, height))
         .map_err(tauri_err)?;
 
+    let want_x = (x * scale).round() as i32;
+    let want_y = (y * scale).round() as i32;
     let want_w = (width * scale).round() as u32;
     let want_h = (height * scale).round() as u32;
-    let matches = |s: tauri::PhysicalSize<u32>| {
+
+    let size_ok = |s: tauri::PhysicalSize<u32>| {
         s.width.abs_diff(want_w) <= 2 && s.height.abs_diff(want_h) <= 2
     };
+    let pos_ok = |p: tauri::PhysicalPosition<i32>| {
+        (p.x - want_x).abs() <= 2 && (p.y - want_y).abs() <= 2
+    };
+    let read_ok = |w: &tauri::Webview| {
+        let ok_size = w.size().map(size_ok).unwrap_or(true);
+        // Webview::position() 直接返回物理像素坐标
+        let ok_pos = w.position().map(pos_ok).unwrap_or(true);
+        ok_size && ok_pos
+    };
 
-    let mut ok = web.size().map(matches).unwrap_or(true);
+    let mut ok = read_ok(web);
     if !ok {
-        // 逻辑尺寸没落地：用物理像素强制再设一次（绕过 DPI 换算）
-        web.set_position(tauri::PhysicalPosition::new(
-            (x * scale).round() as i32,
-            (y * scale).round() as i32,
-        ))
-        .map_err(tauri_err)?;
+        // 逻辑坐标没落地：用物理像素强制再设一次（绕过 DPI 换算 / 父窗重定基）
+        web.set_position(tauri::PhysicalPosition::new(want_x, want_y))
+            .map_err(tauri_err)?;
         web.set_size(tauri::PhysicalSize::new(want_w, want_h))
             .map_err(tauri_err)?;
-        ok = web.size().map(matches).unwrap_or(true);
+        ok = read_ok(web);
     }
     if !ok {
         eprintln!(
-            "[WebToExeLhm] 子 Webview 尺寸未生效：期望 {want_w}×{want_h}（逻辑 {width:.0}×{height:.0}，scale={scale}）"
+            "[WebToExeLhm] 子 Webview 矩形未完全生效：期望 ({want_x},{want_y}) {want_w}×{want_h}（逻辑 ({x:.0},{y:.0}) {width:.0}×{height:.0}，scale={scale}）"
         );
     }
 
-    // 返回读回的实际尺寸，前端据此判断是否需要再补发一次
-    Ok(web
+    // 返回读回的实际矩形，前端据此判断是否需要再补发一次
+    let (ax, ay) = web
+        .position()
+        .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
+        .unwrap_or((x, y));
+    let (aw, ah) = web
         .size()
         .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
-        .unwrap_or((width, height)))
+        .unwrap_or((width, height));
+    Ok((ax, ay, aw, ah))
 }
 
 /// mount_web_chat({ siteId?, x, y, width, height, themeMode? }) -> { ok, existed, siteId, url }
@@ -1019,6 +1040,13 @@ pub async fn mount_web_chat(
             if let Ok(main_hwnd) = window.hwnd() {
                 ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
             }
+            // ⚠️ SetParentWindow 会把子 Webview 的坐标基准换成新父窗的客户区，
+            // 上面 add_child 时定位的位置随之失效（网页整体偏左）。绑完父窗必须
+            // 按同一矩形立刻重钉一次，把位置纠正回中栏。
+            let scale = window.scale_factor().unwrap_or(1.0);
+            if let Err(e) = apply_web_chat_bounds(&web, x, y, width, height, scale) {
+                eprintln!("[WebToExeLhm] 绑定父窗后回写矩形失败（忽略，前端会补发）：{e}");
+            }
         }
         // 启动屏闸门：前端要求初始隐藏时立即隐藏（add_child 默认可见，
         // 不补这一刀网页会在开机动画上闪现一帧）
@@ -1073,10 +1101,13 @@ pub async fn set_web_chat_bounds(
         .get_window("main")
         .and_then(|w| w.scale_factor().ok())
         .unwrap_or(1.0);
-    let (applied_w, applied_h) = apply_web_chat_bounds(&web, x, y, width, height, scale)?;
+    let (applied_x, applied_y, applied_w, applied_h) =
+        apply_web_chat_bounds(&web, x, y, width, height, scale)?;
     Ok(serde_json::json!({
         "ok": true,
         "mounted": true,
+        "x": applied_x,
+        "y": applied_y,
         "width": applied_w,
         "height": applied_h,
     }))

@@ -85,11 +85,10 @@ async function closeWin() {
        自动排除、保持可点击）；双击最大化由 Tauri 内建脚本处理，不要再挂 @dblclick
        （脚本已 invoke internal_toggle_maximize，再挂一次会连切两下变成无反应）。 -->
   <div class="tb" data-tauri-drag-region="deep">
-    <!-- 左：品牌 -->
+    <!-- 左：品牌（只保留 logo + 名称，刘总要求去掉后面的「AI 软件工厂」副标） -->
     <div class="tb-brand">
       <span class="tb-logo" aria-hidden="true">W</span>
       <span class="tb-name">WebToExeLhm</span>
-      <span class="tb-sub">AI 软件工厂</span>
     </div>
 
     <div class="tb-spacer"></div>
@@ -172,10 +171,6 @@ async function closeWin() {
   font-weight: 600;
   letter-spacing: 0.2px;
   color: #cfd8e6;
-}
-.tb-sub {
-  font-size: 11px;
-  color: #66748c;
 }
 
 /* 中间可拖拽空白 */

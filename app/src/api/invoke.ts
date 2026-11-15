@@ -1218,9 +1218,16 @@ export const api = {
       themeMode: themeMode ?? null,
       visible: visible ?? null,
     }),
-  /** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的实际逻辑尺寸，用于判断是否真正落地 */
+  /** 仅更新子 Webview 矩形（右栏缩放时调用）；返回回读的**实际**矩形（含位置），用于判断是否真正落地 */
   setWebChatBounds: (x: number, y: number, width: number, height: number) =>
-    invoke<{ ok: boolean; mounted: boolean; width?: number; height?: number }>("set_web_chat_bounds", {
+    invoke<{
+      ok: boolean;
+      mounted: boolean;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+    }>("set_web_chat_bounds", {
       x,
       y,
       width,
