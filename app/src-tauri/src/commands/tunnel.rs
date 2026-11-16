@@ -178,6 +178,20 @@ async fn ensure_binary() -> Result<PathBuf, String> {
     ))
 }
 
+/// 解析出的域名是否真的能解析到 IP。
+///
+/// cloudflared 打印地址后才由 Cloudflare 侧创建 quick tunnel 的 DNS 记录，
+/// 存在短暂的"打印了但还解析不到"窗口。直接把这种地址交给用户，
+/// 手机扫码后就是一条死链（实测出现过 NXDOMAIN 的假地址）。
+fn host_resolves(host: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    let target = format!("{host}:443");
+    match target.to_socket_addrs() {
+        Ok(mut it) => it.next().is_some(),
+        Err(_) => false,
+    }
+}
+
 /// 从一行日志里抽出 trycloudflare 域名。
 fn extract_tunnel_url(line: &str) -> Option<String> {
     let idx = line.find("https://")?;
@@ -224,8 +238,24 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
     let parsed = tokio::time::timeout(
         URL_WAIT,
         tokio::task::spawn_blocking(move || {
+            let log_path = std::env::var("APPDATA")
+                .map(std::path::PathBuf::from)
+                .map(|d| d.join("WebToExeLhm").join("logs").join("tunnel.log"))
+                .ok();
+            let mut sink = log_path
+                .as_ref()
+                .and_then(|p| {
+                    if let Some(dir) = p.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    std::fs::File::create(p).ok()
+                });
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
+                if let Some(ref mut f) = sink {
+                    use std::io::Write as _;
+                    let _ = writeln!(f, "{line}");
+                }
                 if let Some(u) = extract_tunnel_url(&line) {
                     return Some(u);
                 }
@@ -258,6 +288,29 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .to_string();
+
+    // 域名真的能解析才交出去：解析不到就重试 ~20s，仍不行则 kill 并明确报错，
+    // 绝不把一个打不开的地址/二维码丢给用户。
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if tokio::task::spawn_blocking({
+            let h = host.clone();
+            move || host_resolves(&h)
+        })
+        .await
+        .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Err(format!(
+                "隧道地址未就绪：{host} 在本机 DNS 仍解析不到（已等待 20 秒）。                 多为 Cloudflare 侧建域失败或本机 DNS 抖动，请重试；                 局域网内可直接改用 Tailscale"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+
     let pair_page = format!(
         "http://127.0.0.1:{port}/v1/multimodal?host={host}&tls=1"
     );
@@ -300,6 +353,19 @@ pub fn remote_tunnel_status() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_foreign_urls_in_tunnel_log() {
+        // 官方文档/API 链接不是隧道地址，不能被当成域名
+        assert_eq!(
+            extract_tunnel_url("see https://developers.cloudflare.com/x for docs"),
+            None
+        );
+        assert_eq!(
+            extract_tunnel_url("INF |  https://api.cloudflare.com/client/v4  |"),
+            None
+        );
+    }
 
     #[test]
     fn parses_tunnel_url_from_cloudflared_log() {

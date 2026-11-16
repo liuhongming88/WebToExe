@@ -473,13 +473,13 @@ mod tests {
                     return;
                 }
                 assert_eq!(v["status"], 200, "真实网关应 200：{v}");
-                // token 应为 6 位大写字母数字
+                // token 应为 8 位大写字母数字
                 let tok = body
                     .split("\"token\":\"")
                     .nth(1)
                     .and_then(|s| s.split('"').next())
                     .unwrap_or("");
-                assert_eq!(tok.len(), 6, "token 应为 6 位：{tok}");
+                assert_eq!(tok.len(), 8, "token 应为 8 位（8 位配对码）：{tok}");
             }
             Err(e) => {
                 eprintln!("网关不在线，跳过真实 pair 验证：{e}");

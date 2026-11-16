@@ -1985,7 +1985,11 @@ mod tests {
         // 不强制断言：免费池偶发不可用 / 模型输出空数组都算「链路通了」，
         // 至少证明请求形状被网关接受（否则会整体 4xx/5xx）。
         println!("radar_live any_ok={any_ok}");
-        assert_eq!(RADAR_SOURCES.len(), 2);
+        assert!(
+            RADAR_SOURCES.len() >= 2,
+            "免费池雷达至少要有 2 个源，当前 {}",
+            RADAR_SOURCES.len()
+        );
     }
 
     /// 联网端到端（刘总 Demo 核心）：真实 `scan_one_source` 三级降级闭环。

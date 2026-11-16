@@ -930,12 +930,12 @@ async function clearCache() {
       v-if="!vaultUnlocked"
       class="vault-lock"
       :class="{ 'vault-shake': vaultShake }"
-      title="如果你知道怎么操作，双击这里解锁"
+      title="如果你知道怎么操作，连续双击这里 6 次解锁"
       @dblclick="bumpVault"
     >
       <div class="vl-lock-icon">🔒</div>
       <div class="vl-title">高级设置已锁定</div>
-      <div class="vl-sub">技术栈识别 / 依赖策略 / 环境配置 / 打包发布 / 自动修复等全部高级开关都在里面。<br />知道怎么操作的话，连击这里 6 次解锁。</div>
+      <div class="vl-sub">技术栈识别 / 依赖策略 / 环境配置 / 打包发布 / 自动修复等全部高级开关都在里面。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
