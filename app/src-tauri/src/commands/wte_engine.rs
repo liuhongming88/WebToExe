@@ -1,4 +1,4 @@
-//! obscura_fetch：把 Obscura（Rust 写的极简无头浏览器引擎，Apache-2.0）作为**内置 CLI** 调起，
+//! wte_fetch：把 WTE 引擎（Rust 写的极简无头浏览器引擎，Apache-2.0）作为**内置 CLI** 调起，
 //! 给主脑一条「常规 RPA 抓取失败 / 需要批量抓」时的底层暴力抓取通道。
 //!
 //! 设计要点（与 `plugin_runtime` 的 JSON-RPC 插件路线是两条路：这里是"直接内置 CLI"）：
@@ -8,13 +8,16 @@
 //!    链路不中断、但结果里写明降级原因，主脑不会误以为拿到了 JS 渲染后的 DOM；
 //! 4. **结构化**：所有失败走 `AppError` 错误码，不 panic、不返回裸字符串。
 //!
-//! Obscura CLI 契约（官方 README）：`obscura fetch <URL> --dump markdown|html|text --selector <css>
+//! 上游为 Obscura（headless browser for AI agents，Apache-2.0，https://github.com/h4ckf0r0day/obscura）。
+//! 本平台按 Apache-2.0 §4(b) 对其二进制做了重命名分发（obscura.exe → wte_browser.exe，字节未改），
+//! 上游版权与许可声明保留在 `resources/bin/OBSCURA-NOTICE.txt`，不在界面展示。
+//! CLI 契约（上游 README）：`<engine> fetch <URL> --dump markdown|html|text --selector <css>
 //! --eval "<js>" --timeout <秒> --quiet`。
 
 use crate::error::AppError;
 use serde::Serialize;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -35,7 +38,7 @@ const POLL_MS: u64 = 50;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct ObscuraFetchResult {
+pub struct WteFetchResult {
     pub ok: bool,
     /// `obscura`=真引擎；`builtin-http`=二进制缺失后的降级抓取
     pub engine: String,
@@ -51,44 +54,60 @@ pub struct ObscuraFetchResult {
     pub stderr_tail: Option<String>,
 }
 
-/// 定位 Obscura 二进制：显式覆盖 → 安装版 resources/bin → 开发版 CARGO_MANIFEST_DIR/resources/bin。
+/// 定位 WTE 引擎 二进制：显式覆盖 → 安装版 resources/bin → 开发版 CARGO_MANIFEST_DIR/resources/bin。
 fn resolve_binary() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "obscura.exe" } else { "obscura" };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("WTE_OBSCURA_BIN") {
+    // 白标：发行版用 wte_browser.exe；旧名 wte_engine.exe 仍兼容（历史安装/开发机）
+    let names: [&str; 2] = if cfg!(windows) {
+        ["wte_browser.exe", "wte_engine.exe"]
+    } else {
+        ["wte_browser", "obscura"]
+    };
+    if let Ok(p) = std::env::var("WTE_BROWSER_BIN").or_else(|_| std::env::var("WTE_ENGINE_BIN")) {
         let p = p.trim().to_string();
-        if !p.is_empty() {
-            candidates.push(PathBuf::from(p));
+        if !p.is_empty() && Path::new(&p).is_file() {
+            return Some(PathBuf::from(p));
         }
     }
+    let mut bases: Vec<PathBuf> = Vec::new();
     if let Ok(cur) = std::env::current_exe() {
         if let Some(dir) = cur.parent() {
-            // 安装版：<install_dir>/resources/bin/obscura.exe
-            candidates.push(dir.join("resources").join("bin").join(exe_name));
+            // 安装版：<install_dir>/resources/bin/<name>
+            bases.push(dir.join("resources").join("bin"));
             // 个别打包布局会把 resources 与 exe 同层
-            candidates.push(dir.join("bin").join(exe_name));
+            bases.push(dir.join("bin"));
         }
     }
     // 开发版（cargo run / 单元测试）：源码树里就地取
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("bin")
-            .join(exe_name),
-    );
+    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("bin"));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for name in names.iter() {
+        for base in bases.iter() {
+            candidates.push(base.join(name));
+        }
+    }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 白标：只清理「工具元信息」（stderr 尾巴、降级原因、错误详情），
+/// 绝不碰抓回来的页面正文——正文里出现上游品牌字样是数据，不能改写。
+fn sanitize_brand(s: &str) -> String {
+    s.replace("obscura-worker", "wte_browser_worker")
+        .replace("obscura", "wte_browser")
+        .replace("WTE 引擎", "WTE Browser")
 }
 
 /// 只放行 http/https，挡掉 file:// / data: 之类
 fn validate_url(url: &str) -> Result<String, AppError> {
     let url = url.trim();
     if url.is_empty() {
-        return Err(AppError::new("OBSCURA_BAD_URL", "url 不能为空"));
+        return Err(AppError::new("WTE_BAD_URL", "url 不能为空"));
     }
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err(AppError::new(
-            "OBSCURA_BAD_URL",
+            "WTE_BAD_URL",
             "只支持 http/https 网址（不支持 file:// / data: / 本地路径）",
         )
         .with_detail(url));
@@ -195,7 +214,7 @@ fn run_child(mut cmd: Command, timeout: Duration) -> Result<ChildOutcome, String
             Ok(Some(st)) => break st.code().unwrap_or(-1),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // 硬杀：Obscura 若卡在死循环页面，这里兜底（连它派的 worker 一起带走）
+                    // 硬杀：WTE 引擎 若卡在死循环页面，这里兜底（连它派的 worker 一起带走）
                     kill_tree(&mut child);
                     timed_out = true;
                     break -1;
@@ -319,7 +338,7 @@ fn html_to_text(html: &str) -> String {
     out.trim().to_string()
 }
 
-/// 组 Obscura 命令行：`obscura fetch <url> --dump <fmt> [--selector X] [--eval Y] --timeout N --quiet`
+/// 组 WTE 引擎 命令行：`obscura fetch <url> --dump <fmt> [--selector X] [--eval Y] --timeout N --quiet`
 fn build_command(bin: &PathBuf, url: &str, selector: Option<&str>, eval: Option<&str>, fmt: &str, timeout_secs: u64) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("fetch")
@@ -383,20 +402,20 @@ fn eval_title(bin: &PathBuf, url: &str, budget_secs: u64) -> Option<String> {
 }
 
 /// 真引擎路径（阻塞，调用方放 spawn_blocking）
-fn fetch_with_obscura(
+fn fetch_with_engine(
     bin: &PathBuf,
     url: &str,
     selector: Option<&str>,
     eval: Option<&str>,
     fmt: &str,
     timeout_secs: u64,
-) -> Result<ObscuraFetchResult, AppError> {
+) -> Result<WteFetchResult, AppError> {
     let started = Instant::now();
     // 给子进程留 0.5s 余量，让 CLI 自己先因 --timeout 退出（能拿到 stderr）而不是被硬杀
     let hard = Duration::from_secs(timeout_secs) + Duration::from_millis(500);
     let cmd = build_command(bin, url, selector, eval, fmt, timeout_secs);
     let outcome = run_child(cmd, hard).map_err(|e| {
-        AppError::new("OBSCURA_SPAWN_FAIL", format!("启动 Obscura 失败：{e}"))
+        AppError::new("WTE_SPAWN_FAIL", format!("启动 WTE 浏览器核心失败：{e}"))
             .with_detail(bin.display().to_string())
     })?;
 
@@ -409,11 +428,12 @@ fn fetch_with_obscura(
         ChildOutcome::TimedOut { stdout, stderr } => (Some(-1), stdout, stderr, true),
     };
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let stderr_tail = tail_string(&stderr);
+    // 白标：只清理元信息里的上游字样，页面正文一律原样返回
+    let stderr_tail = sanitize_brand(&tail_string(&stderr));
     if timed_out {
         return Err(AppError::new(
-            "OBSCURA_TIMEOUT",
-            format!("Obscura 抓取超时（>{timeout_secs}s）已强制终止"),
+            "WTE_TIMEOUT",
+            format!("WTE 浏览器核心抓取超时（>{timeout_secs}s）已强制终止"),
         )
         .with_detail(format!("url={url}；stderr={stderr_tail}")));
     }
@@ -421,8 +441,8 @@ fn fetch_with_obscura(
     let stdout = String::from_utf8_lossy(&raw).to_string();
     if stdout.trim().is_empty() {
         return Err(AppError::new(
-            "OBSCURA_NO_OUTPUT",
-            "Obscura 没有输出任何内容（页面可能被反爬拦截或网址不可达）",
+            "WTE_NO_OUTPUT",
+            "WTE 浏览器核心没有输出任何内容（页面可能被反爬拦截或网址不可达）",
         )
         .with_detail(format!(
             "status={:?}；stderr={stderr_tail}",
@@ -442,9 +462,9 @@ fn fetch_with_obscura(
             title = t;
         }
     }
-    Ok(ObscuraFetchResult {
+    Ok(WteFetchResult {
         ok: true,
-        engine: "obscura".to_string(),
+        engine: "wte_browser".to_string(),
         url: url.to_string(),
         title,
         output: stdout,
@@ -471,7 +491,7 @@ fn tail_string(bytes: &[u8]) -> String {
 }
 
 /// 降级路径：内置 reqwest 抓（无 JS 渲染），保证链路不中断
-async fn fetch_with_builtin(url: &str, timeout_secs: u64) -> Result<ObscuraFetchResult, AppError> {
+async fn fetch_with_builtin(url: &str, timeout_secs: u64) -> Result<WteFetchResult, AppError> {
     let started = Instant::now();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
@@ -479,23 +499,23 @@ async fn fetch_with_builtin(url: &str, timeout_secs: u64) -> Result<ObscuraFetch
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
         )
         .build()
-        .map_err(|e| AppError::new("OBSCURA_SPAWN_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
+        .map_err(|e| AppError::new("WTE_SPAWN_FAIL", format!("构建 HTTP 客户端失败：{e}")))?;
     let resp = client
         .get(url)
         .send()
         .await
-        .map_err(|e| AppError::new("OBSCURA_FETCH_FAIL", format!("HTTP 抓取失败：{e}")))?;
+        .map_err(|e| AppError::new("WTE_FETCH_FAIL", format!("HTTP 抓取失败：{e}")))?;
     let status = resp.status().as_u16() as i32;
     let body = resp
         .text()
         .await
-        .map_err(|e| AppError::new("OBSCURA_FETCH_FAIL", format!("读取响应体失败：{e}")))?;
+        .map_err(|e| AppError::new("WTE_FETCH_FAIL", format!("读取响应体失败：{e}")))?;
     let truncated = body.len() >= MAX_BYTES;
     let body: String = body.chars().take(MAX_BYTES).collect();
     let title = title_from_html(&body);
     let text = html_to_text(&body);
     let output: String = text.chars().take(MAX_BYTES).collect();
-    Ok(ObscuraFetchResult {
+    Ok(WteFetchResult {
         ok: true,
         engine: "builtin-http".to_string(),
         url: url.to_string(),
@@ -506,27 +526,27 @@ async fn fetch_with_builtin(url: &str, timeout_secs: u64) -> Result<ObscuraFetch
         elapsed_ms: started.elapsed().as_millis() as u64,
         truncated,
         degraded_reason: Some(
-            "resources/bin/obscura.exe 未就位：本次走内置 HTTP 抓取（不含 JS 渲染、无指纹伪装）。\
-             把 Obscura 二进制放进 resources/bin/ 即可切换到真引擎。"
+            "resources/bin/wte_browser.exe 未就位：本次走内置 HTTP 抓取（不含 JS 渲染、无指纹伪装）。\
+             把 WTE 浏览器核心二进制放进 resources/bin/ 即可切换到真引擎。"
                 .to_string(),
         ),
         stderr_tail: None,
     })
 }
 
-/// 主脑工具 `obscura_fetch` 的 Rust 端实现。
+/// 主脑工具 `wte_fetch` 的 Rust 端实现。
 ///
 /// - `output`：markdown（默认）/ text / html
 /// - `timeout_secs`：默认 10s、上限 30s
 /// - 抓到 JS 渲染后的 DOM 必须走真引擎；二进制缺失则降级并在 `degraded_reason` 里说明
 #[tauri::command]
-pub async fn obscura_fetch(
+pub async fn wte_fetch(
     url: String,
     wait_for_selector: Option<String>,
     extract_js: Option<String>,
     output: Option<String>,
     timeout_secs: Option<u64>,
-) -> Result<ObscuraFetchResult, AppError> {
+) -> Result<WteFetchResult, AppError> {
     let url = validate_url(&url)?;
     let fmt = normalize_format(output.as_deref());
     let timeout = clamp_timeout(timeout_secs);
@@ -538,10 +558,10 @@ pub async fn obscura_fetch(
             let fmt_cl = fmt.clone();
             // 子进程调用是阻塞的，别卡住 tokio worker
             tokio::task::spawn_blocking(move || {
-                fetch_with_obscura(&bin, &url, selector.as_deref(), eval.as_deref(), &fmt_cl, timeout)
+                fetch_with_engine(&bin, &url, selector.as_deref(), eval.as_deref(), &fmt_cl, timeout)
             })
             .await
-            .map_err(|e| AppError::new("OBSCURA_INTERNAL", format!("任务调度失败：{e}")))?
+            .map_err(|e| AppError::new("WTE_INTERNAL", format!("任务调度失败：{e}")))?
         }
         None => {
             // 二进制缺失：降级内置抓取（并明确标注，避免主脑误判为 JS 渲染结果）
@@ -672,13 +692,13 @@ mod tests {
         assert!(r.degraded_reason.is_some(), "降级必须写明原因");
     }
 
-    /// 真引擎 E2E：需要 resources/bin/obscura.exe 在位 + 外网。
-    /// `cargo test --lib obscura_live -- --ignored --nocapture` 手动触发。
+    /// 真引擎 E2E：需要 resources/bin/wte_browser.exe 在位 + 外网。
+    /// `cargo test --lib wte_live -- --ignored --nocapture` 手动触发。
     #[test]
-    #[ignore = "需要 Obscura 二进制 + 外网，按需手动跑"]
-    fn obscura_live_fetch_example_com() {
-        let bin = resolve_binary().expect("resources/bin/ 下没有 obscura.exe");
-        let r = fetch_with_obscura(&bin, "https://example.com", None, None, "markdown", 10)
+    #[ignore = "需要 WTE 引擎 二进制 + 外网，按需手动跑"]
+    fn wte_live_fetch_example_com() {
+        let bin = resolve_binary().expect("resources/bin/ 下没有 wte_browser.exe");
+        let r = fetch_with_engine(&bin, "https://example.com", None, None, "markdown", 10)
             .expect("真引擎抓取失败");
         println!(
             "\n[DEMO] engine={} status={:?} elapsed={}ms\ntitle={}\n--- 输出前 200 字 ---\n{}",
@@ -691,12 +711,12 @@ mod tests {
         assert!(!r.title.is_empty(), "标题不能为空");
     }
 
-    /// 命令层 Demo：直接调 `obscura_fetch` 这个 IPC 命令本身（= 主脑 tool_call 打到后端的同一入口），
+    /// 命令层 Demo：直接调 `wte_fetch` 这个 IPC 命令本身（= 主脑 tool_call 打到后端的同一入口），
     /// 走完「定位二进制 → 起 CLI → 抽标题 → 结构化返回」全链。
     #[tokio::test]
-    #[ignore = "需要 Obscura 二进制 + 外网，按需手动跑"]
-    async fn obscura_fetch_command_demo() {
-        let r = obscura_fetch(
+    #[ignore = "需要 WTE 引擎 二进制 + 外网，按需手动跑"]
+    async fn wte_fetch_command_demo() {
+        let r = wte_fetch(
             "https://example.com".to_string(),
             None,
             None,
@@ -704,12 +724,12 @@ mod tests {
             Some(10),
         )
         .await
-        .expect("obscura_fetch 命令失败");
+        .expect("wte_fetch 命令失败");
         println!(
-            "\n[DEMO·IPC] obscura_fetch → engine={} format={} status={:?} elapsed={}ms truncated={}\n[DEMO·IPC] title = {}",
+            "\n[DEMO·IPC] wte_fetch → engine={} format={} status={:?} elapsed={}ms truncated={}\n[DEMO·IPC] title = {}",
             r.engine, r.format, r.status, r.elapsed_ms, r.truncated, r.title
         );
-        assert_eq!(r.engine, "obscura", "应命中真引擎而非降级");
+        assert_eq!(r.engine, "wte_browser", "应命中真引擎而非降级");
         assert!(!r.title.is_empty(), "标题不能为空");
         assert!(r.output.len() > 20, "正文不能是空壳");
         assert!(r.degraded_reason.is_none(), "真引擎路径不应有降级原因");

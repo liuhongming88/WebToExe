@@ -33,42 +33,34 @@ for (const [label, p] of [["主程序", exe], ["签名工具", signer], ["私钥
   if (!fs.existsSync(p)) throw new Error(`[sign-self] 缺少${label}: ${p}`);
 }
 
+// ⚠️ 8.2.0 实测修正（原逻辑签错字节 → 安装版启动 exit(1)）：
+//   exe 里 `__TAURI_BUNDLE_TYPE_VAR_` 一共出现 6 处，其中：
+//   ① MIME type 表里混入的孤立 `__TAURI_BUNDLE_TYPE_VAR_UNK`（后跟 text/css）——**Tauri 的 NSIS patch 改的就是这一处**；
+//   ② 真正的占位符数组（`_RPM/_APP/_MSI...` 相邻），cargo 构建时已写成 NSS。
+// 旧逻辑用 MSI 锚定 → 看到数组里是 NSS 就"原样签名"，但 NSIS 随后仍把 ① 的 UNK 改成 NSS，
+// 最终 exe 与被签字节差 3 字节，`verify_self_integrity()` 失败 → 启动 exit(1)。
+//
+// 正确做法：**自己先把 exe 里所有 UNK 占位符 patch 成 NSS，再对这份字节签名**。
+// Tauri 之后再做同样的 patch 就是幂等 no-op，安装版字节与被签字节完全一致。
 const MARK_UNK = "__TAURI_BUNDLE_TYPE_VAR_UNK";
 const MARK_NSS = "__TAURI_BUNDLE_TYPE_VAR_NSS";
 const raw = fs.readFileSync(exe);
-// ⚠️ 8.1.2 实测：exe 里出现「两处」bundle-type 字样——
-//   ① MIME type 表里混入的一个孤立 __TAURI_BUNDLE_TYPE_VAR_UNK（后跟 text/css，**不是占位符**）；
-//   ② 真正的 bundle-type 占位符数组（__TAURI_BUNDLE_TYPE_VAR_RPM/APP/MSI 相邻，
-//      后跟 {NSS|UNK}）。
-// 旧逻辑 indexOf(MARK_UNK) 会错抓到 ①（更靠前），且把「cargo 已产出 NSS」误当成 UNK，
-// 导致签名对象 ≠ 实际打包字节 → 安装版验签失败闪退。
-//
-// 正确做法：用 __TAURI_BUNDLE_TYPE_VAR_MSI（只在真数组里出现，MIME 表没有）定位占位符数组，
-// 再判断数组里是 NSS（cargo 已 patch → 原样签名）还是 UNK（未 patch → 手动 patch 成 NSS）。
-const MSI = Buffer.from("__TAURI_BUNDLE_TYPE_VAR_MSI", "ascii");
-const msiAt = raw.indexOf(MSI);
-if (msiAt < 0) throw new Error("[sign-self] exe 里找不到 bundle-type 占位符数组（缺 MSI 标记），无法确定最终字节");
-// 数组内：MSI 之后紧邻的就是 {NSS|UNK}（各 27 字节）
-const region = raw.subarray(msiAt, msiAt + 80).toString("ascii");
-const regionHasNss = region.includes(MARK_NSS);
-const regionHasUnk = region.includes(MARK_UNK);
-let at = -1;
-if (regionHasNss) {
-  // cargo 构建已把占位符替换成 NSS（Tauri 的 "Patching ... bundle type: nsis" 是幂等确认）：
-  // 安装版字节 = 当前 raw 字节，无需任何 patch，直接原样签名。
-  console.warn("[sign-self] 检测到 bundle-type 占位符已是 NSS（cargo 已 patch），将对 exe 原样签名");
-} else if (regionHasUnk) {
-  at = msiAt + region.indexOf(MARK_UNK);
-  console.warn(`[sign-self] 检测到 bundle-type 占位符为 UNK（未 patch），将手动 patch 成 NSS @${at}`);
+
+const unkAt = [];
+let at = raw.indexOf(MARK_UNK);
+while (at >= 0) {
+  unkAt.push(at);
+  at = raw.indexOf(MARK_UNK, at + 1);
+}
+if (unkAt.length === 0) {
+  console.warn("[sign-self] exe 里已无 UNK 占位符（全部 NSS），直接对当前字节签名");
 } else {
-  throw new Error("[sign-self] 占位符数组里既无 NSS 也无 UNK，无法确定最终字节");
+  console.warn(`[sign-self] 检出 ${unkAt.length} 处 UNK 占位符 @${unkAt.join(",")}，先自行 patch 成 NSS 再签名`);
 }
 
-// at >= 0：占位符仍是 UNK，手动 patch 成 NSS（安装版字节）；at === -1：cargo 已产出 NSS，原样签名。
+// 与 Tauri 的 NSIS patch 等价：所有 UNK → NSS（exe 内字节等长替换，长度不变）
 const patched = Buffer.from(raw);
-if (at >= 0) {
-  patched.write(MARK_NSS, at, "ascii");
-}
+for (const p of unkAt) patched.write(MARK_NSS, p, "ascii");
 
 const tmpExe = path.join(releaseDir, "wte-self-sign-tmp.exe");
 const tmpSig = path.join(releaseDir, "wte-self-sign-tmp.sig");

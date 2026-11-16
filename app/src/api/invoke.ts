@@ -322,10 +322,10 @@ export interface ScraplingHealth {
   error?: string | null;
 }
 
-/** Obscura 内置无头浏览器抓取结果（Rust obscura_fetch 载荷，camelCase 对齐 serde） */
-export interface ObscuraFetchResult {
+/** WTE 引擎 内置无头浏览器抓取结果（Rust wte_fetch 载荷，camelCase 对齐 serde） */
+export interface WteFetchResult {
   ok: boolean;
-  /** obscura=真引擎（V8 渲染 + 指纹伪装）；builtin-http=二进制缺失后的降级抓取 */
+  /** wte_browser=真引擎（V8 渲染 + 指纹伪装）；builtin-http=二进制缺失后的降级抓取 */
   engine: string;
   url: string;
   /** 网页标题（html 取 <title>，markdown/text 取首个标题行） */
@@ -1573,17 +1573,17 @@ export const api = {
     invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
   /** 开发者模式：抓取远程仓库页面文本（http/https，Rust 端 reqwest 去标签后返回可读文本） */
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
-  /** 🕷 Obscura 内置无头浏览器（on-demand 工具 obscura_fetch 的后端）：
-   *  Rust 端用 std::process::Command 调 resources/bin/obscura.exe（10s 强制超时、超时 kill）；
+  /** 🕷 WTE 引擎 内置无头浏览器（on-demand 工具 wte_fetch 的后端）：
+   *  Rust 端用 std::process::Command 调 resources/bin/wte_browser.exe（10s 强制超时、超时 kill）；
    *  二进制缺失时自动降级内置 HTTP 抓取，并在 degradedReason 里写明。 */
-  obscuraFetch: (args: {
+  wteFetch: (args: {
     url: string;
     waitForSelector?: string;
     extractJs?: string;
     output?: "markdown" | "text" | "html";
     timeoutSecs?: number;
   }) =>
-    invoke<ObscuraFetchResult>("obscura_fetch", {
+    invoke<WteFetchResult>("wte_fetch", {
       url: args.url,
       waitForSelector: args.waitForSelector ?? null,
       extractJs: args.extractJs ?? null,

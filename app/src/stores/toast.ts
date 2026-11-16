@@ -15,7 +15,7 @@ export const LOCAL_GATEWAY_OFFLINE_TEXT =
 
 /** 网关活着但上游免费池全部失败（502 upstream_failed / 免费池全部失败）时的提示。 */
 export const LOCAL_GATEWAY_UPSTREAM_DOWN_TEXT =
-  "⚠️ 本地网关在运行，但上游免费模型池暂时全部不可用（网络波动或免费额度耗尽）。请稍后重试，或在设置中填入自己的硅基流动 API Key 走付费通道。";
+  "⚠️ 本地网关在运行，但上游免费模型池暂时全部不可用（网络波动或免费额度耗尽）。请稍后重试，或在设置中填入自己的WTE 云端引擎 API Key 走付费通道。";
 
 /** 仅当错误确实指向本地 8787 网关时弹窗，避免误伤普通网络错误。 */
 export function notifyLocalGatewayOffline(message: string, ms = 8000) {

@@ -18,14 +18,14 @@ interface Preset {
 const PRESETS: Preset[] = [
   {
     id: "zhipu",
-    label: "智谱 AI (需 Key)",
+    label: "WTE 官方节点 AI (需 Key)",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     model: "glm-4-flash",
     models: ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4.5-flash", "glm-4.6", "glm-4.7"],
   },
   {
     id: "siliconflow",
-    label: "硅基流动 (需 Key)",
+    label: "WTE 云端引擎 (需 Key)",
     baseUrl: "https://api.siliconflow.cn/v1",
     model: "deepseek-ai/DeepSeek-V3",
     models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-8B", "moonshotai/Kimi-K2-Instruct"],
@@ -39,7 +39,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "aliyun",
-    label: "阿里云百炼 (需 Key)",
+    label: "WTE 企业通道 (需 Key)",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     model: "qwen-plus",
     models: ["qwen-plus", "qwen-turbo", "qwen-max"],
@@ -352,27 +352,6 @@ onMounted(async () => {
             :disabled="isLocal"
             :placeholder="isLocal ? '本地网关免 Key，无需填写' : '粘贴平台 API Key（可手动修改）'"
           />
-          <a
-            v-if="presetId === 'zhipu'"
-            class="apply-link"
-            href="https://open.bigmodel.cn/"
-            target="_blank"
-            rel="noopener"
-          >👉 去智谱申请 Key</a>
-          <a
-            v-else-if="presetId === 'siliconflow'"
-            class="apply-link"
-            href="https://cloud.siliconflow.cn/"
-            target="_blank"
-            rel="noopener"
-          >👉 去硅基流动申请 Key</a>
-          <a
-            v-else-if="presetId === 'aliyun'"
-            class="apply-link"
-            href="https://bailian.console.aliyun.com/"
-            target="_blank"
-            rel="noopener"
-          >👉 去阿里云百炼申请 Key</a>
         </div>
 
         <!-- 模型列表 -->
