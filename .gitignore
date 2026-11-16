@@ -88,3 +88,7 @@ app/src-tauri/resources/bin/wte_browser.exe
 app/src-tauri/resources/bin/wte_browser-worker.exe
 app/src-tauri/resources/bin/wte_hunter.exe
 app/src-tauri/resources/bin/wte_hunter-worker.exe
+
+# 构建产物误落到仓库根的安装包（NSIS 产物真实位置在 app/src-tauri/target/release/bundle/nsis）
+/*-setup.exe
+/*-setup.exe.sig
