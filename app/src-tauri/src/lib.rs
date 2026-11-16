@@ -368,6 +368,7 @@ pub fn run() {
             commands::brain::dev_generate_code,
             commands::fetch_url::fetch_raw_text,
             commands::fetch_url::fetch_url_text,
+            commands::obscura::obscura_fetch,
             commands::scrapling_bridge::fetch_via_scrapling,
             commands::scrapling_bridge::scrapling_health,
             commands::scrapling_bridge::get_web_chat_url,

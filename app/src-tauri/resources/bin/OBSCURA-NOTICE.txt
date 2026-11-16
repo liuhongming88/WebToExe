@@ -1,0 +1,10 @@
+Obscura - the headless browser for AI agents and web scraping
+Upstream : https://github.com/h4ckf0r0day/obscura
+License  : Apache-2.0
+Copyright: Obscura contributors
+
+本目录下的 obscura.exe、obscura-worker.exe 及其 runtime DLL 取自官方 release 包
+obscura-x86_64-windows.zip，未做任何二进制修改，仅随 WebToExeLhm 一起分发。
+
+Apache-2.0 全文见 https://www.apache.org/licenses/LICENSE-2.0
+分发时须保留本文件与上游版权声明。

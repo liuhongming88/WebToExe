@@ -322,6 +322,24 @@ export interface ScraplingHealth {
   error?: string | null;
 }
 
+/** Obscura 内置无头浏览器抓取结果（Rust obscura_fetch 载荷，camelCase 对齐 serde） */
+export interface ObscuraFetchResult {
+  ok: boolean;
+  /** obscura=真引擎（V8 渲染 + 指纹伪装）；builtin-http=二进制缺失后的降级抓取 */
+  engine: string;
+  url: string;
+  /** 网页标题（html 取 <title>，markdown/text 取首个标题行） */
+  title: string;
+  /** 抓取正文（markdown 默认；已按 256KB 截断） */
+  output: string;
+  format: string;
+  status: number | null;
+  elapsedMs: number;
+  truncated: boolean;
+  /** 降级原因：engine=builtin-http 时必填，主脑据此判断是否拿到 JS 渲染结果 */
+  degradedReason: string | null;
+  stderrTail: string | null;
+}
 /** M2 语法预检门禁结果（g++ -fsyntax-only 逐文件快检） */
 export interface SyntaxFileReport {
   /** 相对 root 的正斜杠路径，如 src/main.cpp */
@@ -1555,6 +1573,24 @@ export const api = {
     invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
   /** 开发者模式：抓取远程仓库页面文本（http/https，Rust 端 reqwest 去标签后返回可读文本） */
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
+  /** 🕷 Obscura 内置无头浏览器（on-demand 工具 obscura_fetch 的后端）：
+   *  Rust 端用 std::process::Command 调 resources/bin/obscura.exe（10s 强制超时、超时 kill）；
+   *  二进制缺失时自动降级内置 HTTP 抓取，并在 degradedReason 里写明。 */
+  obscuraFetch: (args: {
+    url: string;
+    waitForSelector?: string;
+    extractJs?: string;
+    output?: "markdown" | "text" | "html";
+    timeoutSecs?: number;
+  }) =>
+    invoke<ObscuraFetchResult>("obscura_fetch", {
+      url: args.url,
+      waitForSelector: args.waitForSelector ?? null,
+      extractJs: args.extractJs ?? null,
+      output: args.output ?? null,
+      timeoutSecs: args.timeoutSecs ?? null,
+    }),
+
   /** V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本（no_proxy 直连，不剥 HTML，供 JSON.parse） */
   fetchRawText: (url: string) => invoke<FetchUrlResult>("fetch_raw_text", { url }),
   /** 🎁 Token 福利：读取本地 JSON 库（活动列表 + 领取状态 + 连续天数 + 上次同步） */
