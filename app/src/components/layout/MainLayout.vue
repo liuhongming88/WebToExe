@@ -728,8 +728,19 @@ watch(
     }
     if (was === undefined) return; // 冷启动就是专业模式：不动用户选择
     if (!kid.enabled) {
-      void webchat.restoreWebview();
-      void webchat.updateBounds();
+      if (webchat.mounted) {
+        // 模式切换走 v-show（center-web 直接 display:block，没有宽度过渡）：
+        // 必须传 animate=false 跳过 240ms 死等，否则中栏会先空一截 app 背景色、
+        // 再「啪」地弹出 WebView——这正是「切回专业模式不丝滑」的根源
+        // （restoreWebview 内部：隐藏状态下先定位到右栏矩形，最后才 show，一步到位）。
+        void webchat.restoreWebview(false);
+        void webchat.updateBounds();
+      } else {
+        // 启动即开发者模式：RightPanel 的 1.5s 预挂载被 attach() 的 dev 分支直接放弃，
+        // 而 RightPanel 是 v-show 常驻不会重新 mount——切回专业模式时中栏会一直空白。
+        // 这里补挂：attach 走「先建/定位、后按 gateVisible 亮出」的既有流程。
+        void webchat.attach();
+      }
     }
   },
   { immediate: true },
