@@ -2230,8 +2230,9 @@ where
                     let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
                     let stdout = v.get("stdout").and_then(|x| x.as_str()).unwrap_or("");
                     let stderr = v.get("stderr").and_then(|x| x.as_str()).unwrap_or("");
+                    let index_log = v.get("indexLog").and_then(|x| x.as_str()).unwrap_or("");
                     format!(
-                        "preset={preset} ok={ok} ms={ms} cwd={}\n[stdout]\n{stdout}\n[stderr]\n{stderr}",
+                        "preset={preset} ok={ok} ms={ms} cwd={}\n{index_log}[stdout]\n{stdout}\n[stderr]\n{stderr}",
                         cwd_path.display()
                     )
                 }

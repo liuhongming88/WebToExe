@@ -1267,6 +1267,25 @@ export const api = {
       cwd: opts.cwd ?? null,
       timeoutMs: opts.timeoutMs ?? null,
     }),
+  /**
+   * 【立刻分析本项目】：建索引 → 统计 → 检索入口，一次拿回真实输出。
+   * 与 mcpPresetRun 的区别是它做的是产品动作（会自动补索引、空结果给英文提示）。
+   */
+  mcpPresetAnalyze: (opts: { presetId: string; query?: string; cwd?: string; timeoutMs?: number }) =>
+    invoke<{
+      ok: boolean;
+      preset: string;
+      name: string;
+      cwd: string;
+      log: string;
+      output: string;
+      steps: Array<Record<string, unknown>>;
+    }>("mcp_preset_analyze", {
+      presetId: opts.presetId,
+      query: opts.query ?? null,
+      cwd: opts.cwd ?? null,
+      timeoutMs: opts.timeoutMs ?? null,
+    }),
   /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
   apiKeySet: (pluginId: string, apiKey: string) =>
     invoke<{ ok: boolean }>("api_key_set", { pluginId, apiKey }),

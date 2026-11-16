@@ -46,7 +46,9 @@ pub static PRESETS: [McpPreset; 2] = [
         command: "npx -y @colbymchenry/codegraph@1.6.2",
         requires: &["node", "npx"],
         homepage: "https://github.com/colbymchenry/codegraph",
-        sample: "context 主脑工具循环与插件加载",
+        // 注意：codegraph 只按**英文标识符**（函数名/文件路径）检索，中文词几乎必空。
+        // 示例因此给英文关键词；界面另有中文提示，别把这条改回中文。
+        sample: "context plugin loading and tool loop",
     },
     McpPreset {
         id: "graphify",
@@ -182,6 +184,98 @@ fn installed_plugin_id(p: &McpPreset) -> Option<String> {
     None
 }
 
+/// 预设命令的原始 spawn（不做依赖探测、不建索引，供内部分步复用）。
+///
+/// 返回 (ok, code, stdout, stderr, ms, 实际命令行)。
+fn spawn_preset(
+    p: &McpPreset,
+    args: &[&str],
+    work: &Path,
+    timeout: Duration,
+) -> Result<(bool, Option<i32>, String, String, u64, String), AppError> {
+    let mut cmdline = p.command.split_whitespace().map(|s| s.to_string()).collect::<Vec<_>>();
+    cmdline.extend(args.iter().map(|s| s.to_string()));
+    if cmdline.is_empty() {
+        return Err(AppError::new("MCP_PRESET_EMPTY", "预设命令为空"));
+    }
+    let mut exe = cmdline[0].clone();
+    // npx/npm 走宿主解析出的绝对路径（避免 PATH 混入坏目录）
+    let base = exe.to_lowercase();
+    if base == "npx" || base == "npx.cmd" || base == "npm" || base == "npm.cmd" {
+        if let Some(abs) = plugin_runtime::resolve_npx() {
+            exe = abs.display().to_string();
+        }
+    }
+
+    let t0 = Instant::now();
+    let out = Command::new(&exe)
+        .args(&cmdline[1..])
+        .current_dir(work)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| AppError::new("MCP_PRESET_SPAWN", format!("启动 {exe} 失败：{e}")))?;
+    let ms = t0.elapsed().as_millis() as u64;
+    let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if stdout.len() > 20_000 {
+        stdout.truncate(20_000);
+    }
+    if stderr.len() > 20_000 {
+        stderr.truncate(20_000);
+    }
+    if ms > timeout.as_millis() as u64 {
+        // 不 kill（Node 子进程可能仍在收尾），只如实标注超时，交给调用方判断
+        stderr = format!("{stderr}\n[超时] 本次耗时 {ms}ms 超过预期 {}ms", timeout.as_millis());
+    }
+    Ok((
+        out.status.success(),
+        out.status.code(),
+        stdout,
+        stderr,
+        ms,
+        cmdline.join(" "),
+    ))
+}
+
+/// 项目还没建过索引时，先 init + index（codegraph 的 context/status 依赖本地索引）。
+///
+/// 返回索引阶段的日志（已建过索引时为空串）。索引失败不阻断后续，由调用方把日志带回去。
+fn ensure_indexed(p: &McpPreset, work: &Path, timeout: Duration) -> String {
+    if p.id != "codegraph" {
+        return String::new();
+    }
+    if work.join(".codegraph").join("codegraph.db").exists() {
+        return String::new();
+    }
+    let mut log = String::from("[索引] 首次分析，正在为本项目建立代码图谱…\n");
+    for step in ["init", "index"] {
+        match spawn_preset(p, &[step, "."], work, timeout) {
+            Ok((ok, _code, stdout, stderr, ms, _cmd)) => {
+                log.push_str(&format!(
+                    "[索引] codegraph {step} → {}（{ms}ms）\n",
+                    if ok { "OK" } else { "失败" }
+                ));
+                let tail: String = stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .filter(|l| !l.trim().is_empty())
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !tail.is_empty() {
+                    log.push_str(&tail);
+                    log.push('\n');
+                }
+            }
+            Err(e) => {
+                log.push_str(&format!("[索引] codegraph {step} 启动失败：{}\n", e.to_string()));
+                break;
+            }
+        }
+    }
+    log
+}
+
 /// 跑一次预设命令的内核（纯逻辑，便于单测）。
 ///
 /// 只允许预设自带的 command 前缀；`args` 按空白拆分，**绝不经过 shell**；
@@ -201,19 +295,6 @@ pub fn run_preset_in(
         ));
     }
 
-    let mut cmdline = p.command.split_whitespace().map(|s| s.to_string()).collect::<Vec<_>>();
-    cmdline.extend(args.split_whitespace().map(|s| s.to_string()));
-    if cmdline.is_empty() {
-        return Err(AppError::new("MCP_PRESET_EMPTY", "预设命令为空"));
-    }
-    let mut exe = cmdline[0].clone();
-    // npx/npm 走宿主解析出的绝对路径（避免 PATH 混入坏目录）
-    let base = exe.to_lowercase();
-    if base == "npx" || base == "npx.cmd" || base == "npm" || base == "npm.cmd" {
-        if let Some(abs) = plugin_runtime::resolve_npx() {
-            exe = abs.display().to_string();
-        }
-    }
     let work = match cwd {
         Some(p) if p.is_dir() => p.to_path_buf(),
         Some(p) => {
@@ -226,35 +307,129 @@ pub fn run_preset_in(
     };
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(60_000).clamp(1_000, 180_000));
 
-    let t0 = Instant::now();
-    let out = Command::new(&exe)
-        .args(&cmdline[1..])
-        .current_dir(&work)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| AppError::new("MCP_PRESET_SPAWN", format!("启动 {exe} 失败：{e}")))?;
-    let ms = t0.elapsed().as_millis() as u64;
-    let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if stdout.len() > 20_000 {
-        stdout.truncate(20_000);
-    }
-    if stderr.len() > 20_000 {
-        stderr.truncate(20_000);
-    }
-    if ms > timeout.as_millis() as u64 {
-        // 不 kill（Node 子进程可能仍在收尾），只如实标注超时，交给调用方判断
-        stderr = format!("{stderr}\n[超时] 本次耗时 {ms}ms 超过预期 {}ms", timeout.as_millis());
-    }
+    // codegraph 的查询类命令依赖本地索引：没索引就先建，否则会「跑通但输出为空」
+    let index_log = ensure_indexed(p, &work, timeout);
+
+    let argv = args.split_whitespace().collect::<Vec<_>>();
+    let (ok, code, stdout, stderr, ms, command) = spawn_preset(p, &argv, &work, timeout)?;
     Ok(serde_json::json!({
-        "ok": out.status.success(),
-        "code": out.status.code(),
+        "ok": ok,
+        "code": code,
         "ms": ms,
         "cwd": work.display().to_string(),
-        "command": cmdline.join(" "),
+        "command": command,
+        "indexLog": index_log,
         "stdout": stdout,
         "stderr": stderr,
     }))
+}
+
+/// 【立刻分析本项目】：一次把「建索引 → 统计 → 检索入口」串起来，输出真实 stdout。
+///
+/// 与 `mcp_preset_run` 的区别：这里做的是**产品动作**（不是裸跑一条命令），
+/// 因此会对 codegraph 自动补索引，并在检索为空时如实说明原因与补救办法。
+pub fn analyze_preset_in(
+    preset_id: &str,
+    query: Option<&str>,
+    cwd: Option<&Path>,
+    timeout_ms: Option<u64>,
+) -> Result<serde_json::Value, AppError> {
+    let p = preset_of(preset_id)?;
+    let pre = precheck_of(p);
+    if pre.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(AppError::new(
+            "MCP_PRESET_DEPS",
+            pre.get("detail").and_then(|v| v.as_str()).unwrap_or("前置依赖缺失"),
+        ));
+    }
+    let work = match cwd {
+        Some(p) if p.is_dir() => p.to_path_buf(),
+        _ => {
+            return Err(AppError::new(
+                "MCP_PRESET_NO_PROJECT",
+                "还没有选择项目目录，请先点左侧【+ 新建项目】选定目录后再分析",
+            ))
+        }
+    };
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(120_000).clamp(5_000, 180_000));
+
+    if p.id == "codegraph" {
+        let mut log = ensure_indexed(p, &work, timeout);
+        let mut out = String::new();
+        let mut steps: Vec<serde_json::Value> = Vec::new();
+
+        // 1) status：永远是确定的事实（文件数/节点数/边数/语言分布）
+        let (ok_s, code_s, so_s, se_s, ms_s, cmd_s) = spawn_preset(p, &["status", "."], &work, timeout)?;
+        log.push_str(&format!("[分析] codegraph status → {}（{ms_s}ms）\n", if ok_s { "OK" } else { "失败" }));
+        out.push_str(&so_s);
+        steps.push(serde_json::json!({"step":"status","ok":ok_s,"code":code_s,"ms":ms_s,"command":cmd_s,"stdout":so_s,"stderr":se_s}));
+
+        // 2) context：按英文标识符检索入口与相关符号
+        let q = query.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("plugin loading and tool loop");
+        let (ok_c, code_c, so_c, se_c, ms_c, cmd_c) =
+            spawn_preset(p, &["context", q], &work, timeout)?;
+        log.push_str(&format!("[分析] codegraph context \"{q}\" → {}（{ms_c}ms）\n", if ok_c { "OK" } else { "失败" }));
+        out.push_str("\n");
+        out.push_str(&so_c);
+        if !so_c.contains("###") {
+            let hint = concat!(
+                "\n[提示] 本次没有检索到入口符号。codegraph 只按英文标识符（函数名/文件名/类型名）匹配，",
+                "中文关键词会返回空。请把分析词改成英文，例如：plugin loading / tool loop / gateway provider / useAutoScavenge。\n"
+            );
+            out.push_str(hint);
+            if !se_c.trim().is_empty() {
+                out.push_str("[stderr] ");
+                out.push_str(&se_c);
+                out.push('\n');
+            }
+        }
+        steps.push(serde_json::json!({"step":"context","ok":ok_c,"code":code_c,"ms":ms_c,"command":cmd_c,"query":q,"stdout":so_c,"stderr":se_c}));
+
+        return Ok(serde_json::json!({
+            "ok": true,
+            "preset": p.id,
+            "name": p.name,
+            "cwd": work.display().to_string(),
+            "log": log,
+            "output": out,
+            "steps": steps,
+        }));
+    }
+
+    // graphify：query 一条关系问题（依赖 uv，前置缺失时 precheck 已拦住）
+    let q = query.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("code and gateway relationship");
+    let (ok, code, so, se, ms, cmd) = spawn_preset(p, &["query", q], &work, timeout)?;
+    let mut out = so;
+    if !se.trim().is_empty() {
+        out.push_str("\n[stderr] ");
+        out.push_str(&se);
+        out.push('\n');
+    }
+    Ok(serde_json::json!({
+        "ok": ok,
+        "preset": p.id,
+        "name": p.name,
+        "cwd": work.display().to_string(),
+        "log": format!("[分析] graphify query \"{q}\" → {}（{ms}ms）\n", if ok {"OK"} else {"失败"}),
+        "output": out,
+        "steps": [{"step":"query","ok":ok,"code":code,"ms":ms,"command":cmd,"query":q}],
+    }))
+}
+
+/// 【立刻分析本项目】（IPC 入口）。
+#[tauri::command]
+pub async fn mcp_preset_analyze(
+    preset_id: String,
+    query: Option<String>,
+    cwd: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<serde_json::Value, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let cwd_path = cwd.map(PathBuf::from);
+        analyze_preset_in(&preset_id, query.as_deref(), cwd_path.as_deref(), timeout_ms)
+    })
+    .await
+    .map_err(|e| AppError::internal().with_detail(format!("mcp_preset_analyze join 失败：{e}")))?
 }
 
 /// 跑一次预设命令（IPC 入口）：供【立刻分析项目结构】与主脑 mcp_run 使用。
@@ -344,5 +519,48 @@ mod tests {
         let e = run_preset_in("codegraph", "status", Some(Path::new("Z:\\no-such-dir")), None).unwrap_err();
         let msg = format!("{e:?}");
         assert!(msg.contains("MCP_PRESET_DEPS") || msg.contains("MCP_PRESET_CWD"), "应报依赖或目录错误：{msg}");
+    }
+
+    #[test]
+    fn analyze_requires_project_dir() {
+        // 没选项目目录时必须明确拒绝，而不是在 safe_workdir 里瞎分析
+        let e = analyze_preset_in("codegraph", None, None, None).unwrap_err();
+        let msg = format!("{e:?}");
+        assert!(
+            msg.contains("MCP_PRESET_NO_PROJECT") || msg.contains("MCP_PRESET_DEPS"),
+            "应报未选项目或依赖缺失：{msg}"
+        );
+    }
+
+    #[test]
+    fn sample_is_english_for_codegraph() {
+        // codegraph 只按英文标识符检索：示例词必须是 ASCII，否则「照示例点一下」必然空
+        let p = preset_of("codegraph").unwrap();
+        assert!(
+            p.sample.is_ascii(),
+            "codegraph 示例必须是英文关键词（中文会检索为空）：{}",
+            p.sample
+        );
+    }
+
+    /// 端到端冒烟（真实 npx + 真实项目目录，需网络；默认 ignored，手动跑）：
+    /// `cargo test --lib mcp_presets::tests::analyze_real_project_smoke -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要真实 npx/网络与真实项目目录"]
+    fn analyze_real_project_smoke() {
+        let root = Path::new(r"D:\WebToExe 工业级多智能体工作台\app\src");
+        if !root.is_dir() {
+            eprintln!("[skip] 项目目录不存在：{}", root.display());
+            return;
+        }
+        let v = analyze_preset_in("codegraph", None, Some(root), Some(150_000)).unwrap();
+        let log = v.get("log").and_then(|x| x.as_str()).unwrap_or("");
+        let out = v.get("output").and_then(|x| x.as_str()).unwrap_or("");
+        println!("---- log ----\n{log}\n---- output ----\n{out}");
+        assert!(out.contains("Files:"), "status 段必须给出文件统计：{out}");
+        assert!(
+            out.contains("### Entry Points"),
+            "默认英文关键词应能检索到入口符号：{out}"
+        );
     }
 }

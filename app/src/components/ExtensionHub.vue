@@ -965,7 +965,7 @@ async function installMcpPreset(p: McpPresetLite) {
   }
 }
 
-/** 【立刻分析本项目】：跑一次预设 CLI，真实输出回显（默认 context 子命令） */
+/** 【立刻分析本项目】：一次跑「建索引 → 统计 → 检索入口」，真实输出回显 */
 async function analyzeWithMcp(p: McpPresetLite) {
   if (mcpBusy.value) return;
   const proj = useProjectStore();
@@ -975,23 +975,22 @@ async function analyzeWithMcp(p: McpPresetLite) {
     return;
   }
   mcpBusy.value = `run:${p.id}`;
-  mcpOut.value[p.id] = "正在启动图谱引擎，首次拉包或建索引可能需要几十秒…";
+  mcpOut.value[p.id] = "正在启动图谱引擎：首次会建立索引，可能需要几十秒…";
   try {
-    const task = mcpQuery.value.trim() || p.sample;
-    const r = await api.mcpPresetRun({
+    const task = mcpQuery.value.trim();
+    const r = await api.mcpPresetAnalyze({
       presetId: p.id,
-      args: `context ${task}`,
+      query: task || undefined,
       cwd: root,
-      timeoutMs: 120000,
+      timeoutMs: 150000,
     });
-    const body = (r.stdout || "").trim() || "(stdout 为空)";
-    const tail = (r.stderr || "").trim();
-    mcpOut.value[p.id] =
-      `$ ${r.command}\n[耗时 ${r.ms}ms · 退出码 ${r.code} · cwd ${r.cwd}]\n\n${body}` +
-      (tail ? `\n\n[stderr]\n${tail.slice(0, 2000)}` : "");
+    const body = (r.output || "").trim() || "(输出为空)";
+    mcpOut.value[p.id] = `${(r.log || "").trim()}\n\n${body}`;
     mcpMsg.value = {
-      ok: r.ok,
-      text: r.ok ? `✅ ${p.name} 分析完成` : `⚠️ ${p.name} 返回非零退出码，详见下方输出`,
+      ok: !!r.ok,
+      text: r.ok
+        ? `✅ ${p.name} 分析完成（cwd ${r.cwd}）`
+        : `⚠️ ${p.name} 返回异常，详见下方输出`,
     };
     toast.push(r.ok ? `${p.name} 分析完成` : `${p.name} 分析失败，详见面板`);
   } catch (e) {
@@ -1154,6 +1153,10 @@ watch(
                   class="ext-mcp-query"
                   :placeholder="`分析什么？（留空用示例：${p.sample}）`"
                 />
+                <div v-if="p.id === 'codegraph'" class="ext-mcp-tip">
+                  注：codegraph 只按英文标识符检索（函数名 / 文件名 / 类型名），中文关键词会返回空。
+                  首次分析会自动建索引（init + index），随后输出统计与入口符号，均为真实 stdout。
+                </div>
                 <pre v-if="mcpOut[p.id]" class="ext-mcp-out">{{ mcpOut[p.id] }}</pre>
               </div>
             </div>
@@ -2502,6 +2505,12 @@ watch(
   border-radius: 8px;
   padding: 8px 10px;
   color: #cbd5e1;
+}
+.ext-mcp-tip {
+  font-size: 11px;
+  line-height: 1.6;
+  color: #94a3b8;
+  margin: 4px 0 2px;
 }
 .ext-msg.ok {
   color: #4ade80;

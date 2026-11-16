@@ -422,6 +422,7 @@ pub fn run() {
             commands::mcp_presets::mcp_preset_precheck,
             commands::mcp_presets::mcp_preset_install,
             commands::mcp_presets::mcp_preset_run,
+            commands::mcp_presets::mcp_preset_analyze,
             commands::plugins::api_key_set,
             commands::plugins::api_key_clear,
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
