@@ -5,13 +5,15 @@
 //   天梯热榜   = 官方（刘总）每天维护的 Top 50 必装技能，按下载量/Star 排序，
 //                前端直接拉取 skill-rank.json 渲染，**不实时爬 GitHub API**。
 //
-// 数据源约定（云端下发）：
-//   官方把 skill-rank.json 维护在 Gitee（主源）与 GitHub（备源）的固定仓库里，
-//   每天筛选整理 Top 50。前端按「主源 → 备源」顺序尝试拉取，任一成功即渲染。
+// 数据源约定（三层，见下）：
+//   ① 内置榜单（data/skillRankBuiltin.ts）——随包发布，打开即渲染，零网络依赖；
+//   ② 官方 skill-rank.json ——后台拉取，成功即覆盖（云端下发，改 JSON 不用重发版）；
+//   ③ 仓库搜索兜底 —— 官方源全挂时的最后补充（Gitee/GitHub 搜索，可能为空）。
 //   拉取走 Rust fetch_raw_text（no_proxy 直连 + 原样返回 JSON，不剥 HTML），
 //   规避 WebView2 前端 fetch 的 CORS 限制与 fetch_url_text 的 strip_html 破坏。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+import { BUILTIN_RANK } from "../data/skillRankBuiltin";
 import { usePluginStore } from "./pluginStore";
 import { useSkillsStore } from "./skills";
 
@@ -23,13 +25,20 @@ export interface RankSkill {
   name: string;
   /** 作者 */
   author: string;
-  /** 仓库 owner */
+  /** 仓库 owner（内置条目为 WebToExe） */
   owner: string;
-  /** 仓库 repo */
+  /** 仓库 repo；内置条目为技能名 / 插件 id */
   repo: string;
-  /** 来源：gitee（技能包 → skills/）| github（技能插件 → plugins/） */
-  source: "gitee" | "github";
-  /** GitHub Star 数 */
+  /**
+   * 来源：
+   * - gitee：技能包 → skills/（Gitee 仓库拉取安装）
+   * - github：技能插件 → plugins/（安全扫描 + 热重载）
+   * - builtin：安装包自带（技能或插件已内置，无需安装、不可卸载）
+   */
+  source: "gitee" | "github" | "builtin";
+  /** 内置条目的类别（source=builtin 时有效） */
+  kind?: "skill" | "plugin";
+  /** GitHub Star 数（内置条目无此数据，恒为 0） */
   stars: number;
   /** 下载量（官方口径，可为 0） */
   downloads?: number;
@@ -48,15 +57,22 @@ interface SkillRankFile {
   skills: RankSkill[];
 }
 
-/** 官方天梯数据源：主源 Gitee，备源 GitHub（官方维护，不爬 API） */
+/**
+ * 官方天梯数据源（按顺序尝试，任一成功即停）。
+ * 主源放在**确实存在且可访问**的主仓库根目录（gitee.com/WebToExe/WebToExe/raw/main/…），
+ * 不要再指到未创建的独立仓库——历史上就是这样导致 404 全挂。
+ */
 export const SKILL_RANK_SOURCES = [
+  "https://gitee.com/WebToExe/WebToExe/raw/main/skill-rank.json",
+  "https://raw.githubusercontent.com/liuhongming88/WebToExe/main/skill-rank.json",
   "https://gitee.com/WebToExe/skill-rank/raw/main/skill-rank.json",
-  "https://raw.githubusercontent.com/WebToExe/skill-rank/main/skill-rank.json",
 ] as const;
 
 /** 数据源短标签（UI 显示「数据来自 …」） */
 function sourceLabel(url: string): string {
-  return url.includes("gitee.com") ? "Gitee 官方源" : "GitHub 官方源";
+  if (url.includes("gitee.com/WebToExe/WebToExe")) return "Gitee 官方源";
+  if (url.includes("gitee.com")) return "Gitee 镜像源";
+  return "GitHub 官方源";
 }
 
 export const useSkillRankStore = defineStore("skillRank", {
@@ -65,24 +81,30 @@ export const useSkillRankStore = defineStore("skillRank", {
     items: [] as RankSkill[],
     /** 是否正在拉取 */
     loading: false,
-    /** 错误信息（拉取失败时非空，不抛异常） */
+    /** 致命错误：仅当连内置榜单都没有时才会非空（正常情况恒为空，不再红字报错） */
     error: "",
+    /** 温和提示：官方源不可用、当前显示内置榜单时的一句话说明 */
+    notice: "",
     /** 榜单更新时间（未取到为空） */
     updatedAt: "",
     /** 实际生效的数据源标签 */
     sourceNote: "",
+    /** 当前展示的是否是随包内置榜单（未拿到官方数据） */
+    usingBuiltin: false,
     /** 正在安装的条目（防连点，用 `${source}:${owner}/${repo}`） */
     installingKey: "",
   }),
   getters: {
-    /** 榜单就绪（成功拉取且非空） */
+    /** 榜单就绪（有内容即就绪——内置榜单保证永不空） */
     ready: (s) => s.items.length > 0,
-    /** 官方源是否全部失败（供 UI 显示重试） */
+    /** 是否为致命失败（连内置榜单都拿不到，理论上不会发生） */
     failed: (s) => !s.loading && s.items.length === 0 && !!s.error,
   },
   actions: {
     /** 已安装判定：Gitee → skills/ 技能库；GitHub → plugins/ 插件库（与 SkillDiscoverModal 同规则） */
     isInstalled(s: RankSkill): boolean {
+      // 内置条目随包分发，永远算「已就位」（技能不可卸载、插件默认已种子）
+      if (s.source === "builtin") return true;
       const repo = s.repo.toLowerCase();
       if (s.source === "github") {
         return usePluginStore().plugins.some(
@@ -93,11 +115,23 @@ export const useSkillRankStore = defineStore("skillRank", {
       }
       return useSkillsStore().list.some((x) => x.name === s.repo || x.title === s.name);
     },
-    /** 拉取天梯榜单：主源 → 备源 顺序尝试，任一成功即停 */
+
+    /** 用随包内置榜单填充（同步、零网络，保证面板打开即有内容） */
+    applyBuiltin(): void {
+      this.items = BUILTIN_RANK.map((s) => ({ ...s }));
+      this.usingBuiltin = true;
+      this.sourceNote = "内置榜单（随包发布）";
+      this.updatedAt = "";
+    },
+
+    /** 拉取天梯榜单：① 官方源覆盖 → ② 仓库搜索补充 → ③ 保持内置榜单（不报错） */
     async load(): Promise<void> {
       if (this.loading) return;
       this.loading = true;
       this.error = "";
+      this.notice = "";
+      // 首屏秒出内置榜单：无论后面网络如何，面板都不会空白、不会标红
+      if (!this.items.length) this.applyBuiltin();
       const failures: string[] = [];
       try {
         for (const url of SKILL_RANK_SOURCES) {
@@ -120,7 +154,13 @@ export const useSkillRankStore = defineStore("skillRank", {
                 author: String(s.author ?? s.owner ?? "官方"),
                 owner: String(s.owner ?? ""),
                 repo: String(s.repo ?? ""),
-                source: s.source === "github" ? "github" : "gitee",
+                source:
+                  s.source === "github"
+                    ? "github"
+                    : s.source === "builtin"
+                      ? "builtin"
+                      : "gitee",
+                kind: s.kind === "plugin" ? "plugin" : s.kind === "skill" ? "skill" : undefined,
                 stars: Number.isFinite(s.stars) ? s.stars : 0,
                 downloads: Number.isFinite(s.downloads) ? s.downloads : 0,
                 desc: String(s.desc ?? ""),
@@ -129,14 +169,17 @@ export const useSkillRankStore = defineStore("skillRank", {
               .sort((a, b) => a.rank - b.rank);
             this.updatedAt = parsed.updatedAt ?? "";
             this.sourceNote = sourceLabel(url);
+            this.usingBuiltin = false;
             this.error = "";
+            this.notice = "";
             return;
           } catch (e) {
             failures.push(`${sourceLabel(url)}：JSON 解析失败（${errMsg(e)}）`);
           }
         }
-        // 官方源全部不可用时的兜底：用「发现新技能」同一套双源搜索，按 Star 排序生成热榜。
-        // 官方 repo（WebToExe/skill-rank）尚未上线，不能让整个 Tab 永远标红。
+        // 官方源全挂：再试一次仓库搜索（Gitee/GitHub 双源，可能为空）
+        // 注意：这一步只是「有机会拿到更新鲜的社区榜」，拿不到也不能报错——
+        // 内置榜单已经渲染在面板上了，标红只会让用户以为功能坏了。
         try {
           const page = await api.searchSkillRepos("skill", 1, 20);
           const items = (page.items ?? [])
@@ -157,18 +200,21 @@ export const useSkillRankStore = defineStore("skillRank", {
           if (items.length) {
             this.items = items;
             this.updatedAt = new Date().toISOString();
-            this.sourceNote = "技能仓库热榜兜底（官方源不可用）";
-            this.error = "";
+            this.sourceNote = "技能仓库热榜（官方源不可用）";
+            this.usingBuiltin = false;
+            this.notice = "官方榜单暂不可用，当前显示社区技能仓库热榜。";
             return;
           }
         } catch (e) {
           failures.push(`仓库热榜兜底失败：${errMsg(e)}`);
         }
-        this.items = [];
-        this.error = `天梯拉取失败：${failures.join("；")}`;
+        // 全部失败：保留内置榜单，只给温和提示（绝不标红）
+        this.applyBuiltin();
+        this.notice = `官方榜单暂不可用（${failures[0] ?? "网络不可达"}），当前显示随包内置榜单，稍后点【刷新】重试。`;
       } catch (e) {
-        this.items = [];
-        this.error = `天梯拉取失败：${errMsg(e)}`;
+        // 极端异常同样兜到内置榜单
+        this.applyBuiltin();
+        this.notice = `官方榜单拉取异常（${errMsg(e)}），当前显示随包内置榜单。`;
       } finally {
         this.loading = false;
       }
@@ -180,6 +226,10 @@ export const useSkillRankStore = defineStore("skillRank", {
      * 返回 true = 成功；false = 失败（错误已写入 error 不抛，调用方弹 toast 用返回值即可）。
      */
     async install(s: RankSkill): Promise<{ ok: boolean; error?: string }> {
+      // 内置条目随包分发，没有可安装的远程仓库
+      if (s.source === "builtin") {
+        return { ok: false, error: "该技能/插件已随安装包内置，无需安装" };
+      }
       if (this.installingKey) return { ok: false, error: "已有安装进行中" };
       const key = `${s.source}:${s.owner}/${s.repo}`;
       this.installingKey = key;

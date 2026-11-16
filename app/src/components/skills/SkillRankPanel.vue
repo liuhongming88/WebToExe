@@ -18,7 +18,8 @@ import { useSkillsStore } from "../../stores/skills";
 import { usePluginStore } from "../../stores/pluginStore";
 
 const rankStore = useSkillRankStore();
-const { items, loading, error, updatedAt, sourceNote, installingKey } = storeToRefs(rankStore);
+const { items, loading, error, notice, updatedAt, sourceNote, installingKey } =
+  storeToRefs(rankStore);
 const toast = useToastStore();
 const skills = useSkillsStore();
 const pluginStore = usePluginStore();
@@ -33,12 +34,27 @@ const metaLine = computed(() => {
   const parts: string[] = [];
   if (sourceNote.value) parts.push(sourceNote.value);
   if (updatedAt.value) parts.push(`更新于 ${updatedAt.value.slice(0, 10)}`);
+  if (!parts.length && loading.value) return "正在从官方源拉取…";
   return parts.join(" · ");
 });
 
 /** 卡片图标：条目自带 icon，否则按来源给默认 */
 function iconOf(s: RankSkill): string {
-  return s.icon || (s.source === "github" ? "📦" : "🧩");
+  if (s.icon) return s.icon;
+  if (s.source === "builtin") return s.kind === "plugin" ? "🔌" : "🧩";
+  return s.source === "github" ? "📦" : "🧩";
+}
+
+/** 来源徽标（GT / GH / 内置） */
+function srcBadge(s: RankSkill): string {
+  if (s.source === "builtin") return "内置";
+  return s.source === "github" ? "GH" : "GT";
+}
+
+/** 安装按钮文案 */
+function btnLabel(s: RankSkill): string {
+  if (s.source === "builtin") return "✓ 已内置";
+  return rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬";
 }
 
 /** 排名徽标文案（No.1 / No.2 …） */
@@ -78,11 +94,10 @@ onMounted(load);
       </div>
       <div class="rank-meta">
         <span v-if="metaLine" class="rank-meta-text">{{ metaLine }}</span>
-        <span v-else-if="loading" class="rank-meta-text">正在从官方源拉取…</span>
         <button
           class="rank-refresh"
           :disabled="loading"
-          :title="`重新拉取榜单（${sourceNote || '主源 → 备源'}）`"
+          :title="`重新拉取榜单（${sourceNote || '官方源'}）`"
           @click="load"
         >
           <span v-if="loading" class="rank-spinner" />
@@ -90,6 +105,12 @@ onMounted(load);
           {{ loading ? "拉取中…" : "刷新" }}
         </button>
       </div>
+      <!-- 温和提示：官方源不可用 / 已回落到内置榜单，不再是红字报错 -->
+      <p v-if="notice" class="rank-notice">
+        ⚠️ {{ notice }}
+        <button class="rank-retry" :disabled="loading" @click="load">重试</button>
+      </p>
+      <!-- 仅当连内置榜单都拿不到（理论不会发生）才红字 -->
       <p v-if="error" class="rank-err">
         {{ error }}
         <button class="rank-retry" :disabled="loading" @click="load">重试</button>
@@ -118,7 +139,8 @@ onMounted(load);
             <span class="podium-icon">{{ iconOf(s) }}</span>
             <div class="podium-name" :title="s.name">{{ s.name }}</div>
             <div class="podium-author">{{ s.author }}</div>
-            <div class="podium-stars">⭐ {{ s.stars }}</div>
+            <div v-if="s.stars > 0" class="podium-stars">⭐ {{ s.stars }}</div>
+            <div v-else class="podium-stars">{{ srcBadge(s) }}</div>
             <p class="podium-desc" :title="s.desc">{{ s.desc }}</p>
             <button
               class="rank-btn"
@@ -127,7 +149,7 @@ onMounted(load);
               @click="installSkill(s)"
             >
               <span v-if="installingKey === `${s.source}:${s.owner}/${s.repo}`" class="rank-spinner light" />
-              {{ rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬" }}
+              {{ btnLabel(s) }}
             </button>
           </div>
           <div class="podium-base" />
@@ -146,8 +168,8 @@ onMounted(load);
           <div class="rank-main">
             <div class="rank-row-top">
               <span class="rank-name" :title="s.name">{{ s.name }}</span>
-              <span class="rank-src" :class="s.source">{{ s.source === "github" ? "GH" : "GT" }}</span>
-              <span class="rank-stars">⭐ {{ s.stars }}</span>
+              <span class="rank-src" :class="s.source">{{ srcBadge(s) }}</span>
+              <span v-if="s.stars > 0" class="rank-stars">⭐ {{ s.stars }}</span>
             </div>
             <div class="rank-row-sub">
               <span class="rank-author">{{ s.author }}</span>
@@ -162,13 +184,14 @@ onMounted(load);
             @click="installSkill(s)"
           >
             <span v-if="installingKey === `${s.source}:${s.owner}/${s.repo}`" class="rank-spinner light" />
-            {{ rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬" }}
+            {{ btnLabel(s) }}
           </button>
         </div>
       </div>
 
       <p class="rank-foot">
-        榜单由官方每日筛选维护（{{ sourceNote }}）· 点击【一键吞噬】按来源安装：
+        数据源：{{ sourceNote }} · 内置条目随安装包分发（无需安装、不可卸载）；
+        榜单条目可经官方 skill-rank.json 云端更新，点击【一键吞噬】按来源安装：
         Gitee → 技能库（skills/），GitHub → 技能插件（plugins/，安全扫描 + 热重载）
       </p>
     </template>
@@ -265,6 +288,21 @@ onMounted(load);
   margin: 0;
   font-size: 11.5px;
   color: var(--error);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/* 温和提示：官方源不可用但已回落内置榜单（不是错误，别用红字吓人） */
+.rank-notice {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #d9a441;
+  background: rgba(217, 164, 65, 0.1);
+  border: 1px solid rgba(217, 164, 65, 0.28);
+  border-radius: 6px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -476,6 +514,11 @@ onMounted(load);
 .rank-src.gitee {
   background: rgba(200, 80, 60, 0.16);
   color: #e07a5f;
+}
+.rank-src.builtin {
+  background: rgba(90, 190, 120, 0.16);
+  color: #5abe78;
+  font-family: inherit;
 }
 .rank-stars {
   margin-left: auto;
