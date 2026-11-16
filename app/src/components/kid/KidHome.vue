@@ -4,6 +4,7 @@
 // 出错时只给孩子看可爱话术，绝不露出红色编译错误。
 import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
@@ -204,16 +205,48 @@ function toggleVoice() {
   }
 }
 
-// —— 📸 选张图（复用现有 sendWebImage；儿童模式下自动恢复/隐藏 Webview）——
-async function pickAndSendImage() {
+// —— 📸 多模态相机（V8.2 阶段一）：选图 → 缩略图预览 → 连同文字一起发给 AI ——
+// 待发送的本地图片（选图后先预览，不立即发送；点「🚀 变出游戏」才真正进图像链路）
+const pendingImage = ref<{ path: string; name: string; url: string } | null>(null);
+/** 选图后预设的提问文案（孩子点相机后，AI 会这样问照片里的内容） */
+const PHOTO_PROMPT = "问问 AI，这里面装了什么呀？";
+
+/** 📸 点相机：调起本地文件选择器（限图片），选中后放输入框上方预览，不立即发送 */
+async function pickPhoto() {
   if (shotBusy.value) return;
   playMagicSfx();
   shotBusy.value = true;
-  let needHideAgain = false;
   try {
     const path = await api.pickImage();
     if (!path) return;
-    // 儿童模式下 Webview 被硬隐藏到屏幕外；选好图后临时拉回来注入图片
+    // 缩略图走 Tauri asset 协议（csp=null 无 CSP 限制；Windows 反斜杠路径 convertFileSrc 会归一）
+    const url = convertFileSrc(path);
+    const name = path.split(/[\\/]/).pop() || "照片";
+    pendingImage.value = { path, name, url };
+    // 预设 Prompt：孩子点相机，AI 就问「这里面装了什么呀？」
+    draft.value = PHOTO_PROMPT;
+    toast.push("照片选好啦！看看预览对不对，点「🚀 变出游戏」发给 AI～", 3200);
+  } catch (e) {
+    toast.push("选图时出了点小问题，请再试一次～", 3000);
+    console.warn("pickPhoto failed", errMsg(e));
+  } finally {
+    shotBusy.value = false;
+  }
+}
+
+/** ✕ 移除已选照片（不发送） */
+function clearPhoto() {
+  pendingImage.value = null;
+  if (draft.value === PHOTO_PROMPT) draft.value = "";
+}
+
+/** 把已预览的照片连同文字发给网页 AI（儿童模式下自动恢复/隐藏 Webview） */
+async function sendPhoto(prompt: string): Promise<boolean> {
+  const img = pendingImage.value;
+  if (!img) return false;
+  let needHideAgain = false;
+  try {
+    // 儿童模式下 Webview 被硬隐藏到屏幕外；发送前临时拉回来注入图片
     if (!webchat.mounted || kid.enabled) {
       needHideAgain = kid.enabled && webchat.mounted;
       await webchat.restoreWebview(false);
@@ -221,20 +254,20 @@ async function pickAndSendImage() {
       await new Promise((r) => setTimeout(r, 350));
       if (!webchat.mounted) {
         const err = await webchat.attach();
-        if (err) return;
+        if (err) return false;
       }
     }
-    await api.sendWebImage(path, "请参考这张图片，帮我写一个对应的、好玩的小游戏程序。");
-    toast.push("✅ 图片已发给 AI 叔叔，正在帮你做游戏…");
+    await api.sendWebImage(img.path, prompt);
+    return true;
   } catch (e) {
-    toast.push("发图片时出了点小问题，请再试一次～", 3000);
+    toast.push("发照片时出了点小问题，请再试一次～", 3000);
     console.warn("sendWebImage failed", errMsg(e));
+    return false;
   } finally {
-    // 如果之前因为儿童模式拉回来了，用完立刻藏好
+    // 用完立刻藏好（儿童模式后台静默跑生成，孩子在游戏大厅等结果）
     if (needHideAgain) {
       void webchat.hardHideWebview();
     }
-    shotBusy.value = false;
   }
 }
 
@@ -452,7 +485,9 @@ const askText = computed(() =>
 
 const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !repairing.value);
 
-/** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针） */
+/** 🚀 变出游戏：套用现有主循环（路由 → 网页生成 → RPA 抓取 → 编译 → 探针）。
+ *  已选照片时走「图片 + 文字」多模态链路（sendWebImage 注入网页附件框并自动发送）；
+ *  纯文字则走 orchestrator 常规派发。 */
 async function dispatch() {
   if (!canSend.value) return;
   playMagicSfx();
@@ -466,6 +501,16 @@ async function dispatch() {
   }
   sending.value = true;
   try {
+    // 🖼️ 有照片：图片 + 文字一起发（孩子问「这里面装了什么呀？」等）
+    if (pendingImage.value) {
+      const ok = await sendPhoto(draft.value.trim());
+      if (ok) {
+        toast.push("✅ 照片已发给 AI，正在帮你看看里面有什么～", 3200);
+        pendingImage.value = null;
+        draft.value = "";
+      }
+      return;
+    }
     const ok = await orchestrator.dispatch(draft.value.trim());
     if (ok) draft.value = "";
   } finally {
@@ -593,6 +638,16 @@ function fmtSize(bytes: number): string {
       <h1 class="hello">你好呀！👋</h1>
       <p class="ask" :class="{ done: agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
 
+      <!-- 🖼️ 相机选图预览：可爱缩略图 + 文件名 + ✕ 移除（点「🚀 变出游戏」才真正发给 AI） -->
+      <div v-if="pendingImage" class="photo-preview">
+        <img :src="pendingImage.url" class="photo-thumb" alt="已选照片预览" />
+        <div class="photo-meta">
+          <span class="photo-name">📷 {{ pendingImage.name }}</span>
+          <span class="photo-hint">AI 会看看这张照片里有什么，点「🚀 变出游戏」发出去</span>
+        </div>
+        <button class="photo-remove" title="移除这张照片" @click="clearPhoto">✕</button>
+      </div>
+
       <textarea
         v-model="draft"
         class="big-input"
@@ -614,8 +669,14 @@ function fmtSize(bytes: number): string {
           <span v-else-if="speechSupported">💬 语音说话</span>
           <span v-else>💬 语音（暂不支持）</span>
         </button>
-        <button class="big-btn photo" :disabled="shotBusy" title="选一张本地图片让 AI 参考" @click="pickAndSendImage">
-          {{ shotBusy ? "⏳ 发送中" : "📸 选张图" }}
+        <button
+          class="big-btn photo"
+          :class="{ picked: !!pendingImage }"
+          :disabled="shotBusy"
+          title="拍张照片让 AI 看看里面有什么（选图后先预览再发送）"
+          @click="pickPhoto"
+        >
+          {{ shotBusy ? "⏳ 打开相册…" : pendingImage ? "📸 已选照片" : "📸 拍张照片" }}
         </button>
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
           {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
@@ -819,7 +880,8 @@ function fmtSize(bytes: number): string {
   0%, 100% { box-shadow: 0 4px 12px rgba(224, 49, 49, 0.45); transform: scale(1); }
   50%      { box-shadow: 0 4px 22px rgba(224, 49, 49, 0.85); transform: scale(1.04); }
 }
-.big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); }
+.big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); font-size: 19px; }
+.big-btn.photo.picked { background: linear-gradient(135deg, #ffd43b, #ffa94d); }
 /* 主 CTA 用主题色 + 自动对比文字（视觉防呆） */
 .big-btn.go {
   background: var(--kid-primary); color: var(--kid-on-primary);
@@ -827,6 +889,38 @@ function fmtSize(bytes: number): string {
   font-size: 19px; padding: 14px 34px;
   transition: background 0.3s ease, color 0.3s ease;
 }
+
+/* —— 🖼️ 相机选图预览：圆角缩略图 + 文件名 + ✕ 移除，位于输入框上方 —— */
+.photo-preview {
+  display: flex; align-items: center; gap: 12px;
+  margin: 0 0 12px; padding: 10px 14px;
+  border-radius: 18px; background: #fff;
+  border: 3px dashed var(--kid-primary-light);
+  box-shadow: 0 3px 14px var(--kid-primary-light);
+  animation: photo-in 0.28s ease;
+}
+@keyframes photo-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.photo-thumb {
+  width: 64px; height: 64px; border-radius: 14px;
+  object-fit: cover; border: 2px solid var(--kid-primary-light);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+.photo-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.photo-name {
+  font-size: 14px; font-weight: 700; color: #3a3a4a;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.photo-hint { font-size: 12.5px; color: #8a7a9a; }
+.photo-remove {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%;
+  border: none; cursor: pointer; background: #ffe3e3; color: #e03131;
+  font-size: 16px; font-weight: 700; line-height: 1;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+.photo-remove:hover { transform: scale(1.12); background: #ffc9c9; }
 .big-btn.trial { background: linear-gradient(135deg, #b197fc, #845ef7); }
 .trial-hint {
   margin: 12px auto 0; max-width: 520px;
