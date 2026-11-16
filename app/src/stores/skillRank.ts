@@ -57,6 +57,9 @@ interface SkillRankFile {
   skills: RankSkill[];
 }
 
+/** 内置数据提示文案（刘总定稿原话，界面用极小黄字展示，不吓人） */
+export const BUILTIN_HINT = "当前展示为内置数据，网络恢复后将自动同步";
+
 /**
  * 官方天梯数据源（按顺序尝试，任一成功即停）。
  * 主源放在**确实存在且可访问**的主仓库根目录（git remote origin = WebToExe/WebToExeLhm），
@@ -73,6 +76,36 @@ function sourceLabel(url: string): string {
   if (url.includes("gitee.com/WebToExe/WebToExeLhm")) return "Gitee 官方源";
   if (url.includes("gitee.com")) return "Gitee 镜像源";
   return "GitHub 官方源";
+}
+
+/**
+ * 解析并规范化 skill-rank.json 文本（本地内置与云端共用同一套校验）。
+ * 返回 null = 格式不合法（skills 缺失/为空/JSON 坏），调用方据此决定是否覆盖。
+ */
+function parseRankSkills(text: string): { items: RankSkill[]; updatedAt: string } | null {
+  let parsed: SkillRankFile;
+  try {
+    parsed = JSON.parse(text) as SkillRankFile;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed.skills) || !parsed.skills.length) return null;
+  const items = parsed.skills
+    .map((s, i): RankSkill => ({
+      rank: Number.isFinite(s.rank) ? s.rank : i + 1,
+      name: String(s.name ?? s.repo ?? `技能${i + 1}`),
+      author: String(s.author ?? s.owner ?? "官方"),
+      owner: String(s.owner ?? ""),
+      repo: String(s.repo ?? ""),
+      source: s.source === "github" ? "github" : s.source === "builtin" ? "builtin" : "gitee",
+      kind: s.kind === "plugin" ? "plugin" : s.kind === "skill" ? "skill" : undefined,
+      stars: Number.isFinite(s.stars) ? s.stars : 0,
+      downloads: Number.isFinite(s.downloads) ? s.downloads : 0,
+      desc: String(s.desc ?? ""),
+      icon: s.icon || "",
+    }))
+    .sort((a, b) => a.rank - b.rank);
+  return { items, updatedAt: parsed.updatedAt ?? "" };
 }
 
 export const useSkillRankStore = defineStore("skillRank", {
@@ -116,70 +149,67 @@ export const useSkillRankStore = defineStore("skillRank", {
       return useSkillsStore().list.some((x) => x.name === s.repo || x.title === s.name);
     },
 
-    /** 用随包内置榜单填充（同步、零网络，保证面板打开即有内容） */
-    applyBuiltin(): void {
+    /**
+     * 用随包内置榜单填充：优先读 resources/skill-rank.json（Rust 内嵌，零网络），
+     * 读不到再退回编译期 TS 常量（极端保险，保证面板永不空白）。
+     */
+    async applyBuiltin(): Promise<void> {
+      try {
+        const r = await api.readBuiltinSkillRank();
+        const parsed = r.ok ? parseRankSkills(r.text) : null;
+        if (parsed) {
+          this.items = parsed.items;
+          this.usingBuiltin = true;
+          this.sourceNote = "内置榜单（随包发布）";
+          this.updatedAt = parsed.updatedAt;
+          return;
+        }
+      } catch {
+        // 命令不可用（老版本内核 / 单测环境）→ 走 TS 常量兜底
+      }
       this.items = BUILTIN_RANK.map((s) => ({ ...s }));
       this.usingBuiltin = true;
       this.sourceNote = "内置榜单（随包发布）";
       this.updatedAt = "";
     },
 
-    /** 拉取天梯榜单：① 官方源覆盖 → ② 仓库搜索补充 → ③ 保持内置榜单（不报错） */
+    /**
+     * 加载榜单（刘总定稿的三步）：
+     * ① 本地兜底：先渲染 resources 内置榜单，面板不空不转圈；
+     * ② 云端拉取：静默请求 Gitee 官方 raw 链接，成功且格式校验通过 → 无缝覆盖；
+     * ③ 拉取失败：静默保持内置数据，只留一条极小黄字提示「网络恢复后自动同步」。
+     * 全程不产生红字 error（error 仅留给「内置数据都读不到 + 云端也空」的极端情况）。
+     */
     async load(): Promise<void> {
       if (this.loading) return;
       this.loading = true;
       this.error = "";
-      this.notice = "";
-      // 首屏秒出内置榜单：无论后面网络如何，面板都不会空白、不会标红
-      if (!this.items.length) this.applyBuiltin();
+      // ① 本地兜底
+      if (!this.items.length) await this.applyBuiltin();
       const failures: string[] = [];
       try {
+        // ② 云端：按序尝试官方源，第一个校验通过的就覆盖
         for (const url of SKILL_RANK_SOURCES) {
           const r = await api.fetchRawText(url);
           if (!r.ok) {
             failures.push(`${sourceLabel(url)}：${r.error ?? "未知"}`);
             continue;
           }
-          try {
-            const parsed = JSON.parse(r.text) as SkillRankFile;
-            if (!Array.isArray(parsed.skills) || !parsed.skills.length) {
-              failures.push(`${sourceLabel(url)}：数据格式异常（skills 为空）`);
-              continue;
-            }
-            // 规范化：字段容错（官方 JSON 可能缺字段），按 rank 升序稳定排序
-            this.items = parsed.skills
-              .map((s, i): RankSkill => ({
-                rank: Number.isFinite(s.rank) ? s.rank : i + 1,
-                name: String(s.name ?? s.repo ?? `技能${i + 1}`),
-                author: String(s.author ?? s.owner ?? "官方"),
-                owner: String(s.owner ?? ""),
-                repo: String(s.repo ?? ""),
-                source:
-                  s.source === "github"
-                    ? "github"
-                    : s.source === "builtin"
-                      ? "builtin"
-                      : "gitee",
-                kind: s.kind === "plugin" ? "plugin" : s.kind === "skill" ? "skill" : undefined,
-                stars: Number.isFinite(s.stars) ? s.stars : 0,
-                downloads: Number.isFinite(s.downloads) ? s.downloads : 0,
-                desc: String(s.desc ?? ""),
-                icon: s.icon || "",
-              }))
-              .sort((a, b) => a.rank - b.rank);
-            this.updatedAt = parsed.updatedAt ?? "";
-            this.sourceNote = sourceLabel(url);
-            this.usingBuiltin = false;
-            this.error = "";
-            this.notice = "";
-            return;
-          } catch (e) {
-            failures.push(`${sourceLabel(url)}：JSON 解析失败（${errMsg(e)}）`);
+          const parsed = parseRankSkills(r.text);
+          if (!parsed) {
+            failures.push(`${sourceLabel(url)}：数据格式异常（skills 缺失或为空）`);
+            continue;
           }
+          this.items = parsed.items;
+          this.updatedAt = parsed.updatedAt;
+          this.sourceNote = sourceLabel(url);
+          this.usingBuiltin = false;
+          this.error = "";
+          this.notice = "";
+          return;
         }
         // 官方源全挂：再试一次仓库搜索（Gitee/GitHub 双源，可能为空）
-        // 注意：这一步只是「有机会拿到更新鲜的社区榜」，拿不到也不能报错——
-        // 内置榜单已经渲染在面板上了，标红只会让用户以为功能坏了。
+        // 拿到就用更新鲜的社区榜；拿不到就静默保持内置数据，绝不报错。
         try {
           const page = await api.searchSkillRepos("skill", 1, 20);
           const items = (page.items ?? [])
@@ -202,21 +232,25 @@ export const useSkillRankStore = defineStore("skillRank", {
             this.updatedAt = new Date().toISOString();
             this.sourceNote = "技能仓库热榜（官方源不可用）";
             this.usingBuiltin = false;
-            this.notice = "官方榜单暂不可用，当前显示社区技能仓库热榜。";
+            this.notice = BUILTIN_HINT;
             return;
           }
         } catch (e) {
           failures.push(`仓库热榜兜底失败：${errMsg(e)}`);
         }
-        // 全部失败：保留内置榜单，只给温和提示（绝不标红）
-        this.applyBuiltin();
-        this.notice = `官方榜单暂不可用（${failures[0] ?? "网络不可达"}），当前显示随包内置榜单，稍后点【刷新】重试。`;
+        // ③ 静默失败：保持内置数据
+        if (!this.items.length) await this.applyBuiltin();
       } catch (e) {
         // 极端异常同样兜到内置榜单
-        this.applyBuiltin();
-        this.notice = `官方榜单拉取异常（${errMsg(e)}），当前显示随包内置榜单。`;
+        if (!this.items.length) await this.applyBuiltin();
+        failures.push(errMsg(e));
       } finally {
         this.loading = false;
+      }
+      if (this.usingBuiltin) {
+        this.notice = BUILTIN_HINT;
+      } else if (failures.length && !this.error) {
+        this.notice = BUILTIN_HINT;
       }
     },
 

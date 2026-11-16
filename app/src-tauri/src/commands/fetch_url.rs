@@ -87,6 +87,26 @@ fn strip_html(html: &str) -> String {
     out.trim().to_string()
 }
 
+/// 内置天梯榜单：随包打进 resources/skill-rank.json，`include_str!` 编译期内嵌。
+///
+/// 为什么既要放 resources 又要 include_str!：resources 便于运维直接替换文件，
+/// include_str! 保证即使打包遗漏（历史上 `tauri.conf.json` 的 `resources:["resources/*"]`
+/// 只收直接文件、不递归子目录）也一定能读到。两者是同一份内容。
+const BUILTIN_SKILL_RANK: &str = include_str!("../../resources/skill-rank.json");
+
+/// read_builtin_skill_rank() -> { ok, text, error? }
+///
+/// 天梯热榜的本地兜底数据：返回随包内置的 skill-rank.json 原始文本，
+/// 前端优先用它渲染（离线可用、零网络等待），再静默拉官方源覆盖。
+#[tauri::command]
+pub fn read_builtin_skill_rank() -> FetchUrlResult {
+    FetchUrlResult {
+        ok: true,
+        text: BUILTIN_SKILL_RANK.to_string(),
+        error: None,
+    }
+}
+
 /// fetch_raw_text({ url }) -> { ok, text, error? }
 ///
 /// V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本。

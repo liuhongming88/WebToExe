@@ -368,6 +368,7 @@ pub fn run() {
             commands::brain::dev_generate_code,
             commands::fetch_url::fetch_raw_text,
             commands::fetch_url::fetch_url_text,
+            commands::fetch_url::read_builtin_skill_rank,
             commands::scrapling_bridge::fetch_via_scrapling,
             commands::scrapling_bridge::scrapling_health,
             commands::scrapling_bridge::get_web_chat_url,
@@ -524,6 +525,11 @@ pub fn run() {
             // 端口默认 8787（WTE_GATEWAY_PORT 可覆盖）；被占用时自动上浮到 8791 之前，
             // 真实端口由 gateway::active_port() 回写，Rust 侧请求地址自动纠正。
             // 设 WTE_GATEWAY=off 可整体关闭。
+            // 端口自愈（启动即做）：把历史版本写进 brain.json / providers.json 的
+            // 「顺延端口」（8788…8791）归一回落 8787 并落盘。否则网关回到 8787 时
+            // 配置仍指向 8788 → 表现就是「网关在跑却连不上」（8788 端口报错）。
+            brain::heal_persisted_local_endpoints();
+
             let gateway_on = std::env::var("WTE_GATEWAY").map(|s| s != "off").unwrap_or(true);
             if gateway_on {
                 let port: u16 = std::env::var("WTE_GATEWAY_PORT")

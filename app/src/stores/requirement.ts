@@ -204,11 +204,12 @@ export interface IntentCtx {
   freePool?: IntentResult | null;
 }
 
-/** 技能名 → 目标语言（cpp_gui/cpp_qt/cpp_console → cpp；mobile/bigdata/kid → html；python → python） */
+/** 技能名 → 目标语言（cpp_gui/cpp_qt/cpp_console → cpp；mobile/bigdata/kid/css/svg/gsap → html；python → python） */
 export function skillLanguageOf(skill: string): CodeLanguage | null {
   const s = (skill || "").toLowerCase();
   if (/python/.test(s)) return "python";
-  if (/mobile|bigdata|dashboard|kid|game|html|web/.test(s)) return "html";
+  if (/mobile|bigdata|dashboard|kid|game|html|web|css|svg|gsap|animation|explainer|anatomy/.test(s))
+    return "html";
   if (/cpp|qt|gui|console/.test(s)) return "cpp";
   return null;
 }
@@ -220,7 +221,7 @@ export function uiTypeFromSkill(skill: string): IntentDecision["ui_type"] {
   if (/console/.test(s)) return "console";
   if (/mobile/.test(s)) return "mobile";
   if (/bigdata|dashboard/.test(s)) return "dashboard";
-  if (/kid|game|html|web/.test(s)) return "web";
+  if (/kid|game|html|web|css|svg|gsap|animation|explainer|anatomy/.test(s)) return "web";
   return "";
 }
 
@@ -751,6 +752,8 @@ export function deliverableOf(language: CodeLanguage, gui: boolean, skill = ""):
   if (language === "html") {
     // 桌面大屏 / 看板技能 → 明确是 Windows 桌面 Web 应用（.exe），不再含含糊糊说成「手机 APK / 桌面 Web」
     if (/bigdata|dashboard/i.test(skill)) return "Windows 桌面 Web 大屏应用（.exe）";
+    if (/css|svg|gsap|animation|explainer|anatomy/i.test(skill))
+      return "Windows 桌面 Web 动画演示（.exe）";
     return "单文件 H5（手机 APK / Windows 桌面 Web 应用）";
   }
   if (language === "python") return "Windows 可执行程序（PyInstaller 打包 .exe）";

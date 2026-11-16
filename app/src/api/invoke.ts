@@ -249,6 +249,8 @@ export interface WelfareLoadDto {
   streak: number;
   lastClaimDate: string;
   lastSync: number;
+  /** 上次 Token 雷达扫描时间（毫秒；0=从未） */
+  lastRadar: number;
   storePath: string;
   fresh: boolean;
 }
@@ -263,6 +265,51 @@ export interface WelfareSyncDto {
   results: WelfareProbeDto[];
   campaigns: WelfareCampaignDto[];
   lastSync: number;
+  elapsedMs: number;
+}
+
+/** Token 雷达提取的单条福利（本地 LLM 从厂商官方页结构化提取） */
+export interface RadarItemDto {
+  platform: string;
+  freeQuota: string;
+  condition: string;
+  activityLink: string;
+  deadline?: string;
+  sourceUrl?: string;
+}
+
+/** 单个源的雷达扫描结果 */
+export interface RadarSourceResultDto {
+  id: string;
+  url: string;
+  ok: boolean;
+  /** 实际走到的降级层级：regex（Tier2）/ llm（Tier3）/ skipped（静默放弃） */
+  stage: string;
+  /** 抓取超时（>5s）= true */
+  timeout: boolean;
+  /** LLM 输出但校验被丢弃的条数 */
+  filtered: number;
+  bodyChars: number;
+  items: number;
+  latencyMs: number;
+  error?: string | null;
+}
+
+/** welfare_radar 返回：Token 雷达扫描（抓厂商官方页 → 本地 LLM 提取 JSON → 渲染卡牌） */
+export interface WelfareRadarDto {
+  ok: boolean;
+  rateLimited: boolean;
+  retryAfterSecs: number;
+  /** 成功获取 X 条新福利（Tier2 正则命中 + Tier3 LLM 校验通过） */
+  fetched: number;
+  /** 已过滤 Y 条无效数据（LLM 校验丢弃 + 正则未命中静默） */
+  filtered: number;
+  /** 任一源抓取超时（>5s）= true → 前端提示「网络超时，已使用本地数据」 */
+  timeout: boolean;
+  items: RadarItemDto[];
+  sources: RadarSourceResultDto[];
+  campaigns: WelfareCampaignDto[];
+  lastRadar: number;
   elapsedMs: number;
 }
 
@@ -1557,6 +1604,8 @@ export const api = {
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
   /** V8.0 Skill 天梯热榜：拉取官方维护的 skill-rank.json 原始文本（no_proxy 直连，不剥 HTML，供 JSON.parse） */
   fetchRawText: (url: string) => invoke<FetchUrlResult>("fetch_raw_text", { url }),
+  /** Skill 天梯热榜 · 随包内置榜单：读 resources/skill-rank.json（编译期内嵌，离线可用、零网络等待） */
+  readBuiltinSkillRank: () => invoke<FetchUrlResult>("read_builtin_skill_rank"),
   /** 🎁 Token 福利：读取本地 JSON 库（活动列表 + 领取状态 + 连续天数 + 上次同步） */
   welfareLoad: () => invoke<WelfareLoadDto>("welfare_load"),
   /** 🎁 Token 福利：领取状态落盘（%APPDATA%/WebToExeLhm/welfare/state.json，原子写） */
@@ -1568,6 +1617,9 @@ export const api = {
   welfareSync: () => invoke<WelfareSyncDto>("welfare_sync"),
   /** 🎁 Token 福利：单条重新核实 */
   welfareVerify: (id: string) => invoke<WelfareProbeDto>("welfare_verify", { id }),
+  /** 📡 Token 雷达（隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON →
+   *  落盘 free_tokens.json → 合并回活动列表。安全红线：不抓 AIHOT；节流 300s。 */
+  welfareRadar: () => invoke<WelfareRadarDto>("welfare_radar"),
   /** V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key、零体积增量）。
    *  纯 HTTP 无状态 JSON-RPC tools/call；limit 默认 10 上限 50；type/category/tag/cursor 可选。 */
   promptSearch: (args: {

@@ -112,8 +112,14 @@ fn normalize_language(raw: &str) -> String {
     } else if r.starts_with("mobile")
         || r.starts_with("html")
         || r.starts_with("kid")
+        || r.starts_with("css")
+        || r.starts_with("svg")
+        || r.starts_with("gsap")
         || r.contains("dashboard")
         || r.contains("大屏")
+        || r.contains("animation")
+        || r.contains("explainer")
+        || r.contains("anatomy")
     {
         "html".to_string()
     } else {
@@ -122,7 +128,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 9] = [
+const BUILTIN_SKILLS: [&str; 12] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -132,6 +138,10 @@ const BUILTIN_SKILLS: [&str; 9] = [
     "mobile_web",
     "bigdata_dashboard",
     "kid_game_ui",
+    // V8.1 纯代码技能接入（刘总评估：只接入 HTML/CSS/SVG 纯代码，不接强依赖付费 API 的技能）
+    "css_animation",
+    "gsap_explainer",
+    "svg_anatomy",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -695,13 +705,145 @@ function restart() { /* 重置分数、状态、计时器、弹窗 */ }
 - 代码长度 300~900 行；低于 200 行说明太简陋，超过 1200 行说明写了冗余内容。
 "#;
 
+const CSS_ANIMATION_MD: &str = r#"---
+name: css_animation
+description: 纯 CSS + HTML 科技感动画演示——零 JS 库、零 CDN、零网络，单文件套 WebView 壳出桌面 exe
+---
+
+# 技能：科技感动画演示（css_animation）
+
+你正在编写一个「科技感动画演示」页面，平台会把这个单文件 HTML 直接套进 WebView 壳，
+打包成独立的桌面端 `动画演示.exe`（默认 1280×720，可按需求全屏）。
+
+## 硬性约束（零妥协）
+1. **单文件** index.html（以 `<!DOCTYPE html>` 开头）：HTML + `<style>` CSS 全内联，**不拆文件**。
+2. **纯 CSS 动画**：禁止任何 JS 动画库（GSAP / anime.js / Three.js 一律不用）；`<script>` 只允许放
+   极小量的辅助 JS（如「再播放一次」按钮、显示当前帧的调试读数），**动画本身必须由
+   `@keyframes` + `animation` 属性驱动**，严禁用 JS 定时器拼动画。
+3. **零网络**：严禁引用 CDN、网络字体、在线图片、外部视频。图标/光点用 CSS 渐变、边框、
+   伪元素与 Emoji 现画。
+4. 代码必须完整放在 ```html 代码块中，严禁截断。
+
+## 科技感视觉铁律（复用大屏色板）
+1. 深色科技风：`background: #0B0F19`，局部面板 `#111627` / `#151B2E`。
+2. 主色：科技蓝 `#2FA8FF`、霓虹紫 `#9D4BFF`、翠绿 `#00E5A0`、警示橙 `#FF8A3D`。
+3. 发光：`box-shadow: 0 0 24px rgba(47,168,255,0.25)`；文字允许 `text-shadow` 霓虹。
+4. 严禁：纯白背景、卡通 emoji 满屏、圆角 > 8px、乱发光。
+
+## 演示内容（至少做满 4 个场景，每场景独立 `<section>`）
+1. **霓虹流光标题**：文字渐变流动（`background-clip: text` + `background-position` 动画）。
+2. **粒子星轨**：多个 `.dot` 沿椭圆轨道公转（`transform: rotate() translateX() rotate(-…)`），
+   用 `animation-delay` 错开相位形成拖尾。
+3. **扫描线 / 雷达**：一条 `linear-gradient` 横条做垂直往复扫描；雷达用
+   `conic-gradient(from 0deg, rgba(47,168,255,0.5), transparent 60deg)` 旋转。
+4. **数据脉冲**：若干 `.bar` 柱状图做 `scaleY` 呼吸，或 `.pulse` 圆点做 `scale + opacity` 心跳。
+5. **缓动演示（可选）**：一个小球按 `cubic-bezier` / `ease-in-out` 等不同缓动弹跳，标注缓动名。
+
+## 动画规范
+- 每个 `@keyframes` 必须注释用途；动画时长 2s~8s，禁止 <300ms 的闪屏动画。
+- 用 `prefers-reduced-motion: reduce` 时降级为静态展示（尊重系统减弱动效）。
+- 提供「再播放一次」按钮（仅重启动画，无需刷新页面）。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的 ```html 代码块。
+- 中文 UTF-8，禁止乱码；禁止半角全角混排。
+- 代码长度 200~600 行；低于 120 行说明太简陋。
+"#;
+
+const GSAP_EXPLAINER_MD: &str = r#"---
+name: gsap_explainer
+description: GSAP CDN 复杂时间轴网页动画——timeline / stagger / ease 编排，单文件套 WebView 壳出桌面 exe
+---
+
+# 技能：GSAP 时间轴动画（gsap_explainer）
+
+你正在编写一个「复杂时间轴控制」的网页动画演示，平台会把这个单文件 HTML 直接套进
+WebView 壳，打包成独立的桌面端 `动画演示.exe`（默认 1280×720）。
+
+## 技术栈
+- **单文件** index.html（以 `<!DOCTYPE html>` 开头）：HTML + `<style>` CSS + `<script>` JS 全内联。
+- **GSAP 3** 通过 CDN 引入，主链 + 备用链都写上：
+  `<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>`
+  `<script src="https://unpkg.com/gsap@3.12.5/dist/gsap.min.js"></script>`（加载失败自动回退）。
+  需要滚动触发时再加 `ScrollTrigger` 插件（同样双链 CDN）。
+- 其余一律原生 JS；不引 Vue/React/jQuery。
+
+## 硬性约束
+1. 只输出一个完整 index.html；CSS/JS 全内联，**不拆文件**。
+2. 必须用 `gsap.timeline()` 组织动画，至少包含一次 **stagger（批量错峰）** 与一次
+   **position 参数（时间轴并行/重叠）** 编排。
+3. 所有动画目标用 `gsap.to / from / fromTo`，禁止用 CSS transition 拼复杂时间轴。
+4. **CDN 兜底**：`if (typeof gsap === "undefined")` 时页面显示「GSAP 加载失败，请联网后刷新」，
+   绝不在无 GSAP 时抛 JS 错误白屏。
+5. 中文 UTF-8，禁止乱码；禁止半角全角混排。
+
+## 视觉铁律
+- 深色科技风：`background: #0B0F19`，主色 `#2FA8FF` / `#9D4BFF` / `#00E5A0` / `#FF8A3D`。
+- 面板 `border: 1px solid rgba(47,168,255,0.35)` + `box-shadow` 发光。
+- 严禁纯白背景、卡通 emoji 满屏、圆角 > 8px。
+
+## 演示内容（时间轴编排示例，至少 3 幕）
+1. **开场**：标题文字 `fromTo`（`opacity:0 → 1` + `letterSpacing` 收拢）+ 底部横线 `scaleX 0→1`。
+2. **卡片入场**：多张 `.card` 用 `stagger: { each: 0.12, from: "start" }` 依次
+   `y:60 → 0` + `opacity`，同时主时间轴用 **position 参数**让标题淡出与卡片入场重叠。
+3. **图表脉冲**：柱状条 `scaleY` 弹性（`ease: "back.out(1.7)"`），数值用
+   `textContent` 计数器动画（`onUpdate` 读 `progress`）。
+4. **控制面板**（演示复杂时间轴控制能力）：「播放 / 暂停 / 反向 / 重播」按钮，
+   分别调 `tl.play() / tl.pause() / tl.reverse() / tl.restart()`；进度条显示
+   `tl.progress()`；`timeScale` 滑块调速（0.25×~4×）。
+5. **滚动触发（可选）**：`ScrollTrigger` 让段落进入视口时逐段 reveal。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的 ```html 代码块。
+- 代码长度 250~700 行；低于 150 行说明太简陋。
+"#;
+
+const SVG_ANATOMY_MD: &str = r#"---
+name: svg_anatomy
+description: 儿童模式专属——SVG 解剖图解（机器人的内部结构等），大按钮高对比，单文件套 WebView 壳出桌面 exe
+---
+
+# 技能：儿童 SVG 解剖图解（svg_anatomy）
+
+儿童模式专属技能。当小朋友说「画一个机器人的内部结构」「画一台汽车的内部」「画一个人的身体结构」时，
+你直接输出一段 **SVG** 图解，平台会把它套进 WebView 壳，打包成桌面端 `解剖图.exe`（窗口 900×640）。
+**只有儿童模式开启时才使用本技能**；专业模式遇到同类需求请走普通可视化技能。
+
+## 触发场景（小朋友原话示例）
+- 「画一个机器人的内部结构」→ 机器人剖视图：外壳半透明，内部齿轮、电池、电线、主板逐层标注。
+- 「画一台汽车的内部」→ 汽车侧剖图：发动机、座椅、方向盘、车轮标注。
+- 「画一个人的身体结构」→ 人体侧视图：骨骼/心脏/肺/胃等主要器官用中文标签标注。
+
+## 硬性约束
+1. **单文件** index.html（`<!DOCTYPE html>` 开头）：SVG 内联在 `<body>` 的 `<svg>` 里，
+   CSS 写 `<style>`，**零 JS 逻辑**（或仅一个「放大/缩小」按钮，可选）。
+2. **SVG 必须自带 `viewBox`**（如 `0 0 900 640`）+ `width/height: 100%`，窗口缩放不失真。
+3. 所有部件用 `<g id>` 分组；需要标注的部件用 `<path>` / `<circle>` / `<rect>` 等基本图形**现画**，
+   **严禁引用外部图片或图标库**。
+4. 每个关键部件用中文标签 + 引线（`<line>` + `<text>`）标出名称，标签字号 ≥ 16px。
+5. 代码必须完整放在 ```html 代码块中，严禁截断。
+
+## 儿童视觉铁律（马卡龙果冻风，与 kid_game_ui 一致）
+1. 背景 `#FFF7F0`（奶白暖底）；面板/外壳用柔和圆角大色块（圆角 ≥ 20px）。
+2. 配色：马卡龙粉 `#FF8FB2`、奶黄 `#FFD98E`、薄荷绿 `#7BD8A9`、天蓝 `#8FD3FF`、葡萄紫 `#B79CFF`。
+3. **高对比**：部件描边用深一档的同色系（如粉配 `#E56A93`），文字用 `#4A3F55`，严禁荧光色刺眼。
+4. **大按钮**：可点元素 ≥ 48px；只保留必要的「放大/缩小/再画一次」。
+5. 严禁：尖角、小字（<14px）、纯黑背景、写实血腥元素、任何危险/恐怖暗示。
+6. 内部结构「半透明外壳」：用 `opacity: 0.45` 的轮廓 + 虚线 `stroke-dasharray` 示意「切开看内部」。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的 ```html 代码块。
+- 中文 UTF-8，禁止乱码；禁止半角全角混排。
+- 代码长度 120~500 行；低于 80 行说明部件太少，超过 600 行说明写了冗余内容。
+"#;
+
 fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 10;
+const BUILTIN_SKILL_VERSION: u32 = 11;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -733,6 +875,9 @@ pub fn ensure_default_skills() {
         ("mobile_web.md", MOBILE_WEB_MD),
         ("bigdata_dashboard.md", BIGDATA_DASHBOARD_MD),
         ("kid_game_ui.md", KID_GAME_UI_MD),
+        ("css_animation.md", CSS_ANIMATION_MD),
+        ("gsap_explainer.md", GSAP_EXPLAINER_MD),
+        ("svg_anatomy.md", SVG_ANATOMY_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -1669,6 +1814,9 @@ mod tests {
             MOBILE_WEB_MD,
             BIGDATA_DASHBOARD_MD,
             KID_GAME_UI_MD,
+            CSS_ANIMATION_MD,
+            GSAP_EXPLAINER_MD,
+            SVG_ANATOMY_MD,
         ] {
             assert!(md.contains("## 全局规则（最高优先级）"));
         }
@@ -1683,6 +1831,17 @@ mod tests {
         assert_eq!(normalize_language("kid_game_ui"), "html");
         assert_eq!(normalize_language("python"), "python");
         assert_eq!(normalize_language("cpp_gui"), "cpp");
+        // V8.1 纯代码技能：css/svg/gsap 一律走 html（web_exe 套壳出 exe），严禁落 cpp
+        assert_eq!(normalize_language("css_animation"), "html");
+        assert_eq!(normalize_language("gsap_explainer"), "html");
+        assert_eq!(normalize_language("svg_anatomy"), "html");
+        // 三个新技能必须带各自的关键约束
+        assert!(CSS_ANIMATION_MD.contains("@keyframes"));
+        assert!(CSS_ANIMATION_MD.contains("零网络") || CSS_ANIMATION_MD.contains("零 CDN"));
+        assert!(GSAP_EXPLAINER_MD.contains("gsap.timeline()"));
+        assert!(GSAP_EXPLAINER_MD.contains("cdn.jsdelivr.net"));
+        assert!(SVG_ANATOMY_MD.contains("viewBox"));
+        assert!(SVG_ANATOMY_MD.contains("儿童模式专属"));
     }
 
     #[test]
@@ -1695,6 +1854,10 @@ mod tests {
         assert!(dir.join("python.md").exists());
         assert!(dir.join("bigdata_dashboard.md").exists());
         assert!(dir.join("kid_game_ui.md").exists());
+        // V8.1 三个纯代码技能必须随包写入
+        assert!(dir.join("css_animation.md").exists());
+        assert!(dir.join("gsap_explainer.md").exists());
+        assert!(dir.join("svg_anatomy.md").exists());
         // 升级后的内置技能必须带当前版本标记 + 视觉质量层（儿童模式 UI 漂亮的根基）
         let gui = std::fs::read_to_string(dir.join("cpp_gui.md")).unwrap();
         assert!(

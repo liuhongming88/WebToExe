@@ -418,6 +418,41 @@ pub fn load_config() -> BrainConfig {
     cfg
 }
 
+/// 文本里是否残留「网关顺延端口」（8788…8791）的本机地址。
+fn contains_floated_local_port(text: &str) -> bool {
+    for p in (crate::gateway::DEFAULT_PORT + 1)..=crate::gateway::MAX_PORT {
+        if text.contains(&format!("127.0.0.1:{p}")) || text.contains(&format!("localhost:{p}")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 启动自愈：把历史上被写进配置的「顺延端口」归一回落 8787 并**落盘**。
+///
+/// 为什么需要：v8.0.0 及更早版本在 8787 被第三方占用时会上浮到 8788，并把 8788 写进
+/// `brain.json` / `providers.json`。下次启动网关回到 8787，配置却仍指向 8788 →
+/// 表现就是「网关明明在跑，却连不上 8788」（刘总实测的 8788 端口报错）。
+///
+/// `load_config` 只在**内存**里纠正（不写盘是它的设计），所以存量坏配置会一直躺在那，
+/// 每次启动都要靠运行期 rewrite 兜。这里补上一次性落盘，把脏文件真正洗干净。
+pub fn heal_persisted_local_endpoints() {
+    let dirty = [config_path(), providers_path()].iter().any(|p| {
+        std::fs::read_to_string(p)
+            .map(|t| contains_floated_local_port(&t))
+            .unwrap_or(false)
+    });
+    if !dirty {
+        return;
+    }
+    // load_config 读出来的值已经过 canonical 归一（8788 → 8787），直接存回即完成自愈
+    let cfg = load_config();
+    match save_config(cfg) {
+        Ok(_) => diag("[brain] 端口自愈：存量配置里的顺延端口（8788…8791）已归一回 8787 并落盘"),
+        Err(e) => diag(&format!("[brain] 端口自愈落盘失败（不阻塞启动）：{e}")),
+    }
+}
+
 /// 保存配置；地址必须带 http(s) 前缀，模型名不能为空。
 pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
     // 旧客户端只传顶层字段时，升级成一条 Provider，保证前端列表始终可渲染
@@ -4710,6 +4745,22 @@ mod tests {
             normalize_base_url(" http://127.0.0.1:3000/v1/chat/completions/ "),
             "http://127.0.0.1:3000/v1"
         );
+    }
+
+    /// 8788 端口报错的上游：存量配置里残留「网关顺延端口」必须能被识别出来。
+    #[test]
+    fn detects_floated_local_port_in_persisted_config() {
+        // 历史版本写进 brain.json / providers.json 的脏值
+        assert!(contains_floated_local_port(
+            r#"{"baseUrl":"http://127.0.0.1:8788/v1"}"#
+        ));
+        assert!(contains_floated_local_port("http://localhost:8791/v1"));
+        // 正常配置与非本机地址不能误判（否则每次启动都白写一次盘）
+        assert!(!contains_floated_local_port(
+            r#"{"baseUrl":"http://127.0.0.1:8787/v1"}"#
+        ));
+        assert!(!contains_floated_local_port("http://127.0.0.1:11434/v1"));
+        assert!(!contains_floated_local_port("https://api.deepseek.com/v1"));
     }
 
     /// 对接 DSH 网关的关键路径：`{base}/v1` + `sk-dsh-*` → 标准 OpenAI 请求（stream:true），

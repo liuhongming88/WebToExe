@@ -85,6 +85,9 @@ onMounted(load);
 
 <template>
   <div class="rank">
+    <!-- 静默提示：用内置数据时置顶一行极小黄字，说明不是软件坏了 -->
+    <p v-if="notice" class="rank-notice">{{ notice }}</p>
+
     <!-- 头部：标题 + 元信息 + 重试 -->
     <div class="rank-head">
       <div class="rank-title-row">
@@ -105,11 +108,6 @@ onMounted(load);
           {{ loading ? "拉取中…" : "刷新" }}
         </button>
       </div>
-      <!-- 温和提示：官方源不可用 / 已回落到内置榜单，不再是红字报错 -->
-      <p v-if="notice" class="rank-notice">
-        ⚠️ {{ notice }}
-        <button class="rank-retry" :disabled="loading" @click="load">重试</button>
-      </p>
       <!-- 仅当连内置榜单都拿不到（理论不会发生）才红字 -->
       <p v-if="error" class="rank-err">
         {{ error }}
@@ -293,20 +291,14 @@ onMounted(load);
   gap: 8px;
   flex-wrap: wrap;
 }
-/* 温和提示：官方源不可用但已回落内置榜单（不是错误，别用红字吓人） */
+/* 静默提示：用内置数据时置顶一行极小黄字（不打扰、不吓人） */
 .rank-notice {
   margin: 0;
-  padding: 6px 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 10px;
+  line-height: 1.4;
   color: #d9a441;
-  background: rgba(217, 164, 65, 0.1);
-  border: 1px solid rgba(217, 164, 65, 0.28);
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  opacity: 0.9;
+  user-select: none;
 }
 .rank-retry {
   padding: 2px 8px;
