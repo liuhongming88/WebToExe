@@ -346,7 +346,9 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             return Err(format!(
-                "隧道地址未就绪：{host} 在本机 DNS 仍解析不到（已等待 20 秒）。                 多为 Cloudflare 侧建域失败或本机 DNS 抖动，请重试；                 局域网内可直接改用 Tailscale"
+                "隧道地址未就绪：{host} 在本机 DNS 解析不到（已等待 20 秒）。\
+                 常见原因：本机/路由器屏蔽了 Cloudflare 域名（公司网、校园网、hosts 规则），\
+                 或 Cloudflare 侧建域失败。请换网络重试，同一局域网内可直接改用 Tailscale"
             ));
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
