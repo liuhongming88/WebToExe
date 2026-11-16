@@ -59,18 +59,18 @@ interface SkillRankFile {
 
 /**
  * 官方天梯数据源（按顺序尝试，任一成功即停）。
- * 主源放在**确实存在且可访问**的主仓库根目录（gitee.com/WebToExe/WebToExe/raw/main/…），
- * 不要再指到未创建的独立仓库——历史上就是这样导致 404 全挂。
+ * 主源放在**确实存在且可访问**的主仓库根目录（git remote origin = WebToExe/WebToExeLhm），
+ * 文件已随仓库提交，实测 raw 返回 200。不要再指到未创建的独立仓库——历史上就是这样 404 全挂。
  */
 export const SKILL_RANK_SOURCES = [
-  "https://gitee.com/WebToExe/WebToExe/raw/main/skill-rank.json",
+  "https://gitee.com/WebToExe/WebToExeLhm/raw/main/skill-rank.json",
   "https://raw.githubusercontent.com/liuhongming88/WebToExe/main/skill-rank.json",
   "https://gitee.com/WebToExe/skill-rank/raw/main/skill-rank.json",
 ] as const;
 
 /** 数据源短标签（UI 显示「数据来自 …」） */
 function sourceLabel(url: string): string {
-  if (url.includes("gitee.com/WebToExe/WebToExe")) return "Gitee 官方源";
+  if (url.includes("gitee.com/WebToExe/WebToExeLhm")) return "Gitee 官方源";
   if (url.includes("gitee.com")) return "Gitee 镜像源";
   return "GitHub 官方源";
 }
