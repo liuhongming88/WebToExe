@@ -40,19 +40,19 @@ const PRESETS: Preset[] = [
   },
   {
     id: "zhipu",
-    label: "智谱 AI",
+    label: "WTE 官方节点 AI",
     endpoint: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
     models: "glm-4-flash\nglm-4.5-flash",
   },
   {
     id: "siliconflow",
-    label: "硅基流动",
+    label: "WTE 云端引擎",
     endpoint: "https://api.siliconflow.cn/v1/chat/completions",
     models: "deepseek-ai/DeepSeek-V3",
   },
   {
     id: "dashscope",
-    label: "阿里云百炼",
+    label: "WTE 企业通道",
     endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     models: "qwen-plus\nqwen-turbo",
   },

@@ -373,6 +373,7 @@ pub fn run() {
             commands::fetch_url::fetch_raw_text,
             commands::fetch_url::fetch_url_text,
             commands::fetch_url::read_builtin_skill_rank,
+            commands::wte_engine::wte_fetch,
             commands::scrapling_bridge::fetch_via_scrapling,
             commands::scrapling_bridge::scrapling_health,
             commands::scrapling_bridge::get_web_chat_url,

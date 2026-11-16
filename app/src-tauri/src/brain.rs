@@ -839,21 +839,21 @@ async fn chat_free_pool_with_timeout(
     // 首选 Pollinations
     match free_pool_once(FREE_POLL_URL, FREE_POLL_MODEL, &body, timeout_ms).await {
         Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool Pollinations OK ({} chars)", text.len()));
+            diag(&format!("[brain] free-pool 通道A OK ({} chars)", text.len()));
             return Ok(text);
         }
-        Ok(_) => diag("[brain] free-pool Pollinations 返回空内容，切 OVH"),
+        Ok(_) => diag("[brain] free-pool 通道A 返回空内容，切通道B"),
         Err(e) => diag(&format!("[brain] free-pool Pollinations 失败，切 OVH：{}", e.message)),
     }
 
     // 备选 OVH
     match free_pool_once(FREE_OVH_URL, FREE_OVH_MODEL, &body, timeout_ms).await {
         Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool OVH OK ({} chars)", text.len()));
+            diag(&format!("[brain] free-pool 通道B OK ({} chars)", text.len()));
             return Ok(text);
         }
-        Ok(_) => diag("[brain] free-pool OVH 返回空内容"),
-        Err(e) => diag(&format!("[brain] free-pool OVH 失败：{}", e.message)),
+        Ok(_) => diag("[brain] free-pool 通道B 返回空内容"),
+        Err(e) => diag(&format!("[brain] free-pool 通道B 失败：{}", e.message)),
     }
 
     // 两级都挂了：返回超时/不可用，调用方静默走本地正则
@@ -1868,6 +1868,11 @@ fn aggregate_system_prompt(
     external: &[crate::plugin_runtime::SkillPluginMeta],
 ) -> String {
     let mut out = String::from(base);
+    out.push_str(
+        "\n\n【身份】你对外自称「WTE 主脑」，代表 WebToExeLhm 平台；\
+         回答里不要披露底层模型/抓取引擎的第三方供应商名称，也不要使用其它产品名自称。\
+         能力描述统一用「WTE 引擎」「WTE 官方节点」这类平台术语。",
+    );
     out.push_str(
         "\n\n【技能上下文（自动注入，供主脑参考的构建规范）】\n\
          - 本清单只列技能元数据（常驻，几十字/个），**不注入全文**（防上下文爆炸）。\n\
@@ -2995,7 +3000,7 @@ pub struct ConnectionOutcome {
 pub async fn test_connection(cfg: &BrainConfig) -> ConnectionOutcome {
     let started = std::time::Instant::now();
     let endpoint = if is_free_pool(cfg) {
-        "内置免费池（Pollinations → OVH 自动降级）".to_string()
+        "内置免费池（WTE 云端引擎 · 自动切换通道）".to_string()
     } else {
         format!("{}/chat/completions", resolve_base(cfg))
     };
@@ -3044,7 +3049,7 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> ModelsOutcome {
         return ModelsOutcome {
             ok: true,
             models: vec![FREE_POLL_MODEL.to_string(), FREE_OVH_MODEL.to_string()],
-            message: "内置免费池：首选 openai-fast（Pollinations），失败自动降级 gpt-oss-20b（OVH）".to_string(),
+            message: "内置免费池：WTE 云端引擎（公共免 Key 通道），失败自动切换备用通道".to_string(),
             endpoint: "内置免费池".to_string(),
         };
     }

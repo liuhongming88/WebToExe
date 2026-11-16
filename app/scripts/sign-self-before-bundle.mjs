@@ -33,22 +33,34 @@ for (const [label, p] of [["主程序", exe], ["签名工具", signer], ["私钥
   if (!fs.existsSync(p)) throw new Error(`[sign-self] 缺少${label}: ${p}`);
 }
 
+// ⚠️ 8.2.0 实测修正（原逻辑签错字节 → 安装版启动 exit(1)）：
+//   exe 里 `__TAURI_BUNDLE_TYPE_VAR_` 一共出现 6 处，其中：
+//   ① MIME type 表里混入的孤立 `__TAURI_BUNDLE_TYPE_VAR_UNK`（后跟 text/css）——**Tauri 的 NSIS patch 改的就是这一处**；
+//   ② 真正的占位符数组（`_RPM/_APP/_MSI...` 相邻），cargo 构建时已写成 NSS。
+// 旧逻辑用 MSI 锚定 → 看到数组里是 NSS 就"原样签名"，但 NSIS 随后仍把 ① 的 UNK 改成 NSS，
+// 最终 exe 与被签字节差 3 字节，`verify_self_integrity()` 失败 → 启动 exit(1)。
+//
+// 正确做法：**自己先把 exe 里所有 UNK 占位符 patch 成 NSS，再对这份字节签名**。
+// Tauri 之后再做同样的 patch 就是幂等 no-op，安装版字节与被签字节完全一致。
 const MARK_UNK = "__TAURI_BUNDLE_TYPE_VAR_UNK";
 const MARK_NSS = "__TAURI_BUNDLE_TYPE_VAR_NSS";
 const raw = fs.readFileSync(exe);
-// 当前 Tauri 2 打包链实测：cargo 先把真正的 bundle-type 数组 patch 成 NSS，
-// 但 MIME type 表里还有一个更早出现的同形 UNK 字符串；beforeBundleCommand 结束后，
-// NSIS 阶段仍会把「第一个剩余 UNK」原位改成 NSS。安装版与 target/release EXE 因此只差 3 字节。
-// 这里必须复现最后一个阶段：把第一个剩余 UNK patch 成 NSS 后再签名；不能只检查真正的数组，
-// 否则会对 beforeBundle 的原始字节签名，安装版启动时必然验签失败。
-const at = raw.indexOf(MARK_UNK);
-const patched = Buffer.from(raw);
-if (at >= 0) {
-  patched.write(MARK_NSS, at, "ascii");
-  console.warn(`[sign-self] 已复现 NSIS 最终 patch：首个剩余 UNK -> NSS @${at}`);
-} else {
-  console.warn("[sign-self] 未发现剩余 UNK，将对当前最终 exe 字节原样签名");
+
+const unkAt = [];
+let at = raw.indexOf(MARK_UNK);
+while (at >= 0) {
+  unkAt.push(at);
+  at = raw.indexOf(MARK_UNK, at + 1);
 }
+if (unkAt.length === 0) {
+  console.warn("[sign-self] exe 里已无 UNK 占位符（全部 NSS），直接对当前字节签名");
+} else {
+  console.warn(`[sign-self] 检出 ${unkAt.length} 处 UNK 占位符 @${unkAt.join(",")}，先自行 patch 成 NSS 再签名`);
+}
+
+// 与 Tauri 的 NSIS patch 等价：所有 UNK → NSS（exe 内字节等长替换，长度不变）
+const patched = Buffer.from(raw);
+for (const p of unkAt) patched.write(MARK_NSS, p, "ascii");
 
 const tmpExe = path.join(releaseDir, "wte-self-sign-tmp.exe");
 const tmpSig = path.join(releaseDir, "wte-self-sign-tmp.sig");

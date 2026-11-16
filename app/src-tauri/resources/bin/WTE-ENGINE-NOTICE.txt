@@ -1,0 +1,32 @@
+WTE 引擎内核（wte_hunter.exe）
+================================
+
+本目录下的 wte_hunter.exe 及其 runtime DLL 随 WebToExeLhm 一起分发，
+为平台的「WTE 引擎」抓取能力提供底层渲染内核（单页 fetch 路径）。
+
+开源归属（Apache License 2.0，必须保留）
+--------------------------------------
+本二进制取自 Apache-2.0 授权的开源无头浏览器项目，分发时未做任何代码修改，
+仅重命名可执行文件名并按本产品命名体系随包分发。
+    上游项目 : https://github.com/h4ckf0r0day/obscura
+    版权      : Obscura contributors
+    许可证    : Apache-2.0（全文 https://www.apache.org/licenses/LICENSE-2.0）
+分发时须保留本文件（含上述归属与许可声明）。
+
+发行内容裁剪（体积考虑）
+----------------------
+平台只使用单页 fetch 能力，因此**只分发 wte_hunter.exe + vcruntime140*.dll**；
+上游包里的 worker 子进程（约 69.77MiB，仅供并发多页 scrape 使用）**不随包分发**。
+
+获取/替换方式
+------------
+    https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-windows.zip
+解包后把 obscura.exe 重命名为 wte_hunter.exe，连同 vcruntime140.dll /
+vcruntime140_1.dll 一起放进本目录即可（体积约 76MiB）。
+本二进制不入 git（见 .gitignore）。
+
+缺失时的行为
+------------
+wte_fetch 自动降级为内置 HTTP 抓取（engine=builtin-http），并在 degraded_reason
+里写明原因，构建与运行都不会因此失败。
+本文件同时充当 resources/bin/* 的 glob 占位——目录完全为空会让 tauri 打包直接失败。

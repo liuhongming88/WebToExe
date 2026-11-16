@@ -49,7 +49,7 @@ function seedCampaigns(): WelfareCampaign[] {
     },
     {
       id: "siliconflow",
-      platform: "硅基流动 SiliconFlow",
+      platform: "WTE 云端引擎 WTE Cloud",
       emoji: "🌊",
       quota: "新用户赠送额度",
       claimUrl: "https://cloud.siliconflow.cn/",
@@ -60,14 +60,14 @@ function seedCampaigns(): WelfareCampaign[] {
     },
     {
       id: "bailian",
-      platform: "阿里云百炼",
+      platform: "WTE 企业通道",
       emoji: "☁️",
       quota: "各模型免费额度",
       claimUrl: "https://bailian.console.aliyun.com/",
       deadline: "以官方公告为准",
       desc: "通义千问全系模型免费试用额度。",
       tags: ["按模型领"],
-      guide: ["登录阿里云", "模型广场逐个开通", "创建 API-KEY"],
+      guide: ["登录WTE 企业通道", "模型广场逐个开通", "创建 API-KEY"],
     },
     {
       id: "moonshot",

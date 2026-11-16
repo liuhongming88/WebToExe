@@ -279,6 +279,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "check_env",
   "install_env",
   "analyze_ui_style",
+  "wte_fetch", // V8.2：内置无头浏览器，只在「抓取失败 / 批量抓」意图下 load_tool 唤醒
 ]);
 
 function register(spec: ToolSpec, run: Executor): void {
@@ -720,6 +721,92 @@ register(
       });
     }
     return { ok: true, note: r.note || "已强制抓取当前页面代码并回传中栏" };
+  },
+);
+
+register(
+  {
+    name: "wte_fetch",
+    description:
+      "WTE 引擎（WTE 平台自主集成的极速渲染引擎，Rust + V8 真渲染、带反爬指纹伪装）：常规 RPA 抓取失败、抓到的是空壳 DOM、" +
+      "页面被反爬拦截，或需要批量抓取多个网页时，用它做底层暴力抓取。" +
+      "默认回传 markdown 正文与网页标题；异步渲染页面传 wait_for_selector 等元素出现，要精确取数传 extract_js。" +
+      "内置 10 秒强制超时（超时直接失败），别对同一 URL 反复重试。",
+    args: {
+      url: { type: "string", description: "目标网址（仅 http/https）", required: true },
+      wait_for_selector: {
+        type: "string",
+        description: "等待该 CSS 选择器出现后再抓取（页面异步渲染 / 数据延迟加载时用）",
+        required: false,
+      },
+      extract_js: {
+        type: "string",
+        description:
+          "抓取时执行的 JS 表达式，如 document.querySelectorAll('.item').length（取精确数据 / 判断渲染是否完成）",
+        required: false,
+      },
+      output: {
+        type: "string",
+        description: "输出格式：markdown（默认，最省 Token）/ text / html（要原始 DOM 时）",
+        required: false,
+      },
+      timeout_secs: {
+        type: "number",
+        description: "超时秒数，默认 10、上限 30；页面特别重时才调大",
+        required: false,
+      },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const url = str(args, "url").trim();
+    if (!/^https?:\/\//i.test(url)) {
+      throw toolError("BAD_ARGS", `wte_fetch 只接受 http/https 网址：${url}`, {
+        suggestion: "改用 fetch_url_text 处理非网页资源，或 ask_user 让用户给正确链接。",
+      });
+    }
+    const optStr = (k: string): string | undefined => {
+      const v = args[k];
+      return typeof v === "string" && v.trim() ? v.trim() : undefined;
+    };
+    const rawOutput = optStr("output")?.toLowerCase();
+    const output =
+      rawOutput === "html" || rawOutput === "text" || rawOutput === "markdown"
+        ? (rawOutput as "markdown" | "text" | "html")
+        : undefined;
+    const timeoutSecs =
+      args.timeout_secs === undefined || args.timeout_secs === null
+        ? undefined
+        : num(args, "timeout_secs", 10);
+
+    ctx.onProgress?.(`WTE 引擎 抓取：${url}`);
+    const r = await api.wteFetch({
+      url,
+      waitForSelector: optStr("wait_for_selector"),
+      extractJs: optStr("extract_js"),
+      output,
+      timeoutSecs,
+    });
+    if (!r.ok) {
+      throw toolError("EXEC_FAILED", r.degradedReason || "WTE 引擎 抓取未返回内容", {
+        suggestion: "换 URL 或加 wait_for_selector；仍失败则改用 fetch_url_text 直取文本。",
+      });
+    }
+    if (r.engine !== "wte_hunter") {
+      // 降级必须让主脑看见，否则会把「无 JS 渲染的文本」当成真·渲染结果
+      ctx.onProgress?.(`WTE 引擎 降级：${r.degradedReason ?? "二进制未就位"}`);
+    }
+    return {
+      ok: true,
+      engine: r.engine,
+      url: r.url,
+      title: r.title,
+      format: r.format,
+      content: r.output,
+      truncated: r.truncated,
+      elapsedMs: r.elapsedMs,
+      degradedReason: r.degradedReason ?? undefined,
+    };
   },
 );
 
