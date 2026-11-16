@@ -24,5 +24,6 @@ pub mod remote_link;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;
+pub mod tunnel;
 pub mod ui_cloner;
 pub mod welfare;

@@ -105,10 +105,12 @@ impl WsShared {
         }
     }
 
-    /// 生成一次性配对 token（UUID 前 6 位大写十六进制，TTL 120s）。
+    /// 生成一次性配对 token（UUID 前 8 位大写十六进制，TTL 120s）。
+    /// V8.2 跨网加固：6 位（16^6≈1.7e7）在公网暴露面下可被穷举，改 8 位（≈4.3e9）；
+    /// 同时 `/v1/multimodal*` 有 5 次/分钟频控（gateway::remote_access）。
     pub fn gen_pair_token(&self) -> (String, u64) {
         let raw = uuid::Uuid::new_v4().simple().to_string();
-        let token = raw[..6].to_uppercase();
+        let token = raw[..8].to_uppercase();
         let expiry = now_secs() + PAIR_TTL_SECS;
         self.pair_tokens.lock().unwrap().insert(token.clone(), PairToken { expiry, used: false });
         (token, expiry)
@@ -117,7 +119,7 @@ impl WsShared {
     /// 校验并消费配对 token（一次性 + 未过期 + 防重放）。成功返回新 sessionId。
     fn consume_pair_token(&self, token: &str) -> Result<String, (String, String)> {
         let t = token.trim().to_uppercase();
-        if t.len() < 6 {
+        if t.len() < 8 {
             return Err(("bad_token".into(), "配对码格式错误".into()));
         }
         // 防重放：已消费哈希窗口内 → 拒绝
@@ -894,7 +896,8 @@ mod tests {
     fn test_pair_token_one_time_and_ttl() {
         let shared = WsShared::new();
         let (token, expiry) = shared.gen_pair_token();
-        assert_eq!(token.len(), 6);
+        // V8.2 跨网加固：配对码 6 位 → 8 位（公网暴露下 6 位可被穷举）
+        assert_eq!(token.len(), 8, "配对码应为 8 位");
         assert!(expiry > now_secs());
         // 首次消费成功
         let sid = shared.consume_pair_token(&token).unwrap();

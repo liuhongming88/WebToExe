@@ -17,6 +17,7 @@ pub mod integrity;
 pub mod market;
 pub mod quota;
 pub mod ratelimit;
+pub mod remote_access;
 pub mod router;
 pub mod upstream;
 pub mod ws;
@@ -315,7 +316,14 @@ pub async fn start_server_with_limits(
             ws::PROTOCOL_V
         );
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, router).await {
+            // 带入连接来源信息（ConnectInfo<SocketAddr>），供 remote_access 闸门判断公网/私网来源。
+            // 没有它就只能看到「有请求」而看不到「谁来的」，安全开关形同虚设。
+            if let Err(e) = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            {
                 eprintln!("[WebToExeLhm] 服务异常退出：{e}");
             }
         });

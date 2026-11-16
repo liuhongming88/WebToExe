@@ -93,7 +93,44 @@ pub fn build_router(state: GatewayState) -> Router {
                     header::ACCEPT,
                 ]),
         )
+        // 远程访问闸门（V8.2 跨网加固）：非可信来源必须在设置里显式「允许公网访问」；
+        // 配对类接口再加同 IP 每分钟 5 次频控。放在 CORS 之后 → 预检不受影响。
+        .layer(axum::middleware::from_fn(remote_guard))
         .with_state(state)
+}
+
+/// 安全闸门：没有来源信息（本机内部调用/单测 oneshot）视为本机，直接放行。
+async fn remote_guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let Some(ip) = ip else {
+        return next.run(req).await;
+    };
+    if !super::remote_access::is_trusted_ip(ip) && !super::remote_access::allow_remote() {
+        eprintln!("[WebToExeLhm] 已拒绝来源 {ip}：未开启「允许公网访问」");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{
+                "message":"远程访问未开启：请在【手机遥控 → 跨网远程】里打开「允许公网访问」",
+                "type":"forbidden","code":"remote_disabled"
+            }})),
+        )
+            .into_response();
+    }
+    let path = req.uri().path().to_string();
+    if path.starts_with("/v1/multimodal") && !super::remote_access::pair_rate_ok(ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error":{
+                "message":"配对请求过于频繁，请 1 分钟后再试",
+                "type":"rate_limited","code":"rate_limited"
+            }})),
+        )
+            .into_response();
+    }
+    next.run(req).await
 }
 
 /// 手机端静态目录（优先级：WTE_MOBILE_DIR 覆盖 > 打包资源目录 > dev 源码相对路径）。
@@ -171,15 +208,23 @@ async fn multimodal_pair(
 ) -> impl IntoResponse {
     let (token, expiry) = state.ws.gen_pair_token();
     let addr = pair_addr(&q, state.port);
-    let url = format!("http://{addr}/v1/mobile/index.html?pair={token}");
-    let ws = format!("ws://{addr}/v1/ws");
+    let tls = pair_tls(&q);
+    let (http_scheme, ws_scheme) = if tls { ("https", "wss") } else { ("http", "ws") };
+    let url = format!("{http_scheme}://{addr}/v1/mobile/index.html?pair={token}");
+    let ws = format!("{ws_scheme}://{addr}/v1/ws");
     Json(json!({
         "token": token,
         "expiresAt": expiry,
         "url": url,
         "ws": ws,
         "host": addr,
-        "hint": "把 url 发给手机（同一 WiFi，或两端加入同一虚拟局域网）扫码打开，或手动输入 token 连接。",
+        "tls": tls,
+        "allowRemote": crate::gateway::remote_access::allow_remote(),
+        "hint": if tls {
+            "云隧道地址：手机不用装任何软件、也不用同一 WiFi，扫码直接打开即可（地址仅本次会话有效）。"
+        } else {
+            "把 url 发给手机（同一 WiFi，或两端加入同一虚拟局域网）扫码打开，或手动输入 token 连接。"
+        },
     }))
 }
 
@@ -217,18 +262,31 @@ fn pair_addr(q: &HashMap<String, String>, port: u16) -> String {
     }
 }
 
+/// 是否要求走 TLS：`?tls=1`（云隧道/反代场景）→ 链接用 https、WS 用 wss。
+/// 手机端 `app.js` 本来就会按 `location.protocol` 自动选 wss，这里只是让生成的链接先对。
+fn pair_tls(q: &HashMap<String, String>) -> bool {
+    matches!(
+        q.get("tls").map(|s| s.trim()),
+        Some("1") | Some("true") | Some("yes")
+    )
+}
+
 /// GET /v1/multimodal —— 电脑端配对码展示页（浏览器打开即得，无需前端 Vue build）。
-/// 可选 `?host=`：跨网场景用虚拟局域网/公网地址生成二维码（见 [`pair_addr`]）。
+/// 可选 `?host=`：跨网场景用虚拟局域网/公网地址生成二维码（见 [`pair_addr`]）；
+/// 可选 `?tls=1`：云隧道场景生成 https/wss 链接。
 async fn multimodal_page(
     State(state): State<GatewayState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let (token, _expiry) = state.ws.gen_pair_token();
     let addr = pair_addr(&q, state.port);
-    let url = format!("http://{addr}/v1/mobile/index.html?pair={token}");
-    let ws = format!("ws://{addr}/v1/ws");
+    let (http_scheme, ws_scheme) = if pair_tls(&q) { ("https", "wss") } else { ("http", "ws") };
+    let url = format!("{http_scheme}://{addr}/v1/mobile/index.html?pair={token}");
+    let ws = format!("{ws_scheme}://{addr}/v1/ws");
     // 跨网模式（带 host）与同网模式文案分开，避免把 4G 用户误导成「必须同一 WiFi」。
-    let net_tip = if addr.starts_with("127.") || local_lan_ip().as_deref() == Some(addr.split(':').next().unwrap_or("")) {
+    let net_tip = if pair_tls(&q) {
+        "云隧道模式：手机无需安装任何软件、也无需同一 WiFi，直接扫码即可连（该地址仅本次会话有效）。"
+    } else if addr.starts_with("127.") || local_lan_ip().as_deref() == Some(addr.split(':').next().unwrap_or("")) {
         "手机与电脑连<b>同一 WiFi</b>，用相机扫下方二维码，或手动输入配对码连接。"
     } else {
         "跨网模式：手机走 4G/5G 也能连（两端需加入同一虚拟局域网 / Tailscale），扫码或输入配对码即可。"
@@ -699,6 +757,56 @@ mod provider_health_tests {
             assert!(p0.get(key).is_some(), "渠道快照缺少字段 {key}");
         }
         assert!(body["rate"].as_array().is_some(), "rate 应为数组");
+    }
+
+    /// 跨网加固回归：`?tls=1` 必须生成 https/wss，配对码必须 8 位且非空。
+    /// 这条测试守的是「手机扫码拿到的地址协议对不对」——协议错了手机浏览器会直接拦。
+    #[tokio::test]
+    async fn pair_endpoint_honours_tls_and_uses_8_char_token() {
+        let port = 18788u16;
+        if start_server_with_limits(port, port, Some((100, 100_000)))
+            .await
+            .is_err()
+        {
+            eprintln!("端口 {port} 被占用，跳过配对接口加固测试");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 云隧道场景：host 为 trycloudflare 域名 + tls=1
+        let resp = client
+            .get(format!(
+                "http://127.0.0.1:{port}/v1/multimodal/pair?host=demo-test.trycloudflare.com&tls=1"
+            ))
+            .send()
+            .await
+            .expect("请求 /v1/multimodal/pair 失败");
+        assert!(resp.status().is_success(), "配对接口应 200");
+        let body: Value = resp.json().await.expect("解析配对 JSON 失败");
+        let token = body["token"].as_str().unwrap_or("");
+        assert_eq!(token.len(), 8, "配对码应为 8 位，实际 {token:?}");
+        assert_eq!(body["tls"], true);
+        assert_eq!(
+            body["host"].as_str().unwrap_or(""),
+            format!("demo-test.trycloudflare.com:{port}"),
+            "隧道域名缺端口时应补上网关端口"
+        );
+        let url = body["url"].as_str().unwrap();
+        assert!(url.starts_with("https://"), "tls=1 时链接必须 https：{url}");
+        let ws = body["ws"].as_str().unwrap();
+        assert!(ws.starts_with("wss://"), "tls=1 时 WS 必须 wss：{ws}");
+
+        // 局域网场景（不带 tls）：仍应是 http/ws，避免把同 WiFi 用户带偏
+        let resp2 = client
+            .get(format!("http://127.0.0.1:{port}/v1/multimodal/pair?host=192.168.1.9"))
+            .send()
+            .await
+            .expect("请求 /v1/multimodal/pair 失败");
+        let body2: Value = resp2.json().await.expect("解析配对 JSON 失败");
+        assert!(body2["url"].as_str().unwrap().starts_with("http://"));
+        assert!(body2["ws"].as_str().unwrap().starts_with("ws://"));
+        assert_eq!(body2["tls"], false);
     }
 }
 

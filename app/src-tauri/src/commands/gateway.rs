@@ -552,3 +552,30 @@ mod tests {
         assert!(prepare_channel(&reserved, &[]).is_err());
     }
 }
+
+/// 读取「允许公网访问」开关（默认关闭）。
+#[tauri::command]
+pub fn remote_access_get() -> Value {
+    json!({
+        "allowRemote": crate::gateway::remote_access::allow_remote(),
+        "gatewayPort": crate::gateway::active_port(),
+    })
+}
+
+/// 设置「允许公网访问」开关（落盘到 %APPDATA%\WebToExeLhm\remote_access.json）。
+///
+/// 语义：关闭时**局域网 / 本机 / Tailscale 100.64/10 仍然可用**，
+/// 只有非可信来源（真实公网 IP 或端口映射进来的流量）被 403 拒绝。
+#[tauri::command]
+pub fn remote_access_set(allow: bool) -> Result<Value, String> {
+    let cfg = crate::gateway::remote_access::set_allow_remote(allow)?;
+    println!(
+        "[WebToExeLhm] 公网访问开关 -> {}",
+        if cfg.allow_remote { "允许" } else { "拒绝" }
+    );
+    Ok(json!({
+        "allowRemote": cfg.allow_remote,
+        "updatedAt": cfg.updated_at,
+        "gatewayPort": crate::gateway::active_port(),
+    }))
+}

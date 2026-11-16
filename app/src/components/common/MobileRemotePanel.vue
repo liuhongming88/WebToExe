@@ -127,6 +127,101 @@ type ProbeInfo = {
 const probeInfo = ref<ProbeInfo | null>(null);
 const probeBusy = ref(false);
 
+/** 「允许公网访问」开关（默认关；关闭时仅本机/局域网/Tailscale 100.64/10 可用） */
+const allowRemote = ref(false);
+const allowBusy = ref(false);
+
+/** 零安装临时通道（Cloudflare Quick Tunnel）：手机不装软件、不同 WiFi 也能扫码连 */
+const tunnelUrl = ref("");
+const tunnelPairPage = ref("");
+const tunnelOn = ref(false);
+const tunnelBusy = ref(false);
+
+async function loadAccess() {
+  try {
+    const r = await api.remoteAccessGet();
+    allowRemote.value = !!r.allowRemote;
+  } catch {
+    // 读取失败按「关闭」处理，不阻断面板
+    allowRemote.value = false;
+  }
+}
+
+async function setAllowRemote(next: boolean) {
+  allowBusy.value = true;
+  try {
+    const r = await api.remoteAccessSet(next);
+    allowRemote.value = !!r.allowRemote;
+    toast.push(
+      next
+        ? "已允许公网访问：非局域网来源可访问网关（建议配合临时通道使用）"
+        : "已拒绝公网访问：仅本机 / 局域网 / Tailscale 可访问网关",
+    );
+  } catch (e) {
+    err.value = `切换公网访问失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    allowBusy.value = false;
+  }
+}
+
+function toggleAllowRemote() {
+  void setAllowRemote(!allowRemote.value);
+}
+
+async function startTunnel() {
+  tunnelBusy.value = true;
+  err.value = "";
+  try {
+    // 隧道会让公网来源进来，开关没开时先自动开启（否则网关会 403）
+    if (!allowRemote.value) {
+      const r = await api.remoteAccessSet(true);
+      allowRemote.value = !!r.allowRemote;
+    }
+    const info = await api.remoteTunnelStart();
+    tunnelUrl.value = info.url;
+    tunnelPairPage.value = info.pairPage;
+    tunnelOn.value = true;
+    toast.push("零安装临时通道已开启：手机扫码即可连（地址仅本次会话有效）");
+  } catch (e) {
+    err.value = `开启临时通道失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    tunnelBusy.value = false;
+  }
+}
+
+async function stopTunnel() {
+  tunnelBusy.value = true;
+  try {
+    await api.remoteTunnelStop();
+    tunnelOn.value = false;
+    tunnelUrl.value = "";
+    tunnelPairPage.value = "";
+    toast.push("临时通道已关闭，公网域名立即失效");
+  } catch (e) {
+    err.value = `关闭临时通道失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    tunnelBusy.value = false;
+  }
+}
+
+function openTunnelQr() {
+  if (!tunnelPairPage.value) return;
+  void api.openUrl(tunnelPairPage.value).then(
+    () => {},
+    (e) => {
+      err.value = `打开隧道配对页失败：${e instanceof Error ? e.message : String(e)}`;
+    },
+  );
+}
+
+function copyTunnelUrl() {
+  if (!tunnelUrl.value) return;
+  void navigator.clipboard.writeText(tunnelUrl.value).then(
+    () => toast.push("隧道地址已复制"),
+    () => toast.push("复制失败，请手动记录"),
+  );
+}
+
 /** 探测本机跨网能力；成功时把可用的虚拟 IP 自动填进输入框（用户仍可手改）。 */
 async function loadProbe() {
   probeBusy.value = true;
@@ -234,6 +329,7 @@ function openTailscale() {
 onMounted(() => {
   void loadPair();
   void loadProbe();
+  void loadAccess();
 });
 onBeforeUnmount(() => {
   open.value = false;
@@ -308,6 +404,60 @@ onBeforeUnmount(() => {
 
           <!-- 跨网页：虚拟局域网指引 + 手填 IP 生成配对链接 + 云端中转占位 -->
           <template v-else>
+            <!-- 安全闸门：默认只放行本机/局域网/Tailscale，公网需显式开启 -->
+            <div class="mm-sec">
+              <div class="mm-sec-row">
+                <span class="mm-sec-label">
+                  允许公网访问
+                  <small class="mm-sec-sub">关闭时仅本机 / 局域网 / Tailscale 可用</small>
+                </span>
+                <button
+                  :class="['mm-switch', { on: allowRemote }]"
+                  :disabled="allowBusy"
+                  @click="toggleAllowRemote"
+                >
+                  {{ allowRemote ? "已开启" : "已关闭" }}
+                </button>
+              </div>
+              <p class="mm-hint">
+                配对接口已限流（同 IP 每分钟 5 次），配对码为一次性 8 位、120 秒失效。
+                不用跨网时可保持关闭。
+              </p>
+            </div>
+
+            <!-- 零安装临时通道：手机不装任何 App、也不同 WiFi -->
+            <div class="mm-sec mm-tunnel">
+              <div class="mm-sec-row">
+                <span class="mm-sec-label">
+                  ☁️ 零安装临时通道
+                  <small class="mm-sec-sub">Cloudflare 临时隧道 · 手机扫码即用，无需装 Tailscale</small>
+                </span>
+              </div>
+              <div class="mm-actions">
+                <button
+                  v-if="!tunnelOn"
+                  class="mm-btn primary"
+                  :disabled="tunnelBusy"
+                  @click="startTunnel"
+                >
+                  {{ tunnelBusy ? "正在建立通道…" : "🚀 开启零安装临时通道" }}
+                </button>
+                <template v-else>
+                  <button class="mm-btn primary" @click="openTunnelQr">🔳 打开隧道二维码</button>
+                  <button class="mm-btn ghost" :disabled="tunnelBusy" @click="stopTunnel">
+                    停止通道
+                  </button>
+                </template>
+              </div>
+              <div v-if="tunnelUrl" class="mm-mesh-link">{{ tunnelUrl }}</div>
+              <div v-if="tunnelUrl" class="mm-actions">
+                <button class="mm-btn ghost" @click="copyTunnelUrl">复制地址</button>
+              </div>
+              <p v-if="tunnelBusy && !tunnelOn" class="mm-hint">
+                首次使用会先下载 cloudflared（约 60MB），随后建立通道，通常 10~30 秒。
+              </p>
+            </div>
+
             <div class="mm-mesh-tip">
               <b>要跨网遥控</b>，手机和电脑需在同一个虚拟局域网。推荐免费工具
               <a href="https://tailscale.com/download" @click.prevent="openTailscale">Tailscale</a>：
@@ -498,4 +648,20 @@ onBeforeUnmount(() => {
 .mm-relay { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
 .mm-relay-note { font-size: 11px; color: var(--text-muted, #8aa0c0); }
 .mm-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 安全闸门与零安装通道（V8.2 跨网加固） */
+.mm-sec {
+  border: 1px solid rgba(35, 213, 213, 0.28); border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 12px; background: rgba(17, 26, 46, 0.55);
+}
+.mm-sec-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mm-sec-label { font-size: 13px; color: #e6f1ff; display: flex; flex-direction: column; gap: 2px; }
+.mm-sec-sub { font-size: 11px; color: #8aa0c0; }
+.mm-switch {
+  border: 1px solid rgba(35, 213, 213, 0.5); border-radius: 999px;
+  background: rgba(10, 15, 30, 0.8); color: #8aa0c0; padding: 6px 14px;
+  font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.mm-switch.on { background: rgba(35, 213, 213, 0.18); color: #23d5d5; border-color: #23d5d5; }
+.mm-switch:disabled { opacity: 0.5; cursor: not-allowed; }
+.mm-tunnel { border-style: dashed; }
 </style>

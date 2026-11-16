@@ -1470,6 +1470,22 @@ export const api = {
       recommend: string;
     }>("remote_probe"),
 
+  /** 读取「允许公网访问」开关（默认关闭，关闭时仅本机/局域网/Tailscale 可访问网关） */
+  remoteAccessGet: () =>
+    invoke<{ allowRemote: boolean; gatewayPort: number }>("remote_access_get"),
+  /** 设置「允许公网访问」开关（落盘持久化） */
+  remoteAccessSet: (allow: boolean) =>
+    invoke<{ allowRemote: boolean; updatedAt: number; gatewayPort: number }>("remote_access_set", {
+      allow,
+    }),
+  /** 开启零安装临时通道（Cloudflare Quick Tunnel）；首次会下载 cloudflared，约 10~30 秒 */
+  remoteTunnelStart: () =>
+    invoke<{ url: string; host: string; port: number; pairPage: string }>("remote_tunnel_start"),
+  /** 关闭临时通道（公网域名立即失效） */
+  remoteTunnelStop: () => invoke<boolean>("remote_tunnel_stop"),
+  /** 查询临时通道是否仍在运行 */
+  remoteTunnelStatus: () => invoke<boolean>("remote_tunnel_status"),
+
   // ---- 一键发布（Gitee / GitHub Release）----
   getPublishConfig: () => invoke<PublishConfig>("get_publish_config"),
   savePublishConfig: (cfg: PublishConfig) => invoke<PublishConfig>("save_publish_config", { cfg }),

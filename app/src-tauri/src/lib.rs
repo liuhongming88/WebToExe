@@ -430,6 +430,13 @@ pub fn run() {
             commands::dsh_market::dsh_market_detail,
             // 跨网互联探测（手机远控 · 不在同一 WiFi）：局域网 IP + Tailscale 虚拟局域网地址
             commands::remote_link::remote_probe,
+            // 远程访问安全闸门（默认只放行本机/局域网/Tailscale，公网需显式开启）
+            commands::gateway::remote_access_get,
+            commands::gateway::remote_access_set,
+            // 零安装临时通道（Cloudflare Quick Tunnel）：手机不装 App、不同 WiFi 也能扫码连
+            commands::tunnel::remote_tunnel_start,
+            commands::tunnel::remote_tunnel_stop,
+            commands::tunnel::remote_tunnel_status,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
