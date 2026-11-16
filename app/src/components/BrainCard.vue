@@ -44,14 +44,14 @@ const PRESETS: Preset[] = [
   },
   {
     id: "zhipu",
-    label: "WTE 官方节点 AI (需 Key)",
+    label: "智谱 GLM (需 Key)",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     model: "glm-4-flash",
     models: ["glm-4-flash", "glm-4-plus", "glm-4-air"],
   },
   {
     id: "aliyun",
-    label: "WTE 企业通道 (需 Key)",
+    label: "阿里云百炼 (需 Key)",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     model: "qwen-plus",
     models: ["qwen-plus", "qwen-turbo", "qwen-max"],
@@ -108,7 +108,7 @@ const activeProvider = computed<Provider | null>(
 
 type ProviderKind = "free" | "dsh" | "siliconflow" | "deepseek" | "custom";
 
-/** 服务商类型：内置免费池 / 本地 DSH / WTE 云端引擎 / DeepSeek / 自定义 */
+/** 服务商类型：内置免费池 / 本地 DSH / 硅基流动 / DeepSeek / 自定义 */
 function providerKind(p: Provider): ProviderKind {
   if (p.id === "free-pool" || p.model.trim() === "free-pool") return "free";
   if (p.id === "dsh") return "dsh";
@@ -572,7 +572,7 @@ async function testApiFallback() {
 
     <div v-if="cfg.engine === 'api'" class="api-config">
       <p class="note api-tip">
-        推荐选择「WTE 云端引擎」并填入 Key，可秒级修复代码，无需等待网页加载。
+        推荐选择「硅基流动 (需 Key)」并填入 Key，可秒级修复代码，无需等待网页加载。
       </p>
 
       <div class="divider"><span>API 服务商配置（可配置多个）</span></div>
@@ -628,7 +628,7 @@ async function testApiFallback() {
                 class="input"
                 type="password"
                 spellcheck="false"
-                placeholder="粘贴WTE 云端引擎的 API Key"
+                placeholder="粘贴硅基流动的 API Key"
                 @input="syncActive"
               />
             </div>
@@ -777,7 +777,7 @@ async function testApiFallback() {
             class="input"
             type="password"
             spellcheck="false"
-            placeholder="粘贴WTE 云端引擎的 API Key"
+            placeholder="粘贴硅基流动的 API Key"
           />
         </div>
         <input

@@ -40,7 +40,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "zhipu",
-    label: "WTE 官方节点 AI",
+    label: "智谱 GLM AI",
     endpoint: "https://open.bigmodel.cn/api/paas/v4/chat/completions",
     models: "glm-4-flash\nglm-4.5-flash",
   },
@@ -52,7 +52,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "dashscope",
-    label: "WTE 企业通道",
+    label: "阿里云百炼",
     endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     models: "qwen-plus\nqwen-turbo",
   },

@@ -18,7 +18,7 @@ interface Preset {
 const PRESETS: Preset[] = [
   {
     id: "zhipu",
-    label: "WTE 官方节点 AI (需 Key)",
+    label: "智谱 GLM (需 Key)",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     model: "glm-4-flash",
     models: ["glm-4-flash", "glm-4-plus", "glm-4-air", "glm-4.5-flash", "glm-4.6", "glm-4.7"],
@@ -39,7 +39,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "aliyun",
-    label: "WTE 企业通道 (需 Key)",
+    label: "阿里云百炼 (需 Key)",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     model: "qwen-plus",
     models: ["qwen-plus", "qwen-turbo", "qwen-max"],

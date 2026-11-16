@@ -60,14 +60,14 @@ function seedCampaigns(): WelfareCampaign[] {
     },
     {
       id: "bailian",
-      platform: "WTE 企业通道",
+      platform: "阿里云百炼",
       emoji: "☁️",
       quota: "各模型免费额度",
       claimUrl: "https://bailian.console.aliyun.com/",
       deadline: "以官方公告为准",
       desc: "通义千问全系模型免费试用额度。",
       tags: ["按模型领"],
-      guide: ["登录WTE 企业通道", "模型广场逐个开通", "创建 API-KEY"],
+      guide: ["登录阿里云百炼", "模型广场逐个开通", "创建 API-KEY"],
     },
     {
       id: "moonshot",
@@ -93,7 +93,7 @@ function seedCampaigns(): WelfareCampaign[] {
     },
     {
       id: "bigmodel",
-      platform: "深度求索 BigModel",
+      platform: "智谱 BigModel",
       emoji: "🧠",
       quota: "Flash 系列免费",
       claimUrl: "https://open.bigmodel.cn/",

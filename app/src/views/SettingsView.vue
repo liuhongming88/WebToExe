@@ -912,7 +912,7 @@ async function clearCache() {
         API 平台模型手动配置
       </summary>
       <p class="note">
-        选择平台（WTE 官方节点 / WTE 云端引擎 / DeepSeek / WTE 企业通道）→ 连接地址与 Key 可手动修改 → 模型下拉自选。
+        选择平台（智谱 GLM / 硅基流动 / DeepSeek / 阿里云百炼）→ 连接地址与 Key 可手动修改 → 模型下拉自选。
         勾选 <strong>API 手动配置模式</strong> 后，除网页 AI 外大脑（生成）与副脑（报错修复）全部
         <strong>直连所选 API 平台</strong>，绕过本地 8787 免 Key 网关，生成与编译质量更有保证；
         取消勾选即恢复本地网关。
@@ -1257,9 +1257,9 @@ async function clearCache() {
           }}
         </p>
 
-        <!-- 大模型平台 API 配置：解锁极客保险箱后直接可见（预置WTE 官方节点/WTE 云端引擎/WTE 企业通道/DeepSeek，填 Key 即可；也支持自定义地址+Key+模型） -->
+        <!-- 大模型平台 API 配置：解锁极客保险箱后直接可见（预置智谱 GLM/硅基流动/阿里云百炼/DeepSeek，填 Key 即可；也支持自定义地址+Key+模型） -->
         <p class="bc-tip">
-          大模型平台 API 配置：预置 <b>WTE 官方节点 / WTE 云端引擎 / WTE 企业通道 / DeepSeek</b> 填 Key 即可，
+          大模型平台 API 配置：预置 <b>智谱 GLM / 硅基流动 / 阿里云百炼 / DeepSeek</b> 填 Key 即可，
           也可<b>自定义</b>地址 + Key + 模型。
         </p>
         <div class="bc-adv-body">
