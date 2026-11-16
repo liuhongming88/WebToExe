@@ -1610,6 +1610,16 @@ export const useAgentStore = defineStore("agent", {
     async onUserPrompt(p: WebAiUserPrompt) {
       const text = (p.text ?? "").trim();
       if (!text) return;
+      // ⓪ 代码图谱 MCP 需求：由平台自己接入内置 MCP 并跑 status/context，
+      //    **不接管网页 AI**（实测网页只会回答"请在终端执行 codegraph status"）。
+      {
+        const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
+        if (MCP_INTENT_RE.test(text)) {
+          useLogStore().push("SYS", "🧩 命中代码图谱需求：改由平台自己的 MCP 预设在本地执行（不接管网页）");
+          await useOrchestratorStore().runMcpIntent(text);
+          return;
+        }
+      }
       // 🚀 开发者模式物理隔离：网页需求事件一律忽略（所有请求只走外脑网关）
       if (useDevmodeStore().enabled) return;
       const log = useLogStore();
@@ -2146,6 +2156,11 @@ export const useAgentStore = defineStore("agent", {
     async routeAndSend(requirement: string): Promise<boolean> {
       let text = requirement.trim();
       if (!text) return false;
+      // ⓪ 代码图谱 MCP 需求：平台自己装、自己跑，绝不进网页注入 + 抓码 + 编译流水线
+      {
+        const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
+        if (MCP_INTENT_RE.test(text)) return await useOrchestratorStore().runMcpIntent(text);
+      }
       // 🥢 双保险·自动预读本地文件：用户输入里只要带绝对路径（D:\xxx、C:\xxx），
       // 就自动把文件内容读出来拼到 Prompt 前面，不让大模型瞎猜或反问用户要内容。
       text = await autoPrefetchLocalFiles(text);

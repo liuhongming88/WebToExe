@@ -24,7 +24,7 @@ import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { useProjectStore } from "./project";
 
 /** 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI */
-const MCP_INTENT_RE =
+export const MCP_INTENT_RE =
   /(codegraph|graphify|代码图谱|知识图谱|依赖关系|关系网|调用关系|核心依赖|项目结构分析|分析本项目结构|分析这个项目里.*(依赖|箭|关系))/i;
 
 /** 三模式共享的意图文案（总控日志 / 徽标统一口径） */
