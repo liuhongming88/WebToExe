@@ -73,6 +73,8 @@ pub struct ModelEntry {
     pub vision: bool,
     /// auto/fast 排序优先级（越小越优先；内置池按 source 先验推导，外部可覆盖）
     pub priority: u8,
+    /// 用户私有渠道 id；None = 系统内置免费节点。仅作身份与跳转标识，不含任何凭据。
+    pub channel_id: Option<String>,
     /// 私有 Key 引用（`secrets/<ref>.bin`，DPAPI 密文）；None = 免 Key 直连。
     pub api_key_ref: Option<String>,
 }
@@ -139,6 +141,11 @@ pub fn interleave_candidates(v: &[ModelEntry]) -> Vec<ModelEntry> {
     let mut polli: Vec<&ModelEntry> = Vec::new();
     let mut other: Vec<&ModelEntry> = Vec::new();
     for m in v {
+        // 私有身份由 channel_id 判定，不能看 source：用户私有源也允许命名为 ovh/kilo。
+        if m.channel_id.is_some() {
+            other.push(m);
+            continue;
+        }
         match m.source.as_str() {
             "ovh" => ovh.push(m),
             // openrouter 条目实际经 kilo 网关透传，与 kilo 同组
@@ -182,6 +189,7 @@ fn builtin_seed() -> Vec<ModelEntry> {
                 source: $source.into(),
                 vision: $vision,
                 priority: source_rank($source) + 1,
+                channel_id: None,
                 api_key_ref: None,
             }
         };
@@ -285,6 +293,14 @@ fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
     let mut out: Vec<ModelEntry> = Vec::new();
     for ch in channels {
         let source = ch.get("source").and_then(|x| x.as_str()).unwrap_or("custom").to_string();
+        // 外部配置一律视为用户私有节点；缺 id 的旧配置用 custom 占位，仍可识别为私有。
+        let channel_id = ch
+            .get("id")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("custom")
+            .to_string();
         let endpoint = ch.get("endpoint").and_then(|x| x.as_str()).unwrap_or("").to_string();
         if endpoint.is_empty() {
             continue; // 渠道无 endpoint，跳过
@@ -318,6 +334,7 @@ fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
                 source: source.clone(),
                 vision,
                 priority,
+                channel_id: Some(channel_id.clone()),
                 api_key_ref: api_key_ref.clone(),
             });
         }
@@ -354,6 +371,7 @@ mod tests {
                 source: "custom".into(),
                 vision: false,
                 priority: 0,
+                channel_id: Some("my-ovh".into()),
                 api_key_ref: Some("src-private".into()),
             },
             ModelEntry {
@@ -364,6 +382,7 @@ mod tests {
                 source: "custom".into(),
                 vision: true,
                 priority: 1,
+                channel_id: Some("my-ovh".into()),
                 api_key_ref: None,
             },
         ];
@@ -391,6 +410,7 @@ mod tests {
             source: "custom".into(),
             vision: false,
             priority: 0,
+            channel_id: Some("custom-first".into()),
             api_key_ref: None,
         });
         let mut sorted = pool.clone();
@@ -420,6 +440,7 @@ mod tests {
                 source: "custom".into(),
                 vision: false,
                 priority: 0,
+                channel_id: Some("mine".into()),
                 api_key_ref: Some("src-mine".into()),
             });
             p
@@ -465,6 +486,8 @@ mod tests {
         // 私有 Key 引用随渠道下发，配置文件本身不含明文
         assert_eq!(out[0].api_key_ref.as_deref(), Some("src-my-ovh"));
         assert_eq!(out[1].api_key_ref.as_deref(), Some("src-my-ovh"));
+        assert_eq!(out[0].channel_id.as_deref(), Some("my-ovh"));
+        assert_eq!(out[1].channel_id.as_deref(), Some("my-ovh"));
         assert!(!json.contains("\"apiKey\""), "配置文件不应出现明文 Key 字段");
     }
 }

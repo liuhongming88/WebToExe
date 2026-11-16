@@ -6,8 +6,12 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 // 设置页会用到路由、Tauri 插件与后端 IPC，这里全部替换为无副作用实现
+const currentRoute = vi.hoisted(() => ({
+  path: "/settings",
+  query: {} as Record<string, string>,
+}));
 vi.mock("vue-router", () => ({
-  useRoute: () => ({ path: "/settings" }),
+  useRoute: () => currentRoute,
   RouterLink: { name: "RouterLink", template: "<a><slot /></a>" },
 }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn().mockResolvedValue(null) }));
@@ -78,6 +82,7 @@ async function dblclickVault(wrapper: ReturnType<typeof mountSettings>["wrapper"
 
 beforeEach(() => {
   localStorage.clear();
+  currentRoute.query = {};
 });
 
 afterEach(() => {
@@ -128,6 +133,19 @@ describe("极客保险箱：双击 6 次解锁", () => {
     const { wrapper } = mountSettings();
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
     expect(wrapper.text()).toContain("技术栈自动识别");
+  });
+});
+
+describe("极客保险箱：调度台齿轮直达", () => {
+  it("本次自动展开我的模型源并携带渠道 id，但不写入永久解锁状态", async () => {
+    currentRoute.query = { panel: "gateway-sources", channel: "deepseek" };
+    const { wrapper } = mountSettings();
+    await nextTick();
+
+    expect(wrapper.find(".vault-lock").exists()).toBe(false);
+    expect(wrapper.find("#gateway-sources").attributes("open")).toBeDefined();
+    expect(wrapper.text()).toContain("私有节点永远优先");
+    expect(localStorage.getItem(VAULT_KEY)).toBeNull();
   });
 });
 

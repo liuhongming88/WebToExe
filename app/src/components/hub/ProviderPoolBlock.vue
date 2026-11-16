@@ -1,15 +1,20 @@
-<!-- 🧠 免费模型池（V8.0 步骤 4 · 算力健康度看板）
+<!-- 🧠 统一算力调度台（系统内置免费池 + 极客保险箱私有节点）
      数据源：Tauri IPC `gateway_provider_health` → 直读网关侧 ProviderHealthPool + RateLedger。
-     每个免费渠道一行：绿 / 黄 / 红点 + 评分 + 延迟 + 成功率 + 频控水位。
-     纯展示，不参与选路（选路在 Rust 侧 upstream::stream_auto 按 score 降序）。
+     每个节点一行：绿 / 黄 / 红点 + 评分 + 延迟 + 成功率 + 频控水位；私有标签与齿轮只传渠道 id。
+     这里绝不接收或渲染明文 Key；选路在 Rust 侧 upstream::stream_auto（私有优先、免费兜底）。
      组件挂载即起 5s 轮询，卸载即停（不常驻后台）。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
 import { storeToRefs } from "pinia";
-import { useProviderHealthStore } from "../../stores/providerHealth";
+import { useProviderHealthStore, type ProviderRow } from "../../stores/providerHealth";
 
+const emit = defineEmits<{ (e: "edit-private", channelId: string): void }>();
 const store = useProviderHealthStore();
 const { rows, ready, note, loading, error, lastAt } = storeToRefs(store);
+
+function editPrivate(row: ProviderRow) {
+  if (row.private && row.channel_id) emit("edit-private", row.channel_id);
+}
 
 onMounted(() => store.startPolling());
 onBeforeUnmount(() => store.stopPolling());
@@ -37,8 +42,8 @@ function pct(used: number, limit: number): number {
     <div class="pool-head">
       <div class="pool-title">
         <span class="pool-ico">🧠</span>
-        <b>免费模型池 · 算力健康度</b>
-        <span class="pool-sub">Rust 原生调度：成功率 100% 优先 → 延迟低者优先；5xx/429 自动降级 5 分钟</span>
+        <b>统一算力调度台</b>
+        <span class="pool-sub">私有优先 · 429 / 超时自动切内置免费池 · 只展示节点与健康度，绝不显示 Key</span>
       </div>
       <div class="pool-actions">
         <span v-if="ready" class="pool-live">● 实时</span>
@@ -51,8 +56,8 @@ function pct(used: number, limit: number): number {
 
     <div v-if="error" class="pool-err">读取健康度失败：{{ error }}</div>
     <div v-else-if="!rows.length" class="pool-empty">
-      {{ ready ? "免费池暂无渠道数据（尚未发起过请求）" : note || "网关尚未启动，健康度池为空" }}
-      <span class="pool-empty-tip">启动后发起任意一次对话，这里就会显示各渠道的通断与延迟。</span>
+      {{ ready ? "统一算力池暂无节点数据" : note || "网关尚未启动，健康度池为空" }}
+      <span class="pool-empty-tip">启动后这里会显示系统内置与私有节点的通断、延迟和健康度。</span>
     </div>
 
     <div v-else class="pool-table">
@@ -65,11 +70,20 @@ function pct(used: number, limit: number): number {
         <span class="c-num">成功率</span>
         <span class="c-rate">频控水位</span>
         <span class="c-state">状态</span>
+        <span class="c-edit">配置</span>
       </div>
-      <div v-for="r in rows" :key="r.id" class="pool-row" :class="`tone-${r.tone}`">
+      <div
+        v-for="r in rows"
+        :key="r.id"
+        class="pool-row"
+        :class="[`tone-${r.tone}`, { 'is-private': r.private }]"
+      >
         <span class="c-dot" :class="`dot-${r.tone}`" :title="r.state"></span>
-        <span class="c-name" :title="r.id">{{ r.name || r.id }}</span>
-        <span class="c-src">{{ r.source || "free" }}</span>
+        <span class="c-name" :title="r.id">
+          <span class="name-text">{{ r.name || r.id }}</span>
+          <span v-if="r.private" class="private-tag">私有</span>
+        </span>
+        <span class="c-src">{{ r.private ? "用户私有" : "系统内置" }}</span>
         <span class="c-num">{{ fmtScore(r.score) }}</span>
         <span class="c-num">{{ r.total ? (r.latency_ms >= 1000 ? (r.latency_ms / 1000).toFixed(1) + "s" : r.latency_ms + "ms") : "—" }}</span>
         <span class="c-num">{{ r.total ? (r.success_rate * 100).toFixed(0) + "%" : "—" }}</span>
@@ -80,11 +94,20 @@ function pct(used: number, limit: number): number {
           <em>{{ r.rateUsed }}/{{ r.rateLimit || "—" }}</em>
         </span>
         <span class="c-state" :title="r.last_error || ''">{{ r.label }}</span>
+        <span class="c-edit">
+          <button
+            v-if="r.private"
+            class="node-edit"
+            title="跳回极客保险箱修改此私有节点"
+            aria-label="编辑私有节点"
+            @click="editPrivate(r)"
+          >⚙</button>
+        </span>
       </div>
     </div>
 
     <div class="pool-foot">
-      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 降级渠道会在冷却结束后自动半开探测
+      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 私有节点优先，失败后免费池接续 · 齿轮仅跳回保险箱，不合并两套 UI
     </div>
   </div>
 </template>
@@ -178,7 +201,7 @@ function pct(used: number, limit: number): number {
 }
 .pool-row {
   display: grid;
-  grid-template-columns: 16px minmax(120px, 1.6fr) 62px 54px 62px 62px 108px minmax(140px, 2fr);
+  grid-template-columns: 16px minmax(140px, 1.6fr) 66px 54px 62px 62px 108px minmax(130px, 2fr) 38px;
   align-items: center;
   gap: 8px;
   padding: 7px 8px;
@@ -188,6 +211,10 @@ function pct(used: number, limit: number): number {
 }
 .pool-row:not(.pool-row-head):hover {
   background: rgba(35, 213, 213, 0.06);
+}
+.pool-row.is-private {
+  background: rgba(178, 102, 255, 0.055);
+  box-shadow: inset 2px 0 0 rgba(199, 125, 255, 0.7);
 }
 .pool-row-head {
   font-size: 11px;
@@ -218,10 +245,28 @@ function pct(used: number, limit: number): number {
   background: #5b6b80;
 }
 .c-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   white-space: nowrap;
   font-weight: 600;
+}
+.name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.private-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid #c77dff;
+  border-radius: 4px;
+  color: #efd4ff;
+  background: rgba(157, 78, 221, 0.24);
+  box-shadow: 0 0 8px rgba(199, 125, 255, 0.65), inset 0 0 5px rgba(199, 125, 255, 0.2);
+  font-size: 10px;
+  line-height: 15px;
+  text-shadow: 0 0 6px #c77dff;
 }
 .c-src {
   font-size: 11px;
@@ -275,6 +320,25 @@ function pct(used: number, limit: number): number {
 }
 .tone-yellow .c-state {
   color: #f5c07a;
+}
+.c-edit {
+  display: flex;
+  justify-content: center;
+}
+.node-edit {
+  width: 27px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid #5c4672;
+  border-radius: 6px;
+  color: #d9b5ff;
+  background: #1c1828;
+  cursor: pointer;
+}
+.node-edit:hover {
+  border-color: #c77dff;
+  color: #fff;
+  box-shadow: 0 0 8px rgba(199, 125, 255, 0.35);
 }
 .pool-foot {
   font-size: 11px;

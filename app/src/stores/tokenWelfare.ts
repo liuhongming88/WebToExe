@@ -12,7 +12,7 @@
 //
 // 稳定性约束：纯前端 + 一个独立 JSON 文件，不触碰编译/构建/主脑工具链。
 import { defineStore } from "pinia";
-import { api, errMsg, type WelfareCampaignDto, type WelfareProbeDto } from "../api/invoke";
+import { api, errMsg, type RadarItemDto, type WelfareCampaignDto, type WelfareProbeDto } from "../api/invoke";
 
 const LS_KEY = "webtoexe.token.welfare.v1";
 
@@ -208,6 +208,12 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       lastSync: p.lastChecked,
       /** 每张卡的核实结果：id -> probe */
       probes: {} as Record<string, WelfareProbeDto>,
+      /** 📡 Token 雷达：上次扫描时间（毫秒；0=从未） */
+      radarAt: 0,
+      /** 📡 Token 雷达：本次/上次提取到的结构化福利条目 */
+      radarItems: [] as RadarItemDto[],
+      /** 📡 Token 雷达：正在扫描中 */
+      radarScanning: false,
       /** 后端 JSON 库路径（空=未连上后端） */
       storePath: "",
       /** 数据落在哪：json=后端落盘 / local=浏览器预览（仅 localStorage） */
@@ -338,6 +344,8 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         }
         this.lastSync = d.lastSync || this.lastSync;
         this.storePath = d.storePath || "";
+        // 📡 Token 雷达：读取上次扫描时间（卡牌页展示「上次雷达扫描于…」）
+        this.radarAt = d.lastRadar || 0;
         this.storage = "json";
         if (!backendHasState && (Object.keys(this.claimed).length > 0 || this.lastClaimDate)) {
           this.persist(); // 首次升级：把 localStorage 里的旧战绩迁移到 JSON 库
@@ -416,6 +424,58 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
         return { ok: true, msg: `${label}${extra} · HTTP ${p.http || "-"} · ${p.latencyMs}ms` };
       } catch (e) {
         return { ok: false, msg: "核实失败：" + errMsg(e) };
+      }
+    },
+    /**
+     * 📡 Token 雷达扫描（V8.1 隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON
+     * → 落盘 free_tokens.json → 合并回卡牌列表。安全红线：不抓 AIHOT（后端白名单硬编码）；
+     * 节流 300s（后端 rate_limited 时给出剩余秒数）。
+     */
+    async radar(): Promise<{ ok: boolean; msg: string }> {
+      if (this.radarScanning) return { ok: false, msg: "雷达扫描中，请稍候…" };
+      if (this.storage !== "json") {
+        return { ok: false, msg: "浏览器预览模式无法抓取，请在软件内使用" };
+      }
+      this.radarScanning = true;
+      try {
+        const r = await api.welfareRadar();
+        // 合并回卡牌列表（内置为基底 + 雷达覆盖；雷达 0 条时保持内置数据不空白）
+        if (r.campaigns && r.campaigns.length > 0) {
+          this.campaigns = r.campaigns;
+        }
+        this.radarItems = r.items || [];
+        this.radarAt = r.lastRadar || this.radarAt;
+        this.persistLocal();
+        const secs = (r.elapsedMs / 1000).toFixed(1);
+        if (r.rateLimited) {
+          return {
+            ok: false,
+            msg: `雷达节流中：请 ${Math.max(1, Math.round(r.retryAfterSecs))} 秒后再扫（${secs}s）`,
+          };
+        }
+        if (!r.ok) return { ok: false, msg: "雷达扫描未完成，请查看各源状态" };
+        const okN = (r.sources || []).filter((s) => s.ok).length;
+        const failN = (r.sources || []).length - okN;
+        // 刘总验收指标：fetched（成功 X 条）/ filtered（已过滤 Y 条无效数据）/ timeout
+        const fetched = r.fetched ?? 0;
+        const filtered = r.filtered ?? 0;
+        if (r.timeout && fetched === 0) {
+          return { ok: true, msg: `🌐 网络超时，已使用本地数据（${secs}s）` };
+        }
+        if (fetched > 0) {
+          return {
+            ok: true,
+            msg: `✅ 成功获取 ${fetched} 条新福利，已过滤 ${filtered} 条无效数据（${secs}s）`,
+          };
+        }
+        return {
+          ok: true,
+          msg: `📡 扫描完成：${okN} 源可读 / ${failN} 失败，免费池暂未识别出结构化福利（${secs}s）。卡牌保留内置数据`,
+        };
+      } catch (e) {
+        return { ok: false, msg: "雷达扫描失败：" + errMsg(e) };
+      } finally {
+        this.radarScanning = false;
       }
     },
     /** 兼容旧调用：等价于 sync() */

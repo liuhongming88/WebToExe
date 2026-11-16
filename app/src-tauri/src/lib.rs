@@ -466,6 +466,7 @@ pub fn run() {
             commands::welfare::welfare_save,
             commands::welfare::welfare_sync,
             commands::welfare::welfare_verify,
+            commands::welfare::welfare_radar,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，

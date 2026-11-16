@@ -45,6 +45,23 @@ const checkedAgo = computed(() => {
   return `${Math.floor(h / 24)} 天前`;
 });
 
+/** 📡 距上次雷达扫描多久 */
+const radarAgo = computed(() => {
+  if (!store.radarAt) return "";
+  const ms = Date.now() - store.radarAt;
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+});
+
+/** 📡 雷达提取到的平台名摘要（卡牌页顶栏提示「雷达识别到 N 家」） */
+const radarPlatforms = computed(() =>
+  store.radarItems.map((i) => i.platform).filter(Boolean).slice(0, 3).join("、")
+);
+
 /** 某张卡已领取后的等级短名（未领取返回空） */
 function cardLevelShort(id: string): string {
   if (!store.isClaimed(id)) return "";
@@ -116,8 +133,14 @@ async function assistClaim(c: WelfareCampaign) {
   if (!r.ok) toast.push(r.msg, 4500);
 }
 
-/** 抓取福利源（真实 HTTP：并发核实 8 家平台的活动页） */
+/** 📡 Token 雷达扫描（隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON → 渲染卡牌 */
 async function refresh() {
+  const r = await store.radar();
+  toast.push(r.msg, r.ok ? 5600 : 4600);
+}
+
+/** 🔍 核实 8 家平台活动（原有并发 HTTP 探测，保留为次级动作） */
+async function verifyAll() {
   const r = await store.sync();
   toast.push(r.msg, r.ok ? 5200 : 4200);
 }
@@ -170,13 +193,22 @@ function demoLightAll() {
       </div>
     </div>
 
-    <!-- ===== 工具条：抓取核实 + 数据源 + 演示控制 ===== -->
+    <!-- ===== 工具条：雷达扫描 + 核实 + 数据源 + 演示控制 ===== -->
     <div class="tw-toolbar">
-      <button class="tw-refresh" :disabled="store.syncing" @click="refresh">
-        <span v-if="store.syncing" class="tw-spin" />
-        <span v-else>🔄</span>
-        {{ store.syncing ? "抓取核实中…" : "抓取并核实福利源" }}
+      <button class="tw-refresh" :disabled="store.radarScanning" @click="refresh">
+        <span v-if="store.radarScanning" class="tw-spin" />
+        <span v-else>📡</span>
+        {{ store.radarScanning ? "雷达扫描中…" : "抓取并核实福利" }}
       </button>
+      <button class="tw-verify-all" :disabled="store.syncing" @click="verifyAll">
+        <span v-if="store.syncing" class="tw-spin" />
+        <span v-else>🔍</span>
+        {{ store.syncing ? "核实中…" : "核实活动" }}
+      </button>
+      <span v-if="radarAgo" class="tw-checked tw-radar">📡 上次扫描于 {{ radarAgo }}</span>
+      <span v-if="store.radarItems.length" class="tw-checked tw-radar-hit">
+        识别 {{ store.radarItems.length }} 条福利<template v-if="radarPlatforms">：{{ radarPlatforms }}</template>
+      </span>
       <span v-if="checkedAgo" class="tw-checked">核实于 {{ checkedAgo }}</span>
       <span
         class="tw-store"
@@ -427,6 +459,25 @@ function demoLightAll() {
 }
 .tw-refresh:hover:not(:disabled) { background: rgba(90, 160, 255, 0.22); border-color: #5aa0ff; }
 .tw-refresh:disabled { opacity: 0.6; cursor: wait; }
+/* 次级「核实活动」按钮：绿系描边，与主雷达按钮区分 */
+.tw-verify-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid rgba(120, 220, 170, 0.35);
+  border-radius: 999px;
+  background: rgba(120, 220, 170, 0.08);
+  color: #8fe0b4;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.tw-verify-all:hover:not(:disabled) { background: rgba(120, 220, 170, 0.18); border-color: #57d9a0; }
+.tw-verify-all:disabled { opacity: 0.6; cursor: wait; }
+/* 雷达提示：上次扫描 + 识别到的福利条数 */
+.tw-radar { color: #9fc4ff; }
+.tw-radar-hit { color: #ffd479; font-weight: 600; }
 .tw-spin {
   width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid rgba(159, 196, 255, 0.3); border-top-color: #9fc4ff;

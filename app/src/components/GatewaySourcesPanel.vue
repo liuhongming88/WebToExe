@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { api, errMsg, type UpstreamChannel } from "../api/invoke";
+
+const props = defineProps<{ focusChannel?: string }>();
 
 /**
  * V8.1 本地 AI 算力总控台 · 我的模型源
@@ -222,7 +224,15 @@ async function copyText(text: string, tag: string) {
   }
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  if (!props.focusChannel) return;
+  await nextTick();
+  const el = document.getElementById(`gateway-source-${props.focusChannel}`);
+  if (el && typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+});
 </script>
 
 <template>
@@ -272,7 +282,13 @@ onMounted(load);
         还没有私有模型源 —— 全部走内置免费池。可在下方一键添加自己的 Key 或中转站。
       </div>
 
-      <div v-for="(c, i) in channels" :key="i" class="gs-card">
+      <div
+        v-for="(c, i) in channels"
+        :id="`gateway-source-${c.id}`"
+        :key="i"
+        class="gs-card"
+        :class="{ 'gs-card-focused': c.id === props.focusChannel }"
+      >
         <div class="gs-card-head">
           <input v-model="c.id" class="gs-input id" placeholder="标识（字母/数字/-/_）" spellcheck="false" />
           <span class="gs-badge" :class="{ has: c.hasKey }">
@@ -354,6 +370,7 @@ onMounted(load);
 .gs-channels { display: flex; flex-direction: column; gap: 10px; }
 .gs-empty { color: #6b7f9c; font-size: 13px; padding: 10px 0; }
 .gs-card { border: 1px solid #1e2c44; border-radius: 10px; padding: 12px; background: #0e1626; display: flex; flex-direction: column; gap: 8px; }
+.gs-card-focused { border-color: #c77dff; box-shadow: 0 0 14px rgba(199, 125, 255, 0.3); }
 .gs-card-head { display: flex; align-items: center; gap: 8px; }
 .gs-row { display: flex; align-items: center; gap: 8px; }
 .gs-row.top { align-items: flex-start; }

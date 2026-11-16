@@ -20,6 +20,7 @@ import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ModeSwitch from "../common/ModeSwitch.vue";
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
@@ -130,7 +131,61 @@ async function manualScraplingTakeover() {
   }
 }
 
-const canSend = computed(() => draft.value.trim().length > 0);
+/* —— ＋ 本次操作目标（Pill）——
+   选目录 = 按用户要求对整个项目分析/操作；选文件 = 只分析该文件。
+   这里只声明“本次请求作用于谁”，绝不写 project.root、绝不初始化项目骨架；
+   构建目标始终由左侧「新建项目」决定，两件事彻底分开。 */
+type AnalysisTarget = { path: string; kind: "dir" | "file"; name: string };
+const analysisTargets = ref<AnalysisTarget[]>([]);
+
+function baseName(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).pop() || p;
+}
+
+/** 去重后挂成胶囊；路径只做展示与上下文拼装 */
+function addAnalysisTarget(path: string | null | undefined, kind: "dir" | "file") {
+  if (!path) return;
+  const clean = path.replace(/^\\\\\?\\/, "");
+  if (analysisTargets.value.some((t) => t.path === clean)) return;
+  analysisTargets.value.push({ path: clean, kind, name: baseName(clean) });
+}
+
+/** 选择目录：作为本次请求的作用对象（项目级分析/操作），不动当前构建项目 */
+async function pickAnalysisDir() {
+  menuOpen.value = false;
+  const picked = await openDialog({ directory: true, multiple: false, title: "选择要分析/操作的项目目录" });
+  if (typeof picked === "string") addAnalysisTarget(picked, "dir");
+}
+
+/** 打开文件：作为本次请求的作用对象（只分析这一个文件） */
+async function pickAnalysisFile() {
+  menuOpen.value = false;
+  const picked = await openDialog({ directory: false, multiple: false, title: "选择要分析的文件" });
+  if (typeof picked === "string") addAnalysisTarget(picked, "file");
+}
+
+function removeAnalysisTarget(path: string) {
+  analysisTargets.value = analysisTargets.value.filter((t) => t.path !== path);
+}
+
+/** 把目标路径拼成“本次请求作用于谁”，随用户需求一起交给主脑 */
+function analysisContext(): string {
+  if (!analysisTargets.value.length) return "";
+  const body = analysisTargets.value
+    .map((t) => `- ${t.kind === "dir" ? "项目目录" : "文件"}：${t.path}`)
+    .join("\n");
+  return `\n\n【本次操作目标】\n${body}\n（本次请求只针对上述目标；不要改动左侧「新建项目」里的当前构建项目）`;
+}
+
+/** 胶囊旁的「立即生成分析」：自动填分析 Prompt 并直接发送 */
+async function analyzeNow() {
+  if (!analysisTargets.value.length) return;
+  const first = analysisTargets.value[0];
+  draft.value = `请分析这个${first.kind === "dir" ? "项目" : "文件"}：${first.path}`;
+  await send();
+}
+
+const canSend = computed(() => draft.value.trim().length > 0 || analysisTargets.value.length > 0);
 /** 任务队列：排队 / 停止 / 续跑 */
 const queue = useTaskQueueStore();
 const canResume = computed(() => !dev.busy && !!queue.resumable);
@@ -155,14 +210,6 @@ const activeStreamId = computed(() => {
   return l && l.kind === "stream" ? l.id : -1;
 });
 
-/** 项目胶囊：未选目录时显示「本地电脑」 */
-const projectLabel = computed(() => {
-  const root = project.root;
-  if (!root) return "本地电脑";
-  const name = root.split(/[\\/]/).filter(Boolean).pop();
-  return name || "本地电脑";
-});
-
 /** 顶栏项目名：只显示目录名（完整路径放 Tooltip），避免超长路径把标题挤扁 */
 const projectPathLabel = computed(() => {
   const root = project.root;
@@ -179,11 +226,6 @@ const skillLabel = computed(() => {
 const skillTip = computed(() =>
   skills.mode === "auto" ? "技能：自动识别（按需求 / 代码判断）" : `技能：${skills.currentTitle}`,
 );
-
-function pickProject() {
-  menuOpen.value = false;
-  void project.pick();
-}
 
 function clearTerminal() {
   menuOpen.value = false;
@@ -225,9 +267,15 @@ watch(() => dev.lines.length, scrollToEnd);
 async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
+  const hasTargets = analysisTargets.value.length > 0;
+  // 只挂胶囊、没写需求时，用默认分析指令兜底；有需求则把路径作为上下文附在末尾
+  const finalText = hasTargets
+    ? `${text || "请分析我附加的项目目录/文件，说明整体结构、关键实现与可改进点。"}${analysisContext()}`
+    : text;
   draft.value = "";
+  analysisTargets.value = [];
   // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
-  await useOrchestratorStore().dispatch(text);
+  await useOrchestratorStore().dispatch(finalText);
 }
 
 /** 忙时点圆形按钮 = 停止当前任务（并取消排队中的任务） */
@@ -360,6 +408,17 @@ onUnmounted(() => {
         <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
+        <!-- 本次操作目标胶囊：＋ 里选的项目目录/文件挂在这里；只声明作用对象，不改变当前构建项目 -->
+        <div v-if="analysisTargets.length" class="ctx-bar">
+          <div v-for="t in analysisTargets" :key="t.path" class="ctx-pill" :title="t.path">
+            <span class="ctx-ico">{{ t.kind === "dir" ? "📂" : "📄" }}</span>
+            <span class="ctx-name">{{ t.name }}</span>
+            <button class="ctx-run" title="按这个目标立即生成分析并发送" @click.stop="analyzeNow">
+              🔍 立即生成分析
+            </button>
+            <button class="ctx-x" title="移除这个操作目标" @click.stop="removeAnalysisTarget(t.path)">✕</button>
+          </div>
+        </div>
         <textarea
           v-model="draft"
           class="box"
@@ -371,7 +430,7 @@ onUnmounted(() => {
           <div class="bar-left">
             <!-- 单图标模式切换：与浮动坞一致，一次只显示「专业 / 儿童」切换图标 -->
             <ModeSwitch class="dev-seg" tone="dark" variant="single" />
-            <button class="icon plus" :class="{ open: menuOpen }" title="更多：项目 / 全部允许 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
+            <button class="icon plus" :class="{ open: menuOpen }" title="更多：本次操作目标 / 全部允许 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
             <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 4h2a2 2 0 0 1 0 4h-2v4H7a2 2 0 0 0 0 4h2v2h4v-2a2 2 0 0 1 4 0v2h2v-4h2a2 2 0 0 1 0-4h-2V8h2a2 2 0 0 0 0-4h-2V2h-4v2a2 2 0 0 1-4 0V2H9z" />
@@ -408,10 +467,22 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- ＋ 菜单：收纳项目 / 全部允许 / 清空终端 -->
+        <!-- ＋ 菜单：只声明“本次请求作用于谁”，不碰构建项目 -->
         <div v-if="menuOpen" class="pop" @click.stop>
-          <button class="pop-item" :title="project.root || '未选择项目：点击切换 / 新建目录'" @click="pickProject">
-            📁 项目：{{ projectLabel }}
+          <div class="pop-head">本次操作目标（不改变当前构建项目）</div>
+          <button
+            class="pop-item"
+            title="选一个已有项目目录（如 REA 项目）：按你的需求对它分析或操作；不会切换左侧新建的构建项目"
+            @click="pickAnalysisDir"
+          >
+            📂 选择项目目录（按需求分析 / 操作）
+          </button>
+          <button
+            class="pop-item"
+            title="选一个文件：只针对这个文件做分析；不会切换当前构建项目"
+            @click="pickAnalysisFile"
+          >
+            📄 选择文件（只分析这个文件）
           </button>
           <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
             ✔️ 全部允许（全自动）
@@ -624,6 +695,30 @@ onUnmounted(() => {
     0 0 28px rgba(77, 141, 255, 0.24);
 }
 .composer.busy { border-color: #2b3a52; }
+/* —— 分析上下文胶囊：输入框上方一行，可移除 / 可一键分析 —— */
+.ctx-bar {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 8px 4px 0;
+}
+.ctx-pill {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 3px 6px 3px 8px; border-radius: 999px;
+  border: 1px solid rgba(77, 141, 255, 0.38);
+  background: rgba(77, 141, 255, 0.1);
+  font-size: 11.5px; color: #cfe0ff;
+}
+.ctx-ico { font-size: 12px; line-height: 1; }
+.ctx-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-run {
+  border: none; background: transparent; color: #7fb2ff;
+  font-size: 10.5px; font-family: inherit; cursor: pointer; padding: 0 2px; white-space: nowrap;
+}
+.ctx-run:hover { color: #fff; }
+.ctx-x {
+  border: none; background: transparent; color: #7d8ea6;
+  font-size: 10px; cursor: pointer; padding: 0 2px;
+}
+.ctx-x:hover { color: #ff9a9a; }
 .box {
   width: 100%; min-height: 54px; resize: none;
   padding: 2px 4px 8px; border: none; background: transparent;

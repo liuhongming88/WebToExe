@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -34,6 +34,12 @@ const layout = useLayoutStore();
 const log = useLogStore();
 const toast = useToastStore();
 const route = useRoute();
+/** 调度台齿轮直达：展开「我的模型源」并把目标渠道 id 传给面板高亮。 */
+const gatewaySourcesOpen = ref(route.query.panel === "gateway-sources");
+const gatewaySourcesDetails = ref<HTMLElement | null>(null);
+const gatewayFocusChannel = computed(() =>
+  typeof route.query.channel === "string" ? route.query.channel : "",
+);
 const memory = useMemoryStore();
 const skillMsg = ref("");
 const skillBusy = ref("");
@@ -735,6 +741,18 @@ onMounted(() => {
   void probeScrapling();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
   void federation.refresh();
+  if (route.query.panel === "gateway-sources") {
+    // 来自调度台齿轮的显式编辑意图：本次直接进入保险箱，不强迫用户重复 6 连击；
+    // 不写入永久解锁记忆，下次正常进入设置页仍沿用原锁定状态。
+    vaultUnlocked.value = true;
+    gatewaySourcesOpen.value = true;
+    void nextTick(() => {
+      const el = gatewaySourcesDetails.value;
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    });
+  }
 });
 
 // 安装 / 卸载完成后刷新占用，无需用户手动点刷新
@@ -884,18 +902,23 @@ async function clearCache() {
     </details>
 
     <!-- 极客保险箱第二栏：本地 AI 算力总控台（多源聚合 + 自动降级 + 外部 Agent 直连） -->
-    <details class="panel">
+    <details
+      id="gateway-sources"
+      ref="gatewaySourcesDetails"
+      class="panel"
+      :open="gatewaySourcesOpen"
+    >
       <summary class="panel-head">
         <span class="caret">▸</span>
         我的模型源 · 本地 AI 算力总控台
       </summary>
       <p class="note">
         不用买付费中转站：把 <strong>自己的 API Key / 中转站</strong> 填进来，与内置免费池聚合成一个池子。
-        主脑按「<strong>自动切换（auto）</strong>」调用时，会优先挑当前最快最稳的模型，遇到断网 / 限流 / 5xx 自动换下一个；
+        主脑按「<strong>自动切换（auto）</strong>」调用时，<strong>私有节点永远优先</strong>，遇到断网 / 超时 / 429 / 5xx 自动无缝换到内置免费池；
         私有 Key 经 Windows DPAPI 加密存储，配置文件只留引用、绝不明文落盘。
         设置页同时提供 <strong>外部固定 Key</strong>，填进 Cursor / Cline 等任意 OpenAI 兼容工具即可直连本机网关。
       </p>
-      <GatewaySourcesPanel />
+      <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
     </details>
 
     <details class="panel">

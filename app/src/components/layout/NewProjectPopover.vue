@@ -3,6 +3,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { api, errMsg, type ProjectMeta } from "../../api/invoke";
+import { useProjectStore } from "../../stores/project";
+
+const project = useProjectStore();
 
 const props = defineProps<{
   visible: boolean;
@@ -89,6 +92,23 @@ function close() {
   emit("update:visible", false);
 }
 
+/** 打开已有目录作为当前构建目标：只切换 project.root，不生成任何骨架文件。
+ *  与「创建项目」是两条不同的路：创建 = 生成新项目；打开 = 把已有目录设为构建目标。 */
+async function openExisting() {
+  if (busy.value) return;
+  busy.value = true;
+  errText.value = "";
+  try {
+    await project.pick();
+    // 用户取消时 root 不变，面板保持打开，方便改选
+    if (project.root) emit("update:visible", false);
+  } catch (e) {
+    errText.value = `打开目录失败：${errMsg(e)}`;
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function submit() {
   if (busy.value) return;
   const title = name.value.trim();
@@ -129,6 +149,17 @@ async function submit() {
           <button class="np-close" title="关闭（Esc）" @click="close">✕</button>
         </div>
         <p class="np-sub">起个名字、选个起点，创建后主脑会把代码写到这个项目目录里</p>
+
+        <!-- 分支二：打开已有目录（只切构建目标，不生成任何骨架） -->
+        <button
+          class="np-open-existing"
+          :disabled="busy"
+          title="把一个已有目录设为当前构建目标；不会生成骨架、不会清空原文件"
+          @click="openExisting"
+        >
+          📂 打开已有目录（作为当前构建目标）
+        </button>
+        <p class="np-open-tip">已有项目想直接接着编译？点上面这个；下面的「创建项目」才会新建目录并生成骨架。</p>
 
         <label class="np-field">
           <span class="np-label">项目名称</span>
@@ -227,6 +258,17 @@ async function submit() {
 }
 .np-close:hover { color: var(--text-main); border-color: var(--accent); }
 .np-sub { margin: 0 0 2px; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+/* 打开已有目录：与「创建项目」并列的第二条路，视觉上弱化为次要入口 */
+.np-open-existing {
+  width: 100%; padding: 7px 10px; border-radius: 8px;
+  border: 1px dashed var(--border-color);
+  background: transparent; color: var(--text-main);
+  font-family: inherit; font-size: 12px; text-align: left; cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.np-open-existing:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.np-open-existing:disabled { opacity: 0.55; cursor: default; }
+.np-open-tip { margin: -2px 0 2px; font-size: 11px; line-height: 1.55; color: var(--text-muted); }
 .np-field { display: flex; flex-direction: column; gap: 5px; }
 .np-label { font-size: 11.5px; color: var(--text-muted); }
 .np-input {

@@ -101,6 +101,10 @@ pub struct HealthSnapshot {
     pub id: String,
     pub name: String,
     pub source: String,
+    /// 是否来自「极客保险箱」的用户私有渠道（true）或系统内置免费池（false）。
+    pub private: bool,
+    /// 私有渠道 id，供调度台齿轮跳回保险箱定位；内置节点为 null。
+    pub channel_id: Option<String>,
     /// 健康度评分（-inf 表示降级，JSON 序列化为 null 由前端处理）。
     pub score: f64,
     pub success_rate: f64,
@@ -233,6 +237,8 @@ impl ProviderHealthPool {
                     id: e.id.clone(),
                     name: e.name.clone(),
                     source: e.source.clone(),
+                    private: e.channel_id.is_some(),
+                    channel_id: e.channel_id.clone(),
                     score,
                     success_rate: rate,
                     latency_ms: lat,

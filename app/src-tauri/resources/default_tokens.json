@@ -1,0 +1,138 @@
+[
+  {
+    "id": "deepseek",
+    "platform": "DeepSeek 开放平台",
+    "emoji": "🐋",
+    "quota": "新用户赠送余额（额度以控制台为准）",
+    "claimUrl": "https://platform.deepseek.com/top_up",
+    "deadline": "以官方公告为准",
+    "desc": "DeepSeek 官方 API，推理与代码能力强，单价低。注册后在「充值」页可看到赠送余额与用量明细。",
+    "tags": ["官方直连", "代码强"],
+    "guide": [
+      "点「打开领取页」跳转 platform.deepseek.com 并登录（手机号/邮箱）",
+      "左侧「充值 / 账单」页查看赠送余额是否到账",
+      "回到「API keys」新建密钥，粘贴到扩展中心 · 模型接入即可"
+    ],
+    "probeUrl": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
+    "probeKeywords": ["deepseek", "赠送"]
+  },
+  {
+    "id": "siliconflow",
+    "platform": "硅基流动 SiliconFlow",
+    "emoji": "🌊",
+    "quota": "新用户赠送额度（约 14 元等价 Token）",
+    "claimUrl": "https://cloud.siliconflow.cn/",
+    "deadline": "以官方公告为准",
+    "desc": "聚合 Qwen / DeepSeek 等开源模型，OpenAI 兼容接口，免费额度覆盖多数小模型。",
+    "tags": ["OpenAI 兼容", "模型多"],
+    "guide": [
+      "打开 cloud.siliconflow.cn 注册并完成实名（部分模型需实名）",
+      "「账户充值 / 余额」页确认赠送额度已入账",
+      "「API 密钥」新建密钥，模型名填 Qwen/Qwen2.5-7B-Instruct 之类"
+    ],
+    "probeUrl": "https://siliconflow.cn/pricing",
+    "probeKeywords": ["siliconflow", "免费"]
+  },
+  {
+    "id": "bailian",
+    "platform": "阿里云百炼",
+    "emoji": "☁️",
+    "quota": "各模型 100 万 Token 免费额度（新用户）",
+    "claimUrl": "https://bailian.console.aliyun.com/",
+    "deadline": "以官方公告为准",
+    "desc": "通义千问全系 + 第三方模型，新用户按模型逐个开通即可领免费额度，适合批量跑长文本。",
+    "tags": ["按模型领", "长文本"],
+    "guide": [
+      "打开百炼控制台并用阿里云账号登录（需实名）",
+      "「模型广场」逐个点开通，开通即自动发放免费额度",
+      "「API-KEY 管理」创建密钥（注意地域：北京/新加坡分开）"
+    ],
+    "probeUrl": "https://help.aliyun.com/zh/model-studio/getting-started/models",
+    "probeKeywords": ["百炼", "通义"]
+  },
+  {
+    "id": "moonshot",
+    "platform": "月之暗面 Kimi",
+    "emoji": "🌙",
+    "quota": "新用户赠送体验额度",
+    "claimUrl": "https://platform.moonshot.cn/console/info",
+    "deadline": "以官方公告为准",
+    "desc": "Kimi 长上下文（128K+）优势明显，适合整仓代码审阅与长文档摘要。",
+    "tags": ["长上下文", "文档友好"],
+    "guide": [
+      "打开 platform.moonshot.cn 注册（手机号 + 验证码）",
+      "「账户总览」查看赠送余额与有效期",
+      "「API Key 管理」新建密钥后填入模型接入"
+    ],
+    "probeUrl": "https://platform.moonshot.cn/docs/pricing/chat",
+    "probeKeywords": ["moonshot", "kimi"]
+  },
+  {
+    "id": "volcengine",
+    "platform": "火山方舟",
+    "emoji": "🌋",
+    "quota": "每个模型 50 万 Token 免费（新用户）",
+    "claimUrl": "https://console.volcengine.com/ark",
+    "deadline": "以官方公告为准",
+    "desc": "豆包系模型 + 部分 DeepSeek 托管版，推理速度快，适合做实时交互场景。",
+    "tags": ["低延迟", "豆包系"],
+    "guide": [
+      "打开火山方舟控制台，用火山引擎账号登录并实名",
+      "「开通管理」逐个开通模型，勾选即送免费额度",
+      "「API Key 管理」创建密钥（需先创建推理接入点）"
+    ],
+    "probeUrl": "https://www.volcengine.com/docs/82379/1099320",
+    "probeKeywords": ["方舟", "豆包"]
+  },
+  {
+    "id": "bigmodel",
+    "platform": "智谱 BigModel",
+    "emoji": "🧠",
+    "quota": "GLM 系列轻量模型长期免费 / 新用户赠送额度",
+    "claimUrl": "https://open.bigmodel.cn/",
+    "deadline": "以官方公告为准",
+    "desc": "GLM-5.3-Flash 等轻量模型长期免费，中文理解好，适合当本地网关的默认兜底模型。",
+    "tags": ["Flash 免费", "中文强"],
+    "guide": [
+      "打开 open.bigmodel.cn 注册（手机号）并完成实名",
+      "「财务中心 / 资源包」查看赠送额度到账情况",
+      "「API Keys」新建密钥；免费模型名形如 glm-4-flash"
+    ],
+    "probeUrl": "https://docs.bigmodel.cn/cn/guide/start/model-overview",
+    "probeKeywords": ["glm", "智谱"]
+  },
+  {
+    "id": "qianfan",
+    "platform": "百度千帆",
+    "emoji": "⛵",
+    "quota": "ERNIE 系列新用户免费额度",
+    "claimUrl": "https://qianfan.cloud.baidu.com/",
+    "deadline": "以官方公告为准",
+    "desc": "文心一言系列，中文知识问答稳；控制台里按模型分别领免费资源包。",
+    "tags": ["文心系", "中文问答"],
+    "guide": [
+      "打开千帆控制台，用百度智能云账号登录并实名",
+      "「模型服务 → 在线服务」开通需要的模型",
+      "「应用接入 → API Key」创建密钥后填入模型接入"
+    ],
+    "probeUrl": "https://qianfan.cloud.baidu.com/",
+    "probeKeywords": ["千帆", "文心", "ernie"]
+  },
+  {
+    "id": "hunyuan",
+    "platform": "腾讯混元",
+    "emoji": "🐧",
+    "quota": "混元 lite 等模型免费额度",
+    "claimUrl": "https://cloud.tencent.com/product/hunyuan",
+    "deadline": "以官方公告为准",
+    "desc": "混元 lite 长期低价/免费，接入腾讯云 API 体系，适合已有腾讯云账号的用户顺手领。",
+    "tags": ["腾讯云", "lite 便宜"],
+    "guide": [
+      "打开腾讯云混元产品页，登录并实名认证",
+      "「控制台 → 混元大模型 → 开通服务」",
+      "「API 密钥管理」创建 SecretId/SecretKey（注意是 CAM 密钥）"
+    ],
+    "probeUrl": "https://cloud.tencent.com/product/hunyuan",
+    "probeKeywords": ["混元", "hunyuan"]
+  }
+]

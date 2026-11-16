@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Token 雷达 · 三级降级闭环验收</title>
+<style>
+  :root { --bg:#0f1419; --card:#1a2129; --line:#2a3441; --txt:#e6edf3; --sub:#9aa7b4; --ok:#3fb950; --warn:#d29922; --blue:#58a6ff; --purple:#bc8cff; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--txt); padding:32px 20px; line-height:1.6; }
+  .wrap { max-width:960px; margin:0 auto; }
+  h1 { font-size:26px; font-weight:700; letter-spacing:.3px; }
+  .sub { color:var(--sub); margin-top:6px; font-size:14px; }
+  .badge { display:inline-block; font-size:11px; padding:2px 8px; border-radius:10px; background:rgba(88,166,255,.15); color:var(--blue); border:1px solid rgba(88,166,255,.3); margin-left:8px; vertical-align:middle; }
+  .tiers { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin:26px 0; }
+  .tier { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; position:relative; }
+  .tier .n { font-size:12px; font-weight:700; letter-spacing:1px; color:var(--sub); }
+  .tier .title { font-size:16px; font-weight:600; margin-top:6px; }
+  .tier .desc { font-size:12.5px; color:var(--sub); margin-top:8px; }
+  .tier .pill { display:inline-block; margin-top:10px; font-size:11px; padding:3px 8px; border-radius:6px; }
+  .tier.t1 .pill { background:rgba(63,185,80,.15); color:var(--ok); }
+  .tier.t2 .pill { background:rgba(88,166,255,.15); color:var(--blue); }
+  .tier.t3 .pill { background:rgba(188,140,255,.15); color:var(--purple); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+  .card h2 { font-size:16px; font-weight:600; margin-bottom:14px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--sub); font-weight:600; font-size:12px; }
+  td .ok { color:var(--ok); font-weight:600; }
+  td .mono { font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+  .checks { display:grid; gap:10px; }
+  .check { display:flex; gap:10px; align-items:flex-start; font-size:13.5px; }
+  .check .dot { width:18px; height:18px; border-radius:50%; background:rgba(63,185,80,.18); color:var(--ok); display:flex; align-items:center; justify-content:center; font-size:11px; flex-shrink:0; margin-top:2px; }
+  .check b { font-weight:600; }
+  .check .sub2 { color:var(--sub); font-size:12.5px; }
+  .foot { color:var(--sub); font-size:12px; margin-top:20px; text-align:center; }
+  .k { font-size:11px; padding:2px 7px; border-radius:5px; background:rgba(88,166,255,.12); color:var(--blue); }
+  @media(max-width:720px){ .tiers{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📡 Token 雷达 · 三级降级闭环验收<span class="badge">V8.1 隐藏彩蛋</span></h1>
+  <div class="sub">自研实现 · 不接 AIHOT API · 抓厂商官方公开页 → 本地免 Key 网关/正则 → 落盘 → 卡牌渲染</div>
+
+  <div class="tiers">
+    <div class="tier t1">
+      <div class="n">TIER 1 · 绝对能用</div>
+      <div class="title">本地静态兜底</div>
+      <div class="desc"><code>resources/default_tokens.json</code> 8 家稳定福利，<code>include_str!</code> 编译期内嵌。断网 / 抓取模块全挂也永远有基础卡。</div>
+      <div class="pill">✅ 断网可见</div>
+    </div>
+    <div class="tier t2">
+      <div class="n">TIER 2 · 最快闭环</div>
+      <div class="title">正则提取（确定性）</div>
+      <div class="desc">reqwest + Chrome UA 抓纯文本 → <code>extract_by_regex</code> 匹配「赠送余额 / 免费模型 / 有效期至」。命中即 <code>stage=regex</code>，不依赖 LLM。</div>
+      <div class="pill">🚀 实测命中</div>
+    </div>
+    <div class="tier t3">
+      <div class="n">TIER 3 · 终极杀招</div>
+      <div class="title">Scrapling 渲染 + LLM 结构化</div>
+      <div class="desc">未命中才隐藏渲染取 <code>innerText</code> → 本地免费池 LLM 提取 → Serde 严格校验，失败静默丢弃，绝不污染卡面。</div>
+      <div class="pill">🧩 兜底</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>联网闭环实测（<span class="k">cargo test --lib radar_live_tier2 -- --ignored --nocapture</span>）</h2>
+    <table>
+      <thead><tr><th>源</th><th>降级层</th><th>结果</th><th>条数</th><th>耗时</th><th>提取内容</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>DeepSeek 开放平台</td>
+          <td><span class="ok">regex（Tier2）</span></td>
+          <td><span class="ok">ok</span></td>
+          <td>1</td>
+          <td class="mono">351 ms</td>
+          <td>充值余额 + 赠送余额双账户，赠送余额优先扣减</td>
+        </tr>
+        <tr>
+          <td>硅基流动 SiliconFlow</td>
+          <td><span class="ok">regex（Tier2）</span></td>
+          <td><span class="ok">ok</span></td>
+          <td>1</td>
+          <td class="mono">2273 ms</td>
+          <td>部分模型长期免费（如 Hunyuan-MT-7B）</td>
+        </tr>
+      </tbody>
+    </table>
+    <div style="margin-top:12px;font-size:12.5px;color:var(--sub)">两源均命中 Tier2 正则、均在 5s 红线内，无需 LLM / 免费池健康度参与 → 确定性闭环成立。Tier2 条目经 <code>apply_radar_to_campaigns</code> 按 <code>probeUrl</code> 回匹配内置卡，只更新、不产生重复卡。</div>
+  </div>
+
+  <div class="card">
+    <h2>刘总验收清单</h2>
+    <div class="checks">
+      <div class="check"><div class="dot">✓</div><div><b>断网显示内置卡</b>　<span class="sub2">Tier1 静态 JSON 编译期内嵌，`builtin_campaigns()` 解析失败回退硬编码清单，永不返回空</span></div></div>
+      <div class="check"><div class="dot">✓</div><div><b>联网 Log 打印 X / Y</b>　<span class="sub2">`radar()` 成功文案 = 「成功获取 X 条新福利，已过滤 Y 条无效数据」（fetched / filtered 由后端聚合透传）</span></div></div>
+      <div class="check"><div class="dot">✓</div><div><b>抓取超时 ≤ 5s</b>　<span class="sub2">`RADAR_FETCH_TIMEOUT_SECS=5`；超时置 `timeout=true` → 前端提示「网络超时，已使用本地数据」</span></div></div>
+      <div class="check"><div class="dot">✓</div><div><b>匹配失败静默放弃</b>　<span class="sub2">Tier2 未命中 + Tier3 失败 → `stage=skipped`，不报错、不污染卡面</span></div></div>
+      <div class="check"><div class="dot">✓</div><div><b>安全红线</b>　<span class="sub2">白名单硬编码（2 页），命令不收 URL 参数，绝不含 AIHOT 域；节流 300s</span></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>测试结论</h2>
+    <table>
+      <thead><tr><th>套件</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>cargo welfare 单测</td><td><span class="ok">26 passed</span> / 0 failed / 3 ignored（联网）</td></tr>
+        <tr><td>token-radar.spec.ts 契约</td><td><span class="ok">11 passed</span></td></tr>
+        <tr><td>vitest 全量前端</td><td><span class="ok">708 passed</span> / 62 files</td></tr>
+        <tr><td>cargo lib 全量（除预存 stale 验签）</td><td><span class="ok">622 passed</span>；1 failed 为旧打包产物签名过期，与本次无关</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="foot">WebToExeLhm · Token 雷达三级降级 · 2026-11-16 · 工作区改动未提交（与并行会话交织，待定夺）</div>
+</div>
+</body>
+</html>

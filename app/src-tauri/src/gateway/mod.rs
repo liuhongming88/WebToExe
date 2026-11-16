@@ -138,14 +138,27 @@ pub fn rewrite_local_url(url: &str) -> String {
 }
 
 fn rewrite_for(url: &str, real: u16) -> String {
-    if real == DEFAULT_PORT {
-        return url.to_string();
-    }
     let low = url.to_ascii_lowercase();
     let is_local = low.contains("127.0.0.1") || low.contains("localhost");
-    let from = format!(":{DEFAULT_PORT}");
-    if is_local && low.contains(&from) {
-        return url.replacen(&from, &format!(":{real}"), 1);
+    if !is_local {
+        return url.to_string();
+    }
+    // 任何「网关顺延区间」端口（8787…8791）都改写到本次真实在线端口：
+    // 存量配置 / 前端缓存里残留的 8788 也不会再被直接请求（8788 连接异常根治）。
+    for p in DEFAULT_PORT..=MAX_PORT {
+        if p == real {
+            continue;
+        }
+        let from = format!(":{p}");
+        let hit = low.match_indices(&from).any(|(i, _)| {
+            matches!(
+                low.as_bytes().get(i + from.len()),
+                None | Some(b'/') | Some(b'?') | Some(b'#')
+            )
+        });
+        if hit {
+            return url.replacen(&from, &format!(":{real}"), 1);
+        }
     }
     url.to_string()
 }
@@ -182,8 +195,11 @@ mod port_tests {
     use super::*;
 
     #[test]
-    fn rewrite_covers_local_default_port_only() {
+    fn rewrite_covers_all_local_gateway_ports() {
         assert_eq!(rewrite_for("http://127.0.0.1:8787/v1", 8788), "http://127.0.0.1:8788/v1");
+        // 存量 8788 配置在网关回到 8787 时必须被改写，否则就是「8788 连接异常」
+        assert_eq!(rewrite_for("http://127.0.0.1:8788/v1", 8787), "http://127.0.0.1:8787/v1");
+        assert_eq!(rewrite_for("http://localhost:8791/v1", 8789), "http://localhost:8789/v1");
         assert_eq!(rewrite_for("http://localhost:8787/v1", 8790), "http://localhost:8790/v1");
         // 未上浮原样返回
         assert_eq!(rewrite_for("http://127.0.0.1:8787/v1", 8787), "http://127.0.0.1:8787/v1");

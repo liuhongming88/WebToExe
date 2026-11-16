@@ -522,7 +522,12 @@ watch(
   border-radius: 0;
   box-shadow: none;
   background: transparent;
-  padding: 0;
+  /* 内容与板块边框保持边距：横向 16px（对齐其它 tab 的 .ext-section padding:14px 16px 8px），
+     让标题/文字/按钮不再贴着边框线被截断 */
+  padding: 4px 16px;
+  /* 防爆边：box-sizing 保证 width:100% 含自身 padding；min-width:0 随容器收缩 */
+  min-width: 0;
+  box-sizing: border-box;
 }
 .modal {
   width: 680px;
@@ -537,6 +542,8 @@ watch(
   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
 }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+/* 标题容器：min-width:0 + flex:1，长副标题可收缩换行，不把头部撑爆贴边 */
+.head > div { flex: 1; min-width: 0; }
 .head h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: 0.3px; }
 .sub { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 .close {

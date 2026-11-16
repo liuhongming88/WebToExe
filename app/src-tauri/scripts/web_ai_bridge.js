@@ -501,6 +501,7 @@
     });
   }
   const TICK_MIN_MS = 150;     // tick 最小间隔，避免 MutationObserver 高频回调重复读取 innerText
+  const WATCHDOG_STALL_MS = 15000; // 网页监工硬兜底：15 秒无新字符 → 强制抓取 / 熔断报错
   const MAX_EMPTY_STREAK = 3;      // 连续 3 次静默都没抓到代码块 → 熔断，不再死循环重试
   const PREVIEW_CHARS = 30;        // 日志里附带的抓取内容预览长度
 
@@ -1553,6 +1554,33 @@
     const now = Date.now();
     if (now - lastTickAt < TICK_MIN_MS) return;
     lastTickAt = now;
+
+    // 【网页监工硬兜底 · V8.1.2】已经开始出字，但 15 秒没有任何新字符：
+    // 先强制抓取一次；抓不到就立刻熔断并报错。绝不允许「结构未闭合」把流程无限期挂死。
+    if (
+      lastPromptAt > 0 &&
+      lastGrowthAt > lastPromptAt &&
+      capturedSeq < promptSeq &&
+      abortedSeq < promptSeq &&
+      now - lastGrowthAt >= WATCHDOG_STALL_MS
+    ) {
+      if (forceExtract("watchdog-stall")) {
+        status(
+          "watchdog-captured",
+          "[RPA] 网页监工硬兜底：15 秒无新增，已强制抓取当前代码并回传"
+        );
+      } else {
+        abortedSeq = promptSeq; // 先熔断，避免每轮 tick 重复触发
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        salvagePartial("watchdog-stall");
+        status(
+          "reply-stalled",
+          "[ERROR] 网页监工硬兜底：15 秒没有任何新内容，且代码结构始终未闭合，已强制切断监听。请重试或切换站点。"
+        );
+      }
+      return;
+    }
 
     // 45 秒没有任何新内容的兜底：先暴力扫一次全页代码，抓到就直接回传；
     // 抓不到才报「无响应」。（只要页面有任何增长，这个计时会一直重置，绝不误判）

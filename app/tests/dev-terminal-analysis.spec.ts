@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+// 「＋」分析上下文 & 「打开已有目录」的契约测试。
+// 核心约束：＋ 里选的目录/文件只作为分析素材（胶囊），绝不写 project.root；
+// 切换构建目标只能走「新建项目 → 打开已有目录」。
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+const h = vi.hoisted(() => ({
+  openDialog: vi.fn(),
+  dispatch: vi.fn(async () => {}),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.openDialog }));
+vi.mock("../src/api/invoke", () => {
+  const generic = () => vi.fn(async () => ({}));
+  const api = new Proxy(
+    { getSkills: vi.fn(async () => []) },
+    { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : generic()) },
+  );
+  return { api, errMsg: (e: unknown) => String(e) };
+});
+
+import DevTerminal from "../src/components/dev/DevTerminal.vue";
+import NewProjectPopover from "../src/components/layout/NewProjectPopover.vue";
+import { useOrchestratorStore } from "../src/stores/orchestrator";
+import { useProjectStore } from "../src/stores/project";
+
+function mountTerminal() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const orch = useOrchestratorStore();
+  (orch as unknown as { dispatch: typeof h.dispatch }).dispatch = h.dispatch;
+  const wrapper = mount(DevTerminal, { global: { plugins: [pinia] } });
+  return { wrapper, project: useProjectStore() };
+}
+
+async function openPlusMenu(wrapper: ReturnType<typeof mount>): Promise<void> {
+  await wrapper.find("button.plus").trigger("click");
+}
+
+describe("DevTerminal ＋ 分析上下文", () => {
+  beforeEach(() => {
+    h.openDialog.mockReset();
+    h.dispatch.mockClear();
+  });
+
+  it("＋ 菜单只提供目录/文件分析入口，不再出现项目切换", async () => {
+    const { wrapper } = mountTerminal();
+    await openPlusMenu(wrapper);
+    const text = wrapper.text();
+    expect(text).toContain("选择项目目录（按需求分析 / 操作）");
+    expect(text).toContain("选择文件（只分析这个文件）");
+    expect(text).not.toContain("📁 项目：");
+  });
+
+  it("选中目录后只挂胶囊，不改变 project.root", async () => {
+    h.openDialog.mockResolvedValue("D:/rea-demo");
+    const { wrapper, project } = mountTerminal();
+    await openPlusMenu(wrapper);
+    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".ctx-pill").exists()).toBe(true);
+    expect(wrapper.find(".ctx-name").text()).toBe("rea-demo");
+    expect(project.root).toBeFalsy();
+    expect(h.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, multiple: false }),
+    );
+  });
+
+  it("打开文件同样挂胶囊，且请求的是文件选择器", async () => {
+    h.openDialog.mockResolvedValue("D:/rea-demo/src/main.cpp");
+    const { wrapper } = mountTerminal();
+    await openPlusMenu(wrapper);
+    await wrapper.findAll(".pop-item")[1].trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find(".ctx-name").text()).toBe("main.cpp");
+    expect(h.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: false, multiple: false }),
+    );
+  });
+
+  it("「立即生成分析」自动填好分析 Prompt 并直接发送", async () => {
+    h.openDialog.mockResolvedValue("D:/rea-demo");
+    const { wrapper } = mountTerminal();
+    await openPlusMenu(wrapper);
+    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await flushPromises();
+
+    await wrapper.find(".ctx-run").trigger("click");
+    await flushPromises();
+
+    expect(h.dispatch).toHaveBeenCalledTimes(1);
+    const prompt = h.dispatch.mock.calls[0][0] as string;
+    expect(prompt).toContain("请分析这个项目：D:/rea-demo");
+    expect(prompt).toContain("【本次操作目标】");
+    // 发送后胶囊清空
+    expect(wrapper.find(".ctx-pill").exists()).toBe(false);
+  });
+
+  it("正常发送时把胶囊路径作为上下文拼在需求后面", async () => {
+    h.openDialog.mockResolvedValue("D:/rea-demo");
+    const { wrapper } = mountTerminal();
+    await openPlusMenu(wrapper);
+    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await flushPromises();
+
+    await wrapper.find("textarea").setValue("帮我梳理这个项目的架构");
+    await wrapper.find("button.send").trigger("click");
+    await flushPromises();
+
+    const prompt = h.dispatch.mock.calls[0][0] as string;
+    expect(prompt).toContain("帮我梳理这个项目的架构");
+    expect(prompt).toContain("项目目录：D:/rea-demo");
+  });
+
+  it("胶囊可以单独移除", async () => {
+    h.openDialog.mockResolvedValue("D:/rea-demo");
+    const { wrapper } = mountTerminal();
+    await openPlusMenu(wrapper);
+    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await flushPromises();
+
+    await wrapper.find(".ctx-x").trigger("click");
+    expect(wrapper.find(".ctx-pill").exists()).toBe(false);
+  });
+});
+
+describe("NewProjectPopover 打开已有目录", () => {
+  it("点击后调用 project.pick 并关闭面板，且不触发创建项目", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const project = useProjectStore();
+    project.pick = vi.fn(async () => {
+      project.root = "D:/repo/existing";
+    }) as unknown as typeof project.pick;
+
+    const wrapper = mount(NewProjectPopover, {
+      props: { visible: true },
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    });
+
+    const btn = wrapper.find(".np-open-existing");
+    expect(btn.exists()).toBe(true);
+    expect(btn.text()).toContain("打开已有目录");
+    await btn.trigger("click");
+    await flushPromises();
+
+    expect(project.pick).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("update:visible")?.[0]).toEqual([false]);
+  });
+});

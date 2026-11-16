@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+// 统一算力调度台：私有身份、Key 脱敏、齿轮跳回极客保险箱（两套 UI 不合并）
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount, shallowMount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+const mocks = vi.hoisted(() => ({
+  healthGet: vi.fn(),
+  routerPush: vi.fn(),
+}));
+
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../src/api/invoke", () => {
+  const known = {
+    gatewayProviderHealth: mocks.healthGet,
+  };
+  return {
+    api: new Proxy(known, {
+      get: (target, prop: string) =>
+        prop in target
+          ? target[prop as keyof typeof known]
+          : vi.fn().mockResolvedValue({}),
+    }),
+    errMsg: (e: unknown) => String(e),
+  };
+});
+
+import ProviderPoolBlock from "../src/components/hub/ProviderPoolBlock.vue";
+import ExtensionHub from "../src/components/ExtensionHub.vue";
+
+function healthPayload() {
+  return {
+    ok: true,
+    note: "2 个算力节点（含私有）",
+    providers: [
+      {
+        id: "gpt-oss-120b",
+        name: "GPT-OSS 120B",
+        source: "ovh",
+        private: false,
+        channel_id: null,
+        score: 1000,
+        success_rate: 1,
+        latency_ms: 0,
+        success: 0,
+        total: 0,
+        state: "unknown",
+        degraded_secs_left: 0,
+        last_error: null,
+      },
+      {
+        id: "deepseek-chat",
+        name: "DeepSeek 官方",
+        source: "custom",
+        private: true,
+        channel_id: "deepseek",
+        score: 1000,
+        success_rate: 1,
+        latency_ms: 0,
+        success: 0,
+        total: 0,
+        state: "unknown",
+        degraded_secs_left: 0,
+        last_error: null,
+        // 异常冗余字段也不能被调度台渲染；正式后端快照根本不会返回这些字段。
+        apiKey: "sk-must-never-render",
+        endpoint: "https://api.deepseek.com/v1/chat/completions",
+      },
+    ],
+    rate: [
+      { id: "gpt-oss-120b", used: 0, limit: 20, window_secs: 60, reset_in_secs: 60, exhausted: false },
+      { id: "deepseek-chat", used: 0, limit: 20, window_secs: 60, reset_in_secs: 60, exhausted: false },
+    ],
+  };
+}
+
+beforeEach(() => {
+  mocks.healthGet.mockReset();
+  mocks.healthGet.mockResolvedValue(healthPayload());
+  mocks.routerPush.mockReset();
+  setActivePinia(createPinia());
+});
+
+describe("统一算力调度台", () => {
+  it("私有节点置顶并发光标记，内置节点明确区分，绝不渲染 Key 或上游地址", async () => {
+    const w = mount(ProviderPoolBlock);
+    await flushPromises();
+
+    expect(w.text()).toContain("统一算力调度台");
+    expect(w.text()).toContain("用户私有");
+    expect(w.text()).toContain("系统内置");
+    expect(w.findAll(".private-tag")).toHaveLength(1);
+    const rows = w.findAll(".pool-row:not(.pool-row-head)");
+    expect(rows[0].text()).toContain("DeepSeek 官方");
+    expect(rows[1].text()).toContain("GPT-OSS 120B");
+    expect(w.html()).not.toContain("sk-must-never-render");
+    expect(w.html()).not.toContain("api.deepseek.com");
+    expect(w.findAll(".node-edit")).toHaveLength(1);
+
+    await w.find(".node-edit").trigger("click");
+    expect(w.emitted("edit-private")).toEqual([["deepseek"]]);
+    w.unmount();
+  });
+
+  it("齿轮经扩展中心只负责跳转：关闭弹层并携带渠道 id 回保险箱", async () => {
+    const w = shallowMount(ExtensionHub, {
+      props: { visible: true },
+      global: {
+        stubs: {
+          teleport: true,
+          ProviderPoolBlock: {
+            template: "<button class='pool-stub' @click=\"$emit('edit-private', 'deepseek')\">编辑</button>",
+          },
+        },
+      },
+    });
+    await w.find(".pool-stub").trigger("click");
+
+    expect(w.emitted("update:visible")).toEqual([[false]]);
+    expect(mocks.routerPush).toHaveBeenCalledWith({
+      path: "/settings",
+      query: { panel: "gateway-sources", channel: "deepseek" },
+    });
+  });
+});

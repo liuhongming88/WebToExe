@@ -35,7 +35,7 @@ pub fn gateway_provider_health() -> serde_json::Value {
         "ok": true,
         "providers": providers,
         "rate": rate,
-        "note": format!("{} 个免费渠道", providers.len()),
+        "note": format!("{} 个算力节点（含私有）", providers.len()),
     })
 }
 

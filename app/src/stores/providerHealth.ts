@@ -91,18 +91,21 @@ export const useProviderHealthStore = defineStore("providerHealth", {
         this.note = p.note ?? "";
         const rateMap = new Map<string, RateItem>();
         for (const r of p.rate ?? []) rateMap.set(r.id, r);
-        this.rows = (p.providers ?? []).map((item) => {
-          const rate = rateMap.get(item.id);
-          return {
-            ...item,
-            rateUsed: rate?.used ?? 0,
-            rateLimit: rate?.limit ?? 0,
-            rateResetIn: rate?.reset_in_secs ?? 0,
-            rateExhausted: !!rate?.exhausted,
-            tone: toneOf(item, rate),
-            label: labelOf(item, rate),
-          };
-        });
+        this.rows = (p.providers ?? [])
+          .map((item) => {
+            const rate = rateMap.get(item.id);
+            return {
+              ...item,
+              rateUsed: rate?.used ?? 0,
+              rateLimit: rate?.limit ?? 0,
+              rateResetIn: rate?.reset_in_secs ?? 0,
+              rateExhausted: !!rate?.exhausted,
+              tone: toneOf(item, rate),
+              label: labelOf(item, rate),
+            };
+          })
+          // 私有节点置顶；同组保持网关目录顺序。
+          .sort((a, b) => Number(b.private) - Number(a.private));
         this.lastAt = Date.now();
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);

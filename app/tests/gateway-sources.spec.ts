@@ -93,4 +93,18 @@ describe("GatewaySourcesPanel", () => {
     expect(w.text()).toContain("wte-abcdef");
     expect(w.text()).not.toContain("wte-abcdef1234567890");
   });
+
+  it("接收调度台带来的渠道 id：展开后精确高亮对应私有源", async () => {
+    upstreamsGet.mockResolvedValue(
+      payload([
+        { id: "deepseek", endpoint: "https://api.deepseek.com/v1/chat/completions", priority: 0, hasKey: true, models: [{ id: "deepseek-chat" }] },
+        { id: "zhipu", endpoint: "https://open.bigmodel.cn/api/paas/v4/chat/completions", priority: 1, hasKey: true, models: [{ id: "glm-4-flash" }] },
+      ]),
+    );
+    const w = mount(GatewaySourcesPanel, { props: { focusChannel: "deepseek" } });
+    await flushPromises();
+
+    expect(w.find("#gateway-source-deepseek").classes()).toContain("gs-card-focused");
+    expect(w.find("#gateway-source-zhipu").classes()).not.toContain("gs-card-focused");
+  });
 });

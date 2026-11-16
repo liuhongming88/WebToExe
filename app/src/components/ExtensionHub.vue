@@ -4,7 +4,7 @@
        ② 🔍 发现新技能（按意愿搜索 Gitee/GitHub，内嵌 SkillDiscoverModal）
        ③ ✨ 添加本地技能（网址→网页插件 / 软件名→技能 / 手动封装 EXE）
        ④ 📱 手机遥控（同 WiFi 扫码配对，内嵌 MobileRemotePanel）
-       ⑤ 🧠 免费模型池（算力健康度看板：绿/黄/红点 + 延迟 + 频控水位）
+       ⑤ 🧠 统一算力调度台（内置免费 + 用户私有：健康度 / 延迟 / 频控 / 私有标签）
        ⑥ 🔥 Skill 天梯热榜（官方每日精选，一键吞噬）
        ⑦ 🎁 Token 福利（聚合全网免费 Token，每日领取集卡进化 白/蓝/金/闪）
      历史沿革：Popover → 居中 Modal → 本版全屏 Hub。
@@ -16,6 +16,7 @@
        C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
+import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
@@ -767,6 +768,16 @@ function closeModal() {
   emit("update:visible", false);
 }
 
+const router = useRouter();
+/** 调度台齿轮：关闭扩展中心并跳回极客保险箱，携带私有渠道 id 精确定位。 */
+function editPrivateNode(channelId: string) {
+  closeModal();
+  void router.push({
+    path: "/settings",
+    query: { panel: "gateway-sources", channel: channelId },
+  });
+}
+
 // ================= V8.0 · Tab 化大弹窗 =================
 // 扩展中心从 Popover 三区块升级为居中大 Modal + 顶部大 Tab 导航。
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
@@ -803,7 +814,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
   { id: "addlocal", label: "添加本地技能", icon: "✨", tip: "网址→网页插件 / 软件名→技能，含手动封装本地 EXE" },
   { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码配对，用手机远程指挥电脑" },
-  { id: "models", label: "免费模型池", icon: "🧠", tip: "算力健康度：每个免费渠道的通断 / 延迟 / 频控水位" },
+  { id: "models", label: "统一算力调度台", icon: "🧠", tip: "私有优先、免费兜底：统一查看内置与私有节点的健康度" },
   { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
   { id: "prompts", label: "找提示词", icon: "🔍", tip: "搜索 prompts.chat 提示词库（CC0 可商用），一键注入主脑对话" },
   { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡升级白/蓝/金/闪卡；支持真实抓取核实活动状态（后端 HTTP 探测 + 本地 JSON 落盘）" },
@@ -898,7 +909,7 @@ async function usePrompt(p: PromptHit) {
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 专家中心 · 发现技能 · 手机遥控 · 免费模型池 · 天梯热榜 · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家中心 · 发现技能 · 手机遥控 · 统一算力调度台 · 天梯热榜 · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -930,7 +941,7 @@ async function usePrompt(p: PromptHit) {
           <!-- ---- Tab · 大模型 ---- -->
           <div v-show="activeTab === 'models'" class="ext-section">
             <!-- 算力健康度看板（IPC 直读网关 ProviderHealthPool + RateLedger） -->
-            <ProviderPoolBlock />
+            <ProviderPoolBlock @edit-private="editPrivateNode" />
             <div class="ext-section-title">当前会话模型</div>
             <div class="ext-model-row">
               <select

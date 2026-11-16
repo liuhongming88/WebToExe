@@ -200,11 +200,32 @@ pub async fn stream_model(
     }
 }
 
-/// auto/fast：候选链按【健康度打分】排序后逐个试首字，命中后返回「首块 + 剩余流」透传。
+/// auto 候选排序：私有节点永远先于内置免费节点，私有内部先遵守用户 priority，再比较健康度；
+/// 免费节点之间仍按健康度择优。不能让免费节点的历史高分把新配置的私有 Key 挤到后面。
+fn order_auto_candidates(
+    candidates: &mut [ModelEntry],
+    ranks: &std::collections::HashMap<String, f64>,
+) {
+    candidates.sort_by(|a, b| {
+        let a_private = a.channel_id.is_some();
+        let b_private = b.channel_id.is_some();
+        if a_private != b_private {
+            return b_private.cmp(&a_private);
+        }
+        if a_private && a.priority != b.priority {
+            return a.priority.cmp(&b.priority);
+        }
+        let sa = ranks.get(&a.id).copied().unwrap_or(1000.0);
+        let sb = ranks.get(&b.id).copied().unwrap_or(1000.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+/// auto/fast：候选链按【私有优先 + 健康度打分】排序后逐个试首字，命中后返回「首块 + 剩余流」透传。
 ///
 /// 调度（Rust 原生，取代外部 FreeLLMAPI）：
-/// - **健康度排序**：先按 `health.score` 降序（100% 成功率优先，其次延迟低）；
-/// - **跳过降级**：5xx/429 冷却中的渠道排最后并在第一轮跳过；
+/// - **私有优先**：用户私有节点先试，私有内部遵守 priority；同类节点再按 `health.score` 降序；
+/// - **跳过降级**：5xx/429/超时冷却中的渠道第一轮跳过，后续候选立即接续；
 /// - **频控保护**：单渠道窗口内超阈值直接跳过（防 IP 被封）；
 /// - **半开兜底**：第一轮健康渠道全灭时，对降级渠道各试 1 次（最多 2 个），避免全渠道冷却期服务完全不可用；
 /// - 成功记延迟 EMA + 健康缓存；失败按状态码决定是否降级 5 分钟。
@@ -218,15 +239,19 @@ pub async fn stream_auto(
 ) -> Result<Body, ChatFailure> {
     // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
     let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
-    // 2) 健康度打分重排：score 降序（降级 = -inf 自然排最后）
+    // 2) 私有优先 → 私有 priority → 健康度；免费池内部继续按 score 降序。
     let ranks = health.ranks();
-    candidates.sort_by(|a, b| {
-        let sa = ranks.get(&a.id).copied().unwrap_or(1000.0);
-        let sb = ranks.get(&b.id).copied().unwrap_or(1000.0);
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order_auto_candidates(&mut candidates, &ranks);
 
-    let attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
+    let base_attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
+    let private_count = candidates.iter().filter(|m| m.channel_id.is_some()).count();
+    let has_free = candidates.iter().any(|m| m.channel_id.is_none());
+    // 私有节点再多也必须给内置免费池留至少一次兜底机会，避免私有全部 429/超时后无免费可试。
+    let attempts = if has_free {
+        base_attempts.max(private_count.saturating_add(1)).min(candidates.len())
+    } else {
+        base_attempts.min(candidates.len())
+    };
     let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
     let mut last_err = ChatFailure::new("免费池暂无候选模型");
     let mut tried: Vec<String> = Vec::new();
@@ -326,4 +351,59 @@ pub async fn stream_auto(
         tried.join(", "),
         last_err.message
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, channel_id: Option<&str>, priority: u8) -> ModelEntry {
+        ModelEntry {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            endpoint: "https://example.invalid/v1/chat/completions".into(),
+            source: if channel_id.is_some() { "custom".into() } else { "ovh".into() },
+            vision: false,
+            priority,
+            channel_id: channel_id.map(str::to_string),
+            api_key_ref: None,
+        }
+    }
+
+    #[test]
+    fn private_nodes_precede_healthier_free_nodes_and_respect_priority() {
+        let mut candidates = vec![
+            entry("ovh-free", None, 1),
+            entry("private-second", Some("ds-2"), 2),
+            entry("private-first", Some("ds-1"), 0),
+        ];
+        let ranks = std::collections::HashMap::from([
+            ("ovh-free".into(), 2000.0),
+            ("private-first".into(), 1000.0),
+            ("private-second".into(), 900.0),
+        ]);
+        order_auto_candidates(&mut candidates, &ranks);
+        let ids: Vec<&str> = candidates.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["private-first", "private-second", "ovh-free"]);
+    }
+
+    #[test]
+    fn rate_limited_or_timed_out_private_node_falls_through_to_free_pool() {
+        for status in [Some(429), None] {
+            let health = ProviderHealthPool::new();
+            health.note_failure("private-ds", status, 100, "私有节点不可用");
+            let mut candidates = vec![
+                entry("private-ds", Some("deepseek"), 0),
+                entry("ovh-free", None, 1),
+            ];
+            order_auto_candidates(&mut candidates, &health.ranks());
+            // 与 stream_auto 第一轮一致：降级私有节点被跳过，紧邻的免费节点接续。
+            let next = candidates
+                .iter()
+                .find(|m| health.is_available(&m.id))
+                .expect("必须有免费兜底节点");
+            assert_eq!(next.id, "ovh-free", "status={status:?} 时应无缝落到免费池");
+        }
+    }
 }

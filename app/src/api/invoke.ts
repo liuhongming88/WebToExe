@@ -845,8 +845,12 @@ export interface PluginStreamEvent {
 export interface ProviderHealthItem {
   id: string;
   name: string;
-  /** 渠道来源：free / free-tier / key … */
+  /** 渠道来源：ovh / kilo / pollinations / custom … */
   source: string;
+  /** true = 极客保险箱用户私有节点；false = 系统内置免费节点 */
+  private: boolean;
+  /** 私有渠道 id（用于齿轮跳回保险箱定位），内置节点为 null；绝不是 Key */
+  channel_id: string | null;
   /** 健康度评分；降级中为 null（后端 -inf 不合法 JSON） */
   score: number | null;
   success_rate: number;

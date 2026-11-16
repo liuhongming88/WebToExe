@@ -2,7 +2,7 @@
 /**
  * SystemMatrix.vue —— WebToExeLhm 数据大屏（System Matrix）
  * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
- * 数据来源：docs/QA-全量测试报告-2026-11-15.md + docs/FEATURE_SUMMARY.md（V8.0.0 全量测试口径）。
+ * 数据来源：docs/FEATURE_SUMMARY.md（V8.2.0 全量测试与签名安装包核验口径）。
  */
 import { computed } from "vue";
 
@@ -27,16 +27,16 @@ function onCheckUpdate() {
 /** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
 const kpis = computed(() => [
   { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · NSIS 签名包" },
-  { k: "自动化测试", v: "1,294", unit: "通过", tag: "612 Rust + 682 前端 · 0 失败" },
-  { k: "Rust 测试", v: "612", unit: "项", tag: "605 单元 + 6 网关 + 1 真编译" },
-  { k: "前端测试", v: "682", unit: "项", tag: "58 个 spec 全绿" },
+  { k: "自动化测试", v: "1,345", unit: "通过", tag: "632 Rust + 713 前端 · 0 失败" },
+  { k: "Rust 测试", v: "632", unit: "项", tag: "625 单元 + 6 网关 + 1 真编译" },
+  { k: "前端测试", v: "713", unit: "项", tag: "63 个 spec 全绿" },
   { k: "功能落地", v: "23", unit: "项", tag: "17 全绿 · 6 需真机/配置" },
   { k: "IPC 命令", v: "190", unit: "个", tag: "已清 4 个遗留 · 0 断链" },
   { k: "内嵌网页落位", v: "30.2%", unit: "", tag: "中栏 420×716（非左栏）" },
-  { k: "安装包", v: "12.06", unit: "MB", tag: "SHA256 130352C3…" },
+  { k: "安装包", v: "12.12", unit: "MiB", tag: "SHA256 E8603FF1…" },
   { k: "网关接口", v: "9", unit: "/9", tag: "401 鉴权 · WS 101" },
   { k: "已装插件", v: "8", unit: "个", tag: "真实子进程调用通过" },
-  { k: "免费模型池", v: "28", unit: "款", tag: "+ auto / fast 伪模型" },
+  { k: "统一算力池", v: "28+N", unit: "款", tag: "私有优先 · 免费兜底 · auto / fast" },
   { k: "每日配额", v: "100", unit: "次 / 100k Token", tag: "超额 429 熔断" },
 ]);
 
@@ -59,16 +59,19 @@ const timeline = [
   { ver: "v7.0.0", date: "2026-11-13", d: "改名 WebToExeLhm + 品牌视频 + 更新/市场链接同步" },
   { ver: "v7.0.1", date: "2026-11-13", d: "根因层修复 HTML 误报 C++ + AGPL-3.0 开源 + 满血纯净包" },
   { ver: "v8.0.0", date: "2026-11-15", d: "专家中心 6 位专家 + 联邦报告接入 + 扩展中心返回栈 + 全量测试 1,294 项通过" },
-  { ver: "v8.1.0", date: "2026-11-15", d: "本地 AI 算力总控台：私有源多源聚合 + DPAPI Key + 断流自动降级 + 外部 Agent 直连", cur: true },
+  { ver: "v8.1.0", date: "2026-11-15", d: "本地 AI 算力总控台：私有源多源聚合 + DPAPI Key + 断流自动降级 + 外部 Agent 直连" },
+  { ver: "v8.1.1", date: "2026-11-16", d: "内嵌网页最小化联动修复：移除 SetParentWindow，回归 WS_CHILD 容器跟随主窗" },
+  { ver: "v8.1.2", date: "2026-11-16", d: "开发者模式硬隔离 + 监工 15s 硬兜底 + 任意顺延端口自动改写" },
+  { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 天梯内置打底 + 幽灵窗口闭环 + 统一算力调度台（私有优先 / 免费兜底 / 双 UI 同源）", cur: true },
 ];
 
 /** 测试矩阵 */
 const tests = [
-  { name: "Rust 全量（--all-targets）", cmd: "cargo test --all-targets", result: "612/612", ok: true },
+  { name: "Rust 全量（--all-targets）", cmd: "cargo test --all-targets", result: "632/632", ok: true },
   { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
   { name: "真实工具链编译", cmd: "web_exe_kid_compile.rs", result: "1/1", ok: true },
   { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
-  { name: "前端单元测试", cmd: "vitest run", result: "682/682", ok: true },
+  { name: "前端单元测试", cmd: "vitest run", result: "713/713", ok: true },
   { name: "IPC 一致性", cmd: "check_ipc 比对", result: "0 断链", ok: true },
 ];
 
@@ -83,8 +86,8 @@ const landingPct = (n: number) => Math.round((n / (landingTotal.value || 1)) * 1
 
 /** 本次 QA 结论要点 */
 const qaPoints = [
-  { t: "自动化 0 失败", d: "Rust 612 + 前端 682 全绿，类型检查零错误，生产构建成功", ok: true },
-  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；latest.json 签名已与新包对齐", ok: true },
+  { t: "自动化 0 失败", d: "Rust 632 + 前端 713 全绿，类型检查零错误，生产构建成功", ok: true },
+  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，未更新 latest.json", ok: true },
   { t: "内嵌网页回归", d: "AI 网页稳定落在中栏 30.2% 处（420×716），不再挤入左侧工具栏", ok: true },
   { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
   { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
@@ -101,7 +104,7 @@ const qaPoints = [
             <span class="mx-bolt">⚡</span>
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
-              <div class="mx-sub">WebToExeLhm 数据大屏 · V8.1.0 全量测试与功能落地态势</div>
+              <div class="mx-sub">WebToExeLhm 数据大屏 · V8.2.0 全量测试与功能落地态势</div>
             </div>
           </div>
           <div class="mx-head-right">

@@ -676,12 +676,27 @@ pub struct Artifact {
     pub mode: Option<String>,
 }
 
-/// 路径是否纯 ASCII（字母/数字/下划线/连字符/分隔符等）。
-/// 仅用于 `list_artifacts` 的 **root 基目录** 隔离（项目根须纯英文 proj_xxx，
-/// 防编码问题漏扫/误扫）；产物 **文件名** 过滤已放宽为 [`file_name_sane`]（允许中文，
-/// 因 product_name 优先读 meta.title 产出中文名）。
-fn path_is_ascii(p: &std::path::Path) -> bool {
-    p.to_string_lossy().chars().all(|c| c.is_ascii())
+/// 扫描项目产物：主目录 `<项目>/dist`，外加 `<项目>/.wte-tasks/*/out/` 兜底，
+/// 按修改时间倒序返回。
+///
+/// 项目根允许中文等 Unicode 路径：`std::fs` 在 Windows 走 UTF-16 宽字符 API，
+/// 中文目录同样能正常 `read_dir`。旧版这里对非 ASCII root 直接返回空，
+/// 结果是「中文目录下构建成功却报 dist 无产物」，属于误判。
+fn scan_project_artifacts(root: &std::path::Path) -> Vec<Artifact> {
+    let mut out: Vec<Artifact> = Vec::new();
+    // 主产物：<项目>/dist/（方案 A，stage_artifact 拷入）
+    scan_artifact_dir(&root.join("dist"), &mut out);
+    // 兜底：<项目>/.wte-tasks/<task_id>/out/ 残留产物（stage 失败/中间态）
+    if let Ok(rd) = std::fs::read_dir(root.join(".wte-tasks")) {
+        for entry in rd.flatten() {
+            let task_out = entry.path().join("out");
+            if task_out.is_dir() {
+                scan_artifact_dir(&task_out, &mut out);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    out
 }
 
 /// 产物文件名是否可用于扫描/展示：允许中文等任意非控制字符，
@@ -764,24 +779,7 @@ fn read_artifact_mode(artifact: &std::path::Path) -> Option<String> {
 #[tauri::command]
 pub async fn list_artifacts(root: String) -> Result<Vec<Artifact>, AppError> {
     let root = crate::security::validate_project_root(&root)?;
-    // 纯英文路径隔离：root 含非 ASCII（中文段）直接返回空，绝不扫描（防编码问题）
-    if !path_is_ascii(&root) {
-        return Ok(vec![]);
-    }
-    let mut out: Vec<Artifact> = Vec::new();
-    // 主产物：<项目>/dist/（方案 A，stage_artifact 拷入）
-    scan_artifact_dir(&root.join("dist"), &mut out);
-    // 兜底：<项目>/.wte-tasks/<task_id>/out/ 残留产物（stage 失败/中间态）
-    if let Ok(rd) = std::fs::read_dir(root.join(".wte-tasks")) {
-        for entry in rd.flatten() {
-            let task_out = entry.path().join("out");
-            if task_out.is_dir() {
-                scan_artifact_dir(&task_out, &mut out);
-            }
-        }
-    }
-    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
-    Ok(out)
+    Ok(scan_project_artifacts(&root))
 }
 
 /// delete_artifact({ root, path }) -> { ok }
@@ -1203,6 +1201,24 @@ mod tests {
         scan_artifact_dir(&dir, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "植物大战僵尸.exe");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 项目根目录含中文时必须照常扫描产物。
+    /// 回归背景：旧版 list_artifacts 对非 ASCII root 直接返回空，
+    /// 导致「中文目录下构建成功却报 dist 下找不到任何产物」。
+    #[test]
+    fn scan_project_artifacts_handles_chinese_project_root() {
+        let base = std::env::temp_dir().join(format!("wte_cn_root_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("工业级多智能体工作台");
+        let dist = root.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("数据大屏.exe"), b"FAKE").unwrap();
+        let out = scan_project_artifacts(&root);
+        assert_eq!(out.len(), 1, "中文项目根下的 dist 产物必须能被扫到");
+        assert_eq!(out[0].name, "数据大屏.exe");
+        assert!(out[0].path.contains("工业级多智能体工作台"));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
