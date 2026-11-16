@@ -85,7 +85,7 @@ describe("Token 雷达 · 三级降级（刘总保底策略）", () => {
     // scan_one_source：先跑 Tier2 正则，未命中才降级 Scrapling + LLM；全败静默 skipped
     const at = src.indexOf("async fn scan_one_source");
     expect(at, "找不到 scan_one_source").toBeGreaterThan(-1);
-    const fn = src.slice(at, at + 3200);
+    const fn = src.slice(at, at + 4600);
     expect(fn).toContain("extract_by_regex");
     expect(fn).toContain("fetch_via_scrapling");
     expect(fn).toContain("llm_extract_items");
@@ -106,10 +106,64 @@ describe("Token 雷达 · 三级降级（刘总保底策略）", () => {
     // 前端 Log 文案
     const store = read(STORE);
     const at = store.indexOf("async radar()");
-    const fn = store.slice(at, at + 1500);
+    const fn = store.slice(at, at + 3000);
     expect(fn).toContain("成功获取");
     expect(fn).toContain("已过滤");
     expect(fn).toContain("网络超时，已使用本地数据");
+  });
+});
+
+describe("Token 雷达 · 无限扩列模式（追加 + 新卡视觉）", () => {
+  it("白名单覆盖 7 家大厂官方页（新增智谱/千帆/混元/火山/MiniMax）", () => {
+    const src = read(WELFARE);
+    for (const url of [
+      "open.bigmodel.cn",
+      "qianfan.cloud.baidu.com",
+      "cloud.tencent.com/product/hunyuan",
+      "volcengine.com/product/ark",
+      "platform.minimaxi.com",
+    ]) {
+      expect(src).toContain(url);
+    }
+  });
+
+  it("扫描结果与历史条目「追加式合并」，不是覆盖", () => {
+    const src = read(WELFARE);
+    expect(src).toContain("let prev_items = read_radar_store().items");
+    expect(src).toContain("merged_items.push(it)");
+    // 落盘与回填都用合并后的列表
+    expect(src).toContain("items: merged_items.clone()");
+    expect(src).toContain("apply_radar_to_campaigns(base, &merged_items)");
+  });
+
+  it("新活动生成稳定且唯一的 id（平台词 + 链接哈希）", () => {
+    const src = read(WELFARE);
+    expect(src).toContain("let link_hash = link");
+    expect(src).toContain('"radar-{}-{:05}"');
+    // apply_radar 内部不允许再用「已有 radar- 卡」全局阻断
+    const at = src.indexOf("fn apply_radar_to_campaigns");
+    const applyFn = src.slice(at, at + 3600);
+    expect(applyFn).not.toContain('c.id.starts_with("radar-")');
+  });
+
+  it("Scrapling 不可用时退回静态正文继续走 Tier3 LLM", () => {
+    const src = read(WELFARE);
+    expect(src).toContain("退回静态正文继续走 Tier3");
+  });
+
+  it("前端记录 newCardIds 并支持点开清除角标", () => {
+    const src = read(STORE);
+    expect(src).toContain("newCardIds: [] as string[]");
+    expect(src).toContain("newCardIds = this.campaigns");
+    expect(src).toContain("markSeen(id: string)");
+  });
+
+  it("面板渲染「✨ 新发现」角标 + 翻转入库动效", () => {
+    const src = read(PANEL);
+    expect(src).toContain("✨ 新发现");
+    expect(src).toContain("is-new");
+    expect(src).toContain("tw-new-in");
+    expect(src).toContain("store.markSeen(c.id)");
   });
 });
 
@@ -143,7 +197,7 @@ describe("Token 雷达 · 前端接线", () => {
     const src = read(STORE);
     const at = src.indexOf("async radar()");
     expect(at, "store 里没有 radar()").toBeGreaterThan(-1);
-    const fn = src.slice(at, at + 900);
+    const fn = src.slice(at, at + 2000);
     expect(fn).toContain("api.welfareRadar()");
     expect(fn).toContain("this.campaigns = r.campaigns");
     expect(fn).toContain("this.radarItems = r.items");

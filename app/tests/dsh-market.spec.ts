@@ -8,12 +8,16 @@ import {
   type ToolContext,
 } from "../src/stores/toolRegistry";
 import type { DshPluginLite } from "../src/api/invoke";
+import { api } from "../src/api/invoke";
 
-// mock invoke：本 spec 只触达 dshMarketSearch / apiToPlugin 两个入口
+// mock invoke：本 spec 只触达 dshMarketSearch / apiToPlugin / npxProbe 三个入口
 vi.mock("../src/api/invoke", () => ({
   api: {
     dshMarketSearch: vi.fn(),
     apiToPlugin: vi.fn(),
+    npxProbe: vi.fn(),
+    ensureRuntime: vi.fn(),
+    getPlugins: vi.fn(),
   },
   errMsg: (e: unknown) => String(e),
 }));
@@ -46,6 +50,16 @@ async function runDsh(args: Record<string, unknown>, ctx?: ToolContext) {
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  // 默认：宿主有可用 npx（黄卡正常流程）；缺失场景在专项用例里覆盖
+  (api.npxProbe as ReturnType<typeof vi.fn>).mockResolvedValue({
+    available: true,
+    path: "C:\\nodejs\\npx.cmd",
+    safeCwd: "C:\\Users\\u\\AppData\\Roaming\\WebToExeLhm\\work",
+  });
+  (api.ensureRuntime as ReturnType<typeof vi.fn>).mockResolvedValue({ id: "node", state: "ready" });
+  (api.getPlugins as ReturnType<typeof vi.fn>).mockResolvedValue([
+    { id: "mcp-pdf-reader", name: "pdf-reader", enabled: true },
+  ]);
 });
 
 describe("buildDshNpxCommand（一键接入命令拼装）", () => {
@@ -178,6 +192,34 @@ describe("autoScavenge store · DSH 黄卡", () => {
     );
     expect(s.stage).toBe("done");
     expect(s.result?.ok).toBe(true);
+  });
+
+  it("无 npx：友好拦截 + 自动装 Node，不调 apiToPlugin", async () => {
+    (api.npxProbe as ReturnType<typeof vi.fn>).mockResolvedValue({
+      available: false,
+      path: "",
+      safeCwd: "C:\\tmp",
+    });
+    const s = useAutoScavengeStore();
+    const promise = s.requestDshInstall(fakePlugin(), "npx -y pdf-reader@1.2.0", "");
+    await s.allowDshInstall();
+    expect(await promise).toBe(false);
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+    expect(api.ensureRuntime).toHaveBeenCalledWith("node");
+    expect(s.result?.text).toContain("未安装 Node.js");
+  });
+
+  it("拉起失败（找不到网络路径）：不透出底层错误，触发环境自愈", async () => {
+    (api.apiToPlugin as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("CreateProcess failed: 找不到网络路径。"),
+    );
+    const s = useAutoScavengeStore();
+    const promise = s.requestDshInstall(fakePlugin(), "npx -y pdf-reader@1.2.0", "");
+    await s.allowDshInstall();
+    expect(await promise).toBe(false);
+    expect(s.result?.text).not.toContain("找不到网络路径");
+    expect(s.result?.text).toContain("Node.js 环境异常");
+    expect(api.ensureRuntime).toHaveBeenCalledWith("node");
   });
 
   it("rejectDshInstall resolve(false)，apiToPlugin 不被调用", async () => {

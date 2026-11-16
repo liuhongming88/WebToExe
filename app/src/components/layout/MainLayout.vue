@@ -47,6 +47,7 @@ import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, nameAlias, type EmployeeMeta } from "../../stores/employee";
 import { useRequirementStore } from "../../stores/requirement";
+import { useAgentStore } from "../../stores/agent";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -64,6 +65,7 @@ const orchestrator = useOrchestratorStore();
 const autoScavenge = useAutoScavengeStore();
 const security = useSecurityStore();
 const employee = useEmployeeStore();
+const agent = useAgentStore();
 const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
@@ -212,6 +214,111 @@ function toggleRightCollapse() {
 
 /** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 装软件 / 语音 / 编译」四类意图 */
 const brainInput = ref("");
+
+// ===== 🧹 清空当前会话（输入框右侧独立图标，二次确认，替代三点菜单里的旧入口）=====
+const clearArmed = ref(false);
+let clearArmTimer: ReturnType<typeof setTimeout> | null = null;
+function onClearConversation() {
+  // 第一次点击只进入「待确认」态（3 秒内不点即自动撤销），避免误清
+  if (!clearArmed.value) {
+    clearArmed.value = true;
+    if (clearArmTimer) clearTimeout(clearArmTimer);
+    clearArmTimer = setTimeout(() => {
+      clearArmed.value = false;
+      clearArmTimer = null;
+    }, 3000);
+    return;
+  }
+  if (clearArmTimer) {
+    clearTimeout(clearArmTimer);
+    clearArmTimer = null;
+  }
+  clearArmed.value = false;
+  // 正在跑主脑：先请求后端取消（best-effort）+ 释放互斥锁 + 停看门狗，再原地复位
+  const task = taskStore.activeTask;
+  if (task) {
+    const running =
+      task.status === "thinking" || task.status === "coding" || task.status === "compiling";
+    if (running) {
+      void api.orchestratorCancel(task.id).catch(() => {});
+      agent.releaseMain(task.id);
+      taskStore.stopWatchdog();
+    }
+    // 让中间网页开新对话（桥接未就绪时静默降级，不阻断）
+    void agent.ensureFreshChat().catch(() => {});
+    // 复位当前任务态：清空日志/代码/状态，输入框解锁
+    task.logs = [];
+    task.currentCode = "";
+    task.status = "idle";
+    task.outputPath = undefined;
+    task.fileUpdatedAt = undefined;
+    task.fileUpdatedPath = undefined;
+  }
+  // 清掉聊天气泡 + 预览区旧代码，避免残留误导新任务
+  chat.clear();
+  preview.set("", "");
+  logs.push("SYS", "🧹 会话已清空", "ok");
+}
+
+// ===== ⚠️ 网页监工卡死兜底：WAITING 且 8 秒没抓到代码，才浮出「强制抓取」按钮 =====
+// 常规界面绝不显示；一旦拿到新代码 / 状态离开 waiting 立即收起。
+const FORCE_EXTRACT_IDLE_MS = 8000;
+const forceExtractHint = ref(false);
+let waitingSince = 0;
+let hintTicker: ReturnType<typeof setInterval> | null = null;
+
+function stopHintTicker() {
+  if (hintTicker) {
+    clearInterval(hintTicker);
+    hintTicker = null;
+  }
+  forceExtractHint.value = false;
+}
+function startHintTicker() {
+  if (hintTicker) return;
+  hintTicker = setInterval(() => {
+    if (agent.phase !== "waiting") {
+      stopHintTicker();
+      return;
+    }
+    if (!forceExtractHint.value && Date.now() - waitingSince > FORCE_EXTRACT_IDLE_MS) {
+      forceExtractHint.value = true;
+    }
+  }, 1000);
+}
+watch(
+  () => agent.phase,
+  (p) => {
+    if (p === "waiting") {
+      waitingSince = Date.now();
+      forceExtractHint.value = false;
+      startHintTicker();
+    } else {
+      stopHintTicker();
+    }
+  },
+  { immediate: true },
+);
+// 只要抓到新代码（preview.code 变化）就重新计时并收起提示
+watch(
+  () => preview.code,
+  () => {
+    waitingSince = Date.now();
+    forceExtractHint.value = false;
+  },
+);
+/** 点击强制抓取：桥接 forceExtract（skip_validate=true），拿回当前代码直接回传编译 */
+async function doForceExtract() {
+  forceExtractHint.value = false;
+  try {
+    await api.execWebviewScript(
+      "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('auto-stuck', true);",
+    );
+    logs.push("WEB", "网页 AI 疑似卡住：已强制抓取当前代码并回传编译（跳过完整性校验）", "ok");
+  } catch (e) {
+    logs.push("SYS", `强制抓取失败：${errMsg(e)}`, "err");
+  }
+}
 
 // ===== 拖拽注入上下文（Tauri v2 原生 onDragDropEvent，拿真实本地绝对路径）=====
 const desktop = "__TAURI_INTERNALS__" in window;
@@ -901,6 +1008,12 @@ onBeforeUnmount(() => {
     try { dragDropUnlisten(); } catch { /* 忽略清理异常 */ }
     dragDropUnlisten = null;
   }
+  // 清理🗑️ 清空会话待确认计时器 + ⚠️ 卡死兜底轮询
+  if (clearArmTimer) {
+    clearTimeout(clearArmTimer);
+    clearArmTimer = null;
+  }
+  stopHintTicker();
 });
 </script>
 
@@ -920,6 +1033,17 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+    </Transition>
+    <!-- ⚠️ 网页监工卡死兜底：仅「WAITING 且 8 秒没抓到代码」时临时浮出，平时绝不显示 -->
+    <Transition name="cyber-fade">
+      <button
+        v-if="forceExtractHint"
+        class="force-extract-float"
+        title="网页 AI 输出停住了：点击强制抓取当前页面的代码并回传编译（跳过完整性校验）"
+        @click="doForceExtract"
+      >
+        ⚠️ 网页 AI 可能卡住，点击强制抓取
+      </button>
     </Transition>
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
@@ -1104,6 +1228,16 @@ onBeforeUnmount(() => {
                   @focus="onConsoleFocus"
                   @blur="onConsoleBlur"
                 />
+                <!-- 🧹 清空当前会话：独立小图标 + 二次确认（第一次点击进入待确认态，3 秒内再点才执行） -->
+                <button
+                  class="bc-btn broom"
+                  :class="{ armed: clearArmed }"
+                  :title="clearArmed ? '再点一次确认清空当前会话' : '清空当前会话（需二次确认）'"
+                  aria-label="清空当前会话"
+                  @click="onClearConversation"
+                >
+                  {{ clearArmed ? "确认?" : "🧹" }}
+                </button>
                 <!-- 🎨 复刻优秀 UI：传截图 / 贴网址 → 提取设计令牌 → 一键带风格写码 -->
                 <button
                   class="bc-btn clone"
@@ -1514,6 +1648,42 @@ onBeforeUnmount(() => {
 .bc-btn.clone:hover {
   border: 1px dashed #a78bfa;
   background: rgba(124, 58, 237, 0.22);
+}
+/* 🧹 清空会话：默认中性灰，待确认态变红提示「再点一次」 */
+.bc-btn.broom { color: var(--text-muted); font-size: 13px; }
+.bc-btn.broom.armed {
+  border: 1px solid #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  font-size: 10px;
+  font-weight: 700;
+}
+/* ⚠️ 网页监工卡死兜底按钮：底部居中悬浮，琥珀色警示 */
+.force-extract-float {
+  position: fixed;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+  z-index: 9990;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  background: rgba(69, 45, 6, 0.92);
+  color: #fcd34d;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 18px rgba(245, 158, 11, 0.25);
+  animation: fx-float-breathe 1.6s ease-in-out infinite;
+}
+.force-extract-float:hover {
+  border-color: #fbbf24;
+  background: rgba(120, 73, 8, 0.95);
+  color: #fff7d6;
+}
+@keyframes fx-float-breathe {
+  0%, 100% { box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 12px rgba(245, 158, 11, 0.2); }
+  50%      { box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 26px rgba(245, 158, 11, 0.45); }
 }
 @keyframes wte-mic-breathe {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }

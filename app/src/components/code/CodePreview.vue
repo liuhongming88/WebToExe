@@ -18,7 +18,6 @@ import { useProjectStore } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
 import { useThemeStore } from "../../stores/theme";
 import { useToastStore } from "../../stores/toast";
-import { useWebchatStore } from "../../stores/webchat";
 
 // Monaco worker：本应用只用 C++/Python 语法高亮，一个 editorWorker 即可
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
@@ -50,7 +49,6 @@ const log = useLogStore();
 const skills = useSkillsStore();
 const theme = useThemeStore();
 const toast = useToastStore();
-const webchat = useWebchatStore();
 
 /** 「文件已更新」绿点：主脑 write_file/apply_patch 落盘后显示 3 秒 */
 const fileUpdatedVisible = ref(false);
@@ -202,29 +200,6 @@ function syncDecorations() {
     }
   }
   decorations.set(ranges);
-}
-
-/** 「手动确认抓取完毕」：网页 AI 已输出完毕但自动抓取判定卡在静默/完整性校验时，
- *  用户点击后强制把网页当前代码块抓回并回传编译（跳过大括号/完整性校验，绝不再死等）。
- *  直接调桥接 forceExtract('manual-confirm', true)，经 web-ai-code 事件回流到 agent.onCode。 */
-const captureConfirming = ref(false);
-async function confirmCaptureDone() {
-  if (captureConfirming.value) return;
-  if (!webchat.mounted) {
-    toast.push("中间网页未挂载，请先打开工作台右栏的网页", 3600);
-    return;
-  }
-  captureConfirming.value = true;
-  try {
-    await api.execWebviewScript(
-      "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('manual-confirm', true);",
-    );
-    log.push("WEB", "已发送手动确认：强制抓取网页当前代码并回传（跳过完整性校验）", "ok");
-  } catch (e) {
-    log.push("SYS", `手动确认抓取失败：${errMsg(e)}`, "err");
-  } finally {
-    captureConfirming.value = false;
-  }
 }
 
 /** 保存并构建：编辑器最新代码 → write_code 覆盖本地文件 → 立即本地编译（不走 AI） */
@@ -482,20 +457,6 @@ onUnmounted(() => {
       <!-- 右侧弹性占位：把图标按钮组推到行尾 -->
       <span class="bar-flex"></span>
       <!-- 图标按钮组：只显示图标不显示文字，鼠标悬停经 title 浮出说明 -->
-      <button
-        class="tool icon-only"
-        :class="{ busy: captureConfirming }"
-        :disabled="captureConfirming || !webchat.mounted"
-        :title="webchat.mounted
-          ? '手动确认抓取完毕：网页 AI 已输出完毕但平台卡在静默/完整性校验时，点击强制抓取当前代码并回传编译（跳过校验，绝不再死等）'
-          : '中间网页未挂载'"
-        @click="confirmCaptureDone"
-      >
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" />
-          <path d="M8.5 12.5l2.5 2.5 5-5" />
-        </svg>
-      </button>
       <div class="hist-wrap">
         <button
           class="tool icon-only"

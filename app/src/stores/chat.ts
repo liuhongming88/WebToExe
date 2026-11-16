@@ -11,6 +11,7 @@ import {
   onWebAiUserPrompt,
 } from "../api/events";
 import { scanAutoInstallMarker } from "./autoScavenge";
+import { onEvoUserTurn } from "./evoIntrospect";
 
 export type ChatRole = "user" | "ai" | "status";
 
@@ -41,6 +42,8 @@ export const useChatStore = defineStore("chat", {
       this.bubbles.push({ id: ++seq, role, text: t, ts: Date.now(), seq: msgSeq });
       // 只保留最近 200 条，避免长会话无限增长
       if (this.bubbles.length > 200) this.bubbles.splice(0, this.bubbles.length - 200);
+      // @Evo 自省：每累计 5 轮用户输入触发一次（异步静默，不阻塞）
+      if (role === "user") onEvoUserTurn();
     },
     /**
      * AI 完整回复落地：同一提问序号的回复只保留一条气泡。

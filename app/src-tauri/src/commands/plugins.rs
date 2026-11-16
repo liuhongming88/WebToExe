@@ -1500,12 +1500,25 @@ fn api_tool_index_mjs(id: &str, display: &str, desc: &str, api_kind: &str) -> St
   const cmdline = String(params.command || manifest.endpoint || "").trim();
   if (!cmdline) return { ok: false, error: "未配置 MCP 启动命令" };
   const parts = cmdline.split(/\s+/).filter(Boolean);
-  const exe = parts[0];
+  let exe = parts[0];
   const args = parts.slice(1);
+  // npx/npm 走宿主下发的绝对路径（WTE_NPX），避免 PATH 里混入已断开的网络盘；
+  // cwd 固定到宿主给定的安全本地目录（WTE_SAFE_CWD），绝不继承坏 cwd。
+  const baseName = path.basename(exe).toLowerCase();
+  if (baseName === "npx" || baseName === "npx.cmd" || baseName === "npm" || baseName === "npm.cmd") {
+    exe = process.env.WTE_NPX || exe;
+  }
+  const safeCwd = process.env.WTE_SAFE_CWD || here;
   const exeName = path.basename(exe).toLowerCase().replace(/\.exe$/, "");
   if (DANGEROUS.includes(exeName)) return { ok: false, error: "blocked: dangerous command: " + exeName };
   return new Promise((resolve) => {
-    const child = spawn(exe, args, { windowsHide: true, cwd: here });
+    // Windows 下 .cmd/.bat（npx.cmd）不能被 CreateProcess 直接执行，Node 18+ 会抛 EINVAL；
+    // 统一经 cmd.exe /d /s /c 拉起，并对含空格的参数补引号。
+    const q = (a) => (/[\s"]/.test(String(a)) ? '"' + String(a).replace(/"/g, '\\"') + '"' : String(a));
+    const isCmd = /\.(cmd|bat)$/i.test(exe);
+    const child = isCmd
+      ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [exe, ...args].map(q).join(" ")], { windowsHide: true, cwd: safeCwd })
+      : spawn(exe, args, { windowsHide: true, cwd: safeCwd });
     let out = "", err = "";
     const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ ok: false, error: "timeout 5000ms", stdout: out, stderr: err }); }, 5000);
     child.stdout.on("data", (d) => (out += d));
@@ -1714,6 +1727,29 @@ pub async fn api_to_plugin(
         description,
         api_key,
     )
+}
+
+/// 探测宿主可用的 npx 绝对路径（DSH 一键接入前置校验）。
+///
+/// 返回 `{ available, path, safeCwd }`：
+///   - available=false 时前端友好提示「未安装 Node.js」并发起环境自愈，
+///     绝不等到真正 spawn 时才让 Windows 弹「找不到网络路径」系统错误框；
+///   - safeCwd 给出 %APPDATA%/WebToExeLhm/work 绝对路径，供诊断展示。
+#[tauri::command]
+pub fn npx_probe() -> serde_json::Value {
+    let safe = crate::plugin_runtime::safe_workdir();
+    match crate::plugin_runtime::resolve_npx() {
+        Some(p) => serde_json::json!({
+            "available": true,
+            "path": p.display().to_string(),
+            "safeCwd": safe.display().to_string(),
+        }),
+        None => serde_json::json!({
+            "available": false,
+            "path": "",
+            "safeCwd": safe.display().to_string(),
+        }),
+    }
 }
 
 /// 更新 / 设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等）。

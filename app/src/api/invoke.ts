@@ -1215,6 +1215,12 @@ export const api = {
       description: opts.description ?? null,
       apiKey: opts.apiKey ?? null,
     }),
+  /**
+   * DSH 一键接入前置探测：宿主是否找得到可用的 npx（托管绿色 Node / PATH / 常见安装位置）。
+   * available=false 时前端应友好提示并自动环境自愈，避免拉起时弹 Windows 系统错误框。
+   */
+  npxProbe: () =>
+    invoke<{ available: boolean; path: string; safeCwd: string }>("npx_probe"),
   /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
   apiKeySet: (pluginId: string, apiKey: string) =>
     invoke<{ ok: boolean }>("api_key_set", { pluginId, apiKey }),
@@ -1448,6 +1454,21 @@ export const api = {
   /** 一键放行防火墙入站端口（弹 UAC，供手机配对访问网关） */
   openFirewallPort: (port?: number) =>
     invoke<{ ok: boolean }>("open_firewall_port", { port: port ?? null }),
+  /** 跨网互联探测：本机局域网 IP + Tailscale 虚拟局域网地址（手机 4G 远控用，不需手填） */
+  remoteProbe: () =>
+    invoke<{
+      gatewayPort: number;
+      lanIp: string | null;
+      tailscale: {
+        installed: boolean;
+        online: boolean;
+        ip: string | null;
+        dnsName: string | null;
+        exe: string | null;
+      };
+      cloudflared: boolean;
+      recommend: string;
+    }>("remote_probe"),
 
   // ---- 一键发布（Gitee / GitHub Release）----
   getPublishConfig: () => invoke<PublishConfig>("get_publish_config"),

@@ -96,11 +96,12 @@ onBeforeUnmount(() => {
 
       <!-- DSH 插件市场黄卡（等用户允许/拒绝）：只出候选，绝不自动安装 -->
       <div v-else-if="auto.stage === 'dsh_confirm' && auto.pendingDsh" class="scav-body">
-        <div class="scav-title">🏪 DSH 插件市场 · 请求接入新插件</div>
+        <div class="scav-title">🧩 能力缺口补全 · 请求接入插件</div>
         <div class="scav-text">
-          任务「<b class="scav-kw">{{ auto.pendingDsh.task || "手动选择" }}</b>」选中插件
-          <b class="scav-kw">{{ auto.pendingDsh.plugin.title }}（{{ auto.pendingDsh.plugin.name }}）</b>：
+          老板，为了完成您的需求「<b class="scav-kw">{{ auto.pendingDsh.task || "当前任务" }}</b>」，
+          我找到了一个名为 <b class="scav-kw">{{ auto.pendingDsh.plugin.title }}（{{ auto.pendingDsh.plugin.name }}）</b> 的插件。
         </div>
+        <div class="scav-text"><b>允许我接入它并继续干活吗？</b></div>
         <div class="scav-list">
           <div class="scav-item">
             <span class="scav-item-name">

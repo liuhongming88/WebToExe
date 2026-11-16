@@ -416,6 +416,7 @@ pub fn run() {
             commands::plugins::confirm_auto_install,
             // Agent Reach（V8.0 插件形态四）：API/MCP 插件 + DPAPI 密钥保险箱
             commands::plugins::api_to_plugin,
+            commands::plugins::npx_probe,
             commands::plugins::api_key_set,
             commands::plugins::api_key_clear,
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
@@ -427,6 +428,8 @@ pub fn run() {
             commands::dsh_market::dsh_market_list,
             commands::dsh_market::dsh_market_search,
             commands::dsh_market::dsh_market_detail,
+            // 跨网互联探测（手机远控 · 不在同一 WiFi）：局域网 IP + Tailscale 虚拟局域网地址
+            commands::remote_link::remote_probe,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

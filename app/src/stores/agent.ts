@@ -761,6 +761,24 @@ const CAPABILITY_GAP_RULE = [
 ].join("\n");
 
 /**
+ * 需求驱动 · 能力缺口自主补全（V8.3）：
+ * 用户需求无法被内置工具满足时，主脑必须自己搜插件市场 → 黄卡请示 → 装完继续跑，
+ * 把「用户自己去 UI 里找插件」彻底改为「主脑自主发现并应用」。
+ * 注入所有语言分支（html / python / cpp），并同步注入 devmode 工具脑 System Prompt。
+ */
+const DEMAND_DRIVEN_RULE = [
+  "【需求驱动 · 能力缺口必须自己补 · 最高优先级】",
+  "你的身份是本地桌面主脑，拥有插件市场搜索与安装权限；用户的需求就是最高指令。",
+  "① 当现有内置工具不足以完成需求（读 Excel、画图表、解析 PDF、浏览器自动化等）时，",
+  "   必须主动发起 dsh_market_search 工具调用（on-demand 工具先用 load_tool 加载），",
+  "   keyword 用英文短关键词（如 excel、chart、pdf），而不是向用户说明你做不到。",
+  "② 搜到合适的 NPM 插件后，严禁后台偷偷安装，必须经黄卡向用户请示：",
+  "   「老板，为了完成您的需求，我找到了一个名为 XXX 的插件。允许我接入它并继续干活吗？」",
+  "③ 用户点【允许并接入】后，立刻用 invoke_plugin 带着新插件把原任务跑完，严禁让用户再发一遍指令。",
+  "【严禁】直接回复「我无法完成此任务」「请你自己安装插件」——那是失职，不是回答。",
+].join("\n");
+
+/**
  * 长期记忆块：由记忆管理 Agent 在组装 System Prompt 时介入，
  * 把「已部署的库 / 用户偏好 / 踩坑修复」拼到 Prompt 顶部，避免 AI 失忆重复踩坑。
  */
@@ -861,6 +879,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       CONTINUOUS_OUTPUT_RULE,
       AUTO_INSTALL_RULE,
       CAPABILITY_GAP_RULE,
+      DEMAND_DRIVEN_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -891,6 +910,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       DIFF_RULE,
       AUTO_INSTALL_RULE,
       CAPABILITY_GAP_RULE,
+      DEMAND_DRIVEN_RULE,
       contextBlock,
       designTokensBlock,
       "",
@@ -940,6 +960,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     DIFF_RULE,
     AUTO_INSTALL_RULE,
     CAPABILITY_GAP_RULE,
+    DEMAND_DRIVEN_RULE,
     doubaoBonus,
     contextBlock,
     designTokensBlock,
@@ -1251,7 +1272,8 @@ function isBrainTimeoutNote(note: string): boolean {
  */
 async function autoPrefetchLocalFiles(text: string): Promise<string> {
   // 匹配 Windows 绝对路径（盘符 + 冒号 + 反斜杠/正斜杠 + 非空白字符）
-  const pathRegex = /[A-Za-z]:[\\\/][^\s"'`<>|]+/g;
+  // 允许路径内出现空格/中文，但遇到换行/引号即截断
+  const pathRegex = /[A-Za-z]:[\\\/][^\r\n"'`<>|]+/g;
   const matches = text.match(pathRegex);
   if (!matches || matches.length === 0) return text;
 

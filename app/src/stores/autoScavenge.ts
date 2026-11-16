@@ -12,9 +12,53 @@ import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
 import type { DshPluginLite } from "../api/invoke";
 import { usePluginStore } from "./pluginStore";
+import { useToastStore } from "./toast";
 
 /** 网页 RPA 回复流里的吞噬标记：`{"action":"auto_install_exe","keyword":"软件名"}` */
 export const AUTO_INSTALL_ACTION = "auto_install_exe";
+
+/** Node.js 缺失统一提示文案（DSH 一键接入 / MCP 插件拉起前置校验共用）。 */
+export const NODE_MISSING_TIP = "检测到您未安装 Node.js 环境，请先前往全局设置进行自动安装";
+
+/** 错误文本是否指向「npx/Node 环境不可用」类故障（含 Windows「找不到网络路径」）。 */
+export function isNodeEnvError(message: string): boolean {
+  return /网络路径|BAD_NETPATH|ENOENT|spawn|npx|node\.exe|CreateProcess|EPERM/i.test(message || "");
+}
+
+/**
+ * 环境自愈：Toast 友好提示 + 后台静默安装托管 Node（installMissingEnv 同一链路）。
+ * 安装完成/失败再补一条 Toast，失败时引导去全局设置手动安装。
+ */
+export function autoHealNodeEnv(reason: string = NODE_MISSING_TIP): void {
+  const toast = useToastStore();
+  toast.push(reason, 8000);
+  void api
+    .ensureRuntime("node")
+    .then((r) => {
+      if (r.state === "ready") {
+        toast.push("Node.js 环境已自动安装完成，请重新点击【一键接入】", 8000);
+      } else {
+        toast.push(`Node.js 自动安装未完成：${r.error || "请前往全局设置手动安装"}`, 8000);
+      }
+    })
+    .catch(() => toast.push("Node.js 自动安装失败，请前往全局设置手动安装", 8000));
+}
+
+/**
+ * DSH 一键接入前置校验：npx 可用返回 true；不可用则 Toast + 自动装 Node 并返回 false。
+ * 绝不把用户送进「黄卡确认后才发现没有 Node」的死路。
+ */
+export async function ensureNpxReady(): Promise<boolean> {
+  let available = false;
+  try {
+    available = (await api.npxProbe()).available;
+  } catch {
+    available = false;
+  }
+  if (!available) autoHealNodeEnv();
+  return available;
+}
+
 
 /**
  * 从网页主脑完整回复文本里提取吞噬标记。
@@ -334,6 +378,14 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
       if (!pend || !resolver) return;
       this.loading = true;
       try {
+        // 前置校验：没有 npx 直接友好拦截并自动装 Node，绝不进入「黄卡确认后拉起失败」死路。
+        if (!(await ensureNpxReady())) {
+          this.stage = "done";
+          this.result = { ok: false, text: `${NODE_MISSING_TIP}（已自动开始安装，完成后请重试）` };
+          this.dshResolver = null;
+          resolver(false);
+          return;
+        }
         const info = await api.apiToPlugin({
           endpoint: pend.command,
           apiKind: "mcp",
@@ -351,8 +403,19 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
         // 主脑路径：安装完成 → 唤醒主脑恢复中断任务
         if (pend.task) emitResumeSignal(pend.task);
       } catch (e) {
+        const raw = errMsg(e);
         this.stage = "done";
-        this.result = { ok: false, text: `DSH 插件接入失败：${errMsg(e)}` };
+        // Windows「找不到网络路径」/ ENOENT / spawn 失败统一收敛为友好提示 + 自动环境自愈，
+        // 绝不再把底层系统错误原文透给用户。
+        if (isNodeEnvError(raw)) {
+          this.result = {
+            ok: false,
+            text: "Node.js 环境异常（无法拉起 npx）。已为您自动开始修复，请稍后重试；也可前往全局设置手动安装 Node.js。",
+          };
+          autoHealNodeEnv();
+        } else {
+          this.result = { ok: false, text: `DSH 插件接入失败：${raw}` };
+        }
         this.dshResolver = null;
         resolver(false);
       } finally {

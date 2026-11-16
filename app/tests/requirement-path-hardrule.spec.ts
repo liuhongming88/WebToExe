@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { classifyUserIntent, isChatOnlyIntent, LOCAL_SOURCE_FILE_RE } from "../src/stores/requirement";
+import { extractLocalHtmlPath } from "../src/stores/devmode";
 
 describe("requirement · 本地文件路径硬规则", () => {
   it("带本地 HTML 绝对路径 + 编译指令 → 强制 BUILD（核心修复场景）", () => {
@@ -62,5 +63,24 @@ describe("requirement · 本地文件路径硬规则", () => {
   it("绝对路径正则能匹配真实场景（刘总输入）", () => {
     const input = "文件：D:\\WebToExe 工业级多智能体工作台\\docs\\dashboard.html";
     expect(LOCAL_SOURCE_FILE_RE.test(input)).toBe(true);
+  });
+});
+
+describe("devmode · 直读本地 HTML 快速通道", () => {
+  it("从真实需求里提取 HTML 绝对路径（含中文与空格）", () => {
+    const input = "帮我编译成exe\n\n【本次操作目标】\n- 文件：D:\\WebToExe 工业级多智能体工作台\\docs\\dashboard.html";
+    expect(extractLocalHtmlPath(input)).toBe(
+      "D:\\WebToExe 工业级多智能体工作台\\docs\\dashboard.html",
+    );
+  });
+
+  it("相对路径 / 无路径 → 返回 null（不误触发快速通道）", () => {
+    expect(extractLocalHtmlPath("帮我编译一下 src/index.html")).toBeNull();
+    expect(extractLocalHtmlPath("帮我编译成exe")).toBeNull();
+  });
+
+  it("只认 .html/.htm，C++ 路径不触发 HTML 快速通道", () => {
+    expect(extractLocalHtmlPath("D:\\work\\main.cpp")).toBeNull();
+    expect(extractLocalHtmlPath("D:/work/page.htm")).toBe("D:/work/page.htm");
   });
 });

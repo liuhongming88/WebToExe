@@ -14,12 +14,13 @@
 //! 都不匹配 → 401。硅基流动等需 Key 渠道的密钥由渠道 `apiKeyRef` 指向 DPAPI 密文。
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 use tower_http::services::ServeDir;
@@ -118,7 +119,22 @@ fn mobile_dir() -> String {
 }
 
 /// 本机局域网 IPv4（hostname 解析，挑非回环）；多网卡取第一个，失败 None。
+/// 取局域网出口 IP：UDP connect 默认路由探测（不发任何包，零依赖）。
+///
+/// 旧实现按「主机名 DNS 解析」取 IP——多网卡机器（Tailscale/WSL/Hyper-V/VPN 虚拟网卡）
+/// 常解析到手机根本访问不到的虚拟网卡地址，手机扫码后连不上（用户实测）。
+/// UDP `connect` 只做本机路由查询（不发包）：返回的 local_addr 即默认路由出口网卡，
+/// 天然落在真实 WiFi/以太网适配器上；无默认路由时回退主机名解析。
 fn local_lan_ip() -> Option<String> {
+    if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if s.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = s.local_addr() {
+                if !addr.ip().is_loopback() {
+                    return Some(addr.ip().to_string());
+                }
+            }
+        }
+    }
     let host = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "localhost".into());
@@ -130,27 +146,93 @@ fn local_lan_ip() -> Option<String> {
         .next()
 }
 
+#[cfg(test)]
+mod lan_ip_tests {
+    use super::local_lan_ip;
+
+    #[test]
+    fn lan_ip_smoke() {
+        // 有网环境：返回真实网卡 IP；完全离线：回退 None 或主机名解析结果。
+        // 红线：绝不能返回 loopback（127.x 会让手机端扫码后连不上）。
+        if let Some(ip) = local_lan_ip() {
+            let addr: std::net::Ipv4Addr = ip
+                .parse()
+                .unwrap_or_else(|_| panic!("local_lan_ip 必须是 IPv4：{ip}"));
+            assert!(!addr.is_loopback(), "绝不能给手机 127.x：{ip}");
+        }
+    }
+}
+
 /// GET /v1/multimodal/pair —— 生成一次性配对 token + 二维码内容（完整 URL）。
-async fn multimodal_pair(State(state): State<GatewayState>) -> impl IntoResponse {
+/// 可选 `?host=`：跨网（Tailscale 100.x / 公网域名）时用该地址拼链接，手机 4G 也能扫码直连。
+async fn multimodal_pair(
+    State(state): State<GatewayState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
     let (token, expiry) = state.ws.gen_pair_token();
-    let ip = local_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
-    let url = format!("http://{ip}:{}/v1/mobile/index.html?pair={}", state.port, token);
-    let ws = format!("ws://{ip}:{}/v1/ws", state.port);
+    let addr = pair_addr(&q, state.port);
+    let url = format!("http://{addr}/v1/mobile/index.html?pair={token}");
+    let ws = format!("ws://{addr}/v1/ws");
     Json(json!({
         "token": token,
         "expiresAt": expiry,
         "url": url,
         "ws": ws,
-        "hint": "把 url 发给手机（同一 WiFi）扫码打开，或手动输入 token 连接。",
+        "host": addr,
+        "hint": "把 url 发给手机（同一 WiFi，或两端加入同一虚拟局域网）扫码打开，或手动输入 token 连接。",
     }))
 }
 
+/// 解析 `?host=` 覆盖地址：
+/// - 未提供 → 本机局域网 IP + 端口（保持原有同 WiFi 行为）
+/// - 提供 `100.x.x.x` / `my-pc.tailxxx.ts.net` / `host:port` → 原样（缺端口则补上网关端口）
+/// 仅允许字母数字与 `. : - _`，避免把任意输入拼进 WS 地址（不解析、不联网）。
+fn pair_addr(q: &HashMap<String, String>, port: u16) -> String {
+    let raw = q.get("host").map(|s| s.trim()).unwrap_or("");
+    let cleaned: String = raw
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_start_matches("ws://")
+        .trim_start_matches("wss://")
+        .trim_end_matches('/')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        .collect();
+    if cleaned.is_empty() {
+        return format!(
+            "{}:{}",
+            local_lan_ip().unwrap_or_else(|| "127.0.0.1".into()),
+            port
+        );
+    }
+    // 已带纯数字端口就不再补（IPv6 字面量本页不支持，属已知限制）
+    let has_port = cleaned
+        .rsplit_once(':')
+        .map(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false);
+    if has_port {
+        cleaned
+    } else {
+        format!("{cleaned}:{port}")
+    }
+}
+
 /// GET /v1/multimodal —— 电脑端配对码展示页（浏览器打开即得，无需前端 Vue build）。
-async fn multimodal_page(State(state): State<GatewayState>) -> impl IntoResponse {
+/// 可选 `?host=`：跨网场景用虚拟局域网/公网地址生成二维码（见 [`pair_addr`]）。
+async fn multimodal_page(
+    State(state): State<GatewayState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
     let (token, _expiry) = state.ws.gen_pair_token();
-    let ip = local_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
-    let url = format!("http://{ip}:{}/v1/mobile/index.html?pair={}", state.port, token);
-    let ws = format!("ws://{ip}:{}/v1/ws", state.port);
+    let addr = pair_addr(&q, state.port);
+    let url = format!("http://{addr}/v1/mobile/index.html?pair={token}");
+    let ws = format!("ws://{addr}/v1/ws");
+    // 跨网模式（带 host）与同网模式文案分开，避免把 4G 用户误导成「必须同一 WiFi」。
+    let net_tip = if addr.starts_with("127.") || local_lan_ip().as_deref() == Some(addr.split(':').next().unwrap_or("")) {
+        "手机与电脑连<b>同一 WiFi</b>，用相机扫下方二维码，或手动输入配对码连接。"
+    } else {
+        "跨网模式：手机走 4G/5G 也能连（两端需加入同一虚拟局域网 / Tailscale），扫码或输入配对码即可。"
+    };
     let html = format!(
         r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -164,14 +246,15 @@ h1{{font-size:20px;color:#23d5d5;margin:0 0 8px}} p{{color:#8aa0c0;font-size:14p
 #qr{{display:flex;justify-content:center;margin:12px 0}} img{{image-rendering:pixelated}}
 </style></head><body><div class="card">
 <h1>📱 多端协同 · 手机远控配对</h1>
-<p>手机与电脑连<b>同一 WiFi</b>，用相机扫下方二维码，或手动输入配对码连接。</p>
+<p>{net_tip}</p>
 <div id="qr"></div>
 <div class="code" id="tok">{token}</div>
 <p class="url" id="url">{url}</p>
 <p class="meta">WS：{ws} · 配对码一次性，120 秒内使用</p>
 <p class="tip">手机连上后即可远程指挥：发 <b>@Coder 写个 Hello World</b> 触发编译。</p>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<!-- 二维码库随包内置（/v1/mobile/qrcode.min.js），断网/被墙也能出码 -->
+<script src="/v1/mobile/qrcode.min.js"></script>
 <script>
 try {{
   var qr = qrcode(0, 'M'); qr.addData('{url}'); qr.make();
@@ -180,7 +263,8 @@ try {{
 </script></body></html>"#,
         token = token,
         url = url,
-        ws = ws
+        ws = ws,
+        net_tip = net_tip
     );
     Html(html)
 }

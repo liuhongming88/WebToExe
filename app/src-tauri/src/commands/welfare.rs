@@ -216,13 +216,18 @@ pub struct WelfareSyncResult {
 
 /// 雷达源白名单（硬编码，命令签名不收 URL 参数 → 无法注入非白名单目标）。
 ///
-/// 只挑「服务端渲染、正文可静态抓取」的官方页（实测 3 页均可抓，见 fetch 实测）：
-/// - 硅基流动定价页（含免费模型）
-/// - DeepSeek 开放平台文档·定价（含赠送余额文案）
-/// - 月之暗面 Kimi 平台文档·Chat 定价（含免费体验额度）
+/// 覆盖 7 家大厂官方「活动中心 / 定价页 / 公告页」：
+/// - 服务端渲染可静态抓取的（Tier2 正则直出）：DeepSeek、硅基流动、腾讯云混元、火山方舟
+/// - SPA 页面（Tier2 正文少 → 自动降级 Tier3 Scrapling 渲染 + 免费池 LLM 结构化提取）：
+///   智谱、百度千帆、MiniMax
 const RADAR_SOURCES: &[(&str, &str)] = &[
     ("deepseek", "https://api-docs.deepseek.com/zh-cn/quick_start/pricing"),
     ("siliconflow", "https://siliconflow.cn/pricing"),
+    ("bigmodel", "https://open.bigmodel.cn/pricing"),
+    ("qianfan", "https://qianfan.cloud.baidu.com/"),
+    ("hunyuan", "https://cloud.tencent.com/product/hunyuan"),
+    ("volcengine", "https://www.volcengine.com/product/ark"),
+    ("minimax", "https://platform.minimaxi.com/"),
 ];
 
 /// 雷达两次扫描最小间隔（秒）：用户连点只会吃节流提示，不会重复打上游免费池。
@@ -788,11 +793,21 @@ fn apply_radar_to_campaigns(
             }
             continue;
         }
-        // 2) 未匹配 → 新平台追加一张雷达卡（避免重复追加：按链接判重）
+        // 2) 未匹配 → 追加一张全新的雷达卡（「无限扩列」核心）
+        //    判重口径：同链接已存在，或「同平台 + 同额度文案」已存在。
+        //    注意：不再用「已有雷达卡」做全局阻断——否则同一平台出了第二期活动
+        //    就永远进不来，雷达会退化成只会显示首批卡牌。
         if !link.starts_with("http") {
             continue;
         }
-        if campaigns.iter().any(|c| c.claim_url == link || c.id.starts_with("radar-")) {
+        let quota_txt = item.free_quota.trim();
+        if campaigns.iter().any(|c| c.claim_url.trim() == link) {
+            continue;
+        }
+        if campaigns
+            .iter()
+            .any(|c| c.platform.trim() == platform && c.quota.trim() == quota_txt)
+        {
             continue;
         }
         let slug = platform
@@ -801,8 +816,18 @@ fn apply_radar_to_campaigns(
             .take(12)
             .collect::<String>()
             .to_lowercase();
-        let mut new_c = WelfareCampaign {
-            id: format!("radar-{}", if slug.is_empty() { "item" } else { &slug }),
+        // id 用「平台词 + 链接哈希」保证稳定且唯一：同一活动重复扫描不会重复追加，
+        // 新活动（链接不同）会拿到不同 id → 前端可以识别为新卡。
+        let link_hash = link
+            .bytes()
+            .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32))
+            % 100_000;
+        let new_c = WelfareCampaign {
+            id: format!(
+                "radar-{}-{:05}",
+                if slug.is_empty() { "item" } else { &slug },
+                link_hash
+            ),
             platform: platform.to_string(),
             emoji: "📡".into(),
             quota: if item.free_quota.trim().is_empty() {
@@ -827,12 +852,9 @@ fn apply_radar_to_campaigns(
                 "查看页面上标注的免费额度与领取条件".into(),
                 "按页面指引完成注册/实名后领取，回控制台确认到账".into(),
             ],
-            probe_url: src.to_string(),
+            probe_url: if src.is_empty() { link.to_string() } else { src.to_string() },
             probe_keywords: Vec::new(),
         };
-        if new_c.probe_url.is_empty() {
-            new_c.probe_url = link.to_string();
-        }
         campaigns.push(new_c);
     }
     campaigns
@@ -1106,6 +1128,26 @@ fn radar_source_meta(id: &str) -> (String, String) {
             "硅基流动 SiliconFlow".to_string(),
             "https://siliconflow.cn/pricing".to_string(),
         ),
+        "bigmodel" => (
+            "智谱 BigModel".to_string(),
+            "https://open.bigmodel.cn/pricing".to_string(),
+        ),
+        "qianfan" => (
+            "百度千帆".to_string(),
+            "https://qianfan.cloud.baidu.com/".to_string(),
+        ),
+        "hunyuan" => (
+            "腾讯混元".to_string(),
+            "https://cloud.tencent.com/product/hunyuan".to_string(),
+        ),
+        "volcengine" => (
+            "字节火山方舟".to_string(),
+            "https://www.volcengine.com/product/ark".to_string(),
+        ),
+        "minimax" => (
+            "MiniMax 开放平台".to_string(),
+            "https://platform.minimaxi.com/".to_string(),
+        ),
         _ => (id.to_string(), String::new()),
     }
 }
@@ -1146,6 +1188,22 @@ fn regex_quota(text: &str, id: &str) -> String {
     }
     if id == "siliconflow" && text.contains("免费") && text.contains("Hunyuan") {
         return "部分模型长期免费（如 Hunyuan-MT-7B，详见定价表）".to_string();
+    }
+    // ③ 通用兜底：截取官方页里「免费」上下文的原句（只搬运页面原文，不编数额）。
+    //    命中词必须与额度相关，且排除「没有免费 / 暂无免费 / 不含」这类否定句，
+    //    避免把「本页没有免费额度」当福利。
+    let free_ctx = Regex::new(r"[^\n。]{0,32}免费[^\n。]{0,32}").unwrap();
+    if let Some(m) = free_ctx.find(text) {
+        let snippet = m.as_str().trim();
+        let has_quota_word = ["额度", "Token", "token", "tokens", "试用", "体验", "赠送", "领取", "资源包"]
+            .iter()
+            .any(|k| snippet.contains(k));
+        let negated = ["没有", "暂无", "不含", "不支持", "无免费", "非免费"]
+            .iter()
+            .any(|k| snippet.contains(k));
+        if has_quota_word && !negated && snippet.chars().count() >= 8 {
+            return snippet.to_string();
+        }
     }
     String::new()
 }
@@ -1247,10 +1305,14 @@ async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarIt
     .await;
     let page_text = match rendered {
         Ok(r) if r.ok && !r.text.trim().is_empty() => r.text,
-        // 渲染失败 / 8888 未启动 → 静默放弃，不报错（Tier2 已尝试过）
         _ => {
-            out.latency_ms = started.elapsed().as_millis() as u64;
-            return (out, Vec::new());
+            // Scrapling 不可用（8888 未起 / 渲染失败）：退回静态正文继续走 Tier3。
+            // 正文太短（SPA 空壳）就没有提取价值，静默放弃，避免白烧一次 LLM 配额。
+            if text.chars().count() < 400 {
+                out.latency_ms = started.elapsed().as_millis() as u64;
+                return (out, Vec::new());
+            }
+            text.clone()
         }
     };
     let mut page_text = page_text;
@@ -1441,12 +1503,36 @@ pub async fn welfare_radar() -> Result<RadarResult, AppError> {
     let filtered = sources.iter().map(|s| s.filtered).sum::<usize>();
     let timeout = sources.iter().any(|s| s.timeout);
 
+    // —— 追加式合并：新条目并入历史条目（不是覆盖），雷达才能「无限扩列」 ——
+    //    判重口径：同活动链接，或「同平台 + 同额度文案」。历史上抓到的卡不会因为
+    //    本轮某源抽风/改版而消失。
+    let prev_items = read_radar_store().items;
+    let prev_len = prev_items.len();
+    let mut merged_items: Vec<RadarItem> = prev_items;
+    for it in items.drain(..) {
+        let dup = merged_items.iter().any(|o| {
+            (!it.activity_link.trim().is_empty()
+                && o.activity_link.trim() == it.activity_link.trim())
+                || (o.platform.trim() == it.platform.trim()
+                    && o.free_quota.trim() == it.free_quota.trim())
+        });
+        if !dup {
+            merged_items.push(it);
+        }
+    }
+    // 上限保护：只保留最近 60 条，避免 JSON 无限膨胀（老活动基本已过期）
+    if merged_items.len() > 60 {
+        let drop_n = merged_items.len() - 60;
+        merged_items.drain(0..drop_n);
+    }
+    let appended = merged_items.len().saturating_sub(prev_len);
+
     // —— 落盘 free_tokens.json（雷达数据独立文件） ——
     let ts = now_ms();
     let radar_store = RadarStore {
         schema: SCHEMA,
         extracted_at: ts,
-        items: items.clone(),
+        items: merged_items.clone(),
     };
     if let Err(e) = write_radar_store(&radar_store) {
         eprintln!("[welfare] 雷达落盘失败：{e}");
@@ -1456,9 +1542,16 @@ pub async fn welfare_radar() -> Result<RadarResult, AppError> {
         eprintln!("[welfare] state 落盘失败：{e}");
     }
 
-    // —— 合并回活动列表（内置 → 缓存 → 雷达覆盖） ——
+    if appended > 0 {
+        eprintln!(
+            "[welfare] 雷达追加 {appended} 张新卡（历史 {prev_len} → {}）",
+            merged_items.len()
+        );
+    }
+
+    // —— 合并回活动列表（内置 → 缓存 → 雷达覆盖/追加） ——
     let base = merge_campaigns(builtin_campaigns(), &store.campaigns);
-    let campaigns = apply_radar_to_campaigns(base, &items);
+    let campaigns = apply_radar_to_campaigns(base, &merged_items);
 
     Ok(RadarResult {
         ok: true,
@@ -1467,7 +1560,7 @@ pub async fn welfare_radar() -> Result<RadarResult, AppError> {
         fetched,
         filtered,
         timeout,
-        items,
+        items: merged_items,
         sources,
         campaigns,
         last_radar: ts,
@@ -1729,7 +1822,60 @@ mod tests {
         assert!(new_c.tags.iter().any(|t| t == "Token 雷达"));
     }
 
-    // ---- Tier2 正则提取（确定性闭环，不依赖 LLM） ----
+    #[test]
+    fn radar_appends_multiple_cards_for_same_platform() {
+        // 「无限扩列」：同一平台出了第二期活动（链接不同）→ 必须再追加一张新卡，
+        // 不能被「已有 radar- 卡」或「同平台」一刀切挡掉。
+        let builtin = builtin_campaigns();
+        let before = builtin.len();
+        let mk = |link: &str, quota: &str| RadarItem {
+            platform: "智谱 BigModel".into(),
+            free_quota: quota.into(),
+            condition: "注册即领".into(),
+            activity_link: link.into(),
+            deadline: String::new(),
+            source_url: link.into(),
+        };
+        let merged = apply_radar_to_campaigns(
+            builtin,
+            &[
+                mk("https://open.bigmodel.cn/activity/a", "GLM-Flash 长期免费"),
+                mk("https://open.bigmodel.cn/activity/b", "新用户送 200 万 Token"),
+            ],
+        );
+        assert_eq!(merged.len(), before + 2);
+        let radar_ids: Vec<_> = merged
+            .iter()
+            .filter(|c| c.id.starts_with("radar-"))
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(radar_ids.len(), 2);
+        assert_ne!(radar_ids[0], radar_ids[1], "不同活动必须生成不同 id");
+    }
+
+    #[test]
+    fn radar_dedupes_same_link_on_rescan() {
+        // 重复扫描同一活动 → 不重复追加（id 稳定、按链接判重）
+        let mk = || RadarItem {
+            platform: "MiniMax 开放平台".into(),
+            free_quota: "新用户赠送 15 元额度".into(),
+            condition: String::new(),
+            activity_link: "https://platform.minimaxi.com/promo".into(),
+            deadline: String::new(),
+            source_url: "https://platform.minimaxi.com/".into(),
+        };
+        let once = apply_radar_to_campaigns(builtin_campaigns(), &[mk()]);
+        let twice = apply_radar_to_campaigns(once.clone(), &[mk()]);
+        assert_eq!(once.len(), twice.len());
+    }
+
+    #[test]
+    fn tier2_negated_free_returns_empty() {
+        // 「暂无免费额度」属于否定句 → 不能当福利产出
+        assert!(regex_quota("本页暂无免费额度信息", "x").is_empty());
+        assert!(regex_quota("该产品不含免费 Token 赠送", "x").is_empty());
+    }
+
 
     #[test]
     fn tier2_deepseek_hits_gift_balance() {

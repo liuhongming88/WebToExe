@@ -104,6 +104,8 @@ function claim(c: WelfareCampaign) {
 /** 打开详情 */
 function openDetail(c: WelfareCampaign) {
   detail.value = c;
+  // ✨ 点开即视为「已看到」，清掉新发现角标
+  store.markSeen(c.id);
 }
 
 /** 跳转官方领取页（Tauri 系统浏览器） */
@@ -206,6 +208,10 @@ function demoLightAll() {
         {{ store.syncing ? "核实中…" : "核实活动" }}
       </button>
       <span v-if="radarAgo" class="tw-checked tw-radar">📡 上次扫描于 {{ radarAgo }}</span>
+      <!-- ✨ 本次扫描新入库的卡牌数（点开新卡后自动消失） -->
+      <span v-if="store.newCardIds.length" class="tw-checked tw-radar-new">
+        ✨ 本次新发现 {{ store.newCardIds.length }} 张卡牌
+      </span>
       <span v-if="store.radarItems.length" class="tw-checked tw-radar-hit">
         识别 {{ store.radarItems.length }} 条福利<template v-if="radarPlatforms">：{{ radarPlatforms }}</template>
       </span>
@@ -244,13 +250,15 @@ function demoLightAll() {
         v-for="c in store.campaigns"
         :key="c.id"
         class="tw-card-wrap"
-        :class="{ 'is-claimed': store.isClaimed(c.id) }"
+        :class="{ 'is-claimed': store.isClaimed(c.id), 'is-new': store.newCardIds.includes(c.id) }"
         @click="openDetail(c)"
       >
         <div class="tw-card-inner">
           <!-- 正面：未领取（灰色带锁） -->
           <div class="tw-face tw-front">
             <div class="tw-lock">🔒</div>
+            <!-- ✨ 新发现角标：本次雷达凭空抓出来的新卡 -->
+            <span v-if="store.newCardIds.includes(c.id)" class="tw-new-badge">✨ 新发现</span>
             <!-- 核实角标：抓取后显示活动在线 / 已结束 / 待确认 / 不可达 -->
             <span
               v-if="probeText(c.id)"
@@ -478,6 +486,17 @@ function demoLightAll() {
 /* 雷达提示：上次扫描 + 识别到的福利条数 */
 .tw-radar { color: #9fc4ff; }
 .tw-radar-hit { color: #ffd479; font-weight: 600; }
+/* ✨ 新发现计数：霓虹绿呼吸，呼应新卡角标 */
+.tw-radar-new {
+  color: #00ffaa;
+  font-weight: 700;
+  text-shadow: 0 0 10px rgba(0, 255, 170, 0.55);
+  animation: tw-newpulse 1.6s ease-in-out infinite;
+}
+@keyframes tw-newpulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.55; }
+}
 .tw-spin {
   width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid rgba(159, 196, 255, 0.3); border-top-color: #9fc4ff;
@@ -553,6 +572,41 @@ function demoLightAll() {
   transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .tw-card-wrap.is-claimed .tw-card-inner { transform: rotateY(180deg); }
+
+/* ===== ✨ 新发现：卡牌翻转入库 + 霓虹描边（开盲盒快感） ===== */
+.tw-card-wrap.is-new { animation: tw-new-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes tw-new-in {
+  0%   { transform: rotateY(-96deg) scale(0.82); opacity: 0; filter: brightness(2.2); }
+  55%  { opacity: 1; }
+  100% { transform: rotateY(0deg) scale(1); opacity: 1; filter: brightness(1); }
+}
+.tw-card-wrap.is-new .tw-face {
+  box-shadow:
+    0 0 0 2px rgba(0, 255, 170, 0.6),
+    0 0 26px rgba(0, 255, 170, 0.35),
+    inset 0 0 18px rgba(0, 255, 170, 0.12);
+}
+/* 「✨ 新发现」角标：霓虹渐变 + 流光扫过 */
+.tw-new-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #052e22;
+  background: linear-gradient(100deg, #00ffaa 0%, #9dffe0 45%, #00ffaa 100%);
+  background-size: 200% 100%;
+  box-shadow: 0 0 12px rgba(0, 255, 170, 0.6);
+  animation: tw-badge-shine 2.2s linear infinite;
+}
+@keyframes tw-badge-shine {
+  0%   { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
 .tw-face {
   position: absolute;
   inset: 0;

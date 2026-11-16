@@ -14,6 +14,8 @@ import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
 import { useMemoryStore } from "../stores/memory";
 import { useFederationStore } from "../stores/federation";
+import { useEvoMetricsStore } from "../stores/evoMetrics";
+import { triggerEvoNow, evoCooldownRemaining, evoUserTurnProgress } from "../stores/evoIntrospect";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
@@ -41,6 +43,7 @@ const gatewayFocusChannel = computed(() =>
   typeof route.query.channel === "string" ? route.query.channel : "",
 );
 const memory = useMemoryStore();
+const evoMetrics = useEvoMetricsStore();
 const skillMsg = ref("");
 const skillBusy = ref("");
 
@@ -53,6 +56,46 @@ const memMsg = ref("");
 const editPrefKey = ref("");
 /** 编辑输入值 */
 const editPrefVal = ref("");
+
+// ---------- @Evo 自省面板 ----------
+const evoBusy = ref(false);
+const evoMsg = ref("");
+/** 白名单 key 前缀（与 evoIntrospect.ts 对齐） */
+const EVO_KEY_PREFIX = ["stack.", "lang.", "ui.", "tool.", "path.", "workflow.", "style.", "project.", "evo."];
+/** 从 prefs 里过滤出 @Evo 学会的偏好（白名单前缀 + 非项目前缀） */
+const evoLearnedPrefs = computed(() =>
+  memory.prefs
+    .filter((p) => EVO_KEY_PREFIX.some((pf) => p.key.startsWith(pf)) && !p.key.startsWith("proj."))
+    .sort((a, b) => b.ts - a.ts),
+);
+/** 手动触发 @Evo 自省 */
+async function runEvoNow() {
+  if (evoBusy.value) return;
+  evoBusy.value = true;
+  evoMsg.value = "🧠 正在观察最近对话 + 操作日志，提炼偏好…";
+  try {
+    const written = await triggerEvoNow();
+    if (written > 0) {
+      evoMsg.value = `✅ @Evo 学会了 ${written} 条新偏好`;
+    } else {
+      evoMsg.value = "🤔 @Evo 观察完毕，这次没提炼出稳定偏好（正常现象）";
+    }
+  } catch (e) {
+    evoMsg.value = `❌ 自省失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    evoBusy.value = false;
+  }
+}
+/** 剩余冷却时间（秒），-1 表示可立即触发 */
+function evoCooldownSec(): number {
+  const r = evoCooldownRemaining();
+  return r < 0 ? -1 : Math.ceil(r / 1000);
+}
+/** 用户输入进度（x / 5 轮触发一次） */
+function evoTurnProgress(): string {
+  const p = evoUserTurnProgress();
+  return `${p.current}/${p.target}`;
+}
 
 /** 时间戳 → 短日期（记忆行展示） */
 function fmtTs(ts: number): string {
@@ -1363,6 +1406,48 @@ async function clearCache() {
         <p v-else class="mem-empty">暂无偏好记忆。</p>
       </div>
 
+      <!-- @Evo · AI 学会的偏好规则 -->
+      <div class="mem-block evo-block">
+        <div class="mem-head">
+          <strong>🧠 @Evo 学会的偏好规则（{{ evoLearnedPrefs.length }}）</strong>
+          <div class="evo-controls">
+            <span v-if="evoCooldownSec() > 0" class="evo-cooldown">
+              冷却 {{ evoCooldownSec() }}s · 轮次进度 {{ evoTurnProgress() }}/5
+            </span>
+            <button class="btn mini primary" :disabled="evoBusy" @click="runEvoNow">
+              {{ evoBusy ? "🧠 自省中…" : "🔄 立即自省" }}
+            </button>
+          </div>
+        </div>
+        <p class="evo-note">
+          @Evo 是平台的自进化引擎：每 5 轮对话或构建成功后，<b>静默调用免费模型池</b>
+          分析近期对话与操作日志，提炼出你<b>稳定的偏好</b>（如「偏好 C++ 技术栈」「赛博朋克 UI」）。
+          主脑写代码时会自动把这些偏好注入系统提示词，不再需要你每次重复。
+          <span class="evo-meta">
+            已应用自进化修复 <b>{{ evoMetrics.stats.applied }}</b> 次，
+            成功率 <b>{{ evoMetrics.repairSuccessRate }}%</b>，
+            沉淀踩坑 <b>{{ evoMetrics.stats.fixWrites }}</b> 条。
+          </span>
+        </p>
+        <div v-if="evoLearnedPrefs.length" class="mem-list">
+          <div v-for="p in evoLearnedPrefs" :key="p.key" class="mem-row evo-row">
+            <span class="mem-key evo-key">{{ p.key }}</span>
+            <span class="mem-val evo-val">{{ p.value }}</span>
+            <span class="mem-ts">{{ fmtTs(p.ts) }}</span>
+            <button class="btn mini" :disabled="!!memBusy" @click="startEditPref(p.key, p.value)">✎</button>
+            <button
+              class="btn mini danger"
+              :disabled="!!memBusy"
+              @click="onRemovePref(p.key)"
+            >{{ memBusy === `pref:${p.key}` ? "…" : "删" }}</button>
+          </div>
+        </div>
+        <p v-else class="mem-empty">
+          @Evo 还没提炼出偏好。聊 5 轮以上 / 完成一次构建，AI 会自动开始学习你的习惯。
+        </p>
+        <p v-if="evoMsg" class="evo-msg">{{ evoMsg }}</p>
+      </div>
+
       <!-- 踩坑修复 -->
       <div class="mem-block">
         <div class="mem-head">
@@ -1607,6 +1692,35 @@ async function clearCache() {
 .btn.mini.danger:hover:not(:disabled) { border-color: #e74c3c; color: #e74c3c; }
 .btn.danger { border-color: #e74c3c; color: #e74c3c; }
 .btn.danger:hover:not(:disabled) { background: rgba(231, 76, 60, 0.14); color: #ff6b5e; }
+
+/* ===== @Evo · AI 学会的偏好规则 ===== */
+.evo-block {
+  margin-top: 12px; padding: 12px 14px;
+  border: 1px solid rgba(79, 193, 255, 0.25);
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(79, 193, 255, 0.06) 0%, rgba(155, 89, 182, 0.04) 100%);
+}
+.evo-controls { display: flex; align-items: center; gap: 10px; }
+.evo-cooldown {
+  font-size: 10.5px; color: #888; font-family: Consolas, monospace;
+  padding: 2px 6px; background: rgba(255,255,255,0.04); border-radius: 4px;
+}
+.evo-note {
+  font-size: 11.5px; color: #9aa0a6; line-height: 1.6;
+  margin: 6px 0 2px; padding: 6px 10px;
+  background: rgba(79, 193, 255, 0.06); border-radius: 6px; border-left: 2px solid #4fc1ff;
+}
+.evo-note b { color: #4fc1ff; }
+.evo-meta {
+  display: inline-block; margin-top: 4px; padding: 2px 8px;
+  font-size: 10px; color: #666;
+  background: rgba(255,255,255,0.04); border-radius: 4px;
+}
+.evo-meta b { color: #d4d4d4; font-weight: 600; }
+.evo-row { border-color: rgba(79, 193, 255, 0.25); background: rgba(79, 193, 255, 0.05); }
+.evo-key { color: #4fc1ff; font-weight: 600; }
+.evo-val { color: #a8d8ea; }
+.evo-msg { margin: 6px 0 0; font-size: 11px; color: #4fc1ff; }
 
 /* ===== 「关于 WebToExeLhm」横条按钮（System Matrix 数据大屏入口）===== */
 .about-gate {

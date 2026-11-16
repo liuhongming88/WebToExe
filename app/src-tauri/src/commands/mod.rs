@@ -20,6 +20,7 @@ pub mod project;
 pub mod patch;
 pub mod plugins;
 pub mod prompt_mcp;
+pub mod remote_link;
 pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;

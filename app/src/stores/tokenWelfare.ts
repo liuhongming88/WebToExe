@@ -214,6 +214,8 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       radarItems: [] as RadarItemDto[],
       /** 📡 Token 雷达：正在扫描中 */
       radarScanning: false,
+      /** ✨ 本次雷达新发现的卡牌 id（用于「✨ 新发现」角标 + 翻转入库动效，点开后清除） */
+      newCardIds: [] as string[],
       /** 后端 JSON 库路径（空=未连上后端） */
       storePath: "",
       /** 数据落在哪：json=后端落盘 / local=浏览器预览（仅 localStorage） */
@@ -439,10 +441,15 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       this.radarScanning = true;
       try {
         const r = await api.welfareRadar();
-        // 合并回卡牌列表（内置为基底 + 雷达覆盖；雷达 0 条时保持内置数据不空白）
+        // 合并回卡牌列表（内置为基底 + 雷达覆盖/追加；雷达 0 条时保持内置数据不空白）
+        const prevIds = new Set(this.campaigns.map((c) => c.id));
         if (r.campaigns && r.campaigns.length > 0) {
           this.campaigns = r.campaigns;
         }
+        // ✨ 开盲盒：对比扫描前后，找出「之前不存在、这次凭空多出来」的雷达卡
+        this.newCardIds = this.campaigns
+          .filter((c) => !prevIds.has(c.id) && c.id.startsWith("radar-"))
+          .map((c) => c.id);
         this.radarItems = r.items || [];
         this.radarAt = r.lastRadar || this.radarAt;
         this.persistLocal();
@@ -463,9 +470,11 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
           return { ok: true, msg: `🌐 网络超时，已使用本地数据（${secs}s）` };
         }
         if (fetched > 0) {
+          const newN = this.newCardIds.length;
+          const newTxt = newN > 0 ? ` · ✨ 新发现 ${newN} 张卡牌！` : "";
           return {
             ok: true,
-            msg: `✅ 成功获取 ${fetched} 条新福利，已过滤 ${filtered} 条无效数据（${secs}s）`,
+            msg: `✅ 成功获取 ${fetched} 条新福利，已过滤 ${filtered} 条无效数据${newTxt}（${secs}s）`,
           };
         }
         return {
@@ -481,6 +490,10 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
     /** 兼容旧调用：等价于 sync() */
     async refresh(): Promise<void> {
       await this.sync();
+    },
+    /** ✨ 点开新卡后清除「新发现」角标 */
+    markSeen(id: string) {
+      this.newCardIds = this.newCardIds.filter((x) => x !== id);
     },
     /** Demo：模拟连续天数（预览白/蓝/金/闪四级卡面），传 -1 恢复正常 */
     setDemoStreak(n: number) {

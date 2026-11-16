@@ -392,7 +392,19 @@ pub async fn package_self(
     }
 
     emit_package_log(&app, "info", "开始自举打包：npx tauri build");
-    let mut cmd = tokio::process::Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
+    // npx 必须解析成绝对路径：PATH 里混入已断开的映射网络盘时，Windows 会在
+    // CreateProcess 阶段直接弹「找不到网络路径」系统框，这里提前消掉这个可能。
+    let npx = crate::plugin_runtime::resolve_npx();
+    let npx_bin = npx
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "npx.cmd" } else { "npx" }));
+    let mut cmd = tokio::process::Command::new(&npx_bin);
+    if let Some(dir) = npx.as_ref().and_then(|p| p.parent()) {
+        // 把 Node 目录前置到 PATH，保证 npx 内部再拉起 node/npm 时同样命中本地安装
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let existing = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}{}{}", dir.display(), sep, existing));
+    }
     cmd.args(["tauri", "build"])
         .current_dir(&app_root)
         .stdin(std::process::Stdio::null())
@@ -1456,16 +1468,32 @@ pub async fn send_web_prompt(
 }
 
 /// open_url(url) -> { ok }：用系统默认浏览器打开外链（仅允许 http/https）。
+///
+/// 必须走 `cmd /C start`：explorer.exe 对带 `?query` 的 URL 解析失败时会静默退化，
+/// 打开「文档/此电脑」目录（用户实测：点「打开配对页（含二维码）」弹出了文件夹）。
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), AppError> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(AppError::new("URL_INVALID", "只允许打开 http/https 链接"));
     }
-    std::process::Command::new("explorer.exe")
-        .arg(&url)
-        .spawn()
-        .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：不闪黑框
+            .spawn()
+            .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
+        Ok(())
+    }
 }
 
 /// pick_image() -> Option<String>

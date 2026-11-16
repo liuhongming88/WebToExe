@@ -61,6 +61,24 @@ export function stitchContinuation(prefix: string, segmentRaw: string): string {
 /** 单轮编译等待上限 */
 const BUILD_TIMEOUT_MS = 240_000;
 
+/**
+ * 从用户需求里提取本地 HTML 绝对路径（直读快速通道的入口）。
+ * 只认 Windows 盘符绝对路径，避免把形如 index.html 的相对路径误当成本地文件。
+ */
+export function extractLocalHtmlPath(text: string): string | null {
+  // 允许路径内出现空格/中文（如 D:\WebToExe 工业级...\dashboard.html），但遇到换行/引号即截断
+  const m = text.match(/[A-Za-z]:[\\\/][^\r\n"'`<>|]*?\.html?/i);
+  if (!m) return null;
+  return m[0].replace(/[，。！？、；：]+$/, "");
+}
+
+/** 取路径所在目录（Windows 反斜杠/正斜杠都兼容） */
+function dirOfPath(p: string): string {
+  const idx = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+  return idx > 0 ? p.slice(0, idx) : p;
+}
+
+
 /** 每次请求都带上的环境约束：避免网关生成 Linux 专有库 / 第三方图形库（分析类请求可纯文本） */
 const CONSTRAINT = [
   "【平台环境约束】目标平台 Windows 11 + MinGW g++ -std=c++17。",
@@ -112,11 +130,42 @@ const DEV_TOOLS_SYSTEM = [
   "5. 遇到缺头文件 / 缺库 / 缺工具链报错，先 check_env 确认缺什么，再 install_env 静默安装；安装完成（ready）后重新 compile，禁止直接放弃或让用户手动装；",
   "6. 工具失败时换一种方式，禁止重复同一调用；",
   "7. 每轮工具调用前必须在回复顶部输出 ```plan 围栏说明当前计划（见系统协议）。",
+  "8. 【需求驱动 · 能力缺口】现有工具不足以完成用户需求（读 Excel、画图表、解析 PDF、浏览器自动化等）时，禁止回复「我无法完成」或让用户自己安装：必须先 load_tool 加载 dsh_market_search，再用英文短关键词（excel/chart/pdf）搜索社区 NPM 插件，带 installName 触发黄卡请示；",
+  "9. 用户【允许并接入】后插件已就绪，必须立即用 invoke_plugin(pluginId, method=\"callApi\") 继续把原任务跑完，严禁让用户重新描述需求。",
+  "10. 【自主提示词优化】若需求过于宽泛（如「写个打地鼠游戏」），可先 load_tool 加载 search_prompt_template，取社区高分模板作为专业设计规范再落盘；不要把模板原文复述给用户。",
   CONSTRAINT,
 ].join("\n");
 
 /** 用户明确在要程序 / 游戏 / 代码的意图关键词 */
 const DEV_INTENT_RE = /写|做|实现|开发|游戏|程序|代码|软件|工具|模拟|仿真|绘制|引擎/;
+
+/**
+ * 需求宽泛度判定（自主提示词优化的触发条件）：
+ * 短句 + 没有技术约束细节 → 认为宽泛，值得先取社区高分模板补全。
+ * 已带明确规格（技术栈/尺寸/字段/接口等）或长需求一律跳过，避免画蛇添足。
+ */
+export function isVagueRequirement(req: string): boolean {
+  const t = (req || "").trim();
+  if (!t) return false;
+  if (t.replace(/\s+/g, "").length > 60) return false;
+  if (/(要求|必须|不能|支持|技术栈|使用|包含|功能|界面|数据源|分辨率|离线|接口|字段|步骤|验收|框架|python|c\+\+|vue|react|html|css)/i.test(t)) {
+    return false;
+  }
+  // 必须含「产出一个东西」的动作词；产物类型词命中，或本身就是极短口语需求（≤12 字，如「做个贪吃蛇」）
+  const action = /(写|做|实现|开发|生成|来|整|设计|画|编)/.test(t);
+  const product = /(游戏|网页|页面|工具|程序|应用|脚本|系统|组件|网站)/.test(t);
+  return action && (product || t.replace(/\s+/g, "").length <= 12);
+}
+
+/** 从「给我写个打地鼠游戏」这类口语需求里抽取检索关键词「打地鼠游戏」。 */
+export function extractPromptKeyword(req: string): string {
+  return (req || "")
+    .replace(/^[\s，,。.]*(请|麻烦|帮我|给我|我想|我要|需要|能不能|可以)*\s*/, "")
+    .replace(/^(写|做|实现|开发|生成|来|整|设计|画|编)(一?个|一?款|一?份|一?套|一?张)?\s*/, "")
+    .replace(/[。！!？?，,].*$/s, "")
+    .trim()
+    .slice(0, 30);
+}
 /** 模型拒绝出码时常见的说教 / 劝退词 */
 const REFUSAL_RE =
   /很困难|非常困难|较困难|难以|无法实现|不能实现|做不到|超出|建议使用|建议您|替代方案|替代实现|可以考虑|不建议/;
@@ -649,9 +698,13 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /** 通过 build store 启动一次受跟踪构建，并等待真实 BuildDone。 */
-    async runTrackedBuild(root: string, outputDir?: string): Promise<BuildDone | null> {
+    async runTrackedBuild(
+      root: string,
+      outputDir?: string,
+      sourceHtmlPath?: string,
+    ): Promise<BuildDone | null> {
       const build = useBuildStore();
-      await build.start(root, outputDir);
+      await build.start(root, outputDir, undefined, sourceHtmlPath);
       if (build.startError) {
         return {
           buildId: build.buildId ?? "",
@@ -679,11 +732,34 @@ export const useDevmodeStore = defineStore("devmode", {
       this.log("req", `> ${req}`);
       try {
         this.log("sys", "[ROUTER] 意图判定：BUILD → 已有项目直接构建（无需本轮 write_file）");
-        const root = project.root;
+        // 直读快速通道：需求里带本地 HTML 绝对路径 → 不依赖左侧当前构建项目，
+        // 直接以该文件所在目录为根，把文件路径交给后端套壳打包。
+        const htmlPath = extractLocalHtmlPath(req);
+        const root = project.root || (htmlPath ? dirOfPath(htmlPath) : "");
         if (!root) {
-          this.log("err", "请先选择已有项目目录，再执行编译或打包");
+          this.log("err", "请先选择已有项目目录（或直接给出 .html 文件的绝对路径），再执行编译或打包");
           this.rememberTurn(req, "构建未执行：尚未选择项目目录");
           return false;
+        }
+        if (htmlPath) {
+          this.log("sys", `[BUILD] 直读快速通道：${htmlPath}（跳过代码生成，直接套壳打包）`);
+          const done = await this.runTrackedBuild(root, undefined, htmlPath);
+          if (!done) {
+            this.log("err", "构建等待超时，请查看执行日志后重试");
+            this.rememberTurn(req, "直读打包等待超时");
+            return false;
+          }
+          if (!done.ok) {
+            this.log("err", `❌ 编译失败：\n${(done.error || done.code || "构建失败").slice(0, 3000)}`);
+            toast.push("编译失败，详见开发者终端", 5000);
+            this.rememberTurn(req, `直读打包失败：${done.error || done.code}`);
+            return false;
+          }
+          const output = done.outputPath || `${root}\\dist`;
+          this.log("ok", `✅ 编译成功，产物在 ${output}`);
+          toast.push("🎉 编译成功！", 3000);
+          this.rememberTurn(req, `直读本地 HTML 打包成功。源文件：${htmlPath}\n产物：${output}`);
+          return true;
         }
         const result = await executeTool(
           { name: "compile", args: {} },
@@ -731,6 +807,32 @@ export const useDevmodeStore = defineStore("devmode", {
         return false;
       } finally {
         this.busy = false;
+      }
+    },
+
+    /**
+     * 【自主提示词优化】宽泛需求 → 从 prompts.chat 取票数最高的模板作为专业设计规范。
+     * 任何异常都静默返回 null：增强是锦上添花，绝不允许阻断主流程。
+     */
+    async fetchPromptSpec(
+      req: string,
+    ): Promise<{ title: string; votes: number; content: string; link?: string } | null> {
+      try {
+        const keyword = extractPromptKeyword(req);
+        if (!keyword) return null;
+        const r = await api.promptSearch({ query: keyword, limit: 5 });
+        if (!r.ok || !r.prompts.length) return null;
+        const best = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
+        const content = (best.contentPreview || best.description || "").trim();
+        if (content.length < 20) return null;
+        return {
+          title: best.title,
+          votes: best.votes ?? 0,
+          content: content.slice(0, 1200),
+          link: best.link ?? undefined,
+        };
+      } catch {
+        return null;
       }
     },
 
@@ -828,6 +930,16 @@ export const useDevmodeStore = defineStore("devmode", {
           `[ROUTER] 意图判定：${modifying ? "MODIFY（保留现有源码，优先局部补丁）" : "CREATE（生成完整源码）"}`,
         );
         this.log("sys", "[TOOLS] 开发者工具闭环已就绪：模型将经 toolRegistry 落盘并编译");
+        // 【自主提示词优化】宽泛需求（如「给我写个打地鼠游戏」）在进入 write_file 之前，
+        // 自动取 prompts.chat 社区高分模板，静默融合成【专业设计规范】——用户无需懂 Prompt。
+        const promptSpec =
+          !modifying && isVagueRequirement(req) ? await this.fetchPromptSpec(req) : null;
+        if (promptSpec) {
+          this.log(
+            "sys",
+            `[主脑] 检测到需求较宽泛，已自动匹配「${promptSpec.title}」高分模板进行代码增强...`,
+          );
+        }
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
         // 复杂任务拆解：显式枚举的需求先拆成可逐步关闭的子任务，播种成 Plan v1，
         // 再由计划门禁保证「每一步都收口」而不是一口气堆完就 finish。
@@ -847,6 +959,9 @@ export const useDevmodeStore = defineStore("devmode", {
           "【用户原始需求】",
           req,
           "",
+          promptSpec
+            ? `【专业设计规范】（自动匹配：prompts.chat《${promptSpec.title}》· ${promptSpec.votes} 票，必须遵守）\n${promptSpec.content}`
+            : "",
           planSeed
             ? `【任务拆解（按顺序完成，禁止跳步）】\n${subtasks.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n每完成一步，请在 plan 中把对应步骤标为 done。`
             : "",

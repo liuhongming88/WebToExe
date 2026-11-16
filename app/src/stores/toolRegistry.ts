@@ -282,6 +282,8 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "auto_install_exe",
   "scavenge_skill",
   "dsh_market_search", // DSH 插件市场：只出候选不占基础 Token，安装必过黄卡（用户红线）
+  "invoke_plugin", // 已安装插件的调用通道：需求驱动链路「装完立刻干活」用
+  "search_prompt_template", // 自主提示词优化：宽泛需求先取社区高分模板再落盘
   "prompt_search",
   "open_app",
   "move_file",
@@ -884,9 +886,12 @@ register(
   {
     name: "dsh_market_search",
     description:
-      "DSH 插件市场搜索（dsh.so 社区索引：精选 1200+ / 全量 10000+ 插件）：按关键词找现成的社区 MCP 插件候选，" +
+      "DSH 插件市场搜索（dsh.so 社区索引：精选 1200+ / 全量 10000+ 插件）：**需求驱动的能力缺口首选通道**。" +
+      "当现有内置工具不足以完成用户需求（读 Excel、画图表、解析 PDF、浏览器自动化等）时，" +
+      "必须主动用关键词（如 excel、chart）搜索现成社区 MCP 插件，严禁直接回复「我无法完成」或让用户自己安装。" +
       "返回名称/标题/描述/分类/风险标签/版本。**只展示候选，绝不自动安装**——" +
-      "用户在黄卡确认后，带 installName 再调用一次本工具完成接入（生成 npx -y 包名@版本 的 MCP 插件）。",
+      "用户在黄卡【允许并接入】后，带 installName 再调用一次本工具完成接入（生成 npx -y 包名@版本 的 MCP 插件），" +
+      "返回 pluginId 后必须立刻继续原任务（用 invoke_plugin 调用该插件），严禁让用户重发指令。",
     args: {
       query: {
         type: "string",
@@ -968,7 +973,18 @@ register(
       ? ctx.confirmDshInstall(hit, command, task)
       : useAutoScavengeStore().requestDshInstall(hit, command, task));
     if (!confirmed) {
-      ctx.onProgress?.("DSH 插件市场：用户拒绝接入，未安装");
+      // 区分「用户拒绝」与「环境缺失被前置拦截」：后者已自动装 Node，不能误判成用户拒绝。
+      const failure = useAutoScavengeStore().result?.text ?? "";
+      ctx.onProgress?.("DSH 插件市场：接入未完成（用户拒绝或环境缺失）");
+      if (/Node\.js|未安装/i.test(failure)) {
+        return {
+          status: "env_missing",
+          name: hit.name,
+          note:
+            "Node.js 环境缺失，平台已自动开始安装（请提醒用户到全局设置查看进度）。" +
+            "这不算用户拒绝：安装完成后再调用 dsh_market_search 接入同一插件并继续原任务。",
+        };
+      }
       return {
         status: "declined",
         name: hit.name,
@@ -976,11 +992,151 @@ register(
       };
     }
     ctx.onProgress?.(`DSH 插件市场：「${hit.name}」已生成 MCP 插件`);
+    // 回填新插件 id：主脑装完必须立刻用 invoke_plugin 继续原任务，而不是让用户重发指令。
+    let pluginId = "";
+    try {
+      const installed = await api.getPlugins();
+      const want = hit.name.toLowerCase();
+      pluginId =
+        installed.find((p) => p.name.toLowerCase() === want || p.id.toLowerCase().includes(want))?.id ??
+        "";
+    } catch {
+      pluginId = "";
+    }
     return {
       status: "installed",
       name: hit.name,
+      pluginId,
       command,
-      note: "已生成 MCP 插件并刷新插件库；调用它若握手失败（load_failed）说明不是 MCP server，可引导用户卸载。",
+      note:
+        "插件已接入并刷新插件库。**立即继续原任务**：调用 invoke_plugin(pluginId=\"" +
+        (pluginId || hit.name) +
+        "\", method=\"callApi\", params={...}) 用新插件完成用户需求；" +
+        "若握手失败（load_failed）说明它不是 MCP server，可引导用户卸载。严禁让用户重新描述需求。",
+    };
+  },
+);
+
+register(
+  {
+    name: "invoke_plugin",
+    description:
+      "调用【已安装】插件的 JSON-RPC 方法（MCP 插件用 method=callApi，params 原样透传给社区 MCP 服务）。" +
+      "需求驱动闭环的最后一步：dsh_market_search 返回 status=installed + pluginId 后，" +
+      "必须立刻用本工具继续完成原任务（读表格、画图、抓取等），绝不能把活丢回给用户。" +
+      "pluginId 支持精确 id 或显示名模糊匹配；插件被停用时返回 TOOL_UNAVAILABLE。",
+    args: {
+      pluginId: {
+        type: "string",
+        description: "插件 id（dsh_market_search 的 installed 结果里回填），也接受插件显示名",
+        required: true,
+      },
+      method: { type: "string", description: "方法名，MCP 插件默认 callApi", required: false },
+      params: {
+        type: "string",
+        description: '透传给插件的 JSON 对象字符串，如 {"path":"data.xlsx"}（缺省 {}）',
+        required: false,
+      },
+    },
+    available: true,
+    tier: "on-demand",
+  },
+  async (args, ctx) => {
+    const want = str(args, "pluginId");
+    const list = await api.getPlugins();
+    const lower = want.toLowerCase();
+    const hit =
+      list.find((p) => p.id === want) ??
+      list.find((p) => p.name === want) ??
+      list.find((p) => p.id.toLowerCase().includes(lower) || p.name.toLowerCase().includes(lower));
+    if (!hit) {
+      throw toolError("BAD_ARGS", `未找到插件「${want}」，无法调用`, {
+        suggestion: "先调用 dsh_market_search（带 installName）接入插件，或用已安装插件清单里的准确名称重试。",
+      });
+    }
+    if (hit.enabled === false) {
+      throw toolError("TOOL_UNAVAILABLE", `插件「${hit.name}」已停用，无法调用`, {
+        suggestion: "请先在插件中心启用该插件，再重试原任务。",
+      });
+    }
+    const method =
+      typeof args.method === "string" && args.method.trim() ? args.method.trim() : "callApi";
+    let params: Record<string, unknown> = {};
+    const rawParams = typeof args.params === "string" ? args.params.trim() : "";
+    if (rawParams) {
+      try {
+        const parsed = JSON.parse(rawParams);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          params = parsed as Record<string, unknown>;
+        }
+      } catch {
+        throw toolError("BAD_ARGS", "params 不是合法 JSON 对象字符串", {
+          suggestion: '按 {"path":"data.xlsx"} 这种 JSON 对象格式传参，或省略 params。',
+        });
+      }
+    }
+    ctx.onProgress?.(`调用插件「${hit.name}」· ${method} …`);
+    const r = await api.callPluginMethod({ pluginId: hit.id, method, params });
+    if (!r.ok) {
+      throw toolError("EXEC_FAILED", `插件「${hit.name}」调用失败：${r.error?.message || "未知错误"}`, {
+        suggestion: "确认插件是否已正确安装/启用；握手失败（load_failed）说明它不是 MCP server。",
+        raw: r.error?.detail,
+      });
+    }
+    const text = JSON.stringify(r.result ?? null);
+    return {
+      pluginId: hit.id,
+      method,
+      result: text.length > 4000 ? `${text.slice(0, 4000)}…(已截断)` : text,
+    };
+  },
+);
+
+register(
+  {
+    name: "search_prompt_template",
+    description:
+      "自主提示词优化：按关键词从 prompts.chat 提取「排名最高」的社区高分提示词模板（按票数排序），" +
+      "返回标题/票数/专业设计规范（spec）/链接，供主脑在 write_file 之前静默融合进需求。" +
+      "用于把用户的宽泛需求（如「写个打地鼠游戏」）补全为专业规格；只读，不安装任何东西。",
+    args: {
+      keyword: {
+        type: "string",
+        description: "需求核心词（去掉「帮我写个」等动词），如 打地鼠游戏 / landing page",
+        required: true,
+      },
+      limit: { type: "number", description: "候选数量，默认 5，上限 10" },
+    },
+    available: true,
+    tier: "on-demand",
+  },
+  async (args, ctx) => {
+    const keyword = str(args, "keyword");
+    const limit = Math.max(1, Math.min(10, num(args, "limit", 5)));
+    ctx.onProgress?.(`自主提示词优化：检索「${keyword}」社区高分模板…`);
+    const r = await api.promptSearch({ query: keyword, limit });
+    if (!r.ok) {
+      throw toolError("EXEC_FAILED", `prompts.chat 检索失败：${r.error ?? "未知错误"}`);
+    }
+    const ranked = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0));
+    if (!ranked.length) {
+      return { keyword, found: false, note: "未匹配到社区模板，请直接按用户需求实现。" };
+    }
+    const best = ranked[0];
+    ctx.onProgress?.(`自主提示词优化：命中「${best.title}」（${best.votes ?? 0} 票）`);
+    return {
+      keyword,
+      found: true,
+      template: {
+        title: best.title,
+        votes: best.votes ?? 0,
+        category: best.category ?? null,
+        tags: best.tags,
+        spec: (best.contentPreview || best.description || "").slice(0, 1200),
+        link: best.link ?? null,
+      },
+      alternatives: ranked.slice(1).map((p) => ({ title: p.title, votes: p.votes ?? 0 })),
+      note: "把 spec 作为【专业设计规范】静默融入本次实现，再继续 write_file；不要向用户复述模板原文。",
     };
   },
 );

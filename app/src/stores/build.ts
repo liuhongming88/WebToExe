@@ -25,6 +25,7 @@ import {
 } from "../api/events";
 import { useLogStore } from "./log";
 import { useToastStore } from "./toast";
+import { onEvoBuildDone } from "./evoIntrospect";
 import { useSkillsStore } from "./skills";
 import { useAgentStore } from "./agent";
 import { useKidmodeStore } from "./kidmode";
@@ -69,6 +70,8 @@ export interface BuildState {
   /** 启动参数缓存：降级重跑时复用 */
   lastRoot: string;
   lastOut: string;
+  /** 直读本地 HTML 的快速通道路径（为空表示走常规 src/index.html 流程） */
+  lastSourceHtml: string;
 }
 
 function emptyBuildState(): BuildState {
@@ -81,6 +84,7 @@ function emptyBuildState(): BuildState {
     currentType: "",
     lastRoot: "",
     lastOut: "",
+    lastSourceHtml: "",
   };
 }
 
@@ -215,7 +219,7 @@ export const useBuildStore = defineStore("build", {
       if (this.activeTabId === tabId) this.activeTabId = "default";
     },
 
-    async start(root: string, outputDir?: string, tabId?: string) {
+    async start(root: string, outputDir?: string, tabId?: string, sourceHtmlPath?: string) {
       const tid = tabId || this.activeTabId;
       const tab = this.getTab(tid);
       // 空目录绝不能发给 Rust 后端：这里先拦住，给出可读提示（后端另有 PROJECT_NOT_SELECTED 兜底）
@@ -238,8 +242,27 @@ export const useBuildStore = defineStore("build", {
       tab.startError = null;
       tab.lastRoot = root;
       tab.lastOut = outputDir ?? "";
+      tab.lastSourceHtml = sourceHtmlPath ?? "";
 
       try {
+        // 直读快速通道：用户给了本地 HTML 绝对路径 → 跳过技能/源码探测，直接套壳打包该文件。
+        if (tab.lastSourceHtml) {
+          useLogStore().push(
+            "BUILD",
+            `直读快速通道：跳过代码生成，直接打包本地 HTML → ${tab.lastSourceHtml}`,
+            "ok",
+          );
+          tab.currentType = "web_exe";
+          await api.startBuild(
+            root,
+            "web_exe",
+            outputDir,
+            tab.buildId,
+            currentBuildMode(),
+            tab.lastSourceHtml,
+          );
+          return;
+        }
         // 按当前技能的语言选择流水线：python → PyInstaller，其余 → g++
         // H5 分两类：只有「H5 移动端网页(mobile_web)」出安卓 APK；
         // 大数据大屏 / 看板这类桌面 H5 技能直接走 web_exe 生成 Windows exe。
@@ -337,7 +360,14 @@ export const useBuildStore = defineStore("build", {
       tab.stage = "validating";
       tab.done = null;
       try {
-        await api.startBuild(tab.lastRoot, "web_exe", tab.lastOut, tab.buildId, currentBuildMode());
+        await api.startBuild(
+          tab.lastRoot,
+          "web_exe",
+          tab.lastOut,
+          tab.buildId,
+          currentBuildMode(),
+          tab.lastSourceHtml || undefined,
+        );
       } catch (e) {
         if (tab.buildId) tabByBuildId.delete(tab.buildId);
         tab.buildId = null;
@@ -385,6 +415,8 @@ export const useBuildStore = defineStore("build", {
           tabByBuildId.delete(d.buildId);
           tab.buildId = null;
           yieldOffsets.delete(d.buildId);
+          // @Evo 自省：构建成功 → 分析本次交互提炼偏好
+          if (d.ok) onEvoBuildDone();
           // 联邦自进化 P1：真失败（非取消/非空目录）采集一条脱敏报告到本地 pending。
           // 只落盘不发网络，失败也不影响构建结果展示。
           if (!d.ok && d.code !== "BUILD_CANCELED" && !isNoSourceBuild(d)) {

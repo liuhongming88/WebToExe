@@ -25,7 +25,8 @@
         "backgroundColor": "#0f1117",
         "visible": false,
         "decorations": false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+        "dragDropEnabled": true
       }
     ],
     "security": {

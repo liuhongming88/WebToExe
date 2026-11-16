@@ -20,6 +20,7 @@ import {
   extractWishKeyword,
   buildDshNpxCommand,
   dshRiskLevel,
+  ensureNpxReady,
   useAutoScavengeStore,
 } from "../../stores/autoScavenge";
 import { useDiscoverStore } from "../../stores/discover";
@@ -441,8 +442,12 @@ function installDshPlugin(p: DshPluginLite) {
     return;
   }
   const cmd = buildDshNpxCommand(p);
-  // 黄卡弹出（Promise 在用户决策后 resolve，结果展示由 store 的 result 卡负责）
-  void scav.requestDshInstall(p, cmd, "");
+  // 前置校验：无 npx 时 Toast 友好提示 + 自动装 Node，不进入黄卡，避免拉起时才弹系统错误框。
+  void ensureNpxReady().then((ready) => {
+    if (!ready) return;
+    // 黄卡弹出（Promise 在用户决策后 resolve，结果展示由 store 的 result 卡负责）
+    void scav.requestDshInstall(p, cmd, "");
+  });
 }
 </script>
 

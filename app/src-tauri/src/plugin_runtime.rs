@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -346,6 +346,87 @@ pub fn map_rpc_error(code: i32, _message: &str) -> String {
     }
 }
 
+/// 统一安全工作目录：`%APPDATA%/WebToExeLhm/work`。
+///
+/// 子进程绝不继承父进程的 cwd——发行版可能被从已断开的映射网络盘启动，
+/// 此时 CreateProcess 会直接弹「找不到网络路径」的系统错误框。所有 npx/node
+/// 相关拉起都显式落到这个绝对本地目录。
+pub fn safe_workdir() -> PathBuf {
+    let dir = crate::toolchain::manager::app_data_root().join("work");
+    let _ = std::fs::create_dir_all(&dir);
+    if dir.is_dir() {
+        dir
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// 解析 `npx` 的绝对路径（优先级：显式环境变量 → 托管绿色 Node → 常见安装目录 → PATH）。
+///
+/// PATH 扫描会跳过 UNC 与不存在/已断开的网络盘目录，避免 Windows 在
+/// CreateProcess 搜索 PATH 时撞上坏路径弹系统错误框。
+pub fn resolve_npx() -> Option<PathBuf> {
+    let candidates = ["npx.cmd", "npx.exe", "npx"];
+    let probe = |dir: &Path| -> Option<PathBuf> {
+        for name in candidates {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    };
+
+    // ① 用户/构建显式指定
+    if let Ok(raw) = std::env::var("WTE_NPX") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // ② 平台托管的绿色 Node（npx.cmd 与 node.exe 同目录）
+    if let Some(node) = crate::toolchain::preferred_node() {
+        if let Some(dir) = node.parent() {
+            if let Some(p) = probe(dir) {
+                return Some(p);
+            }
+        }
+    }
+    // ③ 托管运行时目录（未登记但已解压的情况）
+    let root = crate::toolchain::manager::app_data_root();
+    for rel in ["runtimes/node-v22.14.0", "runtimes/node"] {
+        if let Some(p) = probe(&root.join(rel)) {
+            return Some(p);
+        }
+    }
+    // ④ 系统 PATH：只认真实存在的本地目录
+    if let Ok(path) = std::env::var("PATH") {
+        for raw in path.split(if cfg!(windows) { ';' } else { ':' }) {
+            let d = raw.trim();
+            if d.is_empty() || d.starts_with("\\\\") {
+                continue; // UNC 网络路径：跳过
+            }
+            let dir = Path::new(d);
+            if !dir.is_dir() {
+                continue; // 已断开/不存在的盘：跳过
+            }
+            if let Some(p) = probe(dir) {
+                return Some(p);
+            }
+        }
+    }
+    // ⑤ 常见安装位置兜底
+    for base in [
+        r"C:\Program Files\nodejs",
+        r"C:\Program Files (x86)\nodejs",
+    ] {
+        if let Some(p) = probe(Path::new(base)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// 按 runtime 构造启动命令（entry 为插件目录内相对路径）。
 ///
 /// - `node`/`bun`：`<runtime> <entry>`
@@ -360,21 +441,36 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
         "node" => {
             // 平台优先用自己部署的托管 Node（绿色包，绝对路径 + 注入 bin 到局部 PATH，
             // 供插件内部 spawn('node') / npm 解析）；未安装则回退系统 PATH 的 node。
-            if let Some(managed) = crate::toolchain::preferred_node() {
-                let mut c = Command::new(&managed);
-                if let Some(dir) = managed.parent() {
-                    if let Ok(existing) = std::env::var("PATH") {
-                        let sep = if cfg!(windows) { ";" } else { ":" };
-                        c.env("PATH", format!("{}{}{}", dir.display(), sep, existing));
-                    }
+            // 同时下发 WTE_NPX（绝对 npx 路径）与 WTE_SAFE_CWD，适配器据此避免
+            // 依赖 PATH 搜索和继承坏 cwd（否则 Windows 会弹「找不到网络路径」系统框）。
+            let safe = safe_workdir();
+            let npx = resolve_npx();
+            let managed = crate::toolchain::preferred_node();
+            let mut c = match managed.as_ref() {
+                Some(m) => Command::new(m),
+                None => Command::new("node"),
+            };
+            // PATH 前置 Node 所在目录：插件内部 spawn('node')/npm 能命中本地真实路径。
+            let bin_dir = managed
+                .as_ref()
+                .and_then(|m| m.parent())
+                .or_else(|| npx.as_ref().and_then(|p| p.parent()));
+            if let Some(dir) = bin_dir {
+                let mut parts: Vec<String> = vec![dir.display().to_string()];
+                if let Ok(existing) = std::env::var("PATH") {
+                    parts.push(existing);
                 }
-                c.arg(entry_str);
-                c
-            } else {
-                let mut c = Command::new("node");
-                c.arg(entry_str);
-                c
+                let sep = if cfg!(windows) { ";" } else { ":" };
+                c.env("PATH", parts.join(sep));
             }
+            c.arg(entry_str);
+            c.env("WTE_SAFE_CWD", safe.display().to_string()).env(
+                "WTE_NPX",
+                npx.as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "npx".to_string()),
+            );
+            c
         }
         "deno" => {
             let mut c = Command::new("deno");
@@ -406,7 +502,14 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
             ));
         }
     };
-    cmd.current_dir(plugin_dir);
+    // 工作目录必须是真实存在的本地绝对路径：插件目录被清理/位于已断开的网络盘时，
+    // 退回 %APPDATA%/WebToExeLhm/work，绝不让 Windows 自己猜（会弹「找不到网络路径」）。
+    let cwd = if plugin_dir.is_dir() {
+        plugin_dir.to_path_buf()
+    } else {
+        safe_workdir()
+    };
+    cmd.current_dir(&cwd).env("WTE_SAFE_CWD", cwd.display().to_string());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
