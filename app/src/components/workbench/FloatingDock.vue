@@ -22,8 +22,6 @@ import { useLayoutStore } from "../../stores/layout";
 import { useThemeStore } from "../../stores/theme";
 import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
-import { useArtifactsStore } from "../../stores/artifacts";
-import { useProjectStore } from "../../stores/project";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
 
@@ -39,8 +37,6 @@ const macros = useMacrosStore();
 const skills = useSkillsStore();
 const taskStore = useTaskStore();
 const pluginStore = usePluginStore();
-const artifactsStore = useArtifactsStore();
-const project = useProjectStore();
 const desktop = "__TAURI_INTERNALS__" in window;
 
 // —— 分任务 / 接口注入（「更多」菜单内的二级展开） ——
@@ -134,44 +130,6 @@ function toggleAuto() {
   void agent.arm(
     "自动编译已开启，等待网页输出代码…",
     "已开启自动编译：网页输出的代码会自动收码 → 编译 → 测试",
-  );
-}
-
-// —— 心流模式（Vibe Mode）：小白「只提需求 → 后台生成 → 丢 EXE」——
-// 最新可运行产物（exe/apk）：产物列表按修改时间倒序，取最新一条可执行产物。
-const latestArtifact = computed(() => {
-  const list = artifactsStore.list
-    .filter((a) => /\.(exe|apk)$/i.test(a.name))
-    .sort((a, b) => (b.modifiedMs || 0) - (a.modifiedMs || 0));
-  return list[0] || null;
-});
-/** 运行最新产物：定位其项目根（产物自带的 root 优先，回退当前项目根），最小化后启动 */
-async function runLatest() {
-  const a = latestArtifact.value;
-  if (!a) {
-    toast.push("还没有编译好的产物：先在中间输入需求，让平台生成代码并编译运行");
-    return;
-  }
-  const root = a.root ?? project.root;
-  if (!root) {
-    toast.push("产物未关联项目根，无法定位运行目录");
-    return;
-  }
-  try {
-    await api.runArtifact(root, a.path);
-    await getCurrentWindow().minimize();
-    log.push("BUILD", `▶ 已启动 ${a.name}`, "ok");
-  } catch (e) {
-    log.push("SYS", `启动产物失败：${errMsg(e)}`, "err");
-  }
-}
-/** 心流模式开关：右栏收起/恢复由 MainLayout 响应；给小白一条清晰反馈 */
-function onToggleVibe() {
-  layout.toggleVibe();
-  toast.push(
-    layout.vibe
-      ? "已开启心流模式：右侧代码/日志已隐藏，提完需求直接运行 EXE"
-      : "已退出心流模式：代码预览与执行日志已恢复",
   );
 }
 
@@ -452,7 +410,7 @@ onUnmounted(() => {
 <template>
   <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
-  <div class="dock-root" :class="{ 'menu-open': menuOpen, vibe: layout.vibe }" title="输入工具栏" @click.stop>
+  <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div class="dock">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
     <div
@@ -543,21 +501,6 @@ onUnmounted(() => {
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
          专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标 -->
     <ModeSwitch class="dock-seg" variant="single" />
-    <!-- 心流模式（Vibe Mode）：小白开关。开启后右栏代码/日志隐藏，只留大对话框 + 运行胶囊 -->
-    <button
-      class="dk-btn vibe"
-      :class="{ on: layout.vibe }"
-      :title="
-        layout.vibe
-          ? '退出心流模式：恢复右侧代码预览与执行日志'
-          : '心流模式：隐藏右侧代码/日志，只留大对话框与「编译成功·运行」，提完需求直接跑 EXE'
-      "
-      @click="onToggleVibe"
-    >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-        <path d="M12 20.5s-7.6-4.7-7.6-9.7A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.6 3.2c0 5-7.6 9.7-7.6 9.7z" />
-      </svg>
-    </button>
     <!-- 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 -->
     <button
       class="dk-btn expand"
@@ -666,22 +609,6 @@ onUnmounted(() => {
         <path d="M6.6 9.6 9.6 12l-3 2.4" />
         <path d="M12.6 14.9h4.6" />
       </svg>
-    </button>
-
-    <!-- 心流模式运行入口：最右端绿色胶囊「编译成功 · 运行」；无产物时置灰提示先提需求 -->
-    <button
-      v-if="layout.vibe"
-      class="vibe-run"
-      :class="{ ready: !!latestArtifact }"
-      :title="
-        latestArtifact
-          ? `启动 ${latestArtifact.name}`
-          : '还没有编译好的产物：先在中间输入需求，让平台生成代码并编译运行'
-      "
-      @click="runLatest"
-    >
-      <span class="vr-ico">▶</span>
-      <span class="vr-text">{{ latestArtifact ? `编译成功 · 运行 ${latestArtifact.name}` : "等待编译…" }}</span>
     </button>
 
     <!-- 语音实时转写浮标 -->
@@ -815,38 +742,6 @@ onUnmounted(() => {
   background: rgba(110, 168, 254, 0.22);
   box-shadow: 0 0 12px rgba(77, 141, 255, 0.45);
 }
-/* 心流模式开关：开启态金色（闪电 + 金色实环 + 淡金底），一眼认出在心流里 */
-.dk-btn.vibe.on {
-  border-style: solid;
-  border-color: #f5b942;
-  background: rgba(245, 185, 66, 0.16);
-  color: #f5b942;
-  box-shadow: 0 0 12px rgba(245, 185, 66, 0.4);
-}
-:global(:root[data-theme="light"]) .dk-btn.vibe.on {
-  color: #b7791f;
-  border-color: #d69e2e;
-}
-/* 心流模式运行胶囊：最右端绿底「编译成功 · 运行」；无产物置灰提示先提需求 */
-.vibe-run {
-  display: flex; align-items: center; gap: 6px;
-  height: 30px; padding: 0 14px; margin-left: 6px; flex-shrink: 0;
-  border: 1px solid rgba(52, 199, 123, 0.5); border-radius: 999px; cursor: pointer;
-  background: rgba(52, 199, 123, 0.16); color: #34c77b;
-  font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
-  transition: background 0.15s, box-shadow 0.2s, opacity 0.15s, color 0.15s;
-}
-.vibe-run.ready {
-  background: #22c55e; border-color: #22c55e; color: #fff;
-  box-shadow: 0 0 14px rgba(34, 197, 94, 0.45);
-}
-.vibe-run.ready:hover {
-  background: #16a34a;
-  box-shadow: 0 0 18px rgba(34, 197, 94, 0.6);
-}
-.vibe-run:not(.ready) { cursor: default; opacity: 0.7; }
-.vr-ico { font-size: 11px; line-height: 1; }
-.vr-text { overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 /* 呼吸灯：悬停时边框与光晕亮度缓慢脉动，如呼吸 */
 @keyframes wte-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }

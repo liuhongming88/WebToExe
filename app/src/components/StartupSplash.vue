@@ -279,7 +279,7 @@ onUnmounted(() => {
   color: rgba(255, 170, 170, 0.85);
 }
 
-/* 画面区吃掉顶栏以外的全部空间；视频居中、等比 contain，且不超过原生 1280×720 → 清晰 */
+/* 画面区吃掉顶栏以外的全部空间；视频按中间板块宽度自适应，高度等比放大，超出部分裁掉 */
 .video-body {
   flex: 1;
   min-height: 0;
@@ -288,25 +288,14 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   background: #000;
+  overflow: hidden;
 }
 .window-video {
   display: block;
   width: 100%;
-  height: 100%;
-  max-width: 1280px;
-  max-height: 720px;
-  object-fit: contain;
+  height: auto;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
-  /* 边缘羽化：四边向内 12% 线性渐隐，视频画面柔和融入黑底，去掉生硬直边 */
-  -webkit-mask-image:
-    linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%);
-  -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(to right, transparent 0%, #000 12%, #000 88%, transparent 100%),
-    linear-gradient(to bottom, transparent 0%, #000 12%, #000 88%, transparent 100%);
-  mask-composite: intersect;
 }
 
 @media (max-width: 720px) {

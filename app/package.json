@@ -6,7 +6,8 @@
   "license": "AGPL-3.0",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "qa:stats": "node scripts/gen-qa-stats.mjs",
+    "build": "node scripts/gen-qa-stats.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run"
   },

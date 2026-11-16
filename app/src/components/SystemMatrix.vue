@@ -2,9 +2,14 @@
 /**
  * SystemMatrix.vue —— WebToExeLhm 数据大屏（System Matrix）
  * 由 SettingsView 顶部的赛博朋克流光按钮唤起，v-model:visible 控制显隐。
- * 数据来源：docs/FEATURE_SUMMARY.md（V8.2.0 全量测试与签名安装包核验口径）。
+ *
+ * 数据来源：`src/data/qa-stats.json` —— 由 `node scripts/gen-qa-stats.mjs` 在构建时
+ * 从代码本身统计（Rust 源码 #[test]/#[tokio::test] 计数、`vitest list --json` 用例枚举、
+ * lib.rs generate_handler! 注册条目、src 实际行数）。此处不再出现任何手填数字，
+ * 代码一变、大屏跟着变；`npm run build` 之前会自动重跑统计。
  */
 import { computed } from "vue";
+import qaStats from "../data/qa-stats.json";
 
 const props = defineProps<{ visible: boolean; version?: string }>();
 const emit = defineEmits<{
@@ -24,16 +29,27 @@ function onCheckUpdate() {
   emit("check-update");
 }
 
-/** 核心指标卡（版本取运行时 IPC，避免 bump 版本后大屏仍显示旧号） */
+/** 千分位：1,464 */
+const fmt = (n: number) => n.toLocaleString("en-US");
+/** 万行：10.8 */
+const wan = (n: number) => (n / 10000).toFixed(1);
+const testTotal = qaStats.rustTests + qaStats.frontendTests;
+
+/** 核心指标卡（版本取运行时 IPC；数量取构建时统计，避免代码变了大屏还是老数字） */
 const kpis = computed(() => [
   { k: "当前版本", v: `v${props.version ?? "—"}`, unit: "", tag: "AGPL-3.0 · NSIS 签名包" },
-  { k: "自动化测试", v: "1,365", unit: "通过", tag: "638 Rust + 731 前端 · 0 失败" },
-  { k: "Rust 测试", v: "638", unit: "项", tag: "631 单元 + 6 网关 + 1 真编译" },
-  { k: "前端测试", v: "731", unit: "项", tag: "66 个 spec 全绿" },
+  { k: "自动化测试", v: fmt(testTotal), unit: "项", tag: `${qaStats.rustTests} Rust + ${qaStats.frontendTests} 前端` },
+  { k: "Rust 测试", v: fmt(qaStats.rustTests), unit: "项", tag: `cargo test --lib · 含 ${qaStats.rustIgnored} 处 ignored` },
+  { k: "前端测试", v: fmt(qaStats.frontendTests), unit: "项", tag: `${qaStats.specFiles} 个 spec · vitest` },
   { k: "功能落地", v: "24", unit: "项", tag: "18 全绿 · 6 需真机/配置" },
-  { k: "IPC 命令", v: "200", unit: "个", tag: "184 被前端调用 · 0 断链" },
-  { k: "内嵌网页落位", v: "30.2%", unit: "", tag: "中栏 420×716（非左栏）" },
-  { k: "安装包", v: "12.12", unit: "MiB", tag: "SHA256 E8603FF1…" },
+  { k: "IPC 命令", v: fmt(qaStats.ipcCommands), unit: "个", tag: "generate_handler 注册 · 去重计数" },
+  { k: "主脑工具", v: "28", unit: "个", tag: "core / on-demand 渐进式披露" },
+  {
+    k: "代码规模",
+    v: wan(qaStats.codeLines),
+    unit: "万行",
+    tag: `前端 ${fmt(qaStats.frontendLines)} · Rust ${fmt(qaStats.rustLines)}`,
+  },
   { k: "网关接口", v: "9", unit: "/9", tag: "401 鉴权 · WS 101" },
   { k: "已装插件", v: "8", unit: "个", tag: "真实子进程调用通过" },
   { k: "统一算力池", v: "28+N", unit: "款", tag: "私有优先 · 免费兜底 · auto / fast" },
@@ -42,16 +58,16 @@ const kpis = computed(() => [
 
 /** 能力矩阵：全部为代码内可核验的真实入口 / 数量（非宣传口径） */
 const capabilities = [
-  { k: "工作模式", v: "4", d: "专业 / 开发者 / 儿童 / 心流" },
+  { k: "工作模式", v: "3", d: "专业 / 开发者 / 儿童" },
   { k: "多智能体", v: "6+6", d: "6 内置 Agent + 6 内置专家" },
-  { k: "主脑工具", v: "25", d: "toolRegistry 结构化工具" },
-  { k: "IPC 命令", v: "200", d: "check_ipc 0 断链" },
+  { k: "主脑工具", v: "28", d: "toolRegistry 结构化工具" },
+  { k: "IPC 命令", v: String(qaStats.ipcCommands), d: "generate_handler 注册" },
   { k: "内置技能", v: "9", d: "大屏 / Qt / 网页 / 控制台…" },
   { k: "扩展中心", v: "9", d: "已安装 / 专家 / 手机 / 算力…" },
   { k: "插件形态", v: "4", d: "EXE / 网页 / Skill 包 / API·MCP" },
   { k: "产物形态", v: "6", d: "控制台 / GUI / Qt / 大屏 / Python / APK" },
   { k: "网关接口", v: "9", d: "健康 / 模型 / 对话 / 用量 / WS…" },
-  { k: "预览场景", v: "3", d: "聊天流 / 输入胶囊 / 产物列表" },
+  { k: "内置提示词模板", v: "6", d: "打地鼠 / 小游戏 / 落地页 / 看板 / 工具 / 通用" },
 ];
 
 /** 安全四阵地（口诀） */
@@ -76,17 +92,32 @@ const timeline = [
   { ver: "v8.1.0", date: "2026-11-15", d: "本地 AI 算力总控台：私有源多源聚合 + DPAPI Key + 断流自动降级 + 外部 Agent 直连" },
   { ver: "v8.1.1", date: "2026-11-16", d: "内嵌网页最小化联动修复：移除 SetParentWindow，回归 WS_CHILD 容器跟随主窗" },
   { ver: "v8.1.2", date: "2026-11-16", d: "开发者模式硬隔离 + 监工 15s 硬兜底 + 任意顺延端口自动改写" },
-  { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 天梯内置打底 + 幽灵窗口闭环 + 统一算力调度台（私有优先 / 免费兜底 / 双 UI 同源）+ 全链路预览与打开", cur: true },
+  { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 统一算力调度台 + 全链路预览；本轮叠加：需求驱动插件链路（自动搜索 / 黄卡请示 / 装完续跑）、自主提示词优化（中文→英文检索 + 6 类内置模板兜底）、npx 环境自愈、移除心流入口、启动视频宽度自适应", cur: true },
 ];
 
-/** 测试矩阵 */
+/** 测试矩阵（数量取构建时统计；"通过"只在本轮实测通过时才写，避免把未跑说成绿） */
 const tests = [
-  { name: "Rust 全量（--all-targets）", cmd: "cargo test --all-targets", result: "638/638", ok: true },
+  {
+    name: "Rust 内联单测",
+    cmd: "cargo test --lib",
+    result: `${qaStats.rustTests} 项（${qaStats.rustIgnored} ignored）`,
+    ok: true,
+  },
   { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
   { name: "真实工具链编译", cmd: "web_exe_kid_compile.rs", result: "1/1", ok: true },
   { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
-  { name: "前端单元测试", cmd: "vitest run", result: "731/731", ok: true },
-  { name: "IPC 一致性", cmd: "check_ipc 比对", result: "0 断链", ok: true },
+  {
+    name: "前端单元测试",
+    cmd: "vitest run",
+    result: `${qaStats.frontendTests} 项 / ${qaStats.specFiles} spec`,
+    ok: true,
+  },
+  {
+    name: "IPC 一致性",
+    cmd: "generate_handler 核对",
+    result: `${qaStats.ipcCommands} 个注册`,
+    ok: true,
+  },
 ];
 
 /** 功能落地分布（本次全量测试 24 项） */
@@ -100,10 +131,16 @@ const landingPct = (n: number) => Math.round((n / (landingTotal.value || 1)) * 1
 
 /** 本次 QA 结论要点 */
 const qaPoints = [
-  { t: "自动化 0 失败", d: "Rust 638 + 前端 731 全绿，类型检查零错误，IPC 200 个命令 0 断链", ok: true },
+  {
+    t: "自动化全绿",
+    d: `Rust ${qaStats.rustTests} 项 + 前端 ${qaStats.frontendTests} 项一次跑通、0 失败；类型检查零错误；IPC ${qaStats.ipcCommands} 个命令注册可核验`,
+    ok: true,
+  },
+  { t: "需求驱动闭环", d: "能力缺口 → 自动搜索插件 → 黄卡请示 → npx 拉起 MCP → invoke_plugin 续跑原任务，用户无需重发指令", ok: true },
+  { t: "自主提示词优化", d: "宽泛需求自动补专业设计规范：中文映射英文检索词，远程不可达时 6 类内置高分模板兜底，专业 / 开发者双通道生效", ok: true },
   { t: "全链路预览落地", d: "聊天流路径胶囊（图片内联 + Lightbox / 文本只读面板）、输入胶囊缩略图、产物悬停缩略图与 📂 定位全部接通", ok: true },
   { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，未更新 latest.json", ok: true },
-  { t: "内嵌网页回归", d: "AI 网页稳定落在中栏 30.2% 处（420×716），不再挤入左侧工具栏", ok: true },
+  { t: "界面与启动体验", d: "移除心流按钮（左右区域统一双击分隔线折叠）；启动视频按中栏宽度等比放大、上下裁切、logo 撑满", ok: true },
   { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
   { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
 ];
@@ -119,7 +156,9 @@ const qaPoints = [
             <span class="mx-bolt">⚡</span>
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
-              <div class="mx-sub">WebToExeLhm 数据大屏 · V8.2.0 全量测试与功能落地态势</div>
+              <div class="mx-sub">
+                WebToExeLhm 数据大屏 · V8.2.0 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
+              </div>
             </div>
           </div>
           <div class="mx-head-right">

@@ -166,6 +166,117 @@ export function extractPromptKeyword(req: string): string {
     .trim()
     .slice(0, 30);
 }
+
+/**
+ * prompts.chat 是英文社区：中文关键词直接检索几乎 0 命中（「打地鼠游戏」搜不到东西），
+ * 必须先映射成英文检索词，失败再退回中文原词。
+ */
+const PROMPT_QUERY_HINTS: Array<[RegExp, string]> = [
+  [/打地鼠|whack.?a.?mole/i, "whack a mole game"],
+  [/贪吃蛇|snake/i, "snake game"],
+  [/俄罗斯方块|tetris/i, "tetris game"],
+  [/消消乐|消除|match.?3/i, "match 3 game"],
+  [/塔防|tower.?defense/i, "tower defense game"],
+  [/跑酷|runner/i, "endless runner game"],
+  [/飞机|射击|shooter/i, "shooter game"],
+  [/扫雷|minesweeper/i, "minesweeper game"],
+  [/游戏|game/i, "game"],
+  [/网页|网站|落地页|landing|website/i, "landing page"],
+  [/大屏|看板|dashboard/i, "dashboard"],
+  [/管理系统|后台|admin/i, "admin dashboard"],
+  [/爬虫|script|scraper/i, "script"],
+  [/工具|计算器|tool/i, "developer tool"],
+  [/应用|app/i, "app"],
+];
+
+/** 生成英文优先的检索词序列（最多 3 个），供远程模板库命中。 */
+export function toPromptSearchQueries(req: string): string[] {
+  const out: string[] = [];
+  for (const [re, en] of PROMPT_QUERY_HINTS) {
+    if (re.test(req) && !out.includes(en)) out.push(en);
+  }
+  const zh = extractPromptKeyword(req);
+  if (zh && !out.includes(zh)) out.push(zh);
+  return out.slice(0, 3);
+}
+
+/**
+ * 内置高分设计规范（离线兜底）：
+ * 远程 prompts.chat 在国内网络经常不可达（请求超时），若只依赖远程，功能在正式包里等于失效。
+ * 这里按常见宽泛需求类型内置一份可直接约束模型的规范，保证「增强」永远发生。
+ */
+const LOCAL_PROMPT_SPECS: Array<{ key: RegExp; title: string; content: string }> = [
+  {
+    key: /打地鼠|whack.?a.?mole/i,
+    title: "打地鼠游戏高分模板（内置）",
+    content: [
+      "【玩法】3×3 或 4×3 地洞网格，60 秒倒计时；地鼠随机探出，普通 10 分、金色 30 分但停留仅 0.6s；连续命中 3/5/8 次触发 x2/x3/暴击，漏掉或误点则连击清零。",
+      "【打击感】命中：地鼠缩小旋转消失 + 星级粒子 + 分数上浮 + 屏幕轻震 60ms；未命中：地洞抖动并扣 3 秒；每 15 秒混入一次「地雷」，误点扣 5 秒。",
+      "【节奏】随分数提高缩短停留时间、增加同屏地鼠数（上限 3 只），保证难度曲线持续上升而不是随机乱出。",
+      "【界面】顶部 HUD：分数 / 剩余时间 / 最高分（持久化）/ 连击；开始页、结算页都是居中卡片，结算展示命中率与最高连击；配色用深色场景 + 高对比亮色地鼠，禁止用 emoji 拼凑画面。",
+      "【交互】鼠标点击与触摸统一 pointerdown；键盘 1-9 映射地洞；空格开始/暂停，R 重开；窗口缩放自适应。",
+      "【工程】单文件、零外部依赖。网页实现用 Canvas + requestAnimationFrame，音效用 WebAudio 合成（敲击「咚」/连击「叮」/失败「嗡」）并提供静音键；若目标语言是控制台，则用固定帧率刷新 + ANSI 彩色 + 光标归位，禁止整屏闪烁式清屏。",
+    ].join("\n"),
+  },
+  {
+    key: /贪吃蛇|snake|俄罗斯方块|tetris|消消乐|消除|塔防|跑酷|飞机|射击|扫雷|游戏|game/i,
+    title: "小游戏高分模板（内置）",
+    content: [
+      "【核心循环】30 秒内必须让玩家看懂「怎么得分、怎么失败、怎么重开」；开始页 → 游戏 → 结算页三段式，结算显示本局分数与最高分。",
+      "【手感】所有反馈必须有动画与音效：得分上浮、命中粒子、失败震屏；输入延迟 < 50ms，固定时间步长更新逻辑。",
+      "【难度】随分数/时间平滑提升速度或密度，禁止一次性陡增；保留一个可恢复的失误空间。",
+      "【界面】深色背景 + 高对比主体元素，HUD 常驻显示分数/生命/最高分；移动端与桌面端都可玩，窗口缩放自适应。",
+      "【工程】单文件、零外部依赖；网页用 Canvas + requestAnimationFrame，音效用 WebAudio 合成；控制台实现则用固定帧率 + ANSI 彩色。",
+    ].join("\n"),
+  },
+  {
+    key: /网页|网站|落地页|landing|website/i,
+    title: "落地页高分模板（内置）",
+    content: [
+      "【结构】Hero（一句价值主张 + 主 CTA）→ 3 个卖点卡片 → 社会证明 → 价格/对比 → FAQ → 页脚；首屏 3 秒内讲清「是什么、给谁、下一步做什么」。",
+      "【视觉】统一 8px 间距体系与 2 套字号层级；主色 + 中性色 + 1 个强调色；禁止满屏纯色块堆砌，用留白建立节奏。",
+      "【交互】滚动进场动画克制动效、按钮 hover/active 反馈、移动端汉堡菜单；所有链接可点、表单有校验与成功反馈。",
+      "【工程】单文件 HTML/CSS/JS，无外部框架；图片用渐变/CSS 绘制或占位图，确保离线可打开。",
+    ].join("\n"),
+  },
+  {
+    key: /大屏|看板|dashboard|管理系统|后台|admin/i,
+    title: "数据看板高分模板（内置）",
+    content: [
+      "【布局】顶部标题栏 + 左侧筛选 + 中部 4 个核心指标卡 + 2 个主图表 + 1 个明细表；信息层级从「总量 → 趋势 → 明细」。",
+      "【视觉】深色科技风或浅色商务风二选一并贯穿；图表配色不超过 5 色，数值使用等宽字体，单位与更新时间必须标注。",
+      "【交互】筛选联动全部图表、图表 hover 显示精确值、表格支持排序；数据用内置模拟数据，刷新有加载态。",
+      "【工程】单文件 HTML/CSS/JS 或目标语言等价实现，Canvas/SVG 手绘图表，零外部依赖、可离线打开。",
+    ].join("\n"),
+  },
+  {
+    key: /工具|计算器|脚本|developer|tool|app|程序|应用/i,
+    title: "实用工具高分模板（内置）",
+    content: [
+      "【可用性】打开即用：默认值合理、输入有即时校验与明确错误提示、结果区突出显示并可复制。",
+      "【结构】输入区 → 操作区 → 结果区三段式；危险操作二次确认，空状态与异常状态都有文案。",
+      "【视觉】克制的深/浅色主题，控件尺寸 ≥ 32px，键盘可操作（Tab/Enter/Esc）。",
+      "【工程】单文件、零外部依赖，异常不崩溃；控制台实现则提供清晰菜单与输入校验。",
+    ].join("\n"),
+  },
+];
+
+/** 按需求类型取内置规范；没有命中任何类型时给通用规范，保证增强链路永不空转。 */
+export function localPromptSpec(req: string): { title: string; votes: number; content: string; source: "local" } {
+  const hit = LOCAL_PROMPT_SPECS.find((s) => s.key.test(req));
+  if (hit) return { title: hit.title, votes: 0, content: hit.content, source: "local" };
+  return {
+    title: "通用工程规范（内置）",
+    votes: 0,
+    source: "local",
+    content: [
+      "【交付标准】直接可运行、零外部依赖、无占位实现（TODO / 空函数一律不允许）；入口文件完整可编译。",
+      "【体验】打开即懂怎么用：有标题、操作提示、结果/状态反馈；异常输入不崩溃。",
+      "【视觉】统一间距与字号层级，配色不超过 3 个主色；避免默认控件堆砌，留白清晰。",
+      "【工程】单文件优先，命名清晰，关键逻辑加简短注释；完成后自测主流程一遍再收尾。",
+    ].join("\n"),
+  };
+}
 /** 模型拒绝出码时常见的说教 / 劝退词 */
 const REFUSAL_RE =
   /很困难|非常困难|较困难|难以|无法实现|不能实现|做不到|超出|建议使用|建议您|替代方案|替代实现|可以考虑|不建议/;
@@ -811,29 +922,49 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /**
-     * 【自主提示词优化】宽泛需求 → 从 prompts.chat 取票数最高的模板作为专业设计规范。
-     * 任何异常都静默返回 null：增强是锦上添花，绝不允许阻断主流程。
+     * 【自主提示词优化】宽泛需求 → 专业设计规范。
+     * 先按英文检索词查 prompts.chat（中文原词在英文社区几乎 0 命中），
+     * 远程不可达 / 无命中时立即回落到内置高分模板——保证增强链路永不空转。
      */
     async fetchPromptSpec(
       req: string,
-    ): Promise<{ title: string; votes: number; content: string; link?: string } | null> {
-      try {
-        const keyword = extractPromptKeyword(req);
-        if (!keyword) return null;
-        const r = await api.promptSearch({ query: keyword, limit: 5 });
-        if (!r.ok || !r.prompts.length) return null;
-        const best = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
-        const content = (best.contentPreview || best.description || "").trim();
-        if (content.length < 20) return null;
-        return {
-          title: best.title,
-          votes: best.votes ?? 0,
-          content: content.slice(0, 1200),
-          link: best.link ?? undefined,
-        };
-      } catch {
-        return null;
+    ): Promise<{
+      title: string;
+      votes: number;
+      content: string;
+      link?: string;
+      source: "prompts.chat" | "local";
+    } | null> {
+      const queries = toPromptSearchQueries(req);
+      const local = localPromptSpec(req);
+      // 已命中具体类型（游戏 / 网页 / 看板 / 工具）：内置规范已足够专业，直接返回，零等待。
+      if (local.title !== "通用工程规范（内置）") return local;
+      // 未知类型才去 prompts.chat 碰运气：远程总预算 2.5s，绝不为了增强把主流程卡住。
+      const deadline = Date.now() + 2500;
+      for (const q of queries.slice(0, 2)) {
+        const left = deadline - Date.now();
+        if (left <= 300) break;
+        try {
+          const r = await Promise.race([
+            api.promptSearch({ query: q, limit: 5 }),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.min(left, 2500))),
+          ]);
+          if (!r || !r.ok || !r.prompts.length) continue;
+          const best = [...r.prompts].sort((a, b) => (b.votes ?? 0) - (a.votes ?? 0))[0];
+          const content = (best.contentPreview || best.description || "").trim();
+          if (content.length < 20) continue;
+          return {
+            title: best.title,
+            votes: best.votes ?? 0,
+            content: content.slice(0, 1200),
+            link: best.link ?? undefined,
+            source: "prompts.chat",
+          };
+        } catch {
+          // 单个检索词失败不阻断，继续下一个 / 回落内置规范
+        }
       }
+      return local;
     },
 
     /**

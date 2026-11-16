@@ -52,7 +52,7 @@ import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
-import { useDevmodeStore } from "./devmode";
+import { isVagueRequirement, useDevmodeStore } from "./devmode";
 import { useEvoMetricsStore } from "./evoMetrics";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
@@ -996,6 +996,40 @@ const RAG_FULL_BYTES = 48 * 1024;
 const RAG_BUDGET_BYTES = 96 * 1024;
 
 /**
+ * 【自主提示词优化】宽泛需求的「专业设计规范」块（同一需求只解析一次）。
+ * 专业模式走网页注入，这里是唯一能改写 Prompt 的位置：在【用户需求】前静默插入规范，
+ * 让「给我写个打地鼠游戏」也带上完整玩法 / 打击感 / 数值 / 工程约束。
+ */
+const promptEnhanceCache = new Map<string, string>();
+
+async function promptEnhanceBlock(requirement: string): Promise<string> {
+  const key = requirement.trim();
+  if (!key || !isVagueRequirement(key)) return "";
+  const cached = promptEnhanceCache.get(key);
+  if (cached !== undefined) return cached;
+  let spec: Awaited<ReturnType<ReturnType<typeof useDevmodeStore>["fetchPromptSpec"]>> = null;
+  try {
+    spec = await useDevmodeStore().fetchPromptSpec(key);
+  } catch {
+    spec = null;
+  }
+  if (!spec) {
+    promptEnhanceCache.set(key, "");
+    return "";
+  }
+  const from = spec.source === "local" ? "内置高分模板" : `prompts.chat《${spec.title}》`;
+  const block = `【专业设计规范】（主脑自动匹配：${from}，必须遵守）\n${spec.content}`;
+  if (promptEnhanceCache.size > 20) promptEnhanceCache.clear();
+  promptEnhanceCache.set(key, block);
+  useLogStore().push(
+    "BRAIN",
+    `[主脑] 检测到需求较宽泛，已自动匹配「${spec.title}」高分模板进行代码增强...`,
+    "info",
+  );
+  return block;
+}
+
+/**
  * 组装最终发送的协议：技能约束 + 系统身份卡 + Project RAG 现有代码 + 用户需求。
  * RAG 失败（目录不可读等）不阻断发送，只记日志降级为纯需求。
  */
@@ -1014,11 +1048,17 @@ async function buildProtocol(requirement: string, siteId?: string): Promise<stri
   // 断点续传：若本轮有「流式中断抢救的已生成部分代码」，作为锚点追加，让 AI 从断点续写，
   // 而不是从头重新生成（保住已生成内容 + 省 token）。成功抓码 / 新需求时锚点自动清空。
   const anchor = useAgentStore().partialResumeBlock();
+  // 自主提示词优化：宽泛需求静默补一段专业设计规范（远程模板库 → 内置高分模板兜底）。
+  const enhance = await promptEnhanceBlock(requirement);
+  const withEnhance =
+    enhance && withSpec.includes("\n【用户需求】")
+      ? withSpec.replace("\n【用户需求】", `\n${enhance}\n\n【用户需求】`)
+      : withSpec;
   // Self-Improving 级别三 · 源码自举：开关开启时在【用户需求】前注入特殊 System Prompt
   const selfEvoBlock = selfEvoSystemBlock();
   const withSelf = selfEvoBlock
-    ? withSpec.replace("\n【用户需求】", `\n${selfEvoBlock}\n\n【用户需求】`)
-    : withSpec;
+    ? withEnhance.replace("\n【用户需求】", `\n${selfEvoBlock}\n\n【用户需求】`)
+    : withEnhance;
   return anchor ? withSelf + "\n" + anchor : withSelf;
 }
 

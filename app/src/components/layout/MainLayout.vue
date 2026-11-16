@@ -904,9 +904,8 @@ function toggleView(kind: "code" | "log") {
   }
 }
 
-/** 代码预览与日志都关掉时，右栏不再占 38% 空白，直接折叠把宽度还给中栏。
- *  心流模式（Vibe Mode）同效：右栏整体收起，只留大对话框 + 控制坞运行入口。 */
-const rightEmpty = computed(() => !layout.showCode && !layout.showLog || layout.vibe);
+/** 代码预览与日志都关掉时，右栏不再占 38% 空白，直接折叠把宽度还给中栏。 */
+const rightEmpty = computed(() => !layout.showCode && !layout.showLog);
 /** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
 const kidAutoCollapsed = ref(false);
 
@@ -1311,10 +1310,10 @@ onBeforeUnmount(() => {
             @pointerdown="startRightDrag"
             @dblclick="toggleRightCollapse"
           ></div>
-          <div v-show="layout.showCode && !layout.vibe" class="right-code">
+          <div v-show="layout.showCode" class="right-code">
             <CodePreview />
           </div>
-          <LogDrawer v-show="layout.showLog && !layout.vibe" />
+          <LogDrawer v-show="layout.showLog" />
         </section>
       </div>
     </div>

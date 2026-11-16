@@ -1467,10 +1467,25 @@ pub async fn send_web_prompt(
     Ok(serde_json::json!({ "ok": true, "mode": "direct", "chars": chars }))
 }
 
+/// 把 URL 拼成 cmd 安全形式：整体双引号包裹，去掉内部引号与控制字符。
+///
+/// 为什么必须这么做：`cmd /C start "" <url>` 里 URL 是**裸词**，cmd 会把 `&`、`|`、`^`
+/// 当成命令分隔符。实测 `http://127.0.0.1:8787/v1/multimodal?host=x&tls=1` 会在 `&` 处
+/// 被切断，cmd 转头去执行 `tls` 并报 `'tls' is not recognized`——浏览器拿到的是被截断的
+/// 半截地址（配对页/隧道二维码页因此打不开，甚至退化成弹文件夹）。
+fn cmd_safe_url(url: &str) -> String {
+    let cleaned: String = url
+        .chars()
+        .filter(|c| *c != '"' && !c.is_control())
+        .collect();
+    format!("\"{cleaned}\"")
+}
+
 /// open_url(url) -> { ok }：用系统默认浏览器打开外链（仅允许 http/https）。
 ///
 /// 必须走 `cmd /C start`：explorer.exe 对带 `?query` 的 URL 解析失败时会静默退化，
 /// 打开「文档/此电脑」目录（用户实测：点「打开配对页（含二维码）」弹出了文件夹）。
+/// URL 必须先经 [`cmd_safe_url`] 加引号，否则带 `&` 的地址会被 cmd 拆断。
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), AppError> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -1480,7 +1495,7 @@ pub async fn open_url(url: String) -> Result<(), AppError> {
     {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
+            .args(["/C", "start", "", &cmd_safe_url(&url)])
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：不闪黑框
             .spawn()
             .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
@@ -1877,6 +1892,22 @@ pub async fn force_extract_web_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// URL 必须整体加引号：`cmd /C start` 会把裸 URL 里的 `&` 当命令分隔符，
+    /// 实测 `...?host=x&tls=1` 会被截断并报 `'tls' is not recognized`。
+    #[test]
+    fn cmd_safe_url_quotes_and_strips_control_chars() {
+        let u = cmd_safe_url("http://127.0.0.1:8787/v1/multimodal?host=a.trycloudflare.com&tls=1");
+        assert!(u.starts_with('"') && u.ends_with('"'), "未加引号：{u}");
+        assert!(u.contains("&tls=1"), "查询参数被拆掉：{u}");
+        assert!(!u.contains('\n') && !u.contains('\r'), "含控制字符：{u:?}");
+        let inj = cmd_safe_url("http://a.com/x\" & calc");
+        assert_eq!(
+            inj.matches('"').count(),
+            2,
+            "URL 内混入的引号必须被剥掉，否则会提前闭合：{inj}"
+        );
+    }
 
     /// 签名私钥解析优先级：环境变量 > 私钥文件；空值/缺失一律视为未配置。
     #[test]

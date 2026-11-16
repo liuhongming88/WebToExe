@@ -5,8 +5,6 @@ import { defineStore } from "pinia";
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
 const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
-// 心流模式（Vibe Mode）：小白模式——隐藏右侧代码/日志，只留大对话框 + 运行入口
-const LS_VIBE = "webtoexe.layout.vibe";
 // 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
 const LS_ONBOARD_DONE = "webtoexe.has_logged_in";
 // v2：默认高度改为「窗口高 30%」（专业模式 70/30 布局），升 key 让旧值（240px）失效一次
@@ -64,12 +62,6 @@ export const useLayoutStore = defineStore("layout", {
        */
       consoleOpen: false,
       /**
-       * 心流模式（Vibe Mode）：小白体验「只提需求 → 后台生成 → 丢 EXE」。
-       * 开启后隐藏右侧代码预览与执行日志，只留大对话框 + 控制坞「编译成功·运行」胶囊。
-       * 持久化（用户偏好），与 showCode/showLog 互不干扰——退出心流即恢复原分屏。
-       */
-      vibe: readBool(LS_VIBE, false),
-      /**
        * 新手引导遮罩是否可见（V8.0 全局状态管理）：
        * 不再由 OnboardingOverlay 组件本地 ref 自行判定——进入开发者模式（DevTerminal）时
        * 必须能强制关闭，否则引导卡片与终端同时渲染会造成界面状态重叠错乱。
@@ -105,10 +97,6 @@ export const useLayoutStore = defineStore("layout", {
     toggleConsole() {
       this.consoleOpen = !this.consoleOpen;
     },
-    /** 心流模式开关：只改标志位，右栏收起/恢复由 MainLayout 的 v-show 响应 */
-    toggleVibe() {
-      this.vibe = !this.vibe;
-    },
     /** 设置主脑面板高度（拖动时连续调用，内部做上下限裁剪） */
     setBrainPanelHeight(h: number) {
       this.brainPanelHeight = Math.min(BRAIN_MAX_H, Math.max(BRAIN_MIN_H, Math.round(h)));
@@ -137,6 +125,5 @@ export function watchLayoutPersist() {
     localStorage.setItem(LS_LOG, state.showLog ? "1" : "0");
     localStorage.setItem(LS_ARTIFACTS, state.showArtifacts ? "1" : "0");
     localStorage.setItem(LS_BRAIN_H, String(state.brainPanelHeight));
-    localStorage.setItem(LS_VIBE, state.vibe ? "1" : "0");
   });
 }
