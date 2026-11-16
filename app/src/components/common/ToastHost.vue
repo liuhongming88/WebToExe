@@ -2,6 +2,9 @@
 // 全局 Toast 容器：固定在顶部中央，z-index 高于一切 HTML 浮层。
 // 原生 Webview 图层永远盖住同矩形 HTML，单靠 z-index 无法置顶；
 // 故气泡显示期间驱动 webchat.setToastOverlay 临时隐藏网页，确保气泡始终在最顶层。
+// V8.2 修正：原 z-index 2000 低于扩展中心弹层（9999）与右键菜单（99999），
+// 弹层内所有失败提示（安装/卸载/接入）被整层盖住 → 表现成「点了没反应、完全静默」。
+// 现取 100000，居所有 HTML 浮层之上。
 import { watch, onBeforeUnmount } from "vue";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
@@ -27,7 +30,7 @@ onBeforeUnmount(() => void webchat.setToastOverlay(false));
 <style scoped>
 .toast-host {
   position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
-  z-index: 2000; display: flex; flex-direction: column; gap: 8px;
+  z-index: 100000; display: flex; flex-direction: column; gap: 8px;
   pointer-events: none;
 }
 .toast {

@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "qa:stats": "node scripts/gen-qa-stats.mjs",
+    "skill:convert": "node --experimental-strip-types scripts/skill_converter.ts",
     "build": "node scripts/gen-qa-stats.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run"

@@ -1221,6 +1221,52 @@ export const api = {
    */
   npxProbe: () =>
     invoke<{ available: boolean; path: string; safeCwd: string }>("npx_probe"),
+  // ---- V8.2 核心 MCP 推荐（内置预设：codegraph / Graphify）----
+  /** 内置预设清单（编译期硬编码，离线可用） */
+  mcpPresets: () =>
+    invoke<
+      {
+        id: string;
+        name: string;
+        summary: string;
+        command: string;
+        requires: string[];
+        homepage: string;
+        sample: string;
+      }[]
+    >("mcp_presets"),
+  /** 前置依赖探测（node / npx / uv 是否可用） */
+  mcpPresetPrecheck: (presetId: string) =>
+    invoke<{ id: string; ok: boolean; missing: string[]; detail: string; command: string }>(
+      "mcp_preset_precheck",
+      { presetId },
+    ),
+  /** 【一键接入】：生成平台原生 MCP 插件（幂等，入 plugins 目录） */
+  mcpPresetInstall: (presetId: string) =>
+    invoke<{
+      ok: boolean;
+      pluginId: string;
+      name: string;
+      command: string;
+      visible: boolean;
+      precheck: { ok: boolean; missing: string[]; detail: string };
+    }>("mcp_preset_install", { presetId }),
+  /** 跑一次预设命令（【立刻分析本项目】/ 主脑 mcp_run 共用） */
+  mcpPresetRun: (opts: { presetId: string; args?: string; cwd?: string; timeoutMs?: number }) =>
+    invoke<{
+      ok: boolean;
+      code: number | null;
+      ms: number;
+      cwd: string;
+      command: string;
+      stdout: string;
+      stderr: string;
+    }>("mcp_preset_run", {
+      presetId: opts.presetId,
+      args: opts.args ?? "",
+      cwd: opts.cwd ?? null,
+      timeoutMs: opts.timeoutMs ?? null,
+    }),
   /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
   apiKeySet: (pluginId: string, apiKey: string) =>
     invoke<{ ok: boolean }>("api_key_set", { pluginId, apiKey }),

@@ -13,6 +13,7 @@ pub mod fs;
 pub mod gateway;
 pub mod gui_probe;
 pub mod icon;
+pub mod mcp_presets;
 pub mod wte_engine;
 pub mod orchestrator;
 pub mod os_tools;

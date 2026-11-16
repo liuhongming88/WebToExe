@@ -2093,6 +2093,8 @@ where
             crate::orchestrator::BrainAction::LoadTool { tool_id } => tool_id.clone(),
             crate::orchestrator::BrainAction::AutoInstallExe { keyword } => keyword.clone(),
             crate::orchestrator::BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
+            crate::orchestrator::BrainAction::InstallMcp { preset } => preset.clone(),
+            crate::orchestrator::BrainAction::McpRun { preset, .. } => preset.clone(),
             crate::orchestrator::BrainAction::ListDir { path } => path.clone(),
             crate::orchestrator::BrainAction::ReadFile { path } => path.clone(),
             crate::orchestrator::BrainAction::SearchCode { path, .. } => path.clone(),
@@ -2148,6 +2150,105 @@ where
                 &mut on_event,
             )
             .await?;
+            continue;
+        }
+
+        // —— V8.2 平台自举：核心 MCP 接入（install_mcp）——
+        // 用户说「把 codegraph / Graphify 接进来」→ 主脑输出
+        // `{"action":"install_mcp","preset":"codegraph"}` → **由平台自己**调
+        // `mcp_presets::ensure_preset_installed`（幂等）生成原生 MCP 插件 →
+        // 拉插件 get_system_prompt 全文追加进上下文 → 下一轮继续。
+        // 与外部手工 npx 的区别：装的是平台插件（主脑可见、可 callApi、可卸载）。
+        if let crate::orchestrator::BrainAction::InstallMcp { preset } = &action {
+            let preset = preset.clone();
+            let line0 = format!("[MCP] 正在接入内置 MCP 服务 {preset}...");
+            log.push(line0.clone());
+            on_event("log", preset.clone(), line0);
+            match crate::commands::mcp_presets::ensure_preset_installed(&preset) {
+                Ok((plugin_id, installed)) => {
+                    let line = if installed {
+                        format!("[MCP] 已接入 {preset}（插件 {plugin_id}），主脑可立即调用")
+                    } else {
+                        format!("[MCP] {preset} 已在插件 {plugin_id} 中，跳过重复接入")
+                    };
+                    log.push(line.clone());
+                    on_event("log", preset.clone(), line);
+                    on_event("plugin_wake", plugin_id.clone(), plugin_id.clone());
+                    if !loaded_skills.contains(&plugin_id) {
+                        if let Some(full) = load_tool_manual(&plugin_id).await {
+                            system.push_str(&format!(
+                                "\n\n### MCP 插件手册：{plugin_id}（preset={preset}）\n{full}\n\
+                                 需要它干活时输出动作：{{\"action\":\"mcp_run\",\"preset\":\"{preset}\",\"args\":\"<子命令与参数>\"}}"
+                            ));
+                            loaded_skills.insert(plugin_id.clone());
+                        }
+                    }
+                }
+                Err(e) => {
+                    let line = format!("[MCP] 接入 {preset} 失败：{}", e.message);
+                    log.push(line.clone());
+                    on_event("log", preset.clone(), line);
+                }
+            }
+            turns += 1;
+            text = call_brain(
+                root,
+                &cfg,
+                &system,
+                &crate::orchestrator::build_brain_user_prompt(req, None),
+                stage,
+                &mut on_event,
+            )
+            .await?;
+            continue;
+        }
+
+        // —— V8.2 核心 MCP 运行（mcp_run）——
+        // `{"action":"mcp_run","preset":"codegraph","args":"context 主脑工具循环"}`
+        // 未接入先自动接入（自举）→ 跑一次预设命令（绝不经过 shell）→ 真实输出回灌主脑。
+        if let crate::orchestrator::BrainAction::McpRun { preset, args, cwd } = &action {
+            let preset = preset.clone();
+            let args = args.clone();
+            let cwd_req = cwd.clone();
+            let line0 = format!("[MCP] 正在启动 {preset} 引擎...");
+            log.push(line0.clone());
+            on_event("log", preset.clone(), line0);
+            let _ = crate::commands::mcp_presets::ensure_preset_installed(&preset);
+            // 默认在**当前项目根**跑（用户需求就是"分析这个项目"）；显式 cwd 需为已存在目录。
+            let cwd_path = cwd_req
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root.to_path_buf());
+            let result = crate::commands::mcp_presets::run_preset_in(
+                &preset,
+                &args,
+                Some(cwd_path.as_path()),
+                Some(60_000),
+            );
+            let out_text = match result {
+                Ok(v) => {
+                    let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let ms = v.get("ms").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let stdout = v.get("stdout").and_then(|x| x.as_str()).unwrap_or("");
+                    let stderr = v.get("stderr").and_then(|x| x.as_str()).unwrap_or("");
+                    format!(
+                        "preset={preset} ok={ok} ms={ms} cwd={}\n[stdout]\n{stdout}\n[stderr]\n{stderr}",
+                        cwd_path.display()
+                    )
+                }
+                Err(e) => format!("preset={preset} 运行失败：{}（{}）", e.message, e.code),
+            };
+            let line = format!(
+                "[MCP] {preset} 分析完成（{} 字已回灌主脑）",
+                out_text.chars().count()
+            );
+            log.push(line.clone());
+            on_event("log", preset.clone(), line);
+            turns += 1;
+            let next_user = format!(
+                "【MCP 输出 · {preset}】\n{out_text}\n\n{}",
+                crate::orchestrator::build_brain_user_prompt(req, None)
+            );
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
             continue;
         }
 

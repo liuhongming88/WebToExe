@@ -783,7 +783,7 @@ function editPrivateNode(channelId: string) {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "experts" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token";
+type ExtTab = "installed" | "experts" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -810,6 +810,7 @@ function goBack() {
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
+  { id: "mcp", label: "核心 MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify 代码图谱 MCP：一键接入，立刻分析本项目结构" },
   { id: "experts", label: "专家中心", icon: "🧑‍💼", tip: "内置 6 位数字专家（需求/编译/界面/环境/插件/安全），选人下任务即召唤" },
   { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
   { id: "addlocal", label: "添加本地技能", icon: "✨", tip: "网址→网页插件 / 软件名→技能，含手动封装本地 EXE" },
@@ -894,6 +895,121 @@ async function usePrompt(p: PromptHit) {
   const ok = await orchestrator.dispatch(text);
   toast.push(ok ? `已把「${p.title}」注入主脑对话` : "注入失败，请查看主脑状态");
 }
+
+// ===== V8.2 核心 MCP 推荐（内置预设硬编码：codegraph / Graphify）=====
+// 口径：配置由来**平台内置**（编译期常量，离线可用），用户点【一键接入】由平台
+// 自己生成原生 MCP 插件（apiKind=mcp），不再让用户去外部手敲 npx；
+// 接入后【立刻分析本项目】直接跑预设 CLI，真实 stdout 回显（不编造结果）。
+type McpPresetLite = {
+  id: string;
+  name: string;
+  summary: string;
+  command: string;
+  requires: string[];
+  homepage: string;
+  sample: string;
+};
+const mcpList = ref<McpPresetLite[]>([]);
+const mcpLoading = ref(false);
+const mcpBusy = ref<string>("");
+const mcpMsg = ref<{ ok: boolean; text: string } | null>(null);
+const mcpOut = ref<Record<string, string>>({});
+const mcpReady = ref<Record<string, boolean>>({});
+const mcpDeps = ref<Record<string, string>>({});
+const mcpQuery = ref<string>("");
+
+async function loadMcpPresets() {
+  mcpLoading.value = true;
+  mcpMsg.value = null;
+  try {
+    mcpList.value = await api.mcpPresets();
+    // 并行探测各预设前置依赖（node/npx/uv）
+    await Promise.all(
+      mcpList.value.map(async (p) => {
+        try {
+          const r = await api.mcpPresetPrecheck(p.id);
+          mcpReady.value[p.id] = r.ok;
+          mcpDeps.value[p.id] = r.detail;
+        } catch (e) {
+          mcpReady.value[p.id] = false;
+          mcpDeps.value[p.id] = errMsg(e);
+        }
+      }),
+    );
+  } catch (e) {
+    mcpMsg.value = { ok: false, text: `读取内置 MCP 预设失败：${errMsg(e)}` };
+  } finally {
+    mcpLoading.value = false;
+  }
+}
+
+/** 【一键接入】：平台自己生成原生 MCP 插件（幂等） */
+async function installMcpPreset(p: McpPresetLite) {
+  if (mcpBusy.value) return;
+  mcpBusy.value = `install:${p.id}`;
+  mcpMsg.value = null;
+  try {
+    const r = await api.mcpPresetInstall(p.id);
+    mcpReady.value[p.id] = true;
+    mcpMsg.value = {
+      ok: true,
+      text: `✅ 「${p.name}」已接入为平台原生 MCP 插件（${r.pluginId}${r.visible ? "，主脑已可见" : ""}）。可直接点【立刻分析本项目】，或对主脑说：@主脑 用 ${p.id} 分析本项目结构`,
+    };
+    toast.push(`${p.name} 已接入`);
+    await pluginStore.fetchPlugins();
+  } catch (e) {
+    mcpMsg.value = { ok: false, text: `接入失败：${errMsg(e)}` };
+    toast.push(`接入 ${p.name} 失败`);
+  } finally {
+    mcpBusy.value = "";
+  }
+}
+
+/** 【立刻分析本项目】：跑一次预设 CLI，真实输出回显（默认 context 子命令） */
+async function analyzeWithMcp(p: McpPresetLite) {
+  if (mcpBusy.value) return;
+  const proj = useProjectStore();
+  const root = proj.root;
+  if (!root) {
+    mcpMsg.value = { ok: false, text: "请先选择一个项目目录（顶部切换项目）。" };
+    return;
+  }
+  mcpBusy.value = `run:${p.id}`;
+  mcpOut.value[p.id] = "正在启动图谱引擎，首次拉包或建索引可能需要几十秒…";
+  try {
+    const task = mcpQuery.value.trim() || p.sample;
+    const r = await api.mcpPresetRun({
+      presetId: p.id,
+      args: `context ${task}`,
+      cwd: root,
+      timeoutMs: 120000,
+    });
+    const body = (r.stdout || "").trim() || "(stdout 为空)";
+    const tail = (r.stderr || "").trim();
+    mcpOut.value[p.id] =
+      `$ ${r.command}\n[耗时 ${r.ms}ms · 退出码 ${r.code} · cwd ${r.cwd}]\n\n${body}` +
+      (tail ? `\n\n[stderr]\n${tail.slice(0, 2000)}` : "");
+    mcpMsg.value = {
+      ok: r.ok,
+      text: r.ok ? `✅ ${p.name} 分析完成` : `⚠️ ${p.name} 返回非零退出码，详见下方输出`,
+    };
+    toast.push(r.ok ? `${p.name} 分析完成` : `${p.name} 分析失败，详见面板`);
+  } catch (e) {
+    mcpOut.value[p.id] = `运行失败：${errMsg(e)}`;
+    mcpMsg.value = { ok: false, text: `分析失败：${errMsg(e)}` };
+  } finally {
+    mcpBusy.value = "";
+  }
+}
+
+// 记忆化：首次进入该分类才加载（离线常量，一次性即可）
+watch(
+  () => activeTab.value,
+  (t) => {
+    if (t === "mcp" && !mcpList.value.length && !mcpLoading.value) void loadMcpPresets();
+  },
+  { immediate: true },
+);
 
 </script>
 
@@ -990,6 +1106,58 @@ async function usePrompt(p: PromptHit) {
               今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
               {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
             </div>
+          </div>
+
+          <!-- ---- Tab · 核心 MCP 推荐（V8.2：内置预设硬编码，离线可用）---- -->
+          <div v-show="activeTab === 'mcp'" class="ext-section">
+            <div class="ext-section-title">核心 MCP 推荐（平台内置配置 · 点一下即接入）</div>
+            <div class="ext-mcp-hint">
+              这些 MCP 启动命令由平台内置维护（编译期常量、离线可用，上游主页归属已保留）。
+              点【一键接入】= 平台自己生成原生 MCP 插件（主脑可 get_system_prompt / 调度），
+              再点【立刻分析本项目】直接跑一次图谱分析，输出为真实 stdout，不做演示性编造。
+            </div>
+            <div v-if="mcpLoading" class="ext-model-empty">正在读取内置预设…</div>
+            <div v-else class="ext-mcp-list">
+              <div v-for="p in mcpList" :key="p.id" class="ext-mcp-card">
+                <div class="ext-mcp-head">
+                  <span class="ext-mcp-name">{{ p.name }}</span>
+                  <span class="ext-mcp-id">preset: {{ p.id }}</span>
+                  <span class="ext-mcp-dep" :class="{ bad: !mcpReady[p.id] }">
+                    {{ mcpReady[p.id] ? "依赖就绪" : "前置缺失" }}
+                  </span>
+                </div>
+                <div class="ext-mcp-desc">{{ p.summary }}</div>
+                <div class="ext-mcp-cmd"><code>{{ p.command }}</code></div>
+                <div class="ext-mcp-actions">
+                  <button class="ext-get-btn" :disabled="!!mcpBusy" @click="installMcpPreset(p)">
+                    {{ mcpBusy === "install:" + p.id ? "接入中…" : "一键接入" }}
+                  </button>
+                  <button
+                    class="ext-refresh-btn"
+                    :disabled="!!mcpBusy"
+                    :title="`跑一次 ${p.id} 分析当前项目`"
+                    @click="analyzeWithMcp(p)"
+                  >
+                    {{ mcpBusy === "run:" + p.id ? "分析中…" : "立刻分析本项目" }}
+                  </button>
+                  <button
+                    class="ext-mcp-link"
+                    title="在浏览器打开上游仓库（保留开源归属）"
+                    @click="api.openUrl(p.homepage)"
+                  >
+                    上游主页
+                  </button>
+                </div>
+                <div v-if="!mcpReady[p.id]" class="ext-msg err">前置依赖：{{ mcpDeps[p.id] }}</div>
+                <input
+                  v-model="mcpQuery"
+                  class="ext-mcp-query"
+                  :placeholder="`分析什么？（留空用示例：${p.sample}）`"
+                />
+                <pre v-if="mcpOut[p.id]" class="ext-mcp-out">{{ mcpOut[p.id] }}</pre>
+              </div>
+            </div>
+            <div v-if="mcpMsg" :class="['ext-msg', mcpMsg.ok ? 'ok' : 'err']">{{ mcpMsg.text }}</div>
           </div>
 
           <!-- ---- Tab · 接入新工具 ---- -->
@@ -2242,6 +2410,98 @@ async function usePrompt(p: PromptHit) {
 /* ===== 通用 ===== */
 .ext-msg {
   font-size: 11.5px;
+}
+/* ---- V8.2 核心 MCP 推荐 ---- */
+.ext-mcp-hint {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: #94a3b8;
+  margin: 6px 0 10px;
+}
+.ext-mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ext-mcp-card {
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ext-mcp-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ext-mcp-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.ext-mcp-id {
+  font-size: 11px;
+  color: #64748b;
+  font-family: ui-monospace, monospace;
+}
+.ext-mcp-dep {
+  margin-left: auto;
+  font-size: 11px;
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.ext-mcp-dep.bad {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+.ext-mcp-desc {
+  font-size: 12px;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+.ext-mcp-cmd code {
+  font-size: 11.5px;
+  color: #7dd3fc;
+  word-break: break-all;
+}
+.ext-mcp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ext-mcp-link {
+  background: none;
+  border: none;
+  color: #94a3b8;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.ext-mcp-query {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-base);
+  color: var(--text-main);
+}
+.ext-mcp-out {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-base);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #cbd5e1;
 }
 .ext-msg.ok {
   color: #4ade80;

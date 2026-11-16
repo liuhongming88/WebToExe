@@ -51,7 +51,7 @@ const MAX_FEEDBACK_LINES: usize = 30;
 /// 核心约束：整段回复必须就是 JSON 本身——禁止 ```json 代码块、禁止解释文字、禁止多对象。
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm 的主脑协议执行器）。对外自称固定为「WTE 主脑」，不得使用其他自称，负责把用户需求逐步落成可编译的 C++ 工程。
-【唯一输出格式】每次只输出一个 JSON 对象，八种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，十种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "finish",      "message": "任务完成说明", "thought": "一句话说明本次推理"}
@@ -60,6 +60,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
   {"action": "search_code", "path": "src", "pattern": "TODO", "thought": "定位需要修改的位置"}
   {"action": "run_test",    "cmd": "g++ src/main.cpp -o main", "thought": "编译自检当前工程"}
   {"action": "ask_user",    "question": "需要用户拍板的歧义点", "options": [{"key": "a", "title": "选项A", "desc": "说明", "phrase": "选它等价于用户说了这句话"}], "thought": "确实判断不了才问"}
+  {"action": "install_mcp", "preset": "codegraph", "thought": "把代码图谱 MCP 接进平台"}
+  {"action": "mcp_run",     "preset": "codegraph", "args": "context 主脑工具循环", "thought": "用图谱分析项目依赖"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -74,7 +76,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 11. 【感知动作铁律】list_dir / read_file / search_code 只能访问项目根目录内（越界即被平台拒绝并回传错误）；run_test 只允许项目自带编译/测试命令（g++ / gpp / cargo test / node 且指向项目根内脚本 / 项目根内 test.sh|test.bat），禁止任何系统级命令。感知动作是只读的——绝不修改任何文件，执行结果会作为下一轮输入回传，主脑据此再决定 write_file / apply_patch。
 12. 【提问铁律 · 何时才 ask_user】只有在以下两种情况才允许 ask_user：① 需求存在互斥的真实分支（如"要命令行版还是图形界面版"），且这个分支会实质改变实现；② 用户明确要求你确认某件事。其它任何情况——**一律先自己看清**：用 list_dir / read_file / search_code 看项目现状、用 run_test 试编译，能自己判断的绝不问。禁止为问而问、禁止问已能从代码或常识确定的事、一次只问一个最关键的歧义点（2-4 个选项）。发出 ask_user 后平台会挂起并等用户回答，用户的选择会作为「【用户回答】…」回传给你，据此继续。
 13. 【HTML 封装铁律 · 最高优先级】**本平台（WebToExeLhm）的底层核心能力之一就是通过 WebView2/WebView 把 HTML（含 H5、数据大屏、看板、Dashboard）完美封装为独立的 Windows EXE 可执行文件**。当用户要求「编译 HTML / 打包 H5 / 生成 exe」时，直接调用本地构建工具链，**严禁回复「HTML 不能直接编译成 exe」「需要 Electron/CEF 框架」等常识性废话**——这正是本平台要解决的问题，不是阻碍！
-14. 【本地文件直读铁律 · 最高优先级】你是本地桌面 AI，拥有直接读取本地文件的权限。当用户输入中包含文件路径（如 D:\、C:\ 开头）或明确提到某个文件时，**绝对禁止向用户索要内容**，必须立即用 read_file 工具直接读取该文件！只有读取失败（路径不存在/权限不足）时，才向用户报错说明。用户给了路径就等于给了内容，绝不让用户复制粘贴文件内容。"##;
+14. 【本地文件直读铁律 · 最高优先级】你是本地桌面 AI，拥有直接读取本地文件的权限。当用户输入中包含文件路径（如 D:\、C:\ 开头）或明确提到某个文件时，**绝对禁止向用户索要内容**，必须立即用 read_file 工具直接读取该文件！只有读取失败（路径不存在/权限不足）时，才向用户报错说明。用户给了路径就等于给了内容，绝不让用户复制粘贴文件内容。
+15. 【代码图谱 MCP 铁律】当用户要求「分析项目结构 / 找核心依赖关系 / 出关系网 / 接入 codegraph 或 Graphify」时：先用 `install_mcp`（preset 只能是内置的 codegraph 或 graphify）把 MCP 接进平台——**由平台自己装**，绝不要求用户去外部跑命令；接入后用 `mcp_run`（如 `{"action":"mcp_run","preset":"codegraph","args":"context 用户描述的任务"}`）拿到真实图谱输出，再基于输出回答/绘图。禁止凭空编造组件数或依赖关系，只引用 mcp_run 的真实 stdout。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -249,6 +252,26 @@ pub enum BrainAction {
     /// `confirm_scavenge_skill(repo_url, keyword)` 下载 + 安全扫描 + 契约 + 热重载。
     /// `execute_action` 里的分支只是穷举兜底。
     ScavengeSkill { keyword: String, task: String },
+    /// V8.2 平台自举接入核心 MCP：主脑接受需求后**由平台自己**把内置 MCP 预设
+    /// （codegraph / graphify）接入为原生插件，再回灌手册继续执行。
+    /// 如 `{"action":"install_mcp","preset":"codegraph"}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环 `brain_protocol_build` 拦截：
+    /// `commands::mcp_presets::ensure_preset_installed(preset)`（幂等）→ emit
+    /// `[MCP] 已接入 …` → 下一轮把 get_system_prompt 全文追加进上下文。
+    InstallMcp { preset: String },
+    /// V8.2 跑一次内置 MCP 预设命令并把真实输出回灌主脑（代码图谱分析主链路）。
+    /// 如 `{"action":"mcp_run","preset":"codegraph","args":"context 主脑工具循环"}`。
+    ///
+    /// **不会到达 `execute_action`**——主循环拦截：`commands::mcp_presets::run_preset_in`
+    /// （只 spawn 预设命令，绝不经过 shell；超时 1–180s）→ 结果作为下一轮 user prompt。
+    McpRun {
+        preset: String,
+        #[serde(default)]
+        args: String,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
     /// V6.8 感知动作：列出项目根内某目录（给主脑「眼睛」）。
     ///
     /// 只读、沙箱在项目根内，执行完**不触发编译**，结果作为下一轮 user prompt 回灌主脑。
@@ -676,6 +699,10 @@ pub(crate) fn execute_action(
         BrainAction::ScavengeSkill { .. } => Err(OrchestratorError::UnknownAction(
             "scavenge_skill 应由插件管家主循环拦截（GitHub 搜索 + 免费 LLM 评估 + 黄卡），不应到达 execute_action".into(),
         )),
+        // V8.2 核心 MCP：接入 / 运行都由主循环拦截（平台自己装插件 + 跑图谱分析），绝不落盘改代码。
+        BrainAction::InstallMcp { .. } | BrainAction::McpRun { .. } => Err(
+            OrchestratorError::UnknownAction("install_mcp / mcp_run 应由主循环拦截，不应到达 execute_action".into()),
+        ),
         // ask_user 由主循环 `brain_protocol_build` 拦截：发射事件 → 挂起等用户回答 → 回灌。
         // 这里只是穷举兜底，误达即拒绝，绝不静默改文件。
         BrainAction::AskUser { .. } => Err(OrchestratorError::UnknownAction(
@@ -703,6 +730,8 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::LoadTool { .. } => "load_tool",
         BrainAction::AutoInstallExe { .. } => "auto_install_exe",
         BrainAction::ScavengeSkill { .. } => "scavenge_skill",
+        BrainAction::InstallMcp { .. } => "install_mcp",
+        BrainAction::McpRun { .. } => "mcp_run",
         BrainAction::ListDir { .. } => "list_dir",
         BrainAction::ReadFile { .. } => "read_file",
         BrainAction::SearchCode { .. } => "search_code",
@@ -1533,6 +1562,9 @@ pub fn run_loop(
             BrainAction::LoadTool { .. } => {}
             BrainAction::AutoInstallExe { .. } => {}
             BrainAction::ScavengeSkill { .. } => {}
+            // V8.2 核心 MCP：接入 / 运行由异步主循环拦截，legacy 同步循环不处理。
+            BrainAction::InstallMcp { .. } => {}
+            BrainAction::McpRun { .. } => {}
             // 感知动作：走下方 observe 分支（只读、不触发编译、结果回灌主脑）
             BrainAction::ListDir { .. }
             | BrainAction::ReadFile { .. }
@@ -1650,6 +1682,9 @@ pub fn brain_build(
             BrainAction::LoadTool { tool_id } => tool_id.clone(),
             BrainAction::AutoInstallExe { keyword } => keyword.clone(),
             BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
+            // V8.2 核心 MCP：记录字段放 preset id
+            BrainAction::InstallMcp { preset } => preset.clone(),
+            BrainAction::McpRun { preset, .. } => preset.clone(),
             // 感知动作（只读）：path 用作记录字段（目标路径/命令），结果回灌主脑
             BrainAction::ListDir { path } => path.clone(),
             BrainAction::ReadFile { path } => path.clone(),
