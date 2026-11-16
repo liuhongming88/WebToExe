@@ -57,4 +57,16 @@ describe("开发者模式幽灵窗口防护", () => {
     const attach = src.slice(src.indexOf("async attach"), src.indexOf("async switchSite"));
     expect(attach).toMatch(/if \(useDevmodeStore\(\)\.enabled\) return null/);
   });
+
+  it("最小化联动：Rust window://minimized 事件监听 + 恢复时 updateBounds/applyVisibility 落位", () => {
+    const src = read(WEBCHAT);
+    const guard = src.slice(src.indexOf("ensureWindowStateGuard"), src.indexOf("interface Rect"));
+    // 前端必须监听 Rust 发的最小化事件（最小化 → windowMinimized=true 禁显）
+    expect(guard).toMatch(/listen<boolean>\("window:\/\/minimized"/);
+    // 恢复分支：等一帧落位 → updateBounds + applyVisibility（与 Rust 的 show_native 配合，
+    // 容器 HWND 被救回后由前端重新定位并 put_IsVisible 真正亮出）
+    expect(guard).toMatch(/requestAnimationFrame/);
+    expect(guard).toMatch(/updateBounds\(true\)/);
+    expect(guard).toMatch(/applyVisibility\(\)/);
+  });
 });

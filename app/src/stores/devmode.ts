@@ -383,6 +383,22 @@ export const useDevmodeStore = defineStore("devmode", {
       // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
       // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
       if (on) {
+        // 开发者模式硬隔离：原生 WebView2 永远盖在 HTML 之上，必须立即隐藏中间网页子窗口，
+        // 否则 DeepSeek 网页会直接压住 DevTerminal 终端 UI（且前端 v-show 挡不住原生层）。
+        import("./webchat")
+          .then(({ useWebchatStore }) => {
+            try {
+              const wc = useWebchatStore();
+              wc.modeHidden = true;
+              void wc.hardHideWebview();
+              void wc.applyVisibility();
+            } catch {
+              /* webchat store 未就绪：MainLayout 的 dev.enabled watcher 兜底 */
+            }
+          })
+          .catch(() => {
+            /* 动态导入失败：MainLayout 的 dev.enabled watcher 兜底 */
+          });
         import("./layout")
           .then(({ useLayoutStore }) => {
             try {

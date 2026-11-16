@@ -27,6 +27,43 @@ let windowResizeHandler: (() => void) | null = null;
 let popupObserver: MutationObserver | null = null;
 let popupEvalTimers: ReturnType<typeof setTimeout>[] = [];
 let popupGuardStarted = false;
+/** 主窗口当前是否最小化（Rust `window://minimized` 事件同步；最小化期间禁止任何 show） */
+let windowMinimized = false;
+/** 最近一次已下发的原生显隐状态（去抖，避免 resize/弹层判定反复 show/hide 闪烁） */
+let lastVisible: boolean | null = null;
+let windowGuardStarted = false;
+
+/**
+ * 监听主窗口最小化/恢复（Rust 在 `sync_child_webview_visibility` 里发出）。
+ *
+ * 恢复时不在这里抢先 show：等一帧让中栏布局落位、重发矩形后再显示，
+ * 避免「先按旧位置出现、再跳一下」的割裂感；开发者模式下则保持隐藏。
+ */
+async function ensureWindowStateGuard() {
+  if (windowGuardStarted) return;
+  windowGuardStarted = true;
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    await listen<boolean>("window://minimized", (e) => {
+      const st = useWebchatStore();
+      if (e.payload) {
+        windowMinimized = true;
+        lastVisible = false; // Rust 已原生隐藏，前端无需重复调用
+        return;
+      }
+      windowMinimized = false;
+      lastVisible = null; // 恢复后强制重新下发一次显隐
+      requestAnimationFrame(() => {
+        void (async () => {
+          await st.updateBounds(true);
+          await st.applyVisibility();
+        })();
+      });
+    });
+  } catch {
+    windowGuardStarted = false; // 失败允许下次重试
+  }
+}
 
 interface Rect {
   x: number;
@@ -459,7 +496,12 @@ export const useWebchatStore = defineStore("webchat", {
     async applyVisibility() {
       if (!this.mounted) return;
       try {
-        await api.setWebChatVisible(this.shouldShow);
+        // 开发者模式（DevTerminal 纯 API 终端）与「主窗口已最小化」都是硬互斥：
+        // 原生 WebView2 永远盖在 HTML 之上，只靠 DOM v-show 挡不住，必须强制不可见。
+        const visible = !windowMinimized && !useDevmodeStore().enabled && this.shouldShow;
+        if (visible === lastVisible) return; // 去抖：重复 show/hide 会造成闪烁
+        lastVisible = visible;
+        await api.setWebChatVisible(visible);
       } catch (e) {
         this.error = errMsg(e);
       }
@@ -483,6 +525,7 @@ export const useWebchatStore = defineStore("webchat", {
     async hardHideWebview() {
       // 先立模式级隐藏标记（即使此刻还没挂载，也要让后续 attach/同步逻辑保持隐藏）
       this.modeHidden = true;
+      lastVisible = false; // 去抖缓存同步为「已隐藏」，避免随后 applyVisibility 再 show 一次
       if (!this.mounted) return;
       try {
         // 先 hide（Tauri 原生层消失），再移到屏幕外（双保险）。
@@ -515,6 +558,7 @@ export const useWebchatStore = defineStore("webchat", {
     async restoreWebview(animate = true) {
       // 解除模式级隐藏（开发者模式退出 / 儿童模式退出）
       this.modeHidden = false;
+      lastVisible = null; // 强制重新下发一次「显示」，否则去抖缓存会吞掉这次恢复
       if (!this.mounted) return;
       if (animate) {
         // 右栏正在播放 220ms 宽度过渡：先等布局落位，再在隐藏状态下定位，最后显示，
@@ -531,6 +575,8 @@ export const useWebchatStore = defineStore("webchat", {
 
     /** 挂载到右栏矩形（幂等）；失败按 0/2/5/10s 退避自动重连 */
     async attach(): Promise<string | null> {
+      // 主窗口最小化/恢复联动（幂等注册；开发者模式下也要注册，切回专业模式才能恢复显示）
+      void ensureWindowStateGuard();
       // 开发者模式纯 API 终端：不挂载中间网页桥（不创建子 Webview，规避本机 WebView2
       // 环境异常导致的 0x8007139F 反复失败，也让「纯 API 终端」用户不被无谓重连打扰）。
       if (useDevmodeStore().enabled) return null;
@@ -583,8 +629,7 @@ export const useWebchatStore = defineStore("webchat", {
             "info",
           );
           await this.applyVisibility();
-          // 页面初次加载可能触发 Webview 内部尺寸重置；且原生侧 add_child 之后还会
-          // 发生 SetParentWindow（坐标重定基），所以挂载后连发几轮矩形把它钉住。
+          // 页面初次加载可能触发 Webview 内部尺寸重置；挂载后连发几轮矩形把它钉住。
           for (const delay of [300, 900, 1800]) {
             setTimeout(() => void this.updateBounds(true), delay);
           }

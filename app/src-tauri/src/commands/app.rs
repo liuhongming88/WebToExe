@@ -599,11 +599,13 @@ pub const WEB_CHAT_LABEL: &str = "web-chat";
 /// 连环触发刷 IPC，也避免在启动屏（子 Webview 本就隐藏）期间被误显示。
 static LAST_WIN_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
-/// 幽灵窗口根治（刘总实测阻断级 Bug）——原生层三保险：
-/// ① SetParentWindow 显式绑定子 Webview 父窗口 = 主窗口（Windows 原生视作附属，随主窗最小化）；
-/// ② 挂载时快照 WRY_WEBVIEW 容器 HWND，最小化时原生 ShowWindow(SW_HIDE)（WebView2 put_IsVisible
-///    只隐内容、宿主 HWND 可能残留，需原生层兜底）；
-/// ③ on_window_event(Resized/Moved/Focused) + is_minimized()（IsIconic）检测翻转（同步函数内）。
+/// 幽灵窗口根治 —— 原生层两保险：
+/// ① 子 Webview 始终留在 wry 的 WRY_WEBVIEW（WS_CHILD）容器内：WS_CHILD 子窗随主窗最小化
+///    自动隐藏，`web.hide()` 也作用在真正的内容宿主上。
+///    （历史教训：曾用 WebView2 `SetParentWindow(主窗口)` 绑定父子关系，结果把内容宿主搬出
+///    WS_CHILD 容器，最小化时 hide()/hide_native() 全部打空，网页反而悬浮在桌面上。）
+/// ② 挂载时快照 WRY_WEBVIEW 容器 HWND，最小化时原生 ShowWindow(SW_HIDE) 兜底
+///    （WebView2 put_IsVisible 只隐内容、宿主 HWND 可能残留）。
 #[cfg(windows)]
 mod ghost_guard {
     use std::collections::HashSet;
@@ -615,11 +617,6 @@ mod ghost_guard {
 
     /// 挂载时捕获的 web-chat（及附属）WebView2 容器 HWND。
     static CONTAINERS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
-    /// controller 的父窗口是否已被改成主窗口（见 `bind_parent`）。
-    /// 一旦改过，controller 的坐标系就是主窗口客户区，矩形必须由
-    /// `apply_controller_bounds` 用同一坐标系重新下发。
-    static REPARENTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     /// 枚举指定窗口的所有 WRY_WEBVIEW 类子窗口 HWND（wry WebView2 宿主容器）。
     pub fn wry_child_hwnds(window: &tauri::Window) -> HashSet<isize> {
@@ -663,66 +660,13 @@ mod ghost_guard {
         }
     }
 
-    /// 显式绑定子 Webview 的父窗口 = 主窗口（WebView2 控制器 SetParentWindow）。
-    /// main_hwnd 传主窗口 HWND 的裸指针地址（isize），闭包内重建 windows::HWND
-    /// （windows::HWND 含裸指针非 Send，不能跨线程捕获，故以 isize 传入）。
-    pub fn bind_parent(web: &tauri::Webview, main_hwnd_ptr: isize) {
-        let _ = web.with_webview(move |pw| {
-            let c = pw.controller();
-            unsafe {
-                let mut cur = windows::Win32::Foundation::HWND(std::ptr::null_mut());
-                if c.ParentWindow(&mut cur).is_ok() {
-                    eprintln!(
-                        "[幽灵窗口] 绑定前 web-chat ParentWindow = {:#x}",
-                        cur.0 as usize
-                    );
-                }
-                let target = windows::Win32::Foundation::HWND(main_hwnd_ptr as *mut _);
-                match c.SetParentWindow(target) {
-                    Ok(_) => {
-                        REPARENTED.store(true, std::sync::atomic::Ordering::Relaxed);
-                        eprintln!(
-                            "[幽灵窗口] SetParentWindow -> 主窗口 {:#x}（子 Webview 已视作主窗附属）",
-                            main_hwnd_ptr as usize
-                        );
-                    }
-                    Err(e) => eprintln!("[幽灵窗口] SetParentWindow 失败: {e}"),
-                }
-            }
-        });
-    }
-
-    /// 把 WebView2 内容宿主钉到（主窗口客户区坐标系下的）物理像素矩形。
+    /// 最小化：原生隐藏**主窗口下全部** WRY_WEBVIEW 容器 HWND（ShowWindow SW_HIDE）。
     ///
-    /// ## 为什么必须有这一步（2026-11-15 刘总实测「网页跑到左侧工具栏」）
-    /// wry 创建子 Webview 时 controller 的父窗口 = WRY 容器，`set_bounds_inner` 里
-    /// `controller.SetBounds(0,0,w,h)` 的坐标系就是「controller 的父窗口」。
-    /// `bind_parent` 把父窗口换成主窗口后，这句 (0,0) 变成了主窗口左上角 ——
-    /// 渲染内容整体压到左侧工具栏；而 wry 的 `position()` 读的是 WRY 容器（容器没动），
-    /// 回读永远「看起来正确」，前端自检也就永远发现不了这个偏位。
-    /// 所以绑定父窗之后，必须用 controller 自己的坐标系重新 SetBounds。
-    pub fn apply_controller_bounds(web: &tauri::Webview, x: i32, y: i32, width: i32, height: i32) {
-        if !REPARENTED.load(std::sync::atomic::Ordering::Relaxed) {
-            return; // 未换过父窗：wry 自己的 set_bounds 已经是对的，重复下发会二次偏移
-        }
-        let _ = web.with_webview(move |pw| {
-            let c = pw.controller();
-            unsafe {
-                if let Err(e) = c.SetBounds(windows::Win32::Foundation::RECT {
-                    left: x,
-                    top: y,
-                    right: x + width,
-                    bottom: y + height,
-                }) {
-                    eprintln!("[WebToExeLhm] controller.SetBounds 失败：{e}");
-                }
-            }
-        });
-    }
-
-    /// 最小化：原生隐藏已捕获的容器 HWND（ShowWindow SW_HIDE，不依赖 WebView2 put_IsVisible）。
-    pub fn hide_native() {
-        let list = CONTAINERS.lock().unwrap().clone();
+    /// 为什么全量枚举而非依赖挂载时捕获的 CONTAINERS：容器 HWND 可能因 WebView2 内部
+    /// 重建 / 失败重试轮换 user-data / 移屏重定位而变化，捕获列表会过期——过期则最小化
+    /// 打空、网页残留成「幽灵窗口」（刘总实测）。运行时全量枚举保证任何状态下都能隐藏干净。
+    pub fn hide_native(window: &tauri::Window) {
+        let list = wry_child_hwnds(window);
         for hwnd in &list {
             unsafe {
                 ShowWindow(*hwnd as *mut core::ffi::c_void, SW_HIDE);
@@ -730,9 +674,13 @@ mod ghost_guard {
         }
     }
 
-    /// 恢复：原生重新显示容器 HWND（SW_SHOWNA 不抢焦点）。
-    pub fn show_native() {
-        let list = CONTAINERS.lock().unwrap().clone();
+    /// 恢复：原生重新显示主窗口下全部 WRY_WEBVIEW 容器 HWND（SW_SHOWNA 不抢焦点）。
+    ///
+    /// 与 hide_native 对称（全量），并**必须**在恢复分支调用：`put_IsVisible`（web.show()）
+    /// 只控制 WebView2 内容可见性，管不了宿主容器 WS_CHILD 窗口的 SW_HIDE 状态——
+    /// 不 SW_SHOWNA 救回，容器永远隐藏，网页最小化后恢复即消失。
+    pub fn show_native(window: &tauri::Window) {
+        let list = wry_child_hwnds(window);
         for hwnd in &list {
             unsafe {
                 ShowWindow(*hwnd as *mut core::ffi::c_void, SW_SHOWNA);
@@ -746,14 +694,14 @@ mod ghost_guard {
 /// 悬浮在桌面上的「幽灵窗口」——即使主窗口缩成任务栏图标，网页仍浮在屏幕上。
 ///
 /// 修复：用 tauri `is_minimized()`（Windows 底层 `IsIconic`，不靠猜尺寸）判断
-/// 主窗口真实状态；最小化 → 立即 `web.hide()`（WebView2 put_IsVisible=false），
-/// 恢复 → 立即 `web.show()`。显式 put_IsVisible 是 WebView2 唯一可靠的视觉同步，
-/// 因为其独立 composition 宿主窗口（Chrome_WidgetWin_0）并不自动跟随宿主最小化。
+/// 主窗口真实状态；最小化 → 立即 `web.hide()` + 原生容器 `SW_HIDE`；
+/// 恢复 → 只发 `window://minimized(false)` 事件，由前端重算中栏矩形后再显示
+/// （避免按旧位置先出现再跳动；开发者模式/折叠/弹层时继续保持隐藏）。
 ///
 /// 触发事件：`WindowEvent::Resized / Moved / ScaleFactorChanged`（最小化与恢复都会触发）。
-/// 幂等：仅在状态翻转时执行一次 hide/show，重复事件无副作用。
+/// 幂等：仅在状态翻转时执行一次 hide，重复事件无副作用。
 pub fn sync_child_webview_visibility(win: &tauri::Window) {
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     let minimized = win.is_minimized().unwrap_or(false);
     // 子 Webview 尚未挂载（网页未加载/未创建）时也静默返回，且不更新翻转缓存
     let Some(web) = win.get_webview(WEB_CHAT_LABEL) else {
@@ -768,17 +716,22 @@ pub fn sync_child_webview_visibility(win: &tauri::Window) {
         // 主窗口最小化：立即隐藏子 Webview，杜绝「幽灵窗口」悬浮桌面
         eprintln!("[WebToExeLhm] 主窗口最小化 → 隐藏内嵌 Webview2 子窗口（防幽灵窗口）");
         let _ = web.hide();
-        // 原生层兜底：ShowWindow(SW_HIDE) 直接作用于容器 HWND——
-        // WebView2 put_IsVisible 只隐内容，宿主窗口可能残留成幽灵窗口，原生层强制隐掉。
+        // 原生层兜底：ShowWindow(SW_HIDE) 直接作用于**全部** WRY_WEBVIEW 容器 HWND——
+        // WebView2 put_IsVisible 只隐内容，宿主窗口可能残留成幽灵窗口；全量枚举
+        // （而非挂载时捕获列表）保证即使容器因移屏/重建更换过 HWND 也能隐藏干净。
         #[cfg(windows)]
-        ghost_guard::hide_native();
+        ghost_guard::hide_native(win);
     } else {
-        // 主窗口恢复：立即重新显示子 Webview
-        eprintln!("[WebToExeLhm] 主窗口恢复 → 显示内嵌 Webview2 子窗口");
-        let _ = web.show();
+        // 主窗口恢复：先原生 SW_SHOWNA 救回被 SW_HIDE 的容器 HWND——put_IsVisible 管不了
+        // 宿主窗口的 WS_CHILD 显隐，不救回则网页最小化后恢复即消失。
+        // 随后**不再**直接 show，只通知前端，由前端等一帧布局落位、重发中栏矩形后再显示：
+        // ① 避免按旧位置先出现、再跳一下的割裂感；
+        // ② 开发者模式/折叠/弹层打开时，前端 applyVisibility 会继续保持隐藏。
+        eprintln!("[WebToExeLhm] 主窗口恢复 → 救回容器 HWND 并通知前端重新落位显隐内嵌 Webview2");
         #[cfg(windows)]
-        ghost_guard::show_native();
+        ghost_guard::show_native(win);
     }
+    let _ = win.emit("window://minimized", minimized);
 }
 
 /// 后台 RPA 探测 Webview 标签：网页插件（web-tool）接入时用**不可见**子 Webview 抓取
@@ -865,10 +818,10 @@ fn sub_webview_data_dir(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, 
 /// 把矩形真正落到子 Webview 上，回读校验**位置与尺寸**，不达标就强制纠正一次。
 ///
 /// ## 为什么位置也要回读（2026-11-15 刘总实测「网页跑到左边」）
-/// Windows 上子 Webview 的坐标是**相对其父窗客户区**的。`mount_web_chat` 里为了根治
-/// 「幽灵窗口」会调 WebView2 的 `SetParentWindow(主窗口)`——一旦父窗换掉，坐标系就被
-/// 重定基，之前 `set_position` 落下的位置随即失效，网页会整体偏到左侧。
-/// 更麻烦的是前端只在「DOM 矩形变了」时才补发（`lastSent` 缓存），原生层歪了就永远不自愈。
+/// Windows 上子 Webview 的坐标是**相对其父窗客户区**的。历史版本为了根治「幽灵窗口」
+/// 调过 WebView2 的 `SetParentWindow(主窗口)`，把坐标系重定基，导致网页整体偏左；
+/// 该调用已移除（内容宿主保持在 wry 的 WS_CHILD 容器内），但位置回读仍保留作兜底：
+/// 前端只在「DOM 矩形变了」时才补发（`lastSent` 缓存），原生层歪了就永远不自愈。
 /// 所以这里不再信任 set_* 的返回值：位置/尺寸都回读，偏差 >2px 就用物理像素再钉一次，
 /// 并把**实际生效**的矩形回传前端，由前端决定是否继续补发。
 ///
@@ -921,13 +874,9 @@ fn apply_web_chat_bounds(
         );
     }
 
-    // 🔑 关键一步：controller 的父窗已被 `bind_parent` 换成主窗口，wry 的 set_bounds
-    // 只把 (0,0) 写进新父窗 → 渲染内容压到左侧工具栏。这里用同一坐标系把内容宿主钉回目标矩形。
-    #[cfg(windows)]
-    ghost_guard::apply_controller_bounds(web, want_x, want_y, want_w as i32, want_h as i32);
-
-    // 以「请求的矩形」为准返回：原生侧已由 SetBounds 钉死实际位置；
-    // wry 的容器回读在换父窗后不再反映真实渲染位置，信它只会让前端反复补发。
+    // 🔑 不再调用 `SetParentWindow`：WebView2 内容宿主保持在 wry 的 WRY_WEBVIEW
+    // （WS_CHILD）容器内，wry 的 set_position/set_size 直接作用于容器，坐标基准稳定；
+    // 最小化时 WS_CHILD 子窗由系统自动隐藏，`web.hide()` 也能命中真正的宿主。
     Ok((x, y, width, height))
 }
 
@@ -977,13 +926,6 @@ pub async fn mount_web_chat(
             .get_window("main")
             .and_then(|w| w.scale_factor().ok())
             .unwrap_or(1.0);
-        // 幽灵窗口：先显式绑定父窗（幂等），再落矩形。
-        // 顺序不能反：SetParentWindow 会把 controller 坐标系换成主窗口左上角，
-        // 先钉矩形再换父窗 → 网页整体跑到左侧工具栏上（且回读发现不了）。
-        #[cfg(windows)]
-        if let Some(main_hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
-            ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
-        }
         // 尺寸同步失败（渲染进程刚重启 / Webview 尚未就绪 / DPI 换算瞬时态）不是致命错误：
         // 网页仍要照常显示，尺寸随后由前端 scheduleBounds(300) 补发一次即可。
         // 直接 ? 抛出去会让前端弹「内部错误，请查看日志」红字，其实网页本身是好的。
@@ -1096,21 +1038,10 @@ pub async fn mount_web_chat(
 
     // 新建 Webview 也补一次兜底注入：与跨站导航同理，个别站点会丢掉 initialization_script
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
-        // 幽灵窗口：捕获本次新建的容器 HWND + 显式绑定父窗口 = 主窗口（刘总要求 #3）
+        // 幽灵窗口：捕获本次新建的 WRY_WEBVIEW（WS_CHILD）容器 HWND，
+        // 最小化时由 ghost_guard 原生 SW_HIDE 兜底（不换父窗，容器即内容宿主）。
         #[cfg(windows)]
-        {
-            ghost_guard::capture_containers(&window, before_containers);
-            if let Ok(main_hwnd) = window.hwnd() {
-                ghost_guard::bind_parent(&web, main_hwnd.0 as isize);
-            }
-            // ⚠️ SetParentWindow 会把子 Webview 的坐标基准换成新父窗的客户区，
-            // 上面 add_child 时定位的位置随之失效（网页整体偏左）。绑完父窗必须
-            // 按同一矩形立刻重钉一次，把位置纠正回中栏。
-            let scale = window.scale_factor().unwrap_or(1.0);
-            if let Err(e) = apply_web_chat_bounds(&web, x, y, width, height, scale) {
-                eprintln!("[WebToExeLhm] 绑定父窗后回写矩形失败（忽略，前端会补发）：{e}");
-            }
-        }
+        ghost_guard::capture_containers(&window, before_containers);
         // 启动屏闸门：前端要求初始隐藏时立即隐藏（add_child 默认可见，
         // 不补这一刀网页会在开机动画上闪现一帧）
         if visible == Some(false) {
@@ -2014,5 +1945,36 @@ mod tests {
             root,
             Path::new("D:/app/src-tauri/target")
         ));
+    }
+
+    /// 幽灵窗口修复的源码契约：最小化必须全量隐藏、恢复必须救回容器。
+    ///
+    /// 用 include_str! 读自身源码断言（与前端 dev-mode-webview-guard.spec.ts 同风格），
+    /// 锁定两条关键接线，防止未来改动回退：
+    ///   1. 最小化分支调 ghost_guard::hide_native(win)——全量枚举（不依赖捕获列表，
+    ///      覆盖容器重建/移屏换 HWND 导致的「最小化残留幽灵窗口」）
+    ///   2. 恢复分支调 ghost_guard::show_native(win)——本次新增：put_IsVisible 管不了
+    ///      宿主容器 WS_CHILD 的 SW_HIDE，不救回则网页最小化后恢复即消失
+    #[cfg(windows)]
+    #[test]
+    fn ghost_window_guard_hide_all_and_restore() {
+        let src = include_str!("app.rs");
+        // ① 最小化分支：必须带窗口参数全量隐藏（hide_native 签名从 () 改成 &Window）
+        assert!(
+            src.contains("ghost_guard::hide_native(win)"),
+            "最小化分支必须全量隐藏（hide_native(win)）"
+        );
+        // ② 恢复分支：必须救回容器（本次修复的关键——show_native 此前从未被调用）
+        assert!(
+            src.contains("ghost_guard::show_native(win)"),
+            "恢复分支必须救回容器（show_native(win)）"
+        );
+        // ③ hide_native / show_native 必须运行时全量枚举（wry_child_hwnds），
+        //    而非依赖挂载时捕获列表 CONTAINERS（容器重建/移屏换 HWND 会使其过期）
+        let list_calls = src.matches("let list = wry_child_hwnds(window);").count();
+        assert!(
+            list_calls >= 2,
+            "hide_native 与 show_native 都必须全量枚举（实际 {list_calls} 处）"
+        );
     }
 }
