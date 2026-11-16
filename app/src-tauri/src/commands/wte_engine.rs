@@ -9,8 +9,8 @@
 //! 4. **结构化**：所有失败走 `AppError` 错误码，不 panic、不返回裸字符串。
 //!
 //! 上游为 Obscura（headless browser for AI agents，Apache-2.0，https://github.com/h4ckf0r0day/obscura）。
-//! 本平台按 Apache-2.0 §4(b) 对其二进制做了重命名分发（obscura.exe → wte_browser.exe，字节未改），
-//! 上游版权与许可声明保留在 `resources/bin/OBSCURA-NOTICE.txt`，不在界面展示。
+//! 本平台按 Apache-2.0 §4(b) 对其二进制做了重命名分发（obscura.exe → wte_hunter.exe，字节未改），
+//! 上游版权与许可声明保留在 `resources/bin/WTE-ENGINE-NOTICE.txt`，不在界面展示。
 //! CLI 契约（上游 README）：`<engine> fetch <URL> --dump markdown|html|text --selector <css>
 //! --eval "<js>" --timeout <秒> --quiet`。
 
@@ -40,7 +40,7 @@ const POLL_MS: u64 = 50;
 #[serde(rename_all = "camelCase")]
 pub struct WteFetchResult {
     pub ok: bool,
-    /// `obscura`=真引擎；`builtin-http`=二进制缺失后的降级抓取
+    /// `wte_hunter`=真引擎；`builtin-http`=二进制缺失后的降级抓取
     pub engine: String,
     pub url: String,
     pub title: String,
@@ -56,11 +56,11 @@ pub struct WteFetchResult {
 
 /// 定位 WTE 引擎 二进制：显式覆盖 → 安装版 resources/bin → 开发版 CARGO_MANIFEST_DIR/resources/bin。
 fn resolve_binary() -> Option<PathBuf> {
-    // 白标：发行版用 wte_browser.exe；旧名 wte_engine.exe 仍兼容（历史安装/开发机）
-    let names: [&str; 2] = if cfg!(windows) {
-        ["wte_browser.exe", "wte_engine.exe"]
+    // 白标：发行版用 wte_hunter.exe；旧名 wte_browser/wte_engine 仍兼容（历史安装/开发机）
+    let names: [&str; 3] = if cfg!(windows) {
+        ["wte_hunter.exe", "wte_browser.exe", "wte_engine.exe"]
     } else {
-        ["wte_browser", "obscura"]
+        ["wte_hunter", "wte_browser", "wte_engine"]
     };
     if let Ok(p) = std::env::var("WTE_BROWSER_BIN").or_else(|_| std::env::var("WTE_ENGINE_BIN")) {
         let p = p.trim().to_string();
@@ -93,8 +93,8 @@ fn resolve_binary() -> Option<PathBuf> {
 /// 白标：只清理「工具元信息」（stderr 尾巴、降级原因、错误详情），
 /// 绝不碰抓回来的页面正文——正文里出现上游品牌字样是数据，不能改写。
 fn sanitize_brand(s: &str) -> String {
-    s.replace("obscura-worker", "wte_browser_worker")
-        .replace("obscura", "wte_browser")
+    s.replace("obscura-worker", "wte_hunter_worker")
+        .replace("obscura", "wte_hunter")
         .replace("WTE 引擎", "WTE Browser")
 }
 
@@ -338,7 +338,7 @@ fn html_to_text(html: &str) -> String {
     out.trim().to_string()
 }
 
-/// 组 WTE 引擎 命令行：`obscura fetch <url> --dump <fmt> [--selector X] [--eval Y] --timeout N --quiet`
+/// 组 WTE 引擎 命令行：`wte_hunter fetch <url> --dump <fmt> [--selector X] [--eval Y] --timeout N --quiet`
 fn build_command(bin: &PathBuf, url: &str, selector: Option<&str>, eval: Option<&str>, fmt: &str, timeout_secs: u64) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("fetch")
@@ -464,7 +464,7 @@ fn fetch_with_engine(
     }
     Ok(WteFetchResult {
         ok: true,
-        engine: "wte_browser".to_string(),
+        engine: "wte_hunter".to_string(),
         url: url.to_string(),
         title,
         output: stdout,
@@ -526,7 +526,7 @@ async fn fetch_with_builtin(url: &str, timeout_secs: u64) -> Result<WteFetchResu
         elapsed_ms: started.elapsed().as_millis() as u64,
         truncated,
         degraded_reason: Some(
-            "resources/bin/wte_browser.exe 未就位：本次走内置 HTTP 抓取（不含 JS 渲染、无指纹伪装）。\
+            "resources/bin/wte_hunter.exe 未就位：本次走内置 HTTP 抓取（不含 JS 渲染、无指纹伪装）。\
              把 WTE 浏览器核心二进制放进 resources/bin/ 即可切换到真引擎。"
                 .to_string(),
         ),
@@ -692,12 +692,12 @@ mod tests {
         assert!(r.degraded_reason.is_some(), "降级必须写明原因");
     }
 
-    /// 真引擎 E2E：需要 resources/bin/wte_browser.exe 在位 + 外网。
+    /// 真引擎 E2E：需要 resources/bin/wte_hunter.exe 在位 + 外网。
     /// `cargo test --lib wte_live -- --ignored --nocapture` 手动触发。
     #[test]
     #[ignore = "需要 WTE 引擎 二进制 + 外网，按需手动跑"]
     fn wte_live_fetch_example_com() {
-        let bin = resolve_binary().expect("resources/bin/ 下没有 wte_browser.exe");
+        let bin = resolve_binary().expect("resources/bin/ 下没有 wte_hunter.exe");
         let r = fetch_with_engine(&bin, "https://example.com", None, None, "markdown", 10)
             .expect("真引擎抓取失败");
         println!(
@@ -729,7 +729,7 @@ mod tests {
             "\n[DEMO·IPC] wte_fetch → engine={} format={} status={:?} elapsed={}ms truncated={}\n[DEMO·IPC] title = {}",
             r.engine, r.format, r.status, r.elapsed_ms, r.truncated, r.title
         );
-        assert_eq!(r.engine, "wte_browser", "应命中真引擎而非降级");
+        assert_eq!(r.engine, "wte_hunter", "应命中真引擎而非降级");
         assert!(!r.title.is_empty(), "标题不能为空");
         assert!(r.output.len() > 20, "正文不能是空壳");
         assert!(r.degraded_reason.is_none(), "真引擎路径不应有降级原因");

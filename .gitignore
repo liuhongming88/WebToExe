@@ -86,3 +86,5 @@ app/src-tauri/resources/bin/wte_engine-worker.exe
 app/src-tauri/resources/bin/*.dll
 app/src-tauri/resources/bin/wte_browser.exe
 app/src-tauri/resources/bin/wte_browser-worker.exe
+app/src-tauri/resources/bin/wte_hunter.exe
+app/src-tauri/resources/bin/wte_hunter-worker.exe

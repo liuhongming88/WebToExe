@@ -777,6 +777,25 @@ async function clearCache() {
       <svg class="ag-arrow" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
     </button>
 
+    <!-- 开源许可声明：第三方组件的归属与许可在此面板披露（协议要求），主界面不展示第三方品牌 -->
+    <details class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
+      <summary style="cursor: pointer; color: #cbd5e1;">开源许可声明（第三方组件归属）</summary>
+      <p style="margin: 8px 0 6px;">本产品包含以下按开源许可证分发的第三方组件，其版权归原作者所有；本产品对这些组件不主张原创，分发时未修改其源代码：</p>
+      <ul style="margin: 0 0 6px 18px; padding: 0;">
+        <li>
+          <strong>WTE 引擎渲染内核</strong>（<code>resources/bin/wte_hunter.exe</code>，Apache-2.0）：
+          来自 Apache-2.0 授权的开源无头浏览器项目，版权归 Obscura contributors；
+          随包分发时仅重命名可执行文件、未做任何代码修改。
+        </li>
+        <li>
+          完整归属与许可声明：<code>resources/bin/WTE-ENGINE-NOTICE.txt</code>；
+          许可证全文：<code>https://www.apache.org/licenses/LICENSE-2.0</code>；
+          上游项目地址：<code>https://github.com/h4ckf0r0day/obscura</code>。
+        </li>
+      </ul>
+      <p style="margin: 0;">如与随包文件内容不一致，以 <code>resources/bin/WTE-ENGINE-NOTICE.txt</code> 为准。</p>
+    </details>
+
     <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
     <div class="hero">
       <div class="hero-main">

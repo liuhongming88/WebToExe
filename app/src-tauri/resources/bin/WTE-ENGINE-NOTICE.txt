@@ -1,7 +1,7 @@
-WTE 浏览器核心（wte_browser.exe）
+WTE 引擎内核（wte_hunter.exe）
 ================================
 
-本目录下的 wte_browser.exe 及其 runtime DLL 随 WebToExeLhm 一起分发，
+本目录下的 wte_hunter.exe 及其 runtime DLL 随 WebToExeLhm 一起分发，
 为平台的「WTE 引擎」抓取能力提供底层渲染内核（单页 fetch 路径）。
 
 开源归属（Apache License 2.0，必须保留）
@@ -15,13 +15,13 @@ WTE 浏览器核心（wte_browser.exe）
 
 发行内容裁剪（体积考虑）
 ----------------------
-平台只使用单页 fetch 能力，因此**只分发 wte_browser.exe + vcruntime140*.dll**；
+平台只使用单页 fetch 能力，因此**只分发 wte_hunter.exe + vcruntime140*.dll**；
 上游包里的 worker 子进程（约 69.77MiB，仅供并发多页 scrape 使用）**不随包分发**。
 
 获取/替换方式
 ------------
     https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-windows.zip
-解包后把 obscura.exe 重命名为 wte_browser.exe，连同 vcruntime140.dll /
+解包后把 obscura.exe 重命名为 wte_hunter.exe，连同 vcruntime140.dll /
 vcruntime140_1.dll 一起放进本目录即可（体积约 76MiB）。
 本二进制不入 git（见 .gitignore）。
 

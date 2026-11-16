@@ -792,7 +792,7 @@ register(
         suggestion: "换 URL 或加 wait_for_selector；仍失败则改用 fetch_url_text 直取文本。",
       });
     }
-    if (r.engine !== "wte_browser") {
+    if (r.engine !== "wte_hunter") {
       // 降级必须让主脑看见，否则会把「无 JS 渲染的文本」当成真·渲染结果
       ctx.onProgress?.(`WTE 引擎 降级：${r.degradedReason ?? "二进制未就位"}`);
     }
