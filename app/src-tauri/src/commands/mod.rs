@@ -7,7 +7,6 @@ pub mod build;
 pub mod computer_use;
 pub mod craft;
 pub mod env;
-pub mod exe;
 pub mod fetch_url;
 pub mod gateway;
 pub mod gui_probe;

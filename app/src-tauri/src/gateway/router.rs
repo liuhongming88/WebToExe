@@ -7,8 +7,11 @@
 //! - OPTIONS                    → CORS 预检（CorsLayer::permissive）
 //! - 其它                       → { error:{message,type,code} }（对齐 not_found / model_not_found / bad_messages）
 //!
-//! 鉴权：匿名免 Key 契约——不强制校验 Authorization（插件携带占位 Bearer dsh-free，
-//! 网关接受一切，仅硅基流动模型（需 key）读环境变量取真实 key）。
+//! 鉴权（V8.1 本地 AI 算力总控台）：
+//! `/v1/chat/completions` 接受两种凭据，二者其一即放行——
+//! 1. 动态 token（客户端 Rust 经 `gateway_token()` 取，内存态、不落盘）；
+//! 2. 外部固定 Key（`gateway_external_key_get` 生成，DPAPI 落盘，供 Cursor/Cline 等外部 Agent 调用）。
+//! 都不匹配 → 401。硅基流动等需 Key 渠道的密钥由渠道 `apiKeyRef` 指向 DPAPI 密文。
 
 use axum::body::Body;
 use axum::extract::State;
@@ -192,7 +195,9 @@ async fn health(State(state): State<GatewayState>) -> impl IntoResponse {
         "port": state.port,
         // 跟随 Cargo 包版本，避免发版后 /health 仍报旧号（曾硬编码 6.2.0-rust）
         "version": concat!(env!("CARGO_PKG_VERSION"), "-rust"),
-        "auth": "dynamic-token",
+        "auth": "dynamic-token|external-key",
+        "externalKey": crate::gateway::external_key_opt().is_some(),
+        "sources": catalog::pool().len(),
     }))
 }
 
@@ -275,7 +280,7 @@ async fn models() -> impl IntoResponse {
             "inputModalities": ["text", "image"],
         }),
     ];
-    for m in catalog::pool() {
+    for m in catalog::pool().iter() {
         let modalities = if m.vision { json!(["text", "image"]) } else { json!(["text"]) };
         data.push(json!({
             "id": m.id, "object": "model", "created": 0, "owned_by": "free-pool",
@@ -292,9 +297,16 @@ async fn chat_completions(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    // —— 动态 Token 鉴权（安全加固）：不匹配 → 401 ——
-    if !check_auth(&headers, &state.token) {
-        return json_error(401, "未授权：缺少或错误的动态 Token。请从客户端获取 token。", "unauthorized");
+    // —— 鉴权（V8.1）：动态 token 或外部固定 Key，二者其一 ——
+    let external_ok = crate::gateway::external_key_opt()
+        .map(|k| check_auth(&headers, &k))
+        .unwrap_or(false);
+    if !check_auth(&headers, &state.token) && !external_ok {
+        return json_error(
+            401,
+            "未授权：缺少或错误的凭据（动态 Token 或网关外部 Key）。",
+            "unauthorized",
+        );
     }
     // —— 每日配额熔断（防脚本爆破）：超限 → 429 ——
     if let Some(err) = check_quota(&state.quota) {
@@ -344,7 +356,7 @@ async fn chat_completions(
         match catalog::find_pool_model(model) {
             Some(entry) => {
                 upstream::stream_model(
-                    entry,
+                    &entry,
                     body.clone(),
                     state.siliconflow_key.clone(),
                     &state.circuit,

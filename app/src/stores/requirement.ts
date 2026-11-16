@@ -580,6 +580,9 @@ export function isChatOnlyIntent(text: string): boolean {
   if (chars <= CHAT_ONLY_MIN_CHARS) return false;
   if (/```/.test(t)) return false;
   const head = t.slice(0, CHAT_ONLY_HEAD_CHARS);
+  // 强代码信号（动词 + 交付物）一旦命中，绝不当成聊天放走：
+  // 「用 HTML 写一个…大屏，直接给完整代码」这类长需求也必须在开头被认出来。
+  if (CODE_REQUEST_RE.test(head)) return false;
   if (EXEC_PHRASE_RE.test(head) || EXEC_OBJECT_RE.test(head) || NEED_DELIVERABLE_RE.test(head))
     return false;
   return true;
@@ -601,11 +604,23 @@ const BUILD_OBJECT_RE =
   /^(把|将)(当前|这个|已有|现有)?(项目|工程|代码|源码|程序|应用)?(重新|再次|再)?(编译|构建|打包)(一下|下)?/i;
 
 /**
+ * 强代码需求信号（修复「用 HTML 写一个…大屏」被判成纯聊天）。
+ *
+ * 中文需求常把技术名词放在动词前（「用 HTML 写一个…大屏，直接给完整代码」），
+ * 句首前缀正则匹配不到任何构建动词，于是整条需求掉进 CHAT 只回话。
+ * 这里改为「构建动词 + 20 字内出现交付物/技术名词」：既能抓住这类句式，
+ * 又不会把技术讨论里孤立的「代码」「生成」当成任务（长文讨论另有 isChatOnlyIntent 拦截）。
+ */
+const CODE_REQUEST_RE =
+  /(写|做|实现|开发|制作|生成|创建|搭建|输出|给我|提供|来|整|搞)[^。；\n]{0,20}(代码|源码|html|css|javascript|js|页面|网页|大屏|看板|图表|折线图|柱状图|可视化|组件|程序|脚本|工具|游戏|应用|app|api|界面|窗口|模块)/i;
+
+/**
  * 统一意图分类（同步、确定性、可单测）：
  * 1. 创建 / 修改优先于构建，避免「写代码并编译」被截成只编译旧项目；
  * 2. 显式构建指令优先于长文本聊天判定；
- * 3. 分析优先于 CHAT_ONLY，确保项目分析仍注入本地源码；
- * 4. 没有明确执行信号时一律 CHAT，绝不靠猜测触发工具链。
+ * 3. 分析优先于强代码信号：确保「分析一下这段代码」不会变成生成任务；
+ * 4. 强代码信号（动词 + 交付物）一律 CREATE，绝不掉进纯聊天分支；
+ * 5. 没有明确执行信号时一律 CHAT，绝不靠猜测触发工具链。
  */
 export function classifyUserIntent(text: string): UserIntent {
   const t = String(text || "").trim();
@@ -614,6 +629,7 @@ export function classifyUserIntent(text: string): UserIntent {
   if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t)) return "MODIFY";
   if (BUILD_PREFIX_RE.test(t) || BUILD_OBJECT_RE.test(t)) return "BUILD";
   if (isAnalyzeIntent(t)) return "ANALYZE";
+  if (CODE_REQUEST_RE.test(t)) return "CREATE";
   return "CHAT";
 }
 

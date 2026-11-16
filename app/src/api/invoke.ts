@@ -830,6 +830,48 @@ export interface ProviderHealthPayload {
   note: string;
 }
 
+/** V8.1 我的模型源：单个模型（OpenAI 兼容 chat/completions） */
+export interface UpstreamModel {
+  id: string;
+  name?: string;
+  description?: string;
+  vision?: boolean;
+}
+
+/** V8.1 我的模型源：一个私有渠道（付费 Key / 中转站 / 自建服务） */
+export interface UpstreamChannel {
+  id: string;
+  source?: string;
+  endpoint: string;
+  priority?: number;
+  models: UpstreamModel[];
+  /** 读取时后端补充：该渠道是否已存私有 Key（DPAPI 密文） */
+  hasKey?: boolean;
+  /** 保存时使用：新填/更新的明文 Key（只用于本次加密落盘，不写配置文件） */
+  apiKey?: string;
+  /** 保存时使用：清除该渠道已存 Key */
+  clearKey?: boolean;
+}
+
+export interface UpstreamsPayload {
+  ok: boolean;
+  path: string;
+  channels: UpstreamChannel[];
+  /** 当前聚合后的模型总数（内置免费池 + 私有源） */
+  poolCount: number;
+  port: number;
+  baseUrl: string;
+  /** 环境变量覆盖了配置路径时的实际路径（提示用户保存不生效） */
+  envOverride?: string | null;
+}
+
+export interface GatewayExternalKeyPayload {
+  ok: boolean;
+  key: string;
+  baseUrl: string;
+  model: string;
+}
+
 export const api = {
   pickProjectDir: () => invoke<{ path: string | null }>("pick_project_dir"),
   /** 未选目录时自动在默认工作区建项目目录（需求词 + 时间戳），返回英文物理目录名 */
@@ -1175,6 +1217,18 @@ export const api = {
    * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
    */
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
+  /** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
+  gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),
+  /** V8.1：保存模型源（私有 Key DPAPI 加密落盘 + 网关模型池热重载） */
+  gatewayUpstreamsSave: (channels: UpstreamChannel[]) =>
+    invoke<{ ok: boolean; path: string; count: number; poolCount: number; envOverride?: string | null }>(
+      "gateway_upstreams_save",
+      { config: { channels } },
+    ),
+  /** V8.1：获取网关外部固定 Key（供 Cursor / Cline 等外部 Agent 直接调用本地网关） */
+  gatewayExternalKeyGet: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_get"),
+  /** V8.1：轮换外部固定 Key（旧 Key 立刻失效） */
+  gatewayExternalKeyRotate: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_rotate"),
   /**
    * V8.0 阻断修复：本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）。
    * Rust 底层请求 127.0.0.1:8787，不通自动扫 8788/8789；前端绝不直连端口。

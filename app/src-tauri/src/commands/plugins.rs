@@ -1449,6 +1449,11 @@ pub fn secret_load(plugin_id: &str) -> Option<String> {
     String::from_utf8(plain).ok()
 }
 
+/// 密钥是否已存在（只查文件，不解密、不读明文）。
+pub fn secret_exists(plugin_id: &str) -> bool {
+    secret_dir().join(format!("{plugin_id}.bin")).is_file()
+}
+
 /// 删除密钥（卸载插件时调用；幂等）。
 pub fn secret_clear(plugin_id: &str) {
     let _ = std::fs::remove_file(secret_dir().join(format!("{plugin_id}.bin")));

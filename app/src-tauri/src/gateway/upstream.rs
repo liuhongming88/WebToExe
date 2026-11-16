@@ -81,11 +81,23 @@ async fn call_upstream(
         .post(entry.endpoint.as_str())
         .json(&body)
         .timeout(UPSTREAM_TIMEOUT);
-    // 免 Key 通道无鉴权；硅基流动（needsKey）带 Bearer
-    if entry.source == "siliconflow" {
-        if let Some(k) = api_key {
-            req = req.bearer_auth(k);
-        }
+    // 鉴权（V8.1 多源聚合）：
+    // - 渠道带 apiKeyRef → 解密 secrets/<ref>.bin（DPAPI）注入 Bearer 私有 Key；
+    // - 否则 source=="siliconflow" → 用环境变量 SILICONFLOW_API_KEY 兜底；
+    // - 其余免 Key 通道（OVH 匿名档 / kilo / pollinations）不加任何凭据。
+    let entry_key = entry
+        .api_key_ref
+        .as_deref()
+        .and_then(crate::commands::plugins::secret_load);
+    // 只有「内置的官方硅基流动端点」才允许用环境变量 Key 兜底：
+    // 用户自定义渠道即便 source 写成 siliconflow，也绝不把本机环境凭据发给任意地址。
+    let official_siliconflow =
+        entry.source == "siliconflow" && entry.endpoint == catalog::SILICONFLOW_CHAT;
+    let bearer = entry_key
+        .as_deref()
+        .or(if official_siliconflow { api_key } else { None });
+    if let Some(k) = bearer {
+        req = req.bearer_auth(k);
     }
     let resp = req
         .send()

@@ -12,7 +12,7 @@
 //!   4. 轮次上限 max_turns，超过直接熔断报错，防止无限死循环。
 //!
 //! 编译与主脑调用均以闭包注入（`compiler` / `model`）：
-//!   - 生产环境：`gpp_compile` 真实调用 g++；主脑由前端驱动；
+//!   - 生产环境：`gpp_build` 真实调用 g++ 产出 exe；主脑由 `brain::brain_protocol_build` 异步驱动；
 //!   - 测试环境：注入 Mock 编译器与 Mock 主脑，保证 cargo test 不依赖真实工具链。
 //!
 //! 该模块为纯核心逻辑（不持有 tauri AppHandle），可在无 GUI 环境下单元测试。
@@ -39,8 +39,8 @@ use tokio::sync::oneshot;
 /// `Guardian`（连续 2 次同一编译错误即熔断）与 `ReadGuard`（同目标连读 3 次熔断），
 /// 放宽轮次不会削弱它们——反复撞同一堵墙早在第 3 轮就被拦下。
 ///
-/// 生产 IPC 单步入口由前端持有轮次计数；完整循环 `run_loop` 也以此作为建议上限。
-/// `#[allow(dead_code)]`：目前生产走单步 `orchestrator_step`，此常量供前端/完整循环接入时使用。
+/// 生产链路（`brain::brain_protocol_build`）也以 8 轮为上限；完整循环 `run_loop` 同样以此作为建议上限。
+/// `#[allow(dead_code)]`：生产走异步主循环，此常量供完整循环接入与单测使用。
 #[allow(dead_code)]
 pub const DEFAULT_MAX_TURNS: usize = 8;
 /// 单轮编译 stderr 清洗后回传主脑的错误行上限（g++ note/caret 很啰嗦，只保留 error: 行）。
@@ -1101,7 +1101,7 @@ impl ReadGuard {
 }
 
 // ---------------------------------------------------------------------------
-// 主脑动作执行引擎（execute_agent_action）+ 编译错误结构化提取
+// 编译错误结构化提取
 // ---------------------------------------------------------------------------
 
 /// 单条编译错误（g++ `file:line:col: error: msg` 结构化）。
@@ -1114,70 +1114,6 @@ pub struct CompileError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column: Option<u32>,
     pub message: String,
-}
-
-/// compile 动作的完整结果（含错误详情，回传主脑）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompileResult {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exe_path: Option<String>,
-    /// 结构化错误：file/line/column/message（主脑据此定位修复）
-    pub errors: Vec<CompileError>,
-}
-
-/// 动作执行失败详情（回传主脑的机器可读错误）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentActionError {
-    /// "AI_PROTOCOL_ERROR" | "ORCH_PATCH_FAILED" | "NOT_FOUND" | "AMBIGUOUS" | "ORCH_COMPILE_FAILED" ...
-    pub code: String,
-    pub detail: String,
-}
-
-/// execute_agent_action 的统一返回（结构化，供主脑/前端消费）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentActionResult {
-    /// "write_file" | "apply_patch" | "compile" | "finish"
-    pub kind: String,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// compile 动作才填充
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compile: Option<CompileResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<AgentActionError>,
-}
-
-impl AgentActionResult {
-    fn done(kind: &str, path: Option<String>, message: Option<String>) -> Self {
-        Self {
-            kind: kind.into(),
-            ok: true,
-            path,
-            message,
-            compile: None,
-            error: None,
-        }
-    }
-    fn failed(kind: &str, path: Option<String>, code: &str, detail: String) -> Self {
-        Self {
-            kind: kind.into(),
-            ok: false,
-            path,
-            message: None,
-            compile: None,
-            error: Some(AgentActionError {
-                code: code.into(),
-                detail,
-            }),
-        }
-    }
 }
 
 /// 从 g++ stderr 提取结构化编译错误（`file:line:col: error: msg`）。
@@ -1267,145 +1203,6 @@ fn compile_feedback(stderr: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// 主脑动作执行引擎：解析主脑传来的 JSON 并执行，返回结构化结果。
-///
-/// 这是 V6.0「主脑协议执行引擎」的统一入口：
-///   - write_file  → 落盘；
-///   - apply_patch → **模糊匹配（去除全部空白后唯一命中才替换）**，否则错误详情（NOT_FOUND/AMBIGUOUS）；
-///   - compile     → 触发 g++ 全量编译，失败时**提取 file:line:col 错误详情**回传主脑；
-///   - finish      → 结束。
-///
-/// 任何动作失败**不抛错**，而是返回 `ok:false + error`（结构化详情），由调用方
-/// （前端/主脑循环）决定下一步；只有 JSON 彻底无法解析才返回 Err。
-pub fn execute_agent_action(
-    root: &Path,
-    action_json: &str,
-) -> Result<AgentActionResult, OrchestratorError> {
-    let action = parse_action(action_json)?;
-    match &action {
-        BrainAction::WriteFile { path, content } => {
-            write_file(root, path, content)?;
-            Ok(AgentActionResult::done("write_file", Some(path.clone()), None))
-        }
-        BrainAction::ApplyPatch {
-            path,
-            search,
-            replace,
-        } => {
-            if let Err(e) = apply_patch(root, path, search, replace) {
-                let detail = e.to_string();
-                let code = if detail.contains("NOT_FOUND") {
-                    "NOT_FOUND"
-                } else if detail.contains("AMBIGUOUS") {
-                    "AMBIGUOUS"
-                } else {
-                    "ORCH_PATCH_FAILED"
-                };
-                return Ok(AgentActionResult::failed(
-                    "apply_patch",
-                    Some(path.clone()),
-                    code,
-                    detail,
-                ));
-            }
-            Ok(AgentActionResult::done(
-                "apply_patch",
-                Some(path.clone()),
-                None,
-            ))
-        }
-        BrainAction::Compile {} => {
-            let outcome = gpp_build(root);
-            let errors = extract_compile_errors(&outcome.stderr);
-            let compile = CompileResult {
-                ok: outcome.ok,
-                exe_path: outcome.exe_path.as_ref().map(|p| p.display().to_string()),
-                errors,
-            };
-            if outcome.ok {
-                Ok(AgentActionResult {
-                    kind: "compile".into(),
-                    ok: true,
-                    path: None,
-                    message: Some("编译通过".into()),
-                    compile: Some(compile),
-                    error: None,
-                })
-            } else {
-                Ok(AgentActionResult {
-                    kind: "compile".into(),
-                    ok: false,
-                    path: None,
-                    message: None,
-                    compile: Some(compile),
-                    error: Some(AgentActionError {
-                        code: "ORCH_COMPILE_FAILED".into(),
-                        detail: compile_feedback(&outcome.stderr),
-                    }),
-                })
-            }
-        }
-        BrainAction::Finish { message } => {
-            Ok(AgentActionResult::done("finish", None, Some(message.clone())))
-        }
-        // V6.3：load_tool 需异步拉起插件 Node 进程加载全文，单步 IPC 无此上下文。
-        // 返回结构化失败码，调用方识别后走 `brain_protocol_build` 主循环拦截路径。
-        BrainAction::LoadTool { tool_id } => Ok(AgentActionResult::failed(
-            "load_tool",
-            Some(tool_id.clone()),
-            "LOAD_TOOL_INTERCEPTED",
-            "load_tool 应由主循环拦截加载插件全文，不能作为独立单步动作执行".into(),
-        )),
-        // V6.3：auto_install_exe 需异步搜索 + 可能挂起等待用户点选，单步 IPC 无此上下文。
-        // 返回结构化失败码，插件管家主循环识别后走搜索/封装/挂起路径。
-        BrainAction::AutoInstallExe { keyword } => Ok(AgentActionResult::failed(
-            "auto_install_exe",
-            Some(keyword.clone()),
-            "AUTO_INSTALL_INTERCEPTED",
-            "auto_install_exe 应由插件管家主循环拦截执行（搜索→封装/挂起），不能作为独立单步动作执行".into(),
-        )),
-        BrainAction::ScavengeSkill { keyword, task } => Ok(AgentActionResult::failed(
-            "scavenge_skill",
-            Some(format!("{keyword}|{task}")),
-            "SCAVENGE_INTERCEPTED",
-            "scavenge_skill 应由插件管家主循环拦截执行（GitHub 搜索→评估→黄卡→安装→恢复），不能作为独立单步动作执行".into(),
-        )),
-        // 感知动作（只读）：单步 IPC 无「回灌主脑」上下文，返回结构化失败码。
-        // 生产主循环 brain_protocol_build 用 observe_action 拦截执行。
-        BrainAction::ListDir { .. } => Ok(AgentActionResult::failed(
-            "list_dir",
-            None,
-            "OBSERVE_INTERCEPTED",
-            "list_dir 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
-        )),
-        BrainAction::ReadFile { .. } => Ok(AgentActionResult::failed(
-            "read_file",
-            None,
-            "OBSERVE_INTERCEPTED",
-            "read_file 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
-        )),
-        BrainAction::SearchCode { .. } => Ok(AgentActionResult::failed(
-            "search_code",
-            None,
-            "OBSERVE_INTERCEPTED",
-            "search_code 应由主循环 observe_action 执行（只读回灌，单步 IPC 无此上下文）".into(),
-        )),
-        BrainAction::RunTest { .. } => Ok(AgentActionResult::failed(
-            "run_test",
-            None,
-            "OBSERVE_INTERCEPTED",
-            "run_test 应由主循环 observe_action 执行（白名单，单步 IPC 无此上下文）".into(),
-        )),
-        // ask_user 需要挂起等前端回传，单步 IPC 无此上下文，拦截拒绝（与感知动作同构）。
-        BrainAction::AskUser { .. } => Ok(AgentActionResult::failed(
-            "ask_user",
-            None,
-            "ASK_INTERCEPTED",
-            "ask_user 应由主循环拦截并挂起等用户回答（单步 IPC 无此上下文）".into(),
-        )),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1540,44 +1337,6 @@ fn find_gpp() -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// 真实编译：对 src/ 下全部源文件执行 `g++ -std=c++17 -fsyntax-only`。
-///
-/// 采用语法门禁而非全量构建：聚焦「编译是否通过 + 带回错误」，不产出 exe，
-/// 与 commands::syntax_check 的门禁范式一致，足够支撑主脑迭代修复闭环。
-pub fn gpp_compile(root: &Path) -> CompileOutcome {
-    let Some(gpp) = find_gpp() else {
-        return CompileOutcome::new(false, "找不到 g++ 编译器（内置工具链缺失且 PATH 无 g++）");
-    };
-    let sources = security::collect_sources(root);
-    if sources.is_empty() {
-        return CompileOutcome::new(false, "没有可编译的 .cpp 源文件（src/ 下为空）");
-    }
-    let includes = security::collect_include_dirs(root);
-    let mut cmd = std::process::Command::new(&gpp);
-    cmd.args(["-std=c++17", "-fsyntax-only", "-finput-charset=UTF-8"]);
-    for inc in &includes {
-        cmd.arg("-I").arg(dunce::simplified(inc));
-    }
-    for src in &sources {
-        cmd.arg(dunce::simplified(src));
-    }
-    cmd.current_dir(dunce::simplified(root));
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不闪控制台黑框
-    }
-    match cmd.output() {
-        Ok(out) => CompileOutcome::new(
-            out.status.success(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        ),
-        Err(e) => CompileOutcome::new(false, format!("g++ 启动失败：{e}")),
-    }
 }
 
 /// 从 task_root 沿父目录向上（≤3 层）找第一个含 `.wte/meta.json` 的目录（项目根）。
@@ -1726,11 +1485,11 @@ fn replace_or_push(args: &mut Vec<String>, prefix: &str, value: String) {
 
 /// 主脑调度循环。
 ///
-/// `#[allow(dead_code)]`：生产 IPC 走单步 `orchestrator_step`（前端持有轮次计数）；
-/// 本函数是完整的自驱动循环（内置轮次计数与熔断），供需要整循环语义的接入方使用。
+/// `#[allow(dead_code)]`：生产链路走 `brain::brain_protocol_build`（异步流式、事件推送）；
+/// 本函数是完整的同步自驱动循环（内置轮次计数与熔断），保留供需要整循环语义的接入方与单测使用。
 ///
 /// - `first_text`：前端传来的第一轮大模型 API 返回文本；
-/// - `compiler`：编译钩子（生产用 `gpp_compile`，测试用 Mock）；
+/// - `compiler`：编译钩子（生产用 `gpp_build`，测试用 Mock）；
 /// - `model`：下一轮主脑调用（入参为清洗后的 stderr，返回新的 JSON 文本）；
 /// - `max_turns`：轮次上限，超过熔断报 `MaxTurnsExceeded`。
 ///
@@ -1958,73 +1717,6 @@ pub fn brain_build(
     }
 
     Err(OrchestratorError::MaxTurnsExceeded { turns: max_turns })
-}
-
-/// 单步执行：接收大模型返回文本 → 解析动作 → 执行 → 触发一次 g++ 编译。
-/// 返回动作记录、编译是否通过及清洗后的 stderr（供前端决定下一轮或交给主脑）。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StepOutcome {
-    pub action: ExecutedAction,
-    pub compile_ok: bool,
-    /// 编译通过时为空
-    pub feedback: String,
-}
-
-/// orchestrator_step(root, brainText) -> StepOutcome
-///
-/// 前端拿到主脑 JSON 文本后调用本命令；`feedback` 非空时说明编译失败，
-/// 前端应把 feedback 交给主脑并再次调用，直到 `compile_ok` 或达到轮次上限
-/// （轮次计数由前端持有，与 `DEFAULT_MAX_TURNS` 对齐）。
-#[tauri::command]
-pub fn orchestrator_step(
-    root: String,
-    brain_text: String,
-) -> Result<StepOutcome, AppError> {
-    let root = security::validate_project_root(&root)?;
-    let action = parse_action(&brain_text)?;
-    let kind = action_kind(&action).to_string();
-    let path = match &action {
-        BrainAction::WriteFile { path, .. }
-        | BrainAction::ApplyPatch { path, .. } => path.clone(),
-        BrainAction::Finish { .. } => String::new(),
-        BrainAction::Compile {} => String::new(),
-        BrainAction::LoadTool { tool_id } => tool_id.clone(),
-        BrainAction::AutoInstallExe { keyword } => keyword.clone(),
-        BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
-        BrainAction::ListDir { path } => path.clone(),
-        BrainAction::ReadFile { path } => path.clone(),
-        BrainAction::SearchCode { path, .. } => path.clone(),
-        BrainAction::RunTest { cmd } => cmd.clone(),
-        BrainAction::AskUser { question, .. } => question.clone(),
-    };
-    // 感知动作（只读）：不触发编译，结果作为 feedback 回传（供前端决定下一轮或交给主脑）
-    if is_observe_action(&action) {
-        let observe = observe_action(&root, &action)?.unwrap_or_default();
-        return Ok(StepOutcome {
-            action: ExecutedAction { kind, path },
-            compile_ok: true,
-            feedback: observe,
-        });
-    }
-    if let Some(message) = execute_action(&root, &action)? {
-        // finish：无编译步骤
-        return Ok(StepOutcome {
-            action: ExecutedAction { kind, path },
-            compile_ok: true,
-            feedback: message,
-        });
-    }
-    let outcome = gpp_compile(&root);
-    Ok(StepOutcome {
-        action: ExecutedAction { kind, path },
-        compile_ok: outcome.ok,
-        feedback: if outcome.ok {
-            String::new()
-        } else {
-            clean_stderr(&outcome.stderr)
-        },
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2775,72 +2467,6 @@ mod tests {
         assert!(errors[1].message.contains("expected"));
         assert_eq!(errors[2].line, None);
         assert!(errors[2].message.contains("missing include"));
-    }
-
-    // ---- execute_agent_action：write_file 落盘 ----
-    #[test]
-    fn execute_agent_write_file_lands_and_reports() {
-        let dir = tmp_dir("agent-write");
-        let json = r#"{"action": "write_file", "path": "src/main.cpp", "content": "int main() { return 0; }"}"#;
-        let r = execute_agent_action(&dir, json).unwrap();
-        assert!(r.ok);
-        assert_eq!(r.kind, "write_file");
-        assert_eq!(r.path.as_deref(), Some("src/main.cpp"));
-        assert!(dir.join("src/main.cpp").is_file());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- execute_agent_action：apply_patch 唯一命中 → 替换成功 ----
-    #[test]
-    fn execute_agent_apply_patch_unique_hit() {
-        let dir = tmp_dir("agent-patch");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/main.cpp"), "int main() {\n    int x = 1;\n    return 0;\n}\n").unwrap();
-        // 主脑 search 用不同缩进（2 空格）→ 模糊匹配唯一命中 → 替换
-        let json = r#"{"action": "apply_patch", "path": "src/main.cpp", "search": "  int x = 1;", "replace": "  int x = 42;"}"#;
-        let r = execute_agent_action(&dir, json).unwrap();
-        assert!(r.ok, "应命中并替换：{:?}", r.error);
-        assert_eq!(r.kind, "apply_patch");
-        let after = std::fs::read_to_string(dir.join("src/main.cpp")).unwrap();
-        assert!(after.contains("int x = 42;"));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- execute_agent_action：apply_patch 不唯一 → 返回错误详情（不抛错）----
-    #[test]
-    fn execute_agent_apply_patch_ambiguous_returns_detail() {
-        let dir = tmp_dir("agent-ambig");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        // 同一片段出现两次 → 去除空白后命中 2 处 → AMBIGUOUS
-        std::fs::write(dir.join("src/main.cpp"), "int a = 1;\nint a = 1;\n").unwrap();
-        let json = r#"{"action": "apply_patch", "path": "src/main.cpp", "search": "int a = 1;", "replace": "int a = 2;"}"#;
-        let r = execute_agent_action(&dir, json).unwrap();
-        assert!(!r.ok, "应返回失败结果而非抛错");
-        let err = r.error.expect("失败应带 error 详情");
-        assert_eq!(err.code, "AMBIGUOUS");
-        assert!(err.detail.contains("命中 2 处"), "详情应含命中次数：{}", err.detail);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- execute_agent_action：finish 返回消息 ----
-    #[test]
-    fn execute_agent_finish_returns_message() {
-        let dir = tmp_dir("agent-finish");
-        let json = r#"{"action": "finish", "message": "任务已完成"}"#;
-        let r = execute_agent_action(&dir, json).unwrap();
-        assert!(r.ok);
-        assert_eq!(r.kind, "finish");
-        assert_eq!(r.message.as_deref(), Some("任务已完成"));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    // ---- execute_agent_action：坏 JSON → Err（AI_PROTOCOL_ERROR 语义）----
-    #[test]
-    fn execute_agent_bad_json_errors() {
-        let dir = tmp_dir("agent-badjson");
-        let err = execute_agent_action(&dir, "{action: write_file, path: x}").unwrap_err();
-        assert!(matches!(err, OrchestratorError::JsonParse(_) | OrchestratorError::NoJson));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ---- finish 动作直接结束 ----

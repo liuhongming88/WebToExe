@@ -38,9 +38,15 @@
 //! ```
 //! `source` 决定上游鉴权方式：`"siliconflow"` 才会带 `Authorization: Bearer <key>`
 //! （key 来自环境变量 SILICONFLOW_API_KEY）；其余渠道免 Key 直连。
+//!
+//! V8.1【本地 AI 算力总控台 · 多源聚合】：
+//! - 渠道可带 `apiKeyRef`：指向 `%APPDATA%/WebToExeLhm/secrets/<ref>.bin`（DPAPI 密文），
+//!   upstream 调用时解密并注入 `Authorization: Bearer`，明文永不落盘/不写日志；
+//! - 用户私有 Key / 付费中转站与内置免费池同池聚合，统一由 auto 调度与自动降级；
+//! - `reload_pool()` 支持保存模型源后热重载，无需重启网关。
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 
@@ -67,51 +73,67 @@ pub struct ModelEntry {
     pub vision: bool,
     /// auto/fast 排序优先级（越小越优先；内置池按 source 先验推导，外部可覆盖）
     pub priority: u8,
+    /// 私有 Key 引用（`secrets/<ref>.bin`，DPAPI 密文）；None = 免 Key 直连。
+    pub api_key_ref: Option<String>,
 }
 
-/// 动态免 Key 免费模型池（内置 seed + upstreams.json overlay，惰性初始化一次）。
-static POOL: OnceLock<Vec<ModelEntry>> = OnceLock::new();
+/// 动态模型池（内置 seed + upstreams.json overlay）。
+/// V8.1：OnceLock 只守「槽位」，池内容用 RwLock<Arc<...>> 持有，支持热重载；
+/// Arc 让读侧零拷贝拿到快照，重载时原子换指针，调用中的请求不受影响。
+static POOL: OnceLock<RwLock<Arc<Vec<ModelEntry>>>> = OnceLock::new();
 
-/// 当前模型池（首次调用时初始化；找不到 upstreams.json 则纯内置池）。
-pub fn pool() -> &'static Vec<ModelEntry> {
-    POOL.get_or_init(|| {
-        let mut pool = builtin_seed();
-        match load_upstreams() {
-            Some(ext) => overlay(&mut pool, ext),
-            None => eprintln!("[gateway-rust] upstreams.json 未找到或解析失败，使用内置免费池（28 款）"),
-        }
-        pool
-    })
+fn pool_slot() -> &'static RwLock<Arc<Vec<ModelEntry>>> {
+    POOL.get_or_init(|| RwLock::new(Arc::new(build_pool())))
 }
 
-/// 按 id 查免 Key 池目录条目。
-pub fn find_pool_model(id: &str) -> Option<&'static ModelEntry> {
-    pool().iter().find(|m| m.id == id)
+/// 构建一次完整模型池（内置 seed + 外部渠道 overlay）。
+fn build_pool() -> Vec<ModelEntry> {
+    let mut pool = builtin_seed();
+    match load_upstreams() {
+        Some(ext) => overlay(&mut pool, ext),
+        None => eprintln!("[gateway-rust] upstreams.json 未找到或解析失败，使用内置免费池（28 款）"),
+    }
+    pool
+}
+
+/// 当前模型池快照（首次调用时初始化；找不到 upstreams.json 则纯内置池）。
+pub fn pool() -> Arc<Vec<ModelEntry>> {
+    pool_slot().read().unwrap().clone()
+}
+
+/// 重新读取 upstreams.json 并原子换池（保存「我的模型源」后调用，免重启）。
+/// 返回新池条目数。
+pub fn reload_pool() -> usize {
+    let fresh = Arc::new(build_pool());
+    let len = fresh.len();
+    *pool_slot().write().unwrap() = fresh;
+    len
+}
+
+/// 按 id 查池目录条目（返回克隆，调用方不受热重载影响）。
+pub fn find_pool_model(id: &str) -> Option<ModelEntry> {
+    pool().iter().find(|m| m.id == id).cloned()
 }
 
 /// 免 Key 自动切换候选链（按 priority 稳定排序）。
 /// 内置 seed priority = source 先验 + 1（ovh=1 < kilo=2 < pollinations=3 < 其他=4）；
 /// 外部渠道（upstreams.json）默认 priority=0，可完全控制排序位置（越小越前）。
 /// 熔断的「健康缓存」加分在 upstream.rs 层做。
-pub fn auto_candidates() -> Vec<&'static ModelEntry> {
-    let mut v: Vec<&'static ModelEntry> = pool().iter().collect();
-    sort_candidates(&mut v);
-    v
-}
-
-/// 候选链排序：只按 priority（稳定排序保持同优先级的插入顺序）。
-fn sort_candidates(v: &mut Vec<&ModelEntry>) {
+pub fn auto_candidates() -> Vec<ModelEntry> {
+    let mut v: Vec<ModelEntry> = pool().iter().cloned().collect();
+    // 稳定排序：只按 priority，同优先级保持池内插入顺序
     v.sort_by_key(|m| m.priority);
+    v
 }
 
 /// 跨 source 兜底混合（V6.6 能力 6 · 502 根治）：
 /// 旧逻辑只按 priority 取前 N 个，而 OVH（priority=1）占满前 6 → 单模型
 /// 候选链全是 OVH，OVH 上游间歇故障时「免费池全部失败 → 502」且轮不到
 /// kilo/pollinations 兜底。此函数把候选重排为：
-///   OVH 前 3 → kilo 前 2 → pollinations 前 1 → 其余原序。
-/// 这样任何单一 source 抖动（OVH 限流 / pollinations 超时 / kilo 过载）
-/// 都不至于让 auto 链全灭；正常时 OVH 前 3 就命中，几乎不增加延迟。
-pub fn interleave_candidates(v: &[&'static ModelEntry]) -> Vec<&'static ModelEntry> {
+///   用户私有源前 2 → OVH 前 3 → kilo 前 2 → pollinations 前 1 → 其余原序。
+/// V8.1：私有源（付费 Key / 中转站）必须进入 AUTO_ATTEMPTS 窗口内，
+/// 否则用户配的源永远轮不到；同时保留跨源兜底，任何单一 source 抖动都不全灭。
+pub fn interleave_candidates(v: &[ModelEntry]) -> Vec<ModelEntry> {
     let mut ovh: Vec<&ModelEntry> = Vec::new();
     let mut kilo: Vec<&ModelEntry> = Vec::new();
     let mut polli: Vec<&ModelEntry> = Vec::new();
@@ -119,20 +141,22 @@ pub fn interleave_candidates(v: &[&'static ModelEntry]) -> Vec<&'static ModelEnt
     for m in v {
         match m.source.as_str() {
             "ovh" => ovh.push(m),
-            "kilo" => kilo.push(m),
+            // openrouter 条目实际经 kilo 网关透传，与 kilo 同组
+            "kilo" | "openrouter" => kilo.push(m),
             "pollinations" => polli.push(m),
             _ => other.push(m),
         }
     }
-    let mut out: Vec<&ModelEntry> = Vec::with_capacity(v.len());
-    out.extend(ovh.iter().take(3));
-    out.extend(kilo.iter().take(2));
-    out.extend(polli.iter().take(1));
+    let mut out: Vec<ModelEntry> = Vec::with_capacity(v.len());
+    out.extend(other.iter().take(2).map(|m| (*m).clone()));
+    out.extend(ovh.iter().take(3).map(|m| (*m).clone()));
+    out.extend(kilo.iter().take(2).map(|m| (*m).clone()));
+    out.extend(polli.iter().take(1).map(|m| (*m).clone()));
     // 补充剩余候选（保持各自 source 内原序），填满至原候选数
-    out.extend(ovh.iter().skip(3));
-    out.extend(kilo.iter().skip(2));
-    out.extend(polli.iter().skip(1));
-    out.extend(other);
+    out.extend(other.iter().skip(2).map(|m| (*m).clone()));
+    out.extend(ovh.iter().skip(3).map(|m| (*m).clone()));
+    out.extend(kilo.iter().skip(2).map(|m| (*m).clone()));
+    out.extend(polli.iter().skip(1).map(|m| (*m).clone()));
     out
 }
 
@@ -158,6 +182,7 @@ fn builtin_seed() -> Vec<ModelEntry> {
                 source: $source.into(),
                 vision: $vision,
                 priority: source_rank($source) + 1,
+                api_key_ref: None,
             }
         };
     }
@@ -204,12 +229,22 @@ fn overlay(pool: &mut Vec<ModelEntry>, ext: Vec<ModelEntry>) {
     }
 }
 
-/// 定位 upstreams.json 路径（环境变量 → exe 同目录 → cwd）。
+/// 用户模型源配置文件（设置页「我的模型源」读写；优先级仅次于环境变量覆盖）。
+/// 固定落在 `%APPDATA%/WebToExeLhm/upstreams.json`，与安装目录解耦，升级不丢配置。
+pub fn user_upstreams_path() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("upstreams.json")
+}
+
+/// 定位 upstreams.json 路径（环境变量 → 用户配置 → exe 同目录 → cwd）。
 fn upstreams_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("WTE_GATEWAY_UPSTREAMS") {
         if !p.trim().is_empty() {
             return Some(PathBuf::from(p));
         }
+    }
+    let user = user_upstreams_path();
+    if user.exists() {
+        return Some(user);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -233,7 +268,20 @@ fn load_upstreams() -> Option<Vec<ModelEntry>> {
     let path = upstreams_path()?;
     let text = std::fs::read_to_string(&path).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
-    let channels = v.get("channels")?.as_array()?;
+    let out = parse_upstreams(&v);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 解析 upstreams.json 的 JSON 值 → 模型条目（纯函数，便于单测）。
+/// 渠道级 endpoint/source/priority/apiKeyRef 下发给该渠道全部模型。
+fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
+    let Some(channels) = v.get("channels").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
     let mut out: Vec<ModelEntry> = Vec::new();
     for ch in channels {
         let source = ch.get("source").and_then(|x| x.as_str()).unwrap_or("custom").to_string();
@@ -242,6 +290,12 @@ fn load_upstreams() -> Option<Vec<ModelEntry>> {
             continue; // 渠道无 endpoint，跳过
         }
         let priority = ch.get("priority").and_then(|x| x.as_u64()).unwrap_or(3) as u8;
+        // V8.1：私有 Key 只存引用（secrets/<ref>.bin 的 DPAPI 密文），配置文件不含明文
+        let api_key_ref = ch
+            .get("apiKeyRef")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let Some(models) = ch.get("models").and_then(|x| x.as_array()) else {
             continue;
         };
@@ -264,14 +318,11 @@ fn load_upstreams() -> Option<Vec<ModelEntry>> {
                 source: source.clone(),
                 vision,
                 priority,
+                api_key_ref: api_key_ref.clone(),
             });
         }
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    out
 }
 
 #[cfg(test)]
@@ -303,6 +354,7 @@ mod tests {
                 source: "custom".into(),
                 vision: false,
                 priority: 0,
+                api_key_ref: Some("src-private".into()),
             },
             ModelEntry {
                 id: "brand-new-model".into(), // 新模型 → 追加
@@ -312,15 +364,17 @@ mod tests {
                 source: "custom".into(),
                 vision: true,
                 priority: 1,
+                api_key_ref: None,
             },
         ];
         overlay(&mut pool, ext);
         assert_eq!(pool.len(), before + 1);
-        // 同名被覆盖
+        // 同名被覆盖（含私有 Key 引用）
         let replaced = pool.iter().find(|m| m.id == "gpt-oss-120b").unwrap();
         assert_eq!(replaced.name, "GPT-OSS 120B (custom)");
         assert_eq!(replaced.source, "custom");
         assert_eq!(replaced.priority, 0);
+        assert_eq!(replaced.api_key_ref.as_deref(), Some("src-private"));
         // 新模型追加
         assert!(pool.iter().any(|m| m.id == "brand-new-model"));
     }
@@ -328,7 +382,7 @@ mod tests {
     #[test]
     fn auto_candidates_ordered_by_priority() {
         let mut pool = builtin_seed();
-        // 注入一个高优先级自定义渠道（priority=0 应排最前）
+        // 注入一个高优先级私有渠道（priority=0 应排最前）
         pool.push(ModelEntry {
             id: "custom-first".into(),
             name: "Custom First".into(),
@@ -337,12 +391,10 @@ mod tests {
             source: "custom".into(),
             vision: false,
             priority: 0,
+            api_key_ref: None,
         });
-        let sorted = {
-            let mut v: Vec<&ModelEntry> = pool.iter().collect();
-            sort_candidates(&mut v);
-            v
-        };
+        let mut sorted = pool.clone();
+        sorted.sort_by_key(|m| m.priority);
         assert_eq!(sorted[0].id, "custom-first", "priority=0 应排最前");
         // 内置相对顺序：priority = source_rank+1 → ovh(1) < kilo(2) < pollinations(3) < 其他(4)
         let ranks: Vec<u8> = sorted
@@ -355,6 +407,34 @@ mod tests {
         assert_eq!(ranks, expect, "候选链应按 priority 非降序");
     }
 
+    /// V8.1：私有源必须进入 auto 前 6 次尝试窗口，同时保留跨源兜底。
+    #[test]
+    fn interleave_keeps_private_source_in_attempt_window() {
+        let pool = {
+            let mut p = builtin_seed();
+            p.push(ModelEntry {
+                id: "my-paid-model".into(),
+                name: "My Paid".into(),
+                description: "私有".into(),
+                endpoint: "https://api.example.com/v1/chat/completions".into(),
+                source: "custom".into(),
+                vision: false,
+                priority: 0,
+                api_key_ref: Some("src-mine".into()),
+            });
+            p
+        };
+        let ordered = interleave_candidates(&pool);
+        let idx = ordered
+            .iter()
+            .position(|m| m.id == "my-paid-model")
+            .expect("私有模型不应被丢弃");
+        assert!(idx < 6, "私有源应落在 6 次尝试窗口内，实际第 {idx} 位");
+        // 跨源兜底仍在：OVH / kilo 均出现在前半段
+        assert!(ordered.iter().take(6).any(|m| m.source == "ovh"));
+        assert!(ordered.iter().take(6).any(|m| m.source == "kilo"));
+    }
+
     #[test]
     fn parse_upstreams_json_roundtrip() {
         let json = r#"{
@@ -365,6 +445,7 @@ mod tests {
                     "source": "ovh",
                     "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
                     "priority": 0,
+                    "apiKeyRef": "src-my-ovh",
                     "models": [
                         { "id": "my-vision", "name": "My Vision", "description": "自定义识图", "vision": true },
                         { "id": "my-text", "name": "My Text", "description": "自定义文本", "vision": false }
@@ -376,36 +457,14 @@ mod tests {
             ]
         }"#;
         let v: Value = serde_json::from_str(json).unwrap();
-        let channels = v.get("channels").unwrap().as_array().unwrap();
-        let mut out = Vec::new();
-        for ch in channels {
-            let source = ch.get("source").and_then(|x| x.as_str()).unwrap_or("custom").to_string();
-            let endpoint = ch.get("endpoint").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            if endpoint.is_empty() {
-                continue;
-            }
-            let priority = ch.get("priority").and_then(|x| x.as_u64()).unwrap_or(3) as u8;
-            let Some(models) = ch.get("models").and_then(|x| x.as_array()) else {
-                continue;
-            };
-            for m in models {
-                let Some(id) = m.get("id").and_then(|x| x.as_str()) else {
-                    continue;
-                };
-                out.push(ModelEntry {
-                    id: id.into(),
-                    name: m.get("name").and_then(|x| x.as_str()).unwrap_or(id).into(),
-                    description: m.get("description").and_then(|x| x.as_str()).unwrap_or("").into(),
-                    endpoint: endpoint.clone(),
-                    source: source.clone(),
-                    vision: m.get("vision").and_then(|x| x.as_bool()).unwrap_or(false),
-                    priority,
-                });
-            }
-        }
+        let out = parse_upstreams(&v);
         assert_eq!(out.len(), 2, "应解析出 2 个模型（无 endpoint 渠道跳过）");
         assert_eq!(out[0].id, "my-vision");
         assert!(out[0].vision);
         assert_eq!(out[1].source, "ovh");
+        // 私有 Key 引用随渠道下发，配置文件本身不含明文
+        assert_eq!(out[0].api_key_ref.as_deref(), Some("src-my-ovh"));
+        assert_eq!(out[1].api_key_ref.as_deref(), Some("src-my-ovh"));
+        assert!(!json.contains("\"apiKey\""), "配置文件不应出现明文 Key 字段");
     }
 }

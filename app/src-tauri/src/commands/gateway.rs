@@ -5,10 +5,15 @@
 //! 前端不必自己发 HTTP 请求（省掉端口探测与 CORS 折腾），直接走 Tauri IPC。
 //! 网关未启动（全局句柄未注册）时返回 `ok=false` + 空列表，前端显示「网关未就绪」，
 //! 不抛异常、不阻塞 UI。
-use serde_json::json;
+//!
+//! V8.1 本地 AI 算力总控台：本文件还承载「我的模型源」读写
+//! （`gateway_upstreams_get/save`）与网关外部固定 Key（`gateway_external_key_get/rotate`）。
+//! 私有 Key 一律 DPAPI 加密落盘（secrets/<ref>.bin），`upstreams.json` 只存引用。
+use serde_json::{json, Value};
 
+use crate::commands::plugins;
 use crate::error::AppError;
-use crate::gateway::{health, ratelimit};
+use crate::gateway::{self, catalog, health, ratelimit};
 
 /// 读取免费模型渠道的健康度 + 频控快照。
 #[tauri::command]
@@ -121,6 +126,266 @@ pub async fn proxy_gateway_get(
     ))
 }
 
+// ---------------------------------------------------------------------------
+// V8.1 本地 AI 算力总控台：我的模型源（多源聚合）+ 外部固定 Key
+// ---------------------------------------------------------------------------
+
+/// 网关 base URL（跟随真实监听端口）。
+fn gateway_base_url() -> String {
+    format!("http://127.0.0.1:{}/v1", gateway::active_port())
+}
+
+/// 渠道标识白名单：字母/数字/-/_，1~48 字符（同时用作密钥文件名，必须安全）。
+fn sanitize_channel_id(raw: &str) -> Option<String> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 48 {
+        return None;
+    }
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+/// 读取旧配置里某渠道的 apiKeyRef（编辑时保留已存密钥，避免重复输入）。
+fn old_api_key_ref(old_channels: &[Value], id: &str) -> Option<String> {
+    old_channels
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(id))
+        .and_then(|c| c.get("apiKeyRef").and_then(|v| v.as_str()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 单个渠道的预处理结果（纯逻辑，不落盘，便于单测）。
+struct PreparedChannel {
+    /// 写入 upstreams.json 的渠道对象（绝不含明文 Key）
+    json: Value,
+    /// 需要新加密落盘的 (密钥引用, 明文)
+    save_key: Option<(String, String)>,
+    /// 需要清除的旧密钥引用
+    clear_key: Option<String>,
+}
+
+/// 校验并归一化单个渠道配置。
+fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel, AppError> {
+    let raw_id = ch.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let id = sanitize_channel_id(raw_id).ok_or_else(|| {
+        AppError::new(
+            "UPSTREAMS_ID",
+            "渠道标识只能包含字母/数字/-/_（1~48 字符），例如 my-deepseek",
+        )
+    })?;
+    let endpoint = ch
+        .get("endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return Err(AppError::new(
+            "UPSTREAMS_ENDPOINT",
+            format!("渠道 {id} 的地址必须以 http:// 或 https:// 开头"),
+        ));
+    }
+    let source = ch.get("source").and_then(|v| v.as_str()).unwrap_or("custom").trim();
+    let source = if source.is_empty() { "custom" } else { source };
+    let priority = ch.get("priority").and_then(|v| v.as_u64()).unwrap_or(0).min(99);
+
+    let ref_id = format!("gateway-src-{id}");
+    let plain_key = ch.get("apiKey").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let clear_key = ch.get("clearKey").and_then(|v| v.as_bool()).unwrap_or(false);
+    let (api_key_ref, save_key, clear) = if !plain_key.is_empty() {
+        // 新填/更新 Key：加密落盘，配置只写引用
+        (Some(ref_id.clone()), Some((ref_id.clone(), plain_key)), None)
+    } else if clear_key {
+        (None, None, Some(ref_id))
+    } else {
+        // 未改动：沿用旧引用
+        (old_api_key_ref(old_channels, &id), None, None)
+    };
+
+    let models = ch.get("models").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if models.is_empty() {
+        return Err(AppError::new(
+            "UPSTREAMS_MODELS",
+            format!("渠道 {id} 至少需要填写一个模型"),
+        ));
+    }
+    let mut out_models: Vec<Value> = Vec::with_capacity(models.len());
+    for m in &models {
+        let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if mid.is_empty() {
+            return Err(AppError::new(
+                "UPSTREAMS_MODEL_ID",
+                format!("渠道 {id} 存在空模型 id"),
+            ));
+        }
+        if mid == "auto" || mid == "fast" {
+            return Err(AppError::new(
+                "UPSTREAMS_MODEL_ID",
+                format!("{mid} 是网关保留模型名，请换一个 id"),
+            ));
+        }
+        out_models.push(json!({
+            "id": mid,
+            "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(mid),
+            "description": m.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+            "vision": m.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
+        }));
+    }
+
+    let mut chj = json!({
+        "id": id,
+        "source": source,
+        "endpoint": endpoint,
+        "priority": priority,
+        "models": out_models,
+    });
+    if let Some(r) = &api_key_ref {
+        chj["apiKeyRef"] = json!(r);
+    }
+    Ok(PreparedChannel { json: chj, save_key, clear_key: clear })
+}
+
+/// 读取用户的 upstreams.json（不存在/损坏 → 空渠道列表）。
+fn read_user_channels() -> Vec<Value> {
+    std::fs::read_to_string(catalog::user_upstreams_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("channels").and_then(|c| c.as_array()).cloned())
+        .unwrap_or_default()
+}
+
+/// 读取「我的模型源」配置（Key 只回 hasKey 布尔，绝不回明文）。
+#[tauri::command]
+pub fn gateway_upstreams_get() -> Value {
+    let path = catalog::user_upstreams_path();
+    let channels: Vec<Value> = read_user_channels()
+        .into_iter()
+        .map(|mut ch| {
+            let has_key = ch
+                .get("apiKeyRef")
+                .and_then(|v| v.as_str())
+                .map(|r| !r.is_empty() && plugins::secret_exists(r))
+                .unwrap_or(false);
+            if let Some(o) = ch.as_object_mut() {
+                o.insert("hasKey".into(), json!(has_key));
+            }
+            ch
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+        "channels": channels,
+        "poolCount": catalog::pool().len(),
+        "port": gateway::active_port(),
+        "baseUrl": gateway_base_url(),
+        "envOverride": std::env::var("WTE_GATEWAY_UPSTREAMS")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+    })
+}
+
+/// 保存「我的模型源」：校验 → 加密私有 Key → 写 upstreams.json → 热重载模型池。
+#[tauri::command]
+pub fn gateway_upstreams_save(config: Value) -> Result<Value, AppError> {
+    let channels = config.get("channels").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if channels.len() > 20 {
+        return Err(AppError::new("UPSTREAMS_LIMIT", "自定义模型源最多 20 个渠道"));
+    }
+    let old_channels = read_user_channels();
+    let mut prepared: Vec<PreparedChannel> = Vec::with_capacity(channels.len());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for ch in &channels {
+        let p = prepare_channel(ch, &old_channels)?;
+        let id = p.json["id"].as_str().unwrap_or("").to_string();
+        if !seen.insert(id.clone()) {
+            return Err(AppError::new(
+                "UPSTREAMS_DUP",
+                format!("渠道标识重复：{id}"),
+            ));
+        }
+        prepared.push(p);
+    }
+
+    // 私有 Key：DPAPI 加密落盘（明文只在本次调用栈里存在）
+    for p in &prepared {
+        if let Some((r, k)) = &p.save_key {
+            plugins::secret_save(r, k)?;
+        }
+        if let Some(r) = &p.clear_key {
+            plugins::secret_clear(r);
+        }
+    }
+    // 被删除渠道的旧密钥一并清理，避免 secrets/ 里留垃圾
+    for oc in &old_channels {
+        let oid = oc.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if !seen.contains(oid) {
+            if let Some(r) = oc.get("apiKeyRef").and_then(|v| v.as_str()) {
+                if !r.is_empty() {
+                    plugins::secret_clear(r);
+                }
+            }
+        }
+    }
+
+    let path = catalog::user_upstreams_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| AppError::internal().with_detail(format!("创建配置目录失败：{e}")))?;
+    }
+    let doc = json!({
+        "version": 1,
+        "channels": prepared.iter().map(|p| p.json.clone()).collect::<Vec<_>>(),
+    });
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&doc)
+            .map_err(|e| AppError::internal().with_detail(format!("序列化模型源失败：{e}")))?,
+    )
+    .map_err(|e| AppError::internal().with_detail(format!("写入 upstreams.json 失败：{e}")))?;
+
+    // 热重载：保存即生效，无需重启网关
+    let pool_count = catalog::reload_pool();
+    Ok(json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+        "count": prepared.len(),
+        "poolCount": pool_count,
+        "envOverride": std::env::var("WTE_GATEWAY_UPSTREAMS")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+    }))
+}
+
+/// 获取网关外部固定 Key（供 Cursor / Cline 等外部 Agent 使用；不存在则生成）。
+#[tauri::command]
+pub fn gateway_external_key_get() -> Result<Value, AppError> {
+    let key = gateway::external_key_get()
+        .map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
+    Ok(json!({
+        "ok": true,
+        "key": key,
+        "baseUrl": gateway_base_url(),
+        "model": "auto",
+    }))
+}
+
+/// 轮换网关外部固定 Key（旧 Key 立即失效）。
+#[tauri::command]
+pub fn gateway_external_key_rotate() -> Result<Value, AppError> {
+    let key = gateway::external_key_rotate()
+        .map_err(|e| AppError::new("GATEWAY_EXT_KEY", e))?;
+    Ok(json!({
+        "ok": true,
+        "key": key,
+        "baseUrl": gateway_base_url(),
+        "model": "auto",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +485,70 @@ mod tests {
                 eprintln!("网关不在线，跳过真实 pair 验证：{e}");
             }
         }
+    }
+
+    /// V8.1：渠道标识必须能安全用作密钥文件名。
+    #[test]
+    fn channel_id_whitelist() {
+        assert_eq!(sanitize_channel_id(" my-deepseek ").as_deref(), Some("my-deepseek"));
+        assert_eq!(sanitize_channel_id("dashscope_2").as_deref(), Some("dashscope_2"));
+        assert!(sanitize_channel_id("我的渠道").is_none(), "中文不能做文件名");
+        assert!(sanitize_channel_id("a/b").is_none());
+        assert!(sanitize_channel_id("").is_none());
+        assert!(sanitize_channel_id(&"x".repeat(49)).is_none());
+    }
+
+    /// V8.1：新 Key → 只写引用并标记落盘；未改动 → 沿用旧引用；清空 → 清除。
+    #[test]
+    fn prepare_channel_handles_private_key_lifecycle() {
+        let old = vec![json!({
+            "id": "my-ds",
+            "endpoint": "https://api.deepseek.com/v1/chat/completions",
+            "apiKeyRef": "gateway-src-my-ds",
+            "models": [{"id": "deepseek-chat"}]
+        })];
+        let models = json!([{ "id": "deepseek-chat", "name": "DeepSeek Chat", "vision": false }]);
+
+        // ① 新填 Key：配置只写引用，明文交给 save_key 加密落盘
+        let with_key = json!({
+            "id": "my-ds", "endpoint": "https://api.deepseek.com/v1/chat/completions",
+            "priority": 0, "apiKey": "sk-test-123", "models": models
+        });
+        let p = prepare_channel(&with_key, &old).expect("应通过校验");
+        assert_eq!(p.json["apiKeyRef"], "gateway-src-my-ds");
+        assert_eq!(p.save_key.as_ref().map(|(r, _)| r.as_str()), Some("gateway-src-my-ds"));
+        assert!(!p.json.to_string().contains("sk-test-123"), "配置文件不得含明文 Key");
+
+        // ② 不改 Key：沿用旧引用、不重复落盘
+        let untouched = json!({
+            "id": "my-ds", "endpoint": "https://api.deepseek.com/v1/chat/completions",
+            "models": models
+        });
+        let p = prepare_channel(&untouched, &old).expect("应通过校验");
+        assert_eq!(p.json["apiKeyRef"], "gateway-src-my-ds");
+        assert!(p.save_key.is_none());
+
+        // ③ 清空 Key：删引用 + 清密钥
+        let cleared = json!({
+            "id": "my-ds", "endpoint": "https://api.deepseek.com/v1/chat/completions",
+            "clearKey": true, "models": models
+        });
+        let p = prepare_channel(&cleared, &old).expect("应通过校验");
+        assert!(p.json.get("apiKeyRef").is_none());
+        assert_eq!(p.clear_key.as_deref(), Some("gateway-src-my-ds"));
+    }
+
+    /// V8.1：非法端点 / 空模型 / 保留模型名一律拒绝（前端与外部调用同口径）。
+    #[test]
+    fn prepare_channel_rejects_bad_config() {
+        let models = json!([{ "id": "m1" }]);
+        let bad_endpoint = json!({ "id": "x", "endpoint": "ftp://a", "models": models });
+        assert!(prepare_channel(&bad_endpoint, &[]).is_err());
+
+        let empty_models = json!({ "id": "x", "endpoint": "https://a.com/v1", "models": [] });
+        assert!(prepare_channel(&empty_models, &[]).is_err());
+
+        let reserved = json!({ "id": "x", "endpoint": "https://a.com/v1", "models": [{ "id": "auto" }] });
+        assert!(prepare_channel(&reserved, &[]).is_err());
     }
 }

@@ -37,6 +37,14 @@ vi.mock("../src/api/invoke", () => {
       activeProviderId: "",
     }),
     testBrainConnection: vi.fn().mockResolvedValue({ ok: false, message: "本地网关未启动" }),
+    // V8.1 本地 AI 算力总控台：面板挂载时读取模型源与外部 Key
+    gatewayUpstreamsGet: vi.fn().mockResolvedValue({
+      ok: true, path: "", channels: [], poolCount: 28, port: 8787,
+      baseUrl: "http://127.0.0.1:8787/v1",
+    }),
+    gatewayExternalKeyGet: vi.fn().mockResolvedValue({
+      ok: true, key: "wte-mock", baseUrl: "http://127.0.0.1:8787/v1", model: "auto",
+    }),
   };
   const api = new Proxy(known, {
     get: (target, prop: string) =>

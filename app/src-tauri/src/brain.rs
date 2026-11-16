@@ -40,6 +40,9 @@ const FREE_OVH_URL: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/cha
 const FREE_OVH_MODEL: &str = "gpt-oss-20b";
 /// 免费池单次请求超时（毫秒）。公共池不稳定，超时即静默降级。
 const FREE_POOL_TIMEOUT_MS: u64 = 4000;
+/// 开发者模式「备用通道」免费池超时：生成代码远慢于报错清洗，
+/// 4s 快速失败会把备用通道变成永远失败，故放宽到 10s（仅降级路径使用）。
+const FREE_POOL_DEV_TIMEOUT_MS: u64 = 10_000;
 
 // ---------- 意图兜底 · 本地免 Key 网关（刘总端口自愈整改）----------
 /// 意图兜底走**本地免 Key 网关**（auto_discover 8787-8791 + 全局缓存），
@@ -539,18 +542,21 @@ fn normalize_base_url(raw: &str) -> String {
     if s.is_empty() {
         s = DEFAULT_BASE_URL.to_string();
     }
-    // 网关被迫上浮时（8787 被第三方软件抢占），把写死的本机 8787 纠正到真实端口
-    crate::gateway::rewrite_local_url(&s)
+    // 写盘/内存一律收敛到默认 8787；运行期由 resolve_base 再纠正到真实端口
+    crate::gateway::canonical_local_url(&s)
 }
 
 /// 地址规范化：去掉尾部斜杠与误粘贴的 `/chat/completions`，允许为空。
 /// 用于 Provider 与 API 兜底的地址（空值交给上层校验，不自动填默认）。
+///
+/// **只归档到默认 8787**：绝不能把某次运行顺延出来的 8788 写进配置，
+/// 否则下次启动网关回到 8787 时配置仍指向 8788，直接连不上。
 fn normalize_endpoint_addr(raw: &str) -> String {
     let mut s = raw.trim().trim_end_matches('/').to_string();
     if let Some(prefix) = s.strip_suffix("/chat/completions") {
         s = prefix.trim_end_matches('/').to_string();
     }
-    crate::gateway::rewrite_local_url(&s)
+    crate::gateway::canonical_local_url(&s)
 }
 
 /// API 兜底地址：同样去掉端点后缀，但允许为空（表示用户还没填写）。
@@ -585,14 +591,14 @@ fn normalize_debate(db: &mut DebateConfig) {
 fn resolve_base(cfg: &BrainConfig) -> String {
     let raw = cfg.base_url.trim();
     if !raw.is_empty() {
-        return normalize_base_url(raw);
+        return crate::gateway::rewrite_local_url(&normalize_base_url(raw));
     }
     let saved = load_config().base_url;
     let saved = saved.trim();
     if !saved.is_empty() {
-        return normalize_base_url(saved);
+        return crate::gateway::rewrite_local_url(&normalize_base_url(saved));
     }
-    DEFAULT_BASE_URL.to_string()
+    crate::gateway::rewrite_local_url(DEFAULT_BASE_URL)
 }
 
 /// 当前激活的是否是「内置免费池」（免 Key · 免配置）。
@@ -2464,7 +2470,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
             continue;
         }
         // 允许空地址：空地址 Provider 是免费池标记，交给第三优先级处理
-        let base = normalize_endpoint_addr(&p.base_url);
+        let base = crate::gateway::rewrite_local_url(&normalize_endpoint_addr(&p.base_url));
         if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
             continue;
         }
@@ -2507,18 +2513,6 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
     out
 }
 
-/// 内置免费池配置（空地址 + free-pool 标记 → Pollinations / OVH 两级免费池）。
-fn free_pool_config() -> BrainConfig {
-    BrainConfig {
-        enabled: true,
-        base_url: String::new(),
-        model: FREE_POOL_MARKER.to_string(),
-        api_key: String::new(),
-        timeout_ms: default_api_timeout_ms(),
-        ..BrainConfig::default()
-    }
-}
-
 /// 依次尝试备用通道，返回 (回复文本, 实际模型名, 通道说明)。
 /// 全部失败返回 None，由调用方保留主通道的原始错误。
 async fn dev_fallback_generate<F>(
@@ -2548,20 +2542,14 @@ where
         }
     }
     // 第三优先级：硬编码免费池（Pollinations → OVH）
-    let free = free_pool_config();
-    match chat_stream(
-        &free,
-        system,
-        req,
-        MAX_TOKENS_GENERATION,
-        stage,
-        &mut *on_delta,
-        &mut *on_warn,
-    )
-    .await
+    // 直接走免费池内核（10s 预算）：chat_stream 的免费池分支是 4s 快速失败，
+    // 用于生成代码会几乎必然超时，等于「备用通道形同虚设」。
+    match chat_free_pool_with_timeout(system, req, MAX_TOKENS_GENERATION, FREE_POOL_DEV_TIMEOUT_MS)
+        .await
     {
         Ok(text) if !text.trim().is_empty() => {
             diag("[brain] dev 降级成功 -> 内置免费池");
+            on_delta(&text);
             Some((text, FREE_POOL_MARKER.to_string(), "内置免费池".to_string()))
         }
         Ok(_) => {
@@ -3025,7 +3013,7 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> ModelsOutcome {
             endpoint: "内置免费池".to_string(),
         };
     }
-    let base = normalize_endpoint_addr(base_url);
+    let base = crate::gateway::rewrite_local_url(&normalize_endpoint_addr(base_url));
     let endpoint = format!("{base}/models");
     let fail = |msg: &str| ModelsOutcome {
         ok: false,
@@ -4259,7 +4247,7 @@ pub async fn chat_with_tools(
         return Err(AppError::new("API_FALLBACK_DISABLED", "API 兜底未启用")
             .with_detail("工具循环需要可在设置中启用并保存 API 兜底配置"));
     }
-    let base = normalize_fallback_addr(&fb.base_url);
+    let base = crate::gateway::rewrite_local_url(&normalize_fallback_addr(&fb.base_url));
     let model = fb.model.trim().to_string();
     if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(

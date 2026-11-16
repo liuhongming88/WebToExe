@@ -235,6 +235,19 @@ describe("统一用户意图分类", () => {
     expect(classifyUserIntent("把当前项目重新编译一下")).toBe("BUILD");
     expect(classifyUserIntent("打包 APK")).toBe("BUILD");
   });
+
+  it("技术名词在动词前（「用 HTML 写…大屏…代码」）必须判 CREATE，绝不掉进纯聊天", () => {
+    const req = "用 HTML 写一个深色背景的科技感数据大屏，包含折线图和柱状图，直接给完整代码。";
+    expect(classifyUserIntent(req)).toBe("CREATE");
+    expect(isPureChatTurn(req)).toBe(false);
+    expect(classifyUserIntent("输出一份折线图代码")).toBe("CREATE");
+    expect(classifyUserIntent("搞个数据可视化页面")).toBe("CREATE");
+  });
+
+  it("纯讨论 / 提问即使含「代码」也不误判成生成任务", () => {
+    expect(classifyUserIntent("这段代码为什么报错？")).toBe("CHAT");
+    expect(classifyUserIntent("分析一下这段代码的性能")).toBe("ANALYZE");
+  });
 });
 
 describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
@@ -274,6 +287,14 @@ describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
     expect(isPureChatTurn("帮我写一个贪吃蛇")).toBe(false);
     expect(isPureChatTurn("重新编译")).toBe(false);
     expect(isPureChatTurn("分析一下这个项目")).toBe(false);
+  });
+
+  it("长需求里强代码信号在开头 → 仍按任务处理", () => {
+    const req =
+      "用 HTML 写一个深色背景的数据大屏，包含折线图和柱状图。" +
+      "整体风格要克制，数据要真实可读。".repeat(8);
+    expect(isPureChatTurn(req)).toBe(false);
+    expect(classifyUserIntent(req)).toBe("CREATE");
   });
 
   it("空输入 → 不是纯聊天（交给上层提示）", () => {

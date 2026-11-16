@@ -20,6 +20,7 @@ import ToolchainCard from "../components/ToolchainCard.vue";
 import EnvHealthPanel from "../components/EnvHealthPanel.vue";
 import BrainCard from "../components/BrainCard.vue";
 import ApiManualConfig from "../components/ApiManualConfig.vue";
+import GatewaySourcesPanel from "../components/GatewaySourcesPanel.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 import PluginManager from "../components/PluginManager.vue";
 import FeatureGuide from "../components/common/FeatureGuide.vue";
@@ -880,6 +881,21 @@ async function clearCache() {
         取消勾选即恢复本地网关。
       </p>
       <ApiManualConfig />
+    </details>
+
+    <!-- 极客保险箱第二栏：本地 AI 算力总控台（多源聚合 + 自动降级 + 外部 Agent 直连） -->
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        我的模型源 · 本地 AI 算力总控台
+      </summary>
+      <p class="note">
+        不用买付费中转站：把 <strong>自己的 API Key / 中转站</strong> 填进来，与内置免费池聚合成一个池子。
+        主脑按「<strong>自动切换（auto）</strong>」调用时，会优先挑当前最快最稳的模型，遇到断网 / 限流 / 5xx 自动换下一个；
+        私有 Key 经 Windows DPAPI 加密存储，配置文件只留引用、绝不明文落盘。
+        设置页同时提供 <strong>外部固定 Key</strong>，填进 Cursor / Cline 等任意 OpenAI 兼容工具即可直连本机网关。
+      </p>
+      <GatewaySourcesPanel />
     </details>
 
     <details class="panel">

@@ -59,10 +59,64 @@ fn ensure_gateway_token() -> &'static String {
     })
 }
 
-/// 启动内嵌网关。`port` 为唯一绑定目标（默认 8787）。
-/// 端口被占直接报错提示（不再自增）——V6.2.0 起 8787 归 Rust 内置网关所有，
-/// 若被占说明旧版外挂网关进程仍在运行，需用户到任务管理器结束后重启。
-/// `_max_port` 保留仅为兼容旧调用签名（v6.2.0 已废弃自增语义）。
+// ---------------------------------------------------------------------------
+// 外部固定 Key（V8.1 本地 AI 算力总控台）
+//
+// 背景：Cursor / Cline 等外部 Agent 读不到动态 token（内存态、不经网络）。
+// 给用户一个可复制的固定 Key，外部工具把「http://127.0.0.1:8787/v1 + 该 Key」
+// 填进 OpenAI 兼容配置即可复用本地网关（内置免费池 + 用户私有源）。
+// 存储：secrets/gateway-key.bin（DPAPI 密文，绑定本机当前用户），明文仅内存缓存。
+// 鉴权：/v1/chat/completions 同时接受「动态 token」或「外部固定 Key」。
+// ---------------------------------------------------------------------------
+const EXTERNAL_KEY_SECRET: &str = "gateway-key";
+
+fn external_key_slot() -> &'static std::sync::RwLock<Option<String>> {
+    static SLOT: OnceLock<std::sync::RwLock<Option<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// 读取外部固定 Key（未生成 → None）。首次读盘解密后缓存，后续零 IO。
+pub fn external_key_opt() -> Option<String> {
+    if let Some(k) = external_key_slot().read().unwrap().as_ref() {
+        return Some(k.clone());
+    }
+    let loaded = crate::commands::plugins::secret_load(EXTERNAL_KEY_SECRET);
+    let mut w = external_key_slot().write().unwrap();
+    if w.is_none() {
+        *w = loaded;
+    }
+    w.clone()
+}
+
+fn new_external_key() -> String {
+    format!("wte-{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn persist_external_key(key: &str) -> Result<(), String> {
+    crate::commands::plugins::secret_save(EXTERNAL_KEY_SECRET, key)
+        .map_err(|e| format!("写入网关外部 Key 失败：{e}"))?;
+    *external_key_slot().write().unwrap() = Some(key.to_string());
+    Ok(())
+}
+
+/// 获取外部固定 Key：不存在则生成一次并 DPAPI 落盘。
+pub fn external_key_get() -> Result<String, String> {
+    if let Some(k) = external_key_opt() {
+        return Ok(k);
+    }
+    let key = new_external_key();
+    persist_external_key(&key)?;
+    Ok(key)
+}
+
+/// 轮换外部固定 Key：立即生成新 Key 落盘，旧 Key 即刻失效。
+pub fn external_key_rotate() -> Result<String, String> {
+    let key = new_external_key();
+    persist_external_key(&key)?;
+    Ok(key)
+}
+
+/// 启动内嵌网关。`port` 为默认监听端口（8787），被占用时自动上浮到 `max_port`。
 pub async fn start_server(port: u16, _max_port: u16) -> Result<u16, String> {
     start_server_with_limits(port, _max_port, None).await
 }
@@ -96,6 +150,33 @@ fn rewrite_for(url: &str, real: u16) -> String {
     url.to_string()
 }
 
+/// 把「本机地址 + 顺延区间端口」归一回默认 8787（**持久化专用**）。
+///
+/// 为什么必须存在：配置写盘时若记住某次运行偶然顺延出来的 8788，下次启动网关回到
+/// 8787，配置却仍指向 8788 → 表现就是「网关明明在跑，却永远连不上」。
+/// 运行期发请求前再经 `rewrite_local_url` 纠正到真实端口，两件事互不干扰。
+pub fn canonical_local_url(url: &str) -> String {
+    canonical_for(url, DEFAULT_PORT)
+}
+
+fn canonical_for(url: &str, default: u16) -> String {
+    let low = url.to_ascii_lowercase();
+    if !(low.contains("127.0.0.1") || low.contains("localhost")) {
+        return url.to_string();
+    }
+    for p in (default + 1)..=MAX_PORT.max(default + 1) {
+        let from = format!(":{p}");
+        // 端口边界：后面必须是 `/`、`?`、`#` 或结尾，避免误伤 87879 这类更长端口
+        let hit = low.match_indices(&from).any(|(i, _)| {
+            matches!(low.as_bytes().get(i + from.len()), None | Some(b'/') | Some(b'?') | Some(b'#'))
+        });
+        if hit {
+            return url.replacen(&from, &format!(":{default}"), 1);
+        }
+    }
+    url.to_string()
+}
+
 #[cfg(test)]
 mod port_tests {
     use super::*;
@@ -118,6 +199,21 @@ mod port_tests {
     fn active_port_defaults_to_8787() {
         // 单测进程里若没有「被迫上浮」，真实端口就是默认端口
         assert_eq!(active_port(), ACTIVE_PORT.get().copied().unwrap_or(DEFAULT_PORT));
+    }
+
+    #[test]
+    fn canonical_pins_floated_local_port_back_to_default() {
+        // 顺延端口必须归一回 8787，否则写盘后跨重启永远连不上
+        assert_eq!(canonical_for("http://127.0.0.1:8788/v1", 8787), "http://127.0.0.1:8787/v1");
+        assert_eq!(canonical_for("http://localhost:8791/v1", 8787), "http://localhost:8787/v1");
+        assert_eq!(canonical_for("http://127.0.0.1:8787/v1", 8787), "http://127.0.0.1:8787/v1");
+        // 云端地址 / 非顺延区间端口 / 更长端口号都不动
+        assert_eq!(
+            canonical_for("https://api.deepseek.com/v1", 8787),
+            "https://api.deepseek.com/v1"
+        );
+        assert_eq!(canonical_for("http://127.0.0.1:11434/v1", 8787), "http://127.0.0.1:11434/v1");
+        assert_eq!(canonical_for("http://127.0.0.1:87879/v1", 8787), "http://127.0.0.1:87879/v1");
     }
 }
 
