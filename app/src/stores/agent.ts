@@ -1361,6 +1361,8 @@ export const useAgentStore = defineStore("agent", {
     webReady: false,
     /** 网页桥接最近一条状态消息 */
     webMessage: "",
+    /** 图谱 MCP 车道：本轮需求由平台本地 MCP 执行，网页侧的抓码/纠错状态一律吞掉（防误编译+防日志噪音） */
+    mcpLane: false,
     /** 本轮接受的提问序号：代码事件的 seq 不匹配时丢弃（防串轮） */
     acceptSeq: 0,
     /** 已收到代码、正在写入磁盘的短暂阶段（左侧指示灯显示「提取中」） */
@@ -1616,7 +1618,15 @@ export const useAgentStore = defineStore("agent", {
         const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
         if (MCP_INTENT_RE.test(text)) {
           useLogStore().push("SYS", "🧩 命中代码图谱需求：改由平台自己的 MCP 预设在本地执行（不接管网页）");
-          await useOrchestratorStore().runMcpIntent(text);
+          this.mcpLane = true;
+          try {
+            await useOrchestratorStore().runMcpIntent(text);
+          } finally {
+            // 留 90 秒缓冲：网页 AI 那边可能还在吐字，期间所有抓码/纠错事件继续吞掉
+            setTimeout(() => {
+              this.mcpLane = false;
+            }, 90000);
+          }
           return;
         }
       }
@@ -3288,6 +3298,11 @@ export const useAgentStore = defineStore("agent", {
     /** 网页桥接状态（ready / sent / captured / capture-aborted 等） */
     onStatus(p: WebAiStatus) {
       const log = useLogStore();
+      // 图谱 MCP 车道：网页 AI 这边只是"顺手回了句话"，绝不抓码、绝不回传纠错、绝不重试
+      if (this.mcpLane) {
+        this.webMessage = p.message ?? "";
+        return;
+      }
       if (p.stage === "boot") {
         // 新页面注入：旧页面的 ready 作废，等基线建立后重新置位
         this.webReady = false;
