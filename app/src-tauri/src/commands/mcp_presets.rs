@@ -149,22 +149,59 @@ pub fn install_preset_in(base: &Path, preset_id: &str) -> Result<crate::commands
 }
 
 /// 【一键接入】：生成平台原生 MCP 插件（主脑可 get_system_prompt / callApi 触达）。
+///
+/// **幂等**：同一预设重复点【一键接入】不再生成第二个插件（早期实现每点一次就多一个
+/// `local-api-<ts>` 目录，实测会重复出现在"已安装"列表里）。
 #[tauri::command]
 pub async fn mcp_preset_install(preset_id: String) -> Result<serde_json::Value, AppError> {
     let p = preset_of(&preset_id)?;
-    let info = install_preset_in(&crate::commands::plugins::plugins_dir(), p.id)?;
+    let base = crate::commands::plugins::plugins_dir();
+    dedupe_preset_plugins(p, &base);
+    let (plugin_id, created) = ensure_preset_installed(p.id)?;
     // 插件清单每次 get_plugins 现场 scan（无需热重载）；这里确认它已能被主脑看见。
-    let visible = crate::commands::plugins::scan_plugins(&crate::commands::plugins::plugins_dir())
+    let visible = crate::commands::plugins::scan_plugins(&base)
         .iter()
-        .any(|x| x.id == info.id);
+        .any(|x| x.id == plugin_id);
     Ok(serde_json::json!({
         "ok": true,
-        "pluginId": info.id,
-        "name": info.name,
+        "pluginId": plugin_id,
+        "created": created,
+        "name": p.name,
         "command": p.command,
         "visible": visible,
         "precheck": precheck_of(p),
     }))
+}
+
+/// 清掉同一预设的历史重复插件（只动 `apiKind=mcp` 且 endpoint 与本预设命令完全一致的目录）。
+///
+/// 保留最早安装的那一个（按 id 里的时间戳升序首项），其余删除；返回删除数量。
+pub fn dedupe_preset_plugins(p: &McpPreset, base: &Path) -> usize {
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for e in entries.flatten() {
+            let manifest = e.path().join("plugin.json");
+            let Ok(raw) = std::fs::read_to_string(&manifest) else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+            if v.get("apiKind").and_then(|x| x.as_str()) != Some("mcp") {
+                continue;
+            }
+            if v.get("endpoint").and_then(|x| x.as_str()) != Some(p.command) {
+                continue;
+            }
+            if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids.sort();
+    let mut removed = 0;
+    for id in ids.iter().skip(1) {
+        if std::fs::remove_dir_all(base.join(id)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// 判断 preset 是否已接入（按 endpoint 命令匹配 plugins 目录里的 mcp 插件）。
@@ -456,10 +493,12 @@ pub async fn mcp_preset_run(
 /// 供主脑直接接入：接入（幂等，已接入直接返回既有插件 id）。
 pub fn ensure_preset_installed(preset_id: &str) -> Result<(String, bool), AppError> {
     let p = preset_of(preset_id)?;
+    let base = crate::commands::plugins::plugins_dir();
+    dedupe_preset_plugins(p, &base);
     if let Some(id) = installed_plugin_id(p) {
         return Ok((id, false));
     }
-    let info = install_preset_in(&crate::commands::plugins::plugins_dir(), p.id)?;
+    let info = install_preset_in(&base, p.id)?;
     Ok((info.id, true))
 }
 
@@ -505,6 +544,34 @@ mod tests {
         assert_eq!(v["apiKind"], "mcp");
         assert_eq!(v["endpoint"], "npx -y @colbymchenry/codegraph@1.6.2");
         assert_eq!(v["type"], "api");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dedupe_removes_duplicate_installs() {
+        // 反复点【一键接入】会生成多个 local-api-<ts> 目录（实测 bug），dedupe 只保留一个
+        let base = temp_base("dedupe");
+        let _a = install_preset_in(&base, "codegraph").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let _b = install_preset_in(&base, "codegraph").unwrap();
+        let count_of = |base: &Path| -> usize {
+            std::fs::read_dir(base)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    std::fs::read_to_string(e.path().join("plugin.json"))
+                        .ok()
+                        .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
+                        .map(|v| v.get("apiKind").and_then(|x| x.as_str()) == Some("mcp"))
+                        .unwrap_or(false)
+                })
+                .count()
+        };
+        assert!(count_of(&base) >= 2, "两次安装应产生两个目录");
+        let p = preset_of("codegraph").unwrap();
+        let removed = dedupe_preset_plugins(p, &base);
+        assert!(removed >= 1, "应至少删掉一个重复目录");
+        assert_eq!(count_of(&base), 1, "去重后只剩一个");
         let _ = std::fs::remove_dir_all(&base);
     }
 

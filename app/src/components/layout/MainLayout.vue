@@ -486,6 +486,13 @@ const SCAVENGE_RE = /^(?:把|将).{1,30}(?:装进来|安装|导入|吞噬|封装
 const VOICE_RE = /^语音(?:输入)?[。！!]?$/;
 /** 编译指令：纯文字「编译 / 构建 / 打包」直接本地编译（不走 AI） */
 const BUILD_RE = /^(?:编译|构建|打包)(?:代码|程序|项目)?[。！!]?$/;
+/**
+ * 代码图谱 MCP 意图：这类需求必须由**本机主脑**（有 install_mcp / mcp_run 动作）执行，
+ * 不能丢给网页 AI —— 网页 AI 没有本地权限，会回答「我无法访问你的项目文件」（实测）。
+ * 命中条件刻意收紧：必须点名图谱类工具或「依赖关系/关系网/项目结构」这类图谱专有用语。
+ */
+const MCP_INTENT_RE =
+  /(codegraph|graphify|代码图谱|知识图谱|依赖关系|关系网|调用关系|核心依赖|项目结构分析|分析本项目结构|分析这个项目里.*(依赖|箭|关系))/i;
 
 /** 控制台展开时的高度：两面板都收起时只按控制台是否展开决定（折叠=0，整块让给网页） */
 const brainZoneStyle = computed(() => {
@@ -560,6 +567,21 @@ async function sendBrainCommand() {
       brainInput.value = "";
       return;
     }
+  }
+
+  // ②.5 代码图谱 MCP 意图：交给**本机主脑**（它才有 install_mcp / mcp_run 动作），
+  // 而不是丢给网页 AI 去"解释怎么敲命令"——网页 AI 无本地权限，实测只会回答做不到。
+  if (MCP_INTENT_RE.test(text)) {
+    if (!project.root) {
+      brainInput.value = "";
+      logs.push("SYS", "代码图谱分析需要项目目录：请先点左侧【+ 新建项目】选定目录", "warn");
+      return;
+    }
+    brainInput.value = "";
+    logs.push("SYS", "🧩 命中「代码图谱」需求：交给本机主脑（平台自己接入 MCP 并执行，不走网页）", "info");
+    if (!taskStore.activeTaskId) taskStore.createTask(text.slice(0, 12) || "MCP 分析");
+    await taskStore.startOrchestrator(text, project.root);
+    return;
   }
 
   brainInput.value = "";
