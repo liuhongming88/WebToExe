@@ -78,3 +78,9 @@ scripts/acceptance/reports/work/
 docs/media/scene_snake*
 # 本地工作文档（测试报告/真机验收手册），入 docs/ 才入库
 v7.0.1-*.md
+
+# Obscura 内置无头浏览器二进制（官方 release 解包，约 145MB，不入库；
+# 缺省时 obscura_fetch 自动降级 builtin-http，构建不会因此失败）
+app/src-tauri/resources/bin/obscura.exe
+app/src-tauri/resources/bin/obscura-worker.exe
+app/src-tauri/resources/bin/*.dll

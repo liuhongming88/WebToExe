@@ -6,5 +6,11 @@ Copyright: Obscura contributors
 本目录下的 obscura.exe、obscura-worker.exe 及其 runtime DLL 取自官方 release 包
 obscura-x86_64-windows.zip，未做任何二进制修改，仅随 WebToExeLhm 一起分发。
 
+获取方式（体积约 145MB，**不入 git**，需手动放到本目录）：
+    https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-windows.zip
+    解包后把 obscura.exe / obscura-worker.exe / vcruntime140*.dll 放本目录即可。
+缺失时 obscura_fetch 会自动降级为内置 HTTP 抓取（engine=builtin-http），构建不受影响；
+本文件同时充当 resources/bin/* 的 glob 占位——目录完全为空会让 tauri 打包直接失败。
+
 Apache-2.0 全文见 https://www.apache.org/licenses/LICENSE-2.0
 分发时须保留本文件与上游版权声明。

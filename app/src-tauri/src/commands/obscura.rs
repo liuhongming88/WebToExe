@@ -239,21 +239,19 @@ fn title_from_html(html: &str) -> String {
     String::new()
 }
 
-/// 从 Markdown 抽标题：第一个 `# ` / `## ` 标题行；退化到首个非空行
+/// 从 Markdown 抽标题：只认 `# ` / `## ` 标题行。
+///
+/// 不拿「首个非空行」凑数——实测 example.com 的 markdown dump 首行是一段免责声明，
+/// 拿它当标题会骗主脑。抽不到就返回空，由调用方补一次 `--eval document.title`。
 fn title_from_markdown(md: &str) -> String {
     for line in md.lines() {
         let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
         if let Some(rest) = t.strip_prefix("## ") {
             return rest.trim().to_string();
         }
         if let Some(rest) = t.strip_prefix("# ") {
             return rest.trim().to_string();
         }
-        // 首个非空行不是标题：当作标题兜底（很多 dump 首行就是站点名）
-        return t.chars().take(120).collect();
     }
     String::new()
 }
@@ -359,6 +357,31 @@ fn clamp_timeout(secs: Option<u64>) -> u64 {
     secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS)
 }
 
+/// 补一次 `--eval document.title` 拿真标题（仅在 markdown 抽不到标题时用）
+fn eval_title(bin: &PathBuf, url: &str, budget_secs: u64) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("fetch")
+        .arg(url)
+        .arg("--eval")
+        .arg("document.title")
+        .arg("--timeout")
+        .arg(budget_secs.to_string())
+        .arg("--quiet");
+    match run_child(cmd, Duration::from_secs(budget_secs) + Duration::from_millis(500)) {
+        Ok(ChildOutcome::Done { stdout, .. }) => {
+            let raw = String::from_utf8_lossy(&stdout).trim().to_string();
+            // eval 结果可能是 JSON 字符串（带引号）
+            let t = raw.trim_matches('"').trim().to_string();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// 真引擎路径（阻塞，调用方放 spawn_blocking）
 fn fetch_with_obscura(
     bin: &PathBuf,
@@ -406,11 +429,19 @@ fn fetch_with_obscura(
             status.unwrap_or(-1)
         )));
     }
-    let title = if fmt == "html" {
+    let mut title = if fmt == "html" {
         title_from_html(&stdout)
     } else {
         title_from_markdown(&stdout)
     };
+    // 正文里没标题行（如 example.com 的 dump 首行是免责声明）：补一次 eval 取真标题。
+    // 只在总预算还剩 1 秒以上时才补，别为标题吃掉整个超时。
+    if title.is_empty() && elapsed_ms < timeout_secs * 1000 {
+        let budget = (timeout_secs * 1000 - elapsed_ms).max(1500) / 1000;
+        if let Some(t) = eval_title(bin, url, budget.max(1)) {
+            title = t;
+        }
+    }
     Ok(ObscuraFetchResult {
         ok: true,
         engine: "obscura".to_string(),
@@ -542,8 +573,10 @@ mod tests {
     }
 
     #[test]
-    fn title_from_markdown_falls_back_to_first_line() {
-        assert_eq!(title_from_markdown("  纯文本站点首页  \n正文"), "纯文本站点首页");
+    fn title_from_markdown_ignores_non_heading_lines() {
+        // 首行是正文而非标题 → 返回空，交给 --eval document.title 兜底
+        // （实测 example.com 的 dump 首行是一段免责声明）
+        assert_eq!(title_from_markdown("  纯文本站点首页  \n正文"), "");
         assert_eq!(title_from_markdown("   \n\n"), "");
     }
 
