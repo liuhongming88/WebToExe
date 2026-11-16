@@ -98,12 +98,39 @@ fn which(exe: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// 探测 node.exe。`where node` 在部分环境（进程 PATH 被父进程裁剪 / SYSTEM 启动）
+/// 会假阴性，导致【一键接入】误报「缺少 node」——这里按托管运行时 → 常见安装目录 → PATH 兜底。
+fn which_node() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("WTE_NODE") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(p) = crate::toolchain::preferred_node() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(p) = which("node") {
+        return Some(p);
+    }
+    let mut dirs: Vec<PathBuf> = vec![
+        PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
+    ];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Programs\nodejs\node.exe"));
+    }
+    dirs.into_iter().find(|p| p.is_file())
+}
+
 /// 前置依赖探测：{ ok, missing[], detail }。
 fn precheck_of(p: &McpPreset) -> serde_json::Value {
     let mut missing: Vec<String> = Vec::new();
     for dep in p.requires {
         let found = match *dep {
-            "node" => which("node"),
+            "node" => which_node(),
             "npx" => plugin_runtime::resolve_npx(),
             "uv" => which("uv"),
             "python" => which("python"),
@@ -545,6 +572,21 @@ mod tests {
         assert_eq!(v["endpoint"], "npx -y @colbymchenry/codegraph@1.6.2");
         assert_eq!(v["type"], "api");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn node_probe_never_reports_false_missing() {
+        // 实测 bug：真机【一键接入】报「缺少 node」，而 node 就在 C:\Program Files\nodejs。
+        // `where node` 在进程 PATH 被裁剪时假阴性，因此必须走 which_node 的兜底链。
+        let node = which_node();
+        assert!(node.is_some(), "本机应能解析到 node.exe：{:?}", node);
+        let pre = precheck_of(&PRESETS[0]);
+        assert_eq!(
+            pre.get("ok").and_then(|v| v.as_bool()),
+            Some(true),
+            "codegraph 前置应齐全：{}",
+            pre
+        );
     }
 
     #[test]
