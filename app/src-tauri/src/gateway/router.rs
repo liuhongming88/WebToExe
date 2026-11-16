@@ -231,6 +231,7 @@ async fn multimodal_pair(
 /// 解析 `?host=` 覆盖地址：
 /// - 未提供 → 本机局域网 IP + 端口（保持原有同 WiFi 行为）
 /// - 提供 `100.x.x.x` / `my-pc.tailxxx.ts.net` / `host:port` → 原样（缺端口则补上网关端口）
+/// - 提供域名 + `tls=1`（Cloudflare 隧道）→ **不补端口**：隧道域名对外就是 443
 /// 仅允许字母数字与 `. : - _`，避免把任意输入拼进 WS 地址（不解析、不联网）。
 fn pair_addr(q: &HashMap<String, String>, port: u16) -> String {
     let raw = q.get("host").map(|s| s.trim()).unwrap_or("");
@@ -256,10 +257,15 @@ fn pair_addr(q: &HashMap<String, String>, port: u16) -> String {
         .map(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or(false);
     if has_port {
-        cleaned
-    } else {
-        format!("{cleaned}:{port}")
+        return cleaned;
     }
+    // 隧道场景给的是域名（走 443/SNI），补上本机端口会把手机带到不通的地址；
+    // 纯数字 IP（局域网 / Tailscale）没有这样的大厂反代，仍按原规则补端口。
+    let looks_like_domain = cleaned.chars().any(|c| c.is_ascii_alphabetic());
+    if pair_tls(q) && looks_like_domain {
+        return cleaned;
+    }
+    format!("{cleaned}:{port}")
 }
 
 /// 是否要求走 TLS：`?tls=1`（云隧道/反代场景）→ 链接用 https、WS 用 wss。
@@ -789,8 +795,8 @@ mod provider_health_tests {
         assert_eq!(body["tls"], true);
         assert_eq!(
             body["host"].as_str().unwrap_or(""),
-            format!("demo-test.trycloudflare.com:{port}"),
-            "隧道域名缺端口时应补上网关端口"
+            "demo-test.trycloudflare.com",
+            "隧道域名走 443，不能补本机端口"
         );
         let url = body["url"].as_str().unwrap();
         assert!(url.starts_with("https://"), "tls=1 时链接必须 https：{url}");

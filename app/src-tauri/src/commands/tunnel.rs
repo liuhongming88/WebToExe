@@ -16,15 +16,22 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// cloudflared 官方 Windows amd64 发布地址（永远指向 latest）。
 const CF_URL: &str =
     "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
-/// 体积下限：真实文件约 60MB，小于此值视为下载到错误页/被劫持。
+/// GitHub 加速前缀。国内直连 GitHub 实测只有 ~10 KB/s（55 MB 要一个多小时），
+/// 所以按「镜像优先、官方兜底」尝试；镜像只是中转同一个官方文件，不改内容。
+/// 也可用环境变量 `WTE_CLOUDFLARED_URL` 指定自有源。
+const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
+/// 体积下限：真实文件约 55MB，小于此值视为下载到错误页/被劫持。
 const CF_MIN_BYTES: u64 = 5_000_000;
 /// 启动到拿到域名的等待上限。
 const URL_WAIT: Duration = Duration::from_secs(40);
+/// 单源测速窗口：这个时间内没下够 `CF_SPEED_GATE_BYTES` 就换源。
+const CF_SPEED_WINDOW: Duration = Duration::from_secs(20);
+const CF_SPEED_GATE_BYTES: u64 = 3_000_000;
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +75,67 @@ fn kill_current() {
     }
 }
 
-/// 确保 cloudflared 就绪：已存在直接用；否则从官方地址下载。
+/// 候选下载地址：环境变量覆盖 > GitHub 加速镜像 > 官方直连。
+fn download_candidates() -> Vec<String> {
+    if let Ok(custom) = std::env::var("WTE_CLOUDFLARED_URL") {
+        if !custom.trim().is_empty() {
+            return vec![custom.trim().to_string()];
+        }
+    }
+    let mut out: Vec<String> = MIRROR_PREFIXES
+        .iter()
+        .map(|p| format!("{p}{CF_URL}"))
+        .collect();
+    out.push(CF_URL.to_string());
+    out
+}
+
+/// 从单个源流式下载：边下边测速，20 秒内不足 3MB 就认为该源不可用，交给下一个源。
+async fn try_source(url: &str, dest: &std::path::Path) -> Result<u64, String> {
+    use futures_util::StreamExt;
+    use std::io::Write as _;
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("初始化下载器失败：{e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("连接失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    let start = Instant::now();
+    let mut total: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("传输中断：{e}"))?;
+        file.write_all(&chunk)
+            .map_err(|e| format!("写盘失败：{e}"))?;
+        total += chunk.len() as u64;
+        if start.elapsed() >= CF_SPEED_WINDOW && total < CF_SPEED_GATE_BYTES {
+            return Err(format!(
+                "速度过低（{} 秒仅 {} KB）",
+                start.elapsed().as_secs(),
+                total / 1024
+            ));
+        }
+        if start.elapsed() > Duration::from_secs(600) {
+            return Err("下载超时（10 分钟）".into());
+        }
+    }
+    file.flush().map_err(|e| format!("落盘失败：{e}"))?;
+    if total < CF_MIN_BYTES {
+        return Err(format!("文件过小（{total} 字节），疑似下载到错误页面"));
+    }
+    Ok(total)
+}
+
+/// 确保 cloudflared 就绪：已存在直接用；否则按多源顺序下载，失败给出可手动放置的路径。
 async fn ensure_binary() -> Result<PathBuf, String> {
     let path = cloudflared_path();
     if path.is_file() {
@@ -77,36 +144,38 @@ async fn ensure_binary() -> Result<PathBuf, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建 bin 目录失败：{e}"))?;
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|e| format!("初始化下载器失败：{e}"))?;
-    let resp = client
-        .get(CF_URL)
-        .send()
-        .await
-        .map_err(|e| format!("下载 cloudflared 失败（网络不可达？）：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "下载 cloudflared 失败：HTTP {}（可能是 GitHub 不可达，请挂代理后重试）",
-            resp.status()
-        ));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取 cloudflared 数据失败：{e}"))?;
-    if (bytes.len() as u64) < CF_MIN_BYTES {
-        return Err(format!(
-            "cloudflared 下载异常：仅 {} 字节（应 >{} 字节），已丢弃",
-            bytes.len(),
-            CF_MIN_BYTES
-        ));
-    }
     let tmp = path.with_extension("exe.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("写入 cloudflared 失败：{e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("替换 cloudflared 失败：{e}"))?;
-    Ok(path)
+    let mut errors: Vec<String> = Vec::new();
+    for url in download_candidates() {
+        let source = url
+            .split("//")
+            .nth(1)
+            .map(|s| s.split('/').next().unwrap_or("?").to_string())
+            .unwrap_or_else(|| url.clone());
+        match try_source(&url, &tmp).await {
+            Ok(size) => {
+                std::fs::rename(&tmp, &path)
+                    .map_err(|e| format!("替换 cloudflared 失败：{e}"))?;
+                println!(
+                    "[WebToExeLhm] cloudflared 就绪（来源 {source}，{} MB）",
+                    size / 1_048_576
+                );
+                return Ok(path);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                eprintln!("[WebToExeLhm] cloudflared 源 {source} 不可用：{e}");
+                errors.push(format!("{source}: {e}"));
+            }
+        }
+    }
+    Err(format!(
+        "cloudflared 下载失败（已尝试 {} 个源：{}）。\n\
+         可手动下载 cloudflared-windows-amd64.exe 并改名 cloudflared.exe 放到：{}",
+        errors.len(),
+        errors.join("；"),
+        path.display()
+    ))
 }
 
 /// 从一行日志里抽出 trycloudflare 域名。
