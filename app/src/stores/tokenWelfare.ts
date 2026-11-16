@@ -49,7 +49,7 @@ function seedCampaigns(): WelfareCampaign[] {
     },
     {
       id: "siliconflow",
-      platform: "WTE 云端引擎 WTE Cloud",
+      platform: "硅基流动 SiliconFlow",
       emoji: "🌊",
       quota: "新用户赠送额度",
       claimUrl: "https://cloud.siliconflow.cn/",

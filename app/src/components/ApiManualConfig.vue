@@ -25,7 +25,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "siliconflow",
-    label: "WTE 云端引擎 (需 Key)",
+    label: "硅基流动 (需 Key)",
     baseUrl: "https://api.siliconflow.cn/v1",
     model: "deepseek-ai/DeepSeek-V3",
     models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-8B", "moonshotai/Kimi-K2-Instruct"],

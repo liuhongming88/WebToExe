@@ -46,7 +46,7 @@ const PRESETS: Preset[] = [
   },
   {
     id: "siliconflow",
-    label: "WTE 云端引擎",
+    label: "硅基流动",
     endpoint: "https://api.siliconflow.cn/v1/chat/completions",
     models: "deepseek-ai/DeepSeek-V3",
   },
