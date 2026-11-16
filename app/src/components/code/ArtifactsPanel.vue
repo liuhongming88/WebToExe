@@ -12,6 +12,8 @@ import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
 import { useTaskStore } from "../../stores/taskStore";
 import { useWebchatStore } from "../../stores/webchat";
+import { useFilePreviewStore } from "../../stores/filePreview";
+import { isImagePath } from "../../utils/fileKind";
 // 模式专属 Logo：产物卡片按构建模式（kid/pro/dev）显示对应图标，不再用系统默认
 import kidLogo from "../../assets/mode-icons/kid.png";
 import proLogo from "../../assets/mode-icons/pro.png";
@@ -38,6 +40,45 @@ const installing = ref("");
 const adbGuideOpen = ref(false);
 
 const isApk = (a: Artifact) => a.name.toLowerCase().endsWith(".apk");
+/** 图片产物：悬停显示缩略图，点击用 Lightbox 放大 */
+const isImage = (a: Artifact) => isImagePath(a.path);
+
+const filePreview = useFilePreviewStore();
+const hoverPath = ref("");
+const hoverThumb = ref<{ path: string; url: string } | null>(null);
+const thumbPos = ref({ x: 0, y: 0 });
+const thumbCache = new Map<string, string>();
+
+/** 图片产物悬停：懒加载 data URL，并用固定定位显示缩略图（不被左栏滚动裁切） */
+async function onArtHover(a: Artifact, e: MouseEvent) {
+  if (!isImage(a)) return;
+  hoverPath.value = a.path;
+  thumbPos.value = { x: e.clientX + 16, y: e.clientY + 12 };
+  const cached = thumbCache.get(a.path);
+  if (cached) {
+    hoverThumb.value = { path: a.path, url: cached };
+    return;
+  }
+  try {
+    const p = await api.previewLocalFile(a.path);
+    if (!p.dataUrl) return;
+    thumbCache.set(a.path, p.dataUrl);
+    if (hoverPath.value === a.path) hoverThumb.value = { path: a.path, url: p.dataUrl };
+  } catch {
+    // 缩略图失败就保持 Logo，不打扰用户
+  }
+}
+
+function onArtLeave(a: Artifact) {
+  if (hoverPath.value === a.path) {
+    hoverPath.value = "";
+    hoverThumb.value = null;
+  }
+}
+
+function previewArtifact(a: Artifact) {
+  void filePreview.show(a.path);
+}
 
 /** 产物显示名：去掉 .exe/.apk/.dll 后缀，只留中文需求名（数字看板.exe → 数字看板）。
  *  兼容旧版产物名 `<task前8位>_数字看板.exe`：剥掉 8 位 hex 前缀，只展示需求名。 */
@@ -250,7 +291,13 @@ onMounted(() => {
 <template>
   <div class="panel">
     <div class="artifacts">
-      <div v-for="a in artifacts" :key="a.path" class="art">
+      <div
+        v-for="a in artifacts"
+        :key="a.path"
+        class="art"
+        @mouseenter="onArtHover(a, $event)"
+        @mouseleave="onArtLeave(a)"
+      >
         <img class="art-logo" :src="modeLogo(a.mode)" alt="" :title="`${a.mode === 'kid' ? '儿童模式' : a.mode === 'dev' ? '开发者模式' : '专业模式'}产物`" />
         <span class="art-name" :title="a.path">{{ displayName(a) }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
@@ -264,6 +311,7 @@ onMounted(() => {
           >
             {{ installing === a.path ? "⏳" : "📲" }}
           </button>
+          <button v-else-if="isImage(a)" class="icon-btn view" title="放大预览" @click="previewArtifact(a)">👁</button>
           <button v-else class="icon-btn run" title="运行" @click="runArtifact(a)">▶</button>
           <button
             v-if="isPublishable(a)"
@@ -279,7 +327,15 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- ADB 环境引导弹窗：未检测到 adb 时给出下载指引，不直接报错 -->
+    <!-- 图片产物悬停缩略图：固定定位，避免被左栏滚动容器裁切 -->
+    <img
+      v-if="hoverThumb"
+      class="art-thumb"
+      :src="hoverThumb.url"
+      :style="{ left: `${thumbPos.x}px`, top: `${thumbPos.y}px` }"
+      alt=""
+    />
+
     <div v-if="adbGuideOpen" class="mask" @click.self="closeAdbGuide">
       <div class="modal">
         <h3>📲 未检测到 ADB 环境</h3>
@@ -391,6 +447,17 @@ onMounted(() => {
 .icon-btn.run:hover:not(:disabled) { background: #4ec9b0; border-color: #4ec9b0; color: #fff; }
 .icon-btn.pub { border-color: rgba(77, 141, 255, 0.55); }
 .icon-btn.pub:hover:not(:disabled) { background: #4d8dff; border-color: #4d8dff; color: #fff; }
+.icon-btn.view { color: #79c0ff; border-color: rgba(121, 192, 255, 0.55); }
+.icon-btn.view:hover:not(:disabled) { background: #4d8dff; border-color: #4d8dff; color: #fff; }
+/* 图片产物悬停缩略图：固定定位浮在列表外，不撑开左栏 */
+.art-thumb {
+  position: fixed; z-index: 960; pointer-events: none;
+  max-width: 240px; max-height: 180px; object-fit: contain;
+  padding: 3px; border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: #0b0f16;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
 .icon-btn.del { border-color: rgba(255, 92, 92, 0.45); }
 .icon-btn.del:hover:not(:disabled) { background: #e5484d; border-color: #e5484d; color: #fff; }
 .empty {

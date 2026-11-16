@@ -20,6 +20,9 @@ import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
+import { api, errMsg } from "../../api/invoke";
+import { useFilePreviewStore } from "../../stores/filePreview";
+import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ModeSwitch from "../common/ModeSwitch.vue";
 
@@ -56,6 +59,74 @@ const md = new MarkdownIt({
     return `<pre class="code-card"><span class="code-lang">${label}</span><code class="hljs">${body}</code></pre>`;
   },
 });
+
+/* —— 聊天流本地路径自动链接 ——
+   AI 回复 `[生成完毕：D:/xxx/a.png]` / `[已保存：D:/xxx/b.txt]` 时，把路径渲染成可点击胶囊：
+   图片与文本/代码 → 打开壳内预览（Lightbox / 只读面板）；其它文件 → 调系统默认程序打开。
+   只处理正文 text token，代码块（fence / code_inline）保持原样。 */
+const FILE_PATH_RE =
+  /(?:file:\/\/\/)?(?:[A-Za-z]:[\\/]|\\\\[^\s\\/:*?"<>|]+[\\/])[^\s<>"'`|?*]+/g;
+/** 路径尾部紧跟的标点（如 `]`、`。`）不属于路径 */
+const PATH_TRAIL_RE = /[.,;:!?)\]}。，；：！？、）】》]+$/;
+
+function splitFilePathTokens(state: any, tok: any): any[] {
+  const text: string = tok.content || "";
+  const out: any[] = [];
+  let last = 0;
+  FILE_PATH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = FILE_PATH_RE.exec(text))) {
+    const start = m.index;
+    // 路径必须从词边界开始，避免把 aD:/x 这类字符串误识别成路径
+    if (start > 0 && /[A-Za-z0-9_]/.test(text[start - 1])) continue;
+    const matched = m[0];
+    const body = matched.replace(/^file:\/\/\//, "");
+    const raw = body.replace(PATH_TRAIL_RE, "");
+    if (raw.length < 4 || !/[\\/]/.test(raw)) continue;
+    // 尾部标点（如 `]`）不吞掉，留给后续 text token，保持原文完整
+    const consumed = matched.length - (body.length - raw.length);
+    if (start > last) {
+      const t = new state.Token("text", "", 0);
+      t.content = text.slice(last, start);
+      t.level = tok.level;
+      out.push(t);
+    }
+    const link = new state.Token("wte_file", "", 0);
+    link.content = raw;
+    link.meta = { path: raw };
+    link.level = tok.level;
+    out.push(link);
+    last = start + consumed;
+  }
+  if (!out.length) return [tok];
+  if (last < text.length) {
+    const t = new state.Token("text", "", 0);
+    t.content = text.slice(last);
+    t.level = tok.level;
+    out.push(t);
+  }
+  return out;
+}
+
+md.core.ruler.push("wte_file_paths", (state: any) => {
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    const next: any[] = [];
+    for (const child of block.children) {
+      if (child.type !== "text") next.push(child);
+      else next.push(...splitFilePathTokens(state, child));
+    }
+    block.children = next;
+  }
+  return true;
+});
+
+md.renderer.rules.wte_file = (tokens: any, idx: number) => {
+  const path = String(tokens[idx].meta?.path ?? "");
+  const name = path.split(/[\\/]/).filter(Boolean).pop() || path;
+  const icon = isImagePath(path) ? "🖼" : isTextPath(path) ? "📄" : "📦";
+  return `<a class="file-link" href="#" data-file-path="${escapeHtml(path)}" title="点击预览：${escapeHtml(path)}"><span class="fl-ico">${icon}</span>${escapeHtml(name)}</a>`;
+};
 
 /** 流式 Markdown 渲染缓存：同一段文本不重复解析（SSE 高频增量时避免每次全量解析卡顿） */
 const mdCache = new Map<string, string>();
@@ -142,12 +213,36 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() || p;
 }
 
+/* —— 全链路预览：胶囊点击放大 / 图片缩略图 —— */
+const filePreview = useFilePreviewStore();
+const thumbs = ref<Record<string, string>>({});
+
+async function loadThumb(path: string) {
+  if (thumbs.value[path]) return;
+  try {
+    const p = await api.previewLocalFile(path);
+    if (p.dataUrl) thumbs.value[path] = p.dataUrl;
+  } catch {
+    // 缩略图失败不影响胶囊本身；点开预览时会给出明确错误
+  }
+}
+
+/** 胶囊点击：图片/文本 → 壳内预览；其它文件 → 系统默认程序打开 */
+function openTarget(t: AnalysisTarget) {
+  if (isImagePath(t.path) || isTextPath(t.path)) {
+    void filePreview.show(t.path);
+    return;
+  }
+  void api.openLocalPath(t.path).catch((e) => toast.push(`打开失败：${errMsg(e)}`, 4000));
+}
+
 /** 去重后挂成胶囊；路径只做展示与上下文拼装 */
 function addAnalysisTarget(path: string | null | undefined, kind: "dir" | "file") {
   if (!path) return;
   const clean = path.replace(/^\\\\\?\\/, "");
   if (analysisTargets.value.some((t) => t.path === clean)) return;
   analysisTargets.value.push({ path: clean, kind, name: baseName(clean) });
+  if (isImagePath(clean)) void loadThumb(clean);
 }
 
 /** 选择目录：作为本次请求的作用对象（项目级分析/操作），不动当前构建项目 */
@@ -161,6 +256,18 @@ async function pickAnalysisDir() {
 async function pickAnalysisFile() {
   menuOpen.value = false;
   const picked = await openDialog({ directory: false, multiple: false, title: "选择要分析的文件" });
+  if (typeof picked === "string") addAnalysisTarget(picked, "file");
+}
+
+/** 选择图片：胶囊上直接显示缩略图，点击放大预览 */
+async function pickAnalysisImage() {
+  menuOpen.value = false;
+  const picked = await openDialog({
+    directory: false,
+    multiple: false,
+    title: "选择图片（可放大预览）",
+    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"] }],
+  });
   if (typeof picked === "string") addAnalysisTarget(picked, "file");
 }
 
@@ -295,6 +402,62 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+/** 聊天流里的路径胶囊：图片内联展开，文本走只读面板，其它文件交给系统默认程序 */
+async function onOutClick(e: MouseEvent) {
+  const el = (e.target as HTMLElement | null)?.closest?.("[data-file-path]") as HTMLElement | null;
+  if (!el) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const path = el.getAttribute("data-file-path") || "";
+  if (!path) return;
+  if (isImagePath(path)) {
+    await toggleInlineImage(el, path);
+    return;
+  }
+  if (isTextPath(path)) {
+    void filePreview.show(path);
+    return;
+  }
+  try {
+    await api.openLocalPath(path);
+  } catch (err) {
+    toast.push(`打开失败：${errMsg(err)}`, 4000);
+  }
+}
+
+/** 图片路径点击：在聊天流里就地展开缩略图；再次点击收起。
+ *  点缩略图 → 打开全屏 Lightbox（走全局 FilePreviewHost）。 */
+async function toggleInlineImage(link: HTMLElement, path: string) {
+  const holder = link.parentElement;
+  if (!holder) return;
+  const existing = holder.querySelector(":scope > .inline-file-preview");
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  try {
+    const p = await api.previewLocalFile(path);
+    if (!p.dataUrl) {
+      void filePreview.show(path);
+      return;
+    }
+    const wrap = document.createElement("span");
+    wrap.className = "inline-file-preview";
+    const img = document.createElement("img");
+    img.src = p.dataUrl;
+    img.alt = p.name;
+    img.title = "点击全屏查看";
+    img.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void filePreview.show(path);
+    });
+    wrap.appendChild(img);
+    holder.appendChild(wrap);
+  } catch (err) {
+    toast.push(`预览失败：${errMsg(err)}`, 4000);
+  }
+}
+
 function onDocClick() {
   menuOpen.value = false;
   skillOpen.value = false;
@@ -353,7 +516,7 @@ onUnmounted(() => {
     <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字。
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
-    <div ref="outEl" class="dev-out">
+    <div ref="outEl" class="dev-out" @click="onOutClick">
       <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
       <template v-for="l in tailLines" :key="l.id">
         <div v-if="l.kind === 'stream' && l.id === activeStreamId" class="stream-plain">{{ l.text }}</div>
@@ -411,8 +574,12 @@ onUnmounted(() => {
         <!-- 本次操作目标胶囊：＋ 里选的项目目录/文件挂在这里；只声明作用对象，不改变当前构建项目 -->
         <div v-if="analysisTargets.length" class="ctx-bar">
           <div v-for="t in analysisTargets" :key="t.path" class="ctx-pill" :title="t.path">
-            <span class="ctx-ico">{{ t.kind === "dir" ? "📂" : "📄" }}</span>
-            <span class="ctx-name">{{ t.name }}</span>
+            <!-- 缩略图/图标 + 文件名都可点：图片放大、文本只读面板 -->
+            <button class="ctx-main" :title="`点击预览：${t.path}`" @click.stop="openTarget(t)">
+              <img v-if="thumbs[t.path]" class="ctx-thumb" :src="thumbs[t.path]" alt="" />
+              <span v-else class="ctx-ico">{{ t.kind === "dir" ? "📂" : "📄" }}</span>
+              <span class="ctx-name">{{ t.name }}</span>
+            </button>
             <button class="ctx-run" title="按这个目标立即生成分析并发送" @click.stop="analyzeNow">
               🔍 立即生成分析
             </button>
@@ -483,6 +650,13 @@ onUnmounted(() => {
             @click="pickAnalysisFile"
           >
             📄 选择文件（只分析这个文件）
+          </button>
+          <button
+            class="pop-item"
+            title="选一张图片：胶囊显示缩略图，点击即可全屏放大预览"
+            @click="pickAnalysisImage"
+          >
+            🖼️ 选择图片（放大预览 / 作为参考）
           </button>
           <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
             ✔️ 全部允许（全自动）
@@ -602,6 +776,28 @@ onUnmounted(() => {
 .md :deep(ul), .md :deep(ol) { margin: 6px 0; padding-left: 20px; }
 .md :deep(li) { margin: 2px 0; }
 .md :deep(a) { color: #58a6ff; text-decoration: none; }
+/* 聊天流里的本地路径胶囊：点一下就能预览 / 用系统程序打开 */
+.md :deep(.file-link) {
+  display: inline-flex; align-items: baseline; gap: 3px;
+  padding: 0 6px; margin: 0 2px; border-radius: 6px;
+  border: 1px solid rgba(77, 141, 255, 0.35);
+  background: rgba(77, 141, 255, 0.12);
+  color: #79c0ff; text-decoration: none; word-break: break-all;
+  cursor: pointer;
+}
+.md :deep(.file-link:hover) {
+  background: rgba(77, 141, 255, 0.26);
+  border-color: #4d8dff; color: #fff;
+}
+.md :deep(.file-link .fl-ico) { font-size: 11px; }
+/* 图片路径点击后就地展开的缩略图；再点缩略图进全屏 Lightbox */
+.md :deep(.inline-file-preview) { display: block; margin: 8px 0; }
+.md :deep(.inline-file-preview img) {
+  display: block; max-width: 100%; max-height: 360px;
+  border-radius: 8px; border: 1px solid #263043;
+  cursor: zoom-in; object-fit: contain;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
 .md :deep(code:not(.hljs)) {
   padding: 1px 5px; border-radius: 5px;
   background: #161b22; color: #79c0ff;
@@ -708,6 +904,18 @@ onUnmounted(() => {
   font-size: 11.5px; color: #cfe0ff;
 }
 .ctx-ico { font-size: 12px; line-height: 1; }
+/* 胶囊主体（缩略图 + 文件名）：可点击预览，保持胶囊外观不被 button 默认样式破坏 */
+.ctx-main {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 0; margin: 0; border: none; background: transparent;
+  color: inherit; font: inherit; cursor: pointer;
+}
+.ctx-main:hover .ctx-name { color: #fff; text-decoration: underline; }
+.ctx-thumb {
+  width: 16px; height: 16px; flex-shrink: 0;
+  border-radius: 4px; object-fit: cover;
+  border: 1px solid rgba(77, 141, 255, 0.45);
+}
 .ctx-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-run {
   border: none; background: transparent; color: #7fb2ff;

@@ -8,6 +8,7 @@ pub mod computer_use;
 pub mod craft;
 pub mod env;
 pub mod fetch_url;
+pub mod fs;
 pub mod gateway;
 pub mod gui_probe;
 pub mod icon;

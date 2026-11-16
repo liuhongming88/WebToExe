@@ -711,7 +711,16 @@ fn file_name_sane(p: &std::path::Path) -> bool {
         && name.chars().all(|c| c != '\0' && !c.is_control())
 }
 
-/// 扫描单个目录下的 exe/dll/apk 产物，追加到 out（最终由调用方按修改时间倒序排序）。
+/// 产物扩展名：可执行/安装包 + 可直接预览的图片
+/// （图片产物在左侧列表悬停显示缩略图，点击用 Lightbox 放大）。
+fn is_artifact_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "exe" | "dll" | "apk" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico"
+    )
+}
+
+/// 扫描单个目录下的 exe/dll/apk/图片产物，追加到 out（最终由调用方按修改时间倒序排序）。
 /// 目录不存在时静默跳过（还没构建过，不算错误）。
 fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -731,7 +740,7 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
             .and_then(|x| x.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ext != "exe" && ext != "dll" && ext != "apk" {
+        if !is_artifact_ext(&ext) {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
@@ -1184,6 +1193,26 @@ mod tests {
         let mut empty = Vec::new();
         scan_artifact_dir(&base.join("nope"), &mut empty);
         assert!(empty.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 图片产物（截图 / 生成图）也要进列表：左侧悬停显示缩略图、点击放大预览。
+    #[test]
+    fn scan_artifact_dir_includes_image_artifacts() {
+        let base = std::env::temp_dir().join(format!("wte_scan_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("海报.png"), b"FAKE").unwrap();
+        std::fs::write(dir.join("封面.webp"), b"FAKE").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"skip").unwrap();
+        let mut out = Vec::new();
+        scan_artifact_dir(&dir, &mut out);
+        assert_eq!(out.len(), 2);
+        let names: Vec<&str> = out.iter().map(|a| a.name.as_str()).collect();
+        assert!(names.contains(&"海报.png"));
+        assert!(names.contains(&"封面.webp"));
+        assert!(!names.contains(&"notes.txt"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

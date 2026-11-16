@@ -152,6 +152,20 @@ export interface Artifact {
   mode?: string;
 }
 
+/** 本地文件预览结果（图片 → data URL；文本/代码 → 只读内容） */
+export interface LocalFilePreview {
+  name: string;
+  path: string;
+  /** image=可内联放大；text=只读面板；other=交给系统默认程序 */
+  kind: "image" | "text" | "other";
+  ext: string;
+  bytes: number;
+  text?: string | null;
+  dataUrl?: string | null;
+  /** 文本是否因超过上限被截断 */
+  truncated: boolean;
+}
+
 /** 自举打包结果 */
 export interface PackageResult {
   ok: boolean;
@@ -1320,6 +1334,12 @@ export const api = {
   /** 在系统文件管理器中定位并选中 dist/ 下的构建产物（「打开」按钮） */
   revealArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("reveal_artifact", { root, path }),
+  /** 读取本地文件做预览：图片 → data URL，文本/代码 → 只读内容 */
+  previewLocalFile: (path: string) => invoke<LocalFilePreview>("preview_local_file", { path }),
+  /** 用系统默认程序打开本地文件（图片看原图、文本进默认编辑器、exe/apk 直接启动） */
+  openLocalPath: (path: string) => invoke<void>("open_local_path", { path }),
+  /** 在系统文件管理器中定位本地文件 / 打开所在目录 */
+  revealLocalPath: (path: string) => invoke<void>("reveal_local_path", { path }),
   /** 检测 ADB 与已连接手机（available=false 时 note 为环境引导话术） */
   adbCheck: () => invoke<{ available: boolean; devices: string[]; note: string }>("adb_check"),
   /** 把 dist/ 下的 APK 一键安装到已连接手机 */

@@ -27,6 +27,7 @@ import RiskGuard from "../common/RiskGuard.vue";
 import SecurityGate from "../common/SecurityGate.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import UiClonerModal from "../common/UiClonerModal.vue";
+import FilePreviewHost from "../common/FilePreviewHost.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist, BRAIN_MIN_H } from "../../stores/layout";
@@ -1059,6 +1060,8 @@ onMounted(() => {
          用户点【允许】回传一次性 Token 才真正执行（安全底线，绝不裸放动作机） -->
     <SecurityGate />
     <ToastHost />
+    <!-- 🖼 全链路预览：聊天流路径 / 输入胶囊 / 产物列表共用图片 Lightbox 与文本只读面板 -->
+    <FilePreviewHost />
     <!-- 🧩 扩展中心（Teleport to body 的居中大 Modal）：提到根级，专业/儿童模式共用一个实例。
          儿童模式右上角 🎁 点击 → showExtension=true + focusTab("token") 直达【Token 福利】 -->
     <ExtensionHub ref="extHubRef" v-model:visible="showExtension" />

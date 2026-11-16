@@ -311,6 +311,10 @@ pub fn run() {
             commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,
+            // 全链路预览与打开：聊天路径 / 输入胶囊 / 产物缩略图
+            commands::fs::preview_local_file,
+            commands::fs::open_local_path,
+            commands::fs::reveal_local_path,
             commands::build::list_artifacts,
             commands::build::run_artifact,
             commands::build::delete_artifact,
