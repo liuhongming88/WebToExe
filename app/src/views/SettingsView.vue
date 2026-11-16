@@ -784,7 +784,7 @@ async function clearCache() {
       <ul style="margin: 0 0 6px 18px; padding: 0;">
         <li>
           <strong>WTE 引擎渲染内核</strong>（<code>resources/bin/wte_hunter.exe</code>，Apache-2.0）：
-          来自 Apache-2.0 授权的开源无头浏览器项目，版权归 Obscura contributors；
+          WTE 平台自主集成的极速渲染引擎，基于 Apache-2.0 授权的开源无头浏览器项目，版权归 Obscura contributors；
           随包分发时仅重命名可执行文件、未做任何代码修改。
         </li>
         <li>

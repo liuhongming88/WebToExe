@@ -728,7 +728,7 @@ register(
   {
     name: "wte_fetch",
     description:
-      "WTE 引擎 内置无头浏览器（Rust + V8 真渲染、带反爬指纹伪装）：常规 RPA 抓取失败、抓到的是空壳 DOM、" +
+      "WTE 引擎（WTE 平台自主集成的极速渲染引擎，Rust + V8 真渲染、带反爬指纹伪装）：常规 RPA 抓取失败、抓到的是空壳 DOM、" +
       "页面被反爬拦截，或需要批量抓取多个网页时，用它做底层暴力抓取。" +
       "默认回传 markdown 正文与网页标题；异步渲染页面传 wait_for_selector 等元素出现，要精确取数传 extract_js。" +
       "内置 10 秒强制超时（超时直接失败），别对同一 URL 反复重试。",
