@@ -25,6 +25,7 @@ export type LogTag =
   | "HEALER"
   | "MEMORY"
   | "ORCHESTRATOR"
+  | "MCP"
   | "ENV";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 

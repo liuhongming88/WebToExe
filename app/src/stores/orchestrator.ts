@@ -21,6 +21,11 @@ import {
   type UserIntent,
 } from "./requirement";
 import { initialPlan as buildInitialPlan } from "./planEvolution";
+import { useProjectStore } from "./project";
+
+/** 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI */
+const MCP_INTENT_RE =
+  /(codegraph|graphify|代码图谱|知识图谱|依赖关系|关系网|调用关系|核心依赖|项目结构分析|分析本项目结构|分析这个项目里.*(依赖|箭|关系))/i;
 
 /** 三模式共享的意图文案（总控日志 / 徽标统一口径） */
 const INTENT_LABEL: Record<UserIntent, string> = {
@@ -131,6 +136,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       if (!text) return false;
       const log = useLogStore();
 
+      // ⓪ 代码图谱 MCP 需求：**平台自己装、自己跑**，绝不进"写盘 + 编译"流水线，
+      //    也绝不交给网页 AI（它没有本地权限，实测只会回"请在终端执行 codegraph status"）。
+      if (MCP_INTENT_RE.test(text)) return await this.runMcpIntent(text);
+
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");
       this.taskKind = classifyTask(text);
       // 三模式统一意图：总控是唯一判定入口，专业 / 儿童 / 开发者共享同一结论与日志口径
@@ -237,6 +246,86 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         }
       }
       return ok;
+    },
+
+    /**
+     * 代码图谱需求的自举执行（确定性，不依赖主脑是否按协议吐 JSON）：
+     *   1. 平台自己把内置预设接入成原生 MCP 插件（幂等，重复点不会产生重复目录）
+     *   2. 平台自己跑 status（规模）+ context（入口），把**真实 stdout**写进日志
+     * 这样"@主脑 … 用 codegraph 分析依赖"即使 LLM 不稳定也一定有平台动作可看。
+     */
+    async runMcpIntent(text: string): Promise<boolean> {
+      const log = useLogStore();
+      const project = useProjectStore();
+      const preset = /graphify/i.test(text) ? "graphify" : "codegraph";
+      const label = preset === "graphify" ? "Graphify 知识图谱" : "CodeGraph 代码图谱";
+      const root = project.root;
+      this.lastPrompt = text;
+      this.running = true;
+      this.degraded = false;
+      this.lastDecision = "";
+      this.phase = "analyzing";
+      if (!root) {
+        log.push("ORCHESTRATOR", "🧩 识别为代码图谱需求：需要先选定项目目录（左侧【+ 新建项目】）", "warn");
+        this.running = false;
+        this.phase = "aborted";
+        return true;
+      }
+      log.push(
+        "ORCHESTRATOR",
+        `🧩 识别为代码图谱需求：由平台自己接入 ${label}（不经过网页 AI，不走写盘编译）`,
+        "info",
+      );
+      try {
+        log.push("MCP", `[MCP] 正在接入 ${label} …`, "info");
+        const ins = await api.mcpPresetInstall(preset);
+        if (ins.precheck.missing.length) {
+          log.push(
+            "MCP",
+            `[MCP] 前置缺失：${ins.precheck.missing.join("、")}（${ins.precheck.detail}）`,
+            "warn",
+          );
+          this.running = false;
+          this.phase = "aborted";
+          return true;
+        }
+        log.push(
+          "MCP",
+          `[MCP] 已接入 ${ins.name}（插件 ${ins.pluginId}，主脑已可见）`,
+          "ok",
+        );
+        // 英文标识符：codegraph 的 context 只按英文标识符检索，中文必空，这里挑一个稳的关键词。
+        const query =
+          (/tool\s*loop|工具循环/i.test(text) ? "tool loop" : "") ||
+          (/plugin|插件/i.test(text) ? "plugin loading" : "") ||
+          "state store";
+        log.push("MCP", `[MCP] 正在启动 ${label} 引擎...（建索引 + status + context "${query}"）`, "info");
+        const r = await api.mcpPresetAnalyze({
+          presetId: preset,
+          query,
+          cwd: root,
+          timeoutMs: 180000,
+        });
+        log.push("MCP", `[MCP] ${r.name} 分析完成（cwd=${r.cwd}）`, r.ok ? "ok" : "warn");
+        for (const line of (r.log || "").split(/\r?\n/).filter(Boolean)) {
+          log.push("MCP", `[MCP] ${line}`, "info");
+        }
+        const out = (r.output || "").trim();
+        if (out) {
+          const head = out.length > 6000 ? `${out.slice(0, 6000)}\n…（输出已截断）` : out;
+          for (const line of head.split(/\r?\n/)) log.push("MCP", line, "info");
+        } else {
+          log.push("MCP", "[MCP] 引擎无输出（检查前置依赖或索引是否需要重跑）", "warn");
+        }
+      } catch (e) {
+        log.push("MCP", `[MCP] 代码图谱执行失败：${errMsg(e)}`, "err");
+        this.running = false;
+        this.phase = "aborted";
+        return true;
+      }
+      this.running = false;
+      this.phase = "done";
+      return true;
     },
 
     /** 执行智能体的生命周期回报（编译失败 / 修复 / 完成等），驱动徽标状态 */
