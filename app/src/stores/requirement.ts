@@ -577,6 +577,8 @@ const NEED_DELIVERABLE_RE =
 export function isChatOnlyIntent(text: string): boolean {
   const t = String(text || "").trim();
   if (!t) return false;
+  // 铁律：输入包含本地代码/页面文件绝对路径 → 绝对不是纯聊天，直接放行
+  if (LOCAL_SOURCE_FILE_RE.test(t)) return false;
   const chars = t.replace(/\s+/g, "").length;
   if (chars <= CHAT_ONLY_MIN_CHARS) return false;
   if (/```/.test(t)) return false;
@@ -605,6 +607,16 @@ const BUILD_OBJECT_RE =
   /^(把|将)(当前|这个|已有|现有)?(项目|工程|代码|源码|程序|应用)?(重新|再次|再)?(编译|构建|打包)(一下|下)?/i;
 
 /**
+ * 本地文件绝对路径硬信号（Windows 风格）：
+ * 匹配 D:\...\*.html / C:\path\to\main.cpp / E:/project/test.py 等。
+ * 后缀覆盖所有常见代码/页面文件：html/htm/css/js/jsx/ts/tsx/vue/svelte/c/cpp/h/hpp/py/java/rs/go/json/yaml/yml/xml/txt
+ * 路径允许含空格、中文（用 [^\/\\:\*\?\"<>\|\r\n]+ 匹配任意合法路径段）。
+ * 命中此正则 = 100% 执行任务，绝对禁止判为 CHAT。
+ */
+export const LOCAL_SOURCE_FILE_RE =
+  /[A-Za-z]:[\\\/](?:[^\/\\:\*\?"<>\|\r\n]+[\\\/])*[^\/\\:\*\?"<>\|\r\n]+\.(html?|css|jsx?|tsx?|vue|svelte|c|cpp|h|hpp|py|java|rs|go|json|ya?ml|xml|txt)/i;
+
+/**
  * 强代码需求信号（修复「用 HTML 写一个…大屏」被判成纯聊天）。
  *
  * 中文需求常把技术名词放在动词前（「用 HTML 写一个…大屏，直接给完整代码」），
@@ -626,6 +638,9 @@ const CODE_REQUEST_RE =
 export function classifyUserIntent(text: string): UserIntent {
   const t = String(text || "").trim();
   if (!t) return "CHAT";
+  // 铁律·最高优先级：输入包含本地代码/页面文件绝对路径 → 强制 BUILD
+  // （用户给了 D:\...\dashboard.html + 编译/打包，100% 是执行任务，绝对禁止判为 CHAT）
+  if (LOCAL_SOURCE_FILE_RE.test(t)) return "BUILD";
   if (CREATE_PREFIX_RE.test(t) || CREATE_BUILD_OBJECT_RE.test(t)) return "CREATE";
   if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t)) return "MODIFY";
   if (BUILD_PREFIX_RE.test(t) || BUILD_OBJECT_RE.test(t)) return "BUILD";

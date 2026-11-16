@@ -6,6 +6,7 @@ pub mod brain;
 pub mod build;
 pub mod computer_use;
 pub mod craft;
+pub mod dsh_market;
 pub mod env;
 pub mod fetch_url;
 pub mod fs;

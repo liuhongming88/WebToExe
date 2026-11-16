@@ -1460,7 +1460,8 @@ pub fn secret_clear(plugin_id: &str) {
 }
 
 /// 校验 API 插件输入：rest 必须 http(s):// + 主机名含点；mcp 命令非空。
-fn validate_api_endpoint(endpoint: &str, api_kind: &str) -> Result<(), AppError> {
+/// pub(crate)：dsh_market 单测复用（验证 npx 一键接入命令可通过校验）。
+pub(crate) fn validate_api_endpoint(endpoint: &str, api_kind: &str) -> Result<(), AppError> {
     let e = endpoint.trim();
     if e.is_empty() {
         return Err(AppError::new("API_TOOL_SRC", "请填写 API 地址或 MCP 启动命令"));

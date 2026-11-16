@@ -31,6 +31,7 @@
 - **更多菜单**：切换网页模型、发现技能、自定义指令（宏）、分任务、接口注入（插件方法注入对话）、选图上传、像素裁图（Craft）、刷新网页、今日免费额度、明暗主题、功能引导。
 - **指令控制台**：一行输入自动路由——普通需求 → 主脑；`装软件 X` → 插件吞噬；语音 → 麦克风；`编译` → 本地构建；`@员工` → 指定 AI 员工。5 秒空闲自动休眠。
 - **多任务 Tab**：每个任务独立工作目录，防串味；任务状态点（运行/成功/失败）。
+- **全链路预览与打开（V8.2.0）**：AI 聊天流里出现的本地路径（如 `[生成完毕：D:/xxx/a.png]`）自动渲染成可点击胶囊——图片就地内联展开、点缩略图进全屏 Lightbox，文本/代码弹只读面板，exe/apk 等其它文件调系统默认程序；输入框「＋」可附图，胶囊直接显示缩略图并支持点击预览；左侧产物列表对图片产物悬停显示缩略图，并提供 👁 放大与 📂 打开所在目录。
 - **其他**：首次启动功能引导、新手 3 步引导、安全门、Toast、开机动画。
 
 ## 三、核心流水线（需求 → 交付）
@@ -62,7 +63,7 @@
 
 ## 五、工具系统（主脑可调用能力）
 
-24 个结构化工具（前端 `toolRegistry`）：`list_dir / read_file / grep / write_file / apply_patch / syntax_check / build / compile / run_test / ask_user / finish / load_tool / force_extract_web / auto_install_exe / scavenge_skill / prompt_search / open_app / move_file / delete_entry / check_env / install_env / analyze_ui_style / read_self_source / apply_self_patch / rollback_self_patch`。
+25 个结构化工具（前端 `toolRegistry`）：`list_dir / read_file / grep / write_file / apply_patch / syntax_check / build / compile / run_test / ask_user / finish / load_tool / force_extract_web / wte_fetch / auto_install_exe / scavenge_skill / prompt_search / open_app / move_file / delete_entry / check_env / install_env / analyze_ui_style / read_self_source / apply_self_patch / rollback_self_patch`。
 
 配套机制：
 - **渐进式披露**：工具分 core / on-demand 两层，`load_tool` 按需拉取完整手册（系统提示只留摘要）。
@@ -153,8 +154,9 @@
 
 ## 十五、质量底账
 
-- Rust：`cargo test --all-targets` **632 passed / 0 failed**（625 单元 + 6 网关冒烟 + 1 真编译；18 项真实外部链路测试按设计忽略；含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载）。
-- 前端：vitest **713 passed / 63 specs**（含统一算力池私有标签、Key / endpoint 脱敏、齿轮回保险箱、数据大屏口径、我的模型源面板）；`vue-tsc --noEmit` 零错误。
+- Rust：`cargo test --all-targets` **638 passed / 0 failed**（631 单元 + 6 网关冒烟 + 1 真编译；18 项真实外部链路测试按设计忽略；含发布产物自签 / updater 验签、私有优先与 429 / 超时免费兜底、多源聚合热重载、本地文件预览与图片产物扫描）。
+- 前端：vitest **731 passed / 66 specs**（含统一算力池私有标签、Key / endpoint 脱敏、齿轮回保险箱、数据大屏口径、我的模型源面板、全链路预览契约）；`vue-tsc --noEmit` 零错误。
+- IPC：`check_ipc` 核对**注册 200 个 / 前端直接调用 184 个 / 0 断链**，其余 16 个为 store 间接调用或纯内部命令。
 - 测试包：V8.2.0 NSIS 安装包 **12.12 MiB（12,707,351 B）**，SHA256 `E8603FF1D7728109EA7028CE37B6188230E2910A83D66ED08F3AEC4026420EBC`；已静默安装到 `D:\wte-ui-check` 并启动，安装版自签与内嵌网关健康检查通过，updater `.sig` 随包生成；未更新 `latest.json`、未发版。
 
 ## 十六、已知缺口 / 半截功能（如实记录）
@@ -169,3 +171,4 @@
 | 6 | 历史安装包残留 | 已清理旧包（7.0.1 备份），`bundle/nsis/` 仅保留 8.0.0 安装包 + 签名 | — |
 | 7 | 天梯官方源 | 官方 `skill-rank.json` 源不稳定 | 已有仓库热榜兜底，标红问题已修 |
 | 8 | 网关端口 | 8787 被占用会自增到 8791 | 已自动重写本机地址；外部脚本硬编码 8787 会受影响 |
+| 9 | 全链路预览与打开 | **已实现**：聊天流路径胶囊（图片内联展开 + Lightbox / 文本只读面板 / 其它系统默认程序）、输入胶囊缩略图、产物悬停缩略图与 📂 定位 | 图片 >12MB、二进制文件按引导改用系统程序打开 |

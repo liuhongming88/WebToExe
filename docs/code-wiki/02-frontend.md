@@ -64,8 +64,8 @@ index.html
 | `skillRank.ts` / `skillAgent.ts` | Skill 天梯与自动装配 |
 | `pluginStore.ts` | 插件列表、开关、调用方法 |
 | `discover.ts` | 插件 / 技能发现 |
-| `providerHealth.ts` | 网关 Provider 健康状态 |
-| `usage.ts` | 调用量 / 字符数统计 |
+| `providerHealth.ts` | 网关 Provider 健康状态（统一算力调度台数据源） |
+| `usage.ts` | 调用量 / 字符数统计（本地网关请求走 Rust 代理） |
 | `model_stats`（后端） | 模型战绩排序 |
 
 ### 2.5 UI / 主题 / 诊断
@@ -108,9 +108,12 @@ index.html
 | `code/ArtifactsPanel.vue` | 产物列表与操作 |
 | `kid/KidHome.vue` | 儿童模式首页 |
 | `brain/BrainCard.vue` | 主脑状态卡 / 计划 / 提问 |
-| `workbench/RightPanel.vue` | 内嵌 AI 网页容器 |
+| `workbench/RightPanel.vue` | 内嵌 AI 网页容器（最小化时隐藏，开发者模式强制隐藏） |
 | `workbench/ClarifyModal.vue` | 需求澄清 |
-| `ExtensionHub.vue` | 扩展中心：插件 / 技能 / 手机遥控 / 免费模型池 / Skill 天梯 |
+| `ExtensionHub.vue` | 扩展中心：插件 / 技能 / 手机遥控 / **统一算力调度台** / Skill 天梯 |
+| `GatewaySourcesPanel.vue` | 极客保险箱 · 我的模型源（私有源 + DPAPI Key + 外部 Agent 直连） |
+| `SystemMatrix.vue` | 数据大屏（全局设置 → 关于唤起，KPI 版本取运行时 IPC） |
+| `common/FilePreviewHost.vue` | 全屏 Lightbox / 文本只读面板（聊天流与产物预览共用，v8.2） |
 
 ### 3.3 弹窗与提示
 
@@ -121,7 +124,7 @@ index.html
 ### 4.1 `api/invoke.ts`
 
 - 统一 `invoke<T>(cmd, args)`，检测 `__TAURI_INTERNALS__`，首帧 / HMR 期间安全降级。
-- 按域分组：project / build / brain / plugins / gateway / toolchain / env / os / security ...
+- 按域分组：project / build / brain / plugins / gateway / toolchain / env / **fs（本地文件预览与打开）** / os / security ...
 - 类型与 Rust 命令结构一一对应（`SourceBundle`、`BuildStart`、`ToolChatResult`、`ApiGenerateResult` 等）。
 
 ### 4.2 `api/events.ts`
@@ -177,9 +180,12 @@ build.start(root)
 ## 6. 测试
 
 - 运行：`cd app && npm test`（vitest，jsdom）。
-- 组织：`app/tests/*.spec.ts`，共 49 个文件、544 项。
+- 组织：`app/tests/*.spec.ts`，共 66 个文件、731 项。
 - 与本次改动直接相关：
   - `toolLoop.spec.ts`：工具闭环、编译门禁、`NO_SOURCE_CODE`。
   - `devmode-tools.spec.ts`：开发者终端工具链、CHAT_ONLY、无落盘跳过编译。
   - `intent-router.spec.ts`：意图路由。
+  - `file-preview.spec.ts`：全链路预览契约（路径胶囊 / Lightbox / 只读面板，v8.2）。
+  - `system-matrix.spec.ts`：数据大屏口径锁（防止发版后显示旧测试数）。
+  - `settings-vault.spec.ts`：极客保险箱 Key 脱敏 / 齿轮跳转。
   - `build` / `tab-isolation` / `log-store`：构建状态与事件隔离。

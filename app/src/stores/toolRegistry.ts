@@ -5,6 +5,8 @@
 // ask_user 等需要 UI 介入的工具通过 ToolContext 注入回调（上层未注入时返回 TOOL_UNAVAILABLE）。
 import { api, errMsg } from "../api/invoke";
 import type { BuildDone } from "../api/events";
+import type { DshPluginLite } from "../api/invoke";
+import { buildDshNpxCommand, dshRiskLevel, useAutoScavengeStore } from "./autoScavenge";
 import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
@@ -35,6 +37,13 @@ export interface ToolContext {
     keyword: string,
     candidates: Array<{ path: string; name: string }>,
   ) => Promise<string | null>;
+  /**
+   * dsh_market_search 安装确认器（UI 层注入：DSH 黄卡【允许并接入/拒绝】）。
+   * 返回 true=用户允许且已生成 MCP 插件；false=用户拒绝。
+   * 缺省回退 autoScavenge store 的 Promise 化黄卡（工具内兜底，对齐 onCapabilityGap 先例）。
+   * 红线：dsh_market_search 只出候选，安装必须经此确认器，绝不自动安装。
+   */
+  confirmDshInstall?: (plugin: DshPluginLite, command: string, task: string) => Promise<boolean>;
   /** 长耗时工具的进度回调（UI 层注入，推送进度气泡到主脑面板 / 左栏日志） */
   onProgress?: (message: string) => void;
   /**
@@ -272,6 +281,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "rollback_self_patch",
   "auto_install_exe",
   "scavenge_skill",
+  "dsh_market_search", // DSH 插件市场：只出候选不占基础 Token，安装必过黄卡（用户红线）
   "prompt_search",
   "open_app",
   "move_file",
@@ -867,6 +877,111 @@ register(
     // 评估通过 → 交 UI 层黄卡【允许/拒绝】；安装后经 resumeAfterInstall 恢复任务。
     ctx.onProgress?.(`能力缺口补全：找到「${r.repo.fullName}」(${r.repo.stars}⭐)，等待用户确认`);
     return { status: "awaiting", keyword: r.keyword, repo: r.repo, task };
+  },
+);
+
+register(
+  {
+    name: "dsh_market_search",
+    description:
+      "DSH 插件市场搜索（dsh.so 社区索引：精选 1200+ / 全量 10000+ 插件）：按关键词找现成的社区 MCP 插件候选，" +
+      "返回名称/标题/描述/分类/风险标签/版本。**只展示候选，绝不自动安装**——" +
+      "用户在黄卡确认后，带 installName 再调用一次本工具完成接入（生成 npx -y 包名@版本 的 MCP 插件）。",
+    args: {
+      query: {
+        type: "string",
+        description: "搜索关键词（名称/标题/描述/作者），如 pdf、browser automation",
+        required: true,
+      },
+      category: { type: "string", description: "分类过滤，如 pdf / files / browser（缺省全部）", required: false },
+      limit: { type: "number", description: "最多返回条数，默认 10，上限 50", required: false },
+      installName: {
+        type: "string",
+        description:
+          "要接入的候选插件名（必须精确来自上一步返回的候选；传入即触发黄卡确认，用户允许才会安装）",
+        required: false,
+      },
+      task: { type: "string", description: "当前受阻任务摘要（黄卡展示用）", required: false },
+    },
+    available: true,
+    tier: "on-demand",
+  },
+  async (args, ctx) => {
+    const opt = (k: string): string | undefined => {
+      const v = args[k];
+      return typeof v === "string" && v.trim() ? v.trim() : undefined;
+    };
+    const query = str(args, "query");
+    const task = opt("task") ?? "";
+    const category = opt("category");
+    const limit = Math.max(1, Math.min(50, num(args, "limit", 10)));
+    const note = "仅展示候选，绝不自动安装；用户在黄卡【允许并接入】后才会生成 MCP 插件";
+    ctx.onProgress?.(`DSH 插件市场：搜索「${query}」…`);
+    const items = await api.dshMarketSearch(query, { category, limit });
+    const plugins = items.map((p: DshPluginLite) => ({
+      name: p.name,
+      title: p.title,
+      description: p.description,
+      author: p.author,
+      category: p.category,
+      labels: p.labels,
+      sourceType: p.sourceType,
+      latestVersion: p.latestVersion,
+      stars: p.stars,
+      repositoryUrl: p.repositoryUrl,
+    }));
+
+    // ---- 红线一：没带 installName = 纯搜索，绝不触发任何安装/确认 ----
+    const installName = opt("installName");
+    if (!installName) {
+      ctx.onProgress?.(`DSH 插件市场：「${query}」命中 ${plugins.length} 个候选（仅展示）`);
+      return { status: "candidates", query, count: plugins.length, plugins, note };
+    }
+
+    // ---- 安装分支：命中候选 + npm 源 + 非高风险 + 黄卡确认，四关全过才装 ----
+    const hit = items.find((p: DshPluginLite) => p.name === installName);
+    if (!hit) {
+      throw toolError("BAD_ARGS", `installName「${installName}」不在本工具返回的候选里，已拒绝安装`, {
+        suggestion: "先重新调用 dsh_market_search 拿到候选，再从候选里精确复制 name 传入。",
+      });
+    }
+    if (hit.sourceType !== "npm") {
+      return {
+        status: "git_only",
+        name: hit.name,
+        repositoryUrl: hit.repositoryUrl,
+        note: "git 源插件无法 npx 接入；引导用户到仓库页手动安装，或说明该插件需自行编译。",
+      };
+    }
+    if (dshRiskLevel(hit) === "danger") {
+      return {
+        status: "blocked_risk",
+        name: hit.name,
+        labels: hit.labels,
+        note: "该插件带高风险标签（risk-*），已拦截接入；引导用户自行评估仓库后手动安装。",
+      };
+    }
+    const command = buildDshNpxCommand(hit);
+    ctx.onProgress?.(`DSH 插件市场：请求接入「${hit.name}」（${command}），等待用户黄卡确认…`);
+    // 确认器：优先 ctx 注入（单测/定制通道），缺省回退全局黄卡 store（对齐 onCapabilityGap 先例）
+    const confirmed = await (ctx.confirmDshInstall
+      ? ctx.confirmDshInstall(hit, command, task)
+      : useAutoScavengeStore().requestDshInstall(hit, command, task));
+    if (!confirmed) {
+      ctx.onProgress?.("DSH 插件市场：用户拒绝接入，未安装");
+      return {
+        status: "declined",
+        name: hit.name,
+        note: "用户拒绝安装，绝不能自动重试；可引导用户到【扩展中心 → 发现新技能 → DSH 插件市场】手动接入，或改用其他方案完成任务。",
+      };
+    }
+    ctx.onProgress?.(`DSH 插件市场：「${hit.name}」已生成 MCP 插件`);
+    return {
+      status: "installed",
+      name: hit.name,
+      command,
+      note: "已生成 MCP 插件并刷新插件库；调用它若握手失败（load_failed）说明不是 MCP server，可引导用户卸载。",
+    };
   },
 );
 

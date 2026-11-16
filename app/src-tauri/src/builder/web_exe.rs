@@ -265,6 +265,9 @@ impl WebExeBuilder {
         toolchain: &ToolchainManager,
         manifest: &Manifest,
         mode: &str,
+        // 可选：直接打包本地已有的 HTML 文件（跳过 AI 生成代码环节的快速通道）。
+        // 传入 Some(绝对路径) 时直接读取该文件，否则仍从 root/src/index.html 读取。
+        source_html_path: Option<&Path>,
     ) -> Result<BuildDone, AppError> {
         let started = Instant::now();
         let stage = |name: &str, msg: &str| {
@@ -277,17 +280,32 @@ impl WebExeBuilder {
         };
 
         stage("validating", "检查 H5 页面");
-        let index = root.join("src").join("index.html");
-        if !index.is_file() {
-            return Err(AppError::new(
-                "COMPILE_FAILED",
-                "未找到 src/index.html：请先在右侧网页让 AI 生成 H5 页面（```html 代码块）",
-            ));
-        }
-        let html = std::fs::read_to_string(&index)
-            .map_err(|e| AppError::new("COMPILE_FAILED", "读取 src/index.html 失败").with_detail(e.to_string()))?;
+        // 快速通道：用户直接给了本地 HTML 文件路径 → 跳过 AI 生成，直接打包
+        let source_html = match source_html_path {
+            Some(p) => {
+                if !p.is_file() {
+                    return Err(AppError::new(
+                        "COMPILE_FAILED",
+                        format!("指定的 HTML 文件不存在：{}", p.display()),
+                    ));
+                }
+                p.to_path_buf()
+            }
+            None => {
+                let index = root.join("src").join("index.html");
+                if !index.is_file() {
+                    return Err(AppError::new(
+                        "COMPILE_FAILED",
+                        "未找到 src/index.html：请先在右侧网页让 AI 生成 H5 页面（```html 代码块），或直接指定本地 HTML 文件路径",
+                    ));
+                }
+                index
+            }
+        };
+        let html = std::fs::read_to_string(&source_html)
+            .map_err(|e| AppError::new("COMPILE_FAILED", "读取 HTML 文件失败").with_detail(e.to_string()))?;
         if html.trim().is_empty() {
-            return Err(AppError::new("COMPILE_FAILED", "src/index.html 内容为空"));
+            return Err(AppError::new("COMPILE_FAILED", "HTML 文件内容为空"));
         }
         if cancel.load(Ordering::SeqCst) {
             return Err(AppError::new("BUILD_CANCELED", "构建已取消"));

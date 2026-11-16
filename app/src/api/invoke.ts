@@ -655,6 +655,63 @@ export interface SkillRepoPage {
   total: number;
 }
 
+// ---------- DSH Market（format 1 索引）技能发现（Rust 侧已精简，杜绝原始 JSON 透传） ----------
+
+/** DSH Market 精简插件条目（~300B） */
+export interface DshPluginLite {
+  /** DSH 包名（npm 包名 / git 仓库名），唯一标识 */
+  name: string;
+  /** 标题（zh 优先，en 回退） */
+  title: string;
+  description: string;
+  author: string;
+  category: string;
+  keywords: string[];
+  /** 风险/验证标签：risk-low / install-verified / install-unverified / risk-* */
+  labels: string[];
+  /** npm（可一键 npx 接入）/ git（引导去仓库） */
+  sourceType: string;
+  latestVersion: string;
+  latestPublishTs: number;
+  repositoryUrl: string;
+  stars: number;
+  downloads: number;
+  rank: number;
+}
+
+/** DSH 插件版本条目（详情用） */
+export interface DshVersionInfo {
+  version: string;
+  publishTimestamp: number;
+  sourceType: string;
+  sourceUrl?: string;
+  enginesDsh?: string;
+}
+
+/** DSH 单插件详情（精简条目 + 全部版本，发布时间倒序） */
+export interface DshPluginDetail extends DshPluginLite {
+  versions: DshVersionInfo[];
+}
+
+/** DSH 索引分页页 */
+export interface DshMarketPage {
+  /** 固定 1（DSH format 1） */
+  format: number;
+  title: string;
+  /** 分类目录（供下拉筛选） */
+  categories: string[];
+  total: number;
+  page: number;
+  pageSize: number;
+  plugins: DshPluginLite[];
+  /** 索引拉取/落盘时刻（Unix 秒） */
+  cachedAt: number;
+  /** true = 命中缓存（内存或磁盘） */
+  cacheHit: boolean;
+  /** true = 网络失败回退了过期磁盘缓存 */
+  stale: boolean;
+}
+
 /** 副大脑 RAG 选文件结果：usedBrain=false 时前端走本地启发式 */
 export interface SelectFilesResult {
   files: string[];
@@ -1040,6 +1097,27 @@ export const api = {
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
   installSkillFromGitee: (owner: string, repo: string) =>
     invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),
+  // ---------- DSH Market（format 1 索引）技能发现（只读元数据，不执行安装） ----------
+  /** DSH 插件市场分页列表（source: top-rank 精选 / index 全量；force 跳过缓存强拉） */
+  dshMarketList: (opts?: { source?: string; page?: number; pageSize?: number; category?: string; force?: boolean }) =>
+    invoke<DshMarketPage>("dsh_market_list", {
+      source: opts?.source ?? null,
+      page: opts?.page ?? null,
+      pageSize: opts?.pageSize ?? null,
+      category: opts?.category ?? null,
+      force: opts?.force ?? null,
+    }),
+  /** DSH 插件市场关键词搜索（后端 limit 上限 50） */
+  dshMarketSearch: (query: string, opts?: { source?: string; category?: string; limit?: number }) =>
+    invoke<DshPluginLite[]>("dsh_market_search", {
+      query,
+      source: opts?.source ?? null,
+      category: opts?.category ?? null,
+      limit: opts?.limit ?? null,
+    }),
+  /** DSH 单插件详情（含全部版本；source 缺省先 top-rank 后全量 index 兜底） */
+  dshMarketDetail: (name: string, source?: string) =>
+    invoke<DshPluginDetail>("dsh_market_detail", { name, source: source ?? null }),
   // ---------- 插件系统（docs/plugin-contract.md §3.1） ----------
   /** 枚举已安装插件清单 */
   getPlugins: () => invoke<PluginInfo[]>("get_plugins"),
@@ -1324,8 +1402,8 @@ export const api = {
       headers: headers ?? null,
     }),
   /** 构建产物模式：kid=儿童 / pro=专业（默认）/ dev=开发者，决定注入的专属 Logo 与标题 Emoji */
-  startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev") =>
-    invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro" }),
+  startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev", sourceHtmlPath?: string) =>
+    invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro", sourceHtmlPath }),
   /**
    * 语言物理绝缘：写入前清理 src/ 里其它语言的残留源码（有残留时连 dist/ 旧产物一起清空），
    * 返回删除的源码文件数；0 表示没有残留、未做任何改动。

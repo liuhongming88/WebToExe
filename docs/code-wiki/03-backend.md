@@ -26,7 +26,8 @@
 | `commands::brain` | `get/save_brain_config`、`squash_errors`、`generate_via_api`、`refine_code`、`chat_with_tools`、`dev_chat_with_tools`、`dev_generate_code`、`route_prompt`、`route_intent`、`free_pool_intent`、`review_code`、`heal_selector`、`generate_test_cases`、`*_model_stat(s)`、`fetch_gateway_models` |
 | `commands::app` | 窗口 / 网页桥接：`mount_web_chat`、`set_web_chat_bounds`、`send_web_prompt`、`extract_web_dom`、`inject_real_enter/paste`、`force_extract_web_code`、`app_front_ready`、`package_self` |
 | `commands::plugins` | 插件安装 / 开关 / 调用 / 发现 / `web_to_plugin`、`exe_to_plugin`、`auto_install_exe`、`scavenge_skill`、`assemble_combo_skill` |
-| `commands::gateway` | `gateway_provider_health`、`proxy_gateway_get`（本地网关代理，根治 Failed to fetch） |
+| `commands::gateway` | `gateway_provider_health`、`proxy_gateway_get`（本地网关代理，根治 Failed to fetch）、多源聚合配置热重载 |
+| `commands::fs` | `preview_local_file`、`open_local_path`、`reveal_local_path`（本地文件预览 / 系统程序打开 / 打开所在目录，v8.2） |
 | `commands::toolchain` | `get_toolchain_status`、`install_toolchain`、`get_env_health`、`ensure_runtime`、`fix_all_env` |
 | `commands::env` | `env_scan`、`install_missing_env`、`pick_model_file` |
 | `commands::os_tools` | `os_move_file`、`os_delete_entry`、`os_open_app` |
@@ -36,7 +37,7 @@
 | `memory` | `memory_load`、`memory_remember_*`、`memory_remove_*`、`memory_clear` |
 | `plugin_runtime` | 由 `call_plugin_method` 调用 |
 
-完整清单见 `app/src-tauri/src/lib.rs` 的 `invoke_handler!`（约 190 条）。
+完整清单见 `app/src-tauri/src/lib.rs` 的 `invoke_handler!`（注册 200 条，`check_ipc` 核对前端直接调用 184 条 / 0 断链）。
 
 ## 2. 模块职责
 
@@ -182,5 +183,6 @@ pub struct AppError {
 
 ## 8. 副脑与网关
 
-- `brain.rs`：OpenAI 兼容客户端，负责报错清洗、模型路由打分、RAG 选文件、静态审查、选择器自愈、测试用例生成、API 兜底生成、工具循环对话（`chat_with_tools` / `dev_chat_with_tools`）。
-- `gateway/`：内嵌 axum HTTP Server，默认 8787 起动态绑定，提供 `/health`、`/v1/models`、`/v1/chat/completions`（SSE）、`/v1/ws`、`/v1/mobile/`；含配额、熔断、限流、上游路由、完整性校验。
+- `brain.rs`：OpenAI 兼容客户端，负责报错清洗、模型路由打分、RAG 选文件、静态审查、选择器自愈、测试用例生成、API 兜底生成、工具循环对话（`chat_with_tools` / `dev_chat_with_tools`）；`route_intent()` 主意图识别 + 本地兜底 + `free_pool_intent` 免费池兜底。
+- `gateway/`：内嵌 axum HTTP Server，8787 起动态绑定（占用自动顺延，请求前动态改写本机地址），提供 `/health`、`/v1/models`、`/v1/chat/completions`（SSE）、`/v1/usage`、`/v1/provider-health`、`/v1/ws`、插件市场、手机 H5 静态页；含统一算力池（私有源 + 内置免费池）、私有优先路由、配额、熔断、限流、完整性校验，详见 [05](05-plugins-gateway-update.md#8-统一算力池v81--v82)。
+- `commands/fs.rs`：本地文件预览三命令——`preview_local_file`（图片返回 base64 / 文本返回内容，带大小与二进制防护）、`open_local_path`（系统默认程序）、`reveal_local_path`（打开所在目录并选中）；路径必须在项目根 / 用户目录白名单内。

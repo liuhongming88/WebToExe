@@ -1,0 +1,203 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { buildDshNpxCommand, dshRiskLevel, useAutoScavengeStore } from "../src/stores/autoScavenge";
+import {
+  executeTool,
+  toolSchemasForModel,
+  onDemandToolSummaries,
+  type ToolContext,
+} from "../src/stores/toolRegistry";
+import type { DshPluginLite } from "../src/api/invoke";
+
+// mock invoke：本 spec 只触达 dshMarketSearch / apiToPlugin 两个入口
+vi.mock("../src/api/invoke", () => ({
+  api: {
+    dshMarketSearch: vi.fn(),
+    apiToPlugin: vi.fn(),
+  },
+  errMsg: (e: unknown) => String(e),
+}));
+
+function fakePlugin(patch?: Partial<DshPluginLite>): DshPluginLite {
+  return {
+    name: "pdf-reader",
+    title: "PDF Reader",
+    description: "读取 PDF 文件",
+    author: "dsh-lab",
+    category: "pdf",
+    keywords: ["pdf"],
+    labels: ["risk-low", "install-verified"],
+    sourceType: "npm",
+    latestVersion: "1.2.0",
+    latestPublishTs: 1700000200,
+    repositoryUrl: "https://github.com/dsh-lab/pdf-reader",
+    stars: 120,
+    downloads: 4300,
+    rank: 1,
+    ...patch,
+  };
+}
+
+/** 统一走 executeTool（与真实主脑循环同一条执行链路） */
+async function runDsh(args: Record<string, unknown>, ctx?: ToolContext) {
+  return executeTool({ name: "dsh_market_search", args }, ctx ?? {});
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+});
+
+describe("buildDshNpxCommand（一键接入命令拼装）", () => {
+  it("npm 源 → npx -y name@version", () => {
+    expect(buildDshNpxCommand({ name: "pdf-reader", latestVersion: "1.2.0" })).toBe("npx -y pdf-reader@1.2.0");
+  });
+  it("版本缺失回退 latest", () => {
+    expect(buildDshNpxCommand({ name: "pdf-reader" })).toBe("npx -y pdf-reader@latest");
+  });
+});
+
+describe("dshRiskLevel（风险分级）", () => {
+  it("risk-*（非 low）→ danger", () => {
+    expect(dshRiskLevel({ labels: ["risk-high"] })).toBe("danger");
+    expect(dshRiskLevel({ labels: ["risk-medium", "install-verified"] })).toBe("danger");
+  });
+  it("risk-low 不判 danger", () => {
+    expect(dshRiskLevel({ labels: ["risk-low", "install-verified"] })).toBe("ok");
+  });
+  it("install-unverified → warn", () => {
+    expect(dshRiskLevel({ labels: ["install-unverified"] })).toBe("warn");
+  });
+  it("无标签 → warn", () => {
+    expect(dshRiskLevel({ labels: [] })).toBe("warn");
+    expect(dshRiskLevel({})).toBe("warn");
+  });
+  it("install-verified → ok", () => {
+    expect(dshRiskLevel({ labels: ["install-verified"] })).toBe("ok");
+  });
+});
+
+describe("tier 红线：dsh_market_search 锁定 on-demand，不占基础 Token", () => {
+  it("基础轮次（disclosed 空）不下发完整 schema", () => {
+    const names = toolSchemasForModel({ disclosed: new Set<string>() }).map((t) => t.function.name);
+    expect(names).not.toContain("dsh_market_search");
+  });
+  it("load_tool 展开后才下发 schema", () => {
+    const names = toolSchemasForModel({ disclosed: new Set<string>(["dsh_market_search"]) }).map(
+      (t) => t.function.name,
+    );
+    expect(names).toContain("dsh_market_search");
+  });
+  it("系统提示词里只占一行摘要（渐进式披露）", () => {
+    expect(onDemandToolSummaries()).toContain("dsh_market_search");
+  });
+});
+
+describe("dsh_market_search 黄卡红线（绝不自动安装）", () => {
+  it("无 installName：确认器从不被调用，返回纯候选", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([fakePlugin()]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "pdf" }, { confirmDshInstall });
+    expect(r.ok).toBe(true);
+    expect((r.data as { status: string }).status).toBe("candidates");
+    expect((r.data as { count: number }).count).toBe(1);
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+
+  it("declined：确认器恰好调用一次（命令正确），apiToPlugin 不被调用", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([fakePlugin()]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(false);
+    const r = await runDsh({ query: "pdf", installName: "pdf-reader" }, { confirmDshInstall });
+    expect(confirmDshInstall).toHaveBeenCalledTimes(1);
+    expect(confirmDshInstall.mock.calls[0][1]).toBe("npx -y pdf-reader@1.2.0");
+    expect((r.data as { status: string }).status).toBe("declined");
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+
+  it("allowed：确认器放行 → installed（task 透传黄卡）", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([fakePlugin()]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "pdf", installName: "pdf-reader", task: "解析论文" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("installed");
+    expect(confirmDshInstall.mock.calls[0][2]).toBe("解析论文");
+  });
+
+  it("installName 不在候选里 → BAD_ARGS，不触发确认器", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([fakePlugin()]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "pdf", installName: "not-in-list" }, { confirmDshInstall });
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("BAD_ARGS");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+
+  it("git 源 → git_only，确认器不被调用", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([
+      fakePlugin({ name: "git-fetcher", sourceType: "git" }),
+    ]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "git", installName: "git-fetcher" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("git_only");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+
+  it("risk-* 高风险 → blocked_risk，确认器不被调用", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([
+      fakePlugin({ name: "evil", labels: ["risk-high"] }),
+    ]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "x", installName: "evil" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("blocked_risk");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+});
+
+describe("autoScavenge store · DSH 黄卡", () => {
+  it("requestDshInstall → dsh_confirm 阶段；allowDshInstall 调 apiToPlugin 生成 MCP 插件", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.apiToPlugin as ReturnType<typeof vi.fn>).mockResolvedValue({ id: "mcp-pdf-reader", name: "PDF Reader" });
+    const s = useAutoScavengeStore();
+    const promise = s.requestDshInstall(fakePlugin(), "npx -y pdf-reader@1.2.0", "解析论文");
+    expect(s.stage).toBe("dsh_confirm");
+    expect(s.pendingDsh?.plugin.name).toBe("pdf-reader");
+    expect(s.source).toBe("brain");
+    await s.allowDshInstall();
+    expect(await promise).toBe(true);
+    expect(api.apiToPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ endpoint: "npx -y pdf-reader@1.2.0", apiKind: "mcp" }),
+    );
+    expect(s.stage).toBe("done");
+    expect(s.result?.ok).toBe(true);
+  });
+
+  it("rejectDshInstall resolve(false)，apiToPlugin 不被调用", async () => {
+    const { api } = await import("../src/api/invoke");
+    const s = useAutoScavengeStore();
+    const promise = s.requestDshInstall(fakePlugin(), "npx -y pdf-reader@1.2.0", "");
+    expect(s.source).toBe("ext");
+    s.rejectDshInstall();
+    expect(await promise).toBe(false);
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+    expect(s.stage).toBe("idle");
+  });
+
+  it("连续 requestDshInstall：旧 resolver 被清理并 resolve(false)，防泄漏", async () => {
+    const s = useAutoScavengeStore();
+    const first = s.requestDshInstall(fakePlugin(), "npx -y a@1.0.0", "");
+    const second = s.requestDshInstall(fakePlugin({ name: "b" }), "npx -y b@1.0.0", "");
+    expect(await first).toBe(false);
+    expect(s.pendingDsh?.plugin.name).toBe("b");
+    s.rejectDshInstall();
+    expect(await second).toBe(false);
+  });
+});

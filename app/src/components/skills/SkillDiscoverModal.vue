@@ -15,8 +15,13 @@ import { ref, watch, nextTick, onBeforeUnmount } from "vue";
  * 不 Teleport、不铺遮罩、不固定尺寸，由外层容器给空间；关闭仍走 discover.close。
  */
 const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
-import { api, errMsg, type SkillRepo } from "../../api/invoke";
-import { extractWishKeyword } from "../../stores/autoScavenge";
+import { api, errMsg, type SkillRepo, type DshPluginLite } from "../../api/invoke";
+import {
+  extractWishKeyword,
+  buildDshNpxCommand,
+  dshRiskLevel,
+  useAutoScavengeStore,
+} from "../../stores/autoScavenge";
 import { useDiscoverStore } from "../../stores/discover";
 import { useSkillsStore } from "../../stores/skills";
 import { usePluginStore } from "../../stores/pluginStore";
@@ -288,6 +293,157 @@ watch(
     }
   },
 );
+
+// ---------- DSH 插件市场分支（数据源切换器 dsh 侧，与 repo 侧零耦合；只读元数据） ----------
+const scav = useAutoScavengeStore();
+
+/** 数据源：repo=开源仓库（Gitee/GitHub），dsh=DSH 插件市场（社区索引） */
+const source = ref<"repo" | "dsh">("repo");
+const dshQuery = ref("");
+const dshCategory = ref("");
+const dshCategories = ref<string[]>([]);
+const dshList = ref<DshPluginLite[]>([]);
+const dshTotal = ref(0);
+const dshStale = ref(false);
+const dshLoading = ref(false);
+const dshLoadingMore = ref(false);
+const dshHasMore = ref(false);
+const dshPage = ref(1);
+const dshError = ref("");
+/** DSH 懒加载哨兵元素 */
+const dshSentinelEl = ref<HTMLElement | null>(null);
+
+/** 浏览模式（query 空）走分页列表懒加载；有关键词走搜索接口（单次至多 50 条） */
+async function dshBrowse(page: number) {
+  const first = page === 1;
+  if (first) {
+    dshLoading.value = true;
+    dshError.value = "";
+  } else {
+    dshLoadingMore.value = true;
+  }
+  try {
+    const r = await api.dshMarketList({
+      page,
+      pageSize: PER_PAGE,
+      category: dshCategory.value.trim() || undefined,
+    });
+    dshCategories.value = r.categories;
+    dshTotal.value = r.total;
+    dshStale.value = r.stale;
+    dshPage.value = page;
+    dshHasMore.value = page * r.pageSize < r.total;
+    if (first) {
+      dshList.value = r.plugins;
+    } else {
+      const seen = new Set(dshList.value.map((x) => x.name));
+      dshList.value = [...dshList.value, ...r.plugins.filter((x) => !seen.has(x.name))];
+    }
+  } catch (e) {
+    if (first) {
+      dshError.value = errMsg(e);
+      dshList.value = [];
+      dshHasMore.value = false;
+    } else {
+      // 懒加载失败静默降级：保留已有列表，仅提示（不打断浏览）
+      toast.push(`加载更多失败：${errMsg(e)}`);
+    }
+  } finally {
+    dshLoading.value = false;
+    dshLoadingMore.value = false;
+  }
+}
+
+/** DSH 搜索：有关键词走 search 接口；关键词为空回浏览模式第 1 页 */
+async function dshSearch() {
+  const q = dshQuery.value.trim();
+  dshError.value = "";
+  if (!q) {
+    await dshBrowse(1);
+    return;
+  }
+  dshLoading.value = true;
+  try {
+    const items = await api.dshMarketSearch(q, { category: dshCategory.value.trim() || undefined, limit: 50 });
+    dshList.value = items;
+    dshTotal.value = items.length;
+    dshHasMore.value = false;
+  } catch (e) {
+    dshError.value = errMsg(e);
+    dshList.value = [];
+    dshHasMore.value = false;
+  } finally {
+    dshLoading.value = false;
+  }
+}
+
+/** DSH 懒加载下一页（仅浏览模式；搜索模式单次至多 50 条无翻页） */
+async function dshLoadMore() {
+  if (dshLoadingMore.value || dshLoading.value || !dshHasMore.value || dshQuery.value.trim()) return;
+  await dshBrowse(dshPage.value + 1);
+}
+
+let dshIo: IntersectionObserver | null = null;
+async function bindDshSentinel() {
+  await nextTick();
+  if (!dshSentinelEl.value) return;
+  if (dshIo) dshIo.disconnect();
+  dshIo = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) void dshLoadMore();
+    },
+    { rootMargin: "120px" },
+  );
+  dshIo.observe(dshSentinelEl.value);
+}
+watch(
+  () => dshList.value.length,
+  () => void bindDshSentinel(),
+);
+onBeforeUnmount(() => {
+  dshIo?.disconnect();
+});
+
+/** 切到 dsh 源：首次拉取（后端双层缓存，命中则秒开） */
+watch(source, (s) => {
+  if (s === "dsh" && !dshList.value.length) void dshBrowse(1);
+});
+
+/** DSH 已接入判定：plugins/ 里按 id/name 包含包名匹配（api_to_plugin 生成的插件含包名） */
+function isDshInstalled(p: DshPluginLite): boolean {
+  const key = p.name.toLowerCase();
+  return pluginStore.plugins.some(
+    (x) => (x.id || "").toLowerCase().includes(key) || (x.name || "").toLowerCase().includes(key),
+  );
+}
+
+/** DSH 风险徽标（单个聚合 chip）：danger=红 / warn=黄 / verified=绿 */
+function dshRiskChip(p: DshPluginLite): { text: string; level: string } | null {
+  const level = dshRiskLevel(p);
+  if (level === "danger") return { text: "高风险", level: "danger" };
+  if (level === "warn") return { text: "未验证", level: "warn" };
+  if (p.labels.includes("install-verified")) return { text: "已验证", level: "ok" };
+  return null;
+}
+
+/**
+ * DSH 统一安装入口：git 源 → 引导去仓库页；npm 源 → 黄卡确认（绝不自动安装），
+ * 允许后由 autoScavenge.allowDshInstall 调 apiToPlugin 生成 MCP 插件。
+ * 高风险标签（risk-* 非 low）直接拦截一键接入。
+ */
+function installDshPlugin(p: DshPluginLite) {
+  if (p.sourceType !== "npm") {
+    toast.push(`Git 源插件请到仓库手动安装：${p.repositoryUrl || p.name}（或用主脑「技能搜索」吞噬）`);
+    return;
+  }
+  if (dshRiskLevel(p) === "danger") {
+    toast.push("该插件带高风险标签（risk-*），已拦截一键接入；请自行评估仓库后手动安装");
+    return;
+  }
+  const cmd = buildDshNpxCommand(p);
+  // 黄卡弹出（Promise 在用户决策后 resolve，结果展示由 store 的 result 卡负责）
+  void scav.requestDshInstall(p, cmd, "");
+}
 </script>
 
 <template>
@@ -323,6 +479,14 @@ watch(
 
         <!-- 推荐：AI 意愿搜索 + 精确搜索 + 手动直达 + 官方推荐 + 懒加载双源列表 -->
         <template v-if="tab === 'market'">
+
+        <!-- 数据源切换器：开源仓库 ↔ DSH 插件市场（只增不改，repo 分支结构零改动） -->
+        <div class="tabs src-switch">
+          <div :class="['tab', { active: source === 'repo' }]" @click="source = 'repo'">🌐 开源仓库</div>
+          <div :class="['tab', { active: source === 'dsh' }]" @click="source = 'dsh'">🏪 DSH 插件市场</div>
+        </div>
+
+        <template v-if="source === 'repo'">
 
         <!-- AI 员工按意愿搜索：输入自然语言，自动提取关键词 -->
         <div class="wish">
@@ -434,6 +598,71 @@ watch(
           Gitee 仓库安装进 <code>%APPDATA%/WebToExeLhm/skills/</code>（技能包，prompt.md + manifest.json）；
           GitHub 仓库走安全扫描 + 契约校验后进 <code>plugins/</code>（技能插件，热重载）。
         </p>
+        </template>
+
+        <!-- DSH 插件市场分支：搜索 + 分类筛选 + 懒加载列表 + 一键接入（npm 源走黄卡，绝不自动安装） -->
+        <template v-else>
+        <div class="search">
+          <input
+            v-model="dshQuery"
+            class="input"
+            placeholder="搜索 DSH 插件市场（名称/关键词），如 pdf"
+            spellcheck="false"
+            @keyup.enter="dshSearch"
+          />
+          <button class="btn" :disabled="dshLoading" @click="dshSearch">
+            {{ dshLoading ? "搜索中…" : "搜索" }}
+          </button>
+        </div>
+        <div class="dsh-cats">
+          <select v-model="dshCategory" class="input select" @change="dshSearch">
+            <option value="">全部分类</option>
+            <option v-for="c in dshCategories" :key="c" :value="c">{{ c }}</option>
+          </select>
+          <span class="dsh-total">
+            {{ dshTotal ? `${dshTotal} 条` : "" }}<template v-if="dshStale"> · ⚠ 缓存回退（数据可能过期）</template>
+          </span>
+        </div>
+
+        <p v-if="dshError" class="err">{{ dshError }}</p>
+        <div v-else-if="dshList.length" class="list">
+          <div v-for="p in dshList" :key="p.name" class="row">
+            <div class="row-main">
+              <div class="row-top">
+                <span class="name">{{ p.title }}</span>
+                <span class="src" :class="p.sourceType">{{ p.sourceType === "git" ? "GIT" : "NPM" }}</span>
+                <span v-if="dshRiskChip(p)" class="lab" :class="dshRiskChip(p)!.level">{{ dshRiskChip(p)!.text }}</span>
+                <span class="full">{{ p.name }} · {{ p.author || "未知作者" }}</span>
+                <span class="stars">⭐ {{ p.stars }}</span>
+                <span v-if="isDshInstalled(p)" class="installed">✓ 已接入</span>
+              </div>
+              <p class="desc">{{ p.description || "（无描述）" }}</p>
+              <span class="time">
+                v{{ p.latestVersion || "?" }} · {{ p.category || "未分类" }}<template v-if="p.downloads"> · 下载 {{ p.downloads }}</template>
+              </span>
+            </div>
+            <button
+              class="btn install"
+              :disabled="p.sourceType !== 'npm' || isDshInstalled(p)"
+              @click="installDshPlugin(p)"
+            >
+              {{ p.sourceType !== "npm" ? "去仓库" : isDshInstalled(p) ? "已接入" : "一键接入" }}
+            </button>
+          </div>
+          <!-- 懒加载哨兵 + 底部状态 -->
+          <div ref="dshSentinelEl" class="sentinel" />
+          <div v-if="dshLoadingMore" class="loadmore">正在加载更多…</div>
+          <div v-else-if="!dshHasMore" class="loadmore done">已加载全部（{{ dshList.length }} 条）</div>
+        </div>
+        <div v-else class="state">
+          <p class="muted">{{ dshLoading ? "正在加载 DSH 插件市场…" : "输入关键词搜索，或浏览社区精选插件" }}</p>
+          <p v-if="!dshLoading" class="muted small">
+            数据源：DSH Market 社区索引（dsh.so，CC BY 4.0）· 只读元数据 · npm 源一键接入生成
+            <code>npx -y 包名@版本</code> MCP 插件，绝不自动安装。
+          </p>
+        </div>
+        </template>
+
         </template>
 
         <!-- 已安装：角色技能 + 插件 管理面板 -->
@@ -668,4 +897,18 @@ watch(
 .state .small { margin-top: 6px; font-size: 11px; opacity: 0.8; }
 .foot { margin: 16px 0 0; font-size: 11px; line-height: 1.6; color: var(--text-muted); }
 .foot code { color: var(--accent); font-family: Consolas, monospace; }
+/* 数据源切换器（market Tab 内二级 segmented，复用 .tabs/.tab 样式） */
+.src-switch { margin-top: 8px; }
+/* DSH 来源徽标：NPM=绿（可一键接入）/ GIT=紫（引导去仓库） */
+.src.npm { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+.src.git { background: rgba(110, 84, 148, 0.18); color: #a78bfa; }
+/* DSH 风险徽标：ok=绿 / warn=黄（install-unverified 或无标签）/ danger=红（risk-*） */
+.lab { flex-shrink: 0; font-size: 10px; font-weight: 650; padding: 1px 6px; border-radius: 4px; }
+.lab.ok { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+.lab.warn { background: rgba(232, 179, 75, 0.18); color: #e8b34b; }
+.lab.danger { background: rgba(239, 68, 68, 0.16); color: #ef4444; }
+/* DSH 分类筛选行 */
+.dsh-cats { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.select { max-width: 220px; flex: none; }
+.dsh-total { margin-left: auto; font-size: 11px; color: var(--text-muted); }
 </style>

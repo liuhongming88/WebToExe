@@ -1,8 +1,8 @@
-# WebToExeLhm Code Wiki（v8.0）
+# WebToExeLhm Code Wiki（v8.2）
 
 > 面向开发者的代码地图：项目整体架构、模块职责、关键类与函数、依赖关系、运行方式与常见坑。
 >
-> 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**；版本：`8.0.0`。
+> 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**；版本：`8.2.0`。
 
 ## 文档索引
 

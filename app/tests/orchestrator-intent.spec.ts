@@ -1,6 +1,7 @@
 // 三模式统一意图：总控 dispatch 是唯一判定入口。
 // 纯聊天回合必须只回话，绝不派发 agent（不写盘、不编译）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyUserIntent, isChatOnlyIntent, LOCAL_SOURCE_FILE_RE } from "../src/stores/requirement";
 
 const LOG_PUSH = vi.hoisted(() => vi.fn());
 vi.mock("../src/stores/log", () => ({ useLogStore: () => ({ push: LOG_PUSH }) }));

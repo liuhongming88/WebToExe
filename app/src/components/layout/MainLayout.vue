@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import Header from "./Header.vue";
 import TabBar from "../TabBar.vue";
 import AgentLog from "../AgentLog.vue";
@@ -211,6 +212,125 @@ function toggleRightCollapse() {
 
 /** 主脑指令控制台（专业模式底部单行栏）：统一收口「需求 / 装软件 / 语音 / 编译」四类意图 */
 const brainInput = ref("");
+
+// ===== 拖拽注入上下文（Tauri v2 原生 onDragDropEvent，拿真实本地绝对路径）=====
+const desktop = "__TAURI_INTERNALS__" in window;
+/** 赛博朋克遮罩状态：用户正把文件拖进窗口 → 高亮提示可释放 */
+const isDragging = ref(false);
+/** 拖拽悬停的文件路径列表（enter 事件拿到） */
+const dragPaths = ref<string[]>([]);
+/** 拖拽监听器清理函数，组件卸载时解绑 */
+let dragDropUnlisten: (() => void) | null = null;
+
+/** 拖进来的图片扩展名（走多模态视觉分析，暂不自动注入文本） */
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico"]);
+/** 支持自动读取并注入的文本/代码文件扩展名 */
+const TEXT_EXTS = new Set([
+  "html", "htm", "css", "scss", "less", "js", "jsx", "ts", "tsx", "vue", "svelte",
+  "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "py", "java", "kt", "scala",
+  "rs", "go", "rb", "php", "cs", "swift", "m", "mm",
+  "json", "yaml", "yml", "toml", "ini", "xml", "md", "txt", "log", "csv",
+  "sh", "bat", "cmd", "ps1", "sql", "env", "conf", "cfg",
+]);
+
+function classifyDroppedPath(p: string): "text" | "image" | "dir" | "skip" {
+  const lastSlash = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+  const name = lastSlash >= 0 ? p.slice(lastSlash + 1) : p;
+  // 以 . 结尾或无扩展名 → 判作目录（Windows 上目录也可能以 . 结尾，简单兜底）
+  if (!name.includes(".") || name.endsWith(".")) return "dir";
+  const dot = name.lastIndexOf(".");
+  const ext = name.slice(dot + 1).toLowerCase();
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (TEXT_EXTS.has(ext)) return "text";
+  return "skip";
+}
+
+async function handleDroppedFiles(paths: string[]) {
+  if (!paths.length) return;
+  const contents: string[] = [];
+  const messages: string[] = [];
+  const dropped: string[] = []; // 成功注入的文件名，用于提示
+
+  for (const p of paths) {
+    const kind = classifyDroppedPath(p);
+    if (kind === "dir") {
+      messages.push(`⚠️ 已跳过目录（仅支持单个代码/文本文件）：${p}`);
+      continue;
+    }
+    if (kind === "image") {
+      messages.push(`🖼️ 检测到图片（后续支持多模态视觉分析，本次暂未注入）：${p}`);
+      continue;
+    }
+    if (kind === "skip") {
+      messages.push(`⚠️ 已跳过（不支持的文件类型）：${p}`);
+      continue;
+    }
+    // text → 读取内容并注入
+    try {
+      const preview = await api.previewLocalFile(p);
+      if (preview.kind === "text" && preview.text != null && preview.text.length > 0) {
+        const truncated = preview.truncated ? `（已截断，共 ${preview.bytes} 字节）` : "";
+        contents.push(
+          `【系统自动读取本地文件：${preview.name}】\n路径：${preview.path}\n内容如下：\n\`\`\`\n${preview.text}\n\`\`\`${truncated}`,
+        );
+        dropped.push(preview.name);
+      }
+    } catch {
+      messages.push(`❌ 读取失败（可能文件不存在或权限不足）：${p}`);
+    }
+  }
+
+  // 日志提示（即使没成功读取也给反馈，不让用户石沉大海）
+  for (const m of messages) logs.push("SYS", m, "warn");
+
+  if (contents.length === 0) return;
+
+  // 把所有注入内容 + 用户原始输入拼好，替换/追加到 brainInput
+  const injection = contents.join("\n\n");
+  const existing = brainInput.value.trim();
+  brainInput.value = existing
+    ? `${injection}\n\n【用户原始需求】\n${existing}`
+    : `${injection}\n\n请基于以上文件内容帮我处理。`;
+
+  logs.push(
+    "SYS",
+    `✅ 已自动注入 ${dropped.length} 个文件到输入框：${dropped.join("、")}`,
+    "ok",
+  );
+
+  // 自动聚焦输入框，让用户直接回车发送或继续补充
+  await nextTick();
+  consoleInput.value?.focus();
+}
+
+/** 注册 Tauri v2 原生拖拽事件（桌面端才有） */
+async function registerDragDrop() {
+  if (!desktop) return;
+  try {
+    const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+      const e = event.payload;
+      if (e.type === "enter") {
+        isDragging.value = true;
+        dragPaths.value = e.paths;
+      } else if (e.type === "over") {
+        // 光标移动，不做额外处理
+      } else if (e.type === "drop") {
+        isDragging.value = false;
+        const paths = e.paths;
+        dragPaths.value = [];
+        void handleDroppedFiles(paths);
+      } else if (e.type === "leave") {
+        isDragging.value = false;
+        dragPaths.value = [];
+      }
+    });
+    dragDropUnlisten = unlisten;
+  } catch (e) {
+    console.warn("[drag-drop] 注册失败:", e);
+  }
+}
+
+// ===== 拖拽注入上下文 END =====
 
 /** 🎨 UI Cloner 弹窗显隐 */
 const showCloner = ref(false);
@@ -771,11 +891,36 @@ onMounted(() => {
   watchLayoutPersist();
   // 员工注册表：@ 菜单候选与路由（agent_registry.json + 已装插件，幂等）
   void employee.loadEmployees();
+  // 🥢 文件拖拽：Tauri v2 原生 onDragDropEvent（只有桌面端才注册）
+  registerDragDrop();
+});
+
+// 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
+onBeforeUnmount(() => {
+  if (dragDropUnlisten) {
+    try { dragDropUnlisten(); } catch { /* 忽略清理异常 */ }
+    dragDropUnlisten = null;
+  }
 });
 </script>
 
 <template>
   <div class="layout">
+    <!-- 🥢 赛博朋克拖拽遮罩：文件拖进窗口时全屏高亮，释放自动注入上下文 -->
+    <Transition name="cyber-fade">
+      <div v-if="isDragging" class="drag-overlay" aria-hidden="true">
+        <div class="drag-overlay-inner">
+          <div class="drag-ring"></div>
+          <div class="drag-icon">📂</div>
+          <div class="drag-title">释放以注入上下文</div>
+          <div class="drag-sub">已检测到 {{ dragPaths.length }} 个文件，平台将自动读取并拼接到需求里</div>
+          <div v-if="dragPaths.length" class="drag-paths">
+            <div v-for="p in dragPaths.slice(0, 4)" :key="p" class="drag-path">{{ p }}</div>
+            <div v-if="dragPaths.length > 4" class="drag-path drag-more">… 还有 {{ dragPaths.length - 4 }} 个文件</div>
+          </div>
+        </div>
+      </div>
+    </Transition>
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
     <TitleBar @open-mobile="openMobileFromTitle" />
@@ -1492,4 +1637,123 @@ onMounted(() => {
 /* 儿童模式：右栏整体从布局中移除（组件仍挂载，Webview 后台静默运行） */
 .main-content.kid-mode .right { display: none; }
 .main-content.kid-mode .kid-center { border-right: none; }
+
+/* ===== 🥢 文件拖拽遮罩（赛博朋克风）===== */
+.drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background:
+    radial-gradient(ellipse at center, rgba(0, 255, 170, 0.08) 0%, rgba(0, 0, 0, 0.75) 70%),
+    linear-gradient(135deg, rgba(0, 255, 170, 0.05), rgba(120, 0, 255, 0.05));
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: cyber-pulse 1.2s ease-in-out infinite;
+}
+@keyframes cyber-pulse {
+  0%, 100% { box-shadow: inset 0 0 80px rgba(0, 255, 170, 0.15); }
+  50%      { box-shadow: inset 0 0 140px rgba(0, 255, 170, 0.35); }
+}
+.drag-overlay-inner {
+  text-align: center;
+  padding: 48px 72px;
+  border: 2px dashed rgba(0, 255, 170, 0.6);
+  border-radius: 16px;
+  background: rgba(0, 20, 30, 0.6);
+  position: relative;
+}
+.drag-overlay-inner::before,
+.drag-overlay-inner::after {
+  content: "";
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-color: #00ffaa;
+  border-style: solid;
+}
+.drag-overlay-inner::before {
+  top: -2px; left: -2px;
+  border-width: 2px 0 0 2px;
+}
+.drag-overlay-inner::after {
+  bottom: -2px; right: -2px;
+  border-width: 0 2px 2px 0;
+}
+.drag-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  background: linear-gradient(45deg, transparent 30%, rgba(0, 255, 170, 0.4) 50%, transparent 70%);
+  animation: ring-rotate 3s linear infinite;
+  pointer-events: none;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+@keyframes ring-rotate {
+  0%   { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+.drag-icon {
+  font-size: 56px;
+  margin-bottom: 12px;
+  filter: drop-shadow(0 0 12px rgba(0, 255, 170, 0.7));
+  animation: icon-bob 1.5s ease-in-out infinite;
+}
+@keyframes icon-bob {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
+.drag-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: #00ffaa;
+  letter-spacing: 2px;
+  text-shadow: 0 0 16px rgba(0, 255, 170, 0.8);
+  margin-bottom: 6px;
+  font-family: "Consolas", "JetBrains Mono", monospace;
+}
+.drag-sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.7);
+  margin-bottom: 16px;
+}
+.drag-paths {
+  max-height: 120px;
+  overflow: hidden;
+  text-align: left;
+  background: rgba(0, 0, 0, 0.4);
+  border-radius: 6px;
+  padding: 8px 12px;
+  border: 1px solid rgba(0, 255, 170, 0.3);
+}
+.drag-path {
+  font-size: 11px;
+  color: #9de6ff;
+  font-family: "Consolas", monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.8;
+}
+.drag-path.drag-more {
+  color: rgba(255, 255, 255, 0.5);
+  text-align: center;
+}
+/* 过渡动画：遮罩淡入淡出 */
+.cyber-fade-enter-active,
+.cyber-fade-leave-active {
+  transition: opacity 150ms ease;
+}
+.cyber-fade-enter-from,
+.cyber-fade-leave-to {
+  opacity: 0;
+}
 </style>

@@ -233,3 +233,27 @@ routeAndSend()
 3. `toolLoop` 的 `compile/build` 门禁统一为 `NO_SOURCE_CODE`；
 4. `devmode.generateWithTools()` → 本会话无落盘则跳过可见构建；
 5. Rust `start_build` → web_exe / html_apk 也补上 `PROJECT_NO_SOURCE` 硬断言。
+
+## 10. v8.2 交互边界与预览链路
+
+### 10.1 「+」按钮与「新建项目」边界
+
+开发者模式输入框「+」与左栏「新建项目」严格分工（测试用例锁死）：
+
+| 入口 | 能做 | 绝不做 |
+|---|---|---|
+| 输入框「+」 | 选择目录 / 文件作为**本次请求的操作对象**，拼入请求上下文做分析或指定操作 | 不修改 `project.root`、不生成项目骨架、不触发目录创建 |
+| 左栏「新建项目」 | 生成全新项目目录与骨架，切换当前构建项目 | — |
+
+### 10.2 全链路预览与打开
+
+```
+聊天流文本 → 路径正则识别 → 渲染可点击胶囊
+  ├─ 图片：就地内联展开 → 点击进 FilePreviewHost 全屏 Lightbox
+  ├─ 文本 / 代码：FilePreviewHost 只读面板（语法高亮）
+  └─ exe / apk / 其它：commands::fs::open_local_path 调系统默认程序
+输入框附件胶囊：图片显示缩略图，点击预览
+产物列表：图片悬停缩略图 + 👁 放大 + 📂 reveal_local_path 定位
+```
+
+安全约束：预览 / 打开均走 `commands/fs.rs` 白名单路径校验；图片 >12MB 或二进制文件引导改用系统程序打开。

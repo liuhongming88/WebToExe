@@ -423,6 +423,10 @@ pub fn run() {
             commands::plugins::confirm_scavenge_skill,
             commands::plugins::assemble_combo_skill,
             commands::plugins::get_self_source_root,
+            // DSH Market（format 1 索引）接入技能发现：列表/搜索/详情（只读元数据，不执行安装）
+            commands::dsh_market::dsh_market_list,
+            commands::dsh_market::dsh_market_search,
+            commands::dsh_market::dsh_market_detail,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

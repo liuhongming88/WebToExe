@@ -412,6 +412,9 @@ pub async fn start_build(
     output_dir: Option<String>,
     build_id: Option<String>,
     mode: Option<String>,
+    // 可选：直接打包本地已有的 HTML 文件（跳过 AI 生成代码的快速通道）。
+    // 传入时 web_exe / html_apk 构建会从该绝对路径读取 HTML，不再依赖 src/index.html。
+    source_html_path: Option<String>,
 ) -> Result<BuildStart, AppError> {
     // 构建模式：kid=儿童 / dev=开发者 / 其余（含缺省）一律 pro。决定注入的专属 Logo 与儿童标题 Emoji。
     let mode = match mode.as_deref() {
@@ -484,17 +487,13 @@ pub async fn start_build(
         ));
     }
     // Web 类构建（桌面 Web 套壳 / 安卓 APK）同样先做前置校验：
-    // src/index.html 不存在时绝不进入打包器，直接返回结构化「无源码」。
-    if build_type == "web_exe" && !has_html {
+    // 有 source_html_path 时跳过 src/index.html 检查（快速通道直接打包本地文件）；
+    // 无 source_html_path 时 src/index.html 不存在就直接拒绝调用打包器。
+    let has_source_html_path = source_html_path.as_ref().map(|p| !p.trim().is_empty()).unwrap_or(false);
+    if (build_type == "web_exe" || build_type == "html_apk") && !has_html && !has_source_html_path {
         return Err(AppError::new(
             "PROJECT_NO_SOURCE",
-            "Web 构建缺少源码：src/index.html 不存在，已拒绝调用 web_exe 打包器",
-        ));
-    }
-    if build_type == "html_apk" && !has_html {
-        return Err(AppError::new(
-            "PROJECT_NO_SOURCE",
-            "APK 构建缺少源码：src/index.html 不存在，已拒绝调用安卓打包器",
+            "Web 构建缺少源码：src/index.html 不存在，且未指定本地 HTML 文件路径",
         ));
     }
 
@@ -537,6 +536,10 @@ pub async fn start_build(
                 .await
             }
             "web_exe" => {
+                let source_path = source_html_path
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::Path::new);
                 WebExeBuilder::run(
                     &handle,
                     &bid,
@@ -546,6 +549,7 @@ pub async fn start_build(
                     &mgr,
                     &manifest,
                     mode,
+                    source_path,
                 )
                 .await
             }

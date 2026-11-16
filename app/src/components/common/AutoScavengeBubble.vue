@@ -94,6 +94,38 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- DSH 插件市场黄卡（等用户允许/拒绝）：只出候选，绝不自动安装 -->
+      <div v-else-if="auto.stage === 'dsh_confirm' && auto.pendingDsh" class="scav-body">
+        <div class="scav-title">🏪 DSH 插件市场 · 请求接入新插件</div>
+        <div class="scav-text">
+          任务「<b class="scav-kw">{{ auto.pendingDsh.task || "手动选择" }}</b>」选中插件
+          <b class="scav-kw">{{ auto.pendingDsh.plugin.title }}（{{ auto.pendingDsh.plugin.name }}）</b>：
+        </div>
+        <div class="scav-list">
+          <div class="scav-item">
+            <span class="scav-item-name">
+              v{{ auto.pendingDsh.plugin.latestVersion || "?" }} ·
+              {{ auto.pendingDsh.plugin.sourceType === "git" ? "Git 源" : "npm 源" }} · ⭐ {{ auto.pendingDsh.plugin.stars }}
+            </span>
+            <span class="scav-item-path">
+              作者：{{ auto.pendingDsh.plugin.author || "未知" }} · {{ auto.pendingDsh.plugin.description }}
+            </span>
+            <span class="scav-item-path">将执行：<code>{{ auto.pendingDsh.command }}</code></span>
+          </div>
+        </div>
+        <div class="scav-warn">
+          ⚠ 将运行社区 npm 包（DSH Market 社区索引，install-unverified 条目未经官方验证）。
+          接入 = 生成 MCP 插件并启动；若握手失败（load_failed）说明它不是 MCP server，可在「已安装」卸载。
+        </div>
+        <div class="scav-actions">
+          <button class="scav-btn reject" :disabled="auto.loading" @click="auto.rejectDshInstall()">拒绝</button>
+          <button class="scav-btn allow" :disabled="auto.loading" @click="auto.allowDshInstall()">
+            <span v-if="auto.loading" class="scav-spinner" />
+            {{ auto.loading ? "接入中…" : "允许并接入" }}
+          </button>
+        </div>
+      </div>
+
       <!-- 执行中：runFlow 把 stage 置 done 但 result 尚未落地，此前这里是张空白卡片，
            用户完全看不到「生成技能」的加载。补一行人话 + 进度指示。 -->
       <div v-else-if="auto.loading" class="scav-body">
@@ -149,6 +181,22 @@ onBeforeUnmount(() => {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-sub);
+  word-break: break-word;
+}
+.scav-item code {
+  font-family: Consolas, monospace;
+  color: var(--accent-color, #4f8cff);
+  word-break: break-all;
+}
+/* DSH 黄卡警示行：黄底，与红卡/绿卡语义区分 */
+.scav-warn {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #e8b34b;
+  background: rgba(232, 179, 75, 0.12);
+  border: 1px solid rgba(232, 179, 75, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
   word-break: break-word;
 }
 .scav-kw {

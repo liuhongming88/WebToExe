@@ -167,3 +167,34 @@ Windows 安装模式：`passive`。
 | `commands::gui_probe` | 窗口像素探针（白屏 / 黑屏判定） |
 | `commands::build::run_test_cases` | 测试用例执行 |
 | `commands::build::run_exe_probe` | 产物启动探针 |
+
+## 8. 统一算力池（v8.1 / v8.2）
+
+内嵌网关在免费池基础上升级为「内置免费池 + 用户私有源」的统一算力池，两套 UI 数据同源、职责分离：
+
+### 8.1 极客保险箱（配置面）
+
+- 入口：全局设置 → 我的模型源（`GatewaySourcesPanel.vue`）；
+- 私有源：DeepSeek / 智谱 / 硅基流动 / 任意 OpenAI 兼容中转站；
+- **Key 安全**：私有 Key 用 Windows DPAPI 加密落盘（`%APPDATA%/WebToExeLhm/secrets/`），配置文件只存 `apiKeyRef` 引用，明文不进磁盘、不进日志、不进 UI；
+- 保存即热重载：增删渠道后立即同步到模型池与调度列表，无需重启网关；
+- 另提供外部 Agent 直连 Key（填进 Cursor / Cline 等 OpenAI SDK 复用本机网关）。
+
+### 8.2 统一算力调度台（监控面）
+
+- 入口：扩展中心「统一算力调度台」Tab；
+- 区分系统内置免费节点与用户私有节点（私有节点专属发光标识）；
+- 只展示节点名称、通断、延迟、成功率、频控水位等健康元数据，**绝不输出 endpoint / `apiKeyRef` / 明文 Key**；
+- 齿轮按钮仅携带 `channel_id` 跳回极客保险箱完成修改。
+
+### 8.3 路由与降级
+
+```
+请求（model = auto / fast 或指定模型）
+ → 私有模型优先：按用户优先级与健康度挑私有节点
+ → 私有侧 429 / 5xx / 连接失败 / 首字超时
+ → 自动无缝接续内置免费池候选（OVH / Pollinations 等，超时 10s）
+ → 跨渠道兜底，保证服务不中断
+```
+
+健康治理：熔断（成功缓存 6h / 失败指数退避封顶 1h）、每日配额（默认 100 次 / 10 万 token，超额 429 熔断）、CORS 白名单、动态 Token 鉴权（401）。

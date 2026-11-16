@@ -157,6 +157,8 @@ const WEB_ENV_RULES = [
   "除技能明确指定的图表库 CDN 外，禁止外链任何 CSS / JS / 图片 / 字体 / 音频，断网也必须完整运行。",
   "【输出顺序铁律】为防止输出截断，请【先直接输出完整可运行的 html 代码块】，代码块全部完成后再写任何解释；",
   "严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文被截断会导致空返回，平台无法落盘）。",
+  "【身份认知铁律】本平台（WebToExeLhm）的核心能力就是把 HTML 封装成独立 Windows EXE。**严禁输出任何关于「HTML 不能直接编译成 exe」「需要 Electron/CEF 框架」等常识性废话**——直接输出完整 HTML 代码即可，剩余的封装打包由平台自动完成。",
+  "【本地文件直读铁律】当用户输入中包含本地文件路径（如 D:\\xxx、C:\\xxx），平台已自动读取文件内容拼在需求里（标记为【系统自动读取本地文件】），你直接基于内容工作即可，**绝对禁止反问用户索要文件内容**。",
 ].join("");
 
 /**
@@ -1240,6 +1242,47 @@ function isBrainTimeoutNote(note: string): boolean {
   return /超时|timeout|timed out|未响应|408|504/i.test(note);
 }
 
+/**
+ * 🥢 双保险·自动预读本地文件：从用户输入中提取所有 Windows 绝对路径，
+ * 自动读取文本文件内容并拼接到 Prompt 前面，避免大模型反问用户要内容。
+ *
+ * 匹配规则：D:\xxx\yyy.zzz 或 C:/xxx/yyy.zzz，去掉首尾引号。
+ * 读取失败/二进制文件/超大文件 → 静默跳过，不阻断主流程。
+ */
+async function autoPrefetchLocalFiles(text: string): Promise<string> {
+  // 匹配 Windows 绝对路径（盘符 + 冒号 + 反斜杠/正斜杠 + 非空白字符）
+  const pathRegex = /[A-Za-z]:[\\\/][^\s"'`<>|]+/g;
+  const matches = text.match(pathRegex);
+  if (!matches || matches.length === 0) return text;
+
+  // 去重 + 去掉首尾可能的引号/标点
+  const paths = Array.from(
+    new Set(
+      matches.map((p) => p.replace(/[，。！？、；："'`]+$/g, "").replace(/^["'`]+/, "")),
+    ),
+  );
+
+  const contents: string[] = [];
+  for (const path of paths) {
+    try {
+      const preview = await api.previewLocalFile(path);
+      // 只处理文本类文件（含代码、配置、文档），二进制（图片等）跳过
+      if (preview.kind === "text" && preview.text != null && preview.text.length > 0) {
+        const suffix = preview.truncated ? `（已截断，共 ${preview.bytes} 字节）` : "";
+        contents.push(
+          `【系统自动读取本地文件：${preview.name}】\n路径：${preview.path}\n内容如下：\n\`\`\`\n${preview.text}\n\`\`\`${suffix}`,
+        );
+      }
+    } catch {
+      // 读取失败（路径不存在/权限不足）→ 静默跳过，让主流程/大模型自行处理
+    }
+  }
+
+  if (contents.length === 0) return text;
+  // 把所有预读到的文件内容拼在用户原始需求前面
+  return contents.join("\n\n") + "\n\n【用户原始需求】\n" + text;
+}
+
 export const useAgentStore = defineStore("agent", {
   state: () => ({
     mode: "manual" as AgentMode,
@@ -2041,6 +2084,9 @@ export const useAgentStore = defineStore("agent", {
     async routeAndSend(requirement: string): Promise<boolean> {
       let text = requirement.trim();
       if (!text) return false;
+      // 🥢 双保险·自动预读本地文件：用户输入里只要带绝对路径（D:\xxx、C:\xxx），
+      // 就自动把文件内容读出来拼到 Prompt 前面，不让大模型瞎猜或反问用户要内容。
+      text = await autoPrefetchLocalFiles(text);
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       const log = useLogStore();

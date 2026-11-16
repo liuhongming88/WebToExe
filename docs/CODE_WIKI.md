@@ -1,6 +1,6 @@
 # WebToExeLhm Code Wiki
 
-> 版本：**8.0.0** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
+> 版本：**8.2.0** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
 >
 > 本页是 Code Wiki 入口。完整分章文档位于 [`docs/code-wiki/`](code-wiki/README.md)。
 
@@ -41,14 +41,14 @@ Vue 3 组件
 | 专业模式 | 网页 AI（RPA） | `MainLayout.vue` + 内嵌网页 |
 | 开发者模式 | OpenAI 兼容网关 + 工具闭环 | `DevTerminal.vue` |
 
-## 最新修复（v8.0 · 重新出包）
+## 最新修复（v8.2 · 当前版本）
 
-针对「粘贴技术分析文本 → 直接触发 `[BUILD]` → 找不到 main.cpp」：
+**统一算力调度台与全链路预览**：
 
-1. **CHAT_ONLY**：大段纯文本（>100 字且无执行词）只对话，不启动工具链；
-2. **编译前置校验**：空目录 / 缺 `src/main.cpp` / `src/index.html` → `NO_SOURCE_CODE`，绝不调用编译器；
-3. **重操作分级**：`compile` 必须先有本会话 `write_file / apply_patch` 成功落盘；
-4. **收尾门禁**：工具循环没有落盘时跳过可见构建；
-5. **后端硬断言**：Rust `start_build` 对 `web_exe` / `html_apk` 补上 `PROJECT_NO_SOURCE`。
+1. **双 UI 同源**：极客保险箱（设置 → 我的模型源）与统一算力调度台（扩展中心）数据打通，私有源保存即热重载同步调度列表；调度台只显示节点名称与健康度，明文 Key / endpoint 绝不外露，改密钥经齿轮跳回保险箱；
+2. **私有优先、免费兜底**：`auto` / `fast` 先按健康度调度私有节点，429 / 5xx / 超时自动接续内置免费池；
+3. **全链路预览与打开**：新增后端 `commands/fs.rs`（`preview_local_file` / `open_local_path` / `reveal_local_path`）与前端 `FilePreviewHost.vue`，聊天流路径胶囊 / 输入附件缩略图 / 产物悬停缩略图 + 📂 打开所在目录；
+4. **「+」按钮边界**：开发者模式「+」仅作本次请求的操作对象，不改 `project.root`、不建骨架；新建项目只走左侧「新建项目」；
+5. **8.1.x 回溯加固**：内嵌网页回归 WS_CHILD 容器（幽灵窗口闭环）、开发者模式硬隔离、网页监工 15s 硬兜底、端口顺延自动改写。
 
-详见 [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md#9-本次-bug-修复摘要)。
+详见 [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md#10-v82-交互边界与预览链路)、[05 插件、技能、网关与更新](code-wiki/05-plugins-gateway-update.md#8-统一算力池v81--v82)。

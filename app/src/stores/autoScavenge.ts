@@ -10,6 +10,7 @@
 // 前端只负责：搜索 → 唯一候选直接封装 / 多候选弹窗确认 / 零命中报错。
 import { defineStore } from "pinia";
 import { api, errMsg } from "../api/invoke";
+import type { DshPluginLite } from "../api/invoke";
 import { usePluginStore } from "./pluginStore";
 
 /** 网页 RPA 回复流里的吞噬标记：`{"action":"auto_install_exe","keyword":"软件名"}` */
@@ -65,7 +66,7 @@ export function extractWishKeyword(text: string): string {
 }
 
 /** 气泡/弹窗的阶段：idle=无 / confirm=等用户允许 / picking=候选确认 / done=结果（成功或失败） */
-export type AutoStage = "idle" | "confirm" | "picking" | "done" | "github_confirm";
+export type AutoStage = "idle" | "confirm" | "picking" | "done" | "github_confirm" | "dsh_confirm";
 
 /** GitHub 技能候选（scavenge_skill 返回的 repo 结构，供黄卡展示）。 */
 export interface GithubCandidate {
@@ -76,6 +77,33 @@ export interface GithubCandidate {
   defaultBranch: string;
   readmeExcerpt: string;
   reason: string;
+}
+
+// ---------- DSH Market 插件市场（纯函数，供黄卡与技能发现弹窗复用/单测） ----------
+
+/** DSH 风险分级：ok=绿（install-verified）/ warn=黄（未验证或无标签）/ danger=红（risk-* 非 low） */
+export type DshRiskLevel = "ok" | "warn" | "danger";
+
+/**
+ * DSH npm 源一键接入命令：`npx -y <name>@<version>`。
+ * 版本缺失回退 latest（后端 api_to_plugin 的 mcp 形态自由命令，运行时另有黑名单拦截）。
+ */
+export function buildDshNpxCommand(p: { name: string; latestVersion?: string }): string {
+  const name = (p.name || "").trim();
+  const ver = (p.latestVersion || "").trim();
+  return `npx -y ${name}@${ver || "latest"}`;
+}
+
+/**
+ * DSH 风险分级：`risk-*`（非 risk-low）→ danger；`install-unverified` 或无标签 → warn；
+ * 含 `install-verified`（且无风险标签）→ ok。
+ */
+export function dshRiskLevel(p: { labels?: string[] }): DshRiskLevel {
+  const labels = p.labels || [];
+  if (labels.some((l) => /^risk-/i.test(l) && !/^risk-low$/i.test(l))) return "danger";
+  if (labels.some((l) => /^install-unverified$/i.test(l))) return "warn";
+  if (labels.length === 0) return "warn";
+  return "ok";
 }
 
 export const useAutoScavengeStore = defineStore("autoScavenge", {
@@ -102,6 +130,10 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
     pendingTask: "",
     /** github_confirm 阶段：Promise 解析器（用户点允许/拒绝后 resolve） */
     githubResolver: null as ((ok: boolean) => void) | null,
+    /** dsh_confirm 阶段：待确认的 DSH 插件（黄卡展示：插件 + npx 命令 + 受阻任务） */
+    pendingDsh: null as { plugin: DshPluginLite; command: string; task: string } | null,
+    /** dsh_confirm 阶段：Promise 解析器（用户点允许/拒绝后 resolve） */
+    dshResolver: null as ((ok: boolean) => void) | null,
   }),
   actions: {
     /**
@@ -268,6 +300,73 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
       this.stage = "idle";
       this.pendingGithubRepo = null;
       this.pendingTask = "";
+      if (resolver) resolver(false);
+    },
+
+    // ---------- DSH Market 插件一键接入（Promise 化黄卡；只出候选，绝不自动安装） ----------
+
+    /**
+     * 请求用户确认接入 DSH 插件（黄卡【允许并接入/拒绝】）。
+     * 返回 Promise<boolean>：true=已生成 MCP 插件并刷新插件库，false=用户拒绝/失败。
+     * 调用方（技能发现弹窗 / 主脑 ctx.confirmDshInstall）await 用户决策。
+     * @param plugin 精简条目（黄卡展示）
+     * @param command 将执行的启动命令（npm 源 = npx -y name@ver；仅展示，安装在 allow 内执行）
+     * @param task 受阻任务上下文（主脑路径传任务摘要；手动 UI 传空串）
+     */
+    requestDshInstall(plugin: DshPluginLite, command: string, task: string): Promise<boolean> {
+      // 清掉上一次未决的 resolver（防泄漏）
+      if (this.dshResolver) {
+        this.dshResolver(false);
+        this.dshResolver = null;
+      }
+      this.pendingDsh = { plugin, command, task };
+      this.source = task ? "brain" : "ext";
+      this.stage = "dsh_confirm";
+      return new Promise<boolean>((resolve) => {
+        this.dshResolver = resolve;
+      });
+    },
+
+    /** 用户点【允许并接入】：apiToPlugin 生成 MCP 插件 → 成功 resolve(true)，失败 resolve(false)。 */
+    async allowDshInstall(): Promise<void> {
+      const pend = this.pendingDsh;
+      const resolver = this.dshResolver;
+      if (!pend || !resolver) return;
+      this.loading = true;
+      try {
+        const info = await api.apiToPlugin({
+          endpoint: pend.command,
+          apiKind: "mcp",
+          name: pend.plugin.title || pend.plugin.name,
+          description: `[DSH Market] ${pend.plugin.description || pend.plugin.name} · 作者 ${pend.plugin.author || "未知"}`,
+        });
+        this.stage = "done";
+        this.result = {
+          ok: true,
+          text: `✓ 「${info.name}」已生成 MCP 插件。若启动握手失败（load_failed）说明它不是 MCP server，可在「已安装」卸载。`,
+        };
+        void usePluginStore().fetchPlugins();
+        this.dshResolver = null;
+        resolver(true);
+        // 主脑路径：安装完成 → 唤醒主脑恢复中断任务
+        if (pend.task) emitResumeSignal(pend.task);
+      } catch (e) {
+        this.stage = "done";
+        this.result = { ok: false, text: `DSH 插件接入失败：${errMsg(e)}` };
+        this.dshResolver = null;
+        resolver(false);
+      } finally {
+        this.loading = false;
+        this.pendingDsh = null;
+      }
+    },
+
+    /** 用户点【拒绝】：resolve(false)，不安装。 */
+    rejectDshInstall(): void {
+      const resolver = this.dshResolver;
+      this.dshResolver = null;
+      this.stage = "idle";
+      this.pendingDsh = null;
       if (resolver) resolver(false);
     },
   },
