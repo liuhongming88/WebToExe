@@ -97,6 +97,20 @@ pub fn is_trusted_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// 判断请求是否来自「公网反代 / 隧道」而不是真正的本机调用。
+///
+/// 为什么必须看头而不能只看 IP：Cloudflare 隧道（以及任何本机反代）都是从
+/// `127.0.0.1` 回连网关的，按 IP 判定会被当成"本机"直接放行——实测开关关闭时
+/// 公网请求照样拿到 200。Cloudflare 会给每个转发请求注入 `CF-Connecting-IP` /
+/// `CF-Ray` / `X-Forwarded-For`，出现这些头就说明"请求本身是从公网进来的"。
+///
+/// 安全取向：伪造这些头只会让请求**更容易被拒**（fail-closed），不能用来绕过开关。
+pub fn via_public_proxy(headers: &axum::http::HeaderMap) -> bool {
+    ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip"]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
 /// 配对接口频控：同 IP 每分钟 5 次。返回 true = 放行。
 pub fn pair_rate_ok(ip: IpAddr) -> bool {
     static STATE: std::sync::OnceLock<Mutex<HashMap<IpAddr, (Instant, u32)>>> =
@@ -161,5 +175,18 @@ mod tests {
     fn config_defaults_to_deny_remote() {
         // 未写过配置时应为关闭（读的是真实 APPDATA，若用户已开过则跳过断言）
         let _ = allow_remote();
+    }
+
+    #[test]
+    fn proxy_headers_mark_request_as_public_even_from_loopback() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let mut h = HeaderMap::new();
+        assert!(!via_public_proxy(&h), "普通本机请求不应被判为公网");
+        h.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.9"));
+        assert!(via_public_proxy(&h), "Cloudflare 转发头必须识别为公网来源");
+
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        assert!(via_public_proxy(&h2), "通用反代头也应识别");
     }
 }

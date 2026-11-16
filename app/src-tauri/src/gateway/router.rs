@@ -108,8 +108,13 @@ async fn remote_guard(req: axum::extract::Request, next: axum::middleware::Next)
     let Some(ip) = ip else {
         return next.run(req).await;
     };
-    if !super::remote_access::is_trusted_ip(ip) && !super::remote_access::allow_remote() {
-        eprintln!("[WebToExeLhm] 已拒绝来源 {ip}：未开启「允许公网访问」");
+    // 两条独立判定，命中任一即视为「公网来源」：
+    // ① 来源 IP 不是可信网段（端口映射直连）；
+    // ② 请求带 Cloudflare / 反代转发头（隧道从 127.0.0.1 回连，IP 看似本机，实测会被误放行）。
+    let from_public =
+        !super::remote_access::is_trusted_ip(ip) || super::remote_access::via_public_proxy(req.headers());
+    if from_public && !super::remote_access::allow_remote() {
+        eprintln!("[WebToExeLhm] 已拒绝公网来源 {ip}：未开启「允许公网访问」");
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":{
