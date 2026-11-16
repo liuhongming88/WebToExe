@@ -558,19 +558,9 @@ async function sendBrainCommand() {
     return;
   }
 
-  // @员工 路由（第三战役 P1/P2）：以 @ 开头的指令交给员工体系——解析员工、
-  // 按类型路由（Expert/Agent/Plugin）、结果以员工身份回灌对话流；@not_found 友好提示
-  // 并回退总控调度（不静默吞掉）。命中则本函数直接返回，不再走常规派发。
-  if (text.startsWith("@")) {
-    const handled = await employee.runEmployeeCommand(text);
-    if (handled) {
-      brainInput.value = "";
-      return;
-    }
-  }
-
-  // ②.5 代码图谱 MCP 意图：交给**本机主脑**（它才有 install_mcp / mcp_run 动作），
-  // 而不是丢给网页 AI 去"解释怎么敲命令"——网页 AI 无本地权限，实测只会回答做不到。
+  // ②.5 代码图谱 MCP 意图**必须先于 @员工 路由**：`@主脑 …` 会被员工体系当成
+  // 员工指令桥进网页 AI，而网页 AI 没有本地权限（实测回答「我无法访问你的项目文件」）。
+  // 命中图谱需求 → 直接交给本机主脑（它才有 install_mcp / mcp_run 动作，由平台自己装）。
   if (MCP_INTENT_RE.test(text)) {
     if (!project.root) {
       brainInput.value = "";
@@ -584,6 +574,18 @@ async function sendBrainCommand() {
     return;
   }
 
+  // @员工 路由（第三战役 P1/P2）：以 @ 开头的指令交给员工体系——解析员工、
+  // 按类型路由（Expert/Agent/Plugin）、结果以员工身份回灌对话流；@not_found 友好提示
+  // 并回退总控调度（不静默吞掉）。命中则本函数直接返回，不再走常规派发。
+  if (text.startsWith("@")) {
+    const handled = await employee.runEmployeeCommand(text);
+    if (handled) {
+      brainInput.value = "";
+      return;
+    }
+  }
+
+  // ②.5 代码图谱 MCP 意图（已在 @员工 之前拦截，见上方块）。
   brainInput.value = "";
   // ③ 其余一律当需求：专业模式（网页已挂载）→ RPA 桥接把这句话填进上方网页 AI 并发送，
   //    绝不自己调 API 主脑，让用户感觉「无论在下面哪个框打字，上面都在干活」。

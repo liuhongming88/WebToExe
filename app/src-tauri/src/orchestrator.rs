@@ -2685,4 +2685,35 @@ mod tests {
         assert!(second.contains("g++ 编译失败"));
         assert!(second.contains("error: ‘x’"));
     }
+
+    // ---- V8.2 核心 MCP：主脑协议里的 install_mcp / mcp_run 能被真实解析 ----
+    // 自举的前提是「主脑说出动作 → 解析成 BrainAction → 主循环拦截执行」，三段缺一不可。
+    #[test]
+    fn parse_install_mcp_and_mcp_run_actions() {
+        let install = parse_action(r#"{"action":"install_mcp","preset":"codegraph","thought":"接入图谱"}"#).unwrap();
+        match install {
+            BrainAction::InstallMcp { preset } => assert_eq!(preset, "codegraph"),
+            _ => panic!("应解析为 InstallMcp"),
+        }
+        let run = parse_action(
+            r#"{"action":"mcp_run","preset":"codegraph","args":"context plugin loading","thought":"查入口"}"#,
+        )
+        .unwrap();
+        match run {
+            BrainAction::McpRun { preset, args, .. } => {
+                assert_eq!(preset, "codegraph");
+                assert_eq!(args, "context plugin loading");
+            }
+            _ => panic!("应解析为 McpRun"),
+        }
+    }
+
+    /// 协议正文必须把「平台自己装」写成硬约束，否则模型会退化成让用户手敲命令。
+    #[test]
+    fn protocol_forbids_asking_user_to_install_mcp() {
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("install_mcp"));
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("mcp_run"));
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("由平台自己装"));
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("英文标识符"));
+    }
 }
