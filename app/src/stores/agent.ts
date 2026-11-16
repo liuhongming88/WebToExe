@@ -3077,6 +3077,8 @@ export const useAgentStore = defineStore("agent", {
     onCode(p: WebAiCode) {
       // 🚀 开发者模式物理隔离：绝不触发任何网页桥接逻辑（必须是第一行）
       if (useDevmodeStore().enabled) return;
+      // 图谱 MCP 车道：网页 AI 顺口吐的代码片段一律不进预览、不编译、不记日志
+      if (this.mcpLane) return;
       this.noCodeRounds = 0; // 抓到代码：连续空抓计数清零
       // 抓到完整代码：流式中断的断点续传锚点使命完成，立即清空，避免污染后续轮次
       this.partialFallback = null;
