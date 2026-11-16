@@ -690,4 +690,28 @@ mod tests {
         );
         assert!(!r.title.is_empty(), "标题不能为空");
     }
+
+    /// 命令层 Demo：直接调 `obscura_fetch` 这个 IPC 命令本身（= 主脑 tool_call 打到后端的同一入口），
+    /// 走完「定位二进制 → 起 CLI → 抽标题 → 结构化返回」全链。
+    #[tokio::test]
+    #[ignore = "需要 Obscura 二进制 + 外网，按需手动跑"]
+    async fn obscura_fetch_command_demo() {
+        let r = obscura_fetch(
+            "https://example.com".to_string(),
+            None,
+            None,
+            Some("markdown".to_string()),
+            Some(10),
+        )
+        .await
+        .expect("obscura_fetch 命令失败");
+        println!(
+            "\n[DEMO·IPC] obscura_fetch → engine={} format={} status={:?} elapsed={}ms truncated={}\n[DEMO·IPC] title = {}",
+            r.engine, r.format, r.status, r.elapsed_ms, r.truncated, r.title
+        );
+        assert_eq!(r.engine, "obscura", "应命中真引擎而非降级");
+        assert!(!r.title.is_empty(), "标题不能为空");
+        assert!(r.output.len() > 20, "正文不能是空壳");
+        assert!(r.degraded_reason.is_none(), "真引擎路径不应有降级原因");
+    }
 }
