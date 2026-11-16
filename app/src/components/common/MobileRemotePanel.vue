@@ -176,16 +176,50 @@ async function startTunnel() {
     if (!allowRemote.value) {
       const r = await api.remoteAccessSet(true);
       allowRemote.value = !!r.allowRemote;
+      // 静默改安全开关容易让用户以为"什么都没发生"，明确告知一声
+      toast.push("已自动打开「允许公网访问」（不开的话网关会 403 拒绝公网请求）");
     }
     const info = await api.remoteTunnelStart();
     tunnelUrl.value = info.url;
     tunnelPairPage.value = info.pairPage;
     tunnelOn.value = true;
+    watchTunnel();
     toast.push("零安装临时通道已开启：手机扫码即可连（地址仅本次会话有效）");
   } catch (e) {
     err.value = `开启临时通道失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
     tunnelBusy.value = false;
+  }
+}
+
+/**
+ * 通道进程存活轮询：cloudflared 被杀 / 自己崩掉时，UI 必须复位。
+ * 历史 bug：后端有 remote_tunnel_status，前端从没调用过，于是进程早就退了、
+ * 面板还挂着"停止通道"和一个已经失效的域名，用户拿着旧地址怎么连都不通。
+ */
+let tunnelWatch: ReturnType<typeof setInterval> | null = null;
+function watchTunnel() {
+  if (tunnelWatch) return;
+  tunnelWatch = setInterval(() => {
+    if (!tunnelOn.value) return;
+    void api.remoteTunnelStatus().then(
+      (alive) => {
+        if (alive) return;
+        tunnelOn.value = false;
+        tunnelUrl.value = "";
+        tunnelPairPage.value = "";
+        toast.push("临时通道已断开（cloudflared 进程已退出），需要时请重新开启");
+      },
+      () => {
+        /* 轮询本身失败不打扰用户，下一轮再试 */
+      },
+    );
+  }, 5000);
+}
+function unwatchTunnel() {
+  if (tunnelWatch) {
+    clearInterval(tunnelWatch);
+    tunnelWatch = null;
   }
 }
 
@@ -196,6 +230,7 @@ async function stopTunnel() {
     tunnelOn.value = false;
     tunnelUrl.value = "";
     tunnelPairPage.value = "";
+    unwatchTunnel();
     toast.push("临时通道已关闭，公网域名立即失效");
   } catch (e) {
     err.value = `关闭临时通道失败：${e instanceof Error ? e.message : String(e)}`;
@@ -330,8 +365,10 @@ onMounted(() => {
   void loadPair();
   void loadProbe();
   void loadAccess();
+  watchTunnel(); // 面板打开时若通道本就在跑（或已死），先对齐一次真实状态
 });
 onBeforeUnmount(() => {
+  unwatchTunnel();
   open.value = false;
 });
 </script>

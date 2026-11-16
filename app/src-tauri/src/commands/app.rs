@@ -1467,44 +1467,74 @@ pub async fn send_web_prompt(
     Ok(serde_json::json!({ "ok": true, "mode": "direct", "chars": chars }))
 }
 
-/// 把 URL 拼成 cmd 安全形式：整体双引号包裹，去掉内部引号与控制字符。
-///
-/// 为什么必须这么做：`cmd /C start "" <url>` 里 URL 是**裸词**，cmd 会把 `&`、`|`、`^`
-/// 当成命令分隔符。实测 `http://127.0.0.1:8787/v1/multimodal?host=x&tls=1` 会在 `&` 处
-/// 被切断，cmd 转头去执行 `tls` 并报 `'tls' is not recognized`——浏览器拿到的是被截断的
-/// 半截地址（配对页/隧道二维码页因此打不开，甚至退化成弹文件夹）。
-fn cmd_safe_url(url: &str) -> String {
-    let cleaned: String = url
-        .chars()
+/// 清洗 URL：剥掉双引号与控制字符（防注入、防换行把命令切两行）。
+fn sanitize_url(url: &str) -> String {
+    url.chars()
         .filter(|c| *c != '"' && !c.is_control())
-        .collect();
-    format!("\"{cleaned}\"")
+        .collect()
+}
+
+/// Windows 下用 ShellExecuteW 打开 URL。
+///
+/// 为什么不再走 `cmd /C start`：URL 交给 cmd 后要面对两重解析——裸 URL 里的 `&` 会被当成
+/// 命令分隔符（实测 `...?host=x&tls=1` 被截断，报 `'tls' is not recognized`）；补上引号后
+/// `start` 又会把第一个带引号的实参当窗口标题，最终弹出「Windows 找不到文件
+/// \http://127.0.0.1:8787/...」（用户实测弹窗）。ShellExecuteW 直接交给系统 shell 处理，
+/// 不做命令解析，查询串原样传给默认浏览器。
+#[cfg(target_os = "windows")]
+fn shell_open_url(url: &str) -> Result<(), AppError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let verb = wide("open");
+    let target = wide(url);
+    // SAFETY: 两个字符串都是本栈帧内有效且以 NUL 结尾的宽字符缓冲；
+    // 其余参数按 Win32 约定传空（父窗口 / 参数 / 工作目录）。
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Win32 HINSTANCE 约定：返回值 > 32 才是成功（windows-sys 把它暴露成 *mut c_void）
+    let code = ret as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(AppError::internal()
+            .with_detail(format!("系统未能打开链接（ShellExecuteW 返回 {code}）：{url}")))
+    }
 }
 
 /// open_url(url) -> { ok }：用系统默认浏览器打开外链（仅允许 http/https）。
-///
-/// 必须走 `cmd /C start`：explorer.exe 对带 `?query` 的 URL 解析失败时会静默退化，
-/// 打开「文档/此电脑」目录（用户实测：点「打开配对页（含二维码）」弹出了文件夹）。
-/// URL 必须先经 [`cmd_safe_url`] 加引号，否则带 `&` 的地址会被 cmd 拆断。
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), AppError> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let clean = sanitize_url(&url);
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
         return Err(AppError::new("URL_INVALID", "只允许打开 http/https 链接"));
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &cmd_safe_url(&url)])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：不闪黑框
-            .spawn()
-            .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
-        Ok(())
+        tokio::task::spawn_blocking(move || shell_open_url(&clean))
+            .await
+            .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?
     }
     #[cfg(not(target_os = "windows"))]
     {
         std::process::Command::new("xdg-open")
-            .arg(&url)
+            .arg(&clean)
             .spawn()
             .map_err(|e| AppError::internal().with_detail(format!("打开浏览器失败：{e}")))?;
         Ok(())
@@ -1893,19 +1923,18 @@ pub async fn force_extract_web_code(
 mod tests {
     use super::*;
 
-    /// URL 必须整体加引号：`cmd /C start` 会把裸 URL 里的 `&` 当命令分隔符，
-    /// 实测 `...?host=x&tls=1` 会被截断并报 `'tls' is not recognized`。
+    /// URL 必须清洗：`&` 必须原样保留（它属于查询串，不是命令分隔符），
+    /// 引号与控制字符必须剥掉（防注入 / 防换行截断）。
+    /// 历史教训：走 `cmd /C start` 时裸 URL 被 `&` 拆断（报 'tls' is not recognized），
+    /// 补引号后又弹「Windows 找不到文件 \http://…」，故改用 ShellExecuteW。
     #[test]
-    fn cmd_safe_url_quotes_and_strips_control_chars() {
-        let u = cmd_safe_url("http://127.0.0.1:8787/v1/multimodal?host=a.trycloudflare.com&tls=1");
-        assert!(u.starts_with('"') && u.ends_with('"'), "未加引号：{u}");
-        assert!(u.contains("&tls=1"), "查询参数被拆掉：{u}");
-        assert!(!u.contains('\n') && !u.contains('\r'), "含控制字符：{u:?}");
-        let inj = cmd_safe_url("http://a.com/x\" & calc");
+    fn sanitize_url_keeps_query_and_strips_control_chars() {
+        let u = "http://127.0.0.1:8787/v1/multimodal?host=a.trycloudflare.com&tls=1";
+        assert_eq!(sanitize_url(u), u, "查询串必须原样保留：{u}");
         assert_eq!(
-            inj.matches('"').count(),
-            2,
-            "URL 内混入的引号必须被剥掉，否则会提前闭合：{inj}"
+            sanitize_url("http://a.com/x\" & calc\r\n"),
+            "http://a.com/x & calc",
+            "引号与控制字符必须剥掉"
         );
     }
 

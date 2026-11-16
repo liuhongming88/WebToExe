@@ -192,8 +192,24 @@ fn host_resolves(host: &str) -> bool {
     }
 }
 
-/// 从一行日志里抽出 trycloudflare 域名。
+/// 从一行日志里抽出 trycloudflare 随机子域名。
+///
+/// 两个坑（都实测踩过）：
+/// 1. 失败行里也有 https 链接——`failed to request quick Tunnel: Post
+///    "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com:
+///    no such host`。按"取第一个 https://...trycloudflare.com"的写法会把
+///    `api.trycloudflare.com` 当成隧道地址，UI 于是显示一个根本不通的地址并谎报"已开启"。
+/// 2. 报错行本身要整行跳过，官方文档/API 域名（api / www / developers / docs）一律不是入口。
 fn extract_tunnel_url(line: &str) -> Option<String> {
+    let low = line.to_ascii_lowercase();
+    // 失败/错误行直接放弃（cloudflared 的级别字段是 INF / WRN / ERR，成功行只有 INF）
+    if low.contains("failed to request")
+        || low.contains("no such host")
+        || low.contains("error")
+        || low.contains(" err ")
+    {
+        return None;
+    }
     let idx = line.find("https://")?;
     let tail = &line[idx..];
     let url: String = tail
@@ -201,6 +217,16 @@ fn extract_tunnel_url(line: &str) -> Option<String> {
         .take_while(|c| c.is_ascii_graphic() && *c != '"' && *c != '>')
         .collect();
     let host_end = url.find(".trycloudflare.com")?;
+    let host = &url["https://".len()..host_end];
+    // quick tunnel 的域名是随机词组（形如 brave-cat-tries-again），
+    // 官方域名短且不含连字符，直接排除
+    if host.is_empty()
+        || host.len() < 8
+        || host.contains('/')
+        || matches!(host, "api" | "www" | "developers" | "docs" | "blog")
+    {
+        return None;
+    }
     Some(url[..host_end + ".trycloudflare.com".len()].to_string())
 }
 
@@ -284,6 +310,21 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
         }
     };
 
+    // 进程若已经退出，说明通道没建起来——此时绝不能把地址交出去（否则 UI 显示"已开启"
+    // 但实际连不通，用户拿到的是一张打不开的二维码）。
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            return Err(format!(
+                "cloudflared 已退出（{status}），通道未建立。常见原因：本机解析不到 Cloudflare 域名（tunnel.log 里会写 no such host），请挂代理或改用 Tailscale"
+            ))
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = child.kill();
+            return Err(format!("检查 cloudflared 进程状态失败：{e}"));
+        }
+    }
+
     let host = url
         .trim_start_matches("https://")
         .trim_start_matches("http://")
@@ -363,6 +404,18 @@ mod tests {
         );
         assert_eq!(
             extract_tunnel_url("INF |  https://api.cloudflare.com/client/v4  |"),
+            None
+        );
+        // 实测的失败行：里面就有一个 api.trycloudflare.com 的 https 链接，
+        // 历史实现把它当成了隧道地址，UI 于是显示假地址并谎报已开启
+        assert_eq!(
+            extract_tunnel_url(
+                "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: lookup api.trycloudflare.com: no such host"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tunnel_url("INF |  https://api.trycloudflare.com  |"),
             None
         );
     }
