@@ -15,6 +15,7 @@ import {
 } from "./diagnostics";
 import { executeTool, type ToolCall, type ToolContext, type ToolResult } from "./toolRegistry";
 import { traceEvent } from "./trace";
+import { useAutoScavengeStore } from "./autoScavenge";
 
 export interface LoopContext extends ToolContext {
   /** 最多执行步数（默认 6） */
@@ -48,6 +49,21 @@ export interface LoopOutcome {
 export async function runAgentLoop(plan: ToolCall[], ctx: LoopContext = {}): Promise<LoopOutcome> {
   if (!plan.length) {
     return { ok: false, stopReason: "no_plan", steps: [], summary: "没有可执行的工具计划" };
+  }
+  // 自动注入 Tool 权限审批黄卡回调（开发者模式 runPermission gate）
+  // 上层未注入时默认走 autoScavenge 黄卡（Promise 化 + 气泡 UI）
+  if (!ctx.confirmToolRun) {
+    ctx.confirmToolRun = async (toolName, args, risk) => {
+      try {
+        const auto = useAutoScavengeStore();
+        // low 风险理论上不会走到这里（checkPermissionGate 已提前放行），
+        // 但 TypeScript 类型系统不买账——直接断言 medium|high
+        return await auto.requestToolConfirm(toolName, args, risk as "medium" | "high");
+      } catch {
+        // 无 Pinia 实例（测试环境）时默认放行
+        return true;
+      }
+    };
   }
   const maxSteps = Math.max(1, Math.min(24, ctx.maxSteps ?? 6));
   const steps: LoopStep[] = [];

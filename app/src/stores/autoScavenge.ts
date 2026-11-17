@@ -110,7 +110,15 @@ export function extractWishKeyword(text: string): string {
 }
 
 /** 气泡/弹窗的阶段：idle=无 / confirm=等用户允许 / picking=候选确认 / done=结果（成功或失败） */
-export type AutoStage = "idle" | "confirm" | "picking" | "done" | "github_confirm" | "dsh_confirm";
+export type AutoStage =
+  | "idle"
+  | "confirm"
+  | "picking"
+  | "done"
+  | "github_confirm"
+  | "dsh_confirm"
+  /** Tool 权限审批黄卡（开发者模式 runPermission gate） */
+  | "tool_confirm";
 
 /** GitHub 技能候选（scavenge_skill 返回的 repo 结构，供黄卡展示）。 */
 export interface GithubCandidate {
@@ -178,6 +186,14 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
     pendingDsh: null as { plugin: DshPluginLite; command: string; task: string } | null,
     /** dsh_confirm 阶段：Promise 解析器（用户点允许/拒绝后 resolve） */
     dshResolver: null as ((ok: boolean) => void) | null,
+    /** tool_confirm 阶段：待确认的危险 tool（开发者模式 runPermission gate） */
+    pendingTool: null as {
+      toolName: string;
+      args: Record<string, unknown>;
+      risk: "medium" | "high";
+    } | null,
+    /** tool_confirm 阶段：Promise 解析器（用户点允许/拒绝后 resolve） */
+    toolResolver: null as ((ok: boolean) => void) | null,
   }),
   actions: {
     /**
@@ -430,6 +446,44 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
       this.dshResolver = null;
       this.stage = "idle";
       this.pendingDsh = null;
+      if (resolver) resolver(false);
+    },
+
+    // ---------- Tool 权限审批黄卡（开发者模式 runPermission gate） ----------
+
+    /**
+     * Tool 执行前权限黄卡入口：返回 Promise，用户点允许/拒绝后 resolve(true/false)。
+     * 内部把 stage 切到 tool_confirm 让 AutoScavengeBubble 渲染黄卡气泡。
+     */
+    requestToolConfirm(
+      toolName: string,
+      args: Record<string, unknown>,
+      risk: "medium" | "high",
+    ): Promise<boolean> {
+      return new Promise<boolean>((resolve) => {
+        // 如果已经有其它黄卡在等，先把旧的拒绝掉（安全兜底，绝不阻塞）
+        if (this.toolResolver) {
+          try { this.toolResolver(false); } catch { /* ignore */ }
+        }
+        this.pendingTool = { toolName, args, risk };
+        this.toolResolver = resolve;
+        this.stage = "tool_confirm";
+      });
+    },
+    /** 用户点「允许」执行危险 tool */
+    allowToolConfirm(): void {
+      const resolver = this.toolResolver;
+      this.toolResolver = null;
+      this.stage = "idle";
+      this.pendingTool = null;
+      if (resolver) resolver(true);
+    },
+    /** 用户点「拒绝」执行危险 tool */
+    rejectToolConfirm(): void {
+      const resolver = this.toolResolver;
+      this.toolResolver = null;
+      this.stage = "idle";
+      this.pendingTool = null;
       if (resolver) resolver(false);
     },
   },

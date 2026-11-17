@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -424,8 +425,15 @@ impl ToolchainManager {
             .connect_timeout(std::time::Duration::from_secs(20))
             .build()
             .map_err(|e| AppError::download_failed().with_detail(e.to_string()))?;
-        let resp = client
-            .get(url)
+        // Gitee 私有仓库 Release 附件下载需要 Bearer token（匿名 404）
+        let mut req_builder = client.get(url);
+        if url.contains("gitee.com") {
+            req_builder = req_builder.header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", crate::gitee_tokens::BOT_MIRROR_TOKEN),
+            );
+        }
+        let resp = req_builder
             .send()
             .await
             .map_err(|e| AppError::download_failed().with_detail(e.to_string()))?;

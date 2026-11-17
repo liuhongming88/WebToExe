@@ -580,6 +580,35 @@ const federation = useFederationStore();
 const fedMsg = ref("");
 const fedMsgErr = ref(false);
 const fedBusy = ref(false);
+/** Token 输入框双向绑定（password 类型，不回显） */
+const fedToken = ref("");
+const fedSaving = ref(false);
+
+/** 保存反馈仓库配置（前端 SettingsView 面板用） */
+async function saveFedConfig() {
+  fedSaving.value = true;
+  fedMsg.value = "";
+  fedMsgErr.value = false;
+  try {
+    await api.saveReportConfig({
+      enabled: true,
+      owner: "liuhongming88",
+      repo: "WebToExeLhm-reports",
+      token: fedToken.value,
+      endpoint: "https://gitee.com",
+    });
+    // 刷新 federation status（让 UI 即时显示"✅ 已配置"）
+    await federation.refresh();
+    fedMsg.value = fedToken.value
+      ? "✅ 配置已保存，Gitee PAT 已加密写入 report_config.json。现在可以点「立即上报」发问题报告了。"
+      : "⚠️ 已保存但 token 为空——立即上报时会返回 REPORT_DISABLED，等你填 token 后再试。";
+  } catch (e) {
+    fedMsg.value = `保存失败：${e instanceof Error ? e.message : String(e)}`;
+    fedMsgErr.value = true;
+  } finally {
+    fedSaving.value = false;
+  }
+}
 
 /** 清空本地待发送报告 */
 async function clearFedReports() {
@@ -1210,22 +1239,91 @@ async function clearCache() {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🧬 联邦自进化（问题报告）
+        🧬 @Evo 自进化引擎
+        <span class="panel-sub">学会你的偏好 · 把问题上报到 Gitee 反馈仓库</span>
       </summary>
+
+      <!-- ====== 上半：@Evo 学会的偏好规则 ====== -->
+      <div class="mem-block evo-block">
+        <div class="mem-head">
+          <strong>🧠 @Evo 学会的偏好规则（{{ evoLearnedPrefs.length }}）</strong>
+          <div class="evo-controls">
+            <span v-if="evoCooldownSec() > 0" class="evo-cooldown">
+              冷却 {{ evoCooldownSec() }}s · 轮次进度 {{ evoTurnProgress() }}/5
+            </span>
+            <button class="btn mini primary" :disabled="evoBusy" @click="runEvoNow">
+              {{ evoBusy ? "🧠 自省中…" : "🔄 立即自省" }}
+            </button>
+          </div>
+        </div>
+        <p class="evo-note">
+          @Evo 是平台的自进化引擎：每 5 轮对话或构建成功后，<b>静默调用免费模型池</b>
+          分析近期对话与操作日志，提炼出你<b>稳定的偏好</b>（如「偏好 C++ 技术栈」「赛博朋克 UI」）。
+          主脑写代码时会自动把这些偏好注入系统提示词，不再需要你每次重复。
+          <span class="evo-meta">
+            已应用自进化修复 <b>{{ evoMetrics.stats.applied }}</b> 次，
+            成功率 <b>{{ evoMetrics.repairSuccessRate }}%</b>，
+            沉淀踩坑 <b>{{ evoMetrics.stats.fixWrites }}</b> 条。
+          </span>
+        </p>
+        <div v-if="evoLearnedPrefs.length" class="mem-list">
+          <div v-for="p in evoLearnedPrefs" :key="p.key" class="mem-row evo-row">
+            <span class="mem-key evo-key">{{ p.key }}</span>
+            <span class="mem-val evo-val">{{ p.value }}</span>
+            <span class="mem-ts">{{ fmtTs(p.ts) }}</span>
+            <button class="btn mini" :disabled="!!memBusy" @click="startEditPref(p.key, p.value)">✎</button>
+            <button
+              class="btn mini danger"
+              :disabled="!!memBusy"
+              @click="onRemovePref(p.key)"
+            >{{ memBusy === `pref:${p.key}` ? "…" : "删" }}</button>
+          </div>
+        </div>
+        <p v-else class="mem-empty">
+          @Evo 还没提炼出偏好。聊 5 轮以上 / 完成一次构建，AI 会自动开始学习你的习惯。
+        </p>
+        <p v-if="evoMsg" class="evo-msg">{{ evoMsg }}</p>
+      </div>
+
+      <!-- ====== 下半：Gitee 反馈仓库上报 ====== -->
+      <hr class="evo-divider" />
       <p class="note">
         编译 / 抓取 / 插件失败时会自动采集一条<b>已脱敏</b>的问题报告（路径、邮箱、IP、长串全部替换），
         只保存在本机 <code>%APPDATA%/WebToExeLhm/reports_pending.json</code>。
-        默认<span class="help" title="设计文档 §8：用户不确认就永远不会外发一个字节">不外发</span>；
-        上报通道未配置时「立即上报」会被明确拒绝。
+        上传通道已预置你的 Gitee 反馈仓库 <code>liuhongming88/WebToExeLhm-reports</code>，
+        填好 <b>Personal Access Token</b>（只要 contents 写权限）就能一键上报。
       </p>
+
+      <!-- 反馈仓库配置 -->
+      <div class="fed-cfg">
+        <label class="fed-cfg-label">🔐 Gitee 个人令牌（Token）</label>
+        <div class="fed-cfg-row">
+          <input
+            v-model="fedToken"
+            class="fed-input"
+            type="password"
+            placeholder="粘贴你的 Gitee PAT（只要 contents 写权限）"
+            spellcheck="false"
+          />
+          <button class="btn" :disabled="fedSaving" @click="saveFedConfig">
+            {{ fedSaving ? "保存中…" : "💾 保存配置" }}
+          </button>
+        </div>
+        <p class="fed-tip">
+          目标仓库：<code>liuhongming88/WebToExeLhm-reports</code> @ gitee.com ·
+          令牌权限只需勾选 <b>projects:contents (write)</b>，可随时吊销轮换。
+          报告已自动脱敏（路径/邮箱/IP/长 token 全部替换），绝不上传真实机器信息。
+        </p>
+      </div>
+
       <div class="icon-row">
         <span class="msg">
           待发送：<b>{{ federation.status.pending }}</b> 条 · 通道：{{
             federation.status.configured
-              ? `已配置（${federation.status.repo}）`
+              ? "✅ 已配置，填好 token 就能上报"
               : federation.status.enabled
-                ? "已启用但缺 owner/repo/token"
-                : "未启用（默认不外发）"
+                ? "📝 已启用，还缺 token"
+                : "❌ 未启用"
           }}
         </span>
         <button class="btn" :disabled="fedBusy || !federation.status.pending" @click="flushFedReports">
@@ -1404,48 +1502,6 @@ async function clearCache() {
           </div>
         </div>
         <p v-else class="mem-empty">暂无偏好记忆。</p>
-      </div>
-
-      <!-- @Evo · AI 学会的偏好规则 -->
-      <div class="mem-block evo-block">
-        <div class="mem-head">
-          <strong>🧠 @Evo 学会的偏好规则（{{ evoLearnedPrefs.length }}）</strong>
-          <div class="evo-controls">
-            <span v-if="evoCooldownSec() > 0" class="evo-cooldown">
-              冷却 {{ evoCooldownSec() }}s · 轮次进度 {{ evoTurnProgress() }}/5
-            </span>
-            <button class="btn mini primary" :disabled="evoBusy" @click="runEvoNow">
-              {{ evoBusy ? "🧠 自省中…" : "🔄 立即自省" }}
-            </button>
-          </div>
-        </div>
-        <p class="evo-note">
-          @Evo 是平台的自进化引擎：每 5 轮对话或构建成功后，<b>静默调用免费模型池</b>
-          分析近期对话与操作日志，提炼出你<b>稳定的偏好</b>（如「偏好 C++ 技术栈」「赛博朋克 UI」）。
-          主脑写代码时会自动把这些偏好注入系统提示词，不再需要你每次重复。
-          <span class="evo-meta">
-            已应用自进化修复 <b>{{ evoMetrics.stats.applied }}</b> 次，
-            成功率 <b>{{ evoMetrics.repairSuccessRate }}%</b>，
-            沉淀踩坑 <b>{{ evoMetrics.stats.fixWrites }}</b> 条。
-          </span>
-        </p>
-        <div v-if="evoLearnedPrefs.length" class="mem-list">
-          <div v-for="p in evoLearnedPrefs" :key="p.key" class="mem-row evo-row">
-            <span class="mem-key evo-key">{{ p.key }}</span>
-            <span class="mem-val evo-val">{{ p.value }}</span>
-            <span class="mem-ts">{{ fmtTs(p.ts) }}</span>
-            <button class="btn mini" :disabled="!!memBusy" @click="startEditPref(p.key, p.value)">✎</button>
-            <button
-              class="btn mini danger"
-              :disabled="!!memBusy"
-              @click="onRemovePref(p.key)"
-            >{{ memBusy === `pref:${p.key}` ? "…" : "删" }}</button>
-          </div>
-        </div>
-        <p v-else class="mem-empty">
-          @Evo 还没提炼出偏好。聊 5 轮以上 / 完成一次构建，AI 会自动开始学习你的习惯。
-        </p>
-        <p v-if="evoMsg" class="evo-msg">{{ evoMsg }}</p>
       </div>
 
       <!-- 踩坑修复 -->
@@ -1847,6 +1903,15 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
 .panel summary.panel-head::-webkit-details-marker { display: none; }
 .panel summary.panel-head::marker { content: ""; }
 .panel summary.panel-head:hover { color: var(--accent); }
+.panel-sub {
+  margin-left: auto; font-size: 11px; font-weight: 400;
+  color: var(--text-sub); opacity: 0.75;
+}
+/* 自进化引擎内部 @Evo 与联邦上报之间的分隔线 */
+.evo-divider {
+  border: none; border-top: 1px dashed rgba(79, 193, 255, 0.25);
+  margin: 16px 0 12px;
+}
 .panel .panel-title {
   font-size: 13px; font-weight: 600; color: var(--text-main);
   transition: color 0.15s;

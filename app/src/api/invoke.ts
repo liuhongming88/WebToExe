@@ -51,6 +51,8 @@ export interface WebSiteInfo {
   readyTimeoutMs: number;
   /** 发送提示词后等待「已发送」确认的超时（毫秒）：滑块验证场景需要更长等待 */
   sendTimeoutMs: number;
+  /** 是否为用户自定义站点（可删除） */
+  isCustom?: boolean;
 }
 
 export interface WebSitesPayload {

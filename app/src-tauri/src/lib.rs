@@ -9,6 +9,7 @@ mod error;
 mod events;
 mod exe_analysis;
 mod ext_env;
+mod gitee_tokens;
 pub mod gateway;
 mod memory;
 mod model_stats;

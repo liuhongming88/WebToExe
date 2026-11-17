@@ -469,6 +469,8 @@ function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> 
 const SELFEDIT_KEY = "__wte_brain_selfedit";
 /** Self-Improving 级别四 · 组合技能自动触发开关持久化 key */
 const AUTOCOMBO_KEY = "__wte_brain_autocombo";
+/** 开发者模式「权限审批级别」持久化 key：manual/auto/full/custom */
+const RUNPERM_KEY = "__wte_dev_runperm";
 /** 读取源码自举危险开关（默认关：危险操作必须显式开启，绝不默认放行） */
 function readSelfEditPersisted(): boolean {
   try {
@@ -485,6 +487,17 @@ function readAutoComboPersisted(): boolean {
     return v === null ? true : v === "1";
   } catch {
     return true;
+  }
+}
+/** 读取「权限审批级别」（默认 auto=自动审批：AI 自己审常规操作，危险指令才弹黄卡；
+ *  尊重用户显式选择） */
+function readRunPermissionPersisted(): "manual" | "auto" | "full" {
+  try {
+    const v = localStorage.getItem(RUNPERM_KEY);
+    if (v === "manual" || v === "auto" || v === "full") return v;
+    return "auto";
+  } catch {
+    return "auto";
   }
 }
 
@@ -506,6 +519,13 @@ export const useDevmodeStore = defineStore("devmode", {
      * 自动打包成可复用组合技能插件；关闭则回到 ExtensionHub 手动一键组装。
      */
     autoComboSkill: readAutoComboPersisted(),
+    /**
+     * Agent 权限审批级别（3 选 1，默认 auto）：
+     *   manual = 黄卡确认（所有危险 tool 执行前弹黄卡等你点允许）
+     *   auto   = 自动审批（AI 自己审常规操作，高风险指令才弹黄卡）——默认
+     *   full   = 完全访问（不经审批直接运行，最激进）
+     */
+    runPermission: readRunPermissionPersisted() as "manual" | "auto" | "full",
     /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
     forceDegrade: false,
     busy: false,
@@ -590,6 +610,15 @@ export const useDevmodeStore = defineStore("devmode", {
       this.autoComboSkill = on;
       try {
         localStorage.setItem(AUTOCOMBO_KEY, on ? "1" : "0");
+      } catch {
+        /* 持久化失败不影响本次会话 */
+      }
+    },
+    /** 切换 Agent 权限审批级别（3 选 1，持久化） */
+    setRunPermission(level: "manual" | "auto" | "full") {
+      this.runPermission = level;
+      try {
+        localStorage.setItem(RUNPERM_KEY, level);
       } catch {
         /* 持久化失败不影响本次会话 */
       }

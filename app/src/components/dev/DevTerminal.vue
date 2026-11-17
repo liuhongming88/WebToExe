@@ -154,6 +154,15 @@ const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+/** 权限审批下拉展开状态 */
+const permOpen = ref(false);
+/** 权限级别中文标签 */
+const PERM_LABEL: Record<string, string> = {
+  manual: "黄卡确认",
+  auto: "自动审批",
+  full: "完全访问",
+};
+const permLabel = computed(() => PERM_LABEL[dev.runPermission] ?? "完全访问");
 /** 头部 ⋯ 三点气泡：收纳外部抓取等终端操作（外脑网关已并入极客保险箱，不再放这里） */
 const headMenuOpen = ref(false);
 /** Scrapling 外部引擎手动接管：按钮 Loading 状态 */
@@ -337,6 +346,13 @@ const skillTip = computed(() =>
 function clearTerminal() {
   menuOpen.value = false;
   dev.clear();
+}
+
+/** 切换权限审批级别 */
+function setPerm(level: "manual" | "auto" | "full") {
+  dev.setRunPermission(level);
+  permOpen.value = false;
+  toast.push(`权限审批已设为「${PERM_LABEL[level]}」`);
 }
 
 /** 头部 ⋯ 气泡里的外部抓取：先关菜单再触发（抓取进度走 toast + 按钮 spinner） */
@@ -661,15 +677,59 @@ onUnmounted(() => {
           <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
             ✔️ 全部允许（全自动）
           </div>
-          <!-- Self-Improving 级别三 · 源码自举危险开关（开发者模式专属） -->
+
+          <!-- 权限审批设置（4 选 1，点击展开下拉） -->
           <button
-            class="pop-item danger"
-            :class="{ 'danger-on': dev.allowBrainSelfEdit }"
-            :title="'允许主脑修改 WebToExeLhm 自身源码（高危：主脑可自改源码，Rust 改动需重启）'"
-            @click="dev.setAllowBrainSelfEdit(!dev.allowBrainSelfEdit)"
+            class="pop-item perm-trigger"
+            :class="{ active: permOpen }"
+            :title="`权限审批：${permLabel}`"
+            @click.stop="permOpen = !permOpen"
           >
-            {{ dev.allowBrainSelfEdit ? "🧬 源码自举：已开启（主脑可改自身源码）" : "🧬 源码自举：关闭" }}
+            🔐 权限：{{ permLabel }} ▾
           </button>
+          <div v-if="permOpen" class="pop perm-pop" @click.stop>
+            <div class="pop-head">如何批准 Agent 的操作？</div>
+            <button
+              class="pop-item"
+              :class="{ active: dev.runPermission === 'manual' }"
+              title="所有危险操作（编译/装包/删文件/跑系统命令）执行前弹黄卡等你点「允许」或「拒绝」"
+              @click="setPerm('manual')"
+            >
+              <span class="perm-ico">🖐️</span>
+              <div class="perm-text">
+                <b>黄卡确认</b>
+                <small>危险操作执行前由你点确认</small>
+              </div>
+              <span class="perm-check" v-if="dev.runPermission === 'manual'">✓</span>
+            </button>
+            <button
+              class="pop-item"
+              :class="{ active: dev.runPermission === 'auto' }"
+              title="AI 自行审核常规操作；只有高风险指令（如删除系统目录 / 执行系统 shell）才弹黄卡"
+              @click="setPerm('auto')"
+            >
+              <span class="perm-ico">🛡️</span>
+              <div class="perm-text">
+                <b>自动审批</b>
+                <small>AI 自审，仅高风险指令弹黄卡</small>
+              </div>
+              <span class="perm-check" v-if="dev.runPermission === 'auto'">✓</span>
+            </button>
+            <button
+              class="pop-item"
+              :class="{ active: dev.runPermission === 'full' }"
+              title="不经任何审批，直接在本机运行（最激进）"
+              @click="setPerm('full')"
+            >
+              <span class="perm-ico perm-warn">⚠️</span>
+              <div class="perm-text">
+                <b>完全访问</b>
+                <small>不经审批，直接在本机运行</small>
+              </div>
+              <span class="perm-check" v-if="dev.runPermission === 'full'">✓</span>
+            </button>
+          </div>
+
           <button class="pop-item" @click="clearTerminal">🧹 清空终端</button>
         </div>
 
@@ -977,6 +1037,22 @@ onUnmounted(() => {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 .pop.skill-pop { left: 40px; min-width: 240px; max-height: 300px; overflow-y: auto; }
+/* 权限审批下拉：宽卡片 + 4 个选项，每个带图标+标题+副标题 */
+.pop.perm-pop { left: 0; min-width: 340px; z-index: 95; }
+.pop.perm-pop .pop-item {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  white-space: normal;
+}
+.pop.perm-pop .perm-ico { font-size: 16px; width: 24px; text-align: center; flex-shrink: 0; }
+.pop.perm-pop .perm-ico.perm-warn { color: #f0a040; }
+.pop.perm-pop .perm-text b { display: block; font-size: 12.5px; color: #e8ecf4; font-weight: 600; }
+.pop.perm-pop .perm-text small { display: block; font-size: 10.5px; color: #8693a8; margin-top: 1px; }
+.pop.perm-pop .pop-item.active {
+  background: rgba(79, 193, 255, 0.12);
+  border-left: 2px solid #4fc1ff;
+}
+.pop.perm-pop .perm-check { margin-left: auto; color: #4fc1ff; font-weight: 700; }
+.perm-trigger.active { color: #4fc1ff; background: rgba(79, 193, 255, 0.08); }
 /* 头部 ⋯ 气泡：从 dev-head 向下弹出，右对齐（覆盖 .pop 默认的向上/左对齐） */
 .pop.head-pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 12px; min-width: 180px; z-index: 95; }
 .pop-head { padding: 6px 10px 8px; font-size: 11px; color: #6e7d91; }

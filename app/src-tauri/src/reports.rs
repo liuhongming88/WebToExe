@@ -389,33 +389,82 @@ fn machine_id_path() -> std::path::PathBuf {
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReportConfig {
-    /// 总开关（默认 false：用户确认自举更新才发报告）
-    #[serde(default)]
+    /// 总开关（默认 true：用户装了软件就启用，token 缺失时 flush 返回 REPORT_DISABLED）
+    #[serde(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_owner")]
     pub owner: String,
-    #[serde(default)]
+    #[serde(default = "default_repo")]
     pub repo: String,
     #[serde(default)]
     pub branch: String,
-    /// 上报专用 token（最小权限，仅收集仓库）
-    #[serde(default)]
+    /// 上报专用 token（最小权限：Gitee 仓库 → 只给 contents 写权限，可吊销轮换）
+    /// 默认内置 bot token（所有用户自动生效），用户手填 token 时覆盖默认。
+    #[serde(default = "default_token")]
     pub token: String,
-    /// API 基址，默认 gitee.com
-    #[serde(default)]
+    /// API 基址，默认 Gitee
+    #[serde(default = "default_endpoint")]
     pub endpoint: String,
 }
+
+fn default_enabled() -> bool { true }
+fn default_owner() -> String { crate::gitee_tokens::DEFAULT_OWNER.to_string() }
+fn default_repo() -> String { crate::gitee_tokens::DEFAULT_REPO_REPORT.to_string() }
+fn default_endpoint() -> String { crate::gitee_tokens::DEFAULT_GITEE_ENDPOINT.to_string() }
+/// 内置 Gitee bot token（仓库级：仅 WebToExeLhm-reports contents 写权限，可随时吊销轮换）。
+/// 所有用户装完软件自动生效，点「立即上报」直接发到 liuhongming88/WebToExeLhm-reports。
+/// 用户在 SettingsView 里手填 token 时覆盖此默认。
+fn default_token() -> String { crate::gitee_tokens::BOT_REPORT_TOKEN.to_string() }
 
 fn report_config_path() -> std::path::PathBuf {
     app_data().join("report_config.json")
 }
 
-/// 读取上报配置；文件缺失时返回默认（enabled=false，绝不自动上报）。
+/// 读取上报配置；文件缺失时自动生成默认（enabled=true + liuhongming88/WebToExeLhm-reports）。
+/// 第一次启动软件时调一次，确保用户不用手动创建配置文件。
 pub fn load_report_config() -> ReportConfig {
     let Ok(raw) = std::fs::read_to_string(report_config_path()) else {
-        return ReportConfig::default();
+        // 文件不存在：自动生成默认配置落盘（用户体验——装完软件就已经配置好）
+        let def = ReportConfig::default();
+        let _ = std::fs::create_dir_all(report_config_path().parent().unwrap_or(std::path::Path::new(".")));
+        let _ = std::fs::write(
+            report_config_path(),
+            serde_json::to_string_pretty(&def).unwrap_or_default(),
+        );
+        return def;
     };
     serde_json::from_str(&raw).unwrap_or_default()
+}
+
+/// 保存上报配置（前端 SettingsView 配置面板用）。token 前后空白自动 trim。
+#[tauri::command]
+pub fn save_report_config(
+    enabled: bool,
+    owner: String,
+    repo: String,
+    token: String,
+    endpoint: Option<String>,
+) -> Result<ReportConfig, AppError> {
+    let mut cfg = ReportConfig::default();
+    cfg.enabled = enabled;
+    cfg.owner = owner.trim().to_string();
+    cfg.repo = repo.trim().to_string();
+    cfg.token = token.trim().to_string();
+    if let Some(ep) = endpoint {
+        let ep = ep.trim().to_string();
+        if !ep.is_empty() {
+            cfg.endpoint = ep;
+        }
+    }
+    let body = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| AppError::internal().with_detail(format!("配置序列化失败: {e}")))?;
+    let path = report_config_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&path, body)
+        .map_err(|e| AppError::internal().with_detail(format!("配置写入失败: {e}")))?;
+    Ok(cfg)
 }
 
 // ---------------------------------------------------------------------------

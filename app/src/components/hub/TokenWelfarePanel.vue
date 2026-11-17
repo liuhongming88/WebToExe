@@ -669,29 +669,29 @@ function demoLightAll() {
 }
 .tw-claim-btn:hover { transform: scale(1.06); }
 
-/* --- 背面：已领取（点亮，随等级换肤） --- */
+/* --- 背面：已领取（点亮，随等级换肤 · 赛博朋克暗色主题） --- */
 .tw-back {
   transform: rotateY(180deg);
-  border: 1px solid rgba(200, 210, 230, 0.6);
-  background: linear-gradient(160deg, #f3f6fb 0%, #dfe6f2 100%);
-  color: #1a2230;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(120, 160, 220, 0.5);
+  background: linear-gradient(160deg, #1b2a44 0%, #0e1628 100%);
+  color: #dbe7fb;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-.tw-back.lv0 { border-color: rgba(210, 218, 232, 0.9); }
+.tw-back.lv0 { border-color: rgba(120, 160, 220, 0.5); }
 .tw-back.lv1 {
-  border-color: #4d8dff;
-  background: linear-gradient(160deg, #dbeafe 0%, #b9d4ff 100%);
-  box-shadow: 0 0 22px rgba(77, 141, 255, 0.55), 0 8px 24px rgba(0, 0, 0, 0.3);
+  border-color: rgba(90, 160, 255, 0.7);
+  background: linear-gradient(160deg, #172544 0%, #0d1a33 100%);
+  box-shadow: 0 0 22px rgba(90, 160, 255, 0.4), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .tw-back.lv2 {
-  border-color: #f0b429;
-  background: linear-gradient(160deg, #fff4d6 0%, #ffe1a1 100%);
-  box-shadow: 0 0 26px rgba(240, 180, 41, 0.6), 0 8px 24px rgba(0, 0, 0, 0.3);
+  border-color: rgba(240, 190, 90, 0.75);
+  background: linear-gradient(160deg, #2a2010 0%, #1a150a 100%);
+  box-shadow: 0 0 26px rgba(240, 190, 90, 0.4), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .tw-back.lv3 {
-  border-color: #c98bff;
-  background: linear-gradient(160deg, #f3e6ff 0%, #e2c9ff 100%);
-  box-shadow: 0 0 30px rgba(190, 120, 255, 0.7), 0 8px 24px rgba(0, 0, 0, 0.3);
+  border-color: rgba(190, 120, 255, 0.8);
+  background: linear-gradient(160deg, #281638 0%, #1a0e28 100%);
+  box-shadow: 0 0 30px rgba(190, 120, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 /* 闪卡流光：斜向高光扫过 */
 .tw-shine {
@@ -725,20 +725,21 @@ function demoLightAll() {
   font-weight: 800;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.12);
-  color: #3a4760;
+  background: rgba(255, 255, 255, 0.12);
+  color: #dbe7fb;
 }
-.tw-back.lv1 .tw-back-tier { background: rgba(77, 141, 255, 0.9); color: #fff; }
-.tw-back.lv2 .tw-back-tier { background: rgba(240, 160, 10, 0.95); color: #2a1a00; }
+.tw-back.lv1 .tw-back-tier { background: rgba(90, 160, 255, 0.3); color: #cfe3ff; }
+.tw-back.lv2 .tw-back-tier { background: rgba(240, 190, 90, 0.25); color: #ffe4a3; }
 .tw-back.lv3 .tw-back-tier { background: linear-gradient(135deg, #be78ff, #ff6bd6); color: #fff; }
 .tw-back-platform {
   margin-top: 10px;
   font-size: 13px;
   font-weight: 800;
+  color: #fff;
   word-break: break-all;
 }
-.tw-back-quota { margin-top: 4px; font-size: 11.5px; color: #48566e; }
-.tw-back-foot { margin-top: 12px; font-size: 11px; color: #5d6a80; }
+.tw-back-quota { margin-top: 4px; font-size: 11.5px; color: #aebbd0; }
+.tw-back-foot { margin-top: 12px; font-size: 11px; color: #7d89a0; }
 .tw-card-wrap:hover .tw-back { filter: brightness(1.04); }
 
 /* ===================== 详情弹窗 ===================== */

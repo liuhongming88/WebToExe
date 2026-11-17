@@ -809,16 +809,16 @@ function goBack() {
   closeModal();
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
-  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能：运行 / 核验 / 卸载" },
-  { id: "mcp", label: "核心 MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify 代码图谱 MCP：一键接入，立刻分析本项目结构" },
-  { id: "experts", label: "专家中心", icon: "🧑‍💼", tip: "内置 6 位数字专家（需求/编译/界面/环境/插件/安全），选人下任务即召唤" },
-  { id: "discover", label: "发现新技能", icon: "🔍", tip: "按你的即时需求搜索 Gitee / GitHub 技能仓库，一键安装" },
-  { id: "addlocal", label: "添加本地技能", icon: "✨", tip: "网址→网页插件 / 软件名→技能，含手动封装本地 EXE" },
-  { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码配对，用手机远程指挥电脑" },
-  { id: "models", label: "统一算力调度台", icon: "🧠", tip: "私有优先、免费兜底：统一查看内置与私有节点的健康度" },
-  { id: "rank", label: "Skill 天梯热榜", icon: "🔥", tip: "官方每日精选 Top 50 必装技能，一键吞噬" },
-  { id: "prompts", label: "找提示词", icon: "🔍", tip: "搜索 prompts.chat 提示词库（CC0 可商用），一键注入主脑对话" },
-  { id: "token", label: "Token 福利", icon: "🎁", tip: "聚合全网免费 Token 福利，每日领取集卡升级白/蓝/金/闪卡；支持真实抓取核实活动状态（后端 HTTP 探测 + 本地 JSON 落盘）" },
+  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
+  { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
+  { id: "experts", label: "专家中心", icon: "🧑‍💼", tip: "6 位数字专家" },
+  { id: "discover", label: "发现技能", icon: "🔍", tip: "搜索 Gitee / GitHub" },
+  { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
+  { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
+  { id: "models", label: "算力调度", icon: "🧠", tip: "算力节点健康度" },
+  { id: "rank", label: "天梯热榜", icon: "🔥", tip: "官方精选 Top 50" },
+  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索" },
+  { id: "token", label: "Token 福利", icon: "🎁", tip: "每日免费 Token" },
 ];
 function switchTab(id: ExtTab) {
   if (id === activeTab.value) return;
@@ -1691,11 +1691,13 @@ watch(
   overflow-x: auto;
 }
 .ext-tab {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 120px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 13px;
+  gap: 5px;
+  padding: 7px 10px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -1704,6 +1706,11 @@ watch(
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
+  white-space: nowrap;
+}
+.ext-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ext-tab:hover {
   color: #e5e7eb;

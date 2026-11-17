@@ -67,6 +67,20 @@ export interface ToolContext {
    * 工具循环每轮据此决定哪些工具下发完整 schema（渐进式披露）。
    */
   disclosedTools?: Set<string>;
+  /**
+   * 通用 Tool 执行前黄卡确认器（UI 层注入，开发者模式权限审批用）。
+   * 返回 true=用户允许执行；false=用户拒绝，工具返回 TOOL_DENIED 错误。
+   * 缺省时按 runPermission 级别默认放行（full 级）或拒绝（manual 级）。
+   * risk 分类：
+   *   low    = 只读（read_file / grep / list_dir / syntax_check …）→ 永不弹黄卡
+   *   medium = 有副作用但不危险（write_file / apply_patch / compile / build …）
+   *   high   = 高危（shell_exec / delete_system / self_patch …）
+   */
+  confirmToolRun?: (
+    toolName: string,
+    args: Record<string, unknown>,
+    risk: "low" | "medium" | "high",
+  ) => Promise<boolean>;
 }
 
 export interface ToolArgSpec {
@@ -1431,6 +1445,81 @@ export function onDemandToolSummaries(): string {
   return lines.length ? lines.join("\n") : "";
 }
 
+// ---------- 权限审批 gate ----------
+
+/** Tool 风险分级：用于开发者模式 runPermission gate 判断是否弹黄卡 */
+const LOW_RISK_TOOLS = new Set([
+  "read_file", "grep", "list_dir", "search_files", "syntax_check",
+  "list_build_types", "ask_user", "load_tool", "help", "finish",
+  "load_project", "scan_tech", "validate_project", "list_dir_tree",
+]);
+const HIGH_RISK_TOOLS = new Set([
+  "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",
+  "dsh_market_search", "scavenge_skill",
+]);
+
+/** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */
+export function riskOfTool(name: string): "low" | "medium" | "high" {
+  if (LOW_RISK_TOOLS.has(name)) return "low";
+  if (HIGH_RISK_TOOLS.has(name)) return "high";
+  return "medium";
+}
+
+/** 权限 gate：根据开发者模式 runPermission 决定是否弹黄卡 */
+async function checkPermissionGate(
+  toolName: string,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<{ allowed: boolean; deniedReason?: string }> {
+  // 测试环境 / 无 Pinia 实例时按 auto 兜底（不阻塞开发）
+  let level: "manual" | "auto" | "full" = "auto";
+  try {
+    const dev = useDevmodeStore();
+    level = dev.runPermission;
+  } catch {
+    /* 无 Pinia 实例 → auto 兜底 */
+  }
+  const risk = riskOfTool(toolName);
+
+  // full = 完全访问，所有 tool 直接放行
+  if (level === "full") return { allowed: true };
+
+  // low 风险（只读工具）永不弹黄卡，无论什么级别都放行
+  if (risk === "low") return { allowed: true };
+
+  // auto = 自动审批，仅 high 风险弹黄卡
+  // manual = 黄卡确认，medium + high 都弹黄卡
+  const needsConfirm = level === "manual" || (level === "auto" && risk === "high");
+  if (!needsConfirm) return { allowed: true };
+
+  // 需要弹黄卡：优先用 UI 层注入的 confirmToolRun 回调
+  if (ctx.confirmToolRun) {
+    try {
+      const ok = await ctx.confirmToolRun(toolName, args, risk);
+      if (ok) return { allowed: true };
+      return {
+        allowed: false,
+        deniedReason: `黄卡被用户拒绝：${toolName}（${risk === "high" ? "高危" : "中危"}操作）`,
+      };
+    } catch (e) {
+      return {
+        allowed: false,
+        deniedReason: `权限确认异常：${toolName} → ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+
+  // 未注入 confirmToolRun 时的兜底：
+  // manual = 默认拒绝（安全兜底）；auto = 默认放行（不阻塞开发）
+  if (level === "manual") {
+    return {
+      allowed: false,
+      deniedReason: `manual 模式下需要 UI 层注入 confirmToolRun 回调才能执行 ${toolName}`,
+    };
+  }
+  return { allowed: true };
+}
+
 /** 统一执行入口：参数 / 可用性 / 异常都收敛成 ToolResult，绝不向调用方抛错 */
 export async function executeTool(
   call: ToolCall,
@@ -1455,6 +1544,17 @@ export async function executeTool(
       error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },
     });
   }
+  // 权限审批 gate：developer mode runPermission 拦截（黄卡）
+  const gate = await checkPermissionGate(call?.name ?? "", call.args ?? {}, ctx);
+  if (!gate.allowed) {
+    return done({
+      ok: false,
+      error: {
+        code: "TOOL_DENIED",
+        message: gate.deniedReason ?? `${call?.name} 被权限 gate 拦截`,
+      },
+    });
+  }
   try {
     const data = await tool.run(call.args ?? {}, ctx);
     return done({ ok: true, data });
@@ -1468,6 +1568,7 @@ export async function executeTool(
       "NO_SOURCE_CODE",
       "COMPILE_ERROR",
       "PATCH_MISMATCH",
+      "TOOL_DENIED",
     ];
     const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";
     // 保留结构化上下文（文件 / 行号 / 修复建议）：这是模型「定点修复」的唯一依据

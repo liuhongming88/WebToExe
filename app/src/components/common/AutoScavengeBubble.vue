@@ -127,6 +127,37 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- Tool 权限审批黄卡（开发者模式 runPermission gate） -->
+      <div v-else-if="auto.stage === 'tool_confirm' && auto.pendingTool" class="scav-body">
+        <div class="scav-title">
+          {{ auto.pendingTool.risk === "high" ? "⚠️ 高危操作请求执行" : "🛡️ 中危操作请求执行" }}
+        </div>
+        <div class="scav-text">
+          老板，Agent 想执行 <b class="scav-kw">{{ auto.pendingTool.toolName }}</b>
+          （{{ auto.pendingTool.risk === "high" ? "高危" : "中危" }}操作），
+          这会在本机直接运行。
+        </div>
+        <div class="scav-list">
+          <div class="scav-item">
+            <span class="scav-item-name">工具：{{ auto.pendingTool.toolName }}</span>
+            <span class="scav-item-path">
+              参数：<code>{{ JSON.stringify(auto.pendingTool.args).slice(0, 200) }}</code>
+            </span>
+          </div>
+        </div>
+        <div class="scav-warn">
+          {{
+            auto.pendingTool.risk === "high"
+              ? "⚠ 高危操作可能删除文件、执行系统命令或修改源代码。请确认后再点允许。"
+              : "🛡 中危操作会写入或编译代码，但不会触及系统目录。"
+          }}
+        </div>
+        <div class="scav-actions">
+          <button class="scav-btn reject" @click="auto.rejectToolConfirm()">拒绝</button>
+          <button class="scav-btn allow" @click="auto.allowToolConfirm()">允许执行</button>
+        </div>
+      </div>
+
       <!-- 执行中：runFlow 把 stage 置 done 但 result 尚未落地，此前这里是张空白卡片，
            用户完全看不到「生成技能」的加载。补一行人话 + 进度指示。 -->
       <div v-else-if="auto.loading" class="scav-body">

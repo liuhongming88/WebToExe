@@ -16,7 +16,9 @@ export type ToolErrorCode =
   /** 编译/语法错误：已解析出文件与行号，模型应据此定点修复 */
   | "COMPILE_ERROR"
   /** 补丁无法应用（SEARCH 块未命中） */
-  | "PATCH_MISMATCH";
+  | "PATCH_MISMATCH"
+  /** 权限审批黄卡被用户拒绝（开发者模式 runPermission gate） */
+  | "TOOL_DENIED";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

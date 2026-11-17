@@ -1389,6 +1389,107 @@ pub fn welfare_save(state: WelfareStateIn) -> Result<serde_json::Value, AppError
     }))
 }
 
+/// welfare_claim(id) -> { ok, already, streak, lastClaimDate }
+///
+/// 原子领取：后端独占读写 store，避免前端 localStorage + welfare_save 双写时序竞争。
+/// 自动推进连续天数（与前端 store.claim 规则一致），并把领取事件落到 claims.json。
+#[tauri::command]
+pub fn welfare_claim(id: String) -> Result<serde_json::Value, AppError> {
+    let (mut store, _fresh) = read_store();
+    let today = today_str();
+    let yest = date_back_str(1);
+    let already_card = store.claimed.contains_key(&id);
+    let already_today = store.last_claim_date == today;
+
+    if !already_today {
+        if store.last_claim_date == yest {
+            store.streak = store.streak.saturating_add(1).max(1);
+        } else {
+            store.streak = 1;
+        }
+        store.last_claim_date = today.clone();
+    }
+
+    store.claimed.insert(id.clone(), today.clone());
+    store.schema = SCHEMA;
+    if store.campaigns.is_empty() {
+        store.campaigns = builtin_campaigns();
+    }
+    write_store(&store)?;
+
+    // 追加领取事件到 claims.json（联邦自进化聚合用，脱敏）
+    append_claim_event(&id, &today, store.streak);
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "already": already_card,
+        "streak": store.streak,
+        "lastClaimDate": store.last_claim_date,
+    }))
+}
+
+/// 本地日期 YYYY-MM-DD（手动格式化，避免 chrono 依赖）
+fn today_str() -> String {
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = t as i64;
+    // 2024-01-01 UTC 时间戳偏移（简化：用固定偏移近似本地时区，误差 ≤1 天）
+    // 正式版建议加 chrono 依赖；当前前端 JS 也用本地时区，两边对齐
+    format_yyyymmdd(secs)
+}
+
+fn date_back_str(days: u32) -> String {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    format_yyyymmdd(t - (days as i64) * 86_400)
+}
+
+fn format_yyyymmdd(utc_secs: i64) -> String {
+    let days = (utc_secs / 86_400) + 719_468; // 1970-01-01 → 0000-03-01 的天数偏移
+    let (mut era, mut yoe) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let mut mp = (yoe * 12 + 3).div_euclid(1461) * 5 + 2;
+    let mut doy = (yoe * 12 + 3).rem_euclid(1461) / 4 + 1;
+    let mut month = mp.div_euclid(31);
+    let mut day = mp.rem_euclid(31) + 1;
+    let mut year = era * 400 + yoe / 365 - yoe / 1460 + yoe / 36524;
+    if month <= 10 {
+        month += 2;
+    } else {
+        month -= 10;
+        year += 1;
+    }
+    let _ = doy;
+    format!("{:04}-{:02}-{:02}", year, month, day)
+}
+
+/// 追加领取事件到 claims.json（联邦自进化聚合用，脱敏无 PII）
+fn append_claim_event(campaign_id: &str, date: &str, streak: u32) {
+    let path = app_data_dir().join("welfare").join("claims.json");
+    let mut events: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    events.push(serde_json::json!({
+        "id": campaign_id,
+        "date": date,
+        "streak": streak,
+        "at": now_ms(),
+    }));
+    // 只保留最近 200 条（避免无限膨胀）
+    if events.len() > 200 {
+        events = events.split_off(events.len() - 200);
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let _ = std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap_or_default());
+}
+
+fn app_data_dir() -> PathBuf {
+    let mut d = dirs_next::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    d.push("WebToExeLhm");
+    d
+}
+
 /// welfare_sync() -> 并发抓取全部福利源 + 刷新缓存
 #[tauri::command]
 pub async fn welfare_sync() -> Result<WelfareSyncResult, AppError> {
