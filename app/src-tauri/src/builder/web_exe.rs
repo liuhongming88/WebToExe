@@ -118,6 +118,16 @@ fn log_line(app: &AppHandle, build_id: &str, stream: &str, msg: impl Into<String
     );
 }
 
+/// stderr 截尾：只保留最后 n 行并压到一行，避免把几十行红字塞进 toast/message
+fn stderr_tail(s: &str, n: usize) -> String {
+    if s.trim().is_empty() {
+        return "（无 stderr 输出）".to_string();
+    }
+    let lines: Vec<&str> = s.trim().lines().collect();
+    let start = lines.len().saturating_sub(n);
+    lines[start..].join(" | ")
+}
+
 /// 从 URL 推导安全的本地文件名：去查询串 / 片段、非法字符换 `_`、缺扩展名时按标签补。
 fn asset_file_name(url: &str, fallback_ext: &str, idx: usize, used: &mut HashSet<String>) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -403,9 +413,16 @@ impl WebExeBuilder {
             .await
             .map_err(|e| AppError::new("COMPILE_FAILED", "启动 windres 失败").with_detail(e.to_string()))?;
         if !rc_out.status.success() {
-            let _ = std::fs::remove_dir_all(&work);
-            return Err(AppError::new("COMPILE_FAILED", "资源编译失败（windres）")
-                .with_detail(String::from_utf8_lossy(&rc_out.stderr).trim().to_string()));
+            // keep_failed_work：windres/g++ 失败时保留临时构建目录，供事后取证（日志已带尾部 stderr）
+            let rc_err = String::from_utf8_lossy(&rc_out.stderr).trim().to_string();
+            if !rc_err.is_empty() {
+                log_line(app, build_id, "stderr", rc_err.clone());
+            }
+            return Err(AppError::new(
+                "COMPILE_FAILED",
+                format!("资源编译失败（windres，退出码 {:?}）：{}", rc_out.status.code(), stderr_tail(&rc_err, 12)),
+            )
+            .with_detail(rc_err));
         }
 
         // ---- g++：链接成 GUI 子系统程序（-municode 让 wWinMain 生效）----
@@ -436,13 +453,25 @@ impl WebExeBuilder {
         let stderr = String::from_utf8_lossy(&cc_out.stderr).to_string();
         let ok = cc_out.status.success() && out_exe.is_file();
         if !ok {
-            let _ = std::fs::remove_dir_all(&work);
-            let detail = if stderr.trim().is_empty() {
-                "构建目录保留失败，未生成 exe".to_string()
+            // 失败原因必须原样落日志：前端只展示 message，detail 在“查看详情”里才可见，
+            // 过去 message 只有一句「编译失败」→ 用户/AI 都拿不到真实红字。这里把 stderr 尾部拼进 message。
+            if !stderr.trim().is_empty() {
+                log_line(app, build_id, "stderr", stderr.trim().to_string());
+            }
+            let why = if !cc_out.status.success() {
+                format!(
+                    "g++ 退出码 {:?}：{}",
+                    cc_out.status.code(),
+                    stderr_tail(stderr.trim(), 12)
+                )
             } else {
-                stderr
+                format!("g++ 已返回成功但未生成产物：{}", out_exe.display())
             };
-            return Err(AppError::new("COMPILE_FAILED", "Windows Web 桌面应用编译失败").with_detail(detail));
+            return Err(AppError::new(
+                "COMPILE_FAILED",
+                format!("Windows Web 桌面应用编译失败（{}）", why),
+            )
+            .with_detail(stderr));
         }
         let _ = std::fs::remove_dir_all(&work);
 
