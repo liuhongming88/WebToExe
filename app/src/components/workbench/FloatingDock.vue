@@ -379,6 +379,7 @@ async function doDelete(s: { id: string; name: string }) {
       agent.pinSite("");
     }
     await webchat.refreshSites();
+    moreOpen.value = false; // 删除完成自动关面板
   } finally {
     deleteBusy.value = null;
   }

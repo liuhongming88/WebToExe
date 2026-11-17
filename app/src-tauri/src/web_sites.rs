@@ -360,23 +360,33 @@ impl Adapters {
     pub fn delete_custom_site(&self, site_id: &str) -> Result<(String, usize), AppError> {
         let custom = load_custom_sites();
         let (kept, removed) = custom.into_iter().partition::<Vec<_>, _>(|s| s.id != site_id);
-        let removed = removed.first().cloned();
-        // 内置站点：custom_sites.json 里不存在 → 直接拒绝
-        let Some(target) = removed else {
-            let builtin_ids: Vec<&str> = self.sites.iter().map(|s| s.id.as_str()).collect();
-            if builtin_ids.contains(&site_id) {
+        let builtin_ids: std::collections::HashSet<&str> =
+            self.sites.iter().map(|s| s.id.as_str()).collect();
+        let removed_first = removed.first().cloned();
+        // 情况 1：custom_sites.json 里有这个 id → 但如果它同时也是 builtin id，
+        // partition 虽然移除成功了，但 all_sites() 还会把 builtin 的追加回来
+        // （builtin 优先，custom 追加），造成「用户以为删了其实没删」的 false success → 直接拒绝
+        if let Some(target) = &removed_first {
+            if builtin_ids.contains(target.id.as_str()) {
                 return Err(AppError::new(
                     "WEB_SITE_BUILTIN",
                     "这是内置站点，不能删除",
                 ));
             }
+            write_custom_sites(&kept)?;
+            return Ok((target.name.clone(), kept.len()));
+        }
+        // 情况 2：custom 里没有 → 查 builtin
+        if builtin_ids.contains(site_id) {
             return Err(AppError::new(
-                "WEB_SITE_NOT_FOUND",
-                "未找到对应的自定义站点",
+                "WEB_SITE_BUILTIN",
+                "这是内置站点，不能删除",
             ));
-        };
-        write_custom_sites(&kept)?;
-        Ok((target.name, kept.len()))
+        }
+        Err(AppError::new(
+            "WEB_SITE_NOT_FOUND",
+            "未找到对应的自定义站点",
+        ))
     }
 
     /// 前端站点清单（内置顺序在前，自定义站点追加在后）。
