@@ -558,6 +558,19 @@ async function sendBrainCommand() {
     return;
   }
 
+  // ②.4 本地 HTML 直读打包（拖拽 html 进输入框 → 「编译它」）：跳过 AI 代码生成，
+  // 直接把该文件交给后端套壳打包。原先这种输入会被当成普通长文本发给网页 AI，
+  // 结果是 15 段分段发送 + 长文本转附件，永远出不来 EXE（真机实测）。
+  {
+    const htmlPath = text.match(/[A-Za-z]:\\[^\r\n"'`]*?\.html?/i)?.[0];
+    const wantsBuild = /编译|打包|套壳|做成\s*exe|生成\s*exe|编成\s*exe/i.test(text);
+    if (htmlPath && wantsBuild) {
+      brainInput.value = "";
+      logs.push("SYS", `[BUILD] 直读快速通道：${htmlPath}（跳过 AI 代码生成，直接套壳打包）`, "ok");
+      void dev.buildExisting(htmlPath);
+      return;
+    }
+  }
   // ②.5 代码图谱 MCP 意图**必须先于 @员工 路由**：`@主脑 …` 会被员工体系当成
   // 员工指令桥进网页 AI，而网页 AI 没有本地权限（实测回答「我无法访问你的项目文件」）。
   // 命中图谱需求 → 直接交给本机主脑（它才有 install_mcp / mcp_run 动作，由平台自己装）。

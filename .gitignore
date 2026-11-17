@@ -92,3 +92,12 @@ app/src-tauri/resources/bin/wte_hunter-worker.exe
 # 构建产物误落到仓库根的安装包（NSIS 产物真实位置在 app/src-tauri/target/release/bundle/nsis）
 /*-setup.exe
 /*-setup.exe.sig
+
+# 平台自己在 app/src 里生成的示例 C++ 工程与编译中间产物（2026-11-17 真机走查时被误纳入版本库）
+/app/src/src/
+/app/src/*.o
+/app/src/*.rc
+/app/src/assets/app.ico
+/app/src/.codegraph/
+/.codegraph/
+/.wte-backup/

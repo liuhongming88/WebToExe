@@ -3670,7 +3670,12 @@
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
     const target = inputs.filter(function (x) { return !x.disabled; })[0] || null;
     if (!target) {
-      status("upload-unavailable", "网页没有文件入口，改为分段发送（共 " + list.length + " 段）");
+      // 段数要按「站点单段上限细分后」的真实段数报，否则会出现
+      // 「改为分段发送（共 8 段）」紧接着「Part 1/15…」的自相矛盾日志（真机实测）。
+      let realTotal = 0;
+      const size = partChunkSize();
+      list.forEach(function (seg) { realTotal += splitText(seg, size).length; });
+      status("upload-unavailable", "网页没有文件入口，改为分段发送（共 " + (realTotal || list.length) + " 段）");
       sendPromptParts(list);
       return false;
     }
