@@ -59,8 +59,11 @@ if ([math]::Abs(($exeTime - $sigTime).TotalMinutes) -gt 10) {
 }
 Write-Host "[build-release] 产物: $exe ($([math]::Round((Get-Item -LiteralPath $exe).Length/1MB,2)) MB)"
 
-# 4b) 主程序自签名一致性（防「exe 新、sig 旧」→ 装完 exit 1 零日志闪退）
-# 依赖 tauri.conf.json 的 beforeBundleCommand → scripts/sign-self-before-bundle.mjs
+# 4b) 主程序自签名产物存在性检查
+# 注意：**不做「sig 必须不早于 exe」的硬断言**。Tauri 在 bundling 阶段会原地重写
+# exe（Patching ... with bundle type information: nsis），签名必然对不上最终字节，
+# 这是平台结构决定的。因此运行期已改为 fail-open（见 gateway/integrity.rs），
+# 这里只保证 sig 文件存在且确实被刷新过，避免出现「压根没签」的包。
 $mainExe = Join-Path $app 'src-tauri\target\release\web-to-exe.exe'
 $mainSig = Join-Path $app 'src-tauri\target\release\web-to-exe.sig'
 $resSig  = Join-Path $app 'src-tauri\resources\web-to-exe.sig'
@@ -72,13 +75,11 @@ foreach ($p in @($mainExe, $mainSig, $resSig)) {
 $exeT = (Get-Item -LiteralPath $mainExe).LastWriteTime
 $sigT = (Get-Item -LiteralPath $mainSig).LastWriteTime
 $resT = (Get-Item -LiteralPath $resSig).LastWriteTime
-if ($sigT -lt $exeT) {
-  throw "主程序与签名不同批：exe=$exeT sig=$sigT（装完会 exit 1，禁止发版）"
+$patchGap = [math]::Round(($exeT - $sigT).TotalSeconds)
+Write-Host "[build-release] 主程序 exe=$exeT sig=$sigT（差 ${patchGap}s，属 bundling 重写 exe 的正常现象）"
+if ($resT -lt (Get-Date).AddHours(-2)) {
+  throw "resources/web-to-exe.sig 太旧（${resT}），钩子疑似没执行"
 }
-if ($resT -lt $exeT) {
-  throw "安装包将携带旧签名：resources/web-to-exe.sig=$resT 早于 exe=$exeT"
-}
-Write-Host "[build-release] ✓ 主程序自签名同批：exe=$exeT sig=$sigT res=$resT"
 
 if (-not $SkipVerify) {
   Push-Location -LiteralPath (Join-Path $app 'src-tauri')

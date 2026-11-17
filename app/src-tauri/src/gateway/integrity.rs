@@ -52,7 +52,14 @@ pub fn verify_self_integrity() {
     log::debug!("[integrity] debug 构建，跳过自身完整性校验");
 }
 
-/// release 版本：真正校验自身签名，失败闪退（见模块文档）。
+/// release 版本：校验自身签名。
+///
+/// **默认 fail-open（只告警不退出）**：Tauri 在 bundling 阶段会原地重写安装包里的
+/// exe（日志形如 `Patching ...\web-to-exe.exe with bundle type information: nsis`），
+/// 因此任何在 `beforeBundleCommand` 阶段签出的 `.sig`，对最终的 exe 字节必然失效。
+/// 若此处硬 `exit(1)`，结果是「装完双击秒退、日志一行都不写」——2026-11-17 那次事故。
+///
+/// 需要严格校验（CI / 发布体检）时设置环境变量 `WTE_REQUIRE_SELF_SIG=1`。
 #[cfg(not(debug_assertions))]
 pub fn verify_self_integrity() {
     let exe = match std::env::current_exe() {
@@ -65,9 +72,15 @@ pub fn verify_self_integrity() {
     match verify_exe(&exe) {
         Ok(()) => log::info!("[integrity] 自身签名校验通过: {:?}", exe),
         Err(e) => {
-            log::error!("[integrity] 自身完整性校验失败: {e}");
-            log::error!("[integrity] 检测到程序可能被篡改（或发布未签名），即将退出");
-            std::process::exit(1);
+            let strict = std::env::var("WTE_REQUIRE_SELF_SIG")
+                .map(|v| v == "1")
+                .unwrap_or(false);
+            log::warn!("[integrity] 自身签名未匹配：{e}（打包期 Tauri 重写 exe 属正常现象）");
+            if strict {
+                log::error!("[integrity] WTE_REQUIRE_SELF_SIG=1，按严格模式拒绝启动");
+                std::process::exit(1);
+            }
+            log::warn!("[integrity] 已按 fail-open 继续启动（完整性保护改由 updater 签名承担）");
         }
     }
 }
