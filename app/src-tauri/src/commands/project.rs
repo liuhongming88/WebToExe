@@ -1394,7 +1394,7 @@ fn strip_wide_prefix(code: &str) -> (String, usize) {
 
 /// 控制台 UTF-16 输出兜底（实测根因）：
 /// `_setmode(_fileno(stdout), _O_U16TEXT)` 会把 stdout 变成 UTF-16LE 字节流，
-/// 而 Windows CMD（chcp 65001）与平台运行探针都按 UTF-8 读 → 满屏「�」，
+/// 而 UTF-8 控制台（平台已注入 SetConsoleOutputCP(CP_UTF8)）与运行探针都按 UTF-8 读 → 满屏「�」，
 /// 探针判 PROBE_GARBLED 又把报错回传网页，模型继续写 wcout，形成死循环。
 ///
 /// 处理方式（纯物理、不经 AI）：
@@ -1700,15 +1700,15 @@ fn is_cpp_file_name(s: &str) -> bool {
 
 /// 控制台程序强制 UTF-8：
 ///   1) 源码含中文时，确保有 `#include <windows.h>` 与 `#include <cstdlib>`
-///   2) 在 `int main()` 函数体第一行注入 `system("chcp 65001 > nul");`
+///   2) 在 `int main()` 函数体第一行注入 `SetConsoleOutputCP(CP_UTF8); SetConsoleCP(CP_UTF8);`
 ///
-/// 乱码根因：源码是 UTF-8，但 Windows 控制台默认按 GBK（936）解码；
-/// `chcp 65001` 把控制台切到 UTF-8，配合编译参数 `-fexec-charset=UTF-8` 才真正闭环。
-/// 用 system 而不是 SetConsoleOutputCP：对 MinGW / 各种控制台环境最稳，AI 也更不容易写错。
+/// 乱码根因：源码 / 可执行字符集都是 UTF-8，但 Windows 控制台默认按 GBK（936）解码。
+/// 直接调 Win32 API 切代码页，不依赖外部 `chcp.exe` —— PATH / PATHEXT 一旦被裁剪，
+/// `system("chcp 65001")` 会报「'chcp' 不是内部或外部命令」，代码页没切成，中文全乱码。
 /// GUI 程序（WinMain / CreateWindow）没有控制台，跳过以免干扰。
 fn ensure_console_utf8(code: &str) -> String {
-    // 唯一幂等标记就是 chcp：已有 SetConsoleOutputCP 的旧代码也统一补一条（两者都是 65001，无副作用）
-    if code.contains("chcp 65001") {
+    // 幂等标记：新写法（SetConsoleOutputCP）与旧版注入的 chcp 都不再重复处理
+    if code.contains("SetConsoleOutputCP") || code.contains("chcp 65001") {
         return code.to_string();
     }
     let lower = code.to_ascii_lowercase();
@@ -1744,7 +1744,7 @@ fn ensure_console_utf8(code: &str) -> String {
     let brace = main_pos + brace_rel;
     src.insert_str(
         brace + 1,
-        "\n    system(\"chcp 65001 > nul\"); // WebToExeLhm 自动注入：控制台切 UTF-8，消除中文乱码\n",
+        "\n    SetConsoleOutputCP(CP_UTF8); // WebToExeLhm 自动注入：控制台切 UTF-8，消除中文乱码\n    SetConsoleCP(CP_UTF8);\n",
     );
     src
 }
@@ -4514,7 +4514,7 @@ Server: nginx
 
     // ---------- 控制台 UTF-8 注入 ----------
 
-    /// 典型控制台程序：注入 windows.h + cstdlib + chcp 到 main 首行
+    /// 典型控制台程序：注入 windows.h + cstdlib + 代码页 API 到 main 首行
     #[test]
     fn ensure_console_utf8_injects_into_plain_console_app() {
         let code = "#include <iostream>\nint main() {\n    std::cout << \"打地鼠\" << std::endl;\n    return 0;\n}\n";
@@ -4522,29 +4522,28 @@ Server: nginx
         assert!(out.contains("#include <windows.h>"));
         assert!(out.contains("#include <cstdlib>"), "system() 需要 <cstdlib>");
         let main = out.find("int main").unwrap();
-        let cp = out.find("chcp 65001 > nul").unwrap();
+        let cp = out.find("SetConsoleOutputCP(CP_UTF8)").unwrap();
         assert!(cp > main, "注入点必须在 main 之后");
         // 注入语句必须在函数体第一个 { 之后、其余逻辑之前
         let brace = out[main..].find('{').unwrap() + main;
         assert!(cp > brace);
         let first_stmt = out[brace + 1..].trim_start();
         assert!(
-            first_stmt.starts_with("system(\"chcp 65001 > nul\")"),
+            first_stmt.starts_with("SetConsoleOutputCP(CP_UTF8)"),
             "必须是 main 第一条语句"
         );
+        // 不再依赖外部 chcp（PATH 被裁剪时会找不到）
+        assert!(!out.contains("system(\"chcp"), "out={out}");
     }
 
-    /// chcp 幂等；旧的 SetConsoleOutputCP 代码也会补一条 chcp；纯英文程序不动
+    /// 代码页设置幂等（新写法或旧版 chcp 注入都不再重复处理）；纯英文程序不动
     #[test]
     fn ensure_console_utf8_idempotent() {
         let chcp = "#include <cstdlib>\n#include <windows.h>\nint main() {\n    system(\"chcp 65001 > nul\");\n    printf(\"中文\");\n}\n";
         assert_eq!(super::ensure_console_utf8(chcp), chcp);
-        // 旧代码只写了 SetConsoleOutputCP：仍补 chcp（两者同为 65001，无副作用）
+        // 已手写 SetConsoleOutputCP 的代码不再追加
         let legacy = "#include <windows.h>\nint main() {\n    SetConsoleOutputCP(65001);\n    printf(\"中文\");\n}\n";
-        let out = super::ensure_console_utf8(legacy);
-        assert!(out.contains("chcp 65001 > nul"));
-        // 再处理一次结果稳定
-        assert_eq!(super::ensure_console_utf8(&out), out);
+        assert_eq!(super::ensure_console_utf8(legacy), legacy);
         // 纯英文程序不动
         let once = super::ensure_console_utf8("#include <iostream>\nint main() { return 0; }\n");
         assert_eq!(super::ensure_console_utf8(&once), once);
@@ -4557,7 +4556,7 @@ Server: nginx
         assert_eq!(super::ensure_console_utf8(gui), gui);
         let gui2 = "int main() { CreateWindow(L\"w\", L\"w\", 0, 0, 0, 100, 100, 0, 0, 0, 0); return 0; }";
         let out = super::ensure_console_utf8(gui2);
-        assert!(!out.contains("chcp 65001"), "含 CreateWindow 的 GUI 程序不注入");
+        assert!(!out.contains("SetConsoleOutputCP"), "含 CreateWindow 的 GUI 程序不注入");
     }
 
     // ---------- 控制台防秒退 / GUI 消息循环兜底 ----------

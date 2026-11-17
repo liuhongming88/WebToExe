@@ -710,7 +710,7 @@ const ENV_LOCK = [
   "2. ANSI 转义符（\\033[、\\x1b[）：仅当代码里【先开启 Windows 虚拟终端】（Win10 1607+ 支持）才允许用于彩色输出；",
   "   开启方式：HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE); DWORD m; GetConsoleMode(h, &m); SetConsoleMode(h, m | ENABLE_VIRTUAL_TERMINAL_PROCESSING);",
   "   未开启 VT 就直接用 \\033[ 会打印成「←[2J」乱码，视为不合格。清屏请优先使用 system(\"cls\")。",
-  "3. 只要涉及控制台中文输出，必须在 int main() 第一行手写 system(\"chcp 65001 > nul\"); 并在文件顶部 #include <windows.h> 与 #include <cstdlib>。",
+  "3. 只要涉及控制台中文输出，直接写 std::cout 即可：平台编译前会自动在 int main() 首行注入 SetConsoleOutputCP(CP_UTF8); SetConsoleCP(CP_UTF8);（不依赖 chcp，PATH 缺失也不会乱码）；文件顶部保留 #include <windows.h> 与 #include <cstdlib>，严禁写 system(\"chcp 65001\")。",
   "4. 只使用标准 C++ 与 Windows 原生 API，确保代码能在 Windows 的 MinGW 环境下直接编译运行；禁止依赖跨平台宏（#ifdef __linux__、#ifdef __APPLE__ 等）。",
   "5. 违反以上任意一条，平台会直接拒绝落盘并打回重写，请一次写对。",
 ].join("\n");
@@ -1433,7 +1433,12 @@ export const useAgentStore = defineStore("agent", {
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
-    pinnedSite: localStorage.getItem(PIN_SITE_KEY) ?? "",
+    pinnedSite: (() => {
+      const pinned = localStorage.getItem(PIN_SITE_KEY) ?? "";
+      // 旧版本默认 DeepSeek；其网页端现已限流，历史钉住的 deepseek 视为失效，
+      // 回落到自动路由（默认豆包），避免一开箱就满屏「请求过于频繁」。
+      return pinned === "deepseek" ? "" : pinned;
+    })(),
     /** 中栏 ⚔️ 辩论模式按钮（localStorage 持久化）：开启后强制「先审后编」 */
     debateUiOn: localStorage.getItem(DEBATE_UI_KEY) === "1",
     /** 副大脑配置里的辩论开关（arm 时读取），与 debateUiOn 共同决定 debateEnabled */
@@ -2295,7 +2300,7 @@ export const useAgentStore = defineStore("agent", {
             : await api.routePrompt(text);
         } catch (e) {
           routed = {
-            target: webchat.currentSite || webchat.defaultSite || "deepseek",
+            target: webchat.currentSite || webchat.defaultSite || "doubao",
             prompt: text,
             usedBrain: false,
             note: `路由请求失败（${errMsg(e)}）`,
@@ -2306,7 +2311,7 @@ export const useAgentStore = defineStore("agent", {
           };
         }
 
-        const primary = routed.target || webchat.defaultSite || "deepseek";
+        const primary = routed.target || webchat.defaultSite || "doubao";
         // 首选 + 顺延候选，过滤掉 adapters.json 里不存在的站点
         const order = [...new Set([primary, ...(routed.alternatives ?? [])])].filter((id) =>
           webchat.sites.some((s) => s.id === id),
@@ -4530,18 +4535,21 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", "底层强制抓取也未拿到完整代码，继续按原策略恢复", "warn");
       }
 
-      // 自动路由降级：INTERNAL_ERROR 或严重截断 → 当前站点救不了 → 切 DeepSeek
+      // 自动路由降级：INTERNAL_ERROR 或严重截断 → 当前站点救不了 → 切默认站点（豆包）救场
       if ((isInternal || isTruncated) && this.round === 0) {
         const webchat = useWebchatStore();
         const current = webchat.currentSite;
+        // DeepSeek 网页端已限流，救场优先默认站点（豆包）；当前就是豆包时顺延其它站点
+        const preferred = webchat.defaultSite || "doubao";
         const fallbackId =
-          webchat.sites.find((s) => s.id === "deepseek")?.id ??
-          webchat.sites[0]?.id ??
+          (preferred !== current ? webchat.sites.find((s) => s.id === preferred)?.id : "") ||
+          webchat.sites.find((s) => s.id !== current)?.id ||
           "";
         if (fallbackId && fallbackId !== current) {
+          const fallbackName = webchat.sites.find((s) => s.id === fallbackId)?.name ?? fallbackId;
           log.push(
             "ROUTER",
-            `检测到${isInternal ? "编译器内部崩溃" : "代码严重截断"}，自动从 ${webchat.currentSiteName} 切换到 DeepSeek 救场`,
+            `检测到${isInternal ? "编译器内部崩溃" : "代码严重截断"}，自动从 ${webchat.currentSiteName} 切换到 ${fallbackName} 救场`,
             "warn",
           );
           const errMsg = await webchat.switchSite(fallbackId);

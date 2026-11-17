@@ -194,11 +194,23 @@ fn uses_winmm(sources: &[PathBuf]) -> bool {
 /// 而 pipe 下 stdout 是**全缓冲**的，首帧会一直留在缓冲区里 → 平台 3 秒探针拿不到任何
 /// 输出，误判「死循环/卡死」并把错误回传给网页 AI，白白烧掉一整轮重写。
 /// 直接双击运行时 stdout 是控制台（isatty=1），行为完全不变。
-const PROBE_UNBUFFER_CPP: &str = r#"// 平台注入：输出被重定向时让 stdout/stderr 变成无缓冲（运行探针才能看到首帧）
+const PROBE_UNBUFFER_CPP: &str = r#"// 平台注入（每个控制台工程都会编译进来，不依赖 AI 是否写对）：
+// ① 输出被重定向时让 stdout/stderr 变成无缓冲，运行探针才能看到首帧；
+// ② 进程一启动就把控制台代码页切成 UTF-8 —— 源码/可执行字符集都是 UTF-8，
+//    控制台默认却是 GBK(936)，不切就会满屏「鎺у埗鍙?」乱码。
+//    这里直接用 Win32 API，不走 system("chcp")：PATH/PATHEXT 被裁剪时
+//    外部命令会报「'chcp' 不是内部或外部命令」，代码页也就没切成。
 #include <cstdio>
 #include <io.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
-__attribute__((constructor(101))) void wte_unbuffer_piped_stdio() {
+__attribute__((constructor(101))) void wte_prepare_stdio() {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
     int fd = _fileno(stdout);
     if (fd >= 0 && _isatty(fd) == 0) {
         setvbuf(stdout, nullptr, _IONBF, 0);
@@ -260,12 +272,14 @@ fn add_windows_include(code: &str) -> String {
 }
 
 /// 本地物理拦截：源码含中文、却没有切控制台代码页时，
-/// 直接补上 `#include <windows.h>` / `#include <cstdlib>`，并在 `main` 首行注入
-/// `system("chcp 65001 > nul");`。
+/// 直接补上 `#include <windows.h>`，并在 `main` 首行注入
+/// `SetConsoleOutputCP(CP_UTF8); SetConsoleCP(CP_UTF8);`。
 ///
-/// 乱码根因是「源码 UTF-8 + 控制台默认 GBK」；这条 chcp 配合
-/// `-fexec-charset=UTF-8` 才能自洽。纯语法漏洞不必再丢给 AI 重写一轮——
-/// 省一次往返、省 Token。Win32 GUI 程序没有控制台，跳过。
+/// 乱码根因是「源码 / 可执行字符集 UTF-8 + 控制台默认 GBK(936)」；直接调 Win32 API
+/// 切代码页，不依赖外部 `chcp.exe`（PATH/PATHEXT 被裁剪时会报
+/// 「'chcp' 不是内部或外部命令」，代码页没切成 → 中文全乱码）。
+/// 纯语法漏洞不必再丢给 AI 重写一轮——省一次往返、省 Token。
+/// Win32 GUI 程序没有控制台，跳过。
 fn patch_console_utf8(sources: &[PathBuf]) -> Vec<String> {
     let mut patched = Vec::new();
     for path in sources {
@@ -283,7 +297,8 @@ fn patch_console_utf8(sources: &[PathBuf]) -> Vec<String> {
         let has_cjk = src.chars().any(|c| {
             matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
         });
-        if !has_cjk || src.contains("chcp 65001") {
+        // 已经是 API 写法的（或老版本注入过 chcp 的）不再重复注入
+        if !has_cjk || src.contains("SetConsoleOutputCP") || src.contains("chcp 65001") {
             continue;
         }
         let lower = src.to_ascii_lowercase();
@@ -314,7 +329,7 @@ fn patch_console_utf8(sources: &[PathBuf]) -> Vec<String> {
         let mut fixed = out;
         fixed.insert_str(
             brace + 1,
-            "\n    system(\"chcp 65001 > nul\"); // WebToExeLhm 本地注入：控制台切 UTF-8，消除中文乱码\n",
+            "\n    SetConsoleOutputCP(CP_UTF8); // WebToExeLhm 本地注入：控制台切 UTF-8，消除中文乱码\n    SetConsoleCP(CP_UTF8);\n",
         );
         if std::fs::write(path, &fixed).is_ok() {
             patched.push(
@@ -771,7 +786,8 @@ impl Cpp17Builder {
         } else {
             cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
             // 编码闭环：源码按 UTF-8 读入，可执行文件里的字面量也按 UTF-8 生成。
-            // 配合 main 首行的 chcp 65001（落盘/编译前自动注入），中文输出不再乱码。
+            // 配合平台注入的控制台代码页（SetConsoleOutputCP(CP_UTF8)，编译前自动注入），
+            // 中文输出不再乱码；不再依赖外部 chcp.exe。
             //
             // 例外：Win32 GUI（-mwindows）走 ANSI API（MessageBoxA / TextOutA 等），
             // 按系统 ANSI 代码页（GBK）解析，所以 GUI 工程保留 GBK 执行字符集。
@@ -2104,7 +2120,7 @@ mod tests {
         );
     }
 
-    /// 中文控制台程序漏了 SetConsoleOutputCP：平台本地补齐 windows.h + main 首行代码页设置。
+    /// 中文控制台程序漏了代码页设置：平台本地补齐 windows.h + main 首行 SetConsoleOutputCP。
     #[test]
     fn patch_console_utf8_injects_utf8_for_chinese_console() {
         let dir = tmp_dir("cjk-console");
@@ -2121,34 +2137,33 @@ mod tests {
         let out = std::fs::read_to_string(&path).unwrap();
         assert!(out.contains("#include <windows.h>"), "out={out}");
         assert!(out.contains("#include <cstdlib>"), "out={out}");
-        assert!(out.contains("chcp 65001 > nul"), "out={out}");
+        assert!(out.contains("SetConsoleOutputCP(CP_UTF8)"), "out={out}");
+        assert!(out.contains("SetConsoleCP(CP_UTF8)"), "out={out}");
+        // 不能再依赖外部 chcp（PATH 被裁剪时会找不到）
+        assert!(!out.contains("system(\"chcp"), "out={out}");
         // 注入点必须在 int main 的左大括号之后
         let main_pos = out.find("int main").unwrap();
         let brace = main_pos + out[main_pos..].find('{').unwrap();
-        let cp_pos = out.find("chcp 65001 > nul").unwrap();
+        let cp_pos = out.find("SetConsoleOutputCP(CP_UTF8)").unwrap();
         assert!(cp_pos > brace, "代码页设置必须在 main 体内");
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 已手写 chcp 的代码不再重复注入（幂等）；旧的 SetConsoleOutputCP 代码也会补一条 chcp。
+    /// 已手写代码页设置的（新写法或旧版注入的 chcp）不再重复注入（幂等）。
     #[test]
     fn patch_console_utf8_is_idempotent() {
         let dir = tmp_dir("cjk-already");
         let path = dir.join("main.cpp");
-        let chcp = "#include <cstdlib>\n#include <windows.h>\nint main(){\n    system(\"chcp 65001 > nul\");\n    printf(\"中文\");\n}\n";
-        std::fs::write(&path, chcp).unwrap();
+        let done = "#include <windows.h>\nint main(){\n    SetConsoleOutputCP(CP_UTF8);\n    SetConsoleCP(CP_UTF8);\n    printf(\"中文\");\n}\n";
+        std::fs::write(&path, done).unwrap();
         assert!(patch_console_utf8(std::slice::from_ref(&path)).is_empty());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), chcp);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), done);
 
         let legacy = dir.join("legacy.cpp");
-        std::fs::write(
-            &legacy,
-            "#include <windows.h>\nint main(){\n    SetConsoleOutputCP(65001);\n    printf(\"中文\");\n}\n",
-        )
-        .unwrap();
-        let patched = patch_console_utf8(std::slice::from_ref(&legacy));
-        assert_eq!(patched, vec!["legacy.cpp".to_string()]);
-        assert!(std::fs::read_to_string(&legacy).unwrap().contains("chcp 65001 > nul"));
+        let chcp = "#include <cstdlib>\n#include <windows.h>\nint main(){\n    system(\"chcp 65001 > nul\");\n    printf(\"中文\");\n}\n";
+        std::fs::write(&legacy, chcp).unwrap();
+        assert!(patch_console_utf8(std::slice::from_ref(&legacy)).is_empty());
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), chcp);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2168,7 +2183,7 @@ mod tests {
         let patched = patch_console_utf8(&[ascii.clone(), gui.clone()]);
         assert!(patched.is_empty(), "patched={patched:?}");
         assert_eq!(std::fs::read_to_string(&ascii).unwrap(), "int main(){return 0;}\n");
-        assert!(!std::fs::read_to_string(&gui).unwrap().contains("chcp 65001"));
+        assert!(!std::fs::read_to_string(&gui).unwrap().contains("SetConsoleOutputCP"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

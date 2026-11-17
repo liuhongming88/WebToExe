@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 首次启动智能引导蒙层：只盖住右侧代码区（中间 AI 网页必须露出，否则没法登录）。
-// 三段式登录：打开软件默认停在 DeepSeek → 按钮「登录豆包」→ 中间网页切豆包 →
-// 按钮「登录千问」→ 中间网页切千问 → 按钮「登录完成」→ 蒙层消失并弹出欢迎提示。
+// 三段式登录：打开软件默认停在豆包（DeepSeek 网页端已限流）→ 按钮「登录千问」→
+// 按钮「登录 DeepSeek」→ 「登录完成」→ 蒙层消失并弹出欢迎提示。
 //
 // V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible
 // （全局），且必须与开发者模式互斥——dev.enabled 时绝不渲染，避免引导卡片与
@@ -14,9 +14,9 @@ import { useLayoutStore } from "../../stores/layout";
 import { useDevmodeStore } from "../../stores/devmode";
 
 const STEPS = [
-  { id: "deepseek", name: "DeepSeek" },
   { id: "doubao", name: "豆包" },
   { id: "tongyi", name: "千问" },
+  { id: "deepseek", name: "DeepSeek" },
 ] as const;
 
 const layout = useLayoutStore();
@@ -40,7 +40,7 @@ const buttonText = computed(() =>
 
 onMounted(async () => {
   if (!visible.value) return;
-  // 打开软件默认登录 DeepSeek
+  // 打开软件默认登录豆包（默认站点）
   await webchat.ensureSites();
   if (webchat.currentSite && webchat.currentSite !== STEPS[0].id) {
     await webchat.switchSite(STEPS[0].id);
@@ -79,7 +79,7 @@ async function next() {
       <p class="tip">
         <template v-if="stepIndex === 0">
           请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />
-          完成后点下方按钮，继续设置豆包与千问
+          完成后点下方按钮，继续设置千问与 DeepSeek
         </template>
         <template v-else>
           中间网页已切换到 <b>{{ current.name }}</b> 登录页<br />

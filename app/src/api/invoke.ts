@@ -1616,6 +1616,12 @@ export const api = {
     }>("run_test_cases", { path, cases, timeoutMs: timeoutMs ?? null }),
   /** 站点清单（「切换模型」弹窗使用） */
   getWebSites: () => invoke<WebSitesPayload>("get_web_sites"),
+  /** 一键添加网页：输入网址即注册为自定义站点并落盘（同域名复用，不重复添加） */
+  addWebSite: (url: string) =>
+    invoke<{ ok: boolean; existed: boolean; siteId: string; name: string; url: string }>(
+      "add_web_site",
+      { url },
+    ),
   /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素；visible=启动屏/弹窗闸门（false 时原生层直接隐藏创建） */
   mountWebChat: (
     siteId: string | undefined,

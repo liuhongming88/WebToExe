@@ -26,6 +26,97 @@ fn overrides_path() -> PathBuf {
 /// 自愈允许覆盖的选择器字段白名单
 const OVERRIDABLE_FIELDS: [&str; 3] = ["input_selector", "send_selector", "reply_selector"];
 
+/// 用户「一键添加网页」落盘文件：%APPDATA%/WebToExeLhm/custom_sites.json
+/// 与内置 adapters.json 合并生效（内置站点永远优先，自定义站点只追加）。
+fn custom_sites_path() -> PathBuf {
+    crate::toolchain::manager::app_data_root().join("custom_sites.json")
+}
+
+/// 自定义站点的通用选择器：覆盖主流对话页的输入框 / 发送按钮 / 回复容器。
+/// 页面改版导致失效时，仍可走 RPA 自愈（写 adapters_override.json）修正。
+const GENERIC_INPUT_SELECTOR: &str = "textarea[placeholder*='输入'], textarea[placeholder*='提问'], textarea[placeholder*='发送'], textarea[placeholder*='消息'], textarea[placeholder*='Ask'], textarea[placeholder*='Message'], textarea, div[contenteditable='true'], div[contenteditable='plaintext-only'], [class*='editor'] [contenteditable]";
+const GENERIC_SEND_SELECTOR: &str = "button[aria-label*='发送'], button[aria-label*='Send'], button[title*='发送'], button[type='submit'], [class*='send']";
+const GENERIC_REPLY_SELECTOR: &str = "div[class*='markdown-body'], div[class*='markdown'], div[class*='message-content'], div[class*='message'], div[class*='answer'], div[class*='prose'], article, pre";
+const GENERIC_NEW_CHAT_SELECTOR: &str = "button[aria-label*='新建对话'], button[aria-label*='新建会话'], [class*='new-chat'], [class*='newConversation']";
+
+/// 读取自定义站点（文件缺失/损坏/逐条非法一律忽略，绝不拖垮启动）。
+pub fn load_custom_sites() -> Vec<SiteAdapter> {
+    let Ok(body) = std::fs::read_to_string(custom_sites_path()) else {
+        return Vec::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<SiteAdapter>>(&body) else {
+        return Vec::new();
+    };
+    list.into_iter().filter(is_valid_custom_site).collect()
+}
+
+fn is_valid_custom_site(site: &SiteAdapter) -> bool {
+    !site.id.trim().is_empty()
+        && !site.name.trim().is_empty()
+        && (site.url.starts_with("https://") || site.url.starts_with("http://"))
+        && !site.hosts.is_empty()
+        && !site.input_selector.trim().is_empty()
+        && !site.send_selector.trim().is_empty()
+        && !site.reply_selector.trim().is_empty()
+}
+
+/// 写回自定义站点清单。
+fn write_custom_sites(sites: &[SiteAdapter]) -> Result<(), AppError> {
+    let body = serde_json::to_string_pretty(sites)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(custom_sites_path(), body)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))
+}
+
+/// 主机名归一化：小写并去掉 `www.` 前缀，便于「同站不同写法」去重。
+fn normalize_host(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    h.strip_prefix("www.").unwrap_or(&h).to_string()
+}
+
+/// 由主机名生成稳定的站点 id（只保留字母数字与 `-`）。
+fn custom_site_id(host: &str) -> String {
+    let slug: String = normalize_host(host)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "custom-site".to_string()
+    } else {
+        format!("custom-{slug}")
+    }
+}
+
+/// 用通用选择器构造一个自定义站点（纯函数，便于单测）。
+fn custom_site_from(host: &str, url: &str) -> SiteAdapter {
+    let bare = normalize_host(host);
+    let mut hosts = vec![bare.clone()];
+    for candidate in [format!("www.{bare}"), host.trim().to_ascii_lowercase()] {
+        if !candidate.is_empty() && !hosts.iter().any(|h| h.eq_ignore_ascii_case(&candidate)) {
+            hosts.push(candidate);
+        }
+    }
+    SiteAdapter {
+        id: custom_site_id(host),
+        name: bare.clone(),
+        category: "自定义".to_string(),
+        description: "一键添加的网页站点：通用选择器自动适配，页面改版后可自动修复".to_string(),
+        strengths: vec!["自定义".to_string(), "通用适配".to_string()],
+        voice_preferred: false,
+        url: url.to_string(),
+        hosts,
+        max_input_chars: 2000,
+        ready_timeout_ms: 30000,
+        send_timeout_ms: 30000,
+        input_selector: GENERIC_INPUT_SELECTOR.to_string(),
+        send_selector: GENERIC_SEND_SELECTOR.to_string(),
+        reply_selector: GENERIC_REPLY_SELECTOR.to_string(),
+        new_chat_selector: GENERIC_NEW_CHAT_SELECTOR.to_string(),
+        chat_entry_selector: String::new(),
+    }
+}
+
 /// 读取覆盖层（文件缺失/损坏视为空覆盖）
 fn load_overrides() -> HashMap<String, HashMap<String, String>> {
     let Ok(body) = std::fs::read_to_string(overrides_path()) else {
@@ -196,15 +287,61 @@ impl Adapters {
         Ok(())
     }
 
+    /// 内置站点 + 用户一键添加的自定义站点（内置优先，自定义按 id 去重追加）。
+    fn all_sites(&self) -> Vec<SiteAdapter> {
+        let mut list = self.sites.clone();
+        for custom in load_custom_sites() {
+            if !list.iter().any(|s| s.id == custom.id) {
+                list.push(custom);
+            }
+        }
+        list
+    }
+
+    /// 一键添加网页：规范化网址 → 生成通用适配站点 → 落盘 custom_sites.json。
+    /// 返回 (站点, 是否已存在)；同域名重复添加时直接复用既有站点。
+    pub fn add_custom_site(&self, raw_url: &str) -> Result<(SiteAdapter, bool), AppError> {
+        let input = raw_url.trim();
+        if input.is_empty() {
+            return Err(AppError::new("WEB_SITE_INVALID", "请输入网页网址"));
+        }
+        let with_scheme = if input.contains("://") {
+            input.to_string()
+        } else {
+            format!("https://{input}")
+        };
+        let parsed = tauri::Url::parse(&with_scheme)
+            .map_err(|_| AppError::new("WEB_SITE_INVALID", "网址格式不正确"))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(AppError::new("WEB_SITE_INVALID", "只支持 http / https 网址"));
+        }
+        let host = parsed
+            .host_str()
+            .filter(|h| !h.trim().is_empty())
+            .ok_or_else(|| AppError::new("WEB_SITE_INVALID", "网址缺少域名"))?
+            .to_ascii_lowercase();
+        let bare = normalize_host(&host);
+
+        // 已存在同一域名（内置或自定义）：直接复用，不重复添加
+        if let Some(existing) = self.all_sites().into_iter().find(|s| {
+            s.hosts
+                .iter()
+                .any(|h| normalize_host(h) == bare)
+        }) {
+            return Ok((existing, true));
+        }
+
+        fold_custom_site(self, host, parsed.as_str())
+    }
+
     /// 按 id 取站点；id 为空时回退到 defaultSite。
     /// 当前生效的站点适配器（内置值 + 自愈覆盖层，返回 owned 副本）。
     pub fn resolve(&self, id: Option<&str>) -> Result<SiteAdapter, AppError> {
         let target = id.filter(|v| !v.trim().is_empty()).unwrap_or(&self.default_site);
         let mut site = self
-            .sites
-            .iter()
+            .all_sites()
+            .into_iter()
             .find(|s| s.id == target)
-            .cloned()
             .ok_or_else(|| {
                 AppError::new("WEB_SITES_INVALID", "未找到对应的网页站点")
                     .with_detail(format!("未知站点 id: {target}"))
@@ -215,9 +352,9 @@ impl Adapters {
         Ok(site)
     }
 
-    /// 前端站点清单（保持 adapters.json 中的顺序）。
+    /// 前端站点清单（内置顺序在前，自定义站点追加在后）。
     pub fn infos(&self) -> Vec<WebSiteInfo> {
-        self.sites
+        self.all_sites()
             .iter()
             .map(|s| WebSiteInfo {
                 id: s.id.clone(),
@@ -237,6 +374,7 @@ impl Adapters {
     /// 注入到网页窗口的初始化脚本前缀（已叠加自愈覆盖层）。
     pub fn bridge_prelude(&self) -> String {
         let mut merged = self.clone();
+        merged.sites = self.all_sites();
         let ovr = load_overrides();
         for site in &mut merged.sites {
             if let Some(o) = ovr.get(&site.id) {
@@ -248,6 +386,30 @@ impl Adapters {
     }
 }
 
+/// 追加自定义站点并落盘（抽成自由函数，避免与 `all_sites` 的借用纠缠）。
+fn fold_custom_site(
+    adapters: &Adapters,
+    host: String,
+    url: &str,
+) -> Result<(SiteAdapter, bool), AppError> {
+    let mut site = custom_site_from(&host, url);
+    let mut custom = load_custom_sites();
+    // id 冲突（不同域名归一化后同名）时追加序号，保证唯一
+    if custom.iter().any(|s| s.id == site.id) || adapters.sites.iter().any(|s| s.id == site.id) {
+        let base = site.id.clone();
+        let mut n = 2;
+        while custom.iter().any(|s| s.id == format!("{base}-{n}"))
+            || adapters.sites.iter().any(|s| s.id == format!("{base}-{n}"))
+        {
+            n += 1;
+        }
+        site.id = format!("{base}-{n}");
+    }
+    custom.push(site.clone());
+    write_custom_sites(&custom)?;
+    Ok((site, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,7 +418,7 @@ mod tests {
     fn builtin_adapters_are_valid() {
         let adapters = Adapters::builtin().expect("内置 adapters.json 应能通过校验");
         assert_eq!(adapters.sites.len(), 3);
-        assert_eq!(adapters.default_site, "deepseek");
+        assert_eq!(adapters.default_site, "doubao");
         assert!(adapters.resolve(Some("deepseek")).is_ok());
         assert!(adapters.resolve(Some("doubao")).is_ok());
         assert!(adapters.resolve(Some("tongyi")).is_ok());
@@ -277,6 +439,21 @@ mod tests {
         assert_eq!(voice.len(), 1, "语音首选站点应唯一");
         assert_eq!(voice[0].id, "doubao");
         assert!(voice[0].strengths.iter().any(|s| s.contains("语音")));
+    }
+
+    /// 一键添加网页：主机名归一化、id 稳定、通用选择器就绪（纯函数，不落盘）。
+    #[test]
+    fn custom_site_derives_from_host_with_generic_selectors() {
+        let site = custom_site_from("www.chatmoonshot.cn", "https://www.chatmoonshot.cn/chat");
+        assert_eq!(site.name, "chatmoonshot.cn");
+        assert_eq!(site.id, "custom-chatmoonshot-cn");
+        assert!(site.hosts.contains(&"chatmoonshot.cn".to_string()));
+        assert!(site.hosts.contains(&"www.chatmoonshot.cn".to_string()));
+        assert_eq!(site.category, "自定义");
+        assert!(site.input_selector.contains("textarea"));
+        assert!(site.send_selector.contains("发送"));
+        assert!(!site.voice_preferred);
+        assert!(is_valid_custom_site(&site));
     }
 
     /// 自愈覆盖层只叠加白名单字段，空值与未知字段一律忽略。

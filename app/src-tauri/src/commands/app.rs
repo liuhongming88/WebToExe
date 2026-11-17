@@ -770,6 +770,25 @@ pub fn get_web_sites(state: tauri::State<'_, AppState>) -> serde_json::Value {
     })
 }
 
+/// add_web_site({ url }) -> { ok, existed, siteId, name, url }
+///
+/// 一键添加网页：规范化网址（缺省补 https://）→ 用通用选择器生成站点 → 落盘
+/// `custom_sites.json`。同一域名重复添加直接返回既有站点（existed=true）。
+#[tauri::command]
+pub fn add_web_site(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<serde_json::Value, AppError> {
+    let (site, existed) = state.adapters.add_custom_site(&url)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "existed": existed,
+        "siteId": site.id,
+        "name": site.name,
+        "url": site.url,
+    }))
+}
+
 fn check_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(), AppError> {
     if !x.is_finite() || !y.is_finite() || width < MIN_W || height < MIN_H {
         return Err(AppError::new(

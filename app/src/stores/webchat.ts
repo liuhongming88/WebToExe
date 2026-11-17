@@ -323,6 +323,26 @@ export const useWebchatStore = defineStore("webchat", {
     },
 
     /**
+     * 一键添加网页：输入网址 → 后端注册为自定义站点并落盘 → 刷新清单 → 立即挂到中栏。
+     * 返回错误文案（成功为 null）。同域名重复添加会直接复用既有站点。
+     */
+    async addSite(rawUrl: string): Promise<string | null> {
+      const url = rawUrl.trim();
+      if (!url) return "请输入网页网址";
+      try {
+        const r = await api.addWebSite(url);
+        this.sitesLoaded = false;
+        this.error = "";
+        await this.ensureSites();
+        if (this.error) return this.error;
+        return await this.switchSite(r.siteId);
+      } catch (e) {
+        const detail = (e as { detail?: string } | null)?.detail?.trim();
+        return detail ? `${errMsg(e)}：${detail}` : errMsg(e);
+      }
+    },
+
+    /**
      * 固化下发「正常」发送节奏给网页桥接。
      * 页面刚加载时桥接可能还没注入，脚本内部会每 250ms 重试（最多 30 秒）；
      * 同时覆写站点自身 localStorage 里可能残留的 fast/slow 旧值。

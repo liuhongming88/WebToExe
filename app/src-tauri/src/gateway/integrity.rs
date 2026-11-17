@@ -264,11 +264,6 @@ mod tests {
         let _ = std::fs::remove_file(&sig_path);
     }
 
-    /// 在 `hay` 中找 `pat` 的首次出现偏移（自签字节复算用；避免引第三方查找库）。
-    fn find_subslice(hay: &[u8], pat: &[u8]) -> Option<usize> {
-        hay.windows(pat.len()).position(|w| w == pat)
-    }
-
     /// 把「外层 base64 包裹的 minisign 文本」解成内层文本；解不出则原样返回。
     fn b64_text(s: &str) -> String {
         use base64::Engine as _;
@@ -294,34 +289,32 @@ mod tests {
         let self_sig = manifest.join("resources/web-to-exe.sig");
 
         if raw_exe.is_file() && self_sig.is_file() {
+            // 8.2.x 签名口径（见 scripts/sign-self-before-bundle.mjs）：**原样签当前 exe 字节**。
+            // 早期"先 patch UNK→NSS 再签"会签错字节，导致安装版启动 exit(1)，已废弃。
             let bytes = std::fs::read(&raw_exe).unwrap();
-            let unk = b"__TAURI_BUNDLE_TYPE_VAR_UNK";
-            let nss = b"__TAURI_BUNDLE_TYPE_VAR_NSS";
-            assert_eq!(unk.len(), nss.len(), "两种 bundle-type 标记必须等长（原位替换）");
-            let at = find_subslice(&bytes, unk)
-                .expect("裸 exe 应含 Tauri bundle-type 占位符，否则自签无法复算最终字节");
-            let mut patched = bytes.clone();
-            patched[at..at + nss.len()].copy_from_slice(nss);
-
             let stem = raw_exe
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("web-to-exe");
-            let t_patched =
-                std::env::temp_dir().join(format!("wte_rel_verify_{stem}_final.exe"));
             let t_raw = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_raw.exe"));
-            std::fs::write(&t_patched, &patched).unwrap();
+            let t_bad = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_bad.exe"));
             std::fs::write(&t_raw, &bytes).unwrap();
 
-            verify_exe_with(&t_patched, &self_sig)
+            verify_exe_with(&t_raw, &self_sig)
                 .unwrap_or_else(|e| panic!("❌ 启动自签验签失败：{e}（release 会启动即 exit(1)）"));
+
+            // 反证：改动任意一个字节必须验签失败，证明签的确实是这份字节流。
+            let mut bad = bytes.clone();
+            let pos = bad.len() / 2;
+            bad[pos] ^= 0xFF;
+            std::fs::write(&t_bad, &bad).unwrap();
             assert!(
-                verify_exe_with(&t_raw, &self_sig).is_err(),
-                "反证失败：自签若能匹配未 patch 的裸字节，说明签名对象搞错了"
+                verify_exe_with(&t_bad, &self_sig).is_err(),
+                "反证失败：签名竟然能匹配被篡改的字节"
             );
-            let _ = std::fs::remove_file(&t_patched);
             let _ = std::fs::remove_file(&t_raw);
-            println!("[release-verify] ① 启动自签通过（patch 后字节），且未 patch 字节被正确拒绝");
+            let _ = std::fs::remove_file(&t_bad);
+            println!("[release-verify] ① 启动自签通过（当前 exe 字节），且篡改字节被正确拒绝");
         }
 
         let nsis = rel.join("bundle/nsis");

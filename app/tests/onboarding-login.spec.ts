@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 首启三段式登录引导：DeepSeek（默认）→ 豆包 → 千问 → 登录完成。
+// 首启三段式登录引导：豆包（默认）→ 千问 → DeepSeek → 登录完成。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -30,24 +30,25 @@ describe("首启登录引导", () => {
     localStorage.clear();
   });
 
-  it("默认停在 DeepSeek，按钮显示「登录豆包」", async () => {
+  it("默认停在豆包，按钮显示「登录千问」提示", async () => {
     const { wrapper } = await mountOverlay();
-    expect(wrapper.text()).toContain("DeepSeek");
-    expect(wrapper.find("button").text()).toContain("我已登录 DeepSeek，下一步");
+    expect(wrapper.text()).toContain("豆包");
+    expect(wrapper.find("button").text()).toContain("我已登录 豆包，下一步");
     expect(wrapper.find("button").text()).not.toContain("登录完成");
   });
 
-  it("依次切到豆包、千问，最后显示「登录完成」", async () => {
+  it("依次切到千问、DeepSeek，最后显示「登录完成」", async () => {
     const { wrapper, switchSite } = await mountOverlay();
 
     await wrapper.find("button").trigger("click");
     await flushPromises();
-    expect(switchSite).toHaveBeenLastCalledWith("doubao");
-    expect(wrapper.find("button").text()).toContain("我已登录 豆包，下一步");
+    expect(switchSite).toHaveBeenLastCalledWith("tongyi");
+    expect(wrapper.find("button").text()).toContain("我已登录 千问，下一步");
 
     await wrapper.find("button").trigger("click");
     await flushPromises();
-    expect(switchSite).toHaveBeenLastCalledWith("tongyi");
+    expect(switchSite).toHaveBeenLastCalledWith("deepseek");
+    // 第三步是最后一步：按钮直接变成「登录完成」
     expect(wrapper.find("button").text()).toContain("登录完成");
   });
 

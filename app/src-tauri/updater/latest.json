@@ -1,11 +1,11 @@
 {
-  "version": "8.0.0",
-  "notes": "WebToExeLhm v8.0.0（正式封版）：统一意图分类（CHAT/ANALYZE/CREATE/MODIFY/BUILD），杜绝粘贴文本误触发构建；compile 等待真实 BuildDone、失败结构化回灌、未成功禁止 finish；工具渐进式披露（core/on-demand + load_tool）；ToolError(code/message/context) 前后端统一，编译错误自动解析文件/行号/修复建议；任务队列（排队/取消/断点续跑）；项目记忆按项目根隔离持久化；force_extract_web 接入 Agent 决策链，代码截断时自动跳过完整性校验静默强制抓取；修复网关聚合丢失 tool_calls 导致真实模型 Function Calling 失效；首启引导卡居中于中栏且不拦截网页点击。",
-  "pub_date": "2026-11-15T14:29:54Z",
+  "version": "8.2.0",
+  "notes": "WebToExeLhm v8.2.0：统一算力调度台与极客保险箱双 UI 数据同源（私有优先 / 免费兜底 / 429 与超时自动降级 / 保存即热重载）；调度台隐藏明文 Key，改密钥经齿轮跳回保险箱；全链路预览与打开（聊天流路径胶囊、图片内联 Lightbox、产物缩略图与打开所在目录）；开发者模式「+」按钮语义收紧（仅作本次请求操作对象，不改项目骨架）；内嵌网页最小化联动与幽灵窗口闭环；监工 15s 硬兜底；端口顺延自动改写。",
+  "pub_date": "2026-11-17T05:09:05Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTRLVDdFM0ZZL0M0TXF5cGV3bXNwN3FhZFhnaXpxVlBpUktERk8rd0luN0g3L0pSTmFXb3k4NjEwRzU3NjNPVytoMU1yKy9uVlFWUzdmTGplakFUNXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0NzUyOTk0CWZpbGU6V2ViVG9FeGVMaG1fOC4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjguMC4wCkFrZGNOSU9oalNuZlFWNWcrMkErR2w0bmZnR1doTEJNZks1SUs0QXdhdVlDdmtNUm0rbW9QTjlHVzY1elFSTFI0RTlLcWk3MVIyaG1WU1NiZDZPbUFnPT0K",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.0.0/WebToExeLhm_8.0.0_x64-setup.exe"
+      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVhvMlpWbHFLMk15YWtacFVVdEZORlF3TldkVmRtazVWbmwwVlhOb01IaE1hRnBtYkhoTWNsWlNkaXR2U2xWRGRYTllSamw0Vld4UlJuZG5hR2RGVUcweVowZ3hSbVF4ZFVJcmQxWlNiM3B2YjNGUlNFRlJQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME9Ea3hNVFE1Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmT0M0eUxqQmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pndU1pNHdDazFQUm1sa05UWkRRVTV4Ulc5SVEwVmxXR3BrWVZrMlFqUk5SV2czWkU5RldESkhhakJNTHpaekwwNURUSHBVVkdjNU9VTjFNbk5CTkV0SVlXMVNOREZzVjBsWVVuSndVWEJ0VnpGaU4ydENNVFZxV0VSM1BUMEs=",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe"
     }
   }
 }

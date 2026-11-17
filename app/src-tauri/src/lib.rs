@@ -337,6 +337,7 @@ pub fn run() {
             commands::app::package_self,
             commands::app::apply_bootstrap_update,
             commands::app::get_web_sites,
+            commands::app::add_web_site,
             commands::app::mount_web_chat,
             commands::app::set_web_chat_bounds,
             commands::app::set_web_chat_visible,

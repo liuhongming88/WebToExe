@@ -1493,39 +1493,129 @@ fn api_tool_index_mjs(id: &str, display: &str, desc: &str, api_kind: &str) -> St
     let prompt = format!(
         "你是一个外部 {kind} 插件「{display}」。\n描述：{desc}\n调用方式：callApi({args_hint})\n返回 JSON-RPC 结果。\n【安全】API Key 由平台加密保管，仅在调用时注入进程，你无需也不应回显它。",
         kind = if api_kind == "mcp" { "MCP 服务" } else { "REST API" },
-        args_hint = if api_kind == "mcp" { "{command?}：MCP 启动命令（缺省用 manifest.endpoint）" } else { "{method, path?, body?, headers?}" },
+        args_hint = if api_kind == "mcp" {
+            "{{ method: \"tools/list\" }} 列工具；{{ tool: \"工具名\", arguments: {{...}} }} 调工具"
+        } else {
+            "{ method, path?, body?, headers? }"
+        },
     );
     let call_impl = if api_kind == "mcp" {
-        r#"async function callApi(params) {
-  const cmdline = String(params.command || manifest.endpoint || "").trim();
-  if (!cmdline) return { ok: false, error: "未配置 MCP 启动命令" };
+        // V8.2 F4：真 MCP 客户端（JSON-RPC 2.0 over stdio / NDJSON 单行帧）。
+        // 旧实现只是 spawn 后等 5 秒抓 stdout —— MCP 服务在等客户端握手，永远抓不到任何输出。
+        r#"let mcpProc = null;
+let mcpBuf = "";
+let mcpSeq = 0;
+let mcpReady = false;
+const mcpPending = new Map();
+
+function mcpStop() {
+  if (mcpProc) { try { mcpProc.kill(); } catch {} mcpProc = null; }
+  for (const [, p] of mcpPending) { try { p.reject(new Error("MCP 进程已退出")); } catch {} }
+  mcpPending.clear();
+  mcpBuf = ""; mcpSeq = 0; mcpReady = false;
+}
+
+function mcpEnsure() {
+  if (mcpProc && !mcpProc.killed) return mcpProc;
+  const cmdline = String(manifest.endpoint || "").trim();
+  if (!cmdline) throw new Error("未配置 MCP 启动命令");
   const parts = cmdline.split(/\s+/).filter(Boolean);
   let exe = parts[0];
   const args = parts.slice(1);
   // npx/npm 走宿主下发的绝对路径（WTE_NPX），避免 PATH 里混入已断开的网络盘；
   // cwd 固定到宿主给定的安全本地目录（WTE_SAFE_CWD），绝不继承坏 cwd。
   const baseName = path.basename(exe).toLowerCase();
-  if (baseName === "npx" || baseName === "npx.cmd" || baseName === "npm" || baseName === "npm.cmd") {
-    exe = process.env.WTE_NPX || exe;
-  }
+  if (["npx", "npx.cmd", "npm", "npm.cmd"].includes(baseName)) exe = process.env.WTE_NPX || exe;
   const safeCwd = process.env.WTE_SAFE_CWD || here;
   const exeName = path.basename(exe).toLowerCase().replace(/\.exe$/, "");
-  if (DANGEROUS.includes(exeName)) return { ok: false, error: "blocked: dangerous command: " + exeName };
-  return new Promise((resolve) => {
-    // Windows 下 .cmd/.bat（npx.cmd）不能被 CreateProcess 直接执行，Node 18+ 会抛 EINVAL；
-    // 统一经 cmd.exe /d /s /c 拉起，并对含空格的参数补引号。
-    const q = (a) => (/[\s"]/.test(String(a)) ? '"' + String(a).replace(/"/g, '\\"') + '"' : String(a));
-    const isCmd = /\.(cmd|bat)$/i.test(exe);
-    const child = isCmd
-      ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [exe, ...args].map(q).join(" ")], { windowsHide: true, cwd: safeCwd })
-      : spawn(exe, args, { windowsHide: true, cwd: safeCwd });
-    let out = "", err = "";
-    const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ ok: false, error: "timeout 5000ms", stdout: out, stderr: err }); }, 5000);
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err += d));
-    child.on("error", (e) => { clearTimeout(timer); resolve({ ok: false, error: String(e && e.message || e) }); });
-    child.on("close", (code) => { clearTimeout(timer); resolve({ ok: true, code, stdout: out.slice(0, 20000), stderr: err.slice(0, 20000) }); });
+  if (DANGEROUS.includes(exeName)) throw new Error("blocked: dangerous command: " + exeName);
+  // Windows 下 .cmd/.bat（npx.cmd）不能被 CreateProcess 直接执行，Node 18+ 会抛 EINVAL；
+  // 统一经 cmd.exe /d /s /c 拉起，并对含空格的参数补引号。
+  const q = (a) => (/[\s"]/.test(String(a)) ? '"' + String(a).replace(/"/g, '\\"') + '"' : String(a));
+  const isCmd = /\.(cmd|bat)$/i.test(exe);
+  const child = isCmd
+    ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [exe, ...args].map(q).join(" ")], { windowsHide: true, cwd: safeCwd })
+    : spawn(exe, args, { windowsHide: true, cwd: safeCwd });
+  child.stdout.on("data", (d) => {
+    mcpBuf += d.toString();
+    let i;
+    while ((i = mcpBuf.indexOf("\n")) >= 0) {
+      const line = mcpBuf.slice(0, i).trim();
+      mcpBuf = mcpBuf.slice(i + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg && msg.id !== undefined && mcpPending.has(msg.id)) {
+        const p = mcpPending.get(msg.id);
+        mcpPending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else p.resolve(msg.result);
+      }
+    }
   });
+  child.stderr.on("data", () => {}); // 吞掉日志，避免污染 stdout 的 JSON 帧
+  child.on("error", (e) => {
+    for (const [, p] of mcpPending) { try { p.reject(e); } catch {} }
+    mcpPending.clear();
+    mcpProc = null; mcpReady = false;
+  });
+  child.on("close", () => {
+    for (const [, p] of mcpPending) { try { p.reject(new Error("MCP 进程已退出")); } catch {} }
+    mcpPending.clear();
+    mcpProc = null; mcpReady = false;
+  });
+  mcpProc = child;
+  return child;
+}
+
+function mcpRequest(method, params, timeoutMs) {
+  const child = mcpEnsure();
+  const id = ++mcpSeq;
+  const payload = { jsonrpc: "2.0", id, method };
+  if (params !== undefined) payload.params = params;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (mcpPending.has(id)) { mcpPending.delete(id); reject(new Error("MCP 调用超时 " + timeoutMs + "ms: " + method)); }
+    }, timeoutMs);
+    mcpPending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    try { child.stdin.write(JSON.stringify(payload) + "\n"); }
+    catch (e) { clearTimeout(timer); mcpPending.delete(id); reject(e); }
+  });
+}
+
+async function mcpInit() {
+  if (mcpReady) return;
+  await mcpRequest("initialize", {
+    protocolVersion: "2024-11-05",
+    capabilities: {},
+    clientInfo: { name: "WebToExeLhm", version: "8.2.0" },
+  }, 30000);
+  mcpEnsure().stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  mcpReady = true;
+}
+
+async function callApi(params) {
+  params = params || {};
+  try {
+    await mcpInit();
+    const method = String(params.method || "");
+    if (method === "tools/list") return { ok: true, json: await mcpRequest("tools/list", {}, 30000) };
+    if (method === "shutdown") { mcpStop(); return { ok: true }; }
+    const tool = String(params.tool || params.name || "").trim();
+    if (!tool) {
+      return { ok: false, error: "请传 tool（MCP 工具名）；先 callApi({method:'tools/list'}) 查看可用工具" };
+    }
+    const result = await mcpRequest("tools/call", {
+      name: tool,
+      arguments: params.arguments || params.args || {},
+    }, 60000);
+    return { ok: true, json: result };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 }"#
     } else {
         r#"async function callApi(params) {
@@ -3936,7 +4026,7 @@ mod tests {
         secret_clear(&info.id);
     }
 
-    /// MCP 启动命令 → 插件：index.mjs 用 child_process.spawn + DANGEROUS 黑名单 + 5s 超时。
+    /// MCP 启动命令 → 插件：index.mjs 必须是真 JSON-RPC stdio 客户端（initialize/tools/list/tools/call）。
     #[test]
     fn api_to_plugin_mcp_generates_spawn_adapter() {
         let base = tmp_dir("api-mcp");
@@ -3961,7 +4051,11 @@ mod tests {
         assert!(adapter.contains("spawn("), "MCP 形态应使用 spawn");
         assert!(adapter.contains("DANGEROUS"), "应带危险命令黑名单");
         assert!(adapter.contains("blocked: dangerous"), "应拦截危险命令");
-        assert!(adapter.contains("5000"), "应带 5s 超时强杀");
+        assert!(adapter.contains("initialize"), "必须做 MCP initialize 握手");
+        assert!(adapter.contains("tools/list"), "必须支持 tools/list");
+        assert!(adapter.contains("tools/call"), "必须支持 tools/call");
+        assert!(adapter.contains("jsonrpc"), "必须是 JSON-RPC 2.0 帧");
+        assert!(!adapter.contains("timeout 5000ms"), "旧实现「等 5 秒抓 stdout」必须移除");
         assert!(adapter.contains("get_system_prompt"), "应实现 get_system_prompt");
 
         std::fs::remove_dir_all(&base).ok();
@@ -4181,7 +4275,7 @@ mod tests {
 
     /// 真实端到端（MCP）：生成 mcp 插件 → spawn 适配器 → callApi 捕获子进程 stdout。
     #[test]
-    fn api_end_to_end_mcp_spawn_captures_stdout() {
+    fn api_end_to_end_mcp_real_jsonrpc() {
         if !std::process::Command::new("node")
             .arg("--version")
             .output()
@@ -4192,8 +4286,29 @@ mod tests {
             return;
         }
         let base = tmp_dir("e2e-mcp");
-        let info = api_to_plugin_in(&base, "node -e console.log(42)", "mcp", None, None, None)
-            .expect("生成 mcp 插件");
+        // 最小可用的 MCP 服务（stdio + NDJSON JSON-RPC）：初始化 / tools/list / tools/call。
+        let server = base.join("fake-mcp.mjs");
+        std::fs::write(
+            &server,
+            r#"import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+  if (m.method === "initialize") {
+    reply({ protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "fake-mcp", version: "1" } });
+  } else if (m.method === "tools/list") {
+    reply({ tools: [{ name: "echo", description: "echo back", inputSchema: { type: "object" } }] });
+  } else if (m.method === "tools/call") {
+    reply({ content: [{ type: "text", text: "42:" + m.params.name }] });
+  }
+});
+"#,
+        )
+        .unwrap();
+        let endpoint = format!("node {}", server.display());
+        let info = api_to_plugin_in(&base, &endpoint, "mcp", None, None, None).expect("生成 mcp 插件");
         let entry = base.join(&info.id).join("index.mjs");
         let mut child = std::process::Command::new("node")
             .arg(&entry)
@@ -4203,23 +4318,35 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn 适配器");
-        {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().unwrap();
-            writeln!(stdin, r#"{{"id":1,"method":"callApi","params":{{}}}}"#).unwrap();
-        }
+        let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let mut line = String::new();
-        {
-            use std::io::{BufRead, BufReader};
-            BufReader::new(stdout).read_line(&mut line).expect("读响应行");
-        }
-        let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(resp["id"], 1);
-        assert_eq!(resp["result"]["ok"], true, "callApi 应成功：{line}");
+        let mut reader = {
+            use std::io::BufReader;
+            BufReader::new(stdout)
+        };
+        let mut call = |id: u32, params: &str| -> serde_json::Value {
+            use std::io::{BufRead, Write};
+            writeln!(stdin, r#"{{"id":{id},"method":"callApi","params":{params}}}"#).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("读响应行");
+            serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("响应不是 JSON：{line}（{e}）"))
+        };
+
+        let list = call(1, r#"{"method":"tools/list"}"#);
+        assert_eq!(list["result"]["ok"], true, "tools/list 应成功：{list}");
         assert!(
-            resp["result"]["stdout"].as_str().unwrap_or("").contains("42"),
-            "应捕获子进程 stdout：{line}"
+            list["result"]["json"]["tools"][0]["name"].as_str() == Some("echo"),
+            "应拿到 tools/list 结果：{list}"
+        );
+
+        let invoked = call(2, r#"{"tool":"echo","arguments":{}}"#);
+        assert_eq!(invoked["result"]["ok"], true, "tools/call 应成功：{invoked}");
+        assert!(
+            invoked["result"]["json"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("42:echo"),
+            "应拿到 tools/call 结果：{invoked}"
         );
         let _ = child.kill();
         let _ = child.wait();

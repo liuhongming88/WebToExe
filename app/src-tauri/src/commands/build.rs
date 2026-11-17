@@ -818,6 +818,36 @@ pub async fn delete_artifact(root: String, path: String) -> Result<SimpleOk, App
     Ok(SimpleOk { ok: true })
 }
 
+/// Windows 子进程环境兜底：保证 System32 在 PATH 里、PATHEXT 含 `.COM`。
+///
+/// 网页 AI 生成的 C++ 常用 `system("chcp 65001")` 修中文乱码；一旦宿主把 PATH / PATHEXT
+/// 裁剪掉（精简环境、受限令牌等），`chcp.com` 就找不到，运行时报
+/// 「'chcp' 不是内部或外部命令」，控制台停在 GBK → 中文全乱码。
+/// 这里给子进程补齐系统目录，保证历史产物（已编译进 chcp 的）也能正常显示中文。
+#[cfg(windows)]
+fn ensure_system_env(cmd: &mut std::process::Command) {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let system32 = std::path::PathBuf::from(&sysroot).join("System32");
+    let mut dirs: Vec<std::path::PathBuf> =
+        vec![system32.clone(), std::path::PathBuf::from(&sysroot)];
+    if let Some(p) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    if let Ok(joined) = std::env::join_paths(dirs) {
+        cmd.env("PATH", joined);
+    }
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    if !pathext.to_ascii_uppercase().contains(".COM") {
+        cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC");
+    }
+    if std::env::var_os("COMSPEC").is_none() {
+        cmd.env("COMSPEC", system32.join("cmd.exe"));
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_system_env(_cmd: &mut std::process::Command) {}
+
 /// run_artifact({ root, path }) -> { ok }
 ///
 /// 直接运行构建产物。安全限制：只允许运行 `<项目>/dist` 目录下真实的 exe，
@@ -845,6 +875,7 @@ pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppErr
     if let Some(parent) = target.parent() {
         cmd.current_dir(parent);
     }
+    ensure_system_env(&mut cmd);
     cmd.spawn()
         .map_err(|e| AppError::new("ARTIFACT_RUN_FAILED", "启动产物失败").with_detail(e.to_string()))?;
     Ok(SimpleOk { ok: true })
@@ -975,6 +1006,7 @@ pub async fn run_exe_probe(
     }
     // CREATE_NO_WINDOW：控制台程序不弹出黑框
     cmd.as_std_mut().creation_flags(0x0800_0000);
+    ensure_system_env(cmd.as_std_mut());
 
     let mut child = cmd
         .spawn()

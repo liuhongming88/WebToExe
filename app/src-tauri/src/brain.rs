@@ -1452,7 +1452,7 @@ const CODE_SYSTEM: &str = "你是 C++17 代码生成器。请根据用户需求�
 【输出顺序铁律】为防止输出被截断，请【先直接输出完整可编译的代码块】，代码块全部完成后再写任何解释说明；\
 严禁在代码块出现之前长篇大论（模型内部思考会占用 max_tokens，正文若被截断会导致空返回，平台无法落盘）；\
 代码块内不得夹带与编译无关的说明文字；\
-2) 代码需要输出中文时，在 main 第一行调用 system(\"chcp 65001 > nul\"); 并 #include <windows.h> 与 <cstdlib>；\
+2) 代码需要输出中文时直接写 std::cout 即可（平台已自动在 main 首行注入 SetConsoleOutputCP(CP_UTF8) 切控制台代码页），并保证 #include <windows.h> 与 <cstdlib>；严禁写 system(\"chcp 65001\")（外部命令在 PATH 缺失时会报错导致乱码）；\
 3) 不要用 std::wcout / std::wstring；\
 4) 交互输入只用 std::cin，读取前先打印提示语，读到 EOF 时退出循环，不得空转刷屏；\
 5) 【外观铁律 - 控制台】控制台输出必须整齐：用格式化对齐/居中（printf 的 %-Ns、std::setw、std::setfill）、分隔线（= 或 -）分节，禁止无脑 cout 堆砌；如需彩色字符，必须先开启 Windows 虚拟终端（GetConsoleMode/SetConsoleMode + ENABLE_VIRTUAL_TERMINAL_PROCESSING）再用 \\033[31m 等 ANSI 转义码，未开启 VT 直接使用视为不合格；\
@@ -3268,13 +3268,13 @@ pub fn parse_models(raw: &str) -> Vec<String> {
     out
 }
 
-/// 路由可选的站点（按 id 过滤 adapters.json；扩展只需改这一行）。
-/// 路由候选站点顺序：冷启动时 DeepSeek 为主力，
-/// 其余站点按列表顺序作为备用池；当战绩库有数据时按胜率/延迟动态排序覆盖。
+/// 路由候选站点（按 id 过滤 adapters.json；扩展只需改这一行）。
+/// 顺序仅作说明：实际候选顺序沿用 adapters.json。冷启动无战绩时，
+/// 本地兜底默认豆包（DeepSeek 网页端已限流），UI 类需求仍优先通义千问。
 pub const ROUTE_TARGET_IDS: &[&str] = &[
-    "deepseek", // 主力
-    "doubao",   // 备用
-    "tongyi",   // 备用
+    "doubao",   // 默认主力（语音 + 通用）
+    "tongyi",   // UI / 前端
+    "deepseek", // 备用（网页端限流，仅手动点名时用）
 ];
 
 const ROUTE_MAX_TOKENS: u32 = 800;
@@ -3963,7 +3963,8 @@ fn explicit_target(raw: &str, allowed: &[(String, String, String)]) -> Option<St
     None
 }
 
-/// 本地兜底路由：明确点名/语音优先；否则 UI 类需求给通义千问，C++ / 算法类给 DeepSeek。
+/// 本地兜底路由：明确点名/语音优先；否则 UI 类需求给通义千问，其余默认豆包。
+/// （DeepSeek 网页端已限流，不再作为默认主力，仅用户点名时路由过去。）
 fn local_route(raw: &str, allowed: &[(String, String, String)]) -> (String, String) {
     const UI_WORDS: &[&str] = &[
         "前端", "界面", "网页", "页面", "html", "css", "javascript", "js", "交互", "动画",
@@ -3982,7 +3983,7 @@ fn local_route(raw: &str, allowed: &[(String, String, String)]) -> (String, Stri
     let ui = UI_WORDS.iter().filter(|k| lower.contains(*k)).count();
     let algo = ALGO_WORDS.iter().filter(|k| lower.contains(*k)).count();
 
-    let preferred = if ui > algo { "tongyi" } else { "deepseek" };
+    let preferred = if ui > algo { "tongyi" } else { "doubao" };
     let target = allowed
         .iter()
         .find(|(id, _, _)| id.eq_ignore_ascii_case(preferred))
@@ -5077,11 +5078,12 @@ mod tests {
     fn allowed() -> Vec<(String, String, String)> {
         vec![
             ("deepseek".to_string(), "DeepSeek".to_string(), "C++ / 算法".to_string()),
+            ("doubao".to_string(), "豆包".to_string(), "通用 / 语音交互".to_string()),
             ("tongyi".to_string(), "通义千问".to_string(), "前端 / 界面原型".to_string()),
         ]
     }
 
-    /// 副大脑不可用时：前端 UI 需求给通义千问，C++ / 算法需求给 DeepSeek。
+    /// 副大脑不可用时：前端 UI 需求给通义千问，其余（含 C++ / 算法）默认豆包。
     #[test]
     fn local_route_picks_site_by_keywords() {
         let list = allowed();
@@ -5090,7 +5092,7 @@ mod tests {
         assert_eq!(ui.1, "帮我做一个登录页面，带 CSS 动画");
 
         let algo = local_route("写个 C++ 控制台五子棋", &list);
-        assert_eq!(algo.0, "deepseek");
+        assert_eq!(algo.0, "doubao");
     }
 
     /// 语音模式 / 明确点名豆包时优先路由到豆包，未点名时保持既有规则。

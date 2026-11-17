@@ -181,7 +181,8 @@ description: 专门用于生成 Windows MinGW 环境下，绝对不会乱码、�
 
 你正在编写一个运行在 Windows CMD 中的 C++17 控制台程序，使用 MinGW (g++) 编译。
 平台编译时会强制加上 `-finput-charset=UTF-8 -fexec-charset=UTF-8`，并在编译前自动给含中文的
-控制台源码补上 `#include <windows.h>`、`#include <cstdlib>` 与 main 首行的 `system("chcp 65001 > nul");`。
+控制台源码补上 `#include <windows.h>`、`#include <cstdlib>` 与 main 首行的
+`SetConsoleOutputCP(CP_UTF8); SetConsoleCP(CP_UTF8);`（直接调 Win32 API，不依赖 chcp，PATH 被裁剪也不会失效）。
 落盘安检机会额外物理铲除 UTF-16 输出通道（见铁律 4），你写了也会被改掉。
 
 ## 🚨 核心铁律（违反任何一条，代码将彻底报废）
@@ -201,17 +202,15 @@ MinGW 下「源码 UTF-8 + 控制台默认 GBK」是乱码根源。平台已锁�
 - 例：`cout << "Welcome to the game!" << endl;`
 
 **方案 B（如果用户强制要求中文）：UTF-8 窄字符输出**
-- 在 `main` 函数的第一行写：
-  ```cpp
-  system("chcp 65001 > nul");
-  ```
-- 之后直接用普通的 `std::cout` 输出中文（源码按 UTF-8 保存，平台按 UTF-8 编译）：
+- 直接写普通的 `std::cout` 输出中文即可（源码按 UTF-8 保存，平台按 UTF-8 编译，
+  并在 main 首行自动注入 `SetConsoleOutputCP(CP_UTF8)` 把控制台切到 UTF-8）：
   ```cpp
   std::cout << "欢迎来到猜数字游戏" << std::endl;
   ```
+- **不要写 `system("chcp 65001")`**：chcp 是外部命令，PATH / PATHEXT 缺失时会报
+  「'chcp' 不是内部或外部命令」，代码页切不过去，中文就全乱码；平台已用 API 处理好。
 - 输入用普通的 `std::cin`。
 - 不要使用 `#pragma execution_character_set("utf-8")`（那是 MSVC 语法，MinGW 直接忽略）。
-- 不要用 `SetConsoleOutputCP(65001)` 代替 `chcp`（对已打开的控制台句柄不生效）。
 
 ## 🏃‍♂️ 交互与防秒退
 - 游戏的主循环必须能够响应退出指令（如输入 `q`）。
@@ -224,7 +223,7 @@ MinGW 下「源码 UTF-8 + 控制台默认 GBK」是乱码根源。平台已锁�
 ## ✅ 交码前自查（三问，全过再输出）
 1. 有没有出现 `wcout` / `L"` / `_O_U16TEXT`？（有就改掉）
 2. 有没有出现 `\x1b[` / `\033[` 或 Linux 头文件？（有就改掉）
-3. 含中文时，`main` 第一行有没有 `chcp 65001`、结尾有没有 `pause`？（缺就补上）
+3. 含中文时，`main` 结尾有没有 `pause`？（缺就补上）；有没有误写 `chcp`？（有就删掉）
 
 ## 全局规则（最高优先级）
 - 保持代码简洁，严禁输出大段解释或前后缀文字；必须一次性输出完整可编译的代码块。
@@ -1790,7 +1789,7 @@ mod tests {
     fn builtin_skills_have_key_rules() {
         assert!(CPP_CONSOLE_MD.contains("int main()"));
         assert!(CPP_CONSOLE_MD.contains("严禁秒退"));
-        assert!(CPP_CONSOLE_UTF8_MD.contains("chcp 65001 > nul"));
+        assert!(CPP_CONSOLE_UTF8_MD.contains("SetConsoleOutputCP(CP_UTF8)"));
         assert!(CPP_CONSOLE_UTF8_MD.contains("system(\"cls\")"));
         assert!(!CPP_CONSOLE_UTF8_MD.contains("wcout << L"));
         assert!(CPP_GUI_MD.contains("WinMain"));

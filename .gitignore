@@ -99,5 +99,8 @@ app/src-tauri/resources/bin/wte_hunter-worker.exe
 /app/src/*.rc
 /app/src/assets/app.ico
 /app/src/.codegraph/
+/app/.codegraph/
+/app/src-tauri/.codegraph/
+graphify-out/
 /.codegraph/
 /.wte-backup/

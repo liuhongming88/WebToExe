@@ -97,7 +97,7 @@ const BUILTIN_SKILLS: RankSkill[] = [
     kind: "skill",
     stars: 0,
     downloads: 0,
-    desc: "专治中文乱码与秒退：自动 chcp 65001、UTF-8 双阶段编译、结束前等待。",
+    desc: "专治中文乱码与秒退：自动切 UTF-8 控制台代码页（SetConsoleOutputCP）、UTF-8 双阶段编译、结束前等待。",
     icon: "🔤",
   },
   {

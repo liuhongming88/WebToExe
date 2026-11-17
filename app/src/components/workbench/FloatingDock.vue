@@ -335,6 +335,31 @@ async function pickSite(siteId: string) {
     if (err) toast.push(`切换站点失败：${err}`);
   }
 }
+
+/** 一键添加网页：输入网址 → 注册自定义站点 → 自动挂到中栏并设为当前模型 */
+const addSiteUrl = ref("");
+const addSiteBusy = ref(false);
+async function addSite() {
+  if (addSiteBusy.value) return;
+  if (!addSiteUrl.value.trim()) {
+    toast.push("请先输入网页网址");
+    return;
+  }
+  addSiteBusy.value = true;
+  try {
+    const err = await webchat.addSite(addSiteUrl.value);
+    if (err) {
+      toast.push(`添加网页失败：${err}`);
+      return;
+    }
+    addSiteUrl.value = "";
+    agent.pinSite(webchat.currentSite);
+    moreOpen.value = false;
+    toast.push(`已添加并切换到 ${webchat.currentSiteName}`);
+  } finally {
+    addSiteBusy.value = false;
+  }
+}
 function reload() {
   moreOpen.value = false;
   void webchat.reload();
@@ -532,6 +557,21 @@ onUnmounted(() => {
         >
           {{ s.name }}
         </button>
+        <div class="dk-pop-sep"></div>
+        <div class="dk-pop-head">一键添加网页</div>
+        <div class="dk-addsite">
+          <input
+            v-model="addSiteUrl"
+            class="dk-addsite-input"
+            type="text"
+            placeholder="粘贴网址，如 chat.moonshot.cn"
+            :disabled="addSiteBusy"
+            @keydown.enter.prevent="addSite"
+          />
+          <button class="dk-addsite-btn" :disabled="addSiteBusy" @click="addSite">
+            {{ addSiteBusy ? "添加中…" : "＋ 添加" }}
+          </button>
+        </div>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">技能与快捷指令</div>
         <button class="dk-pop-item" @click="openDiscover">🧩 发现技能</button>
@@ -774,6 +814,23 @@ onUnmounted(() => {
 .dk-pop-item:hover { background: var(--bg-panel); }
 .dk-pop-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
 .dk-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
+/* 一键添加网页：网址输入 + 添加按钮 */
+.dk-addsite { display: flex; gap: 6px; padding: 2px 6px 4px; }
+.dk-addsite-input {
+  flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px;
+  border-radius: 5px; border: 1px solid var(--border-color);
+  background: var(--bg-panel); color: var(--text-main); outline: none;
+}
+.dk-addsite-input:focus { border-color: var(--accent); }
+.dk-addsite-input:disabled { opacity: 0.6; }
+.dk-addsite-btn {
+  flex-shrink: 0; padding: 6px 10px; font-size: 12px; cursor: pointer;
+  border-radius: 5px; border: 1px solid var(--border-color);
+  background: rgba(110, 168, 254, 0.14); color: var(--accent);
+  white-space: nowrap;
+}
+.dk-addsite-btn:hover:not(:disabled) { border-color: var(--accent); }
+.dk-addsite-btn:disabled { opacity: 0.6; cursor: default; }
 /* 二级展开项（分任务 / 接口注入的子列表）与空态、元信息 */
 .dk-pop-item.sub { padding-left: 22px; font-size: 12px; }
 .dk-pop-empty { padding: 7px 10px 9px; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }

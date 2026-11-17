@@ -1154,8 +1154,14 @@ watch(
                   :placeholder="`分析什么？（留空用示例：${p.sample}）`"
                 />
                 <div v-if="p.id === 'codegraph'" class="ext-mcp-tip">
-                  注：codegraph 只按英文标识符检索（函数名 / 文件名 / 类型名），中文关键词会返回空。
-                  首次分析会自动建索引（init + index），随后输出统计与入口符号，均为真实 stdout。
+                  注：codegraph 检索层只认英文标识符；输入中文会自动映射成英文（日志会注明映射关系）。
+                  首次分析会自动把索引根上提到项目根（如 app/src → app）并建索引，
+                  输出统计与入口符号，均为真实 stdout。
+                </div>
+                <div v-else-if="p.id === 'graphify'" class="ext-mcp-tip">
+                  注：本机没有 uv 时，平台会自动用 Python 的 pip 安装 graphifyy[mcp,chinese]（首次需联网数分钟，走镜像加速）；
+                  建图走本地 AST（--code-only），不需要大模型 Key。Graphify 自带中文分词，可直接用中文提问；
+                  首次分析会先建知识图谱再查询。
                 </div>
                 <pre v-if="mcpOut[p.id]" class="ext-mcp-out">{{ mcpOut[p.id] }}</pre>
               </div>
