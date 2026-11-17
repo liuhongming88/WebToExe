@@ -3358,6 +3358,12 @@ export const useAgentStore = defineStore("agent", {
         log.push("WEB", p.message || "网页加载中…", "warn");
         return;
       }
+      if (p.stage === "composer-probe") {
+        // BUG-2 诊断：桥接找不到输入框时回传 DOM 事实（选择器命中数/尺寸/可见性/iframe）
+        // release 无 devtools，这里是唯一能定位「网页改版后 composer 消失」的证据来源。
+        log.push("WEB", p.message || "[PROBE] 输入框探测", "warn");
+        return;
+      }
       if (p.stage === "adapter-miss") {
         // 站点域名迁移（如千问 tongyi.aliyun.com → qianwen.com）后 hosts 未更新：
         // 桥接已退到通用识别，这里明确提示，避免像「无故降级切站」一样难排查

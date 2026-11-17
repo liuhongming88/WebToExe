@@ -2550,6 +2550,186 @@
     return pickComposer(inputCandidates());
   }
 
+  /**
+   * 输入框探测诊断（BUG-2，2026-11-17）：
+   * 现象是首屏 4 秒后 `findInput()` 永远返回 null，每 8 秒刷「等待输入框出现」，
+   * 用户需求被网页当普通聊天吃掉。release 版没有 devtools，只能把 DOM 事实打进日志。
+   * 采样策略：冷启动前 6 条全打，之后每分钟最多 1 条，避免日志被刷爆。
+   */
+  let _probeCount = 0;
+  let _probeLastAt = 0;
+  function probeComposer() {
+    _probeCount += 1;
+    const nowTs = Date.now();
+    if (_probeCount > 6 && nowTs - _probeLastAt < 60000) return;
+    _probeLastAt = nowTs;
+    try {
+      const sel = (typeof SITE !== "undefined" && SITE && SITE.input_selector) ? SITE.input_selector : "";
+      const raw = sel ? selectAll(sel) : [];
+      const generic = inputCandidates();
+      const detail = [];
+      for (let i = 0; i < raw.length && i < 8; i++) {
+        const el = raw[i];
+        let r = { width: 0, height: 0, top: 0, left: 0 };
+        try { r = el.getBoundingClientRect(); } catch (e) {}
+        let cls = "";
+        try { cls = String(el.className || "").split(" ")[0].slice(0, 18); } catch (e) {}
+        detail.push(
+          `${el.tagName.toLowerCase()}#${String(el.id || "-").slice(0, 16)}.${cls}` +
+          ` ${Math.round(r.width)}x${Math.round(r.height)}@${Math.round(r.top)},${Math.round(r.left)}` +
+          ` rects=${el.getClientRects().length} off=${el.offsetWidth}x${el.offsetHeight}` +
+          ` ce=${el.getAttribute("contenteditable") || "-"} vis=${visible(el) ? 1 : 0}`
+        );
+      }
+      const ifr = [];
+      try {
+        const frames = document.querySelectorAll("iframe");
+        for (let i = 0; i < frames.length && i < 4; i++) {
+          const b = frames[i].getBoundingClientRect();
+          ifr.push(`${Math.round(b.width)}x${Math.round(b.height)}`);
+        }
+      } catch (e) {}
+      // 页面身份 + DOM 体量 + 底部中央命中元素：判断「是不是真的豆包页」「还是空白壳/错误页」
+      let ident = "";
+      try {
+        const domN = document.querySelectorAll("*").length;
+        const bodyTxt = document.body ? String(document.body.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60) : "no-body";
+        let hitEl = "none";
+        try {
+          const probeEl = document.elementFromPoint(Math.floor(innerWidth / 2), Math.floor(innerHeight * 0.85));
+          if (probeEl) hitEl = `${probeEl.tagName.toLowerCase()}.${String(probeEl.className || "").split(" ")[0].slice(0, 20)}`;
+        } catch (e) {}
+        ident = ` href=${String(location.href).slice(0, 90)} title="${String(document.title).slice(0, 30)}" dom=${domN} body="${bodyTxt}" at85%=${hitEl}`;
+      } catch (e) {}
+      status(
+        "composer-probe",
+        `[PROBE#${_probeCount}] 选择器命中 ${raw.length} / 通用候选 ${generic.length}` +
+        ` / iframe ${ifr.length}[${ifr.join(",")}] / 视口 ${innerWidth}x${innerHeight}` +
+        ` ready=${document.readyState}${ident} :: ${detail.join(" | ") || "无命中原语"}`
+      );
+    } catch (e) {
+      status("composer-probe", `[PROBE#${_probeCount}] 探测异常: ${e && e.message}`);
+    }
+  }
+
+  /**
+   * 页面回正（BUG-2 根治，2026-11-17）：
+   * 实测内嵌页会停在 `https://www.doubao.com/drive-iframe/drive/home/`（豆包云盘页），
+   * 那里天然没有 composer，于是桥接一辈子等输入框、用户的需求被网页当普通聊天吃掉。
+   * 因此在「找不到输入框 + 当前 URL 不是站点约定的聊天地址」时，回正到 SITE.url。
+   * 同一页面内最多纠正 2 次（sessionStorage 计数），避免和用户手动浏览打架或死循环。
+   */
+  function maybeReturnToChat() {
+    try {
+      const cur = new URL(location.href);
+      let wantUrl = "";
+      try {
+        if (typeof SITE !== "undefined" && SITE && SITE.url) wantUrl = String(SITE.url);
+      } catch (e) {}
+      if (!wantUrl && /doubao\.com/i.test(cur.host)) wantUrl = "https://www.doubao.com/chat/";
+
+      // 判定「是不是聊天页」不看 SITE.url 前缀（上一版因此静默放过所有页面）：
+      // 聊天页 pathname 必须是 /chat… 或站点根 /；云盘页是 /drive-iframe/…。
+      const isChatPath = /^\/chat(\/|$)/.test(cur.pathname) || cur.pathname === "/";
+      const once = function (msg) {
+        try {
+          if (sessionStorage.getItem("__wte_return_chat_said") === "1") return;
+          sessionStorage.setItem("__wte_return_chat_said", "1");
+        } catch (e) {}
+        status("login-loading", msg);
+      };
+      // 每次页面加载的首个判定必须留痕，便于事后溯源（不再有静默分支）
+      once(
+        `[WARN] 回正判定 path=${cur.pathname} isChat=${isChatPath ? 1 : 0}` +
+        ` site=${wantUrl || "-"} host=${cur.host}`
+      );
+      if (isChatPath) return; // 已在聊天页，不动
+      if (!wantUrl) return;
+      const want = new URL(wantUrl, cur.href);
+      if (cur.host !== want.host) return; // 不是本站，交给站点切换逻辑
+      const KEY = "__wte_return_chat";
+      let n = 0;
+      try { n = parseInt(sessionStorage.getItem(KEY) || "0", 10) || 0; } catch (e) {}
+
+      // r23：实测直改 location.href 到 /chat/ 会被站点按「上次所在区域」自动拉回云盘页，
+      // 因此改成人类最自然的复位动作——点豆包侧栏的「对话」入口；点不到再退回直改地址（带时间戳破缓存）。
+      const clickChatEntry = function () {
+        const words = ["对话", "聊天", "新对话", "回到对话", "AI 助手", "消息"];
+        const cands = [];
+        try {
+          const all = document.querySelectorAll("a,button,div,li,span,p");
+          for (let i = 0; i < all.length; i++) {
+            const el = all[i];
+            if (!visible(el)) continue;
+            const t = (el.textContent || "").trim();
+            const hint =
+              (el.getAttribute("aria-label") || "") + " " +
+              (el.getAttribute("title") || "") + " " +
+              (el.getAttribute("href") || "");
+            const matchText = t.length <= 8 && words.indexOf(t) >= 0;
+            const matchHint = /chat|\/chat/i.test(hint);
+            if (matchText || matchHint) {
+              cands.push({
+                el: el,
+                why: matchText ? "text:" + t : "hint:" + hint.slice(0, 40),
+                tag: el.tagName,
+                cls: String(el.className || "").slice(0, 40)
+              });
+            }
+          }
+        } catch (e) {}
+        if (cands.length) {
+          const c = cands[0];
+          status("login-loading", `[WARN] 点击侧栏对话入口（候选 ${cands.length}）：${c.why} <${c.tag}> ${c.cls}`);
+          try { c.el.click(); } catch (e) {}
+          return true;
+        }
+        status("login-loading", `[DIAG] 未找到侧栏对话入口，可点候选 0 个`);
+        return false;
+      };
+
+      // 一次性存储体检：只枚举键名，不改任何数据（为下一轮定位站点「恢复上次区域」的落点）
+      const diagOnce = function () {
+        try {
+          const ls = [];
+          for (let i = 0; i < localStorage.length && i < 40; i++) ls.push(localStorage.key(i));
+          const ss = [];
+          for (let i = 0; i < sessionStorage.length && i < 20; i++) ss.push(sessionStorage.key(i));
+          status("login-loading", `[DIAG] localStorage=[${ls.join(",")}] sessionStorage=[${ss.join(",")}]`);
+        } catch (e) {
+          status("login-loading", `[DIAG] 存储枚举异常: ${e && e.message}`);
+        }
+      };
+      if (n === 0) diagOnce();
+
+      if (n >= 3) {
+        once(`[WARN] 回正已达上限 3 次，停止重试（当前 ${cur.href.slice(0, 60)}）`);
+        return;
+      }
+      try { sessionStorage.setItem(KEY, String(n + 1)); } catch (e) {}
+
+      if (n === 0) {
+        status("login-loading", `[WARN] 当前不是聊天页（${cur.href.slice(0, 70)}），第 1 次自动回正到 ${wantUrl}`);
+        setTimeout(function () {
+          try { location.href = wantUrl; } catch (e) {}
+        }, 800);
+        return;
+      }
+      status("login-loading", `[WARN] 直改地址被站点拉回，第 ${n + 1} 次改点侧栏对话入口`);
+      const clicked = clickChatEntry();
+      if (!clicked) {
+        setTimeout(function () {
+          try {
+            const sep = wantUrl.indexOf("?") >= 0 ? "&" : "?";
+            location.href = wantUrl + sep + "wte=" + Date.now();
+          } catch (e) {}
+        }, 800);
+      }
+    } catch (e) {
+      status("login-loading", `[WARN] 回正逻辑异常: ${e && e.message}`);
+    }
+  }
+
   /** 选中元素的全部内容：textarea/input 用 select()，富文本用 Range（替换前清空） */
   function selectContents(el) {
     if (!el) return;
@@ -4104,6 +4284,8 @@
         } else {
           // 没输入框也没登录按钮：大概率页面还在加载或 DOM 结构变了，等待而不是报错
           status("login-loading", "[WARN] 网页加载中或结构变异，等待输入框出现…");
+          probeComposer();
+          maybeReturnToChat();
         }
       };
       check();
