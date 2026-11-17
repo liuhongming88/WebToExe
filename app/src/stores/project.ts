@@ -8,6 +8,16 @@ import { useSkillsStore } from "./skills";
 const HINT_STOP =
   /(帮我|请|麻烦|写|做|开发|生成|创建|实现|制作|一个|一款|个|用|基于|的|程序|软件|系统|应用|代码|工具|项目|平台|界面|功能)/g;
 
+/**
+ * 产品类别后缀：命中说明这段词就是「用户要做的那个东西」，优先拿它当项目名。
+ *
+ * 为什么需要：旧逻辑只取「最长的一段」，长需求里修饰从句往往更长——
+ * 「做一个贪吃蛇小游戏，网页版，深色科技风，键盘方向键控制」曾把产物命名成
+ * 「键盘方向键控制.exe」（2026-11-18 实测），用户拿到手根本认不出是什么东西。
+ */
+const PRODUCT_SUFFIX =
+  /(游戏|看板|大屏|网站|网页|应用|工具|助手|系统|管理器|计算器|编辑器|播放器|面板|仪表盘|报表|表格|文档|脚本|机器人|插件|商城|官网|后台|小程序|客户端|APP)$/i;
+
 /** 从用户需求里提取目录名候选（如「写个贪吃蛇」→ 贪吃蛇），提取不到返回空串 */
 export function extractProjectHint(requirement: string): string {
   const cleaned = String(requirement || "")
@@ -17,12 +27,17 @@ export function extractProjectHint(requirement: string): string {
     .trim();
   const tokens = cleaned.split(/\s+/).filter(Boolean);
   if (!tokens.length) return "";
-  // 取最长的一段（避开 C 这类过短的技术碎片）
+  const norm = (s: string) =>
+    s
+      .slice(0, 16)
+      .replace(/^(\d+)([a-z])/i, (_m, d: string, c: string) => d + c.toUpperCase());
+  // 第一优先：带产品类别后缀的那段（第一个命中即用，需求主体通常在前面）
+  const product = tokens.find((t) => PRODUCT_SUFFIX.test(t) && t.length >= 2);
+  if (product) return norm(product);
+  // 兜底：取最长的一段（避开 C 这类过短的技术碎片）
   const best = tokens.reduce((a, b) => (b.length > a.length ? b : a));
   // 「3d射击游戏」→「3D射击游戏」：数字开头的型号按常规写法大写
-  return best
-    .slice(0, 16)
-    .replace(/^(\d+)([a-z])/i, (_m, d: string, c: string) => d + c.toUpperCase());
+  return norm(best);
 }
 
 /** 目录名时间戳：yyyyMMdd_HHmm（本地时间） */
