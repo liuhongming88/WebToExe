@@ -1622,6 +1622,9 @@ export const api = {
       "add_web_site",
       { url },
     ),
+  /** 删除自定义站点（内置站点豆包/DeepSeek 等不能删，返回 WEB_SITE_BUILTIN 错误码） */
+  deleteWebSite: (siteId: string) =>
+    invoke<{ ok: boolean; name: string; remaining: number }>("delete_web_site", { siteId }),
   /** 在右栏矩形内挂载（或切换站点）子 Webview；坐标为主窗口客户区逻辑像素；visible=启动屏/弹窗闸门（false 时原生层直接隐藏创建） */
   mountWebChat: (
     siteId: string | undefined,
@@ -1792,6 +1795,14 @@ export const api = {
   /** 立即上报（仅 report_config.json 已启用且配置完整时可用） */
   flushReportsNow: () =>
     invoke<{ sent: number; failed: number; remaining: number }>("flush_reports_now"),
+  /** 保存反馈仓库上报配置（token 前后空白自动 trim） */
+  saveReportConfig: (p: {
+    enabled: boolean;
+    owner: string;
+    repo: string;
+    token: string;
+    endpoint?: string;
+  }) => invoke<{ enabled: boolean; owner: string; repo: string; endpoint: string }>("save_report_config", p),
   /** 编译报错清洗：后端保证不抛错，失败时返回本地正则压缩结果 */
   squashErrors: (raw: string) => invoke<SquashResult>("squash_errors", { raw }),
   /** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */

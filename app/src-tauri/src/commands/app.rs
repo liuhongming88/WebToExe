@@ -789,6 +789,23 @@ pub fn add_web_site(
     }))
 }
 
+/// delete_web_site({ siteId }) -> { ok, name, remaining }
+///
+/// 删除自定义站点（只有 custom_sites.json 里有的才允许删；内置站点豆包/DeepSeek 等拒绝删除）。
+/// 内置站点错误码 WEB_SITE_BUILTIN。
+#[tauri::command]
+pub fn delete_web_site(
+    state: tauri::State<'_, AppState>,
+    siteId: String,
+) -> Result<serde_json::Value, AppError> {
+    let (name, remaining) = state.adapters.delete_custom_site(&siteId)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "name": name,
+        "remaining": remaining,
+    }))
+}
+
 fn check_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(), AppError> {
     if !x.is_finite() || !y.is_finite() || width < MIN_W || height < MIN_H {
         return Err(AppError::new(

@@ -342,6 +342,28 @@ export const useWebchatStore = defineStore("webchat", {
       }
     },
 
+    /** 删除自定义站点（内置站点如豆包/DeepSeek 后端会拒绝）。返回错误文案，成功为 null。 */
+    async deleteSite(siteId: string): Promise<string | null> {
+      try {
+        await api.deleteWebSite(siteId);
+        await this.refreshSites();
+        return null;
+      } catch (e) {
+        const detail = (e as { detail?: string } | null)?.detail?.trim();
+        const msg = detail ? `${errMsg(e)}：${detail}` : errMsg(e);
+        if (msg.includes("WEB_SITE_BUILTIN")) return "内置站点不能删除";
+        if (msg.includes("WEB_SITE_NOT_FOUND")) return "站点不存在";
+        return msg;
+      }
+    },
+
+    /** 刷新站点清单（重新拉取后端） */
+    async refreshSites(): Promise<void> {
+      this.sitesLoaded = false;
+      this.error = "";
+      await this.ensureSites();
+    },
+
     /**
      * 固化下发「正常」发送节奏给网页桥接。
      * 页面刚加载时桥接可能还没注入，脚本内部会每 250ms 重试（最多 30 秒）；

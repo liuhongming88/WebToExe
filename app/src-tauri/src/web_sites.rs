@@ -234,6 +234,9 @@ pub struct WebSiteInfo {
     pub ready_timeout_ms: u64,
     /// 发送确认等待超时（毫秒）
     pub send_timeout_ms: u64,
+    /// 是否为用户自定义站点（true=一键添加网页加的，可以删除；false=内置的豆包/DeepSeek，不能删）
+    #[serde(default)]
+    pub is_custom: bool,
 }
 
 impl Adapters {
@@ -352,8 +355,34 @@ impl Adapters {
         Ok(site)
     }
 
+    /// 删除自定义站点（只有 custom_sites.json 里有的才允许删，内置站点拒绝）。
+    /// 返回被删的站点名 + 剩余自定义数量。
+    pub fn delete_custom_site(&self, site_id: &str) -> Result<(String, usize), AppError> {
+        let custom = load_custom_sites();
+        let (kept, removed) = custom.into_iter().partition::<Vec<_>, _>(|s| s.id != site_id);
+        let removed = removed.first().cloned();
+        // 内置站点：custom_sites.json 里不存在 → 直接拒绝
+        let Some(target) = removed else {
+            let builtin_ids: Vec<&str> = self.sites.iter().map(|s| s.id.as_str()).collect();
+            if builtin_ids.contains(&site_id) {
+                return Err(AppError::new(
+                    "WEB_SITE_BUILTIN",
+                    "这是内置站点，不能删除",
+                ));
+            }
+            return Err(AppError::new(
+                "WEB_SITE_NOT_FOUND",
+                "未找到对应的自定义站点",
+            ));
+        };
+        write_custom_sites(&kept)?;
+        Ok((target.name, kept.len()))
+    }
+
     /// 前端站点清单（内置顺序在前，自定义站点追加在后）。
     pub fn infos(&self) -> Vec<WebSiteInfo> {
+        let custom_ids: std::collections::HashSet<String> =
+            load_custom_sites().into_iter().map(|s| s.id).collect();
         self.all_sites()
             .iter()
             .map(|s| WebSiteInfo {
@@ -367,6 +396,7 @@ impl Adapters {
                 hosts: s.hosts.clone(),
                 ready_timeout_ms: s.ready_timeout_ms,
                 send_timeout_ms: s.send_timeout_ms,
+                is_custom: custom_ids.contains(&s.id),
             })
             .collect()
     }

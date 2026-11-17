@@ -360,6 +360,29 @@ async function addSite() {
     addSiteBusy.value = false;
   }
 }
+
+/** 删除自定义站点（内置站点豆包/DeepSeek 等后端会拒绝） */
+const deleteBusy = ref<string | null>(null);
+async function doDelete(s: { id: string; name: string }) {
+  if (!confirm(`确定删除自定义站点「${s.name}」吗？`)) return;
+  deleteBusy.value = s.id;
+  try {
+    const err = await webchat.deleteSite(s.id);
+    if (err) {
+      toast.push(`删除失败：${err}`);
+      return;
+    }
+    toast.push(`已删除 ${s.name}`);
+    // 如果删的是当前使用的 → 自动切回 Auto
+    if (webchat.currentSite === s.id) {
+      await webchat.switchSite("");
+      agent.pinSite("");
+    }
+    await webchat.refreshSites();
+  } finally {
+    deleteBusy.value = null;
+  }
+}
 function reload() {
   moreOpen.value = false;
   void webchat.reload();
@@ -548,15 +571,29 @@ onUnmounted(() => {
       <div v-if="moreOpen" class="dk-pop wide">
         <div class="dk-pop-head">切换网页模型 · 当前 {{ webchat.currentSiteName }}</div>
         <button class="dk-pop-item" :class="{ active: !agent.pinnedSite }" @click="pickSite('')">Auto（智能路由）</button>
-        <button
+        <div
           v-for="s in webchat.sites"
           :key="s.id"
-          class="dk-pop-item"
-          :class="{ active: webchat.currentSite === s.id }"
-          @click="pickSite(s.id)"
+          class="dk-pop-item-wrap"
         >
-          {{ s.name }}
-        </button>
+          <button
+            class="dk-pop-item"
+            :class="{ active: webchat.currentSite === s.id, custom: s.isCustom }"
+            @click="pickSite(s.id)"
+          >
+            <span class="dk-pop-item-name">{{ s.name }}</span>
+            <span v-if="s.isCustom" class="dk-pop-tag tag-custom">自定义</span>
+          </button>
+          <button
+            v-if="s.isCustom"
+            class="dk-pop-del"
+            :title="`删除自定义站点：${s.name}`"
+            :disabled="deleteBusy === s.id"
+            @click.stop="doDelete(s)"
+          >
+            {{ deleteBusy === s.id ? "..." : "✕" }}
+          </button>
+        </div>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">一键添加网页</div>
         <div class="dk-addsite">
@@ -813,6 +850,21 @@ onUnmounted(() => {
 }
 .dk-pop-item:hover { background: var(--bg-panel); }
 .dk-pop-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
+.dk-pop-item-wrap { display: flex; align-items: center; gap: 2px; }
+.dk-pop-item-wrap .dk-pop-item { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; }
+.dk-pop-item.custom { background: rgba(110, 168, 254, 0.05); }
+.dk-pop-item.custom:hover { background: rgba(110, 168, 254, 0.12); }
+.dk-pop-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dk-pop-tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; flex-shrink: 0; }
+.tag-custom { background: rgba(110, 168, 254, 0.12); color: var(--accent); }
+.dk-pop-del {
+  flex-shrink: 0; width: 22px; height: 22px; border-radius: 4px; border: none;
+  background: transparent; color: #9a9a9a; font-size: 13px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all 0.15s;
+}
+.dk-pop-del:hover:not(:disabled) { background: rgba(255, 80, 80, 0.2); color: #ff6b6b; }
+.dk-pop-del:disabled { opacity: 0.4; cursor: not-allowed; }
 .dk-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
 /* 一键添加网页：网址输入 + 添加按钮 */
 .dk-addsite { display: flex; gap: 6px; padding: 2px 6px 4px; }
