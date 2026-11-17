@@ -25,6 +25,15 @@
     </div>
 
     <form id="connect-form" class="card" autocomplete="off">
+      <!-- 扫码按钮（放在表单上方，醒目位置） -->
+      <button type="button" id="btn-scan" class="btn btn-scan">
+        <span class="scan-icon">📷</span>
+        <span class="scan-label">扫码连接 WebToExeLhm</span>
+        <span class="scan-sub">桌面端「多端协同」页面扫码即得</span>
+      </button>
+
+      <div class="scan-sep"><span>或手动填写</span></div>
+
       <div class="field">
         <label for="inp-server">服务器地址</label>
         <div class="row">
@@ -118,6 +127,30 @@
 
   <div id="toast" class="toast" hidden></div>
 
+  <!-- ============ 扫码弹层 ============ -->
+  <section id="screen-scan" class="screen screen-scan" hidden>
+    <div class="scan-header">
+      <button id="btn-scan-close" class="btn-ghost2" type="button">✕ 关闭</button>
+      <div class="scan-title">扫码连接 WebToExeLhm</div>
+      <div class="scan-hint" id="scan-hint">将二维码对准摄像头</div>
+    </div>
+    <div class="scan-frame-wrap">
+      <div id="qr-reader" class="qr-reader"></div>
+      <div class="scan-frame-overlay">
+        <div class="scan-corner tl"></div>
+        <div class="scan-corner tr"></div>
+        <div class="scan-corner bl"></div>
+        <div class="scan-corner br"></div>
+        <div class="scan-line"></div>
+      </div>
+    </div>
+    <div class="scan-footer">
+      <button id="btn-scan-flash" class="btn-ghost" type="button" hidden>💡 手电筒</button>
+      <button id="btn-scan-switch" class="btn-ghost" type="button" hidden>🔄 切换前后摄像头</button>
+      <div class="scan-error" id="scan-error" hidden></div>
+    </div>
+  </section>
+
   <div class="landscape-tip">
     <div>
       <div style="font-size:30px;margin-bottom:14px;">📱</div>
@@ -126,6 +159,8 @@
     </div>
   </div>
 
+  <!-- html5-qrcode 扫码解码库 -->
+  <script src="./html5-qrcode.min.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

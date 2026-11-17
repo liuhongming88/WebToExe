@@ -428,3 +428,112 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 @media (orientation: landscape) and (max-height: 480px) {
   .landscape-tip { display: flex; }
 }
+
+/* ============================================================
+   扫码按钮（连接表单上方醒目位置）
+   ============================================================ */
+.btn-scan {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  width: 100%; padding: 18px 16px;
+  background: linear-gradient(135deg, rgba(0, 212, 255, 0.15), rgba(0, 255, 204, 0.1));
+  border: 1px solid rgba(0, 212, 255, 0.4);
+  border-radius: 14px;
+  color: #e6f7ff; cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-scan:active { transform: scale(0.97); background: linear-gradient(135deg, rgba(0, 212, 255, 0.25), rgba(0, 255, 204, 0.18)); }
+.scan-icon { font-size: 28px; }
+.scan-label { font-size: 16px; font-weight: 600; color: #00d4ff; }
+.scan-sub { font-size: 11px; color: var(--text-faint); }
+
+.scan-sep {
+  display: flex; align-items: center; gap: 10px;
+  margin: 18px 0 10px; color: var(--text-faint); font-size: 12px;
+}
+.scan-sep::before, .scan-sep::after {
+  content: ""; flex: 1; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.12), transparent);
+}
+
+/* ============================================================
+   扫码弹层（全屏）
+   ============================================================ */
+.screen-scan {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; flex-direction: column;
+  background: #000;
+}
+.scan-header {
+  flex-shrink: 0; padding: 14px 16px 10px;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  color: #fff;
+}
+.scan-header .btn-ghost2 {
+  position: absolute; top: 12px; right: 12px;
+  padding: 6px 12px; font-size: 13px;
+  background: rgba(255,255,255,0.1); border: none; border-radius: 8px;
+  color: #fff; cursor: pointer;
+}
+.scan-header .btn-ghost2:active { background: rgba(255,255,255,0.2); }
+.scan-title { font-size: 17px; font-weight: 600; }
+.scan-hint { font-size: 12px; color: rgba(255,255,255,0.5); }
+
+.scan-frame-wrap {
+  flex: 1 1 auto; min-height: 0;
+  position: relative; display: flex; align-items: center; justify-content: center;
+}
+.qr-reader {
+  width: 100% !important; height: 100% !important;
+  display: flex; align-items: center; justify-content: center;
+}
+.qr-reader video, .qr-reader img {
+  max-width: 100%; max-height: 100%;
+  object-fit: cover;
+}
+/* 隐藏 html5-qrcode 默认的选择按钮 */
+.qr-reader__dashboard_section_csr { display: none !important; }
+.qr-reader__dashboard_section_swaplink { display: none !important; }
+
+/* 扫描框叠加层 */
+.scan-frame-overlay {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 220px; height: 220px;
+  pointer-events: none;
+}
+.scan-corner {
+  position: absolute; width: 28px; height: 28px;
+  border: 3px solid #00ffcc;
+}
+.scan-corner.tl { top: 0; left: 0; border-right: none; border-bottom: none; border-top-left-radius: 6px; }
+.scan-corner.tr { top: 0; right: 0; border-left: none; border-bottom: none; border-top-right-radius: 6px; }
+.scan-corner.bl { bottom: 0; left: 0; border-right: none; border-top: none; border-bottom-left-radius: 6px; }
+.scan-corner.br { bottom: 0; right: 0; border-left: none; border-top: none; border-bottom-right-radius: 6px; }
+
+.scan-line {
+  position: absolute; left: 0; right: 0; top: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, #00ffcc, transparent);
+  animation: scanLine 2s ease-in-out infinite;
+  box-shadow: 0 0 12px rgba(0, 255, 204, 0.6);
+}
+@keyframes scanLine {
+  0% { top: 0; }
+  50% { top: calc(100% - 2px); }
+  100% { top: 0; }
+}
+
+.scan-footer {
+  flex-shrink: 0; padding: 16px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  color: #fff;
+}
+.scan-footer .btn-ghost {
+  padding: 8px 16px; font-size: 13px;
+  background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2);
+  border-radius: 10px; color: #fff; cursor: pointer;
+}
+.scan-footer .btn-ghost:active { background: rgba(255,255,255,0.2); }
+.scan-error {
+  padding: 10px 14px; background: rgba(255, 70, 70, 0.15);
+  border: 1px solid rgba(255, 70, 70, 0.4); border-radius: 10px;
+  color: #ff9999; font-size: 13px; text-align: center;
+}

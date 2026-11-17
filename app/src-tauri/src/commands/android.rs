@@ -36,13 +36,18 @@ pub struct AdbInstallResult {
 const MOBILE_HTML: &str = include_str!("../../resources/mobile/index.html");
 const MOBILE_JS: &str = include_str!("../../resources/mobile/app.js");
 const MOBILE_CSS: &str = include_str!("../../resources/mobile/app.css");
+const MOBILE_QR_LIB: &str = include_str!("../../resources/mobile/html5-qrcode.min.js");
 
-/// 合成单文件 HTML：APK 壳只注入 assets/www/index.html，外链 app.js/app.css 会 404。
+/// 合成单文件 HTML：APK 壳只注入 assets/www/index.html，外链 app.js/app.css/qrcode-lib 会 404。
 pub fn mobile_single_file() -> String {
     MOBILE_HTML
         .replace(
             r#"<link rel="stylesheet" href="./app.css" />"#,
             &format!("<style>{MOBILE_CSS}</style>"),
+        )
+        .replace(
+            r#"<script src="./html5-qrcode.min.js"></script>"#,
+            &format!("<script>{MOBILE_QR_LIB}</script>"),
         )
         .replace(
             r#"<script src="./app.js"></script>"#,
