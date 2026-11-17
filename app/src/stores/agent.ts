@@ -2319,7 +2319,7 @@ export const useAgentStore = defineStore("agent", {
             : await api.routePrompt(text);
         } catch (e) {
           routed = {
-            target: webchat.currentSite || webchat.defaultSite || "doubao",
+            target: webchat.currentSite || webchat.defaultSite || "deepseek",
             prompt: text,
             usedBrain: false,
             note: `路由请求失败（${errMsg(e)}）`,
@@ -2330,7 +2330,7 @@ export const useAgentStore = defineStore("agent", {
           };
         }
 
-        const primary = routed.target || webchat.defaultSite || "doubao";
+        const primary = routed.target || webchat.defaultSite || "deepseek";
         // 首选 + 顺延候选，过滤掉 adapters.json 里不存在的站点
         const order = [...new Set([primary, ...(routed.alternatives ?? [])])].filter((id) =>
           webchat.sites.some((s) => s.id === id),
@@ -4565,7 +4565,7 @@ export const useAgentStore = defineStore("agent", {
         const webchat = useWebchatStore();
         const current = webchat.currentSite;
         // DeepSeek 网页端已限流，救场优先默认站点（豆包）；当前就是豆包时顺延其它站点
-        const preferred = webchat.defaultSite || "doubao";
+        const preferred = webchat.defaultSite || "deepseek";
         const fallbackId =
           (preferred !== current ? webchat.sites.find((s) => s.id === preferred)?.id : "") ||
           webchat.sites.find((s) => s.id !== current)?.id ||
