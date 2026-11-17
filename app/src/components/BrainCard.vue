@@ -191,12 +191,18 @@ function addProvider() {
 
 function removeProvider(index: number) {
   if (cfg.providers.length <= 1) return;
+  const target = cfg.providers[index];
+  const presetHit = PRESETS.find((pp) => (pp.baseUrl ?? "").replace(/\/+$/, "") === target.baseUrl.replace(/\/+$/, ""));
+  const label = presetHit ? `预置服务商（${target.name || presetHit.label}）` : `自定义服务商（${target.name || "未命名"}）`;
+  const ok = confirm(`确定删除${label}吗？\n删完点【保存配置】才会真正生效。`);
+  if (!ok) return;
   const removed = cfg.providers.splice(index, 1)[0];
   if (cfg.activeProviderId === removed.id) {
     cfg.activeProviderId = cfg.providers[0].id;
     syncActive();
   }
   saved.value = false;
+  msg.value = "已删除，点【保存配置】落盘生效";
 }
 
 /** 下拉候选：已拉取的模型 + 预设自带的常用模型，去重 */
@@ -206,6 +212,13 @@ function modelsOf(id: string): string[] {
   const base = (p?.baseUrl ?? "").trim().replace(/\/+$/, "");
   const presetModels = PRESETS.find((x) => (x.baseUrl ?? "").replace(/\/+$/, "") === base)?.models ?? [];
   return [...new Set([...fetched, ...presetModels])];
+}
+
+/** 判断 provider 是否为预置（通过 baseUrl 匹配 PRESETS 里的预设服务商） */
+function isPreset(p: Provider): boolean {
+  const base = (p?.baseUrl ?? "").trim().replace(/\/+$/, "");
+  if (!base) return false;
+  return PRESETS.some((pp) => (pp.baseUrl ?? "").replace(/\/+$/, "") === base);
 }
 
 /** 模型下拉框选项：确保当前值一定在列表里（否则 select 会显示空白） */
@@ -586,7 +599,11 @@ async function testApiFallback() {
           v-for="(p, i) in cfg.providers"
           :key="p.id"
           class="prov-item"
-          :class="{ active: cfg.activeProviderId === p.id }"
+          :class="{
+            active: cfg.activeProviderId === p.id,
+            preset: isPreset(p),
+            custom: !isPreset(p),
+          }"
         >
           <div class="prov-head">
             <input
@@ -603,11 +620,13 @@ async function testApiFallback() {
               spellcheck="false"
               @input="saved = false"
             />
+            <span v-if="isPreset(p)" class="prov-type tag-preset">预置</span>
+            <span v-else class="prov-type tag-custom">自定义</span>
             <span class="prov-tag">{{ cfg.activeProviderId === p.id ? "使用中" : "备用" }}</span>
             <button
-              class="mini"
+              class="mini danger"
               :disabled="cfg.providers.length <= 1"
-              title="删除该服务商"
+              title="删除该服务商（删完需保存）"
               @click="removeProvider(i)"
             >
               删除
@@ -900,6 +919,16 @@ select.input { font-family: inherit; }
   background: var(--bg-panel); color: var(--text-muted); flex-shrink: 0;
 }
 .prov-item.active .prov-tag { background: rgba(110, 168, 254, 0.15); color: var(--accent); }
+/* 预置 vs 自定义区分 */
+.prov-item.preset { background: var(--bg-panel, #232323); opacity: 0.9; }
+.prov-item.custom { background: linear-gradient(180deg, rgba(110, 168, 254, 0.06), transparent); border-color: rgba(110, 168, 254, 0.3); }
+.prov-type { font-size: 10px; padding: 1px 7px; border-radius: 10px; flex-shrink: 0; }
+.tag-preset { background: rgba(128, 128, 128, 0.18); color: #9a9a9a; border: 1px solid rgba(128, 128, 128, 0.25); }
+.tag-custom { background: rgba(110, 168, 254, 0.12); color: var(--accent); border: 1px solid rgba(110, 168, 254, 0.3); }
+/* 删除按钮红色 */
+.mini.danger { color: #ff8a8a; border-color: rgba(255, 100, 100, 0.35); background: rgba(255, 80, 80, 0.08); }
+.mini.danger:hover:not(:disabled) { background: rgba(255, 80, 80, 0.18); color: #ff6b6b; border-color: rgba(255, 100, 100, 0.55); }
+.mini.danger:disabled { opacity: 0.35; cursor: not-allowed; }
 .prov-body { display: flex; flex-direction: column; gap: 6px; }
 .free-pool-hint {
   font-size: 11.5px; color: var(--accent); line-height: 1.6;
