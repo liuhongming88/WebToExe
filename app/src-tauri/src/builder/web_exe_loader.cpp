@@ -14,7 +14,9 @@
 #include <propidl.h>    // PROPID（gdiplus 头依赖）
 #include <gdiplus.h>
 #include <cstdio>
+#include <cstring>      // memcmp / strlen
 #include <string>
+#include <cstdlib>      // strtol
 
 // 把内嵌页面写到 exe 同目录，成功返回 true
 static bool release_html(const wchar_t* path) {
@@ -73,6 +75,78 @@ static std::wstring exe_dir() {
     std::wstring s(buf, n);
     size_t i = s.find_last_of(L"\\/");
     return (i == std::wstring::npos) ? std::wstring(L".") : s.substr(0, i);
+}
+
+// ---------- meta.json 轻量解析（仅需 window 段几个字段，不引入完整 JSON 库） ----------
+// 搜索整段 JSON 里 "key": value 模式，value 可以是整数、true/false、或字符串（返回截断前）。
+// 因为我们的 schema 里不会有重名 width/height/maximized 字段，直接全局搜索即可。
+
+static bool find_json_int(const char* json, size_t json_len, const char* key, int* out) {
+    size_t key_len = strlen(key);
+    for (size_t i = 0; i + key_len + 4 < json_len; i++) {
+        // 匹配 "key" 序列
+        if (json[i] == '"' && memcmp(json + i + 1, key, key_len) == 0 && json[i + key_len + 1] == '"') {
+            size_t p = i + key_len + 2;
+            // 跳过空格
+            while (p < json_len && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) p++;
+            if (p >= json_len || json[p] != ':') continue;
+            p++; // 跳过 ':'
+            while (p < json_len && (json[p] == ' ' || json[p] == '\t')) p++;
+            if (p >= json_len) continue;
+            // value 以数字开头 → 解析整数
+            if (json[p] == '-' || (json[p] >= '0' && json[p] <= '9')) {
+                char* end = NULL;
+                long v = strtol(json + p, &end, 10);
+                if (end != json + p) { *out = (int)v; return true; }
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_json_bool(const char* json, size_t json_len, const char* key, bool* out) {
+    size_t key_len = strlen(key);
+    for (size_t i = 0; i + key_len + 4 < json_len; i++) {
+        if (json[i] == '"' && memcmp(json + i + 1, key, key_len) == 0 && json[i + key_len + 1] == '"') {
+            size_t p = i + key_len + 2;
+            while (p < json_len && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) p++;
+            if (p >= json_len || json[p] != ':') continue;
+            p++;
+            while (p < json_len && (json[p] == ' ' || json[p] == '\t')) p++;
+            if (p + 4 <= json_len && memcmp(json + p, "true", 4) == 0) { *out = true; return true; }
+            if (p + 5 <= json_len && memcmp(json + p, "false", 5) == 0) { *out = false; return true; }
+        }
+    }
+    return false;
+}
+
+// 从 APP_META 资源里提取 window 段；资源不存在或字段缺失时保持默认值不变。
+static void extract_window_from_meta(int* win_w, int* win_h, bool* maximized) {
+    HRSRC res = FindResourceW(NULL, L"APP_META", RT_RCDATA);
+    if (!res) return; // 旧产物没有 meta 资源 → 用默认值
+    DWORD size = SizeofResource(NULL, res);
+    const void* data = LockResource(LoadResource(NULL, res));
+    if (!data || size == 0) return;
+    const char* json = (const char*)data;
+    size_t n = (size_t)size;
+    // 只有当 "window" 键存在时才尝试提取内部字段（防止意外匹配到非 window 段里的同名字段）
+    bool has_window_section = false;
+    for (size_t i = 0; i + 9 < n; i++) {
+        if (json[i] == '"' && memcmp(json + i + 1, "window", 6) == 0 && json[i + 7] == '"') {
+            has_window_section = true; break;
+        }
+    }
+    if (!has_window_section) return;
+    int w = *win_w, h = *win_h;
+    bool max = *maximized;
+    if (find_json_int(json, n, "width", &w)) *win_w = w;
+    if (find_json_int(json, n, "height", &h)) *win_h = h;
+    if (find_json_bool(json, n, "maximized", &max)) *maximized = max;
+    // 安全钳位：窗口尺寸不能离谱
+    if (*win_w < 400) *win_w = 400;
+    if (*win_h < 300) *win_h = 300;
+    if (*win_w > 8192) *win_w = 8192;
+    if (*win_h > 8192) *win_h = 8192;
 }
 
 // 本地路径 → 合法的 file:// URL（UTF-8 后 percent-encode 非保留字符）。
@@ -257,8 +331,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         DWORD n = GetEnvironmentVariableW(L"WTE_NO_DEVTOOLS", flag, 8);
         if (n == 1 && flag[0] == L'1') with_devtools = false;
     }
-    std::wstring args = L"--app=\"" + url + L"\" --window-size=1120,760";
-    if (with_devtools) args += L"--auto-open-devtools-for-tabs";
+
+    // 窗口尺寸：先取 meta.json 的 window 段，缺失时用硬编码默认 1120×760（向后兼容）
+    int win_w = 1120, win_h = 760;
+    bool maximized = false;
+    extract_window_from_meta(&win_w, &win_h, &maximized);
+
+    // 动态构建 args：--window-size=W,H + 可选 --start-maximized
+    std::wstring args = L"--app=\"" + url + L"\"";
+    wchar_t size_buf[48];
+    swprintf_s(size_buf, L" --window-size=%d,%d", win_w, win_h);
+    args += size_buf;
+    if (maximized) args += L" --start-maximized";
+    if (with_devtools) args += L" --auto-open-devtools-for-tabs";
 
     // 候选浏览器按「注册名 → 各渠道安装路径（系统级 + 用户级）→ 默认浏览器」三级兜底。
     // 注意：不能只写 msedge.exe / chrome.exe 加 4 条固定路径 —— 只装了 Edge Beta/Dev 的机器

@@ -398,6 +398,19 @@ impl WebExeBuilder {
                 .map_err(|e| AppError::new("COMPILE_FAILED", "写入启动屏资源失败").with_detail(e.to_string()))?;
             rc_body.push_str(SPLASH_RC);
         }
+        // 项目 .wte/meta.json：存在则内嵌（APP_META RCDATA），
+        // 启动器会从资源里提取 window 段来设置 --window-size 和 --start-maximized。
+        // 缺失时启动器用硬编码默认值 1120×760，不影响旧产物兼容性。
+        let meta_src = root.join(".wte").join("meta.json");
+        let has_meta = meta_src.is_file();
+        if has_meta {
+            let meta_bytes = std::fs::read(&meta_src)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "读取 meta.json 失败").with_detail(e.to_string()))?;
+            std::fs::write(work.join("meta.json"), &meta_bytes)
+                .map_err(|e| AppError::new("COMPILE_FAILED", "写入 meta.json 到临时目录失败").with_detail(e.to_string()))?;
+            rc_body.push_str("APP_META RCDATA \"meta.json\"\n");
+            log_line(app, build_id, "stdout", "已内嵌 meta.json（启动器将读取 window 段配置窗口尺寸）");
+        }
         std::fs::write(work.join("app.rc"), &rc_body)
             .map_err(|e| AppError::new("COMPILE_FAILED", "写入资源脚本失败").with_detail(e.to_string()))?;
         std::fs::write(work.join("loader.cpp"), LOADER_CPP)
