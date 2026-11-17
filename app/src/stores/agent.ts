@@ -4053,8 +4053,9 @@ export const useAgentStore = defineStore("agent", {
         probeMs,
         undefined,
         useBuildStore().done?.gui === true,
-        // H5 套壳 exe 是启动器：唤起浏览器后自身立刻退出，不能算「异常秒退」
-        useSkillsStore().language === "html",
+        // H5 套壳 exe 是启动器：唤起浏览器后自身立刻退出，不能算「异常秒退」。
+        // 直读快速通道（sourceHtmlPath）本轮技能语言仍是 cpp，光看 language 会漏判。
+        useSkillsStore().language === "html" || !!useBuildStore().lastSourceHtml,
       );
       // 期间用户可能已接管或发送了新需求，旧结果不能覆盖新状态
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;

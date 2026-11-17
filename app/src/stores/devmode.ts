@@ -845,8 +845,10 @@ export const useDevmodeStore = defineStore("devmode", {
         this.log("sys", "[ROUTER] 意图判定：BUILD → 已有项目直接构建（无需本轮 write_file）");
         // 直读快速通道：需求里带本地 HTML 绝对路径 → 不依赖左侧当前构建项目，
         // 直接以该文件所在目录为根，把文件路径交给后端套壳打包。
+        // 铁律：有 htmlPath 时**必须以该 HTML 所在目录为根**。否则会把别人项目
+        // 根目录拿来用，产物名跟着旧项目标题走，直接把上一个项目的 exe 覆盖掉。
         const htmlPath = extractLocalHtmlPath(req);
-        const root = project.root || (htmlPath ? dirOfPath(htmlPath) : "");
+        const root = htmlPath ? dirOfPath(htmlPath) : project.root;
         if (!root) {
           this.log("err", "请先选择已有项目目录（或直接给出 .html 文件的绝对路径），再执行编译或打包");
           this.rememberTurn(req, "构建未执行：尚未选择项目目录");

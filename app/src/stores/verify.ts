@@ -168,6 +168,8 @@ export async function acceptBuild(opts: {
   code?: string;
   /** 是否执行运行探针（默认 true；H5 静态断言不受此开关影响） */
   runProbe?: boolean;
+  /** 产物是否为 H5 套壳「启动器」：唤起浏览器后自身立刻退出属设计行为，不能判秒退 */
+  launcher?: boolean;
 }): Promise<BuildAcceptance> {
   const fail = (summary: string, artifactPath: string | null = null, bytes = 0): BuildAcceptance => ({
     ok: false,
@@ -207,8 +209,9 @@ export async function acceptBuild(opts: {
   // exe：真跑一次。崩溃 / 异常秒退直接失败；超时驻留（GUI / 交互程序）放行。
   if (opts.runProbe !== false && /\.exe$/i.test(target.path)) {
     const gui = GUI_RE.test(opts.code ?? "");
+    const launcher = opts.launcher === true || opts.language === "html";
     try {
-      const r = await api.runExeProbe(target.path, gui ? 1500 : 3000, undefined, gui);
+      const r = await api.runExeProbe(target.path, gui ? 1500 : 3000, undefined, gui, launcher);
       if (r.exitCode !== null && r.exitCode !== 0) {
         const tail = `${r.stdout}${r.stderr}`.trim().slice(-400);
         return fail(

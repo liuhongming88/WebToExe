@@ -179,6 +179,10 @@ export const useBuildStore = defineStore("build", {
     currentType(): string {
       return this.builds[this.activeTabId].currentType;
     },
+    /** 当前 Tab 本次构建是否为「直读本地 HTML 快速通道」（用于探针 launcher 判定） */
+    lastSourceHtml(): string {
+      return this.builds[this.activeTabId].lastSourceHtml;
+    },
   },
 
   actions: {
