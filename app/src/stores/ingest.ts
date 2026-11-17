@@ -99,6 +99,24 @@ export const useIngestStore = defineStore("ingest", {
           usePreviewStore().set(code, label);
         }
         await project.validate(); // 写入后刷新顶栏 chip（空 src/ → 有效）
+        // 语言错配门禁：技能声明 C++，网页 AI 却吐了 Python → 后端按内容嗅探落成了 main.py，
+        // 旧逻辑继续按 C++ 校验 src/，必然 0 个 .cpp → 反复「写入后仍未检测到 C++ 源码」死循环，
+        // 而且打回语没点明「你输出的是 Python」，网页 AI 每轮照旧给 Python。这里直接点名纠正。
+        const writtenLower = r.entryPath.toLowerCase();
+        const wrotePy = writtenLower.endsWith(".py");
+        const wroteCpp = /\.(cpp|cc|cxx|c)$/.test(writtenLower);
+        if (skills.language !== "python" && skills.language !== "html" && wrotePy && !wroteCpp) {
+          const agent = useAgentStore();
+          await agent.rejectToWeb(
+            [
+              "【语言错配】你输出的是 Python 代码，本项目按 C++ 技能构建，已落盘为 src/main.py，g++ 无法编译。",
+              "请立刻改为输出完整可编译的 C++17 源码：只给一个 ```cpp 代码块，必须含 #include 与 int main()，",
+              "纯 Win32 控制台 / Win32 API（禁止 Qt、禁止第三方库），全局用 char*/printf 或 std::cout，不要用 Python 语法。",
+            ].join("\n"),
+            "语言错配打回",
+          );
+          return "AI 返回了 Python 代码（与 C++ 技能不匹配），已打回 AI 重写为 C++";
+        }
         if (r.selfUpdate) {
           // 自举写入：目标就是平台自身源码，不崩溃；提示生效方式
           useLogStore().push(

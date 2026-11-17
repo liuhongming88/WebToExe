@@ -64,6 +64,13 @@ const PRESETS: Preset[] = [
   },
 ];
 
+/** 私有渠道卡片显示真实品牌名（SOP：硅基流动 / DeepSeek 官方 … 必须用原名，不能替第三方贴牌） */
+function channelLabel(id: string): string {
+  const base = String(id || "").trim().split("-")[0];
+  const p = PRESETS.find((x) => x.id === base);
+  return p && p.id !== "custom" ? p.label : "";
+}
+
 const channels = ref<EditChannel[]>([]);
 const baseUrl = ref("http://127.0.0.1:8787/v1");
 const poolCount = ref(0);
@@ -290,6 +297,7 @@ onMounted(async () => {
         :class="{ 'gs-card-focused': c.id === props.focusChannel }"
       >
         <div class="gs-card-head">
+          <span v-if="channelLabel(c.id)" class="gs-name" :title="`标识：${c.id}`">{{ channelLabel(c.id) }}</span>
           <input v-model="c.id" class="gs-input id" placeholder="标识（字母/数字/-/_）" spellcheck="false" />
           <span class="gs-badge" :class="{ has: c.hasKey }">
             {{ c.hasKey ? "Key 已加密保存" : "免 Key / 未配置" }}
@@ -382,6 +390,7 @@ onMounted(async () => {
 .gs-input:focus { border-color: #23d5d5; }
 .gs-input.grow { flex: 1; min-width: 160px; }
 .gs-input.id { width: 180px; font-weight: 600; }
+.gs-name { font-size: 12px; font-weight: 600; color: #9fd8ff; background: rgba(80,160,255,.14); border: 1px solid rgba(80,160,255,.35); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
 .gs-input.tiny { width: 64px; }
 .gs-input.models { resize: vertical; font-family: Consolas, monospace; }
 .gs-badge {
