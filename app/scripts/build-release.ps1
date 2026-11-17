@@ -59,6 +59,27 @@ if ([math]::Abs(($exeTime - $sigTime).TotalMinutes) -gt 10) {
 }
 Write-Host "[build-release] 产物: $exe ($([math]::Round((Get-Item -LiteralPath $exe).Length/1MB,2)) MB)"
 
+# 4b) 主程序自签名一致性（防「exe 新、sig 旧」→ 装完 exit 1 零日志闪退）
+# 依赖 tauri.conf.json 的 beforeBundleCommand → scripts/sign-self-before-bundle.mjs
+$mainExe = Join-Path $app 'src-tauri\target\release\web-to-exe.exe'
+$mainSig = Join-Path $app 'src-tauri\target\release\web-to-exe.sig'
+$resSig  = Join-Path $app 'src-tauri\resources\web-to-exe.sig'
+foreach ($p in @($mainExe, $mainSig, $resSig)) {
+  if (-not (Test-Path -LiteralPath $p)) {
+    throw "缺少自签名产物：$p（beforeBundleCommand 钩子没跑？见 sign-self-before-bundle.mjs）"
+  }
+}
+$exeT = (Get-Item -LiteralPath $mainExe).LastWriteTime
+$sigT = (Get-Item -LiteralPath $mainSig).LastWriteTime
+$resT = (Get-Item -LiteralPath $resSig).LastWriteTime
+if ($sigT -lt $exeT) {
+  throw "主程序与签名不同批：exe=$exeT sig=$sigT（装完会 exit 1，禁止发版）"
+}
+if ($resT -lt $exeT) {
+  throw "安装包将携带旧签名：resources/web-to-exe.sig=$resT 早于 exe=$exeT"
+}
+Write-Host "[build-release] ✓ 主程序自签名同批：exe=$exeT sig=$sigT res=$resT"
+
 if (-not $SkipVerify) {
   Push-Location -LiteralPath (Join-Path $app 'src-tauri')
   try {

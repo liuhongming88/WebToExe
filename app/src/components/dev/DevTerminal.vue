@@ -933,7 +933,7 @@ onUnmounted(() => {
   background: transparent; padding: 0; font-size: 12.5px; line-height: 1.6;
   white-space: pre-wrap !important; word-break: break-all !important; max-width: 100%;
 }
-/* highlight.js 令牌配色（默认 + 护眼绿覆盖） */
+/* highlight.js 令牌配色：默认（蓝紫基调）+ 护眼绿覆盖 */
 .md :deep(.hljs-keyword), .md :deep(.hljs-built_in), .md :deep(.hljs-selector-tag) { color: #79c0ff; }
 .md :deep(.hljs-type), .md :deep(.hljs-class .hljs-title), .md :deep(.hljs-title.class_) { color: #79c0ff; }
 .md :deep(.hljs-string), .md :deep(.hljs-regexp) { color: #7ee787; }
@@ -944,7 +944,7 @@ onUnmounted(() => {
 .md :deep(.hljs-variable), .md :deep(.hljs-params) { color: #ffa198; }
 .md :deep(.hljs-meta), .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
 
-/* 🟢 护眼绿：绿色圆点选中时，代码块里所有 hljs 令牌换成柔和绿色系 */
+/* 🟢 护眼绿：代码块 hljs 令牌全换成绿色系 */
 .dev[data-accent="green"] .md :deep(.hljs-keyword),
 .dev[data-accent="green"] .md :deep(.hljs-built_in),
 .dev[data-accent="green"] .md :deep(.hljs-selector-tag) { color: #9affb4; }
@@ -968,10 +968,8 @@ onUnmounted(() => {
 .dev[data-accent="green"] .md :deep(.hljs-meta),
 .dev[data-accent="green"] .md :deep(.hljs-meta .hljs-keyword) { color: #5a7b65; }
 
-/* ========== 中间标题颜色切换（绿色同时改代码块，白色/默认只改标题） ========== */
-.title { color: #79c0ff; } /* 默认：蓝色 */
-.dev[data-accent="green"]  .title { color: #7ee787; }  /* 护眼绿（标题 + 代码块全绿） */
-.dev[data-accent="white"]  .title { color: #f0f6ff; }  /* 白色（只改标题，代码块保持默认蓝） */
+/* 头部标题（固定，三个圆点不改这里） */
+.title { color: #e6edf3; }
 
 /* —— 底部 Composer：深色圆角指令框（对齐截图布局） —— */
 .composer-wrap {
