@@ -311,7 +311,10 @@ export const useBuildStore = defineStore("build", {
           // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
         }
         // 网页监工 Agent：HTML 且未满足 APK 通道条件 → 明确锁定 web_exe，绝不落 APK。
-        if (lang === "html" && !goApk) {
+        // 【V8.2.1 修复】物理绝缘优先：src/ 里已是 C++/Python 真实源码时（type 已被上面判定为
+        // cpp17 / python），技能状态残留的 html 不得再把它覆盖回 web_exe——那会导致
+        // 「src/main.cpp 已就位却报 Web 构建缺少 src/index.html」的假失败（2026-11-18 实测）。
+        if (lang === "html" && !goApk && type !== "cpp17" && type !== "python") {
           type = "web_exe";
           useLogStore().push(
             "BUILD",

@@ -490,6 +490,12 @@ pub async fn start_build(
     // 有 source_html_path 时跳过 src/index.html 检查（快速通道直接打包本地文件）；
     // 无 source_html_path 时 src/index.html 不存在就直接拒绝调用打包器。
     let has_source_html_path = source_html_path.as_ref().map(|p| !p.trim().is_empty()).unwrap_or(false);
+    // 【V8.2.1 对称绝缘】声明 Web 类流水线，但磁盘里其实只有 C/C++ 源码、没有 html：
+    // 说明技能状态残留成 H5（2026-11-18 实测：src/main.cpp 已就位却报「Web 构建缺少源码」）。
+    // 磁盘是唯一真相 → 改走 cpp17，别让用户拿到一个假失败。
+    if (build_type == "web_exe" || build_type == "html_apk") && !has_html && has_cpp && !has_py {
+        build_type = "cpp17".to_string();
+    }
     if (build_type == "web_exe" || build_type == "html_apk") && !has_html && !has_source_html_path {
         return Err(AppError::new(
             "PROJECT_NO_SOURCE",
