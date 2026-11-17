@@ -14,7 +14,7 @@
 //   - 单次最多写 3 条：宁可少写也不滥用 Token
 //   - 完全异步：不阻塞 UI、不阻塞 agent 循环
 
-import { api } from "../api/invoke";
+import { api, errMsg } from "../api/invoke";
 import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
@@ -106,7 +106,9 @@ async function triggerIntrospect(cause: string): Promise<number> {
     return written;
   } catch (e) {
     // 自省失败：完全吞掉，不污染主流程
-    const msg = e instanceof Error ? e.message : String(e);
+    // 注意：Tauri 抛的可能不是 Error 实例（常见是 {code, message} 对象），
+    // 直接 String(e) 会打出 "[object Object]"，所以统一走 errMsg 归一化。
+    const msg = errMsg(e);
     useLogStore().push("MEMORY", `🧠 @Evo 自省跳过：${msg}`, "info");
     return 0;
   } finally {
