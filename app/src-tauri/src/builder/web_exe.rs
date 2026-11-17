@@ -255,12 +255,77 @@ async fn prepare_html(
 
     // ECharts 等图表库：load 后强制 resize 一次，避免首屏容器宽度为 0 导致空白
     let lower = out.to_ascii_lowercase();
-    match lower.rfind("</body>") {
-        Some(i) => out.insert_str(i, RESIZE_FALLBACK_JS),
+    match lower.rfind("</body>") {        Some(i) => out.insert_str(i, RESIZE_FALLBACK_JS),
         None => out.push_str(RESIZE_FALLBACK_JS),
     }
 
     (out, files)
+}
+
+/// 扫描 HTML 里的相对路径依赖（非 http/https/data/javascript/#），
+/// 从项目 src/ 目录读取文件并改写为 ./assets/xxx（与 CDN 处理一致）。
+/// 返回 (改写后的 HTML, [(资源名, 文件名, 字节)])。
+///
+/// 解决场景：CDN 已下线或完全离线的 H5 项目（如 `<script src="vendor/echarts.min.js">`），
+/// prepare_html 不处理非 CDN 相对路径时启动器找不到 vendor/ 目录 → 白屏。
+fn collect_local_deps(
+    html: &str,
+    root: &Path,
+    start_idx: usize,
+) -> (String, Vec<(String, String, Vec<u8>)>) {
+    let re =
+        Regex::new(r#"(?is)<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["']"#)
+            .expect("collect_local_deps regex");
+    let mut out: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut rewrites: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for cap in re.captures_iter(html) {
+        let url = cap[1].to_string();
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http")
+            || lower.starts_with("data:")
+            || lower.starts_with("javascript:")
+            || lower.starts_with('#')
+        {
+            continue;
+        }
+        // 清理路径前缀：./ / / ../
+        let clean = url
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .trim_start_matches("../")
+            .to_string();
+        if !seen.insert(clean.clone()) {
+            continue;
+        }
+        let full = root.join("src").join(&clean);
+        if !full.is_file() {
+            continue;
+        }
+        let bytes = match std::fs::read(&full) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        if bytes.len() > MAX_ASSET_BYTES {
+            continue;
+        }
+        let name = full
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("asset.bin")
+            .to_string();
+        let res = format!("ASSET{}", start_idx + out.len());
+        let rel = format!("./assets/{name}");
+        rewrites.push((url, rel));
+        out.push((res, name, bytes));
+    }
+    // 长 URL 先替换（避免短的 URL 恰好是长的的前缀）
+    rewrites.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    let mut new_html = html.to_string();
+    for (from, to) in rewrites {
+        new_html = new_html.replace(&from, &to);
+    }
+    (new_html, out)
 }
 
 pub struct WebExeBuilder;
@@ -355,7 +420,22 @@ impl WebExeBuilder {
             .map_err(|e| AppError::new("COMPILE_FAILED", "创建临时构建目录失败").with_detail(e.to_string()))?;
         // ---- 落盘前加工：CDN 依赖本地化 + CSP 放行内联脚本 + ECharts resize 兜底 ----
         stage("collecting", "本地化外部依赖并注入兜底脚本");
-        let (html, assets) = prepare_html(app, build_id, &html).await;
+        let (html, mut assets) = prepare_html(app, build_id, &html).await;
+
+        // 本地相对路径依赖：扫描 <script src="vendor/xxx"> / <link href="assets/xxx">，
+        // 从 src/ 目录读文件并改写为 ./assets/xxx（与 CDN 处理一致）。
+        // 这样 CDN 下线或完全离线的 H5 项目也能正常运行。
+        let (html, local_assets) = collect_local_deps(&html, root, assets.len());
+        if !local_assets.is_empty() {
+            log_line(
+                app,
+                build_id,
+                "stdout",
+                format!("扫描到 {} 个本地依赖：{}", local_assets.len(),
+                    local_assets.iter().map(|(_, n, _)| n.as_str()).collect::<Vec<_>>().join(", ")),
+            );
+        }
+        assets.extend(local_assets);
         // 模式专属 favicon：<link rel="icon"> Base64 注入（产物无需外部图标文件）
         let html = inject_favicon(&html, mode);
         // 儿童模式：窗口标题 = 页面标题，加 🎮 前缀把差异化体验做到底
@@ -406,6 +486,13 @@ impl WebExeBuilder {
         if has_meta {
             let meta_bytes = std::fs::read(&meta_src)
                 .map_err(|e| AppError::new("COMPILE_FAILED", "读取 meta.json 失败").with_detail(e.to_string()))?;
+            // windres RCDATA 处理 UTF-8 BOM 可能丢数据（只写资源名、不写数据段）；
+            // 这里先 strip BOM，保证 APP_META 资源完整内嵌。
+            let meta_bytes = if meta_bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                meta_bytes[3..].to_vec()
+            } else {
+                meta_bytes
+            };
             std::fs::write(work.join("meta.json"), &meta_bytes)
                 .map_err(|e| AppError::new("COMPILE_FAILED", "写入 meta.json 到临时目录失败").with_detail(e.to_string()))?;
             rc_body.push_str("APP_META RCDATA \"meta.json\"\n");
