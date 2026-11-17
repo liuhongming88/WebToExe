@@ -1269,6 +1269,23 @@ onBeforeUnmount(() => {
                 >
                   🎤
                 </button>
+                <!-- 🖼️ 待发送图片预览条：拖拽注入后立刻可见，发送时先注图 -->
+                <div v-if="agent.pendingImagePaths.length > 0" class="bc-image-strip">
+                  <div
+                    v-for="(p, i) in agent.pendingImagePaths"
+                    :key="p + i"
+                    class="bc-image-chip"
+                  >
+                    <img :src="'file:///' + p.replace(/\\/g, '/')" alt="" @error="($event.target as HTMLImageElement).style.display='none'" />
+                    <span class="bc-image-name">{{ p.split(/[\\/]/).pop() }}</span>
+                    <button
+                      class="bc-image-del"
+                      title="移除这张图片"
+                      @click="agent.pendingImagePaths.splice(i, 1)"
+                    >✕</button>
+                  </div>
+                  <span class="bc-image-hint">发送时自动附加到网页 AI（最多 9 张）</span>
+                </div>
                 <input
                   ref="consoleInput"
                   v-model="brainInput"
@@ -1745,6 +1762,58 @@ onBeforeUnmount(() => {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
   50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
 }
+/* 🖼️ 待发送图片预览条（拖拽注入后显示在主脑输入框上方） */
+.bc-image-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 8px;
+  flex-wrap: wrap;
+}
+.bc-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 3px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+  color: #d1d5db;
+}
+.bc-image-chip img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #1f2937;
+}
+.bc-image-name {
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bc-image-del {
+  background: transparent;
+  border: none;
+  color: #9ca3af;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.bc-image-del:hover { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.bc-image-hint {
+  font-size: 10px;
+  color: #6b7280;
+  margin-left: auto;
+}
+
 .bc-input {
   flex: 1; min-width: 0; height: 100%;
   padding: 0 4px;

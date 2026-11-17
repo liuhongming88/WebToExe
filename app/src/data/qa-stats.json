@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-11-17 20:07",
+  "generatedAt": "2026-11-17 20:43",
   "rustTests": 706,
   "rustIgnored": 22,
   "frontendTests": 778,
   "specFiles": 69,
   "ipcCommands": 185,
-  "codeLines": 111750,
-  "frontendLines": 50763,
-  "rustLines": 60987,
+  "codeLines": 111883,
+  "frontendLines": 50893,
+  "rustLines": 60990,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（83 个文件，#[test]/#[tokio::test] 计数）",
     "frontend": "vitest list --json（69 个 spec）",

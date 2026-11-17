@@ -155,30 +155,30 @@ const outEl = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
 
-// ---------- 代码强调色（开发者模式 3 圆点切换：护眼绿 / 赛博默认 / 蓝紫幻夜） ----------
-export type AccentScheme = "cyber" | "green" | "violet";
-const ACCENT_KEY = "__wte_dev_accent";
+// ---------- 开发者模式中间标题颜色切换：绿色 / 白色 / 默认 ----------
+export type AccentScheme = "green" | "white" | "default";
+const ACCENT_KEY = "__wte_dev_title_accent";
 function readAccent(): AccentScheme {
   try {
     const v = localStorage.getItem(ACCENT_KEY);
-    if (v === "green" || v === "violet") return v;
+    if (v === "green" || v === "white") return v;
   } catch {}
-  return "cyber";
+  return "default";
 }
 const accentScheme = ref<AccentScheme>(readAccent());
 function setAccent(s: AccentScheme) {
   accentScheme.value = s;
   try { localStorage.setItem(ACCENT_KEY, s); } catch {}
   toast.push(
-    s === "green" ? "已切换为护眼绿主题" : s === "violet" ? "已切换为蓝紫幻夜主题" : "已切换为赛博朋克默认",
-    1800,
+    s === "green" ? "标题：护眼绿" : s === "white" ? "标题：白色" : "标题：默认",
+    1400,
   );
 }
-/** 三个主题圆点配置（顺序：护眼绿 · 赛博朋克 · 蓝紫幻夜） */
+/** 三个圆点：护眼绿 / 白色 / 当前默认 */
 const ACCENT_DOTS: Array<{ key: AccentScheme; color: string; glow: string }> = [
-  { key: "green",  color: "#7ee787", glow: "rgba(126, 231, 135, 0.55)" },
-  { key: "cyber",  color: "#79c0ff", glow: "rgba(121, 192, 255, 0.55)" },
-  { key: "violet", color: "#d2a8ff", glow: "rgba(210, 168, 255, 0.55)" },
+  { key: "green",   color: "#7ee787", glow: "rgba(126, 231, 135, 0.55)" },
+  { key: "white",   color: "#f0f6ff", glow: "rgba(240, 246, 255, 0.4)" },
+  { key: "default", color: "#79c0ff", glow: "rgba(121, 192, 255, 0.55)" },
 ];
 /** 权限审批下拉展开状态 */
 const permOpen = ref(false);
@@ -534,7 +534,7 @@ onUnmounted(() => {
           class="tl-btn"
           :class="{ active: accentScheme === d.key }"
           :style="{ '--dot-color': d.color, '--dot-glow': d.glow }"
-          :aria-label="`切换到${d.key === 'green' ? '护眼绿' : d.key === 'violet' ? '蓝紫幻夜' : '赛博朋克'}主题`"
+          :aria-label="`切换标题颜色：${d.key === 'green' ? '护眼绿' : d.key === 'white' ? '白色' : '默认'}`"
           @click="setAccent(d.key)"
         >
           <i class="tl" />
@@ -829,7 +829,7 @@ onUnmounted(() => {
   box-shadow: 0 0 6px var(--dot-glow), inset 0 1px 1px rgba(255,255,255,0.2);
   display: block;
 }
-.title { font-size: 13px; font-weight: 700; color: #e6edf3; white-space: nowrap; }
+.title { font-size: 13px; font-weight: 700; white-space: nowrap; }
 .path {
   flex: 1; min-width: 0; max-width: 260px; font-size: 11px; color: #6e7d91;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -933,7 +933,7 @@ onUnmounted(() => {
   background: transparent; padding: 0; font-size: 12.5px; line-height: 1.6;
   white-space: pre-wrap !important; word-break: break-all !important; max-width: 100%;
 }
-/* highlight.js 令牌配色：赛博朋克默认（蓝紫基调） */
+/* highlight.js 令牌配色（默认 + 护眼绿覆盖） */
 .md :deep(.hljs-keyword), .md :deep(.hljs-built_in), .md :deep(.hljs-selector-tag) { color: #79c0ff; }
 .md :deep(.hljs-type), .md :deep(.hljs-class .hljs-title), .md :deep(.hljs-title.class_) { color: #79c0ff; }
 .md :deep(.hljs-string), .md :deep(.hljs-regexp) { color: #7ee787; }
@@ -944,9 +944,7 @@ onUnmounted(() => {
 .md :deep(.hljs-variable), .md :deep(.hljs-params) { color: #ffa198; }
 .md :deep(.hljs-meta), .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
 
-/* ========== 🎨 三套 accent 主题（.dev[data-accent="..."] 属性选择器覆盖上面的默认值） ========== */
-
-/* ① 护眼绿：统一用柔和的绿色系，长时阅读不疲劳 */
+/* 🟢 护眼绿：绿色圆点选中时，代码块里所有 hljs 令牌换成柔和绿色系 */
 .dev[data-accent="green"] .md :deep(.hljs-keyword),
 .dev[data-accent="green"] .md :deep(.hljs-built_in),
 .dev[data-accent="green"] .md :deep(.hljs-selector-tag) { color: #9affb4; }
@@ -970,34 +968,10 @@ onUnmounted(() => {
 .dev[data-accent="green"] .md :deep(.hljs-meta),
 .dev[data-accent="green"] .md :deep(.hljs-meta .hljs-keyword) { color: #5a7b65; }
 
-/* ② 蓝紫幻夜：更深的蓝紫 + 紫色函数/类型，赛博感更强 */
-.dev[data-accent="violet"] .md :deep(.hljs-keyword),
-.dev[data-accent="violet"] .md :deep(.hljs-built_in),
-.dev[data-accent="violet"] .md :deep(.hljs-selector-tag) { color: #c792ea; }
-.dev[data-accent="violet"] .md :deep(.hljs-type),
-.dev[data-accent="violet"] .md :deep(.hljs-class .hljs-title),
-.dev[data-accent="violet"] .md :deep(.hljs-title.class_) { color: #bb86fc; }
-.dev[data-accent="violet"] .md :deep(.hljs-string),
-.dev[data-accent="violet"] .md :deep(.hljs-regexp) { color: #a5f3fc; }
-.dev[data-accent="violet"] .md :deep(.hljs-comment),
-.dev[data-accent="violet"] .md :deep(.hljs-quote) { color: #6b7299; font-style: italic; }
-.dev[data-accent="violet"] .md :deep(.hljs-number),
-.dev[data-accent="violet"] .md :deep(.hljs-literal) { color: #f78c6c; }
-.dev[data-accent="violet"] .md :deep(.hljs-title),
-.dev[data-accent="violet"] .md :deep(.hljs-function .hljs-title),
-.dev[data-accent="violet"] .md :deep(.hljs-title.function_) { color: #d69cff; }
-.dev[data-accent="violet"] .md :deep(.hljs-attr),
-.dev[data-accent="violet"] .md :deep(.hljs-attribute),
-.dev[data-accent="violet"] .md :deep(.hljs-property) { color: #c792ea; }
-.dev[data-accent="violet"] .md :deep(.hljs-variable),
-.dev[data-accent="violet"] .md :deep(.hljs-params) { color: #f88bff; }
-.dev[data-accent="violet"] .md :deep(.hljs-meta),
-.dev[data-accent="violet"] .md :deep(.hljs-meta .hljs-keyword) { color: #6b7299; }
-
-/* ========== .title 颜色联动（中间标题跟 accent 主题走） ========== */
-.dev[data-accent="cyber"] .title  { color: #79c0ff; text-shadow: 0 0 8px rgba(121,192,255,0.3); }
-.dev[data-accent="green"] .title  { color: #7ee787; text-shadow: 0 0 8px rgba(126,231,135,0.35); }
-.dev[data-accent="violet"] .title { color: #d2a8ff; text-shadow: 0 0 8px rgba(210,168,255,0.4); }
+/* ========== 中间标题颜色切换（绿色同时改代码块，白色/默认只改标题） ========== */
+.title { color: #79c0ff; } /* 默认：蓝色 */
+.dev[data-accent="green"]  .title { color: #7ee787; }  /* 护眼绿（标题 + 代码块全绿） */
+.dev[data-accent="white"]  .title { color: #f0f6ff; }  /* 白色（只改标题，代码块保持默认蓝） */
 
 /* —— 底部 Composer：深色圆角指令框（对齐截图布局） —— */
 .composer-wrap {
