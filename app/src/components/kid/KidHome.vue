@@ -208,8 +208,14 @@ function toggleVoice() {
 // —— 📸 多模态相机（V8.2 阶段一）：选图 → 缩略图预览 → 连同文字一起发给 AI ——
 // 待发送的本地图片（选图后先预览，不立即发送；点「🚀 变出游戏」才真正进图像链路）
 const pendingImage = ref<{ path: string; name: string; url: string } | null>(null);
+/** 拆解模式标记：点 🧩 物品拆解 按钮后为 true，选图时用解剖 prompt */
+const disasmMode = ref(false);
 /** 选图后预设的提问文案（孩子点相机后，AI 会这样问照片里的内容） */
 const PHOTO_PROMPT = "问问 AI，这里面装了什么呀？";
+/** 拆解模式专用 prompt：触发 svg_anatomy 技能生成解剖图解 */
+const DISASM_PROMPT =
+  "帮我画这个物品的内部解剖图解：外壳半透明，内部零件每个都用中文标签+引线标注名称和作用，" +
+  "马卡龙果冻风大圆角高对比配色。";
 
 /** 📸 点相机：调起本地文件选择器（限图片），选中后放输入框上方预览，不立即发送 */
 async function pickPhoto() {
@@ -223,9 +229,14 @@ async function pickPhoto() {
     const url = convertFileSrc(path);
     const name = path.split(/[\\/]/).pop() || "照片";
     pendingImage.value = { path, name, url };
-    // 预设 Prompt：孩子点相机，AI 就问「这里面装了什么呀？」
-    draft.value = PHOTO_PROMPT;
-    toast.push("照片选好啦！看看预览对不对，点「🚀 变出游戏」发给 AI～", 3200);
+    // 预设 Prompt：普通模式问"里面装了什么"，拆解模式触发 svg_anatomy 技能
+    draft.value = disasmMode.value ? DISASM_PROMPT : PHOTO_PROMPT;
+    toast.push(
+      disasmMode.value
+        ? "🔧 照片选好啦！点「🚀 变出游戏」让 AI 帮你画出内部结构图～"
+        : "照片选好啦！看看预览对不对，点「🚀 变出游戏」发给 AI～",
+      3200,
+    );
   } catch (e) {
     toast.push("选图时出了点小问题，请再试一次～", 3000);
     console.warn("pickPhoto failed", errMsg(e));
@@ -237,7 +248,8 @@ async function pickPhoto() {
 /** ✕ 移除已选照片（不发送） */
 function clearPhoto() {
   pendingImage.value = null;
-  if (draft.value === PHOTO_PROMPT) draft.value = "";
+  if (draft.value === PHOTO_PROMPT || draft.value === DISASM_PROMPT) draft.value = "";
+  disasmMode.value = false;
 }
 
 /** 把已预览的照片连同文字发给网页 AI（儿童模式下自动恢复/隐藏 Webview） */
@@ -505,8 +517,14 @@ async function dispatch() {
     if (pendingImage.value) {
       const ok = await sendPhoto(draft.value.trim());
       if (ok) {
-        toast.push("✅ 照片已发给 AI，正在帮你看看里面有什么～", 3200);
+        toast.push(
+          disasmMode.value
+            ? "✅ 照片已发给 AI，正在帮你画内部结构图～"
+            : "✅ 照片已发给 AI，正在帮你看看里面有什么～",
+          3200,
+        );
         pendingImage.value = null;
+        disasmMode.value = false;
         draft.value = "";
       }
       return;
@@ -677,6 +695,16 @@ function fmtSize(bytes: number): string {
           @click="pickPhoto"
         >
           {{ shotBusy ? "⏳ 打开相册…" : pendingImage ? "📸 已选照片" : "📸 拍张照片" }}
+        </button>
+        <!-- 🧩 物品拆解：拍照 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
+        <button
+          class="big-btn disasm"
+          :class="{ active: disasmMode, picked: !!pendingImage && disasmMode }"
+          :disabled="shotBusy || !!pendingImage"
+          title="拍个物品让 AI 画出它的内部结构（拆解模式）"
+          @click="disasmMode = true; pickPhoto()"
+        >
+          {{ shotBusy ? "⏳ 打开相册…" : "🧩 物品拆解" }}
         </button>
         <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
           {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
@@ -882,6 +910,21 @@ function fmtSize(bytes: number): string {
 }
 .big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); font-size: 19px; }
 .big-btn.photo.picked { background: linear-gradient(135deg, #ffd43b, #ffa94d); }
+/* 🧩 物品拆解按钮：青蓝紫渐变，与拍照/主 CTA 区分 */
+.big-btn.disasm {
+  background: linear-gradient(135deg, #51cf66, #37b24d);
+  font-size: 17px;
+}
+.big-btn.disasm.active {
+  background: linear-gradient(135deg, #94d82d, #5c940d);
+  box-shadow: 0 4px 16px rgba(82, 196, 26, 0.5);
+  animation: pulse-disasm 1.6s ease-in-out infinite;
+}
+.big-btn.disasm.picked { background: linear-gradient(135deg, #ffd43b, #ffa94d); }
+@keyframes pulse-disasm {
+  0%, 100% { box-shadow: 0 4px 16px rgba(82, 196, 26, 0.5); }
+  50%      { box-shadow: 0 4px 24px rgba(82, 196, 26, 0.85); }
+}
 /* 主 CTA 用主题色 + 自动对比文字（视觉防呆） */
 .big-btn.go {
   background: var(--kid-primary); color: var(--kid-on-primary);
