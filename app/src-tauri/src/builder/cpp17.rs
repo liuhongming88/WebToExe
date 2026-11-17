@@ -189,6 +189,38 @@ fn uses_winmm(sources: &[PathBuf]) -> bool {
     })
 }
 
+/// 运行探针可见性补丁：只有在 stdout 被重定向（管道/文件）时，才把 C 层 stdout/stderr
+/// 设成无缓冲。交互式控制台程序（贪吃蛇、菜单选择等）启动后先画第一帧再等按键，
+/// 而 pipe 下 stdout 是**全缓冲**的，首帧会一直留在缓冲区里 → 平台 3 秒探针拿不到任何
+/// 输出，误判「死循环/卡死」并把错误回传给网页 AI，白白烧掉一整轮重写。
+/// 直接双击运行时 stdout 是控制台（isatty=1），行为完全不变。
+const PROBE_UNBUFFER_CPP: &str = r#"// 平台注入：输出被重定向时让 stdout/stderr 变成无缓冲（运行探针才能看到首帧）
+#include <cstdio>
+#include <io.h>
+
+__attribute__((constructor(101))) void wte_unbuffer_piped_stdio() {
+    int fd = _fileno(stdout);
+    if (fd >= 0 && _isatty(fd) == 0) {
+        setvbuf(stdout, nullptr, _IONBF, 0);
+    }
+    int fde = _fileno(stderr);
+    if (fde >= 0 && _isatty(fde) == 0) {
+        setvbuf(stderr, nullptr, _IONBF, 0);
+    }
+}
+"#;
+
+/// 落盘探针补丁编译单元（放在项目 .wte/ 下，不进 src/，因此不会被重复收集）
+fn probe_unbuffer_tu(root: &Path) -> Option<PathBuf> {
+    let dir = root.join(".wte");
+    std::fs::create_dir_all(&dir).ok()?;
+    let p = dir.join("probe_unbuffer.cpp");
+    if std::fs::read_to_string(&p).ok().as_deref() != Some(PROBE_UNBUFFER_CPP) {
+        std::fs::write(&p, PROBE_UNBUFFER_CPP).ok()?;
+    }
+    Some(p)
+}
+
 /// 收集参与编译的源文件。没有任何源文件时直接拒绝构建，
 /// 不再自动创建占位 main()：空目录绝不能编译出一个「秒退的假程序」还报构建成功。
 fn ensure_sources(root: &Path) -> Result<Vec<PathBuf>, AppError> {
@@ -761,6 +793,12 @@ impl Cpp17Builder {
         // 全部源文件（递归收集的结果）一次性拼进命令行：单次 g++ 调用完成编译 + 链接
         for s in &sources {
             cmd.arg(dunce::simplified(s));
+        }
+        // 控制台工程追加探针补丁（Qt 动态库工程不掺入，避免影响其符号环境）
+        if !gui && qt_root.is_none() {
+            if let Some(p) = probe_unbuffer_tu(&root) {
+                cmd.arg(dunce::simplified(&p));
+            }
         }
         // Qt 工程：追加 Include/Lib 路径与 Qt6 核心库（-l 必须在源文件之后）
         if let Some(qt) = &qt_root {
