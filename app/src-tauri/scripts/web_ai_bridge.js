@@ -1474,7 +1474,61 @@
    * 4) 只有当**所有围栏都已闭合**时，才允许退回 DOM 兜底（pre > code）。
    *    如果还有围栏没闭合，说明 AI 还在流式输出，直接返回空让上层等下一轮静默。
    */
+  /**
+   * 网页 UI 噪音行：豆包/DeepSeek 的代码块容器里，时间戳、「已完成思考」、
+   * 语言角标（cpp）、「消耗 2.66」、附件名（webtoexe-prompt-…txt）、
+   * 以及我们自己塞进输入框的提示词尾巴，都会被 innerText 一起带出来。
+   * 不剔干净 → 落盘成 src/main.cpp 时这些中文行直接变成语法错误
+   * （error: invalid digit "9" in octal constant / extended character is not valid in an identifier）。
+   */
+  const CODE_NOISE_LINE = [
+    /^\s*(今天|昨天|前天)\s*\d{1,2}:\d{2}\s*$/,
+    /^\s*已.{0,4}思考\s*$/,
+    /^\s*深度思考\s*$/,
+    /^\s*消耗\s*\d+(\.\d+)?\s*$/,
+    /^\s*复制\s*$/,
+    /^\s*webtoexe-prompt-\d+\.txt\s*$/i,
+    /^\s*txt\s*$/i,
+    /^\s*(cpp|c\+\+|python|py|html|htm|js|ts|javascript|typescript|bash|sh|json|xml|css|sql|java|go|rs|rust)\s*$/i,
+    /^\s*附件包含[^\n]*$/,
+  ];
+  /** 第一行「看起来确实是代码」的特征 */
+  const CODE_START_LINE = /^\s*(#include\s*[<"]|#define\s|#pragma\s|using\s+namespace|int\s+main\s*\(|typedef\s|static\s|const\s|class\s|struct\s|namespace\s|template\s*<|extern\s|import\s|from\s|def\s|async\s+def|public\s|private\s|<!doctype|<html|<head|<body|<script|<style|<div|@media|\/\/|\/\*|function\s|var\s|let\s|const\s+\w+\s*=|\};?$|\}|\/\/)/i;
+
+  function isCodeNoiseLine(s) {
+    const line = String(s || "");
+    for (let i = 0; i < CODE_NOISE_LINE.length; i++) {
+      if (CODE_NOISE_LINE[i].test(line)) return true;
+    }
+    return false;
+  }
+
+  /** 掐头去尾：去掉代码块上下的网页 UI 噪音，只留真正能编译的正文 */
+  function stripCodeNoise(code) {
+    const src = String(code == null ? "" : code);
+    if (!src.trim()) return src;
+    let lines = src.split(/\r?\n/);
+    let start = 0;
+    while (start < lines.length && (lines[start].trim() === "" || isCodeNoiseLine(lines[start]))) start++;
+    if (start < lines.length && !CODE_START_LINE.test(lines[start])) {
+      for (let i = start; i < lines.length; i++) {
+        if (CODE_START_LINE.test(lines[i])) { start = i; break; }
+      }
+    }
+    let end = lines.length - 1;
+    while (end > start && (lines[end].trim() === "" || isCodeNoiseLine(lines[end]))) end--;
+    while (end > start && /^\s*(附件|请按|请阅读|请修改|请重新输出)/.test(lines[end])) end--;
+    while (end > start && (lines[end].trim() === "" || isCodeNoiseLine(lines[end]))) end--;
+    if (start >= end) return src.trim();
+    lines = lines.slice(start, end + 1);
+    return lines.join("\n");
+  }
+
   function extractCode(text) {
+    return stripCodeNoise(extractCodeRaw(text));
+  }
+
+  function extractCodeRaw(text) {
     lastExtractMerged = 0;
     // 过滤掉提问前就已存在的历史代码块（页面会保留旧对话，绝不能当成本轮结果）；
     // 同时剔除「系统提示词」——输入框里的需求文本不能当成 AI 回复去编译。
