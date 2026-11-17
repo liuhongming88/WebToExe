@@ -356,7 +356,7 @@ async function handleDroppedFiles(paths: string[]) {
   if (!paths.length) return;
   const contents: string[] = [];
   const messages: string[] = [];
-  const dropped: string[] = []; // 成功注入的文件名，用于提示
+  const dropped: string[] = []; // 成功注入的文件名，用于 toast
 
   for (const p of paths) {
     const kind = classifyDroppedPath(p);
@@ -365,7 +365,7 @@ async function handleDroppedFiles(paths: string[]) {
       continue;
     }
     if (kind === "image") {
-      messages.push(`🖼️ 检测到图片（后续支持多模态视觉分析，本次暂未注入）：${p}`);
+      messages.push(`🖼️ 检测到图片：${p}（主脑对话暂不支持多模态，图片已在开发者工具内记录）`);
       continue;
     }
     if (kind === "skip") {

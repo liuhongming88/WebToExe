@@ -224,7 +224,11 @@ async function pickPhoto() {
   shotBusy.value = true;
   try {
     const path = await api.pickImage();
-    if (!path) return;
+    if (!path) {
+      // 用户取消选图 → 清理拆解模式
+      disasmMode.value = false;
+      return;
+    }
     // 缩略图走 Tauri asset 协议（csp=null 无 CSP 限制；Windows 反斜杠路径 convertFileSrc 会归一）
     const url = convertFileSrc(path);
     const name = path.split(/[\\/]/).pop() || "照片";
