@@ -1872,6 +1872,12 @@ export const api = {
     invoke<{ ok: boolean; path: string }>("welfare_save", {
       state: { claimed, streak, lastClaimDate },
     }),
+  /** 🎁 Token 福利：原子领取（后端独占读写 store，自动推进连续天数，落 claims.json） */
+  welfareClaim: (id: string) =>
+    invoke<{ ok: boolean; already: boolean; streak: number; lastClaimDate: string }>(
+      "welfare_claim",
+      { id },
+    ),
   /** 🎁 Token 福利：并发抓取全部福利源（真实 HTTP 核实活动是否在线，结果缓存落盘） */
   welfareSync: () => invoke<WelfareSyncDto>("welfare_sync"),
   /** 🎁 Token 福利：单条重新核实 */

@@ -72,9 +72,22 @@ function resetWorkspace() {
       </span>
       <button
         class="icon-btn theme"
-        disabled
-        title="儿童模式已锁定浅色主题"
-        aria-label="儿童模式已锁定浅色主题"
+        :disabled="kid.enabled || dev.enabled"
+        :title="
+          kid.enabled
+            ? '儿童模式已锁定浅色主题'
+            : dev.enabled
+              ? '开发者模式已锁定深色主题'
+              : theme.toggleTitle
+        "
+        :aria-label="
+          kid.enabled
+            ? '儿童模式已锁定浅色主题'
+            : dev.enabled
+              ? '开发者模式已锁定深色主题'
+              : theme.toggleTitle
+        "
+        @click="!kid.enabled && !dev.enabled && theme.toggle()"
       >
         {{ theme.toggleIcon }}
       </button>

@@ -1697,16 +1697,19 @@ pub async fn send_web_image(
     let web = app.get_webview(WEB_CHAT_LABEL).ok_or_else(|| {
         AppError::internal().with_detail("网页尚未加载，请先切换到「网页对话」标签")
     })?;
-    let prompt = prompt
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| "请参考这张图片，帮我写出对应的程序。".to_string());
+    // None（前端没传 prompt）→ 用默认自动发；Some(s)（哪怕是空串）→ 直接传给 JS
+    // 空串在 JS 端会导致「只注图不发 prompt」——主脑多模态链路专用
+    let prompt_str = match prompt {
+        Some(p) => p,
+        None => "请参考这张图片，帮我写出对应的程序。".to_string(),
+    };
     let script = format!(
         "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendImagePrompt({}, {}, {}, {});",
         serde_json::to_string(&b64).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
         serde_json::to_string(mime).map_err(|e| AppError::internal().with_detail(e.to_string()))?,
         serde_json::to_string(&file_name)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
-        serde_json::to_string(&prompt)
+        serde_json::to_string(&prompt_str)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?,
     );
     web.eval(&script)

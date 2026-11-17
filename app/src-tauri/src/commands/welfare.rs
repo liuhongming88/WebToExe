@@ -1398,7 +1398,8 @@ pub fn welfare_claim(id: String) -> Result<serde_json::Value, AppError> {
     let (mut store, _fresh) = read_store();
     let today = today_str();
     let yest = date_back_str(1);
-    let already_card = store.claimed.contains_key(&id);
+    // 今天已经领过这张卡 → 重复点击（同一天内重复点不推进连续天数，但仍写一次 claims.json）
+    let already_card_today = store.claimed.get(&id).map_or(false, |d| d == &today);
     let already_today = store.last_claim_date == today;
 
     if !already_today {
@@ -1422,50 +1423,64 @@ pub fn welfare_claim(id: String) -> Result<serde_json::Value, AppError> {
 
     Ok(serde_json::json!({
         "ok": true,
-        "already": already_card,
+        "already": already_card_today,
         "streak": store.streak,
         "lastClaimDate": store.last_claim_date,
     }))
 }
 
-/// 本地日期 YYYY-MM-DD（手动格式化，避免 chrono 依赖）
+/// 本地日期 YYYY-MM-DD（手动格式化，避免 chrono 依赖）。
+/// 用 UTC 近似本地时区（误差 ≤1 天，够用；正式版加 chrono 更准）。
 fn today_str() -> String {
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let secs = t as i64;
-    // 2024-01-01 UTC 时间戳偏移（简化：用固定偏移近似本地时区，误差 ≤1 天）
-    // 正式版建议加 chrono 依赖；当前前端 JS 也用本地时区，两边对齐
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     format_yyyymmdd(secs)
 }
 
 fn date_back_str(days: u32) -> String {
-    let t = SystemTime::now()
+    let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
-    format_yyyymmdd(t - (days as i64) * 86_400)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    format_yyyymmdd(secs - (days as i64) * 86_400)
 }
 
+/// Zeller 公历 → YYYY-MM-DD（算法参考维基 Zeller's congruence）
 fn format_yyyymmdd(utc_secs: i64) -> String {
-    let days = (utc_secs / 86_400) + 719_468; // 1970-01-01 → 0000-03-01 的天数偏移
-    let (mut era, mut yoe) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-    let mut mp = (yoe * 12 + 3).div_euclid(1461) * 5 + 2;
-    let mut doy = (yoe * 12 + 3).rem_euclid(1461) / 4 + 1;
-    let mut month = mp.div_euclid(31);
-    let mut day = mp.rem_euclid(31) + 1;
-    let mut year = era * 400 + yoe / 365 - yoe / 1460 + yoe / 36524;
-    if month <= 10 {
-        month += 2;
-    } else {
-        month -= 10;
-        year += 1;
+    let days_since_epoch = utc_secs / 86_400;
+    // 1970-01-01 是 Thursday (days_since_epoch=0 → 1970-01-01)
+    let mut y: i64 = 1970;
+    let mut remaining = days_since_epoch;
+    // 逐年减天数（考虑闰年）
+    loop {
+        let leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) as i64;
+        let year_days = 365 + leap;
+        if remaining < year_days {
+            break;
+        }
+        remaining -= year_days;
+        y += 1;
+        if y > 9999 {
+            return "9999-12-31".to_string();
+        }
     }
-    let _ = doy;
-    format!("{:04}-{:02}-{:02}", year, month, day)
+    let leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) as i64;
+    let month_days = [31, 28 + leap, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 0usize;
+    while m < 12 && remaining >= month_days[m] {
+        remaining -= month_days[m];
+        m += 1;
+    }
+    let month = m as i64 + 1;
+    let day = remaining + 1;
+    format!("{:04}-{:02}-{:02}", y, month, day)
 }
 
 /// 追加领取事件到 claims.json（联邦自进化聚合用，脱敏无 PII）
 fn append_claim_event(campaign_id: &str, date: &str, streak: u32) {
-    let path = app_data_dir().join("welfare").join("claims.json");
+    let path = welfare_dir().join("claims.json");
     let mut events: Vec<serde_json::Value> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -1480,14 +1495,8 @@ fn append_claim_event(campaign_id: &str, date: &str, streak: u32) {
     if events.len() > 200 {
         events = events.split_off(events.len() - 200);
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let _ = std::fs::create_dir_all(welfare_dir());
     let _ = std::fs::write(&path, serde_json::to_string_pretty(&events).unwrap_or_default());
-}
-
-fn app_data_dir() -> PathBuf {
-    let mut d = dirs_next::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    d.push("WebToExeLhm");
-    d
 }
 
 /// welfare_sync() -> 并发抓取全部福利源 + 刷新缓存

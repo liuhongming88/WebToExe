@@ -493,6 +493,7 @@ pub fn run() {
             // V8.0 用户增长：Token 福利聚合（本地 JSON 落盘 + 福利源抓取 + 自动核实）
             commands::welfare::welfare_load,
             commands::welfare::welfare_save,
+            commands::welfare::welfare_claim,
             commands::welfare::welfare_sync,
             commands::welfare::welfare_verify,
             commands::welfare::welfare_radar,

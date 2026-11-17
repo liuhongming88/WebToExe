@@ -281,13 +281,13 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       if (hi <= lo) return 100;
       return Math.max(0, Math.min(100, Math.round(((s - lo) / (hi - lo)) * 100)));
     },
-    /** 某张卡是否已领取 */
+    /** 某张卡今天是否已领取（跨天自动重置：每天可以重新领） */
     isClaimed(state) {
-      return (id: string): boolean => !!state.claimed[id];
+      return (id: string): boolean => state.claimed[id] === todayStr();
     },
-    /** 某张卡当前应显示的等级（已领取 → 跟随全局等级；未领取 → 0） */
+    /** 某张卡当前应显示的等级（今天已领过 → 跟随全局等级；未领 → 0） */
     cardLevel(state) {
-      return (id: string): CardLevel => (state.claimed[id] ? this.level : 0);
+      return (id: string): CardLevel => (state.claimed[id] === todayStr() ? this.level : 0);
     },
     /** 某张卡的核实结果（没核实过返回 undefined） */
     probeOf(state) {
@@ -365,22 +365,34 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
     },
     /**
      * 领取一张卡：点亮卡面并推进连续天数。
-     * 连续天数规则（每天只计一次）：上次领取=昨天 → +1；=今天 → 不变；更早/从未 → 归 1。
-     * @returns already=true 表示今天已经领过这张（重复点击不重复计数）
+     * V8.2：走后端 welfare_claim 原子命令（独占读写 store，落 claims.json 供联邦聚合）。
+     * 后端不可用时（浏览器预览）降级为 localStorage 本地逻辑。
+     * @returns already=true 表示这张卡已领过（重复点击不重复计数）
      */
-    claim(id: string): { ok: boolean; already: boolean } {
+    async claim(id: string): Promise<{ ok: boolean; already: boolean }> {
+      // 后端可用（Tauri 环境）→ 走原子命令
+      if (this.storage === "json") {
+        try {
+          const r = await api.welfareClaim(id);
+          if (r.ok) {
+            this.claimed = { ...this.claimed, [id]: new Date().toISOString().slice(0, 10) };
+            this.streak = r.streak;
+            this.lastClaimDate = r.lastClaimDate;
+            this.persistLocal();
+            return { ok: true, already: r.already };
+          }
+        } catch {
+          // 后端临时不可用 → 降级到本地逻辑（跟下面浏览器预览同路径）
+        }
+      }
+      // 降级路径：localStorage 本地逻辑（浏览器预览 / 后端不可用）
       const today = todayStr();
       const yest = dateBack(1);
       const alreadyToday = this.lastClaimDate === today;
       const alreadyCard = !!this.claimed[id];
-      // 点亮这张卡（当日首次领取才推进连续天数）
       if (!alreadyToday) {
-        if (this.lastClaimDate === yest) this.streak = Math.max(1, this.streak + 1);
-        else this.streak = 1;
+        this.streak = this.lastClaimDate === yest ? Math.max(1, this.streak + 1) : 1;
         this.lastClaimDate = today;
-      } else if (!this.claimed[id]) {
-        // 今天已领过别的卡，这张也点亮，但连续天数不再增加
-        this.streak = Math.max(1, this.streak);
       }
       this.claimed = { ...this.claimed, [id]: today };
       this.persist();

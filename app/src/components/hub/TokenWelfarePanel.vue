@@ -90,12 +90,19 @@ function probeTip(id: string): string {
   return parts.join(" · ");
 }
 
-/** 领取一张卡（点亮 + 推进连续天数），随后弹详情引导去官方页领取 */
-function claim(c: WelfareCampaign) {
-  const r = store.claim(c.id);
+/** 领取一张卡（点亮 + 推进连续天数 + 闪光爆点反馈），随后弹详情引导去官方页领取 */
+const flashingId = ref<string | null>(null);
+async function claim(c: WelfareCampaign) {
+  // 光效：先让按钮有个微反馈（CSS :active 不够，手动加 class 更可控）
+  const r = await store.claim(c.id);
   if (r.already) {
     toast.push(`「${c.platform}」今天已经点亮过啦～`, 2600);
   } else {
+    // 领取成功 → 触发闪光爆点（0.8s 后自动清除）
+    flashingId.value = c.id;
+    setTimeout(() => {
+      flashingId.value = null;
+    }, 820);
     toast.push(`✅ 已点亮「${c.platform}」卡牌！连续 ${store.effectiveStreak} 天`, 3200);
   }
   detail.value = c;
@@ -250,7 +257,11 @@ function demoLightAll() {
         v-for="c in store.campaigns"
         :key="c.id"
         class="tw-card-wrap"
-        :class="{ 'is-claimed': store.isClaimed(c.id), 'is-new': store.newCardIds.includes(c.id) }"
+        :class="{
+          'is-claimed': store.isClaimed(c.id),
+          'is-new': store.newCardIds.includes(c.id),
+          'is-flashing': flashingId === c.id,
+        }"
         @click="openDetail(c)"
       >
         <div class="tw-card-inner">
@@ -431,15 +442,17 @@ function demoLightAll() {
   justify-content: center;
   font-size: 15px;
   font-weight: 800;
-  color: #0b0e14;
-  background: linear-gradient(135deg, #e9eef7, #c3c9d6);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: #cfe3ff;
+  background: linear-gradient(135deg, #1a3050, #0e1a2e);
+  border: 1px solid rgba(120, 160, 220, 0.45);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
 }
-.tw-level-badge.lv1 { background: linear-gradient(135deg, #8ec5ff, #4d8dff); color: #06121f; }
-.tw-level-badge.lv2 { background: linear-gradient(135deg, #ffe08a, #f0a30a); color: #2a1a00; }
+.tw-level-badge.lv1 { background: linear-gradient(135deg, #1a4080, #0d2050); color: #cfe3ff; border-color: rgba(90, 160, 255, 0.65); box-shadow: 0 0 20px rgba(90, 160, 255, 0.35), 0 6px 18px rgba(0,0,0,0.5); }
+.tw-level-badge.lv2 { background: linear-gradient(135deg, #5a4010, #2a1e08); color: #ffe4a3; border-color: rgba(240, 190, 90, 0.7); box-shadow: 0 0 22px rgba(240, 190, 90, 0.35), 0 6px 18px rgba(0,0,0,0.5); }
 .tw-level-badge.lv3 {
   background: conic-gradient(from 0deg, #ff6bd6, #be78ff, #6bd6ff, #ff6bd6);
   color: #14061f;
+  border: 1px solid rgba(190, 120, 255, 0.8);
   animation: tw-badge-spin 4s linear infinite;
 }
 @keyframes tw-badge-spin { to { filter: hue-rotate(360deg); } }
@@ -586,6 +599,42 @@ function demoLightAll() {
     0 0 26px rgba(0, 255, 170, 0.35),
     inset 0 0 18px rgba(0, 255, 170, 0.12);
 }
+
+/* ===================== 🎆 领取成功光效 ===================== */
+/* 1. 卡片整体：短暂放大 + 微抖 + 亮度脉冲 */
+.tw-card-wrap.is-flashing {
+  animation: tw-claim-burst 0.82s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes tw-claim-burst {
+  0%   { transform: scale(1); }
+  12%  { transform: scale(1.12) rotate(1.2deg); filter: brightness(1.5) saturate(1.6); }
+  24%  { transform: scale(0.97) rotate(-0.8deg); }
+  36%  { transform: scale(1.06) rotate(0.4deg); }
+  55%  { transform: scale(1); filter: brightness(1.25) saturate(1.3); }
+  100% { transform: scale(1); filter: brightness(1) saturate(1); }
+}
+/* 2. 卡面爆炸式发光：金色光环 + 青蓝光环从中心向外扩散 */
+.tw-card-wrap.is-flashing .tw-face {
+  animation: tw-claim-ring 0.82s ease-out;
+}
+@keyframes tw-claim-ring {
+  0%   { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0.9), 0 0 0 0 rgba(90, 160, 255, 0.7); }
+  30%  { box-shadow: 0 0 0 14px rgba(255, 220, 120, 0.55), 0 0 0 28px rgba(90, 160, 255, 0.35); }
+  60%  { box-shadow: 0 0 0 28px rgba(255, 220, 120, 0.12), 0 0 0 52px rgba(90, 160, 255, 0.05); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0), 0 0 0 0 rgba(90, 160, 255, 0); }
+}
+/* 3. 卡片背面：翻牌瞬间叠加额外金色光晕 */
+.tw-card-wrap.is-flashing.is-claimed .tw-back {
+  animation: tw-back-glow 0.6s ease-out;
+}
+@keyframes tw-back-glow {
+  0%   { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0.8), 0 0 24px rgba(255, 220, 120, 0.5); }
+  50%  { box-shadow: 0 0 0 20px rgba(255, 220, 120, 0.3), 0 0 44px rgba(255, 220, 120, 0.75); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 220, 120, 0), 0 8px 24px rgba(0, 0, 0, 0.5); }
+}
+/* 4. 领取按钮微反馈：点击瞬间缩放 */
+.tw-claim-btn:active { transform: scale(0.92) !important; }
+
 /* 「✨ 新发现」角标：霓虹渐变 + 流光扫过 */
 .tw-new-badge {
   position: absolute;
@@ -693,15 +742,15 @@ function demoLightAll() {
   background: linear-gradient(160deg, #281638 0%, #1a0e28 100%);
   box-shadow: 0 0 30px rgba(190, 120, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
-/* 闪卡流光：斜向高光扫过 */
+/* 闪卡流光：斜向高光扫过（带色调，暗底不突兀） */
 .tw-shine {
   position: absolute;
   inset: -50%;
   background: linear-gradient(
     115deg,
     transparent 38%,
-    rgba(255, 255, 255, 0.85) 48%,
-    rgba(255, 255, 255, 0.2) 54%,
+    rgba(200, 215, 255, 0.55) 48%,
+    rgba(200, 215, 255, 0.15) 54%,
     transparent 62%
   );
   transform: translateX(-120%);

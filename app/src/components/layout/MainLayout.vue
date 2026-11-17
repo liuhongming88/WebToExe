@@ -356,7 +356,8 @@ async function handleDroppedFiles(paths: string[]) {
   if (!paths.length) return;
   const contents: string[] = [];
   const messages: string[] = [];
-  const dropped: string[] = []; // 成功注入的文件名，用于 toast
+  const dropped: string[] = []; // 成功注入的文件名
+  const imagePaths: string[] = []; // 图片路径 → pendingImagePaths
 
   for (const p of paths) {
     const kind = classifyDroppedPath(p);
@@ -365,7 +366,8 @@ async function handleDroppedFiles(paths: string[]) {
       continue;
     }
     if (kind === "image") {
-      messages.push(`🖼️ 检测到图片：${p}（主脑对话暂不支持多模态，图片已在开发者工具内记录）`);
+      imagePaths.push(p);
+      dropped.push(p.split(/[\\/]/).pop() || p);
       continue;
     }
     if (kind === "skip") {
@@ -390,18 +392,36 @@ async function handleDroppedFiles(paths: string[]) {
   // 日志提示（即使没成功读取也给反馈，不让用户石沉大海）
   for (const m of messages) logs.push("SYS", m, "warn");
 
-  if (contents.length === 0) return;
+  // 🖼️ 图片 → 存到 agent store pendingImagePaths，发送时先注图
+  if (imagePaths.length > 0) {
+    // 从 agent store 拿已有图片（多次拖拽累加）
+    const agentStore = useAgentStore();
+    agentStore.pendingImagePaths.push(...imagePaths.slice(0, 9 - agentStore.pendingImagePaths.length));
+    logs.push(
+      "SYS",
+      `🖼️ 已附加 ${imagePaths.length} 张图片到待发送队列（共 ${agentStore.pendingImagePaths.length} 张），发送时会先注图再发文字`,
+      "ok",
+    );
+  }
 
-  // 把所有注入内容 + 用户原始输入拼好，替换/追加到 brainInput
-  const injection = contents.join("\n\n");
+  if (contents.length === 0 && imagePaths.length === 0) return;
+
+  // 把文本注入内容 + 图片提示 + 用户原始输入拼好，替换/追加到 brainInput
+  const parts: string[] = [];
+  if (imagePaths.length > 0) {
+    parts.push(`【系统已附加 ${imagePaths.length} 张图片】发送时自动注入网页 AI 多模态附件框`);
+  }
+  if (contents.length > 0) {
+    parts.push(contents.join("\n\n"));
+  }
   const existing = brainInput.value.trim();
   brainInput.value = existing
-    ? `${injection}\n\n【用户原始需求】\n${existing}`
-    : `${injection}\n\n请基于以上文件内容帮我处理。`;
+    ? `${parts.join("\n\n")}\n\n【用户原始需求】\n${existing}`
+    : `${parts.join("\n\n")}\n\n${imagePaths.length > 0 ? "请结合上面的图片和文件内容帮我处理。" : "请基于以上文件内容帮我处理。"}`;
 
   logs.push(
     "SYS",
-    `✅ 已自动注入 ${dropped.length} 个文件到输入框：${dropped.join("、")}`,
+    `✅ 已注入 ${contents.length} 个文件${imagePaths.length > 0 ? ` + ${imagePaths.length} 张图片` : ""}到输入框`,
     "ok",
   );
 

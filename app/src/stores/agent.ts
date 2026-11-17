@@ -1357,6 +1357,8 @@ export const useAgentStore = defineStore("agent", {
     status: "待命：在中间网页提问即可开始",
     /** 防封延时倒计时（秒） */
     countdown: 0,
+    /** 拖拽注入的待发送图片绝对路径列表 → routeAndSend 先注图再发文字 */
+    pendingImagePaths: [] as string[],
     /** 网页注入脚本是否已就绪 */
     webReady: false,
     /** 网页桥接最近一条状态消息 */
@@ -2179,6 +2181,23 @@ export const useAgentStore = defineStore("agent", {
       // 🥢 双保险·自动预读本地文件：用户输入里只要带绝对路径（D:\xxx、C:\xxx），
       // 就自动把文件内容读出来拼到 Prompt 前面，不让大模型瞎猜或反问用户要内容。
       text = await autoPrefetchLocalFiles(text);
+      // 🖼️ 多模态：有拖拽注入的图片 → 先调 sendWebImage 注图（prompt 空串只注图不发），
+      // 然后走正常 routeAndSend 发文字 prompt。最多 9 张图，单张 ≤20MB（Rust 端校验）。
+      if (this.pendingImagePaths.length > 0) {
+        const imgs = this.pendingImagePaths.slice(0, 9);
+        this.pendingImagePaths = []; // 先清空，防重复注图
+        const imgLog = useLogStore();
+        imgLog.push("SYS", `🖼️ 正在向网页 AI 附加 ${imgs.length} 张图片…`);
+        try {
+          for (const p of imgs) {
+            // prompt 传空串 → Rust 端 Some("") → JS 端只注图不发 prompt
+            await api.sendWebImage(p, "");
+          }
+          imgLog.push("SYS", `✅ ${imgs.length} 张图片已附加到网页 AI，将跟文字一起发送`, "ok");
+        } catch (e) {
+          imgLog.push("SYS", `⚠️ 图片附加失败：${errMsg(e)}，将仅发送文字`, "warn");
+        }
+      }
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       const log = useLogStore();

@@ -3781,9 +3781,14 @@
         return false;
       }
       status("file-attached", "已附加图片：" + String(fileName || "screenshot.png"));
-      setTimeout(function () {
-        sendPrompt(String(prompt || "请参考这张图片，帮我写出对应的程序。"));
-      }, 1200);
+      // prompt 为空串/whitespace → 只注图不发 prompt（等后续文字一起发）
+      // prompt 有值 → 1.2s 后自动发送
+      var p = prompt === null || prompt === undefined ? null : String(prompt);
+      if (p && p.trim()) {
+        setTimeout(function () {
+          sendPrompt(p);
+        }, 1200);
+      }
       return true;
     } catch (e) {
       status("upload-failed", "附加图片失败：" + (e && e.message ? e.message : e));
