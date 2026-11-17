@@ -64,7 +64,16 @@
     petMiniEmoji: $("pet-mini-emoji"),
     petLabel: $("pet-label"),
     petMood: $("pet-mood"),
-    petSub: $("pet-sub")
+    petSub: $("pet-sub"),
+    // 扫码相关
+    btnScan: $("btn-scan"),
+    btnScanClose: $("btn-scan-close"),
+    btnScanFlash: $("btn-scan-flash"),
+    btnScanSwitch: $("btn-scan-switch"),
+    screenScan: $("screen-scan"),
+    scanHint: $("scan-hint"),
+    scanError: $("scan-error"),
+    qrReader: $("qr-reader")
   };
 
   // ---------- 状态 ----------
@@ -83,7 +92,11 @@
   var activeStreamEl = null;   // 正在追加的 stream 气泡
   var activeStreamPre = null;  // stream 气泡内的 pre（chunk 累加点）
   var pendingArgCmd = null;
-  var lastTaskId = null;       // 最近一次受理的任务 id（heartbeat 上报用）
+  var lastTaskId = null;
+  // 扫码状态
+  var qrCodeInstance = null;       // html5-qrcode Html5Qrcode 实例
+  var currentCamera = "environment"; // 或 "user"
+  var scanning = false;           // 扫码是否进行中
 
   // ============================================================
   // 工具
@@ -773,6 +786,19 @@
       el.composer.selectionStart = el.composer.selectionEnd = el.composer.value.length;
     });
 
+    // 扫码事件绑定
+    el.btnScan.addEventListener("click", startScan);
+    el.btnScanClose.addEventListener("click", stopScan);
+    el.btnScanSwitch.addEventListener("click", function () {
+      currentCamera = currentCamera === "environment" ? "user" : "environment";
+      restartScan();
+    });
+
+    // 页面可见性变化 → 暂停/恢复扫码
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "hidden" && scanning) stopScan();
+    });
+
     // 二维码带码 → 自动连接
     if (q.pair) {
       setTimeout(function () {
@@ -780,6 +806,166 @@
         connectFromForm();
       }, 400);
     }
+  }
+
+  // ============================================================
+  // 扫码（html5-qrcode）
+  // ============================================================
+  function showScanError(msg) {
+    el.scanError.hidden = !msg;
+    el.scanError.textContent = msg || "";
+  }
+
+  function startScan() {
+    // 检查 html5-qrcode 是否加载
+    if (typeof Html5Qrcode === "undefined") {
+      toast("扫码库加载失败，请刷新页面重试");
+      return;
+    }
+    showScanError("");
+    el.screenScan.hidden = false;
+    scanning = true;
+    el.scanHint.textContent = "正在启动摄像头…";
+
+    var config = {
+      fps: 10,
+      qrbox: function (vw, vh) {
+        var side = Math.min(vw, vh) * 0.55;
+        return { width: side, height: side };
+      },
+      aspectRatio: 1.0
+    };
+
+    Html5Qrcode.getCameras().then(function (devices) {
+      // 至少有 1 个摄像头 → 可以显示切换按钮
+      if (devices.length >= 2) el.btnScanSwitch.hidden = false;
+      else el.btnScanSwitch.hidden = true;
+
+      qrCodeInstance = new Html5Qrcode("qr-reader");
+      el.scanHint.textContent = "将二维码对准摄像头";
+
+      qrCodeInstance.start(
+        currentCamera === "environment" ? { facingMode: "environment" } : "user",
+        config,
+        onQrCodeDecoded,
+        function (err) {
+          // 非致命错误（还在扫描中）
+        }
+      ).then(function () {
+        scanning = true;
+      }).catch(function (err) {
+        scanning = false;
+        var msg = String(err && err.message ? err.message : err);
+        if (/not.*allowed|denied|permission/i.test(msg)) {
+          showScanError("摄像头权限被拒绝，请在系统设置里允许摄像头");
+        } else if (/NotFoundError|no.*device|camera/i.test(msg)) {
+          showScanError("没找到摄像头设备");
+        } else {
+          showScanError("启动摄像头失败：" + msg);
+        }
+      });
+    }).catch(function (err) {
+      var msg = String(err && err.message ? err.message : err);
+      showScanError("枚举摄像头失败：" + msg);
+    });
+  }
+
+  function stopScan() {
+    scanning = false;
+    if (qrCodeInstance) {
+      qrCodeInstance.stop().then(function () {
+        qrCodeInstance.clear();
+      }).catch(function () {});
+      qrCodeInstance = null;
+    }
+    el.screenScan.hidden = true;
+    showScanError("");
+  }
+
+  function restartScan() {
+    stopScan();
+    setTimeout(startScan, 250);
+  }
+
+  /** 扫码结果回调：桌面端二维码格式：
+   *    https://wte.app/pair?host=192.168.1.100&port=8787&pair=xxxxxx
+   *  或纯 JSON：{"host":"192.168.1.100","port":8787,"pair":"xxxxxx"}
+   *  或纯 URL 参数串：?host=xxx&port=xxx&pair=xxx
+   */
+  function onQrCodeDecoded(raw) {
+    try {
+      var cfg = parseQrPayload(raw);
+      if (!cfg || !cfg.pair) {
+        showScanError("二维码里没找到配对码，确认是桌面端生成的？");
+        return;
+      }
+      // 停扫码
+      stopScan();
+      // 填表单
+      fillForm(cfg);
+      toast("扫码成功，正在连接…");
+      setTimeout(connectFromForm, 400);
+    } catch (e) {
+      showScanError("解析二维码失败：" + e.message);
+    }
+  }
+
+  function parseQrPayload(raw) {
+    if (!raw) return null;
+    raw = String(raw).trim();
+
+    // 1. JSON 格式 {"host":"...","port":...,"pair":"..."}
+    if (raw.charAt(0) === "{" || raw.charAt(0) === "[") {
+      try {
+        var obj = JSON.parse(raw);
+        return {
+          host: obj.host || obj.ip || "",
+          port: obj.port || "",
+          path: obj.path || "/v1/ws",
+          pair: obj.pair || obj.token || obj.code || ""
+        };
+      } catch (e) { /* fallthrough */ }
+    }
+
+    // 2. URL 格式（带 ? 或 #/）
+    var questionIdx = raw.indexOf("?");
+    var hashIdx = raw.indexOf("#");
+    var startIdx = -1;
+    if (questionIdx >= 0) startIdx = questionIdx + 1;
+    if (hashIdx >= 0) {
+      var afterHash = hashIdx + 1;
+      var qInHash = raw.indexOf("?", afterHash);
+      if (qInHash >= 0) startIdx = qInHash + 1;
+      else if (questionIdx < 0) {
+        // #/pair?host=... 这种
+        var hashQ = raw.indexOf("?", hashIdx);
+        if (hashQ >= 0) startIdx = hashQ + 1;
+      }
+    }
+
+    // 3. 纯参数串 host=xxx&port=xxx&pair=xxx
+    if (startIdx < 0 && /[&?=]/.test(raw)) {
+      startIdx = 0;
+    }
+
+    var qs = startIdx >= 0 ? raw.slice(startIdx) : "";
+    if (!qs) return null;
+
+    var params = {};
+    qs.split("&").forEach(function (kv) {
+      var i = kv.indexOf("=");
+      if (i < 0) return;
+      var k = decodeURIComponent(kv.slice(0, i));
+      var v = decodeURIComponent(kv.slice(i + 1));
+      if (!(k in params)) params[k] = v;
+    });
+
+    return {
+      host: params.host || params.ip || "",
+      port: params.port || "",
+      path: params.path || "/v1/ws",
+      pair: params.pair || params.token || params.code || ""
+    };
   }
 
   document.addEventListener("DOMContentLoaded", init);
