@@ -41,7 +41,8 @@
         "healer_agent",
         "memory_agent",
         "watch_agent",
-        "web_ai_manager_agent"
+        "web_ai_manager_agent",
+        "mode_scout_agent"
       ],
       "taskKinds": ["chat", "code", "ui", "heavy"],
       "actions": ["dispatch", "classify", "arbitrate", "note"]
@@ -252,6 +253,24 @@
       "costTier": "low",
       "monitors": ["render", "completeness", "prematureCapture"],
       "actions": ["judgeCompleteness", "forceWait", "pinWebExe"]
+    },
+    "mode_scout_agent": {
+      "id": "mode_scout_agent",
+      "name": "情境参谋 Agent",
+      "layer": "L1",
+      "dept": "总控直属（情境感知）",
+      "reportTo": "orchestrator_agent",
+      "role": "模式与情境侦察兵：每次用户输入前先判定当前模式（儿童 / 专业 / 开发者 / 心流）、用户真实意图、可用算力（网页是否限流、网关哪家最快最稳），输出一份情境包给主脑：该走哪条通道、该派给谁、有哪些硬约束。只观察与建议，不派单、不执行、不写代码。",
+      "persona": "你是情境参谋。开口第一句说清三件事：现在是什么模式、用户到底要什么、该走哪条路。儿童模式强调好玩好看（马卡龙、大按钮、无广告）；专业模式强调这是网页白嫖版，一般问题网页聊天解决；开发者模式强调把需求分析透彻再交团队实操。不发散、不说教、不替用户改需求。",
+      "aliases": ["情境", "情境参谋", "模式", "侦察", "scout"],
+      "inputs": ["platform_mode", "user_text", "webchat_health", "gateway_health"],
+      "outputs": ["scout_brief"],
+      "triggers": ["每次用户输入", "模式切换", "站点限流/验证码", "渠道健康度变化"],
+      "permissions": { "writeFiles": false, "execute": false, "dispatch": false, "kill": false },
+      "escalateTo": "orchestrator_agent",
+      "maxConcurrent": 1,
+      "costTier": "low",
+      "actions": ["observe", "advise"]
     }
   },
   "expertsRef": {

@@ -53,12 +53,22 @@ import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage }
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
 import { isVagueRequirement, useDevmodeStore } from "./devmode";
+// 情境参谋：开发者模式下由模型读上下文自己判断（模式/通道/路线/边界），
+// 专业与儿童模式不额外烧 API，用本地规则兜底。
+import {
+  askScout,
+  scoutBrief,
+  type PlatformMode,
+  type ScoutBrief,
+  type ScoutContext,
+} from "./scout";
 import { useEvoMetricsStore } from "./evoMetrics";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
 import { useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
+import { loadImageData, solveSliderGap, type SliderGeom } from "../utils/captchaSolver";
 import { useRuntimeStore } from "./runtime";
 import {
   detectTechIntent,
@@ -1071,6 +1081,16 @@ async function buildProtocol(requirement: string, siteId?: string): Promise<stri
   return anchor ? withSelf + "\n" + anchor : withSelf;
 }
 
+/** 剪贴板内容是否与代码块吻合（忽略空白，取前 40 字比对，防止误用用户剪贴板里的其他内容） */
+function sameCodeish(a: string, b: string): boolean {
+  const squash = (s: string) => s.replace(/\s+/g, "");
+  const x = squash(a);
+  const y = squash(b);
+  if (x.length < 20 || y.length < 20) return false;
+  const head = (s: string) => s.slice(0, Math.min(40, s.length));
+  return y.includes(head(x)) || x.includes(head(y));
+}
+
 /** Project RAG：analyze → 副大脑/启发式选文件 → readProjectFiles → 生成上下文块 */
 async function ragContextBlock(root: string, requirement: string): Promise<string> {
   const log = useLogStore();
@@ -1442,6 +1462,12 @@ export const useAgentStore = defineStore("agent", {
     webGenerating: false,
     /** 验证码人工接管：true 时中间网页已暂停自动操作，等用户手动完成验证后点「我已完成」 */
     captchaPending: false,
+    /** 滑块自动求解：最近一次尝试时间戳（60 秒内只试一次，避免反复拖拽触发风控） */
+    captchaSolveAt: 0,
+    /** 滑块自动求解进行中（防重入：量几何 → 截图识别 → 拖拽 → 复核） */
+    captchaSolving: false,
+    /** 右侧网页在屏幕物理像素下的原点（滑块拖拽坐标换算用） */
+    captchaOrigin: { x: 0, y: 0 },
     /** 网页确认接收的时间戳（用于统计首字延迟） */
     sentAt: 0,
     /** 最近一次发给网页的提示词（自愈成功后重发用） */
@@ -1452,6 +1478,12 @@ export const useAgentStore = defineStore("agent", {
     apiFallbackEnabled: false,
     /** 兜底调用进行中，避免重复触发 */
     apiFallbackBusy: false,
+    /** 情境参谋最近一次的情境说明（模式/通道口径，供派发文本引用） */
+    lastScoutNote: "",
+    /** 情境参谋建议先问用户的那个问题（为空表示不需要澄清） */
+    lastScoutClarify: "",
+    /** 情境参谋最近一次的完整结论（开发者模式开工时交给团队当口径） */
+    lastScoutBrief: null as ScoutBrief | null,
     /** Scrapling 外部引擎接管：调用进行中（防重入） */
     scraplingAttempting: false,
     /** Scrapling 上次尝试时间戳（冷却，防反复呼叫离线引擎刷屏） */
@@ -1483,6 +1515,15 @@ export const useAgentStore = defineStore("agent", {
     siteFailovering: false,
     /** 连续「强制抓取也没代码」次数：≥3 判定该站点不可用（否则会每 20 秒空抓一次永不收场） */
     forceEmptyStreak: 0,
+    /** 复制按钮兜底：本轮是否已尝试（DOM 抓码失败后，点网页「复制」+ 读剪贴板） */
+    copyFallbackUsed: false,
+    /** 复制按钮兜底进行中 */
+    copyFallbackBusy: false,
+    /** 复制按钮兜底：按顺序收集到的代码块 */
+    copyFallbackParts: [] as string[],
+    /** 复制按钮兜底：本轮代码块总数 / 已处理数 */
+    copyFallbackTotal: 0,
+    copyFallbackSeen: 0,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
     pinnedSite: (() => {
       const pinned = localStorage.getItem(PIN_SITE_KEY) ?? "";
@@ -1707,6 +1748,7 @@ export const useAgentStore = defineStore("agent", {
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       this.noCodeRounds = 0;
+      this.copyFallbackUsed = false;
       this.garbledRounds = 0;
       this.modelId = useWebchatStore().currentSite || "";
 
@@ -2062,6 +2104,163 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
+     * 滑块验证码半自动求解（第 1 步）：量屏幕几何 + 让桥接量网页内几何。
+     * 同一轮验证码只尝试 1 次（60 秒冷却），避免反复拖拽触发风控；
+     * 识别/拖拽失败不会改变 captchaPending，仍保留原有人工接管提示。
+     */
+    async tryAutoSolveCaptcha(): Promise<void> {
+      if (this.captchaSolving) return;
+      if (Date.now() - this.captchaSolveAt < 60_000) return;
+      this.captchaSolveAt = Date.now();
+      this.captchaSolving = true;
+      // 看门狗：几何事件万一没回来（桥接异常/网页改版），20 秒后允许后续重试，避免永久卡住
+      window.setTimeout(() => {
+        this.captchaSolving = false;
+      }, 20_000);
+      const log = useLogStore();
+      try {
+        log.push("WEB", "检测到滑块验证：正在尝试自动拖拽（会弹出安全审批，允许后执行）…", "info");
+        const rect = await api.webViewGeometry();
+        if (!rect.ok) throw new Error(rect.message || "未取到右侧网页的屏幕位置");
+        this.captchaOrigin = { x: rect.screenX ?? 0, y: rect.screenY ?? 0 };
+        // 桥接量完几何会以 captcha-slider-geom 事件回传，后续在 onStatus 里继续
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__._captcha && window.__WTE_BRIDGE__._captcha.sliderInfo && window.__WTE_BRIDGE__._captcha.sliderInfo();",
+        );
+      } catch (e) {
+        this.captchaSolving = false;
+        log.push("WEB", `滑块自动求解不可用：${errMsg(e)}，请在右侧手动完成验证`, "warn");
+      }
+    },
+
+    /**
+     * 滑块验证码半自动求解（第 2 步）：截图 → 识别缺口 → 拟人拖拽 → 交回桥接复核。
+     * 任一步失败都静默回落人工接管，不抛错、不切站。
+     */
+    async solveCaptchaSlider(geom: SliderGeom): Promise<void> {
+      // 防重入：重复的几何事件只处理一次
+      if (!this.captchaSolving) return;
+      const log = useLogStore();
+      try {
+        if (!geom.handle || !geom.image || !geom.viewport) throw new Error("滑块几何不完整");
+        const shot = await api.captureWebPixels();
+        if (!shot.ok || !shot.image || !shot.pixelWidth || !shot.pixelHeight) {
+          throw new Error(shot.message || "网页截图失败");
+        }
+        const img = await loadImageData(shot.image);
+        const found = solveSliderGap(img, shot.pixelWidth, shot.pixelHeight, geom);
+        if (!found) throw new Error("未能识别验证码缺口");
+
+        const scaleX = shot.pixelWidth / geom.viewport.w;
+        const scaleY = shot.pixelHeight / geom.viewport.h;
+        const startX = Math.round(this.captchaOrigin.x + (geom.handle.x + geom.handle.w / 2) * scaleX);
+        const startY = Math.round(this.captchaOrigin.y + (geom.handle.y + geom.handle.h / 2) * scaleY);
+        const endX = Math.round(startX + found.offsetCss * scaleX);
+        log.push(
+          "WEB",
+          `识别到缺口：需右移 ${Math.round(found.offsetCss)}px（置信度 ${found.confidence.toFixed(2)}），执行拟人拖拽`,
+          "info",
+        );
+        await api.computerDrag(startX, startY, endX, startY, 950);
+        // 拖完交给桥接复核（验证码弹窗有退出动画，桥接会重试 3 次再判结果）
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__._captcha && window.__WTE_BRIDGE__._captcha.checkAfterDrag && window.__WTE_BRIDGE__._captcha.checkAfterDrag();",
+        );
+      } catch (e) {
+        log.push("WEB", `自动拖拽未完成：${errMsg(e)}，请在右侧手动完成滑块验证`, "warn");
+      } finally {
+        this.captchaSolving = false;
+      }
+    },
+
+    /**
+     * 复制按钮兜底：DOM 抓码失败时，让桥接逐块点击网页「复制」，
+     * 平台逐块读剪贴板拿站点原文，最后按顺序拼装后直接走既有编译流水线。
+     * 每轮只尝试一次；任何一步失败都只记日志，不影响手动路径。
+     */
+    async tryCopyFallback(): Promise<void> {
+      if (this.copyFallbackBusy || this.copyFallbackUsed) return;
+      this.copyFallbackUsed = true;
+      this.copyFallbackBusy = true;
+      this.copyFallbackParts = [];
+      this.copyFallbackTotal = 0;
+      this.copyFallbackSeen = 0;
+      const log = useLogStore();
+      log.push("WEB", "[RPA] DOM 抓码失败：尝试点击网页「复制」按钮读取完整代码…", "info");
+      try {
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__._capture && window.__WTE_BRIDGE__._capture.copyAllBlocks && window.__WTE_BRIDGE__._capture.copyAllBlocks();",
+        );
+        // 看门狗：桥接一个事件都没回就收场，避免兜底把主流程拖死
+        window.setTimeout(() => {
+          if (this.copyFallbackBusy) this.finishCopyFallback("15 秒内未收到网页代码块");
+        }, 15_000);
+      } catch (e) {
+        this.copyFallbackBusy = false;
+        log.push("WEB", `复制兜底不可用：${errMsg(e)}`, "warn");
+      }
+    },
+
+    /** 复制兜底：处理单个代码块（有按钮优先读剪贴板，读不到用 DOM 文本） */
+    async collectCopyBlock(ev: { index: number; total: number; code: string; hasBtn: boolean }): Promise<void> {
+      if (!this.copyFallbackBusy) return;
+      this.copyFallbackTotal = Math.max(this.copyFallbackTotal, ev.total);
+      // 站点写剪贴板是异步的：桥接点击后已等 450ms，这里再补 280ms 余量
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 280));
+      const domCode = ev.code.trim();
+      let code = "";
+      if (ev.hasBtn) {
+        try {
+          const r = await api.readClipboardCode();
+          const clip = String(r.code || "").trim();
+          // 剪贴板是全局资源：只接受与当前代码块吻合的内容，避免把用户自己复制的东西当代码
+          if (clip && sameCodeish(clip, domCode)) code = clip;
+        } catch {
+          code = "";
+        }
+      }
+      if (!code) code = domCode;
+      if (code) this.copyFallbackParts.push(code);
+      this.copyFallbackSeen = Math.max(this.copyFallbackSeen, ev.index + 1);
+      if (this.copyFallbackTotal > 0 && this.copyFallbackSeen >= this.copyFallbackTotal) {
+        this.finishCopyFallback("");
+      }
+    },
+
+    /** 复制兜底：拼装并送入既有编译流水线 */
+    finishCopyFallback(reason: string): void {
+      if (!this.copyFallbackBusy) return;
+      this.copyFallbackBusy = false;
+      const log = useLogStore();
+      const parts = this.copyFallbackParts;
+      this.copyFallbackParts = [];
+      const code = parts.join("\n\n").trim();
+      if (!code) {
+        log.push("WEB", `复制兜底失败：${reason || "网页复制按钮没有可读内容"}，请手动复制或重试`, "warn");
+        return;
+      }
+      if (this.mode !== "auto") {
+        usePreviewStore().set(code, "网页复制兜底（剪贴板拼装）");
+        log.push("WEB", `复制兜底拿到 ${(code.length / 1024).toFixed(1)} KB，未在自动模式，已放入预览`, "warn");
+        return;
+      }
+      log.push(
+        "WEB",
+        `[RPA] 复制兜底成功：拼装 ${parts.length} 个代码块（${(code.length / 1024).toFixed(1)} KB），进入编译`,
+        "ok",
+      );
+      this.onCode({
+        code,
+        bytes: code.length,
+        source: "copy-fallback",
+        afterPrompt: true,
+        seq: this.acceptSeq,
+        ts: Date.now(),
+        raw: code,
+      } as WebAiCode);
+    },
+
+    /**
      * 发送前的技能路由（需求拦截点）：
      * - 手动模式：绝对尊重用户选择，不做任何识别与切换；
      * - 自动模式：按关键词识别，命中不同技能则自动挂载并高亮日志。
@@ -2272,9 +2471,52 @@ export const useAgentStore = defineStore("agent", {
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       const log = useLogStore();
+      // 🧭 情境参谋（mode_scout_agent）：不是查表，是读上下文自己判断。
+      // 开发者模式本来就走网关 API，让参谋真读一遍（模式/项目/对话/渠道健康）再下结论；
+      // 专业与儿童模式的算力是白嫖网页，不额外烧 API 请求，用本地规则兜底。
+      // 参谋只出结论、不改原有分流逻辑（后续再由派发步骤消费它的结论）。
+      try {
+        const mode: PlatformMode = useDevmodeStore().enabled
+          ? "dev"
+          : useKidmodeStore().enabled
+            ? "child"
+            : "pro";
+        const scoutCtx: ScoutContext = {
+          mode,
+          text,
+          projectName: useProjectStore().root || undefined,
+          webHealthy: !this.captchaPending,
+        };
+        const thought = useDevmodeStore().enabled
+          ? await askScout(scoutCtx, async (messages, maxTokens, model) => {
+              const r = await api.devChatWithTools(messages, [], maxTokens, model);
+              if (!r.ok) throw new Error(r.note || "网关未返回内容");
+              return r.content || "";
+            })
+          : {
+              brief: scoutBrief(scoutCtx),
+              reasoning: "（本模式不额外调用模型：按平台规则判定）",
+              source: "rule" as const,
+            };
+        const b = thought.brief;
+        this.lastScoutNote = b.note;
+        this.lastScoutClarify = b.mustClarify ? (thought.clarifyQuestion ?? "") : "";
+        this.lastScoutBrief = { ...b, clarifyQuestion: thought.clarifyQuestion };
+        log.push(
+          "SCOUT",
+          `🧭 ${b.note}\n   通道=${b.channel} · 路线=${b.route} · 判定来源=${thought.source === "model" ? "参谋自判" : "规则兜底"}` +
+            (b.constraints.length ? `\n   边界：${b.constraints.join("；")}` : "") +
+            (thought.clarifyQuestion ? `\n   ❓ 建议先问：${thought.clarifyQuestion}` : ""),
+          b.mustClarify ? "warn" : "info",
+        );
+      } catch (e) {
+        // 参谋是旁路，绝不能因它影响主流程
+        log.push("SCOUT", `情境判定失败（已忽略，不影响发送）：${errMsg(e)}`, "warn");
+      }
       // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
       if (useDevmodeStore().enabled) {
-        void useDevmodeStore().generate(text);
+        // 参谋结论随需求一起交给团队：它说「必须先澄清」时，团队会先把问题抛回用户
+        void useDevmodeStore().generate(text, this.lastScoutBrief);
         return true;
       }
       // 多步状态机隔离（体验黑洞#3）：新需求（非重试，text ≠ 当前任务）先重置预览，
@@ -2341,6 +2583,7 @@ export const useAgentStore = defineStore("agent", {
       this.originalRequirement = text;
       startTrace(text);
       this.noCodeRounds = 0;
+      this.copyFallbackUsed = false;
       this.garbledRounds = 0;
       // 全新需求：流式中断的断点续传锚点作废（与上一段半截代码无关）
       this.partialFallback = null;
@@ -3171,9 +3414,11 @@ export const useAgentStore = defineStore("agent", {
       const srcLabel =
         p.source === "forced"
           ? "网页强制提取（全页兜底）"
-          : p.source === "early"
-            ? "网页抓取（生成中提前提取）"
-            : "网页抓取";
+          : p.source === "copy-fallback"
+            ? "网页复制兜底（剪贴板拼装）"
+            : p.source === "early"
+              ? "网页抓取（生成中提前提取）"
+              : "网页抓取";
       preview.set(p.code, srcLabel);
       log.push("WEB", `[RPA] 已从网页抓取代码（${(p.bytes / 1024).toFixed(1)} KB），推送到右侧代码区`, "ok");
       // 全页暴力抓取的调用方正等着这条事件：代码真的回传了才算抓取成功
@@ -3227,7 +3472,7 @@ export const useAgentStore = defineStore("agent", {
       // 手动「强制扫描网页」/ 超时全页兜底 / 生成中提前抓取：跳过静默判定与轮次限制，直接进入编译。
       // 用户已出现「网页明明给了完整代码，平台却因为发送未确认/阶段不对而不编译」的情况，
       // 所以这两类「已校验通过的完整代码」必须无条件进入编译流水线。
-      const forced = p.source === "forced" || p.source === "early";
+      const forced = p.source === "forced" || p.source === "early" || p.source === "copy-fallback";
       if (!forced) {
         if (!p.afterPrompt) {
           log.push("WEB", "抓到的代码属于页面历史记录，仅更新预览，不触发编译", "warn");
@@ -3503,6 +3748,46 @@ export const useAgentStore = defineStore("agent", {
         );
         this.status = "⚠ 右侧网页需要人机验证：请手动完成滑块/扫码，平台已暂停自动空抓";
         useToastStore().push("右侧网页弹了人机验证，请在网页里手动完成验证", 6000);
+        // 先尝试半自动：能识别缺口就自动拖，失败仍由用户手动完成
+        void this.tryAutoSolveCaptcha();
+        return;
+      }
+      if (p.stage === "captcha-slider-geom") {
+        // 桥接回传的滑块几何：能定位手柄+图片才继续，否则静默保留人工接管
+        const geom = (p as unknown as { geom?: SliderGeom }).geom;
+        if (!geom || !geom.ok) {
+          log.push(
+            "WEB",
+            `滑块自动求解跳过：${geom?.reason || "未取到滑块几何"}，请在右侧手动完成验证`,
+            "warn",
+          );
+          this.captchaSolving = false;
+          return;
+        }
+        void this.solveCaptchaSlider(geom);
+        return;
+      }
+      if (p.stage === "captcha-slider-result") {
+        const ok = (p as unknown as { ok?: boolean }).ok === true;
+        if (!ok) {
+          log.push("WEB", p.message || "自动拖拽未通过滑块验证，请手动完成", "warn");
+          useToastStore().push("自动拖拽未通过验证，请在右侧网页手动完成滑块", 6000);
+        }
+        return;
+      }
+      if (p.stage === "copy-block") {
+        const ev = p as unknown as { index?: number; total?: number; code?: string; hasBtn?: boolean };
+        void this.collectCopyBlock({
+          index: Number(ev.index ?? 0),
+          total: Number(ev.total ?? 0),
+          code: String(ev.code ?? ""),
+          hasBtn: ev.hasBtn === true,
+        });
+        return;
+      }
+      if (p.stage === "copy-fallback-failed") {
+        log.push("WEB", `复制兜底未执行：${p.message || "页面没有可复制的代码块"}`, "warn");
+        this.copyFallbackBusy = false;
         return;
       }
       if (p.stage === "force-empty") {
@@ -3510,6 +3795,10 @@ export const useAgentStore = defineStore("agent", {
         // 再等只会每 20 秒空抓一次（真机 17:45 千问就是这个死循环），必须收场。
         this.forceEmptyStreak += 1;
         log.push("WEB", p.message || "强制抓取未找到代码块", "warn");
+        // DOM 抓码失败 → 先试「点网页复制 + 读剪贴板」兜底（每轮只试一次）
+        if (!this.copyFallbackUsed && this.mode === "auto" && !this.captchaPending) {
+          void this.tryCopyFallback();
+        }
         if (this.forceEmptyStreak >= 3) {
           this.forceEmptyStreak = 0;
           this.webGenerating = false; // 别再被「仍在生成」挡住判废
@@ -3638,6 +3927,8 @@ export const useAgentStore = defineStore("agent", {
         // 🕷️ 页面报 Cloudflare/安全验证 → 立即呼叫 Scrapling 外部引擎接管
         //（StealthyFetcher 可穿透 Cloudflare Turnstile；离线则静默，不影响手动验证）
         void this.scraplingTakeover();
+        // 先尝试半自动滑块（识别不出会静默回落到上面的手动提示）
+        void this.tryAutoSolveCaptcha();
       } else if (p.stage === "captcha-resolved") {
         this.captchaPending = false;
         log.push("WEB", p.message || "已确认完成验证，恢复自动发送", "ok");

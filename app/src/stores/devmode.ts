@@ -12,6 +12,8 @@ import { useProjectStore } from "./project";
 import { classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
+// 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
+import type { ScoutBrief } from "./scout";
 import { useSkillsStore } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
@@ -347,6 +349,58 @@ export function extractRepoUrl(text: string): string | null {
   const m = String(text || "").match(REPO_URL_RE);
   if (!m) return null;
   return m[0].replace(/[.,;:!?]+$/, "");
+}
+
+/** 多智能体团队岗位（仅开发者模式生效）。
+ *  model：网关模型池里的模型名；留空 = 沿用网关顶层 `auto`（零风险默认）。
+ *  persona：拼在 system 最前面，让同一套生成逻辑带岗位视角。
+ *  分工依据：简单直线需求走专业模式；复杂组合需求才由这群岗位协作完成。 */
+export interface DevJob {
+  id: string;
+  name: string;
+  model: string;
+  persona: string;
+}
+
+export const DEV_JOBS: Record<"chat" | "coder" | "fixer" | "reviewer", DevJob> = {
+  chat: {
+    id: "req_advisor",
+    name: "需求顾问",
+    model: "",
+    persona:
+      "你在开发者模式里担任需求顾问：只澄清需求与边界，不写代码。" +
+      "先复述交付物，再指出平台/输入输出/验收标准里的缺口，最多提 2 个最关键的问题。",
+  },
+  coder: {
+    id: "coder",
+    name: "编码工程师",
+    model: "",
+    persona:
+      "你在开发者模式里担任编码工程师：按给定方案一次写完整可用代码，" +
+      "不写 TODO、不写占位、不解释思路，直接出完整文件；编译能过是第一要求。",
+  },
+  fixer: {
+    id: "fixer",
+    name: "修复工程师",
+    model: "",
+    persona:
+      "你在开发者模式里担任修复工程师：只针对报错行做最小改动，" +
+      "禁止重构无关代码、禁止改变已通过部分的接口；修完必须能编译。",
+  },
+  reviewer: {
+    id: "reviewer",
+    name: "质检员",
+    model: "",
+    persona:
+      "你在开发者模式里担任质检员：按验收标准逐条核对代码，" +
+      "只报告可复现的问题（缺功能/边界错/资源未释放/编码乱码），不评价风格。",
+  },
+};
+
+/** 岗位模型是否可用（空串表示沿用网关 auto） */
+function jobModel(job: DevJob): string | undefined {
+  const m = (job.model || "").trim();
+  return m ? m : undefined;
 }
 
 /**
@@ -816,7 +870,17 @@ export const useDevmodeStore = defineStore("devmode", {
           "[CHAT] 意图判定：CHAT（无明确执行指令）→ 仅对话，不写文件、不编译",
         );
         const prompt = [CHAT_ONLY_SYSTEM, formatDevHistory(this.history), "", "【用户输入】", req].join("\n");
-        const r = await api.generateDevCode(prompt, skills.language, "chat");
+        this.log(
+          "sys",
+          `[TEAM] 岗位=${DEV_JOBS.chat.name} · 模型=${DEV_JOBS.chat.model || "auto"} · 仅对话不落盘`,
+        );
+        const r = await api.generateDevCode(
+          prompt,
+          skills.language,
+          "chat",
+          jobModel(DEV_JOBS.chat),
+          DEV_JOBS.chat.persona,
+        );
         usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
         if (!r.ok) {
           this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
@@ -1351,7 +1415,7 @@ export const useDevmodeStore = defineStore("devmode", {
      * 全自动 API 流水线：需求 → 网关生成 → 落盘 → 编译 → 失败回传重写（≤2 次）。
      * 任何一步都不触碰网页桥接。
      */
-    async generate(requirement: string) {
+    async generate(requirement: string, scout?: ScoutBrief | null) {
       const req = requirement.trim();
       if (!req || this.busy) return;
       const project = useProjectStore();
@@ -1368,6 +1432,14 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamCount = 0;
       await this.bindStream();
       this.log("req", `> ${req}`);
+      // 🧭 情境参谋的「先澄清」闸门：信息不足以定验收标准时，把问题抛给用户，
+      // 而不是带着猜测开工——这是参谋结论第一次真正管住执行，不是只写日志。
+      if (scout?.mustClarify && scout.clarifyQuestion) {
+        this.log("warn", `[SCOUT] 先确认再开工：${scout.clarifyQuestion}`);
+        this.rememberTurn(req, scout.clarifyQuestion);
+        this.busy = false;
+        return;
+      }
       try {
         // 需求理解：开发者模式同样先结构化 + 能力探测，把环境契约叠在 CONSTRAINT 之后
         const requirement = useRequirementStore();
@@ -1410,7 +1482,17 @@ export const useDevmodeStore = defineStore("devmode", {
         const historyCtx = formatDevHistory(this.history);
         const projectMem = project.root ? useMemoryStore().projectPromptBlock(project.root) : "";
         const memCtx = projectMem ? `\n${projectMem}\n` : "";
-        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}\n\n【需求】${req}`;
+        // 🧭 参谋口径进任务书：团队按参谋定的路线与边界干，而不是各自猜。
+        // 参谋说「无额外硬边界」时如实写清，避免模型自己脑补一堆限制。
+        const scoutBlock =
+          scout && !scout.mustClarify
+            ? `\n【情境参谋 · 开工口径】路线=${scout.route}｜通道=${scout.channel}｜任务级=${scout.taskClass}\n${
+                scout.constraints.length
+                  ? `必须守住：\n${scout.constraints.map((c) => `- ${c}`).join("\n")}`
+                  : "无额外硬边界（按需求正常做）"
+              }${scout.note ? `\n参谋判断：${scout.note}` : ""}`
+            : "";
+        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
@@ -1422,6 +1504,12 @@ export const useDevmodeStore = defineStore("devmode", {
           this.fallbackUsed = false;
           // 分阶段路由（M1-C 网关能力）：首轮写码走 module（重代码质量），修复轮走 repair（重稳定+跳过被惩罚模型）
           const stage = round === 0 ? "module" : "repair";
+          // 岗位接力：首轮 = 编码工程师，修复轮 = 修复工程师（各用各的模型与人设）
+          const job = stage === "repair" ? DEV_JOBS.fixer : DEV_JOBS.coder;
+          this.log(
+            "sys",
+            `[TEAM] 岗位=${job.name} · 模型=${job.model || "auto"} · ${stage === "repair" ? "定点修复" : "整份写码"}`,
+          );
           this.log(
             "sys",
             truncRetry > 0 && round === 0
@@ -1432,7 +1520,13 @@ export const useDevmodeStore = defineStore("devmode", {
                 ? "[API] 正在请求模型..."
                 : `[API] 正在请求第 ${round} 次编译修复…`,
           );
-          let r = await api.generateDevCode(prompt, skills.language, stage);
+          let r = await api.generateDevCode(
+            prompt,
+            skills.language,
+            stage,
+            jobModel(job),
+            job.persona,
+          );
           usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
           // 降级成功：事件可能晚于响应到达，这里兜底补打 WARN，再报告已切换通道
           if (/auto-fallback/.test(r.note ?? "")) {
@@ -1478,6 +1572,8 @@ export const useDevmodeStore = defineStore("devmode", {
               `${prompt}\n\n【强制出码铁律】${FORCE_CODE_INSTRUCTION}`,
               skills.language,
               stage,
+              jobModel(job),
+              job.persona,
             );
             usage.recordCall(
               prompt.length + FORCE_CODE_INSTRUCTION.length,

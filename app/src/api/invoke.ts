@@ -802,6 +802,29 @@ export interface CaptureWebPixels {
   pixelHeight?: number;
 }
 
+/** web_view_geometry 返回：右侧网页在屏幕物理像素下的原点与尺寸（滑块自动化坐标换算用） */
+export interface WebViewGeometry {
+  ok: boolean;
+  mounted: boolean;
+  message?: string;
+  /** 网页左上角在屏幕上的物理像素 X */
+  screenX?: number;
+  /** 网页左上角在屏幕上的物理像素 Y */
+  screenY?: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+}
+
+/** computer_drag 返回 */
+export interface DragResult {
+  ok: boolean;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  steps: number;
+}
+
 /** 模块四 · 深度 GUI 探针返回：EnumWindows + PrintWindow + GetDIBits 采样后统计 */
 export interface WindowPixels {
   /** pid 名下是否找到可见窗口 */
@@ -1742,6 +1765,17 @@ export const api = {
   captureScreen: () => invoke<{ path: string; preview: string }>("capture_screen"),
   /** Craft 像素裁图：抓右侧已挂载网页的物理分辨率像素图（base64 data URI，供精确框选裁切） */
   captureWebPixels: () => invoke<CaptureWebPixels>("capture_web_pixels"),
+  /** 右侧网页的屏幕原点与物理尺寸（滑块验证码自动拖拽的坐标换算） */
+  webViewGeometry: () => invoke<WebViewGeometry>("web_view_geometry"),
+  /** OS 级鼠标拖拽（拟人轨迹）：用于滑块验证码，仍走安全审批 */
+  computerDrag: (x1: number, y1: number, x2: number, y2: number, durationMs?: number) =>
+    invoke<DragResult>("computer_drag", {
+      x1,
+      y1,
+      x2,
+      y2,
+      durationMs: durationMs ?? null,
+    }),
   /** Craft 像素裁图：把前端 canvas 裁切得到的 PNG（base64 data URI）弹「另存为」写盘 */
   savePixelPng: (dataUri: string, defaultName?: string) =>
     invoke<{ saved: boolean; path?: string }>("save_pixel_png", {
@@ -1893,16 +1927,24 @@ export const api = {
     }),
   /** P1 工具循环 · 开发者模式：走「开发者网关」配置（顶层 baseUrl/model/apiKey），
    *  不受 API 兜底开关限制；DevTerminal 需求经 toolRegistry 调 write_file / compile。 */
-  devChatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number) =>
+  devChatWithTools: (messages: unknown[], tools: unknown[], maxTokens?: number, model?: string) =>
     invoke<ToolChatResult>("dev_chat_with_tools", {
       messages,
       tools,
       maxTokens: maxTokens ?? null,
+      model: model ?? null,
     }),
   /** 🚀 开发者模式：直连外脑网关生成代码（不受 API 兜底开关限制，按语言提取代码块）。
-   * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略 */
-  generateDevCode: (requirement: string, language: string, stage?: string) =>
-    invoke<ApiGenerateResult>("dev_generate_code", { requirement, language, stage: stage ?? null }),
+   * stage：分阶段路由标记（module=写码 / repair=修复轮），DSH 网关按此挑模型，外部网关忽略
+   * model / persona：多智能体团队岗位覆盖 —— model 为空沿用网关 auto；persona 拼在 system 最前 */
+  generateDevCode: (requirement: string, language: string, stage?: string, model?: string, persona?: string) =>
+    invoke<ApiGenerateResult>("dev_generate_code", {
+      requirement,
+      language,
+      stage: stage ?? null,
+      model: model ?? null,
+      persona: persona ?? null,
+    }),
   /** 开发者模式：抓取远程仓库页面文本（http/https，Rust 端 reqwest 去标签后返回可读文本） */
   fetchUrlText: (url: string) => invoke<FetchUrlResult>("fetch_url_text", { url }),
   /** 🕷 WTE 引擎 内置无头浏览器（on-demand 工具 wte_fetch 的后端）：

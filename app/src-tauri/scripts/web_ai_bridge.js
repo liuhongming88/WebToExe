@@ -2372,6 +2372,94 @@
     return "";
   }
 
+  // -------------------------------------------------------------------------
+  // 复制按钮兜底：DOM 抓码失败时，点网页自己的「复制」，让平台读剪贴板拿原文
+  // -------------------------------------------------------------------------
+
+  /** 兜底范围：优先适配器回复容器；没有就用最后一个代码块的最近容器（避免翻出历史代码块） */
+  function copyFallbackRoot() {
+    const roots = bySelector(SITE && SITE.reply_selector);
+    if (roots && roots.length) return roots[roots.length - 1];
+    return codeAnchorRoot();
+  }
+
+  /** 在代码块及其上 3 层容器里找「复制」按钮（排除复制链接/分享） */
+  function findCopyButton(pre) {
+    const sel = "button,[role='button'],[class*='copy'],[class*='Copy'],[aria-label*='复制'],[title*='复制'],[aria-label*='copy'],[title*='copy']";
+    let node = pre;
+    for (let depth = 0; depth < 4 && node; depth++) {
+      let list = [];
+      try { list = Array.from(node.querySelectorAll(sel)); } catch (e) { list = []; }
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        const cls = el.className && el.className.baseVal !== undefined ? el.className.baseVal : (el.className || "");
+        const meta = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "") + " " + cls + " " + (el.textContent || "");
+        if (!/copy|复制/i.test(meta)) continue;
+        if (/link|share|链接|分享/i.test(meta)) continue;
+        const r = cssRectOf(el, 8, 8);
+        if (r && r.w <= 100 && r.h <= 100) return el;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * 依次点击本轮回复里各代码块的「复制」按钮，每块回传一条 copy-block 事件：
+   * 平台收到后读系统剪贴板拿到站点原文（比 DOM innerText 更干净），
+   * 无按钮的块直接带上 DOM 文本，最后在平台侧按顺序拼装。
+   */
+  function copyAllBlocks() {
+    const root = copyFallbackRoot();
+    if (!root) {
+      emit("web-ai-status", {
+        stage: "copy-fallback-failed", message: "页面没有可复制的代码块",
+        ts: Date.now(), seq: promptSeq,
+      });
+      return;
+    }
+    const pres = Array.from(root.querySelectorAll("pre")).filter(visible);
+    const blocks = [];
+    for (let i = 0; i < pres.length; i++) {
+      const code = codeOfBox(pres[i]) || pres[i].innerText || "";
+      if (!code || (!looksLikeCode(code) && !looksLikeHeader(code))) continue;
+      blocks.push({ code: code, btn: findCopyButton(pres[i]) });
+    }
+    if (!blocks.length) {
+      emit("web-ai-status", {
+        stage: "copy-fallback-failed", message: "回复里没有识别到代码块",
+        ts: Date.now(), seq: promptSeq,
+      });
+      return;
+    }
+    const total = blocks.length;
+    let i = 0;
+    (function next() {
+      if (i >= total) return;
+      const b = blocks[i];
+      const index = i;
+      i += 1;
+      const hasBtn = !!b.btn;
+      if (hasBtn) {
+        try { b.btn.click(); } catch (e) { /* 站点按钮异常不影响兜底 */ }
+      }
+      // 给站点异步写剪贴板留时间；无按钮的块立即上报
+      setTimeout(function () {
+        emit("web-ai-status", {
+          stage: "copy-block",
+          message: "已点击复制（" + (index + 1) + "/" + total + "）",
+          ts: Date.now(),
+          seq: promptSeq,
+          index: index,
+          total: total,
+          hasBtn: hasBtn,
+          code: b.code,
+        });
+        setTimeout(next, hasBtn ? 450 : 30);
+      }, hasBtn ? 450 : 0);
+    })();
+  }
+
   function forceExtract(reason, skipValidate) {
     try {
       baselineDone = true;
@@ -3453,6 +3541,140 @@
     return was;
   }
 
+  // -------------------------------------------------------------------------
+  // 滑块验证码半自动求解：桥接只负责「量尺寸 + 复核」，像素识别与真实拖拽在平台侧
+  // -------------------------------------------------------------------------
+
+  /** 取元素在视口中的 CSS 矩形；不可见/过小返回 null */
+  function cssRectOf(el, minW, minH) {
+    if (!el || !visible(el)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < (minW || 16) || r.height < (minH || 16)) return null;
+    return {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+    };
+  }
+
+  /** 找到滑块拖拽手柄（按「确认度从高到低」依次尝试） */
+  function findSliderHandle() {
+    const selectors = [
+      ".btn_slide",
+      "#nc_1_n1z",
+      "[id*='n1z']",
+      "[class*='btn_slide']",
+      ".geetest_slider_button",
+      ".tcaptcha-slider-btn",
+      "[class*='slide-btn']",
+      "[class*='slider-btn']",
+      "[class*='slider'] [class*='handle']",
+      "[class*='slider'] [class*='btn']",
+    ];
+    for (let i = 0; i < selectors.length; i++) {
+      const list = selectAll(selectors[i]);
+      for (let j = 0; j < list.length; j++) {
+        // 手柄一般是个小方块：宽高都不该超过 90px，避免把整条轨道当手柄
+        const r = cssRectOf(list[j], 16, 16);
+        if (r && r.w <= 90 && r.h <= 90) return { el: list[j], rect: r };
+      }
+    }
+    return null;
+  }
+
+  /** 找到验证码背景图容器（缺口所在的那张图） */
+  function findCaptchaImage(handleRect) {
+    const selectors = [
+      "#nc_1__bg",
+      ".geetest_canvas_bg",
+      ".geetest_canvas_img",
+      ".tcaptcha-bg",
+      "[class*='verify-img']",
+      "[class*='slide-image']",
+      "[class*='bg-img']",
+      "[class*='captcha-img']",
+      "[class*='captcha'] canvas",
+      "[class*='verify'] canvas",
+      "[class*='captcha'] img",
+      "[class*='verify'] img",
+    ];
+    for (let i = 0; i < selectors.length; i++) {
+      const list = selectAll(selectors[i]);
+      for (let j = 0; j < list.length; j++) {
+        const r = cssRectOf(list[j], 80, 30);
+        if (!r) continue;
+        // 背景图必须比手柄宽得多，且位于手柄上方（缺口图在上、轨道在下）
+        if (r.w >= handleRect.w * 2 && r.y <= handleRect.y + 4) return r;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 探测当前验证码是否为「可自动拖拽的滑块」，并把几何信息经 web-ai-status 回传：
+   *   stage = captcha-slider-geom, geom = { ok, handle, image, viewport, dpr, reason }
+   * 平台据此截图识别缺口 → 调 computer_drag 真实拖拽 → 再调 checkAfterDrag 复核。
+   */
+  function sliderInfo() {
+    const dpr = window.devicePixelRatio || 1;
+    const viewport = {
+      w: window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0,
+      h: window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0,
+    };
+    const base = { dpr: dpr, viewport: viewport };
+    const handle = findSliderHandle();
+    if (!handle) {
+      const info = Object.assign({ ok: false, reason: "未找到滑块手柄（可能是点选/扫码类验证）" }, base);
+      emit("web-ai-status", {
+        stage: "captcha-slider-geom", message: info.reason, ts: Date.now(), seq: promptSeq, geom: info,
+      });
+      return info;
+    }
+    const image = findCaptchaImage(handle.rect);
+    if (!image) {
+      const info = Object.assign({ ok: false, reason: "找到滑块手柄但未找到验证码图片" }, base);
+      emit("web-ai-status", {
+        stage: "captcha-slider-geom", message: info.reason, ts: Date.now(), seq: promptSeq, geom: info,
+      });
+      return info;
+    }
+    const info = Object.assign({
+      ok: true,
+      handle: handle.rect,
+      image: image,
+      reason: "",
+    }, base);
+    emit("web-ai-status", {
+      stage: "captcha-slider-geom", message: "已定位滑块与验证码图片", ts: Date.now(), seq: promptSeq, geom: info,
+    });
+    return info;
+  }
+
+  /**
+   * 拖拽完成后的复核：验证码弹窗可能有退出动画，连续 3 次（间隔 1.2s）仍命中才算失败。
+   * 结果经 captcha-slider-result 回传；通过时自动 resumeCaptcha() 解除接管。
+   */
+  function checkAfterDrag(attempt) {
+    const n = typeof attempt === "number" ? attempt : 0;
+    setTimeout(function () {
+      let still = false;
+      try { still = probeCaptcha(); } catch (e) { still = false; }
+      if (still && n < 2) {
+        checkAfterDrag(n + 1);
+        return;
+      }
+      emit("web-ai-status", {
+        stage: "captcha-slider-result",
+        message: still ? "自动拖拽未通过滑块验证，请手动完成" : "自动拖拽通过滑块验证，恢复自动流程",
+        ts: Date.now(),
+        seq: promptSeq,
+        ok: !still,
+      });
+      if (!still) resumeCaptcha();
+    }, 1200);
+  }
+
   /**
    * 找不到输入框时的兜底：尝试点击「日常」「新建对话」等入口切回聊天界面。
    * 千问等站点打开后可能停留在「工作台」，没有输入框，需要先进入对话页。
@@ -4270,6 +4492,10 @@
     clearInput: clearInput,
     /** 探测当前是否处于验证码人工接管状态 */
     isCaptchaActive: function () { return captchaActive; },
+    /** 复制按钮兜底：DOM 抓码失败时逐块点击网页「复制」并回传 copy-block 事件 */
+    _capture: {
+      copyAllBlocks: copyAllBlocks,
+    },
     /** 单元测试/调试入口：验证码探测与接管状态机（产品自动流程不会调用） */
     _captcha: {
       probe: probeCaptcha,
@@ -4277,6 +4503,10 @@
       resume: resumeCaptcha,
       isActive: function () { return captchaActive; },
       since: function () { return captchaSince; },
+      /** 半自动滑块：量取手柄/图片几何（结果经 web-ai-status 回传） */
+      sliderInfo: sliderInfo,
+      /** 半自动滑块：拖拽后复核（结果经 web-ai-status 回传，通过则自动恢复） */
+      checkAfterDrag: checkAfterDrag,
     },
     /** 单元测试/调试入口：生成中状态识别（防止「深度思考」等开关被误判） */
     _thinking: {

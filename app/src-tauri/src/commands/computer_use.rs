@@ -61,6 +61,17 @@ pub struct ClickResult {
     pub button: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragResult {
+    pub ok: bool,
+    pub from_x: i32,
+    pub from_y: i32,
+    pub to_x: i32,
+    pub to_y: i32,
+    pub steps: u32,
+}
+
 // ---------------------------------------------------------------------------
 // DPI 感知（进程级，幂等）
 // ---------------------------------------------------------------------------
@@ -185,6 +196,65 @@ fn exec_mouse_scroll(dx: i32, dy: i32) -> bool {
 
 #[cfg(not(windows))]
 fn exec_mouse_scroll(_dx: i32, _dy: i32) -> bool {
+    false
+}
+
+/// 生成拟人拖拽轨迹（纯函数，可单测）。
+///
+/// 返回除起点外的 `steps` 个采样点：横向用 ease-out cubic（先快后慢，贴近真人），
+/// 纵向叠加 ±2px 正弦抖动（直线拖动是脚本的典型特征，滑块风控会直接判死）。
+/// 首点保证与起点不同、末点精确落在目标点（否则滑块可能差几像素对不上缺口）。
+pub fn drag_trajectory(x1: i32, y1: i32, x2: i32, y2: i32, steps: u32) -> Vec<(i32, i32)> {
+    let steps = steps.max(1);
+    let mut out = Vec::with_capacity(steps as usize);
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        // ease-out cubic
+        let e = 1.0 - (1.0 - t).powi(3);
+        let mut x = x1 as f64 + (x2 - x1) as f64 * e;
+        let mut y = y1 as f64 + (y2 - y1) as f64 * e;
+        if i < steps {
+            // 末点不抖：必须精确命中目标
+            x += (t * std::f64::consts::PI * 2.0).sin() * 0.8;
+            y += (t * std::f64::consts::PI * 3.0).sin() * 2.0;
+        } else {
+            x = x2 as f64;
+            y = y2 as f64;
+        }
+        out.push((x.round() as i32, y.round() as i32));
+    }
+    out
+}
+
+/// 按下左键 → 沿拟人轨迹拖动 → 抬起。用于滑块验证码等拖拽场景。
+#[cfg(windows)]
+fn exec_mouse_drag(x1: i32, y1: i32, x2: i32, y2: i32, duration_ms: u64) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    };
+    if !exec_cursor_move(x1, y1) {
+        return false;
+    }
+    // 让网页先收到 mousemove/pointerover，再按下（很多滑块靠 hover 状态初始化）
+    std::thread::sleep(Duration::from_millis(80));
+    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
+    std::thread::sleep(Duration::from_millis(40));
+
+    let total = duration_ms.clamp(200, 5000);
+    let steps = (total / 16).clamp(16, 60) as u32; // 约 16ms/步，接近 60fps
+    let step_ms = (total / steps as u64).max(4);
+    for (x, y) in drag_trajectory(x1, y1, x2, y2, steps) {
+        exec_cursor_move(x, y);
+        std::thread::sleep(Duration::from_millis(step_ms));
+    }
+    // 松开前停顿：部分滑块需要「按住到位再松手」
+    std::thread::sleep(Duration::from_millis(120));
+    unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+    true
+}
+
+#[cfg(not(windows))]
+fn exec_mouse_drag(_x1: i32, _y1: i32, _x2: i32, _y2: i32, _duration_ms: u64) -> bool {
     false
 }
 
@@ -455,6 +525,36 @@ pub async fn computer_mouse_scroll(
     })
 }
 
+/// 鼠标拖拽：从 (x1,y1) 按住左键沿拟人轨迹拖到 (x2,y2)，用于网页滑块验证码。
+/// duration_ms 缺省 900ms（太短像脚本，太长网页会判超时）。
+#[tauri::command]
+pub async fn computer_drag(
+    app: tauri::AppHandle,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    duration_ms: Option<u64>,
+) -> Result<DragResult, AppError> {
+    let total = duration_ms.unwrap_or(900).clamp(200, 5000);
+    let desc = format!("拖动鼠标 ({x1}, {y1}) → ({x2}, {y2})，耗时 {total}ms");
+    // 拖拽属于受保护的动作：仍走统一审批，绝不由后台静默执行
+    if !await_approval(&app, "drag", &desc).await? {
+        return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未执行拖拽"));
+    }
+    if !exec_mouse_drag(x1, y1, x2, y2, total) {
+        return Err(AppError::new("DRAG_FAILED", "拖拽执行失败（API 返回错误）"));
+    }
+    Ok(DragResult {
+        ok: true,
+        from_x: x1,
+        from_y: y1,
+        to_x: x2,
+        to_y: y2,
+        steps: (total / 16).clamp(16, 60) as u32,
+    })
+}
+
 /// 查询当前光标位置（主屏物理像素）。只读，不审批。
 #[tauri::command]
 pub async fn computer_mouse_location() -> Result<PointResult, AppError> {
@@ -537,12 +637,27 @@ mod tests {
     }
 
     #[test]
+    fn drag_trajectory_hits_target_and_monotonic() {
+        // 横向拖动 300px：必须严格递增（不能回头），末点精确命中目标
+        let pts = drag_trajectory(100, 200, 400, 200, 30);
+        assert_eq!(pts.len(), 30);
+        assert_eq!(*pts.last().unwrap(), (400, 200));
+        for w in pts.windows(2) {
+            assert!(w[1].0 >= w[0].0, "横向轨迹不应回退");
+            // 纵向抖动控制在 ±3px 内，避免拖出滑块轨道
+            assert!((w[1].1 - 200).abs() <= 3);
+        }
+        assert_ne!(pts[0], (100, 200), "首点必须已离开起点");
+    }
+
+    #[test]
     fn guarded_kinds_via_gate() {
         // 审批种类与 gate 声明一致（契约预检依据）
         assert!(gate::is_guarded_kind("click_at"));
         assert!(gate::is_guarded_kind("type_text"));
         assert!(gate::is_guarded_kind("key_press"));
         assert!(gate::is_guarded_kind("mouse_scroll"));
+        assert!(gate::is_guarded_kind("drag"));
         assert!(!gate::is_guarded_kind("mouse_location"));
         assert!(!gate::is_guarded_kind("main_display_size"));
     }

@@ -295,6 +295,7 @@ export const STATION_DUTY: Record<string, string> = {
   memory_agent: "翻档案：偏好 / 经验 / 环境三本记忆库",
   watch_agent: "出值班摘要：办公室在办 + 今日信号 + 首要建议",
   web_ai_manager_agent: "查对话链路：网页通道状态与最近异常",
+  mode_scout_agent: "看情境：当前模式 / 通道口径 / 这份需求该走哪条路",
 };
 
 /** 该员工是否自己办岗位动作（false = 交回总控流水线，只有总控/执行两个） */
@@ -311,6 +312,29 @@ async function runStation(emp: EmployeeMeta, target: string): Promise<string | n
   const t = (target || "").trim();
   const alias = nameAlias(emp.name) || emp.id;
   try {
+    // ⓪ 情境参谋：先报「现在什么模式 / 该走哪条通道」，只读不派单
+    if (emp.id === "mode_scout_agent") {
+      const { scoutBrief } = await import("./scout");
+      const kid = await import("./kidmode");
+      const dev = await import("./devmode");
+      const mode = dev.useDevmodeStore().enabled
+        ? "dev"
+        : kid.useKidmodeStore().enabled
+          ? "child"
+          : "pro";
+      const brief = scoutBrief({ mode, text: t });
+      return [
+        `【情境参谋 · ${mode} 模式】${brief.note}`,
+        `通道=${brief.channel} · 路线=${brief.route} · 任务级=${brief.taskClass}${
+          brief.mustClarify ? " · 需先澄清" : ""
+        }`,
+        `硬约束：\n${brief.constraints.map((c) => `  · ${c}`).join("\n")}`,
+        t ? "" : "用法：@情境 <你的需求>，我给你这份需求的模式口径与该走的通道。",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+
     // ① 需求部：把一句话拆成能验收的活（不动代码）
     if (emp.id === "requirement_analyst") {
       const req = await import("./requirement");

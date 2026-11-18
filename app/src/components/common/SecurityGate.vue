@@ -29,6 +29,7 @@ const KIND_LABEL: Record<string, string> = {
   type_text: "文本输入",
   key_press: "按下按键",
   mouse_scroll: "鼠标滚动",
+  drag: "鼠标拖拽（自动过滑块验证）",
   desktop_click_ref: "点击窗口元素",
   desktop_type_ref: "向窗口输入文本",
 };

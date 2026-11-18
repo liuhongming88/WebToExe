@@ -191,6 +191,8 @@ pub fn is_guarded_kind(kind: &str) -> bool {
             | "type_text"
             | "key_press"
             | "mouse_scroll"
+            // 滑块验证码自动拖拽（computer_drag）
+            | "drag"
             // V8.3 眼手增强：按 ref 的 UIA 写操作同样属受保护动作
             | "desktop_click_ref"
             | "desktop_type_ref"

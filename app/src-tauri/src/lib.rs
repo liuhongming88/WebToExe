@@ -356,6 +356,7 @@ pub fn run() {
             commands::app::extract_rpa_dom,
             commands::app::close_rpa_probe,
             commands::craft::capture_web_pixels,
+            commands::craft::web_view_geometry,
             commands::craft::save_pixel_png,
             commands::app::exec_webview_script,
             commands::app::inject_real_enter,
@@ -472,6 +473,7 @@ pub fn run() {
             commands::computer_use::computer_type_text,
             commands::computer_use::computer_key_press,
             commands::computer_use::computer_mouse_scroll,
+            commands::computer_use::computer_drag,
             commands::computer_use::computer_mouse_location,
             commands::computer_use::computer_main_display_size,
             // V8.3 眼手增强：UIA 语义快照（眼，只读）+ 按 ref 操作（手，P2 接安全门）

@@ -236,6 +236,61 @@ pub async fn save_pixel_png(
     }))
 }
 
+/// web_view_geometry() -> { ok, mounted, screenX, screenY, pixelWidth, pixelHeight }
+///
+/// 返回右侧 `web-chat` 子 Webview 在**屏幕物理像素**下的左上角原点与尺寸。
+/// 滑块验证码自动化要用它把网页视口 CSS 坐标换算成 OS 光标坐标
+/// （capture_web_pixels 只给像素图，不给屏幕位置）。
+#[tauri::command]
+pub async fn web_view_geometry(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    let pos = web
+        .position()
+        .map_err(|e| AppError::internal().with_detail(format!("读取 Webview 位置失败：{e}")))?;
+    let size = web
+        .size()
+        .map_err(|e| AppError::internal().with_detail(format!("读取 Webview 尺寸失败：{e}")))?;
+    let pixel_width = size.width.max(1);
+    let pixel_height = size.height.max(1);
+
+    #[cfg(not(windows))]
+    {
+        let _ = (pos, pixel_width, pixel_height);
+        return Ok(serde_json::json!({
+            "ok": false, "mounted": true, "message": "屏幕几何仅支持 Windows"
+        }));
+    }
+
+    #[cfg(windows)]
+    {
+        let window = web.window();
+        let hwnd = window
+            .hwnd()
+            .map_err(|e| AppError::internal().with_detail(format!("取主窗口句柄失败：{e}")))?
+            .0;
+        // 客户区原点（屏幕物理像素）：webview.position() 是相对客户区的偏移
+        let (client_x, client_y) = unsafe {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+            let mut pt: POINT = std::mem::zeroed();
+            if ClientToScreen(hwnd, &mut pt) == 0 {
+                return Err(AppError::new("WEB_GEOMETRY", "ClientToScreen 失败"));
+            }
+            (pt.x, pt.y)
+        };
+        Ok(serde_json::json!({
+            "ok": true,
+            "mounted": true,
+            "screenX": client_x + pos.x,
+            "screenY": client_y + pos.y,
+            "pixelWidth": pixel_width,
+            "pixelHeight": pixel_height,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

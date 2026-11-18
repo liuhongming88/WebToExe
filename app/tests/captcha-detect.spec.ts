@@ -12,24 +12,39 @@ const BRIDGE_SRC = readFileSync(
   "utf8",
 );
 
+interface SliderInfo {
+  ok: boolean;
+  reason?: string;
+  handle?: { x: number; y: number; w: number; h: number };
+  image?: { x: number; y: number; w: number; h: number };
+}
+
 interface CaptchaApi {
   probe: () => boolean;
   detect: () => boolean;
   resume: () => boolean;
   isActive: () => boolean;
   since: () => number;
+  sliderInfo: () => SliderInfo;
+  checkAfterDrag: () => void;
 }
 
 /** 桥接通过 web-ai-status 事件上报的阶段名（按发生顺序） */
 let statuses: string[] = [];
+/** 完整事件 payload（滑块几何/复核结果要读几何字段） */
+let events: Array<Record<string, unknown>> = [];
 
 /** 把桥接脚本加载进当前 jsdom，返回验证码状态机入口 */
 function loadBridge(): CaptchaApi {
   statuses = [];
+  events = [];
   // 用假的 Tauri IPC 捕获事件（真实环境里是 plugin:event|emit）
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
     invoke: (cmd: string, args: { event: string; payload?: { stage?: string } }) => {
-      if (cmd === "plugin:event|emit" && args.payload?.stage) statuses.push(args.payload.stage);
+      if (cmd === "plugin:event|emit" && args.payload?.stage) {
+        statuses.push(args.payload.stage);
+        events.push(args.payload as Record<string, unknown>);
+      }
       return Promise.resolve();
     },
   };
@@ -189,5 +204,63 @@ describe("人工接管状态机", () => {
     expect(cap.detect()).toBe(false);
     expect(cap.isActive()).toBe(false);
     expect(captchaStages()).toEqual(["captcha-detected", "captcha-timeout"]);
+  });
+});
+
+describe("滑块半自动求解：几何探测与拖后复核", () => {
+  it("滑块手柄 + 验证码图片 → 回传可拖拽几何", () => {
+    document.body.innerHTML =
+      '<div id="nc_1__bg"></div><div id="nc_1_n1z" class="btn_slide"></div>';
+    stubSize(document.querySelector("#nc_1__bg"), 300, 60);
+    stubSize(document.querySelector("#nc_1_n1z"), 40, 40);
+    const cap = loadBridge();
+    const info = cap.sliderInfo();
+    expect(info.ok).toBe(true);
+    expect(info.handle?.w).toBe(40);
+    expect(info.image?.w).toBe(300);
+    const geom = events.filter((e) => e.stage === "captcha-slider-geom");
+    expect(geom).toHaveLength(1);
+    expect((geom[0] as { geom: SliderInfo }).geom.ok).toBe(true);
+  });
+
+  it("点选类验证（无滑块手柄）→ 明确回传不可自动，交给人工", () => {
+    render(
+      '<div id="mask" style="position:absolute;z-index:120">请完成安全验证</div>',
+      "#mask",
+      300,
+      200,
+    );
+    const cap = loadBridge();
+    const info = cap.sliderInfo();
+    expect(info.ok).toBe(false);
+    expect(info.reason).toContain("滑块");
+    expect(statuses).toContain("captcha-slider-geom");
+  });
+
+  it("验证码消失 → 复核通过并自动解除接管", () => {
+    render('<div id="nc_7" class="nc-container"></div>', "#nc_7", 300, 60);
+    const cap = loadBridge();
+    cap.detect();
+    document.body.innerHTML = ""; // 拖拽成功，弹窗消失
+    cap.checkAfterDrag();
+    vi.advanceTimersByTime(1300);
+    const res = events.filter((e) => e.stage === "captcha-slider-result");
+    expect(res).toHaveLength(1);
+    expect((res[0] as { ok: boolean }).ok).toBe(true);
+    expect(cap.isActive()).toBe(false);
+  });
+
+  it("验证码仍在 → 连续 3 次复核仍命中后判定失败", () => {
+    render('<div id="nc_8" class="nc-container"></div>', "#nc_8", 300, 60);
+    const cap = loadBridge();
+    cap.detect();
+    cap.checkAfterDrag();
+    vi.advanceTimersByTime(1300);
+    vi.advanceTimersByTime(1300);
+    vi.advanceTimersByTime(1300);
+    const res = events.filter((e) => e.stage === "captcha-slider-result");
+    expect(res).toHaveLength(1);
+    expect((res[0] as { ok: boolean }).ok).toBe(false);
+    expect(cap.isActive()).toBe(true);
   });
 });

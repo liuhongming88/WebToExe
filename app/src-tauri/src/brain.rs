@@ -1731,6 +1731,11 @@ pub async fn generate_dev_code<F, G>(
     requirement: &str,
     language: &str,
     stage: Option<&str>,
+    // 岗位覆盖模型：为空则沿用网关顶层配置（auto），非空则本次请求指定模型。
+    // 多智能体团队按岗位分派不同模型（需求部/编码/质检/修复）就靠这个参数。
+    model: Option<&str>,
+    // 岗位人设：非空时拼在 system 最前面，让同一套生成逻辑带不同岗位视角。
+    persona: Option<&str>,
     mut on_delta: F,
     mut on_fallback: G,
     on_warn: &mut (dyn FnMut(&str) + Send),
@@ -1742,6 +1747,12 @@ where
     let mut cfg = load_config();
     cfg.enabled = true;
     cfg.timeout_ms = 180_000;
+    // 岗位模型覆盖（参数优先、配置兜底）：指定了具体模型时同时清掉免费池标记，
+    // 否则 is_free_pool 会把请求强行拉回内置免费池、忽略岗位选择。
+    if let Some(m) = model.map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        cfg.model = m.to_string();
+        cfg.active_provider_id = String::new();
+    }
     let base = resolve_base(&cfg);
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(
@@ -1760,6 +1771,12 @@ where
     };
     // 意图识别防呆：闲聊 / 问候 / 知识问答直接纯文本回复，只有明确的开发需求才输出代码块
     let system = format!("{DEV_INTENT_GUARD}{system}");
+    // 岗位人设（多智能体团队）：拼在最前面，不覆盖语言/意图规则，只加岗位视角
+    let persona_text = persona.map(|p| p.trim()).filter(|p| !p.is_empty());
+    let system = match persona_text {
+        Some(p) => format!("【岗位】{p}\n\n{system}"),
+        None => system,
+    };
     let system = system.as_str();
 
     // —— 第一优先级：用户当前选中的通道（严格 OpenAI Chat Completions + stream:true）——
@@ -4579,10 +4596,16 @@ pub async fn chat_with_tools_dev(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: u32,
+    // 岗位覆盖模型：为空沿用网关顶层配置；非空则本次工具循环打到指定模型。
+    model_override: Option<&str>,
 ) -> Result<ToolChatOutcome, AppError> {
     let mut cfg = load_config();
     cfg.enabled = true;
     cfg.timeout_ms = 180_000;
+    if let Some(m) = model_override.map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        cfg.model = m.to_string();
+        cfg.active_provider_id = String::new();
+    }
     let base = resolve_base(&cfg);
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(

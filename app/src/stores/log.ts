@@ -27,7 +27,8 @@ export type LogTag =
   | "MEMORY"
   | "ORCHESTRATOR"
   | "MCP"
-  | "ENV";
+  | "ENV"
+  | "SCOUT";
 export type LogLevel = "info" | "ok" | "warn" | "err";
 
 export interface LogEntry {
@@ -71,6 +72,8 @@ const PLATFORM_TAGS: LogTag[] = [
   "ADB",
   "BUILD",
   "SNAP",
+  // 情境参谋（模式/通道判定）也算平台动作：出现即展开主脑面板，让用户看见口径
+  "SCOUT",
 ];
 
 function stamp(): string {

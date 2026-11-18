@@ -189,8 +189,15 @@ pub async fn dev_chat_with_tools(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: Option<u32>,
+    model: Option<String>,
 ) -> Result<brain::ToolChatOutcome, AppError> {
-    brain::chat_with_tools_dev(messages, tools, max_tokens.unwrap_or(8192)).await
+    brain::chat_with_tools_dev(
+        messages,
+        tools,
+        max_tokens.unwrap_or(8192),
+        model.as_deref(),
+    )
+    .await
 }
 
 /// 🚀 开发者模式直连外脑网关：用顶层网关配置（Base URL / Model / Key）生成代码，
@@ -204,6 +211,8 @@ pub async fn dev_generate_code(
     requirement: String,
     language: String,
     stage: Option<String>,
+    model: Option<String>,
+    persona: Option<String>,
 ) -> Result<brain::ApiGenerateOutcome, AppError> {
     use tauri::Emitter;
     let stream_handle = app.clone();
@@ -216,6 +225,8 @@ pub async fn dev_generate_code(
         &requirement,
         &language,
         stage.as_deref(),
+        model.as_deref(),
+        persona.as_deref(),
         move |delta: &str| {
             let _ = stream_handle.emit("dev-stream", serde_json::json!({ "text": delta }));
         },
