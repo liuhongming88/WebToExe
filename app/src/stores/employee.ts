@@ -649,6 +649,13 @@ export const useEmployeeStore = defineStore("employee", {
       const result = await this.routeEmployee(emp, m.rest);
       chat.push("ai", result);
       this.lastResult = result;
+      // 专业模式中栏是内嵌网页、看不到对话流回执 → 同步写一条日志，执行日志面板/右下角可读
+      const brief = result.replace(/\s+/g, " ").trim();
+      log.push(
+        "SYS",
+        `↳ ${emp.name} 回执：${brief.length > 160 ? brief.slice(0, 160) + "…" : brief}`,
+        "ok",
+      );
       return true;
     },
   },
