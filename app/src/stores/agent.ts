@@ -3879,6 +3879,15 @@ export const useAgentStore = defineStore("agent", {
         log.push("SYS", p.message || "休息 2 秒后发送下一段...");
         return;
       }
+      if (p.stage === "parts-aborted") {
+        // 分段发送中途失败：桥接已就地终止队列，这里必须同时停掉自动循环，
+        // 否则会立刻判「网页无代码」再触发一条长纠错，形成失败风暴。
+        this.partTotal = 0;
+        log.push("WEB", p.message || "分段发送失败，已终止分段队列", "err");
+        this.status = "分段发送已终止：网页输入框没清空，请手动点一次发送";
+        this.pause();
+        return;
+      }
       if (p.stage === "sending-part") {
         const m = /第\s*(\d+)\s*\/\s*(\d+)\s*段/.exec(p.message ?? "");
         const i = m ? Number(m[1]) : 1;

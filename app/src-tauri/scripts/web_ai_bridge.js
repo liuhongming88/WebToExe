@@ -532,7 +532,10 @@
 
   /** 每段正文的上限：给「第 i/n 段」前缀留出余量，避免正文+前缀一起超限 */
   const PART_PREFIX_RESERVE = 100;
-  const MIN_PART_CHARS = 200;
+  // 每段最少能装多少字。取 1500 是因为：主站（豆包 / DeepSeek / 千问）的输入框都能一次吃下
+  // 一千五百字以上，早先按 200 切会把一条完整纠错指令切成七八段，网页 AI 收到的是碎片，
+  // 分段之间还会互相打断（真机上表现为 Part 1/8…8/8 全失败）。
+  const MIN_PART_CHARS = 1500;
   function partChunkSize() {
     const base = Math.max(MIN_PART_CHARS, inputCap() - PART_PREFIX_RESERVE);
     // 检测到输入框截断后会增大 splitDepth，按 1/2、1/4 缩小每段长度重试
@@ -2786,7 +2789,32 @@
     });
   }
 
+  /**
+   * 当前是不是「非聊天页」（云盘 / 文件 / 设置这类页面）。
+   * 真机教训（V8.4.1）：豆包内嵌页停在 /drive-iframe/drive/home/ 时，
+   * 那里的云盘搜索框长得像输入框，被当成 composer 注入后需求根本发不出去，
+   * 平台却以为"已发送"，接着把纠错指令一段段塞进云盘搜索框。
+   * 所以这里先做页面守卫：非聊天页的输入框一律不认。
+   */
+  function isOffChatPage() {
+    try {
+      const href = String(location.href || "");
+      const host = String(location.hostname || "").toLowerCase();
+      if (/doubao\.com$/i.test(host) && /(?:\/drive-iframe\/|\/drive\/)/i.test(href)) return true;
+      // 其它站点同理：命中明确的云盘/文件路径就不认输入框
+      if (/(?:\/drive-iframe\/|\/drive\/|\/file\/)/i.test(href) && !/\/chat|\/c\/|#\/chat/i.test(href)) return true;
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function findInput() {
+    // 页面守卫必须在最前面：宁可报"等待输入框"，也不能把需求塞进云盘搜索框
+    if (isOffChatPage()) {
+      try { maybeReturnToChat(); } catch (e) {}
+      return null;
+    }
     // 1) 站点配置的选择器：可能同时命中搜索框/隐藏富文本，仍需按「下半屏 + 高度」挑主输入框
     const configured = selectAll(SITE && SITE.input_selector ? SITE.input_selector : "")
       .filter(visible)
@@ -4077,7 +4105,20 @@
 
         const failSend = function () {
           console.log("[WTE] send failed: composer not cleared");
-          status("send-failed", "发送失败：输入框未被清空，请手动点击发送");
+          // 分段队列必须就地终止：某一段根本发不出去时，继续发后面每一段只会
+          // 反复清空/填入同一个输入框、白烧站点风控额度，用户看到的是"8 段全失败"。
+          // （V8.4.1 真机教训：6 个字的需求被切成 8 段，每段都失败）
+          if (partsActive) {
+            partsActive = false;
+            partCooling = false;
+            splitDepth = 0;
+            status(
+              "parts-aborted",
+              "第 " + (partIndex + 1) + "/" + parts.length + " 段发送失败，已终止分段队列（网页输入框没清空，请手动点一次发送）",
+            );
+          } else {
+            status("send-failed", "发送失败：输入框未被清空，请手动点击发送");
+          }
         };
         // 每 200ms 轮询「输入框是否被清空」；点击发送满 2 秒未清空 → 改用真实回车再给 2 秒
         const waitCleared = function (left, how) {
