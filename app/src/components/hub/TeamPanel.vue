@@ -194,7 +194,7 @@ onMounted(async () => {
           <span class="team-name">{{ w.name }}</span>
           <span class="team-dept">{{ w.resource ? `资源 ${w.resource}` : "确定性能力" }}</span>
           <span class="team-role">由部长驱动，不接用户指令</span>
-          <span class="team-lamp-text idle">空闲</span>
+          <span class="team-tail"><span class="team-lamp-text idle">空闲</span></span>
         </div>
         <div v-if="!workers.length" class="team-empty">工人池未读到（名册 workers 缺失）</div>
       </div>
@@ -218,15 +218,17 @@ onMounted(async () => {
               @{{ a }}
             </button>
           </span>
-          <button
-            v-if="m.layer === 'L2'"
-            class="team-summon"
-            :title="`选中「${m.name}」并写任务召唤`"
-            @click="pickExpert(m.id)"
-          >
-            召唤
-          </button>
-          <span class="team-lamp-text" :class="lampOf(m.layer).cls">{{ lampOf(m.layer).text }}</span>
+          <span class="team-tail">
+            <button
+              v-if="m.layer === 'L2'"
+              class="team-summon"
+              :title="`选中「${m.name}」并写任务召唤`"
+              @click="pickExpert(m.id)"
+            >
+              召唤
+            </button>
+            <span class="team-lamp-text" :class="lampOf(m.layer).cls">{{ lampOf(m.layer).text }}</span>
+          </span>
         </div>
         <div v-if="!g.members.length" class="team-empty">本层暂无员工</div>
       </div>
@@ -373,7 +375,9 @@ onMounted(async () => {
 }
 .team-row {
   display: grid;
-  grid-template-columns: 10px 150px 120px 1fr auto 52px;
+  /* 6 列：灯 / 名称 / 部门 / 职责 / 别名 / 尾列（召唤按钮 + 状态）。
+     尾列合在一起，避免「召唤」单独占一列时把状态文字挤到下一行（r36 实测折行事故）。 */
+  grid-template-columns: 10px 150px 120px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 7px 12px;
@@ -475,6 +479,12 @@ onMounted(async () => {
 }
 
 /* ---- 行内召唤按钮（仅 L2 专家行） ---- */
+.team-tail {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .team-summon {
   flex-shrink: 0;
   font-size: 10px;
