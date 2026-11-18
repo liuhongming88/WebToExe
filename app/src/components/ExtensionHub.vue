@@ -37,6 +37,7 @@ import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import TeamPanel from "./hub/TeamPanel.vue";
+import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -784,7 +785,7 @@ function editPrivateNode(channelId: string) {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "team" | "experts" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
+type ExtTab = "installed" | "team" | "office" | "experts" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -813,6 +814,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
   { id: "team", label: "团队", icon: "🏛", tip: "四层职工一览 · 组织架构与并行资源" },
+  { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
   { id: "experts", label: "专家中心", icon: "🧑‍💼", tip: "6 位数字专家" },
   { id: "discover", label: "发现技能", icon: "🔍", tip: "搜索 Gitee / GitHub" },
   { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
@@ -1564,6 +1566,11 @@ watch(
           <!-- ---- Tab · 🏛 团队（V8.3 P0：四层职工一览 + 并行资源 + 别名派活） ---- -->
           <div v-show="activeTab === 'team'" class="ext-section">
             <TeamPanel />
+          </div>
+
+          <!-- ---- Tab · 🗂 办公室（V8.3 P1：工单四栏 + 值班员归纳，人机共用中枢） ---- -->
+          <div v-show="activeTab === 'office'" class="ext-section">
+            <OfficePanel />
           </div>
 
           <!-- ---- Tab · 🧑‍💼 专家中心（内置 6 位专家，选人下任务即召唤） ---- -->
