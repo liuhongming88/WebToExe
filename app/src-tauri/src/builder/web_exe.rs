@@ -401,7 +401,27 @@ impl WebExeBuilder {
         if let Some(p) = std::env::var_os("PATH") {
             path_list.extend(std::env::split_paths(&p));
         }
-        let path_env = std::env::join_paths(path_list).unwrap_or_default();
+        let path_env = match std::env::join_paths(path_list) {
+            Ok(v) => v,
+            // 过去这里 unwrap_or_default()：一旦某段 PATH 含非法字符就整段清空，
+            // g++ 子进程拿不到 PATH → 找不到 as/ld/cc1plus → 退出码 1 且 stderr 为空，
+            // 前端只能显示"编译失败（无 stderr 输出）"。真机 11-19 05:36 就是这个死胡同。
+            Err(e) => {
+                log_line(
+                    app,
+                    build_id,
+                    "stderr",
+                    format!("构建 PATH 组装失败（已回退为仅 MinGW bin）：{e}"),
+                );
+                std::ffi::OsString::from(mingw_bin.to_string_lossy().to_string())
+            }
+        };
+        log_line(
+            app,
+            build_id,
+            "stdout",
+            format!("MinGW: {} | PATH 已注入 {}", gpp.display(), mingw_bin.display()),
+        );
 
         stage("compiling", "编译 Windows Web 桌面应用");
         let project_name = crate::builder::product_name(&root);
@@ -526,9 +546,13 @@ impl WebExeBuilder {
         }
 
         // ---- g++：链接成 GUI 子系统程序（-municode 让 wWinMain 生效）----
+        // -B 显式告诉 g++ 去哪里找 as/ld/cc1plus/libexec：不再依赖 PATH 继承，
+        // 平台进程环境被裁剪（或被杀软改 PATH）时也能链接成功。
         let cc_out = Command::new(&gpp)
             .current_dir(&work)
             .env("PATH", &path_env)
+            .arg("-B")
+            .arg(mingw_bin.as_os_str())
             .args([
                 "-std=c++17",
                 "-O2",
@@ -551,10 +575,14 @@ impl WebExeBuilder {
             .map_err(|e| AppError::new("COMPILE_FAILED", "启动 g++ 失败").with_detail(e.to_string()))?;
 
         let stderr = String::from_utf8_lossy(&cc_out.stderr).to_string();
+        let stdout = String::from_utf8_lossy(&cc_out.stdout).to_string();
         let ok = cc_out.status.success() && out_exe.is_file();
         if !ok {
             // 失败原因必须原样落日志：前端只展示 message，detail 在“查看详情”里才可见，
             // 过去 message 只有一句「编译失败」→ 用户/AI 都拿不到真实红字。这里把 stderr 尾部拼进 message。
+            if !stdout.trim().is_empty() {
+                log_line(app, build_id, "stdout", stdout.trim().to_string());
+            }
             if !stderr.trim().is_empty() {
                 log_line(app, build_id, "stderr", stderr.trim().to_string());
             }
