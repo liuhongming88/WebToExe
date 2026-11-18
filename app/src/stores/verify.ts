@@ -4,6 +4,12 @@
 // 纯逻辑 + 一个 IPC 包装，便于在单测里用 jsdom 复现真实点击行为。
 import { api } from "../api/invoke";
 import { indexHtml } from "./codeIndex";
+import {
+  buildIntentContract,
+  mechanicalCheck,
+  type IntentContract,
+  type MechanicalResult,
+} from "../utils/intentContract";
 
 export interface CppProbeResult {
   ok: boolean;
@@ -251,4 +257,84 @@ export async function acceptBuild(opts: {
     artifactPath: target.path,
     bytes: target.bytes,
   };
+}
+
+/* ---------------- 意图契约验收：把「产物可用」再升级为「符合用户那句话」 ---------------- */
+
+export interface IntentAcceptance extends BuildAcceptance {
+  /** 本轮从用户原话生成的契约 */
+  contract: IntentContract;
+  /** 契约机械检查结果（未通过的项直接判任务失败） */
+  intent: MechanicalResult;
+}
+
+/**
+ * 构建验收 + 意图契约验收（V8.3）。
+ *
+ * 为什么要在 acceptBuild 之上再加一层：
+ *   acceptBuild 只保证「产物存在 / 非空 / 能启动」，但不管「产物是不是用户要的东西」。
+ *   于是 AI 用 TODO 占位、空函数体、只贴代码不落盘、编译过了却功能全缺，都能算「验收通过」。
+ *   这里按用户原话生成契约，机械判死这些瞎写；语义判定交给 independentVerifier（另一步接线）。
+ *
+ * 失败即返回 ok:false —— 调用方不得再宣称任务成功。
+ */
+export async function acceptBuildWithIntent(opts: {
+  root: string;
+  outputPath?: string;
+  language?: string;
+  code?: string;
+  runProbe?: boolean;
+  launcher?: boolean;
+  /** 用户本轮原话（契约的唯一依据） */
+  userNeed: string;
+  /** 本轮实际写入的文件路径（用于判「只贴代码、没落盘」） */
+  writtenFiles?: string[];
+  uiType?: string;
+}): Promise<IntentAcceptance> {
+  const base = await acceptBuild({
+    root: opts.root,
+    outputPath: opts.outputPath,
+    language: opts.language,
+    code: opts.code,
+    runProbe: opts.runProbe,
+    launcher: opts.launcher,
+  });
+
+  const contract = buildIntentContract(opts.userNeed ?? "", {
+    language: opts.language ?? "",
+    uiType: opts.uiType ?? "",
+  });
+
+  // 产物快照：落盘路径优先取本轮真实写入的文件；内容用本轮源码
+  const realFiles = (opts.writtenFiles ?? []).filter(Boolean);
+  const primaryPath = realFiles[0] ?? base.artifactPath ?? opts.outputPath ?? "artifact";
+  const content = opts.code ?? "";
+  const files = realFiles.length
+    ? realFiles.map((p, i) => ({ path: p, size: i === 0 ? Math.max(base.bytes, content.length) : 1, content: i === 0 ? content : undefined }))
+    : [{ path: primaryPath, size: Math.max(base.bytes, content.length), content }];
+
+  const intent = mechanicalCheck(contract, {
+    files,
+    // 构建成功 = 编译通过且产物能起；构建失败时编译必然不算通过
+    compiled: base.ok,
+    runOk: base.ok,
+  });
+
+  if (!base.ok) {
+    return { ...base, contract, intent };
+  }
+  if (!intent.ok) {
+    const reason = intent.failures
+      .map((f) => `${f.desc}${f.detail ? `（${f.detail}）` : ""}`)
+      .join("；");
+    return {
+      ok: false,
+      summary: `产物可用但不满足意图契约：${reason}`,
+      artifactPath: base.artifactPath,
+      bytes: base.bytes,
+      contract,
+      intent,
+    };
+  }
+  return { ...base, contract, intent };
 }

@@ -18,7 +18,7 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { runModelToolLoop } from "./toolLoop";
 import { executeTool } from "./toolRegistry";
-import { acceptBuild } from "./verify";
+import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
@@ -915,10 +915,12 @@ export const useDevmodeStore = defineStore("devmode", {
           const done = result.data as BuildDone;
           const output = done.outputPath || `${root}\\dist`;
           // 已有项目同样验收：避免「退出码 0 但 dist 空 / 产物 0 字节」被当成成功。
-          const acceptance = await acceptBuild({
+          // V8.3：再叠一层意图契约验收，防止「产物能起但不是用户要的东西」蒙混过关。
+          const acceptance = await acceptBuildWithIntent({
             root,
             outputPath: done.outputPath,
             language: skills.language,
+            userNeed: req,
           });
           if (!acceptance.ok) {
             this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
@@ -1238,11 +1240,14 @@ export const useDevmodeStore = defineStore("devmode", {
             .filter((p): p is string => !!p),
         )];
         // P0-07 产物验收：编译通过 ≠ 产物可用，必须确认产物存在、非空、能启动。
-        const acceptance = await acceptBuild({
+        // V8.3 再加意图契约：TODO 占位 / 空函数体 / 只贴代码不落盘，一律判不通过。
+        const acceptance = await acceptBuildWithIntent({
           root,
           outputPath: done.outputPath,
           language: skills.language,
           code,
+          userNeed: req,
+          writtenFiles: files,
         });
         if (!acceptance.ok) {
           const message = `构建成功但产物验收未通过：${acceptance.summary}`;
@@ -1675,11 +1680,13 @@ export const useDevmodeStore = defineStore("devmode", {
           const done = await waitBuildDone();
           if (done?.ok) {
             const output = done.outputPath || `${root}\\dist`;
-            const acceptance = await acceptBuild({
+            const acceptance = await acceptBuildWithIntent({
               root,
               outputPath: done.outputPath,
               language: skills.language,
               code,
+              userNeed: req,
+              writtenFiles: writtenEntry ? [writtenEntry] : undefined,
             });
             if (!acceptance.ok) {
               this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
