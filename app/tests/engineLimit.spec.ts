@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LIMIT_SIGNS, detectLimitBlock } from "../src/utils/engineLimit";
+import { LIMIT_SIGNS, CAPTCHA_SIGNS, detectLimitBlock, detectCaptcha } from "../src/utils/engineLimit";
 
 const BRIDGE = resolve(__dirname, "../src-tauri/scripts/web_ai_bridge.js");
 
@@ -14,6 +14,14 @@ const BRIDGE = resolve(__dirname, "../src-tauri/scripts/web_ai_bridge.js");
 function bridgeSigns(): string[] {
   const src = readFileSync(BRIDGE, "utf8");
   const block = src.match(/var LIMIT_SIGNS = \[([\s\S]*?)\];/);
+  if (!block) return [];
+  return [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+
+/** 同理抽 CAPTCHA_SIGNS */
+function bridgeCaptchaSigns(): string[] {
+  const src = readFileSync(BRIDGE, "utf8");
+  const block = src.match(/var CAPTCHA_SIGNS = \[([\s\S]*?)\];/);
   if (!block) return [];
   return [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 }
@@ -55,5 +63,26 @@ describe("桥接与前端短语表一致", () => {
     const src = readFileSync(BRIDGE, "utf8");
     expect(src).toContain('status("engine-limited"');
     expect(src).toContain("detectLimitBlock");
+  });
+
+  it("CAPTCHA_SIGNS 与桥接一致，且桥接上报 captcha-blocked", () => {
+    expect(bridgeCaptchaSigns()).toEqual([...CAPTCHA_SIGNS]);
+    const src = readFileSync(BRIDGE, "utf8");
+    expect(/status\(\s*"captcha-blocked"/.test(src)).toBe(true);
+  });
+});
+
+describe("detectCaptcha", () => {
+  it("命中千问的滑块验证文案", () => {
+    expect(detectCaptcha("亲，请拖动下方滑块完成验证\n通过验证以确保正常访问")).toBe("拖动下方滑块");
+  });
+
+  it("命中英文 captcha", () => {
+    expect(detectCaptcha("Please verify you are human")).toBe("verify you are human");
+    expect(detectCaptcha("Enter the captcha code")).toBe("captcha");
+  });
+
+  it("正常回复不误判", () => {
+    expect(detectCaptcha("这是 C++ 代码，请直接编译")).toBe("");
   });
 });

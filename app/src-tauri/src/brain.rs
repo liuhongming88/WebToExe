@@ -3328,12 +3328,24 @@ pub async fn route_prompt(
         prompt: requirement.to_string(),
         used_brain: false,
         note: None,
-        alternatives: ranked
-            .iter()
-            .map(|e| e.id.clone())
-            .filter(|id| id != &target)
-            .take(3)
-            .collect(),
+        // 顺延候选：先按战绩排序，再用 adapters 全站兜底——
+        // 战绩库只记录过 DeepSeek 时 alternatives 也不会为空（限流仍能切豆包/千问）
+        alternatives: {
+            let mut out: Vec<String> = Vec::new();
+            for id in ranked
+                .iter()
+                .map(|e| &e.id)
+                .chain(allowed.iter().map(|(id, _, _)| id))
+            {
+                if id != &target && !out.contains(id) {
+                    out.push(id.clone());
+                    if out.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+            out
+        },
         rating: ranked
             .iter()
             .find(|e| e.id == target)

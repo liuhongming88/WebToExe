@@ -1711,6 +1711,24 @@
       tryCapture();
     }
 
+    // 【限流熔断】回复区已经明确写出「额度已达上限 / 服务器繁忙 / 请稍后再试」时，
+    // 绝不能再把它当成「正在生成」无限续命：立刻熔断并上报，由前端顺延到豆包/千问。
+    if (
+      lastPromptAt > 0 &&
+      lastGrowthAt > lastPromptAt &&
+      capturedSeq < promptSeq &&
+      abortedSeq < promptSeq
+    ) {
+      const limitHit = detectLimitBlock(watched);
+      if (limitHit) {
+        abortedSeq = promptSeq;
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        status("engine-limited", "[RPA] 当前网站限流（命中「" + limitHit + "」），停止等待，转备用站点");
+        return;
+      }
+    }
+
     if (watched === lastWatchText) return;
 
     lastWatchText = watched;
@@ -1875,7 +1893,31 @@
         status("engine-limited", "[RPA] 当前网站限流（命中「" + limitHit + "」），停止等待，转备用站点");
         return;
       }
+      // 人机验证：过不去就不可能有代码，立刻请用户接管，别继续空抓
+      const captchaHit =
+        detectCaptcha(full) ||
+        detectCaptcha(document.body ? document.body.innerText : "");
+      if (captchaHit) {
+        if (captchaNotifiedSeq !== promptSeq) {
+          captchaNotifiedSeq = promptSeq;
+          status(
+            "captcha-blocked",
+            "[RPA] 检测到人机验证（命中「" + captchaHit + "」）：请在右侧网页手动完成验证，平台会继续等待",
+          );
+        }
+        scheduleRetry();
+        return;
+      }
       if (!full.trim()) {
+        // 回复区为空，但限流横幅可能挂在页面顶部：先扫全页，命中就直接转备用站点
+        const bodyLimit = detectLimitBlock(document.body ? document.body.innerText : "");
+        if (bodyLimit) {
+          abortedSeq = promptSeq;
+          if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          status("engine-limited", "[RPA] 当前网站限流（命中「" + bodyLimit + "」），停止等待，转备用站点");
+          return;
+        }
         reportEmpty(full, "回复区域为空");
         return;
       }
@@ -2005,6 +2047,36 @@
     }
     return "";
   }
+
+  /**
+   * 人机验证（滑块 / 扫码 / 点选）识别：
+   * 真机 17:45 切到千问后弹「亲，请拖动下方滑块完成验证」，旧桥接毫无察觉，
+   * 继续每 20 秒强制空抓一次、日志刷屏，用户只能干等。
+   * 命中即上报 captcha-blocked，由前端提示用户手动完成并暂停自动空抓。
+   */
+  var CAPTCHA_SIGNS = [
+    "拖动下方滑块",
+    "拖动滑块",
+    "请拖动",
+    "完成验证",
+    "人机验证",
+    "安全验证",
+    "滑块验证",
+    "点击反馈",
+    "扫码验证",
+    "captcha",
+    "verify you are human",
+  ];
+  function detectCaptcha(text) {
+    var t = String(text || "").toLowerCase();
+    if (!t) return "";
+    for (var i = 0; i < CAPTCHA_SIGNS.length; i++) {
+      if (t.indexOf(CAPTCHA_SIGNS[i].toLowerCase()) >= 0) return CAPTCHA_SIGNS[i];
+    }
+    return "";
+  }
+  /** 同一轮只提醒一次，避免静默定时器每 3 秒刷一条 */
+  var captchaNotifiedSeq = -1;
 
   function reportEmpty(full, why) {
     emptyStreak += 1;
@@ -2311,7 +2383,21 @@
       }
       const code = unwrapCppHtml(scanPageCode());
       if (!code) {
-        status("capture-empty", "强制提取未找到代码块（" + (reason || "手动") + "）");
+        // 空抓前先看是否卡在验证：验证没过，再抓一百次也不会有代码
+        const cap = detectCaptcha(document.body ? document.body.innerText : "");
+        if (cap) {
+          if (captchaNotifiedSeq !== promptSeq) {
+            captchaNotifiedSeq = promptSeq;
+            status(
+              "captcha-blocked",
+              "[RPA] 检测到人机验证（命中「" + cap + "」）：请在右侧网页手动完成验证，平台会继续等待",
+            );
+          }
+          return false;
+        }
+        // force-empty 与普通 capture-empty 分开上报：前端据「连续空抓」收场/切站，
+        // 但普通静默重试的空抓不计入（那是正常的等生成过程）
+        status("force-empty", "强制提取未找到代码块（" + (reason || "手动") + "）");
         return false;
       }
       // 与上一轮已回传代码完全相同 → 判定为旧代码，不重复编译

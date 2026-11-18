@@ -283,6 +283,8 @@ function startHintTicker() {
       return;
     }
     if (Date.now() - waitingSince <= FORCE_EXTRACT_IDLE_MS) return;
+    // 人机验证没过时抓一百次也不会有代码：停手，等用户在网页里过滑块
+    if (agent.captchaPending) return;
     if (Date.now() - lastAutoForce <= FORCE_EXTRACT_COOLDOWN_MS) return;
     lastAutoForce = Date.now();
     void doForceExtract();

@@ -1481,6 +1481,8 @@ export const useAgentStore = defineStore("agent", {
     siteOrder: [] as string[],
     /** 站点限流切站正在执行（防重入：一次限流只切一次） */
     siteFailovering: false,
+    /** 连续「强制抓取也没代码」次数：≥3 判定该站点不可用（否则会每 20 秒空抓一次永不收场） */
+    forceEmptyStreak: 0,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
     pinnedSite: (() => {
       const pinned = localStorage.getItem(PIN_SITE_KEY) ?? "";
@@ -3443,6 +3445,11 @@ export const useAgentStore = defineStore("agent", {
         this.sentSeen = true;
         this.webGenerating = true;
         this.lastTextGrowthAt = Date.now();
+        // 用户手动过了滑块/扫码验证后网页继续出字：验证标记随之解除
+        if (this.captchaPending) {
+          this.captchaPending = false;
+          log.push("WEB", "网页已恢复输出，人机验证状态解除，继续抓码", "ok");
+        }
         if (this.sentAt === 0) this.sentAt = Date.now();
         log.push("WEB", p.message || "网页正在生成（检测到新内容）");
         return;
@@ -3469,6 +3476,7 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (p.stage === "captured") {
+        this.forceEmptyStreak = 0; // 有产出就清零，避免历史计数误判下一轮
         log.push("WEB", p.message || "已捕获网页代码", "ok");
         return;
       }
@@ -3481,6 +3489,31 @@ export const useAgentStore = defineStore("agent", {
         // 桥接还在内部重试：这里只提示，不做判定
         this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "未提取到代码块，继续等待", "warn");
+        return;
+      }
+      if (p.stage === "captcha-blocked") {
+        // 滑块/扫码验证：代码永远不会自己出来，请用户手动完成，并停掉自动空抓
+        this.captchaPending = true;
+        log.push(
+          "WEB",
+          p.message || "检测到人机验证：请在右侧网页手动完成滑块/扫码，完成后平台会继续抓码",
+          "err",
+        );
+        this.status = "⚠ 右侧网页需要人机验证：请手动完成滑块/扫码，平台已暂停自动空抓";
+        useToastStore().push("右侧网页弹了人机验证，请在网页里手动完成验证", 6000);
+        return;
+      }
+      if (p.stage === "force-empty") {
+        // 强制抓取也拿不到代码：连续 3 次说明这个站点这轮根本没产出，
+        // 再等只会每 20 秒空抓一次（真机 17:45 千问就是这个死循环），必须收场。
+        this.forceEmptyStreak += 1;
+        log.push("WEB", p.message || "强制抓取未找到代码块", "warn");
+        if (this.forceEmptyStreak >= 3) {
+          this.forceEmptyStreak = 0;
+          this.webGenerating = false; // 别再被「仍在生成」挡住判废
+          log.push("SYS", "连续 3 次强制抓取仍无代码：判定当前站点本轮无产出，切换备用站点", "warn");
+          if (this.mode === "auto") void this.failoverSite("连续 3 次强制抓取无代码");
+        }
         return;
       }
       if (p.stage === "engine-limited") {
@@ -5226,7 +5259,11 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       const webchat = useWebchatStore();
       if (this.mode !== "auto" || this.siteFailovering) return false;
-      const order = this.siteOrder.length ? this.siteOrder : webchat.sites.map((s) => s.id);
+      // 顺延候选 = 本次路由顺位 + adapters 全站兜底：
+      // 路由只返回 1 个站点时（战绩库仅记录过 DeepSeek），也能切到豆包/千问
+      const order = [
+        ...new Set([...(this.siteOrder.length ? this.siteOrder : []), ...webchat.sites.map((s) => s.id)]),
+      ];
       const cur = webchat.currentSite;
       const start = Math.max(0, order.indexOf(cur) + 1);
       const nameOf = (id: string) => webchat.sites.find((s) => s.id === id)?.name ?? id;
@@ -5268,6 +5305,9 @@ export const useAgentStore = defineStore("agent", {
           this.acceptSeq = 0;
           this.noCodeRounds = 0;
           this.round = 1;
+          // 切到新站等于换了张脸：上一站的验证码/空抓计数不能带过来
+          this.captchaPending = false;
+          this.forceEmptyStreak = 0;
           try {
             await withTimeout(api.sendWebPrompt(prompt), 15000, `发送需求到 ${name}`);
           } catch (e) {

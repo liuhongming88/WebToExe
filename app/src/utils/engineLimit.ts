@@ -37,3 +37,31 @@ export function detectLimitBlock(text: string | null | undefined): string {
   }
   return "";
 }
+
+/**
+ * 人机验证（滑块 / 扫码 / 点选）识别。
+ * 真机 17:45 切到千问后弹「亲，请拖动下方滑块完成验证」，平台毫无察觉，
+ * 继续每 20 秒强制空抓一次。与桥接 CAPTCHA_SIGNS 保持一致。
+ */
+export const CAPTCHA_SIGNS = [
+  "拖动下方滑块",
+  "拖动滑块",
+  "请拖动",
+  "完成验证",
+  "人机验证",
+  "安全验证",
+  "滑块验证",
+  "点击反馈",
+  "扫码验证",
+  "captcha",
+  "verify you are human",
+] as const;
+
+export function detectCaptcha(text: string | null | undefined): string {
+  const t = String(text ?? "").toLowerCase();
+  if (!t) return "";
+  for (const sign of CAPTCHA_SIGNS) {
+    if (t.includes(sign.toLowerCase())) return sign;
+  }
+  return "";
+}
