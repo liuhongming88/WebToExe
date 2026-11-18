@@ -1748,9 +1748,7 @@ watch(
   overflow-x: auto;
 }
 .ext-tab {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 120px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;

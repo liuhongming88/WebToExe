@@ -155,7 +155,7 @@ onUnmounted(() => {
     <div class="usage">
       <span class="usage-label">并行资源</span>
       <span v-for="(n, id) in office.usage" :key="id" class="chip" :class="{ busy: n > 0 }">
-        {{ id }} <b>{{ n }}</b><i v-if="capacities[id]">/{{ capacities[id] }}</i>
+        {{ id }} <b>{{ n }}</b><i v-if="capacities[id] > 0">/{{ capacities[id] }}</i><i v-else>· 按额度</i>
       </span>
       <span class="spacer"></span>
       <input v-model="draft" class="draft" placeholder="直接写一句需求投进办公室（如：修大屏白屏）" @keyup.enter="fileDraft" />
