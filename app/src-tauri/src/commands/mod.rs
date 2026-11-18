@@ -27,4 +27,7 @@ pub mod syntax_check;
 pub mod toolchain;
 pub mod tunnel;
 pub mod ui_cloner;
+pub mod ui_tree;
+#[cfg(windows)]
+pub mod ui_tree_win;
 pub mod welfare;

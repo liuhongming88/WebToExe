@@ -185,7 +185,16 @@ fn const_time_eq(a: &str, b: &str) -> bool {
 /// 当前生产代码尚未调用（预留），仅单测引用；加 allow 避免非测试构建误报。
 #[allow(dead_code)]
 pub fn is_guarded_kind(kind: &str) -> bool {
-    matches!(kind, "click_at" | "type_text" | "key_press" | "mouse_scroll")
+    matches!(
+        kind,
+        "click_at"
+            | "type_text"
+            | "key_press"
+            | "mouse_scroll"
+            // V8.3 眼手增强：按 ref 的 UIA 写操作同样属受保护动作
+            | "desktop_click_ref"
+            | "desktop_type_ref"
+    )
 }
 
 /// 阶段 A1 契约预检：插件 handshake 声明的 `methods` 中若**裸暴露**键鼠动作
@@ -249,6 +258,9 @@ mod tests {
         assert!(is_guarded_kind("type_text"));
         assert!(is_guarded_kind("key_press"));
         assert!(is_guarded_kind("mouse_scroll"));
+        // V8.3 眼手增强：按 ref 操作同样受保护
+        assert!(is_guarded_kind("desktop_click_ref"));
+        assert!(is_guarded_kind("desktop_type_ref"));
         assert!(!is_guarded_kind("mouse_location"));
         assert!(!is_guarded_kind("main_display_size"));
         assert!(!is_guarded_kind("list_dir"));

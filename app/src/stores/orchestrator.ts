@@ -23,9 +23,15 @@ import {
 import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { useProjectStore } from "./project";
 
-/** 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI */
+/**
+ * 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI。
+ * H2 收窄：旧版 `分析这个项目里.*(依赖|箭|关系)` 过宽，会把「分析这个项目里的依赖关系
+ * 怎么升级」这类**普通分析**误吞进 MCP lane（连带跳过澄清 + 90s 吞输入）。
+ * 现只认两类强信号：① 显式工具/产品名 ② 明确带「图/网」的结构关系词；
+ * 泛泛的“分析项目结构 / 依赖关系”不再短路，交回正常意图路由（ANALYZE，不写盘）。
+ */
 export const MCP_INTENT_RE =
-  /(codegraph|graphify|代码图谱|知识图谱|依赖关系|关系网|调用关系|核心依赖|项目结构分析|分析本项目结构|分析这个项目里.*(依赖|箭|关系))/i;
+  /(codegraph|graphify|代码图谱|知识图谱|调用关系|核心依赖|关系网|依赖图|调用图|关系图|依赖关系.{0,8}(图谱|关系图|调用图|依赖图))/i;
 
 /** 三模式共享的意图文案（总控日志 / 徽标统一口径） */
 const INTENT_LABEL: Record<UserIntent, string> = {

@@ -216,6 +216,20 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect(r.stopReason).toBe("tool_error");
   });
 
+  it("思想③：工具失败收敛时给出诚实失败结论（次数 + 末次错误 + 不返回坏结果）", async () => {
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "hi",
+      chat: scripted([{ calls: [{ name: "no_such_tool" }] }]),
+      maxTurns: 8,
+    });
+    expect(r.stopReason).toBe("tool_error");
+    expect(r.content).toContain("unconstructable");
+    expect(r.content).toMatch(/工具调用已尝试 \d+\/4 次/);
+    expect(r.content).toContain("不返回半成品");
+    expect(r.content).toContain("末次错误");
+  });
+
   it("轮数用尽 → max_turns", async () => {
     const r = await runModelToolLoop({
       system: "sys",

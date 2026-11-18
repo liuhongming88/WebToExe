@@ -82,7 +82,13 @@ windows-sys = { version = "0.59", features = [
 # windows crate（与 webview2-com/tauri 同 0.62 版本）：SetParentWindow 等 WebView2 控制器
 # API 用的是 windows::Win32::Foundation::HWND（不是 windows-sys 的裸指针），故需直接依赖
 # 以构造同类型 HWND，实现「显式绑定子 Webview 父窗口 = 主窗口」（幽灵窗口根治）。
-windows = { version = "0.62", features = ["Win32_Foundation"] }
+# V8.3 眼手增强：加 Win32_UI_Accessibility 拿 CUIAutomation/IUIAutomation（无障碍树），
+# 加 Win32_System_Com 拿 CoCreateInstance 实例化 UIA。零新增包，仅启用 feature。
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI_Accessibility",
+  "Win32_System_Com",
+] }
 
 [profile.release]
 opt-level = 2

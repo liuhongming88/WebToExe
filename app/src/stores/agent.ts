@@ -1683,40 +1683,17 @@ export const useAgentStore = defineStore("agent", {
       }
       // 需求理解：网页侧手动提问也生成理解卡（非阻塞，不打断用户已发出的消息）
       await useRequirementStore().analyze(text);
-      // 终极意图理解引擎 · 置信度拦截：置信度 <70 或技术栈判定不了 → 暂停流水线，
-      // 弹出「需求澄清面板（Grill-Me）」让用户亲口选交付形态，而不是让主脑瞎猜。
-      // 用户选定后把选择写回 originalRequirement（如 "用 C++ 写个控制台程序，需求：…"），
-      // 重跑需求理解（显式点名 → 置信度 90），再继续 begin()。
-      const intent = useRequirementStore().intentDecision;
-      let clarified = false;
-      if (shouldClarifyIntent(intent)) {
-        this.clarifyPending = true;
-        useLogStore().push(
-          "BRAIN",
-          `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
-          "warn",
-        );
-        const choice = await new Promise<string | null>((resolve) => {
-          this.clarifyResolve = resolve;
-        });
-        this.clarifyPending = false;
-        this.clarifyResolve = null;
-        // 用户取消（Esc / 点遮罩）：放弃本轮，不进入流水线，不吞掉下一次输入
-        if (!choice) return;
-        // 显式点名回写：重跑需求理解，让 intentDecision 锁定用户亲口选的语言
-        this.originalRequirement = choice;
-        await useRequirementStore().analyze(choice);
-        // 同步路由技能（硬锁 C++/H5），确保编译流水线按用户选择的交付形态走
-        await this.routeSkill(choice);
-        useLogStore().push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
-        clarified = true;
-      }
+      // 终极意图理解引擎 · 置信度拦截（H3：两处入口共用 clarifyGate）：
+      // 置信度 <70 或技术栈判定不了 → 暂停流水线，弹需求澄清面板让用户亲口选交付形态，
+      // 回写显式点名短语重跑意图（→90）。返回 null = 用户取消，放弃本轮。
+      const clarified = await this.clarifyGate(text);
+      if (clarified === null) return;
       // 发送前技能路由：网页手动提问也必须按本次需求意图路由技能
-      // （与 routeAndSend 的发送前路由 line 2013 对齐）。
+      // （与 routeAndSend 的发送前路由对齐）。
       // 需求已由用户发出，主脑不重发；但 skills.language 决定落盘校验（C++/HTML）
       // 与打回重写的协议约束。缺失会导致「大屏/看板」被残留 C++ 技能误判成
       // PROJECT_NO_SOURCE（A1），贪吃蛇同理无法 100% 锁定 C++ 技能协议（方案 B）。
-      if (!clarified) await this.routeSkill(text);
+      await this.routeSkill(clarified);
       // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
       {
         const project = useProjectStore();
@@ -1788,6 +1765,36 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (resolve) resolve(null);
+    },
+
+    /**
+     * H3 · 澄清闸门公共实现（onUserPrompt / routeAndSend 两处入口共用）：
+     * 置信度 <70 或技术栈判定不了 → 弹 ClarifyModal 等用户亲口选交付形态 →
+     * 回写「显式点名短语 + 原始需求」并重跑意图（置信度锁 90）。
+     * 从两处入口抽出，避免同一段逻辑逐字复制导致「改一处忘一处」漂移。
+     * @returns 澄清后的需求文本（含显式点名短语）；未触发澄清时原样返回 text；用户取消返回 null。
+     *          caller 拿到非 null 后自行 routeSkill 并继续流水线。
+     */
+    async clarifyGate(text: string): Promise<string | null> {
+      const requirement = useRequirementStore();
+      const intent = requirement.intentDecision;
+      if (!shouldClarifyIntent(intent)) return text;
+      this.clarifyPending = true;
+      useLogStore().push(
+        "BRAIN",
+        `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
+        "warn",
+      );
+      const choice = await new Promise<string | null>((resolve) => {
+        this.clarifyResolve = resolve;
+      });
+      this.clarifyPending = false;
+      this.clarifyResolve = null;
+      if (!choice) return null; // 用户取消（Esc / 点遮罩）：放弃本轮
+      this.originalRequirement = choice;
+      await requirement.analyze(choice);
+      useLogStore().push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
+      return choice;
     },
 
     /**
@@ -2276,28 +2283,12 @@ export const useAgentStore = defineStore("agent", {
       {
         const requirement = useRequirementStore();
         await requirement.analyze(text);
-        // 终极意图理解引擎 · 置信度拦截（与 onUserPrompt 同一套逻辑）：
-        // 置信度 <70 或技术栈判定不了 → 暂停流水线，弹「需求澄清面板（Grill-Me）」。
-        // 用户选定后把「显式点名短语 + 原始需求」回写，重跑分析并继续路由。
-        const intent = requirement.intentDecision;
-        if (shouldClarifyIntent(intent)) {
-          this.clarifyPending = true;
-          log.push(
-            "BRAIN",
-            `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
-            "warn",
-          );
-          const choice = await new Promise<string | null>((resolve) => {
-            this.clarifyResolve = resolve;
-          });
-          this.clarifyPending = false;
-          this.clarifyResolve = null;
-          if (!choice) return false; // 用户取消：放弃本轮
-          text = choice;
-          this.originalRequirement = choice;
-          await requirement.analyze(choice);
-          log.push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
-        }
+        // 终极意图理解引擎 · 置信度拦截（H3：与 onUserPrompt 共用 clarifyGate）：
+        // 置信度 <70 或技术栈判定不了 → 弹澄清面板，回写显式点名短语重跑分析。
+        // 返回 null = 用户取消，放弃本轮。
+        const clarified = await this.clarifyGate(text);
+        if (clarified === null) return false;
+        text = clarified;
         // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
         await this.routeSkill(text);
         requirement.applyLanguage(useSkillsStore().language);

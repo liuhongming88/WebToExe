@@ -80,7 +80,17 @@ export interface ToolContext {
     toolName: string,
     args: Record<string, unknown>,
     risk: "low" | "medium" | "high",
+    /** V8.3 pre-agreed seams：执行前约定好的改动接缝摘要（写类工具才有） */
+    seamHint?: string,
   ) => Promise<boolean>;
+  /**
+   * 调用方所在层（V8.3 两层调用守卫）：user=编排层动作在调用本工具，model=模型工具循环直接调用（缺省）。
+   * 编排层动作不允许再调编排层工具（组合技能/插件/派单），守卫会在 executeTool 前置拦截。
+   */
+  callerLayer?: import("../utils/skillInvocationGuard").InvocationLayer;
+  /** 调用方动作名 + 调用栈快照（仅守卫用，默认空） */
+  callerName?: string;
+  invocationStack?: readonly string[];
 }
 
 export interface ToolArgSpec {
@@ -102,6 +112,12 @@ export interface ToolSpec {
    * 缺省视为 core，保证旧工具行为不变。
    */
   tier?: "core" | "on-demand";
+  /**
+   * V8.3 pre-agreed seams（融入 tdd「先约定接缝再动手」）：
+   * 标记该工具执行前需要把「改动接缝」（目标文件/补丁块）摆给用户确认。
+   * 仅影响黄卡 gate 的确认触发与提示文案，不改变工具执行逻辑。缺省 false 保持旧行为。
+   */
+  requiresSeam?: boolean;
 }
 
 export interface ToolCall {
@@ -295,6 +311,9 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "rollback_self_patch",
   "auto_install_exe",
   "scavenge_skill",
+  "desktop_snapshot", // V8.3 眼：模型按需拉取，不常驻提示词
+  "desktop_find",
+  "desktop_act", // V8.3 手：低频高危操作，按需披露
   "dsh_market_search", // DSH 插件市场：只出候选不占基础 Token，安装必过黄卡（用户红线）
   "invoke_plugin", // 已安装插件的调用通道：需求驱动链路「装完立刻干活」用
   "search_prompt_template", // 自主提示词优化：宽泛需求先取社区高分模板再落盘
@@ -446,6 +465,7 @@ register(
       code: { type: "string", description: "完整源码（仅当补丁不可行时使用）" },
     },
     available: true,
+    requiresSeam: true,
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
@@ -496,6 +516,7 @@ register(
       language: { type: "string", description: "覆盖语言推导（cpp / python / html）" },
     },
     available: true,
+    requiresSeam: true,
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
@@ -566,6 +587,7 @@ register(
       path: { type: "string", description: "源码根内相对路径，如 app/src-tauri/src/memory.rs", required: true },
     },
     available: true,
+    requiresSeam: true,
   },
   async (args) => {
     const root = await selfSourceRoot();
@@ -1230,6 +1252,128 @@ register(
   },
 );
 
+// V8.3 眼手增强：后端 AppError 经 Tauri invoke 抛出时带 {code, message}。
+// 包装一层把 code 原样保留成结构化 toolError（尤其 STALE_REF —— 模型须识别它并重新快照）。
+async function withDesktopCode<T>(p: Promise<T>): Promise<T> {
+  try {
+    return await p;
+  } catch (e) {
+    const x = e as { code?: string; message?: string };
+    const code = x?.code;
+    if (code === "STALE_REF") {
+      throw toolError(
+        "STALE_REF",
+        x.message ?? "元素引用已过期",
+        { suggestion: "界面已变化，请重新调用 desktop_snapshot（或 desktop_find）拿到新的 ref 再操作。" },
+      );
+    }
+    if (code === "SECURITY_DENIED" || code === "SECURITY_TIMEOUT") {
+      throw toolError("TOOL_DENIED", x.message ?? "安全确认未通过");
+    }
+    throw e;
+  }
+}
+
+// V8.3 眼手增强 · 眼（只读）：读 Windows 无障碍树，给模型语义级「视力」。
+// 与 gui_probe 的像素级判定互补：pixel 只能判白屏/黑屏，snapshot 能报「哪个按钮叫什么、在哪、能不能点」。
+register(
+  {
+    name: "desktop_snapshot",
+    description:
+      "眼（只读）：读目标窗口的 Windows 无障碍树，返回可交互元素及其 ref（形如 @s8f3k2p9:e8）。" +
+      "每个节点含 role/name/矩形/是否可用/支持的动作(Invoke|Value)。密集界面先用 skeleton=true 看骨架，" +
+      "拿到目标 name 后再用 desktop_find 或直接按 ref 操作。仅 Windows，需窗口已打开。",
+    args: {
+      app: { type: "string", description: "窗口标题子串（如「记事本」「Notepad」）；留空取当前前台窗口" },
+      skeleton: { type: "boolean", description: "true 只返回 role+name 骨架，省 token；默认 false 返回完整信息" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const app = typeof args.app === "string" && args.app.trim() ? args.app.trim() : undefined;
+    const skeleton = args.skeleton === true;
+    const snap = await withTimeout(api.desktopSnapshot(app, skeleton), 20000, "语义快照超时（窗口无响应或无 UIA 树）");
+    return {
+      snapshotId: snap.snapshotId,
+      app: snap.app,
+      refCount: snap.refCount,
+      truncated: snap.truncated,
+      skeleton: snap.skeleton,
+      // 只回传精简字段，避免把 automationId/大段文本塞进模型上下文
+      tree: snap.tree.map((n) => ({
+        reference: n.reference,
+        role: n.role,
+        name: n.name.slice(0, 80),
+        rect: n.rect,
+        enabled: n.enabled,
+        actions: n.actions,
+      })),
+    };
+  },
+);
+
+register(
+  {
+    name: "desktop_find",
+    description:
+      "眼（只读）：在当前目标窗口里按名称查找语义元素，返回匹配的 ref。" +
+      "比 desktop_snapshot 更省 token——只要某个按钮/输入框的 ref 时用这个。",
+    args: {
+      name: { type: "string", description: "要找的元素名称子串（如「保存」「搜索」），不区分大小写", required: true },
+      app: { type: "string", description: "窗口标题子串；留空取当前前台窗口" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const name = str(args, "name");
+    const app = typeof args.app === "string" && args.app.trim() ? args.app.trim() : undefined;
+    const r = await withTimeout(api.desktopFind(name, app), 20000, "语义查找超时");
+    return {
+      snapshotId: r.snapshotId,
+      matches: r.matches.slice(0, 30).map((n) => ({
+        reference: n.reference,
+        role: n.role,
+        name: n.name.slice(0, 80),
+        actions: n.actions,
+      })),
+    };
+  },
+);
+
+// V8.3 眼手增强 · 手（写操作）：按 ref 操作窗口。底层 Rust 会弹安全黄框，用户允许后才执行。
+// ref 来自最近的 desktop_snapshot / desktop_find；界面变更后 ref 失效（STALE_REF），须重新快照。
+register(
+  {
+    name: "desktop_act",
+    description:
+      "手（需用户确认）：按 ref 操作真实窗口元素。action=click 点击按钮；action=type 向输入框写文本（需 text）。" +
+      "ref 必须来自最近一次 desktop_snapshot/desktop_find；界面变化后失效会报 STALE_REF，须重新快照。" +
+      "底层用 Windows UI Automation，不移动真鼠标、不抢焦点。执行前会弹安全确认框，用户允许才动。" +
+      "无 UIA 树的自绘窗口请用坐标类工具。",
+    args: {
+      ref: { type: "string", description: "元素引用，形如 @s8f3k2p9:e8（来自 snapshot/find）", required: true },
+      action: { type: "string", description: "click（点击）或 type（输入文本）", required: true },
+      text: { type: "string", description: "action=type 时要输入的文本" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const ref = str(args, "ref");
+    const action = str(args, "action").toLowerCase();
+    if (!ref.startsWith("@s")) {
+      throw Object.assign(new Error("ref 格式不合法，应先调用 desktop_snapshot"), { code: "BAD_ARGS" });
+    }
+    if (action === "type") {
+      const text = str(args, "text");
+      return withTimeout(withDesktopCode(api.desktopTypeRef(ref, text)), 300000, "按 ref 输入超时（可能在等待安全确认）");
+    }
+    if (action === "click") {
+      return withTimeout(withDesktopCode(api.desktopClickRef(ref)), 300000, "按 ref 点击超时（可能在等待安全确认）");
+    }
+    throw Object.assign(new Error("action 只支持 click / type"), { code: "BAD_ARGS" });
+  },
+);
+
 register(
   {
     name: "move_file",
@@ -1452,10 +1596,12 @@ const LOW_RISK_TOOLS = new Set([
   "read_file", "grep", "list_dir", "search_files", "syntax_check",
   "list_build_types", "ask_user", "load_tool", "help", "finish",
   "load_project", "scan_tech", "validate_project", "list_dir_tree",
+  "desktop_snapshot", "desktop_find", // V8.3 眼：只读，无需审批
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",
   "dsh_market_search", "scavenge_skill",
+  "desktop_act", // V8.3 手：真实操作窗口，必须过安全门
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */
@@ -1470,6 +1616,7 @@ async function checkPermissionGate(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
+  requiresSeam = false,
 ): Promise<{ allowed: boolean; deniedReason?: string }> {
   // 测试环境 / 无 Pinia 实例时按 auto 兜底（不阻塞开发）
   let level: "manual" | "auto" | "full" = "auto";
@@ -1487,15 +1634,21 @@ async function checkPermissionGate(
   // low 风险（只读工具）永不弹黄卡，无论什么级别都放行
   if (risk === "low") return { allowed: true };
 
-  // auto = 自动审批，仅 high 风险弹黄卡
+  // V8.3 pre-agreed seams：生成「改动接缝」摘要，供黄卡展示「将在哪动手」。
+  const { needsSeamConfirm, extractSeam, seamConfirmPrompt } = await import("../utils/seamGate");
+  const seamApplied = needsSeamConfirm(requiresSeam, level);
+  const seamHint = requiresSeam ? seamConfirmPrompt(extractSeam(toolName, args)) : undefined;
+
+  // auto = 自动审批，仅 high 风险弹黄卡；带 requiresSeam 的写类工具在 auto 下也提升为需确认
   // manual = 黄卡确认，medium + high 都弹黄卡
-  const needsConfirm = level === "manual" || (level === "auto" && risk === "high");
+  const needsConfirm =
+    level === "manual" || (level === "auto" && (risk === "high" || seamApplied));
   if (!needsConfirm) return { allowed: true };
 
   // 需要弹黄卡：优先用 UI 层注入的 confirmToolRun 回调
   if (ctx.confirmToolRun) {
     try {
-      const ok = await ctx.confirmToolRun(toolName, args, risk);
+      const ok = await ctx.confirmToolRun(toolName, args, risk, seamHint);
       if (ok) return { allowed: true };
       return {
         allowed: false,
@@ -1544,8 +1697,29 @@ export async function executeTool(
       error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },
     });
   }
-  // 权限审批 gate：developer mode runPermission 拦截（黄卡）
-  const gate = await checkPermissionGate(call?.name ?? "", call.args ?? {}, ctx);
+  // 两层调用守卫（user-invoked 编排层不可互调 / 循环检测）。
+  // 缺省 callerLayer=model → 行为与旧版一致，不阻塞任何既有工具调用。
+  if (ctx.callerLayer === "user") {
+    const { assertInvocation } = await import("../utils/skillInvocationGuard");
+    const verdict = assertInvocation(call?.name ?? "", {
+      from: "user",
+      fromName: ctx.callerName,
+      stack: ctx.invocationStack,
+    });
+    if (!verdict.allowed) {
+      return done({
+        ok: false,
+        error: { code: "TOOL_DENIED", message: verdict.reason ?? "编排层调用被守卫拦截" },
+      });
+    }
+  }
+  // 权限审批 gate：developer mode runPermission 拦截（黄卡）+ pre-agreed seams 前置确认
+  const gate = await checkPermissionGate(
+    call?.name ?? "",
+    call.args ?? {},
+    ctx,
+    tool.spec.requiresSeam === true,
+  );
   if (!gate.allowed) {
     return done({
       ok: false,
@@ -1569,6 +1743,7 @@ export async function executeTool(
       "COMPILE_ERROR",
       "PATCH_MISMATCH",
       "TOOL_DENIED",
+      "STALE_REF", // V8.3 眼手：ref 过期，模型须重新 desktop_snapshot
     ];
     const code = valid.includes(raw as ToolErrorCode) ? (raw as ToolErrorCode) : "EXEC_FAILED";
     // 保留结构化上下文（文件 / 行号 / 修复建议）：这是模型「定点修复」的唯一依据

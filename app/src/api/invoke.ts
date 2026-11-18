@@ -823,6 +823,42 @@ export interface WindowPixels {
   candidateWindows: number;
 }
 
+/** V8.3 眼手增强 · UIA 语义节点（带绑定快照的 ref） */
+export interface UiNodeDto {
+  /** 绑定快照代次的引用，形如 @s8f3k2p9:e8 */
+  reference: string;
+  /** 控件类型：Button / Edit / ComboBox / MenuItem / ... */
+  role: string;
+  /** 控件名（UI Automation Name） */
+  name: string;
+  automationId?: string;
+  /** 屏幕矩形 [x, y, width, height]（物理像素） */
+  rect: [number, number, number, number];
+  enabled: boolean;
+  /** 支持的模式：Invoke / Value */
+  actions: string[];
+}
+
+export interface DesktopSnapshotDto {
+  snapshotId: string;
+  app: string;
+  refCount: number;
+  tree: UiNodeDto[];
+  truncated: boolean;
+  skeleton: boolean;
+}
+
+export interface DesktopFindDto {
+  snapshotId: string;
+  matches: UiNodeDto[];
+}
+
+export interface DesktopActDto {
+  ok: boolean;
+  reference: string;
+  action: string;
+}
+
 /** create_rae_project 返回的完整项目元信息（RAE 证据循环） */
 export interface ProjectMeta {
   /** 唯一 projectId（.wte/meta.json 落盘） */
@@ -1607,6 +1643,17 @@ export const api = {
     }),
   /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */
   captureWindowPixels: (pid: number) => invoke<WindowPixels>("capture_window_pixels", { pid }),
+  /** V8.3 眼 · UIA 语义快照：读窗口无障碍树，返回带 ref 的语义节点（只读） */
+  desktopSnapshot: (app?: string, skeleton?: boolean) =>
+    invoke<DesktopSnapshotDto>("desktop_snapshot", { app: app ?? null, skeleton: skeleton ?? false }),
+  /** V8.3 眼 · 按名称查找语义节点（只读） */
+  desktopFind: (name: string, app?: string) =>
+    invoke<DesktopFindDto>("desktop_find", { name, app: app ?? null }),
+  /** V8.3 手 · 按 ref 点击（底层；P2 接安全门后由工具层调用） */
+  desktopClickRef: (reference: string) => invoke<DesktopActDto>("desktop_click_ref", { reference }),
+  /** V8.3 手 · 按 ref 输入文本（底层；P2 接安全门后由工具层调用） */
+  desktopTypeRef: (reference: string, text: string) =>
+    invoke<DesktopActDto>("desktop_type_ref", { reference, text }),
   /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
   generateTestCases: (root: string, language: "cpp" | "python" | "html") =>
     invoke<{

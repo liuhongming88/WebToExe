@@ -328,6 +328,23 @@ static ASK_SEQ: AtomicU64 = AtomicU64::new(1);
 /// 挂起的 ask_user 应答通道：ask_id -> 发送端。
 static ASK_PENDING: OnceLock<Mutex<HashMap<String, oneshot::Sender<String>>>> = OnceLock::new();
 
+/// ask_user 等待用户回答的超时（秒）：用户点了提问面板却既不选也不关时，
+/// 主脑循环不能永久挂起。到点按「跳过本问」降级（见 [`ask_user_fallback_answer`]），
+/// 并 `drop_ask` 摘除通道，让后续迟到的回传静默失败。
+/// 5 分钟足够用户读完问题做选择，又不至于占死一轮任务。
+pub const ASK_USER_TIMEOUT_SECS: u64 = 300;
+
+/// ask_user 拿到答案后的规整：空串（用户跳过 / 超时兜底）→ 注入一段「按你判断继续，
+/// 不要重复追问」的提示，避免主脑下一轮又问同一个问题形成死循环；非空则原样保留。
+/// 纯函数便于单测；生产与超时两条路径共用，保证降级语义一致。
+pub fn ask_user_fallback_answer(choice: &str) -> String {
+    if choice.trim().is_empty() {
+        "（用户未明确选择，请按你判断最合理的方案继续，不要再次就同一问题追问）".to_string()
+    } else {
+        choice.to_string()
+    }
+}
+
 fn ask_pending() -> &'static Mutex<HashMap<String, oneshot::Sender<String>>> {
     ASK_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -2196,6 +2213,31 @@ mod tests {
         // 迟到的回传：应返回 false（无匹配挂起），且 Receiver 处于「发送端已丢弃」状态
         assert!(!resolve_ask(&id, "迟到的回答"));
         assert!(rx.await.is_err(), "摘除后 Receiver 应收到 Closed 错误");
+    }
+
+    /// H1 超时兜底：降级文案纯函数——空/空白答案（含超时兜底）必须变成
+    /// 「按你判断继续 + 不要重复追问」，否则主脑下一轮会对同一问题反复提问形成死循环。
+    #[test]
+    fn ask_user_fallback_answer_prevents_repeat_question() {
+        let blank = ask_user_fallback_answer("");
+        let spaces = ask_user_fallback_answer("   \n\t ");
+        for s in [&blank, &spaces] {
+            assert!(s.contains("按你判断"), "降级文案应引导主脑自行判断：{s}");
+            assert!(s.contains("不要再次"), "降级文案应禁止重复追问：{s}");
+        }
+        // 正常答案原样保留（不污染用户输入）
+        assert_eq!(ask_user_fallback_answer("做图形界面版"), "做图形界面版");
+        assert_eq!(ask_user_fallback_answer("  C++ 控制台  "), "  C++ 控制台  ");
+    }
+
+    /// H1 超时兜底：超时时长必须是有限值且落在合理区间（60s~30min），
+    /// 防止误改成 0（立刻跳过所有提问）或超大值（形同永久挂起）。
+    #[test]
+    fn ask_user_timeout_is_sane() {
+        assert!(
+            (60..=1800).contains(&ASK_USER_TIMEOUT_SECS),
+            "ask_user 超时 {ASK_USER_TIMEOUT_SECS}s 不在合理区间 [60,1800]"
+        );
     }
 
     /// Mock 编译：固定返回 ok。

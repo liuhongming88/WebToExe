@@ -474,6 +474,11 @@ pub fn run() {
             commands::computer_use::computer_mouse_scroll,
             commands::computer_use::computer_mouse_location,
             commands::computer_use::computer_main_display_size,
+            // V8.3 眼手增强：UIA 语义快照（眼，只读）+ 按 ref 操作（手，P2 接安全门）
+            commands::ui_tree::desktop_snapshot,
+            commands::ui_tree::desktop_find,
+            commands::ui_tree::desktop_click_ref,
+            commands::ui_tree::desktop_type_ref,
             security::gate::security_resolve,
             commands::gateway::gateway_provider_health,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）

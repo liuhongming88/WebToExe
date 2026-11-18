@@ -5,6 +5,21 @@
 //
 // 匹配方式：加权计分。每条技能规则带权重，取权重最高者；同权重按规则顺序。
 // 这样即使需求里同时出现「网页」「手机端」，只要还说了「数据大屏」，大屏技能仍胜出。
+//
+// V8.3：外部通用技能（SKILL.md）没有内置 RULES 正则，改由 description 里的
+// "Use when…" 触发句参与评分（buildTriggerIndex + triggerScore）。内置 RULES 仍是
+// 强特征、优先级不变；触发句只是加分信号，让外部技能在语义命中时也能被路由到。
+//
+// 思想①（Auto Ontology "reuse reviewed artifact"）：在内置 RULES 未命中时，
+// 先检索「已审核产物池」（成功闭环自动组装的「自动·」组合技能）再决定，
+// 命中即复用，优先于外部技能的泛化触发句——已验证过的步骤优于现发明的路由。
+
+import {
+  buildTriggerIndex,
+  triggerScore,
+  collectReviewedArtifacts,
+  reviewedReuseScore,
+} from "../utils/skillTriggers";
 
 export interface SkillPick {
   name: string;
@@ -56,12 +71,26 @@ const RULES: SkillRule[] = [
   },
 ];
 
+/** 触发句加分上限：确保内置最强特征（大屏 12 分）永不被外部描述盖过 */
+const TRIGGER_BONUS_CAP = 8;
+
 /**
  * 从可用技能中挑一个最合适的。
  * - available 为技能库里的 name 列表（内置 + 外部安装的技能）
+ * - descriptions（可选）：name -> description，用于解析外部技能 "Use when…" 触发句加分；
+ *   不传则行为与旧版完全一致（纯 RULES 加权）。
  * - 未命中任何专项特征 → 回落 cpp_console
+ *
+ * 优先级：内置 RULES 强特征 > 已审核产物复用 > 外部触发句 > cpp_console 回落。
+ * 这样「大屏/Qt/网页」硬锁不被抢跑，同时成功闭环沉淀的组合技能能被再次命中。
  */
-export function pickSkill(requirement: string, available: string[]): SkillPick | null {
+export function pickSkill(
+  requirement: string,
+  available: string[],
+  descriptions?: Record<string, string>,
+  /** 已审核产物验证次数（name -> wins），缺省按 1 次；一般无需传 */
+  reviewedWins?: Record<string, number>,
+): SkillPick | null {
   const text = requirement.trim();
   const has = (name: string) => available.includes(name);
   let best: SkillPick | null = null;
@@ -77,6 +106,40 @@ export function pickSkill(requirement: string, available: string[]): SkillPick |
       };
     }
   }
+
+  // 思想①：内置强特征未命中时，先检索「已审核产物池」——成功闭环自动组装的「自动·」组合技能。
+  // 命中即复用（检索优先于生成），优先级高于外部技能的泛化触发句。
+  // 仅在 best 为空（内置没命中）时有机会胜出，确保大屏/Qt/网页硬锁不被抢跑。
+  const reviewed = collectReviewedArtifacts(available, descriptions, reviewedWins);
+  if (reviewed.length && !best) {
+    const reuse = reviewedReuseScore(text, reviewed);
+    if (reuse) {
+      return { name: reuse.name, score: reuse.score, reason: reuse.reason };
+    }
+  }
+
+  // 外部技能触发句评分：仅在有 description 时启用；只对「没有内置强特征命中」的技能生效，
+  // 保证内置 RULES 的垂直特征（大屏/Qt/网页）始终优先。
+  if (descriptions) {
+    const index = buildTriggerIndex(descriptions);
+    const ruledNames = new Set(RULES.filter((r) => has(r.name)).map((r) => r.name));
+    let triggerBest: { name: string; score: number; phrase: string } | null = null;
+    for (const [name, triggers] of Object.entries(index)) {
+      if (!has(name) || ruledNames.has(name)) continue;
+      const s = triggerScore(text, triggers);
+      if (s > 0 && (!triggerBest || s > triggerBest.score)) {
+        triggerBest = { name, score: Math.min(s, TRIGGER_BONUS_CAP), phrase: triggers[0] };
+      }
+    }
+    if (triggerBest && (!best || triggerBest.score >= best.score)) {
+      return {
+        name: triggerBest.name,
+        score: triggerBest.score,
+        reason: `技能描述触发句命中「${triggerBest.phrase}」`,
+      };
+    }
+  }
+
   if (best) return best;
   if (has("cpp_console")) {
     return { name: "cpp_console", score: 0, reason: "未命中专项特征，回落 C++ 控制台" };

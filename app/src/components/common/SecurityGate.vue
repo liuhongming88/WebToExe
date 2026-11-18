@@ -1,5 +1,6 @@
 <!-- 全局键鼠动作审批弹窗（V8.0 安全底线）：
-     主脑要调 click_at / type_text / key_press / mouse_scroll 时，Rust 后端挂起并发
+     主脑要调 click_at / type_text / key_press / mouse_scroll（键鼠）或
+     desktop_click_ref / desktop_type_ref（V8.3 UIA 按 ref 操作）时，Rust 后端挂起并发
      security://approval 事件；本组件弹窗，用户点【允许】才回传一次性 Token，
      底层才真正执行动作。拒绝 / 超时一律不执行——绝不裸放键鼠动作机。 -->
 <script setup lang="ts">
@@ -28,6 +29,8 @@ const KIND_LABEL: Record<string, string> = {
   type_text: "文本输入",
   key_press: "按下按键",
   mouse_scroll: "鼠标滚动",
+  desktop_click_ref: "点击窗口元素",
+  desktop_type_ref: "向窗口输入文本",
 };
 const kindLabel = computed(() =>
   current.value ? (KIND_LABEL[current.value.kind] ?? current.value.kind) : "",

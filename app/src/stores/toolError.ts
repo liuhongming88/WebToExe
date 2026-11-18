@@ -18,7 +18,9 @@ export type ToolErrorCode =
   /** 补丁无法应用（SEARCH 块未命中） */
   | "PATCH_MISMATCH"
   /** 权限审批黄卡被用户拒绝（开发者模式 runPermission gate） */
-  | "TOOL_DENIED";
+  | "TOOL_DENIED"
+  /** V8.3 眼手增强：ref 绑定的快照已过期或界面已变，模型应重新 desktop_snapshot */
+  | "STALE_REF";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

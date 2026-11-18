@@ -2322,12 +2322,16 @@ where
             log.push(line);
 
             tokio::pin!(rx);
+            // 超时兜底：用户点开面板却既不选也不关（离开电脑 / 忘了），主脑不能永久挂起。
+            // 在原有的 150ms cancel 轮询分支里累加 deadline 检查，到点即摘除通道 + break
+            // 空串走统一 fallback 降级（保持 cancel 的 return Err 外层语义不变）。
+            let ask_deadline = Instant::now() + Duration::from_secs(crate::orchestrator::ASK_USER_TIMEOUT_SECS);
             let choice = loop {
                 tokio::select! {
                     r = &mut rx => {
                         break r.unwrap_or_default();
                     }
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {
+                    _ = tokio::time::sleep(Duration::from_millis(150)) => {
                         if let Some(c) = &cancel {
                             if c.load(Ordering::SeqCst) {
                                 crate::orchestrator::drop_ask(&ask_id);
@@ -2337,16 +2341,22 @@ where
                                 ));
                             }
                         }
+                        // H1 超时兜底：到点摘除挂起通道（迟到回传静默失败），
+                        // break 空串 → 统一 fallback 引导主脑自行判断，绝不永久挂起。
+                        if Instant::now() >= ask_deadline {
+                            crate::orchestrator::drop_ask(&ask_id);
+                            let line = format!(
+                                "[主脑动作] ask_user -> [等待 {}s 超时，按跳过继续]",
+                                crate::orchestrator::ASK_USER_TIMEOUT_SECS
+                            );
+                            log.push(line);
+                            break String::new();
+                        }
                     }
                 }
             };
 
-            let answer = if choice.trim().is_empty() {
-                // 空串 = 用户跳过此问：让主脑自行判断继续，而不是死等。
-                "（用户未明确选择，请按你判断最合理的方案继续，不要再次就同一问题追问）".to_string()
-            } else {
-                choice
-            };
+            let answer = crate::orchestrator::ask_user_fallback_answer(&choice);
             let line = format!("[主脑动作] ask_user -> [用户回答] {answer}");
             log.push(line);
             turns += 1;

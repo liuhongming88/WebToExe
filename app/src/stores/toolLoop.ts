@@ -17,11 +17,22 @@ import {
   type ToolContext,
   type ToolResult,
 } from "./toolRegistry";
+
+/** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
+export const DESKTOP_LOOP_PROMPT = [
+  "【桌面操作闭环（眼与手）】需要操作本机桌面应用时，严格遵守 Observe → Act → Verify 三步：",
+  "① Observe：先 desktop_snapshot（密集界面用 skeleton=true）或 desktop_find 拿到目标元素的 ref；",
+  "② Act：用 desktop_act 按 ref 点击/输入；底层会弹安全确认框，用户允许后才执行；",
+  "③ Verify：再 desktop_snapshot 确认界面确实变化；若工具返回 STALE_REF，说明界面已变/ref 过期，",
+  "   必须从第 ① 步重新快照拿新 ref，禁止沿用旧 ref 盲目重试。",
+  "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏请用其它方式，不要用这套工具空转。",
+].join("\n");
 import {
   useAutoScavengeStore,
   type GithubCandidate,
 } from "./autoScavenge";
 import { rescueArguments, salvageToolCalls } from "./toolSalvage";
+import { honestFailureContent } from "../utils/honestFailure";
 import {
   PLAN_PROTOCOL_PROMPT,
   bumpVersion,
@@ -197,6 +208,15 @@ function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
   };
 }
 
+/** 从执行步骤里回溯最近一次工具失败的报错文本，供「诚实失败」结论附上末次错误 */
+function lastFailedError(steps: ModelToolStep[]): string | undefined {
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const err = steps[i].result?.error as { code?: string; message?: string } | undefined;
+    if (err) return [err.code, err.message].filter(Boolean).join(": ") || undefined;
+  }
+  return undefined;
+}
+
 /**
  * 驱动模型工具循环。
  * - 模型不再返回 tool_calls → final（ok = 内容非空）；
@@ -226,6 +246,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     "① 优先读 error.context.suggestion 与 error.context.file/line 定位问题并定点修复；",
     "② 禁止在错误信息不明确时盲目重复上一次调用；",
     "③ 同一工具连续失败 2 次必须改变策略（换工具 / 先 read_file 确认现状 / 用 load_tool 查参数）。",
+    "",
+    DESKTOP_LOOP_PROMPT,
   ]
     .filter(Boolean)
     .join("\n");
@@ -328,7 +350,13 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         return done({
           ok: false,
           stopReason: "tool_error",
-          content: "已写入源码但模型多次未调用 compile，无法自动完成构建（已停止，请人工检查）",
+          // 思想③：诚实失败——明确无法构造有效结果 + 尝试次数，不返回半成品（保留既有断言短语）
+          content: honestFailureContent({
+            phase: "自动构建",
+            attempts: 2,
+            limit: 2,
+            note: "源码已写入但模型多次未调用 compile，无法自动完成构建",
+          }),
           model,
           steps,
           messages,
@@ -425,7 +453,14 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             return done({
               ok: false,
               stopReason: "tool_error",
-              content: "源码已写入，但构建尚未成功；模型多次尝试提前收尾，已停止并请人工检查",
+              // 思想③：诚实失败——构建未成功就不许提前收尾，明示尝试次数与未构造成功
+              content: honestFailureContent({
+                phase: "构建收尾",
+                attempts: 2,
+                limit: 2,
+                note: "源码已写入但构建尚未成功，模型多次尝试提前收尾",
+                lastError: lastFailedError(steps),
+              }),
               model,
               steps,
               messages,
@@ -520,12 +555,19 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       else failures = 0;
     }
 
-    // 连续 4 次工具失败：模型在原地打转，停止并交给上层降级
+    // 连续 4 次工具失败：模型在原地打转，停止并交给上层降级。
+    // 思想③：诚实失败——附尝试次数与末次错误，明确未构造出有效结果、不返回坏结果。
     if (failures >= 4) {
       return done({
         ok: false,
         stopReason: "tool_error",
-        content: "连续多次工具调用失败，已停止工具循环",
+        content: honestFailureContent({
+          phase: "工具调用",
+          attempts: failures,
+          limit: 4,
+          note: "连续多次工具调用失败",
+          lastError: lastFailedError(steps),
+        }),
         model,
         steps,
         messages,
