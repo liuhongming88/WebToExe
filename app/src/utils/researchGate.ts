@@ -1,0 +1,341 @@
+// 自主研究闸门（V8.3）：把「技术调研 / 接入评估」从「闲聊」里分出来。
+//
+// 为什么需要：
+//   平台原有意图只有 code / analyze / chat 三类，凡是「某个项目/库能不能接进我的平台、
+//   要改哪几行」这种**装配评估型**需求，全被判成 chat（= 纯闲聊，无需编译），
+//   主脑于是只输出一段判断思路，最后一句常是「你把仓库地址贴过来我帮你判断」——
+//   取证这件事被推回用户，平台大脑看着像不会自己解决问题。
+//
+// 本模块只做判定与文案（纯函数、零依赖、可直接单测）；真正动手取证在 researchLane store。
+//
+// 铁律（写进指令文案，便于主脑遵守）：
+//   1. 先取证再结论：仓库 / README / package.json / 配置文件优先于「我觉得」。
+//   2. 结论必须是可执行的：能不能接、要改哪几处（base_url / 鉴权 / model 名）、验证顺序。
+//   3. 取证失败才报缺口，且缺口要具体到「缺什么、为什么拿不到」，不许一上来就要用户贴地址。
+
+/** 构建动词开头（与 Rust brain::starts_with_build_verb 对齐）：命中即「要写程序」，不是调研 */
+const BUILD_VERBS = ["写", "做", "实现", "开发", "制作", "构建", "生成", "创建", "搭", "搞", "编"];
+
+/** 礼貌/时间前缀（剥掉后再看是否以构建动词开头） */
+const PREFIXES = ["帮我", "请", "麻烦", "我想", "我要", "求", "现在", "马上", "立刻", "先", "能不能", "可以"];
+
+/** 装配 / 配置语义：用户是在「判断能不能接、怎么接」，不是在「要一个程序」 */
+const ASSEMBLY_WORDS = [
+  "接入",
+  "对接",
+  "集成",
+  "兼容",
+  "适配",
+  "迁移",
+  "选型",
+  "评估",
+  "替换",
+  "换成",
+  "接进",
+  "接进来",
+  "接上",
+  "能不能用",
+  "是否支持",
+  "支持吗",
+  "怎么配",
+  "如何配置",
+  "怎么配置",
+  "改哪里",
+  "改哪几行",
+  "改哪",
+  "配置文件",
+  "环境变量",
+  "base_url",
+  "baseurl",
+  "endpoint",
+  "api key",
+  "apikey",
+  "鉴权",
+  "模型名",
+  "免费池",
+  "免费模型",
+  "模型池",
+  "限流",
+  "超时",
+  "readme",
+  "仓库",
+  "文档",
+];
+
+/** 判断性语义：用户在「要一个判断/评估」，而不是「下达执行命令」 */
+const JUDGEMENT_WORDS = [
+  "判断",
+  "评估",
+  "能不能",
+  "是否支持",
+  "可否",
+  "适不适合",
+  "值不值得",
+  "该不该",
+  "可行",
+  "优缺点",
+  "风险",
+  "难度",
+  "坑",
+  "怎么",
+  "如何",
+  "哪几行",
+  "改哪里",
+  "改哪几处",
+  "选型",
+  "对比",
+  "验证",
+  "三点",
+  "三步",
+  "关键看",
+  "注意事项",
+];
+
+/** 明确「要产物」的词：出现且无装配语义时判为 code（防止把「写个程序接进去」误判成调研） */
+const PRODUCT_WORDS = ["exe", "安装包", "apk", "大屏", "看板", "程序", "脚本", "游戏", "网页", "h5"];
+
+/** 外部实体线索：URL / owner-repo / 包安装命令 / 英文标识符 */
+const URL_RE = /\bhttps?:\/\/[^\s<>"'）)，。]+/gi;
+const REPO_RE = /\b([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})\b/g;
+const PKG_CMD_RE = /\b(npx|npm i|npm install|pip install|uv tool install|cargo install|go install)\b/i;
+/** 英文标识符（≥2 字符，用于识别 oc ferry / AnythingLLM / codegraph 这类专名） */
+const LATIN_TOKEN_RE = /\b[A-Za-z][A-Za-z0-9._-]{1,}\b/g;
+
+/** 剥掉礼貌前缀 */
+function stripPrefixes(raw: string): string {
+  let t = raw.trim();
+  for (let i = 0; i < 3; i++) {
+    const hit = PREFIXES.find((p) => t.startsWith(p));
+    if (!hit) break;
+    t = t.slice(hit.length).trimStart();
+  }
+  return t;
+}
+
+export function startsWithBuildVerb(text: string): boolean {
+  const t = stripPrefixes(text);
+  return BUILD_VERBS.some((v) => t.startsWith(v));
+}
+
+/** 抽 URL（去重、最多 5 条） */
+export function extractUrls(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(URL_RE)) {
+    const u = m[0].replace(/[.,;:]+$/, "");
+    if (!out.includes(u)) out.push(u);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/** owner/repo 形态（排除 URL 里已包含的、排除文件路径 a/b 误解） */
+export function extractRepos(text: string): Array<{ owner: string; repo: string }> {
+  const urls = extractUrls(text);
+  const cleaned = urls.reduce((acc, u) => acc.split(u).join(" "), text);
+  const out: Array<{ owner: string; repo: string }> = [];
+  for (const m of cleaned.matchAll(REPO_RE)) {
+    const owner = m[1];
+    const repo = m[2];
+    // 过滤误命中：盘符路径、纯数字、常见英文词组合（且必须 owner 有明显仓库特征）
+    if (/^\d+$/.test(owner) || /^[a-z]$/i.test(owner)) continue;
+    if (repo.includes(".") && !repo.startsWith(".")) {
+      // owner/repo.md 这类也算：去掉扩展名
+    }
+    const key = `${owner}/${repo}`.toLowerCase();
+    if (!out.some((r) => `${r.owner}/${r.repo}`.toLowerCase() === key)) {
+      out.push({ owner, repo });
+    }
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/** 是否值得走自主研究（先取证、再结论），而不是直接进入写码流水线 / 闲聊 */
+export function isResearchAsk(text: string): boolean {
+  const raw = (text || "").trim();
+  if (!raw) return false;
+  if (raw.length > 1200) return false; // 超长需求按正式需求处理，不做研究分流
+  const lower = raw.toLowerCase();
+  // 要写程序（构建动词开头）→ 交给正常流水线
+  if (startsWithBuildVerb(raw)) return false;
+  // 必须是「判断/评估」型提问：纯执行祈使（帮我装 / 接进来 / 直接部署）不进研究通道
+  const hasJudge = JUDGEMENT_WORDS.some((w) => lower.includes(w.toLowerCase()));
+  if (!hasJudge) return false;
+  const hasAssembly = ASSEMBLY_WORDS.some((w) => lower.includes(w.toLowerCase()));
+  const hasEntity =
+    extractUrls(raw).length > 0 || extractRepos(raw).length > 0 || PKG_CMD_RE.test(raw) || LATIN_TOKEN_RE.test(raw);
+  if (!hasAssembly && !hasEntity) return false;
+  // 有判断语义，但纯粹在要产物且没有任何外部实体线索 → 仍归 code
+  const hasProduct = PRODUCT_WORDS.some((w) => lower.includes(w));
+  if (hasProduct && !hasEntity) return false;
+  return true;
+}
+
+/** 抓 README / 配置文件时的候选地址（HEAD 是 GitHub 支持的默认分支别名） */
+export function readmeCandidates(owner: string, repo: string): string[] {
+  const base = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD`;
+  return [`${base}/README.md`, `${base}/readme.md`, `${base}/package.json`, `${base}/pyproject.toml`];
+}
+
+/** 从抓到的正文里挑「和接入判断相关」的行（配置 / 鉴权 / 模型 / 安装 / 限流） */
+const EVIDENCE_LINE_RE =
+  /(base[_ ]?url|baseurl|endpoint|api[_ ]?key|apikey|token|model|models|auth|bearer|header|env|\.env|config|配置|模型|鉴权|密钥|install|安装|npm|pip|uv |npx|usage|quick ?start|流式|stream|限流|rate ?limit|timeout|超时|兼容|openai)/i;
+
+/** 摘证据：最多 maxLines 行，每行截断 maxLen（保留配置项本身就够判断） */
+export function pickEvidenceLines(body: string, maxLines = 24, maxLen = 160): string[] {
+  const lines = (body || "").split(/\r?\n/);
+  const hits: string[] = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t || t.length < 4) continue;
+    if (!EVIDENCE_LINE_RE.test(t)) continue;
+    hits.push(t.length > maxLen ? t.slice(0, maxLen) + "…" : t);
+    if (hits.length >= maxLines) break;
+  }
+  return hits;
+}
+
+/** 给主脑的自主研究指令（系统级约束：先取证、再结论、不许把取证推回用户） */
+export function researchDirective(subject: string): string {
+  const who = subject || "该外部项目";
+  return [
+    "【自主研究通道 · V8.3】本条需求属于「装配评估」，不是写码任务，也不许当成闲聊只给思路。",
+    `主题：${who}`,
+    "执行纪律：",
+    "1) 结论必须建立在已抓取的证据（仓库 README / package.json / pyproject / 官方文档 / 配置示例）之上，禁止只给经验判断。",
+    "2) 三条硬判据逐条回答，答不出就明说「未取证到」：",
+    "   a. 是否支持自定义 base_url / endpoint（OpenAI 兼容接口最常见）；",
+    "   b. 鉴权能否换成自己的 key，或允许本地无 key 网关；",
+    "   c. 模型名是否可配置（很多项目把 model 写死在代码/配置里，需要能覆盖）。",
+    "3) 结论要可执行：能不能接、要改哪几处（文件/配置项/环境变量）、验证顺序（先普通对话→再流式→再工具调用/多轮）。",
+    "4) 取证失败（无网/被墙/404/找不到仓库）时：说明失败原因 + 还需要用户补的最小信息，禁止一上来就要求用户贴地址。",
+    "5) 只读调研：不许改用户仓库、不许擅自安装或执行外部脚本。",
+  ].join("\n");
+}
+
+/** 三条判据骨架（无 LLM 可用时的兜底结论结构，保证「不空手」） */
+export function researchConclusionSkeleton(subject: string): string {
+  const who = subject || "目标项目";
+  return [
+    `【${who} · 接入评估】`,
+    "1) 自定义 base_url / endpoint：待从证据确认",
+    "2) 更换自有 key / 本地无 key 网关：待从证据确认",
+    "3) 模型名可配置：待从证据确认",
+    "验证顺序：普通对话请求 → 流式 → 工具调用/多轮上下文（后两层对响应格式要求更严）",
+    "",
+    "说明：本条结论由平台本地取证得出；未取证到的项明确标红，不做猜测。",
+  ].join("\n");
+}
+
+/** 取证渠口全部失败时的诚实说明（不撒谎、不甩锅、给出最小补充项） */
+export function researchGapText(subject: string, tried: string[], reasons: string[]): string {
+  const who = subject || "该主题";
+  const lines = [
+    `【${who} · 自主取证未果】`,
+    `平台已尝试 ${tried.length} 个取证入口（${tried.join(" / ")}），均未拿到可用内容。`,
+  ];
+  if (reasons.length) {
+    lines.push(`失败原因：${reasons.slice(0, 3).join("；")}`);
+  }
+  lines.push(
+    "请补一条最小信息即可继续：仓库完整 URL，或该项目的官方文档地址（有其一即可，无需贴全文）。",
+  );
+  return lines.join("\n");
+}
+
+/** 主题短语：用于文案标题（优先取英文专名/仓库名） */
+export function researchSubject(text: string): string {
+  const repos = extractRepos(text);
+  if (repos.length) return `${repos[0].owner}/${repos[0].repo}`;
+  const urls = extractUrls(text);
+  if (urls.length) {
+    try {
+      const u = new URL(urls[0]);
+      return u.pathname.replace(/\/+$/, "").split("/").slice(-2).join("/") || u.hostname;
+    } catch {
+      return urls[0];
+    }
+  }
+  const latin = (text.match(LATIN_TOKEN_RE) || []).filter((w) => w.length >= 3);
+  if (latin.length) return latin.slice(0, 2).join(" ");
+  return text.trim().slice(0, 24);
+}
+
+// ---------------------------------------------------------------------------
+// 取证结果组装（纯函数：store 只负责 IO，组装逻辑可单测）
+// ---------------------------------------------------------------------------
+
+export interface EvidenceItem {
+  /** 取证地址 */
+  url: string;
+  /** 来源标签：README / package.json / 搜索命中 / 用户给的链接 */
+  label: string;
+  /** 与接入判断相关的关键行 */
+  lines: string[];
+}
+
+/** 解析 GitHub 仓库搜索 JSON（拿不到结构化数据时返回空数组，绝不抛错） */
+export function parseGithubSearch(
+  json: string,
+  max = 3,
+): Array<{ owner: string; repo: string; stars: number; desc: string }> {
+  try {
+    const data = JSON.parse(json) as {
+      items?: Array<{
+        full_name?: string;
+        stargazers_count?: number;
+        description?: string | null;
+      }>;
+    };
+    const items = Array.isArray(data.items) ? data.items : [];
+    const out: Array<{ owner: string; repo: string; stars: number; desc: string }> = [];
+    for (const it of items) {
+      const full = String(it.full_name ?? "");
+      const idx = full.indexOf("/");
+      if (idx <= 0) continue;
+      out.push({
+        owner: full.slice(0, idx),
+        repo: full.slice(idx + 1),
+        stars: Number(it.stargazers_count ?? 0),
+        desc: String(it.description ?? ""),
+      });
+      if (out.length >= max) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 证据摘要（给用户看的清单，短、可核对） */
+export function composeEvidenceSummary(items: EvidenceItem[], maxLinesPerItem = 5): string {
+  if (!items.length) return "";
+  const lines = [`已取证 ${items.length} 处（平台自动抓取，可点开核对）：`];
+  items.forEach((it, i) => {
+    lines.push(`${i + 1}. [${it.label}] ${it.url}`);
+    it.lines.slice(0, maxLinesPerItem).forEach((l) => lines.push(`   · ${l}`));
+    if (it.lines.length > maxLinesPerItem) lines.push(`   · …（另 ${it.lines.length - maxLinesPerItem} 行）`);
+  });
+  return lines.join("\n");
+}
+
+/** 交给主脑的证据包 + 原始问题（单轮结论生成的输入） */
+export function composeEvidencePrompt(subject: string, items: EvidenceItem[], question: string): string {
+  const body = items
+    .map(
+      (it, i) =>
+        `—— 证据 ${i + 1} [${it.label}] ${it.url} ——\n${it.lines.join("\n") || "(无匹配到配置相关行)"}`,
+    )
+    .join("\n\n");
+  return [
+    `主题：${subject}`,
+    `用户原始问题：${question}`,
+    "",
+    "以下是平台刚刚自动抓取到的证据（可能不完整，但都是真实抓到的原文行）：",
+    body,
+    "",
+    "请严格依据上述证据回答：能否接入、要改哪几处（文件/配置项/环境变量）、验证顺序；",
+    "证据里没有的项必须写「未取证到」，禁止编造字段名或行号。",
+  ].join("\n");
+}
+

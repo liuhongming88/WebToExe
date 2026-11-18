@@ -79,6 +79,7 @@ import {
   lintSummary,
   WRITING_FOR_AGENTS_INJECTION,
 } from "../utils/skillsLint";
+import { isResearchAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { useWebchatStore } from "./webchat";
@@ -2207,6 +2208,14 @@ export const useAgentStore = defineStore("agent", {
       {
         const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
         if (MCP_INTENT_RE.test(text)) return await useOrchestratorStore().runMcpIntent(text);
+      }
+      // 🔎 自主研究通道（V8.3）：装配评估型需求（「某项目能不能接、要改哪几行」）
+      // 由平台自己取证（URL / owner-repo README / GitHub 搜索）→ 自己出结论，
+      // 不进网页注入流水线，更不把「你把地址贴过来」退回用户。
+      if (isResearchAsk(text) && !useDevmodeStore().enabled) {
+        const { useResearchLaneStore } = await import("./researchLane");
+        useLogStore().push("BRAIN", "🔎 命中装配评估需求：走自主研究通道（平台自己取证）");
+        return await useResearchLaneStore().run(text);
       }
       // 🥢 双保险·自动预读本地文件：用户输入里只要带绝对路径（D:\xxx、C:\xxx），
       // 就自动把文件内容读出来拼到 Prompt 前面，不让大模型瞎猜或反问用户要内容。

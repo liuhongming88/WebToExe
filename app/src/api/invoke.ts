@@ -577,7 +577,7 @@ export interface IntentResult {
   /** brain = 副脑判断；local = 本地关键词兜底；free-pool = 免 Key 免费池兜底（方案①） */
   source: "brain" | "local" | "free-pool";
   /** code = 写程序；chat = 纯文字回复；analyze = 检查现有代码 */
-  intent_type: "code" | "chat" | "analyze";
+  intent_type: "code" | "chat" | "analyze" | "research";
   /** cpp | html | python | ""（仅 code 时有意义） */
   language: "cpp" | "html" | "python" | "";
   /** console | gui | web | mobile | dashboard | ""（细分交付形态） */

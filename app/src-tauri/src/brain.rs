@@ -3455,8 +3455,10 @@ const INTENT_MAX_TOKENS: u32 = 320;
 
 const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图路由器。请判断用户需求的技术意图，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
-规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/问答，无需编译；analyze 表示检查/分析现有代码。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
+规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/寒暄；analyze 表示检查/分析现有代码；\
+research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
+这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
 2) 先判 domain（WHAT 功能域——用户到底要做什么），再据 domain 推导 language/ui_type（HOW——怎么做）：\
 domain=game 表示游戏/小游戏（打地鼠/贪吃蛇/五子棋/扫雷/井字棋等，可视需求给 html canvas 或 C++ 控制台）；\
 domain=tool 表示工具/实用程序（计算器/转换器/生成器/二维码等）；\
@@ -3750,7 +3752,7 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
 
 fn normalize_intent_type(v: &str) -> String {
     let t = v.trim().to_lowercase();
-    if t == "chat" || t == "analyze" {
+    if t == "chat" || t == "analyze" || t == "research" {
         t
     } else {
         "code".to_string()
@@ -3819,7 +3821,27 @@ fn local_intent(raw: &str) -> IntentOutcome {
         ]
         .iter()
         .any(|k| lower.contains(k));
-    let intent_type = if analyze { "analyze" } else { "code" };
+    // 装配评估（V8.3）：问「某外部项目/库能不能接、要改哪几行」，既不是写码也不是审现有代码。
+    // 这类问题必须先取证再下结论，路由成 research 让上层走自主研究通道，而不是当闲聊。
+    let research = !analyze
+        && !starts_with_build_verb(raw)
+        && ["判断", "评估", "能不能", "是否支持", "可否", "怎么配", "如何配置", "怎么接入",
+            "改哪几行", "改哪里", "改哪几处", "选型", "对比", "优缺点", "值不值得", "该不该",
+            "可行", "风险", "坑", "注意事项", "关键看"]
+            .iter()
+            .any(|k| lower.contains(k))
+        && ["接入", "对接", "集成", "兼容", "适配", "迁移", "base_url", "baseurl", "endpoint",
+            "api key", "apikey", "鉴权", "模型名", "免费池", "免费模型", "模型池", "限流",
+            "超时", "readme", "仓库", "sdk", "mcp", "npx", "pip install", "uv tool", "npm"]
+            .iter()
+            .any(|k| lower.contains(k));
+    let intent_type = if analyze {
+        "analyze"
+    } else if research {
+        "research"
+    } else {
+        "code"
+    };
 
     // 硬语言词（顺序即优先级，与前端 CPP_HARD_RE / PY_HARD_RE / WEB_HARD_RE 对齐）
     let cpp = [
@@ -5200,6 +5222,30 @@ mod tests {
         let out = local_intent("用 C++ 写个好看的网页大屏");
         assert_eq!(out.language, "cpp");
         assert_eq!(out.intent_type, "code");
+    }
+
+    /// V8.3 装配评估：问「某外部项目接入免费池、要改哪几行」→ research，不是闲聊也不是写码。
+    #[test]
+    fn local_intent_research_for_assembly_eval() {
+        let out = local_intent(
+            "oc ferry 这类项目要接入免费模型池，关键看三点：base_url 能不能改、鉴权能不能换、模型名能不能覆盖，判断一下",
+        );
+        assert_eq!(out.intent_type, "research");
+    }
+
+    /// 执行祈使 / 写码需求绝不能被判成 research（否则用户要的程序会被研究通道吞掉）。
+    #[test]
+    fn local_intent_research_does_not_swallow_code() {
+        // 构建动词开头 → code
+        assert_eq!(
+            local_intent("写个程序把这个 mcp 接入进来").intent_type,
+            "code"
+        );
+        // 无判断语义 → code
+        assert_eq!(
+            local_intent("帮我装 npx 插件").intent_type,
+            "code"
+        );
     }
 
     /// 本地兜底：移动端词 → html + mobile。
