@@ -601,6 +601,15 @@ const CREATE_BUILD_OBJECT_RE =
 const MODIFY_PREFIX_RE =
   /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(再|继续|接着)?\s*(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改一下|改下)/i;
 const MODIFY_OBJECT_RE = /^(把|将).{0,40}(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为)/i;
+/**
+ * 样式微调（用户口语最常见的改 UI 方式）：
+ *   「给这个按钮加个圆角」「把标题字号调大一点」「配色换成深色」
+ * 这类句子没有「修复/优化」这种大词，旧规则会整句判成 CHAT 而不干活
+ * （intent-matrix 基线实测：expected MODIFY, got CHAT）。
+ * 约束：必须同时出现「改动动词 + 样式属性」，单纯评论颜色好不好看不算。
+ */
+const UI_STYLE_TWEAK_RE =
+  /((加|改成|改为|换成|换为|调成|调整|修改|去掉|去除|移除|删掉|放大|缩小|变)[^。！？\n]{0,10}(圆角|边框|阴影|配色|颜色|字号|字体|间距|边距|宽度|高度|图标|文案|标题|主题|深色|浅色|暗色|背景|布局|对齐|居中|透明))|((圆角|边框|阴影|配色|颜色|字号|字体|间距|边距|图标|文案|标题|主题|背景|布局|对齐|透明)[^。！？\n]{0,10}(调大|调小|改大|改小|加大|减小|换掉|去掉|换成|改成))/i;
 const BUILD_PREFIX_RE =
   /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(重新|再次|再|继续)?\s*(编译|构建|打包)(一下|下)?/i;
 const BUILD_OBJECT_RE =
@@ -642,7 +651,8 @@ export function classifyUserIntent(text: string): UserIntent {
   // （用户给了 D:\...\dashboard.html + 编译/打包，100% 是执行任务，绝对禁止判为 CHAT）
   if (LOCAL_SOURCE_FILE_RE.test(t)) return "BUILD";
   if (CREATE_PREFIX_RE.test(t) || CREATE_BUILD_OBJECT_RE.test(t)) return "CREATE";
-  if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t)) return "MODIFY";
+  if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t) || UI_STYLE_TWEAK_RE.test(t))
+    return "MODIFY";
   if (BUILD_PREFIX_RE.test(t) || BUILD_OBJECT_RE.test(t)) return "BUILD";
   if (isAnalyzeIntent(t)) return "ANALYZE";
   if (CODE_REQUEST_RE.test(t)) return "CREATE";

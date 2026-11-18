@@ -66,7 +66,7 @@ const KIND_LABEL: Record<TaskKind, string> = {
 const HEAVY_RE =
   /(wasapi|mmdeviceapi|audioclient|音频捕获|音频采集|声卡|录音|麦克风|whisper|opencv|ffmpeg|语音识别|语音转写|模型文件|ggml|onnx|safetensors)/i;
 const UI_RE =
-  /(界面|窗口|按钮|页面|布局|样式|gui|html|css|vue|react|小程序|游戏|动画|圆角|主题|配色|h5)/i;
+  /(界面|窗口|按钮|页面|布局|样式|gui|html|css|vue|react|小程序|游戏|动画|圆角|主题|配色|h5|大屏|看板|仪表盘|图表|可视化|dashboard|ui)/i;
 
 /** 网络 / 超时 / 网关类中止原因：属于外部瞬态，绝不是代码受损，禁止触发自愈改码 */
 const NETWORK_REASON_RE =

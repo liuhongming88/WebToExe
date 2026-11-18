@@ -213,7 +213,216 @@ export function highlightMentions(text: string, employees: EmployeeMeta[]): Ment
   return segments;
 }
 
+/**
+ * ── 岗位动作表（如臂指使的核心） ──
+ *
+ * 痛点：改造前 `routeEmployee` 把所有 agent 型员工一律汇入 `orchestrator.dispatch`，
+ * 于是 @需求 / @质检 / @风控 / @后勤 除了气泡上换个称呼，行为完全一样 —— 「指谁谁来干」
+ * 在这里断了。下表给每个部门一个**确定性的自己那一摊**（默认只读：查状态 / 出结论，
+ * 不写盘、不编译、不烧 token）；只有 @总控 和 @执行 才把活交回完整流水线。
+ */
+export const STATION_DUTY: Record<string, string> = {
+  orchestrator_agent: "总控：分类 + 派发整条流水线",
+  requirement_analyst: "拆需求：子任务 / 任务级 / 验收清单（不写码）",
+  skill_agent: "配技能：列已装技能并挑最合适的那把",
+  dep_fetch: "查环境：工具链与依赖现状（缺什么一目了然）",
+  executor_agent: "开工：走完整写作 / 编译流水线",
+  reviewer_agent: "审代码：对给定代码或报错做静态审查",
+  guardian_agent: "报风控：熔断 / 卡死 / 重复报错现状",
+  healer_agent: "查自举：环境体检 + 可修项清单（不自动改盘）",
+  memory_agent: "翻档案：偏好 / 经验 / 环境三本记忆库",
+  watch_agent: "出值班摘要：办公室在办 + 今日信号 + 首要建议",
+  web_ai_manager_agent: "查对话链路：网页通道状态与最近异常",
+};
+
+/** 该员工是否自己办岗位动作（false = 交回总控流水线，只有总控/执行两个） */
+export function stationHandlesOwn(id: string): boolean {
+  if (!STATION_DUTY[id]) return false;
+  return id !== "orchestrator_agent" && id !== "executor_agent";
+}
+
+/**
+ * 岗位动作执行器：命中返回给用户的文本，未命中（该交给流水线）返回 null。
+ * 所有分支都是只读探查，失败也返回一句人话，绝不静默。
+ */
+async function runStation(emp: EmployeeMeta, target: string): Promise<string | null> {
+  const t = (target || "").trim();
+  const alias = nameAlias(emp.name) || emp.id;
+  try {
+    // ① 需求部：把一句话拆成能验收的活（不动代码）
+    if (emp.id === "requirement_analyst") {
+      const req = await import("./requirement");
+      const orch = await import("./orchestrator");
+      if (!t) {
+        return "需求部在线。把要做的活按原话发我，我拆子任务、定任务级、出验收清单；写码交给 @执行。";
+      }
+      const subs = req.decomposeRequirement(t);
+      const intent = req.classifyUserIntent(t);
+      const task = orch.classifyTask(t);
+      const accept =
+        task === "ui"
+          ? "窗口 1024×768 起无白屏、无控制台报错，关键交互（点击 / 输入 / 切换）都能走通"
+          : task === "heavy"
+            ? "先跑通最小链路（能出一次结果），再谈并发与性能"
+            : "产出可运行文件并跑通至少 1 个用例，标准输出无乱码";
+      const lines = [
+        `【需求部 · 拆单】原话：${t}`,
+        `判定：意图 ${intent} · 任务级 ${task}`,
+        subs.length
+          ? `拆成 ${subs.length} 个子任务：\n${subs.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}`
+          : "未识别出显式枚举 → 按单任务处理（要我拆细，请用 1. 2. 3. 列点）",
+        `验收标准：${accept}`,
+        "下一步：确认后 @执行 开工；要配技能喊 @技能；要体检环境喊 @后勤。",
+      ];
+      return lines.join("\n");
+    }
+
+    // ② 技术栈：把活和已装技能对上，避免「有刀不用」
+    if (emp.id === "skill_agent") {
+      const { api } = await import("../api/invoke");
+      const skills = await api.getSkills().catch(() => []);
+      if (!skills.length) {
+        return "技能库为空：去「扩展中心 → 发现新技能」装（Gitee / GitHub 双源都能搜）。";
+      }
+      const names = skills.map((s) => s.name);
+      if (!t) {
+        return `技能库 ${skills.length} 把：${names.join("、")}。\n说一句要干的活，我挑最合适的那把并给调用姿势。`;
+      }
+      const hit = skills.filter((s) => {
+        if (t.includes(s.name)) return true;
+        const words = String(s.description || "")
+          .split(/[，,。；;、/|（）()]/)
+          .map((w) => w.trim())
+          .filter((w) => w.length >= 2);
+        return words.some((w) => t.includes(w));
+      });
+      return hit.length
+        ? `【技能调度 · 匹配】任务「${t}」命中 ${hit.length} 把：\n${hit
+            .map((s) => `  · ${s.name}（${s.language || "通用"}）${s.description ? `：${s.description.slice(0, 40)}` : ""}`)
+            .join("\n")}\n用法：@执行 时在需求里点一下技能名即可锁定。`
+        : `【技能调度 · 匹配】任务「${t}」暂无对口技能（库里 ${skills.length} 把：${names.slice(0, 8).join("、")}${skills.length > 8 ? "…" : ""}）。\n建议：直接 @执行 跑默认链路，或去「发现新技能」搜关键词装一把。`;
+    }
+
+    // ③ 后勤部：环境体检（缺什么、能不能直接编译）
+    if (emp.id === "dep_fetch") {
+      const { api } = await import("../api/invoke");
+      const items = await api.envScan().catch(() => []);
+      if (!items.length) return "环境体检无返回（后端未就绪，先看网关 127.0.0.1:8787 是否起）。";
+      const miss = items.filter((i) => !i.present);
+      return [
+        `【后勤部 · 环境体检】${items.length} 项：就绪 ${items.length - miss.length}，缺失 ${miss.length}。`,
+        miss.length
+          ? `缺失：${miss.map((m) => `${m.id}（${m.kind === "toolchain" ? "工具链" : "库"}）`).join("、")}\n要装直接说「装 X」，或到扩展中心一键装。`
+          : "全部就绪，可直接编译。",
+      ].join("\n");
+    }
+
+    // ④ 质检部：只读审查（不动用户文件）
+    if (emp.id === "reviewer_agent") {
+      const { api } = await import("../api/invoke");
+      if (!t) return "质检部在线。把代码或报错原文贴给我，我做静态审查（只读，不动你的文件）。";
+      if (t.length < 20)
+        return `样本太短（${t.length} 字），审查价值有限。贴完整报错或关键代码段（≥20 字）。`;
+      const r = await api.reviewCode(t, t);
+      return `【质检部 · 审查】${(r.advice || "无明确结论").trim()}\n（审核模型：${r.reviewer || "默认"}${r.usedBrain ? "，主脑已参与" : ""}）`;
+    }
+
+    // ⑤ 风控部：熔断 / 卡死 / 重复报错的真实计数
+    if (emp.id === "guardian_agent") {
+      const { useGuardianStore } = await import("./guardian");
+      const g = useGuardianStore();
+      return [
+        "【风控部 · 现状】",
+        `- 状态：${g.tripped ? `已熔断（${g.tripReason}）` : "未熔断"}`,
+        `- 连续同错：${g.errorRepeat} 次（阈值 ${g.repeatTimes}）`,
+        `- 长任务监控：${g.watching ? `${g.watching.label} 已 ${Math.round((Date.now() - g.watching.since) / 1000)}s` : "空闲"}`,
+        `- 超时阈值：${Math.round(g.timeoutMs / 1000)}s`,
+      ].join("\n");
+    }
+
+    // ⑥ 运维部：自举体检（只诊断，不擅自改盘）
+    if (emp.id === "healer_agent") {
+      const { api } = await import("../api/invoke");
+      const { useGuardianStore } = await import("./guardian");
+      const items = await api.envScan().catch(() => []);
+      const miss = items.filter((i) => !i.present).map((i) => i.id);
+      const g = useGuardianStore();
+      return [
+        "【运维部 · 自举体检】",
+        `- 环境：${items.length ? `${items.length} 项中缺 ${miss.length} 项${miss.length ? `（${miss.join("、")}）` : ""}` : "体检无返回"}`,
+        `- 风控：${g.tripped ? `已熔断（${g.tripReason}）` : "未熔断"}`,
+        "- 我只会体检不会擅自动盘：" + (miss.length ? `要真修，说「@执行 修掉 ${miss[0]} 的安装问题」。` : "缺什么就补什么，其余无可修项。"),
+      ].join("\n");
+    }
+
+    // ⑦ 档案部：三本记忆库（可按关键词检索）
+    if (emp.id === "memory_agent") {
+      const { api } = await import("../api/invoke");
+      const m = await api.memoryLoad();
+      const kw = t.replace(/^@\S+\s*/, "").trim();
+      const fEnv = kw ? m.env.filter((e) => `${e.lib}${e.path}${e.project}`.includes(kw)) : m.env;
+      const fFix = kw ? m.fixes.filter((f) => `${f.error}${f.fix}`.includes(kw)) : m.fixes;
+      const fPref = kw ? m.prefs.filter((p) => `${p.key}${p.value}`.includes(kw)) : m.prefs;
+      const lines = [
+        `【档案部 · 记忆】偏好 ${m.prefs.length} / 踩坑修复 ${m.fixes.length} / 环境 ${m.env.length} 条`,
+      ];
+      if (kw)
+        lines.push(
+          `检索「${kw}」→ 偏好 ${fPref.length} / 修复 ${fFix.length} / 环境 ${fEnv.length} 条`,
+        );
+      const show = (label: string, rows: string[]) =>
+        rows.length ? `\n${label}（最近 3 条）：\n${rows.join("\n")}` : "";
+      lines.push(show("偏好", fPref.slice(-3).map((p) => `  · ${p.key} = ${p.value}`)));
+      lines.push(show("踩坑", fFix.slice(-3).map((f) => `  · ${f.error.slice(0, 40)} → ${f.fix.slice(0, 40)}`)));
+      lines.push(show("环境", fEnv.slice(-3).map((e) => `  · ${e.lib} → ${e.path}`)));
+      if (!kw) lines.push("\n带关键词可精确检索，例：@记忆 编译。");
+      return lines.join("\n");
+    }
+
+    // ⑧ 值班主任：办公室台账 + 今日信号 + 首要建议
+    if (emp.id === "watch_agent") {
+      const { useOfficeStore } = await import("./office");
+      const { useWatchtowerStore } = await import("./watchtower");
+      const o = useOfficeStore();
+      const w = useWatchtowerStore();
+      const line = w.summarize(o.openCount, o.blocked.length);
+      const top3 = o.tickets.filter((x) => x.stage !== "done").slice(0, 3);
+      return [
+        "【值班员 · 摘要】" + line,
+        top3.length
+          ? `\n待办前 ${top3.length}：\n${top3.map((x) => `  · [${x.priority}] ${x.title}（${x.to || "未指派"}）`).join("\n")}`
+          : "\n办公室暂无未结工单。",
+        "\n我只提建议不派单：认领请到「🏛 团队专家 → 办公室」点【认领】。",
+      ].join("\n");
+    }
+
+    // ⑨ 网页监工：对话链路状态（不实时抓网页，只看通道与最近异常）
+    if (emp.id === "web_ai_manager_agent") {
+      const { useAgentStore } = await import("./agent");
+      const a = useAgentStore() as unknown as {
+        reviewing?: boolean;
+        apiFallbackBusy?: boolean;
+      };
+      const logs = useLogStore()
+        .entries.slice(-80)
+        .filter((l) => /网页|通道|iframe|站点|web/i.test(String(l.text || "")));
+      const last3 = logs.slice(-3).map((l) => `  · [${l.tag}] ${String(l.text).slice(0, 60)}`);
+      return [
+        "【网页监工 · 链路状态】",
+        `- 请求中：${a.reviewing ? "是（等网页回话）" : "否"}`,
+        `- 备用通道忙碌：${a.apiFallbackBusy ? "是" : "否"}`,
+        `- 近期通道日志 ${logs.length} 条${last3.length ? `：\n${last3.join("\n")}` : "（无异常）"}`,
+        "- 按平台约定我不实时监控网页，只报通道体征；要深挖请把具体报错贴给 @质检。",
+      ].join("\n");
+    }
+  } catch (e) {
+    return `【@${alias}】岗位动作失败：${errMsg(e)}（已保留你的输入，可换 @执行 走流水线）`;
+  }
+  return null;
+}
+
 export const useEmployeeStore = defineStore("employee", {
+
   state: () => ({
     agents: [] as EmployeeMeta[],
     experts: [] as EmployeeMeta[],
@@ -315,10 +524,26 @@ export const useEmployeeStore = defineStore("employee", {
       // 回灌气泡用 @中文别名 标注员工身份（对齐 P0 §7 示例 @技能调度）
       const alias = nameAlias(emp.name) || emp.id;
       try {
-        // Agent → 对应 agent 流水线（走总控 orchestrator.dispatch，内部含技能调度）
+        // Agent → 先干自己那一摊（岗位化），只有总控/执行才交回完整流水线
         if (emp.kind === "agent") {
+          if (!target && stationHandlesOwn(emp.id)) {
+            // 空指令也要能出东西：值班员/风控/记忆等只读岗位，空指令 = 看现状
+            const idle = await runStation(emp, "");
+            if (idle) return idle;
+          }
           if (!target) {
             return `已路由到「@${alias}」。请输入具体指令，例如：@${alias} 帮我做一个深色大屏`;
+          }
+          if (stationHandlesOwn(emp.id)) {
+            const out = await runStation(emp, target);
+            if (out) {
+              log.push(
+                "SYS",
+                `🧩 岗位动作：${emp.name} → ${STATION_DUTY[emp.id]}`,
+                "info",
+              );
+              return out;
+            }
           }
           const { useOrchestratorStore } = await import("./orchestrator");
           const ok = await useOrchestratorStore().dispatch(target);
