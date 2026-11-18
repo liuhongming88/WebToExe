@@ -4,7 +4,7 @@
 // 2026-11-18 用户反馈后合并：原「专家中心」页签并入本页 —— 专家卡选人 + 写任务 + 召唤留在同一处，
 // 避免两个页签各说一遍专家（团队页列名单、专家页能召唤却看不到组织关系）。
 import { computed, nextTick, onMounted, ref } from "vue";
-import { nameAlias, useEmployeeStore } from "../../stores/employee";
+import { nameAlias, useEmployeeStore, type EmployeeMeta } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 
 interface WorkerRow {
@@ -20,6 +20,13 @@ const workers = ref<WorkerRow[]>([]);
 const resources = ref<Array<{ id: string; capacity: number; note: string }>>([]);
 const registryVersion = ref("");
 const copied = ref("");
+
+/** 部门列文案：插件 → 插件池，专家 → 专家池（「专家中心」页签已撤，别再显示已经不存在的页签名） */
+function displayDept(m: EmployeeMeta): string {
+  if (m.kind === "plugin") return "插件池";
+  if (m.layer === "L2") return "专家池";
+  return m.dept || "";
+}
 
 // ---- 专家召唤台（原「专家中心」并入）----
 const expertSelectedId = ref("");
@@ -197,7 +204,7 @@ onMounted(async () => {
         <div v-for="m in g.members" :key="m.id" class="team-row">
           <span class="team-lamp" :class="lampOf(m.layer).cls"></span>
           <span class="team-name">{{ m.name }}</span>
-          <span class="team-dept">{{ m.dept || (m.kind === "plugin" ? "插件池" : "") }}</span>
+          <span class="team-dept">{{ displayDept(m) }}</span>
           <span class="team-role" :title="m.role || ''">{{ m.role || "—" }}</span>
           <span class="team-alias">
             <button
@@ -394,6 +401,9 @@ onMounted(async () => {
 .team-lamp-text {
   font-size: 11px;
   text-align: right;
+  /* 加了「召唤」按钮后状态列被挤压，「待命」曾被折成两行（截图 r36-teamD 实测） */
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .team-lamp-text.on {
   color: #34d399;

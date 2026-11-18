@@ -11,6 +11,7 @@ const EXPERTS = "../public/experts.json";
 const EMPLOYEE = "../src/stores/employee.ts";
 const HUB = "../src/components/ExtensionHub.vue";
 const PANEL = "../src/components/hub/ExpertCenterPanel.vue";
+const TEAM = "../src/components/hub/TeamPanel.vue";
 const BUILD = "../src/stores/build.ts";
 const DEVMODE = "../src/stores/devmode.ts";
 const INVOKE = "../src/api/invoke.ts";
@@ -60,6 +61,13 @@ describe("专家中心", () => {
     expect(src).not.toContain("ExpertCenterPanel");
     const panel = read(PANEL);
     expect(panel).toContain("dispatchExpert");
+    // 召唤能力必须真的落在团队页里（行内召唤按钮 + 召唤台），否则只是换个页签名字
+    const team = read(TEAM);
+    expect(team).toContain("team-summon");
+    expect(team).toContain("expert-desk");
+    expect(team).toContain("pickExpert");
+    expect(team).toContain("summonExpert");
+    expect(team).toContain("dispatchExpert");
   });
 });
 
