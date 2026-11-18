@@ -4406,9 +4406,10 @@ pub async fn chat_with_tools(
     if messages.is_empty() {
         return Err(AppError::new("BRAIN_BAD_ARGS", "messages 不能为空"));
     }
-    if tools.is_empty() {
-        return Err(AppError::new("BRAIN_BAD_ARGS", "tools 不能为空"));
-    }
+    // tools 允许为空：@Evo 自省等「纯文本生成」场景会传空数组。
+    // 旧代码在此直接 Err("tools 不能为空")，导致 @Evo 自省 100% 空转
+    // （2026-11-18 实测日志：🧠 @Evo 自省跳过：tools 不能为空）。
+    let has_tools = !tools.is_empty();
 
     let endpoint = format!("{}/chat/completions", base);
     let host = host_of(&endpoint);
@@ -4423,15 +4424,19 @@ pub async fn chat_with_tools(
         .build()
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "工具调用客户端初始化失败").with_detail(e.to_string()))?;
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "tools": tools,
-        "tool_choice": "auto",
         "temperature": 0.1,
         "max_tokens": max_tokens.max(4096),
         "stream": false,
     });
+    // 只有真正带工具时才下发 tools/tool_choice：部分 OpenAI 兼容网关
+    // 收到空的 tools 数组会直接 400，纯文本生成场景必须省略这两个字段。
+    if has_tools {
+        body["tools"] = serde_json::json!(tools);
+        body["tool_choice"] = serde_json::json!("auto");
+    }
     let key = effective_gateway_key(&fb.base_url, &fb.api_key);
     let mut req = client
         .post(&endpoint)
@@ -4521,9 +4526,10 @@ pub async fn chat_with_tools_dev(
     if messages.is_empty() {
         return Err(AppError::new("BRAIN_BAD_ARGS", "messages 不能为空"));
     }
-    if tools.is_empty() {
-        return Err(AppError::new("BRAIN_BAD_ARGS", "tools 不能为空"));
-    }
+    // tools 允许为空：@Evo 自省等「纯文本生成」场景会传空数组。
+    // 旧代码在此直接 Err("tools 不能为空")，导致 @Evo 自省 100% 空转
+    // （2026-11-18 实测日志：🧠 @Evo 自省跳过：tools 不能为空）。
+    let has_tools = !tools.is_empty();
 
     let endpoint = format!("{}/chat/completions", base);
     let host = host_of(&endpoint);
@@ -4536,15 +4542,19 @@ pub async fn chat_with_tools_dev(
         .build()
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "工具调用客户端初始化失败").with_detail(e.to_string()))?;
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "tools": tools,
-        "tool_choice": "auto",
         "temperature": 0.1,
         "max_tokens": max_tokens.max(4096),
         "stream": false,
     });
+    // 只有真正带工具时才下发 tools/tool_choice：部分 OpenAI 兼容网关
+    // 收到空的 tools 数组会直接 400，纯文本生成场景必须省略这两个字段。
+    if has_tools {
+        body["tools"] = serde_json::json!(tools);
+        body["tool_choice"] = serde_json::json!("auto");
+    }
     let key = effective_gateway_key(&base, &cfg.api_key);
     let mut req = client
         .post(&endpoint)
