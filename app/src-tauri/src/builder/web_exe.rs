@@ -595,11 +595,30 @@ impl WebExeBuilder {
             } else {
                 format!("g++ 已返回成功但未生成产物：{}", out_exe.display())
             };
+            // 诊断三件套进 message（前端会把 message 显示到主日志，detail 只在“查看详情”里）：
+            // g++ 真实路径 / 产物路径 / stdout 头 —— 上次报"无 stderr 输出"就因为没有这三项，
+            // 只能靠手工重跑同一命令才能发现"平台环境 vs 手工环境"的差异。
+            let head = |s: &str| -> String {
+                let one = s.replace(['\r', '\n'], " ");
+                let trimmed = one.trim();
+                if trimmed.chars().count() > 160 {
+                    format!("{}…", trimmed.chars().take(160).collect::<String>())
+                } else {
+                    trimmed.to_string()
+                }
+            };
+            let diag = format!(
+                " | g++={} | out={} | cwd={} | stdout={}",
+                gpp.display(),
+                out_exe.display(),
+                work.display(),
+                head(&stdout)
+            );
             return Err(AppError::new(
                 "COMPILE_FAILED",
-                format!("Windows Web 桌面应用编译失败（{}）", why),
+                format!("Windows Web 桌面应用编译失败（{}）{}", why, diag),
             )
-            .with_detail(stderr));
+            .with_detail(format!("{stderr}\n{diag}")));
         }
         let _ = std::fs::remove_dir_all(&work);
 
