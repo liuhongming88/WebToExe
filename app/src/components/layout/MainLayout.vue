@@ -609,6 +609,12 @@ async function sendBrainCommand() {
   // 命中图谱需求 → 直接交给本机主脑（它才有 install_mcp / mcp_run 动作，由平台自己装）。
   if (MCP_INTENT_RE.test(text)) {
     if (!project.root) {
+      // 重启后 workspace.json 里的上次项目没被接回来时，别再让用户手点：
+      // 先恢复上次项目，恢复不到就自动建一个临时项目目录，保证图谱链路能继续。
+      await project.restore();
+      if (!project.root) await project.ensureAuto(text);
+    }
+    if (!project.root) {
       brainInput.value = "";
       logs.push("SYS", "代码图谱分析需要项目目录：请先点左侧【+ 新建项目】选定目录", "warn");
       return;
@@ -1085,6 +1091,8 @@ watch(
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
+  // 重启后接回上次项目（workspace.json 落盘 → 启动读回，记忆不再断链）
+  void project.restore();
   // 折叠状态变化自动落盘（重启后保持用户的布局习惯）
   watchLayoutPersist();
   // 员工注册表：@ 菜单候选与路由（agent_registry.json + 已装插件，幂等）

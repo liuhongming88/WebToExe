@@ -160,6 +160,26 @@ export const useProjectStore = defineStore("project", {
         autoCreateInflight = null;
       }
     },
+    /** 启动恢复：把最近打开且仍可用的项目接回来。
+     *  真机 11-19 05:24 重启后 root 为 null，用户第一句「用 codegraph 分析当前工程」直接被拦成
+     *  "请先点左侧【+ 新建项目】"——workspace.json 只写不读，属于记忆断链。 */
+    async restore(): Promise<boolean> {
+      if (this.root) return true;
+      try {
+        const list = await api.getRecentProjects();
+        const hit = list.find((r) => r && r.path);
+        if (!hit) return false;
+        const st = await this.open(hit.path);
+        if (st === "unusable") {
+          this.root = null;
+          return false;
+        }
+        useLogStore().push("SYS", `已恢复上次项目：${this.root}`, "info");
+        return true;
+      } catch {
+        return false;
+      }
+    },
     /** 项目目录体检（第一只眼睛）：全量语言扫整个项目根，回答「这是不是真的项目源码目录」 */
     async probe(): Promise<RootProbe | null> {
       if (!this.root) return null;
