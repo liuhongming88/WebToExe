@@ -260,10 +260,13 @@ function onClearConversation() {
   logs.push("SYS", "🧹 会话已清空", "ok");
 }
 
-// ===== 网页监工卡死兜底：WAITING 且 8 秒没抓到代码 → 自动强制抓取 =====
+// ===== 网页监工卡死兜底：WAITING 且长时间没抓到代码 → 自动强制抓取 =====
 // 用户要求（2026-11-18）：不要那个「⚠️ 网页 AI 可能卡住，点击强制抓取」浮窗，默认自己抓。
 // 冷却 20 秒：自动抓是「抢救」不是「轮询」，连抓会把网页输出抢空、反而抓不到完整代码。
-const FORCE_EXTRACT_IDLE_MS = 8000;
+// 【V8.4.5 真机修正】空闲阈值 8s → 20s：真机 22:02 豆包刚「首字延迟 3ms」开始吐字，
+// 8 秒就触发强抓，抓回来的是附件说明（"附件包含本轮完整的报错信息…"），连抓三次后
+// 直接判"连续 3 次未提取到代码，已中止"——把一场正常生成掐死在开头。
+const FORCE_EXTRACT_IDLE_MS = 20000;
 const FORCE_EXTRACT_COOLDOWN_MS = 20000;
 let waitingSince = 0;
 let lastAutoForce = 0;
@@ -283,6 +286,8 @@ function startHintTicker() {
       return;
     }
     if (Date.now() - waitingSince <= FORCE_EXTRACT_IDLE_MS) return;
+    // 网页还在吐字（最近 15 秒文本还在长）就不算卡住：强抓只会抢到半截
+    if (agent.webGenerating && Date.now() - (agent.lastTextGrowthAt || 0) <= 15000) return;
     // 人机验证没过时抓一百次也不会有代码：停手，等用户在网页里过滑块
     if (agent.captchaPending) return;
     if (Date.now() - lastAutoForce <= FORCE_EXTRACT_COOLDOWN_MS) return;

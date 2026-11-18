@@ -1469,8 +1469,18 @@ fn write_temp_prompt(text: &str) -> Result<String, AppError> {
 /// "按要求修改并重新输出完整的 C++17 源代码"——网页 AI 拿着这句话自然吐 cpp，
 /// 后面整条编译链路（MinGW / g++）全跟着跑偏。说明必须跟着本轮真实产物走。
 fn detect_prompt_lang(text: &str) -> &'static str {
-    let low = text.to_lowercase();
+    // 只看需求段：平台会把整套系统契约一起塞进 payload，契约里出现 cpp / g++ 字样时，
+    // 会把"要一个 HTML"的需求误判成 cpp（真机 22:02 附件说明就退回了 C++ 话术）。
+    let focus = match text.rfind("【需求】") {
+        Some(i) => &text[i..],
+        None => text,
+    };
+    let low = focus.to_lowercase();
     if low.contains("```html") || low.contains("<html") || low.contains("<!doctype") {
+        return "html";
+    }
+    if low.contains("html") || low.contains("网页") || low.contains("单文件") || low.contains("浏览器")
+    {
         return "html";
     }
     if low.contains("```python")
