@@ -3445,6 +3445,8 @@ export const useAgentStore = defineStore("agent", {
         this.sentSeen = true;
         this.webGenerating = true;
         this.lastTextGrowthAt = Date.now();
+        // 网页还在出字 = 这站还活着：空抓计数清零，别把正在生成的站点判死
+        this.forceEmptyStreak = 0;
         // 用户手动过了滑块/扫码验证后网页继续出字：验证标记随之解除
         if (this.captchaPending) {
           this.captchaPending = false;

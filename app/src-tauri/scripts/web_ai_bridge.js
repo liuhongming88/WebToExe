@@ -2375,10 +2375,33 @@
   function forceExtract(reason, skipValidate) {
     try {
       baselineDone = true;
+      // 空抓先判「这轮能不能产出」：限流 / 人机验证命中就直接上报，别再空转。
+      // 真机 18:00 DeepSeek 额度用尽时，消息根本发不出去，页面也没有新回复，
+      // 旧逻辑只看「自上次提问后有无新内容」，于是每次都判「旧内容」而放过限流。
+      const pageText = document.body ? document.body.innerText : "";
+      const limitHit = detectLimitBlock(pageText);
+      if (limitHit) {
+        abortedSeq = promptSeq;
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        status("engine-limited", "[RPA] 当前网站限流（命中「" + limitHit + "」），停止等待，转备用站点");
+        return false;
+      }
+      const capEarly = detectCaptcha(pageText);
+      if (capEarly) {
+        if (captchaNotifiedSeq !== promptSeq) {
+          captchaNotifiedSeq = promptSeq;
+          status(
+            "captcha-blocked",
+            "[RPA] 检测到人机验证（命中「" + capEarly + "」）：请在右侧网页手动完成验证，平台会继续等待",
+          );
+        }
+        return false;
+      }
       // 时效性守卫：本轮提问之后页面必须确实有新内容，否则宁可不编译，
       // 也不能把上一轮的旧代码当成本次生成结果（那会直接运行旧产物）。
       if (lastPromptAt > 0 && lastGrowthAt <= lastPromptAt) {
-        status("capture-empty", "页面自上次提问后没有新内容，已拒绝把旧代码当成本轮结果");
+        status("force-empty", "页面自上次提问后没有新内容，已拒绝把旧代码当成本轮结果");
         return false;
       }
       const code = unwrapCppHtml(scanPageCode());
