@@ -1477,6 +1477,10 @@ export const useAgentStore = defineStore("agent", {
     transientTimer: null as number | null,
     /** 多智体辩论开关（副大脑配置 ∨ 中栏 ⚔️ 按钮）：编译失败先请审查员给建议 */
     debateEnabled: false,
+    /** 本次路由得到的站点顺位（首选 + 备选）：站点限流时按它顺延，缺省则用全部站点 */
+    siteOrder: [] as string[],
+    /** 站点限流切站正在执行（防重入：一次限流只切一次） */
+    siteFailovering: false,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
     pinnedSite: (() => {
       const pinned = localStorage.getItem(PIN_SITE_KEY) ?? "";
@@ -2385,6 +2389,7 @@ export const useAgentStore = defineStore("agent", {
           webchat.sites.some((s) => s.id === id),
         );
         if (!order.length) order.push(primary);
+        this.siteOrder = order; // 站点限流时按这个顺位自动切下一个
         const nameOf = (id: string) => webchat.sites.find((s) => s.id === id)?.name ?? id;
 
         const winPct = Math.round((routed.winRate ?? 0.5) * 100);
@@ -3476,6 +3481,14 @@ export const useAgentStore = defineStore("agent", {
         // 桥接还在内部重试：这里只提示，不做判定
         this.noCodeHint = (p as any).text ?? (p as any).message ?? "";
         log.push("WEB", p.message || "未提取到代码块，继续等待", "warn");
+        return;
+      }
+      if (p.stage === "engine-limited") {
+        // 站点明说限流/额度用完（DeepSeek「使用额度已达上限，将于 … 恢复」等）：
+        // 绝不回传纠正指令死等，直接按路由顺位切下一个站点并重发。
+        this.noCodeHint = "";
+        log.push("WEB", p.message || "当前网站限流，自动切换下一个站点", "warn");
+        if (this.mode === "auto") void this.failoverSite(p.message || "");
         return;
       }
       if (p.stage === "reply-timeout") {
@@ -5203,6 +5216,85 @@ export const useAgentStore = defineStore("agent", {
      * 没抓到代码块：先回传纠正指令 1 轮；
      * 连续 2 轮都抓不到，直接降级到开发者模式的备用 API，不再傻等网页 45 秒。
      */
+    /**
+     * 站点限流自动切换（2026-11-18 用户真机）：
+     * DeepSeek 已经明说「服务器繁忙，使用额度已达上限，将于 2026年11月19日 01:00 恢复」，
+     * 旧逻辑却还在「45 秒无内容 → 回传纠正指令 → 第 2 轮」，等于对着一个明确拒绝服务的站点死等。
+     * 这里按本次路由顺位（siteOrder）切到下一个站点，清空旧输入框并重发同一份协议。
+     */
+    async failoverSite(reasonText = ""): Promise<boolean> {
+      const log = useLogStore();
+      const webchat = useWebchatStore();
+      if (this.mode !== "auto" || this.siteFailovering) return false;
+      const order = this.siteOrder.length ? this.siteOrder : webchat.sites.map((s) => s.id);
+      const cur = webchat.currentSite;
+      const start = Math.max(0, order.indexOf(cur) + 1);
+      const nameOf = (id: string) => webchat.sites.find((s) => s.id === id)?.name ?? id;
+      const prompt = this.pendingPrompt || this.originalRequirement || "";
+      if (!prompt) return false;
+      if (start >= order.length) {
+        log.push("SYS", "当前站点限流，且没有可顺延的备用站点：请稍后重试或改用 API 通道", "err");
+        return false;
+      }
+      this.siteFailovering = true;
+      try {
+        for (let i = start; i < order.length; i++) {
+          const id = order[i];
+          if (!webchat.sites.some((s) => s.id === id)) continue;
+          const name = nameOf(id);
+          log.push(
+            "ROUTER",
+            `${nameOf(cur)} 限流${reasonText ? `（${reasonText}）` : ""}，自动切换到 ${name}（第 ${i + 1}/${order.length} 顺位）`,
+            "warn",
+          );
+          // 切站前清空上一站残留输入：留着脏文本会在切回时被误判/误发
+          await api.clearWebInput().catch(() => null);
+          this.webReady = false;
+          this.webGenerating = false;
+          this.sentSeen = false;
+          this.lastWebStatus = "";
+          this.lastTextGrowthAt = 0;
+          const err = await withTimeout(webchat.switchSite(id), 20000, `切换到 ${name}`).catch((e) =>
+            errMsg(e),
+          );
+          if (err) {
+            log.push("SYS", `切换到 ${name} 失败：${err}`, "err");
+            continue;
+          }
+          await withTimeout(webchat.attach(), 15000, `挂载网页（${name}）`).catch(() => null);
+          if (!(await this.waitWebReady(webchat.readyTimeoutMs))) {
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+          this.acceptSeq = 0;
+          this.noCodeRounds = 0;
+          this.round = 1;
+          try {
+            await withTimeout(api.sendWebPrompt(prompt), 15000, `发送需求到 ${name}`);
+          } catch (e) {
+            log.push("SYS", `发送到 ${name} 失败：${errMsg(e)}`, "err");
+            continue;
+          }
+          if (await this.waitSent(webchat.sendTimeoutMs)) {
+            this.phase = "waiting";
+            this.status = `第 1 轮：已切换到 ${name}，等待网页输出…`;
+            log.push("WEB", `已切换到 ${name} 并重发需求（限流自救）`, "ok");
+            useToastStore().push(`当前网站限流，已自动切换 ${name} 继续执行`, 4000);
+            return true;
+          }
+          log.push("WEB", `${name} 未确认发送，继续顺延`, "warn");
+        }
+        log.push(
+          "SYS",
+          "所有可用网页站点均限流/无响应：已停止自动重试，请稍后重试或改用 API 通道",
+          "err",
+        );
+        this.stop("failed", "所有网页站点均限流/无响应，请稍后重试或切换到 API 通道");
+        return false;
+      } finally {
+        this.siteFailovering = false;
+      }
+    },
+
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;

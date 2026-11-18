@@ -260,11 +260,13 @@ function onClearConversation() {
   logs.push("SYS", "🧹 会话已清空", "ok");
 }
 
-// ===== ⚠️ 网页监工卡死兜底：WAITING 且 8 秒没抓到代码，才浮出「强制抓取」按钮 =====
-// 常规界面绝不显示；一旦拿到新代码 / 状态离开 waiting 立即收起。
+// ===== 网页监工卡死兜底：WAITING 且 8 秒没抓到代码 → 自动强制抓取 =====
+// 用户要求（2026-11-18）：不要那个「⚠️ 网页 AI 可能卡住，点击强制抓取」浮窗，默认自己抓。
+// 冷却 20 秒：自动抓是「抢救」不是「轮询」，连抓会把网页输出抢空、反而抓不到完整代码。
 const FORCE_EXTRACT_IDLE_MS = 8000;
-const forceExtractHint = ref(false);
+const FORCE_EXTRACT_COOLDOWN_MS = 20000;
 let waitingSince = 0;
+let lastAutoForce = 0;
 let hintTicker: ReturnType<typeof setInterval> | null = null;
 
 function stopHintTicker() {
@@ -272,7 +274,6 @@ function stopHintTicker() {
     clearInterval(hintTicker);
     hintTicker = null;
   }
-  forceExtractHint.value = false;
 }
 function startHintTicker() {
   if (hintTicker) return;
@@ -281,9 +282,10 @@ function startHintTicker() {
       stopHintTicker();
       return;
     }
-    if (!forceExtractHint.value && Date.now() - waitingSince > FORCE_EXTRACT_IDLE_MS) {
-      forceExtractHint.value = true;
-    }
+    if (Date.now() - waitingSince <= FORCE_EXTRACT_IDLE_MS) return;
+    if (Date.now() - lastAutoForce <= FORCE_EXTRACT_COOLDOWN_MS) return;
+    lastAutoForce = Date.now();
+    void doForceExtract();
   }, 1000);
 }
 watch(
@@ -291,7 +293,6 @@ watch(
   (p) => {
     if (p === "waiting") {
       waitingSince = Date.now();
-      forceExtractHint.value = false;
       startHintTicker();
     } else {
       stopHintTicker();
@@ -299,24 +300,23 @@ watch(
   },
   { immediate: true },
 );
-// 只要抓到新代码（preview.code 变化）就重新计时并收起提示
+// 只要抓到新代码（preview.code 变化）就重新计时：刚有产出不算卡住
 watch(
   () => preview.code,
   () => {
     waitingSince = Date.now();
-    forceExtractHint.value = false;
   },
 );
-/** 点击强制抓取：桥接 forceExtract（skip_validate=true），拿回当前代码直接回传编译 */
+/** 强制抓取：桥接 forceExtract（skip_validate=true），拿回当前代码直接回传编译。
+ *  由上面的定时器自动触发，用户不需要再点按钮。 */
 async function doForceExtract() {
-  forceExtractHint.value = false;
   try {
     await api.execWebviewScript(
       "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('auto-stuck', true);",
     );
-    logs.push("WEB", "网页 AI 疑似卡住：已强制抓取当前代码并回传编译（跳过完整性校验）", "ok");
+    logs.push("WEB", "网页 8 秒无新代码：已自动强制抓取当前内容并回传编译（跳过完整性校验）", "ok");
   } catch (e) {
-    logs.push("SYS", `强制抓取失败：${errMsg(e)}`, "err");
+    logs.push("SYS", `自动强制抓取失败：${errMsg(e)}`, "err");
   }
 }
 
@@ -1104,17 +1104,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </Transition>
-    <!-- ⚠️ 网页监工卡死兜底：仅「WAITING 且 8 秒没抓到代码」时临时浮出，平时绝不显示 -->
-    <Transition name="cyber-fade">
-      <button
-        v-if="forceExtractHint"
-        class="force-extract-float"
-        title="网页 AI 输出停住了：点击强制抓取当前页面的代码并回传编译（跳过完整性校验）"
-        @click="doForceExtract"
-      >
-        ⚠️ 网页 AI 可能卡住，点击强制抓取
-      </button>
-    </Transition>
+    <!-- 网页抓取已改为自动兜底：8 秒无新代码即自动强制抓取，不再弹「点击强制抓取」浮窗 -->
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
     <TitleBar @open-mobile="openMobileFromTitle" />

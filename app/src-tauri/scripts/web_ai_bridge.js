@@ -1866,6 +1866,15 @@
     if (abortedSeq >= promptSeq) return; // 本轮已熔断，不再提取
     try {
       const full = replyText();
+      // 限流优先判定：站点已经明说「额度用尽 / 请稍后再来」，再等下去只是烧时间和轮次
+      const limitHit = detectLimitBlock(full);
+      if (limitHit) {
+        abortedSeq = promptSeq;
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        status("engine-limited", "[RPA] 当前网站限流（命中「" + limitHit + "」），停止等待，转备用站点");
+        return;
+      }
       if (!full.trim()) {
         reportEmpty(full, "回复区域为空");
         return;
@@ -1880,6 +1889,15 @@
         if (code) status("capture-fallback", "[RPA] 回复容器内未找到代码，已改用全页暴力扫描");
       }
       if (!code) {
+        // 回复容器里没有代码：再扫一遍整页，捕捉页面级限流提示（顶部横幅 / toast）
+        const bodyLimit = detectLimitBlock(document.body ? document.body.innerText : "");
+        if (bodyLimit) {
+          abortedSeq = promptSeq;
+          if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          status("engine-limited", "[RPA] 当前网站限流（命中「" + bodyLimit + "」），停止等待，转备用站点");
+          return;
+        }
         reportEmpty(full, "未找到代码块");
         return;
       }
@@ -1954,6 +1972,40 @@
    * 连续 MAX_EMPTY_STREAK 次仍未抓到 → 熔断（发 capture-aborted），
    * 由前端切到 FAILED，彻底停止这一轮的抓取与重试，避免无限套娃。
    */
+  /**
+   * 站点限流 / 额度用尽识别（2026-11-18 用户真机）：
+   * DeepSeek 页面明写「你好，请等会儿再来吧 / 服务器繁忙，使用额度已达上限，将于 2026年11月19日 01:00 恢复」，
+   * 旧桥接仍按「未找到代码块」继续空等 45 秒并回传纠正指令——对着一个明确拒绝服务的站点死等。
+   * 命中即上报 engine-limited，由前端按路由顺位切到备用站点（豆包 / 千问）。
+   */
+  var LIMIT_SIGNS = [
+    "使用额度已达上限",
+    "额度已达上限",
+    "服务器繁忙",
+    "请等会儿再来",
+    "请稍后再试",
+    "请稍后重试",
+    "请求过于频繁",
+    "访问人数过多",
+    "服务暂时不可用",
+    "服务不可用",
+    "今日次数已用完",
+    "对话次数已达上限",
+    "免费额度已用完",
+    "rate limit",
+    "quota exceeded",
+    "too many requests",
+    "temporarily unavailable",
+  ];
+  function detectLimitBlock(text) {
+    var t = String(text || "").toLowerCase();
+    if (!t) return "";
+    for (var i = 0; i < LIMIT_SIGNS.length; i++) {
+      if (t.indexOf(LIMIT_SIGNS[i].toLowerCase()) >= 0) return LIMIT_SIGNS[i];
+    }
+    return "";
+  }
+
   function reportEmpty(full, why) {
     emptyStreak += 1;
     const preview = headPreview(full) || "(空)";
