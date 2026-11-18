@@ -534,6 +534,8 @@ async function handleBrainSend() {
 async function sendBrainCommand() {
   const text = brainInput.value.trim();
   if (!text) return;
+  // 用户一下指令就把主脑面板顶起来：专业模式默认折叠，否则回车后界面「毫无反应」
+  layout.autoRevealBrainPanel();
 
   // 前端防线①：高危指令强提醒（删盘 / 改注册表 / 脚本宿主 / 提示词注入 …）。
   // 命中不等于拒绝——用户必须勾选确认才继续；取消则保留原文，方便修改。

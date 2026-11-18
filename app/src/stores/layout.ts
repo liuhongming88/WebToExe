@@ -90,6 +90,14 @@ export const useLayoutStore = defineStore("layout", {
     cycleBrainPanel() {
       this.brainPanelMode = (this.brainPanelMode + 1) % 4;
     },
+    /**
+     * 有平台对话就自动展开主脑面板（0 → 3：思考轨迹 + 任务日志同屏）。
+     * 专业模式默认折叠，用户下指令 / 员工回执 / 主脑动作发生时必须能被看见，
+     * 否则「我指了人，界面毫无反应」= 白干。已在展开态（1/2/3）时不改动用户的显隐选择。
+     */
+    autoRevealBrainPanel() {
+      if (this.brainPanelMode === 0) this.brainPanelMode = 3;
+    },
     /** 控制台气泡开合（圆形终端图标点击 / 自动休眠收回都走这里） */
     setConsoleOpen(open: boolean) {
       this.consoleOpen = open;
