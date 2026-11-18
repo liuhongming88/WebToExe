@@ -15,7 +15,7 @@
        B 接入新工具：单输入框（网址→网页插件 / 软件名→skill 插件），彻底废弃手动选文件；
        C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
@@ -915,32 +915,54 @@ const mcpBusy = ref<string>("");
 const mcpMsg = ref<{ ok: boolean; text: string } | null>(null);
 const mcpOut = ref<Record<string, string>>({});
 const mcpReady = ref<Record<string, boolean>>({});
+/** 依赖探测进行中（与 mcpReady 互斥展示，避免「前置缺失」误导成真的缺） */
+const mcpDepChecking = ref<Record<string, boolean>>({});
 const mcpDeps = ref<Record<string, string>>({});
 const mcpQuery = ref<string>("");
 
+/**
+ * 读内置 MCP 预设：**两段式**。
+ *
+ * 预设列表是编译期常量（毫秒级），但每条 `mcpPresetPrecheck` 都要 spawn
+ * `npx --version` / `uv --version`，Windows 上单条 1–8 秒；原来把探测串在
+ * `await` 链里并且 loading 一直为 true，等于整页等全部探测完才渲染卡片 ——
+ * 用户看到的就是 8–10 秒空白「正在读取内置预设…」（2026-11-18 真机实测）。
+ *
+ * 现在：列表一到就立刻渲染卡片（loading 立刻结束），依赖探测丢到后台并行
+ * 逐条回填，徽标先显示「检测中…」，探测完成再变「依赖就绪 / 前置缺失」。
+ */
 async function loadMcpPresets() {
   mcpLoading.value = true;
   mcpMsg.value = null;
   try {
-    mcpList.value = await api.mcpPresets();
-    // 并行探测各预设前置依赖（node/npx/uv）
-    await Promise.all(
-      mcpList.value.map(async (p) => {
-        try {
-          const r = await api.mcpPresetPrecheck(p.id);
-          mcpReady.value[p.id] = r.ok;
-          mcpDeps.value[p.id] = r.detail;
-        } catch (e) {
-          mcpReady.value[p.id] = false;
-          mcpDeps.value[p.id] = errMsg(e);
-        }
-      }),
-    );
+    const list = await api.mcpPresets();
+    mcpList.value = list;
+    mcpLoading.value = false; // 卡片先可见，别等探测
+    void probeMcpDeps(list); // 后台探测，不阻塞首屏
   } catch (e) {
     mcpMsg.value = { ok: false, text: `读取内置 MCP 预设失败：${errMsg(e)}` };
   } finally {
     mcpLoading.value = false;
   }
+}
+
+/** 后台逐条探测前置依赖（node/npx/uv），不阻塞卡片渲染 */
+async function probeMcpDeps(list: McpPresetLite[]) {
+  for (const p of list) mcpDepChecking.value[p.id] = true;
+  await Promise.all(
+    list.map(async (p) => {
+      try {
+        const r = await api.mcpPresetPrecheck(p.id);
+        mcpReady.value[p.id] = r.ok;
+        mcpDeps.value[p.id] = r.detail;
+      } catch (e) {
+        mcpReady.value[p.id] = false;
+        mcpDeps.value[p.id] = errMsg(e);
+      } finally {
+        mcpDepChecking.value[p.id] = false;
+      }
+    }),
+  );
 }
 
 /** 【一键接入】：平台自己生成原生 MCP 插件（幂等） */
@@ -965,6 +987,13 @@ async function installMcpPreset(p: McpPresetLite) {
   }
 }
 
+/** 输出面板 DOM 引用：用于跑完后自动滚到底（否则 status/context 结果被 260px 框裁在视线外） */
+const mcpOutEls = new Map<string, HTMLElement>();
+function bindMcpOutEl(id: string, el: any) {
+  if (el) mcpOutEls.set(id, el as HTMLElement);
+  else mcpOutEls.delete(id);
+}
+
 /** 【立刻分析本项目】：一次跑「建索引 → 统计 → 检索入口」，真实输出回显 */
 async function analyzeWithMcp(p: McpPresetLite) {
   if (mcpBusy.value) return;
@@ -975,7 +1004,11 @@ async function analyzeWithMcp(p: McpPresetLite) {
     return;
   }
   mcpBusy.value = `run:${p.id}`;
-  mcpOut.value[p.id] = "正在启动图谱引擎：首次会建立索引，可能需要几十秒…";
+  mcpOut.value[p.id] = [
+    `正在启动 ${p.name} 图谱引擎…`,
+    "首次分析会依次执行：init → index（建索引）→ status（统计）→ context（检索入口），",
+    "首次建索引通常 10–40 秒（大仓库更久），面板会在跑完后自动滚到最新输出。",
+  ].join("\n");
   try {
     const task = mcpQuery.value.trim();
     const r = await api.mcpPresetAnalyze({
@@ -998,6 +1031,12 @@ async function analyzeWithMcp(p: McpPresetLite) {
     mcpMsg.value = { ok: false, text: `分析失败：${errMsg(e)}` };
   } finally {
     mcpBusy.value = "";
+    // 面板是 max-height 260px 的滚动框：不主动滚到底，用户只能看到开头的
+    // init/index 日志，status/context 的真实结果被裁在视线外 —— 看起来像「卡住」
+    // （2026-11-18 真机实测「停在 ✓ Indexing project」就是这个原因）。
+    await nextTick();
+    const el = mcpOutEls.get(p.id);
+    if (el) el.scrollTop = el.scrollHeight;
   }
 }
 
@@ -1121,9 +1160,13 @@ watch(
                 <div class="ext-mcp-head">
                   <span class="ext-mcp-name">{{ p.name }}</span>
                   <span class="ext-mcp-id">preset: {{ p.id }}</span>
-                  <span class="ext-mcp-dep" :class="{ bad: !mcpReady[p.id] }">
-                    {{ mcpReady[p.id] ? "依赖就绪" : "前置缺失" }}
-                  </span>
+                  <span
+                    class="ext-mcp-dep"
+                    :class="{ bad: !mcpDepChecking[p.id] && !mcpReady[p.id] }"
+                    :title="mcpDeps[p.id] || ''"
+                  >{{
+                    mcpDepChecking[p.id] ? "检测中…" : mcpReady[p.id] ? "依赖就绪" : "前置缺失"
+                  }}</span>
                 </div>
                 <div class="ext-mcp-desc">{{ p.summary }}</div>
                 <div class="ext-mcp-cmd"><code>{{ p.command }}</code></div>
@@ -1163,7 +1206,7 @@ watch(
                   建图走本地 AST（--code-only），不需要大模型 Key。Graphify 自带中文分词，可直接用中文提问；
                   首次分析会先建知识图谱再查询。
                 </div>
-                <pre v-if="mcpOut[p.id]" class="ext-mcp-out">{{ mcpOut[p.id] }}</pre>
+                <pre v-if="mcpOut[p.id]" :ref="(el: any) => bindMcpOutEl(p.id, el)" class="ext-mcp-out">{{ mcpOut[p.id] }}</pre>
               </div>
             </div>
             <div v-if="mcpMsg" :class="['ext-msg', mcpMsg.ok ? 'ok' : 'err']">{{ mcpMsg.text }}</div>
@@ -2507,7 +2550,9 @@ watch(
   color: var(--text-main);
 }
 .ext-mcp-out {
-  max-height: 260px;
+  /* 260px 时只能看到 init/index 的日志头，status/context 结果全被裁在视线外；
+     配合 analyzeWithMcp 的自动滚到底，放大到 380px 让整段输出可读。 */
+  max-height: 380px;
   overflow: auto;
   font-size: 11.5px;
   line-height: 1.6;

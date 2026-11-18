@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { RouterLink, useRoute } from "vue-router";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useToolchainStore } from "../stores/toolchain";
@@ -36,6 +36,22 @@ const layout = useLayoutStore();
 const log = useLogStore();
 const toast = useToastStore();
 const route = useRoute();
+const router = useRouter();
+
+/**
+ * Esc 返回工作台。
+ * 焦点在输入框/下拉时只失焦、不退出，避免调参数时误触把页面关了。
+ */
+function onSettingsKeydown(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  const el = e.target as HTMLElement | null;
+  const tag = (el?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) {
+    el?.blur();
+    return;
+  }
+  void router.push("/");
+}
 /** 调度台齿轮直达：展开「我的模型源」并把目标渠道 id 传给面板高亮。 */
 const gatewaySourcesOpen = ref(route.query.panel === "gateway-sources");
 const gatewaySourcesDetails = ref<HTMLElement | null>(null);
@@ -218,7 +234,10 @@ function bumpVault() {
   }, VAULT_TIMEOUT_MS);
 }
 
-onUnmounted(() => clearVaultTimer());
+onUnmounted(() => {
+  window.removeEventListener("keydown", onSettingsKeydown);
+  clearVaultTimer();
+});
 
 /**
  * 一键上锁：把极客保险箱立刻收回锁定态。
@@ -797,6 +816,9 @@ async function pickAppSplash() {
 
 // 事件监听已由 App.vue 在应用启动时注册一次，这里只刷新状态，避免重复绑定
 onMounted(() => {
+  // Esc 返回工作台：原来设置页只能靠右上角「返回工作台」按钮或重启应用退出，
+  // 键盘用户/自动化脚本都出不去（2026-11-18 真机走查记录）。
+  window.addEventListener("keydown", onSettingsKeydown);
   toolchain.refresh();
   loadUsage();
   void skills.ensure();

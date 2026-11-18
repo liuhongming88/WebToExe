@@ -10,8 +10,12 @@ const currentRoute = vi.hoisted(() => ({
   path: "/settings",
   query: {} as Record<string, string>,
 }));
+// useRouter 是 Esc 返回工作台的跳转出口（2026-11-18 新增），mock 必须一并提供，
+// 否则组件 setup 阶段就会抛 "No useRouter export is defined"。
+const routerPush = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("vue-router", () => ({
   useRoute: () => currentRoute,
+  useRouter: () => ({ push: routerPush, replace: routerPush }),
   RouterLink: { name: "RouterLink", template: "<a><slot /></a>" },
 }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn().mockResolvedValue(null) }));
@@ -146,6 +150,27 @@ describe("极客保险箱：调度台齿轮直达", () => {
     expect(wrapper.find("#gateway-sources").attributes("open")).toBeDefined();
     expect(wrapper.text()).toContain("私有节点永远优先");
     expect(localStorage.getItem(VAULT_KEY)).toBeNull();
+  });
+});
+
+describe("设置页退出：Esc 返回工作台", () => {
+  it("焦点在普通区域时按 Esc 跳回工作台", async () => {
+    mountSettings();
+    routerPush.mockClear();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(routerPush).toHaveBeenCalledWith("/");
+  });
+
+  it("焦点在输入框时 Esc 只失焦，不跳页面（调参数不误退）", async () => {
+    const { wrapper } = mountSettings();
+    routerPush.mockClear();
+    const input = document.createElement("input");
+    wrapper.element.appendChild(input);
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
+    expect(routerPush).not.toHaveBeenCalled();
   });
 });
 
