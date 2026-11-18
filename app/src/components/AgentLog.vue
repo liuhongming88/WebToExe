@@ -1,5 +1,5 @@
 <template>
-  <div class="agent-log" ref="logContainer">
+  <div class="agent-log" ref="logContainer" @scroll.passive="onScroll">
     <div v-if="!rows.length" class="empty">等待任务...</div>
     <div
       v-for="(row, idx) in rows"
@@ -64,14 +64,30 @@ const rows = computed<Row[]>(() => {
 });
 
 const logContainer = ref<HTMLElement>();
-// 自动滚动到底部
-watch(() => rows.value.length, () => {
-  nextTick(() => {
-    if (logContainer.value) {
-      logContainer.value.scrollTop = logContainer.value.scrollHeight;
-    }
-  });
-});
+/**
+ * 贴底才自动滚：用户上滚看历史时不再被新日志拽走（旧版无脑滚到底，看一半就被抢回去）。
+ * 距离底部 ≤ 24px 视为贴底。
+ */
+const stick = ref(true);
+function onScroll() {
+  const el = logContainer.value;
+  if (!el) return;
+  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+}
+let raf = 0;
+watch(
+  () => rows.value.length,
+  () => {
+    if (!stick.value) return;
+    if (raf) return;
+    raf = requestAnimationFrame(async () => {
+      raf = 0;
+      await nextTick();
+      const el = logContainer.value;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+  },
+);
 </script>
 
 <style scoped>
@@ -82,7 +98,15 @@ watch(() => rows.value.length, () => {
   overflow-y: auto;
   font-family: monospace;
   font-size: 13px;
+  /* 滚动条常显，不靠鼠标划入才出现 */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a #111;
 }
+.agent-log::-webkit-scrollbar { width: 10px; }
+.agent-log::-webkit-scrollbar-track { background: #111; }
+.agent-log::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 6px; border: 2px solid #111; }
+.agent-log::-webkit-scrollbar-thumb:hover { background: #4d4d4d; }
 .empty { color: #555; text-align: center; margin-top: 20px; }
 .log-line { margin-bottom: 6px; line-height: 1.5; }
 .time { color: #666; margin-right: 8px; }

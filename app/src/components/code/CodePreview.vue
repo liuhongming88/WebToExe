@@ -365,6 +365,8 @@ function onDocPointer(e: MouseEvent) {
 // 300ms 防抖：RPA 高频抓取/流式更新场景下避免每帧 setValue 触发 Monaco 全量重排版；
 // 大文件时 setValue 走 resolveEditorValue() 截断，不全量传 Monaco。
 let setValueTimer: ReturnType<typeof setTimeout> | null = null;
+/** 用户是否手动上滚离开底部（贴底=不打扰；上滚=只读跟随关闭） */
+let userScrolledAway = false;
 watch(() => preview.code, (code) => {
   if (setValueTimer !== null) clearTimeout(setValueTimer);
   setValueTimer = setTimeout(() => {
@@ -372,9 +374,12 @@ watch(() => preview.code, (code) => {
     if (!editor || editor.getValue() === resolveEditorValue()) return;
     editor.setValue(resolveEditorValue());
     syncDecorations();
-    // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）
+    // 新代码落盘后自动滚到末尾（API 生成/修复完成时，用户最关心的是最新代码）。
+    // 但用户已手动上滚读中间代码时不动视野，否则一边读一边被拽到底。
     const model = editor.getModel();
-    if (model) editor.revealLine(model.getLineCount(), monaco?.editor.ScrollType.Smooth ?? 0);
+    if (model && !userScrolledAway) {
+      editor.revealLine(model.getLineCount(), monaco?.editor.ScrollType.Smooth ?? 0);
+    }
   }, 300);
 });
 // 技能切换 → 切换 C++/Python 语法高亮
@@ -416,6 +421,13 @@ onMounted(() => {
     decorations = editor.createDecorationsCollection();
     syncDecorations();
     editorLoading.value = false;
+    // 记录用户是否手动离开底部：正在往上读代码时，新代码不能把视野拽回末尾
+    editor.onDidScrollChange(() => {
+      const e = editor;
+      if (!e) return;
+      const max = e.getScrollHeight() - e.getLayoutInfo().height;
+      userScrolledAway = max - e.getScrollTop() > 40;
+    });
   })();
 });
 onUnmounted(() => {

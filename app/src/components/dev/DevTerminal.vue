@@ -171,7 +171,7 @@ function setAccent(s: AccentScheme) {
   accentScheme.value = s;
   try { localStorage.setItem(ACCENT_KEY, s); } catch {}
   toast.push(
-    s === "green" ? "标题：护眼绿" : s === "white" ? "标题：白色" : "标题：默认",
+    s === "green" ? "代码配色：护眼绿" : s === "white" ? "代码配色：纯白" : "代码配色：默认蓝紫",
     1400,
   );
 }
@@ -406,13 +406,41 @@ async function chooseSkill(name: string) {
   if (err) dev.log("err", `切换技能失败：${err}`);
 }
 
-async function scrollToEnd() {
-  await nextTick();
-  if (outEl.value) outEl.value.scrollTop = outEl.value.scrollHeight;
+/**
+ * 是否贴在底部（距离底部 ≤ 24px 视为贴底）。
+ * 用户手动上滚看历史时不能强行拉回，否则一边看一边被新内容拽走。
+ */
+const stick = ref(true);
+function onOutScroll() {
+  const el = outEl.value;
+  if (!el) return;
+  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
 }
-// 只在行数（新增/折叠）变化时滚动；流式行 text 每 100ms 更新一次，交给下一批行数
-// 变化触发，不再每次逐 token 强制布局回流（scrollHeight 触发 reflow 是终端卡顿主因）。
-watch(() => dev.lines.length, scrollToEnd);
+
+/** 末尾行文本长度：流式追加时行数不变、只有 text 变长，必须单独监听它才跟得住 */
+const tailLen = computed(() => {
+  const arr = dev.lines;
+  return arr.length ? (arr[arr.length - 1].text?.length ?? 0) : 0;
+});
+
+/**
+ * 贴底滚动（rAF 节流）。
+ * 只在「行数变化 / 末行变长」时触发，不做逐 token 回流——scrollHeight 是 reflow 热点，
+ * 每 100ms 加一次 rAF 就够，能实时看到最新一行而不卡（2026-11-18 实测：旧逻辑只在
+ * 行数变化时滚，流式最后一段长长的文本写完才跳到底，用户以为"卡住了"）。
+ */
+let scrollRaf = 0;
+async function scrollToEnd() {
+  if (!stick.value) return;
+  if (scrollRaf) return;
+  scrollRaf = requestAnimationFrame(async () => {
+    scrollRaf = 0;
+    await nextTick();
+    const el = outEl.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+watch([() => dev.lines.length, tailLen], scrollToEnd);
 
 async function send() {
   const text = draft.value.trim();
@@ -581,7 +609,7 @@ onUnmounted(() => {
     <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字。
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
-    <div ref="outEl" class="dev-out" @click="onOutClick">
+    <div ref="outEl" class="dev-out" @click="onOutClick" @scroll.passive="onOutScroll">
       <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
       <template v-for="l in tailLines" :key="l.id">
         <div v-if="l.kind === 'stream' && l.id === activeStreamId" class="stream-plain">{{ l.text }}</div>
@@ -867,7 +895,17 @@ onUnmounted(() => {
   flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;
   font-size: 12.5px; line-height: 1.6; word-break: break-all; max-width: 100%;
   background: #0d1117;
+  /* 滚动条常显（不悬浮、不自动隐藏）：内容超出一屏时用户一眼能看到还有多少 */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #30363d #0d1117;
 }
+.dev-out::-webkit-scrollbar { width: 10px; height: 10px; }
+.dev-out::-webkit-scrollbar-track { background: #0d1117; }
+.dev-out::-webkit-scrollbar-thumb {
+  background: #30363d; border-radius: 6px; border: 2px solid #0d1117;
+}
+.dev-out::-webkit-scrollbar-thumb:hover { background: #484f58; }
 .ln {
   display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
   font-family: "Cascadia Mono", Consolas, monospace;
@@ -980,6 +1018,54 @@ onUnmounted(() => {
 .dev[data-accent="green"] .md :deep(.hljs-params) { color: #8fe8a8; }
 .dev[data-accent="green"] .md :deep(.hljs-meta),
 .dev[data-accent="green"] .md :deep(.hljs-meta .hljs-keyword) { color: #5a7b65; }
+
+/* ⚪ 纯白：低饱和白/灰单色系（长时间读长代码不刺眼） */
+.dev[data-accent="white"] .md :deep(.hljs-keyword),
+.dev[data-accent="white"] .md :deep(.hljs-built_in),
+.dev[data-accent="white"] .md :deep(.hljs-selector-tag) { color: #ffffff; }
+.dev[data-accent="white"] .md :deep(.hljs-type),
+.dev[data-accent="white"] .md :deep(.hljs-class .hljs-title),
+.dev[data-accent="white"] .md :deep(.hljs-title.class_) { color: #e6edf3; }
+.dev[data-accent="white"] .md :deep(.hljs-string),
+.dev[data-accent="white"] .md :deep(.hljs-regexp) { color: #c9d6e4; }
+.dev[data-accent="white"] .md :deep(.hljs-comment),
+.dev[data-accent="white"] .md :deep(.hljs-quote) { color: #6a737d; font-style: italic; }
+.dev[data-accent="white"] .md :deep(.hljs-number),
+.dev[data-accent="white"] .md :deep(.hljs-literal) { color: #e6edf3; }
+.dev[data-accent="white"] .md :deep(.hljs-title),
+.dev[data-accent="white"] .md :deep(.hljs-function .hljs-title),
+.dev[data-accent="white"] .md :deep(.hljs-title.function_) { color: #f0f6fc; }
+.dev[data-accent="white"] .md :deep(.hljs-attr),
+.dev[data-accent="white"] .md :deep(.hljs-attribute),
+.dev[data-accent="white"] .md :deep(.hljs-property) { color: #d7e1ea; }
+.dev[data-accent="white"] .md :deep(.hljs-variable),
+.dev[data-accent="white"] .md :deep(.hljs-params) { color: #cfd8e3; }
+.dev[data-accent="white"] .md :deep(.hljs-meta),
+.dev[data-accent="white"] .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
+
+/* 🔵 默认（蓝紫基调）：显式声明，否则从「白色」切回时会被上一条规则压住 */
+.dev[data-accent="default"] .md :deep(.hljs-keyword),
+.dev[data-accent="default"] .md :deep(.hljs-built_in),
+.dev[data-accent="default"] .md :deep(.hljs-selector-tag) { color: #79c0ff; }
+.dev[data-accent="default"] .md :deep(.hljs-type),
+.dev[data-accent="default"] .md :deep(.hljs-class .hljs-title),
+.dev[data-accent="default"] .md :deep(.hljs-title.class_) { color: #79c0ff; }
+.dev[data-accent="default"] .md :deep(.hljs-string),
+.dev[data-accent="default"] .md :deep(.hljs-regexp) { color: #7ee787; }
+.dev[data-accent="default"] .md :deep(.hljs-comment),
+.dev[data-accent="default"] .md :deep(.hljs-quote) { color: #8b949e; font-style: italic; }
+.dev[data-accent="default"] .md :deep(.hljs-number),
+.dev[data-accent="default"] .md :deep(.hljs-literal) { color: #ffa657; }
+.dev[data-accent="default"] .md :deep(.hljs-title),
+.dev[data-accent="default"] .md :deep(.hljs-function .hljs-title),
+.dev[data-accent="default"] .md :deep(.hljs-title.function_) { color: #d2a8ff; }
+.dev[data-accent="default"] .md :deep(.hljs-attr),
+.dev[data-accent="default"] .md :deep(.hljs-attribute),
+.dev[data-accent="default"] .md :deep(.hljs-property) { color: #79c0ff; }
+.dev[data-accent="default"] .md :deep(.hljs-variable),
+.dev[data-accent="default"] .md :deep(.hljs-params) { color: #ffa198; }
+.dev[data-accent="default"] .md :deep(.hljs-meta),
+.dev[data-accent="default"] .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
 
 /* 头部标题（固定，三个圆点不改这里） */
 .title { color: #e6edf3; }

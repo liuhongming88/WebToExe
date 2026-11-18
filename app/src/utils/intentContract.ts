@@ -52,6 +52,13 @@ export interface IntentContract {
   uiType: string;
   /** 用户明确要的功能点（按领域模板 + 文本抽取） */
   hardRequirements: string[];
+  /**
+   * 用户在需求里「点名」的具体对象词（贪吃蛇 / 看板 / 图表 / 「xxx」）。
+   * 只有这些才做字面查产物；domain 模板里的「中文字体可用」「方向键可控」是
+   * 做得对不对的要求，不是必须有这几个字，拿去字面匹配必然误判（2026-11-18 实测：
+   * PDF 报告生成成功，却因产物里没有「中文字体可用」这六个字被判不通过）。
+   */
+  namedWords?: string[];
   /** 明确禁止的「瞎写」行为（固定集合，按场景裁剪） */
   forbidden: string[];
   /** 机械验收检查 */
@@ -134,6 +141,30 @@ export function detectDeliverable(text: string, language = "", uiType = ""): Del
 }
 
 /**
+ * 具体对象名词表：需求里出现它们，说明用户点名了「要做出这个东西」。
+ * 字面验收只认这一类词（产物标题/文案里通常会出现），不认抽象能力描述。
+ */
+const NAMED_OBJECTS = [
+  "贪吃蛇", "打地鼠", "五子棋", "扫雷", "俄罗斯方块", "计算器", "看板", "大屏", "仪表盘", "驾驶舱",
+  "柱状图", "折线图", "饼图", "表格", "图表", "日历", "待办", "登录", "注册", "购物车", "商城",
+  "排行榜", "表单", "导航", "播放器", "编辑器", "天气", "聊天", "搜索",
+];
+
+/**
+ * 从需求原文抽「用户点名的具体对象」：引号/书名号里点名的最可信，其次命中对象名词表。
+ * 抽不到就返回空数组 —— 空数组意味着「不做字面校验」，而不是「一律判失败」。
+ */
+function extractNamedWords(raw: string): string[] {
+  const out = new Set<string>();
+  for (const m of raw.matchAll(/「([^」]{2,20})」|"([^"]{2,20})"/g)) {
+    const w = (m[1] || m[2] || "").trim();
+    if (w) out.add(w);
+  }
+  for (const w of NAMED_OBJECTS) if (raw.includes(w)) out.add(w);
+  return Array.from(out).slice(0, 6);
+}
+
+/**
  * 需求 → 契约。规则化、无 LLM 依赖：同一句话永远得到同一份契约（可复现才可 A/B）。
  */
 export function buildIntentContract(
@@ -164,7 +195,7 @@ export function buildIntentContract(
     { id: "artifact_nonempty", kind: "artifact_nonempty", desc: "产物文件非空（大小 > 0）" },
     { id: "no_todo", kind: "no_todo", desc: "代码里没有 TODO / 此处省略 / 占位实现" },
     { id: "no_placeholder_code", kind: "no_placeholder_code", desc: "没有空函数体冒充实现（如 function xxx() {}）" },
-    { id: "has_required_words", kind: "has_required_words", desc: "产物里能看到需求点名的核心词" },
+    { id: "has_required_words", kind: "has_required_words", desc: "需求点名的具体对象要出现在产物里" },
   ];
   // 需要编译的交付物：编译必须真跑过（cpp / exe / console / game 常见）
   if (["exe", "console", "game", "plugin"].includes(deliverable) || language === "cpp") {
@@ -177,6 +208,7 @@ export function buildIntentContract(
     language,
     uiType,
     hardRequirements,
+    namedWords: extractNamedWords(raw),
     forbidden: [...FORBIDDEN_AI_CODE_SINS],
     acceptanceChecks,
   };
@@ -267,14 +299,20 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
           break;
         }
         const joined = withContent.map((f) => f.content as string).join("\n");
-        // 只校验短词（≤6 字）避免长句永远匹配不上
-        const need = contract.hardRequirements.filter((r) => r.length <= 6);
-        const missing = need.filter((r) => !joined.includes(r));
-        if (need.length && missing.length === need.length) {
+        // 只校验「用户点名的具体对象词」：domain 模板里的抽象要求（中文字体可用 /
+        // 方向键可控 / 除零有处理）是评判做得对不对，不是必须出现的字面串。
+        // 抽不到点名词 → 直接 skip，交给独立校验员按语义判，不让机械规则一票否决。
+        const named = (contract.namedWords ?? []).filter((w) => w && w.length <= 6);
+        if (!named.length) {
+          skipped.push(check.id);
+          break;
+        }
+        const missing = named.filter((r) => !joined.includes(r));
+        if (missing.length === named.length) {
           failures.push({
             id: check.id,
             desc: check.desc,
-            detail: `需求点一个都没在产物里体现：${missing.join(" / ")}`,
+            detail: `以下需求词在产物里一个都找不到：${missing.join(" / ")}`,
           });
         }
         break;
