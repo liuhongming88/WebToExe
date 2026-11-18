@@ -306,7 +306,10 @@ export function buildRepairPrompt(
   }
   lines.push("只修复上述诊断点，保持其余已通过部分不变。");
   lines.push(
-    "【输出格式】优先输出 SEARCH/REPLACE 补丁块（<<<<<<< SEARCH / ======= / >>>>>>> REPLACE，SEARCH 必须能唯一命中原文）；无法用补丁表达时再输出完整代码块。",
+    "【输出格式 · 必须遵守】平台按「完整文件」落盘并编译，因此**必须输出完整代码块**" +
+      "（一个 ```cpp / ```html 代码块，包含全部 include / 函数定义 / main() / 收尾标签），" +
+      "禁止只输出 SEARCH/REPLACE 补丁块或改动片段——" +
+      "只贴改动会被抓取端判为「代码不完整」并打回重来，等于白跑一轮。",
   );
   return lines.join("\n");
 }
