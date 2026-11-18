@@ -25,8 +25,14 @@ export interface EmployeeMeta {
   kind: EmployeeKind;
   /** 角色/职责说明（@ 菜单副标题） */
   role?: string;
-  /** 子标签（插件类型 / 内置标记） */
+  /** 子标签（插件类型 / 内置标记 / 部门名） */
   sub?: string;
+  /** 组织层级：L0 总控 / L1 职能部门 / L2 专家 / L3 执行工人 / L4 插件员工（团队页展示用） */
+  layer?: string;
+  /** 所属部门（团队页分组展示用） */
+  dept?: string;
+  /** 额外可 @ 匹配的别名（来自 agent_registry.json aliases） */
+  aliases?: string[];
 }
 
 /** @ 解析结果（P0 §7.2） */
@@ -53,7 +59,18 @@ export interface EmployeeList {
 /** agent_registry.json 结构（只取本模块关心的字段） */
 interface RegistryDoc {
   version?: string;
-  agents?: Record<string, { id?: string; name?: string; role?: string }>;
+  agents?: Record<
+    string,
+    {
+      id?: string;
+      name?: string;
+      role?: string;
+      layer?: string;
+      dept?: string;
+      aliases?: string[];
+      permissions?: Record<string, boolean>;
+    }
+  >;
 }
 
 /** experts.json 结构：专家中心（内置专家人设，可被 @ 召唤） */
@@ -70,9 +87,15 @@ export function nameAlias(name: string): string {
   return (name || "").replace(/\s*(Agent|代理|专家|Assistant|助手)$/i, "").trim() || name;
 }
 
-/** 单个员工的可匹配键集合（id + name + 别名），供解析/候选复用 */
+/** 单个员工的可匹配键集合（id + name + 别名 + registry aliases），供解析/候选复用 */
 function matchKeys(e: EmployeeMeta): string[] {
-  return [...new Set([e.id, e.name, nameAlias(e.name)].map((s) => s.trim()).filter(Boolean))];
+  return [
+    ...new Set(
+      [e.id, e.name, nameAlias(e.name), ...(e.aliases ?? [])]
+        .map((s) => (s || "").trim())
+        .filter(Boolean),
+    ),
+  ];
 }
 
 /**
@@ -99,6 +122,9 @@ export function resolveMention(token: string, employees: EmployeeMeta[]): Employ
     employees.find((e) => e.id.toLowerCase() === t) ??
     employees.find((e) => e.name.trim().toLowerCase() === t) ??
     employees.find((e) => nameAlias(e.name).toLowerCase() === t) ??
+    employees.find((e) =>
+      (e.aliases ?? []).some((a) => (a || "").trim().toLowerCase() === t),
+    ) ??
     null
   );
 }
@@ -204,7 +230,10 @@ export const useEmployeeStore = defineStore("employee", {
             name: a?.name ?? id,
             kind: "agent" as const,
             role: a?.role ?? "内置数字员工",
-            sub: "内置 Agent",
+            sub: a?.layer === "L0" ? "总控" : a?.dept || "内置 Agent",
+            layer: a?.layer ?? "L1",
+            dept: a?.dept ?? "",
+            aliases: a?.aliases ?? [],
           }));
         }
       } catch {
@@ -223,6 +252,8 @@ export const useEmployeeStore = defineStore("employee", {
           kind: "plugin" as const,
           role: p.description || `插件（${p.type}）`,
           sub: p.type,
+          layer: "L4",
+          dept: "插件池",
         }));
       // 专家中心：读内置 experts.json（人设 + 职责 + 偏好技能），供 @ 召唤与专家中心面板使用
       try {
@@ -239,6 +270,9 @@ export const useEmployeeStore = defineStore("employee", {
               kind: "expert" as const,
               role: e?.role ?? "内置专家",
               sub: e?.tags?.length ? e.tags.join(" · ") : "专家",
+              layer: "L2",
+              dept: "专家中心",
+              aliases: e?.tags ?? [],
             };
           });
           this.expertPrompts = prompts;

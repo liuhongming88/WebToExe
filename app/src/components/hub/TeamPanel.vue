@@ -1,0 +1,370 @@
+<script setup lang="ts">
+// 团队组织架构面板（V8.3 P0）：四层职工一览 + 状态灯 + 别名一键复制派活。
+// 数据源：agent_registry.json（v6.0 名册，L0/L1 实体 + L3 工人池）+ experts.json（L2）+ 已装插件（L4）。
+// P0 只读：不改名册、不派单、不执行任何动作；调度状态灯在 P1 接入 scheduler 后实时更新。
+import { computed, onMounted, ref } from "vue";
+import { useEmployeeStore } from "../../stores/employee";
+import { useToastStore } from "../../stores/toast";
+
+interface WorkerRow {
+  id: string;
+  name: string;
+  resource?: string;
+}
+
+const employee = useEmployeeStore();
+const toast = useToastStore();
+
+const workers = ref<WorkerRow[]>([]);
+const resources = ref<Array<{ id: string; capacity: number; note: string }>>([]);
+const registryVersion = ref("");
+const copied = ref("");
+
+const LAYERS = [
+  { id: "L0", label: "L0 总控（CEO）", icon: "👑", tip: "唯一入口：分类 / 派单 / 仲裁 / 广播" },
+  { id: "L1", label: "L1 职能部门", icon: "🏢", tip: "部长与直属：各管一摊，对总控交付结论与证据" },
+  { id: "L2", label: "L2 专家（特种兵）", icon: "🧑‍💼", tip: "按需召唤，人设注入同一条流水线" },
+  { id: "L3", label: "L3 执行工人（资源池）", icon: "⚙️", tip: "无智能，只有确定性能力，由部长驱动" },
+  { id: "L4", label: "L4 插件员工", icon: "🔌", tip: "一个插件 = 一名可派活员工" },
+] as const;
+
+/** 按层分组：L0/L1/L2 来自员工注册表，L4 来自已装插件，L3 来自名册工人池 */
+const groups = computed(() =>
+  LAYERS.map((l) => ({
+    ...l,
+    members: employee.all.filter((e) => (e.layer ?? "L1") === l.id),
+  })),
+);
+
+const totalHead = computed(() => employee.all.length + workers.value.length);
+
+/** 状态灯：P0 静态口径（在岗 / 待命 / 已注册 / 空闲），P1 接调度后按 busy/blocked 刷新 */
+function lampOf(layer?: string): { text: string; cls: string } {
+  if (layer === "L0") return { text: "在岗", cls: "on" };
+  if (layer === "L1") return { text: "在岗", cls: "on" };
+  if (layer === "L2") return { text: "待命", cls: "standby" };
+  if (layer === "L3") return { text: "空闲", cls: "idle" };
+  return { text: "已注册", cls: "idle" };
+}
+
+/** 别名一键复制：粘到输入框即以该员工身份派活（零耦合，不改主输入框） */
+async function copyAlias(alias: string) {
+  const text = `@${alias} `;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = alias;
+    toast.push(`已复制「${text.trim()}」，粘到输入框后面接任务即可派活`, 4000);
+    window.setTimeout(() => {
+      if (copied.value === alias) copied.value = "";
+    }, 1600);
+  } catch {
+    toast.push(`复制失败，请手动输入「${text.trim()}」`, 4000);
+  }
+}
+
+onMounted(async () => {
+  if (!employee.loaded) await employee.loadEmployees();
+  // L3 工人池 + 资源容量：直接从名册读（emoji 状态灯在 P1 接调度）
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}agent_registry.json`);
+    if (!res.ok) return;
+    const data = await res.json();
+    registryVersion.value = data?.version ?? "";
+    const pool = data?.workers?.pool ?? [];
+    workers.value = (Array.isArray(pool) ? pool : []).map((w: any) => ({
+      id: String(w?.id ?? ""),
+      name: String(w?.name ?? w?.id ?? ""),
+      resource: w?.resource ? String(w.resource) : undefined,
+    }));
+    const r = data?.resources ?? {};
+    resources.value = Object.entries(r).map(([id, v]: [string, any]) => ({
+      id,
+      capacity: Number(v?.capacity ?? 0),
+      note: String(v?.note ?? ""),
+    }));
+  } catch {
+    // 读不到工人池不影响 L0/L1/L2/L4 展示
+  }
+});
+</script>
+
+<template>
+  <div class="team-panel">
+    <div class="team-head">
+      <div>
+        <h3>团队组织架构</h3>
+        <p class="team-sub">
+          名册版本 <code>{{ registryVersion || "…" }}</code> ·
+          总编制 <strong>{{ totalHead }}</strong> 人（L0 总控 1 + L1 部门/直属 + L2 专家 6 + L3 工人 + L4 插件）
+          · 点任意别名即复制 <code>@别名</code>，在输入框派活
+        </p>
+      </div>
+      <span class="team-badge">{{ totalHead }} 在册</span>
+    </div>
+
+    <!-- 资源容量条：解释"能同时跑几单" -->
+    <div v-if="resources.length" class="team-res">
+      <span class="team-res-title">并行资源</span>
+      <span
+        v-for="r in resources"
+        :key="r.id"
+        class="team-res-chip"
+        :title="r.note"
+      >
+        {{ r.id }} <b>{{ r.capacity }}</b>
+      </span>
+    </div>
+
+    <div v-for="g in groups" :key="g.id" class="team-layer">
+      <div class="team-layer-head">
+        <span class="team-layer-icon">{{ g.icon }}</span>
+        <span class="team-layer-label">{{ g.label }}</span>
+        <span class="team-layer-count">{{ g.members.length + (g.id === "L3" ? workers.length : 0) }}</span>
+        <span class="team-layer-tip">{{ g.tip }}</span>
+      </div>
+
+      <!-- L3 工人池 -->
+      <div v-if="g.id === 'L3'" class="team-rows">
+        <div v-for="w in workers" :key="w.id" class="team-row">
+          <span class="team-lamp idle"></span>
+          <span class="team-name">{{ w.name }}</span>
+          <span class="team-dept">{{ w.resource ? `资源 ${w.resource}` : "确定性能力" }}</span>
+          <span class="team-role">由部长驱动，不接用户指令</span>
+          <span class="team-lamp-text idle">空闲</span>
+        </div>
+        <div v-if="!workers.length" class="team-empty">工人池未读到（名册 workers 缺失）</div>
+      </div>
+
+      <!-- L0/L1/L2/L4 员工 -->
+      <div v-else class="team-rows">
+        <div v-for="m in g.members" :key="m.id" class="team-row">
+          <span class="team-lamp" :class="lampOf(m.layer).cls"></span>
+          <span class="team-name">{{ m.name }}</span>
+          <span class="team-dept">{{ m.dept || (m.kind === "plugin" ? "插件池" : "") }}</span>
+          <span class="team-role" :title="m.role || ''">{{ m.role || "—" }}</span>
+          <span class="team-alias">
+            <button
+              v-for="a in (m.aliases ?? []).slice(0, 4)"
+              :key="a"
+              class="team-alias-chip"
+              :class="{ done: copied === a }"
+              :title="`复制 @${a} 用于派活`"
+              @click="copyAlias(a)"
+            >
+              @{{ a }}
+            </button>
+          </span>
+          <span class="team-lamp-text" :class="lampOf(m.layer).cls">{{ lampOf(m.layer).text }}</span>
+        </div>
+        <div v-if="!g.members.length" class="team-empty">本层暂无员工</div>
+      </div>
+    </div>
+
+    <div class="team-foot">
+      P0 状态灯为静态口径（在岗 / 待命 / 空闲）；调度器与办公室上线后按 busy / blocked / faulted 实时刷新。
+      本面板只读，不改名册、不派单。
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.team-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.team-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.team-head h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: #f3f4f6;
+}
+.team-sub {
+  margin: 0;
+  font-size: 12px;
+  color: #9ca3af;
+  line-height: 1.7;
+}
+.team-sub code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+}
+.team-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #a78bfa;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.team-res {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid #262a33;
+  border-radius: 10px;
+  background: #14161b;
+}
+.team-res-title {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.team-res-chip {
+  font-size: 11px;
+  color: #cbd5e1;
+  border: 1px solid #374151;
+  border-radius: 999px;
+  padding: 1px 8px;
+  cursor: help;
+}
+.team-res-chip b {
+  color: #a78bfa;
+}
+.team-layer {
+  border: 1px solid #262a33;
+  border-radius: 10px;
+  background: #14161b;
+  overflow: hidden;
+}
+.team-layer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #171922;
+  border-bottom: 1px solid #262a33;
+}
+.team-layer-icon {
+  font-size: 13px;
+}
+.team-layer-label {
+  font-size: 12.5px;
+  color: #e5e7eb;
+  font-weight: 600;
+}
+.team-layer-count {
+  font-size: 11px;
+  color: #a78bfa;
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.team-layer-tip {
+  margin-left: auto;
+  font-size: 11px;
+  color: #6b7280;
+}
+.team-rows {
+  display: flex;
+  flex-direction: column;
+}
+.team-row {
+  display: grid;
+  grid-template-columns: 10px 150px 120px 1fr auto 52px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid #1c1f26;
+}
+.team-row:last-child {
+  border-bottom: 0;
+}
+.team-lamp {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4b5563;
+}
+.team-lamp.on {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.5);
+}
+.team-lamp.standby {
+  background: #f59e0b;
+}
+.team-lamp.idle {
+  background: #4b5563;
+}
+.team-lamp-text {
+  font-size: 11px;
+  text-align: right;
+}
+.team-lamp-text.on {
+  color: #34d399;
+}
+.team-lamp-text.standby {
+  color: #fbbf24;
+}
+.team-lamp-text.idle {
+  color: #6b7280;
+}
+.team-name {
+  font-size: 12.5px;
+  color: #f3f4f6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-dept {
+  font-size: 11px;
+  color: #8b93a7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-role {
+  font-size: 11.5px;
+  color: #9ca3af;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.team-alias {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.team-alias-chip {
+  font-size: 10.5px;
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  border-radius: 999px;
+  padding: 1px 7px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.team-alias-chip:hover {
+  background: rgba(139, 92, 246, 0.3);
+  color: #fff;
+}
+.team-alias-chip.done {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+.team-empty {
+  padding: 12px;
+  font-size: 11.5px;
+  color: #6b7280;
+  text-align: center;
+}
+.team-foot {
+  font-size: 11px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+</style>
