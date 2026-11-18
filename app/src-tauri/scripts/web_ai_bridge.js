@@ -1677,6 +1677,17 @@
       !replyErrorReported &&
       now - Math.max(lastGrowthAt, lastPromptAt) >= REPLY_TIMEOUT_MS
     ) {
+      // 【限流复核】真机 11-19 01:00 教训：DeepSeek 额度墙横幅在长会话页尾，
+      // 早先只扫 body 前 3000 字 → 漏检 → 平台把 5/5 段全部耗完才切站。
+      // 超时这一刻再查一次页面：站点已经明说「别等了」就立刻换站，不要再回传纠正。
+      const limitHit = siteLimitedReason();
+      if (limitHit) {
+        replyErrorReported = true;
+        if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        status("engine-limited", "当前站点限流（命中「" + limitHit + "」），停止等待，立刻换站点");
+        return;
+      }
       replyErrorReported = true;
       if (!forceExtract("timeout")) {
         // 45s 兜底也抓不到完整代码：可能流式响应早已中断。若页面残留半截代码，
@@ -2066,6 +2077,12 @@
   var LIMIT_SIGNS = [
     "使用额度已达上限",
     "额度已达上限",
+    "额度已用完",
+    "额度已耗尽",
+    "今日次数已用完",
+    "对话次数已达上限",
+    "免费额度已用完",
+    "次数已用完",
     "服务器繁忙",
     "请等会儿再来",
     "请稍后再试",
@@ -2074,9 +2091,6 @@
     "访问人数过多",
     "服务暂时不可用",
     "服务不可用",
-    "今日次数已用完",
-    "对话次数已达上限",
-    "免费额度已用完",
     "rate limit",
     "quota exceeded",
     "too many requests",
@@ -4302,11 +4316,22 @@
    */
   function siteLimitedReason() {
     try {
-      const txt = String(document.body ? document.body.innerText : "").slice(0, 3000);
-      const m = txt.match(
-        /使用额度已达上限|额度已用完|额度不足|请等会儿再来|服务器繁忙|服务繁忙|请求过于频繁|达到今日上限|今日额度/
-      );
-      return m ? m[0] : "";
+      const full = String(document.body ? document.body.innerText : "");
+      if (!full) return "";
+      // 真机 11-19 01:00：DeepSeek 的额度墙横幅在长会话页尾，只扫前 3000 字必漏检。
+      // 先扫尾部 8K（横幅最常出现的位置），再全文兜底。短语表与 LIMIT_SIGNS 同源，
+      // 避免「一处改了、另一处没改」的老毛病（tests/engineLimit.spec.ts 会校验）。
+      const low = full.toLowerCase();
+      const tail = low.slice(-8000);
+      for (const sign of LIMIT_SIGNS) {
+        const s = String(sign).toLowerCase();
+        if (tail.indexOf(s) >= 0) return sign;
+      }
+      for (const sign of LIMIT_SIGNS) {
+        const s = String(sign).toLowerCase();
+        if (low.indexOf(s) >= 0) return sign;
+      }
+      return "";
     } catch (e) {
       return "";
     }

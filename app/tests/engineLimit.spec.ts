@@ -70,6 +70,31 @@ describe("桥接与前端短语表一致", () => {
     const src = readFileSync(BRIDGE, "utf8");
     expect(/status\(\s*"captcha-blocked"/.test(src)).toBe(true);
   });
+
+  it("限流扫描覆盖页尾横幅（不再只看 body 前 3000 字）", () => {
+    const src = readFileSync(BRIDGE, "utf8");
+    const fn = src.slice(src.indexOf("function siteLimitedReason"));
+    const body = fn.slice(0, fn.indexOf("\n  }"));
+    // 真机 11-19 01:00：DeepSeek 额度墙横幅在长会话页尾，扫前 3000 字必漏检
+    expect(body).toContain("slice(-8000)");
+    expect(body).not.toContain("slice(0, 3000)");
+    // 短语表必须与 LIMIT_SIGNS 同源，不另写一份正则
+    expect(body).toContain("LIMIT_SIGNS");
+  });
+
+  it("45 秒超时兜底之前先复核限流：命中就直接换站，不再回传纠正指令", () => {
+    const src = readFileSync(BRIDGE, "utf8");
+    const checkIdx = src.lastIndexOf("const limitHit = siteLimitedReason();");
+    const timeoutIdx = src.indexOf('status(\n          "reply-timeout"');
+    const timeoutIdx2 = src.indexOf('"reply-timeout"');
+    expect(checkIdx).toBeGreaterThan(-1);
+    expect(timeoutIdx2).toBeGreaterThan(-1);
+    expect(checkIdx).toBeLessThan(timeoutIdx2);
+    // 复核命中后必须走 engine-limited（前端 failoverSite 的入口）
+    const between = src.slice(checkIdx, timeoutIdx2);
+    expect(between).toContain('status("engine-limited"');
+    void timeoutIdx;
+  });
 });
 
 describe("detectCaptcha", () => {
