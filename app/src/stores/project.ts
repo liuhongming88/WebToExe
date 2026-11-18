@@ -19,6 +19,34 @@ const PRODUCT_SUFFIX =
   /(游戏|看板|大屏|网站|网页|应用|工具|助手|系统|管理器|计算器|编辑器|播放器|面板|仪表盘|报表|表格|文档|脚本|机器人|插件|商城|官网|后台|小程序|客户端|APP)$/i;
 
 /** 从用户需求里提取目录名候选（如「写个贪吃蛇」→ 贪吃蛇），提取不到返回空串 */
+/**
+ * 动作 / 收尾短语：这类片段常出现在需求末尾（「…编译成 exe 并运行一遍验证」），
+ * 但它描述的是「怎么验收」，不是「做什么东西」。兜底取名时必须先剔除，
+ * 否则产物会叫「并运行一遍验证.exe」（2026-11-18 真机实测）。
+ */
+const ACTION_PHRASE =
+  /(并|然后|再|最后|同时|运行|验证|测试|编译|检查|确认|修复|改成|加上|注意|要求|输出|保存|打包|安装|比对|核对)/;
+
+/** 纯技术碎片：不作为项目名（C / cpp / exe / html… 取出来用户也认不出） */
+const TECH_NOISE = /^(c|cpp|c\+\+|h|hpp|cc|exe|py|html|css|js|ts|json|txt|md|api|dll|bat|ps1)$/i;
+
+/** 从 token 序列里抓「连续英文专名词组」（Hello World → HelloWorld），太短的不要 */
+function latinRun(tokens: string[]): string {
+  let best = "";
+  let cur: string[] = [];
+  const flush = () => {
+    const s = cur.join("");
+    if (s.length > best.length) best = s;
+    cur = [];
+  };
+  for (const t of tokens) {
+    if (/^[A-Za-z][A-Za-z0-9.+#]*$/.test(t) && t.length >= 2 && !TECH_NOISE.test(t)) cur.push(t);
+    else flush();
+  }
+  flush();
+  return best.length >= 3 ? best : "";
+}
+
 export function extractProjectHint(requirement: string): string {
   const cleaned = String(requirement || "")
     .replace(/```[\s\S]*?```/g, " ")
@@ -31,11 +59,19 @@ export function extractProjectHint(requirement: string): string {
     s
       .slice(0, 16)
       .replace(/^(\d+)([a-z])/i, (_m, d: string, c: string) => d + c.toUpperCase());
-  // 第一优先：带产品类别后缀的那段（第一个命中即用，需求主体通常在前面）
+  // 第一优先：英文专名词组（「写个 Hello World」→ HelloWorld，比任何中文碎片都准）
+  const latin = latinRun(tokens);
+  if (latin) return norm(latin);
+  // 第二优先：带产品类别后缀的那段（第一个命中即用，需求主体通常在前面）
   const product = tokens.find((t) => PRODUCT_SUFFIX.test(t) && t.length >= 2);
   if (product) return norm(product);
-  // 兜底：取最长的一段（避开 C 这类过短的技术碎片）
-  const best = tokens.reduce((a, b) => (b.length > a.length ? b : a));
+  // 兜底：先剔除「动作 / 收尾短语」，再取最长的一段（避开 C 这类过短的技术碎片）
+  const meaningful = tokens.filter((t) => !ACTION_PHRASE.test(t) && !TECH_NOISE.test(t) && t.length >= 2);
+  if (!meaningful.length) {
+    // 全是技术碎片 / 动作词（如「写个 cpp」）→ 不硬取，返回空串交给调用方兜底命名
+    return "";
+  }
+  const best = meaningful.reduce((a, b) => (b.length > a.length ? b : a));
   // 「3d射击游戏」→「3D射击游戏」：数字开头的型号按常规写法大写
   return norm(best);
 }
