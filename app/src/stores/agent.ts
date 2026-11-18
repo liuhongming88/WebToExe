@@ -3965,7 +3965,22 @@ export const useAgentStore = defineStore("agent", {
       if (stage === "done") {
         const out = build.done?.outputPath;
         if (!out) {
-          this.stop("failed", "编译成功但未找到产物");
+          // 【V8.2.2 竞态修复】stage=done 事件可能早于 buildDone 事件到达，
+          // 此时 tab.done 还是 null，outputPath 当然读不到。旧代码直接判失败，
+          // 于是「产物明明躺在 dist/ 里」却被报成「编译成功但未找到产物」
+          // （2026-11-18 实测：贪吃蛇小游戏.exe 853KB 已生成，底栏却显示未找到）。
+          // 修法：短暂轮询等 buildDone 补位，拿到再重入成功分支，1 秒还拿不到才判失败。
+          void (async () => {
+            for (let i = 0; i < 10; i++) {
+              await new Promise((r) => setTimeout(r, 100));
+              const late = useBuildStore().done?.outputPath;
+              if (late) {
+                this.onBuildStage("done");
+                return;
+              }
+            }
+            this.stop("failed", "编译成功但未找到产物");
+          })();
           return;
         }
         // 编译通过：重置连续失败计数与报错签名（熔断状态归零）
