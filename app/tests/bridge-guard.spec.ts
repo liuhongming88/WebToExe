@@ -53,3 +53,35 @@ describe("网页桥接：分段发送的止损", () => {
     expect(seg).toContain("partTotal = 0");
   });
 });
+
+// 真机 21:32：DeepSeek 额度耗尽时输入框照收文字、发送按钮点了没反应，
+// 平台白填 4 段全部失败，45 秒后才切站。限流预检必须发生在「第一次填字之前」。
+describe("网页桥接：限流预检（先探再填）", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("有独立的限流横幅探测函数", () => {
+    expect(bridge).toContain("function siteLimitedReason()");
+    expect(bridge).toMatch(/使用额度已达上限/);
+  });
+
+  it("sendPrompt 在注入前先预检，命中就一个字都不填", () => {
+    const head = bridge.slice(bridge.indexOf("function sendPrompt(text)"));
+    const body = head.slice(0, head.indexOf("splitDepth = 0"));
+    expect(body).toContain("siteLimitedReason()");
+    expect(body).toContain("engine-limited");
+    expect(body).not.toContain("deliver(payload)");
+  });
+
+  it("附件注入与段间推进也预检（中途被限流立刻停）", () => {
+    const withFile = bridge.slice(bridge.indexOf("function sendPromptWithFile("));
+    expect(withFile.slice(0, 400)).toContain("siteLimitedReason()");
+    const pump = bridge.slice(bridge.indexOf("function pumpNextPart()"));
+    expect(pump.slice(0, 600)).toContain("siteLimitedReason()");
+  });
+
+  it("限流事件复用 engine-limited，直接接到既有切站链路", () => {
+    const agent = src("src/stores/agent.ts");
+    expect(agent).toContain('p.stage === "engine-limited"');
+    expect(agent).toContain("failoverSite");
+  });
+});

@@ -4200,10 +4200,37 @@
     attempt();
   }
 
+  /**
+   * 站点限流预检（真机 21:32 教训）：
+   * DeepSeek 额度耗尽时输入框照收文字，但「发送」点了不生效——平台会白填四段、
+   * 每段都回「发送失败」，要等 45 秒静默超时才切站。所以注入前先扫页面横幅，
+   * 命中限流就一个字都不填，直接报 site-limited 让前端立刻换站点。
+   */
+  function siteLimitedReason() {
+    try {
+      const txt = String(document.body ? document.body.innerText : "").slice(0, 3000);
+      const m = txt.match(
+        /使用额度已达上限|额度已用完|额度不足|请等会儿再来|服务器繁忙|服务繁忙|请求过于频繁|达到今日上限|今日额度/
+      );
+      return m ? m[0] : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
   /** 单条发送：提问序号 +1，代码事件使用该序号 */
   function sendPrompt(text) {
     const payload = String(text == null ? "" : text);
     if (!payload.trim()) return;
+    // 限流站点不接受任何注入：先探再填，别把需求喂进一个发不出去的输入框
+    const limited = siteLimitedReason();
+    if (limited) {
+      status(
+        "engine-limited",
+        "当前站点限流（命中「" + limited + "」），本轮未注入，立刻换站点"
+      );
+      return;
+    }
     splitDepth = 0; // 每条新提问都从标准分段长度开始
     // 超过站点输入上限时不直发，改为分段，避免被输入框截断后只发出半截
     if (payload.length > partChunkSize()) {
@@ -4275,6 +4302,17 @@
 
   function pumpNextPart() {
     if (!partsActive || partCooling) return;
+    // 段与段之间站点可能刚好被限流：这里再探一次，命中就终止队列，不再逐段撞墙
+    if (partIndex > 0) {
+      const limited = siteLimitedReason();
+      if (limited) {
+        partsActive = false;
+        partCooling = false;
+        splitDepth = 0;
+        status("engine-limited", "当前站点限流（命中「" + limited + "」），分段队列已终止，换站点");
+        return;
+      }
+    }
     if (partIndex >= parts.length) {
       partsActive = false;
       partCooling = false;
@@ -4321,6 +4359,12 @@
    * 成功则只发一句短指令让 AI 阅读附件；找不到文件入口或注入失败时退回分段发送。
    */
   function sendPromptWithFile(instruction, fileName, content, fallbackParts) {
+    // 限流页绝不注入（附件/分段都不行），先报 site-limited 让前端换站
+    const limited0 = siteLimitedReason();
+    if (limited0) {
+      status("engine-limited", "当前站点限流（命中「" + limited0 + "」），本轮未注入，立刻换站点");
+      return;
+    }
     const text = String(content == null ? "" : content);
     const list = (Array.isArray(fallbackParts) && fallbackParts.length)
       ? fallbackParts

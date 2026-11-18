@@ -964,11 +964,30 @@ pub async fn mount_web_chat(
         .map_err(|e| AppError::internal().with_detail(format!("URL 解析失败: {e}")))?;
 
     if let Some(web) = app.get_webview(WEB_CHAT_LABEL) {
+        // 「同站点」不能只看 host：豆包实测会停在
+        // https://www.doubao.com/drive-iframe/drive/home/（云盘页），host 一样但根本没有
+        // composer，旧判定会认为"已经是豆包了、不用导航"，于是整场任务干等输入框，
+        // 桥接只能退而把需求塞进云盘搜索框（真机 21:04 就这么丢了一整轮）。
+        // 因此再加一道路径守卫：只有落在站点约定的聊天路径（/chat…）下才算同站点。
         let same_site = web
             .url()
             .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_string()))
-            .map(|host| site.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)))
+            .map(|u| {
+                let host_ok = u
+                    .host_str()
+                    .map(|h| site.hosts.iter().any(|x| x.eq_ignore_ascii_case(h)))
+                    .unwrap_or(false);
+                if !host_ok {
+                    return false;
+                }
+                let base = target.path().trim_end_matches('/');
+                // 站点根路径（https://site/）：同 host 即可，无需比路径
+                if base.is_empty() {
+                    return true;
+                }
+                let cur = u.path().trim_end_matches('/');
+                cur == base || cur.starts_with(&format!("{base}/"))
+            })
             .unwrap_or(false);
         let scale = app
             .get_window("main")
