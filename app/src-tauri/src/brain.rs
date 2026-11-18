@@ -3798,8 +3798,32 @@ fn normalize_domain(v: &str) -> String {
 
 /// 是否以「构建动词」开头（写/做/实现/…），可带礼貌前缀（帮我/请/…）。
 /// 与前端 isAnalyzeIntent 的排除规则对齐：构建动词开头绝不判为「分析」。
-fn starts_with_build_verb(raw: &str) -> bool {
+/// 剥掉开头的 @员工 前缀（最多两个）。
+/// 为什么需要：用户习惯「@Coder 写个贪吃蛇」，而意图判定是看「是否以构建动词开头」，
+/// 不剥前缀就会把「@Coder 写…」判成非构建 → 落到 chat（不写盘不编译），
+/// 现象就是「嘴上答应、手上不动」。
+fn strip_at_prefix(raw: &str) -> &str {
     let mut t = raw.trim();
+    for _ in 0..2 {
+        if !t.starts_with('@') {
+            break;
+        }
+        match t.split_once(char::is_whitespace) {
+            Some((_head, tail)) => {
+                let tt = tail.trim_start();
+                if tt.is_empty() {
+                    break;
+                }
+                t = tt;
+            }
+            None => break,
+        }
+    }
+    t
+}
+
+fn starts_with_build_verb(raw: &str) -> bool {
+    let mut t = strip_at_prefix(raw);
     for prefix in ["帮我", "请", "麻烦", "我想", "我要", "求", "现在", "马上", "立刻", "先"] {
         if let Some(rest) = t.strip_prefix(prefix) {
             t = rest.trim_start();
@@ -3812,6 +3836,8 @@ fn starts_with_build_verb(raw: &str) -> bool {
 /// 本地关键词兜底：与前端 detectExplicitLanguage 保持同一套优先级
 /// （C++ > Python > 网页；硬语言词一旦命中就锁定，绝不被网页词覆盖）。
 fn local_intent(raw: &str) -> IntentOutcome {
+    // @员工 前缀不参与语义判定：@Coder 写个贪吃蛇 等价于「写个贪吃蛇」
+    let raw = strip_at_prefix(raw);
     let lower = raw.to_lowercase();
     // 分析/检查现有代码意图（构建动词开头排除）
     let analyze = !starts_with_build_verb(raw)
@@ -3827,7 +3853,8 @@ fn local_intent(raw: &str) -> IntentOutcome {
         && !starts_with_build_verb(raw)
         && ["判断", "评估", "能不能", "是否支持", "可否", "怎么配", "如何配置", "怎么接入",
             "改哪几行", "改哪里", "改哪几处", "选型", "对比", "优缺点", "值不值得", "该不该",
-            "可行", "风险", "坑", "注意事项", "关键看"]
+            "可行", "风险", "坑", "注意事项", "关键看", "三点", "三步", "适不适合", "难度",
+            "能不能用", "好接吗", "值不值"]
             .iter()
             .any(|k| lower.contains(k))
         && ["接入", "对接", "集成", "兼容", "适配", "迁移", "base_url", "baseurl", "endpoint",
@@ -4727,6 +4754,40 @@ mod tests {
         let dir = tempdir();
         std::fs::write(dir.join("main.cpp"), "int main() { return 0; }").unwrap();
         assert!(project_has_code(&dir));
+    }
+
+    // —— @员工 前缀不参与意图判定（真机 bug 回归）——
+    // 现象：用户发「@Coder 写一个 C++ 控制台 Hello World，编译成 exe 并运行一遍验证」，
+    // 平台判成「闲聊 / 讨论（不写盘、不编译）」，代码根本不落地。
+
+    #[test]
+    fn strip_at_prefix_removes_mentions_only() {
+        assert_eq!(strip_at_prefix("@Coder 写个贪吃蛇"), "写个贪吃蛇");
+        assert_eq!(strip_at_prefix("@技术 @Coder 写个贪吃蛇"), "写个贪吃蛇");
+        // 正文里的 @ 不动（不是前缀就不该剥）
+        assert_eq!(strip_at_prefix("把文件发到 @张三 邮箱"), "把文件发到 @张三 邮箱");
+    }
+
+    #[test]
+    fn build_verb_detected_behind_mention() {
+        assert!(starts_with_build_verb("@Coder 写个贪吃蛇"));
+        assert!(starts_with_build_verb("@UI 帮我做个数据大屏"));
+        // 装配评估不是构建动词开头，不能被当成写码
+        assert!(!starts_with_build_verb("oc ferry 这类项目要接入免费模型池"));
+    }
+
+    #[test]
+    fn local_intent_code_behind_mention() {
+        let out = local_intent("@Coder 写一个 C++ 控制台 Hello World，编译成 exe 并运行一遍验证");
+        assert_eq!(out.intent_type, "code", "带 @ 前缀的写码需求必须判 code");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.ui_type, "console");
+    }
+
+    #[test]
+    fn local_intent_research_still_research() {
+        let out = local_intent("oc ferry 这类项目要接入免费模型池，关键只看三点");
+        assert_eq!(out.intent_type, "research");
     }
 
     /// 代码文件藏在深层子目录（含隐藏目录）→ 递归识别非空。

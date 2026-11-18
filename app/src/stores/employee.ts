@@ -115,18 +115,80 @@ export function matchMention(text: string): { token: string | null; rest: string
  * 匹配优先级：id 精确（大小写不敏感）→ name 精确 → 中文名别名精确。
  * 未命中 → null（调用方走 @not_found 友好提示 + 回退总控）。
  */
+/**
+ * 岗位同义词：用户习惯用 @Coder / @Dev / @QA / @UI 这类西式叫法，
+ * 名册里只有中文别名，直接精确匹配必然「未命中 → 回退总控」，指令就像没听懂。
+ * 这里把常见叫法映射到已有岗位 id；映射不到再退回名字包含匹配。
+ */
+const ROLE_SYNONYMS: Record<string, string> = {
+  coder: "executor_agent",
+  dev: "executor_agent",
+  developer: "executor_agent",
+  engineer: "executor_agent",
+  程序员: "executor_agent",
+  码农: "executor_agent",
+  写码: "executor_agent",
+  开发: "executor_agent",
+  编程: "executor_agent",
+  qa: "reviewer_agent",
+  test: "reviewer_agent",
+  tester: "reviewer_agent",
+  验收: "reviewer_agent",
+  测试: "reviewer_agent",
+  ui: "skill_agent",
+  design: "skill_agent",
+  designer: "skill_agent",
+  界面: "skill_agent",
+  视觉: "skill_agent",
+  doc: "skill_agent",
+  docs: "skill_agent",
+  pdf: "skill_agent",
+  文档: "skill_agent",
+  data: "skill_agent",
+  dashboard: "skill_agent",
+  大屏: "skill_agent",
+  看板: "skill_agent",
+  plugin: "skill_agent",
+  skill: "skill_agent",
+  插件: "skill_agent",
+  技能: "skill_agent",
+  boss: "orchestrator_agent",
+  ceo: "orchestrator_agent",
+  pm: "executor_agent",
+  env: "dep_fetch",
+  环境: "dep_fetch",
+  bug: "healer_agent",
+  修复: "healer_agent",
+  值班: "watch_agent",
+  记忆: "memory_agent",
+};
+
 export function resolveMention(token: string, employees: EmployeeMeta[]): EmployeeMeta | null {
   if (!token) return null;
   const t = token.trim().toLowerCase();
-  return (
+  const exact =
     employees.find((e) => e.id.toLowerCase() === t) ??
     employees.find((e) => e.name.trim().toLowerCase() === t) ??
     employees.find((e) => nameAlias(e.name).toLowerCase() === t) ??
-    employees.find((e) =>
-      (e.aliases ?? []).some((a) => (a || "").trim().toLowerCase() === t),
-    ) ??
-    null
-  );
+    employees.find((e) => (e.aliases ?? []).some((a) => (a || "").trim().toLowerCase() === t)) ??
+    null;
+  if (exact) return exact;
+
+  // 岗位同义词 → 岗位 id（@Coder 落到执行/开发岗，而不是「未命中回退总控」）
+  const mapped = ROLE_SYNONYMS[t];
+  if (mapped) {
+    const byId = employees.find((e) => e.id.toLowerCase() === mapped);
+    if (byId) return byId;
+    const byAlias = employees.find((e) => (e.aliases ?? []).some((a) => (a || "").trim().toLowerCase() === t));
+    if (byAlias) return byAlias;
+  }
+
+  // 名字包含匹配（@质检 → 质检部长；token 至少 2 字符，避免 @a 这种误命中）
+  if (t.length >= 2) {
+    const inc = employees.find((e) => matchKeys(e).some((k) => k.toLowerCase().includes(t)));
+    if (inc) return inc;
+  }
+  return null;
 }
 
 /**

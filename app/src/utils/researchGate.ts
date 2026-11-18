@@ -74,22 +74,19 @@ const JUDGEMENT_WORDS = [
   "该不该",
   "可行",
   "优缺点",
-  "风险",
   "难度",
-  "坑",
-  "怎么",
-  "如何",
   "哪几行",
   "改哪里",
   "改哪几处",
   "选型",
-  "对比",
-  "验证",
   "三点",
   "三步",
   "关键看",
   "注意事项",
 ];
+// 注意：曾经把「验证 / 对比 / 怎么 / 如何 / 风险 / 坑」也列进来，结果
+// 「写个 Hello World 编译并运行一遍验证」被判成装配评估 → 走研究通道，代码根本不写。
+// 这些词是通用词，不足以证明用户在「评估外部项目」，一律移出，改由装配词 + 实体线索把关。
 
 /** 明确「要产物」的词：出现且无装配语义时判为 code（防止把「写个程序接进去」误判成调研） */
 const PRODUCT_WORDS = ["exe", "安装包", "apk", "大屏", "看板", "程序", "脚本", "游戏", "网页", "h5"];
@@ -101,9 +98,21 @@ const PKG_CMD_RE = /\b(npx|npm i|npm install|pip install|uv tool install|cargo i
 /** 英文标识符（≥2 字符，用于识别 oc ferry / AnythingLLM / codegraph 这类专名） */
 const LATIN_TOKEN_RE = /\b[A-Za-z][A-Za-z0-9._-]{1,}\b/g;
 
+/** 剥掉开头的 @员工 前缀（@Coder 写个 XXX 里的 @Coder 不该参与语义判定） */
+export function stripMentions(raw: string): string {
+  let t = (raw || "").trim();
+  // 最多剥两个（@部门 @员工）
+  for (let i = 0; i < 2; i++) {
+    const m = /^@[^\s@,，。:：]+/.exec(t);
+    if (!m) break;
+    t = t.slice(m[0].length).trimStart();
+  }
+  return t;
+}
+
 /** 剥掉礼貌前缀 */
 function stripPrefixes(raw: string): string {
-  let t = raw.trim();
+  let t = stripMentions(raw);
   for (let i = 0; i < 3; i++) {
     const hit = PREFIXES.find((p) => t.startsWith(p));
     if (!hit) break;
@@ -155,19 +164,26 @@ export function isResearchAsk(text: string): boolean {
   const raw = (text || "").trim();
   if (!raw) return false;
   if (raw.length > 1200) return false; // 超长需求按正式需求处理，不做研究分流
-  const lower = raw.toLowerCase();
+  // 判定时先剥掉 @员工 与礼貌前缀：@Coder 不该参与语义，剥完才知道用户是不是在「写」
+  const body = stripPrefixes(raw);
+  if (!body) return false;
+  const lower = body.toLowerCase();
   // 要写程序（构建动词开头）→ 交给正常流水线
-  if (startsWithBuildVerb(raw)) return false;
+  if (startsWithBuildVerb(body)) return false;
   // 必须是「判断/评估」型提问：纯执行祈使（帮我装 / 接进来 / 直接部署）不进研究通道
   const hasJudge = JUDGEMENT_WORDS.some((w) => lower.includes(w.toLowerCase()));
   if (!hasJudge) return false;
   const hasAssembly = ASSEMBLY_WORDS.some((w) => lower.includes(w.toLowerCase()));
-  const hasEntity =
-    extractUrls(raw).length > 0 || extractRepos(raw).length > 0 || PKG_CMD_RE.test(raw) || LATIN_TOKEN_RE.test(raw);
-  if (!hasAssembly && !hasEntity) return false;
-  // 有判断语义，但纯粹在要产物且没有任何外部实体线索 → 仍归 code
+  // 强实体：URL / owner-repo / 包安装命令。裸英文标识符（C++ / Hello / exe）不算强证据——
+  // 它到处都是，拿它当「外部项目」证据会把普通写码需求推进研究通道。
+  const hasStrongEntity =
+    extractUrls(raw).length > 0 || extractRepos(raw).length > 0 || PKG_CMD_RE.test(raw);
+  if (!hasAssembly && !hasStrongEntity) return false;
   const hasProduct = PRODUCT_WORDS.some((w) => lower.includes(w));
-  if (hasProduct && !hasEntity) return false;
+  // 有产物词 + 没有强实体 → 用户要的是东西，不是评估
+  if (hasProduct && !hasStrongEntity) return false;
+  // 有产物词 + 有装配语义（"把 pdf 库接进来做个导出"）→ 有强实体才按研究走，否则归写码
+  if (hasProduct && !hasAssembly) return false;
   return true;
 }
 
