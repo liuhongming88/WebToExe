@@ -20,6 +20,7 @@ import { skillShortLabel, useSkillsStore } from "../../stores/skills";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
+import { useEmployeeStore } from "../../stores/employee";
 import { api, errMsg } from "../../api/invoke";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
@@ -423,6 +424,18 @@ async function send() {
     : text;
   draft.value = "";
   analysisTargets.value = [];
+  // 与主界面走同一条入口（以前这里直接 dispatch，导致开发者模式下 @员工 完全失效：
+  // 实测 `@值班` 被当成闲聊交给总控，员工岗位一个都没动 —— 真机 r39 抓到的 bug）：
+  //   ① @员工 指令 → 员工体系（解析 → 岗位动作/流水线 → 回执）；
+  //   ② 其余 → 总控分类派发。
+  if (finalText.startsWith("@")) {
+    const employee = useEmployeeStore();
+    const handled = await employee.runEmployeeCommand(finalText);
+    if (handled) {
+      if (employee.lastResult) dev.log("ok", employee.lastResult);
+      return;
+    }
+  }
   // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
   await useOrchestratorStore().dispatch(finalText);
 }

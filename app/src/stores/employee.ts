@@ -432,6 +432,8 @@ export const useEmployeeStore = defineStore("employee", {
     loaded: false,
     /** agent_registry.json 版本号（日志/排查用） */
     registryVersion: "",
+    /** 上一次 @ 路由的完整回执文本（开发者模式终端等非对话流界面读它来显示结果） */
+    lastResult: "",
   }),
   getters: {
     /** 全量员工清单（agents ∪ experts ∪ plugins） */
@@ -635,6 +637,7 @@ export const useEmployeeStore = defineStore("employee", {
           : `未找到员工「${m.token}」，且当前无可路由员工（已回退总控调度处理）`;
         chat.push("status", tip);
         log.push("SYS", `@员工未命中「${m.token}」，回退总控调度：${trimmed}`, "warn");
+        this.lastResult = tip;
         const { useOrchestratorStore } = await import("./orchestrator");
         await useOrchestratorStore().dispatch(trimmed);
         return true;
@@ -645,6 +648,7 @@ export const useEmployeeStore = defineStore("employee", {
       log.push("SYS", `@员工路由：${emp.name}（${emp.kind}）← ${m.rest || "（无附加指令）"}`, "info");
       const result = await this.routeEmployee(emp, m.rest);
       chat.push("ai", result);
+      this.lastResult = result;
       return true;
     },
   },
