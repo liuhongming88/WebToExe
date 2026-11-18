@@ -11,6 +11,37 @@
   // 正在工作的 observer / 定时器全部清掉、留下一个「看着还在、其实已死」的桥接对象，
   // 表现为网页有输入框却再也收不到任何状态（千问「桥接不起」就是这种症状）。
   if (window.__WTE_BRIDGE__) return;
+
+  /**
+   * 子 frame 守卫（V8.4.3，真机 21:42 决定性证据）：
+   * Tauri 的 initialization_script 会被注入到**每一个 frame**。豆包聊天页内嵌了
+   * `https://www.doubao.com/drive-iframe/drive/home/`（云盘）这个同源 iframe，
+   * 于是桥接在云盘 iframe 里也初始化了一份，并把 iframe 的 location / body 当成
+   * "当前网页"上报：日志一直是 `href=...drive-iframe/... body="使用云盘…" dom=99`、
+   * 输入框命中 0，主 frame 真正的 composer 却从没被找过 —— 这就是用户说的
+   * "平台眼睛和手不对位"。子 frame 里什么都不该做，只负责把顶层页面纠正回聊天页。
+   */
+  try {
+    if (window.top && window.top !== window.self) {
+      var _topUrl = "";
+      try { _topUrl = String(window.top.location.href || ""); } catch (e0) { _topUrl = ""; }
+      // 顶层停在云盘/文件区 → 直接把顶层导航回聊天地址（同源才允许，跨域时静默跳过）
+      if (_topUrl && /(?:\/drive-iframe\/|\/drive\/|\/file\/)/i.test(_topUrl)) {
+        var _want = "";
+        try {
+          if (typeof window.top.__WTE_ADAPTERS__ !== "undefined") _want = "";
+        } catch (e1) { _want = ""; }
+        if (!_want && /doubao\.com/i.test(_topUrl)) _want = "https://www.doubao.com/chat/";
+        if (_want) {
+          try { window.top.location.replace(_want); } catch (e2) { /* 跨域或无权限：交给主 frame */ }
+        }
+      }
+      return; // 子 frame 绝不初始化桥接：不找输入框、不上报状态、不干扰主 frame
+    }
+  } catch (eFrame) {
+    return;
+  }
+
   // 重注入保护：上一个实例已被显式置空时，先执行它留下的 cleanup（清 interval / observer）
   if (typeof window.__wte_cleanup === "function") {
     try { window.__wte_cleanup(); } catch (e) { /* noop */ }

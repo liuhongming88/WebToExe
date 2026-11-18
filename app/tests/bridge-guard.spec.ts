@@ -33,6 +33,22 @@ describe("网页桥接：非聊天页守卫", () => {
   });
 });
 
+describe("网页桥接：子 frame 守卫（眼睛/手对位）", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("检测到自己在下层 frame 就立刻退出，不在 iframe 里当桥接", () => {
+    const head = bridge.slice(0, 2000);
+    expect(head).toContain("window.top !== window.self");
+    expect(head).toContain("return;");
+  });
+
+  it("子 frame 只负责把顶层页面从云盘/文件区拉回聊天页", () => {
+    const head = bridge.slice(0, 2000);
+    expect(head).toContain("drive-iframe");
+    expect(head).toContain("location.replace");
+  });
+});
+
 describe("网页桥接：分段发送的止损", () => {
   const bridge = src("src-tauri/scripts/web_ai_bridge.js");
   const agent = src("src/stores/agent.ts");
