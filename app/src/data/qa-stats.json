@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-11-18 21:35",
+  "generatedAt": "2026-11-18 21:44",
   "rustTests": 725,
   "rustIgnored": 24,
-  "frontendTests": 1143,
+  "frontendTests": 1145,
   "specFiles": 103,
   "ipcCommands": 191,
   "codeLines": 121318,

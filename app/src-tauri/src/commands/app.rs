@@ -1463,6 +1463,34 @@ fn write_temp_prompt(text: &str) -> Result<String, AppError> {
     Ok(name)
 }
 
+/// 从提示词正文推断本轮要的产物语言（只用于生成长文本附件的那句说明）。
+///
+/// 真机 21:52 的坑：用户要"写一个倒计时时钟，单文件 HTML"，平台却把附件说明写成
+/// "按要求修改并重新输出完整的 C++17 源代码"——网页 AI 拿着这句话自然吐 cpp，
+/// 后面整条编译链路（MinGW / g++）全跟着跑偏。说明必须跟着本轮真实产物走。
+fn detect_prompt_lang(text: &str) -> &'static str {
+    let low = text.to_lowercase();
+    if low.contains("```html") || low.contains("<html") || low.contains("<!doctype") {
+        return "html";
+    }
+    if low.contains("```python")
+        || low.contains("pyinstaller")
+        || low.contains("import ")
+        || low.contains("def ")
+    {
+        return "python";
+    }
+    if low.contains("```cpp")
+        || low.contains("c++17")
+        || low.contains("c++")
+        || low.contains("#include")
+        || low.contains("g++")
+    {
+        return "cpp";
+    }
+    "text"
+}
+
 /// send_web_prompt({ text }) -> { ok, mode, parts? }
 ///
 /// 短文本直接填入网页输入框发送；
@@ -1490,7 +1518,13 @@ pub async fn send_web_prompt(
     if chars > LONG_PROMPT_CHARS {
         let file_name = write_temp_prompt(&text)?;
         let parts = split_prompt(&text, LONG_PROMPT_CHARS);
-        let instruction = "附件包含本轮完整的报错信息与修复要求。请阅读附件内容，按要求修改并重新输出完整的 C++17 源代码（只输出一个 ```cpp 代码块）。";
+        // 附件说明按本轮真实产物语言生成，绝不写死 C++
+        let instruction = match detect_prompt_lang(&text) {
+            "html" => "附件包含本轮完整的报错信息与修复要求。请阅读附件内容，按要求修改，只输出一个 ```html 代码块（完整、可直接双击运行的单文件 HTML）。",
+            "python" => "附件包含本轮完整的报错信息与修复要求。请阅读附件内容，按要求修改，只输出一个 ```python 代码块（完整可运行）。",
+            "cpp" => "附件包含本轮完整的报错信息与修复要求。请阅读附件内容，按要求修改并重新输出完整的 C++17 源代码（只输出一个 ```cpp 代码块）。",
+            _ => "附件包含本轮的完整需求与上下文。请阅读附件内容，按下发的需求产出完整源码，只输出一个代码块（语言与本轮需求一致）。",
+        };
         let script = format!(
             "{} window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendPromptWithFile({}, {}, {}, {});",
             missing,

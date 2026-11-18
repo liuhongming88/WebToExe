@@ -285,7 +285,24 @@ export const useBuildStore = defineStore("build", {
           lang === "python" ? "python" : lang === "html" ? (goApk ? "html_apk" : "web_exe") : "cpp17";
         // 物理绝缘：以 src/ 里真实存在的源码为准。技能状态可能残留，曾出现
         // 「Python 代码被当成 C++」→ 下载 MinGW、调 g++ 打包必然失败。
-        try {
+        //
+        // 【V8.4.4 真机修正】但磁盘残留不能反向否决**本轮需求**：
+        // 真机 21:52 要"写一个倒计时时钟，单文件 HTML"，项目目录里还留着上一轮的
+        // cpp 源码，于是被这里判成 cpp17，平台转头去调 g++ 编译一段 HTML ——
+        // 用户看到的就是"HTML 需求被当 C++ 处理"。所以先按需求文本锁定目标语言，
+        // 需求明说是网页/HTML/单文件时，磁盘里的 cpp/py 残留一律不算数。
+        const wantsWeb = /\bhtml\b|网页|页面|单文件|浏览器|前端|看板|大屏|h5|前端页面/i.test(reqText);
+        if (wantsWeb && type !== "html_apk") {
+          type = "web_exe";
+          if (lang !== "html") {
+            useLogStore().push(
+              "BUILD",
+              "需求明确是网页产物：本轮流水线锁定 web_exe（忽略目录里遗留的 cpp/py 源码）",
+              "warn",
+            );
+          }
+        } else {
+          try {
           const bundle = await api.readProjectSources(root);
           const files = bundle.files.map((f) => f.path);
           const hasPy = files.some((p) => /\.py$/i.test(p));
@@ -309,6 +326,7 @@ export const useBuildStore = defineStore("build", {
           }
         } catch {
           // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
+        }
         }
         // 网页监工 Agent：HTML 且未满足 APK 通道条件 → 明确锁定 web_exe，绝不落 APK。
         // 【V8.2.1 修复】物理绝缘优先：src/ 里已是 C++/Python 真实源码时（type 已被上面判定为
