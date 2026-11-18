@@ -272,7 +272,10 @@ export const useEmployeeStore = defineStore("employee", {
               sub: e?.tags?.length ? e.tags.join(" · ") : "专家",
               layer: "L2",
               dept: "专家中心",
-              aliases: e?.tags ?? [],
+              // 注意：tags 是分类标签（需求/拆解/验收），不是 @ 别名——
+              // 当别名用会和部门员工（@需求 / @依赖 / @风控）撞车，故此处不赋值，
+              // 专家仍可被 @编译 / @界面 / @环境 等 nameAlias 命中。
+              aliases: [],
             };
           });
           this.expertPrompts = prompts;

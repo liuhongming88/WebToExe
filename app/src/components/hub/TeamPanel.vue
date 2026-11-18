@@ -3,7 +3,7 @@
 // 数据源：agent_registry.json（v6.0 名册，L0/L1 实体 + L3 工人池）+ experts.json（L2）+ 已装插件（L4）。
 // P0 只读：不改名册、不派单、不执行任何动作；调度状态灯在 P1 接入 scheduler 后实时更新。
 import { computed, onMounted, ref } from "vue";
-import { useEmployeeStore } from "../../stores/employee";
+import { nameAlias, useEmployeeStore } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 
 interface WorkerRow {
@@ -38,6 +38,16 @@ const groups = computed(() =>
 
 const totalHead = computed(() => employee.all.length + workers.value.length);
 
+/** 各层人数（顶部文案用，避免出现"编制 31 人"却没说清构成的含糊说法） */
+const layerCount = computed(() => {
+  const c: Record<string, number> = { L0: 0, L1: 0, L2: 0, L3: workers.value.length, L4: 0 };
+  for (const e of employee.all) {
+    const l = e.layer ?? "L1";
+    c[l] = (c[l] ?? 0) + 1;
+  }
+  return c;
+});
+
 /** 状态灯：P0 静态口径（在岗 / 待命 / 已注册 / 空闲），P1 接调度后按 busy/blocked 刷新 */
 function lampOf(layer?: string): { text: string; cls: string } {
   if (layer === "L0") return { text: "在岗", cls: "on" };
@@ -45,6 +55,14 @@ function lampOf(layer?: string): { text: string; cls: string } {
   if (layer === "L2") return { text: "待命", cls: "standby" };
   if (layer === "L3") return { text: "空闲", cls: "idle" };
   return { text: "已注册", cls: "idle" };
+}
+
+/** 展示用别名：名册显式别名优先，专家等无别名者回落到 nameAlias（@编译 / @界面 / @环境） */
+function displayAliases(m: { name: string; aliases?: string[] }): string[] {
+  const explicit = (m.aliases ?? []).filter(Boolean);
+  if (explicit.length) return explicit.slice(0, 4);
+  const fallback = nameAlias(m.name);
+  return fallback ? [fallback] : [];
 }
 
 /** 别名一键复制：粘到输入框即以该员工身份派活（零耦合，不改主输入框） */
@@ -95,7 +113,8 @@ onMounted(async () => {
         <h3>团队组织架构</h3>
         <p class="team-sub">
           名册版本 <code>{{ registryVersion || "…" }}</code> ·
-          总编制 <strong>{{ totalHead }}</strong> 人（L0 总控 1 + L1 部门/直属 + L2 专家 6 + L3 工人 + L4 插件）
+          在册 <strong>{{ totalHead }}</strong> 位（L0 总控 {{ layerCount.L0 }} · L1 部门/直属 {{ layerCount.L1 }}
+          · L2 专家 {{ layerCount.L2 }} · L3 工人 {{ layerCount.L3 }} · L4 插件 {{ layerCount.L4 }}）
           · 点任意别名即复制 <code>@别名</code>，在输入框派活
         </p>
       </div>
@@ -111,7 +130,7 @@ onMounted(async () => {
         class="team-res-chip"
         :title="r.note"
       >
-        {{ r.id }} <b>{{ r.capacity }}</b>
+        {{ r.id }} <b>{{ r.capacity > 0 ? r.capacity : "按额度" }}</b>
       </span>
     </div>
 
@@ -144,7 +163,7 @@ onMounted(async () => {
           <span class="team-role" :title="m.role || ''">{{ m.role || "—" }}</span>
           <span class="team-alias">
             <button
-              v-for="a in (m.aliases ?? []).slice(0, 4)"
+              v-for="a in displayAliases(m)"
               :key="a"
               class="team-alias-chip"
               :class="{ done: copied === a }"
