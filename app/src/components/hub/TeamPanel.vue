@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 团队组织架构面板（V8.3 P0）：四层职工一览 + 状态灯 + 别名一键复制派活。
+// 团队组织架构面板（V8.3 P0/P1.1）：五层职工一览 + 别名派活 + 专家召唤台。
 // 数据源：agent_registry.json（v6.0 名册，L0/L1 实体 + L3 工人池）+ experts.json（L2）+ 已装插件（L4）。
-// P0 只读：不改名册、不派单、不执行任何动作；调度状态灯在 P1 接入 scheduler 后实时更新。
-import { computed, onMounted, ref } from "vue";
+// 2026-11-18 用户反馈后合并：原「专家中心」页签并入本页 —— 专家卡选人 + 写任务 + 召唤留在同一处，
+// 避免两个页签各说一遍专家（团队页列名单、专家页能召唤却看不到组织关系）。
+import { computed, nextTick, onMounted, ref } from "vue";
 import { nameAlias, useEmployeeStore } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 
@@ -19,6 +20,41 @@ const workers = ref<WorkerRow[]>([]);
 const resources = ref<Array<{ id: string; capacity: number; note: string }>>([]);
 const registryVersion = ref("");
 const copied = ref("");
+
+// ---- 专家召唤台（原「专家中心」并入）----
+const expertSelectedId = ref("");
+const expertTask = ref("");
+const expertBusy = ref(false);
+const expertResult = ref("");
+const deskInput = ref<HTMLTextAreaElement | null>(null);
+const expertSelected = computed(() => employee.experts.find((e) => e.id === expertSelectedId.value) ?? null);
+
+/** 点行内「召唤」：选中该专家并把光标送进召唤台，少一次找输入框的动作 */
+function pickExpert(id: string) {
+  expertSelectedId.value = id;
+  void nextTick(() => deskInput.value?.focus());
+}
+
+/** 召唤 = 人设提示词注入派发文本，走与 @专家 同一条总控流水线 */
+async function summonExpert() {
+  if (!expertSelected.value) {
+    toast.push("先选一位专家", 3000);
+    return;
+  }
+  const t = expertTask.value.trim();
+  if (!t) {
+    toast.push(`先说说要「${expertSelected.value.name}」做什么`, 4000);
+    return;
+  }
+  expertBusy.value = true;
+  expertResult.value = "";
+  try {
+    expertResult.value = await employee.dispatchExpert(expertSelected.value.id, t);
+    expertTask.value = "";
+  } finally {
+    expertBusy.value = false;
+  }
+}
 
 const LAYERS = [
   { id: "L0", label: "L0 总控（CEO）", icon: "👑", tip: "唯一入口：分类 / 派单 / 仲裁 / 广播" },
@@ -82,6 +118,8 @@ async function copyAlias(alias: string) {
 
 onMounted(async () => {
   if (!employee.loaded) await employee.loadEmployees();
+  // 专家默认选中第一位，进页面就能直接写任务（不必先点卡片）
+  if (!expertSelectedId.value && employee.experts.length) expertSelectedId.value = employee.experts[0].id;
   // L3 工人池 + 资源容量：直接从名册读（emoji 状态灯在 P1 接调度）
   try {
     const res = await fetch(`${import.meta.env.BASE_URL}agent_registry.json`);
@@ -173,9 +211,48 @@ onMounted(async () => {
               @{{ a }}
             </button>
           </span>
+          <button
+            v-if="m.layer === 'L2'"
+            class="team-summon"
+            :title="`选中「${m.name}」并写任务召唤`"
+            @click="pickExpert(m.id)"
+          >
+            召唤
+          </button>
           <span class="team-lamp-text" :class="lampOf(m.layer).cls">{{ lampOf(m.layer).text }}</span>
         </div>
         <div v-if="!g.members.length" class="team-empty">本层暂无员工</div>
+      </div>
+
+      <!-- L2 专家召唤台：选中的专家 + 任务 + 召唤（原专家中心页的核心能力） -->
+      <div v-if="g.id === 'L2'" class="expert-desk">
+        <div class="desk-head">
+          <span class="desk-who">
+            @{{ expertSelected ? expertSelected.name : "未选择（点上方专家行的「召唤」）" }}
+          </span>
+          <span v-if="expertSelected?.role" class="desk-role">{{ expertSelected.role }}</span>
+          <span class="spacer"></span>
+          <span class="desk-tip">Ctrl + Enter 召唤 · 人设注入主脑流水线</span>
+        </div>
+        <textarea
+          ref="deskInput"
+          v-model="expertTask"
+          rows="3"
+          class="desk-input"
+          :placeholder="
+            expertSelected
+              ? `告诉「${expertSelected.name}」你要解决的问题，例如：这段 g++ 报错怎么修？`
+              : '先在上方专家行点「召唤」选中一位'
+          "
+          @keydown.ctrl.enter.prevent="summonExpert"
+        />
+        <div class="desk-actions">
+          <span v-if="expertResult" class="desk-result">{{ expertResult }}</span>
+          <span class="spacer"></span>
+          <button class="desk-btn" :disabled="expertBusy" @click="summonExpert">
+            {{ expertBusy ? "专家处理中…" : "🚀 召唤专家" }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -385,5 +462,103 @@ onMounted(async () => {
   font-size: 11px;
   color: #6b7280;
   line-height: 1.6;
+}
+
+/* ---- 行内召唤按钮（仅 L2 专家行） ---- */
+.team-summon {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  background: rgba(139, 92, 246, 0.14);
+  color: #c4b5fd;
+  cursor: pointer;
+}
+.team-summon:hover {
+  background: rgba(139, 92, 246, 0.3);
+  color: #fff;
+}
+
+/* ---- 专家召唤台（原专家中心并入） ---- */
+.expert-desk {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.desk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.desk-who {
+  font-size: 12px;
+  font-weight: 700;
+  color: #c4b5fd;
+}
+.desk-role {
+  font-size: 10px;
+  color: #8b93b0;
+  max-width: 46%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desk-tip {
+  font-size: 10px;
+  color: #6b7280;
+}
+.spacer {
+  flex: 1;
+}
+.desk-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #111827;
+  color: #e5e7eb;
+  font-size: 12px;
+  line-height: 1.6;
+  outline: none;
+}
+.desk-input:focus {
+  border-color: #8b5cf6;
+}
+.desk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.desk-result {
+  flex: 1;
+  font-size: 11px;
+  color: #6ee7b7;
+  line-height: 1.6;
+  max-height: 60px;
+  overflow-y: auto;
+}
+.desk-btn {
+  padding: 6px 16px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.desk-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 </style>

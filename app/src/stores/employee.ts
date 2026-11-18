@@ -153,24 +153,38 @@ export function activeMentionToken(input: string): string | null {
   return prefix;
 }
 
+/** 层级排序权重：L0 总控 → L1 部门/直属 → L2 专家 → L3 工人 → L4 插件 */
+const LAYER_ORDER: Record<string, number> = { L0: 0, L1: 1, L2: 2, L3: 3, L4: 4 };
+
+/** 员工层级序（无 layer 字段的旧数据按 L1 处理） */
+export function layerRank(e: EmployeeMeta): number {
+  return LAYER_ORDER[e.layer ?? "L1"] ?? 5;
+}
+
 /**
  * @ 菜单候选：按当前输入的前缀过滤（id / name / 中文别名 模糊匹配）。
  * 纯函数，供组件与单测复用；最多返回 limit 条。
+ *
+ * 排序口径（2026-11-18 用户反馈「打 @ 看不到专家」后修正）：
+ * - 打空 @ 时按层级给名单（总控 → 部门 → 专家 → 插件），而不是按注册顺序截前 8 条
+ *   —— 原来专家排在 11 个 Agent 之后，永远挤不进首屏，用户以为没有专家可选。
+ * - 有前缀时「前缀命中 > 包含命中」，同分再按层级，保证 @需 先出需求分析师而不是插件。
  */
-export function mentionCandidates(input: string, employees: EmployeeMeta[], limit = 8): EmployeeMeta[] {
+export function mentionCandidates(input: string, employees: EmployeeMeta[], limit = 16): EmployeeMeta[] {
   const prefix = activeMentionToken(input);
   if (prefix === null) return [];
   const q = prefix.trim().toLowerCase();
-  if (!q) return employees.slice(0, limit);
-  const scored = employees
+  const byLayer = [...employees].sort((a, b) => layerRank(a) - layerRank(b));
+  if (!q) return byLayer.slice(0, limit);
+  const scored = byLayer
     .map((e) => {
       const keys = matchKeys(e);
-      // 前缀命中 > 包含命中；按 id 或 name 开头优先
+      // 前缀命中 > 包含命中
       const score = keys.some((k) => k.toLowerCase().startsWith(q)) ? 2 : keys.some((k) => k.toLowerCase().includes(q)) ? 1 : 0;
       return { e, score };
     })
     .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score || layerRank(a.e) - layerRank(b.e));
   return scored.slice(0, limit).map((x) => x.e);
 }
 

@@ -719,6 +719,18 @@ function insertMention(emp: EmployeeMeta) {
   });
 }
 
+/** @ 菜单层级徽章：让用户一眼分清总控 / 部门 / 专家 / 工人 / 插件 */
+function mentionLayerOf(emp: EmployeeMeta): { text: string; cls: string } {
+  const map: Record<string, { text: string; cls: string }> = {
+    L0: { text: "总控", cls: "l0" },
+    L1: { text: "部门", cls: "l1" },
+    L2: { text: "专家", cls: "l2" },
+    L3: { text: "工人", cls: "l3" },
+    L4: { text: "插件", cls: "l4" },
+  };
+  return map[emp.layer ?? "L1"] ?? { text: "员工", cls: "l1" };
+}
+
 // ============ 悬浮控制台气泡：5 秒空闲自动休眠 + 失焦 1 秒收起 ============
 const consoleInput = ref<HTMLInputElement | null>(null);
 const consoleBox = ref<HTMLElement | null>(null);
@@ -1349,10 +1361,12 @@ onBeforeUnmount(() => {
                       @mousedown.prevent="insertMention(emp)"
                       @mousemove="mentionIndex = i"
                     >
+                      <span class="bc-mention-layer" :class="mentionLayerOf(emp).cls">{{ mentionLayerOf(emp).text }}</span>
                       <span class="bc-mention-name">@{{ nameAlias(emp.name) || emp.id }}</span>
                       <span class="bc-mention-sub">{{ emp.sub || emp.kind }}</span>
                       <span class="bc-mention-role">{{ emp.role }}</span>
                     </div>
+                    <div class="bc-mention-foot">↑↓ 选择 · Tab/Enter 插入 · Esc 关闭 · 共 {{ mentionList.length }} 位</div>
                   </div>
                 </Transition>
                 </div>
@@ -1893,6 +1907,21 @@ onBeforeUnmount(() => {
 }
 .bc-mention-item + .bc-mention-item { border-top: 1px solid rgba(255, 255, 255, 0.05); }
 .bc-mention-item.active { background: rgba(77, 141, 255, 0.16); }
+.bc-mention-layer {
+  flex-shrink: 0; font-size: 9px; line-height: 1.6;
+  padding: 0 5px; border-radius: 4px; border: 1px solid transparent;
+  white-space: nowrap;
+}
+.bc-mention-layer.l0 { color: #ffd479; border-color: rgba(255, 212, 121, 0.45); background: rgba(255, 212, 121, 0.1); }
+.bc-mention-layer.l1 { color: #8fd0ff; border-color: rgba(143, 208, 255, 0.4); background: rgba(143, 208, 255, 0.08); }
+.bc-mention-layer.l2 { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.45); background: rgba(196, 181, 253, 0.1); }
+.bc-mention-layer.l3 { color: #a7f3d0; border-color: rgba(167, 243, 208, 0.4); background: rgba(167, 243, 208, 0.08); }
+.bc-mention-layer.l4 { color: #9ca3af; border-color: rgba(156, 163, 175, 0.35); background: rgba(156, 163, 175, 0.08); }
+.bc-mention-foot {
+  position: sticky; bottom: 0;
+  padding: 5px 12px; font-size: 10px; color: #6b7a96;
+  background: #0d1220; border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
 .bc-mention-name { color: var(--accent); font-size: 13px; font-weight: 700; white-space: nowrap; }
 .bc-mention-sub { font-size: 10px; color: #8fa0c0; flex-shrink: 0; }
 .bc-mention-role { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

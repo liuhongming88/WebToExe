@@ -118,10 +118,23 @@ describe("activeMentionToken + mentionCandidates（@ 菜单）", () => {
     const list = mentionCandidates("@技能", all);
     expect(list.map((e) => e.id)).toContain("skill_agent");
   });
-  it("空 @ 返回全部（限量）", () => {
-    const list = mentionCandidates("@", all);
+  it("空 @ 按层级给名单：总控在前，专家能进首屏（V8.3 P1.1 修正）", () => {
+    const withLayer: EmployeeMeta[] = [
+      { ...AGENTS[0], layer: "L0" },
+      { ...AGENTS[1], layer: "L1" },
+      { id: "expert_env", name: "环境专家", kind: "expert", role: "工具链", layer: "L2" },
+      { ...PLUGINS[0], layer: "L4" },
+    ];
+    const list = mentionCandidates("@", withLayer);
+    expect(list.map((e) => e.layer)).toEqual(["L0", "L1", "L2", "L4"]);
+    // 原来 limit=8 且按注册顺序截断，专家永远挤不进首屏
+    expect(list.length).toBe(4);
+    expect(mentionCandidates("@", withLayer, 2).length).toBe(2);
+  });
+  it("有前缀时前缀命中的候选排在最前", () => {
+    const list = mentionCandidates("@技能", all);
     expect(list.length).toBeGreaterThan(0);
-    expect(list.length).toBeLessThanOrEqual(8);
+    expect(list[0].id).toBe("skill_agent");
   });
 });
 

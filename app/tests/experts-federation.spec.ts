@@ -50,12 +50,14 @@ describe("专家中心", () => {
     expect(src).toContain("dispatchExpert");
   });
 
-  it("扩展中心有专家中心 Tab 并渲染面板", () => {
+  it("专家中心已并入「团队专家」页签：召唤台在 TeamPanel，旧 experts 页签已撤", () => {
     const src = read(HUB);
-    expect(src).toContain('"experts"');
-    expect(src).toContain('{ id: "experts"');
-    expect(src).toContain("ExpertCenterPanel");
-    expect(src).toContain('v-show="activeTab === \'experts\'"');
+    expect(src).toContain('{ id: "team", label: "团队专家"');
+    expect(src).toContain("TeamPanel");
+    expect(src).toContain('v-show="activeTab === \'team\'"');
+    // 合并后不应再有独立专家页签（否则同一批专家被两处各说一遍）
+    expect(src).not.toContain('{ id: "experts"');
+    expect(src).not.toContain("ExpertCenterPanel");
     const panel = read(PANEL);
     expect(panel).toContain("dispatchExpert");
   });
