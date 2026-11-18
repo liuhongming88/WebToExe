@@ -2253,6 +2253,27 @@
     );
   }
 
+  /**
+   * 站点界面文字冒充产物（V8.4.7）：
+   * 强制抓取是把「当前页面」整块文本抓下来，云盘页的「使用云盘 / 文件 / 搜索历史」
+   * 这类菜单拼出来的"代码"结构是完整 HTML、长度也有 1–2 KB，很容易骗过闭合校验，
+   * 但它没有任何可执行区块 —— 那是站点自己的界面，不是我要的产物。
+   */
+  function siteUiNoise(code) {
+    const src = String(code || "");
+    const lower = src.toLowerCase();
+    if (/<script|<canvas|<button|<input|<select|<textarea|<form/.test(lower)) return "";
+    const uiWords = ["使用云盘", "云盘", "新建对话", "搜索历史", "历史对话", "登录", "退出登录", "拖拽文件"];
+    let hit = 0;
+    for (let i = 0; i < uiWords.length; i++) {
+      if (src.indexOf(uiWords[i]) >= 0) hit++;
+    }
+    if (hit >= 2) {
+      return "抓到的是网页自身的界面文字（" + hit + " 个菜单词、零可执行区块），不是代码产物";
+    }
+    return "";
+  }
+
   function validateCode(code) {
     if (!code || !code.trim()) return { ok: false, reason: "空代码" };
     // Diff 补丁：只校验 SEARCH/REPLACE 三段结构，内容交给 Rust 精确匹配
@@ -2270,6 +2291,8 @@
     if (looksLikeHtmlPage(code)) {
       const bad = htmlIncompleteReason(code);
       if (bad) return { ok: false, reason: bad };
+      const noise = siteUiNoise(code);
+      if (noise) return { ok: false, reason: noise };
       return { ok: true, reason: "" };
     }
     // Python：不做大括号校验，只确认看起来像完整脚本（有 import/def/print/main）
@@ -2971,31 +2994,62 @@
       // r23：实测直改 location.href 到 /chat/ 会被站点按「上次所在区域」自动拉回云盘页，
       // 因此改成人类最自然的复位动作——点豆包侧栏的「对话」入口；点不到再退回直改地址（带时间戳破缓存）。
       const clickChatEntry = function () {
-        const words = ["对话", "聊天", "新对话", "回到对话", "AI 助手", "消息"];
+        // 真机实测：云盘页（/drive-iframe/…）里侧栏入口文字常带图标字符或前后空白，
+        // 只按「文字严格等于对话」匹配会得到 0 个候选，回正就此卡死。这里放宽匹配面。
+        const words = ["对话", "聊天", "新对话", "回到对话", "AI 助手", "消息", "AI 对话", "返回对话", "开始对话"];
+        const norm = function (s) {
+          return String(s || "").replace(/[\s\u200b-\u200f\uFEFF]+/g, "").trim();
+        };
         const cands = [];
+        try {
+          // ① 站点自带的聊天入口标记（data-testid / class 含 chat）：最可信，排最前
+          const tagged = document.querySelectorAll('[data-testid*="chat" i], a[href*="/chat" i]');
+          for (let i = 0; i < tagged.length; i++) {
+            const el = tagged[i];
+            if (!el || el.tagName === "SCRIPT") continue;
+            const t = norm(el.textContent);
+            // 排除「当前会话列表里的某一条历史对话」（通常很长）
+            if (t.length > 16) continue;
+            cands.push({
+              el: el,
+              why: "tag:" + (el.getAttribute("data-testid") || el.getAttribute("href") || "").slice(0, 40),
+              tag: el.tagName,
+              cls: String(el.className || "").slice(0, 40),
+              rank: 0
+            });
+          }
+        } catch (e) {}
         try {
           const all = document.querySelectorAll("a,button,div,li,span,p");
           for (let i = 0; i < all.length; i++) {
             const el = all[i];
             if (!visible(el)) continue;
-            const t = (el.textContent || "").trim();
+            const t = norm(el.textContent);
             const hint =
               (el.getAttribute("aria-label") || "") + " " +
               (el.getAttribute("title") || "") + " " +
               (el.getAttribute("href") || "");
-            const matchText = t.length <= 8 && words.indexOf(t) >= 0;
+            const matchText = t.length <= 12 && words.indexOf(t) >= 0;
             const matchHint = /chat|\/chat/i.test(hint);
             if (matchText || matchHint) {
               cands.push({
                 el: el,
                 why: matchText ? "text:" + t : "hint:" + hint.slice(0, 40),
                 tag: el.tagName,
-                cls: String(el.className || "").slice(0, 40)
+                cls: String(el.className || "").slice(0, 40),
+                rank: matchText ? 1 : 2
               });
             }
           }
         } catch (e) {}
         if (cands.length) {
+          // 可信度优先；同分时取最内层（避免点到包住整个侧栏的容器）
+          cands.sort(function (a, b) {
+            if (a.rank !== b.rank) return a.rank - b.rank;
+            const ao = a.el.querySelectorAll("*").length;
+            const bo = b.el.querySelectorAll("*").length;
+            return ao - bo;
+          });
           const c = cands[0];
           status("login-loading", `[WARN] 点击侧栏对话入口（候选 ${cands.length}）：${c.why} <${c.tag}> ${c.cls}`);
           try { c.el.click(); } catch (e) {}

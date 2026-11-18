@@ -836,6 +836,79 @@ function skillBlock(): string {
   return lines.join("\n") + "\n";
 }
 
+/**
+ * 首轮瘦身协议（V8.4.7）：只给「你是谁 + 输出什么格式 + 用户要什么」。
+ *
+ * 真机实测（2026-11-18 22:15）：21 个字的需求被包装成 3000+ 字发出去，
+ * 直接触发「长文本已转为附件发送」——网页 AI 得先下附件、读附件、再动笔，
+ * 首字延迟从 2ms 变成几秒，而且刚发出的那段话还会被渲染成气泡回显。
+ *
+ * 平台侧的规则（工具缺口自补、插件市场搜索、自动装依赖、长期记忆）是给平台自己的脑执行的，
+ * 网页 AI 拿到既不会执行也不会遵守，只占 context、拖慢起笔。首轮一律不发。
+ */
+function liteProtocol(requirement: string, siteId: string, contextBlock = ""): string {
+  const language = useSkillsStore().language;
+  const head = [
+    "【重要全局规则 · 最高优先级】",
+    "1. 代码块之外一个字都不要写，禁止开场白、客套话和「以下是代码」这类前缀。",
+    "2. 必须一次性输出完整、可直接运行的代码，严禁截断、严禁「中间省略」。",
+  ];
+  let identity = "";
+  let rules: string[] = [];
+  let wrapper = "```";
+  if (language === "html") {
+    identity = "【系统身份】你是一个为桌面/手机编写纯单文件 H5 应用的专家，产物是一个浏览器双击即可运行的 index.html。";
+    rules = [
+      "✅ 只输出纯 HTML + CSS + JavaScript，必须包含 <!DOCTYPE html> 和 <html> 标签。",
+      "✅ 严禁任何 C++ 语法（#include / int main / std:: / R\"HTML(...)\"），严禁把 HTML 塞进字符串。",
+      "✅ 完全离线可用：禁止 CDN、外链字体、在线图片。",
+      "✅ <head> 第一行写 <meta charset=\"UTF-8\">，并包含 viewport；运算符只用 + - * /，禁用 ÷ × −。",
+      "✅ 触屏优先：可点元素 ≥ 44px，核心交互不依赖 :hover。",
+    ];
+    wrapper = "```html";
+  } else if (language === "python") {
+    identity = "【系统身份】你是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。";
+    rules = [
+      "✅ 只用 Python 标准库，禁止任何第三方依赖（requests / numpy / pandas 等）。",
+      "✅ 入口必须是 if __name__ == \"__main__\":，必须包含完整可运行逻辑。",
+      "✅ 输入用 input()、输出用 print()，提示语明确；严禁死循环，满足退出条件。",
+            "✅ 禁止 tkinter 以外的 GUI 框架。",
+    ];
+    wrapper = "```python";
+  } else {
+    identity =
+      "【系统身份】你是一个为 Windows MinGW-w64 (g++ 13.2.0) 编写 C++17 代码的专家。";
+    rules = [
+      "✅ 只写 Windows 能编译的代码：禁用 <unistd.h> / <pthread.h> / <sys/select.h> 等 Linux/macOS 头文件。",
+      "✅ 显式 #include 所有用到的头文件（<string> / <vector> / <limits> / <windows.h> 等），不靠隐式包含。",
+      "✅ 必须包含完整的 int main() 和闭合大括号；需要输入时先打印提示语再 std::cin，能安全退出。",
+      "✅ 控制台中文直接 std::cout 即可（平台自动注入 CP_UTF8）；不要写 system(\"chcp 65001\")。",
+      "✅ 严禁 ANSI 转义符 \\033[，除非先开启 Windows 虚拟终端；清屏用 system(\"cls\")。",
+    ];
+    wrapper = "```cpp";
+  }
+  const uiSkill = language === "html";
+  const designTokens = uiSkill ? currentDesignTokenBlock() : "";
+  const bonus =
+    siteId === "doubao" && language !== "html"
+      ? "\n【豆包专属】请极简克制，不要使用任何复杂系统库，输出前自查头文件是否齐全。"
+      : "";
+  return [
+    ...head,
+    identity,
+    rules.join("\n"),
+    designTokens,
+    contextBlock,
+    bonus,
+    "",
+    `${wrapper} 代码块包裹整份代码。`,
+    "",
+    "【用户需求】" + requirement,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
   const skillStore = useSkillsStore();
   // M3-3 design tokens：仅 UI 类技能（HTML / cpp_gui / cpp_qt）注入「界面设计基调」块，
@@ -1052,11 +1125,13 @@ async function promptEnhanceBlock(requirement: string): Promise<string> {
  * 组装最终发送的协议：技能约束 + 系统身份卡 + Project RAG 现有代码 + 用户需求。
  * RAG 失败（目录不可读等）不阻断发送，只记日志降级为纯需求。
  */
-async function buildProtocol(requirement: string, siteId?: string): Promise<string> {
+async function buildProtocol(requirement: string, siteId?: string, lite = false): Promise<string> {
   const project = useProjectStore();
-  const base = !project.root
-    ? systemProtocol(requirement, siteId)
-    : systemProtocol(requirement, siteId, await ragContextBlock(project.root, requirement));
+  const contextBlock = project.root ? await ragContextBlock(project.root, requirement) : "";
+  // 首轮走瘦身协议：模板从 3000+ 字压到几百字，避免被转成附件通道（V8.4.7）
+  const base = lite
+    ? liteProtocol(requirement, siteId ?? "", contextBlock)
+    : systemProtocol(requirement, siteId, contextBlock);
   // P0-1：把结构化任务规格（TaskSpec）插到【用户需求】之前，作为可验收的合同。
   // 无任务规格（未走 requirement.analyze）时保持原协议不变。
   const specBlock = useRequirementStore().taskSpecBlock;
@@ -2721,7 +2796,7 @@ export const useAgentStore = defineStore("agent", {
           // 只有用户手动点「清空对话」或切换 AI 模型时才触发新建。
           try {
             // 平台不再是“传话筒”：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
-            const protocol = await buildProtocol(text, webchat.currentSite);
+            const protocol = await buildProtocol(text, webchat.currentSite, true);
             if (!this.guardWebRequest()) return false;
             this.pendingPrompt = protocol; // 自愈成功后重发用
             this.lastWebStatus = ""; // 发送前重置网页状态，避免上一轮残留影响判定

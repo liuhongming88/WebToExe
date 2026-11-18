@@ -199,6 +199,64 @@
   function addErr(text) {
     return addMsg("err", '⚠ ' + esc(text));
   }
+
+  // ---------- 产物列表分页（V8.4.7） ----------
+  // 桌面端 artifact:list 返回 { artifacts, total, offset, limit, hasMore }。
+  // 手机只能一屏一屏看，所以按页渲染，并提供上一页 / 下一页。
+  var artPage = { offset: 0, limit: 20, total: 0 };
+
+  function requestArtifactPage(offset) {
+    artPage.offset = Math.max(0, offset || 0);
+    sendCommand("artifact:list", null);
+  }
+
+  function renderArtifactPage(p, meta) {
+    var rows = p.artifacts || [];
+    var total = typeof p.total === "number" ? p.total : rows.length;
+    var limit = p.limit || artPage.limit;
+    var offset = typeof p.offset === "number" ? p.offset : artPage.offset;
+    artPage.total = total;
+    artPage.limit = limit;
+    artPage.offset = offset;
+
+    var box = addMsg("recv", '<div class="tag">桌面端 · ' + esc(nowTime()) + "</div>" +
+      esc(rows.length
+        ? rows.map(function (a) {
+            return "· " + (a.name || a.id) + " (" + (a.kind || "") + " " + (a.size || "") + ")";
+          }).join("\n")
+        : "（无产物）") +
+      (meta ? '<div class="meta">' + esc(meta) + "</div>" : ""));
+
+    if (total <= limit) return box; // 只有一页，不用分页条
+
+    var pageNo = Math.floor(offset / limit) + 1;
+    var pageMax = Math.max(1, Math.ceil(total / limit));
+    var bar = document.createElement("div");
+    bar.className = "pager";
+    bar.innerHTML =
+      '<span class="pager-info">第 ' + pageNo + " / " + pageMax + " 页 · 共 " + total + " 项</span>";
+
+    var prev = document.createElement("button");
+    prev.type = "button";
+    prev.className = "btn btn-sm btn-ghost2";
+    prev.textContent = "上一页";
+    prev.disabled = offset <= 0;
+    prev.onclick = function () { requestArtifactPage(Math.max(0, offset - limit)); };
+
+    var next = document.createElement("button");
+    next.type = "button";
+    next.className = "btn btn-sm btn-primary";
+    next.textContent = "下一页";
+    next.disabled = offset + rows.length >= total;
+    next.onclick = function () { requestArtifactPage(offset + limit); };
+
+    bar.appendChild(prev);
+    bar.appendChild(next);
+    box.appendChild(bar);
+    scrollToBottom();
+    return box;
+  }
+
   function scrollToBottom() {
     el.stream.scrollTop = el.stream.scrollHeight;
   }
@@ -537,6 +595,10 @@
       payload.artifactId = arg;       // { artifactId }
     } else if (cmd === "file:pull") {
       payload.path = arg;             // { path }
+    } else if (cmd === "artifact:list") {
+      // 分页参数：桌面端按 offset/limit 切片返回（V8.4.7）
+      payload.offset = artPage.offset;
+      payload.limit = artPage.limit;
     } else if (arg != null && arg !== "") {
       payload.arg = arg;              // 其它（artifact:list/screen:capture 无参）
     }
@@ -592,11 +654,9 @@
         box.appendChild(m);
       }
     } else if (Array.isArray(p.artifacts)) {
-      // artifact:list → done { artifacts: [{id,name,kind,size,updatedAt}] }
-      var list = p.artifacts.map(function (a) {
-        return "· " + (a.name || a.id) + " (" + (a.kind || "") + " " + (a.size || "") + ")";
-      }).join("\n");
-      addRecv(list || "（无产物）", meta);
+      // artifact:list → done { artifacts:[{id,name,kind,size,updatedAt}], total, offset, limit, hasMore }
+      // 手机屏小：一页 20 条 + 上一页/下一页，不再把整目录一次糊在屏幕上（V8.4.7）
+      renderArtifactPage(p, meta);
     } else if (p.status != null) {
       // task:status → done { status, progress }
       addRecv("状态：" + p.status + (p.progress != null ? " · " + p.progress : ""), meta);

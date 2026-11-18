@@ -384,6 +384,18 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 }
 .msg pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
 
+/* 产物列表分页条（V8.4.7）：手机一屏一页，别把整个产物目录糊上来 */
+.msg .pager {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 8px; padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.msg .pager .pager-info {
+  flex: 1; font-family: var(--mono); font-size: 11px; color: var(--text-faint);
+}
+.msg .pager .btn-sm { flex: 0 0 auto; }
+.msg .pager .btn-sm:disabled { opacity: 0.4; }
+
 /* 底部输入 */
 .composer {
   position: sticky; bottom: 0;

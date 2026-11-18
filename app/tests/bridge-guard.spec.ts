@@ -51,6 +51,43 @@ describe("网页桥接：子 frame 守卫（眼睛/手对位）", () => {
 
 // 真机 22:15：豆包刚把"附件包含本轮…"的提问气泡渲染出来（+71 字），桥接就判"输出结束"，
 // 提取不到代码后连报 3 次错中止。提问回声不是回答。
+// V8.4.7：强制抓取会把站点自己的界面文字整块抓下来（云盘页 1.9 KB「使用云盘/文件/搜索历史」），
+// 结构完整、长度不小，却零可执行区块——必须能识别出来，不能拿去编译。
+describe("网页桥接：站点界面文字不算产物", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("siteUiNoise 要求零可执行区块 + 命中文档菜单词", () => {
+    expect(bridge).toContain("function siteUiNoise(");
+    const seg = bridge.slice(bridge.indexOf("function siteUiNoise("), bridge.indexOf("function validateCode("));
+    expect(seg).toContain("<script");
+    expect(seg).toContain("<button");
+    expect(seg).toContain("使用云盘");
+  });
+
+  it("HTML 校验链路上拦在落盘之前", () => {
+    const seg = bridge.slice(bridge.indexOf("function validateCode("), bridge.indexOf("function validateCode(") + 900);
+    expect(seg).toContain("siteUiNoise(code)");
+  });
+});
+
+// V8.4.7：云盘页回正时，侧栏「对话」入口带图标字符/空白，严格相等匹配会得到 0 个候选，
+// 回正就此卡死。放宽到标记/归一化文本，并优先站点自带 chat 标记。
+describe("网页桥接：回正入口候选放宽", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("按 data-testid / href 里的 chat 找入口", () => {
+    const seg = bridge.slice(bridge.indexOf("const clickChatEntry"), bridge.indexOf("const clickChatEntry") + 2200);
+    expect(seg).toContain('data-testid*="chat"');
+    expect(seg).toContain('a[href*="/chat"');
+  });
+
+  it("文本匹配前做空白/零宽归一化", () => {
+    const seg = bridge.slice(bridge.indexOf("const clickChatEntry"), bridge.indexOf("const clickChatEntry") + 2200);
+    expect(seg).toContain("u200b");
+    expect(seg).toContain("norm(el.textContent)");
+  });
+});
+
 describe("网页桥接：提问回声不算回答", () => {
   const bridge = src("src-tauri/scripts/web_ai_bridge.js");
 

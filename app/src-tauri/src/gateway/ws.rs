@@ -452,8 +452,25 @@ impl CommandDispatcher for InMemoryDispatcher {
                 vec![frame("done", &task_id, json!({ "taskId": task_id, "status": status }))]
             }
             "artifact:list" => {
-                let artifacts = scan_artifacts();
-                vec![frame("done", &uuid_short(), json!({ "artifacts": artifacts }))]
+                // 分页：手机屏幕小，产物多时一次性全甩过去要翻很久（V8.4.7）。
+                // 默认 limit=20，offset 由手机端「上一页/下一页」携带。
+                let all = scan_artifacts();
+                let total = all.len();
+                let limit = payload
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(20)
+                    .clamp(1, 100) as usize;
+                let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let page: Vec<_> = all.into_iter().skip(offset).take(limit).collect();
+                let has_more = offset + page.len() < total;
+                vec![frame("done", &uuid_short(), json!({
+                    "artifacts": page,
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit,
+                    "hasMore": has_more
+                }))]
             }
             "artifact:get" => {
                 let artifact_id = payload.get("artifactId").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1168,6 +1185,12 @@ mod tests {
             task_reply.get("payload").is_some(),
             "task 应答应含 payload：{task_reply:?}"
         );
+        // 分页契约（V8.4.7）：手机端要按 offset/limit 翻页，后端必须回 total/offset/limit/hasMore
+        let ap = &task_reply["payload"];
+        assert!(ap.get("total").is_some(), "artifact:list 必须回 total：{task_reply:?}");
+        assert!(ap.get("offset").is_some(), "artifact:list 必须回 offset：{task_reply:?}");
+        assert!(ap.get("limit").is_some(), "artifact:list 必须回 limit：{task_reply:?}");
+        assert!(ap.get("hasMore").is_some(), "artifact:list 必须回 hasMore：{task_reply:?}");
 
         // 8) 令牌一次性：再用同一个 token 必须被拒（安全面验收）
         e2e_send_text(
