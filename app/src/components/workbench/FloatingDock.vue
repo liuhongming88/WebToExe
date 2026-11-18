@@ -361,28 +361,33 @@ async function addSite() {
   }
 }
 
-/** 删除自定义站点（内置站点豆包/DeepSeek 等后端会拒绝） */
+/** 删除站点：自定义站点真删除；内置站点（DeepSeek/豆包/通义）本地隐藏，可一键恢复 */
 const deleteBusy = ref<string | null>(null);
-async function doDelete(s: { id: string; name: string }) {
-  if (!confirm(`确定删除自定义站点「${s.name}」吗？`)) return;
+async function doDelete(s: { id: string; name: string; isCustom?: boolean }) {
+  const tip = s.isCustom
+    ? `确定删除自定义站点「${s.name}」吗？`
+    : `确定删除内置站点「${s.name}」吗？\n删除后不再出现在模型列表，可随时点「恢复已隐藏站点」。`;
+  if (!confirm(tip)) return;
   deleteBusy.value = s.id;
   try {
-    const err = await webchat.deleteSite(s.id);
+    const err = await webchat.hideSite(s.id);
     if (err) {
       toast.push(`删除失败：${err}`);
       return;
     }
+    if (agent.pinnedSite === s.id) agent.pinSite("");
     toast.push(`已删除 ${s.name}`);
-    // 如果删的是当前使用的 → 自动切回 Auto
-    if (webchat.currentSite === s.id) {
-      await webchat.switchSite("");
-      agent.pinSite("");
-    }
-    await webchat.refreshSites();
     moreOpen.value = false; // 删除完成自动关面板
   } finally {
     deleteBusy.value = null;
   }
+}
+
+/** 恢复所有被隐藏的内置站点 */
+async function restoreSites() {
+  await webchat.restoreHiddenSites();
+  toast.push("已恢复被隐藏的内置站点");
+  moreOpen.value = false;
 }
 function reload() {
   moreOpen.value = false;
@@ -586,15 +591,21 @@ onUnmounted(() => {
             <span v-if="s.isCustom" class="dk-pop-tag tag-custom">自定义</span>
           </button>
           <button
-            v-if="s.isCustom"
             class="dk-pop-del"
-            :title="`删除自定义站点：${s.name}`"
+            :title="`删除站点：${s.name}`"
             :disabled="deleteBusy === s.id"
             @click.stop="doDelete(s)"
           >
             {{ deleteBusy === s.id ? "..." : "✕" }}
           </button>
         </div>
+        <button
+          v-if="webchat.hiddenSites.length"
+          class="dk-pop-item"
+          @click="restoreSites"
+        >
+          ♻️ 恢复已隐藏的内置站点（{{ webchat.hiddenSites.length }}）
+        </button>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">一键添加网页</div>
         <div class="dk-addsite">

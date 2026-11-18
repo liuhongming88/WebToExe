@@ -201,6 +201,18 @@ function schedulePopupEval() {
 /** 浏览器预览（Trae 预览 / 普通浏览器）里没有 Tauri 原生层，中间网页无法嵌入 */
 const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** 被用户删除（隐藏）的内置站点 id，本地持久化；内置适配器在安装目录不可写，故用隐藏代替真删 */
+const HIDDEN_SITES_KEY = "__wte_hidden_sites";
+function readHiddenSites(): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_SITES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export const useWebchatStore = defineStore("webchat", {
   state: () => ({
     error: "",
@@ -209,6 +221,8 @@ export const useWebchatStore = defineStore("webchat", {
     defaultSite: "",
     /** 当前选中的站点 id */
     currentSite: "",
+    /** 已删除（隐藏）的站点 id 列表，持久化在 localStorage，可一键恢复 */
+    hiddenSites: readHiddenSites(),
     sitesLoaded: false,
     /** 子 Webview 是否已创建（创建后常驻，切页面只隐藏不销毁） */
     mounted: false,
@@ -311,10 +325,16 @@ export const useWebchatStore = defineStore("webchat", {
       if (this.sitesLoaded) return;
       try {
         const r = await api.getWebSites();
-        this.sites = r.sites;
+        const hidden = this.hiddenSites;
+        this.sites = r.sites.filter((s) => !hidden.includes(s.id));
         this.defaultSite = r.defaultSite;
-        if (!this.currentSite) {
-          this.currentSite = r.defaultSite || r.sites[0]?.id || "";
+        const visible = (id: string) => this.sites.some((s) => s.id === id);
+        // 当前站点被删除（隐藏）时，自动落到默认站或第一个还存在的站点
+        if (!this.currentSite || !visible(this.currentSite)) {
+          this.currentSite =
+            (this.defaultSite && visible(this.defaultSite) ? this.defaultSite : "") ||
+            this.sites[0]?.id ||
+            "";
         }
         this.sitesLoaded = true;
       } catch (e) {
@@ -354,6 +374,36 @@ export const useWebchatStore = defineStore("webchat", {
         if (msg.includes("WEB_SITE_BUILTIN")) return "内置站点不能删除";
         if (msg.includes("WEB_SITE_NOT_FOUND")) return "站点不存在";
         return msg;
+      }
+    },
+
+    /**
+     * 删除站点：自定义站点走后端真删除；内置站点（deepseek/doubao/tongyi）
+     * 适配器在安装目录不可写，改为本地隐藏——立刻从模型列表消失，可一键恢复。
+     */
+    async hideSite(siteId: string): Promise<string | null> {
+      const isCustom = !!this.sites.find((s) => s.id === siteId)?.isCustom;
+      if (isCustom) return await this.deleteSite(siteId);
+      if (!this.hiddenSites.includes(siteId)) {
+        this.hiddenSites = [...this.hiddenSites, siteId];
+        this.persistHiddenSites();
+      }
+      await this.refreshSites();
+      return null;
+    },
+
+    /** 恢复所有被隐藏的内置站点 */
+    async restoreHiddenSites(): Promise<void> {
+      this.hiddenSites = [];
+      this.persistHiddenSites();
+      await this.refreshSites();
+    },
+
+    persistHiddenSites(): void {
+      try {
+        localStorage.setItem(HIDDEN_SITES_KEY, JSON.stringify(this.hiddenSites));
+      } catch {
+        /* localStorage 不可用时忽略 */
       }
     },
 

@@ -1895,8 +1895,8 @@
       }
       // 人机验证：过不去就不可能有代码，立刻请用户接管，别继续空抓
       const captchaHit =
-        detectCaptcha(full) ||
-        detectCaptcha(document.body ? document.body.innerText : "");
+        detectCaptchaText(full) ||
+        detectCaptchaText(document.body ? document.body.innerText : "");
       if (captchaHit) {
         if (captchaNotifiedSeq !== promptSeq) {
           captchaNotifiedSeq = promptSeq;
@@ -2067,7 +2067,7 @@
     "captcha",
     "verify you are human",
   ];
-  function detectCaptcha(text) {
+  function detectCaptchaText(text) {
     var t = String(text || "").toLowerCase();
     if (!t) return "";
     for (var i = 0; i < CAPTCHA_SIGNS.length; i++) {
@@ -2387,7 +2387,7 @@
         status("engine-limited", "[RPA] 当前网站限流（命中「" + limitHit + "」），停止等待，转备用站点");
         return false;
       }
-      const capEarly = detectCaptcha(pageText);
+      const capEarly = detectCaptchaText(pageText);
       if (capEarly) {
         if (captchaNotifiedSeq !== promptSeq) {
           captchaNotifiedSeq = promptSeq;
@@ -2407,7 +2407,7 @@
       const code = unwrapCppHtml(scanPageCode());
       if (!code) {
         // 空抓前先看是否卡在验证：验证没过，再抓一百次也不会有代码
-        const cap = detectCaptcha(document.body ? document.body.innerText : "");
+        const cap = detectCaptchaText(document.body ? document.body.innerText : "");
         if (cap) {
           if (captchaNotifiedSeq !== promptSeq) {
             captchaNotifiedSeq = promptSeq;
