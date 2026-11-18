@@ -1133,7 +1133,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </Transition>
-    <!-- 网页抓取已改为自动兜底：8 秒无新代码即自动强制抓取，不再弹「点击强制抓取」浮窗 -->
+    <!-- 网页抓取已改为自动兜底：20 秒无新代码即自动强制抓取，不再弹「点击强制抓取」浮窗 -->
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
     <TitleBar @open-mobile="openMobileFromTitle" />
@@ -1765,33 +1765,6 @@ onBeforeUnmount(() => {
   color: #fca5a5;
   font-size: 10px;
   font-weight: 700;
-}
-/* ⚠️ 网页监工卡死兜底按钮：底部居中悬浮，琥珀色警示 */
-.force-extract-float {
-  position: fixed;
-  left: 50%;
-  bottom: 92px;
-  transform: translateX(-50%);
-  z-index: 9990;
-  padding: 10px 18px;
-  border-radius: 999px;
-  border: 1px solid rgba(245, 158, 11, 0.65);
-  background: rgba(69, 45, 6, 0.92);
-  color: #fcd34d;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 18px rgba(245, 158, 11, 0.25);
-  animation: fx-float-breathe 1.6s ease-in-out infinite;
-}
-.force-extract-float:hover {
-  border-color: #fbbf24;
-  background: rgba(120, 73, 8, 0.95);
-  color: #fff7d6;
-}
-@keyframes fx-float-breathe {
-  0%, 100% { box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 12px rgba(245, 158, 11, 0.2); }
-  50%      { box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 26px rgba(245, 158, 11, 0.45); }
 }
 @keyframes wte-mic-breathe {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }

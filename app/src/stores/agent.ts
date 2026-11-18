@@ -2013,6 +2013,9 @@ export const useAgentStore = defineStore("agent", {
       setTimeout(async () => {
         if (seq !== this.sendBackstopSeq) return; // 已有新的一轮注入
         if (this.sentSeen || this.phase === "paused" || this.phase === "idle") return;
+        // 真机 11-19：豆包首字常要 5–6 秒才到，原来 5 秒就真按回车 → 白按一次，还可能打断流式。
+        // 网页侧只要已经报出「已发送 / 生成中 / 首字 / 回复」这类状态，就说明它在干活，不再催。
+        if (/已发送|生成|首字|回复|输出中/.test(useChatStore().status || "")) return;
         const webchat = useWebchatStore();
         if (!webchat.shouldShow) return;
         const log = useLogStore();
@@ -2024,7 +2027,7 @@ export const useAgentStore = defineStore("agent", {
             : "网页未确认发送，且中间网页不可见，无法催发",
           ok ? "warn" : "err",
         );
-      }, 5000);
+      }, 8000);
     },
 
     /** 项目目录校验与定时器清理（开始托管 / 路由派发共用） */

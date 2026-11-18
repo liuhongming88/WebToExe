@@ -2422,9 +2422,19 @@
       // 前端不做任何截断校验，全部交给后端 refine_web_code 缝合。
       raw: lastReplyText,
     });
+    // 说真话：这里复核一次（early/webview 上游已校验，force-brace/forced 是"明知存疑也放行"）。
+    // 过去无论校验结果如何一律打「代码校验通过」→ 真机复盘时属于说谎日志（11-19 发现）。
+    let verdict = "";
+    try {
+      const check = validateCode(code);
+      verdict = check.ok ? "校验通过" : "结构存疑：" + check.reason + "（交由后端缝合补全）";
+    } catch (e) {
+      verdict = "复核异常：" + (e && e.message ? e.message : String(e));
+    }
+    const tail = (source !== "forced" && verdict === "校验通过") ? "，开始编译。" : "。";
     const msg = source === "forced"
-      ? "[RPA] 强制提取校验通过（" + code.length + " 字），已回传平台。"
-      : "[RPA] 代码校验通过，开始编译。（" + code.length + " 字）";
+      ? "[RPA] 强制提取已回传（" + code.length + " 字）：" + verdict
+      : "[RPA] 代码已回传（" + code.length + " 字）：" + verdict + tail;
     status("captured", msg);
     return true;
   }
