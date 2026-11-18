@@ -49,6 +49,19 @@ describe("网页桥接：子 frame 守卫（眼睛/手对位）", () => {
   });
 });
 
+// 真机 22:15：豆包刚把"附件包含本轮…"的提问气泡渲染出来（+71 字），桥接就判"输出结束"，
+// 提取不到代码后连报 3 次错中止。提问回声不是回答。
+describe("网页桥接：提问回声不算回答", () => {
+  const bridge = src("src-tauri/scripts/web_ai_bridge.js");
+
+  it("onQuiet 在提取前先排除短且无代码围栏的回声", () => {
+    const seg = bridge.slice(bridge.indexOf("function onQuiet()"), bridge.indexOf("function headPreview"));
+    expect(seg).toContain("replyNow");
+    expect(seg).toMatch(/length < 200/);
+    expect(seg).toContain("```");
+  });
+});
+
 describe("网页桥接：分段发送的止损", () => {
   const bridge = src("src-tauri/scripts/web_ai_bridge.js");
   const agent = src("src/stores/agent.ts");
