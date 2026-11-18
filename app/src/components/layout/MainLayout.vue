@@ -321,7 +321,11 @@ async function doForceExtract() {
     await api.execWebviewScript(
       "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.forceExtract('auto-stuck', true);",
     );
-    logs.push("WEB", "网页 8 秒无新代码：已自动强制抓取当前内容并回传编译（跳过完整性校验）", "ok");
+    logs.push(
+      "WEB",
+      `网页 ${Math.round(FORCE_EXTRACT_IDLE_MS / 1000)} 秒无新代码：已自动强制抓取当前内容并回传编译（跳过完整性校验）`,
+      "ok",
+    );
   } catch (e) {
     logs.push("SYS", `自动强制抓取失败：${errMsg(e)}`, "err");
   }

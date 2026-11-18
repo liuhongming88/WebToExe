@@ -2307,6 +2307,16 @@
       if (bad) return { ok: false, reason: bad };
       const noise = siteUiNoise(code);
       if (noise) return { ok: false, reason: noise };
+      // 碎片下限（真机 11-19 04:39）：网页还在思考/没发出，强制抓取把页面上 1.0 KB 的
+      // 残句当"完整 HTML"放进了编译链，结果先缝合后卡死、产物为零。
+      // 交付级 HTML 页面不可能小成这样；1.5 KB 以下且没有任何可视结构的一律判碎片。
+      const len = code.trim().length;
+      if (len < 1500 && !/<(style|script|canvas|svg|table|video|img)\b/i.test(code)) {
+        return {
+          ok: false,
+          reason: `HTML 仅 ${len} 字且无可视结构（无 style/script/canvas/表图），判为网页碎片不是产物`,
+        };
+      }
       return { ok: true, reason: "" };
     }
     // Python：不做大括号校验，只确认看起来像完整脚本（有 import/def/print/main）
@@ -4229,8 +4239,21 @@
           }
         };
         // 每 200ms 轮询「输入框是否被清空」；点击发送满 2 秒未清空 → 改用真实回车再给 2 秒
+        // 真机 11-19 04:39：豆包已开始输出（首字 12s、+143 字），输入框却没被清空，
+        // 平台据此判「发送失败」→ 触发自愈 → 选择器被改坏 → 整轮报废。
+        // 所以判据不能只有「清空」：回复区比填充时变长同样是铁证（网页已经在回答了）。
+        const replyGrewAfterFill = function () {
+          try {
+            return String(replyText() || "").length > lastReplyLen + 20;
+          } catch (e) {
+            return false;
+          }
+        };
         const waitCleared = function (left, how) {
-          if (cleared(el)) {
+          if (cleared(el) || replyGrewAfterFill()) {
+            if (!cleared(el)) {
+              console.log("[WTE] composer not cleared but reply grew -> treat as sent");
+            }
             markSent(how);
             return;
           }

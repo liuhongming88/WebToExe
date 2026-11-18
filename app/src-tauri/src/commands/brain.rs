@@ -5,6 +5,39 @@ use crate::error::AppError;
 use crate::model_stats::{self, ModelStat, ModelStats};
 use crate::AppState;
 
+/// 自愈产物的跨站点污染守卫（真机 11-19 04:39 现场）：
+/// 豆包输入框失效时，副脑从精简 DOM 里推出来的是 `#qianwen-main-area textarea`，
+/// 然后被原样写进豆包的 adapter —— 于是豆包永久匹配不上，每次重挂载都带着错的选择器，
+/// 之后每一轮都「发送失败：输入框未被清空」。
+/// 选择器里带别的站点标识就直接拒绝，宁可不自愈（交给 API 兜底），也不能污染配置。
+fn foreign_site_conflict(site_id: &str, selector: &str) -> Option<&'static str> {
+    const TOKENS: [(&str, &[&str]); 4] = [
+        ("doubao", &["doubao"]),
+        ("deepseek", &["deepseek"]),
+        ("qianwen", &["qianwen", "tongyi"]),
+        ("kimi", &["kimi", "moonshot"]),
+    ];
+    // 站点 id 与选择器标识词不是一套：内置 id 叫 tongyi，选择器里却是 qianwen/main-area。
+    // 不做归一化就会把「千问用千问自己的选择器」误判成跨站污染。
+    let key = match site_id {
+        "tongyi" => "qianwen",
+        "moonshot" => "kimi",
+        other => other,
+    };
+    let low = selector.to_lowercase();
+    for (sid, toks) in TOKENS {
+        if sid == key {
+            continue;
+        }
+        for t in toks {
+            if low.contains(t) {
+                return Some(sid);
+            }
+        }
+    }
+    None
+}
+
 /// RPA 自愈：网页改版导致选择器失效时，让副脑 API 从精简 DOM 中找新选择器。
 /// 失败返回 Err（如副脑未配置），前端提示用户手动干预。
 #[tauri::command]
@@ -25,6 +58,15 @@ pub async fn heal_selector(
     let old = crate::web_sites::effective_selector(&state.adapters, &site_id, field)
         .unwrap_or_default();
     let new_selector = brain::heal_selector(&kind, &old, &dom).await?;
+    // 跨站点污染守卫：选择器指向别的站点就拒绝落盘
+    if let Some(other) = foreign_site_conflict(&site_id, &new_selector) {
+        return Err(AppError::new(
+            "HEAL_CROSS_SITE",
+            format!(
+                "自愈选择器指向 {other} 站点（{new_selector}），与当前 {site_id} 不符，已拒绝覆盖配置"
+            ),
+        ));
+    }
     // 拿到新选择器立即落盘：重新挂载 webview 时 bridge_prelude 自动带上
     crate::web_sites::save_adapter_override(&site_id, field, &new_selector)?;
     Ok(serde_json::json!({
@@ -315,4 +357,35 @@ pub fn record_model_stat(
 pub fn reset_model_stats() -> Result<super::build::SimpleOk, AppError> {
     model_stats::record_reset()?;
     Ok(super::build::SimpleOk { ok: true })
+}
+
+#[cfg(test)]
+mod heal_guard_tests {
+    use super::foreign_site_conflict;
+
+    #[test]
+    fn rejects_selector_from_other_site() {
+        // 真机 04:39 现场：豆包自愈拿到的是千问的选择器
+        assert_eq!(
+            foreign_site_conflict("doubao", "#qianwen-main-area textarea"),
+            Some("qianwen")
+        );
+        assert_eq!(
+            foreign_site_conflict("tongyi", "div.doubao-editor"),
+            Some("doubao")
+        );
+    }
+
+    #[test]
+    fn accepts_own_site_selector() {
+        assert_eq!(foreign_site_conflict("tongyi", "#qianwen-main-area textarea"), None);
+        assert_eq!(foreign_site_conflict("doubao", "div.tiptap.ProseMirror"), None);
+        assert_eq!(foreign_site_conflict("deepseek", "textarea#chat-input"), None);
+    }
+
+    #[test]
+    fn rejects_english_token_variants() {
+        assert_eq!(foreign_site_conflict("doubao", "textarea#tongyi-input"), Some("qianwen"));
+        assert_eq!(foreign_site_conflict("tongyi", "div.moonshot-reply"), Some("kimi"));
+    }
 }

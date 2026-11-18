@@ -351,6 +351,9 @@ function requirementContractBlock(requirement: string): string {
 /** 全页暴力抓取的等待器：forceExtract 只能异步回传代码，必须等 web-ai-code 事件确认才算真的抓到 */
 let forceCaptureResolver: ((ok: boolean) => void) | null = null;
 
+/** 缝合通道硬上限：后端自身 45s 网关超时 + 免费池降级，前端留一倍余量 */
+const REFINE_TIMEOUT_MS = 90_000;
+
 /** 给 IPC 调用加超时兜底：webview 无响应时 reject，避免路由循环永久挂起 */
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -4097,7 +4100,10 @@ export const useAgentStore = defineStore("agent", {
       log.push("AGENT", "[主脑] 正在接管网页碎片代码，进行 API 极速缝合…", "warn");
       this.status = "主脑正在缝合网页碎片代码（补全截断/未闭合标签）…";
       try {
-        const r = await api.refineCode(raw);
+        // 真机 11-19 04:39 现场：缝合通道在「正在缝合…」处挂了 2 分钟没有任何下文
+        // （后端 45s 网关超时后会降级免费池，免费池再挂就等于无限等）。前端必须有闸门：
+        // 超时就回退原始抓取代码，让编译器报错走原打回流程，绝不把整个任务停在一条日志上。
+        const r = await withTimeout(api.refineCode(raw), REFINE_TIMEOUT_MS, "缝合通道");
         if (r?.ok && r.code && r.code.trim()) {
           if (r.refined) {
             log.push(
