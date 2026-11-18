@@ -317,11 +317,10 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
         // 于是 C++ 贪吃蛇（类名是 Snake）被要求产物里出现「贪吃蛇」三字 → 误杀。
         // 判据用「本轮真的写了 C/C++/Python 源码」+ language，而不是交付物名字：
         // 网页小游戏（打地鼠）同样交付 game，但它必须查词，不能一起放过。
+        // 【真机二次】language 有时仍报 html（技能状态没跟上流水线），但只要本轮落了 .cpp，
+        // 就以源码为准 —— 否则 C++ 产物照样被拿去查「贪吃蛇」三个中文字。
         const hasSrc = withContent.some((f) => /\.(c|cc|cpp|cxx|h|hpp|py)$/i.test(f.path));
-        const codeDeliverable =
-          contract.language === "html"
-            ? false
-            : contract.language === "cpp" || hasSrc;
+        const codeDeliverable = hasSrc || contract.language === "cpp";
         const textual =
           !codeDeliverable &&
           (["web", "dashboard", "pdf"].includes(contract.deliverable) ||
@@ -332,6 +331,13 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
           break;
         }
         const joined = withContent.map((f) => f.content as string).join("\n");
+        // 【真机三次 · 决定性】devmode.buildExisting 这条路径（已有项目直接编译）压根没把本轮源码
+        // 传进验收，files 只有一条「产物路径 + 空内容」，等于拿零证据去查中文词 ——
+        // 必将判死。上下文缺失按既有原则记 skipped，不冒充通过，也不冤杀。
+        if (!joined.trim()) {
+          skipped.push(check.id);
+          break;
+        }
         // 只校验「用户点名的具体对象词」：domain 模板里的抽象要求（中文字体可用 /
         // 方向键可控 / 除零有处理）是评判做得对不对，不是必须出现的字面串。
         // 抽不到点名词 → 直接 skip，交给独立校验员按语义判，不让机械规则一票否决。
