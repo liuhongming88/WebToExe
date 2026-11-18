@@ -6,6 +6,9 @@
 import { computed, nextTick, onMounted, ref } from "vue";
 import { nameAlias, useEmployeeStore, type EmployeeMeta } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
+import { useTeamWorkStore } from "../../stores/teamWork";
+import { useTaskQueueStore } from "../../stores/taskQueue";
+import { useDevmodeStore } from "../../stores/devmode";
 
 interface WorkerRow {
   id: string;
@@ -15,6 +18,42 @@ interface WorkerRow {
 
 const employee = useEmployeeStore();
 const toast = useToastStore();
+const teamWork = useTeamWorkStore();
+const queue = useTaskQueueStore();
+const dev = useDevmodeStore();
+
+// ---- 并行派活（原面板是只读名册，2026-11-18 补上真正的派活入口）----
+// 认领表保证「同一件活只允许一个员工负责」；执行仍走串行队列，
+// 避免多员工同时编译把机器和网关打爆（串行是有意的，不是没实现）。
+const workAgent = ref("");
+const workText = ref("");
+const workSeq = ref(0);
+const workBoard = computed(() => teamWork.board);
+
+async function assignWork() {
+  const agent = workAgent.value.trim();
+  const text = workText.value.trim();
+  if (!agent || !text) {
+    toast.push("先选一位员工，并写清要做什么", 3500);
+    return;
+  }
+  const taskId = `W-${Date.now().toString(36)}-${(workSeq.value += 1)}`;
+  const r = teamWork.assign(agent, taskId, text);
+  if (!r.ok) {
+    toast.push(r.reason || "派活失败", 5000);
+    return;
+  }
+  // 与既有 @别名 派活同一入口：拼前缀进主脑流水线，不另造执行器
+  queue.enqueue(`@${agent} ${text}`);
+  workText.value = "";
+  toast.push(`已派给「${agent}」，进入执行队列${dev.busy ? "（当前任务结束后开始）" : ""}`, 4000);
+  if (!dev.busy) void dev.drainQueue();
+}
+
+function releaseWork(taskId: string, agent: string) {
+  const ok = teamWork.release(taskId, agent);
+  toast.push(ok ? "已释放，这件活可由他人接手" : "只有负责人本人能释放", 3500);
+}
 
 const workers = ref<WorkerRow[]>([]);
 const resources = ref<Array<{ id: string; capacity: number; note: string }>>([]);
@@ -265,9 +304,43 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 并行派活：把活分给具体员工；认领表保证同一件活只有一个负责人 -->
+    <div class="work-desk">
+      <div class="desk-head">
+        <span class="desk-who">🧩 并行派活</span>
+        <span class="desk-tip">同一件活只允许一位负责人 · 执行由队列串行推进</span>
+      </div>
+      <div class="work-row">
+        <select v-model="workAgent" class="work-select">
+          <option value="">选员工…</option>
+          <option v-for="e in employee.all" :key="e.id" :value="e.name">
+            {{ e.name }}（{{ displayDept(e) }}）
+          </option>
+        </select>
+        <input
+          v-model="workText"
+          class="work-input"
+          placeholder="要这个员工做什么，例如：把销售大屏的空数据兜底补上"
+          @keydown.enter.prevent="assignWork"
+        />
+        <button class="desk-btn" @click="assignWork">派活</button>
+      </div>
+      <div v-if="workBoard.length" class="work-board">
+        <div v-for="row in workBoard" :key="row.agent" class="work-line">
+          <span class="work-agent">@{{ row.agent }}</span>
+          <span v-for="it in row.items" :key="it.taskId" class="work-item">
+            {{ it.text || it.taskId }}
+            <em>{{ Math.max(1, Math.ceil(it.leftMs / 60000)) }} 分钟后自动释放</em>
+            <button class="work-x" @click="releaseWork(it.taskId, row.agent)">释放</button>
+          </span>
+        </div>
+      </div>
+      <div v-else class="work-empty">暂无在办任务：选员工 → 写任务 → 派活</div>
+    </div>
+
     <div class="team-foot">
-      P0 状态灯为静态口径（在岗 / 待命 / 空闲）；调度器与办公室上线后按 busy / blocked / faulted 实时刷新。
-      本面板只读，不改名册、不派单。
+      P0 状态灯为静态口径（在岗 / 待命 / 空闲），调度器按 busy / blocked / faulted 刷新后改为实时。
+      「并行派活」会同时写入责任认领与执行队列；执行串行是有意设计，避免并发编译打爆机器。
     </div>
   </div>
 </template>
@@ -536,6 +609,95 @@ onMounted(async () => {
 }
 .spacer {
   flex: 1;
+}
+/* 并行派活 */
+.work-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #374151;
+  border-radius: 10px;
+  background: #0f172a;
+}
+.work-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.work-select {
+  flex: 0 0 180px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #111827;
+  color: #e5e7eb;
+  font-size: 12px;
+  outline: none;
+}
+.work-select:focus {
+  border-color: #8b5cf6;
+}
+.work-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #111827;
+  color: #e5e7eb;
+  font-size: 12px;
+  outline: none;
+}
+.work-input:focus {
+  border-color: #8b5cf6;
+}
+.work-board {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.work-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+}
+.work-agent {
+  color: #93c5fd;
+  font-weight: 700;
+}
+.work-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #1f2937;
+  color: #d1d5db;
+  max-width: 100%;
+}
+.work-item em {
+  color: #9ca3af;
+  font-style: normal;
+  font-size: 10px;
+}
+.work-x {
+  border: none;
+  background: transparent;
+  color: #fca5a5;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.work-x:hover {
+  color: #f87171;
+  text-decoration: underline;
+}
+.work-empty {
+  font-size: 11px;
+  color: #6b7280;
 }
 .desk-input {
   width: 100%;
