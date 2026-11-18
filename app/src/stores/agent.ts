@@ -74,6 +74,11 @@ import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
 import { pickSkill } from "./skillAgent";
+import {
+  lintSkillsText,
+  lintSummary,
+  WRITING_FOR_AGENTS_INJECTION,
+} from "../utils/skillsLint";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { useWebchatStore } from "./webchat";
@@ -1243,22 +1248,28 @@ function failurePrompt(detail: string, structuredBlock = "", patchFeedback = "")
     "你必须严格按以下三段顺序输出，缺一不可：",
     "1. 【错误分析】说明这份代码为什么会编译失败（根因是什么，结合报错行）。",
     "2. 【修复方案】说明你具体改了什么、为什么这样改（不超过 5 行）。",
-    "3. 针对每个需要修改的位置，输出一个 SEARCH/REPLACE 补丁块（可多个连续）：",
+    "3. 针对每个需要修改的位置，输出一个 SEARCH/REPLACE 补丁块（可多个连续）。",
+    "格式如下——下例只是格式示意，SEARCH 里的内容必须从真实文件逐字复制，绝对不要把示例文字抄进去：",
     "```text",
     "<<<<<<< SEARCH",
-    "(此处必须精确抄写原代码里连续几行——包括缩进、大小写、结尾分号)",
+    "int main() {",
     "=======",
-    "(修改后的这几行)",
+    "int main() {  // fixed",
     ">>>>>>> REPLACE",
     "```",
-    "禁止输出整份 cpp 源码；平台会用 Rust 补丁算法把 SEARCH 精确/归一化匹配后局部替换。",
+    "⚠ SEARCH 里只允许出现原文件里真实存在的代码行（含缩进、大小写、结尾分号），"
+      + "绝不允许写中文说明、括号注释或「此处抄写…」这类占位文字——抄了占位文字补丁必然不命中，会白白浪费一轮。",
+    "禁止输出整份 cpp 源码；平台会用 Rust 补丁算法把 SEARCH 精确/归一化匹配后局部替换。"
+      + "如果你无法确定原文件的真实内容，就直接输出完整源码（一个完整代码块），不要硬凑补丁。",
     "如果你两次输出的补丁触发完全相同的编译错误，或补丁始终未命中，平台会判定你「罢工」并呼叫内部专家接管。",
   ].join("\n");
   const patchFeedbackBlock = patchFeedback
     ? [
         "【上一轮补丁未落地】",
         patchFeedback,
-        "请调整 SEARCH 部分：更多上下文（前后各带 1-2 行）或修正缩进/分号，重新输出补丁块。",
+        "上一轮失败的典型原因是 SEARCH 抄了示例占位文字而不是真实代码。"
+          + "这一轮要么把真实原文件里连续 2-3 行逐字抄进 SEARCH（前后多带一行上下文、缩进分号一字不差），"
+          + "要么直接改为输出完整源码（一个完整代码块），二选一，不要重复上一次的写法。",
       ].join("\n")
     : "";
   // 角色闭环（借鉴 Cursor 修 Bug 循环：身份 + 代码 + 报错 + 规则一起回传）：
@@ -1386,6 +1397,11 @@ export const useAgentStore = defineStore("agent", {
     lastFailDetail: "",
     /** 平台提示词是否已被网页确认接收（用于 30 秒无响应降级判定） */
     sentSeen: false,
+    /** 最近一次检测到网页文本增长的时间戳（0=从未）。
+     *  眼手对齐用：判定「没抓到代码」前必须先看这个——
+     *  实测同一秒既报「网页未输出代码块」又报「检测到网页新内容（+12 字）」，
+     *  判定抢在生成前面，回传纠正只会把会话越搅越乱。 */
+    lastTextGrowthAt: 0,
     /** 发送兜底计时器代号：新一轮注入会作废旧计时器，避免重复真实回车 */
     sendBackstopSeq: 0,
     /** 最近一次已响应的网页「真实回车」请求序号（去重，防止同一轮重复敲回车） */
@@ -1914,6 +1930,8 @@ export const useAgentStore = defineStore("agent", {
       this.sentSeen = false;
       this.lastWebStatus = "";
       this.webGenerating = false;
+      // 新一轮把增长时间戳清零：否则上一轮的「刚有增长」会让本轮第一次判定被误拦
+      this.lastTextGrowthAt = 0;
       this.captchaPending = false;
       this.sentAt = 0;
       this.taskHadFail = false;
@@ -2013,6 +2031,10 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       await skills.ensure();
       const available = skills.list.map((s) => s.name);
+      // V8.3：外部 SKILL.md 技能的 description（含 "Use when…" 触发句）交给调度 Agent 加分，
+      // 让通用技能生态能被自动路由命中；内置技能强特征优先级不变。
+      const skillDescriptions: Record<string, string> = {};
+      for (const s of skills.list) if (s.description) skillDescriptions[s.name] = s.description;
       // 判断 0（儿童模式硬拦截）：无视当前/自动识别结果，必须挂儿童游戏技能，
       // 杜绝孩子在儿童模式里做出 C++ 控制台黑框或 H5 移动端 APK。
       if (useKidmodeStore().enabled) {
@@ -2143,7 +2165,8 @@ export const useAgentStore = defineStore("agent", {
         }
       }
       // 判断 C（默认自动）：派发「技能调度 Agent」做加权语义匹配（数据大屏 > Qt > 网页 > Python）
-      const pick = pickSkill(requirement, available);
+      // + 外部技能 description 的 "Use when…" 触发句加分。
+      const pick = pickSkill(requirement, available, skillDescriptions);
       if (!pick) return;
       let target = pick.name;
       // 需求理解：用户要 Qt 但本机未配置 Qt 环境 → 自动降级为 Win32 原生 GUI，
@@ -3388,6 +3411,7 @@ export const useAgentStore = defineStore("agent", {
         // 立刻标记成功并持续续命 45 秒超时，绝不在网页明明在生成时切站
         this.sentSeen = true;
         this.webGenerating = true;
+        this.lastTextGrowthAt = Date.now();
         if (this.sentAt === 0) this.sentAt = Date.now();
         log.push("WEB", p.message || "网页正在生成（检测到新内容）");
         return;
@@ -3720,11 +3744,12 @@ export const useAgentStore = defineStore("agent", {
           : `第 ${this.round} 轮：已写入源码，正在编译…`;
         return;
       }
-      // Diff 补丁未命中：先坚持让 AI 修锚点重出补丁（模块二 · 打回重试），
-      // 只有连续 ≥3 次仍不命中才降级为整份重写，绝不一失败就丢格式。
+      // Diff 补丁未命中：先让 AI 修锚点重出一次补丁，
+      // 连续 2 次仍不命中就降级为整份重写——实测第 3 次往往是同一种抄模板错误，
+      // 再烧一轮（20 秒+）毫无收益，只会把会话上下文越搅越乱。
       if (msg.startsWith("补丁未能应用")) {
         this.patchFailures += 1;
-        if (this.patchFailures < 3) {
+        if (this.patchFailures < 2) {
           useLogStore().push(
             "AGENT",
             `⚠ 补丁未命中（第 ${this.patchFailures} 次），要求 AI 调整 SEARCH 锚点重出补丁`,
@@ -3736,13 +3761,14 @@ export const useAgentStore = defineStore("agent", {
           await this.retryWith(msg);
           return;
         }
-        useLogStore().push("AGENT", `⚠ ${msg} → 连续 3 次未命中，降级为全量重写`, "warn");
+        useLogStore().push("AGENT", `⚠ ${msg} → 连续 2 次未命中，降级为全量重写`, "warn");
         this.patchFailures = 0;
         this.lastPatchFeedback = "";
         this.taskHadFail = true;
         this.status = "补丁未命中，正在要求网页改为输出完整代码…";
         await this.retryWith(
-          "上次的 Diff 补丁连续 3 轮未能在本地文件中找到对应的 SEARCH 片段。请不要再输出 Diff，改为直接输出完整源码（完整文件），并放在一个代码块中。",
+          "上次的 Diff 补丁连续 2 次未能在本地文件中找到对应的 SEARCH 片段（SEARCH 里混入了说明文字或原文抄错）。"
+            + "请不要再输出任何 Diff/补丁，直接输出完整源码（一个完整代码块），不要写【错误分析】【修复方案】以外的多余段落。",
         );
         return;
       }
@@ -4314,6 +4340,7 @@ export const useAgentStore = defineStore("agent", {
     async selfReflectSummary(ctx: { req: string; error: string; fixSummary: string }): Promise<string> {
       const prompt = [
         "【Self-Improving · 策略自进化】以下是一次「编译失败 → 工具改码 → 编译成功」闭环记录。",
+        WRITING_FOR_AGENTS_INJECTION,
         "请用一句话总结最终是怎么改对的（≤90 字），重点说明修改动作与报错根因的对应关系，直接输出结论，不要任何前缀。",
         "",
         "【用户需求】",
@@ -4361,6 +4388,11 @@ export const useAgentStore = defineStore("agent", {
         .slice(0, 24);
       const name = `自动·${reqHead || `技能${Date.now().toString(36).slice(-4)}`}`;
       const desc = `由成功闭环自动组装：${steps.length} 步（${steps.map((s) => s.name).join(" → ")}）`;
+      // writing-for-agents 准则兜底：自组装描述写完后 lint 一次，仅记日志不阻塞组装
+      const descLint = lintSkillsText(desc);
+      if (descLint.length) {
+        log.push("AGENT", `🧩 组合技能描述文本建议：${lintSummary(descLint)}`, "info");
+      }
       try {
         const info = await api.assembleComboSkill({
           name,
@@ -5148,6 +5180,15 @@ export const useAgentStore = defineStore("agent", {
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;
+      // 眼手对齐闸门（2026-11-18）：网页还在出字时，绝不判「没抓到代码」。
+      // 实测 13:34:00 同一秒，平台既写「网页未输出代码块：回传纠正指令」，
+      // RPA 又写「检测到网页新内容（+12 字），保持托管并继续抓取」——
+      // 判定抢在生成前面，回传的纠正指令把用户需求、错误分析、补丁模板全搅进同一段上下文，
+      // 于是每一轮都更像「乱」。生成中只续命、不消耗轮次、不回传。
+      if (this.webGenerating || (this.lastTextGrowthAt > 0 && Date.now() - this.lastTextGrowthAt < 8000)) {
+        log.push("AGENT", "网页仍在生成中：本轮不判 no-code，继续保持托管抓码", "warn");
+        return;
+      }
       // —— 输出截断误判防护：不是「网页没出代码」，而是模型思考耗尽 max_tokens 导致空返回 ——
       // 命中 max_tokens / 思考过程 / 正文没有产出 等信号时，绝不能当 no-code 重复消耗轮次，
       // 直接降级到备用 API（其 max_tokens 已强制 16384），并保留提示让用户可重试。
