@@ -1629,6 +1629,14 @@ export const useAgentStore = defineStore("agent", {
     lastPatchFeedback: "",
     /** 模块二 · 连续补丁未落地次数：≥3 才降级为整份重写，之前坚持让 AI 修锚点重出补丁 */
     patchFailures: 0,
+    /**
+     * 截断自动补要（真机 11-19 04:58 现场）：网页输出到一半停下，落盘安检直接拒收，
+     * 平台只丢一句「请重试」就停——用户得自己再发一次，这就是装傻。
+     * 现在改成：截断 → 自动向网页补要剩余代码（最多 2 次）→ 把续写片段拼回锚点。
+     */
+    truncRepairCount: 0,
+    /** 截断续写锚点：上一次不完整代码，等网页补齐后从这里拼接 */
+    resumeTail: "",
     /** 连续编译失败次数（网页 AI 修复 2 次仍失败 → 触发 API 专家救场） */
     compileFailCount: 0,
     /**
@@ -2114,6 +2122,9 @@ export const useAgentStore = defineStore("agent", {
       }
       this.rescueUsed = false;
       this.forceExtractUsed = false;
+      // 新任务：截断补要计数与续写锚点归零，避免上一轮的残片拼进这一轮
+      this.truncRepairCount = 0;
+      this.resumeTail = "";
       this.status = status;
       useLogStore().push("SYS", note);
       try {
@@ -3475,7 +3486,8 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /** 网页注入脚本回传代码 */
-    onCode(p: WebAiCode) {
+    onCode(pIn: WebAiCode) {
+      let p = pIn;
       // 🚀 开发者模式物理隔离：绝不触发任何网页桥接逻辑（必须是第一行）
       if (useDevmodeStore().enabled) return;
       // 图谱 MCP 车道：网页 AI 顺口吐的代码片段一律不进预览、不编译、不记日志
@@ -3485,6 +3497,26 @@ export const useAgentStore = defineStore("agent", {
       this.partialFallback = null;
       const log = useLogStore();
       const preview = usePreviewStore();
+
+      // 截断补要的续写轮：这一轮网页给的是「剩余片段」，不是新页面。
+      // 把片段拼回锚点再进编译，否则拼图永远缺最后一块。
+      if (this.resumeTail) {
+        const anchor = this.resumeTail;
+        this.resumeTail = "";
+        const incoming = String(p.code || "");
+        const fullPage = /<!doctype|<html[\s>]/i.test(incoming.slice(0, 200));
+        if (fullPage) {
+          log.push("WEB", "补要轮：网页重新输出了整页，直接用新代码", "ok");
+        } else {
+          const merged = `${anchor}\n${incoming}`;
+          p = { ...p, code: merged, bytes: merged.length };
+          log.push(
+            "WEB",
+            `[RPA] 截断续写：已把 ${(incoming.length / 1024).toFixed(1)} KB 片段拼回锚点（合计 ${(merged.length / 1024).toFixed(1)} KB）`,
+            "ok",
+          );
+        }
+      }
 
       // 【强制派发渲染】抓到代码的第一件事：立刻推送到中栏 CodePreview，
       // 不等写盘 / 不等编译、也不受之前「发送未确认」状态影响，
@@ -4233,11 +4265,33 @@ export const useAgentStore = defineStore("agent", {
       }
       // 历史：Rust 侧大括号配平校验返回「截断」会让平台进入「等待网页继续输出」死等态，
       // 而网页早已静默不会再输出 → 永久卡死。现 Rust 已改为弱告警不阻断写入；
-      // 此处保留兼容分支：若仍收到截断类消息，绝不进入 waiting 死等，只提示用户兜底。
+      // 此处保留兼容分支：若仍收到截断类消息，绝不进入 waiting 死等。
+      // 真机 11-19 04:58：24.6 KB 大屏代码末尾缺 </html>，平台只提示「请重试」就停 —— 不自动补要就是装傻。
       if (msg.includes("截断")) {
+        if (this.truncRepairCount < 2 && this.mode === "auto") {
+          this.truncRepairCount += 1;
+          this.resumeTail = code;
+          useLogStore().push(
+            "AGENT",
+            `⛔ ${msg}（已生成 ${(code.length / 1024).toFixed(1)} KB，缺少结尾）`,
+            "warn",
+          );
+          useLogStore().push(
+            "AGENT",
+            `[主脑] 自动补要剩余代码（第 ${this.truncRepairCount}/2 次），不用你手动重发`,
+            "warn",
+          );
+          this.status = `代码被截断，正在自动让网页补完剩余部分（${this.truncRepairCount}/2）…`;
+          await this.sendRepair(
+            "上一次输出在末尾被截断了（" +
+              msg +
+              "）。请【直接从截断处继续输出剩余代码】，不要重复已输出的内容，不要从头重来，不要加任何解释文字，只输出剩余部分。",
+          );
+          return;
+        }
         useLogStore().push(
           "AGENT",
-          `${msg}（不再自动死等，可点「手动确认抓取完毕」或重新发送需求）`,
+          `${msg}（自动补要 ${this.truncRepairCount} 次仍未拿到完整代码，可点「手动确认抓取完毕」或重新发送需求）`,
           "warn",
         );
         this.status = "代码疑似截断：已停止自动等待，请手动确认或重新发送需求";

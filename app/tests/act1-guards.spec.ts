@@ -86,3 +86,37 @@ describe("B5 发送确认不止依赖输入框清空", () => {
     expect(seg).toContain("cleared(el)");
   });
 });
+
+describe("B6 产物截断不再直接判失败", () => {
+  const agent = src("src/stores/agent.ts");
+
+  it("截断分支会自动补要而不是只提示重试", () => {
+    const idx = agent.indexOf('if (msg.includes("截断"))');
+    expect(idx).toBeGreaterThan(0);
+    const seg = agent.slice(idx, idx + 2400);
+    expect(seg).toContain("truncRepairCount");
+    expect(seg).toContain("resumeTail = code");
+    expect(seg).toContain("sendRepair(");
+    expect(seg).toContain("直接从截断处继续输出剩余代码");
+  });
+
+  it("补要上限 2 次，超限才交回用户", () => {
+    const idx = agent.indexOf('if (msg.includes("截断"))');
+    const seg = agent.slice(idx, idx + 2400);
+    expect(seg).toContain("this.truncRepairCount < 2");
+    expect(seg).toContain("自动补要");
+  });
+
+  it("续写片段会拼回锚点而不是被当成新页面", () => {
+    const idx = agent.indexOf("if (this.resumeTail)");
+    expect(idx).toBeGreaterThan(0);
+    const seg = agent.slice(idx, idx + 1200);
+    expect(seg).toContain("const merged = `${anchor}\\n${incoming}`");
+    expect(seg).toContain("fullPage");
+  });
+
+  it("新任务开始时清零补要状态", () => {
+    expect(agent).toContain("this.truncRepairCount = 0;");
+    expect(agent).toContain('this.resumeTail = "";');
+  });
+});
