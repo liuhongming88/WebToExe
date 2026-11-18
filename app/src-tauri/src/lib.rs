@@ -5,6 +5,7 @@ mod brain;
 mod bootstrap;
 mod clipboard_watch;
 mod commands;
+mod crash_diag;
 mod error;
 mod events;
 mod exe_analysis;
@@ -267,6 +268,7 @@ pub fn run() {
             commands::project::create_rae_project,
             commands::project::validate_cpp_project,
             commands::project::write_code,
+            crash_diag::report_crash,
             commands::project::list_snapshots,
             commands::project::rollback_snapshot,
             commands::project::clear_snapshots,

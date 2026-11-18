@@ -15,6 +15,7 @@ import { useBootstrapStore } from "./stores/bootstrap";
 import { useGuardianStore } from "./stores/guardian";
 import { useMemoryStore } from "./stores/memory";
 import { useWebchatStore } from "./stores/webchat";
+import { useCrashCopilotStore } from "./stores/crashCopilot";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -27,6 +28,7 @@ const bootstrap = useBootstrapStore();
 const guardian = useGuardianStore();
 const memory = useMemoryStore();
 const webchat = useWebchatStore();
+const crashCopilot = useCrashCopilotStore();
 
 /** 启动动画不再覆盖整个界面：它渲染在中栏「网页窗口」位置（RightPanel 内），
     播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
@@ -134,7 +136,7 @@ onMounted(async () => {
   }, 7000);
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
   try {
-    await Promise.all([build.bind(), toolchain.bind(), agent.bind()]);
+    await Promise.all([build.bind(), toolchain.bind(), agent.bind(), crashCopilot.bind()]);
   } catch (e) {
     console.error("[WebToExeLhm] 事件监听注册失败", e);
   }

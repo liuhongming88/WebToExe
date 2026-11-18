@@ -601,6 +601,18 @@ export interface AnalyzeResult {
   totalBytes: number;
 }
 
+/** 崩溃来源（平台内核 / 插件 / MCP / 目标程序） */
+export type CrashSource = "kernel" | "plugin" | "mcp" | "target";
+/** 结构化崩溃报告：crash://detected 事件载荷；reportCrash 入参（省略 ts） */
+export interface CrashReport {
+  source: CrashSource;
+  subject: string;
+  exitCode: number | null;
+  stderrTail: string;
+  context: string;
+  ts?: number;
+}
+
 /** 技能元信息（skills/ 目录下的散装 .md 或技能包目录 <id>/） */
 export interface SkillMeta {
   name: string;
@@ -1081,8 +1093,10 @@ export const api = {
     invoke<SelectFilesResult>("select_project_files", { requirement, tree, candidates }),
   /** 技能列表（%APPDATA%/WebToExeLhm/skills/*.md） */
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
-  /** 读取技能 md 全文（拼到系统 Prompt 最前方） */
+  /** 读取技能 md 全文（拼到系统 Prompt 最前方；ext__ 前缀读外部只读技能） */
   readSkill: (name: string) => invoke<string>("read_skill", { name }),
+  /** 崩溃诊断：上报结构化报告，后端返回只读诊断指令（不写盘、不改代码） */
+  reportCrash: (report: CrashReport) => invoke<string>("report_crash", { report }),
   /** 弹出文件对话框选择技能包 zip；用户取消返回 null */
   pickSkillPackage: () => invoke<string | null>("pick_skill_package"),
   /** 安装技能包：解压 zip 到 skills/<id>/（防路径穿越，同名覆盖升级） */

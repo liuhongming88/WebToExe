@@ -840,6 +840,160 @@ fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
+/// 外部通用技能根目录（只读）：对齐 Claude Code / Codex / Omarchy 共用的
+/// `~/.agents/skills` 约定（Omarchy 会把官方技能软链到这里），并兼容各 harness 私有目录。
+///
+/// 设计原则（抄自 Omarchy 的「爆炸半径」边界）：
+/// - **只读**：平台只读取这些目录作为技能来源，绝不写入 / 卸载 / 升级用户其它 agent 的技能；
+/// - **主目录优先**：`~/.agents/skills` 是跨 harness 通用落点，排第一；
+/// - **可关闭**：环境变量 `WTE_EXTERNAL_SKILLS=0` 可整体关闭（默认开启）。
+///
+/// Windows 下 `~` = `%USERPROFILE%`（dirs::home_dir），支持 OneDrive 重定向后的真实 home。
+fn external_skills_dirs() -> Vec<std::path::PathBuf> {
+    if std::env::var("WTE_EXTERNAL_SKILLS").ok().as_deref() == Some("0") {
+        return Vec::new();
+    }
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    [
+        ".agents/skills",   // 跨 harness 通用（Claude Code / Codex / Pi / Omarchy 软链目标）
+        ".claude/skills",   // Claude Code 私有
+        ".codex/skills",    // Codex 私有
+        ".pi/agent/skills", // Pi
+    ]
+    .iter()
+    .map(|rel| home.join(rel))
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+/// 把外部 `SKILL.md` 的 YAML frontmatter 里的 `name:` / `description:` 抽出来。
+/// 不引 serde_yaml 依赖：只需两个顶层标量，手工解析足够（值支持单/双引号）。
+/// 返回 (name, description)，取不到则为空串，由调用方回退到目录名 / 正文首行。
+fn parse_skill_frontmatter(body: &str) -> (String, String) {
+    let mut name = String::new();
+    let mut desc = String::new();
+    let mut in_front = false;
+    for line in body.lines() {
+        let t = line.trim();
+        if t == "---" {
+            if in_front {
+                break;
+            }
+            // 只认文件开头的 frontmatter
+            if body.lines().next().map(|l| l.trim()) == Some("---") {
+                in_front = true;
+            }
+            continue;
+        }
+        if !in_front {
+            continue;
+        }
+        for (key, slot) in [("name:", &mut name), ("description:", &mut desc)] {
+            if let Some(v) = t.strip_prefix(key) {
+                let v = v
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_string();
+                if slot.is_empty() {
+                    *slot = v;
+                }
+            }
+        }
+    }
+    (name, desc)
+}
+
+/// 外部技能 id 前缀：与本地 `<id>.md` / `<id>/prompt.md` 命名空间硬隔离，
+/// 防止用户 `~/.agents/skills/foo` 覆盖平台内置或本地同名技能。
+/// read_skill / uninstall_skill 见到此前缀会走只读外部解析分支。
+const EXTERNAL_SKILL_PREFIX: &str = "ext__";
+
+/// 扫描一个外部技能根目录：约定每个技能是 `<root>/<dir>/SKILL.md`（agentskills 规范），
+/// 同时兼容 `<root>/<dir>/prompt.md`；标题/描述取 frontmatter，语言按目录名归一化。
+/// 跳过超过 1MB 的 SKILL.md（防止把整个仓库当技能读进 prompt）。
+fn scan_external_skills_root(root: &std::path::Path, out: &mut Vec<SkillMeta>, seen: &mut std::collections::HashSet<String>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let dir = ent.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let raw_name = match dir.file_name().and_then(|s| s.to_str()) {
+            Some(s) => s.to_string(),
+            None => continue,
+        };
+        // agentskills 目录名可能是 "my-skill"，转成合法技能 id
+        let normalized = raw_name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+            .collect::<String>();
+        if !valid_skill_id(&normalized) {
+            continue;
+        }
+        let skill_md = dir.join("SKILL.md");
+        let prompt_md = dir.join("prompt.md");
+        let body_path = if skill_md.is_file() {
+            skill_md
+        } else if prompt_md.is_file() {
+            prompt_md
+        } else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&body_path) else {
+            continue;
+        };
+        if meta.len() > MAX_SKILL_BYTES {
+            continue;
+        }
+        let body = std::fs::read_to_string(&body_path).unwrap_or_default();
+        if body.trim().is_empty() {
+            continue;
+        }
+        let (fm_name, fm_desc) = parse_skill_frontmatter(&body);
+        let id = format!("{EXTERNAL_SKILL_PREFIX}{normalized}");
+        if !seen.insert(id.clone()) {
+            continue; // 更高优先级目录里已有同名技能
+        }
+        let title = if fm_name.is_empty() {
+            body.lines()
+                .find(|l| l.trim_start().starts_with('#'))
+                .map(|l| l.trim_start().trim_start_matches('#').trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| raw_name.clone())
+        } else {
+            fm_name
+        };
+        out.push(SkillMeta {
+            name: id,
+            title,
+            bytes: body.len(),
+            language: normalize_language(&normalized),
+            description: fm_desc,
+            version: String::new(),
+            packaged: true,
+            role: String::new(),
+            workflow: String::new(),
+            success_metrics: String::new(),
+        });
+    }
+}
+
+/// 列出所有外部只读技能：按 external_skills_dirs 顺序，先到先得去重。
+fn external_skills() -> Vec<SkillMeta> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in external_skills_dirs() {
+        scan_external_skills_root(&root, &mut out, &mut seen);
+    }
+    out
+}
+
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
 const BUILTIN_SKILL_VERSION: u32 = 11;
@@ -972,16 +1126,51 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             success_metrics: String::new(),
         });
     }
+    // 合并外部只读技能（~/.agents/skills 等）：id 带 ext__ 前缀，与本地命名空间隔离；
+    // 本地已存在同名时以本地为准（外部不覆盖平台内置/用户技能）。
+    for ext in external_skills() {
+        if !out.iter().any(|s| s.name == ext.name) {
+            out.push(ext);
+        }
+    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
-/// 读取单个技能的全文：散装 md 读 <name>.md；技能包读 <name>/prompt.md。
+/// 读取单个技能的全文：散装 md 读 <name>.md；技能包读 <name>/prompt.md；
+/// ext__ 前缀读外部只读目录的 <dir>/SKILL.md（防路径穿越：目录名只允许字母数字 / _ / -）。
 /// 防路径穿越：技能名只允许字母数字 / _ / -。
 #[tauri::command]
 pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> {
     if !valid_skill_id(&name) {
         return Err(crate::error::AppError::new("SKILL_INVALID", "非法的技能名"));
+    }
+    // 外部只读技能：ext__<normalized-dir>，遍历外部根目录按归一化名匹配（只读，绝不写回）
+    if let Some(raw) = name.strip_prefix(EXTERNAL_SKILL_PREFIX) {
+        if !valid_skill_id(raw) {
+            return Err(crate::error::AppError::new("SKILL_INVALID", "非法的外部技能名"));
+        }
+        for root in external_skills_dirs() {
+            let Ok(rd) = std::fs::read_dir(&root) else { continue };
+            for ent in rd.flatten() {
+                let dir = ent.path();
+                if !dir.is_dir() { continue; }
+                let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
+                let normalized: String = dir_name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+                    .collect();
+                if normalized != raw { continue; }
+                for file in ["SKILL.md", "prompt.md"] {
+                    let p = dir.join(file);
+                    if p.is_file() {
+                        return std::fs::read_to_string(&p)
+                            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+                    }
+                }
+            }
+        }
+        return Err(crate::error::AppError::new("SKILL_NOT_FOUND", format!("外部技能 {name} 不存在")));
     }
     let dir = skills_dir();
     let pkg_prompt = dir.join(&name).join("prompt.md");
@@ -1784,6 +1973,41 @@ pub async fn install_skill_from_gitee(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P0-A 外部技能兼容：SKILL.md 的 YAML frontmatter 只取 name/description，
+    /// 支持引号；无 frontmatter / 正文在前的普通 md 不误吞。
+    #[test]
+    fn external_skill_frontmatter_parsed() {
+        let (n, d) = parse_skill_frontmatter(
+            "---\nname: improve-codebase\ndescription: \"扫描架构并出报告\"\n---\n# 正文\n规则",
+        );
+        assert_eq!(n, "improve-codebase");
+        assert_eq!(d, "扫描架构并出报告");
+
+        let (n2, d2) = parse_skill_frontmatter("# 普通技能\n没有 frontmatter");
+        assert!(n2.is_empty() && d2.is_empty());
+
+        // frontmatter 必须先于正文：正文里出现 --- 不应被当头部
+        let (n3, _) = parse_skill_frontmatter("# 标题\n正文\n---\nname: 假");
+        assert!(n3.is_empty());
+    }
+
+    /// P0-A 只读边界：外部技能一律带 ext__ 前缀，与内置/本地命名空间隔离；
+    /// 卸载白名单不含 ext__ 前缀（外部技能不可通过平台卸载——用户其它 agent 的技能不碰）。
+    #[test]
+    fn external_skill_namespace_is_isolated_and_readonly() {
+        assert_eq!(EXTERNAL_SKILL_PREFIX, "ext__");
+        assert!(format!("{EXTERNAL_SKILL_PREFIX}improve-codebase").starts_with("ext__"));
+        assert!(valid_skill_id(&format!("{EXTERNAL_SKILL_PREFIX}improve-codebase")));
+        // 内置技能名不带前缀，二者不会撞名
+        assert!(BUILTIN_SKILLS.iter().all(|s| !s.starts_with(EXTERNAL_SKILL_PREFIX)));
+        // 归一化：非法字符折成连字符后仍是合法 id（覆盖 agentskills 常见的下划线/点混排名）
+        let normalized: String = "my.skill/v2".chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+            .collect();
+        assert_eq!(normalized, "my-skill-v2");
+        assert!(valid_skill_id(&format!("{EXTERNAL_SKILL_PREFIX}{normalized}")));
+    }
 
     #[test]
     fn builtin_skills_have_key_rules() {
