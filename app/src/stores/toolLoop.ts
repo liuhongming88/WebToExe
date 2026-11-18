@@ -17,6 +17,12 @@ import {
   type ToolContext,
   type ToolResult,
 } from "./toolRegistry";
+import {
+  detectCapabilityGap,
+  gapLogLine,
+  gapNudge,
+  type CapabilityGap,
+} from "../utils/capabilityGap";
 
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
@@ -246,6 +252,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     "① 优先读 error.context.suggestion 与 error.context.file/line 定位问题并定点修复；",
     "② 禁止在错误信息不明确时盲目重复上一次调用；",
     "③ 同一工具连续失败 2 次必须改变策略（换工具 / 先 read_file 确认现状 / 用 load_tool 查参数）。",
+    "【能力缺口铁律】报错出现「不是内部或外部命令 / command not found / No module named / Cannot find module」时，",
+    "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ scavenge_skill 找开源替代 → ⑤ dsh_market_search 查插件市场。",
+    "禁止原地重复同一条失败命令；禁止未尝试上述路径就判定任务失败或改用假数据糊弄。",
     "",
     DESKTOP_LOOP_PROMPT,
   ]
@@ -274,6 +283,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let buildNudges = 0;
   /** 计划驱动：模型带着未完成步骤提前 finish 时的推进次数 */
   let planNudges = 0;
+  /** V8.3 能力缺口自动补位：已推过的缺口实体（同一实体只推一次，防打转）+ 总次数 */
+  const nudgedGaps = new Set<string>();
+  let gapNudges = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -396,6 +408,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       })),
     });
 
+    let pendingGap: CapabilityGap | null = null;
     for (const c of calls) {
       // 参数容错：半截 JSON / 尾随逗号 / 单引号 / 同义词键（content→code）都先整形一次
       const argText = rescueArguments(c.arguments ?? "", c.name);
@@ -551,8 +564,44 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
         });
       }
-      if (!result.ok) failures++;
-      else failures = 0;
+      if (!result.ok) {
+        failures++;
+        // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
+        // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
+        // 而不是让它在原地重试或直接判失败（后者正是「不自己去装工具」的老毛病）。
+        if (!pendingGap) {
+          const gapText = [
+            result.error?.message,
+            result.error?.code,
+            JSON.stringify(result.data ?? {}),
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const g = detectCapabilityGap(gapText);
+          if (g.kind !== "none" && !nudgedGaps.has(g.entity)) pendingGap = g;
+        }
+      } else {
+        failures = 0;
+      }
+    }
+
+    // 循环结束后再推（不能在 tool_calls 中间插 user 消息，会破坏 tool 消息序列）
+    if (pendingGap) {
+      nudgedGaps.add(pendingGap.entity);
+      if (gapNudges < 2) {
+        gapNudges++;
+        messages.push({ role: "user", content: gapNudge(pendingGap) });
+        try {
+          useLogStore().push("ORCHESTRATOR", `🧩 ${gapLogLine(pendingGap)}，已引导自动补位`, "warn");
+        } catch {
+          /* 单测 / 非 Pinia 环境忽略 */
+        }
+        traceEvent("tool", false, "capability_gap", {
+          turn,
+          kind: pendingGap.kind,
+          entity: pendingGap.entity,
+        });
+      }
     }
 
     // 连续 4 次工具失败：模型在原地打转，停止并交给上层降级。
