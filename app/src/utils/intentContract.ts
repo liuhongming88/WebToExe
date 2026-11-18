@@ -221,6 +221,29 @@ const PLACEHOLDER_PATTERNS: RegExp[] = [
   /\bTODO\b|\bFIXME\b|此处省略|待实现|尚未实现|placeholder/i,
 ];
 
+/** 中文名词 → 英文标识符别名（只在「有没有体现这个对象」时用，不做语义评判） */
+const NAMED_ALIAS: Record<string, string[]> = {
+  贪吃蛇: ["snake"],
+  俄罗斯方块: ["tetris"],
+  扫雷: ["minesweeper", "mine"],
+  打砖块: ["breakout"],
+  五子棋: ["gomoku", "five"],
+  计算器: ["calculator", "calc"],
+  时钟: ["clock"],
+  日历: ["calendar"],
+  待办: ["todo"],
+  番茄钟: ["pomodoro"],
+  大屏: ["dashboard"],
+  看板: ["dashboard"],
+  图表: ["chart"],
+  折线图: ["line", "chart"],
+  柱状图: ["bar", "chart"],
+  饼图: ["pie", "chart"],
+  音乐: ["music", "audio"],
+  天气: ["weather"],
+  图片: ["image", "img"],
+};
+
 /** 机械验收：只判能确定判死的项；上下文缺失记 skipped（不冒充通过） */
 export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot): MechanicalResult {
   const failures: Array<{ id: string; desc: string; detail?: string }> = [];
@@ -290,10 +313,20 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
         const withContent = files.filter((f) => typeof f.content === "string");
         // 只有「文本即产物」的交付物（网页/大屏/H5）才查需求词：
         // C++ 控制台代码里不会出现「方向键可控」这类中文词，硬查必然误判。
+        // 【V8.4.16 真机】项目里只要残留一个 index.html，就会被判成文本交付物，
+        // 于是 C++ 贪吃蛇（类名是 Snake）被要求产物里出现「贪吃蛇」三字 → 误杀。
+        // 判据用「本轮真的写了 C/C++/Python 源码」+ language，而不是交付物名字：
+        // 网页小游戏（打地鼠）同样交付 game，但它必须查词，不能一起放过。
+        const hasSrc = withContent.some((f) => /\.(c|cc|cpp|cxx|h|hpp|py)$/i.test(f.path));
+        const codeDeliverable =
+          contract.language === "html"
+            ? false
+            : contract.language === "cpp" || hasSrc;
         const textual =
-          ["web", "dashboard", "pdf"].includes(contract.deliverable) ||
-          contract.language === "html" ||
-          withContent.some((f) => /\.(html?|vue|js|ts|css|json|md)$/i.test(f.path));
+          !codeDeliverable &&
+          (["web", "dashboard", "pdf"].includes(contract.deliverable) ||
+            contract.language === "html" ||
+            withContent.some((f) => /\.(html?|vue|js|ts|css|json|md)$/i.test(f.path)));
         if (!textual || !withContent.length) {
           skipped.push(check.id);
           break;
@@ -307,7 +340,16 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
           skipped.push(check.id);
           break;
         }
-        const missing = named.filter((r) => !joined.includes(r));
+        // 中文名词 → 英文标识符别名：网页/H5 里 AI 经常把「贪吃蛇」写成 snake/class Snake，
+        // 只按原文查会冤杀（真机 11-19：贪吃蛇代码已编译成功，却因缺三个中文字被判不通过）。
+        const hay = joined.toLowerCase();
+        const hitWord = (w: string) => {
+          const low = w.toLowerCase();
+          if (hay.includes(low)) return true;
+          const alias = NAMED_ALIAS[w] ?? [];
+          return alias.some((a) => hay.includes(a));
+        };
+        const missing = named.filter((r) => !hitWord(r));
         if (missing.length === named.length) {
           failures.push({
             id: check.id,
