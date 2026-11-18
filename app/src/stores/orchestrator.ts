@@ -302,6 +302,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         );
         // 英文标识符：codegraph 的 context 只按英文标识符检索，中文必空，这里挑一个稳的关键词。
         const query =
+          (/依赖|dependency|耦合|coupling|复杂度|complexity/i.test(text) ? "dependency" : "") ||
           (/tool\s*loop|工具循环/i.test(text) ? "tool loop" : "") ||
           (/plugin|插件/i.test(text) ? "plugin loading" : "") ||
           "state store";

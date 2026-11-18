@@ -614,9 +614,19 @@ async function sendBrainCommand() {
       return;
     }
     brainInput.value = "";
-    logs.push("SYS", "🧩 命中「代码图谱」需求：交给本机主脑（平台自己接入 MCP 并执行，不走网页）", "info");
-    if (!taskStore.activeTaskId) taskStore.createTask(text.slice(0, 12) || "MCP 分析");
-    await taskStore.startOrchestrator(text, project.root);
+    // 真机 11-19 05:13：这里原本直接甩给工具循环主脑（远端 API），网关一超时就彻底静默，
+    // 用户看到的是"什么都没发生"。图谱需求有确定性通道：本地 MCP 预设自己装、自己跑。
+    logs.push(
+      "SYS",
+      "🧩 命中「代码图谱」需求：由平台本地 MCP 自行接入并分析（不走网页、不烧远端 API）",
+      "info",
+    );
+    const mcpDone = await orchestrator.runMcpIntent(text);
+    if (!mcpDone) {
+      logs.push("SYS", "本地 MCP 通道未完成，回退工具循环主脑兜底（可能更慢）", "warn");
+      if (!taskStore.activeTaskId) taskStore.createTask(text.slice(0, 12) || "MCP 分析");
+      await taskStore.startOrchestrator(text, project.root);
+    }
     return;
   }
 
