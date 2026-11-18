@@ -1190,6 +1190,29 @@ function renderContext(files: Array<{ path: string; code: string }>, truncated: 
     .join("\n");
 }
 
+/**
+ * 纠正指令该用哪种语言。
+ *
+ * 旧调用直接取 useSkillsStore().language —— 技能停在 C++ 时，用户改成「生成 PDF 报告」，
+ * 网页仍会收到「只输出 ```cpp 代码块」的纠正指令，于是网页回
+ * 「错误：你没有输出代码块。请严格按照要求，只输出 ```cpp」然后三轮全空（2026-11-18 真机实测）。
+ *
+ * 优先级：本次任务判定的交付形态（web/mobile/dashboard → html）→ 需求原文里的产物线索
+ * （pdf/报告/网页/看板 → html）→ 意图语言 → 最后才回退当前技能语言。
+ */
+export function webPromptLang(
+  intent: { language?: string; ui_type?: string } | null | undefined,
+  skillLang: string | undefined,
+  rawText = "",
+): string {
+  const ui = (intent?.ui_type ?? "").trim().toLowerCase();
+  if (ui === "web" || ui === "mobile" || ui === "dashboard") return "html";
+  if (/(pdf|报告|网页|h5|html|看板|大屏|仪表盘)/i.test(rawText)) return "html";
+  const l = (intent?.language ?? "").trim().toLowerCase();
+  if (l) return l;
+  return (skillLang ?? "").trim().toLowerCase();
+}
+
 /** 没抓到代码块时的纠正指令（原样发给网页，不改写、不解释）。
  *  按当前目标语言动态生成：H5 强制要求 ```html、Python 要求 ```python、C++ 默认 ```cpp，
  *  绝不再写死 C++（否则 H5 任务收到「只输出 cpp」的误导指令，反复重试永远抓不到）。 */
@@ -5279,7 +5302,16 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       log.push("AGENT", "网页未输出代码块：回传纠正指令", "warn");
-      this.beginCooldown(noCodePrompt(useSkillsStore().language));
+      // 纠正指令的语言按「本次任务」定，不能按「当前技能」定（否则 PDF 任务会被要求输出 cpp）
+      this.beginCooldown(
+        noCodePrompt(
+          webPromptLang(
+            useRequirementStore().intentDecision,
+            useSkillsStore().language,
+            this.originalRequirement ?? "",
+          ),
+        ),
+      );
     },
 
     /**
