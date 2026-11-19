@@ -319,6 +319,7 @@ pub fn run() {
             commands::fs::open_local_path,
             commands::fs::reveal_local_path,
             commands::build::list_artifacts,
+            commands::build::set_project_product,
             commands::build::run_artifact,
             commands::build::delete_artifact,
             commands::build::reveal_artifact,

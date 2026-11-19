@@ -1453,7 +1453,10 @@ fn write_icon_rc(root: &Path, mode: &str) -> Result<Option<PathBuf>, AppError> {
     // 任务栏/资源管理器图标将缺失。用整数 1 与加载端约定完全一致。
     // 实测：IDI_ICON1 → group name="IDI_ICON1"(字符串), LoadImageW(1)=NULL；
     //       1      → group name=1(整数),    LoadImageW(1)=OK, LoadIconW(1)=OK。
-    let body = "1 ICON \"assets\\\\app.ico\"\n";
+    // 路径用**正斜杠**：windres（RC 语法）里 `\\` 会被当转义序列解析，
+    // 真机实测 `"assets\\app.ico"` 在第 1 行报 ICON 打不开、compilation terminated，
+    // 图标静默丢失。正斜杠在 Windows/windres 都能正确解析，且无转义歧义。
+    let body = "1 ICON \"assets/app.ico\"\n";
     std::fs::write(&rc, body).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     Ok(Some(rc))
 }

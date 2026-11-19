@@ -83,6 +83,8 @@ function previewArtifact(a: Artifact) {
 /** 产物显示名：去掉 .exe/.apk/.dll 后缀，只留中文需求名（数字看板.exe → 数字看板）。
  *  兼容旧版产物名 `<task前8位>_数字看板.exe`：剥掉 8 位 hex 前缀，只展示需求名。 */
 function displayName(a: Artifact): string {
+  // 优先后端回传的中文展示名（侧车 title）：物理文件 snake.exe → 列表显示「贪吃蛇」
+  if (a.displayName && a.displayName.trim()) return a.displayName.trim();
   let n = a.name.replace(/\.(exe|apk|dll)$/i, "");
   return n.replace(/^[0-9a-fA-F]{8}_/, "");
 }

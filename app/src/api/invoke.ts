@@ -152,6 +152,8 @@ export interface Artifact {
   root?: string;
   /** 构建模式（kid/pro/dev）：由构建时写下的 <产物>.wte-meta.json 侧车回传，产物列表据此渲染专属 Logo */
   mode?: string;
+  /** 中文展示名（侧车 title）：物理文件叫 snake.exe，列表显示「贪吃蛇」；缺省回退 name */
+  displayName?: string;
 }
 
 /** 本地文件预览结果（图片 → data URL；文本/代码 → 只读内容） */
@@ -1568,6 +1570,13 @@ export const api = {
   openOutputDir: (path: string) => invoke<{ ok: boolean }>("open_output_dir", { path }),
   /** 当前项目 dist/ 下的构建产物（按修改时间倒序） */
   listArtifacts: (root: string) => invoke<Artifact[]>("list_artifacts", { root }),
+  /**
+   * 把本轮需求点名的产物名写进 `<项目>/.wte/meta.json` 的 product 字段。
+   * 需求「用 g++ 编译出 snake.exe」→ 物理产物 snake.exe，列表展示仍走 title（中文）。
+   * 传空串则清除该字段，回退中文 title。
+   */
+  setProjectProduct: (root: string, product: string) =>
+    invoke<{ ok: boolean }>("set_project_product", { root, product }),
   /** 直接运行 dist/ 下的 exe 产物 */
   runArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("run_artifact", { root, path }),

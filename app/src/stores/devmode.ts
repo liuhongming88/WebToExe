@@ -33,6 +33,19 @@ const MAX_TRUNC_RETRY = 2;
  * C++ 由大括号配平判定（"右大括号不配平"）；HTML/H5 由 `html_fatal_problem` 判定
  * （"缺少 </html> 结束标签（输出被截断）"）。两类都必须走补要，否则 HTML 截断只能人工重试。 */
 const TRUNC_WRITE_RE = /不配平|疑似被截断|输出被截断|HTML 不完整|缺少 <\/html>/i;
+
+/**
+ * 从需求原话里抽「用户点名的产物名」。
+ *   例：「用 g++ 编译出 snake.exe」→ snake；「打包成 数字看板.exe」→ 数字看板
+ *   泛指词（exe / 程序 / 产物 / app）返回空串 —— 那不是命名，只是文件类型。
+ */
+function extractWantedProduct(req: string): string {
+  const m = req.match(/([A-Za-z0-9_\u4e00-\u9fa5][\w\u4e00-\u9fa5.-]{0,60})\.exe\b/i);
+  if (!m) return "";
+  const base = (m[1].split(/[\\/]/).pop() ?? "").trim();
+  if (!base || /^(exe|程序|产物|文件|app|program)$/i.test(base)) return "";
+  return base;
+}
 /** 断点续写时回灌给模型的尾部字符数（够它锚定断点，又不会挤占输出预算） */
 const CONTINUE_TAIL_CHARS = 1200;
 /** 拼接去重的最短重叠长度：低于它的重复多为标点/短标签，强行去重会吃掉真实代码 */
@@ -947,9 +960,21 @@ export const useDevmodeStore = defineStore("devmode", {
           this.rememberTurn(req, "构建未执行：尚未选择项目目录");
           return false;
         }
+        // 产物名跟随需求：需求点名「用 g++ 编译出 snake.exe」→ 写 meta.product，
+        // 物理产物就叫 snake.exe；列表展示仍走中文 title（贪吃蛇），两者解耦。
+        if (!htmlPath) {
+          const wanted = extractWantedProduct(req);
+          if (wanted) {
+            try {
+              await api.setProjectProduct(root, wanted);
+              this.log("sys", `[FS] 产物名跟随需求：${wanted}.exe`);
+            } catch (e) {
+              this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
+            }
+          }
+        }
         if (htmlPath) {
-          this.log("sys", `[BUILD] 直读快速通道：${htmlPath}（跳过代码生成，直接套壳打包）`);
-          const done = await this.runTrackedBuild(root, undefined, htmlPath);
+          this.log("sys", `[BUILD] 直读快速通道：${htmlPath}（跳过代码生成，直接套壳打包）`);          const done = await this.runTrackedBuild(root, undefined, htmlPath);
           if (!done) {
             this.log("err", "构建等待超时，请查看执行日志后重试");
             this.rememberTurn(req, "直读打包等待超时");
@@ -1099,6 +1124,23 @@ export const useDevmodeStore = defineStore("devmode", {
         return true;
       }
       if (intent === "BUILD") return this.buildExisting(req);
+
+      // 产物名跟随需求（CREATE / MODIFY 路径）：需求点名「编译出 snake.exe」→
+      // 写 meta.product=snake，物理产物就叫 snake.exe；列表展示仍是中文 title。
+      // 必须在真正开始写码/构建之前做，否则 builder 读到的还是旧 project 字段。
+      {
+        const rootNow = useProjectStore().root;
+        const wanted = extractWantedProduct(req);
+        if (rootNow && wanted) {
+          try {
+            await api.setProjectProduct(rootNow, wanted);
+            this.log("sys", `[FS] 产物名跟随需求：${wanted}.exe`);
+          } catch (e) {
+            this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
+          }
+        }
+      }
+
       const modifying = intent === "MODIFY";
 
       const project = useProjectStore();
@@ -1322,6 +1364,14 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         this.log("ok", `🧪 产物验收通过：${acceptance.summary}`);
         this.log("ok", `✅ 编译成功，产物在 ${output}`);
+        // 结论必须回推终端：之前只写进 rememberTurn（记忆），终端里看不到，
+        // 用户以为「做完给我一份结论」没执行。有内容就分行打出来。
+        const conclusion = (loop.content ?? "").trim();
+        if (conclusion) {
+          for (const line of conclusion.split(/\r?\n/).slice(0, 60)) {
+            this.log("sys", line);
+          }
+        }
         const planLine = loop.plan?.steps.length
           ? `计划：${loop.plan.steps.filter((s) => s.status === "done").length}/${loop.plan.steps.length} 步完成`
           : "";

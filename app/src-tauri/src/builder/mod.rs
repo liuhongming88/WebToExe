@@ -20,6 +20,14 @@ pub use web_exe::WebExeBuilder;
 /// 物理目录名（proj_{秒}）是纯英文的，但用户要的是需求里的中文名——meta.title
 /// 落盘时已记录原始需求标题，这里读回来作为产物名，避免产物列表全是 proj_xxx。
 pub fn product_name(root: &std::path::Path) -> String {
+    // 最高优先：`.wte/meta.json` 的 `product`（用户本轮点名要求的产物名）。
+    // 场景：需求说「用 g++ 编译出 snake.exe」，物理产物就该是 snake.exe；
+    // 展示名仍走 title（中文「贪吃蛇」）——物理名与展示名解耦，各自服务各自的用途。
+    if let Some(p) = read_meta_field(root, "product") {
+        if let Some(clean) = sanitize_file_name(&p) {
+            return clean;
+        }
+    }
     // 优先：`.wte/meta.json` 的 title 字段（中文需求名），剥离自动时间戳后缀后作产物名
     if let Some(title) = read_meta_title(root) {
         let stripped = strip_title_timestamp(&title);
@@ -54,6 +62,29 @@ pub fn product_name(root: &std::path::Path) -> String {
     } else {
         name
     }
+}
+
+/// 读 `<root>/.wte/meta.json` 的指定字符串字段（trim 后返回；空串视为不存在）。
+fn read_meta_field(root: &std::path::Path, key: &str) -> Option<String> {
+    let meta = root.join(".wte").join("meta.json");
+    let text = std::fs::read_to_string(meta).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let val = v.get(key)?.as_str()?.trim().to_string();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+/// 读 `<root>/.wte/meta.json` 的 title 字段（中文需求名，即「展示名」）。
+///
+/// 用途：产物列表的 display_name —— 物理文件叫 snake.exe，列表里显示「贪吃蛇」。
+pub fn meta_display_name(root: &std::path::Path) -> Option<String> {
+    let raw = read_meta_field(root, "title")?;
+    let stripped = strip_title_timestamp(&raw);
+    let clean = sanitize_file_name(&stripped)?;
+    Some(clean)
 }
 
 /// 读 `<root>/.wte/meta.json` 的 title 字段（中文需求名）。
@@ -145,10 +176,25 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// 需求点名产物名（meta.product）优先级最高：
+    /// 物理名 snake.exe，列表展示名仍是 title（贪吃蛇）——两者解耦。
+    #[test]
+    fn product_name_prefers_meta_product() {
+        let root = tmp_root();
+        write_meta(&root, "贪吃蛇");
+        std::fs::write(
+            root.join(".wte").join("meta.json"),
+            r#"{"title":"贪吃蛇","product":"snake"}"#,
+        )
+        .unwrap();
+        assert_eq!(product_name(&root), "snake");
+        assert_eq!(meta_display_name(&root).as_deref(), Some("贪吃蛇"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// 需求标题带自动时间戳后缀（数字看板_20261112_1544）→ 剥离，产物名=需求本身
     #[test]
-    fn product_name_strips_title_timestamp() {
-        let root = tmp_root();
+    fn product_name_strips_title_timestamp() {        let root = tmp_root();
         write_meta(&root, "数字看板_20261112_1544");
         assert_eq!(product_name(&root), "数字看板");
         std::fs::remove_dir_all(&root).ok();

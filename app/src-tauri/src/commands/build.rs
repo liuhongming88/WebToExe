@@ -579,7 +579,12 @@ pub async fn start_build(
                 // 产物模式侧车元数据：<产物>.wte-meta.json = {"mode": kid|pro|dev}，
                 // 供 list_artifacts 回传 mode，前端产物列表据此渲染三款专属 Logo。
                 if let Some(path) = &done.output_path {
-                    if let Ok(meta) = serde_json::to_string(&serde_json::json!({ "mode": mode })) {
+                    // 侧车同时记 title（中文展示名）：物理文件叫 snake.exe，
+                    // 产物列表显示「贪吃蛇」——物理名与展示名解耦。
+                    let display = crate::builder::meta_display_name(std::path::Path::new(&root_path));
+                    if let Ok(meta) =
+                        serde_json::to_string(&serde_json::json!({ "mode": mode, "title": display }))
+                    {
                         let _ = std::fs::write(format!("{path}.wte-meta.json"), meta);
                     }
                 }
@@ -672,6 +677,48 @@ pub async fn open_output_dir(path: String) -> Result<SimpleOk, AppError> {
     }
 }
 
+/// set_project_product({ root, product }) -> { ok }
+///
+/// 把「本轮需求点名的产物名」写进 `<项目>/.wte/meta.json` 的 `product` 字段。
+/// 需求「用 g++ 编译出 snake.exe」→ product="snake" → 物理产物 snake.exe；
+/// 列表展示仍走 title（中文「贪吃蛇」）。product 传空串则删除该字段，回退 title。
+#[tauri::command]
+pub fn set_project_product(root: String, product: Option<String>) -> Result<SimpleOk, AppError> {
+    let root = crate::security::validate_project_root(&root)?;
+    let meta_path = root.join(".wte").join("meta.json");
+    let mut v: serde_json::Value = std::fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    let name = product.unwrap_or_default().trim().to_string();
+    let obj = v.as_object_mut().ok_or_else(|| AppError::internal())?;
+    if name.is_empty() {
+        obj.remove("product");
+    } else {
+        // 只保留 Windows 合法字符，防需求里的怪符号撑爆文件名
+        let cleaned: String = name
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
+            .take(120)
+            .collect();
+        let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
+        if cleaned.is_empty() {
+            obj.remove("product");
+        } else {
+            obj.insert("product".into(), serde_json::Value::String(cleaned));
+        }
+    }
+    std::fs::create_dir_all(root.join(".wte"))
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let text = serde_json::to_string_pretty(&v)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::write(&meta_path, text).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(SimpleOk { ok: true })
+}
+
 /// 构建产物条目（中栏「构建产物」面板用）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -681,6 +728,9 @@ pub struct Artifact {
     pub bytes: u64,
     /// 文件修改时间（毫秒时间戳）
     pub modified_ms: u128,
+    /// 中文展示名（读自同目录侧车 `<产物>.wte-meta.json` 的 title）。
+    /// 物理文件名按需求走（snake.exe），列表里显示「贪吃蛇」；缺省时前端回退 name。
+    pub display_name: Option<String>,
     /// 构建模式（kid/pro/dev）：构建成功时写入 <产物>.wte-meta.json 侧车，
     /// 前端产物列表据此渲染对应的专属 Logo；缺省/读取失败为 None（按专业版兜底）。
     pub mode: Option<String>,
@@ -760,6 +810,7 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis())
             .unwrap_or(0);
+        let (mode, display_name) = read_artifact_sidecar(&p);
         out.push(Artifact {
             name: p
                 .file_name()
@@ -768,22 +819,33 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
             path: p.to_string_lossy().to_string(),
             bytes: meta.len(),
             modified_ms,
-            mode: read_artifact_mode(&p),
+            display_name,
+            mode,
         });
     }
 }
 
-/// 读取产物侧车元数据 `<产物>.wte-meta.json` 里的 mode 字段（kid/pro/dev）。
-/// 构建成功时由 start_build 写入；旧产物/解析失败返回 None（前端按专业版兜底）。
-fn read_artifact_mode(artifact: &std::path::Path) -> Option<String> {
+/// 读产物侧车 `<产物>.wte-meta.json`，返回 (mode, title)。
+/// mode 供列表渲染专属 Logo；title 为中文展示名（缺省时前端回退物理文件名）。
+fn read_artifact_sidecar(artifact: &std::path::Path) -> (Option<String>, Option<String>) {
     let meta_path = format!("{}.wte-meta.json", artifact.to_string_lossy());
-    let text = std::fs::read_to_string(&meta_path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let m = v.get("mode")?.as_str()?;
-    match m {
-        "kid" | "pro" | "dev" => Some(m.to_string()),
-        _ => None,
-    }
+    let Some(text) = std::fs::read_to_string(&meta_path).ok() else {
+        return (None, None);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (None, None);
+    };
+    let mode = v
+        .get("mode")
+        .and_then(|x| x.as_str())
+        .filter(|m| matches!(*m, "kid" | "pro" | "dev"))
+        .map(|m| m.to_string());
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    (mode, title)
 }
 
 /// list_artifacts({ root }) -> Artifact[]
