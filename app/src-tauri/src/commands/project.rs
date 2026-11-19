@@ -964,6 +964,23 @@ pub async fn write_code(
     // --- 落盘前快照：只快照本轮将被覆盖的已存在文件（不全量复制），失败可回滚到任意轮 ---
     snapshot_files(&root, &files.keys().cloned().collect::<Vec<_>>())?;
 
+    // 入口改名后的孤儿清理：本轮入口是 src/snake.cpp 时，磁盘上遗留的 src/main.cpp
+    // 是上一轮的入口。两个 .cpp 都带 int main() 会让 g++ 报 multiple definition，
+    // 所以把它挪成 main.cpp.orphan.bak（保留可取回），而不是留在编译搜索路径里。
+    if cpp_default_rel != "src/main.cpp" {
+        let orphan = src.join("main.cpp");
+        if orphan.is_file() {
+            let dest = src.join("main.cpp.orphan.bak");
+            match tokio::fs::rename(&orphan, &dest).await {
+                Ok(_) => eprintln!(
+                    "[FS] 旧入口 src/main.cpp 已挪为 main.cpp.orphan.bak（新入口 {}）",
+                    cpp_default_rel
+                ),
+                Err(e) => eprintln!("[FS] 旧入口 src/main.cpp 挪走失败（不阻断）：{e}"),
+            }
+        }
+    }
+
     for (rel_path, body) in &files {
         let safe_inside = rel_path.strip_prefix("src/").unwrap_or(rel_path);
         let target = src.join(safe_inside);

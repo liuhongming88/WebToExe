@@ -354,6 +354,45 @@ let forceCaptureResolver: ((ok: boolean) => void) | null = null;
 /** 缝合通道硬上限：后端自身 45s 网关超时 + 免费池降级，前端留一倍余量 */
 const REFINE_TIMEOUT_MS = 90_000;
 
+/**
+ * 本地结构自检：抓到的代码是否已经「结构闭合」到可以直接编译。
+ *
+ * 为什么需要它：真机 11-19 10:14 现场，网页已给出完整代码、RPA 也打了
+ * 「代码已回传（6715 字）：校验通过，开始编译」，但紧接着仍把这份**完整代码**
+ * 送去缝合通道，本地 8787 网关排队 → 90s 超时 → 回退碎片 → 语法预检失败 → 打回重写，
+ * 一轮白跑。缝合只为「补全截断」，代码本身闭合时送缝合纯属烧时间。
+ * 这里只做廉价的结构判定（不碰语义），命中就直通编译；判不准一律交给后端缝合。
+ */
+function looksStructurallyClosed(code: string): boolean {
+  const src = String(code ?? "");
+  if (src.trim().length < 200) return false;
+  // 注释与字符串可能带括号，先粗暴剥掉，避免误判不配平
+  const stripped = src
+    .replace(/\\["'`]/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/"[^"\n]*"/g, '""')
+    .replace(/'[^'\n]*'/g, "''");
+  const counts = (ch: string) => (stripped.split(ch).length - 1);
+  const openBrace = counts("{");
+  const closeBrace = counts("}");
+  const openParen = counts("(");
+  const closeParen = counts(")");
+  if (openBrace !== closeBrace || openParen !== closeParen) return false;
+  if (openBrace === 0) return false;
+  const htmlish = /<!DOCTYPE|<html|<body/i.test(src);
+  if (htmlish) {
+    const openTag = (t: string) => (src.match(new RegExp(`<${t}`, "gi")) ?? []).length;
+    const closeTag = (t: string) => (src.match(new RegExp(`</${t}>`, "gi")) ?? []).length;
+    if (openTag("body") > 0 && closeTag("body") === 0) return false;
+    if (openTag("html") > 0 && closeTag("html") === 0) return false;
+  } else {
+    // 非 HTML：必须真的有个入口，才算闭合的程序而不是半截片段
+    if (!/\bint\s+main\s*\(|\bdef\s+main\s*\(|\bif\s+__name__/.test(src)) return false;
+  }
+  return true;
+}
+
 /** 给 IPC 调用加超时兜底：webview 无响应时 reject，避免路由循环永久挂起 */
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -4132,6 +4171,12 @@ export const useAgentStore = defineStore("agent", {
       const log = useLogStore();
       const raw = String(rawCode ?? "").trim();
       if (!raw) return raw;
+      // 结构已闭合：不送缝合，直接编译。缝合是「补全截断」的兜底，不是每轮的必经步骤；
+      // 完整代码送进去只会在本地网关排队 90s，然后把本来就好的代码退回来。
+      if (looksStructurallyClosed(raw)) {
+        log.push("AGENT", "[主脑] 结构自检通过（括号/标签已闭合），跳过缝合直接编译", "ok");
+        return raw;
+      }
       log.push("AGENT", "[主脑] 正在接管网页碎片代码，进行 API 极速缝合…", "warn");
       this.status = "主脑正在缝合网页碎片代码（补全截断/未闭合标签）…";
       try {
