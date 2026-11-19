@@ -1212,16 +1212,18 @@ export const useDevmodeStore = defineStore("devmode", {
 
         // 项目 root 已确定：把本轮需求点名的「物理名 + 中文展示名」写进项目 meta。
         // 放在清屏/echo 之后，日志才不会被吞（上一次真机就是这条 log 被 lines 重置吃掉）。
-        if (wantedNow) {
-          try {
-            await api.setProjectProduct(root, wantedNow, wantedCn);
+        // 每轮都写：本轮没点名产物名就清除，避免沿用一个旧名字（上一轮的 snake）导致
+        // 源码被命名成 snake.cpp、产物被打成 snake.exe —— 名字必须听本轮需求。
+        try {
+          await api.setProjectProduct(root, wantedNow, wantedCn);
+          if (wantedNow) {
             this.log(
               "sys",
               `[FS] 产物名跟随需求：${wantedNow}.exe（列表显示「${wantedCn || wantedNow}」）`,
             );
-          } catch (e) {
-            this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
           }
+        } catch (e) {
+          this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
         }
 
         this.log(

@@ -508,6 +508,20 @@ pub async fn write_code(
     std::fs::create_dir_all(&src)
         .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建 src/ 目录失败").with_detail(e.to_string()))?;
 
+    // 入口文件名跟随需求：本轮需求点名了产物名（meta.product=snake）时，C++ 入口
+    // 就落成 src/snake.cpp，而不是无条件的 src/main.cpp。物理文件名听需求的，
+    // 但它只是文件名 —— 流水线不受影响（builder 扫 src/ 收集所有 .cpp）。
+    // 只认 meta.product：product_name() 在没有 product 时会回退项目 title（
+    // 「深色数据大屏」这类旧名字），拿它当文件名会把源码命名成历史项目名，不能接受。
+    let wanted_entry: Option<String> = crate::builder::read_meta_field(&root, "product")
+        .and_then(|p| crate::builder::sanitize_file_name(&p))
+        .map(|p| format!("{p}.cpp"))
+        .filter(|n| !n.contains('/') && !n.contains('\\') && !n.contains(".."));
+    let cpp_default_rel = wanted_entry
+        .as_deref()
+        .map(|n| format!("src/{n}"))
+        .unwrap_or_else(|| "src/main.cpp".to_string());
+
     // --- 语言判定：以「代码内容嗅探」为准，技能声明只作兜底 ---
     // 技能状态可能残留 / 切错（例如用户要求 Win32 GUI，路由却挂了 H5 技能），
     // 此时若盲信 language="html"，纯 C++ 代码会被塞进 HTML 完整性体检，
@@ -551,7 +565,7 @@ pub async fn write_code(
         } else if is_html {
             "src/index.html"
         } else {
-            "src/main.cpp"
+            cpp_default_rel.as_str()
         };
         let rel = diff_filename(&code)
             .filter(|p| p.starts_with("src/") && !p.contains("..") && !p.contains('\\'))
@@ -782,15 +796,15 @@ pub async fn write_code(
             slot.push_str(&body);
         }
     } else if blocks.is_empty() {
-        // 没有围栏：整段代码作为 main.cpp 写入
-        files.insert("src/main.cpp".to_string(), code.clone());
+        // 没有围栏：整段代码写入入口文件（默认 src/main.cpp，需求点过名就是 src/snake.cpp）
+        files.insert(cpp_default_rel.clone(), code.clone());
     } else {
         for block in blocks.iter() {
             let (filename, body) = split_filename_annotation(block);
-            // 没有文件名标注的块统一并入 main.cpp：
+            // 没有文件名标注的块统一并入入口文件：
             // 直接拆成 main_1.cpp / main_2.cpp 会把同一份程序拆成多个编译单元，
             // 出现重复 main 或 undefined reference，比合并更糟。
-            let path = filename.unwrap_or_else(|| "src/main.cpp".to_string());
+            let path = filename.unwrap_or_else(|| cpp_default_rel.clone());
             // 规范化：去掉 ./，补 src/ 前缀
             let normalized = normalize_path(&path);
             let slot = files.entry(normalized).or_default();
@@ -851,10 +865,14 @@ pub async fn write_code(
         }
     }
 
-    // --- 写入 + 备份旧 main.cpp ---
+    // --- 写入 + 备份旧入口文件 ---
     let mut backup: Option<String> = None;
     let mut written: Vec<WrittenFile> = Vec::new();
-    let mut entry_path = src.join("main.cpp");
+    let mut entry_path = src.join(
+        cpp_default_rel
+            .strip_prefix("src/")
+            .unwrap_or("main.cpp"),
+    );
     let mut fixes = fixes; // 提前 mut，便于循环内 push 注入消息
 
     // 落盘前的「代码安检机」：
@@ -954,8 +972,13 @@ pub async fn write_code(
                 .await
                 .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
         }
-        // 备份：只有 main.cpp 存在且是覆盖写才备份（多文件拆分时不做全量备份）
-        if backup.is_none() && target.file_name().and_then(|f| f.to_str()) == Some("main.cpp") && target.is_file() {
+        // 备份：入口文件（main.cpp 或需求点名的 snake.cpp）被覆盖写时先备份
+        let is_entry_file = target
+            .file_name()
+            .and_then(|f| f.to_str())
+            .map(|n| n.ends_with(".cpp") && n == cpp_default_rel.strip_prefix("src/").unwrap_or(""))
+            .unwrap_or(false);
+        if backup.is_none() && is_entry_file && target.is_file() {
             let bak = target.with_extension("cpp.bak");
             let _ = tokio::fs::copy(&target, &bak).await; // 备份失败不阻断主流程
             if bak.is_file() {
@@ -963,8 +986,8 @@ pub async fn write_code(
             }
             entry_path = target.clone();
         }
-        // 如果标注的文件就是 src/main.cpp，也更新 entry_path
-        if rel_path == "src/main.cpp" {
+        // 标注的文件正好是入口文件时，同样更新 entry_path
+        if rel_path == &cpp_default_rel {
             entry_path = target.clone();
         }
         let body = body.strip_prefix('\u{feff}').unwrap_or(body);

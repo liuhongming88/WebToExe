@@ -65,7 +65,7 @@ pub fn product_name(root: &std::path::Path) -> String {
 }
 
 /// 读 `<root>/.wte/meta.json` 的指定字符串字段（trim 后返回；空串视为不存在）。
-fn read_meta_field(root: &std::path::Path, key: &str) -> Option<String> {
+pub fn read_meta_field(root: &std::path::Path, key: &str) -> Option<String> {
     let meta = root.join(".wte").join("meta.json");
     let text = std::fs::read_to_string(meta).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -129,7 +129,7 @@ fn strip_title_timestamp(raw: &str) -> String {
 
 /// 清洗为 Windows 合法文件名：剔除路径分隔/非法字符（\/:*?"<>| 及 NUL）、
 /// 首尾空格与点；结果为空（或超长）返回 None。上限 120 字符防极端标题撑爆文件名。
-fn sanitize_file_name(raw: &str) -> Option<String> {
+pub fn sanitize_file_name(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
         .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
