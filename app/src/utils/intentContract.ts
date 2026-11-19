@@ -222,7 +222,7 @@ const PLACEHOLDER_PATTERNS: RegExp[] = [
 ];
 
 /** 中文名词 → 英文标识符别名（只在「有没有体现这个对象」时用，不做语义评判） */
-const NAMED_ALIAS: Record<string, string[]> = {
+export const NAMED_ALIAS: Record<string, string[]> = {
   贪吃蛇: ["snake"],
   俄罗斯方块: ["tetris"],
   扫雷: ["minesweeper", "mine"],

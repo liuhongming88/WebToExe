@@ -81,6 +81,13 @@ fn read_meta_field(root: &std::path::Path, key: &str) -> Option<String> {
 ///
 /// 用途：产物列表的 display_name —— 物理文件叫 snake.exe，列表里显示「贪吃蛇」。
 pub fn meta_display_name(root: &std::path::Path) -> Option<String> {
+    // 优先本轮需求的中文名（productTitle，「贪吃蛇」），它和 product（snake）是配对的；
+    // 没有时回退休建项目时的 title（「深色数据大屏」这类旧名字是错位的）。
+    if let Some(cn) = read_meta_field(root, "productTitle") {
+        if let Some(clean) = sanitize_file_name(&cn) {
+            return Some(clean);
+        }
+    }
     let raw = read_meta_field(root, "title")?;
     let stripped = strip_title_timestamp(&raw);
     let clean = sanitize_file_name(&stripped)?;

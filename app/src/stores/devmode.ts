@@ -22,6 +22,7 @@ import { runModelToolLoop } from "./toolLoop";
 import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
+import { NAMED_ALIAS } from "../utils/intentContract";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -45,6 +46,17 @@ function extractWantedProduct(req: string): string {
   const base = (m[1].split(/[\\/]/).pop() ?? "").trim();
   if (!base || /^(exe|程序|产物|文件|app|program)$/i.test(base)) return "";
   return base;
+}
+
+/**
+ * 从需求里抽「中文展示名」：命中的已知对象词（贪吃蛇/俄罗斯方块/计算器…）。
+ * 物理名 snake.exe 与展示名「贪吃蛇」配对，列表里才不会显示上一个项目的旧标题。
+ */
+function extractWantedCnTitle(req: string): string {
+  for (const cn of Object.keys(NAMED_ALIAS)) {
+    if (req.includes(cn)) return cn;
+  }
+  return "";
 }
 /** 断点续写时回灌给模型的尾部字符数（够它锚定断点，又不会挤占输出预算） */
 const CONTINUE_TAIL_CHARS = 1200;
@@ -966,7 +978,7 @@ export const useDevmodeStore = defineStore("devmode", {
           const wanted = extractWantedProduct(req);
           if (wanted) {
             try {
-              await api.setProjectProduct(root, wanted);
+              await api.setProjectProduct(root, wanted, extractWantedCnTitle(req));
               this.log("sys", `[FS] 产物名跟随需求：${wanted}.exe`);
             } catch (e) {
               this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
@@ -1126,20 +1138,10 @@ export const useDevmodeStore = defineStore("devmode", {
       if (intent === "BUILD") return this.buildExisting(req);
 
       // 产物名跟随需求（CREATE / MODIFY 路径）：需求点名「编译出 snake.exe」→
-      // 写 meta.product=snake，物理产物就叫 snake.exe；列表展示仍是中文 title。
-      // 必须在真正开始写码/构建之前做，否则 builder 读到的还是旧 project 字段。
-      {
-        const rootNow = useProjectStore().root;
-        const wanted = extractWantedProduct(req);
-        if (rootNow && wanted) {
-          try {
-            await api.setProjectProduct(rootNow, wanted);
-            this.log("sys", `[FS] 产物名跟随需求：${wanted}.exe`);
-          } catch (e) {
-            this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
-          }
-        }
-      }
+      // product=snake（物理名）+ productTitle=贪吃蛇（列表展示名），两者配对。
+      // 落点放在 busy/lines 重置之后（见下），否则这条日志会被随后的清屏吞掉。
+      const wantedNow = extractWantedProduct(req);
+      const wantedCn = extractWantedCnTitle(req);
 
       const modifying = intent === "MODIFY";
 
@@ -1172,8 +1174,7 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
           }
-        } else if (!modifying && project.autoCreated && build.stage === "done") {
-          const ok = await project.ensureAuto(req, true);
+        } else if (!modifying && project.autoCreated && build.stage === "done") {          const ok = await project.ensureAuto(req, true);
           if (!ok) {
             this.log("err", "自动创建项目目录失败，请在左侧「切换项目」手动选择");
             return false;
@@ -1192,6 +1193,20 @@ export const useDevmodeStore = defineStore("devmode", {
             }
           } catch (e) {
             this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
+          }
+        }
+
+        // 项目 root 已确定：把本轮需求点名的「物理名 + 中文展示名」写进项目 meta。
+        // 放在清屏/echo 之后，日志才不会被吞（上一次真机就是这条 log 被 lines 重置吃掉）。
+        if (wantedNow) {
+          try {
+            await api.setProjectProduct(root, wantedNow, wantedCn);
+            this.log(
+              "sys",
+              `[FS] 产物名跟随需求：${wantedNow}.exe（列表显示「${wantedCn || wantedNow}」）`,
+            );
+          } catch (e) {
+            this.log("sys", `[FS] 产物名写入失败（不影响构建）：${errMsg(e)}`);
           }
         }
 

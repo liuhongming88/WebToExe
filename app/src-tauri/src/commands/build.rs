@@ -683,7 +683,11 @@ pub async fn open_output_dir(path: String) -> Result<SimpleOk, AppError> {
 /// 需求「用 g++ 编译出 snake.exe」→ product="snake" → 物理产物 snake.exe；
 /// 列表展示仍走 title（中文「贪吃蛇」）。product 传空串则删除该字段，回退 title。
 #[tauri::command]
-pub fn set_project_product(root: String, product: Option<String>) -> Result<SimpleOk, AppError> {
+pub fn set_project_product(
+    root: String,
+    product: Option<String>,
+    title: Option<String>,
+) -> Result<SimpleOk, AppError> {
     let root = crate::security::validate_project_root(&root)?;
     let meta_path = root.join(".wte").join("meta.json");
     let mut v: serde_json::Value = std::fs::read_to_string(&meta_path)
@@ -694,6 +698,9 @@ pub fn set_project_product(root: String, product: Option<String>) -> Result<Simp
         v = serde_json::json!({});
     }
     let name = product.unwrap_or_default().trim().to_string();
+    // 本轮需求的中文展示名（「贪吃蛇」）：与 product（snake）配对，让列表显示中文、
+    // 文件系统留英文/需求名。缺省不动（保留上一次指定的），避免需求换个说法就丢名字。
+    let cn = title.unwrap_or_default().trim().to_string();
     let obj = v.as_object_mut().ok_or_else(|| AppError::internal())?;
     if name.is_empty() {
         obj.remove("product");
@@ -709,6 +716,17 @@ pub fn set_project_product(root: String, product: Option<String>) -> Result<Simp
             obj.remove("product");
         } else {
             obj.insert("product".into(), serde_json::Value::String(cleaned));
+        }
+    }
+    if !cn.is_empty() {
+        let cleaned: String = cn
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
+            .take(60)
+            .collect();
+        let cleaned = cleaned.trim().to_string();
+        if !cleaned.is_empty() {
+            obj.insert("productTitle".into(), serde_json::Value::String(cleaned));
         }
     }
     std::fs::create_dir_all(root.join(".wte"))

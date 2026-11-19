@@ -1571,12 +1571,12 @@ export const api = {
   /** 当前项目 dist/ 下的构建产物（按修改时间倒序） */
   listArtifacts: (root: string) => invoke<Artifact[]>("list_artifacts", { root }),
   /**
-   * 把本轮需求点名的产物名写进 `<项目>/.wte/meta.json` 的 product 字段。
-   * 需求「用 g++ 编译出 snake.exe」→ 物理产物 snake.exe，列表展示仍走 title（中文）。
-   * 传空串则清除该字段，回退中文 title。
+   * 把本轮需求点名的产物名写进 `<项目>/.wte/meta.json`：
+   *   product = snake（物理文件名）、productTitle = 贪吃蛇（列表展示名）。
+   * 不传 product 则清除物理名覆盖，回退中文 title。
    */
-  setProjectProduct: (root: string, product: string) =>
-    invoke<{ ok: boolean }>("set_project_product", { root, product }),
+  setProjectProduct: (root: string, product: string, title?: string) =>
+    invoke<{ ok: boolean }>("set_project_product", { root, product, title }),
   /** 直接运行 dist/ 下的 exe 产物 */
   runArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("run_artifact", { root, path }),
