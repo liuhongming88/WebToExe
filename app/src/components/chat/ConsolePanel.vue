@@ -46,14 +46,15 @@ const stick = ref(true);
 /** 日志标签显示名（内部大写标签 → 界面展示名） */
 const TAG_LABELS: Record<string, string> = {
   BRAIN: "Brain",
-  ROUTER: "Router",
+  // 总控（Orchestrator）与站点/模型路由（Router）都是平台自己在调度：
+  // 对外统一显示品牌名，不再把内部角色名摆给用户看（内部 tag 不变，过滤与配色照旧）
+  ORCHESTRATOR: "WebToExeLhm",
+  ROUTER: "WebToExeLhm",
   RAG: "RAG",
   DEBATE: "Debate",
   TEST: "Test",
   SKILL: "Skill",
   QUEUE: "Queue",
-  // 总控（Orchestrator）对外就是平台自己：日志里显示品牌名，不再显示内部角色名
-  ORCHESTRATOR: "WebToExeLhm",
 };
 function tagLabel(tag: string): string {
   return TAG_LABELS[tag] ?? tag;
@@ -199,6 +200,8 @@ watch(
 .tag.build { color: #c586c0; }
 .tag.sys { color: #ce9178; }
 .tag.brain { color: #b180d7; }
+/* 总控与站点路由都显示成同一个品牌名，配色也保持一致，避免"同名两色"的疑惑 */
+.tag.orchestrator { color: #56b6c2; }
 .tag.router { color: #56b6c2; }
 .tag.rag { color: #7cc7ff; }
 .tag.debate { color: #c792ea; }
