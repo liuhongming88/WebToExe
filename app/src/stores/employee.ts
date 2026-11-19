@@ -33,6 +33,13 @@ export interface EmployeeMeta {
   dept?: string;
   /** 额外可 @ 匹配的别名（来自 agent_registry.json aliases） */
   aliases?: string[];
+  /** 岗位人设：协作室独立调用时注入，不再只用于 @ 路由 */
+  persona?: string;
+  /** 岗位声明的输入 / 输出契约（agent_registry.json / experts.json） */
+  inputs?: string[];
+  outputs?: string[];
+  /** 专家绑定的技能集；Agent 对应 registry builtins */
+  skills?: string[];
 }
 
 /** @ 解析结果（P0 §7.2） */
@@ -68,6 +75,10 @@ interface RegistryDoc {
       layer?: string;
       dept?: string;
       aliases?: string[];
+      persona?: string;
+      inputs?: string[];
+      outputs?: string[];
+      builtins?: string[];
       permissions?: Record<string, boolean>;
     }
   >;
@@ -83,6 +94,8 @@ export interface ExpertDocEntry {
   tags?: string[];
   /** 额外 @ 别名（导入专家用于抹掉空格/·/括号，让 @ 能打出来） */
   aliases?: string[];
+  inputs?: string[];
+  outputs?: string[];
 }
 
 /** experts.json 结构：专家中心（内置专家人设，可被 @ 召唤） */
@@ -122,6 +135,10 @@ export function mergeExpertDocs(docs: Array<ExpertsDoc | null | undefined>): {
         // 导入专家按垂类分池（专家池 · 编程开发），内置专家保持「专家池」
         dept: e?.tags?.[0] ? `专家池 · ${e.tags[0]}` : "专家池",
         aliases: (e?.aliases ?? []).filter(Boolean),
+        persona: e?.prompt ?? "",
+        inputs: e?.inputs ?? ["task", "shared_context"],
+        outputs: e?.outputs ?? ["deliverable", "evidence", "risks", "recommendation", "confidence"],
+        skills: (e?.skills ?? []).filter(Boolean),
       });
     }
   }
@@ -606,6 +623,10 @@ export const useEmployeeStore = defineStore("employee", {
             layer: a?.layer ?? "L1",
             dept: a?.dept ?? "",
             aliases: a?.aliases ?? [],
+            persona: a?.persona ?? "",
+            inputs: a?.inputs ?? [],
+            outputs: a?.outputs ?? [],
+            skills: a?.builtins ?? [],
           }));
         }
       } catch {

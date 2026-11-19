@@ -6,6 +6,7 @@ pub mod audit;
 pub mod cpp17;
 pub mod dep_fetch;
 pub mod python;
+pub mod smoke;
 pub mod web_exe;
 pub mod yield_io;
 

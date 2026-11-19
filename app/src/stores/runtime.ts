@@ -106,6 +106,10 @@ export const useRuntimeStore = defineStore("runtime", {
             "ok",
           );
         }
+        // G07 产物探活证据：窗口标题能证明「GUI 程序确实画出了窗口」，而不只是没崩
+        if (r.windowTitle) {
+          log.push("BUILD", `🪟 产物窗口：${r.windowTitle}`, "info");
+        }
 
         if (r.exitCode !== null && r.exitCode !== 0) {
           log.push("BUILD", `❌ 运行异常：退出码 ${r.exitCode}`, "err");

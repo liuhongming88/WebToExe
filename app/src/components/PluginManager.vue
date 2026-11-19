@@ -37,6 +37,9 @@
           <div class="title-row">
             <span class="name">{{ plugin.name }}</span>
             <span class="version">v{{ plugin.version }}</span>
+            <span :class="['probe-badge', probeState(plugin.id)]" :title="probeReason(plugin.id)">
+              {{ probeText(plugin.id) }}
+            </span>
           </div>
           <div class="author">@{{ plugin.author || "unknown" }}</div>
           <div class="desc">{{ plugin.description }}</div>
@@ -98,9 +101,20 @@ const running = ref({
   error: null as string | null,
 });
 
-onMounted(() => {
-  pluginStore.fetchPlugins();
+onMounted(async () => {
+  await pluginStore.fetchPlugins();
+  // G13 插件冒烟自检：装完不是终点，列表里必须显示「可用 / 待修」
+  void pluginStore.probeInstalled();
 });
+
+/** G13 自检徽标：未返回前显示「自检中」，不留下「未知状态」 */
+const probeState = (id: string): string => pluginStore.probes[id]?.state ?? "checking";
+const probeText = (id: string): string => {
+  const p = pluginStore.probes[id];
+  if (!p) return "自检中…";
+  return p.state === "ok" ? "可用" : p.state === "needs_fix" ? "待修" : "未知";
+};
+const probeReason = (id: string): string => pluginStore.probes[id]?.reason ?? "正在检查插件可用性";
 
 const filteredPlugins = computed(() => {
   // store 在测试桩 / 首帧未 hydrate 时 plugins 可能尚未初始化，兜底空数组避免渲染期抛错
@@ -187,6 +201,10 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 .title-row { display: flex; gap: 8px; align-items: baseline; }
 .name { font-weight: bold; color: #fff; }
 .version { font-size: 12px; color: #888; }
+.probe-badge { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid transparent; }
+.probe-badge.ok { color: #2ecc71; background: rgba(46, 204, 113, 0.14); border-color: rgba(46, 204, 113, 0.4); }
+.probe-badge.needs_fix { color: #e2b93b; background: rgba(226, 185, 59, 0.14); border-color: rgba(226, 185, 59, 0.4); }
+.probe-badge.unknown, .probe-badge.checking { color: #888; background: rgba(136, 136, 136, 0.12); border-color: #444; }
 .author { font-size: 12px; color: #4ec9b0; margin-bottom: 6px; }
 .desc { font-size: 13px; color: #aaa; line-height: 1.4; }
 

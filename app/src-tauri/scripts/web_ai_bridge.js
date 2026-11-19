@@ -2085,6 +2085,20 @@
         // 【用户指令·抓取不再卡截断】3 秒静默 = 网页输出已结束：无论大括号未配平 / HTML 未闭合 /
         // 结构不完整，都强制提取当前代码交给后端缝合（Draft & Refine）补全，
         // 绝不在抓取阶段死等标签闭合（会永远卡死）。语法错交由后端缝合 + 编译器/打回兜底。
+        // 源头残缺（缺 #include / 首行残句）：缝合补不回来，改走复制兜底重取原文
+        if (isSourceTruncatedReason(check.reason)) {
+          status(
+            "capture-truncated",
+            "[RPA] 抓取源头残缺（" + check.reason + "）：改走「复制」兜底重取站点原文",
+          );
+          try {
+            copyAllBlocks();
+          } catch (e) {
+            /* 复制兜底失败：下面 reportEmpty 会走重试/熔断 */
+          }
+          reportEmpty(full, "抓取残缺，已转复制兜底");
+          return;
+        }
         if (forceBrace) {
           status(
             "force-brace",
@@ -2102,6 +2116,20 @@
       // 网页监工：结构完整性再校验（大屏 </script>/</body>、C++ main()）——不完整绝不落盘
       const issue = completenessIssue(code);
       if (issue) {
+        // 源头残缺同样不交给缝合，先取站点原文
+        if (isSourceTruncatedReason(issue)) {
+          status(
+            "capture-truncated",
+            "[RPA] 抓取源头残缺（" + issue + "）：改走「复制」兜底重取站点原文",
+          );
+          try {
+            copyAllBlocks();
+          } catch (e) {
+            /* ignore */
+          }
+          reportEmpty(full, "抓取残缺，已转复制兜底");
+          return;
+        }
         // 【用户指令·抓取不再卡截断】静默后结构仍不完整（缺 </html>/</script>/main()）：
         // 同样强制放行，交给后端缝合补全，绝不在抓取阶段死等。
         if (forceBrace) {
@@ -2319,8 +2347,30 @@
       if (bad) return bad;
     } else if (isCpp) {
       if (!/(\bmain\s*\(|int\s+main)/.test(code)) return "C++ 缺少 main() 函数（未写完整）";
+      // 真机 11-20 00:42：豆包长代码块里抓回的 5.2 KB 代码首行是 `exp floor ceil round pi e\n";`、
+      // 通篇没有 #include —— 判成「完整」直接送编译，语法预检必挂，白烧一轮编译又打回。
+      // 整份程序（>800 字）必须能从顶部正常起头，否则就是抓到中段残片。
+      if (String(code).length > 800) {
+        const head = String(code).replace(/\u00a0/g, " ").trimStart().slice(0, 120);
+        if (!/^(#\s*include|#\s*pragma|#\s*define|#\s*ifndef|#\s*if|using\s+namespace|typedef|class\s|struct\s|template|extern\s|namespace\s|int\s+main|#include)/.test(head)) {
+          return "C++ 开头不是代码起始行（抓到的是中段残片，缺 #include/声明头）";
+        }
+        if (!/(^|\n)\s*#\s*include\s*[<"]/.test(code)) {
+          return "C++ 整份代码里没有任何 #include（抓取被截断或尖括号被吞）";
+        }
+      }
     }
     return null;
+  }
+
+  /**
+   * 抓取「源头残缺」判定：缺 #include 头 / 首行是残句。
+   * 这类残缺是抓取环节把代码弄坏了（截断、尖括号被 HTML 吞掉），**缝合救不回来**，
+   * 强行送编译只会烧一轮编译 + 一次打回（真机 11-20 00:42 就是这样白跑两轮）。
+   * 命中即改走「点网页复制按钮读站点原文」兜底重取。
+   */
+  function isSourceTruncatedReason(reason) {
+    return /没有任何\s*#\s*include|开头不是代码起始行/.test(String(reason || ""));
   }
 
   /** 网页监工：打印「等待完整代码输出」日志，每轮只打一次，防止刷屏 */
@@ -2392,6 +2442,11 @@
     if (!looksLikeCpp(code)) return { ok: false, reason: "未识别为 C++/Python/Diff" };
     if (code.indexOf("{") < 0 || code.indexOf("}") < 0) {
       return { ok: false, reason: "缺少函数体" };
+    }
+    // 同上（completenessIssue 的姊妹闸门）：整份 C++ 必须自带 #include 头，
+    // 否则一定是抓取中段残片，宁可让上层继续等新内容 / 走复制兜底，也不送编译器。
+    if (code.length > 800 && !/(^|\n)\s*#\s*include\s*[<"]/.test(code)) {
+      return { ok: false, reason: "C++ 整份代码里没有任何 #include（抓取被截断或尖括号被吞）" };
     }
     // 大括号配平不再强校验：RPA 抓到半截 C++（{ 与 } 不配平）时拒绝会让平台
     // 反复「等待网页继续输出」而网页已静默 → 永久死等。改为放行落盘，由编译器
@@ -4907,6 +4962,12 @@
     /** 复制按钮兜底：DOM 抓码失败时逐块点击网页「复制」并回传 copy-block 事件 */
     _capture: {
       copyAllBlocks: copyAllBlocks,
+    },
+    /** 单元测试/调试入口：抓取完整性闸门（缺 #include 的残片绝不送编译） */
+    _verify: {
+      completeness: completenessIssue,
+      validate: validateCode,
+      truncated: isSourceTruncatedReason,
     },
     /** 单元测试/调试入口：验证码探测与接管状态机（产品自动流程不会调用） */
     _captcha: {

@@ -6,12 +6,16 @@
 // V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible
 // （全局），且必须与开发者模式互斥——dev.enabled 时绝不渲染，避免引导卡片与
 // DevTerminal 重叠错乱。
+//
+// V8.4.27 智能体命名：首次安装引导第一步加「给智能体大脑起个名字」输入框（可选，
+// 留空默认 WebToExeLhm），写 agentName store，ConsolePanel / 设置页 / 关于面板 同步。
 import { computed, onMounted, ref } from "vue";
 import { useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
 import { useToastStore } from "../../stores/toast";
 import { useLayoutStore } from "../../stores/layout";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useAgentNameStore, DEFAULT_AGENT_NAME } from "../../stores/agentName";
 
 const STEPS = [
   { id: "doubao", name: "豆包" },
@@ -24,8 +28,12 @@ const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 const toast = useToastStore();
 const theme = useThemeStore();
+const agentName = useAgentNameStore();
 const stepIndex = ref(0);
 const busy = ref(false);
+
+/** 智能体命名输入框（可选，留空默认） */
+const nameInput = ref(agentName.displayName === DEFAULT_AGENT_NAME ? "" : agentName.displayName);
 
 /** 全局可见性：引导未完成 且 不在开发者模式（互斥铁律） */
 const visible = computed(() => layout.onboardVisible && !dev.enabled);
@@ -37,6 +45,15 @@ const isLast = computed(() => stepIndex.value === STEPS.length - 1);
 const buttonText = computed(() =>
   isLast.value ? "✅ 登录完成" : `我已登录 ${current.value.name}，下一步`,
 );
+
+/** 保存智能体命名（点「登录完成」时触发，留空则不写，保持默认） */
+function saveAgentName() {
+  const clean = nameInput.value.trim();
+  if (clean) {
+    agentName.set(clean);
+    toast.push(`智能体大脑已命名为「${clean}」`, 4000);
+  }
+}
 
 onMounted(async () => {
   if (!visible.value) return;
@@ -61,6 +78,8 @@ async function next() {
     stepIndex.value += 1;
     return;
   }
+  // 保存智能体命名（留空则不写，保持默认）
+  saveAgentName();
   // 全局完成：写 localStorage + 关闭遮罩（走 store，不再本地散落）
   layout.markOnboardDone();
   // 蒙层存在期间可能污染 CSS 变量：消失前强制重新挂一遍主题，确保专业模式样式干净
@@ -75,7 +94,18 @@ async function next() {
   <div v-if="visible" class="onboard">
     <div class="card">
       <div class="emoji">👋</div>
-      <h2>欢迎使用 WebToExeLhm！</h2>
+      <h2>欢迎使用 {{ agentName.label }}！</h2>
+      <!-- 智能体命名输入框（可选，留空默认） -->
+      <div class="name-row">
+        <label class="name-label">给智能体大脑起个名字（可选）</label>
+        <input
+          v-model="nameInput"
+          class="name-input"
+          type="text"
+          placeholder="默认 WebToExeLhm"
+          maxlength="20"
+        />
+      </div>
       <p class="tip">
         <template v-if="stepIndex === 0">
           请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />
@@ -109,6 +139,16 @@ async function next() {
 }
 .emoji { font-size: 48px; margin-bottom: 8px; }
 h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
+/* 智能体命名输入框 */
+.name-row { margin: 0 0 16px; display: flex; flex-direction: column; gap: 6px; }
+.name-label { font-size: 13px; color: var(--text-muted); }
+.name-input {
+  padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border-color);
+  background: var(--bg-panel); color: var(--text-main); font-size: 14px;
+  outline: none; transition: border-color 0.15s ease;
+}
+.name-input:focus { border-color: #51cf66; }
+.name-input::placeholder { color: var(--text-muted); opacity: 0.6; }
 .tip { margin: 0 0 24px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
 .tip b { color: var(--text-main); }
 .done {

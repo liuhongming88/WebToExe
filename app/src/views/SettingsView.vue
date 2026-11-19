@@ -13,6 +13,7 @@ import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
 import { useMemoryStore } from "../stores/memory";
+import { useAgentNameStore } from "../stores/agentName";
 import { useFederationStore } from "../stores/federation";
 import { useEvoMetricsStore } from "../stores/evoMetrics";
 import { triggerEvoNow, evoCooldownRemaining, evoUserTurnProgress } from "../stores/evoIntrospect";
@@ -59,7 +60,20 @@ const gatewayFocusChannel = computed(() =>
   typeof route.query.channel === "string" ? route.query.channel : "",
 );
 const memory = useMemoryStore();
+const agentName = useAgentNameStore();
 const evoMetrics = useEvoMetricsStore();
+/** 智能体名称输入缓冲（未保存前不写 store，避免打字就刷新 UI） */
+const agentNameDraft = ref(agentName.label);
+function saveAgentName() {
+  const clean = agentNameDraft.value.trim();
+  if (!clean || clean === "WebToExeLhm") {
+    agentName.reset();
+    agentNameDraft.value = "WebToExeLhm";
+  } else {
+    agentName.set(clean);
+  }
+  toast.push("智能体名称已保存，重启控制台即时生效");
+}
 const skillMsg = ref("");
 const skillBusy = ref("");
 
@@ -1698,6 +1712,22 @@ async function clearCache() {
         <li>大模型联动：DeepSeek / Kimi / 豆包 / 千问 动态路由</li>
         <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
       </ul>
+      <div class="agent-name-row">
+        <label class="an-label">智能体名称</label>
+        <input
+          v-model="agentNameDraft"
+          class="an-input"
+          maxlength="20"
+          placeholder="WebToExeLhm"
+          spellcheck="false"
+          @keyup.enter="saveAgentName"
+        />
+        <button class="btn" @click="saveAgentName">保存</button>
+        <button class="btn ghost" @click="agentNameDraft = 'WebToExeLhm'; agentName.reset(); toast.push('已恢复默认名称')">
+          恢复默认
+        </button>
+      </div>
+      <p class="note">智能体名称用于控制台 ORCHESTRATOR / ROUTER 标签显示，首次安装时可在引导页命名，留空默认 WebToExeLhm。</p>
     </details>
 
     <div class="cat-title"><span>极客调试</span></div>
@@ -2307,6 +2337,12 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .btn.danger:hover:not(:disabled) { border-color: #e05d5d; color: #ff9c9c; }
 .about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.9; }
 .credit { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.agent-name-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 12px; background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px; }
+.an-label { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+.an-input { flex: 1; min-width: 0; padding: 6px 10px; background: var(--bg-hover, rgba(255,255,255,0.04)); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-main); font-size: 13px; outline: none; transition: border-color 0.15s; }
+.an-input:focus { border-color: var(--accent); }
+.btn.ghost { padding: 5px 10px; font-size: 12px; background: transparent; border: 1px solid var(--border-color); color: var(--text-muted); cursor: pointer; border-radius: 4px; }
+.btn.ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--text-main); }
 /* 第三方环境引导中心 */
 .env-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .env-row {

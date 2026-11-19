@@ -1063,6 +1063,30 @@ export interface PluginInfo {
   outputFiles?: string[];
 }
 
+/** G13 插件自检单项结论 */
+export interface PluginProbeCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** G13 插件冒烟自检结论：ok=可用 / needs_fix=待修 / unknown=找不到 */
+export interface PluginProbeInfo {
+  id: string;
+  state: "ok" | "needs_fix" | "unknown";
+  checks: PluginProbeCheck[];
+  reason: string;
+}
+
+/** G07 产物探活统一裁决 */
+export interface SmokeVerdict {
+  ok: boolean;
+  exitCode: number | null;
+  aliveMs: number;
+  windowTitle?: string | null;
+  reason: string;
+}
+
 /** Self-Improving 级别二：组合技能的一个工具步骤（来自主脑 toolLoop 成功调用） */
 export interface ComboStep {
   /** 工具名（apply_patch / write_file / read_file / compile …） */
@@ -1341,6 +1365,10 @@ export const api = {
   // ---------- 插件系统（docs/plugin-contract.md §3.1） ----------
   /** 枚举已安装插件清单 */
   getPlugins: () => invoke<PluginInfo[]>("get_plugins"),
+  /** G13 插件冒烟自检：所有已装插件 → ok / needs_fix / unknown */
+  probePlugins: () => invoke<PluginProbeInfo[]>("probe_all_plugins"),
+  /** G13 单个插件自检 */
+  probePlugin: (id: string) => invoke<PluginProbeInfo>("probe_plugin", { id }),
   /** 安装/更新插件（zip 包）；allowOverwrite 允许同名覆盖升级 */
   installPluginZip: (archivePath: string, allowOverwrite = true) =>
     invoke<PluginInfo>("install_plugin_zip", { archivePath, allowOverwrite }),
@@ -1819,6 +1847,8 @@ export const api = {
       pid: number;
       /** 模块四 · 深度 GUI 探针抓到的窗口像素；未开启或非 GUI 时为 null */
       pixels?: WindowPixels | null;
+      /** G07 产物探活：超时驻留时读到的窗口标题（控制台程序为空） */
+      windowTitle?: string | null;
     }>("run_exe_probe", {
       path,
       timeoutMs,
@@ -1828,6 +1858,22 @@ export const api = {
     }),
   /** 模块四 · 独立窗口像素探针：给一个 pid 抓一次窗口，判定空白/黑屏/白屏 */
   captureWindowPixels: (pid: number) => invoke<WindowPixels>("capture_window_pixels", { pid }),
+  /** G07 产物探活统一裁决：一次调用返回 ok / 退出码 / 存活时长 / 窗口标题 / 原因 */
+  probeArtifact: (path: string, timeoutMs = 3000, launcher = false) =>
+    invoke<SmokeVerdict>("probe_artifact", { path, timeoutMs, launcher }),
+  /** G02 桌面动作验证：动作前后截图按区域比对像素变化（rect = [x,y,w,h]） */
+  verifyDesktopAction: (
+    before: string,
+    after: string,
+    rect?: number[] | null,
+    tolerance?: number,
+  ) =>
+    invoke<{ changed: boolean; ratio: number; reason: string }>("verify_desktop_action", {
+      before,
+      after,
+      rect: rect ?? null,
+      tolerance: tolerance ?? null,
+    }),
   /** V8.3 眼 · UIA 语义快照：读窗口无障碍树，返回带 ref 的语义节点（只读） */
   desktopSnapshot: (app?: string, skeleton?: boolean) =>
     invoke<DesktopSnapshotDto>("desktop_snapshot", { app: app ?? null, skeleton: skeleton ?? false }),

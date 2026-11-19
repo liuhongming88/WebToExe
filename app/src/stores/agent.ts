@@ -109,6 +109,7 @@ import { classifyIntent, intentLogLine, shouldRunIntentClassifier } from "../uti
 import { isResearchAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
+import { buildAcceptance, checkAcceptance } from "./acceptance";
 import { useWebchatStore } from "./webchat";
 
 export type AgentMode = "manual" | "auto";
@@ -1761,6 +1762,13 @@ export const useAgentStore = defineStore("agent", {
     siteFailovering: false,
     /** 连续「强制抓取也没代码」次数：≥3 判定该站点不可用（否则会每 20 秒空抓一次永不收场） */
     forceEmptyStreak: 0,
+    /**
+     * 本轮代码已落盘编译的时间戳（0 = 本轮还没出货）。
+     * 有了它，抓取侧就不会在「已出货」之后继续等网页新内容、再判定无产出把站点切走：
+     * 真机 23:07 计算器一轮里代码已经写盘（2.5 KB），RGA 仍按 20 秒节奏空抓，
+     * 连续 3 次后判「当前站点本轮无产出」，连烧两个站点。
+     */
+    codeDeliveredAt: 0,
     /** 复制按钮兜底：本轮是否已尝试（DOM 抓码失败后，点网页「复制」+ 读剪贴板） */
     copyFallbackUsed: false,
     /** 复制按钮兜底进行中 */
@@ -1848,6 +1856,14 @@ export const useAgentStore = defineStore("agent", {
     autoFetchTried: false,
     /** 正在等待桥接回报打回结果（防止同一条违规代码重复注入） */
     envRejectBusy: false,
+    /**
+     * 最近一次打回指令原文：桥接回 blocked（网页输入框里有残留内容）时用它重发，
+     * 真机 11-20 00:42 现场：第一轮打回后输入框残留纠错指令 → 第二次打回被 blocked
+     * → 直接暂停托管，用户 PRD 里的「两轮内修复」全废。这里保留原文用于自愈重试。
+     */
+    lastRejectPrompt: "",
+    /** blocked 自愈重试次数（超过 2 次才真正暂停，交人工） */
+    rejectBlockedRetry: 0,
     /** 打回结果等待超时兜底定时器 */
     envRejectTimer: null as ReturnType<typeof setTimeout> | null,
     /**
@@ -2053,6 +2069,7 @@ export const useAgentStore = defineStore("agent", {
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);
       this.noCodeRounds = 0;
+      this.codeDeliveredAt = 0;
       this.copyFallbackUsed = false;
       this.garbledRounds = 0;
       this.modelId = useWebchatStore().currentSite || "";
@@ -3727,21 +3744,27 @@ export const useAgentStore = defineStore("agent", {
       // 直接网页输入：代码到手先做一次意图一致性校验（每轮只做一次）。
       // 用户绕开平台输入框、直接在网页里发需求时最容易答非所问；
       // 不符合就把需求改写成「关键要素清单」重发，绝不把错的代码继续编译成 exe。
+      // 兜底意图源：RPA 有时没能捕获网页输入事件（webDirectIntent 为空），
+      // 这时用本轮的平台原始需求做校验，否则这道闸门在真机上一次都不会执行。
+      const intentRaw = (this.webDirectIntent || this.originalRequirement || "").trim();
+      // 平台给网页的 prompt 带包装（「用 C++17 … 代码块外不要写解释。【用户需求】xxx」），
+      // 只取最后一个包装标记之后的部分，避免把「代码块外」这类指令词当成需求要素。
+      const intentSrc = intentRaw.split(/【用户需求】|用户需求[:：]/).pop()?.trim() || intentRaw;
       if (
-        this.webDirectIntent &&
+        intentSrc &&
         !this.intentGateTried &&
         p.source !== "early" &&
         String(p.code || "").length >= 200
       ) {
         this.intentGateTried = true;
-        const fit = checkIntentFit(this.webDirectIntent, p.code);
+        const fit = checkIntentFit(intentSrc, p.code);
         if (!fit.ok && this.mode === "auto") {
           log.push(
             "AGENT",
             `意图校验未通过：代码里缺少「${fit.missing.join("、")}」，已改写需求让网页重做`,
             "warn",
           );
-          this.beginCooldown(buildIntentRepairPrompt(this.webDirectIntent, fit.keys, fit.missing));
+          this.beginCooldown(buildIntentRepairPrompt(intentSrc, fit.keys, fit.missing));
           return;
         }
         if (fit.keys.length) {
@@ -4137,6 +4160,12 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (p.stage === "force-empty") {
+        // 本轮代码已经落盘（哪怕刚刚几秒前）：这不是「站点没产出」，是抓取侧还在按旧节奏空抓，
+        // 直接忽略并清零，绝不切站点重发把成果冲掉。
+        if (this.codeDeliveredAt > 0 && Date.now() - this.codeDeliveredAt < 120_000) {
+          this.forceEmptyStreak = 0;
+          return;
+        }
         // 强制抓取也拿不到代码：连续 3 次说明这个站点这轮根本没产出，
         // 再等只会每 20 秒空抓一次（真机 17:45 千问就是这个死循环），必须收场。
         this.forceEmptyStreak += 1;
@@ -4483,6 +4512,13 @@ export const useAgentStore = defineStore("agent", {
         this.status = msg.startsWith("已应用补丁")
           ? `第 ${this.round} 轮：${msg.replace("，已开始构建", "")}，正在编译…`
           : `第 ${this.round} 轮：已写入源码，正在编译…`;
+        // 本轮成果已落地：立刻收掉「等网页新内容」的抓取态。
+        // 不收的话 RGA 会继续 20 秒一次空抓，凑满 3 次就判「当前站点无产出」→ 切站重发，
+        // 把已经编译成功的这一轮当成失败（真机 23:07 计算器连切 2 个站点）。
+        this.codeDeliveredAt = Date.now();
+        this.webGenerating = false;
+        this.forceEmptyStreak = 0;
+        this.noCodeRounds = 0;
         return;
       }
       // Diff 补丁未命中：先让 AI 修锚点重出一次补丁，
@@ -4631,6 +4667,8 @@ export const useAgentStore = defineStore("agent", {
       this.phase = "waiting";
       this.acceptSeq = 0; // 打回后网页重新生成，放开 seq 校验
       this.envRejectBusy = true;
+      this.lastRejectPrompt = prompt;
+      if (force) this.rejectBlockedRetry = 0;
       try {
         const r = await api.execWebviewScript(
           `window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendCorrection && window.__WTE_BRIDGE__.sendCorrection(${JSON.stringify(prompt)});`,
@@ -4703,7 +4741,7 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /** 桥接回传的打回结果（sent / blocked）→ 推进状态机与连续违规计数 */
-    onRejectEvent(p: WebAiReject) {
+    async onRejectEvent(p: WebAiReject) {
       const log = useLogStore();
       if (this.envRejectTimer) {
         clearTimeout(this.envRejectTimer);
@@ -4712,6 +4750,7 @@ export const useAgentStore = defineStore("agent", {
       if (p.status === "sent") {
         this.envRejectBusy = false;
         this.envRejectCount += 1;
+        this.rejectBlockedRetry = 0;
         // 打回成功：回到托管态，等 AI 重新生成合规代码后自动编译
         this.mode = "auto";
         this.autoRunArmed = true;
@@ -4726,8 +4765,44 @@ export const useAgentStore = defineStore("agent", {
         );
         return;
       }
-      // blocked：网页输入框里有用户未发送的内容，停止自动循环交给人工
+      // blocked：网页输入框里有用户未发送（或上一轮残留）的内容，桥接拒绝覆盖注入。
+      // 真机 11-20 00:42：第 2 次打回就卡在这里并直接暂停托管 → 两轮修复率归零。
+      // 自愈：先清空网页输入框，再把同一条纠错指令重发一次，最多 2 次；仍失败才交人工。
       this.envRejectBusy = false;
+      if (this.lastRejectPrompt && this.rejectBlockedRetry < 2) {
+        this.rejectBlockedRetry += 1;
+        log.push(
+          "AGENT",
+          `⚠ 网页输入框有残留内容，已自动清空并重发纠错指令（第 ${this.rejectBlockedRetry}/2 次）`,
+          "warn",
+        );
+        try {
+          await api.clearWebInput();
+        } catch {
+          /* 清空失败不阻断，继续尝试注入（桥接会再次回报 blocked） */
+        }
+        await new Promise((r) => setTimeout(r, 800));
+        this.envRejectBusy = true;
+        this.status = "已清空网页输入框，正在重新发送纠错指令…";
+        try {
+          const r = await api.execWebviewScript(
+            `window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.sendCorrection && window.__WTE_BRIDGE__.sendCorrection(${JSON.stringify(
+              this.lastRejectPrompt,
+            )});`,
+          );
+          if (!r.ok) throw new Error(r.error || "网页未挂载或脚本注入失败");
+          this.envRejectTimer = setTimeout(() => {
+            if (!this.envRejectBusy) return;
+            this.envRejectBusy = false;
+            this.envRejectTimer = null;
+            log.push("AGENT", "⚠ 清空重发后 8 秒无回音，请手动检查网页输入框", "warn");
+          }, 8000);
+          return;
+        } catch (e) {
+          this.envRejectBusy = false;
+          log.push("AGENT", `⚠ 清空重发失败：${errMsg(e)}`, "warn");
+        }
+      }
       log.push(
         "AGENT",
         "[WARN] 检测到违规代码，但网页输入框有内容，请在发送后自动重试或手动发送纠错指令。",
@@ -4817,6 +4892,39 @@ export const useAgentStore = defineStore("agent", {
           return;
         }
         void this.onBuildFailure(stage);
+      }
+    },
+
+    /**
+     * G21 验收清单（零 token、确定性）：
+     * 按本轮需求生成 3~6 条可核对项，用最终源码 + 构建/探针结果逐条判定并落日志。
+     * 只做证据展示：任何异常都不影响构建成功收尾，绝不因此二次打回 AI。
+     */
+    logAcceptance() {
+      try {
+        const req = useRequirementStore();
+        const goal =
+          (req.spec?.goal || "").trim() ||
+          req.recentDialogue[req.recentDialogue.length - 1] ||
+          "";
+        if (!goal.trim()) return;
+        const language = useSkillsStore().language;
+        const items = buildAcceptance(goal, { language });
+        const report = checkAcceptance(items, {
+          code: usePreviewStore().code || "",
+          language,
+          buildOk: true,
+          // APK 无法在 Windows 上运行探针 → 该项跳过；其余产物已在 proceedAfterBuild 探活通过
+          probeOk: useBuildStore().currentType === "html_apk" ? undefined : true,
+        });
+        useLogStore().push("AGENT", `📋 ${report.summary}`, report.ok ? "ok" : "warn");
+        for (const r of report.results) {
+          if (r.status === "failed") {
+            useLogStore().push("AGENT", `✗ 验收未通过 · ${r.item.label}：${r.evidence}`, "warn");
+          }
+        }
+      } catch {
+        /* 验收清单是附加证据，异常时静默跳过 */
       }
     },
 
@@ -4993,6 +5101,8 @@ export const useAgentStore = defineStore("agent", {
 
     finishSuccess(out: string, note = "") {
       useLogStore().push("BUILD", `✅ 构建成功${note ? "：" + note : ""} → ${out}`, "ok");
+      // G21 验收清单：成功收尾时按本轮需求逐条核对，把「编译通过」翻译成可确认的验收结论
+      this.logAcceptance();
       // 记忆管理 Agent（场景 C）+ Self-Improving 级别一 · 策略自进化：
       // 本任务曾失败、最终修复成功 → 沉淀「报错 → 解决方案」。
       // 若本次闭环经由工具循环修复（selfEvoCtx，即「编译失败 → 工具改码 → 编译成功」
@@ -5558,7 +5668,7 @@ export const useAgentStore = defineStore("agent", {
           const latest = snaps[snaps.length - 1];
           useLogStore().push(
             "SNAP",
-            `已自动快照第 ${latest.round} 轮（${latest.files.length} 个文件）${snaps.length > 1 ? `；可回到第 ${snaps[0]}~${latest.round} 轮` : ""}`,
+            `已自动快照第 ${latest.round} 轮（${latest.files.length} 个文件）${snaps.length > 1 ? `；可回到第 ${snaps[0]?.round}~${latest.round} 轮` : ""}`,
             "info",
           );
         }
@@ -6037,6 +6147,12 @@ export const useAgentStore = defineStore("agent", {
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;
+      // 本轮已经出过货（代码已写盘编译）：不判 no-code、不回传纠正指令、不切站点。
+      // 网页 AI 出完代码后常继续「补充说明」，抓取侧会误以为还有代码可抓。
+      if (this.codeDeliveredAt > 0 && Date.now() - this.codeDeliveredAt < 120_000) {
+        log.push("AGENT", "本轮代码已落盘并进入编译，不再判定 no-code（抓取侧继续等新内容无意义）", "ok");
+        return;
+      }
       // 眼手对齐闸门（2026-11-18）：网页还在出字时，绝不判「没抓到代码」。
       // 实测 13:34:00 同一秒，平台既写「网页未输出代码块：回传纠正指令」，
       // RPA 又写「检测到网页新内容（+12 字），保持托管并继续抓取」——

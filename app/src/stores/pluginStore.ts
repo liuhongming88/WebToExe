@@ -11,6 +11,7 @@ import {
   type CallPluginParams,
   type CallPluginResult,
   type PluginInfo,
+  type PluginProbeInfo,
   type PluginStreamEvent,
   type PluginType,
 } from "../api/invoke";
@@ -24,6 +25,8 @@ export const usePluginStore = defineStore("plugin", {
   state: () => ({
     plugins: [] as PluginInfo[],
     isLoading: false,
+    /** G13 自检结论：id → ok / needs_fix / unknown（已装列表不再有未知状态） */
+    probes: {} as Record<string, PluginProbeInfo>,
   }),
   getters: {
     // 按类型分组，方便 UI 渲染
@@ -47,7 +50,18 @@ export const usePluginStore = defineStore("plugin", {
       }
     },
     // 2. 导入新插件（ZIP 格式）；返回错误信息（成功/用户取消为 null）
-    async installPlugin(zipPath: string): Promise<string | null> {
+    /** G13 已装插件冒烟自检：清单 / 入口 / 运行时 / 方法一致性，结果写回 probes。 */
+    async probeInstalled(): Promise<void> {
+      try {
+        const list = await api.probePlugins();
+        if (!Array.isArray(list)) return; // 测试桩 / 旧后端未实现该命令时静默跳过
+        const map: Record<string, PluginProbeInfo> = {};
+        for (const p of list) map[p.id] = p;
+        this.probes = map;
+      } catch (e) {
+        console.error("插件自检失败:", errMsg(e));
+      }
+    },    async installPlugin(zipPath: string): Promise<string | null> {
       try {
         const newPlugin = await api.installPluginZip(zipPath);
         this.plugins.push(newPlugin);

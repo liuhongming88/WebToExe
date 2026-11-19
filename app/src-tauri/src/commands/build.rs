@@ -47,6 +47,9 @@ pub struct ProbeResult {
     /// 模块四 · 深度探针：GUI 分支下在 Kill 之前抓一次窗口像素；未开启时为 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pixels: Option<crate::commands::gui_probe::WindowPixels>,
+    /// G07 产物探活：超时驻留时在 Kill 之前读到的最大可见窗口标题（控制台程序为 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
 }
 
 /// 读取管道分片并实时推给主循环（探针 / 测试用例共用）。
@@ -1201,6 +1204,7 @@ pub async fn run_exe_probe(
     let mut exit_code: Option<i32> = None;
     let mut timed_out = false;
     let mut pixels: Option<crate::commands::gui_probe::WindowPixels> = None;
+    let mut window_title: Option<String> = None;
 
     let deadline = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
     tokio::pin!(deadline);
@@ -1256,6 +1260,21 @@ pub async fn run_exe_probe(
                     .ok();
                     pixels = captured;
                 }
+                // G07：超时前再读一次窗口标题——进程 Kill 之后就再也拿不到了。
+                // GetWindowTextW 走窗口消息，最坏可能阻塞数秒，放到 blocking 线程 + 500ms 超时兜底。
+                if child_pid > 0 {
+                    let pid = child_pid;
+                    window_title = tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        tokio::task::spawn_blocking(move || {
+                            crate::builder::smoke::window_title_for_pid(pid)
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .flatten();
+                }
                 let _ = child.kill().await;
                 timed_out = true;
                 break;
@@ -1299,6 +1318,7 @@ pub async fn run_exe_probe(
         instant_exit,
         pid: child_pid,
         pixels,
+        window_title,
     })
 }
 

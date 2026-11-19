@@ -9,6 +9,7 @@ import { useToastStore } from "../../stores/toast";
 import { useBootstrapStore } from "../../stores/bootstrap";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useSkillsStore } from "../../stores/skills";
+import { useAgentNameStore, DEFAULT_AGENT_NAME } from "../../stores/agentName";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -18,6 +19,7 @@ const toast = useToastStore();
 const bootstrap = useBootstrapStore();
 const devmode = useDevmodeStore();
 const skills = useSkillsStore();
+const agentName = useAgentNameStore();
 const list = ref<HTMLElement | null>(null);
 
 /** 🐛 捕获最近报错并交给副大脑修复（仅开发者自举模式可用） */
@@ -47,9 +49,10 @@ const stick = ref(true);
 const TAG_LABELS: Record<string, string> = {
   BRAIN: "Brain",
   // 总控（Orchestrator）与站点/模型路由（Router）都是平台自己在调度：
-  // 对外统一显示品牌名，不再把内部角色名摆给用户看（内部 tag 不变，过滤与配色照旧）
-  ORCHESTRATOR: "WebToExeLhm",
-  ROUTER: "WebToExeLhm",
+  // 对外统一显示智能体命名（用户首次安装时命名，默认 WebToExeLhm），
+  // 不再把内部角色名摆给用户看（内部 tag 不变，过滤与配色照旧）
+  ORCHESTRATOR: agentName.label,
+  ROUTER: agentName.label,
   RAG: "RAG",
   DEBATE: "Debate",
   TEST: "Test",
