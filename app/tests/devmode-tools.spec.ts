@@ -45,7 +45,7 @@ vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   api: {
     devChatWithTools: DEV_CHAT,
-    prepareProjectSrc: async () => CLEANED.n,
+    prepareProjectSrc: async () => ({ removed: CLEANED.n, entry: null }),
     generateDevCode: async () => ({ ok: true, code: "", text: "这是纯聊天回复", model: "dev-gw", note: "" }),
     readProjectFiles: async (_root: string, paths: string[]) => ({
       files: paths.map((p) => ({ path: p, code: "int main(){return 0;}", bytes: 20 })),

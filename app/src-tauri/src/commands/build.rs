@@ -330,15 +330,59 @@ fn move_to_backup(file: &std::path::Path, root: &std::path::Path, backup: &std::
     std::fs::remove_file(file).is_ok()
 }
 
-/// 语言物理绝缘：写入新代码前清理 src/ 里其它语言的残留源码；
+/// 语言物理绝缘 + 入口源文件名跟随需求：写入新代码前清理 src/ 里其它语言的残留源码；
 /// 确有残留时连 dist/ 旧产物一起清空，避免把上一个项目的 exe 当成本轮产物运行。
 /// **清理前一律先备份**到 `.wte-backup/<时间戳>/`，绝不直接物理删除。
-/// 返回删除（已备份）的源码文件数。
+///
+/// `entry` 是需求点名的入口源文件名（如 `snake.cpp`，由「新建 src/snake.cpp」解析而来）：
+/// 若它合法、尚不存在，而 src/main.cpp 存在，就把 main.cpp 改名为它 —— AI 之后就地写这个文件，
+/// 磁盘结构与用户措辞一致，就不用再靠结论撒谎来「对齐」。
 #[tauri::command]
-pub async fn prepare_project_src(root: String, language: String) -> Result<usize, AppError> {
+pub async fn prepare_project_src(
+    root: String,
+    language: String,
+    entry: Option<String>,
+) -> Result<PrepareSrcResult, AppError> {
     let root_path = crate::security::validate_project_root(&root)?;
-    prepare_src_blocking(&root_path, &language)
-        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))
+    let removed = prepare_src_blocking(&root_path, &language)
+        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))?;
+    let renamed = entry
+        .as_deref()
+        .and_then(|e| rename_entry_source(&root_path.join("src"), e));
+    Ok(PrepareSrcResult { removed, entry: renamed })
+}
+
+/// prepare_project_src 的返回值：清掉的残留数 + 真正改名成功的入口文件名（None=没改）。
+#[derive(serde::Serialize)]
+pub struct PrepareSrcResult {
+    pub removed: usize,
+    pub entry: Option<String>,
+}
+
+/// 把 src/main.cpp 改名成需求点名的名字。只接受单层、`*.cpp` 的纯文件名，
+/// 拒绝路径分隔符与 `..`，避免需求里的怪字符串写到 src 外面去。
+/// 返回真正落到的新文件名；任何前置条件不满足都返回 None（调用方不得据此宣称已改名）。
+fn rename_entry_source(src: &std::path::Path, entry: &str) -> Option<String> {
+    let name = entry.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return None;
+    }
+    if !name.to_ascii_lowercase().ends_with(".cpp") {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("main.cpp") {
+        return None;
+    }
+    let want = src.join(name);
+    if want.exists() {
+        return None;
+    }
+    let cur = src.join("main.cpp");
+    if !cur.is_file() {
+        return None;
+    }
+    std::fs::rename(&cur, &want).ok()?;
+    Some(name.to_string())
 }
 
 /// prepare_project_src 的同步实现（便于单测直接跑真实文件系统）。
@@ -397,6 +441,44 @@ fn prepare_src_blocking(root_path: &std::path::Path, language: &str) -> std::io:
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod rename_entry_tests {
+    use super::rename_entry_source;
+
+    #[test]
+    fn renames_main_cpp_to_wanted_name() {
+        let dir = std::env::temp_dir().join(format!("wte-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.cpp"), "int main(){return 0;}").unwrap();
+        let got = rename_entry_source(&src, "snake.cpp");
+        assert_eq!(got.as_deref(), Some("snake.cpp"));
+        assert!(src.join("snake.cpp").exists(), "入口文件应已改名");
+        assert!(!src.join("main.cpp").exists(), "旧名不得残留，否则两个 main 冲突");
+        assert_eq!(
+            std::fs::read_to_string(src.join("snake.cpp")).unwrap(),
+            "int main(){return 0;}",
+            "改名不得改内容"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_path_traversal_and_non_cpp() {
+        let dir = std::env::temp_dir().join(format!("wte-rename-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.cpp"), "int main(){}").unwrap();
+        for bad in ["../evil.cpp", "a/b.cpp", "note.txt", "", "main.cpp"] {
+            assert_eq!(rename_entry_source(&src, bad), None, "拒绝 {bad}");
+        }
+        assert!(src.join("main.cpp").exists(), "被拒绝时不得动原文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// start_build({ root, type: "cpp17", outputDir?, buildId? }) -> { buildId }

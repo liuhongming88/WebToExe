@@ -252,11 +252,11 @@ async function saveAndBuild() {
       log.push("SKILL", `代码内容与技能声明不一致，已自动切换为「${skills.currentTitle}」`, "warn");
     }
     // 物理绝缘：清掉其它语言的残留源码；有残留时连旧产物一起清空，避免运行上一个项目的 exe
-    const cleaned = await api.prepareProjectSrc(root, skills.language);
-    if (cleaned > 0) {
+    const prep = await api.prepareProjectSrc(root, skills.language);
+    if (prep.removed > 0) {
       log.push(
         "SYS",
-        `已清理 ${cleaned} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
+        `已清理 ${prep.removed} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
         "warn",
       );
     }

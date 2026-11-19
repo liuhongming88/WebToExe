@@ -1187,9 +1187,16 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         if (!modifying) {
           try {
-            const cleaned = await api.prepareProjectSrc(root, skills.language);
-            if (cleaned > 0) {
-              this.log("sys", `[FS] 已清理 ${cleaned} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
+            const prep = await api.prepareProjectSrc(
+              root,
+              skills.language,
+              wantedNow ? `${wantedNow}.cpp` : undefined,
+            );
+            if (prep.removed > 0) {
+              this.log("sys", `[FS] 已清理 ${prep.removed} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
+            }
+            if (prep.entry) {
+              this.log("sys", `[FS] 入口源文件名跟随需求：src/${prep.entry}`);
             }
           } catch (e) {
             this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
@@ -1249,6 +1256,11 @@ export const useDevmodeStore = defineStore("devmode", {
             : "",
           planSeed
             ? `【任务拆解（按顺序完成，禁止跳步）】\n${subtasks.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n每完成一步，请在 plan 中把对应步骤标为 done。`
+            : "",
+          // 需求点名的入口文件名已经就地落到磁盘上，这里必须明示，否则模型会另写一份
+          // src/main.cpp，出现两个 int main 直接链接冲突（真机 11-19 的教训）。
+          wantedNow
+            ? `【入口源文件】本轮入口源码固定为 src/${wantedNow}.cpp（磁盘上已按需求命名，请直接写这个文件；禁止新建 src/main.cpp）`
             : "",
           modifying
             ? "请完成修改：先 list_dir / read_file 了解现有实现，保留用户已有代码，优先用 apply_patch 做最小局部修改，再 compile 验证；"
@@ -1750,9 +1762,9 @@ export const useDevmodeStore = defineStore("devmode", {
           const adopted = await skills.adoptForCode(code);
           if (adopted) this.log("sys", `技能已切换为「${skills.currentTitle}」`);
           try {
-            const cleaned = await api.prepareProjectSrc(root, skills.language);
-            if (cleaned > 0) {
-              this.log("sys", `[FS] 已清理 ${cleaned} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
+            const prep = await api.prepareProjectSrc(root, skills.language);
+            if (prep.removed > 0) {
+              this.log("sys", `[FS] 已清理 ${prep.removed} 个其它语言残留源码（原文件已备份到项目根 .wte-backup/，可随时找回）`);
             }
           } catch (e) {
             this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);

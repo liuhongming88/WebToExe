@@ -1,12 +1,12 @@
 {
-  "generatedAt": "2026-11-19 08:47",
+  "generatedAt": "2026-11-19 08:58",
   "rustTests": 729,
   "rustIgnored": 24,
   "frontendTests": 1193,
   "specFiles": 111,
   "ipcCommands": 192,
-  "codeLines": 121946,
-  "frontendLines": 59000,
+  "codeLines": 121961,
+  "frontendLines": 59015,
   "rustLines": 62946,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（86 个文件，#[test]/#[tokio::test] 计数）",

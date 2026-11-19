@@ -67,11 +67,11 @@ export const useIngestStore = defineStore("ingest", {
         const skills = useSkillsStore();
         // 物理绝缘：先清掉 src/ 里其它语言的残留源码（有残留时连同 dist/ 旧产物一起清空），
         // 否则会把上一个项目的 exe 当成本轮产物，或让 g++ 去编 Python 项目。
-        const cleaned = await api.prepareProjectSrc(root, skills.language);
-        if (cleaned > 0) {
+        const prep = await api.prepareProjectSrc(root, skills.language);
+        if (prep.removed > 0) {
           useLogStore().push(
             "SYS",
-            `已清理 ${cleaned} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
+            `已清理 ${prep.removed} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
             "warn",
           );
         }

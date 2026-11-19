@@ -1553,11 +1553,12 @@ export const api = {
   startBuild: (root: string, type: string, outputDir?: string, buildId?: string, mode?: "kid" | "pro" | "dev", sourceHtmlPath?: string) =>
     invoke<{ buildId: string }>("start_build", { root, type, outputDir, buildId, mode: mode ?? "pro", sourceHtmlPath }),
   /**
-   * 语言物理绝缘：写入前清理 src/ 里其它语言的残留源码（有残留时连 dist/ 旧产物一起清空），
-   * 返回删除的源码文件数；0 表示没有残留、未做任何改动。
+   * 语言物理绝缘：写入前清理 src/ 里其它语言的残留源码（有残留时连 dist/ 旧产物一起清空）；
+   * `entry` 传需求点名的入口名（`snake.cpp`）时，会把 src/main.cpp 就地改名成它。
+   * 返回 { removed: 清掉的残留数, entry: 真正改成的名（null=没改） }。
    */
-  prepareProjectSrc: (root: string, language: string) =>
-    invoke<number>("prepare_project_src", { root, language }),
+  prepareProjectSrc: (root: string, language: string, entry?: string) =>
+    invoke<{ removed: number; entry: string | null }>("prepare_project_src", { root, language, entry }),
   cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
   /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
