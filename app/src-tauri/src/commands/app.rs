@@ -1264,6 +1264,62 @@ pub async fn clear_web_input(app: tauri::AppHandle) -> Result<serde_json::Value,
     }
 }
 
+/// 网页输入框接管开关：`set_web_takeover(enabled)`。
+///
+/// 开启后，用户直接在网页 AI 输入框按回车/点发送时，桥接先拦下不回显，
+/// 通过 `web-ai-user-submit` 事件把原文交给平台；平台完成需求分析与技能挂载后，
+/// 再把「系统协议 + 用户原话」统一发进网页——两个输入入口行为完全一致。
+///
+/// 网页未挂载时静默返回 `{ ok:false, mounted:false }`，不打断调用方。
+#[tauri::command]
+pub async fn set_web_takeover(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    match web.eval(&takeover_script(enabled)) {
+        Ok(_) => Ok(serde_json::json!({ "ok": true, "mounted": true, "enabled": enabled })),
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "mounted": true,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+/// 释放网页输入框的「等待处理」锁。
+///
+/// 拦截后到平台真正发送之间可能间隔十几秒（意图分析 / 技能挂载），
+/// 期间桥接会持续拦下重复回车；平台处理结束（发送 / 不发送 / 失败）调用本命令解锁。
+#[tauri::command]
+pub async fn release_web_submit_hold(
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+    let Some(web) = app.get_webview(WEB_CHAT_LABEL) else {
+        return Ok(serde_json::json!({ "ok": false, "mounted": false }));
+    };
+    match web.eval("window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.releaseSubmitHold();") {
+        Ok(_) => Ok(serde_json::json!({ "ok": true, "mounted": true })),
+        Err(e) => Ok(serde_json::json!({
+            "ok": false,
+            "mounted": true,
+            "error": e.to_string(),
+        })),
+    }
+}
+
+/// 生成接管开关脚本（纯函数，便于单测）。
+fn takeover_script(enabled: bool) -> String {
+    format!(
+        "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.setTakeOver({});",
+        if enabled { "true" } else { "false" }
+    )
+}
+
 /// inject_real_enter({ x, y }) -> { ok }
 ///
 /// 反自动化兜底：豆包等站点会忽略 JS 合成点击/回车（isTrusted 校验），
@@ -2079,6 +2135,19 @@ mod tests {
     fn force_extract_script_escapes_reason() {
         let s = force_extract_script("a'b\\c", false);
         assert!(s.contains("a\\'b\\\\c"), "{s}");
+    }
+
+    /// 网页输入框接管开关：脚本必须准确落到桥接的 setTakeOver，开/关都不能写反。
+    #[test]
+    fn takeover_script_toggles_bridge_flag() {
+        let on = takeover_script(true);
+        assert!(on.contains("__WTE_BRIDGE__"), "{on}");
+        assert!(on.contains("setTakeOver(true)"), "{on}");
+        assert!(!on.contains("setTakeOver(false)"), "{on}");
+
+        let off = takeover_script(false);
+        assert!(off.contains("setTakeOver(false)"), "{off}");
+        assert!(!off.contains("setTakeOver(true)"), "{off}");
     }
 
     /// 防死锁判定真值表：运行 exe 在源码 target 内 → 锁定；发行版（AppData）→ 放行。

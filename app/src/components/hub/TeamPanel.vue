@@ -63,12 +63,14 @@ const copied = ref("");
 /** 部门列文案：插件 → 插件池，专家 → 专家池（「专家中心」页签已撤，别再显示已经不存在的页签名） */
 function displayDept(m: EmployeeMeta): string {
   if (m.kind === "plugin") return "插件池";
-  if (m.layer === "L2") return "专家池";
+  if (m.layer === "L2") return m.dept && m.dept !== "专家中心" ? m.dept : "专家池";
   return m.dept || "";
 }
 
 // ---- 专家召唤台（原「专家中心」并入）----
 const expertSelectedId = ref("");
+/** L2 专家搜索：接入 129 位垂类专家后，名单较长，按名称/职责/垂类过滤 */
+const expertQuery = ref("");
 const expertTask = ref("");
 const expertBusy = ref(false);
 const expertResult = ref("");
@@ -111,12 +113,20 @@ const LAYERS = [
 ] as const;
 
 /** 按层分组：L0/L1/L2 来自员工注册表，L4 来自已装插件，L3 来自名册工人池 */
-const groups = computed(() =>
-  LAYERS.map((l) => ({
-    ...l,
-    members: employee.all.filter((e) => (e.layer ?? "L1") === l.id),
-  })),
-);
+const groups = computed(() => {
+  const q = expertQuery.value.trim().toLowerCase();
+  return LAYERS.map((l) => {
+    let members = employee.all.filter((e) => (e.layer ?? "L1") === l.id);
+    if (l.id === "L2" && q) {
+      members = members.filter((e) =>
+        [e.name, e.role, e.dept, ...(e.aliases ?? [])]
+          .filter(Boolean)
+          .some((s) => String(s).toLowerCase().includes(q)),
+      );
+    }
+    return { ...l, members };
+  });
+});
 
 const totalHead = computed(() => employee.all.length + workers.value.length);
 
@@ -224,6 +234,13 @@ onMounted(async () => {
         <span class="team-layer-label">{{ g.label }}</span>
         <span class="team-layer-count">{{ g.members.length + (g.id === "L3" ? workers.length : 0) }}</span>
         <span class="team-layer-tip">{{ g.tip }}</span>
+        <input
+          v-if="g.id === 'L2'"
+          v-model="expertQuery"
+          class="expert-search"
+          type="search"
+          placeholder="搜索专家：名称 / 职责 / 垂类"
+        />
       </div>
 
       <!-- L3 工人池 -->
@@ -441,6 +458,20 @@ onMounted(async () => {
   margin-left: auto;
   font-size: 11px;
   color: #6b7280;
+}
+.expert-search {
+  width: 210px;
+  margin-left: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #111827;
+  color: #e5e7eb;
+  font-size: 12px;
+  outline: none;
+}
+.expert-search:focus {
+  border-color: #8b5cf6;
 }
 .team-rows {
   display: flex;

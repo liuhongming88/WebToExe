@@ -1,156 +1,205 @@
-# 01 · 整体架构
+# 01 整体架构
 
-## 1. 产品定位
+## 1. 项目定位
 
-WebToExeLhm 是一个「网页 / API 大模型 → 本地可执行程序」的工业级流水线工作台：
-
-1. 用户用自然语言描述需求；
-2. 平台通过网页 RPA 或 API 通道拿到源码；
-3. 源码落盘到项目 `src/`；
-4. 调用本地工具链编译为 Windows `.exe` 或安卓 `.apk`；
-5. 编译失败自动把报错回传模型修复；
-6. 通过探针 / 测试用例验证产物；
-7. 产物进入产物中心，可运行、另存、发布更新。
-
-## 2. 分层架构
+WebToExeLhm 是一个“**网页 / API 大模型 → 本地可执行程序**”的工业级流水线工作台：
 
 ```
-┌──────────────────────────── 表现层（Vue 3） ────────────────────────────┐
-│ MainLayout / DevTerminal / CodePreview / RightPanel / ExtensionHub ...   │
-│ 组件只消费 store，不直接发 IPC                                           │
-└───────────────────────────────┬─────────────────────────────────────────┘
-                                │ Pinia actions
-┌───────────────────────────────▼─────────────────────────────────────────┐
-│ 编排层（stores）                                                         │
-│ orchestrator（总控）· agent（RPA 执行器）· devmode（API 终端）           │
-│ toolLoop / toolRegistry（模型工具闭环）· requirement（意图）             │
-│ build / preview / project / skills / webchat / memory ...               │
-└───────────────────────────────┬─────────────────────────────────────────┘
-                                │ api/invoke.ts（Tauri IPC）
-┌───────────────────────────────▼─────────────────────────────────────────┐
-│ 应用服务层（Rust commands/*）                                            │
-│ project · build · brain · plugins · gateway · toolchain · env ...       │
-└───────────────────────────────┬─────────────────────────────────────────┘
-                                │ 内部调用
-┌───────────────────────────────▼─────────────────────────────────────────┐
-│ 领域层（Rust 模块）                                                      │
-│ builder/（4 条构建流水线）· gateway/（内嵌模型网关）                    │
-│ plugin_runtime · skills · memory · security · orchestrator · brain      │
-└───────────────────────────────┬─────────────────────────────────────────┘
-                                │ 子进程 / 文件系统 / 网络
-┌───────────────────────────────▼─────────────────────────────────────────┐
-│ 外部资源：g++ / windres / Python / PyInstaller / WebView2 / 本地网关     │
-└─────────────────────────────────────────────────────────────────────────┘
+描述需求 → 拿到源码 → 落盘 → 本地编译 → 失败自愈 → 运行探针 → 交付 exe / apk
 ```
 
-## 3. 三种工作模式
+它不是单纯的代码生成器，而是一个把「网页 AI（RPA）」与「本地工具链（Tauri/Rust）」桥接起来的桌面软件工厂。
 
-| 模式 | 入口 | 生成通道 | 特点 |
+## 2. 技术栈与依赖
+
+| 层 | 技术 | 关键依赖 |
+|---|---|---|
+| 桌面壳 | Tauri 2（`app/src-tauri`） | `tauri 2`、`tauri-plugin-dialog/notification/process/updater` |
+| 后端 | Rust 2021 | `tokio`、`reqwest(rustls)`、`axum 0.7 + ws`、`serde`、`zip`、`minisign`、`pelite`、`windows-sys`、`windows 0.62` |
+| 前端 | Vue 3 + TypeScript + Pinia | `vue 3.5`、`pinia 2.3`、`vue-router 4`、`monaco-editor`、`highlight.js`、`markdown-it` |
+| 构建 | Vite 6 + vue-tsc + Vitest 3 | `npm run build`、`vitest run` |
+| 产物链 | NSIS + minisign/Ed25519 | `tauri.conf.json` → `createUpdaterArtifacts: true` |
+
+Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
+- `axum` + `tokio`：内嵌 OpenAI 兼容网关与多端协同 WebSocket；
+- `minisign`：自身完整性校验与安装包签名；
+- `windows-sys` / `windows`：SendInput 物理键鼠、UIA 无障碍树、WebView2 父窗口绑定；
+- `pelite`：EXE 解析（导入表 / 版本资源 / 架构判定）；
+- `png` / `image`：应用图标资产流水线。
+
+## 3. 进程与运行时模型
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ 主进程 web-to-exe.exe (Tauri / Rust)                         │
+│                                                              │
+│  ├─ 前端 WebView（main）  Vue3 + Pinia + Monaco              │
+│  ├─ 内嵌子 WebView（web-chat）  网页 AI（豆包/DeepSeek…）    │
+│  ├─ axum Gateway  127.0.0.1/0.0.0.0:8787…8791                │
+│  │    ├─ /v1/chat/completions 多源聚合 + 降级                │
+│  │    ├─ /v1/ws 多端协同 WebSocket                           │
+│  │    └─ /v1/mobile 手机静态页                               │
+│  └─ 子进程：g++ / windres / PyInstaller / 插件 stdio         │
+└──────────────────────────────────────────────────────────────┘
+```
+
+关键点：
+- 网关与主程序**同生共死**，不再依赖 93MB 的 Node 外挂网关（`gateway/mod.rs:1-11`）。
+- 网页 AI 不是 iframe，而是 Tauri 管理的**独立子 WebView**；主窗口最小化 / 恢复时必须同步显隐，否则会出现“幽灵窗口”（`lib.rs:725-777`、`commands/app.rs::sync_child_webview_visibility`）。
+- 构建是 `tauri::async_runtime::spawn` 的后台任务，前端通过 `build://{id}` 事件 + `get_build_output` 增量拉取两条通道拿日志。
+
+## 4. 分层架构
+
+```
+表现层    Vue 组件（views / components / layout）
+           │  emit / props / composables
+状态层    Pinia stores（orchestrator / agent / devmode / build / requirement …）
+           │  api.*()（app/src/api/invoke.ts）
+IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
+           │  #[tauri::command]
+命令层    app/src-tauri/src/commands/*（232 个 handler）
+           │
+领域层    brain（模型） / builder（构建） / gateway（网关）
+          skills / plugin_runtime / memory / security / toolchain
+           │
+系统层    g++ / windres / PyInstaller / Edge WebView2 / Win32 / UIA
+```
+
+原则：**前端只做状态与交互，不做权限判断，也不假装能拦住危险操作；真正的硬拦截在 Rust 与网关。**
+
+## 5. 三种工作模式
+
+| 模式 | 入口组件 | 生成通道 | 特点 |
 |---|---|---|---|
-| 儿童模式 `kid` | `KidHome.vue` | 网页 / API | 极简 UI、可爱话术、自动锁定图形技能 |
-| 专业模式 `pro` | `MainLayout.vue` + 内嵌网页 | 网页 AI（RPA 桥接） | 免 Key，登录网页账号即可 |
-| 开发者模式 `dev` | `DevTerminal.vue` | OpenAI 兼容网关 | 终端直连、工具闭环、可源码自举 |
+| 儿童模式 `kid` | `components/kid/KidHome.vue` | 网页 AI / API | 极简 UI，强制浅色主题，独立产物 Logo |
+| 专业模式 `pro` | `components/workbench/RightPanel.vue` | 内嵌网页 AI（RPA） | 中栏是真实网页，抓码后本地编译 |
+| 开发者模式 `dev` | `components/dev/DevTerminal.vue` | 本地网关 API + 工具闭环 | 强制深色，终端流式输出，工具循环落盘编译 |
 
-模式开关由 `stores/devmode.ts`、`stores/kidmode.ts`、`stores/startMode.ts` 共同决定；模式互斥逻辑在布局层收敛。
+模式切换逻辑：
+- `components/common/ModeSwitch.vue` 负责互斥切换；
+- `App.vue:56-99` 在切换时强制主题，并写 `html[data-mode]`；
+- `MainLayout.vue:1231-1245` 根据模式渲染 `KidHome` / `DevTerminal` / `RightPanel`；
+- 开发者模式开启时，原生网页子窗口被强制隐藏；切回专业模式必须反向恢复（`stores/devmode.ts`）。
 
-## 4. 核心数据流
+## 6. 核心数据流
 
-### 4.1 开发者模式（API + 工具闭环）
-
-```
-DevTerminal.send()
- → orchestrator.dispatch(text)
-   ├─ isChatOnlyIntent(text)  → devmode.chatOnly()       // 纯文本只对话，不碰工具链
-   ├─ isAnalyzeIntent(text)   → devmode.generate()       // 分析类，纯文本回复
-   └─ 其余执行意图            → devmode.generateWithTools()
-        → requirement.analyze()  （语言 / 依赖 / 能力探测）
-        → project.ensureAuto()   （自动建目录）
-        → api.prepareProjectSrc()
-        → runModelToolLoop({ expectBuild: true })
-             ├─ write_file / apply_patch → 落盘 src/
-             ├─ compile → toolRegistry 前置校验 → api.startBuild()
-             ├─ 编译失败 → 结构化回灌 → 模型修复
-             └─ finish → 收尾
-        → 会话内确有落盘？是 → build.start() 可见构建；否 → 跳过编译
-        → preview.set() / usage.recordCall()
-```
-
-### 4.2 专业模式（网页 RPA）
+### 6.1 专业模式（网页 RPA）
 
 ```
-agent.routeAndSend()
- → webchat.sendPrompt()（桥接脚本填 Prompt）
- → 网页 AI 输出 → web-ai-code 事件
- → ingest.apply() → api.writeCode()
- → syntaxCheck 门禁 → build.start()
- → build://done → 探针 / 测试 → 失败回传网页修复（≤5 轮）
+用户输入
+  → agent.onUserPrompt / routeAndSend
+  → 意图判定（requirement.analyzeIntent / classifyUserIntent）
+  → 自动建项目（project.ensureAuto）
+  → 挂载网页（webchat.attach）
+  → 注入需求到网页 AI（app::send_web_prompt）
+  → 监听输出（watchtower / ingest）
+  → 提取代码（apps::extract_web_dom / force_extract_web_code）
+  → 代码预览（preview / CodePreview）
+  → 落盘（project.write_code）
+  → 编译（build.start → commands::build::start_build）
+  → 失败回灌网页 AI 修复；成功跑探针与验收门禁
+  → 产物列表（artifacts）+ 自动更新清单
 ```
 
-### 4.3 构建事件流
+### 6.2 开发者模式（工具闭环）
 
 ```
-前端 build.start()
- → Rust start_build（类型硬断言：磁盘源码是唯一真相）
- → spawn 构建任务
- → build://progress（阶段）
- → build://log（100ms 或 20 行批量合并）
- → build://done（ok / code / error / auditDir）
- → 前端按 buildId 精准投递到对应 Tab
+orchestrator.dispatch
+  → devmode.generateWithTools
+  → runModelToolLoop
+      → brain.dev_chat_with_tools（模型返回 tool_calls）
+      → toolRegistry.executeTool
+          → write_file / apply_patch / compile / read_file / grep / finish …
+      → 编译失败 → tool_error 结构化回灌 → 下一轮修复
+  → 产物验证（verifyHooks / run_test_cases / run_exe_probe）
 ```
 
-## 5. 目录结构（核心部分）
+### 6.3 构建流水线
+
+```
+commands::build::start_build
+  ├─ 校验 root / outputDir / buildId
+  ├─ 按磁盘源码纠正 build_type（cpp17 / python / web_exe / html_apk）
+  ├─ 注册取消标志 AppState.builds
+  └─ spawn:
+       Cpp17Builder::run   → g++ -std=c++17 -O2 -static … → dist/<product>.exe
+       PythonBuilder::run  → PyInstaller → dist/<product>.exe
+       WebExeBuilder::run  → index.html → RCDATA → windres + g++ 壳 → dist/<product>.exe
+       ApkBuilder::run     → WebView 壳 APK → 签名
+     → emit_build("done", BuildDone)
+     → 写 <产物>.wte-meta.json（mode + title）
+```
+
+## 7. 启动流程（`lib.rs::run`）
+
+按真实执行顺序：
+
+1. `mark_boot_start()`：启动耗时基准。
+2. `kill_orphan_webview2()`：清理上次异常退出遗留的 `msedgewebview2.exe` 孤儿进程。必须**在 Tauri 创建窗口之前**执行，否则会误杀本实例刚创建的 WebView2（`lib.rs:241-248`）。
+3. 加载内置 `Manifest` / `Adapters`。
+4. `tauri::Builder` 注册插件与 `AppState`：
+   - `installs` / `builds` 取消标志；
+   - `build_output` 构建输出环形缓存；
+   - `OrchestratorState`。
+5. `setup`：
+   - 1.5s 后安装多端协同主脑桥（`gateway::ws::install_orchestrator_bridge`）；
+   - `verify_self_integrity()` release 版自身验签；
+   - 3s 后启动运行时自动检测（node/python/git/mingw）；
+   - `brain::heal_persisted_local_endpoints()` 归一历史顺延端口；
+   - 启动内嵌网关（`WTE_GATEWAY=off` 可关闭）+ 插件市场轮询；
+   - 联邦自愈下拉：拉取 `reports-index.json` → minisign 验签 → 白名单热重载；
+   - 写入内置技能 / 内置插件；
+   - 清洗失效环境缓存（`envs.json` / `env_memory.json` / `env-index.json`）；
+   - 3s 兜底显示主窗口；
+   - 创建系统托盘。
+6. 窗口显示策略：`visible:false` 启动，前端首帧渲染后调 `app_front_ready` 才显示；`on_page_load` 1200ms 与 `setup` 3000ms 两级兜底（`lib.rs:76-85`）。
+7. 关闭策略：有构建/安装任务在跑时拦截关闭并隐藏到托盘；空闲时正常退出（`lib.rs:740-776`）。
+8. 退出前 kill 全部常驻插件进程（`plugin_runtime::kill_all_pooled_processes`）。
+
+## 8. 目录结构
 
 ```
 WebToExe 工业级多智能体工作台/
-├── app/                             前端 + Tauri 工程
-│   ├── src/
-│   │   ├── App.vue                  根组件（初始化 store、主题、事件）
-│   │   ├── main.ts / router.ts      应用入口 / 两条路由
-│   │   ├── api/
-│   │   │   ├── invoke.ts            IPC 命令封装（200 个注册命令）
-│   │   │   └── events.ts            事件通道封装
-│   │   ├── stores/                  Pinia 状态层（约 50 个 store）
-│   │   ├── components/              组件（layout / dev / code / kid / workbench ...）
-│   │   │   ├── common/FilePreviewHost.vue  全屏 Lightbox / 只读预览面板（v8.2）
-│   │   │   ├── SystemMatrix.vue     数据大屏（设置页入口，v-model:visible）
-│   │   │   └── GatewaySourcesPanel.vue     极客保险箱 · 我的模型源（v8.1）
-│   │   └── views/SettingsView.vue   全局设置页（版本号读运行时 IPC）
-│   ├── src-tauri/
-│   │   ├── src/
-│   │   │   ├── lib.rs               模块声明 + 命令注册（200 条）+ 启动链路
-│   │   │   ├── commands/            IPC 命令层（project / build / brain / plugins /
-│   │   │   │                        gateway / toolchain / env / fs / os_tools /
-│   │   │   │                        computer_use / orchestrator ...）
-│   │   │   ├── builder/             构建流水线
-│   │   │   ├── gateway/             内嵌 OpenAI 兼容网关（统一算力池）
-│   │   │   ├── security/            路径沙箱 + 键鼠审批
-│   │   │   ├── toolchain/           工具链安装 / 清单
-│   │   │   ├── brain.rs             模型通道 / 意图 / 报错清洗
-│   │   │   ├── orchestrator.rs      主脑动作协议 / 编译
-│   │   │   ├── plugin_runtime.rs    插件 JSON-RPC 运行时
-│   │   │   ├── skills.rs            技能库
-│   │   │   ├── memory.rs            三本长期记忆库
-│   │   │   └── ...
-│   │   ├── resources/               adapters.json / toolchain-manifest.json
-│   │   ├── plugins/                 内置插件契约示例
-│   │   ├── capabilities/            Tauri 权限
-│   │   ├── tauri.conf.json          窗口 / 打包 / updater 配置
-│   │   └── Cargo.toml
-│   ├── tests/                       vitest（66 个 spec，731 项）
-│   └── scripts/                     构建 / 宣传 / E2E 脚本
-├── docs/                            设计文档、报告、本 Wiki
-├── scripts/                         仓库级脚本
-├── updater/latest.json              更新清单
-└── .github/workflows/               CI / Release
+├─ app/                         前端 + Tauri 工程
+│  ├─ src/
+│  │  ├─ main.ts                入口（Pinia / Router / 禁用右键菜单）
+│  │  ├─ App.vue                根组件：主题、模式、首帧回执、事件绑定
+│  │  ├─ router.ts              /（工作台）/settings
+│  │  ├─ api/                   invoke.ts / events.ts / govern.ts
+│  │  ├─ stores/                66 个 Pinia store（见 02-frontend.md）
+│  │  ├─ components/            布局 / 工作台 / 代码 / 技能 / 生态组件
+│  │  ├─ utils/                 意图契约 / 接缝门禁 / 独立验证等纯函数
+│  │  └─ data/                  内置技能排名等静态数据
+│  ├─ tests/                    112 个 Vitest 测试文件
+│  └─ src-tauri/
+│     ├─ src/
+│     │  ├─ lib.rs              模块声明 / AppState / 命令注册 / 启动
+│     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
+│     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
+│     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
+│     │  ├─ commands/           232 个 IPC 命令（33 个子模块）
+│     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度
+│     │  ├─ security/           项目根校验 + 审批门
+│     │  ├─ skills.rs           内置技能 + 外部技能安装
+│     │  ├─ plugin_runtime.rs   插件 JSON-RPC over stdio
+│     │  ├─ memory.rs           长期记忆
+│     │  ├─ toolchain/          工具链检测与安装
+│     │  ├─ reports.rs          联邦自进化上报
+│     │  └─ bin/                wte_input / wte_shot / wte_sign / wte_ws_serve
+│     ├─ resources/             mobile / bin 运行时资源
+│     ├─ plugins/               内置插件种子
+│     └─ tauri.conf.json        打包 / 更新 / 窗口配置
+├─ docs/code-wiki/              本 Wiki
+├─ docs/                        历史报告、功能总结、契约文档
+├─ updater/latest.json          自动更新清单
+└─ scripts/                     构建 / 签名 / QA 统计脚本
 ```
 
-## 6. 架构原则
+## 9. 架构上的关键取舍
 
-1. **唯一入口**：所有需求先进 `orchestrator.dispatch()`，由总控分类、派发、仲裁。
-2. **磁盘是唯一真相**：构建类型按 `src/` 实际源码判定，技能状态只作提示。
-3. **重操作分级**：`compile` 必须先有 `write_file / apply_patch` 成功落盘。
-4. **结构化错误**：前端只按错误码分支，不匹配文案；错误码见 [03 后端设计](03-backend.md#7-错误体系)。
-5. **安全默认关闭**：源码自举、键鼠控制、危险开关默认关闭，必须显式授权。
-6. **失败可降级**：RPA → API → 本地正则；主通道 → 备用通道；私有节点 → 内置免费池；APK → Web exe。
-7. **双 UI 同源（v8.1/v8.2）**：极客保险箱与统一算力调度台数据打通但职责分离——保险箱管配置与 DPAPI Key，调度台只读节点身份与健康元数据，绝不输出明文 Key。
-8. **操作对象与项目边界（v8.2）**：开发者模式「+」选择的目录 / 文件仅作本次请求的操作对象，不改 `project.root`、不建骨架；新建项目只走「新建项目」入口。
+| 取舍 | 现状 | 影响 |
+|---|---|---|
+| 一条命令一个文件 vs 合并 | 命令按领域拆分 33 个模块，`project.rs` 223KB、`plugins.rs` 187KB 偏大 | 可维护性下降，后续应按子域再拆 |
+| 前端意图 vs 后端意图 | 主入口统一在 `requirement.analyzeIntent`，后端 `brain::route_intent` 仅辅助 | 避免多套规则打架，但前后端仍有两套提示词需同步 |
+| 网页 RPA vs API | 专业模式白嫖网页，开发者模式走网关 | 网页侧不稳定因素多（限流/验证码/截断），需要多重兜底 |
+| 演示态 vs 真实链路 | 多端协同已有主脑桥，但桥内实现仍是兜底编译 | 功能“接通”但未真正执行用户 prompt，见 07 审计 |

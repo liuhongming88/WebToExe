@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WebToExeLhm — 一句话，造出一个可执行程序</title>
+<meta name="description" content="WebToExeLhm 是一体化 AI 软件工厂：把一句话变成可在 Windows 本地运行的程序。抓码、落盘、编译、验证、交付全自动。" />
+<meta property="og:title" content="WebToExeLhm — 一句话，造出一个可执行程序" />
+<meta property="og:description" content="网页大模型 → 本地可编译产物。零环境、全自动。" />
+<meta property="og:type" content="website" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230B0B0C'/%3E%3Cpath d='M9 22V10h4.2l2.8 7 2.8-7H23v12h-3.4v-6.6L17 22h-2l-2.6-6.6V22z' fill='%23FF6A1A'/%3E%3C/svg%3E" />
+<style>
+  :root{
+    --bg:#0B0B0C;
+    --bg-soft:#101012;
+    --line:rgba(255,255,255,.09);
+    --line-strong:rgba(255,255,255,.16);
+    --fg:#F3F1EC;
+    --muted:#8E8A85;
+    --accent:#FF6A1A;
+    --maxw:1180px;
+    --gutter:clamp(20px,5vw,64px);
+    --ease:cubic-bezier(.2,.7,.2,1);
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--fg);
+    font-family:"Inter","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    font-size:16px;line-height:1.6;letter-spacing:.01em;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  a{color:inherit;text-decoration:none}
+  ::selection{background:var(--accent);color:#0B0B0C}
+  .wrap{width:100%;max-width:var(--maxw);margin:0 auto;padding:0 var(--gutter)}
+
+  /* ---------- header ---------- */
+  .top{position:fixed;inset:0 0 auto;z-index:50;display:flex;align-items:center;justify-content:space-between;
+       height:64px;padding:0 var(--gutter);
+       background:linear-gradient(to bottom,rgba(11,11,12,.86),rgba(11,11,12,0));
+       backdrop-filter:blur(2px);transition:background .4s var(--ease),border-color .4s var(--ease);border-bottom:1px solid transparent}
+  .top.solid{background:rgba(11,11,12,.92);border-bottom-color:var(--line);backdrop-filter:blur(14px)}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.02em;font-size:15px}
+  .brand .glyph{width:22px;height:22px;border-radius:6px;background:var(--accent);display:grid;place-items:center;
+                color:#0B0B0C;font-size:12px;font-weight:800;letter-spacing:0}
+  .top nav{display:flex;align-items:center;gap:26px;font-size:13.5px;color:var(--muted)}
+  .top nav a{transition:color .25s}
+  .top nav a:hover{color:var(--fg)}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;
+       padding:9px 16px;border-radius:999px;border:1px solid transparent;white-space:nowrap;
+       transition:transform .25s var(--ease),background .25s,color .25s,border-color .25s}
+  .btn-primary{background:var(--accent);color:#150A03}
+  .btn-primary:hover{transform:translateY(-1px);background:#FF7C36}
+  .btn-ghost{border-color:var(--line-strong);color:var(--fg)}
+  .btn-ghost:hover{border-color:rgba(255,255,255,.34);background:rgba(255,255,255,.04)}
+
+  /* ---------- hero ---------- */
+  .hero{position:relative;min-height:100svh;display:flex;align-items:flex-end;overflow:hidden}
+  .hero-img{position:absolute;inset:-6% 0 0;background-size:cover;background-position:center 42%;
+            transform:translate3d(0,0,0) scale(1.06);will-change:transform;opacity:0;transition:opacity 1.6s var(--ease)}
+  .hero-img.on{opacity:1}
+  .hero::after{content:"";position:absolute;inset:0;
+    background:
+      linear-gradient(to top,rgba(11,11,12,1) 2%,rgba(11,11,12,.72) 34%,rgba(11,11,12,.35) 62%,rgba(11,11,12,.78) 100%),
+      radial-gradient(120% 80% at 20% 20%,rgba(255,106,26,.10),transparent 60%)}
+  .hero-inner{position:relative;z-index:2;width:100%;padding-bottom:clamp(48px,9vh,96px);padding-top:120px}
+  .kicker{display:inline-flex;align-items:center;gap:10px;font-size:12px;letter-spacing:.18em;text-transform:uppercase;
+          color:var(--muted);margin-bottom:22px}
+  .kicker .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px rgba(255,106,26,.16)}
+  h1{font-size:clamp(44px,8.2vw,104px);line-height:.94;letter-spacing:-.045em;font-weight:700;margin:0 0 26px;max-width:14ch}
+  h1 .thin{font-weight:300;color:rgba(243,241,236,.62)}
+  h1 .accent{color:var(--accent)}
+  .lede{max-width:44ch;color:#C6C1B9;font-size:clamp(15px,1.5vw,18px);line-height:1.65;margin:0 0 34px}
+  .cta-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .btn-lg{padding:14px 24px;font-size:14.5px}
+  .meta-line{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:46px;padding-top:18px;border-top:1px solid var(--line);
+             font-size:12.5px;color:var(--muted);letter-spacing:.04em}
+  .meta-line b{color:var(--fg);font-weight:600}
+
+  /* ---------- shared section ---------- */
+  section{position:relative}
+  .sec-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:18px;
+            padding:clamp(64px,9vw,120px) 0 40px;border-bottom:1px solid var(--line)}
+  .sec-tag{font-size:12px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);margin:0 0 14px}
+  .sec-head h2{font-size:clamp(28px,4vw,48px);line-height:1.06;letter-spacing:-.035em;margin:0;font-weight:650;max-width:20ch}
+  .sec-head p{max-width:34ch;margin:0;color:var(--muted);font-size:14.5px}
+
+  /* reveal */
+  .rv{opacity:0;transform:translateY(26px);transition:opacity .9s var(--ease),transform .9s var(--ease)}
+  .rv.in{opacity:1;transform:none}
+
+  /* ---------- pipeline ---------- */
+  .flow{display:grid;grid-template-columns:repeat(6,1fr);gap:0;margin:0;padding:0;list-style:none;border-bottom:1px solid var(--line)}
+  .flow li{position:relative;padding:34px 18px 40px 0;border-right:1px solid var(--line)}
+  .flow li:last-child{border-right:0}
+  .flow .num{font-size:11px;letter-spacing:.16em;color:var(--muted);display:block;margin-bottom:56px}
+  .flow .name{font-size:clamp(15px,1.6vw,19px);font-weight:600;letter-spacing:-.01em;display:block;margin-bottom:8px}
+  .flow .desc{font-size:12.5px;color:var(--muted);line-height:1.55;display:block;max-width:16ch}
+  .flow li::before{content:"";position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--accent);transition:width .7s var(--ease)}
+  .flow li.in::before{width:100%}
+
+  /* ---------- capability list ---------- */
+  .rows{list-style:none;margin:0;padding:0}
+  .row{display:grid;grid-template-columns:76px minmax(200px,1.05fr) 1.4fr;gap:clamp(16px,3vw,48px);
+       align-items:start;padding:clamp(26px,3.4vw,40px) 0;border-bottom:1px solid var(--line);
+       transition:padding-left .45s var(--ease),background .45s var(--ease);position:relative}
+  .row .idx{font-size:12px;letter-spacing:.16em;color:var(--muted);padding-top:6px;transition:color .4s}
+  .row h3{margin:0;font-size:clamp(19px,2.3vw,27px);font-weight:600;letter-spacing:-.025em;line-height:1.2}
+  .row p{margin:0;color:var(--muted);font-size:14px;line-height:1.72;max-width:56ch}
+  .row p em{font-style:normal;color:#D8D3CB}
+  .row:hover{padding-left:10px;background:linear-gradient(90deg,rgba(255,106,26,.05),transparent 62%)}
+  .row:hover .idx{color:var(--accent)}
+
+  /* ---------- compute band ---------- */
+  .band{display:grid;grid-template-columns:1.05fr .95fr;gap:clamp(28px,5vw,72px);align-items:center;
+        padding:clamp(56px,8vw,104px) 0;border-bottom:1px solid var(--line)}
+  .band-copy h3{font-size:clamp(26px,3.6vw,42px);line-height:1.1;letter-spacing:-.035em;margin:0 0 18px;font-weight:650;max-width:18ch}
+  .band-copy p{color:var(--muted);margin:0 0 26px;max-width:42ch;font-size:15px}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line)}
+  .stat{background:var(--bg);padding:20px 16px}
+  .stat .v{font-size:clamp(26px,3.4vw,38px);font-weight:650;letter-spacing:-.04em;line-height:1;display:block;margin-bottom:8px}
+  .stat .v span{color:var(--accent);font-size:.55em;vertical-align:top;margin-left:2px}
+  .stat .k{font-size:12px;color:var(--muted);letter-spacing:.03em;line-height:1.5}
+  .band-media{position:relative;aspect-ratio:4/3;overflow:hidden;border:1px solid var(--line);background:var(--bg-soft)}
+  .band-media img{width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02);
+                  transition:transform 1.2s var(--ease);filter:saturate(.9) contrast(1.05)}
+  .band-media:hover img{transform:scale(1.06)}
+  .band-media figcaption{position:absolute;left:0;right:0;bottom:0;padding:14px 16px;font-size:11.5px;letter-spacing:.12em;
+                          text-transform:uppercase;color:rgba(243,241,236,.72);background:linear-gradient(to top,rgba(11,11,12,.9),transparent)}
+
+  /* ---------- final cta ---------- */
+  .final{padding:clamp(72px,12vw,150px) 0 clamp(56px,8vw,90px);text-align:center;position:relative;overflow:hidden}
+  .final::before{content:"";position:absolute;left:50%;top:0;width:min(900px,120vw);height:520px;transform:translate(-50%,-58%);
+                  background:radial-gradient(50% 50% at 50% 50%,rgba(255,106,26,.16),transparent 70%);pointer-events:none}
+  .final h2{position:relative;font-size:clamp(32px,5.6vw,68px);line-height:1.03;letter-spacing:-.045em;margin:0 auto 20px;font-weight:700;max-width:18ch}
+  .final p{position:relative;color:var(--muted);margin:0 auto 34px;max-width:44ch;font-size:15px}
+  .final .cta-row{position:relative;justify-content:center}
+
+  footer{border-top:1px solid var(--line);padding:28px 0 40px;display:flex;flex-wrap:wrap;gap:14px 28px;
+         align-items:center;justify-content:space-between;font-size:12.5px;color:var(--muted)}
+  footer .links{display:flex;gap:20px;flex-wrap:wrap}
+  footer a:hover{color:var(--fg)}
+
+  @media (max-width:960px){
+    .flow{grid-template-columns:repeat(3,1fr)}
+    .flow li:nth-child(3n){border-right:0}
+    .flow .num{margin-bottom:34px}
+    .row{grid-template-columns:52px 1fr;gap:8px 18px}
+    .row p{grid-column:2}
+    .band{grid-template-columns:1fr;gap:32px}
+    .band-media{order:-1}
+  }
+  @media (max-width:680px){
+    .top nav{display:none}
+    .flow{grid-template-columns:repeat(2,1fr)}
+    .flow li:nth-child(2n){border-right:0}
+    .flow li{border-bottom:1px solid var(--line)}
+    h1{max-width:100%}
+    .stats{grid-template-columns:1fr}
+    .sec-head{padding-top:56px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none!important;transition-duration:.01ms!important}
+    .rv{opacity:1;transform:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="top" id="top">
+  <a class="brand" href="#top"><span class="glyph">W</span>WebToExeLhm</a>
+  <nav>
+    <a href="#pipeline">流水线</a>
+    <a href="#modules">能力</a>
+    <a href="#compute">算力</a>
+  </nav>
+  <a class="btn btn-primary" href="https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe">下载安装包</a>
+</header>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="hero-img" id="heroImg" role="img" aria-label="夜间运转的精密软件工厂车间"
+       style="background-image:url('https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=dark%20industrial%20software%20factory%20at%20night%2C%20precision%20CNC%20assembly%20line%20with%20glowing%20amber%20indicator%20lights%2C%20graphite%20metal%20texture%2C%20cinematic%20shallow%20depth%20of%20field%2C%20no%20text&image_size=landscape_16_9')"></div>
+  <div class="wrap hero-inner">
+    <div class="kicker"><span class="dot"></span>V8.2.0 · AI 软件工厂</div>
+    <h1 class="hero-title">一句话，<br /><span class="thin">造出一个</span>可执行<span class="accent">程序</span>。</h1>
+    <p class="lede">你不写代码。在右侧内嵌的网页大模型里描述需求，平台自动抓码、落盘、编译、验证、交付 —— 一条工业级流水线，把对话变成 Windows 上双击即用的程序。</p>
+    <div class="cta-row">
+      <a class="btn btn-primary btn-lg" href="https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe">下载 Windows 版</a>
+      <a class="btn btn-ghost btn-lg" href="#pipeline">看它怎么工作</a>
+    </div>
+    <div class="meta-line">
+      <span><b>零环境</b> 免安装工具链</span>
+      <span><b>C++ / Python / H5</b> 三种产物</span>
+      <span><b>Ed25519</b> 签名自动更新</span>
+      <span><b>Windows x64</b> · 8.2.0</span>
+    </div>
+  </div>
+</section>
+
+<!-- PIPELINE -->
+<section id="pipeline">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div>
+        <p class="sec-tag">Pipeline</p>
+        <h2>六个动作，一条不断点的传送带。</h2>
+      </div>
+      <p>每一环都有门禁。任何一步失败，上一步的检查点还在。</p>
+    </div>
+    <ol class="flow">
+      <li class="rv"><span class="num">01</span><span class="name">描述</span><span class="desc">用自然语言说清你要什么</span></li>
+      <li class="rv"><span class="num">02</span><span class="name">抓码</span><span class="desc">RPA 桥接内嵌网页，取回原始代码</span></li>
+      <li class="rv"><span class="num">03</span><span class="name">落盘</span><span class="desc">Draft &amp; Refine 缝合，写入工程骨架</span></li>
+      <li class="rv"><span class="num">04</span><span class="name">编译</span><span class="desc">本地 g++ / Python / H5 打包</span></li>
+      <li class="rv"><span class="num">05</span><span class="name">验证</span><span class="desc">verifyHooks 运行探针，实测产物</span></li>
+      <li class="rv"><span class="num">06</span><span class="name">交付</span><span class="desc">产物归档，失败自动回传重写</span></li>
+    </ol>
+  </div>
+</section>
+
+<!-- MODULES -->
+<section id="modules">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div>
+        <p class="sec-tag">Seven modules</p>
+        <h2>不是功能清单，是七个咬合的部件。</h2>
+      </div>
+      <p>从意图到产物，每一层都管自己那一段。</p>
+    </div>
+    <ul class="rows">
+      <li class="row rv">
+        <span class="idx">01</span>
+        <h3>核心流水线</h3>
+        <p>网页 → 可执行程序的主干道：<em>RPA 桥接</em>取码、<em>Draft &amp; Refine</em> 缝合、<em>verifyHooks</em> 验证、产物统一管理。编译报错自动回传 AI 重写，支持检查点一键回滚。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">02</span>
+        <h3>多智体意图大脑</h3>
+        <p>主脑 8 动作协议、感知四眼、结构化记忆召回、中途提问状态机与连读护栏 —— 先理解，再动手，需求模糊时主动问你，而不是猜。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">03</span>
+        <h3>万物皆可插件</h3>
+        <p>插件契约 v0.1、插件管家 Agent、主脑自主吞噬、LOLBins 黑名单、按需加载。扩展能力像装积木，而不是改内核。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">04</span>
+        <h3>本地 AI 算力总控台</h3>
+        <p>内置免 Key 免费池与自备私有 Key 多源聚合、auto 调度、断网与限流自动降级；私有源专属标识与优先调度，<em>429 / 超时自动回落到免费池</em>。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">05</span>
+        <h3>工具链与环境</h3>
+        <p>MinGW / Qt / Node / Python 自动检测、镜像源切换、环境体检、项目目录体检。你不用先装一堆东西，才能开始写第一行。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">06</span>
+        <h3>体验与安全</h3>
+        <p>启动屏、儿童模式、专业模式、开发者模式硬隔离，多 Tab 隔离、安全红线、运行仪表盘。把顺手和稳妥放在同一张桌上。</p>
+      </li>
+      <li class="row rv">
+        <span class="idx">07</span>
+        <h3>发版形态</h3>
+        <p>NSIS 安装包 + minisign Ed25519 签名、Gitee 发布通道、应用内自动更新；release 版启动最早期验签自身，被篡改即拒绝启动。</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<!-- COMPUTE -->
+<section id="compute">
+  <div class="wrap">
+    <div class="band">
+      <div class="band-copy rv">
+        <p class="sec-tag">Compute console</p>
+        <h3>断了网，流水线也不该停。</h3>
+        <p>统一算力调度台与极客保险箱：两套界面，数据同源。私有节点优先，限流与超时自动降级到内置免费池；调度台只看节点名称与健康度，不暴露 endpoint 和明文 Key。</p>
+        <div class="stats">
+          <div class="stat"><span class="v">28<span>+</span></span><span class="k">内置免 Key 免费模型</span></div>
+          <div class="stat"><span class="v">429</span><span class="k">限流自动降级</span></div>
+          <div class="stat"><span class="v">3<span>类</span></span><span class="k">C++ / Python / H5 产物</span></div>
+        </div>
+      </div>
+      <figure class="band-media rv" style="margin:0">
+        <img src="https://trae-api-cn.mchost.guru/api/ide/v1/text_to_image?prompt=macro%20close-up%20of%20machined%20aluminium%20surface%20with%20a%20single%20amber%20indicator%20light%20glowing%2C%20dark%20grey%20background%2C%20precision%20engineering%20texture%2C%20no%20text&image_size=portrait_4_3" alt="精密加工金属表面与琥珀色指示灯" loading="lazy" />
+        <figcaption>Hardware-grade · 产物可执行、可验证</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- FINAL -->
+<section class="final">
+  <div class="wrap">
+    <h2 class="rv">把下一句话，变成<br />你桌面上的一个 .exe。</h2>
+    <p class="rv">Windows x64 · 安装即用 · 更新自动签名校验</p>
+    <div class="cta-row rv">
+      <a class="btn btn-primary btn-lg" href="https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe">下载 WebToExeLhm 8.2.0</a>
+      <a class="btn btn-ghost btn-lg" href="https://gitee.com/WebToExe/WebToExeLhm" target="_blank" rel="noopener">查看仓库</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap" style="display:flex;flex-wrap:wrap;gap:14px 28px;align-items:center;justify-content:space-between;width:100%">
+    <span>© 2026 WebToExeLhm · AI 软件工厂</span>
+    <span class="links">
+      <a href="https://gitee.com/WebToExe/WebToExeLhm" target="_blank" rel="noopener">Gitee</a>
+      <a href="https://github.com/liuhongming88/WebToExe" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe">下载</a>
+    </span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var heroImg = document.getElementById('heroImg');
+  var top = document.getElementById('top');
+
+  requestAnimationFrame(function(){ heroImg.classList.add('on'); });
+
+  if(!reduce){
+    var heroTitle = document.querySelector('.hero-title');
+    var heroBits = [document.querySelector('.kicker'), heroTitle, document.querySelector('.lede'), document.querySelector('.cta-row'), document.querySelector('.meta-line')];
+    heroBits.forEach(function(el,i){
+      if(!el) return;
+      el.style.opacity = 0;
+      el.style.transform = 'translateY(18px)';
+      el.style.transition = 'opacity .9s cubic-bezier(.2,.7,.2,1) ' + (0.15 + i*0.11) + 's, transform .9s cubic-bezier(.2,.7,.2,1) ' + (0.15 + i*0.11) + 's';
+      requestAnimationFrame(function(){ requestAnimationFrame(function(){ el.style.opacity = 1; el.style.transform = 'none'; }); });
+    });
+  }
+
+  var io = new IntersectionObserver(function(entries){
+    entries.forEach(function(e){
+      if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); }
+    });
+  }, { rootMargin:'0px 0px -12% 0px', threshold:0.12 });
+  document.querySelectorAll('.rv').forEach(function(el,i){
+    el.style.transitionDelay = (Math.min(i%4,3) * 60) + 'ms';
+    io.observe(el);
+  });
+
+  var ticking = false;
+  function onScroll(){
+    var y = window.scrollY || 0;
+    top.classList.toggle('solid', y > 24);
+    if(!reduce && heroImg && y < window.innerHeight * 1.2){
+      heroImg.style.transform = 'translate3d(0,' + (y * 0.16) + 'px,0) scale(1.06)';
+    }
+    ticking = false;
+  }
+  window.addEventListener('scroll', function(){
+    if(!ticking){ requestAnimationFrame(onScroll); ticking = true; }
+  }, { passive:true });
+  onScroll();
+})();
+</script>
+</body>
+</html>

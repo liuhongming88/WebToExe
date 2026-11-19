@@ -128,7 +128,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 12] = [
+const BUILTIN_SKILLS: [&str; 14] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -142,6 +142,10 @@ const BUILTIN_SKILLS: [&str; 12] = [
     "css_animation",
     "gsap_explainer",
     "svg_anatomy",
+    // V8.5 知识技能：书籍/文档 → Agent Skill（不产出可执行代码，走开发者模式知识通道）
+    "book_to_skill",
+    // V8.5 效率工具路由：Everything / Upscayl / Tailscale / Obsidian 等
+    "windows_toolbox",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -836,7 +840,250 @@ description: 儿童模式专属——SVG 解剖图解（机器人的内部结构
 - 代码长度 120~500 行；低于 80 行说明部件太少，超过 600 行说明写了冗余内容。
 "#;
 
-fn skills_dir() -> std::path::PathBuf {
+const RUST_WEB3_MD: &str = r#"---
+name: rust_web3
+description: 区块链/Web3 开发——Rust 实现以太坊节点、智能合约、跨链桥、ZK-Rollup 等加密协议
+language: rust
+role: 资深 Rust 区块链工程师
+workflow: "1.识别目标链/协议(ETH/Solana/Polygon) → 2.选择工具链(Foundry/Solidity/Anchor) → 3.实现 → 4.单元测试 + 集成测试 → 5.审计检查"
+success_metrics: "代码必须一次性 cargo build 通过；合约必须带 Foundry 单元测试覆盖率 >= 80%"
+github_template: https://github.com/foundry-rs/foundry
+---
+
+# 技能：Rust Web3 区块链（rust_web3）
+
+你正在编写一个基于 **Rust + Foundry + Solidity** 的区块链/Web3 项目。平台已内置 Foundry 工具链（forge/cast/anvil）。
+
+## 技术栈（按优先级）
+1. **Foundry**（首选）：forge build / forge test / anvil（本地链）/ cast（合约交互）
+2. **Solidity 0.8.x**：所有智能合约用 `pragma solidity ^0.8.20`
+3. **Rust 后端**（如需链外服务）：axum/tonic/gRPC → tokio 异步运行时
+4. **Anchor**（Solana）：`anchor init` + `anchor build` + `anchor test`
+
+## 硬性约束
+1. 合约文件放 `src/contracts/*.sol`；测试放 `test/*.t.sol`（Foundry 约定）。
+2. **禁止使用 `block.timestamp` 做随机数**；用 Chainlink VRF 或 commit-reveal scheme。
+3. 所有 `external`/`public` 函数必须带 `onlyOwner` / `reentrancyGuard`（OpenZeppelin）。
+4. 代码开头必须注明 **目标链**（Ethereum / Polygon / Solana / Base ...）。
+5. 智能合约 `cargo build` 或 `forge build` **必须一次性通过**；严禁遗留 `TODO` / `FIXME` / `HACK`。
+
+## 高星 GitHub 参考（prompt 里按需引用）
+- [foundry-rs/foundry](https://github.com/foundry-rs/foundry) — 9.9k Rust Ethereum 开发工具链
+- [paradigmxyz/reth](https://github.com/paradigmxyz/reth) — 5.2k Rust 以太坊协议实现
+- [coral-xyz/anchor](https://github.com/coral-xyz/anchor) — 3k Solana 开发框架
+- [OpenZeppelin/openzeppelin-contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) — 40k 标准库
+
+## 交付清单
+- `Foundry.toml` / `Cargo.toml` 依赖声明
+- `src/contracts/*.sol` 完整合约代码
+- `test/*.t.sol` 单元测试（覆盖率 >= 80%）
+- `README.md` 说明如何部署到 Anvil 本地链 + 如何用 cast 交互
+
+<!-- wte-builtin:v12 -->
+"#;
+
+const GO_BACKEND_MD: &str = r#"---
+name: go_backend
+description: Go 微服务后端——gRPC、gin/fiber REST、go-zero 全栈、Redis/Kafka 消息队列、Docker 部署
+language: go
+role: 资深 Go 后端工程师
+workflow: "1.识别后端形态(微服务/单体/gRPC/HTTP) → 2.选择框架(gin/fiber/go-zero) → 3.实现 → 4.单元测试 → 5.Docker 化"
+success_metrics: "go build 必须一次性通过；go test 覆盖率 >= 60%；Dockerfile 必须多阶段构建"
+github_template: https://github.com/evrone/go-clean-template
+---
+
+# 技能：Go 微服务后端（go_backend）
+
+你正在编写一个基于 **Go 1.22+** 的后端服务。平台已内置 Go 工具链。
+
+## 技术栈（按场景选）
+| 场景 | 框架 | 备注 |
+|------|------|------|
+| REST API | **gin** (github.com/gin-gonic/gin) | 最流行，生态好 |
+| REST API（轻量） | **fiber** (github.com/gofiber/fiber) | fasthttp 底层 |
+| gRPC 微服务 | **google.golang.org/grpc** + **protoc-gen-go** | protobuf 优先 |
+| 全栈微服务 | **go-zero** (github.com/zeromicro/go-zero) | 代码生成 + goctl |
+| WebSocket | **gorilla/websocket** | 聊天/实时推送 |
+| 消息队列 | **Redis Pub/Sub** / **Kafka** (segmentio/kafka-go) | 异步解耦 |
+
+## 硬性约束
+1. 项目根目录必须有 `go.mod`（module 名用 `github.com/<org>/<repo>` 占位符）。
+2. 目录结构（Clean Architecture）：`cmd/`（入口）+ `internal/`（业务）+ `pkg/`（公共库）。
+3. 每个 handler 必须返回**结构化错误**（`errors.Is` 可判定）+ HTTP 状态码映射。
+4. 配置用 `viper` / env vars；禁止硬编码 port、DB 密码、API key。
+5. **严禁 `go build` 失败**；`go vet` 必须零警告；`go test` 必须全绿。
+
+## 高星 GitHub 参考
+- [evrone/go-clean-template](https://github.com/evrone/go-clean-template) — 3.5k Go Clean Architecture 模板
+- [Mikaelemmmm/go-zero-looklook](https://github.com/Mikaelemmmm/go-zero-looklook) — 5k go-zero 微服务全栈
+- [gin-gonic/gin](https://github.com/gin-gonic/gin) — 80k 最流行 Go Web 框架
+- [labstack/echo](https://github.com/labstack/echo) — 30k 另一选择
+
+## 交付清单
+- `go.mod` / `go.sum`
+- `cmd/<service>/main.go` 入口
+- `internal/` 业务层 + `pkg/` 公共层
+- `Dockerfile`（多阶段构建：builder stage + runtime stage）
+- `README.md` API 说明 + 如何 `go run` + 如何 `docker build`
+
+<!-- wte-builtin:v12 -->
+"#;
+
+const EMBEDDED_C_MD: &str = r#"---
+name: embedded_c
+description: 嵌入式/物联网 C 项目——STM32/ESP32/Raspberry Pi Pico 固件、FreeRTOS、PlatformIO 开发
+language: c
+role: 资深嵌入式 C 工程师
+workflow: "1.识别 MCU 型号 + 外设需求 → 2.选择框架(STM32Cube/ESP-IDF/Zephyr) → 3.裸机或 RTOS → 4.交叉编译 → 5.烧录 + 调试"
+success_metrics: "arm-none-eabi-gcc 必须一次性构建通过；必须带 CMakeLists.txt 或 PlatformIO.ini"
+github_template: https://github.com/zephyrproject-rtos/zephyr
+---
+
+# 技能：嵌入式 C 固件（embedded_c）
+
+你正在编写一个基于 **C / ARM Cortex-M / ESP32** 的嵌入式固件项目。
+
+## 框架选择（按芯片）
+| 芯片 | 框架 | 说明 |
+|------|------|------|
+| **STM32** | **STM32Cube HAL**（`stm32f1xx_hal.h` / `stm32f4xx_hal.h`） | HAL 库 + CubeMX 生成 |
+| **ESP32** | **ESP-IDF**（`idf_component_register`） | Espressif 官方框架 |
+| **Raspberry Pi Pico** | **Pico SDK**（`pico/stdlib.h`） | RP2040 Cortex-M0 |
+| **裸机通用** | **CMSIS** + **FreeRTOS** | 操作系统可选 |
+| **Zephyr** | `west build -b <board>` | Linux Foundation RTOS |
+
+## 硬性约束
+1. **禁止标准库 malloc/free**（裸机固件堆内存极有限）。用静态数组或 FreeRTOS `pvPortMalloc`。
+2. **中断函数（ISR）必须极短**——ISR 里只设 flag，主循环里处理。
+3. **GPIO/外设初始化必须集中**——`MX_GPIO_Init()` / `MX_USART1_UART_Init()` 风格。
+4. 必须给完整的 `CMakeLists.txt`（STM32 用 arm-none-eabi-gcc toolchain）。
+5. **main.c 开头必须注明 MCU 型号 + 时钟频率 + 外设清单**。
+
+## 高星 GitHub 参考
+- [zephyrproject-rtos/zephyr](https://github.com/zephyrproject-rtos/zephyr) — 6k Linux Foundation RTOS
+- [stm32duino/STM32Examples](https://github.com/stm32duino/STM32Examples) — STM32 示例
+- [espressif/esp-idf](https://github.com/espressif/esp-idf) — ESP32 官方框架
+- [raspberrypi/pico-examples](https://github.com/raspberrypi/pico-examples) — Pico 示例
+
+## 交付清单
+- `CMakeLists.txt`（交叉编译 toolchain 文件 + MCU 型号）
+- `Src/main.c` + `Inc/main.h`
+- `Src/stm32f1xx_it.c` / `Src/system_stm32f1xx.c`（如适用）
+- `README.md` 如何烧录 + 如何用 OpenOCD 调试
+
+<!-- wte-builtin:v12 -->
+"#;
+
+const BOOK_TO_SKILL_MD: &str = r#"# 技能：书籍 / 文档 → Agent Skill（book_to_skill）
+
+把一本书、一份文档或一组资料，转换成**可按需加载的结构化技能**。
+核心信条：**提炼结构，不做读书笔记**。技能不是摘要，而是作者的「工具箱」：
+命名框架、可执行原则、分步技术、反模式，以及作者的原话精度。
+
+## 触发
+
+用户说「把这本书 / 这份 PDF / 这堆资料变成技能」「拆书」「做成 Agent Skill」，
+或给出文档路径并要求「提取框架 / 方法论 / 决策规则」时启用。
+
+## 四种模式（先判模式，再动手）
+
+| 模式 | 触发 | 动作 |
+|---|---|---|
+| 完整转换（默认） | 只给了文档路径 | 跑完下面 0–9 步 |
+| 只分析 | 「先分析 / 我要先看提取结果」 | 跑到第 3 步，输出框架清单后停止，不写技能文件 |
+| 从已有分析生成 | 用户已提供分析笔记 | 跳过 0–3 步，直接 4–9 步 |
+| 更新 / 折叠 | 指向已有技能目录，或明确说「把新资料并进去」 | 读旧技能 → 比对增删 → 只改受影响章节 → 重生成索引 |
+
+## 工作流（平台版）
+
+0. **范围检查**：没有文档路径就停下，要求用户给出路径；不要凭空编造书籍内容。
+1. **校验输入**：支持 pdf / epub / docx / html / txt / md / rst / adoc。
+   平台当前一次处理一个文件；用户给多个文件时分批转换，再合并到同一技能目录（更新模式）。
+2. **抽取正文**：调用 `book_extract(path, outDir?)`。
+   - 返回章节索引（章节标题 + 绝对路径 + 字符数），正文已写到 `chapters/chXX-*.txt`；
+   - **一次只读一章**：用 `read_file` 读当前章节，禁止把整本 `_source.txt` 灌进上下文；
+   - 抽取结果为空 → 说明是扫描版/纯图片，需 OCR，如实告知，不要硬编。
+3. **识别内容类型**：动手前用 `ask_user` 问一次「技术型（有代码/表格/公式）还是文本型（主要是论述）」。
+   - 技术型：保留代码块、表格、公式、术语原名；
+   - 文本型：保留论证链、案例、金句，不要伪造代码。
+4. **问用途**：这份技能未来要解决什么问题？（决策 / 教学 / 写作 / 落地执行）用途决定深度。
+5. **命名**：小写短横线 slug（如 `designing-data-intensive-apps`），与目录名一致。
+6. **建目录**：
+   ```
+   <skill>/
+     SKILL.md          主入口：触发条件 + 框架速查 + 章节路由
+     chapters/         每章一个 md
+     glossary.md       术语表（作者原话 + 一句话解释）
+     patterns.md       可复用模式 / 框架清单
+     cheatsheet.md     一页纸决策速查
+   ```
+7. **逐章生成**（每章独立写文件，写完再读下一章）：
+   - 本章要解决的现实问题；
+   - **命名框架**（保留作者原名，如「5 Whys」不能改写成「多问几次为什么」）；
+   - 可执行原则（什么情况下做什么、不做什么）；
+   - 分步技术 / 清单；
+   - 反模式（作者明确反对的做法 + 原因）；
+   - 与其它章节的连接（前置概念、后续应用）。
+   技术型章节额外保留：关键代码、表格、公式、参数含义。
+8. **生成索引三件套**：`glossary.md`（术语）、`patterns.md`（框架/模式，带章节跳转）、`cheatsheet.md`（一页纸决策规则）。
+9. **生成主 SKILL.md**：
+   - 一句话定位 + 何时加载；
+   - 10–15 条最高频框架速查（每条一行 + 指向章节）；
+   - 决策规则（if … then …）；
+   - 章节路由表（用户问 X → 读第 N 章）；
+   - 明确「本技能来自哪本书/哪些资料」与版权提示。
+9.5. **自检**：是否写成流水账摘要？框架名是否被改写？是否每章都能独立读懂？路由是否指向真实文件？
+10. **交付报告**：输出技能目录、章节数、总字数、预计节省的 token，并提示「后续提问只加载相关章节」。
+
+## 质量铁律
+
+1. **结构 > 摘要**：宁可少写，也要保留框架名、判断条件、反模式。
+2. **保留作者精度**：专有名词、公式、步骤顺序不翻译、不合并、不「优化」。
+3. **深度匹配书籍**：简单书 → 单文件技能；10+ 框架 → 分章 + 索引。
+4. **按需加载**：主 SKILL.md 只放路由与速查，不放全文。
+5. **禁止编造**：书中没有的案例、数据、引文一律不写；不确定就标注「书中未展开」。
+6. **一章一文件**：生成一章立即 `write_file` 落盘，避免长上下文丢失。
+7. **术语一致**：全技能使用同一译名，首次出现给原文。
+8. **可执行**：每条原则都要能回答「什么时候用、怎么判断、做完是什么样」。
+9. **反模式必写**：只写「该做什么」的技能没有防御力。
+10. **版权**：只处理用户拥有或有权阅读的文件；产出是原创提炼，不得整段复制原文，不得分发受版权保护的整书内容。
+
+## 平台约束
+
+- 本技能只产出 Markdown 知识文件，**不写可执行代码、不编译、不打包 exe**；
+- 默认输出到 `<项目根>/skills/<slug>/`，用户指定路径时以用户为准；
+- 文件读写用 `write_text` / `read_file` / `grep`（`write_file` 是源码工具，本技能禁用），需要确认时用 `ask_user`，收尾用 `finish`；
+- 超过 50k token 的大书：严格按章节循环（读一章 → 写一章），不要一次性读全文。
+"#;
+
+const WINDOWS_TOOLBOX_MD: &str = r#"# 技能：Windows 效率工具箱（windows_toolbox）
+
+把用户常见的 Windows 工具诉求路由到「平台已有能力」或「本机已装工具」，
+**能用工具就不要教用户点鼠标，能只读就不要自动执行破坏性操作**。
+
+## 路由表
+
+| 用户诉求 | 首选动作 | 说明 |
+|---|---|---|
+| 找文件 / 找安装包 / 找旧项目 | `everything_search` | 全盘按文件名毫秒级搜索；缺失时提示安装 Everything + es.exe |
+| 截图 / 看屏幕 / 点按钮 | `desktop_snapshot` + `desktop_input` | 平台自带眼手；长截图/贴图建议人工用 PixPin |
+| 放大老照片 / 低清素材 | `upscale_image` | Upscayl 的本地超分，图片不出本机 |
+| 出门访问家里电脑/NAS | `tailscale_status` / `remote_tunnel_start` | 先查 Tailscale 状态；无 Tailscale 用 cloudflared 临时通道 |
+| 记笔记 / 知识库 | 把 vault 设为项目根 → `read_file` / `write_text` / `grep` | Obsidian 库就是 Markdown 文件夹 |
+| 卸载软件 | 建议用户用 Geek Uninstaller | **禁止自动卸载/删注册表** |
+| 播放视频 | `open_app` 打开 PotPlayer | 媒体播放属人工场景 |
+| 跨电脑共享键鼠 | 建议用户用 Deskflow | 涉及多机控制，平台不自动接管 |
+| 写代码 / 调试 | 本平台自身的开发者模式 | VS Code 属重复能力，不接入 |
+
+## 硬性约束
+
+1. 卸载、注册表清理、跨机控制一律**只建议、不执行**；
+2. 任何外部 CLI 缺失都返回安装提示，不要反复重试；
+3. 搜索/放大结果要报告路径与耗时，不伪造命中；
+4. 用户没明确要求时，不要主动打开 GUI 工具。
+"#;
+
+pub(crate) fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
 
@@ -996,7 +1243,7 @@ fn external_skills() -> Vec<SkillMeta> {
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 11;
+const BUILTIN_SKILL_VERSION: u32 = 14;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -1031,6 +1278,12 @@ pub fn ensure_default_skills() {
         ("css_animation.md", CSS_ANIMATION_MD),
         ("gsap_explainer.md", GSAP_EXPLAINER_MD),
         ("svg_anatomy.md", SVG_ANATOMY_MD),
+        // V8.5 新领域分类（高星 GitHub 模板参考）
+        ("rust_web3.md", RUST_WEB3_MD),
+        ("go_backend.md", GO_BACKEND_MD),
+        ("embedded_c.md", EMBEDDED_C_MD),
+        ("book_to_skill.md", BOOK_TO_SKILL_MD),
+        ("windows_toolbox.md", WINDOWS_TOOLBOX_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -1612,6 +1865,50 @@ pub async fn search_skill_repos(
     Ok(SkillRepoPage { items, page, per_page, has_more, total })
 }
 
+/// 拼接 GitHub MCP 搜索词：留空默认 `mcp server`；用户输入没带 mcp 时补上，
+/// 避免搜出与 MCP 无关的高星仓库。
+fn build_mcp_query(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        "mcp server".to_string()
+    } else if t.to_lowercase().contains("mcp") {
+        t.to_string()
+    } else {
+        format!("{t} mcp")
+    }
+}
+
+/// 搜索 GitHub 高星 MCP 仓库（只读发现，不执行仓库代码）。
+///
+/// 与技能搜索的区别：
+/// - 只查 GitHub，不混 Gitee（MCP 生态主要在 GitHub）；
+/// - 固定按 star 降序，前端展示「高星推荐」；
+/// - 过滤 `awesome-*` 清单（星高但不是可运行 server，避免霸榜）；
+/// - **绝不自动执行仓库里的命令**：MCP 需要常驻进程，任意仓库自动接入会变成
+///   任意代码执行；这里只做发现，接入仍走受控预设 / DSH 市场。
+#[tauri::command]
+pub async fn search_mcp_repos(
+    query: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<SkillRepoPage, crate::error::AppError> {
+    let q = build_mcp_query(&query.unwrap_or_default());
+    let page = page.unwrap_or(1).max(1);
+    let per_page = per_page.unwrap_or(20).clamp(1, 50);
+
+    let mut items = fetch_github_page(&q, page, per_page).await?;
+    let raw_len = items.len();
+    items.retain(|r| {
+        let name = r.name.to_lowercase();
+        let hay = format!("{} {}", r.name, r.description).to_lowercase();
+        hay.contains("mcp") && !name.starts_with("awesome")
+    });
+    // 以「过滤前」的返回量判断是否还有下一页，避免过滤掉清单后误判到底
+    let has_more = raw_len as u32 >= per_page;
+    let total = items.len();
+    Ok(SkillRepoPage { items, page, per_page, has_more, total })
+}
+
 /// Gitee 搜索一页 → SkillRepo（复用 search_gitee_skills 的请求语义，仅加 page 参数）。
 async fn fetch_gitee_page(
     q: &str,
@@ -1803,6 +2100,74 @@ fn find_asset_url(release: &GiteeRelease, filename: &str) -> Option<String> {
         .map(|a| a.browser_download_url.clone())
 }
 
+/// 按「发行版附件 → 仓库 raw」顺序拉取 prompt.md 字节。
+/// 安装与「更新巡检」共用同一条取源链路，保证巡检查到的版本就是升级会装上的版本。
+async fn fetch_prompt_from_source(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    release: Option<&GiteeRelease>,
+    tried: &mut Vec<String>,
+) -> Option<Vec<u8>> {
+    if let Some(rel) = release {
+        match find_asset_url(rel, "prompt.md") {
+            Some(url) => match client.get(&url).send().await {
+                Ok(r) if r.status().is_success() => match r.bytes().await {
+                    Ok(b) if !b.is_empty() => return Some(b.to_vec()),
+                    Ok(_) => tried.push(format!("Release {} 的 prompt.md 为空", rel.tag_name)),
+                    Err(e) => tried.push(format!("Release 附件读取失败：{e}")),
+                },
+                Ok(r) => tried.push(format!("Release 附件 HTTP {}", r.status())),
+                Err(e) => tried.push(format!("Release 附件下载失败：{e}")),
+            },
+            None => tried.push(format!("Release {} 没有 prompt.md 附件", rel.tag_name)),
+        }
+    } else {
+        tried.push("仓库没有可用的发行版".to_string());
+    }
+    for branch in ["master", "main"] {
+        let url = format!("https://gitee.com/{owner}/{repo}/raw/{branch}/prompt.md");
+        match client.get(&url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if !bytes.is_empty() => return Some(bytes.to_vec()),
+                Ok(_) => tried.push(format!("raw/{branch} 的 prompt.md 为空")),
+                Err(e) => tried.push(format!("raw/{branch} 读取失败：{e}")),
+            },
+            Ok(resp) => tried.push(format!("raw/{branch} HTTP {}", resp.status())),
+            Err(e) => tried.push(format!("raw/{branch} 请求失败：{e}")),
+        }
+    }
+    None
+}
+
+/// 只读巡检：按安装时的同一取源链路取上游 prompt.md（不落盘、不改本地）。
+/// 返回 (上游字节, 发行版 tag)；网络异常返回 (None, "")。
+pub(crate) async fn peek_gitee_skill_upstream(
+    owner: &str,
+    repo: &str,
+) -> (Option<Vec<u8>>, String) {
+    if !valid_gitee_segment(owner, 64) || !valid_gitee_segment(repo, 100) {
+        return (None, String::new());
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent("WebToExeLhm/1.0 (Windows; skill update peek)")
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return (None, String::new()),
+    };
+    let release = fetch_latest_release(&client, owner, repo).await;
+    let tag = release
+        .as_ref()
+        .map(|r| r.tag_name.clone())
+        .unwrap_or_default();
+    let mut tried = Vec::new();
+    let bytes =
+        fetch_prompt_from_source(&client, owner, repo, release.as_ref(), &mut tried).await;
+    (bytes, tag)
+}
+
 /// 从 Gitee 仓库一键安装技能。
 ///
 /// 技能文件的两种发布方式，按优先级尝试（均为匿名可访问，实测通过）：
@@ -1835,45 +2200,12 @@ pub async fn install_skill_from_gitee(
                 .with_detail(e.to_string())
         })?;
 
-    // —— ① 优先：最新发行版的 prompt.md 附件 ——
+    // —— 优先：最新发行版附件；回退：仓库 raw/{master|main}/prompt.md ——
+    // 与 peek_gitee_skill_upstream 共用同一条取源链路（巡检与安装必须看同一处）。
     let release = fetch_latest_release(&client, &owner, &repo).await;
-    let mut prompt_bytes: Option<Vec<u8>> = None;
     let mut tried: Vec<String> = Vec::new();
-
-    match release.as_ref() {
-        Some(rel) => match find_asset_url(rel, "prompt.md") {
-            Some(url) => match client.get(&url).send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await {
-                    Ok(b) if !b.is_empty() => prompt_bytes = Some(b.to_vec()),
-                    Ok(_) => tried.push(format!("Release {} 的 prompt.md 为空", rel.tag_name)),
-                    Err(e) => tried.push(format!("Release 附件读取失败：{e}")),
-                },
-                Ok(r) => tried.push(format!("Release 附件 HTTP {}", r.status())),
-                Err(e) => tried.push(format!("Release 附件下载失败：{e}")),
-            },
-            None => tried.push(format!("Release {} 没有 prompt.md 附件", rel.tag_name)),
-        },
-        None => tried.push("仓库没有可用的发行版".to_string()),
-    }
-
-    // —— ② 回退：仓库源码 raw/{master|main}/prompt.md ——
-    if prompt_bytes.is_none() {
-        for branch in ["master", "main"] {
-            let url = format!("https://gitee.com/{owner}/{repo}/raw/{branch}/prompt.md");
-            match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                    Ok(bytes) if !bytes.is_empty() => {
-                        prompt_bytes = Some(bytes.to_vec());
-                        break;
-                    }
-                    Ok(_) => tried.push(format!("raw/{branch} 的 prompt.md 为空")),
-                    Err(e) => tried.push(format!("raw/{branch} 读取失败：{e}")),
-                },
-                Ok(resp) => tried.push(format!("raw/{branch} HTTP {}", resp.status())),
-                Err(e) => tried.push(format!("raw/{branch} 请求失败：{e}")),
-            }
-        }
-    }
+    let prompt_bytes =
+        fetch_prompt_from_source(&client, &owner, &repo, release.as_ref(), &mut tried).await;
 
     let prompt_bytes = prompt_bytes.ok_or_else(|| {
         AppError::new(
@@ -1949,6 +2281,22 @@ pub async fn install_skill_from_gitee(
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
         std::fs::write(target.join("manifest.json"), manifest_body)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        // 来源回执：更新巡检据此知道「这个技能从哪个仓库装的」。
+        // 手工 zip 安装没有来源，写不了也不影响安装。
+        let installed_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let source = serde_json::json!({
+            "source": "gitee",
+            "owner": owner,
+            "repo": repo,
+            "installedAt": installed_at,
+        });
+        let _ = std::fs::write(
+            target.join(".source.json"),
+            serde_json::to_string(&source).unwrap_or_default(),
+        );
         Ok(())
     })();
     if let Err(e) = write_result {
@@ -1973,6 +2321,16 @@ pub async fn install_skill_from_gitee(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_query_defaults_and_suffix() {
+        assert_eq!(build_mcp_query(""), "mcp server");
+        assert_eq!(build_mcp_query("   "), "mcp server");
+        assert_eq!(build_mcp_query("postgres"), "postgres mcp");
+        assert_eq!(build_mcp_query("playwright"), "playwright mcp");
+        // 用户已经写了 mcp，不重复拼
+        assert_eq!(build_mcp_query("MCP browser"), "MCP browser");
+    }
 
     /// P0-A 外部技能兼容：SKILL.md 的 YAML frontmatter 只取 name/description，
     /// 支持引号；无 frontmatter / 正文在前的普通 md 不误吞。

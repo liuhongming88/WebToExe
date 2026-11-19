@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import {
   nameAlias,
@@ -8,6 +8,8 @@ import {
   activeMentionToken,
   mentionCandidates,
   highlightMentions,
+  mentionToken,
+  mergeExpertDocs,
   useEmployeeStore,
   type EmployeeMeta,
 } from "../src/stores/employee";
@@ -35,6 +37,107 @@ vi.mock("../src/api/invoke", () => ({
   api: { getPlugins: vi.fn(async () => []) },
   errMsg: (e: unknown) => String(e),
 }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("mentionToken（@ 菜单显示与插入共用）", () => {
+  it("导入专家优先用可解析别名，普通专家回落 nameAlias", () => {
+    expect(
+      mentionToken({ id: "wb_a", name: "阿客实验室·市场部", aliases: ["阿客实验室市场部"] }),
+    ).toBe("阿客实验室市场部");
+    expect(mentionToken({ id: "wb_b", name: "数据洞察 报表分析 流程规范", aliases: ["数据洞察报表分析流程规范"] }))
+      .toBe("数据洞察报表分析流程规范");
+    expect(mentionToken({ id: "wb_c", name: "编程专家" })).toBe("编程");
+  });
+
+  it("非法别名（仍含空格/符号）不会被插入", () => {
+    expect(mentionToken({ id: "x", name: "普通专家" })).toBe("普通");
+    expect(mentionToken({ id: "x", name: "普通专家", aliases: ["带 空格"] })).toBe("普通");
+  });
+});
+
+describe("loadEmployees 合并导入专家", () => {
+  it("运行时同时加载 experts.json 与 experts.ext.json，别名随清单进入 @ 路由", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("agent_registry.json")) {
+          return { ok: true, json: async () => ({ version: "t", agents: {} }) };
+        }
+        if (url.includes("experts.ext.json")) {
+          return {
+            ok: true,
+            json: async () => ({
+              experts: {
+                wb_x: {
+                  id: "wb_x",
+                  name: "测试导入专家",
+                  role: "测试角色",
+                  prompt: "测试人设",
+                  tags: ["编程开发"],
+                  aliases: ["测试导入"],
+                },
+              },
+            }),
+          };
+        }
+        if (url.includes("experts.json")) {
+          return {
+            ok: true,
+            json: async () => ({
+              experts: {
+                a: { id: "a", name: "内置专家", role: "内置", prompt: "内置人设", tags: ["需求"] },
+              },
+            }),
+          };
+        }
+        return { ok: false, json: async () => ({}) };
+      }),
+    );
+
+    const store = useEmployeeStore();
+    await store.loadEmployees();
+
+    expect(store.experts.map((e) => e.id)).toEqual(["a", "wb_x"]);
+    expect(store.expertPrompts.wb_x).toBe("测试人设");
+    const ext = store.experts.find((e) => e.id === "wb_x")!;
+    expect(ext.aliases).toEqual(["测试导入"]);
+    expect(resolveMention("测试导入", store.all)?.id).toBe("wb_x");
+  });
+});
+
+describe("mergeExpertDocs（内置 + 导入专家）", () => {
+  it("内置优先、导入追加，同 id / 同名去重，并带出垂类与别名", () => {
+    const builtin = {
+      experts: {
+        a: { id: "a", name: "需求澄清专家", prompt: "内置人设", tags: ["需求"] },
+      },
+    };
+    const ext = {
+      experts: {
+        a: { id: "a", name: "重复 id", prompt: "不应覆盖" },
+        b: {
+          id: "b",
+          name: "编程专家",
+          prompt: "导入人设",
+          tags: ["编程开发", "重构"],
+          aliases: ["编程专家Alias"],
+        },
+        c: { id: "c", name: "需求澄清专家", prompt: "同名不应重复" },
+      },
+    };
+    const out = mergeExpertDocs([builtin, ext]);
+    expect(out.experts.map((e) => e.id)).toEqual(["a", "b"]);
+    expect(out.prompts.a).toBe("内置人设");
+    expect(out.prompts.b).toBe("导入人设");
+    const b = out.experts.find((e) => e.id === "b")!;
+    expect(b.layer).toBe("L2");
+    expect(b.dept).toBe("专家池 · 编程开发");
+    expect(b.aliases).toEqual(["编程专家Alias"]);
+  });
+});
 
 beforeEach(() => {
   setActivePinia(createPinia());

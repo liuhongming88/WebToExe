@@ -480,6 +480,57 @@ async function probeScrapling() {
   }
 }
 
+// ---------- 🌐 采集引擎矩阵（10 个开源项目 + 内置引擎） ----------
+type WebEngine = Awaited<ReturnType<typeof api.webCapabilities>>["engines"][number];
+const webEngines = ref<WebEngine[]>([]);
+const webEnginesLoading = ref(false);
+const webTestUrl = ref("");
+const webTestEngine = ref("auto");
+const webTestBusy = ref(false);
+const webTestResult = ref<{ ok: boolean; engine: string; title: string | null; content: string; notes: string[] } | null>(null);
+
+async function probeWebCapabilities(force = false) {
+  webEnginesLoading.value = true;
+  try {
+    const caps = await api.webCapabilities(force);
+    webEngines.value = caps.engines ?? [];
+  } catch {
+    webEngines.value = [];
+  } finally {
+    webEnginesLoading.value = false;
+  }
+}
+
+async function testWebAcquire() {
+  const url = webTestUrl.value.trim();
+  if (!/^https?:\/\//i.test(url)) {
+    toast.push("请先填入 http/https 网址");
+    return;
+  }
+  webTestBusy.value = true;
+  webTestResult.value = null;
+  try {
+    const r = await api.webAcquire({
+      url,
+      engine: webTestEngine.value,
+      mode: "markdown",
+      timeoutSecs: 30,
+    });
+    webTestResult.value = {
+      ok: r.ok,
+      engine: r.engineName,
+      title: r.title,
+      content: r.content.slice(0, 1200),
+      notes: r.notes,
+    };
+    if (!r.ok) toast.push(r.notes[0] || "采集未返回内容");
+  } catch (e) {
+    toast.push(errMsg(e));
+  } finally {
+    webTestBusy.value = false;
+  }
+}
+
 /** 高级设置里保存成功后同步顶部状态 */
 function onBrainSaved(cfg: BrainConfig) {
   brain.value = cfg;
@@ -833,6 +884,7 @@ onMounted(() => {
     .finally(() => (brainLoading.value = false));
   void probeLocalGateway();
   void probeScrapling();
+  void probeWebCapabilities();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
   void federation.refresh();
   if (route.query.panel === "gateway-sources") {
@@ -1159,6 +1211,54 @@ async function clearCache() {
           </span>
           <button class="btn" @click="probeScrapling">重新探测</button>
         </div>
+      </div>
+    </details>
+
+    <div class="cat-title"><span>联网采集</span></div>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        🌐 采集引擎矩阵（10 个开源项目）
+      </summary>
+      <div class="panel-body">
+        <p class="hint">
+          平台统一走 <code>web_acquire</code>：自动在已安装/已启动的引擎里选最合适的一个。
+          灰灯引擎不影响使用，按提示安装后点「重新探测」即可启用。
+        </p>
+        <div class="engine-grid">
+          <div
+            v-for="e in webEngines"
+            :key="e.id"
+            class="engine-chip"
+            :class="{ ok: e.available }"
+            :title="e.installHint"
+          >
+            <span class="engine-dot"></span>
+            <span class="engine-name">{{ e.name }}</span>
+            <span class="engine-state">{{ e.available ? "可用" : "未安装" }}</span>
+            <span class="engine-line">{{ e.oneLine }}</span>
+          </div>
+        </div>
+        <p v-if="webEnginesLoading" class="hint">正在探测本机采集引擎…</p>
+        <div class="pf-row web-test-row">
+          <input
+            v-model="webTestUrl"
+            class="pf-input"
+            placeholder="https://example.com/article 或 .pdf 文档"
+            spellcheck="false"
+            @keyup.enter="testWebAcquire"
+          />
+          <select v-model="webTestEngine" class="pf-select web-engine-select">
+            <option value="auto">自动选择</option>
+            <option v-for="e in webEngines" :key="e.id" :value="e.id">{{ e.name }}</option>
+          </select>
+          <button class="btn" :disabled="webTestBusy" @click="testWebAcquire">
+            {{ webTestBusy ? "采集中…" : "测试采集" }}
+          </button>
+          <button class="btn" @click="probeWebCapabilities(true)">重新探测</button>
+        </div>
+        <pre v-if="webTestResult" class="web-test-result">{{ webTestResult.ok ? `引擎：${webTestResult.engine}\n标题：${webTestResult.title || "-"}\n\n${webTestResult.content}` : `采集失败：${webTestResult.notes.join("；")}` }}</pre>
       </div>
     </details>
 
@@ -1980,6 +2080,44 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .update-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
 .update-ok { font-size: 12px; color: var(--success); }
 .update-err { font-size: 12px; color: #ff9c9c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
+/* 采集引擎矩阵 */
+.engine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.engine-chip {
+  display: grid;
+  grid-template-columns: 8px 1fr auto;
+  gap: 2px 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-base);
+  opacity: 0.62;
+}
+.engine-chip.ok { opacity: 1; border-color: color-mix(in srgb, var(--success) 45%, var(--border-color)); }
+.engine-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--text-muted);
+}
+.engine-chip.ok .engine-dot { background: var(--success); box-shadow: 0 0 6px var(--success); }
+.engine-name { font-size: 12.5px; font-weight: 600; color: var(--text-main); }
+.engine-state { font-size: 11px; color: var(--text-muted); }
+.engine-chip.ok .engine-state { color: var(--success); }
+.engine-line {
+  grid-column: 2 / 4; font-size: 11.5px; line-height: 1.5; color: var(--text-muted);
+}
+.web-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.web-engine-select { max-width: 180px; }
+.web-test-result {
+  margin-top: 10px; max-height: 260px; overflow: auto;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 8px;
+  padding: 10px 12px; font-family: Consolas, monospace; font-size: 11.5px;
+  line-height: 1.6; color: var(--text-main); white-space: pre-wrap; word-break: break-word;
+}
 /* 新版本弹窗 */
 .update-mask {
   position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;

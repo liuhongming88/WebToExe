@@ -55,6 +55,15 @@
     _cleanupJobs.length = 0;
   };
   function onCleanup(fn) { _cleanupJobs.push(fn); }
+  /**
+   * 注册 document 级监听并纳入 cleanup。
+   * 同一文档重复注入（导航兜底 / 手动刷新桥接）时，旧监听必须先摘掉，
+   * 否则会出现多个桥接同时抢 Enter、重复回传提交意图的问题。
+   */
+  function onDoc(type, fn, opts) {
+    document.addEventListener(type, fn, opts);
+    onCleanup(function () { document.removeEventListener(type, fn, opts); });
+  }
 
   // ---------- 宿主主题：中间网页强制跟随平台深/浅色 ----------
   // 三件套（弃用 filter:invert 反色方案——图片/渐变会被染坏，观感不可控）：
@@ -779,6 +788,16 @@
   let suppressUser = false;   // 平台自动发送期间抑制「用户手动提问」检测
   let suppressTimer = null;
   let tickTimer = null;
+  // 平台接管：true 时网页输入框的手动发送会被拦下，先交给平台注入系统协议再统一发送。
+  // 由 Rust set_web_takeover 命令在专业模式挂载后开启；默认 false，保持纯网页聊天可用。
+  let takeOverUserSend = false;
+  let lastSubmitIntentText = "";
+  let lastSubmitIntentAt = 0;
+  // 已拦截、等待平台处理中的提交：期间再次回车/点发送必须继续拦下，
+  // 否则用户等不及会重复提交，平台会并行跑出两条任务（实测 8 秒内双发）。
+  let submitHeld = false;
+  let submitHeldAt = 0;
+  const SUBMIT_HOLD_MS = 90000;
 
   // 分段发送队列（长文本防断层）
   let parts = [];
@@ -978,16 +997,63 @@
     status("user-prompt", "检测到网页内手动提问");
   }
 
-  document.addEventListener("keydown", function (e) {
+  /**
+   * 接管模式下的「拦截提交」：不真正发给网页 AI，只把原文回传平台。
+   * 平台完成需求分析 / 技能挂载后，会用 sendPrompt 把「协议 + 原话」统一发出去；
+   * 因此这里不能 snapshot、不能推进 promptSeq，基线由平台那次 sendPrompt 建立。
+   */
+  function userSubmitIntent(text) {
+    const t = String(text == null ? "" : text).trim();
+    if (t.length < 4) return; // 与 userPrompt 同门槛：过短内容不当作新需求
+    const now = Date.now();
+    // 平台还在处理上一条：继续拦截，绝不再发第二条并行任务
+    if (submitHeld && now - submitHeldAt < SUBMIT_HOLD_MS) {
+      status("user-submit-waiting", "上一条需求仍在处理中，请稍候…");
+      return;
+    }
+    // 回车 + 点击发送可能连触发两次，1.5s 内同文本只回传一次
+    if (t === lastSubmitIntentText && now - lastSubmitIntentAt < 1500) return;
+    submitHeld = true;
+    submitHeldAt = now;
+    lastSubmitIntentText = t;
+    lastSubmitIntentAt = now;
+    emit("web-ai-user-submit", { text: t.slice(0, 500), ts: now });
+    status("user-submit-held", "已拦下网页发送，平台正在注入协议…");
+  }
+
+  /** 平台处理结束（已发送 / 明确不发送 / 失败）时释放提交锁，允许用户发下一条 */
+  function releaseSubmitHold() {
+    submitHeld = false;
+    submitHeldAt = 0;
+    return true;
+  }
+
+  /** 手动发送的统一入口：接管开启则拦截，否则维持原来的「已发送后被动接管」 */
+  function handleUserSend(e, text) {
+    const t = String(text == null ? "" : text).trim();
+    // 过短内容（确认、单个数字等）不是新需求：无论是否接管都必须放行，不能把用户的话吞掉
+    if (!takeOverUserSend || t.length < 4) {
+      userPrompt(t);
+      return;
+    }
+    // 阻止网页 AI 自己的发送链路（React/Vue 根监听也会被 stopImmediatePropagation 截断）
+    try {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    } catch (_) {}
+    userSubmitIntent(text);
+  }
+
+  onDoc("keydown", function (e) {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     if (suppressUser || !isComposer(e.target)) return;
     // 只认主输入框：搜索框、重命名会话等其它输入控件的回车不能触发托管
     if (e.target !== findInput()) return;
     const v = valueOf(e.target).trim();
-    if (v) userPrompt(v);
+    if (v) handleUserSend(e, v);
   }, true);
 
-  document.addEventListener("click", function (e) {
+  onDoc("click", function (e) {
     if (suppressUser) return;
     const target = e.target && e.target.closest
       ? e.target.closest('button, [role="button"], [aria-label]')
@@ -1001,7 +1067,7 @@
       target === sendBtn || (sendBtn && sendBtn.contains(target));
     if (!isSend) return;
     const v = valueOf(el).trim();
-    if (v) userPrompt(v);
+    if (v) handleUserSend(e, v);
   }, true);
 
   // ---------- 手动复制：指哪打哪的精准提取 ----------
@@ -1071,7 +1137,7 @@
     return raw.replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").trim();
   }
 
-  document.addEventListener("click", function (e) {
+  onDoc("click", function (e) {
     const btn = isCopyButton(e.target);
     if (!btn) return;
     const box = findCodeBox(btn);
@@ -3270,7 +3336,25 @@
   function cleared(el) {
     const target = el && el.isConnected ? el : findInput();
     if (!target) return true;
-    return String(valueOf(target) || "").trim() === "";
+    const raw = String(valueOf(target) || "")
+      .replace(/[\u200b\uFEFF]/g, "")
+      .trim();
+    if (!raw) return true;
+    // 富文本编辑器清空后常留 <br> / <p><br></p> / &nbsp;，不能当成「还有内容」
+    const text = raw
+      .replace(/<br\s*\/?>/gi, "")
+      .replace(/<[^>]*>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/\s+/g, "")
+      .trim();
+    if (!text) return true;
+    // 某些站点把 placeholder 当内容读出来，同样视为空
+    const ph = String(
+      (target.getAttribute &&
+        (target.getAttribute("data-placeholder") || target.getAttribute("placeholder"))) ||
+        "",
+    ).trim();
+    return !!ph && text === ph.replace(/\s+/g, "");
   }
 
   /** 归一化空白：富文本会插入多余换行/空格，比较前统一压缩 */
@@ -3617,6 +3701,9 @@
     firstTokenSent = false;
     lastGrowthReported = 0;
     replyErrorReported = false;
+    // 平台已真正开始发送：解除「等待处理」锁
+    submitHeld = false;
+    submitHeldAt = 0;
     // 平台代发期间不把这次输入当成「用户手动提问」
     suppressUser = true;
     if (suppressTimer) clearTimeout(suppressTimer);
@@ -4025,6 +4112,23 @@
     const tried = [];
     /** 文本是否已确认真的写进网页输入框：发送成功判定（输入框清空）以此为前提 */
     let injectedVerified = false;
+    /**
+     * 本轮发送基线：以 deliver 开始时的回复区长度为基准，而不是每次 fill 后重设。
+     * 真机 21:38 教训：首条已经发出并开始出字，确认逻辑却把「输入框被网页清空」
+     * 误判成「注入失败」→ 真实粘贴又发一遍；第二次 fill 把基线重置到已增长的回复上，
+     * 2 秒内只多了 15 字（<20）就误报 send-failed → 自愈刷新打断正在生成的回答。
+     */
+    const replyBaseline = (function () {
+      try { return String(replyText() || "").length; } catch (e) { return 0; }
+    })();
+    /** 本轮是否已确认送达：一旦置位，所有等待/重试/失败分支立即停手，杜绝重复发送 */
+    let sendSettled = false;
+    /** 本轮是否已经执行过发送动作（点击/回车/真实粘贴）：用于把「发送后输入框清空」判成成功 */
+    let sendAttempted = false;
+    /** 回复区相对本轮基线是否已增长（≥20 字）——网页已经在回答的铁证 */
+    const replyGrew = function () {
+      try { return String(replyText() || "").length > replyBaseline + 20; } catch (e) { return false; }
+    };
 
     const reportFail = function (el) {
       const detail = "已试 " + (tried.join("+") || "-") + " | " + describeEl(el) + " | " + describeButtons(el);
@@ -4034,6 +4138,8 @@
 
     /** 统一的「已发送」收尾：解除人工抑制并回传状态（真实回车/点击/回车兜底都走这里） */
     const markSent = function (label) {
+      if (sendSettled) return; // 幂等：首条已送达后，后续并发路径一律静默退出
+      sendSettled = true;
       suppressUser = false;
       if (suppressTimer) {
         clearTimeout(suppressTimer);
@@ -4047,6 +4153,12 @@
       let n = 0;
       let thinkingWaitCount = 0;
       const tickFn = function () {
+        if (sendSettled) return;
+        // 回复区相对本轮基线增长 = 网页已经在回答，比「输入框清空」更可靠（千问/豆包常不清空）
+        if (replyGrew()) {
+          markSent("回复已增长");
+          return;
+        }
         // 只有「确认文本写进网页后又被清空」才算发送成功。
         // 注入失败时输入框本来就是空的，若不看这个前提就会误报「已发送」，白等 45 秒再切站。
         if (injectedVerified && cleared(el)) {
@@ -4082,6 +4194,7 @@
 
     // 最后兜底：轮流点击输入框附近最像发送键的 3 个控件（防止站点改版导致按钮识别失败）
     const forceSend = function (el) {
+      if (sendSettled) return;
       const near = nearClickables(el).filter(function (b) {
         return !isDisabled(b) && !NEGATIVE_LABEL.test(labelOf(b));
       });
@@ -4100,6 +4213,8 @@
     };
 
     const attemptSubmit = function (el) {
+      if (sendSettled) return;
+      sendAttempted = true;
       try {
         if (el.form && el.form.requestSubmit) {
           console.log("[WTE] try form.requestSubmit");
@@ -4115,6 +4230,8 @@
     };
 
     const attemptEnter = function (el) {
+      if (sendSettled) return;
+      sendAttempted = true;
       console.log("[WTE] retry with Enter");
       pressEnter(el);
       status("press-enter", "发送按钮未生效，改用回车重试");
@@ -4122,6 +4239,7 @@
     };
 
     const attempt = function () {
+      if (sendSettled) return;
       // 人工接管优先：有安全验证一律暂停，不注入、不发送、不切站
       if (detectCaptcha()) {
         setTimeout(attempt, 1500);
@@ -4223,6 +4341,7 @@
        */
       const acceptFilled = function (el) {
         injectedVerified = true;
+        sendAttempted = true; // 从这里开始一定会执行发送动作，供「发送后清空」判定使用
         const gotText = String(valueOf(el) || "");
         console.log("[WTE] composer", describeEl(el), "filled:true len:", gotText.length);
         status("filled", "已填入提示词（" + describeEl(el) + "）");
@@ -4232,6 +4351,14 @@
         lastReplyLen = lastReplyText.length;
 
         const failSend = function () {
+          if (sendSettled) return;
+          // 假失败防线：输入框没清空，但回复区已明显增长 = 消息其实已经送达并开始回答。
+          // 21:38 真机就是在这里误报，随后触发自愈刷新，把正在生成的答案打断。
+          if (replyGrew()) {
+            console.log("[WTE] send-failed suppressed: reply grew");
+            markSent("回复已增长");
+            return;
+          }
           console.log("[WTE] send failed: composer not cleared");
           // 分段队列必须就地终止：某一段根本发不出去时，继续发后面每一段只会
           // 反复清空/填入同一个输入框、白烧站点风控额度，用户看到的是"8 段全失败"。
@@ -4251,15 +4378,12 @@
         // 每 200ms 轮询「输入框是否被清空」；点击发送满 2 秒未清空 → 改用真实回车再给 2 秒
         // 真机 11-19 04:39：豆包已开始输出（首字 12s、+143 字），输入框却没被清空，
         // 平台据此判「发送失败」→ 触发自愈 → 选择器被改坏 → 整轮报废。
-        // 所以判据不能只有「清空」：回复区比填充时变长同样是铁证（网页已经在回答了）。
-        const replyGrewAfterFill = function () {
-          try {
-            return String(replyText() || "").length > lastReplyLen + 20;
-          } catch (e) {
-            return false;
-          }
-        };
+        // 所以判据不能只有「清空」：回复区比**本轮 deliver 开始**时变长同样是铁证。
+        // 注意：这里必须用 deliver 基线，不能每次 fill 后重置 lastReplyLen——
+        // 第二次真实粘贴会把基线重置到已增长的回复上，随后正常的 +15 字增长就检测不到。
+        const replyGrewAfterFill = replyGrew;
         const waitCleared = function (left, how) {
+          if (sendSettled) return;
           if (cleared(el) || replyGrewAfterFill()) {
             if (!cleared(el)) {
               console.log("[WTE] composer not cleared but reply grew -> treat as sent");
@@ -4272,8 +4396,11 @@
             return;
           }
           if (how === "点击发送") {
+            // 点击没反应：先再看一眼回复区，已经在出字就绝不补发（补发会重复提问）
+            if (replyGrew()) { markSent("回复已增长"); return; }
             // 点击没反应：把焦点交还输入框，再请求 OS 级真实回车（豆包/千问都吃这一套）
             try { el.focus(); } catch (e) { /* ignore */ }
+            sendAttempted = true;
             emit("web-ai-realenter", { seq: promptSeq, ts: Date.now() });
             status("press-enter", "点击发送未生效，已改用系统级真实回车");
             waitCleared(10, "真实回车");
@@ -4284,12 +4411,14 @@
 
         const btn = findSendButton(el);
         if (btn && !isDisabled(btn)) {
+          sendAttempted = true;
           activate(btn);
           status("click-send", "已点击发送按钮，等待输入框清空确认…");
           setTimeout(function () { waitCleared(10, "点击发送"); }, 200);
           return;
         }
         // 没找到按钮或按钮禁用：直接走系统级真实回车
+        sendAttempted = true;
         emit("web-ai-realenter", { seq: promptSeq, ts: Date.now() });
         waitCleared(10, "真实回车");
       };
@@ -4299,6 +4428,12 @@
        * 之后富文本编辑器异步渲染 HTML，最多等 5 秒（25 × 200ms）。
        */
       const waitRealPaste = function (target, want, left) {
+        if (sendSettled) return;
+        if (replyGrew()) {
+          console.log("[WTE] real paste skipped: reply already growing");
+          markSent("回复已增长");
+          return;
+        }
         const el2 = target && target.isConnected ? target : (findInput() || target);
         if (containsText(valueOf(el2), want)) {
           acceptFilled(el2);
@@ -4318,9 +4453,23 @@
        * 真实粘贴也进不去才如实报 inject-failed —— 绝不把「输入框本来就是空的」当成「已发送」。
        */
       const confirmInjected = function (retryLeft) {
+        if (sendSettled) return;
+        // 回复区已经出字：消息其实早送出去了，绝不能再走真实粘贴补发一遍
+        if (replyGrew()) {
+          console.log("[WTE] inject verify skipped: reply already growing");
+          markSent("回复已增长");
+          return;
+        }
         const gotText = String(valueOf(el) || "");
         if (containsText(gotText, text)) {
           acceptFilled(el);
+          return;
+        }
+        // 已经执行过发送动作，且输入框现在是空的 —— 这是网页接收发送后的正常清空，
+        // 不是注入失败；再补一次真实粘贴只会把同一条需求发两遍。
+        if (!gotText.trim() && sendAttempted) {
+          console.log("[WTE] composer empty after send attempt -> treat as sent");
+          markSent("发送后输入框已清空");
           return;
         }
         if (retryLeft > 0) {
@@ -4506,9 +4655,26 @@
   }
 
   /**
+   * 长文本兜底：单条消息优先，超过硬上限才分段。
+   * 分段发送会让网页 AI 在 Part 1/4 就开始作答，后续几段再插进去会彻底打乱上下文；
+   * 主流站点单条能吃下数千字，只有真正的超长文本（>8000 字）才值得分段。
+   */
+  function fallbackLongSend(text, list, segments, reason) {
+    const SINGLE_HARD_LIMIT = 8000;
+    if (text.length <= SINGLE_HARD_LIMIT) {
+      status("upload-unavailable", reason + "，改为单条发送（" + text.length + " 字）");
+      sendPrompt(text);
+      return;
+    }
+    status("upload-unavailable", reason + "，文本过长，改为分段发送（共 " + (segments || list.length) + " 段）");
+    sendPromptParts(list);
+  }
+
+  /**
    * 长文本优先走「临时文件 + 网页文件输入框」：
    * Rust 已把完整文本写入临时文件，这里用文本内容构造同名 File 注入 input[type=file]，
-   * 成功则只发一句短指令让 AI 阅读附件；找不到文件入口或注入失败时退回分段发送。
+   * 成功则只发一句短指令让 AI 阅读附件；找不到文件入口或注入失败时，
+   * 先按单条消息发送（<=8000 字），只有真正超长才退回分段。
    */
   function sendPromptWithFile(instruction, fileName, content, fallbackParts) {
     // 限流页绝不注入（附件/分段都不行），先报 site-limited 让前端换站
@@ -4529,8 +4695,7 @@
       let realTotal = 0;
       const size = partChunkSize();
       list.forEach(function (seg) { realTotal += splitText(seg, size).length; });
-      status("upload-unavailable", "网页没有文件入口，改为分段发送（共 " + (realTotal || list.length) + " 段）");
-      sendPromptParts(list);
+      fallbackLongSend(text, list, realTotal || list.length, "网页没有文件入口");
       return false;
     }
     try {
@@ -4540,8 +4705,7 @@
       target.dispatchEvent(new Event("input", { bubbles: true }));
       target.dispatchEvent(new Event("change", { bubbles: true }));
       if (!target.files || target.files.length === 0) {
-        status("upload-failed", "文件未进入网页附件框，改为分段发送（共 " + list.length + " 段）");
-        sendPromptParts(list);
+        fallbackLongSend(text, list, list.length, "文件未进入网页附件框");
         return false;
       }
       status("file-attached", "已附加长文本文件：" + String(fileName || "webtoexe-prompt.txt"));
@@ -4550,8 +4714,7 @@
       }, 1200);
       return true;
     } catch (e) {
-      status("upload-failed", "附加文件失败，改为分段发送（共 " + list.length + " 段）");
-      sendPromptParts(list);
+      fallbackLongSend(text, list, list.length, "附加文件失败");
       return false;
     }
   }
@@ -4718,6 +4881,18 @@
     reportDom: reportDom,
     /** 手动/超时兜底：立即全页扫描代码块并回传（web-ai-code 事件） */
     forceExtract: forceExtract,
+    /**
+     * 输入框接管开关（专业模式挂载后由 Rust set_web_takeover 打开）：
+     * true = 网页内手动发送先拦下，交由平台注入协议后统一发送；
+     * false = 保持纯网页聊天（发送后平台再被动接管）。
+     */
+    setTakeOver: function (flag) {
+      takeOverUserSend = !!flag;
+      return takeOverUserSend;
+    },
+    getTakeOver: function () { return takeOverUserSend; },
+    /** 平台处理结束（含 MCP/闲聊不发送、失败兜底）时释放提交锁 */
+    releaseSubmitHold: releaseSubmitHold,
     /** 拟人化发送节奏：fast（极速）| normal（正常，默认）| slow（慢速演示） */
     setSpeed: setSpeed,
     getSpeed: function () { return "normal"; },

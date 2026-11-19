@@ -13,13 +13,14 @@ use serde_json::{json, Value};
 
 use crate::commands::plugins;
 use crate::error::AppError;
-use crate::gateway::{self, catalog, health, ratelimit};
+use crate::gateway::{self, budget, catalog, health, ratelimit};
 
 /// 读取免费模型渠道的健康度 + 频控快照。
 #[tauri::command]
 pub fn gateway_provider_health() -> serde_json::Value {
     let pool = health::global();
     let ledger = ratelimit::global();
+    let budget_ledger = budget::global();
     let (Some(pool), Some(ledger)) = (pool, ledger) else {
         return json!({
             "ok": false,
@@ -28,7 +29,7 @@ pub fn gateway_provider_health() -> serde_json::Value {
             "note": "网关尚未启动（健康度池未注册）",
         });
     };
-    let providers = pool.snapshot_all();
+    let providers = pool.snapshot_all(budget_ledger.map(|b| b.as_ref()));
     let ids: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
     let rate = ledger.snapshot(&ids);
     json!({

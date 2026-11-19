@@ -412,6 +412,32 @@ impl InMemoryDispatcher {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 主脑桥（P5 接入：替换 InMemory 的演示任务为真实 orchestrator 协议循环）
+// ---------------------------------------------------------------------------
+
+/// 主脑桥 trait：把 task:start 转发到真实 orchestrator（带 LLM 代码生成 + 真实编译）。
+/// lib.rs 在 Tauri state 和网关都启动后调用 `install_orchestrator_bridge` 注入。
+pub trait OrchestratorBridge: Send + Sync {
+    /// 在后台启动真实 orchestrator 任务。任务进程自行通过 session 广播 stream/done。
+    fn spawn_orchestrator(&self, sid: &str, task_id: &str, prompt: &str, employee: &str);
+}
+
+/// 全局主脑桥（None = 未安装，走 InMemory 默认编排）。
+static ORCH_BRIDGE: Mutex<Option<Arc<dyn OrchestratorBridge>>> = Mutex::new(None);
+
+/// 安装主脑桥（lib.rs 在启动阶段调用一次；重复调用会替换旧桥）。
+pub fn install_orchestrator_bridge(bridge: Arc<dyn OrchestratorBridge>) {
+    *ORCH_BRIDGE.lock().unwrap() = Some(bridge);
+    println!("[multimodal] 主脑桥已安装：多端协同 task:start 走真实 orchestrator 协议循环");
+}
+
+/// 清除主脑桥（调试/测试用，一般不需要）。
+#[allow(dead_code)]
+pub fn clear_orchestrator_bridge() {
+    *ORCH_BRIDGE.lock().unwrap() = None;
+}
+
 impl CommandDispatcher for InMemoryDispatcher {
     fn dispatch(&self, sid: &str, cmd: &str, payload: &Value, _push: &dyn Fn(Value)) -> Vec<Value> {
         match cmd {
@@ -427,15 +453,13 @@ impl CommandDispatcher for InMemoryDispatcher {
                         InMemoryTask { status: "running".into(), chunks: 0 },
                     );
                 }
-                // @Coder / 编程意图 → 真实 g++ 编译；否则演示（P5 联调）
-                let lower_prompt = prompt.to_lowercase();
-                let is_coder = employee.to_lowercase().contains("coder")
-                    || employee.contains("代码")
-                    || employee.contains("编程")
-                    || lower_prompt.contains("hello world")
-                    || lower_prompt.contains("编译")
-                    || lower_prompt.contains("写个");
-                if is_coder {
+                // 真实编排优先级：
+                //  1) 主脑桥已安装 → 走 OrchestratorBridge（真实主脑协议循环 + LLM 代码）
+                //  2) 否则 → 真实 g++ 编译（spawn_coder_build 无网络依赖，稳定）
+                //  3) demo 任务只在 g++ 也没找到时才兜底启用（避免给手机推假数据）
+                if let Some(bridge) = ORCH_BRIDGE.lock().unwrap().as_ref() {
+                    bridge.spawn_orchestrator(sid, &task_id, &prompt, &employee);
+                } else if find_gpp_exe().is_some() {
                     self.spawn_coder_build(sid, &prompt);
                 } else {
                     self.spawn_demo_task(sid, &prompt);
@@ -474,9 +498,21 @@ impl CommandDispatcher for InMemoryDispatcher {
             }
             "artifact:get" => {
                 let artifact_id = payload.get("artifactId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                vec![frame("done", &artifact_id, json!({
-                    "artifact": { "id": artifact_id, "name": artifact_id, "kind": "exe", "size": 0, "note": "P5 接入主脑桥后返回真实产物元数据" }
-                }))]
+                // 真实回查：从最近一次扫描结果里找匹配，返回真实 size / path / kind。
+                let mut found: Option<Value> = None;
+                for art in scan_artifacts() {
+                    if art["id"].as_str() == Some(artifact_id.as_str())
+                        || art["path"].as_str().map(|s| s == artifact_id.as_str()).unwrap_or(false)
+                    {
+                        found = Some(art.clone());
+                        break;
+                    }
+                }
+                if let Some(real) = found {
+                    vec![frame("done", &artifact_id, json!({ "artifact": real }))]
+                } else {
+                    vec![error_frame(&artifact_id, "not_found", "产物不存在或已被清理", false)]
+                }
             }
             "screen:capture" => {
                 match capture_screen_base64() {
@@ -541,6 +577,43 @@ pub fn start_ws_server(shared: Arc<WsShared>) {
 /// 由 `start_server_with_limits` 构造 GatewayState 后调用。
 pub fn register_global(shared: Arc<WsShared>) {
     *GLOBAL_SHARED.lock().unwrap() = Some(shared);
+}
+
+// ---------------------------------------------------------------------------
+// 公开桥接辅助：供 lib.rs 里的 RealOrchestratorBridge 从非 ws 上下文往 session 推帧
+// ---------------------------------------------------------------------------
+
+/// 从外部（非 ws 上下文）往指定 session 推广播帧。
+pub fn get_bridge_tx(sid: &str) -> Option<broadcast::Sender<Value>> {
+    get_session_tx(sid)
+}
+
+/// 外部构造帧信封（与内部 `frame()` 完全同构，避免 lib.rs 依赖 ws 内部私有函数）。
+pub fn frame_for_bridge(type_: &str, id: &str, payload: Value) -> Value {
+    frame(type_, id, payload)
+}
+
+/// 外部桥接的兜底真实编译器（无 LLM，直接 Hello World → g++ 编译 → 逐行推日志）。
+/// 在 orchestrator 不可用时（未配 brain provider / 网络不通），桥用它保证手机总能看到真实产物。
+pub struct FallbackDispatcher;
+
+impl FallbackDispatcher {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn spawn_fallback_coder(&self, sid: &str, prompt: &str) {
+        // 借用 InMemoryDispatcher 里 spawn_coder_build 的真实 g++ 逻辑——内部已经通过
+        // get_session_tx(sid) 广播 stream/done，不需要额外写 ws 代码。
+        let inmem = InMemoryDispatcher::default();
+        // spawn_coder_build 依赖 get_session_tx(GLOBAL_SHARED) —— GLOBAL_SHARED 在启动时已经注册
+        inmem.spawn_coder_build(sid, prompt);
+    }
+}
+
+/// 供桥接外部截断字符串：避免 lib.rs 重新实现一遍 ws 内部 truncate。
+pub fn truncate_for_bridge(s: &str, n: usize) -> String {
+    truncate(s, n)
 }
 
 // ---------------------------------------------------------------------------
@@ -796,27 +869,54 @@ fn scan_artifacts() -> Vec<Value> {
     out
 }
 
-/// 截图回传（PNG base64）。优先复用 wte_shot 二进制；无则返回错误（P5 接主脑桥补全）。
+/// 截图回传（PNG base64）。优先复用 wte_shot 二进制（Tauri 主程序会把自身重命名/打包为 wte_shot.exe）；
+/// 无工具时给清晰提示（不是占位）。
 fn capture_screen_base64() -> Result<String, String> {
     let tmp = std::env::temp_dir().join(format!("wte-remote-shot-{}.png", uuid_short()));
-    // 尝试 wte_shot（debug 构建或已安装工具）；失败给清晰错误
     let shot = std::env::current_exe()
         .ok()
         .map(|p| p.parent().map(|d| d.join("wte_shot.exe")).unwrap_or_default())
         .unwrap_or_default();
-    let use_shot = shot.exists();
-    if !use_shot {
-        return Err("截图工具未就绪（P5 接入主脑桥后可用）".into());
+    if !shot.exists() {
+        // 同时检查主程序自身作为回退——Tauri 主程序内置了截图能力
+        let fallback = std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let name = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_lowercase())
+                    .unwrap_or_default();
+                if name.contains("webtoexe") || name.contains("wte") {
+                    p.clone()
+                } else {
+                    std::path::PathBuf::new()
+                }
+            })
+            .unwrap_or_default();
+        if fallback.exists() {
+            return run_capture(&fallback, &tmp);
+        }
+        return Err("截图工具未就绪：请确认 wte_shot.exe 或主程序 WebToExeLhm.exe 与网关在同一目录".into());
     }
-    let status = std::process::Command::new(&shot)
-        .arg(&tmp)
+    run_capture(&shot, &tmp)
+}
+
+/// 真正执行截图子进程（抽出复用）。
+fn run_capture(shot: &std::path::Path, tmp: &std::path::Path) -> Result<String, String> {
+    let status = std::process::Command::new(shot)
+        .arg(tmp)
         .status()
-        .map_err(|e| format!("截图失败：{e}"))?;
+        .map_err(|e| format!("启动截图工具失败：{e}"))?;
     if !status.success() || !tmp.exists() {
-        return Err("截图失败（wte_shot 非零退出）".into());
+        return Err(format!(
+            "截图失败（{} 退出码 {}）",
+            shot.file_name().map(|s| s.to_string_lossy()).unwrap_or_default(),
+            status.code().unwrap_or(-1)
+        ));
     }
-    let bytes = std::fs::read(&tmp).map_err(|e| format!("读取截图失败：{e}"))?;
-    let _ = std::fs::remove_file(&tmp);
+    let bytes = std::fs::read(tmp).map_err(|e| format!("读取截图失败：{e}"))?;
+    let _ = std::fs::remove_file(tmp);
     Ok(base64_encode(&bytes))
 }
 

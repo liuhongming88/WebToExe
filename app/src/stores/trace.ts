@@ -2,6 +2,10 @@
 // 可导出、可回放的时间线。纯内存单例，不依赖 Pinia / IPC，任何模块都可以低成本打点。
 //
 // 设计原则：打点失败绝不影响主流程；未显式 startTrace 时按需懒创建。
+//
+// 🔧 V8.5 桥接 TraceTimeline：traceEvent 内部顺便 emit("plugin://trace") 原始事件，
+//   让底部那个垂直时间线面板实时显示步骤。
+//   emit 用动态 require + window 检测 —— vitest node 环境跳过（内存打点仍完整）。
 
 export type TracePhase =
   | "intent"
@@ -31,6 +35,8 @@ export interface TraceSession {
 }
 
 let current: TraceSession | null = null;
+/** 递增 step 计数器：每次 traceEvent 时给新 stepId，让前端能更新 running→success/failed */
+let seq = 0;
 
 export function startTrace(requirement?: string): TraceSession {
   current = {
@@ -39,10 +45,11 @@ export function startTrace(requirement?: string): TraceSession {
     requirement,
     events: [],
   };
+  seq = 0;
   return current;
 }
 
-/** 追加一条打点；会话不存在时自动创建，永不抛错 */
+/** 追加一条打点 + 顺便 emit 给 TraceTimeline 面板；会话不存在时自动创建，永不抛错 */
 export function traceEvent(phase: TracePhase, ok: boolean, label: string, detail?: unknown): void {
   const session = current ?? startTrace();
   session.events.push({
@@ -52,6 +59,52 @@ export function traceEvent(phase: TracePhase, ok: boolean, label: string, detail
     label,
     detail,
   });
+  // 🔧 V8.5 桥接面板：把 TracePhase 映射为面板能识别的 action/status
+  // 注意：vitest node 环境没有 window → skip emit（内存打点照常）
+  if (typeof window !== "undefined") {
+    try {
+      // 使用全局注入的 Tauri 事件通道，避免在 ESM/Node 测试环境里依赖 require。
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: {
+            invoke?: (cmd: string, args: unknown) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const emit = internals?.invoke
+        ? (event: string, payload: unknown) =>
+            internals.invoke!("plugin:event|emit", { event, payload })
+        : (_event: string, _payload: unknown) => Promise.resolve();
+      seq++;
+      const action = `[${phase.toUpperCase()}] ${label}`;
+      const icon = phaseToIcon(phase);
+      void emit("plugin://trace", {
+        stepId: `tr_${session.id}_${seq}`,
+        action,
+        icon,
+        status: ok ? "success" : "failed",
+        durationMs: undefined,
+        error: ok ? undefined : (label.length > 200 ? label.slice(0, 200) : label),
+      });
+    } catch {
+      // emit 失败不影响打点（面板为空时 trace 仍完整）
+    }
+  }
+}
+
+function phaseToIcon(p: TracePhase): string {
+  switch (p) {
+    case "intent": return "🎯";
+    case "task": return "📋";
+    case "plan": return "🧭";
+    case "diagnose": return "🔍";
+    case "tool": return "🛠️";
+    case "patch": return "🩹";
+    case "build": return "⚙️";
+    case "probe": return "🧪";
+    case "finish": return "🏁";
+    default: return "•";
+  }
 }
 
 export function getTrace(): TraceSession | null {

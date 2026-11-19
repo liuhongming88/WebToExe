@@ -25,6 +25,7 @@ use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 use tower_http::services::ServeDir;
 
+use super::budget::BudgetLedger;
 use super::catalog;
 use super::circuit::CircuitBreaker;
 use super::health::ProviderHealthPool;
@@ -50,6 +51,8 @@ pub struct GatewayState {
     pub health: Arc<ProviderHealthPool>,
     /// 渠道级频控账本（每渠道窗口内超阈值跳过，防 IP 被封）。
     pub ratelimit: Arc<RateLedger>,
+    /// 渠道级每日 Token 预算（单渠道吃干即自动跳过，FreeLLMAPI 式分散）。
+    pub budget: Arc<BudgetLedger>,
     /// 多端协同 WS（第三战役 P3：与网关同生共死，`/v1/ws`）。
     pub ws: Arc<WsShared>,
 }
@@ -377,7 +380,7 @@ async fn usage(State(state): State<GatewayState>) -> impl IntoResponse {
 /// 返回每个免费渠道的：健康度评分 / 成功率 / 延迟 EMA / 降级状态 / 频控用量。
 /// 前端「扩展中心 · 算力健康度」Tab 经 Tauri IPC 或直接 fetch 本端点读取。
 async fn provider_health(State(state): State<GatewayState>) -> impl IntoResponse {
-    let providers = state.health.snapshot_all();
+    let providers = state.health.snapshot_all(Some(&state.budget));
     let ids: Vec<String> = providers.iter().map(|p| p.id.clone()).collect();
     let rate = state.ratelimit.snapshot(&ids);
     Json(json!({
@@ -493,6 +496,7 @@ async fn chat_completions(
             &state.circuit,
             &state.health,
             &state.ratelimit,
+            &state.budget,
         )
         .await
     } else if model == "fast" {
@@ -503,6 +507,7 @@ async fn chat_completions(
             &state.circuit,
             &state.health,
             &state.ratelimit,
+            &state.budget,
         )
         .await
     } else {
@@ -515,6 +520,7 @@ async fn chat_completions(
                     &state.circuit,
                     &state.health,
                     &state.ratelimit,
+                    &state.budget,
                 )
                 .await
             }

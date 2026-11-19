@@ -47,4 +47,57 @@ describe("首轮瘦身协议", () => {
     expect(seg).toContain("代码块之外一个字都不要写");
     expect(seg).toContain("严禁截断");
   });
+
+  it("首轮协议超单条预算时回退最小内核", () => {
+    // 防止 RAG / 设计增强 / 自举 / 续写锚点把首轮重新撑到 4 段
+    expect(agent).toContain("WEB_SINGLE_MSG_BUDGET");
+    expect(agent).toContain("fitProtocolBudget(core, specBlock)");
+    expect(agent).toContain("out.length <= WEB_SINGLE_MSG_BUDGET");
+  });
+});
+
+// 专业 / 儿童模式（网页直连）产品约定：网页 AI 本身就能理解意图，平台只负责「收码 → 编译 → 报错回传」。
+// 需求理解 / 设计规范 / 记忆 / 角色协议只服务开发者模式，绝不发给网页 AI。
+describe("专业 / 儿童模式极简协议", () => {
+  const agent = src("src/stores/agent.ts");
+
+  it("网页直连模式判定：只要没开开发者，就只发需求", () => {
+    expect(agent).toContain("function isPlainWebMode()");
+    expect(agent).toContain("return !useDevmodeStore().enabled;");
+  });
+
+  it("首轮只发「语言 + 完整代码块」+ 需求，不携带设计基调与平台规则", () => {
+    const start = agent.indexOf("function liteProtocol(");
+    const seg = agent.slice(start, agent.indexOf("const head =", start));
+    expect(seg).toContain("if (isPlainWebMode())");
+    expect(seg).toContain("代码块外不要写任何解释");
+    expect(seg).toContain("【用户需求】");
+    expect(seg).not.toContain("designTokens");
+    expect(seg).not.toContain("CAPABILITY_GAP_RULE");
+    expect(seg).not.toContain("designIntel");
+  });
+
+  it("纠错只回编译器原话：直连分支必须在补丁格式/反思模板之前返回", () => {
+    const start = agent.indexOf("function failurePrompt(");
+    const fn = agent.slice(start, agent.indexOf("let unlisteners", start));
+    const proAt = fn.indexOf("if (isPlainWebMode())");
+    const legacyAt = fn.indexOf("const lower = detail.toLowerCase()");
+    expect(proAt).toBeGreaterThan(-1);
+    expect(proAt).toBeLessThan(legacyAt);
+    expect(fn).toContain("【编译错误】");
+  });
+
+  it("不注入任务规格与「专业设计规范」增强块", () => {
+    expect(agent).toContain('if (isPlainWebMode()) specBlock = "";');
+    expect(agent).toContain('isPlainWebMode() ? "" : await promptEnhanceBlock(requirement)');
+  });
+
+  it("儿童模式内置马卡龙风 + 高对比：首轮与纠错都强制带上", () => {
+    expect(agent).toContain("function kidStyleRule(");
+    expect(agent).toContain("【儿童模式 · 强制马卡龙风 + 高对比】");
+    expect(agent).toContain("严禁浅");
+    // 首轮与纠错两条链路都必须调用，不能只加在首轮
+    expect(agent).toContain("kidStyleRule(language)");
+    expect(agent).toContain("kidStyleRule(lang)");
+  });
 });

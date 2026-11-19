@@ -827,6 +827,115 @@ export interface DragResult {
   steps: number;
 }
 
+/** book_extract 章节索引项 */
+export interface BookChapterInfo {
+  index: number;
+  title: string;
+  file: string;
+  chars: number;
+}
+
+/** book_extract 返回：正文已落盘，模型按章节读取 */
+export interface BookExtractResult {
+  title: string;
+  /** pdf / epub / docx / html / text */
+  format: string;
+  source: string;
+  workDir: string;
+  totalChars: number;
+  chapters: BookChapterInfo[];
+  truncated: boolean;
+  notes: string[];
+}
+
+/** 外部效率工具探测结果 */
+export interface ExternalToolStatus {
+  id: string;
+  name: string;
+  available: boolean;
+  path: string;
+  /** cli / gui / duplicate */
+  kind: string;
+  note: string;
+}
+
+/** Everything 单条命中 */
+export interface FileHit {
+  path: string;
+  name: string;
+  dir: string;
+}
+
+/** Everything 搜索结果 */
+export interface EverythingResult {
+  query: string;
+  hits: FileHit[];
+  truncated: boolean;
+  elapsedMs: number;
+}
+
+/** Upscayl 放大结果 */
+export interface UpscaleResult {
+  input: string;
+  output: string;
+  scale: number;
+  model: string;
+  elapsedMs: number;
+}
+
+/** Tailscale 状态 */
+export interface TailscaleStatus {
+  backendState: string;
+  selfIp: string;
+  peers: number;
+  onlinePeers: number;
+}
+
+/** computer_click 返回 */
+export interface ClickResult {
+  ok: boolean;
+  x: number;
+  y: number;
+  button: string;
+}
+
+/** computer_key_press / computer_type_text / computer_mouse_scroll 返回 */
+export interface KeyResult {
+  ok: boolean;
+  key: string;
+}
+
+/** computer_key_chord 返回 */
+export interface ChordResult {
+  ok: boolean;
+  keys: string[];
+}
+
+/** computer_foreground_window 返回 */
+export interface ForegroundResult {
+  ok: boolean;
+  title: string;
+  hwnd: number;
+}
+
+/** computer_clipboard_write 返回 */
+export interface ClipboardResult {
+  ok: boolean;
+  len: number;
+}
+
+/** computer_mouse_location 返回（主屏物理像素） */
+export interface PointResult {
+  x: number;
+  y: number;
+}
+
+/** computer_main_display_size 返回（主屏物理像素） */
+export interface SizeResult {
+  width: number;
+  height: number;
+}
+
 /** 模块四 · 深度 GUI 探针返回：EnumWindows + PrintWindow + GetDIBits 采样后统计 */
 export interface WindowPixels {
   /** pid 名下是否找到可见窗口 */
@@ -1027,6 +1136,12 @@ export interface ProviderHealthItem {
   /** 降级剩余秒数（0 = 未降级） */
   degraded_secs_left: number;
   last_error: string | null;
+  /** 所在渠道今日已用 Token（厂商级预算，同渠道各模型共用） */
+  budget_used?: number;
+  /** 所在渠道今日 Token 限额（0 = 不限） */
+  budget_limit?: number;
+  /** 今日预算是否已用尽（用尽后 auto 自动跳过该渠道） */
+  budget_exhausted?: boolean;
 }
 
 /** 渠道频控账本单项（后端 `gateway::ratelimit::RateSnapshot`） */
@@ -1086,6 +1201,31 @@ export interface GatewayExternalKeyPayload {
   key: string;
   baseUrl: string;
   model: string;
+}
+
+/** 能力升级中心 · 已安装项的升级候选（后端 check_installed_updates 返回） */
+export interface UpgradeCandidate {
+  kind: "skill" | "plugin";
+  id: string;
+  name: string;
+  currentVersion: string;
+  /** 上游版本（release tag / commit 短 sha；空 = 内容有更新） */
+  latestVersion: string;
+  source: "gitee" | "github";
+  /** owner/repo */
+  repo: string;
+  reason: string;
+  installedAt: number;
+  /** 推断出的任务域（game/tool/data/network/vision/audio/空） */
+  domain: string;
+}
+
+/** 能力升级结果 */
+export interface UpgradeOutcome {
+  kind: "skill" | "plugin";
+  id: string;
+  name: string;
+  version: string;
 }
 
 export const api = {
@@ -1171,6 +1311,9 @@ export const api = {
   /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */
   searchSkillRepos: (query: string, page: number, perPage = 20) =>
     invoke<SkillRepoPage>("search_skill_repos", { query, page, perPage }),
+  /** GitHub 高星 MCP 搜索（只读发现，不执行仓库代码；按 Star 降序） */
+  searchMcpRepos: (query: string, page = 1, perPage = 20) =>
+    invoke<SkillRepoPage>("search_mcp_repos", { query, page, perPage }),
   /** 从 Gitee 仓库一键安装技能包（下载 master/main.zip 后复用本地安装流程） */
   installSkillFromGitee: (owner: string, repo: string) =>
     invoke<SkillMeta>("install_skill_from_gitee", { owner, repo }),
@@ -1392,6 +1535,15 @@ export const api = {
   /** V8.0 用户点【允许并安装】后：下载 + 安全扫描 + 契约 + 热重载，返回 PluginInfo */
   confirmScavengeSkill: (repoUrl: string, keyword: string) =>
     invoke<PluginInfo>("confirm_scavenge_skill", { repoUrl, keyword }),
+  /**
+   * 能力升级中心 · 只读巡检已装技能/插件的上游更新。
+   * domains = 常用任务画像的 top 域；传空数组 = 手动全量检查。
+   */
+  checkInstalledUpdates: (domains: string[]) =>
+    invoke<UpgradeCandidate[]>("check_installed_updates", { domains }),
+  /** 能力升级中心 · 用户确认后升级（技能备份回滚 / 插件原子替换） */
+  upgradeInstalled: (kind: "skill" | "plugin", id: string) =>
+    invoke<UpgradeOutcome>("upgrade_installed", { kind, id }),
   /**
    * Self-Improving 级别二 · 技能自组装：把主脑最近一次复杂任务中成功执行的
    * 工具调用序列（JSON-RPC 式调用）打包成一个可复用的 .js 技能插件。
@@ -1764,6 +1916,19 @@ export const api = {
   reinjectWebBridge: () => invoke<{ ok: boolean; mounted: boolean; error?: string }>("reinject_web_bridge"),
   /** 降级切站前清空网页输入框（防止上一个站点的残留文本） */
   clearWebInput: () => invoke<{ ok: boolean; mounted: boolean; error?: string }>("clear_web_input"),
+  /**
+   * 网页输入框接管开关：开启后，用户在网页 AI 输入框手动发送会先被拦下，
+   * 由平台完成需求分析/技能挂载后再把「协议 + 原话」统一发出。
+   * 专业模式挂载时开启；开发者模式 / 未挂载时关闭。
+   */
+  setWebTakeover: (enabled: boolean) =>
+    invoke<{ ok: boolean; mounted: boolean; enabled?: boolean; error?: string }>(
+      "set_web_takeover",
+      { enabled },
+    ),
+  /** 平台处理结束（发送 / 不发送 / 失败）后释放网页输入框的等待锁，允许发下一条 */
+  releaseWebSubmitHold: () =>
+    invoke<{ ok: boolean; mounted: boolean; error?: string }>("release_web_submit_hold"),
   sendWebPrompt: (text: string) =>
     invoke<{ ok: boolean; mode?: "direct" | "file"; chars?: number; parts?: number; file?: string }>(
       "send_web_prompt",
@@ -1786,6 +1951,28 @@ export const api = {
       y2,
       durationMs: durationMs ?? null,
     }),
+  /** OS 级点击（SendInput 物理点击）：Rust 先弹安全审批，允许后才执行 */
+  computerClick: (x: number, y: number, button: "left" | "right" | "middle" = "left") =>
+    invoke<ClickResult>("computer_click", { x, y, button }),
+  /** OS 级文本输入（SendInput Unicode，不依赖剪贴板）：走安全审批 */
+  computerTypeText: (text: string) => invoke<KeyResult>("computer_type_text", { text }),
+  /** OS 级单键按下（enter / tab / esc / f5 …）：走安全审批 */
+  computerKeyPress: (key: string) => invoke<KeyResult>("computer_key_press", { key }),
+  /** OS 级组合键（["ctrl","shift","t"]）：走安全审批 */
+  computerKeyChord: (keys: string[]) => invoke<ChordResult>("computer_key_chord", { keys }),
+  /** OS 级滚轮（dx 横向 / dy 纵向）：走安全审批 */
+  computerMouseScroll: (dx: number, dy: number) =>
+    invoke<KeyResult>("computer_mouse_scroll", { dx, dy }),
+  /** OS 级窗口前置（按标题子串匹配）：走安全审批 */
+  computerForegroundWindow: (titleContains: string) =>
+    invoke<ForegroundResult>("computer_foreground_window", { titleContains }),
+  /** OS 级剪贴板写入（Rust 原生 API，不受焦点/CSP 影响）：走安全审批 */
+  computerClipboardWrite: (text: string) =>
+    invoke<ClipboardResult>("computer_clipboard_write", { text }),
+  /** 只读：当前鼠标位置（主屏物理像素） */
+  computerMouseLocation: () => invoke<PointResult>("computer_mouse_location"),
+  /** 只读：主屏分辨率（主屏物理像素） */
+  computerMainDisplaySize: () => invoke<SizeResult>("computer_main_display_size"),
   /** Craft 像素裁图：把前端 canvas 裁切得到的 PNG（base64 data URI）弹「另存为」写盘 */
   savePixelPng: (dataUri: string, defaultName?: string) =>
     invoke<{ saved: boolean; path?: string }>("save_pixel_png", {
@@ -2026,6 +2213,76 @@ export const api = {
     invoke<ScraplingFetchResult>("fetch_via_scrapling", { url, mode }),
   /** Scrapling 兜底引擎：ping /health（设置页连通性指示灯 / 启动预检） */
   scraplingHealth: () => invoke<ScraplingHealth>("scrapling_health"),
+  /** 统一采集能力矩阵：10 个开源采集项目 + 内置引擎的可用状态与安装提示。 */
+  webCapabilities: (force?: boolean) =>
+    invoke<{
+      engines: Array<{
+        id: string;
+        name: string;
+        kind: string;
+        available: boolean;
+        oneLine: string;
+        bestFor: string[];
+        installHint: string;
+        license: string;
+        repo: string;
+      }>;
+      recommended: string;
+      python: string | null;
+    }>("web_capabilities", { force }),
+  /** 统一采集入口：auto 自动选择已可用引擎，返回 markdown/text/html/code/json。 */
+  webAcquire: (args: {
+    url: string;
+    engine?: string;
+    mode?: "markdown" | "text" | "html" | "code" | "browser" | "stealth";
+    examples?: string[];
+    timeoutSecs?: number;
+  }) =>
+    invoke<{
+      ok: boolean;
+      engine: string;
+      engineName: string;
+      url: string;
+      contentType: string;
+      content: string;
+      title: string | null;
+      truncated: boolean;
+      elapsedMs: number;
+      degradedReason: string | null;
+      notes: string[];
+    }>("web_acquire", {
+      url: args.url,
+      engine: args.engine,
+      mode: args.mode,
+      examples: args.examples,
+      timeoutSecs: args.timeoutSecs,
+    }),
+  /** book-to-skill 抽取：PDF/EPUB/DOCX/HTML/TXT → 章节文件，返回章节索引，供按需读取。 */
+  bookExtract: (path: string, outDir?: string) =>
+    invoke<BookExtractResult>("book_extract", { path, outDir: outDir ?? null }),
+  /** 知识通道：在项目根内写任意文本文件（SKILL.md / chapters / 索引），受根目录约束。 */
+  writeTextFile: (root: string, path: string, content: string, append?: boolean) =>
+    invoke<{ path: string; bytes: number; created: boolean }>("write_text_file", {
+      root,
+      path,
+      content,
+      append: append ?? null,
+    }),
+  /** 10 个 Windows 效率工具的安装与接入状态（cli / gui / duplicate）。 */
+  externalToolsProbe: () => invoke<ExternalToolStatus[]>("external_tools_probe"),
+  /** Everything 文件名/路径搜索（需要 es.exe；毫秒级、只读）。 */
+  everythingSearch: (query: string, limit?: number) =>
+    invoke<EverythingResult>("everything_search", { query, limit: limit ?? null }),
+  /** Upscayl 本地 AI 放大（调用 realesrgan-ncnn-vulkan，图片不出本机）。 */
+  upscaleImage: (input: string, output?: string, scale?: number, model?: string) =>
+    invoke<UpscaleResult>("upscale_image", {
+      input,
+      output: output ?? null,
+      scale: scale ?? null,
+      model: model ?? null,
+    }),
+  /** Tailscale 只读状态（BackendState / 本机 IP / 节点在线数）。 */
+  tailscaleStatus: () => invoke<TailscaleStatus>("tailscale_status"),
   /** 读取当前网页聊天 Webview 的真实 URL（Scrapling 兜底抓「当前页」用；未挂载返回空串） */
   getWebChatUrl: () => invoke<string>("get_web_chat_url"),
   /** M2 语法预检门禁：g++ -fsyntax-only 逐文件快检（<1s），只拦确定语法错误，工具链异常一律放行 */

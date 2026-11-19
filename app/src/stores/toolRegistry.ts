@@ -314,6 +314,14 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "desktop_snapshot", // V8.3 眼：模型按需拉取，不常驻提示词
   "desktop_find",
   "desktop_act", // V8.3 手：低频高危操作，按需披露
+  "desktop_pointer", // V8.5 物理键鼠：坐标查询（只读）
+  "desktop_input", // V8.5 物理键鼠：SendInput 全链路
+  "book_extract", // V8.5 书籍 → 章节：只在知识通道开局展开
+  "write_text", // V8.5 知识文件写入：非源码产出
+  "external_tools_probe", // 效率工具探测
+  "everything_search", // 全盘文件名搜索
+  "upscale_image", // AI 图片放大
+  "tailscale_status", // 异地组网状态
   "dsh_market_search", // DSH 插件市场：只出候选不占基础 Token，安装必过黄卡（用户红线）
   "invoke_plugin", // 已安装插件的调用通道：需求驱动链路「装完立刻干活」用
   "search_prompt_template", // 自主提示词优化：宽泛需求先取社区高分模板再落盘
@@ -325,6 +333,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "install_env",
   "analyze_ui_style",
   "wte_fetch", // V8.2：内置无头浏览器，只在「抓取失败 / 批量抓」意图下 load_tool 唤醒
+  "web_acquire", // V8.6：统一采集路由，自动在 10 个开源引擎里选当前可用者
 ]);
 
 function register(spec: ToolSpec, run: Executor): void {
@@ -500,6 +509,25 @@ register(
     if (code.trim().length < 20) throw Object.assign(new Error("code 太短，疑似片段"), { code: "BAD_ARGS" });
     const r = await api.writeCode(root, code, ctx.language);
     return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
+  },
+);
+
+register(
+  {
+    name: "write_text",
+    description:
+      "在项目根内写任意文本文件（Markdown / 清单 / 章节），自动创建目录；" +
+      "用于书籍→技能等非源码产出。源码请用 write_file / apply_patch。",
+    args: {
+      path: { type: "string", description: "项目内相对路径，如 skills/my-book/SKILL.md", required: true },
+      content: { type: "string", description: "完整文本内容", required: true },
+      append: { type: "boolean", description: "true = 追加；默认整份覆盖" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    return api.writeTextFile(root, str(args, "path"), str(args, "content"), Boolean(args.append));
   },
 );
 
@@ -735,6 +763,191 @@ register(
     ctx.onProgress?.(`已展开工具定义：${name}`);
     return { name, tier: spec.tier ?? "core", schema: toModelSchema(spec) };
   },
+);
+
+register(
+  {
+    name: "web_acquire",
+    description:
+      "统一网页采集路由：给一个 URL，平台自动在已可用的引擎里选最合适的一个抓取并返回干净内容。" +
+      "支持静态 HTML、JS 渲染、反爬/Cloudflare、PDF/Office 转 Markdown、按示例自动学列表规则。" +
+      "普通网页优先走内置引擎；需要隐身/登录/复杂交互时改传 engine=scrapling/browser_use。" +
+      "需要全站爬取或百万级工程时，用 scrapy/crawlee 生成独立项目，不要用它单页硬爬。",
+    args: {
+      url: { type: "string", description: "目标网址（仅 http/https）", required: true },
+      engine: {
+        type: "string",
+        description:
+          "可选：auto（默认）/ builtin_http / wte / scrapling / markitdown / crawl4ai / autoscraper / curl_impersonate / firecrawl / scrapy / crawlee / browser_use / scrcpy",
+        required: false,
+      },
+      mode: {
+        type: "string",
+        description: "期望形态：markdown（默认）/ text / html / code / browser（反爬）/ stealth",
+        required: false,
+      },
+      examples: {
+        type: "string",
+        description: "AutoScraper 用：JSON 数组字符串，填 1-3 个示例值，如 [\"商品标题\",\"¥99\"]",
+        required: false,
+      },
+      timeout_secs: {
+        type: "number",
+        description: "超时秒数，默认 30、上限 120",
+        required: false,
+      },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const url = str(args, "url").trim();
+    if (!/^https?:\/\//i.test(url)) {
+      throw toolError("BAD_ARGS", `web_acquire 只接受 http/https 网址：${url}`, {
+        suggestion: "本地文件用 read_file；非网页资源先确认是否有可访问的 URL。",
+      });
+    }
+    const optStr = (k: string): string | undefined => {
+      const v = args[k];
+      return typeof v === "string" && v.trim() ? v.trim() : undefined;
+    };
+    let examples: string[] | undefined;
+    const rawExamples = optStr("examples");
+    if (rawExamples) {
+      try {
+        const parsed = JSON.parse(rawExamples);
+        if (Array.isArray(parsed)) {
+          examples = parsed.map((x) => String(x)).filter(Boolean).slice(0, 8);
+        }
+      } catch {
+        throw toolError("BAD_ARGS", "examples 必须是 JSON 数组字符串，如 [\"标题\",\"¥99\"]", {
+          suggestion: "不需要示例时直接省略 examples，让 auto 模式选普通抓取引擎。",
+        });
+      }
+    }
+    const modeRaw = optStr("mode")?.toLowerCase();
+    const mode =
+      modeRaw === "text" ||
+      modeRaw === "html" ||
+      modeRaw === "code" ||
+      modeRaw === "browser" ||
+      modeRaw === "stealth"
+        ? (modeRaw as "text" | "html" | "code" | "browser" | "stealth")
+        : "markdown";
+    const timeoutSecs =
+      args.timeout_secs === undefined || args.timeout_secs === null
+        ? undefined
+        : num(args, "timeout_secs", 30);
+
+    ctx.onProgress?.(`统一采集：${url}（${optStr("engine") ?? "auto"} / ${mode}）`);
+    const r = await api.webAcquire({
+      url,
+      engine: optStr("engine"),
+      mode,
+      examples,
+      timeoutSecs,
+    });
+    if (!r.ok) {
+      throw toolError("EXEC_FAILED", r.notes.join("；") || "采集未返回内容", {
+        suggestion:
+          "先看 notes 里的安装提示；仍失败则换 engine=wte 或 scrapling，或让用户确认链接是否可公开访问。",
+      });
+    }
+    return {
+      ok: true,
+      engine: r.engine,
+      engineName: r.engineName,
+      url: r.url,
+      title: r.title,
+      contentType: r.contentType,
+      content: r.content,
+      truncated: r.truncated,
+      elapsedMs: r.elapsedMs,
+      degradedReason: r.degradedReason ?? undefined,
+      notes: r.notes,
+    };
+  },
+);
+
+register(
+  {
+    name: "book_extract",
+    description:
+      "book-to-skill 抽取：把 PDF / EPUB / DOCX / HTML / TXT / Markdown 拆成章节文件，" +
+      "返回章节索引（标题 + 文件绝对路径 + 字符数），正文写盘、不塞进上下文。" +
+      "之后用 read_file 一次只读一章；扫描版 PDF 无文本层会明确报错，需要先 OCR。",
+    args: {
+      path: { type: "string", description: "书籍/文档的绝对路径", required: true },
+      outDir: { type: "string", description: "输出目录（可选；默认写到书旁 .bookskill/<书名>/）" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const path = str(args, "path");
+    const outDir = typeof args.outDir === "string" ? args.outDir : undefined;
+    return api.bookExtract(path, outDir);
+  },
+);
+
+register(
+  {
+    name: "external_tools_probe",
+    description:
+      "探测 10 个 Windows 效率工具的安装状态与接入方式（Everything / PixPin / LocalSend / Geek / " +
+      "PotPlayer / Upscayl / Obsidian / Tailscale / Deskflow / VS Code）。cli = 可直接调用，gui = 需人工，duplicate = 平台已有。",
+    args: {},
+    available: true,
+  },
+  async () => api.externalToolsProbe(),
+);
+
+register(
+  {
+    name: "everything_search",
+    description:
+      "用 Everything 按文件名/路径毫秒级搜索整块磁盘（只读，需要 es.exe）。" +
+      "找安装包、散落文档、图片、旧项目文件夹时优先用它，不要用 grep 扫全盘。",
+    args: {
+      query: { type: "string", description: "关键词 / 通配符，如 *.pdf 或 项目名", required: true },
+      limit: { type: "number", description: "最多返回条数（默认 200，上限 2000）" },
+    },
+    available: true,
+  },
+  async (args) => api.everythingSearch(str(args, "query"), num(args, "limit", 200)),
+);
+
+register(
+  {
+    name: "upscale_image",
+    description:
+      "Upscayl 本地 AI 图片放大（realesrgan-ncnn-vulkan，图片不出本机）。" +
+      "适合老照片修复、低清截图/素材提升分辨率；默认 4 倍、realesrgan-x4plus。",
+    args: {
+      input: { type: "string", description: "输入图片绝对路径", required: true },
+      output: { type: "string", description: "输出路径（缺省为 <原名>_x<倍数>.<原扩展名>）" },
+      scale: { type: "number", description: "放大倍数 2-4（默认 4）" },
+      model: { type: "string", description: "模型名，默认 realesrgan-x4plus" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const input = str(args, "input");
+    const output = typeof args.output === "string" ? args.output : undefined;
+    const model = typeof args.model === "string" ? args.model : undefined;
+    const scaleRaw = num(args, "scale", 4);
+    return api.upscaleImage(input, output, scaleRaw, model);
+  },
+);
+
+register(
+  {
+    name: "tailscale_status",
+    description:
+      "查询 Tailscale 只读状态：BackendState、本机内网 IP、节点数与在线数。" +
+      "用于「出门访问家里电脑/NAS」前的连通性确认；不修改网络配置。",
+    args: {},
+    available: true,
+  },
+  async () => api.tailscaleStatus(),
 );
 
 register(
@@ -1374,6 +1587,101 @@ register(
   },
 );
 
+// V8.5 物理键鼠接入：把 Rust computer_use 的 SendInput 全链路暴露给模型。
+// 与 desktop_act（UIA，按 ref 操作、不抢焦点）互补：无 UIA 树的自绘窗口/游戏/画布走这里。
+register(
+  {
+    name: "desktop_pointer",
+    description:
+      "眼（只读）：查询当前鼠标位置与主屏分辨率（主屏物理像素）。" +
+      "坐标类操作（desktop_input 的 click/drag）前先调本工具确认屏幕范围与落点。",
+    args: {},
+    available: true,
+  },
+  async () => {
+    const [mouse, display] = await Promise.all([
+      api.computerMouseLocation(),
+      api.computerMainDisplaySize(),
+    ]);
+    return { mouse, display };
+  },
+);
+
+register(
+  {
+    name: "desktop_input",
+    description:
+      "手（需用户确认）：物理键鼠输入（Windows SendInput，不依赖 UIA）。" +
+      "action=click / type / key / hotkey / scroll / drag / focus / clipboard。" +
+      "无 UIA 树的自绘窗口、游戏、画布用本工具；有 UIA 树优先 desktop_act（不抢焦点）。" +
+      "每次调用都会弹安全确认框，用户允许后才执行；坐标 = 主屏物理像素（可先 desktop_pointer 查询）。",
+    args: {
+      action: {
+        type: "string",
+        description: "click / type / key / hotkey / scroll / drag / focus / clipboard",
+        required: true,
+      },
+      x: { type: "number", description: "click 的 X 坐标（主屏物理像素）" },
+      y: { type: "number", description: "click 的 Y 坐标（主屏物理像素）" },
+      button: { type: "string", description: "click 键：left（默认）/ right / middle" },
+      text: { type: "string", description: "type / clipboard 的文本" },
+      key: { type: "string", description: "key 的单键名，如 enter / tab / esc / f5" },
+      keys: { type: "array", description: 'hotkey 的组合键数组，如 ["ctrl","shift","t"]' },
+      dx: { type: "number", description: "scroll 横向滚动量（正数向右）" },
+      dy: { type: "number", description: "scroll 纵向滚动量（正数向上）" },
+      x1: { type: "number", description: "drag 起点 X" },
+      y1: { type: "number", description: "drag 起点 Y" },
+      x2: { type: "number", description: "drag 终点 X" },
+      y2: { type: "number", description: "drag 终点 Y" },
+      durationMs: { type: "number", description: "drag 耗时毫秒（默认 900，范围 200-5000）" },
+      title: { type: "string", description: "focus 的窗口标题子串" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const action = str(args, "action").toLowerCase();
+    const needNum = (key: string): number => {
+      const n = Number(args[key]);
+      if (!Number.isFinite(n)) {
+        throw Object.assign(new Error(`action=${action} 缺少数字参数 ${key}`), { code: "BAD_ARGS" });
+      }
+      return n;
+    };
+    switch (action) {
+      case "click": {
+        const button = typeof args.button === "string" ? args.button : "left";
+        return withDesktopCode(api.computerClick(needNum("x"), needNum("y"), button as "left" | "right" | "middle"));
+      }
+      case "type":
+        return withDesktopCode(api.computerTypeText(str(args, "text")));
+      case "key":
+        return withDesktopCode(api.computerKeyPress(str(args, "key")));
+      case "hotkey": {
+        const keys = args.keys;
+        if (!Array.isArray(keys) || keys.length < 2 || !keys.every((k) => typeof k === "string" && k.trim())) {
+          throw Object.assign(new Error('hotkey 需要 keys 数组（至少两个键），如 ["ctrl","c"]'), { code: "BAD_ARGS" });
+        }
+        return withDesktopCode(api.computerKeyChord(keys as string[]));
+      }
+      case "scroll":
+        return withDesktopCode(api.computerMouseScroll(num(args, "dx", 0), num(args, "dy", 0)));
+      case "drag":
+        return withDesktopCode(
+          api.computerDrag(needNum("x1"), needNum("y1"), needNum("x2"), needNum("y2"), num(args, "durationMs", 900)),
+        );
+      case "focus":
+        return withDesktopCode(api.computerForegroundWindow(str(args, "title")));
+      case "clipboard":
+        return withDesktopCode(api.computerClipboardWrite(str(args, "text")));
+      default:
+        throw Object.assign(
+          new Error("action 只支持 click / type / key / hotkey / scroll / drag / focus / clipboard"),
+          { code: "BAD_ARGS" },
+        );
+    }
+  },
+);
+
 register(
   {
     name: "move_file",
@@ -1582,9 +1890,9 @@ export function toolSchemasForModel(opts?: { disclosed?: ReadonlySet<string> }):
  * on-demand 工具的「一行摘要」清单：拼进系统提示词，
  * 让模型知道有哪些能力可按需展开，但不为它们付完整 schema 的 Token。
  */
-export function onDemandToolSummaries(): string {
+export function onDemandToolSummaries(exclude?: ReadonlySet<string>): string {
   const lines = listTools()
-    .filter((t) => t.tier === "on-demand" && isToolAvailable(t))
+    .filter((t) => t.tier === "on-demand" && isToolAvailable(t) && !exclude?.has(t.name))
     .map((t) => `- ${t.name}：${t.description.split(/[。；;]/)[0]}`);
   return lines.length ? lines.join("\n") : "";
 }
@@ -1597,11 +1905,18 @@ const LOW_RISK_TOOLS = new Set([
   "list_build_types", "ask_user", "load_tool", "help", "finish",
   "load_project", "scan_tech", "validate_project", "list_dir_tree",
   "desktop_snapshot", "desktop_find", // V8.3 眼：只读，无需审批
+  "desktop_pointer", // V8.5 坐标查询：只读
+  "book_extract", // 书籍抽取：只读源文件 + 写受控输出目录
+  "write_text", // 知识文件写入：受项目根约束
+  "external_tools_probe", // 只读探测
+  "everything_search", // 只读搜索
+  "tailscale_status", // 只读状态
 ]);
 const HIGH_RISK_TOOLS = new Set([
   "shell_exec", "delete_system", "apply_self_patch", "force_extract_web",
   "dsh_market_search", "scavenge_skill",
   "desktop_act", // V8.3 手：真实操作窗口，必须过安全门
+  "desktop_input", // V8.5 手：真实物理键鼠，必须过安全门
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */

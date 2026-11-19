@@ -11,6 +11,7 @@ import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills"
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
 import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
+import { useTaskProfileStore } from "./taskProfile";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
 export type CapState = "available" | "pending" | "degradable" | "blocked";
@@ -96,7 +97,7 @@ const PY_NAME_RE = /\bpython\b|\.py\b|pyinstaller/i;
 const NATIVE_HINT_RE = /控制台|\bconsole\b|黑框|原生/i;
 /** 明确要求网页/移动端交付的词（第三优先级：只在完全没提 C++/Python 时生效） */
 const WEB_HARD_RE =
-  /(?<![a-z])h5(?![a-z])|网页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|数据大屏|可视化|看板|dashboard/i;
+  /(?<![a-z])h5(?![a-z])|网页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|数据大屏|可视化|看板|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
 
 /**
  * 文本里的显式语言（null = 没点名）。
@@ -462,19 +463,20 @@ interface IntentWordRule {
   re: RegExp;
 }
 
-/** H5 / 美化倾向词：命中即认为用户更在意「好看」，应当走网页渲染而不是原生重绘 */
+/** H5 交付意图词：仅保留"明确说要网页/H5/看板交付"的词。视觉词（好看/炫酷/3D/动画/渐变/霓虹）已移除——它们不决定交付形态。 */
+// H5 交付意图词（仅保留"明确说要网页/H5/看板交付"的词，视觉词已移除）：
+//   ✅ 网页 / H5 / 看板 / 大屏 / 可视化 / 小游戏 / App —— 明确交付形态
+//   ❌ 3D / 好看 / 炫酷 / 动画 / 渐变 / 霓虹 —— 视觉特征词，不决定交付形态
+// 修复：用户说"3D迷宫游戏"被误判成 h5 → 被硬锁到 bigdata_dashboard 深色数据大屏。
+// 3D 可以是 H5 WebGL，可以是 C++ Qt6 3D，也可以是 Python pygame —— 它不决定交付形态。
 const H5_INTENT_RULES: IntentWordRule[] = [
-  { word: "好看", re: /好看/ },
-  { word: "漂亮", re: /漂亮/ },
-  { word: "炫酷", re: /炫酷/ },
-  { word: "3D", re: /3\s*d/i },
   { word: "大屏", re: /大屏/ },
-  { word: "动画", re: /动画/ },
+  { word: "看板", re: /看板|驾驶舱|指挥中心/ },
+  { word: "可视化", re: /可视化/ },
   { word: "小游戏", re: /小游戏/ },
   { word: "网页", re: /网页/ },
+  { word: "H5", re: /h\s*5/i },
   { word: "App", re: /(?<![a-z])app(?![a-z])/i },
-  { word: "渐变", re: /渐变/ },
-  { word: "霓虹", re: /霓虹/ },
 ];
 
 /** C++ / 原生倾向词：命中即认为用户明确要原生实现（只保留原生交付特征，视觉词不在此列） */
@@ -524,7 +526,7 @@ export const MOBILE_INTENT_RE =
 
 /** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复按分析结果处理、不编译） */
 export const ANALYZE_INTENT_RE =
-  /((项目|代码|源码|工程|仓库|repo)(怎么样|如何|情况|状态|结构|概览|介绍|好不好|健康)|code\s*review|代码(评审|审查|走查|体检))|(分析|检查|评估|审阅|看下|看看|看一下|了解|熟悉)(一下|下|看)?(当前|这个|我的)?(项目|代码|源码|工程|仓库|repo)?/i;
+  /((项目|代码|源码|工程|仓库|repo)(怎么样|如何|情况|状态|结构|概览|介绍|好不好|健康)|code\s*review|(review|审查|评审)[^。；\n]{0,10}(我的|这个|当前|项目|代码|源码|工程|仓库)|代码(评审|审查|走查|体检))|(分析|检查|评估|审阅|看下|看看|看一下|了解|熟悉)(一下|下|看)?(当前|这个|我的)?(项目|代码|源码|工程|仓库|repo)?/i;
 
 /**
  * 是否「分析/检查现有代码」意图。
@@ -634,7 +636,17 @@ export const LOCAL_SOURCE_FILE_RE =
  * 又不会把技术讨论里孤立的「代码」「生成」当成任务（长文讨论另有 isChatOnlyIntent 拦截）。
  */
 const CODE_REQUEST_RE =
-  /(写|做|实现|开发|制作|生成|创建|搭建|输出|给我|提供|来|整|搞)[^。；\n]{0,20}(代码|源码|html|css|javascript|js|页面|网页|大屏|看板|图表|折线图|柱状图|可视化|组件|程序|脚本|工具|游戏|应用|app|api|界面|窗口|模块)/i;
+  /(写|做|实现|开发|制作|生成|创建|搭建|输出|给我|提供|来|整|搞)[^。；\n]{0,20}(代码|源码|html|css|javascript|js|页面|网页|网站|官网|落地页|大屏|看板|图表|折线图|柱状图|可视化|组件|程序|脚本|工具|游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|编辑器|浏览器|管理器|查看器|计算器|应用|app|api|界面|窗口|模块)/i;
+
+/** 写作类需求：是「写字」不是「写代码」，避免自我介绍 / 文案被送进构建流水线 */
+const WRITING_ONLY_RE =
+  /(自我介绍|个人简介|简历|求职信|作文|诗歌|故事|文案|朋友圈|邮件|周报|工作总结|起名|名字|祝福|标语|口号|广告词|发言稿|演讲稿)/i;
+const CODE_DELIVERABLE_RE =
+  /(程序|代码|脚本|网页|页面|网站|工具|系统|应用|插件|游戏|api|html|css|javascript|python|c\+\+|生成器|组件|界面|窗口|app)/i;
+
+/** UI 增量修改：「给首页加一个搜索框」这类没有大词、但确实是改界面的需求 */
+const UI_ADD_RE =
+  /(给|在|往)[^。；\n]{0,12}(首页|页面|界面|窗口|项目|程序|表单|导航|菜单|列表|卡片)[^。；\n]{0,12}(加|添加|增加|新增|去掉|移除|删掉|改|换)|((加|添加|新增)(一个|个)?[^。；\n]{0,10}(框|按钮|菜单|页面|模块|功能|入口|图标|卡片|列表))/i;
 
 /**
  * 统一意图分类（同步、确定性、可单测）：
@@ -647,11 +659,28 @@ const CODE_REQUEST_RE =
 export function classifyUserIntent(text: string): UserIntent {
   const t = String(text || "").trim();
   if (!t) return "CHAT";
-  // 铁律·最高优先级：输入包含本地代码/页面文件绝对路径 → 强制 BUILD
-  // （用户给了 D:\...\dashboard.html + 编译/打包，100% 是执行任务，绝对禁止判为 CHAT）
-  if (LOCAL_SOURCE_FILE_RE.test(t)) return "BUILD";
+  // 铁律：本地代码/页面绝对路径仍是执行任务，绝不判 CHAT；
+  // 但「把 D:\main.cpp 的循环改成 while」是修改，不能一刀切判成 BUILD。
+  if (LOCAL_SOURCE_FILE_RE.test(t)) {
+    if (
+      MODIFY_PREFIX_RE.test(t) ||
+      MODIFY_OBJECT_RE.test(t) ||
+      UI_STYLE_TWEAK_RE.test(t) ||
+      /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为)/.test(t)
+    ) {
+      return "MODIFY";
+    }
+    return "BUILD";
+  }
+  // 写作类需求（自我介绍/文案/简历）不是写代码；只有同时出现代码交付物才按 CREATE 处理。
+  if (WRITING_ONLY_RE.test(t) && !CODE_DELIVERABLE_RE.test(t)) return "CHAT";
   if (CREATE_PREFIX_RE.test(t) || CREATE_BUILD_OBJECT_RE.test(t)) return "CREATE";
-  if (MODIFY_PREFIX_RE.test(t) || MODIFY_OBJECT_RE.test(t) || UI_STYLE_TWEAK_RE.test(t))
+  if (
+    MODIFY_PREFIX_RE.test(t) ||
+    MODIFY_OBJECT_RE.test(t) ||
+    UI_STYLE_TWEAK_RE.test(t) ||
+    UI_ADD_RE.test(t)
+  )
     return "MODIFY";
   if (BUILD_PREFIX_RE.test(t) || BUILD_OBJECT_RE.test(t)) return "BUILD";
   if (isAnalyzeIntent(t)) return "ANALYZE";
@@ -720,12 +749,455 @@ export function decomposeRequirement(text: string, max = 6): string[] {
   return cleaned.length >= 2 ? cleaned.slice(0, max) : [];
 }
 
+// ============================================================================
+// P2 · 需求可执行性预检（Execution Preflight）：网页 AI 能做吗？
+// ============================================================================
+//
+// 用户说「帮我操作电脑 / 打开记事本 / 点一下屏幕」→ 网页 AI 只在浏览器沙盒里，
+// 碰不到操作系统，白跑一轮还以为系统坏了。这个函数**纯规则、零 token**，
+// 在提交前就拦住，给用户明确引导：切开发者模式（本地 SendInput 全链路）。
+//
+// 三种结论：
+//   "web"     — 纯生成代码 / 网页交互，网页 AI 能搞定（写代码、网页自动化、H5 页面……）
+//   "desktop" — 必须在操作系统层执行（启动/关闭软件、文件管理、鼠标键盘、剪贴板）
+//   "hybrid"  — 两者都要（打开软件 → 操作界面 → 存盘；或涉及 .exe 打包 + 配置注册表）
+//
+// 识别优先级：desktop > hybrid > web
+//   只要有 OS 操作词就不可能是纯 web；代码生成词 + OS 操作词 → hybrid；
+//   纯代码生成词 → web。
+//
+// 单测见底部 describe("classifyExecutionMode")。
+
+/** 需求可执行性：网页 AI / 本地开发者模式 / 混合 */
+export type ExecutionMode = "web" | "desktop" | "hybrid";
+
+/**
+ * OS 操作关键词 —— 覆盖最常见的「操作系统级操作」，命中即认定 desktop-only / hybrid。
+ * 故意宽松：宁可把"启动 Chrome 打开网页"判 hybrid，也不要把真 OS 操作漏判成 web 白跑。
+ *
+ * 分组逻辑（互相 OR）：
+ *   A. 动词 + 名词组：显式动作词（打开/启动/关闭/按/拖拽/移动/删除）+ 名词组（软件/窗口/文件/快捷键）
+ *      这是主力规则，覆盖 80% 场景
+ *   B. 名词 + 名词：直接点名系统程序（regedit/记事本/控制面板/命令提示符）
+ *   C. 路径/盘符：C:\、Program Files、桌面、文档、下载 等绝对路径
+ *   D. 系统状态词：关机/重启/锁屏/静音/截屏/休眠
+ *   E. 明确提"操作系统/电脑/桌面 + 操作"
+ */
+const DESKTOP_KEYWORDS: RegExp[] = [
+  // A1. 启动 / 关闭（动词 + 名词，顺序灵活）
+  /(打开|启动|运行|关掉|关闭|退出|停止|结束)\s*(记事本|命令提示符|cmd|powershell|终端|黑框|Chrome?|Edge?|Firefox|QQ|微信|钉钉|飞书|WPS|Office|Word|Excel|PPT|Outlook|Notepad\+\+|VS\s*Code|VSCode|Steam|Photoshop|After\s*Effects|Adobe|AutoCAD|Docker|\.exe|软件|程序|应用|工具|浏览器)/i,
+  /(记事本|命令提示符|cmd|powershell|Chrome?|Edge?|QQ|微信|钉钉)\s*(打开|启动|运行|关掉|关闭|退出|停止)/i,
+  // A2. 窗口操作（窗口词 + 操作词；或应用名 + 窗口操作词）
+  /(窗口|把.+窗口.+)(最小化|最大化|还原|置顶|前置|切到|切回|隐藏|显示|关闭|拖动|移动|调整大小)/i,
+  /(切到|切回|切换到).+(窗口|程序|软件|记事本|浏览器|Chrome|QQ|微信|钉钉|飞书)/i,
+  /(把|将|给).*?(记事本|浏览器|Chrome|QQ|微信|钉钉|飞书|WPS|Office|Word|Excel|Photoshop|Docker|Steam).*?(最小化|最大化|置顶|前置|隐藏|显示|关闭)/i,
+  // A3. 键盘 / 快捷键
+  /\b(按|按下|敲|点击)\s*(键|按键|组合键|快捷键|按钮)/i,
+  /(ctrl|alt|shift|win)\s*\+\s*(c|v|x|z|s|a|t|w|d|f|r|esc|enter|tab)\b/i,
+  /(剪贴板|复制粘贴|复制到剪贴板|粘贴到|复制一下|粘贴一下)/i,
+  // A4. 鼠标 / 光标
+  /(鼠标|光标|滚轮|拖拽|拖放|拖动|左键|右键|双击|单击)(移动|移到|拖到|点击|操作|控制)?/i,
+  /(屏幕|桌面).+(点击|操作|控制)/i,
+  // 反向语序：「点击屏幕上的登录按钮」
+  /(点击|按下|点开|操作|控制).*(屏幕|桌面)/i,
+  // A5. 文件系统操作
+  /(文件|文件夹|目录).+(重命名|移动|删除|复制|剪切|解压|压缩)/i,
+  /(重命名|移动|删除|复制|剪切|解压|压缩).+(文件|文件夹|目录|垃圾)/i,
+  // B. 系统程序 / 工具
+  /\b(tasklist|taskkill|sc\s+stop|sc\s+start|net\s+stop|net\s+start|msiexec|regedit|gpedit|hosts\s*文件|控制面板|设备管理器|任务管理器|服务管理器|磁盘管理|资源管理器|网络连接)/i,
+  // G. 路径 / 盘符（去掉末尾 \b —— 中文边界和 \b 不兼容）
+  /\b(c:\\|d:\\|e:\\|program\s*files|appdata|users|public|documents|downloads|桌面|文档|下载)/i,
+  // D. 系统状态操作
+  /(休眠|睡眠|锁屏|关机|重启|注销|登出|待机)/i,
+  /(屏幕截图|截一下屏|截屏|录屏|录一下屏|拍屏)/i,
+  /(安装驱动|驱动更新|驱动安装)/i,
+  /(网络设置|ip\s*地址|防火墙|ping|tracert|netstat)/i,
+  /(声音设置|音量|静音|麦克风|音频设备)/i,
+  // E. 明确提"操作系统/电脑/桌面" + "操作"（两种顺序都算，用 .* 允许零字符间隔）
+  /(操作系统|电脑|桌面).*(操作|控制|管理|设置)/i,
+  /(操作|控制|管理).*(操作系统|电脑|桌面)/i,
+  /\bos\s*操作|system\s*操作|desktop\s*操作/i,
+  // F. 直接点名 OS 动作 + 代词（"运行它" / "打开一下"）—— hybrid 兜底
+  /(运行|执行|打开|启动)(它|这个|那个|一下)/i,
+  /(帮我|请|麻烦).*(操作|控制|点开|打开|关掉|关闭)/i,
+  // 🔧 V8.5 运维/部署类（部署网关、装服务、配端口）—— 本质是 OS 操作，网页 AI 干不了
+  /(部署|搭建|安装|配置|配置).*(网关|服务|服务器|8787|8788|端口|daemon|后台|守护进程)/i,
+  /(网关|服务|守护进程).*(部署|搭建|安装|启动|运行)/i,
+  /\b(8787|8788|8789|8790)\b/i,  // 裸端口号：用户提端口大概率是网关/服务运维
+  // 🔧 V8.5 PowerShell / cmd 执行（比 A1 更精准——用户明确要执行命令）
+  /(执行|跑|运行).*(powershell|cmd|命令|脚本|bat|ps1)/i,
+];
+
+/** 纯代码 / 网页生成意图词（命中 + 未命中 DESKTOP_KEYWORDS → 纯 web） */
+const CODE_ONLY_KEYWORDS: RegExp[] = [
+  /\b(c\+\+|\.cpp|\.h\b|\.hpp\b|cpp17|cpp20|visual\s*studio|vc\+\+)\b/i,
+  /\b(python|\.py\b|pytest|pip\s+install|flask|django|fastapi|pyinstaller|tkinter|pyqt)\b/i,
+  /\b(html|\.html\b|javascript|\.js\b|\.ts\b|vue|react|svelte|angular|tailwind|css|\.css\b)\b/i,
+  /(写|生成|开发|构建|编译|打包).+(游戏|应用|程序|组件|网页|页面|插件|工具|脚本|小程序|网站|系统|api|dashboard|看板|数据大屏)/i,
+  /(贪吃蛇|俄罗斯方块|扫雷|2048|计算器|浏览器扩展|chrome\s*extension|vs\s*code\s*插件|vscode\s*extension)/i,
+  // V8.6：服务端/守护进程是代码任务，不能被 L1 的「后台/守护进程」OS 词误判为纯桌面操作
+  /(守护进程|后台服务|daemon|服务端|微服务|中间件|反向代理)/i,
+];
+
+/** 快速命中：只扫文本前 300 字（够识别意图，整段扫反而会被代码片段里的关键词误伤） */
+function head(text: string, n = 300): string {
+  return text.slice(0, n);
+}
+
+/**
+ * 需求可执行性判定（纯函数，零副作用，便于单测）。
+ *
+ * 判定规则（优先级从高到低）：
+ *   ① 命中 DESKTOP_KEYWORDS 且未命中任何 CODE_ONLY_KEYWORDS → "desktop"
+ *   ② 同时命中 DESKTOP_KEYWORDS 和 CODE_ONLY_KEYWORDS → "hybrid"（两边都要）
+ *   ③ 命中 CODE_ONLY_KEYWORDS 但未命中 DESKTOP_KEYWORDS → "web"
+ *   ④ 两者都未命中 → "web"（保守：不阻断，让网页 AI 先试）
+ */
+export function classifyExecutionMode(text: string): ExecutionMode {
+  const h = head(String(text || ""));
+  if (!h.trim()) return "web";
+
+  const hasDesktop = DESKTOP_KEYWORDS.some((re) => re.test(h));
+  const hasCode = CODE_ONLY_KEYWORDS.some((re) => re.test(h));
+
+  if (hasDesktop && !hasCode) return "desktop";
+  if (hasDesktop && hasCode) return "hybrid";
+  return "web";
+}
+
+/**
+ * 解释器：为什么判了这个 mode？返回给前端作为引导条的原因说明。
+ * 纯函数 + 可测；未命中关键词时返回通用说明。
+ */
+export function explainExecutionMode(mode: ExecutionMode, text: string): string {
+  const h = head(String(text || ""));
+  const reasons: string[] = [];
+  for (const re of DESKTOP_KEYWORDS) {
+    const m = h.match(re);
+    if (m && m[0] && !reasons.includes(m[0])) reasons.push(m[0]);
+    if (reasons.length >= 3) break;
+  }
+  switch (mode) {
+    case "desktop":
+      return reasons.length
+        ? `检测到操作系统级操作关键词：${reasons.join(" / ")} —— 网页 AI 只在浏览器沙盒里，碰不到真实电脑。`
+        : "检测到操作系统级操作需求 —— 网页 AI 只能在浏览器沙盒里运行，无法启动软件、操作鼠标键盘或管理文件。";
+    case "hybrid":
+      return reasons.length
+        ? `既有代码生成又有 OS 操作（${reasons.join(" / ")}） —— 需要先走开发者模式拿到 SendInput 能力。`
+        : "既有代码生成又有操作系统操作 —— 建议用开发者模式，SendInput 全链路能同时满足。";
+    case "web":
+      return "这是纯代码 / 网页交互任务 —— 网页 AI 能搞定。";
+  }
+}
+
 export interface WebTargetPick {
   target: string;
   /** 给用户看的 [Router] 提示文案 */
   msg: string;
   /** 命中的意图词 */
   words: string[];
+}
+
+/**
+ * 🧠 V8.5 统一意图分析入口 —— 3 模式（儿童/专业/开发者）共享一份意图识别逻辑，
+ * 只在"分派"环节按模式分叉。返回结构化分析结果：mode（执行通道）+ skill（技能）+ reason（命中解释）。
+ *
+ * 优先级瀑布（短路返回）：
+ *   L1 OS 硬拦 → L2 网页 AI 硬拦 → L3 技术栈硬锁 → L4 交付形态 → L5 兜底 cpp_console
+ *
+ * 纯函数 + 可测 + 零副作用，不调 async、不碰 store、不调 API。
+ */
+export type DispatchedMode = "web" | "developer" | "hybrid";
+
+export interface IntentAnalysis {
+  /** 执行通道：web（网页 AI 托管）/ developer（开发者模式直连）/ hybrid（混合） */
+  mode: DispatchedMode;
+  /** 建议挂载的技能 name（为空表示无匹配） */
+  skill: string;
+  /** 中文解释，给用户看日志 */
+  reason: string;
+  /** 优先级层 L1~L5 */
+  layer: string;
+  /** 命中的关键词（给调试用） */
+  matched: string[];
+}
+
+const WEB_AI_HARD_RE = /(用千问|用豆包|用deepseek|用通义|找网页ai|网页ai|浏览器帮我|在网页里)/i;
+const QT_INTENT_RE = /\b(qt6?|qt\s*quick|qml)\b/i;
+// C++ / C# 末尾是符号，不能用 \b 收尾（\b 在 "+" 与非单词字符之间不成立）。
+const CPP_INTENT_RE = /(c\+\+|csharp|c#|g\+\+|win32|mfc|atl|(?<![a-z])cpp(?![a-z]))/i;
+const PY_INTENT_RE = /\b(python|\.py\b|pip|pandas|numpy|tensorflow|pytorch)\b|爬虫|pyqt|pyside|pygame/i;
+// 库名常带版本号（PyQt5 / PySide6），末尾 \b 在「字母→数字」之间不成立，必须允许数字后缀。
+const PY_GUI_INTENT_RE = /\b(pyqt\d*|pyside\d*|pygame\d*|tkinter|wxpython|kivy)\b/i;
+const HTML_CODE_INTENT_RE =
+  /\b(html|css|javascript|typescript|react|vue|svelte|tailwind|node\.?js)\b|网页|前端|网站|官网|主页|落地页|着陆页|博客|商城|h5/i;
+
+/**
+ * 3 模式统一意图分析（纯函数）。
+ * @param text 用户原始需求
+ * @param available 可用技能列表（技能路由需要知道"有没有装"）
+ * @returns 结构化分析结果
+ */
+function analyzeIntentBase(text: string, available: string[]): IntentAnalysis {
+  const t = text.trim();
+  if (!t) {
+    return { mode: "web", skill: "", reason: "空需求，默认 web", layer: "L0", matched: [] };
+  }
+  const matched: string[] = [];
+  const has = (name: string) => available.includes(name);
+  const mode = classifyExecutionMode(t); // "web" | "desktop" | "hybrid"
+
+  // ── L1 OS 硬拦（desktop + 不是 hybrid） ──
+  if (mode === "desktop") {
+    const reason = explainExecutionMode("desktop", t);
+    return { mode: "developer", skill: "", reason, layer: "L1 OS硬拦", matched };
+  }
+  // ── L2 网页 AI 硬拦 ──
+  if (WEB_AI_HARD_RE.test(t)) {
+    matched.push(...(t.match(WEB_AI_HARD_RE) ?? []));
+    return {
+      mode: "web",
+      skill: "",
+      reason: "用户明确要求网页 AI 通道",
+      layer: "L2 网页AI硬拦",
+      matched,
+    };
+  }
+  // ── L3 技术栈硬锁（Qt / C++ / Python） ──
+  if (QT_INTENT_RE.test(t)) {
+    matched.push(...(t.match(QT_INTENT_RE) ?? []));
+    return {
+      mode: "web", // Qt 3D 用网页 AI 生成 HTML → web_exe 套壳 .exe
+      skill: has("cpp_qt") ? "cpp_qt" : has("cpp_gui") ? "cpp_gui" : "",
+      reason: "Qt 框架特征（桌面原生 GUI + 3D 都能画）",
+      layer: "L3 技术栈",
+      matched,
+    };
+  }
+  if (CPP_INTENT_RE.test(t)) {
+    matched.push(...(t.match(CPP_INTENT_RE) ?? []));
+    const target =
+      /(控制台|黑框|console)/i.test(t) && has("cpp_console")
+        ? "cpp_console"
+        : has("cpp_gui")
+          ? "cpp_gui"
+          : has("cpp_console")
+            ? "cpp_console"
+            : "";
+    return {
+      mode: "developer", // C++ 必须本地编译
+      skill: target,
+      reason: "点名 C++ 语言",
+      layer: "L3 技术栈",
+      matched,
+    };
+  }
+  if (PY_INTENT_RE.test(t)) {
+    matched.push(...(t.match(PY_INTENT_RE) ?? []));
+    const target =
+      PY_GUI_INTENT_RE.test(t) && has("python_gui")
+        ? "python_gui"
+        : has("python")
+          ? "python"
+          : "";
+    return {
+      mode: "developer", // Python PyInstaller 打包 .exe 必须本地
+      skill: target,
+      reason: "点名 Python 语言",
+      layer: "L3 技术栈",
+      matched,
+    };
+  }
+
+  // ── L4 领域语义（点名领域 + 隐含技术栈 → 优先级高于 L5 交付形态里的视觉词） ──
+  // 🔧 V8.5 知识技能：书籍/文档 → Agent Skill（book-to-skill）
+  // 识别「把这本书/这份 PDF 变成技能/知识库」这类诉求，路由到知识通道，
+  // 绝不让它掉进代码生成（否则会去编译一本 Markdown）。
+  const BOOK_SKILL_RE =
+    /(book.?to.?skill|把.{0,12}(书|书籍|电子书|pdf|epub|文档|资料|论文).{0,12}(变成|转成|做成|整理成|生成|变为).{0,8}(技能|skill|知识库)|拆书|书籍.{0,6}(技能|知识库)|文档.{0,6}(技能|知识库))/i;
+  if (BOOK_SKILL_RE.test(t) && has("book_to_skill")) {
+    matched.push(...(t.match(BOOK_SKILL_RE) ?? []));
+    return {
+      mode: "developer",
+      skill: "book_to_skill",
+      reason: "书籍/文档 → Agent Skill 转换（知识通道，不编译）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+
+  // 🔧 V8.5 新增：运维部署 / 数据分析 / 游戏服务端
+  // 纯运维操作（部署网关/端口）已经被 L1 OS 硬拦 → mode=developer。
+  // 这里只处理"写代码来做领域事"的情况：用户说"写个守护进程 exe" → 命中 cpp；
+  // "写个数据分析脚本" → 命中 python（即使没点名 Python）；
+  // "写个游戏匹配服务器" → 命中 cpp_console。
+  const OPS_DEPLOY_CODE_RE =
+    /(守护进程|后台服务|daemon|反向代理|中间件|网关.*实现|服务器.*exe|服务端.*程序)/i;
+  const DATA_ANALYSIS_RE =
+    /(数据分析|数据清洗|数据挖掘|BI\b|统计分析|可视化图表|jupyter|数据报表|数据建模|机器学习|深度学习|pandas|numpy|scipy|sklearn|scikit)/i;
+  const GAME_SERVER_RE =
+    /(游戏服务器|游戏服务端|房间服务器|匹配服务器|游戏网关|MMO|MOBA|Netty|KCP|游戏后端|联机游戏.*后端)/i;
+
+  // 运维部署（代码类）→ cpp_console（守护进程/服务端天然 C++）
+  if (OPS_DEPLOY_CODE_RE.test(t)) {
+    matched.push(...(t.match(OPS_DEPLOY_CODE_RE) ?? []));
+    const target =
+      has("cpp_console") ? "cpp_console" : has("cpp_gui") ? "cpp_gui" : "";
+    if (target) {
+      return {
+        mode: "developer",
+        skill: target,
+        reason: "运维部署领域（守护进程/服务端 → C++ 控制台）",
+        layer: "L4 领域语义",
+        matched,
+      };
+    }
+  }
+  // 数据分析 → python_gui（带界面）或 python（纯脚本）
+  if (DATA_ANALYSIS_RE.test(t)) {
+    matched.push(...(t.match(DATA_ANALYSIS_RE) ?? []));
+    // 带界面/BI/可视化图表 → python_gui；纯分析 → python
+    const wantGui = /(BI\b|可视化|图表|看板|界面|桌面应用|GUI|Jupyter)/i.test(t);
+    const target =
+      wantGui && has("python_gui")
+        ? "python_gui"
+        : has("python")
+          ? "python"
+          : "";
+    if (target) {
+      return {
+        mode: "developer", // Python 打包 .exe 必须本地
+        skill: target,
+        reason: `数据分析领域（${wantGui ? "带 GUI → python_gui" : "脚本 → python"}）`,
+        layer: "L4 领域语义",
+        matched,
+      };
+    }
+  }
+  // 游戏服务端 → cpp_console（高频低延迟天然 C++）
+  if (GAME_SERVER_RE.test(t)) {
+    matched.push(...(t.match(GAME_SERVER_RE) ?? []));
+    const target =
+      has("cpp_console") ? "cpp_console" : has("cpp_gui") ? "cpp_gui" : "";
+    if (target) {
+      return {
+        mode: "developer",
+        skill: target,
+        reason: "游戏服务端领域（高频低延迟 → C++ 控制台）",
+        layer: "L4 领域语义",
+        matched,
+      };
+    }
+  }
+
+  // 🔧 V8.5 新增领域：区块链/Web3、Go 微服务后端、嵌入式物联网
+  // 高星 GitHub 模板已内置到 skills.rs（rust_web3.md / go_backend.md / embedded_c.md）
+  const BLOCKCHAIN_WEB3_RE =
+    /(区块链|web3|defi|智能合约|以太坊|solidity|solana|polygon|zk-?rollup|跨链|锚定币|稳定币|gas费|合约部署|foundry|anchor|evm)/i;
+  // 中文词尾不能用 \b 收尾（CJK 在 JS 里算非单词字符，\b 会失效）。
+  const GO_MICROSERVICE_RE =
+    /(go\s*(backend|服务端|后端|微服务|api|接口))|(gin\.|fiber\.|gRPC|go-?zero|protobuf|go\.mod|golang)/i;
+  const EMBEDDED_IOT_RE =
+    /(嵌入式|物联网|stm32|esp32|arduino|freeRTOS|cmsis|平台io|platformio|固件|烧录|交叉编译|arm-?none-?eabi|硬件驱动|外设)/i;
+
+  // 区块链/Web3 → rust_web3（有 Rust skill）或 cpp_console（无 Rust skill 兜底）
+  if (BLOCKCHAIN_WEB3_RE.test(t)) {
+    matched.push(...(t.match(BLOCKCHAIN_WEB3_RE) ?? []));
+    const target = has("rust_web3") ? "rust_web3" : has("cpp_console") ? "cpp_console" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: target === "rust_web3"
+        ? "区块链/Web3 领域（→ rust_web3，Foundry + Solidity + Rust）"
+        : "区块链/Web3 领域（rust_web3 未启用，兜底 cpp_console；建议装 Rust）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  // Go 微服务后端 → go_backend（有 Go skill）或 cpp_console（兜底）
+  if (GO_MICROSERVICE_RE.test(t)) {
+    matched.push(...(t.match(GO_MICROSERVICE_RE) ?? []));
+    const target = has("go_backend") ? "go_backend" : has("cpp_console") ? "cpp_console" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: target === "go_backend"
+        ? "Go 微服务后端领域（→ go_backend，gin/fiber/go-zero）"
+        : "Go 微服务后端领域（go_backend 未启用，兜底 cpp_console；建议装 Go）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  // 嵌入式物联网 → embedded_c（有 C skill）或 cpp_console（兜底）
+  if (EMBEDDED_IOT_RE.test(t)) {
+    matched.push(...(t.match(EMBEDDED_IOT_RE) ?? []));
+    const target = has("embedded_c") ? "embedded_c" : has("cpp_console") ? "cpp_console" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: target === "embedded_c"
+        ? "嵌入式/物联网领域（→ embedded_c，STM32/ESP32/Zephyr）"
+        : "嵌入式/物联网领域（embedded_c 未启用，兜底 cpp_console；建议装 ARM 交叉编译工具链）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+
+  // ── L5 交付形态路由（resolveWebTarget 已只匹配交付词） ──
+  const webTarget = resolveWebTarget(t, available);
+  if (webTarget) {
+    return {
+      mode: "web",
+      skill: webTarget.target,
+      reason: webTarget.msg.replace(/^\[Router\]\s*/, ""),
+      layer: "L4 交付形态",
+      matched: webTarget.words,
+    };
+  }
+  // 点名前端代码栈 → 也该走 mobile_web
+  if (HTML_CODE_INTENT_RE.test(t)) {
+    matched.push(...(t.match(HTML_CODE_INTENT_RE) ?? []));
+    const target = has("mobile_web") ? "mobile_web" : has("web_exe") ? "web_exe" : "";
+    return {
+      mode: "web",
+      skill: target,
+      reason: "点名前端技术栈（HTML/CSS/JS/React/Vue…）",
+      layer: "L4 前端技术栈",
+      matched,
+    };
+  }
+  // ── L5 兜底（cpp_console 原生 .exe 最保守） ──
+  return {
+    mode: "web", // 没代码词 → 让网页 AI 生成 HTML → web_exe 套壳
+    skill: has("cpp_console") ? "cpp_console" : "",
+    reason: "未命中专项特征，回落 cpp_console（原生最保守兜底）",
+    layer: "L5 兜底",
+    matched,
+  };
+}
+
+/**
+ * 3 模式统一意图分析入口（含 hybrid 收口）。
+ *
+ * 基础路由只区分「web / developer」；但只要需求同时含代码生成与 OS 操作，
+ * `classifyExecutionMode` 会判 hybrid —— 这类任务必须在开发者模式里执行
+ * （本地 tool loop 既能写码编译，又能经 computer_use 审批后真实操作键鼠），
+ * 不能静默丢给网页 AI（网页 AI 碰不到真实电脑）。
+ *
+ * 因此这里统一把基础结果里的 mode 改写为 hybrid，同时保留基础路由选出的技能，
+ * 让上层「先按技能准备代码，再叠加桌面能力」。
+ */
+export function analyzeIntent(text: string, available: string[]): IntentAnalysis {
+  const base = analyzeIntentBase(text, available);
+  // 纯 OS 操作已由 L1 返回 developer，不重复改写
+  if (base.layer.startsWith("L1")) return base;
+  if (classifyExecutionMode(text) !== "hybrid") return base;
+  return {
+    ...base,
+    mode: "hybrid",
+    reason: `混合任务（代码 + OS 操作）：${base.reason}`,
+  };
 }
 
 /**
@@ -739,6 +1211,21 @@ export function resolveWebTarget(requirement: string, available: string[]): WebT
   const has = (n: string) => available.includes(n);
   const mobile = requirement.match(MOBILE_INTENT_RE);
   const board = requirement.match(BOARD_INTENT_RE);
+  // 「网页 / H5 / 可视化」是弱信号：游戏、官网、落地页、博客等通用网页需求
+  // 不能被误判成数据大屏（实测：「3D 迷宫游戏网页」曾路由到 bigdata_dashboard）。
+  const strongBoard =
+    /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板)/i;
+  const genericSite =
+    /(游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|官网|落地页|着陆页|博客|作品集|个人主页|商城|电商)/i;
+  if (board && !strongBoard.test(requirement) && genericSite.test(requirement)) {
+    if (has("mobile_web")) {
+      return {
+        target: "mobile_web",
+        msg: "[Router] 检测到通用网页/游戏需求，使用 H5 Web 套壳引擎（非数据大屏）。",
+        words: [board[0]],
+      };
+    }
+  }
   if (mobile && has("mobile_web")) {
     return {
       target: "mobile_web",
@@ -960,6 +1447,85 @@ export const MODEL_FALLBACK_RULE = [
   "③ 界面明确提示「演示模式（未检测到模型文件）」；",
   "④ 禁止把模型二进制写死进源码，也禁止依赖平台自动下载超大模型。",
 ].join("\n");
+
+// ─────────────────────────────────────────────────────────────
+// 意图一致性校验（用户直接在网页框输入的场景）：
+// 用户绕开平台输入框、直接在网页 AI 里发需求时，平台仍要判断「生成的代码是不是他想要的东西」。
+// 只做零 token 的关键词覆盖检查：核心要素一个都没命中，就把需求改写清楚重发，
+// 绝不把答非所问的代码继续编译成 exe。
+// ─────────────────────────────────────────────────────────────
+
+/** 不参与一致性判断的通用词（否则「写个游戏」会要求代码里出现「游戏」二字） */
+const INTENT_GENERIC = new Set([
+  "游戏", "软件", "程序", "应用", "网页", "网站", "页面", "系统", "功能", "界面", "工具", "平台", "项目",
+  "帮我", "给我", "写个", "写一个", "做一个", "做个", "实现", "生成", "制作", "设计", "开发", "需要",
+  "一个", "可以", "能够", "要求", "简单", "好看", "漂亮", "支持", "使用", "通过", "然后", "自己", "这个", "那个",
+  "app", "code", "game", "test", "demo", "main", "html", "css", "cpp", "exe", "ui",
+]);
+
+/** 中文产品名 → 代码里常见的英文标识（覆盖不到就只比中文原文） */
+const INTENT_SYNONYMS: Record<string, string[]> = {
+  贪吃蛇: ["snake"], 俄罗斯方块: ["tetris"], 扫雷: ["mine", "minesweeper"], 打地鼠: ["mole", "whack"],
+  迷宫: ["maze"], 乒乓球: ["pong"], 飞机大战: ["plane", "shooter"], 五子棋: ["gomoku"],
+  计算器: ["calculator", "calc"], 天气: ["weather"], 时钟: ["clock"], 计时器: ["timer"],
+  番茄钟: ["pomodoro"], 待办: ["todo"], 备忘录: ["memo", "note"], 记账: ["expense", "ledger"],
+  音乐: ["audio", "music"], 画板: ["canvas", "paint"], 地图: ["map"], 聊天: ["chat"],
+  登录: ["login", "signin"], 注册: ["register", "signup"], 搜索: ["search"],
+};
+
+/** 从需求里提取真正有辨识度的要素（最多 6 个），用于判断代码是否答非所问 */
+export function requirementKeywords(text: string): string[] {
+  const out: string[] = [];
+  const push = (w: string) => {
+    const k = String(w || "").trim().toLowerCase();
+    if (k.length < 2 || k.length > 8) return;
+    if (INTENT_GENERIC.has(k)) return;
+    if (out.includes(k)) return;
+    out.push(k);
+  };
+  for (const m of String(text).match(/[A-Za-z][A-Za-z0-9_]{1,}/g) ?? []) push(m);
+  const cjk = String(text).match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
+  for (const seg of cjk) {
+    const known = Object.keys(INTENT_SYNONYMS).filter((k) => seg.includes(k));
+    if (known.length) {
+      known.forEach(push);
+      continue;
+    }
+    // 没有已知产品名：整段太长就取前 4 字，避免把整句话当成关键词
+    push(seg.length <= 6 ? seg : seg.slice(0, 4));
+  }
+  return out.slice(0, 6);
+}
+
+export function checkIntentFit(
+  requirement: string,
+  code: string,
+): { ok: boolean; keys: string[]; missing: string[] } {
+  const keys = requirementKeywords(requirement);
+  const hay = String(code || "").toLowerCase();
+  const missing: string[] = [];
+  for (const k of keys) {
+    const variants = [k, ...(INTENT_SYNONYMS[k] ?? [])].map((v) => v.toLowerCase());
+    if (!variants.some((v) => hay.includes(v))) missing.push(k);
+  }
+  return { ok: missing.length === 0, keys, missing };
+}
+
+/** 二次发送用的澄清需求：把「用户原话 + 关键要素 + 上一版缺了什么」写清楚 */
+export function buildIntentRepairPrompt(
+  requirement: string,
+  keys: string[],
+  missing: string[],
+): string {
+  return [
+    `按这个需求重新生成：${requirement}`,
+    keys.length ? `必须实现的关键要素：${keys.join("、")}。` : "",
+    missing.length ? `上一版缺少：${missing.join("、")}，请严格照着做，不要换成别的主题。` : "",
+    "只输出完整代码块，代码块外不要写解释。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** 生成给 AI 的环境契约：替代过去「一刀切」的重型依赖拦截 */
 export function buildPromptBlock(spec: RequirementSpec): string {
@@ -1310,6 +1876,18 @@ export const useRequirementStore = defineStore("requirement", {
         feasibility: feasibilityOf(checks),
       };
       this.intentDecision = decision;
+      // 常用任务画像：只统计真实进入需求分析的任务，作为「能力升级 / 推荐安装」的唯一依据。
+      // 同一句需求重复 analyze（语言校正 / 澄清重跑）由 store 内部 5 分钟去重。
+      try {
+        useTaskProfileStore().record({
+          goal: clean,
+          domain: decision.domain || domainFromText(clean),
+          uiType: decision.ui_type,
+          language,
+        });
+      } catch {
+        /* 画像只是推荐依据，失败绝不影响任务主流程 */
+      }
       // P0-1 意图结构化：把「语言 / UI / 依赖 / 能力三态 / 置信度」压成可验收的 TaskSpec。
       // TaskSpec 只是路由结果的上层产物，不改变原有决策；发送前由 buildProtocol 注入 Prompt。
       this.refreshTaskSpec();

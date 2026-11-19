@@ -35,6 +35,13 @@ function pct(used: number, limit: number): number {
   if (!limit) return 0;
   return Math.min(100, Math.round((used / limit) * 100));
 }
+
+/** Token 数紧凑显示：1234 → 1.2k，40000 → 40k；limit=0 表示不限。 */
+function fmtTokens(n: number): string {
+  if (n >= 10_000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
 </script>
 
 <template>
@@ -69,6 +76,7 @@ function pct(used: number, limit: number): number {
         <span class="c-num">延迟</span>
         <span class="c-num">成功率</span>
         <span class="c-rate">频控水位</span>
+        <span class="c-budget">日额度</span>
         <span class="c-state">状态</span>
         <span class="c-edit">配置</span>
       </div>
@@ -92,6 +100,16 @@ function pct(used: number, limit: number): number {
             <i :style="{ width: pct(r.rateUsed, r.rateLimit) + '%' }"></i>
           </span>
           <em>{{ r.rateUsed }}/{{ r.rateLimit || "—" }}</em>
+        </span>
+        <span class="c-budget">
+          <span
+            v-if="r.budgetLimit > 0"
+            class="rate-bar budget-bar"
+            :title="`今日该渠道共用额度 ${r.budgetUsed}/${r.budgetLimit} Token`"
+          >
+            <i :style="{ width: pct(r.budgetUsed, r.budgetLimit) + '%' }"></i>
+          </span>
+          <em>{{ r.budgetLimit > 0 ? fmtTokens(r.budgetUsed) + "/" + fmtTokens(r.budgetLimit) : "不限" }}</em>
         </span>
         <span class="c-state" :title="r.last_error || ''">{{ r.label }}</span>
         <span class="c-edit">
@@ -201,7 +219,7 @@ function pct(used: number, limit: number): number {
 }
 .pool-row {
   display: grid;
-  grid-template-columns: 16px minmax(140px, 1.6fr) 66px 54px 62px 62px 108px minmax(130px, 2fr) 38px;
+  grid-template-columns: 16px minmax(130px, 1.5fr) 62px 50px 58px 58px 100px 100px minmax(120px, 1.8fr) 34px;
   align-items: center;
   gap: 8px;
   padding: 7px 8px;
@@ -276,7 +294,8 @@ function pct(used: number, limit: number): number {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.c-rate {
+.c-rate,
+.c-budget {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -300,13 +319,24 @@ function pct(used: number, limit: number): number {
 .tone-yellow .rate-bar i {
   background: #f0a33c;
 }
-.c-rate em {
+.c-rate em,
+.c-budget em {
   font-style: normal;
   font-size: 11px;
   color: #7d8ea6;
   font-variant-numeric: tabular-nums;
   min-width: 44px;
   text-align: right;
+}
+/* 厂商级日额度：与频控条区分配色（预算吃紧时前端已转黄/红） */
+.budget-bar i {
+  background: #7b8cff;
+}
+.tone-yellow .budget-bar i {
+  background: #f0a33c;
+}
+.tone-red .budget-bar i {
+  background: #ef5350;
 }
 .c-state {
   font-size: 11.5px;

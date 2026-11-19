@@ -55,7 +55,12 @@ const RULES: SkillRule[] = [
     name: "mobile_web",
     label: "H5 / 网页 / 手机端特征",
     weight: 6,
-    re: /\b(html|css|javascript?|typescript)\b|\b(h5|前端|网页|web\s*app|webapp|web\s*game)\b|手机端|移动端|安卓|apk|webview|canvas|画布|3d|特效|打地鼠|小游戏|手机游戏|html5/i,
+    // 🔧 V8.5 关键修复：
+    //   ① 移除 3d / canvas / 特效 / 打地鼠 / 小游戏 / 手机游戏 等视觉特征词——
+    //     它们不决定交付形态（C++ Qt3D / Python pygame 也能画 3D）。
+    //   ② 中文词（网页/前端/H5/手机端）不加 \b——中文没有 \w 字符，\b 永远不匹配！
+    // 只保留「明确说要网页/H5/手机/APK」的交付意图词。
+    re: /\b(html|css|javascript?|typescript|webapp)\b|\b(web\s*app)\b|网页|前端|手机端|移动端|安卓|apk|webview|html5|h5/i,
   },
   {
     name: "python",

@@ -8,7 +8,13 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { classifyUserIntent, isPureChatTurn } from "../src/stores/requirement";
+import {
+  analyzeIntent,
+  classifyExecutionMode,
+  classifyUserIntent,
+  isPureChatTurn,
+  resolveWebTarget,
+} from "../src/stores/requirement";
 import { classifyTask, MCP_INTENT_RE } from "../src/stores/orchestrator";
 import { resolveMention, stationHandlesOwn, STATION_DUTY, type EmployeeMeta } from "../src/stores/employee";
 
@@ -198,5 +204,217 @@ describe("@员工岗位化：指谁 = 谁干自己那一摊（不是换个称呼
     const duties = agents.filter((a) => stationHandlesOwn(a.id)).map((a) => STATION_DUTY[a.id]);
     expect(new Set(duties).size).toBe(duties.length);
     for (const d of duties) expect(d.length).toBeGreaterThan(6);
+  });
+});
+
+// ============================================================================
+// V8.5 意图理解回归矩阵（如臂指使 · 第二轮）
+// ----------------------------------------------------------------------------
+// 语料 = 用户真实会怎么说。专盯实测到的误判：
+//   写作被当代码 / review 被当闲聊 / UI 增量被当闲聊 / 带路径的修改被当 BUILD /
+//   C++ 正则失效 / Go 微服务识别不到 / 游戏网页误路由成数据大屏 / 网站回落 cpp_console /
+//   守护进程被 L1 OS 硬拦 / 「点击屏幕」语序不识别。
+// 这里断言的是「用户预期」，跑不过即平台没听明白。
+// ============================================================================
+
+/** 本机全量技能（analyzeIntent 需要知道「装没装」） */
+const AVAILABLE = [
+  "cpp_console",
+  "cpp_gui",
+  "cpp_qt",
+  "python",
+  "python_gui",
+  "mobile_web",
+  "bigdata_dashboard",
+  "rust_web3",
+  "go_backend",
+  "embedded_c",
+  "book_to_skill",
+];
+
+type Want = "CHAT" | "ANALYZE" | "CREATE" | "MODIFY" | "BUILD";
+
+describe("意图分类矩阵 V8.5：该聊的聊 / 该写的写 / 该改的改 / 该编的编", () => {
+  const chat: string[] = [
+    "你好",
+    "谢谢，辛苦了",
+    "你是谁，能做什么",
+    "这个平台为什么用 Tauri 而不是 Electron",
+    "这个配色搭配不太好看，你觉得呢",
+    "深色主题和浅色主题哪个更护眼",
+    // 写作类 ≠ 写代码（上一轮被误判成 CREATE）
+    "帮我写一份自我介绍",
+    "帮我写个周报",
+  ];
+  for (const t of chat) {
+    it(`CHAT ← ${t.slice(0, 18)}`, () => {
+      expect(classifyUserIntent(t)).toBe<Want>("CHAT");
+    });
+  }
+
+  const create: string[] = [
+    "帮我写一个 C++ 控制台贪吃蛇并编译",
+    "用 C++ 写个控制台程序",
+    "用 cpp 写个 console 程序",
+    "用 C# 写个桌面工具",
+    "用 Qt 做一个带窗口的计算器",
+    "用 Python 写个批量改名工具",
+    "用 PyQt5 写个图片查看器",
+    "做一个带窗口的记事本",
+    "给我做一个数据大屏看板",
+    "做一个个人博客首页，深色配色",
+    "写个贪吃蛇小游戏",
+    "生成一个 HTML 落地页",
+    "写个 Go 微服务后端",
+    "写个守护进程监控服务",
+    "写个 STM32 固件",
+  ];
+  for (const t of create) {
+    it(`CREATE ← ${t.slice(0, 18)}`, () => {
+      expect(classifyUserIntent(t)).toBe<Want>("CREATE");
+    });
+  }
+
+  const modify: string[] = [
+    "把首页改成深色主题",
+    "给这个按钮加个圆角",
+    "给首页加一个搜索框",
+    "把 D:\\work\\main.cpp 的循环改成 while",
+    "修复一下刚才的编译报错",
+    "优化一下启动速度",
+    "重构一下这个模块",
+  ];
+  for (const t of modify) {
+    it(`MODIFY ← ${t.slice(0, 18)}`, () => {
+      expect(classifyUserIntent(t)).toBe<Want>("MODIFY");
+    });
+  }
+
+  const build: string[] = [
+    "重新打包一次",
+    "D:\\work\\dashboard.html 编译它",
+    "把当前项目重新编译一下",
+    "构建一下",
+  ];
+  for (const t of build) {
+    it(`BUILD ← ${t.slice(0, 18)}`, () => {
+      expect(classifyUserIntent(t)).toBe<Want>("BUILD");
+    });
+  }
+
+  const analyze: string[] = [
+    "分析一下这段代码",
+    "review 一下这段代码",
+    "看看当前项目的结构",
+    "检查下这个项目的依赖",
+    "帮我分析下这个项目",
+  ];
+  for (const t of analyze) {
+    it(`ANALYZE ← ${t.slice(0, 18)}`, () => {
+      expect(classifyUserIntent(t)).toBe<Want>("ANALYZE");
+    });
+  }
+});
+
+describe("执行通道判定 V8.5：web / desktop / hybrid", () => {
+  it("纯生成代码 → web", () => {
+    expect(classifyExecutionMode("写个 HTML 贪吃蛇游戏")).toBe("web");
+  });
+  it("纯 OS 操作 → desktop", () => {
+    expect(classifyExecutionMode("把记事本窗口最大化")).toBe("desktop");
+  });
+  it("代码 + OS 操作 → hybrid", () => {
+    expect(classifyExecutionMode("写个脚本，打开 Chrome 并截屏")).toBe("hybrid");
+  });
+  it("守护进程是代码任务，不能被 L1 当成 OS 操作", () => {
+    expect(classifyExecutionMode("写个守护进程")).toBe("web");
+  });
+  it("「点击屏幕上的按钮」反向语序也要认出是 OS 操作", () => {
+    expect(classifyExecutionMode("点击屏幕上的登录按钮")).toBe("desktop");
+  });
+});
+
+type DispatchedMode = "web" | "developer" | "hybrid";
+
+describe("统一意图分析 analyzeIntent V8.5：L1~L5 优先级瀑布", () => {
+  // [需求, 期望通道, 期望技能, 期望层级前缀]
+  const cases: Array<[string, DispatchedMode, string, string]> = [
+    // L1 OS 硬拦
+    ["打开记事本，把内容复制出来", "developer", "", "L1"],
+    ["点击屏幕上的登录按钮", "developer", "", "L1"],
+    ["帮我操作电脑，把 Chrome 关掉", "developer", "", "L1"],
+    // L2 网页 AI 硬拦
+    ["用千问帮我写个贪吃蛇", "web", "", "L2"],
+    // L3 技术栈硬锁
+    ["用 Qt 做一个 3D 旋转立方体", "web", "cpp_qt", "L3"],
+    ["用 C++ 写个控制台贪吃蛇", "developer", "cpp_console", "L3"],
+    ["用 C++ 写个带窗口的计算器", "developer", "cpp_gui", "L3"],
+    ["用 C# 写个桌面工具", "developer", "cpp_gui", "L3"],
+    ["用 Python 写个批量改名脚本", "developer", "python", "L3"],
+    ["用 PyQt5 写个图片查看器", "developer", "python_gui", "L3"],
+    // L4 领域语义
+    ["写个守护进程监控服务", "developer", "cpp_console", "L4"],
+    ["写个 Go 微服务后端，用 gin", "developer", "go_backend", "L4"],
+    ["写个 STM32 的 LED 闪烁固件", "developer", "embedded_c", "L4"],
+    ["写个 Solidity 智能合约", "developer", "rust_web3", "L4"],
+    ["写个数据分析脚本，处理 CSV", "developer", "python", "L4"],
+    // L4 知识技能：书籍/文档 → Agent Skill
+    ["把这本书转成技能", "developer", "book_to_skill", "L4"],
+    ["把这份 PDF 变成 Agent Skill", "developer", "book_to_skill", "L4"],
+    // L4 交付形态
+    ["做一个数据大屏看板", "web", "bigdata_dashboard", "L4"],
+    ["帮我做个手机端的记账 App", "web", "mobile_web", "L4"],
+    ["3D 迷宫游戏网页", "web", "mobile_web", "L4"],
+    ["做一个个人博客首页，深色配色", "web", "mobile_web", "L4"],
+    ["做一个公司官网，要有产品页", "web", "mobile_web", "L4"],
+  ];
+  for (const [t, mode, skill, layer] of cases) {
+    it(`${layer} ${mode}/${skill || "—"} ← ${t}`, () => {
+      const got = analyzeIntent(t, AVAILABLE);
+      expect(got.mode).toBe(mode);
+      expect(got.skill).toBe(skill);
+      expect(got.layer.startsWith(layer)).toBe(true);
+    });
+  }
+
+  it("混合任务（代码 + OS 操作）→ hybrid，并保留基础路由选出的代码技能", () => {
+    const py = analyzeIntent("用 Python 写个脚本，打开 Chrome 并截屏保存", AVAILABLE);
+    expect(py.mode).toBe("hybrid");
+    expect(py.skill).toBe("python");
+
+    const cpp = analyzeIntent("用 C++ 写个程序，自动点击屏幕上的按钮", AVAILABLE);
+    expect(cpp.mode).toBe("hybrid");
+    expect(cpp.skill).toBe("cpp_gui");
+  });
+
+  it("纯桌面操作仍是 developer（不被 hybrid 改写）", () => {
+    const got = analyzeIntent("打开记事本并输入 hello", AVAILABLE);
+    expect(got.mode).toBe("developer");
+    expect(got.layer.startsWith("L1")).toBe(true);
+  });
+
+  it("空需求不猜，直接给 web 默认值", () => {
+    const got = analyzeIntent("   ", AVAILABLE);
+    expect(got.mode).toBe("web");
+    expect(got.skill).toBe("");
+    expect(got.layer).toBe("L0");
+  });
+});
+
+describe("网页产物路由 resolveWebTarget V8.5：不被弱大屏信号带偏", () => {
+  it("游戏网页优先 H5 套壳，不进数据大屏", () => {
+    const got = resolveWebTarget("3D 迷宫游戏网页", AVAILABLE);
+    expect(got?.target).toBe("mobile_web");
+  });
+  it("真·数据大屏仍然进桌面套壳", () => {
+    const got = resolveWebTarget("做一个数据可视化大屏", AVAILABLE);
+    expect(got?.target).toBe("bigdata_dashboard");
+  });
+  it("手机端需求进 APK 打包", () => {
+    const got = resolveWebTarget("做一个安卓手机端的记账 App", AVAILABLE);
+    expect(got?.target).toBe("mobile_web");
+  });
+  it("没有网页信号时不乱路由", () => {
+    expect(resolveWebTarget("写个 C++ 控制台程序", AVAILABLE)).toBeNull();
   });
 });

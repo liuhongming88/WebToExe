@@ -8,9 +8,15 @@ import { describe, expect, it } from "vitest";
 import { extractProjectHint } from "../src/stores/project";
 
 describe("extractProjectHint 不再把验收短语当项目名", () => {
-  it("英文专名优先：Hello World → HelloWorld", () => {
+  it("英文专名优先：Hello World → Hello_World（多 token 用下划线连接，避免 snake_v2 被吞成 snakev2）", () => {
     const n = extractProjectHint("@Coder 写一个 C++ 控制台 Hello World，编译成 exe 并运行一遍验证");
-    expect(n).toBe("HelloWorld");
+    expect(n).toBe("Hello_World");
+  });
+
+  it("snake_v2 / snake-exe 这类带分隔符的英文原名原样保留", () => {
+    const n = extractProjectHint("@Coder 用 g++ 编译出 snake_v2.exe");
+    // snake_v2 是一个 token（保留 _），exe 被 TECH_NOISE 过滤
+    expect(n).toBe("snake_v2");
   });
 
   it("绝不出现「并运行一遍验证」这类动作短语", () => {

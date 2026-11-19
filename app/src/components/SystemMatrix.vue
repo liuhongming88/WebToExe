@@ -92,7 +92,8 @@ const timeline = [
   { ver: "v8.1.0", date: "2026-11-15", d: "本地 AI 算力总控台：私有源多源聚合 + DPAPI Key + 断流自动降级 + 外部 Agent 直连" },
   { ver: "v8.1.1", date: "2026-11-16", d: "内嵌网页最小化联动修复：移除 SetParentWindow，回归 WS_CHILD 容器跟随主窗" },
   { ver: "v8.1.2", date: "2026-11-16", d: "开发者模式硬隔离 + 监工 15s 硬兜底 + 任意顺延端口自动改写" },
-  { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 统一算力调度台 + 全链路预览；本轮叠加：需求驱动插件链路（自动搜索 / 黄卡请示 / 装完续跑）、自主提示词优化（中文→英文检索 + 6 类内置模板兜底）、npx 环境自愈、移除心流入口、启动视频宽度自适应", cur: true },
+  { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 统一算力调度台 + 全链路预览；本轮叠加：需求驱动插件链路（自动搜索 / 黄卡请示 / 装完续跑）、自主提示词优化（中文→英文检索 + 6 类内置模板兜底）、npx 环境自愈、移除心流入口、启动视频宽度自适应" },
+  { ver: "v8.4.26", date: "2026-11-19", d: "入口/产物名跟随需求（product + productTitle）+ 验证码自动求解（滑块识别 + OS 拟人拖拽 + 复制兜底）+ 多端协同 WS 接入主脑桥 + Python 构建产物名对齐统一 product_name()", cur: true },
 ];
 
 /** 测试矩阵（数量取构建时统计；"通过"只在本轮实测通过时才写，避免把未跑说成绿） */
@@ -157,7 +158,7 @@ const qaPoints = [
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
               <div class="mx-sub">
-                WebToExeLhm 数据大屏 · V8.2.0 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
+                WebToExeLhm 数据大屏 · V8.4.26 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
               </div>
             </div>
           </div>
@@ -260,7 +261,7 @@ const qaPoints = [
               </div>
             </div>
             <div class="mx-panel">
-              <div class="mx-panel-title">✅ 本次 QA 结论（V8.2.0）</div>
+              <div class="mx-panel-title">✅ 本次 QA 结论（V8.4.26）</div>
               <div class="qa-list">
                 <div v-for="q in qaPoints" :key="q.t" class="qa-item" :class="{ warn: !q.ok }">
                   <span class="qa-mark">{{ q.ok ? "✓" : "!" }}</span>

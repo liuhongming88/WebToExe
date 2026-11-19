@@ -128,9 +128,21 @@ fn strip_title_timestamp(raw: &str) -> String {
 }
 
 /// 清洗为 Windows 合法文件名：剔除路径分隔/非法字符（\/:*?"<>| 及 NUL）、
-/// 首尾空格与点；结果为空（或超长）返回 None。上限 120 字符防极端标题撑爆文件名。
+/// 首尾空格与点；剥离已知产物扩展名（.exe / .dll / .apk / .bin）防止
+/// 用户把「snake.exe」整个塞进 product 字段后得到 snake.exe.exe。
+/// 结果为空（或超长）返回 None。上限 120 字符防极端标题撑爆文件名。
 pub fn sanitize_file_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
+    // 先剥已知产物扩展名（大小写不敏感）
+    const KNOWN_EXT: &[&str] = &[".exe", ".dll", ".apk", ".bin"];
+    let mut s = raw.trim().to_string();
+    let lower = s.to_ascii_lowercase();
+    for ext in KNOWN_EXT {
+        if lower.ends_with(ext) {
+            s.truncate(s.len() - ext.len());
+            break;
+        }
+    }
+    let cleaned: String = s
         .chars()
         .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
         .collect();
@@ -138,13 +150,13 @@ pub fn sanitize_file_name(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let mut s: String = trimmed.chars().take(120).collect();
+    let mut out: String = trimmed.chars().take(120).collect();
     // 截断后若以点/空格结尾，再清理一次
-    s = s.trim_end_matches(['.', ' ']).to_string();
-    if s.is_empty() {
+    out = out.trim_end_matches(['.', ' ']).to_string();
+    if out.is_empty() {
         None
     } else {
-        Some(s)
+        Some(out)
     }
 }
 

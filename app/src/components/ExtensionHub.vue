@@ -25,6 +25,9 @@ import { useWebchatStore } from "../stores/webchat";
 import { useAutoScavengeStore } from "../stores/autoScavenge";
 import { useSecurityStore } from "../stores/security";
 import { useUsageStore } from "../stores/usage";
+import { useUpgradeCenterStore } from "../stores/upgradeCenter";
+import { useTaskProfileStore, DOMAIN_KEYWORDS } from "../stores/taskProfile";
+import { useSkillRankStore, type RankSkill } from "../stores/skillRank";
 import { useProjectStore } from "../stores/project";
 import { useAgentStore } from "../stores/agent";
 import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAgent";
@@ -36,9 +39,10 @@ import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import TeamPanel from "./hub/TeamPanel.vue";
+import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
-import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit } from "../api/invoke";
+import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 // ---- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）----
@@ -258,6 +262,10 @@ const webchat = useWebchatStore();
 const dev = useDevmodeStore();
 // Self-Improving 级别四 · 自进化评估：跟踪修复成功率（量化进化收益）
 const evo = useEvoMetricsStore();
+// 能力升级中心：按常用任务画像巡检已装能力 + 域内推荐（绝不随机泛搜）
+const upgrade = useUpgradeCenterStore();
+const profile = useTaskProfileStore();
+const rank = useSkillRankStore();
 
 // ================= 区块 A · 大模型 =================
 const gatewayModels = ref<string[]>([]);
@@ -297,6 +305,73 @@ const {
 } = storeToRefs(autoStore);
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ================= 能力升级中心（按常用任务，不随机泛搜） =================
+/** 正在搜索补位技能的真实缺口实体 */
+const gapBusy = ref("");
+
+/** 只从官方精选榜单里挑「与常用任务域匹配 + 尚未安装」的项，最多 4 条 */
+const recommendedSkills = computed<RankSkill[]>(() => {
+  const domains = profile.topDomains(3).map((d) => d.domain);
+  if (!domains.length) return [];
+  const seen = new Set<string>();
+  const out: RankSkill[] = [];
+  for (const d of domains) {
+    const kws = DOMAIN_KEYWORDS[d] ?? [];
+    for (const s of rank.items) {
+      if (rank.isInstalled(s)) continue;
+      const hay = `${s.name} ${s.desc} ${s.repo}`.toLowerCase();
+      if (!kws.some((k) => hay.includes(k.toLowerCase()))) continue;
+      const key = `${s.source}:${s.owner}/${s.repo}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
+});
+
+/** 真实缺口（最多 3 条）：只有跑任务时真的撞到过才出现 */
+const gapList = computed(() => profile.activeGaps.slice(0, 3));
+
+/** 手动检查更新（全量已装项；不再受 24h 节流） */
+async function manualCheck() {
+  const before = upgrade.count;
+  await upgrade.manualCheck();
+  if (upgrade.error) {
+    toast.push(`检查更新失败：${upgrade.error}`, 5000);
+  } else if (!before && !upgrade.count) {
+    toast.push("已检查：暂无可用升级", 4000);
+  }
+}
+
+/** 安装推荐项（复用天梯/发现技能同一套安装链路） */
+async function installRecommended(s: RankSkill) {
+  const r = await rank.install(s);
+  toast.push(
+    r.ok ? `✓ 「${s.name}」已安装，主脑可直接使用` : `安装失败：${r.error || "未知错误"}`,
+    5000,
+  );
+}
+
+/** 针对真实缺口搜索开源补位技能（用户主动点【去找】才发请求） */
+async function findGapFor(entity: string) {
+  if (gapBusy.value) return;
+  gapBusy.value = entity;
+  try {
+    const r = await api.scavengeSkill(entity);
+    if (r.status === "awaiting") {
+      void autoStore.requestGithubInstall(entity, r.repo, "");
+    } else {
+      toast.push(`没有找到适合「${entity}」的开源技能`, 5000);
+    }
+  } catch (e) {
+    toast.push(`搜索失败：${errMsg(e)}`, 5000);
+  } finally {
+    gapBusy.value = "";
+  }
+}
 
 // ================= Self-Improving 级别二 · 组合技能（自组装） =================
 // 把主脑最近一次「编译失败→工具改码→编译成功」闭环的成功调用步骤打包成 .js 技能。
@@ -438,6 +513,9 @@ watch(
       void usage.sync();
       // 预取技能库（天梯已安装标记 + 我的插件 Tab 依赖）
       void import("../stores/skills").then((m) => m.useSkillsStore().ensure());
+      // 常用任务画像 → 能力升级 / 域内推荐（自动巡检仍受 24h 节流 + 有画像才跑）
+      void rank.load();
+      void upgrade.autoCheck();
     } else {
       void webchat.setOverlay(false);
     }
@@ -784,7 +862,7 @@ function editPrivateNode(channelId: string) {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -812,6 +890,7 @@ function goBack() {
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
+  { id: "experts", label: "专家库", icon: "👥", tip: "129 位垂类专家 · 搜索 / 召唤 / 复制 @ 别名" },
   { id: "team", label: "团队专家", icon: "🏛", tip: "五层组织架构 · 专家召唤 · 并行资源" },
   { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
   { id: "discover", label: "发现技能", icon: "🔍", tip: "搜索 Gitee / GitHub" },
@@ -922,6 +1001,13 @@ const mcpReady = ref<Record<string, boolean>>({});
 const mcpDepChecking = ref<Record<string, boolean>>({});
 const mcpDeps = ref<Record<string, string>>({});
 const mcpQuery = ref<string>("");
+/** GitHub 高星 MCP 发现（只读：只搜仓库，不执行仓库里的任何命令） */
+const mcpGhQuery = ref("");
+const mcpGhLoading = ref(false);
+const mcpGhList = ref<SkillRepo[]>([]);
+const mcpGhPage = ref(1);
+const mcpGhHasMore = ref(false);
+const mcpGhMsg = ref<{ ok: boolean; text: string } | null>(null);
 
 /**
  * 读内置 MCP 预设：**两段式**。
@@ -966,6 +1052,39 @@ async function probeMcpDeps(list: McpPresetLite[]) {
       }
     }),
   );
+}
+
+/** 星数展示：1.2k / 890 */
+function fmtStars(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/**
+ * GitHub 高星 MCP 搜索（只读发现）。
+ * 不自动执行仓库命令：MCP 是常驻进程，任意仓库自动接入 = 任意代码执行；
+ * 发现结果只提供「打开仓库」，接入仍走受控预设或 DSH 市场。
+ */
+async function searchMcpGithub(reset = true) {
+  if (mcpGhLoading.value) return;
+  mcpGhLoading.value = true;
+  mcpGhMsg.value = null;
+  const page = reset ? 1 : mcpGhPage.value + 1;
+  try {
+    const r = await api.searchMcpRepos(mcpGhQuery.value.trim(), page, 20);
+    mcpGhList.value = reset ? r.items : [...mcpGhList.value, ...r.items];
+    mcpGhPage.value = r.page;
+    mcpGhHasMore.value = r.hasMore;
+    if (!mcpGhList.value.length) {
+      mcpGhMsg.value = {
+        ok: false,
+        text: "没有搜到 MCP 仓库。换个关键词（postgres / browser / filesystem）试试；GitHub 未认证限流 60 次/小时。",
+      };
+    }
+  } catch (e) {
+    mcpGhMsg.value = { ok: false, text: `GitHub 搜索失败：${errMsg(e)}` };
+  } finally {
+    mcpGhLoading.value = false;
+  }
 }
 
 /** 【一键接入】：平台自己生成原生 MCP 插件（幂等） */
@@ -1066,7 +1185,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 团队专家 · 办公室 · 发现技能 · 手机遥控 · 统一算力调度台 · 天梯热榜 · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家库 · 团队专家 · 办公室 · 发现技能 · 手机遥控 · 统一算力调度台 · 天梯热榜 · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1213,6 +1332,55 @@ watch(
               </div>
             </div>
             <div v-if="mcpMsg" :class="['ext-msg', mcpMsg.ok ? 'ok' : 'err']">{{ mcpMsg.text }}</div>
+
+            <!-- ---- GitHub 高星 MCP 发现（只读搜索，不执行仓库命令）---- -->
+            <div class="ext-section-title" style="margin-top: 18px">
+              GitHub 高星 MCP（实时搜索 · 按 Star 排序）
+            </div>
+            <div class="ext-mcp-gh-bar">
+              <input
+                v-model="mcpGhQuery"
+                placeholder="搜 MCP：postgres / browser / filesystem…（留空搜 mcp server）"
+                :disabled="mcpGhLoading"
+                @keyup.enter="searchMcpGithub(true)"
+              />
+              <button
+                class="ext-refresh-btn"
+                :disabled="mcpGhLoading"
+                @click="searchMcpGithub(true)"
+              >
+                {{ mcpGhLoading ? "搜索中…" : "搜索 GitHub" }}
+              </button>
+            </div>
+            <div class="ext-mcp-hint">
+              只做高星发现：已排除 awesome-* 清单。MCP 需要常驻进程，平台不会自动执行任意仓库命令；
+              需要接入请打开仓库看 README 的启动方式，或用上面的受控预设 / DSH 市场安装。
+            </div>
+            <div v-if="mcpGhMsg" :class="['ext-msg', mcpGhMsg.ok ? 'ok' : 'err']">
+              {{ mcpGhMsg.text }}
+            </div>
+            <div v-if="mcpGhList.length" class="ext-mcp-gh-list">
+              <div v-for="r in mcpGhList" :key="r.name" class="ext-mcp-card">
+                <div class="ext-mcp-head">
+                  <span class="ext-mcp-name">{{ r.name }}</span>
+                  <span class="ext-mcp-gh-stars">★ {{ fmtStars(r.stars) }}</span>
+                </div>
+                <div class="ext-mcp-desc">{{ r.description || "（仓库无描述）" }}</div>
+                <div class="ext-mcp-actions">
+                  <button class="ext-get-btn" @click="api.openUrl(r.htmlUrl)">打开仓库</button>
+                  <span class="ext-mcp-id">更新 {{ r.updatedAt.slice(0, 10) }}</span>
+                </div>
+              </div>
+            </div>
+            <button
+              v-if="mcpGhHasMore"
+              class="ext-refresh-btn"
+              style="margin-top: 10px"
+              :disabled="mcpGhLoading"
+              @click="searchMcpGithub(false)"
+            >
+              {{ mcpGhLoading ? "加载中…" : "加载更多" }}
+            </button>
           </div>
 
           <!-- ---- Tab · 接入新工具 ---- -->
@@ -1425,6 +1593,103 @@ watch(
 
           <!-- ---- Tab · 我的插件 ---- -->
           <div v-show="activeTab === 'installed'" class="ext-section">
+            <!-- 能力升级中心：依据「用户真实常用任务」巡检已装能力 + 域内推荐，绝不随机泛搜 -->
+            <div class="cap-panel">
+              <div class="cap-head">
+                <div>
+                  <div class="cap-title">🧠 基于你的常用任务</div>
+                  <div class="cap-sub">
+                    {{
+                      upgrade.scopeLabel
+                        ? `最近常做：${upgrade.scopeLabel} · 只在已安装且相关的能力里检查更新`
+                        : "还没有足够的任务画像：多完成几个任务后，这里会自动给出升级与推荐"
+                    }}
+                  </div>
+                </div>
+                <button class="cap-refresh" :disabled="upgrade.checking" @click="manualCheck">
+                  {{ upgrade.checking ? "检查中…" : "检查更新" }}
+                </button>
+              </div>
+
+              <!-- 已装能力升级（P1） -->
+              <div v-if="upgrade.visible.length" class="cap-block">
+                <div class="cap-block-title">可用升级（{{ upgrade.visible.length }}）</div>
+                <div
+                  v-for="c in upgrade.visible"
+                  :key="`${c.kind}:${c.id}`"
+                  class="cap-row"
+                >
+                  <span class="cap-badge">{{ c.kind === "skill" ? "技能" : "插件" }}</span>
+                  <div class="cap-main">
+                    <div class="cap-name">{{ c.name }}</div>
+                    <div class="cap-desc">{{ c.reason }} · {{ c.repo }}</div>
+                  </div>
+                  <button
+                    class="cap-btn primary"
+                    :disabled="upgrade.upgradingKey === `${c.kind}:${c.id}`"
+                    @click="upgrade.upgrade(c)"
+                  >
+                    {{ upgrade.upgradingKey === `${c.kind}:${c.id}` ? "升级中…" : "升级" }}
+                  </button>
+                  <button class="cap-btn" @click="upgrade.ignore(c)">忽略</button>
+                </div>
+              </div>
+
+              <!-- 常用任务域内的推荐安装（P2） -->
+              <div v-if="recommendedSkills.length" class="cap-block">
+                <div class="cap-block-title">适合你常用任务的能力</div>
+                <div
+                  v-for="s in recommendedSkills"
+                  :key="`${s.source}:${s.owner}/${s.repo}`"
+                  class="cap-row"
+                >
+                  <span class="cap-badge rank">{{ s.source === "github" ? "GitHub" : "Gitee" }}</span>
+                  <div class="cap-main">
+                    <div class="cap-name">{{ s.name }}</div>
+                    <div class="cap-desc">{{ s.desc || `${s.owner}/${s.repo}` }}</div>
+                  </div>
+                  <button
+                    class="cap-btn primary"
+                    :disabled="!!rank.installingKey"
+                    @click="installRecommended(s)"
+                  >
+                    安装
+                  </button>
+                </div>
+              </div>
+
+              <!-- 真实撞到过的能力缺口（P2）：点【去找】才搜索，不做后台泛搜 -->
+              <div v-if="gapList.length" class="cap-block">
+                <div class="cap-block-title">你最近遇到的能力缺口</div>
+                <div v-for="g in gapList" :key="g.entity" class="cap-row">
+                  <span class="cap-badge gap">缺口</span>
+                  <div class="cap-main">
+                    <div class="cap-name">{{ g.entity }}</div>
+                    <div class="cap-desc">出现 {{ g.count }} 次 · {{ g.kind || "能力缺失" }}</div>
+                  </div>
+                  <button
+                    class="cap-btn primary"
+                    :disabled="gapBusy === g.entity"
+                    @click="findGapFor(g.entity)"
+                  >
+                    {{ gapBusy === g.entity ? "搜索中…" : "去找" }}
+                  </button>
+                  <button class="cap-btn" @click="profile.dismissGap(g.entity)">不再提示</button>
+                </div>
+              </div>
+
+              <div
+                v-if="!upgrade.checking && !upgrade.visible.length && !recommendedSkills.length && !gapList.length"
+                class="cap-empty"
+              >
+                {{
+                  upgrade.scopeLabel
+                    ? "当前已装能力都是最新的，暂无可升级项。"
+                    : "暂无推荐：先完成几个真实任务，平台会按你的常用任务给出能力升级。"
+                }}
+              </div>
+            </div>
+
             <!-- Self-Improving 级别二：已安装 Tab 内部子标签（插件/技能 | 组合技能） -->
             <div class="inst-subtabs">
               <button
@@ -1563,6 +1828,9 @@ watch(
           </div>
 
           <!-- ---- Tab · 🏛 团队（V8.3 P0：四层职工一览 + 并行资源 + 别名派活） ---- -->
+          <div v-show="activeTab === 'experts'" class="ext-section">
+            <ExpertCenterPanel />
+          </div>
           <div v-show="activeTab === 'team'" class="ext-section">
             <TeamPanel />
           </div>
@@ -2555,6 +2823,35 @@ watch(
   background: var(--bg-base);
   color: var(--text-main);
 }
+.ext-mcp-gh-bar {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+.ext-mcp-gh-bar input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-base);
+  color: var(--text-main);
+  outline: none;
+}
+.ext-mcp-gh-bar input:focus {
+  border-color: var(--accent-color, #8b5cf6);
+}
+.ext-mcp-gh-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+}
+.ext-mcp-gh-stars {
+  font-size: 11px;
+  color: #fbbf24;
+  margin-left: auto;
+}
 .ext-mcp-out {
   /* 260px 时只能看到 init/index 的日志头，status/context 结果全被裁在视线外；
      配合 analyzeWithMcp 的自动滚到底，放大到 380px 让整段输出可读。 */
@@ -2762,5 +3059,126 @@ watch(
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+/* ===== 能力升级中心（常用任务 → 升级 / 推荐） ===== */
+.cap-panel {
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.1), rgba(14, 165, 233, 0.03));
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.cap-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.cap-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #e0f2fe;
+}
+.cap-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #93a4b8;
+}
+.cap-refresh {
+  flex: 0 0 auto;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cap-refresh:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.cap-block {
+  margin-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+  padding-top: 8px;
+}
+.cap-block-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+.cap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.42);
+  margin-bottom: 6px;
+}
+.cap-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cap-name {
+  font-size: 12.5px;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-desc {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #7d8ea3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.cap-badge.rank {
+  background: rgba(250, 204, 21, 0.14);
+  color: #fde68a;
+}
+.cap-badge.gap {
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+}
+.cap-btn {
+  flex: 0 0 auto;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.7);
+  color: #cbd5e1;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.cap-btn.primary {
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+.cap-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.cap-empty {
+  font-size: 11px;
+  color: #7d8ea3;
+  line-height: 1.6;
+  padding: 2px 0;
 }
 </style>

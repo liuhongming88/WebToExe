@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
 import { useAgentStore } from "../../stores/agent";
+import { useDevmodeStore } from "../../stores/devmode";
 import FloatingDock from "./FloatingDock.vue";
 import StartupSplash from "../StartupSplash.vue";
 
 const webchat = useWebchatStore();
 const agent = useAgentStore();
+const dev = useDevmodeStore();
 const host = ref<HTMLElement | null>(null);
 /** 浏览器预览没有 Tauri 原生层：隐藏「重新加载网页」这类无意义操作 */
 const desktop = "__TAURI_INTERNALS__" in window;
@@ -40,6 +42,50 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   void webchat.detach();
 });
+
+// 🔧 V8.5 HMR / store 重建兜底：
+//   Vite HMR 改 Pinia store 时会重建 store → mounted 回到默认 false，
+//   且 webchat.ts 的模块级 let host 也会被重置成 null！
+//   但 RightPanel 组件没被卸载 → onMounted 不会再触发 → bindHost + attach 永远不会被调。
+//   这里 watch gateVisible（门打开的三个必要条件），每次门打开都：
+//     ① 先重新 bindHost（HMR 后 host 丢了要补）
+//     ② 自检 mounted + error，缺了就补调 attach
+watch(
+  () => [webchat.gateVisible, webchat.onWorkbench, webchat.splashReady],
+  ([gate]) => {
+    if (!gate) return; // 门没开，不管
+    // 先重新注册 host（HMR 后模块级 host 会被重置）
+    if (host.value) webchat.bindHost(host.value);
+    // mounted 丢了 / error 留着 → 补挂载
+    if (!webchat.mounted || webchat.error) {
+      void webchat.attach();
+    }
+  },
+  { immediate: true },
+);
+
+// 🔧 V8.5 devmode 切换兜底：
+//   devmode.ts 的 setEnabled(false) 已经有反向恢复，但 watcher 多一层保险——
+//   切回专业模式后如果 mounted 还是 false，强制补调 attach。
+watch(
+  () => dev.enabled,
+  (on, was) => {
+    if (was && !on) {
+      // devmode 关闭：解除隔离 + 如 mounted 丢了就补挂
+      if (webchat.modeHidden) webchat.modeHidden = false;
+      if (!webchat.mounted || webchat.error) {
+        // 给 devmode.ts 的反向恢复留点时间（500ms），它先跑；
+        // 如果它没搞定我们兜底再调一次
+        setTimeout(() => {
+          if (!webchat.mounted || webchat.error) void webchat.attach();
+        }, 500);
+      } else {
+        void webchat.applyVisibility();
+        void webchat.updateBounds(true);
+      }
+    }
+  },
+);
 </script>
 
 <template>

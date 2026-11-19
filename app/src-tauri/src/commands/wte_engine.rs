@@ -55,7 +55,7 @@ pub struct WteFetchResult {
 }
 
 /// 定位 WTE 引擎 二进制：显式覆盖 → 安装版 resources/bin → 开发版 CARGO_MANIFEST_DIR/resources/bin。
-fn resolve_binary() -> Option<PathBuf> {
+pub(crate) fn resolve_binary() -> Option<PathBuf> {
     // 白标：发行版用 wte_hunter.exe；旧名 wte_browser/wte_engine 仍兼容（历史安装/开发机）
     let names: [&str; 3] = if cfg!(windows) {
         ["wte_hunter.exe", "wte_browser.exe", "wte_engine.exe"]

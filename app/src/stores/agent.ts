@@ -27,6 +27,7 @@ import {
   onWebAiReply,
   onWebAiStatus,
   onWebAiUserPrompt,
+  onWebAiUserSubmit,
   onAskUser,
   type AskUserPayload,
   type WebAiCode,
@@ -37,6 +38,7 @@ import {
   type WebAiReject,
   type WebAiStatus,
   type WebAiUserPrompt,
+  type WebAiUserSubmit,
 } from "../api/events";
 import { governError, shrinkForHistory, wrapCompilerOutput } from "../api/govern";
 import {
@@ -52,6 +54,12 @@ import { startTrace, traceEvent } from "./trace";
 import { useBuildStore, isNoSourceBuild, NO_SOURCE_TOAST_TEXT, type BuildStage } from "./build";
 import { useChatStore } from "./chat";
 import { currentDesignTokenBlock, hasCloneTokens } from "./designTokens";
+import {
+  designIntelligenceBlock,
+  shouldApplyDesignIntelligence,
+} from "../utils/designIntelligence";
+import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 import { isVagueRequirement, useDevmodeStore } from "./devmode";
 // 情境参谋：开发者模式下由模型读上下文自己判断（模式/通道/路线/边界），
 // 专业与儿童模式不额外烧 API，用本地规则兜底。
@@ -76,6 +84,14 @@ import {
   MODEL_FALLBACK_RULE,
   useRequirementStore,
   shouldClarifyIntent,
+  // P2：需求可执行性预检（零 token 规则分类，判断网页 AI 能不能干）
+  classifyExecutionMode,
+  explainExecutionMode,
+  // 🧠 V8.5 统一意图分析入口（3 模式共享一份识别逻辑，分派按模式分叉）
+  analyzeIntent,
+  // 直接网页输入场景：代码到手后做一次「是否符合需求」的一致性校验
+  checkIntentFit,
+  buildIntentRepairPrompt,
 } from "./requirement";
 import { useSkillsStore, type CodeLanguage } from "./skills";
 import { useGuardianStore } from "./guardian";
@@ -89,6 +105,7 @@ import {
   lintSummary,
   WRITING_FOR_AGENTS_INJECTION,
 } from "../utils/skillsLint";
+import { classifyIntent, intentLogLine, shouldRunIntentClassifier } from "../utils/intentClassifier";
 import { isResearchAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
@@ -296,6 +313,28 @@ function modeRules(): string {
     "④ 若配置了应用图标：LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON1)) 设置窗口类 hIcon。",
     "⑤ 【防死循环】GUI 美化四项（圆角/图标/字体/背景刷）平台会自动物理注入；你写对了就跳过，写漏了也不会被打回重写。",
   ].join("\n");
+}
+
+/**
+ * 网页 AI 直连模式（专业模式 + 儿童模式，未启用开发者团队）。
+ * 产品约定：网页 AI 自己就能理解需求，这两种模式只负责「收码 → 编译 → 报错回传」。
+ * 平台侧的理解/设计/技能/记忆/角色协议一律不发网页，避免前置提示词拖慢起笔、污染上下文。
+ */
+function isPlainWebMode(): boolean {
+  return !useDevmodeStore().enabled;
+}
+
+/**
+ * 儿童模式内置视觉风格（不依赖用户自己描述）：
+ * 只要开着儿童模式，不管用户要游戏、计算器还是任何软件，产出界面一律强制马卡龙风。
+ * 这行随需求一起进入网页输入框，所以用户不需要（也不能）把它关掉。
+ */
+function kidStyleRule(language: string): string {
+  if (!useKidmodeStore().enabled) return "";
+  if (language === "html") {
+    return "【儿童模式 · 强制马卡龙风 + 高对比】界面必须是适合儿童的马卡龙风：淡粉/薄荷绿/天蓝柔和渐变背景，大圆角（≥20px）、圆润粗体大字、大按钮、果冻质感阴影；同时必须高对比——正文与按钮文字用深色压在浅底上，边框、描边、阴影清晰，严禁浅字压浅底；全部离线可用。";
+  }
+  return "【儿童模式 · 强制马卡龙风 + 高对比】界面必须是适合儿童的马卡龙风：奶油底 + 淡粉/薄荷绿/淡紫配色，大圆角窗口与按钮，微软雅黑加粗大字号；同时必须高对比——文字用深色（深可可/墨蓝），控件描边清晰，严禁浅色文字压浅色背景。";
 }
 
 /** 环境约束 + 模式特色层的完整前缀（发给 AI 的 prompt 头部统一用它） */
@@ -890,6 +929,19 @@ function skillBlock(): string {
  */
 function liteProtocol(requirement: string, siteId: string, contextBlock = ""): string {
   const language = useSkillsStore().language;
+  // 专业 / 儿童模式：网页 AI 本来就懂用户意图，这里只给一句必要信息（用什么语言 / 输出完整代码块），
+  // 其余平台规则、设计基调、站点偏好一概不发——用户要的就是「贴需求 → 收码 → 编译」。
+  if (isPlainWebMode()) {
+    let line = "用 C++17（Windows MinGW g++）实现，用 ```cpp 输出完整可运行代码，代码块外不要写任何解释。";
+    if (language === "html") {
+      line = "写一个单文件 index.html（离线可运行），用 ```html 输出完整代码，代码块外不要写任何解释。";
+    } else if (language === "python") {
+      line = "用 Python 3 标准库实现，用 ```python 输出完整可运行代码，代码块外不要写任何解释。";
+    }
+    return [line, kidStyleRule(language), contextBlock, "【用户需求】" + requirement]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   const head = [
     "【重要全局规则 · 最高优先级】",
     "1. 代码块之外一个字都不要写，禁止开场白、客套话和「以下是代码」这类前缀。",
@@ -931,6 +983,20 @@ function liteProtocol(requirement: string, siteId: string, contextBlock = ""): s
   }
   const uiSkill = language === "html";
   const designTokens = uiSkill ? currentDesignTokenBlock() : "";
+  // UI 设计智能层（Taste Skill + UI UX Pro Max 蒸馏）：只在 UI 任务注入，纯控制台不浪费 token。
+  const designIntel = shouldApplyDesignIntelligence({
+    language,
+    skill: useSkillsStore().current,
+    requirement,
+    flavor: useKidmodeStore().enabled ? "kid" : useDevmodeStore().enabled ? "dev" : "pro",
+  })
+    ? designIntelligenceBlock({
+        language,
+        skill: useSkillsStore().current,
+        requirement,
+        flavor: useKidmodeStore().enabled ? "kid" : useDevmodeStore().enabled ? "dev" : "pro",
+      })
+    : "";
   const bonus =
     siteId === "doubao" && language !== "html"
       ? "\n【豆包专属】请极简克制，不要使用任何复杂系统库，输出前自查头文件是否齐全。"
@@ -940,6 +1006,7 @@ function liteProtocol(requirement: string, siteId: string, contextBlock = ""): s
     identity,
     rules.join("\n"),
     designTokens,
+    designIntel,
     contextBlock,
     bonus,
     "",
@@ -953,6 +1020,13 @@ function liteProtocol(requirement: string, siteId: string, contextBlock = ""): s
 
 function systemProtocol(requirement: string, siteId?: string, contextBlock = ""): string {
   const skillStore = useSkillsStore();
+  // 工程智能层（Karpathy + Ponytail 常驻；Graphify / Archify 按需求追加）：
+  // 让「平台大脑」先澄清边界、复用现有代码，再动手写；不改变各语言分支的既有铁律。
+  const engineeringBlock = engineeringIntelligenceBlock({
+    language: skillStore.language,
+    skill: skillStore.current,
+    requirement,
+  });
   // M3-3 design tokens：仅 UI 类技能（HTML / cpp_gui / cpp_qt）注入「界面设计基调」块，
   // 与当前三模式联动（dev=极简 / pro=仪表盘 / kid=儿童）。控制台/纯算法脚本无 UI，不注入。
   const uiSkill =
@@ -961,7 +1035,26 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     skillStore.current === "cpp_qt";
   // 🎨 UI Cloner 复刻令牌最高优先级：只要用户显式复刻过某 UI，无论技能是否 UI 类都强制注入，
   // 确保「一键复刻优秀 UI」的强约束真正落到代码生成流（否则切到非 html 技能会静默失效）。
-  const designTokensBlock = uiSkill || hasCloneTokens() ? currentDesignTokenBlock() : "";
+  const designIntelApplies = shouldApplyDesignIntelligence({
+    language: skillStore.language,
+    skill: skillStore.current,
+    requirement,
+    flavor: useKidmodeStore().enabled ? "kid" : useDevmodeStore().enabled ? "dev" : "pro",
+  });
+  const designIntelBlock = designIntelApplies
+    ? designIntelligenceBlock({
+        language: skillStore.language,
+        skill: skillStore.current,
+        requirement,
+        flavor: useKidmodeStore().enabled ? "kid" : useDevmodeStore().enabled ? "dev" : "pro",
+      })
+    : "";
+  const designTokensBlock = [
+    uiSkill || hasCloneTokens() ? currentDesignTokenBlock() : "",
+    designIntelBlock,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   // V6.3 Pain3：外观/体验增强约束（GUI 强制窗口尺寸 + 现代 UI + 字体；控制台强制格式化/ANSI 彩色）。
   // 用户反馈"窗口那么 low/又小又丑"，源于默认系统小窗与丑字体——这里硬性规定，违反视为不合格。
   const uiAestheticBlock = uiSkill
@@ -985,6 +1078,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       GLOBAL_RULES,
       memoryBlock(),
       skillBlock(),
+      engineeringBlock,
       "【铁律】不要写 C++，只输出纯 HTML。所有乘除法请用 * 和 /，避免编码乱码。必须输出完整的结束标签。",
       "【系统身份】你现在是一个为手机/桌面编写纯单文件 H5 网页应用的专家。",
       useKidmodeStore().enabled
@@ -1028,6 +1122,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
       GLOBAL_RULES,
       memoryBlock(),
       skillBlock(),
+      engineeringBlock,
       "【系统身份】你现在是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。",
       "",
       FRESH_TASK_RULE,
@@ -1068,6 +1163,7 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     GLOBAL_RULES,
     memoryBlock(),
     skillBlock(),
+    engineeringBlock,
     // 环境铁律紧随其后：Windows-only，禁止 Linux/macOS API 与 ANSI 转义符
     ENV_LOCK,
     requirementContractBlock(requirement),
@@ -1176,7 +1272,9 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
     : systemProtocol(requirement, siteId, contextBlock);
   // P0-1：把结构化任务规格（TaskSpec）插到【用户需求】之前，作为可验收的合同。
   // 无任务规格（未走 requirement.analyze）时保持原协议不变。
-  const specBlock = useRequirementStore().taskSpecBlock;
+  // 专业 / 儿童模式不注入：需求理解属于开发者模式的能力，网页 AI 自己会理解。
+  let specBlock = useRequirementStore().taskSpecBlock;
+  if (isPlainWebMode()) specBlock = "";
   const withSpec =
     specBlock && base.includes("\n【用户需求】")
       ? base.replace("\n【用户需求】", `\n${specBlock}\n\n【用户需求】`)
@@ -1185,7 +1283,8 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   // 而不是从头重新生成（保住已生成内容 + 省 token）。成功抓码 / 新需求时锚点自动清空。
   const anchor = useAgentStore().partialResumeBlock();
   // 自主提示词优化：宽泛需求静默补一段专业设计规范（远程模板库 → 内置高分模板兜底）。
-  const enhance = await promptEnhanceBlock(requirement);
+  // 专业 / 儿童模式关闭：这一层是平台替网页 AI「补脑」，用户明确要求不要前置提示词。
+  const enhance = isPlainWebMode() ? "" : await promptEnhanceBlock(requirement);
   const withEnhance =
     enhance && withSpec.includes("\n【用户需求】")
       ? withSpec.replace("\n【用户需求】", `\n${enhance}\n\n【用户需求】`)
@@ -1195,7 +1294,18 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withSelf = selfEvoBlock
     ? withEnhance.replace("\n【用户需求】", `\n${selfEvoBlock}\n\n【用户需求】`)
     : withEnhance;
-  return anchor ? withSelf + "\n" + anchor : withSelf;
+  const out = anchor ? withSelf + "\n" + anchor : withSelf;
+  if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
+  // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
+  // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。
+  const core = liteProtocol(requirement, siteId ?? "", "");
+  const compact = fitProtocolBudget(core, specBlock);
+  useLogStore().push(
+    "WEB",
+    `首轮协议 ${out.length} 字超出单条预算（${WEB_SINGLE_MSG_BUDGET}），已压缩为 ${compact.length} 字整条发送`,
+    "warn",
+  );
+  return compact;
 }
 
 /** 剪贴板内容是否与代码块吻合（忽略空白，取前 40 字比对，防止误用用户剪贴板里的其他内容） */
@@ -1372,6 +1482,10 @@ const SCRAPLING_COOLDOWN_MS = 15_000;
 
 /** 多智体辩论回传模板：审查员意见 + 原始报错，要求主脑参考后重写 */
 function debatePrompt(advice: string, error: string, round: number, max: number): string {
+  // 专业 / 儿童模式：只递报错，不附审查意见格式、不附环境铁律（用户要求不要前置提示词）。
+  if (isPlainWebMode()) {
+    return ["【编译错误】", error, "", "请直接修复并用完整代码块重新输出。"].join("\n");
+  }
   return [
     envRules(),
     `【第 ${round}/${max} 轮圆桌辩论】审查员检查了你的代码和报错，认为问题在这里：`,
@@ -1390,6 +1504,21 @@ function debatePrompt(advice: string, error: string, round: number, max: number)
  *  patchFeedback：上一轮 SEARCH/REPLACE 补丁未命中时，把失败原因（NOT_FOUND / AMBIGUOUS）
  *  原样回喂，让模型调整锚点而不是推倒整份代码重写。 */
 function failurePrompt(detail: string, structuredBlock = "", patchFeedback = ""): string {
+  // 专业 / 儿童模式：不叠任何平台模板，只把编译器原话递回去。网页 AI 看到报错会自己重写，
+  // 补丁格式 / 反思模板 / 角色交付标准 / 环境铁律都属于开发者模式的能力，这里一概不发。
+  if (isPlainWebMode()) {
+    const lang = useSkillsStore().language;
+    const fence = lang === "html" ? "html" : lang === "python" ? "python" : "cpp";
+    return [
+      "【编译错误】",
+      detail,
+      "",
+      kidStyleRule(lang),
+      `修复后用完整 \`\`\`${fence} 代码块重新输出，代码块外不要写解释。`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
   const lower = detail.toLowerCase();
   const internalError =
     lower.includes("internal compiler error") ||
@@ -1641,6 +1770,10 @@ export const useAgentStore = defineStore("agent", {
     /** 复制按钮兜底：本轮代码块总数 / 已处理数 */
     copyFallbackTotal: 0,
     copyFallbackSeen: 0,
+    /** 用户直接在网页输入框发来的需求原文（空 = 走的是平台输入框） */
+    webDirectIntent: "",
+    /** 直接网页输入的意图校验是否已做过（每轮只做一次，避免无限重发） */
+    intentGateTried: false,
     /** 手动指定的网页模型（空字符串 = 自动路由），来自对话框「模型」菜单 */
     pinnedSite: (() => {
       const pinned = localStorage.getItem(PIN_SITE_KEY) ?? "";
@@ -1813,6 +1946,8 @@ export const useAgentStore = defineStore("agent", {
         onWebAiPartial((p) => this.onPartial(p)),
         onWebAiStatus((p) => this.onStatus(p)),
         onWebAiUserPrompt((p) => this.onUserPrompt(p)),
+        // 网页输入框接管：用户手动发送被桥接拦下后，由平台补齐协议再统一发送
+        onWebAiUserSubmit((p) => this.onWebSubmitIntent(p)),
         onWebAiRealPaste((p) => this.onRealPaste(p)),
         onWebAiRealEnter((p) => this.onRealEnterRequest(p)),
         onWebAiReject((p) => this.onRejectEvent(p)),
@@ -1822,12 +1957,16 @@ export const useAgentStore = defineStore("agent", {
         // 主脑推理中途提问（ask_user）：后端把 ask_user 下沉为双向对话工具
         onAskUser((p) => this.handleAskUser(p)),
       ]);
+      // 网页可能早于 bind 挂载：绑定后立即同步一次接管开关
+      void this.syncWebTakeover();
     },
     unbind() {
       unlisteners.forEach((f) => f());
       unlisteners = [];
       stopWatch?.();
       stopWatch = null;
+      // 离开工作台：关闭接管，网页侧恢复「直接发送、平台被动接管」的默认行为
+      void api.setWebTakeover(false).catch(() => {});
     },
 
     /** 用户在网页里手动发送了需求：直接开始托管，不替用户再发一遍 */
@@ -1850,6 +1989,47 @@ export const useAgentStore = defineStore("agent", {
             }, 90000);
           }
           return;
+        }
+      }
+      // ⓪-P2：需求可执行性预检（零 token 规则分类，判断网页 AI 能不能干）
+      //   desktop-only → 弹引导 + 自动切开发者模式（否则网页 AI 白跑一轮还以为系统坏了）
+      //   hybrid（既有代码又有 OS 操作）→ 不阻断，提示主脑要同时用两边工具
+      {
+        const execMode = classifyExecutionMode(text);
+        if (execMode === "desktop") {
+          const reason = explainExecutionMode("desktop", text);
+          const confirmed = await dialogConfirm(
+            `这是操作系统级操作，网页 AI 无法执行。\n\n${reason}\n\n→ 建议切到开发者模式（本地 SendInput 全链路），才能真正操作真实电脑。`,
+            {
+              okLabel: "切到开发者模式",
+              cancelLabel: "算了，我改改需求",
+            },
+          );
+          if (confirmed) {
+            useLogStore().push("SYS", `🔄 检测到 OS 级操作需求，已自动切到开发者模式（用户确认）`);
+            useDevmodeStore().setEnabled(true);
+            return;
+          } else {
+            useLogStore().push("USER", `需求（用户取消自动切模式后手动提交）：${text}`, "warn");
+            // 不 return，让用户自己在专业版里白跑（尊重用户选择），但打 warn 日志
+          }
+        } else if (execMode === "hybrid") {
+          const reason = explainExecutionMode("hybrid", text);
+          if (!useDevmodeStore().enabled) {
+            const confirmed = await dialogConfirm(
+              `这是「代码生成 + 操作系统操作」混合任务，网页 AI 只能写代码，无法操作真实键鼠。\n\n${reason}\n\n→ 切到开发者模式后，同一轮里既能写码编译，也能经审批操作桌面。`,
+              {
+                okLabel: "切到开发者模式",
+                cancelLabel: "只生成代码",
+              },
+            );
+            if (confirmed) {
+              useLogStore().push("SYS", "🔄 检测到混合任务，已自动切到开发者模式（用户确认）");
+              useDevmodeStore().setEnabled(true);
+              return;
+            }
+          }
+          useLogStore().push("SYS", `⚠️ 既有代码又有 OS 操作 —— ${reason}（当前仅执行代码部分）`);
         }
       }
       // 🚀 开发者模式物理隔离：网页需求事件一律忽略（所有请求只走外脑网关）
@@ -1908,6 +2088,50 @@ export const useAgentStore = defineStore("agent", {
         }
       }
       await this.begin();
+    },
+
+    /** 同步网页输入框接管开关：专业模式 + 网页已挂载 = 开；开发者模式 / 未挂载 = 关 */
+    async syncWebTakeover(): Promise<void> {
+      try {
+        await api.setWebTakeover(useWebchatStore().mounted && !useDevmodeStore().enabled);
+      } catch {
+        /* 网页未挂载 / 桥接未注入：等桥接 ready 事件再同步 */
+      }
+    },
+
+    /**
+     * 网页输入框手动发送（已被桥接拦下，尚未真正发出）：
+     * 走与平台输入框完全相同的总控派发，让「协议 + 技能 + 落盘校验」一次到位。
+     * 总控未接管（忙 / 中止）时按原样发送，保证用户这句话不丢。
+     */
+    async onWebSubmitIntent(p: WebAiUserSubmit) {
+      const text = (p.text ?? "").trim();
+      if (!text) return;
+      // 开发者模式物理隔离：网页通道不参与，保持原行为
+      if (useDevmodeStore().enabled) return;
+      const log = useLogStore();
+      log.push("USER", `网页输入框需求（平台接管）：${text}`);
+      // 记住「用户原话」：代码抓到后要判断它是不是用户要的东西，答非所问就改写重发
+      this.webDirectIntent = text;
+      this.intentGateTried = false;
+      try {
+        const { useOrchestratorStore } = await import("./orchestrator");
+        const ok = await useOrchestratorStore().dispatch(text);
+        if (!ok) {
+          await api.sendWebPrompt(text);
+          log.push("WEB", "总控未接管，已按原样发送网页输入内容", "warn");
+        }
+      } catch (e) {
+        try {
+          await api.sendWebPrompt(text);
+        } catch {
+          /* 网页不可达：保留用户输入，不重复报错 */
+        }
+        log.push("WEB", `平台接管失败，已按原样发送：${errMsg(e)}`, "warn");
+      } finally {
+        // 无论平台是否真正发送，都要解锁：否则用户会被永久挡在「请稍候」
+        void api.releaseWebSubmitHold().catch(() => {});
+      }
     },
 
     /**
@@ -2392,171 +2616,91 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
-     * 发送前的技能路由（需求拦截点）：
-     * - 手动模式：绝对尊重用户选择，不做任何识别与切换；
-     * - 自动模式：按关键词识别，命中不同技能则自动挂载并高亮日志。
+     * 🧠 V8.5 routeSkill：意图识别统一走 analyzeIntent（纯函数，requirement.ts 里），
+     * 本函数只做分派（按当前模式分流 + 技能挂载）。
+     * 3 模式（儿童/专业/开发者）共享一份识别逻辑，区别仅在分派：
+     *   - 儿童模式 → 强制 kid_game_ui（识别结果无关）
+     *   - 专业版（自动）→ analyzeIntent.mode 决定挂什么 skill + onUserPrompt 里决定走哪条 AI 通道
+     *   - 开发者模式 → analyzeIntent.mode="developer" 的直接走本地直连
      */
     async routeSkill(requirement: string): Promise<void> {
       const skills = useSkillsStore();
       const log = useLogStore();
       await skills.ensure();
       const available = skills.list.map((s) => s.name);
-      // V8.3：外部 SKILL.md 技能的 description（含 "Use when…" 触发句）交给调度 Agent 加分，
-      // 让通用技能生态能被自动路由命中；内置技能强特征优先级不变。
-      const skillDescriptions: Record<string, string> = {};
-      for (const s of skills.list) if (s.description) skillDescriptions[s.name] = s.description;
-      // 判断 0（儿童模式硬拦截）：无视当前/自动识别结果，必须挂儿童游戏技能，
-      // 杜绝孩子在儿童模式里做出 C++ 控制台黑框或 H5 移动端 APK。
+      const reqStore = useRequirementStore();
+      const devmode = useDevmodeStore();
+
+      // ── P0 意图分类器前置（纯函数、零模型、O(1)） ──
+      // 跟 analyzeIntent 互补：analyzeIntent 判交付形态/技术栈，P0 判动作类型 + 置信度。
+      // needsClarify=true 时仅记日志提示，不阻断（澄清面板由下游 clarifyGate 统一弹）；
+      // shouldRunIntentClassifier 过滤掉寒暄/明确 build 的简单场景，避免日志噪音。
+      if (shouldRunIntentClassifier(requirement)) {
+        const p0 = classifyIntent(requirement);
+        log.push("SKILL", intentLogLine(p0), p0.needsClarify ? "warn" : "info");
+      }
+
+      // ── 模式分派：儿童模式硬拦（优先一切） ──
       if (useKidmodeStore().enabled) {
         if (!available.includes("kid_game_ui")) return;
         if (skills.current === "kid_game_ui") return;
         const err = await skills.applyAuto("kid_game_ui");
-        if (err) {
-          log.push("SKILL", `儿童模式强制挂载「儿童游戏界面」失败：${err}`, "err");
-          return;
-        }
-        log.push(
-          "SKILL",
-          "👦 儿童模式：已强制挂载「儿童游戏界面（马卡龙果冻风 H5）」，产物为桌面 exe。",
-          "ok",
-        );
+        if (err) { log.push("SKILL", `儿童模式强制挂载失败：${err}`, "err"); return; }
+        log.push("SKILL", "👦 儿童模式：已强制挂载「儿童游戏界面（马卡龙果冻风 H5）」", "ok");
         return;
       }
-      // 判断 A0（硬锁意图）：C++/cpp/console/控制台 是用户最明确的指令，优先级最高。
-      // 即使当前是手动模式且残留 H5/APK 技能，也必须强制切回 C++，
-      // 杜绝「用 C++ 写个控制台」被 mobile_web 吞成「单文件 H5 + 语言: H5」。
-      const hardIntent = detectTechIntent(requirement);
-      if (hardIntent.intent === "cpp" && !/\b(qt6?|qml)\b/i.test(requirement)) {
-        const cppTarget =
-          /(控制台|黑框|算法|底层|console)/i.test(requirement) && available.includes("cpp_console")
-            ? "cpp_console"
-            : available.includes("cpp_gui")
-              ? "cpp_gui"
-              : available.includes("cpp_console")
-                ? "cpp_console"
-                : "";
-        if (cppTarget) {
-          const detail =
-            `[Router] 硬锁 C++ 意图（命中「${hardIntent.words.join(" / ")}」→ ${skillDisplay(cppTarget)}）` +
-            (skills.isAuto ? "。" : "，已覆盖手动模式的旧技能。");
-          if (cppTarget === skills.current) {
-            skills.detected = cppTarget;
-            log.push("SKILL", detail, "ok");
-            return;
-          }
-          const err = await skills.applyAuto(cppTarget);
-          log.push("SKILL", err ? `[Router] 硬锁 C++ 切换失败：${err}` : detail, err ? "err" : "ok");
-          return;
-        }
-      }
-      // 判断 A1（硬锁网页意图）：与 A0 的 C++ 硬锁对称。
-      // 大屏/看板/可视化/网页/H5/移动端 是用户明确的「要网页交付」意愿——
-      // 即使手动模式残留 C++/Python 技能，也按用户本次需求强制切到桌面大屏
-      // （web_exe 出 .exe）或移动端 H5，杜绝「写个深色大屏数据看板」被残留技能
-      // 落盘成 main.cpp。仅硬锁「明确交付意图」（resolveWebTarget 命中）；
-      // 纯通用视觉词（好看/漂亮/炫酷）不在此列，仍尊重手动锁定。
-      const webHard = detectTechIntent(requirement);
-      if (webHard.intent === "h5" && !/\b(qt6?|qml)\b/i.test(requirement)) {
-        const wt = resolveWebTarget(requirement, available)?.target ?? "";
-        if (wt) {
-          const wdet =
-            `[Router] 硬锁网页意图（命中「${webHard.words.join(" / ")}」→ ${skillDisplay(wt)}）` +
-            (skills.isAuto ? "。" : "，已覆盖手动模式的旧技能。");
-          if (wt === skills.current) {
-            skills.detected = wt;
-            log.push("SKILL", wdet, "ok");
-            return;
-          }
-          const werr = await skills.applyAuto(wt);
-          log.push("SKILL", werr ? `[Router] 硬锁网页切换失败：${werr}` : wdet, werr ? "err" : "ok");
-          return;
-        }
-      }
-      // 判断 A（用户手动指定）：直接锁定该技能，忽略自动识别
+
+      // 手动模式：用户锁了技能，不做识别
       if (!skills.isAuto) return;
-      // 判断 B（前置意图路由 Intent Routing）：发送需求前就定好技能与产物目标。
-      // 核心：大屏/看板/可视化/H5 → 桌面 Web 套壳（bigdata_dashboard → web_exe → .exe），
-      // 只在用户明确说「手机/安卓/App/apk」时才允许 mobile_web → html_apk 打包安卓 APK。
-      // 绝不能等抓取到代码后才事后切换（否则大屏 HTML 会被 content 嗅探误判成 mobile_web → APK）。
-      const intent = detectTechIntent(requirement);
-      const kind = intent.intent;
-      // 显式点名 Qt 时不做降维：Qt 本身就能画出漂亮界面，交给加权匹配挂 cpp_qt
-      if (kind && !/\b(qt6?|qml)\b/i.test(requirement)) {
-        if (kind === "cpp") {
-          const cppTarget =
-            /(控制台|黑框|算法|底层)/i.test(requirement) && available.includes("cpp_console")
-              ? "cpp_console"
-              : available.includes("cpp_gui")
-                ? "cpp_gui"
-                : available.includes("cpp_console")
-                  ? "cpp_console"
-                  : "";
-          if (cppTarget) {
-            const msg = "[Router] 检测到原生代码需求，已切换至 C++ 编译器。";
-            const detail = `${msg}（命中「${intent.words.join(" / ")}」→ ${skillDisplay(cppTarget)}）`;
-            if (cppTarget === skills.current) {
-              skills.detected = cppTarget;
-              log.push("SKILL", detail, "ok");
-              return;
-            }
-            const err = await skills.applyAuto(cppTarget);
-            log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
-            return;
-          }
-        } else {
-          // h5 / conflict：视觉优先。先按「大屏 vs 移动端」解析产物目标（发送前定死），
-          // 未命中则按桌面优先兜底（好看/漂亮/3D 等通用视觉需求也默认桌面 .exe）。
-          const web = resolveWebTarget(requirement, available);
-          let target = web?.target ?? "";
-          let msg = web?.msg ?? "";
-          let words = web?.words ?? [];
-          if (!target) {
-            if (available.includes("bigdata_dashboard")) {
-              target = "bigdata_dashboard";
-              msg = "[Router] 检测到视觉/网页需求，已为您切换至桌面 Web 套壳编译引擎。";
-              words = intent.words;
-            } else if (available.includes("mobile_web")) {
-              target = "mobile_web";
-              msg = "[Router] 检测到视觉/网页需求，已为您切换至 H5 套壳引擎。";
-              words = intent.words;
-            }
-          }
-          if (target) {
-            const detail = `${msg}（命中「${words.join(" / ")}」→ ${skillDisplay(target)}）`;
-            if (target === skills.current) {
-              skills.detected = target;
-              log.push("SKILL", detail, "ok");
-              return;
-            }
-            const err = await skills.applyAuto(target);
-            log.push("SKILL", err ? `${msg} 但自动切换失败：${err}` : detail, err ? "err" : "ok");
-            return;
-          }
-        }
+
+      // ── 调统一意图分析（纯函数，零副作用） ──
+      const intent = analyzeIntent(requirement, available);
+
+      // ── 只有 L1 纯 OS 操作才阻断 ──
+      // mode="developer" 的含义是「必须本地编译」，包含 L1 OS 操作 / L3 技术栈 / L4 领域三类。
+      // 后两类（C++/Rust/Go/嵌入式…）专业模式完全能做：网页 AI 出码 → 抓取 → 本地编译交付，
+      // 绝不能当成 OS 级操作阻断，否则「写个 Foundry 智能合约」会被误拦。
+      if (intent.layer === "L1 OS硬拦" && !devmode.enabled) {
+        log.push("SKILL", `🛑 阻断：${intent.reason}`, "warn");
+        // 注意：onUserPrompt 开头会弹 dialog 让用户切开发者模式；routeSkill 不直接切，留给 UI 决策
+        return;
       }
-      // 判断 C（默认自动）：派发「技能调度 Agent」做加权语义匹配（数据大屏 > Qt > 网页 > Python）
-      // + 外部技能 description 的 "Use when…" 触发句加分。
-      const pick = pickSkill(requirement, available, skillDescriptions);
-      if (!pick) return;
-      let target = pick.name;
-      // 需求理解：用户要 Qt 但本机未配置 Qt 环境 → 自动降级为 Win32 原生 GUI，
-      // 避免把代码写成 Qt 后构建直接被 MISSING_QT_ENV 阻断。
-      const reqStore = useRequirementStore();
+      // 混合任务（代码 + OS 操作）：网页 AI 只能做代码那一半，必须走开发者模式才能闭环
+      if (intent.mode === "hybrid" && !devmode.enabled) {
+        log.push("SKILL", `🛑 混合任务需要开发者模式：${intent.reason}`, "warn");
+        return;
+      }
+      // 知识技能（书籍 → 技能）：要读本地 PDF/EPUB 并按章写文件，网页 AI 做不到
+      if (intent.skill === "book_to_skill" && !devmode.enabled) {
+        log.push("SKILL", "📚 书籍/文档 → 技能：需要开发者模式（本地文件读写 + 章节抽取），请切换后发送。", "warn");
+        return;
+      }
+
+      // ── 分派：按 intent.mode + intent.skill 挂载技能 ──
+      log.push("SKILL", `🧠 [${intent.layer}] ${intent.reason}`, "info");
+      if (intent.mode === "hybrid") {
+        log.push("SKILL", "🖐 混合任务：代码与桌面操作将在开发者模式同一轮执行（键鼠动作走安全审批）", "info");
+      }
+
+      if (!intent.skill) {
+        // 没命中技能（可能是 L2 网页 AI 硬拦、或者分析结果没有匹配的可用技能）
+        return;
+      }
+
+      // Qt 环境降级
+      let target = intent.skill;
       if (target === "cpp_qt" && reqStore.qtUnavailable && available.includes("cpp_gui")) {
         log.push("SKILL", "未配置 Qt 环境，已自动降级为 Win32 原生 GUI（可在「设置 → 环境向导」配置 Qt）", "warn");
         target = "cpp_gui";
       }
+
       if (target === skills.current) {
-        skills.detected = target; // 顶栏「自动 -> X」标签与实际一致
-        log.push("SKILL", `🎯 技能调度 Agent：${pick.reason}，继续沿用「${skillDisplay(target)}」。`);
+        skills.detected = target;
+        log.push("SKILL", `🎯 技能调度 Agent：继续沿用「${skillDisplay(target)}」。`);
         return;
       }
       const err = await skills.applyAuto(target);
-      if (err) {
-        log.push("SKILL", `🎯 技能调度 Agent 命中「${pick.reason}」，但自动切换技能失败：${err}`, "err");
-        return;
-      }
-      log.push("SKILL", `🎯 技能调度 Agent：${pick.reason}，已自动切换技能：${skillDisplay(target)}。`, "ok");
+      log.push("SKILL", err ? `🎯 切换技能失败：${err}` : `🎯 已自动切换技能：${skillDisplay(target)}。`, err ? "err" : "ok");
     },
 
     /**
@@ -2706,13 +2850,30 @@ export const useAgentStore = defineStore("agent", {
         // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
         await this.routeSkill(text);
         requirement.applyLanguage(useSkillsStore().language);
+        // 知识技能：网页 AI 无法读本地书 / 按章写文件，直接交给开发者模式的知识通道，
+        // 避免写出的 SKILL.md 被当成源码去编译。
+        if (useSkillsStore().current === "book_to_skill") {
+          if (!useDevmodeStore().enabled) {
+            log.push("SYS", "📚 book_to_skill 需要开发者模式：请先切到开发者模式（知识通道只写 Markdown，不编译）。", "warn");
+            return false;
+          }
+          return await useDevmodeStore().knowledge(text);
+        }
       }
 
       const webchat = useWebchatStore();
       await webchat.attach();
 
       this.originalRequirement = text;
+      // 本轮不是「用户在网页输入框里原话发来的需求」（比如平台输入框、或预读路径改写过文本）：
+      // 作废旧的一致性校验意图，避免拿上一轮的话去卡这一轮的代码。
+      if (text !== this.webDirectIntent) {
+        this.webDirectIntent = "";
+        this.intentGateTried = false;
+      }
       startTrace(text);
+      // 🔧 V8.5 全链路 trace：用户发需求 → intent 阶段 → 面板显示
+      traceEvent("intent", true, `收到需求：${text.slice(0, 80)}${text.length > 80 ? "…" : ""}`);
       this.noCodeRounds = 0;
       this.copyFallbackUsed = false;
       this.garbledRounds = 0;
@@ -2851,7 +3012,10 @@ export const useAgentStore = defineStore("agent", {
           // 避免网络卡顿时反复新建产生一堆空壳对话、丢失上下文。
           // 只有用户手动点「清空对话」或切换 AI 模型时才触发新建。
           try {
-            // 平台不再是“传话筒”：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
+            // 平台不再是"传话筒"：所有需求统一包装成系统协议（含技能约束 + RAG 现有代码）后再发给网页
+            // 专业 / 儿童模式：网页输入框里只有「一句格式要求 + 用户需求」。
+            // 记忆、任务规格、设计规范、技能人设一概不发——网页 AI 自己懂需求。
+            // 开发者模式不走这条链路（它有自己的 System Prompt 与工具闭环）。
             const protocol = await buildProtocol(text, webchat.currentSite, true);
             if (!this.guardWebRequest()) return false;
             this.pendingPrompt = protocol; // 自愈成功后重发用
@@ -3560,6 +3724,32 @@ export const useAgentStore = defineStore("agent", {
         }
       }
 
+      // 直接网页输入：代码到手先做一次意图一致性校验（每轮只做一次）。
+      // 用户绕开平台输入框、直接在网页里发需求时最容易答非所问；
+      // 不符合就把需求改写成「关键要素清单」重发，绝不把错的代码继续编译成 exe。
+      if (
+        this.webDirectIntent &&
+        !this.intentGateTried &&
+        p.source !== "early" &&
+        String(p.code || "").length >= 200
+      ) {
+        this.intentGateTried = true;
+        const fit = checkIntentFit(this.webDirectIntent, p.code);
+        if (!fit.ok && this.mode === "auto") {
+          log.push(
+            "AGENT",
+            `意图校验未通过：代码里缺少「${fit.missing.join("、")}」，已改写需求让网页重做`,
+            "warn",
+          );
+          this.beginCooldown(buildIntentRepairPrompt(this.webDirectIntent, fit.keys, fit.missing));
+          return;
+        }
+        if (fit.keys.length) {
+          log.push("AGENT", `意图校验通过：代码已覆盖「${fit.keys.join("、")}」`, "ok");
+        }
+        this.webDirectIntent = "";
+      }
+
       // 【强制派发渲染】抓到代码的第一件事：立刻推送到中栏 CodePreview，
       // 不等写盘 / 不等编译、也不受之前「发送未确认」状态影响，
       // 确保「等待代码生成…」立刻被高亮代码替换。
@@ -3786,11 +3976,15 @@ export const useAgentStore = defineStore("agent", {
         // 新页面注入：旧页面的 ready 作废，等基线建立后重新置位
         this.webReady = false;
         this.webMessage = p.message ?? "";
+        // 页面刷新/切站后桥接是新实例，接管开关会回到默认关 → 重新同步
+        void this.syncWebTakeover();
         return;
       }
       if (p.stage === "ready") {
         this.webReady = true;
         this.webMessage = p.message ?? "";
+        // 桥接就绪（首次注入 / 用户提问触发）→ 打开输入框接管
+        void this.syncWebTakeover();
         return;
       }
       this.webMessage = p.message ?? "";
@@ -4121,6 +4315,18 @@ export const useAgentStore = defineStore("agent", {
         this.lastWebStatus = "bridge-missing";
         log.push("WEB", p.message || "网页桥接未注入，消息未送达网页", "err");
       } else if (p.stage === "input-missing" || p.stage === "send-failed") {
+        // 假失败防线（21:38 真机）：网页回复区已经在出字（+138/+23 字），
+        // 千问/豆包的输入框却没被清空，桥接误报 send-failed；旧逻辑立刻自愈刷新，
+        // 把正在生成的回答整页打断，还重发一遍需求。生成中/刚有新增时一律不信这个信号。
+        if (
+          p.stage === "send-failed" &&
+          (this.webGenerating ||
+            this.sentSeen ||
+            (this.lastTextGrowthAt > 0 && Date.now() - this.lastTextGrowthAt < 8000))
+        ) {
+          log.push("WEB", "网页仍在生成/刚有新内容，忽略发送失败信号，继续托管抓取", "warn");
+          return;
+        }
         this.lastWebStatus = p.stage; // 区分「找不到输入框」与「文本已注入但发不出」
         log.push("WEB", p.message || "网页输入框不可用", "err");
         if (this.mode === "auto") {
@@ -4545,6 +4751,10 @@ export const useAgentStore = defineStore("agent", {
       if (this.mode !== "auto" || this.phase !== "compiling") return;
       const build = useBuildStore();
       if (build.startError) return; // 受理失败由 applyCode 统一处理
+      // 🔧 V8.5 trace：编译阶段切换 → 面板显示
+      if (stage === "compiling") {
+        traceEvent("build", true, `编译中（${stage}）…`);
+      }
       if (stage === "done") {
         const out = build.done?.outputPath;
         if (!out) {
@@ -4571,6 +4781,8 @@ export const useAgentStore = defineStore("agent", {
         this.lastErrorSignature = "";
         this.envRejectCount = 0;
         this.envRejectBlocked = false;
+        // 🔧 V8.5 trace：编译成功 → 面板显示绿色勾
+        traceEvent("build", true, `编译成功 → ${out.split(/[\\/]/).pop() ?? out}`);
         // 检查点使命完成（M1-D）：编译通过的现场不需要回滚，清掉快照释放磁盘
         const projectRoot = useProjectStore().root;
         if (projectRoot) {
@@ -4591,6 +4803,8 @@ export const useAgentStore = defineStore("agent", {
         return;
       }
       if (stage === "failed" || stage === "canceled") {
+        // 🔧 V8.5 trace：编译失败 → 面板显示红色叉
+        traceEvent("build", false, `编译失败（${stage}）`);
         // 环境缺失（Qt / OpenCV / FFmpeg / 安卓壳模板 未配置）：不是代码问题，不回传 AI，直接暂停托管等用户配置
         const code = build.done?.code;
         if (code === "MISSING_QT_ENV" || code === "MISSING_EXT_ENV" || code === "MISSING_ANDROID_ENV") {
@@ -5187,8 +5401,8 @@ export const useAgentStore = defineStore("agent", {
           } else {
             log.push("ROUTER", `已切换到 ${webchat.currentSiteName}，将重新发送原始需求`, "ok");
             this.round = 0;
-            // 切换后用原始需求重新走一轮路由
-            void buildProtocol(this.originalRequirement, webchat.currentSite)
+            // 切换后用原始需求重新走一轮路由（与首轮一致走瘦身协议，专业模式不重发整包规则）
+            void buildProtocol(this.originalRequirement, webchat.currentSite, true)
               .then((prompt) => {
                 if (!this.guardWebRequest()) return { ok: false };
                 this.pendingPrompt = prompt;
@@ -5298,8 +5512,8 @@ export const useAgentStore = defineStore("agent", {
         // 三级降级第 1 级：RPA 副脑（中间网页 AI）审查，30s 超时自动降级 API 网关
         const rpa = await rpaAsk(
           [
-            envRules(),
-            "",
+            // 专业 / 儿童模式不叠加环境铁律：审查只给「代码 + 报错 + 一句话要求」
+            ...(isPlainWebMode() ? [] : [envRules(), ""]),
             "【圆桌辩论 · 编译期审查】以下代码刚编译失败。请审查并按【根因】【修改点】格式输出，不超过 300 字；没有明显问题只回复两个字：通过。",
             "",
             "【代码】",
@@ -6062,6 +6276,15 @@ export const useAgentStore = defineStore("agent", {
      */
     async tryHeal(kind: "input" | "reply"): Promise<boolean> {
       const log = useLogStore();
+      // 生成中/刚有新增内容时绝不刷新 webview：自愈会重挂页面，直接把正在输出的回答毁掉。
+      // 返回 true 表示「已处理（继续等）」，避免调用方误走 API 兜底。
+      if (
+        this.webGenerating ||
+        (this.lastTextGrowthAt > 0 && Date.now() - this.lastTextGrowthAt < 8000)
+      ) {
+        log.push("WEB", "网页仍在生成/刚有新增内容，暂缓选择器自愈，继续等待回答", "warn");
+        return true;
+      }
       const webchat = useWebchatStore();
       const site = webchat.currentSite;
       const key = `${site}:${kind}`;

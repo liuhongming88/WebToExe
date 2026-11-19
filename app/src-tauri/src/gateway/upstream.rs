@@ -4,6 +4,7 @@
 //! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
 //! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -11,9 +12,11 @@ use futures_util::stream;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
+use super::budget::{self, BudgetLedger};
 use super::catalog::{self, ModelEntry};
 use super::circuit::CircuitBreaker;
 use super::health::ProviderHealthPool;
+use super::quota::estimate_tokens;
 use super::ratelimit::RateLedger;
 
 /// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
@@ -146,13 +149,32 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// 厂商级预算键（同渠道各模型共用一个额度池）。
+fn entry_budget_key(entry: &ModelEntry) -> String {
+    budget::budget_key(&entry.source, entry.channel_id.as_deref())
+}
+
+/// 把响应字节流包装成「按字节估算 token → 记入厂商预算」的流，透传内容原样不变。
+fn count_budget(body: Body, ledger: Arc<BudgetLedger>, key: String) -> Body {
+    let counted = body.into_data_stream().inspect(move |chunk| {
+        if let Ok(bytes) = chunk {
+            let est = estimate_tokens(bytes.len());
+            if est > 0 {
+                ledger.add_tokens(&key, est);
+            }
+        }
+    });
+    Body::from_stream(counted)
+}
+
 /// 具体模型：POST 上游 → SSE 字节流原样透传。
 ///
-/// 三重保护（依次）：
+/// 四重保护（依次）：
 /// 1. 熔断：该渠道在冷宫 → 快速失败（不挂起 30s）；
 /// 2. 频控：本渠道窗口内请求超阈值 → 跳过（保护 IP 不被封）；
-/// 3. 健康度：该渠道降级中（5xx/429 冷却）→ 跳过。
-/// 成功记健康缓存 + 延迟 EMA；失败按状态码决定是否降级。
+/// 3. 健康度：该渠道降级中（5xx/429 冷却）→ 跳过；
+/// 4. 厂商预算：该渠道今日 Token 额度用尽 → 跳过（防单厂商被吃干）。
+/// 成功记健康缓存 + 延迟 EMA + 消耗预算；失败按状态码决定是否降级。
 pub async fn stream_model(
     entry: &ModelEntry,
     body: Value,
@@ -160,6 +182,7 @@ pub async fn stream_model(
     circuit: &CircuitBreaker,
     health: &ProviderHealthPool,
     rate: &RateLedger,
+    budget: &Arc<BudgetLedger>,
 ) -> Result<Body, ChatFailure> {
     if !circuit.allow(&entry.id) {
         return Err(ChatFailure::new(format!(
@@ -180,6 +203,14 @@ pub async fn stream_model(
             entry.id
         )));
     }
+    let bkey = entry_budget_key(entry);
+    if !budget.allow(&bkey) {
+        return Err(ChatFailure::new(format!(
+            "{} 所在渠道今日免费额度已用尽（{} Token）。请改用 auto 自动切换到其它免费渠道。",
+            entry.id,
+            budget.used(&bkey)
+        )));
+    }
     let t0 = Instant::now();
     match call_upstream(entry, body, api_key.as_deref()).await {
         Ok(resp) => {
@@ -189,7 +220,7 @@ pub async fn stream_model(
             let bytes = resp
                 .bytes_stream()
                 .map(|b| b.map_err(|e| axum::Error::new(e)));
-            Ok(Body::from_stream(bytes))
+            Ok(count_budget(Body::from_stream(bytes), budget.clone(), bkey))
         }
         Err(e) => {
             let ms = t0.elapsed().as_millis() as u64;
@@ -227,8 +258,9 @@ fn order_auto_candidates(
 /// - **私有优先**：用户私有节点先试，私有内部遵守 priority；同类节点再按 `health.score` 降序；
 /// - **跳过降级**：5xx/429/超时冷却中的渠道第一轮跳过，后续候选立即接续；
 /// - **频控保护**：单渠道窗口内超阈值直接跳过（防 IP 被封）；
+/// - **厂商预算**：单渠道今日 Token 额度用尽的直接跳过，自动落到下一家（FreeLLMAPI 式分散）；
 /// - **半开兜底**：第一轮健康渠道全灭时，对降级渠道各试 1 次（最多 2 个），避免全渠道冷却期服务完全不可用；
-/// - 成功记延迟 EMA + 健康缓存；失败按状态码决定是否降级 5 分钟。
+/// - 成功记延迟 EMA + 健康缓存 + 消耗预算；失败按状态码决定是否降级 5 分钟。
 pub async fn stream_auto(
     body: Value,
     api_key: Option<String>,
@@ -236,6 +268,7 @@ pub async fn stream_auto(
     circuit: &CircuitBreaker,
     health: &ProviderHealthPool,
     rate: &RateLedger,
+    budget: &Arc<BudgetLedger>,
 ) -> Result<Body, ChatFailure> {
     // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
     let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
@@ -276,6 +309,10 @@ pub async fn stream_auto(
                 continue;
             }
             if round == 1 && available {
+                continue;
+            }
+            if !budget.allow(&entry_budget_key(entry)) {
+                tried.push(format!("{}[日额度]", entry.id));
                 continue;
             }
             if !rate.allow(&entry.id) {
@@ -340,7 +377,11 @@ pub async fn stream_auto(
             health.note_success(&entry.id, ms);
             let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
             let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
-            return Ok(Body::from_stream(combined));
+            return Ok(count_budget(
+                Body::from_stream(combined),
+                budget.clone(),
+                entry_budget_key(entry),
+            ));
         }
         // 第一轮 attempted==0 说明全部被降级/频控/熔断挡住 → 进入第二轮半开
     }

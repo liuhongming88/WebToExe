@@ -10,6 +10,7 @@
 //!
 //! 契约 100% 对齐 free-gateway.js v1.0.0（/health、/v1/models、/v1/chat/completions SSE）。
 
+pub mod budget;
 pub mod catalog;
 pub mod circuit;
 pub mod health;
@@ -293,12 +294,15 @@ pub async fn start_server_with_limits(
             // 健康度打分路由 + 渠道频控账本（Rust 原生调度核心）
             health: std::sync::Arc::new(health::ProviderHealthPool::new()),
             ratelimit: std::sync::Arc::new(ratelimit::RateLedger::new()),
+            // 厂商级每日 Token 预算（FreeLLMAPI 式分散：单渠道吃干即自动跳过）
+            budget: std::sync::Arc::new(budget::BudgetLedger::new()),
             // 多端协同 WS（第三战役 P3）：复用网关 axum 同栈，与网关同生共死
             ws: std::sync::Arc::new(ws::WsShared::new()),
         };
         // 注册健康度/频控全局句柄（供前端 IPC「算力健康度」页读取）
         health::register_global(state.health.clone());
         ratelimit::register_global(state.ratelimit.clone());
+        budget::register_global(state.budget.clone());
         // 注册 WS 全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）
         ws::register_global(state.ws.clone());
         let router = build_router(state);

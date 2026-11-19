@@ -116,6 +116,12 @@ pub struct HealthSnapshot {
     /// 降级剩余秒数（0 = 未降级）。
     pub degraded_secs_left: u64,
     pub last_error: Option<String>,
+    /// 所在渠道今日已用 Token（厂商级预算，同渠道内各模型共用）。
+    pub budget_used: u64,
+    /// 所在渠道今日 Token 限额（0 = 不限，私有渠道默认不限）。
+    pub budget_limit: u64,
+    /// 今日预算是否已用尽（用尽后 auto 会跳过该渠道）。
+    pub budget_exhausted: bool,
 }
 
 /// 健康度状态池（共享到每个请求；内部 Mutex 保护状态表）。
@@ -199,7 +205,8 @@ impl ProviderHealthPool {
     }
 
     /// 全量渠道快照（结合 catalog：展示每个免费渠道的通断状态，含从未请求的）。
-    pub fn snapshot_all(&self) -> Vec<HealthSnapshot> {
+    /// `budget`：厂商级每日 Token 预算账本，用于给每行附带额度水位（None = 不展示）。
+    pub fn snapshot_all(&self, budget: Option<&super::budget::BudgetLedger>) -> Vec<HealthSnapshot> {
         let now = Instant::now();
         let states = self.states.lock().unwrap();
         super::catalog::pool()
@@ -233,6 +240,11 @@ impl ProviderHealthPool {
                     }
                     None => (UNKNOWN_SCORE, 1.0, 0, 0, 0, "unknown", 0, None),
                 };
+                // 厂商级预算：同渠道（source / channel_id）各模型共用一个额度池
+                let budget_key = super::budget::budget_key(&e.source, e.channel_id.as_deref());
+                let (budget_used, budget_limit) = budget
+                    .map(|b| b.usage(&budget_key))
+                    .unwrap_or((0, 0));
                 HealthSnapshot {
                     id: e.id.clone(),
                     name: e.name.clone(),
@@ -247,6 +259,9 @@ impl ProviderHealthPool {
                     state: state.to_string(),
                     degraded_secs_left: left,
                     last_error: err,
+                    budget_used,
+                    budget_limit,
+                    budget_exhausted: budget_limit > 0 && budget_used >= budget_limit,
                 }
             })
             .collect()
@@ -378,7 +393,16 @@ mod tests {
         pool.note_success("some-id", 100);
         let ranks = pool.ranks();
         assert_eq!(ranks.get("some-id").copied(), Some(FULL_RATE_BASE - 10.0)); // 100% 层, 100ms/10=10
-        let snap = pool.snapshot_all();
+        let snap = pool.snapshot_all(None);
         assert!(!snap.is_empty(), "快照应覆盖 catalog 全量渠道");
+        // 附带预算账本时，每行应带出额度水位（内置 ovh 默认有上限）
+        let ledger = crate::gateway::budget::BudgetLedger::new();
+        let with_budget = pool.snapshot_all(Some(&ledger));
+        let free = with_budget
+            .iter()
+            .find(|s| s.source == "pollinations")
+            .expect("应存在 pollinations 内置渠道");
+        assert!(free.budget_limit > 0, "内置免费渠道应带默认日预算");
+        assert!(!free.budget_exhausted);
     }
 }

@@ -50,6 +50,9 @@ function healthPayload() {
         state: "unknown",
         degraded_secs_left: 0,
         last_error: null,
+        budget_used: 12_000,
+        budget_limit: 40_000,
+        budget_exhausted: false,
       },
       {
         id: "deepseek-chat",
@@ -65,6 +68,9 @@ function healthPayload() {
         state: "unknown",
         degraded_secs_left: 0,
         last_error: null,
+        budget_used: 0,
+        budget_limit: 0,
+        budget_exhausted: false,
         // 异常冗余字段也不能被调度台渲染；正式后端快照根本不会返回这些字段。
         apiKey: "sk-must-never-render",
         endpoint: "https://api.deepseek.com/v1/chat/completions",
@@ -102,6 +108,25 @@ describe("统一算力调度台", () => {
 
     await w.find(".node-edit").trigger("click");
     expect(w.emitted("edit-private")).toEqual([["deepseek"]]);
+    w.unmount();
+  });
+
+  it("厂商日额度用尽时标红并提示自动换渠道（私有源默认不限）", async () => {
+    const payload = healthPayload();
+    payload.providers[0].budget_used = 40_000;
+    payload.providers[0].budget_exhausted = true;
+    mocks.healthGet.mockResolvedValue(payload);
+
+    const w = mount(ProviderPoolBlock);
+    await flushPromises();
+
+    const rows = w.findAll(".pool-row:not(.pool-row-head)");
+    // 私有节点置顶，内置 OVH 在第二行
+    expect(rows[1].text()).toContain("40k/40k");
+    expect(rows[1].text()).toContain("今日渠道额度已用尽");
+    expect(rows[1].classes()).toContain("tone-red");
+    // 私有渠道默认不限额度
+    expect(rows[0].text()).toContain("不限");
     w.unmount();
   });
 

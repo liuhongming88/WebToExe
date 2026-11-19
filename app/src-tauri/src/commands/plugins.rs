@@ -2476,6 +2476,17 @@ fn security_scan_dir(dir: &Path, owner: &str, repo: &str) -> Result<(), AppError
 
 /// GitHub 仓库 → skill 插件（下载 + 扫描 + 契约 + 热重载）。
 async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -> Result<PluginInfo, AppError> {
+    github_skill_to_plugin_in_ex(base, repo_url, keyword, None).await
+}
+
+/// 同上，但支持「原地升级」：`existing = Some((id, enabled))` 时复用旧插件 id 与启停状态，
+/// 先备份旧目录、再原子替换；替换失败自动回滚，绝不把插件搞丢。
+pub(crate) async fn github_skill_to_plugin_in_ex(
+    base: &Path,
+    repo_url: &str,
+    keyword: &str,
+    existing: Option<(String, bool)>,
+) -> Result<PluginInfo, AppError> {
     let (owner, repo) = parse_github_repo(repo_url)?;
 
     // 1) 下载 ZIP（codeload，HEAD 解析默认分支）
@@ -2561,7 +2572,17 @@ async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -
     }
 
     // 4) 生成契约：plugin.json + index.mjs（CLI 代理）+ .contract.json
-    let id = format!("gh-skill-{ts}");
+    //    升级时复用旧 id / enabled；全新安装生成新 id。
+    let (id, enabled) = match existing {
+        Some((old_id, old_enabled)) => {
+            if !valid_plugin_id(&old_id) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(AppError::new("PLUGIN_INVALID", "升级目标插件 id 非法"));
+            }
+            (old_id, old_enabled)
+        }
+        None => (format!("gh-skill-{ts}"), true),
+    };
     let display = format!("{owner}/{repo}");
     let cli_entry = detect_cli_entry(&extract_dir);
     let cli_hint = cli_entry.clone().unwrap_or_else(|| "(需手动确认入口)".to_string());
@@ -2575,7 +2596,7 @@ async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -
         "description": format!("GitHub 自主补全技能（{keyword}）：{owner}/{repo}"),
         "entry": "index.mjs",
         "runtime": "node",
-        "enabled": true,
+        "enabled": enabled,
         "methods": methods,
         "hostMinVersion": "6.2.0",
         "ghRepo": repo_url,
@@ -2605,14 +2626,28 @@ async fn github_skill_to_plugin_in(base: &Path, repo_url: &str, keyword: &str) -
         return Err(AppError::internal().with_detail(format!("写 .contract.json 失败：{e}")));
     }
 
-    // 5) 原子移入 + 清理临时 zip
+    // 5) 原子移入：旧目录先改名为隐藏备份（scan_plugins 跳过 . 开头目录），
+    //    替换失败则回滚备份——升级绝不能留下半个插件或把旧插件搞丢。
     let final_dir = plugins_root.join(&id);
+    let backup_dir = plugins_root.join(format!(".bak-{id}-{ts}"));
+    let mut had_backup = false;
     if final_dir.exists() {
-        let _ = std::fs::remove_dir_all(&final_dir);
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        if let Err(e) = std::fs::rename(&final_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(AppError::new("GH_RENAME", format!("备份旧插件失败：{e}")));
+        }
+        had_backup = true;
     }
     if let Err(e) = std::fs::rename(&staging, &final_dir) {
         let _ = std::fs::remove_dir_all(&staging);
+        if had_backup {
+            let _ = std::fs::rename(&backup_dir, &final_dir);
+        }
         return Err(AppError::new("GH_RENAME", format!("移入插件目录失败：{e}")));
+    }
+    if had_backup {
+        let _ = std::fs::remove_dir_all(&backup_dir);
     }
 
     parse_plugin_info(&final_dir)

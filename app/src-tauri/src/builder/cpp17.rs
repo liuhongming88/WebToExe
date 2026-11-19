@@ -1895,6 +1895,9 @@ mod tests {
     /// 应用图标的 .rc 必须用整数资源 ID 1（与加载端 LoadIcon(hInstance, MAKEINTRESOURCE(1))
     /// 完全一致）。若用符号名 IDI_ICON1，windres 会注册成字符串名 "IDI_ICON1"，
     /// 加载端按整数 ID 1 查不到 → 窗口/任务栏图标缺失。此测试钉死该约定，防止回退。
+    ///
+    /// 路径分隔符按 write_icon_rc 约定用正斜杠（`\\` 在 RC 语法里是转义序列，真机实测会被
+    /// 当反斜杠字符字面解析，导致 windres 报路径找不到）—— 断言只钉整数 ID，不钉分隔符。
     #[test]
     fn icon_rc_uses_integer_id_one() {
         let dir = tmp_dir("icon-rc");
@@ -1904,9 +1907,10 @@ mod tests {
 
         let rc = write_icon_rc(&dir, "pro").unwrap().expect("应生成 icon.rc");
         let body = std::fs::read_to_string(&rc).unwrap();
+        // 只钉整数资源 ID 1 + icon 文件名，不钉路径分隔符（write_icon_rc 内部已统一正斜杠）
         assert!(
-            body.contains("1 ICON \"assets\\\\app.ico\""),
-            "icon.rc 必须用整数 ID 1，实际内容：{body:?}"
+            body.contains("1 ICON") && body.contains("app.ico"),
+            "icon.rc 必须用整数 ID 1 指向 app.ico，实际内容：{body:?}"
         );
         assert!(
             !body.contains("IDI_ICON1"),

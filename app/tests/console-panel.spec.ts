@@ -62,7 +62,8 @@ describe("日志区渲染", () => {
     const rows = wrapper.findAll(".row");
     expect(rows).toHaveLength(3);
     expect(rows[0].find(".tag").text()).toBe("[Brain]");
-    expect(rows[1].find(".tag").text()).toBe("[Router]");
+    // V8.4.26 把 ROUTER 对外显示为品牌名 WebToExeLhm（内部 tag 仍为 ROUTER）
+    expect(rows[1].find(".tag").text()).toBe("[WebToExeLhm]");
     expect(rows[2].find(".tag").text()).toBe("[BUILD]");
     expect(rows[2].classes()).toContain("err");
     expect(rows[0].find(".t").text()).toBe("14:37:26");

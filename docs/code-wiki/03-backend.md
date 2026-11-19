@@ -1,188 +1,280 @@
-# 03 · 后端设计（Rust / Tauri 2）
+# 03 后端设计
 
-> 代码根目录：`app/src-tauri/src`。入口：`main.rs` → `lib.rs::run()`。
+## 1. 模块地图
 
-## 1. 应用状态与命令注册
+`app/src-tauri/src/lib.rs:3-28` 声明了全部模块：
 
-### 1.1 `AppState`（`lib.rs`）
-
-| 字段 | 类型 | 作用 |
+| 模块 | 文件 | 职责 |
 |---|---|---|
-| `manifest` | `toolchain::Manifest` | 内置工具链清单 |
-| `adapters` | `web_sites::Adapters` | 网页站点 + DOM 选择器 |
-| `installs` | `Mutex<HashMap<String, Arc<AtomicBool>>>` | 工具链安装任务 / 取消标志 |
-| `builds` | `Mutex<HashMap<String, Arc<AtomicBool>>>` | 构建任务 / 取消标志 |
-| `build_output` | `BuildOutputStore` | 构建增量输出缓存（前端 yield 拉取） |
+| `builder` | `builder/*` | C++17 / Python / Web 套壳 / APK / 依赖部署 / yield 输出 |
+| `brain` | `brain.rs`（270KB） | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
+| `orchestrator` | `orchestrator.rs`（130KB） | 主脑协议循环（纯核心，可单测） |
+| `commands` | `commands/*`（35 个子模块） | 238 个 Tauri IPC 命令 |
+| `gateway` | `gateway/*` | 内嵌 axum 网关、调度、健康、WS、完整性 |
+| `security` | `security/*` | 项目根校验、审批门、契约预检 |
+| `skills` | `skills.rs`（124KB） | 内置技能、外部技能安装、Gitee/GitHub 搜索 |
+| `plugin_runtime` | `plugin_runtime.rs`（102KB） | 插件 JSON-RPC over stdio、进程看门狗 |
+| `memory` | `memory.rs` | 长期记忆（环境/偏好/修复） |
+| `toolchain` | `toolchain/*` | MinGW/Qt/Node/Python 检测、安装、清单校验 |
+| `reports` | `reports.rs` | 联邦自进化上报与下行应用 |
+| `publish` | `publish.rs` | Gitee 发布 |
+| `bootstrap` | `bootstrap.rs` | 源码自举配置、补丁应用、回滚 |
+| `crash_diag` | `crash_diag.rs` | 崩溃诊断 |
+| `clipboard_watch` | `clipboard_watch.rs` | 按需读取剪贴板代码 |
+| `web_sites` | `web_sites.rs` | 网页 AI 站点适配器清单 |
+| `web_acquire` | `commands/web_acquire.rs` | 10 个开源采集引擎的统一探测与路由 |
+| `ext_env` / `qt` | `ext_env.rs` / `qt.rs` | 扩展环境变量、Qt 环境 |
+| `updater_manifest` | `updater_manifest.rs` | 自动更新清单生成与 Gitee 写入 |
 
-另有 `commands::orchestrator::OrchestratorState` 管理多任务主脑会话。
+## 2. 全局状态
 
-### 1.2 命令分组（`invoke_handler!`）
-
-| 分组 | 代表命令 |
-|---|---|
-| `commands::project` | `pick_project_dir`、`create_auto_project`、`write_code`、`analyze_project`、`read_project_files`、`read_project_sources(_all)`、`probe_project_root`、`list/rollback/clear_snapshots`、代码历史 |
-| `commands::build` | `start_build`、`prepare_project_src`、`cancel_build`、`get_build_output`、`list_artifacts`、`run_artifact`、`save_output_as`、`run_exe_probe`、`run_test_cases`、`apk_ready` |
-| `commands::syntax_check` | `syntax_check`（g++ `-fsyntax-only` 快检） |
-| `commands::brain` | `get/save_brain_config`、`squash_errors`、`generate_via_api`、`refine_code`、`chat_with_tools`、`dev_chat_with_tools`、`dev_generate_code`、`route_prompt`、`route_intent`、`free_pool_intent`、`review_code`、`heal_selector`、`generate_test_cases`、`*_model_stat(s)`、`fetch_gateway_models` |
-| `commands::app` | 窗口 / 网页桥接：`mount_web_chat`、`set_web_chat_bounds`、`send_web_prompt`、`extract_web_dom`、`inject_real_enter/paste`、`force_extract_web_code`、`app_front_ready`、`package_self` |
-| `commands::plugins` | 插件安装 / 开关 / 调用 / 发现 / `web_to_plugin`、`exe_to_plugin`、`auto_install_exe`、`scavenge_skill`、`assemble_combo_skill` |
-| `commands::gateway` | `gateway_provider_health`、`proxy_gateway_get`（本地网关代理，根治 Failed to fetch）、多源聚合配置热重载 |
-| `commands::fs` | `preview_local_file`、`open_local_path`、`reveal_local_path`（本地文件预览 / 系统程序打开 / 打开所在目录，v8.2） |
-| `commands::toolchain` | `get_toolchain_status`、`install_toolchain`、`get_env_health`、`ensure_runtime`、`fix_all_env` |
-| `commands::env` | `env_scan`、`install_missing_env`、`pick_model_file` |
-| `commands::os_tools` | `os_move_file`、`os_delete_entry`、`os_open_app` |
-| `commands::computer_use` | `computer_click/type_text/key_press/mouse_scroll/mouse_location/main_display_size`（必须经 `security_resolve`） |
-| `skills` | `get_skills`、`read_skill`、`install/uninstall_skill`、`search_gitee_skills`、`install_skill_from_gitee` |
-| `publish` / `bootstrap` | 发布配置 / 发布；Bootstrap 补丁读取 / 应用 / 回滚 |
-| `memory` | `memory_load`、`memory_remember_*`、`memory_remove_*`、`memory_clear` |
-| `plugin_runtime` | 由 `call_plugin_method` 调用 |
-
-完整清单见 `app/src-tauri/src/lib.rs` 的 `invoke_handler!`（注册 200 条，`check_ipc` 核对前端直接调用 184 条 / 0 断链）。
-
-## 2. 模块职责
-
-| 模块 | 职责 | 关键类型 / 函数 |
-|---|---|---|
-| `builder/` | 4 条构建流水线 + 依赖抓取 + 审计 + 输出缓存 | `Cpp17Builder::run`、`PythonBuilder::run`、`WebExeBuilder::run`、`ApkBuilder::run`、`product_name()` |
-| `builder/cpp17.rs` | g++ 编译、windres 资源、Qt 部署、依赖扫描 | `run()`、`find_gpp()`、`gpp_compile()`、`gpp_build()` |
-| `builder/python.rs` | PyInstaller 单文件打包 | `run()` |
-| `builder/web_exe.rs` | 把 `src/index.html` 通过 RCDATA 嵌入 Win32 启动器 | `run()` |
-| `builder/apk.rs` | 复制 APK 壳模板、替换 `assets/www/index.html` | `run()` |
-| `builder/apk_sign.rs` | APK 签名 | 签名辅助 |
-| `builder/dep_fetch.rs` | 编译前依赖抓取 / 部署 | 依赖解析 |
-| `builder/audit.rs` | 产物审计信息 | audit 结构 |
-| `builder/yield_io.rs` | 构建输出环形缓存（前端增量拉取） | `BuildOutputStore` |
-| `brain.rs` | 模型通道、意图路由、报错清洗、代码生成、主脑协议 | `chat_with_tools()`、`generate_dev_code()`、`route_intent()`、`squash_errors()`、`DEV_SYSTEM_*` |
-| `orchestrator.rs` | 主脑 8 动作协议、观察 / 执行 / 编译 | `parse_action()`、`execute_action()`、`run_loop()`、`gpp_compile()` |
-| `plugin_runtime.rs` | 插件 JSON-RPC 2.0 over stdio | `call_plugin_method` 运行时、handshake、流式帧 |
-| `skills.rs` | 技能库（`%APPDATA%/WebToExeLhm/skills/*.md`） | `SkillMeta`、内置技能 |
-| `memory.rs` | 三本长期记忆：env / prefs / fixes | `CAP = 500`、remember/remove |
-| `security/` | 路径规范化、越界防护、键鼠审批 | `normalize_inside()`、`normalize_abs()`、`gate::request_approval()`、`security_resolve()` |
-| `toolchain/` | 工具链清单与安装 | `ToolchainManager`、`Manifest` |
-| `gateway/` | 内嵌 OpenAI 兼容网关（axum） | catalog / router / upstream / ws / quota / circuit / health / integrity / market / ratelimit |
-| `web_sites.rs` | 站点适配器加载与覆盖 | `Adapters` |
-| `qt.rs` / `ext_env.rs` | Qt / OpenCV / FFmpeg 环境校验 | 路径校验 |
-| `bootstrap.rs` | 自身 Bootstrap 补丁 / 回滚 | read / apply / rollback / ask_ai |
-| `publish.rs` | Gitee 发布配置与发布 | `publish_release()` |
-| `updater_manifest.rs` | 生成 `latest.json`、读取 `.sig` | `createUpdaterArtifacts` |
-| `exe_analysis.rs` | EXE 解析（Import Table / 版本资源 / 架构） | `analyze_exe` |
-| `model_stats.rs` | 模型战绩打分与排序 | `rank()` |
-| `reports.rs` | 运行报告聚合 | 报告生成 |
-| `workspace.rs` | 工作区记忆 | 读写 |
-| `events.rs` | 事件发射 + 日志批量泵 | `emit_build()`、`batched_log_pump` |
-| `error.rs` | 统一错误类型 | `AppError` |
-| `clipboard_watch.rs` | 按需读取剪贴板代码 | `read_clipboard_code` |
-| `qt.rs` / `web_sites.rs` / `ext_env.rs` | 环境与站点配置 | 校验 / 保存 |
-
-## 3. 构建流水线
-
-### 3.1 类型与入口
-
-`start_build(root, type, outputDir?, buildId?, mode?)`：
-
-1. 校验 `type ∈ {cpp17, python, web_exe, html_apk}`；
-2. `security::validate_project_root(root)` 校验项目根；
-3. 输出目录必须在项目根内（防 `..` 越界）；
-4. **磁盘源码硬断言**（磁盘是唯一真相）：
-   - `src/` 只有 `.py` → 强制 `python`；
-   - 声明 `cpp17` 但无 C/C++ 源码 → `PROJECT_NO_SOURCE`，禁止调用 g++；
-   - 声明 `python` 但无 `.py` → `PROJECT_NO_SOURCE`；
-   - `web_exe` / `html_apk` 无 `src/index.html` → `PROJECT_NO_SOURCE`；
-5. 注册取消标志 → `spawn` 构建任务 → 按类型分派 Builder。
-
-### 3.2 四条流水线
-
-| 类型 | Builder | 阶段 | 产物 |
-|---|---|---|---|
-| `cpp17` | `Cpp17Builder::run` | validating → checking_toolchain →（installing_toolchain）→ compiling → collecting → done | `dist/<产物名>.exe` |
-| `python` | `PythonBuilder::run` | validating → checking_toolchain → compiling → done | `dist/<产物名>.exe` |
-| `web_exe` | `WebExeBuilder::run` | 读取 `src/index.html` → 下载外链资源 → 注入 CSP → windres RCDATA → g++ 启动器 | `dist/<产物名>.exe` |
-| `html_apk` | `ApkBuilder::run` | 校验 `src/index.html` → 复制壳模板 → 替换 HTML → 签名 | `dist/app.apk` |
-
-C++ 细节：
-- 编译前扫描 `#include <opencv2/...`、Qt 引用，未配置则抛 `MISSING_EXT_ENV` / `MISSING_QT_ENV`；
-- GUI 技能追加 `-mwindows` 并生成 `version.rc`（windres 注入版本信息）；
-- Qt 产物额外 `windeployqt`，失败记 `DEPLOY_FAILED`；
-- 产物名优先 `.wte/meta.json` 的 `title`（中文需求名）。
-
-### 3.3 构建事件
-
-| 事件 | 载荷 | 说明 |
-|---|---|---|
-| `build://progress` | `{ buildId, stage }` | 阶段推进 |
-| `build://log` | `{ buildId, stream, line }` | 每 100ms 或 20 行合并 |
-| `build://done` | `{ buildId, ok, code?, error?, auditDir? }` | 终态 |
-
-前端 `build.ts` 用 `Map<buildId, tabId>` 精准投递，绝不全局广播。
-
-## 4. 事件系统（`events.rs`）
-
-- `emit_build(event, payload)` → `build://<event>`，自动附加 `buildId`；
-- `emit_toolchain(event, payload)` → `toolchain://<event>`；
-- `batched_log_pump`：子进程 stdout/stderr 合并批量推送，退出前强制 flush，末尾日志不丢。
-
-## 5. 安全边界
-
-### 5.1 路径沙箱（`security/mod.rs`）
-
-- `normalize_abs`：逐组件折叠 `.` / `..`；
-- `normalize_inside(root, rel)`：结果必须 `starts_with(root)`，否则 `PROJECT_PATH_INVALID`；
-- 扫描跳过 `.git`、`node_modules`、`target`、`build`、`dist` 等目录；
-- 工具层另有全路径拦截：只允许项目根 / 用户目录 / 临时目录，禁止 C 盘系统目录与项目骨架。
-
-### 5.2 键鼠审批（`security/gate.rs`）
-
-```
-computer_click / type_text / key_press ...
- → request_approval：注册待审批操作 + 生成一次性 token
- → 发 security://approval 事件
- → 用户点【允许/拒绝】
- → security_resolve(op_id, approve, token)
- → oneshot 唤醒 → 真正执行或拒绝
-```
-
-主脑永远拿不到 token，无法自行放行。
-
-### 5.3 其他红线
-
-- 插件 `entry` 必须是插件目录内的相对路径；
-- 插件 stderr 只收集、不进协议；
-- 下载器：https + 域名白名单 + 200MiB 上限 + 防 Zip Slip；
-- LOLBins 黑名单：禁止把系统自带工具误封装成插件；
-- release 版启动最早期用 minisign 验签自身，被篡改即拒绝启动。
-
-## 6. 工具链与环境
-
-- `toolchain/manager.rs`：`app_data_root()` = `%APPDATA%/WebToExeLhm`；`toolchains/installed.json` 记录已装工具链；按 manifest `required_files` 校验；暴露 `gpp_path`。
-- `toolchain/manifest.rs` + `build.rs`：构建期生成 / 嵌入 `toolchain-manifest.json`。
-- `qt.rs`：Qt 路径必须绝对路径且存在。
-- `ext_env.rs`：OpenCV / FFmpeg 等扩展校验（如 `include/opencv2` 存在；发现 `vc16` 目录提示改用 MinGW 版）。
-- `commands::toolchain`：环境体检 `get_env_health`、静默安装 `ensure_runtime`、一键全修 `fix_all_env`。
-
-## 7. 错误体系
+`lib.rs:38-47`：
 
 ```rust
-pub struct AppError {
-    pub code: String,          // 结构化错误码，前端只认 code
-    pub message: String,       // 给用户看的中文说明
-    pub detail: Option<String>,// 编译器输出 / 底层细节
+pub struct AppState {
+    pub manifest: Manifest,                        // 内置工具链清单
+    pub adapters: web_sites::Adapters,             // 网页 AI 站点适配器
+    pub installs: Mutex<HashMap<String, Arc<AtomicBool>>>, // 安装任务取消标志
+    pub builds: Mutex<HashMap<String, Arc<AtomicBool>>>,   // 构建任务取消标志
+    pub build_output: builder::yield_io::BuildOutputStore, // 构建输出环形缓存
 }
 ```
 
-| 领域 | 错误码 |
+另有 `commands::orchestrator::OrchestratorState` 管理主脑会话与 ask_user 通道；`gateway` 内部用 `OnceLock` 保存动态 token、真实端口、健康池、限流账本、WS 共享状态。
+
+## 3. IPC 命令层
+
+### 3.1 注册
+
+全部命令在 `lib.rs:283-532` 的 `tauri::generate_handler!` 中注册，共 **234 个** handler。按领域分组：
+
+| 分组 | 代表命令 |
 |---|---|
-| 项目 / 源码 | `PROJECT_NOT_FOUND`、`PROJECT_NOT_SELECTED`、`PROJECT_PATH_INVALID`、`PROJECT_NO_SOURCE` |
-| 构建 | `BUILD_CANCELED`、`BUILD_TIMEOUT`、`BUILD_NO_OUTPUT`、`COMPILE_FAILED`、`DEPLOY_FAILED`、`MISSING_QT_ENV`、`MISSING_EXT_ENV`、`MISSING_ANDROID_ENV` |
-| 工具链 | `MANIFEST_INVALID`、`DOWNLOAD_FAILED`、`CHECKSUM_MISMATCH`、`EXTRACT_FAILED`、`REQUIRED_FILE_MISSING` |
-| 模型 / 副脑 | `BRAIN_CONFIG_INVALID`、`BRAIN_UNAVAILABLE`、`BRAIN_BAD_RESPONSE`、`BRAIN_STREAM_INTERRUPTED`、`API_FALLBACK_EMPTY`、`API_FALLBACK_NO_CODE` |
-| 插件 | `PLUGIN_BUSY`、`PLUGIN_RPC_TIMEOUT`、`PLUGIN_RPC_INTERNAL`、`PLUGIN_RESOURCE_EXCEEDED`、`PLUGIN_CONTRACT_INVALID` |
-| 安全 | `SECURITY_DENIED`、`SECURITY_TOKEN_INVALID`、`COMMAND_NOT_ALLOWED` |
-| 其它 | `INTERNAL_ERROR`、`CANCELED`、`SAVE_FAILED`、`URL_INVALID` |
+| 项目 / 文件 | `pick_project_dir`、`create_auto_project`、`write_code`、`read_project_files`、`read_project_sources`、`list_snapshots`、`rollback_snapshot` |
+| 构建 / 产物 | `start_build`、`prepare_project_src`、`cancel_build`、`get_build_output`、`list_artifacts`、`set_project_product`、`run_artifact`、`delete_artifact`、`run_exe_probe`、`run_test_cases` |
+| 预览 / 打开 | `preview_local_file`、`open_local_path`、`reveal_local_path` |
+| 模型 / 大脑 | `get_brain_config`、`save_brain_config`、`chat_with_tools`、`dev_chat_with_tools`、`generate_via_api`、`route_prompt`、`route_intent`、`free_pool_intent`、`review_code`、`generate_test_cases`、`test_brain_connection`、`fetch_gateway_models` |
+| 网页 RPA / 采集 | `mount_web_chat`、`set_web_chat_bounds`、`set_web_chat_visible`、`send_web_prompt`、`set_web_takeover`、`release_web_submit_hold`、`extract_web_dom`、`exec_webview_script`、`inject_real_paste`、`force_extract_web_code`、`spawn_rpa_probe`、`web_acquire`、`web_capabilities` |
+| 网关 | `gateway_upstreams_get/save`、`gateway_external_key_get/rotate`、`proxy_gateway_get`、`gateway_provider_health`、`remote_access_get/set` |
+| 插件 / 技能 | `get_plugins`、`install_plugin_zip`、`exe_to_plugin`、`web_to_plugin`、`api_to_plugin`、`scavenge_skill`、`dsh_market_*`、`mcp_preset_*` |
+| 桌面自动化 | `computer_click`、`computer_type_text`、`computer_key_press`、`computer_key_chord`、`computer_foreground_window`、`computer_clipboard_write`、`desktop_snapshot`、`desktop_find`、`desktop_click_ref`、`desktop_type_ref` |
+| 环境 / 工具链 | `get_toolchain_status`、`install_toolchain`、`get_env_health`、`fix_all_env`、`install_missing_env` |
+| 生态 | `welfare_*`、`publish_release`、`report_issue`、`bootstrap_*`、`memory_*` |
+| 手机 / 多端 | `remote_probe`、`remote_tunnel_start/stop/status`、`build_mobile_apk`、`adb_*` |
 
-前端约定：**只按 `code` 分支，不匹配文案**。例如 `isNoSourceBuild()` 只认 `PROJECT_NO_SOURCE` / `BOOTSTRAP_NO_SOURCE`，其余按失败处理。
+### 3.2 命令约定
 
-## 8. 副脑与网关
+- 参数使用 `camelCase`（`#[serde(rename_all = "camelCase")]`），前端 `invoke("cmd", { someArg })` 直接对应。
+- 返回 `Result<T, AppError>`，错误固定 `{ code, message, detail? }`。
+- 长任务（安装/构建）返回任务 ID，进度通过事件推送。
 
-- `brain.rs`：OpenAI 兼容客户端，负责报错清洗、模型路由打分、RAG 选文件、静态审查、选择器自愈、测试用例生成、API 兜底生成、工具循环对话（`chat_with_tools` / `dev_chat_with_tools`）；`route_intent()` 主意图识别 + 本地兜底 + `free_pool_intent` 免费池兜底。
-- `gateway/`：内嵌 axum HTTP Server，8787 起动态绑定（占用自动顺延，请求前动态改写本机地址），提供 `/health`、`/v1/models`、`/v1/chat/completions`（SSE）、`/v1/usage`、`/v1/provider-health`、`/v1/ws`、插件市场、手机 H5 静态页；含统一算力池（私有源 + 内置免费池）、私有优先路由、配额、熔断、限流、完整性校验，详见 [05](05-plugins-gateway-update.md#8-统一算力池v81--v82)。
-- `commands/fs.rs`：本地文件预览三命令——`preview_local_file`（图片返回 base64 / 文本返回内容，带大小与二进制防护）、`open_local_path`（系统默认程序）、`reveal_local_path`（打开所在目录并选中）；路径必须在项目根 / 用户目录白名单内。
+## 4. 错误与事件契约
+
+### 4.1 错误
+
+`error.rs`：
+
+```rust
+pub struct AppError { code: &'static str, message: String, detail: Option<String> }
+```
+
+常用错误码：
+
+| 错误码 | 含义 |
+|---|---|
+| `PROJECT_NOT_FOUND` / `PROJECT_NOT_SELECTED` / `PROJECT_PATH_INVALID` | 项目目录问题 |
+| `PROJECT_NO_SOURCE` | 空目录 / 缺少对应语言源码，拒绝调用编译器 |
+| `BUILD_SPAWN_FAILED` / `BUILD_TIMEOUT` / `BUILD_CANCELED` / `BUILD_NO_OUTPUT` | 构建失败 |
+| `SECURITY_DENIED` / `SECURITY_TIMEOUT` / `SECURITY_BAD_TOKEN` | 审批门拒绝 / 超时 / Token 错误 |
+| `PLUGIN_CONTRACT_UNSAFE` / `PLUGIN_BUSY` / `PLUGIN_RPC_TIMEOUT` | 插件契约与运行时 |
+| `TOOL_NOT_FOUND` / `TOOL_DENIED` / `BAD_ARGS` | 工具循环侧错误 |
+
+### 4.2 事件
+
+`events.rs`：
+
+| 事件名 | 载荷 | 用途 |
+|---|---|---|
+| `build://log` | `{ buildId, stream, line, ts }` | 构建日志（100ms / 20 行攒批） |
+| `build://done` | `BuildDone` | 构建完成（成功或失败） |
+| `toolchain://{event}` | `{ id, ... }` | 工具链安装进度 |
+| `security://approval` | `{ op_id, kind, desc, token }` | 键鼠/剪贴板审批请求 |
+| `tray-toast` | `string` | 关闭窗口被拦截时的托盘提示 |
+| `plugin://stream` / `plugin://trace` | 插件流式 / 轨迹 | 插件调用与执行轨迹 |
+| `engine-limited` | 站点限流 | 网页 AI 限流熔断 |
+
+## 5. 构建流水线
+
+### 5.1 `start_build`
+
+`commands/build.rs:491-698`：
+
+1. 校验 `type` ∈ `cpp17 / python / html_apk / web_exe`；
+2. `security::validate_project_root(root)` 校验根目录；
+3. `output_dir` 必须是项目根内绝对路径，默认 `root/dist`；
+4. `buildId` 由前端生成并校验字符集，拒绝脏值；
+5. **磁盘源码纠正构建类型**：
+   - 声明 `cpp17` 但只有 `.py` → 改走 Python；
+   - 声明 `cpp17` 但只有 `.html` → 改走 `web_exe`；
+   - 声明 `cpp17` 且无 C/C++ → `PROJECT_NO_SOURCE`；
+   - 声明 `web_exe/html_apk` 但只有 C/C++ → 改走 `cpp17`；
+6. 注册取消标志到 `AppState.builds`；
+7. `spawn` 调用对应 builder；
+8. 成功：写 `<产物>.wte-meta.json`（`mode` + 展示名）→ `emit_build("done")`；
+9. 失败：`emit_build("done", { ok:false, code, error })`，清理取消标志。
+
+### 5.2 四个 builder
+
+| Builder | 输入 | 关键命令 | 产物 |
+|---|---|---|---|
+| `Cpp17Builder` | `src/**/*.{cpp,cc,cxx,c}` + `assets/` | `g++ -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -I src ... -o <exe>`；`windres` 注入图标/版本资源 | `dist/<product>.exe` |
+| `PythonBuilder` | `src/main.py` | 缺失 PyInstaller 自动 `pip install pyinstaller`；`python -m PyInstaller --onefile` | `dist/<product>.exe` |
+| `WebExeBuilder` | `src/index.html` 或 `source_html_path` | 读取 HTML → 生成 RC（`APP_HTML` / `APP_META` / `APP_ASSETS`）→ `windres` → `g++` 编译 WebView2 壳 | `dist/<product>.exe` |
+| `ApkBuilder` | H5 资源 + 内置 WebView 壳 | 释放模板 → 打包 → 签名（`apk_sign.rs`） | `app.apk` |
+
+Cpp17 关键设计：
+- 不自动生成占位 `main()`，空目录直接拒绝（`cpp17.rs:237`）；
+- 自动 `windres` 注入图标，失败不阻断；
+- 编译参数污染拦截：`.lib` / `LICENSES` 等非源码不得进入 g++ 命令行（`cpp17.rs:900-920`）；
+- 链接错误自动补 `-l` 重试（`undefined reference` 前缀匹配）；
+- stderr 完整旁路收集，失败时塞进 `BuildDone.error`，避免前端裁掉红字。
+
+WebExe 关键设计：
+- 构建目录放临时目录，避开中文项目路径对 `windres/g++` 的影响（`web_exe.rs:436`）；
+- 内嵌 `APP_META` 前去掉 UTF-8 BOM，否则资源只写名字不写数据段（`web_exe.rs:509-518`）；
+- 自动扫描 `index.html` 相对路径 `script`，把 `vendor/` 依赖打包成 `APP_ASSETS`，避免 echarts 等白屏。
+
+### 5.3 产物命名
+
+`builder/mod.rs`：
+
+- `product_name(root)`（`22`）：`meta.product` → `meta.title`（剥离 `_YYYYMMDD_HHMM`）→ 物理目录名；
+- `meta_display_name(root)`（`83`）：`meta.productTitle` → `meta.title`；
+- `sanitize_file_name(raw)`（`134`）：剔除 Windows 非法字符，**剥离 `.exe/.dll/.apk/.bin`**，防 `snake.exe.exe`；
+- `set_project_product`（`commands/build.rs:780-825`）：写入 `product` / `productTitle`；本轮未点名则移除旧值。
+
+## 6. 项目与文件命令
+
+`commands/project.rs`（223KB，75 个命令）是最大的命令文件：
+
+| 命令 | 作用 |
+|---|---|
+| `pick_project_dir` | 选择目录 |
+| `create_auto_project` | 自动建纯英文目录 `proj_{secs}`，中文需求写 `meta.title` |
+| `create_rae_project` | 创建逆向工程（REA）项目 |
+| `validate_cpp_project` | 校验 C++ 项目 |
+| `write_code` | 落盘代码，按 `meta.product` 决定入口名（如 `src/snake.cpp`） |
+| `read_project_files` / `read_project_sources_all` | 读取项目源码（带大小/类型过滤） |
+| `analyze_project` | 项目分析（技术栈/入口/文件签名） |
+| `save_code_history` / `list_code_history` / `restore_code_history` | 代码历史版本 |
+| `list_snapshots` / `rollback_snapshot` / `clear_snapshots` | 构建检查点回滚 |
+| `get_recent_projects` / `record_project_open` | 最近项目 |
+
+`commands/fs.rs`：`preview_local_file` / `open_local_path` / `reveal_local_path`，用于聊天流路径胶囊、输入附件缩略图、产物悬停缩略图。
+
+`commands/patch.rs`：`apply_search_replace`（容忍空格/缩进差异）、`rollback_self_patch`。
+
+`workspace.rs`：工作区路径解析与安全边界。
+
+## 7. 模型层 `brain.rs`
+
+关键常量（`brain.rs:16-34`）：
+
+```rust
+DEFAULT_BASE_URL = "http://127.0.0.1:8787/v1"
+DEFAULT_MODEL = "auto"
+LOCAL_PLACEHOLDER_KEY = "sk-not-needed"
+FREE_POOL_MARKER = "free-pool"
+MAX_TOKENS_GENERATION = 16384
+```
+
+| 函数 | 行 | 作用 |
+|---|---|---|
+| `load_config` / `save_config` | 348 / 471 | 读写 `brain.json`；V8.5 增加 `api_fallback` 与顶层字段同步 |
+| `chat` | 957 | 非流式对话；V8.5 增加 `max_tokens.max(256)` 与 temperature 自适应重试 |
+| `chat_stream` | 1139 | 流式对话 |
+| `generate_code` | 1586 | 代码生成（C++ 兜底提示） |
+| `refine_code` | 1681 | 碎片代码缝合 |
+| `generate_dev_code` | 1775 | 开发者模式代码生成 |
+| `brain_protocol_build` | 2052 | 主脑协议构建 |
+| `squash_errors` | 701 | 编译错误压缩提炼 |
+| `heal_selector` | 788 | 网页选择器自愈 |
+| `route_prompt` / `route_intent` / `free_pool_intent` | 3374 / 3555 / 3727 | 意图路由（LLM 辅助） |
+| `select_project_files` | 4141 | RAG 文件选择 |
+| `review_code` | 4335 | 代码审查 |
+| `generate_test_cases` | 4214 | AI 测试用例 |
+| `chat_with_tools` / `chat_with_tools_dev` | 4517 / 4640 | 工具调用对话，按 `index` 归并分片 `tool_calls` |
+
+V8.5 修复重点：
+- `test_connection` 只传 8 token 会被推理模型截断，`chat()` 统一 `max_tokens.max(256)`；
+- 部分国产模型只接受 `temperature=1.0`，先发 0.1，命中 400 温度错误自动用 1.0 重试；
+- 手动配置模式下把 `api_fallback` 同步到顶层 `base_url/model/api_key/engine`，避免 `test_connection`、`squash_errors` 等仍走旧网关。
+
+## 8. 主脑协议循环 `orchestrator.rs`
+
+纯核心逻辑，不持有 `AppHandle`，编译与模型调用以闭包注入，便于单测。
+
+- `BRAIN_PROTOCOL_SYSTEM`（`53`）：十种动作 JSON 协议；
+- `DEFAULT_MAX_TURNS = 8`（`45`）：轮次上限；
+- `run_loop`：解析动作 → 执行 → 写文件/补丁后自动编译 → 失败清洗 stderr 回灌；
+- `Guardian`：连续 2 次同一编译错误熔断；`ReadGuard`：同目标连读 3 次熔断。
+
+## 9. 安全体系
+
+### 9.1 `security/mod.rs`
+
+- `validate_project_root(root)`（`43-57`）：拒绝空路径、不存在、非目录；规范化 Windows 长路径；
+- `normalize_abs`：绝对路径归一；
+- `is_skipped_dir`：跳过 `node_modules` / `target` / `.git` 等。
+
+### 9.2 `security/gate.rs`
+
+- `request_approval()`（`91`）：注册 `PendingOp` → emit `security://approval` → 返回 oneshot receiver；
+- `security_resolve()`（`138`）：校验 `op_id` + 一次性 Token（常量时间比较）→ 发送审批结果；
+- `OP_TTL_SECS = 300`、`MAX_PENDING = 64`、`TOKEN_MIN_LEN = 16`；
+- `is_guarded_kind()`（`187`）：`click_at` / `type_text` / `key_press` / `mouse_scroll` / `clipboard` / `drag` / `desktop_click_ref` / `desktop_type_ref` / `foreground_window`；
+- `contract_check()`（`214`）：插件裸暴露键鼠方法且没有 `approval_gateway` + `*_approved` → `PLUGIN_CONTRACT_UNSAFE`。
+
+### 9.3 桌面自动化
+
+| 文件 | 能力 |
+|---|---|
+| `commands/computer_use.rs` | V8.5 SendInput 全链路：鼠标移动/点击/滚轮/拖拽、键盘输入、组合键、窗口前置、剪贴板写入；全部经审批门 |
+| `commands/ui_tree.rs` | V8.3 UIA 语义快照（只读）、按 ref 查找、点击/输入（受保护） |
+| `commands/ui_tree_win.rs` | Windows UIA 实现（`CUIAutomation`） |
+| `commands/gui_probe.rs` | `PrintWindow` / `GetDIBits` 抓像素判定白屏黑屏 |
+| `commands/os_tools.rs` | `os_move_file` / `os_delete_entry` / `os_open_app` |
+| `commands/wte_engine.rs` | 网页抓取引擎 |
+| `bin/wte_input.rs` | 独立键鼠输入工具 |
+| `bin/wte_shot.rs` | 独立截图工具 |
+
+## 10. 数据目录
+
+`%APPDATA%/WebToExeLhm/`（`toolchain::manager::app_data_root()`）：
+
+```
+WebToExeLhm/
+├─ brain.json              模型配置（不含明文 Key）
+├─ providers.json          模型源列表
+├─ secrets/                DPAPI 加密的 Key（gateway-key、插件 Key）
+├─ envs.json               扩展环境变量
+├─ env_memory.json         环境记忆
+├─ env-index.json          依赖索引
+├─ skills/                 技能（内置 + 外部）
+├─ plugins/                插件（内置 + 用户）
+├─ memory/                 长期记忆
+├─ logs/                   brain.log / 构建日志
+├─ gateway/                网关缓存
+└─ mobile/                 手机端静态页资源
+```
+
+项目目录内：
+```
+<project>/
+├─ src/                    源码
+├─ assets/                 图标等资源
+├─ dist/                   产物
+├─ .wte/meta.json          项目元数据（title / product / productTitle）
+├─ .wte-backup/<时间戳>/    清理前备份
+└─ .pybuild/               Python 构建临时目录
+```

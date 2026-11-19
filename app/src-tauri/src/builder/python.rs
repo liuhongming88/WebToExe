@@ -183,10 +183,9 @@ impl PythonBuilder {
 
         // ---- compiling（PyInstaller 打包） ----
         stage(app, build_id, "compiling", "PyInstaller 打包中（首次较慢，请耐心等待）");
-        let project_name = root
-            .file_name()
-            .map(|x| x.to_string_lossy().to_string())
-            .unwrap_or_else(|| "app".to_string());
+        // 统一命名：与 C++ / WebExe 完全同一条链路——优先 meta.product（需求点名）
+        // → meta.title（时间戳剥离）→ 物理目录名（proj_xxx）。避免 Python 产物落成 proj_xxx.exe。
+        let project_name = crate::builder::product_name(&root);
         std::fs::create_dir_all(output_dir)
             .map_err(|e| AppError::new("COMPILE_FAILED", "创建 dist/ 目录失败").with_detail(e.to_string()))?;
         let work_dir = root.join(".pybuild");

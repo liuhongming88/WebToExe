@@ -21,6 +21,7 @@ export function skillShortLabel(name: string): string {
   if (s.includes("gui")) return "GUI";
   if (s.includes("utf8")) return "防乱码";
   if (s.includes("console")) return "控制台";
+  if (s.includes("book") || s.includes("knowledge")) return "书籍→技能";
   return "C++";
 }
 

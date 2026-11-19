@@ -18,6 +18,8 @@ pub mod wte_engine;
 pub mod orchestrator;
 pub mod os_tools;
 pub mod project;
+pub mod book_extract;
+pub mod external_tools;
 pub mod patch;
 pub mod plugins;
 pub mod prompt_mcp;
@@ -27,7 +29,9 @@ pub mod syntax_check;
 pub mod toolchain;
 pub mod tunnel;
 pub mod ui_cloner;
+pub mod upgrade_center;
 pub mod ui_tree;
 #[cfg(windows)]
 pub mod ui_tree_win;
 pub mod welfare;
+pub mod web_acquire;

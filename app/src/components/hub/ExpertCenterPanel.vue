@@ -7,7 +7,7 @@
      两种用法：①本面板选专家 + 写任务 → 直接派发；②控制台输入 @编译 做 XXX。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { useEmployeeStore } from "../../stores/employee";
+import { mentionToken, useEmployeeStore } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 
 const employee = useEmployeeStore();
@@ -20,8 +20,32 @@ const task = ref("");
 const busy = ref(false);
 /** 派发结果（回灌给用户看的一句话） */
 const result = ref("");
+/** 搜索 / 垂类过滤：接入 129 位导入专家后，卡片必须能筛 */
+const query = ref("");
+const category = ref("全部");
 
 const selected = computed(() => employee.experts.find((e) => e.id === selectedId.value) ?? null);
+
+/** 垂类：sub 形如「编程开发 · 重构 · Bug根因」，取第一段 */
+function categoryOf(e: { sub?: string }): string {
+  return (e.sub || "其他").split(" · ")[0] || "其他";
+}
+
+const categories = computed(() => {
+  const set = new Set(employee.experts.map((e) => categoryOf(e)));
+  return ["全部", ...[...set].sort((a, b) => a.localeCompare(b, "zh"))];
+});
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return employee.experts.filter((e) => {
+    if (category.value !== "全部" && categoryOf(e) !== category.value) return false;
+    if (!q) return true;
+    return [e.name, e.role, e.sub, ...(e.aliases ?? [])]
+      .filter(Boolean)
+      .some((s) => String(s).toLowerCase().includes(q));
+  });
+});
 
 onMounted(async () => {
   if (!employee.loaded) await employee.loadEmployees();
@@ -51,22 +75,38 @@ async function summon() {
   <div class="expert-panel">
     <div class="expert-head">
       <div>
-        <h3>🧑‍💼 专家中心</h3>
+        <h3>👥 专家库</h3>
         <p class="expert-sub">
           点一位专家 → 写下任务 → 召唤。专家人设会注入主脑流水线，也可以在控制台直接输入
-          <code>@编译 帮我定位报错</code>。
+          <code>@编程 帮我审查代码</code>。
         </p>
       </div>
-      <span class="expert-count">{{ employee.experts.length }} 位在岗</span>
+      <span class="expert-count">{{ filtered.length }} / {{ employee.experts.length }} 位</span>
+    </div>
+
+    <div v-if="employee.experts.length" class="expert-tools">
+      <input
+        v-model="query"
+        class="expert-search"
+        type="search"
+        placeholder="搜索专家：名称 / 职责 / 垂类"
+      />
+      <select v-model="category" class="expert-select">
+        <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
+      </select>
     </div>
 
     <div v-if="!employee.experts.length" class="expert-empty">
-      专家清单未加载（experts.json 缺失）。重启软件后会自动恢复。
+      专家清单未加载（experts.json / experts.ext.json 缺失）。重启软件后会自动恢复。
+    </div>
+
+    <div v-else-if="!filtered.length" class="expert-empty">
+      没有匹配的专家，换个关键词或垂类试试。
     </div>
 
     <div v-else class="expert-grid">
       <button
-        v-for="e in employee.experts"
+        v-for="e in filtered"
         :key="e.id"
         class="expert-card"
         :class="{ active: e.id === selectedId }"
@@ -81,14 +121,14 @@ async function summon() {
 
     <div v-if="selected" class="expert-console">
       <div class="expert-console-head">
-        <span class="expert-console-name">@{{ selected.name }}</span>
+        <span class="expert-console-name">@{{ mentionToken(selected) }}</span>
         <span class="expert-console-tip">Ctrl + Enter 直接召唤</span>
       </div>
       <textarea
         v-model="task"
         class="expert-textarea"
         rows="4"
-        :placeholder="`告诉「${selected.name}」你要解决的问题，例如：这段 g++ 报错怎么修？`"
+        :placeholder="`告诉「${selected.name}」你要解决的问题，例如：@${mentionToken(selected)} 这段 g++ 报错怎么修？`"
         @keydown.ctrl.enter.prevent="summon"
       />
       <div class="expert-actions">
@@ -138,6 +178,31 @@ async function summon() {
   border: 1px solid rgba(139, 92, 246, 0.35);
   border-radius: 999px;
   padding: 2px 8px;
+}
+.expert-tools {
+  display: flex;
+  gap: 8px;
+}
+.expert-search,
+.expert-select {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #111827;
+  color: #e5e7eb;
+  font-size: 12px;
+  outline: none;
+}
+.expert-search {
+  flex: 1;
+  min-width: 0;
+}
+.expert-select {
+  width: 170px;
+}
+.expert-search:focus,
+.expert-select:focus {
+  border-color: #8b5cf6;
 }
 .expert-empty {
   padding: 24px;

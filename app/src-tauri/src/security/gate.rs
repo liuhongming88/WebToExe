@@ -191,11 +191,14 @@ pub fn is_guarded_kind(kind: &str) -> bool {
             | "type_text"
             | "key_press"
             | "mouse_scroll"
+            | "clipboard"
             // 滑块验证码自动拖拽（computer_drag）
             | "drag"
             // V8.3 眼手增强：按 ref 的 UIA 写操作同样属受保护动作
             | "desktop_click_ref"
             | "desktop_type_ref"
+            // V8.5：窗口前置也算受保护（抢占焦点）
+            | "foreground_window"
     )
 }
 

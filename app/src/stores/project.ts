@@ -30,17 +30,20 @@ const ACTION_PHRASE =
 /** 纯技术碎片：不作为项目名（C / cpp / exe / html… 取出来用户也认不出） */
 const TECH_NOISE = /^(c|cpp|c\+\+|h|hpp|cc|exe|py|html|css|js|ts|json|txt|md|api|dll|bat|ps1)$/i;
 
-/** 从 token 序列里抓「连续英文专名词组」（Hello World → HelloWorld），太短的不要 */
+/** 从 token 序列里抓「连续英文专名词组」（Hello World → Hello_World，snake_v2 → 原样保留），太短的不要 */
 function latinRun(tokens: string[]): string {
   let best = "";
   let cur: string[] = [];
   const flush = () => {
-    const s = cur.join("");
+    // 多 token 用下划线连接，保留 snake_v2 / snake-v2 里的分隔符；
+    // 直接空拼会把 snake_v2.exe 拆成 snake + v2 → snakev2。
+    const s = cur.join("_");
     if (s.length > best.length) best = s;
     cur = [];
   };
   for (const t of tokens) {
-    if (/^[A-Za-z][A-Za-z0-9.+#]*$/.test(t) && t.length >= 2 && !TECH_NOISE.test(t)) cur.push(t);
+    // 允许 _ / - / . 等项目级命名里的分隔符，不再把 snake_v2.exe 硬吞成 snakev2
+    if (/^[A-Za-z][A-Za-z0-9.+#_-]*$/.test(t) && t.length >= 2 && !TECH_NOISE.test(t)) cur.push(t);
     else flush();
   }
   flush();
@@ -51,7 +54,8 @@ export function extractProjectHint(requirement: string): string {
   const cleaned = String(requirement || "")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(HINT_STOP, " ")
-    .replace(/[^\u4e00-\u9fa5A-Za-z0-9]+/g, " ")
+    // 保留 _ 和 -（snake_v2 / snake-exe），否则 latinRun 只能看到 snake + v2 硬拼
+    .replace(/[^\u4e00-\u9fa5A-Za-z0-9_-]+/g, " ")
     .trim();
   const tokens = cleaned.split(/\s+/).filter(Boolean);
   if (!tokens.length) return "";

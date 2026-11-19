@@ -73,18 +73,79 @@ interface RegistryDoc {
   >;
 }
 
+/** 单条专家声明（内置 experts.json / 导入 experts.ext.json 共用） */
+export interface ExpertDocEntry {
+  id?: string;
+  name?: string;
+  role?: string;
+  prompt?: string;
+  skills?: string[];
+  tags?: string[];
+  /** 额外 @ 别名（导入专家用于抹掉空格/·/括号，让 @ 能打出来） */
+  aliases?: string[];
+}
+
 /** experts.json 结构：专家中心（内置专家人设，可被 @ 召唤） */
-interface ExpertsDoc {
+export interface ExpertsDoc {
   version?: string;
-  experts?: Record<
-    string,
-    { id?: string; name?: string; role?: string; prompt?: string; skills?: string[]; tags?: string[] }
-  >;
+  experts?: Record<string, ExpertDocEntry>;
+}
+
+/**
+ * 合并多份专家清单：内置 experts.json 在前、导入 experts.ext.json 在后。
+ * 同 id 或同名时保留先出现的（内置优先）；prompt 一并合并去重。
+ * 纯函数，供 loadEmployees 与单测复用。
+ */
+export function mergeExpertDocs(docs: Array<ExpertsDoc | null | undefined>): {
+  experts: EmployeeMeta[];
+  prompts: Record<string, string>;
+} {
+  const seenId = new Set<string>();
+  const seenName = new Set<string>();
+  const experts: EmployeeMeta[] = [];
+  const prompts: Record<string, string> = {};
+  for (const doc of docs) {
+    for (const [key, e] of Object.entries(doc?.experts ?? {})) {
+      const id = (e?.id ?? key).trim();
+      const name = (e?.name ?? id).trim();
+      if (!id || !name || seenId.has(id) || seenName.has(name)) continue;
+      seenId.add(id);
+      seenName.add(name);
+      if (e?.prompt) prompts[id] = e.prompt;
+      experts.push({
+        id,
+        name,
+        kind: "expert",
+        role: e?.role ?? "专家",
+        sub: e?.tags?.length ? e.tags.join(" · ") : "专家",
+        layer: "L2",
+        // 导入专家按垂类分池（专家池 · 编程开发），内置专家保持「专家池」
+        dept: e?.tags?.[0] ? `专家池 · ${e.tags[0]}` : "专家池",
+        aliases: (e?.aliases ?? []).filter(Boolean),
+      });
+    }
+  }
+  return { experts, prompts };
 }
 
 /** 中文名别名：去掉「 Agent / 专家 / Agent」等后缀，得到 `@技能调度` 这类可打简称 */
 export function nameAlias(name: string): string {
   return (name || "").replace(/\s*(Agent|代理|专家|Assistant|助手)$/i, "").trim() || name;
+}
+
+/**
+ * @ 菜单展示与插入使用的 token。
+ *
+ * 导入专家的名称可能含空格 / `·` / 括号，`@` 语法读不出来；
+ * 这类专家在导入时生成了可解析别名，这里**优先用显式别名**，
+ * 否则回落到 nameAlias（如 @编程），最后才是 id。
+ * 菜单显示与 insertMention 必须共用本函数，避免「看到的是 A、插进去的是 B」。
+ */
+export function mentionToken(e: { id?: string; name: string; aliases?: string[] }): string {
+  const explicit = (e.aliases ?? [])
+    .map((a) => (a || "").trim())
+    .find((a) => a && /^[\w\u4e00-\u9fa5-]+$/.test(a));
+  return explicit || nameAlias(e.name) || e.id || "";
 }
 
 /** 单个员工的可匹配键集合（id + name + 别名 + registry aliases），供解析/候选复用 */
@@ -566,31 +627,24 @@ export const useEmployeeStore = defineStore("employee", {
           layer: "L4",
           dept: "插件池",
         }));
-      // 专家中心：读内置 experts.json（人设 + 职责 + 偏好技能），供 @ 召唤与专家中心面板使用
+      // 专家中心：内置 experts.json + 导入 experts.ext.json 合并（内置优先、同 id/同名去重）。
+      // 导入文件由 scripts/import-desktop-experts.mjs 从桌面 SKILL/<专家>/SKILL.md 生成。
       try {
-        const res = await fetch(`${import.meta.env.BASE_URL}experts.json`);
-        if (res.ok) {
-          const data = (await res.json()) as ExpertsDoc;
-          const prompts: Record<string, string> = {};
-          this.experts = Object.entries(data.experts ?? {}).map(([id, e]) => {
-            const eid = e?.id ?? id;
-            if (e?.prompt) prompts[eid] = e.prompt;
-            return {
-              id: eid,
-              name: e?.name ?? eid,
-              kind: "expert" as const,
-              role: e?.role ?? "内置专家",
-              sub: e?.tags?.length ? e.tags.join(" · ") : "专家",
-              layer: "L2",
-              dept: "专家中心",
-              // 注意：tags 是分类标签（需求/拆解/验收），不是 @ 别名——
-              // 当别名用会和部门员工（@需求 / @依赖 / @风控）撞车，故此处不赋值，
-              // 专家仍可被 @编译 / @界面 / @环境 等 nameAlias 命中。
-              aliases: [],
-            };
-          });
-          this.expertPrompts = prompts;
-        }
+        const loadDoc = async (file: string): Promise<ExpertsDoc | null> => {
+          try {
+            const res = await fetch(`${import.meta.env.BASE_URL}${file}`);
+            return res.ok ? ((await res.json()) as ExpertsDoc) : null;
+          } catch {
+            return null;
+          }
+        };
+        const [baseDoc, extDoc] = await Promise.all([
+          loadDoc("experts.json"),
+          loadDoc("experts.ext.json"),
+        ]);
+        const merged = mergeExpertDocs([baseDoc, extDoc]);
+        this.experts = merged.experts;
+        this.expertPrompts = merged.prompts;
       } catch {
         // 读不到专家清单：不影响 Agent / 插件路由
       }
@@ -609,8 +663,8 @@ export const useEmployeeStore = defineStore("employee", {
     async routeEmployee(emp: EmployeeMeta, rest: string): Promise<string> {
       const log = useLogStore();
       const target = rest.trim();
-      // 回灌气泡用 @中文别名 标注员工身份（对齐 P0 §7 示例 @技能调度）
-      const alias = nameAlias(emp.name) || emp.id;
+      // 回灌气泡用可 @ 的 token 标注员工身份（导入专家优先用显式别名）
+      const alias = mentionToken(emp);
       try {
         // Agent → 先干自己那一摊（岗位化），只有总控/执行才交回完整流水线
         if (emp.kind === "agent") {
@@ -716,7 +770,7 @@ export const useEmployeeStore = defineStore("employee", {
         // @not_found：友好错误（建议候选清单），不静默吞掉，回退原样发给总控调度
         const candidates = this.all
           .slice(0, 8)
-          .map((e) => `@${nameAlias(e.name) || e.id}`)
+          .map((e) => `@${mentionToken(e)}`)
           .join(" ");
         const tip = candidates
           ? `未找到员工「${m.token}」。可用：${candidates}（已回退总控调度处理）`

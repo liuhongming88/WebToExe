@@ -404,6 +404,20 @@ pub fn load_config() -> BrainConfig {
     }
     apply_active_provider(&mut cfg);
 
+    // 🔧 V8.5 关键修复：load_config 读出来后也同步 api_fallback 到顶层。
+    //   防止 brain.json 已经有 apiFallback.enabled=true 但顶层 base_url 还是老值的情况
+    //   （用户保存过一次但顶层没被同步，或者升级版本前就存了错误配置）。
+    if cfg.api_fallback.enabled
+        && !cfg.api_fallback.base_url.trim().is_empty()
+        && !cfg.api_fallback.model.trim().is_empty()
+    {
+        cfg.engine = "api".to_string();
+        cfg.base_url = cfg.api_fallback.base_url.trim().to_string();
+        cfg.model = cfg.api_fallback.model.trim().to_string();
+        cfg.api_key = cfg.api_fallback.api_key.trim().to_string();
+        cfg.timeout_ms = cfg.api_fallback.timeout_ms.clamp(5_000, 180_000);
+    }
+
     // 没有 API Key 且网关不是本机免 Key 服务时，静默关闭副大脑 —— 避免每次报错刷屏
     // 免费池（free-pool）天生免 Key，不受此规则影响。
     if cfg.enabled && cfg.api_key.trim().is_empty() && !is_free_pool(&cfg) {
@@ -530,6 +544,18 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
                 "BRAIN_CONFIG_INVALID",
                 "API 兜底模型名称不能为空",
             ));
+        }
+        // 🔧 V8.5 关键修复：手动配置模式（api_fallback.enabled=true）时，
+        //   自动把 fallback 的值同步到顶层 base_url / model / api_key / engine。
+        //   之前只校验 fallback 但不同步 → 顶层 base_url 还是老的 127.0.0.1:8787 →
+        //   chat_with_tools 虽然正确用了 fallback，但 resolve_base / squash_errors /
+        //   test_connection / manager.rs::ai_locate 等全走顶层 → 429 / 连错网关。
+        if !fallback_free {
+            cfg.engine = "api".to_string();
+            cfg.base_url = cfg.api_fallback.base_url.trim().to_string();
+            cfg.model = cfg.api_fallback.model.trim().to_string();
+            cfg.api_key = cfg.api_fallback.api_key.trim().to_string();
+            cfg.timeout_ms = cfg.api_fallback.timeout_ms.clamp(5_000, 180_000);
         }
     }
 
@@ -938,6 +964,9 @@ pub async fn chat(
     if is_free_pool(cfg) {
         return chat_free_pool(system, user, max_tokens).await;
     }
+    // —— V8.5 强制兜底：防止 test_connection 仅传 8 个 token 被推理模型截断为空 ——
+    // chat_stream 已经有 max(8192)，chat 保持更温和的 max(256)（正常代码生成传数百，仅 ping 走这里）
+    let max_tokens = max_tokens.max(256);
     // 并发锁：排队等前一个请求完成，防止免费网关直接返回 429
     let _permit = CHAT_GATE.acquire().await;
     let endpoint = format!("{}/chat/completions", resolve_base(cfg));
@@ -956,66 +985,65 @@ pub async fn chat(
         cfg.timeout_ms
     ));
 
-    let body = serde_json::json!({
-        "model": cfg.model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
-        "temperature": 0.1,
-        "max_tokens": max_tokens,
-        "stream": false,
-    });
-
-    let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
-    let mut req = client
-        .post(&endpoint)
-        .header("Content-Type", "application/json");
-    if !key.is_empty() {
-        req = req.header("Authorization", format!("Bearer {key}"));
-    }
-    // 超时 / 连接失败自动重试：本地 8787 网关偶发抖动不应直接判定失败。
-    // 共 3 次尝试（1 次首发 + 2 次重试），退避 800ms / 1600ms。
-    let body_text = body.to_string();
-    let mut sent: Option<reqwest::Response> = None;
-    let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 1..=3u32 {
-        let Some(this_req) = req.try_clone() else {
-            return Err(AppError::new("BRAIN_UNAVAILABLE", "请求体无法重放"));
-        };
-        match this_req.body(body_text.clone()).send().await {
-            Ok(r) => {
-                sent = Some(r);
-                break;
-            }
-            Err(e) => {
-                let retryable = e.is_timeout() || e.is_connect() || e.is_request();
-                diag(&format!(
-                    "[brain] POST {endpoint} 第 {attempt}/3 次失败：{e}"
-                ));
-                last_err = Some(e);
-                if attempt < 3 && retryable {
-                    tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt))).await;
-                    continue;
+    // —— V8.5 temperature 自适应重试 ——
+    // 国内某些模型（如 kimi-k3）只允许 temperature=1.0，硬写 0.1 会返回 400。
+    // 策略：先发 0.1（代码生成更稳定），如果 400 报错 temperature 不兼容，自动用 1.0 重发一次。
+    let mut temperature = 0.1_f64;
+    let mut raw = String::new();
+    let mut status: Option<reqwest::StatusCode> = None;
+    'temp_loop: for temp_attempt in 0..2u32 {
+        let body = serde_json::json!({
+            "model": cfg.model,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": false,
+        });
+        let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
+        let mut req = client
+            .post(&endpoint)
+            .header("Content-Type", "application/json");
+        if !key.is_empty() {
+            req = req.header("Authorization", format!("Bearer {key}"));
+        }
+        let body_text = body.to_string();
+        let mut sent: Option<reqwest::Response> = None;
+        let mut connect_err: Option<String> = None;
+        for attempt in 1..=3u32 {
+            let Some(this_req) = req.try_clone() else {
+                return Err(AppError::new("BRAIN_UNAVAILABLE", "请求体无法重放"));
+            };
+            match this_req.body(body_text.clone()).send().await {
+                Ok(r) => { sent = Some(r); break; }
+                Err(e) => {
+                    let retryable = e.is_timeout() || e.is_connect() || e.is_request();
+                    diag(&format!(
+                        "[brain] POST {endpoint} 第 {attempt}/3 次失败：{e}"
+                    ));
+                    connect_err = Some(e.to_string());
+                    if attempt < 3 && retryable {
+                        tokio::time::sleep(Duration::from_millis(800 * u64::from(attempt))).await;
+                        continue;
+                    }
+                    break;
                 }
-                break;
             }
         }
-    }
-    let resp = match sent {
-        Some(r) => r,
-        None => {
-            let e = last_err.expect("失败路径必有错误");
-            let kind = if e.is_timeout() {
+        let Some(resp) = sent else {
+            // 连接失败 —— 不走 temperature 循环，直接抛错
+            let e = connect_err.unwrap_or_else(|| "未知网络错误".to_string());
+            let kind = if e.contains("timed out") || e.contains("timeout") {
                 "请求超时"
-            } else if e.is_connect() {
+            } else if e.contains("connect") {
                 "无法建立连接"
             } else {
                 "请求失败"
             };
             diag(&format!("[brain] POST {endpoint} -> {kind}: {e}"));
-            // 本地网关连不上时给人话：大概率是服务没启动，而不是玄学网络问题
-            let hint = if e.is_connect() && (host == "localhost" || host.starts_with("127.")) {
+            let hint = if e.contains("connect") && (host == "localhost" || host.starts_with("127.")) {
                 "本地网关未启动。请在设置中切换为云端 API，或确保本地服务已运行。"
             } else {
                 "提示：若本机开着 VPN/代理，请确认该域名可直连；国内接口已自动绕过系统代理。"
@@ -1028,19 +1056,31 @@ pub async fn chat(
                     ),
                 ),
             );
-        }
-    };
+        };
+        status = Some(resp.status());
+        raw = resp.text().await.map_err(|e| {
+            AppError::new("BRAIN_UNAVAILABLE", format!("响应读取失败（{endpoint}）"))
+                .with_detail(e.to_string())
+        })?;
+        diag(&format!(
+            "[brain] POST {endpoint} temp={temperature} -> HTTP {} ({} B)",
+            status.unwrap().as_u16(),
+            raw.len()
+        ));
 
-    let status = resp.status();
-    let raw = resp.text().await.map_err(|e| {
-        AppError::new("BRAIN_UNAVAILABLE", format!("响应读取失败（{endpoint}）"))
-            .with_detail(e.to_string())
-    })?;
-    diag(&format!(
-        "[brain] POST {endpoint} -> HTTP {} ({} B)",
-        status.as_u16(),
-        raw.len()
-    ));
+        // 检测 temperature 不兼容 → 自动用 1.0 重发
+        let lower = raw.to_ascii_lowercase();
+        if !status.unwrap().is_success() && lower.contains("temperature") && lower.contains("invalid") && temp_attempt == 0 {
+            diag(&format!(
+                "[brain] 网关拒绝 temperature=0.1，改用 temperature=1.0 重试一次"
+            ));
+            temperature = 1.0;
+            continue 'temp_loop;
+        }
+        break 'temp_loop;
+    }
+
+    let status = status.expect("temp_loop 至少执行一次");
 
     if !status.is_success() {
         diag(&format!(
@@ -1048,7 +1088,6 @@ pub async fn chat(
             status.as_u16(),
             clip_chars(&raw, 200)
         ));
-        // 429 单独归类：上层（squash）会对它做退避重试与静默降级，而不是直接抛红字
         let code = if status.as_u16() == 429 {
             "BRAIN_RATE_LIMITED"
         } else {
@@ -1071,11 +1110,17 @@ pub async fn chat(
         .trim()
         .to_string();
     if content.is_empty() {
+        // V8.5：HTTP 200 但 content 为空 —— 把 raw JSON 打进日志，便于定位是网关
+        // 返回了 content=null 还是结构非标准（比如 reasoning_content 放前面）
+        diag(&format!(
+            "[brain] ⚠️ HTTP 200 但 content 为空！raw body 预览：{}",
+            clip_chars(&raw, 500)
+        ));
         return Err(AppError::new(
             "BRAIN_BAD_RESPONSE",
-            format!("返回内容为空（{endpoint}），请检查模型名称"),
+            format!("返回内容为空（{endpoint}），请检查模型名称或增加 max_tokens"),
         )
-        .with_detail(clip_chars(&raw, 300)));
+        .with_detail(clip_chars(&raw, 500)));
     }
     Ok(content)
 }

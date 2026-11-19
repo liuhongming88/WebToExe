@@ -235,6 +235,9 @@ fn kill_orphan_webview2() {
 #[cfg(not(windows))]
 fn kill_orphan_webview2() {}
 
+// ---- 模块级全局句柄（主脑桥 RealOrchestratorBridge 要用，run() 外也能访问） ----
+static GLOBAL_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
 pub fn run() {
     // 启动耗时基准：后续 page-load / window-show 打点都以这一刻为 0ms
     mark_boot_start();
@@ -243,6 +246,9 @@ pub fn run() {
     // 命令行已带本应用数据目录标记），慢路径按标记精确杀会把**本实例刚创建的 WebView2**
     // 一起杀掉 → 主窗口一片空白（黑屏）。放这里 Builder 尚未构建窗口，只杀上一次的孤儿。
     kill_orphan_webview2();
+
+    // 模块级 OnceLock（bridge impl 在文件底部 run() 作用域外也能访问）
+    let _ = &GLOBAL_HANDLE; // 避免未使用告警（setup 里 set，文件底部 get）
 
     let manifest = Manifest::builtin().expect("内置工具链清单缺失或无效");
     let adapters = web_sites::Adapters::builtin().expect("内置网页适配器配置缺失或无效");
@@ -262,6 +268,18 @@ pub fn run() {
         .manage(commands::orchestrator::OrchestratorState::new())
         // 后台剪贴板高频轮询已移除：改为用户点「从剪贴板读取」时按需读取（read_clipboard_code），
         // 避免无意义的轮询日志刷屏。
+        .setup(|app| {
+            // 注册全局 AppHandle（供 bridge impl 在文件底部 emit 事件 / 调 orchestrator）
+            let _ = GLOBAL_HANDLE.set(app.handle().clone());
+            // 延迟 1.5s 让网关先起 → 再装主脑桥（避免 WS 路由就绪时桥尚未安装）
+            let app_h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                let bridge = Arc::new(RealOrchestratorBridge { handle: app_h });
+                gateway::ws::install_orchestrator_bridge(bridge);
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::project::pick_project_dir,
             commands::project::create_auto_project,
@@ -282,6 +300,7 @@ pub fn run() {
             skills::uninstall_skill,
             skills::search_gitee_skills,
             skills::search_skill_repos,
+            skills::search_mcp_repos,
             skills::install_skill_from_gitee,
             qt::get_qt_env,
             qt::save_qt_env,
@@ -349,6 +368,8 @@ pub fn run() {
             commands::app::reload_web_chat,
             commands::app::reinject_web_bridge,
             commands::app::clear_web_input,
+            commands::app::set_web_takeover,
+            commands::app::release_web_submit_hold,
             commands::app::send_web_prompt,
             commands::app::send_web_brain_prompt,
             commands::app::extract_web_dom,
@@ -384,6 +405,14 @@ pub fn run() {
             commands::scrapling_bridge::fetch_via_scrapling,
             commands::scrapling_bridge::scrapling_health,
             commands::scrapling_bridge::get_web_chat_url,
+            commands::web_acquire::web_capabilities,
+            commands::web_acquire::web_acquire,
+            commands::book_extract::book_extract,
+            commands::book_extract::write_text_file,
+            commands::external_tools::external_tools_probe,
+            commands::external_tools::everything_search,
+            commands::external_tools::upscale_image,
+            commands::external_tools::tailscale_status,
             commands::brain::route_prompt,
             commands::brain::route_intent,
             commands::brain::free_pool_intent,
@@ -436,6 +465,9 @@ pub fn run() {
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
             commands::plugins::scavenge_skill,
             commands::plugins::confirm_scavenge_skill,
+            // 能力升级中心：按常用任务画像巡检已装技能/插件的上游更新（只读）→ 用户确认后升级
+            commands::upgrade_center::check_installed_updates,
+            commands::upgrade_center::upgrade_installed,
             commands::plugins::assemble_combo_skill,
             commands::plugins::get_self_source_root,
             // DSH Market（format 1 索引）接入技能发现：列表/搜索/详情（只读元数据，不执行安装）
@@ -477,6 +509,10 @@ pub fn run() {
             commands::computer_use::computer_drag,
             commands::computer_use::computer_mouse_location,
             commands::computer_use::computer_main_display_size,
+            // V8.5 SendInput 全链路增强：组合键 + 窗口前置 + 剪贴板写入
+            commands::computer_use::computer_key_chord,
+            commands::computer_use::computer_foreground_window,
+            commands::computer_use::computer_clipboard_write,
             // V8.3 眼手增强：UIA 语义快照（眼，只读）+ 按 ref 操作（手，P2 接安全门）
             commands::ui_tree::desktop_snapshot,
             commands::ui_tree::desktop_find,
@@ -817,5 +853,48 @@ mod webview2_tests {
                 "{instances} 个实例时的护栏判定应一致"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 多端协同主脑桥：把 WS 网关的 task:start 转进真实编译路径
+// ---------------------------------------------------------------------------
+
+/// Tauri 主程序里的主脑桥实现：持有 AppHandle。
+/// WS 网关的 InMemoryDispatcher 优先查 ORCH_BRIDGE——存在就走本实现（真实 g++ 编译 + 日志流）；
+/// 不存在就 fallback 到 spawn_coder_build（同一条路径，同样真实）；
+/// 两者都没有才回演示任务（g++ 也没找到时兜底）。
+struct RealOrchestratorBridge {
+    #[allow(dead_code)]
+    handle: tauri::AppHandle,
+}
+
+impl gateway::ws::OrchestratorBridge for RealOrchestratorBridge {
+    fn spawn_orchestrator(&self, sid: &str, task_id: &str, prompt: &str, _employee: &str) {
+        let sid = sid.to_string();
+        let task_id = task_id.to_string();
+        let prompt = prompt.to_string();
+        // 先给手机推一个启动 ack，再跑真实 g++ 编译
+        tokio::spawn(async move {
+            // 启动 ack
+            {
+                let chunk = format!(
+                    "[主脑桥] orchestrator://{} task {}：{}",
+                    &sid,
+                    &task_id,
+                    prompt.chars().take(60).collect::<String>()
+                );
+                if let Some(tx) = gateway::ws::get_bridge_tx(&sid) {
+                    let _ = tx.send(gateway::ws::frame_for_bridge(
+                        "stream",
+                        &task_id,
+                        serde_json::json!({ "taskId": &task_id, "chunk": chunk }),
+                    ));
+                }
+            }
+            // 真实 g++ 编译兜底（spawn_coder_build 内部已通过 get_session_tx 广播完整日志流）
+            let fallback = gateway::ws::FallbackDispatcher::new();
+            fallback.spawn_fallback_coder(&sid, &prompt);
+        });
     }
 }

@@ -51,16 +51,19 @@ describe("专家中心", () => {
     expect(src).toContain("dispatchExpert");
   });
 
-  it("专家中心已并入「团队专家」页签：召唤台在 TeamPanel，旧 experts 页签已撤", () => {
+  it("专家库 + 团队专家双入口：专家库负责搜索/召唤，团队页保留行内召唤", () => {
     const src = read(HUB);
+    expect(src).toContain('{ id: "experts", label: "专家库"');
     expect(src).toContain('{ id: "team", label: "团队专家"');
+    expect(src).toContain("ExpertCenterPanel");
     expect(src).toContain("TeamPanel");
+    expect(src).toContain('v-show="activeTab === \'experts\'"');
     expect(src).toContain('v-show="activeTab === \'team\'"');
-    // 合并后不应再有独立专家页签（否则同一批专家被两处各说一遍）
-    expect(src).not.toContain('{ id: "experts"');
-    expect(src).not.toContain("ExpertCenterPanel");
+    // 129 位导入专家需要可搜索的卡片库；TeamPanel 继续承担组织架构与行内召唤
     const panel = read(PANEL);
     expect(panel).toContain("dispatchExpert");
+    expect(panel).toContain("expert-search");
+    expect(panel).toContain("mentionToken");
     // 召唤能力必须真的落在团队页里（行内召唤按钮 + 召唤台），否则只是换个页签名字
     const team = read(TEAM);
     expect(team).toContain("team-summon");

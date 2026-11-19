@@ -77,6 +77,114 @@ describe("V8.3 眼手增强 · 手工具（desktop_act）", () => {
   });
 });
 
+describe("V8.5 物理键鼠（desktop_pointer / desktop_input）", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("都已注册、可用、on-demand", () => {
+    for (const name of ["desktop_pointer", "desktop_input"]) {
+      const t = getTool(name)!;
+      expect(t.available).toBe(true);
+      expect(t.tier).toBe("on-demand");
+    }
+  });
+
+  it("坐标查询是低风险，物理输入是高风险（过安全门）", () => {
+    expect(riskOfTool("desktop_pointer")).toBe("low");
+    expect(riskOfTool("desktop_input")).toBe("high");
+  });
+
+  it("desktop_input 必填 action，并带坐标/文本/组合键参数", () => {
+    const t = getTool("desktop_input")!;
+    expect(t.args.action?.required).toBe(true);
+    expect(t.args.x?.type).toBe("number");
+    expect(t.args.text?.type).toBe("string");
+    expect(t.args.keys?.type).toBe("array");
+  });
+
+  it("模型工具 schema 能拿到物理键鼠工具", () => {
+    const names = toolSchemasForModel().map((s) => s.function.name);
+    expect(names).toContain("desktop_pointer");
+    expect(names).toContain("desktop_input");
+  });
+
+  it("click 缺坐标 → BAD_ARGS", async () => {
+    const r = await executeTool({ name: "desktop_input", args: { action: "click" } }, {});
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("BAD_ARGS");
+  });
+
+  it("hotkey 少于两个键 → BAD_ARGS", async () => {
+    const r = await executeTool({ name: "desktop_input", args: { action: "hotkey", keys: ["ctrl"] } }, {});
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("BAD_ARGS");
+  });
+
+  it("未知 action → BAD_ARGS", async () => {
+    const r = await executeTool({ name: "desktop_input", args: { action: "explode" } }, {});
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("BAD_ARGS");
+  });
+});
+
+describe("V8.5 book-to-skill 抽取工具", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("book_extract 已注册、on-demand、低风险", () => {
+    const t = getTool("book_extract")!;
+    expect(t.available).toBe(true);
+    expect(t.tier).toBe("on-demand");
+    expect(riskOfTool("book_extract")).toBe("low");
+  });
+
+  it("schema 带 path / outDir，且 path 必填", () => {
+    const t = getTool("book_extract")!;
+    expect(t.args.path?.required).toBe(true);
+    expect(t.args.outDir?.type).toBe("string");
+  });
+
+  it("缺 path → BAD_ARGS（不会触碰文件系统）", async () => {
+    const r = await executeTool({ name: "book_extract", args: {} }, {});
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("BAD_ARGS");
+  });
+});
+
+describe("V8.5 Windows 效率工具接入", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("4 个工具注册、可用、on-demand", () => {
+    for (const name of ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]) {
+      const t = getTool(name)!;
+      expect(t.available).toBe(true);
+      expect(t.tier).toBe("on-demand");
+    }
+  });
+
+  it("只读工具低风险，放大工具中风险", () => {
+    expect(riskOfTool("everything_search")).toBe("low");
+    expect(riskOfTool("tailscale_status")).toBe("low");
+    expect(riskOfTool("upscale_image")).toBe("medium");
+  });
+
+  it("everything_search 必填 query", () => {
+    const t = getTool("everything_search")!;
+    expect(t.args.query?.required).toBe(true);
+    expect(t.args.limit?.type).toBe("number");
+  });
+
+  it("upscale_image 必填 input，带 scale/model", () => {
+    const t = getTool("upscale_image")!;
+    expect(t.args.input?.required).toBe(true);
+    expect(t.args.scale?.type).toBe("number");
+    expect(t.args.model?.type).toBe("string");
+  });
+
+  it("缺 query / input → BAD_ARGS（不触碰外部进程）", async () => {
+    expect((await executeTool({ name: "everything_search", args: {} }, {})).error?.code).toBe("BAD_ARGS");
+    expect((await executeTool({ name: "upscale_image", args: {} }, {})).error?.code).toBe("BAD_ARGS");
+  });
+});
+
 describe("V8.3 闭环协议（Observe-Act-Verify）", () => {
   it("闭环提示词含三步与 STALE_REF 重快照指令", async () => {
     const { DESKTOP_LOOP_PROMPT } = await import("../src/stores/toolLoop");

@@ -32,7 +32,8 @@ const DAILY_TOKEN_MAX: u64 = 100_000;
 
 /// 日期键（按 UTC 天数，24h 滚动重置——足够防脚本爆破；如要精确本地时区
 /// 零点重置可换 chrono::Local，当前零依赖实现避免引入 FFI/chrono）。
-fn today_key() -> String {
+/// `pub(crate)`：`budget.rs` 复用同一日期口径，保证设备配额与厂商预算同日切换。
+pub(crate) fn today_key() -> String {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

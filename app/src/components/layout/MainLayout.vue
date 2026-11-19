@@ -45,7 +45,7 @@ import { useTaskStore } from "../../stores/taskStore";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
-import { useEmployeeStore, mentionCandidates, activeMentionToken, nameAlias, type EmployeeMeta } from "../../stores/employee";
+import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, type EmployeeMeta } from "../../stores/employee";
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 
@@ -680,8 +680,12 @@ async function sendBrainCommand() {
 const mentionOpen = ref(false);
 /** 当前高亮候选索引（↑↓ 导航） */
 const mentionIndex = ref(0);
-/** @ 候选列表（纯函数 mentionCandidates 按前缀过滤） */
-const mentionList = computed(() => mentionCandidates(brainInput.value, employee.all));
+/**
+ * @ 候选列表（纯函数 mentionCandidates 按前缀过滤）。
+ * 限制放到 40：接入 129 位专家后，16 条首屏只够看到总控/部门，
+ * 打 @ 时专家根本挤不进来；菜单自身可滚动，多给候选不影响布局。
+ */
+const mentionList = computed(() => mentionCandidates(brainInput.value, employee.all, 40));
 /** 输入变化 → 开关菜单（activeMentionToken 为 null 时候选为空自动关闭） */
 watch(
   mentionList,
@@ -737,7 +741,7 @@ function insertMention(emp: EmployeeMeta) {
   const t = brainInput.value;
   const at = t.lastIndexOf("@");
   const prefix = at >= 0 ? t.slice(0, at) : t;
-  const alias = nameAlias(emp.name) || emp.id;
+  const alias = mentionToken(emp);
   brainInput.value = `${prefix}@${alias} `;
   mentionOpen.value = false;
   mentionIndex.value = 0;
@@ -1088,6 +1092,16 @@ watch(
   { immediate: true },
 );
 
+// 网页输入框接管：专业模式 + 网页已挂载时开启；开发者模式 / 未挂载自动关闭。
+// 开启后用户在网页 AI 输入框直接发送，会先被拦下并交给平台注入协议，再统一发出。
+watch(
+  () => [dev.enabled, webchat.mounted] as const,
+  () => {
+    void agent.syncWebTakeover();
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
@@ -1383,7 +1397,7 @@ onBeforeUnmount(() => {
                       @mousemove="mentionIndex = i"
                     >
                       <span class="bc-mention-layer" :class="mentionLayerOf(emp).cls">{{ mentionLayerOf(emp).text }}</span>
-                      <span class="bc-mention-name">@{{ nameAlias(emp.name) || emp.id }}</span>
+                      <span class="bc-mention-name">@{{ mentionToken(emp) }}</span>
                       <span class="bc-mention-sub">{{ emp.sub || emp.kind }}</span>
                       <span class="bc-mention-role">{{ emp.role }}</span>
                     </div>

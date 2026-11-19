@@ -1,20 +1,24 @@
 # WebToExeLhm Code Wiki
 
-> 版本：**8.2.0** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
+> 代码基线：**8.4.26 + V8.5 未发版改动** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
 >
 > 本页是 Code Wiki 入口。完整分章文档位于 [`docs/code-wiki/`](code-wiki/README.md)。
+>
+> 核对时间：2026-11-19 · 实测：Rust 709 passed / 前端 1206 passed / 0 failed
 
 ## 分章索引
 
 | 章节 | 内容 |
 |---|---|
-| [README](code-wiki/README.md) | Wiki 索引与一分钟读懂仓库 |
-| [01 整体架构](code-wiki/01-architecture.md) | 分层、三种工作模式、核心数据流、目录结构、架构原则 |
-| [02 前端设计](code-wiki/02-frontend.md) | 启动链路、Pinia stores、组件、IPC / 事件、关键调用链、测试 |
-| [03 后端设计](code-wiki/03-backend.md) | 命令注册、模块职责、四条构建流水线、安全、错误体系 |
-| [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md) | 总控、意图判定、toolRegistry、toolLoop、编译门禁、自愈 |
-| [05 插件、技能、网关与更新](code-wiki/05-plugins-gateway-update.md) | 插件运行时、技能库、内嵌网关、记忆、发布签名 |
-| [06 运行、构建与排障](code-wiki/06-build-run-troubleshooting.md) | 环境、命令、配置、数据目录、CI、FAQ |
+| [README](code-wiki/README.md) | Wiki 索引、一分钟读懂仓库、关键入口速查、架构原则 |
+| [01 整体架构](code-wiki/01-architecture.md) | 分层、进程模型、三种工作模式、启动流程、目录结构 |
+| [02 前端设计](code-wiki/02-frontend.md) | 启动链路、Pinia stores 分组、三栏布局、IPC 封装、关键调用链 |
+| [03 后端设计](code-wiki/03-backend.md) | 232 个 IPC 命令、模块职责、构建流水线、错误与事件、数据目录 |
+| [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md) | 总控、L1–L7 意图识别、toolRegistry、toolLoop、验收门禁、自愈 |
+| [05 插件、技能、网关与更新](code-wiki/05-plugins-gateway-update.md) | 内嵌网关、多源调度、WS 多端、插件运行时、技能库、福利雷达、签名发版 |
+| [06 运行、构建与排障](code-wiki/06-build-run-troubleshooting.md) | 环境、命令、环境变量、数据目录、12 条 FAQ、发版检查清单 |
+| [07 V8.5 审计报告](code-wiki/07-v85-audit.md) | 版本一致性、V8.5 改动、P0/P1/P2 问题、功能闭环矩阵、修复顺序 |
+| [08 互联网采集能力](code-wiki/08-web-acquisition.md) | 10 个开源采集项目分析、`web_acquire` 统一路由、安装与合规 |
 
 ## 一句话定位
 
@@ -26,11 +30,11 @@ WebToExeLhm 是一个「网页 / API 大模型 → 本地可执行程序」的�
 ```
 Vue 3 组件
   → Pinia（orchestrator · agent · devmode · toolLoop · build ...）
-    → Tauri IPC（api/invoke.ts）
+    → Tauri IPC（api/invoke.ts，232 个命令）
       → Rust commands/*
-        → builder/（cpp17 · python · web_exe · html_apk）
-        → gateway/（内嵌 OpenAI 兼容网关）
-        → plugin_runtime / skills / security / toolchain / memory
+        → builder/（cpp17 · python · web_exe · apk）
+        → gateway/（内嵌 OpenAI 兼容网关 + WS 多端）
+        → plugin_runtime / skills / security / toolchain / memory / reports
 ```
 
 ## 三种模式
@@ -41,14 +45,23 @@ Vue 3 组件
 | 专业模式 | 网页 AI（RPA） | `MainLayout.vue` + 内嵌网页 |
 | 开发者模式 | OpenAI 兼容网关 + 工具闭环 | `DevTerminal.vue` |
 
-## 最新修复（v8.2 · 当前版本）
+## V8.5 主要变化
 
-**统一算力调度台与全链路预览**：
+1. **SendInput 全链路**：废弃 `mouse_event` / `keybd_event`，新增组合键、窗口前置、剪贴板写入，全部接入审批门；
+2. **模型兼容性修复**：`max_tokens.max(256)` + temperature 自适应重试 + 手动配置同步顶层字段；
+3. **新领域意图**：L4 增加运维部署 / 数据分析 / 游戏服务端 / 区块链 / Go 后端 / 嵌入式；
+4. **多端协同主脑桥**：`task:start` 优先级改为主脑桥 → 真实 g++ → demo，`artifact:get` 真实扫描；
+5. **产物命名收敛**：Python 用 `product_name()`、剥离重复 `.exe` 后缀、换需求清除旧 `productTitle`；
+6. **轨迹打通**：intent / 编译中 / 完成或失败节点补 `traceEvent`。
 
-1. **双 UI 同源**：极客保险箱（设置 → 我的模型源）与统一算力调度台（扩展中心）数据打通，私有源保存即热重载同步调度列表；调度台只显示节点名称与健康度，明文 Key / endpoint 绝不外露，改密钥经齿轮跳回保险箱；
-2. **私有优先、免费兜底**：`auto` / `fast` 先按健康度调度私有节点，429 / 5xx / 超时自动接续内置免费池；
-3. **全链路预览与打开**：新增后端 `commands/fs.rs`（`preview_local_file` / `open_local_path` / `reveal_local_path`）与前端 `FilePreviewHost.vue`，聊天流路径胶囊 / 输入附件缩略图 / 产物悬停缩略图 + 📂 打开所在目录；
-4. **「+」按钮边界**：开发者模式「+」仅作本次请求的操作对象，不改 `project.root`、不建骨架；新建项目只走左侧「新建项目」；
-5. **8.1.x 回溯加固**：内嵌网页回归 WS_CHILD 容器（幽灵窗口闭环）、开发者模式硬隔离、网页监工 15s 硬兜底、端口顺延自动改写。
+## 已知最大缺口（详见 07）
 
-详见 [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md#10-v82-交互边界与预览链路)、[05 插件、技能、网关与更新](code-wiki/05-plugins-gateway-update.md#8-统一算力池v81--v82)。
+1. 多端协同主脑桥只发 ack + 编译 Hello World，未真正执行用户 prompt；
+2. V8.5 新增 Rust / Go / 嵌入式领域只有技能模板，没有构建器；
+3. 编译参数 TOML 档位仍是 TODO；
+4. README / FEATURE_SUMMARY / dashboard 版本与测试数字过期。
+
+## 历史版本
+
+- v5.1.1 旧 Wiki：`docs/code-wiki/archive-v5.1.1/`
+- v8.2 功能总结：`docs/FEATURE_SUMMARY.md`（版本口径已过期，内容可作追溯）

@@ -23,6 +23,7 @@ import {
   gapNudge,
   type CapabilityGap,
 } from "../utils/capabilityGap";
+import { useTaskProfileStore } from "./taskProfile";
 
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
@@ -31,7 +32,10 @@ export const DESKTOP_LOOP_PROMPT = [
   "② Act：用 desktop_act 按 ref 点击/输入；底层会弹安全确认框，用户允许后才执行；",
   "③ Verify：再 desktop_snapshot 确认界面确实变化；若工具返回 STALE_REF，说明界面已变/ref 过期，",
   "   必须从第 ① 步重新快照拿新 ref，禁止沿用旧 ref 盲目重试。",
-  "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏请用其它方式，不要用这套工具空转。",
+  "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏/画布，改用物理键鼠：",
+  "   desktop_pointer 先查鼠标位置与主屏分辨率 → desktop_input（action=click/type/key/hotkey/scroll/drag）按坐标操作；",
+  "   需要先把窗口调到前台时用 desktop_input action=focus（title=标题子串）。",
+  "物理键鼠同样会弹安全确认框，用户允许后才执行。",
 ].join("\n");
 import {
   useAutoScavengeStore,
@@ -98,6 +102,11 @@ export interface ModelToolLoopOptions extends ToolContext {
    * 编译成功后再由模型调 finish。最多自动推进 2 次，仍无 compile 则抛出「无法自动完成构建」。
    */
   expectBuild?: boolean;
+  /**
+   * 开局即展开的 on-demand 工具名：桌面操作闭环需要模型一上来就能直接调用
+   * desktop_snapshot / desktop_input，而不是先 load_tool 多花一轮。
+   */
+  initialDisclosed?: string[];
   /**
    * 协作式取消：每轮开头调用一次，返回 true 则停止循环并返回 stopReason="canceled"。
    * 放在轮次边界而不是工具内部，保证不会把一次进行中的落盘/编译切成半截。
@@ -237,8 +246,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const systemText = opts.disablePlanProtocol
     ? opts.system
     : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
-  // 渐进式披露：on-demand 工具只给一行摘要 + 展开指令，完整 schema 由 load_tool 按需拉取
-  const onDemand = onDemandToolSummaries();
+  // 渐进式披露：on-demand 工具只给一行摘要 + 展开指令，完整 schema 由 load_tool 按需拉取。
+  // 已在本轮开局展开（initialDisclosed）的工具不再出现在摘要里，否则提示词会自相矛盾。
+  const disclosed = new Set<string>(opts.initialDisclosed ?? []);
+  const onDemand = onDemandToolSummaries(disclosed);
   const disclosureBlock = [
     "",
     onDemand
@@ -270,7 +281,6 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     { role: "user", content: opts.user },
   ];
   /** 本次会话已展开的 on-demand 工具（load_tool 写入；每轮据此重算 schema） */
-  const disclosed = new Set<string>();
   const toolCtx: ToolContext = { ...opts, disclosedTools: disclosed };
   const steps: ModelToolStep[] = [];
   const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
@@ -578,7 +588,15 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             .filter(Boolean)
             .join("\n");
           const g = detectCapabilityGap(gapText);
-          if (g.kind !== "none" && !nudgedGaps.has(g.entity)) pendingGap = g;
+          if (g.kind !== "none" && !nudgedGaps.has(g.entity)) {
+            pendingGap = g;
+            // 真实发生过的缺口才进画像：扩展中心据此给「针对常用任务」的补位建议。
+            try {
+              useTaskProfileStore().recordGap(g.entity, g.kind);
+            } catch {
+              /* 单测 / 非 Pinia 环境忽略 */
+            }
+          }
         }
       } else {
         failures = 0;

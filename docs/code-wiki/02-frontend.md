@@ -1,191 +1,297 @@
-# 02 · 前端设计
-
-> 代码根目录：`app/src`。技术栈：Vue 3 `<script setup>` + Pinia + Vue Router + TypeScript + Vite。
+# 02 前端设计
 
 ## 1. 启动链路
 
 ```
 index.html
- → src/main.ts        createApp(App) + createPinia() + router + 阻止默认右键菜单
- → src/App.vue        theme.init() → 绑定 build / toolchain / agent 事件
-                      → app_front_ready()（首帧回执，触发主窗口显示）
-                      → 监听主题变化，同步内嵌网页 webchat.applyWebTheme()
- → src/router.ts      "/" → MainLayout.vue；"/settings" → SettingsView.vue
-                     离开工作台前 webchat.detach()（隐藏原生子 Webview）
+  → app/src/main.ts          创建 Vue、挂 Pinia、Router，禁用右键菜单
+  → app/src/App.vue          主题初始化、模式监听、首帧回执、全局事件绑定
+  → app/src/router.ts        / → MainLayout，/settings → SettingsView
 ```
 
-主窗口 `visible: false`，由前端首帧回执或 1200ms 兜底显示，避免启动黑屏（Rust 侧 `reveal_main_window`）。
+- `main.ts:1-10`：`createApp(App).use(pinia).use(router).mount("#app")`。
+- `App.vue:42`：`theme.init()` 在 setup 阶段同步执行，避免首帧闪白。
+- `App.vue:49-54`：监听 `theme.mode`，同步中栏网页主题（覆盖所有切换入口）。
+- `App.vue:60-99`：儿童模式强制浅色、开发者模式强制深色；退出时恢复进入前的主题。
+- `App.vue:107-125`：双 `requestAnimationFrame` + 400ms 兜底，通知后端 `app_front_ready` 显示窗口。
+- `App.vue:138-161`：`build.bind()` / `toolchain.bind()` / `agent.bind()` / `crashCopilot.bind()` 注册事件监听；加载 bootstrap 配置、守护 Agent、长期记忆。
 
-## 2. 状态层（Pinia）
+`router.ts` 只有两条路由，但作用不是页面切换，而是进入设置页时提前隐藏原生 WebView，避免残影（`router.ts:7-31`）。
 
-### 2.1 编排与任务
+## 2. 模式与主题
 
-| Store | 职责 | 关键 action |
-|---|---|---|
-| `orchestrator.ts` | 总控：分类 → 派发 → 仲裁 → 状态广播 | `dispatch()`、`note()`、`arbitrate()`、`classifyTask()` |
-| `agent.ts` | 专业模式执行器：RPA 发送、抓码、编译、自愈、队列 | `routeAndSend()`、`enqueue()`、`hardAbort()` |
-| `devmode.ts` | 开发者模式：API 终端、工具闭环、纯聊天、源码自举开关 | `generateWithTools()`、`generate()`、`chatOnly()`、`saveGateway()` |
-| `requirement.ts` | 需求结构化、语言 / 依赖 / 能力探测、意图路由 | `analyze()`、`isAnalyzeIntent()`、`isChatOnlyIntent()` |
-| `taskStore.ts` | 多任务 Tab：每任务独立日志 / 状态 / 代码 | Tab 生命周期 |
-| `taskspec.ts` | 可验收任务规格（目标 / 约束 / 验收标准 / 置信度） | TaskSpec 构建 |
-| `planEvolution.ts` | Plan v1 → vN 演进、diff、摘要 | `initialPlan()`、`diffPlans()` |
-| `brainProtocol.ts` | 主脑确定性动作序列 `write_file → compile → apply_patch → compile → finish` | 状态机推进 |
-
-### 2.2 工具闭环
-
-| Store | 职责 | 关键函数 |
-|---|---|---|
-| `toolLoop.ts` | 模型 `tool_calls` ↔ 本地工具循环；结构化结果回灌 | `runModelToolLoop()` |
-| `toolRegistry.ts` | 工具注册表 + schema + 统一执行 + 编译前置校验 | `executeTool()`、`toolSchemasForModel()`、`assertBuildable()` |
-| `toolSalvage.ts` | 免费池小模型工具调用救援（围栏 JSON / 半截 JSON） | `salvageToolCalls()`、`rescueArguments()` |
-| `patchProtocol.ts` | SEARCH/REPLACE 补丁解析与三级匹配 | `applyPatchText()` |
-| `verifyHooks.ts` / `verify.ts` | 产物验证钩子 | verify 系列 |
-| `autoScavenge.ts` | 能力缺口 → GitHub 搜索 → 黄卡确认安装 | `requestGithubInstall()` |
-
-> 详细机制见 [04 多智能体与工具循环](04-agent-tool-loop.md)。
-
-### 2.3 构建 / 预览 / 项目
-
-| Store | 职责 | 关键点 |
-|---|---|---|
-| `build.ts` | 构建状态机 + 日志缓冲 + 事件路由 | per-tab 分桶、`start()`、`isNoSourceBuild()` |
-| `preview.ts` | 中栏代码、历史版本、补丁高亮 | `set()` |
-| `project.ts` | 目录选择 / 校验 / 自动建项目 / 体检 | `pick()`、`ensureAuto()`、`probe()` |
-| `ingest.ts` | 网页抓码后的落盘收敛点 | `apply()` |
-| `runtime.ts` | 产物运行探针状态 | run/probe |
-| `artifacts.ts` | 产物中心列表 | 刷新 / 删除 |
-| `codeIndex.ts` | 代码索引（函数 / 类签名） | 构建索引 |
-
-### 2.4 技能 / 插件 / 网关
-
-| Store | 职责 |
+| 关注点 | 实现 |
 |---|---|
-| `skills.ts` | 技能列表、当前技能、语言归一化 |
-| `skillRank.ts` / `skillAgent.ts` | Skill 天梯与自动装配 |
-| `pluginStore.ts` | 插件列表、开关、调用方法 |
-| `discover.ts` | 插件 / 技能发现 |
-| `providerHealth.ts` | 网关 Provider 健康状态（统一算力调度台数据源） |
-| `usage.ts` | 调用量 / 字符数统计（本地网关请求走 Rust 代理） |
-| `model_stats`（后端） | 模型战绩排序 |
+| 模式定义 | `components/common/ModeSwitch.vue:14-25`：`kid` / `pro` / `dev` |
+| 互斥切换 | `ModeSwitch.vue:60-70`：选择非 dev 关闭 dev，选择非 kid 关闭 kid |
+| DOM 标记 | `App.vue:93-99`：`html[data-mode="kid|dev|pro"]` |
+| 主题变量 | `App.vue:169-208`：`:root` 深色 / `[data-theme="light"]` 浅色 |
+| 开发模式硬兜底 | `App.vue:248-266`：即使主题状态滞后，`data-mode="dev"` 也强制深色 |
 
-### 2.5 UI / 主题 / 诊断
+## 3. 三栏布局
 
-| Store | 职责 |
+入口：`components/layout/MainLayout.vue`（模板从 `1119` 行开始）。
+
+```
+TitleBar（原生标题栏区域）
+┌──────────┬────────────────────────────────┬──────────────────────┐
+│ 侧边 rail │ 中栏                            │ 右栏                  │
+│ 品牌/项目 │ 儿童：KidHome                   │ AgentLog（执行日志）  │
+│ 新建项目  │ 开发者：DevTerminal             │ TraceTimeline（轨迹） │
+│ 扩展中心  │ 专业：RightPanel（网页 AI）     │ CodePreview（代码）   │
+│ 设置      │                                 │ ArtifactsPanel（产物）│
+└──────────┴────────────────────────────────┴──────────────────────┘
+```
+
+- `MainLayout.vue:1146-1210`：左侧 rail（品牌、项目列表、新建项目、扩展中心、设置）。
+- `MainLayout.vue:1236-1245`：中栏按模式切换 `KidHome` / `DevTerminal` / `RightPanel`。
+- `MainLayout.vue:1403-1423`：右栏日志、轨迹、代码预览、产物面板；分隔线双击展开/隐藏（`layout` store）。
+- 浮层统一在根部：`ToastHost`、`SecurityGate`、`AutoScavengeBubble`、`UiClonerModal`、`FilePreviewHost`。
+
+## 4. Pinia stores（66 个）分组
+
+> 只列职责与关键入口，不逐一展开 66 个文件。核心 10 个在下一节单独说明。
+
+### 4.1 任务编排 / Agent
+
+| store | 职责 |
 |---|---|
-| `layout.ts` | 三栏布局、右栏显隐、引导遮罩互斥 |
-| `theme.ts` | 明暗主题、内嵌网页主题同步 |
-| `designTokens.ts` | UI Cloner 提取的设计令牌 + 强制注入块 |
-| `log.ts` | 左侧日志环形缓冲 |
-| `toast.ts` | 全局轻提示 |
-| `trace.ts` | 结构化 trace 事件 |
-| `diagnostics.ts` | 运行诊断 |
-| `guardian.ts` / `healer.ts` | 风控熔断 / 自愈 |
-| `memory.ts` | 长期记忆读写 |
-| `employee.ts` | 员工（子 Agent）状态 |
+| `orchestrator.ts` | **所有需求唯一入口**：分类、派发、仲裁、MCP 意图 |
+| `agent.ts` | 专业模式执行体：网页注入、抓码、落盘、编译、自愈（约 6000 行，最大 store） |
+| `agentloop.ts` | 顺序执行工具计划，`runAgentLoop()`，失败诊断 |
+| `toolLoop.ts` | 模型工具循环 `runModelToolLoop()`，最多轮次、计划门禁、finish 门禁 |
+| `toolRegistry.ts` | 40 个工具的定义与执行，权限 gate、参数校验、超时 |
+| `requirement.ts` | 意图识别、能力探测、TaskSpec、需求澄清 |
+| `devmode.ts` | 开发者模式：会话、流式输出、工具闭环、构建等待 |
+| `employee.ts` | 多员工（角色）注册与 @ 提及 |
+| `planEvolution.ts` | Plan v1/v2 演进与步骤收口 |
+| `taskQueue.ts` / `taskStore.ts` / `taskspec.ts` | 排队、任务记录、任务规格 |
 
-## 3. 组件
+### 4.2 构建 / 产物
 
-### 3.1 布局
-
-| 组件 | 职责 |
+| store | 职责 |
 |---|---|
-| `layout/MainLayout.vue` | 三栏工作台：左日志 / 中终端或预览 / 右网页；挂载各 Modal |
-| `layout/Header.vue` | 项目 / 技能 / 站点 / 模式切换 |
-| `layout/TitleBar.vue` | 自绘原生标题栏（窗口控制） |
-| `layout/NewProjectPopover.vue` | 新建项目 |
-| `digits/TabBar.vue` | 多任务 Tab |
-| `workbench/FloatingDock.vue` | 底部悬浮坞：语音 / 截屏 / 模式 / 自动编译 |
-| `common/ToastHost.vue` | Toast 容器 |
-| `common/OnboardingOverlay.vue` | 首启引导（开发者模式互斥隐藏） |
+| `build.ts` | 构建状态机、日志、完成事件、NO_SOURCE 判定 |
+| `preview.ts` | 代码预览、diff 摘要、语言推断 |
+| `artifacts.ts` | 产物列表、运行/打开/删除 |
+| `verify.ts` / `verifyHooks.ts` | 产物验证钩子（存在性、运行探针、测试用例） |
+| `healer.ts` | 编译失败自愈（需总控授权） |
+| `guardian.ts` | 超时 / 连续报错熔断看门狗 |
 
-### 3.2 核心工作区
+### 4.3 网页 RPA / 多模态
 
-| 组件 | 职责 |
+| store | 职责 |
 |---|---|
-| `dev/DevTerminal.vue` | 开发者终端：流式 Markdown + 代码高亮、发送、项目 / 技能胶囊 |
-| `chat/ConsolePanel.vue` | 专业模式执行日志（儿童模式隐藏） |
-| `code/CodePreview.vue` | Monaco 代码预览、产物中心、历史版本 |
-| `code/ArtifactsPanel.vue` | 产物列表与操作 |
-| `kid/KidHome.vue` | 儿童模式首页 |
-| `brain/BrainCard.vue` | 主脑状态卡 / 计划 / 提问 |
-| `workbench/RightPanel.vue` | 内嵌 AI 网页容器（最小化时隐藏，开发者模式强制隐藏） |
-| `workbench/ClarifyModal.vue` | 需求澄清 |
-| `ExtensionHub.vue` | 扩展中心：插件 / 技能 / 手机遥控 / **统一算力调度台** / Skill 天梯 |
-| `GatewaySourcesPanel.vue` | 极客保险箱 · 我的模型源（私有源 + DPAPI Key + 外部 Agent 直连） |
-| `SystemMatrix.vue` | 数据大屏（全局设置 → 关于唤起，KPI 版本取运行时 IPC） |
-| `common/FilePreviewHost.vue` | 全屏 Lightbox / 文本只读面板（聊天流与产物预览共用，v8.2） |
+| `webchat.ts` | 网页子 WebView 挂载、站点切换、注入、截图、主题、边界同步 |
+| `watchtower.ts` | 监工规则引擎：限流、验证码、卡死、代码出现等信号 |
+| `ingest.ts` | 抓取代码的接收与清洗 |
+| `scout.ts` | 情境参谋：判断通道与路线 |
+| `researchLane.ts` | 自主研究通道（装配评估型需求） |
+| `captchaSolver.ts`（utils） | 滑块几何探测与拖拽 |
+| `filePreview.ts` | 本地文件预览队列 |
 
-### 3.3 弹窗与提示
+### 4.4 项目 / 记忆 / 环境
 
-`EnvDeployModal`、`EnvGuideModal`、`QtEnvModal`、`AndroidEnvModal`、`SiteSwitcherModal`、`UiClonerModal`、`SkillDiscoverModal`、`RiskGuard`、`SecurityGate`、`AutoScavengeBubble` 等。
+| store | 职责 |
+|---|---|
+| `project.ts` | 项目根、自动建项目、需求项目名提取 |
+| `memory.ts` | 长期记忆、项目记忆、偏好注入 |
+| `codeIndex.ts` | 项目代码索引（RAG 上下文） |
+| `envs.ts` / `toolchain.ts` / `diagnostics.ts` | 环境探测、工具链状态、诊断 |
+| `bootstrap.ts` | 源码自举配置与自补丁 |
+| `crashCopilot.ts` | 崩溃诊断与上报 |
 
-## 4. IPC 封装
+### 4.5 生态 / 安全 / UI
 
-### 4.1 `api/invoke.ts`
+| store | 职责 |
+|---|---|
+| `skillAgent.ts` / `skills.ts` / `skillRank.ts` | 技能挂载、自动识别、技能榜 |
+| `pluginStore.ts` / `discover.ts` / `autoScavenge.ts` | 插件管理、技能发现、自动吞噬黄卡 |
+| `providerHealth.ts` / `usage.ts` / `modelStats` | 网关健康度、用量、模型统计 |
+| `tokenWelfare.ts` | Token 福利雷达与领取 |
+| `security.ts` | 前端风险提示与二次确认（不是硬拦截） |
+| `trace.ts` | 执行轨迹事件与摘要 |
+| `toast.ts` / `layout.ts` / `theme.ts` / `log.ts` | 全局 UI 状态 |
+| `teamWork.ts` / `federation.ts` / `office.ts` / `evoIntrospect.ts` | 团队协同、联邦、办公、自进化 |
 
-- 统一 `invoke<T>(cmd, args)`，检测 `__TAURI_INTERNALS__`，首帧 / HMR 期间安全降级。
-- 按域分组：project / build / brain / plugins / gateway / toolchain / env / **fs（本地文件预览与打开）** / os / security ...
-- 类型与 Rust 命令结构一一对应（`SourceBundle`、`BuildStart`、`ToolChatResult`、`ApiGenerateResult` 等）。
+## 5. 核心 store 与关键函数
 
-### 4.2 `api/events.ts`
+### 5.1 `orchestrator.ts` — 总控
 
-| 通道 | 方向 | 用途 |
+- `dispatch(prompt)`（`136-255`）：
+  1. 命中代码图谱 MCP 意图 → `runMcpIntent()`，平台自己接入并运行 CodeGraph/Graphify；
+  2. 记录 `taskKind`、`classifyUserIntent()` 结果；
+  3. 开发者模式 → `devmode.generateWithTools()`，**不**再调用一次 `requirement.analyze`；
+  4. 纯聊天 → `replyChat()`，不落盘不编译；
+  5. 其余 → `requirement.analyze()` → 播种 Plan v1 → `agent.routeAndSend()`。
+- `arbitrate(source, reason)`（`380-420`）：唯一仲裁入口；网络/超时类原因跳过自愈，代码受损才授权 Healer。
+- `runMcpIntent()`（`263-336`）：`mcpPresetInstall` → `mcpPresetAnalyze`，把真实 stdout 写入日志。
+
+### 5.2 `agent.ts` — 专业模式执行体
+
+`routeAndSend(requirement)`（`2518` 起）主流程：
+
+```
+MCP 意图短路 → 研究型需求走 researchLane
+→ autoPrefetchLocalFiles（绝对路径自动预读）
+→ 多模态图片注入（最多 9 张）
+→ 参谋判定（developer 才真调模型，其余本地规则）
+→ 开发者模式交给 devmode.generate
+→ 串行保护 / 自动建项目
+→ requirement.analyze + clarifyGate + routeSkill
+→ webchat.attach
+→ startTrace + traceEvent("intent")
+→ 注入网页 / API 手动配置分支
+→ 抓码 → preview → write_code → build
+→ 失败回灌（onBuildFailure / rescueWithTools / rescueWithApi）
+→ 成功 proceedAfterBuild → verifyHooks → probeAndFinish
+```
+
+关键子函数：
+| 函数 | 行 | 作用 |
 |---|---|---|
-| `build://log` | Rust → 前端 | 构建日志（批量合并） |
-| `build://progress` | Rust → 前端 | 构建阶段 |
-| `build://done` | Rust → 前端 | 构建终态 |
-| `toolchain://progress` / `done` | Rust → 前端 | 工具链安装 |
-| `dev-stream` / `dev-fallback` / `dev-warn` | Rust → 前端 | 开发者网关 SSE 增量 |
-| `web-ai-code` / `web-ai-status` / `web-ai-reply` | 桥接脚本 → 前端 | 网页 AI 抓码 / 状态 |
-| `plugin://stream` | Rust → 前端 | 插件流式输出 |
-| `env://install-progress` | Rust → 前端 | 环境静默安装进度 |
-| `security://approval` | Rust → 前端 | 键鼠动作审批 |
+| `onUserPrompt` | 1860 | 网页用户输入事件入口 |
+| `clarifyGate` | 2032 | 置信度 <70 时弹澄清面板 |
+| `routeSkill` | 2456 | 自动/手动技能路由 |
+| `routeAndSend` | 2518 | 主链路 |
+| `fallbackToApi` | 2994 | 网页通道失败降级 API |
+| `applyCode` | 4189 | 代码落盘 |
+| `runVerifyHooks` | 4625 | 产物验收钩子 |
+| `probeAndFinish` | 4661 | 运行探针后收尾 |
+| `onBuildFailure` | 5012 | 编译失败结构化回灌 |
+| `failoverSite` | 5729 | 站点顺延 |
+| `tryCopyFallback` | 2366 | 代码复制按钮兜底 |
 
-## 5. 关键调用链
+### 5.3 `devmode.ts` — 开发者模式
 
-### 5.1 开发者模式（工具闭环）
+- `generateWithTools(requirement)`（`1137`）：
+  1. 忙时入队；
+  2. `isPureChatTurn` / `classifyUserIntent` 分流 CHAT / ANALYZE / BUILD；
+  3. CREATE/MODIFY：提取产物名 `extractWantedProduct` / 中文名 `extractWantedCnTitle`；
+  4. `prepareProjectSrc` 清理旧语言残留 + 入口改名；
+  5. `setProjectProduct` 每轮写 `product` / `productTitle`；
+  6. 宽泛需求自动取 prompts.chat 模板增强；
+  7. `decomposeRequirement` 复杂需求拆步，播种 Plan；
+  8. 注入项目记忆 → `runModelToolLoop`。
+- `generate()`（`1543`）是纯 API 流水线，工具闭环失败时回退。
 
-```
-DevTerminal.send()
- → orchestrator.dispatch()
- → devmode.generateWithTools()
-   → runModelToolLoop()
-     → api.devChatWithTools()        // 模型 function calling
-     → executeTool()                 // 本地工具
-       → api.writeCode / applySearchReplace / syntaxCheck / startBuild
-   → build.start()                   // 会话内确有落盘时才执行
-```
+### 5.4 `toolLoop.ts` — 模型工具循环
 
-### 5.2 专业模式（网页 RPA）
+- `runModelToolLoop(opts)`（`233`）：
+  - 维护 `messages` + `ModelToolStep[]`；
+  - 每轮调用 `brain.chat_with_tools`（或 `dev_chat_with_tools`）；
+  - 有 `tool_calls` → `executeTool` 并把结果回灌；
+  - `finish` 前检查计划是否全部收口（未完成步骤会拦截，最多重试 2 次）；
+  - 到达 `maxSteps` 或不可恢复错误 → 返回失败原因，不假报成功。
+- `DESKTOP_LOOP_PROMPT`（`28`）定义工具使用协议。
 
-```
-agent.routeAndSend()
- → webchat.sendPrompt()
- → 桥接脚本填 Prompt → 网页生成
- → web-ai-code → ingest.apply()
- → api.writeCode → api.syntaxCheck → build.start()
- → build done → runtime 探针 → 失败回传网页
-```
+### 5.5 `toolRegistry.ts` — 40 个工具
 
-### 5.3 构建发起
+| 类别 | 工具 |
+|---|---|
+| 文件 | `list_dir` `read_file` `grep` `write_file` `apply_patch` `move_file` `delete_entry` |
+| 构建 | `syntax_check` `build` `compile` |
+| 自举 | `read_self_source` `apply_self_patch` `rollback_self_patch` |
+| 交互 | `ask_user` `finish` |
+| 网页 | `force_extract_web` `wte_fetch` `web_acquire` |
+| 知识 | `book_extract`（PDF/EPUB/DOCX/HTML/TXT → 章节文件索引）`write_text`（项目根内写 Markdown/章节） |
+| 效率工具 | `external_tools_probe` `everything_search` `upscale_image` `tailscale_status` |
+| 生态 | `load_tool` `auto_install_exe` `scavenge_skill` `dsh_market_search` `invoke_plugin` `search_prompt_template` `prompt_search` |
+| 桌面 | `open_app` `desktop_snapshot` `desktop_find` `desktop_act` `desktop_pointer` `desktop_input`（物理键鼠，SendInput + 审批） |
+| 环境 | `check_env` `install_env` |
+| 设计 | `analyze_ui_style` |
 
-```
-build.start(root)
- → api.readProjectSources() 判定真实技术栈
- → 选择 cpp17 / python / web_exe / html_apk
- → api.startBuild(root, type, outputDir, buildId, mode)
- → 按 buildId 路由事件到对应 Tab
-```
+执行入口 `executeTool()`（`1677`）：
+1. 工具不存在 → `TOOL_NOT_FOUND`；
+2. 工具未接入 → `TOOL_UNAVAILABLE`；
+3. 调用守卫（编排层互调/循环检测）；
+4. `checkPermissionGate()`（`1615`）：`full` 全放行、`low` 放行、`auto` 仅高危/接缝确认、`manual` 全部确认；
+5. 执行异常统一收敛为 `ToolResult`，绝不向调用方抛错。
 
-## 6. 测试
+### 5.6 `build.ts` — 构建状态机
 
-- 运行：`cd app && npm test`（vitest，jsdom）。
-- 组织：`app/tests/*.spec.ts`，共 66 个文件、731 项。
-- 与本次改动直接相关：
-  - `toolLoop.spec.ts`：工具闭环、编译门禁、`NO_SOURCE_CODE`。
-  - `devmode-tools.spec.ts`：开发者终端工具链、CHAT_ONLY、无落盘跳过编译。
-  - `intent-router.spec.ts`：意图路由。
-  - `file-preview.spec.ts`：全链路预览契约（路径胶囊 / Lightbox / 只读面板，v8.2）。
-  - `system-matrix.spec.ts`：数据大屏口径锁（防止发版后显示旧测试数）。
-  - `settings-vault.spec.ts`：极客保险箱 Key 脱敏 / 齿轮跳转。
-  - `build` / `tab-isolation` / `log-store`：构建状态与事件隔离。
+- `bind()` 监听 `build://{id}` 事件；
+- 状态阶段：`idle → preparing → compiling → done/failed`；
+- `isNoSourceBuild()`（`96`）识别空目录/无源码错误，给出友好提示；
+- `get_build_output` 轮询用于长日志增量拉取。
+
+### 5.7 `requirement.ts` — 意图识别
+
+- `analyzeIntent(text, available)`（`907`）：统一意图入口（L4 领域语义、L5 交付形态、L6 技术栈点名、L7 兜底 cpp）；
+- `classifyUserIntent(text)`（`648`）：输出 `CHAT / ANALYZE / CREATE / MODIFY / BUILD`；
+- `detectRequirementLanguage()`（`135`）：语言词 > 原生词 > 视觉词 > 兜底 cpp；
+- `buildCapChecks()`（`1188`）：能力探测（Qt/OpenCV/FFmpeg/WASAPI/Whisper）；
+- `buildPromptBlock()`（`1362`）：把 TaskSpec 转成模型可读提示。
+
+### 5.8 `webchat.ts` — 网页子 WebView
+
+- `attach()`（`669`）：挂载指定站点；
+- `waitMountRect()`（`534`）：等待宿主容器矩形；
+- `updateBounds()`（`781`）：同步原生子窗口边界；
+- `applyVisibility()`（`588`）/ `hardHideWebview()`（`617`）/ `restoreWebview()`（`650`）：显隐与恢复；
+- `sendImage()`（`1055`）/ `sendScreenshot()`（`1039`）：多模态；
+- `brainAsk()`（`964`）/ `extractDom()`（`987`）/ `rpaProbeExtractDom()`（`1014`）：网页问答与 DOM 提取；
+- `applyWebTheme()`（`906`）：主题同步（禁止反色滤镜，使用 CSS 覆盖）。
+
+### 5.9 `watchtower.ts` — 监工
+
+- `start()` / `stop()` / `sweep()` / `absorb()` / `summarize()`；
+- 规则命中：限流短语、验证码、长时间无输出、代码块出现等；
+- 与 `agent` 的 `engine-limited`、超时续命、站点顺延联动。
+
+### 5.10 `utils/designIntelligence.ts` — UI 设计智能层
+
+把两个开源 Agent Skill 蒸馏成平台可执行的硬规范：
+
+- **Taste Skill 2.5**（`design-taste-frontend`）：反 AI 味、页面业态判断、九条硬规矩、真实素材与文案底线；
+- **UI UX Pro Max**：可访问性、触控、性能、响应式、排版、动效、表单、导航、图表 10 级质量门禁。
+
+接入点：
+- `shouldApplyDesignIntelligence()` 判断是否 UI 任务（HTML 必注入；UI 技能直接命中；其它技能仅在需求出现界面词且不是纯后端/算法时注入）；
+- `agent.ts::liteProtocol` 与 `systemProtocol`：专业模式网页 AI / API 兜底共用；
+- `devmode.ts`：工具闭环 System Prompt 与纯 API 生成 Prompt 双通道注入；
+- 与 `designTokens` 的分工：设计基调决定「视觉方向」，设计智能层负责「质量底线 + 反 AI 味」，冲突时底线不可让步。
+
+### 5.11 `trace.ts` — 执行轨迹
+
+- `startTrace()`（`41`）、`traceEvent()`（`53`）、`exportTraceJson()`（`109`）、`traceSummary()`（`123`）；
+- `traceEvent` 内部向 `TraceTimeline.vue` 推送 `plugin://trace` 事件；
+- V8.5 已在 `agent.routeAndSend` 的 intent、编译中、编译完成/失败节点补了调用。
+
+### 5.12 `employee.ts` — 员工与专家路由
+
+- `@别名 任务` → `resolveMention` 精确匹配（id / name / nameAlias / aliases）→ 按 `kind` 路由：Agent 走总控、Expert 注入人设后走同一条流水线、Plugin 调插件方法。
+- 专家清单 = 内置 `public/experts.json` + 导入 `public/experts.ext.json`；`mergeExpertDocs` 按 id / 同名去重，**内置优先**。
+- 导入源是桌面 `SKILL/<专家>/SKILL.md`（每个目录只有一份 md，无脚本/素材，因此选**单文件**而非目录包）；`node scripts/import-desktop-experts.mjs` 生成 `experts.ext.json`（当前 129 位、17 个垂类）。
+- 导入时把人设压缩到约 200-400 字，只保留「定位 + 擅长场景 + 工作方式」，避免撑爆网页首轮单条协议预算；名称含空格 / `·` / 括号时额外生成可被 `@` 解析的别名。
+- 团队页 L2 增加搜索框，可按名称 / 职责 / 垂类过滤 135 位专家（6 内置 + 129 导入）。
+
+## 6. IPC 封装
+
+`app/src/api/invoke.ts`：
+
+- `isTauriReady()`（`17`）：检测 `__TAURI_INTERNALS__`，避免首帧/HMR 期间崩溃；
+- `invokeSafe<T>()`（`29`）：Tauri 未就绪返回 `null`，不抛错；
+- `api.*`：按领域分组的强类型方法（构建、项目、模型、网关、福利、插件等）；
+- `errMsg()`（`10`）：统一把后端 `AppError` 转成人话。
+
+`app/src/api/events.ts`：封装 `listen`，统一事件命名与取消订阅。
+
+## 7. 测试
+
+- 目录：`app/tests/`，112 个文件，**1292 个用例全部通过**。
+- 覆盖重点：
+  - 意图识别与需求契约：`requirement.spec.ts`、`intent-contract.spec.ts`；
+  - 工具循环与权限：`tool-loop.spec.ts`、`permission-gate.spec.ts`；
+  - 构建状态机与 NO_SOURCE：`build-store.spec.ts`；
+  - 验证码与复制兜底：`captcha-detect.spec.ts`、`copy-fallback.spec.ts`；
+  - 网页注入：`inject-text.spec.ts`；
+  - 产物命名：`projectHint.spec.ts`；
+  - 控制台面板：`console-panel.spec.ts`。
+
+## 8. 前端已知问题（详见 07）
+
+- `stores/` 体积过大：`agent.ts` 316KB、`devmode.ts` 97KB、`requirement.ts` 86KB，单文件职责过多。
+- `devmode.generateWithTools` 同时承担意图分流、项目准备、命名、模板增强、计划、工具循环，后续应按阶段拆 composable。
+- `App.vue` 的模式主题逻辑依赖 `watch` 顺序，儿童/开发者模式快速连续切换时可能短暂闪色（已有 `data-mode` 硬兜底）。
+- 部分注释与实现已不一致（例如 `command/build.rs::set_project_product` 注释称“缺省不动”，实现已改为清除 `productTitle`）。

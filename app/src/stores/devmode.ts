@@ -3,13 +3,13 @@
 // 用户点发送 → 直接请求「外脑网关」（OpenAI 兼容 /chat/completions，如 DSH 本地网关）
 // → 代码落盘 → 本地编译 → 编译失败把报错原样发回网关重写（最多 2 次）→ 仍失败则中止。
 import { defineStore } from "pinia";
-import { api, errMsg, type BrainConfig } from "../api/invoke";
+import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
-import { classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
@@ -18,11 +18,16 @@ import { useSkillsStore } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
-import { runModelToolLoop } from "./toolLoop";
+import { DESKTOP_LOOP_PROMPT, runModelToolLoop } from "./toolLoop";
 import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 import { NAMED_ALIAS } from "../utils/intentContract";
+import {
+  designIntelligenceBlock,
+  shouldApplyDesignIntelligence,
+} from "../utils/designIntelligence";
+import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
@@ -163,8 +168,53 @@ const DEV_TOOLS_SYSTEM = [
   CONSTRAINT,
 ].join("\n");
 
+/**
+ * 纯桌面操作系统提示（开发者模式 OS 通道）。
+ * 只做真实键鼠/窗口/应用操作，不写代码、不编译；避免「打开记事本」被当成生成代码。
+ */
+const DESKTOP_OPERATE_SYSTEM = [
+  "你是本机桌面操作专家，负责把用户的「操作系统级需求」真实执行完成。",
+  "只允许通过工具操作，严禁只回复文字步骤；每一步都要落地。",
+  "1. 先 desktop_pointer 拿屏幕尺寸与鼠标位置；需要目标窗口时 desktop_input action=focus 前置；",
+  "2. 普通应用（有 UIA 树）优先 desktop_snapshot / desktop_find 拿 ref → desktop_act（不抢焦点）；",
+  "3. 无 UIA 树的自绘窗口 / 游戏 / 画布：desktop_pointer 定位 → desktop_input（click/type/key/hotkey/scroll/drag）；",
+  "4. 打开应用用 open_app；文件移动/删除用 move_file / delete_entry；",
+  "5. 每个写操作都会弹安全确认框；用户拒绝时不要绕过或重复重试，改为说明原因并停止；",
+  "6. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾并简述实际做了什么。",
+  "铁律：本通道不写代码、不编译；用户要写程序请走代码任务。",
+].join("\n");
+
+/** 混合任务（代码 + OS 操作）时追加到代码闭环系统提示的能力说明 */
+const DESKTOP_OPERATE_PROMPT = [
+  "【混合任务：代码 + 桌面操作】本轮既有代码产出，也有真实 OS 操作：",
+  "① 代码部分照常 write_file / apply_patch → compile 验证；",
+  "② 桌面部分按 Observe→Act→Verify 调用 desktop_snapshot / desktop_find / desktop_act；",
+  "   无 UIA 树时改用 desktop_pointer + desktop_input（每次都会弹安全确认框）；",
+  "③ 两部分都要真实完成，禁止只写代码而跳过用户明确的桌面操作，也禁止只操作桌面而漏交付代码。",
+].join("\n");
+
+/**
+ * book-to-skill 知识通道的执行约束（叠加在内置技能 md 之后）。
+ * 与代码闭环的关键区别：只写 Markdown 知识文件，不编译、不打包。
+ */
+const BOOK_KNOWLEDGE_RULES = [
+  "【book-to-skill 执行约束】",
+  "1. 本通道只产出 Markdown 知识文件（SKILL.md / chapters / glossary / patterns / cheatsheet），不写可执行代码、不调用 compile；",
+  "2. 本轮已由平台完成正文抽取，用户消息里会给出章节清单与相对路径；不要再调用 book_extract 重复抽取；",
+  "3. 一次只 read_file 读一章，写完这一章再读下一章，禁止把全文灌进上下文；",
+  "4. 输出目录：用户明确指定就用用户的；否则写到 <项目根>/skills/<slug>/；",
+  "5. 每章写完立即用 write_text 落盘（路径相对项目根）；write_file / apply_patch 是源码工具，本通道禁用；最后写主 SKILL.md 与三件套索引，用 finish 收尾并报告目录、章节数、总字数；",
+  "6. 抽取结果为空或扫描版 PDF 无文本层时，如实告知需要 OCR，禁止编造书中内容。",
+].join("\n");
+
 /** 用户明确在要程序 / 游戏 / 代码的意图关键词 */
 const DEV_INTENT_RE = /写|做|实现|开发|游戏|程序|代码|软件|工具|模拟|仿真|绘制|引擎/;
+
+/** 效率工具类诉求：不写代码，但要真实调用工具（找文件 / 放大图片 / 组网状态…） */
+const UTILITY_INTENT_RE =
+  /(找文件|搜索文件|全盘搜|磁盘里找|目录里找|放大.{0,8}(图片|照片|截图|图)|图片放大|超分|画质提升|tailscale|异地组网|内网穿透|本机\s*ip|局域网传|截图工具|卸载.{0,8}(软件|程序)|potplayer|obsidian|笔记库)/i;
+/** 同句里明确要「写程序」时，不得被效率工具意图抢走 */
+const WANTS_CODE_RE = /(写|做|实现|开发|生成|编程).{0,12}(程序|代码|脚本|工具|软件|应用|exe)/i;
 
 /**
  * 需求宽泛度判定（自主提示词优化的触发条件）：
@@ -638,6 +688,7 @@ export const useDevmodeStore = defineStore("devmode", {
   }),
   actions: {
     setEnabled(on: boolean) {
+      const wasOn = this.enabled;
       this.enabled = on;
       // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
       // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
@@ -669,6 +720,29 @@ export const useDevmodeStore = defineStore("devmode", {
           .catch(() => {
             /* 动态导入失败：OnboardingOverlay 的 !dev.enabled 互斥兜底 */
           });
+      } else if (wasOn) {
+        // 🔧 V8.5 修复：从开发者模式切回专业模式时，必须把 WebView 从隔离状态恢复！
+        // 之前只做了 setEnabled(true) 的单向隔离，setEnabled(false) 后 modeHidden 保持 true、
+        // hardHideWebview 把 WebView 移到屏幕外（x=-10000）也没移回来 → WebView 永久黑障。
+        Promise.all([
+          import("./webchat").then(({ useWebchatStore }) => {
+            const wc = useWebchatStore();
+            wc.modeHidden = false; // 解除隔离标记
+            // 如果是 agent.ts 的预检 dialog 自动切过来的，mounted 可能还是 false，需要重新 attach
+            if (!wc.mounted || wc.error) {
+              void wc.attach();
+            } else {
+              // 已经 mounted 只是被 hardHideWebview 移出去了 → 重新 show + 定位
+              void wc.applyVisibility();
+              void wc.updateBounds(true);
+            }
+          }),
+          import("./log").then(({ useLogStore }) => {
+            useLogStore().push("WEB", "🔄 已恢复中间网页（从开发者模式切回）", "info");
+          }).catch(() => {}),
+        ]).catch(() => {
+          /* 动态导入失败：MainLayout watcher 兜底 */
+        });
       }
       if (on) void this.loadGateway();
     },
@@ -926,6 +1000,223 @@ export const useDevmodeStore = defineStore("devmode", {
       }
     },
 
+    /**
+     * OS 操作闭环（纯桌面任务）：不开项目、不写代码、不编译。
+     * 走 runModelToolLoop + computer_use 工具，每个写动作在 Rust 侧挂起并发
+     * security://approval，用户点【允许】后才真正执行 SendInput。
+     */
+    async operate(requirement: string): Promise<boolean> {
+      const req = requirement.trim();
+      if (!req) return false;
+      if (this.busy) {
+        const q = useTaskQueueStore();
+        q.enqueue(req);
+        this.log("sys", `[QUEUE] 当前任务执行中，已排队（前面还有 ${q.pending.length - 1} 个）：${req.slice(0, 60)}`);
+        return true;
+      }
+      const skills = useSkillsStore();
+      const project = useProjectStore();
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        this.log("sys", "[OS] 意图判定：桌面操作（computer_use 审批闭环）→ 不写代码、不编译");
+        const loop = await runModelToolLoop({
+          system: `${DESKTOP_OPERATE_SYSTEM}\n\n${DESKTOP_LOOP_PROMPT}`,
+          user: req,
+          history: this.history.map((m) => ({ ...m })),
+          root: project.root || undefined,
+          language: skills.language,
+          expectBuild: false,
+          maxTurns: 10,
+          maxTokens: 4096,
+          // 桌面闭环需要模型一上来就能直接调用，不必先 load_tool 多花一轮
+          initialDisclosed: [
+            "desktop_pointer",
+            "desktop_snapshot",
+            "desktop_find",
+            "desktop_act",
+            "desktop_input",
+            "open_app",
+            "move_file",
+            "delete_entry",
+          ],
+          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          askUser: (q, opts) => this.askUser(q, opts),
+          shouldStop: () => useTaskQueueStore().shouldStop(),
+          onProgress: (m) => this.log("sys", m),
+        });
+
+        if (loop.stopReason === "canceled") {
+          this.log("warn", "[QUEUE] 桌面任务已按你的要求取消");
+          this.rememberTurn(req, `${loop.content}\n（用户取消）`);
+          return false;
+        }
+        if (!loop.ok) {
+          const hint =
+            loop.stopReason === "no_tool_calling"
+              ? "当前模型/网关不支持 Function Calling，无法执行桌面操作；请换一个支持 tool_calls 的模型。"
+              : `桌面操作未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}`;
+          this.log("err", hint);
+          this.rememberTurn(req, hint);
+          return false;
+        }
+        const text = (loop.content ?? "").trim();
+        if (text && this.streamCount === 0) await this.streamCode(text);
+        this.rememberTurn(req, text || "已完成桌面操作");
+        const doneSteps = loop.steps.filter((s) => s.result.ok).length;
+        this.log("ok", `[OS] 已完成 ${doneSteps} 步桌面操作（每一步均经安全审批）`);
+        return true;
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `桌面操作异常：${m}`);
+        notifyLocalGatewayOffline(m);
+        return false;
+      } finally {
+        this.busy = false;
+        void this.drainQueue();
+      }
+    },
+
+    /**
+     * 知识通道（book-to-skill）：书籍/文档 → 结构化 Agent Skill。
+     * 只写 Markdown、不编译；用 book_extract 抽章节，按章读、按章写，控制 token。
+     */
+    async knowledge(requirement: string): Promise<boolean> {
+      const req = requirement.trim();
+      if (!req) return false;
+      if (this.busy) {
+        const q = useTaskQueueStore();
+        q.enqueue(req);
+        this.log("sys", `[QUEUE] 当前任务执行中，已排队（前面还有 ${q.pending.length - 1} 个）：${req.slice(0, 60)}`);
+        return true;
+      }
+      const skills = useSkillsStore();
+      const project = useProjectStore();
+      this.busy = true;
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        await skills.ensure();
+        await skills.preload("book_to_skill");
+        const skillMd = (skills.contents["book_to_skill"] ?? "").trim();
+        let root = project.root;
+        if (!root) {
+          const ok = await project.ensureAuto("");
+          if (!ok) {
+            this.log("err", "没有可用项目目录：请先在左侧选择/创建一个目录，再转换书籍。");
+            return false;
+          }
+          root = project.root;
+        }
+        // 范围检查：没给文档路径就不要浪费一轮 tool loop
+        const found = req.match(
+          /[A-Za-z]:[\\/][^\r\n"'`<>|]*?\.(pdf|epub|docx|html?|txt|md|markdown|rst|adoc)\b/i,
+        );
+        if (!found) {
+          this.log("err", "请给出书籍/文档的绝对路径（支持 pdf / epub / docx / html / txt / md），例如：把 D:\\books\\xxx.pdf 转成技能");
+          return false;
+        }
+        const bookPath = found[0];
+        const stem = (bookPath.split(/[\\/]/).pop() ?? "book").replace(/\.[^.]+$/, "");
+        const slug =
+          stem
+            .replace(/[^\w\u4e00-\u9fa5-]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 40) || "book-skill";
+        const outDir = `${root}\\skills\\_sources\\${slug}`;
+        this.log("sys", "[KNOWLEDGE] 书籍/文档 → Agent Skill（只写知识文件，不编译）");
+        this.log("sys", `[KNOWLEDGE] 抽取中：${bookPath}`);
+        let ex: BookExtractResult;
+        try {
+          ex = await api.bookExtract(bookPath, outDir);
+        } catch (e) {
+          this.log("err", `抽取失败：${errMsg(e)}`);
+          return false;
+        }
+        const relOf = (p: string) => p.replace(root!, "").replace(/^[\\/]+/, "");
+        const chapterList = ex.chapters
+          .map((c) => `- 第 ${c.index} 章《${c.title}》 → ${relOf(c.file)}（${c.chars} 字）`)
+          .join("\n");
+        const brief = [
+          req,
+          "",
+          "【平台已完成抽取】",
+          `源文件：${ex.source}（${ex.format}）`,
+          `章节工作目录（相对项目根）：skills/_sources/${slug}`,
+          `共 ${ex.chapters.length} 章 / ${ex.totalChars} 字${ex.truncated ? "（已截断）" : ""}`,
+          "章节清单：",
+          chapterList,
+          ex.notes.length ? `抽取提示：${ex.notes.join("；")}` : "",
+          "",
+          "【输出要求】",
+          `- 技能目录：skills/${slug}/`,
+          "- 用 write_text 写文件（路径相对项目根），逐章 read_file → 生成摘要 → write_text；",
+          "- 最后写 SKILL.md / glossary.md / patterns.md / cheatsheet.md，并 finish 报告。",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        this.log("sys", `[KNOWLEDGE] 抽取完成：${ex.chapters.length} 章，开始逐章生成…`);
+        const loop = await runModelToolLoop({
+          system: [
+            skillMd,
+            BOOK_KNOWLEDGE_RULES,
+            `[项目根] ${root}（所有路径均相对它）`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          user: brief,
+          history: this.history.map((m) => ({ ...m })),
+          root: root ?? undefined,
+          language: skills.language,
+          expectBuild: false,
+          maxTurns: 12,
+          maxTokens: 8192,
+          // 知识工具开局即展开，避免模型先 load_tool
+          initialDisclosed: ["book_extract", "write_text"],
+          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+          askUser: (q, opts) => this.askUser(q, opts),
+          shouldStop: () => useTaskQueueStore().shouldStop(),
+          onProgress: (m) => this.log("sys", m),
+        });
+        if (loop.stopReason === "canceled") {
+          this.log("warn", "[QUEUE] 知识转换已按你的要求取消");
+          return false;
+        }
+        if (!loop.ok) {
+          const hint =
+            loop.stopReason === "no_tool_calling"
+              ? "当前模型/网关不支持 Function Calling，无法执行书籍转换；请换一个支持 tool_calls 的模型。"
+              : `知识转换未完成（${loop.stopReason}）：${loop.content.slice(0, 160)}`;
+          this.log("err", hint);
+          this.rememberTurn(req, hint);
+          return false;
+        }
+        const text = (loop.content ?? "").trim();
+        if (text && this.streamCount === 0) await this.streamCode(text);
+        this.rememberTurn(req, text || "已完成书籍 → 技能转换");
+        const wrote = loop.steps.filter(
+          (s) => s.result.ok && (s.call.name === "write_file" || s.call.name === "apply_patch"),
+        ).length;
+        this.log("ok", `[KNOWLEDGE] 已完成，写入 ${wrote} 个知识文件（未触发编译）`);
+        return true;
+      } catch (e) {
+        const m = errMsg(e);
+        this.log("err", `知识转换异常：${m}`);
+        notifyLocalGatewayOffline(m);
+        return false;
+      } finally {
+        this.busy = false;
+        void this.drainQueue();
+      }
+    },
+
     /** 通过 build store 启动一次受跟踪构建，并等待真实 BuildDone。 */
     async runTrackedBuild(
       root: string,
@@ -1120,14 +1411,26 @@ export const useDevmodeStore = defineStore("devmode", {
         this.log("sys", `[QUEUE] 当前任务执行中，已排队（前面还有 ${q.pending.length - 1} 个）：${req.slice(0, 60)}`);
         return true;
       }
+      // 纯 OS 操作（打开/关闭软件、点击屏幕、按键、剪贴板…）：不写代码、不编译，
+      // 直接走桌面操作审批闭环。必须放在 classifyUserIntent 之前 —— 这类话没有代码交付物，
+      // 会被判成 CHAT 而只回话，导致「打开记事本」永远不执行。
+      // 知识技能（book_to_skill）：只写 Markdown，不编译。必须放在代码闭环之前，
+      // 否则写出的 SKILL.md / chapters 会被当成源码项目去编译。
+      if (useSkillsStore().current === "book_to_skill") return this.knowledge(req);
+      const execMode = classifyExecutionMode(req);
+      if (execMode === "desktop") return this.operate(req);
+      // 效率工具类诉求：不写代码，但要真实调用 everything_search / upscale_image /
+      // tailscale_status 等工具。不能被 CHAT 短路成只回话。
+      const utility = !WANTS_CODE_RE.test(req) && UTILITY_INTENT_RE.test(req);
+      if (utility) await useSkillsStore().preload("windows_toolbox");
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
-      if (isPureChatTurn(req)) {
+      if (!utility && isPureChatTurn(req)) {
         await this.chatOnly(req);
         return true;
       }
-      const intent = classifyUserIntent(req);
-      if (intent === "CHAT") {
+      const intent = utility ? "CREATE" : classifyUserIntent(req);
+      if (!utility && intent === "CHAT") {
         await this.chatOnly(req);
         return true;
       }
@@ -1280,14 +1583,45 @@ export const useDevmodeStore = defineStore("devmode", {
           .filter(Boolean)
           .join("\n");
 
+        // UI 设计智能层：UI 类任务自动注入 Taste Skill + UI UX Pro Max 蒸馏规范。
+        // 纯控制台/算法任务不注入，避免无意义 token 消耗。
+        const designBlock = shouldApplyDesignIntelligence({
+          language: skills.language,
+          skill: skills.current,
+          requirement: req,
+          flavor: "dev",
+        })
+          ? `\n\n${designIntelligenceBlock({
+              language: skills.language,
+              skill: skills.current,
+              requirement: req,
+              flavor: "dev",
+            })}`
+          : "";
+        // 工程智能层：Karpathy 边界澄清 + Ponytail 复用优先（Archify/Graphify 按需求追加）。
+        const engineeringBlock = `\n\n${engineeringIntelligenceBlock({
+          language: skills.language,
+          skill: skills.current,
+          requirement: req,
+        })}`;
+        const osBlock = execMode === "hybrid" ? `\n\n${DESKTOP_OPERATE_PROMPT}` : "";
+        const toolboxBlock = utility
+          ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
+          : "";
         const loop = await runModelToolLoop({
-          system: `${DEV_TOOLS_SYSTEM}${degradeRule}${projectMem ? `\n\n${projectMem}` : ""}`,
+          system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
           user,
           history: this.history.map((m) => ({ ...m })),
           root,
           language: skills.language,
           expectBuild: true,
           initialPlan: planSeed,
+          // 混合任务：桌面眼手工具开局即展开，避免模型先 load_tool 多花一轮
+          initialDisclosed: utility
+            ? ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]
+            : execMode === "hybrid"
+              ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "desktop_act", "desktop_input", "open_app"]
+              : undefined,
           maxTurns: 8,
           maxTokens: 8192,
           chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
@@ -1330,7 +1664,20 @@ export const useDevmodeStore = defineStore("devmode", {
         );
         if (!wroteThisSession) {
           const text = (loop.content ?? "").trim();
+          const toolDone = loop.steps.filter(
+            (s) =>
+              s.result.ok &&
+              /^(desktop_|open_app$|move_file$|delete_entry$|everything_search$|upscale_image$|tailscale_status$|external_tools_probe$|book_extract$)/.test(
+                s.call.name,
+              ),
+          ).length;
           if (text && this.streamCount === 0) await this.streamCode(text);
+          if (toolDone > 0) {
+            this.log("ok", `[TOOL] 本轮完成 ${toolDone} 步工具操作，无源码写入，已跳过编译`);
+            this.rememberTurn(req, text || `已完成 ${toolDone} 步工具操作`);
+            toast.push("🎉 操作已完成", 3000);
+            return true;
+          }
           this.log("sys", "[CHAT] 本轮没有 write_file / apply_patch 落盘成功，已跳过编译（不调用编译器）");
           this.rememberTurn(req, text || "本轮未生成代码，也未触发编译");
           toast.push("本轮没有生成代码，未触发编译", 4000);
@@ -1593,7 +1940,27 @@ export const useDevmodeStore = defineStore("devmode", {
                   : "无额外硬边界（按需求正常做）"
               }${scout.note ? `\n参谋判断：${scout.note}` : ""}`
             : "";
-        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
+        // UI 设计智能层：API 纯生成通道同样注入，保证与工具闭环的视觉规范一致。
+        const designBlock = shouldApplyDesignIntelligence({
+          language: skills.language,
+          skill: skills.current,
+          requirement: req,
+          flavor: "dev",
+        })
+          ? `\n\n${designIntelligenceBlock({
+              language: skills.language,
+              skill: skills.current,
+              requirement: req,
+              flavor: "dev",
+            })}`
+          : "";
+        // 工程智能层：与工具闭环通道保持同一套工程纪律。
+        const engineeringBlock = `\n\n${engineeringIntelligenceBlock({
+          language: skills.language,
+          skill: skills.current,
+          requirement: req,
+        })}`;
+        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件

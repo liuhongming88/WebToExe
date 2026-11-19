@@ -158,6 +158,11 @@ export function onWebAiStatus(cb: (p: WebAiStatus) => void): Promise<() => void>
 export function onWebAiUserPrompt(cb: (p: WebAiUserPrompt) => void): Promise<() => void> {
   return listen<WebAiUserPrompt>("web-ai-user-prompt", (e) => cb(e.payload));
 }
+/** 网页输入框接管：用户手动发送被拦下，等待平台注入协议后统一发送 */
+export type WebAiUserSubmit = Pick<WebAiUserPrompt, "text" | "ts">;
+export function onWebAiUserSubmit(cb: (p: WebAiUserSubmit) => void): Promise<() => void> {
+  return listen<WebAiUserSubmit>("web-ai-user-submit", (e) => cb(e.payload));
+}
 export function onWebAiRealPaste(cb: (p: WebAiRealPaste) => void): Promise<() => void> {
   return listen<WebAiRealPaste>("web-ai-realpaste", (e) => cb(e.payload));
 }

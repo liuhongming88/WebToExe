@@ -812,6 +812,9 @@ pub fn set_project_product(
         if !cleaned.is_empty() {
             obj.insert("productTitle".into(), serde_json::Value::String(cleaned));
         }
+    } else {
+        // 本轮没抽中文名 → 清掉旧 productTitle，避免「上一轮贪吃蛇」一直压住本轮新名字
+        obj.remove("productTitle");
     }
     std::fs::create_dir_all(root.join(".wte"))
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;

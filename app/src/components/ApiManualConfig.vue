@@ -118,13 +118,18 @@ function endpointOf(base: string): string {
 function selectPreset(id: string) {
   const p = PRESETS.find((x) => x.id === id);
   presetId.value = id;
+  saved.value = false;
   if (!p) {
-    // 自定义：清空，让用户手填
+    // 自定义：清空，让用户手填；同时勾上手动模式（用户意图 = "想用自定义平台"）
     baseUrl.value = "";
     model.value = "";
     apiKey.value = "";
     manualModel.value = false;
     fetchedModels.value = [];
+    if (!manualMode.value) {
+      manualMode.value = true;
+      msg.value = "🔄 选了自定义平台，已自动勾选手动配置模式";
+    }
     return;
   }
   baseUrl.value = p.baseUrl;
@@ -132,7 +137,11 @@ function selectPreset(id: string) {
   apiKey.value = p.local ? LOCAL_KEY : "";
   manualModel.value = false;
   fetchedModels.value = [];
-  saved.value = false;
+  // 🔧 选了新预置平台 → 自动勾（用户意图 = "想让这个平台生效"）
+  if (!manualMode.value) {
+    manualMode.value = true;
+    msg.value = `🔄 选了「${p.label}」，已自动勾选手动配置模式`;
+  }
 }
 
 /** 拉取模型列表：404/不支持只提示，不阻断手动输入 */
@@ -219,6 +228,12 @@ async function save() {
     msg.value = "模型不能为空";
     saved.value = false;
     return;
+  }
+  // 🔧 防呆：切了新平台/自定义但没勾选手动模式 → 自动勾上（用户意图 = "想让这个平台生效"）
+  const isDifferentFromActive = presetId.value !== cfg.activeProviderId || baseUrl.value.trim() !== cfg.baseUrl.trim();
+  if (isDifferentFromActive && !manualMode.value) {
+    manualMode.value = true;
+    msg.value = "🔄 检测到你切换了平台，已自动勾选手动配置模式";
   }
   saving.value = true;
   msg.value = "";

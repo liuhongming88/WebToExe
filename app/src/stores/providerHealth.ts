@@ -20,6 +20,10 @@ export interface ProviderRow extends ProviderHealthItem {
   rateLimit: number;
   rateResetIn: number;
   rateExhausted: boolean;
+  /** 厂商级每日 Token 预算（0 = 不限） */
+  budgetUsed: number;
+  budgetLimit: number;
+  budgetExhausted: boolean;
   /** UI 灯色 */
   tone: HealthTone;
   /** 一行人类可读状态 */
@@ -35,11 +39,14 @@ export interface ProviderRow extends ProviderHealthItem {
  */
 function toneOf(p: ProviderHealthItem, rate: ProviderRateItem | undefined): HealthTone {
   if (p.state === "degraded") return "red";
+  if (p.budget_exhausted) return "red";
   if (rate?.exhausted) return "red";
   if (p.total > 0 && p.success_rate < 0.6) return "red";
   if (p.total === 0) return "gray";
   if (p.success_rate < 0.9999) return "yellow";
   if (p.latency_ms > 2500) return "yellow";
+  const budgetLimit = p.budget_limit ?? 0;
+  if (budgetLimit > 0 && (p.budget_used ?? 0) / budgetLimit >= 0.8) return "yellow";
   if (rate && rate.limit > 0 && rate.used / rate.limit >= 0.5) return "yellow";
   return "green";
 }
@@ -48,6 +55,9 @@ function labelOf(p: ProviderHealthItem, rate: RateItem | undefined): string {
   if (p.state === "degraded") {
     const m = Math.ceil((p.degraded_secs_left ?? 0) / 60);
     return `降级冷却中 · 约 ${m} 分钟后半开探测`;
+  }
+  if (p.budget_exhausted) {
+    return "今日渠道额度已用尽 · auto 会自动换下一家";
   }
   if (!p.total) return "尚未请求（未知）";
   if (rate?.exhausted) return `本窗口已打满 ${rate.used}/${rate.limit} · ${rate.reset_in_secs}s 后重置`;
@@ -100,6 +110,9 @@ export const useProviderHealthStore = defineStore("providerHealth", {
               rateLimit: rate?.limit ?? 0,
               rateResetIn: rate?.reset_in_secs ?? 0,
               rateExhausted: !!rate?.exhausted,
+              budgetUsed: item.budget_used ?? 0,
+              budgetLimit: item.budget_limit ?? 0,
+              budgetExhausted: !!item.budget_exhausted,
               tone: toneOf(item, rate),
               label: labelOf(item, rate),
             };

@@ -16,6 +16,7 @@ import { useGuardianStore } from "./stores/guardian";
 import { useMemoryStore } from "./stores/memory";
 import { useWebchatStore } from "./stores/webchat";
 import { useCrashCopilotStore } from "./stores/crashCopilot";
+import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -29,6 +30,7 @@ const guardian = useGuardianStore();
 const memory = useMemoryStore();
 const webchat = useWebchatStore();
 const crashCopilot = useCrashCopilotStore();
+const upgradeCenter = useUpgradeCenterStore();
 
 /** 启动动画不再覆盖整个界面：它渲染在中栏「网页窗口」位置（RightPanel 内），
     播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
@@ -151,6 +153,11 @@ onMounted(async () => {
   void guardian.init();
   // 第三个守护 Agent：唤醒长期记忆（环境经验 / 用户偏好 / 踩坑修复）
   void memory.load();
+  // 能力升级巡检：启动后延迟 20s 静默跑一次。
+  // 只有「存在常用任务画像 + 距上次检查 >24h」才真正发请求；无画像绝不乱搜。
+  setTimeout(() => {
+    void upgradeCenter.autoCheck();
+  }, 20_000);
   // 托盘提示：关闭窗口被拦截最小化到托盘时弹一条系统级 Toast 提示
   try {
     await listen<string>("tray-toast", (e) => {
