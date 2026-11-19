@@ -52,6 +52,8 @@ const TAG_LABELS: Record<string, string> = {
   TEST: "Test",
   SKILL: "Skill",
   QUEUE: "Queue",
+  // 总控（Orchestrator）对外就是平台自己：日志里显示品牌名，不再显示内部角色名
+  ORCHESTRATOR: "WebToExeLhm",
 };
 function tagLabel(tag: string): string {
   return TAG_LABELS[tag] ?? tag;
