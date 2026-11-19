@@ -1,0 +1,614 @@
+//! commands/computer_use_os.rs — P0 OS 级工具：进程 / 注册表 / 剪贴板。
+//!
+//! 安全模型（与 computer_use.rs 一致）：
+//! - 只读（ps_list / reg_read / clipboard_read）不审批，直接执行；
+//! - 写操作（ps_kill / reg_write / clipboard_write）走 security::gate 审批：
+//!   Rust 先注册 PendingOp + emit `security://approval`，用户点【允许】返回一次性
+//!   Token 后才真正执行。
+//!
+//! 平台：Windows（windows-sys 0.59，CreateToolhelp32Snapshot / RegOpenKeyExW /
+//! OpenClipboard）。非 Windows 平台编译通过、运行时报 UNSUPPORTED（与现有
+//! computer_use.rs 约定一致，主脑只在 Windows 目标机调用）。
+
+use crate::error::AppError;
+use crate::security::gate;
+use serde::Serialize;
+use std::time::Duration;
+
+// ---------------------------------------------------------------------------
+// 结果结构
+// ---------------------------------------------------------------------------
+
+/// 单条进程记录（ToolHelp32 快照，纯数字 + 可宽字符字符串，零堆分配）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub threads: u32,
+    pub memory: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PsListResult {
+    pub ok: bool,
+    pub count: usize,
+    pub items: Vec<ProcessInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PsKillResult {
+    pub ok: bool,
+    pub pid: u32,
+    pub name: Option<String>,
+    pub killed: bool,
+}
+
+/// 注册表值条目（只读）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegValueEntry {
+    pub name: String,
+    pub r#type: u32,
+    /// REG_SZ/DWORD/QWORD 的字符串化表示，便于前端直接展示
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegReadResult {
+    pub ok: bool,
+    pub path: String,
+    pub values: Vec<RegValueEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegWriteResult {
+    pub ok: bool,
+    pub path: String,
+    pub value: String,
+    pub written: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardResult {
+    pub ok: bool,
+    pub chars: usize,
+    /// 读操作时返回剪贴板文本（截断到 100KB，防内存爆）
+    pub text: Option<String>,
+}
+
+const CLIPBOARD_MAX_CHARS: usize = 100_000;
+
+// ---------------------------------------------------------------------------
+// 段 1：进程工具（CreateToolhelp32Snapshot + OpenProcess/TerminateProcess）
+// ---------------------------------------------------------------------------
+
+/// 宽字符缓冲 → String（按首个 NUL 截断）
+#[cfg(windows)]
+fn wide_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// 纯执行：枚举进程快照（无审批，供 ps_list 调用，也供单测隔离）
+#[cfg(windows)]
+fn exec_ps_list() -> Result<Vec<ProcessInfo>, AppError> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot == -1isize as _ {
+        return Err(AppError::new("PS_SNAP_FAILED", "CreateToolhelp32Snapshot 失败"));
+    }
+
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+    let mut items: Vec<ProcessInfo> = Vec::new();
+    let mut first = unsafe { Process32FirstW(snapshot, &mut entry) != 0 };
+
+    while first {
+        // 读内存需要 OpenProcess（可能失败：系统进程 / 权限不足 → 记 0）
+        let mut mem_kb: usize = 0;
+        let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, entry.th32ProcessID) };
+        if !h.is_null() {
+            use windows_sys::Win32::System::ProcessStatus::{
+                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+            };
+            let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            if unsafe { GetProcessMemoryInfo(h, &mut counters, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32) } != 0 {
+                mem_kb = counters.WorkingSetSize as usize / 1024;
+            }
+            unsafe {
+                use windows_sys::Win32::Foundation::CloseHandle;
+                CloseHandle(h);
+            }
+        }
+
+        items.push(ProcessInfo {
+            pid: entry.th32ProcessID,
+            ppid: entry.th32ParentProcessID,
+            name: wide_to_string(&entry.szExeFile),
+            threads: entry.cntThreads,
+            memory: mem_kb,
+        });
+        first = unsafe { Process32NextW(snapshot, &mut entry) != 0 };
+    }
+
+    // 关闭快照句柄
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        CloseHandle(snapshot);
+    }
+
+    Ok(items)
+}
+
+/// 非 Windows：报 UNSUPPORTED（编译通过、运行时报错）
+#[cfg(not(windows))]
+fn exec_ps_list() -> Result<Vec<ProcessInfo>, AppError> {
+    Err(AppError::new("PS_UNSUPPORTED", "非 Windows 平台暂不支持进程枚举"))
+}
+
+/// 纯执行：终止进程（无审批，供 ps_kill 调用；审批在命令层做）
+#[cfg(windows)]
+fn exec_ps_kill(pid: u32) -> Result<PsKillResult, AppError> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if h.is_null() {
+        // 进程可能已不存在 / 权限不足
+        let _code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        return Ok(PsKillResult {
+            ok: false,
+            pid,
+            name: None,
+            killed: false,
+        });
+    }
+    let ret = unsafe { TerminateProcess(h, 0) };
+    unsafe { CloseHandle(h) };
+    Ok(PsKillResult {
+        ok: ret != 0,
+        pid,
+        name: None,
+        killed: ret != 0,
+    })
+}
+
+#[cfg(not(windows))]
+fn exec_ps_kill(pid: u32) -> Result<PsKillResult, AppError> {
+    let _ = pid;
+    Err(AppError::new("PS_KILL_UNSUPPORTED", "非 Windows 平台暂不支持进程终止"))
+}
+
+// Tauri 命令层：ps_list（只读，不审批）
+#[tauri::command]
+pub async fn ps_list() -> Result<PsListResult, AppError> {
+    let items = exec_ps_list()?;
+    let count = items.len();
+    Ok(PsListResult { ok: true, count, items })
+}
+
+// Tauri 命令层：ps_kill（写操作，走审批网关）
+#[tauri::command]
+pub async fn ps_kill(app: tauri::AppHandle, pid: u32) -> Result<PsKillResult, AppError> {
+    let desc = format!("终止进程 PID={pid}");
+    let (_op_id, rx) = gate::request_approval(&app, "ps_kill", &desc)?;
+    let approved = tokio::time::timeout(Duration::from_secs(gate::OP_TTL_SECS), rx)
+        .await
+        .map_err(|_| AppError::new("SECURITY_TIMEOUT", "审批超时，操作已取消"))?
+        .map_err(|_| AppError::new("SECURITY_CHANNEL", "审批通道已关闭"))?;
+    if !approved {
+        return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未终止进程"));
+    }
+    exec_ps_kill(pid)
+}
+
+// ---------------------------------------------------------------------------
+// 段 2：注册表工具（RegOpenKeyExW + RegEnumValueW / RegSetValueExW）
+// ---------------------------------------------------------------------------
+
+/// 注册表根键字符串 → HKEY 常量（纯函数，可单测）
+#[cfg(windows)]
+fn parse_hkey(root: &str) -> Option<*mut core::ffi::c_void> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    };
+    Some(match root.to_uppercase().as_str() {
+        "HKLM" | "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE as *mut core::ffi::c_void,
+        "HKCU" | "HKEY_CURRENT_USER" => HKEY_CURRENT_USER as *mut core::ffi::c_void,
+        "HKCR" | "HKEY_CLASSES_ROOT" => HKEY_CLASSES_ROOT as *mut core::ffi::c_void,
+        "HKU" | "HKEY_USERS" => HKEY_USERS as *mut core::ffi::c_void,
+        "HKCC" | "HKEY_CURRENT_CONFIG" => HKEY_CURRENT_CONFIG as *mut core::ffi::c_void,
+        _ => return None,
+    })
+}
+
+/// 枚举指定注册表子键的所有值（只读，不审批）
+#[cfg(windows)]
+fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, KEY_READ,
+    };
+
+    let (root, subkey) = split_reg_path(path)?;
+    let hkey = parse_hkey(&root).ok_or_else(|| AppError::new("REG_BAD_ROOT", format!("未知注册表根键：{root}")))?;
+
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey_handle: *mut core::ffi::c_void = core::ptr::null_mut();
+    let ret = unsafe {
+        RegOpenKeyExW(
+            hkey,
+            subkey_wide.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey_handle,
+        )
+    };
+    if ret != 0 {
+        return Err(AppError::new("REG_OPEN_FAILED", format!("打开注册表键失败（L{ret}）：{path}")));
+    }
+
+    let mut values: Vec<RegValueEntry> = Vec::new();
+    for _i in 0..512 {
+        let mut name_buf = [0u16; 256];
+        let mut data_buf = [0u8; 64 * 1024];
+        let mut name_len = name_buf.len() as u32;
+        let mut data_len = data_buf.len() as u32;
+        let mut value_type: u32 = 0;
+
+        let r = unsafe {
+            RegEnumValueW(
+                hkey_handle,
+                _i,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                &mut value_type,
+                data_buf.as_mut_ptr() as *mut _,
+                &mut data_len,
+            )
+        };
+        if r != 0 {
+            break; // ERROR_NO_MORE_ITEMS 或其他错误
+        }
+        let name = wide_to_string(&name_buf[..(name_len as usize - 1)]);
+        let value = format_value_by_type(value_type, &data_buf[..(data_len as usize)]);
+        values.push(RegValueEntry { name, r#type: value_type, value });
+    }
+
+    unsafe {
+        RegCloseKey(hkey_handle);
+    }
+
+    Ok(RegReadResult { ok: true, path: path.to_string(), values })
+}
+
+/// 非 Windows：报 UNSUPPORTED
+#[cfg(not(windows))]
+fn exec_reg_read(path: &str) -> Result<RegReadResult, AppError> {
+    let _ = path;
+    Err(AppError::new("REG_UNSUPPORTED", "非 Windows 平台暂不支持注册表读取"))
+}
+
+/// 写单个注册表字符串值（走审批）
+#[cfg(windows)]
+fn exec_reg_write(path: &str, value_name: &str, value: &str) -> Result<RegWriteResult, AppError> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegSetValueExW, REG_SZ, KEY_WRITE,
+    };
+
+    let (root, subkey) = split_reg_path(path)?;
+    let hkey = parse_hkey(&root).ok_or_else(|| AppError::new("REG_BAD_ROOT", format!("未知注册表根键：{root}")))?;
+
+    // subkey：路径本身（若为空则根键）
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let name_wide: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let data_wide: Vec<u16> = value.encode_utf16().collect();
+    let data_bytes = data_wide.len() * std::mem::size_of::<u16>();
+
+    let mut hkey_handle: *mut core::ffi::c_void = core::ptr::null_mut();
+    let open_ret = unsafe {
+        windows_sys::Win32::System::Registry::RegOpenKeyExW(
+            hkey,
+            subkey_wide.as_ptr(),
+            0,
+            KEY_WRITE,
+            &mut hkey_handle,
+        )
+    };
+    if open_ret != 0 {
+        // 子键不存在 → 尝试创建
+        use windows_sys::Win32::System::Registry::RegCreateKeyExW;
+        let mut disposition: u32 = 0;
+        let create_ret = unsafe {
+            RegCreateKeyExW(
+                hkey,
+                subkey_wide.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut hkey_handle,
+                &mut disposition,
+            )
+        };
+        if create_ret != 0 {
+            return Err(AppError::new("REG_CREATE_FAILED", format!("创建注册表键失败（L{create_ret}）：{path}")));
+        }
+    }
+
+    let write_ret = unsafe {
+        RegSetValueExW(
+            hkey_handle,
+            name_wide.as_ptr(),
+            0,
+            REG_SZ,
+            data_wide.as_ptr() as *const _,
+            data_bytes as u32,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey_handle);
+    }
+
+    if write_ret != 0 {
+        return Err(AppError::new("REG_WRITE_FAILED", format!("写入注册表值失败（L{write_ret}）：{path}\\{value_name}")));
+    }
+
+    Ok(RegWriteResult {
+        ok: true,
+        path: path.to_string(),
+        value: value_name.to_string(),
+        written: true,
+    })
+}
+
+#[cfg(not(windows))]
+fn exec_reg_write(path: &str, value_name: &str, value: &str) -> Result<RegWriteResult, AppError> {
+    let _ = (path, value_name, value);
+    Err(AppError::new("REG_WRITE_UNSUPPORTED", "非 Windows 平台暂不支持注册表写入"))
+}
+
+/// 把路径拆成（根键, 子键）：`HKCU\Software\Microsoft` → (`HKCU`, `Software\Microsoft`)
+fn split_reg_path(path: &str) -> Result<(String, &str), AppError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(AppError::new("REG_BAD_PATH", "注册表路径不能为空"));
+    }
+    if !path.contains('\\') {
+        // 只有根键，子键为空
+        return Ok((path.to_string(), ""));
+    }
+    let idx = path.find('\\').unwrap();
+    let root = path[..idx].to_string();
+    let subkey = &path[idx + 1..];
+    Ok((root, subkey))
+}
+
+/// 把注册表值按类型字符串化（REG_SZ / REG_DWORD / REG_QWORD / 其他）
+fn format_value_by_type(rtype: u32, data: &[u8]) -> String {
+    const REG_SZ: u32 = 1;
+    const REG_DWORD: u32 = 4;
+    const REG_QWORD: u32 = 11;
+    const REG_MULTI_SZ: u32 = 7;
+    match rtype {
+        REG_SZ => {
+            let wide: Vec<u16> = data
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&c| c != 0)
+                .collect();
+            String::from_utf16_lossy(&wide)
+        }
+        REG_DWORD => {
+            if data.len() >= 4 {
+                let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                format!("0x{v:08X} ({v})")
+            } else {
+                format!("{data:?}")
+            }
+        }
+        REG_QWORD => {
+            if data.len() >= 8 {
+                let v = u64::from_le_bytes(
+                    [data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]],
+                );
+                format!("0x{v:016X} ({v})")
+            } else {
+                format!("{data:?}")
+            }
+        }
+        REG_MULTI_SZ => {
+            let wide: Vec<u16> = data
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&wide).replace('\0', " | ")
+        }
+        _ => format!("{data:?}"),
+    }
+}
+
+// Tauri 命令层：reg_read（只读，不审批）
+#[tauri::command]
+pub async fn reg_read(path: String) -> Result<RegReadResult, AppError> {
+    exec_reg_read(&path)
+}
+
+// Tauri 命令层：reg_write（写操作，走审批网关）
+#[tauri::command]
+pub async fn reg_write(
+    app: tauri::AppHandle,
+    path: String,
+    value_name: String,
+    value: String,
+) -> Result<RegWriteResult, AppError> {
+    let desc = format!("写入注册表 {path}\\{value_name} = \"{value}\"");
+    let (_op_id, rx) = gate::request_approval(&app, "reg_write", &desc)?;
+    let approved = tokio::time::timeout(Duration::from_secs(gate::OP_TTL_SECS), rx)
+        .await
+        .map_err(|_| AppError::new("SECURITY_TIMEOUT", "审批超时，操作已取消"))?
+        .map_err(|_| AppError::new("SECURITY_CHANNEL", "审批通道已关闭"))?;
+    if !approved {
+        return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未写入注册表"));
+    }
+    exec_reg_write(&path, &value_name, &value)
+}
+
+// ---------------------------------------------------------------------------
+// 段 3：剪贴板工具（clipboard-win 读 + windows-sys 写，与 computer_use.rs 一致）
+// ---------------------------------------------------------------------------
+
+/// 读系统剪贴板文本（只读，不审批；复用 clipboard-win crate 的重试逻辑）
+fn exec_clipboard_read() -> Result<ClipboardResult, AppError> {
+    use clipboard_win::{formats, get_clipboard};
+
+    let text: String = get_clipboard(formats::Unicode).map_err(|_| {
+        AppError::new("CLIPBOARD_READ_FAILED", "读取剪贴板失败（可能被其他程序占用，请稍后重试）")
+    })?;
+
+    let truncated: String = if text.chars().count() > CLIPBOARD_MAX_CHARS {
+        text.chars().take(CLIPBOARD_MAX_CHARS).collect()
+    } else {
+        text.clone()
+    };
+    Ok(ClipboardResult {
+        ok: true,
+        chars: truncated.chars().count(),
+        text: Some(truncated),
+    })
+}
+
+/// 写系统剪贴板（走审批；windows-sys OpenClipboard/EmptyClipboard/SetClipboardData）
+#[cfg(windows)]
+fn exec_clipboard_write(text: &str) -> Result<ClipboardResult, AppError> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Err(AppError::new("CLIPBOARD_OPEN_FAILED", "无法打开剪贴板（可能被其他进程占用）"));
+        }
+        let result: Result<(), AppError> = (|| {
+            if EmptyClipboard() == 0 { return Err(AppError::new("CLIPBOARD_EMPTY_FAILED", "EmptyClipboard 失败")); }
+            let len = text.encode_utf16().count();
+            let bytes = (len + 1) * 2;
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if h.is_null() { return Err(AppError::new("CLIPBOARD_MEM_FAILED", "GlobalAlloc 失败")); }
+            let p = GlobalLock(h);
+            if p.is_null() { return Err(AppError::new("CLIPBOARD_LOCK_FAILED", "GlobalLock 失败")); }
+            let mut data: Vec<u8> = Vec::with_capacity(bytes);
+            for u in text.encode_utf16() { data.extend_from_slice(&u.to_le_bytes()); }
+            data.extend_from_slice(&[0u8, 0u8]);
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
+            GlobalUnlock(h);
+            if SetClipboardData(13u32, h).is_null() { return Err(AppError::new("CLIPBOARD_SET_FAILED", "SetClipboardData 失败")); }
+            Ok(())
+        })();
+        CloseClipboard();
+        result?;
+    }
+    Ok(ClipboardResult { ok: true, chars: text.chars().count(), text: None })
+}
+
+#[cfg(not(windows))]
+fn exec_clipboard_write(text: &str) -> Result<ClipboardResult, AppError> {
+    let _ = text;
+    Err(AppError::new("CLIPBOARD_WRITE_UNSUPPORTED", "非 Windows 平台暂不支持剪贴板写入"))
+}
+
+// Tauri 命令层：clipboard_read（只读，不审批）
+#[tauri::command]
+pub async fn clipboard_read() -> Result<ClipboardResult, AppError> {
+    exec_clipboard_read()
+}
+
+// Tauri 命令层：clipboard_write（写操作，走审批网关）
+#[tauri::command]
+pub async fn clipboard_write(app: tauri::AppHandle, text: String) -> Result<ClipboardResult, AppError> {
+    let desc = format!("向剪贴板写入 {} 字符", text.chars().count());
+    let (_op_id, rx) = gate::request_approval(&app, "clipboard_write", &desc)?;
+    let approved = tokio::time::timeout(Duration::from_secs(gate::OP_TTL_SECS), rx)
+        .await
+        .map_err(|_| AppError::new("SECURITY_TIMEOUT", "审批超时，操作已取消"))?
+        .map_err(|_| AppError::new("SECURITY_CHANNEL", "审批通道已关闭"))?;
+    if !approved {
+        return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未写入剪贴板"));
+    }
+    exec_clipboard_write(&text)
+}
+
+// ---------------------------------------------------------------------------
+// 单测（纯函数可测，Win32 调用走 #[cfg(windows)]）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // split_reg_path
+    #[test]
+    fn split_reg_path_full() {
+        let (root, sub) = split_reg_path("HKCU\\Software\\Microsoft").unwrap();
+        assert_eq!(root, "HKCU");
+        assert_eq!(sub, "Software\\Microsoft");
+    }
+
+    #[test]
+    fn split_reg_path_root_only() {
+        let (root, sub) = split_reg_path("HKLM").unwrap();
+        assert_eq!(root, "HKLM");
+        assert_eq!(sub, "");
+    }
+
+    #[test]
+    fn split_reg_path_empty() {
+        assert!(split_reg_path("").is_err());
+        assert!(split_reg_path("  ").is_err());
+    }
+
+    // format_value_by_type
+    #[test]
+    fn format_reg_dword() {
+        let data = 0u32.to_le_bytes().to_vec();
+        assert_eq!(format_value_by_type(4, &data), "0x00000000 (0)");
+    }
+
+    #[test]
+    fn format_reg_qword() {
+        let data = 0x1234u64.to_le_bytes().to_vec();
+        assert!(format_value_by_type(11, &data).contains("4660"));
+    }
+
+    #[test]
+    fn format_reg_sz() {
+        // "hi" as UTF-16 LE
+        let wide: Vec<u16> = "hi".encode_utf16().collect();
+        let data: Vec<u8> = wide.iter().flat_map(|&w| w.to_le_bytes()).collect();
+        assert_eq!(format_value_by_type(1, &data), "hi");
+    }
+
+    // CLIPBOARD_MAX_CHARS 截断逻辑
+    #[test]
+    fn clipboard_max_chars_is_reasonable() {
+        assert!(CLIPBOARD_MAX_CHARS >= 10_000);
+        assert!(CLIPBOARD_MAX_CHARS <= 1_000_000);
+    }
+}

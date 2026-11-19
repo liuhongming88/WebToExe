@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "8.4.26"
+version = "8.4.28"
 description = "WebToExeLhm - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExeLhm"]
 license = "AGPL-3.0"
@@ -78,6 +78,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
   "Win32_Security_Cryptography",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Registry",
+  "Win32_System_Ole",
 ] }
 # windows crate（与 webview2-com/tauri 同 0.62 版本）：SetParentWindow 等 WebView2 控制器
 # API 用的是 windows::Win32::Foundation::HWND（不是 windows-sys 的裸指针），故需直接依赖

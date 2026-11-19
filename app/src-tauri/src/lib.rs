@@ -348,6 +348,10 @@ pub fn run() {
             commands::build::save_output_as,
             commands::build::run_exe_probe,
             commands::build::run_test_cases,
+            // G07 产物探活统一裁决：编译通过 ≠ 产物可启动，输出 { ok, exitCode, aliveMs, windowTitle, reason }
+            builder::smoke::probe_artifact,
+            // G02 桌面动作结果验证：动作前后截图按区域比对像素变化
+            commands::computer_use_probe::verify_desktop_action,
             commands::gui_probe::capture_window_pixels,
             commands::app::get_app_info,
             commands::app::set_app_runtime_icon,
@@ -440,6 +444,9 @@ pub fn run() {
             commands::orchestrator::orchestrator_cancel,
             commands::orchestrator::resolve_ask_user,
             commands::plugins::get_plugins,
+            // G13 插件冒烟自检：已装列表不再有「未知状态」，输出 ok / needs_fix
+            commands::plugin_probe::probe_plugin,
+            commands::plugin_probe::probe_all_plugins,
             commands::plugins::install_plugin_zip,
             commands::plugins::install_plugin_from_url,
             commands::plugins::toggle_plugin,
@@ -513,6 +520,14 @@ pub fn run() {
             commands::computer_use::computer_key_chord,
             commands::computer_use::computer_foreground_window,
             commands::computer_use::computer_clipboard_write,
+            // P0 OS 工具（V8.4.28）：进程 / 注册表 / 剪贴板（新文件 computer_use_os.rs，不碰 B 的 computer_use.rs）
+            // 只读（ps_list / reg_read / clipboard_read）不审批；写（ps_kill / reg_write / clipboard_write）走 gate
+            commands::computer_use_os::ps_list,
+            commands::computer_use_os::ps_kill,
+            commands::computer_use_os::reg_read,
+            commands::computer_use_os::reg_write,
+            commands::computer_use_os::clipboard_read,
+            commands::computer_use_os::clipboard_write,
             // V8.3 眼手增强：UIA 语义快照（眼，只读）+ 按 ref 操作（手，P2 接安全门）
             commands::ui_tree::desktop_snapshot,
             commands::ui_tree::desktop_find,
