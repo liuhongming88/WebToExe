@@ -158,13 +158,15 @@ const skillOpen = ref(false);
 
 // ---------- 开发者模式中间标题颜色切换：绿色 / 白色 / 默认 ----------
 export type AccentScheme = "green" | "white" | "default";
-const ACCENT_KEY = "__wte_dev_title_accent";
+// v2：代码配色默认值从「蓝紫」改为「护眼绿」——用户要的是「代码绿 / 聊天白 / 说明蓝」的
+// 语义分色，代码块开箱就该是绿的；圆点仍可切纯白或蓝紫，各自的键名与旧版不冲突。
+const ACCENT_KEY = "__wte_dev_code_accent_v2";
 function readAccent(): AccentScheme {
   try {
     const v = localStorage.getItem(ACCENT_KEY);
-    if (v === "green" || v === "white") return v;
+    if (v === "green" || v === "white" || v === "default") return v;
   } catch {}
-  return "default";
+  return "green";
 }
 const accentScheme = ref<AccentScheme>(readAccent());
 function setAccent(s: AccentScheme) {
@@ -910,21 +912,21 @@ onUnmounted(() => {
   display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
   font-family: "Cascadia Mono", Consolas, monospace;
 }
-/* 系统状态 / 思考过程：灰色小字 */
-.ln.sys { color: #6e7d91; font-size: 11.5px; }
+/* 语义分色：说明 = 蓝 / 聊天正文 = 白 / 代码 = 绿（代码走 accent，默认护眼绿） */
+.ln.sys { color: #79a9e6; font-size: 11.5px; }
 .ln.req { color: #4d8dff; font-weight: 700; }
-.ln.stream { color: #9fb6cd; }
+.ln.stream { color: #e6edf3; }
 .ln.ok { color: #3fb950; }
 /* 自动降级提示：黄字，不当作错误打断用户 */
 .ln.warn { color: #d6a23a; }
 .ln.err { color: #ff6b6b; }
 .cursor { color: #4d8dff; }
 
-/* —— 流式 Markdown：正文低调灰，代码块独立深色卡片 —— */
-.md { color: #8b98ab; font-size: 12.5px; line-height: 1.62; }
+/* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */
+.md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
 /* 活跃流式行：纯文本 pre-wrap，避开每批 SSE 都触发 markdown+hljs 全量解析 */
 .stream-plain {
-  color: #8b98ab; font-size: 12.5px; line-height: 1.62;
+  color: #e6edf3; font-size: 12.5px; line-height: 1.62;
   white-space: pre-wrap; word-break: break-all;
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;
@@ -984,6 +986,10 @@ onUnmounted(() => {
   background: transparent; padding: 0; font-size: 12.5px; line-height: 1.6;
   white-space: pre-wrap !important; word-break: break-all !important; max-width: 100%;
 }
+/* 高亮库没认出的语言：代码整体按 accent 的绿走，不留在聊天正文的白色里 */
+.dev[data-accent="green"] .md :deep(pre.code-card code:not(.hljs)) { color: #c7ffd8; }
+.dev[data-accent="white"] .md :deep(pre.code-card code:not(.hljs)) { color: #e6edf3; }
+.dev[data-accent="default"] .md :deep(pre.code-card code:not(.hljs)) { color: #a5d6ff; }
 /* highlight.js 令牌配色：默认（蓝紫基调）+ 护眼绿覆盖 */
 .md :deep(.hljs-keyword), .md :deep(.hljs-built_in), .md :deep(.hljs-selector-tag) { color: #79c0ff; }
 .md :deep(.hljs-type), .md :deep(.hljs-class .hljs-title), .md :deep(.hljs-title.class_) { color: #79c0ff; }
