@@ -1383,6 +1383,21 @@ export const useDevmodeStore = defineStore("devmode", {
         // 用户以为「做完给我一份结论」没执行。有内容就分行打出来。
         const conclusion = (loop.content ?? "").trim();
         if (conclusion) {
+          // 先做磁盘核对：结论里点名的源码文件必须真的在本轮落盘清单里，
+          // 否则就是「照需求措辞复述」的假话（真机 11-19：结论说建了 snake.cpp，
+          // 磁盘只有 main.cpp）。发现不符就在结论前面显式纠正，绝不让它蒙混。
+          const mentioned = [...conclusion.matchAll(/([A-Za-z0-9_./\\-]+\.(?:cpp|cc|cxx|h|hpp|py|html?|js|ts|vue))(?![A-Za-z0-9_])/g)]
+            .map((m) => m[1].replace(/\\/g, "/"))
+            .filter((p) => p.includes("/") || /\.(cpp|py|html?)$/i.test(p));
+          const realSet = new Set(files.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "")));
+          const realTail = (p: string) => [...realSet].some((r) => r === p || r.endsWith("/" + p) || p.endsWith("/" + r.split("/").pop()));
+          const fake = [...new Set(mentioned.filter((p) => !realTail(p)))];
+          if (fake.length) {
+            this.log(
+              "warn",
+              `⚠️ 结论与磁盘不符：提到 ${fake.join("、")}，本轮实际落盘 ${files.length ? files.join("、") : "（无源码写入）"}；以下以磁盘为准`,
+            );
+          }
           for (const line of conclusion.split(/\r?\n/).slice(0, 60)) {
             this.log("sys", line);
           }
