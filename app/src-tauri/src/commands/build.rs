@@ -344,11 +344,13 @@ pub async fn prepare_project_src(
     entry: Option<String>,
 ) -> Result<PrepareSrcResult, AppError> {
     let root_path = crate::security::validate_project_root(&root)?;
-    let removed = prepare_src_blocking(&root_path, &language)
-        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))?;
+    // 先改名再清理：清理会按语言把其它语言的源码移进备份，main.cpp 很可能就是被
+    // 清走的那个（skills.language 残留 html 的历史问题），先改名能保住入口文件。
     let renamed = entry
         .as_deref()
         .and_then(|e| rename_entry_source(&root_path.join("src"), e));
+    let removed = prepare_src_blocking(&root_path, &language)
+        .map_err(|e| AppError::new("PREPARE_SRC_FAILED", format!("清理旧源码失败：{e}")))?;
     Ok(PrepareSrcResult { removed, entry: renamed })
 }
 

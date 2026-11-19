@@ -1187,9 +1187,13 @@ export const useDevmodeStore = defineStore("devmode", {
         }
         if (!modifying) {
           try {
+            // 需求点名了 snake.cpp 这类 C++ 入口时，清理语言必须按 cpp 走 ——
+            // 否则技能状态残留 html 会把 src/main.cpp 当「其它语言残留」搬进备份，
+            // 连改名都救不回来（真机 11-19 09:41 的教训）。
+            const langForPrep = wantedNow ? "cpp" : skills.language;
             const prep = await api.prepareProjectSrc(
               root,
-              skills.language,
+              langForPrep,
               wantedNow ? `${wantedNow}.cpp` : undefined,
             );
             if (prep.removed > 0) {
@@ -1197,6 +1201,9 @@ export const useDevmodeStore = defineStore("devmode", {
             }
             if (prep.entry) {
               this.log("sys", `[FS] 入口源文件名跟随需求：src/${prep.entry}`);
+            } else if (wantedNow) {
+              // 不假称改过：需求点名了文件名但磁盘上没有可改的 main.cpp，如实说。
+              this.log("warn", `[FS] 入口源文件未能命名为 src/${wantedNow}.cpp（磁盘上没有 src/main.cpp 可改名），将按模型实际写入的文件为准`);
             }
           } catch (e) {
             this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
