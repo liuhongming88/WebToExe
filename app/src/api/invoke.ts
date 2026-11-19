@@ -2231,6 +2231,10 @@ export const api = {
   /** 📡 Token 雷达（隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON →
    *  落盘 free_tokens.json → 合并回活动列表。安全红线：不抓 AIHOT；节流 300s。 */
   welfareRadar: () => invoke<WelfareRadarDto>("welfare_radar"),
+  /** 用户画像持久化：首次安装 Onboarding 问答采集（年纪/身份/用途/平台偏好），
+   *  落盘 %APPDATA%/WebToExeLhm/profile.json，重启不丢。 */
+  profileLoad: () => invoke<UserProfile>("profile_load"),
+  profileSave: (profile: UserProfile) => invoke<{ ok: boolean }>("profile_save", { profile }),
   /** V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key、零体积增量）。
    *  纯 HTTP 无状态 JSON-RPC tools/call；limit 默认 10 上限 50；type/category/tag/cursor 可选。 */
   promptSearch: (args: {
@@ -2535,6 +2539,22 @@ export interface UiStyleOutcome {
   raw: string;
   source: string;
   message: string;
+}
+
+/** 用户画像（首次安装 Onboarding 问答采集，可选填写） */
+export interface UserProfile {
+  /** 年龄段："0-9" | "10-17" | "18-30" | "31-60" | "60+" */
+  age: string | null;
+  /** 身份："student" | "developer" | "professional" | "casual" */
+  role: string | null;
+  /** 主要用途："play" | "learn" | "game_dev" | "software_dev" | "coding" */
+  usage: string | null;
+  /** 平台偏好："web" | "desktop" | "mobile" */
+  platform: string | null;
+  /** 采集时间（ISO 8601） */
+  createdAt: string | null;
+  /** 是否已完成画像 */
+  done: boolean;
 }
 
 /**

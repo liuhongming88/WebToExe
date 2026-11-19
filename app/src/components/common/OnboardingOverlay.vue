@@ -16,6 +16,37 @@ import { useToastStore } from "../../stores/toast";
 import { useLayoutStore } from "../../stores/layout";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useAgentNameStore, DEFAULT_AGENT_NAME } from "../../stores/agentName";
+import { useProfileStore } from "../../stores/profile";
+import { useKidmodeStore } from "../../stores/kidmode";
+import { useSkillsStore } from "../../stores/skills";
+import { runProfileDetect, type DetectResult } from "../../utils/profileDetect";
+
+/** 画像选项常量（与 profile store 对齐） */
+const AGE_OPTIONS = [
+  { label: "10 岁以下", value: "0-9" },
+  { label: "10-17 岁", value: "10-17" },
+  { label: "18-30 岁", value: "18-30" },
+  { label: "31-60 岁", value: "31-60" },
+  { label: "60 岁以上", value: "60+" },
+] as const;
+const ROLE_OPTIONS = [
+  { label: "学生", value: "student" },
+  { label: "开发者", value: "developer" },
+  { label: "职场人士", value: "professional" },
+  { label: "休闲使用", value: "casual" },
+] as const;
+const USAGE_OPTIONS = [
+  { label: "玩 / 娱乐", value: "play" },
+  { label: "学习", value: "learn" },
+  { label: "做游戏", value: "game_dev" },
+  { label: "做软件", value: "software_dev" },
+  { label: "编程", value: "coding" },
+] as const;
+const PLATFORM_OPTIONS = [
+  { label: "网页", value: "web" },
+  { label: "桌面", value: "desktop" },
+  { label: "手机", value: "mobile" },
+] as const;
 
 const STEPS = [
   { id: "doubao", name: "豆包" },
@@ -29,11 +60,24 @@ const webchat = useWebchatStore();
 const toast = useToastStore();
 const theme = useThemeStore();
 const agentName = useAgentNameStore();
+const profile = useProfileStore();
+const kidmode = useKidmodeStore();
+const skills = useSkillsStore();
 const stepIndex = ref(0);
 const busy = ref(false);
 
 /** 智能体命名输入框（可选，留空默认） */
 const nameInput = ref(agentName.displayName === DEFAULT_AGENT_NAME ? "" : agentName.displayName);
+
+/** 画像问答输入框（可选，留空跳过；保存时写 profile store） */
+const profileAge = ref(profile.profile.age ?? "");
+const profileRole = ref(profile.profile.role ?? "");
+const profileUsage = ref(profile.profile.usage ?? "");
+const profilePlatform = ref(profile.profile.platform ?? "");
+
+/** 画像检测结果（保存后展示） */
+const detectResults = ref<DetectResult[]>([]);
+const detectRunning = ref(false);
 
 /** 全局可见性：引导未完成 且 不在开发者模式（互斥铁律） */
 const visible = computed(() => layout.onboardVisible && !dev.enabled);
@@ -53,6 +97,73 @@ function saveAgentName() {
     agentName.set(clean);
     toast.push(`智能体大脑已命名为「${clean}」`, 4000);
   }
+}
+
+/** 按画像应用默认推荐（可改，不强制；用户后续可在设置页调整） */
+async function applyProfileDefaults() {
+  const mode = profile.mode;
+  // 儿童画像 → 自动开儿童模式 + 锁 kid_game_ui 技能
+  if (mode === "kid" && !kidmode.enabled) {
+    await kidmode.set(true);
+    toast.push("已为你开启儿童极简模式（马卡龙配色 H5 游戏）", 5000);
+  }
+  // 开发者画像 → 推荐技能（不自动切换，只在设置页显示推荐）
+  if (mode === "professional") {
+    const recSkills = profile.skills;
+    if (recSkills.length > 0) {
+      toast.push(`推荐技能：${recSkills.join("、")}（可在技能中心查看）`, 5000);
+    }
+  }
+  // 学生画像 → 推荐入门技能
+  if (mode === "guide") {
+    const recSkills = profile.skills;
+    if (recSkills.length > 0) {
+      toast.push(`推荐入门技能：${recSkills.join("、")}（可在技能中心查看）`, 5000);
+    }
+  }
+}
+
+/** 保存用户画像 + 触发针对性环境检测 + 应用默认推荐 */
+async function saveProfile() {
+  detectRunning.value = true;
+  profile.update({
+    age: profileAge.value || null,
+    role: profileRole.value || null,
+    usage: profileUsage.value || null,
+    platform: profilePlatform.value || null,
+  });
+  profile.markDone();
+  await profile.save();
+  // 按画像执行针对性检测（3-5 项，10 秒内完成）
+  try {
+    detectResults.value = await runProfileDetect(profile.profile);
+  } catch {
+    detectResults.value = [];
+  }
+  // 按画像应用默认推荐（可改，不强制）
+  try {
+    await applyProfileDefaults();
+  } catch {
+    /* 默认推荐失败不阻塞主流程 */
+  }
+  detectRunning.value = false;
+  if (profile.isDone && detectResults.value.length > 0) {
+    const okCount = detectResults.value.filter((r) => r.state === "ok").length;
+    const warnCount = detectResults.value.filter((r) => r.state === "warn").length;
+    const failCount = detectResults.value.filter((r) => r.state === "fail").length;
+    if (failCount > 0) {
+      toast.push(`环境检测：${failCount} 项需处理，请查看下方建议`, 6000);
+    } else if (warnCount > 0) {
+      toast.push(`环境检测：${warnCount} 项需关注，建议处理`, 6000);
+    } else {
+      toast.push(`环境检测：${okCount} 项全部就绪 ✓`, 4000);
+    }
+  }
+}
+
+/** 推荐模式 → 人类可读标签 */
+function modeLabel(m: "kid" | "professional" | "guide"): string {
+  return m === "kid" ? "儿童极简模式" : m === "professional" ? "专业开发模式" : "引导入门模式";
 }
 
 onMounted(async () => {
@@ -80,6 +191,8 @@ async function next() {
   }
   // 保存智能体命名（留空则不写，保持默认）
   saveAgentName();
+  // 保存用户画像（留空则跳过该字段；完成后触发针对性检测 + 默认推荐）
+  await saveProfile();
   // 全局完成：写 localStorage + 关闭遮罩（走 store，不再本地散落）
   layout.markOnboardDone();
   // 蒙层存在期间可能污染 CSS 变量：消失前强制重新挂一遍主题，确保专业模式样式干净
@@ -105,6 +218,56 @@ async function next() {
           placeholder="默认 WebToExeLhm"
           maxlength="20"
         />
+      </div>
+      <!-- 用户画像问答（可选，留空跳过；保存时写 profile store → 针对性检测 + 默认推荐） -->
+      <div class="profile-section">
+        <div class="profile-title">📋 告诉我你更多，我推荐更准</div>
+        <div class="profile-grid">
+          <div class="profile-item">
+            <label class="profile-label">你多大？</label>
+            <select v-model="profileAge" class="profile-select">
+              <option value="">跳过</option>
+              <option v-for="o in AGE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+            </select>
+          </div>
+          <div class="profile-item">
+            <label class="profile-label">你的身份？</label>
+            <select v-model="profileRole" class="profile-select">
+              <option value="">跳过</option>
+              <option v-for="o in ROLE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+            </select>
+          </div>
+          <div class="profile-item">
+            <label class="profile-label">主要拿来干什么？</label>
+            <select v-model="profileUsage" class="profile-select">
+              <option value="">跳过</option>
+              <option v-for="o in USAGE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+            </select>
+          </div>
+          <div class="profile-item">
+            <label class="profile-label">主要在哪用？</label>
+            <select v-model="profilePlatform" class="profile-select">
+              <option value="">跳过</option>
+              <option v-for="o in PLATFORM_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <!-- 画像检测结果（检测完成后展示） -->
+      <div v-if="detectResults.length > 0" class="detect-section">
+        <div class="detect-title">🔍 环境检测结果</div>
+        <div class="detect-list">
+          <div v-for="r in detectResults" :key="r.id" class="detect-row" :class="r.state">
+            <span class="detect-icon">
+              {{ r.state === "ok" ? "✅" : r.state === "warn" ? "⚠️" : r.state === "fail" ? "❌" : "⏭️" }}
+            </span>
+            <div class="detect-main">
+              <div class="detect-label">{{ r.label }}</div>
+              <div v-if="r.detail" class="detect-detail">{{ r.detail }}</div>
+              <div v-if="r.advice" class="detect-advice">{{ r.advice }}</div>
+            </div>
+          </div>
+        </div>
       </div>
       <p class="tip">
         <template v-if="stepIndex === 0">
@@ -149,6 +312,33 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 }
 .name-input:focus { border-color: #51cf66; }
 .name-input::placeholder { color: var(--text-muted); opacity: 0.6; }
+/* 用户画像问答 */
+.profile-section { margin: 16px 0 0; text-align: left; }
+.profile-title { font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 10px; }
+.profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+.profile-item { display: flex; flex-direction: column; gap: 4px; }
+.profile-label { font-size: 11.5px; color: var(--text-muted); }
+.profile-select {
+  padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color);
+  background: var(--bg-panel); color: var(--text-main); font-size: 13px;
+  outline: none; cursor: pointer; transition: border-color 0.15s;
+}
+.profile-select:focus { border-color: #51cf66; }
+/* 画像检测结果 */
+.detect-section { margin: 16px 0 0; text-align: left; }
+.detect-title { font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 10px; }
+.detect-list { display: flex; flex-direction: column; gap: 8px; }
+.detect-row {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px;
+  background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 8px;
+}
+.detect-row.warn { border-color: rgba(255, 193, 7, 0.35); }
+.detect-row.fail { border-color: rgba(248, 81, 73, 0.35); }
+.detect-icon { flex-shrink: 0; font-size: 16px; line-height: 1.4; }
+.detect-main { flex: 1; min-width: 0; }
+.detect-label { font-size: 13px; color: var(--text-main); font-weight: 600; }
+.detect-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+.detect-advice { font-size: 11.5px; color: #fbbf24; margin-top: 4px; }
 .tip { margin: 0 0 24px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
 .tip b { color: var(--text-main); }
 .done {

@@ -558,6 +558,9 @@ pub fn run() {
             commands::welfare::welfare_sync,
             commands::welfare::welfare_verify,
             commands::welfare::welfare_radar,
+            // 用户画像持久化（首次安装 Onboarding 问答 → 针对性检测 + 默认推荐）
+            commands::profile::profile_load,
+            commands::profile::profile_save,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，

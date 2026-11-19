@@ -25,6 +25,7 @@ pub mod external_tools;
 pub mod patch;
 pub mod plugins;
 pub mod plugin_probe;
+pub mod profile;
 pub mod prompt_mcp;
 pub mod remote_link;
 pub mod scrapling_bridge;
