@@ -110,6 +110,27 @@ function dirOfPath(p: string): string {
   return idx > 0 ? p.slice(0, idx) : p;
 }
 
+export type DevAnalysisTarget = { path: string; kind: "dir" | "file" };
+
+/**
+ * 读取 DevTerminal「＋ 本次操作目标」附加的结构化路径。
+ * 只认这个明确区块，避免把普通聊天里的盘符误当分析目标。
+ */
+export function extractDevAnalysisTarget(text: string): DevAnalysisTarget | null {
+  const block = /【本次操作目标】([\s\S]*?)(?:\n（本次请求只针对上述目标|$)/.exec(text)?.[1] ?? "";
+  const m = /^[ \t]*-[ \t]*(项目目录|文件)[：:][ \t]*(.+?)[ \t]*$/m.exec(block);
+  if (!m) return null;
+  return {
+    kind: m[1] === "项目目录" ? "dir" : "file",
+    path: m[2].trim().replace(/^\\\\\?\\/, ""),
+  };
+}
+
+/** 已明确附加目录/文件的分析请求：直接读源码，绝不打开资源管理器截图。 */
+export function isTargetedSourceAnalysis(text: string): boolean {
+  return !!extractDevAnalysisTarget(text) && isAnalyzeIntent(text);
+}
+
 
 /** 每次请求都带上的环境约束：避免网关生成 Linux 专有库 / 第三方图形库（分析类请求可纯文本） */
 const CONSTRAINT = [
@@ -491,11 +512,11 @@ async function buildLocalProjectContext(root: string): Promise<string> {
     // 的真实源码注入上下文，而不是得到「暂无源码文件」让模型反过来瞎问。
     bundle = await api.readProjectSourcesAll(root);
   } catch {
-    return "\n【当前项目本地上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
+    return "\n【本地项目分析上下文】\n项目目录：" + root + "\n文件列表：（项目源码读取失败）\n";
   }
   const header = [
     "",
-    "【当前项目本地上下文】",
+    "【本地项目分析上下文】",
     `项目目录：${root}`,
   ];
   if (!bundle.files.length) {
@@ -522,6 +543,26 @@ async function buildLocalProjectContext(root: string): Promise<string> {
       : "",
     "",
   ].join("\n");
+}
+
+/** 单个附加文件的分析上下文：直接读文本，不经过桌面 / 截图。 */
+async function buildLocalFileContext(path: string): Promise<string> {
+  const header = ["", "【本地文件分析上下文】", `文件：${path}`];
+  try {
+    const preview = await api.previewLocalFile(path);
+    if (preview.kind !== "text" || !preview.text?.trim()) {
+      return [...header, "内容：（该文件不是可读取的文本 / 源码文件）", ""].join("\n");
+    }
+    return [
+      ...header,
+      "内容：",
+      preview.text,
+      preview.truncated ? "（文件过大，内容已截断）" : "",
+      "",
+    ].join("\n");
+  } catch {
+    return [...header, "内容：（文件读取失败）", ""].join("\n");
+  }
 }
 
 /** 终端单次流式输出上限（字符） */
@@ -1417,24 +1458,27 @@ export const useDevmodeStore = defineStore("devmode", {
       // 知识技能（book_to_skill）：只写 Markdown，不编译。必须放在代码闭环之前，
       // 否则写出的 SKILL.md / chapters 会被当成源码项目去编译。
       if (useSkillsStore().current === "book_to_skill") return this.knowledge(req);
+      const targetedAnalysis = isTargetedSourceAnalysis(req);
       const execMode = classifyExecutionMode(req);
-      if (execMode === "desktop") return this.operate(req);
+      // 明确附加了项目目录/文件且要求分析：路径只是读取目标，不是「操作桌面」指令。
+      // 必须直走源码分析通道，绝不能打开资源管理器、截图或点击窗口。
+      if (execMode === "desktop" && !targetedAnalysis) return this.operate(req);
       // 效率工具类诉求：不写代码，但要真实调用 everything_search / upscale_image /
       // tailscale_status 等工具。不能被 CHAT 短路成只回话。
       const utility = !WANTS_CODE_RE.test(req) && UTILITY_INTENT_RE.test(req);
       if (utility) await useSkillsStore().preload("windows_toolbox");
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
-      if (!utility && isPureChatTurn(req)) {
+      if (!utility && !targetedAnalysis && isPureChatTurn(req)) {
         await this.chatOnly(req);
         return true;
       }
       const intent = utility ? "CREATE" : classifyUserIntent(req);
-      if (!utility && intent === "CHAT") {
+      if (!utility && !targetedAnalysis && intent === "CHAT") {
         await this.chatOnly(req);
         return true;
       }
-      if (intent === "ANALYZE") {
+      if (targetedAnalysis || intent === "ANALYZE") {
         await this.generate(req);
         return true;
       }
@@ -1895,22 +1939,42 @@ export const useDevmodeStore = defineStore("devmode", {
         // #1/#2 上下文组装：分析意图自动注入本地项目源码；检测到远程仓库 URL 则抓取页面文本。
         // 必须在拼 Prompt 之前完成，保证「用户只打一句也能看到当前代码情况」。
         const analyze = isAnalyzeIntent(req);
+        const analysisTarget = extractDevAnalysisTarget(req);
+        // 附加目标优先于左侧构建项目：用户明确说了「本次只分析这个目录/文件」。
+        // 这里只读目标，绝不改 project.root，也不初始化 / 清理任何项目。
+        const analysisRoot = analysisTarget
+          ? analysisTarget.kind === "dir"
+            ? analysisTarget.path
+            : dirOfPath(analysisTarget.path)
+          : project.root;
         let localCtx = "";
-        if (analyze && project.root) {
+        if (analyze && analysisRoot) {
           // 项目目录体检（第一只眼睛）：选错目录 / 空目录当场阻断，
-          // 不让模型拿到空上下文后反过来追问用户一堆无关问题。
-          const probe = await project.probe();
+          // 不让模型拿到空上下文后反过来追问用户一堆无关问题。单文件目标无需体检整个目录。
+          const probe = analysisTarget?.kind === "file"
+            ? null
+            : analysisTarget
+              ? await api.probeProjectRoot(analysisRoot).catch(() => null)
+              : await project.probe();
           if (probe && (probe.looksLikeInstallDir || probe.sourceFiles === 0)) {
             this.log(
               "warn",
-              `[CTX] 项目目录体检未通过：${probe.reason}（扫到 ${probe.sourceFiles} 个源码文件，顶层 ${probe.topEntries} 项）。请点左侧「切换项目」重新选择真实项目目录后再分析。`,
+              `[CTX] 分析目录体检未通过：${probe.reason}（扫到 ${probe.sourceFiles} 个源码文件，顶层 ${probe.topEntries} 项）。请选择真实项目源码目录后再分析。`,
             );
             return;
           }
-          localCtx = await buildLocalProjectContext(project.root);
-          if (localCtx) this.log("sys", `[CTX] 已自动注入当前项目本地上下文（${project.root}）`);
-          else this.log("warn", `[CTX] 目录体检通过但本地上下文为空：平台当前只能注入 C++/Python 源码（${probe?.sourceFiles ?? 0} 个源码文件未能进入上下文）`);
-        } else if (analyze && !project.root) {
+          localCtx = analysisTarget?.kind === "file"
+            ? await buildLocalFileContext(analysisTarget.path)
+            : await buildLocalProjectContext(analysisRoot);
+          if (localCtx) {
+            this.log(
+              "sys",
+              `[CTX] 已直接读取${analysisTarget ? "本次操作目标" : "当前项目"}的目录结构与源码（${analysisRoot}），不经过桌面截图`,
+            );
+          } else {
+            this.log("warn", `[CTX] 本地上下文为空：${analysisRoot}`);
+          }
+        } else if (analyze && !analysisRoot) {
           this.log("warn", "[CTX] 尚未选择项目目录，跳过本地源码注入（点左侧「切换项目」后再分析）");
         }
         let repoCtx = "";

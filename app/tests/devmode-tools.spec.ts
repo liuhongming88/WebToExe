@@ -13,6 +13,20 @@ const LOOP = vi.hoisted(() => ({
 }));
 const DEV_CHAT = vi.hoisted(() => vi.fn(async () => ({ ok: true, content: "", tool_calls: [], model: "dev-gw" })));
 const GENERATE_FALLBACK = vi.hoisted(() => vi.fn(async () => {}));
+const READ_ALL = vi.hoisted(() =>
+  vi.fn(async (_root: string) => ({
+    files: [{ path: "app/src/main.ts", code: "export const ok = true;", bytes: 24 }],
+    truncated: false,
+  })),
+);
+const PROBE_ROOT = vi.hoisted(() =>
+  vi.fn(async (_root: string) => ({
+    looksLikeInstallDir: false,
+    sourceFiles: 1,
+    topEntries: 2,
+    reason: "",
+  })),
+);
 const EXECUTE_TOOL = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/stores/toolLoop", () => ({
@@ -47,6 +61,8 @@ vi.mock("../src/api/invoke", () => ({
     devChatWithTools: DEV_CHAT,
     prepareProjectSrc: async () => ({ removed: CLEANED.n, entry: null }),
     generateDevCode: async () => ({ ok: true, code: "", text: "这是纯聊天回复", model: "dev-gw", note: "" }),
+    readProjectSourcesAll: READ_ALL,
+    probeProjectRoot: PROBE_ROOT,
     readProjectFiles: async (_root: string, paths: string[]) => ({
       files: paths.map((p) => ({ path: p, code: "int main(){return 0;}", bytes: 20 })),
       truncated: false,
@@ -145,7 +161,7 @@ vi.mock("../src/stores/requirement", async (importOriginal) => {
 });
 
 // 真实 store（Pinia），用于替换 generate 为 spy 以断言回退
-import { useDevmodeStore } from "../src/stores/devmode";
+import { extractDevAnalysisTarget, useDevmodeStore } from "../src/stores/devmode";
 import { useTaskQueueStore } from "../src/stores/taskQueue";
 
 describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
@@ -168,9 +184,49 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
         : { ok: false, tool: "compile", error: { code: "EXEC_FAILED", message: "构建失败" }, elapsedMs: 1 };
     });
     GENERATE_FALLBACK.mockClear();
+    READ_ALL.mockClear();
+    PROBE_ROOT.mockClear();
     ARTIFACTS.list = [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 1 }];
     CLEANED.n = 0;
     LOOP.calls.length = 0;
+  });
+
+  it("附加项目目录的分析请求直接读源码，不进资源管理器 / 桌面截图", async () => {
+    const store = useDevmodeStore();
+    const operate = vi.spyOn(store, "operate").mockImplementation(async () => true);
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    const req = [
+      "分析一下当前项目",
+      "",
+      "【本次操作目标】",
+      "- 项目目录：D:\\WebToExe 工业级多智能体工作台",
+      "（本次请求只针对上述目标；不要改动左侧「新建项目」里的当前构建项目）",
+    ].join("\n");
+    expect(extractDevAnalysisTarget(req)).toEqual({
+      kind: "dir",
+      path: "D:\\WebToExe 工业级多智能体工作台",
+    });
+    const ok = await store.generateWithTools(req);
+    expect(ok).toBe(true);
+    expect(operate).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledWith(req);
+  });
+
+  it("分析上下文读取附加目标目录，而不是左侧当前构建项目", async () => {
+    const store = useDevmodeStore();
+    const target = "D:\\WebToExe 工业级多智能体工作台";
+    const req = [
+      "分析一下当前项目",
+      "",
+      "【本次操作目标】",
+      `- 项目目录：${target}`,
+      "（本次请求只针对上述目标；不要改动左侧「新建项目」里的当前构建项目）",
+    ].join("\n");
+    await store.generate(req);
+    expect(PROBE_ROOT).toHaveBeenCalledWith(target);
+    expect(READ_ALL).toHaveBeenCalledWith(target);
+    expect(READ_ALL).not.toHaveBeenCalledWith("D:/proj");
+    expect(store.lines.some((l) => l.text.includes("已直接读取本次操作目标"))).toBe(true);
   });
 
   it("以 expectBuild:true 调 runModelToolLoop，并把 chat 接到开发者网关", async () => {
