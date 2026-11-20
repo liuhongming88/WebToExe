@@ -13,12 +13,16 @@ mod exe_analysis;
 mod ext_env;
 mod gitee_tokens;
 pub mod gateway;
+/// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
+mod kernel;
 mod memory;
 mod model_stats;
 mod orchestrator;
 mod plugin_runtime;
 mod publish;
 mod reports;
+/// L6 P0 路由：任务难度打分 → 模型档位（当前只入库，未接线）
+mod route;
 mod security;
 mod skills;
 pub mod tool_error;
