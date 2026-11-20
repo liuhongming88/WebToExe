@@ -5527,7 +5527,7 @@ dependencies = [
 
 [[package]]
 name = "web-to-exe"
-version = "8.4.33"
+version = "8.4.34"
 dependencies = [
  "axum",
  "base64 0.22.1",
