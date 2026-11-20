@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use crate::route::complexity::ModelTier;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 失败分类：决定「换策略」时给什么提示
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,7 +35,7 @@ pub enum ErrorClass {
 }
 
 /// 升级阶梯阈值（默认 2 / 3 / 4 / 5）
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReflectThresholds {
     pub strategy: u32,

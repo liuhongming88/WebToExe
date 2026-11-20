@@ -2361,6 +2361,19 @@ where
     let mut loaded_skills: HashSet<String> = HashSet::new();
     let mut log: Vec<String> = Vec::new();
     let mut turns = 0usize;
+    // —— L6 P0 接线（`%APPDATA%/WebToExeLhm/budget.json`，默认 enabled=false）——
+    // 关闭时下面每个 L6 分支都不走，循环逐字保持旧行为（可一键回退）。
+    // 打开后：判停交给 TaskBudget（轮次/墙钟/金额），失败交给 Reflector 升级阶梯。
+    // 注意：本轮不记 Token —— `call_brain` 只返回文本，上游 usage 未透传；
+    // 因此 `maxTokens` 形同虚设，只对轮次 / 墙钟 / 金额三维生效（账本里 tokens=0 如实记录）。
+    let kcfg = crate::kernel::config::load();
+    let mut kbudget: Option<crate::kernel::budget::TaskBudget> = kcfg
+        .enabled
+        .then(|| crate::kernel::budget::TaskBudget::new(kcfg.limits));
+    let mut kreflect = crate::kernel::reflect::Reflector::new(kcfg.reflect);
+    let mut ktier = crate::route::complexity::ModelTier::Mid;
+    // 本轮的升级提示（换策略 / 拆任务 / 升档），下一轮 user prompt 前缀注入
+    let mut escalation_hint: Option<String> = None;
     // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复修不好同一处错误。
     // 错误键用 `file:line:message` 归一化，跨轮次稳定，才能识别"同一报错"。
     let mut guardian = crate::orchestrator::Guardian::new(2);
@@ -2386,7 +2399,22 @@ where
                 return Err(AppError::new("ORCH_CANCELED", "主脑任务已取消"));
             }
         }
-        if turns >= max_turns {
+        if let Some(b) = kbudget.as_mut() {
+            use crate::kernel::budget::BudgetVerdict;
+            if let BudgetVerdict::Exhausted(dim) = b.tick_round() {
+                let snap = b.snapshot();
+                let msg = format!(
+                    "任务预算耗尽（{:?}）：已用 {} 轮 / {} 秒，最高维度占用 {:.0}%。已停止，\
+                     调大 %APPDATA%/WebToExeLhm/budget.json 的 limits 后可重试。",
+                    dim,
+                    snap.spent.rounds,
+                    snap.spent.wall_ms / 1000,
+                    snap.ratio * 100.0
+                );
+                record_kernel_ledger(&kcfg, req, Some(snap), root, false, "budgetExhausted", ktier);
+                return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", msg));
+            }
+        } else if turns >= max_turns {
             return Err(AppError::new(
                 "ORCH_MAX_TURNS",
                 format!("主脑超过最大轮次 {max_turns}，已熔断"),
@@ -2752,6 +2780,9 @@ where
             let line = format!("[主脑动作] {kind} -> [结束] {message}");
             log.push(line.clone());
             on_event("log", path, line);
+            // L6：成功即阶梯清零 + 记一条账本（关闭时函数内部直接 return）
+            kreflect.on_success();
+            record_kernel_ledger(&kcfg, req, kbudget.as_ref().map(|b| b.snapshot()), root, true, "finished", ktier);
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: None,
@@ -2792,6 +2823,9 @@ where
             let line = format!("[主脑动作] {verb} {path} -> [编译] 成功{desc}");
             log.push(line.clone());
             on_event("log", path, line);
+            // L6：编译通过 = 真进展，阶梯清零 + 记账本
+            kreflect.on_success();
+            record_kernel_ledger(&kcfg, req, kbudget.as_ref().map(|b| b.snapshot()), root, true, "finished", ktier);
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: outcome.exe_path,
@@ -2800,9 +2834,44 @@ where
             });
         }
 
-        // 编译失败：Guardian 判定连续同一报错 → 达 2 次立即熔断，不再让主脑撞同一堵墙
+        // 编译失败：L6 开启 → 反思升级阶梯（换策略→升档→拆任务→上报）；
+        // 关闭 → 旧 Guardian 连续同一报错 2 次直接熔断（逐字保留，行为不变）。
         let feedback = crate::orchestrator::clean_stderr(&outcome.stderr);
-        if guardian.record_failure(crate::orchestrator::guardian_compile_key(
+        if kbudget.is_some() {
+            let key = crate::orchestrator::guardian_compile_key(&outcome.stderr);
+            let (esc, refl) = kreflect.on_failure(
+                crate::kernel::reflect::ErrorClass::Compile,
+                &key,
+                &feedback,
+            );
+            if let crate::kernel::reflect::Escalation::GiveUp(reason) = &esc {
+                let line = format!("[主脑动作] {verb} {path} -> [L6 上报] {reason}");
+                log.push(line.clone());
+                on_event("log", path, line);
+                record_kernel_ledger(
+                    &kcfg,
+                    req,
+                    kbudget.as_ref().map(|b| b.snapshot()),
+                    root,
+                    false,
+                    "giveUp",
+                    ktier,
+                );
+                return Err(AppError::new("ORCH_L6_GIVEUP", reason.clone()));
+            }
+            if let crate::kernel::reflect::Escalation::EscalateModel(t) = &esc {
+                // 只记录"该升档了"：是否真切强模型由付费授权决定，本内核不静默扣费
+                ktier = *t;
+            }
+            let hint = escalation_hint_for(&esc, &refl.diagnosis);
+            if !hint.is_empty() {
+                let head = hint.lines().next().unwrap_or("").to_string();
+                let line = format!("[主脑动作] {verb} {path} -> [L6 阶梯 第 {} 次] {head}", refl.streak);
+                log.push(line.clone());
+                on_event("log", path.clone(), line);
+                escalation_hint = Some(hint);
+            }
+        } else if guardian.record_failure(crate::orchestrator::guardian_compile_key(
             &outcome.stderr,
         )) {
             let line = format!(
@@ -2828,7 +2897,11 @@ where
         // 历史修复召回：error_fixes 库里有与本次报错特征匹配的历史修复时，
         // 作为【历史修复经验】前缀注入 user prompt，让主脑不再是「盲改」——
         // 它能先看到上次同类错误是怎么修好的，再决定 write_file / apply_patch。
-        let user_prompt = crate::orchestrator::build_brain_user_prompt(req, Some(&feedback));
+        let mut user_prompt = crate::orchestrator::build_brain_user_prompt(req, Some(&feedback));
+        // L6 升级提示（换策略 / 拆任务 / 升档）作为下一轮最前面的指令注入
+        if let Some(hint) = escalation_hint.take() {
+            user_prompt = format!("{hint}\n\n{user_prompt}");
+        }
         let user_prompt = match crate::memory::recall_fix(&feedback) {
             Some(fix) => format!("【历史修复经验】\n{fix}\n\n{user_prompt}"),
             None => user_prompt,
@@ -2843,6 +2916,68 @@ where
         )
         .await?;
     }
+}
+
+/// L6 升级指令 → 下一轮 user prompt 前缀（只给「具体动作」，不给空话）。
+fn escalation_hint_for(
+    esc: &crate::kernel::reflect::Escalation,
+    diagnosis: &str,
+) -> String {
+    use crate::kernel::reflect::Escalation;
+    match esc {
+        Escalation::Continue => String::new(),
+        Escalation::ChangeStrategy(hint) => {
+            format!("【换策略·上一轮失败】{hint}\n（诊断：{diagnosis}）")
+        }
+        Escalation::EscalateModel(t) => format!(
+            "【升档提示】本轮请只做一个最小改动并缩短输出（目标档位：{}），先让编译通过再补功能。",
+            t.as_str()
+        ),
+        Escalation::SplitTask(hint) => format!("【拆任务】{hint}"),
+        Escalation::GiveUp(reason) => format!("【停止】{reason}"),
+    }
+}
+
+/// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
+/// 关闭预算时不记（保持旧行为零副作用）；写盘失败只吞不报，绝不影响构建结果。
+fn record_kernel_ledger(
+    cfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    snap: Option<crate::kernel::budget::BudgetSnapshot>,
+    root: &std::path::Path,
+    ok: bool,
+    stop_reason: &str,
+    tier: crate::route::complexity::ModelTier,
+) {
+    if !cfg.enabled {
+        return;
+    }
+    let Some(path) = crate::kernel::config::ledger_path() else {
+        return;
+    };
+    let ctx = crate::route::complexity::RouteContext {
+        needs_build: true,
+        ..Default::default()
+    };
+    let score = crate::route::complexity::score(req, &ctx);
+    let s = snap.as_ref();
+    let rec = crate::kernel::ledger::TaskRecord {
+        task_id: root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("task")
+            .to_string(),
+        ts: crate::kernel::ledger::TaskRecord::now_ts(),
+        score: score.total,
+        bucket: crate::route::complexity::bucket_of(score.total).to_string(),
+        tier: tier.as_str().to_string(),
+        rounds: s.map(|x| x.spent.rounds).unwrap_or(0),
+        tokens: s.map(|x| x.spent.total_tokens()).unwrap_or(0),
+        cost_cents: s.map(|x| x.spent.cost_cents).unwrap_or(0),
+        ok,
+        stop_reason: stop_reason.to_string(),
+    };
+    let _ = crate::kernel::ledger::TaskLedger::new(path).append(&rec);
 }
 
 /// 空项目状态标记（注入到 user prompt 最前面）：主脑据此走「从零新建」分支。

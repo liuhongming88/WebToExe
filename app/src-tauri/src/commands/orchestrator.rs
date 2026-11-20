@@ -245,7 +245,10 @@ pub fn orchestrator_start(
             );
             let _ = path;
         };
-        let max_turns = crate::orchestrator::DEFAULT_MAX_TURNS;
+        // L6 P0：`budget.json` 关闭时原样用旧常量（8）；打开后按预算推导（默认 40）
+        let kcfg = crate::kernel::config::load();
+        let max_turns =
+            crate::kernel::config::resolve_max_turns(kcfg, crate::orchestrator::DEFAULT_MAX_TURNS);
         let result = crate::brain::brain_protocol_build(
             &task_root,
             &prompt2,

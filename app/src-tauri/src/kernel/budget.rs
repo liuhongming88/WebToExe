@@ -22,7 +22,7 @@ pub const DEFAULT_MAX_ROUNDS: u32 = 40;
 pub const DEFAULT_WARN_RATIO: f32 = 0.7;
 
 /// 预算上限。任一字段为 0 表示该维度**不限额**。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetLimits {
     pub max_tokens: u64,

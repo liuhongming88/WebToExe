@@ -140,6 +140,24 @@ export type AgentPhase =
 const MAX_ROUNDS = 4;
 
 /**
+ * L6 预算口径：前端工具循环轮次不再写死，跟 `%APPDATA%/WebToExeLhm/budget.json` 同源。
+ * 关闭（默认）时后端返回 6（历史行为不变）；开启后与主脑轮次对齐（封顶 40）。
+ * 进程内缓存一次，避免每轮修复都多一次 IPC；失败回落 6，绝不因预算系统把功能拦住。
+ */
+let l6FrontMaxTurnsCache: number | null = null;
+async function l6FrontMaxTurns(): Promise<number> {
+  if (l6FrontMaxTurnsCache !== null) return l6FrontMaxTurnsCache;
+  try {
+    const limits = await api.kernelLimits();
+    const v = Number(limits?.frontMaxTurns);
+    l6FrontMaxTurnsCache = Number.isFinite(v) && v > 0 ? v : 6;
+  } catch {
+    l6FrontMaxTurnsCache = 6;
+  }
+  return l6FrontMaxTurnsCache;
+}
+
+/**
  * Self-Improving 级别一：从工具循环 steps 提取「最终修复动作」摘要。
  * 只取成功执行的 apply_patch（补丁）/ write_file（整写）概况，供后台反思总结引用。
  */
@@ -3729,7 +3747,7 @@ export const useAgentStore = defineStore("agent", {
         ].join("\n"),
         root,
         language: skills.language,
-        maxTurns: 6,
+        maxTurns: await l6FrontMaxTurns(),
         maxTokens: 8192,
         taskSpecId: spec?.id ?? null,
         initialPlan: seedPlan,
@@ -5122,6 +5140,7 @@ export const useAgentStore = defineStore("agent", {
           const msg = `❌ 已连续 ${this.envRejectCount} 次打回仍未产出合规代码，本轮已中止：请手动改写需求或更换模型。`;
           log.push("AGENT", msg, "err");
           useToastStore().push(msg, 8000);
+          this.autoRunArmed = false; // 熔断=本轮彻底结束，禁止抓到页面残留代码后又自动复活
           this.stop("failed", msg);
           // 熔断属于「本轮彻底结束」：物理停掉网页侧抓取，别让日志判中止后 RPA 还在跑
           void this.stopWebCapture();
@@ -5193,7 +5212,8 @@ export const useAgentStore = defineStore("agent", {
       log.push("AGENT", `❌ 写入被就地拦截：${msg}`, "err");
       // 语言错配：抓到的代码与本轮技能语言不一致（如 C++ 技能抓到上一轮残留的 HTML）。
       // 打回语必须点名「你输出的是 HTML、应落盘 src/main.cpp」，否则网页 AI 每轮只会重复同一错误。
-      const mismatch = /语言错配：本轮技能要求 (\w+)，但抓到的代码内容是 (\w+)/.exec(msg);
+      // 兼容后端两种文案：「技能要求 cpp，但…」与「技能要求 cpp（入口 src/main.cpp），但…」
+      const mismatch = /语言错配：本轮技能要求 (\w+)(?:（[^）]*）)?，但抓到的代码内容是 (\w+)/.exec(msg);
       if (mismatch) {
         const expected = mismatch[1];
         const detected = mismatch[2];
@@ -6763,6 +6783,7 @@ export const useAgentStore = defineStore("agent", {
       if (Date.now() - this.autoStartedAt < LIMIT_MS) return false;
       const msg = "网页连续 5 分钟没有产出任何代码，已自动停止抓取（避免无限空转）。请手动重发需求或更换站点。";
       this.autoStartedAt = 0;
+      this.autoRunArmed = false;
       useLogStore().push("SYS", msg, "err");
       useToastStore().push(msg, 8000);
       this.stop("failed", msg);

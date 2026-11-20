@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 pub mod budget;
+pub mod config;
 pub mod ledger;
 pub mod reflect;
 

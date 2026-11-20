@@ -1773,6 +1773,20 @@ export const api = {
   abortTask: () =>
     invoke<{ killed: string[]; skipped: string[] }>("abort_task", {}),
   /**
+   * L6 预算口径：前端工具循环轮次与主脑共用 `%APPDATA%/WebToExeLhm/budget.json`。
+   * 关闭（默认）时 `frontMaxTurns` 仍为 6，开启后与主脑轮次对齐（封顶 40）。
+   */
+  kernelLimits: () =>
+    invoke<{
+      enabled: boolean;
+      maxRounds: number;
+      frontMaxTurns: number;
+      maxTokens: number;
+      maxWallMs: number;
+      configPath: string;
+      ledgerPath: string;
+    }>("kernel_limits", {}),
+  /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
    * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。
    */
