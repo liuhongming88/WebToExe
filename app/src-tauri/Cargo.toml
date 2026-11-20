@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "8.4.32"
+version = "8.4.33"
 description = "WebToExeLhm - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExeLhm"]
 license = "AGPL-3.0"
