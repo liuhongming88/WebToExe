@@ -909,6 +909,15 @@ function switchTab(id: ExtTab) {
   if (id === "installed") void pluginStore.fetchPlugins();
 }
 
+/** 顶部 Tab 容器：窄屏横向滚动时，切换后把激活页签滚入可视区，避免「切了却看不见」 */
+const tabsEl = ref<HTMLElement | null>(null);
+watch(activeTab, async (id) => {
+  await nextTick();
+  tabsEl.value
+    ?.querySelector<HTMLElement>(`.ext-tab[data-tab="${id}"]`)
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+});
+
 /**
  * V8.0 顶栏快捷入口：外部（TitleBar 📱 / 儿童模式 🎁）定位到指定 Tab。
  * 用于「点击顶栏手机图标 → 打开扩展中心并直达【手机遥控】」。
@@ -1198,10 +1207,11 @@ watch(
         </div>
 
         <!-- ============ 顶部大 Tab 导航 ============ -->
-        <div class="ext-tabs">
+        <div ref="tabsEl" class="ext-tabs">
           <button
             v-for="t in tabs"
             :key="t.id"
+            :data-tab="t.id"
             class="ext-tab"
             :class="{ active: activeTab === t.id, 'ext-tab-hot': t.id === 'rank' }"
             :title="t.tip"
@@ -2008,9 +2018,14 @@ watch(
   border-bottom: 1px solid rgba(55, 65, 81, 0.6);
   flex-shrink: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
 }
 .ext-tab {
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2026,8 +2041,10 @@ watch(
   white-space: nowrap;
 }
 .ext-tab-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ext-tab:hover {
   color: #e5e7eb;

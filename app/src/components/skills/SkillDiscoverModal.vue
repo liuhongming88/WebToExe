@@ -214,41 +214,70 @@ function searchByWish() {
   void search();
 }
 
+/** 请求代次：search 与 loadMore 共用，新查询发起后旧响应一律丢弃，避免覆盖新结果 */
+let repoSeq = 0;
+/** 连续「整页都是重复项」计数：防止后端异常时无限续翻 */
+let repoEmptyStreak = 0;
+/** 本页全重复但仍有下一页 → 在 loading 复位后继续翻，避免哨兵不再触发而卡住 */
+let repoContinue = false;
+
 /** 搜索：第 1 页重置列表 */
 async function search() {
   if (searching.value) return;
+  const seq = ++repoSeq;
+  const q = query.value.trim() || DEFAULT_QUERY;
   searching.value = true;
   error.value = "";
+  repoEmptyStreak = 0;
   try {
-    const r = await api.searchSkillRepos(query.value.trim() || DEFAULT_QUERY, 1, PER_PAGE);
+    const r = await api.searchSkillRepos(q, 1, PER_PAGE);
+    if (seq !== repoSeq) return;
     list.value = r.items;
     page.value = 1;
     hasMore.value = r.hasMore;
   } catch (e) {
+    if (seq !== repoSeq) return;
     error.value = errMsg(e);
     list.value = [];
     hasMore.value = false;
   } finally {
-    searching.value = false;
+    if (seq === repoSeq) searching.value = false;
   }
 }
 
 /** 懒加载下一页：滚动到底触发，追加去重 */
 async function loadMore() {
   if (loadingMore.value || !hasMore.value || searching.value) return;
+  const seq = ++repoSeq;
+  const q = query.value.trim() || DEFAULT_QUERY;
   loadingMore.value = true;
   try {
     const next = page.value + 1;
-    const r = await api.searchSkillRepos(query.value.trim() || DEFAULT_QUERY, next, PER_PAGE);
+    const r = await api.searchSkillRepos(q, next, PER_PAGE);
+    if (seq !== repoSeq) return;
     const seen = new Set(list.value.map(repoKey));
-    list.value = [...list.value, ...r.items.filter((x) => !seen.has(repoKey(x)))];
+    const added = r.items.filter((x) => !seen.has(repoKey(x)));
+    list.value = [...list.value, ...added];
     page.value = next;
     hasMore.value = r.hasMore;
+    if (added.length === 0 && hasMore.value) {
+      if (++repoEmptyStreak < 3) repoContinue = true;
+      else hasMore.value = false;
+    } else {
+      repoEmptyStreak = 0;
+    }
   } catch (e) {
+    if (seq !== repoSeq) return;
     // 懒加载失败静默降级：保留已有列表，仅提示（不打断浏览）
     toast.push(`加载更多失败：${errMsg(e)}`);
   } finally {
-    loadingMore.value = false;
+    if (seq === repoSeq) {
+      loadingMore.value = false;
+      if (repoContinue) {
+        repoContinue = false;
+        void loadMore();
+      }
+    }
   }
 }
 
@@ -314,12 +343,22 @@ const dshError = ref("");
 /** DSH 懒加载哨兵元素 */
 const dshSentinelEl = ref<HTMLElement | null>(null);
 
+/** 请求代次：搜索/分类切换后旧响应直接丢弃，避免覆盖新结果或提前清 loading */
+let dshSeq = 0;
+/** 连续「整页都是重复项」计数：防止后端异常时无限续翻 */
+let dshEmptyStreak = 0;
+/** 本页全重复但仍有下一页 → 在 loading 复位后继续翻 */
+let dshContinue = false;
+
 /** 浏览模式（query 空）走分页列表懒加载；有关键词走搜索接口（单次至多 50 条） */
 async function dshBrowse(page: number) {
   const first = page === 1;
+  const seq = ++dshSeq;
+  const category = dshCategory.value.trim();
   if (first) {
     dshLoading.value = true;
     dshError.value = "";
+    dshEmptyStreak = 0;
   } else {
     dshLoadingMore.value = true;
   }
@@ -327,8 +366,9 @@ async function dshBrowse(page: number) {
     const r = await api.dshMarketList({
       page,
       pageSize: PER_PAGE,
-      category: dshCategory.value.trim() || undefined,
+      category: category || undefined,
     });
+    if (seq !== dshSeq) return; // 查询/分类已变化，丢弃过期响应
     dshCategories.value = r.categories;
     dshTotal.value = r.total;
     dshStale.value = r.stale;
@@ -338,9 +378,18 @@ async function dshBrowse(page: number) {
       dshList.value = r.plugins;
     } else {
       const seen = new Set(dshList.value.map((x) => x.name));
-      dshList.value = [...dshList.value, ...r.plugins.filter((x) => !seen.has(x.name))];
+      const added = r.plugins.filter((x) => !seen.has(x.name));
+      dshList.value = [...dshList.value, ...added];
+      // 整页重复时列表长度不变，哨兵不会再触发：主动续翻，最多连跳 3 页
+      if (added.length === 0 && dshHasMore.value) {
+        if (++dshEmptyStreak < 3) dshContinue = true;
+        else dshHasMore.value = false;
+      } else {
+        dshEmptyStreak = 0;
+      }
     }
   } catch (e) {
+    if (seq !== dshSeq) return;
     if (first) {
       dshError.value = errMsg(e);
       dshList.value = [];
@@ -350,31 +399,41 @@ async function dshBrowse(page: number) {
       toast.push(`加载更多失败：${errMsg(e)}`);
     }
   } finally {
-    dshLoading.value = false;
-    dshLoadingMore.value = false;
+    if (seq === dshSeq) {
+      dshLoading.value = false;
+      dshLoadingMore.value = false;
+      if (dshContinue) {
+        dshContinue = false;
+        void dshBrowse(page + 1);
+      }
+    }
   }
 }
 
 /** DSH 搜索：有关键词走 search 接口；关键词为空回浏览模式第 1 页 */
 async function dshSearch() {
   const q = dshQuery.value.trim();
-  dshError.value = "";
   if (!q) {
     await dshBrowse(1);
     return;
   }
+  const seq = ++dshSeq;
+  const category = dshCategory.value.trim();
+  dshError.value = "";
   dshLoading.value = true;
   try {
-    const items = await api.dshMarketSearch(q, { category: dshCategory.value.trim() || undefined, limit: 50 });
+    const items = await api.dshMarketSearch(q, { category: category || undefined, limit: 50 });
+    if (seq !== dshSeq) return;
     dshList.value = items;
     dshTotal.value = items.length;
     dshHasMore.value = false;
   } catch (e) {
+    if (seq !== dshSeq) return;
     dshError.value = errMsg(e);
     dshList.value = [];
     dshHasMore.value = false;
   } finally {
-    dshLoading.value = false;
+    if (seq === dshSeq) dshLoading.value = false;
   }
 }
 

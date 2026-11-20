@@ -48,7 +48,23 @@ try {
 }
 
 # 4) 产物一致性 + 验签
-$exe = Join-Path $nsis 'WebToExeLhm_8.2.0_x64-setup.exe'
+# 从 tauri.conf.json 读取当前 productName/version，按版本号定位本次安装包。
+# 禁止硬编码旧版本文件名：版本升级后会直接找不到包，或误取上一次的旧包。
+$conf = Get-Content -LiteralPath (Join-Path $app 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+$product = $conf.productName
+$version = $conf.version
+if (-not $product -or -not $version) {
+  throw "tauri.conf.json 缺少 productName/version，无法定位安装包"
+}
+$candidates = @(Get-ChildItem -LiteralPath $nsis -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like "${product}_${version}_*-setup.exe" })
+if ($candidates.Count -eq 0) {
+  throw "构建结束但没找到 ${product} ${version} 的安装包：$nsis"
+}
+if ($candidates.Count -gt 1) {
+  throw "找到多个 ${version} 安装包，请清理后重试：$(($candidates.Name) -join ', ')"
+}
+$exe = $candidates[0].FullName
 $sig = "$exe.sig"
 if (-not (Test-Path -LiteralPath $exe)) { throw "构建结束但没找到安装包：$exe" }
 if (-not (Test-Path -LiteralPath $sig)) { throw "构建结束但没找到签名：$sig（私钥没生效？）" }
