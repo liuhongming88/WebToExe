@@ -1897,6 +1897,8 @@ export const useAgentStore = defineStore("agent", {
     /** 运行 / 逻辑验收失败后是否已尝试过本地工具循环修复（每个任务一次，避免死循环） */
     probeRepairTried: false,
     toolLoopTried: false,
+    /** 本任务是否已自动接管到开发者模式（每个任务一次，避免失败→切模式→再失败→循环切） */
+    autoTakenOver: false,
     /**
      * 失败历史（报错 + 当时的代码快照，最多保留 3 条）：
      * 专家救场时把前两次失败一起打包回传，避免 AI 重复同样的错误改法。
@@ -2070,21 +2072,12 @@ export const useAgentStore = defineStore("agent", {
         const execMode = classifyExecutionMode(text);
         if (execMode === "desktop") {
           const reason = explainExecutionMode("desktop", text);
-          const confirmed = await dialogConfirm(
-            `这是操作系统级操作，网页 AI 无法执行。\n\n${reason}\n\n→ 建议切到开发者模式（本地 SendInput 全链路），才能真正操作真实电脑。`,
-            {
-              okLabel: "切到开发者模式",
-              cancelLabel: "算了，我改改需求",
-            },
-          );
-          if (confirmed) {
-            useLogStore().push("SYS", `🔄 检测到 OS 级操作需求，已自动切到开发者模式（用户确认）`);
-            useDevmodeStore().setEnabled(true);
-            return;
-          } else {
-            useLogStore().push("USER", `需求（用户取消自动切模式后手动提交）：${text}`, "warn");
-            // 不 return，让用户自己在专业版里白跑（尊重用户选择），但打 warn 日志
-          }
+          // 超出网页范围 → 平滑自动切开发者模式（不弹确认框）：网页 AI 干不了 OS 级操作，
+          // 让开发者模式（本地 SendInput 全链路）接管，给 toast + 日志即可。
+          useLogStore().push("SYS", `🔄 检测到 OS 级操作需求（网页 AI 无法执行），已自动切到开发者模式：${reason}`);
+          useToastStore().push(`已自动切换到开发者模式：${reason}`, 6000);
+          useDevmodeStore().setEnabled(true);
+          return;
         } else if (execMode === "hybrid") {
           const reason = explainExecutionMode("hybrid", text);
           if (!useDevmodeStore().enabled) {
@@ -2583,6 +2576,7 @@ export const useAgentStore = defineStore("agent", {
       this.compileFailCount = 0;
       this.toolLoopTried = false;
       this.probeRepairTried = false;
+      this.autoTakenOver = false;
       this.failHistory = [];
       this.envRejectCount = 0;
       this.envRejectBlocked = false;
@@ -5221,7 +5215,11 @@ export const useAgentStore = defineStore("agent", {
      * 聊天层（chat.ts）渲染前也会再 strip 一次，保证标记文本绝不显示给用户。
      */
     onWebReply(p: { text: string }) {
-      useAutoScavengeStore().scanWebReply(p.text);
+      // 专业模式下平台不与用户交互：吞噬标记只由聊天层（chat.ts）strip 展示，
+      // 不触发全局确认气泡；开发者模式才交给 autoScavenge 接管（确认 → 搜索 → 封装）。
+      if (useDevmodeStore().enabled) {
+        useAutoScavengeStore().scanWebReply(p.text);
+      }
     },
 
     onBuildStage(stage: BuildStage) {
@@ -5371,6 +5369,10 @@ export const useAgentStore = defineStore("agent", {
           `验证插件连续 ${this.verifyFailCount} 次未通过（上限 ${MAX_VERIFY_RETRIES}），停止自动验证`,
           "err",
         );
+        // 平台验证办不了 → 尝试自动接管到开发者模式（更强的工具链 / 桌面探针）。
+        if (await this.autoTakeoverToDev(`产物验证连续 ${this.verifyFailCount} 次未通过，自动接管到开发者模式`)) {
+          return false;
+        }
         this.stop("failed", `产物验证多次未通过（${this.verifyFailCount} 次），请人工介入`);
         return false;
       }
@@ -6335,6 +6337,32 @@ export const useAgentStore = defineStore("agent", {
       this.queueTotal = 0;
     },
 
+    /**
+     * 专业模式 → 开发者模式自动接管：网页 AI 办不了（编译反复失败 / 缺依赖 / 超范围）时，
+     * 平滑切到开发者模式，把原需求交给 dev.generate 续跑——代码已落盘到项目根，
+     * dev 会读取本地上下文接着干，无需从头生成。
+     * 返回 true = 已接管，调用方不应再判负；false = 未接管（已是 dev 或额度受限），
+     *        调用方走原失败提示 + 「建议在开发者模式进行」。
+     */
+    async autoTakeoverToDev(reason: string): Promise<boolean> {
+      const dev = useDevmodeStore();
+      if (dev.enabled) return false; // 已在开发者模式，无需接管
+      if (this.autoTakenOver) return false; // 每任务只接管一次，防止失败→切→再失败→循环切
+      const usage = useUsageStore();
+      // 开发者模式同样依赖模型通道：免费池用尽且未授权付费时，切过去也跑不动，不切。
+      if (usage.exhausted && !usage.allowPaidChannels) return false;
+      this.autoTakenOver = true;
+      const log = useLogStore();
+      const req = this.originalRequirement || "";
+      log.push("SYS", `🔄 专业模式自动接管 → 切换开发者模式（${reason}）`, "warn");
+      useToastStore().push(`超出网页能力范围，已自动切换到开发者模式继续处理…`, 6000);
+      await dev.setEnabled(true);
+      // 结束专业模式本轮托管（用 paused：不判负、不弹失败通知），交给开发者模式续跑。
+      this.stop("paused", `已自动切换到开发者模式继续处理（${reason}）`);
+      void dev.generate(req, this.lastScoutBrief);
+      return true;
+    },
+
     /** 统一的失败回传入口：短报错原样发，长报错才压缩，然后套模板 */
     async retryWith(detail: string) {
       const log = useLogStore();
@@ -6366,7 +6394,16 @@ export const useAgentStore = defineStore("agent", {
         log.push("AGENT", "⚠ 网页 AI 连续两次输出相同的错误代码，判定为「外包员工罢工」", "warn");
       }
       if (this.round >= this.maxRounds) {
-        const finalMsg = "❌ 构建彻底失败，任务已中止。AI 已尽力，请手动修改代码。";
+        // 专业模式硬熔断前，先尝试自动接管：切开发者模式吞代码续跑。
+        if (await this.autoTakeoverToDev("专业模式编译反复失败，自动接管到开发者模式续跑")) {
+          return;
+        }
+        const usage = useUsageStore();
+        const quotaTip =
+          usage.exhausted && !usage.allowPaidChannels
+            ? "（免费额度已用尽且未授权付费渠道，未能自动切换到开发者模式；建议授权后重试，或手动切到开发者模式。）"
+            : "";
+        const finalMsg = `❌ 构建彻底失败，任务已中止。AI 已尽力，请手动修改代码。${quotaTip}`;
         log.push("SYS", `已重试 ${this.maxRounds} 轮（含专家救场）仍未成功，触发硬性熔断`, "err");
         log.push("SYS", finalMsg, "err");
         useToastStore().push(finalMsg, 8000);

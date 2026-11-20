@@ -1,6 +1,8 @@
 // P1-3 模型工具循环集成测试：用脚本化模型 + 内存项目，真实驱动五个工具闭环。
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { isLongInstruction } from "../src/stores/toolLoop";
+import { useDevmodeStore } from "../src/stores/devmode";
 
 const FILES: Record<string, string> = {
   "src/main.cpp": [
@@ -259,6 +261,11 @@ describe("runModelToolLoop · 工具闭环", () => {
 });
 
 describe("runModelToolLoop · 第4条 MCP 动态挂载", () => {
+  // dsh_market_search / scavenge_skill 仅开发者模式可见；MCP 动态挂载属开发者模式能力。
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useDevmodeStore().enabled = true;
+  });
   it("PDF 需求 → 自动展开 dsh_market_search + invoke_plugin（无需先 load_tool）", async () => {
     let captured: string[] = [];
     const chat: ModelChatFn = async (_msg, tools) => {

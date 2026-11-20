@@ -5,13 +5,16 @@
 import { watch, onBeforeUnmount } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useWebchatStore } from "../../stores/webchat";
 
 const auto = useAutoScavengeStore();
+const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 
+// 专业模式下平台对用户隐形：绝不渲染任何黄卡/气泡。仅开发者模式才显示平台交互浮层。
 watch(
-  () => auto.stage !== "idle",
+  () => dev.enabled && auto.stage !== "idle",
   (active) => void webchat.setToastOverlay(active),
   { immediate: true },
 );
@@ -31,8 +34,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- 只有非 idle 时才渲染，且必须高于一切 HTML 浮层 -->
-  <div v-if="auto.stage !== 'idle'" class="scav-bubble-host">
+  <!-- 只有开发者模式 + 非 idle 时才渲染，且必须高于一切 HTML 浮层 -->
+  <div v-if="dev.enabled && auto.stage !== 'idle'" class="scav-bubble-host">
     <div class="scav-card">
       <!-- 确认阶段：等用户允许 -->
       <div v-if="auto.stage === 'confirm'" class="scav-body">

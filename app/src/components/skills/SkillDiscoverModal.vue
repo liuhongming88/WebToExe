@@ -24,12 +24,14 @@ import {
   useAutoScavengeStore,
 } from "../../stores/autoScavenge";
 import { useDiscoverStore } from "../../stores/discover";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useSkillsStore } from "../../stores/skills";
 import { usePluginStore } from "../../stores/pluginStore";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
 const discover = useDiscoverStore();
+const dev = useDevmodeStore();
 const skills = useSkillsStore();
 const pluginStore = usePluginStore();
 const toast = useToastStore();
@@ -492,6 +494,13 @@ function dshRiskChip(p: DshPluginLite): { text: string; level: string } | null {
  * 高风险标签（risk-* 非 low）直接拦截一键接入。
  */
 function installDshPlugin(p: DshPluginLite) {
+  // 专业模式下平台不与用户交互（黄卡气泡已被隐藏到开发者模式）。
+  // 这里自动切到开发者模式，由用户在开发者模式下重试一键接入。
+  if (!dev.enabled) {
+    toast.push("插件接入属开发者模式能力，已为您切换到开发者模式，请重试一键接入");
+    void dev.setEnabled(true);
+    return;
+  }
   if (p.sourceType !== "npm") {
     toast.push(`Git 源插件请到仓库手动安装：${p.repositoryUrl || p.name}（或用主脑「技能搜索」吞噬）`);
     return;

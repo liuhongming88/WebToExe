@@ -182,6 +182,11 @@ function isToolAvailable(spec: ToolSpec): boolean {
   if (spec.name === "force_extract_web") {
     return !useDevmodeStore().enabled;
   }
+  // 插件/技能安装属「平台与用户交互」，仅开发者模式可用。
+  // 专业模式下模型的工具清单里根本不出现这两项，修复循环不会触发黄卡气泡。
+  if (spec.name === "dsh_market_search" || spec.name === "scavenge_skill") {
+    return useDevmodeStore().enabled;
+  }
   return spec.available;
 }
 

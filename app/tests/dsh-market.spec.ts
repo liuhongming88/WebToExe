@@ -9,6 +9,7 @@ import {
 } from "../src/stores/toolRegistry";
 import type { DshPluginLite } from "../src/api/invoke";
 import { api } from "../src/api/invoke";
+import { useDevmodeStore } from "../src/stores/devmode";
 
 // mock invoke：本 spec 只触达 dshMarketSearch / apiToPlugin / npxProbe 三个入口
 vi.mock("../src/api/invoke", () => ({
@@ -50,6 +51,8 @@ async function runDsh(args: Record<string, unknown>, ctx?: ToolContext) {
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  // dsh_market_search / scavenge_skill 仅开发者模式可用；默认启用，保证既有安装链路用例走真实分支。
+  useDevmodeStore().enabled = true;
   // 默认：宿主有可用 npx（黄卡正常流程）；缺失场景在专项用例里覆盖
   (api.npxProbe as ReturnType<typeof vi.fn>).mockResolvedValue({
     available: true,
@@ -104,6 +107,27 @@ describe("tier 红线：dsh_market_search 锁定 on-demand，不占基础 Token"
   });
   it("系统提示词里只占一行摘要（渐进式披露）", () => {
     expect(onDemandToolSummaries()).toContain("dsh_market_search");
+  });
+});
+
+describe("模式隔离：dsh_market_search 仅开发者模式可见/可调（专业模式平台不交互）", () => {
+  it("专业模式下即便 load_tool 披露，也不进模型工具清单", () => {
+    useDevmodeStore().enabled = false;
+    const names = toolSchemasForModel({ disclosed: new Set<string>(["dsh_market_search"]) }).map(
+      (t) => t.function.name,
+    );
+    expect(names).not.toContain("dsh_market_search");
+    expect(onDemandToolSummaries()).not.toContain("dsh_market_search");
+  });
+
+  it("专业模式下直接调用返回 TOOL_UNAVAILABLE，不触发黄卡", async () => {
+    useDevmodeStore().enabled = false;
+    const confirmDshInstall = vi.fn();
+    const r = await runDsh({ query: "pdf", installName: "pdf-reader" }, { confirmDshInstall });
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("TOOL_UNAVAILABLE");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(useAutoScavengeStore().stage).toBe("idle");
   });
 });
 

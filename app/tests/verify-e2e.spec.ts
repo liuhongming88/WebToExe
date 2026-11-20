@@ -72,6 +72,8 @@ describe("verify 钩子 E2E 冒烟（主流程）", () => {
       .spyOn(store, "onBuildFailure")
       .mockResolvedValue(undefined as any);
     const stopSpy = vi.spyOn(store, "stop").mockImplementation((() => {}) as any);
+    // 隔离「自动接管到开发者模式」特性，专注验证 verify 硬熔断 → stop("failed") 主链路。
+    vi.spyOn(store, "autoTakeoverToDev").mockResolvedValue(false);
 
     // 5. 第 1 轮：触发构建成功后的验证链路（proceedAfterBuild → runVerifyHooks）
     await store.proceedAfterBuild(OUT);
