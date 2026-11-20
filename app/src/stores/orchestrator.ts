@@ -44,10 +44,10 @@ const INTENT_LABEL: Record<UserIntent, string> = {
 
 /** 纯聊天回合的系统约束：只对话，绝不输出代码块或触发工具链 */
 const CHAT_TURN_SYSTEM = [
-  "【纯聊天模式】用户本轮是在闲聊、讨论或粘贴技术说明，没有要求执行开发任务。",
-  "请用简体中文直接回复、解释或讨论。",
-  "严禁输出 ``` 代码围栏，严禁声称已写入文件或已编译。",
-  "如果用户确实想生成程序，请在回复末尾用一句话提示：「如需直接生成程序，请明确说：帮我写 / 生成 / 运行…」。",
+  "【对话】用户这一轮没有要求执行开发任务，正常对话即可。",
+  "风格：简体中文，直接给结论，像同事说话；一句话能说完就一句。",
+  "禁止：复述用户原话、列「1./2.」问题清单、说明自己处于什么模式、输出 ``` 代码围栏、声称已写文件或已编译。",
+  "只有确实缺一个无法自行判断的关键信息时才追问，最多一句；其余情况直接回答。",
 ].join("\n");
 
 /** 总控状态机（徽标文案一一对应） */
@@ -147,8 +147,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       if (MCP_INTENT_RE.test(text)) return await this.runMcpIntent(text);
 
       log.push("ORCHESTRATOR", "👑 总控接管：正在为您拆解任务...", "info");
-      this.taskKind = classifyTask(text);
-      // 三模式统一意图：总控是唯一判定入口，专业 / 儿童 / 开发者共享同一结论与日志口径
+      // #22 统一优先级表：intent 是硬闸门，先判 intent 再决定要不要继续往下走。
       this.intent = classifyUserIntent(text);
       log.push("ORCHESTRATOR", `👑 意图判定：${INTENT_LABEL[this.intent]}`, "info");
       this.lastPrompt = text;
@@ -156,34 +155,33 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       this.degraded = false;
       this.lastDecision = "";
       this.phase = "analyzing";
-      log.push(
-        "ORCHESTRATOR",
-        `👑 任务类型判定：${KIND_LABEL[this.taskKind]}（最高优先级由总控掌握）`,
-        "info",
-      );
 
-      // 开发者模式：总控直接转交 API 流水线。
-      // 关键：绝不在这里调 requirement.analyze() —— 那会走一次不带 langOverride 的
-      // LLM routeIntent（0.5–10s），而 devmode.generate 内部会再 analyze(req, langOverride)
-      // 用终端硬指定语言把结果覆盖掉，等于第一次 LLM 完全白跑 + 双份环境探测 IPC。
-      // 依赖阻塞日志交给 devmode 自己的 analyze 承担。
+      // 开发者模式：总控直接转交 API 流水线（开发者是主动模式，不做闲聊拦截）。
       const { useDevmodeStore } = await import("./devmode");
       if (useDevmodeStore().enabled) {
         this.phase = "generating";
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
-        // 问题②：开发者模式经 runModelToolLoop + toolRegistry（write_file / compile），
-        // 不是纯文本聊天；工具闭环失败时 generateWithTools 内部自动回退纯 API 流水线。
         void useDevmodeStore().generateWithTools(text);
         this.running = false;
         return true;
       }
 
-      // 纯聊天回合（长段说明文 / 寒暄）：三模式统一拦截，绝不进入写盘 + 编译流水线。
-      // 这是「粘贴技术分析文本 → 误触发构建」在专业 / 儿童模式的同类防线。
+      // #P0：闲聊/提问/确认 一律不进派发——硬闸门，优先级高于一切 taskKind / Plan v1。
       if (isPureChatTurn(text)) {
+        log.push("ORCHESTRATOR", "💬 判定为闲聊 / 讨论：不建项目、不编译，只回复对话", "info");
+        this.phase = "generating";
         await this.replyChat(text);
+        this.running = false;
         return true;
       }
+
+      // 只有 intent 明确是 CREATE/MODIFY/BUILD/ANALYZE 时才判 taskKind（chat 根本不需要）
+      this.taskKind = classifyTask(text);
+      log.push(
+        "ORCHESTRATOR",
+        `👑 任务类型判定：${KIND_LABEL[this.taskKind]}（最高优先级由总控掌握）`,
+        "info",
+      );
 
       // 派发 requirement：能力探测 + 三态决策（Qt / OpenCV / FFmpeg 等）
       try {

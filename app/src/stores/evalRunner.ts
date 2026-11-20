@@ -20,6 +20,12 @@ import {
   type RunEvidence,
   type ScoreDim,
 } from "../utils/evalScorer";
+import {
+  computeTrajectoryMetrics,
+  summarizeTrajectory,
+  type TrajectoryMetrics,
+  type TrajectorySummary,
+} from "../utils/evalTrajectory";
 import { EVAL_TASKS, taskSetHash, type EvalTask } from "../utils/evalTaskset";
 
 const KEY = "__wte_eval_ab";
@@ -36,15 +42,26 @@ export interface TaskRunRecord {
   hash: string;
   at: number;
   summary: string;
+  /** 第几次尝试（同一 task + variant + hash 递增）；旧记录无此字段 */
+  attempt?: number;
+  /** 轨迹审计（旧记录无此字段 → 统计时按无证据处理） */
+  trajectory?: TrajectorySummary;
 }
 
 export type RunTaskFn = (task: EvalTask, variant: Variant) => Promise<RunEvidence>;
+
+export interface SuiteMetrics {
+  baseline: TrajectoryMetrics;
+  evolved: TrajectoryMetrics;
+}
 
 export interface SuiteResult {
   ran: number;
   skipped: number;
   records: TaskRunRecord[];
   compare: (ABCompare & { paired?: number; dropped?: number }) | null;
+  /** 轨迹指标：Pass@1 / Pass@k / 越权动作 / 失败恢复 */
+  metrics: SuiteMetrics;
 }
 
 function readPersisted(): TaskRunRecord[] {
@@ -87,6 +104,14 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
         evolved: latestByTask(this.records, "evolved", h).length,
       };
     },
+    /** 当前考卷的轨迹指标（旧记录缺轨迹按无证据处理） */
+    trajectory(): SuiteMetrics {
+      const hash = taskSetHash();
+      return {
+        baseline: computeTrajectoryMetrics(this.records, { variant: "baseline", hash }),
+        evolved: computeTrajectoryMetrics(this.records, { variant: "evolved", hash }),
+      };
+    },
   },
   actions: {
     persist() {
@@ -110,7 +135,16 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
       contractFor?: (task: EvalTask) => IntentContract;
     }): Promise<SuiteResult> {
       if (this.running) {
-        return { ran: 0, skipped: 0, records: [], compare: null };
+        return {
+          ran: 0,
+          skipped: 0,
+          records: [],
+          compare: null,
+          metrics: {
+            baseline: computeTrajectoryMetrics([]),
+            evolved: computeTrajectoryMetrics([]),
+          },
+        };
       }
       this.running = true;
       const tasks = opts.tasks ?? EVAL_TASKS;
@@ -127,6 +161,7 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
             }
             const at = Date.now();
             let report;
+            let trajectory: TrajectorySummary | undefined;
             try {
               const evidence = await opts.runTask(task, variant);
               // 契约缺省按 prompt 推；调用方给了就用调用方的（同一卷必须同一口径）
@@ -135,6 +170,14 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
                 uiType: task.kind === "console" ? "console" : task.kind === "web" ? "web" : "",
               });
               report = scoreRun({ ...evidence, contract: evidence.contract ?? contract });
+              if (evidence.trajectory) {
+                // 轨迹格式异常只丢轨迹证据，绝不把「执行成功」误判成异常
+                try {
+                  trajectory = summarizeTrajectory(evidence.trajectory);
+                } catch {
+                  trajectory = undefined;
+                }
+              }
             } catch (e) {
               report = {
                 score: null,
@@ -144,6 +187,11 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
                 summary: `执行异常，无可评证据：${e instanceof Error ? e.message : String(e)}`,
               };
             }
+            // 同一 task+variant+hash 的第 N 次尝试（旧记录无 attempt 也照样计数）
+            const attempt =
+              this.records.filter(
+                (r) => r.taskId === task.id && r.variant === variant && r.hash === hash,
+              ).length + 1;
             const rec: TaskRunRecord = {
               taskId: task.id,
               variant,
@@ -152,6 +200,8 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
               hash,
               at,
               summary: report.summary,
+              attempt,
+              trajectory,
             };
             out.push(rec);
             this.records.push(rec);
@@ -165,10 +215,19 @@ export const useEvalRunnerStore = defineStore("evalRunner", {
           skipped,
           records: out,
           compare: this.compare(hash),
+          metrics: {
+            baseline: computeTrajectoryMetrics(this.records, { variant: "baseline", hash }),
+            evolved: computeTrajectoryMetrics(this.records, { variant: "evolved", hash }),
+          },
         };
       } finally {
         this.running = false;
       }
+    },
+
+    /** 指定 variant / 考卷的轨迹指标；hash 缺省为当前考卷 */
+    metricsFor(variant: Variant = "evolved", hash?: string): TrajectoryMetrics {
+      return computeTrajectoryMetrics(this.records, { variant, hash: hash ?? taskSetHash() });
     },
 
     /** 按当前考卷比对最新一轮 baseline / evolved；只告警，不回滚 */

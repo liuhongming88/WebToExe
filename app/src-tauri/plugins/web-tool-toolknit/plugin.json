@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "skill",
   "author": "WebToExeLhm",
-  "description": "内置网页工具插件：ToolKnit 免费在线工具箱（97 个工具，10 大分类：PDF/图片/视频/音频/文本/计算/时间/创意/AI/生活，无需注册）。主脑可用 openTool 打开对应工具页，再经截图+键鼠模拟完成文件处理与创意任务。",
+  "description": "内置网页工具插件：ToolKnit 免费在线工具箱（97 个工具，10 大分类：PDF/图片/视频/音频/文本/计算/时间/创意/AI/生活，无需注册）。主脑可用 openTool 打开对应工具页，再经 desktop_look + desktop_input 完成文件处理与创意任务。",
   "entry": "index.mjs",
   "runtime": "node",
   "enabled": true,

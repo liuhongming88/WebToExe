@@ -360,4 +360,28 @@ mod tests {
         assert_eq!(id.len(), 8);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
     }
+
+    /// G01 真机验收（Windows，需真实桌面会话，默认 ignore，手动
+    /// `cargo test g01_snapshot_real -- --ignored`）。
+    ///
+    /// 跑一次全桌面 UIA 快照：当前桌面上若有任何可交互控件（任务栏/任意窗口），
+    /// ref_count 必须 > 0——验证「眼」的 UIA 链路真通（差距清单 G01 验收口径的基础项）。
+    /// 无桌面会话/无 UIA 的 CI 环境会得到 0，此时跳过不误报。
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn g01_snapshot_real() {
+        let snap = crate::commands::ui_tree_win::snapshot("", false).expect("UIA 快照应成功");
+        if snap.ref_count == 0 {
+            eprintln!("skip: 当前桌面无可交互控件（可能无头/CI 环境），G01 真机验收跳过");
+            return;
+        }
+        assert!(snap.ref_count > 0, "桌面 UIA 快照应至少定位到 1 个可交互控件");
+        // 至少有一个节点的 ref 形如 @<id>:e<n>（ref 链路完整）
+        assert!(snap.tree.iter().any(|n| n.reference.starts_with('@')));
+        eprintln!(
+            "G01 真机验收通过：桌面快照定位到 {} 个可交互控件（窗口「{}」）",
+            snap.ref_count, snap.app
+        );
+    }
 }

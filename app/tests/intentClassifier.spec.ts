@@ -127,6 +127,103 @@ describe("intentClassifier · 与 classifyUserIntent 一致性抽查", () => {
   });
 });
 
+describe("intentClassifier · 规则边界（#1 #2 #3 #5）", () => {
+  const r = (text: string) => classifyIntent(text);
+
+  it("#1 lookup 先于 question：确认状态不再被泛泛提问吃掉", () => {
+    const hit = r("能不能装 codegraph");
+    expect(hit.action).toBe("lookup");
+    expect(hit.confidence).toBe(70);
+    expect(hit.needsClarify).toBe(false);
+
+    const generic = r("支持不支持");
+    expect(generic.action).toBe("lookup");
+    expect(generic.needsClarify).toBe(false);
+  });
+
+  it("#2 长文无执行信号 → 真降置信度（不再只记 exclusions）", () => {
+    const long =
+      "最近团队讨论了很多关于技术选型的事情，大家意见不太统一。".repeat(15) +
+      "最后决定还是写个贪吃蛇游戏吧";
+    const hit = r(long);
+    expect(hit.exclusions.some((e) => e.startsWith("长文"))).toBe(true);
+    expect(hit.action).toBe("create");
+    expect(hit.confidence).toBeLessThan(70);
+    expect(hit.needsClarify).toBe(true);
+  });
+
+  it("#3 否定指令不判 create", () => {
+    expect(r("不要做计算器了").action).toBe("chat");
+    expect(r("别写贪吃蛇").action).toBe("chat");
+    expect(r("不用改这个按钮").action).toBe("chat");
+  });
+
+  it("#3 否定后带正向切换：放行新目标（不再一律 chat）", () => {
+    expect(r("不要做计算器了，改成做个贪吃蛇").action).not.toBe("chat");
+  });
+
+  it("#5 叙述句不判 build，祈使句仍判 build", () => {
+    expect(r("上周上线的版本有个 bug").action).not.toBe("build");
+    expect(r("昨天打包的时候报错了").action).not.toBe("build");
+    expect(r("重新打包一下 exe").action).toBe("build");
+    expect(r("把这个项目发布一下").action).toBe("build");
+  });
+
+  it("咨询 / 疑问语气不进 create", () => {
+    expect(r("给我些优化建议").action).toBe("chat");
+    expect(r("这样行吗？").action).toBe("chat");
+    expect(r("加班到十点，页面还没做完").action).not.toBe("modify");
+  });
+
+  it("#5 英文祈使：deploy/compile 判 build，叙述句与 build a 不判", () => {
+    expect(r("deploy the app").action).toBe("build");
+    expect(r("please compile this").action).toBe("build");
+    expect(r("last week we deployed the app").action).not.toBe("build");
+    expect(r("build me a snake game").action).toBe("create");
+  });
+
+  it("「构建一个 XX」是创建，「构建当前项目」才是构建", () => {
+    expect(r("构建一个桌面应用").action).toBe("create");
+    expect(r("构建当前项目").action).toBe("build");
+  });
+
+  it("英文创建动词 + 对象 → create", () => {
+    const hit = r("build me a snake game");
+    expect(hit.action).toBe("create");
+    expect(hit.confidence).toBeGreaterThanOrEqual(70);
+  });
+});
+
+describe("intentClassifier · 统一优先级表（#22）", () => {
+  /** P0 与 classifyUserIntent 对同一句话必须给出同一动作（唯一事实源） */
+  const aligned: Array<[string, string, string]> = [
+    ["构建一个桌面应用", "create", "CREATE"],
+    ["构建当前项目", "build", "BUILD"],
+    ["重新打包一下 exe", "build", "BUILD"],
+    ["deploy the app", "build", "BUILD"],
+    ["写一个贪吃蛇并编译", "create", "CREATE"],
+    ["build me a snake game", "create", "CREATE"],
+    ["把按钮改成红色", "modify", "MODIFY"],
+    ["分析一下这段代码的性能", "analyze", "ANALYZE"],
+    ["别写贪吃蛇", "chat", "CHAT"],
+    ["不要做计算器了", "chat", "CHAT"],
+  ];
+
+  for (const [text, p0, want] of aligned) {
+    it(`${want} ← ${text.slice(0, 18)}`, () => {
+      expect(classifyIntent(text).action).toBe(p0);
+      expect(classifyUserIntent(text)).toBe(want);
+    });
+  }
+
+  it("P0 不确定时回退本地铁律（只打名词 / 技术名词前置仍要干活）", () => {
+    // P0 没把握（<70）→ 交给 classifyUserIntent 的强代码信号兜底，不能掉成闲聊
+    expect(classifyIntent("输出一份折线图代码").needsClarify).toBe(true);
+    expect(classifyUserIntent("输出一份折线图代码")).toBe("CREATE");
+    expect(classifyUserIntent("能不能做个计算器")).toBe("CREATE");
+  });
+});
+
 describe("intentClassifier · shouldRunIntentClassifier 过滤", () => {
   it("寒暄 / 空输入 → false（不跑 P0，避免日志噪音）", () => {
     expect(shouldRunIntentClassifier("")).toBe(false);

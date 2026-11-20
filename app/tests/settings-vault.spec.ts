@@ -53,6 +53,9 @@ vi.mock("../src/api/invoke", () => {
     gatewayExternalKeyGet: vi.fn().mockResolvedValue({
       ok: true, key: "wte-mock", baseUrl: "http://127.0.0.1:8787/v1", model: "auto",
     }),
+    // ccache 编译缓存偏好（默认关）：设置页挂载时读取，避免 Proxy 兜底返回 undefined
+    ccacheGetPref: vi.fn().mockResolvedValue({ enabled: false, lastSelftest: null, lastSelftestAt: null }),
+    ccacheSetPref: vi.fn().mockResolvedValue({ ok: true }),
   };
   const api = new Proxy(known, {
     get: (target, prop: string) =>
@@ -148,7 +151,7 @@ describe("极客保险箱：调度台齿轮直达", () => {
 
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
     expect(wrapper.find("#gateway-sources").attributes("open")).toBeDefined();
-    expect(wrapper.text()).toContain("私有节点永远优先");
+    expect(wrapper.text()).toContain("默认只用内置免费池");
     expect(localStorage.getItem(VAULT_KEY)).toBeNull();
   });
 });

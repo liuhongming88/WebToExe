@@ -66,11 +66,11 @@ describe("专业 / 儿童模式极简协议", () => {
     expect(agent).toContain("return !useDevmodeStore().enabled;");
   });
 
-  it("首轮只发「语言 + 完整代码块」+ 需求，不携带设计基调与平台规则", () => {
+  it("首轮只发「编译约束块」+ 需求，不携带设计基调与平台规则", () => {
     const start = agent.indexOf("function liteProtocol(");
     const seg = agent.slice(start, agent.indexOf("const head =", start));
     expect(seg).toContain("if (isPlainWebMode())");
-    expect(seg).toContain("代码块外不要写任何解释");
+    expect(seg).toContain("compileConstraintBlock(language)");
     expect(seg).toContain("【用户需求】");
     expect(seg).not.toContain("designTokens");
     expect(seg).not.toContain("CAPABILITY_GAP_RULE");
@@ -99,5 +99,25 @@ describe("专业 / 儿童模式极简协议", () => {
     // 首轮与纠错两条链路都必须调用，不能只加在首轮
     expect(agent).toContain("kidStyleRule(language)");
     expect(agent).toContain("kidStyleRule(lang)");
+  });
+});
+
+// 边界方案：平台不替网页 AI 拆解需求要素，改为声明平台会按什么标准校验产物。
+describe("编译约束注入", () => {
+  const agent = src("src/stores/agent.ts");
+  const requirement = src("src/stores/requirement.ts");
+
+  it("专业 / 儿童首轮注入编译约束块", () => {
+    const start = agent.indexOf("function liteProtocol(");
+    const seg = agent.slice(start, agent.indexOf("const head =", start));
+    expect(seg).toContain("compileConstraintBlock(language)");
+    expect(agent).toContain("【编译约束 · 平台会按此校验，请一次写对】");
+    expect(agent).toContain("只输出一个 ```cpp 代码块");
+  });
+
+  it("意图要素校验只记录，不再改写需求重发", () => {
+    expect(agent).not.toContain("buildIntentRepairPrompt");
+    expect(agent).toContain("意图要素未覆盖");
+    expect(requirement).not.toContain("必须实现的关键要素");
   });
 });

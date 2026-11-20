@@ -98,3 +98,50 @@ export function engineeringIntelligenceBlock(opts: EngineeringIntelOptions = {})
     .filter(Boolean)
     .join("\n");
 }
+
+// ---------- 第 4 条 · 意图 → MCP 动态挂载 ----------
+//
+// 与 capabilityGap（撞墙后被动找工具）互补：这里是**开局主动**识别需求，把对应的
+// on-demand 工具自动 load_tool 展开（并入 disclosed），并提示用户授权流。
+// 覆盖「代码图谱 / PDF 处理」等高级需求——命中即模型开局就能直接调 dsh_market_search /
+// invoke_plugin，不必先多花一轮 load_tool，也不用等工具失败后才靠 gap 兜底。
+// 注意：代码图谱本身由 orchestrator 的 runMcpIntent 车道（平台自装自跑内置 MCP 预设）接管，
+// 本映射只负责「社区 MCP 技能」路径（PDF / 表格 / 浏览器自动化 / 抓取等）。
+
+/** 社区 MCP 技能意图表：命中即自动展开对应 on-demand 工具（label 用于授权提示文案） */
+export interface McpMountIntent {
+  re: RegExp;
+  tools: string[];
+  label: string;
+}
+
+export const MCP_MOUNT_INTENTS: McpMountIntent[] = [
+  {
+    re: /pdf|\.pdf\b|解析\s*pdf|提取\s*pdf|pdf\s*(处理|阅读|转换|合并|拆分|加水印|去水印|编辑)|阅读\s*pdf|pdf\s*内容/i,
+    tools: ["dsh_market_search", "invoke_plugin"],
+    label: "PDF 处理",
+  },
+  {
+    re: /xlsx|xls\b|电子表格|读\s*excel|excel\s*(处理|读|数据)|数据透视|csv\s*(处理|读|转)/i,
+    tools: ["dsh_market_search", "invoke_plugin"],
+    label: "表格处理",
+  },
+  {
+    re: /网页抓取|抓取.*页面|批量抓|爬取|爬虫|浏览器自动化|自动化.*浏览器|html.*抓|无头浏览/i,
+    tools: ["force_extract_web", "dsh_market_search", "invoke_plugin"],
+    label: "浏览器自动化 / 抓取",
+  },
+];
+
+/**
+ * 意图 → 自动挂载的 on-demand 工具。
+ * 返回命中的第一组（工具名 + 标签）；未命中返回空数组，不展开任何额外工具。
+ */
+export function mcpMountForIntent(requirement?: string): { tools: string[]; label: string } {
+  const text = (requirement ?? "").trim();
+  if (!text) return { tools: [], label: "" };
+  for (const it of MCP_MOUNT_INTENTS) {
+    if (it.re.test(text)) return { tools: it.tools, label: it.label };
+  }
+  return { tools: [], label: "" };
+}

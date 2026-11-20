@@ -45,9 +45,9 @@ describe("前端透传", () => {
 
   it("写码轮按岗位传参（不再只传 stage）", () => {
     const src = readFileSync(DEVMODE, "utf8");
-    // 至少有两处 generateDevCode 调用带上 jobModel(job)
-    const calls = [...src.matchAll(/api\.generateDevCode\([\s\S]{0,220}?\)/g)];
-    const withJob = calls.filter((c) => c[0].includes("jobModel(job)"));
+    // 至少有两处 generateDevCode 调用带上 jobModel(job, this.dispatchModels)
+    const calls = [...src.matchAll(/api\.generateDevCode\([\s\S]{0,260}?\)/g)];
+    const withJob = calls.filter((c) => c[0].includes("jobModel(job,"));
     expect(withJob.length).toBeGreaterThanOrEqual(2);
     // 首轮 = 编码岗、修复轮 = 修复岗
     expect(src).toContain('stage === "repair" ? DEV_JOBS.fixer : DEV_JOBS.coder');

@@ -31,6 +31,11 @@ function level(pct: number): "ok" | "warn" | "over" {
   return pct >= 100 ? "over" : pct >= 80 ? "warn" : "ok";
 }
 
+/** 付费渠道授权：默认关，只有用户主动勾选后才允许 auto 使用充值额度 */
+function onTogglePaid(v: boolean) {
+  void usage.setAllowPaidChannels(v);
+}
+
 watch(
   () => props.open,
   (open) => {
@@ -92,6 +97,20 @@ onBeforeUnmount(() => {
             <span class="up-fill" :class="level(tokPct)" :style="{ width: tokPct + '%' }"></span>
           </div>
           <div class="up-sub">剩余约 {{ fmt(usage.remainingTokens) }} token</div>
+        </div>
+
+        <div class="up-route">
+          <label class="up-route-row">
+            <input
+              type="checkbox"
+              :checked="usage.allowPaidChannels"
+              @change="onTogglePaid(($event.target as HTMLInputElement).checked)"
+            />
+            <span>允许在免费池用尽后使用我的付费渠道</span>
+          </label>
+          <div class="up-sub">
+            默认关闭：平台只在免费池内自动调度；开启后才会在你配置的私有 Key / 中转站上消耗充值额度。
+          </div>
         </div>
 
         <div class="up-tip">
@@ -181,6 +200,17 @@ onBeforeUnmount(() => {
 .up-fill.warn { background: linear-gradient(90deg, #ffb340, #ffd08a); }
 .up-fill.over { background: linear-gradient(90deg, #ff4d4f, #ff8b8d); }
 .up-sub { margin-top: 5px; font-size: 11px; color: var(--text-muted); }
+
+.up-route {
+  margin-top: 14px; padding: 9px 11px; border-radius: 9px;
+  border: 1px solid var(--border-color); background: rgba(255, 255, 255, 0.03);
+}
+:global(:root[data-theme="light"]) .up-route { background: rgba(16, 24, 40, 0.03); }
+.up-route-row {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; color: var(--text-main); cursor: pointer;
+}
+.up-route-row input { accent-color: var(--accent); cursor: pointer; }
 
 .up-tip {
   margin-top: 14px; padding-top: 10px;

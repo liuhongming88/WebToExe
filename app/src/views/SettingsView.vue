@@ -16,6 +16,12 @@ import { useMemoryStore } from "../stores/memory";
 import { useAgentNameStore } from "../stores/agentName";
 import { useFederationStore } from "../stores/federation";
 import { useEvoMetricsStore } from "../stores/evoMetrics";
+import {
+  intentCaseSetHash,
+  intentReportLine,
+  runIntentTaskset,
+  type IntentTasksetReport,
+} from "../utils/intentTaskset";
 import { triggerEvoNow, evoCooldownRemaining, evoUserTurnProgress } from "../stores/evoIntrospect";
 import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type PublishConfig } from "../api/invoke";
 import { onPackageLog, type PackageLog } from "../api/events";
@@ -415,6 +421,28 @@ function toggleAutoRoute(ev: Event) {
 /** 「强制降级」总开关：关（默认）= 缺库先引导部署环境；开 = 允许 Prompt 注入占位降级约束 */
 function toggleForceDegrade(ev: Event) {
   requirement.setForceDegrade((ev.target as HTMLInputElement).checked);
+}
+
+// ---------- ccache 编译缓存（默认关，agent 确定性策略自动分派）----------
+/** C++ 编译缓存开关：默认关（全量编译可回滚）。开启后大项目多次构建由 agent 确定性策略自动走 ccache 命中加速。 */
+const ccache = ref<{ enabled: boolean; lastSelftest: string | null; lastSelftestAt: string | null }>({
+  enabled: false,
+  lastSelftest: null,
+  lastSelftestAt: null,
+});
+async function loadCcachePref() {
+  ccache.value = await api.ccacheGetPref().catch(() => ccache.value);
+}
+/** 切开关：只写 enabled，保留 lastSelftest/lastSelftestAt（策略函数据此决定命中/降级/再自检） */
+async function toggleCcache(ev: Event) {
+  const on = (ev.target as HTMLInputElement).checked;
+  const next = { ...ccache.value, enabled: on };
+  try {
+    await api.ccacheSetPref(next);
+    ccache.value = next;
+  } catch (e) {
+    log.push("SYS", `保存 ccache 开关失败：${String(e)}`, "err");
+  }
 }
 
 async function uninstallSkill(name: string) {
@@ -817,6 +845,61 @@ const splashMsg = ref("");
 const splashMsgErr = ref(false);
 const splashResult = ref<{ pngPath: string; bytes: number } | null>(null);
 
+// ---------- 意图自检（零模型考卷）+ 项目记忆撤销 ----------
+const intentReport = ref<IntentTasksetReport | null>(null);
+const intentMsg = ref("");
+/** 考卷指纹：语料一改这里就会变，避免拿新旧考卷的分数互相比较 */
+const intentHash = computed(() => intentCaseSetHash());
+
+function runIntentCheck() {
+  try {
+    const report = runIntentTaskset();
+    intentReport.value = report;
+    intentMsg.value = intentReportLine(report);
+  } catch (e) {
+    intentMsg.value = `运行失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/** 当前项目的已治理事实（过期 / 冲突项不会出现在这里） */
+const projectFacts = computed<Record<string, string>>(() =>
+  project.root ? memory.projectFacts(project.root) : {},
+);
+const PROJECT_FACT_LABEL: Record<string, string> = {
+  stack: "技术栈",
+  ui: "交付形态",
+  entry: "入口文件",
+  artifact: "上次产物",
+  last: "上次完成",
+  clarify: "上次澄清需求",
+  note: "项目约定",
+};
+const projectFactRows = computed(() =>
+  Object.entries(projectFacts.value).map(([key, value]) => ({
+    key,
+    value,
+    label: PROJECT_FACT_LABEL[key] ?? key,
+  })),
+);
+
+/** 撤销单个项目事实（如「忘掉这个项目的交付形态」） */
+async function onForgetProjectFact(field: string) {
+  if (memBusy.value || !project.root) return;
+  memBusy.value = `fact:${field}`;
+  const err = await memory.forgetProjectFacts(project.root, [field]);
+  memBusy.value = "";
+  memMsg.value = err ? `撤销失败：${err}` : `✅ 已撤销项目事实：${PROJECT_FACT_LABEL[field] ?? field}`;
+}
+
+/** 忘掉当前项目的全部事实 */
+async function onForgetProjectAll() {
+  if (memBusy.value || !project.root) return;
+  memBusy.value = "fact:all";
+  const err = await memory.forgetProjectFacts(project.root);
+  memBusy.value = "";
+  memMsg.value = err ? `撤销失败：${err}` : "✅ 已忘掉本项目全部记忆";
+}
+
 /** 选一张 PNG → 后端转多尺寸 ICO 写入 <root>/assets/app.ico，下次构建自动注入 exe */
 async function pickAppIcon() {
   if (iconBusy.value) return;
@@ -900,6 +983,7 @@ onMounted(() => {
   void probeScrapling();
   void probeWebCapabilities();
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
+  void loadCcachePref();
   void federation.refresh();
   if (route.query.panel === "gateway-sources") {
     // 来自调度台齿轮的显式编辑意图：本次直接进入保险箱，不强迫用户重复 6 连击；
@@ -1093,7 +1177,8 @@ async function clearCache() {
       </summary>
       <p class="note">
         不用买付费中转站：把 <strong>自己的 API Key / 中转站</strong> 填进来，与内置免费池聚合成一个池子。
-        主脑按「<strong>自动切换（auto）</strong>」调用时，<strong>私有节点永远优先</strong>，遇到断网 / 超时 / 429 / 5xx 自动无缝换到内置免费池；
+        主脑按「<strong>自动切换（auto）</strong>」调用时<strong>默认只用内置免费池</strong>，遇到断网 / 超时 / 429 / 5xx 自动换下一个免费节点；
+        只有你在「今日免费额度」面板里勾选授权后，免费池用尽时才会使用私有付费渠道（充值额度不会静默扣费）。
         私有 Key 经 Windows DPAPI 加密存储，配置文件只留引用、绝不明文落盘。
         设置页同时提供 <strong>外部固定 Key</strong>，填进 Cursor / Cline 等任意 OpenAI 兼容工具即可直连本机网关。
       </p>
@@ -1132,6 +1217,30 @@ async function clearCache() {
         <input type="checkbox" :checked="requirement.forceDegrade" @change="toggleForceDegrade" />
         <span>强制降级（不推荐：跳过部署询问，直接生成占位演示版）</span>
       </label>
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        C++ 编译缓存（ccache）
+      </summary>
+      <p class="note">
+        大项目<strong>多次构建</strong>时，ccache 可把「改 1 行 → 重编全部」降成「只重编改动文件」，构建提速明显。
+        平台<strong>内置</strong> ccache 能力：开关打开后由 <em>agent 按确定性策略自动分派</em>——
+        项目大（编译单元多）走 ccache，小项目仍走全量编译；非 ASCII 目录会在构建日志里提醒改用英文目录。<strong>你无需写任何提示词。</strong>
+        默认关闭（保持全量编译，行为零变化、可随时回滚）；首次构建会写缓存，加速发生在第二次及以后。
+      </p>
+      <label class="boot-switch">
+        <input type="checkbox" :checked="ccache.enabled" @change="toggleCcache" />
+        <span>{{ ccache.enabled ? "已开启（agent 自动分派 ccache）" : "已关闭（全量编译）" }}</span>
+      </label>
+      <p v-if="ccache.lastSelftest" class="note" style="margin-top:8px">
+        自检状态：
+        <template v-if="ccache.lastSelftest === 'hit'">命中缓存 ✅</template>
+        <template v-else-if="ccache.lastSelftest === 'miss'">未命中（建议英文目录项目）⚠️</template>
+        <template v-else>未自检</template>
+        <template v-if="ccache.lastSelftestAt">（{{ ccache.lastSelftestAt }}）</template>
+      </p>
     </details>
 
     <details class="panel">
@@ -1606,6 +1715,52 @@ async function clearCache() {
         错误记忆可手动删除或一键清空，防止主脑记错东西。
       </p>
 
+      <!-- 项目记忆：按项目隔离的事实，可逐条撤销 / 全部忘掉 -->
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>📌 项目记忆（{{ projectFactRows.length }}）</strong>
+          <button
+            class="btn mini danger"
+            :disabled="!!memBusy || !project.root || !projectFactRows.length"
+            @click="onForgetProjectAll"
+          >{{ memBusy === "fact:all" ? "撤销中…" : "忘掉本项目" }}</button>
+        </div>
+        <p v-if="!project.root" class="mem-empty">当前未打开项目，项目记忆按项目目录隔离。</p>
+        <p v-else-if="!projectFactRows.length" class="mem-empty">本项目还没有沉淀事实。</p>
+        <div v-else class="mem-list">
+          <div v-for="f in projectFactRows" :key="f.key" class="mem-row">
+            <span class="mem-key">{{ f.label }}</span>
+            <span class="mem-val">{{ f.value }}</span>
+            <button
+              class="btn mini"
+              :disabled="!!memBusy"
+              @click="onForgetProjectFact(f.key)"
+            >{{ memBusy === `fact:${f.key}` ? "…" : "撤销" }}</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 意图自检：冻结语料，零模型，验证「平台有没有先听懂」 -->
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>🎯 意图自检（零模型）</strong>
+          <button class="btn mini primary" @click="runIntentCheck">
+            {{ intentReport ? "重跑" : "跑一遍" }}
+          </button>
+        </div>
+        <p class="note">
+          用冻结语料检查平台是否先听懂：语言 / 交付形态 / 交付物 / 是否该澄清 / 契约验收项覆盖率。
+          不调模型、不联网。
+        </p>
+        <p v-if="intentMsg" class="note intent-summary">{{ intentMsg }}</p>
+        <p class="note">考卷指纹：{{ intentHash }}</p>
+        <ul v-if="intentReport && intentReport.misses.length" class="intent-misses">
+          <li v-for="m in intentReport.misses" :key="m.id">
+            <b>{{ m.id }}</b>：{{ m.misses.join("；") }}
+          </li>
+        </ul>
+      </div>
+
       <!-- 用户偏好 -->
       <div class="mem-block">
         <div class="mem-head">
@@ -1895,6 +2050,8 @@ async function clearCache() {
 .mem-edit { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid #007acc; border-radius: 4px; background: #14141a; color: #fff; font-size: 12px; outline: none; }
 .mem-empty { margin: 8px 0 0; font-size: 11.5px; color: #666; }
 .mem-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.intent-summary { color: #4fc1ff; font-family: Consolas, monospace; word-break: break-all; }
+.intent-misses { margin: 8px 0 0; padding-left: 18px; font-size: 11.5px; line-height: 1.7; color: #ff9d7a; }
 .btn.mini { padding: 3px 8px; font-size: 11px; }
 .btn.mini.primary { background: #007acc; border-color: #007acc; color: #fff; }
 .btn.mini.danger:hover:not(:disabled) { border-color: #e74c3c; color: #e74c3c; }

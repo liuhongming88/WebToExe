@@ -1,6 +1,6 @@
 [package]
 name = "web-to-exe"
-version = "8.4.28"
+version = "8.4.32"
 description = "WebToExeLhm - 网页生成 -> 本地编译 -> exe"
 authors = ["WebToExeLhm"]
 license = "AGPL-3.0"
@@ -91,6 +91,13 @@ windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI_Accessibility",
   "Win32_System_Com",
+  "Win32_System_WinRT",
+  # V8.6 看图 OCR 兜底：Windows.Media.Ocr（系统自带 OCR，无第三方依赖）
+  "Foundation",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
 ] }
 
 [profile.release]
@@ -98,3 +105,4 @@ opt-level = 2
 lto = true
 strip = true
 codegen-units = 1
+

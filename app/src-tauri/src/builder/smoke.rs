@@ -281,4 +281,28 @@ mod tests {
         assert!(!v.ok);
         assert!(v.reason.contains("未返回退出码"));
     }
+
+    /// G07 真机验收（需真实可驻留 exe，默认 ignore，手动 `cargo test g07_probe_real -- --ignored`）。
+    ///
+    /// 用 `C:\Windows\System32\mspaint.exe`（Windows 自带画图，GUI 驻留、启动后窗口不空白）
+    /// 跑一次 probe_artifact，验证「产物可启动」结论——即差距清单 G07 的验收口径。
+    /// 缺 mspaint.exe（极简/Server 版）时跳过，不误报失败。
+    #[test]
+    #[ignore]
+    fn g07_probe_real_artifact_startable() {
+        let exe = std::path::Path::new(r"C:\Windows\System32\mspaint.exe");
+        if !exe.is_file() {
+            eprintln!("skip: 本机无 mspaint.exe（极简系统），G07 真机验收跳过");
+            return;
+        }
+        let verdict = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(probe_artifact(exe.display().to_string(), Some(4000), Some(false)))
+            .expect("probe_artifact 应成功返回裁决");
+        // 画图是 GUI 驻留程序：4s 内不退出 → 判「可启动」。
+        assert!(verdict.ok, "mspaint 应判为可启动，实际：{}", verdict.reason);
+        assert!(verdict.reason.contains("可启动"), "结论应含「可启动」：{}", verdict.reason);
+    }
 }

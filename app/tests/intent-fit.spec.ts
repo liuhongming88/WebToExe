@@ -1,36 +1,76 @@
-// 意图一致性校验：用户直接在网页输入框发需求时，平台用零 token 的关键词覆盖判断
-// 「生成的代码是不是他想要的东西」，答非所问就改写需求重发，而不是继续编译。
+// V8.6 意图要素校验：名词进硬关键词，约束走行为等价（不再因「中文字体可用」误杀）。
 import { describe, expect, it } from "vitest";
-import {
-  buildIntentRepairPrompt,
-  checkIntentFit,
-  requirementKeywords,
-} from "../src/stores/requirement";
+import { checkIntentFit, requirementKeywords } from "../src/stores/requirement";
 
-describe("意图一致性校验", () => {
-  it("提取具体产品名，过滤「游戏/程序」这类通用词", () => {
-    const keys = requirementKeywords("帮我写一个贪吃蛇小游戏");
+describe("requirementKeywords：名词优先、约束不入口", () => {
+  it("核心产品名排在修饰词之前", () => {
+    const keys = requirementKeywords("帮我做一个网页计算器");
+    expect(keys[0]).toBe("计算器");
+    expect(keys).not.toContain("做一个");
+  });
+
+  it("约束 / 验收口径不进字面关键词", () => {
+    const keys = requirementKeywords("生成 PDF 报告，中文字体可用，页面可打开");
+    expect(keys).not.toContain("中文字体可用");
+    expect(keys).not.toContain("字体");
+    expect(keys).not.toContain("可用");
+    expect(keys).not.toContain("可打开");
+    expect(keys).toContain("pdf");
+  });
+
+  it("长句不被截成无意义前缀", () => {
+    const keys = requirementKeywords("实现一个带排行榜的贪吃蛇小游戏");
     expect(keys).toContain("贪吃蛇");
-    expect(keys).not.toContain("游戏");
+    expect(keys.join("")).not.toContain("实现一个");
+  });
+});
+
+describe("checkIntentFit：约束做行为等价校验", () => {
+  it("「中文字体可用」不再要求代码出现这五个字", () => {
+    const r = checkIntentFit(
+      "生成 PDF 报告，中文字体可用，页面可打开",
+      "<h1>报告</h1><style>body{font-family:'Microsoft YaHei'}</style><script>/* pdf */</script>",
+    );
+    expect(r.ok).toBe(true);
+    expect(r.missing).toEqual([]);
+    expect(r.softMissing).not.toContain("中文字体");
   });
 
-  it("代码命中同义词（贪吃蛇 → snake）视为符合需求", () => {
-    const fit = checkIntentFit("写个贪吃蛇", "int main(){ // snake game\n return 0; }");
-    expect(fit.keys).toContain("贪吃蛇");
-    expect(fit.ok).toBe(true);
-    expect(fit.missing).toEqual([]);
+  it("深色要求可由色值满足，缺失也只是软提示", () => {
+    const withBg = checkIntentFit("做个深色主题的登录页", "body{background:#1e1e1e}");
+    expect(withBg.softMissing).not.toContain("深色主题");
+
+    const noBg = checkIntentFit("做个深色主题的登录页", "<h1>login</h1>");
+    expect(noBg.ok).toBe(true); // 软缺失不触发重发
+    expect(noBg.softMissing).toContain("深色主题");
   });
 
-  it("答非所问能被识别：要计算器却给了贪吃蛇", () => {
-    const fit = checkIntentFit("写个计算器", "int main(){ // snake\n return 0; }");
-    expect(fit.ok).toBe(false);
-    expect(fit.missing).toContain("计算器");
+  it("硬缺失仍然能抓出答非所问", () => {
+    const r = checkIntentFit("写个贪吃蛇", "console.log('hello')");
+    expect(r.ok).toBe(false);
+    expect(r.missing).toContain("贪吃蛇");
+  });
+});
+
+describe("checkIntentFit：按意图结论（语言 / 交付形态）校正字面匹配", () => {
+  it("C++ GUI：窗口可由 CreateWindow/HWND 满足，不再误判缺失", () => {
+    const cpp =
+      '#include <windows.h>\nint WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {\n  HWND h = CreateWindowW(L"STATIC", L"hi", 0, 0, 0, 0, 0, 0, 0, 0);\n  return 0;\n}';
+    const plain = checkIntentFit("写个窗口", cpp);
+    expect(plain.missing).toContain("窗口");
+
+    const withCtx = checkIntentFit("写个窗口", cpp, { language: "cpp", uiType: "gui" });
+    expect(withCtx.missing).not.toContain("窗口");
+    expect(withCtx.ok).toBe(true);
   });
 
-  it("改写后的需求带上原始用意、关键要素与缺失项", () => {
-    const p = buildIntentRepairPrompt("写个计算器", ["计算器"], ["计算器"]);
-    expect(p).toContain("写个计算器");
-    expect(p).toContain("关键要素：计算器");
-    expect(p).toContain("上一版缺少：计算器");
+  it("H5：窗口 / 按钮可由 <div> / <button> 满足", () => {
+    const html = '<div class="app"><button onclick="go()">开始</button></div>';
+    const win = checkIntentFit("写个窗口", html, { language: "html", uiType: "web" });
+    expect(win.missing).not.toContain("窗口");
+
+    const btn = checkIntentFit("写个按钮", html, { language: "html" });
+    expect(btn.missing).not.toContain("按钮");
+    expect(btn.ok).toBe(true);
   });
 });

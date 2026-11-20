@@ -3944,18 +3944,29 @@ fn local_intent(raw: &str) -> IntentOutcome {
         "code"
     };
 
-    // 硬语言词（顺序即优先级，与前端 CPP_HARD_RE / PY_HARD_RE / WEB_HARD_RE 对齐）
-    let cpp = [
-        "c++", "cpp", "控制台", "console", "黑框", "win32", "算法", "数据结构", "贪吃蛇",
-        "五子棋", "扫雷", "计算器", "system(\"pause\")",
+    // 硬语言词：只认「显式技术栈/运行形态」，产品题材（贪吃蛇/计算器/扫雷…）只进 domain，
+    // 绝不锁语言。否则「用网页写贪吃蛇」「用 H5 做个计算器」会被锁成 C++ 控制台。
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    // 否定词生效：「不要 C++，要网页版」不能因为 cpp 词先命中就锁 cpp。
+    let cpp_negated = [
+        "不要c++", "不用c++", "别用c++", "不要cpp", "不用cpp", "别用cpp",
+        "不要用c++", "不走c++", "不要控制台", "不用控制台",
     ]
     .iter()
-    .any(|k| lower.contains(k));
+    .any(|k| compact.contains(k));
+    let cpp = !cpp_negated
+        && [
+            "c++", "cpp", "控制台", "console", "黑框", "win32", "算法", "数据结构",
+            "system(\"pause\")",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
     let py = ["python", ".py", "爬虫", "pyinstaller"].iter().any(|k| lower.contains(k));
     let web = [
-        "网页", "h5", "前端", "大屏", "看板", "dashboard", "可视化", "web app", "webapp",
-        "小游戏", "画布", "canvas", "3d", "动画", "渐变", "霓虹", "打地鼠", "数据大屏",
-        "手机", "安卓", "android", "apk", "手机端", "移动端", "app",
+        "网页", "h5", "html", "前端", "大屏", "看板", "dashboard", "可视化", "web app",
+        "webapp", "网站", "站点", "页面", "浏览器", "小游戏", "画布", "canvas", "3d",
+        "动画", "渐变", "霓虹", "打地鼠", "数据大屏", "手机", "安卓", "android", "apk",
+        "手机端", "移动端", "app",
     ]
     .iter()
     .any(|k| lower.contains(k));
@@ -5387,6 +5398,28 @@ mod tests {
             local_intent("帮我装 npx 插件").intent_type,
             "code"
         );
+    }
+
+    /// 产品题材不能锁语言：说「网页版」就必须给 html，而不是 C++ 控制台。
+    #[test]
+    fn local_intent_product_name_does_not_lock_cpp() {
+        let a = local_intent("用网页写个贪吃蛇");
+        assert_eq!(a.language, "html");
+        assert_eq!(a.domain, "game");
+
+        let b = local_intent("用 H5 做个网页计算器");
+        assert_eq!(b.language, "html");
+        assert_eq!(b.domain, "tool");
+
+        // 没点名语言时仍按兜底走 cpp（产品名只影响 domain）
+        assert_eq!(local_intent("写个贪吃蛇").language, "cpp");
+    }
+
+    /// 否定词必须压过语言词：「不要 C++，要网页版」→ html。
+    #[test]
+    fn local_intent_negated_cpp_still_web() {
+        let out = local_intent("不要 C++，要网页版");
+        assert_eq!(out.language, "html");
     }
 
     /// 本地兜底：移动端词 → html + mobile。

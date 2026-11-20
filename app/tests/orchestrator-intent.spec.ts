@@ -50,6 +50,29 @@ describe("orchestrator · 三模式统一意图", () => {
     expect(LOG_PUSH.mock.calls.some((c) => String(c[1]).includes("我在，有什么可以帮你的？"))).toBe(true);
   });
 
+  it("身份问 + 续句 → 纯对话（你是谁，能干啥），不进流水线", async () => {
+    const orch = useOrchestratorStore();
+    await orch.dispatch("你是谁，能干啥");
+    expect(CHAT).toHaveBeenCalledTimes(1);
+    expect(ROUTE_AND_SEND).not.toHaveBeenCalled();
+    // 必须是先判 intent=CHAT 再 replyChat，不能并行输出 Plan v1 / 任务类型
+    const msgs = LOG_PUSH.mock.calls.map((c) => String(c[1]));
+    const intentIdx = msgs.findIndex((m) => m.includes("👑 意图判定"));
+    const chatIdx = msgs.findIndex((m) => m.includes("判定为闲聊"));
+    const planIdx = msgs.findIndex((m) => m.includes("Plan v1"));
+    expect(intentIdx).toBeGreaterThanOrEqual(0);
+    expect(chatIdx).toBeGreaterThan(intentIdx);
+    // 绝对不能出现 Plan v1（以前会并行输出，导致四套意图互撕）
+    expect(planIdx).toBe(-1);
+  });
+
+  it("问候 + 创建动词仍放行流水线（你好 世界 = Hello World）", async () => {
+    const orch = useOrchestratorStore();
+    await orch.dispatch("你好 世界");
+    expect(CHAT).not.toHaveBeenCalled();
+    expect(ROUTE_AND_SEND).toHaveBeenCalledTimes(1);
+  });
+
   it("粘贴长段技术文本 → 判定 CHAT 且不触发构建，只回复对话", async () => {
     const orch = useOrchestratorStore();
     await orch.dispatch("工具分级是当前智能体架构的核心议题。".repeat(12));

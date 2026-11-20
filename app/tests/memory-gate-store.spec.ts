@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+// 记忆门禁 store 接线：事件落盘、项目隔离、踩坑修复自动写入事件日志。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+
+const REMEMBER_FIX = vi.hoisted(() => vi.fn(async () => 1));
+const LOAD = vi.hoisted(() => vi.fn(async () => ({ env: [], prefs: [], fixes: [] })));
+
+vi.mock("../src/api/invoke", () => ({
+  errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  api: {
+    memoryLoad: LOAD,
+    memoryRememberFix: REMEMBER_FIX,
+    memoryRememberPref: vi.fn(),
+    memoryCaptureEnv: vi.fn(),
+    memoryRemovePref: vi.fn(),
+    memoryRemoveFix: vi.fn(),
+    memoryRemoveEnv: vi.fn(),
+    memoryClear: vi.fn(),
+  },
+}));
+
+import { useMemoryStore } from "../src/stores/memory";
+import { MEMORY_EVENT_KEY } from "../src/utils/memoryGate";
+
+beforeEach(() => {
+  localStorage.clear();
+  setActivePinia(createPinia());
+  REMEMBER_FIX.mockClear();
+});
+
+describe("记忆门禁 · store 接线", () => {
+  it("appendEvent 落盘，并能被 gate 检索到", () => {
+    const m = useMemoryStore();
+    m.appendEvent("issue", "main.cpp undefined reference to `foo'", {
+      project: "D:/proj",
+      outcome: "failed",
+    });
+    expect(JSON.parse(localStorage.getItem(MEMORY_EVENT_KEY) || "[]")).toHaveLength(1);
+
+    const gate = m.gate("编译 main.cpp 报 undefined reference to foo", { project: "D:/proj" });
+    expect(gate.matched).toBe(true);
+    expect(gate.warning).toContain("[失败]");
+  });
+
+  it("门禁按项目隔离：B 项目拿不到 A 项目的失败记忆", () => {
+    const m = useMemoryStore();
+    m.appendEvent("issue", "main.cpp undefined reference to `foo'", { project: "D:/proj-a" });
+    expect(m.gate("main.cpp undefined reference foo", { project: "D:/proj-b" }).matched).toBe(false);
+  });
+
+  it("空文本不写事件（不给日志制造噪音）", () => {
+    const m = useMemoryStore();
+    m.appendEvent("note", "   ");
+    expect(m.events).toHaveLength(0);
+    expect(localStorage.getItem(MEMORY_EVENT_KEY)).toBeNull();
+  });
+
+  it("rememberFix 成功后自动追加 fix 事件（门禁可直接召回修复）", async () => {
+    const m = useMemoryStore();
+    await m.rememberFix("main.cpp:12: undefined reference to `foo'", "补 foo 的定义");
+    expect(REMEMBER_FIX).toHaveBeenCalledTimes(1);
+    const fix = m.events.find((e) => e.kind === "fix");
+    expect(fix).toBeTruthy();
+    expect(fix?.text).toContain("补 foo 的定义");
+    expect(fix?.outcome).toBe("succeeded");
+  });
+
+  it("rememberFix 落盘失败时不写事件（避免记下未生效的修复）", async () => {
+    REMEMBER_FIX.mockRejectedValueOnce(new Error("disk full"));
+    const m = useMemoryStore();
+    await m.rememberFix("a.cpp:1: error: x", "某个修复");
+    expect(m.events).toHaveLength(0);
+  });
+});

@@ -749,6 +749,8 @@ pub fn sync_child_webview_visibility(win: &tauri::Window) {
 /// 后台 RPA 探测 Webview 标签：网页插件（web-tool）接入时用**不可见**子 Webview 抓取
 /// 目标网页精简 DOM，绝不占用主界面可见的 web-chat 网页区（避免与用户当前浏览冲突）。
 pub const RPA_PROBE_LABEL: &str = "wte-rpa-probe";
+/// 本地 HTML 产物 UI 验收探针（隐藏 Webview，真实 DOM 点击）
+pub const UI_PROBE_LABEL: &str = "wte-ui-probe";
 
 /// 注入脚本：拦截网页输出、回传代码，并暴露 __WTE_BRIDGE__.sendPrompt。
 /// 远程页面只能通过 capabilities/web-chat.json 授权的 `core:event` 发事件，
@@ -1986,6 +1988,145 @@ pub async fn close_rpa_probe(app: tauri::AppHandle) -> Result<serde_json::Value,
     use tauri::Manager;
 
     if let Some(web) = app.get_webview(RPA_PROBE_LABEL) {
+        web.close()
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 本地 HTML 产物 UI 验收探针脚本：
+/// 等 DOM 就绪 → 找主流程按钮（开始/重开/继续）→ 真实 DOM click → 对比页面文本是否变化
+/// → 通过 `probe-ui-result` 事件逐阶段回传主窗口。危险按钮（退出/购买/重置）绝不点击。
+const UI_PROBE_HARNESS: &str = r#"
+(function () {
+  var emit = function (stage, payload) {
+    try {
+      window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {
+        event: 'probe-ui-result',
+        payload: Object.assign({ stage: stage, ts: Date.now() }, payload || {})
+      });
+    } catch (e) { /* 桥接未就绪时静默 */ }
+  };
+  var CLICK = /开始|开局|新游戏|重新开始|重玩|继续|启动|START|PLAY|RESTART/i;
+  var DANGER = /退出|关闭|删除|卸载|购买|支付|充值|重置|清空|格式化/i;
+  function text(el) {
+    return String((el && (el.innerText || el.value || el.getAttribute('aria-label'))) || '').replace(/\s+/g, ' ').trim();
+  }
+  function sig() {
+    try { return (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 1200); } catch (e) { return ''; }
+  }
+  function candidates() {
+    var all = document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"], a');
+    var out = [];
+    for (var i = 0; i < all.length && out.length < 2; i++) {
+      var el = all[i];
+      var name = text(el);
+      if (!name || DANGER.test(name) || !CLICK.test(name)) continue;
+      if (el.disabled) continue;
+      out.push({ el: el, name: name.slice(0, 40) });
+    }
+    return out;
+  }
+  function run() {
+    emit('ready', { title: document.title || '', url: location.href });
+    var before = sig();
+    var cs = candidates();
+    emit('candidates', { names: cs.map(function (c) { return c.name; }) });
+    if (!cs.length) {
+      emit('result', { ok: true, reason: '页面已加载，未找到可点击的主流程控件' });
+      return;
+    }
+    var tried = 0;
+    function next() {
+      if (tried >= cs.length) {
+        emit('result', { ok: false, reason: '点击主流程控件后页面无变化' });
+        return;
+      }
+      var c = cs[tried++];
+      try {
+        c.el.click();
+        emit('click', { name: c.name, ok: true });
+      } catch (e) {
+        emit('click', { name: c.name, ok: false });
+        next();
+        return;
+      }
+      setTimeout(function () {
+        if (sig() !== before) {
+          emit('result', { ok: true, reason: '点击「' + c.name + '」后页面已变化' });
+        } else {
+          next();
+        }
+      }, 800);
+    }
+    next();
+  }
+  window.addEventListener('error', function (e) {
+    emit('error', { message: String((e && e.message) || e) });
+  });
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(run, 400);
+  } else {
+    document.addEventListener('DOMContentLoaded', function () { setTimeout(run, 400); });
+  }
+})();
+"#;
+
+/// 打开本地 HTML 产物验收探针：隐藏 Webview 加载真实页面，由页面内脚本点击并通过
+/// `probe-ui-result` 事件回传。仅本地 file://，不授予任何自定义命令。
+#[tauri::command]
+pub async fn spawn_ui_probe(
+    app: tauri::AppHandle,
+    html_path: String,
+) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    if let Some(web) = app.get_webview(UI_PROBE_LABEL) {
+        let _ = web.close();
+    }
+    let path = std::path::PathBuf::from(&html_path);
+    if !path.is_file() {
+        return Err(AppError::new(
+            "UI_PROBE_NO_FILE",
+            format!("产物 HTML 不存在：{html_path}"),
+        ));
+    }
+    let target = tauri::Url::from_file_path(&path)
+        .map_err(|_| AppError::internal().with_detail("HTML 路径无法转换为 file URL"))?;
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| AppError::internal().with_detail("主窗口不存在"))?;
+    let profile = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("ui-probe-profile"))
+        .join("ui-probe-profile");
+    let builder = tauri::webview::WebviewBuilder::new(
+        UI_PROBE_LABEL,
+        tauri::WebviewUrl::External(target),
+    )
+    .initialization_script(UI_PROBE_HARNESS)
+    // 独立 user data：与 web-chat / rpa-probe 隔离，避免同 user data 双环境冲突
+    .data_directory(profile);
+    window
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(-32000.0, -32000.0),
+            tauri::LogicalSize::new(1280.0, 800.0),
+        )
+        .map_err(tauri_err)?;
+    if let Some(web) = app.get_webview(UI_PROBE_LABEL) {
+        let _ = web.hide();
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// 关闭本地 HTML 验收探针（拿到结果 / 超时都调用，避免残留）
+#[tauri::command]
+pub async fn close_ui_probe(app: tauri::AppHandle) -> Result<serde_json::Value, AppError> {
+    use tauri::Manager;
+
+    if let Some(web) = app.get_webview(UI_PROBE_LABEL) {
         web.close()
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     }

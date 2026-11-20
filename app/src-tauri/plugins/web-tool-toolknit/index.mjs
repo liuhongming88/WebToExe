@@ -3,7 +3,7 @@
 // 【说明】本插件封装免费在线工具箱 toolknit.com（97 个工具，10 大分类）。
 //   主脑经 type=skill + get_system_prompt 感知本工具与调用方式；openTool 用
 //   系统默认浏览器（explorer.exe url）打开 toolknit 工具页，随后主脑走
-//   视觉闭环（截图 wte_shot/capture_screen + 键鼠 click_at/type_text/key_press）
+//   视觉闭环（desktop_snapshot / desktop_find / desktop_look + desktop_act / desktop_input）
 //   完成交互——网页工具无 stdout，不能像 CLI 直接拿返回值。
 //
 // 【安全红线】openTool 只允许 toolknit.com 域名的 http/https URL，且仅 spawn
@@ -20,7 +20,7 @@ const HOME_URL = "https://toolknit.com/zh";
 
 const SYSTEM_PROMPT = `【内置网页工具】ToolKnit 在线工具箱（插件 id=web-tool-toolknit）
 ToolKnit 是免费在线工具箱：97 个工具、10 大分类，无需注册，文件在本机处理。
-调用方式：用本插件 openTool({ url }) 在系统浏览器打开对应工具页 → 立即用截图（wte_shot / capture_screen）查看界面 → 用键鼠模拟（click_at / type_text / key_press）完成操作（上传文件、点按钮、填参数）→ 用截图确认结果；下载产物由用户在浏览器里保存。
+调用方式：用本插件 openTool({ url }) 在系统浏览器打开对应工具页 → 用 wait_for_window 等浏览器窗口出现 → 有 UIA 树时 desktop_snapshot / desktop_find 拿 ref 后 desktop_act 操作；无 UIA 树时 desktop_look 看图拿坐标 → desktop_pointer 确认屏幕范围 → desktop_input（click/type/key/hotkey/scroll/drag）完成操作（上传文件、点按钮、填参数）→ 再用 desktop_look / desktop_snapshot 确认结果；下载产物由用户在浏览器里保存。
 
 【任务 → 工具页 URL 映射】openTool 的 url 必须是 toolknit.com 域名的 https 链接，例如：
 - PDF：转 Word /zh/tools/pdf-to-word.html · 合并 /zh/tools/merge-pdf.html · 压缩 /zh/tools/compress-pdf.html · 转图片 /zh/tools/pdf-to-image.html · Word 转 PDF /zh/tools/word-to-pdf.html
@@ -33,7 +33,7 @@ ToolKnit 是免费在线工具箱：97 个工具、10 大分类，无需注册�
 - AI 辅助：降 AI 与润色 /zh/tools/ai-humanizer.html · 文字冒险 /zh/tools/ai-text-adventure.html · 塔罗 /zh/tools/ai-tarot.html
 - 兜底：不明确用哪个工具时，openTool 打开首页 https://toolknit.com/zh（含全部分类导航，按需进入）。
 
-【操作铁律】网页工具无 stdout——不能像 CLI 一样拿返回值；上传/下载文件、点击等需要用户在浏览器界面配合的操作用键鼠模拟并截图确认，绝不假定操作必然成功。`;
+【操作铁律】网页工具无 stdout——不能像 CLI 一样拿返回值；上传/下载文件、点击等需要用户在浏览器界面配合的操作，必须用 desktop_look / desktop_snapshot 看清界面后再用 desktop_input 操作，绝不假定操作必然成功。`;
 
 // openTool 安全校验：只允许 toolknit.com 域名的 http/https URL（返回规范化 URL 或 null）。
 function safeToolknitUrl(url) {
@@ -50,7 +50,7 @@ function safeToolknitUrl(url) {
   return u.toString();
 }
 
-// 用系统默认浏览器打开 toolknit 工具页（对齐宿主 open_url：explorer.exe url）。
+// 用系统默认浏览器打开 toolknit 工具页（对齐宿主 open_app：explorer.exe url）。
 // url 缺省/空 → 打开首页（用户未指定工具）；显式传入非法 URL → 拒绝，绝不兜底打开。
 function openTool(url) {
   if (url === undefined || url === null || url === "") {

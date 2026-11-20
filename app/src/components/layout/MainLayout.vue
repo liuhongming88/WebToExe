@@ -90,6 +90,16 @@ async function openTokenFromKid() {
   await nextTick();
   extHubRef.value?.focusTab?.("token", "儿童模式");
 }
+/**
+ * 🎁 打开扩展中心并直达【Token 福利】Tab（来源按当前模式标注）。
+ * 供 DevTerminal 的福利图标（emit open-welfare）与设置页跨路由请求（consume 标志）复用。
+ */
+async function openTokenFromTitle() {
+  showExtension.value = true;
+  await nextTick();
+  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  extHubRef.value?.focusTab?.("token", origin);
+}
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
@@ -1113,6 +1123,10 @@ onMounted(() => {
   void employee.loadEmployees();
   // 🥢 文件拖拽：Tauri v2 原生 onDragDropEvent（只有桌面端才注册）
   registerDragDrop();
+  // 🎁 设置页「一键领取免费额度」跨路由请求：跳回工作台后直接打开 Token 福利 Tab
+  if (layout.consumeOpenTokenWelfare()) {
+    void openTokenFromTitle();
+  }
 });
 
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
@@ -1253,7 +1267,7 @@ onBeforeUnmount(() => {
             </section>
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接） -->
             <section v-else-if="dev.enabled" class="dev-center">
-              <DevTerminal />
+              <DevTerminal @open-welfare="openTokenFromTitle" />
             </section>
             <div v-show="!kid.enabled && !dev.enabled" class="center-web">
               <RightPanel />

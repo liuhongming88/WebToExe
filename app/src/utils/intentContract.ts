@@ -50,6 +50,14 @@ export interface IntentContract {
   language: string;
   /** 交付形态补充：console / gui / web / mobile / dashboard / "" */
   uiType: string;
+  /** 一句话目标（用户原话摘要）；旧调用方不传时为 undefined */
+  goal?: string;
+  /** 澄清锁定的约束（技术栈 / 交付形态的人话，执行与验收都认这几条） */
+  constraints?: string[];
+  /** 仍未消除的歧义（空 = 已澄清充分；非空时执行前应继续追问或明确标注假设） */
+  ambiguities?: string[];
+  /** 契约来源：requirement = 需求原文；clarify = 用户澄清答案 */
+  source?: "requirement" | "clarify";
   /** 用户明确要的功能点（按领域模板 + 文本抽取） */
   hardRequirements: string[];
   /**
@@ -207,6 +215,8 @@ export function buildIntentContract(
     deliverable,
     language,
     uiType,
+    goal: raw.slice(0, 80),
+    source: "requirement",
     hardRequirements,
     namedWords: extractNamedWords(raw),
     forbidden: [...FORBIDDEN_AI_CODE_SINS],

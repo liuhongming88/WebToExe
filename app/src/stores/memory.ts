@@ -14,7 +14,19 @@ import {
   type MemoryBundle,
   type PrefMemory,
 } from "../api/invoke";
+import {
+  appendMemoryEvent,
+  checkMemoryGate,
+  persistMemoryEvents,
+  readMemoryEvents,
+  type MemoryEvent,
+  type MemoryEventKind,
+  type MemoryEventOutcome,
+  type MemoryGateResult,
+  type RankOptions,
+} from "../utils/memoryGate";
 import { useLogStore } from "./log";
+import { FACT_TS_SUFFIX, governProjectFacts } from "../utils/projectFacts";
 
 /** Prompt 里最多携带的环境经验 / 踩坑条数（防止记忆库变大后撑爆 Token） */
 const PROMPT_ENV_LIMIT = 12;
@@ -29,12 +41,14 @@ const PROJECT_PREFIX = "proj.";
 /** 项目字段的展示名与固定顺序（未知字段排在后面） */
 const PROJECT_FIELD_LABEL: Record<string, string> = {
   stack: "技术栈",
+  ui: "交付形态",
   entry: "入口文件",
   artifact: "上次产物",
   last: "上次完成",
+  clarify: "上次澄清需求",
   note: "项目约定",
 };
-const PROJECT_FIELD_ORDER = ["stack", "entry", "artifact", "last", "note"];
+const PROJECT_FIELD_ORDER = ["stack", "ui", "entry", "artifact", "last", "clarify", "note"];
 
 /**
  * 项目路径 → 短稳定 hash（djb2 / base36）。
@@ -52,6 +66,12 @@ export const useMemoryStore = defineStore("memory", {
     env: [] as EnvMemory[],
     prefs: [] as PrefMemory[],
     fixes: [] as FixMemory[],
+    /**
+     * 结构化事件日志（append-only）：
+     * 与三本记忆库互补，记录 issue / attempt / fix / decision / note，
+     * 供工具循环执行前的记忆门禁检索同类失败。旧版本无此字段 → 空数组。
+     */
+    events: readMemoryEvents() as MemoryEvent[],
     /** 是否已从磁盘加载过（重复调用 load 不重复打日志） */
     loaded: false,
     loading: false,
@@ -104,18 +124,24 @@ export const useMemoryStore = defineStore("memory", {
       const facts = s.prefs
         .filter((p) => p.key.startsWith(prefix))
         .map((p) => ({ field: p.key.slice(prefix.length), value: p.value }))
-        .filter((f) => f.field && f.value);
+        .filter((f) => f.field && f.value && !f.field.endsWith(FACT_TS_SUFFIX));
       if (!facts.length) return "";
+      // TTL / 冲突治理：过期或自相矛盾的事实不注入（旧数据无时间戳 → 视为新鲜）
+      const raw: Record<string, string> = {};
+      for (const f of facts) raw[f.field] = f.value;
+      const governed = governProjectFacts(raw);
+      const usable = Object.entries(governed).map(([field, value]) => ({ field, value }));
+      if (!usable.length) return "";
       const rank = (field: string) => {
         const i = PROJECT_FIELD_ORDER.indexOf(field);
         return i === -1 ? PROJECT_FIELD_ORDER.length : i;
       };
-      facts.sort((a, b) => rank(a.field) - rank(b.field));
+      usable.sort((a, b) => rank(a.field) - rank(b.field));
       const lines = [
         "【项目记忆 · 本项目的既有事实（沿用，不要在无明确要求时推翻）】",
         `项目目录：${root}`,
       ];
-      for (const f of facts.slice(0, PROMPT_PROJECT_LIMIT)) {
+      for (const f of usable.slice(0, PROMPT_PROJECT_LIMIT)) {
         lines.push(`- ${PROJECT_FIELD_LABEL[f.field] ?? f.field}：${f.value}`);
       }
       return lines.join("\n");
@@ -149,6 +175,37 @@ export const useMemoryStore = defineStore("memory", {
         this.loading = false;
       }
     },
+
+    // ---------- 记忆门禁：结构化事件日志（append-only）+ 执行前检索 ----------
+
+    /**
+     * 追加一条结构化事件。只追加、不改写历史；超过上限淘汰最旧。
+     * 落盘失败（配额满/隐私模式）不影响主流程。
+     */
+    appendEvent(
+      kind: MemoryEventKind,
+      text: string,
+      opts: { project?: string; outcome?: MemoryEventOutcome; ref?: string } = {},
+    ): void {
+      if (!String(text ?? "").trim()) return;
+      this.events = appendMemoryEvent(this.events, {
+        kind,
+        text,
+        project: opts.project,
+        outcome: opts.outcome,
+        ref: opts.ref,
+      });
+      persistMemoryEvents(this.events);
+    },
+
+    /**
+     * 执行前门禁：按任务描述检索同类历史失败 / 修复 / 决策。
+     * 只返回警告，不阻断执行；调用方负责把 warning 拼进 System Prompt。
+     */
+    gate(taskText: string, opts: RankOptions = {}): MemoryGateResult {
+      return checkMemoryGate(this.events, taskText, opts);
+    },
+
     /**
      * 场景 A（环境）：编译成功后扫描项目内已部署的库目录，沉淀「库 → 路径」。
      * 返回新增条数；没有新增不打日志。
@@ -171,7 +228,25 @@ export const useMemoryStore = defineStore("memory", {
       }
     },
     /**
-     * 沉淀一组项目事实（stack / entry / artifact / last / note）。
+     * 读取当前项目的全部事实（字段名 → 值）。
+     * 供意图澄清复用：同类任务已澄清过交付形态时，不再重复弹窗。
+     */
+    projectFacts(root: string | null | undefined): Record<string, string> {
+      const key = projectKeyOf(root ?? "");
+      if (!root || !key) return {};
+      const prefix = `${PROJECT_PREFIX}${key}.`;
+      const out: Record<string, string> = {};
+      for (const p of this.prefs) {
+        if (!p.key.startsWith(prefix)) continue;
+        const field = p.key.slice(prefix.length);
+        if (field && p.value) out[field] = p.value;
+      }
+      // 过期 / 冲突的事实不参与复用（与 Prompt 注入同一套治理口径）
+      return governProjectFacts(out);
+    },
+
+    /**
+     * 沉淀一组项目事实（stack / ui / entry / artifact / last / note）。
      * 与全局偏好同库（proj.<hash>.<字段>），只是 key 带项目前缀；
      * 值没变化就跳过，最后统一 reload 一次，避免 N 次 IPC。
      */
@@ -182,18 +257,47 @@ export const useMemoryStore = defineStore("memory", {
         .map(([f, v]) => [f.trim(), String(v ?? "").trim()] as const)
         .filter(([f, v]) => f && v);
       if (!entries.length) return;
+      const now = Date.now();
       let changed = false;
       try {
         for (const [field, value] of entries) {
           const k = `${PROJECT_PREFIX}${key}.${field}`;
           const old = this.prefs.find((p) => p.key === k);
-          if (old && old.value === value) continue; // 无变化不重复落盘
+          if (old && old.value === value) continue; // 无变化不重复落盘（时间戳也不刷）
           await api.memoryRememberPref(k, value);
+          // 为每个事实写一份时间戳，供 TTL 治理；旧数据没有该字段 → 视为新鲜。
+          await api.memoryRememberPref(`${k}${FACT_TS_SUFFIX}`, String(now));
           changed = true;
         }
         if (changed) await this.load();
       } catch {
         // 项目记忆落盘失败不影响主流程
+      }
+    },
+
+    /**
+     * 撤销项目事实（用户说「忘掉这个项目的交付形态」时用）。
+     * fields 缺省 = 删除该项目的全部事实；返回错误信息（成功为 null）。
+     */
+    async forgetProjectFacts(
+      root: string | null | undefined,
+      fields?: string[],
+    ): Promise<string | null> {
+      const key = projectKeyOf(root ?? "");
+      if (!root || !key) return "项目目录为空";
+      const prefix = `${PROJECT_PREFIX}${key}.`;
+      const targets = this.prefs.filter((p) => {
+        if (!p.key.startsWith(prefix)) return false;
+        const field = p.key.slice(prefix.length);
+        return fields?.length ? fields.includes(field) || fields.some((f) => field === `${f}${FACT_TS_SUFFIX}`) : true;
+      });
+      if (!targets.length) return null;
+      try {
+        for (const p of targets) await api.memoryRemovePref(p.key);
+        await this.load();
+        return null;
+      } catch (e) {
+        return String(e);
       }
     },
 
@@ -219,6 +323,8 @@ export const useMemoryStore = defineStore("memory", {
       if (!e || !f) return;
       try {
         await api.memoryRememberFix(e, f, req);
+        // 同时写入事件日志：门禁检索时可直接把「当时有效修复」附在同类失败后面
+        this.appendEvent("fix", `${e} → ${f}`, { outcome: "succeeded" });
         await this.load();
       } catch {
         // 踩坑记录失败不影响主流程

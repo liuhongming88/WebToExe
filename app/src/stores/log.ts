@@ -4,7 +4,6 @@
 // 同时批量落盘到 %APPDATA%/WebToExeLhm/logs/webtoexe-YYYYMMDD.log（历史记录，重启保留）。
 import { defineStore } from "pinia";
 import { api } from "../api/invoke";
-import { useLayoutStore } from "./layout";
 
 export type LogTag =
   | "USER"
@@ -48,33 +47,6 @@ let seq = 0;
 let progressId = 0;
 // 日志上限：超出后从头部淘汰，防止长跑挂机 DOM 撑爆（历史记录已异步落盘，淘汰不丢档）
 const MAX_ENTRIES = 1000;
-
-/**
- * 「平台在干活」的日志标签：这些一出现就必须让主脑面板自动展开。
- * 排除 USER / WEB（网页挂载、登录状态这类噪声）——只在真正的平台动作上弹面板。
- */
-const PLATFORM_TAGS: LogTag[] = [
-  "SYS",
-  "AGENT",
-  "ORCHESTRATOR",
-  "ROUTER",
-  "BRAIN",
-  "MCP",
-  "SKILL",
-  "QUEUE",
-  "TEST",
-  "DEBATE",
-  "HEALER",
-  "GUARDIAN",
-  "MEMORY",
-  "ENV",
-  "PUBLISH",
-  "ADB",
-  "BUILD",
-  "SNAP",
-  // 情境参谋（模式/通道判定）也算平台动作：出现即展开主脑面板，让用户看见口径
-  "SCOUT",
-];
 
 function stamp(): string {
   const d = new Date();
@@ -124,14 +96,8 @@ export const useLogStore = defineStore("log", {
       if (this.entries.length > MAX_ENTRIES) {
         this.entries.splice(0, this.entries.length - MAX_ENTRIES);
       }
-      // 平台一动就要被看见：专业模式下面板默认折叠，这里一出现平台动作就自动展开
-      if (PLATFORM_TAGS.includes(tag)) {
-        try {
-          useLayoutStore().autoRevealBrainPanel();
-        } catch {
-          /* 非组件环境（单测 / 启动早期）拿不到 store 时不影响日志本身 */
-        }
-      }
+      // 专业模式默认只留网页：平台日志静默记录，不自动顶开任务日志/轨迹面板。
+      // 需要时由用户从底部控制坞「更多」手动展开（layout.toggleBrainPanelVisible）。
       persist(`[${time}] [${tag}] ${text}${detail ? `\n${detail}` : ""}`);
     },
     /**

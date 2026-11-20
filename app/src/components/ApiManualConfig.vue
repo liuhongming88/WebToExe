@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
 import { api, errMsg, type BrainConfig, type Provider } from "../api/invoke";
 import { notifyLocalGatewayOffline } from "../stores/toast";
+import { useLayoutStore } from "../stores/layout";
+import { WELFARE_API_BASE, isFreeTierProvider } from "../utils/welfareEndpoints";
 
 /** 平台预置：选中后自动填连接地址 + 默认模型（仍可手动改） */
 interface Preset {
@@ -73,6 +76,8 @@ const cfg = reactive<BrainConfig>({
 
 /** 主开关：API 手动配置模式（勾选后除网页 AI 外全部走 API，绕过本地网关） */
 const manualMode = ref(false);
+/** 免费额度大模型自动调用：勾选后自动挑「极客保险箱免费额度/自有 Key 的 API 大模型」，绕过本地免费网关 */
+const autoFreeTier = ref(false);
 const presetId = ref("zhipu");
 const baseUrl = ref("");
 const apiKey = ref("");
@@ -91,6 +96,55 @@ const advancedOpen = ref(false);
 
 const currentPreset = computed<Preset | null>(() => PRESETS.find((p) => p.id === presetId.value) ?? null);
 const isLocal = computed(() => !!currentPreset.value?.local);
+
+/** 一键领取免费额度：置位跨路由标志 + 跳回工作台 → MainLayout 打开扩展中心【Token 福利】Tab */
+const router = useRouter();
+const layout = useLayoutStore();
+function goWelfare() {
+  layout.requestOpenTokenWelfare();
+  void router.push("/");
+}
+
+/** 免费额度大模型判定：跟 Token 福利 tab 同口径（FREE_TIER_ENDPOINTS = 福利清单平台 + Sensenova 等已知免费额度） */
+function isFreeTier(p: { baseUrl?: string; apiKey?: string; id?: string }): boolean {
+  return isFreeTierProvider(p);
+}
+/** 勾选「自动调用免费额度大模型」：从已保存 providers 自动挑第一个免费额度大模型并激活（绕过本地免费网关） */
+function onAutoFreeTier(e: Event) {
+  const on = (e.target as HTMLInputElement).checked;
+  autoFreeTier.value = on;
+  saved.value = false;
+  if (!on) {
+    msg.value = "已关闭自动调用免费额度大模型";
+    return;
+  }
+  const candidates = cfg.providers.filter(isFreeTier);
+  if (candidates.length) {
+    const p = candidates[0];
+    presetId.value = p.id;
+    baseUrl.value = p.baseUrl ?? "";
+    model.value = p.model ?? "";
+    apiKey.value = p.apiKey ?? "";
+    manualModel.value = false;
+    fetchedModels.value = [];
+    if (!manualMode.value) manualMode.value = true;
+    const fromWelfare = p.id && WELFARE_API_BASE[p.id];
+    msg.value = `✅ 已自动调用免费额度大模型：${p.name || p.id}（${p.model || "auto"}）${fromWelfare ? "· Token 福利平台" : ""}，绕过本地免费网关`;
+    return;
+  }
+  // providers 里没有免费额度大模型：预填硅基流动（同样有免费额度），让用户补 Key 或去「我的模型源」添加
+  const sf = PRESETS.find((x) => x.id === "siliconflow");
+  if (sf) {
+    presetId.value = "siliconflow";
+    baseUrl.value = sf.baseUrl;
+    model.value = sf.model;
+    apiKey.value = "";
+    manualModel.value = false;
+    fetchedModels.value = [];
+    if (!manualMode.value) manualMode.value = true;
+    msg.value = "🔄 已保存的模型源里没有免费额度大模型，已预填硅基流动（请填 Key）；或到「我的模型源」/ Token 福利添加免费额度平台";
+  }
+}
 
 /** 折叠面板 toggle：同步 open 状态 */
 function onAdvToggle(e: Event) {
@@ -284,6 +338,8 @@ onMounted(async () => {
     manualMode.value = !!loaded.manualApiMode;
     // 用激活 Provider 或顶层字段回填当前平台
     const active = loaded.providers.find((p) => p.id === loaded.activeProviderId) ?? null;
+    // 激活的 provider 是免费额度大模型（非本地 + 有 Key）→ 自动回填「自动调用」勾选
+    autoFreeTier.value = active ? isFreeTier(active) : false;
     const p = active ?? {
       id: loaded.activeProviderId,
       name: "",
@@ -325,6 +381,27 @@ onMounted(async () => {
       开启后大脑（生成）与副脑（报错修复）将<b>直连所选 API 平台</b>，不再经过本地 8787 网关，
       生成与编译质量更有保证；取消勾选即恢复本地网关。
     </p>
+
+    <!-- 免费额度大模型自动调用：绕过本地免费网关，自动调极客保险箱免费额度/自有 Key 大模型 -->
+    <div class="am-row">
+      <label class="am-label">自动调用免费额度大模型</label>
+      <input v-model="autoFreeTier" class="switch" type="checkbox" @change="onAutoFreeTier" />
+      <span class="am-hint" :class="{ on: autoFreeTier }">
+        {{ autoFreeTier ? "已开启：自动走免费额度大模型（绕过本地免费网关）" : "已关闭：走本地免费网关 / 手动选平台" }}
+      </span>
+    </div>
+    <p v-if="autoFreeTier" class="am-note warn">
+      勾选后自动从<b>极客保险箱免费额度 / 自有 Key 的 API 大模型</b>（如 Sensenova、硅基流动）挑一个调用，
+      不再经过本地 8787 免费池网关——生成与修复质量更高，且不消耗付费额度。
+    </p>
+
+    <!-- 🎁 一键领取免费额度：跳转扩展中心 Token 福利页（每日领取集卡进化） -->
+    <div class="am-welfare">
+      <button class="welfare-btn" title="打开扩展中心 Token 福利 Tab，每日领取免费 Token、集卡进化" @click="goWelfare">
+        🎁 一键领取免费额度 → Token 福利页
+      </button>
+      <span class="am-hint">每日领取集卡进化（白/蓝/金/闪），与 Token 福利 tab 同口径</span>
+    </div>
 
     <!-- 折叠：平台与模型配置 -->
     <details class="am-adv" :open="advancedOpen" @toggle="onAdvToggle">
@@ -456,6 +533,30 @@ onMounted(async () => {
 .am-msg { font-size: 11.5px; color: var(--text-muted); line-height: 1.6; margin: 6px 0 0; }
 .am-msg.ok { color: var(--success); }
 .am-tip { font-size: 11.5px; color: var(--accent); line-height: 1.6; margin: 4px 0 0; }
+/* 🎁 一键领取免费额度：与免费额度区同排，跳转 Token 福利页 */
+.am-welfare {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+.welfare-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #ffd479;
+  border: 1px solid rgba(255, 200, 100, 0.5);
+  background: linear-gradient(135deg, rgba(255, 190, 90, 0.18), rgba(255, 130, 90, 0.12));
+  transition: background 0.15s, box-shadow 0.15s, transform 0.12s;
+}
+.welfare-btn:hover {
+  background: linear-gradient(135deg, rgba(255, 190, 90, 0.32), rgba(255, 130, 90, 0.22));
+  box-shadow: 0 0 14px rgba(255, 190, 90, 0.35);
+}
+.welfare-btn:active { transform: scale(0.96); }
 .am-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .am-test { font-size: 12px; margin: 8px 0 0; color: var(--error); }
 .am-test.ok { color: var(--success); }

@@ -11,6 +11,11 @@ import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
 import {
+  consumeDesktopGrant,
+  grantDesktopTask,
+  DESKTOP_ACTION_TOOLS,
+} from "../utils/desktopGrant";
+import {
   structureBuildFailure,
   toolError,
   type ToolErrorCode,
@@ -313,6 +318,8 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "scavenge_skill",
   "desktop_snapshot", // V8.3 眼：模型按需拉取，不常驻提示词
   "desktop_find",
+  "wait_for_window", // V8.6 等窗口出现：open_app 后的必经一步
+  "desktop_look", // V8.6 看图：无 UIA 树时的视觉兜底（只读截图）
   "desktop_act", // V8.3 手：低频高危操作，按需披露
   "desktop_pointer", // V8.5 物理键鼠：坐标查询（只读）
   "desktop_input", // V8.5 物理键鼠：SendInput 全链路
@@ -1553,6 +1560,92 @@ register(
   },
 );
 
+// V8.6 等到窗口出现：open_app 只负责 launch，Electron / 大型 GUI 常要 3~10 秒才出窗。
+// 直接操作会点空，所以先轮询 UIA 快照，出窗即返回首屏 ref，省掉模型反复试错。
+register(
+  {
+    name: "wait_for_window",
+    description:
+      "眼（只读）：等待目标窗口出现并返回首屏 UIA 快照。open_app 启动 GUI 后必须先用本工具等窗口，再 desktop_act。" +
+      "默认最多等 15 秒；窗口已存在会立即返回。若等到超时仍无 UIA 树，改用 desktop_look 看图。",
+    args: {
+      title: { type: "string", description: "窗口标题子串（不区分大小写）", required: true },
+      timeoutMs: { type: "number", description: "最长等待毫秒（默认 15000，最大 60000）" },
+      skeleton: { type: "boolean", description: "true 只返回 role+name 骨架（默认 true，省 token）" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const title = str(args, "title").trim();
+    if (!title) throw Object.assign(new Error("缺少窗口标题 title"), { code: "BAD_ARGS" });
+    const timeout = Math.min(60000, Math.max(1000, num(args, "timeoutMs", 15000)));
+    const skeleton = args.skeleton !== false;
+    const started = Date.now();
+    let lastErr = "";
+    while (Date.now() - started < timeout) {
+      try {
+        const snap = await withTimeout(api.desktopSnapshot(title, skeleton), 8000, "快照超时");
+        const nodes = snap.tree.length;
+        if (nodes > 0) {
+          return {
+            found: true,
+            waitedMs: Date.now() - started,
+            app: snap.app,
+            snapshotId: snap.snapshotId,
+            refCount: snap.refCount,
+            tree: snap.tree.slice(0, 40).map((n) => ({
+              reference: n.reference,
+              role: n.role,
+              name: n.name.slice(0, 80),
+              actions: n.actions,
+            })),
+          };
+        }
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : String(e);
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return {
+      found: false,
+      waitedMs: Date.now() - started,
+      error: lastErr || `窗口「${title}」在 ${timeout}ms 内未出现或没有 UIA 树`,
+      hint: "窗口可能还没出、标题不匹配，或该程序无 UIA 树（自绘/游戏/Electron）——可改用 desktop_look 看图确认。",
+    };
+  },
+);
+
+// V8.6 眼 · 看图：UIA 树读不到时（Qt 自绘 / 游戏 / 部分 Electron）用视觉模型读界面。
+// 只读截图，不点击不输入；没配视觉模型时明确返回 fallback，让模型改用坐标操作，绝不假装成功。
+register(
+  {
+    name: "desktop_look",
+    description:
+      "眼（只读，需要视觉模型）：截取当前屏幕（或指定截图）交给视觉模型，返回界面摘要、可见文字与可点击控件坐标。" +
+      "无 UIA 树的自绘窗口 / 游戏 / Electron 先用它看图，再 desktop_pointer 确认范围 → desktop_input 按坐标操作。" +
+      "没有视觉模型时会自动降级系统 OCR：source=ocr 只有文字、没有坐标；source=fallback 才表示完全读不到，此时不要盲点。",
+    args: {
+      question: { type: "string", description: "想从界面确认什么（如「保存按钮在哪」「当前在哪个步骤」）" },
+      imagePath: { type: "string", description: "可选：分析已有截图；留空则现场截屏" },
+    },
+    available: true,
+  },
+  async (args) => {
+    const question = typeof args.question === "string" ? args.question : undefined;
+    const imagePath = typeof args.imagePath === "string" && args.imagePath.trim() ? args.imagePath.trim() : undefined;
+    const r = await withTimeout(api.desktopLook(imagePath, question), 130000, "看图超时（视觉模型未响应）");
+    return {
+      ok: r.ok,
+      source: r.source,
+      imagePath: r.imagePath,
+      summary: r.summary,
+      texts: r.texts.slice(0, 20),
+      controls: r.controls.slice(0, 40),
+      message: r.message,
+    };
+  },
+);
+
 // V8.3 眼手增强 · 手（写操作）：按 ref 操作窗口。底层 Rust 会弹安全黄框，用户允许后才执行。
 // ref 来自最近的 desktop_snapshot / desktop_find；界面变更后 ref 失效（STALE_REF），须重新快照。
 register(
@@ -1614,7 +1707,8 @@ register(
       "手（需用户确认）：物理键鼠输入（Windows SendInput，不依赖 UIA）。" +
       "action=click / type / key / hotkey / scroll / drag / focus / clipboard。" +
       "无 UIA 树的自绘窗口、游戏、画布用本工具；有 UIA 树优先 desktop_act（不抢焦点）。" +
-      "每次调用都会弹安全确认框，用户允许后才执行；坐标 = 主屏物理像素（可先 desktop_pointer 查询）。",
+      "首次调用会弹安全确认框；用户同意后，本次任务内最多 20 步 / 3 分钟免重复确认（限时限量，换任务即失效）。" +
+      "坐标 = 主屏物理像素（可先 desktop_pointer 查询）。",
     args: {
       action: {
         type: "string",
@@ -1905,6 +1999,8 @@ const LOW_RISK_TOOLS = new Set([
   "list_build_types", "ask_user", "load_tool", "help", "finish",
   "load_project", "scan_tech", "validate_project", "list_dir_tree",
   "desktop_snapshot", "desktop_find", // V8.3 眼：只读，无需审批
+  "wait_for_window", // V8.6 等窗口：只读轮询
+  "desktop_look", // V8.6 看图：只读截图 + 视觉模型，不点击不输入
   "desktop_pointer", // V8.5 坐标查询：只读
   "book_extract", // 书籍抽取：只读源文件 + 写受控输出目录
   "write_text", // 知识文件写入：受项目根约束
@@ -1926,8 +2022,8 @@ export function riskOfTool(name: string): "low" | "medium" | "high" {
   return "medium";
 }
 
-/** 权限 gate：根据开发者模式 runPermission 决定是否弹黄卡 */
-async function checkPermissionGate(
+/** 权限 gate：根据开发者模式 runPermission 决定是否弹黄卡（导出供单测） */
+export async function checkPermissionGate(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -1948,7 +2044,6 @@ async function checkPermissionGate(
 
   // low 风险（只读工具）永不弹黄卡，无论什么级别都放行
   if (risk === "low") return { allowed: true };
-
   // V8.3 pre-agreed seams：生成「改动接缝」摘要，供黄卡展示「将在哪动手」。
   const { needsSeamConfirm, extractSeam, seamConfirmPrompt } = await import("../utils/seamGate");
   const seamApplied = needsSeamConfirm(requiresSeam, level);
@@ -1960,11 +2055,21 @@ async function checkPermissionGate(
     level === "manual" || (level === "auto" && (risk === "high" || seamApplied));
   if (!needsConfirm) return { allowed: true };
 
+  // V8.6 任务级授权：用户已确认过一次桌面动作 → 本次任务内直接放行有限步数
+  // （20 步 / 3 分钟，只覆盖 desktop_act / desktop_input，不覆盖文件写删）。
+  if (DESKTOP_ACTION_TOOLS.has(toolName) && consumeDesktopGrant().ok) {
+    return { allowed: true };
+  }
+
   // 需要弹黄卡：优先用 UI 层注入的 confirmToolRun 回调
   if (ctx.confirmToolRun) {
     try {
       const ok = await ctx.confirmToolRun(toolName, args, risk, seamHint);
-      if (ok) return { allowed: true };
+      if (ok) {
+        // 用户明确同意一次桌面动作 → 发放任务级授权，后续步骤不再逐条打断
+        if (DESKTOP_ACTION_TOOLS.has(toolName)) grantDesktopTask();
+        return { allowed: true };
+      }
       return {
         allowed: false,
         deniedReason: `黄卡被用户拒绝：${toolName}（${risk === "high" ? "高危" : "中危"}操作）`,

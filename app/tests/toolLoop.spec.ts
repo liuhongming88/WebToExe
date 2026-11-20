@@ -1,5 +1,6 @@
 // P1-3 模型工具循环集成测试：用脚本化模型 + 内存项目，真实驱动五个工具闭环。
 import { describe, expect, it, vi } from "vitest";
+import { isLongInstruction } from "../src/stores/toolLoop";
 
 const FILES: Record<string, string> = {
   "src/main.cpp": [
@@ -257,8 +258,34 @@ describe("runModelToolLoop · 工具闭环", () => {
   });
 });
 
+describe("runModelToolLoop · 第4条 MCP 动态挂载", () => {
+  it("PDF 需求 → 自动展开 dsh_market_search + invoke_plugin（无需先 load_tool）", async () => {
+    let captured: string[] = [];
+    const chat: ModelChatFn = async (_msg, tools) => {
+      captured = tools.map((t) => t.function?.name ?? "");
+      return { ok: true, content: "done", tool_calls: [], model: "fake" };
+    };
+    await runModelToolLoop({ system: "sys", user: "帮我解析这个 PDF 文件提取内容", chat });
+    expect(captured).toContain("dsh_market_search");
+    expect(captured).toContain("invoke_plugin");
+    // 未命中的其它 on-demand 工具不展开（渐进披露保持）
+    expect(captured).not.toContain("search_prompt_template");
+  });
+
+  it("普通代码需求 → 不额外展开社区 MCP 工具", async () => {
+    let captured: string[] = [];
+    const chat: ModelChatFn = async (_msg, tools) => {
+      captured = tools.map((t) => t.function?.name ?? "");
+      return { ok: true, content: "done", tool_calls: [], model: "fake" };
+    };
+    await runModelToolLoop({ system: "sys", user: "写一个打地鼠游戏", chat });
+    expect(captured).not.toContain("dsh_market_search");
+    expect(captured).not.toContain("invoke_plugin");
+  });
+});
+
 describe("runModelToolLoop · 多轮上下文与真实构建终态", () => {
-  it("历史消息注入 system 与当前需求之间，并限制为最近 12 条、每条 4000 字符", async () => {
+  it("历史消息注入 system 与当前需求之间，窗口放宽为最近 20 条、每条 6000 字符（总量预算保护）", async () => {
     let seen: Array<{ role: string; content: string }> = [];
     const chat: ModelChatFn = async (messages) => {
       seen = messages as Array<{ role: string; content: string }>;
@@ -275,11 +302,11 @@ describe("runModelToolLoop · 多轮上下文与真实构建终态", () => {
       chat,
     });
     expect(r.ok).toBe(true);
-    expect(seen).toHaveLength(14); // system + 12 条历史 + 当前 user
+    expect(seen).toHaveLength(18); // system + 16 条历史（<20 全留） + 当前 user
     expect(seen[0].role).toBe("system");
-    expect(seen[1].content).toBe("message 4");
-    expect(seen[12].content).toHaveLength(4000);
-    expect(seen[13]).toMatchObject({ role: "user", content: "当前需求" });
+    expect(seen[1].content).toBe("message 0");
+    expect(seen[16].content).toHaveLength(5000); // 最后一条历史 5000 字符 < 6000 不裁
+    expect(seen[17]).toMatchObject({ role: "user", content: "当前需求" });
   });
 
   it("编译失败作为工具错误回灌；失败后的 finish 被拦截，修复并真实成功后才收尾", async () => {
@@ -324,13 +351,15 @@ describe("runModelToolLoop · 多轮上下文与真实构建终态", () => {
 describe("runModelToolLoop · expectBuild 自动推进（V8.0 复合指令闭环）", () => {
   it("write_file 后模型提前 final（未 compile）→ 自动推下一轮强制 compile → finish", async () => {
     const chat = scripted([
-      // ① 写入源码
+      // ① 长指令：先输出 Plan JSON 围栏（第 2 条硬强制语义：先规划再执行；status=done 视计划已落地）
+      { content: '```plan\n{"version":1,"reason":"先规划再执行","steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
+      // ② 写入源码
       { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
-      // ② 模型以为完成，只回文本（无工具）→ 平台应拦截，不提前 final
+      // ③ 模型以为完成，只回文本（无工具）→ 平台应拦截，不提前 final
       { content: "代码已写好" },
-      // ③ 平台 nudge 后，模型继续调 compile
+      // ④ 平台 nudge 后，模型继续调 compile
       { calls: [{ name: "compile", args: {} }] },
-      // ④ 编译完成 → finish
+      // ⑤ 编译完成 → finish
       { calls: [{ name: "finish", args: { summary: "构建成功" } }] },
     ]);
     const r = await runModelToolLoop({
@@ -705,5 +734,109 @@ describe("ask_user · 澄清工具接入", () => {
     const r = await executeTool({ name: "ask_user", args: {} }, { askUser: vi.fn() });
     expect(r.ok).toBe(false);
     expect(r.error?.code).toBe("BAD_ARGS");
+  });
+});
+
+describe("runModelToolLoop · 失败自省引导", () => {
+  it("工具失败后回灌「失败自省」，要求先分析原因再动手", async () => {
+    const chat = scripted([
+      { calls: [{ name: "read_file", args: { path: "no_such.cpp" } }] },
+      { calls: [{ name: "finish", args: { summary: "ok" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "读取不存在文件",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    // read_file 读不存在文件 → 工具失败 → 自省引导被推入 user 消息
+    const selfReflect = r.messages.find(
+      (m) => m.role === "user" && m.content.includes("失败自省"),
+    );
+    expect(selfReflect).toBeDefined();
+    expect(selfReflect!.content).toContain("定位根因");
+    // 失败步骤确实记入 steps
+    const failed = r.steps.find((s) => s.call.name === "read_file");
+    expect(failed?.result.ok).toBe(false);
+  });
+
+  it("自省引导最多推 2 次，避免失败反复时刷屏", async () => {
+    const chat = scripted([
+      { calls: [{ name: "read_file", args: { path: "no_such.cpp" } }] },
+      { calls: [{ name: "read_file", args: { path: "no_such2.cpp" } }] },
+      { calls: [{ name: "read_file", args: { path: "no_such3.cpp" } }] },
+      { calls: [{ name: "finish", args: { summary: "ok" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "连续失败",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    const reflects = r.messages.filter(
+      (m) => m.role === "user" && m.content.includes("失败自省"),
+    );
+    expect(reflects.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("runModelToolLoop · 第2条 Plan-and-Execute 硬强制", () => {
+  it("isLongInstruction：识别先/再/然后复合指令，短句不误判", () => {
+    expect(isLongInstruction("先分析，再写一个 Hello World，编译出 EXE")).toBe(true);
+    expect(isLongInstruction("第一步写入口，第二步编译，最后验证")).toBe(true);
+    expect(isLongInstruction("1. 创建文件 2. 编译 3. 运行")).toBe(true);
+    expect(isLongInstruction("先截图，再点击")).toBe(false); // 太短
+    expect(isLongInstruction("修复")).toBe(false);
+    expect(isLongInstruction("写一个 Hello World 并编译")).toBe(false); // 无先/再/步骤号
+  });
+
+  it("长指令且模型未输出 plan 直接调工具 → 结构化打回一次，最终仍走完", async () => {
+    const chat = scripted([
+      // ① 模型违反：直接 write_file，没先出 plan → 被硬强制打回（不执行）
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ② 打回后模型出 plan → 平台推「执行第一步」
+      { content: '```plan\n{"version":1,"reason":"补计划","steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
+      // ③ 然后继续 write_file
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ④ finish 收尾
+      { calls: [{ name: "finish", args: { summary: "完成" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "先分析，再写一个 Hello World，编译出 EXE",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: false,
+      chat,
+    });
+    // 模型收到了「计划硬强制」打回
+    expect(r.messages.some((m) => m.role === "user" && m.content.includes("计划硬强制"))).toBe(true);
+    // 打回后模型补了 plan → 平台推「计划已就绪」；最终 write→finish 走完
+    expect(r.messages.some((m) => m.role === "user" && m.content.includes("计划已就绪"))).toBe(true);
+    expect(r.ok).toBe(true);
+  });
+
+  it("模型已输出 plan（首轮）→ 不再打回，正常推进", async () => {
+    const chat = scripted([
+      // ① 先出 plan（合法，status=done 视计划已落地）
+      { content: '```plan\n{"version":1,"reason":"先规划","steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
+      // ② 执行
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ③ finish
+      { calls: [{ name: "finish", args: { summary: "完成" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "先分析，再写一个 Hello World，编译出 EXE",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: false,
+      chat,
+    });
+    // 模型合法先出 plan → 不应有「计划硬强制」打回
+    expect(r.messages.some((m) => m.role === "user" && m.content.includes("计划硬强制"))).toBe(false);
+    expect(r.ok).toBe(true);
   });
 });

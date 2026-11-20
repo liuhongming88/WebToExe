@@ -66,6 +66,7 @@ import { isVagueRequirement, useDevmodeStore } from "./devmode";
 import {
   askScout,
   scoutBrief,
+  resolvePlatformMode,
   type PlatformMode,
   type ScoutBrief,
   type ScoutContext,
@@ -89,13 +90,18 @@ import {
   explainExecutionMode,
   // 🧠 V8.5 统一意图分析入口（3 模式共享一份识别逻辑，分派按模式分叉）
   analyzeIntent,
-  // 直接网页输入场景：代码到手后做一次「是否符合需求」的一致性校验
+  // 直接网页输入场景：代码到手后做一次「是否符合需求」的一致性校验（只记录，不改写需求）
   checkIntentFit,
-  buildIntentRepairPrompt,
 } from "./requirement";
 import { useSkillsStore, type CodeLanguage } from "./skills";
+import { useUsageStore } from "./usage";
+import { useTaskPlannerStore } from "./taskPlanner";
+import { useEnvSnapshotStore } from "./envSnapshot";
+import { runUiAcceptance } from "./uiAcceptance";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
+import { clarifyFactsFromChoice, clarifyReuseText, clarifyContract, weakestClarifyDimension, clarifyStatsFromEvents, recommendedClarifyThreshold, CLARIFY_EVENT } from "../utils/clarifyMemory";
+import { contractBrief } from "../utils/intentContract";
 import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
@@ -152,6 +158,19 @@ function summarizeToolSteps(steps: ModelToolStep[]): string {
   }
   const head = parts.slice(0, 8).join("；");
   return [head, `共 ${patched} 处补丁 + ${written} 处整写`].filter(Boolean).join("。");
+}
+
+/**
+ * 意图契约块：澄清落下的契约同时喂给「修复闭环 prompt」与「构建验收」，
+ * 保证模型被要求做到的事 = 平台最后拿去判定的事。没有契约时返回空串。
+ */
+function intentContractBlock(): string {
+  try {
+    const contract = useRequirementStore().intentContract;
+    return contract ? `【意图契约 · 本轮验收口径（与构建验收同一份）】\n${contractBrief(contract)}` : "";
+  } catch {
+    return "";
+  }
 }
 /** 单次任务允许向网页发送的请求硬上限（含初次需求、报错修复、自愈重发） */
 const WEB_REQUEST_LIMIT = 4;
@@ -561,7 +580,7 @@ const TOOL_REPAIR_SYSTEM = [
   "7. 工具失败时换一种方式，禁止重复同一调用；完成后调用 finish。",
   "8. OS 级文件整理铁律：涉及 move_file / delete_entry / open_app 时，必须先 list_dir 确认目标与源存在；严禁操作 C 盘系统目录（Windows / Program Files / ProgramData）与项目骨架（.wte / src / build / dist / target）；delete_entry 必须先传 confirm:false 拿到 preview（将删条目数）核对后，再传 confirm:true 真正执行。",
   "9. 环境自给铁律：遇到缺头文件 / 缺库 / 缺工具链报错，先调用 check_env 确认缺什么，再调 install_env 静默安装；安装完成（状态 ready）后再重新 compile，禁止直接放弃或让用户手动装。",
-  "10. GUI 插件操作铁律（interactionType=gui 的插件）：你无法直接获取它的返回值/stdout。操作步骤：先用 open_app 启动它（可按 plugin.json 的 exeArgsTemplate 传 vars 注入参数），再配合截图工具（wte_shot）与键鼠模拟（simulate_click / simulate_type / simulate_key）操作界面；若插件声明了 outputFiles，操作完成后必须调用 checkOutput 或 list_dir / check_env 核验这些预期输出文件是否生成，未生成视为操作失败，禁止谎报成功。",
+  "10. GUI 插件操作铁律（interactionType=gui 的插件）：你无法直接获取它的返回值/stdout。操作步骤：先用 open_app 启动它（可按 plugin.json 的 exeArgsTemplate 传 vars 注入参数）；再用桌面眼手操作界面——有 UIA 树时 desktop_snapshot / desktop_find 拿 ref → desktop_act；无 UIA 树（自绘/游戏/Electron）时 desktop_look 看图拿坐标 → desktop_pointer 确认屏幕范围 → desktop_input（click/type/key/hotkey/scroll/drag/focus）；若插件声明了 outputFiles，操作完成后必须调用 invoke_plugin(pluginId, method=\"checkOutput\", params={{\"paths\": [...]}})，或 list_dir / check_env 核验这些预期输出文件是否生成，未生成视为操作失败，禁止谎报成功。",
 ].join("\n");
 
 /** 静态审查指令：作为 reviewCode 的 error 参数传入（代码尚未编译，没有真实报错） */
@@ -919,6 +938,39 @@ function skillBlock(): string {
 }
 
 /**
+ * 【编译约束注入块】专业 / 儿童模式首轮唯一携带的平台规则。
+ * 取代过去「把需求拆成关键要素清单再回喂网页」的做法：平台不替网页 AI 理解需求，
+ * 只声明自己会按什么标准校验产物，让网页一次写对，减少往返。
+ */
+function compileConstraintBlock(language: string): string {
+  if (language === "html") {
+    return [
+      "【编译约束 · 平台会按此校验，请一次写对】",
+      "1. 只输出一个 ```html 代码块：<!DOCTYPE html> 开头、</html> 完整闭合，CSS/JS 全部内联。",
+      "2. 单文件离线可跑：禁止外链 CDN / 字体 / 图片 / 音频（技能明确允许的图表库除外）。",
+      "3. 禁止把 HTML 塞进 C++ 字符串，禁止输出任何 C++ 语法。",
+      "4. 代码块外不要写任何解释；不要输出补丁片段或「省略中间部分」。",
+    ].join("\n");
+  }
+  if (language === "python") {
+    return [
+      "【编译约束 · 平台会按此校验，请一次写对】",
+      "1. 只输出一个 ```python 代码块：完整可运行，入口为 if __name__ == \"__main__\":。",
+      "2. 只用 Python 3 标准库，禁止第三方依赖与 tkinter 以外的 GUI 框架。",
+      "3. 代码块外不要写任何解释；不要输出补丁片段或「省略中间部分」。",
+    ].join("\n");
+  }
+  return [
+    "【编译约束 · 平台会按此校验，请一次写对】",
+    "1. 只输出一个 ```cpp 代码块：含全部 #include、函数定义、int main() 与闭合大括号。",
+    "2. 只使用 C++17 标准库 + Windows 原生 API，由 MinGW g++ 直接编译：禁止第三方库、CMake 与 Linux/macOS 头文件。",
+    "3. 不要使用 L\"宽字符\"，不要 system(\"chcp 65001\")。",
+    "4. 代码块外不要写任何解释；不要输出 SEARCH/REPLACE 补丁或只贴改动片段。",
+    "5. 多文件时用 // filename=src/xxx.cpp 标注，平台按标注落盘后统一编译。",
+  ].join("\n");
+}
+
+/**
  * 首轮瘦身协议（V8.4.7）：只给「你是谁 + 输出什么格式 + 用户要什么」。
  *
  * 真机实测（2026-11-18 22:15）：21 个字的需求被包装成 3000+ 字发出去，
@@ -930,16 +982,10 @@ function skillBlock(): string {
  */
 function liteProtocol(requirement: string, siteId: string, contextBlock = ""): string {
   const language = useSkillsStore().language;
-  // 专业 / 儿童模式：网页 AI 本来就懂用户意图，这里只给一句必要信息（用什么语言 / 输出完整代码块），
-  // 其余平台规则、设计基调、站点偏好一概不发——用户要的就是「贴需求 → 收码 → 编译」。
+  // 专业 / 儿童模式：网页 AI 本来就懂用户意图，这里只给编译约束块 + 需求本体，
+  // 平台规则、设计基调、站点偏好一概不发——用户要的就是「贴需求 → 收码 → 编译」。
   if (isPlainWebMode()) {
-    let line = "用 C++17（Windows MinGW g++）实现，用 ```cpp 输出完整可运行代码，代码块外不要写任何解释。";
-    if (language === "html") {
-      line = "写一个单文件 index.html（离线可运行），用 ```html 输出完整代码，代码块外不要写任何解释。";
-    } else if (language === "python") {
-      line = "用 Python 3 标准库实现，用 ```python 输出完整可运行代码，代码块外不要写任何解释。";
-    }
-    return [line, kidStyleRule(language), contextBlock, "【用户需求】" + requirement]
+    return [compileConstraintBlock(language), kidStyleRule(language), contextBlock, "【用户需求】" + requirement]
       .filter(Boolean)
       .join("\n\n");
   }
@@ -1731,6 +1777,10 @@ export const useAgentStore = defineStore("agent", {
     lastScoutClarify: "",
     /** 情境参谋最近一次的完整结论（开发者模式开工时交给团队当口径） */
     lastScoutBrief: null as ScoutBrief | null,
+    /** 本轮已按参谋建议澄清过的需求原文（防重试/重发时重复弹窗） */
+    scoutClarifiedFor: "",
+    /** 本轮已问过「是否升级开发者团队」的需求原文（防重复询问） */
+    scoutUpgradeAskedFor: "",
     /** Scrapling 外部引擎接管：调用进行中（防重入） */
     scraplingAttempting: false,
     /** Scrapling 上次尝试时间戳（冷却，防反复呼叫离线引擎刷屏） */
@@ -1750,6 +1800,10 @@ export const useAgentStore = defineStore("agent", {
      * null = 构建前闸门模式（固定 4 交付形态）；非 null = 泛化 ask_user 面板（question/options 由主脑生成）。
      */
     clarifyPayload: null as AskUserPayload | null,
+    /** 澄清提示：点明「最需要确认的那一维」，不改变固定选项的回写格式 */
+    clarifyHint: "",
+    /** 澄清卡显示用户原文（clarifyGate 执行时 originalRequirement 还没赋值，需要单独存） */
+    clarifyText: "",
     /** 瞬态失败（超时/断流/派发失败）自动重试次数：最多 2 次，绝不直接中止任务 */
     transientRetries: 0,
     /** 瞬态重试定时器（用户手动暂停时取消） */
@@ -1840,6 +1894,8 @@ export const useAgentStore = defineStore("agent", {
      * 模块一 · 主链接入：本轮任务是否已经跑过一次工具循环修复（runModelToolLoop）。
      * true 后不再重复尝试，避免修复失败 → 网页 AI 重试 → 再次工具循环 → 死循环。
      */
+    /** 运行 / 逻辑验收失败后是否已尝试过本地工具循环修复（每个任务一次，避免死循环） */
+    probeRepairTried: false,
     toolLoopTried: false,
     /**
      * 失败历史（报错 + 当时的代码快照，最多保留 3 条）：
@@ -2133,11 +2189,33 @@ export const useAgentStore = defineStore("agent", {
       // 记住「用户原话」：代码抓到后要判断它是不是用户要的东西，答非所问就改写重发
       this.webDirectIntent = text;
       this.intentGateTried = false;
+      // 【真机 11-20 修复】这里原来只记了 webDirectIntent，漏了 originalRequirement。
+      // 澄清卡 assemble 走的是 `${phrase}，需求：${agent.originalRequirement}`，
+      // 于是卡片「你的需求」永远显示「（未识别到文本）」，点选后组出
+      // 「用 XXX 写个 YYY，需求：」空尾残句直接派发给网页（13:34 / 14:01 / 14:21 三次复现）。
+      this.originalRequirement = text;
       try {
+        // 【真机 11-20 修复】先过澄清闸门、再派发。旧顺序是 dispatch 先跑完
+        // （日志已打「代码生成中，已派发技能调度 Agent」），6 秒后才弹卡问交付形态，
+        // 用户答完还被「继续沿用」上一轮技能 —— 等于先干活再问人。
+        let finalText = text;
+        try {
+          await useRequirementStore().analyze(text);
+          const clarified = await this.clarifyGate(text);
+          if (clarified === null) {
+            log.push("USER", "本轮澄清被放弃，未派发（可重新输入需求）", "warn");
+            return;
+          }
+          finalText = clarified || text;
+          this.originalRequirement = finalText;
+        } catch (e) {
+          // 澄清闸门是护栏不是主流程：异常时按原始需求继续，绝不吞掉用户这句话
+          log.push("BRAIN", `澄清闸门异常（按原需求继续派发）：${errMsg(e)}`, "warn");
+        }
         const { useOrchestratorStore } = await import("./orchestrator");
-        const ok = await useOrchestratorStore().dispatch(text);
+        const ok = await useOrchestratorStore().dispatch(finalText);
         if (!ok) {
-          await api.sendWebPrompt(text);
+          await api.sendWebPrompt(finalText);
           log.push("WEB", "总控未接管，已按原样发送网页输入内容", "warn");
         }
       } catch (e) {
@@ -2184,6 +2262,25 @@ export const useAgentStore = defineStore("agent", {
       this.clarifyPayload = null;
       // 后端推理中途提问：把选择回传主脑，恢复其循环（不重跑意图路由）
       if (payload?.id) {
+        // 中途决策同样沉淀：既进记忆事件（下次同类任务可检索），也落成契约（验收共用）。
+        const root = useProjectStore().root ?? undefined;
+        const choiceText = String(choice ?? "").trim();
+        if (choiceText) {
+          useMemoryStore().appendEvent(
+            "decision",
+            `中途提问：${(payload.question || "请选择").slice(0, 60)} → ${choiceText.slice(0, 100)}`,
+            { project: root, outcome: "succeeded" },
+          );
+          const reqStore = useRequirementStore();
+          reqStore.setIntentContract(
+            clarifyContract(choiceText, reqStore.spec?.goal || this.originalRequirement || choiceText),
+          );
+        } else {
+          useMemoryStore().appendEvent("decision", "中途提问：用户跳过", {
+            project: root,
+            outcome: "failed",
+          });
+        }
         void api.resolveAskUser(payload.id, choice).catch((e) => {
           useLogStore().push("BRAIN", `回传提问失败：${errMsg(e)}`, "err");
         });
@@ -2204,6 +2301,10 @@ export const useAgentStore = defineStore("agent", {
       this.clarifyResolve = null;
       this.clarifyPayload = null;
       if (payload?.id) {
+        useMemoryStore().appendEvent("decision", "中途提问：用户跳过", {
+          project: useProjectStore().root ?? undefined,
+          outcome: "failed",
+        });
         void api.resolveAskUser(payload.id, "").catch(() => {});
         return;
       }
@@ -2220,12 +2321,63 @@ export const useAgentStore = defineStore("agent", {
      */
     async clarifyGate(text: string): Promise<string | null> {
       const requirement = useRequirementStore();
+      const memory = useMemoryStore();
+      const root = useProjectStore().root ?? undefined;
+      // #P0：澄清卡需要显示用户原文，但 clarifyGate 执行时 originalRequirement 还没赋值，
+      // 必须单独存一份。ClarifyModal 优先读 clarifyText，为空时才回退 originalRequirement。
+      this.clarifyText = text.trim();
+      // 用历史「问了 → 答了 / 取消了」反馈校准阈值：问得太烦就少问，问得有用就多问一点。
+      const stats = clarifyStatsFromEvents(memory.events, root);
+      const threshold = recommendedClarifyThreshold(stats);
       const intent = requirement.intentDecision;
-      if (!shouldClarifyIntent(intent)) return text;
+      if (!shouldClarifyIntent(intent, threshold)) return text;
+
+      // 只问最弱的那一维：分维置信度最低者优先（平手时交付形态优先，因为 4 个选项回答的正是它）。
+      const weak = weakestClarifyDimension(intent);
+      // #9：P0 规则层已经生成好的建议问句，必须和交付形态澄清一起展示给用户，
+      // 不能只写进日志（以前两套澄清机制各管各的）。
+      const p0 = shouldRunIntentClassifier(text) ? classifyIntent(text) : null;
+      const p0Hint = p0?.needsClarify && p0.clarifyHint ? p0.clarifyHint : "";
+      this.clarifyHint = [
+        p0Hint ? `动作判断：${p0Hint}` : "",
+        weak ? `最需要确认的是「${weak.label}」（置信度 ${weak.value}）：${weak.question}` : "",
+      ]
+        .filter(Boolean)
+        .join("；");
+
+      // ① 先查项目记忆：同类任务已澄清过交付形态 → 直接复用，不再重复问。
+      //    只复用「上次澄清」产生的 ui + clarify；单纯构建产出的 stack 不参与，避免乱套。
+      const reused = clarifyReuseText(text, root ? memory.projectFacts(root) : {});
+      if (reused) {
+        await requirement.analyze(reused);
+        // 复用后置信度仍未过闸（说明上次答案也覆盖不了本次意图）→ 老老实实问
+        if (!shouldClarifyIntent(requirement.intentDecision, threshold)) {
+          this.originalRequirement = reused;
+          // 契约化：复用等价于一次澄清，执行与验收读同一份契约
+          requirement.setIntentContract(clarifyContract(reused, text));
+          this.clarifyHint = "";
+          useLogStore().push(
+            "BRAIN",
+            `已复用项目记忆里的澄清结果（不再重复询问）：${reused.slice(0, 80)}`,
+            "ok",
+          );
+          return reused;
+        }
+      }
+
       this.clarifyPending = true;
+      memory.appendEvent(
+        "decision",
+        `${CLARIFY_EVENT.ask}：意图置信度 ${intent?.confidence ?? "?"}（阈值 ${threshold}${
+          weak ? `，最弱维度 ${weak.label} ${weak.value}` : ""
+        }）`,
+        { project: root, outcome: "unknown" },
+      );
       useLogStore().push(
         "BRAIN",
-        `意图置信度 ${intent?.confidence ?? "?"} < 70，AI 不瞎猜，请选择交付形态`,
+        `意图置信度 ${intent?.confidence ?? "?"} < ${threshold}，AI 不瞎猜，请选择交付形态${
+          weak ? `（最不确定：${weak.label}）` : ""
+        }`,
         "warn",
       );
       const choice = await new Promise<string | null>((resolve) => {
@@ -2233,10 +2385,44 @@ export const useAgentStore = defineStore("agent", {
       });
       this.clarifyPending = false;
       this.clarifyResolve = null;
-      if (!choice) return null; // 用户取消（Esc / 点遮罩）：放弃本轮
+      if (!choice) {
+        // 用户取消：记一笔，用于下次校准「是不是问得太频繁」
+        memory.appendEvent("decision", `${CLARIFY_EVENT.cancel}：用户放弃本轮`, {
+          project: root,
+          outcome: "failed",
+        });
+        this.clarifyHint = "";
+        return null; // 用户取消（Esc / 点遮罩）：放弃本轮
+      }
       this.originalRequirement = choice;
       await requirement.analyze(choice);
-      useLogStore().push("BRAIN", `已按用户澄清锁定：${choice}`, "ok");
+      // ② 契约化：把澄清答案落成 IntentContract（目标 / 交付物 / 约束 / 验收项 / 歧义）。
+      //    后续执行（修复闭环 prompt）与构建验收都用这一份，不再各推各的。
+      const contract = clarifyContract(choice, text);
+      requirement.setIntentContract(contract);
+      memory.appendEvent("decision", `${CLARIFY_EVENT.answer}：${choice.slice(0, 100)}`, {
+        project: root,
+        outcome: "succeeded",
+      });
+
+      // ③ 沉淀到项目记忆：下次同类任务直接复用，而不是再问一遍。
+      //    只抽确定信息（技术栈 / 交付形态 / 原始需求）；抽不出交付形态就不写，绝不硬猜。
+      const facts = clarifyFactsFromChoice(choice, text);
+      if (root && facts.ui) {
+        const payload: Record<string, string> = {};
+        if (facts.stack) payload.stack = facts.stack;
+        if (facts.ui) payload.ui = facts.ui;
+        if (facts.clarify) payload.clarify = facts.clarify;
+        void memory.rememberProjectFacts(root, payload);
+      }
+      this.clarifyHint = "";
+      useLogStore().push(
+        "BRAIN",
+        `已按用户澄清锁定：${choice}${
+          contract.ambiguities?.length ? `（仍未确定：${contract.ambiguities.join("、")}）` : ""
+        }`,
+        "ok",
+      );
       return choice;
     },
 
@@ -2396,6 +2582,7 @@ export const useAgentStore = defineStore("agent", {
       this.diagFingerprints = [];
       this.compileFailCount = 0;
       this.toolLoopTried = false;
+      this.probeRepairTried = false;
       this.failHistory = [];
       this.envRejectCount = 0;
       this.envRejectBlocked = false;
@@ -2752,6 +2939,8 @@ export const useAgentStore = defineStore("agent", {
           const clarified = `${choice}\n原始需求：${requirement}`;
           this.originalRequirement = clarified;
           await reqStore.analyze(clarified);
+          // 技能路由阶段的中途澄清同样契约化（执行/验收共用）
+          reqStore.setIntentContract(clarifyContract(choice, requirement));
           log.push("SKILL", "已按用户澄清重新判定技能，本轮不再重复追问", "ok");
           // 用户已经定方向：第二轮只走确定性规则，避免模型反复低置信度形成提问死循环。
           return await this.routeSkill(clarified, false);
@@ -2795,6 +2984,15 @@ export const useAgentStore = defineStore("agent", {
         useLogStore().push("BRAIN", "🔎 命中装配评估需求：走自主研究通道（平台自己取证）");
         return await useResearchLaneStore().run(text);
       }
+      // #P0：澄清闸门插在 routeAndSend 开头（与 onUserPrompt 对齐），保证两条派发路径
+      // 都会在任何真实执行（autoPrefetch / scout / routeSkill）之前先弹卡。
+      // 特殊通道（MCP/research）在上层已经 return，不会走到这。
+      const clarified = await this.clarifyGate(text);
+      if (clarified === null) {
+        useLogStore().push("BRAIN", "用户放弃本轮（澄清卡右上角关闭）", "warn");
+        return false;
+      }
+      text = clarified;
       // 🥢 双保险·自动预读本地文件：用户输入里只要带绝对路径（D:\xxx、C:\xxx），
       // 就自动把文件内容读出来拼到 Prompt 前面，不让大模型瞎猜或反问用户要内容。
       text = await autoPrefetchLocalFiles(text);
@@ -2822,14 +3020,14 @@ export const useAgentStore = defineStore("agent", {
       // 开发者模式本来就走网关 API，让参谋真读一遍（模式/项目/对话/渠道健康）再下结论；
       // 专业与儿童模式的算力是白嫖网页，不额外烧 API 请求，用本地规则兜底。
       // 参谋只出结论、不改原有分流逻辑（后续再由派发步骤消费它的结论）。
+      // #21：模式判定与 @情境（employee）共用同一个入口，避免两处口径漂移
+      const platformMode: PlatformMode = resolvePlatformMode(
+        useDevmodeStore().enabled,
+        useKidmodeStore().enabled,
+      );
       try {
-        const mode: PlatformMode = useDevmodeStore().enabled
-          ? "dev"
-          : useKidmodeStore().enabled
-            ? "child"
-            : "pro";
         const scoutCtx: ScoutContext = {
-          mode,
+          mode: platformMode,
           text,
           projectName: useProjectStore().root || undefined,
           webHealthy: !this.captchaPending,
@@ -2847,7 +3045,10 @@ export const useAgentStore = defineStore("agent", {
             };
         const b = thought.brief;
         this.lastScoutNote = b.note;
-        this.lastScoutClarify = b.mustClarify ? (thought.clarifyQuestion ?? "") : "";
+        this.lastScoutClarify = b.mustClarify
+          ? (thought.clarifyQuestion ||
+            "这个需求涉及多个模块。请补充：目标用户、3~5 条核心功能、数据来源、验收标准（怎样算做完）？")
+          : "";
         this.lastScoutBrief = { ...b, clarifyQuestion: thought.clarifyQuestion };
         log.push(
           "SCOUT",
@@ -2859,6 +3060,56 @@ export const useAgentStore = defineStore("agent", {
       } catch (e) {
         // 参谋是旁路，绝不能因它影响主流程
         log.push("SCOUT", `情境判定失败（已忽略，不影响发送）：${errMsg(e)}`, "warn");
+      }
+      // 🧭 参谋结论落地（专业/儿童模式）：mustClarify 不再只写日志，而是真的先问用户。
+      // 复用主流程已有的 clarifyPayload/ClarifyModal，避免两套澄清机制各管各的。
+      if (
+        !useDevmodeStore().enabled &&
+        this.lastScoutClarify &&
+        !this.clarifyPending &&
+        this.scoutClarifiedFor !== text &&
+        this.scoutClarifiedFor !== this.originalRequirement
+      ) {
+        this.clarifyPayload = {
+          id: "",
+          question: this.lastScoutClarify,
+          dims: [{ label: "情境参谋", val: 70 }],
+        };
+        this.clarifyPending = true;
+        const choice = await new Promise<string | null>((resolve) => {
+          this.clarifyResolve = resolve;
+        });
+        this.clarifyPending = false;
+        this.clarifyResolve = null;
+        this.clarifyPayload = null;
+        if (!choice) return false;
+        this.scoutClarifiedFor = `${choice}\n原始需求：${text}`;
+        text = `${choice}\n原始需求：${text}`;
+        this.originalRequirement = text;
+        useRequirementStore().setIntentContract(clarifyContract(choice, text));
+        log.push("SCOUT", "已按参谋建议补齐关键要素，继续本轮", "ok");
+      }
+      // 🚀 参谋路线落地（#20）：专业模式的复杂需求不再只提示「可升级」，
+      // 而是征询用户后真的切到开发者团队（dev-team）执行。
+      if (
+        !useDevmodeStore().enabled &&
+        this.lastScoutBrief?.route === "dev-team" &&
+        this.scoutUpgradeAskedFor !== text &&
+        this.scoutUpgradeAskedFor !== this.originalRequirement
+      ) {
+        this.scoutUpgradeAskedFor = text;
+        const upgrade = await dialogConfirm(
+          "这是复杂需求（多模块/带业务/带界面体系）。\n\n是否升级到开发者团队，用网关 API 走「需求→编码→质检→修复」？\n选择「否」将继续用网页 AI 出方案（不消耗 API）。",
+          { title: "升级开发者团队", kind: "info" },
+        ).catch(() => false);
+        if (upgrade) {
+          const dev = useDevmodeStore();
+          dev.enabled = true;
+          log.push("SCOUT", "已按参谋路线升级到开发者团队（dev-team）", "ok");
+          void dev.generate(text, this.lastScoutBrief);
+          return true;
+        }
+        log.push("SCOUT", "用户选择保持专业模式：继续网页通道出方案", "info");
       }
       // 🚀 开发者模式：平台输入框直接转纯 API 流水线，绝不走网页注入（sendCorrection）
       if (useDevmodeStore().enabled) {
@@ -2939,6 +3190,17 @@ export const useAgentStore = defineStore("agent", {
       await webchat.attach();
 
       this.originalRequirement = text;
+      // 自主任务结构：先用固定流水线占位，再由免费池拆成可验收步骤（不阻塞发需求）。
+      // 环境快照与计划都进入同一条可观测链路，供修错循环引用。
+      void useTaskPlannerStore().ensure(
+        text,
+        useSkillsStore().language,
+        useProjectStore().root ?? "",
+      );
+      void useEnvSnapshotStore().refresh(
+        useProjectStore().root ?? "",
+        useSkillsStore().language,
+      );
       // 本轮不是「用户在网页输入框里原话发来的需求」（比如平台输入框、或预读路径改写过文本）：
       // 作废旧的一致性校验意图，避免拿上一轮的话去卡这一轮的代码。
       if (text !== this.webDirectIntent) {
@@ -3372,9 +3634,24 @@ export const useAgentStore = defineStore("agent", {
       log.push("AGENT", "副脑工具闭环修复：先读取真实源码，再定点修改…", "warn");
       const reqStore = useRequirementStore();
       const spec = reqStore.taskSpec;
+      // 有正式 TaskSpec 时以验收标准为准；否则用平台自己拆的任务计划，最后才退到固定两步。
+      const planner = useTaskPlannerStore();
+      const envSnap = useEnvSnapshotStore();
+      const maintenancePlan = {
+        version: 1,
+        taskSpecId: null as string | null,
+        steps: planner.steps.map((s, i) => ({
+          id: s.id,
+          title: s.title,
+          status: (i === 0 ? "doing" : "pending") as "doing" | "pending",
+        })),
+        reason: "平台任务计划（免费池规划）",
+      };
       const seedPlan = spec
         ? buildInitialPlan(spec.id, spec.acceptance.length ? spec.acceptance : ["定位报错原因", "输出补丁"])
-        : buildInitialPlan(null, ["定位报错原因", "输出补丁"]);
+        : planner.steps.length >= 2
+          ? maintenancePlan
+          : buildInitialPlan(null, ["定位报错原因", "输出补丁"]);
       useLogStore().push(
         "ORCHESTRATOR",
         `🗺 Plan v1 初始计划（依据 TaskSpec ${seedPlan.taskSpecId ?? "-"}）：${seedPlan.steps.map((s) => `${s.id}·${s.title}`).join(" → ")}`,
@@ -3385,6 +3662,13 @@ export const useAgentStore = defineStore("agent", {
         user: [
           "【用户原始需求】",
           this.originalRequirement,
+          intentContractBlock(),
+          "",
+          "【任务计划（平台拆解，可随证据修订）】",
+          planner.summary || "（无）",
+          "",
+          "【本机环境快照（强制注入）】",
+          envSnap.envLine || "（未知）",
           "",
           "【当前源码（可能不是磁盘上的最新版本，请用工具核对）】",
           "```",
@@ -3470,7 +3754,34 @@ export const useAgentStore = defineStore("agent", {
     },
 
     /**
-     * 专家救场：网页 AI 连续修复失败（或代码截断/乱码）时，
+     * 验收（运行探针 / 逻辑测试）失败后的自主修复：把真实验收失败当成编译报错，
+     * 交给同一个工具循环按计划改码并重新落盘编译。每个任务只尝试一次；
+     * 免费额度用尽且未授权付费时直接放弃，交回网页 AI，避免白烧一轮。
+     */
+    async trySelfRepairOnAcceptance(detail: string): Promise<boolean> {
+      if (this.probeRepairTried) return false;
+      this.probeRepairTried = true;
+      const usage = useUsageStore();
+      usage.ensureDay();
+      if (usage.exhausted && !usage.allowPaidChannels) {
+        useLogStore().push(
+          "AGENT",
+          "验收未通过，但免费额度已用尽且未授权付费渠道：跳过自主修复，回传网页 AI",
+          "warn",
+        );
+        return false;
+      }
+      const log = useLogStore();
+      log.push("AGENT", "验收未通过：平台按环境与计划自主修复一次（免费池）…", "warn");
+      try {
+        return await this.rescueWithTools(detail, usePreviewStore().code || "");
+      } catch (e) {
+        log.push("AGENT", `验收自主修复异常：${errMsg(e)}，回传网页 AI`, "warn");
+        return false;
+      }
+    },
+
+    /**
      * 把「当前源码 + 编译报错 + 用户原始需求」打包交给副脑 API 全量重写。
      * 每个任务最多救场 1 次；成功后直接落盘编译，失败返回 false 由上层熔断。
      */
@@ -3536,6 +3847,7 @@ export const useAgentStore = defineStore("agent", {
           "",
           "【用户原始需求】",
           this.originalRequirement,
+          intentContractBlock(),
           historyBlock,
           "【当前源码（有 Bug）】",
           "```cpp",
@@ -3799,8 +4111,8 @@ export const useAgentStore = defineStore("agent", {
       }
 
       // 直接网页输入：代码到手先做一次意图一致性校验（每轮只做一次）。
-      // 用户绕开平台输入框、直接在网页里发需求时最容易答非所问；
-      // 不符合就把需求改写成「关键要素清单」重发，绝不把错的代码继续编译成 exe。
+      // 只记录结论，不把需求改写成「关键要素清单」重发——平台不替网页 AI 拆解需求，
+      // 真正约束产物的是首轮注入的编译约束块。
       // 兜底意图源：RPA 有时没能捕获网页输入事件（webDirectIntent 为空），
       // 这时用本轮的平台原始需求做校验，否则这道闸门在真机上一次都不会执行。
       const intentRaw = (this.webDirectIntent || this.originalRequirement || "").trim();
@@ -3814,17 +4126,21 @@ export const useAgentStore = defineStore("agent", {
         String(p.code || "").length >= 200
       ) {
         this.intentGateTried = true;
-        const fit = checkIntentFit(intentSrc, p.code);
-        if (!fit.ok && this.mode === "auto") {
+        // #23：把意图结论（语言/交付形态/域）一起喂给校验器，两套数据互相校正，
+        // 而不是「意图判网页、关键词表还按 C++ 字面去核」。
+        const decision = useRequirementStore().intentDecision;
+        const fit = checkIntentFit(intentSrc, p.code, {
+          language: decision?.language,
+          uiType: decision?.ui_type,
+          domain: decision?.domain,
+        });
+        if (!fit.ok) {
           log.push(
             "AGENT",
-            `意图校验未通过：代码里缺少「${fit.missing.join("、")}」，已改写需求让网页重做`,
+            `意图要素未覆盖：缺少「${fit.missing.join("、")}」，仅记录，继续按编译约束交付`,
             "warn",
           );
-          this.beginCooldown(buildIntentRepairPrompt(intentSrc, fit.keys, fit.missing));
-          return;
-        }
-        if (fit.keys.length) {
+        } else if (fit.keys.length) {
           log.push("AGENT", `意图校验通过：代码已覆盖「${fit.keys.join("、")}」`, "ok");
         }
         this.webDirectIntent = "";
@@ -4482,6 +4798,19 @@ export const useAgentStore = defineStore("agent", {
         log.push("AGENT", "[主脑] 结构自检通过（括号/标签已闭合），跳过缝合直接编译", "ok");
         return raw;
       }
+      // 失败降级：免费额度已用尽且用户未授权付费渠道时，平台不再发起缝合调用。
+      // 缝合只会再撞一次 429、白等一轮；直接用原始代码进编译，把真实报错交给网页 AI。
+      const usage = useUsageStore();
+      usage.ensureDay();
+      if (usage.exhausted && !usage.allowPaidChannels) {
+        log.push(
+          "AGENT",
+          "[主脑] 免费额度已用尽且未授权付费渠道：跳过缝合，直接用原始代码编译（保留真实报错）",
+          "warn",
+        );
+        this.status = "免费额度已用尽：跳过缝合，直接编译原始代码";
+        return raw;
+      }
       log.push("AGENT", "[主脑] 正在接管网页碎片代码，进行 API 极速缝合…", "warn");
       this.status = "主脑正在缝合网页碎片代码（补全截断/未闭合标签）…";
       try {
@@ -4525,9 +4854,10 @@ export const useAgentStore = defineStore("agent", {
         await this.interceptForbiddenEnv(code, forbidden);
         return;
       }
-      // 合规版本到达：连续违规打回计数归零
-      this.envRejectCount = 0;
-      this.envRejectBlocked = false;
+      // 【真机 11-20 修复】原来这里每收到一版新代码就把打回计数归零，
+      // 于是熔断阈值（旧为 2）永远达不到 —— 实测同一条需求里「第 1 次打回」刷了 11 次，
+      // 「第 2 次」「第 3 次」一次都没出现，等于无限重试、永不收敛。
+      // 现在只在「编译通过」(onBuildStage done 分支 5119 行) 与「新需求 begin」(2532 行) 处归零。
       // --- 路线一：超纲工程自动降维 ---
       // React/Vue/Vite 等前端工程化代码无法在本地编译，触发副脑重构为 CDN 单文件 HTML
       if (detectHyperComplexCode(code, skills.current)) {
@@ -4717,11 +5047,13 @@ export const useAgentStore = defineStore("agent", {
       if (force) {
         this.envRejectCount = 0;
         this.envRejectBlocked = false;
-      } else if (this.envRejectCount >= 2) {
-        // 熔断保护：已经给过 2 次重写机会仍然违规
+      } else if (this.envRejectCount >= 3) {
+        // 熔断保护：已连续 3 次打回仍不合规。阈值取 3 而非 2 —— 一轮里常见
+        // 「语法 → 结构 → 消息循环」多种错依次出现，给够容错；但绝不允许无限刷
+        // （旧阈值 2 因为计数被 applyCode 误清零，真机上从未生效过）。
         if (!this.envRejectBlocked) {
           this.envRejectBlocked = true;
-          const msg = "❌ 网页 AI 无法遵守环境约束，请手动要求它使用 Win32 API 或更换模型。";
+          const msg = `❌ 已连续 ${this.envRejectCount} 次打回仍未产出合规代码，本轮已中止：请手动改写需求或更换模型。`;
           log.push("AGENT", msg, "err");
           useToastStore().push(msg, 8000);
           this.stop("failed", msg);
@@ -5105,6 +5437,7 @@ export const useAgentStore = defineStore("agent", {
         void this.recordStat("probe_fail");
         this.taskHadFail = true;
         useLogStore().push("BUILD", `❌ 运行测试未通过：${report.reason}`, "err");
+        if (await this.trySelfRepairOnAcceptance(report.reason)) return;
         await this.retryWith(report.reason);
         return;
       }
@@ -5115,6 +5448,57 @@ export const useAgentStore = defineStore("agent", {
       if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
 
       if (logic === "pass" || logic === "skip") {
+        // UI 自动点击验收：编译/探针只是「进程活着」，这里再确认「窗口出现 + 点主流程控件 + 界面变化」。
+        // 仅 GUI / HTML 产物执行；非完全访问权限下只读跳过，避免每点一下弹确认框。
+        const language = useSkillsStore().language;
+        const titleHint =
+          language === "html"
+            ? /<title[^>]*>([^<]{1,60})<\/title>/i.exec(usePreviewStore().code || "")?.[1]?.trim() || ""
+            : "";
+        // HTML 优先走本地浏览器探针：需要产物 HTML 的磁盘路径（真实 DOM 点击）
+        let htmlPath = "";
+        if (language === "html") {
+          const root = useProjectStore().root;
+          if (root) {
+            try {
+              const bundle = await api.readProjectSources(root);
+              const files = bundle.files.filter((f) => /\.html?$/i.test(f.path));
+              const hit = files.find((f) => /index|main|game/i.test(f.path)) ?? files[0];
+              if (hit) {
+                htmlPath = /^(?:[A-Za-z]:[\\/]|\/)/.test(hit.path)
+                  ? hit.path
+                  : `${root.replace(/[\\/]+$/, "")}/${hit.path.replace(/^[\\/]+/, "")}`;
+              }
+            } catch {
+              /* 读不到源码就退回桌面 UIA 路径 */
+            }
+          }
+        }
+        const ui = await runUiAcceptance({
+          out,
+          language,
+          gui: useBuildStore().done?.gui === true,
+          requirement: this.originalRequirement,
+          titleHint,
+          htmlPath,
+        });
+        if (this.mode !== "auto" || this.phase !== "testing" || this.round !== round) return;
+        if (ui.ran && !ui.ok) {
+          void this.recordStat("probe_fail");
+          this.taskHadFail = true;
+          useLogStore().push("BUILD", `❌ UI 验收未通过：${ui.reason}`, "err");
+          useLogStore().push("AGENT", `UI 验收步骤：${ui.steps.join(" → ")}`, "warn");
+          if (await this.trySelfRepairOnAcceptance(ui.reason)) return;
+          await this.retryWith(ui.reason);
+          return;
+        }
+        if (ui.ran) {
+          useLogStore().push(
+            "AGENT",
+            `🖱 UI 验收：${ui.reason}${ui.steps.length ? `（${ui.steps.join(" → ")}）` : ""}`,
+            "ok",
+          );
+        }
         void this.recordStat(this.taskHadFail ? "fixed" : "success");
         this.finishSuccess(out, logic === "pass" ? "运行正常，测试用例全部通过" : report.reason);
         return;
@@ -5123,6 +5507,7 @@ export const useAgentStore = defineStore("agent", {
       void this.recordStat("probe_fail");
       this.taskHadFail = true;
       useLogStore().push("BUILD", "❌ 逻辑测试未通过，已把输入/期望/实际回传网页", "err");
+      if (await this.trySelfRepairOnAcceptance(logic)) return;
       await this.retryWith(logic);
     },
 
@@ -5171,6 +5556,8 @@ export const useAgentStore = defineStore("agent", {
 
     finishSuccess(out: string, note = "") {
       useLogStore().push("BUILD", `✅ 构建成功${note ? "：" + note : ""} → ${out}`, "ok");
+      // 计划收尾：编译 + 验收全部通过，任务计划整体标记完成
+      useTaskPlannerStore().completeAll();
       // G21 验收清单：成功收尾时按本轮需求逐条核对，把「编译通过」翻译成可确认的验收结论
       this.logAcceptance();
       // 记忆管理 Agent（场景 C）+ Self-Improving 级别一 · 策略自进化：
@@ -5447,6 +5834,8 @@ export const useAgentStore = defineStore("agent", {
         .filter(Boolean)
         .join("\n");
       const detail = detailOverride || err || allLogs || "编译失败，但未能提取错误信息";
+      // 环境快照记录真实报错：下一轮规划/修复直接引用，不再重新猜环境
+      useEnvSnapshotStore().recordCompileError(detail);
 
       // 失败快照（报错 + 当时的代码）：专家救场时把前两次失败一起打包，
       // 让副脑知道「哪两种改法已经试过且失败」，不再盲目重复。
@@ -5596,19 +5985,30 @@ export const useAgentStore = defineStore("agent", {
         }
       }
 
-      // 模块一/三 主链：每次编译失败先尝试一次工具循环修复（runModelToolLoop +
-      // 模块二 Rust 3 级补丁 + 模块三 Plan 演进）。成功即跳过网页 AI 重试直接落盘编译；
-      // 失败则继续原路径（网页 AI 修复 → 辩论 → 连续 2 次仍失败才走 API 专家救场）。
-      // 每个任务只跑一次（toolLoopTried 保护），且必须已启用副脑 API 才有工具循环可用。
+      // 模块一/三 主链：每次编译失败先尝试一次平台自主修复（免费池 + 工具循环 +
+      // 模块二 Rust 3 级补丁 + 模块三 Plan 演进）。成功即落盘编译；
+      // 失败再走原路径（网页 AI 修复 → 辩论 → API 专家救场）。
+      // 不再要求「副脑 API 兜底已启用」：网关默认免费池优先，免费资源就足以支撑一次自主修复。
+      // 每个任务只跑一次（toolLoopTried 保护），免费额度用尽且未授权付费时直接跳过。
+      const repairUsage = useUsageStore();
+      repairUsage.ensureDay();
+      const repairQuotaBlocked = repairUsage.exhausted && !repairUsage.allowPaidChannels;
+      if (repairQuotaBlocked && !this.toolLoopTried) {
+        log.push(
+          "AGENT",
+          "免费额度已用尽且未授权付费渠道：跳过平台自主修复，直接回传网页 AI 与真实报错",
+          "warn",
+        );
+      }
       if (
         !this.toolLoopTried &&
-        this.apiFallbackEnabled &&
+        !repairQuotaBlocked &&
         this.originalRequirement &&
         !isTruncated
       ) {
         log.push(
           "AGENT",
-          "🛠 模块一 · 工具循环修复：先读真实源码 → 定位报错 → 提交 SEARCH/REPLACE 补丁（Rust 3 级匹配）…",
+          "🛠 平台自主修复：先读真实源码 → 按计划定位报错 → 提交补丁（免费池）…",
           "info",
         );
         const currentCode = usePreviewStore().code || "";

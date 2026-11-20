@@ -388,6 +388,11 @@ describe("classifyExecutionMode · 需求可执行性预检", () => {
     expectMode("运行 regedit", "desktop");
   });
 
+  it("桌面快捷方式 / 图标补全句 → desktop（不能判成闲聊只回话）", () => {
+    expectMode("是桌面上的 CorelDRAW 快捷方式图标", "desktop");
+    expectMode("双击桌面上的微信图标", "desktop");
+  });
+
   it("窗口操作 → desktop", () => {
     expectMode("把微信窗口最小化", "desktop");
     expectMode("把浏览器置顶", "desktop");

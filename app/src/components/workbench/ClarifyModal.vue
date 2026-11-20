@@ -69,8 +69,9 @@ const OPTIONS: ClarifyOption[] = [
 /** 主脑推理中途提问 payload（非空 = 泛化 ask_user 面板；空 = 构建前闸门固定 4 形态） */
 const ask = computed(() => agent.clarifyPayload);
 
-/** 原始用户需求（弹窗打开时未被改写） */
-const original = computed(() => agent.originalRequirement.trim());
+/** 原始用户需求（弹窗打开时未被改写）——优先读 clarifyText（clarifyGate 存的原文），
+ * 为空时回退 originalRequirement（它在 clarifyGate 执行时还没赋值） */
+const original = computed(() => agent.clarifyText?.trim() || agent.originalRequirement.trim());
 
 /** 展示的选项：主脑中途提问用后端给的 options，否则回退固定 4 交付形态 */
 const options = computed<ClarifyOption[]>(() => {
@@ -137,6 +138,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
               （低于 70）—— AI 无法确定你想要的交付形态，为避免「瞎猜」导致编译翻车，请选择：
             </p>
             <p v-else class="sub">{{ ask.question }}</p>
+            <p v-if="!ask && agent.clarifyHint" class="hint">{{ agent.clarifyHint }}</p>
             <div class="dims">
               <span
                 v-for="d in dims"
@@ -217,6 +219,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .head h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
 .sub { margin: 6px 0 0; font-size: 12px; line-height: 1.7; color: #9b9b9b; }
+.hint { margin: 6px 0 0; font-size: 12px; line-height: 1.7; color: #ffd479; }
 .conf { color: #ffd479; }
 .dims { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .dim {

@@ -784,7 +784,7 @@ fn exe_tool_system_prompt(
             "\n         预期输出：插件未声明 outputFiles，调用后请用 list_dir 检查插件目录或用户指定路径。".to_string()
         } else {
             format!(
-                "\n         预期输出（产物联动）：调用后必须检查以下文件是否生成：{}（用 checkOutput / list_dir 核验）。",
+                "\n         预期输出（产物联动）：调用后必须检查以下文件是否生成：{}（用 invoke_plugin(method=\"checkOutput\", params={{\"paths\":[...]}}) 或 list_dir 核验）。",
                 output_files.join("、")
             )
         };
@@ -792,11 +792,12 @@ fn exe_tool_system_prompt(
             "你有一个本地 GUI 工具「{name}」（GUI 交互插件，id={id}）。\n\
              用途：{desc}\n\
              ⚠️【GUI 交互铁律】这是一个图形界面程序——你【无法直接获取它的返回值/stdout】。\n\
-             调用方式（三步）：\n\
+             调用方式（四步）：\n\
              1. 用 open_app 启动它（传启动参数模板，或 params={{ vars: {{ input: \"...\", output: \"...\" }} }} 注入参数）；{template_hint}\n\
-             2. 启动后用截图工具（wte_shot / 平台截图）查看界面当前状态，判断是否已就绪；\n\
-             3. 用键鼠模拟（simulate_click / simulate_type / simulate_key）操作界面完成交互；\n\
-             4. 若是文件交互（--input/--output），操作完成后调用 checkOutput 或 list_dir / check_env 核验输出文件是否生成。{output_hint}\n\
+             2. 启动后先用 wait_for_window 等窗口出现（Electron 常要 3~10 秒），再用 desktop_snapshot 看是否有 UIA 树；有则 desktop_find / desktop_act 按 ref 操作；\n\
+             3. 无 UIA 树（自绘 / 游戏 / Electron）时用 desktop_look 看图拿文字与控件坐标，再用 desktop_pointer 确认屏幕范围，最后 desktop_input（click/type/key/hotkey/scroll/drag/focus）操作；\n\
+             4. 若是文件交互（--input/--output），操作完成后用 invoke_plugin(pluginId=\"{id}\", method=\"checkOutput\", params={{\"paths\":[...]}}) 或 list_dir / check_env 核验输出文件是否生成。{output_hint}\n\
+             能力边界：插件本身只负责启动进程与声明产物；扩展中心不能替你点界面，所有点击/输入都必须走 desktop_* 工具。\n\
              安全铁律（必须遵守）：该工具可能弹出窗口或修改文件，操作前先确认窗口标题；\
              绝对禁止向 GUI 注入包含 rm / del / format / shutdown / taskkill 等破坏性命令的输入。\
              底层已硬拦截：危险命令命中直接拒绝。"
@@ -805,9 +806,12 @@ fn exe_tool_system_prompt(
         format!(
             "你有一个本地 EXE 工具「{name}」（本地 EXE 转插件，id={id}）。\n\
              用途：{desc}\n\
-             调用方式：当任务需要该工具时，通过 call_plugin_method 调用本插件的 runExe 方法，\n\
-             参数 {{ pluginId: \"{id}\", method: \"runExe\", params: {{ args: [\"参数1\",\"参数2\"] }} }}，\n\
+             调用方式：当任务需要该工具时，用 invoke_plugin(pluginId=\"{id}\", method=\"runExe\", params={{ args: [\"参数1\",\"参数2\"] }}) 调用，\n\
              返回 {{ stdout, stderr, code }}（stdout 为工具输出文本；无参数可传 args: []）。\n\
+             长任务（转码 / 超分 / 打包等可能超过 30s 的命令）：不要死等 runExe，改用\n\
+             runExeAsync 拿 jobId → 每隔 5~15 秒 pollExe(jobId) 看 done / stdoutTail / elapsedMs →\n\
+             完成后用 invoke_plugin(pluginId=\"{id}\", method=\"checkOutput\", params={{\"paths\":[...]}}) 核验产物；必要时 killExe(jobId) 主动终止。runExe / runExeAsync 都支持\n\
+             params.timeoutMs 临时指定超时（默认取插件声明的 timeoutMs，硬上限 30 分钟）。\n\
              安全铁律（必须遵守）：使用 runExe 时，绝对禁止执行包含 rm / del / format / shutdown /\
              rd / rmdir / diskpart / taskkill / cipher 等破坏性危险命令；如果确需执行，必须先请求用户二次确认。\
              底层已硬拦截：命中危险命令直接拒绝，不会真正执行。"
@@ -867,6 +871,141 @@ fn probe_help_output(exe_path: &Path) -> Option<String> {
     Some(crate::plugin_runtime::truncate_chars(combined, 2000))
 }
 
+/// `--help` 解析出的一个参数（结构化，减少主脑瞎传参）。
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpArg {
+    /// 主 flag（优先长选项），如 `--input`
+    pub flag: String,
+    /// 同一行的别名，如 `-i`
+    pub aliases: Vec<String>,
+    /// 值占位符（`<FILE>` / `PATH` / `[dir]`），无值参数为 None
+    pub value: Option<String>,
+    /// 值是否必填（`<FILE>` = true，`[FILE]` = false）
+    pub required: bool,
+    /// 参数说明
+    pub desc: String,
+}
+
+/// 从 `--help` 文本解析参数结构。
+///
+/// 只做保守的格式识别（GNU / 常见 CLI 风格）：
+///   `-i, --input <FILE>   输入文件`
+///   `--output PATH        输出文件`
+///   `--yes                覆盖确认`
+/// 解析不出来就返回空数组——宁可没有 schema，也不编造参数。
+pub fn parse_help_args(help: &str) -> Vec<HelpArg> {
+    let mut out: Vec<HelpArg> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in help.lines() {
+        let t = line.trim();
+        if !t.starts_with('-') {
+            continue;
+        }
+        // 跳过 `-----` 分隔线与纯横线
+        if t.chars().all(|c| c == '-' || c.is_whitespace()) {
+            continue;
+        }
+        let (flags, rest) = split_help_flags(t);
+        if flags.is_empty() {
+            continue;
+        }
+        let (value, required, after_meta) = take_help_metavar(rest);
+        let desc = after_meta.trim().trim_start_matches('-').trim().to_string();
+        // 主 flag：优先 `--long`，否则第一个
+        let flag = flags
+            .iter()
+            .find(|f| f.starts_with("--"))
+            .cloned()
+            .unwrap_or_else(|| flags[0].clone());
+        if !seen.insert(flag.clone()) {
+            continue;
+        }
+        let aliases = flags.into_iter().filter(|f| f != &flag).collect();
+        out.push(HelpArg {
+            flag,
+            aliases,
+            value,
+            required,
+            desc,
+        });
+        if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
+/// 拆出行首的 flag 组：`-i, --input` / `--output=FILE` / `-y`。
+/// 返回 (flags, 剩余文本)；剩余文本以值占位符或说明开头。
+fn split_help_flags(s: &str) -> (Vec<String>, &str) {
+    let mut flags = Vec::new();
+    let mut rest = s;
+    loop {
+        rest = rest.trim_start();
+        if !rest.starts_with('-') {
+            break;
+        }
+        // --flag=value：值直接跟等号
+        if let Some(eq) = rest.find('=') {
+            let (head, tail) = rest.split_at(eq);
+            if head.len() > 1 && !head.contains(char::is_whitespace) && !head.contains(',') {
+                flags.push(head.trim().to_string());
+                return (flags, tail[1..].trim_start());
+            }
+        }
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ',')
+            .unwrap_or(rest.len());
+        let tok = rest[..end].trim();
+        if tok.len() <= 1 || tok.chars().all(|c| c == '-') {
+            break;
+        }
+        flags.push(tok.to_string());
+        rest = rest[end..].trim_start();
+        if let Some(stripped) = rest.strip_prefix(',') {
+            rest = stripped.trim_start();
+            continue;
+        }
+        break;
+    }
+    (flags, rest)
+}
+
+/// 从剩余文本里取值占位符：`<FILE>`（必填）/ `[dir]`（可选）/ `PATH`（大写词）。
+fn take_help_metavar(s: &str) -> (Option<String>, bool, &str) {
+    let t = s.trim_start();
+    if let Some(rest) = t.strip_prefix('<') {
+        if let Some(end) = rest.find('>') {
+            let name = rest[..end].trim();
+            if !name.is_empty() {
+                return (Some(name.to_string()), true, &rest[end + 1..]);
+            }
+        }
+    }
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let name = rest[..end].trim();
+            if !name.is_empty() && !name.contains(' ') {
+                return (Some(name.to_string()), false, &rest[end + 1..]);
+            }
+        }
+    }
+    // 裸大写占位符（FILE / PATH / DIR）
+    let end = t
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(t.len());
+    let tok = &t[..end];
+    if tok.len() >= 2
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c == '_' || c == '/')
+    {
+        return (Some(tok.to_string()), false, &t[end..]);
+    }
+    (None, false, t)
+}
+
 /// 生成 exe 插件的 index.mjs（JSON-RPC over stdio）。
 ///
 /// `help` 为 `--help` 实测输出（仅 toolchain 型，3s 超时强杀抓取）；有值时附加进
@@ -883,13 +1022,14 @@ fn exe_tool_index_mjs(
     exe_args_template: Option<&str>,
     output_files: &[String],
     help: Option<&str>,
+    args_schema: &[HelpArg],
 ) -> String {
     let methods = if kind == "toolchain" {
-        r#"["get_system_prompt", "getCompileArgs", "runExe"]"#
+        r#"["get_system_prompt", "getCompileArgs", "getArgsSchema", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]"#
     } else if interaction == "gui" {
         r#"["get_system_prompt", "runExe", "checkOutput"]"#
     } else {
-        r#"["get_system_prompt", "runExe"]"#
+        r#"["get_system_prompt", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]"#
     };
     let tpl = r#"// __ID__ · 本地 EXE 转插件（__KIND__）
 // 【安全说明】本插件用 child_process.spawn 调用插件目录 bin/ 下复制的 exe。
@@ -914,6 +1054,8 @@ const defaultArgs = String(manifest.exeArgs || "").split(/\s+/).filter(Boolean);
 const EXE_ARGS_TEMPLATE = "__EXE_ARGS_TEMPLATE__";
 const OUTPUT_FILES = __OUTPUT_FILES__;
 const IS_GUI = __IS_GUI__;
+// V8.6 参数结构（从 --help 自动解析）：主脑可先 getArgsSchema 再传 args / vars。
+const ARGS_SCHEMA = manifest.argsSchema || [];
 
 // 危险命令清单（exe 名或参数 token 命中即拦截；全等匹配避免误伤 deliver.txt 之类）。
 // V6.3 安全加固：补全 Windows LOLBins 与系统破坏/下载执行/改配置类命令，
@@ -941,9 +1083,22 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 
 const SYSTEM_PROMPT = "__SYSTEM_PROMPT__";
 
-// runExe 沙箱超时强杀（安全红线②）：任何被封装为插件的本地 exe 都必须有执行上限，
-// 超时直接 kill 整棵进程树——恶意/挂死程序绝不无限占用系统资源，也绝不让主脑空等。
-const RUNEXE_TIMEOUT_MS = 5000;
+// runExe 沙箱超时强杀（安全红线②）：任何被封装为插件的本地 exe 都必须有执行上限。
+// 默认 30s（原 5s 会把 ffmpeg / 超分 / 打包这类真任务直接 kill）；插件可在 plugin.json
+// 用 `timeoutMs` 声明自己的上限，调用时也可用 params.timeoutMs 临时指定（硬上限 30 分钟）。
+const RUNEXE_TIMEOUT_MS = Math.max(1000, Number(manifest.timeoutMs) || 30000);
+const RUNEXE_MAX_TIMEOUT_MS = 30 * 60 * 1000;
+function resolveTimeout(params) {
+  const asked = Number((params || {}).timeoutMs);
+  if (!Number.isFinite(asked) || asked <= 0) return RUNEXE_TIMEOUT_MS;
+  return Math.min(RUNEXE_MAX_TIMEOUT_MS, Math.max(1000, Math.floor(asked)));
+}
+// 单路输出上限：大输出不再无限堆内存（保留头 8 万字 + 尾 4 万字，中间标省略）。
+const MAX_STREAM_CHARS = 120000;
+function capStream(s) {
+  if (s.length <= MAX_STREAM_CHARS) return s;
+  return s.slice(0, 80000) + "\n...[中间 " + (s.length - 120000) + " 字符已省略]...\n" + s.slice(-40000);
+}
 // GUI 启动探测窗口：GUI 进程常驻不退出，2s 内存活即视为启动成功（不等待退出/不抓 stdout）。
 const GUI_LAUNCH_DETECT_MS = 2000;
 
@@ -979,6 +1134,7 @@ function checkOutput(paths) {
 
 function runExe(params) {
   const args = resolveArgs(params || {});
+  const timeoutMs = resolveTimeout(params);
   return new Promise((resolve) => {
     const danger = dangerousHit(args);
     if (danger) {
@@ -1035,25 +1191,114 @@ function runExe(params) {
         tk.on("error", () => {});
       } catch (e) { killErr = killErr || String(e); }
       resolve({
-        stdout, stderr, code: -1,
-        error: "timeout: killed after " + RUNEXE_TIMEOUT_MS + "ms" + (killErr ? " (" + killErr + ")" : ""),
+        stdout: capStream(stdout), stderr: capStream(stderr), code: -1,
+        error: "timeout: killed after " + timeoutMs + "ms" + (killErr ? " (" + killErr + ")" : ""),
       });
-    }, RUNEXE_TIMEOUT_MS);
+    }, timeoutMs);
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ stdout, stderr, code });
+      resolve({ stdout: capStream(stdout), stderr: capStream(stderr), code });
     });
     child.on("error", (e) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ stdout, stderr, code: -1, error: String(e) });
+      resolve({ stdout: capStream(stdout), stderr: capStream(stderr), code: -1, error: String(e) });
     });
   });
+}
+
+// ---- 长任务通道（V8.6）：后台 spawn + 进度轮询 + 可强杀 ----
+// 为什么需要：ffmpeg 转码 / 超分 / 压缩打包动辄几分钟，同步 runExe 会让主脑一直等；
+// 这里把进程放到后台，主脑先用 runExeAsync 拿 jobId，再隔几秒 pollExe，最后 checkOutput 核产物。
+const JOBS = new Map();
+let jobSeq = 0;
+
+function startExe(params) {
+  const args = resolveArgs(params || {});
+  const danger = dangerousHit(args);
+  if (danger) return { ok: false, error: "blocked: dangerous command: " + danger };
+  const timeoutMs = resolveTimeout(params);
+  const child = spawn(exePath, args, { windowsHide: true, cwd: here });
+  const job = {
+    id: "job-" + (++jobSeq),
+    pid: child.pid,
+    args,
+    timeoutMs,
+    stdout: "",
+    stderr: "",
+    done: false,
+    code: null,
+    error: null,
+    startedAt: Date.now(),
+  };
+  JOBS.set(job.id, job);
+  const timer = setTimeout(() => {
+    if (job.done) return;
+    job.done = true;
+    job.code = -1;
+    job.error = "timeout: killed after " + timeoutMs + "ms";
+    try { child.kill("SIGKILL"); } catch (e) {}
+    try {
+      const tk = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+      tk.on("error", () => {});
+    } catch (e) {}
+  }, timeoutMs);
+  child.stdout.on("data", (d) => { if (job.stdout.length < 400000) job.stdout += d; });
+  child.stderr.on("data", (d) => { if (job.stderr.length < 400000) job.stderr += d; });
+  child.on("close", (code) => {
+    if (!job.done) {
+      job.done = true;
+      job.code = code;
+    }
+    clearTimeout(timer);
+  });
+  child.on("error", (e) => {
+    if (!job.done) {
+      job.done = true;
+      job.code = -1;
+      job.error = String(e);
+    }
+    clearTimeout(timer);
+  });
+  return { ok: true, jobId: job.id, pid: job.pid, args, timeoutMs };
+}
+
+function pollExe(jobId) {
+  const job = JOBS.get(String(jobId || ""));
+  if (!job) return { ok: false, error: "unknown jobId: " + jobId };
+  return {
+    ok: true,
+    jobId: job.id,
+    done: job.done,
+    code: job.code,
+    error: job.error,
+    pid: job.pid,
+    elapsedMs: Date.now() - job.startedAt,
+    timeoutMs: job.timeoutMs,
+    stdoutTail: job.stdout.slice(-8000),
+    stderrTail: job.stderr.slice(-4000),
+    stdoutChars: job.stdout.length,
+    stderrChars: job.stderr.length,
+  };
+}
+
+function killExe(jobId) {
+  const job = JOBS.get(String(jobId || ""));
+  if (!job) return { ok: false, error: "unknown jobId: " + jobId };
+  if (job.done) return { ok: true, jobId: job.id, done: true, note: "already finished" };
+  job.done = true;
+  job.code = -1;
+  job.error = "killed by caller";
+  try {
+    const tk = spawn("taskkill", ["/pid", String(job.pid), "/T", "/F"], { windowsHide: true });
+    tk.on("error", () => {});
+  } catch (e) {}
+  return { ok: true, jobId: job.id, done: true };
 }
 
 rl.on("line", async (line) => {
@@ -1067,10 +1312,18 @@ rl.on("line", async (line) => {
   } else if (method === "runExe") {
     const r = await runExe(params || {});
     send({ jsonrpc: "2.0", id, result: r });
+  } else if (method === "runExeAsync") {
+    send({ jsonrpc: "2.0", id, result: startExe(params || {}) });
+  } else if (method === "pollExe") {
+    send({ jsonrpc: "2.0", id, result: pollExe((params || {}).jobId) });
+  } else if (method === "killExe") {
+    send({ jsonrpc: "2.0", id, result: killExe((params || {}).jobId) });
   } else if (method === "checkOutput") {
     send({ jsonrpc: "2.0", id, result: checkOutput(params.paths) });
   } else if (method === "getCompileArgs") {
     send({ jsonrpc: "2.0", id, result: { extraArgs: defaultArgs } });
+  } else if (method === "getArgsSchema") {
+    send({ jsonrpc: "2.0", id, result: { args: ARGS_SCHEMA } });
   } else {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: "unknown method: " + method } });
   }
@@ -1085,6 +1338,23 @@ rl.on("line", async (line) => {
         prompt.push_str(&format!(
             "\n\n--- `--help` 实测输出（封装时自动抓取，供主脑了解本工具参数/子命令）---\n{h}"
         ));
+    }
+    if !args_schema.is_empty() {
+        prompt.push_str("\n\n--- 参数结构（自动解析，优先按这些 flag 传 args / vars，禁止臆造参数）---\n");
+        for a in args_schema {
+            let alias = if a.aliases.is_empty() {
+                String::new()
+            } else {
+                format!("（别名 {}）", a.aliases.join(" / "))
+            };
+            let val = a
+                .value
+                .as_deref()
+                .map(|v| if a.required { format!(" <{v}>") } else { format!(" [{v}]") })
+                .unwrap_or_default();
+            prompt.push_str(&format!("- {}{}{}：{}\n", a.flag, val, alias, a.desc));
+        }
+        prompt.push_str("也可先调用 getArgsSchema 拿结构化 JSON。\n");
     }
     let prompt = prompt
         .replace('\\', "\\\\")
@@ -1202,6 +1472,11 @@ fn exe_to_plugin_in(
     } else {
         None
     };
+    // V8.6：把 --help 解析成参数结构，写进 plugin.json 与 systemPrompt，减少主脑臆造参数。
+    let args_schema = help_out
+        .as_deref()
+        .map(parse_help_args)
+        .unwrap_or_default();
 
     // 3) staging 原子写入 → rename 到 plugins/<id>/（避免半成品目录）
     let plugins_root = base.to_path_buf();
@@ -1223,11 +1498,11 @@ fn exe_to_plugin_in(
 
     // 4) plugin.json（含自定义 exeName/exePath/exeArgs/toolType/interactionType，供 index.mjs 读取）
     let methods: Vec<&str> = if kind == "toolchain" {
-        vec!["get_system_prompt", "getCompileArgs", "runExe"]
+        vec!["get_system_prompt", "getCompileArgs", "getArgsSchema", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]
     } else if interaction == "gui" {
         vec!["get_system_prompt", "runExe", "checkOutput"]
     } else {
-        vec!["get_system_prompt", "runExe"]
+        vec!["get_system_prompt", "runExe", "runExeAsync", "pollExe", "killExe", "checkOutput"]
     };
     // GUI 插件：默认参数模板与产物清单（过滤空值，避免塞 null/[] 进 manifest）
     let template = exe_args_template.filter(|t| !t.trim().is_empty());
@@ -1253,6 +1528,10 @@ fn exe_to_plugin_in(
         "exePath": format!("bin/{file_name}"),
         "exeArgs": default_args,
         "toolType": kind,
+        // V8.6：从 --help 解析出的参数结构（为空数组时主脑退回看原始 help）
+        "argsSchema": args_schema,
+        // 长任务超时（毫秒）：默认 30s，可在插件详情里改；调用时 params.timeoutMs 可临时覆盖。
+        "timeoutMs": 30000,
         // V6.5 GUI 插件：交互类型（cli/gui）+ 参数注入模板 + 产物联动清单
         "interactionType": interaction
     });
@@ -1279,6 +1558,7 @@ fn exe_to_plugin_in(
         template.as_deref(),
         &outputs,
         help_out.as_deref(),
+        &args_schema,
     );
     if let Err(e) = std::fs::write(staging.join("index.mjs"), index_mjs.as_bytes()) {
         let _ = std::fs::remove_dir_all(&staging);
@@ -3713,7 +3993,14 @@ mod tests {
         assert_eq!(manifest["exeName"], "mytool.exe");
         assert_eq!(manifest["exeArgs"], "-i in.mp4");
         assert_eq!(manifest["toolType"], "skill");
+        // V8.6：长任务超时由插件声明（默认 30s），并提供后台任务通道
+        assert_eq!(manifest["timeoutMs"], 30000, "默认超时应为 30s 而非 5s");
         let idx = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
+        assert!(idx.contains("manifest.timeoutMs"), "超时应从 plugin.json 读取");
+        assert!(idx.contains("runExeAsync"), "index.mjs 应含后台任务入口");
+        assert!(idx.contains("pollExe"), "index.mjs 应含进度轮询");
+        assert!(idx.contains("killExe"), "index.mjs 应含任务强杀");
+        assert!(!idx.contains("const RUNEXE_TIMEOUT_MS = 5000"), "不得再写死 5 秒");
         assert!(idx.contains("runExe"), "index.mjs 应含 runExe");
         assert!(idx.contains("child_process"), "index.mjs 应 import child_process");
         assert!(idx.contains("我的工具"), "systemPrompt 应注入工具名");
@@ -3766,6 +4053,43 @@ mod tests {
         assert!(info.methods.contains(&"runExe".to_string()));
         assert_eq!(info.name, "cc", "name 应回退为 exe 文件名（去 .exe）");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    // ---- --help 参数解析：常见 GNU / 裸大写占位符格式 ----
+    #[test]
+    fn parse_help_args_common_formats() {
+        let help = r#"
+Usage: tool [options]
+
+  -i, --input <FILE>    输入文件
+  -o, --output PATH     输出文件
+  -y, --yes             覆盖确认
+      --quality=QUALITY 质量档位
+  -h, --help            显示帮助
+"#;
+        let args = parse_help_args(help);
+        let input = args.iter().find(|a| a.flag == "--input").expect("应解析 --input");
+        assert_eq!(input.aliases, vec!["-i".to_string()]);
+        assert_eq!(input.value.as_deref(), Some("FILE"));
+        assert!(input.required, "<FILE> 的值必填");
+        assert_eq!(input.desc, "输入文件");
+
+        let output = args.iter().find(|a| a.flag == "--output").expect("应解析 --output");
+        assert_eq!(output.value.as_deref(), Some("PATH"));
+        assert!(!output.required, "裸大写占位符不强制必填");
+
+        let yes = args.iter().find(|a| a.flag == "--yes").expect("应解析 --yes");
+        assert!(yes.value.is_none());
+        assert_eq!(yes.desc, "覆盖确认");
+
+        let quality = args.iter().find(|a| a.flag == "--quality").expect("等号写法也应解析");
+        assert_eq!(quality.value.as_deref(), Some("QUALITY"));
+    }
+
+    #[test]
+    fn parse_help_args_ignores_non_option_lines() {
+        let args = parse_help_args("Usage: tool\n\nExamples:\n  tool --input a\n");
+        assert!(args.is_empty(), "非选项行不应被当成参数");
     }
 
     // ---- exe 转插件：拒绝非 exe / 不存在文件 ----
@@ -3849,7 +4173,11 @@ mod tests {
         // systemPrompt 注入 GUI 指引
         assert!(idx.contains("GUI 交互铁律"), "systemPrompt 应含 GUI 铁律");
         assert!(idx.contains("open_app"), "systemPrompt 应指引用 open_app 启动");
-        assert!(idx.contains("wte_shot"), "systemPrompt 应指引截图");
+        assert!(idx.contains("wait_for_window"), "systemPrompt 应指引先等窗口出现");
+        assert!(idx.contains("desktop_snapshot"), "systemPrompt 应指引真实存在的桌面眼工具");
+        assert!(idx.contains("desktop_look"), "systemPrompt 应指引无 UIA 树时看图");
+        assert!(!idx.contains("wte_shot"), "不得再引用不存在的 wte_shot 工具");
+        assert!(!idx.contains("simulate_click"), "不得再引用不存在的 simulate_click 工具");
         std::fs::remove_dir_all(&base).ok();
     }
 

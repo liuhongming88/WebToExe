@@ -4,6 +4,7 @@
 //! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
 //! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,28 @@ use super::ratelimit::RateLedger;
 
 /// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
 const AUTO_ATTEMPTS: usize = 6;
+/// 是否允许 auto 使用用户私有（付费）渠道。默认关闭：平台只在免费池内自动调度，
+/// 充值额度必须由用户显式授权后才参与候选，绝不在后台静默扣费。
+static ALLOW_PAID_CHANNELS: AtomicBool = AtomicBool::new(false);
+
+pub fn allow_paid_channels() -> bool {
+    ALLOW_PAID_CHANNELS.load(Ordering::Relaxed)
+}
+
+pub fn set_allow_paid_channels(allow: bool) {
+    ALLOW_PAID_CHANNELS.store(allow, Ordering::Relaxed);
+}
+
+/// 按授权状态裁剪候选：未授权时私有渠道一律不进入 auto 候选链。
+pub fn selectable_candidates(candidates: Vec<ModelEntry>, allow_paid: bool) -> Vec<ModelEntry> {
+    if allow_paid {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|m| m.channel_id.is_none())
+        .collect()
+}
 /// auto 首字超时（普通 / fast）
 const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 const FAST_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(12);
@@ -231,8 +254,9 @@ pub async fn stream_model(
     }
 }
 
-/// auto 候选排序：私有节点永远先于内置免费节点，私有内部先遵守用户 priority，再比较健康度；
-/// 免费节点之间仍按健康度择优。不能让免费节点的历史高分把新配置的私有 Key 挤到后面。
+/// auto 候选排序：内置免费节点永远先于私有渠道；免费之间按健康度择优，
+/// 私有渠道（已获用户授权才进入候选）内部先遵守用户 priority，再比较健康度。
+/// 这样默认只在免费池内调度，付费额度只有显式授权后才会被排到免费池之后使用。
 fn order_auto_candidates(
     candidates: &mut [ModelEntry],
     ranks: &std::collections::HashMap<String, f64>,
@@ -241,7 +265,7 @@ fn order_auto_candidates(
         let a_private = a.channel_id.is_some();
         let b_private = b.channel_id.is_some();
         if a_private != b_private {
-            return b_private.cmp(&a_private);
+            return a_private.cmp(&b_private);
         }
         if a_private && a.priority != b.priority {
             return a.priority.cmp(&b.priority);
@@ -272,7 +296,19 @@ pub async fn stream_auto(
 ) -> Result<Body, ChatFailure> {
     // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
     let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
-    // 2) 私有优先 → 私有 priority → 健康度；免费池内部继续按 score 降序。
+    // 2) 未获用户显式授权时，私有（付费）渠道完全不进入候选：默认只用免费池。
+    let allow_paid = allow_paid_channels();
+    let had_private = candidates.iter().any(|m| m.channel_id.is_some());
+    candidates = selectable_candidates(candidates, allow_paid);
+    if candidates.is_empty() {
+        let message = if had_private {
+            "免费池暂无可用模型；如需使用你配置的付费渠道，请在设置中显式授权后再试"
+        } else {
+            "免费池暂无可用模型"
+        };
+        return Err(ChatFailure::new(message));
+    }
+    // 3) 免费池内部按健康度择优；已授权的私有渠道排在免费池之后，按 priority → 健康度。
     let ranks = health.ranks();
     order_auto_candidates(&mut candidates, &ranks);
 
@@ -413,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn private_nodes_precede_healthier_free_nodes_and_respect_priority() {
+    fn free_nodes_precede_private_and_private_respects_priority() {
         let mut candidates = vec![
             entry("ovh-free", None, 1),
             entry("private-second", Some("ds-2"), 2),
@@ -426,7 +462,22 @@ mod tests {
         ]);
         order_auto_candidates(&mut candidates, &ranks);
         let ids: Vec<&str> = candidates.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["private-first", "private-second", "ovh-free"]);
+        // 默认免费优先，付费渠道即使健康度更高也只排在免费池之后。
+        assert_eq!(ids, ["ovh-free", "private-first", "private-second"]);
+    }
+
+    #[test]
+    fn paid_channels_require_explicit_authorization() {
+        let candidates = vec![
+            entry("ovh-free", None, 1),
+            entry("private-ds", Some("deepseek"), 0),
+        ];
+        let free_only = selectable_candidates(candidates.clone(), false);
+        assert_eq!(free_only.len(), 1, "未授权时私有渠道必须被排除");
+        assert_eq!(free_only[0].id, "ovh-free");
+
+        let all = selectable_candidates(candidates, true);
+        assert_eq!(all.len(), 2, "显式授权后才允许使用付费渠道");
     }
 
     #[test]

@@ -43,11 +43,13 @@ import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
+import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 // ---- V6.5 补充 · 手动封装本地 EXE（GUI/CLI 交互插件）----
 // 用户明确知道软件支持命令行传参（如 xxx.exe --input file）时，可在此填写启动参数模板；
-// GUI 程序选择「GUI 交互」模式，主脑经 open_app + 截图 + 键鼠模拟操作，调用后 checkOutput 核验产物。
+// GUI 程序选择「GUI 交互」模式：扩展中心只负责启动进程 + 核验 outputFiles；
+// 界面上的点击/输入由主脑的 desktop_* 工具完成（扩展中心不能代替你点界面）。
 const manualExeOpen = ref(false);
 const manualExeBusy = ref(false);
 const manualExePath = ref("");
@@ -73,6 +75,56 @@ async function pickExeFile() {
   }
 }
 
+/**
+ * 装完自动冒烟：probe_plugin（清单/入口/运行时）+ get_system_prompt（主脑能否拿到提示词）。
+ * 目的：安装结果不是「已写入磁盘」就算完，而是当场告诉用户「能不能用、不能用卡在哪」。
+ * 冒烟失败不影响安装本身，只把结论拼进同一条消息。
+ */
+async function pluginSmoke(info: PluginInfo): Promise<{ ok: boolean; text: string }> {
+  const parts: string[] = [];
+  let ok = true;
+  try {
+    const probe = await api.probePlugin(info.id);
+    const passed = probe.checks.filter((c) => c.ok).length;
+    if (probe.state === "ok") {
+      parts.push(`自检 ✓ ${passed}/${probe.checks.length}`);
+    } else {
+      ok = false;
+      const failed = probe.checks.filter((c) => !c.ok);
+      parts.push(
+        `自检 ${probe.state === "unknown" ? "找不到插件" : "待修"}` +
+          (failed.length ? `：${failed.map((c) => `${c.name}（${c.detail}）`).join("；")}` : `：${probe.reason}`),
+      );
+    }
+  } catch (e) {
+    ok = false;
+    parts.push(`自检调用失败：${errMsg(e)}`);
+  }
+  if (info.methods?.includes("get_system_prompt")) {
+    try {
+      const r = await api.callPluginMethod({
+        pluginId: info.id,
+        method: "get_system_prompt",
+        params: {},
+        id: Date.now(),
+        streamEvent: undefined,
+      });
+      const prompt = r.ok ? String((r.result as { prompt?: string } | undefined)?.prompt ?? "") : "";
+      if (r.ok && prompt.trim()) parts.push(`主脑提示词 ✓ ${prompt.length} 字`);
+      else {
+        ok = false;
+        parts.push(`主脑提示词 ✗ ${r.error?.message || "为空"}`);
+      }
+    } catch (e) {
+      ok = false;
+      parts.push(`主脑提示词 ✗ ${errMsg(e)}`);
+    }
+  } else {
+    parts.push("主脑提示词 —（插件未声明，跳过）");
+  }
+  return { ok, text: parts.join(" · ") };
+}
+
 /** 提交手动封装：调 api.exeToPlugin（传交互类型/参数模板/输出文件） */
 async function submitManualExe() {
   if (!manualExePath.value) {
@@ -94,12 +146,15 @@ async function submitManualExe() {
       exeArgsTemplate: manualExeArgsTemplate.value || undefined,
       outputFiles: outputs.length ? outputs : undefined,
     });
+    const installText =
+      info.interactionType === "gui"
+        ? `✓ 「${info.name}」已封装为 GUI 交互插件（主脑可用 open_app + 桌面眼手操作它）`
+        : `✓ 「${info.name}」已封装为命令行工具`;
+    // V8.6：装完自动冒烟，不让用户自己点运行才知道能不能用
+    const smoke = await pluginSmoke(info);
     manualExeMsg.value = {
-      ok: true,
-      text:
-        info.interactionType === "gui"
-          ? `✓ 「${info.name}」已封装为 GUI 交互插件（主脑可用 open_app + 截图 + 键鼠操作它）`
-          : `✓ 「${info.name}」已封装为命令行工具`,
+      ok: smoke.ok,
+      text: `${installText}；自动冒烟：${smoke.text}`,
     };
     manualExePath.value = "";
     manualExeArgsTemplate.value = "";
@@ -145,13 +200,12 @@ async function submitApiPlugin() {
       description: apiDesc.value || undefined,
       apiKey: apiKey.value || undefined,
     });
-    apiMsg.value = {
-      ok: true,
-      text:
-        apiKind.value === "mcp"
-          ? `✓ 「${info.name}」已接入为 MCP 服务插件（主脑可经 callApi 直连，Key 已入保险箱）`
-          : `✓ 「${info.name}」已接入为 API 插件（主脑可经 callApi 直连，Key 已入保险箱）`,
-    };
+    const installText =
+      apiKind.value === "mcp"
+        ? `✓ 「${info.name}」已接入为 MCP 服务插件（主脑可经 callApi 直连，Key 已入保险箱）`
+        : `✓ 「${info.name}」已接入为 API 插件（主脑可经 callApi 直连，Key 已入保险箱）`;
+    const smoke = await pluginSmoke(info);
+    apiMsg.value = { ok: smoke.ok, text: `${installText}；自动冒烟：${smoke.text}` };
     apiEndpoint.value = "";
     apiName.value = "";
     apiDesc.value = "";
@@ -678,7 +732,8 @@ async function runWebToPlugin(raw: string, site: WebSiteInfo | null) {
       return;
     }
     const info = await api.webToPlugin(dom, site?.name || undefined);
-    toolMsg.value = { ok: true, text: `✓ 「${info.name}」已接入 · 网页插件` };
+    const smoke = await pluginSmoke(info);
+    toolMsg.value = { ok: smoke.ok, text: `✓ 「${info.name}」已接入 · 网页插件；自动冒烟：${smoke.text}` };
     toolKeyword.value = "";
     void pluginStore.fetchPlugins();
   } catch (e) {
@@ -719,6 +774,24 @@ function iconOf(p: PluginInfo): string {
   }
 }
 
+/** GUI 启动后等 3 秒再判窗口；找不到窗口再补等 2 秒（Electron 首窗常 3~8 秒） */
+const GUI_READY_WAIT_MS = 3000;
+const GUI_READY_RETRY_MS = 2000;
+
+/** 进程活着 ≠ 软件起来了：等窗口出现 + 采样像素，明确区分「已渲染 / 空白 / 没出窗」 */
+async function judgeGuiAfterLaunch(pid: number) {
+  if (!pid) return judgeGuiStartup(0, null, 0);
+  await new Promise((r) => setTimeout(r, GUI_READY_WAIT_MS));
+  let waited = GUI_READY_WAIT_MS;
+  let px = await api.captureWindowPixels(pid).catch(() => null);
+  if (px && !px.found) {
+    await new Promise((r) => setTimeout(r, GUI_READY_RETRY_MS));
+    waited += GUI_READY_RETRY_MS;
+    px = await api.captureWindowPixels(pid).catch(() => null);
+  }
+  return judgeGuiStartup(pid, px, waited);
+}
+
 /** 运行 exe 插件（验证 runExe 通道）：调 call_plugin_method 拉起插件进程跑 exe */
 async function runExePlugin(p: PluginInfo) {
   const verdict = security.pluginRisk(p);
@@ -753,11 +826,18 @@ async function runExePlugin(p: PluginInfo) {
         launched?: boolean;
         pid?: number;
       };
-      // V6.5 GUI 插件：runExe 返回 { launched: true, pid }（进程常驻，无 stdout）→ 直接报启动成功
+      // V6.5 GUI 插件：runExe 返回 { launched: true, pid }（进程常驻，无 stdout）
+      // V8.6：不再只凭「进程存活」报成功——等窗口出现并采样像素，白屏/黑屏/没出窗都明确告警。
       if (res.launched) {
+        const pid = Number(res.pid ?? 0);
+        const verdict = await judgeGuiAfterLaunch(pid);
         listMsg.value = {
-          ok: true,
-          text: `🖥️ 「${p.name}」已启动（GUI，pid=${res.pid ?? "?"}）——请切换到它的窗口用键鼠操作，完成后再点「核验输出」`,
+          ok: verdict.ok,
+          text: `🖥️ 「${p.name}」${verdict.note}。${
+            verdict.ok
+              ? "请切换到它的窗口用键鼠操作，完成后再点「核验输出」"
+              : "可稍等再点「运行」重试；若一直空白，请确认该程序能在桌面独立启动"
+          }`,
         };
         return;
       }
@@ -1507,7 +1587,7 @@ watch(
                   </label>
                   <label class="ext-gui-radio" :class="{ on: manualExeInteraction === 'gui' }">
                     <input v-model="manualExeInteraction" type="radio" value="gui" :disabled="manualExeBusy" />
-                    GUI 交互（无 stdout，open_app + 截图 + 键鼠）
+                    GUI 交互（无 stdout：扩展中心负责启动 + 核产物，界面操作交给主脑 desktop_*）
                   </label>
                 </div>
                 <template v-if="manualExeInteraction === 'gui'">
@@ -1734,7 +1814,7 @@ watch(
                     <span
                       v-if="p.interactionType === 'gui'"
                       class="ext-gui-badge"
-                      title="GUI 交互插件：无 stdout，主脑用 open_app + 截图 + 键鼠操作"
+                      title="GUI 交互插件：无 stdout；扩展中心只负责启动与核验 outputFiles，界面点击/输入由主脑 desktop_* 完成"
                     >
                       GUI
                     </span>

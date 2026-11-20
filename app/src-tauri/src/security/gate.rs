@@ -16,6 +16,7 @@
 
 use crate::error::AppError;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
@@ -27,6 +28,32 @@ pub const OP_TTL_SECS: u64 = 300;
 const MAX_PENDING: usize = 64;
 /// 一次性 Token 最短长度（uuid 去横线 = 32 字符，天然满足）。
 const TOKEN_MIN_LEN: usize = 16;
+
+/// 当前权限级别：0=manual 1=auto 2=full（默认 auto，与前端 runPermission 默认一致）。
+static PERMISSION_LEVEL: AtomicU8 = AtomicU8::new(1);
+
+/// 同步前端「权限审批级别」（manual / auto / full）。
+pub fn set_permission_level(level: &str) {
+    let v = match level.trim().to_ascii_lowercase().as_str() {
+        "manual" => 0,
+        "full" => 2,
+        _ => 1,
+    };
+    PERMISSION_LEVEL.store(v, Ordering::Relaxed);
+}
+
+/// 完全访问级别下仍然必须逐个确认的破坏性动作（删除 / 结束进程 / 写注册表）。
+/// 系统目录由 os_tools 的路径红线独立硬拦截，不依赖本函数。
+fn needs_confirm_even_full(kind: &str) -> bool {
+    matches!(kind, "ps_kill" | "reg_write" | "delete_entry" | "os_delete_entry")
+}
+
+/// 前端切换权限级别时调用（不涉及任何动作执行，仅更新放行策略）。
+#[tauri::command]
+pub fn security_set_permission(level: String) -> Result<(), AppError> {
+    set_permission_level(&level);
+    Ok(())
+}
 
 /// 在途审批操作。
 struct PendingOp {
@@ -93,6 +120,13 @@ pub fn request_approval(
     kind: &str,
     desc: &str,
 ) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), AppError> {
+    // 完全访问：非破坏性动作直接放行，不再逐条弹确认框。
+    // 删除 / 结束进程 / 写注册表仍然逐个确认；系统目录由 os_tools 的路径红线硬拦截。
+    if PERMISSION_LEVEL.load(Ordering::Relaxed) == 2 && !needs_confirm_even_full(kind) {
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let _ = tx.send(true);
+        return Ok((Uuid::new_v4().simple().to_string(), rx));
+    }
     sweep_expired();
     let op_id = Uuid::new_v4().simple().to_string();
     let token = gen_token();

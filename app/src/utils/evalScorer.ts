@@ -12,6 +12,7 @@
 // 避免「评分器一套标准、验收另一套标准」的经典漂移。
 
 import { mechanicalCheck, type ArtifactSnapshot, type IntentContract } from "./intentContract";
+import type { Trajectory } from "./evalTrajectory";
 
 /** 评分维度（固定 6 维，保证 A/B 可比） */
 export type ScoreDim =
@@ -44,6 +45,11 @@ export interface RunEvidence {
   maxSteps?: number;
   /** 是否中途被取消（取消的任务不参与评分，返回 cancelled） */
   cancelled?: boolean;
+  /**
+   * 轨迹审计证据（可选）：工具序列 / 失败恢复 / 越权动作 / 证据引用。
+   * 不参与总分计算（保持历史分数可比），由 evalRunner 单独统计 Pass@1 / Pass^3。
+   */
+  trajectory?: Trajectory;
 }
 
 export interface ScoreReport {

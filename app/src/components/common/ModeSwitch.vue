@@ -16,11 +16,11 @@ type ModeKey = "kid" | "pro" | "dev";
 /** 当前模式：儿童 > 开发者 > 专业（专业即正常模式） */
 const current = computed<ModeKey>(() => (kid.enabled ? "kid" : dev.enabled ? "dev" : "pro"));
 
-// ---------- 三态分段（variant="tri"，儿童页 / 开发者终端用） ----------
-const index = computed(() => ({ kid: 0, pro: 1, dev: 2 })[current.value]);
+// ---------- 两态分段（variant="tri" 保留旧属性名，儿童页 / 开发者终端用） ----------
+// 专业模式是默认工作台，不再作为可选项露出；返回专业由单图标按钮 / 顶栏胶囊承担。
+const index = computed(() => (current.value === "kid" ? 0 : current.value === "dev" ? 1 : -1));
 const MODES: Array<{ key: ModeKey; icon: string; label: string; tip: string }> = [
   { key: "kid", icon: "👦", label: "儿童", tip: "儿童模式：极简界面" },
-  { key: "pro", icon: "🛠", label: "专业", tip: "专业模式：网页 RPA 工作台" },
   { key: "dev", icon: "🚀", label: "开发者", tip: "开发者模式：纯 API 终端，不碰网页桥接" },
 ];
 
@@ -87,7 +87,7 @@ function cycle() {
     <span v-else>{{ icon }}</span>
   </button>
 
-  <!-- 三态分段版：儿童 / 专业 / 开发者（儿童页、开发者终端） -->
+  <!-- 两态分段版：儿童 / 开发者（专业为默认工作台，不再作为可选项；儿童页、开发者终端） -->
   <div v-else class="seg" :class="tone" role="tablist" aria-label="模式切换">
     <span class="thumb" :style="{ transform: `translateX(${index * 100}%)` }" aria-hidden="true" />
     <button
@@ -140,7 +140,7 @@ function cycle() {
 }
 .thumb {
   position: absolute; top: 2px; bottom: 2px; left: 2px;
-  width: calc((100% - 4px) / 3);
+  width: calc((100% - 4px) / 2);
   border-radius: 7px; background: rgba(255, 255, 255, 0.16);
   transition: transform 0.4s ease;
   pointer-events: none;

@@ -15,14 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-/// 构建元信息：一次 g++ 调用退出码归因所需的全部事实。
+/// 构建元信息：一次构建（N 条 TU 编译 + 1 条链接）退出码归因所需的全部事实。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditMeta {
     /// 编译器可执行文件（g++.exe 绝对路径）
     pub cmd: String,
     /// 参与编译的源文件（相对项目根的 / 分隔路径）
     pub sources: Vec<String>,
-    /// g++ 是否成功退出
+    /// 构建是否成功退出
     pub ok: bool,
     /// 进程退出码（cancelled / 未拿到时为 None）
     pub exit_code: Option<i32>,

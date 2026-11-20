@@ -50,14 +50,14 @@ export const useLayoutStore = defineStore("layout", {
       /**
        * 主脑面板展开模式（默认不展开）：
        * 0=思考轨迹+任务文本框都隐藏；1=只展开思考轨迹；2=只展开任务文本框；3=同时展开。
-       * 由中栏控制坞的「展开」按钮循环切换（不持久化：每次启动都回到默认收起）。
+       * 由控制坞「更多 → 任务日志与轨迹」手动开关（不持久化：每次启动都回到默认收起）。
        */
       brainPanelMode: 0 as number,
       /** 主脑面板高度（px）：鼠标按住面板上边缘上下拖动调整，持久化记忆；默认窗口高 30% */
       brainPanelHeight: readNum(LS_BRAIN_H, defaultBrainHeight(), BRAIN_MIN_H, BRAIN_MAX_H),
       /**
        * 指令控制台（底部终端输入条）是否展开。
-       * 默认折叠 = 底部整条让给网页，只在控制坞末端留一个圆形终端图标；点击才弹出气泡。
+       * 默认折叠 = 底部整条让给网页；入口收进控制坞「更多 → 打开指令控制台」，点击才弹气泡。
        * 不持久化：每次启动回到折叠态（折叠态才是「省屏幕」的默认形态）。
        */
       consoleOpen: false,
@@ -74,6 +74,13 @@ export const useLayoutStore = defineStore("layout", {
           return false;
         }
       })(),
+      /**
+       * 「一键领取免费额度 → Token 福利页」跨路由请求：
+       * 设置页（/settings）里 ApiManualConfig 点按钮 → 置位 + 跳回工作台；
+       * MainLayout 挂载后消费该标志 → 打开扩展中心并直达【Token 福利】Tab。
+       * 用标志而非直接调用，因为 ExtensionHub 是 MainLayout 内组件，设置页访问不到。
+       */
+      pendingOpenTokenWelfare: false,
     };
   },
   actions: {
@@ -86,9 +93,9 @@ export const useLayoutStore = defineStore("layout", {
     toggleArtifacts() {
       this.showArtifacts = !this.showArtifacts;
     },
-    /** 主脑面板展开 4 态循环：都隐藏 → 思考轨迹 → 任务文本框 → 同时 → 都隐藏 */
-    cycleBrainPanel() {
-      this.brainPanelMode = (this.brainPanelMode + 1) % 4;
+    /** 默认收起形态的显隐开关：0（隐藏）↔ 3（日志 + 轨迹同屏） */
+    toggleBrainPanelVisible() {
+      this.brainPanelMode = this.brainPanelMode === 0 ? 3 : 0;
     },
     /**
      * 有平台对话就自动展开主脑面板（0 → 3：思考轨迹 + 任务日志同屏）。
@@ -121,6 +128,16 @@ export const useLayoutStore = defineStore("layout", {
     /** 强制关闭引导遮罩（进入开发者模式 / 重置工作区时调用；不写 localStorage，不视为已完成） */
     forceHideOnboard() {
       this.onboardVisible = false;
+    },
+    /** 设置页「一键领取免费额度」：置位跨路由标志（消费方是 MainLayout） */
+    requestOpenTokenWelfare() {
+      this.pendingOpenTokenWelfare = true;
+    },
+    /** MainLayout 挂载后消费：返回是否应打开 Token 福利页，并清除标志（一次性） */
+    consumeOpenTokenWelfare(): boolean {
+      const v = this.pendingOpenTokenWelfare;
+      this.pendingOpenTokenWelfare = false;
+      return v;
     },
   },
 });

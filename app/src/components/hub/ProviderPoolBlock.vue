@@ -50,7 +50,7 @@ function fmtTokens(n: number): string {
       <div class="pool-title">
         <span class="pool-ico">🧠</span>
         <b>统一算力调度台</b>
-        <span class="pool-sub">私有优先 · 429 / 超时自动切内置免费池 · 只展示节点与健康度，绝不显示 Key</span>
+        <span class="pool-sub">免费优先 · 429 / 超时自动切换免费节点 · 授权后才使用私有付费渠道 · 只展示节点与健康度，绝不显示 Key</span>
       </div>
       <div class="pool-actions">
         <span v-if="ready" class="pool-live">● 实时</span>
@@ -125,7 +125,7 @@ function fmtTokens(n: number): string {
     </div>
 
     <div class="pool-foot">
-      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 私有节点优先，失败后免费池接续 · 齿轮仅跳回保险箱，不合并两套 UI
+      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 免费池优先，免费用尽且已授权才使用私有节点 · 齿轮仅跳回保险箱，不合并两套 UI
     </div>
   </div>
 </template>

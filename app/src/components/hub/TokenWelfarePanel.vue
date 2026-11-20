@@ -284,9 +284,10 @@ function demoLightAll() {
             <div class="tw-front-quota">{{ c.quota }}</div>
             <button class="tw-claim-btn" @click.stop="claim(c)">一键领取</button>
           </div>
-          <!-- 背面：已领取（点亮 + 等级样式） -->
+          <!-- 背面：已领取（点亮 + 等级样式 + 扫光光效，白/蓝/金/闪逐级增强） -->
           <div class="tw-face tw-back" :class="`lv${store.cardLevel(c.id)}`">
-            <span v-if="store.cardLevel(c.id) === 3" class="tw-shine" aria-hidden="true" />
+            <span class="tw-shine" aria-hidden="true" />
+            <span v-if="store.cardLevel(c.id) === 3" class="tw-shine tw-shine-2" aria-hidden="true" />
             <div class="tw-back-top">
               <span class="tw-back-emoji">{{ c.emoji }}</span>
               <span class="tw-back-tier">{{ cardLevelShort(c.id) }}</span>
@@ -726,23 +727,34 @@ function demoLightAll() {
   color: #dbe7fb;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-.tw-back.lv0 { border-color: rgba(120, 160, 220, 0.5); }
+.tw-back.lv0 {
+  border-color: rgba(120, 160, 220, 0.5);
+  /* 白卡也有 subtle 光晕（比蓝卡弱一档，不喧宾夺主） */
+  box-shadow: 0 0 14px rgba(140, 180, 230, 0.28), 0 8px 24px rgba(0, 0, 0, 0.5);
+}
 .tw-back.lv1 {
   border-color: rgba(90, 160, 255, 0.7);
   background: linear-gradient(160deg, #172544 0%, #0d1a33 100%);
-  box-shadow: 0 0 22px rgba(90, 160, 255, 0.4), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 24px rgba(90, 160, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .tw-back.lv2 {
   border-color: rgba(240, 190, 90, 0.75);
   background: linear-gradient(160deg, #2a2010 0%, #1a150a 100%);
-  box-shadow: 0 0 26px rgba(240, 190, 90, 0.4), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 28px rgba(240, 190, 90, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .tw-back.lv3 {
   border-color: rgba(190, 120, 255, 0.8);
   background: linear-gradient(160deg, #281638 0%, #1a0e28 100%);
-  box-shadow: 0 0 30px rgba(190, 120, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 36px rgba(190, 120, 255, 0.55), 0 8px 24px rgba(0, 0, 0, 0.5);
+  /* 闪卡呼吸辉光：光晕周期涨落，卡牌像在「呼吸」 */
+  animation: tw-card-breathe 3.2s ease-in-out infinite;
 }
-/* 闪卡流光：斜向高光扫过（带色调，暗底不突兀） */
+@keyframes tw-card-breathe {
+  0%, 100% { box-shadow: 0 0 30px rgba(190, 120, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5); }
+  50%      { box-shadow: 0 0 46px rgba(190, 120, 255, 0.7), 0 8px 24px rgba(0, 0, 0, 0.5); }
+}
+/* 闪卡流光：斜向高光扫过（带色调，暗底不突兀）。
+   所有已领取卡都有，白卡最弱、闪卡最强（双扫光 + 呼吸辉光），逐级增强。 */
 .tw-shine {
   position: absolute;
   inset: -50%;
@@ -756,6 +768,25 @@ function demoLightAll() {
   transform: translateX(-120%);
   animation: tw-shine-sweep 2.6s ease-in-out infinite;
   pointer-events: none;
+  /* 白卡基准：最弱的扫光 */
+  opacity: 0.22;
+}
+/* 蓝卡：扫光略强 */
+.tw-back.lv1 .tw-shine { opacity: 0.42; animation-duration: 2.4s; }
+/* 金卡：扫光明显 */
+.tw-back.lv2 .tw-shine { opacity: 0.6; animation-duration: 2.2s; }
+/* 闪卡：最强扫光 + 双光交错（第二道相位错开，流光更密） */
+.tw-back.lv3 .tw-shine { opacity: 0.95; animation-duration: 1.9s; }
+.tw-shine-2 {
+  opacity: 0.5;
+  animation-delay: 0.9s;
+  background: linear-gradient(
+    115deg,
+    transparent 42%,
+    rgba(255, 214, 150, 0.5) 52%,
+    rgba(255, 214, 150, 0.14) 58%,
+    transparent 66%
+  );
 }
 @keyframes tw-shine-sweep {
   0% { transform: translateX(-120%); }
@@ -789,7 +820,9 @@ function demoLightAll() {
 }
 .tw-back-quota { margin-top: 4px; font-size: 11.5px; color: #aebbd0; }
 .tw-back-foot { margin-top: 12px; font-size: 11px; color: #7d89a0; }
-.tw-card-wrap:hover .tw-back { filter: brightness(1.04); }
+/* hover 提亮 + 微饱和：不动 box-shadow（避免覆盖闪卡呼吸动画），只增强面感 */
+.tw-card-wrap:hover .tw-back { filter: brightness(1.07) saturate(1.12); }
+.tw-card-wrap:hover .tw-shine { animation-duration: 1.3s; }
 
 /* ===================== 详情弹窗 ===================== */
 .tw-mask {

@@ -392,17 +392,19 @@ async function runStation(emp: EmployeeMeta, target: string): Promise<string | n
   try {
     // ⓪ 情境参谋：先报「现在什么模式 / 该走哪条通道」，只读不派单
     if (emp.id === "mode_scout_agent") {
-      const { scoutBrief } = await import("./scout");
+      const { scoutBriefFor } = await import("./scout");
       const kid = await import("./kidmode");
       const dev = await import("./devmode");
-      const mode = dev.useDevmodeStore().enabled
-        ? "dev"
-        : kid.useKidmodeStore().enabled
-          ? "child"
-          : "pro";
-      const brief = scoutBrief({ mode, text: t });
+      // #21：与主流程共用同一份模式判定 + 网页健康度，不再各拼一套口径
+      const { useAgentStore } = await import("./agent");
+      const brief = scoutBriefFor({
+        text: t,
+        devEnabled: dev.useDevmodeStore().enabled,
+        kidEnabled: kid.useKidmodeStore().enabled,
+        webHealthy: !useAgentStore().captchaPending,
+      });
       return [
-        `【情境参谋 · ${mode} 模式】${brief.note}`,
+        `【情境参谋 · ${brief.mode} 模式】${brief.note}`,
         `通道=${brief.channel} · 路线=${brief.route} · 任务级=${brief.taskClass}${
           brief.mustClarify ? " · 需先澄清" : ""
         }`,

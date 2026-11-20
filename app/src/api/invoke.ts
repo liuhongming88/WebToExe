@@ -993,6 +993,19 @@ export interface DesktopActDto {
   action: string;
 }
 
+/** V8.6 看图结果：视觉模型读出的界面文字与可点控件坐标（相对截图左上角物理像素） */
+export interface DesktopLookDto {
+  ok: boolean;
+  imagePath: string;
+  summary: string;
+  texts: string[];
+  controls: Array<{ name: string; role: string; x: number; y: number }>;
+  /** vision = 结构化识图；ocr = 系统 OCR 兜底（只有文字）；vision-text = 只有自然语言；fallback = 未识图 */
+  source: string;
+  message: string;
+  raw: string;
+}
+
 /** create_rae_project 返回的完整项目元信息（RAE 证据循环） */
 export interface ProjectMeta {
   /** 唯一 projectId（.wte/meta.json 落盘） */
@@ -1719,6 +1732,11 @@ export const api = {
   gatewayExternalKeyGet: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_get"),
   /** V8.1：轮换外部固定 Key（旧 Key 立刻失效） */
   gatewayExternalKeyRotate: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_rotate"),
+  /** 免费/付费路由：读取是否允许 auto 使用私有（付费）渠道（默认 false） */
+  gatewayPaidChannelsGet: () => invoke<{ ok: boolean; allow: boolean }>("gateway_paid_channels_get"),
+  /** 免费/付费路由：显式授权 / 撤销付费渠道参与 auto 调度 */
+  gatewayPaidChannelsSet: (allow: boolean) =>
+    invoke<{ ok: boolean; allow: boolean }>("gateway_paid_channels_set", { allow }),
   /**
    * V8.0 阻断修复：本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）。
    * Rust 底层请求 127.0.0.1:8787，不通自动扫 8788/8789；前端绝不直连端口。
@@ -1885,6 +1903,12 @@ export const api = {
   /** V8.3 手 · 按 ref 输入文本（底层；P2 接安全门后由工具层调用） */
   desktopTypeRef: (reference: string, text: string) =>
     invoke<DesktopActDto>("desktop_type_ref", { reference, text }),
+  /** V8.6 眼 · 看图：截图（或指定图片）→ 视觉模型 → 界面文字 + 控件坐标 */
+  desktopLook: (imagePath?: string, question?: string) =>
+    invoke<DesktopLookDto>("desktop_look", {
+      imagePath: imagePath ?? null,
+      question: question ?? null,
+    }),
   /** AI 自动测试：请求副大脑根据源码生成 stdin/stdout 测试用例（失败返回空 cases） */
   generateTestCases: (root: string, language: "cpp" | "python" | "html") =>
     invoke<{
@@ -2056,6 +2080,11 @@ export const api = {
   extractRpaDom: () => invoke<{ ok: boolean }>("extract_rpa_dom"),
   /** 后台 RPA 探测：关闭不可见 Webview（拿完结果 / 出错都调用，避免残留） */
   closeRpaProbe: () => invoke<{ ok: boolean }>("close_rpa_probe"),
+  /** 本地 HTML 验收探针：隐藏 Webview 加载 file:// 页面并自动点击，结果经 probe-ui-result 事件回传 */
+  spawnUiProbe: (htmlPath: string) =>
+    invoke<{ ok: boolean }>("spawn_ui_probe", { htmlPath }),
+  /** 关闭本地 HTML 验收探针 */
+  closeUiProbe: () => invoke<{ ok: boolean }>("close_ui_probe"),
   /** 向前端子 Webview 注入任意 JS（主题 CSS 注入、bridge 方法调用等） */
   execWebviewScript: (script: string) =>
     invoke<{ ok: boolean; mounted: boolean; error?: string }>("exec_webview_script", { script }),
@@ -2235,6 +2264,9 @@ export const api = {
    *  落盘 %APPDATA%/WebToExeLhm/profile.json，重启不丢。 */
   profileLoad: () => invoke<UserProfile>("profile_load"),
   profileSave: (profile: UserProfile) => invoke<{ ok: boolean }>("profile_save", { profile }),
+  /** ccache 编译缓存偏好：读取 / 保存（默认关）。构建侧据此做确定性分派。 */
+  ccacheGetPref: () => invoke<CcachePref>("ccache_get_pref"),
+  ccacheSetPref: (pref: CcachePref) => invoke<{ ok: boolean }>("ccache_set_pref", { pref }),
   /** V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key、零体积增量）。
    *  纯 HTTP 无状态 JSON-RPC tools/call；limit 默认 10 上限 50；type/category/tag/cursor 可选。 */
   promptSearch: (args: {
@@ -2258,6 +2290,10 @@ export const api = {
    *  注意：本命令不上 toolRegistry——主脑永远拿不到 token。 */
   securityResolve: (opId: string, approve: boolean, token: string) =>
     invoke<void>("security_resolve", { opId, approve, token }),
+  /** 同步「权限审批级别」到 Rust 安全网关：full = 常规操作不再弹确认框
+   *  （删除 / 结束进程 / 写注册表仍逐个确认；系统目录由底层路径红线硬拦截）。 */
+  securitySetPermission: (level: "manual" | "auto" | "full") =>
+    invoke<void>("security_set_permission", { level }),
   /** Scrapling 兜底引擎：抓取当前页面并返回代码块/文本（mode 默认 markdown；自动兜底传 code） */
   fetchViaScrapling: (url: string, mode: string) =>
     invoke<ScraplingFetchResult>("fetch_via_scrapling", { url, mode }),
@@ -2555,6 +2591,17 @@ export interface UserProfile {
   createdAt: string | null;
   /** 是否已完成画像 */
   done: boolean;
+}
+
+/** ccache 编译缓存偏好（ccache 能力阶段 2/3；默认关，路径可回滚）。
+ *  落盘 %APPDATA%/WebToExeLhm/ccache.json。构建侧据此做确定性分派（agent 只读结果，不靠提示词命中）。 */
+export interface CcachePref {
+  /** 是否启用编译缓存（默认 false）。 */
+  enabled: boolean;
+  /** 最近一次自检结果："hit" | "miss"；null 表示尚未自检。 */
+  lastSelftest: string | null;
+  /** 自检时间戳（ISO 8601，审计用）。 */
+  lastSelftestAt: string | null;
 }
 
 /**

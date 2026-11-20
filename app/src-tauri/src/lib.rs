@@ -381,6 +381,8 @@ pub fn run() {
             commands::app::spawn_rpa_probe,
             commands::app::extract_rpa_dom,
             commands::app::close_rpa_probe,
+            commands::app::spawn_ui_probe,
+            commands::app::close_ui_probe,
             commands::craft::capture_web_pixels,
             commands::craft::web_view_geometry,
             commands::craft::save_pixel_png,
@@ -533,13 +535,18 @@ pub fn run() {
             commands::ui_tree::desktop_find,
             commands::ui_tree::desktop_click_ref,
             commands::ui_tree::desktop_type_ref,
+            // V8.6 桌面看图：无 UIA 树时用视觉模型读界面文字与控件坐标
+            commands::desktop_look::desktop_look,
             security::gate::security_resolve,
+            security::gate::security_set_permission,
             commands::gateway::gateway_provider_health,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
             commands::gateway::proxy_gateway_get,
             // V8.1 本地 AI 算力总控台：我的模型源（多源聚合）+ 外部固定 Key
             commands::gateway::gateway_upstreams_get,
             commands::gateway::gateway_upstreams_save,
+            commands::gateway::gateway_paid_channels_get,
+            commands::gateway::gateway_paid_channels_set,
             commands::gateway::gateway_external_key_get,
             commands::gateway::gateway_external_key_rotate,
             memory::memory_load,
@@ -561,6 +568,9 @@ pub fn run() {
             // 用户画像持久化（首次安装 Onboarding 问答 → 针对性检测 + 默认推荐）
             commands::profile::profile_load,
             commands::profile::profile_save,
+            // ccache 编译缓存偏好（默认关；构建侧据此决定是否自举 + 走 ccache wrapper）
+            commands::ccache::ccache_get_pref,
+            commands::ccache::ccache_set_pref,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，

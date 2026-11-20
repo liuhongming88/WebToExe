@@ -3,8 +3,10 @@
 //! 状态机：idle → validating → checking_toolchain → installing_toolchain
 //!       → compiling → collecting → done / failed / canceled
 //!
-//! 固定编译命令（spawn 数组参数，不拼 shell，不执行项目内脚本）：
-//! g++.exe -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -I src <源文件...> -o <输出exe>
+//! 固定编译流水线（spawn 数组参数，不拼 shell，不执行项目内脚本）：
+//! ① 逐 TU 编译：g++.exe -std=c++17 -O2 -static ... -I src -c <源文件> -o <builds/<id>/obj/*.o>
+//! ② 统一链接：  g++.exe -static ... <全部 .o + version.o + icon.o> [-l...] -o <输出exe>
+//! 拆成「N 条 -c + 1 条链接」是为按 TU 报错、可复用未变 .o，并为 ccache 留出缓存层次。
 
 use crate::error::AppError;
 use crate::security;
@@ -775,227 +777,42 @@ impl Cpp17Builder {
         let yield_store = app.state::<crate::AppState>().build_output.clone();
         yield_store.open(build_id);
 
-        'attempt: loop {
-        let mut cmd = Command::new(&gpp);
-        cmd.env("PATH", &path_env);
-        // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
-        if qt_root.is_some() {
-            cmd.args(["-std=c++17", "-O2", "-static-libgcc", "-static-libstdc++"]);
-            // Qt6 的 QString(const char*) 默认 fromUtf8，字符串字面量必须是 UTF-8
-            cmd.args(["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]);
-        } else {
-            cmd.args(["-std=c++17", "-O2", "-static", "-static-libgcc", "-static-libstdc++"]);
-            // 编码闭环：源码按 UTF-8 读入，可执行文件里的字面量也按 UTF-8 生成。
-            // 配合平台注入的控制台代码页（SetConsoleOutputCP(CP_UTF8)，编译前自动注入），
-            // 中文输出不再乱码；不再依赖外部 chcp.exe。
-            //
-            // 例外：Win32 GUI（-mwindows）走 ANSI API（MessageBoxA / TextOutA 等），
-            // 按系统 ANSI 代码页（GBK）解析，所以 GUI 工程保留 GBK 执行字符集。
-            if gui {
-                cmd.args(["-finput-charset=UTF-8", "-fexec-charset=GBK"]);
-            } else {
-                cmd.args(["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]);
-            }
-        }
-        // -I src 是底线；带头文件的子目录（src/core/math_utils.h）也要进 -I，
-        // 否则 main.cpp 里的 #include "math_utils.h" 直接 fatal error。
-        for inc in crate::security::collect_include_dirs(&root) {
-            cmd.arg("-I").arg(dunce::simplified(&inc));
-        }
-        // ② 依赖自寻址补齐的 -I（AI 绿色包解压后定位到的头文件目录）
-        for inc in &extra_includes {
-            cmd.arg("-I").arg(dunce::simplified(inc));
-        }
-        // 全部源文件（递归收集的结果）一次性拼进命令行：单次 g++ 调用完成编译 + 链接
-        for s in &sources {
-            cmd.arg(dunce::simplified(s));
-        }
-        // 控制台工程追加探针补丁（Qt 动态库工程不掺入，避免影响其符号环境）
-        if !gui && qt_root.is_none() {
-            if let Some(p) = probe_unbuffer_tu(&root) {
-                cmd.arg(dunce::simplified(&p));
-            }
-        }
-        // Qt 工程：追加 Include/Lib 路径与 Qt6 核心库（-l 必须在源文件之后）
-        if let Some(qt) = &qt_root {
-            for a in crate::qt::qt_compile_args(qt) {
-                cmd.arg(a);
-            }
-        }
-        // OpenCV / FFmpeg：追加对应 Include/Lib 与导入库（-l 必须在源文件之后）
-        if let Some(ocv) = &opencv_root {
-            for a in crate::ext_env::opencv_compile_args(ocv) {
-                cmd.arg(a);
-            }
-        }
-        if let Some(ff) = &ffmpeg_root {
-            for a in crate::ext_env::ffmpeg_compile_args(ff) {
-                cmd.arg(a);
-            }
-        }
-        // 版本信息对象（windres 产物）
-        if let Some(obj) = &ver_obj {
-            cmd.arg(dunce::simplified(obj));
-        }
-        // 应用图标对象（icon.rc → windres → icon.o）：注入整数资源 ID 1
-        if let Some(obj) = &icon_obj {
-            cmd.arg(dunce::simplified(obj));
-        }
-        // Win32 GUI 工程：-mwindows 隐藏控制台黑框，并自动链接 user32/gdi32 等系统库
-        if gui {
-            cmd.arg("-mwindows");
-        }
-        // 线程安全运行时是编译选项（不是库）；系统库只在源码真的用到时才链接，
-        // 纯标准库的 Hello World 一个 -l 都不加。
-        cmd.arg("-mthreads");
-        if uses_winsock(&sources) {
-            cmd.arg("-lws2_32");
-        }
-        if uses_winmm(&sources) {
-            cmd.arg("-lwinmm");
-        }
-        // 链接期宏（INITGUID 等，自愈轮生效）
-        for d in &extra_defines {
-            cmd.arg(format!("-D{d}"));
-        }
-        // ① 链接库智能补齐产物（undefined reference → -l 自动寻址，重试轮生效）
-        for l in &extra_libs {
-            cmd.arg(format!("-l{l}"));
-        }
-        // ①.5 已部署第三方库的 -L 目录（环境索引主动注入）
-        for d in &extra_link_dirs {
-            cmd.arg("-L").arg(dunce::simplified(d));
-        }
-        cmd.arg("-o").arg(dunce::simplified(&out_exe));
-        cmd.current_dir(dunce::simplified(&root));
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
-
-        // 防御断言：dunce 已规范化，若仍有 \\?\ 前缀则说明路径来源异常，挡在 spawn 之前
-        for a in cmd.as_std().get_args() {
-            if a.to_string_lossy().starts_with(r"\\?\") {
-                return Err(AppError::internal().with_detail(format!(
-                    "路径仍含 \\\\?\\ 前缀: {}",
-                    a.to_string_lossy()
-                )));
-            }
-        }
-
-        // ---- 审计落盘准备：完整命令行 + 起始时间戳（对标 execution.json 退出码归因）----
-        let audit_started_ms = chrono_ms();
-        let cmdline = {
-            let mut parts = vec![format!("\"{}\"", gpp.to_string_lossy())];
-            for a in cmd.as_std().get_args() {
-                let s = a.to_string_lossy().to_string();
-                if s.contains(' ') {
-                    parts.push(format!("\"{s}\""));
-                } else {
-                    parts.push(s);
-                }
-            }
-            parts.join(" ")
-        };
-
-        // ---- 参数白名单校验 + 完整命令行打印 ----
-        // 用户要求「底层到底给 g++ 传了什么」可见；一旦出现 .lib / licenses / COPYING
-        // 这类非代码文件，说明参数被污染，必须在 spawn 之前拦下来。
-        for a in cmd.as_std().get_args() {
-            let s = a.to_string_lossy();
-            let lower = s.replace('\\', "/").to_ascii_lowercase();
-            if lower.ends_with(".lib")
-                || lower.contains("/licenses/")
-                || lower.contains("copying")
-            {
-                return Err(AppError::internal().with_detail(format!(
-                    "编译参数被污染：{s}（已拦截，非代码文件禁止进入 g++ 命令行）"
-                )));
-            }
-        }
-        crate::events::emit_build(
-            app,
-            build_id,
-            "log",
-            serde_json::json!({
-                "stream": "stdout",
-                "line": format!("[SYS] g++ 命令行：{cmdline}"),
-                "ts": chrono_ms(),
-            }),
-        );
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        // 审计旁路：日志泵转发给前端的同时，把 stdout/stderr 原始字节各留一份完整副本
-        //（events.rs 的 LineSink 只有 stderr 且有 400 行上限，这里独立 tee，不动日志泵）
-        let so_buf: crate::builder::audit::TeeBuf = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let se_buf: crate::builder::audit::TeeBuf = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let first_output_ms = Arc::new(AtomicU64::new(0));
-
-        // 日志泵：两路并行读，攒批 emit（每 100ms 或 20 行一条事件，防 IPC 打爆 CPU）
-        // yield_store 已在循环外声明开启，这里只把句柄 clone 进两个泵闭包。
-        let yield_so = {
-            let store = yield_store.clone();
-            let bid = build_id.to_string();
-            Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l)) as Box<dyn Fn(&str, &str) + Send + Sync>)
-        };
-        let yield_se = {
-            let store = yield_store.clone();
-            let bid = build_id.to_string();
-            Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l)) as Box<dyn Fn(&str, &str) + Send + Sync>)
-        };
-        let app_so = app.clone();
-        let bid_so = build_id.to_string();
-        let so_tee_buf = so_buf.clone();
-        let so_first = first_output_ms.clone();
-        let so = tokio::spawn(async move {
-            if let Some(r) = stdout {
-                let tee = crate::builder::audit::Tee::new(r, so_tee_buf, so_first);
-                crate::events::batched_log_pump_to(app_so, bid_so, "stdout", tee, None, yield_so)
-                    .await;
-            }
-        });
-        let app_se = app.clone();
-        let bid_se = build_id.to_string();
-        // 旁路收集 g++ 的原始 stderr：前端日志有 300 行上限，超了就把红字裁掉，
-        // 这里留一份完整的，构建失败时原样透传给 AI（否则它只能看到「编译失败」四个字）。
-        let err_sink: crate::events::LineSink = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink_for_pump = err_sink.clone();
-        let se_tee_buf = se_buf.clone();
-        let se_first = first_output_ms.clone();
-        let se = tokio::spawn(async move {
-            if let Some(r) = stderr {
-                let tee = crate::builder::audit::Tee::new(r, se_tee_buf, se_first);
-                crate::events::batched_log_pump_to(app_se, bid_se, "stderr", tee, Some(sink_for_pump), yield_se)
-                    .await;
-            }
-        });
-
-        // 审计收口：成功 / 失败 / 取消三条结束路径统一调用，写四件套 + prune
+        // ---- 审计上下文：一次构建现在是「N 条 TU 编译 + 1 条链接」----
+        // stdout / stderr / 首包时间跨命令累计；cmdline.txt 逐条记录（N 条 -c + 1 条链接），
+        // meta.started_ms 为整次构建起点（不再随自愈轮重置）。
         let audit_path = crate::builder::audit::audit_dir(app, build_id);
         let audit_dir_str = audit_path.to_string_lossy().to_string();
         let builds_root = audit_path.parent().map(|p| p.to_path_buf());
         let audit_cmd = gpp.to_string_lossy().to_string();
         let audit_sources = source_list.clone();
-        let finalize_audit = move |ok: bool,
-                                   exit_code: Option<i32>,
-                                   terminal_reason: &str,
-                                   output_path: Option<String>|
-              -> Option<String> {
-            let stdout_text = so_buf
+        let audit_started_ms = chrono_ms();
+        let audit_so: crate::builder::audit::TeeBuf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let audit_se: crate::builder::audit::TeeBuf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let audit_first_ms = Arc::new(AtomicU64::new(0));
+        let audit_cmdlines: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        // 审计收口：成功 / 失败 / 取消三条结束路径统一调用，写四件套 + prune
+        let finalize_audit = |ok: bool,
+                              exit_code: Option<i32>,
+                              terminal_reason: &str,
+                              output_path: Option<String>|
+         -> Option<String> {
+            let stdout_text = audit_so
                 .lock()
                 .map(|b| String::from_utf8_lossy(&b).to_string())
                 .unwrap_or_default();
-            let stderr_text = se_buf
+            let stderr_text = audit_se
                 .lock()
                 .map(|b| String::from_utf8_lossy(&b).to_string())
                 .unwrap_or_default();
-            let first = first_output_ms.load(Ordering::Relaxed);
+            let first = audit_first_ms.load(Ordering::Relaxed);
+            let cmdline = audit_cmdlines
+                .lock()
+                .map(|v| v.join("\n"))
+                .unwrap_or_default();
             let meta = crate::builder::audit::AuditMeta {
-                cmd: audit_cmd,
-                sources: audit_sources,
+                cmd: audit_cmd.clone(),
+                sources: audit_sources.clone(),
                 ok,
                 exit_code,
                 terminal_reason: terminal_reason.to_string(),
@@ -1006,12 +823,18 @@ impl Cpp17Builder {
                 stderr_bytes: stderr_text.len() as u64,
                 output_path,
             };
-            match crate::builder::audit::write_audit(&audit_path, &meta, &stdout_text, &stderr_text, &cmdline) {
+            match crate::builder::audit::write_audit(
+                &audit_path,
+                &meta,
+                &stdout_text,
+                &stderr_text,
+                &cmdline,
+            ) {
                 Ok(()) => {
                     if let Some(root) = &builds_root {
                         crate::builder::audit::prune_builds(root, 50);
                     }
-                    Some(audit_dir_str)
+                    Some(audit_dir_str.clone())
                 }
                 Err(e) => {
                     eprintln!("[WebToExeLhm] 构建审计落盘失败：{e}");
@@ -1020,132 +843,272 @@ impl Cpp17Builder {
             }
         };
 
-        // 等待完成（超时 5 分钟，可取消）
-        let timeout = Duration::from_secs(300);
-        // terminal_reason：exit = g++ 自身退出；cancelled = 被 kill，退出码无归因意义
-        let mut cancelled = false;
-        let status = tokio::select! {
-            _ = tokio::time::sleep(timeout) => {
-                let _ = child.kill().await;
-                return Err(AppError::build_timeout());
-            }
-            _ = wait_cancel(&cancel) => {
-                let _ = child.kill().await;
-                cancelled = true;
-                None
-            }
-            st = child.wait() => Some(st.map_err(|e| AppError::internal().with_detail(e.to_string()))?),
+        // ---- 逐 TU 编译的 .o 目录：%APPDATA%/WebToExeLhm/builds/<build_id>/obj/ ----
+        // 只在构建目录内落盘（随 prune 清理），不进项目目录、不污染仓库。
+        // 每次构建先清空（跨构建复用不在阶段 0 范围内，保证与旧的单命令行为严格等价）；
+        // 同一构建内的自愈轮复用未变 TU 的 .o（仅重链），这是阶段 1 增量收益的起点。
+        let obj_dir = audit_path.join("obj");
+        let _ = std::fs::remove_dir_all(&obj_dir);
+        std::fs::create_dir_all(&obj_dir)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+
+        // 控制台工程追加探针补丁（Qt 动态库工程不掺入，避免影响其符号环境）
+        let probe_tu: Option<PathBuf> = if !gui && qt_root.is_none() {
+            probe_unbuffer_tu(&root)
+        } else {
+            None
         };
-        // 等日志泵读干净管道（kill 后 EOF）——审计落盘需要完整输出
-        let _ = so.await;
-        let _ = se.await;
 
-        // ---- 取消路径：写审计（reason=cancelled）+ 降级文案，不当编译错误回传修复模型 ----
-        if cancelled || cancel.load(Ordering::Relaxed) {
-            let audit = finalize_audit(false, None, "cancelled", None);
-            let duration_ms = started.elapsed().as_millis() as u64;
-            yield_store.close(build_id);
-            return Ok(BuildDone {
-                build_id: build_id.to_string(),
-                ok: false,
-                output_path: None,
-                exit_code: None,
-                error: Some(
-                    "进程异常终止（reason=cancelled），无法归因为编译错误，本轮构建已取消".to_string(),
-                ),
-                duration_ms,
-                gui,
-                terminal_reason: Some("cancelled".to_string()),
-                audit_dir: audit,
-                code: Some("BUILD_CANCELED".to_string()),
-            });
-        }
-        let status = status.expect("非取消路径必有退出状态");
+        // ---- ccache 接入（阶段 1；阶段 0 恒 None 的预留位在此填实）----
+        // 共识（docs/并行任务握手-20261120.md）：默认关、确定性策略、路径可回滚。
+        // 只有用户显式开启 ccache 偏好后才自举 + 走 wrapper；否则 ccache_wrapper 保持 None，
+        // 编译轮直连 g++，行为与「无 ccache」完全等价（可回滚红线）。
+        let ccache_wrapper: Option<PathBuf> =
+            resolve_ccache_wrapper(app, build_id, &gpp, &root, sources.len()).await;
 
-        if !status.success() {
-            // ---- 本轮失败：先走平台自愈（① 补 -l ② 补 -I），自愈不了再判死 ----
-            let raw_err = err_sink
-                .lock()
-                .map(|v| v.join("\n"))
-                .unwrap_or_default();
-            if auto_round < MAX_AUTO_FIX_ROUNDS {
-                // ① 链接库智能补齐：undefined reference → Windows 系统库映射表
-                let mut current_libs: Vec<String> = cmd
-                    .as_std()
-                    .get_args()
-                    .filter_map(|a| {
-                        a.to_str()
-                            .and_then(|s| s.strip_prefix("-l"))
-                            .map(|s| s.to_string())
-                    })
-                    .collect();
-                if gui {
-                    // -mwindows 由 MinGW spec 自动带上这批系统库，不必重复补
-                    for l in ["user32", "gdi32", "comdlg32", "winspool"] {
-                        current_libs.push(l.to_string());
-                    }
-                }
-                let libs = missing_link_libs(&raw_err, &current_libs);
-                // WASAPI / COM：MinGW 的 libuuid 并不包含 IID_IAudioClient 等 GUID，
-                // 用 -DINITGUID 让 DEFINE_GUID 在源码内实例化，比继续找 .a 更可靠。
-                // 仅当只有一个翻译单元包含相关头文件时启用，避免多 TU 重复定义 GUID。
-                let add_initguid = !extra_defines.iter().any(|d| d == "INITGUID")
-                    && needs_initguid(&raw_err)
-                    && can_initguid(&sources);
-                if !libs.is_empty() || add_initguid {
-                    auto_round += 1;
-                    let mut parts: Vec<String> = Vec::new();
-                    if add_initguid {
-                        extra_defines.push("INITGUID".to_string());
-                        parts.push("-DINITGUID".to_string());
-                    }
-                    if !libs.is_empty() {
-                        parts.extend(libs.iter().map(|l| format!("-l{l}")));
-                    }
-                    let reason = if libs.is_empty() {
-                        "COM 接口 IID".to_string()
-                    } else {
-                        libs.join("、")
-                    };
-                    crate::events::emit_build(
-                        app,
-                        build_id,
-                        "log",
-                        serde_json::json!({
-                            "stream": "stdout",
-                            "line": format!(
-                                "[SYS] 链接自愈：undefined reference 命中 {}，追加 {} 后重试编译（自愈第 {auto_round} 轮）",
-                                reason,
-                                parts.join(" ")
-                            ),
-                            "ts": chrono_ms(),
-                        }),
-                    );
-                    extra_libs.extend(libs);
-                    continue 'attempt;
-                }
-                // ② 依赖自寻址：缺头文件 → AI 给 MinGW 绿色包直链 → 白名单下载 → -I 注入
-                let headers: Vec<String> =
-                    crate::builder::dep_fetch::parse_missing_headers(&raw_err)
+        // 本地确定性补丁只给一次机会：补过一轮如果还失败，说明不是这三类可判定的问题，
+        // 立刻回到「打回网页 AI」的原路径，绝不允许补丁本身变成新的死循环。
+        let mut local_patch_tried = false;
+
+        'attempt: loop {
+            // 整轮（N 条编译 + 1 条链接）共享同一超时预算，保持旧版「一次 g++ 5 分钟」语义
+            let attempt_deadline = Instant::now() + Duration::from_secs(300);
+
+            // ---- 编译期参数（逐 TU 完全一致；-l/-L 等链接参数不进这里）----
+            let mut tu_flags: Vec<String> = Vec::new();
+            // Qt 工程是动态链接：全局 -static 与 Qt 动态库冲突，仅保留 libgcc/libstdc++ 静态化
+            if qt_root.is_some() {
+                tu_flags.extend(
+                    ["-std=c++17", "-O2", "-static-libgcc", "-static-libstdc++"]
                         .into_iter()
-                        .filter(|h| !resolved_headers.contains(h))
-                        .collect();
-                if let Some(header) = headers.first() {
-                    auto_round += 1;
-                    crate::events::emit_build(
-                        app,
-                        build_id,
-                        "log",
-                        serde_json::json!({
-                            "stream": "stdout",
-                            "line": format!(
-                                "[SYS] 缺头文件 {header}，触发依赖自寻址：向 AI 请求 MinGW 兼容绿色包直链（自愈第 {auto_round} 轮）"
-                            ),
-                            "ts": chrono_ms(),
-                        }),
-                    );
-                    match crate::builder::dep_fetch::resolve_dep(header, None).await {
-                        Ok(dep) => {
+                        .map(String::from),
+                );
+                // Qt6 的 QString(const char*) 默认 fromUtf8，字符串字面量必须是 UTF-8
+                tu_flags.extend(
+                    ["-finput-charset=UTF-8", "-fexec-charset=UTF-8"]
+                        .into_iter()
+                        .map(String::from),
+                );
+            } else {
+                tu_flags.extend(
+                    [
+                        "-std=c++17",
+                        "-O2",
+                        "-static",
+                        "-static-libgcc",
+                        "-static-libstdc++",
+                    ]
+                    .into_iter()
+                    .map(String::from),
+                );
+                // 编码闭环：源码按 UTF-8 读入，可执行文件里的字面量也按 UTF-8 生成。
+                // 例外：Win32 GUI（-mwindows）走 ANSI API（MessageBoxA / TextOutA 等），
+                // 按系统 ANSI 代码页（GBK）解析，所以 GUI 工程保留 GBK 执行字符集。
+                tu_flags.push("-finput-charset=UTF-8".to_string());
+                tu_flags.push(if gui {
+                    "-fexec-charset=GBK".to_string()
+                } else {
+                    "-fexec-charset=UTF-8".to_string()
+                });
+            }
+            // 线程安全运行时是编译 + 链接选项（不是库）
+            tu_flags.push("-mthreads".to_string());
+            // -I src 是底线；带头文件的子目录（src/core/math_utils.h）也要进 -I，
+            // 否则 main.cpp 里的 #include "math_utils.h" 直接 fatal error。
+            for inc in crate::security::collect_include_dirs(&root) {
+                tu_flags.push("-I".to_string());
+                tu_flags.push(dunce::simplified(&inc).to_string_lossy().to_string());
+            }
+            // ② 依赖自寻址补齐的 -I（AI 绿色包解压后定位到的头文件目录）
+            for inc in &extra_includes {
+                tu_flags.push("-I".to_string());
+                tu_flags.push(dunce::simplified(inc).to_string_lossy().to_string());
+            }
+            // 链接期宏（INITGUID）：本质是编译期宏，改它必须重编 TU，因此进 tu_flags 并参与签名
+            for d in &extra_defines {
+                tu_flags.push(format!("-D{d}"));
+            }
+            // Qt / OpenCV / FFmpeg：拆成「编译期 -I」与「链接期 -L/-l」两组
+            let mut ext_link_args: Vec<String> = Vec::new();
+            if let Some(qt) = &qt_root {
+                let (inc, link) = split_tool_args(crate::qt::qt_compile_args(qt));
+                tu_flags.extend(inc);
+                ext_link_args.extend(link);
+            }
+            if let Some(ocv) = &opencv_root {
+                let (inc, link) = split_tool_args(crate::ext_env::opencv_compile_args(ocv));
+                tu_flags.extend(inc);
+                ext_link_args.extend(link);
+            }
+            if let Some(ff) = &ffmpeg_root {
+                let (inc, link) = split_tool_args(crate::ext_env::ffmpeg_compile_args(ff));
+                tu_flags.extend(inc);
+                ext_link_args.extend(link);
+            }
+
+            // 编译签名：-I / -D 一变 → 旧 .o 全部失效（签名编码进 .o 文件名）
+            let sig = format!("{:08x}", fnv1a(tu_flags.join("\u{1}").as_bytes()) as u32);
+            let mut units: Vec<PathBuf> = sources.clone();
+            if let Some(p) = &probe_tu {
+                units.push(p.clone());
+            }
+
+            // ---- 阶段 A：逐 TU `g++ -c`（失败不中断，收齐全量 stderr 供 AI 看全貌）----
+            let mut objects: Vec<PathBuf> = Vec::with_capacity(units.len());
+            let mut compile_errors: Vec<String> = Vec::new();
+            let mut first_fail_code: Option<i32> = None;
+            for src in &units {
+                let obj = object_path_for(&obj_dir, src, &sig);
+                objects.push(obj.clone());
+                // 复用：同签名 + .o 比源文件新 → 跳过编译（自愈轮只重链的关键）
+                if is_object_fresh(&obj, src) {
+                    continue;
+                }
+                // 编译轮：ccache 预留位。阶段 0 wrapper 为 None → 直接调用 g++（行为不变）
+                let compiler_path = ccache_wrapper.clone().unwrap_or_else(|| gpp.clone());
+                let mut cmd = Command::new(&compiler_path);
+                if ccache_wrapper.is_some() {
+                    // wrapper 语义：ccache <真正的编译器> <编译参数...>
+                    cmd.arg(&gpp);
+                }
+                cmd.env("PATH", &path_env);
+                cmd.current_dir(dunce::simplified(&root));
+                cmd.args(&tu_flags);
+                cmd.arg("-c")
+                    .arg(dunce::simplified(src))
+                    .arg("-o")
+                    .arg(dunce::simplified(&obj));
+                let cmdline = render_cmdline(&compiler_path, &cmd);
+                if let Ok(mut v) = audit_cmdlines.lock() {
+                    v.push(cmdline.clone());
+                }
+                let run = run_gpp_invocation(
+                    app,
+                    build_id,
+                    cmd,
+                    &cmdline,
+                    &audit_so,
+                    &audit_se,
+                    &audit_first_ms,
+                    &cancel,
+                    attempt_deadline,
+                )
+                .await?;
+                if run.cancelled {
+                    let audit = finalize_audit(false, None, "cancelled", None);
+                    yield_store.close(build_id);
+                    return Ok(build_canceled(build_id, gui, audit, started));
+                }
+                if !run.success() {
+                    if first_fail_code.is_none() {
+                        first_fail_code = run.exit_code();
+                    }
+                    compile_errors.push(format!(
+                        "[{}]\n{}",
+                        src.strip_prefix(&root)
+                            .unwrap_or(src)
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                        run.stderr_text.trim()
+                    ));
+                }
+            }
+
+            // ---- 编译失败：先自愈（缺头文件 → 依赖自寻址），自愈不了再判死 ----
+            if !compile_errors.is_empty() {
+                // 全部失败 TU 的 stderr 一起回传（AI 要看到全貌，不能只看第一个）
+                let raw_err = compile_errors.join("\n\n");
+                if auto_round < MAX_AUTO_FIX_ROUNDS {
+                    // ② 依赖自寻址：缺头文件 → AI 给 MinGW 绿色包直链 → 白名单下载 → -I 注入
+                    let headers: Vec<String> =
+                        crate::builder::dep_fetch::parse_missing_headers(&raw_err)
+                            .into_iter()
+                            .filter(|h| !resolved_headers.contains(h))
+                            .collect();
+                    if let Some(header) = headers.first() {
+                        auto_round += 1;
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stdout",
+                                "line": format!(
+                                    "[SYS] 缺头文件 {header}，触发依赖自寻址：向 AI 请求 MinGW 兼容绿色包直链（自愈第 {auto_round} 轮）"
+                                ),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        match crate::builder::dep_fetch::resolve_dep(header, None).await {
+                            Ok(dep) => {
+                                crate::events::emit_build(
+                                    app,
+                                    build_id,
+                                    "log",
+                                    serde_json::json!({
+                                        "stream": "stdout",
+                                        "line": format!(
+                                            "[SYS] 依赖自寻址成功：已定位 {}，自动追加 -I {}，重试编译",
+                                            dep.header_path.to_string_lossy(),
+                                            dep.include_dir.to_string_lossy()
+                                        ),
+                                        "ts": chrono_ms(),
+                                    }),
+                                );
+                                resolved_headers.push(header.clone());
+                                extra_includes.push(dep.include_dir);
+                                continue 'attempt;
+                            }
+                            Err(e) => {
+                                crate::events::emit_build(
+                                    app,
+                                    build_id,
+                                    "log",
+                                    serde_json::json!({
+                                        "stream": "stderr",
+                                        "line": format!(
+                                            "[SYS] 依赖自寻址失败（{}）：{}，按普通编译失败回传 AI 修复",
+                                            e.code, e.message
+                                        ),
+                                        "ts": chrono_ms(),
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                // ---- 本地确定性补丁：平台先自己动手，修不了才打回网页 AI ----
+                // 只碰三类「有 100% 可判模式」的错误（缺标准头 / GUI 缺 WinMain / GUI 缺消息泵），
+                // 语法、类型、业务逻辑错误一律不动。整次构建只给一次机会，且补丁写盘后
+                // 显式删除旧 .o —— 杜绝「源码改了、目标文件没重编」的假修复。
+                if !local_patch_tried {
+                    local_patch_tried = true;
+                    if let Some(plan) = crate::builder::local_patch::plan(&raw_err, gui, &sources) {
+                        let mut applied = 0usize;
+                        for act in &plan.actions {
+                            let old = match std::fs::read_to_string(&act.file) {
+                                Ok(t) => t,
+                                Err(_) => continue,
+                            };
+                            if act.new_text == old {
+                                continue;
+                            }
+                            // 留一份 .wtebak：出问题能手工回看、手工回滚
+                            let bak = act.file.with_extension("cpp.wtebak");
+                            let _ = std::fs::write(&bak, &old);
+                            if std::fs::write(&act.file, &act.new_text).is_err() {
+                                continue;
+                            }
+                            // 源码已变 → 旧目标文件必须失效（is_object_fresh 按 mtime 判，
+                            // 这里再显式删一次，防文件系统时间精度造成的误复用）
+                            let _ = std::fs::remove_file(object_path_for(
+                                &obj_dir,
+                                act.file.as_path(),
+                                &sig,
+                            ));
+                            applied += 1;
+                        }
+                        if applied > 0 {
                             crate::events::emit_build(
                                 app,
                                 build_id,
@@ -1153,73 +1116,259 @@ impl Cpp17Builder {
                                 serde_json::json!({
                                     "stream": "stdout",
                                     "line": format!(
-                                        "[SYS] 依赖自寻址成功：已定位 {}，自动追加 -I {}，重试编译",
-                                        dep.header_path.to_string_lossy(),
-                                        dep.include_dir.to_string_lossy()
+                                        "[本地补丁] 已自动修复 {} 处：{}。无需打回网页 AI，直接重编。",
+                                        applied,
+                                        plan.summary()
                                     ),
                                     "ts": chrono_ms(),
                                 }),
                             );
-                            resolved_headers.push(header.clone());
-                            extra_includes.push(dep.include_dir);
                             continue 'attempt;
-                        }
-                        Err(e) => {
-                            crate::events::emit_build(
-                                app,
-                                build_id,
-                                "log",
-                                serde_json::json!({
-                                    "stream": "stderr",
-                                    "line": format!(
-                                        "[SYS] 依赖自寻址失败（{}）：{}，按普通编译失败回传 AI 修复",
-                                        e.code, e.message
-                                    ),
-                                    "ts": chrono_ms(),
-                                }),
-                            );
                         }
                     }
                 }
+                // ---- 无法自愈：完整 stderr 透传（AI 修复必须看到真实红字）----
+                let detail = format_build_error(&raw_err, first_fail_code);
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!(
+                            "编译失败（退出码 {}），完整报错已随构建结果回传给 AI",
+                            first_fail_code.unwrap_or(-1)
+                        ),
+                        "ts": chrono_ms(),
+                    }),
+                );
+                let audit = finalize_audit(false, first_fail_code, "exit", None);
+                yield_store.close(build_id);
+                return Ok(build_failed(
+                    build_id,
+                    gui,
+                    first_fail_code,
+                    detail,
+                    audit,
+                    started,
+                ));
             }
-            // ---- 无法自愈：完整 stderr 透传（AI 修复必须看到真实红字，
-            //      undefined reference / 缺头文件 / 语法错一行不筛）----
-            let detail = format_build_error(&raw_err, status.code());
-            crate::events::emit_build(
+
+            // ---- 阶段 B：统一链接（-l/-L/Qt/OpenCV/FFmpeg 只在链接期）----
+            let mut link_cmd = Command::new(&gpp);
+            link_cmd.env("PATH", &path_env);
+            link_cmd.current_dir(dunce::simplified(&root));
+            if qt_root.is_some() {
+                link_cmd.args(["-static-libgcc", "-static-libstdc++"]);
+            } else {
+                link_cmd.args(["-static", "-static-libgcc", "-static-libstdc++"]);
+            }
+            link_cmd.arg("-mthreads");
+            // Win32 GUI 工程：-mwindows 隐藏控制台黑框，并自动链接 user32/gdi32 等系统库
+            if gui {
+                link_cmd.arg("-mwindows");
+            }
+            if uses_winsock(&sources) {
+                link_cmd.arg("-lws2_32");
+            }
+            if uses_winmm(&sources) {
+                link_cmd.arg("-lwinmm");
+            }
+            // 目标文件：N 个 TU + version.o + icon.o
+            for obj in &objects {
+                link_cmd.arg(dunce::simplified(obj));
+            }
+            if let Some(obj) = &ver_obj {
+                link_cmd.arg(dunce::simplified(obj));
+            }
+            if let Some(obj) = &icon_obj {
+                link_cmd.arg(dunce::simplified(obj));
+            }
+            // 第三方链接参数（-L / -l），必须在目标文件之后
+            for a in &ext_link_args {
+                link_cmd.arg(a);
+            }
+            // ① 链接库智能补齐产物（undefined reference → -l 自动寻址，重试轮生效）
+            for l in &extra_libs {
+                link_cmd.arg(format!("-l{l}"));
+            }
+            // ①.5 已部署第三方库的 -L 目录（环境索引主动注入）
+            for d in &extra_link_dirs {
+                link_cmd.arg("-L").arg(dunce::simplified(d));
+            }
+            link_cmd.arg("-o").arg(dunce::simplified(&out_exe));
+
+            // 自愈判定需要「本轮已链接的库」；在命令被 move 进执行器之前快照一份
+            let mut current_libs: Vec<String> = link_cmd
+                .as_std()
+                .get_args()
+                .filter_map(|a| {
+                    a.to_str()
+                        .and_then(|s| s.strip_prefix("-l"))
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            if gui {
+                // -mwindows 由 MinGW spec 自动带上这批系统库，不必重复补
+                for l in ["user32", "gdi32", "comdlg32", "winspool"] {
+                    current_libs.push(l.to_string());
+                }
+            }
+
+            let cmdline = render_cmdline(&gpp, &link_cmd);
+            if let Ok(mut v) = audit_cmdlines.lock() {
+                v.push(cmdline.clone());
+            }
+            let run = run_gpp_invocation(
                 app,
                 build_id,
-                "log",
-                serde_json::json!({
-                    "stream": "stderr",
-                    "line": format!("编译失败（退出码 {}），完整报错已随构建结果回传给 AI", status.code().unwrap_or(-1)),
-                    "ts": chrono_ms(),
-                }),
-            );
-            let audit = finalize_audit(false, status.code(), "exit", None);
-            yield_store.close(build_id);
-            return Ok(BuildDone {
-                build_id: build_id.to_string(),
-                ok: false,
-                output_path: None,
-                exit_code: status.code(),
-                error: Some(detail),
-                duration_ms: started.elapsed().as_millis() as u64,
-                gui,
-                terminal_reason: Some("exit".to_string()),
-                audit_dir: audit,
-                code: None,
-            });
-        }
+                link_cmd,
+                &cmdline,
+                &audit_so,
+                &audit_se,
+                &audit_first_ms,
+                &cancel,
+                attempt_deadline,
+            )
+            .await?;
 
-        // ---- 本轮成功：写审计四件套，跳出循环走 collecting ----
-        final_exit_code = status.code();
-        audit_dir_done = finalize_audit(
-            true,
-            status.code(),
-            "exit",
-            Some(out_exe.to_string_lossy().to_string()),
-        );
-        break 'attempt;
+            if run.cancelled {
+                let audit = finalize_audit(false, None, "cancelled", None);
+                yield_store.close(build_id);
+                return Ok(build_canceled(build_id, gui, audit, started));
+            }
+
+            if !run.success() {
+                // ---- 本轮链接失败：先走平台自愈（① 补 -l ② 补宏），自愈不了再判死 ----
+                let raw_err = run.stderr_text.clone();
+                let exit_code = run.exit_code();
+                if auto_round < MAX_AUTO_FIX_ROUNDS {
+                    let libs = missing_link_libs(&raw_err, &current_libs);
+                    // INITGUID 是编译期宏：加入后签名变化 → 下一轮重编 TU（与旧版行为等价）；
+                    // 仅补 -l 时签名不变 → 直接复用 .o 只重链。
+                    // 仅当只有一个翻译单元包含相关头文件时启用，避免多 TU 重复定义 GUID。
+                    let add_initguid = !extra_defines.iter().any(|d| d == "INITGUID")
+                        && needs_initguid(&raw_err)
+                        && can_initguid(&sources);
+                    if !libs.is_empty() || add_initguid {
+                        auto_round += 1;
+                        let mut parts: Vec<String> = Vec::new();
+                        if add_initguid {
+                            extra_defines.push("INITGUID".to_string());
+                            parts.push("-DINITGUID".to_string());
+                        }
+                        if !libs.is_empty() {
+                            parts.extend(libs.iter().map(|l| format!("-l{l}")));
+                        }
+                        let reason = if libs.is_empty() {
+                            "COM 接口 IID".to_string()
+                        } else {
+                            libs.join("、")
+                        };
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stdout",
+                                "line": format!(
+                                    "[SYS] 链接自愈：undefined reference 命中 {}，追加 {} 后重试编译（自愈第 {auto_round} 轮）",
+                                    reason,
+                                    parts.join(" ")
+                                ),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        extra_libs.extend(libs);
+                        continue 'attempt;
+                    }
+                    // ② 缺头文件（链接期极少见，但保留旧逻辑）
+                    let headers: Vec<String> =
+                        crate::builder::dep_fetch::parse_missing_headers(&raw_err)
+                            .into_iter()
+                            .filter(|h| !resolved_headers.contains(h))
+                            .collect();
+                    if let Some(header) = headers.first() {
+                        auto_round += 1;
+                        crate::events::emit_build(
+                            app,
+                            build_id,
+                            "log",
+                            serde_json::json!({
+                                "stream": "stdout",
+                                "line": format!(
+                                    "[SYS] 缺头文件 {header}，触发依赖自寻址：向 AI 请求 MinGW 兼容绿色包直链（自愈第 {auto_round} 轮）"
+                                ),
+                                "ts": chrono_ms(),
+                            }),
+                        );
+                        match crate::builder::dep_fetch::resolve_dep(header, None).await {
+                            Ok(dep) => {
+                                crate::events::emit_build(
+                                    app,
+                                    build_id,
+                                    "log",
+                                    serde_json::json!({
+                                        "stream": "stdout",
+                                        "line": format!(
+                                            "[SYS] 依赖自寻址成功：已定位 {}，自动追加 -I {}，重试编译",
+                                            dep.header_path.to_string_lossy(),
+                                            dep.include_dir.to_string_lossy()
+                                        ),
+                                        "ts": chrono_ms(),
+                                    }),
+                                );
+                                resolved_headers.push(header.clone());
+                                extra_includes.push(dep.include_dir);
+                                continue 'attempt;
+                            }
+                            Err(e) => {
+                                crate::events::emit_build(
+                                    app,
+                                    build_id,
+                                    "log",
+                                    serde_json::json!({
+                                        "stream": "stderr",
+                                        "line": format!(
+                                            "[SYS] 依赖自寻址失败（{}）：{}，按普通编译失败回传 AI 修复",
+                                            e.code, e.message
+                                        ),
+                                        "ts": chrono_ms(),
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                // ---- 无法自愈：完整 stderr 透传（AI 修复必须看到真实红字）----
+                let detail = format_build_error(&raw_err, exit_code);
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!(
+                            "编译失败（退出码 {}），完整报错已随构建结果回传给 AI",
+                            exit_code.unwrap_or(-1)
+                        ),
+                        "ts": chrono_ms(),
+                    }),
+                );
+                let audit = finalize_audit(false, exit_code, "exit", None);
+                yield_store.close(build_id);
+                return Ok(build_failed(build_id, gui, exit_code, detail, audit, started));
+            }
+
+            // ---- 链接成功：写审计四件套，跳出循环走 collecting ----
+            final_exit_code = run.exit_code().or(Some(0));
+            audit_dir_done = finalize_audit(
+                true,
+                final_exit_code,
+                "exit",
+                Some(out_exe.to_string_lossy().to_string()),
+            );
+            break 'attempt;
         } // 'attempt：智能重试循环结束
 
         // ---- collecting ----
@@ -1350,6 +1499,456 @@ impl Cpp17Builder {
             audit_dir: audit_dir_done,
             code: None,
         })
+    }
+}
+
+/// 单条 g++ 调用（编译轮 / 链接轮）的执行结果。
+struct GppRun {
+    status: Option<std::process::ExitStatus>,
+    cancelled: bool,
+    /// 本次调用的完整 stderr（自愈解析与错误回传用；不受前端日志行数上限影响）
+    stderr_text: String,
+}
+
+impl GppRun {
+    fn success(&self) -> bool {
+        self.status.map(|s| s.success()).unwrap_or(false)
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        self.status.and_then(|s| s.code())
+    }
+}
+
+/// ccache 接入（阶段 1）：决定是否走 ccache wrapper，以及自举 + 首次自检。
+///
+/// 共识（docs/并行任务握手-20261120.md）：
+/// - **默认关**：`ccache_enabled()==false` 时直接返回 None（零副作用，行为与无 ccache 等价，可回滚红线）；
+/// - **开启后**自举 `ensure_ccache`（下载/部署 1.5MB 绿色包，失败→降级 None + 日志，不阻断构建）；
+/// - **首次自检**：用最小编译参数对同一探针源连编两次（第二次应 HIT），
+///   命中→写偏好 `last_selftest="hit"` 并返回 Some(wrapper)；
+///   不命中→写 `last_selftest="miss"` 并降级 None（本轮直连 g++，策略函数下轮可见 miss）。
+///
+/// 返回 Some(ccache.exe 路径) 时，调用方把编译轮的 `compiler_path` 指向它并追加 gpp 参数；
+/// 链接轮不受影响（ccache 对链接只透传不缓存）。
+#[allow(clippy::too_many_arguments)]
+async fn resolve_ccache_wrapper(
+    app: &tauri::AppHandle,
+    build_id: &str,
+    gpp: &std::path::Path,
+    root: &std::path::Path,
+    total_tu: usize,
+) -> Option<PathBuf> {
+    use crate::commands::ccache_policy::{decide, is_ascii_dir, CcachePolicyInput};
+
+    let root_str = root.to_string_lossy().to_string();
+    let cache_dir = crate::builder::dep_fetch::ccache_cache_dir();
+    // 首次构建判定：CCACHE_DIR 里没有既有缓存（目录不存在或无 .cache 内容）
+    let first_build = !cache_dir.exists();
+
+    // 读偏好：enabled（默认关）+ 自检结果（供策略分派 + 自检回写）
+    let pref = crate::commands::ccache::load_ccache_pref();
+    let last_selftest = pref.last_selftest.as_deref();
+
+    // ---- 自举（仅当启用才下载/部署；失败 → 策略判 available=false 降级全量）----
+    let ccache_exe: Option<PathBuf> = if pref.enabled {
+        match crate::builder::dep_fetch::ensure_ccache(None).await {
+            Ok(p) => {
+                let _ = std::fs::create_dir_all(&cache_dir);
+                Some(p)
+            }
+            Err(e) => {
+                crate::events::emit_build(
+                    app,
+                    build_id,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!("[ccache] 自举失败，本轮降级直连 g++：{e}"),
+                        "ts": crate::builder::cpp17::chrono_ms(),
+                    }),
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let available = ccache_exe.is_some();
+
+    // ---- 确定性策略分派（agent 只读结果，不靠提示词命中；零模型调用）----
+    let input = CcachePolicyInput {
+        enabled: pref.enabled,
+        available,
+        last_selftest,
+        ascii_dir: is_ascii_dir(&root_str),
+        total_tu,
+        first_build,
+    };
+    let decision = decide(&input);
+
+    // 策略判全量（默认关/不可用/自检miss）：直连 g++，可回滚。
+    if !decision.use_ccache {
+        crate::events::emit_build(
+            app,
+            build_id,
+            "log",
+            serde_json::json!({
+                "stream": "stdout",
+                "line": format!("[ccache] {}{}", decision.reason, decision.note.as_deref().unwrap_or_default()),
+                "ts": crate::builder::cpp17::chrono_ms(),
+            }),
+        );
+        return None;
+    }
+
+    // 策略判走 ccache：做首次自检（同探针连编两次看 HIT）确认本环境真能命中。
+    let ccache_exe = ccache_exe?;
+    let probe_src = cache_dir.join("ccache_probe.c");
+    let probe_code = "int wte_ccache_probe(int a){return a*2;}\n";
+    let probe_ok = std::fs::write(&probe_src, probe_code).is_ok();
+    let probe_o = cache_dir.join("ccache_probe.o");
+
+    let selftest = |force_miss_probe: bool| -> bool {
+        if !probe_ok {
+            return false;
+        }
+        for _ in 0..2 {
+            let out = std::process::Command::new(&ccache_exe)
+                .arg(gpp)
+                .arg("-std=c11")
+                .arg("-c")
+                .arg(&probe_src)
+                .arg("-o")
+                .arg(&probe_o)
+                .env("CCACHE_DIR", &cache_dir)
+                .env("CCACHE_NODIRECT", "1")
+                .env("CCACHE_NOHASHDIR", "1")
+                .output();
+            let Ok(o) = out else {
+                return false;
+            };
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            if !o.status.success() {
+                return false;
+            }
+            if text.contains("Cache hit") || text.to_lowercase().contains("cache hit") {
+                return true;
+            }
+        }
+        let _ = force_miss_probe;
+        false
+    };
+
+    let hit = selftest(false);
+    // 自检结论写回偏好（策略 / UI 可见），供下轮策略分派参考。
+    {
+        let mut p = crate::commands::ccache::load_ccache_pref();
+        p.last_selftest = Some(if hit { "hit" } else { "miss" }.to_string());
+        let _ = crate::commands::ccache::ccache_set_pref_sync(p);
+    }
+
+    // 策略走 ccache 但自检 miss → 本轮降级（实测判定，不猜）；否则用 ccache。
+    if !hit {
+        let mut line = String::from("[ccache] 自检未命中，本轮降级直连 g++（可改英文目录重试）");
+        if let Some(n) = &decision.note {
+            line.push_str(&format!("；{n}"));
+        }
+        crate::events::emit_build(
+            app,
+            build_id,
+            "log",
+            serde_json::json!({
+                "stream": "stderr",
+                "line": line,
+                "ts": crate::builder::cpp17::chrono_ms(),
+            }),
+        );
+        let _ = std::fs::remove_file(&probe_o);
+        let _ = std::fs::remove_file(&probe_src);
+        return None;
+    }
+
+    // 命中 → 启用 ccache，写日志（含策略提示，如首次/非ASCII/小项目）。
+    let mut line = String::from("[ccache] 自检命中，本轮启用编译缓存（CCACHE_DIR 自管）");
+    if let Some(n) = &decision.note {
+        line.push_str(&format!("；{n}"));
+    }
+    crate::events::emit_build(
+        app,
+        build_id,
+        "log",
+        serde_json::json!({
+            "stream": "stdout",
+            "line": line,
+            "ts": crate::builder::cpp17::chrono_ms(),
+        }),
+    );
+    let _ = std::fs::remove_file(&probe_o);
+    Some(ccache_exe)
+}
+
+/// 执行一次 g++ 调用：参数白名单校验 → 打印命令行 → 双路日志泵（并行 tee 到审计缓冲）
+/// → 在总预算内等待（可取消）。取消时返回 `cancelled=true`，审计由调用方收口。
+#[allow(clippy::too_many_arguments)]
+async fn run_gpp_invocation(
+    app: &tauri::AppHandle,
+    build_id: &str,
+    mut cmd: Command,
+    cmdline: &str,
+    audit_so: &crate::builder::audit::TeeBuf,
+    audit_se: &crate::builder::audit::TeeBuf,
+    audit_first_ms: &Arc<AtomicU64>,
+    cancel: &Arc<AtomicBool>,
+    deadline: Instant,
+) -> Result<GppRun, AppError> {
+    // 防御断言：dunce 已规范化，若仍有 \\?\ 前缀则说明路径来源异常，挡在 spawn 之前
+    for a in cmd.as_std().get_args() {
+        if a.to_string_lossy().starts_with(r"\\?\") {
+            return Err(AppError::internal().with_detail(format!(
+                "路径仍含 \\\\?\\ 前缀: {}",
+                a.to_string_lossy()
+            )));
+        }
+    }
+    // 参数白名单校验：.lib / licenses / COPYING 这类非代码文件禁止进入 g++ 命令行
+    for a in cmd.as_std().get_args() {
+        let s = a.to_string_lossy();
+        let lower = s.replace('\\', "/").to_ascii_lowercase();
+        if lower.ends_with(".lib") || lower.contains("/licenses/") || lower.contains("copying") {
+            return Err(AppError::internal().with_detail(format!(
+                "编译参数被污染：{s}（已拦截，非代码文件禁止进入 g++ 命令行）"
+            )));
+        }
+    }
+    crate::events::emit_build(
+        app,
+        build_id,
+        "log",
+        serde_json::json!({
+            "stream": "stdout",
+            "line": format!("[SYS] g++ 命令行：{cmdline}"),
+            "ts": chrono_ms(),
+        }),
+    );
+
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::spawn_failed().with_detail(e.to_string()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    // 日志泵：两路并行读，攒批 emit（每 100ms 或 20 行一条事件，防 IPC 打爆 CPU）
+    let store = app.state::<crate::AppState>().build_output.clone();
+    let bid = build_id.to_string();
+    let yield_so = {
+        let store = store.clone();
+        let bid = bid.clone();
+        Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l))
+            as Box<dyn Fn(&str, &str) + Send + Sync>)
+    };
+    let yield_se = {
+        let store = store.clone();
+        let bid = bid.clone();
+        Some(Box::new(move |s: &str, l: &str| store.push_line(&bid, s, l))
+            as Box<dyn Fn(&str, &str) + Send + Sync>)
+    };
+
+    let so_buf = audit_so.clone();
+    let so_first = audit_first_ms.clone();
+    let app_so = app.clone();
+    let bid_so = bid.clone();
+    let so = tokio::spawn(async move {
+        if let Some(r) = stdout {
+            let tee = crate::builder::audit::Tee::new(r, so_buf, so_first);
+            crate::events::batched_log_pump_to(app_so, bid_so, "stdout", tee, None, yield_so).await;
+        }
+    });
+    let se_buf = audit_se.clone();
+    let se_first = audit_first_ms.clone();
+    let app_se = app.clone();
+    let bid_se = bid.clone();
+    // 旁路收集本次调用的完整 stderr：前端日志有 300 行上限，超了就把红字裁掉
+    let err_sink: crate::events::LineSink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_for_pump = err_sink.clone();
+    let se = tokio::spawn(async move {
+        if let Some(r) = stderr {
+            let tee = crate::builder::audit::Tee::new(r, se_buf, se_first);
+            crate::events::batched_log_pump_to(
+                app_se,
+                bid_se,
+                "stderr",
+                tee,
+                Some(sink_for_pump),
+                yield_se,
+            )
+            .await;
+        }
+    });
+
+    // 等待完成（总预算，可取消）
+    // terminal_reason：exit = g++ 自身退出；cancelled = 被 kill，退出码无归因意义
+    let mut cancelled = false;
+    let status = tokio::select! {
+        _ = tokio::time::sleep_until(deadline) => {
+            let _ = child.kill().await;
+            return Err(AppError::build_timeout());
+        }
+        _ = wait_cancel(cancel) => {
+            let _ = child.kill().await;
+            cancelled = true;
+            None
+        }
+        st = child.wait() => Some(st.map_err(|e| AppError::internal().with_detail(e.to_string()))?),
+    };
+    // 等日志泵读干净管道（kill 后 EOF）——审计落盘与错误回传需要完整输出
+    let _ = so.await;
+    let _ = se.await;
+    let stderr_text = err_sink
+        .lock()
+        .map(|v| v.join("\n"))
+        .unwrap_or_default();
+    Ok(GppRun {
+        status,
+        cancelled,
+        stderr_text,
+    })
+}
+
+/// 把 Qt / OpenCV / FFmpeg 的参数拆成「编译期 -I」与「链接期 -L/-l」两组。
+/// 这些函数返回的是混排参数（`-I` 与路径、`-L` 与路径、`-lxxx`），不能只按前缀判断。
+fn split_tool_args(args: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let mut includes: Vec<String> = Vec::new();
+    let mut links: Vec<String> = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-I" => {
+                includes.push(a);
+                if let Some(p) = it.next() {
+                    includes.push(p);
+                }
+            }
+            "-L" => {
+                links.push(a);
+                if let Some(p) = it.next() {
+                    links.push(p);
+                }
+            }
+            _ if a.starts_with("-I") => includes.push(a),
+            _ => links.push(a),
+        }
+    }
+    (includes, links)
+}
+
+/// 稳定短哈希（FNV-1a 64）：给 .o 文件名，避免中文/空格路径进 `-o` 参数。
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 目标文件名：`<stem>_<pathhash>_<sighash>.o`，纯 ASCII。
+/// 同一源文件 + 不同编译签名（-I/-D 变化）→ 不同 .o，天然失效旧对象。
+fn object_path_for(obj_dir: &Path, src: &Path, sig: &str) -> PathBuf {
+    let stem: String = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tu")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(24)
+        .collect();
+    let stem = if stem.is_empty() {
+        "tu".to_string()
+    } else {
+        stem
+    };
+    let path_hash = fnv1a(src.to_string_lossy().as_bytes());
+    obj_dir.join(format!("{stem}_{path_hash:016x}_{sig}.o"))
+}
+
+/// `.o` 比源文件新才算可复用（签名已编码在文件名里，这里只判时效）。
+fn is_object_fresh(obj: &Path, src: &Path) -> bool {
+    let Ok(obj_meta) = std::fs::metadata(obj) else {
+        return false;
+    };
+    let Ok(src_meta) = std::fs::metadata(src) else {
+        return false;
+    };
+    match (obj_meta.modified(), src_meta.modified()) {
+        (Ok(o), Ok(s)) => o >= s,
+        _ => false,
+    }
+}
+
+/// 渲染完整命令行（可复现，审计 cmdline.txt 与前端日志共用）。
+fn render_cmdline(prog: &Path, cmd: &Command) -> String {
+    let mut parts = vec![format!("\"{}\"", prog.to_string_lossy())];
+    for a in cmd.as_std().get_args() {
+        let s = a.to_string_lossy().to_string();
+        if s.contains(' ') {
+            parts.push(format!("\"{s}\""));
+        } else {
+            parts.push(s);
+        }
+    }
+    parts.join(" ")
+}
+
+/// 取消路径的统一产物：退出码无归因意义，带 BUILD_CANCELED 让前端终态判定不回退。
+fn build_canceled(
+    build_id: &str,
+    gui: bool,
+    audit: Option<String>,
+    started: Instant,
+) -> BuildDone {
+    BuildDone {
+        build_id: build_id.to_string(),
+        ok: false,
+        output_path: None,
+        exit_code: None,
+        error: Some(
+            "进程异常终止（reason=cancelled），无法归因为编译错误，本轮构建已取消".to_string(),
+        ),
+        duration_ms: started.elapsed().as_millis() as u64,
+        gui,
+        terminal_reason: Some("cancelled".to_string()),
+        audit_dir: audit,
+        code: Some("BUILD_CANCELED".to_string()),
+    }
+}
+
+/// 失败路径的统一产物：完整 stderr 已由调用方格式化进 `detail`。
+fn build_failed(
+    build_id: &str,
+    gui: bool,
+    exit_code: Option<i32>,
+    detail: String,
+    audit: Option<String>,
+    started: Instant,
+) -> BuildDone {
+    BuildDone {
+        build_id: build_id.to_string(),
+        ok: false,
+        output_path: None,
+        exit_code,
+        error: Some(detail),
+        duration_ms: started.elapsed().as_millis() as u64,
+        gui,
+        terminal_reason: Some("exit".to_string()),
+        audit_dir: audit,
+        code: None,
     }
 }
 
@@ -2208,5 +2807,77 @@ mod tests {
 
         let already = add_windows_include("#include <Windows.h>\nint main(){}\n");
         assert_eq!(already, "#include <Windows.h>\nint main(){}\n", "已包含时不重复添加");
+    }
+
+    /// 逐 TU 编译：Qt / OpenCV / FFmpeg 的混排参数必须正确拆成编译期 -I 与链接期 -L/-l。
+    #[test]
+    fn split_tool_args_splits_include_and_link() {
+        let args = vec![
+            "-I".to_string(),
+            "C:/Qt/include".to_string(),
+            "-L".to_string(),
+            "C:/Qt/lib".to_string(),
+            "-lQt6Widgets".to_string(),
+            "-IC:/extra".to_string(),
+        ];
+        let (inc, link) = split_tool_args(args);
+        assert_eq!(
+            inc,
+            vec![
+                "-I".to_string(),
+                "C:/Qt/include".to_string(),
+                "-IC:/extra".to_string()
+            ]
+        );
+        assert_eq!(
+            link,
+            vec![
+                "-L".to_string(),
+                "C:/Qt/lib".to_string(),
+                "-lQt6Widgets".to_string()
+            ]
+        );
+    }
+
+    /// .o 文件名必须是纯 ASCII（中文/空格目录不进 -o 参数），且签名变化 → 旧对象自然失效。
+    #[test]
+    fn object_path_is_ascii_and_signature_sensitive() {
+        let dir = PathBuf::from(r"C:\Users\测试 用户\AppData\WebToExeLhm\builds\b1\obj");
+        let src = PathBuf::from(r"D:\项目 目录\src\主程序.cpp");
+        let a = object_path_for(&dir, &src, "11111111");
+        let b = object_path_for(&dir, &src, "22222222");
+        assert_ne!(a, b, "签名不同必须落到不同 .o");
+        let name = a.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.is_ascii(), "name={name}");
+        assert!(name.ends_with(".o"), "name={name}");
+        assert!(name.contains("11111111"), "name={name}");
+    }
+
+    /// 只有 .o 比源文件新才复用（源改了必须重编）。
+    #[test]
+    fn object_reuse_requires_newer_object() {
+        let dir = tmp_dir("obj-fresh");
+        let src = dir.join("main.cpp");
+        let obj = dir.join("main.o");
+        std::fs::write(&src, "int main(){}").unwrap();
+        assert!(!is_object_fresh(&obj, &src), "不存在不可复用");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&obj, "").unwrap();
+        assert!(is_object_fresh(&obj, &src));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&src, "int main(){return 0;}").unwrap();
+        assert!(!is_object_fresh(&obj, &src), "源更新后必须重编");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 审计 cmdline 含中文/空格路径时可复现（带引号）。
+    #[test]
+    fn render_cmdline_quotes_paths_with_spaces() {
+        let mut cmd = Command::new("g++");
+        cmd.arg("-c").arg("D:/项目 目录/main.cpp");
+        let line = render_cmdline(Path::new(r"C:\mingw\bin\g++.exe"), &cmd);
+        assert!(line.starts_with('"'), "line={line}");
+        assert!(line.contains("\"D:/项目 目录/main.cpp\""), "line={line}");
+        assert!(line.contains("-c"), "line={line}");
     }
 }

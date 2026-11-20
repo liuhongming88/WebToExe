@@ -12,6 +12,16 @@ export const DAILY_TOKEN_LIMIT = 100_000;
 /** 内嵌网关基址（与 ExtensionCenter / BrainCard 保持一致） */
 const GATEWAY_BASE = "http://127.0.0.1:8787";
 const LS_USAGE = "webtoexe.gateway.usage.v1";
+/** 付费渠道授权（默认关）：只记录用户意图，真实开关以 Rust 网关运行态为准 */
+const LS_PAID = "webtoexe.gateway.allowPaid";
+
+function loadPaidFlag(): boolean {
+  try {
+    return localStorage.getItem(LS_PAID) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export type UsageSource = "server" | "local" | "offline";
 
@@ -66,6 +76,11 @@ export const useUsageStore = defineStore("usage", {
     syncedAt: 0,
     syncing: false,
     note: "" as string,
+    /**
+     * 是否允许 auto 使用用户私有（付费）渠道。默认 false：
+     * 平台只在免费池内自动调度；充值额度必须由用户在这里显式授权，绝不静默扣费。
+     */
+    allowPaidChannels: loadPaidFlag(),
   }),
   getters: {
     requests: (s) => s.bucket.requests,
@@ -175,6 +190,34 @@ export const useUsageStore = defineStore("usage", {
       this.source = "local";
       this.note = "";
       this.persist();
+    },
+    /**
+     * 启动时把本地授权意图同步到 Rust 网关运行态。
+     * Rust 每次启动默认「未授权」，必须由前端显式恢复用户选择；调用失败则保持关闭。
+     */
+    async syncPaidRouting(): Promise<void> {
+      try {
+        const r = await api.gatewayPaidChannelsSet(this.allowPaidChannels);
+        this.allowPaidChannels = !!r?.allow;
+      } catch {
+        this.allowPaidChannels = false;
+      }
+    },
+    /** 用户显式授权 / 撤销付费渠道（默认关闭；开启后才可能在免费池用尽后使用充值额度） */
+    async setAllowPaidChannels(allow: boolean): Promise<void> {
+      this.allowPaidChannels = allow;
+      try {
+        localStorage.setItem(LS_PAID, allow ? "1" : "0");
+      } catch {
+        /* 只影响下次启动的默认值，不影响本次运行 */
+      }
+      try {
+        const r = await api.gatewayPaidChannelsSet(allow);
+        this.allowPaidChannels = !!r?.allow;
+      } catch {
+        this.allowPaidChannels = false;
+        this.note = "付费渠道授权未生效（网关未就绪），已保持免费池";
+      }
     },
   },
 });

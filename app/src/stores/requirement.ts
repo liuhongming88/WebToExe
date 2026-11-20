@@ -7,10 +7,12 @@
 // 这里只做「理解与决策」，不阻断发送：卡片是提示，Prompt 才是实际约束。
 import { defineStore } from "pinia";
 import { api, type ExtEnvInfo, type IntentResult } from "../api/invoke";
+import { classifyIntent } from "../utils/intentClassifier";
 import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
 import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
+import type { IntentContract } from "../utils/intentContract";
 import { useTaskProfileStore } from "./taskProfile";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
@@ -442,9 +444,11 @@ function clampConfidence(v: number): number {
  */
 export function shouldClarifyIntent(
   intent: Pick<IntentDecision, "intent_type" | "language" | "confidence"> | null,
+  /** 触发阈值：默认 70；由澄清历史反馈校准后可从 60~80 浮动 */
+  threshold = 70,
 ): boolean {
   if (!intent) return false;
-  return intent.intent_type === "code" && (intent.confidence < 70 || !intent.language);
+  return intent.intent_type === "code" && (intent.confidence < threshold || !intent.language);
 }
 
 // ---------- 意图自动路由（Intent Routing）：小白说大白话，平台自己挑引擎 ----------
@@ -655,6 +659,12 @@ const UI_ADD_RE =
  * 3. 分析优先于强代码信号：确保「分析一下这段代码」不会变成生成任务；
  * 4. 强代码信号（动词 + 交付物）一律 CREATE，绝不掉进纯聊天分支；
  * 5. 没有明确执行信号时一律 CHAT，绝不靠猜测触发工具链。
+ *
+ * #22 统一优先级表：真正的动作裁决交给 P0 `classifyIntent`（唯一事实源），
+ * 本函数不再维护第二套优先级。只有两种情况下才回退下面的本地铁律：
+ *   ① P0 不确定（confidence < 70）——「只打名词」「技术名词前置」等 P0 认不出的表述；
+ *   ② P0 判 question / lookup——这类句子是否真的要干活，仍由强代码信号决定
+ *      （例如「能不能做个计算器」是请求，不能只回话）。
  */
 export function classifyUserIntent(text: string): UserIntent {
   const t = String(text || "").trim();
@@ -672,6 +682,15 @@ export function classifyUserIntent(text: string): UserIntent {
     }
     return "BUILD";
   }
+  // 统一优先级表：P0 有把握时直接采用它的结论（两套规则从此同一口径）。
+  const p0 = classifyIntent(t);
+  if (p0.confidence >= 70 && p0.action !== "question" && p0.action !== "lookup") {
+    if (p0.action === "create") return "CREATE";
+    if (p0.action === "modify") return "MODIFY";
+    if (p0.action === "build") return "BUILD";
+    if (p0.action === "analyze") return "ANALYZE";
+    return "CHAT";
+  }
   // 写作类需求（自我介绍/文案/简历）不是写代码；只有同时出现代码交付物才按 CREATE 处理。
   if (WRITING_ONLY_RE.test(t) && !CODE_DELIVERABLE_RE.test(t)) return "CHAT";
   if (CREATE_PREFIX_RE.test(t) || CREATE_BUILD_OBJECT_RE.test(t)) return "CREATE";
@@ -688,29 +707,40 @@ export function classifyUserIntent(text: string): UserIntent {
   return "CHAT";
 }
 
-/** 纯寒暄 / 致谢 / 身份询问：短句也应当只回话，不进开发流水线 */
-const GREETING_RE =
-  /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么)[!！?？。.~\s]*$/i;
-
 /**
- * 三模式共享的「纯聊天回合」判定。
+ * 纯寒暄 / 致谢 / 身份询问：短句也应当只回话，不进开发流水线。
+ * 放宽：只要句子**开头**是问候/身份问，后面可以跟逗号/顿号/空格 + 续句。
+ * 排除：问候后面直接跟创建动词（「你好 世界」这种 Hello World 是真需求，不是闲聊）。
+ */
+const GREETING_RE =
+  /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么|请问)/i;
+
+/** 识别纯闲聊回合，三模式共用（总控 / agent 的唯一闲聊闸门）。
  *
- * 为什么不直接用 `classifyUserIntent(...) === "CHAT"`：
- * 专业 / 儿童模式的用户习惯只打一个名词（如「贪吃蛇」）就要求出码，
- * 这类极短输入交给既有网页流水线仍然是对的。因此只有两类才判定为纯聊天：
- *   ① 长段纯文本且没有执行信号（`isChatOnlyIntent`，粘贴技术分析文本的典型场景）；
- *   ② 明确的寒暄 / 致谢 / 身份询问。
- * 其余 CHAT 结果保持原流水线，避免把「只打名词」误伤成聊天。
+ * 为什么不直接用 classifyUserIntent(text) === "CHAT"：
+ *   专业 / 儿童模式的用户习惯只打一个名词（如「贪吃蛇」「数据大屏」）就要求出码，
+ *   这类极短输入虽然被 P0 判成 chat(55)，但其实是「省略了动词」的创建请求，
+ *   必须交给既有网页流水线，不能误伤成纯对话。
+ *
+ * 真正该拦截成对话的，只有这三类：
+ *   ① 长段纯文本且「开头 400 字」没有任何执行信号（粘贴技术分析文本的典型场景）；
+ *   ② 明确的寒暄 / 致谢 / 身份询问（允许后面跟逗号续句）；
+ *   ③ P0 classifyIntent 判 action=chat 且 confidence ≥ 70（有明确闲聊信号，不会只是缺动词）。
  */
 export function isPureChatTurn(text: string): boolean {
   const t = String(text || "").trim();
   if (!t) return false;
-  // 长文且「开头 400 字」没有任何执行信号 → 讨论/说明文本。
-  // 不再要求 classifyUserIntent 返回 CHAT：粘贴的技术讨论后半段常出现「实现 XX 工具」，
-  // 会被判成 CREATE，从而误触发代码流水线（刘总实测：发给网页 AI 的讨论被生成成代码）。
+  // ① 长文无执行信号 → 讨论/说明文本
   if (isChatOnlyIntent(t)) return true;
-  if (classifyUserIntent(t) !== "CHAT") return false;
-  return GREETING_RE.test(t);
+  // ② 先看 classifyUserIntent：不是 CHAT 就继续往下走（明确 CREATE/MODIFY/BUILD/ANALYZE 一律放行）
+  const intent = classifyUserIntent(t);
+  if (intent !== "CHAT") return false;
+  // ③ 问 P0：它的 greetings/chat 分支已经带了「问候后是否跟代码请求」的判断，
+  //    所以直接信 P0 的结论——chat(confidence ≥ 70) 就是真闲聊。
+  const p0 = classifyIntent(t);
+  if (p0.action === "chat" && p0.confidence >= 70) return true;
+  // 兜底：classifyUserIntent = CHAT 但 P0 也拿不准（confidence < 70）→ 大概率是「只打名词」，放行流水线
+  return false;
 }
 
 /* ---------------- 复杂任务拆解 ---------------- */
@@ -803,6 +833,11 @@ const DESKTOP_KEYWORDS: RegExp[] = [
   // A5. 文件系统操作
   /(文件|文件夹|目录).+(重命名|移动|删除|复制|剪切|解压|压缩)/i,
   /(重命名|移动|删除|复制|剪切|解压|压缩).+(文件|文件夹|目录|垃圾)/i,
+  // A6. 桌面快捷方式 / 图标：用户常只回一句名词补全上一轮（「是桌面上的 CorelDRAW 快捷方式图标」），
+  //     这类回答必须继续走桌面通道，不能被判成闲聊后只回话。
+  /(桌面|开始菜单).{0,24}(快捷方式|图标|\.lnk)/i,
+  /(快捷方式|图标).{0,24}(桌面|开始菜单|双击)/i,
+  /\.lnk\b/i,
   // B. 系统程序 / 工具
   /\b(tasklist|taskkill|sc\s+stop|sc\s+start|net\s+stop|net\s+start|msiexec|regedit|gpedit|hosts\s*文件|控制面板|设备管理器|任务管理器|服务管理器|磁盘管理|资源管理器|网络连接)/i,
   // G. 路径 / 盘符（去掉末尾 \b —— 中文边界和 \b 不兼容）
@@ -1473,6 +1508,66 @@ const INTENT_SYNONYMS: Record<string, string[]> = {
   登录: ["login", "signin"], 注册: ["register", "signup"], 搜索: ["search"],
 };
 
+/** 约束 / 形容词 / 验收口径：不进「代码里必须出现」的字面关键词表 */
+const INTENT_CONSTRAINT_WORDS = [
+  "可用", "能用", "可用性", "支持", "必须", "需要", "不要", "禁止", "中文字体", "字体",
+  "深色", "浅色", "暗色", "简洁", "好看", "美观", "漂亮", "响应式", "圆角", "动画",
+  "流畅", "无障碍", "离线", "兼容", "性能", "稳定", "安全", "不崩溃", "字号", "颜色",
+  "布局", "适配", "打印", "导出", "保存", "存储", "键盘", "方向键", "触屏", "可打开",
+];
+
+function isIntentConstraint(s: string): boolean {
+  return INTENT_CONSTRAINT_WORDS.some((w) => s.includes(w));
+}
+
+/**
+ * 约束 → 实现等价物（只做行为校验，绝不要求代码里出现原字）。
+ * 例：要求「深色」时，代码写 `#1e1e1e` / `prefers-color-scheme` 同样算满足；
+ * 要求「能打印」时，`window.print()` 才是实现。
+ */
+export const CONSTRAINT_RULES: Array<{ label: string; re: RegExp; variants: string[] }> = [
+  {
+    label: "中文字体",
+    re: /(中文字体|字体|font)/i,
+    variants: ["font-family", "@font-face", "gb2312", "微软雅黑", "simhei", "noto", "font"],
+  },
+  {
+    label: "深色主题",
+    re: /(深色|暗色|dark\s*(mode|theme)?)/i,
+    variants: ["#1e1e1e", "#121212", "#111", "#1a1a", "#222", "dark", "prefers-color-scheme"],
+  },
+  {
+    label: "响应式",
+    re: /(响应式|自适应|适配手机|移动端适配)/i,
+    variants: ["@media", "flex", "grid", "viewport"],
+  },
+  {
+    label: "圆角",
+    re: /圆角/i,
+    variants: ["border-radius", "roundrect", "createroundrectrgn"],
+  },
+  {
+    label: "动画",
+    re: /(动画|过渡效果)/i,
+    variants: ["@keyframes", "transition", "animation", "settimeout"],
+  },
+  {
+    label: "可打印",
+    re: /(能打印|可打印|打印功能|window\.print)/i,
+    variants: ["window.print", "print()", "@media print"],
+  },
+  {
+    label: "导出文件",
+    re: /(导出|下载文件|保存文件)/i,
+    variants: ["blob", "download", "saveas", "createobjecturl", "fwrite", "ofstream"],
+  },
+  {
+    label: "键盘控制",
+    re: /(键盘|方向键|按键控制)/i,
+    variants: ["keydown", "keyup", "arrow", "getasynckeystate", "wm_keydown"],
+  },
+];
+
 /** 从需求里提取真正有辨识度的要素（最多 6 个），用于判断代码是否答非所问 */
 export function requirementKeywords(text: string): string[] {
   const out: string[] = [];
@@ -1480,51 +1575,102 @@ export function requirementKeywords(text: string): string[] {
     const k = String(w || "").trim().toLowerCase();
     if (k.length < 2 || k.length > 8) return;
     if (INTENT_GENERIC.has(k)) return;
+    if (isIntentConstraint(k)) return;
     if (out.includes(k)) return;
     out.push(k);
   };
-  for (const m of String(text).match(/[A-Za-z][A-Za-z0-9_]{1,}/g) ?? []) push(m);
-  const cjk = String(text).match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
+  const src = String(text);
+  // ① 已知产品名优先：核心名词不能被前面的「做一个/帮我」等修饰词挤出名单
+  for (const key of Object.keys(INTENT_SYNONYMS)) {
+    if (src.includes(key)) push(key);
+  }
+  // ② 英文标识符（snake / calculator / chart …）
+  for (const m of src.match(/[A-Za-z][A-Za-z0-9_]{1,}/g) ?? []) push(m);
+  // ③ 其余中文段：先认已知名词，再清洗停用词后取名词块，约束词整段跳过
+  const cjk = src.match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
   for (const seg of cjk) {
     const known = Object.keys(INTENT_SYNONYMS).filter((k) => seg.includes(k));
     if (known.length) {
       known.forEach(push);
       continue;
     }
-    // 没有已知产品名：整段太长就取前 4 字，避免把整句话当成关键词
-    push(seg.length <= 6 ? seg : seg.slice(0, 4));
+    if (isIntentConstraint(seg)) continue;
+    const cleaned = seg
+      .replace(/(帮我|给我|写个|写一个|做一个|做个|实现|生成|制作|设计|开发|需要|要求|可以|能够|一个)/g, " ")
+      .trim();
+    const chunks = cleaned
+      .split(/[\s的了个一]/)
+      .filter((s) => s.length >= 2 && s.length <= 6 && !isIntentConstraint(s));
+    if (chunks.length) {
+      chunks.slice(0, 2).forEach(push);
+      continue;
+    }
+    if (seg.length <= 6) push(seg);
   }
   return out.slice(0, 6);
+}
+
+export interface IntentFitResult {
+  ok: boolean;
+  /** 硬关键词：名词性交付物，必须出现在产物里（或其英文别名） */
+  keys: string[];
+  /** 硬缺失：会导致「答非所问」重发 */
+  missing: string[];
+  /** 软缺失：约束/验收口径未找到行为等价物（只提示，不触发重发） */
+  softMissing: string[];
+}
+
+/** 意图结论（语言 / 交付形态 / 域）：用于校正字面匹配，避免「明明交付形态对、却按另一套词表判错」 */
+export interface IntentFitContext {
+  language?: string;
+  uiType?: string;
+  domain?: string;
+}
+
+/** 同一要素在不同交付形态下的实现痕迹（与意图结论共用，而不是各算各的） */
+function contextAliases(key: string, ctx?: IntentFitContext): string[] {
+  if (!ctx) return [];
+  const htmlLike =
+    ctx.language === "html" ||
+    ctx.uiType === "web" ||
+    ctx.uiType === "dashboard" ||
+    ctx.uiType === "mobile";
+  const out: string[] = [];
+  if (htmlLike) {
+    if (["界面", "窗口", "页面", "布局"].includes(key)) out.push("<div", "<body", "html", "css");
+    if (["图表", "看板", "大屏"].includes(key)) out.push("canvas", "svg", "echarts", "chart");
+    if (key === "按钮") out.push("<button", "btn");
+  } else if (ctx.language === "cpp") {
+    if (["界面", "窗口", "按钮"].includes(key)) out.push("createwindow", "hwnd", "winmain", "button");
+    if (["图表", "看板", "大屏"].includes(key)) out.push("gdi", "rectangle", "lineto");
+  }
+  return out;
 }
 
 export function checkIntentFit(
   requirement: string,
   code: string,
-): { ok: boolean; keys: string[]; missing: string[] } {
+  ctx?: IntentFitContext,
+): IntentFitResult {
   const keys = requirementKeywords(requirement);
   const hay = String(code || "").toLowerCase();
   const missing: string[] = [];
   for (const k of keys) {
-    const variants = [k, ...(INTENT_SYNONYMS[k] ?? [])].map((v) => v.toLowerCase());
+    const variants = [
+      k,
+      ...(INTENT_SYNONYMS[k] ?? []),
+      ...contextAliases(k, ctx),
+    ].map((v) => v.toLowerCase());
     if (!variants.some((v) => hay.includes(v))) missing.push(k);
   }
-  return { ok: missing.length === 0, keys, missing };
-}
-
-/** 二次发送用的澄清需求：把「用户原话 + 关键要素 + 上一版缺了什么」写清楚 */
-export function buildIntentRepairPrompt(
-  requirement: string,
-  keys: string[],
-  missing: string[],
-): string {
-  return [
-    `按这个需求重新生成：${requirement}`,
-    keys.length ? `必须实现的关键要素：${keys.join("、")}。` : "",
-    missing.length ? `上一版缺少：${missing.join("、")}，请严格照着做，不要换成别的主题。` : "",
-    "只输出完整代码块，代码块外不要写解释。",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  // 约束走行为等价校验：命中规则但产物里找不到任何实现痕迹 → 软缺失（不打断交付）
+  const softMissing: string[] = [];
+  for (const rule of CONSTRAINT_RULES) {
+    if (!rule.re.test(requirement)) continue;
+    if (rule.variants.some((v) => hay.includes(v.toLowerCase()))) continue;
+    softMissing.push(rule.label);
+  }
+  return { ok: missing.length === 0, keys, missing, softMissing };
 }
 
 /** 生成给 AI 的环境契约：替代过去「一刀切」的重型依赖拦截 */
@@ -1610,6 +1756,11 @@ export const useRequirementStore = defineStore("requirement", {
     intentThinking: false,
     /** P0：意图结构化产物（目标 / 必须满足 / 禁止 / 验收标准 / 未确定项） */
     taskSpec: null as TaskSpec | null,
+    /**
+     * 本轮意图契约：用户澄清后由 clarifyContract 生成，
+     * 执行 prompt（修复闭环）与构建验收共用同一份，杜绝两套口径。
+     */
+    intentContract: null as IntentContract | null,
     /** P2：最近几轮真实需求（对话上下文，供副脑消歧义 + 记忆主题加权），去重、最多 5 条 */
     recentDialogue: [] as string[],
   }),
@@ -1690,6 +1841,14 @@ export const useRequirementStore = defineStore("requirement", {
         source: this.intentDecision?.source ?? this.taskSpec?.source,
         unavailableDeps: spec.checks.filter((c) => c.state !== "available").map((c) => c.name),
       });
+    },
+
+    /**
+     * 记录 / 清空本轮意图契约（澄清答案契约化的落点）。
+     * 只在澄清闸门与中途 ask_user 回写时调用；普通需求不设置，验收回退到按原话生成。
+     */
+    setIntentContract(contract: IntentContract | null): void {
+      this.intentContract = contract;
     },
 
     /**
@@ -1821,6 +1980,8 @@ export const useRequirementStore = defineStore("requirement", {
         this.taskSpec = null;
         return;
       }
+      // 新需求 = 新决策：上一轮的澄清契约不延续（澄清闸门会在 analyze 之后重新写入）
+      this.intentContract = null;
       // 新需求 = 新决策：上一轮弹窗里的「强制降级」不延续（设置总开关除外）
       this.degradeOnce = false;
       let ext: ExtEnvInfo[] = [];

@@ -51,17 +51,17 @@ export interface IntentClassifyResult {
 // 必须带「一个/个」这类量词才算创建动作。
 // 注意：「搞/整/搭」必须成对量词（搞个/整一个/搭个），不能写成「搞一?个?」（? 让 搞 单独命中「搞清」）。
 const CREATE_VERBS =
-  /(写|做|生成|实现|开发|制作|搭建|建一?个|搞[个一]|整[个一]|搭[个一]|做一?个|写一?个|给我一?个|来一?个)/;
+  /(写|做|生成|实现|开发|制作|构建|搭建|建一?个|搞[个一]|整[个一]|搭[个一]|做一?个|写一?个|给我一?个|来一?个|(?:build|make|create|write|implement|develop)\s+(?:me\s+)?(?:a|an)\b)/i;
 const CREATE_OBJECTS =
-  /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|计算器|闹钟|倒计时)/i;
+  /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|计算器|闹钟|倒计时|app|game|website|webpage|page|tool|script|calculator|snake|dashboard|plugin|ui)/i;
 
 const MODIFY_VERBS =
-  /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为|换成|去掉|移除|删掉|放大|缩小|加大|减小|加个|加一?个?|换一?个?|改一下|改下|调大|调小|调成)/;
+  /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为|换成|去掉|移除|删掉|放大|缩小|加大|减小|加个|加一个|换个|换一个|改一下|改下|调大|调小|调成|不?兼容|fix|update|change|add|remove|refactor|optimize)/i;
 const MODIFY_OBJECTS =
-  /(按钮|标题|字号|字体|颜色|配色|主题|背景|圆角|边框|阴影|间距|边距|宽度|高度|图标|文案|首页|页面|界面|窗口|项目|程序|表单|导航|菜单|列表|卡片|布局|对齐|居中|透明|深色|浅色|暗色)/i;
+  /(按钮|标题|字号|字体|颜色|配色|主题|背景|圆角|边框|阴影|间距|边距|宽度|高度|图标|文案|首页|页面|界面|窗口|项目|程序|表单|导航|菜单|列表|卡片|布局|对齐|居中|透明|深色|浅色|暗色|button|page|ui|style|theme|layout|form|login)/i;
 
 const BUILD_VERBS =
-  /(编译|构建|打包|发布|部署|上线|重新打|再打|构建一?下|打包一?下|编译一?下|构建一?下)/;
+  /(编译|构建|打包|发布|部署|上线|重新打|再打|构建一?下|打包一?下|编译一?下|compile|rebuild|package|deploy|publish|ship|release|build(?=\s+(?:the|this|it|project|app|exe|version|binaries)))/i;
 
 const ANALYZE_VERBS =
   /(分析|检查|评估|审查|评审|走查|体检|看下|看看|看一下|了解|熟悉|review|code\s*review)/i;
@@ -69,17 +69,28 @@ const ANALYZE_OBJECTS =
   /(项目|代码|源码|工程|仓库|repo|架构|结构|依赖|健康|质量|状态|情况|bug|缺陷|异常|错误|问题|bug|报错|崩溃|卡顿)/i;
 
 const QUESTION_MARKERS =
-  /(是什么|怎么做|为什么|是不是|如何|哪个|哪一|哪种|是否|可不可以|怎么实现|怎么搭|怎么配|怎么用|怎么搞|有啥|有没得|怎么|为何|啥意思|啥用|啥情况|啥回事|什么意思|能不能|可不可以)/;
+  /(是什么|怎么做|为什么|是不是|如何|哪个|哪一|哪种|是否|可不可以|怎么实现|怎么搭|怎么配|怎么用|怎么搞|有啥|有没得|怎么|为何|啥意思|啥用|啥情况|啥回事|什么意思|能不能|what|how|why|which|is\s+there)/i;
 
 const LOOKUP_MARKERS =
-  /(有没有|有没|还在不在|是否已|是否已经)/;
+  /(有没有|有没|还在不在|是否已|是否已经|装没装|安装了?吗|能不能装|能装吗|支持不支持)/;
+/** lookup 的对象词：有这些才说明是「确认状态」而不是泛泛提问 */
+const LOOKUP_OBJECTS =
+  /(装|安装|配置|启用|支持|内置|集成|codegraph|插件|依赖|模型|接口|api|版本|环境)/i;
+
+/** 咨询句式：要建议/方案/思路，不是让平台直接动手 */
+const CONSULT_RE =
+  /(建议|方案|思路|想法|意见|推荐|选型|评估一下|怎么选|哪种好|值不值|优缺点|有什么办法)/;
+/** 否定指令：不要做/别写 → 不是创建任务 */
+const NEGATED_ACTION =
+  /(不要|不用|别|无需|不需要|先不|暂时不|停止)\s*(再)?\s*(做|写|生成|实现|开发|制作|搭建|加|改|修复|弄|打包|编译)/;
+const POSITIVE_SWITCH = /(改用|改为|改成|换成|换做|改做|而是要|要改|新的目标是)/;
 
 // ---------- 排除信号（命中即压低置信度） ----------
 
 const WRITING_ONLY =
   /(自我介绍|个人简介|简历|求职信|作文|诗歌|故事|文案|朋友圈|邮件|周报|工作总结|起名|名字|祝福|标语|口号|广告词|发言稿|演讲稿)/;
 const GREETING =
-  /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么)[!！?？。.~\s]*$/i;
+  /^(你好|您好|hi|hello|在吗|在不在|谢谢|多谢|辛苦了|早上好|晚上好|你是谁|你能做什么|请问)/i;
 const CHAT_LONG_THRESHOLD = 400; // 去空白后 > 400 字 → 长文讨论
 const HAS_CODE_BLOCK = /```/;
 
@@ -93,17 +104,21 @@ function hitAll(re: RegExp, text: string): string[] {
  * 输入：用户原始需求文本。
  * 输出：动作类型 + 置信度 + 信号词 + needsClarify 标志 + 建议澄清问句。
  *
- * 规则（按优先级从高到低）：
+ * 规则（按优先级从高到低，唯一事实源；classifyUserIntent 也消费此表）：
  *   ① 寒暄/致谢/身份问 → chat（90）
  *   ② 纯写作类且无代码交付物 → chat（85）
- *   ③ 长文（>400 字）且无执行信号 → chat（70，needsClarify）
- *   ④ 代码块 → 降权（按讨论对待，confidence -20）
- *   ⑤ build 动词 → build（90）
- *   ⑥ modify 动词 + 对象 → modify（85）；只有动词 → modify（70，needsClarify）
+ *   ②.5 疑问语气（吗/呢/吧/么，无构建对象）→ chat（80）
+ *   ②.6 咨询句式（建议/方案/思路）→ chat（75）
+ *   ②.7 否定指令（不要做/别写）→ chat（80）；带「改成/换成」等正向切换则放行
+ *   ③ 长文（>400 字）且开头无执行信号 → 降权 25
+ *   ④ 代码块 → 降权 20
+ *   ⑤ build 动词（中文祈使 + 英文 deploy/compile/build the…）→ build（90）
+ *      叙述句（上周上线…）不判 build；「构建一个 XX」判 create
+ *   ⑥ modify 动词 + 对象 → modify（85）；只有动词 → modify（70）
  *   ⑦ create 动词 + 对象 → create（90）；只有动词 → create（60，needsClarify）
  *   ⑧ analyze 动词 + 对象 → analyze（85）；只有动词 → analyze（65，needsClarify）
- *   ⑨ question 标记 → question（70）
- *   ⑩ lookup 标记 → lookup（65，needsClarify）
+ *   ⑨ lookup（状态确认）→ lookup（有对象 70 / 无对象 65，needsClarify）
+ *   ⑩ question 标记 → question（70）
  *   ⑪ 兜底 → chat（55，needsClarify）
  */
 export function classifyIntent(text: string): IntentClassifyResult {
@@ -123,16 +138,22 @@ export function classifyIntent(text: string): IntentClassifyResult {
     };
   }
 
-  // ① 寒暄
+  // ① 寒暄：开头是问候/身份问，但如果问候后面直接跟代码请求（「你好 世界」），
+  //    那是 Hello World 需求，不是闲聊——跳过寒暄判断继续往下走。
   if (GREETING.test(t)) {
-    signals.push("寒暄");
-    return {
-      action: "chat",
-      confidence: 90,
-      signals,
-      needsClarify: false,
-      exclusions,
-    };
+    const greetTail = t.replace(GREETING, "").trim();
+    const codeFollow =
+      /^(帮我|做|写|生成|实现|开发|来|给|创建|搭建|做个|写个|程序|代码|世界)/.test(greetTail);
+    if (!codeFollow) {
+      signals.push("寒暄");
+      return {
+        action: "chat",
+        confidence: 90,
+        signals,
+        needsClarify: false,
+        exclusions,
+      };
+    }
   }
 
   // ② 纯写作类
@@ -155,7 +176,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   // 带「吗/呢/啊/吧/么」疑问语气 + 无构建对象 + 句首不是构建动词 + 不含疑问词（什么/怎么/为何/哪个/啥/如何/为什么/有没有）
   // → 一律 chat，绝不进 create。
   // 注意：「C++ 是什么」「有没有免费的模型」含疑问词，仍走 question/lookup，不被 ②.5 抢走。
-  const QUEST_TONE_RE = /[吗呢吧么]\s*$/;
+  const QUEST_TONE_RE = /[吗呢吧么]\s*[？?]?\s*$/;
   const QUESTION_WORD_RE = /(什么|怎么|为何|哪个|啥|如何|为什么|有没有)/;
   const hasCreateObject =
     /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|闹钟|倒计时)/i.test(t);
@@ -171,10 +192,41 @@ export function classifyIntent(text: string): IntentClassifyResult {
     };
   }
 
-  // ③ 长文讨论
+  // ②.6 咨询句式（建议/方案/思路）：不是让平台直接动手，绝不进 modify/create。
+  if (CONSULT_RE.test(t) && !CREATE_VERBS.test(t)) {
+    signals.push("咨询句式");
+    return {
+      action: "chat",
+      confidence: 75,
+      signals,
+      needsClarify: false,
+      exclusions: [...exclusions, "咨询"],
+    };
+  }
+
+  // ②.7 否定指令（不要做计算器了 / 别写贪吃蛇）：创建动词不能吃掉否定词。
+  // 若同时出现「改用/换成」等正向切换，则继续按新目标正常判断。
+  if (NEGATED_ACTION.test(t) && !POSITIVE_SWITCH.test(t)) {
+    signals.push("否定指令");
+    return {
+      action: "chat",
+      confidence: 80,
+      signals,
+      needsClarify: false,
+      clarifyHint: "已收到：这次不做。要改做别的，直接说新目标即可。",
+      exclusions: [...exclusions, "否定指令"],
+    };
+  }
+
+  // ③ 长文讨论：>400 字且开头没有执行信号 → 真降置信度（不再只记一笔）
   const compact = t.replace(/\s+/g, "");
+  let longPenalty = 0;
   if (compact.length > CHAT_LONG_THRESHOLD) {
     exclusions.push(`长文（${compact.length} 字）`);
+    const headExec = /^(帮我|请|麻烦|给我|替我|我要|我想)?\s*(写|做|生成|实现|开发|制作|搭建)/.test(
+      compact.slice(0, 400),
+    );
+    if (!headExec) longPenalty = 25;
   }
 
   // ④ 代码块降权
@@ -184,11 +236,34 @@ export function classifyIntent(text: string): IntentClassifyResult {
     codeBlockPenalty = 20;
   }
 
-  // ⑤ build
-  const buildHit = hitAll(BUILD_VERBS, t);
+  // ⑤ build：必须是祈使/明确动作，叙述句（「上周上线的版本有个 bug」）不算构建
+  const BUILD_NARRATIVE =
+    /(上周|昨天|前天|上次|之前|已经|刚刚|刚才|曾经).{0,8}(上线|发布|部署|构建|打包|编译)/;
+  /** 英文叙述句：last week we deployed … / the app was already built */
+  const BUILD_NARRATIVE_EN =
+    /\b(last|yesterday|previous|previously|already|just)\b.{0,30}\b(compiled|built|packaged|deployed|published|shipped|released)\b/i;
+  /** 「构建一个 XX / 打包一个 XX」是创建新东西，不是构建旧项目 */
+  const BUILD_AS_CREATE =
+    /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接)?\s*(构建|打包)(一个|个|一份|一套|整套|完整|新的)/;
+  const BUILD_IMPERATIVE =
+    /^(帮我|请|麻烦|把|将|现在|先|直接|重新|再|给我|需要|我要|我想)?\s*(编译|构建|打包|发布|部署|上线|重新打|再打)/.test(
+      t,
+    ) ||
+    /(编译|构建|打包|发布|部署|上线)(一下|下|吧|它|这个|项目|版本|exe|程序)/i.test(t) ||
+    /(把|将).{0,8}(上线|发布|部署|打包|编译)/.test(t) ||
+    /^(?:please\s+|now\s+|let'?s\s+|go\s+ahead\s+and\s+)?(?:re-?)?(?:compile|build|package|deploy|publish|ship|release)\b/i.test(
+      t,
+    );
+  const buildHit =
+    BUILD_IMPERATIVE &&
+    !BUILD_NARRATIVE.test(t) &&
+    !BUILD_NARRATIVE_EN.test(t) &&
+    !BUILD_AS_CREATE.test(t)
+      ? hitAll(BUILD_VERBS, t)
+      : [];
   if (buildHit.length) {
     signals.push("构建", ...buildHit);
-    const conf = Math.max(55, 90 - codeBlockPenalty);
+    const conf = Math.max(55, 90 - codeBlockPenalty - longPenalty);
     return {
       action: "build",
       confidence: conf,
@@ -203,7 +278,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   const modObj = hitAll(MODIFY_OBJECTS, t);
   if (modVerbs.length && modObj.length) {
     signals.push("修改", ...modVerbs.slice(0, 2), ...modObj.slice(0, 2));
-    const conf = Math.max(55, 85 - codeBlockPenalty);
+    const conf = Math.max(55, 85 - codeBlockPenalty - longPenalty);
     return {
       action: "modify",
       confidence: conf,
@@ -214,7 +289,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   }
   if (modVerbs.length) {
     signals.push("修改（仅动词）", ...modVerbs.slice(0, 2));
-    const conf = Math.max(40, 70 - codeBlockPenalty);
+    const conf = Math.max(40, 70 - codeBlockPenalty - longPenalty);
     return {
       action: "modify",
       confidence: conf,
@@ -231,7 +306,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   const createObj = hitAll(CREATE_OBJECTS, t);
   if (createVerbs.length && createObj.length) {
     signals.push("创建", ...createVerbs.slice(0, 2), ...createObj.slice(0, 2));
-    const conf = Math.max(55, 90 - codeBlockPenalty);
+    const conf = Math.max(55, 90 - codeBlockPenalty - longPenalty);
     return {
       action: "create",
       confidence: conf,
@@ -242,7 +317,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   }
   if (createVerbs.length) {
     signals.push("创建（仅动词）", ...createVerbs.slice(0, 2));
-    const conf = Math.max(40, 60 - codeBlockPenalty);
+    const conf = Math.max(40, 60 - codeBlockPenalty - longPenalty);
     return {
       action: "create",
       confidence: conf,
@@ -269,7 +344,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
       };
     }
     signals.push("分析", ...anaVerbs.slice(0, 2), ...anaObj.slice(0, 2));
-    const conf = Math.max(55, 85 - codeBlockPenalty);
+    const conf = Math.max(55, 85 - codeBlockPenalty - longPenalty);
     return {
       action: "analyze",
       confidence: conf,
@@ -280,7 +355,7 @@ export function classifyIntent(text: string): IntentClassifyResult {
   }
   if (anaVerbs.length) {
     signals.push("分析（仅动词）", ...anaVerbs.slice(0, 2));
-    const conf = Math.max(40, 65 - codeBlockPenalty);
+    const conf = Math.max(40, 65 - codeBlockPenalty - longPenalty);
     return {
       action: "analyze",
       confidence: conf,
@@ -291,7 +366,22 @@ export function classifyIntent(text: string): IntentClassifyResult {
     };
   }
 
-  // ⑨ question
+  // ⑨ lookup（先于 question）：「能不能装 codegraph」是确认状态，不是泛泛提问
+  const lHit = hitAll(LOOKUP_MARKERS, t);
+  if (lHit.length) {
+    const withObject = LOOKUP_OBJECTS.test(t);
+    signals.push("确认", ...lHit.slice(0, 2));
+    return {
+      action: "lookup",
+      confidence: withObject ? 70 : 65,
+      signals,
+      needsClarify: !withObject,
+      clarifyHint: withObject ? undefined : "确认什么？说全一点我好判断",
+      exclusions,
+    };
+  }
+
+  // ⑩ question
   const qHit = hitAll(QUESTION_MARKERS, t);
   if (qHit.length) {
     signals.push("提问", ...qHit.slice(0, 2));
@@ -301,21 +391,6 @@ export function classifyIntent(text: string): IntentClassifyResult {
       confidence: conf,
       signals,
       needsClarify: false,
-      exclusions,
-    };
-  }
-
-  // ⑩ lookup
-  const lHit = hitAll(LOOKUP_MARKERS, t);
-  if (lHit.length) {
-    signals.push("确认", ...lHit.slice(0, 2));
-    const conf = 65;
-    return {
-      action: "lookup",
-      confidence: conf,
-      signals,
-      needsClarify: true,
-      clarifyHint: "确认什么？说全一点我好判断",
       exclusions,
     };
   }

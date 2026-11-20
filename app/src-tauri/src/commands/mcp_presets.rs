@@ -40,11 +40,8 @@ pub struct McpPreset {
     pub sample: &'static str,
 }
 
-/// codegraph 的 npm 包（版本锁死，避免上游 breaking change 直接击穿平台）。
-const CODEGRAPH_PKG: &str = "@colbymchenry/codegraph@1.6.2";
-
 /// 内置预设清单（硬编码默认配置，离线可用）。
-pub static PRESETS: [McpPreset; 2] = [
+pub static PRESETS: [McpPreset; 5] = [
     McpPreset {
         id: "codegraph",
         name: "CodeGraph 代码图谱",
@@ -68,6 +65,39 @@ pub static PRESETS: [McpPreset; 2] = [
         requires: &["uv"],
         homepage: "https://github.com/Graphify-Labs/graphify",
         sample: "query 平台与网关之间的调用关系",
+    },
+    McpPreset {
+        id: "context7",
+        name: "Context7 最新文档",
+        summary: "实时拉取任意库的最新官方文档与代码示例（resolve-library-id + query-docs），让主脑写代码时读到「当前版本」的 API，不被过期记忆误导。",
+        // 真 MCP：upstash/context7 自带 stdio JSON-RPC 服务入口。
+        command: "npx -y @upstash/context7-mcp",
+        cli: "npx -y @upstash/context7-mcp",
+        requires: &["node", "npx"],
+        homepage: "https://github.com/Upstash/context7",
+        sample: "query 当前版本 Tauri v2 的 window effect 用法",
+    },
+    McpPreset {
+        id: "fetch",
+        name: "Fetch 网页抓取",
+        summary: "把任意 URL 抓成 Markdown 文本，供主脑读网页/文档/接口说明（官方 @modelcontextprotocol/server-fetch）。",
+        // 真 MCP：官方 fetch 服务器（stdio），子命令 fetch 一次性抓取。
+        command: "npx -y @modelcontextprotocol/server-fetch",
+        cli: "npx -y @modelcontextprotocol/server-fetch",
+        requires: &["node", "npx"],
+        homepage: "https://github.com/modelcontextprotocol/servers",
+        sample: "fetch https://tauri.app/docs 提取 v2 关键能力",
+    },
+    McpPreset {
+        id: "memory",
+        name: "Memory 本地知识图",
+        summary: "在本地建一张持久化知识图谱（实体/关系/搜索），跨会话记住项目约定与决策（官方 @modelcontextprotocol/server-memory）。",
+        // 真 MCP：官方 memory 服务器（stdio），落盘本地 graph.json。
+        command: "npx -y @modelcontextprotocol/server-memory",
+        cli: "npx -y @modelcontextprotocol/server-memory",
+        requires: &["node", "npx"],
+        homepage: "https://github.com/modelcontextprotocol/servers",
+        sample: "remember 本项目网关默认端口 8787；search 网关",
     },
 ];
 
@@ -345,9 +375,23 @@ fn preset_argv(p: &McpPreset, sub: &[&str], install: bool) -> Result<Vec<String>
     if p.id == "graphify" {
         return graphify_argv(install, false, sub);
     }
-    let mut v = vec![npx_exe(), "-y".to_string(), CODEGRAPH_PKG.to_string()];
+    // npx 类预设（codegraph / context7 / fetch / memory）：argv = <npx> -y <pkg> [sub...]。
+    // pkg 从预设 command 字段确定性提取（command 形如 `npx -y <pkg> ...`），不引入新字段。
+    let pkg = preset_npx_pkg(p)?;
+    let mut v = vec![npx_exe(), "-y".to_string(), pkg];
     v.extend(sub.iter().map(|s| s.to_string()));
     Ok(v)
+}
+
+/// 从 npx 类预设的 command（形如 `npx -y <pkg> ...`）确定性提取 `<pkg>`。
+fn preset_npx_pkg(p: &McpPreset) -> Result<String, AppError> {
+    let parts: Vec<&str> = p.command.split_whitespace().collect();
+    // command 前缀形如 [npx, -y, <pkg>]，pkg 是第 3 段（0/1 下标是 npx 与 -y）。
+    let pkg = parts
+        .iter()
+        .find(|s| !matches!(s.as_ref(), "npx" | "-y" | "npm"))
+        .ok_or_else(|| AppError::new("MCP_PRESET_ARGV", "无法从预设命令解析 npx 包名"))?;
+    Ok(pkg.to_string())
 }
 
 /// 预设的真 MCP 服务启动命令（插件 endpoint）。
@@ -355,7 +399,8 @@ fn preset_mcp_command(p: &McpPreset) -> Result<String, AppError> {
     if p.id == "graphify" {
         return Ok(graphify_argv(true, true, &[])?.join(" "));
     }
-    Ok(format!("{} -y {} serve --mcp", npx_exe(), CODEGRAPH_PKG))
+    // npx 类预设：直接复用预设自带的 command（已是「npx -y <pkg> ...」完整服务命令）。
+    Ok(p.command.to_string())
 }
 
 /// 中文关键词 → codegraph 能命中的英文标识符。
@@ -665,11 +710,16 @@ pub async fn mcp_preset_install(preset_id: String) -> Result<serde_json::Value, 
 }
 
 /// endpoint 是否属于该预设（兼容历史 endpoint 写法：带没带 `serve --mcp` 都算）。
+///
+/// npx 类预设按预设自带的包名匹配；graphify 按 `graphify` 关键字匹配。
 fn endpoint_matches(p: &McpPreset, endpoint: &str) -> bool {
-    if p.id == "codegraph" {
-        endpoint.contains("@colbymchenry/codegraph")
-    } else {
-        endpoint.contains("graphify")
+    if p.id == "graphify" {
+        return endpoint.contains("graphify");
+    }
+    // npx 类：endpoint 形如 `npx -y <pkg> ...`，pkg 是第 3 段。
+    match preset_npx_pkg(p) {
+        Ok(pkg) => endpoint.contains(&pkg),
+        Err(_) => endpoint.contains(p.command),
     }
 }
 
@@ -1108,7 +1158,7 @@ mod tests {
     #[test]
     fn presets_are_hardcoded_and_offline() {
         let list = mcp_presets();
-        assert_eq!(list.len(), 2, "内置两条核心 MCP 预设");
+        assert_eq!(list.len(), 5, "内置五条核心 MCP 预设（codegraph/graphify/context7/fetch/memory）");
         assert_eq!(list[0].id, "codegraph");
         assert!(list[0].command.contains("@colbymchenry/codegraph"));
         assert!(list[0].command.contains("serve --mcp"), "codegraph 必须是真 MCP 服务：{}", list[0].command);
@@ -1116,6 +1166,13 @@ mod tests {
         assert!(list[1].command.contains("graphifyy"), "Graphify 走 pypi 包 graphifyy");
         assert!(list[1].command.contains("graphify-mcp"), "Graphify 必须是 MCP 服务入口：{}", list[1].command);
         assert!(list[1].cli.contains("graphify"), "CLI 前缀用于一次性 query：{}", list[1].cli);
+        // 新增 npx 类预设：包名正确、依赖是 node+npx。
+        for (i, id) in ["context7", "fetch", "memory"].into_iter().enumerate() {
+            let p = &list[2 + i];
+            assert_eq!(p.id, id);
+            assert!(p.command.starts_with("npx"), "{id} 必须是 npx 类预设：{}", p.command);
+            assert!(p.requires.contains(&"node") && p.requires.contains(&"npx"), "{id} 依赖 node+npx：{:?}", p.requires);
+        }
     }
 
     #[test]
@@ -1153,6 +1210,31 @@ mod tests {
         let (fallback, n3) = normalize_codegraph_query("嗯嗯");
         assert_eq!(fallback, "plugin loading and tool loop");
         assert!(n3.is_some(), "无法映射时必须明示回落");
+    }
+
+    #[test]
+    fn npx_presets_argv_and_endpoint() {
+        // 新加的 npx 类预设走通用分支：argv = <npx> -y <pkg> [sub...]，endpoint = 预设自带 command。
+        let p = preset_of("context7").unwrap();
+        let argv = preset_argv(p, &["docs"], true).unwrap();
+        assert_eq!(argv.len(), 4, "argv 应是 [npx, -y, pkg, sub]：{argv:?}");
+        assert_eq!(argv[2], "@upstash/context7-mcp", "包名应确定性提取自 command：{}", argv[2]);
+        let mcp = preset_mcp_command(p).unwrap();
+        assert!(mcp.contains("@upstash/context7-mcp"), "endpoint 复用预设 command：{mcp}");
+
+        // endpoint_matches：带不带 serve --mcp 都算（npx 类按包名匹配）
+        assert!(endpoint_matches(p, &format!("{} -y @upstash/context7-mcp serve", npx_exe())));
+        assert!(endpoint_matches(p, "@upstash/context7-mcp"));
+
+        // fetch / memory 同理
+        let pf = preset_of("fetch").unwrap();
+        assert_eq!(preset_npx_pkg(pf).unwrap(), "@modelcontextprotocol/server-fetch");
+        let pm = preset_of("memory").unwrap();
+        assert_eq!(preset_npx_pkg(pm).unwrap(), "@modelcontextprotocol/server-memory");
+
+        // codegraph 包名仍从 command 提取（写死 1.6.2 的锁版）
+        let pc = preset_of("codegraph").unwrap();
+        assert_eq!(preset_npx_pkg(pc).unwrap(), "@colbymchenry/codegraph@1.6.2");
     }
 
     #[test]

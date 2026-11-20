@@ -6,8 +6,11 @@
 import { describe, expect, it } from "vitest";
 import {
   scoutBrief,
+  scoutBriefFor,
+  resolvePlatformMode,
   rankProviders,
   dispatchJobModels,
+  jobModelReason,
   askScout,
   type ProviderHealthLike,
 } from "../src/stores/scout";
@@ -36,10 +39,11 @@ describe("scoutBrief · 模式口径", () => {
     expect(b.route).toBe("webchat-pipeline");
   });
 
-  it("专业模式：复杂需求先出方案，不直接堆代码", () => {
+  it("专业模式：复杂需求先出方案，并给出 dev-team 升级路线", () => {
     const b = scoutBrief({ mode: "pro", text: "做一个销售数据大屏看板系统" });
     expect(b.taskClass).toBe("complex");
     expect(b.mustClarify).toBe(true);
+    expect(b.route).toBe("dev-team");
     expect(b.note).toContain("方案");
   });
 
@@ -65,6 +69,30 @@ describe("scoutBrief · 模式口径", () => {
   it("心流模式隐藏过程，只留结果", () => {
     const b = scoutBrief({ mode: "flow", text: "写个打地鼠" });
     expect(b.constraints.join("|")).toContain("不展示代码");
+  });
+});
+
+describe("scoutBriefFor · 主流程与 @情境 共用一套口径（#21）", () => {
+  it("模式优先级唯一：开发者 > 儿童 > 专业", () => {
+    expect(resolvePlatformMode(true, true)).toBe("dev");
+    expect(resolvePlatformMode(false, true)).toBe("child");
+    expect(resolvePlatformMode(false, false)).toBe("pro");
+  });
+
+  it("同一个输入 → 同一份简报（不会一处默认网页健康、另一处不传）", () => {
+    const one = scoutBriefFor({ text: "做个销售数据大屏系统", devEnabled: false, kidEnabled: false });
+    const two = scoutBrief({ mode: "pro", text: "做个销售数据大屏系统" });
+    expect(one).toEqual(two);
+  });
+
+  it("网页不健康时，两个入口都切 API 通道", () => {
+    const b = scoutBriefFor({
+      text: "写个时钟",
+      devEnabled: false,
+      kidEnabled: false,
+      webHealthy: false,
+    });
+    expect(b.channel).toBe("gateway-api");
   });
 });
 
@@ -227,5 +255,35 @@ describe("dispatchJobModels", () => {
   it("没有可用渠道时返回空对象（调用方沿用网关 auto）", () => {
     const out = dispatchJobModels([{ id: "coder", qualityWeight: 1 }], [], modelsOf);
     expect(out).toEqual({});
+  });
+});
+
+describe("jobModelReason（分派理由必须可解释）", () => {
+  it("输出成功率、延迟与健康分", () => {
+    const reason = jobModelReason({
+      id: "deepseek-chat",
+      name: "DeepSeek V3",
+      score: 9.2,
+      success_rate: 0.95,
+      latency_ms: 420,
+      state: "healthy",
+    });
+    expect(reason).toContain("DeepSeek V3");
+    expect(reason).toContain("95%");
+    expect(reason).toContain("420ms");
+    expect(reason).toContain("9");
+  });
+
+  it("秒级延迟用 s 展示，缺失评分为 -", () => {
+    const reason = jobModelReason({
+      id: "slow",
+      score: null,
+      success_rate: 1,
+      latency_ms: 1500,
+      state: "healthy",
+    });
+    expect(reason).toContain("1.5s");
+    expect(reason).toContain("100%");
+    expect(reason).toContain("-");
   });
 });

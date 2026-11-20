@@ -1098,6 +1098,101 @@ pub async fn resolve_dep_authorized(
     Ok(dep)
 }
 
+// ---------- ccache 自举（ccache 能力阶段 1：平台绿色包，不进安装包）----------
+//
+// ccache 是「编译缓存」绿色工具（单文件 exe，约 1.5MB），平台按需下载到
+// `%APPDATA%/WebToExeLhm/toolchains/ccache/`，与 whisper.cpp 等第三方绿色包同目录同机制，
+// 不污染用户系统、不进安装包体积、可随时删。
+//
+// 设计口径（共识见 docs/并行任务握手-20261120.md）：
+// - **默认关**：只有用户显式开启 ccache 偏好后，构建才调 `ensure_ccache`；
+// - **首次自检**：下载/部署后，由 cpp17 构建侧对同一 TU 连编两次判定 HIT/MISS，
+//   不命中则本轮降级直连 g++ 并写日志（不阻断构建）；
+// - **版本锁死**：固定 ccache 版本，避免上游 breaking 击穿构建。
+
+/// ccache 固定版本（锁死，防上游 breaking change）。
+pub const CCACHE_VERSION: &str = "4.12.1";
+
+/// ccache Windows x86_64 官方发行包（GitHub 官方 release，1.5MB 级；版本锁死 `CCACHE_VERSION`）。
+fn ccache_zip_url() -> String {
+    format!(
+        "https://github.com/ccache/ccache/releases/download/v{v}/ccache-{v}-windows-x86_64.zip",
+        v = CCACHE_VERSION
+    )
+}
+
+/// ccache.exe 在发行 zip 里的相对路径（解压后直接是 ccache.exe，无子目录）。
+const CCACHE_EXE_IN_ZIP: &str = "ccache.exe";
+
+/// ccache 部署目录：`%APPDATA%/WebToExeLhm/toolchains/ccache/`。
+pub fn ccache_dir() -> PathBuf {
+    toolchains_root().join("ccache")
+}
+
+/// 已部署的 ccache.exe 路径（不存在返回 None）。
+pub fn ccache_exe() -> Option<PathBuf> {
+    let p = ccache_dir().join("ccache.exe");
+    p.is_file().then_some(p)
+}
+
+/// 探测 ccache 是否已部署且可执行（`ccache --version` 成功）。
+/// 纯检测，不下载；给构建侧「默认关」判断用。
+pub fn ccache_available() -> Option<PathBuf> {
+    let exe = ccache_exe()?;
+    let out = std::process::Command::new(&exe).arg("--version").output();
+    match out {
+        Ok(o) if o.status.success() => Some(exe),
+        _ => None,
+    }
+}
+
+/// 自举 ccache：已部署直接返回；未部署则下载官方 zip + 解压定位 ccache.exe。
+///
+/// - 幂等：已存在可执行的 ccache.exe 不重复下载；
+/// - 下载/解压失败不 panic，返回 Err 由调用方决定降级（默认关 → 直连 g++）；
+/// - `CCACHE_DIR` 与 ccache.exe 同目录（`toolchains/ccache/.cache`），平台自管，不进项目目录。
+pub async fn ensure_ccache(progress: Option<&DownloadProgress>) -> Result<PathBuf, AppError> {
+    if let Some(exe) = ccache_available() {
+        return Ok(exe);
+    }
+    let dir = ccache_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::internal().with_detail(format!("创建 ccache 目录失败：{e}")))?;
+
+    // 校验已存在但不可执行的旧 exe：删掉重下（防半截部署）
+    let existing = dir.join("ccache.exe");
+    if existing.exists() {
+        let _ = std::fs::remove_file(&existing);
+    }
+
+    let zip_path = dir.join("ccache.zip");
+    if zip_path.exists() {
+        let _ = std::fs::remove_file(&zip_path);
+    }
+    download_zip(&ccache_zip_url(), &zip_path, progress).await?;
+    extract_zip(&zip_path, &dir)
+        .map_err(|e| AppError::new("CCACHE_DEPLOY_FAILED", "ccache 解压失败").with_detail(e.to_string()))?;
+    let _ = std::fs::remove_file(&zip_path);
+
+    let exe = dir.join(CCACHE_EXE_IN_ZIP);
+    if !exe.is_file() {
+        return Err(AppError::new(
+            "CCACHE_DEPLOY_FAILED",
+            "ccache 部署后未找到 ccache.exe（发行包结构可能变更）",
+        ));
+    }
+    // 部署后再自检一次（--version 通才算成功）
+    ccache_available().ok_or_else(|| {
+        AppError::new("CCACHE_DEPLOY_FAILED", "ccache 部署后仍不可执行")
+    })
+}
+
+/// ccache 自管缓存目录：与 ccache.exe 同目录下的 `.cache`。
+/// 构建侧把 `CCACHE_DIR` 设成它，缓存不写进项目、随 `prune` 机制可清。
+pub fn ccache_cache_dir() -> PathBuf {
+    ccache_dir().join(".cache")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

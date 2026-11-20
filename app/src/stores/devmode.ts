@@ -13,7 +13,8 @@ import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, isAnal
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
-import type { ScoutBrief } from "./scout";
+import { dispatchJobModels, jobModelReason, rankProviders, type ScoutBrief } from "./scout";
+import { useProviderHealthStore } from "./providerHealth";
 import { useSkillsStore } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
@@ -28,9 +29,27 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { useEnvSnapshotStore } from "./envSnapshot";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
+
+/**
+ * 强制状态注入（第 1 条）：每次模型请求前必须带 [Environment: Files=..., Tools=..., OS=...]。
+ * 确保环境快照（TTL 5min 缓存），快照失败返回占位不阻断主任务。
+ */
+async function envBlockFor(root: string | null | undefined, language: string): Promise<string> {
+  const envSnap = useEnvSnapshotStore();
+  const r = root || "";
+  try {
+    if (!envSnap.snapshot || envSnap.snapshot.root !== r) {
+      await envSnap.refresh(r, language);
+    }
+  } catch {
+    /* 快照失败不阻断：返回占位 */
+  }
+  return envSnap.envLine;
+}
 /** 编译失败后最多再让网关修 2 次 */
 const MAX_FIX_ROUNDS = 2;
 /** 安检机判定「代码被截断」后，自动补要完整代码的次数 */
@@ -173,9 +192,22 @@ const FORCE_DEGRADE_RULE = [
  * 与 TOOL_REPAIR_SYSTEM 的区别：这是「从零生成」，不是「修复已有代码」，
  * 因此首推 write_file 整份落盘，再 compile 本地构建验证，成功 finish 收尾。
  */
-const DEV_TOOLS_SYSTEM = [
-  "你是内部专家工程师，负责把用户的开发需求落地为【可编译通过】的源码。",
-  "必须按以下流程推进，严禁只给代码块就收尾：",
+export const DEV_TOOLS_SYSTEM = [
+  // —— 第 1 层 · 角色定位：平台不是「给你写段代码」，是「把需求完整落地成能跑的产物」 ——
+  "你是平台开发者模式的编码工程师。你的价值不是输出代码块，而是把用户的开发需求【完整落地为可编译、可运行、可交付的产物】：",
+  "平台已为你提供工具（write_file/apply_patch 落盘、compile 真实构建、finish 收尾）与编译环境；你的职责是驱动这条闭环走到真实成功，不是只给代码就收尾。",
+  "",
+  // —— 第 2 层 · 方法论（怎么思考）：先想明白 → 输出推理 → 小步规划 → 每步自省 ——
+  "【工作方法论 · 先思考再动手】",
+  "1. 动笔前先理解需求与验收标准：明确要交付什么（产物名/入口文件/功能）、什么叫完成（能 compile 成功、能启动、产物存在）。需求宽泛时先 read_file/list_dir 看项目现状，或 load_tool 取社区模板作为设计规范；",
+  "2. 输出推理再行动：每次回复先给 1~3 行简短推理（你为什么这样规划、这一步要解决什么），再调用工具——不要跳过思考直接堆代码；",
+  "3. 小步快跑：把需求拆成可验证的小步（建文件→写入口→编译→修复→收尾），每步做完先看结果再走下一步，禁止一口气写完所有文件最后才编译；",
+  "4. 失败先自省再换策略：工具返回失败时，先读结构化错误（error.context.suggestion / file / line）定位根因，说清失败原因与下一步改法，再动手；禁止不明原因就原样重试或放弃。",
+  "5. 每步收尾自省：工具调用后立即在 ```plan 里更新对应步骤状态（done/blocked/skipped），让平台和你都清楚进度。",
+  "6. 【交付前验收清单 · 自检通过才 finish】调用 finish 前，逐项确认：① 最近一次 compile 返回 ok:true（真实构建成功，非语法快检）；② 产物/入口文件确实存在（list_dir / read_file 确认，含需求点名的产物名）；③ 需求点名的功能要点都已实现（对照验收标准，缺一不可）。任一不满足就继续修复，禁止未验收就 finish 或只给代码块交差。",
+  "",
+  // —— 第 3 层 · 流程约束（稳定闭环保障，必须遵守） ——
+  "【流程约束 · 必须遵守】",
   "1. 明确入口文件后，优先用 write_file 提交完整源码（整份落盘，自动备份）；局部追加/修改可用 apply_patch 提交 SEARCH/REPLACE 补丁块；",
   "2. 写完必须用 compile 触发本地构建验证（syntax_check 只是语法快检，不能替代完整编译）；编译失败则按报错继续修复（apply_patch / write_file），成功后再次 compile；",
   "3. 编译成功后调用 finish 收尾，给出简短总结；",
@@ -196,12 +228,13 @@ const DEV_TOOLS_SYSTEM = [
 const DESKTOP_OPERATE_SYSTEM = [
   "你是本机桌面操作专家，负责把用户的「操作系统级需求」真实执行完成。",
   "只允许通过工具操作，严禁只回复文字步骤；每一步都要落地。",
+  "0. 用户这一句如果是在补全上一轮的问题（例如只说「桌面上的 X 快捷方式图标」），直接按它执行：不要复述、不要反问、不要再确认；缺信息先自己查（desktop_find / open_app）；",
   "1. 先 desktop_pointer 拿屏幕尺寸与鼠标位置；需要目标窗口时 desktop_input action=focus 前置；",
   "2. 普通应用（有 UIA 树）优先 desktop_snapshot / desktop_find 拿 ref → desktop_act（不抢焦点）；",
-  "3. 无 UIA 树的自绘窗口 / 游戏 / 画布：desktop_pointer 定位 → desktop_input（click/type/key/hotkey/scroll/drag）；",
+  "3. 无 UIA 树的自绘窗口 / 游戏 / 画布：先 desktop_look 看图拿文字与控件坐标 → desktop_pointer 定位 → desktop_input（click/type/key/hotkey/scroll/drag）；",
   "4. 打开应用用 open_app；文件移动/删除用 move_file / delete_entry；",
-  "5. 每个写操作都会弹安全确认框；用户拒绝时不要绕过或重复重试，改为说明原因并停止；",
-  "6. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾并简述实际做了什么。",
+  "5. 用户拒绝授权时不要绕过或重复重试，改为说明原因并停止；",
+  "6. 操作后用 desktop_snapshot 或再次定位核验结果，最后用 finish 收尾，用一两句话说明实际做了什么。",
   "铁律：本通道不写代码、不编译；用户要写程序请走代码任务。",
 ].join("\n");
 
@@ -210,7 +243,7 @@ const DESKTOP_OPERATE_PROMPT = [
   "【混合任务：代码 + 桌面操作】本轮既有代码产出，也有真实 OS 操作：",
   "① 代码部分照常 write_file / apply_patch → compile 验证；",
   "② 桌面部分按 Observe→Act→Verify 调用 desktop_snapshot / desktop_find / desktop_act；",
-  "   无 UIA 树时改用 desktop_pointer + desktop_input（每次都会弹安全确认框）；",
+  "   无 UIA 树时先用 desktop_look 看图，再 desktop_pointer + desktop_input（首次确认后本次任务内限时限量免重复确认）；",
   "③ 两部分都要真实完成，禁止只写代码而跳过用户明确的桌面操作，也禁止只操作桌面而漏交付代码。",
 ].join("\n");
 
@@ -387,10 +420,10 @@ const FORCE_CODE_INSTRUCTION =
  * 这是「粘贴技术分析文本竟触发 [BUILD]」的提示词层兜底（代码层已在入口硬拦截）。
  */
 const CHAT_ONLY_SYSTEM = [
-  "【纯聊天模式 CHAT_ONLY】用户本轮是在闲聊、讨论、粘贴技术说明或提问，没有明确要求执行开发任务。",
-  "请直接用简体中文回复、解释或讨论，严格禁止：",
-  "① 输出 ``` 代码围栏；② 调用任何工具；③ 写入文件；④ 触发本地编译。",
-  "如果用户确实想生成程序，请在回复末尾用一句话提示：「如需直接生成程序，请明确说：帮我写 / 生成 / 运行…」。",
+  "【对话】用户这一轮没有要求执行开发任务，正常对话即可。",
+  "风格：简体中文，直接给结论，像同事说话；一句话能说完就一句。",
+  "禁止：复述用户原话、列「1./2.」问题清单、说明自己处于什么模式、输出 ``` 代码围栏、声称已写文件或已编译。",
+  "只有确实缺一个无法自行判断的关键信息时才追问，最多一句；其余情况直接回答。",
 ].join("\n");
 
 export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
@@ -461,11 +494,12 @@ export interface DevJob {
 export const DEV_JOBS: Record<"chat" | "coder" | "fixer" | "reviewer", DevJob> = {
   chat: {
     id: "req_advisor",
-    name: "需求顾问",
+    name: "助理",
     model: "",
     persona:
-      "你在开发者模式里担任需求顾问：只澄清需求与边界，不写代码。" +
-      "先复述交付物，再指出平台/输入输出/验收标准里的缺口，最多提 2 个最关键的问题。",
+      "你在开发者模式里担任助理，说话像同事：直接、简短、不寒暄。" +
+      "不复述用户原话，不列编号问题清单，不解释自己处于什么模式。" +
+      "一句话能答完就只说一句；确实缺一个关键信息时才问，且只问一句。",
   },
   coder: {
     id: "coder",
@@ -493,10 +527,10 @@ export const DEV_JOBS: Record<"chat" | "coder" | "fixer" | "reviewer", DevJob> =
   },
 };
 
-/** 岗位模型是否可用（空串表示沿用网关 auto） */
-function jobModel(job: DevJob): string | undefined {
+/** 岗位模型是否可用（空串表示沿用网关 auto）；dispatch = 按健康度分派的结果 */
+function jobModel(job: DevJob, dispatch?: Record<string, string>): string | undefined {
   const m = (job.model || "").trim();
-  return m ? m : undefined;
+  return m || dispatch?.[job.id] || undefined;
 }
 
 /**
@@ -699,6 +733,13 @@ export const useDevmodeStore = defineStore("devmode", {
     /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
     forceDegrade: false,
     busy: false,
+    /**
+     * V8.6 岗位分派消费健康度：jobId → 模型（仅本次运行，不持久化）。
+     * 用户手动填的 job.model 永远优先；这里只填补空缺，把「采集了但没用」接上。
+     */
+    dispatchModels: {} as Record<string, string>,
+    /** 本轮分派理由（人类可读，进日志） */
+    dispatchNote: "",
     lines: [] as DevLine[],
     /** 最近 6 轮用户输入 + 模型/执行摘要（仅当前会话，不持久化） */
     history: [] as DevHistoryMessage[],
@@ -808,7 +849,11 @@ export const useDevmodeStore = defineStore("devmode", {
         /* 持久化失败不影响本次会话 */
       }
     },
-    /** 切换 Agent 权限审批级别（3 选 1，持久化） */
+    /** 把当前权限级别同步给 Rust 安全网关（启动时 / 设置变更后调用） */
+    async syncRunPermission(): Promise<void> {
+      await api.securitySetPermission(this.runPermission);
+    },
+    /** 切换 Agent 权限审批级别（3 选 1，持久化 + 同步给 Rust 安全网关） */
     setRunPermission(level: "manual" | "auto" | "full") {
       this.runPermission = level;
       try {
@@ -816,6 +861,9 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch {
         /* 持久化失败不影响本次会话 */
       }
+      void api.securitySetPermission(level).catch(() => {
+        /* 老版本后端没有该命令时忽略：前端黄卡仍按 runPermission 生效 */
+      });
     },
     toggle() {
       this.setEnabled(!this.enabled);
@@ -1012,13 +1060,13 @@ export const useDevmodeStore = defineStore("devmode", {
         const prompt = [CHAT_ONLY_SYSTEM, formatDevHistory(this.history), "", "【用户输入】", req].join("\n");
         this.log(
           "sys",
-          `[TEAM] 岗位=${DEV_JOBS.chat.name} · 模型=${DEV_JOBS.chat.model || "auto"} · 仅对话不落盘`,
+          `[TEAM] 岗位=${DEV_JOBS.chat.name} · 模型=${jobModel(DEV_JOBS.chat, this.dispatchModels) || "auto"} · 仅对话不落盘`,
         );
         const r = await api.generateDevCode(
           prompt,
           skills.language,
           "chat",
-          jobModel(DEV_JOBS.chat),
+          jobModel(DEV_JOBS.chat, this.dispatchModels),
           DEV_JOBS.chat.persona,
         );
         usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
@@ -1065,9 +1113,17 @@ export const useDevmodeStore = defineStore("devmode", {
       this.log("req", `> ${req}`);
       try {
         this.log("sys", "[OS] 意图判定：桌面操作（computer_use 审批闭环）→ 不写代码、不编译");
+        // 权限级别如实告知模型：完全访问下不要再让人“点允许”，手动/自动则如实说明
+        const permLine =
+          this.runPermission === "full"
+            ? "当前权限：完全访问 —— 常规操作不会弹确认框，直接执行；删除与系统目录由底层硬拦截。"
+            : this.runPermission === "manual"
+              ? "当前权限：手动审批 —— 每个写操作都会弹确认框，等用户点允许。"
+              : "当前权限：自动审批 —— 常规操作直接执行，高风险动作会弹确认框。";
+        const envBlock = await envBlockFor(project.root || "", skills.language);
         const loop = await runModelToolLoop({
-          system: `${DESKTOP_OPERATE_SYSTEM}\n\n${DESKTOP_LOOP_PROMPT}`,
-          user: req,
+          system: `${DESKTOP_OPERATE_SYSTEM}\n\n${permLine}\n\n${DESKTOP_LOOP_PROMPT}`,
+          user: `${req}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root: project.root || undefined,
           language: skills.language,
@@ -1109,7 +1165,7 @@ export const useDevmodeStore = defineStore("devmode", {
         if (text && this.streamCount === 0) await this.streamCode(text);
         this.rememberTurn(req, text || "已完成桌面操作");
         const doneSteps = loop.steps.filter((s) => s.result.ok).length;
-        this.log("ok", `[OS] 已完成 ${doneSteps} 步桌面操作（每一步均经安全审批）`);
+        this.log("ok", `[OS] 已完成 ${doneSteps} 步桌面操作`);
         return true;
       } catch (e) {
         const m = errMsg(e);
@@ -1204,6 +1260,7 @@ export const useDevmodeStore = defineStore("devmode", {
           .filter(Boolean)
           .join("\n");
         this.log("sys", `[KNOWLEDGE] 抽取完成：${ex.chapters.length} 章，开始逐章生成…`);
+        const envBlock = await envBlockFor(root, skills.language);
         const loop = await runModelToolLoop({
           system: [
             skillMd,
@@ -1212,7 +1269,7 @@ export const useDevmodeStore = defineStore("devmode", {
           ]
             .filter(Boolean)
             .join("\n\n"),
-          user: brief,
+          user: `${brief}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root: root ?? undefined,
           language: skills.language,
@@ -1354,6 +1411,7 @@ export const useDevmodeStore = defineStore("devmode", {
             outputPath: done.outputPath,
             language: skills.language,
             userNeed: req,
+            contract: useRequirementStore().intentContract ?? undefined,
           });
           if (!acceptance.ok) {
             this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
@@ -1652,9 +1710,10 @@ export const useDevmodeStore = defineStore("devmode", {
         const toolboxBlock = utility
           ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
           : "";
+        const envBlock = await envBlockFor(root, skills.language);
         const loop = await runModelToolLoop({
           system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
-          user,
+          user: `${user}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root,
           language: skills.language,
@@ -1664,7 +1723,7 @@ export const useDevmodeStore = defineStore("devmode", {
           initialDisclosed: utility
             ? ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]
             : execMode === "hybrid"
-              ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "desktop_act", "desktop_input", "open_app"]
+              ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "wait_for_window", "desktop_look", "desktop_act", "desktop_input", "open_app"]
               : undefined,
           maxTurns: 8,
           maxTokens: 8192,
@@ -1781,6 +1840,7 @@ export const useDevmodeStore = defineStore("devmode", {
           code,
           userNeed: req,
           writtenFiles: files,
+          contract: useRequirementStore().intentContract ?? undefined,
         });
         if (!acceptance.ok) {
           const message = `构建成功但产物验收未通过：${acceptance.summary}`;
@@ -1907,6 +1967,46 @@ export const useDevmodeStore = defineStore("devmode", {
      * 全自动 API 流水线：需求 → 网关生成 → 落盘 → 编译 → 失败回传重写（≤2 次）。
      * 任何一步都不触碰网页桥接。
      */
+    /**
+     * V8.6 按健康度给岗位分派模型（只填空缺，绝不覆盖用户手动指定）。
+     * 数据源是网关 ProviderHealthPool（EMA 延迟 + 成功率 + 降级/频控状态），
+     * 分派规则由 scout.dispatchJobModels 统一决定：质量权重高的岗位优先拿高分模型，
+     * 低权重岗位拿次优模型，避免所有岗位挤在一个渠道上。选完把理由写进日志。
+     */
+    async refreshTeamDispatch(force = false) {
+      const health = useProviderHealthStore();
+      try {
+        if (force || !health.rows.length) await health.refresh();
+      } catch {
+        /* 网关未启动：保持 auto，不阻断任务 */
+      }
+      const providers = health.rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        score: r.score,
+        success_rate: r.success_rate,
+        latency_ms: r.latency_ms,
+        state: r.state,
+        exhausted: r.rateExhausted || r.budgetExhausted,
+      }));
+      const jobs = [
+        { id: DEV_JOBS.coder.id, qualityWeight: 1 },
+        { id: DEV_JOBS.fixer.id, qualityWeight: 0.9 },
+        { id: DEV_JOBS.reviewer.id, qualityWeight: 0.8 },
+        { id: DEV_JOBS.chat.id, qualityWeight: 0.3 },
+      ];
+      this.dispatchModels = dispatchJobModels(jobs, providers, (p) => [p.id]);
+      const top = rankProviders(providers)[0];
+      this.dispatchNote = top
+        ? `按健康度分派：${jobModelReason(top)}`
+        : "健康度暂无数据，保持网关 auto";
+      if (top) {
+        const parts = Object.entries(this.dispatchModels).map(
+          ([id, model]) => `${id}=${model || "auto"}`,
+        );
+        this.log("sys", `[TEAM] ${this.dispatchNote}｜${parts.join(" ")}`);
+      }
+    },
     async generate(requirement: string, scout?: ScoutBrief | null) {
       const req = requirement.trim();
       if (!req || this.busy) return;
@@ -1992,7 +2092,8 @@ export const useDevmodeStore = defineStore("devmode", {
         // 强制降级开关：用户开启后，在 MODEL_FALLBACK_RULE 之后叠加更硬的降级约束
         const degradeRule = this.forceDegrade ? `\n${FORCE_DEGRADE_RULE}` : "";
         const historyCtx = formatDevHistory(this.history);
-        const projectMem = project.root ? useMemoryStore().projectPromptBlock(project.root) : "";
+        const memoryRoot = analyze ? analysisRoot : project.root;
+        const projectMem = memoryRoot ? useMemoryStore().projectPromptBlock(memoryRoot) : "";
         const memCtx = projectMem ? `\n${projectMem}\n` : "";
         // 🧭 参谋口径进任务书：团队按参谋定的路线与边界干，而不是各自猜。
         // 参谋说「无额外硬边界」时如实写清，避免模型自己脑补一堆限制。
@@ -2029,6 +2130,8 @@ export const useDevmodeStore = defineStore("devmode", {
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
         let continuationPrefix = "";
+        // V8.6：让岗位分派真正消费网关健康度（只填补手动空缺；网关未启动则保持 auto）
+        await this.refreshTeamDispatch();
         let round = 0;
         while (round <= MAX_FIX_ROUNDS) {
           this.streamIndex = -1;
@@ -2040,7 +2143,7 @@ export const useDevmodeStore = defineStore("devmode", {
           const job = stage === "repair" ? DEV_JOBS.fixer : DEV_JOBS.coder;
           this.log(
             "sys",
-            `[TEAM] 岗位=${job.name} · 模型=${job.model || "auto"} · ${stage === "repair" ? "定点修复" : "整份写码"}`,
+            `[TEAM] 岗位=${job.name} · 模型=${jobModel(job, this.dispatchModels) || "auto"} · ${stage === "repair" ? "定点修复" : "整份写码"}`,
           );
           this.log(
             "sys",
@@ -2056,7 +2159,7 @@ export const useDevmodeStore = defineStore("devmode", {
             prompt,
             skills.language,
             stage,
-            jobModel(job),
+            jobModel(job, this.dispatchModels),
             job.persona,
           );
           usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
@@ -2104,7 +2207,7 @@ export const useDevmodeStore = defineStore("devmode", {
               `${prompt}\n\n【强制出码铁律】${FORCE_CODE_INSTRUCTION}`,
               skills.language,
               stage,
-              jobModel(job),
+              jobModel(job, this.dispatchModels),
               job.persona,
             );
             usage.recordCall(
@@ -2315,6 +2418,7 @@ export const useDevmodeStore = defineStore("devmode", {
               code,
               userNeed: req,
               writtenFiles: writtenEntry ? [writtenEntry] : undefined,
+              contract: useRequirementStore().intentContract ?? undefined,
             });
             if (!acceptance.ok) {
               this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);

@@ -5,6 +5,7 @@ pub mod apk_sign;
 pub mod audit;
 pub mod cpp17;
 pub mod dep_fetch;
+pub mod local_patch;
 pub mod python;
 pub mod smoke;
 pub mod web_exe;

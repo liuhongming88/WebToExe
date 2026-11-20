@@ -387,6 +387,25 @@ pub fn gateway_external_key_rotate() -> Result<Value, AppError> {
     }))
 }
 
+/// 读取「是否允许 auto 使用用户私有（付费）渠道」。默认 false：平台只在免费池内调度。
+#[tauri::command]
+pub fn gateway_paid_channels_get() -> Value {
+    json!({
+        "ok": true,
+        "allow": gateway::upstream::allow_paid_channels(),
+    })
+}
+
+/// 显式授权 / 撤销付费渠道参与 auto 调度（充值额度绝不在后台静默使用）。
+#[tauri::command]
+pub fn gateway_paid_channels_set(allow: bool) -> Value {
+    gateway::upstream::set_allow_paid_channels(allow);
+    json!({
+        "ok": true,
+        "allow": gateway::upstream::allow_paid_channels(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

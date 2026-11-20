@@ -842,6 +842,9 @@ struct PooledProcess {
     stdout_join: JoinHandle<()>,
     stderr_join: JoinHandle<String>,
     last_used: Instant,
+    /// 长任务保护：插件进程里有 runExeAsync 未完成的 job 时置位（到期自动失效）。
+    /// 池满时优先淘汰未置位的进程，避免把正在跑的任务连进程一起 kill。
+    busy_until: Option<Instant>,
 }
 
 /// 全局插件进程池（`OnceLock` + `Mutex`，与 TOOLCHAIN_QUERY_COOLDOWN 同款单例）。
@@ -895,11 +898,14 @@ fn put_pooled(mut p: PooledProcess) {
         return;
     }
     guard.push(p);
-    // LRU：超出上限，反复淘汰 last_used 最小的（最久没用）进程
+    // LRU：超出上限，反复淘汰 last_used 最小的（最久没用）进程。
+    // 正在跑后台任务的进程（busy_until 未到期）不参与淘汰；全部忙碌时允许暂时超限。
     while guard.len() > MAX_POOLED_PROCESSES {
+        let now = Instant::now();
         let oldest = guard
             .iter()
             .enumerate()
+            .filter(|(_, q)| q.busy_until.map_or(true, |t| t <= now))
             .min_by_key(|(_, q)| q.last_used)
             .map(|(i, _)| i);
         match oldest {
@@ -913,7 +919,13 @@ fn put_pooled(mut p: PooledProcess) {
                 );
                 dispose_pooled(evicted);
             }
-            None => break,
+            None => {
+                log::info!(
+                    "插件进程池已满但全部有后台任务，暂不淘汰（常驻 {}）",
+                    guard.len()
+                );
+                break;
+            }
         }
     }
 }
@@ -991,6 +1003,74 @@ fn plugin_pool_entries(id: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// 为 `runExe` 计算单次调用的真实预算：优先 params.timeoutMs，其次 plugin.json.timeoutMs，
+/// 默认 30s，硬上限 30 分钟。其他方法不延长（避免一个慢插件拖住整个宿主）。
+fn runexe_timeout_budget(method: &str, manifest_raw: &str, params: &Value) -> Option<Duration> {
+    if method != "runExe" {
+        return None;
+    }
+    let from_params = params
+        .as_object()
+        .and_then(|o| o.get("timeoutMs"))
+        .and_then(|v| v.as_u64());
+    let from_manifest = serde_json::from_str::<Value>(manifest_raw)
+        .ok()
+        .and_then(|v| v.get("timeoutMs").and_then(|x| x.as_u64()));
+    let ms = from_params.or(from_manifest).unwrap_or(30_000).clamp(1_000, 30 * 60 * 1000);
+    Some(Duration::from_millis(ms))
+}
+
+/// 长任务需要同时放宽三个闸门：增量间隔（同步 runExe 中途没有帧）、
+/// 看门狗硬超时（>30s 会 kill）、单次总时长（默认 600s）。统一加 10s 收尾余量。
+fn extend_timings_for_long_call(timings: RpcTimings, budget: Duration) -> RpcTimings {
+    let grace = Duration::from_secs(10);
+    let needed = budget + grace;
+    RpcTimings {
+        increment: timings.increment.max(needed),
+        watchdog: WatchdogConfig {
+            timeout: timings.watchdog.timeout.max(needed),
+            ..timings.watchdog
+        },
+        total: timings.total.max(needed + Duration::from_secs(5)),
+        ..timings
+    }
+}
+
+/// 长任务期间给插件进程打「勿淘汰」标记：runExeAsync 按声明的 timeout 置位，
+/// pollExe 未完成就续期、完成即解除，killExe 立即解除。
+fn apply_long_job_pin(p: &mut PooledProcess, method: &str, result: &Option<Value>) {
+    let now = Instant::now();
+    match method {
+        "runExeAsync" => {
+            let budget = result
+                .as_ref()
+                .and_then(|v| v.get("timeoutMs"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30_000)
+                .clamp(1_000, 30 * 60 * 1000);
+            p.busy_until = Some(
+                now + Duration::from_millis(budget) + Duration::from_secs(30),
+            );
+        }
+        "pollExe" => {
+            let done = result
+                .as_ref()
+                .and_then(|v| v.get("done"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if done {
+                p.busy_until = None;
+            } else {
+                // 两次 poll 间隔通常 5~15s；留 90s 容忍模型临时去做别的事
+                let base = p.busy_until.map_or(now, |t| t.max(now));
+                p.busy_until = Some(base + Duration::from_secs(90));
+            }
+        }
+        "killExe" => p.busy_until = None,
+        _ => {}
+    }
+}
+
 /// 核心调用：spawn → handshake → 方法调用 → kill。
 ///
 /// `plugin_dir` 是插件目录（含 plugin.json），`app` 用于推送状态/流式事件（测试传 None）。
@@ -1009,6 +1089,12 @@ pub fn call_plugin_method_impl(
         .map_err(|e| AppError::new("PLUGIN_IO", format!("读取 plugin.json 失败：{e}")))?;
     let mf: RuntimeManifest = serde_json::from_str(&raw)
         .map_err(|e| AppError::new("PLUGIN_JSON", format!("plugin.json 解析失败：{e}")))?;
+    // V8.6 长任务：runExe 的插件侧超时（默认 30s / 可声明 / params 可覆盖）必须同步放宽
+    // 宿主的增量间隔、看门狗与总时长，否则 30s 一到宿主先把进程 kill 了。
+    let mut timings = timings;
+    if let Some(budget) = runexe_timeout_budget(&params.method, &raw, &params.params) {
+        timings = extend_timings_for_long_call(timings, budget);
+    }
     if !mf.enabled {
         return Err(AppError::new(
             "PLUGIN_DISABLED",
@@ -1033,7 +1119,9 @@ pub fn call_plugin_method_impl(
 
     // 方法调用：成功放回池（进程常驻复用），失败进程已死（run_method_loop 内部清理）。
     match run_method_loop(pooled, params, app, timings) {
-        Ok((result, p)) => {
+        Ok((result, mut p)) => {
+            // 长任务保护：有未完成 job 的进程不参与 LRU 淘汰
+            apply_long_job_pin(&mut p, &params.method, &result.result);
             emit_status(app, &params.plugin_id, "idle", None);
             put_pooled(p);
             Ok(result)
@@ -1203,6 +1291,7 @@ fn spawn_handshake(
         stdout_join,
         stderr_join,
         last_used: Instant::now(),
+        busy_until: None,
     })
 }
 
@@ -1795,6 +1884,47 @@ mod tests {
         assert!(validate_entry_rel("C:/evil.js").is_err());
         assert!(validate_entry_rel("/abs.js").is_err());
         assert!(validate_entry_rel("").is_err());
+    }
+
+    #[test]
+    fn runexe_timeout_budget_prefers_params_then_manifest() {
+        let manifest = r#"{"timeoutMs": 120000}"#;
+        // 非 runExe 不延长
+        assert!(runexe_timeout_budget("get_system_prompt", manifest, &Value::Null).is_none());
+        // 无任何声明 → 默认 30s
+        assert_eq!(
+            runexe_timeout_budget("runExe", "{}", &Value::Null),
+            Some(Duration::from_millis(30_000))
+        );
+        // 插件声明优先于默认
+        assert_eq!(
+            runexe_timeout_budget("runExe", manifest, &Value::Null),
+            Some(Duration::from_millis(120_000))
+        );
+        // 单次 params 覆盖插件声明
+        assert_eq!(
+            runexe_timeout_budget("runExe", manifest, &serde_json::json!({"timeoutMs": 900000})),
+            Some(Duration::from_millis(900_000))
+        );
+        // 硬上限 30 分钟，避免恶意参数无限占资源
+        assert_eq!(
+            runexe_timeout_budget("runExe", "{}", &serde_json::json!({"timeoutMs": 99_000_000})),
+            Some(Duration::from_millis(30 * 60 * 1000))
+        );
+    }
+
+    #[test]
+    fn long_call_extends_all_three_gates() {
+        let t = extend_timings_for_long_call(RpcTimings::default(), Duration::from_secs(900));
+        // 15 分钟预算 + 10s 余量：增量间隔、看门狗、总时长都必须覆盖
+        assert!(t.increment >= Duration::from_secs(910));
+        assert!(t.watchdog.timeout >= Duration::from_secs(910));
+        assert!(t.total >= Duration::from_secs(915));
+        // 30s 预算也要留 10s 余量（避免插件侧刚超时、宿主先杀），且绝不缩短默认闸门
+        let short = extend_timings_for_long_call(RpcTimings::default(), Duration::from_secs(30));
+        assert_eq!(short.watchdog.timeout, Duration::from_secs(40));
+        assert_eq!(short.total, RpcTimings::default().total);
+        assert_eq!(short.increment, Duration::from_secs(40));
     }
 
     #[test]

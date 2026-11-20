@@ -9,6 +9,8 @@
 import { api } from "../api/invoke";
 import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
+import { useMemoryStore } from "./memory";
+import type { MemoryGateResult } from "../utils/memoryGate";
 import {
   executeTool,
   onDemandToolSummaries,
@@ -23,19 +25,51 @@ import {
   gapNudge,
   type CapabilityGap,
 } from "../utils/capabilityGap";
+import { mcpMountForIntent } from "../utils/engineeringIntelligence";
 import { useTaskProfileStore } from "./taskProfile";
+import { resetDesktopGrant } from "../utils/desktopGrant";
 
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
   "【桌面操作闭环（眼与手）】需要操作本机桌面应用时，严格遵守 Observe → Act → Verify 三步：",
-  "① Observe：先 desktop_snapshot（密集界面用 skeleton=true）或 desktop_find 拿到目标元素的 ref；",
-  "② Act：用 desktop_act 按 ref 点击/输入；底层会弹安全确认框，用户允许后才执行；",
+  "① Observe：open_app 启动 GUI 后先用 wait_for_window(title) 等窗口出现；出窗后 desktop_snapshot（密集界面用 skeleton=true）或 desktop_find 拿到目标元素的 ref；",
+  "② Act：用 desktop_act 按 ref 点击/输入；首次会弹安全确认，用户同意后本次任务内限时限量免重复确认；",
   "③ Verify：再 desktop_snapshot 确认界面确实变化；若工具返回 STALE_REF，说明界面已变/ref 过期，",
   "   必须从第 ① 步重新快照拿新 ref，禁止沿用旧 ref 盲目重试。",
-  "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏/画布，改用物理键鼠：",
-  "   desktop_pointer 先查鼠标位置与主屏分辨率 → desktop_input（action=click/type/key/hotkey/scroll/drag）按坐标操作；",
-  "   需要先把窗口调到前台时用 desktop_input action=focus（title=标题子串）。",
-  "物理键鼠同样会弹安全确认框，用户允许后才执行。",
+  "ref 只在本次快照内有效，界面一变即失效。无 UIA 树的自绘窗口/游戏/画布，先用 desktop_look 看图：",
+  "   它会返回界面文字与可点控件坐标；再用 desktop_pointer 确认屏幕范围 → desktop_input（action=click/type/key/hotkey/scroll/drag）按坐标操作；",
+  "   desktop_look 返回 source=ocr 时只有文字没有坐标（系统 OCR 兜底），需要坐标要接视觉模型；source=fallback 表示完全读不到——不要盲点坐标，改用 desktop_snapshot 或请用户确认目标位置。",
+    "   需要先把窗口调到前台时用 desktop_input action=focus（title=标题子串）。",
+    "物理键鼠同样会弹安全确认框，用户允许后才执行。",
+].join("\n");
+
+/**
+ * 长指令检测（第 2 条 · Plan-and-Execute 硬强制）：
+ * 含「先…再/然后…」复合顺序词、或显式步骤编号（第一步 / 1. 2. 3.）且文本够长，
+ * 判定为需要先输出 Plan JSON 的多步骤指令。纯函数、可单测。
+ */
+export function isLongInstruction(text: string): boolean {
+  const t = String(text || "").trim();
+  if (t.length < 12) return false;
+  if (/先[^。；\n]{2,40}[，,。；]?\s*(再|然后|接着)/.test(t)) return true;
+  if (/(第一步|第二步|第三步|步骤[一二三]|第\s*[123]\s*步)/.test(t)) return true;
+  if (/(^|\n)\s*[123][.、)）]\s*/.test(t)) return true;
+  return false;
+}
+
+/** 第 2 条 · 长指令未输出 Plan JSON 时的结构化打回文案（只推一次，不无限打回） */
+export const PLAN_HARD_REQUIRED_NUDGE = [
+  "【计划硬强制】检测到这是一条多步骤复合指令（含「先/再/然后」等顺序词）。",
+  "请先输出 ```plan 围栏（JSON）：{ version:1, reason:\"为何这么拆\", steps:[{id,title,status,verify}] }，",
+  "把需求拆成 2~5 个可验收的步骤，每步写明 title（3~8 字）、status（doing/pending）、verify（验收条件）。",
+  "不要在没有输出 plan 之前直接调用工具或写代码；每完成一步就把对应 step 的 status 改为 done。",
+].join("\n");
+
+/** 第 2 条 · 模型刚输出 Plan JSON 但未调工具时，推动它按第一步执行（而非提前 final） */
+export const PLAN_READY_NUDGE = [
+  "【计划已就绪】你已输出计划，现在按 plan 的第一步开始执行：",
+  "先调用工具完成 status=doing 的那一步，完成后再更新 plan 里该步骤 status=done 并推进下一步。",
+  "不要只输出计划就结束，也不要跳过计划直接写代码。",
 ].join("\n");
 import {
   useAutoScavengeStore,
@@ -232,6 +266,84 @@ function lastFailedError(steps: ModelToolStep[]): string | undefined {
   return undefined;
 }
 
+function oneLine(text: string, max = 120): string {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/**
+ * 记忆门禁（只读）：循环开始前按「任务原话 + 计划步骤 + 已展开工具」检索历史事件。
+ * 非 Pinia 环境 / 检索异常一律返回 null —— 记忆缺失绝不能阻断主任务。
+ */
+function readMemoryGate(opts: ModelToolLoopOptions): MemoryGateResult | null {
+  try {
+    const planText = (opts.initialPlan?.steps ?? []).map((s) => `${s.id} ${s.title}`).join(" ");
+    const query = [
+      opts.user,
+      planText,
+      (opts.initialDisclosed ?? []).join(" "),
+      opts.language ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const result = useMemoryStore().gate(query, { project: opts.root, limit: 3 });
+    if (result.matched) {
+      traceEvent("plan", true, "memory_gate_hits", {
+        count: result.hits.length,
+        kinds: result.hits.map((h) => h.event.kind),
+        fragileFiles: result.fragileFiles,
+      });
+      try {
+        useLogStore().push(
+          "MEMORY",
+          `🛡️ 记忆门禁：命中 ${result.hits.length} 条历史经验，已注入执行前警告（只告警不阻断）`,
+          "warn",
+        );
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+/** 循环收尾时把结果追加进事件日志：成功记 attempt，失败记 issue（下次门禁可召回） */
+function recordLoopMemory(opts: ModelToolLoopOptions, result: ModelToolLoopResult): void {
+  try {
+    if (!result.steps.length || result.stopReason === "canceled") return;
+    const task = oneLine(opts.user, 100);
+    const seq = result.steps
+      .map((s) => s.call.name)
+      .filter((n) => n !== "finish")
+      .slice(0, 8)
+      .join("→");
+    const store = useMemoryStore();
+    if (result.ok) {
+      store.appendEvent("attempt", `任务完成：${task}｜工具：${seq || "无"}`, {
+        project: opts.root,
+        outcome: "succeeded",
+      });
+      return;
+    }
+    if (
+      result.stopReason === "tool_error" ||
+      result.stopReason === "needs_user" ||
+      result.stopReason === "chat_failed" ||
+      result.stopReason === "max_turns"
+    ) {
+      const reason = lastFailedError(result.steps) ?? result.content;
+      store.appendEvent("issue", `任务失败：${task}｜原因：${oneLine(String(reason), 160)}`, {
+        project: opts.root,
+        outcome: "failed",
+      });
+    }
+  } catch {
+    /* 记录失败不影响主流程 */
+  }
+}
+
 /**
  * 驱动模型工具循环。
  * - 模型不再返回 tool_calls → final（ok = 内容非空）；
@@ -241,15 +353,43 @@ function lastFailedError(steps: ModelToolStep[]): string | undefined {
  */
 export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<ModelToolLoopResult> {
   const chat = opts.chat ?? defaultChat;
-  const maxTurns = Math.max(1, Math.min(16, opts.maxTurns ?? 6));
+  // 新任务开始 → 清空上一个任务的桌面授权，绝不跨任务继承
+  resetDesktopGrant();
+  // 第 3 条 · 放宽轮次限制（默认 6→12，硬上限 16→20）：
+  // 无进展才停（failures>=4）已是真正的停止闸，轮次只是「有进展但慢」任务的兜底。
+  // 默认 12 给 write→compile→fix→compile→finish 类流程足够余量，避免在收敛前被掐断。
+  const maxTurns = Math.max(1, Math.min(20, opts.maxTurns ?? 12));
   const maxToolChars = Math.max(500, Math.min(20000, opts.maxToolChars ?? 6000));
   const systemText = opts.disablePlanProtocol
     ? opts.system
     : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
+  // 执行前记忆门禁：命中同类历史失败/修复时注入警告（只告警不阻断）
+  const memoryGate = readMemoryGate(opts);
+  // 第 4 条 · 意图 → MCP 动态挂载：需求命中 PDF/表格/浏览器自动化等高级需求时，
+  // 平台开局就把对应 on-demand 工具自动 load_tool 展开（并入 disclosed），
+  // 模型不必先多花一轮 load_tool，也不用等工具失败后才靠 gap 兜底。
+  // 代码图谱本身由 orchestrator.runMcpIntent 车道接管（平台自装自跑内置 MCP 预设），
+  // 本处只处理社区 MCP 技能路径；未命中则保持原样，绝不额外展开。
+  const mcpMount = mcpMountForIntent(opts.user);
   // 渐进式披露：on-demand 工具只给一行摘要 + 展开指令，完整 schema 由 load_tool 按需拉取。
-  // 已在本轮开局展开（initialDisclosed）的工具不再出现在摘要里，否则提示词会自相矛盾。
-  const disclosed = new Set<string>(opts.initialDisclosed ?? []);
+  // 已在本轮开局展开（initialDisclosed / MCP 自动挂载）的工具不再出现在摘要里。
+  const disclosed = new Set<string>([
+    ...(opts.initialDisclosed ?? []),
+    ...mcpMount.tools,
+  ]);
   const onDemand = onDemandToolSummaries(disclosed);
+  // 自动挂载了社区 MCP 工具时，注入「用户授权流」提示：装插件必须过黄卡，不得绕过。
+  const mcpMountBlock = mcpMount.tools.length
+    ? [
+        "",
+        `【MCP 技能自动挂载 · ${mcpMount.label}】检测到「${mcpMount.label}」需求，已自动展开：${mcpMount.tools.join("、")}。`,
+        "社区 MCP 技能（PDF / 表格 / 浏览器等）需经插件市场接入并**经用户授权**：",
+        "① 先调 dsh_market_search 搜候选（带 task 说明当前任务）；",
+        "② 从候选里精确复制 name 作为 installName 再次调用 → 触发【允许并接入】黄卡，用户允许后才生成 MCP 插件；",
+        "③ 收到 status=installed + pluginId 后，立即调 invoke_plugin 完成原任务（读表格 / 画图 / 抓取 / 解析 PDF 等）。",
+        "严禁绕过授权直接编造结果、严禁把活丢回给用户。",
+      ].join("\n")
+    : "";
   const disclosureBlock = [
     "",
     onDemand
@@ -259,6 +399,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           "需要用到其中某个工具时，先调用 load_tool 展开它的完整参数，再调用该工具；不要凭猜测填参数。",
         ].join("\n")
       : "",
+    mcpMountBlock,
     "【结构化错误铁律】当工具返回 ok:false / success:false 时：",
     "① 优先读 error.context.suggestion 与 error.context.file/line 定位问题并定点修复；",
     "② 禁止在错误信息不明确时盲目重复上一次调用；",
@@ -271,12 +412,29 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   ]
     .filter(Boolean)
     .join("\n");
-  const history = (opts.history ?? [])
+  // 上下文窗口：放宽到最近 20 条 × 每条 6000 字符，并加总量预算保护——
+  // 强模型（Sensenova 6.8 等）能看到更完整的对话脉络；免费小模型也不会因总量过大爆上下文。
+  // 总量超限时从最早一条开始丢弃，保证最新消息完整。
+  const MAX_HISTORY_CHARS = 80_000;
+  const rawHistory = (opts.history ?? [])
     .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim())
-    .slice(-12)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+    .slice(-20)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 6000) }));
+  let historyBudget = 0;
+  let historyStart = rawHistory.length;
+  for (let i = rawHistory.length - 1; i >= 0; i--) {
+    historyBudget += rawHistory[i].content.length;
+    if (historyBudget > MAX_HISTORY_CHARS) break;
+    historyStart = i;
+  }
+  const history = rawHistory.slice(historyStart);
   const messages: ModelMessage[] = [
-    { role: "system", content: `${systemText}${disclosureBlock}` },
+    {
+      role: "system",
+      content: `${systemText}${
+        memoryGate?.warning ? `\n\n${memoryGate.warning}` : ""
+      }${disclosureBlock}`,
+    },
     ...history,
     { role: "user", content: opts.user },
   ];
@@ -296,6 +454,16 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   /** V8.3 能力缺口自动补位：已推过的缺口实体（同一实体只推一次，防打转）+ 总次数 */
   const nudgedGaps = new Set<string>();
   let gapNudges = 0;
+  /** 失败自省引导次数上限（最多 2 次，防止失败反复时刷屏） */
+  let selfReflectNudges = 0;
+  /**
+   * 第 2 条 · Plan-and-Execute 硬强制：
+   * 长指令（先/再/然后）且平台未预置计划时，要求模型先输出 Plan JSON 围栏，
+   * 否则结构化打回一次（不无限打回，避免小模型死循环）。
+   */
+  const planHardEnabled =
+    !((opts.initialPlan?.steps?.length ?? 0) > 0) && isLongInstruction(opts.user);
+  let planHardNudges = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -304,6 +472,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       model: full.model,
       planVersion: full.plan?.version ?? 0,
     });
+    recordLoopMemory(opts, full);
     return full;
   };
 
@@ -334,7 +503,18 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       });
     }
     model = r.model || model;
-    tracker.ingest(r.content ?? "", turn);
+    const planUpdated = tracker.ingest(r.content ?? "", turn);
+    // 第 2 条 · Plan-and-Execute 硬强制：长指令必须先输出 Plan JSON 围栏，否则打回一次。
+    // 模型已输出 plan（tracker.current 有 steps）则本任务不再强制；仍未输出则打回提醒。
+    if (planHardEnabled && planHardNudges < 1) {
+      const hasPlan = (tracker.current?.steps?.length ?? 0) > 0;
+      if (!hasPlan) {
+        planHardNudges++;
+        messages.push({ role: "user", content: PLAN_HARD_REQUIRED_NUDGE });
+        traceEvent("plan", false, "plan_required_nudge", { turn });
+        continue;
+      }
+    }
     // 步骤 3 · Tool Call 救援：免费池小模型常把调用写成围栏 JSON / 半截 JSON / 纯文本，
     // 网关严格解析后 tool_calls 为空。此时先兜底还原，还原不出来才按 final 收尾。
     let calls = r.tool_calls ?? [];
@@ -384,11 +564,18 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
         });
       }
+      // 第 2 条 · 模型刚输出 Plan JSON（无工具调用）：推动它按第一步执行，而非提前 final。
+      // 这是「先规划再动手」的闭环：模型输出计划后，平台明确要求它开始执行第一步。
+      if (planUpdated && (tracker.current?.steps?.length ?? 0) > 0) {
+        messages.push({ role: "user", content: PLAN_READY_NUDGE });
+        continue;
+      }
       // V8.0 无 Tool Calling 降级：这是「模型/网关不支持 function calling」的可靠兜底。
       // 特征：本轮要产出构建物，但模型从第一轮起就一次工具都没调过，却直接吐了代码块。
       // 此前会当成 final(ok=true) 收尾，上层误判「本轮没落盘 → 跳过编译」，任务静默半途而废。
       // 现在明确返回 no_tool_calling，交给调用方的代码块流水线（写盘 → 编译 → 修复）降级完成。
-      if (opts.expectBuild && steps.length === 0 && /```[a-zA-Z0-9_+-]*[ \t]*\r?\n[\s\S]*?```/.test(content)) {
+      // 负向前瞻 (?!plan\b)：排除 ```plan 围栏（那是计划不是代码块），避免纯计划被误判降级。
+      if (opts.expectBuild && steps.length === 0 && /```(?!plan\b)[a-zA-Z0-9_+-]*[ \t]*\r?\n[\s\S]*?```/.test(content)) {
         return done({
           ok: false,
           stopReason: "no_tool_calling",
@@ -419,6 +606,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     });
 
     let pendingGap: CapabilityGap | null = null;
+    // 本轮是否有工具失败：用于失败后「自省引导」（先分析原因再动手）
+    let turnFailed = false;
     for (const c of calls) {
       // 参数容错：半截 JSON / 尾随逗号 / 单引号 / 同义词键（content→code）都先整形一次
       const argText = rescueArguments(c.arguments ?? "", c.name);
@@ -575,6 +764,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         });
       }
       if (!result.ok) {
+        turnFailed = true;
         failures++;
         // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
         // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
@@ -599,7 +789,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           }
         }
       } else {
+        // 第 3 条 · 无进展才停：工具成功 = 有实质进展，重置失败计数与自省引导额度。
+        // 这样只要模型每轮内有一次成功就不停（接近「直到 finish」）；
+        // 仅连续失败（无任何进展）才累计到阈值停止，避免在原地打转。
         failures = 0;
+        selfReflectNudges = 0;
       }
     }
 
@@ -620,6 +814,19 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           entity: pendingGap.entity,
         });
       }
+    }
+
+    // 失败自省引导（区别于 gapNudge）：本轮有工具失败、且未触发能力缺口引导时，
+    // 推一条自省指令，让模型下一轮「先读错误定位根因、说清失败原因与改法、再动手」，
+    // 而不是平台替它重试。最多推 2 次，避免失败反复时刷屏。
+    if (turnFailed && !pendingGap && selfReflectNudges < 2) {
+      selfReflectNudges++;
+      messages.push({
+        role: "user",
+        content:
+          "【失败自省】上一步工具失败了。请先读结构化错误（error.context.suggestion / file / line）定位根因，说清失败原因与下一步改法，再调用工具；禁止不明原因就原样重试或直接放弃。",
+      });
+      traceEvent("tool", false, "self_reflect", { turn });
     }
 
     // 连续 4 次工具失败：模型在原地打转，停止并交给上层降级。

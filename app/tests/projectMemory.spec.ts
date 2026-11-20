@@ -108,6 +108,14 @@ describe("项目记忆 · 注入与沉淀", () => {
     expect(REMEMBER).not.toHaveBeenCalled();
   });
 
+  it("projectFacts 返回当前项目的全部字段（供澄清复用）", () => {
+    const facts = useMemoryStore().projectFacts(ROOT_A);
+    expect(facts.stack).toBe("cpp");
+    expect(facts.entry).toBe("src/main.cpp");
+    expect(facts.stack).not.toBe("python"); // B 项目的值不会混进来
+    expect(useMemoryStore().projectFacts("D:/NoSuchProject")).toEqual({});
+  });
+
   it("落盘抛错不影响主流程", async () => {
     REMEMBER.mockRejectedValueOnce(new Error("disk full"));
     const m = useMemoryStore();

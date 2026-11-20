@@ -27,6 +27,9 @@ import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ModeSwitch from "../common/ModeSwitch.vue";
 
+/** 🎁 福利图标 → 通知 MainLayout 打开扩展中心【Token 福利】Tab */
+const emit = defineEmits<{ "open-welfare": [] }>();
+
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
 for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
   hljs.registerLanguage(name, lang);
@@ -699,6 +702,15 @@ onUnmounted(() => {
               </svg>
               <span class="pill-text">{{ skillLabel }}</span>
             </button>
+            <!-- 🎁 福利领取：打开扩展中心 Token 福利 Tab（每日领取免费 Token、集卡进化） -->
+            <button
+              class="icon welfare"
+              title="🎁 Token 福利：每日领取免费额度、集卡进化（白/蓝/金/闪）"
+              aria-label="Token 福利"
+              @click.stop="emit('open-welfare')"
+            >
+              🎁
+            </button>
           </div>
 
           <div class="bar-right">
@@ -1188,6 +1200,13 @@ onUnmounted(() => {
 }
 .icon:hover, .icon.open { border-color: #3a465c; background: #222a39; }
 .icon.plus { font-size: 15px; font-weight: 700; }
+/* 🎁 福利领取：金色光效，悬停泛金光（区别于普通工具图标） */
+.icon.welfare { font-size: 14px; color: #ffcf6b; }
+.icon.welfare:hover {
+  border-color: rgba(255, 200, 100, 0.55);
+  background: rgba(255, 190, 90, 0.14);
+  box-shadow: 0 0 12px rgba(255, 190, 90, 0.35);
+}
 /* 胶囊：只保留技能下拉，文字超长用省略号，完整名称走 Tooltip */
 .pill {
   display: inline-flex; align-items: center; gap: 6px;

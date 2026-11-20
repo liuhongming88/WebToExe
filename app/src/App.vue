@@ -17,6 +17,7 @@ import { useMemoryStore } from "./stores/memory";
 import { useWebchatStore } from "./stores/webchat";
 import { useCrashCopilotStore } from "./stores/crashCopilot";
 import { useUpgradeCenterStore } from "./stores/upgradeCenter";
+import { useUsageStore } from "./stores/usage";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -125,6 +126,13 @@ onMounted(async () => {
   // 即用户看到的「启动黑屏」。改为这里（DOM 已插入、首帧即将上屏）回执，
   // 后端收到才显示，窗口第一次出现就是有内容的画面。
   revealWindowWhenPainted();
+  // 权限审批级别同步给 Rust 安全网关：完全访问 = 常规动作不再逐条弹确认框
+  // （删除 / 结束进程 / 写注册表仍确认；系统目录由底层路径红线硬拦截）
+  void dev.syncRunPermission().catch(() => {
+    /* 老版本后端无该命令时忽略 */
+  });
+  // 免费/付费路由：Rust 默认只用免费池，启动时恢复用户上次的显式授权选择
+  void useUsageStore().syncPaidRouting();
   // V8.0 启动姿态：技能始终从「自动识别」开始（不恢复上次手动锁定的技能）
   const skills = useSkillsStore();
   if (!skills.isAuto) skills.selectAuto();

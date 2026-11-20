@@ -133,19 +133,15 @@ function toggleAuto() {
   );
 }
 
-// —— 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 ——
-const expandTitle = computed(() => {
-  switch (layout.brainPanelMode) {
-    case 0:
-      return "展开主脑面板：点一下展开思考轨迹（再点切换任务文本框 / 同时展开 / 全部收起）";
-    case 1:
-      return "当前展开思考轨迹：再点一下切换为展开任务文本框";
-    case 2:
-      return "当前展开任务文本框：再点一下同时展开两个面板";
-    default:
-      return "当前两个面板都展开：再点一下全部收起";
-  }
-});
+// —— 底部默认只留网页：指令控制台与日志/轨迹面板都从「更多」菜单手动打开 ——
+function toggleConsoleEntry() {
+  moreOpen.value = false;
+  layout.toggleConsole();
+}
+function toggleBrainEntry() {
+  moreOpen.value = false;
+  layout.toggleBrainPanelVisible();
+}
 
 // —— 截屏 / 选图：直接上传到网页附件区并自动发送 ——
 const capturing = ref(false);
@@ -555,18 +551,6 @@ onUnmounted(() => {
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
          专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标 -->
     <ModeSwitch class="dock-seg" variant="single" />
-    <!-- 主脑面板展开：4 态循环（思考轨迹→任务文本框→同时→都隐藏），默认收起 -->
-    <button
-      class="dk-btn expand"
-      :class="{ on: layout.brainPanelMode > 0 }"
-      :title="expandTitle"
-      @click="layout.cycleBrainPanel()"
-    >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        <path d="M12 4v16" />
-      </svg>
-    </button>
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
@@ -672,6 +656,12 @@ onUnmounted(() => {
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">界面</div>
+        <button class="dk-pop-item" @click="toggleConsoleEntry">
+          {{ layout.consoleOpen ? "⌨ 收起指令控制台" : "⌨ 打开指令控制台" }}
+        </button>
+        <button class="dk-pop-item" @click="toggleBrainEntry">
+          {{ layout.brainPanelMode > 0 ? "🧠 收起任务日志与轨迹" : "🧠 展开任务日志与轨迹" }}
+        </button>
         <button class="dk-pop-item" @click="openUsage">📊 今日免费额度</button>
         <button class="dk-pop-item" @click="toggleTheme">
           {{ theme.isDark ? "🌙 切换到浅色主题" : "☀️ 切换到深色主题" }}
@@ -679,26 +669,6 @@ onUnmounted(() => {
         <button class="dk-pop-item" @click="openGuide">🎓 软件功能引导</button>
       </div>
     </div>
-
-    <!-- 指令控制台开关：控制坞最右端的圆形终端图标。折叠态带呼吸光提示「主脑随时待命」，
-         点一下在底部弹出悬浮指令气泡，再点收起（也支持 5 秒空闲 / 失焦自动休眠） -->
-    <button
-      class="dk-btn console-btn"
-      :class="{ on: layout.consoleOpen }"
-      :aria-expanded="layout.consoleOpen"
-      :title="
-        layout.consoleOpen
-          ? '收起指令控制台（5 秒无输入或点外面会自动收回）'
-          : '打开指令控制台：在这儿给主脑下指令（需求 / 语音 / 装软件 / 编译）'
-      "
-      @click="layout.toggleConsole()"
-    >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="2.5" y="4.5" width="19" height="15" rx="3.5" />
-        <path d="M6.6 9.6 9.6 12l-3 2.4" />
-        <path d="M12.6 14.9h4.6" />
-      </svg>
-    </button>
 
     <!-- 语音实时转写浮标 -->
     <div v-if="listening" class="voice-live">
@@ -814,23 +784,6 @@ onUnmounted(() => {
 }
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .dk-btn.open { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
-.dk-btn.expand.on { background: rgba(110, 168, 254, 0.18); }
-/* 指令控制台开关：折叠态常亮「呼吸光」（边框 + 光晕脉动），提示主脑在这里待命 */
-.dk-btn.console-btn:not(.on) {
-  border-color: rgba(77, 141, 255, 0.45);
-  animation: console-breathe 2.8s ease-in-out infinite;
-}
-@keyframes console-breathe {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(77, 141, 255, 0); border-color: rgba(77, 141, 255, 0.4); }
-  50% { box-shadow: 0 0 12px 2px rgba(77, 141, 255, 0.5); border-color: rgba(120, 175, 255, 0.95); }
-}
-/* 展开态：实线蓝环 + 淡蓝底，一眼看出气泡是它在管 */
-.dk-btn.console-btn.on {
-  border-style: solid;
-  border-color: var(--accent);
-  background: rgba(110, 168, 254, 0.22);
-  box-shadow: 0 0 12px rgba(77, 141, 255, 0.45);
-}
 /* 呼吸灯：悬停时边框与光晕亮度缓慢脉动，如呼吸 */
 @keyframes wte-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }

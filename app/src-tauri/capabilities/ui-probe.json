@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ui-probe",
+  "description": "本地 HTML 产物 UI 验收探针：隐藏 Webview 加载 file:// 页面，仅允许通过 core:event 回传 probe-ui-result，不授予任何自定义命令",
+  "webviews": ["wte-ui-probe"],
+  "local": false,
+  "remote": {
+    "urls": ["file:///*"]
+  },
+  "permissions": ["core:event:default"]
+}

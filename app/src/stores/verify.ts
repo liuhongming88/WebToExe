@@ -290,6 +290,8 @@ export async function acceptBuildWithIntent(opts: {
   /** 本轮实际写入的文件路径（用于判「只贴代码、没落盘」） */
   writtenFiles?: string[];
   uiType?: string;
+  /** 已存在的意图契约（澄清答案契约化）：给了就与执行 prompt 共用同一份 */
+  contract?: IntentContract;
 }): Promise<IntentAcceptance> {
   const base = await acceptBuild({
     root: opts.root,
@@ -300,7 +302,7 @@ export async function acceptBuildWithIntent(opts: {
     launcher: opts.launcher,
   });
 
-  const contract = buildIntentContract(opts.userNeed ?? "", {
+  const contract = opts.contract ?? buildIntentContract(opts.userNeed ?? "", {
     language: opts.language ?? "",
     uiType: opts.uiType ?? "",
   });

@@ -135,12 +135,12 @@ export function scoutBrief(input: ScoutInput): ScoutBrief {
     mode: "pro",
     channel: webHealthy ? "webchat" : "gateway-api",
     taskClass: chat ? "chat" : complex ? "complex" : simple ? "simple" : "simple",
-    // 专业模式默认走网页直线；复杂需求交给主脑决定是否升级到开发者团队
-    route: chat ? "chat-only" : "webchat-pipeline",
+    // 专业模式默认走网页直线；复杂需求给出 dev-team 路线，由主流程征询用户后真升级
+    route: chat ? "chat-only" : complex ? "dev-team" : "webchat-pipeline",
     note: chat
       ? "现在专业模式：用户在闲聊/问问题，直接用网页 AI 正常对话回答，不建项目、不落盘、不编译。"
       : complex
-        ? "现在专业模式（网页白嫖）：这是复杂需求。先用网页 AI 把方案聊清楚，再决定是否升级到开发者团队实操。"
+        ? "现在专业模式（网页白嫖）：这是复杂需求。先问清关键要素并出方案，再由用户确认是否升级到开发者团队实操。"
         : "现在专业模式（网页白嫖）：这是单文件小需求，直接让网页 AI 出码，抓取后编译交付即可。",
     constraints: [
       "不建项目、不落盘、不编译的条件：纯聊天/知识问答",
@@ -149,6 +149,30 @@ export function scoutBrief(input: ScoutInput): ScoutBrief {
     ],
     mustClarify: complex,
   };
+}
+
+/**
+ * 模式判定唯一入口：开发者 > 儿童 > 专业（flow 由调用方显式给）。
+ * 以前 employee 的 @情境 与 agent 主流程各写一套三元表达式，容易出现同一句话两份口径。
+ */
+export function resolvePlatformMode(devEnabled: boolean, kidEnabled: boolean): PlatformMode {
+  return devEnabled ? "dev" : kidEnabled ? "child" : "pro";
+}
+
+/**
+ * 情境简报统一入口：@情境（employee）与主流程（agent）都走这里，
+ * 避免一处漏传 webHealthy、另一处默认 true 导致同一句话给出不同通道建议。
+ */
+export function scoutBriefFor(input: {
+  text: string;
+  devEnabled: boolean;
+  kidEnabled: boolean;
+  webHealthy?: boolean;
+  /** 显式模式（如 flow）优先于开关推导 */
+  mode?: PlatformMode;
+}): ScoutBrief {
+  const mode = input.mode ?? resolvePlatformMode(input.devEnabled, input.kidEnabled);
+  return scoutBrief({ mode, text: input.text, webHealthy: input.webHealthy });
 }
 
 /** 网关健康度（对应 ProviderHealthItem 的最小子集，便于纯函数测试） */
@@ -176,6 +200,18 @@ export function rankProviders(list: ProviderHealthLike[]): ProviderHealthLike[] 
       if (Math.abs(rateDiff) > 0.001) return rateDiff;
       return a.latency_ms - b.latency_ms;
     });
+}
+
+/**
+ * 选择理由（人类可读）：分派日志必须能解释「为什么把活给这个渠道/模型」，
+ * 否则用户只看到结果、不知道平台有没有真的按速度质量在选。
+ */
+export function jobModelReason(p: ProviderHealthLike): string {
+  const name = p.name || p.id;
+  const rate = `${Math.round(p.success_rate * 100)}%`;
+  const lat = p.latency_ms >= 1000 ? `${(p.latency_ms / 1000).toFixed(1)}s` : `${p.latency_ms}ms`;
+  const score = p.score === null ? "-" : String(Math.round(p.score));
+  return `${name}（成功率 ${rate} · 延迟 ${lat} · 健康分 ${score}）`;
 }
 
 export interface JobSpec {
