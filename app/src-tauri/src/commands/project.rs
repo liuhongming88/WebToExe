@@ -544,14 +544,27 @@ pub async fn write_code(
         } else {
             "cpp"
         };
-        if declared != s {
+        // 【语言-扩展名强校验】声明语言与内容语言不一致，一律拒绝写入：
+        // - 真机 11-20 事故：C++ 技能抓到上一轮残留的 HTML，若按内容落盘会写成 index.html，
+        //   C++ 门禁随后报「src 下无 .cpp」，打回语又不说清原因，3 次同错熔断、一次编译都没跑。
+        // - 现在把「cpp 技能抓到 py / python 技能抓到 cpp」同样拦下，由前端生成定点打回语
+        //   （必须点名「你输出/落盘的文件名与语言不匹配，请输出纯 X 并保存为 <入口>」）。
+        // 唯一放行的历史容错：技能残留 html、内容却是纯 C++（技能状态曾残留成 H5，
+        // 此时按 C++ 落盘才是对的，见 cpp_code_written_even_when_skill_says_html）。
+        let legacy_html_skill_cpp_content = declared_html && s == "cpp";
+        if s != declared && !legacy_html_skill_cpp_content {
+            let want_file = match declared {
+                "python" => "src/main.py",
+                "html" => "src/index.html",
+                _ => "src/main.cpp",
+            };
             return Err(AppError::new(
                 "LANG_MISMATCH",
                 format!(
-                    "语言错配：本轮技能要求 {declared}，但抓到的代码内容是 {s}，已拒绝写入（不会把 {s} 存成入口文件）"
+                    "语言错配：本轮技能要求 {declared}（入口 {want_file}），但抓到的代码内容是 {s}，已拒绝写入（绝不把 {s} 存成入口文件）"
                 ),
             )
-            .with_detail(format!("expected={declared};detected={s}")));
+            .with_detail(format!("expected={declared};detected={s};want={want_file}")));
         }
     }
     let is_html = match sniffed {
@@ -4420,6 +4433,30 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             "不应误写成 index.html"
         );
         assert!(r.entry_path.ends_with("main.cpp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 真机 11-20 22:32 回归：C++ 技能抓到上一轮残留的 HTML，
+    /// 必须直接报 LANG_MISMATCH 且不落盘（否则会写成 index.html，C++ 门禁空转 3 次熔断）。
+    #[tokio::test]
+    async fn cpp_skill_rejects_html_content_without_writing() {
+        let dir = std::env::temp_dir().join(format!("wte_langmix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let html = "<!DOCTYPE html><html><body><h1>大屏时钟</h1></body></html>";
+        let err = super::write_code(
+            dir.to_string_lossy().to_string(),
+            html.to_string(),
+            Some("cpp".to_string()),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "LANG_MISMATCH");
+        assert!(
+            !dir.join("src/index.html").is_file() && !dir.join("src/main.cpp").is_file(),
+            "语言错配时不得写入任何入口文件"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

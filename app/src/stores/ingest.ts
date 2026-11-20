@@ -211,6 +211,41 @@ export const useIngestStore = defineStore("ingest", {
         if ((e as { code?: string } | null)?.code === "DIFF_FALLBACK_FULL") {
           return `补丁未能应用：${errMsg(e)}`;
         }
+        // 【D1 语言一致性闭环】技能声明的语言与抓到代码的内容语言不一致时，后端拒绝落盘
+        // （LANG_MISMATCH）。这里直接把定点纠错打回网页 AI：点明「输出/落盘的文件名和语言
+        // 不匹配 + 必须保存为哪个入口」，而不是让 C++ 门禁在 src/ 没有 .cpp 上空转 3 次熔断。
+        if ((e as { code?: string } | null)?.code === "LANG_MISMATCH") {
+          const msg = errMsg(e);
+          const detail = String((e as { detail?: string } | null)?.detail ?? "");
+          const detected =
+            /detected=([a-z]+)/.exec(detail)?.[1] ?? /内容是\s*([a-z]+)/.exec(msg)?.[1] ?? "其它语言";
+          const wantFile =
+            /want=([^;\s]+)/.exec(detail)?.[1] ??
+            (/入口\s*(src\/[A-Za-z0-9_.-]+)/.exec(msg)?.[1] || "");
+          const sk = useSkillsStore();
+          const langName =
+            sk.language === "python" ? "纯 Python" : sk.language === "html" ? "纯 HTML" : "纯 C++";
+          const fence = sk.language === "python" ? "python" : sk.language === "html" ? "html" : "cpp";
+          const entry =
+            wantFile ||
+            (sk.language === "python"
+              ? "src/main.py"
+              : sk.language === "html"
+                ? "src/index.html"
+                : "src/main.cpp");
+          const prompt = [
+            `【语言错配】你刚才输出/落盘的文件名和语言不匹配：本轮要求 ${langName}（入口 ${entry}），实际抓到的内容是 ${detected}。`,
+            `请必须输出纯 ${langName === "纯 C++" ? "C++" : langName.replace("纯 ", "")} 代码，只给一个 \`\`\`${fence} 代码块，保存为 ${entry}；`,
+            "不要输出 HTML 文档、不要复用上一轮残留的代码、不要解释、不要省略。",
+          ].join("\n");
+          try {
+            // 复用统一的打回通道（含熔断计数 + 网页输入框残留自愈）
+            await useAgentStore().rejectToWeb(prompt, "语言错配打回");
+          } catch {
+            /* 打回通道异常不阻断：下方返回文案仍会提示用户手动重发 */
+          }
+          return `语言错配已拦截（抓到的不是 ${langName}），未写盘、未编译，已打回网页 AI 要求重写为 ${entry}`;
+        }
         return errMsg(e);
       } finally {
         this.applying = false;
