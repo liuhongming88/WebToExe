@@ -161,7 +161,7 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
       task.startedAt = Date.now();
       task.error = undefined;
       this.record(session, task, "event", `${task.employeeName} 开始独立交付${task.dependsOn.length ? `（上游 ${task.dependsOn.join("、")} 已完成）` : ""}`);
-      log.push("ORCHESTRATOR", `🤝 ${task.employeeName} 开始协作子任务 ${task.id}`, "info");
+      log.push("ORCHESTRATOR", `${task.employeeName} 开始协作子任务 ${task.id}`, "info");
       try {
         const review = task.id === REVIEW_TASK_ID;
         const conflicts = detectConflicts(session.tasks);
@@ -192,14 +192,14 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
         session.conflicts = detectConflicts(session.tasks);
         log.push(
           "ORCHESTRATOR",
-          `🤝 ${task.employeeName} 已交付：${task.output.contractOk ? "契约通过" : "契约待修"} · ${task.output.verdict}`,
+          `${task.employeeName} 已交付：${task.output.contractOk ? "契约通过" : "契约待修"} · ${task.output.verdict}`,
           task.output.contractOk ? "ok" : "warn",
         );
       } catch (e) {
         task.status = "failed";
         task.error = errMsg(e).slice(0, 1000);
         this.record(session, task, "event", `交付失败：${task.error}`);
-        log.push("ORCHESTRATOR", `🤝 ${task.employeeName} 协作失败：${task.error}`, "err");
+        log.push("ORCHESTRATOR", `${task.employeeName} 协作失败：${task.error}`, "err");
       } finally {
         task.finishedAt = Date.now();
         session.updatedAt = Date.now();
@@ -234,7 +234,7 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
       }
       this.record(session, null, "event", `协作开始：${session.tasks.length - 1} 路独立交付，独立仲裁依赖全部前序节点`);
       const log = useLogStore();
-      log.push("ORCHESTRATOR", `🤝 团队协作启动：${session.goal.slice(0, 100)}`, "info");
+      log.push("ORCHESTRATOR", `团队协作启动：${session.goal.slice(0, 100)}`, "info");
 
       const limiter = createLimiter(MAX_PARALLEL_CALLS);
       const launched = new Map<string, Promise<void>>();
@@ -277,7 +277,7 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
           topic: "独立仲裁确认的冲突",
           employees: [review?.employeeName ?? "独立仲裁"],
           detail,
-          resolution: review.output?.recommendation,
+          resolution: review?.output?.recommendation,
         }));
         session.conflicts = [...detected, ...declared].slice(0, 20);
         if (session.conflicts.length && review?.output) {
@@ -290,7 +290,7 @@ export const useTeamCollaborationStore = defineStore("teamCollaboration", {
         this.record(session, null, "event", `协作结束：${session.status} · 冲突 ${session.conflicts.length} 项 · 共享记录 ${session.blackboard.length} 条`);
         log.push(
           "ORCHESTRATOR",
-          `🤝 团队协作${session.status === "done" ? "完成" : session.status === "partial" ? "部分完成" : "失败"}：${session.conflicts.length} 项冲突已明示`,
+          `团队协作${session.status === "done" ? "完成" : session.status === "partial" ? "部分完成" : "失败"}：${session.conflicts.length} 项冲突已明示`,
           session.status === "done" ? "ok" : session.status === "partial" ? "warn" : "err",
         );
       } catch (e) {

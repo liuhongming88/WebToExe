@@ -7,6 +7,8 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { nameAlias, useEmployeeStore, type EmployeeMeta } from "../../stores/employee";
 import { useToastStore } from "../../stores/toast";
 import { useTeamWorkStore } from "../../stores/teamWork";
+import { useTeamCollaborationStore } from "../../stores/teamCollaboration";
+import type { CollaborationSession, CollaborationTask, CollaborationTaskStatus } from "../../utils/teamCollaboration";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useDevmodeStore } from "../../stores/devmode";
 
@@ -19,6 +21,7 @@ interface WorkerRow {
 const employee = useEmployeeStore();
 const toast = useToastStore();
 const teamWork = useTeamWorkStore();
+const collab = useTeamCollaborationStore();
 const queue = useTaskQueueStore();
 const dev = useDevmodeStore();
 
@@ -29,6 +32,110 @@ const workAgent = ref("");
 const workText = ref("");
 const workSeq = ref(0);
 const workBoard = computed(() => teamWork.board);
+
+// ---- 专家 / AI 员工协作室：只读子任务真实并行，最终写盘仍回主流水线 ----
+const collabGoal = ref("");
+const collabSelected = ref<string[]>([]);
+const collabInstructions = ref<Record<string, string>>({});
+const collabBusy = ref(false);
+const collabViewId = ref("");
+const collabSession = computed(() =>
+  collab.sessions.find((s) => s.id === collabViewId.value) ?? collab.active,
+);
+const collabBoard = computed(() => collabSession.value?.blackboard.slice(-30) ?? []);
+const collabDoneCount = computed(() =>
+  collabSession.value?.tasks.filter((t) => t.status === "done" || t.status === "failed" || t.status === "skipped").length ?? 0,
+);
+
+function canCollaborate(m: EmployeeMeta): boolean {
+  return (m.kind === "agent" || m.kind === "expert") &&
+    m.id !== "orchestrator_agent" && m.id !== "reviewer_agent";
+}
+
+function toggleCollab(id: string) {
+  if (collabSelected.value.includes(id)) {
+    collabSelected.value = collabSelected.value.filter((x) => x !== id);
+    return;
+  }
+  if (collabSelected.value.length >= 4) {
+    toast.push("一个协作单最多 4 位员工；请拆成另一个协作单", 3500);
+    return;
+  }
+  collabSelected.value = [...collabSelected.value, id];
+}
+
+function collabName(id: string): string {
+  return employee.all.find((e) => e.id === id)?.name ?? id;
+}
+
+function viewCollab(id: string) {
+  collabViewId.value = id;
+  collab.select(id);
+}
+
+const COLLAB_TASK_LABEL: Record<CollaborationTaskStatus, string> = {
+  queued: "等待上游",
+  running: "执行中",
+  done: "已交付",
+  failed: "失败",
+  skipped: "已跳过",
+};
+
+function collabTaskLabel(task: CollaborationTask): string {
+  return task.status === "queued" && !task.dependsOn.length ? "可并行" : COLLAB_TASK_LABEL[task.status];
+}
+
+function collabStatusLabel(session: CollaborationSession): string {
+  return { draft: "待启动", running: "协作中", done: "已完成", partial: "部分完成", failed: "失败" }[session.status];
+}
+
+async function startCollaboration() {
+  const goal = collabGoal.value.trim();
+  if (!goal) {
+    toast.push("先写清这次团队协作的总目标", 3500);
+    return;
+  }
+  if (collabSelected.value.length < 2) {
+    toast.push("至少在员工名单中选择 2 位「协作」成员", 3500);
+    return;
+  }
+  const members = collabSelected.value.flatMap((id) => {
+    const e = employee.all.find((x) => x.id === id);
+    return e && e.kind !== "plugin"
+      ? [{ id: e.id, name: e.name, kind: e.kind, role: e.role, persona: e.persona, inputs: e.inputs, outputs: e.outputs, skills: e.skills }]
+      : [];
+  });
+  const session = collab.create(goal, members, collabInstructions.value);
+  if (!session) {
+    toast.push("协作单创建失败，请检查成员与任务内容", 4000);
+    return;
+  }
+  collabViewId.value = session.id;
+  collabBusy.value = true;
+  try {
+    const done = await collab.run(session.id);
+    toast.push(
+      done?.status === "done" ? "团队协作完成，独立仲裁与共享记录已入库" : "协作未全部通过，请查看失败节点与冲突记录",
+      4500,
+    );
+  } finally {
+    collabBusy.value = false;
+  }
+}
+
+async function executeCollaboration() {
+  const session = collabSession.value;
+  if (!session?.summary || session.status === "running") return;
+  const prompt = [
+    "【团队协作已完成，以下结论来自独立专家交付与第三方仲裁】",
+    `【原始需求】${session.goal}`,
+    session.summary,
+    "请把汇总结论作为执行依据继续完成真实写码、构建与验证；冲突未解决或证据不足的地方不得谎称已完成。",
+  ].join("\n\n");
+  const { useOrchestratorStore } = await import("../../stores/orchestrator");
+  const ok = await useOrchestratorStore().dispatch(prompt);
+  toast.push(ok ? "汇总结论已交回执行流水线（写盘与编译保持串行）" : "执行流水线未受理，请查看日志", 4000);
+}
 
 async function assignWork() {
   const agent = workAgent.value.trim();
@@ -140,8 +247,14 @@ const layerCount = computed(() => {
   return c;
 });
 
-/** 状态灯：P0 静态口径（在岗 / 待命 / 已注册 / 空闲），P1 接调度后按 busy/blocked 刷新 */
-function lampOf(layer?: string): { text: string; cls: string } {
+/** 状态灯：协作运行时显示真实任务状态，其余时间保留组织在岗口径 */
+function lampOf(layer?: string, employeeId = ""): { text: string; cls: string } {
+  const activeRun = collab.sessions.find((s) => s.status === "running");
+  const task = activeRun?.tasks.find((t) => t.employeeId === employeeId);
+  if (task?.status === "running") return { text: "协作中", cls: "busy" };
+  if (task?.status === "done") return { text: "已交付", cls: "on" };
+  if (task?.status === "failed") return { text: "失败", cls: "fault" };
+  if (task?.status === "queued") return { text: "等待上游", cls: "standby" };
   if (layer === "L0") return { text: "在岗", cls: "on" };
   if (layer === "L1") return { text: "在岗", cls: "on" };
   if (layer === "L2") return { text: "待命", cls: "standby" };
@@ -228,6 +341,116 @@ onMounted(async () => {
       </span>
     </div>
 
+    <!-- 真正的并行协作：独立交付 → 共享黑板 → 第三方仲裁 → 单写者执行 -->
+    <div class="collab-desk">
+      <div class="desk-head">
+        <span class="desk-who">专家协作室</span>
+        <span class="desk-tip">2–4 位员工独立并行 · 结构化交付 · 质检仲裁 · 黑板留痕</span>
+        <span class="spacer"></span>
+        <span v-if="collabSession" class="collab-session-state" :class="collabSession.status">
+          {{ collabStatusLabel(collabSession) }}
+        </span>
+      </div>
+      <textarea
+        v-model="collabGoal"
+        class="desk-input"
+        rows="2"
+        placeholder="写清团队要共同解决的总目标，例如：审查这个数据大屏方案，分别给出需求验收与安全风险，最后形成统一实施计划"
+      />
+      <div class="collab-picker">
+        <span class="collab-label">协作成员 {{ collabSelected.length }}/4</span>
+        <button
+          v-for="id in collabSelected"
+          :key="id"
+          class="collab-member-chip"
+          title="移出协作单"
+          @click="toggleCollab(id)"
+        >
+          {{ collabName(id) }} ×
+        </button>
+        <span v-if="!collabSelected.length" class="collab-hint">在下方 L1 / L2 员工行点击「协作」加入；质检部长自动作为独立仲裁</span>
+      </div>
+      <div v-for="id in collabSelected" :key="`assignment-${id}`" class="collab-assignment">
+        <span>{{ collabName(id) }}</span>
+        <input
+          v-model="collabInstructions[id]"
+          :placeholder="`分给${collabName(id)}的独立子任务；留空则按岗位职责围绕总目标交付`"
+        />
+      </div>
+      <div class="desk-actions">
+        <span class="desk-tip">并行仅用于只读分析 / 设计 / 评审；不会并发写盘或编译</span>
+        <span class="spacer"></span>
+        <button class="desk-btn" :disabled="collabBusy || collab.running" @click="startCollaboration">
+          {{ collabBusy ? "团队协作中…" : "启动并行协作" }}
+        </button>
+      </div>
+
+      <div v-if="collabSession" class="collab-session">
+        <div class="collab-session-head">
+          <strong>{{ collabSession.id }}</strong>
+          <span>{{ collabDoneCount }}/{{ collabSession.tasks.length }} 节点已收敛</span>
+          <span class="spacer"></span>
+          <select v-if="collab.sessions.length > 1" v-model="collabViewId" @change="viewCollab(collabViewId)">
+            <option v-for="s in collab.sessions" :key="s.id" :value="s.id">{{ s.id }} · {{ collabStatusLabel(s) }}</option>
+          </select>
+        </div>
+        <div class="collab-progress">
+          <i :style="{ width: `${(collabDoneCount / collabSession.tasks.length) * 100}%` }"></i>
+        </div>
+        <div class="collab-goal">{{ collabSession.goal }}</div>
+
+        <div class="collab-tasks">
+          <div v-for="task in collabSession.tasks" :key="task.id" class="collab-task" :class="task.status">
+            <div class="collab-task-head">
+              <strong>{{ task.id }} · {{ task.employeeName }}</strong>
+              <span class="collab-task-state" :class="task.status">{{ collabTaskLabel(task) }}</span>
+            </div>
+            <div class="collab-task-meta">
+              {{ task.dependsOn.length ? `DAG 上游：${task.dependsOn.join("、")}` : "独立节点：可与其他成员并行" }}
+              · 契约：{{ task.expectedOutputs.join(" / ") }}
+            </div>
+            <div class="collab-task-instruction">{{ task.instruction }}</div>
+            <div v-if="task.error" class="collab-error">{{ task.error }}</div>
+            <div v-if="task.output" class="collab-output">
+              <p>{{ task.output.summary }}</p>
+              <details>
+                <summary>查看交付、证据与风险</summary>
+                <pre>{{ task.output.deliverable }}</pre>
+                <div class="collab-evidence">证据：{{ task.output.evidence.join("；") || "未提供（待验证）" }}</div>
+                <div v-if="task.output.risks.length" class="collab-error">风险：{{ task.output.risks.join("；") }}</div>
+              </details>
+              <div class="collab-verdict" :class="{ invalid: !task.output.contractOk }">
+                {{ task.output.verdict }} · {{ Math.round(task.output.confidence * 100) }}%
+                · {{ task.output.contractOk ? "交付契约通过" : `契约待修：${task.output.contractIssues.join("、")}` }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="collabSession.conflicts.length" class="collab-conflicts">
+          <strong>冲突仲裁（{{ collabSession.conflicts.length }}）</strong>
+          <div v-for="conflict in collabSession.conflicts" :key="conflict.id" class="collab-conflict">
+            <span>{{ conflict.topic }}：{{ conflict.detail }}</span>
+            <em v-if="conflict.resolution">仲裁建议：{{ conflict.resolution }}</em>
+          </div>
+        </div>
+
+        <div v-if="collabSession.summary" class="collab-summary">
+          <strong>统一汇总</strong>
+          <pre>{{ collabSession.summary }}</pre>
+          <button class="desk-btn" :disabled="collab.running" @click="executeCollaboration">按汇总结论进入执行流水线</button>
+        </div>
+
+        <details class="collab-blackboard">
+          <summary>共享黑板（最近 {{ collabBoard.length }} 条，重启后保留）</summary>
+          <div v-for="entry in collabBoard" :key="entry.seq" class="collab-board-entry">
+            <span>#{{ entry.seq }} · {{ entry.authorName }} · {{ entry.kind }}</span>
+            <pre>{{ entry.text }}</pre>
+          </div>
+        </details>
+      </div>
+    </div>
+
     <div v-for="g in groups" :key="g.id" class="team-layer">
       <div class="team-layer-head">
         <span class="team-layer-icon">{{ g.icon }}</span>
@@ -258,7 +481,7 @@ onMounted(async () => {
       <!-- L0/L1/L2/L4 员工 -->
       <div v-else class="team-rows">
         <div v-for="m in g.members" :key="m.id" class="team-row">
-          <span class="team-lamp" :class="lampOf(m.layer).cls"></span>
+          <span class="team-lamp" :class="lampOf(m.layer, m.id).cls"></span>
           <span class="team-name">{{ m.name }}</span>
           <span class="team-dept">{{ displayDept(m) }}</span>
           <span class="team-role" :title="m.role || ''">{{ m.role || "—" }}</span>
@@ -276,6 +499,15 @@ onMounted(async () => {
           </span>
           <span class="team-tail">
             <button
+              v-if="canCollaborate(m)"
+              class="team-summon"
+              :class="{ selected: collabSelected.includes(m.id) }"
+              :title="collabSelected.includes(m.id) ? '移出并行协作单' : '加入并行协作单'"
+              @click="toggleCollab(m.id)"
+            >
+              {{ collabSelected.includes(m.id) ? "已选" : "协作" }}
+            </button>
+            <button
               v-if="m.layer === 'L2'"
               class="team-summon"
               :title="`选中「${m.name}」并写任务召唤`"
@@ -283,7 +515,7 @@ onMounted(async () => {
             >
               召唤
             </button>
-            <span class="team-lamp-text" :class="lampOf(m.layer).cls">{{ lampOf(m.layer).text }}</span>
+            <span class="team-lamp-text" :class="lampOf(m.layer, m.id).cls">{{ lampOf(m.layer, m.id).text }}</span>
           </span>
         </div>
         <div v-if="!g.members.length" class="team-empty">本层暂无员工</div>
@@ -321,10 +553,10 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- 并行派活：把活分给具体员工；认领表保证同一件活只有一个负责人 -->
+    <!-- 责任派活：认领表保证同一件活只有一个负责人，执行保持串行 -->
     <div class="work-desk">
       <div class="desk-head">
-        <span class="desk-who">🧩 并行派活</span>
+        <span class="desk-who">责任派活（串行执行）</span>
         <span class="desk-tip">同一件活只允许一位负责人 · 执行由队列串行推进</span>
       </div>
       <div class="work-row">
@@ -356,8 +588,8 @@ onMounted(async () => {
     </div>
 
     <div class="team-foot">
-      P0 状态灯为静态口径（在岗 / 待命 / 空闲），调度器按 busy / blocked / faulted 刷新后改为实时。
-      「并行派活」会同时写入责任认领与执行队列；执行串行是有意设计，避免并发编译打爆机器。
+      协作运行时状态灯显示真实的协作中 / 已交付 / 失败。专家协作室并行处理只读交付；
+      责任派活与最终写盘、编译仍由单写者流水线串行推进，避免多人同时改坏同一项目。
     </div>
   </div>
 </template>
@@ -503,6 +735,13 @@ onMounted(async () => {
 .team-lamp.standby {
   background: #f59e0b;
 }
+.team-lamp.busy {
+  background: #60a5fa;
+  box-shadow: 0 0 7px rgba(96, 165, 250, 0.65);
+}
+.team-lamp.fault {
+  background: #ef4444;
+}
 .team-lamp.idle {
   background: #4b5563;
 }
@@ -518,6 +757,12 @@ onMounted(async () => {
 }
 .team-lamp-text.standby {
   color: #fbbf24;
+}
+.team-lamp-text.busy {
+  color: #93c5fd;
+}
+.team-lamp-text.fault {
+  color: #fca5a5;
 }
 .team-lamp-text.idle {
   color: #6b7280;
@@ -603,6 +848,11 @@ onMounted(async () => {
   background: rgba(139, 92, 246, 0.3);
   color: #fff;
 }
+.team-summon.selected {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.15);
+}
 
 /* ---- 专家召唤台（原专家中心并入） ---- */
 .expert-desk {
@@ -641,7 +891,293 @@ onMounted(async () => {
 .spacer {
   flex: 1;
 }
-/* 并行派活 */
+/* ---- 专家协作室：DAG 进度、独立交付、冲突与黑板 ---- */
+.collab-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid rgba(96, 165, 250, 0.34);
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.96), rgba(17, 24, 39, 0.88));
+}
+.collab-session-state,
+.collab-task-state {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border: 1px solid #374151;
+  border-radius: 999px;
+  color: #9ca3af;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.collab-session-state.running,
+.collab-task-state.running {
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.5);
+  background: rgba(59, 130, 246, 0.12);
+}
+.collab-session-state.done,
+.collab-task-state.done {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+.collab-session-state.partial,
+.collab-task-state.queued {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.collab-session-state.failed,
+.collab-task-state.failed {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.collab-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.collab-label {
+  color: #93c5fd;
+  font-size: 11px;
+  font-weight: 700;
+}
+.collab-hint {
+  color: #6b7280;
+  font-size: 11px;
+}
+.collab-member-chip {
+  padding: 2px 8px;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #bfdbfe;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.collab-member-chip:hover {
+  border-color: #60a5fa;
+  color: #fff;
+}
+.collab-assignment {
+  display: grid;
+  grid-template-columns: minmax(100px, 160px) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.collab-assignment > span {
+  overflow: hidden;
+  color: #d1d5db;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collab-assignment input,
+.collab-session-head select {
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid #374151;
+  border-radius: 7px;
+  outline: none;
+  background: #111827;
+  color: #d1d5db;
+  font-size: 11px;
+}
+.collab-assignment input:focus,
+.collab-session-head select:focus {
+  border-color: #60a5fa;
+}
+.collab-session {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #293244;
+}
+.collab-session-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #8b93a7;
+  font-size: 10.5px;
+}
+.collab-session-head strong {
+  color: #bfdbfe;
+  font-size: 11px;
+}
+.collab-progress {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #1f2937;
+}
+.collab-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  transition: width 0.25s ease;
+}
+.collab-goal {
+  color: #d1d5db;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.collab-tasks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.collab-task {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #2b3445;
+  border-radius: 8px;
+  background: rgba(17, 24, 39, 0.72);
+}
+.collab-task.running {
+  border-color: rgba(96, 165, 250, 0.55);
+}
+.collab-task.failed {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.collab-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.collab-task-head strong {
+  overflow: hidden;
+  color: #e5e7eb;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collab-task-meta {
+  margin-top: 5px;
+  color: #6f7d95;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.collab-task-instruction {
+  margin-top: 5px;
+  color: #9ca3af;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.collab-output {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid #263044;
+}
+.collab-output p {
+  margin: 0 0 5px;
+  color: #d1d5db;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.collab-output summary,
+.collab-blackboard summary {
+  color: #93c5fd;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.collab-output pre,
+.collab-summary pre,
+.collab-board-entry pre {
+  max-height: 260px;
+  margin: 7px 0;
+  overflow: auto;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.collab-evidence {
+  color: #86efac;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.collab-verdict {
+  margin-top: 6px;
+  color: #86efac;
+  font-size: 10px;
+}
+.collab-verdict.invalid,
+.collab-error {
+  margin-top: 5px;
+  color: #fca5a5;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.collab-conflicts,
+.collab-summary {
+  padding: 9px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 8px;
+  background: rgba(120, 53, 15, 0.09);
+}
+.collab-conflicts > strong,
+.collab-summary > strong {
+  color: #fcd34d;
+  font-size: 11px;
+}
+.collab-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  color: #d1d5db;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.collab-conflict em {
+  color: #a7f3d0;
+  font-style: normal;
+}
+.collab-summary {
+  border-color: rgba(34, 197, 94, 0.28);
+  background: rgba(6, 78, 59, 0.09);
+}
+.collab-summary .desk-btn {
+  margin-top: 4px;
+}
+.collab-blackboard {
+  padding: 8px 10px;
+  border: 1px solid #293244;
+  border-radius: 8px;
+}
+.collab-board-entry {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid #232b3a;
+}
+.collab-board-entry > span {
+  color: #8b93a7;
+  font-size: 10px;
+}
+.collab-board-entry pre {
+  max-height: 180px;
+  margin-bottom: 0;
+}
+@media (max-width: 980px) {
+  .collab-tasks {
+    grid-template-columns: 1fr;
+  }
+  .collab-assignment {
+    grid-template-columns: 110px minmax(0, 1fr);
+  }
+}
+
+/* 责任派活（串行） */
 .work-desk {
   display: flex;
   flex-direction: column;

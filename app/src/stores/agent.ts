@@ -99,7 +99,7 @@ import { useMemoryStore } from "./memory";
 import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
-import { pickSkill } from "./skillAgent";
+import { pickSkill, selectSkillWithModel } from "./skillAgent";
 import {
   lintSkillsText,
   lintSummary,
@@ -2090,7 +2090,9 @@ export const useAgentStore = defineStore("agent", {
       // 需求已由用户发出，主脑不重发；但 skills.language 决定落盘校验（C++/HTML）
       // 与打回重写的协议约束。缺失会导致「大屏/看板」被残留 C++ 技能误判成
       // PROJECT_NO_SOURCE（A1），贪吃蛇同理无法 100% 锁定 C++ 技能协议（方案 B）。
-      await this.routeSkill(clarified);
+      const routed = await this.routeSkill(clarified);
+      if (routed === null) return;
+      this.originalRequirement = routed;
       // 新需求另开项目：上一轮已成功产出、当前又是平台自动建的目录 → 静默新建一个
       {
         const project = useProjectStore();
@@ -2634,13 +2636,13 @@ export const useAgentStore = defineStore("agent", {
 
     /**
      * 🧠 V8.5 routeSkill：意图识别统一走 analyzeIntent（纯函数，requirement.ts 里），
-     * 本函数只做分派（按当前模式分流 + 技能挂载）。
+     * 本函数负责分派（按当前模式分流 + 模型/规则技能选择 + 技能挂载）。
      * 3 模式（儿童/专业/开发者）共享一份识别逻辑，区别仅在分派：
      *   - 儿童模式 → 强制 kid_game_ui（识别结果无关）
      *   - 专业版（自动）→ analyzeIntent.mode 决定挂什么 skill + onUserPrompt 里决定走哪条 AI 通道
      *   - 开发者模式 → analyzeIntent.mode="developer" 的直接走本地直连
      */
-    async routeSkill(requirement: string): Promise<void> {
+    async routeSkill(requirement: string, modelAssist = true): Promise<string | null> {
       const skills = useSkillsStore();
       const log = useLogStore();
       await skills.ensure();
@@ -2659,16 +2661,16 @@ export const useAgentStore = defineStore("agent", {
 
       // ── 模式分派：儿童模式硬拦（优先一切） ──
       if (useKidmodeStore().enabled) {
-        if (!available.includes("kid_game_ui")) return;
-        if (skills.current === "kid_game_ui") return;
+        if (!available.includes("kid_game_ui")) return requirement;
+        if (skills.current === "kid_game_ui") return requirement;
         const err = await skills.applyAuto("kid_game_ui");
-        if (err) { log.push("SKILL", `儿童模式强制挂载失败：${err}`, "err"); return; }
+        if (err) { log.push("SKILL", `儿童模式强制挂载失败：${err}`, "err"); return requirement; }
         log.push("SKILL", "👦 儿童模式：已强制挂载「儿童游戏界面（马卡龙果冻风 H5）」", "ok");
-        return;
+        return requirement;
       }
 
       // 手动模式：用户锁了技能，不做识别
-      if (!skills.isAuto) return;
+      if (!skills.isAuto) return requirement;
 
       // ── 调统一意图分析（纯函数，零副作用） ──
       const intent = analyzeIntent(requirement, available);
@@ -2680,17 +2682,17 @@ export const useAgentStore = defineStore("agent", {
       if (intent.layer === "L1 OS硬拦" && !devmode.enabled) {
         log.push("SKILL", `🛑 阻断：${intent.reason}`, "warn");
         // 注意：onUserPrompt 开头会弹 dialog 让用户切开发者模式；routeSkill 不直接切，留给 UI 决策
-        return;
+        return requirement;
       }
       // 混合任务（代码 + OS 操作）：网页 AI 只能做代码那一半，必须走开发者模式才能闭环
       if (intent.mode === "hybrid" && !devmode.enabled) {
         log.push("SKILL", `🛑 混合任务需要开发者模式：${intent.reason}`, "warn");
-        return;
+        return requirement;
       }
       // 知识技能（书籍 → 技能）：要读本地 PDF/EPUB 并按章写文件，网页 AI 做不到
       if (intent.skill === "book_to_skill" && !devmode.enabled) {
         log.push("SKILL", "📚 书籍/文档 → 技能：需要开发者模式（本地文件读写 + 章节抽取），请切换后发送。", "warn");
-        return;
+        return requirement;
       }
 
       // ── 分派：按 intent.mode + intent.skill 挂载技能 ──
@@ -2701,11 +2703,63 @@ export const useAgentStore = defineStore("agent", {
 
       if (!intent.skill) {
         // 没命中技能（可能是 L2 网页 AI 硬拦、或者分析结果没有匹配的可用技能）
-        return;
+        return requirement;
+      }
+
+      let target = intent.skill;
+      // G11：明确语言/框架的 L3 硬锁不动；跨域与弱兜底才让模型做语义仲裁。
+      if (modelAssist && available.length > 1 && /^(L4|L5)/.test(intent.layer)) {
+        const fallbackConfidence = intent.layer.startsWith("L4") ? 0.86 : 0.35;
+        const decision = await selectSkillWithModel(
+          requirement,
+          skills.list.map((s) => ({
+            name: s.name,
+            title: s.title,
+            description: s.description,
+            language: s.language,
+          })),
+          { name: target, reason: intent.reason, score: fallbackConfidence * 100 },
+          async (messages, maxTokens) => {
+            const r = await api.chatWithTools(messages, [], maxTokens);
+            if (!r.ok) throw new Error(r.note || "网关未返回技能选择");
+            return r.content;
+          },
+          { fallbackConfidence },
+        );
+        log.push(
+          "SKILL",
+          `${decision.source === "model" ? "🤖 模型技能仲裁" : "🧭 规则技能兜底"}：` +
+            `${decision.pick?.name ?? "未选择"} · 置信度 ${Math.round(decision.confidence * 100)}%` +
+            (decision.notice ? ` · ${decision.notice}` : ""),
+          decision.needsClarify || decision.notice ? "warn" : "info",
+        );
+
+        if (decision.needsClarify) {
+          const question = decision.clarifyQuestion || "你希望使用哪种技术栈或交付形态？";
+          this.clarifyPayload = {
+            id: "",
+            question,
+            dims: [{ label: "技能路由", val: Math.round(decision.confidence * 100) }],
+          };
+          this.clarifyPending = true;
+          const choice = await new Promise<string | null>((resolve) => {
+            this.clarifyResolve = resolve;
+          });
+          this.clarifyPending = false;
+          this.clarifyResolve = null;
+          this.clarifyPayload = null;
+          if (!choice) return null;
+          const clarified = `${choice}\n原始需求：${requirement}`;
+          this.originalRequirement = clarified;
+          await reqStore.analyze(clarified);
+          log.push("SKILL", "已按用户澄清重新判定技能，本轮不再重复追问", "ok");
+          // 用户已经定方向：第二轮只走确定性规则，避免模型反复低置信度形成提问死循环。
+          return await this.routeSkill(clarified, false);
+        }
+        target = decision.pick?.name ?? target;
       }
 
       // Qt 环境降级
-      let target = intent.skill;
       if (target === "cpp_qt" && reqStore.qtUnavailable && available.includes("cpp_gui")) {
         log.push("SKILL", "未配置 Qt 环境，已自动降级为 Win32 原生 GUI（可在「设置 → 环境向导」配置 Qt）", "warn");
         target = "cpp_gui";
@@ -2714,10 +2768,11 @@ export const useAgentStore = defineStore("agent", {
       if (target === skills.current) {
         skills.detected = target;
         log.push("SKILL", `🎯 技能调度 Agent：继续沿用「${skillDisplay(target)}」。`);
-        return;
+        return requirement;
       }
       const err = await skills.applyAuto(target);
       log.push("SKILL", err ? `🎯 切换技能失败：${err}` : `🎯 已自动切换技能：${skillDisplay(target)}。`, err ? "err" : "ok");
+      return requirement;
     },
 
     /**
@@ -2865,7 +2920,9 @@ export const useAgentStore = defineStore("agent", {
         if (clarified === null) return false;
         text = clarified;
         // 发送前先按技能模式路由（自动识别 / 手动锁定），必须在拼 Prompt 之前完成
-        await this.routeSkill(text);
+        const routed = await this.routeSkill(text);
+        if (routed === null) return false;
+        text = routed;
         requirement.applyLanguage(useSkillsStore().language);
         // 知识技能：网页 AI 无法读本地书 / 按章写文件，直接交给开发者模式的知识通道，
         // 避免写出的 SKILL.md 被当成源码去编译。

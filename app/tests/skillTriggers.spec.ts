@@ -8,7 +8,12 @@ import {
   collectReviewedArtifacts,
   reviewedReuseScore,
 } from "../src/utils/skillTriggers";
-import { pickSkill } from "../src/stores/skillAgent";
+import {
+  pickSkill,
+  selectSkillWithModel,
+  type SkillCandidate,
+  type SkillChatMessage,
+} from "../src/stores/skillAgent";
 
 describe("skillTriggers · Use when 触发句解析", () => {
   it("英文标准 SKILL.md：拆出可枚举触发条件并去引导词", () => {
@@ -20,6 +25,12 @@ describe("skillTriggers · Use when 触发句解析", () => {
     expect(t.join(" ")).toContain("red-green-refactor");
     expect(t.join(" ")).not.toContain("the user");
     expect(t.join(" ")).not.toContain("wants to");
+  });
+
+  it("英文单句末尾句号不参与匹配，避免相关技能被漏选", () => {
+    const t = parseUseWhenTriggers("Use when the user needs customer churn analysis.");
+    expect(t).toContain("customer churn analysis");
+    expect(triggerScore("customer churn analysis", t)).toBeGreaterThan(0);
   });
 
   it("中文触发句：当用户 … 时使用", () => {
@@ -123,5 +134,157 @@ describe("思想①· retrieval-before-generation：复用已审核产物优先"
       ext__tdd: "Use when build features test-first",
     });
     expect(pick?.name).toBe("cpp_console");
+  });
+});
+
+describe("G11 · 模型技能路由 / 置信度 / 规则兜底", () => {
+  const candidates: SkillCandidate[] = [
+    { name: "cpp_console", title: "C++ 控制台", language: "cpp" },
+    { name: "mobile_web", title: "H5 网页", language: "html" },
+    {
+      name: "ext__data",
+      title: "数据分析",
+      language: "python",
+      description: "Use when the user needs customer churn analysis or tabular forecasting.",
+    },
+  ];
+  const weakFallback = {
+    name: "cpp_console",
+    reason: "未命中专项特征",
+    score: 0,
+  };
+
+  it("高置信度选择真实候选：采用模型并给出可解释结论", async () => {
+    let userPrompt = "";
+    let tokenBudget = 0;
+    const decision = await selectSkillWithModel(
+      "分析客户流失并预测下月风险",
+      candidates,
+      weakFallback,
+      async (messages: SkillChatMessage[], maxTokens: number) => {
+        userPrompt = messages[1].content;
+        tokenBudget = maxTokens;
+        return JSON.stringify({
+          skill: "ext__data",
+          confidence: 0.93,
+          reason: "主要交付物是客户流失分析",
+        });
+      },
+    );
+    expect(decision.source).toBe("model");
+    expect(decision.pick?.name).toBe("ext__data");
+    expect(decision.confidence).toBe(0.93);
+    expect(decision.needsClarify).toBe(false);
+    expect(userPrompt).toContain("ext__data");
+    expect(userPrompt).toContain("customer churn");
+    expect(tokenBudget).toBe(420);
+  });
+
+  it("低置信度 + 弱规则：不擅自挂载，返回一个澄清问题", async () => {
+    const decision = await selectSkillWithModel(
+      "帮我做个业务工具",
+      candidates,
+      weakFallback,
+      async () => '{"skill":"mobile_web","confidence":0.42,"clarify_question":"你要网页还是桌面程序？"}',
+      { fallbackConfidence: 0.35 },
+    );
+    expect(decision.needsClarify).toBe(true);
+    expect(decision.confidence).toBe(0.42);
+    expect(decision.clarifyQuestion).toBe("你要网页还是桌面程序？");
+  });
+
+  it("低置信度 + 强规则：保留规则结果，不多问用户", async () => {
+    const strongFallback = { name: "mobile_web", reason: "明确网页交付", score: 8 };
+    const decision = await selectSkillWithModel(
+      "做一个公司官网",
+      candidates,
+      strongFallback,
+      async () => '{"skill":"ext__data","confidence":0.51}',
+      { fallbackConfidence: 0.86 },
+    );
+    expect(decision.source).toBe("rule");
+    expect(decision.pick?.name).toBe("mobile_web");
+    expect(decision.needsClarify).toBe(false);
+    expect(decision.notice).toContain("51%");
+  });
+
+  it("支持 JSON 围栏与百分比置信度", async () => {
+    const decision = await selectSkillWithModel(
+      "做一个移动端页面",
+      candidates,
+      weakFallback,
+      async () => '```json\n{"skill":"mobile_web","confidence":"88%","reason":"明确网页"}\n```',
+    );
+    expect(decision.source).toBe("model");
+    expect(decision.pick?.name).toBe("mobile_web");
+    expect(decision.confidence).toBe(0.88);
+  });
+
+  it("模型编造技能名：拒绝越界并回退规则", async () => {
+    const decision = await selectSkillWithModel(
+      "写个程序",
+      candidates,
+      weakFallback,
+      async () => '{"skill":"not_installed","confidence":0.99}',
+    );
+    expect(decision.source).toBe("rule");
+    expect(decision.pick?.name).toBe("cpp_console");
+    expect(decision.notice).toContain("不存在");
+  });
+
+  it("非 JSON 与网关异常：都回退规则，不阻塞主流水线", async () => {
+    const malformed = await selectSkillWithModel(
+      "写个程序",
+      candidates,
+      weakFallback,
+      async () => "我建议使用网页技能",
+    );
+    expect(malformed.source).toBe("rule");
+    expect(malformed.needsClarify).toBe(false);
+
+    const offline = await selectSkillWithModel(
+      "写个程序",
+      candidates,
+      weakFallback,
+      async () => {
+        throw new Error("offline");
+      },
+    );
+    expect(offline.source).toBe("rule");
+    expect(offline.pick?.name).toBe("cpp_console");
+    expect(offline.notice).toContain("offline");
+  });
+
+  it("模型失败且没有任何规则候选：诚实请求澄清，不静默选技能", async () => {
+    const decision = await selectSkillWithModel(
+      "做个工具",
+      candidates,
+      null,
+      async () => "invalid",
+    );
+    expect(decision.pick).toBeNull();
+    expect(decision.needsClarify).toBe(true);
+    expect(decision.clarifyQuestion).toContain("技术栈");
+  });
+
+  it("候选超过 32 个：相关触发技能与规则兜底仍进入模型目录", async () => {
+    const many: SkillCandidate[] = Array.from({ length: 40 }, (_, i) => ({
+      name: `ext__${i}`,
+      description: i === 39 ? "Use when the user needs customer churn analysis." : "通用技能",
+    }));
+    many.push(...candidates);
+    let userPrompt = "";
+    const decision = await selectSkillWithModel(
+      "customer churn analysis",
+      many,
+      weakFallback,
+      async (messages) => {
+        userPrompt = messages[1].content;
+        return '{"skill":"ext__39","confidence":0.9}';
+      },
+    );
+    expect(userPrompt).toContain("ext__39");
+    expect(userPrompt).toContain("cpp_console");
+    expect(decision.pick?.name).toBe("ext__39");
   });
 });

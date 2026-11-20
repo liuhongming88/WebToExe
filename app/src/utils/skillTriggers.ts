@@ -61,6 +61,8 @@ export function parseUseWhenTriggers(description: string): string[] {
       // 先去掉所有引号/通配符：'red-green-refactor' → red-green-refactor（引导词剥离依赖干净文本）
       .replace(/[`"*_'“”‘’]/g, "")
       .replace(/^[（）()\s]+|[（）()\s]+$/g, "")
+      // 英文单句 Trigger 常以后缀句号结束；标点不是需求语义，保留会让 includes 永远漏配。
+      .replace(/[.!?]+\s*$/g, "")
       .replace(/^(the user|user)\s+/i, "")
       .replace(/^(mentions?|says?|uses?)\s+/i, "")
       .replace(/^(wants?|needs?)\s+(to\s+)?/i, "")
