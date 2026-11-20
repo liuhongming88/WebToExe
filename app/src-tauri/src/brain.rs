@@ -6297,8 +6297,16 @@ int add(int a, int b){ return a + b; }
     /// 用纯 TCP 而非 HTTP 探活——避免 reqwest 受系统代理/连接复用间歇影响
     /// （curl 直连 200 但 reqwest 偶发失败）。重试 3 次。
     async fn local_gateway_alive() -> bool {
+        // 指纹式发现（V8.4.35）：只看 8787 的 TCP 是否在听，会把抢占 8787 的第三方
+        // free-gateway（DeepSeek Harness 插件）误判成自家网关，e2e 于是带着错的前提开跑。
+        // 改为按平台指纹盲扫 8787..=8791，只有真·平台网关才算在线。
         for _ in 0..3 {
-            if tokio::net::TcpStream::connect("127.0.0.1:8787").await.is_ok() {
+            if crate::commands::plugins::discover_gateway_on_ports(
+                &crate::commands::plugins::GATEWAY_DISCOVER_PORTS,
+            )
+            .await
+            .is_ok()
+            {
                 return true;
             }
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
