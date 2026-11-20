@@ -98,6 +98,13 @@ pub struct ApiFallback {
     /// 代码生成比报错清洗慢得多，单独给出更长超时（毫秒）
     #[serde(default = "default_api_timeout_ms")]
     pub timeout_ms: u64,
+    /// 上游协议：openai（默认，OpenAI 兼容）/ anthropic（原生 Messages API）
+    #[serde(default = "default_api_kind")]
+    pub api_kind: String,
+}
+
+fn default_api_kind() -> String {
+    "openai".to_string()
 }
 
 fn default_api_timeout_ms() -> u64 {
@@ -113,6 +120,7 @@ impl Default for ApiFallback {
             model: DEFAULT_MODEL.to_string(),
             api_key: LOCAL_PLACEHOLDER_KEY.to_string(),
             timeout_ms: default_api_timeout_ms(),
+            api_kind: default_api_kind(),
         }
     }
 }
@@ -132,6 +140,9 @@ pub struct Provider {
     pub api_key: String,
     #[serde(default)]
     pub model: String,
+    /// 上游协议：openai（默认）/ anthropic（原生 Messages API，自动转换格式并改用 x-api-key）
+    #[serde(default = "default_api_kind")]
+    pub api_kind: String,
 }
 
 /// providers.json 兼容两种写法：裸数组（手写）或带 activeId 的对象。
@@ -207,6 +218,9 @@ pub struct BrainConfig {
     /// 绕过本地 8787 免 Key 网关；取消勾选恢复本地网关流程。
     #[serde(default)]
     pub manual_api_mode: bool,
+    /// 当前激活 Provider 的上游协议（openai / anthropic），由 apply_active_provider 同步
+    #[serde(default = "default_api_kind")]
+    pub api_kind: String,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -232,6 +246,7 @@ impl Default for BrainConfig {
             providers: Vec::new(),
             active_provider_id: String::new(),
             manual_api_mode: false,
+            api_kind: default_api_kind(),
         }
     }
 }
@@ -264,6 +279,13 @@ pub fn normalize_providers(list: &mut Vec<Provider>) {
         p.api_key = p.api_key.trim().to_string();
         p.model = p.model.trim().to_string();
         p.base_url = normalize_endpoint_addr(&p.base_url);
+        p.api_kind = crate::anthropic::normalize_kind(&p.api_kind);
+        // 地址本身就是 Anthropic messages 端点 / anthropic 域名 → 自动纠正协议
+        if p.api_kind == "openai"
+            && crate::anthropic::infer_kind_from_endpoint(&p.base_url) == "anthropic"
+        {
+            p.api_kind = "anthropic".to_string();
+        }
         let raw_id = p.id.trim().to_string();
         // 旧版内置免费池公共池（空地址 + free-pool 模型）→ 本地 8787 网关
         if raw_id == FREE_POOL_MARKER && p.base_url.is_empty() {
@@ -316,13 +338,14 @@ fn active_provider_index(cfg: &BrainConfig) -> Option<usize> {
 /// 让报错清洗、路由改写、辩论审查等旧调用点无需改动即可走同一个网关。
 pub fn apply_active_provider(cfg: &mut BrainConfig) {
     let Some(idx) = active_provider_index(cfg) else { return };
-    let (id, base, model, key) = {
+    let (id, base, model, key, kind) = {
         let p = &cfg.providers[idx];
         (
             p.id.clone(),
             normalize_endpoint_addr(&p.base_url),
             p.model.trim().to_string(),
             p.api_key.trim().to_string(),
+            crate::anthropic::normalize_kind(&p.api_kind),
         )
     };
     // 内置免费池空地址是“公共池”标记，不能被默认地址覆盖
@@ -332,6 +355,7 @@ pub fn apply_active_provider(cfg: &mut BrainConfig) {
         cfg.base_url = String::new();
         cfg.model = FREE_POOL_MARKER.to_string();
         cfg.api_key = String::new();
+        cfg.api_kind = crate::anthropic::normalize_kind("openai");
         return;
     }
     if !base.is_empty() {
@@ -341,6 +365,7 @@ pub fn apply_active_provider(cfg: &mut BrainConfig) {
         cfg.model = model;
     }
     cfg.api_key = key;
+    cfg.api_kind = kind;
 }
 
 /// 读取配置；文件缺失/损坏时返回默认（关闭），不阻塞启动。
@@ -375,6 +400,7 @@ pub fn load_config() -> BrainConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             api_key: LOCAL_PLACEHOLDER_KEY.to_string(),
             model: DEFAULT_MODEL.to_string(),
+            api_kind: default_api_kind(),
         });
         cfg.active_provider_id = FREE_POOL_MARKER.to_string();
     } else if providers.is_empty() && had_config && !cfg.base_url.trim().is_empty() {
@@ -384,6 +410,7 @@ pub fn load_config() -> BrainConfig {
             base_url: cfg.base_url.clone(),
             api_key: cfg.api_key.clone(),
             model: cfg.model.clone(),
+            api_kind: default_api_kind(),
         });
     }
     // 全新安装：默认「本地 DSH 网关」，对接本地 8787 网关，免 Key 零配置
@@ -394,6 +421,7 @@ pub fn load_config() -> BrainConfig {
             base_url: DEFAULT_BASE_URL.to_string(),
             api_key: LOCAL_PLACEHOLDER_KEY.to_string(),
             model: DEFAULT_MODEL.to_string(),
+            api_kind: default_api_kind(),
         });
         cfg.active_provider_id = "dsh".to_string();
     }
@@ -416,6 +444,7 @@ pub fn load_config() -> BrainConfig {
         cfg.model = cfg.api_fallback.model.trim().to_string();
         cfg.api_key = cfg.api_fallback.api_key.trim().to_string();
         cfg.timeout_ms = cfg.api_fallback.timeout_ms.clamp(5_000, 180_000);
+        cfg.api_kind = cfg.api_fallback.api_kind.clone();
     }
 
     // 没有 API Key 且网关不是本机免 Key 服务时，静默关闭副大脑 —— 避免每次报错刷屏
@@ -477,6 +506,7 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
             base_url: normalize_endpoint_addr(&cfg.base_url),
             api_key: cfg.api_key.trim().to_string(),
             model: cfg.model.trim().to_string(),
+            api_kind: crate::anthropic::normalize_kind(&cfg.api_kind),
         });
         cfg.active_provider_id = "default".to_string();
     }
@@ -556,6 +586,7 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
             cfg.model = cfg.api_fallback.model.trim().to_string();
             cfg.api_key = cfg.api_fallback.api_key.trim().to_string();
             cfg.timeout_ms = cfg.api_fallback.timeout_ms.clamp(5_000, 180_000);
+            cfg.api_kind = cfg.api_fallback.api_kind.clone();
         }
     }
 
@@ -595,6 +626,11 @@ pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
 }
 
 /// 去掉末尾斜杠与误粘贴的 `/chat/completions`，保证拼出唯一端点。
+///
+/// **只做格式规整，不做端口归一**（V8.4.35 修正）：
+/// 端口归一（8788→8787）是「写盘/配置」的职责（`normalize_endpoint_addr`）；
+/// 请求路径若也归一，8787 被第三方 free-gateway 占用时请求会被硬拉回 8787 → HTTP 401。
+/// 真实端口由调用方 `rewrite_local_url`（本进程网关上浮后）或发现链路决定。
 fn normalize_base_url(raw: &str) -> String {
     let mut s = raw.trim().trim_end_matches('/').to_string();
     if let Some(prefix) = s.strip_suffix("/chat/completions") {
@@ -603,8 +639,7 @@ fn normalize_base_url(raw: &str) -> String {
     if s.is_empty() {
         s = DEFAULT_BASE_URL.to_string();
     }
-    // 写盘/内存一律收敛到默认 8787；运行期由 resolve_base 再纠正到真实端口
-    crate::gateway::canonical_local_url(&s)
+    s
 }
 
 /// 地址规范化：去掉尾部斜杠与误粘贴的 `/chat/completions`，允许为空。
@@ -638,6 +673,12 @@ fn normalize_fallback(fb: &mut ApiFallback) {
     fb.model = fb.model.trim().to_string();
     fb.api_key = fb.api_key.trim().to_string();
     fb.timeout_ms = fb.timeout_ms.clamp(5_000, 180_000);
+    fb.api_kind = crate::anthropic::normalize_kind(&fb.api_kind);
+    if fb.api_kind == "openai"
+        && crate::anthropic::infer_kind_from_endpoint(&fb.base_url) == "anthropic"
+    {
+        fb.api_kind = "anthropic".to_string();
+    }
 }
 
 fn normalize_debate(db: &mut DebateConfig) {
@@ -950,11 +991,103 @@ async fn free_pool_once(url: &str, model: &str, body: &serde_json::Value, timeou
     Ok(text)
 }
 
+/// 主通道是否属于「瞬时故障」：超时 / 连接失败 / 429 / 5xx / 流中断 / 坏响应。
+/// 这些错误切到内置免费池重试是安全的（重试不会重复扣费或产生半截副作用）。
+fn is_transient_failure(e: &AppError) -> bool {
+    matches!(
+        e.code,
+        "BRAIN_UNAVAILABLE"
+            | "BRAIN_RATE_LIMITED"
+            | "BRAIN_HTTP_ERROR"
+            | "BRAIN_STREAM_INTERRUPTED"
+            | "BRAIN_BAD_RESPONSE"
+    )
+}
+
+/// 由当前配置派生「降级兜底」配置。
+///
+/// 优先级：
+/// 1. 用户配置的 `api_fallback`（且与主通道不同）；
+/// 2. 否则退回**内置本地网关免费池**（127.0.0.1:8787 / auto）——
+///    手动 API 模式常把 api_fallback 镜像成主通道，此时仍必须保证免费池兜底可用。
+///
+/// 返回 None 表示无需降级（本身已在免费池 / 内置网关）。
+fn fallback_config(cfg: &BrainConfig) -> Option<BrainConfig> {
+    if is_free_pool(cfg) {
+        return None;
+    }
+    // 主通道已经是内置 8787 网关（auto/fast 或免费池模型）→ 无需再兜底
+    if is_builtin_gateway_url(&cfg.base_url) {
+        return None;
+    }
+    let mut c = cfg.clone();
+    let fb = &cfg.api_fallback;
+    let fb_base = normalize_fallback_addr(&fb.base_url);
+    let usable_fb = fb.enabled
+        && !fb.model.trim().is_empty()
+        && !(fb_base.is_empty() && fb.model.trim() != FREE_POOL_MARKER)
+        && !(fb_base == normalize_endpoint_addr(&cfg.base_url)
+            && fb.model.trim() == cfg.model.trim());
+    if usable_fb {
+        if fb_base.is_empty() {
+            // 旧公共免费池写法：空地址 + free-pool 标记
+            c.base_url = String::new();
+            c.model = FREE_POOL_MARKER.to_string();
+            c.api_key = String::new();
+        } else {
+            c.base_url = fb_base;
+            c.model = fb.model.trim().to_string();
+            c.api_key = fb.api_key.trim().to_string();
+        }
+        c.timeout_ms = fb.timeout_ms.clamp(5_000, 180_000);
+        c.api_kind = fb.api_kind.clone();
+    } else {
+        // 兜底到内置免费网关（内嵌 axum 网关，随应用启动，通常一定在线）
+        // 端口不写死：本进程网关上浮过就纠到真实端口，否则保持 8787 由发现链路兜。
+        // Key 必须能过网关鉴权：动态 token 只在本进程内存有效，跨进程（装机实例/第二实例）
+        // 一律用 DPAPI 共享的外部固定 Key —— 否则就是 V8.4.35 真机那条「兜底 401」。
+        c.base_url = crate::gateway::rewrite_local_url(DEFAULT_BASE_URL);
+        c.model = DEFAULT_MODEL.to_string();
+        c.api_key = crate::gateway::external_key_opt()
+            .or_else(|| crate::gateway::external_key_get().ok())
+            .unwrap_or_else(crate::gateway::gateway_token);
+        c.timeout_ms = 60_000;
+        c.api_kind = default_api_kind();
+    }
+    // 防止降级链路再次回环到自身
+    c.api_fallback.enabled = false;
+    Some(c)
+}
+
 /// 向 OpenAI 兼容网关发起一次 `chat/completions` 请求（非流式）。
 ///
 /// 国内接口（智谱 / DeepSeek / 硅基流动等）默认直连：即使系统设置了 HTTP(S)_PROXY
 /// 也不走代理，避免代理节点把请求带到错误出口导致「无响应」。
+///
+/// 安全隔离：当前通道（含极客保险箱里的私有 Anthropic 通道）超时 / 429 / 5xx 时，
+/// 自动切到 `api_fallback`（默认本地 8787 免费池 auto）重试一次，主脑不卡死。
 pub async fn chat(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<String, AppError> {
+    match chat_once(cfg, system, user, max_tokens).await {
+        Err(e) if is_transient_failure(&e) => match fallback_config(cfg) {
+            Some(fbc) => {
+                diag(&format!(
+                    "[brain] 主通道故障（{}），自动降级到兜底通道 {}/{}",
+                    e.code, fbc.base_url, fbc.model
+                ));
+                chat_once(&fbc, system, user, max_tokens).await
+            }
+            None => Err(e),
+        },
+        other => other,
+    }
+}
+
+async fn chat_once(
     cfg: &BrainConfig,
     system: &str,
     user: &str,
@@ -969,7 +1102,14 @@ pub async fn chat(
     let max_tokens = max_tokens.max(256);
     // 并发锁：排队等前一个请求完成，防止免费网关直接返回 429
     let _permit = CHAT_GATE.acquire().await;
-    let endpoint = format!("{}/chat/completions", resolve_base(cfg));
+    // 协议分流：Anthropic 原生 → /v1/messages + x-api-key；其余 → OpenAI 兼容 chat/completions
+    let anthropic = crate::anthropic::is_anthropic(&cfg.api_kind);
+    let base = resolve_base(cfg);
+    let endpoint = if anthropic {
+        crate::anthropic::messages_endpoint(&base)
+    } else {
+        format!("{base}/chat/completions")
+    };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
     let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(cfg.timeout_ms));
@@ -992,7 +1132,7 @@ pub async fn chat(
     let mut raw = String::new();
     let mut status: Option<reqwest::StatusCode> = None;
     'temp_loop: for temp_attempt in 0..2u32 {
-        let body = serde_json::json!({
+        let openai_body = serde_json::json!({
             "model": cfg.model,
             "messages": [
                 { "role": "system", "content": system },
@@ -1002,14 +1142,29 @@ pub async fn chat(
             "max_tokens": max_tokens,
             "stream": false,
         });
-        let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
+        let body_text = if anthropic {
+            crate::anthropic::to_anthropic_body(&openai_body, max_tokens).to_string()
+        } else {
+            openai_body.to_string()
+        };
+        // Anthropic 私有通道绝不套用内置网关动态 token（即使端口恰好撞上 8787-8791）
+        let key = if anthropic {
+            cfg.api_key.trim().to_string()
+        } else {
+            effective_gateway_key(&cfg.base_url, cfg.api_key.trim())
+        };
         let mut req = client
             .post(&endpoint)
             .header("Content-Type", "application/json");
-        if !key.is_empty() {
+        if anthropic {
+            // Anthropic 版本头必须始终携带；x-api-key 仅在填了 Key 时注入（本地免 Key 代理可留空）
+            req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
+            if !key.is_empty() {
+                req = req.header("x-api-key", key.as_str());
+            }
+        } else if !key.is_empty() {
             req = req.header("Authorization", format!("Bearer {key}"));
         }
-        let body_text = body.to_string();
         let mut sent: Option<reqwest::Response> = None;
         let mut connect_err: Option<String> = None;
         for attempt in 1..=3u32 {
@@ -1104,6 +1259,11 @@ pub async fn chat(
         AppError::new("BRAIN_BAD_RESPONSE", format!("返回的不是兼容 OpenAI 的 JSON（{endpoint}）"))
             .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
     })?;
+    let value = if anthropic {
+        crate::anthropic::from_anthropic_response(&value, &cfg.model)
+    } else {
+        value
+    };
     let content = value["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
@@ -1136,6 +1296,9 @@ pub async fn chat(
 const FIRST_TOKEN_TIMEOUT_MS: u64 = 15_000; // 发出请求后 15s 内收不到首字 → 判定超时
 const STALL_TIMEOUT_MS: u64 = 30_000; // 已收到首字后，任意 30s 内无新 chunk → 判定卡顿
 
+/// 流式对话对外入口：与 `chat` 相同的降级策略。
+///
+/// 只有「尚未输出任何增量」时才会切到兜底通道，避免前端看到两段拼接文本。
 pub async fn chat_stream<F>(
     cfg: &BrainConfig,
     system: &str,
@@ -1148,6 +1311,48 @@ pub async fn chat_stream<F>(
 where
     F: FnMut(&str) + Send,
 {
+    let emitted = std::sync::atomic::AtomicBool::new(false);
+    let mut relay = |s: &str| {
+        emitted.store(true, std::sync::atomic::Ordering::Relaxed);
+        on_delta(s);
+    };
+    match chat_stream_once(cfg, system, user, max_tokens, stage, &mut relay, on_warn).await {
+        Err(e)
+            if !emitted.load(std::sync::atomic::Ordering::Relaxed) && is_transient_failure(&e) =>
+        {
+            match fallback_config(cfg) {
+                Some(fbc) => {
+                    diag(&format!(
+                        "[brain] 流式主通道故障（{}），自动降级到兜底通道 {}/{}",
+                        e.code, fbc.base_url, fbc.model
+                    ));
+                    chat_stream_once(
+                        &fbc,
+                        system,
+                        user,
+                        max_tokens,
+                        stage,
+                        &mut relay,
+                        on_warn,
+                    )
+                    .await
+                }
+                None => Err(e),
+            }
+        }
+        other => other,
+    }
+}
+
+async fn chat_stream_once(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    stage: Option<&str>,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+    on_warn: &mut (dyn FnMut(&str) + Send),
+) -> Result<String, AppError> {
     if is_free_pool(cfg) {
         let text = chat_free_pool(system, user, max_tokens).await?;
         on_delta(&text);
@@ -1158,7 +1363,14 @@ where
     let max_tokens = max_tokens.max(8192);
     // 并发锁：与 chat 共用，避免本地网关被并发打爆
     let _permit = CHAT_GATE.acquire().await;
-    let endpoint = format!("{}/chat/completions", resolve_base(cfg));
+    // 协议分流：Anthropic 原生走 /v1/messages（SSE 事件格式由适配层解析）
+    let anthropic = crate::anthropic::is_anthropic(&cfg.api_kind);
+    let base = resolve_base(cfg);
+    let endpoint = if anthropic {
+        crate::anthropic::messages_endpoint(&base)
+    } else {
+        format!("{base}/chat/completions")
+    };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
     // 流式请求绝不能用「总超时」：reqwest 的 .timeout() 覆盖整个响应体读取，
@@ -1198,19 +1410,34 @@ where
         body["stage"] = serde_json::json!(s);
         diag(&format!("[brain] 请求携带分阶段路由标记 stage={s}"));
     }
-    let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
+    let key = if anthropic {
+        cfg.api_key.trim().to_string()
+    } else {
+        effective_gateway_key(&cfg.base_url, cfg.api_key.trim())
+    };
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
-    if !key.is_empty() {
-        // 内置网关用动态 token；云端 DSH 网关用 sk-dsh-... 密钥，标准 Bearer 即可
+    if anthropic {
+        // 内置网关用动态 token；云端 DSH 网关用 sk-dsh-... 密钥，标准 Bearer 即可；
+        // Anthropic 原生协议改用 x-api-key + anthropic-version（本地免 Key 代理可留空 Key）。
+        req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
+        if !key.is_empty() {
+            req = req.header("x-api-key", key.as_str());
+        }
+    } else if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     // 超时 / 连接失败自动重试：本地 8787 网关偶发首包抖动，
     // 单次失败不应直接判定「专家救场失败」。共 3 次尝试（1 次首发 + 2 次重试），
     // 重试发生在收到任何内容之前，不会重复输出。
-    let body_text = body.to_string();
+    let body_text = if anthropic {
+        // max_tokens 已在上面做过 8192 保底，转换时原样带上
+        crate::anthropic::to_anthropic_body(&body, max_tokens).to_string()
+    } else {
+        body.to_string()
+    };
     let mut sent: Option<reqwest::Response> = None;
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 1..=3u32 {
@@ -1317,7 +1544,14 @@ where
                     while let Some(pos) = buf.find('\n') {
                         let line = buf[..pos].trim_end_matches('\r').to_string();
                         buf.drain(..=pos);
-                        consume_sse_line(&line, &mut out, &mut on_delta);
+                        if anthropic {
+                            if let Some(d) = crate::anthropic::sse_text_delta(&line) {
+                                out.push_str(&d);
+                                on_delta(&d);
+                            }
+                        } else {
+                            consume_sse_line(&line, &mut out, on_delta);
+                        }
                     }
                 }
                 // 流被网关/网络掐断：先记下来，已收到的内容不丢
@@ -1343,7 +1577,15 @@ where
             }
         }
         if !buf.trim().is_empty() {
-            consume_sse_line(buf.trim(), &mut out, &mut on_delta);
+            let tail = buf.trim().to_string();
+            if anthropic {
+                if let Some(d) = crate::anthropic::sse_text_delta(&tail) {
+                    out.push_str(&d);
+                    on_delta(&d);
+                }
+            } else {
+                consume_sse_line(&tail, &mut out, on_delta);
+            }
         }
         // 断流兜底：已经收到闭合代码块就强行收工，交给调用方提取代码去编译
         if let Some(detail) = interrupted {
@@ -1385,6 +1627,11 @@ where
         )
         .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
     })?;
+    let value = if anthropic {
+        crate::anthropic::from_anthropic_response(&value, &cfg.model)
+    } else {
+        value
+    };
     let content = value["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
@@ -1410,7 +1657,11 @@ fn has_closed_code_block(text: &str) -> bool {
 }
 
 /// 解析一行 SSE `data:`：兼容 `choices[0].delta.content` / `message.content` / `text`。
-fn consume_sse_line<F: FnMut(&str)>(line: &str, out: &mut String, on_delta: &mut F) {
+fn consume_sse_line(
+    line: &str,
+    out: &mut String,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+) {
     let Some(data) = line.strip_prefix("data:") else { return };
     let data = data.trim();
     if data.is_empty() || data == "[DONE]" {
@@ -1555,14 +1806,23 @@ fn is_builtin_gateway_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
     // 默认端口（可能已被上浮）与真实端口都算内置网关：上浮场景下地址会被
     // rewrite_local_url 纠正到真实端口，鉴权仍必须用动态 token。
-    u.contains(&format!(":{port}")) || u.contains(&format!(":{}", crate::gateway::active_port()))
+    // 顺延区间 8787..=8791 同样算：8787 被第三方占用时网关会顺延，需要按平台凭据鉴权。
+    u.contains(&format!(":{port}"))
+        || u.contains(&format!(":{}", crate::gateway::active_port()))
+        || (8787u16..=8791).any(|p| u.contains(&format!(":{p}")))
 }
 
 /// 网关鉴权 key（安全加固）：目标为内置免 Key 网关时，**强制用动态 token**
 /// （不再信任调用方/前端填写的 sk-free，网关侧强校验），否则用调用方配置的 key。
 pub(crate) fn effective_gateway_key(base_url: &str, configured_key: &str) -> String {
     if is_builtin_gateway_url(base_url) {
-        crate::gateway::gateway_token()
+        // 本地网关鉴权（V8.4.35）：动态 token 只在签发它的那个进程内存里有效，
+        // 打到**另一个进程**的网关（装机实例 / 第二实例 / 外部工具）必然 401。
+        // 外部固定 Key 走 DPAPI 落盘，同机同用户任意进程读到同一把 → 跨进程唯一可行凭据，
+        // 优先用它；万一用户还没生成过 external key，才回落到本进程动态 token。
+        crate::gateway::external_key_opt()
+            .or_else(|| crate::gateway::external_key_get().ok())
+            .unwrap_or_else(crate::gateway::gateway_token)
     } else {
         configured_key.trim().to_string()
     }
@@ -1617,6 +1877,7 @@ pub async fn generate_code(
         engine: default_brain_engine(),
         base_url: base,
         model: model.clone(),
+        api_kind: fb.api_kind.clone(),
         api_key: fb.api_key,
         cross_review: false,
         timeout_ms: fb.timeout_ms.clamp(5_000, 180_000),
@@ -1702,12 +1963,29 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
     }
     // 缝合专用：强制指向本地免 Key 免费网关 + auto（自动挑最快模型）。
     // 绝不受用户网关配置影响——缝合是编译前置的极速免费增强，不消耗用户积分。
+    //
+    // 【V8.4.35】端口必须**发现**而不是写死 8787：8787 可能被第三方 free-gateway 插件
+    // （DeepSeek Harness）占着，平台网关顺延到 8788/8789…；写死 8787 就会拿本进程 token
+    // 去打别人的服务 → HTTP 401（真机 e2e_scene_c_refine_suture 的失败点）。
+    let (gw_base, gw_key) = match discover_intent_gateway(&GATEWAY_DISCOVER_PORTS).await {
+        Some((base, token)) => (base, token),
+        None => (DEFAULT_BASE_URL.to_string(), String::new()),
+    };
+    eprintln!(
+        "[refine-diag] discovered base={gw_base} key_len={}",
+        gw_key.chars().count()
+    );
+    diag(&format!(
+        "[brain] refiner 网关 = {gw_base}（key {} 字符）",
+        gw_key.chars().count()
+    ));
     let cfg = BrainConfig {
         enabled: true,
         engine: default_brain_engine(),
-        base_url: DEFAULT_BASE_URL.to_string(),
+        base_url: gw_base,
         model: "auto".to_string(),
-        api_key: String::new(),
+        api_kind: default_api_kind(),
+        api_key: gw_key,
         cross_review: false,
         timeout_ms: 45_000,
         api_fallback: ApiFallback::default(),
@@ -2715,6 +2993,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 engine: default_brain_engine(),
                 base_url: base,
                 model,
+                api_kind: crate::anthropic::normalize_kind(&p.api_kind),
                 api_key: key,
                 cross_review: false,
                 timeout_ms: 60_000,
@@ -3177,10 +3456,13 @@ pub async fn test_connection(cfg: &BrainConfig) -> ConnectionOutcome {
     let started = std::time::Instant::now();
     let endpoint = if is_free_pool(cfg) {
         "内置免费池（WTE 云端引擎 · 自动切换通道）".to_string()
+    } else if crate::anthropic::is_anthropic(&cfg.api_kind) {
+        crate::anthropic::messages_endpoint(&resolve_base(cfg))
     } else {
         format!("{}/chat/completions", resolve_base(cfg))
     };
-    let result = chat(cfg, "你是连通性检测器，请只回复 OK。", "ping", 8).await;
+    // 连通性测试只测当前配置本身，绝不能走降级兜底（否则私有通道挂了也会被免费池“测成功”）
+    let result = chat_once(cfg, "你是连通性检测器，请只回复 OK。", "ping", 8).await;
     let latency_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(text) => ConnectionOutcome {
@@ -4555,7 +4837,13 @@ pub async fn chat_with_tools(
     // （2026-11-18 实测日志：🧠 @Evo 自省跳过：tools 不能为空）。
     let has_tools = !tools.is_empty();
 
-    let endpoint = format!("{}/chat/completions", base);
+    // 协议分流：极客保险箱里把 API 兜底配成 Anthropic 原生时，同样自动转换。
+    let anthropic = crate::anthropic::is_anthropic(&fb.api_kind);
+    let endpoint = if anthropic {
+        crate::anthropic::messages_endpoint(&base)
+    } else {
+        format!("{base}/chat/completions")
+    };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
     let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(
@@ -4581,12 +4869,27 @@ pub async fn chat_with_tools(
         body["tools"] = serde_json::json!(tools);
         body["tool_choice"] = serde_json::json!("auto");
     }
-    let key = effective_gateway_key(&fb.base_url, &fb.api_key);
+    let body_text = if anthropic {
+        crate::anthropic::to_anthropic_body(&body, max_tokens.max(4096)).to_string()
+    } else {
+        body.to_string()
+    };
+    let key = if anthropic {
+        fb.api_key.trim().to_string()
+    } else {
+        effective_gateway_key(&fb.base_url, &fb.api_key)
+    };
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json")
-        .body(body.to_string());
-    if !key.is_empty() {
+        .body(body_text);
+    if anthropic {
+        // Anthropic 版本头必须始终携带；x-api-key 仅在填了 Key 时注入（本地免 Key 代理可留空）
+        req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
+        if !key.is_empty() {
+            req = req.header("x-api-key", key.as_str());
+        }
+    } else if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     diag(&format!("[brain] POST {endpoint} (tools) host={host} direct={direct}"));
@@ -4609,6 +4912,11 @@ pub async fn chat_with_tools(
         AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
             .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
     })?;
+    let value = if anthropic {
+        crate::anthropic::from_anthropic_response(&value, &model)
+    } else {
+        value
+    };
     let message = &value["choices"][0]["message"];
     let content = message["content"].as_str().unwrap_or("").trim().to_string();
     let mut tool_calls = Vec::new();
@@ -4681,7 +4989,13 @@ pub async fn chat_with_tools_dev(
     // （2026-11-18 实测日志：🧠 @Evo 自省跳过：tools 不能为空）。
     let has_tools = !tools.is_empty();
 
-    let endpoint = format!("{}/chat/completions", base);
+    // 协议分流：开发者模式同样支持极客保险箱里的 Anthropic 原生通道。
+    let anthropic = crate::anthropic::is_anthropic(&cfg.api_kind);
+    let endpoint = if anthropic {
+        crate::anthropic::messages_endpoint(&base)
+    } else {
+        format!("{base}/chat/completions")
+    };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
     let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(180_000));
@@ -4705,12 +5019,27 @@ pub async fn chat_with_tools_dev(
         body["tools"] = serde_json::json!(tools);
         body["tool_choice"] = serde_json::json!("auto");
     }
-    let key = effective_gateway_key(&base, &cfg.api_key);
+    let body_text = if anthropic {
+        crate::anthropic::to_anthropic_body(&body, max_tokens.max(4096)).to_string()
+    } else {
+        body.to_string()
+    };
+    let key = if anthropic {
+        cfg.api_key.trim().to_string()
+    } else {
+        effective_gateway_key(&base, &cfg.api_key)
+    };
     let mut req = client
         .post(&endpoint)
         .header("Content-Type", "application/json")
-        .body(body.to_string());
-    if !key.is_empty() {
+        .body(body_text);
+    if anthropic {
+        // Anthropic 版本头必须始终携带；x-api-key 仅在填了 Key 时注入（本地免 Key 代理可留空）
+        req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
+        if !key.is_empty() {
+            req = req.header("x-api-key", key.as_str());
+        }
+    } else if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     diag(&format!("[brain] POST {endpoint} (dev tools) host={host} direct={direct}"));
@@ -4733,6 +5062,11 @@ pub async fn chat_with_tools_dev(
         AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
             .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
     })?;
+    let value = if anthropic {
+        crate::anthropic::from_anthropic_response(&value, &model)
+    } else {
+        value
+    };
     let message = &value["choices"][0]["message"];
     let content = message["content"].as_str().unwrap_or("").trim().to_string();
     let mut tool_calls = Vec::new();
@@ -5192,11 +5526,12 @@ mod tests {
         use axum::{Json, Router};
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-        // mock 网关：/health 200（探活）+ /v1/chat/completions 返回合法意图 JSON
         let hits = std::sync::Arc::new(AtomicUsize::new(0));
         let hits2 = hits.clone();
+        // mock 网关：/health 200 + 平台身份指纹（探测已改为「2xx 且指纹匹配」才算自家网关，
+        // 否则 8787 上的第三方 free-gateway 插件会被误认，拿本进程 token 打它 → 401）
         async fn health() -> &'static str {
-            "ok"
+            r#"{"ok":true,"gateway":"free-gateway","pool":"free-pool","host":"127.0.0.1","port":0,"version":"9.9.9-rust","auth":"dynamic-token|external-key","externalKey":false,"sources":1}"#
         }
         async fn completions(
             State(h): State<std::sync::Arc<AtomicUsize>>,
@@ -5552,6 +5887,7 @@ mod tests {
             model: FREE_POOL_MARKER.to_string(),
             api_key: String::new(),
             timeout_ms: 60_000,
+            api_kind: "openai".to_string(),
         };
         normalize_fallback(&mut fb);
         assert_eq!(fb.base_url, DEFAULT_BASE_URL);
@@ -5572,6 +5908,7 @@ mod tests {
                 base_url: String::new(),
                 api_key: String::new(),
                 model: FREE_POOL_MARKER.to_string(),
+                api_kind: "openai".to_string(),
             }],
             ..Default::default()
         };
@@ -5579,6 +5916,43 @@ mod tests {
         assert!(cfg.base_url.is_empty());
         assert_eq!(cfg.model, FREE_POOL_MARKER);
         assert!(is_free_pool(&cfg));
+    }
+
+    /// 安全隔离：私有 Anthropic 通道故障（超时/429）必须能降级回内置免费池；
+    /// 即使手动模式把 api_fallback 镜像成主通道，也要退到 8787 网关。
+    #[test]
+    fn fallback_config_degrades_private_anthropic_to_builtin_free_pool() {
+        let mut cfg = BrainConfig::default();
+        cfg.enabled = true;
+        cfg.base_url = "http://127.0.0.1:8080".to_string();
+        cfg.model = "claude-3-5-sonnet-20241022".to_string();
+        cfg.api_kind = "anthropic".to_string();
+        // 手动模式常见状态：api_fallback 与主通道完全一致
+        cfg.api_fallback = ApiFallback {
+            enabled: true,
+            base_url: cfg.base_url.clone(),
+            model: cfg.model.clone(),
+            api_key: String::new(),
+            timeout_ms: 60_000,
+            api_kind: "anthropic".to_string(),
+        };
+        let fb = fallback_config(&cfg).expect("私有通道必须有兜底");
+        assert_eq!(fb.base_url, DEFAULT_BASE_URL);
+        assert_eq!(fb.model, DEFAULT_MODEL);
+        assert_eq!(fb.api_kind, "openai");
+        assert!(!fb.api_fallback.enabled, "兜底链路不得回环到自身");
+
+        // 用户配置了独立兜底 → 优先使用用户兜底
+        cfg.api_fallback.base_url = "https://api.deepseek.com/v1".to_string();
+        cfg.api_fallback.model = "deepseek-chat".to_string();
+        cfg.api_fallback.api_kind = "openai".to_string();
+        let fb = fallback_config(&cfg).expect("必须给出兜底");
+        assert_eq!(fb.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(fb.model, "deepseek-chat");
+
+        // 主通道已是内置网关 → 无需再兜底
+        cfg.base_url = DEFAULT_BASE_URL.to_string();
+        assert!(fallback_config(&cfg).is_none());
     }
 
     /// 不同写法的 base_url 都必须拼出同一个端点，且不出现双斜杠。
@@ -5769,6 +6143,7 @@ int add(int a, int b){ return a + b; }
                 base_url: " http://127.0.0.1:3000/v1/chat/completions/ ".to_string(),
                 api_key: "  ".to_string(),
                 model: " auto ".to_string(),
+                api_kind: "openai".to_string(),
             },
             Provider {
                 id: "siliconflow".to_string(),
@@ -5776,6 +6151,7 @@ int add(int a, int b){ return a + b; }
                 base_url: "https://api.siliconflow.cn/v1/".to_string(),
                 api_key: " sk-x ".to_string(),
                 model: " Qwen/Qwen3-14B ".to_string(),
+                api_kind: "openai".to_string(),
             },
             Provider {
                 id: "siliconflow".to_string(),
@@ -5783,6 +6159,7 @@ int add(int a, int b){ return a + b; }
                 base_url: "https://api.siliconflow.cn/v1".to_string(),
                 api_key: "".to_string(),
                 model: "x".to_string(),
+                api_kind: "openai".to_string(),
             },
         ];
         normalize_providers(&mut list);
@@ -5805,6 +6182,7 @@ int add(int a, int b){ return a + b; }
                 base_url: "http://127.0.0.1:3000/v1".to_string(),
                 api_key: "".to_string(),
                 model: "free-pool".to_string(),
+                api_kind: "openai".to_string(),
             },
             Provider {
                 id: "ollama".to_string(),
@@ -5812,6 +6190,7 @@ int add(int a, int b){ return a + b; }
                 base_url: "http://127.0.0.1:11434/v1".to_string(),
                 api_key: "".to_string(),
                 model: "llama3".to_string(),
+                api_kind: "openai".to_string(),
             },
         ];
         cfg.active_provider_id = "ollama".to_string();
@@ -5869,6 +6248,7 @@ int add(int a, int b){ return a + b; }
             engine: "api".to_string(),
             base_url: format!("http://127.0.0.1:{port}/v1"),
             model: "gpt-oss-20b".to_string(),
+            api_kind: default_api_kind(),
             api_key: crate::gateway::gateway_token(),
             cross_review: false,
             timeout_ms: 90_000,

@@ -4,11 +4,12 @@
 //! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
 //! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use futures_util::stream;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -76,12 +77,14 @@ impl ChatFailure {
     }
 }
 
-/// 免 Key 池条目 → 上游请求。OpenAI 兼容 body 原样转发（model 字段按需覆写）。
+/// 免 Key 池条目 → 上游请求。OpenAI 兼容 body 原样转发（model 字段按需覆写）；
+/// `apiKind: anthropic` 的私有渠道自动翻译成 Messages API（端点 / body / 鉴权）。
 async fn call_upstream(
     entry: &ModelEntry,
     mut body: Value,
     api_key: Option<&str>,
 ) -> Result<reqwest::Response, ChatFailure> {
+    let anthropic = crate::anthropic::is_anthropic(&entry.api_kind);
     // model 字段覆写为目录 id（auto/fast 候选时前端传的是 "auto"/"fast"，上游不识别）；
     // 统一强制 stream:true —— 网关内部永远向上游请求流式（对齐 free-gateway.js 做法：
     // 客户端非流式由网关聚合 SSE 后返回 JSON，上游一律走 SSE）。
@@ -96,6 +99,17 @@ async fn call_upstream(
         // 仅供网关内部选模型用，绝不应当发送给上游。
         m.remove("stage");
     }
+    // Anthropic 原生渠道：OpenAI body → Messages body（system 抽取 / tool_use / max_tokens 必填）
+    let payload = if anthropic {
+        crate::anthropic::to_anthropic_body(&body, ANTHROPIC_MAX_TOKENS)
+    } else {
+        body
+    };
+    let endpoint = if anthropic {
+        crate::anthropic::messages_endpoint(&entry.endpoint)
+    } else {
+        entry.endpoint.clone()
+    };
     // 免 Key 上游（OVH 匿名档）强制直连：实测 OVH 直连 200，而走系统代理反而失败
     // （网关进程环境变量 HTTP_PROXY 可能指向已失效端口 → 免费池全灭 → 502 upstream_failed）。
     // 对齐 brain.rs 客户端侧 is_direct_host + no_proxy 的既定策略，从根上消除 502。
@@ -104,11 +118,11 @@ async fn call_upstream(
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|e| ChatFailure::new(format!("上游客户端初始化失败：{e}")))?
-        .post(entry.endpoint.as_str())
-        .json(&body)
+        .post(endpoint.as_str())
+        .json(&payload)
         .timeout(UPSTREAM_TIMEOUT);
     // 鉴权（V8.1 多源聚合）：
-    // - 渠道带 apiKeyRef → 解密 secrets/<ref>.bin（DPAPI）注入 Bearer 私有 Key；
+    // - 渠道带 apiKeyRef → 解密 secrets/<ref>.bin（DPAPI）注入私有 Key；
     // - 否则 source=="siliconflow" → 用环境变量 SILICONFLOW_API_KEY 兜底；
     // - 其余免 Key 通道（OVH 匿名档 / kilo / pollinations）不加任何凭据。
     let entry_key = entry
@@ -122,7 +136,13 @@ async fn call_upstream(
     let bearer = entry_key
         .as_deref()
         .or(if official_siliconflow { api_key } else { None });
-    if let Some(k) = bearer {
+    if anthropic {
+        // Anthropic 版本头必须始终携带；x-api-key 仅在拿到 Key 时注入（本地免 Key 代理可留空）
+        req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
+        if let Some(k) = bearer {
+            req = req.header("x-api-key", k);
+        }
+    } else if let Some(k) = bearer {
         req = req.bearer_auth(k);
     }
     let resp = req
@@ -132,7 +152,7 @@ async fn call_upstream(
             // 完整 error 落控制台（超时/连接/DNS/TLS 握手各归其因，杜绝裸 502 甩锅）
             eprintln!(
                 "[gateway] 上游请求失败 {} -> {}: {:?}",
-                entry.id, entry.endpoint, e
+                entry.id, endpoint, e
             );
             ChatFailure::new(format!("上游请求失败（{}）：{e}", entry.id))
         })?;
@@ -142,7 +162,7 @@ async fn call_upstream(
         eprintln!(
             "[gateway] 上游 HTTP 非 2xx {} -> {}: {} {}",
             entry.id,
-            entry.endpoint,
+            endpoint,
             status,
             truncate(&body_text, 200)
         );
@@ -152,6 +172,91 @@ async fn call_upstream(
         return Err(ChatFailure::with_status(msg, status.as_u16()));
     }
     Ok(resp)
+}
+
+/// Anthropic 请求的 max_tokens 兜底（Messages API 要求必填）。
+const ANTHROPIC_MAX_TOKENS: u32 = 8192;
+
+/// Anthropic SSE 逐行翻译状态（保持流式：不缓冲整段响应）。
+struct AnthropicStream {
+    inner: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<Bytes, reqwest::Error>> + Send>,
+    >,
+    buf: String,
+    pending: VecDeque<Bytes>,
+    translator: crate::anthropic::SseTranslator,
+    ended: bool,
+}
+
+impl AnthropicStream {
+    fn drain_lines(&mut self) {
+        while let Some(pos) = self.buf.find('\n') {
+            let line = self.buf[..pos].trim_end_matches('\r').to_string();
+            self.buf.drain(..=pos);
+            self.push_line(&line);
+        }
+    }
+
+    fn push_line(&mut self, line: &str) {
+        let Some(data) = line.trim_start().strip_prefix("data:") else {
+            return;
+        };
+        let data = data.trim();
+        if data.is_empty() {
+            return;
+        }
+        if let Ok(ev) = serde_json::from_str::<Value>(data) {
+            for f in self.translator.translate(&ev) {
+                self.pending.push_back(Bytes::from(f));
+            }
+        }
+    }
+}
+
+/// 上游响应 → OpenAI 兼容字节流。Anthropic 走 SSE 翻译，其余原样透传。
+fn upstream_body(entry: &ModelEntry, resp: reqwest::Response) -> Body {
+    if !crate::anthropic::is_anthropic(&entry.api_kind) {
+        let bytes = resp.bytes_stream().map(|b| b.map_err(axum::Error::new));
+        return Body::from_stream(bytes);
+    }
+    let state = AnthropicStream {
+        inner: Box::pin(resp.bytes_stream()),
+        buf: String::new(),
+        pending: VecDeque::new(),
+        translator: crate::anthropic::SseTranslator::new(),
+        ended: false,
+    };
+    let out = stream::unfold(state, |mut st| async move {
+        loop {
+            if let Some(chunk) = st.pending.pop_front() {
+                return Some((Ok::<Bytes, axum::Error>(chunk), st));
+            }
+            if st.ended {
+                return None;
+            }
+            match st.inner.next().await {
+                Some(Ok(bytes)) => {
+                    st.buf.push_str(&String::from_utf8_lossy(&bytes));
+                    st.drain_lines();
+                }
+                Some(Err(e)) => {
+                    st.ended = true;
+                    return Some((Err(axum::Error::new(e)), st));
+                }
+                None => {
+                    if !st.buf.trim().is_empty() {
+                        let line = std::mem::take(&mut st.buf);
+                        st.push_line(&line);
+                    }
+                    if !st.translator.is_done() {
+                        st.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+                    }
+                    st.ended = true;
+                }
+            }
+        }
+    });
+    Body::from_stream(out)
 }
 
 /// 首块是否含有效增量内容（排除空 delta / [DONE] / 纯 role 帧）
@@ -240,10 +345,8 @@ pub async fn stream_model(
             let ms = t0.elapsed().as_millis() as u64;
             circuit.record_success(&entry.id);
             health.note_success(&entry.id, ms);
-            let bytes = resp
-                .bytes_stream()
-                .map(|b| b.map_err(|e| axum::Error::new(e)));
-            Ok(count_budget(Body::from_stream(bytes), budget.clone(), bkey))
+            // Anthropic 渠道在这里完成 SSE → OpenAI 帧翻译，其余渠道原样透传
+            Ok(count_budget(upstream_body(entry, resp), budget.clone(), bkey))
         }
         Err(e) => {
             let ms = t0.elapsed().as_millis() as u64;
@@ -368,7 +471,7 @@ pub async fn stream_auto(
                     continue;
                 }
             };
-            let mut stream = resp.bytes_stream();
+            let mut stream = upstream_body(entry, resp).into_data_stream();
             // 首字超时兜底：免费池偶尔会挂住
             let first = match tokio::time::timeout(first_timeout, stream.next()).await {
                 Ok(Some(Ok(b))) => b,
@@ -411,7 +514,7 @@ pub async fn stream_auto(
             let ms = t0.elapsed().as_millis() as u64;
             circuit.record_success(&entry.id);
             health.note_success(&entry.id, ms);
-            let rest = stream.map(|b| b.map_err(|e| axum::Error::new(e)));
+            let rest = stream;
             let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
             return Ok(count_budget(
                 Body::from_stream(combined),
@@ -445,6 +548,7 @@ mod tests {
             priority,
             channel_id: channel_id.map(str::to_string),
             api_key_ref: None,
+            api_kind: "openai".into(),
         }
     }
 

@@ -3400,15 +3400,31 @@ fn gateway_info(port: u16, token: String) -> GatewayInfo {
 pub const GATEWAY_DISCOVER_PORTS: [u16; 5] = [8787, 8788, 8789, 8790, 8791];
 
 /// 盲扫指定端口列表，返回第一个在线网关（可注入端口供测试验证「8788 顺延」）。
-/// token 为网关启动自签发的**动态 token**（`crate::gateway::gateway_token()`，
-/// 同进程内存读取，不落盘不经网络），不再写死 `sk-free`。
+///
+/// token 选取必须**按端口归属**判断（V8.4.35 根因修复）：
+/// 进程内动态 token（`gateway_token()`）只存在于签发它的那个进程内存里，
+/// 拿它去打**另一个进程**的网关（装机实例 / 测试进程 / 第二实例）必然 HTTP 401。
+/// 因此跨进程一律改用 DPAPI 落盘的**外部固定 Key**（`external_key_get()`，
+/// 同机同用户的两个进程读到同一份密文 → 同一把 key），它被网关按 Bearer 接受
+/// （`gateway/router.rs` 的 `external_ok` 分支）。
 pub async fn discover_gateway_on_ports(ports: &[u16]) -> Result<GatewayInfo, AppError> {
     for &port in ports {
         if probe_gateway_port(port).await {
-            return Ok(gateway_info(port, crate::gateway::gateway_token()));
+            return Ok(gateway_info(port, gateway_token_for_port(port)));
         }
     }
     Err(AppError::new("GATEWAY_NOT_FOUND", "未检测到本地网关"))
+}
+
+/// 为指定端口选一把**对方进程认识**的 token。
+fn gateway_token_for_port(port: u16) -> String {
+    let mine = crate::gateway::active_port_is_set() && crate::gateway::active_port() == port;
+    if mine {
+        return crate::gateway::gateway_token();
+    }
+    crate::gateway::external_key_opt()
+        .or_else(|| crate::gateway::external_key_get().ok())
+        .unwrap_or_else(crate::gateway::gateway_token)
 }
 
 // ---------------------------------------------------------------------------

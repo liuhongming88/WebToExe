@@ -192,6 +192,12 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
     let source = ch.get("source").and_then(|v| v.as_str()).unwrap_or("custom").trim();
     let source = if source.is_empty() { "custom" } else { source };
     let priority = ch.get("priority").and_then(|v| v.as_u64()).unwrap_or(0).min(99);
+    // 上游协议：显式 apiKind 优先（openai / anthropic），缺省按端点特征推断。
+    let api_kind = ch
+        .get("apiKind")
+        .and_then(|v| v.as_str())
+        .map(crate::anthropic::normalize_kind)
+        .unwrap_or_else(|| crate::anthropic::infer_kind_from_endpoint(&endpoint));
 
     let ref_id = format!("gateway-src-{id}");
     let plain_key = ch.get("apiKey").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -241,6 +247,7 @@ fn prepare_channel(ch: &Value, old_channels: &[Value]) -> Result<PreparedChannel
         "source": source,
         "endpoint": endpoint,
         "priority": priority,
+        "apiKind": api_kind,
         "models": out_models,
     });
     if let Some(r) = &api_key_ref {
@@ -556,6 +563,36 @@ mod tests {
         let p = prepare_channel(&cleared, &old).expect("应通过校验");
         assert!(p.json.get("apiKeyRef").is_none());
         assert_eq!(p.clear_key.as_deref(), Some("gateway-src-my-ds"));
+    }
+
+    /// 私有渠道协议：显式 apiKind 原样保留；messages 端点缺省自动推断为 anthropic。
+    #[test]
+    fn prepare_channel_keeps_api_kind() {
+        let models = json!([{ "id": "claude-3-5-sonnet-20241022" }]);
+        let explicit = json!({
+            "id": "local-claude",
+            "endpoint": "http://127.0.0.1:8080/v1/messages",
+            "apiKind": "anthropic",
+            "models": models,
+        });
+        let p = prepare_channel(&explicit, &[]).expect("应通过校验");
+        assert_eq!(p.json["apiKind"], "anthropic");
+
+        let inferred = json!({
+            "id": "local-claude-2",
+            "endpoint": "http://127.0.0.1:8081/v1/messages",
+            "models": models,
+        });
+        let p = prepare_channel(&inferred, &[]).expect("应通过校验");
+        assert_eq!(p.json["apiKind"], "anthropic");
+
+        let openai = json!({
+            "id": "my-ds",
+            "endpoint": "https://api.deepseek.com/v1/chat/completions",
+            "models": models,
+        });
+        let p = prepare_channel(&openai, &[]).expect("应通过校验");
+        assert_eq!(p.json["apiKind"], "openai");
     }
 
     /// V8.1：非法端点 / 空模型 / 保留模型名一律拒绝（前端与外部调用同口径）。

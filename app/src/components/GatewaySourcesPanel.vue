@@ -18,6 +18,8 @@ interface EditChannel {
   endpoint: string;
   priority: number;
   modelsText: string;
+  /** 上游协议：openai / anthropic（本地 free-claude-code 等原生 Messages 服务） */
+  apiKind: "openai" | "anthropic";
   /** 新填的明文 Key（保存后即清空，绝不留存） */
   apiKey: string;
   clearKey: boolean;
@@ -29,6 +31,7 @@ interface Preset {
   label: string;
   endpoint: string;
   models: string;
+  apiKind?: "openai" | "anthropic";
 }
 
 const PRESETS: Preset[] = [
@@ -61,6 +64,13 @@ const PRESETS: Preset[] = [
     label: "自定义中转站",
     endpoint: "",
     models: "",
+  },
+  {
+    id: "local-claude",
+    label: "本地 Claude 代理（Anthropic 协议）",
+    endpoint: "http://127.0.0.1:8080/v1/messages",
+    models: "claude-3-5-sonnet-20241022",
+    apiKind: "anthropic",
   },
 ];
 
@@ -107,6 +117,7 @@ function toEdit(c: UpstreamChannel): EditChannel {
     endpoint: c.endpoint,
     priority: typeof c.priority === "number" ? c.priority : 0,
     modelsText: (c.models ?? []).map((m) => m.id).join("\n"),
+    apiKind: c.apiKind === "anthropic" ? "anthropic" : "openai",
     apiKey: "",
     clearKey: false,
     hasKey: !!c.hasKey,
@@ -154,6 +165,7 @@ function addPreset() {
     endpoint: p.endpoint,
     priority: channels.value.length,
     modelsText: p.models,
+    apiKind: p.apiKind ?? "openai",
     apiKey: "",
     clearKey: false,
     hasKey: false,
@@ -179,6 +191,7 @@ async function save() {
         source: "custom",
         endpoint: c.endpoint.trim(),
         priority: Number(c.priority) || 0,
+        apiKind: c.apiKind === "anthropic" ? "anthropic" : "openai",
         models,
       };
       if (c.apiKey.trim()) out.apiKey = c.apiKey.trim();
@@ -306,7 +319,17 @@ onMounted(async () => {
         </div>
         <div class="gs-row">
           <span class="gs-k">地址</span>
-          <input v-model="c.endpoint" class="gs-input grow" placeholder="https://api.example.com/v1/chat/completions" spellcheck="false" />
+          <input
+            v-model="c.endpoint"
+            class="gs-input grow"
+            :placeholder="c.apiKind === 'anthropic' ? 'http://127.0.0.1:8080/v1/messages' : 'https://api.example.com/v1/chat/completions'"
+            spellcheck="false"
+          />
+          <span class="gs-k">协议</span>
+          <select v-model="c.apiKind" class="gs-input" title="Anthropic 原生会自动转换消息格式并改用 x-api-key">
+            <option value="openai">OpenAI 兼容</option>
+            <option value="anthropic">Anthropic 原生</option>
+          </select>
           <span class="gs-k">优先级</span>
           <input v-model.number="c.priority" type="number" min="0" max="99" class="gs-input tiny" />
         </div>

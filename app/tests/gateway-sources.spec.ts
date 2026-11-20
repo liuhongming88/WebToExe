@@ -94,6 +94,41 @@ describe("GatewaySourcesPanel", () => {
     expect(w.text()).not.toContain("wte-abcdef1234567890");
   });
 
+  it("协议选择：Anthropic 渠道回填并在保存时透传 apiKind", async () => {
+    upstreamsGet.mockResolvedValue(
+      payload([
+        {
+          id: "local-claude",
+          endpoint: "http://127.0.0.1:8080/v1/messages",
+          apiKind: "anthropic",
+          priority: 0,
+          hasKey: false,
+          models: [{ id: "claude-3-5-sonnet-20241022" }],
+        },
+        {
+          id: "my-ds",
+          endpoint: "https://api.deepseek.com/v1/chat/completions",
+          priority: 1,
+          hasKey: false,
+          models: [{ id: "deepseek-chat" }],
+        },
+      ]),
+    );
+    upstreamsSave.mockResolvedValue({ ok: true, path: "p", count: 2, poolCount: 32 });
+    const w = mount(GatewaySourcesPanel);
+    await flushPromises();
+
+    // 第一张卡片（协议下拉）应回填 anthropic；未声明协议的渠道默认 openai
+    const protocol = w.findAll("select")[0].element as HTMLSelectElement;
+    expect(protocol.value).toBe("anthropic");
+
+    await w.find(".gs-btn.primary").trigger("click");
+    await flushPromises();
+    const sent = upstreamsSave.mock.calls[0][0] as { apiKind?: string }[];
+    expect(sent[0].apiKind).toBe("anthropic");
+    expect(sent[1].apiKind).toBe("openai");
+  });
+
   it("接收调度台带来的渠道 id：展开后精确高亮对应私有源", async () => {
     upstreamsGet.mockResolvedValue(
       payload([

@@ -513,7 +513,7 @@ async fn chat_completions(
     } else {
         match catalog::find_pool_model(model) {
             Some(entry) => {
-                upstream::stream_model(
+                match upstream::stream_model(
                     &entry,
                     body.clone(),
                     state.siliconflow_key.clone(),
@@ -523,6 +523,28 @@ async fn chat_completions(
                     &state.budget,
                 )
                 .await
+                {
+                    Ok(b) => Ok(b),
+                    Err(e) if entry.channel_id.is_some() => {
+                        // 安全隔离：极客保险箱里的私有渠道（如本地 Claude 代理）挂掉
+                        // （超时 / 429 / 5xx）→ 自动降级回内置免费池，主脑不卡死。
+                        eprintln!(
+                            "[gateway] 私有渠道 {} 不可用（{}），自动降级到内置免费池 auto",
+                            entry.id, e.message
+                        );
+                        upstream::stream_auto(
+                            body.clone(),
+                            state.siliconflow_key.clone(),
+                            false,
+                            &state.circuit,
+                            &state.health,
+                            &state.ratelimit,
+                            &state.budget,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                }
             }
             None => {
                 return json_error(

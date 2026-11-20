@@ -132,11 +132,25 @@ pub fn active_port() -> u16 {
     ACTIVE_PORT.get().copied().unwrap_or(DEFAULT_PORT)
 }
 
+/// 本进程是否真的起过内嵌网关（`ACTIVE_PORT` 被写入 = 曾成功上浮）。
+/// 用于区分「这个端口上的网关是我的」与「是别的进程的」—— 后者不能用本进程动态 token。
+pub fn active_port_is_set() -> bool {
+    ACTIVE_PORT.get().is_some()
+}
+
 /// 把「本机地址 + 默认端口 8787」重写成真实端口。
 /// 网关没上浮时原样返回；上浮后前端/配置里写死的 8787 由 Rust 统一纠正，
 /// 保证请求打到真正属于我们的网关（否则会落到抢占 8787 的第三方软件上）。
+///
+/// 【V8.4.35】`ACTIVE_PORT` 为空 = **本进程没有起过内嵌网关**（或没上浮）。
+/// 此时不能臆测端口：硬按 8787 改写会在 8787 被第三方 free-gateway 占用时
+/// 把请求打到别人的服务（HTTP 401 —— 真机 e2e_scene_c_refine_suture 的根因）。
+/// 端口归属交给发现链路（`commands::plugins::discover_gateway_on_ports`）。
 pub fn rewrite_local_url(url: &str) -> String {
-    rewrite_for(url, active_port())
+    match ACTIVE_PORT.get() {
+        Some(real) => rewrite_for(url, *real),
+        None => url.to_string(),
+    }
 }
 
 fn rewrite_for(url: &str, real: u16) -> String {

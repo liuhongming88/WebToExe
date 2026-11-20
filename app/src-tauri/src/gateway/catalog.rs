@@ -77,6 +77,9 @@ pub struct ModelEntry {
     pub channel_id: Option<String>,
     /// 私有 Key 引用（`secrets/<ref>.bin`，DPAPI 密文）；None = 免 Key 直连。
     pub api_key_ref: Option<String>,
+    /// 上游协议：openai（默认，OpenAI 兼容）/ anthropic（原生 Messages API）。
+    /// anthropic 渠道由 upstream 层自动转换请求体、改用 x-api-key，并把 SSE 翻译回 OpenAI 帧。
+    pub api_kind: String,
 }
 
 /// 动态模型池（内置 seed + upstreams.json overlay）。
@@ -191,6 +194,7 @@ fn builtin_seed() -> Vec<ModelEntry> {
                 priority: source_rank($source) + 1,
                 channel_id: None,
                 api_key_ref: None,
+                api_kind: "openai".into(),
             }
         };
     }
@@ -312,6 +316,13 @@ fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
             .and_then(|x| x.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // 协议：显式 apiKind 优先；缺省时按端点特征推断（Anthropic messages 端点 → anthropic）
+        let api_kind = ch
+            .get("apiKind")
+            .and_then(|x| x.as_str())
+            .map(|s| crate::anthropic::normalize_kind(s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::anthropic::infer_kind_from_endpoint(&endpoint));
         let Some(models) = ch.get("models").and_then(|x| x.as_array()) else {
             continue;
         };
@@ -336,6 +347,7 @@ fn parse_upstreams(v: &Value) -> Vec<ModelEntry> {
                 priority,
                 channel_id: Some(channel_id.clone()),
                 api_key_ref: api_key_ref.clone(),
+                api_kind: api_kind.clone(),
             });
         }
     }
@@ -373,6 +385,7 @@ mod tests {
                 priority: 0,
                 channel_id: Some("my-ovh".into()),
                 api_key_ref: Some("src-private".into()),
+                api_kind: "openai".into(),
             },
             ModelEntry {
                 id: "brand-new-model".into(), // 新模型 → 追加
@@ -384,6 +397,7 @@ mod tests {
                 priority: 1,
                 channel_id: Some("my-ovh".into()),
                 api_key_ref: None,
+                api_kind: "openai".into(),
             },
         ];
         overlay(&mut pool, ext);
@@ -412,6 +426,7 @@ mod tests {
             priority: 0,
             channel_id: Some("custom-first".into()),
             api_key_ref: None,
+            api_kind: "openai".into(),
         });
         let mut sorted = pool.clone();
         sorted.sort_by_key(|m| m.priority);
@@ -442,6 +457,7 @@ mod tests {
                 priority: 0,
                 channel_id: Some("mine".into()),
                 api_key_ref: Some("src-mine".into()),
+                api_kind: "openai".into(),
             });
             p
         };
@@ -474,12 +490,21 @@ mod tests {
                 },
                 {
                     "id": "broken", "source": "x", "models": [] 
+                },
+                {
+                    "id": "local-claude",
+                    "source": "custom",
+                    "endpoint": "http://127.0.0.1:8080/v1/messages",
+                    "apiKind": "anthropic",
+                    "models": [
+                        { "id": "claude-3-5-sonnet-20241022", "name": "Claude 3.5 Sonnet" }
+                    ]
                 }
             ]
         }"#;
         let v: Value = serde_json::from_str(json).unwrap();
         let out = parse_upstreams(&v);
-        assert_eq!(out.len(), 2, "应解析出 2 个模型（无 endpoint 渠道跳过）");
+        assert_eq!(out.len(), 3, "应解析出 3 个模型（无 endpoint 渠道跳过）");
         assert_eq!(out[0].id, "my-vision");
         assert!(out[0].vision);
         assert_eq!(out[1].source, "ovh");
@@ -488,6 +513,10 @@ mod tests {
         assert_eq!(out[1].api_key_ref.as_deref(), Some("src-my-ovh"));
         assert_eq!(out[0].channel_id.as_deref(), Some("my-ovh"));
         assert_eq!(out[1].channel_id.as_deref(), Some("my-ovh"));
+        // 自定义渠道协议：openai 默认 / anthropic 原样传递
+        assert_eq!(out[0].api_kind, "openai");
+        assert_eq!(out[2].api_kind, "anthropic");
+        assert_eq!(out[2].endpoint, "http://127.0.0.1:8080/v1/messages");
         assert!(!json.contains("\"apiKey\""), "配置文件不应出现明文 Key 字段");
     }
 }

@@ -79,6 +79,8 @@ export interface ApiFallbackConfig {
   /** 云端网关的 Bearer Key；本地免 Key 服务留空 */
   apiKey: string;
   timeoutMs: number;
+  /** 上游协议：openai（默认）/ anthropic（原生 Messages API） */
+  apiKind?: "openai" | "anthropic";
 }
 
 /** 多智体辩论：编译失败时先请审查员给建议，再把建议 + 报错回传主脑 */
@@ -90,7 +92,7 @@ export interface DebateConfig {
   maxRounds: number;
 }
 
-/** 一个 OpenAI 兼容网关配置（providers.json 数组中的一项） */
+/** 一个 OpenAI / Anthropic 兼容网关配置（providers.json 数组中的一项） */
 export interface Provider {
   id: string;
   name: string;
@@ -98,6 +100,8 @@ export interface Provider {
   /** 云端网关的 Bearer Key；本地免 Key 服务留空 */
   apiKey: string;
   model: string;
+  /** 上游协议：openai（默认）/ anthropic（原生 Messages API，自动转换并改用 x-api-key） */
+  apiKind?: "openai" | "anthropic";
 }
 
 /** 模型列表拉取结果：ok=false 时仅作为提示，仍允许手动填写模型名 */
@@ -131,6 +135,8 @@ export interface BrainConfig {
   activeProviderId: string;
   /** API 手动配置模式：勾选后（除网页 AI 外）大脑/副脑全部直连所选 API 平台，绕过本地 8787 网关 */
   manualApiMode?: boolean;
+  /** 当前激活 Provider 的上游协议 */
+  apiKind?: "openai" | "anthropic";
 }
 
 /** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */
@@ -1212,6 +1218,8 @@ export interface UpstreamChannel {
   source?: string;
   endpoint: string;
   priority?: number;
+  /** 上游协议：openai（默认）/ anthropic（原生 Messages API） */
+  apiKind?: "openai" | "anthropic";
   models: UpstreamModel[];
   /** 读取时后端补充：该渠道是否已存私有 Key（DPAPI 密文） */
   hasKey?: boolean;

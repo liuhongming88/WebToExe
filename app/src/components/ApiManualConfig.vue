@@ -16,6 +16,8 @@ interface Preset {
   models: string[];
   /** 本地免 Key 网关：Key 输入框禁用 */
   local?: boolean;
+  /** 上游协议：openai（默认）/ anthropic（原生 Messages API） */
+  apiKind?: "openai" | "anthropic";
 }
 
 const PRESETS: Preset[] = [
@@ -55,6 +57,14 @@ const PRESETS: Preset[] = [
     models: ["auto", "fast"],
     local: true,
   },
+  {
+    id: "local-claude",
+    label: "本地 Claude 代理 (Anthropic 原生)",
+    baseUrl: "http://127.0.0.1:8080",
+    model: "claude-3-5-sonnet-20241022",
+    models: ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"],
+    apiKind: "anthropic",
+  },
 ];
 
 const LOCAL_KEY = "sk-not-needed";
@@ -67,11 +77,12 @@ const cfg = reactive<BrainConfig>({
   apiKey: "",
   crossReview: false,
   timeoutMs: 60000,
-  apiFallback: { enabled: true, baseUrl: "", model: "auto", apiKey: "", timeoutMs: 60000 },
+  apiFallback: { enabled: true, baseUrl: "", model: "auto", apiKey: "", timeoutMs: 60000, apiKind: "openai" },
   debate: { enabled: false, reviewerModel: "", maxRounds: 2 },
   providers: [],
   activeProviderId: "",
   manualApiMode: false,
+  apiKind: "openai",
 });
 
 /** 主开关：API 手动配置模式（勾选后除网页 AI 外全部走 API，绕过本地网关） */
@@ -82,6 +93,8 @@ const presetId = ref("zhipu");
 const baseUrl = ref("");
 const apiKey = ref("");
 const model = ref("");
+/** 上游协议：openai 兼容 / anthropic 原生（自动转换消息格式并改用 x-api-key） */
+const apiKind = ref<"openai" | "anthropic">("openai");
 /** 是否把模型输入切成手动敲（否则下拉选择） */
 const manualModel = ref(false);
 const fetchedModels = ref<string[]>([]);
@@ -158,14 +171,20 @@ const modelOptions = computed<string[]>(() => {
   return cur && !list.includes(cur) ? [cur, ...list] : list;
 });
 
-/** 端点展示：去掉尾部斜杠与误粘贴的 /chat/completions */
+/** 端点展示：去掉尾部斜杠与误粘贴的 /chat/completions；Anthropic 原生展示 /v1/messages */
 function endpointOf(base: string): string {
-  const b = String(base || "")
+  let b = String(base || "")
     .trim()
     .replace(/\/+$/, "")
     .replace(/\/chat\/completions$/, "")
+    .replace(/\/v1\/messages$/, "")
+    .replace(/\/messages$/, "")
     .replace(/\/+$/, "");
-  return `${b || "(空)"}/chat/completions`;
+  if (!b) return "(空)/chat/completions";
+  if (apiKind.value === "anthropic") {
+    return `${b}${/\/v1$/.test(b) ? "" : "/v1"}/messages`;
+  }
+  return `${b}/chat/completions`;
 }
 
 /** 选平台：自动填预置地址与默认模型；本地网关 Key 填占位并禁用 */
@@ -178,6 +197,7 @@ function selectPreset(id: string) {
     baseUrl.value = "";
     model.value = "";
     apiKey.value = "";
+    apiKind.value = "openai";
     manualModel.value = false;
     fetchedModels.value = [];
     if (!manualMode.value) {
@@ -189,6 +209,7 @@ function selectPreset(id: string) {
   baseUrl.value = p.baseUrl;
   model.value = p.model;
   apiKey.value = p.local ? LOCAL_KEY : "";
+  apiKind.value = p.apiKind === "anthropic" ? "anthropic" : "openai";
   manualModel.value = false;
   fetchedModels.value = [];
   // 🔧 选了新预置平台 → 自动勾（用户意图 = "想让这个平台生效"）
@@ -229,6 +250,7 @@ function snapshot(): BrainConfig {
     baseUrl: baseUrl.value.trim(),
     model: model.value.trim(),
     apiKey: isLocal.value ? LOCAL_KEY : apiKey.value.trim(),
+    apiKind: apiKind.value,
     manualApiMode: manualMode.value,
   };
 }
@@ -300,6 +322,7 @@ async function save() {
       baseUrl: baseUrl.value.trim(),
       apiKey: isLocal.value ? LOCAL_KEY : apiKey.value.trim(),
       model: model.value.trim(),
+      apiKind: apiKind.value,
     };
     // 用所选平台作为激活 Provider：手动模式下写进列表并激活，取消时保留列表但回退本地网关
     const providers = [...cfg.providers.filter((p) => p.id !== presetId.value), provider];
@@ -311,9 +334,22 @@ async function save() {
       baseUrl: provider.baseUrl,
       model: provider.model,
       apiKey: provider.apiKey,
+      apiKind: provider.apiKind,
       manualApiMode: manualMode.value,
       activeProviderId: activeId,
       providers: manualMode.value ? providers : providers,
+      // 后端在 apiFallback.enabled 时会把兜底值同步到顶层：手动模式下必须与所选平台一致，
+      // 否则保存后仍会被上一个平台的旧兜底配置覆盖（表现为“换了平台却没生效”）。
+      apiFallback: manualMode.value
+        ? {
+            ...cfg.apiFallback,
+            enabled: true,
+            baseUrl: provider.baseUrl,
+            model: provider.model,
+            apiKey: provider.apiKey,
+            apiKind: provider.apiKind,
+          }
+        : cfg.apiFallback,
     };
     const savedCfg = await api.saveBrainConfig(next);
     Object.assign(cfg, savedCfg);
@@ -346,10 +382,12 @@ onMounted(async () => {
       baseUrl: loaded.baseUrl ?? "",
       apiKey: loaded.apiKey ?? "",
       model: loaded.model ?? "",
+      apiKind: loaded.apiKind ?? "openai",
     };
     baseUrl.value = p.baseUrl ?? "";
     apiKey.value = p.apiKey ?? "";
     model.value = p.model ?? "";
+    apiKind.value = (p.apiKind ?? loaded.apiKind) === "anthropic" ? "anthropic" : "openai";
     // 按地址匹配预置；否则按激活 Provider id 匹配；再否则自定义
     const base = baseUrl.value.trim().replace(/\/+$/, "");
     const hit =
@@ -429,8 +467,20 @@ onMounted(async () => {
             class="input"
             type="text"
             spellcheck="false"
-            placeholder="https://api.example.com/v1（可手动修改）"
+            :placeholder="apiKind === 'anthropic' ? 'http://127.0.0.1:8080（自动补 /v1/messages）' : 'https://api.example.com/v1（可手动修改）'"
           />
+        </div>
+
+        <!-- 上游协议：Anthropic 原生 / OpenAI 兼容 -->
+        <div class="am-row">
+          <label class="am-label">上游协议</label>
+          <select v-model="apiKind" class="input am-select" @change="saved = false">
+            <option value="openai">OpenAI 兼容（/chat/completions）</option>
+            <option value="anthropic">Anthropic 原生（/v1/messages · x-api-key）</option>
+          </select>
+          <span class="am-hint">
+            {{ apiKind === "anthropic" ? "自动转换 messages 格式；Key 以 x-api-key 发送" : "标准 Bearer 鉴权" }}
+          </span>
         </div>
 
         <!-- API Key -->
@@ -465,7 +515,12 @@ onMounted(async () => {
             spellcheck="false"
             placeholder="模型名，可点右侧获取列表或手动填写"
           />
-          <button class="mini" :disabled="fetching || !baseUrl.trim()" @click="fetchModels">
+          <button
+            class="mini"
+            :disabled="fetching || !baseUrl.trim() || apiKind === 'anthropic'"
+            :title="apiKind === 'anthropic' ? 'Anthropic 原生协议请手动填写模型名' : '拉取 /models 列表'"
+            @click="fetchModels"
+          >
             {{ fetching ? "获取中…" : "🔄 获取模型列表" }}
           </button>
           <button
