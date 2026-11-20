@@ -621,33 +621,39 @@
    * 选择器匹配：穿透 shadow DOM（豆包等现代站点把聊天组件封装在 shadow root 里，
    * 普通 document.querySelectorAll 找不到）。递归遍历所有 shadowRoot。
    */
-  function selectAll(selector) {
-    if (!selector) return [];
+  function selectAllWithin(root, selector) {
+    if (!root || !selector) return [];
     const results = [];
     const seen = new Set();
-    function collect(root) {
-      if (!root || typeof root.querySelectorAll !== "function") return;
-      try {
-        const list = root.querySelectorAll(selector);
-        for (let i = 0; i < list.length; i++) {
-          if (!seen.has(list[i])) {
-            seen.add(list[i]);
-            results.push(list[i]);
-          }
-        }
-      } catch (e) { /* 无效选择器分组，忽略 */ }
-      // 递归穿透 shadow DOM：只遍历自定义元素（标签含连字符，shadow DOM 宿主），
-      // 避免对大页面全量 * 扫描导致卡顿。
-      const hosts = root.querySelectorAll("*");
-      for (let i = 0; i < hosts.length; i++) {
-        const el = hosts[i];
-        if (el.tagName && el.tagName.indexOf("-") > 0 && el.shadowRoot) {
-          collect(el.shadowRoot);
-        }
+    const walked = new Set();
+    function append(el) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        results.push(el);
       }
     }
-    collect(document);
+    function collect(current) {
+      if (!current || walked.has(current) || typeof current.querySelectorAll !== "function") return;
+      walked.add(current);
+      try {
+        if (current.nodeType === 1 && typeof current.matches === "function" && current.matches(selector)) {
+          append(current);
+        }
+        const list = current.querySelectorAll(selector);
+        for (let i = 0; i < list.length; i++) append(list[i]);
+      } catch (e) { /* 无效选择器分组，忽略 */ }
+      // shadow root 也能挂在 div 等普通元素上，不能只查自定义标签。
+      const hosts = current.querySelectorAll("*");
+      for (let i = 0; i < hosts.length; i++) {
+        if (hosts[i].shadowRoot) collect(hosts[i].shadowRoot);
+      }
+    }
+    collect(root);
     return results;
+  }
+
+  function selectAll(selector) {
+    return selectAllWithin(document, selector);
   }
 
   /**
@@ -759,6 +765,12 @@
   // 之前的实现从页面底部往前找 pre，会把历史旧代码（例如旧的计算器）当成本轮结果编译。
   let baselinePageNorm = "";
   let baselinePreNorms = [];
+  // 本轮提问所属的会话锚点：用户中途切到另一条对话时，旧轮次不得继续抓码。
+  let captureConversationKey = "";
+  let conversationMaterialized = false;
+  let driftReportedSeq = 0;
+  const captureMessageIds = new WeakMap();
+  let captureMessageSeq = 0;
   let lastEarlyAt = 0;        // 「生成中提前抓取」限流
   let earlyReported = false;  // 本轮是否已打印过早抓日志
   let lastGenEndCheckAt = 0;  // 「停止生成按钮消失」结束信号检测限流（2 秒一次）
@@ -951,6 +963,77 @@
     return text.length > BODY_TAIL_CHARS ? text.slice(-BODY_TAIL_CHARS) : text;
   }
 
+  /** 会话标识只取 origin + pathname，忽略追踪 query/hash，避免无害参数变化误判。 */
+  function conversationKey() {
+    try {
+      const u = new URL(location.href);
+      const path = u.pathname.replace(/\/+$/, "") || "/";
+      return u.origin + path;
+    } catch (e) {
+      return String(location.href || "").split(/[?#]/)[0].replace(/\/+$/, "");
+    }
+  }
+
+  /** 新建会话后站点自动补上 conversation id，属于本轮正常跳转，不算用户切会话。 */
+  function isConversationMaterialization(from, to) {
+    try {
+      const a = new URL(from);
+      const b = new URL(to);
+      if (a.origin !== b.origin) return false;
+      const fromPath = a.pathname.replace(/\/+$/, "") || "/";
+      const toPath = b.pathname.replace(/\/+$/, "") || "/";
+      const generic = fromPath === "/" || /^\/(?:chat|new|new-chat|conversation)$/i.test(fromPath);
+      return generic && toPath.length > fromPath.length && /chat|conversation|session/i.test(toPath);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function sessionDriftReason() {
+    if (promptSeq <= 0 || !captureConversationKey || capturedSeq >= promptSeq || abortedSeq >= promptSeq) return "";
+    const current = conversationKey();
+    if (current === captureConversationKey) return "";
+    if (!conversationMaterialized && isConversationMaterialization(captureConversationKey, current)) {
+      captureConversationKey = current;
+      conversationMaterialized = true;
+      return "";
+    }
+    return "检测到网页会话已切换（" + captureConversationKey + " → " + current + "），已停止本轮抓取，避免把其他对话的代码送入编译";
+  }
+
+  /** 会话漂移只熔断当前轮次，不自动重试、不切站。 */
+  function reportSessionDrift() {
+    // 已熔断的轮次必须持续拒绝后续 forceExtract/copyAllBlocks，不能只拦第一次。
+    if (promptSeq > 0 && driftReportedSeq === promptSeq && abortedSeq === promptSeq) return true;
+    const reason = sessionDriftReason();
+    if (!reason) return false;
+    if (driftReportedSeq !== promptSeq) {
+      driftReportedSeq = promptSeq;
+      emit("web-ai-status", {
+        stage: "session-drift",
+        message: reason,
+        expectedSession: captureConversationKey,
+        actualSession: conversationKey(),
+        ts: Date.now(),
+        seq: promptSeq,
+      });
+    }
+    abortedSeq = promptSeq;
+    if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    return true;
+  }
+
+  /** 给回复容器一个稳定标识，便于确认多个代码块是否来自同一条消息。 */
+  function messageIdentity(node) {
+    if (!node || (typeof node !== "object" && typeof node !== "function")) return "";
+    if (!captureMessageIds.has(node)) {
+      captureMessageSeq += 1;
+      captureMessageIds.set(node, "message-" + captureMessageSeq);
+    }
+    return captureMessageIds.get(node);
+  }
+
   /** 重新建立快照：后续只回传这条提问之后新出现的代码 */
   function snapshot() {
     lastReplyText = replyText();
@@ -961,6 +1044,9 @@
     // 之后只有不在这份基线里的代码才算本轮生成结果。
     baselinePageNorm = normCode(lastReplyText);
     baselinePreNorms = snapshotPreNorms();
+    captureConversationKey = conversationKey();
+    conversationMaterialized = false;
+    driftReportedSeq = 0;
     earlyReported = false;
     monitorWaitReported = false;
     lastEarlyAt = 0;
@@ -1249,10 +1335,8 @@
    * 整页扫描时必须穿透 shadow DOM（豆包等站点把聊天组件封装在 shadow root 里）。
    */
   function collectPreCandidates(root) {
-    const pageLevel = root === document || root === document.body || root === document.documentElement;
-    const pres = pageLevel
-      ? selectAll("pre").filter(visible)
-      : Array.from(root.querySelectorAll ? root.querySelectorAll("pre") : []);
+    // 全页扫描与回复容器扫描共用同一套 shadow DOM 遍历，避免复制兜底漏块。
+    const pres = selectAllWithin(root, "pre").filter(visible);
     const out = [];
     for (let i = 0; i < pres.length; i++) {
       const pre = pres[i];
@@ -1708,6 +1792,7 @@
     const now = Date.now();
     if (now - lastTickAt < TICK_MIN_MS) return;
     lastTickAt = now;
+    if (reportSessionDrift()) return;
 
     // 【网页监工硬兜底 · V8.1.2】已经开始出字，但 15 秒没有任何新字符：
     // 先强制抓取一次；抓不到就立刻熔断并报错。绝不允许「结构未闭合」把流程无限期挂死。
@@ -2505,6 +2590,31 @@
     return t;
   }
 
+  /** 抓取元数据只描述结构，不再猜测技术栈或交付形态。 */
+  function captureMetadata(code, blockCount, sourceMessage) {
+    const text = String(code || "");
+    let issue = "";
+    try { issue = completenessIssue(text) || ""; } catch (e) { issue = ""; }
+    if (!issue && looksLikeCpp(text)) {
+      const open = unmatchedOpenBraces(text);
+      if (open > 0) issue = "C++ 有 " + open + " 个大括号未闭合，代码可能仍在输出或已截断";
+    }
+    const language = looksLikeDiff(text) ? "diff"
+      : looksLikeHtmlPage(text) ? "html"
+      : looksLikePython(text) ? "python"
+      : looksLikeCpp(text) ? "cpp"
+      : "unknown";
+    return {
+      language: language,
+      lineCount: text ? text.split(/\r?\n/).length : 0,
+      blockCount: Math.max(1, Number(blockCount) || 1),
+      truncated: !!issue,
+      completenessIssue: issue,
+      sessionKey: captureConversationKey || conversationKey(),
+      sourceMessage: sourceMessage || "",
+    };
+  }
+
   /** 校验通过后回传代码并日志（内建 HTTP 头污染清洗） */
   function sendCode(rawCode, source) {
     const code = stripHttpHeaders(rawCode);
@@ -2532,6 +2642,7 @@
     if (code.length > 500000) {
       status("payload-large", "[WARN] 代码体积 " + Math.round(code.length / 1024) + " KB，回传与渲染可能较慢");
     }
+    const candidates = collectPreCandidates(document);
     emit("web-ai-code", {
       code: code,
       bytes: code.length,
@@ -2539,6 +2650,7 @@
       afterPrompt: lastPromptAt > 0,
       seq: promptSeq,
       ts: Date.now(),
+      capture: captureMetadata(code, candidates.length || 1, messageIdentity(observationRoot())),
       // 架构级重构：原始全量回复文本（含 markdown 标记与全部碎片）原样回传，
       // 前端不做任何截断校验，全部交给后端 refine_web_code 缝合。
       raw: lastReplyText,
@@ -2631,6 +2743,7 @@
    * 无按钮的块直接带上 DOM 文本，最后在平台侧按顺序拼装。
    */
   function copyAllBlocks() {
+    if (reportSessionDrift()) return;
     const root = copyFallbackRoot();
     if (!root) {
       emit("web-ai-status", {
@@ -2639,11 +2752,13 @@
       });
       return;
     }
-    const pres = Array.from(root.querySelectorAll("pre")).filter(visible);
+    const pres = selectAllWithin(root, "pre").filter(visible);
     const blocks = [];
     for (let i = 0; i < pres.length; i++) {
       const code = codeOfBox(pres[i]) || pres[i].innerText || "";
       if (!code || (!looksLikeCode(code) && !looksLikeHeader(code))) continue;
+      // 与 DOM 主扫描同口径：历史代码、输入框和系统提示词不得混入本轮复制兜底。
+      if (isOldCodeText(code) || insideComposer(pres[i]) || isSystemPromptText(code)) continue;
       blocks.push({ code: code, btn: findCopyButton(pres[i]) });
     }
     if (!blocks.length) {
@@ -2675,6 +2790,7 @@
           total: total,
           hasBtn: hasBtn,
           code: b.code,
+          capture: captureMetadata(b.code, total, messageIdentity(root)),
         });
         setTimeout(next, hasBtn ? 450 : 30);
       }, hasBtn ? 450 : 0);
@@ -2683,6 +2799,7 @@
 
   function forceExtract(reason, skipValidate) {
     try {
+      if (reportSessionDrift()) return false;
       baselineDone = true;
       // 空抓先判「这轮能不能产出」：限流 / 人机验证命中就直接上报，别再空转。
       // 真机 18:00 DeepSeek 额度用尽时，消息根本发不出去，页面也没有新回复，

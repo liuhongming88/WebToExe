@@ -4262,6 +4262,19 @@ export const useAgentStore = defineStore("agent", {
         if (this.mode === "auto" && this.phase === "waiting") void this.retryNoCode();
         return;
       }
+      if (p.stage === "session-drift") {
+        // 用户中途切到另一条会话：旧轮次就地终止，不得抓新会话代码，也不自动重发。
+        this.noCodeHint = "";
+        this.webGenerating = false;
+        this.copyFallbackBusy = false;
+        this.copyFallbackParts = [];
+        log.push("WEB", p.message || "网页会话已切换，本轮抓取已停止", "warn");
+        this.status = "⚠ 网页会话已切换，本轮抓取已停止，请重新发起";
+        if (this.mode === "auto") {
+          this.stop("failed", "网页会话已切换，为避免混入其他对话代码，本轮已停止");
+        }
+        return;
+      }
       if (p.stage === "rpa-abort") {
         // RPA 风控/非对话页熔断：立即停止自动重试，绝不死循环注入（防猝死）
         this.noCodeHint = "";

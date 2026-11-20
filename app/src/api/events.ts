@@ -42,6 +42,16 @@ export interface BuildDone {
   /** 审计目录（meta.json / output.log / stderr.log / cmdline.txt 四件套所在路径） */
   auditDir?: string;
 }
+/** 代码抓取的结构化元数据：只描述来源与完整性，不参与语义路由。 */
+export interface WebAiCaptureMetadata {
+  language: "cpp" | "python" | "html" | "diff" | "unknown";
+  lineCount: number;
+  blockCount: number;
+  truncated: boolean;
+  completenessIssue: string;
+  sessionKey: string;
+  sourceMessage: string;
+}
 /** 网页注入脚本回传的代码块 */
 export interface WebAiCode {
   code: string;
@@ -57,6 +67,7 @@ export interface WebAiCode {
    * 架构级重构：抓取到的一切原样传给后端 refine_web_code 缝合，绝不在前端做半吊子校验。
    */
   raw?: string;
+  capture?: WebAiCaptureMetadata;
 }
 /** 用户手动点击网页代码块「复制」后精准回传的片段（与自动抓取分开，不自动编译） */
 export interface WebAiManualCode {
