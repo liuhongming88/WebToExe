@@ -556,7 +556,12 @@ mod tests {
     /// recall_fix 空库（文件不存在）不抛错、返回 None——记忆缺失不能阻断主脑。
     #[test]
     fn recall_fix_empty_library_returns_none() {
-        // load 读不到磁盘文件 → 空库 → match_fix 空切片 → None
-        assert_eq!(recall_fix("main.cpp:1:1: error: ‘a’ was not declared"), None);
+        // 纯逻辑断言：空库 → None。
+        // 不断言 `recall_fix()`（它读真实用户记忆目录），否则用户机器上只要攒过一条修复记忆
+        // 这条就会红 —— 环境耦合型假失败（P-9）。
+        assert_eq!(
+            match_fix("main.cpp:1:1: error: ‘a’ was not declared", &[]),
+            None
+        );
     }
 }

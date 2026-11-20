@@ -257,7 +257,33 @@ fn graphify_scripts_dir(py: Option<&Path>) -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 enum GraphifyKind {
     Uvx(PathBuf),
-    Scripts(PathBuf),
+    /// pip --user 形态：`dir` 是 Scripts 目录，`py` 是该包真正所属的解释器（可能拿不到）。
+    ///
+    /// 为什么不直接用 `dir/graphify.exe`：pip 生成的 console script 在 Windows 上是
+    /// 「shebang 走 PATH 的 python」的小启动器 —— 一旦 PATH 上的 `python` 不是装
+    /// graphifyy 的那一个（例如同时装了另一个 Python），就会 `No module named 'graphify'`，
+    /// 表现为「命令跑完了但输出没有图谱」。改用 `py -m graphify` 明确钉死解释器（P-9 环境耦合）。
+    Scripts {
+        py: Option<PathBuf>,
+        dir: PathBuf,
+    },
+}
+
+/// 从 `%APPDATA%\Roaming\Python\Python3xx\Scripts` 反推标准的解释器路径
+/// （`%LOCALAPPDATA%\Programs\Python\Python3xx\python.exe`）；推不出就返回 None。
+fn scripts_py_interpreter(dir: &Path) -> Option<PathBuf> {
+    let tag = dir.parent()?.file_name()?.to_string_lossy().to_string(); // e.g. Python312
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let p = Path::new(&local)
+        .join("Programs")
+        .join("Python")
+        .join(&tag)
+        .join("python.exe");
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
 static GRAPHIFY_KIND: OnceLock<Mutex<Option<GraphifyKind>>> = OnceLock::new();
@@ -291,7 +317,9 @@ fn graphify_kind(install: bool) -> Result<GraphifyKind, AppError> {
     }
     let py = which_python();
     if let Some(dir) = graphify_scripts_dir(py.as_deref()) {
-        let k = GraphifyKind::Scripts(dir);
+        // 优先用「该包所属解释器」的绝对路径：先按 Scripts 目录反推，再退回 PATH 上的 python。
+        let interp = scripts_py_interpreter(&dir).or(py.clone());
+        let k = GraphifyKind::Scripts { py: interp, dir };
         graphify_store(&k);
         return Ok(k);
     }
@@ -340,7 +368,10 @@ fn graphify_kind(install: bool) -> Result<GraphifyKind, AppError> {
             "graphifyy 已安装，但未找到 graphify.exe；请确认 Python Scripts 目录在 PATH 中，或设置 WTE_GRAPHIFY_SCRIPTS",
         )
     })?;
-    let k = GraphifyKind::Scripts(dir);
+    let k = GraphifyKind::Scripts {
+        py: scripts_py_interpreter(&dir).or(Some(py)),
+        dir,
+    };
     graphify_store(&k);
     Ok(k)
 }
@@ -355,10 +386,22 @@ fn graphify_argv(install: bool, mcp_server: bool, sub: &[&str]) -> Result<Vec<St
             "graphifyy".to_string(),
             if mcp_server { "graphify-mcp" } else { "graphify" }.to_string(),
         ],
-        GraphifyKind::Scripts(dir) => vec![dir
-            .join(if mcp_server { "graphify-mcp.exe" } else { "graphify.exe" })
-            .display()
-            .to_string()],
+        GraphifyKind::Scripts { py, dir } => {
+            if mcp_server {
+                // MCP 服务由客户端（Claude/Trae 等）自己拉起，保持 exe 形态不动：
+                // `python -m graphify_mcp` 的模块名不稳定，这里不猜。
+                vec![dir.join("graphify-mcp.exe").display().to_string()]
+            } else if let Some(p) = py {
+                // 分析/查询：用明确解释器跑 `-m graphify`，绕开 exe shebang 对 PATH python 的依赖。
+                vec![
+                    p.display().to_string(),
+                    "-m".to_string(),
+                    "graphify".to_string(),
+                ]
+            } else {
+                vec![dir.join("graphify.exe").display().to_string()]
+            }
+        }
     };
     v.extend(sub.iter().map(|s| s.to_string()));
     Ok(v)

@@ -3349,7 +3349,22 @@ pub struct GatewayInfo {
 /// 动态 token（`crate::gateway::gateway_token()`），本机裸脚本无法再用公开凭据直连。
 pub(crate) const GATEWAY_DEFAULT_BASE: &str = "http://127.0.0.1:8787/v1";
 
-/// 探测单个端口：GET /health，500ms 超时，2xx 即认为网关在线。
+/// 判断 `/health` 响应体是否来自**本平台**的网关。
+///
+/// 背景（2026-11-20 实测）：8787 可能被第三方免费池网关抢占（DeepSeek Harness 的
+/// `free-gateway` 插件同样返回 200 且结构刻意相近：`{"ok":true,"gateway":"free-gateway",
+/// "pool":"free-pool",...}`）。旧实现只看 2xx，会把**别人的网关**当成自家网关，
+/// 随后拿本进程的动态 token 去打它 → HTTP 401，整条免费池兜底链路静默失效。
+///
+/// 只认本平台网关的两个独有指纹（二者其一即可）：
+/// 1) `/health` 带 `"auth":"dynamic-token`（`gateway/router.rs::health` 独有字段）；
+/// 2) `version` 以 `-rust` 结尾（`concat!(env!("CARGO_PKG_VERSION"), "-rust")`）。
+fn is_platform_gateway_health(body: &str) -> bool {
+    body.contains("\"auth\":\"dynamic-token") || body.contains("-rust\"")
+}
+
+/// 探测单个端口：GET /health，500ms 超时，2xx **且带本平台指纹**才算网关在线。
+/// 指纹不符（别人占着该端口）时继续扫下一个端口，绝不误认。
 async fn probe_gateway_port(port: u16) -> bool {
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(500))
@@ -3360,7 +3375,13 @@ async fn probe_gateway_port(port: u16) -> bool {
     };
     let url = format!("http://127.0.0.1:{port}/health");
     match client.get(&url).send().await {
-        Ok(r) => r.status().is_success(),
+        Ok(r) => {
+            if !r.status().is_success() {
+                return false;
+            }
+            let body = r.text().await.unwrap_or_default();
+            is_platform_gateway_health(&body)
+        }
         Err(_) => false,
     }
 }
@@ -3477,6 +3498,35 @@ pub fn get_plugin_detail(plugin_id: String) -> Result<PluginInfo, AppError> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// 网关身份校验：必须只认本平台网关，别把第三方免费池网关当成自家网关。
+    /// 两条样本均来自 2026-11-20 真实抓包（8788=平台网关，8787=DSH free-gateway 插件）。
+    #[test]
+    fn gateway_identity_rejects_foreign_free_pool() {
+        let platform = r#"{"ok":true,"gateway":"free-gateway","pool":"free-pool","host":"127.0.0.1","port":8788,"version":"8.4.34-rust","auth":"dynamic-token|external-key","externalKey":false,"sources":3}"#;
+        assert!(
+            is_platform_gateway_health(platform),
+            "平台网关（带 auth/version-rust）必须被认出"
+        );
+
+        let foreign = r#"{"ok":true,"gateway":"free-gateway","pool":"free-pool","owner":"plugin","port":8787,"host":"127.0.0.1","pid":4324,"version":"1.2.1","startedAt":"2026-11-20T13:02:18.109Z","settings":{"plan":false}}"#;
+        assert!(
+            !is_platform_gateway_health(foreign),
+            "第三方 free-gateway（结构相近但无 auth、version 非 -rust）必须被拒，否则会拿本进程 token 打它 → 401"
+        );
+
+        // 兜底：空体 / 非 JSON / 普通 2xx 页面都不算平台网关
+        assert!(!is_platform_gateway_health(""));
+        assert!(!is_platform_gateway_health("<html>ok</html>"));
+        assert!(!is_platform_gateway_health("{\"ok\":true}"));
+    }
+
+    /// 仅靠 version 后缀也能认出（auth 字段万一被未来版本改名时的兜底口径）。
+    #[test]
+    fn gateway_identity_accepts_version_suffix_alone() {
+        assert!(is_platform_gateway_health(r#"{"version":"9.0.0-rust"}"#));
+        assert!(!is_platform_gateway_health(r#"{"version":"1.2.1"}"#));
+    }
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

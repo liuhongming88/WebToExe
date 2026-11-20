@@ -81,6 +81,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
   "Win32_System_Ole",
+  # ccache 自检时间戳：GetLocalTime 取本地时区时间（避免引入 chrono）
+  "Win32_System_SystemInformation",
 ] }
 # windows crate（与 webview2-com/tauri 同 0.62 版本）：SetParentWindow 等 WebView2 控制器
 # API 用的是 windows::Win32::Foundation::HWND（不是 windows-sys 的裸指针），故需直接依赖

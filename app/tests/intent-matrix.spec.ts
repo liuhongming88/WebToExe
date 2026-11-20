@@ -16,6 +16,7 @@ import {
   resolveWebTarget,
 } from "../src/stores/requirement";
 import { classifyTask, MCP_INTENT_RE } from "../src/stores/orchestrator";
+import { classifyIntent } from "../src/utils/intentClassifier";
 import { resolveMention, stationHandlesOwn, STATION_DUTY, type EmployeeMeta } from "../src/stores/employee";
 
 const REGISTRY = resolve(__dirname, "../public/agent_registry.json");
@@ -68,10 +69,18 @@ describe("意图判定：该闲聊的不能进编译流水线", () => {
     // 只说属性、不含改动动作 → 是评论，不该动手改代码
     "这个配色搭配不太好看，你觉得呢",
     "深色主题和浅色主题哪个更护眼",
+    // 冒烟 A10（docs/V8.4.27-冒烟实测记录.md）：咨询句必须不判 create、不出码
+    "有什么建议吗？",
+    "有什么建议吗",
+    "这个项目你有什么建议",
   ];
   for (const t of chatOnly) {
     it(`闲聊/讨论 → CHAT：${t.slice(0, 18)}`, () => {
       expect(classifyUserIntent(t)).toBe("CHAT");
+    });
+    // A10 的双保险：另一套意图判定器同样不得判 create
+    it(`不判 create ← ${t.slice(0, 18)}`, () => {
+      expect(classifyIntent(t).action).not.toBe("create");
     });
   }
 });

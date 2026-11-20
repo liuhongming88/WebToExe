@@ -16,6 +16,9 @@ import { useMemoryStore } from "../stores/memory";
 import { useAgentNameStore } from "../stores/agentName";
 import { useFederationStore } from "../stores/federation";
 import { useEvoMetricsStore } from "../stores/evoMetrics";
+import { useEvalRunnerStore } from "../stores/evalRunner";
+import { EVAL_TASKS } from "../utils/evalTaskset";
+import { makeDevRunTask } from "../utils/evalRunTask";
 import {
   intentCaseSetHash,
   intentReportLine,
@@ -445,9 +448,53 @@ async function toggleCcache(ev: Event) {
   }
 }
 
+// ---------- 交付评测（A/B 考卷，真实调开发者模式生成链路）----------
+// `evalRunner` 自 V8.3 起只有单测在调、生产无入口；这里补上唯一的产品入口。
+// 只评「生成侧」：不跑编译/运行，编译类维度记 skipped（不伪造证据）。
+const evalRunner = useEvalRunnerStore();
+const evalMsg = ref("");
+const evalLines = ref<string[]>([]);
+const evalRunning = ref(false);
+
+async function runEval(mode: "sample" | "full") {
+  if (evalRunning.value) return;
+  const tasks = mode === "sample" ? EVAL_TASKS.slice(0, 1) : EVAL_TASKS;
+  const calls = tasks.length * 2;
+  const okConfirm = window.confirm(
+    `即将串行调用「开发者模式生成」${calls} 次（${tasks.length} 条任务 × baseline/evolved 两个变体）。\n\n` +
+      `· 会消耗模型额度，耗时约 ${mode === "sample" ? "1–2" : "5–10"} 分钟；\n` +
+      `· 本轮只评生成侧，不跑编译与运行（编译类维度记 skipped）；\n` +
+      `· 结果只告警、不自动回滚任何开关。\n\n继续？`,
+  );
+  if (!okConfirm) return;
+  evalRunning.value = true;
+  evalLines.value = [];
+  evalMsg.value = "运行中…";
+  try {
+    const r = await evalRunner.runSuite({
+      tasks,
+      runTask: makeDevRunTask(),
+      onProgress: (line) => {
+        evalLines.value = [...evalLines.value.slice(-30), line];
+      },
+    });
+    const cmp = r.compare;
+    evalMsg.value = r.ran
+      ? `已跑 ${r.ran} 条（跳过 ${r.skipped}）。` +
+        (cmp
+          ? `baseline ${cmp.baseline ?? "无可评证据"} / evolved ${cmp.evolved ?? "无可评证据"}` +
+            `（${cmp.verdict}${cmp.delta === null ? "" : `，Δ${cmp.delta}`}）`
+          : "两侧样本未齐，暂不可比（需要 baseline 与 evolved 各跑过同一任务）。")
+      : "本轮没有跑出记录（模型不可用或无代码产出）。";
+  } catch (e) {
+    evalMsg.value = `评测失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    evalRunning.value = false;
+  }
+}
+
 async function uninstallSkill(name: string) {
-  if (skillBusy.value) return;
-  skillBusy.value = name;
+  if (skillBusy.value) return;  skillBusy.value = name;
   skillMsg.value = "";
   const err = await skills.uninstall(name);
   skillMsg.value = err ? `卸载失败：${err}` : `已卸载技能：${name}`;
@@ -1241,6 +1288,35 @@ async function clearCache() {
         <template v-else>未自检</template>
         <template v-if="ccache.lastSelftestAt">（{{ ccache.lastSelftestAt }}）</template>
       </p>
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        交付评测（A/B 考卷）
+      </summary>
+      <div class="mem-block">
+        <div class="mem-head">
+          <strong>🧪 固定考卷 {{ EVAL_TASKS.length }} 条</strong>
+          <button class="btn mini" :disabled="evalRunning" @click="runEval('sample')">
+            {{ evalRunning ? "运行中…" : "跑 1 条抽样" }}
+          </button>
+          <button class="btn mini primary" :disabled="evalRunning" @click="runEval('full')">跑全卷</button>
+        </div>
+        <p class="note">
+          同一条任务跑两遍：baseline（不带 persona/阶段）与 evolved（带「软件顶级架构大师」persona），
+          用确定性 scorer 打分，再按同一考卷指纹做 A/B 比对（<strong>只告警、不自动回滚</strong>）。
+          本轮只评生成侧，<strong>不跑编译与运行</strong>，编译类维度记为 skipped（不伪造通过）。
+        </p>
+        <p v-if="evalMsg" class="note intent-summary">{{ evalMsg }}</p>
+        <p class="note">
+          当前考卷已覆盖：baseline {{ evalRunner.covered.baseline }} / evolved
+          {{ evalRunner.covered.evolved }} 条 · 指纹 {{ evalRunner.hash }}
+        </p>
+        <ul v-if="evalLines.length" class="intent-misses">
+          <li v-for="(l, i) in evalLines" :key="i">{{ l }}</li>
+        </ul>
+      </div>
     </details>
 
     <details class="panel">

@@ -57,6 +57,30 @@ pub fn ccache_enabled() -> bool {
     load_ccache_pref().enabled
 }
 
+/// 当前本地时间戳 `YYYY-MM-DD HH:MM`，供设置页展示「上次自检时间」。
+///
+/// 用 Win32 `GetLocalTime` 直接取**本地时区**（项目刻意零第三方依赖，不引入 chrono；
+/// 也不用 UTC 秒数换算，避免与中国用户本地时间差 8 小时造成误读）。
+pub fn now_local_stamp() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut st = std::mem::MaybeUninit::<windows_sys::Win32::Foundation::SYSTEMTIME>::zeroed();
+        unsafe {
+            GetLocalTime(st.as_mut_ptr());
+            let s = st.assume_init();
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}",
+                s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
 /// 保存 ccache 偏好（覆盖写；创建父目录）。
 #[tauri::command]
 pub fn ccache_set_pref(pref: CcachePref) -> Result<crate::commands::profile::SimpleOk, AppError> {
@@ -127,5 +151,19 @@ mod tests {
         // 不指向真实文件路径（单测不碰用户目录）：直接断言默认值语义。
         let p = CcachePref::default();
         assert!(!p.enabled);
+    }
+
+    /// 自检时间戳必须真实产出（否则设置页括号时间永远为空）。
+    #[test]
+    fn selftest_stamp_is_formatted() {
+        let s = now_local_stamp();
+        #[cfg(windows)]
+        {
+            assert_eq!(s.len(), 16, "时间戳应为 YYYY-MM-DD HH:MM 共 16 字符，实际：{s}");
+            assert!(s.starts_with("20"), "年份应形如 20xx，实际：{s}");
+            assert!(s.contains('-') && s.contains(':'), "缺分隔符：{s}");
+        }
+        #[cfg(not(windows))]
+        assert!(s.is_empty());
     }
 }

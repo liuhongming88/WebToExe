@@ -1645,10 +1645,12 @@ async fn resolve_ccache_wrapper(
     };
 
     let hit = selftest(false);
-    // 自检结论写回偏好（策略 / UI 可见），供下轮策略分派参考。
+    // 自检结论写回偏好（策略 / UI 可见），供下轮策略分派参考。时间戳一并回写，
+    // 否则设置页括号里的「上次自检时间」永远是空（V8.4.35 修正）。
     {
         let mut p = crate::commands::ccache::load_ccache_pref();
         p.last_selftest = Some(if hit { "hit" } else { "miss" }.to_string());
+        p.last_selftest_at = Some(crate::commands::ccache::now_local_stamp());
         let _ = crate::commands::ccache::ccache_set_pref_sync(p);
     }
 
