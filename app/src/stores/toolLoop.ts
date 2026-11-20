@@ -156,6 +156,12 @@ export interface ModelToolLoopOptions extends ToolContext {
     repo: GithubCandidate;
     task: string;
   }) => Promise<boolean>;
+  /**
+   * 插件 / 技能安装能力（仅开发者模式）：缺省 true（开发者模式与既有调用方语义不变）。
+   * 专业模式必须传 false——此时不自动挂载 MCP 工具、能力缺口引导也不指向
+   * dsh_market_search / scavenge_skill，避免「提示词让模型调一个不在工具清单里的工具」。
+   */
+  pluginInstall?: boolean;
 }
 
 export interface ModelToolStep {
@@ -370,7 +376,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   // 模型不必先多花一轮 load_tool，也不用等工具失败后才靠 gap 兜底。
   // 代码图谱本身由 orchestrator.runMcpIntent 车道接管（平台自装自跑内置 MCP 预设），
   // 本处只处理社区 MCP 技能路径；未命中则保持原样，绝不额外展开。
-  const mcpMount = mcpMountForIntent(opts.user);
+  const mcpMount = opts.pluginInstall === false
+    ? { tools: [] as string[], label: "" }
+    : mcpMountForIntent(opts.user);
+  // 插件/技能安装仅开发者模式可用：专业模式下不挂载 MCP 工具，铁律里也不出现这两步。
+  const pluginInstall = opts.pluginInstall !== false;
   // 渐进式披露：on-demand 工具只给一行摘要 + 展开指令，完整 schema 由 load_tool 按需拉取。
   // 已在本轮开局展开（initialDisclosed / MCP 自动挂载）的工具不再出现在摘要里。
   const disclosed = new Set<string>([
@@ -405,7 +415,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     "② 禁止在错误信息不明确时盲目重复上一次调用；",
     "③ 同一工具连续失败 2 次必须改变策略（换工具 / 先 read_file 确认现状 / 用 load_tool 查参数）。",
     "【能力缺口铁律】报错出现「不是内部或外部命令 / command not found / No module named / Cannot find module」时，",
-    "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ scavenge_skill 找开源替代 → ⑤ dsh_market_search 查插件市场。",
+    pluginInstall
+      ? "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ scavenge_skill 找开源替代 → ⑤ dsh_market_search 查插件市场。"
+      : "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ 用工程内已有依赖或纯标准库改写绕开该缺口。插件市场与开源技能安装仅在开发者模式可用，不得调不存在的工具。",
     "禁止原地重复同一条失败命令；禁止未尝试上述路径就判定任务失败或改用假数据糊弄。",
     "",
     DESKTOP_LOOP_PROMPT,
@@ -802,7 +814,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       nudgedGaps.add(pendingGap.entity);
       if (gapNudges < 2) {
         gapNudges++;
-        messages.push({ role: "user", content: gapNudge(pendingGap) });
+        messages.push({ role: "user", content: gapNudge(pendingGap, { allowInstall: pluginInstall }) });
         try {
           useLogStore().push("ORCHESTRATOR", `🧩 ${gapLogLine(pendingGap)}，已引导自动补位`, "warn");
         } catch {

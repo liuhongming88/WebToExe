@@ -79,6 +79,14 @@ describe("gapNudge / gapLogLine", () => {
     expect(gapLogLine(detectCapabilityGap("expected ';'"))).toBe("");
   });
 
+  it("专业模式（allowInstall:false）不得把模型导向未挂载的插件/技能工具", () => {
+    const n = gapNudge(detectCapabilityGap("'gcc' 不是内部或外部命令"), { allowInstall: false });
+    expect(n).toContain("专业模式");
+    expect(n).not.toContain("scavenge_skill");
+    expect(n).not.toContain("dsh_market_search");
+    expect(n).toContain("check_env");
+  });
+
   it("日志行说明缺口类型与实体", () => {
     expect(gapLogLine(detectCapabilityGap("ModuleNotFoundError: No module named 'pyinstaller'"))).toContain(
       "pyinstaller",

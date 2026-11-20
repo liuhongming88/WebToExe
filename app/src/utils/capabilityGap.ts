@@ -168,8 +168,20 @@ export function detectCapabilityGap(text: string): CapabilityGap {
 }
 
 /** 缺口 → 推给模型的一条补充指令（toolLoop 用） */
-export function gapNudge(gap: CapabilityGap): string {
+export function gapNudge(gap: CapabilityGap, opts?: { allowInstall?: boolean }): string {
   if (gap.kind === "none") return "";
+  // 专业模式（平台不交互、不装插件）：不许把模型导向 dsh_market_search / scavenge_skill，
+  // 否则模型会去调一个不在工具清单里的工具，白烧轮次。
+  if (opts?.allowInstall === false) {
+    return [
+      `【能力缺口自动补位】本机缺少「${gap.entity}」相关能力（${gapLogLine(gap)}）。`,
+      "当前为专业模式，平台不安装任何插件/技能，请按序自救：",
+      "① 先调 check_env 查本机可静默安装的项，能装就装；",
+      "② 用工程内已有依赖或纯标准库改写实现，绕开该缺口；",
+      "③ 确实无法绕开时，如实说明缺的是什么，并在总结里建议「切到开发者模式安装」。",
+      "禁止原地重试同一命令，禁止编造结果糊弄。",
+    ].join("\n");
+  }
   return [
     `【能力缺口自动补位】${gap.directive}`,
     "补位完成（工具返回 installed / ok:true）后，请立即重试刚才失败的那一步，然后继续原任务；",

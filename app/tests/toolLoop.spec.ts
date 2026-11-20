@@ -289,6 +289,26 @@ describe("runModelToolLoop · 第4条 MCP 动态挂载", () => {
     expect(captured).not.toContain("dsh_market_search");
     expect(captured).not.toContain("invoke_plugin");
   });
+
+  it("专业模式（pluginInstall:false）→ 不挂载 MCP 工具，提示词也不点名插件市场（工具与提示词一致）", async () => {
+    useDevmodeStore().enabled = false; // 专业模式：dsh/scavenge 既不可见，提示词也不得点名
+    let toolsCaptured: string[] = [];
+    let systemCaptured = "";
+    const chat: ModelChatFn = async (msg, tools) => {
+      toolsCaptured = tools.map((t) => t.function?.name ?? "");
+      systemCaptured = String(msg[0]?.content ?? "");
+      return { ok: true, content: "done", tool_calls: [], model: "fake" };
+    };
+    await runModelToolLoop({
+      system: "sys",
+      user: "帮我解析这个 PDF 文件提取内容",
+      chat,
+      pluginInstall: false,
+    });
+    expect(toolsCaptured).not.toContain("dsh_market_search");
+    expect(systemCaptured).not.toContain("dsh_market_search");
+    expect(systemCaptured).not.toContain("scavenge_skill");
+  });
 });
 
 describe("runModelToolLoop · 多轮上下文与真实构建终态", () => {

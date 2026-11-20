@@ -3653,6 +3653,8 @@ export const useAgentStore = defineStore("agent", {
       );
       const loop = await runModelToolLoop({
         system: TOOL_REPAIR_SYSTEM,
+        // 插件/技能安装仅开发者模式可用：专业模式不挂 MCP、不弹黄卡（与 toolRegistry 的 gate 一致）
+        pluginInstall: useDevmodeStore().enabled,
         user: [
           "【用户原始需求】",
           this.originalRequirement,
