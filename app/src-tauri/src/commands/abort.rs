@@ -121,11 +121,28 @@ mod tests {
         }
     }
 
-    /// 自带 PID 跑一次真实枚举：正常情况下应用自身 + WebView2 之外不应有编译子进程，
-    /// 报告里的 skipped 至少能反映真实进程链（空报告也可接受，但 killed 必须为空）。
+    /// 自带 PID 跑一次真实枚举：报告里每条命中项都必须在工具链白名单内，
+    /// 且绝不能出现主程序/产物 exe（这是"终止任务"最致命的反向失误）。
+    /// 不断言"必须为空"：cargo test 全量并行时同进程会派生真实 g++/node，
+    /// 断言空集合属环境耦合（P-9），会把如实反映的进程链当成失败。
     #[test]
-    fn abort_report_is_empty_when_no_compiler_running() {
+    fn abort_report_only_kills_whitelisted_toolchain() {
         let r = abort_descendants_blocking(std::process::id());
-        assert!(r.killed.is_empty(), "测试进程下不应有编译器子进程");
+        let allowed = [
+            "g++", "gcc", "cc1plus", "as", "ld", "collect2", "node", "python", "pythonw",
+            "pyinstaller", "cargo", "rustc", "windres", "makensis",
+        ];
+        for item in &r.killed {
+            let name = item.split(':').nth(1).unwrap_or("").to_ascii_lowercase();
+            let base = name.trim_end_matches(".exe");
+            assert!(
+                allowed.contains(&base),
+                "强杀了白名单之外的进程：{item}"
+            );
+            assert!(
+                !base.contains("web-to-exe") && !base.contains("webtoexe"),
+                "强杀了主程序/产物，属重大反向失误：{item}"
+            );
+        }
     }
 }
