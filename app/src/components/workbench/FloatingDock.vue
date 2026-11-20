@@ -133,11 +133,26 @@ function toggleAuto() {
   );
 }
 
-/** D3 · 停止本轮：切断延时 / 编译 / RPA 抓取（不只是把按钮变灰） */
-function stopRun() {
-  if (!agent.auto) return;
-  agent.pause();
-  toast.push("已停止本轮：抓取、编译与重试队列已终止", 4000);
+/** D3 · 🛑 终止任务：切断延时 / 编译 / RPA 抓取，并强杀底层编译器与桥接子进程。
+ *  协作式 cancel 停不下阻塞中的 g++（Command::output 要等编译结束才读到取消标志），
+ *  所以这里必须再调一次 abort_task：按本进程的子进程链强杀 g++/cc1plus/node/python，
+ *  dist/ 里用户正在看的产物 exe 不在白名单，不会被误杀。 */
+async function stopRun() {
+  agent.pause(); // 停定时器 + 断 RPA 抓取 + 协作式取消构建
+  try {
+    const r = await api.abortTask();
+    const killed = r?.killed ?? [];
+    if (killed.length) {
+      log.push("SYS", `🛑 已强杀 ${killed.length} 个底层进程：${killed.join("、")}`, "warn");
+      toast.push(`已终止任务，并结束 ${killed.length} 个底层进程`, 4000);
+    } else {
+      log.push("SYS", "🛑 已终止任务：抓取/编译/重试队列已停，无残留子进程", "warn");
+      toast.push("已终止任务：抓取、编译与重试队列已终止", 4000);
+    }
+  } catch (e) {
+    log.push("SYS", `🛑 已停止托管，但底层进程清理失败：${errMsg(e)}`, "err");
+    toast.push("已停止托管（底层进程未能确认清理，见执行日志）", 5000);
+  }
 }
 
 // —— 底部默认只留网页：指令控制台与日志/轨迹面板都从「更多」菜单手动打开 ——
@@ -516,16 +531,13 @@ onUnmounted(() => {
       </svg>
       <span class="dk-dot" :class="{ on: agent.auto }"></span>
     </button>
-    <!-- 停止本轮（仅托管中显示）：物理停掉抓取与编译，避免"逻辑中止、物理还在跑" -->
+    <!-- 🛑 终止任务（常显，红色）：物理停掉抓取与编译，避免"逻辑中止、物理还在跑" -->
     <button
-      v-if="agent.auto"
       class="dk-btn stop"
-      title="停止本轮：终止网页抓取、编译与重试队列"
+      title="🛑 终止任务：立刻结束抓取/编译/重试队列，并强杀底层 g++ / node 子进程"
       @click="stopRun"
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-        <rect x="6" y="6" width="12" height="12" rx="2" />
-      </svg>
+      <span class="dk-stop-emoji" aria-hidden="true">🛑</span>
     </button>
     <span class="dk-sep"></span>
     <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言 -->
@@ -814,8 +826,14 @@ onUnmounted(() => {
 .dk-btn.listening { color: #ff6b6b; background: rgba(255, 107, 107, 0.18); animation: dk-pulse 1.1s ease-in-out infinite; }
 @keyframes dk-pulse { 50% { background: rgba(255, 107, 107, 0.34); } }
 .dk-btn.auto.on { color: #3ddc97; }
-/* 停止本轮：红色实心方块，托管中常驻，一眼可见 */
-.dk-btn.stop { color: #ff6b6b; background: rgba(255, 107, 107, 0.14); }
+/* 🛑 终止任务：红色，常驻可见（不再只在托管中显示），点一下就停抓取+强杀子进程 */
+.dk-btn.stop {
+  color: #ff5a5a;
+  background: rgba(255, 90, 90, 0.16);
+  border: 1px solid rgba(255, 90, 90, 0.45);
+}
+.dk-btn.stop:hover { background: rgba(255, 90, 90, 0.30); box-shadow: 0 0 10px rgba(255, 90, 90, 0.35); }
+.dk-stop-emoji { font-size: 14px; line-height: 1; }
 .dk-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
 .dk-dot.on { background: #3ddc97; box-shadow: 0 0 6px #3ddc97; }
 .dk-sep { width: 1px; height: 22px; margin: 0 2px; background: rgba(255, 255, 255, 0.16); flex-shrink: 0; }

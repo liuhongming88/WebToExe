@@ -335,6 +335,8 @@ pub fn run() {
             commands::build::start_build,
             commands::build::prepare_project_src,
             commands::build::cancel_build,
+            // 🛑 终止任务：杀掉本平台派生的编译器/桥接子进程（阻塞式 g++ 无法靠 cancel 标志停下）
+            commands::abort::abort_task,
             commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,

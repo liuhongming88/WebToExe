@@ -1767,6 +1767,12 @@ export const api = {
     invoke<{ removed: number; entry: string | null }>("prepare_project_src", { root, language, entry }),
   cancelBuild: (buildId: string) => invoke<{ ok: boolean }>("cancel_build", { buildId }),
   /**
+   * 🛑 终止任务：强制结束本平台派生的编译/桥接子进程（g++ / cc1plus / node / python…）。
+   * 只沿本进程的子进程链匹配，`dist/` 产物 exe 不在白名单，不会被误杀。
+   */
+  abortTask: () =>
+    invoke<{ killed: string[]; skipped: string[] }>("abort_task", {}),
+  /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
    * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。
    */
