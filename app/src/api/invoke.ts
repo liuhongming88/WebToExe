@@ -1786,6 +1786,33 @@ export const api = {
       configPath: string;
       ledgerPath: string;
     }>("kernel_limits", {}),
+  /** 打开/关闭 L6 预算内核（只改 enabled，其余 limits/reflect 原样保留） */
+  kernelSetEnabled: (enabled: boolean) =>
+    invoke<{
+      enabled: boolean;
+      maxRounds: number;
+      frontMaxTurns: number;
+      maxTokens: number;
+      maxWallMs: number;
+      configPath: string;
+      ledgerPath: string;
+    }>("kernel_set_enabled", { enabled }),
+  /** 账本最近 N 条（默认 5，封顶 30）；文件不存在返回空数组 */
+  kernelLedgerRecent: (limit = 5) =>
+    invoke<
+      Array<{
+        taskId: string;
+        ts: number;
+        score: number;
+        bucket: string;
+        tier: string;
+        rounds: number;
+        tokens: number;
+        costCents: number;
+        ok: boolean;
+        stopReason: string;
+      }>
+    >("kernel_ledger_recent", { limit }),
   /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
    * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。

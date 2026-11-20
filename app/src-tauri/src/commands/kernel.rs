@@ -50,6 +50,50 @@ pub fn kernel_limits() -> KernelLimits {
     }
 }
 
+/// 开关 L6 预算内核：只改 `enabled`，其余 limits/reflect 原样保留。
+///
+/// 写盘用「临时文件 + rename」：中途崩溃也不会留下半截 JSON 把下次配置读坏。
+#[tauri::command]
+pub fn kernel_set_enabled(enabled: bool) -> Result<KernelLimits, String> {
+    let Some(path) = crate::kernel::config::config_path() else {
+        return Err("无法定位应用数据目录（%APPDATA%），未写入配置".to_string());
+    };
+    let cfg = crate::kernel::config::load();
+    let body = serde_json::json!({
+        "enabled": enabled,
+        "limits": {
+            "maxTokens": cfg.limits.max_tokens,
+            "maxWallMs": cfg.limits.max_wall_ms,
+            "maxRounds": cfg.limits.max_rounds,
+            "maxCostCents": cfg.limits.max_cost_cents,
+        },
+        "reflect": {
+            "strategy": cfg.reflect.strategy,
+            "model": cfg.reflect.model,
+            "split": cfg.reflect.split,
+            "giveup": cfg.reflect.giveup,
+        },
+    });
+    let text = serde_json::to_string_pretty(&body).map_err(|e| format!("序列化配置失败：{e}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("写临时配置失败：{e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("落盘配置失败：{e}"))?;
+    Ok(kernel_limits())
+}
+
+/// 读账本最近 N 条（默认 5，封顶 30）。文件不存在返回空数组，不报错。
+#[tauri::command]
+pub fn kernel_ledger_recent(limit: Option<u32>) -> Vec<crate::kernel::ledger::TaskRecord> {
+    let Some(path) = crate::kernel::config::ledger_path() else {
+        return Vec::new();
+    };
+    let n = limit.unwrap_or(5).clamp(1, 30) as usize;
+    crate::kernel::ledger::TaskLedger::new(path).recent(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

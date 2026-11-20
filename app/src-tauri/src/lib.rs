@@ -339,6 +339,9 @@ pub fn run() {
             commands::abort::abort_task,
             // L6 预算口径：前端工具循环轮次与主脑共用同一份 budget.json
             commands::kernel::kernel_limits,
+            // L6 开关与账本（设置页「循环内核」卡片用）
+            commands::kernel::kernel_set_enabled,
+            commands::kernel::kernel_ledger_recent,
             commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,

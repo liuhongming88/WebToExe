@@ -32,6 +32,7 @@ import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import EnvHealthPanel from "../components/EnvHealthPanel.vue";
 import BrainCard from "../components/BrainCard.vue";
+import L6KernelCard from "../components/L6KernelCard.vue";
 import ApiManualConfig from "../components/ApiManualConfig.vue";
 import GatewaySourcesPanel from "../components/GatewaySourcesPanel.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
@@ -1709,6 +1710,14 @@ async function clearCache() {
         toolchains/ 占用：{{ sizeText(usage?.toolchainBytes) }}
         <span class="help" title="这是用于编译 C++ 的 MinGW 本地环境，请勿随意卸载，否则下次编译需重新下载。">[?]</span>
       </p>
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        循环内核（L6 · 任务级预算）
+      </summary>
+      <L6KernelCard />
     </details>
 
     <details class="panel">
