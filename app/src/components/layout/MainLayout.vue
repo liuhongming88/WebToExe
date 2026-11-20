@@ -42,7 +42,7 @@ import { usePreviewStore } from "../../stores/preview";
 import { useLogStore } from "../../stores/log";
 import { useBuildStore } from "../../stores/build";
 import { useTaskStore } from "../../stores/taskStore";
-import { useOrchestratorStore } from "../../stores/orchestrator";
+import { MCP_INTENT_RE, useOrchestratorStore } from "../../stores/orchestrator";
 import { useAutoScavengeStore } from "../../stores/autoScavenge";
 import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, type EmployeeMeta } from "../../stores/employee";
@@ -530,10 +530,9 @@ const BUILD_RE = /^(?:编译|构建|打包)(?:代码|程序|项目)?[。！!]?$/
 /**
  * 代码图谱 MCP 意图：这类需求必须由**本机主脑**（有 install_mcp / mcp_run 动作）执行，
  * 不能丢给网页 AI —— 网页 AI 没有本地权限，会回答「我无法访问你的项目文件」（实测）。
- * 命中条件刻意收紧：必须点名图谱类工具或「依赖关系/关系网/项目结构」这类图谱专有用语。
+ * 正则与 agent.ts / devmode.ts 共用 orchestrator 的同一份，避免同一条指令在不同入口
+ * 判分不一致（此前这里是本文件私有副本，口径已漂移）。
  */
-const MCP_INTENT_RE =
-  /(codegraph|graphify|代码图谱|知识图谱|依赖关系|关系网|调用关系|核心依赖|项目结构分析|分析本项目结构|分析这个项目里.*(依赖|箭|关系))/i;
 
 /** 控制台展开时的高度：两面板都收起时只按控制台是否展开决定（折叠=0，整块让给网页） */
 const brainZoneStyle = computed(() => {
