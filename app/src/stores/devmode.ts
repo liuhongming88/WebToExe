@@ -1516,6 +1516,19 @@ export const useDevmodeStore = defineStore("devmode", {
       // 知识技能（book_to_skill）：只写 Markdown，不编译。必须放在代码闭环之前，
       // 否则写出的 SKILL.md / chapters 会被当成源码项目去编译。
       if (useSkillsStore().current === "book_to_skill") return this.knowledge(req);
+      // ⓪ 代码图谱 MCP 需求：由平台自己接入内置 MCP 并跑 status/context，不进写盘编译。
+      //    **与 agent.ts 主脑路径完全一致**（同一 MCP_INTENT_RE 判分）：
+      //    开发者模式「用 codegraph/graphify 分析依赖」同样由平台自装自跑，
+      //    避免模型在工具循环里找不到 codegraph 工具而干瞪眼/诚实失败。
+      //    放在代码流水线判定之前：代码图谱不该触发自动建目录/清理源码。
+      {
+        const { useOrchestratorStore, MCP_INTENT_RE } = await import("./orchestrator");
+        if (MCP_INTENT_RE.test(req)) {
+          this.log("sys", "🧩 命中代码图谱需求：改由平台自己的 MCP 预设在本地执行（不进入工具循环）");
+          await useOrchestratorStore().runMcpIntent(req);
+          return true;
+        }
+      }
       const targetedAnalysis = isTargetedSourceAnalysis(req);
       const execMode = classifyExecutionMode(req);
       // 明确附加了项目目录/文件且要求分析：路径只是读取目标，不是「操作桌面」指令。
