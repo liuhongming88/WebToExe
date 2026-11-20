@@ -19,7 +19,7 @@ import { useSkillsStore } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
-import { DESKTOP_LOOP_PROMPT, runModelToolLoop } from "./toolLoop";
+import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
 import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
@@ -29,7 +29,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { classifyTaskRole, systemInjectionForRole } from "../utils/managerAgent";
+import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
 import { useEnvSnapshotStore } from "./envSnapshot";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
@@ -1720,39 +1720,45 @@ export const useDevmodeStore = defineStore("devmode", {
           skill: skills.current,
           requirement: req,
         })}`;
-        // L6 多智能体编排 · 角色化注入：平台自主判角色（编码/界面/研究/桌面），
-        // 按角色给工作规范（编码→先规划后编译；界面→先定交互；研究→先取证）。
-        // 与工程/设计智能层互补：本层按「角色」注入，前两层按「任务类型」注入。
-        const role = classifyTaskRole(req, { language: skills.language, devmode: true });
-        const roleBlock = `\n\n${systemInjectionForRole(role)}`;
-        this.log("sys", `[ORCHESTRATOR] 角色化编排：判定为「${role}」角色（按角色注入工具与规范）`);
+        // L6 多智能体编排 · 角色化：平台自主判角色计划（编码/界面/研究/桌面），
+        // runOrchestratedLoop 按计划依次驱动：首角色失败 → 换下一角色重跑（注入新角色
+        // 工作规范 + 按角色裁剪工具），任一成功即聚合成功。与工程/设计智能层互补。
+        const plan = rolesForTask(req, { language: skills.language, devmode: true });
+        const role = plan[0] ?? "chat";
+        this.log(
+          "sys",
+          `[ORCHESTRATOR] 角色化编排：判定为「${role}」角色，计划链：${plan.join(" → ")}（失败自动换角色重试）`,
+        );
         const osBlock = execMode === "hybrid" ? `\n\n${DESKTOP_OPERATE_PROMPT}` : "";
         const toolboxBlock = utility
           ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
           : "";
         const envBlock = await envBlockFor(root, skills.language);
-        const loop = await runModelToolLoop({
-          system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${roleBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
-          user: `${user}\n\n${envBlock}`,
-          history: this.history.map((m) => ({ ...m })),
-          root,
-          language: skills.language,
-          expectBuild: true,
-          initialPlan: planSeed,
-          // 混合任务：桌面眼手工具开局即展开，避免模型先 load_tool 多花一轮
-          initialDisclosed: utility
-            ? ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]
-            : execMode === "hybrid"
-              ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "wait_for_window", "desktop_look", "desktop_act", "desktop_input", "open_app"]
-              : undefined,
-          maxTurns: 8,
-          maxTokens: 8192,
-          chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+        // 角色化注入由 runOrchestratedLoop 按 plan 驱动（system 不再预拼 roleBlock，
+        // 否则换角色时旧角色规范会残留）；单角色时行为与原先 runModelToolLoop 一致。
+        const loop = await runOrchestratedLoop(
+          {
+            system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
+            user: `${user}\n\n${envBlock}`,
+            history: this.history.map((m) => ({ ...m })),
+            root,
+            language: skills.language,
+            expectBuild: true,
+            initialPlan: planSeed,
+            // 混合任务：桌面眼手工具开局即展开，避免模型先 load_tool 多花一轮
+            initialDisclosed: utility
+              ? ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]
+              : execMode === "hybrid"
+                ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "wait_for_window", "desktop_look", "desktop_act", "desktop_input", "open_app"]
+                : undefined,
+            maxTurns: 8,
+            maxTokens: 8192,
+            chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
           waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),
           askUser: (q, opts) => this.askUser(q, opts),
           shouldStop: () => useTaskQueueStore().shouldStop(),
           onProgress: (m) => this.log("sys", m),
-        });
+        }, plan);
 
         // 取消：不做任何降级 / 回退，保留已完成步骤摘要供续跑
         if (loop.stopReason === "canceled") {

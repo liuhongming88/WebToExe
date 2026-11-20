@@ -109,6 +109,9 @@ export const useThemeStore = defineStore("theme", {
       void import("./memory").then((m) =>
         m.useMemoryStore().rememberPref("ui.fontScale", `${Math.round(next * 100)}%`),
       );
+      // 缩放会改变右栏网页容器的布局尺寸：等一帧后重新下发原生 Webview 矩形，
+      // 避免「界面放大了、网页区还停在旧位置」。
+      void import("./webchat").then((m) => m.useWebchatStore().updateBounds(true)).catch(() => null);
     },
     /** 蒙层/引导结束、模式切换完成后强制重新挂一遍主题，
      *  避免覆盖层存在期间的 CSS 变量残留导致"花屏"；无过渡动画，静默完成 */

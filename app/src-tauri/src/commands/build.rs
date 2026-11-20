@@ -1047,9 +1047,63 @@ pub async fn run_artifact(root: String, path: String) -> Result<SimpleOk, AppErr
         cmd.current_dir(parent);
     }
     ensure_system_env(&mut cmd);
-    cmd.spawn()
+    let child = cmd
+        .spawn()
         .map_err(|e| AppError::new("ARTIFACT_RUN_FAILED", "启动产物失败").with_detail(e.to_string()))?;
+    // D9：产物启动后把它的主窗口提到最前。真机实测：平台窗口仍在前面，
+    // 用户以为「点了没反应」，必须手动切换窗口才看到产物。
+    #[cfg(windows)]
+    {
+        let pid = child.id();
+        std::thread::spawn(move || front_window_for_pid(pid));
+    }
     Ok(SimpleOk { ok: true })
+}
+
+/// 轮询枚举顶层窗口，把属于 `pid` 的可见窗口 SetForegroundWindow 到最前。
+/// 产物刚启动时窗口还没创建，所以最多等约 2.5 秒；控制台程序没有窗口则静默退出。
+#[cfg(windows)]
+fn front_window_for_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let state = std::sync::Mutex::new((pid, false));
+    let state_ptr = &state as *const _ as isize;
+
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let state: &std::sync::Mutex<(u32, bool)> = &*(lparam as isize as *const _);
+            let Ok(mut g) = state.lock() else { return 1 };
+            if g.1 {
+                return 0;
+            }
+            let mut win_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_pid != g.0 || IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) <= 0 {
+                return 1;
+            }
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            g.1 = true;
+            0
+        }
+    }
+
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        unsafe {
+            EnumWindows(Some(cb), state_ptr);
+        }
+        if state.lock().map(|g| g.1).unwrap_or(false) {
+            break;
+        }
+    }
 }
 
 /// reveal_artifact({ root, path }) -> { ok }
@@ -1380,7 +1434,11 @@ mod tests {
 
         let removed = prepare_src_blocking(&base, "cpp").unwrap();
         assert_eq!(removed, 1);
-        assert!(!base.join("dist").join("app.exe").exists(), "旧产物应已移出 dist");
+        // D8：dist 旧产物保留不动 —— 历史 exe 绝不因换语言/换需求被清走（真机 3d迷宫游戏.exe 误删）
+        assert!(
+            base.join("dist").join("app.exe").exists(),
+            "D8：dist 旧产物应保留不动（用户历史 exe 绝不误删）"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

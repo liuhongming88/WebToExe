@@ -93,6 +93,14 @@ pub async fn proxy_gateway_get(
     let rel = normalize_gateway_path(&path);
     let mut last_err = String::new();
     for port in candidates {
+        // 【D5 根因】不能「第一个能连上的端口就是我们的网关」：8787 常被第三方
+        // free-gateway 抢占，它也能返回 200，于是设置页拿到别人的配对码 —— 点刷新
+        // 永远不变（真机 11-20：码一直停在 8207E151）。
+        // 先用 /health 校验身份（本平台网关固定返回 pool:"free-pool"），身份不对直接跳过。
+        if !gateway_owns_port(&client, port).await {
+            last_err = format!("127.0.0.1:{port} 不是本平台网关（已跳过）");
+            continue;
+        }
         let url = format!("http://127.0.0.1:{port}{rel}");
         let mut req = client.get(&url);
         if let Some(h) = &headers {
@@ -123,8 +131,26 @@ pub async fn proxy_gateway_get(
     }
     Err(AppError::new(
         "GATEWAY_PROXY_UNREACHABLE",
-        format!("本地网关不可达：{last_err}（已扫 8787/8788/8789）"),
+        format!("本地网关不可达：{last_err}（已扫 8787/8788/8789，且只认本平台网关指纹）"),
     ))
+}
+
+/// 端口身份校验：GET /health，返回体包含本平台网关指纹 `"free-pool"` 才算自家网关。
+/// 第三方 free-gateway 抢占 8787 时同样会回 200，必须靠指纹区分。
+async fn gateway_owns_port(client: &reqwest::Client, port: u16) -> bool {
+    let resp = match client
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .timeout(std::time::Duration::from_millis(800))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    match resp.text().await {
+        Ok(body) => body.contains("\"free-pool\""),
+        Err(_) => false,
+    }
 }
 
 // ---------------------------------------------------------------------------

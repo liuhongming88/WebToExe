@@ -295,6 +295,18 @@ function startHintTicker() {
       stopHintTicker();
       return;
     }
+    // D4：只有「本轮真的有需求在等产出」才值得抢救。
+    // 真机 11-20：开自动编译但没发新需求，phase 长期停在 waiting → 这个定时器每 20 秒
+    // 强抓一次、每 3 次切站，从 21:21 空转到 22:23（60 分钟、零产出）。
+    // 不 stop 定时器：保留 1s tick，用户随后发需求时无需等 phase 变化就能恢复监工
+    if (!agent.originalRequirement) return;
+    // 本轮已拿到代码并进入编译：网页后续的补充说明不该再被当成卡死抢救
+    if (agent.codeDeliveredAt && Date.now() - agent.codeDeliveredAt < 120_000) return;
+    // 兜底：托管超过 5 分钟仍零产出 → 直接停本轮（显式提示用户）
+    if (agent.guardNoProgress()) {
+      stopHintTicker();
+      return;
+    }
     if (Date.now() - waitingSince <= FORCE_EXTRACT_IDLE_MS) return;
     // 网页还在吐字（最近 15 秒文本还在长）就不算卡住：强抓只会抢到半截
     if (agent.webGenerating && Date.now() - (agent.lastTextGrowthAt || 0) <= 15000) return;
@@ -1481,6 +1493,15 @@ onBeforeUnmount(() => {
     <ExtensionHub ref="extHubRef" v-model:visible="showExtension" />
     <!-- 万物皆可插件全局气泡（V6.3）：网页 RPA 标记 / Rust 主脑移交 / 扩展中心触发后的确认与候选 -->
     <AutoScavengeBubble />
+    <!-- D6：平台主脑直接回复（闲聊/问答）上屏卡片。网页侧不承载这类回复，
+         旧逻辑只写日志 → 用户视角「我发了，没反应」。 -->
+    <div v-if="chat.replyCard" class="ai-reply-card" role="status" aria-live="polite">
+      <div class="arc-head">
+        <span>🤖 平台主脑</span>
+        <button class="arc-close" title="关闭" @click="chat.dismissReply()">×</button>
+      </div>
+      <div class="arc-body">{{ chat.replyCard.text }}</div>
+    </div>
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
   </div>
@@ -2100,5 +2121,50 @@ onBeforeUnmount(() => {
 .cyber-fade-enter-from,
 .cyber-fade-leave-to {
   opacity: 0;
+}
+/* D6 · 主脑回复卡片：右下角浮层，长回复可滚动，用户可手动关闭 */
+.ai-reply-card {
+  position: fixed;
+  right: 24px;
+  bottom: 96px;
+  z-index: 2600;
+  width: min(440px, calc(100vw - 48px));
+  max-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid rgba(122, 162, 255, 0.45);
+  background: var(--bg-elevated, #1e2230);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.arc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #9dbcff;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.arc-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #8b93a7);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.arc-close:hover { color: #fff; }
+.arc-body {
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-main, #e6eaf2);
+  white-space: pre-wrap;
+  overflow: auto;
+  user-select: text;
 }
 </style>

@@ -11,7 +11,12 @@ const CHAT = vi.hoisted(() =>
 );
 vi.mock("../src/api/invoke", () => ({
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  api: { chatWithTools: CHAT },
+  api: {
+    chatWithTools: CHAT,
+    // D6 闲聊回复上屏后清空网页输入框：replyChat finally 调 clearWebInput，
+    // 旧 mock 缺它 → TypeError: api.clearWebInput is not a function
+    clearWebInput: vi.fn(async () => ({ ok: true, mounted: true })),
+  },
 }));
 
 // 保留真实的意图分类器，只替换 store

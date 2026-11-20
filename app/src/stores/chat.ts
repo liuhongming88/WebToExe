@@ -34,8 +34,22 @@ export const useChatStore = defineStore("chat", {
     /** 桥接最新状态文案（输入框下方的小提示） */
     status: "",
     hooked: false,
+    /**
+     * 平台主脑直接回复的展示卡片（D6）。
+     * 闲聊/问答不经过网页，网页侧没有承载，只写日志用户看不到 → 由平台自己上屏。
+     */
+    replyCard: null as { id: number; text: string; ts: number } | null,
   }),
   actions: {
+    /** 显示主脑回复卡片（覆盖上一条，用户可手动关闭） */
+    showReply(text: string) {
+      const t = text.trim();
+      if (!t) return;
+      this.replyCard = { id: ++seq, text: t, ts: Date.now() };
+    },
+    dismissReply() {
+      this.replyCard = null;
+    },
     push(role: ChatRole, text: string, msgSeq?: number) {
       const t = text.trim();
       if (!t) return;
@@ -70,6 +84,7 @@ export const useChatStore = defineStore("chat", {
     clear() {
       this.bubbles = [];
       this.status = "";
+      this.replyCard = null;
     },
     /**
      * 订阅网页桥接事件（幂等）。

@@ -21,6 +21,8 @@ import {
   type ToolErrorCode,
   type ToolErrorContext,
 } from "./toolError";
+// L6 多智能体编排：角色 → 工具白名单（纯函数，无副作用，可安全 import）
+import { toolsForRole, type AgentRole } from "../utils/managerAgent";
 
 export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolError";
 
@@ -1977,11 +1979,32 @@ function toModelSchema(t: ToolSpec): ModelToolSchema {
  * 渐进式披露：默认只下发 core 工具 + 本次会话已 load_tool 展开的 on-demand 工具。
  * `disclosed` 为 undefined 时退化为「全量下发」，保证老调用方行为不变。
  */
-export function toolSchemasForModel(opts?: { disclosed?: ReadonlySet<string> }): ModelToolSchema[] {
+/**
+ * 角色工具过滤时始终保留的基础工具：模型循环的基础设施（不是任何角色的"执行"工具）。
+ * 角色白名单（toolsForRole）只列"该角色该干什么"，元工具（load_tool 展开 / finish 收尾 /
+ * ask_user 提问 / 项目与类型查询）所有角色都要用，裁剪时一并保留。
+ */
+const ROLE_ALWAYS_TOOLS = new Set([
+  "load_tool", "finish", "ask_user", "help",
+  "load_project", "validate_project", "scan_tech", "list_build_types",
+]);
+
+/**
+ * 给模型下发的工具 schema。
+ * `disclosed` 为 undefined 时退化为「全量下发」，保证老调用方行为不变。
+ * `role`（L6 角色化）非空时按角色白名单裁剪：只下发【角色工具 + 元工具 + 已披露 on-demand】，
+ * 防止研究员角色去调 write_file/compile、操作手角色去写代码——角色该干什么由白名单约束。
+ */
+export function toolSchemasForModel(opts?: {
+  disclosed?: ReadonlySet<string>;
+  role?: AgentRole;
+}): ModelToolSchema[] {
   const disclosed = opts?.disclosed;
+  const roleWhitelist = opts?.role ? new Set(toolsForRole(opts.role)) : null;
   return listTools()
     .filter((t) => isToolAvailable(t))
     .filter((t) => !disclosed || t.tier !== "on-demand" || disclosed.has(t.name))
+    .filter((t) => !roleWhitelist || roleWhitelist.has(t.name) || ROLE_ALWAYS_TOOLS.has(t.name))
     .map(toModelSchema);
 }
 

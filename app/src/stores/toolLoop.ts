@@ -11,6 +11,8 @@ import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
 import type { MemoryGateResult } from "../utils/memoryGate";
+// L6 多智能体编排：角色类型（type-only，编译期擦除，无运行时循环依赖）
+import type { AgentRole, RoleOutcome } from "../utils/managerAgent";
 import {
   executeTool,
   onDemandToolSummaries,
@@ -162,6 +164,11 @@ export interface ModelToolLoopOptions extends ToolContext {
    * dsh_market_search / scavenge_skill，避免「提示词让模型调一个不在工具清单里的工具」。
    */
   pluginInstall?: boolean;
+  /**
+   * L6 多智能体编排 · 当前角色：非空时按角色白名单裁剪模型可见工具
+   * （toolSchemasForModel 的 role 过滤），防止角色越权调用不该它干的工具。
+   */
+  role?: import("../utils/managerAgent").AgentRole;
 }
 
 export interface ModelToolStep {
@@ -503,7 +510,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     let r: ModelChatResponse;
     try {
       // 每轮重算：load_tool 展开后，下一轮立即带上完整 schema
-      r = await chat(messages, toolSchemasForModel({ disclosed }), opts.maxTokens);
+      // L6：角色化时按角色白名单裁剪（opts.role 非空才过滤，老调用方行为不变）
+      r = await chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens);
     } catch (e) {
       return done({
         ok: false,
@@ -869,4 +877,56 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     steps,
     messages,
   });
+}
+
+/**
+ * L6 多智能体自主编排执行器：按角色计划（rolesForTask）依次驱动 runModelToolLoop。
+ * - 首角色失败 → 沿计划换下一角色重跑（注入新角色工作规范 + 按角色裁剪工具）；
+ * - 任一角色成功 → 聚合为整体成功（buildOrchestrationResult 语义：任一成功即整体成功）；
+ * - 全部失败 → 返回最后一角色结果（ok=false，附全部角色 outcome，供上层降级 generate）。
+ *
+ * 与单次 runModelToolLoop 完全兼容：不传 plan / plan 只有主角色时，行为退化为原逻辑。
+ * 不改变 runModelToolLoop 本体——换角色是「编排层」的循环，不是工具循环内部逻辑。
+ */
+export async function runOrchestratedLoop(
+  opts: ModelToolLoopOptions,
+  plan?: AgentRole[],
+): Promise<ModelToolLoopResult> {
+  const M = await import("../utils/managerAgent");
+  const roles = plan && plan.length ? plan : [M.classifyTaskRole(opts.user)];
+  const outcomes: RoleOutcome[] = [];
+  let last: ModelToolLoopResult | null = null;
+  for (let i = 0; i < roles.length; i++) {
+    const role = roles[i];
+    const roleSystem = M.systemInjectionForRole(role);
+    const loopOpts: ModelToolLoopOptions = {
+      ...opts,
+      role,
+      system: roleSystem ? `${opts.system.trim()}\n\n${roleSystem}`.trim() : opts.system,
+    };
+    last = await runModelToolLoop(loopOpts);
+    // note 是聚合摘要（buildOrchestrationResult 拼 role:✓/✗(note)）：成功取内容首 48 字，
+    // 失败取 stopReason；完整 content 由外层 { ...last } 保留，不在此截断。
+    outcomes.push({
+      role,
+      ok: last.ok,
+      note: last.ok ? last.content.slice(0, 48) : last.stopReason ?? "tool_error",
+    });
+    if (last.ok) break;
+  }
+  if (!last) {
+    return {
+      ok: false,
+      stopReason: "tool_error",
+      content: "编排未执行任何角色",
+      model: "",
+      steps: [],
+      messages: [],
+      plan: null,
+      planHistory: [],
+    };
+  }
+  // 聚合：任一角色成功即整体成功；结果携带最后执行角色（成功角色）的产物/计划。
+  const agg = M.buildOrchestrationResult(outcomes);
+  return { ...last, ok: agg.ok };
 }
