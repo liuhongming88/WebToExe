@@ -29,6 +29,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { classifyTaskRole, systemInjectionForRole } from "../utils/managerAgent";
 import { useEnvSnapshotStore } from "./envSnapshot";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
@@ -64,7 +65,7 @@ const TRUNC_WRITE_RE = /不配平|疑似被截断|输出被截断|HTML 不完整
  *   例：「用 g++ 编译出 snake.exe」→ snake；「打包成 数字看板.exe」→ 数字看板
  *   泛指词（exe / 程序 / 产物 / app）返回空串 —— 那不是命名，只是文件类型。
  */
-function extractWantedProduct(req: string): string {
+export function extractWantedProduct(req: string): string {
   const m = req.match(/([A-Za-z0-9_\u4e00-\u9fa5][\w\u4e00-\u9fa5.-]{0,60})\.exe\b/i);
   if (!m) return "";
   const base = (m[1].split(/[\\/]/).pop() ?? "").trim();
@@ -76,7 +77,7 @@ function extractWantedProduct(req: string): string {
  * 从需求里抽「中文展示名」：命中的已知对象词（贪吃蛇/俄罗斯方块/计算器…）。
  * 物理名 snake.exe 与展示名「贪吃蛇」配对，列表里才不会显示上一个项目的旧标题。
  */
-function extractWantedCnTitle(req: string): string {
+export function extractWantedCnTitle(req: string): string {
   for (const cn of Object.keys(NAMED_ALIAS)) {
     if (req.includes(cn)) return cn;
   }
@@ -1719,13 +1720,19 @@ export const useDevmodeStore = defineStore("devmode", {
           skill: skills.current,
           requirement: req,
         })}`;
+        // L6 多智能体编排 · 角色化注入：平台自主判角色（编码/界面/研究/桌面），
+        // 按角色给工作规范（编码→先规划后编译；界面→先定交互；研究→先取证）。
+        // 与工程/设计智能层互补：本层按「角色」注入，前两层按「任务类型」注入。
+        const role = classifyTaskRole(req, { language: skills.language, devmode: true });
+        const roleBlock = `\n\n${systemInjectionForRole(role)}`;
+        this.log("sys", `[ORCHESTRATOR] 角色化编排：判定为「${role}」角色（按角色注入工具与规范）`);
         const osBlock = execMode === "hybrid" ? `\n\n${DESKTOP_OPERATE_PROMPT}` : "";
         const toolboxBlock = utility
           ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
           : "";
         const envBlock = await envBlockFor(root, skills.language);
         const loop = await runModelToolLoop({
-          system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
+          system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${roleBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
           user: `${user}\n\n${envBlock}`,
           history: this.history.map((m) => ({ ...m })),
           root,

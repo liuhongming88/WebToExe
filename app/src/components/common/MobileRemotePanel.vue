@@ -56,18 +56,59 @@ async function allowFirewall() {
 
 /** 拉取本机配对页地址（V8.0 根治 Failed to fetch：前端不再直连 8787，
  *  改经 invoke('proxy_gateway_get') 由 Rust 底层请求，8787 不通自动扫 8788/8789） */
-async function loadPair() {
+/** 配对码剩余有效秒数（D5：界面必须能看出旧码已失效） */
+const pairLeft = ref(0);
+const pairExpired = ref(false);
+let pairTicker: number | null = null;
+
+function stopPairTicker() {
+  if (pairTicker !== null) {
+    window.clearInterval(pairTicker);
+    pairTicker = null;
+  }
+}
+
+function startPairTicker(expiresAt: number) {
+  stopPairTicker();
+  const tick = () => {
+    const left = Math.max(0, Math.round(expiresAt - Date.now() / 1000));
+    pairLeft.value = left;
+    if (left <= 0) {
+      // 过期即失效：停在明确状态提示上，由用户点「刷新」换新码（不自动循环请求）
+      pairExpired.value = true;
+      stopPairTicker();
+    }
+  };
+  tick();
+  if (pairLeft.value > 0) pairTicker = window.setInterval(tick, 1000);
+}
+
+/**
+ * fresh=true 时向网关申请「新码」：服务端先作废旧码（fresh=1），
+ * 真机 11-20 事故：点「刷新」码不变，已消费的 8207E151 仍显示。
+ */
+async function loadPair(fresh = false) {
   busy.value = true;
   err.value = "";
   pairUrl.value = "";
   pairCode.value = "";
+  pairExpired.value = false;
+  stopPairTicker();
   try {
-    // 网关 /v1/multimodal/pair 返回 JSON { token, url, ws, hint }
-    const r = await api.proxyGatewayGet("/v1/multimodal/pair", { accept: "application/json" });
+    // 网关 /v1/multimodal/pair 返回 JSON { token, expiresAt, url, ws, hint }
+    // _=Date.now() 破坏任何中间层缓存，保证拿到的不是上一枚旧码
+    const qs = `?_=${Date.now()}${fresh ? "&fresh=1" : ""}`;
+    const r = await api.proxyGatewayGet(`/v1/multimodal/pair${qs}`, { accept: "application/json" });
     if (r.status < 200 || r.status >= 300) throw new Error(`网关 ${r.status}`);
-    const j = JSON.parse(r.body || "{}") as { token?: string; url?: string; ws?: string };
+    const j = JSON.parse(r.body || "{}") as {
+      token?: string;
+      expiresAt?: number;
+      url?: string;
+      ws?: string;
+    };
     pairCode.value = j.token || "";
     pairUrl.value = j.url || "";
+    if (j.expiresAt) startPairTicker(j.expiresAt);
   } catch (e) {
     err.value = `无法获取配对码：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -369,6 +410,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   unwatchTunnel();
+  stopPairTicker();
   open.value = false;
 });
 </script>
@@ -415,16 +457,20 @@ onBeforeUnmount(() => {
           <!-- 局域网页（保持现状）：配对码 + 二维码配对页入口 -->
           <template v-if="pairTab === 'lan'">
             <div class="mm-code-row">
-              <span class="mm-code-label">一次性配对码（120 秒有效）</span>
+              <span class="mm-code-label">
+                一次性配对码（120 秒有效）
+                <template v-if="pairExpired">· <b class="mm-expired">已失效，请点刷新</b></template>
+                <template v-else-if="pairLeft > 0">· 剩余 {{ pairLeft }} 秒</template>
+              </span>
               <button class="mm-copy" title="复制配对码" @click="copyCode">复制</button>
             </div>
-            <div class="mm-code">{{ pairCode || "——" }}</div>
+            <div class="mm-code" :class="{ expired: pairExpired }">{{ pairCode || "——" }}</div>
 
             <div class="mm-actions">
-              <button class="mm-btn primary" :disabled="!pairUrl" @click="openPairPage">
+              <button class="mm-btn primary" :disabled="!pairUrl || pairExpired" @click="openPairPage">
                 🔗 打开配对页（含二维码）
               </button>
-              <button class="mm-btn ghost" @click="loadPair">🔄 刷新</button>
+              <button class="mm-btn ghost" @click="loadPair(true)">🔄 刷新</button>
             </div>
             <div class="mm-actions">
               <button class="mm-btn" :disabled="apkBusy" @click="makeApk">
@@ -634,6 +680,9 @@ onBeforeUnmount(() => {
   border: 1px dashed #23d5d5; border-radius: 10px;
   background: rgba(10, 15, 30, 0.7); color: #fff;
 }
+/* D5：过期态必须一眼可见（旧码被消费后仍显示是本次实测缺陷） */
+.mm-code.expired { border-color: #ff6b6b; color: #ff9a9a; text-decoration: line-through; }
+.mm-expired { color: #ff9a9a; font-weight: 600; }
 .mm-actions { display: flex; gap: 8px; }
 .mm-btn {
   flex: 1; padding: 9px 0; font-size: 13px; border-radius: 8px; cursor: pointer;

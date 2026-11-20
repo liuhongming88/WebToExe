@@ -532,6 +532,10 @@ pub async fn write_code(
     };
     let declared_html = matches!(language.as_deref(), Some(l) if l.eq_ignore_ascii_case("html"));
     let sniffed = sniff_code_language(&code);
+    // 【语言一致性闭环】技能声明与代码内容嗅探冲突时，绝不「按内容偷偷落盘」：
+    // 真机 11-20 22:32 事故：C++ 技能抓到上一轮残留的 HTML，旧逻辑按内容写成 src/index.html，
+    // C++ 门禁发现 src/ 没有 .cpp → 打回语只说「请用 C++ 重写」→ 3 次同错熔断，一次编译都没跑。
+    // 现在直接拒绝写入并点名真实语言，由前端生成「你输出的是 HTML，本项目要求 C++」的定点打回语。
     if let Some(s) = sniffed {
         let declared = if declared_html {
             "html"
@@ -541,10 +545,13 @@ pub async fn write_code(
             "cpp"
         };
         if declared != s {
-            eprintln!(
-                "[BUILD] 技能声明语言={}，代码内容嗅探判定={}，已按代码内容落盘（避免误拦截）",
-                declared, s
-            );
+            return Err(AppError::new(
+                "LANG_MISMATCH",
+                format!(
+                    "语言错配：本轮技能要求 {declared}，但抓到的代码内容是 {s}，已拒绝写入（不会把 {s} 存成入口文件）"
+                ),
+            )
+            .with_detail(format!("expected={declared};detected={s}")));
         }
     }
     let is_html = match sniffed {

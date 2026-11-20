@@ -30,7 +30,15 @@ pub fn product_name(root: &std::path::Path) -> String {
             return clean;
         }
     }
-    // 优先：`.wte/meta.json` 的 title 字段（中文需求名），剥离自动时间戳后缀后作产物名
+    // 次优先：`productTitle`（本轮需求的中文展示名，如「番茄钟」）。
+    // 真机 11-20：番茄钟产物被命名成上一轮的 `3d迷宫游戏.exe`，因为旧逻辑只读建项目时
+    // 写下的 title。productTitle 由每轮需求刷新，必须排在历史 title 之前。
+    if let Some(cn) = read_meta_field(root, "productTitle") {
+        if let Some(clean) = sanitize_file_name(&cn) {
+            return clean;
+        }
+    }
+    // 兜底：`.wte/meta.json` 的 title 字段（建项目时的中文名），剥离自动时间戳后缀后作产物名
     if let Some(title) = read_meta_title(root) {
         let stripped = strip_title_timestamp(&title);
         if let Some(clean) = sanitize_file_name(&stripped) {

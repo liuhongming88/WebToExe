@@ -133,6 +133,13 @@ function toggleAuto() {
   );
 }
 
+/** D3 · 停止本轮：切断延时 / 编译 / RPA 抓取（不只是把按钮变灰） */
+function stopRun() {
+  if (!agent.auto) return;
+  agent.pause();
+  toast.push("已停止本轮：抓取、编译与重试队列已终止", 4000);
+}
+
 // —— 底部默认只留网页：指令控制台与日志/轨迹面板都从「更多」菜单手动打开 ——
 function toggleConsoleEntry() {
   moreOpen.value = false;
@@ -509,6 +516,17 @@ onUnmounted(() => {
       </svg>
       <span class="dk-dot" :class="{ on: agent.auto }"></span>
     </button>
+    <!-- 停止本轮（仅托管中显示）：物理停掉抓取与编译，避免"逻辑中止、物理还在跑" -->
+    <button
+      v-if="agent.auto"
+      class="dk-btn stop"
+      title="停止本轮：终止网页抓取、编译与重试队列"
+      @click="stopRun"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+      </svg>
+    </button>
     <span class="dk-sep"></span>
     <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言 -->
     <div class="dk-wrap">
@@ -796,6 +814,8 @@ onUnmounted(() => {
 .dk-btn.listening { color: #ff6b6b; background: rgba(255, 107, 107, 0.18); animation: dk-pulse 1.1s ease-in-out infinite; }
 @keyframes dk-pulse { 50% { background: rgba(255, 107, 107, 0.34); } }
 .dk-btn.auto.on { color: #3ddc97; }
+/* 停止本轮：红色实心方块，托管中常驻，一眼可见 */
+.dk-btn.stop { color: #ff6b6b; background: rgba(255, 107, 107, 0.14); }
 .dk-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
 .dk-dot.on { background: #3ddc97; box-shadow: 0 0 6px #3ddc97; }
 .dk-sep { width: 1px; height: 22px; margin: 0 2px; background: rgba(255, 255, 255, 0.16); flex-shrink: 0; }

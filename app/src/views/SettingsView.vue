@@ -9,6 +9,7 @@ import { useRequirementStore } from "../stores/requirement";
 import { useEnvsStore } from "../stores/envs";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
+import { useThemeStore } from "../stores/theme";
 import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
@@ -44,7 +45,16 @@ const requirement = useRequirementStore();
 const envs = useEnvsStore();
 const layout = useLayoutStore();
 const log = useLogStore();
+const theme = useThemeStore();
 const toast = useToastStore();
+
+/** 界面字号选项（D7：设置页必须有可调字号控件） */
+const FONT_SCALES: { label: string; hint: string; value: number }[] = [
+  { label: "小", hint: "100%", value: 1 },
+  { label: "标准", hint: "110%", value: 1.1 },
+  { label: "大", hint: "125%", value: 1.25 },
+  { label: "特大", hint: "140%", value: 1.4 },
+];
 const route = useRoute();
 const router = useRouter();
 
@@ -1127,6 +1137,30 @@ async function clearCache() {
           <span>返回工作台</span>
         </RouterLink>
       </div>
+    </div>
+
+    <!-- D7 · 界面字号：年纪大 / 字小看不清的用户可直接调大，立即生效并记住 -->
+    <div class="cat-title"><span>界面与字号</span></div>
+    <div class="panel font-panel">
+      <div class="font-row">
+        <div class="font-label">
+          界面字号
+          <small>调大后按钮、日志、对话一起放大，重启仍生效</small>
+        </div>
+        <div class="font-btns" role="group" aria-label="界面字号">
+          <button
+            v-for="opt in FONT_SCALES"
+            :key="opt.value"
+            :class="['font-btn', { active: Math.abs(theme.uiScale - opt.value) < 0.01 }]"
+            :title="`${opt.label}（${opt.hint}）`"
+            @click="theme.setUiScale(opt.value)"
+          >
+            <b>{{ opt.label }}</b>
+            <span>{{ opt.hint }}</span>
+          </button>
+        </div>
+      </div>
+      <p class="font-tip">当前缩放 {{ Math.round((theme.uiScale || 1) * 100) }}%，点击上方档位立即生效。</p>
     </div>
 
     <div class="cat-title"><span>新手引导</span></div>
@@ -2266,6 +2300,24 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
   background: linear-gradient(90deg, rgba(77, 141, 255, 0.45), transparent);
 }
 .cat-title:first-of-type { margin-top: 4px; }
+
+/* ===== 界面字号（D7） ===== */
+.font-panel { display: flex; flex-direction: column; gap: 8px; }
+.font-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.font-label { font-size: 13px; font-weight: 600; color: var(--text-main); }
+.font-label small { display: block; margin-top: 3px; font-size: 11.5px; font-weight: 400; color: var(--text-muted); }
+.font-btns { display: flex; gap: 6px; }
+.font-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  min-width: 58px; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.font-btn b { font-size: 13px; }
+.font-btn span { font-size: 10.5px; color: var(--text-muted); }
+.font-btn:hover { border-color: rgba(77, 141, 255, 0.55); }
+.font-btn.active { border-color: #4d8dff; background: rgba(77, 141, 255, 0.16); color: #7fb0ff; }
+.font-tip { margin: 0; font-size: 11.5px; color: var(--text-muted); }
 
 /* ===== 折叠面板：卡片化，悬停亮蓝描边，展开加投影 ===== */
 .panel {

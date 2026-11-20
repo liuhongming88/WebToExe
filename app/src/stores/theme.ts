@@ -8,6 +8,29 @@ import { useDevmodeStore } from "./devmode";
 export type ThemeMode = "dark" | "light";
 
 const STORAGE_KEY = "webtoexe.theme";
+/** 界面字号缩放（D7：年纪大 / 字小看不清的用户要求字体可调） */
+const SCALE_KEY = "webtoexe.uiScale";
+const SCALE_MIN = 0.9;
+const SCALE_MAX = 1.6;
+
+function readStoredScale(): number {
+  try {
+    const raw = Number(localStorage.getItem(SCALE_KEY));
+    if (!Number.isFinite(raw) || raw <= 0) return 1;
+    return Math.min(SCALE_MAX, Math.max(SCALE_MIN, raw));
+  } catch {
+    return 1;
+  }
+}
+
+/** 用 CSS zoom 缩放整个界面：所有硬编码 px 字号 / 间距一起放大，不改任何组件样式 */
+function applyScale(scale: number) {
+  try {
+    document.documentElement.style.zoom = String(scale);
+  } catch {
+    // 极老内核不支持 zoom：忽略，不影响主流程
+  }
+}
 
 /** 浏览器预览没有原生窗口，跳过标题栏同步 */
 const DESKTOP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -57,6 +80,8 @@ function apply(mode: ThemeMode, animate = true) {
 export const useThemeStore = defineStore("theme", {
   state: () => ({
     mode: readStored() as ThemeMode,
+    /** 界面缩放：1 = 100%，设置页「界面字号」可调，持久化到 localStorage */
+    uiScale: readStoredScale(),
   }),
   getters: {
     isDark: (state) => state.mode === "dark",
@@ -69,6 +94,21 @@ export const useThemeStore = defineStore("theme", {
     /** 应用启动时调用；已在 setup 阶段执行，不会出现闪白，也不做过渡动画 */
     init() {
       apply(this.mode, false);
+      applyScale(this.uiScale);
+    },
+    /** 调整界面字号（0.9 ~ 1.6），立即生效并记忆 */
+    setUiScale(scale: number) {
+      const next = Math.min(SCALE_MAX, Math.max(SCALE_MIN, scale));
+      this.uiScale = next;
+      applyScale(next);
+      try {
+        localStorage.setItem(SCALE_KEY, String(next));
+      } catch {
+        // 本地存储不可用：本次仍然生效
+      }
+      void import("./memory").then((m) =>
+        m.useMemoryStore().rememberPref("ui.fontScale", `${Math.round(next * 100)}%`),
+      );
     },
     /** 蒙层/引导结束、模式切换完成后强制重新挂一遍主题，
      *  避免覆盖层存在期间的 CSS 变量残留导致"花屏"；无过渡动画，静默完成 */

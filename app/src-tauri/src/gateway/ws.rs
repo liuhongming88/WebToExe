@@ -116,6 +116,14 @@ impl WsShared {
         (token, expiry)
     }
 
+    /// 作废所有「尚未使用」的配对码（用户点「刷新」时调用）：
+    /// 旧码立即失效，界面上不会再出现一个永远连不上的 historical code。
+    pub fn revoke_unused_pair_tokens(&self) {
+        if let Ok(mut tokens) = self.pair_tokens.lock() {
+            tokens.clear();
+        }
+    }
+
     /// 校验并消费配对 token（一次性 + 未过期 + 防重放）。成功返回新 sessionId。
     fn consume_pair_token(&self, token: &str) -> Result<String, (String, String)> {
         let t = token.trim().to_uppercase();

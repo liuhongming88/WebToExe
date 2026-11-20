@@ -65,13 +65,13 @@ export const useIngestStore = defineStore("ingest", {
         // 历史教训：此前 ingest 用 adoptForCode 按代码内容嗅探技能，会把大屏/看板 HTML
         // 误判成 mobile_web → 错误打包成安卓 APK。技能必须在落盘前定好（见 agent.routeSkill）。
         const skills = useSkillsStore();
-        // 物理绝缘：先清掉 src/ 里其它语言的残留源码（有残留时连同 dist/ 旧产物一起清空），
-        // 否则会把上一个项目的 exe 当成本轮产物，或让 g++ 去编 Python 项目。
+        // 物理绝缘：先清掉 src/ 里其它语言的残留源码（原文件备份到 .wte-backup/），
+        // 否则会让 g++ 去编 Python 项目。dist/ 的历史产物不再清空（D8：绝不误删用户旧 exe）。
         const prep = await api.prepareProjectSrc(root, skills.language);
         if (prep.removed > 0) {
           useLogStore().push(
             "SYS",
-            `已清理 ${prep.removed} 个旧语言残留源码并清空旧产物，本项目只保留「${skills.currentTitle}」`,
+            `已清理 ${prep.removed} 个旧语言残留源码（已备份到 .wte-backup/），本项目只保留「${skills.currentTitle}」`,
             "warn",
           );
         }

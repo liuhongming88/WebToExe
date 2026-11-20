@@ -4216,6 +4216,24 @@
     }
   }
 
+  /**
+   * 用户/总控叫停：物理停止本轮 RPA 抓取（不只是前端状态）。
+   * 真机 11-20：日志已判「本轮已中止」，桥接仍持续 text-growth 抓取 40+ 秒。
+   * 设 abortedSeq=promptSeq 后，tick / forceExtract / 重试链路全部短路。
+   */
+  function stopCapture() {
+    try {
+      abortedSeq = promptSeq;
+      replyErrorReported = true;
+      if (quietTimer) { clearTimeout(quietTimer); quietTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      if (suppressTimer) { clearTimeout(suppressTimer); suppressTimer = null; }
+      status("capture-stopped", "[RPA] 已按用户要求停止本轮抓取");
+    } catch (e) {
+      /* 页面已卸载 / 桥接半失效：忽略即可 */
+    }
+  }
+
   /** RPA 熔断：停止本轮全部自动重试 + 大红字报错 + 通知宿主停止注入循环（防死循环） */
   function rpaAbort(reason) {
     abortedSeq = promptSeq; // 该轮不再抓取，也不再自动重试
@@ -5053,6 +5071,8 @@
     reportDom: reportDom,
     /** 手动/超时兜底：立即全页扫描代码块并回传（web-ai-code 事件） */
     forceExtract: forceExtract,
+    /** 用户/总控叫停：物理停止本轮抓取与自动重试（不会影响下一轮新需求） */
+    stopCapture: stopCapture,
     /**
      * 输入框接管开关（专业模式挂载后由 Rust set_web_takeover 打开）：
      * true = 网页内手动发送先拦下，交由平台注入协议后统一发送；

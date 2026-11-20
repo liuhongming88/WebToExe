@@ -333,9 +333,12 @@ fn move_to_backup(file: &std::path::Path, root: &std::path::Path, backup: &std::
     std::fs::remove_file(file).is_ok()
 }
 
-/// 语言物理绝缘 + 入口源文件名跟随需求：写入新代码前清理 src/ 里其它语言的残留源码；
-/// 确有残留时连 dist/ 旧产物一起清空，避免把上一个项目的 exe 当成本轮产物运行。
+/// 语言物理绝缘 + 入口源文件名跟随需求：写入新代码前清理 src/ 里其它语言的残留源码。
 /// **清理前一律先备份**到 `.wte-backup/<时间戳>/`，绝不直接物理删除。
+///
+/// 【D8 修复】不再清空 dist/：旧逻辑在清语言残留时顺手把 dist 里的历史 exe 也搬走，
+/// 真机实测用户上一轮的 `3d迷宫游戏.exe` 被平台自己删掉。产物是否属于本轮由构建返回的
+/// output_path 决定（builder 用本轮 product_name 精确定位），不依赖「清空 dist」来防混淆。
 ///
 /// `entry` 是需求点名的入口源文件名（如 `snake.cpp`，由「新建 src/snake.cpp」解析而来）：
 /// 若它合法、尚不存在，而 src/main.cpp 存在，就把 main.cpp 改名为它 —— AI 之后就地写这个文件，
@@ -436,15 +439,7 @@ fn prepare_src_blocking(root_path: &std::path::Path, language: &str) -> std::io:
     // 延迟创建备份目录：没有需要清理的文件时不留空目录
     let backup = backup_dir_for(root_path);
     clean(&src, root_path, &backup, want, 0, &mut removed);
-    if removed > 0 {
-        if let Ok(rd) = std::fs::read_dir(root_path.join("dist")) {
-            for entry in rd.flatten() {
-                if entry.path().is_file() {
-                    let _ = move_to_backup(&entry.path(), root_path, &backup);
-                }
-            }
-        }
-    }
+    // D8：dist/ 保留不动 —— 历史产物（用户之前编译成功的 exe）绝不因换语言/换需求被清走。
     Ok(removed)
 }
 

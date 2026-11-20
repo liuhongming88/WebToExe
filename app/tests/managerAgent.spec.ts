@@ -1,0 +1,135 @@
+import { describe, it, expect } from "vitest";
+import {
+  classifyTaskRole,
+  rolesForTask,
+  toolsForRole,
+  systemInjectionForRole,
+  nextRoleOnFailure,
+  nextRoleInPlan,
+  buildOrchestrationResult,
+} from "../src/utils/managerAgent";
+
+describe("L6 · classifyTaskRole 判角色", () => {
+  it("桌面操作信号 → os（最高优先级）", () => {
+    expect(classifyTaskRole("打开记事本")).toBe("os");
+    expect(classifyTaskRole("帮我点击屏幕上的保存按钮")).toBe("os");
+    expect(classifyTaskRole("按 ctrl+shift+t 快捷键")).toBe("os");
+  });
+
+  it("装配评估信号 → research（优先级高于 ui/code）", () => {
+    expect(classifyTaskRole("这个项目能不能接，要改哪几行")).toBe("research");
+    expect(classifyTaskRole("评估一下这个方案可行性")).toBe("research");
+    expect(classifyTaskRole("调研下这个依赖怎么升级")).toBe("research");
+  });
+
+  it("界面信号 → ui", () => {
+    expect(classifyTaskRole("写一个贪吃蛇游戏")).toBe("ui");
+    expect(classifyTaskRole("做一个登录页面")).toBe("ui");
+    expect(classifyTaskRole("开发一个数据看板")).toBe("ui");
+  });
+
+  it("代码信号 → code", () => {
+    expect(classifyTaskRole("修复编译错误")).toBe("code");
+    expect(classifyTaskRole("实现一个排序函数")).toBe("code");
+    expect(classifyTaskRole("写一个 C++ 程序输出 hello")).toBe("code");
+  });
+
+  it("无执行信号 / 空 → chat", () => {
+    expect(classifyTaskRole("你好")).toBe("chat");
+    expect(classifyTaskRole("")).toBe("chat");
+  });
+});
+
+describe("L6 · rolesForTask 多角色计划", () => {
+  it("os 任务 = os 先 + code 兜底", () => {
+    expect(rolesForTask("打开记事本")).toEqual(["os", "code"]);
+  });
+  it("research 任务 = research + code", () => {
+    expect(rolesForTask("评估项目可行性")).toEqual(["research", "code"]);
+  });
+  it("ui 任务 = ui + research + code（先研究再写再兜底）", () => {
+    expect(rolesForTask("写一个游戏")).toEqual(["ui", "research", "code"]);
+  });
+  it("code 任务 = code + research", () => {
+    expect(rolesForTask("修复编译错误")).toEqual(["code", "research"]);
+  });
+  it("chat 任务 = 单角色 chat", () => {
+    expect(rolesForTask("你好")).toEqual(["chat"]);
+  });
+});
+
+describe("L6 · toolsForRole 角色工具集", () => {
+  it("os 角色含 desktop 眼手工具", () => {
+    const tools = toolsForRole("os");
+    expect(tools).toContain("desktop_snapshot");
+    expect(tools).toContain("desktop_act");
+    expect(tools).toContain("open_app");
+  });
+  it("research 角色含取证工具、不含写码工具", () => {
+    const tools = toolsForRole("research");
+    expect(tools).toContain("read_file");
+    expect(tools).toContain("grep");
+    expect(tools).not.toContain("write_file");
+    expect(tools).not.toContain("compile");
+  });
+  it("code 角色含写码/编译/收尾", () => {
+    const tools = toolsForRole("code");
+    expect(tools).toContain("write_file");
+    expect(tools).toContain("compile");
+    expect(tools).toContain("finish");
+  });
+  it("chat 角色不限制工具（空数组）", () => {
+    expect(toolsForRole("chat")).toEqual([]);
+  });
+});
+
+describe("L6 · systemInjectionForRole 角色规范", () => {
+  it("每个角色都有对应规范注入，且含角色名", () => {
+    for (const role of ["os", "research", "ui", "code", "chat"] as const) {
+      const block = systemInjectionForRole(role);
+      expect(block.length).toBeGreaterThan(20);
+      expect(block).toContain("角色");
+    }
+  });
+  it("os 角色强调 Observe-Act-Verify 闭环", () => {
+    expect(systemInjectionForRole("os")).toContain("Observe");
+  });
+  it("code 角色强调 compile 验证", () => {
+    expect(systemInjectionForRole("code")).toContain("compile");
+  });
+});
+
+describe("L6 · 失败换角色重试策略", () => {
+  it("os/research/ui 失败 → code 兜底；code 失败 → research；chat 不变", () => {
+    expect(nextRoleOnFailure("os")).toBe("code");
+    expect(nextRoleOnFailure("research")).toBe("code");
+    expect(nextRoleOnFailure("ui")).toBe("code");
+    expect(nextRoleOnFailure("code")).toBe("research");
+    expect(nextRoleOnFailure("chat")).toBe("chat");
+  });
+  it("沿计划推进：失败后取计划下一个角色，计划耗尽返回 null", () => {
+    expect(nextRoleInPlan(["os", "code"], 0)).toBe("code");
+    expect(nextRoleInPlan(["code", "research"], 1)).toBe(null);
+    expect(nextRoleInPlan(["chat"], 0)).toBe(null);
+  });
+});
+
+describe("L6 · buildOrchestrationResult 聚合", () => {
+  it("任一角色成功 → 整体 ok，记录成功角色", () => {
+    const r = buildOrchestrationResult([
+      { role: "os", ok: false, note: "超时" },
+      { role: "code", ok: true, note: "已编译" },
+    ]);
+    expect(r.ok).toBe(true);
+    expect(r.role).toBe("code");
+    expect(r.notes).toHaveLength(2);
+  });
+  it("全部失败 → 整体失败，role=null", () => {
+    const r = buildOrchestrationResult([
+      { role: "ui", ok: false, note: "x" },
+      { role: "code", ok: false, note: "y" },
+    ]);
+    expect(r.ok).toBe(false);
+    expect(r.role).toBe(null);
+  });
+});

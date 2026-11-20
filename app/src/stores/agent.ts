@@ -60,7 +60,14 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
-import { isVagueRequirement, useDevmodeStore } from "./devmode";
+// L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
+import { roleSystemBlock } from "../utils/managerAgent";
+import {
+  extractWantedCnTitle,
+  extractWantedProduct,
+  isVagueRequirement,
+  useDevmodeStore,
+} from "./devmode";
 // 情境参谋：开发者模式下由模型读上下文自己判断（模式/通道/路线/边界），
 // 专业与儿童模式不额外烧 API，用本地规则兜底。
 import {
@@ -75,7 +82,7 @@ import { useEvoMetricsStore } from "./evoMetrics";
 import { useKidmodeStore } from "./kidmode";
 import { useIngestStore } from "./ingest";
 import { useLogStore } from "./log";
-import { useProjectStore } from "./project";
+import { extractProjectHint, useProjectStore } from "./project";
 import { usePreviewStore, diffSummary } from "./preview";
 import { loadImageData, solveSliderGap, type SliderGeom } from "../utils/captchaSolver";
 import { useRuntimeStore } from "./runtime";
@@ -1341,7 +1348,13 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withSelf = selfEvoBlock
     ? withEnhance.replace("\n【用户需求】", `\n${selfEvoBlock}\n\n【用户需求】`)
     : withEnhance;
-  const out = anchor ? withSelf + "\n" + anchor : withSelf;
+  // L6 多智能体自主编排：网页通道角色判定（os/research/ui/code/chat），非 chat 角色注入
+  // 「【角色化编排 · role】+ 工作规范 + 失败换角色计划链」。chat 角色 / 空需求返回空串，不注入。
+  const roleBlock = roleSystemBlock(requirement);
+  const withRole = roleBlock
+    ? withSelf.replace("\n【用户需求】", `\n${roleBlock}\n\n【用户需求】`)
+    : withSelf;
+  const out = anchor ? withRole + "\n" + anchor : withRole;
   if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
   // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。
@@ -1937,6 +1950,11 @@ export const useAgentStore = defineStore("agent", {
     forceExtractUsed: false,
     /** 连续「网页没抓到代码块」的轮数：满 2 轮直接降级到备用 API，不再干等网页 */
     noCodeRounds: 0,
+    /**
+     * D4 · 本轮托管开始时间：自动编译开启后网页始终无产出时，
+     * 用它兜底「空转上限」（真机 21:21→22:23 连续空抓 60 分钟、上百次重试、零产出）。
+     */
+    autoStartedAt: 0,
     /** 最近一次「未抓到代码块」时桥接附带的可读文本：用于截断误判防护（max_tokens/思考过程 信号） */
     noCodeHint: "",
     /**
@@ -2516,6 +2534,33 @@ export const useAgentStore = defineStore("agent", {
       return true;
     },
 
+    /**
+     * D2 · 产物名跟随本轮需求：新需求不得沿用上一轮项目的产物名。
+     * 真机 11-20：番茄钟产物被存成 `3d迷宫游戏.exe`，meta.title 仍是上一个项目。
+     * 修改/迭代类需求不动名字（避免「把按钮改大」把项目改名）。
+     */
+    async syncProductName(requirement: string): Promise<void> {
+      const root = useProjectStore().root;
+      const req = requirement.trim();
+      if (!root || !req) return;
+      if (/改成|修改|修复|加上|增加|调整|优化|换个|更新|迭代|删除|去掉|重命名/i.test(req)) return;
+      const product = extractWantedProduct(req);
+      const title = extractWantedCnTitle(req) || extractProjectHint(req);
+      if (!product && !title) return;
+      try {
+        await api.setProjectProduct(root, product, title);
+        useLogStore().push(
+          "SYS",
+          product
+            ? `产物名跟随需求：${product}.exe（列表显示「${title || product}」）`
+            : `产物名跟随需求：「${title}」`,
+          "info",
+        );
+      } catch {
+        // 命名失败不影响构建：产物名回退到 meta.title
+      }
+    },
+
     /** 进入托管等待：需求已经由用户在网页里发出，平台只负责收码与后续闭环 */
     async begin() {
       // 重入保护：自动建目录期间 begin 会被 onCode 再次触发，这里只允许一轮
@@ -2523,6 +2568,8 @@ export const useAgentStore = defineStore("agent", {
       this.beginning = true;
       try {
         if (!(await this.prepare())) return;
+        // D2：本轮产物名必须刷新（放在 prepare 之后，root 已就绪）
+        await this.syncProductName(this.originalRequirement || "");
         this.webRequests = 0; // 用户手动提问：新的任务预算
         await this.arm(
           "已捕获网页需求，等待生成代码…",
@@ -2555,6 +2602,7 @@ export const useAgentStore = defineStore("agent", {
     async arm(status: string, note: string) {
       this.mode = "auto";
       this.autoRunArmed = true;
+      this.autoStartedAt = Date.now();
       this.phase = "waiting";
       this.round = 1;
       this.countdown = 0;
@@ -3184,6 +3232,8 @@ export const useAgentStore = defineStore("agent", {
       await webchat.attach();
 
       this.originalRequirement = text;
+      // D2：平台输入框路径同样刷新产物名（技能已路由完成）
+      await this.syncProductName(text);
       // 自主任务结构：先用固定流水线占位，再由免费池拆成可验收步骤（不阻塞发需求）。
       // 环境快照与计划都进入同一条可观测链路，供修错循环引用。
       void useTaskPlannerStore().ensure(
@@ -4031,9 +4081,25 @@ export const useAgentStore = defineStore("agent", {
       return false;
     },
 
+    /**
+     * D3 · 物理停止网页侧 RPA 抓取。
+     * 只把前端 phase 改成 paused/failed 是不够的：桥接仍会在 tick 里继续抓取、继续打
+     * 「检测到网页新内容，保持托管并继续抓取」（真机 22:33:01→43 持续 40+ 秒）。
+     */
+    async stopWebCapture(): Promise<void> {
+      try {
+        await api.execWebviewScript(
+          "window.__WTE_BRIDGE__ && window.__WTE_BRIDGE__.stopCapture && window.__WTE_BRIDGE__.stopCapture();",
+        );
+      } catch {
+        // 网页未挂载 / 已切站：无需停止
+      }
+    },
+
     /** 暂停并接管：切断延时/发送任务，恢复人工操作 */
     pause() {
       this.stopTimers();
+      void this.stopWebCapture();
       const build = useBuildStore();
       if (build.busy) void build.cancel();
       this.mode = "manual";
@@ -4055,6 +4121,7 @@ export const useAgentStore = defineStore("agent", {
      */
     hardAbort() {
       this.stopTimers();
+      void this.stopWebCapture();
       if (this.envRejectTimer !== null) {
         clearTimeout(this.envRejectTimer);
         this.envRejectTimer = null;
@@ -4546,6 +4613,8 @@ export const useAgentStore = defineStore("agent", {
         if (this.forceEmptyStreak >= 3) {
           this.forceEmptyStreak = 0;
           this.webGenerating = false; // 别再被「仍在生成」挡住判废
+          // D4：先判空转上限，超过 5 分钟直接停，不再无限切站重发
+          if (this.guardNoProgress()) return;
           log.push("SYS", "连续 3 次强制抓取仍无代码：判定当前站点本轮无产出，切换备用站点", "warn");
           if (this.mode === "auto") void this.failoverSite("连续 3 次强制抓取无代码");
         }
@@ -4912,6 +4981,7 @@ export const useAgentStore = defineStore("agent", {
         // 不收的话 RGA 会继续 20 秒一次空抓，凑满 3 次就判「当前站点无产出」→ 切站重发，
         // 把已经编译成功的这一轮当成失败（真机 23:07 计算器连切 2 个站点）。
         this.codeDeliveredAt = Date.now();
+        this.autoStartedAt = Date.now(); // 本轮有产出：空转计时重新起算
         this.webGenerating = false;
         this.forceEmptyStreak = 0;
         this.noCodeRounds = 0;
@@ -5053,6 +5123,8 @@ export const useAgentStore = defineStore("agent", {
           log.push("AGENT", msg, "err");
           useToastStore().push(msg, 8000);
           this.stop("failed", msg);
+          // 熔断属于「本轮彻底结束」：物理停掉网页侧抓取，别让日志判中止后 RPA 还在跑
+          void this.stopWebCapture();
         }
         return true;
       }
@@ -5119,6 +5191,33 @@ export const useAgentStore = defineStore("agent", {
     async onWriteRejected(code: string, msg: string): Promise<void> {
       const log = useLogStore();
       log.push("AGENT", `❌ 写入被就地拦截：${msg}`, "err");
+      // 语言错配：抓到的代码与本轮技能语言不一致（如 C++ 技能抓到上一轮残留的 HTML）。
+      // 打回语必须点名「你输出的是 HTML、应落盘 src/main.cpp」，否则网页 AI 每轮只会重复同一错误。
+      const mismatch = /语言错配：本轮技能要求 (\w+)，但抓到的代码内容是 (\w+)/.exec(msg);
+      if (mismatch) {
+        const expected = mismatch[1];
+        const detected = mismatch[2];
+        const nameOf = (lang: string) =>
+          lang === "cpp" ? "C++" : lang === "python" ? "Python" : lang === "html" ? "HTML" : lang;
+        const fence = expected === "python" ? "python" : expected === "html" ? "html" : "cpp";
+        const entry = expected === "python" ? "src/main.py" : expected === "html" ? "src/index.html" : "src/main.cpp";
+        const bodyRule =
+          expected === "cpp"
+            ? "必须包含 #include <iostream> 或 <windows.h> 以及 int main()，每个函数的 { } 都必须闭合。"
+            : expected === "python"
+              ? '必须包含完整的 import 与 def / if __name__ == "__main__" 入口。'
+              : "必须从 <!DOCTYPE html> 开始、到 </html> 结束，样式与脚本全部内联。";
+        await this.rejectToWeb(
+          [
+            `【落盘语言错配】你本轮输出的是 ${nameOf(detected)} 代码，不是本项目要求的 ${nameOf(expected)}。`,
+            `平台已拒绝写入 src/（不会把 ${nameOf(detected)} 存成 ${entry}），所以编译门禁不可能通过。`,
+            `请立刻只输出一个完整的 \`\`\`${fence} 代码块：${bodyRule}`,
+            "不要输出解释，不要沿用历史对话里的旧项目代码。",
+          ].join("\n"),
+          `落盘语言错配（${nameOf(detected)} → ${nameOf(expected)}）`,
+        );
+        return;
+      }
       const header = msg.match(/<([^<>]+\.h)>/)?.[1];
       const isLinux = /Linux\/macOS|Linux 专有|unistd|pthread|POSIX|sys\/|专有库/i.test(msg);
       const prompt = isLinux
@@ -6653,9 +6752,28 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
+    /**
+     * D4 · 空转上限：托管超过 5 分钟仍没有任何代码落盘 → 停止抓取并显式提示。
+     * 真机历史日志：开自动编译后无新需求，平台每 20 秒强制抓取、每 3 次切站，
+     * 从 21:21 持续到 22:23（约 60 分钟、上百次重试、零产出、无提示）。
+     */
+    guardNoProgress(): boolean {
+      if (this.mode !== "auto" || !this.autoStartedAt) return false;
+      const LIMIT_MS = 5 * 60_000;
+      if (Date.now() - this.autoStartedAt < LIMIT_MS) return false;
+      const msg = "网页连续 5 分钟没有产出任何代码，已自动停止抓取（避免无限空转）。请手动重发需求或更换站点。";
+      this.autoStartedAt = 0;
+      useLogStore().push("SYS", msg, "err");
+      useToastStore().push(msg, 8000);
+      this.stop("failed", msg);
+      void this.stopWebCapture();
+      return true;
+    },
+
     async retryNoCode() {
       const log = useLogStore();
       if (this.mode !== "auto") return;
+      if (this.guardNoProgress()) return;
       // 本轮已经出过货（代码已写盘编译）：不判 no-code、不回传纠正指令、不切站点。
       // 网页 AI 出完代码后常继续「补充说明」，抓取侧会误以为还有代码可抓。
       if (this.codeDeliveredAt > 0 && Date.now() - this.codeDeliveredAt < 120_000) {

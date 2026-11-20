@@ -214,6 +214,10 @@ async fn multimodal_pair(
     State(state): State<GatewayState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    // D5：用户点「刷新」→ fresh=1，先作废旧码再发新码，避免界面显示一个已废/已用的码。
+    if matches!(q.get("fresh").map(|s| s.trim()), Some("1") | Some("true")) {
+        state.ws.revoke_unused_pair_tokens();
+    }
     let (token, expiry) = state.ws.gen_pair_token();
     let addr = pair_addr(&q, state.port);
     let tls = pair_tls(&q);

@@ -22,6 +22,7 @@ import {
 } from "./requirement";
 import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { useProjectStore } from "./project";
+import { useChatStore } from "./chat";
 
 /**
  * 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI。
@@ -359,8 +360,14 @@ export const useOrchestratorStore = defineStore("orchestrator", {
         );
         const reply = (r.content ?? "").trim();
         log.push("BRAIN", reply || "（模型未返回内容，请重试或换个说法）", reply ? "ok" : "warn");
+        // D6：闲聊回复必须上屏。旧逻辑只写日志，用户视角是「我发了，没反应」。
+        useChatStore().push("ai", reply || "（模型未返回内容，请重试或换个说法）");
       } catch (e) {
         log.push("BRAIN", `对话失败：${errMsg(e)}`, "err");
+        useChatStore().push("status", `对话失败：${errMsg(e)}`);
+      } finally {
+        // 闲聊轮次不需要网页输入框保留原文：清掉，避免用户以为「没发出去」
+        await api.clearWebInput().catch(() => null);
       }
       this.running = false;
       this.phase = "done";
