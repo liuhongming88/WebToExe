@@ -1,6 +1,6 @@
 <template>
   <transition name="fade-slow">
-    <div v-if="visible" ref="rootRef" class="splash-screen" @click="emitFinished">
+    <div v-if="visible" class="splash-screen" @click="emitFinished">
       <!-- 启动动画 = 中栏「网页窗口」的内容：主界面其余部分照常显示、照常可交互。
            视频按 1280×720 原生尺寸为上限居中播放，绝不放大。顶栏只是窗口边框，
            不是旧动画叠层（极光 / CRT 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示已全部清除）。 -->
@@ -55,8 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from "vue";
-import { useWebchatStore } from "../stores/webchat";
+import { ref, onMounted, onUnmounted } from "vue";
 
 const emit = defineEmits<{ (e: "ready"): void; (e: "finished"): void }>();
 
@@ -65,9 +64,7 @@ const emit = defineEmits<{ (e: "ready"): void; (e: "finished"): void }>();
 let playedThisLaunch = false;
 
 const visible = ref(!playedThisLaunch);
-const rootRef = ref<HTMLElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
-const webchat = useWebchatStore();
 
 // 声音偏好：用户点「关闭声音」后持久化，下次启动默认不开声。
 // 仅记录用户显式选择；WebView2 自动播放拦截触发的强制静音不写盘（属技术降级，非用户意愿）。
@@ -96,11 +93,10 @@ let holdTimer: ReturnType<typeof setTimeout> | null = null;
 let revealTimer: ReturnType<typeof setTimeout> | null = null;
 let timeoutFallback: ReturnType<typeof setTimeout> | null = null;
 let readySent = false;
-let pastHold = false; // 已过 4.8s 展开窗口
-let mountedAt = 0; // 网页挂载完成时刻
+let pastHold = false; // 已过定格窗口（视频结束后 2s）
 let finished = false;
 
-// finishFinished 幂等：@ended→ready→mounted / @error / 点击 / 兜底四路汇合，谁先到都只执行一次。
+// emitFinished 幂等：@ended→ready→reveal / @error / 点击 / 兜底四路汇合，谁先到都只执行一次。
 const emitFinished = () => {
   if (finished || !visible.value) return;
   finished = true;
@@ -116,19 +112,19 @@ const emitFinished = () => {
   emit("finished"); // → RightPanel 隐藏定格帧，露出已就绪的网页
 };
 
-/** 展开网页：须已过 4.8s 窗口且网页已挂载；刚挂载不足 200ms 的补渲染缓冲 */
+/** 展开网页：已过定格窗口即收尾（不再依赖网页子窗口是否挂载）。
+ *  V8.4.44 起开机固定落开发者终端，纯 API 终端根本不创建原生 Webview，
+ *  旧条件（!webchat.mounted）会让动画永远等不到 reveal，只能靠 9s 兜底。 */
 const reveal = () => {
-  if (finished || !readySent || !pastHold || !webchat.mounted || !mountedAt) return;
-  const since = Date.now() - mountedAt;
-  const buf = since < RENDER_MS ? RENDER_MS - since : 0;
-  revealTimer = setTimeout(emitFinished, buf);
+  if (finished || !pastHold) return;
+  revealTimer = setTimeout(emitFinished, RENDER_MS);
 };
 
-/** 视频播完：立刻挂载网页（定格帧垫底），定格 1.8s 到 4.8s 展开 */
+/** 视频播完：立刻放行网页闸门（专业/聊天模式才有网页），定格 2s 后淡出 */
 const onVideoEnded = () => {
   if (finished || readySent) return;
   readySent = true;
-  emit("ready"); // → RightPanel 调 webchat.markSplashReady()，网页立即挂载（定格帧垫底）
+  emit("ready"); // → 闸门放行（有线网页时立刻挂载；终端模式无网页，纯放行）
   holdTimer = setTimeout(() => {
     pastHold = true;
     reveal();
@@ -136,13 +132,6 @@ const onVideoEnded = () => {
 };
 
 onMounted(() => {
-  // 网页窗口当前不可见（儿童 / 开发者模式、非工作台路由）：不放动画，立即放行网页子窗口，
-  // 避免 splashReady 闸门卡死导致原生 WebView 永远不挂载。
-  const root = rootRef.value;
-  if (!root || root.getBoundingClientRect().width < 2) {
-    emitFinished();
-    return;
-  }
   playedThisLaunch = true;
   // 视频自带音轨（splash-cyber.mp4）：尊重持久化偏好（muted 则默认无声），否则取消静音并拉满音量。
   const v = videoRef.value;
@@ -157,22 +146,10 @@ onMounted(() => {
         muted.value = true;
         await v.play();
       } catch {
-        // 仍失败：交给 6s 绝对兜底放行
+        // 仍失败：交给 FALLBACK_MS 绝对兜底放行
       }
     });
   }
-  // 网页挂载完成：记录就绪时刻；若已过 4.8s 展开窗口则立即展开。
-  // 未过窗口则等 holdTimer（4.8s）触发 reveal()，那时网页早就绪，展开无空窗。
-  // immediate：HMR 重载后网页可能早已挂载，需捕获既有状态，否则 mountedAt 不置位会卡到兜底。
-  watch(
-    () => webchat.mounted,
-    (m) => {
-      if (!m || finished) return;
-      if (!mountedAt) mountedAt = Date.now();
-      reveal();
-    },
-    { immediate: true },
-  );
   timeoutFallback = setTimeout(emitFinished, FALLBACK_MS);
 });
 
@@ -186,20 +163,20 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* 只覆盖「网页窗口」这一块（父级 .web-host 为 position:relative），
-   主界面其余部分完全照常显示、照常可交互。不透明黑底遮住「网页正在加载…」占位提示。 */
+/* V8.4.44：开机动画改为**全窗**启动层（原来只盖中栏网页窗口那一块）。
+   原因：开机默认落开发者终端、中栏根本没有网页区域，旧版嵌在网页容器里时
+   宽高为 0 → 组件秒退，用户从来没看到过开机视频。 */
 .splash-screen {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 10;
+  z-index: 9000;
   background: #000;
   display: flex;
   cursor: pointer;
   overflow: hidden;
   will-change: opacity;
-  /* 注意：这里【不能】羽化本层。本层的黑底职责是遮住 .web-host 里那个
-     「网页正在加载…」占位提示（见 RightPanel .tip）——一旦边缘变半透明，
-     ready 之后占位符就会从启动屏四边/四角漏出来。
+  /* 注意：这里【不能】羽化本层。本层的黑底职责是遮住下层界面（含「网页正在加载…」
+     占位提示）——一旦边缘变半透明，ready 之后占位符就会从四边/四角漏出来。
      羽化只加在 .window-video 上（视频画面 → 黑底），那里背后是纯黑，羽化不遮任何东西。 */
 }
 
@@ -293,7 +270,8 @@ onUnmounted(() => {
 .window-video {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: contain; /* 全窗播放：按原比例完整显示，不裁不变形 */
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }

@@ -5,9 +5,9 @@
 // 可用通道（各站点强项不同）；不想登账号的人可直接「跳过，先用免费池」，靠内置免费算力 +
 // L6 主脑照样开工，之后随时从控制坞「⋯更多」补登。
 //
-// V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible
-// （全局），且必须与开发者模式互斥——dev.enabled 时绝不渲染，避免引导卡片与
-// DevTerminal 重叠错乱。
+// V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible（全局）。
+// V8.4.44：不再与开发者模式互斥——开机固定落开发者终端，引导卡改为浮层覆盖在终端之上，
+// 否则首次安装永远看不到引导。
 //
 // V8.4.27 智能体命名：首次安装引导第一步加「给智能体大脑起个名字」输入框（可选，
 // 留空默认 WebToExeLhm），写 agentName store，ConsolePanel / 设置页 / 关于面板 同步。
@@ -16,7 +16,6 @@ import { useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
 import { useToastStore } from "../../stores/toast";
 import { useLayoutStore } from "../../stores/layout";
-import { useDevmodeStore } from "../../stores/devmode";
 import { useAgentNameStore, DEFAULT_AGENT_NAME } from "../../stores/agentName";
 import { useProfileStore } from "../../stores/profile";
 import { useKidmodeStore } from "../../stores/kidmode";
@@ -57,7 +56,6 @@ const STEPS = [
 ] as const;
 
 const layout = useLayoutStore();
-const dev = useDevmodeStore();
 const webchat = useWebchatStore();
 const toast = useToastStore();
 const theme = useThemeStore();
@@ -81,8 +79,10 @@ const profilePlatform = ref(profile.profile.platform ?? "");
 const detectResults = ref<DetectResult[]>([]);
 const detectRunning = ref(false);
 
-/** 全局可见性：引导未完成 且 不在开发者模式（互斥铁律） */
-const visible = computed(() => layout.onboardVisible && !dev.enabled);
+/** 全局可见性：只看「引导未完成」。
+ *  旧版与开发者模式互斥（dev 里直接不显示），但 V8.4.44 起开机就落开发者终端，
+ *  互斥会让首次安装永远引导不了——改为引导卡作为浮层覆盖在终端之上。 */
+const visible = computed(() => layout.onboardVisible);
 
 const current = computed(() => STEPS[stepIndex.value]);
 const isLast = computed(() => stepIndex.value === STEPS.length - 1);

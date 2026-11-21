@@ -14,16 +14,13 @@ export type SessionMode = "chat" | "build";
 const KEY = "webtoexe.sessionMode";
 
 /**
- * 开机即终端：引导已完成后默认直接落在「开发者终端」（编程只有这一套，网页当插件点 💬 再开）。
- * 首次安装（引导未完成）仍落聊天——引导卡与开发者模式互斥，先完成命名/项目再进终端。
+ * 开机即终端（V8.4.44 定稿）：**无条件**落在「开发者终端」。
+ * 编程只有这一套，网页退化为插件（点 💬 才开），启动时绝不露出网页那一屏。
+ * 首次安装也一样——引导卡是覆盖在终端上的浮层（见 OnboardingOverlay），
+ * 不再需要「先落聊天页完成引导」这条折返路径。
  */
 function readMode(): SessionMode {
-  try {
-    if (localStorage.getItem("webtoexe.has_logged_in") !== "1") return "chat";
-    return "build";
-  } catch {
-    return "chat";
-  }
+  return "build";
 }
 
 export const useSessionModeStore = defineStore("sessionMode", {

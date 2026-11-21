@@ -4,7 +4,6 @@ import { useWebchatStore } from "../../stores/webchat";
 import { useAgentStore } from "../../stores/agent";
 import { useDevmodeStore } from "../../stores/devmode";
 import FloatingDock from "./FloatingDock.vue";
-import StartupSplash from "../StartupSplash.vue";
 
 const webchat = useWebchatStore();
 const agent = useAgentStore();
@@ -17,16 +16,8 @@ function reload() {
   void webchat.reload();
 }
 
-/** 启动屏两段式（消除空窗期）：
- *  ready@3.0s：视频播完即显示「已预热好」的网页子窗口（定格帧垫底，画面不中断）；
- *  finished@5.0s：定格帧淡出，露出已就绪的网页。 */
-const splashDone = ref(false);
-function onSplashReady() {
-  void webchat.markSplashReady();
-}
-function onSplashFinished() {
-  splashDone.value = true;
-}
+/** 开机动画已上移到 App.vue 做全窗启动层（V8.4.44），右栏不再自持启动屏；
+ *  这里只负责中栏网页的预热挂载，闸门由 webchat.splashReady 控制。 */
 
 onMounted(async () => {
   webchat.bindHost(host.value);
@@ -92,13 +83,7 @@ watch(
   <!-- 中栏主体：原生 Webview 占据整栏，底部让出 48px 给停靠式控制坞 -->
   <div class="web-pane">
     <div id="webview-container" ref="host" class="web-host">
-      <!-- 启动动画只占「网页窗口」这一块：主界面其余部分照常显示、可交互。
-           两段式：ready@4.8s 挂载网页（定格帧垫底）→ finished 淡出定格帧，网页就地出现。 -->
-      <StartupSplash
-        v-if="!splashDone"
-        @ready="onSplashReady"
-        @finished="onSplashFinished"
-      />
+      <!-- 开机动画已上移到 App.vue 全窗启动层（V8.4.44）：中栏不再自持启动屏 -->
       <div v-if="webchat.splashReady && (!webchat.mounted || webchat.error)" class="tip">
         <p v-if="webchat.error" class="err">{{ webchat.error }}</p>
         <p v-else class="muted">{{ webchat.currentSiteName }} 网页正在加载…</p>

@@ -9,7 +9,7 @@ import { useRequirementStore } from "../stores/requirement";
 import { useEnvsStore } from "../stores/envs";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
-import { useThemeStore } from "../stores/theme";
+import { useThemeStore, ACCENT_PRESETS } from "../stores/theme";
 import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
@@ -1216,6 +1216,30 @@ async function clearCache() {
         </div>
       </div>
       <p class="font-tip">当前缩放 {{ Math.round((theme.uiScale || 1) * 100) }}%，点击上方档位立即生效。</p>
+
+      <!-- 主题色：不写死单一蓝紫，客户自己挑，立刻生效并记住（V8.4.44） -->
+      <div class="font-row theme-color-row">
+        <div class="font-label">
+          主题色
+          <small>按钮 / 选中态 / 强调线跟随换色，重启仍生效</small>
+        </div>
+        <div class="accent-swatches" role="group" aria-label="主题色">
+          <button
+            v-for="p in ACCENT_PRESETS"
+            :key="p.key"
+            class="accent-dot"
+            :class="{ active: theme.accent === p.key }"
+            :style="{ '--dot': p.accent }"
+            :title="p.label"
+            :aria-label="`主题色 ${p.label}`"
+            @click="theme.setAccent(p.key)"
+          >
+            <span class="dot"></span>
+            <span class="dot-label">{{ p.label }}</span>
+          </button>
+        </div>
+      </div>
+      <p class="font-tip">主题色只换强调色，不改底色/文字对比度，所以换任何一档都不会看不清。</p>
     </div>
 
     <div class="cat-title" v-show="activeTab === 'general'"><span>新手引导</span></div>
@@ -2462,6 +2486,27 @@ async function clearCache() {
 .font-btn:hover { border-color: rgba(77, 141, 255, 0.55); }
 .font-btn.active { border-color: #4d8dff; background: rgba(77, 141, 255, 0.16); color: #7fb0ff; }
 .font-tip { margin: 0; font-size: 11.5px; color: var(--text-muted); }
+
+/* ===== 主题色（客户自选强调色） ===== */
+.theme-color-row { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border-color); }
+.accent-swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+.accent-dot {
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 9px 5px 6px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-muted);
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.accent-dot .dot {
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--dot); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset;
+}
+.accent-dot .dot-label { font-size: 11.5px; }
+.accent-dot:hover { color: var(--text-main); border-color: var(--dot); }
+.accent-dot.active {
+  border-color: var(--dot); color: var(--text-main);
+  background: color-mix(in srgb, var(--dot) 18%, transparent);
+}
+.accent-dot.active .dot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dot) 55%, transparent); }
 
 /* ===== 折叠面板：卡片化，悬停亮蓝描边，展开加投影 ===== */
 .panel {

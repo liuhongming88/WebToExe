@@ -95,11 +95,45 @@ function apply(mode: ThemeMode, animate = true) {
   }
 }
 
+/** 主题色（强调色）预设：V8.4.44 起不再写死单一蓝紫，由客户自己在设置里选。
+ *  只换「强调色」两档（常态 / 悬停），底色与文字灰阶不动 —— 换色不会破坏可读性。 */
+export const ACCENT_PRESETS = [
+  { key: "azure",  label: "亮蓝", accent: "#4d6bfe", hover: "#3b5bdb" },
+  { key: "cyan",   label: "青",   accent: "#22b8cf", hover: "#15aabf" },
+  { key: "green",  label: "绿",   accent: "#37b24d", hover: "#2f9e44" },
+  { key: "amber",  label: "琥珀", accent: "#f59f00", hover: "#e08e00" },
+  { key: "violet", label: "紫",   accent: "#8b5cf6", hover: "#7c3aed" },
+  { key: "rose",   label: "玫红", accent: "#f43f5e", hover: "#e11d48" },
+] as const;
+export type AccentKey = (typeof ACCENT_PRESETS)[number]["key"];
+
+const ACCENT_KEY = "webtoexe.theme.accent";
+
+function readAccent(): AccentKey {
+  try {
+    const raw = localStorage.getItem(ACCENT_KEY);
+    if (raw && ACCENT_PRESETS.some((p) => p.key === raw)) return raw as AccentKey;
+  } catch {
+    /* 忽略 */
+  }
+  return "azure";
+}
+
+/** 把强调色写进 CSS 变量：App.vue 里 --accent / --accent-hover 的默认值即被覆盖 */
+function applyAccent(key: AccentKey) {
+  const p = ACCENT_PRESETS.find((x) => x.key === key) ?? ACCENT_PRESETS[0];
+  const el = document.documentElement;
+  el.style.setProperty("--accent", p.accent);
+  el.style.setProperty("--accent-hover", p.hover);
+}
+
 export const useThemeStore = defineStore("theme", {
   state: () => ({
     mode: readStored() as ThemeMode,
     /** 界面缩放：1 = 100%，设置页「界面字号」可调，持久化到 localStorage */
     uiScale: readStoredScale(),
+    /** 主题色（强调色）：客户在设置里自选，重启仍生效 */
+    accent: readAccent() as AccentKey,
   }),
   getters: {
     isDark: (state) => state.mode === "dark",
@@ -113,6 +147,24 @@ export const useThemeStore = defineStore("theme", {
     init() {
       apply(this.mode, false);
       applyScale(this.uiScale);
+      applyAccent(this.accent);
+    },
+    /** 换主题色：立即生效并记忆（客户自己改，不写死品牌色） */
+    setAccent(key: AccentKey) {
+      this.accent = key;
+      applyAccent(key);
+      apply(this.mode, false); // 重挂一遍深浅主题，避免覆盖层残留
+      try {
+        localStorage.setItem(ACCENT_KEY, key);
+      } catch {
+        /* 本地存储不可用：本次仍生效 */
+      }
+      void import("./memory").then((m) =>
+        m.useMemoryStore().rememberPref(
+          "ui.accent",
+          ACCENT_PRESETS.find((p) => p.key === key)?.label ?? key,
+        ),
+      );
     },
     /** 调整界面字号（0.9 ~ 1.25），立即生效并记忆 */
     setUiScale(scale: number) {
