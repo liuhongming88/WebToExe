@@ -128,7 +128,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 15] = [
+const BUILTIN_SKILLS: [&str; 16] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -148,6 +148,8 @@ const BUILTIN_SKILLS: [&str; 15] = [
     "windows_toolbox",
     // V8.5 知识工作：中文 Markdown 写作与排版规范（knowledge-work-plugins 中文化）
     "knowledge-work-md",
+    // V8.5 内置工具技能：yt-dlp 音视频获取与解析（搜/下/字幕/transcript/元数据/评论）
+    "yt_dlp_downloader",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1353,6 +1355,53 @@ fn scan_external_skills_root(root: &std::path::Path, out: &mut Vec<SkillMeta>, s
     }
 }
 
+// V8.5 内置工具技能：yt-dlp 音视频获取与解析（标准 SKILL.md 形态，对齐 MapleShaw/yt-dlp-downloader-skill 214★）
+// 覆盖 MapleShaw 原版（仅下载视频/音频/字幕/画质/403）之外的解析链路：搜视频/元数据/评论/clean transcript/AI 摘要版，
+// 这些命令原本是 kevinwatt/yt-dlp-mcp 的 10 个 ytdlp_ 工具做的事——这里用 yt-dlp 本体命令收敛进一个 skill，零新增依赖。
+const YT_DLP_DOWNLOADER_MD: &str = r#"---
+name: yt-dlp-downloader
+description: 从 YouTube/B站/抖音/Twitter 等上千站点下载视频、提取音频(MP3)、下载字幕，以及搜视频、查元数据/评论、导出 clean transcript。用户提供视频链接或要求「下载视频/提取音频/下载字幕/查视频信息/视频转文字」时使用。触发词：下载视频、提取音频、yt-dlp、YouTube、B站、抖音、视频转文字、字幕、视频元数据。
+---
+
+# 技能：音视频获取与解析（yt-dlp-downloader）
+
+用 yt-dlp 本体命令处理音视频。yt-dlp 支持 1000+ 站点（YouTube/B站/抖音/TikTok/Twitter/X/Vimeo/Twitch）。
+**边界：只下载用户有权保存的内容；遇付费墙/DRM/私有受限内容即停并说明，不绕限制。**
+
+## 前置检查（每次先做，缺失只提示一次，不反复重试）
+- `where yt-dlp`（Windows）/ `which yt-dlp`：缺则 `winget install yt-dlp` 或 `pip install -U yt-dlp`
+- `where ffmpeg`：缺则提示装 ffmpeg（**平台已有 FFmpeg 静默安装链路，优先走平台能力，不要教用户手动配 PATH**）
+- YouTube 高画质需合流 → 必须 ffmpeg；YouTube cookies 认证需 JS runtime（Deno），无 deno 会报 `n challenge solving failed`
+
+## 命令路由表（按用户诉求选命令，URL 一律加英文双引号）
+
+| 诉求 | 命令 |
+|---|---|
+| 下载视频（最佳画质） | `yt-dlp "URL"` |
+| 指定画质 1080p | `yt-dlp -f "bv*[height<=1080]+ba/b[height<=1080]" --merge-output-format mp4 "URL"` |
+| 提取音频 MP3 | `yt-dlp -x --audio-format mp3 --audio-quality 0 "URL"` |
+| 下载字幕 | `yt-dlp --write-subs --write-auto-subs --sub-langs "zh-Hans,zh-Hant,en" "URL"` |
+| 列可用格式 | `yt-dlp -F "URL"` → 再用 `-f <ID>` 下载 |
+| 断点续传 | `yt-dlp -c "URL"`（中断后直接重试，yt-dlp 自动续） |
+| 下载播放列表区间 | `yt-dlp -I 1:5 -o "%(playlist)s/%(playlist_index)s - %(title)s.%(ext)s" "PLAYLIST_URL"` |
+| YouTube 403 | 加 `--cookies-from-browser chrome`（支持 chrome/edge/firefox/brave/opera） |
+
+## 解析链路（MCP 10 工具的 yt-dlp 命令等价实现）
+
+- **搜视频**：`yt-dlp --flat-playlist --print "%(title)s | %(channel)s | %(duration)s | %(url)s" "ytsearch10:关键词"`（JSON 用 `--dump-json` 逐行）
+- **元数据（AI 友好摘要）**：`yt-dlp --print "标题:%(title)s\n频道:%(channel)s\n时长:%(duration)s\n播放:%(view_count)s" "URL"`；全量 `yt-dlp -J "URL"`
+- **clean transcript（视频转文字）**：`yt-dlp --write-auto-subs --sub-langs zh-Hans --skip-download --sub-format vtt "URL"` → 对生成的 `.vtt` 去时间戳/HTML 标签合并成纯文本，报路径
+- **评论**：`yt-dlp --dump-comments "URL"`（部分站点不支持则明确告知，不伪造）
+- **缩略图**：`yt-dlp --write-thumbnail --skip-download "URL"`
+
+## 硬性约束
+1. URL 必须英文双引号（含 `&`/`?` 防 shell 截断）；下载目录默认用户 Downloads，用户指定优先。
+2. **默认写到用户下载目录，不写项目源码目录**，避免污染编译产物。
+3. 403/私域/地区限制 → 只提示 cookies 方案，不反复重试、不绕过权限。
+4. 评论/字幕缺失时如实说明「该站点不提供」，不编造内容。
+5. 下载完成后报告文件绝对路径与大小；全链路只做获取/解析，不做转码再分发。
+"#;
+
 /// 列出所有外部只读技能：按 external_skills_dirs 顺序，先到先得去重。
 fn external_skills() -> Vec<SkillMeta> {
     let mut out = Vec::new();
@@ -1365,7 +1414,7 @@ fn external_skills() -> Vec<SkillMeta> {
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 15;
+const BUILTIN_SKILL_VERSION: u32 = 16;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -1408,6 +1457,8 @@ pub fn ensure_default_skills() {
         ("windows_toolbox.md", WINDOWS_TOOLBOX_MD),
         // V8.5 知识工作：中文 Markdown 规范（首次启动即写入，新用户技能库不为空）
         ("knowledge-work-md.md", KNOWLEDGE_WORK_MD),
+        // V8.5 内置工具技能：yt-dlp 音视频获取与解析
+        ("yt_dlp_downloader.md", YT_DLP_DOWNLOADER_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {
@@ -2710,6 +2761,29 @@ mod tests {
             .collect();
         assert_eq!(normalized, "my-skill-v2");
         assert!(valid_skill_id(&format!("{EXTERNAL_SKILL_PREFIX}{normalized}")));
+    }
+
+    /// yt-dlp 内置技能：标准 SKILL.md frontmatter + 全链路命令齐备（对齐 MapleShaw 原版 + MCP 10 工具能力）
+    #[test]
+    fn ytdlp_builtin_skill_covers_full_chain() {
+        assert!(BUILTIN_SKILLS.contains(&"yt_dlp_downloader"));
+        let s = YT_DLP_DOWNLOADER_MD;
+        // 标准 agentskills frontmatter（能被 P0-A 外部扫描器同款解析）
+        assert!(s.starts_with("---\nname: yt-dlp-downloader\ndescription:"));
+        assert!(s.contains("---\n\n# 技能"));
+        // MapleShaw 原版基础能力：下载/音频/字幕/画质/403
+        assert!(s.contains("yt-dlp -x --audio-format mp3"));
+        assert!(s.contains("--write-subs --write-auto-subs"));
+        assert!(s.contains("--cookies-from-browser"));
+        assert!(s.contains("bv*[height<=1080]+ba"));
+        // MCP 10 工具等价解析链路：搜视频/元数据摘要/clean transcript/评论
+        assert!(s.contains("ytsearch10:"));
+        assert!(s.contains("--print \"标题:"));
+        assert!(s.contains("clean transcript"));
+        assert!(s.contains("--dump-comments"));
+        // 安全边界：只下有权内容 + 默认不写源码目录
+        assert!(s.contains("只下载用户有权保存的内容"));
+        assert!(s.contains("不写项目源码目录"));
     }
 
     #[test]
