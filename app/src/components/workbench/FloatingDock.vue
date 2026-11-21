@@ -492,6 +492,10 @@ onUnmounted(() => {
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div class="dock">
+    <!-- 会话用途：只这一颗按钮。图标表示「点它去哪里」（💻=去编程 / 💬=回聊天） -->
+    <ModeBubble class="dock-mode" />
+    <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留上面那颗切换按钮 -->
+    <template v-if="mode.isBuild">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
     <div
       v-if="agent.wokenPlugins.length"
@@ -506,8 +510,6 @@ onUnmounted(() => {
       </span>
       <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()">✕</button>
     </div>
-    <!-- 会话用途：聊天 / 编程（与专业/儿童/开发者正交，独立入口） -->
-    <ModeBubble class="dock-mode" />
     <!-- 语音 -->
     <button
       class="dk-btn"
@@ -737,6 +739,7 @@ onUnmounted(() => {
       <span class="vl-dot"></span>
       <span class="vl-text">{{ voiceText || interimText || "正在聆听…" }}</span>
     </div>
+    </template>
     </div>
   </div>
 

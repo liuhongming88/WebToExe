@@ -1805,7 +1805,8 @@ onBeforeUnmount(() => {
 .brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
 /* 编程模式下的模式气泡坞：中栏底部居中，网页收起后仍能切回聊天 */
 .build-mode-dock {
-  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  /* 独立悬浮在指令输入栏上方右侧：不和底部按钮区挤在一排 */
+  position: absolute; right: 14px; bottom: 88px;
   z-index: 40; display: flex; align-items: center;
 }
 /* 弹层向左展开：气泡贴中栏中央，向右展开会被中栏右边界裁掉半截文案 */
