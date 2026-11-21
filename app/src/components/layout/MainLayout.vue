@@ -1154,6 +1154,15 @@ onMounted(() => {
   }
 });
 
+// 💡 提示词直达：FloatingDock 的 💡 按钮在页面存活期间点击，只在挂载时消费一次是收不到的，
+// 这里对标志做 watch，置位即消费并立刻打开扩展中心【提示词】Tab。
+watch(
+  () => layout.pendingOpenPrompts,
+  (v) => {
+    if (v && layout.consumeOpenPrompts()) void openPromptsHub();
+  },
+);
+
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
 onBeforeUnmount(() => {
   if (dragDropUnlisten) {
