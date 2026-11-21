@@ -99,6 +99,13 @@ describe("🛠 工具岛 · 芯片平铺（用户点名的入口都在）", () =
     // 更多设置仍指路扩展中心手机遥控页
     expect(deck).toContain('emit(\'open-hub\', \'mobile\')');
   });
+
+  it("子面板定高 + 内部滚动：甲板不会因面板长短变高变矮把光标甩出面板", () => {
+    // 真机事故：点「手机」（只有 3 颗按钮）后甲板变矮、芯片往下跳，光标落到甲板外
+    // → mouseleave → 甲板自己关掉。定高后任何子面板占同样高度，芯片不再移动。
+    expect(deck).toMatch(/\.sub\s*\{[^}]*height:\s*196px/);
+    expect(deck).toMatch(/\.sub\s*\{[^}]*overflow-y:\s*auto/);
+  });
 });
 
 describe("@ 召唤 · 输入即弹列表", () => {

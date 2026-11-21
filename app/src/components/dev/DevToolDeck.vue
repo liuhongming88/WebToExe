@@ -7,6 +7,7 @@
     <div class="deck-hd">
       <span class="deck-title">🛠 工具岛</span>
       <span class="deck-cur" :title="project.root || '当前没有构建项目'">📦 {{ projectName }}</span>
+      <button class="hd-btn" title="清空终端输出" @click.stop="emit('clear')">🧹</button>
       <button
         class="hd-btn"
         :class="{ on: pinned }"
@@ -71,7 +72,6 @@
       </button>
       <button class="chip" title="Token 福利：每日免费额度 / 领取" @click.stop="emit('open-hub', 'token')">🎁 福利</button>
       <button class="chip" title="提示词库（prompts.chat 搜索）" @click.stop="emit('open-hub', 'prompts')">💡 提示词</button>
-      <button class="chip ghost" title="清空终端输出" @click.stop="emit('clear')">🧹 清空</button>
     </div>
 
     <!-- 第二行：权限三档（直接可见、可切，不再藏在 ⋯ 的下拉里） -->
@@ -483,16 +483,19 @@ onMounted(() => {
 .hd-btn:hover { background: #222a39; color: #c9d1d9; }
 .hd-btn.on { background: rgba(77, 141, 255, 0.18); border-color: rgba(77, 141, 255, 0.55); color: #9ec5ff; }
 
+/* 芯片按网格排：每格等宽（minmax 104px），窗口宽了自动多列，
+   不会出现「第一行 7 颗、第二行 4 颗、右边空一大块」的锯齿观感 */
 .chips {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
   gap: 6px;
 }
 .chip {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 9px;
@@ -548,15 +551,27 @@ onMounted(() => {
 .seg-btn.on { background: rgba(91, 157, 255, 0.22); border-color: rgba(91, 157, 255, 0.7); color: #fff; }
 .seg-btn.warn.on { background: rgba(255, 120, 120, 0.2); border-color: rgba(255, 120, 120, 0.65); color: #ffd7d7; }
 
+/* 子面板固定高度：不同芯片的面板内容长短差很多（手机 3 颗按钮 vs 项目 10 条历史），
+   若高度跟着内容走，甲板会忽高忽低、芯片在光标下方跳动，光标瞬间落到甲板外触发
+   mouseleave 把甲板自己关掉（真机实测就是点「手机」后甲板整体消失）。固定高度 + 内部滚动。 */
 .sub {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  height: 196px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #30363d #0f141c;
   padding: 8px;
   border: 1px solid #232c3b;
   border-radius: 10px;
   background: #0f141c;
 }
+.sub::-webkit-scrollbar { width: 8px; }
+.sub::-webkit-scrollbar-track { background: #0f141c; }
+.sub::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
 .sub-hd { font-size: 11px; color: #7d8ea6; padding: 2px 4px 4px; }
 .sub-tip { font-size: 11.5px; color: #8ab4f8; line-height: 1.6; padding: 4px; }
 .sub-row { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
