@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use toolchain::Manifest;
 
 /// 全局应用状态：工具链清单 + 活跃安装/构建任务（取消标志）。
@@ -783,6 +784,24 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            // V9.0 蓝图功能① P1：点击系统通知（tap）唤起主窗口。
+            // on_action 只注册一次，处理器进插件共享态；回调在后台线程，仅做 show/focus。
+            let notify_handle = app.handle().clone();
+            let win_handle = notify_handle.clone();
+            let _ = notify_handle.notification().on_action(move |action| {
+                if action.action_id() != "tap" {
+                    return;
+                }
+                if let Some(win) = win_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                    // 与托盘恢复同款兜底：内嵌 WebView2 子窗口显式 show()，杜绝幽灵窗口。
+                    if let Some(web) = win_handle.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
+                        let _ = web.show();
+                    }
+                }
+            });
             // V9.0 蓝图功能③：后台剪贴板侦测（低频序列号探测 + 哈希去重 + 静默失败）。
             // setup 阶段启动一次独立线程，绝不阻塞启动；前端通过 `clipboard-watch` 事件接收。
             crate::clipboard_watch::start_clipboard_watch(app.handle().clone());
