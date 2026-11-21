@@ -193,10 +193,13 @@ function streamChunks(text: string): StreamChunk[] {
     const end = text.indexOf("```", start + 3);
     if (end < 0) {
       // 代码块还没闭合：剩下的都当代码显示（正在往外冒的代码不能吞掉）
-      out.push({ kind: "code", v: text.slice(nl < 0 ? start + 3 : nl + 1), lang });
+      const body = text.slice(nl < 0 ? start + 3 : nl + 1);
+      if (body.trim()) out.push({ kind: "code", v: body, lang });
+      // 只有围栏头、正文还没到（模型这轮改走工具调用了）：什么都不渲染，别留个 "cpp" 残影
       break;
     }
-    out.push({ kind: "code", v: text.slice(nl < 0 ? start + 3 : nl + 1, end), lang });
+    const body = text.slice(nl < 0 ? start + 3 : nl + 1, end);
+    if (body.trim()) out.push({ kind: "code", v: body, lang });
     i = end + 3;
   }
   if (streamChunkCache.size > 24) streamChunkCache.clear();
@@ -1136,6 +1139,18 @@ onUnmounted(() => {
   white-space: pre-wrap; word-break: break-all;
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;
+}
+/* 流式行里的代码卡片同样保持绿字（默认白蓝色会让「绿字往下刷」的感觉断掉） */
+.stream-plain :deep(.code-card) { margin: 6px 0; background: #0b1410; border-color: #1f3b2c; }
+.stream-plain :deep(.code-card code) { color: #7ee787; }
+.stream-plain :deep(.code-lang) { color: #4f9d6b; border-color: #1f3b2c; }
+/* 流式行里的路径胶囊：保持可点，颜色压到绿色系 */
+.stream-plain :deep(.file-link) {
+  display: inline-flex; align-items: baseline; gap: 3px;
+  padding: 0 6px; margin: 0 2px; border-radius: 6px;
+  border: 1px solid rgba(126, 231, 135, 0.35);
+  background: rgba(126, 231, 135, 0.12);
+  color: #7ee787; text-decoration: none; word-break: break-all;
 }
 .md :deep(p) { margin: 6px 0; }
 .md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {

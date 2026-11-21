@@ -71,6 +71,24 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(dev.streamIndex).toBe(-1);
   });
 
+  it("计划围栏不进终端；代码本体（code=true）绕过围栏过滤直接滚出来", () => {
+    const dev = useDevmodeStore();
+    // 第一轮：模型先吐协议计划（围栏未闭合时终端不显示）
+    dev.appendStream("```plan\n{\"steps\":[");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.length).toBe(0);
+    // 计划闭合 + 正文：只有正文可见
+    dev.appendStream("]}\n```\n正在生成计算器");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text.trim()).toBe("正在生成计算器");
+    // write_file 参数里的代码：code=true，不过滤，继续往上滚
+    dev.appendStream("int main(){", true);
+    dev.appendStream("return 0;}", true);
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toContain("int main(){");
+    expect(dev.lines[0].text).toContain("return 0;}");
+  });
+
   it("DevLine 稳定 id：log + splice 后前 N 行 id 保持单调递增", () => {
     const dev = useDevmodeStore();
     for (let i = 0; i < 300; i++) dev.log("sys", `L${i}`);
