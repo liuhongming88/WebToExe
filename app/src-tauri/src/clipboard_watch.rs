@@ -228,18 +228,44 @@ fn classify(text: &str) -> Option<&'static str> {
     None
 }
 
-/// 宽松代码特征（覆盖 C/C++/Python/JS/Rust/Go 常见片段，不追求精确，M2 再细分）。
+/// 代码特征判定（收紧版）。
+///
+/// 旧规则是「含一对大括号就算代码」——JSON、带花括号的中文段落全被误判，
+/// 编程模式下会随手弹「要编译吗」，比不检测还烦。现在要求：
+/// - 至少 3 行有效行（单行 demo 没有编译价值）；
+/// - 命中语言关键字，或（分号 ≥ 2 且中文占比 < 20%）。
 fn looks_like_code(s: &str) -> bool {
-    s.contains("#include")
-        || s.contains("int main")
-        || s.contains("std::")
-        || s.contains("using namespace")
-        || s.contains("def ")
-        || s.contains("import ")
-        || s.contains("function ")
-        || s.contains("const ")
-        || s.contains("=>")
-        || (s.contains('{') && s.contains('}'))
+    let effective = s.lines().filter(|l| !l.trim().is_empty()).count();
+    if effective < 3 {
+        return false;
+    }
+    const STRONG: [&str; 16] = [
+        "#include",
+        "int main",
+        "std::",
+        "using namespace",
+        "public class",
+        "def ",
+        "import ",
+        "from ",
+        "function ",
+        "const ",
+        "let ",
+        "=>",
+        "fn ",
+        "package ",
+        "</",
+        "SELECT ",
+    ];
+    if STRONG.iter().any(|k| s.contains(k)) {
+        return true;
+    }
+    let semis = s.matches(';').count();
+    let cjk = s
+        .chars()
+        .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+        .count();
+    semis >= 2 && cjk * 5 < s.chars().count()
 }
 
 #[cfg(test)]

@@ -660,6 +660,9 @@ function preReviewPrompt(advice: string): string {
 /** 副脑 RPA 通道的 30 秒超时（超时自动降级 API，绝不卡死主流程） */
 const RPA_TIMEOUT_MS = 30000;
 
+/** 网页 RPA 是否自动参与主链路：默认关闭（代码改由剪贴板承接） */
+const RPA_AUTO = false;
+
 /**
  * 网页 RPA 白嫖通道提示语（v6.0 重新定位：网页 AI 降级为兜底备用引擎）。
  * 每次切换到白嫖通道时 push 一次，提示用户可配置 API 获得极速体验。
@@ -753,6 +756,10 @@ async function rpaAsk(instruction: string): Promise<string | null> {
   // API 已配置（极速通道）时，RPA 只是兜底：若 engine=api 明确不启用 RPA 副脑；
   // API 手动配置模式勾选后同样强制直连 API，不走网页 RPA；
   // 仅当 engine=rpa（小白默认白嫖）或未配置 API 时走网页 RPA。
+  // RPA_AUTO=false：网页 RPA 不再自动参与（2026-11 方案变更）。
+  // 代码来源改走「剪贴板 → 预览 → 按需编译」，DOM 抓取只在用户手动点时才用。
+  // 保留函数与降级链，避免一键回到旧行为时还得重写。
+  if (!RPA_AUTO) return null;
   if (!cfg.enabled || cfg.engine === "api" || cfg.manualApiMode) return null;
   const webchat = useWebchatStore();
   if (!webchat.mounted) return null;

@@ -10,6 +10,7 @@ import { useKidmodeStore } from "./stores/kidmode";
 import { useSkillsStore } from "./stores/skills";
 import { useLogStore } from "./stores/log";
 import { useThemeStore, type ThemeMode } from "./stores/theme";
+import ClipboardCodePrompt from "./components/common/ClipboardCodePrompt.vue";
 import { useToolchainStore } from "./stores/toolchain";
 import { useBootstrapStore } from "./stores/bootstrap";
 import { useGuardianStore } from "./stores/guardian";
@@ -189,6 +190,7 @@ onMounted(async () => {
 
 <template>
   <RouterView />
+  <ClipboardCodePrompt />
 </template>
 
 <style>

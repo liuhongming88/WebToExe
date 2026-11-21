@@ -9,6 +9,8 @@ import MarkdownIt from "markdown-it";
 import { api, errMsg, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
 import ModeSwitch from "../common/ModeSwitch.vue";
+import ModeBubble from "./ModeBubble.vue";
+import { useSessionModeStore } from "../../stores/sessionMode";
 import CraftPixelPanel from "./CraftPixelPanel.vue";
 import { useAgentStore } from "../../stores/agent";
 import { useDiscoverStore } from "../../stores/discover";
@@ -31,6 +33,7 @@ const orchestrator = useOrchestratorStore();
 const webchat = useWebchatStore();
 const layout = useLayoutStore();
 const log = useLogStore();
+const mode = useSessionModeStore();
 const toast = useToastStore();
 const theme = useThemeStore();
 const discover = useDiscoverStore();
@@ -503,6 +506,8 @@ onUnmounted(() => {
       </span>
       <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()">✕</button>
     </div>
+    <!-- 会话用途：聊天 / 编程（与专业/儿童/开发者正交，独立入口） -->
+    <ModeBubble class="dock-mode" />
     <!-- 语音 -->
     <button
       class="dk-btn"
@@ -523,8 +528,9 @@ onUnmounted(() => {
       </svg>
     </button>
     <span class="dk-sep"></span>
-    <!-- 自动编译 -->
+    <!-- 自动编译：只在编程模式出现（聊天不编译） -->
     <button
+      v-if="mode.isBuild"
       class="dk-btn auto"
       :class="{ on: agent.auto }"
       :title="agent.auto ? '自动编译已开启（点击暂停接管）' : '开启自动编译：抓到代码自动编译运行'"
@@ -545,8 +551,8 @@ onUnmounted(() => {
       <span class="dk-stop-emoji" aria-hidden="true">🛑</span>
     </button>
     <span class="dk-sep"></span>
-    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言 -->
-    <div class="dk-wrap">
+    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言（仅编程模式） -->
+    <div v-if="mode.isBuild" class="dk-wrap">
       <button
         class="dk-btn skill"
         :class="{ open: skillOpen }"
