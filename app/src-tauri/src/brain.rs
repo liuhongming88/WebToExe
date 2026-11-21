@@ -5399,24 +5399,82 @@ pub async fn chat_with_tools(
     })
 }
 
-/// P1 工具循环 · 开发者模式：同 `chat_with_tools` 但走「开发者网关」配置
-/// （顶层 base_url / model / api_key，来源与 `generate_dev_code` 一致），
-/// 不受 `api_fallback` 开关限制。开发者模式（DevTerminal）的用户输入需求
-/// 必须像专业模式一样通过 toolRegistry 调 write_file / compile，而不是
-/// 只做纯文本聊天——本函数让该工具循环打到开发者自己配置的网关通道上。
-/// 超时放宽到 180s（生成代码 + 工具往返，`load_config` 默认 15s 会被掐断）。
+/// 从一个「还没闭合」的 JSON 里，把某个字符串参数已到达的部分解出来。
+/// 工具循环真正写文件的代码在 `tool_calls.function.arguments.content` 里，
+/// 不在 `delta.content` 里；不解析这段，终端就只看得到计划、看不到代码在流。
+fn streaming_param(args: &str, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        let pat = format!("\"{key}\"");
+        let Some(kpos) = args.find(&pat) else { continue };
+        let rest: Vec<char> = args[kpos + pat.len()..].chars().collect();
+        let mut i = 0usize;
+        while i < rest.len() && rest[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= rest.len() || rest[i] != ':' {
+            continue;
+        }
+        i += 1;
+        while i < rest.len() && rest[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= rest.len() || rest[i] != '"' {
+            continue;
+        }
+        i += 1;
+        let mut out = String::new();
+        let mut esc = false;
+        while i < rest.len() {
+            let c = rest[i];
+            if esc {
+                match c {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    'b' | 'f' | 'u' => { /* 控制字符/转义码不要求精确，跳过 */ }
+                    _ => out.push(c),
+                }
+                esc = false;
+                i += 1;
+                continue;
+            }
+            match c {
+                '\\' => {
+                    esc = true;
+                    i += 1;
+                }
+                '"' => break,
+                _ => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        return Some(out);
+    }
+    None
+}
+
+/// 这个工具名会不会写出代码正文（决定是否把参数里的 content 当代码流出去）
+fn is_code_tool(name: &str) -> bool {
+    matches!(
+        name.trim(),
+        "write_file" | "apply_patch" | "patch_file" | "edit_file" | "create_file"
+    )
+}
+
 pub async fn chat_with_tools_dev<F>(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: u32,
     // 岗位覆盖模型：为空沿用网关顶层配置；非空则本次工具循环打到指定模型。
     model_override: Option<&str>,
-    // 流式增量回调：工具循环这一轮模型说了什么，边生成边回推到开发者终端，
-    // 否则「写个计算器」之后终端会一直停在「正在极速生成中…」（V8.4.44 用户实测）。
+    // 流式增量回调：`is_code=true` 表示这是 write_file 的参数正文（代码本体），
+    // 前端据此跳过「计划围栏过滤」，直接把代码铺进终端。
     mut on_delta: F,
 ) -> Result<ToolChatOutcome, AppError>
 where
-    F: FnMut(&str) + Send,
+    F: FnMut(&str, bool) + Send,
 {
     let mut cfg = load_config();
     cfg.enabled = true;
@@ -5551,7 +5609,7 @@ where
             }
         }
         if !content.is_empty() {
-            on_delta(&content);
+            on_delta(&content, false);
         }
         let note = if content.is_empty() && tool_calls.is_empty() {
             Some("网关未返回文本或工具调用（可能不支持 function calling）".to_string())
@@ -5572,6 +5630,9 @@ where
     let mut content = String::new();
     // index → (id, name, arguments)
     let mut calls: std::collections::BTreeMap<u64, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    // tool_call index → 已回推的代码字符数（避免同一段代码重复流进终端）
+    let mut emitted_code: std::collections::BTreeMap<u64, usize> =
         std::collections::BTreeMap::new();
     let mut buf = String::new();
     let mut stream = resp.bytes_stream();
@@ -5604,7 +5665,7 @@ where
                     if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
                         if !txt.is_empty() {
                             content.push_str(txt);
-                            on_delta(txt);
+                            on_delta(txt, false);
                         }
                     }
                     if let Some(arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
@@ -5630,6 +5691,22 @@ where
                             {
                                 e.2.push_str(a);
                             }
+                            if !e.1.trim().is_empty() && is_code_tool(&e.1) {
+                                // 写文件工具的代码正文边生成边回推：终端里看到的是代码一行行往上滚，
+                                // 而不是干等着工具跑完才整段贴出来。
+                                if let Some(txt) =
+                                    streaming_param(&e.2, &["code", "content", "new_string", "new_str"])
+                                {
+                                    let done = *emitted_code.get(&idx).unwrap_or(&0usize);
+                                    let total = txt.chars().count();
+                                    if total > done {
+                                        let delta: String = txt.chars().skip(done).collect();
+                                        emitted_code.insert(idx, total);
+                                        let lead = if done == 0 { "\n" } else { "" };
+                                        on_delta(&format!("{lead}{delta}"), true);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -5654,7 +5731,7 @@ where
             if let Some(txt) = chunk["choices"][0]["delta"]["content"].as_str() {
                 if !txt.is_empty() {
                     content.push_str(txt);
-                    on_delta(txt);
+                    on_delta(txt, false);
                 }
             }
         }
@@ -5694,6 +5771,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 工具参数里的代码要能「边生成边解出来」：模型吐半截 JSON 也要出得到代码前缀
+    #[test]
+    fn streaming_param_reads_partial_json_string() {
+        let full = r##"{"path":"src/main.cpp","code":"#include <iostream>\nint main(){return 0;}\n"}"##;
+        assert_eq!(
+            streaming_param(full, &["code"]).as_deref(),
+            Some("#include <iostream>\nint main(){return 0;}\n")
+        );
+        // 半截：字符串还没闭合，已到达的部分照样要拿到（终端靠这个往上滚）
+        let partial = r##"{"path":"src/main.cpp","code":"#include <iostream>\nint ma"##;
+        assert_eq!(
+            streaming_param(partial, &["code"]).as_deref(),
+            Some("#include <iostream>\nint ma")
+        );
+        // 键名还没到：不产出（避免把 path 当代码刷屏）
+        assert_eq!(streaming_param(r##"{"path":"src/ma"##, &["code"]), None);
+        assert!(is_code_tool("write_file"));
+        assert!(!is_code_tool("read_file"));
+    }
 
     /// 回归：网页兜底必须按技能语言走。儿童模式/大屏是 H5，此前硬编码 C++ 提示词 +
     /// extract_cpp，导致「API 返回中没有找到 C++ 代码块」而生成失败。

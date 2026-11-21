@@ -243,11 +243,14 @@ pub async fn dev_chat_with_tools(
         tools,
         max_tokens.unwrap_or(8192),
         model.as_deref(),
-        move |delta: &str| {
+        move |delta: &str, is_code: bool| {
             if delta.is_empty() {
                 return;
             }
-            let _ = stream_handle.emit("dev-stream", serde_json::json!({ "text": delta }));
+            let _ = stream_handle.emit(
+                "dev-stream",
+                serde_json::json!({ "text": delta, "code": is_code }),
+            );
         },
     )
     .await

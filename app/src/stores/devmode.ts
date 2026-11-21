@@ -1010,7 +1010,7 @@ export const useDevmodeStore = defineStore("devmode", {
     async bindStream() {
       if (devUnlisten.length) return;
       devUnlisten = [
-        await onDevStream((p) => this.appendStream(p.text)),
+        await onDevStream((p) => this.appendStream(p.text, p.code === true)),
         await onDevFallback((p) => this.onFallback(p.label)),
         await onDevWarn((p) => this.onWarn(p.text)),
       ];
@@ -1028,9 +1028,21 @@ export const useDevmodeStore = defineStore("devmode", {
       this.log("warn", "[WARN] 本地网关连接失败，正在自动切换备用通道...");
     },
     /** 把网关增量堆到 pendingBuf；100ms 定时器批量合并进响应式 lines，避免逐 token O(n²) 重渲染 */
-    appendStream(text: string) {
+    appendStream(text: string, isCode = false) {
       if (!text) return;
       if (this.streamCount >= MAX_STREAM_CHARS) return;
+      if (isCode) {
+        // 写文件工具的参数正文：这就是要落盘的代码，直接铺进终端（不过滤、不占 plan 缓冲），
+        // 让它像 `cat file` 一样一行行往上滚。
+        pendingBuf += text;
+        if (flushTimer === null) {
+          flushTimer = setTimeout(() => {
+            flushTimer = null;
+            flushStreamPending(this);
+          }, STREAM_FLUSH_MS);
+        }
+        return;
+      }
       // 先落到「本轮原始全文」，再按可见快照算增量：```plan 围栏会被剔掉，
       // 围栏内这段时间终端不动（不是卡死，是正在思考），闭合后正文立刻接上继续滚。
       streamRaw += text;

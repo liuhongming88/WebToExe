@@ -226,6 +226,8 @@ export function onPackageLog(cb: (p: PackageLog) => void): Promise<() => void> {
 /** 🚀 开发者模式：外脑网关 SSE 增量（stream: true 时逐 token 回传） */
 export interface DevStreamDelta {
   text: string;
+  /** true = 写文件工具的参数正文（代码本体），终端按代码原样铺开，不过滤协议围栏 */
+  code?: boolean;
 }
 export function onDevStream(cb: (p: DevStreamDelta) => void): Promise<() => void> {
   return listen<DevStreamDelta>("dev-stream", (e) => cb(e.payload));

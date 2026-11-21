@@ -149,6 +149,66 @@ function renderMarkdown(text: string): string {
   return html;
 }
 
+/** 流式行的纯文本分块：代码围栏 → 代码卡片；围栏外的本地路径 → 可点击胶囊 */
+type StreamChunk =
+  | { kind: "text"; v: string }
+  | { kind: "path"; v: string }
+  | { kind: "code"; v: string; lang: string };
+
+function linkifyChunk(text: string, out: StreamChunk[]): void {
+  let last = 0;
+  FILE_PATH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = FILE_PATH_RE.exec(text))) {
+    const start = m.index;
+    if (start > 0 && /[A-Za-z0-9_]/.test(text[start - 1])) continue;
+    const body = m[0].replace(/^file:\/\/\//, "");
+    const rawPath = body.replace(PATH_TRAIL_RE, "");
+    if (rawPath.length < 4 || !/[\\/]/.test(rawPath)) continue;
+    if (start > last) out.push({ kind: "text", v: text.slice(last, start) });
+    out.push({ kind: "path", v: rawPath });
+    last = start + rawPath.length;
+  }
+  if (last < text.length) out.push({ kind: "text", v: text.slice(last) });
+}
+
+const streamChunkCache = new Map<string, StreamChunk[]>();
+
+/** 终端流式行按纯文本渲染（黑客帝国绿字），但保留「代码块卡片 + 路径可点」两种能力 */
+function streamChunks(text: string): StreamChunk[] {
+  if (!text) return [];
+  const hit = streamChunkCache.get(text);
+  if (hit) return hit;
+  const out: StreamChunk[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("```", i);
+    if (start < 0) {
+      linkifyChunk(text.slice(i), out);
+      break;
+    }
+    if (start > i) linkifyChunk(text.slice(i, start), out);
+    const nl = text.indexOf("\n", start + 3);
+    const lang = (nl < 0 ? "" : text.slice(start + 3, nl)).trim().slice(0, 14);
+    const end = text.indexOf("```", start + 3);
+    if (end < 0) {
+      // 代码块还没闭合：剩下的都当代码显示（正在往外冒的代码不能吞掉）
+      out.push({ kind: "code", v: text.slice(nl < 0 ? start + 3 : nl + 1), lang });
+      break;
+    }
+    out.push({ kind: "code", v: text.slice(nl < 0 ? start + 3 : nl + 1, end), lang });
+    i = end + 3;
+  }
+  if (streamChunkCache.size > 24) streamChunkCache.clear();
+  streamChunkCache.set(text, out);
+  return out;
+}
+
+/** 胶囊里的文件名（路径可能很长，终端里只显示尾部） */
+function chunkFileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
 const dev = useDevmodeStore();
 const project = useProjectStore();
 const skills = useSkillsStore();
@@ -508,7 +568,13 @@ function onOutScroll() {
 /** 末尾行文本长度：流式追加时行数不变、只有 text 变长，必须单独监听它才跟得住 */
 const tailLen = computed(() => {
   const arr = dev.lines;
-  return arr.length ? (arr[arr.length - 1].text?.length ?? 0) : 0;
+  if (!arr.length) return 0;
+  const last = arr[arr.length - 1].text?.length ?? 0;
+  // 流式行不一定是最后一行（工具日志会插到它后面），所以把活跃流式行的长度也算进来，
+  // 否则代码往上滚的时候终端不跟手。
+  const idx = dev.streamIndex;
+  const cur = idx >= 0 && idx < arr.length ? (arr[idx].text?.length ?? 0) : 0;
+  return last + cur;
 });
 
 /**
@@ -720,8 +786,20 @@ onUnmounted(() => {
     <div ref="outEl" class="dev-out" @click="onOutClick" @scroll.passive="onOutScroll">
       <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
       <template v-for="l in tailLines" :key="l.id">
-        <div v-if="l.kind === 'stream' && l.id === activeStreamId" class="stream-plain">{{ l.text }}</div>
-        <div v-else-if="l.kind === 'stream'" class="md" v-html="renderMarkdown(l.text)" />
+        <!-- 流式行统一走纯文本绿字（黑客帝国观感），块内再区分代码卡片 / 路径胶囊 -->
+        <div v-if="l.kind === 'stream'" class="stream-plain">
+          <template v-for="(c, ci) in streamChunks(l.text)" :key="ci">
+            <pre v-if="c.kind === 'code'" class="code-card"><span class="code-lang">{{ c.lang || "code" }}</span><code>{{ c.v }}</code></pre>
+            <a
+              v-else-if="c.kind === 'path'"
+              class="file-link"
+              href="#"
+              :data-file-path="c.v"
+              :title="`点击预览：${c.v}`"
+            ><span class="fl-ico">{{ isImagePath(c.v) ? "🖼" : isTextPath(c.v) ? "📄" : "📦" }}</span>{{ chunkFileName(c.v) }}</a>
+            <span v-else>{{ c.v }}</span>
+          </template>
+        </div>
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </template>
       <span v-if="dev.busy" class="cursor">▍</span>
