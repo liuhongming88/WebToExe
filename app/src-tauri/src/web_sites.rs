@@ -458,8 +458,8 @@ mod tests {
     fn builtin_adapters_are_valid() {
         let adapters = Adapters::builtin().expect("内置 adapters.json 应能通过校验");
         assert_eq!(adapters.sites.len(), 3);
-        // 默认站点：V8.2 r24 起切到 DeepSeek（豆包对 WebView2 内嵌做反嵌入，会重定向到云盘页）
-        assert_eq!(adapters.default_site, "deepseek");
+        // 默认站点：豆包（平台主力，语音 + 通用）。DeepSeek 网页端已限流，降为手动选用的备用站点。
+        assert_eq!(adapters.default_site, "doubao");
         // 默认站点必须存在于站点列表里，防止以后改 default 忘了加站点
         assert!(adapters.sites.iter().any(|s| s.id == adapters.default_site));
         assert!(adapters.resolve(Some("deepseek")).is_ok());

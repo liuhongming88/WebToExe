@@ -49,7 +49,7 @@ import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, 
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
-import ModeBubble from "../workbench/ModeBubble.vue";
+import FloatingDock from "../workbench/FloatingDock.vue";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -1506,10 +1506,10 @@ onBeforeUnmount(() => {
               </Transition>
             </div>
 
-            <!-- 编程模式底部保留「聊天 / 编程」气泡：网页收起后 FloatingDock 一起消失，
-                 没有这个入口就切不回聊天了 -->
-            <div v-if="mode.isBuild && !kid.enabled && !dev.enabled" class="build-mode-dock">
-              <ModeBubble />
+            <!-- 编程模式底部工具条：网页收起后 RightPanel 里的坞一起消失，
+                 这里挂一整条独立坞（话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不是只剩一颗按钮 -->
+            <div v-if="mode.isBuild && !kid.enabled && !dev.enabled" class="build-dock">
+              <FloatingDock />
             </div>
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
             <OnboardingOverlay />
@@ -1804,13 +1804,10 @@ onBeforeUnmount(() => {
 /* 编程模式：网页收起后，思考面板撑满整个中栏（内联高度让位） */
 .brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
 /* 编程模式下的模式气泡坞：中栏底部居中，网页收起后仍能切回聊天 */
-.build-mode-dock {
-  /* 独立悬浮在指令输入栏上方右侧：不和底部按钮区挤在一排 */
-  position: absolute; right: 14px; bottom: 88px;
-  z-index: 40; display: flex; align-items: center;
+.build-dock {
+  /* 编程模式的坞：普通流横条贴在 .center 底部，与网页里的那条同一套样式（高 48px + 顶边框） */
+  flex-shrink: 0; width: 100%; min-width: 0;
 }
-/* 弹层向左展开：气泡贴中栏中央，向右展开会被中栏右边界裁掉半截文案 */
-.build-mode-dock :deep(.mb-pop) { left: auto; right: 0; }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
   flex: 1; max-height: none; border-bottom: none; min-height: 0;
