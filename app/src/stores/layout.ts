@@ -81,6 +81,12 @@ export const useLayoutStore = defineStore("layout", {
        * 用标志而非直接调用，因为 ExtensionHub 是 MainLayout 内组件，设置页访问不到。
        */
       pendingOpenTokenWelfare: false,
+      /**
+       * 「💡 提示词」跨组件请求：控制坞 / 其他组件点按钮 → 置位；
+       * MainLayout 侧消费后打开扩展中心并直达【提示词】Tab。
+       * 与 Token 福利同一套机制：组件树深处拿不到 ExtensionHub 实例。
+       */
+      pendingOpenPrompts: false,
     };
   },
   actions: {
@@ -137,6 +143,16 @@ export const useLayoutStore = defineStore("layout", {
     consumeOpenTokenWelfare(): boolean {
       const v = this.pendingOpenTokenWelfare;
       this.pendingOpenTokenWelfare = false;
+      return v;
+    },
+    /** 💡 提示词：置位跨组件标志（消费方是 MainLayout） */
+    requestOpenPrompts() {
+      this.pendingOpenPrompts = true;
+    },
+    /** MainLayout 消费：返回是否应直达【提示词】Tab，并清除标志（一次性） */
+    consumeOpenPrompts(): boolean {
+      const v = this.pendingOpenPrompts;
+      this.pendingOpenPrompts = false;
       return v;
     },
   },

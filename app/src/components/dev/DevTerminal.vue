@@ -28,8 +28,8 @@ import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ModeSwitch from "../common/ModeSwitch.vue";
 
-/** 🎁 福利图标 → 通知 MainLayout 打开扩展中心【Token 福利】Tab */
-const emit = defineEmits<{ "open-welfare": [] }>();
+/** 🎁 福利图标 → 扩展中心【Token 福利】Tab；💡 提示词图标 → 扩展中心【提示词】Tab */
+const emit = defineEmits<{ "open-welfare": []; "open-prompts": [] }>();
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
 for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
@@ -707,6 +707,15 @@ onUnmounted(() => {
               </svg>
               <span class="pill-text">{{ skillLabel }}</span>
             </button>
+            <!-- 💡 提示词库：打开扩展中心【提示词】Tab（prompts.chat 搜索 / 一键取用） -->
+            <button
+              class="icon prompt"
+              title="💡 提示词：打开提示词库搜索（prompts.chat），一键复制取用"
+              aria-label="提示词"
+              @click.stop="emit('open-prompts')"
+            >
+              💡
+            </button>
             <!-- 🎁 福利领取：打开扩展中心 Token 福利 Tab（每日领取免费 Token、集卡进化） -->
             <button
               class="icon welfare"
@@ -1217,6 +1226,13 @@ onUnmounted(() => {
 }
 .icon:hover, .icon.open { border-color: #3a465c; background: #222a39; }
 .icon.plus { font-size: 15px; font-weight: 700; }
+/* 💡 提示词库：淡青光效，与 🎁 金色区分开（同类直达入口，不同语义） */
+.icon.prompt { font-size: 14px; color: #8fd8ff; }
+.icon.prompt:hover {
+  border-color: rgba(120, 200, 255, 0.55);
+  background: rgba(110, 190, 255, 0.14);
+  box-shadow: 0 0 12px rgba(110, 190, 255, 0.32);
+}
 /* 🎁 福利领取：金色光效，悬停泛金光（区别于普通工具图标） */
 .icon.welfare { font-size: 14px; color: #ffcf6b; }
 .icon.welfare:hover {

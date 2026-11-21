@@ -100,6 +100,16 @@ async function openTokenFromTitle() {
   const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
   extHubRef.value?.focusTab?.("token", origin);
 }
+/**
+ * 💡 打开扩展中心并直达【提示词】Tab（prompts.chat 搜索）。
+ * 入口：开发者对话栏 💡 图标（emit open-prompts）/ 专业模式输入工具栏 💡 图标（layout store）。
+ */
+async function openPromptsHub(origin?: string) {
+  showExtension.value = true;
+  await nextTick();
+  const from = origin || (kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式");
+  extHubRef.value?.focusTab?.("prompts", from);
+}
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
@@ -1138,6 +1148,10 @@ onMounted(() => {
   if (layout.consumeOpenTokenWelfare()) {
     void openTokenFromTitle();
   }
+  // 💡 专业模式输入工具栏 / 其他面板的「提示词」请求：直达扩展中心【提示词】Tab
+  if (layout.consumeOpenPrompts()) {
+    void openPromptsHub();
+  }
 });
 
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
@@ -1278,7 +1292,7 @@ onBeforeUnmount(() => {
             </section>
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接） -->
             <section v-else-if="dev.enabled" class="dev-center">
-              <DevTerminal @open-welfare="openTokenFromTitle" />
+              <DevTerminal @open-welfare="openTokenFromTitle" @open-prompts="openPromptsHub('开发者模式')" />
             </section>
             <div v-show="!kid.enabled && !dev.enabled" class="center-web">
               <RightPanel />

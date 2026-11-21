@@ -595,6 +595,15 @@ onUnmounted(() => {
       </div>
     </div>
     <span class="dk-sep"></span>
+    <!-- 💡 提示词库直达：打开扩展中心【提示词】Tab（与 📱 手机、🎁 福利同机制，直达对应分页） -->
+    <button
+      class="dk-btn prompt"
+      title="💡 提示词库：打开扩展中心【提示词】Tab，搜索 prompts.chat 一键取用"
+      aria-label="提示词库"
+      @click.stop="layout.requestOpenPrompts()"
+    >
+      <span class="dk-prompt-emoji" aria-hidden="true">💡</span>
+    </button>
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
          专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标 -->
     <ModeSwitch class="dock-seg" variant="single" />
@@ -851,6 +860,9 @@ onUnmounted(() => {
 }
 .dk-btn.stop:hover { background: rgba(255, 90, 90, 0.30); box-shadow: 0 0 10px rgba(255, 90, 90, 0.35); }
 .dk-stop-emoji { font-size: 14px; line-height: 1; }
+/* 💡 提示词库直达：青色微光，和 🛑 红色 / 技能图标区分 */
+.dk-prompt-emoji { font-size: 15px; line-height: 1; }
+.dk-btn.prompt:hover:not(:disabled) { color: #8fd8ff; }
 .dk-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: #6b7280; }
 .dk-dot.on { background: #3ddc97; box-shadow: 0 0 6px #3ddc97; }
 .dk-sep { width: 1px; height: 22px; margin: 0 2px; background: rgba(255, 255, 255, 0.16); flex-shrink: 0; }
