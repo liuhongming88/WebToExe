@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(classify("https://example.com/a?b=1"), Some("url"));
         assert_eq!(classify("#include <cstdio>\nint main(){}"), Some("code"));
         assert_eq!(classify("def f():\n    return 1"), Some("code"));
-        assert_eq!(classify("这是一段足够长的普通文本，用来测试剪贴板侦测里长文本分类的阈值是否生效，需要超过八十个字符才能被判定为 text，所以这里多写一点。"), Some("text"));
+        assert_eq!(classify("这是一段足够长的普通文本，用来测试剪贴板侦测里长文本分类的阈值是否生效，需要超过八十个字符才能被判定为 text，所以这里多写一点，确保整段文字的长度确实跨过了八十字的门槛。"), Some("text"));
         assert_eq!(classify("hello"), None); // 短文本不关注
         assert_eq!(classify("   "), None);
     }
