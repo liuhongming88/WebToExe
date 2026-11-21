@@ -108,3 +108,19 @@
 **纠偏**：扩展中心「已安装」是**插件注册表**，不是技能库——`dev-expert-pro` 不会出现在那里；它出现在技能选择下拉（按 id 排序，在 `cpp_qt` 之后），标题显示中文「编程专家 Pro」，版本号只在右键「技能说明」弹窗里出现。
 
 **截图受限（如实记录）**：本次桌面会话的截图面与真实窗口不在同一显示面（`PrintWindow` 能抓到窗口内容，但系统级鼠标/滚轮事件投递不到窗口），所以技能下拉滚不到 `dev-expert-pro` 所在的那几行、也做不了右键说明弹窗。因此卡片元信息与多文件读取改用上面第 1 段真包用例打印，而不是伪造截图。
+
+## 七、技能下拉改造：搜索 + 版本标签（2026-11-21 10:2x）
+
+滚不动列表不是解法，改 UI 更直接。新增 `app/src/composables/useSkillPicker.ts` 作为**两个宿主共用口径**（控制坞 `FloatingDock.vue` + 指令控制台 `DevTerminal.vue`）：
+
+- `filterSkills(list, keyword)`：关键词按空格切词、全部命中才保留（AND），匹配面 = 标题 + id + 描述（`鸿蒙` 只在描述里也能搜到）；空词返回全量、保序。
+- `skillVersionLabel(s)`：技能包才显示版本（`v1.1.0`），内置散装 md 不显示占位符。
+- 搜索框 sticky 在弹窗顶部，`Esc` 清空；无命中给「没有匹配的技能」。
+
+顺带修掉真机上暴露的一个缺陷：`dev-expert-pro` 同时装在本地 `skills/` 与外部 `~/.agents/skills/` 时，下拉里出现两个「编程专家 Pro」（`dev-expert-pro` 与 `ext__dev-expert-pro`）。`get_skills` 现在统一走 `merge_external()`：`ext__<id>` 的骨架名在本地已存在就跳过，本地优先。Rust 侧 `merge_external_dedupes_same_package` 覆盖该行为。
+
+实测（新构建 `web-to-exe.exe`，PID 14392）：输入「专家」→ 只剩一条 `编程专家 Pro  v1.1.0`；点选后胶囊标题变为「技能：编程专家 Pro」，验证完已切回「自动识别」。
+
+- `shot-skill-search.png` 为搜索「专家」后的截图。
+
+验证：`cargo test --lib -- skills` **21 passed**（新增去重 1 例）；`vitest run` **151 文件 1680 例全过**（新增 `useSkillPicker.spec.ts` 10 例）；`vue-tsc --noEmit` 0 错。提交：`ef394b7`（搜索+版本）、`42f948d`（去重）。
