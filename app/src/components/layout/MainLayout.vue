@@ -48,9 +48,12 @@ import { useSecurityStore } from "../../stores/security";
 import { useEmployeeStore, mentionCandidates, activeMentionToken, mentionToken, type EmployeeMeta } from "../../stores/employee";
 import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
+import { useSessionModeStore } from "../../stores/sessionMode";
+import ModeBubble from "../workbench/ModeBubble.vue";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
+const mode = useSessionModeStore();
 const webchat = useWebchatStore();
 const theme = useThemeStore();
 const layout = useLayoutStore();
@@ -568,9 +571,19 @@ const BUILD_RE = /^(?:编译|构建|打包)(?:代码|程序|项目)?[。！!]?$/
  */
 
 /** 控制台展开时的高度：两面板都收起时只按控制台是否展开决定（折叠=0，整块让给网页） */
+/**
+ * 编程模式（网页已收起）时中栏只剩思考面板：
+ * 用户若原本把面板折叠了，这里按「只显示思考轨迹」展开，且不改动用户的布局设置；
+ * 聊天/其它模式一律沿用用户自己的 brainPanelMode。
+ */
+const brainModeEff = computed(() =>
+  mode.isBuild && layout.brainPanelMode === 0 ? 1 : layout.brainPanelMode,
+);
 const brainZoneStyle = computed(() => {
+  // 编程模式下高度交给 .brain-fill 撑满中栏，内联高度置空
+  if (mode.isBuild) return {};
   const h =
-    layout.brainPanelMode === 0 ? (layout.consoleOpen ? 60 : 0) : layout.brainPanelHeight;
+    brainModeEff.value === 0 ? (layout.consoleOpen ? 60 : 0) : layout.brainPanelHeight;
   return { height: `${h}px` };
 });
 
@@ -1117,6 +1130,31 @@ watch(
   { immediate: true },
 );
 
+/**
+ * 🧩 会话用途：聊天 / 编程双模式（与儿童、开发者模式正交）。
+ * 编程模式：收起网页——原生子 Webview 盖在 HTML 之上，只靠 DOM 隐藏挡不住，
+ * 必须调原生命令 hide 并移出屏幕；中栏只留「思考面板」，右栏是代码预览。
+ * 聊天模式：网页放回来；剪贴板 → 编译询问这条链路由 sessionMode 关掉。
+ */
+watch(
+  () => mode.isBuild,
+  (on, was) => {
+    if (on) {
+      void webchat.hardHideWebview();
+      return;
+    }
+    if (was === undefined) return; // 冷启动：按当前模式定状态，不额外恢复
+    if (kid.enabled || dev.enabled) return; // 这两个模式的 watch 接管显示
+    if (webchat.mounted) {
+      void webchat.restoreWebview(false);
+      void webchat.updateBounds();
+    } else {
+      void webchat.attach();
+    }
+  },
+  { immediate: true },
+);
+
 // 主题 / 儿童模式 / 开发者模式 / Webview 挂载状态 任一变化 → 重新向 Webview 推送主题
 const syncWebTheme = () => {
   // 模式由 store 的 hostThemeMode 计算（开发者模式 CSS 硬兜底深色、儿童模式强制浅色），
@@ -1314,7 +1352,7 @@ onBeforeUnmount(() => {
             <section v-else-if="dev.enabled" class="dev-center">
               <DevTerminal @open-welfare="openTokenFromTitle" @open-prompts="openPromptsHub('开发者模式')" />
             </section>
-            <div v-show="!kid.enabled && !dev.enabled" class="center-web">
+            <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">
               <RightPanel />
             </div>
             <!-- V6.0 主脑面板：任务日志流 + 需求输入栏（多任务骨架，专业模式常驻） -->
@@ -1323,10 +1361,11 @@ onBeforeUnmount(() => {
               class="brain-zone"
               :class="{
                 'brain-resizing': brainResizing,
-                'brain-collapsed': layout.brainPanelMode === 0,
-                'only-trace': layout.brainPanelMode === 1,
-                'only-log': layout.brainPanelMode === 2,
-                'brain-hidden': layout.brainPanelMode === 0 && !layout.consoleOpen,
+                'brain-collapsed': brainModeEff === 0,
+                'only-trace': brainModeEff === 1,
+                'only-log': brainModeEff === 2,
+                'brain-hidden': brainModeEff === 0 && !layout.consoleOpen,
+                'brain-fill': mode.isBuild,
               }"
               :style="brainZoneStyle"
             >
@@ -1340,12 +1379,12 @@ onBeforeUnmount(() => {
                 <span class="brain-grip"></span>
               </div>
               <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
-              <TraceTimeline v-show="layout.brainPanelMode === 1 || layout.brainPanelMode === 3" />
-              <AgentLog v-show="layout.brainPanelMode === 2 || layout.brainPanelMode === 3" />
+              <TraceTimeline v-show="brainModeEff === 1 || brainModeEff === 3" />
+              <AgentLog v-show="brainModeEff === 2 || brainModeEff === 3" />
               <!-- 🖥️ 主脑指令控制台：折叠态完全隐藏（底部让给网页），点控制坞圆形终端图标才以气泡形式弹开 -->
               <Transition name="bc-pop">
                 <div
-                  v-if="layout.consoleOpen"
+                  v-if="layout.consoleOpen || mode.isBuild"
                   ref="consoleBox"
                   class="brain-console"
                   :class="{ scavenge: scavengeMode }"
@@ -1465,6 +1504,12 @@ onBeforeUnmount(() => {
                 </Transition>
                 </div>
               </Transition>
+            </div>
+
+            <!-- 编程模式底部保留「聊天 / 编程」气泡：网页收起后 FloatingDock 一起消失，
+                 没有这个入口就切不回聊天了 -->
+            <div v-if="mode.isBuild && !kid.enabled && !dev.enabled" class="build-mode-dock">
+              <ModeBubble />
             </div>
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
             <OnboardingOverlay />
@@ -1756,6 +1801,15 @@ onBeforeUnmount(() => {
 }
 /* 折叠态（控制台也收起）：整块隐藏，底部空间全部还给网页，连边框都不留 */
 .brain-zone.brain-hidden { display: none; }
+/* 编程模式：网页收起后，思考面板撑满整个中栏（内联高度让位） */
+.brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
+/* 编程模式下的模式气泡坞：中栏底部居中，网页收起后仍能切回聊天 */
+.build-mode-dock {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  z-index: 40; display: flex; align-items: center;
+}
+/* 弹层向左展开：气泡贴中栏中央，向右展开会被中栏右边界裁掉半截文案 */
+.build-mode-dock :deep(.mb-pop) { left: auto; right: 0; }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
   flex: 1; max-height: none; border-bottom: none; min-height: 0;

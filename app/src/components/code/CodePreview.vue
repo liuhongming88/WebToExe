@@ -12,6 +12,7 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import RequirementCard from "../workbench/RequirementCard.vue";
+import ClipboardCodePrompt from "../common/ClipboardCodePrompt.vue";
 import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
 import { useProjectStore } from "../../stores/project";
@@ -605,6 +606,8 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 剪贴板代码确认条：贴在面板底部，不覆盖编辑器可读区 -->
+    <ClipboardCodePrompt />
   </div>
 </template>
 

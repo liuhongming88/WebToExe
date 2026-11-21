@@ -68,22 +68,28 @@ watch(
 
 <style scoped>
 .ccp-mask {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 74px;
+  /* 贴在代码预览面板底部（absolute 相对 .panel），不用 fixed：
+     全局 CSS zoom 下 fixed 子元素会被重复缩放，卡片内容错位、按钮跑到卡片外 */
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
   display: flex;
   justify-content: center;
-  z-index: 45;
+  z-index: 30;
   pointer-events: none;
 }
 .ccp {
   pointer-events: auto;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: flex-start;
-  max-width: min(980px, calc(100vw / var(--ui-scale, 1) - 80px));
-  padding: 12px 14px;
+  width: 100%;
+  max-height: 46vh;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 10px 12px;
   border-radius: 12px;
   background: #1b1f27;
   border: 1px solid rgba(91, 157, 255, 0.5);
@@ -94,7 +100,7 @@ watch(
   line-height: 1.2;
 }
 .ccp-main {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
 }
 .ccp-title {
@@ -125,10 +131,12 @@ watch(
 }
 .ccp-actions {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
+  flex: 1 1 100%;
   gap: 6px;
-  align-items: stretch;
-  min-width: 104px;
+  align-items: center;
+  justify-content: flex-end;
 }
 .ccp-btn {
   padding: 6px 10px;
@@ -159,6 +167,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   font-size: 10.5px;
   color: #7d8798;
   cursor: pointer;
