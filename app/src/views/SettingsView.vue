@@ -36,7 +36,6 @@ import L6KernelCard from "../components/L6KernelCard.vue";
 import ApiManualConfig from "../components/ApiManualConfig.vue";
 import GatewaySourcesPanel from "../components/GatewaySourcesPanel.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
-import PluginManager from "../components/PluginManager.vue";
 import FeatureGuide from "../components/common/FeatureGuide.vue";
 import SystemMatrix from "../components/SystemMatrix.vue";
 
@@ -228,6 +227,22 @@ const VAULT_HINTS = [
   "别停，马上就到了！还有 2 次...",
   "最后一下，见证奇迹！还有 1 次...",
 ];
+
+/** 设置页顶部 Tab 分页：把原「单页长滚动」归并为 7 类，减少滚动、消除重复面板 */
+type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
+const settingsTabs: { id: SettingsTabId; label: string }[] = [
+  { id: "general", label: "通用" },
+  { id: "models", label: "模型与 API" },
+  { id: "build", label: "生成与编译" },
+  { id: "env", label: "环境与工具" },
+  { id: "ship", label: "打包与发布" },
+  { id: "maintain", label: "运行与维护" },
+  { id: "advanced", label: "高级" },
+];
+const activeTab = ref<SettingsTabId>("general");
+const settingsEl = ref<HTMLElement | null>(null);
+// 切换 Tab 后回到顶部，避免长页面残留滚动位置
+watch(activeTab, () => settingsEl.value?.scrollTo({ top: 0 }));
 
 const vaultUnlocked = ref(localStorage.getItem(VAULT_KEY) === "1");
 const unlockCount = ref(0);
@@ -1082,9 +1097,22 @@ async function clearCache() {
 </script>
 
 <template>
-  <div class="settings">
+  <div ref="settingsEl" class="settings">
+    <!-- 顶部 Tab 导航：参照扩展中心，把「单页长滚动」归并为 7 类，减少滚动、消除重复面板 -->
+    <nav class="settings-tabs" aria-label="设置分类">
+      <button
+        v-for="t in settingsTabs"
+        :key="t.id"
+        type="button"
+        :class="['settings-tab', { active: activeTab === t.id }]"
+        @click="activeTab = t.id"
+      >
+        {{ t.label }}
+      </button>
+    </nav>
+
     <!-- 「关于 WebToExeLhm」横条按钮：与设置窗口同宽，点击弹出 SystemMatrix 数据大屏 -->
-    <button type="button" class="about-gate" @click="showMatrix = true">
+    <button type="button" class="about-gate" v-show="activeTab === 'general'" @click="showMatrix = true">
       <span class="ag-sheen" aria-hidden="true"></span>
       <span class="ag-ico" aria-hidden="true">
         <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
@@ -1098,7 +1126,7 @@ async function clearCache() {
     </button>
 
     <!-- 开源许可声明：第三方组件的归属与许可在此面板披露（协议要求），主界面不展示第三方品牌 -->
-    <details class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
+    <details v-show="activeTab === 'general'" class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
       <summary style="cursor: pointer; color: #cbd5e1;">开源许可声明（第三方组件归属）</summary>
       <p style="margin: 8px 0 6px;">本产品包含以下按开源许可证分发的第三方组件，其版权归原作者所有；本产品对这些组件不主张原创，分发时未修改其源代码：</p>
       <ul style="margin: 0 0 6px 18px; padding: 0;">
@@ -1117,7 +1145,7 @@ async function clearCache() {
     </details>
 
     <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
-    <div class="hero">
+    <div class="hero" v-show="activeTab === 'general'">
       <div class="hero-main">
         <h1>全局设置</h1>
         <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExeLhm，不写注册表、不改系统环境变量</p>
@@ -1141,8 +1169,8 @@ async function clearCache() {
     </div>
 
     <!-- D7 · 界面字号：年纪大 / 字小看不清的用户可直接调大，立即生效并记住 -->
-    <div class="cat-title"><span>界面与字号</span></div>
-    <div class="panel font-panel">
+    <div class="cat-title" v-show="activeTab === 'general'"><span>界面与字号</span></div>
+    <div class="panel font-panel" v-show="activeTab === 'general'">
       <div class="font-row">
         <div class="font-label">
           界面字号
@@ -1164,9 +1192,9 @@ async function clearCache() {
       <p class="font-tip">当前缩放 {{ Math.round((theme.uiScale || 1) * 100) }}%，点击上方档位立即生效。</p>
     </div>
 
-    <div class="cat-title"><span>新手引导</span></div>
+    <div class="cat-title" v-show="activeTab === 'general'"><span>新手引导</span></div>
 
-    <details class="panel guide-section" open>
+    <details class="panel guide-section" v-show="activeTab === 'general'" open>
       <summary class="panel-head">
         <span class="caret">▸</span>
         <strong class="panel-title">🚀 新手引导：3 步做出第一个程序</strong>
@@ -1208,9 +1236,9 @@ async function clearCache() {
     </details>
 
     <!-- 极客保险箱：锁着时只有一把锁（下方全部高级设置隐藏）；6 连击解锁后「咧」地展开 -->
-    <div class="cat-title"><span>极客保险箱</span></div>
+    <div class="cat-title" v-show="activeTab === 'advanced'"><span>极客保险箱</span></div>
     <div
-      v-if="!vaultUnlocked"
+      v-if="!vaultUnlocked" v-show="activeTab === 'advanced'"
       class="vault-lock"
       :class="{ 'vault-shake': vaultShake }"
       title="如果你知道怎么操作，连续双击这里 6 次解锁"
@@ -1218,13 +1246,13 @@ async function clearCache() {
     >
       <div class="vl-lock-icon">🔒</div>
       <div class="vl-title">高级设置已锁定</div>
-      <div class="vl-sub">技术栈识别 / 依赖策略 / 环境配置 / 打包发布 / 自动修复等全部高级开关都在里面。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
+      <div class="vl-sub">核心开发者工具 / 开发者自举模式等进阶调试开关都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
     <!-- 解锁态：高级设置区「咧」地展开（含一键上锁条） -->
-    <div v-if="vaultUnlocked" class="vault-reveal">
-      <div class="vault-open-bar">
+    <div class="vault-reveal">
+      <div class="vault-open-bar" v-show="activeTab === 'advanced'">
         <span class="vault-badge ok">🔓 已解锁 · 全部高级设置已展开</span>
         <button class="vault-lock-btn" @click="lockVault">
           <span class="vlb-ico">🔒</span> 一键上锁
@@ -1232,7 +1260,7 @@ async function clearCache() {
       </div>
 
     <!-- 极客保险箱第一栏：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'models'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         API 平台模型手动配置
@@ -1248,6 +1276,7 @@ async function clearCache() {
 
     <!-- 极客保险箱第二栏：本地 AI 算力总控台（多源聚合 + 自动降级 + 外部 Agent 直连） -->
     <details
+      v-show="activeTab === 'models'"
       id="gateway-sources"
       ref="gatewaySourcesDetails"
       class="panel"
@@ -1267,7 +1296,7 @@ async function clearCache() {
       <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'build'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         技术栈自动识别
@@ -1285,7 +1314,7 @@ async function clearCache() {
       </label>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'build'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         依赖环境策略
@@ -1301,7 +1330,7 @@ async function clearCache() {
       </label>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'build'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         C++ 编译缓存（ccache）
@@ -1325,7 +1354,7 @@ async function clearCache() {
       </p>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'build'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         交付评测（A/B 考卷）
@@ -1354,7 +1383,7 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'build'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         技能库
@@ -1392,9 +1421,9 @@ async function clearCache() {
       <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
     </details>
 
-    <div class="cat-title"><span>环境与工具</span></div>
+    <div class="cat-title" v-show="activeTab === 'env'"><span>环境与工具</span></div>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'env'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🧩 第三方环境引导
@@ -1448,9 +1477,9 @@ async function clearCache() {
       </div>
     </details>
 
-    <div class="cat-title"><span>联网采集</span></div>
+    <div class="cat-title" v-show="activeTab === 'env'"><span>联网采集</span></div>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'env'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🌐 采集引擎矩阵（10 个开源项目）
@@ -1496,9 +1525,9 @@ async function clearCache() {
       </div>
     </details>
 
-    <div class="cat-title"><span>打包与发布</span></div>
+    <div class="cat-title" v-show="activeTab === 'ship'"><span>打包与发布</span></div>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'ship'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🖼️ 资产（应用图标）
@@ -1522,7 +1551,7 @@ async function clearCache() {
       <p v-if="!project.root" class="note icon-empty">当前未打开项目，请先回主界面选择或新建一个项目目录。</p>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'ship'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🖼️ 启动屏（Web 应用）
@@ -1545,7 +1574,7 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'ship'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🚀 发布配置
@@ -1592,7 +1621,7 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🧬 @Evo 自进化引擎
@@ -1692,7 +1721,7 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'env'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         环境体检
@@ -1700,7 +1729,7 @@ async function clearCache() {
       <EnvHealthPanel />
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'env'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         工具链
@@ -1712,7 +1741,7 @@ async function clearCache() {
       </p>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         循环内核（L6 · 任务级预算）
@@ -1720,15 +1749,9 @@ async function clearCache() {
       <L6KernelCard />
     </details>
 
-    <details class="panel">
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        🧩 插件与扩展中心
-      </summary>
-      <PluginManager />
-    </details>
 
-    <details class="panel">
+
+    <details class="panel" v-show="activeTab === 'models'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         AI 报错自动修复（智能副驾）
@@ -1773,7 +1796,7 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'models'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         模型战绩
@@ -1781,9 +1804,9 @@ async function clearCache() {
       <ModelLeaderboard />
     </details>
 
-    <div class="cat-title"><span>运行与维护</span></div>
+    <div class="cat-title" v-show="activeTab === 'maintain'"><span>运行与维护</span></div>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         历史记录
@@ -1794,7 +1817,7 @@ async function clearCache() {
       <button class="btn" @click="openLogs">打开日志目录</button>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         本地缓存
@@ -1810,7 +1833,7 @@ async function clearCache() {
       <span v-if="cacheMsg" class="msg">{{ cacheMsg }}</span>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         安装目录
@@ -1824,7 +1847,7 @@ async function clearCache() {
     </details>
 
     <!-- 第二战 dsh-mnemon：记忆库面板（查看偏好/踩坑/环境，删除/编辑/一键清空） -->
-    <details class="panel">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🧠 记忆库（{{ memory.env.length + memory.prefs.length + memory.fixes.length }}）
@@ -1964,13 +1987,11 @@ async function clearCache() {
       </div>
     </details>
 
-    <details class="panel" v-if="appInfo">
+    <details class="panel" v-show="activeTab === 'maintain'">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        关于
+        🔄 检查更新与智能体
       </summary>
-      <p class="dir">WebToExeLhm AI 软件工厂 v{{ appInfo.version }}（全栈多模态版 · {{ appInfo.platform }}）</p>
-      <p class="credit">Copyright © 2026 WebToExeLhm AI 软件工厂</p>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
           {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
@@ -1980,12 +2001,6 @@ async function clearCache() {
           检查失败：{{ updateErr }}
         </span>
       </div>
-      <ul class="about-list">
-        <li>核心引擎：Tauri 2 + Rust</li>
-        <li>编译架构：MinGW-w64 / PyInstaller / H5 套壳 APK 多语言分支</li>
-        <li>大模型联动：DeepSeek / Kimi / 豆包 / 千问 动态路由</li>
-        <li>极客技能：RPA 渲染树提取、Diff 增量补丁、多智能体辩论</li>
-      </ul>
       <div class="agent-name-row">
         <label class="an-label">智能体名称</label>
         <input
@@ -2004,9 +2019,9 @@ async function clearCache() {
       <p class="note">智能体名称用于控制台 ORCHESTRATOR / ROUTER 标签显示，首次安装时可在引导页命名，留空默认 WebToExeLhm。</p>
     </details>
 
-    <div class="cat-title"><span>极客调试</span></div>
+    <div class="cat-title" v-show="activeTab === 'advanced'"><span>极客调试</span></div>
 
-    <details class="panel">
+    <details class="panel" v-if="vaultUnlocked" v-show="activeTab === 'advanced'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🧰 核心开发者工具
@@ -2032,7 +2047,7 @@ async function clearCache() {
       </span>
     </details>
 
-    <details class="panel">
+    <details class="panel" v-if="vaultUnlocked" v-show="activeTab === 'advanced'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         🐛 开发者自举模式
@@ -2148,6 +2163,25 @@ async function clearCache() {
 
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+
+/* ===== 设置页顶部 Tab 导航（参照扩展中心，减少长滚动） ===== */
+.settings-tabs {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  margin-bottom: 16px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color, #333);
+}
+.settings-tab {
+  padding: 7px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border-color, #333);
+  background: var(--bg-base, #1a1a22);
+  color: var(--text-sub, #9aa0aa); font-size: 13px; line-height: 1.4;
+  transition: all .15s ease; white-space: nowrap;
+}
+.settings-tab:hover { color: var(--text-main, #e8e8e8); border-color: #4fc1ff; }
+.settings-tab.active {
+  color: #fff; background: linear-gradient(135deg, #2b7bff, #4fc1ff);
+  border-color: transparent; box-shadow: 0 2px 8px rgba(79,193,255,.28);
+}
 
 /* ===== 第二战 dsh-mnemon：记忆库面板 ===== */
 .mem-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-color, #333); }
