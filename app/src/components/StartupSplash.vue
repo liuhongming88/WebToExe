@@ -271,7 +271,7 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain; /* 全窗播放：按原比例完整显示，不裁不变形 */
+  object-fit: cover; /* 全窗铺满：竖版片子按窗口裁切填充，不留左右大黑边 */
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }
