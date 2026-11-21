@@ -180,6 +180,62 @@ fn source_rank(source: &str) -> u8 {
     }
 }
 
+/// 经济路由能力档（L6 能力 6）：0 = 轻量、1 = 中档、2 = 强档。
+///
+/// 内置 28 款**逐一定档**（照池子里真实的质量分层写死，不靠"名字里有数字就大"去猜）；
+/// 用户私有渠道（id 由用户自配）走关键词兜底，认不出来的一律当中档——
+/// 宁可多花一点，也不把强模型误当小模型去省。
+pub fn capability_tier(id: &str) -> u8 {
+    match id {
+        // 强档：能单独扛一次大改或长链推理的旗舰
+        "Qwen3.5-397B-A17B"
+        | "gpt-oss-120b"
+        | "nvidia/nemotron-3-ultra-550b-a55b:free"
+        | "Qwen2.5-VL-72B-Instruct"
+        | "Meta-Llama-3_3-70B-Instruct" => 2,
+        // 轻量档：小参数 / flash / mini / 守栏模型，够干单点活
+        "gpt-oss-20b"
+        | "Qwen3.5-9B"
+        | "openai-fast"
+        | "cohere/north-mini-code:free"
+        | "liquid/lfm-2.5-2.6b:free"
+        | "liquid/lfm-3-1.7b:free"
+        | "baidu/ernie-5.5-flash-preview:free"
+        | "thinkingmachines/inkling-2-small:free"
+        | "dots-studio/dots-3-note-preview:free"
+        | "nvidia/nemotron-3.5-lightning:free"
+        | "Qwen3Guard-Gen-8B"
+        | "Qwen3Guard-Gen-0.6B" => 0,
+        // 中档：27B~31B 与综合路由条目
+        "Qwen3.6-27B"
+        | "Qwen3.8-27B"
+        | "Mistral-Small-3.2-24B-Instruct-2506"
+        | "google/gemma-4-31b-it:free"
+        | "google/gemma-4-26b-a4b-it:free"
+        | "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        | "nvidia/nemotron-3.5-super-vl:free"
+        | "kilo-auto/free"
+        | "stealth/glyph-cluster"
+        | "openrouter/free"
+        | "recursive/flint-v1.0:free" => 1,
+        _ => heuristic_tier(id),
+    }
+}
+
+/// 私有渠道 id 的能力档兜底：按 id 里的参数规模/命名关键词粗判。
+fn heuristic_tier(id: &str) -> u8 {
+    let low = id.to_ascii_lowercase();
+    const STRONG: [&str; 7] = ["397b", "550b", "120b", "72b", "70b", "ultra", "opus"];
+    const CHEAP: [&str; 8] = ["mini", "small", "flash", "nano", "20b", "9b", "8b", "1.7b"];
+    if STRONG.iter().any(|k| low.contains(k)) {
+        return 2;
+    }
+    if CHEAP.iter().any(|k| low.contains(k)) {
+        return 0;
+    }
+    1
+}
+
 /// 内置 28 款免费模型 seed（owned 构造，priority 由 source 推导）。
 fn builtin_seed() -> Vec<ModelEntry> {
     macro_rules! e {
@@ -368,6 +424,37 @@ mod tests {
             assert!(!m.endpoint.is_empty());
             assert!(!m.source.is_empty());
         }
+    }
+
+    #[test]
+    fn builtin_seed_covers_all_three_capability_tiers() {
+        let mut counts = [0usize; 3];
+        for m in &builtin_seed() {
+            counts[capability_tier(&m.id) as usize] += 1;
+        }
+        assert!(counts.iter().all(|c| *c > 0), "三档都必须有模型：{counts:?}");
+        // auto 一次最多试 6 个：轻量档不足 6 个，简单任务就会被强模型顶上去，省不下钱
+        assert!(counts[0] >= 6, "轻量档不足 6 个：{counts:?}");
+        assert_eq!(counts.iter().sum::<usize>(), 28, "内置池 28 款逐一定档，不许漏定");
+    }
+
+    #[test]
+    fn capability_tier_is_explicit_for_key_models() {
+        assert_eq!(capability_tier("gpt-oss-20b"), 0);
+        assert_eq!(capability_tier("Qwen3.5-9B"), 0);
+        assert_eq!(capability_tier("Qwen3.6-27B"), 1);
+        assert_eq!(capability_tier("nvidia/nemotron-3.5-super-vl:free"), 1);
+        assert_eq!(capability_tier("gpt-oss-120b"), 2);
+        assert_eq!(capability_tier("Qwen3.5-397B-A17B"), 2);
+    }
+
+    #[test]
+    fn unknown_private_ids_fall_back_to_keyword_or_mid() {
+        // 认不出的私有渠道一律中档：宁可多花一点，也不把强模型当小模型去省
+        assert_eq!(capability_tier("vendor/some-new-model"), 1);
+        assert_eq!(capability_tier("my-paid-model"), 1);
+        assert_eq!(capability_tier("claude-opus-4"), 2);
+        assert_eq!(capability_tier("qwen2.5-7b-mini"), 0);
     }
 
     #[test]

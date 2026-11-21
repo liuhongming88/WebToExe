@@ -18,6 +18,7 @@ use super::budget::{self, BudgetLedger};
 use super::catalog::{self, ModelEntry};
 use super::circuit::CircuitBreaker;
 use super::health::ProviderHealthPool;
+use crate::route::complexity::ModelTier;
 use super::quota::estimate_tokens;
 use super::ratelimit::RateLedger;
 
@@ -44,6 +45,39 @@ pub fn selectable_candidates(candidates: Vec<ModelEntry>, allow_paid: bool) -> V
         .into_iter()
         .filter(|m| m.channel_id.is_none())
         .collect()
+}
+
+/// 经济路由档位偏好（L6 能力 6）：
+/// 简单任务先用轻量模型、难任务先用强档；该档没可用候选时按 `降级顺延` 顺序
+/// 自动落到相邻档，绝不因为"档里没模型"就请求失败。
+///
+/// **只重排调用方给的候选，不新增任何条目**——所以必须先用 `selectable_candidates`
+/// 裁过红线再调这里，否则等于绕开付费授权。对 `None` 档原样返回（保持旧行为）。
+pub fn tier_preferred(candidates: Vec<ModelEntry>, tier: Option<ModelTier>) -> Vec<ModelEntry> {
+    let Some(tier) = tier else {
+        return candidates;
+    };
+    let want: u8 = match tier {
+        ModelTier::Cheap => 0,
+        ModelTier::Mid => 1,
+        ModelTier::Strong => 2,
+    };
+    // 顺延顺序：本档 → 相邻档 → 剩下那档（不许留空，免费用尽也要能降级跑完）
+    let order: [u8; 3] = match want {
+        0 => [0, 1, 2],
+        1 => [1, 2, 0],
+        _ => [2, 1, 0],
+    };
+    let mut out: Vec<ModelEntry> = Vec::with_capacity(candidates.len());
+    for cap in order {
+        out.extend(
+            candidates
+                .iter()
+                .filter(|m| catalog::capability_tier(&m.id) == cap)
+                .cloned(),
+        );
+    }
+    out
 }
 /// auto 首字超时（普通 / fast）
 const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -392,6 +426,7 @@ pub async fn stream_auto(
     body: Value,
     api_key: Option<String>,
     fast: bool,
+    tier: Option<ModelTier>,
     circuit: &CircuitBreaker,
     health: &ProviderHealthPool,
     rate: &RateLedger,
@@ -414,6 +449,8 @@ pub async fn stream_auto(
     // 3) 免费池内部按健康度择优；已授权的私有渠道排在免费池之后，按 priority → 健康度。
     let ranks = health.ranks();
     order_auto_candidates(&mut candidates, &ranks);
+    // 3.5) L6 经济路由：难度档位偏好排在「红线 + 健康度」之后，只改尝试顺序不改候选集。
+    candidates = tier_preferred(candidates, tier);
 
     let base_attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
     let private_count = candidates.iter().filter(|m| m.channel_id.is_some()).count();
@@ -582,6 +619,66 @@ mod tests {
 
         let all = selectable_candidates(candidates, true);
         assert_eq!(all.len(), 2, "显式授权后才允许使用付费渠道");
+    }
+
+    #[test]
+    fn tier_preference_reorders_by_capability_and_keeps_all_candidates() {
+        fn caps(v: &[ModelEntry]) -> Vec<u8> {
+            v.iter().map(|m| catalog::capability_tier(&m.id)).collect()
+        }
+        // 档位序列是否严格按 `order` 分组（允许某档为空，但不许乱序回插）
+        fn follows(caps: &[u8], order: [u8; 3]) -> bool {
+            let mut idx = 0usize;
+            for c in caps {
+                while idx < 3 && order[idx] != *c {
+                    idx += 1;
+                }
+                if idx == 3 {
+                    return false;
+                }
+            }
+            true
+        }
+        let pool: Vec<ModelEntry> = catalog::auto_candidates()
+            .into_iter()
+            .filter(|m| m.channel_id.is_none())
+            .collect();
+
+        let cheap = tier_preferred(pool.clone(), Some(ModelTier::Cheap));
+        assert_eq!(cheap.len(), pool.len(), "重排不许丢候选");
+        let c = caps(&cheap);
+        assert!(follows(&c, [0, 1, 2]), "cheap 档应轻量→中→强顺延：{c:?}");
+        assert_eq!(c.first().copied(), Some(0), "cheap 档第一个必须轻量：{c:?}");
+
+        let mid = tier_preferred(pool.clone(), Some(ModelTier::Mid));
+        let c = caps(&mid);
+        assert!(follows(&c, [1, 2, 0]), "mid 档应中→强→轻顺延：{c:?}");
+        assert_eq!(c.first().copied(), Some(1), "mid 档第一个必须中档：{c:?}");
+
+        let strong = tier_preferred(pool.clone(), Some(ModelTier::Strong));
+        let c = caps(&strong);
+        assert!(follows(&c, [2, 1, 0]), "strong 档应强→中→轻顺延：{c:?}");
+        assert_eq!(c.first().copied(), Some(2), "strong 档第一个必须强档：{c:?}");
+
+        // 未指定档位（老路径 / 外部网关）→ 顺序原样不动
+        let same = tier_preferred(pool.clone(), None);
+        let before: Vec<&str> = pool.iter().map(|m| m.id.as_str()).collect();
+        let after: Vec<&str> = same.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn strong_tier_cannot_bypass_paid_redline() {
+        // 红线先裁、档位后排序：未授权时即使升到 Strong，也捞不回私有渠道
+        let candidates = vec![
+            entry("private-opus", Some("claude-proxy"), 0),
+            entry("ovh-free", None, 1),
+        ];
+        let gated = selectable_candidates(candidates, false);
+        let ordered = tier_preferred(gated, Some(ModelTier::Strong));
+        assert_eq!(ordered.len(), 1);
+        assert_eq!(ordered[0].id, "ovh-free");
+        assert!(ordered.iter().all(|m| m.channel_id.is_none()), "升档绝不引入私有渠道");
     }
 
     #[test]

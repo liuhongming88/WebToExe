@@ -34,6 +34,20 @@ use super::quota::{estimate_tokens, QuotaDecision, QuotaState};
 use super::ratelimit::RateLedger;
 use super::upstream;
 use super::ws::{self, WsShared};
+use crate::route::complexity::ModelTier;
+
+/// 请求体里的难度档位字段名（本平台扩展；转发上游前会被剔除）。
+const WTE_TIER_FIELD: &str = "wte_tier";
+
+/// 档位标签 → `ModelTier`（认不出的标签当"未指定"，退回纯健康度调度）。
+fn parse_tier(raw: &str) -> Option<ModelTier> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cheap" => Some(ModelTier::Cheap),
+        "mid" => Some(ModelTier::Mid),
+        "strong" => Some(ModelTier::Strong),
+        _ => None,
+    }
+}
 
 /// 网关共享状态（克隆到每个请求）。
 #[derive(Clone)]
@@ -205,6 +219,33 @@ mod lan_ip_tests {
                 .unwrap_or_else(|_| panic!("local_lan_ip 必须是 IPv4：{ip}"));
             assert!(!addr.is_loopback(), "绝不能给手机 127.x：{ip}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tier_field_tests {
+    use super::{parse_tier, WTE_TIER_FIELD};
+    use crate::route::complexity::ModelTier;
+    use serde_json::json;
+
+    #[test]
+    fn wte_tier_labels_map_to_model_tier() {
+        assert_eq!(parse_tier("cheap"), Some(ModelTier::Cheap));
+        assert_eq!(parse_tier(" MID "), Some(ModelTier::Mid));
+        assert_eq!(parse_tier("Strong"), Some(ModelTier::Strong));
+        assert_eq!(parse_tier("unknown"), None, "认不出的标签退回纯健康度调度");
+    }
+
+    #[test]
+    fn wte_tier_is_stripped_from_forwarded_body() {
+        let mut body = json!({ "model": "auto", "wte_tier": "cheap", "messages": [] });
+        let tier = body.get(WTE_TIER_FIELD).and_then(|v| v.as_str()).and_then(parse_tier);
+        assert_eq!(tier, Some(ModelTier::Cheap));
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove(WTE_TIER_FIELD);
+        }
+        assert!(body.get(WTE_TIER_FIELD).is_none(), "平台扩展字段不得转发上游");
+        assert_eq!(body.get("model").and_then(|v| v.as_str()), Some("auto"));
     }
 }
 
@@ -492,14 +533,27 @@ async fn chat_completions(
 
     let is_stream = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("auto");
-    let model = model.trim();
+    let model = model.trim().to_string();
+    // —— L6 经济路由（能力 6）——
+    // 主脑按任务难度算出的档位（cheap/mid/strong）随请求体透传进来，网关只把它
+    // 当成「候选尝试顺序的偏好」，且排在付费红线之后（见 upstream::tier_preferred）。
+    // 该字段是本平台扩展，转发上游前必须剔除，避免污染 OpenAI 标准请求体。
+    let tier = body
+        .get(WTE_TIER_FIELD)
+        .and_then(|v| v.as_str())
+        .and_then(parse_tier);
+    let mut body = body;
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove(WTE_TIER_FIELD);
+    }
 
-    // 解析目标模型 → 上游调用（健康度排序 + 频控 + 熔断）
+    // 解析目标模型 → 上游调用（健康度排序 + 频控 + 熔断 + L6 难度档位）
     let call: Result<Body, upstream::ChatFailure> = if model == "auto" {
         upstream::stream_auto(
             body.clone(),
             state.siliconflow_key.clone(),
             false,
+            tier,
             &state.circuit,
             &state.health,
             &state.ratelimit,
@@ -511,6 +565,7 @@ async fn chat_completions(
             body.clone(),
             state.siliconflow_key.clone(),
             true,
+            tier,
             &state.circuit,
             &state.health,
             &state.ratelimit,
@@ -518,7 +573,7 @@ async fn chat_completions(
         )
         .await
     } else {
-        match catalog::find_pool_model(model) {
+        match catalog::find_pool_model(&model) {
             Some(entry) => {
                 match upstream::stream_model(
                     &entry,
@@ -543,6 +598,7 @@ async fn chat_completions(
                             body.clone(),
                             state.siliconflow_key.clone(),
                             false,
+                            tier,
                             &state.circuit,
                             &state.health,
                             &state.ratelimit,

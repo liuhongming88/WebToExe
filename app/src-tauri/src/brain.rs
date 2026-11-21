@@ -1327,6 +1327,7 @@ pub async fn chat_stream<F>(
     user: &str,
     max_tokens: u32,
     stage: Option<&str>,
+    tier: Option<&str>,
     mut on_delta: F,
     on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError>
@@ -1338,7 +1339,7 @@ where
         emitted.store(true, std::sync::atomic::Ordering::Relaxed);
         on_delta(s);
     };
-    match chat_stream_once(cfg, system, user, max_tokens, stage, &mut relay, on_warn).await {
+    match chat_stream_once(cfg, system, user, max_tokens, stage, tier, &mut relay, on_warn).await {
         Err(e)
             if !emitted.load(std::sync::atomic::Ordering::Relaxed) && is_transient_failure(&e) =>
         {
@@ -1354,6 +1355,7 @@ where
                         user,
                         max_tokens,
                         stage,
+                        tier,
                         &mut relay,
                         on_warn,
                     )
@@ -1372,6 +1374,7 @@ async fn chat_stream_once(
     user: &str,
     max_tokens: u32,
     stage: Option<&str>,
+    tier: Option<&str>,
     on_delta: &mut (dyn FnMut(&str) + Send),
     on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
@@ -1437,6 +1440,16 @@ async fn chat_stream_once(
     if let Some(s) = stage.filter(|s| matches!(*s, "architect" | "module" | "race" | "repair")) {
         body["stage"] = serde_json::json!(s);
         diag(&format!("[brain] 请求携带分阶段路由标记 stage={s}"));
+    }
+    // —— L6 经济路由（能力 6）：难度档位透传 ——
+    // 只在「走本机网关 + auto/fast」时带上 `wte_tier`：本机网关会据此调整候选尝试顺序，
+    // 而外部标准网关（智谱/DeepSeek 等）不认这个字段，一律不发，避免污染请求体。
+    // 真正决定能不能用付费模型的仍然是网关的付费红线，这里只是"先试哪个"的偏好。
+    if let Some(t) = tier.filter(|_| !anthropic && is_builtin_gateway_url(&cfg.base_url)) {
+        if matches!(cfg.model.trim(), "auto" | "fast") {
+            body["wte_tier"] = serde_json::json!(t);
+            diag(&format!("[brain] 请求携带难度档位 wte_tier={t}"));
+        }
     }
     let key = if anthropic {
         cfg.api_key.trim().to_string()
@@ -2179,6 +2192,7 @@ where
             req,
             MAX_TOKENS_GENERATION,
             stage,
+            None,
             &mut on_delta,
             &mut *on_warn,
         )
@@ -2467,6 +2481,7 @@ where
         &system,
         &crate::orchestrator::build_brain_user_prompt(req, None),
         stage,
+        Some(ktier),
         &mut on_event,
         &mut kbudget,
     )
@@ -2595,6 +2610,7 @@ where
                 &system,
                 &crate::orchestrator::build_brain_user_prompt(req, None),
                 stage,
+                Some(ktier),
                 &mut on_event,
                 &mut kbudget,
             )
@@ -2646,6 +2662,7 @@ where
                 &system,
                 &crate::orchestrator::build_brain_user_prompt(req, None),
                 stage,
+                Some(ktier),
                 &mut on_event,
                 &mut kbudget,
             )
@@ -2699,7 +2716,7 @@ where
                 "【MCP 输出 · {preset}】\n{out_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2816,7 +2833,7 @@ where
                 "【用户回答】\n{answer}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2850,7 +2867,7 @@ where
                 "【观察结果】\n{observe_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2994,6 +3011,7 @@ where
             &system,
             &user_prompt,
             stage,
+            Some(ktier),
             &mut on_event,
             &mut kbudget,
         )
@@ -3108,6 +3126,7 @@ async fn call_brain<F>(
     system: &str,
     user: &str,
     stage: Option<&str>,
+    tier: Option<crate::route::complexity::ModelTier>,
     on_event: &mut F,
     budget: &mut Option<crate::kernel::budget::TaskBudget>,
 ) -> Result<String, AppError>
@@ -3135,6 +3154,7 @@ where
             &user,
             MAX_TOKENS_GENERATION,
             stage,
+            tier.map(|t| t.as_str()),
             &mut noop_delta,
             &mut noop_warn,
         )
@@ -3276,7 +3296,7 @@ where
 {
     // 第二优先级：设置页里配置的其它 Provider
     for (label, ch) in dev_fallback_channels(cfg) {
-        match chat_stream(&ch, system, req, MAX_TOKENS_GENERATION, stage, &mut *on_delta, &mut *on_warn).await {
+        match chat_stream(&ch, system, req, MAX_TOKENS_GENERATION, stage, None, &mut *on_delta, &mut *on_warn).await {
             Ok((text, _usage)) if !text.trim().is_empty() => {
                 // 有回复就算降级成功：是代码还是闲聊由调用方（extract_dev_code）再判断
                 diag(&format!("[brain] dev 降级成功 -> {label}"));
@@ -5696,6 +5716,7 @@ mod tests {
             "hi",
             16,
             Some("repair"),
+            None,
             |d: &str| deltas.push(d.to_string()),
             &mut |_: &str| {},
         )
