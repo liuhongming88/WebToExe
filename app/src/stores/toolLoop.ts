@@ -177,6 +177,63 @@ export interface ModelToolStep {
   result: ToolResult;
 }
 
+/**
+ * 单轮模型请求的守门员（真机 L6 测试暴露的洞）：
+ * 协作式取消只在「轮次边界」检查 shouldStop，可一旦某一轮 `chat()` 本身挂在半路
+ * （本地网关断流 / 上游免费池不吐字 / IPC 不返回），轮次边界永远走不到，
+ * 停止键点了也只是把 flag 置上——busy 永久 true，任务表现为「卡死」。
+ *
+ * 这里把单轮请求包一层：轮询 shouldStop 命中或超过 timeoutMs 就立刻 reject，
+ * 让上层 catch 走 chat_failed，循环出口照常收尾（busy → false）。
+ * 被放弃的那个 promise 自己挂 catch，避免 unhandledrejection。
+ */
+export function guardChatTurn<T>(
+  promise: Promise<T>,
+  opts: {
+    shouldStop?: () => boolean;
+    timeoutMs?: number;
+    pollMs?: number;
+    /** 超时 / 取消时抛出的错误文案（测试可断言） */
+    label?: string;
+  } = {},
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? 150_000;
+  const pollMs = opts.pollMs ?? 500;
+  const label = opts.label ?? "模型通道";
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const t0 = Date.now();
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      stopTimer();
+      fn();
+    };
+    timer = setInterval(() => {
+      if (opts.shouldStop?.()) {
+        finish(() => reject(new Error(`${label} 请求已被用户停止，本轮中断`)));
+      } else if (Date.now() - t0 > timeoutMs) {
+        finish(() =>
+          reject(new Error(`${label} ${Math.round(timeoutMs / 1000)} 秒无响应，本轮中断（不会让停止键失效）`)),
+        );
+      }
+    }, pollMs);
+    promise.then(
+      (v) => finish(() => resolve(v)),
+      (e) => finish(() => reject(e)),
+    );
+    // 被放弃的那一侧不能再冒泡成 unhandledrejection
+    promise.catch(() => {});
+  });
+}
+
 export type ModelLoopStopReason =
   | "final"
   | "max_turns"
@@ -511,7 +568,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     try {
       // 每轮重算：load_tool 展开后，下一轮立即带上完整 schema
       // L6：角色化时按角色白名单裁剪（opts.role 非空才过滤，老调用方行为不变）
-      r = await chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens);
+      r = await guardChatTurn(
+        chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens),
+        { shouldStop: opts.shouldStop },
+      );
     } catch (e) {
       return done({
         ok: false,
