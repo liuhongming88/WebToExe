@@ -792,7 +792,8 @@ onUnmounted(() => {
         <!-- 流式行统一走纯文本绿字（黑客帝国观感），块内再区分代码卡片 / 路径胶囊 -->
         <div v-if="l.kind === 'stream'" class="stream-plain">
           <template v-for="(c, ci) in streamChunks(l.text)" :key="ci">
-            <pre v-if="c.kind === 'code'" class="code-card"><span class="code-lang">{{ c.lang || "code" }}</span><code>{{ c.v }}</code></pre>
+            <!-- 代码块不再套 <pre> 卡片：终端要的是一整条连着的绿字，卡片会截断换行 → 横向滚动条 -->
+            <span v-if="c.kind === 'code'" class="stream-code">{{ c.v }}</span>
             <a
               v-else-if="c.kind === 'path'"
               class="file-link"
@@ -1140,10 +1141,8 @@ onUnmounted(() => {
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;
 }
-/* 流式行里的代码卡片同样保持绿字（默认白蓝色会让「绿字往下刷」的感觉断掉） */
-.stream-plain :deep(.code-card) { margin: 6px 0; background: #0b1410; border-color: #1f3b2c; }
-.stream-plain :deep(.code-card code) { color: #7ee787; }
-.stream-plain :deep(.code-lang) { color: #4f9d6b; border-color: #1f3b2c; }
+/* 流式行里的代码正文：仍是绿字纯文本（不套 pre，避免换行被截断出横向滚动条） */
+.stream-plain :deep(.stream-code) { color: #7ee787; }
 /* 流式行里的路径胶囊：保持可点，颜色压到绿色系 */
 .stream-plain :deep(.file-link) {
   display: inline-flex; align-items: baseline; gap: 3px;
