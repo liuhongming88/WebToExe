@@ -1,7 +1,7 @@
 // 💡 提示词直达图标 → 扩展中心【提示词】Tab 的接线契约测试。
 //
 // 两个入口共用一条链路：
-//   ① 开发者对话栏（DevTerminal 输入栏左侧）→ emit "open-prompts" → MainLayout.openPromptsHub
+//   ① 开发者对话栏的工具岛甲板（DevToolDeck 💡）→ emit "open-hub" → MainLayout.openHubFromDev
 //   ② 专业模式输入工具栏（FloatingDock 控制坞）→ layout.requestOpenPrompts() → MainLayout 挂载期消费
 // 与 🎁 Token 福利 / 📱 手机遥控同一套「先置位、再由持有 ExtensionHub 实例的一方 focusTab」机制，
 // 组件树深处的面板拿不到实例，所以必须走事件 / store 标志，禁止各自 import 一份扩展中心。
@@ -36,12 +36,13 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
 
   it("MainLayout 收到事件后开弹层并 focusTab('prompts')", () => {
     const src = read(LAYOUT);
-    expect(src).toContain('@open-prompts="openPromptsHub(\'开发者模式\')"');
-    const at = src.indexOf("async function openPromptsHub");
-    expect(at, "找不到 openPromptsHub").toBeGreaterThan(-1);
+    // 工具岛统一用一条 open-hub：甲板把「开哪一页」交给持 ExtensionHub 实例的 MainLayout
+    expect(src).toContain('@open-hub="openHubFromDev"');
+    const at = src.indexOf("async function openHubFromDev");
+    expect(at, "找不到 openHubFromDev").toBeGreaterThan(-1);
     const fn = src.slice(at, at + 600);
     expect(fn).toContain("showExtension.value = true");
-    expect(fn).toContain('focusTab?.("prompts"');
+    expect(fn).toContain("focusTab?.(");
     // 必须先等一帧再切 Tab，否则打在上一个实例上无效
     expect(fn).toContain("await nextTick()");
   });

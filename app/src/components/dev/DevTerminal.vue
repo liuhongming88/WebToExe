@@ -21,15 +21,22 @@ import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPic
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
-import { useEmployeeStore } from "../../stores/employee";
+import { useEmployeeStore, activeMentionToken, mentionCandidates, mentionToken } from "../../stores/employee";
+import type { EmployeeMeta } from "../../stores/employee";
 import { api, errMsg } from "../../api/invoke";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import ModeSwitch from "../common/ModeSwitch.vue";
+import DevToolDeck from "./DevToolDeck.vue";
+import type { HubTab } from "./hubTabs";
 
-/** 🎁 福利图标 → 扩展中心【Token 福利】Tab；💡 提示词图标 → 扩展中心【提示词】Tab */
-const emit = defineEmits<{ "open-welfare": []; "open-prompts": [] }>();
+/**
+ * 🛠 工具岛 → 扩展中心任意 Tab（🎁 福利 / 💡 提示词 / 📱 手机 / 👥 专家 / 📦 已安装…）。
+ * 组件树深处的甲板拿不到 ExtensionHub 实例，只能把「开哪一页」交回持实例的 MainLayout，
+ * 由它 showExtension + 等一帧 + focusTab（旧的两个 emit 已收口成这一个）。
+ */
+const emit = defineEmits<{ "open-hub": [tab: HubTab] }>();
 
 /**
  * 🐑 免费池 ⇄ 💰 我的 API：对话框里常驻一枚，绿色=白嫖、金色=花自己的钱。
@@ -243,13 +250,54 @@ const agent = useAgentStore();
 const toast = useToastStore();
 const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
-const menuOpen = ref(false);
+const boxEl = ref<HTMLTextAreaElement | null>(null);
 const skillOpen = ref(false);
-// 悬浮岛点「本次操作目标」→ 打开 ＋ 菜单（工具已搬进坞，跨组件只能走 store 信号）
+/**
+ * 🛠 工具岛（悬停工具条弹出的甲板）：
+ *   - 悬停打开 → 移开延时收起（160ms 防抖动 / 300ms 缓冲，鼠标斜着移进甲板不会闪断）；
+ *   - 📌 钉住 → 移开也不收，直到点 ✕ 或点别处；
+ *   - 坞 ⋯ / 专业模式「本次操作目标」仍走 dev.requestTerminalMenu()，那边进来默认钉住并展开 ＋ 页。
+ */
+const deckOpen = ref(false);
+const deckPinned = ref(false);
+/** 由坞 ⋯ 进入时默认展开的子面板（普通悬停进入为 undefined，即不展开任何子面板） */
+const deckInitialSub = ref<"add" | null>(null);
+let deckOpenTimer: number | undefined;
+let deckCloseTimer: number | undefined;
+
+function clearDeckTimers() {
+  if (deckOpenTimer !== undefined) { window.clearTimeout(deckOpenTimer); deckOpenTimer = undefined; }
+  if (deckCloseTimer !== undefined) { window.clearTimeout(deckCloseTimer); deckCloseTimer = undefined; }
+}
+function onToolEnter() {
+  if (deckCloseTimer !== undefined) { window.clearTimeout(deckCloseTimer); deckCloseTimer = undefined; }
+  if (deckOpen.value || deckOpenTimer !== undefined) return;
+  deckOpenTimer = window.setTimeout(() => {
+    deckOpenTimer = undefined;
+    deckInitialSub.value = null;
+    deckOpen.value = true;
+  }, 160);
+}
+function onToolLeave() {
+  if (deckOpenTimer !== undefined) { window.clearTimeout(deckOpenTimer); deckOpenTimer = undefined; }
+  if (!deckOpen.value || deckPinned.value) return;
+  deckCloseTimer = window.setTimeout(() => {
+    deckCloseTimer = undefined;
+    if (!deckPinned.value) deckOpen.value = false;
+  }, 300);
+}
+function closeDeck() {
+  clearDeckTimers();
+  deckOpen.value = false;
+  deckPinned.value = false;
+}
+/** 坞 ⋯ 的「本次操作目标」信号：钉住 + 直开 ＋ 页（老路径的落点，行为保持不变） */
 watch(
   () => dev.terminalMenuTick,
   () => {
-    menuOpen.value = true;
+    deckInitialSub.value = "add";
+    deckPinned.value = true;
+    deckOpen.value = true;
   },
 );
 /**
@@ -356,15 +404,6 @@ const ACCENT_DOTS: Array<{ key: AccentScheme; color: string; glow: string }> = [
   { key: "white",   color: "#f0f6ff", glow: "rgba(240, 246, 255, 0.4)" },
   { key: "default", color: "#79c0ff", glow: "rgba(121, 192, 255, 0.55)" },
 ];
-/** 权限审批下拉展开状态 */
-const permOpen = ref(false);
-/** 权限级别中文标签 */
-const PERM_LABEL: Record<string, string> = {
-  manual: "黄卡确认",
-  auto: "自动审批",
-  full: "完全访问",
-};
-const permLabel = computed(() => PERM_LABEL[dev.runPermission] ?? "完全访问");
 /** 头部 ⋯ 三点气泡：收纳外部抓取等终端操作（外脑网关已并入极客保险箱，不再放这里） */
 const headMenuOpen = ref(false);
 /** Scrapling 外部引擎手动接管：按钮 Loading 状态 */
@@ -458,21 +497,18 @@ function addAnalysisTarget(path: string | null | undefined, kind: "dir" | "file"
 
 /** 选择目录：作为本次请求的作用对象（项目级分析/操作），不动当前构建项目 */
 async function pickAnalysisDir() {
-  menuOpen.value = false;
   const picked = await openDialog({ directory: true, multiple: false, title: "选择要分析/操作的项目目录" });
   if (typeof picked === "string") addAnalysisTarget(picked, "dir");
 }
 
 /** 打开文件：作为本次请求的作用对象（只分析这一个文件） */
 async function pickAnalysisFile() {
-  menuOpen.value = false;
   const picked = await openDialog({ directory: false, multiple: false, title: "选择要分析的文件" });
   if (typeof picked === "string") addAnalysisTarget(picked, "file");
 }
 
 /** 选择图片：胶囊上直接显示缩略图，点击放大预览 */
 async function pickAnalysisImage() {
-  menuOpen.value = false;
   const picked = await openDialog({
     directory: false,
     multiple: false,
@@ -546,15 +582,7 @@ const skillTip = computed(() =>
 );
 
 function clearTerminal() {
-  menuOpen.value = false;
   dev.clear();
-}
-
-/** 切换权限审批级别 */
-function setPerm(level: "manual" | "auto" | "full") {
-  dev.setRunPermission(level);
-  permOpen.value = false;
-  toast.push(`权限审批已设为「${PERM_LABEL[level]}」`);
 }
 
 /** 头部 ⋯ 气泡里的外部抓取：先关菜单再触发（抓取进度走 toast + 按钮 spinner） */
@@ -682,6 +710,31 @@ function onPrimaryAction() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  // @ 候选面板打开时：↑↓ 选择、Enter/Tab 插入、Esc 取消（不能顺手把需求发出去）
+  if (mentionOpen.value && mentionList.value.length) {
+    const total = mentionList.value.length;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      mentionIdx.value = (mentionIdx.value + 1) % total;
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      mentionIdx.value = (mentionIdx.value - 1 + total) % total;
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      const m = mentionList.value[mentionIdx.value];
+      if (m) chooseMention(m);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMention();
+      return;
+    }
+  }
   // Enter 发送，Shift+Enter 换行（终端习惯）
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -745,16 +798,113 @@ async function toggleInlineImage(link: HTMLElement, path: string) {
   }
 }
 
+/* —— @ 召唤候选：输入框里敲 @ 就地列出员工（用户报「@ 自动弹出列表，不然就自动」）—— */
+const emp = useEmployeeStore();
+const mentionOpen = ref(false);
+const mentionList = ref<EmployeeMeta[]>([]);
+const mentionIdx = ref(0);
+/** @ 字符在 draft 里的下标：插入时用它替换用户已敲的半截 token */
+const mentionStart = ref(-1);
+
+function refreshMention() {
+  const el = boxEl.value;
+  const caret = el?.selectionStart ?? draft.value.length;
+  const before = draft.value.slice(0, caret);
+  const token = activeMentionToken(before);
+  if (token === null) {
+    closeMention();
+    return;
+  }
+  mentionStart.value = before.lastIndexOf("@");
+  // 名册没加载过就懒加载一次，回来再算候选（首屏不为一个 @ 去拉注册表）
+  if (!emp.loaded) {
+    void emp.loadEmployees().then(() => {
+      if (mentionOpen.value) refreshMention();
+    });
+  }
+  const list = mentionCandidates(before, emp.all, 8);
+  mentionList.value = list;
+  mentionIdx.value = 0;
+  mentionOpen.value = list.length > 0;
+}
+
+function closeMention() {
+  mentionOpen.value = false;
+  mentionList.value = [];
+  mentionIdx.value = 0;
+}
+
+/** 选中一位：把「@ + 已敲的前缀」整段替换成规范 token + 空格，光标落在后面 */
+function chooseMention(m: EmployeeMeta) {
+  const el = boxEl.value;
+  const caret = el?.selectionStart ?? draft.value.length;
+  const at = mentionStart.value >= 0 ? mentionStart.value : draft.value.lastIndexOf("@");
+  if (at < 0) {
+    closeMention();
+    return;
+  }
+  const token = `@${mentionToken(m)} `;
+  draft.value = draft.value.slice(0, at) + token + draft.value.slice(caret);
+  closeMention();
+  void nextTick(() => {
+    const pos = at + token.length;
+    el?.focus();
+    el?.setSelectionRange(pos, pos);
+  });
+}
+
+/* —— 工具岛甲板动作（甲板只负责“点哪颗”，具体能力留在终端里，不重复实现）—— */
+async function onDeckAdd(kind: "dir" | "file" | "image") {
+  if (kind === "dir") await pickAnalysisDir();
+  else if (kind === "file") await pickAnalysisFile();
+  else await pickAnalysisImage();
+  if (!deckPinned.value) deckOpen.value = false;
+}
+function insertAtCaret(text: string) {
+  const el = boxEl.value;
+  const pos = el?.selectionStart ?? draft.value.length;
+  draft.value = draft.value.slice(0, pos) + text + draft.value.slice(pos);
+  void nextTick(() => {
+    const p = pos + text.length;
+    el?.focus();
+    el?.setSelectionRange(p, p);
+  });
+}
+/** 🎓 技能：复用已有技能弹窗（带搜索），不在甲板里再造一份列表 */
+function openSkillFromDeck() {
+  closeDeck();
+  void toggleSkillOpen();
+}
+/** @ 召唤：甲板点它就往光标处补一个 @，候选面板随即弹出（不用用户自己再敲） */
+function openMentionFromDeck() {
+  closeDeck();
+  const el = boxEl.value;
+  const pos = el?.selectionStart ?? draft.value.length;
+  draft.value = draft.value.slice(0, pos) + "@" + draft.value.slice(pos);
+  void nextTick(() => {
+    el?.focus();
+    el?.setSelectionRange(pos + 1, pos + 1);
+    refreshMention();
+  });
+}
+
 function onDocClick() {
-  menuOpen.value = false;
   skillOpen.value = false;
   headMenuOpen.value = false;
+  closeMention();
+  // 甲板钉住时点别处也要收：钉住语义是「别因为移开鼠标就收」，不是「永久占屏」
+  if (deckOpen.value) closeDeck();
 }
 
 /** 全局 Esc：提问面板打开时跳过本轮 ask_user，否则关闭所有菜单 */
 function onDocKeydown(e: KeyboardEvent) {
   if (e.key === "Escape" && dev.askUserPending) {
     skipAsk();
+    return;
+  }
+  if (e.key === "Escape") {
+    if (mentionOpen.value) closeMention();
+    else if (deckOpen.value) closeDeck();
   }
 }
 
@@ -899,13 +1049,34 @@ onUnmounted(() => {
           </div>
         </div>
         <textarea
+          ref="boxEl"
           v-model="draft"
           class="box"
           rows="2"
-          :placeholder="dev.busy ? '当前任务执行中，输入后回车可加入队列…' : '输入需求直接回车发送...'"
+          :placeholder="dev.busy ? '当前任务执行中，输入后回车可加入队列…' : '输入需求直接回车发送…（打 @ 召唤员工）'"
           @keydown="onKeydown"
+          @input="refreshMention"
+          @click="refreshMention"
+          @keyup="refreshMention"
         />
-        <div class="bar">
+        <!-- @ 召唤候选：紧跟输入框弹出，↑↓ 选择、Enter/Tab 插入、Esc 取消 -->
+        <div v-if="mentionOpen && mentionList.length" class="pop mention-pop" @click.stop>
+          <div class="pop-head">@ 召唤员工（↑↓ 选择 · Enter 插入 · Esc 取消）</div>
+          <button
+            v-for="(m, i) in mentionList"
+            :key="m.id"
+            class="pop-item"
+            :class="{ active: i === mentionIdx }"
+            :title="`@${mentionToken(m)} · ${m.role || m.sub || ''}`"
+            @click.stop="chooseMention(m)"
+          >
+            <span class="mention-name">@{{ mentionToken(m) }}</span>
+            <span class="mention-sub">{{ m.sub || m.role || "" }}</span>
+          </button>
+        </div>
+        <!-- 🛠 工具岛：鼠标移进工具条就弹起甲板（移开 300ms 收，📌 可钉住） -->
+        <div class="tool-zone" @mouseenter="onToolEnter" @mouseleave="onToolLeave">
+          <div class="bar">
           <div class="bar-left">
             <!-- 常驻四颗：儿童 👦 / 线路 🐑💰 / 话筒 / 截图。
                  这四颗是「这次怎么跑」的核心开关，不进底部悬浮坞、也不进 ⋯ 菜单——
@@ -968,92 +1139,24 @@ onUnmounted(() => {
               </svg>
             </button>
           </div>
+          </div>
+          <DevToolDeck
+            v-if="deckOpen || deckPinned"
+            :pinned="deckPinned"
+            :initial-sub="deckInitialSub"
+            @close="closeDeck"
+            @hover-out="onToolLeave"
+            @toggle-pin="deckPinned = !deckPinned"
+            @add-target="onDeckAdd"
+            @insert-text="insertAtCaret"
+            @open-hub="emit('open-hub', $event)"
+            @open-skill="openSkillFromDeck"
+            @open-mention="openMentionFromDeck"
+            @clear="clearTerminal"
+          />
         </div>
 
-        <!-- ＋ 菜单：只声明“本次请求作用于谁”，不碰构建项目 -->
-        <div v-if="menuOpen" class="pop" @click.stop>
-          <div class="pop-head">本次操作目标（不改变当前构建项目）</div>
-          <button
-            class="pop-item"
-            title="选一个已有项目目录（如 REA 项目）：按你的需求对它分析或操作；不会切换左侧新建的构建项目"
-            @click="pickAnalysisDir"
-          >
-            📂 选择项目目录（按需求分析 / 操作）
-          </button>
-          <button
-            class="pop-item"
-            title="选一个文件：只针对这个文件做分析；不会切换当前构建项目"
-            @click="pickAnalysisFile"
-          >
-            📄 选择文件（只分析这个文件）
-          </button>
-          <button
-            class="pop-item"
-            title="选一张图片：胶囊显示缩略图，点击即可全屏放大预览"
-            @click="pickAnalysisImage"
-          >
-            🖼️ 选择图片（放大预览 / 作为参考）
-          </button>
-          <div class="pop-item static" title="开发者模式全自动：生成 → 落盘 → 编译 → 失败自动重写（最多 2 次）">
-            ✔️ 全部允许（全自动）
-          </div>
-
-          <!-- 权限审批设置（4 选 1，点击展开下拉） -->
-          <button
-            class="pop-item perm-trigger"
-            :class="{ active: permOpen }"
-            :title="`权限审批：${permLabel}`"
-            @click.stop="permOpen = !permOpen"
-          >
-            🔐 权限：{{ permLabel }} ▾
-          </button>
-          <div v-if="permOpen" class="pop perm-pop" @click.stop>
-            <div class="pop-head">如何批准 Agent 的操作？</div>
-            <button
-              class="pop-item"
-              :class="{ active: dev.runPermission === 'manual' }"
-              title="所有危险操作（编译/装包/删文件/跑系统命令）执行前弹黄卡等你点「允许」或「拒绝」"
-              @click="setPerm('manual')"
-            >
-              <span class="perm-ico">🖐️</span>
-              <div class="perm-text">
-                <b>黄卡确认</b>
-                <small>危险操作执行前由你点确认</small>
-              </div>
-              <span class="perm-check" v-if="dev.runPermission === 'manual'">✓</span>
-            </button>
-            <button
-              class="pop-item"
-              :class="{ active: dev.runPermission === 'auto' }"
-              title="AI 自行审核常规操作；只有高风险指令（如删除系统目录 / 执行系统 shell）才弹黄卡"
-              @click="setPerm('auto')"
-            >
-              <span class="perm-ico">🛡️</span>
-              <div class="perm-text">
-                <b>自动审批</b>
-                <small>AI 自审，仅高风险指令弹黄卡</small>
-              </div>
-              <span class="perm-check" v-if="dev.runPermission === 'auto'">✓</span>
-            </button>
-            <button
-              class="pop-item"
-              :class="{ active: dev.runPermission === 'full' }"
-              title="不经任何审批，直接在本机运行（最激进）"
-              @click="setPerm('full')"
-            >
-              <span class="perm-ico perm-warn">⚠️</span>
-              <div class="perm-text">
-                <b>完全访问</b>
-                <small>不经审批，直接在本机运行</small>
-              </div>
-              <span class="perm-check" v-if="dev.runPermission === 'full'">✓</span>
-            </button>
-          </div>
-
-          <button class="pop-item" @click="clearTerminal">🧹 清空终端</button>
-        </div>
-
-        <!-- 技能胶囊菜单 -->
+        <!-- ＋ 菜单已并入工具岛（＋ 文件·文件夹 → 目录 / 文件 / 图片），这里不再重复一份 -->
         <div v-if="skillOpen" class="pop skill-pop" @click.stop>
           <div class="pop-head">技能 / 目标语言</div>
           <div class="skill-search">
@@ -1454,6 +1557,14 @@ onUnmounted(() => {
 .box::placeholder { color: #6b7a90; }
 .box:disabled { opacity: 0.6; }
 .bar { display: flex; align-items: center; gap: 8px; }
+/* 工具岛触发区：鼠标移进来就弹甲板；甲板是它的绝对定位子节点，
+   鼠标从工具条斜着移进甲板仍算「没离开」，不会闪断。 */
+.tool-zone { display: block; }
+/* @ 召唤候选：紧贴输入框上方，最多 8 条，多了内部滚动 */
+.pop.mention-pop { min-width: 260px; max-height: 262px; overflow-y: auto; z-index: 130; }
+.pop.mention-pop .pop-item { display: flex; align-items: center; gap: 8px; width: 100%; }
+.mention-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9ec5ff; }
+.mention-sub { flex-shrink: 0; font-size: 10.5px; color: #6e7d91; }
 .bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 /* 🎤 正在收音：蓝环点亮，一眼看出话筒开着 */
 .icon.mic.active {
@@ -1561,22 +1672,7 @@ onUnmounted(() => {
 .pop.skill-pop .skill-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pop.skill-pop .skill-ver { flex-shrink: 0; font-size: 10.5px; color: #6e7d91; }
 .pop.skill-pop .skill-empty { padding: 7px 10px 9px; font-size: 11.5px; color: #6e7d91; }
-/* 权限审批下拉：宽卡片 + 4 个选项，每个带图标+标题+副标题 */
-.pop.perm-pop { left: 0; min-width: 340px; z-index: 95; }
-.pop.perm-pop .pop-item {
-  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
-  white-space: normal;
-}
-.pop.perm-pop .perm-ico { font-size: 16px; width: 24px; text-align: center; flex-shrink: 0; }
-.pop.perm-pop .perm-ico.perm-warn { color: #f0a040; }
-.pop.perm-pop .perm-text b { display: block; font-size: 12.5px; color: #e8ecf4; font-weight: 600; }
-.pop.perm-pop .perm-text small { display: block; font-size: 10.5px; color: #8693a8; margin-top: 1px; }
-.pop.perm-pop .pop-item.active {
-  background: rgba(79, 193, 255, 0.12);
-  border-left: 2px solid #4fc1ff;
-}
-.pop.perm-pop .perm-check { margin-left: auto; color: #4fc1ff; font-weight: 700; }
-.perm-trigger.active { color: #4fc1ff; background: rgba(79, 193, 255, 0.08); }
+/* 权限三档已搬进工具岛甲板（seg 分段按钮），这里不再留旧下拉样式 */
 /* 头部 ⋯ 气泡：从 dev-head 向下弹出，右对齐（覆盖 .pop 默认的向上/左对齐） */
 .pop.head-pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 12px; min-width: 180px; z-index: 95; }
 .pop-head { padding: 6px 10px 8px; font-size: 11px; color: #6e7d91; }
@@ -1587,8 +1683,6 @@ onUnmounted(() => {
 }
 .pop-item:hover { background: #222a39; color: #fff; }
 .pop-item.active { background: rgba(77, 141, 255, 0.14); color: #8ab4f8; }
-.pop-item.static { cursor: default; color: #8b98ab; }
-.pop-item.static:hover { background: transparent; color: #8b98ab; }
 .pop-item.danger { color: #d98c8c; }
 .pop-item.danger:hover { background: rgba(255, 90, 90, 0.1); color: #ff9d9d; }
 .pop-item.danger.danger-on {

@@ -1,0 +1,145 @@
+// 🛠 工具岛甲板 + @ 自动召唤候选的契约测试。
+// 用户三条硬抱怨：「专家不要在 3 个点按钮里面」「@ 自动弹出列表」「在开发者模式都没有」，
+// 这里逐条钉住：悬停工具条弹甲板、芯片平铺、权限三档直选、专家独立成芯片、@ 有候选下拉。
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+const DEV = "../src/components/dev/DevTerminal.vue";
+const DECK = "../src/components/dev/DevToolDeck.vue";
+const DOCK = "../src/components/workbench/FloatingDock.vue";
+const LAYOUT = "../src/components/layout/MainLayout.vue";
+
+describe("🛠 工具岛 · 悬停触发", () => {
+  it("工具条包在 hover 区里，甲板是它的子节点（移进去不闪断）", () => {
+    const src = read(DEV);
+    expect(src).toContain('class="tool-zone"');
+    expect(src).toContain('@mouseenter="onToolEnter"');
+    expect(src).toContain('@mouseleave="onToolLeave"');
+    expect(src).toContain("<DevToolDeck");
+    expect(src).toContain(':pinned="deckPinned"');
+    // 300ms 缓冲：斜着移进甲板不该被当成离开
+    expect(src).toContain("300");
+    // 坞 ⋯ 的老路径仍可用：信号进来就钉住并直开 ＋ 页
+    expect(src).toContain('deckInitialSub.value = "add"');
+  });
+
+  it("旧的 ＋ 菜单整段已删，不出现第二份目录/文件入口", () => {
+    const src = read(DEV);
+    expect(src).not.toContain('v-if="menuOpen"');
+    expect(src).not.toContain("permOpen");
+    // 已收口：只留 open-hub 一个出口
+    expect(src).toContain('defineEmits<{ "open-hub"');
+    expect(src).not.toContain('"open-welfare"');
+    expect(src).not.toContain('"open-prompts"');
+  });
+});
+
+describe("🛠 工具岛 · 芯片平铺（用户点名的入口都在）", () => {
+  const deck = read(DECK);
+
+  it("＋ 文件·文件夹 / 💬 网页 / 📱 手机 / 📦 项目 全平铺", () => {
+    expect(deck).toContain("＋ 文件·文件夹");
+    expect(deck).toContain("💬 网页");
+    expect(deck).toContain("📱 手机");
+    expect(deck).toContain("📦 项目");
+  });
+
+  it("＋ 展开的是本地电脑弹窗三项（目录 / 文件 / 图片），走 add-target 事件", () => {
+    expect(deck).toContain("选择项目目录（按需求分析 / 操作）");
+    expect(deck).toContain("选择文件（只分析这个文件）");
+    expect(deck).toContain("选择图片（放大预览 / 作为参考）");
+    expect(deck).toContain('emit(\'add-target\', \'dir\')');
+    expect(deck).toContain('emit(\'add-target\', \'file\')');
+    expect(deck).toContain('emit(\'add-target\', \'image\')');
+  });
+
+  it("技能 / 插件 / 专家 / @ / 福利 各有独立芯片，专家不再依赖 ⋯", () => {
+    expect(deck).toContain("🎓 技能");
+    expect(deck).toContain("🧩 插件");
+    expect(deck).toContain("👥 专家");
+    expect(deck).toContain("@ 召唤");
+    expect(deck).toContain("🎁 福利");
+    expect(deck).toContain("💡 提示词");
+    // 坞的三点菜单里不该再放专家
+    expect(read(DOCK)).not.toContain("👥 专家");
+  });
+
+  it("技能连扩展中心技能页（installed 是「已接入插件与技能」），插件默认自动", () => {
+    expect(deck).toContain("扩展中心 · 已安装");
+    expect(deck).toContain("默认自动");
+    expect(deck).toContain('emit(\'open-hub\', \'installed\')');
+    expect(deck).toContain('emit(\'open-hub\', \'experts\')');
+  });
+
+  it("权限三档直接可见可切（自动允许 / 手动允许 / 完全允许）", () => {
+    expect(deck).toContain("自动允许");
+    expect(deck).toContain("手动允许");
+    expect(deck).toContain("完全允许");
+    expect(deck).toContain("dev.setRunPermission(level)");
+    expect(deck).toContain('id: "manual"');
+    expect(deck).toContain('id: "auto"');
+    expect(deck).toContain('id: "full"');
+  });
+
+  it("项目芯片显示当前项目 + 历史列表可切回", () => {
+    expect(deck).toContain("api.getRecentProjects()");
+    expect(deck).toContain("project.open(r.path)");
+    expect(deck).toContain("当前构建项目");
+    expect(deck).toContain("历史项目");
+  });
+
+  it("手机芯片给的是三件可执行的事（配对页 / 换新码 / 生成 APK）", () => {
+    expect(deck).toContain("🔗 打开配对页");
+    expect(deck).toContain("🔄 换新码");
+    expect(deck).toContain("📦 生成 APK");
+    expect(deck).toContain("/v1/multimodal/pair");
+    expect(deck).toContain("api.buildMobileApk()");
+    // 更多设置仍指路扩展中心手机遥控页
+    expect(deck).toContain('emit(\'open-hub\', \'mobile\')');
+  });
+});
+
+describe("@ 召唤 · 输入即弹列表", () => {
+  const dev = read(DEV);
+
+  it("输入框绑了 @ 检测，选中即插入规范 token", () => {
+    expect(dev).toContain('@input="refreshMention"');
+    expect(dev).toContain("activeMentionToken(before)");
+    expect(dev).toContain("mentionCandidates(before, emp.all, 8)");
+    expect(dev).toContain("function chooseMention");
+    expect(dev).toContain("mentionToken(m)");
+  });
+
+  it("@ 面板打开时方向键/Enter/Esc 归面板，不会把需求发出去", () => {
+    const at = dev.indexOf("function onKeydown");
+    const body = dev.slice(at, at + 900);
+    expect(body).toContain('e.key === "ArrowDown"');
+    expect(body).toContain('e.key === "ArrowUp"');
+    expect(body).toContain("chooseMention(m)");
+    expect(body).toContain('e.key === "Escape"');
+    // 面板处理在前、发送在后：Enter 命中候选就 return
+    expect(body.indexOf("chooseMention(m)")).toBeLessThan(body.indexOf("void send()"));
+  });
+
+  it("没打 @ 时维持原来的自动派活口径", () => {
+    expect(dev).toContain("await useOrchestratorStore().dispatch(finalText)");
+    expect(dev).toContain('finalText.startsWith("@")');
+  });
+
+  it("甲板 @ 芯片把 @ 补到光标处并唤出候选", () => {
+    expect(dev).toContain("function openMentionFromDeck");
+    expect(dev).toContain('@open-mention="openMentionFromDeck"');
+  });
+});
+
+describe("扩展中心接线", () => {
+  it("MainLayout 只保留一条 open-hub，实例仍只有一个", () => {
+    const src = read(LAYOUT);
+    expect(src).toContain('@open-hub="openHubFromDev"');
+    expect(src).toContain("async function openHubFromDev");
+    const hub = src.match(/<ExtensionHub[\s>]/g) ?? [];
+    expect(hub).toHaveLength(1);
+  });
+});

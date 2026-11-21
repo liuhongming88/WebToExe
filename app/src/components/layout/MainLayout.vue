@@ -126,6 +126,20 @@ async function openPromptsHub(origin?: string) {
   extHubRef.value?.focusTab?.("prompts", from);
 }
 /**
+ * 🛠 开发者终端「工具岛」统一入口：甲板上的芯片把「要开扩展中心哪一页」交回这里。
+ * 组件树深处的甲板拿不到 ExtensionHub 实例，只有持实例的 MainLayout 能 focusTab；
+ * 旧的两条专用 emit（open-welfare / open-prompts）已收口成这一条，来源界面名照旧自动判断。
+ */
+async function openHubFromDev(
+  tab: "installed" | "experts" | "discover" | "mobile" | "models" | "mcp" | "prompts" | "token",
+) {
+  showExtension.value = true;
+  // 必须先等一帧：弹层刚置位还没挂载，此刻 focusTab 会打在上一个实例上
+  await nextTick();
+  const origin = kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式";
+  extHubRef.value?.focusTab?.(tab, origin);
+}
+/**
  * 💡 组件已挂载时的请求：控制坞（FloatingDock）点击只是置 store 标志，
  * 而 onMounted 只在冷启动那一刻跑一次——不监听就只能"点了没反应"。
  * 真实机验收抓到过这个哑火，别再改回去。
@@ -1392,10 +1406,7 @@ onBeforeUnmount(() => {
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接）。
                  编程只有这一套：终端流里包含需求 / 思考 / 动作 / 结果，右栏仍是代码预览 + 日志。 -->
             <section v-else-if="dev.enabled" class="dev-center">
-              <DevTerminal
-                @open-welfare="openTokenFromTitle"
-                @open-prompts="openPromptsHub('开发者模式')"
-              />
+              <DevTerminal @open-hub="openHubFromDev" />
             </section>
             <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">
               <RightPanel />
