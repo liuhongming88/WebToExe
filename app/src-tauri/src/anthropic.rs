@@ -398,6 +398,39 @@ pub struct SseTranslator {
     tool_index: std::collections::HashMap<u64, u64>,
     next_tool: u64,
     done: bool,
+    /// message_start 里的 input_tokens（Anthropic 只在开头发一次）
+    input_tokens: u64,
+}
+
+/// 从 Anthropic SSE 行里取用量：`message_start` 带 `message.usage.input_tokens`，
+/// `message_delta` 带 `usage.output_tokens`（累计值）。两处都可能是 0，返回 None 表示这行没用量。
+pub fn sse_usage(line: &str) -> Option<(u64, u64)> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(data).ok()?;
+    let usage = v
+        .get("usage")
+        .or_else(|| v.get("message").and_then(|m| m.get("usage")))?;
+    let input = usage.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+    let output = usage.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+    if input == 0 && output == 0 {
+        return None;
+    }
+    Some((input, output))
+}
+
+/// OpenAI 形状的用量帧（`choices` 空增量 + `usage`），让下游按既有逻辑取数。
+fn usage_frame(input: u64, output: u64) -> String {
+    frame(&json!({
+        "choices": [{"index": 0, "delta": {}, "finish_reason": Value::Null}],
+        "usage": {
+            "prompt_tokens": input,
+            "completion_tokens": output,
+            "total_tokens": input + output,
+        },
+    }))
 }
 
 impl SseTranslator {
@@ -415,6 +448,17 @@ impl SseTranslator {
         let mut out = Vec::new();
         let ty = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match ty {
+            "message_start" => {
+                // 只用它的 input_tokens：Anthropic 的提示词用量只在这里出现一次
+                if let Some(n) = ev
+                    .get("message")
+                    .and_then(|m| m.get("usage"))
+                    .and_then(|u| u.get("input_tokens"))
+                    .and_then(|x| x.as_u64())
+                {
+                    self.input_tokens = n;
+                }
+            }
             "content_block_start" => {
                 let idx = ev.get("index").and_then(|x| x.as_u64()).unwrap_or(0);
                 let block = ev.get("content_block").cloned().unwrap_or_else(|| json!({}));
@@ -497,6 +541,14 @@ impl SseTranslator {
                             "finish_reason": finish,
                         }],
                     })));
+                }
+                // 用量：Anthropic 把 output_tokens（累计）放在 message_delta.usage。
+                // 这里挤一帧 OpenAI 形状的 usage，否则 L6 记账在 Claude 通道上永远拿不到数。
+                if let Some(u) = ev.get("usage") {
+                    let output = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    if output > 0 || self.input_tokens > 0 {
+                        out.push(usage_frame(self.input_tokens, output));
+                    }
                 }
             }
             "message_stop" => {
@@ -656,6 +708,40 @@ mod tests {
         let frames = t.translate(&stop);
         assert_eq!(frames[0], "data: [DONE]\n\n");
         assert!(t.is_done());
+    }
+
+    #[test]
+    fn sse_usage_reads_both_message_start_and_delta() {
+        // 真实 Anthropic 形状：input 只在 message_start，output 在 message_delta
+        let start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":123,\"output_tokens\":1}}}";
+        assert_eq!(sse_usage(start), Some((123, 1)));
+        let delta = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":456}}";
+        assert_eq!(sse_usage(delta), Some((0, 456)));
+        // 没有用量的行不能瞎猜
+        assert_eq!(sse_usage("data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"), None);
+        assert_eq!(sse_usage("event: ping"), None);
+        assert_eq!(sse_usage("data: {\"usage\":{}}"), None);
+    }
+
+    #[test]
+    fn translator_emits_usage_frame_so_ledger_can_count() {
+        let mut t = SseTranslator::new();
+        let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 0}}});
+        assert!(t.translate(&start).is_empty(), "开场只记 input，不该多吐帧");
+        let delta = json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"output_tokens": 50}
+        });
+        let frames = t.translate(&delta);
+        assert_eq!(frames.len(), 2, "一帧 finish_reason + 一帧 usage：{frames:?}");
+        assert!(frames[0].contains("\"finish_reason\":\"stop\""));
+        assert!(frames[1].contains("\"prompt_tokens\":100"), "{}", frames[1]);
+        assert!(frames[1].contains("\"completion_tokens\":50"), "{}", frames[1]);
+        assert!(frames[1].contains("\"total_tokens\":150"), "{}", frames[1]);
+        // 仍以 [DONE] 收尾（不能因为加了 usage 帧就少发 DONE）
+        let stop = json!({"type": "message_stop"});
+        assert_eq!(t.translate(&stop)[0], "data: [DONE]\n\n");
     }
 
     #[test]

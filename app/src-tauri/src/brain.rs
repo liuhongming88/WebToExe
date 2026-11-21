@@ -1563,6 +1563,10 @@ async fn chat_stream_once(
         let mut interrupted: Option<String> = None;
         // 上游 usage：SSE 末端块（`data: {"usage":{...},"choices":[]}`）才有，取最后一次
         let mut usage: Option<crate::kernel::budget::Usage> = None;
+        // Claude 原生通道的用量分散在 message_start（input）与 message_delta（output）两处，
+        // 由 `anthropic::sse_usage` 取，这里各存一份，流结束时归一成 Usage。
+        let mut a_in: u64 = 0;
+        let mut a_out: u64 = 0;
         let mut stream = resp.bytes_stream();
         // —— V6.3 首字/卡顿超时看门狗：任何一次读取都包在 tokio::time::timeout 里 ——
         // 未收到首字 → FIRST_TOKEN_TIMEOUT_MS（15s）；已收到 → 每 chunk 距上次数据
@@ -1589,6 +1593,12 @@ async fn chat_stream_once(
                             if let Some(d) = crate::anthropic::sse_text_delta(&line) {
                                 out.push_str(&d);
                                 on_delta(&d);
+                            }
+                            if let Some((i, o)) = crate::anthropic::sse_usage(&line) {
+                                if i > 0 {
+                                    a_in = i;
+                                }
+                                a_out = a_out.max(o);
                             }
                         } else {
                             if let Some(u) = consume_sse_line(&line, &mut out, on_delta) {
@@ -1626,11 +1636,25 @@ async fn chat_stream_once(
                     out.push_str(&d);
                     on_delta(&d);
                 }
+                if let Some((i, o)) = crate::anthropic::sse_usage(&tail) {
+                    if i > 0 {
+                        a_in = i;
+                    }
+                    a_out = a_out.max(o);
+                }
             } else {
                 if let Some(u) = consume_sse_line(&tail, &mut out, on_delta) {
                     usage = Some(u);
                 }
             }
+        }
+        // Claude 原生通道：把 message_start / message_delta 两处用量归一。
+        // 拿不到就保持 None（账本如实记 0），绝不按字符数估算充数。
+        if anthropic && usage.is_none() && (a_in > 0 || a_out > 0) {
+            usage = Some(crate::kernel::budget::Usage {
+                prompt_tokens: a_in,
+                completion_tokens: a_out,
+            });
         }
         // 断流兜底：已经收到闭合代码块就强行收工，交给调用方提取代码去编译
         if let Some(detail) = interrupted {
