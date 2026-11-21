@@ -533,8 +533,18 @@ async function dispatch() {
       }
       return;
     }
-    const ok = await orchestrator.dispatch(draft.value.trim());
-    if (ok) draft.value = "";
+    // 🎁 儿童模式不去网页里绕：点生成直接走内置免费池网关（免 Key），
+    // 出 HTML 小游戏 → 落盘 → 编译 → 可直接玩；网关不通才退回原网页 RPA 链路。
+    const ok = await agent.fallbackToApi(draft.value.trim(), "儿童模式：内置免费池直出", {
+      force: true,
+      language: "html",
+    });
+    if (ok) {
+      draft.value = "";
+      return;
+    }
+    const ok2 = await orchestrator.dispatch(draft.value.trim());
+    if (ok2) draft.value = "";
   } finally {
     sending.value = false;
   }

@@ -3635,12 +3635,17 @@ export const useAgentStore = defineStore("agent", {
      * API 兜底：网页站点全部失败时，用设置页保存的 OpenAI 兼容接口直接生成代码，
      * 然后沿用原有写盘 → 编译 → 探针闭环。未启用/调用失败时返回 false。
      */
-    async fallbackToApi(requirement: string, reason: string): Promise<boolean> {
+    async fallbackToApi(
+      requirement: string,
+      reason: string,
+      opts?: { force?: boolean; language?: string },
+    ): Promise<boolean> {
       const log = useLogStore();
       const webchat = useWebchatStore();
       const req = requirement.trim();
       if (this.apiFallbackBusy) return false;
-      if (!this.apiFallbackEnabled || !req) {
+      // force=true：儿童模式这类「本来就没有网页可抓」的入口直接走网关，不再卡设置页开关
+      if ((!this.apiFallbackEnabled && !opts?.force) || !req) {
         log.push(
           "SYS",
           this.apiFallbackEnabled ? "需求为空，跳过 API 兜底" : "未启用 API 兜底，流程停止（可在设置页配置副大脑 API）",
@@ -3656,7 +3661,7 @@ export const useAgentStore = defineStore("agent", {
         // 否则副脑按 C++ 生成，儿童模式的 HTML 游戏会被判「没有找到 C++ 代码块」。
         const r = await api.generateViaApi(
           await buildProtocol(req, webchat.currentSite),
-          useSkillsStore().language,
+          opts?.language ?? useSkillsStore().language,
         );
         const code = (r.code ?? "").trim();
         if (!r.ok || !code) {

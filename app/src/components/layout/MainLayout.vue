@@ -73,11 +73,6 @@ const router = useRouter();
 
 // 扩展中心 Popover 显隐（侧边栏「扩展中心」按钮切换，v-model:visible 受控）
 const showExtension = ref(false);
-/**
- * 中栏工作区：编程=开发者终端，终端里同屏挂 终端 / 思考轨迹 / 任务日志 三面。
- * 默认停在「终端」，思考与日志常驻但在后台（不显示也在跑），点页签才拉出来看，不另开板块。
- */
-const devPane = ref<"term" | "trace" | "log">("term");
 // V8.0 顶栏快捷入口：扩展中心组件实例 ref（TitleBar 📱 点击时定位【手机遥控】Tab）
 const extHubRef = ref<InstanceType<typeof ExtensionHub> | null>(null);
 /** TitleBar 📱：打开扩展中心并直达【手机遥控】Tab（等一帧，确保弹层已渲染可切 Tab） */
@@ -1366,35 +1361,12 @@ onBeforeUnmount(() => {
               <KidHome @open-welfare="openTokenFromKid" />
             </section>
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接）。
-                 终端就是一整套编程：思考轨迹 / 任务日志原本在跑，这里只做页签切换，
-                 默认停在终端，点「思考轨迹 / 任务日志」才拉出来看，不另开板块。 -->
+                 编程只有这一套：终端流里包含需求 / 思考 / 动作 / 结果，右栏仍是代码预览 + 日志。 -->
             <section v-else-if="dev.enabled" class="dev-center">
-              <nav class="dev-tabs" aria-label="中栏工作区切换">
-                <button
-                  class="dev-tab"
-                  :class="{ on: devPane === 'term' }"
-                  @click="devPane = 'term'"
-                >⌨ 终端</button>
-                <button
-                  class="dev-tab"
-                  :class="{ on: devPane === 'trace' }"
-                  @click="devPane = 'trace'"
-                >🧠 思考轨迹</button>
-                <button
-                  class="dev-tab"
-                  :class="{ on: devPane === 'log' }"
-                  @click="devPane = 'log'"
-                >📋 任务日志</button>
-              </nav>
               <DevTerminal
-                v-show="devPane === 'term'"
                 @open-welfare="openTokenFromTitle"
                 @open-prompts="openPromptsHub('开发者模式')"
               />
-              <div v-show="devPane !== 'term'" class="dev-pane">
-                <TraceTimeline v-show="devPane === 'trace'" />
-                <AgentLog v-show="devPane === 'log'" />
-              </div>
             </section>
             <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">
               <RightPanel />
@@ -2117,26 +2089,6 @@ onBeforeUnmount(() => {
 .bc-mention-enter-from, .bc-mention-leave-to { opacity: 0; transform: translateY(4px); }
 /* 🚀 开发者模式 API 终端：占满中栏 */
 .dev-center { flex: 1; min-height: 0; display: flex; flex-direction: column; min-width: 0; }
-/* 中栏工作区页签：终端 / 思考轨迹 / 任务日志（同一块地方切面，不新开板块） */
-.dev-tabs {
-  flex-shrink: 0; display: flex; align-items: center; gap: 4px;
-  padding: 6px 10px 5px;
-  border-bottom: 1px solid var(--border-color);
-}
-.dev-tab {
-  height: 24px; padding: 0 10px;
-  border-radius: 999px; border: 1px solid transparent;
-  background: transparent; color: var(--text-dim, #9aa7b8);
-  font-size: 11px; line-height: 1; cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-.dev-tab:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-color); }
-.dev-tab.on {
-  background: rgba(91, 157, 255, 0.16);
-  border-color: rgba(91, 157, 255, 0.5);
-  color: #dce8ff;
-}
-.dev-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 右栏代码区：自适应占满除日志抽屉外的高度 */
 .right-code { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; z-index: 3; }
 
