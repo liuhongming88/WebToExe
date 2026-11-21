@@ -14,6 +14,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// 账本滚动阈值（L6 P1）：超过字节上限才触发一次重写，避免每条 append 都 O(n) 读全文件。
+const MAX_LEDGER_BYTES: u64 = 4 * 1024 * 1024;
+/// 单文件记录数上限：超过后滚动，只保留最近一半。
+const MAX_LEDGER_RECORDS: usize = 2000;
+
 /// 一条任务记录
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,7 +65,7 @@ impl TaskLedger {
         &self.path
     }
 
-    /// 追加一条记录（父目录不存在则创建）
+    /// 追加一条记录（父目录不存在则创建）；追加后按字节/条数阈值滚动，防止无限增长。
     pub fn append(&self, rec: &TaskRecord) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
@@ -73,11 +78,12 @@ impl TaskLedger {
             .open(&self.path)?;
         f.write_all(line.as_bytes())?;
         f.write_all(b"\n")?;
-        Ok(())
+        drop(f);
+        self.maybe_rotate()
     }
 
-    /// 读取最近 n 条（按写入顺序，旧 → 新）。坏行跳过，不影响其它记录。
-    pub fn recent(&self, n: usize) -> Vec<TaskRecord> {
+    /// 读取全部记录（坏行跳过，不影响其它记录）。滚动重写也复用它。
+    fn read_all(&self) -> Vec<TaskRecord> {
         let Ok(f) = fs::File::open(&self.path) else {
             return Vec::new();
         };
@@ -92,6 +98,46 @@ impl TaskLedger {
                 all.push(rec);
             }
         }
+        all
+    }
+
+    /// 滚动：只在字节超限时才读全文件判断，避免高频小账本无谓重写。
+    /// 触发条件：文件 > max_bytes 且记录数 > max_records。
+    /// 策略：保留最近一半，先写临时文件再 rename，掉电不产生半截账本。
+    fn maybe_rotate(&self) -> std::io::Result<()> {
+        self.maybe_rotate_with(MAX_LEDGER_BYTES, MAX_LEDGER_RECORDS)
+    }
+
+    /// 滚动核心逻辑（阈值参数化，便于小阈值单测）。
+    fn maybe_rotate_with(&self, max_bytes: u64, max_records: usize) -> std::io::Result<()> {
+        let Ok(meta) = fs::metadata(&self.path) else {
+            return Ok(());
+        };
+        if meta.len() <= max_bytes {
+            return Ok(());
+        }
+        let all = self.read_all();
+        if all.len() <= max_records {
+            return Ok(());
+        }
+        let keep = all.len() / 2;
+        let kept = &all[all.len() - keep..];
+        let tmp = self.path.with_extension("jsonl.tmp");
+        {
+            let mut f = fs::File::create(&tmp)?;
+            for rec in kept {
+                let line = serde_json::to_string(rec)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                f.write_all(line.as_bytes())?;
+                f.write_all(b"\n")?;
+            }
+        }
+        fs::rename(&tmp, &self.path)
+    }
+
+    /// 读取最近 n 条（按写入顺序，旧 → 新）。坏行跳过，不影响其它记录。
+    pub fn recent(&self, n: usize) -> Vec<TaskRecord> {
+        let mut all = self.read_all();
         let start = all.len().saturating_sub(n);
         all.split_off(start)
     }
@@ -166,5 +212,27 @@ mod tests {
         let l = TaskLedger::new(std::env::temp_dir().join("wte-ledger-does-not-exist.jsonl"));
         assert!(l.recent(5).is_empty());
         assert_eq!(l.fail_rate("low", 5), None);
+    }
+
+    #[test]
+    fn rotate_keeps_recent_half_when_over_threshold() {
+        let p = std::env::temp_dir().join(format!("wte-ledger-rotate-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&p);
+        let l = TaskLedger::new(&p);
+        // 写入 20 条（每条都很小），用极小字节阈值触发滚动
+        for i in 0..20 {
+            l.append(&rec(&format!("t{i}"), "low", i % 2 == 0)).unwrap();
+        }
+        // 小阈值：只要文件非空即超字节上限，记录数 20 > 6 也满足
+        l.maybe_rotate_with(1, 6).unwrap();
+        let all = l.read_all();
+        assert_eq!(all.len(), 10, "滚动后应只保留最近一半");
+        assert_eq!(all[0].task_id, "t10", "保留的是最近的一半（旧 t0..t9 被滚掉）");
+        assert_eq!(all[9].task_id, "t19");
+        // 滚动后 append 仍正常（临时文件已 rename，不残留 tmp）
+        l.append(&rec("after", "low", true)).unwrap();
+        assert_eq!(l.read_all().len(), 11);
+        assert!(!p.with_extension("jsonl.tmp").exists(), "滚动临时文件必须被 rename 清理");
+        let _ = fs::remove_file(&p);
     }
 }
