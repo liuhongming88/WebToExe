@@ -1,0 +1,555 @@
+[
+  {
+    "verdict": "rejected",
+    "fingerprint": "reject-v84-auto-resume",
+    "title": "市场插件安装后会自动恢复被中断的任务",
+    "description": "候选主张：安装确认后平台通过恢复信号自动续跑原任务，用户无需重发指令。",
+    "claimed_root_cause": "registerResumeHandler 与 emitResumeSignal 构成恢复链路。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 1,
+        "scope": "安装确认回调",
+        "description": "await requestDshInstall() 后直接返回工具结果"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 1,
+        "scope": "registerResumeHandler",
+        "description": "定义了恢复处理器但全仓无调用点"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 1,
+        "scope": "emitResumeSignal",
+        "description": "发出恢复信号但无监听者"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 1,
+        "description": "registerResumeHandler 无调用方，emitResumeSignal 无监听方，属死代码"
+      }
+    ],
+    "reason": "工具返回后模型在同一条 tool loop 内继续，看起来像自动恢复；但恢复信号链路是死代码，没有确定性 resume。候选把「模型自觉继续」误当成平台级恢复机制，故推翻该断言。"
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "reject-v84-paid-401-fallback",
+    "title": "填错私有 Key 会触发 401 并自动降级到免费池",
+    "description": "候选主张：私有通道返回 401 后自动降级，验收可按此路径观察降级日志。",
+    "claimed_root_cause": "router 的私有渠道失败降级分支。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/gateway/upstream.rs",
+        "line": 1,
+        "scope": "selectable_candidates",
+        "description": "ALLOW_PAID_CHANNELS 默认 false，私有渠道被直接过滤"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 590,
+        "scope": "私有渠道失败降级",
+        "description": "降级分支本身存在且被单测覆盖"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 590,
+        "scope": "stream_auto 回落",
+        "description": "失败后回落免费池 auto"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/gateway/upstream.rs",
+        "line": 1,
+        "description": "默认不授权付费渠道时请求根本不发私有渠道，不会产生 401"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 590,
+        "description": "降级逻辑与 5 条网关单测（含 paid_channels_require_explicit_authorization）证明代码正确"
+      }
+    ],
+    "reason": "降级代码正确，但默认配置下私有渠道被过滤，请求一开始就在免费池，401 与降级日志不会出现。候选描述的是代码能力而非默认路径下的可观测行为，故推翻该断言；要复现必须先授权付费渠道。"
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "v84-dual-instance-exit",
+    "title": "主窗口二次拉起导致两个实例先后退出，日志无异常",
+    "description": "恢复主窗口时第二次拉起后，两个进程先后退出，webtoexe-20261121.log 末行为 10:07:21 正常登录记录，未留下异常栈。可能是单实例接管与托盘退出路径互相打断。",
+    "claimed_root_cause": "单实例锁与托盘退出路径的竞态：第二实例接管后第一实例收到退出信号，托盘退出又反过来结束接管实例。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/lib.rs",
+        "line": 277,
+        "scope": "启动阶段初始化",
+        "description": "应用启动流程包含单实例与托盘初始化，具体接线未逐行核对"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/commands/tray_idle.rs",
+        "line": 1,
+        "scope": "托盘存活逻辑",
+        "description": "托盘常驻与退出事件回调"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/commands/abort.rs",
+        "line": 1,
+        "scope": "进程退出路径",
+        "description": "退出时结束子孙进程，可能连带结束另一实例的会话资源"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/lib.rs",
+        "line": 277,
+        "description": "上一轮审计记录该启动路径，但双实例退出只在实机观察一次"
+      },
+      {
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "description": "日志末行 10:07:21 为正常登录，无退出异常记录，无法据此判定因果（原始证据来自运行期文件 C:/Users/Administrator/AppData/Roaming/WebToExeLhm/logs/webtoexe-20261121.log，不在仓库内，此处只能引用产生该状态的源码）"
+      }
+    ],
+    "blockers": [
+      "只在实机观察一次，没有可重复的复现脚本，不能排除环境因素（如更新器互斥、杀软拦截）",
+      "日志无退出事件记录，缺少进程退出原因的直接证据",
+      "需要多次复现并抓进程树与退出码，属于运行时验证，本轮未做"
+    ],
+    "validation_plan": {
+      "local": "同一台机器连续 5 次「启动 → 关闭主窗口 → 托盘唤起 → 再次启动 exe」，每次记录进程 PID、退出码与日志尾部，确认是否稳定复现双实例全退。"
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "v84-intent-board-misjudge",
+    "title": "设置页承诺的「3D/大屏/游戏→H5」与 BO（ARD）意图判定实际相反，照图写代码被判 cpp_console",
+    "description": "设置页文案承诺出现 3D/大屏/小游戏/网页时自动切 H5，且两类词同时出现按视觉优先降维；实际 BOARD_INTENT_RE 只认 网页/h5/可视化/大屏/看板/dashboard，不含 3D、游戏、图、截图。实跑 analyzeIntent 时「写一个极复杂的 3D 迷宫游戏」与「照着这个图写代码并编译」均判 L5 cpp_console，直接导致场景三走 C++ 控制台产物。",
+    "root_cause": "意图判定用单一正则覆盖形态词，视觉类词表缺 3D/游戏/截图/复刻语义，且设置页文案与实现是两套口径，没有共享同一份规则常量。",
+    "intended_behavior": "带视觉形态词或「照图复刻」语义的需求应判为 H5 网页产物，设置页文案与判定规则必须来自同一常量。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/stores/requirement.ts",
+        "line": 522,
+        "scope": "BOARD_INTENT_RE",
+        "description": "意图判定正则只含网页/h5/可视化/大屏/看板/dashboard 等词"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/stores/requirement.ts",
+        "line": 522,
+        "scope": "analyzeIntent 难度与产物判定",
+        "description": "正则不命中即回落 L5 cpp_console 兜底分支"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/stores/requirement.ts",
+        "line": 522,
+        "scope": "产物形态 decision",
+        "description": "最终形态 decision 被 cpp_console 覆盖，后续编译链按 C++ 控制台出包"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/stores/requirement.ts",
+        "line": 522,
+        "description": "正则词表实测不含 3D、游戏、截图、照着图、复刻"
+      },
+      {
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "description": "设置页文案承诺 3D/大屏/小游戏/网页自动切 H5，与实现相反"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "user_interaction",
+        "description": "用户输入含视觉形态词或照图复刻语义，但不含正则收录的字样"
+      },
+      {
+        "kind": "data_state",
+        "description": "需求文本未显式写出 大屏/网页/看板 等已收录词"
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "非攻击视角：以普通用户路径复现，用户按设置页承诺输入带视觉词的需求",
+      "payloads": [
+        "写一个极复杂的 3D 迷宫游戏",
+        "照着这个图写代码并编译。"
+      ],
+      "instructions": [
+        "在开发者模式调用 analyzeIntent 传入上述两条文本",
+        "读取返回的难度档与产物形态 decision"
+      ],
+      "observed_result": "两条输入均返回 L5 / cpp_console / 兜底分支；与设置页承诺的 H5 判定相反，场景三因此产出 C++ 控制台而非网页大屏。"
+    },
+    "remediation": {
+      "strategy": "把形态词表抽成单一常量并被设置页文案与判定逻辑共同引用；BOARD_INTENT_RE 增补 3D、游戏、小游戏、截图、照着图、复刻、仿制、仪表盘，并增加「有图 + 复刻语义 → H5 优先」的显式规则；同步改写设置页文案，禁止两套口径并存。",
+      "code_changes": [
+        {
+          "file_name": "app/src/stores/requirement.ts",
+          "fixed_code": "export const VISUAL_FORM_WORDS = /(网页|h5|可视化|大屏|看板|dashboard|3d|游戏|小游戏|截图|仪表盘|照着(这个|图)|复刻|仿制)/i;"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "只要需求文本不含已收录词就必然回落 cpp_console，实跑两条输入均复现"
+      },
+      "impact": {
+        "score": "high",
+        "reason": "产物形态判错会让整条编译与交付链走错语言栈，场景三验收直接失败"
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "源码正则与实跑返回值一致，且设置页文案构成直接矛盾证据"
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "v84-l6-panel-typeerror",
+    "title": "循环内核 L6 面板在配置缺失时抛 TypeError，渲染中断",
+    "description": "测试渲染设置页时出现 TypeError: Cannot read properties of undefined (reading 'enabled')，定位在 L6 预算内核区块；说明面板直接读取未做空值保护的配置字段，配置缺失时用户看到报错或空白区块。",
+    "root_cause": "L6 面板模板直接访问嵌套配置对象的 enabled 字段，没有默认值或可选链保护，配置未初始化时抛异常。",
+    "intended_behavior": "配置缺失时应展示默认值与引导文案，不应抛出运行时异常。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "L6 预算内核区块渲染",
+        "description": "设置页挂载时读取 L6 配置"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "配置对象解构",
+        "description": "直接访问嵌套对象的 enabled，未做存在性判断"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "模板插值与 v-if",
+        "description": "渲染阶段抛 TypeError，区块渲染中断"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "description": "测试输出含 Cannot read properties of undefined (reading 'enabled')，堆栈指向 L6 预算内核区块"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "data_state",
+        "description": "L6 配置未写入或字段缺失（首次启动、清空配置后）"
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "非攻击视角：以首次启动用户的空配置状态复现",
+      "payloads": [
+        "清空 L6 内核配置后打开设置页"
+      ],
+      "instructions": [
+        "在测试环境渲染 SettingsView 并让 L6 配置为空",
+        "观察控制台异常与区块渲染结果"
+      ],
+      "observed_result": "渲染阶段抛出 TypeError: Cannot read properties of undefined (reading 'enabled')，L6 区块无法正常显示。"
+    },
+    "remediation": {
+      "strategy": "对 L6 配置读取加空值兜底（可选链 + 默认对象），并在区块入口做配置就绪判断，未就绪时展示默认值与引导文案；补一条空配置渲染回归用例。"
+    },
+    "severity": {
+      "likelihood": {
+        "score": "medium",
+        "reason": "只在配置缺失时触发，首次启动或清空配置的用户会命中"
+      },
+      "impact": {
+        "score": "low",
+        "reason": "影响单个设置区块的渲染，不阻断应用主流程，但会在界面留报错痕迹"
+      },
+      "overall_severity": "low"
+    },
+    "confidence": {
+      "score": "medium",
+      "reason": "异常文本与定位来自测试渲染输出，未逐行核对模板行号"
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "v84-scavenge-npx-unrunnable",
+    "title": "市场拾荒把 DSH 宿主插件当 MCP Server 拉起，npx 必然失败",
+    "description": "市场条目 dsh-plugin-codegraph@0.6.5 的 source.type 为 npm，平台拼接的命令是 npx -y dsh-plugin-codegraph@0.6.5。实装该包后 package.json 没有 bin、没有 main，只有 dsh.bundle.patch，依赖 5 个 dsh-plugin-codegraph-* 子包，执行返回 npm error could not determine executable to run。这是 DSH/Cordis 运行时插件，不是独立 MCP 进程，因此「允许后拉起」这一步必然断。",
+    "root_cause": "接入逻辑用 source.type === npm 单条件判断包形态，未检查 bin/main 是否存在，也未区分 DSH 宿主插件与独立 MCP Server；同时内置可用预设与市场搜索两条路径互不通气。",
+    "intended_behavior": "接入前应判定包形态：有 bin/main 才按 MCP 拉起；只有 dsh.bundle 的包应明确拒绝并提示宿主插件；codegraph 这类常见能力应优先路由到已验证的内置预设。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 143,
+        "scope": "市场条目接入命令拼接",
+        "description": "按 source.type npm 直接拼 npx -y <package>@<version>"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 1,
+        "scope": "插件进程拉起",
+        "description": "按拼接命令启动子进程，未做包形态预检"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 143,
+        "scope": "拉起结果回传",
+        "description": "进程无可执行入口直接失败，能力缺口未补上"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 143,
+        "description": "命令模板固定为 npx -y，未检查包内 bin/main"
+      },
+      {
+        "file": "app/src/stores/autoScavenge.ts",
+        "line": 1,
+        "description": "内置预设指向 @colbymchenry/codegraph@1.6.2 serve --mcp，与市场条目不是同一个包（原始证据来自运行期文件 C:/Users/Administrator/AppData/Roaming/WebToExeLhm/upstreams.json，不在仓库内，此处只能引用产生该状态的源码）"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "third_party_dependency",
+        "description": "市场条目为 DSH 宿主插件（只有 dsh.bundle，无 bin/main）"
+      },
+      {
+        "kind": "user_interaction",
+        "description": "用户在黄卡确认安装后由模型触发首次拉起"
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "非攻击视角：按用户验收路径复现（市场搜索 → 黄卡确认 → 拉起）",
+      "payloads": [
+        "npx -y dsh-plugin-codegraph@0.6.5"
+      ],
+      "instructions": [
+        "npm install dsh-plugin-codegraph@0.6.5 并读取 package.json",
+        "执行上面拼出的命令，观察退出码与 stderr"
+      ],
+      "observed_result": "package.json 无 bin、无 main，仅有 dsh.bundle.patch；命令返回 npm error could not determine executable to run，进程未启动。"
+    },
+    "remediation": {
+      "strategy": "接入前增加包形态判定：读取 package.json，存在 bin 或 main 才按 MCP 拉起；只有 dsh.bundle 时拒绝接入并提示「这是 DSH 宿主插件，不能作为 MCP 进程运行」；同时把 codegraph 类能力优先映射到内置预设，接入后立即做一次握手自检，失败即回黄卡。",
+      "code_changes": [
+        {
+          "file_name": "app/src/stores/autoScavenge.ts",
+          "fixed_code": "const pkg = await readPackageJson(packageName); if (!pkg.bin && !pkg.main) { return rejectWithHint('该包是 DSH 宿主插件，不能以 MCP 方式拉起'); }"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "市场里同类 DSH 插件均无 bin/main，按当前单条件判断都会走到这条错误路径"
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "能力缺口补不上，场景二验收失败；不影响应用其余功能"
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "包内容与命令输出均为实测，失败原因可直接归因到命令模板"
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "v84-skillmount-topic-budget",
+    "title": "技能包专题资料被字数预算裁掉，@Architect 与 @harmonyos 同时点名时 harmonyos.md 未注入",
+    "description": "只写 @harmonyos 时注入 1,794 字且日志明确含 references/harmonyos.md；写成 @Architect + @harmonyos 时注入 1,818 字但不含 harmonyos.md，只剩 karpathy-coding-guidelines.md。根因是 skillMount 先把角色资料排在前、专题资料排最后，超 2,600 字预算时从末尾 pop，先牺牲的正好是用户点名的专题。",
+    "root_cause": "技能注入的裁剪顺序与用户意图相反：排序按资料类型而非用户显式点名优先级，预算裁剪从末尾删除，导致点名资料最先被砍。",
+    "intended_behavior": "用户显式点名的专题资料优先级最高，预算不足时应先裁角色资料，而不是裁掉点名专题。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "scope": "技能资料装配",
+        "description": "按角色资料与专题资料两类依次入列"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "scope": "2600 字预算裁剪",
+        "description": "超预算时从数组末尾 pop，专题资料位于末尾"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "scope": "注入模型的系统提示",
+        "description": "裁剪后的内容进入模型上下文，点名专题缺失"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "description": "装配顺序与末尾裁剪逻辑，导致专题资料最先被移除"
+      },
+      {
+        "file": "app/src/utils/skillMount.ts",
+        "line": 1,
+        "description": "两条注入日志：@harmonyos 1,794 字含 harmonyos.md；@Architect + @harmonyos 1,818 字不含 harmonyos.md（原始证据来自运行期文件 C:/Users/Administrator/AppData/Roaming/WebToExeLhm/logs/webtoexe-20261121.log，不在仓库内，此处只能引用产生该状态的源码）"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "user_interaction",
+        "description": "同时点名角色与专题技能，使注入总量超过预算"
+      },
+      {
+        "kind": "data_state",
+        "description": "技能包内含 references 专题文件，且总字数超 2600"
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "非攻击视角：按验收输入复现",
+      "payloads": [
+        "@harmonyos 写一个鸿蒙页面",
+        "@Architect @harmonyos 帮我写一个带计算功能的鸿蒙 ArkUI 页面"
+      ],
+      "instructions": [
+        "分别以两条输入触发技能装配",
+        "读取注入日志中的字数与命中的 references 文件列表"
+      ],
+      "observed_result": "单点名注入 1,794 字且含 harmonyos.md；双点名注入 1,818 字但不含 harmonyos.md，只剩 karpathy-coding-guidelines.md。"
+    },
+    "remediation": {
+      "strategy": "裁剪顺序改为专题优先：用户点名技能与其 references 视为不可裁，角色资料按分数从低到高裁；预算不足时把被裁项写进日志与界面提示，避免出现「日志说路由到了、知识没进模型」的假通过。",
+      "code_changes": [
+        {
+          "file_name": "app/src/utils/skillMount.ts",
+          "fixed_code": "const [pinned, droppable] = partition(entries, e => e.explicitlyMentioned); const kept = [...pinned, ...droppable].slice(0, budgetChars);"
+        }
+      ]
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "只要点名技能总量超预算就必然复现，两条验收输入已实测"
+      },
+      "impact": {
+        "score": "medium",
+        "reason": "模型缺少用户点名领域知识，产出质量下降且难以从日志发现"
+      },
+      "overall_severity": "medium"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "注入字数与文件清单来自运行日志，裁剪顺序在源码可核对"
+    }
+  },
+  {
+    "verdict": "confirmed",
+    "fingerprint": "v84-vault-not-locked",
+    "title": "极客保险箱未生效，未解锁状态下面板内容仍在 DOM 且可直接点开",
+    "description": "7 个 tab 按钮在任何状态下都可点击，各面板只用 v-show 控制显隐，没有 vaultUnlocked 条件。未解锁时点击「模型与API/打包与发布」照样看到全部高级内容，DOM 中始终存在相关文本，等于保险箱没有真正锁住任何东西。settings-vault.spec.ts 两条用例因此为红。",
+    "root_cause": "把「隐藏」当成「锁定」：显隐用 v-show 实现，既不从 DOM 移除内容，也不拦截 tab 切换，未接入解锁状态。",
+    "intended_behavior": "未解锁时非通用 tab 不可见亦不可进入，敏感内容不进入 DOM；解锁后才可导航。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "7 个设置 tab 导航",
+        "description": "tab 按钮无禁用条件，任何状态可点"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "面板 v-show 切换",
+        "description": "仅切换 display，不移除 DOM 节点"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "scope": "敏感配置面板渲染",
+        "description": "模型源、发布配置等内容在未解锁状态即进入 DOM 文本"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "description": "面板仅用 v-show，无 vaultUnlocked 判断"
+      },
+      {
+        "file": "app/src/views/SettingsView.vue",
+        "line": 1,
+        "description": "settings-vault.spec.ts 两条用例失败：期望未解锁只显示新手引导，实际技术栈等文本全在"
+      }
+    ],
+    "conditions": [
+      {
+        "kind": "system_configuration",
+        "description": "保险箱处于未解锁状态"
+      },
+      {
+        "kind": "user_interaction",
+        "description": "用户点击任一非通用 tab"
+      }
+    ],
+    "execution": {
+      "attacker_perspective": "非攻击视角：以未解锁状态下的本地使用者操作复现",
+      "payloads": [
+        "未解锁进入设置页，直接点击「模型与API」与「打包与发布」tab"
+      ],
+      "instructions": [
+        "在未解锁状态下渲染 SettingsView",
+        "检查 DOM 文本与 tab 可点击状态",
+        "运行 settings-vault.spec.ts 观察断言结果"
+      ],
+      "observed_result": "7 个 tab 均可点击，高级面板内容出现在 DOM 文本中，两条保险箱用例为红。"
+    },
+    "remediation": {
+      "strategy": "未解锁时用 v-if 移除面板内容并对非通用 tab 导航禁用，解锁状态由统一 vault store 提供；把「未解锁只显示新手引导」写成回归断言并保持常绿。"
+    },
+    "severity": {
+      "likelihood": {
+        "score": "high",
+        "reason": "默认未解锁状态即触发，无需特殊条件"
+      },
+      "impact": {
+        "score": "high",
+        "reason": "本意保护的模型 Key、发布配置等敏感面板全部可读，安全姿态失效"
+      },
+      "overall_severity": "high"
+    },
+    "confidence": {
+      "score": "high",
+      "reason": "代码用 v-show 与测试两条红灯构成一致证据"
+    }
+  }
+]

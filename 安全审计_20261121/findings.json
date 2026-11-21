@@ -1,0 +1,349 @@
+[
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "gateway-info-endpoints-unauth",
+    "title": "/v1/models、/v1/usage、/v1/provider-health 在局域网内无鉴权可读",
+    "description": "这三个 GET 端点不校验凭据，返回免费模型池目录（含上游模型 id 与描述）、当日配额用量与剩余额度、各免费渠道的健康度/成功率/延迟/频控用量。信息敏感度低于控制面凭据，但会把本机上游构成与额度状态暴露给同网段任意设备，属于可利用的侦察面。",
+    "claimed_root_cause": "只给 chat/completions 加了鉴权，把看板类只读端点当成无害信息，留在同一未鉴权路由组。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 472,
+        "scope": "models handler",
+        "description": "遍历 catalog::pool() 输出模型 id/名称/描述，函数签名无 headers，结构上不可能做鉴权"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 410,
+        "scope": "usage handler",
+        "description": "直接读 quota 状态返回当日请求数与剩余额度"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 430,
+        "scope": "provider_health handler",
+        "description": "返回各渠道健康度、延迟 EMA 与频控快照"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 120,
+        "scope": "remote_guard",
+        "description": "私网来源被判可信后直接放行，不再要求 allow_remote 开关"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 415,
+        "scope": "usage Json 响应体",
+        "description": "把配额与环境信息序列化后返回给未鉴权调用方"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 508,
+        "description": "只有 chat_completions 调用 check_auth，上述三个 handler 无等价校验，形成同组内鉴权不一致"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/remote_access.rs",
+        "line": 80,
+        "description": "is_trusted_ip 把 192.168/10/172.16 与 100.64/10 全部判为可信"
+      }
+    ],
+    "blockers": [
+      "无沙箱环境，不能启动网关实测匿名读取返回体",
+      "暴露程度取决于运行期 upstreams.json 是否含私有渠道标识，该配置只能在运行态读取"
+    ],
+    "validation_plan": {
+      "local": "隔离虚拟机启动网关，从同网段匿名请求三个端点，记录返回体是否含真实上游标识与额度数值。"
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "gateway-market-unauth-install",
+    "title": "无鉴权的 /api/market/download/:id 可被局域网任意主机触发插件落盘安装",
+    "description": "GET /api/market/download/:id 不校验 Authorization，作用是把远端 ZIP 下载到临时文件、校验 SHA256 后解压进插件目录。SHA256 与下载地址来自清单，攻击者不能换包，但可以任意触发状态变更：反复下载、覆盖安装、占满磁盘，或把清单里的插件在用户不知情时装进 plugins 目录。是否升级为代码执行取决于已安装插件何时被运行。",
+    "claimed_root_cause": "把市场安装当成纯前端动作暴露在同一网关路由上，未区分读端点与写端点，写端点沿用了局域网可信即放行的判定。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 96,
+        "scope": "route /api/market/download/:id",
+        "description": "挂在未鉴权的 market 路由组，交给 market_download 处理"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 172,
+        "scope": "market_download",
+        "description": "按 id 查清单条目后直接下载并写临时文件，无调用方校验"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 204,
+        "scope": "SHA256 比对",
+        "description": "包内容被固定为清单条目，攻击者无法投递任意 payload，但比对通过后继续安装"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 213,
+        "scope": "临时文件落盘",
+        "description": "随机 UUID 命名的临时 ZIP 写入系统 temp"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 217,
+        "scope": "install_zip_to",
+        "description": "解压到 plugins 目录并原子移入，产生持久化状态变更"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 204,
+        "description": "SHA256 不一致即返回 400 丢弃，说明内容来源受控"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/market.rs",
+        "line": 217,
+        "description": "安装路径固定为 plugins_dir()，不是任意写路径"
+      }
+    ],
+    "blockers": [
+      "无沙箱，不能真实触发下载与安装来观测磁盘与插件目录变化",
+      "插件安装后是否自动执行（plugin_runtime 启动即拉起还是需用户启用）尚未在源码层确认",
+      "市场清单能否在运行期被远端更新，决定攻击者能否选择装哪个包"
+    ],
+    "validation_plan": {
+      "local": "断网虚拟机把清单指向本地 HTTP 服务（内容与 SHA 自洽），从第二台主机请求下载端点，比对 plugins 目录前后差异并确认是否有插件进程被拉起。",
+      "deployment": "给写端点加 Bearer 或改用 IPC 专用通道，复测同网段请求是否 401。"
+    }
+  },
+  {
+    "verdict": "needs_validation",
+    "fingerprint": "gateway-pair-unauth-lan",
+    "title": "局域网内任意主机可无鉴权领取一次性配对码，进而接管 /v1/ws 任务通道",
+    "description": "内嵌网关固定绑定 0.0.0.0，remote_access 把 RFC1918 私网判为可信来源、无需打开允许公网访问开关即放行。GET /v1/multimodal/pair 与 GET /v1/multimodal 在 handler 内不校验 Authorization，直接调用 gen_pair_token 生成一次性配对码并明文返回（页面版还会渲染进 HTML）。配对码只受同 IP 每分钟 5 次频控，与调用方身份无关。因此同网段任何设备无需知道动态 token 或外部 Key，即可取码进入 /v1/ws，以 task:start 帧驱动本机任务派发（主脑桥已安装时走真实 orchestrator，未安装时走 g++ 编译分支）。",
+    "claimed_root_cause": "配对码签发被当成同一 WiFi 内设备天然可信的入网点，签发接口本身无调用方鉴权；网络层可信判定只覆盖 IP 段归属、不覆盖设备身份，两者叠加后配对码成了局域网内公开可取的控制面凭据。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/gateway/mod.rs",
+        "line": 286,
+        "scope": "TcpListener::bind((\"0.0.0.0\", candidate))",
+        "description": "网关监听全网卡，同网段设备可直接建立 TCP 连接"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 252,
+        "scope": "multimodal_pair handler",
+        "description": "无 Authorization 校验，直接 gen_pair_token 并以 JSON 返回 token/expiresAt/url/ws"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/remote_access.rs",
+        "line": 80,
+        "scope": "is_trusted_ip",
+        "description": "私网与 Tailscale 段判为可信，remote_guard 不再要求 allow_remote 开关"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 128,
+        "scope": "consume_pair_token",
+        "description": "配对码一次性消费后建立会话，后续 task:start 帧进入 dispatcher"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 457,
+        "scope": "CommandDispatcher for InMemoryDispatcher",
+        "description": "task:start 优先走 ORCH_BRIDGE 的真实 orchestrator，其次 spawn_coder_build（本机 g++ 编译），prompt 完全取自 WS 帧 payload"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 252,
+        "description": "函数签名只有 State，取不到 headers，结构上不可能做凭据校验；返回体含 token 与 ws 地址"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/router.rs",
+        "line": 145,
+        "description": "remote_guard 对 /v1/multimodal* 仅追加 pair_rate_ok(ip)，是频控而非身份认证"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/remote_access.rs",
+        "line": 10,
+        "description": "模块注释明写开关关闭时局域网与 Tailscale 仍然可用，只有非可信来源被拒绝"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 461,
+        "description": "task:start 的 prompt 取自 payload.get(\"prompt\")，无来源校验即交给 bridge 或编译分支"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 446,
+        "description": "install_orchestrator_bridge 由启动阶段安装真实主脑桥，安装后 WS 任务进入真实编排循环"
+      }
+    ],
+    "blockers": [
+      "本机无操作系统级沙箱（无断网、无只读目标、无资源限额），按 skill 规则不得执行目标程序，无法真实启动监听、取码、建立 WS 会话并观察派发结果",
+      "skill 禁止探测线上或共享端点，本机 8787 网关属真实运行环境，不能作为验证靶场",
+      "杀伤面取决于运行期是否安装 orchestrator 桥及其权限边界，只能由运行时观测确认"
+    ],
+    "validation_plan": {
+      "local": "一次性断网虚拟机内构建该分支，仅监听 127.0.0.1 与隔离 host-only 网段；从同网段第二台虚拟主机 GET /v1/multimodal/pair 取码，建立 /v1/ws 发送 task:start（prompt 只含无副作用常量），观察是否返回 task_ack 与 stream 帧、是否拉起 g++ 子进程，全程抓包与进程树留证。",
+      "deployment": "在受控环境提供配对码必须本机 UI 显式确认或签发需 Bearer 的开关，观察开启后同网段无凭据请求是否 401。"
+    }
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "reject-markdown-xss-llm-output",
+    "title": "模型输出经 markdown-it 渲染进 v-html，被判定为可执行脚本注入",
+    "description": "候选主张：DevTerminal / FloatingDock / FilePreviewHost 用 v-html 渲染模型与技能 Markdown，攻击者可诱导模型输出 script 标签或 javascript: 链接获得渲染进程脚本执行，再借 Tauri IPC 落地任意命令。",
+    "claimed_root_cause": "把外部可控文本直接交给 v-html。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src/components/dev/DevTerminal.vue",
+        "line": 646,
+        "scope": "v-html=renderMarkdown(l.text)",
+        "description": "流式文本进入渲染管线"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src/components/dev/DevTerminal.vue",
+        "line": 138,
+        "scope": "renderMarkdown",
+        "description": "交给 markdown-it 渲染，自定义链接渲染器对属性值做 escapeHtml"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src/components/common/FilePreviewHost.vue",
+        "line": 91,
+        "scope": "v-html=renderedMarkdown",
+        "description": "文件预览同样走 v-html"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src/components/dev/DevTerminal.vue",
+        "line": 49,
+        "description": "new MarkdownIt({ html: false })：原始 HTML 标签不被解析，输出为转义文本"
+      },
+      {
+        "file": "app/src/components/common/FilePreviewHost.vue",
+        "line": 16,
+        "description": "同样 html: false，未启用允许原始 HTML 的插件"
+      },
+      {
+        "file": "app/src/components/workbench/FloatingDock.vue",
+        "line": 322,
+        "description": "技能 Markdown 渲染器同样 html: false"
+      },
+      {
+        "file": "app/src/components/dev/DevTerminal.vue",
+        "line": 133,
+        "description": "自定义链接渲染器插入 data-file-path 时对 path 与显示名调用 escapeHtml，属性注入被转义"
+      }
+    ],
+    "reason": "三个渲染器全部设置 html: false，原始标签不进入 DOM；markdown-it 默认 validateLink 拒绝 javascript:/vbscript:/data: 等危险协议；自定义 HTML 片段用 escapeHtml 处理属性值。候选缺少可注入的原始 HTML 通道，故推翻。"
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "reject-pair-token-bruteforce",
+    "title": "8 位配对码可被暴力枚举接管 WS 会话",
+    "description": "候选主张：配对码取 UUID 前 8 位十六进制，仅 32 bit，局域网攻击者可穷举命中有效码。",
+    "claimed_root_cause": "配对码熵不足。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 111,
+        "scope": "gen_pair_token",
+        "description": "取 UUID 前 8 位大写十六进制作为配对码"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/gateway/remote_access.rs",
+        "line": 115,
+        "scope": "pair_rate_ok",
+        "description": "同 IP 每分钟 5 次，失败尝试也计数"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 128,
+        "scope": "consume_pair_token",
+        "description": "命中才建立会话，且一次性消费后立即失效"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 32,
+        "description": "TTL 120 秒，过期即从 map 移除"
+      },
+      {
+        "file": "app/src-tauri/src/gateway/ws.rs",
+        "line": 43,
+        "description": "消费哈希保留 60 秒防重放，命中后不可复用"
+      }
+    ],
+    "reason": "120 秒窗口内单 IP 仅 5 次尝试，穷举 2^32 空间在频控下不可行，且配对码一次性、窗口极窄。真正的风险是签发端无鉴权（已单独记为 needs_validation），不是熵不足，故推翻该断言。"
+  },
+  {
+    "verdict": "rejected",
+    "fingerprint": "reject-plugin-zip-slip",
+    "title": "插件 ZIP 安装存在 Zip Slip 路径穿越",
+    "description": "候选主张：install_zip_to / extract_zip_safe 把 ZIP entry 名直接拼到目标目录，可用 ../ 或绝对路径写出 plugins 目录覆盖任意文件。",
+    "claimed_root_cause": "解压时未校验 entry 名。",
+    "trace": [
+      {
+        "kind": "entrypoint",
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 524,
+        "scope": "install_zip_to",
+        "description": "解压到 staging 后校验 plugin.json 再移入"
+      },
+      {
+        "kind": "propagation",
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 535,
+        "scope": "extract_zip_safe 调用点",
+        "description": "逐 entry 解压，失败即整体中止并清理 staging"
+      },
+      {
+        "kind": "sink",
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 469,
+        "scope": "extract_zip_safe",
+        "description": "解压落盘前校验 entry 名与链接类型"
+      }
+    ],
+    "evidence": [
+      {
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 9,
+        "description": "模块注释列出安全红线：拒绝含 .. 、绝对路径、Windows 盘符的 entry，并拒符号链接"
+      },
+      {
+        "file": "app/src-tauri/src/commands/plugins.rs",
+        "line": 467,
+        "description": "extract_zip_safe 文档明确防 Zip Slip 并拒符号链接"
+      }
+    ],
+    "reason": "entry 名在落盘前经过显式校验（拒绝 ..、绝对路径、盘符与符号链接），且先解压到 staging 再原子移入，候选描述的写出目录通道不存在，故推翻。"
+  }
+]

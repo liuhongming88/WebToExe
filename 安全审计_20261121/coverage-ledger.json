@@ -1,0 +1,314 @@
+[
+  {
+    "coverage_id": "app-ipc::plugin-archive::plugins-zip::path-traversal",
+    "canonical_refs": {
+      "surface": "app-ipc",
+      "boundary": "plugin-archive",
+      "subsystem": "plugins-zip",
+      "attack_class": "path-traversal"
+    },
+    "surface": "app-ipc",
+    "boundary": "plugin-archive",
+    "subsystem": "plugins-zip",
+    "attack_class": "path-traversal",
+    "starting_paths": [
+      "app/src-tauri/src/commands/plugins.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/commands/plugins.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/commands/plugins.rs"
+        ],
+        "invariant": "ZIP entry 名在落盘前必须被拒绝 ..、绝对路径、Windows 盘符与符号链接",
+        "method": "source",
+        "result": "install_zip_to 先解压到 staging，extract_zip_safe 按模块注释的安全红线校验 entry 名与链接类型，随后才原子移入 base/<id>/；候选的穿越通道不存在，结论记为 rejected",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "reject-plugin-zip-slip"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "app-renderer::model-output::markdown-renderer::script-injection",
+    "canonical_refs": {
+      "surface": "app-renderer",
+      "boundary": "model-output",
+      "subsystem": "markdown-renderer",
+      "attack_class": "script-injection"
+    },
+    "surface": "app-renderer",
+    "boundary": "model-output",
+    "subsystem": "markdown-renderer",
+    "attack_class": "script-injection",
+    "starting_paths": [
+      "app/src/components/dev/DevTerminal.vue",
+      "app/src/components/common/FilePreviewHost.vue",
+      "app/src/components/workbench/FloatingDock.vue"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src/components/dev/DevTerminal.vue",
+      "app/src/components/common/FilePreviewHost.vue",
+      "app/src/components/workbench/FloatingDock.vue"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src/components/dev/DevTerminal.vue",
+          "app/src/components/common/FilePreviewHost.vue",
+          "app/src/components/workbench/FloatingDock.vue"
+        ],
+        "invariant": "模型或技能产出的 Markdown 不得经由 v-html 引入可执行脚本",
+        "method": "source",
+        "result": "三处渲染器均为 new MarkdownIt({ html: false })，原始 HTML 不解析；markdown-it 默认拒绝危险协议；自定义链接渲染器对属性值调用 escapeHtml。无原始 HTML 注入通道，结论记为 rejected",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "reject-markdown-xss-llm-output"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "gateway-http::lan-network::gateway-market::integrity",
+    "canonical_refs": {
+      "surface": "gateway-http",
+      "boundary": "lan-network",
+      "subsystem": "gateway-market",
+      "attack_class": "integrity"
+    },
+    "surface": "gateway-http",
+    "boundary": "lan-network",
+    "subsystem": "gateway-market",
+    "attack_class": "integrity",
+    "starting_paths": [
+      "app/src-tauri/src/gateway/market.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/gateway/market.rs",
+      "app/src-tauri/src/gateway/router.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/gateway/market.rs",
+          "app/src-tauri/src/gateway/router.rs"
+        ],
+        "invariant": "写端点必须先完成调用方鉴权，再产生持久化状态变更",
+        "method": "source",
+        "result": "路由表把 /api/market/download/:id 挂在未鉴权组，market_download 不校验 Authorization，SHA256 仅固定内容而不能阻止未授权安装触发；结论记为 needs_validation，未标严重度",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "gateway-market-unauth-install"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "gateway-http::lan-network::gateway-router::authentication",
+    "canonical_refs": {
+      "surface": "gateway-http",
+      "boundary": "lan-network",
+      "subsystem": "gateway-router",
+      "attack_class": "authentication"
+    },
+    "surface": "gateway-http",
+    "boundary": "lan-network",
+    "subsystem": "gateway-router",
+    "attack_class": "authentication",
+    "starting_paths": [
+      "app/src-tauri/src/gateway/router.rs",
+      "app/src-tauri/src/gateway/remote_access.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/gateway/router.rs",
+      "app/src-tauri/src/gateway/remote_access.rs",
+      "app/src-tauri/src/gateway/ws.rs",
+      "app/src-tauri/src/gateway/mod.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/gateway/router.rs",
+          "app/src-tauri/src/gateway/remote_access.rs",
+          "app/src-tauri/src/gateway/ws.rs",
+          "app/src-tauri/src/gateway/mod.rs"
+        ],
+        "invariant": "控制面凭据（配对码）的签发必须以调用方身份为前提，而非仅凭来源 IP 段",
+        "method": "source",
+        "result": "multimodal_pair / multimodal_page 均无 Authorization 校验；remote_access 把私网判为可信；配对码可直接驱动 /v1/ws 的 task:start。源码链路闭合但无运行时观测，结论记为 needs_validation，未标严重度",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "gateway-pair-unauth-lan"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "gateway-http::lan-network::gateway-router::information-disclosure",
+    "canonical_refs": {
+      "surface": "gateway-http",
+      "boundary": "lan-network",
+      "subsystem": "gateway-router",
+      "attack_class": "information-disclosure"
+    },
+    "surface": "gateway-http",
+    "boundary": "lan-network",
+    "subsystem": "gateway-router",
+    "attack_class": "information-disclosure",
+    "starting_paths": [
+      "app/src-tauri/src/gateway/router.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "candidate",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/gateway/router.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/gateway/router.rs"
+        ],
+        "invariant": "只读看板端点也不应向未鉴权调用方暴露上游构成与额度状态",
+        "method": "source",
+        "result": "models/usage/provider_health 三个 handler 无 headers 参数，与 chat_completions 的 check_auth 形成同组内不一致；结论记为 needs_validation，未标严重度",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [
+      "gateway-info-endpoints-unauth"
+    ],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "gateway-http::lan-network::remote-access::policy-review",
+    "canonical_refs": {
+      "surface": "gateway-http",
+      "boundary": "lan-network",
+      "subsystem": "remote-access",
+      "attack_class": "policy-review"
+    },
+    "surface": "gateway-http",
+    "boundary": "lan-network",
+    "subsystem": "remote-access",
+    "attack_class": "policy-review",
+    "starting_paths": [
+      "app/src-tauri/src/gateway/remote_access.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/gateway/remote_access.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/gateway/remote_access.rs"
+        ],
+        "invariant": "远程访问开关的默认值必须是拒绝，且反代头不得成为绕过手段",
+        "method": "source",
+        "result": "allow_remote 默认 false；via_public_proxy 识别 CF/XFF 类头并把请求判为公网来源（fail-closed）；开关只影响非可信来源，局域网仍放行属产品设计，其后果已并入 gateway-router 单元",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  },
+  {
+    "coverage_id": "gateway-ws::lan-network::gateway-ws::authentication",
+    "canonical_refs": {
+      "surface": "gateway-ws",
+      "boundary": "lan-network",
+      "subsystem": "gateway-ws",
+      "attack_class": "authentication"
+    },
+    "surface": "gateway-ws",
+    "boundary": "lan-network",
+    "subsystem": "gateway-ws",
+    "attack_class": "authentication",
+    "starting_paths": [
+      "app/src-tauri/src/gateway/ws.rs"
+    ],
+    "ordinary_attack_class_block": null,
+    "selected_companion_blocks": [],
+    "excluded_blocks": [],
+    "prior_status": "new",
+    "attempts": [],
+    "wave": 1,
+    "status": "covered",
+    "agent_id": "parent-main",
+    "reviewed_paths": [
+      "app/src-tauri/src/gateway/ws.rs"
+    ],
+    "local_checks": [
+      {
+        "agent_id": "parent-main",
+        "reviewed_paths": [
+          "app/src-tauri/src/gateway/ws.rs"
+        ],
+        "invariant": "配对码必须一次性、有时限、带防重放，并且不能在时间窗内被穷举",
+        "method": "source",
+        "result": "gen_pair_token 取 UUID 前 8 位，TTL 120s，consume_pair_token 一次性消费并维护 60s 哈希窗口；配合同 IP 每分钟 5 次频控，穷举路径不成立，候选记为 rejected（签发端无鉴权另记在 gateway-router 单元）",
+        "artifact": null
+      }
+    ],
+    "result_fingerprints": [],
+    "unresolved": []
+  }
+]

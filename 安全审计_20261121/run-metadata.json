@@ -1,0 +1,49 @@
+{
+  "run_id": "run-1",
+  "target_repository": "D:\\WebToExe 工业级多智能体工作台",
+  "skill": "security-audit (cloudflare/security-audit-skill, MIT)",
+  "mode": "full audit mode",
+  "profile": "quick (scoped, static-only)",
+  "scope_paths": [
+    "app/src-tauri/src/gateway/",
+    "app/src-tauri/src/commands/plugins.rs",
+    "app/src/components/dev/DevTerminal.vue",
+    "app/src/components/common/FilePreviewHost.vue",
+    "app/src/components/workbench/FloatingDock.vue"
+  ],
+  "scope_statement": "定向静态审计，只覆盖网关入站面、渲染层、插件安装链；其余代码未覆盖，不得推断全仓安全性。",
+  "execution_allowed": false,
+  "execution_blocker": "本机为真实用户环境（真实 APPDATA、真实 8787 网关），无操作系统级沙箱（无断网、无只读目标、无资源限额），按 skill 规则不得执行目标代码；skill 亦禁止探测线上或共享端点。",
+  "verifier_isolation": "不可用：本环境仅提供 create_agent→OrganizerAgent，缺少 skill 所需的独立 hunter/verifier Task 原语，故 confirmed 档在纪律上不可产出。",
+  "platform_note": "skill 自带校验器已在本机安装目录做跨平台适配（保留 POSIX 分支，Windows 走 lstat+readFileSync，体积与 UTF-8 限制不变，校验逻辑与 schema 未改），原始脚本备份为 *.upstream.bak，适配说明见 skill 目录 PLATFORM-NOTES-WINDOWS.md。三份产物直接用 skill 原路径校验通过。",
+  "counts": {
+    "coverage_units": 7,
+    "candidate_units": 5,
+    "covered_units": 2,
+    "findings_security": 6,
+    "confirmed": 0,
+    "needs_validation": 3,
+    "rejected": 3,
+    "findings_v84": 8,
+    "v84_confirmed": 5,
+    "v84_needs_validation": 1,
+    "v84_rejected": 2
+  },
+  "validator_results": {
+    "findings.json": "PASS: 6 findings valid",
+    "coverage-ledger.json": "PASS: 7 coverage units valid",
+    "findings-v84.json": "PASS: 8 findings valid"
+  },
+  "outputs": [
+    "architecture.md",
+    "coverage-ledger.json",
+    "findings.json",
+    "findings-v84.json",
+    "NEEDS-VALIDATION.md",
+    "REPORT.md",
+    "SCHEMA-FIT-REVIEW.md",
+    "run-metadata.json"
+  ],
+  "snapshot_commit": "未记录（本次只读静态审计，工作树存在未提交改动）",
+  "completed_at_local": "2026-11-21"
+}

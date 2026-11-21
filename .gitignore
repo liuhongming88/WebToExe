@@ -104,3 +104,24 @@ app/src-tauri/resources/bin/wte_hunter-worker.exe
 graphify-out/
 /.codegraph/
 /.wte-backup/
+
+# 像素工坊实验产出的演示媒体与中间数组（体积大、可再生，不入库）
+/docs/*.mp4
+/docs/*.gif
+/docs/*.npy
+/docs/*.wav
+/docs/ab/
+/docs/pxparam/
+/docs/pxparam_real/
+/像素工坊/
+
+# 像素/动画实验脚本（本机一次性调试脚本，非产品代码，不入库）
+/app/scripts/animate_director.py
+/app/scripts/animation_spec.json
+/app/scripts/deblur_scan.py
+/app/scripts/deblur_test.py
+/app/scripts/photo2pixel.py
+/app/scripts/pixel_*.py
+/app/scripts/text2pixel.py
+/app/scripts/text2pixel_ref.py
+/app/scripts/rl_plus_brain.py
