@@ -49,9 +49,10 @@ const theme = useThemeStore();
 const toast = useToastStore();
 
 /** 界面字号选项（D7：设置页必须有可调字号控件）
- *  只保留 小 / 标准 / 大 三档：140% 会把整页顶出视口，已去掉 */
+ *  只保留 小 / 标准 / 大 三档：140% 会把整页顶出视口，已去掉。
+ *  下限抬到 105%：100% 档设置页高度吃满视口，头部按钮会被顶出屏幕（点不到、关不掉）。 */
 const FONT_SCALES: { label: string; hint: string; value: number }[] = [
-  { label: "小", hint: "100%", value: 1 },
+  { label: "小", hint: "105%", value: 1.05 },
   { label: "标准", hint: "110%", value: 1.1 },
   { label: "大", hint: "125%", value: 1.25 },
 ];
@@ -2230,6 +2231,8 @@ async function clearCache() {
   width: min(1320px, calc(100vw / var(--ui-scale, 1) - 32px));
   max-width: none;
   height: calc(100vh / var(--ui-scale, 1) - 52px);
+  /* 兜底：任何档位下都不允许超过视口（低缩放档曾把头部按钮顶出屏幕，导致「关不掉」） */
+  max-height: calc(100vh - 56px);
   margin: 8px auto;
   padding: 14px 18px 24px;
   background: #1e1e1e;
@@ -2241,6 +2244,7 @@ async function clearCache() {
 }
 
 /* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
+/* 吸顶：内容再长也滚不走进出口，保证「返回工作台 / 数据大屏 / 功能引导」永远点得到 */
 .settings-head {
   display: flex;
   align-items: center;
@@ -2248,6 +2252,10 @@ async function clearCache() {
   gap: 12px;
   padding: 0 0 10px;
   flex-shrink: 0;
+  position: sticky;
+  top: -14px;
+  z-index: 3;
+  background: #1e1e1e;
 }
 .sh-title {
   display: flex;

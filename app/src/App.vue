@@ -174,6 +174,16 @@ onMounted(async () => {
   } catch {
     // tray-toast 事件不存在时静默忽略（说明 lib.rs 没 emit）
   }
+
+  // 界面字号急救键：Ctrl+Shift+0 一键回到标准 110%。
+  // 万一某档位把布局顶出视口（头部按钮点不到、页面关不掉），键盘还能把界面拉回来。
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && e.code === "Digit0") {
+      e.preventDefault();
+      theme.setUiScale(1.1);
+      log.push("SYS", "[界面字号] 已重置为标准 110%（Ctrl+Shift+0）", "info");
+    }
+  });
 });
 </script>
 
