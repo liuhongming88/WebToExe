@@ -1072,6 +1072,22 @@ pub async fn chat(
     user: &str,
     max_tokens: u32,
 ) -> Result<String, AppError> {
+    chat_with_usage(cfg, system, user, max_tokens)
+        .await
+        .map(|(text, _)| text)
+}
+
+/// 与 `chat` 相同的降级策略，但**透传上游 usage**（L6 预算内核记账用）。
+///
+/// 返回 `(完整文本, 上游 usage)`：上游不给 usage（免费池 / 部分网关）时返回 `None`，
+/// 调用方按「未计量」如实处理，绝不编造数字。多 Agent 路径（审查员 / 圆桌）必须走这里，
+/// 否则成本完全不可见（圆桌一开就是盲烧）。
+pub async fn chat_with_usage(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
     match chat_once(cfg, system, user, max_tokens).await {
         Err(e) if is_transient_failure(&e) => match fallback_config(cfg) {
             Some(fbc) => {
@@ -1284,7 +1300,8 @@ async fn chat_once(
         )
         .with_detail(clip_chars(&raw, 500)));
     }
-    Ok(content)
+    // —— L6 预算内核记账：把本轮真实 usage 透出（上游不给 → None，调用方如实处理）——
+    Ok((content, usage_from_json(&value)))
 }
 
 /// 与 `chat` 相同的 OpenAI 请求形态，但以 `stream: true` 发起：
@@ -3689,7 +3706,7 @@ pub async fn test_connection(cfg: &BrainConfig) -> ConnectionOutcome {
     let result = chat_once(cfg, "你是连通性检测器，请只回复 OK。", "ping", 8).await;
     let latency_ms = started.elapsed().as_millis() as u64;
     match result {
-        Ok(text) => ConnectionOutcome {
+        Ok((text, _usage)) => ConnectionOutcome {
             ok: true,
             latency_ms,
             message: format!(
@@ -4826,6 +4843,8 @@ pub struct ReviewOutcome {
     pub reviewer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 本轮审查消耗的 token 总数（上游不给 usage → 0，如实记录不估算）
+    pub tokens: u64,
 }
 
 /// 把过长源码压成「头 + 尾」，保留错误所在区域。
@@ -4861,6 +4880,7 @@ pub async fn review_code(code: &str, error: &str) -> ReviewOutcome {
         used_brain: false,
         reviewer: reviewer.to_string(),
         note: Some(note.to_string()),
+        tokens: 0,
     };
     // 辩论开关由前端控制（设置页默认值 + 中栏 ⚔️ 开关），后端只要求副大脑网关可用
     if !cfg.enabled {
@@ -4889,8 +4909,10 @@ pub async fn review_code(code: &str, error: &str) -> ReviewOutcome {
         squeeze_code(code)
     );
 
-    match chat(&cfg, system, &user, 1_200).await {
-        Ok(text) => {
+    // —— L6 token 计量：审查员也是多 Agent 成本的一环，必须透传 usage ——
+    // 否则圆桌辩论「一开就是盲烧」（3-10 倍成本完全不可见）。
+    match chat_with_usage(&cfg, system, &user, 1_200).await {
+        Ok((text, usage)) => {
             let advice = text.trim().trim_matches('`').trim().to_string();
             if advice.is_empty() {
                 return fail("审查员返回为空", &reviewer);
@@ -4900,6 +4922,8 @@ pub async fn review_code(code: &str, error: &str) -> ReviewOutcome {
                 used_brain: true,
                 reviewer,
                 note: None,
+                // 上游不给 usage → 0（如实，不估算）；给 → 真实 token 总数
+                tokens: usage.map(|u| u.total()).unwrap_or(0),
             }
         }
         Err(e) => fail(&e.message, &reviewer),

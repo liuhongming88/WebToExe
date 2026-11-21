@@ -6240,8 +6240,13 @@ export const useAgentStore = defineStore("agent", {
           );
           return "";
         }
-        // 折叠面板②：审查员的审查意见全文
-        log.push("DEBATE", `▼ 审查员 ${r.reviewer} 的审查意见`, "ok", r.advice.trim());
+        // 折叠面板②：审查员的审查意见全文（V9.0 token 计量：审查消耗对用户可见）
+        log.push(
+          "DEBATE",
+          `▼ 审查员 ${r.reviewer} 的审查意见（本轮消耗 ${r.tokens ?? 0} tokens）`,
+          "ok",
+          r.advice.trim(),
+        );
         return r.advice.trim();
       } catch (e) {
         log.push("DEBATE", `审查员调用异常：${errMsg(e)}，本轮降级为普通重试`, "warn");

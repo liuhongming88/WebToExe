@@ -145,6 +145,8 @@ export interface ReviewResult {
   usedBrain: boolean;
   reviewer: string;
   note?: string;
+  /** V9.0 token 计量：本轮审查消耗 token 总数（上游不给 usage → 0） */
+  tokens: number;
 }
 
 /** 构建产物（dist/*.exe） */
