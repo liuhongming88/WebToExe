@@ -222,8 +222,7 @@ export function composeMountBlock(input: {
   return { block: render(), log };
 }
 
-/** 读盘的唯一出口：标签没命中直接返回空块，零行为变化。 */
-export async function loadSkillMount(
+/** 读盘的唯一出口：标签没命中直接返回空块，零行为变化。 */export async function loadSkillMount(
   raw: string,
   opts?: { budget?: number },
 ): Promise<{ block: string; log: string[] }> {
@@ -263,4 +262,122 @@ export async function loadSkillMount(
     return out;
   }
   return { block: "", log: [`技能包 ${EXPERT_SKILL} 未安装，@专题 已忽略（不阻断任务）`] };
+}
+
+// ---------- UI 审阅技能包（uizze-ui）：默认自动挂载 ----------
+//
+// 目标：根治「AI 生成的 UI 一股塑料味」。uizze-ui（github.com/uizze/uizze，MIT）的
+// references/workflow.md 给的是「先审阅 → 定方向 → 先出 UI 图 → 1:1 实现 → 渲染比对」的硬流程。
+// 平台按同样思路把它压成中文铁律，在 UI 类任务里**默认挂载**（不需要用户记得打标签）。
+//
+// 触发条件（任一命中）：
+//   ① 显式 @uizze / @uizze-ui / @UI 标签；
+//   ② 语言判定为网页类（html / h5）或桌面界面类（含 gui / qt）；
+//   ③ 需求文本命中大屏 / 看板 / 网页 / 落地页 / 界面 / 组件 等 UI 词。
+// 技能没装时返回空块 + 一条日志，行为与接入前完全一致。
+
+export const UI_SKILL = "uizze-ui";
+export const UI_SKILL_EXT = "ext__uizze-ui";
+
+/** 显式标签（小写比较） */
+export const UI_TAGS: Record<string, true> = {
+  uizze: true,
+  "uizze-ui": true,
+  uizzeui: true,
+  ui: true,
+  "设计": true,
+  "审美": true,
+};
+
+/** UI 任务关键词：只认强信号，避免「写个排序算法」被误挂 */
+const UI_INTENT_RE =
+  /(大屏|看板|仪表盘|数据可视化|信息图|落地页|官网|门户|首页|网页|页面|h5|前端|界面|组件|交互|设计稿|原型|dashboard|landing\s*page|web\s*ui|ui\/ux)/i;
+
+/** 语言 → 是否天然产出界面 */
+function isUiLanguage(language?: string): boolean {
+  const l = (language ?? "").toLowerCase();
+  if (!l) return false;
+  return l.startsWith("html") || l.startsWith("h5") || l.includes("gui") || l.includes("qt");
+}
+
+/** 是否该自动挂 uizze-ui（纯函数，单测直接喂参数） */
+export function shouldMountUiSkill(ctx: { language?: string; requirement?: string }): boolean {
+  const text = (ctx.requirement ?? "").trim();
+  const tags = parseLeadingTags(text).map((t) => t.toLowerCase());
+  if (tags.some((t) => UI_TAGS[t])) return true;
+  if (isUiLanguage(ctx.language)) return true;
+  return !!text && UI_INTENT_RE.test(text);
+}
+
+const UI_BUDGET = 1100;
+
+/** 组装 UI 审阅铁律（中文蒸馏，保留 workflow.md 的判定顺序与红线）。 */
+export function composeUiMountBlock(input: {
+  skill: string;
+  version?: string;
+  budget?: number;
+}): { block: string; log: string[] } {
+  const budget = input.budget ?? UI_BUDGET;
+  const head = `【UI 审阅铁律 · Uizze（技能包 ${input.skill}${input.version ? ` v${input.version}` : ""}）】`;
+  const body = [
+    "先审阅、再出图、再 1:1 实现、最后渲染比对。顺序不许倒过来（先写代码再想视觉＝塑料感来源）。",
+    "1. 审阅：先读需求、现有组件与设计令牌、真实数据结构，明确这块屏的用户、主任务、内容、目标视口；只改被要求改的部分，保留既有可用行为。",
+    "2. 定方向：给出一个具体、连贯的视觉方向（构图重心、信息层级、字阶、间距节奏），必须是这个产品专属的。禁止通用仪表盘套路，禁止「紫蓝渐变 + 圆角卡片 + 发光边框」这类模板拼盘。",
+    "3. 先出图（有图像生成能力时）：按目标视口生成一张正视 UI 图当视觉规格——文字可读、控件真实，不是海报、不是手机壳展示图、不是斜视角；图定稿后再写代码，中途不许私自换设计。",
+    "4. 1:1 实现：按图还原布局、比例、字阶、文字、颜色、间距、描边、图标；用真实文本与可交互控件，禁止把整张图铺成背景；缺字体/素材要如实说明，不许拿相近的糊弄。",
+    "5. 渲染比对：跑起来按目标尺寸截图，与原图并排或叠加比对；先修布局比例，再修字阶/间距/颜色，修完再渲染一次。渲染不了就写「1:1 未验证」，不许声称已对齐。",
+    "6. 状态与可达性：loading / empty / error / success 四态必须真实存在（不许只做成功态）；键盘可聚焦且 focus 可见；无溢出裁切；窄屏与桌面宽都要检查。",
+    "（可选）已接入 Uizze MCP 时，可用 find_ui_references / find_ui_materials 取真实参考，每次 1–3 条；未授权就不要假装取到，参考只作证据，不复制他人品牌与截图。",
+  ].join("\n");
+  let block = `${head}\n${body}`;
+  const log = [`UI 任务：已自动挂载 ${input.skill} 审阅铁律（${block.length} 字）`];
+  if (block.length > budget) {
+    // 超预算只砍「可选 MCP」提示，核心五步与状态红线不砍
+    block = `${head}\n${body.split("\n").filter((l) => !l.startsWith("（可选）")).join("\n")}`;
+    log.push(`超出预算 ${budget} 字，已省略 MCP 取参考提示（核心五步保留）`);
+  }
+  return { block, log };
+}
+
+/** 读盘出口：技能没装 / 非 UI 任务 → 空块，零行为变化。
+ *  第三个参数是测试缝：默认走 api，单测可注入假读盘器验证「未安装」路径。 */
+export async function loadUiMount(
+  raw: string,
+  opts?: { language?: string; budget?: number },
+  deps: {
+    readSkill: (id: string) => Promise<string>;
+    readSkillAsset: (id: string, path: string) => Promise<string>;
+  } = {
+    readSkill: (id) => api.readSkill(id),
+    readSkillAsset: (id, path) => api.readSkillAsset(id, path),
+  },
+): Promise<{ block: string; log: string[] }> {
+  if (!shouldMountUiSkill({ language: opts?.language, requirement: raw })) return { block: "", log: [] };
+  for (const skill of [UI_SKILL, UI_SKILL_EXT]) {
+    let entry = "";
+    let version = "";
+    try {
+      entry = await deps.readSkill(skill);
+    } catch {
+      continue;
+    }
+    const meta = /version:\s*"?([0-9][0-9.]*)"?/i.exec(entry);
+    version = meta?.[1] ?? "";
+    // 入口必须真的指向 references/workflow.md（否则只是空壳，挂进去等于骗模型）
+    let workflowBytes = 0;
+    try {
+      const wf = await deps.readSkillAsset(skill, "references/workflow.md");
+      workflowBytes = wf.length;
+    } catch {
+      // 读不到就当托底：仍挂中文蒸馏铁律，但日志里说明缺资料
+    }
+    const out = composeUiMountBlock({ skill, version, budget: opts?.budget });
+    out.log.unshift(
+      `技能包 ${skill} 已就位（入口 ${entry.length} 字${
+        workflowBytes ? `，workflow ${workflowBytes} 字` : "，references/workflow.md 缺失"
+      }）`,
+    );
+    return out;
+  }
+  return { block: "", log: [`UI 技能包 ${UI_SKILL} 未安装，跳过自动挂载（不阻断任务）`] };
 }

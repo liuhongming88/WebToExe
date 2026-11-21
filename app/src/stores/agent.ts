@@ -59,7 +59,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount } from "../utils/skillMount";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 // L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
 import { roleSystemBlock } from "../utils/managerAgent";
@@ -1385,7 +1385,17 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
     const ilog = useLogStore();
     for (const line of mount.log) ilog.push("SKILL", line);
   }
-  const out = anchor ? withMount + "\n" + anchor : withMount;
+  // UI 审阅技能包（uizze-ui）：H5 / 大屏 / 网页 / 桌面界面类任务**默认自动挂载**，
+  // 用户不必记得打 @uizze 标签；非 UI 任务或被判定为闲聊时不注入，行为与接入前一致。
+  const uiMount = await loadUiMount(requirement, { language: useSkillsStore().language });
+  const withUi = uiMount.block
+    ? withMount.replace("\n【用户需求】", `\n${uiMount.block}\n\n【用户需求】`)
+    : withMount;
+  if (uiMount.log.length) {
+    const ilog = useLogStore();
+    for (const line of uiMount.log) ilog.push("SKILL", line);
+  }
+  const out = anchor ? withUi + "\n" + anchor : withUi;
   if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
   // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。

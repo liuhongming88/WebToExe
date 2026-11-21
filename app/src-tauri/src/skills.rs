@@ -3139,4 +3139,33 @@ mod tests {
         println!("[正文] references/harmonyos.md 前 220 字：\n{}", &body.chars().take(220).collect::<String>());
         assert!(body.contains("ArkUI") || body.contains("ArkTS") || body.contains("鸿蒙"));
     }
+
+    /// 真机验收（uizze-ui）：安装到 %APPDATA%\WebToExeLhm\skills 后，
+    /// 卡片要显示 metadata.displayName/version，references/ 子资料要能读出来。
+    #[tokio::test]
+    #[ignore]
+    async fn live_uizze_ui_package() {
+        let all = get_skills().await.unwrap();
+        let card = all
+            .iter()
+            .find(|s| s.name == "uizze-ui" || s.name == "ext__uizze-ui")
+            .expect("get_skills 未列出 uizze-ui（检查 skills 目录或 SKILL.md frontmatter）");
+        println!(
+            "[卡片] name={} title={} version={} bytes={} packaged={}",
+            card.name, card.title, card.version, card.bytes, card.packaged
+        );
+        assert_eq!(card.title, "Uizze UI 设计");
+        assert_eq!(card.version, "1.0.0");
+
+        let assets = list_skill_assets(card.name.clone()).await.unwrap();
+        println!("[资料] 共 {} 个文件：{:?}", assets.len(), assets.iter().map(|a| a.path.clone()).collect::<Vec<_>>());
+        let hit = assets.iter().find(|a| a.path == "references/workflow.md").expect("缺 references/workflow.md");
+        println!("[资料] references/workflow.md -> {} B", hit.bytes);
+
+        let body = read_skill_asset(card.name.clone(), "references/workflow.md".to_string())
+            .await
+            .unwrap();
+        println!("[正文] references/workflow.md 前 200 字：\n{}", &body.chars().take(200).collect::<String>());
+        assert!(body.contains("image first") || body.contains("Image-first") || body.contains("UI image"));
+    }
 }

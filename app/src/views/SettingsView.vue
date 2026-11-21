@@ -312,6 +312,31 @@ function lockVault() {
   toast.push("🔒 极客保险箱已上锁", 3000);
 }
 
+// ---------- 外部 MCP 预设（远程托管）：只登记配置，不代管账号、不拉起进程 ----------
+/** Uizze 托管 MCP 的标准客户端配置（http 传输，官方文档口径） */
+const UIZZE_MCP_ENDPOINT = "https://uizze.com/mcp";
+const UIZZE_MCP_CONFIG = JSON.stringify(
+  { mcpServers: { uizze: { type: "http", url: UIZZE_MCP_ENDPOINT } } },
+  null,
+  2,
+);
+
+/** 复制 MCP 配置：复制失败时把配置露出来让用户手抄，不假装成功 */
+async function copyUizzeMcp() {
+  try {
+    await navigator.clipboard.writeText(UIZZE_MCP_CONFIG);
+    toast.push("已复制 Uizze MCP 配置（粘贴到支持 http 传输的客户端即可）", 4000);
+  } catch {
+    toast.push(`复制失败，请手动填写：${UIZZE_MCP_ENDPOINT}`, 6000);
+  }
+}
+
+/** 打开 Uizze 授权页（新窗口；浏览器打不开就提示手动访问） */
+function openUizzeMcp() {
+  const w = window.open(UIZZE_MCP_ENDPOINT, "_blank");
+  if (!w) toast.push(`浏览器拦截了新窗口，请手动访问 ${UIZZE_MCP_ENDPOINT}`, 5000);
+}
+
 // ---------- 开发者自举模式：开关 + 绑定源码根 ----------
 const bootstrap = useBootstrapStore();
 const bootMsg = ref("");
@@ -1294,6 +1319,43 @@ async function clearCache() {
         设置页同时提供 <strong>外部固定 Key</strong>，填进 Cursor / Cline 等任意 OpenAI 兼容工具即可直连本机网关。
       </p>
       <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
+    </details>
+
+    <!-- 极客保险箱补栏：外部设计资源库（MCP 预设）——远程托管，平台不拉起进程、不代管账号 -->
+    <details class="panel" v-show="activeTab === 'models'">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        外部设计资源库 · MCP 预设
+      </summary>
+      <p class="note">
+        这里登记的是<strong>远程托管</strong>的 MCP 服务，平台不负责拉起进程，也不替你保管账号与授权。
+        免费技能 <strong>uizze-ui</strong> 已内置：H5 / 大屏 / 网页任务会<strong>自动挂载</strong>它的审阅铁律，不接 MCP 也能用；
+        只有需要「真实界面参考图 / 授权字体图标 / 交互资源」时，再考虑付费接入。
+      </p>
+      <div class="mcp-preset-list">
+        <div class="mcp-preset-item">
+          <div class="mp-head">
+            <strong>Uizze 设计资源库（MCP）</strong>
+            <span class="mp-tag">远程 · 需付费账号</span>
+          </div>
+          <div class="mp-sub">
+            端点 <code>https://uizze.com/mcp</code>｜提供 find_ui_references / find_ui_materials（每次 1–3 条真实界面参考、字体、图标）
+          </div>
+          <div class="mp-actions">
+            <button class="mp-btn" @click="copyUizzeMcp">复制 MCP 配置</button>
+            <button class="mp-btn" @click="openUizzeMcp">打开 uizze.com 授权</button>
+          </div>
+        </div>
+        <div class="mcp-preset-item">
+          <div class="mp-head">
+            <strong>本地 Claude 代理（Anthropic 协议）</strong>
+            <span class="mp-tag">本地 · 已内置预设</span>
+          </div>
+          <div class="mp-sub">
+            端点 <code>http://127.0.0.1:8080/v1/messages</code>｜在「API 平台模型手动配置」里选同名预设即可直连，不走本地网关。
+          </div>
+        </div>
+      </div>
     </details>
 
     <details class="panel" v-show="activeTab === 'build'">
@@ -2637,6 +2699,29 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .vl-title { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
 .vl-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
 .vl-count { margin-top: 8px; font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
+
+/* 外部 MCP 预设条目：与保险箱内其它面板同调性，左对齐、信息密度高 */
+.mcp-preset-list { display: flex; flex-direction: column; gap: 10px; }
+.mcp-preset-item {
+  padding: 12px 13px; border: 1px solid var(--border-base, rgba(255, 255, 255, 0.08));
+  border-radius: 10px; background: var(--bg-base);
+}
+.mp-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mp-head strong { font-size: 13px; color: var(--text-main); }
+.mp-tag {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  color: var(--accent); border: 1px solid rgba(77, 141, 255, 0.4);
+}
+.mp-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
+.mp-sub code { font-family: Consolas, monospace; color: var(--text-main); }
+.mp-actions { display: flex; gap: 8px; margin-top: 9px; flex-wrap: wrap; }
+.mp-btn {
+  padding: 5px 11px; font-size: 11.5px; border-radius: 7px; cursor: pointer;
+  color: var(--text-main); background: transparent;
+  border: 1px solid var(--border-base, rgba(255, 255, 255, 0.14));
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+.mp-btn:hover { border-color: var(--accent); color: var(--accent); }
 .vault-shake { animation: vault-shake 0.26s ease; }
 @keyframes vault-shake {
   0%, 100% { transform: translateX(0); }

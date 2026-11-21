@@ -29,12 +29,13 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
 import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTriage";
 import { detectCapabilityGap, gapLogLine } from "../utils/capabilityGap";
 import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
+import { ANTI_REDUNDANCY_RULES } from "../utils/antiRedundancy";
 import { useEnvSnapshotStore } from "./envSnapshot";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
@@ -177,6 +178,7 @@ const CONSTRAINT = [
   "铁律：用户要求写游戏 / 程序 / 代码时，即使需求非常困难、甚至超出 Win32 API 常规能力，",
   "也绝对禁止解释难点或给出替代方案！必须立刻用能力范围内最接近的方式（如 ASCII 字符画模拟 3D、Win32 GDI 画线框），",
   "直接输出完整代码块。",
+  ANTI_REDUNDANCY_RULES,
 ].join("\n");
 
 /** 「强制降级」开关激活时的硬约束：保证代码无大模型文件也能编译通过且 UI 完整 */
@@ -2178,7 +2180,11 @@ export const useDevmodeStore = defineStore("devmode", {
         // 只在标签命中时读盘，失败不阻断出码（日志可见，便于归因）。
         const mount = await loadSkillMount(req);
         for (const line of mount.log) this.log("sys", `[SKILL] ${line}`);
-        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
+        // UI 审阅技能包（uizze-ui）：网页 / 大屏 / 界面类任务默认挂载，
+        // 强制「先审阅需求、再出图、再 1:1 实现、最后渲染比对」，从源头压掉塑料感。
+        const uiMount = await loadUiMount(req, { language: skills.language });
+        for (const line of uiMount.log) this.log("sys", `[SKILL] ${line}`);
+        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
