@@ -33,7 +33,7 @@ pub const TOOL_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 /// 单次探测超时（工具探测比聊天慢，但绝不挂死）。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// 每轮最多探几个工具能力（防止启动瞬间把免费池打满 429）。
-const TOOL_PROBES_PER_TICK: usize = 2;
+const TOOL_PROBES_PER_TICK: usize = 3;
 /// 每轮最多探几个聊天可用性。
 const CHAT_PROBES_PER_TICK: usize = 4;
 /// 后台轮询间隔。
@@ -478,8 +478,8 @@ fn truncate(s: &str, n: usize) -> String {
 /// 后台探测主循环：随网关启动，永不阻塞请求路径。
 pub fn spawn_loop(health: Arc<ProviderHealthPool>) {
     tokio::spawn(async move {
-        // 启动后先等 30s：避开网关自身初始化与用户第一波请求
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        // 启动后先等 10s：避开网关自身初始化，之后尽快把免费池的工具能力摸出来
+        tokio::time::sleep(Duration::from_secs(10)).await;
         loop {
             tick(&health).await;
             if let Some(pool) = global() {
@@ -495,36 +495,53 @@ async fn tick(health: &Arc<ProviderHealthPool>) {
     let Some(pool) = global() else { return };
     let now = unix_now();
     let entries = super::catalog::pool();
-    let mut tool_budget = TOOL_PROBES_PER_TICK;
-    let mut chat_budget = CHAT_PROBES_PER_TICK;
 
+    // 先挑目标：工具能力与"现在通不通"无关（健康冷却里的模型照样要判能不能用工具），
+    // 否则被限流打进冷却的模型会永远停在"未探"。
+    let mut tool_targets: Vec<ModelEntry> = Vec::new();
+    let mut chat_targets: Vec<ModelEntry> = Vec::new();
     for entry in entries.iter() {
         if entry.channel_id.is_some() {
             continue; // 私有渠道不探（不花用户的钱）
         }
-        if !health.is_available(&entry.id) {
-            continue; // 降级冷却中的先别加压
+        if tool_targets.len() < TOOL_PROBES_PER_TICK && pool.needs_tool_probe(&entry.id, now) {
+            tool_targets.push(entry.clone());
         }
-        if tool_budget > 0 && pool.needs_tool_probe(&entry.id, now) {
-            tool_budget -= 1;
-            let out = probe(entry, ProbeKind::Tools).await;
+        if chat_targets.len() < CHAT_PROBES_PER_TICK
+            && health.is_available(&entry.id)
+            && pool.needs_chat_probe(&entry.id, now)
+        {
+            chat_targets.push(entry.clone());
+        }
+    }
+
+    // 工具探并发跑：单个最长 PROBE_TIMEOUT，串行会把一轮拖过 tick 间隔
+    let mut handles = Vec::new();
+    for e in tool_targets {
+        handles.push(tokio::spawn(async move {
+            let out = probe(&e, ProbeKind::Tools).await;
+            (e, out)
+        }));
+    }
+    for h in handles {
+        if let Ok((e, out)) = h.await {
             let verdict = if !out.conclusive {
                 pool.record_tool_inconclusive(
-                    &entry.id,
+                    &e.id,
                     out.error.clone().unwrap_or_default(),
                     out.latency_ms,
                 );
-                "未判定（限流/网络，10 分钟后重探）"
+                "未判定（限流/网络，10 分钟后重探）".to_string()
             } else if out.ok {
-                pool.record_tool(&entry.id, true, None, out.latency_ms);
-                "支持"
+                pool.record_tool(&e.id, true, None, out.latency_ms);
+                "支持".to_string()
             } else {
-                pool.record_tool(&entry.id, false, out.error.clone(), out.latency_ms);
-                "不支持"
+                pool.record_tool(&e.id, false, out.error.clone(), out.latency_ms);
+                "不支持".to_string()
             };
             println!(
                 "[toolprobe] 工具能力 {} → {} ({}ms{})",
-                entry.id,
+                e.id,
                 verdict,
                 out.latency_ms,
                 match (out.conclusive, out.ok) {
@@ -532,20 +549,19 @@ async fn tick(health: &Arc<ProviderHealthPool>) {
                     _ => format!("，{}", truncate(out.error.as_deref().unwrap_or(""), 90)),
                 }
             );
-            continue;
         }
-        if chat_budget > 0 && pool.needs_chat_probe(&entry.id, now) {
-            chat_budget -= 1;
-            let out = probe(entry, ProbeKind::Chat).await;
-            if out.conclusive {
-                pool.record_chat(&entry.id, out.ok, out.latency_ms);
-            }
-            // 聊天探测结果直接喂给健康度：探活失败说明这个节点现在真不通
-            match (out.ok, out.status) {
-                (true, _) => health.note_success(&entry.id, out.latency_ms),
-                (false, Some(s)) => health.note_failure(&entry.id, Some(s), out.latency_ms, out.error.as_deref().unwrap_or("探活失败")),
-                (false, None) => health.note_failure(&entry.id, None, out.latency_ms, out.error.as_deref().unwrap_or("探活失败")),
-            }
+    }
+
+    for entry in chat_targets.iter() {
+        let out = probe(entry, ProbeKind::Chat).await;
+        if out.conclusive {
+            pool.record_chat(&entry.id, out.ok, out.latency_ms);
+        }
+        // 聊天探测结果直接喂给健康度：探活失败说明这个节点现在真不通
+        match (out.ok, out.status) {
+            (true, _) => health.note_success(&entry.id, out.latency_ms),
+            (false, Some(s)) => health.note_failure(&entry.id, Some(s), out.latency_ms, out.error.as_deref().unwrap_or("探活失败")),
+            (false, None) => health.note_failure(&entry.id, None, out.latency_ms, out.error.as_deref().unwrap_or("探活失败")),
         }
     }
 }
