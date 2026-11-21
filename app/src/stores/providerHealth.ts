@@ -24,6 +24,10 @@ export interface ProviderRow extends ProviderHealthItem {
   budgetUsed: number;
   budgetLimit: number;
   budgetExhausted: boolean;
+  /** 工具调用能力：false = [不支持工具]（带 tools 的请求网关会跳过它） */
+  toolSupport: boolean | null;
+  /** 工具能力探测新鲜度提示（null = 从没探过） */
+  toolAgeLabel: string;
   /** UI 灯色 */
   tone: HealthTone;
   /** 一行人类可读状态 */
@@ -42,6 +46,8 @@ function toneOf(p: ProviderHealthItem, rate: ProviderRateItem | undefined): Heal
   if (p.budget_exhausted) return "red";
   if (rate?.exhausted) return "red";
   if (p.total > 0 && p.success_rate < 0.6) return "red";
+  // 工具能力：已探明不支持 → 降权成黄色（能聊天但带工具的任务会被网关跳过）
+  if (p.tool_support === false) return "yellow";
   if (p.total === 0) return "gray";
   if (p.success_rate < 0.9999) return "yellow";
   if (p.latency_ms > 2500) return "yellow";
@@ -52,17 +58,33 @@ function toneOf(p: ProviderHealthItem, rate: ProviderRateItem | undefined): Heal
 }
 
 function labelOf(p: ProviderHealthItem, rate: RateItem | undefined): string {
+  const toolNote =
+    p.tool_support === false
+      ? "· [不支持工具] 带 tools 的请求网关会跳过它"
+      : p.tool_support === true
+        ? "· 工具调用✓"
+        : "";
   if (p.state === "degraded") {
     const m = Math.ceil((p.degraded_secs_left ?? 0) / 60);
-    return `降级冷却中 · 约 ${m} 分钟后半开探测`;
+    return `降级冷却中 · 约 ${m} 分钟后半开探测${toolNote}`;
   }
   if (p.budget_exhausted) {
-    return "今日渠道额度已用尽 · auto 会自动换下一家";
+    return `今日渠道额度已用尽 · auto 会自动换下一家${toolNote}`;
   }
-  if (!p.total) return "尚未请求（未知）";
-  if (rate?.exhausted) return `本窗口已打满 ${rate.used}/${rate.limit} · ${rate.reset_in_secs}s 后重置`;
+  if (!p.total) return `尚未请求（未知）${toolNote}`;
+  if (rate?.exhausted) return `本窗口已打满 ${rate.used}/${rate.limit} · ${rate.reset_in_secs}s 后重置${toolNote}`;
   const lat = p.latency_ms >= 1000 ? `${(p.latency_ms / 1000).toFixed(1)}s` : `${p.latency_ms}ms`;
-  return `${lat} · 成功 ${(p.success_rate * 100).toFixed(0)}%（${p.success}/${p.total}）`;
+  return `${lat} · 成功 ${(p.success_rate * 100).toFixed(0)}%（${p.success}/${p.total}）${toolNote}`;
+}
+
+/** 工具能力探测新鲜度：6 小时一探，过 6 小时就提示「待重探」。 */
+function toolAgeLabelOf(p: ProviderHealthItem): string {
+  const age = p.tool_checked_secs_ago;
+  if (p.tool_support == null || age == null) return "工具能力：未探测";
+  if (age < 60) return "工具能力：刚刚探测";
+  if (age < 3600) return `工具能力：${Math.round(age / 60)} 分钟前探测`;
+  const h = age / 3600;
+  return h >= 6 ? `工具能力：${h.toFixed(1)} 小时前（待重探）` : `工具能力：${Math.round(h)} 小时前探测`;
 }
 
 type RateItem = ProviderRateItem;
@@ -113,6 +135,8 @@ export const useProviderHealthStore = defineStore("providerHealth", {
               budgetUsed: item.budget_used ?? 0,
               budgetLimit: item.budget_limit ?? 0,
               budgetExhausted: !!item.budget_exhausted,
+              toolSupport: item.tool_support ?? null,
+              toolAgeLabel: toolAgeLabelOf(item),
               tone: toneOf(item, rate),
               label: labelOf(item, rate),
             };

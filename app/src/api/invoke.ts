@@ -1194,6 +1194,13 @@ export interface ProviderHealthItem {
   budget_limit?: number;
   /** 今日预算是否已用尽（用尽后 auto 自动跳过该渠道） */
   budget_exhausted?: boolean;
+  /**
+   * 工具调用能力（Tool Calling 兼容性，网关后台探活）：
+   * true = 会正确回 tool_calls；false = 哑巴模型（带 tools 的请求会被网关跳过）；null/undefined = 未探或缓存过期。
+   */
+  tool_support?: boolean | null;
+  /** 距上次工具能力探测多少秒（null = 从没探过） */
+  tool_checked_secs_ago?: number | null;
 }
 
 /** 渠道频控账本单项（后端 `gateway::ratelimit::RateSnapshot`） */

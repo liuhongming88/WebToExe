@@ -20,6 +20,7 @@ pub mod quota;
 pub mod ratelimit;
 pub mod remote_access;
 pub mod router;
+pub mod toolprobe;
 pub mod upstream;
 pub mod ws;
 
@@ -319,6 +320,10 @@ pub async fn start_server_with_limits(
         budget::register_global(state.budget.clone());
         // 注册 WS 全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）
         ws::register_global(state.ws.clone());
+        // 工具调用能力探活：载入缓存 + 起后台探测循环（不阻塞请求路径）
+        let probes = std::sync::Arc::new(toolprobe::ToolProbePool::load());
+        toolprobe::register_global(probes);
+        toolprobe::spawn_loop(state.health.clone());
         let router = build_router(state);
         let addr = listener
             .local_addr()

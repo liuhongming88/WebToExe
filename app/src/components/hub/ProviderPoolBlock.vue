@@ -90,6 +90,17 @@ function fmtTokens(n: number): string {
         <span class="c-name" :title="r.id">
           <span class="name-text">{{ r.name || r.id }}</span>
           <span v-if="r.private" class="private-tag">私有</span>
+          <!-- 工具调用能力：网关后台探活结论。false = 带 tools 的请求会被跳过（agents 专用池的排雷标记） -->
+          <span
+            v-if="r.toolSupport === false"
+            class="tool-tag bad"
+            :title="r.toolAgeLabel + ' · 主脑调插件/读文件时不会选它'"
+          >不支持工具</span>
+          <span
+            v-else-if="r.toolSupport === true"
+            class="tool-tag ok"
+            :title="r.toolAgeLabel"
+          >工具✓</span>
         </span>
         <span class="c-src">{{ r.private ? "用户私有" : "系统内置" }}</span>
         <span class="c-num">{{ fmtScore(r.score) }}</span>
@@ -285,6 +296,25 @@ function fmtTokens(n: number): string {
   font-size: 10px;
   line-height: 15px;
   text-shadow: 0 0 6px #c77dff;
+}
+/* 工具调用能力标签：红=哑巴（带 tools 的请求会被网关跳过），绿=已验证支持 */
+.tool-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 15px;
+  border: 1px solid transparent;
+}
+.tool-tag.bad {
+  color: #ffb4b4;
+  border-color: rgba(255, 92, 92, 0.55);
+  background: rgba(229, 72, 77, 0.18);
+}
+.tool-tag.ok {
+  color: #9be8c5;
+  border-color: rgba(78, 201, 176, 0.45);
+  background: rgba(78, 201, 176, 0.12);
 }
 .c-src {
   font-size: 11px;

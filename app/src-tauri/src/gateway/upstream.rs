@@ -446,6 +446,24 @@ pub async fn stream_auto(
         };
         return Err(ChatFailure::new(message));
     }
+    // 2.5) 工具调用能力门（Tool Calling 兼容性）：
+    //      请求体带 tools 时，已探明「不吐 tool_calls」的免费模型直接剔出候选——
+    //      否则主脑调 DSH 插件 / 读文件会被路由到哑巴模型，工具调用静默失效、任务卡死。
+    //      全池都哑巴时保留原候选（宁可降级跑通，也不让请求无故失败），并在日志里明说。
+    if super::toolprobe::needs_tools(&body) {
+        let before = candidates.len();
+        let (kept, removed, forced) = super::toolprobe::filter_tool_capable_global(candidates);
+        candidates = kept;
+        if removed > 0 {
+            eprintln!(
+                "[gateway] 工具需求 → 跳过 {removed} 个不支持 tool_calls 的模型（候选 {before} → {}）",
+                candidates.len()
+            );
+        }
+        if forced {
+            eprintln!("[gateway] 警告：免费池全部候选都不支持工具调用，本次只能降级使用（工具可能失效）");
+        }
+    }
     // 3) 免费池内部按健康度择优；已授权的私有渠道排在免费池之后，按 priority → 健康度。
     let ranks = health.ranks();
     order_auto_candidates(&mut candidates, &ranks);

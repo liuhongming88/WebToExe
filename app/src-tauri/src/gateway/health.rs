@@ -122,6 +122,10 @@ pub struct HealthSnapshot {
     pub budget_limit: u64,
     /// 今日预算是否已用尽（用尽后 auto 会跳过该渠道）。
     pub budget_exhausted: bool,
+    /// 工具调用能力探测结论：Some(true) 会吐 tool_calls / Some(false) 哑巴 / None 未探或缓存过期。
+    pub tool_support: Option<bool>,
+    /// 距上次工具能力探测多少秒（None = 从没探过）。
+    pub tool_checked_secs_ago: Option<u64>,
 }
 
 /// 健康度状态池（共享到每个请求；内部 Mutex 保护状态表）。
@@ -245,6 +249,10 @@ impl ProviderHealthPool {
                 let (budget_used, budget_limit) = budget
                     .map(|b| b.usage(&budget_key))
                     .unwrap_or((0, 0));
+                // 工具能力（Tool Calling 兼容性）：全局探活池未注册或未探过 → (None, None)
+                let (tool_support, tool_checked_secs_ago) = super::toolprobe::global()
+                    .map(|p| p.snapshot_support(&e.id))
+                    .unwrap_or((None, None));
                 HealthSnapshot {
                     id: e.id.clone(),
                     name: e.name.clone(),
@@ -262,6 +270,9 @@ impl ProviderHealthPool {
                     budget_used,
                     budget_limit,
                     budget_exhausted: budget_limit > 0 && budget_used >= budget_limit,
+                    // 工具能力：读 toolprobe 全局池（未注册 / 未探过 → None，不误杀）
+                    tool_support,
+                    tool_checked_secs_ago,
                 }
             })
             .collect()
