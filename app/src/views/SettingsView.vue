@@ -230,14 +230,14 @@ const VAULT_HINTS = [
 
 /** 设置页顶部 Tab 分页：把原「单页长滚动」归并为 7 类，减少滚动、消除重复面板 */
 type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
-const settingsTabs: { id: SettingsTabId; label: string }[] = [
-  { id: "general", label: "通用" },
-  { id: "models", label: "模型与 API" },
-  { id: "build", label: "生成与编译" },
-  { id: "env", label: "环境与工具" },
-  { id: "ship", label: "打包与发布" },
-  { id: "maintain", label: "运行与维护" },
-  { id: "advanced", label: "高级" },
+const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
+  { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 新手引导" },
+  { id: "models", label: "模型与 API", icon: "🧠", tip: "API 配置 / 我的模型源 / 副脑 / 模型战绩" },
+  { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
+  { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
+  { id: "ship", label: "打包与发布", icon: "🚀", tip: "应用图标 / 启动屏 / 发布配置" },
+  { id: "maintain", label: "运行与维护", icon: "♻️", tip: "循环内核 / 记忆库 / 缓存 / 安装目录 / 检查更新" },
+  { id: "advanced", label: "高级", icon: "🔒", tip: "核心开发者工具 / 开发者自举模式（保险箱锁）" },
 ];
 const activeTab = ref<SettingsTabId>("general");
 const settingsEl = ref<HTMLElement | null>(null);
@@ -1098,16 +1098,18 @@ async function clearCache() {
 
 <template>
   <div ref="settingsEl" class="settings">
-    <!-- 顶部 Tab 导航：参照扩展中心，把「单页长滚动」归并为 7 类，减少滚动、消除重复面板 -->
+    <!-- 顶部 Tab 导航：与扩展中心统一（图标 + 文字、紫色渐变激活态），把「单页长滚动」归并为 7 类 -->
     <nav class="settings-tabs" aria-label="设置分类">
       <button
         v-for="t in settingsTabs"
         :key="t.id"
-        type="button"
-        :class="['settings-tab', { active: activeTab === t.id }]"
+        :title="t.tip"
+        class="settings-tab"
+        :class="{ active: activeTab === t.id }"
         @click="activeTab = t.id"
       >
-        {{ t.label }}
+        <span class="settings-tab-ico">{{ t.icon }}</span>
+        <span class="settings-tab-label">{{ t.label }}</span>
       </button>
     </nav>
 
@@ -2164,23 +2166,54 @@ async function clearCache() {
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
 
-/* ===== 设置页顶部 Tab 导航（参照扩展中心，减少长滚动） ===== */
+/* ===== 设置页顶部 Tab 导航（与扩展中心 .ext-tabs 统一：图标+文字、紫色渐变激活态） ===== */
 .settings-tabs {
-  display: flex; flex-wrap: wrap; gap: 8px;
-  margin-bottom: 16px; padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-color, #333);
+  display: flex;
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid rgba(55, 65, 81, 0.6);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
 }
 .settings-tab {
-  padding: 7px 14px; border-radius: 999px; cursor: pointer;
-  border: 1px solid var(--border-color, #333);
-  background: var(--bg-base, #1a1a22);
-  color: var(--text-sub, #9aa0aa); font-size: 13px; line-height: 1.4;
-  transition: all .15s ease; white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
 }
-.settings-tab:hover { color: var(--text-main, #e8e8e8); border-color: #4fc1ff; }
+.settings-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-tab:hover {
+  color: #e5e7eb;
+  background: rgba(255, 255, 255, 0.05);
+}
 .settings-tab.active {
-  color: #fff; background: linear-gradient(135deg, #2b7bff, #4fc1ff);
-  border-color: transparent; box-shadow: 0 2px 8px rgba(79,193,255,.28);
+  color: #fff;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(217, 70, 239, 0.2));
+  border-color: rgba(139, 92, 246, 0.55);
+}
+.settings-tab-ico {
+  font-size: 14px;
+  line-height: 1;
 }
 
 /* ===== 第二战 dsh-mnemon：记忆库面板 ===== */
