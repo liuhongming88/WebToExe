@@ -68,10 +68,16 @@ pub struct RouteContext {
     pub paid_allowed: bool,
 }
 
-/// 高难关键词：出现即说明这活儿不是「随手写个正则」
-const HARD_KEYWORDS: [&str; 12] = [
+/// 高难关键词：出现即说明这活儿不是「随手写个正则」。
+///
+/// 前半是「重构/架构」类，后半是**实测补进来的**——经济性实测里
+/// 「写个计算器：Win32 画界面、打包 exe」只算 25 分被判成 cheap，
+/// 拿小模型去干要交可运行物的活，失败率必然高。带界面的、要打包的、
+/// 有算法/网络/数据库的，都不该落进最便宜的档。
+const HARD_KEYWORDS: [&str; 22] = [
     "重构", "架构", "迁移", "微服务", "多模块", "全栈", "并发", "性能", "兼容", "跨平台",
-    "协议", "加密",
+    "协议", "加密", // 交付物重：要界面 / 要打包 / 要算
+    "界面", "窗口", "图形", "动画", "游戏", "算法", "多线程", "网络", "数据库", "打包",
 ];
 
 /// 范围关键词：说明要动多处
@@ -195,6 +201,19 @@ mod tests {
         let s = score(&req, &ctx);
         assert!(s.total >= 70, "实际 {} / {:?}", s.total, s.dims);
         assert_eq!(tier_for(&s, true), ModelTier::Strong);
+    }
+
+    #[test]
+    fn gui_and_packaging_tasks_are_not_cheap() {
+        // 实测回归：经济性报告里这条只算 25 分被判 cheap，小模型干不了"交可运行物"的活
+        let req = "帮我写一个计算器：支持加减乘除和括号，用 Win32 GDI 画出界面，能打包成 exe";
+        let ctx = RouteContext {
+            needs_build: true,
+            ..Default::default()
+        };
+        let s = score(req, &ctx);
+        assert!(s.total >= 30, "带界面的构建任务不该落 cheap，实际 {} / {:?}", s.total, s.dims);
+        assert_eq!(tier_for(&s, false), ModelTier::Mid);
     }
 
     #[test]

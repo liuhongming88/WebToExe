@@ -621,6 +621,111 @@ mod tests {
         assert_eq!(all.len(), 2, "显式授权后才允许使用付费渠道");
     }
 
+    /// 经济性实测报告（默认忽略，手动跑）：
+    /// `cargo test --lib --offline economy_report -- --ignored --nocapture`
+    /// `WTE_LIVE=1` 才打真实上游（否则只算路由，不联网）。
+    ///
+    /// 第一段（纯离线）：需求文本 → 难度分 / 档位 → 各档候选前 3
+    ///   —— 证明「该省就省」的选择逻辑：简单活派小模型，重活才上大模型。
+    /// 第二段（联网）：按该档首选顺序真打一发，量首字延迟
+    ///   —— 证明这些候选真能跑，而不是纸面排序。
+    #[tokio::test]
+    #[ignore]
+    async fn economy_report() {
+        use crate::route::complexity::{score, tier_for, ModelTier, RouteContext};
+
+        let mut prompts: Vec<(String, String)> = vec![
+            (
+                "单点改文案".into(),
+                "把 index.vue 里的按钮文字改成「提交订单」，颜色改成蓝色".into(),
+            ),
+            (
+                "从零写程序".into(),
+                "帮我写一个计算器：支持加减乘除和括号，用 Win32 GDI 画出界面，能打包成 exe".into(),
+            ),
+            (
+                "工程级重构".into(),
+                "重构整个项目的网络层：拆成独立模块，加并发限流和请求加密，兼容跨平台构建".into(),
+            ),
+        ];
+        prompts.push(("超长需求".into(), "把项目做完。".repeat(200)));
+
+        println!("\n===== 第一段：难度 → 档位 → 候选（离线，免费池，未授权付费）=====");
+        for (name, req) in &prompts {
+            let ctx = RouteContext {
+                needs_build: true,
+                file_count: 0,
+                history_fail_rate: None,
+                paid_allowed: false,
+            };
+            let sc = score(req, &ctx);
+            let tier = tier_for(&sc, false);
+            println!(
+                "\n[{name}] {} 字 → 总分 {}（长度{} 范围{} 构建{} 关键词{} 历史{}）→ 档位 {}",
+                req.chars().count(),
+                sc.total,
+                sc.dims.length,
+                sc.dims.scope,
+                sc.dims.build,
+                sc.dims.keyword,
+                sc.dims.history,
+                tier.as_str()
+            );
+            for t in [ModelTier::Cheap, ModelTier::Mid, ModelTier::Strong] {
+                let chain = tier_preferred(
+                    selectable_candidates(
+                        crate::gateway::catalog::interleave_candidates(
+                            &crate::gateway::catalog::auto_candidates(),
+                        ),
+                        false,
+                    ),
+                    Some(t),
+                );
+                let head: Vec<String> = chain
+                    .iter()
+                    .take(3)
+                    .map(|m| format!("{}(档{})", m.id, crate::gateway::catalog::capability_tier(&m.id)))
+                    .collect();
+                println!("    若用 {:>6} 档 → 前 3：{}", t.as_str(), head.join(" → "));
+            }
+        }
+
+        if std::env::var("WTE_LIVE").ok().as_deref() != Some("1") {
+            println!("\n（跳过联网段：设 WTE_LIVE=1 再跑可量真实首字延迟）");
+            return;
+        }
+
+        println!("\n===== 第二段：按档位首选顺序真打一发（量首字延迟）=====");
+        let body = serde_json::json!({
+            "model": "auto",
+            "messages": [{"role": "user", "content": "只回复两个字：好的"}],
+            "max_tokens": 8,
+            "stream": true,
+        });
+        for t in [ModelTier::Cheap, ModelTier::Mid, ModelTier::Strong] {
+            let chain = tier_preferred(
+                selectable_candidates(
+                    crate::gateway::catalog::interleave_candidates(&crate::gateway::catalog::auto_candidates()),
+                    false,
+                ),
+                Some(t),
+            );
+            let circuit = CircuitBreaker::new();
+            let health = ProviderHealthPool::new();
+            let rate = RateLedger::new();
+            let budget = Arc::new(BudgetLedger::new());
+            for entry in chain.iter().take(2) {
+                let t0 = Instant::now();
+                let r = stream_model(entry, body.clone(), None, &circuit, &health, &rate, &budget).await;
+                let ms = t0.elapsed().as_millis();
+                match r {
+                    Ok(_) => println!("  {:>6} 档 · {:<48} 首字 {} ms  ✅", t.as_str(), entry.id, ms),
+                    Err(e) => println!("  {:>6} 档 · {:<48} {} ms  ❌ {}", t.as_str(), entry.id, ms, e.message),
+                }
+            }
+        }
+    }
+
     #[test]
     fn tier_preference_reorders_by_capability_and_keeps_all_candidates() {
         fn caps(v: &[ModelEntry]) -> Vec<u8> {
