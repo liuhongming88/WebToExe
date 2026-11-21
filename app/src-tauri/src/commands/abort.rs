@@ -127,6 +127,10 @@ mod tests {
     /// 断言空集合属环境耦合（P-9），会把如实反映的进程链当成失败。
     #[test]
     fn abort_report_only_kills_whitelisted_toolchain() {
+        // 这条用例会真的按白名单杀本进程派生的 g++/cc1plus/rustc。
+        // 默认并行 cargo test 下它会把其它用例正在跑的真实 g++ 打死（表现为
+        // 「g++ 失败但 stderr 为空、退出码 -1」），所以必须与真工具链用例串行。
+        let _guard = crate::test_guard::toolchain();
         let r = abort_descendants_blocking(std::process::id());
         let allowed = [
             "g++", "gcc", "cc1plus", "as", "ld", "collect2", "node", "python", "pythonw",

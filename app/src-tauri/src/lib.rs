@@ -31,6 +31,9 @@ mod toolchain;
 mod updater_manifest;
 mod web_sites;
 mod workspace;
+/// 测试专用：真实工具链用例的全局互斥锁（默认并行 cargo test 也能全绿）
+#[cfg(test)]
+mod test_guard;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};

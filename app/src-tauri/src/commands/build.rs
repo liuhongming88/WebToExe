@@ -734,7 +734,10 @@ pub async fn start_build(
                                 .map(|d| format!("；真实原因：{d}"))
                                 .unwrap_or_default()
                         ),
-                        "ts": crate::builder::cpp17::chrono_ms(),
+                        "ts": std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0),
                     }),
                 );
                 crate::events::emit_build(

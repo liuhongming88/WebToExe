@@ -1454,7 +1454,16 @@ pub fn gpp_build(root: &Path) -> CompileOutcome {
     match cmd.output() {
         Ok(out) => {
             let ok = out.status.success();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            // 绝不静默：失败但 g++ 一个字都没输出时，把退出码与 stdout 带上，
+            // 否则上层只能得到「未输出可识别的错误信息」，等于又把错误吞了。
+            if !ok && stderr.trim().is_empty() {
+                stderr = format!(
+                    "g++ 失败但 stderr 为空（退出码 {}，stdout：{}）",
+                    out.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&out.stdout).trim()
+                );
+            }
             CompileOutcome {
                 ok,
                 stderr,
@@ -1782,13 +1791,10 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// 真实 g++ 用例的全局互斥锁（默认并行 `cargo test` 下两个真编译用例会互踩，
-    /// 5.47s 并行跑时 2 红、`--test-threads=1` 才绿）。串行化后默认门禁也全绿。
-    static REAL_GPP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// 取锁；前一个用例若 panic 污染了锁，用 into_inner 继续（不让一次失败连坐后续）。
+    /// 真实 g++ 用例的全局互斥锁（默认并行 `cargo test` 下会和别的真工具链用例互踩：
+    /// `commands::abort` 的强杀用例按白名单会把这里的 g++ 打死）。
     fn real_gpp_guard() -> std::sync::MutexGuard<'static, ()> {
-        REAL_GPP_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::test_guard::toolchain()
     }
 
     // —— 产物名定位：find_meta_root 沿父目录向上找项目根 ——
@@ -1987,6 +1993,8 @@ mod tests {
 
     #[test]
     fn toolchain_plugin_rpc_real_compile() {
+        // 真 node + 真 g++：与强杀用例/其它真编译用例串行，避免被误杀。
+        let _guard = crate::test_guard::toolchain();
         // 探测依赖：无 node 或无 g++ 则跳过（不误报失败）。
         // skip 输出 [SKIP] 前缀标记，CI 收集日志可 grep 统计跳过数（cargo test 里 return 也计 passed）。
         if std::process::Command::new("node").arg("--version").output().is_err() {
@@ -2630,8 +2638,10 @@ mod tests {
         };
         let dir = tmp_dir("realcase");
         let text = r##"{"action": "write_file", "path": "src/main.cpp", "content": "#include <iostream>\nint main() { std::cout << \"主脑协议成功\" << std::endl; return 0; }\n"}"##;
-        let mut model = |_fb: &str| -> Result<String, String> {
-            unreachable!("编译通过不应再调主脑")
+        let mut model = |fb: &str| -> Result<String, String> {
+            // 把真实反馈带进 panic：并行跑时能看到到底是 g++ 报了什么，
+            // 而不是只有一句「编译通过不应再调主脑」。
+            panic!("编译通过不应再调主脑；主脑收到的反馈：{fb}")
         };
         let result = brain_build(&dir, text, DEFAULT_MAX_TURNS, &mut model)
             .expect("真实案例应构建成功");
