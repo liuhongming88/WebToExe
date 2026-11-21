@@ -8,7 +8,6 @@
 //!   - 判定阈值默认 0.1%（1000 分之一），可用 `tolerance` 调整单像素颜色容差（默认 8）。
 
 use crate::error::AppError;
-use image::GenericImageView;
 use serde::Serialize;
 
 /// 比较区域（左上角 + 宽高），单位像素。

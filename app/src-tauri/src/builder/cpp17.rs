@@ -1523,7 +1523,7 @@ impl GppRun {
 /// ccache 接入（阶段 1）：决定是否走 ccache wrapper，以及自举 + 首次自检。
 ///
 /// 共识（docs/并行任务握手-20261120.md）：
-/// - **默认关**：`ccache_enabled()==false` 时直接返回 None（零副作用，行为与无 ccache 等价，可回滚红线）；
+/// - **默认关**：`load_ccache_pref().enabled == false` 时直接返回 None（零副作用，行为与无 ccache 等价，可回滚红线）；
 /// - **开启后**自举 `ensure_ccache`（下载/部署 1.5MB 绿色包，失败→降级 None + 日志，不阻断构建）；
 /// - **首次自检**：用最小编译参数对同一探针源连编两次（第二次应 HIT），
 ///   命中→写偏好 `last_selftest="hit"` 并返回 Some(wrapper)；

@@ -355,7 +355,7 @@ fn exec_key_press(key: &str) -> Result<KeyResult, AppError> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP};
     set_dpi_awareness();
     let (vk, ext) = parse_key(key)?;
-    let mut down_flags: u32 = if ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    let down_flags: u32 = if ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
     let up_flags = down_flags | KEYEVENTF_KEYUP;
     send_keyboard(vk, 0, down_flags);
     std::thread::sleep(Duration::from_millis(15));
@@ -375,7 +375,7 @@ fn exec_key_chord(keys_str: &str) -> Result<ChordResult, AppError> {
     set_dpi_awareness();
     let keys = parse_chord(keys_str)?;
     for (vk, ext, _) in &keys {
-        let mut flags: u32 = if *ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        let flags: u32 = if *ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
         send_keyboard(*vk, 0, flags);
         std::thread::sleep(Duration::from_millis(12));
     }

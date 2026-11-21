@@ -210,14 +210,12 @@ fn load_text(path: &Path, format: &str) -> Result<(String, Vec<String>), AppErro
         }
     };
     let mut text = normalize_blank_lines(&raw);
-    let mut truncated = false;
     if text.len() > MAX_TEXT_BYTES {
         let mut cut = MAX_TEXT_BYTES;
         while cut > 0 && !text.is_char_boundary(cut) {
             cut -= 1;
         }
         text.truncate(cut);
-        truncated = true;
         notes.push(format!("正文超过 {} MB，已截断。", MAX_TEXT_BYTES / 1024 / 1024));
     }
     Ok((text, notes))

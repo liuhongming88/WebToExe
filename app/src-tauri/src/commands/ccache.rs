@@ -52,11 +52,6 @@ pub fn load_ccache_pref() -> CcachePref {
         .unwrap_or_default()
 }
 
-/// 是否启用 ccache（构建侧一行判断）。
-pub fn ccache_enabled() -> bool {
-    load_ccache_pref().enabled
-}
-
 /// 当前本地时间戳 `YYYY-MM-DD HH:MM`，供设置页展示「上次自检时间」。
 ///
 /// 用 Win32 `GetLocalTime` 直接取**本地时区**（项目刻意零第三方依赖，不引入 chrono；

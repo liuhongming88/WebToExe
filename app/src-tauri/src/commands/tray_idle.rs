@@ -8,7 +8,7 @@
 //! 说明：这是「真·后台长时任务」的最小闭环（托盘忙/闲状态 + 优雅完成通知），
 //! 不引入独立挂机队列（队列与断点恢复属 P1 挂机模式完整实现，见 V9.0 蓝图功能① P2）。
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
 /// 托盘基础文案（与 lib.rs `TrayIconBuilder::tooltip` 保持一致，避免状态切换后丢失品牌）。
