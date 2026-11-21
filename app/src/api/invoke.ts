@@ -1504,6 +1504,23 @@ export const api = {
    */
   npxProbe: () =>
     invoke<{ available: boolean; path: string; safeCwd: string }>("npx_probe"),
+  /**
+   * npm 包形态预检（DSH 市场接入前必查）：`npm view` 读真实 package.json。
+   * `dshBundle && !hasBin && !hasMain` = DSH 宿主插件（Cordis patch），npx 拉不起来；
+   * `runnable` 才代表可以 `npx -y name@ver` 当 MCP server 拉起。
+   */
+  npmProbePackage: (name: string, version?: string | null) =>
+    invoke<{
+      ok: boolean;
+      spec: string;
+      name?: string;
+      version?: string;
+      hasBin: boolean;
+      hasMain: boolean;
+      dshBundle: boolean;
+      runnable: boolean;
+      detail: string;
+    }>("npm_probe_package", { name, version: version ?? null }),
   // ---- V8.2 核心 MCP 推荐（内置预设：codegraph / Graphify）----
   /** 内置预设清单（编译期硬编码，离线可用） */
   mcpPresets: () =>

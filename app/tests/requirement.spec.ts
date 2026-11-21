@@ -14,6 +14,7 @@ import {
   isAnalyzeIntent,
   isPureChatTurn,
   MODEL_FALLBACK_RULE,
+  analyzeIntent,
   resolveWebTarget,
   type ExecutionMode,
   type RequirementSpec,
@@ -175,6 +176,26 @@ describe("前置意图路由：大屏/看板必须走桌面 Web 套壳（.exe）
 
   it("未命中（通用视觉）时返回 null，交由调用方桌面优先兜底", () => {
     expect(resolveWebTarget("做一个好看的工具", avail)).toBeNull();
+  });
+
+  it("3D / 游戏 / 小游戏 → 通用 H5（不落回 C++，也不误判数据大屏）", () => {
+    for (const q of ["写一个极复杂的 3D 迷宫游戏", "写个贪吃蛇小游戏", "做一个 3D 赛车游戏网页"]) {
+      const pick = resolveWebTarget(q, avail);
+      expect(pick?.target).toBe("mobile_web");
+      expect(pick?.msg).not.toContain("Web 套壳编译引擎"); // 不是大屏路线
+    }
+  });
+
+  it("带图 + 复刻/仿制/照着做 → 锁 H5 界面产物（绝不写 C++ 控制台）", () => {
+    expect(resolveWebTarget("照着这个图写代码", avail)?.target).toBe("mobile_web");
+    expect(resolveWebTarget("按截图复刻一个登录页", avail)?.target).toBe("mobile_web");
+    expect(resolveWebTarget("仿制这张图的界面", avail)?.target).toBe("mobile_web");
+  });
+
+  it("点名 C++ 时不被视觉词抢走（analyzeIntentBase 的 C++ 分支先于 webTarget）", () => {
+    expect(analyzeIntent("用 C++ 写个控制台贪吃蛇并编译", avail).skill).toBe("cpp_console");
+    // 纯视觉/游戏诉求才进 Web 车道
+    expect(resolveWebTarget("写个贪吃蛇小游戏", avail)?.target).toBe("mobile_web");
   });
 });
 

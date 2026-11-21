@@ -130,12 +130,24 @@ export function extractPrincipleSection(md: string, max = PRINCIPLE_MAX): string
   return clipText(text, max);
 }
 
-/** 组装注入块（纯函数，单测直接喂正文）。超预算先砍资料、再砍原则。 */
+/** 一份待注入资料。`kind` 决定裁剪优先级（专题 > 角色），缺省按角色处理。 */
+export type MountAsset = { path: string; bytes: number; body: string; kind?: "role" | "topic" };
+
+/** 路径是否属于专题资料（未显式标注 kind 时按它判断，避免把鸿蒙专题当通用规范砍掉）。 */
+export function isTopicPath(path: string): boolean {
+  if (Object.values(ROLE_ASSETS).some((paths) => paths.includes(path))) return false;
+  return Object.values(TOPIC_ASSETS).some((paths) => paths.includes(path));
+}
+
+/** 组装注入块（纯函数，单测直接喂正文）。
+ *  预算裁剪铁律：**专题优先**——角色资料（通用编码规范）超预算先整份牺牲；
+ *  专题资料（鸿蒙 / ArkUI 等）是本次任务的事实来源，绝不整份丢弃，只等比缩短正文。
+ *  顺序：砍角色资料 → 砍原则 → 缩专题正文 → 最后才丢原则。 */
 export function composeMountBlock(input: {
   role: EngineerRole | null;
   topics: string[];
   principle: string;
-  assets: { path: string; bytes: number; body: string }[];
+  assets: MountAsset[];
   budget?: number;
 }): { block: string; log: string[] } {
   const budget = input.budget ?? DEFAULT_BUDGET;
@@ -150,14 +162,20 @@ export function composeMountBlock(input: {
     .join("；");
 
   const log: string[] = [`检测到 ${judge}，开始挂载资料`];
+  const principle0 = input.principle;
   let principle = input.principle;
-  let assets = input.assets.slice();
+  let assets: MountAsset[] = input.assets.map((a) => ({
+    ...a,
+    kind: a.kind ?? (isTopicPath(a.path) ? "topic" : "role"),
+  }));
+  const dropped: string[] = [];
 
   const render = (): string => {
     const parts = [head, `判定：${judge}`];
     if (principle) parts.push(`执行原则（SKILL.md 节选）：\n${principle}`);
     for (const a of assets) {
-      parts.push(`专题资料 ${a.path}（原文 ${a.bytes}B，节选）：\n${a.body}`);
+      const tag = a.kind === "topic" ? "专题资料" : "角色资料";
+      parts.push(`${tag} ${a.path}（原文 ${a.bytes}B，节选）：\n${a.body}`);
     }
     parts.push(
       "【资料使用铁律】以上资料是本次任务的事实来源：API 名、组件名、版本号必须来自资料原文；" +
@@ -166,8 +184,40 @@ export function composeMountBlock(input: {
     return parts.join("\n\n");
   };
 
-  while (render().length > budget && assets.length) assets.pop();
-  if (render().length > budget && principle) principle = clipText(principle, Math.floor(PRINCIPLE_MAX / 2));
+  // 第 1 刀：角色资料从末尾整份砍（通用规范可牺牲）
+  while (render().length > budget) {
+    const idx = [...assets].map((a, i) => ({ a, i })).filter((x) => x.a.kind !== "topic").pop()?.i;
+    if (idx === undefined) break;
+    dropped.push(assets[idx].path);
+    assets.splice(idx, 1);
+  }
+  // 第 2 刀：原则折半，仍超就整份丢
+  if (render().length > budget && principle) {
+    principle = clipText(principle, Math.floor(PRINCIPLE_MAX / 2));
+  }
+  if (render().length > budget && principle) {
+    dropped.push("执行原则节选");
+    principle = "";
+  }
+  // 第 3 刀：只缩专题正文（专题不整份丢），每次把最长的那份砍半，直到进预算
+  let guard = 0;
+  while (render().length > budget && guard < 12) {
+    guard += 1;
+    let longest = -1;
+    for (let i = 0; i < assets.length; i++) {
+      if (assets[i].kind !== "topic") continue;
+      if (assets[i].body.length < 200) continue;
+      if (longest < 0 || assets[i].body.length > assets[longest].body.length) longest = i;
+    }
+    if (longest < 0) break;
+    assets[longest] = {
+      ...assets[longest],
+      body: clipText(assets[longest].body, Math.floor(assets[longest].body.length / 2)),
+    };
+  }
+
+  if (dropped.length) log.push(`预算 ${budget} 字，已牺牲：${dropped.join("、")}`);
+  if (principle0 && !principle) log.push("执行原则因预算不足整份省略（专题资料优先保留）");
   for (const a of assets) log.push(`已挂载 ${a.path}（${a.bytes}B → 注入 ${a.body.length} 字）`);
   return { block: render(), log };
 }
@@ -189,15 +239,21 @@ export async function loadSkillMount(
       continue;
     }
     const principle = extractPrincipleSection(entry);
-    const wanted: string[] = [];
-    if (plan.role) wanted.push(...ROLE_ASSETS[plan.role].slice(0, 2));
-    for (const topic of plan.topics) wanted.push(...TOPIC_ASSETS[topic]);
+    // 读盘顺序固定为「专题优先」：哪怕角色资料读了一堆，预算裁剪也先牺牲角色、专题必留。
+    // （历史上这里用 wanted.slice(0,3) 硬截断，@Architect+@harmonyos 恰好把专题挤掉。）
+    const wanted: { path: string; kind: "role" | "topic" }[] = [];
+    for (const topic of plan.topics) {
+      for (const path of TOPIC_ASSETS[topic]) wanted.push({ path, kind: "topic" });
+    }
+    if (plan.role) {
+      for (const path of ROLE_ASSETS[plan.role].slice(0, 2)) wanted.push({ path, kind: "role" });
+    }
 
-    const assets: { path: string; bytes: number; body: string }[] = [];
-    for (const path of wanted.slice(0, 3)) {
+    const assets: MountAsset[] = [];
+    for (const { path, kind } of wanted.slice(0, 6)) {
       try {
         const body = await api.readSkillAsset(skill, path);
-        assets.push({ path, bytes: body.length, body: clipText(body, ASSET_MAX) });
+        assets.push({ path, bytes: body.length, body: clipText(body, ASSET_MAX), kind });
       } catch {
         // 单份资料读不到就跳过：挂载是增强，不是硬依赖
       }

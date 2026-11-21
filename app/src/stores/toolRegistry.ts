@@ -6,7 +6,7 @@
 import { api, errMsg } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import type { DshPluginLite } from "../api/invoke";
-import { buildDshNpxCommand, dshRiskLevel, useAutoScavengeStore } from "./autoScavenge";
+import { buildDshNpxCommand, dshRiskLevel, suggestMcpPreset, useAutoScavengeStore } from "./autoScavenge";
 import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
@@ -1230,6 +1230,44 @@ register(
       };
     }
     const command = buildDshNpxCommand(hit);
+
+    // ---- 包形态预检（接入前必查，绝不「黄卡确认后才拉起失败」）----
+    // ① 命中内置预设 → 直接走平台硬编码、已实测可握手的命令，不赌社区包包形态；
+    // ② package.json 只有 dsh.bundle（Cordis patch）→ DSH 宿主插件，不是 MCP，红卡拒绝；
+    // ③ 无 bin / main（无任何可执行入口）→ 同样红卡拒绝。
+    const presetId = suggestMcpPreset(hit.name);
+    if (presetId && typeof api.mcpPresetInstall === "function") {
+      ctx.onProgress?.(`DSH 插件市场：「${hit.name}」命中内置 MCP 预设（${presetId}），改走内置命令接入`);
+      try {
+        const installed = await api.mcpPresetInstall(presetId);
+        const { usePluginStore } = await import("./pluginStore");
+        void usePluginStore().fetchPlugins();
+        return {
+          status: "installed",
+          name: installed.name || hit.name,
+          pluginId: installed.pluginId,
+          command: installed.command,
+          builtinPreset: presetId,
+          note:
+            `「${hit.name}」走的是平台内置 MCP 预设 ${presetId}（命令 ${installed.command}），` +
+            "已生成插件；这是实测可握手的路线，不需要 npx 拉社区包。",
+        };
+      } catch (e) {
+        ctx.onProgress?.(`内置预设 ${presetId} 接入失败：${errMsg(e)}`);
+      }
+    }
+    const probe = await useAutoScavengeStore().ensureDshInstallable(hit);
+    if (!probe) {
+      const failure = useAutoScavengeStore().result?.text ?? "";
+      ctx.onProgress?.(`DSH 插件市场：「${hit.name}」包形态不合格，已红卡拒绝，未拉起任何进程`);
+      return {
+        status: "dsh_host_plugin",
+        name: hit.name,
+        detail: failure,
+        note: `${failure}（这是红卡拒绝：不要重复尝试同一插件；改走内置 MCP 预设或其它方案）`,
+      };
+    }
+
     ctx.onProgress?.(`DSH 插件市场：请求接入「${hit.name}」（${command}），等待用户黄卡确认…`);
     // 确认器：优先 ctx 注入（单测/定制通道），缺省回退全局黄卡 store（对齐 onCapabilityGap 先例）
     const confirmed = await (ctx.confirmDshInstall

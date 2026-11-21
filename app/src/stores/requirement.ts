@@ -520,13 +520,29 @@ export function detectTechIntent(text: string): TechIntentResult {
 // 需求必须在「落盘前」定好技能与产物目标，绝不能等抓取到代码后才事后切换
 // （事后 content 嗅探会把大屏 HTML 误判成 mobile_web → 错误打包成安卓 APK）。
 
-/** 桌面网页大屏 / 看板 / Dashboard / 可视化 / H5 意图词：命中即强制走桌面 Web 套壳（web_exe → .exe） */
+/** 桌面网页大屏 / 看板 / Dashboard / 可视化 / H5 意图词：命中即强制走桌面 Web 套壳（web_exe → .exe）
+ *  注意：3D / 游戏 / 小游戏 / 截图 / 复刻 / 仿制 **不放进这里**——它们只表示「视觉界面产物」，
+ *  放进来会让 ui_type 被误标成 dashboard（历史教训）。它们的 Web 归属由
+ *  GENERIC_WEB_INTENT_RE + resolveWebTarget 的「非大屏」分支处理。 */
 export const BOARD_INTENT_RE =
   /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
 
 /** 明确移动端意图词：只有命中才允许 html_apk 打包成安卓 APK */
 export const MOBILE_INTENT_RE =
   /(手机|安卓|android|apk|手机端|移动端|(?<![a-z])app(?![a-z]))/i;
+
+/**
+ * 视觉类网页意图词：游戏 / 3D / 小游戏 / 截图复刻。
+ * 历史 Bug：`3D 迷宫游戏` 不含「大屏」等词 → 全部落空 → 兜底 cpp_console（丢个图也生成 C++）。
+ * 这里把它们纳入「通用网页」判定，命中即按 H5 Web 套壳走，绝不再回落到 C++。
+ */
+export const GENERIC_WEB_INTENT_RE =
+  /(游戏|小游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|3d|2d|官网|落地页|着陆页|博客|作品集|个人主页|商城|电商|截图|图片|这张图|界面图|照片|复刻|仿制|照着|照这个|参考这个|一模一样)/i;
+
+/** 「照着这张图做」类复刻信号：只要命中，就必须是视觉产物（网页），不是控制台程序 */
+export const REPLICATE_INTENT_RE = /(复刻|仿制|照着|照这个|参考这个|一模一样|还原|按.?图)/i;
+/** 图片在场信号（文本里出现图 / 截图 / 拖入图 等） */
+export const IMAGE_INTENT_RE = /(截图|图片|这张图|图纸|界面图|照片|原图|拖入|上传的图|image|png|jpe?g)/i;
 
 /** 分析/检查现有项目代码的意图词（命中后：自动注入本地项目源码 + 纯文本回复按分析结果处理、不编译） */
 export const ANALYZE_INTENT_RE =
@@ -1251,13 +1267,25 @@ export function resolveWebTarget(requirement: string, available: string[]): WebT
   const strongBoard =
     /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板)/i;
   const genericSite =
-    /(游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|官网|落地页|着陆页|博客|作品集|个人主页|商城|电商)/i;
-  if (board && !strongBoard.test(requirement) && genericSite.test(requirement)) {
+    /(游戏|小游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|3d|2d|官网|落地页|着陆页|博客|作品集|个人主页|商城|电商|截图|图片|这张图|界面图|照片|复刻|仿制|照着|照这个|参考这个|一模一样)/i;
+  // 【图片复刻铁律】带上图片 + 复刻/照着做 的诉求，产物必然是「看得到的界面」，
+  // 一律锁 H5 Web 套壳（.exe / APK），绝不允许落回控制台 C++（历史 Bug：丢图 → 写 C++）。
+  if (IMAGE_INTENT_RE.test(requirement) && REPLICATE_INTENT_RE.test(requirement)) {
     if (has("mobile_web")) {
       return {
         target: "mobile_web",
-        msg: "[Router] 检测到通用网页/游戏需求，使用 H5 Web 套壳引擎（非数据大屏）。",
-        words: [board[0]],
+        msg: "[Router] 检测到「按图复刻」需求，已锁定 H5 界面产物（不落控制台程序）。",
+        words: ["复刻"],
+      };
+    }
+  }
+  // 通用网页 / 游戏 / 3D：只要是「看的界面」就不是大屏，按 H5 Web 套壳走（不再要求先命中「大屏」）
+  if (!strongBoard.test(requirement) && genericSite.test(requirement)) {
+    if (has("mobile_web")) {
+      return {
+        target: "mobile_web",
+        msg: "[Router] 检测到通用网页/游戏/视觉复刻需求，使用 H5 Web 套壳引擎（非数据大屏）。",
+        words: [board?.[0] ?? genericSite.exec(requirement)?.[0] ?? "网页"],
       };
     }
   }

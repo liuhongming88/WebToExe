@@ -2122,6 +2122,141 @@ pub fn npx_probe() -> serde_json::Value {
     }
 }
 
+/// 接入 DSH 市场插件前的**包形态预检**（必查，防止「黄卡确认后才拉起失败」）。
+///
+/// DSH 市场里混着两类东西：
+///   - 可执行的 MCP server（`bin` / `main` 存在）→ 可以 `npx -y name@ver` 拉起；
+///   - DSH 宿主插件（只有 `dsh.bundle`，是 Cordis patch，没有 bin/main）→ `npx` 必报
+///     `npm error could not determine executable to run`，只能装进 DSH 宿主。
+/// 本命令用 `npm view` 读真实 package.json 字段，返回 `{ok, hasBin, hasMain, dshBundle, ...}`。
+#[tauri::command]
+pub async fn npm_probe_package(name: String, version: Option<String>) -> Result<serde_json::Value, AppError> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::new("NPM_PACKAGE_EMPTY", "包名不能为空"));
+    }
+    let ver = version.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let spec = match ver.as_deref() {
+        Some(v) => format!("{name}@{v}"),
+        None => name.clone(),
+    };
+    let spec_for_probe = spec.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || run_npm_view(&spec_for_probe))
+        .await
+        .map_err(|e| AppError::new("NPM_PROBE_JOIN", format!("包形态探测线程异常：{e}")))?;
+
+    Ok(match out {
+        Ok(meta) => {
+            let has_bin = json_entry_present(meta.get("bin"));
+            let has_main = meta
+                .get("main")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let dsh_bundle = json_entry_present(meta.get("dsh"));
+            serde_json::json!({
+                "ok": true,
+                "spec": spec,
+                "name": meta.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "version": meta.get("version").and_then(|v| v.as_str()).unwrap_or(""),
+                "hasBin": has_bin,
+                "hasMain": has_main,
+                "dshBundle": dsh_bundle,
+                "runnable": has_bin || has_main,
+                "detail": if dsh_bundle && !(has_bin || has_main) {
+                    "package.json 只有 dsh.bundle（Cordis patch）——这是 DSH 宿主插件，不是 MCP server，npx 无法拉起"
+                } else if has_bin || has_main {
+                    "package.json 有可执行入口（bin/main），可用 npx 拉起"
+                } else {
+                    "package.json 无 bin / main —— npx 无法确定可执行文件"
+                },
+            })
+        }
+        Err(detail) => serde_json::json!({
+            "ok": false,
+            "spec": spec,
+            "hasBin": false,
+            "hasMain": false,
+            "dshBundle": false,
+            "runnable": false,
+            "detail": detail,
+        }),
+    })
+}
+
+/// JSON 字段「存在且非空」判定（bin 可能是字符串或对象，dsh 可能是对象）。
+fn json_entry_present(v: Option<&serde_json::Value>) -> bool {
+    match v {
+        Some(serde_json::Value::Null) | None => false,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(o)) => !o.is_empty(),
+        _ => true,
+    }
+}
+
+/// 调用 `npm view <spec> name version bin main dsh --json`（25s 超时，Windows 隐藏控制台）。
+fn run_npm_view(spec: &str) -> Result<serde_json::Value, String> {
+    use std::process::{Command, Stdio};
+    let npx = crate::plugin_runtime::resolve_npx().ok_or("未找到 npx（请先安装 Node.js）")?;
+    // npx 同目录下的 npm.cmd：绿色 Node 与系统 Node 都能命中
+    let npm = npx
+        .parent()
+        .map(|d| d.join(if cfg!(windows) { "npm.cmd" } else { "npm" }))
+        .filter(|p| p.is_file())
+        .ok_or_else(|| format!("未找到 npm（npx 路径：{}）", npx.display()))?;
+
+    let mut cmd = Command::new(&npm);
+    cmd.arg("view")
+        .arg(spec)
+        .args(["name", "version", "bin", "main", "dsh", "--json"])
+        .env("npm_config_yes", "true")
+        .env("npm_config_update_notifier", "false")
+        .env("npm_config_fund", "false")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("拉起 npm 失败：{e}"))?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return Err("npm view 超时（25s）—— 可能无网络或 npm 源不可达".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(e) => return Err(format!("等待 npm 失败：{e}")),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("读取 npm 输出失败：{e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let brief = err.lines().take(3).collect::<Vec<_>>().join(" ");
+        return Err(format!(
+            "npm view 失败：{}",
+            if brief.is_empty() { "无输出".to_string() } else { brief }
+        ));
+    }
+    // npm view --json 有时会返回数组（多版本命中），取第一个对象
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).map_err(|e| format!("npm view 返回非 JSON：{e}"))?;
+    match parsed {
+        serde_json::Value::Array(mut arr) if !arr.is_empty() => Ok(arr.remove(0)),
+        v @ serde_json::Value::Object(_) => Ok(v),
+        _ => Err("npm view 无该包信息（包名或版本不存在）".to_string()),
+    }
+}
+
 /// 更新 / 设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等）。
 #[tauri::command]
 pub async fn api_key_set(plugin_id: String, api_key: String) -> Result<super::build::SimpleOk, AppError> {

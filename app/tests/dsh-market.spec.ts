@@ -19,6 +19,8 @@ vi.mock("../src/api/invoke", () => ({
     npxProbe: vi.fn(),
     ensureRuntime: vi.fn(),
     getPlugins: vi.fn(),
+    npmProbePackage: vi.fn(),
+    mcpPresetInstall: vi.fn(),
   },
   errMsg: (e: unknown) => String(e),
 }));
@@ -63,6 +65,24 @@ beforeEach(() => {
   (api.getPlugins as ReturnType<typeof vi.fn>).mockResolvedValue([
     { id: "mcp-pdf-reader", name: "pdf-reader", enabled: true },
   ]);
+  // 默认：npm view 判定为「有可执行入口的 MCP server」（正常黄卡流程）
+  (api.npmProbePackage as ReturnType<typeof vi.fn>).mockResolvedValue({
+    ok: true,
+    spec: "pdf-reader@1.2.0",
+    hasBin: true,
+    hasMain: false,
+    dshBundle: false,
+    runnable: true,
+    detail: "package.json 有可执行入口（bin/main），可用 npx 拉起",
+  });
+  (api.mcpPresetInstall as ReturnType<typeof vi.fn>).mockResolvedValue({
+    ok: true,
+    pluginId: "mcp-codegraph",
+    name: "codegraph",
+    command: "npx -y @colbymchenry/codegraph@1.6.2 serve --mcp",
+    visible: true,
+    precheck: { ok: true, missing: [], detail: "" },
+  });
 });
 
 describe("buildDshNpxCommand（一键接入命令拼装）", () => {
@@ -197,6 +217,62 @@ describe("dsh_market_search 黄卡红线（绝不自动安装）", () => {
     expect((r.data as { status: string }).status).toBe("blocked_risk");
     expect(confirmDshInstall).not.toHaveBeenCalled();
     expect(api.apiToPlugin).not.toHaveBeenCalled();
+  });
+
+  it("DSH 宿主插件（只有 dsh.bundle、无 bin/main）→ 红卡拒绝，不弹黄卡、不调用 apiToPlugin", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([
+      fakePlugin({ name: "dsh-plugin-charts", latestVersion: "0.6.5" }),
+    ]);
+    (api.npmProbePackage as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      spec: "dsh-plugin-charts@0.6.5",
+      hasBin: false,
+      hasMain: false,
+      dshBundle: true,
+      runnable: false,
+      detail: "package.json 只有 dsh.bundle（Cordis patch）——这是 DSH 宿主插件，不是 MCP server",
+    });
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "charts", installName: "dsh-plugin-charts" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("dsh_host_plugin");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.apiToPlugin).not.toHaveBeenCalled();
+    expect(useAutoScavengeStore().stage).toBe("done");
+    expect(useAutoScavengeStore().result?.text).toContain("DSH 宿主插件");
+  });
+
+  it("无 bin/main 的包 → 红卡拒绝（noentry），不弹黄卡", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([fakePlugin({ name: "empty-pkg" })]);
+    (api.npmProbePackage as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      spec: "empty-pkg@1.2.0",
+      hasBin: false,
+      hasMain: false,
+      dshBundle: false,
+      runnable: false,
+      detail: "package.json 无 bin / main —— npx 无法确定可执行文件",
+    });
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "empty", installName: "empty-pkg" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("dsh_host_plugin");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(useAutoScavengeStore().result?.text).toContain("没有 bin / main");
+  });
+
+  it("codegraph 命中内置预设：直接 mcpPresetInstall，不赌社区包、不弹黄卡", async () => {
+    const { api } = await import("../src/api/invoke");
+    (api.dshMarketSearch as ReturnType<typeof vi.fn>).mockResolvedValue([
+      fakePlugin({ name: "codegraph", latestVersion: "1.6.2" }),
+    ]);
+    const confirmDshInstall = vi.fn().mockResolvedValue(true);
+    const r = await runDsh({ query: "codegraph", installName: "codegraph" }, { confirmDshInstall });
+    expect((r.data as { status: string }).status).toBe("installed");
+    expect((r.data as { builtinPreset?: string }).builtinPreset).toBe("codegraph");
+    expect(api.mcpPresetInstall).toHaveBeenCalledWith("codegraph");
+    expect(confirmDshInstall).not.toHaveBeenCalled();
+    expect(api.npmProbePackage).not.toHaveBeenCalled();
   });
 });
 

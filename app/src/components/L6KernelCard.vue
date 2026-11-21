@@ -28,12 +28,21 @@ const msgErr = ref(false);
 async function refresh() {
   try {
     const l = await api.kernelLimits();
-    enabled.value = l.enabled;
-    maxRounds.value = l.maxRounds;
-    frontMaxTurns.value = l.frontMaxTurns;
-    configPath.value = l.configPath;
-    ledgerPath.value = l.ledgerPath;
-    rows.value = await api.kernelLedgerRecent(5);
+    // 后端未就绪 / mock 缺字段时返回 undefined 是合法的：先兜底再取值，
+    // 绝不把 `Cannot read properties of undefined (reading 'enabled')` 甩到面板上。
+    if (!l || typeof l !== "object") {
+      msg.value = "L6 内核配置暂不可读（后端未就绪）";
+      msgErr.value = true;
+      enabled.value = false;
+      return;
+    }
+    enabled.value = Boolean(l.enabled);
+    maxRounds.value = Number(l.maxRounds) || 40;
+    frontMaxTurns.value = Number(l.frontMaxTurns) || 6;
+    configPath.value = l.configPath ?? "";
+    ledgerPath.value = l.ledgerPath ?? "";
+    const ledger = await api.kernelLedgerRecent(5);
+    rows.value = Array.isArray(ledger) ? ledger : [];
   } catch (e) {
     msg.value = errMsg(e);
     msgErr.value = true;
@@ -46,9 +55,10 @@ async function toggle() {
   msgErr.value = false;
   try {
     const l = await api.kernelSetEnabled(!enabled.value);
-    enabled.value = l.enabled;
+    if (!l || typeof l !== "object") throw new Error("L6 内核开关无返回");
+    enabled.value = Boolean(l.enabled);
     msg.value = l.enabled
-      ? `已开启：本轮起主脑自愈上限 ${l.maxRounds} 轮，前端工具循环 ${l.frontMaxTurns} 轮；同错 2/3/4/5 次依次换策略→升档→拆任务→上报。`
+      ? `已开启：本轮起主脑自愈上限 ${l.maxRounds ?? maxRounds.value} 轮，前端工具循环 ${l.frontMaxTurns ?? frontMaxTurns.value} 轮；同错 2/3/4/5 次依次换策略→升档→拆任务→上报。`
       : "已关闭：回到旧的 8 轮 + 同错 2 次熔断口径。";
   } catch (e) {
     msg.value = errMsg(e);

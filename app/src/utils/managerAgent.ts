@@ -6,7 +6,7 @@
 //     供 orchestrator / agent 调用；与既有分流（MCP/research/scout）互补不冲突：
 //     MCP 车道 / researchLane 已在 routeAndSend 提前短路，本模块处理「角色化」这一层。
 
-export type AgentRole = "os" | "research" | "ui" | "code" | "chat";
+export type AgentRole = "os" | "research" | "architect" | "ui" | "code" | "chat";
 
 export interface RoleContext {
   /** 目标语言（用于 ui/code 细分） */
@@ -20,6 +20,12 @@ export interface RoleContext {
 /** 真实桌面操作信号（最高优先级角色）：复用 agent 的 classifyExecutionMode 语义 */
 const OS_RE =
   /(打开|启动|关闭|退出|最小化|最大化|切换窗口|点击|双击|按下|敲击|输入|键入|发送|粘贴|复制|截图|截屏|鼠标|拖拽|拖动|滚轮|按键|快捷键|注册表|进程|任务管理器|记事本|浏览器打开)/i;
+
+/** 架构/方案信号：显式 @Architect 标签，或明确的设计类诉求（不抢普通「写个页面」的活）。
+ *  架构师只负责「怎么搭」，落地必须交给编码角色——历史上架构诉求被 ui 角色吃掉，
+ *  结果被写死成单文件 HTML，这是本次要修的角色冲突。 */
+const ARCHITECT_RE =
+  /(@architect|@架构师|@架构|架构师|架构设计|系统架构|架构方案|架构评审|分层设计|模块划分|顶层设计|技术选型|技术方案|接口设计|数据库设计|表结构设计|方案设计|设计方案)/i;
 
 /** 装配评估 / 研究信号：复用 isResearchAsk 语义（「能不能接、要改哪几行」） */
 const RESEARCH_RE =
@@ -46,6 +52,8 @@ export function classifyTaskRole(text: string, _ctx: RoleContext = {}): AgentRol
   const t = String(text ?? "").trim();
   if (!t) return "chat";
   if (OS_RE.test(t)) return "os";
+  // 架构优先级高于 ui/code：设计先于落地，否则「设计一个插件系统」会被 ui 角色直接写成 HTML
+  if (ARCHITECT_RE.test(t)) return "architect";
   if (RESEARCH_RE.test(t)) return "research";
   if (HEAVY_RE.test(t)) return "ui"; // 超纲 → 界面/复杂（默认 ui，可被 code 覆盖）
   if (UI_RE.test(t)) return "ui";
@@ -62,6 +70,8 @@ export function rolesForTask(text: string, ctx: RoleContext = {}): AgentRole[] {
   switch (role) {
     case "os":
       return ["os", "code"]; // 桌面操作失败 → 退化写脚本/代码兜底
+    case "architect":
+      return ["architect", "code"]; // 架构师出方案 → 显式交棒编码角色落地（不写死 HTML）
     case "research":
       return ["research", "code"]; // 研究失败 → 代码实现兜底
     case "ui":
@@ -86,6 +96,12 @@ export function toolsForRole(role: AgentRole): string[] {
       return [
         "read_file", "list_dir", "grep", "search_files", "list_dir_tree",
         "external_tools_probe", "dsh_market_search", "everything_search",
+      ];
+    case "architect":
+      // 只读 + 出方案：禁止 write_file / apply_patch / compile —— 架构师不落盘、不编译
+      return [
+        "read_file", "list_dir", "list_dir_tree", "grep", "search_files",
+        "search_prompt_template", "dsh_market_search", "external_tools_probe", "finish",
       ];
     case "ui":
       return [
@@ -119,11 +135,18 @@ export function systemInjectionForRole(role: AgentRole): string {
         "先取证再下结论——读真实文件/文档/仓库，用证据说话；输出区分「已验证」与「推测」，不给无出处结论。",
         "结论要可执行：说明可行性、改动点、风险与替代方案，不把调研结果甩回给用户。",
       ].join("\n");
+    case "architect":
+      return [
+        "【角色 · 架构师】你是本机的「架构师」角色：",
+        "只做设计与评审——读现有代码与资料，输出分层结构、模块边界、接口契约、数据流、错误处理、风险与落地步骤；",
+        "严禁写文件、严禁编译：不要产出任何代码文件，也不要指定「单文件 HTML」这类实现形态，落地形态由编码角色按项目现有技术栈决定。",
+        "方案必须可执行：每个模块给出职责与接口，标注未确认项（需读代码/需用户拍板），并在结尾列出交给编码角色的任务清单。",
+      ].join("\n");
     case "ui":
       return [
         "【角色 · 界面工程师】你是本机的「界面工程师」角色：",
-        "先定交互与布局，再落单文件 HTML；完全离线、不引 CDN/图表库；信息真实不编造。",
-        "复杂界面先研究（读现有/查模板）再动手，产出可预览的 index.html。",
+        "先定交互与布局，再按项目现有技术栈落地（单文件 HTML 或 Vue / ArkTS-ArkUI 组件均可）；完全离线、不引 CDN/图表库；信息真实不编造。",
+        "技术栈已点名（如鸿蒙 ArkUI）时严格用点名技术栈，不得回落单文件 HTML；复杂界面先研究（读现有/查模板）再动手。",
       ].join("\n");
     case "code":
       return [
@@ -143,6 +166,8 @@ export function nextRoleOnFailure(failedRole: AgentRole): AgentRole {
       return "code"; // 桌面操作卡死 → 退化写脚本/代码
     case "research":
       return "code"; // 研究失败 → 代码实现兜底
+    case "architect":
+      return "code"; // 方案出不来 → 直接落代码兜底（不再空转第二轮「设计」）
     case "ui":
       return "code"; // 界面失败 → 代码兜底
     case "code":

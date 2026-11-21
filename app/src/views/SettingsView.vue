@@ -1118,8 +1118,8 @@ async function clearCache() {
       </div>
       <div class="sh-actions">
         <span v-if="appInfo" class="sh-ver">v{{ appInfo.version }}</span>
-        <button class="sh-btn" title="打开 SystemMatrix 数据大屏" @click="showMatrix = true">
-          <span>🖥</span> 数据大屏
+        <button class="sh-btn" title="关于 WebToExeLhm · 打开 SystemMatrix 数据大屏" @click="showMatrix = true">
+          <span>🖥</span> 关于 WebToExeLhm
         </button>
         <button class="sh-btn" title="功能引导" @click="guideOpen = true">
           <span>🎓</span> 功能引导

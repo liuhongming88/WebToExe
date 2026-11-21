@@ -28,6 +28,12 @@ describe("L6 · classifyTaskRole 判角色", () => {
     expect(classifyTaskRole("开发一个数据看板")).toBe("ui");
   });
 
+  it("架构/方案信号 → architect（优先级高于 ui/code，避免被写成单文件 HTML）", () => {
+    expect(classifyTaskRole("@Architect @harmonyos 设计一个插件系统")).toBe("architect");
+    expect(classifyTaskRole("帮我出一版系统架构设计")).toBe("architect");
+    expect(classifyTaskRole("做一下模块划分和接口设计")).toBe("architect");
+  });
+
   it("代码信号 → code", () => {
     expect(classifyTaskRole("修复编译错误")).toBe("code");
     expect(classifyTaskRole("实现一个排序函数")).toBe("code");
@@ -81,11 +87,41 @@ describe("L6 · toolsForRole 角色工具集", () => {
   it("chat 角色不限制工具（空数组）", () => {
     expect(toolsForRole("chat")).toEqual([]);
   });
+  it("architect 只读+方案：禁止 write_file / apply_patch / compile", () => {
+    const tools = toolsForRole("architect");
+    expect(tools).toContain("read_file");
+    expect(tools).toContain("grep");
+    expect(tools).not.toContain("write_file");
+    expect(tools).not.toContain("apply_patch");
+    expect(tools).not.toContain("compile");
+  });
+});
+
+describe("L6 · architect 角色计划与交棒（不写死单文件 HTML）", () => {
+  it("架构任务 = architect 先出方案 + code 落地", () => {
+    expect(rolesForTask("帮我出一版系统架构设计")).toEqual(["architect", "code"]);
+    expect(rolesForTask("@Architect @harmonyos 设计一个插件系统")).toEqual(["architect", "code"]);
+  });
+  it("architect 失败 → code 兜底（不空转第二轮设计）", () => {
+    expect(nextRoleOnFailure("architect")).toBe("code");
+  });
+  it("ui 角色规范不再写死单文件 HTML / index.html", () => {
+    const ui = systemInjectionForRole("ui");
+    expect(ui).not.toContain("再落单文件 HTML");
+    expect(ui).not.toContain("产出可预览的 index.html");
+    expect(ui).toContain("技术栈");
+  });
+  it("architect 规范明确禁止落盘与编译", () => {
+    const a = systemInjectionForRole("architect");
+    expect(a).toContain("架构师");
+    expect(a).toContain("严禁写文件");
+    expect(a).toContain("严禁编译");
+  });
 });
 
 describe("L6 · systemInjectionForRole 角色规范", () => {
   it("每个角色都有对应规范注入，且含角色名", () => {
-    for (const role of ["os", "research", "ui", "code", "chat"] as const) {
+    for (const role of ["os", "research", "architect", "ui", "code", "chat"] as const) {
       const block = systemInjectionForRole(role);
       expect(block.length).toBeGreaterThan(20);
       expect(block).toContain("角色");

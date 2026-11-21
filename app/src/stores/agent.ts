@@ -3083,6 +3083,26 @@ export const useAgentStore = defineStore("agent", {
         } catch (e) {
           imgLog.push("SYS", `⚠️ 图片附加失败：${errMsg(e)}，将仅发送文字`, "warn");
         }
+        // 🎨 视觉链路自动接线（用户不再需要手动点 analyze_ui_style）：
+        // 拖入图片 + 说「照着做 / 复刻 / 仿制 / 参考这张图」→ 前端主动提取设计令牌，
+        // ① 写入 designTokens（开发者模式生成时自动带「界面设计规范 · 强制」注入块）；
+        // ② 同时把 tokensBlock 拼进本次 text，保证网页 AI 与网关两条链路都吃得到视觉特征。
+        if (/(照着|复刻|仿制|参考|模仿|一样|按图|按这张|照这个|还原)/i.test(text)) {
+          try {
+            imgLog.push("SYS", "🎨 命中「按图复刻」：自动提取参考图设计令牌…");
+            const { setCloneTokens } = await import("./designTokens");
+            const r = await api.analyzeUiStyle(imgs[0], null);
+            if (r.ok && r.tokens) {
+              setCloneTokens(r.tokens, r.source);
+              text = `${text}\n\n【参考图视觉特征（自动提取 · 必须严格复刻）】\n${r.tokens.tokensBlock || r.tokens.summary}`;
+              imgLog.push("SYS", `🎨 已提取设计令牌：${r.tokens.summary}`, "ok");
+            } else {
+              imgLog.push("SYS", `⚠️ 参考图风格提取未成功：${r.message || "未知原因"}`, "warn");
+            }
+          } catch (e) {
+            imgLog.push("SYS", `⚠️ 参考图风格提取异常：${errMsg(e)}（继续按原需求执行）`, "warn");
+          }
+        }
       }
       // P2：记真实需求进对话上下文（供副脑多轮消歧义 + 记忆主题加权）
       useRequirementStore().rememberDialogue(text);

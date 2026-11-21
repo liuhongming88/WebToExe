@@ -456,9 +456,29 @@ async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
   const hasTargets = analysisTargets.value.length > 0;
+  // 🎨 视觉链路自动接线：附加了图片 + 说「照着做/复刻/仿制」→ 主动提取 UI 设计令牌，
+  // 不再依赖用户手点 analyze_ui_style；提取成功即写入 designTokens（生成时强制注入）。
+  let autoVisual = "";
+  const firstImg = analysisTargets.value.find((t) => isImagePath(t.path));
+  if (firstImg && /(照着|复刻|仿制|参考|模仿|一样|按图|照这个|还原)/i.test(text)) {
+    try {
+      dev.log("sys", "🎨 命中「按图复刻」：自动提取参考图设计令牌…");
+      const { setCloneTokens } = await import("../../stores/designTokens");
+      const r = await api.analyzeUiStyle(firstImg.path, null);
+      if (r.ok && r.tokens) {
+        setCloneTokens(r.tokens, r.source);
+        autoVisual = `\n\n【参考图视觉特征（自动提取 · 必须严格复刻）】\n${r.tokens.tokensBlock || r.tokens.summary}`;
+        dev.log("ok", `🎨 已提取设计令牌：${r.tokens.summary}`);
+      } else {
+        dev.log("warn", `⚠️ 参考图风格提取未成功：${r.message || "未知原因"}`);
+      }
+    } catch (e) {
+      dev.log("warn", `⚠️ 参考图风格提取异常：${errMsg(e)}（继续按原需求执行）`);
+    }
+  }
   // 只挂胶囊、没写需求时，用默认分析指令兜底；有需求则把路径作为上下文附在末尾
   const finalText = hasTargets
-    ? `${text || "请分析我附加的项目目录/文件，说明整体结构、关键实现与可改进点。"}${analysisContext()}`
+    ? `${text || "请分析我附加的项目目录/文件，说明整体结构、关键实现与可改进点。"}${analysisContext()}${autoVisual}`
     : text;
   draft.value = "";
   analysisTargets.value = [];

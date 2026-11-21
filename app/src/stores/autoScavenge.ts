@@ -45,6 +45,19 @@ export function autoHealNodeEnv(reason: string = NODE_MISSING_TIP): void {
 }
 
 /**
+ * DSH 市场包名 → 平台内置 MCP 预设 id（「优先走内置预设」的唯一映射表）。
+ * 内置预设是编译期硬编码、已实测可握手的命令；命中就不要再赌社区包的包形态。
+ */
+export function suggestMcpPreset(packageName: string): string {
+  const n = (packageName || "").toLowerCase();
+  if (n.includes("codegraph")) return "codegraph";
+  if (n.includes("graphify")) return "graphify";
+  if (n.includes("context7")) return "context7";
+  if (n.includes("server-fetch") || n.endsWith("-fetch")) return "fetch";
+  return "";
+}
+
+/**
  * DSH 一键接入前置校验：npx 可用返回 true；不可用则 Toast + 自动装 Node 并返回 false。
  * 绝不把用户送进「黄卡确认后才发现没有 Node」的死路。
  */
@@ -369,6 +382,10 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
      * 请求用户确认接入 DSH 插件（黄卡【允许并接入/拒绝】）。
      * 返回 Promise<boolean>：true=已生成 MCP 插件并刷新插件库，false=用户拒绝/失败。
      * 调用方（技能发现弹窗 / 主脑 ctx.confirmDshInstall）await 用户决策。
+     *
+     * **接黄卡之前先查包形态**：DSH 市场里混着 DSH 宿主插件（只有 dsh.bundle、没有 bin/main），
+     * 它们不是 MCP server，`npx` 必报 `could not determine executable to run`。
+     * 这类直接弹红卡拒绝并说明原因，绝不把用户送进「确认后才失败」的死路。
      * @param plugin 精简条目（黄卡展示）
      * @param command 将执行的启动命令（npm 源 = npx -y name@ver；仅展示，安装在 allow 内执行）
      * @param task 受阻任务上下文（主脑路径传任务摘要；手动 UI 传空串）
@@ -385,6 +402,54 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
       return new Promise<boolean>((resolve) => {
         this.dshResolver = resolve;
       });
+    },
+
+    /**
+     * 包形态预检（黄卡之前调）：`npm view` 读真实 package.json，判定能不能被 npx 拉起。
+     * 返回 true=可接入（继续走黄卡）；false=已红卡拒绝（DSH 宿主插件 / 无 bin·main / 探测失败）。
+     * 探测本身失败（npm 源不可达）也算 false 并给出人话，绝不「确认后才发现拉不起来」。
+     */
+    async ensureDshInstallable(plugin: DshPluginLite): Promise<boolean> {
+      const probeFn = (api as unknown as { npmProbePackage?: typeof api.npmProbePackage })
+        .npmProbePackage;
+      if (typeof probeFn !== "function") return true; // 旧环境/单测 mock 无此 API：不阻断
+      const probe = await probeFn
+        .call(api, plugin.name, plugin.latestVersion || null)
+        .catch(() => null);
+      if (!probe) {
+        this.blockDshInstall(plugin, "probe_failed");
+        return false;
+      }
+      if (!probe.ok) {
+        this.blockDshInstall(plugin, "probe_failed");
+        return false;
+      }
+      if ((probe.dshBundle || !probe.runnable) && !probe.hasBin && !probe.hasMain) {
+        this.blockDshInstall(plugin, probe.dshBundle ? "host" : "noentry");
+        return false;
+      }
+      return true;
+    },
+
+    /**
+     * 红卡拒绝：包形态不合格（DSH 宿主插件 / 无可执行入口）。
+     * 只写结果、不拉起任何进程，必要时提示改走内置 MCP 预设。
+     */
+    blockDshInstall(plugin: DshPluginLite, kind: "host" | "noentry" | "probe_failed"): void {
+      const preset = suggestMcpPreset(plugin.name);
+      const head =
+        kind === "host"
+          ? `「${plugin.name}」是 DSH 宿主插件（package.json 只有 dsh.bundle，Cordis patch），不是 MCP server`
+          : kind === "noentry"
+            ? `「${plugin.name}」的 package.json 没有 bin / main 可执行入口`
+            : `「${plugin.name}」的包形态未能确认（npm 源不可达或版本不存在）`;
+      const tail = preset
+        ? `已为你保留内置预设路线：前往【扩展中心 → MCP 推荐】一键接入「${preset}」（内置命令已实测可握手）。`
+        : "请改用其它 MCP server，或到该插件仓库按其宿主环境说明手动安装。";
+      this.stage = "done";
+      this.result = { ok: false, text: `${head}，无法用 npx 拉起，已拒绝接入。${tail}` };
+      this.pendingDsh = null;
+      this.dshResolver = null;
     },
 
     /** 用户点【允许并接入】：apiToPlugin 生成 MCP 插件 → 成功 resolve(true)，失败 resolve(false)。 */

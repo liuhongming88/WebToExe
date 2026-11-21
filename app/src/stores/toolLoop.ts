@@ -896,13 +896,17 @@ export async function runOrchestratedLoop(
   const roles = plan && plan.length ? plan : [M.classifyTaskRole(opts.user)];
   const outcomes: RoleOutcome[] = [];
   let last: ModelToolLoopResult | null = null;
+  let handoff = "";
   for (let i = 0; i < roles.length; i++) {
     const role = roles[i];
     const roleSystem = M.systemInjectionForRole(role);
+    // 上一角色（架构师）产出的方案作为下游角色的输入：架构师只出设计、不落盘不编译，
+    // 所以它「成功」不等于任务完成，必须显式交棒给编码角色继续。截 2,000 字防止吃爆上下文。
+    const handoffBlock = handoff ? `\n\n${handoff.slice(0, 2000)}` : "";
     const loopOpts: ModelToolLoopOptions = {
       ...opts,
       role,
-      system: roleSystem ? `${opts.system.trim()}\n\n${roleSystem}`.trim() : opts.system,
+      system: roleSystem ? `${opts.system.trim()}${handoffBlock}\n\n${roleSystem}`.trim() : opts.system,
     };
     last = await runModelToolLoop(loopOpts);
     // note 是聚合摘要（buildOrchestrationResult 拼 role:✓/✗(note)）：成功取内容首 48 字，
@@ -912,6 +916,10 @@ export async function runOrchestratedLoop(
       ok: last.ok,
       note: last.ok ? last.content.slice(0, 48) : last.stopReason ?? "tool_error",
     });
+    if (last.ok && role === "architect" && i + 1 < roles.length) {
+      handoff = `【架构方案（@Architect 产出 · 交棒落地）】\n${last.content}`;
+      continue;
+    }
     if (last.ok) break;
   }
   if (!last) {

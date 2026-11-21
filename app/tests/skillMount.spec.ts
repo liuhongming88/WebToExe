@@ -127,6 +127,36 @@ describe("skillMount · 注入块组装", () => {
     expect(r.block.length).toBeLessThanOrEqual(900);
     expect(r.block).toContain("【专业资料挂载");
   });
+
+  it("@Architect + @harmonyos 并存：预算不足只砍角色资料，专题资料绝不丢", () => {
+    const r = composeMountBlock({
+      role: "architect",
+      topics: ["harmonyos"],
+      principle: "原则".repeat(300),
+      assets: [
+        { path: "references/karpathy-coding-guidelines.md", bytes: 7609, body: "角".repeat(900), kind: "role" },
+        { path: "references/harmonyos.md", bytes: 1972, body: "鸿".repeat(900), kind: "topic" },
+      ],
+      budget: 1200,
+    });
+    expect(r.block.length).toBeLessThanOrEqual(1200);
+    expect(r.block).toContain("references/harmonyos.md");
+    // 角色资料（通用编码规范）可整份牺牲；专题必须留
+    expect(r.block).not.toContain("references/karpathy-coding-guidelines.md");
+    expect(r.log.join("\n")).toContain("references/harmonyos.md");
+  });
+
+  it("专题正文超预算时只缩短、不整份丢弃（专题是事实来源）", () => {
+    const r = composeMountBlock({
+      role: null,
+      topics: ["harmonyos"],
+      principle: "",
+      assets: [{ path: "references/harmonyos.md", bytes: 1972, body: "鸿".repeat(900), kind: "topic" }],
+      budget: 400,
+    });
+    expect(r.block).toContain("references/harmonyos.md");
+    expect(r.block.length).toBeLessThanOrEqual(400);
+  });
 });
 
 describe("skillMount · 读盘入口", () => {
@@ -139,6 +169,13 @@ describe("skillMount · 读盘入口", () => {
     const r = await loadSkillMount("@harmonyos 帮我写个带列表的 ArkUI 页面");
     expect(r.block).toContain("references/harmonyos.md");
     expect(r.log.join("\n")).toContain("技能包 dev-expert-pro 已就位");
+  });
+
+  it("@Architect + @harmonyos：角色标签不再把专题挤出注入块", async () => {
+    const r = await loadSkillMount("@Architect @harmonyos 设计一个鸿蒙插件系统");
+    expect(r.block).toContain("references/harmonyos.md");
+    expect(r.block).toContain("角色=架构师");
+    expect(r.block).toContain("专题=harmonyos");
   });
 
   it("资料表只登记包里真实存在的路径（防手工写错路径）", () => {

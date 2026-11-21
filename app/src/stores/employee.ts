@@ -12,6 +12,7 @@ import { errMsg } from "../api/invoke";
 import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
 import { usePluginStore } from "./pluginStore";
+import { ROLE_LABELS, ROLE_TAGS } from "../utils/skillMount";
 
 /** 员工类型：内置 Agent（agent_registry.json）/ 专家（Expert 中心）/ 插件（PluginAgent） */
 export type EmployeeKind = "agent" | "expert" | "plugin";
@@ -199,6 +200,14 @@ export function matchMention(text: string): { token: string | null; rest: string
  * 这里把常见叫法映射到已有岗位 id；映射不到再退回名字包含匹配。
  */
 const ROLE_SYNONYMS: Record<string, string> = {
+  // @Architect 不是「写码岗」，落到拆需求/出方案岗（只读、不写盘、不编译）
+  architect: "requirement_analyst",
+  architecture: "requirement_analyst",
+  "架构师": "requirement_analyst",
+  "架构": "requirement_analyst",
+  "方案": "requirement_analyst",
+  plan: "requirement_analyst",
+  planner: "requirement_analyst",
   coder: "executor_agent",
   dev: "executor_agent",
   developer: "executor_agent",
@@ -789,6 +798,22 @@ export const useEmployeeStore = defineStore("employee", {
       if (!m.token) return false;
 
       const emp = this.resolve(m.token);
+      // 【工程角色标签优先】@Architect / @Coder / @QA 是技能与编排的角色标签，不是岗位接管：
+      // 保留整段原文（含标签）直交总控，否则标签被剥掉 → skillMount 挂不到专题资料、
+      // managerAgent 也判不出 architect 角色（历史 Bug：@Architect + @harmonyos 丢 harmonyos.md）。
+      const roleTag = ROLE_TAGS[m.token.trim().toLowerCase()];
+      if (roleTag) {
+        chat.push("user", trimmed);
+        log.push("SYS", `@角色标签「${m.token}」→ 工程角色 ${roleTag}（总控编排，标签保留）`, "info");
+        const { useOrchestratorStore } = await import("./orchestrator");
+        const ok = await useOrchestratorStore().dispatch(trimmed);
+        const tip = ok
+          ? `【@${m.token} · ${ROLE_LABELS[roleTag]}】已交总控按角色编排（技能标签保留）`
+          : `【@${m.token} · ${ROLE_LABELS[roleTag]}】派发未成功，已降级总控调度`;
+        chat.push("ai", tip);
+        this.lastResult = tip;
+        return true;
+      }
       if (!emp) {
         // @not_found：友好错误（建议候选清单），不静默吞掉，回退原样发给总控调度
         const candidates = this.all

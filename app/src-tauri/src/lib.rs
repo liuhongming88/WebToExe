@@ -480,6 +480,7 @@ pub fn run() {
             // Agent Reach（V8.0 插件形态四）：API/MCP 插件 + DPAPI 密钥保险箱
             commands::plugins::api_to_plugin,
             commands::plugins::npx_probe,
+        commands::plugins::npm_probe_package,
             // V8.2 核心 MCP 推荐：内置预设（codegraph / Graphify）硬编码离线清单 + 一键接入 + 直接跑
             commands::mcp_presets::mcp_presets,
             commands::mcp_presets::mcp_preset_precheck,

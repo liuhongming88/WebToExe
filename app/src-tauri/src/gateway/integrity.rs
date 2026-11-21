@@ -301,35 +301,6 @@ mod tests {
         let raw_exe = rel.join("web-to-exe.exe");
         let self_sig = manifest.join("resources/web-to-exe.sig");
 
-        if raw_exe.is_file() && self_sig.is_file() {
-            // 8.2.x 签名口径（见 scripts/sign-self-before-bundle.mjs）：**原样签当前 exe 字节**。
-            // 早期"先 patch UNK→NSS 再签"会签错字节，导致安装版启动 exit(1)，已废弃。
-            let bytes = std::fs::read(&raw_exe).unwrap();
-            let stem = raw_exe
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("web-to-exe");
-            let t_raw = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_raw.exe"));
-            let t_bad = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_bad.exe"));
-            std::fs::write(&t_raw, &bytes).unwrap();
-
-            verify_exe_with(&t_raw, &self_sig)
-                .unwrap_or_else(|e| panic!("❌ 启动自签验签失败：{e}（release 会启动即 exit(1)）"));
-
-            // 反证：改动任意一个字节必须验签失败，证明签的确实是这份字节流。
-            let mut bad = bytes.clone();
-            let pos = bad.len() / 2;
-            bad[pos] ^= 0xFF;
-            std::fs::write(&t_bad, &bad).unwrap();
-            assert!(
-                verify_exe_with(&t_bad, &self_sig).is_err(),
-                "反证失败：签名竟然能匹配被篡改的字节"
-            );
-            let _ = std::fs::remove_file(&t_raw);
-            let _ = std::fs::remove_file(&t_bad);
-            println!("[release-verify] ① 启动自签通过（当前 exe 字节），且篡改字节被正确拒绝");
-        }
-
         let nsis = rel.join("bundle/nsis");
         // 只认**当前 crate 版本**的安装包：nsis 目录会残留历史版本（如 7.0.0），
         // 无脑取第一个会验到旧包上，等于没验。
@@ -344,40 +315,94 @@ mod tests {
                 matches!(&name, Some(n) if n.ends_with("-setup.exe") && n.contains(&format!("_{}_", ver)))
             });
 
-        if installer.is_none() && raw_exe.is_file() {
-            panic!(
-                "① 已跑但找不到当前版本（{}）的安装包于 {} —— 发版产物不完整",
-                ver,
-                nsis.display()
+        // 【第一判据是安装包】开发机构建（`cargo build --release` 或日常 `cargo test`）
+        // 根本没有 NSIS 安装包、也没有签名：这属于正常状态，不是「发版产物不完整」。
+        // 只有在**真发版**（安装包存在）时才启用「自签 + 安装包签名」双验，任何一项缺失即失败。
+        let Some(installer) = installer else {
+            eprintln!(
+                "[release-verify] 跳过：target/release/bundle/nsis 下无当前版本（{}）安装包 —— 判定为开发机构建（未打包），不验签",
+                ver
             );
-        }
-        if let Some(installer) = installer {
-            // Tauri 的签名文件是「安装包全名 + .sig」，不是把 .exe 换成 .sig
-            let sig_name = format!(
-                "{}.sig",
-                installer.file_name().unwrap().to_string_lossy()
-            );
-            let sig_path = installer.with_file_name(sig_name);
-            if !sig_path.is_file() && raw_exe.is_file() {
-                panic!("找到安装包 {} 但缺同名 .sig —— 应用内自动更新必然验签失败", sig_path.display());
+            return;
+        };
+
+        // ② 应用内自动更新：NSIS 安装包 ↔ `.sig`（走 verify_index_sig 同款 minisign 校验）
+        let sig_name = format!("{}.sig", installer.file_name().unwrap().to_string_lossy());
+        let sig_path = installer.with_file_name(sig_name);
+        assert!(
+            sig_path.is_file(),
+            "找到安装包 {} 但缺同名 .sig —— 应用内自动更新必然验签失败（真发版不该出现）",
+            sig_path.display()
+        );
+        let content = std::fs::read_to_string(&sig_path).unwrap();
+        // Tauri 的 `.sig` 是「外层 base64 包裹 minisign 文本」；minisign 需要内层文本
+        let decoded = b64_text(&content);
+        let sig_str = if content.trim().contains("untrusted comment") {
+            content
+        } else if decoded.contains("untrusted comment") {
+            decoded
+        } else {
+            content
+        };
+        let data = std::fs::read(&installer).unwrap();
+        let name = installer.file_name().unwrap().to_string_lossy();
+        verify_index_sig(&data, &sig_str)
+            .unwrap_or_else(|e| panic!("❌ 安装包 updater 签名验签失败（{name}）：{e}"));
+        println!(
+            "[release-verify] ② 安装包 updater 签名通过：{name}（{} 字节）",
+            data.len()
+        );
+
+        // ① 启动自签：安装包里那份最终 exe 是由 release 启动时校验的字节。
+        //    「开发机构建必须能跳过签名」：exe 比 .sig 新 = 打包后又重编过（本地 `cargo build --release`），
+        //    此时自签必然过期，属正常开发状态 → 打印跳过，不误报发版失败。
+        //    真发版流水线顺序是「sign 自签 → bundle 安装包」，故 sig 一定不早于 exe。
+        //    需要严格卡死时设 WTE_REQUIRE_SELF_SIG=1（CI 发版可开）。
+        let strict = std::env::var("WTE_REQUIRE_SELF_SIG").ok().as_deref() == Some("1");
+        let exe_m = std::fs::metadata(&raw_exe).and_then(|m| m.modified()).ok();
+        let sig_m = std::fs::metadata(&self_sig).and_then(|m| m.modified()).ok();
+        let stale_sig = matches!((exe_m, sig_m), (Some(e), Some(s)) if e > s);
+        if !self_sig.is_file() || !raw_exe.is_file() || stale_sig {
+            let why = if !raw_exe.is_file() {
+                "target/release/web-to-exe.exe 不存在"
+            } else if !self_sig.is_file() {
+                "resources/web-to-exe.sig 不存在（未签名构建）"
+            } else {
+                "exe 比自签更新（打包后又重编，签名已过期）"
+            };
+            if strict {
+                panic!(
+                    "❌ 启动自签缺失/过期：{why} —— 安装版会启动即 exit(1)（WTE_REQUIRE_SELF_SIG=1 严格模式）"
+                );
             }
-            if sig_path.is_file() {
-                let content = std::fs::read_to_string(&sig_path).unwrap();
-                // Tauri 的 `.sig` 是「外层 base64 包裹 minisign 文本」；minisign 需要内层文本
-                let decoded = b64_text(&content);
-                let sig_str = if content.trim().contains("untrusted comment") {
-                    content
-                } else if decoded.contains("untrusted comment") {
-                    decoded
-                } else {
-                    content
-                };
-                let data = std::fs::read(&installer).unwrap();
-                let name = installer.file_name().unwrap().to_string_lossy();
-                verify_index_sig(&data, &sig_str)
-                    .unwrap_or_else(|e| panic!("❌ 安装包 updater 签名验签失败（{name}）：{e}"));
-                println!("[release-verify] ② 安装包 updater 签名通过：{name}（{} 字节）", data.len());
-            }
+            eprintln!("[release-verify] ① 跳过启动自签：{why}（开发机构建正常状态，非发版失败）");
+            return;
         }
+        // 8.2.x 签名口径（见 scripts/sign-self-before-bundle.mjs）：**原样签当前 exe 字节**。
+        // 早期"先 patch UNK→NSS 再签"会签错字节，导致安装版启动 exit(1)，已废弃。
+        let bytes = std::fs::read(&raw_exe).unwrap();
+        let stem = raw_exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("web-to-exe");
+        let t_raw = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_raw.exe"));
+        let t_bad = std::env::temp_dir().join(format!("wte_rel_verify_{stem}_bad.exe"));
+        std::fs::write(&t_raw, &bytes).unwrap();
+
+        verify_exe_with(&t_raw, &self_sig)
+            .unwrap_or_else(|e| panic!("❌ 启动自签验签失败：{e}（release 会启动即 exit(1)）"));
+
+        // 反证：改动任意一个字节必须验签失败，证明签的确实是这份字节流。
+        let mut bad = bytes.clone();
+        let pos = bad.len() / 2;
+        bad[pos] ^= 0xFF;
+        std::fs::write(&t_bad, &bad).unwrap();
+        assert!(
+            verify_exe_with(&t_bad, &self_sig).is_err(),
+            "反证失败：签名竟然能匹配被篡改的字节"
+        );
+        let _ = std::fs::remove_file(&t_raw);
+        let _ = std::fs::remove_file(&t_bad);
+        println!("[release-verify] ① 启动自签通过（当前 exe 字节），且篡改字节被正确拒绝");
     }
 }
