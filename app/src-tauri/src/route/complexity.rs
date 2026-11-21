@@ -149,6 +149,15 @@ pub fn tier_for(s: &ComplexityScore, paid_allowed: bool) -> ModelTier {
     }
 }
 
+/// 反射阶梯想升档时的付费红线：`EscalateModel(Strong)` 在未授权付费时也必须压回 Mid。
+/// 与 [`tier_for`] 用同一套语义，避免升级阶梯「静默切到私有 key」。
+pub fn clamp_tier(tier: ModelTier, paid_allowed: bool) -> ModelTier {
+    match tier {
+        ModelTier::Strong if !paid_allowed => ModelTier::Mid,
+        other => other,
+    }
+}
+
 /// 难度桶：账本按桶统计失败率
 pub fn bucket_of(total: u8) -> &'static str {
     if total < 30 {
@@ -196,6 +205,15 @@ mod tests {
         };
         assert_eq!(tier_for(&s, false), ModelTier::Mid);
         assert_eq!(tier_for(&s, true), ModelTier::Strong);
+    }
+
+    /// 升级阶梯的红线也要守：反射器给出 Strong，未授权付费时必须压回 Mid。
+    #[test]
+    fn clamp_tier_enforces_paid_redline() {
+        assert_eq!(clamp_tier(ModelTier::Strong, false), ModelTier::Mid);
+        assert_eq!(clamp_tier(ModelTier::Strong, true), ModelTier::Strong);
+        assert_eq!(clamp_tier(ModelTier::Cheap, false), ModelTier::Cheap);
+        assert_eq!(clamp_tier(ModelTier::Mid, false), ModelTier::Mid);
     }
 
     #[test]

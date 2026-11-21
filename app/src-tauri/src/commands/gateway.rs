@@ -484,10 +484,21 @@ mod tests {
             }
         };
         let server = std::thread::spawn(move || {
-            if let Ok((mut sock, _)) = listener.accept() {
+            // proxy_gateway_get 会先 GET /health 校验平台指纹（含 "free-pool"），
+            // 通过后才请求目标路径；因此 mock 必须能服务多次连接、按路径分派。
+            // 最多服务 3 次连接后退出（正常流程是 /health + 目标路径共 2 次），
+            // 保证 server.join() 一定返回，不让测试卡死。
+            for stream in listener.incoming().flatten().take(2) {
+                let mut sock = stream;
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf);
-                let body = r#"{"pong":true,"via":"proxy-test"}"#;
+                let req = String::from_utf8_lossy(&buf);
+                let is_health = req.lines().next().unwrap_or("").contains("GET /health");
+                let body = if is_health {
+                    r#"{"free-pool":true,"via":"proxy-test"}"#
+                } else {
+                    r#"{"via":"proxy-test"}"#
+                };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),

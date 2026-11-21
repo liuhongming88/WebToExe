@@ -2438,7 +2438,19 @@ where
         .enabled
         .then(|| crate::kernel::budget::TaskBudget::new(kcfg.limits));
     let mut kreflect = crate::kernel::reflect::Reflector::new(kcfg.reflect);
-    let mut ktier = crate::route::complexity::ModelTier::Mid;
+    // —— L6 经济路由：任务难度打分 → 三档模型（Cheap/Mid/Strong）——
+    // 本地零成本，不调模型；Strong 在未授权付费时被 tier_for 压回 Mid（付费红线）。
+    // 当前档位用于记账与日志归因，并随反射阶梯升档（升档同样走付费红线）。
+    let paid_allowed = crate::gateway::upstream::allow_paid_channels();
+    let route_ctx = crate::route::complexity::RouteContext {
+        needs_build: true,
+        file_count: 0,
+        history_fail_rate: None,
+        paid_allowed,
+    };
+    let route_score = crate::route::complexity::score(req, &route_ctx);
+    let mut ktier = crate::route::complexity::tier_for(&route_score, paid_allowed);
+    let _ = route_score; // 诊断字段后续接 HUD 时再透出，避免本轮改前端协议
     // 本轮的升级提示（换策略 / 拆任务 / 升档），下一轮 user prompt 前缀注入
     let mut escalation_hint: Option<String> = None;
     // Guardian 监控：连续同一编译报错达 2 次直接熔断，防止主脑反复修不好同一处错误。
@@ -2930,8 +2942,8 @@ where
                 return Err(AppError::new("ORCH_L6_GIVEUP", reason.clone()));
             }
             if let crate::kernel::reflect::Escalation::EscalateModel(t) = &esc {
-                // 只记录"该升档了"：是否真切强模型由付费授权决定，本内核不静默扣费
-                ktier = *t;
+                // 只记录"该升档了"：升到 Strong 也过一遍付费红线，本内核不静默扣费
+                ktier = crate::route::complexity::clamp_tier(*t, paid_allowed);
             }
             let hint = escalation_hint_for(&esc, &refl.diagnosis);
             if !hint.is_empty() {
