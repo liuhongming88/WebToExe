@@ -8,24 +8,31 @@ import { useDevmodeStore } from "./devmode";
 export type ThemeMode = "dark" | "light";
 
 const STORAGE_KEY = "webtoexe.theme";
-/** 界面字号缩放（D7：年纪大 / 字小看不清的用户要求字体可调） */
+/** 界面字号缩放（D7：年纪大 / 字小看不清的用户要求字体可调）
+ *  上限锁到 125%：140% 会把固定布局整体顶出视口（右侧/底部被裁，看着像界面崩），已废弃该档。 */
 const SCALE_KEY = "webtoexe.uiScale";
 const SCALE_MIN = 0.9;
-const SCALE_MAX = 1.6;
+const SCALE_MAX = 1.25;
+/** 标准档：旧版存过 140% 的用户一律回落到这里 */
+const SCALE_DEFAULT = 1.1;
 
 function readStoredScale(): number {
   try {
     const raw = Number(localStorage.getItem(SCALE_KEY));
-    if (!Number.isFinite(raw) || raw <= 0) return 1;
+    if (!Number.isFinite(raw) || raw <= 0) return SCALE_DEFAULT;
+    // 旧版「特大 140%」及任何超过上限的值：回落到标准 110%，并把存储值一起修正
+    if (raw > SCALE_MAX) {
+      try { localStorage.setItem(SCALE_KEY, String(SCALE_DEFAULT)); } catch { /* 忽略 */ }
+      return SCALE_DEFAULT;
+    }
     return Math.min(SCALE_MAX, Math.max(SCALE_MIN, raw));
   } catch {
-    return 1;
+    return SCALE_DEFAULT;
   }
 }
 
 /** 用 CSS zoom 缩放整个界面：所有硬编码 px 字号 / 间距一起放大，不改任何组件样式。
- *  注意：zoom 会把内容按比例顶出视口，凡是「固定像素宽/高 + 居中」的容器都会被裁掉右边和底部，
- *  所以这里只记录 --ui-scale 供具体容器做反向补偿（不直接改 html 宽高，否则整页布局会崩）。 */
+ *  同时写一份 --ui-scale 给需要按缩放收敛宽高的容器（如设置页）用。 */
 function applyScale(scale: number) {
   try {
     const el = document.documentElement;
@@ -100,7 +107,7 @@ export const useThemeStore = defineStore("theme", {
       apply(this.mode, false);
       applyScale(this.uiScale);
     },
-    /** 调整界面字号（0.9 ~ 1.6），立即生效并记忆 */
+    /** 调整界面字号（0.9 ~ 1.25），立即生效并记忆 */
     setUiScale(scale: number) {
       const next = Math.min(SCALE_MAX, Math.max(SCALE_MIN, scale));
       this.uiScale = next;

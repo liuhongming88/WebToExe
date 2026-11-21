@@ -48,12 +48,12 @@ const log = useLogStore();
 const theme = useThemeStore();
 const toast = useToastStore();
 
-/** 界面字号选项（D7：设置页必须有可调字号控件） */
+/** 界面字号选项（D7：设置页必须有可调字号控件）
+ *  只保留 小 / 标准 / 大 三档：140% 会把整页顶出视口，已去掉 */
 const FONT_SCALES: { label: string; hint: string; value: number }[] = [
   { label: "小", hint: "100%", value: 1 },
   { label: "标准", hint: "110%", value: 1.1 },
   { label: "大", hint: "125%", value: 1.25 },
-  { label: "特大", hint: "140%", value: 1.4 },
 ];
 const route = useRoute();
 const router = useRouter();
