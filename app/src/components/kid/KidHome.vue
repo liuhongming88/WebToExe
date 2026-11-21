@@ -646,7 +646,7 @@ function fmtSize(bytes: number): string {
               v-for="p in palette"
               :key="p.color"
               class="swatch"
-              :title="p.name"
+              :title="p.hint ? `${p.name} · ${p.hint}` : p.name"
               :style="{ background: p.color, color: contrastText(p.color) }"
               @click="applyColor(p.color)"
             >
@@ -1170,7 +1170,8 @@ function fmtSize(bytes: number): string {
   padding: 14px; border-radius: 18px;
   background: #ffffff; border: 2px solid var(--kid-primary-light);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
-  max-width: 320px;
+  max-width: 360px;
+  max-height: 288px; overflow-y: auto;
   animation: palette-pop 0.18s ease-out;
 }
 @keyframes palette-pop {

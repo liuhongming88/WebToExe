@@ -13,13 +13,25 @@ const KID_SKILL = "kid_game_ui";
 const LS_THEME = "webtoexe.kidmode.themeColor";
 /** 默认蜜桃粉 */
 export const KID_DEFAULT_COLOR = "#FFB6C1";
-/** 预设调色盘：大号色块（名字 + 颜色） */
-export const KID_PALETTE: { name: string; color: string }[] = [
-  { name: "蜜桃粉", color: "#FFB6C1" },
-  { name: "天空蓝", color: "#87CEEB" },
-  { name: "薄荷绿", color: "#98E6B0" },
-  { name: "鹅黄", color: "#FFE08A" },
-  { name: "香芋紫", color: "#C9A7F5" },
+/** 预设调色盘：大号色块（名字 + 颜色 + 寓意）。寓意只做家长侧提示，不占据界面文字。 */
+export type KidPaletteItem = { name: string; color: string; hint?: string };
+export const KID_PALETTE: KidPaletteItem[] = [
+  { name: "蜜桃粉", color: "#FFB6C1", hint: "温柔、治愈" },
+  { name: "天空蓝", color: "#87CEEB", hint: "自由、开阔" },
+  { name: "薄荷绿", color: "#98E6B0", hint: "清新、安心" },
+  { name: "鹅黄", color: "#FFE08A", hint: "明亮、轻快" },
+  { name: "香芋紫", color: "#C9A7F5", hint: "梦幻、想象" },
+  // ---- 品牌色板（8 组自然主题）：色号按给定 hex，缺失的按 CMYK 换算补全，寓意原样保留 ----
+  { name: "瓜绿", color: "#3C6F38", hint: "希望、治愈、新生" },
+  { name: "萝卜橙", color: "#F26C0F", hint: "活力、时尚、温暖" },
+  { name: "茄紫", color: "#602A6A", hint: "神秘、感性、高贵" },
+  // 椒红：原始给的是 #320000（明显笔误，近黑），按 CMYK 13/95/100/0 的红色系取 #B32424
+  { name: "椒红", color: "#B32424", hint: "热情、力量、浪漫" },
+  { name: "青梨", color: "#9BB344", hint: "生机、自然、平衡" },
+  { name: "天蓝", color: "#4CACE2", hint: "希望、自由、理智" },
+  { name: "麦黄", color: "#F6AC2D", hint: "奢华、阳光、明亮" },
+  // 大地棕：原表只给 CMYK 53/66/92/14，按 CMYK→sRGB 换算补为 #674A11
+  { name: "大地棕", color: "#674A11", hint: "典雅、温柔" },
 ];
 
 /** 归一化 hex：支持 #RGB / #RRGGBB，非法回退默认蜜桃粉 */
