@@ -24,12 +24,15 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
     expect(leftStart).toBeGreaterThan(-1);
     expect(rightStart).toBeGreaterThan(leftStart);
     const barLeft = src.slice(leftStart, rightStart);
-    // 对话框：儿童模式 + 线路 + 话筒 + 截图 四颗常驻（坞会收缩，这四颗不能被收走）
+    // 对话框：儿童模式 + 线路 + 话筒 三颗在左侧（坞会收缩，这几颗不能被收走）；
+    // 截图按使用频率排到右侧，紧贴发送键左边（用户口径：📷 就在发送按钮左边）
     expect(barLeft).toContain('class="dev-seg"');
     expect(barLeft).toContain('class="pill route-chip"');
     expect(barLeft).toContain('class="icon mic"');
-    expect(barLeft).toContain('class="icon shot"');
+    expect(barLeft).not.toContain('class="icon shot"');
     expect(barLeft).not.toContain('class="icon prompt"');
+    const barRight = src.slice(rightStart);
+    expect(barRight).toContain('class="icon shot"');
     // 💡 入口仍在，位置换成悬浮岛
     expect(read(DOCK)).toContain('class="dk-btn prompt"');
   });
