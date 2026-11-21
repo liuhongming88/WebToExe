@@ -1445,11 +1445,9 @@ async fn chat_stream_once(
     // 只在「走本机网关 + auto/fast」时带上 `wte_tier`：本机网关会据此调整候选尝试顺序，
     // 而外部标准网关（智谱/DeepSeek 等）不认这个字段，一律不发，避免污染请求体。
     // 真正决定能不能用付费模型的仍然是网关的付费红线，这里只是"先试哪个"的偏好。
-    if let Some(t) = tier.filter(|_| !anthropic && is_builtin_gateway_url(&cfg.base_url)) {
-        if matches!(cfg.model.trim(), "auto" | "fast") {
-            body["wte_tier"] = serde_json::json!(t);
-            diag(&format!("[brain] 请求携带难度档位 wte_tier={t}"));
-        }
+    if let Some(t) = tier.filter(|_| should_send_tier(cfg, anthropic)) {
+        body["wte_tier"] = serde_json::json!(t);
+        diag(&format!("[brain] 请求携带难度档位 wte_tier={t}"));
     }
     let key = if anthropic {
         cfg.api_key.trim().to_string()
@@ -1888,6 +1886,15 @@ fn is_builtin_gateway_url(url: &str) -> bool {
     u.contains(&format!(":{port}"))
         || u.contains(&format!(":{}", crate::gateway::active_port()))
         || (8787u16..=8791).any(|p| u.contains(&format!(":{p}")))
+}
+
+/// 该不该给这次请求带上难度档位（`wte_tier`）：
+/// 只有「本机内置网关 + auto/fast + OpenAI 兼容协议」才带——那是平台自己的调度器；
+/// 外部标准网关（智谱/DeepSeek/Anthropic 原生）不认这个字段，一律不发，避免污染请求体。
+fn should_send_tier(cfg: &BrainConfig, anthropic: bool) -> bool {
+    !anthropic
+        && is_builtin_gateway_url(&cfg.base_url)
+        && matches!(cfg.model.trim(), "auto" | "fast")
 }
 
 /// 网关鉴权 key（安全加固）：目标为内置免 Key 网关时，**强制用动态 token**
@@ -5679,6 +5686,21 @@ mod tests {
         ));
         assert!(!contains_floated_local_port("http://127.0.0.1:11434/v1"));
         assert!(!contains_floated_local_port("https://api.deepseek.com/v1"));
+    }
+
+    /// L6 经济路由：档位字段只发给「本机内置网关 + auto/fast」，外部网关一律不发。
+    #[test]
+    fn tier_is_only_sent_to_builtin_gateway_with_auto_model() {
+        let mut cfg = BrainConfig::default();
+        assert!(should_send_tier(&cfg, false), "默认配置（本机 8787 + auto）必须带档位");
+        assert!(!should_send_tier(&cfg, true), "anthropic 原生协议不带该字段");
+        cfg.model = "deepseek-chat".to_string();
+        assert!(!should_send_tier(&cfg, false), "指定了具体模型就不该按档位调度");
+        cfg.model = "auto".to_string();
+        cfg.base_url = "https://api.deepseek.com/v1".to_string();
+        assert!(!should_send_tier(&cfg, false), "外部网关不认这个字段，一律不发");
+        cfg.base_url = "http://127.0.0.1:8789/v1".to_string();
+        assert!(should_send_tier(&cfg, false), "网关顺延端口（8787..8791）同样算内置网关");
     }
 
     /// 对接 DSH 网关的关键路径：`{base}/v1` + `sk-dsh-*` → 标准 OpenAI 请求（stream:true），
