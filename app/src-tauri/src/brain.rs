@@ -5405,13 +5405,19 @@ pub async fn chat_with_tools(
 /// 必须像专业模式一样通过 toolRegistry 调 write_file / compile，而不是
 /// 只做纯文本聊天——本函数让该工具循环打到开发者自己配置的网关通道上。
 /// 超时放宽到 180s（生成代码 + 工具往返，`load_config` 默认 15s 会被掐断）。
-pub async fn chat_with_tools_dev(
+pub async fn chat_with_tools_dev<F>(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: u32,
     // 岗位覆盖模型：为空沿用网关顶层配置；非空则本次工具循环打到指定模型。
     model_override: Option<&str>,
-) -> Result<ToolChatOutcome, AppError> {
+    // 流式增量回调：工具循环这一轮模型说了什么，边生成边回推到开发者终端，
+    // 否则「写个计算器」之后终端会一直停在「正在极速生成中…」（V8.4.44 用户实测）。
+    mut on_delta: F,
+) -> Result<ToolChatOutcome, AppError>
+where
+    F: FnMut(&str) + Send,
+{
     let mut cfg = load_config();
     cfg.enabled = true;
     cfg.timeout_ms = 180_000;
@@ -5460,7 +5466,7 @@ pub async fn chat_with_tools_dev(
         "messages": messages,
         "temperature": 0.1,
         "max_tokens": max_tokens.max(4096),
-        "stream": false,
+        "stream": true,
     });
     // 只有真正带工具时才下发 tools/tool_choice：部分 OpenAI 兼容网关
     // 收到空的 tools 数组会直接 400，纯文本生成场景必须省略这两个字段。
@@ -5491,50 +5497,186 @@ pub async fn chat_with_tools_dev(
     } else if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
-    diag(&format!("[brain] POST {endpoint} (dev tools) host={host} direct={direct}"));
+    // 显式声明要 SSE：部分网关只有看到 Accept 才会按流回，否则直接 JSON 聚合
+    req = req.header("Accept", "text/event-stream");
+    diag(&format!("[brain] POST {endpoint} (dev tools·stream) host={host} direct={direct}"));
     let resp = req.send().await.map_err(|e| {
         AppError::new("BRAIN_UNAVAILABLE", format!("工具调用请求失败（{endpoint}）"))
             .with_detail(e.to_string())
     })?;
     let status = resp.status();
-    let raw = resp.text().await.map_err(|e| {
-        AppError::new("BRAIN_UNAVAILABLE", "工具调用响应读取失败").with_detail(e.to_string())
-    })?;
     if !status.is_success() {
+        let raw = resp.text().await.unwrap_or_default();
         return Err(AppError::new(
             "BRAIN_HTTP_ERROR",
             format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
         )
         .with_detail(clip_chars(&raw, 300)));
     }
-    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-        AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
-            .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
-    })?;
-    let value = if anthropic {
-        crate::anthropic::from_anthropic_response(&value, &model)
-    } else {
-        value
-    };
-    let message = &value["choices"][0]["message"];
-    let content = message["content"].as_str().unwrap_or("").trim().to_string();
-    let mut tool_calls = Vec::new();
-    if let Some(arr) = message["tool_calls"].as_array() {
-        for c in arr {
-            let name = c["function"]["name"].as_str().unwrap_or("").trim().to_string();
-            if name.is_empty() {
-                continue;
+    // 网关没按 SSE 回（忽略 stream 参数 / 代理缓冲）时：读整段按 JSON 解析，行为与旧版一致，
+    // 只是这一轮没有增量可看。
+    let is_sse = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("text/event-stream"))
+        .unwrap_or(false);
+    if !is_sse {
+        let raw = resp.text().await.map_err(|e| {
+            AppError::new("BRAIN_UNAVAILABLE", "工具调用响应读取失败").with_detail(e.to_string())
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            AppError::new("BRAIN_BAD_RESPONSE", "工具调用返回的不是兼容 OpenAI 的 JSON")
+                .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
+        })?;
+        let value = if anthropic {
+            crate::anthropic::from_anthropic_response(&value, &model)
+        } else {
+            value
+        };
+        let message = &value["choices"][0]["message"];
+        let content = message["content"].as_str().unwrap_or("").trim().to_string();
+        let mut tool_calls = Vec::new();
+        if let Some(arr) = message["tool_calls"].as_array() {
+            for c in arr {
+                let name = c["function"]["name"].as_str().unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                tool_calls.push(ToolCallOut {
+                    id: c["id"].as_str().unwrap_or("").to_string(),
+                    name,
+                    arguments: c["function"]["arguments"].as_str().unwrap_or("{}").to_string(),
+                });
             }
-            tool_calls.push(ToolCallOut {
-                id: c["id"].as_str().unwrap_or("").to_string(),
-                name,
-                arguments: c["function"]["arguments"]
-                    .as_str()
-                    .unwrap_or("{}")
-                    .to_string(),
-            });
+        }
+        if !content.is_empty() {
+            on_delta(&content);
+        }
+        let note = if content.is_empty() && tool_calls.is_empty() {
+            Some("网关未返回文本或工具调用（可能不支持 function calling）".to_string())
+        } else {
+            None
+        };
+        return Ok(ToolChatOutcome {
+            ok: !content.is_empty() || !tool_calls.is_empty(),
+            content,
+            tool_calls,
+            model,
+            note,
+        });
+    }
+
+    // —— SSE 增量：content 实时回调，tool_calls 按 index 分片拼接 ——
+    use futures_util::StreamExt;
+    let mut content = String::new();
+    // index → (id, name, arguments)
+    let mut calls: std::collections::BTreeMap<u64, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    let mut last_byte = std::time::Instant::now();
+    loop {
+        // 单块 90s 看门狗：上游思考太久也不算死；真的一个字不吐就当失败交给上层重试
+        let next = tokio::time::timeout(Duration::from_secs(90), stream.next()).await;
+        match next {
+            Ok(Some(Ok(bytes))) => {
+                last_byte = std::time::Instant::now();
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = buf.find('\n') {
+                    let line = buf[..pos].trim_end_matches('\r').to_string();
+                    buf.drain(..=pos);
+                    let t = line.trim();
+                    if !t.starts_with("data:") {
+                        continue;
+                    }
+                    let payload = t[5..].trim();
+                    if payload == "[DONE]" {
+                        continue;
+                    }
+                    let Ok(chunk) = serde_json::from_str::<serde_json::Value>(payload) else {
+                        continue;
+                    };
+                    let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
+                        continue;
+                    };
+                    let Some(delta) = choice.get("delta") else { continue };
+                    if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
+                        if !txt.is_empty() {
+                            content.push_str(txt);
+                            on_delta(txt);
+                        }
+                    }
+                    if let Some(arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in arr {
+                            let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let e = calls.entry(idx).or_insert_with(|| {
+                                (String::new(), String::new(), String::new())
+                            });
+                            if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                if !id.is_empty() {
+                                    e.0 = id.to_string();
+                                }
+                            }
+                            let f = tc.get("function");
+                            if let Some(n) = f.and_then(|f| f.get("name")).and_then(|v| v.as_str()) {
+                                if !n.is_empty() {
+                                    e.1 = n.to_string();
+                                }
+                            }
+                            if let Some(a) = f
+                                .and_then(|f| f.get("arguments"))
+                                .and_then(|v| v.as_str())
+                            {
+                                e.2.push_str(a);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Some(Err(e))) => {
+                return Err(AppError::new("BRAIN_STREAM_INTERRUPTED", "工具循环流读取中断")
+                    .with_detail(e.to_string()))
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let waited = last_byte.elapsed().as_secs();
+                return Err(AppError::new(
+                    "BRAIN_STREAM_INTERRUPTED",
+                    format!("工具循环流式响应 {waited}s 无新数据"),
+                ));
+            }
         }
     }
+    if !buf.trim().is_empty() && buf.trim().starts_with("data:") {
+        // 尾包：极少见，补一次解析（只取 content，工具分片丢弃可接受）
+        if let Ok(chunk) = serde_json::from_str::<serde_json::Value>(buf.trim()[5..].trim()) {
+            if let Some(txt) = chunk["choices"][0]["delta"]["content"].as_str() {
+                if !txt.is_empty() {
+                    content.push_str(txt);
+                    on_delta(txt);
+                }
+            }
+        }
+    }
+    let content = content.trim().to_string();
+    let mut tool_calls = Vec::new();
+    for (_idx, (id, name, args)) in calls.into_iter() {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        tool_calls.push(ToolCallOut {
+            id,
+            name,
+            arguments: if args.trim().is_empty() { "{}".to_string() } else { args },
+        });
+    }
+    diag(&format!(
+        "[brain] dev tools stream done {} B · {} tool_calls",
+        content.len(),
+        tool_calls.len()
+    ));
     let note = if content.is_empty() && tool_calls.is_empty() {
         Some("网关未返回文本或工具调用（可能不支持 function calling）".to_string())
     } else {

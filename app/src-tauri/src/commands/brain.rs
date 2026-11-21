@@ -228,16 +228,27 @@ pub async fn chat_with_tools(
 /// messages / tools 由前端 Agent Loop 维护，后端只做透传，不执行任何工具。
 #[tauri::command]
 pub async fn dev_chat_with_tools(
+    app: tauri::AppHandle,
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: Option<u32>,
     model: Option<String>,
 ) -> Result<brain::ToolChatOutcome, AppError> {
+    use tauri::Emitter;
+    // 工具循环也走流式：模型的每一段输出实时回推到终端（dev-stream），
+    // 前端早已监听该事件并合并成绿灯行，这里只需把 delta 发出去。
+    let stream_handle = app.clone();
     brain::chat_with_tools_dev(
         messages,
         tools,
         max_tokens.unwrap_or(8192),
         model.as_deref(),
+        move |delta: &str| {
+            if delta.is_empty() {
+                return;
+            }
+            let _ = stream_handle.emit("dev-stream", serde_json::json!({ "text": delta }));
+        },
     )
     .await
 }
