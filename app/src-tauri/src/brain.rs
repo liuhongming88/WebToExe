@@ -2566,7 +2566,45 @@ pub async fn brain_protocol_build<F>(
     max_turns: usize,
     cancel: Option<Arc<AtomicBool>>,
     selected_skills: Option<&[String]>,
+    on_event: F,
+) -> Result<BrainProtocolOutcome, AppError>
+where
+    F: FnMut(&str, String, String) + Send,
+{
+    // 唯一落账口：无论任务从哪条分支结束（成功 / 预算触顶 / 取消 / 上游 402 /
+    // 流式中断 / 编译放弃），账本都必须留一行。以前失败路径直接 `?` 走人，
+    // 账本只在"成功、预算触顶、放弃"三类写，所以常规报错任务永远不落账
+    // ——「预算开着账本全空」的另一半根因就在这里。
+    let cell = ledger_cell();
+    let res = brain_protocol_build_inner(
+        root,
+        requirement,
+        stage,
+        max_turns,
+        cancel,
+        selected_skills,
+        on_event,
+        cell.clone(),
+    )
+    .await;
+    if let Err(e) = &res {
+        let kcfg = crate::kernel::config::load();
+        let stop = format!("aborted:{}", e.code);
+        ledger_write(&cell, &kcfg, requirement.trim(), root, false, &stop);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn brain_protocol_build_inner<F>(
+    root: &std::path::Path,
+    requirement: &str,
+    stage: Option<&str>,
+    max_turns: usize,
+    cancel: Option<Arc<AtomicBool>>,
+    selected_skills: Option<&[String]>,
     mut on_event: F,
+    ledger: LedgerCell,
 ) -> Result<BrainProtocolOutcome, AppError>
 where
     F: FnMut(&str, String, String) + Send,
@@ -2617,6 +2655,7 @@ where
     };
     let route_score = crate::route::complexity::score(req, &route_ctx);
     let mut ktier = crate::route::complexity::tier_for(&route_score, paid_allowed);
+    ledger_note(&ledger, ktier, None);
     let _ = route_score; // 诊断字段后续接 HUD 时再透出，避免本轮改前端协议
     // 本轮的升级提示（换策略 / 拆任务 / 升档），下一轮 user prompt 前缀注入
     let mut escalation_hint: Option<String> = None;
@@ -2639,7 +2678,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
         t
     };
 
@@ -2653,17 +2692,17 @@ where
         if let Some(d) = kdrv.as_mut() {
             // 轮前判停（轮次 / 墙钟 / 金额 / 取消）由内核统一裁决，不再各处手写
             if let Err(sig) = d.begin_round() {
-                record_kernel_ledger(
+                ledger_write(
+                    &ledger,
                     &kcfg,
                     req,
-                    Some(d.snapshot()),
                     root,
                     false,
                     sig.reason.as_str(),
-                    ktier,
                 );
                 return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
             }
+            ledger_note(&ledger, ktier, Some(d.snapshot()));
         } else if turns >= max_turns {
             return Err(AppError::new(
                 "ORCH_MAX_TURNS",
@@ -2769,7 +2808,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -2822,7 +2861,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -2874,7 +2913,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -2993,7 +3032,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -3029,7 +3068,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -3046,7 +3085,8 @@ where
             if let Some(d) = kdrv.as_mut() {
                 d.on_working();
             }
-            record_kernel_ledger(&kcfg, req, kdrv.as_ref().map(|d| d.snapshot()), root, true, "finished", ktier);
+            ledger_note(&ledger, ktier, kdrv.as_ref().map(|d| d.snapshot()));
+            ledger_write(&ledger, &kcfg, req, root, true, "finished");
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: None,
@@ -3091,7 +3131,8 @@ where
             if let Some(d) = kdrv.as_mut() {
                 d.on_working();
             }
-            record_kernel_ledger(&kcfg, req, kdrv.as_ref().map(|d| d.snapshot()), root, true, "finished", ktier);
+            ledger_note(&ledger, ktier, kdrv.as_ref().map(|d| d.snapshot()));
+            ledger_write(&ledger, &kcfg, req, root, true, "finished");
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: outcome.exe_path,
@@ -3111,15 +3152,8 @@ where
                     let line = format!("[主脑动作] {verb} {path} -> [L6 上报] {}", sig.message);
                     log.push(line.clone());
                     on_event("log", path, line);
-                    record_kernel_ledger(
-                        &kcfg,
-                        req,
-                        Some(d.snapshot()),
-                        root,
-                        false,
-                        sig.reason.as_str(),
-                        ktier,
-                    );
+                    ledger_note(&ledger, ktier, Some(d.snapshot()));
+                    ledger_write(&ledger, &kcfg, req, root, false, sig.reason.as_str());
                     return Err(AppError::new("ORCH_L6_GIVEUP", sig.message));
                 }
                 Ok((esc, refl)) => {
@@ -3185,7 +3219,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
         text = t;
     }
 }
@@ -3219,24 +3253,79 @@ fn kernel_charge(
     req: &str,
     root: &std::path::Path,
     tier: crate::route::complexity::ModelTier,
+    ledger: &LedgerCell,
 ) -> Result<(), AppError> {
     let Some(d) = kdrv.as_mut() else {
         return Ok(());
     };
     let Some(sig) = d.on_usage(usage) else {
+        // 正常记账：把最新快照留在落账口，供后续任意分支（含失败）使用
+        ledger_note(ledger, tier, Some(d.snapshot()));
         return Ok(());
     };
     diag(&format!("[l6] 停止：{}", sig.message));
-    record_kernel_ledger(
-        kcfg,
-        req,
-        Some(d.snapshot()),
-        root,
-        false,
-        sig.reason.as_str(),
-        tier,
-    );
+    ledger_note(ledger, tier, Some(d.snapshot()));
+    ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
     Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message))
+}
+
+/// 唯一落账口的状态：档位 + 最后一次预算快照 + 本任务是否已落账。
+///
+/// 设计意图（L6 账本生死线）：账本是"任务结局"的审计记录，结局有成功、预算触顶、
+/// 放弃、取消、上游 402、流式中断、Guardian 熔断……**每一种都要有一行**，
+/// 且同一任务只落一次（避免成功/失败双写）。所以不由各分支各自调 `record_kernel_ledger`，
+/// 而由这个 cell 统一决策：谁先落谁算，后来者直接跳过。
+struct LedgerCtx {
+    tier: crate::route::complexity::ModelTier,
+    snap: Option<crate::kernel::budget::BudgetSnapshot>,
+    written: bool,
+}
+
+type LedgerCell = Arc<std::sync::Mutex<LedgerCtx>>;
+
+fn ledger_cell() -> LedgerCell {
+    // 默认档位 Mid：极早期失败（连难度打分都没跑到）时也要能落一条，不因为缺档位丢行。
+    Arc::new(std::sync::Mutex::new(LedgerCtx {
+        tier: crate::route::complexity::ModelTier::Mid,
+        snap: None,
+        written: false,
+    }))
+}
+
+/// 记下当前档位与最新预算快照（已落账则不再覆盖）。
+fn ledger_note(
+    cell: &LedgerCell,
+    tier: crate::route::complexity::ModelTier,
+    snap: Option<crate::kernel::budget::BudgetSnapshot>,
+) {
+    let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if g.written {
+        return;
+    }
+    g.tier = tier;
+    if snap.is_some() {
+        g.snap = snap;
+    }
+}
+
+/// 落一条账本；同一任务只落一次。写盘失败由 `record_kernel_ledger` 发 `kernel://error`。
+fn ledger_write(
+    cell: &LedgerCell,
+    cfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    root: &std::path::Path,
+    ok: bool,
+    stop_reason: &str,
+) {
+    let (tier, snap) = {
+        let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if g.written {
+            return;
+        }
+        g.written = true;
+        (g.tier, g.snap.clone())
+    };
+    record_kernel_ledger(cfg, req, snap, root, ok, stop_reason, tier);
 }
 
 /// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
