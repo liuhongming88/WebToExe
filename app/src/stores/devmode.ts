@@ -2753,7 +2753,8 @@ export const useDevmodeStore = defineStore("devmode", {
             let existed = false;
             try {
               const b = await api.readProjectFiles(root, [guardEntry]);
-              const hit = b.files.find((f) => f.path === guardEntry);
+              const want = guardEntry.replace(/\\/g, "/");
+              const hit = b.files.find((f) => f.path.replace(/\\/g, "/") === want);
               existed = !!hit && hit.bytes > 0;
               if (existed && !forbidRead) {
                 noteRead(guardEntry);
