@@ -7,7 +7,7 @@
     :class="{ chat: mode.isChat }"
     :title="
       mode.isChat
-        ? '切到编程生成：复制代码自动进预览，再问你要不要编译'
+        ? '切到编程生成：直接进开发者终端，网页隐藏，API 默认走内置免费池'
         : '切回聊天咨询：网页只当聊天助手，不抓代码、不自动编译'
     "
     :aria-label="mode.isChat ? '切换到编程生成' : '切换到聊天咨询'"
@@ -19,22 +19,27 @@
 
 <script setup lang="ts">
 import { useSessionModeStore } from "../../stores/sessionMode";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
 import { useToastStore } from "../../stores/toast";
 
 const mode = useSessionModeStore();
+const dev = useDevmodeStore();
 const toast = useToastStore();
 
-/** 一次点击直接切到另一个模式，不再让用户先开弹层再选 */
+/** 一次点击直接切到另一个模式：
+ *  聊天 → 网页（豆包）显示、退出开发者终端；
+ *  编程 → 直接进开发者终端（DevTerminal，网页隐藏，API 默认走内置免费池）。 */
 function toggle() {
   const next = mode.isChat ? "build" : "chat";
   mode.setMode(next);
+  dev.setEnabled(next === "build");
   const label = next === "chat" ? "聊天咨询" : "编程生成";
   useLogStore().push("SYS", `[会话模式] 已切换到「${label}」`);
   toast.push(
     next === "chat"
       ? "已切到聊天咨询：\n网页只聊天，不抓代码、不自动编译"
-      : "已切到编程生成：复制代码会自动进预览，再问你要不要编译",
+      : "已切到编程生成：\n进入开发者终端，代码由 API 生成（默认走内置免费池）",
     3000,
   );
 }

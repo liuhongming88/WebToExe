@@ -12,12 +12,15 @@ export type SessionMode = "chat" | "build";
 
 const KEY = "webtoexe.sessionMode";
 
-/** 默认 build：保持现有行为，不惊吓老用户；聊天由用户主动切换。 */
+/**
+ * 默认 chat：新用户开机先落在「聊天」——网页（豆包）可见、首启引导正常出现。
+ * 「编程」= 开发者终端（网页隐藏、API 默认走内置免费池），由用户点 💻 主动进入。
+ */
 function readMode(): SessionMode {
   try {
-    return localStorage.getItem(KEY) === "chat" ? "chat" : "build";
+    return localStorage.getItem(KEY) === "build" ? "build" : "chat";
   } catch {
-    return "build";
+    return "chat";
   }
 }
 
