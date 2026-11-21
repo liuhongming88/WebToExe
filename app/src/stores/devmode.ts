@@ -29,6 +29,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { l6FrontMaxTurns } from "../utils/l6Limits";
 import { loadSkillMount, loadUiMount } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
@@ -1136,7 +1137,7 @@ export const useDevmodeStore = defineStore("devmode", {
           root: project.root || undefined,
           language: skills.language,
           expectBuild: false,
-          maxTurns: 10,
+          maxTurns: await l6FrontMaxTurns(10),
           maxTokens: 4096,
           // 桌面闭环需要模型一上来就能直接调用，不必先 load_tool 多花一轮
           initialDisclosed: [
@@ -1282,7 +1283,7 @@ export const useDevmodeStore = defineStore("devmode", {
           root: root ?? undefined,
           language: skills.language,
           expectBuild: false,
-          maxTurns: 12,
+          maxTurns: await l6FrontMaxTurns(12),
           maxTokens: 8192,
           // 知识工具开局即展开，避免模型先 load_tool
           initialDisclosed: ["book_extract", "write_text"],
@@ -1776,7 +1777,7 @@ export const useDevmodeStore = defineStore("devmode", {
               : execMode === "hybrid"
                 ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "wait_for_window", "desktop_look", "desktop_act", "desktop_input", "open_app"]
                 : undefined,
-            maxTurns: 8,
+            maxTurns: await l6FrontMaxTurns(8),
             maxTokens: 8192,
             chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
           waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),

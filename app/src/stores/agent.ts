@@ -61,6 +61,7 @@ import {
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { loadSkillMount, loadUiMount } from "../utils/skillMount";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
+import { l6FrontMaxTurns } from "../utils/l6Limits";
 // L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
 import { roleSystemBlock } from "../utils/managerAgent";
 import {
@@ -139,24 +140,6 @@ export type AgentPhase =
 
 /** 最高重试轮次：4 轮（初次需求 + 3 次报错自愈），超过才熔断 */
 const MAX_ROUNDS = 4;
-
-/**
- * L6 预算口径：前端工具循环轮次不再写死，跟 `%APPDATA%/WebToExeLhm/budget.json` 同源。
- * 关闭（默认）时后端返回 6（历史行为不变）；开启后与主脑轮次对齐（封顶 40）。
- * 进程内缓存一次，避免每轮修复都多一次 IPC；失败回落 6，绝不因预算系统把功能拦住。
- */
-let l6FrontMaxTurnsCache: number | null = null;
-async function l6FrontMaxTurns(): Promise<number> {
-  if (l6FrontMaxTurnsCache !== null) return l6FrontMaxTurnsCache;
-  try {
-    const limits = await api.kernelLimits();
-    const v = Number(limits?.frontMaxTurns);
-    l6FrontMaxTurnsCache = Number.isFinite(v) && v > 0 ? v : 6;
-  } catch {
-    l6FrontMaxTurnsCache = 6;
-  }
-  return l6FrontMaxTurnsCache;
-}
 
 /**
  * Self-Improving 级别一：从工具循环 steps 提取「最终修复动作」摘要。
