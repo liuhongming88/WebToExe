@@ -21,7 +21,13 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
 // A 级命门写入守卫：任务开局清零「本轮已读」记账
-import { resetWriteGuard } from "./writeGuard";
+import {
+  resetWriteGuard,
+  guardedReadPaths,
+  noteRead,
+  isGuardFile,
+  guardWarning,
+} from "./writeGuard";
 import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
@@ -43,6 +49,37 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 
 /** 终端最多保留的行数（流式输出很长，避免内存无限增长） */
 const MAX_LINES = 260;
+
+/**
+ * 命门守卫用的「用户明令禁止读取」识别。
+ * 命中含义：用户不想让模型先读现状就直接覆盖 —— 此时覆盖命门文件必须硬拒绝（⛔），
+ * 不能为了走 B 级备份就偷偷读一次，否则「不要读取任何文件」这句需求形同虚设。
+ */
+const FORBID_READ_RE =
+  /(不要|别|禁止|不许|无需|不准)(先)?(读取|读|查看|打开)(任何|所有|工程|项目)?(文件|源码|目录)/;
+
+/** 按语言推算本轮会写入的入口文件（与后端 write_code 的落盘约定一致），用于写盘前的命门预判 */
+function guardEntryFor(language: string | undefined): string {
+  switch ((language || "").toLowerCase()) {
+    case "cpp":
+    case "c++":
+    case "c":
+      return "src/main.cpp";
+    case "python":
+    case "py":
+      return "src/main.py";
+    case "html":
+      return "src/index.html";
+    case "rust":
+    case "rs":
+      return "src/main.rs";
+    case "ts":
+    case "typescript":
+      return "src/index.ts";
+    default:
+      return "";
+  }
+}
 
 /**
  * 强制状态注入（第 1 条）：每次模型请求前必须带 [Environment: Files=..., Tools=..., OS=...]。
@@ -879,6 +916,14 @@ export const useDevmodeStore = defineStore("devmode", {
      * 每次 +1 表示「请打开一次 ＋ 菜单（本次操作目标 / 清空终端…）」。
      */
     terminalMenuTick: 0,
+    /**
+     * 物理急刹车令牌：每次开跑 +1；用户点「停止」时再 +1。
+     * 流水线在每个 await 边界比对自己开跑时拿到的令牌，不一致就丢弃迟到结果——
+     * 停了之后模型还会把结果吐回来，绝不能让它继续落盘/编译/烧 Token。
+     */
+    runSeq: 0,
+    /** 停止看门狗句柄（150 秒兜底复位，防界面卡死在「停止中」） */
+    stopWatchdog: 0 as unknown as ReturnType<typeof setTimeout>,
   }),
   getters: {
     /** 当前线路是不是内置免费池（终端工具栏那枚 chip 用它显示 🐑 / 💰） */
@@ -1083,11 +1128,18 @@ export const useDevmodeStore = defineStore("devmode", {
       this.log("warn", text);
       if (text.includes("正在自动重试")) this.streamIndex = -1;
     },
-    /** 主通道连接失败：黄字提示正在自动切换备用通道（不打断流水线，同一轮只提示一次） */
-    onFallback(_label?: string) {
+    /** 主通道失败：按真实原因提示（402=渠道额度不足，不是「本地网关连不上」） */
+    onFallback(label?: string) {
       if (this.fallbackUsed) return;
       this.fallbackUsed = true;
-      this.log("warn", "[WARN] 本地网关连接失败，正在自动切换备用通道...");
+      const reason = (label || "").trim();
+      const quota = /402|余额|额度|欠费|quota|insufficient/i.test(reason);
+      this.log(
+        "warn",
+        quota
+          ? `[WARN] 主通道额度不足${reason ? `（${reason}）` : ""}，正在切换下一条通道…（本地网关本身在线，请检查该上游渠道余额）`
+          : `[WARN] 主通道不可用${reason ? `（${reason}）` : ""}，正在自动切换备用通道…`,
+      );
     },
     /** 把网关增量堆到 pendingBuf；100ms 定时器批量合并进响应式 lines，避免逐 token O(n²) 重渲染 */
     appendStream(text: string, isCode = false) {
@@ -1838,6 +1890,9 @@ export const useDevmodeStore = defineStore("devmode", {
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
+      // 开跑即领令牌（与 generate 同一套物理急刹车）：停止后迟到结果一律丢弃
+      const myRun = ++this.runSeq;
+      useTaskQueueStore().cancelRequested = false;
       await this.bindStream();
       this.log("req", `> ${req}`);
       try {
@@ -2008,6 +2063,8 @@ export const useDevmodeStore = defineStore("devmode", {
             language: skills.language,
             expectBuild: true,
             initialPlan: planSeed,
+            /** 物理急刹车：工具闭环每轮/每步开工前先问一次「本轮还被允许跑吗」 */
+            isAborted: () => this.runSeq !== myRun,
             // 混合任务：桌面眼手工具开局即展开，避免模型先 load_tool 多花一轮
             initialDisclosed: utility
               ? ["external_tools_probe", "everything_search", "upscale_image", "tailscale_status"]
@@ -2235,11 +2292,51 @@ export const useDevmodeStore = defineStore("devmode", {
       }
     },
 
-    /** 用户点「停止」：中止当前任务并清空排队中的任务 */
+    /**
+     * 用户点「停止」：物理急刹车。
+     *
+     * 旧实现只 `requestCancel` 置协作标志，标志只在「下一轮开头」被检查——
+     * 正在飞的模型流式请求 / 编译重试轮次根本感知不到，点了停止还要烧几分钟 Token。
+     * 现在三件事同时做：
+     * 1) 令牌作废本轮（runSeq+1）：迟到结果一律丢弃，不落盘、不编译、不再发下一次请求；
+     * 2) 调后端 `abort_task` 真杀在跑的编译/子进程；
+     * 3) 立刻解冻 UI（busy=false → 按钮回到「发送（Enter）」），并挂 150 秒看门狗兜底。
+     */
     cancelCurrent(reason = "用户取消") {
       const q = useTaskQueueStore();
       q.requestCancel(reason);
-      this.log("warn", `[QUEUE] 已发出取消请求：当前轮次结束后停止${q.pending.length ? "（排队的任务已一并取消）" : ""}`);
+      // 本轮作废：所有 await 边界上的令牌比对都会失败，迟到结果不许再动磁盘
+      this.runSeq += 1;
+      const mySeq = this.runSeq;
+      this.busy = false;
+      this.streamSeenText = false;
+      this.log("warn", "[STOP] 正在中止：已作废本轮（迟到结果将被丢弃），正在停止模型请求与编译进程…");
+      if (q.pending.length) {
+        this.log("sys", `[STOP] 排队的 ${q.pending.length} 个任务已一并取消`);
+      }
+      void api
+        .abortTask()
+        .then((r) => {
+          const parts: string[] = [];
+          if (r?.killed?.length) parts.push(`已停止进程 ${r.killed.length} 个`);
+          if (r?.skipped?.length) parts.push(`无匹配进程 ${r.skipped.length} 个`);
+          this.log(
+            "ok",
+            `[STOP] 已中止本轮：${parts.join("，") || "没有可停的进程"}；界面已解冻，按钮已恢复「发送（Enter）」，本轮不再消耗 Token`,
+          );
+        })
+        .catch((e) => {
+          // 后端没停成也不能把界面卡死：前端令牌已经作废本轮，磁盘不会再被改
+          this.log("warn", `[STOP] 后端停止失败（前端本轮已作废，磁盘不会再被改）：${errMsg(e)}`);
+        });
+      // 150 秒看门狗：任何异常（后端卡住 / 事件丢失）都不能让界面停在停止态
+      if (this.stopWatchdog) clearTimeout(this.stopWatchdog);
+      this.stopWatchdog = setTimeout(() => {
+        this.stopWatchdog = 0 as unknown as ReturnType<typeof setTimeout>;
+        if (this.runSeq !== mySeq) return; // 期间已经开了新一轮，别误伤
+        if (this.busy) this.busy = false;
+        this.log("warn", "[STOP] 看门狗：150 秒内未收到收尾信号，已强制复位界面（输入框可继续使用）");
+      }, 150_000);
     },
 
     /** 从中断处续跑上一个被取消 / 失败的任务 */
@@ -2316,6 +2413,10 @@ export const useDevmodeStore = defineStore("devmode", {
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
+      // 开跑即领令牌：之后每个 await 边界都比对它，用户一按停止就整轮作废
+      const myRun = ++this.runSeq;
+      // 清掉上一轮残留的取消位：否则「停止过一次」之后，所有新任务都会被秒判取消
+      useTaskQueueStore().cancelRequested = false;
       // A 级守卫：新一轮任务从零记账（读到哪份文件才算哪份，绝不跨任务继承读取凭证）
       resetWriteGuard();
       await this.bindStream();
@@ -2444,6 +2545,11 @@ export const useDevmodeStore = defineStore("devmode", {
         await this.refreshTeamDispatch();
         let round = 0;
         while (round <= MAX_FIX_ROUNDS) {
+          // 每轮开头先验令牌：用户在上一轮中途点了停止，就绝不能再发新的模型请求（省 Token）
+          if (this.runSeq !== myRun) {
+            this.log("warn", "[STOP] 本轮已中止，不再发起新的模型请求");
+            return;
+          }
           this.streamIndex = -1;
           this.streamCount = 0;
           this.fallbackUsed = false;
@@ -2472,6 +2578,11 @@ export const useDevmodeStore = defineStore("devmode", {
             jobModel(job, this.dispatchModels),
             job.persona,
           );
+          // 模型请求是长 await：用户可能在这几分钟里点了停止，回来第一件事就是验令牌
+          if (this.runSeq !== myRun) {
+            this.log("warn", "[STOP] 模型结果已到达但本轮已中止，结果丢弃（不落盘 / 不编译）");
+            return;
+          }
           usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
           // 降级成功：事件可能晚于响应到达，这里兜底补打 WARN，再报告已切换通道
           if (/auto-fallback/.test(r.note ?? "")) {
@@ -2479,7 +2590,16 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("sys", "[SYS] 已自动切换至备用 API 通道并成功返回代码。");
           }
           if (!r.ok) {
-            this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
+            const note = r.note || "";
+            if (/402|insufficient|余额|额度|欠费/i.test(note)) {
+              // 402 是上游渠道「没钱了」，不是网络/网关故障：旧文案一律说「本地网关连接失败」，误导排查方向
+              this.log(
+                "err",
+                `[API] 上游渠道额度不足（HTTP 402）：${note}\n      → 这不是本地网关故障。请到「全局设置 → 上游渠道」确认该渠道余额，或换一条可用渠道/免费池后重试。`,
+              );
+            } else {
+              this.log("err", note || "网关请求失败：请检查 Base URL / API Key / 模型名");
+            }
             toast.push("外脑网关请求失败，请检查设置", 4000);
             return;
           }
@@ -2622,15 +2742,53 @@ export const useDevmodeStore = defineStore("devmode", {
           } catch (e) {
             this.log("warn", `清理旧源码失败（已跳过，不影响本轮落盘）：${errMsg(e)}`);
           }
+          // 2.9) A 级命门守卫（生产流水线版）：历史上这条全自动流水线调 writeCode 不传 readPaths，
+          // 后端 read_paths=None 直接跳过守卫，「不读就覆盖 src/main.cpp」从不报警（真机验收已暴露）。
+          // 这里在写盘前把守卫补回来：入口是命门文件且本轮没读过 →
+          //   · 用户明令「不要读取任何文件」→ ⛔ 拒绝写入，磁盘一个字节都不动；
+          //   · 否则先真实读一次现状记账（先读后改），覆盖时后端会强制生成 .bak。
+          const guardEntry = guardEntryFor(skills.language);
+          if (guardEntry && isGuardFile(guardEntry) && !guardedReadPaths().includes(guardEntry)) {
+            const forbidRead = FORBID_READ_RE.test(req);
+            let existed = false;
+            try {
+              const b = await api.readProjectFiles(root, [guardEntry]);
+              const hit = b.files.find((f) => f.path === guardEntry);
+              existed = !!hit && hit.bytes > 0;
+              if (existed && !forbidRead) {
+                noteRead(guardEntry);
+                this.log("sys", `[GUARD] 先读后改：已读取命门文件现状 ${guardEntry}（${hit!.bytes} 字节），本轮覆盖将强制备份`);
+              }
+            } catch (e) {
+              this.log("warn", `[GUARD] 命门文件现状读取失败：${errMsg(e)}`);
+            }
+            if (existed && forbidRead) {
+              this.log(
+                "err",
+                `⛔ [GUARD] 拒绝写入命门文件 ${guardEntry}：需求里明令「不要读取任何文件」，但覆盖它必须先读现状。磁盘未改动（字节数保持不变）。`,
+              );
+              return;
+            }
+          }
           this.log("sys", `[FS] 写入 ${skills.language} 源码…`);
           let writeErr = "";
           let writtenEntry = "";
           try {
-            const w = await api.writeCode(root, code, skills.language);
+            const w = await api.writeCode(
+              root,
+              code,
+              skills.language,
+              undefined,
+              guardedReadPaths(),
+            );
             if (!w.entryPath || !w.files?.length) {
               writeErr = "后端未返回任何源码文件";
             } else {
               writtenEntry = w.entryPath;
+              // B 级强制快照回执：守卫命门文件被覆盖时，把备份路径打进终端，让用户看得见 .bak
+              if (isGuardFile(writtenEntry)) {
+                this.log("warn", guardWarning(writtenEntry, w.backup));
+              }
             }
           } catch (e) {
             writeErr = errMsg(e);

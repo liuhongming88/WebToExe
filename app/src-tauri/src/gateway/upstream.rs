@@ -27,13 +27,43 @@ const AUTO_ATTEMPTS: usize = 6;
 /// 是否允许 auto 使用用户私有（付费）渠道。默认关闭：平台只在免费池内自动调度，
 /// 充值额度必须由用户显式授权后才参与候选，绝不在后台静默扣费。
 static ALLOW_PAID_CHANNELS: AtomicBool = AtomicBool::new(false);
+/// 付费授权落盘只读一次（首次判定时加载），之后以内存态为准。
+static PAID_LOADED: std::sync::Once = std::sync::Once::new();
+
+/// 授权状态落盘位置：与 upstreams.json 同目录（`%APPDATA%/WebToExeLhm/`），升级不丢。
+pub fn paid_config_path() -> std::path::PathBuf {
+    crate::toolchain::manager::app_data_root().join("paid_channels.json")
+}
+
+/// 首次访问时从磁盘恢复授权状态。旧行为（不落盘、靠前端启动回灌）在「无前端场景」
+/// （托盘常驻 / 无人值守 / 重启后先跑任务）会静默退回免费池，这里补上持久层。
+fn load_paid_once() {
+    PAID_LOADED.call_once(|| {
+        let allow = std::fs::read_to_string(paid_config_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("allow").and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        ALLOW_PAID_CHANNELS.store(allow, Ordering::Relaxed);
+    });
+}
 
 pub fn allow_paid_channels() -> bool {
+    load_paid_once();
     ALLOW_PAID_CHANNELS.load(Ordering::Relaxed)
 }
 
 pub fn set_allow_paid_channels(allow: bool) {
     ALLOW_PAID_CHANNELS.store(allow, Ordering::Relaxed);
+    // 落盘失败不阻断授权本身：内存态已生效，本次运行照常按新授权调度
+    let path = paid_config_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = json!({ "allow": allow }).to_string();
+    if let Err(e) = std::fs::write(&path, body) {
+        eprintln!("[gateway-rust] 付费渠道授权落盘失败（{path:?}）：{e}");
+    }
 }
 
 /// 按授权状态裁剪候选：未授权时私有渠道一律不进入 auto 候选链。

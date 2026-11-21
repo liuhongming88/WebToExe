@@ -970,7 +970,7 @@ function goBack() {
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
-  { id: "experts", label: "专家库", icon: "👥", tip: "129 位垂类专家 · 搜索 / 召唤 / 复制 @ 别名" },
+  { id: "experts", label: "专家库", icon: "👥", tip: "129 位专家（内置 7 位垂类实证 + 122 位模板，可自定义）· 搜索 / 召唤 / 复制 @ 别名" },
   { id: "team", label: "团队专家", icon: "🏛", tip: "五层组织架构 · 专家召唤 · 并行资源" },
   { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
   { id: "discover", label: "发现技能", icon: "🔍", tip: "搜索 Gitee / GitHub" },

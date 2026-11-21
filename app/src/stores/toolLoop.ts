@@ -109,6 +109,17 @@ export interface ModelChatResponse {
   note?: string;
 }
 
+/**
+ * 统一停止判定：协作式取消标志（queued 任务）或物理令牌作废（开发者流水线急刹车），
+ * 任一命中都算「本轮该停」。两套机制并存，老调用方只传 shouldStop 时行为不变。
+ */
+function stopRequested(opts: {
+  shouldStop?: () => boolean;
+  isAborted?: () => boolean;
+}): boolean {
+  return !!opts.shouldStop?.() || !!opts.isAborted?.();
+}
+
 export type ModelChatFn = (
   messages: unknown[],
   tools: unknown[],
@@ -150,6 +161,12 @@ export interface ModelToolLoopOptions extends ToolContext {
    * 放在轮次边界而不是工具内部，保证不会把一次进行中的落盘/编译切成半截。
    */
   shouldStop?: () => boolean;
+  /**
+   * 物理急刹车：上层（开发者流水线）每开跑领一个令牌，用户点「停止」就作废令牌。
+   * 与 shouldStop 的区别：shouldStop 只在轮次边界生效（协作式），isAborted 会被
+   * guardChatTurn 每 500ms 轮询一次——即使某一轮 chat 挂在半路也能立刻中断。
+   */
+  isAborted?: () => boolean;
   /**
    * V8.0 能力缺口自主补全：scavenge_skill 返回 awaiting 时回调（黄卡【允许/拒绝】）。
    * 返回 true=已安装并热重载（循环继续下一轮，模型带新工具重试），false=用户拒绝（降级 needs_user）。
@@ -309,6 +326,12 @@ function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
       if (!parsed) return false;
       const next = bumpVersion(current, parsed);
       const diff = diffPlans(current, next);
+      // 计划没变：只推进版本号 + 记 trace，绝不往终端再打一遍（否则每轮刷「Plan vN→vN+1」噪音）
+      if (diff.empty && current) {
+        current = next;
+        traceEvent("plan", true, `plan_noop_turn${turn}`, { summary: planToSummary(next) });
+        return false;
+      }
       if (diff.empty && current && current.version === next.version) return false;
       current = next;
       history.push(next);
@@ -559,8 +582,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
-    // 协作式取消：轮次边界检查，避免把进行中的落盘 / 编译切成半截
-    if (opts.shouldStop?.()) {
+    // 协作式取消 + 物理令牌：轮次边界检查，避免把进行中的落盘 / 编译切成半截
+    if (stopRequested(opts)) {
       return done({
         ok: false,
         stopReason: "canceled",
@@ -576,7 +599,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       // L6：角色化时按角色白名单裁剪（opts.role 非空才过滤，老调用方行为不变）
       r = await guardChatTurn(
         chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens),
-        { shouldStop: opts.shouldStop },
+        { shouldStop: () => stopRequested(opts) },
       );
     } catch (e) {
       return done({
@@ -589,6 +612,17 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       });
     }
     model = r.model || model;
+    // 模型结果刚回来但令牌已作废：丢弃这次回复，不再解析工具调用、不再落盘
+    if (stopRequested(opts)) {
+      return done({
+        ok: false,
+        stopReason: "canceled",
+        content: "任务已被用户停止，迟到的模型结果已丢弃",
+        model,
+        steps,
+        messages,
+      });
+    }
     const planUpdated = tracker.ingest(r.content ?? "", turn);
     // 第 2 条 · Plan-and-Execute 硬强制：长指令必须先输出 Plan JSON 围栏，否则打回一次。
     // 模型已输出 plan（tracker.current 有 steps）则本任务不再强制；仍未输出则打回提醒。
