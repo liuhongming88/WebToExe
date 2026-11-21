@@ -1469,13 +1469,22 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
     }
     // 合并外部只读技能（~/.agents/skills 等）：id 带 ext__ 前缀，与本地命名空间隔离；
     // 本地已存在同名时以本地为准（外部不覆盖平台内置/用户技能）。
-    for ext in external_skills() {
-        if !out.iter().any(|s| s.name == ext.name) {
-            out.push(ext);
-        }
-    }
+    merge_external(&mut out, external_skills());
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// 把外部只读技能并进列表，并对「同一份包装了两处」去重：
+/// 本地 `skills/dev-expert-pro/` 与外部 `~/.agents/skills/dev-expert-pro/` 同时存在时，
+/// 只保留本地那条（`ext__dev-expert-pro` 跳过），否则下拉里会出现两个同名卡片。
+fn merge_external(out: &mut Vec<SkillMeta>, ext: Vec<SkillMeta>) {
+    for e in ext {
+        let base = e.name.strip_prefix("ext__").unwrap_or(&e.name);
+        if out.iter().any(|s| s.name == e.name || s.name == base) {
+            continue;
+        }
+        out.push(e);
+    }
 }
 
 /// 读取单个技能的全文：散装 md 读 <name>.md；技能包读 <name>/prompt.md；
@@ -3070,6 +3079,37 @@ mod tests {
         assert_eq!(err.code, "SKILL_BUILTIN");
         let err = uninstall_skill("../etc".to_string()).await.unwrap_err();
         assert_eq!(err.code, "SKILL_INVALID");
+    }
+
+    fn fake_meta(name: &str, title: &str) -> SkillMeta {
+        SkillMeta {
+            name: name.to_string(),
+            title: title.to_string(),
+            bytes: 1,
+            language: "cpp".to_string(),
+            description: String::new(),
+            version: String::new(),
+            packaged: true,
+            role: String::new(),
+            workflow: String::new(),
+            success_metrics: String::new(),
+        }
+    }
+
+    /// 同一份包装在本地与外部两处时，卡片只出一条（本地优先），下拉里不重复。
+    #[test]
+    fn merge_external_dedupes_same_package() {
+        let mut out = vec![fake_meta("dev-expert-pro", "编程专家 Pro")];
+        merge_external(
+            &mut out,
+            vec![
+                fake_meta("ext__dev-expert-pro", "编程专家 Pro"),
+                fake_meta("ext__tdd", "tdd"),
+                fake_meta("dev-expert-pro", "编程专家 Pro"),
+            ],
+        );
+        let names: Vec<&str> = out.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["dev-expert-pro", "ext__tdd"]);
     }
 
     /// 真包实测（默认忽略）：用装机目录里真实存在的 dev-expert-pro 多文件技能包，
