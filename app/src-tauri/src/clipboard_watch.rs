@@ -275,11 +275,17 @@ mod tests {
     #[test]
     fn classify_url_code_text_and_ignore_short() {
         assert_eq!(classify("https://example.com/a?b=1"), Some("url"));
-        assert_eq!(classify("#include <cstdio>\nint main(){}"), Some("code"));
-        assert_eq!(classify("def f():\n    return 1"), Some("code"));
+        assert_eq!(
+            classify("#include <cstdio>\nint main(){\nreturn 0;\n}"),
+            Some("code")
+        );
+        assert_eq!(classify("def f():\n    x = 1\n    return x"), Some("code"));
         assert_eq!(classify("这是一段足够长的普通文本，用来测试剪贴板侦测里长文本分类的阈值是否生效，需要超过八十个字符才能被判定为 text，所以这里多写一点，确保整段文字的长度确实跨过了八十字的门槛。"), Some("text"));
         assert_eq!(classify("hello"), None); // 短文本不关注
         assert_eq!(classify("   "), None);
+        // 收紧后的合同：单行 / 两行 demo 没有编译价值，后台侦测不再判代码。
+        assert_eq!(classify("int main(){ return 0; }"), None);
+        assert_eq!(classify("#include <cstdio>\nint main(){}"), None);
     }
 
     #[test]
@@ -293,9 +299,12 @@ mod tests {
 
     #[test]
     fn code_detector_covers_common_languages() {
-        assert!(looks_like_code("int main(){ return 0; }"));
-        assert!(looks_like_code("const x = () => 1"));
-        assert!(looks_like_code("fn main() { println!(); }"));
+        assert!(looks_like_code("int main(){\nreturn 0;\n}"));
+        assert!(looks_like_code("const x = () => 1\nconst y = 2\nx + y"));
+        assert!(looks_like_code("fn main() {\nprintln!();\n}"));
         assert!(!looks_like_code("这是一段中文说明，没有代码特征。"));
+        // 收紧后的合同：不足 3 个有效行的单行 demo 不算代码，避免随手弹窗。
+        assert!(!looks_like_code("int main(){ return 0; }"));
+        assert!(!looks_like_code("const x = () => 1"));
     }
 }
