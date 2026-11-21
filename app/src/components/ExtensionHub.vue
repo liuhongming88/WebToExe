@@ -989,6 +989,49 @@ function switchTab(id: ExtTab) {
   if (id === "installed") void pluginStore.fetchPlugins();
 }
 
+/**
+ * 发现 Tab 顶部「精选开源」：本次落地的三套开源能力，以及它们在平台上的真实落点。
+ * 每张卡片的动作都指向已存在的能力（MCP 推荐 / 已安装技能库 / 上游仓库），不虚标未接线的东西。
+ */
+const openSourcePicks: Array<{
+  id: string;
+  icon: string;
+  name: string;
+  tag: string;
+  desc: string;
+  action: string;
+  tab?: ExtTab;
+  url?: string;
+}> = [
+  {
+    id: "graphify",
+    icon: "🕸",
+    name: "graphify",
+    tag: "内置 MCP 预设",
+    desc: "代码图谱 MCP：本地 AST 建图（--code-only 不需要大模型 Key），支持中文直接提问定位函数与调用链。平台早已硬编码为内置预设，一键即可拉起。",
+    action: "去 MCP 推荐启用",
+    tab: "mcp",
+  },
+  {
+    id: "knowledge-work-plugins",
+    icon: "📚",
+    name: "knowledge-work-plugins",
+    tag: "已提取规范",
+    desc: "Anthropic 开源的 11 套知识工作插件集。已提取其中的 Markdown 写作约定，做成本仓库的中文技能包「中文 Markdown 规范」，并挂到专家中心「文档规范专家」。",
+    action: "打开上游仓库",
+    url: "https://github.com/anthropics/knowledge-work-plugins",
+  },
+  {
+    id: "knowledge-work-md",
+    icon: "📝",
+    name: "knowledge-work-md",
+    tag: "技能库已装",
+    desc: "中文 Markdown 规范技能包：标题层级、列表表格、代码块标注、中英混排空距、交付自检清单。已写入本机技能库，可在已安装页手动挂载。",
+    action: "看已安装",
+    tab: "installed",
+  },
+];
+
 /** 顶部 Tab 容器：窄屏横向滚动时，切换后把激活页签滚入可视区，避免「切了却看不见」 */
 const tabsEl = ref<HTMLElement | null>(null);
 watch(activeTab, async (id) => {
@@ -1932,6 +1975,36 @@ watch(
 
           <!-- ---- Tab · 🔍 发现新技能（内嵌技能发现面板，不再另开弹窗） ---- -->
           <div v-show="activeTab === 'discover'" class="ext-section ext-section-embed">
+            <!-- 精选开源：已落地到平台的三套开源能力（点动作直达对应 Tab / 上游仓库） -->
+            <div class="kw-lane">
+              <div class="kw-lane-head">精选开源 · 已接入本平台的能力</div>
+              <ul class="kw-lane-list">
+                <li v-for="s in openSourcePicks" :key="s.id" class="kw-pick">
+                  <span class="kw-pick-ico">{{ s.icon }}</span>
+                  <div class="kw-pick-main">
+                    <h4>
+                      {{ s.name }}
+                      <span class="kw-pick-tag">{{ s.tag }}</span>
+                    </h4>
+                    <p>{{ s.desc }}</p>
+                  </div>
+                  <button
+                    v-if="s.tab"
+                    class="kw-pick-btn"
+                    @click="switchTab(s.tab)"
+                  >
+                    {{ s.action }}
+                  </button>
+                  <button
+                    v-else-if="s.url"
+                    class="kw-pick-btn kw-pick-btn-ghost"
+                    @click="api.openUrl(s.url)"
+                  >
+                    {{ s.action }}
+                  </button>
+                </li>
+              </ul>
+            </div>
             <SkillDiscoverModal embedded />
           </div>
 
@@ -2173,6 +2246,89 @@ watch(
 }
 .ext-section-rank {
   padding: 8px 16px 12px;
+}
+/* ===== 发现 Tab · 精选开源三卡（不占满高度，滚动交给下方内嵌面板） ===== */
+.kw-lane {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 6px;
+}
+.kw-lane-head {
+  font-size: 12px;
+  color: #9ca3af;
+}
+.kw-lane-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.kw-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: #242424;
+  border: 1px solid #374151;
+  border-radius: 10px;
+}
+.kw-pick-ico {
+  font-size: 16px;
+  line-height: 1;
+}
+.kw-pick-main h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.kw-pick-tag {
+  font-size: 11px;
+  font-weight: 400;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+.kw-pick-main p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+.kw-pick-btn {
+  margin-top: auto;
+  align-self: flex-start;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid #3b82f6;
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  cursor: pointer;
+}
+.kw-pick-btn:hover {
+  background: rgba(59, 130, 246, 0.28);
+}
+.kw-pick-btn-ghost {
+  border-color: #4b5563;
+  background: #1f1f1f;
+  color: #d1d5db;
+}
+.kw-pick-btn-ghost:hover {
+  background: #2a2a2a;
+}
+@media (max-width: 1100px) {
+  .kw-lane-list {
+    grid-template-columns: 1fr;
+  }
 }
 /* ===== V8.0 生态王牌 · 找提示词（prompts.chat）面板 ===== */
 .ext-section-prompts {

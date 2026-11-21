@@ -23,6 +23,10 @@ import {
 } from "./toolError";
 // L6 多智能体编排：角色 → 工具白名单（纯函数，无副作用，可安全 import）
 import { toolsForRole, type AgentRole } from "../utils/managerAgent";
+// ponytail 反冗余门禁：写盘后按「新增文件数 / 新增行数 / 单文件行数」预警
+import { auditRedundancy } from "../utils/antiRedundancy";
+// @Security 出包前源码扫描：多 Agent 证伪，critical 且确认的拦截编译
+import { formatScanReport, scanSources } from "../utils/securityScan";
 
 export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolError";
 
@@ -700,7 +704,16 @@ register(
     },
     available: true,
   },
-  async (args, ctx) => runBuildTool(args, ctx),
+  async (args, ctx) => {
+    // 门禁②：@Security 出包前扫描 —— critical 且证伪失败的直接拦截本次编译
+    const guard = await guardBeforePackage(ctx);
+    if (guard.blocked) {
+      throw new Error(`@Security 拦截出包：源码存在已确认的严重注入漏洞，先按建议修复再编译\n${guard.detail}`);
+    }
+    const r = await runBuildTool(args, ctx);
+    if (r && typeof r === "object") return { ...r, securityScan: guard.detail };
+    return { build: r, securityScan: guard.detail };
+  },
 );
 
 register(
@@ -2160,6 +2173,65 @@ export async function checkPermissionGate(
 }
 
 /** 统一执行入口：参数 / 可用性 / 异常都收敛成 ToolResult，绝不向调用方抛错 */
+// ---------------------------------------------------------------------------
+// 门禁① ponytail 反冗余 + 门禁② @Security 出包前扫描
+// ---------------------------------------------------------------------------
+// 会话级写盘台账：只记「本次任务写过哪些文件、一共多少行」，供两处门禁共用。
+// 进程内单例即可 —— 每个任务由 Agent Loop 在同一页面内跑完，不需要跨会话持久化。
+const writeLedger = {
+  /** 相对路径 → 最近一次落盘的行数 */
+  files: new Map<string, number>(),
+  /** 累计新增行数 */
+  totalLines: 0,
+};
+
+/** 记一次写盘（write_file 的 code / apply_patch 的目标路径），返回冗余门禁结论 */
+function trackWrite(call: ToolCall, args: Record<string, unknown>) {
+  const path = String(args.path ?? args.file ?? "").trim();
+  if (!path) return null;
+  const code = String(args.code ?? "");
+  const lines = code ? code.split(/\r?\n/).length : 0;
+  const isNew = !writeLedger.files.has(path);
+  writeLedger.files.set(path, lines || writeLedger.files.get(path) || 0);
+  writeLedger.totalLines += lines;
+
+  const biggest = Array.from(writeLedger.files.entries()).sort((a, b) => b[1] - a[1])[0];
+  return auditRedundancy({
+    newFiles: isNew ? 1 : 0,
+    changedFiles: writeLedger.files.size,
+    totalNewLines: writeLedger.totalLines,
+    biggestFileName: biggest?.[0],
+    biggestFileLines: biggest?.[1],
+  });
+}
+
+/**
+ * 出包前安全扫描（@Security 角色职责）：把本次任务写过的源码重新读盘，
+ * 走「攻击者主张 → 防守者反证 → 仲裁」三关，只有 critical 且 confirmed 才拦截编译。
+ */
+async function guardBeforePackage(
+  ctx: ToolContext,
+): Promise<{ blocked: boolean; detail: string; scanned: number }> {
+  const root = ctx.root;
+  const paths = Array.from(writeLedger.files.keys()).slice(-30);
+  if (!root || !paths.length) {
+    return { blocked: false, detail: "本次任务尚无写盘记录，跳过出包扫描", scanned: 0 };
+  }
+  try {
+    const bundle = await api.readProjectFiles(root, paths);
+    const files = bundle.files.map((f) => ({ path: f.path, code: f.code }));
+    const result = scanSources(files);
+    return {
+      blocked: result.blocked,
+      detail: formatScanReport(result),
+      scanned: result.scannedFiles,
+    };
+  } catch (e) {
+    // 扫描本身失败不阻断编译（不能因为门禁自身故障把用户卡死），但要留痕
+    return { blocked: false, detail: `安全扫描未能完成（${errMsg(e)}），本轮按未扫描放行`, scanned: 0 };
+  }
+}
+
 export async function executeTool(
   call: ToolCall,
   ctx: ToolContext = {},
@@ -2217,6 +2289,14 @@ export async function executeTool(
   }
   try {
     const data = await tool.run(call.args ?? {}, ctx);
+    // 门禁①：写盘后做 ponytail 反冗余预警（只在越过阈值时追加字段，不改工具成功语义、不阻断）
+    const gate =
+      call.name === "write_file" || call.name === "apply_patch"
+        ? trackWrite(call, (call.args ?? {}) as Record<string, unknown>)
+        : null;
+    if (gate && gate.level !== "ok" && data && typeof data === "object" && !Array.isArray(data)) {
+      return done({ ok: true, data: { ...(data as Record<string, unknown>), redundancyGate: gate } });
+    }
     return done({ ok: true, data });
   } catch (e) {
     const raw = (e as { code?: string; context?: ToolErrorContext } | null)?.code;
