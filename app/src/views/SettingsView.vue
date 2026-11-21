@@ -1119,7 +1119,7 @@ async function clearCache() {
       <div class="sh-actions">
         <span v-if="appInfo" class="sh-ver">v{{ appInfo.version }}</span>
         <button class="sh-btn" title="关于 WebToExeLhm · 打开 SystemMatrix 数据大屏" @click="showMatrix = true">
-          <span>🖥</span> 关于 WebToExeLhm
+          <span>🖥</span> 数据大屏
         </button>
         <button class="sh-btn" title="功能引导" @click="guideOpen = true">
           <span>🎓</span> 功能引导
@@ -1130,7 +1130,7 @@ async function clearCache() {
             <path d="M3 10.5 12 3l9 7.5" />
             <path d="M5.5 9.5V21h13V9.5" />
           </svg>
-          <span>返回工作台</span>
+          <span>返回</span>
         </RouterLink>
       </div>
     </div>
@@ -2204,6 +2204,8 @@ async function clearCache() {
 .sh-sub {
   font-size: 11px;
   color: #9ca3af;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
