@@ -1190,6 +1190,7 @@ fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
 }
 
 /// 兼容旧调用点：只要 name / description 时用它，行为与旧版一致。
+#[allow(dead_code)] // 旧调用点已迁移到 parse_skill_frontmatter_meta，保留以免技能解析口径分叉
 fn parse_skill_frontmatter(body: &str) -> (String, String) {
     let fm = parse_skill_frontmatter_meta(body);
     (fm.name, fm.description)
@@ -3069,5 +3070,33 @@ mod tests {
         assert_eq!(err.code, "SKILL_BUILTIN");
         let err = uninstall_skill("../etc".to_string()).await.unwrap_err();
         assert_eq!(err.code, "SKILL_INVALID");
+    }
+
+    /// 真包实测（默认忽略）：用装机目录里真实存在的 dev-expert-pro 多文件技能包，
+    /// 走 `get_skills` → `list_skill_assets` → `read_skill_asset` 全链路，打印卡片元信息、
+    /// 资料清单与 references/harmonyos.md 正文，作为「主脑能读懂多文件结构」的可核验证据。
+    #[tokio::test]
+    #[ignore = "需要本机已安装 dev-expert-pro 技能包"]
+    async fn live_dev_expert_pro_package() {
+        let all = get_skills().await.unwrap();
+        let card = all
+            .iter()
+            .find(|s| s.name == "dev-expert-pro")
+            .expect("get_skills 未列出 dev-expert-pro");
+        println!("[卡片] title={} version={} bytes={} packaged={}", card.title, card.version, card.bytes, card.packaged);
+
+        let assets = list_skill_assets("dev-expert-pro".to_string()).await.unwrap();
+        let md: Vec<_> = assets.iter().filter(|a| a.path.ends_with(".md")).collect();
+        println!("[资料] 共 {} 个文件，md {} 个", assets.len(), md.len());
+        for p in ["references/harmonyos.md", "references/code-generation.md", "references/execution-safety.md"] {
+            let hit = md.iter().find(|a| a.path == p);
+            println!("[资料] {} -> {}", p, hit.map(|a| format!("{} B", a.bytes)).unwrap_or_else(|| "缺失".into()));
+        }
+
+        let body = read_skill_asset("dev-expert-pro".to_string(), "references/harmonyos.md".to_string())
+            .await
+            .unwrap();
+        println!("[正文] references/harmonyos.md 前 220 字：\n{}", &body.chars().take(220).collect::<String>());
+        assert!(body.contains("ArkUI") || body.contains("ArkTS") || body.contains("鸿蒙"));
     }
 }
