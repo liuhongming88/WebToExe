@@ -17,6 +17,7 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useProjectStore } from "../../stores/project";
 import { skillShortLabel, useSkillsStore } from "../../stores/skills";
+import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
@@ -158,6 +159,10 @@ const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+// 技能下拉的搜索与版本标签走共用口径（与控制坞同一套筛选规则）
+const { keyword: skillKeyword, filtered: skillFiltered } = useSkillPicker(
+  computed(() => skills.list),
+);
 
 // ---------- 开发者模式中间标题颜色切换：绿色 / 白色 / 默认 ----------
 export type AccentScheme = "green" | "white" | "default";
@@ -827,18 +832,30 @@ onUnmounted(() => {
         <!-- 技能胶囊菜单 -->
         <div v-if="skillOpen" class="pop skill-pop" @click.stop>
           <div class="pop-head">技能 / 目标语言</div>
+          <div class="skill-search">
+            <input
+              v-model="skillKeyword"
+              type="text"
+              placeholder="搜索技能 / 语言 / 专题…"
+              spellcheck="false"
+              @keydown.esc.prevent="skillKeyword = ''"
+            />
+            <button v-if="skillKeyword" class="skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+          </div>
           <button class="pop-item" :class="{ active: skills.mode === 'auto' }" @click="chooseSkill('')">
             自动识别（按需求 / 代码判断）
           </button>
           <button
-            v-for="s in skills.list"
+            v-for="s in skillFiltered"
             :key="s.name"
-            class="pop-item"
+            class="pop-item skill-item"
             :class="{ active: skills.mode === 'manual' && skills.current === s.name }"
             @click="chooseSkill(s.name)"
           >
-            {{ s.title || s.name }}
+            <span class="skill-name">{{ s.title || s.name }}</span>
+            <span v-if="skillVersionLabel(s)" class="skill-ver">{{ skillVersionLabel(s) }}</span>
           </button>
+          <div v-if="!skillFiltered.length" class="skill-empty">没有匹配的技能，换个词试试</div>
         </div>
       </div>
     </div>
@@ -1237,6 +1254,27 @@ onUnmounted(() => {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 .pop.skill-pop { left: 40px; min-width: 240px; max-height: 300px; overflow-y: auto; }
+/* 技能搜索：粘在弹窗顶部；技能行左侧标题省略、右侧版本号 */
+.pop.skill-pop .skill-search {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 8px 6px; background: #161b24;
+}
+.pop.skill-pop .skill-search input {
+  flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px;
+  border-radius: 5px; border: 1px solid #263043;
+  background: #0f141c; color: #c9d1d9; outline: none; font-family: inherit;
+}
+.pop.skill-pop .skill-search input:focus { border-color: #4d8dff; }
+.pop.skill-pop .skill-clear {
+  flex-shrink: 0; width: 22px; height: 22px; border: none; border-radius: 4px;
+  background: transparent; color: #6e7d91; font-size: 12px; cursor: pointer;
+}
+.pop.skill-pop .skill-clear:hover { background: #222a39; color: #c9d1d9; }
+.pop.skill-pop .pop-item.skill-item { display: flex; align-items: center; gap: 8px; width: 100%; }
+.pop.skill-pop .skill-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pop.skill-pop .skill-ver { flex-shrink: 0; font-size: 10.5px; color: #6e7d91; }
+.pop.skill-pop .skill-empty { padding: 7px 10px 9px; font-size: 11.5px; color: #6e7d91; }
 /* 权限审批下拉：宽卡片 + 4 个选项，每个带图标+标题+副标题 */
 .pop.perm-pop { left: 0; min-width: 340px; z-index: 95; }
 .pop.perm-pop .pop-item {

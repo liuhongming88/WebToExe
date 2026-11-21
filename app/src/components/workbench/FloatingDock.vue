@@ -24,6 +24,7 @@ import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
+import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -303,6 +304,10 @@ function toggleVoice() {
 
 // —— 技能选择：决定代码风格与目标语言（H5 / Python / C++ 控制台 / Qt / GUI）——
 const skillOpen = ref(false);
+// 技能下拉的搜索与版本标签走共用口径（与指令控制台同一套筛选规则）
+const { keyword: skillKeyword, filtered: skillFiltered } = useSkillPicker(
+  computed(() => skills.list),
+);
 async function chooseSkill(name: string) {
   skillOpen.value = false;
   if (!name) {
@@ -555,6 +560,16 @@ onUnmounted(() => {
       </button>
       <div v-if="skillOpen" class="dk-pop wide">
         <div class="dk-pop-head">技能 / 目标语言 · 右键看说明</div>
+        <div class="dk-skill-search">
+          <input
+            v-model="skillKeyword"
+            type="text"
+            placeholder="搜索技能 / 语言 / 专题…"
+            spellcheck="false"
+            @keydown.esc.prevent="skillKeyword = ''"
+          />
+          <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+        </div>
         <button
           class="dk-pop-item"
           :class="{ active: skills.mode === 'auto' }"
@@ -565,16 +580,18 @@ onUnmounted(() => {
         </button>
         <div class="dk-pop-sep"></div>
         <button
-          v-for="s in skills.list"
+          v-for="s in skillFiltered"
           :key="s.name"
-          class="dk-pop-item"
+          class="dk-pop-item skill-item"
           :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
           :title="`${s.title}（左键选用，右键查看功能与用法）`"
           @click="chooseSkill(s.name)"
           @contextmenu.prevent.stop="openSkillInfo(s)"
         >
-          {{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}
+          <span class="dk-skill-name">{{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}</span>
+          <span v-if="skillVersionLabel(s)" class="dk-pop-meta">{{ skillVersionLabel(s) }}</span>
         </button>
+        <div v-if="!skillFiltered.length" class="dk-pop-empty">没有匹配的技能，换个词试试</div>
       </div>
     </div>
     <span class="dk-sep"></span>
@@ -847,6 +864,26 @@ onUnmounted(() => {
 }
 .dk-pop.wide { min-width: 220px; max-height: 320px; overflow-y: auto; }
 .dk-pop-head { padding: 5px 10px 7px; font-size: 11px; color: var(--text-muted); }
+/* 技能搜索：粘在弹窗顶部，列表再长也不用滚回去找输入框 */
+.dk-skill-search {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 4px;
+  padding: 2px 6px 6px; background: var(--bg-elevated);
+}
+.dk-skill-search input {
+  flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px;
+  border-radius: 5px; border: 1px solid var(--border-color);
+  background: var(--bg-panel); color: var(--text-main); outline: none;
+}
+.dk-skill-search input:focus { border-color: var(--accent); }
+.dk-skill-clear {
+  flex-shrink: 0; width: 22px; height: 22px; border: none; border-radius: 4px;
+  background: transparent; color: var(--text-muted); font-size: 12px; cursor: pointer;
+}
+.dk-skill-clear:hover { background: var(--bg-panel); color: var(--text-main); }
+/* 技能行：标题占满剩余宽度并省略，版本号贴右（版本只在技能包里才有） */
+.dk-pop-item.skill-item { display: flex; align-items: center; gap: 8px; width: 100%; }
+.dk-skill-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dk-pop-item {
   text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
   border: none; border-radius: 5px; background: transparent; color: var(--text-main); cursor: pointer;
