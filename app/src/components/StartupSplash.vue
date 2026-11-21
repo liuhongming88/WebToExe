@@ -163,13 +163,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* V8.4.44：开机动画改为**全窗**启动层（原来只盖中栏网页窗口那一块）。
-   原因：开机默认落开发者终端、中栏根本没有网页区域，旧版嵌在网页容器里时
-   宽高为 0 → 组件秒退，用户从来没看到过开机视频。 */
+/* 启动层只盖「中栏」：绝对定位铺满 .center（中栏 position:relative），
+   左右两栏照常显示、照常可点，不再是满屏盖住整个软件窗口。 */
 .splash-screen {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 9000;
+  z-index: 3000;
   background: #000;
   display: flex;
   cursor: pointer;
@@ -271,7 +270,8 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover; /* 全窗铺满：竖版片子按窗口裁切填充，不留左右大黑边 */
+  /* 中栏是竖长条：按 contain 完整显示整帧，只在中栏内留上下黑边，不裁掉画面内容 */
+  object-fit: contain;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }

@@ -50,6 +50,7 @@ import { useRequirementStore } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
 import { useSessionModeStore } from "../../stores/sessionMode";
 import FloatingDock from "../workbench/FloatingDock.vue";
+import StartupSplash from "../StartupSplash.vue";
 
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
@@ -92,6 +93,17 @@ async function openTokenFromKid() {
   showExtension.value = true;
   await nextTick();
   extHubRef.value?.focusTab?.("token", "儿童模式");
+}
+/**
+ * 开机启动层（中栏那一块）：
+ *   视频播完 = 放行网页闸门；收掉启动层 = 强制落「开发者终端」（开机不露网页）。
+ */
+function onBootReady() {
+  void webchat.markSplashReady();
+}
+function onBootFinished() {
+  if (!mode.isBuild) mode.setMode("build");
+  if (!dev.enabled) dev.setEnabled(true);
 }
 /**
  * 🎁 打开扩展中心并直达【Token 福利】Tab（来源按当前模式标注）。
@@ -1371,6 +1383,9 @@ onBeforeUnmount(() => {
           <!-- 中栏：儿童模式显示极简主页；否则原生 AI 网页铺满 + 底部悬浮控制坞。
                RightPanel 用 v-show 常驻挂载（儿童模式下后台静默跑 RPA，不能卸载 Webview） -->
           <section class="center">
+            <!-- 开机视频：只铺满中栏（不是整个软件窗口）。绝对定位 + 中栏 position:relative，
+                 左右两栏照常可见可点；播完淡出，中栏直接露开发者终端。 -->
+            <StartupSplash @ready="onBootReady" @finished="onBootFinished" />
             <section v-if="kid.enabled" class="kid-center">
               <KidHome @open-welfare="openTokenFromKid" />
             </section>

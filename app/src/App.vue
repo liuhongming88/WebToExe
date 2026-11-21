@@ -19,7 +19,6 @@ import { useWebchatStore } from "./stores/webchat";
 import { useCrashCopilotStore } from "./stores/crashCopilot";
 import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 import { useUsageStore } from "./stores/usage";
-import StartupSplash from "./components/StartupSplash.vue";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -37,23 +36,10 @@ const upgradeCenter = useUpgradeCenterStore();
 
 /**
  * V8.4.44 启动姿态（用户定的唯一形态）：
- *   开机 → 全窗开机视频（3s 视频 + 2s 定格） → 直接落「开发者终端」。
- * 开机视频从「中栏网页容器内」上移到应用根：开机就落终端时中栏没有网页区域，
- * 旧位置宽高为 0、组件秒退，用户从来没看见过开机动画。
- * 播完（ready）= 放行网页闸门；播完（finished）= 收掉启动层，主界面即终端。
+ *   开机 → 中栏那一块播开机视频（3s 视频 + 2s 定格）→ 直接落「开发者终端」。
+ * 启动层挂在 MainLayout 的 .center 里（绝对定位只铺满中栏），左右两栏照常显示；
+ * 根组件这里不再挂，避免满屏盖住整个软件窗口。
  */
-function onBootReady() {
-  void webchat.markSplashReady();
-}
-function onBootFinished() {
-  const session = useSessionModeStore();
-  if (!session.isBuild) session.setMode("build");
-  if (!dev.enabled) dev.setEnabled(true);
-}
-
-/** 启动动画不再覆盖整个界面：它渲染在中栏「网页窗口」位置（RightPanel 内），
-    播完由该组件 emit finished → RightPanel 调 webchat.markSplashReady() 放行原生网页子窗口。
-    主界面在此期间照常显示、照常可交互。 */
 
 /** 启动模式：V8.0 起固定以「专业模式」开机。
     不再恢复上次停留的开发者/儿童模式——三模式是会话内切换的功能，不是持久化的界面状态，
@@ -210,8 +196,6 @@ onMounted(async () => {
 </script>
 
 <template>
-  <!-- 根级启动层：盖住整个窗口，播完才露出终端（开机不露任何网页） -->
-  <StartupSplash @ready="onBootReady" @finished="onBootFinished" />
   <RouterView />
 </template>
 

@@ -565,7 +565,7 @@ const stick = ref(true);
 function onOutScroll() {
   const el = outEl.value;
   if (!el) return;
-  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
 }
 
 /** 末尾行文本长度：流式追加时行数不变、只有 text 变长，必须单独监听它才跟得住 */
@@ -629,6 +629,9 @@ async function send() {
     : text;
   draft.value = "";
   analysisTargets.value = [];
+  // 发新需求就重新贴底：以前若上翻过内容，stick=false 会一直不跟随，
+  // 流式正文只能往下堆、看不到新行（用户报「代码向下出不是向上」）。
+  stick.value = true;
   // 与主界面走同一条入口（以前这里直接 dispatch，导致开发者模式下 @员工 完全失效：
   // 实测 `@值班` 被当成闲聊交给总控，员工岗位一个都没动 —— 真机 r39 抓到的 bug）：
   //   ① @员工 指令 → 员工体系（解析 → 岗位动作/流水线 → 回执）；
@@ -787,6 +790,7 @@ onUnmounted(() => {
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
     <div ref="outEl" class="dev-out" @click="onOutClick" @scroll.passive="onOutScroll">
+      <div class="dev-flow">
       <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
       <template v-for="l in tailLines" :key="l.id">
         <!-- 流式行统一走纯文本绿字（黑客帝国观感），块内再区分代码卡片 / 路径胶囊 -->
@@ -835,6 +839,7 @@ onUnmounted(() => {
           />
           <button class="ask-submit" :disabled="!askDraft.trim()" @click="submitAsk">提交</button>
         </div>
+      </div>
       </div>
     </div>
 
@@ -1046,7 +1051,10 @@ onUnmounted(() => {
 /* 终端外壳：极深灰底 + 一圈细发光内边框，长时间盯屏更护眼 */
 .dev {
   position: relative;
-  flex: 1; min-width: 0; display: flex; flex-direction: column;
+  /* min-height:0 + overflow:hidden 必须留着：flex 子项默认 min-height:auto，
+     流式正文一长就会把 .dev 撑得比中栏还高，底部输入框被顶出可视区（用户报「出代码对话框就没了」） */
+  flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  overflow: hidden;
   background: #0d1117; color: #c9d1d9;
   font-family: "Cascadia Mono", Consolas, monospace;
   box-shadow: inset 0 0 0 1px rgba(77, 141, 255, 0.12), inset 0 0 40px rgba(77, 141, 255, 0.05);
@@ -1104,6 +1112,9 @@ onUnmounted(() => {
 
 .dev-out {
   flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;
+  /* 内容贴底生长：内容不满一屏时从底部往上排，新行永远从底部冒出、旧行被顶上去
+     （用户要的是「向上滚」的黑客帝国观感，不是从顶部一行行往下堆） */
+  display: flex; flex-direction: column;
   font-size: 12.5px; line-height: 1.6; word-break: break-all; max-width: 100%;
   background: #0d1117;
   /* 滚动条常显（不悬浮、不自动隐藏）：内容超出一屏时用户一眼能看到还有多少 */
@@ -1113,6 +1124,14 @@ onUnmounted(() => {
 }
 .dev-out::-webkit-scrollbar { width: 10px; height: 10px; }
 .dev-out::-webkit-scrollbar-track { background: #0d1117; }
+/* 贴底锚点：margin-top:auto 只把整体推到可视区底部；内容超一屏时 auto 归零，
+   .dev-out 仍可正常滚到最顶端（不用 justify-content:flex-end——那个在 overflow 容器里会吃掉顶部内容） */
+.dev-flow {
+  margin-top: auto;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 0;
+}
 .dev-out::-webkit-scrollbar-thumb {
   background: #30363d; border-radius: 6px; border: 2px solid #0d1117;
 }
