@@ -639,6 +639,32 @@ let devUnlisten: Array<() => void> = [];
 const STREAM_FLUSH_MS = 100;
 let pendingBuf = "";
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * 一轮模型输出的原始全文（未过滤）+ 已提交可见长度。
+ * 工具闭环的模型每轮会先吐 ```plan 围栏（协议元数据，终端已有计划面板显示），
+ * 原样滚进终端就是一堆 JSON 噪音；这里按「重算可见文本快照」的方式把它剔掉，
+ * 保证终端里滚的是真正的正文/代码。
+ */
+let streamRaw = "";
+let streamVisibleLen = 0;
+
+/** 去掉 ```plan … ``` 围栏（含未闭合到文末的情况）：协议块不进终端，正文照常流 */
+function stripPlanFences(raw: string): string {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const start = raw.indexOf("```plan", i);
+    if (start < 0) {
+      out += raw.slice(i);
+      break;
+    }
+    out += raw.slice(i, start);
+    const end = raw.indexOf("```", start + 7);
+    if (end < 0) break; // 围栏还没闭合：后面全部丢弃（闭合后再来接上）
+    i = end + 3;
+  }
+  return out;
+}
 
 /**
  * 把 pendingBuf 一次性合并进当前 stream 行；调用方必须已经拿到 store 实例。
@@ -919,6 +945,8 @@ export const useDevmodeStore = defineStore("devmode", {
         flushTimer = null;
       }
       pendingBuf = "";
+      streamRaw = "";
+      streamVisibleLen = 0;
       this.lines = [];
       this.lineSeq = 0;
       this.streamIndex = -1;
@@ -1003,12 +1031,26 @@ export const useDevmodeStore = defineStore("devmode", {
     appendStream(text: string) {
       if (!text) return;
       if (this.streamCount >= MAX_STREAM_CHARS) return;
-      pendingBuf += text;
+      // 先落到「本轮原始全文」，再按可见快照算增量：```plan 围栏会被剔掉，
+      // 围栏内这段时间终端不动（不是卡死，是正在思考），闭合后正文立刻接上继续滚。
+      streamRaw += text;
+      const visible = stripPlanFences(streamRaw);
+      if (visible.length <= streamVisibleLen) return;
+      pendingBuf += visible.slice(streamVisibleLen);
+      streamVisibleLen = visible.length;
       if (flushTimer !== null) return;
       flushTimer = setTimeout(() => {
         flushTimer = null;
         flushStreamPending(this);
       }, STREAM_FLUSH_MS);
+    },
+    /** 新一轮模型输出开始：丢掉上一轮的原始缓冲，流式行从新的一行重新滚（工具循环每轮都调） */
+    beginStreamTurn() {
+      flushStreamPending(this);
+      streamRaw = "";
+      streamVisibleLen = 0;
+      this.streamIndex = -1;
+      this.streamCount = 0;
     },
     /** 读取已保存的网关配置（与设置页共用同一份 brain 配置） */
     async loadGateway() {
@@ -1841,7 +1883,11 @@ export const useDevmodeStore = defineStore("devmode", {
                 : undefined,
             maxTurns: await l6FrontMaxTurns(8),
             maxTokens: 8192,
-            chat: (messages, tools, maxTokens) => api.devChatWithTools(messages, tools, maxTokens),
+            // 工具循环每轮开新流式行：上一轮的正文已经收尾，不能和这一轮粘成一坨
+            chat: (messages, tools, maxTokens) => {
+              this.beginStreamTurn();
+              return api.devChatWithTools(messages, tools, maxTokens);
+            },
           waitForBuild: (buildRoot, _type, outputDir) => this.runTrackedBuild(buildRoot, outputDir),
           askUser: (q, opts) => this.askUser(q, opts),
           shouldStop: () => useTaskQueueStore().shouldStop(),
