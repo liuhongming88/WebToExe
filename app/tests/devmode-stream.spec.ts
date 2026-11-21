@@ -115,4 +115,56 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(ids[0]).toBeGreaterThan(0);
     for (let i = 1; i < ids.length; i++) expect(ids[i]).toBe(ids[i - 1] + 1);
   });
+
+  it("跨轮重置：新一轮 beginStreamTurn 后计划从头编号，上一轮的计数不会把 step 1 吞掉", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream('```plan\n{"steps":[{"title":"A1"},{"title":"A2"}]}\n```');
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toContain("⇒ 计划 1：A1");
+    expect(dev.lines[0].text).toContain("⇒ 计划 2：A2");
+    // 第二轮（工具调用后模型再吐一份计划）：编号必须从 1 重新开始，不能接着第 3 条打
+    dev.beginStreamTurn();
+    dev.appendStream('```plan\n{"steps":[{"title":"B1"}]}\n```');
+    vi.advanceTimersByTime(150);
+    const text = dev.lines.map((l) => l.text).join("\n");
+    expect(text).toContain("⇒ 计划 1：B1");
+    expect(text).not.toContain("⇒ 计划 3：B1");
+  });
+
+  it("代码流不污染围栏解析：code=true 的正文不写进 streamRaw，随后的 ```plan 照样剥干净", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    // 先来一段写文件的代码（code=true，直出）
+    dev.appendStream("// file: main.cpp\nint main(){return 0;}", true);
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toContain("int main(){return 0;}");
+    // 再吐带围栏的正文：围栏必须被剥掉，而且不能被前面那段代码干扰成「半截围栏」
+    dev.appendStream('```plan\n{"steps":[{"title":"补测试"}]}\n```\n正文来了');
+    vi.advanceTimersByTime(150);
+    const text = dev.lines[0].text;
+    expect(text).toContain("⇒ 计划 1：补测试");
+    expect(text).toContain("正文来了");
+    expect(text).not.toContain("```plan");
+  });
+
+  it("忙碌提示分档：首 token 前是「深度思考」，正文或代码一到立刻转「极速生成」", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    // 只有计划围栏、终端还没滚出正文：属于「在读上下文/出计划」，不能谎报极速生成
+    dev.appendStream('```plan\n{"steps":[{"title":"读入口"}]');
+    vi.advanceTimersByTime(150);
+    expect(dev.streamSeenText).toBe(false);
+    // 正文到 → 切档
+    dev.appendStream('}\n```\n开始写代码');
+    vi.advanceTimersByTime(150);
+    expect(dev.streamSeenText).toBe(true);
+    // 新一轮重置回「深度思考」
+    dev.beginStreamTurn();
+    expect(dev.streamSeenText).toBe(false);
+    // 纯代码流（code=true）也算看得见的输出
+    dev.appendStream("int x;", true);
+    vi.advanceTimersByTime(150);
+    expect(dev.streamSeenText).toBe(true);
+  });
 });

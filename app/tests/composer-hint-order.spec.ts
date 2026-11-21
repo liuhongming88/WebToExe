@@ -1,0 +1,62 @@
+// 🎛 对话框底栏契约：按钮按使用频率排（线路 > 语音 > 截图，截图贴发送键左侧）
+// + 忙碌提示分档（首 token 前「深度思考」、有输出才「极速生成」）+ 等待秒表 / 长等待说明。
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+const DEV_TERM = "../src/components/dev/DevTerminal.vue";
+const DEV_STORE = "../src/stores/devMode.ts";
+
+const between = (src: string, a: string, b: string) => {
+  const i = src.indexOf(a);
+  const j = src.indexOf(b, i + 1);
+  return i >= 0 && j > i ? src.slice(i, j) : "";
+};
+
+describe("🎛 对话框底栏 · 按钮顺序", () => {
+  it("📷 截图从左侧挪到右侧，紧贴发送键左边（线路/语音留在左边）", () => {
+    const src = read(DEV_TERM);
+    const left = between(src, '<div class="bar-left">', '<div class="bar-right">');
+    const right = between(src, '<div class="bar-right">', 'class="send"');
+    // 左侧只剩「模式 / 线路 / 语音」
+    expect(left).toContain("route-chip");
+    expect(left).toContain('class="icon mic"');
+    expect(left).not.toContain('class="icon shot"');
+    // 右侧截图在发送键之前
+    expect(right).toContain('class="icon shot"');
+    expect(right.indexOf('class="icon shot"')).toBeGreaterThan(0);
+    expect(right).not.toContain("route-chip");
+  });
+});
+
+describe("🧠 忙碌提示 · 分档与等待时间", () => {
+  it("两种文案都在，且由 streamSeenText 切档（不再一律喊极速生成）", () => {
+    const src = read(DEV_TERM);
+    expect(src).toContain("正在极速生成中");
+    expect(src).toContain("WebToExeLhm 正在深度思考，请稍后");
+    expect(src).toContain('dev.streamSeenText ? "正在极速生成中"');
+  });
+
+  it("等多少秒看得见：秒表 + 超 30 秒补一句工具链还在跑", () => {
+    const src = read(DEV_TERM);
+    expect(src).toContain('class="elapsed"');
+    expect(src).toContain("{{ busySec }}s");
+    expect(src).toContain('v-if="busySec >= 30"');
+    expect(src).toContain("工具链还在跑，别关窗口");
+    // 收工归零 + 卸载清定时器，别让秒表在后台空转
+    expect(src).toContain("busySec.value = 0;");
+    expect(src).toContain("onUnmounted(stopBusyTicker)");
+  });
+
+  it("store 侧有 streamSeenText，并且每次开跑都重置为假（避免上一轮的 true 冒充极速生成）", () => {
+    const src = read(DEV_STORE);
+    expect(src).toContain("streamSeenText: false,");
+    expect(src).toContain("this.streamSeenText = true;");
+    // beginStreamTurn + 每个 busy=true 入口都要清零
+    const busyTrue = (src.match(/this\.busy = true;/g) || []).length;
+    const resets = (src.match(/this\.streamSeenText = false; \/\/ 开跑即/g) || []).length;
+    expect(busyTrue).toBeGreaterThanOrEqual(4);
+    expect(resets).toBe(busyTrue);
+  });
+});

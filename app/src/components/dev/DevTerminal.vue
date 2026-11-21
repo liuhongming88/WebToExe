@@ -545,6 +545,36 @@ const queue = useTaskQueueStore();
 const canResume = computed(() => !dev.busy && !!queue.resumable);
 
 /**
+ * 等待计时：dev.busy 一开跑就起表，每秒 +1；收工归零。
+ * 用户口径「把等待时间优化一下」——原来只有一句「正在极速生成中」，等 40 秒也不知道是卡死还是在跑，
+ * 现在至少给一个可核对的时间刻度；超过 30 秒再补一句「工具链还在跑，别关窗口」。
+ */
+const busySec = ref(0);
+let busyTicker: ReturnType<typeof setInterval> | null = null;
+function stopBusyTicker() {
+  if (busyTicker !== null) {
+    clearInterval(busyTicker);
+    busyTicker = null;
+  }
+}
+watch(
+  () => dev.busy,
+  (busy) => {
+    stopBusyTicker();
+    if (!busy) {
+      busySec.value = 0;
+      return;
+    }
+    busySec.value = 0;
+    busyTicker = setInterval(() => {
+      busySec.value += 1;
+    }, 1000);
+  },
+  { immediate: true },
+);
+onUnmounted(stopBusyTicker);
+
+/**
  * 尾部渲染：终端只渲染最近 TAIL_LIMIT 行；早期行折叠成一行"前 N 行已折叠"提示。
  * 20 000 字符流式 + 260 行上限下，一次全量 v-for + markdown 解析是主要卡顿源；
  * 压到 120 行后单次 patch 成本降 2 倍以上，且用户滚动查看历史时不会漏关键输出
@@ -1025,11 +1055,14 @@ onUnmounted(() => {
           ↻ 继续上次任务
         </button>
       </div>
-      <!-- 生成中提示：只在 Enter 发送后的忙碌状态下出现 -->
-      <div v-if="dev.busy" class="gen-hint">
-        <span class="wand">🪄</span>
-        <span>正在极速生成中</span>
+      <!-- 生成中提示：首 token 到达前说「深度思考」，已经在往外冒正文/代码才说「极速生成」，
+           再挂一个秒表 + 长等待说明，别让人对着一个假进度干等 -->
+      <div v-if="dev.busy" class="gen-hint" :class="{ thinking: !dev.streamSeenText }">
+        <span class="wand">{{ dev.streamSeenText ? "🪄" : "🧠" }}</span>
+        <span>{{ dev.streamSeenText ? "正在极速生成中" : "WebToExeLhm 正在深度思考，请稍后" }}</span>
+        <span class="elapsed" :title="`已等待 ${busySec} 秒`">{{ busySec }}s</span>
         <span v-if="queue.pending.length" class="queue-count">· 已排队 {{ queue.pending.length }}</span>
+        <span v-if="busySec >= 30" class="slow-note">· 工具链还在跑，别关窗口</span>
         <span class="dots"><i>.</i><i>.</i><i>.</i></span>
       </div>
       <div class="composer" :class="{ busy: dev.busy }" @click.stop>
@@ -1103,14 +1136,6 @@ onUnmounted(() => {
             >
               🎤
             </button>
-            <button
-              class="icon shot"
-              title="截图：抓一张当前屏幕，把图片路径插进需求里"
-              aria-label="截图"
-              @click.stop="shotToDraft"
-            >
-              📷
-            </button>
           </div>
 
           <div class="bar-right">
@@ -1123,6 +1148,15 @@ onUnmounted(() => {
               @click.stop="send"
             >
               排队
+            </button>
+            <!-- 截图贴在发送键左边：按使用频率排（线路 > 语音 > 截图），最不常点的离拇指最近 -->
+            <button
+              class="icon shot"
+              title="截图：抓一张当前屏幕，把图片路径插进需求里"
+              aria-label="截图"
+              @click.stop="shotToDraft"
+            >
+              📷
             </button>
             <button
               class="send"
@@ -1477,6 +1511,24 @@ onUnmounted(() => {
 .gen-hint .dots i { font-style: normal; animation: blink 1.2s infinite; }
 .gen-hint .dots i:nth-child(2) { animation-delay: 0.2s; }
 .gen-hint .dots i:nth-child(3) { animation-delay: 0.4s; }
+/* 深度思考档：换个冷色 + 呼吸的脑子，和「已经在冒字」的暖色 🪄 一眼区分 */
+.gen-hint.thinking { color: #a78bfa; }
+.gen-hint.thinking .wand { animation: breathe 2.4s ease-in-out infinite; }
+/* 秒表：等多久一眼可核对，数字不跳动（等宽字体 + 固定最小宽度） */
+.gen-hint .elapsed {
+  min-width: 30px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.14);
+}
+/* 超过 30 秒的补充说明：不是卡死，工具链在跑 */
+.gen-hint .slow-note { color: #f0b429; }
+@keyframes breathe {
+  0%, 100% { transform: scale(1); opacity: 0.9; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
 @keyframes wand {
   0%, 100% { transform: rotate(-9deg); }
   50% { transform: rotate(9deg) scale(1.08); }
