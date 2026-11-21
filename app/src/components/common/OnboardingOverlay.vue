@@ -322,6 +322,9 @@ async function skipLogin() {
   text-align: center; padding: 28px 40px;
   background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 20px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  /* 引导内容较长：限高 + 内部滚动，防止窗口较矮时顶部 emoji/标题跑出屏幕 */
+  max-height: calc(100vh - 112px);
+  overflow-y: auto;
 }
 .emoji { font-size: 48px; margin-bottom: 8px; }
 h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
