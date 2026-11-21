@@ -105,6 +105,10 @@ graphify-out/
 /.codegraph/
 /.wte-backup/
 
+# 临时编辑备份（并行会话改 tauri.conf.json / Cargo.toml 时留下的 *.testbak / *.bak）
+*.testbak
+*.bak
+
 # 像素工坊实验产出的演示媒体与中间数组（体积大、可再生，不入库）
 /docs/*.mp4
 /docs/*.gif
