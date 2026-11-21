@@ -30,6 +30,8 @@ import {
 import { mcpMountForIntent } from "../utils/engineeringIntelligence";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
+// A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
+import { hasChanges, takeChangeSummary } from "./writeGuard";
 
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
@@ -549,6 +551,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       planVersion: full.plan?.version ?? 0,
     });
     recordLoopMemory(opts, full);
+    // B 级收尾：无论真实成功还是失败熔断，都把本轮改过的文件清单打出来（只打一次）
+    if (hasChanges()) {
+      useLogStore().push("GUARDIAN", takeChangeSummary(), full.ok ? "ok" : "warn");
+    }
     return full;
   };
 
@@ -731,6 +737,25 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         code: result.error?.code,
         elapsedMs: result.elapsedMs,
       });
+      // A 级守卫红字：覆盖命门文件被放行时，终端必须留痕（用户一眼能看到）
+      const guardInfo = (result.data as { guard?: { file?: string; backup?: string | null } } | undefined)
+        ?.guard;
+      if (guardInfo?.file) {
+        useLogStore().push(
+          "GUARDIAN",
+          `[GUARD] ⚠ 命门文件被覆盖：${guardInfo.file}` +
+            (guardInfo.backup ? `（已强制备份 ${String(guardInfo.backup).split(/[\\/]/).pop()}）` : "（备份缺失，仅快照可回滚）"),
+          "warn",
+        );
+      }
+      // A 级拒绝：没读就覆盖命门文件 → 落盘层已拦下，这里把原因亮出来（模型同时收到结构化回执）
+      if (!result.ok && result.error?.code === "GUARDED_NEEDS_READ") {
+        useLogStore().push(
+          "GUARDIAN",
+          `[GUARD] ⛔ 拒绝写入命门文件（本轮未 read_file 确认）：${result.error.message.slice(0, 200)}`,
+          "err",
+        );
+      }
       messages.push({
         role: "tool",
         tool_call_id: c.id,

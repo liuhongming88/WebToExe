@@ -1316,6 +1316,8 @@ export const api = {
     code: string,
     language?: "cpp" | "python" | "html",
     skipHtmlValidation?: boolean,
+    /** A 级守卫：本轮 read_file 过的相对路径；传数组＝严格模式（覆盖命门文件前必须先读过） */
+    readPaths?: string[],
   ) =>
     invoke<{
       entryPath: string;
@@ -1338,6 +1340,7 @@ export const api = {
       code,
       language: language ?? null,
       skipHtmlValidation: skipHtmlValidation ?? null,
+      readPaths: readPaths ?? null,
     }),
   /** 读取 <root>/src/ 下的全部源码（增量开发时作为上下文发给网页） */
   readProjectSources: (root: string) => invoke<SourceBundle>("read_project_sources", { root }),
@@ -2450,12 +2453,20 @@ export const api = {
   bookExtract: (path: string, outDir?: string) =>
     invoke<BookExtractResult>("book_extract", { path, outDir: outDir ?? null }),
   /** 知识通道：在项目根内写任意文本文件（SKILL.md / chapters / 索引），受根目录约束。 */
-  writeTextFile: (root: string, path: string, content: string, append?: boolean) =>
-    invoke<{ path: string; bytes: number; created: boolean }>("write_text_file", {
+  writeTextFile: (
+    root: string,
+    path: string,
+    content: string,
+    append?: boolean,
+    /** A 级守卫：本轮 read_file 过的相对路径；传数组＝严格模式 */
+    readPaths?: string[],
+  ) =>
+    invoke<{ path: string; bytes: number; created: boolean; backup?: string }>("write_text_file", {
       root,
       path,
       content,
       append: append ?? null,
+      readPaths: readPaths ?? null,
     }),
   /** 10 个 Windows 效率工具的安装与接入状态（cli / gui / duplicate）。 */
   externalToolsProbe: () => invoke<ExternalToolStatus[]>("external_tools_probe"),

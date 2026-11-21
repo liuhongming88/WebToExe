@@ -27,6 +27,14 @@ import { toolsForRole, type AgentRole } from "../utils/managerAgent";
 import { auditRedundancy } from "../utils/antiRedundancy";
 // @Security 出包前源码扫描：多 Agent 证伪，critical 且确认的拦截编译
 import { formatScanReport, scanSources } from "../utils/securityScan";
+// A 级命门写入守卫 + B 级变更台账（前端记账，落盘层裁决在 Rust）
+import {
+  guardWarning,
+  guardedReadPaths,
+  isGuardFile,
+  noteChange,
+  noteRead,
+} from "./writeGuard";
 
 export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolError";
 
@@ -210,6 +218,17 @@ function num(args: Record<string, unknown>, key: string, fallback: number): numb
   const n = Number(v);
   if (!Number.isFinite(n)) throw Object.assign(new Error(`参数 ${key} 必须是数字`), { code: "BAD_ARGS" });
   return n;
+}
+
+/** B 级变更台账：把一次写入涉及的文件登记进来（供任务收尾打印「本轮变更清单」） */
+function recordWrites(
+  paths: Array<string | undefined> | undefined,
+  kind: "create" | "overwrite" | "append",
+  backup?: string | null,
+): void {
+  for (const p of paths ?? []) {
+    if (p) noteChange(p, kind, backup);
+  }
 }
 
 /** 按语言推导构建类型（与 build.ts 的物理绝缘规则保持一致） */
@@ -400,6 +419,8 @@ register(
     const bundle = await api.readProjectFiles(root, [path]);
     const file = bundle.files[0];
     if (!file) throw new Error(`文件未找到或不可读：${path}`);
+    // A 级守卫记账：本轮确实读过它，后续覆盖命门文件才会被放行
+    noteRead(file.path);
     return { path: file.path, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
   },
 );
@@ -525,7 +546,8 @@ register(
     }
     const code = typeof args.code === "string" ? args.code : "";
     if (code.trim().length < 20) throw Object.assign(new Error("code 太短，疑似片段"), { code: "BAD_ARGS" });
-    const r = await api.writeCode(root, code, ctx.language);
+    const r = await api.writeCode(root, code, ctx.language, undefined, guardedReadPaths());
+    recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
     return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
   },
 );
@@ -545,7 +567,13 @@ register(
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
-    return api.writeTextFile(root, str(args, "path"), str(args, "content"), Boolean(args.append));
+    const path = str(args, "path");
+    const append = Boolean(args.append);
+    const r = await api.writeTextFile(root, path, str(args, "content"), append, guardedReadPaths());
+    noteChange(path, r.created ? "create" : append ? "append" : "overwrite", r.backup);
+    // 命门文件被覆盖：终端红字警告（模型侧同时收到结构化 guard 字段）
+    const warn = isGuardFile(path) && !r.created ? guardWarning(path, r.backup) : null;
+    return { ...r, guard: warn ? { level: "warn", file: path, backup: r.backup } : undefined };
   },
 );
 
@@ -571,13 +599,16 @@ register(
       typeof args.language === "string" && args.language
         ? (args.language as "cpp" | "python" | "html")
         : ctx.language;
-    const r = await api.writeCode(root, code, lang);
+    const r = await api.writeCode(root, code, lang, undefined, guardedReadPaths());
+    recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
+    const guarded = isGuardFile(r.entryPath) ? guardWarning(r.entryPath, r.backup) : null;
     return {
       entryPath: r.entryPath,
       mode: "write_file",
       files: r.files,
       fixes: r.fixes ?? [],
       backup: r.backup,
+      guard: guarded ? { level: "warn", file: r.entryPath, backup: r.backup } : undefined,
     };
   },
 );

@@ -148,8 +148,7 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(text).not.toContain("```plan");
   });
 
-  it("忙碌提示分档：首 token 前是「深度思考」，正文或代码一到立刻转「极速生成」", () => {
-    const dev = useDevmodeStore();
+  it("忙碌提示分档：首 token 前是「深度思考」，正文或代码一到立刻转「极速生成」", () => {    const dev = useDevmodeStore();
     dev.beginStreamTurn();
     // 只有计划围栏、终端还没滚出正文：属于「在读上下文/出计划」，不能谎报极速生成
     dev.appendStream('```plan\n{"steps":[{"title":"读入口"}]');
@@ -166,5 +165,54 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     dev.appendStream("int x;", true);
     vi.advanceTimersByTime(150);
     expect(dev.streamSeenText).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // P1 计划重复输出修复：同一轮只输出变化的步骤状态 + 明显轮次分隔线
+  // -------------------------------------------------------------------------
+
+  it("同一轮计划状态没变 → 不重复打印（第二次吐同一份计划只补新步骤）", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream('```plan\n{"steps":[{"title":"读入口","status":"doing"},{"title":"写码","status":"pending"}]}\n```');
+    vi.advanceTimersByTime(150);
+    const firstCount = dev.lines[0].text.match(/⇒ /g)?.length ?? 0;
+    expect(firstCount).toBe(2);
+    // 同一轮模型把整份计划原样再吐一遍：一个字都不该多打
+    dev.appendStream('\n{"version":1,"steps":[{"title":"读入口","status":"doing"},{"title":"写码","status":"pending"}]}\n');
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text.match(/⇒ /g)?.length ?? 0).toBe(2);
+  });
+
+  it("同一轮步骤状态变化 → 只打一行「步骤 N：已完成」，不再全量重打", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream('```plan\n{"steps":[{"title":"读入口","status":"doing"},{"title":"写码","status":"pending"}]}\n```');
+    vi.advanceTimersByTime(150);
+    // 第二轮同一轮内再吐一份围栏（模型常见的整份重吐，status 已更新）
+    dev.appendStream('```plan\n{"steps":[{"title":"读入口","status":"done"},{"title":"写码","status":"doing"}]}\n```');
+    vi.advanceTimersByTime(150);
+    const text = dev.lines[0].text;
+    expect(text).toContain("⇒ 步骤 1：已完成");
+    expect(text).toContain("⇒ 步骤 2：进行中");
+    // 计划标题只出现过一次，没有被第二轮重复打
+    expect(text.match(/⇒ 计划 1：读入口/g)?.length).toBe(1);
+    expect(text.match(/⇒ 计划 2：写码/g)?.length).toBe(1);
+  });
+
+  it("多轮之间打明显的轮次分隔线，且首轮不打", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream("第一轮正文");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.some((l) => l.text.includes("第 2 轮"))).toBe(false);
+    // 第二轮开始（上一轮有输出）→ 必须出现分隔线
+    dev.beginStreamTurn();
+    expect(dev.lines.some((l) => l.text.includes("── 第 2 轮 ──"))).toBe(true);
+    dev.appendStream("第二轮正文");
+    vi.advanceTimersByTime(150);
+    // 分隔线与新一轮正文是两行，不会被粘在同一行里
+    const sep = dev.lines.find((l) => l.text.includes("── 第 2 轮 ──"));
+    expect(sep?.text.trim()).toBe("── 第 2 轮 ──");
   });
 });

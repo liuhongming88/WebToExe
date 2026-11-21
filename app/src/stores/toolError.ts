@@ -20,7 +20,9 @@ export type ToolErrorCode =
   /** 权限审批黄卡被用户拒绝（开发者模式 runPermission gate） */
   | "TOOL_DENIED"
   /** V8.3 眼手增强：ref 绑定的快照已过期或界面已变，模型应重新 desktop_snapshot */
-  | "STALE_REF";
+  | "STALE_REF"
+  /** A 级命门写入守卫：覆盖项目入口/清单等命门文件前必须先 read_file 确认现状 */
+  | "GUARDED_NEEDS_READ";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

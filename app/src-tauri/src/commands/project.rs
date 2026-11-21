@@ -469,6 +469,43 @@ pub struct WriteCodeResult {
 /// 多个 ```cpp 代码块可以各写一个文件。没有标注时，所有代码合并写入 src/main.cpp。
 /// `language = "python"`（挂载 python.md 技能）时改为合并写入 src/main.py。
 /// 路径限定：所有写入路径必须以 src/ 开头，且不允许 .. 或绝对路径穿越。
+/// 命门覆盖守卫（A 级保护，落盘层硬校验）：
+///
+/// - `read_paths = None` → 老调用方 / 单测，不启用守卫（保持既有行为，向后兼容）；
+/// - `read_paths = Some(已读文件列表)` → 严格模式：目标已存在且是命门文件时，
+///   本轮必须 read_file 过它；否则拒绝写入（`GUARDED_NEEDS_READ`）。
+///
+/// 返回值 = 是否需要「已读被覆盖」的警告（由调用方在备份完成后打印实际 .bak 路径）。
+fn guard_target(
+    rel: &str,
+    target: &Path,
+    read_paths: &Option<Vec<String>>,
+) -> Result<bool, AppError> {
+    let Some(paths) = read_paths else {
+        return Ok(false);
+    };
+    let reads = super::write_guard::read_set(Some(paths));
+    match super::write_guard::judge(rel, target.is_file(), &reads) {
+        super::write_guard::GuardVerdict::NeedsRead => Err(AppError::new(
+            "GUARDED_NEEDS_READ",
+            super::write_guard::needs_read_message(rel),
+        )
+        .with_detail(format!("guarded={rel};missing_read=true"))),
+        super::write_guard::GuardVerdict::AllowedWithBackup => Ok(true),
+        super::write_guard::GuardVerdict::Pass => Ok(false),
+    }
+}
+
+/// 命门覆盖放行后的醒目警告（stderr → 前端另有红字进终端）
+fn warn_guarded_overwrite(rel: &str, backup: &str) {
+    eprintln!("{}", super::write_guard::overwritten_warning(rel, backup));
+}
+
+/// 跨模块版（write_text_file 在 book_extract.rs，命门覆盖也要用同一套警告口径）
+pub(crate) fn warn_guarded_overwrite_pub(rel: &str, backup: &str) {
+    warn_guarded_overwrite(rel, backup);
+}
+
 #[tauri::command]
 pub async fn write_code(
     root: String,
@@ -476,6 +513,11 @@ pub async fn write_code(
     language: Option<String>,
     // 逃生口：true 时跳过 HTML 完整性体检直接落盘（用户主动选择【强制忽略校验并编译】）
     skip_html_validation: Option<bool>,
+    // 命门写入守卫（A 级）：本轮已经 read_file 过哪些文件（相对项目根）。
+    // None = 老调用方/测试，不启用守卫（向后兼容）；Some = 严格模式：
+    // 覆盖 src/main.* / index.html / package.json / Cargo.toml 等命门文件前必须读过它，
+    // 否则直接拒绝落盘；读过则强制 .bak + 打警告。
+    read_paths: Option<Vec<String>>,
 ) -> Result<WriteCodeResult, AppError> {
     if code.trim().is_empty() {
         return Err(AppError::new("WRITE_CODE_INVALID", "代码为空，未写入"));
@@ -625,9 +667,14 @@ pub async fn write_code(
         }
         // 落盘前快照：把即将被覆盖的原文件存进 .wte-snapshots/round-N（失败可回滚）
         snapshot_files(&root, &[rel.clone()])?;
+        // A 级守卫：命门文件覆盖前必须 read_file 过（否则整笔拒绝）
+        let guarded = guard_target(&rel, &target, &read_paths)?;
         let bak = target.with_extension(bak_ext);
         let _ = tokio::fs::copy(&target, &bak).await;
         let backup = bak.is_file().then(|| bak.to_string_lossy().to_string());
+        if guarded {
+            warn_guarded_overwrite(&rel, backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
+        }
         tokio::fs::write(&target, &body)
             .await
             .map_err(|e| AppError::new("DIFF_FAILED", "写入补丁结果失败").with_detail(e.to_string()))?;
@@ -722,6 +769,8 @@ pub async fn write_code(
         let target = src.join("index.html");
         // 落盘前快照：旧 index.html 存在时存进 .wte-snapshots/round-N（失败可回滚）
         snapshot_files(&root, &["src/index.html".to_string()])?;
+        // A 级守卫：覆盖入口页面必须先 read_file 过
+        let guarded = guard_target("src/index.html", &target, &read_paths)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("html.bak");
@@ -729,6 +778,9 @@ pub async fn write_code(
             if bak.is_file() {
                 backup = Some(bak.to_string_lossy().to_string());
             }
+        }
+        if guarded {
+            warn_guarded_overwrite("src/index.html", backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
         }
         tokio::fs::write(&target, &body)
             .await
@@ -767,6 +819,8 @@ pub async fn write_code(
         let target = src.join("main.py");
         // 落盘前快照：旧 main.py 存在时存进 .wte-snapshots/round-N（失败可回滚）
         snapshot_files(&root, &["src/main.py".to_string()])?;
+        // A 级守卫：覆盖 Python 入口必须先 read_file 过
+        let guarded = guard_target("src/main.py", &target, &read_paths)?;
         let mut backup: Option<String> = None;
         if target.is_file() {
             let bak = target.with_extension("py.bak");
@@ -774,6 +828,9 @@ pub async fn write_code(
             if bak.is_file() {
                 backup = Some(bak.to_string_lossy().to_string());
             }
+        }
+        if guarded {
+            warn_guarded_overwrite("src/main.py", backup.as_deref().unwrap_or("（备份失败，仅快照可回滚）"));
         }
         tokio::fs::write(&target, &body)
             .await
@@ -1009,6 +1066,8 @@ pub async fn write_code(
                 .await
                 .map_err(|e| AppError::new("WRITE_CODE_FAILED", "创建子目录失败").with_detail(e.to_string()))?;
         }
+        // A 级守卫：命门文件（入口源码）覆盖前必须 read_file 过，否则整笔拒绝
+        let guarded = guard_target(rel_path, &target, &read_paths)?;
         // 备份：入口文件（main.cpp 或需求点名的 snake.cpp）被覆盖写时先备份
         let is_entry_file = target
             .file_name()
@@ -1022,6 +1081,12 @@ pub async fn write_code(
                 backup = Some(bak.to_string_lossy().to_string());
             }
             entry_path = target.clone();
+        }
+        if guarded {
+            let bak_path = backup
+                .clone()
+                .unwrap_or_else(|| "（仅快照可回滚）".to_string());
+            warn_guarded_overwrite(rel_path, &bak_path);
         }
         // 标注的文件正好是入口文件时，同样更新 entry_path
         if rel_path == &cpp_default_rel {
@@ -4164,6 +4229,7 @@ int main() {
             diff.to_string(),
             Some("python".to_string()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4217,6 +4283,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
             None,
         )
         .await
@@ -4288,6 +4355,7 @@ int add(int a, int b) { return a + b; }
             dir.to_string_lossy().to_string(),
             code,
             Some("cpp".to_string()),
+            None,
             None,
         )
         .await
@@ -4424,6 +4492,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             code.to_string(),
             Some("html".to_string()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4448,6 +4517,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
             dir.to_string_lossy().to_string(),
             html.to_string(),
             Some("cpp".to_string()),
+            None,
             None,
         )
         .await
@@ -4477,6 +4547,7 @@ int main() { return 0; }
             code.to_string(),
             Some("html".to_string()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -4499,6 +4570,7 @@ int main() { return 0; }
             dir.to_string_lossy().to_string(),
             diff.to_string(),
             Some("python".to_string()),
+            None,
             None,
         )
         .await
@@ -5234,6 +5306,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             "// round-1\n#include <iostream>\nint main() { std::cout << 1; return 0; }\n".to_string(),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5257,6 +5330,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "// round-2\n#include <iostream>\nint main() { std::cout << 2; return 0; }\n".to_string(),
+            None,
             None,
             None,
         )
@@ -5285,6 +5359,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
             "// round-3\n#include <iostream>\nint main() { std::cout << 3; return 0; }\n".to_string(),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5303,6 +5378,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         super::write_code(
             dir.to_string_lossy().to_string(),
             "#include <iostream>\nint main() { std::cout << \"first\"; return 0; }\n".to_string(),
+            None,
             None,
             None,
         )

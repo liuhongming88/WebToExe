@@ -418,6 +418,9 @@ pub struct WriteTextResult {
     pub path: String,
     pub bytes: usize,
     pub created: bool,
+    /// 命门文件被覆盖时的备份路径（`<file>.bak`）；普通写入为 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
 }
 
 /// 知识通道专用：在项目根内写任意文本文件（SKILL.md / chapters / 索引三件套）。
@@ -428,11 +431,47 @@ pub async fn write_text_file(
     path: String,
     content: String,
     append: Option<bool>,
+    // A 级命门守卫：本轮已 read_file 过的相对路径；None = 老调用方不启用
+    read_paths: Option<Vec<String>>,
 ) -> Result<WriteTextResult, AppError> {
     use std::io::Write;
     let root_path = crate::security::validate_project_root(&root)?;
     let target = crate::security::normalize_inside(&root_path, &path)?;
     let existed = target.exists();
+    let rel = path.replace('\\', "/");
+    let rel = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+    // A 级守卫：命门文件（index.html / package.json / Cargo.toml / src/main.*）覆盖前必须读过
+    let mut backup: Option<String> = None;
+    if let Some(paths) = read_paths.as_ref() {
+        let reads = super::write_guard::read_set(Some(paths));
+        match super::write_guard::judge(&rel, existed, &reads) {
+            super::write_guard::GuardVerdict::NeedsRead => {
+                return Err(AppError::new(
+                    "GUARDED_NEEDS_READ",
+                    super::write_guard::needs_read_message(&rel),
+                )
+                .with_detail(format!("guarded={rel};missing_read=true")));
+            }
+            super::write_guard::GuardVerdict::AllowedWithBackup => {
+                // 强制 .bak：write_text_file 原先没有备份能力，命门覆盖必须留底
+                let bak = target.with_extension(format!(
+                    "{}.bak",
+                    target
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("txt")
+                ));
+                if fs::copy(&target, &bak).is_ok() {
+                    backup = Some(bak.to_string_lossy().into_owned());
+                }
+                super::project::warn_guarded_overwrite_pub(
+                    &rel,
+                    backup.as_deref().unwrap_or("（备份失败）"),
+                );
+            }
+            super::write_guard::GuardVerdict::Pass => {}
+        }
+    }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| AppError::new("BOOK_WRITE", format!("创建目录失败：{e}")))?;
@@ -451,6 +490,7 @@ pub async fn write_text_file(
         path: target.to_string_lossy().into_owned(),
         bytes: content.len(),
         created: !existed,
+        backup,
     })
 }
 
