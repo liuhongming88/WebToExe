@@ -143,11 +143,11 @@ async function stopRun() {
     const r = await api.abortTask();
     const killed = r?.killed ?? [];
     if (killed.length) {
-      log.push("SYS", `🛑 已强杀 ${killed.length} 个底层进程：${killed.join("、")}`, "warn");
-      toast.push(`已终止任务，并结束 ${killed.length} 个底层进程`, 4000);
+      log.push("SYS", `🛑 任务已被用户终止，并强杀 ${killed.length} 个底层进程：${killed.join("、")}`, "warn");
+      toast.push(`任务已被用户终止，并结束 ${killed.length} 个底层进程`, 4000);
     } else {
-      log.push("SYS", "🛑 已终止任务：抓取/编译/重试队列已停，无残留子进程", "warn");
-      toast.push("已终止任务：抓取、编译与重试队列已终止", 4000);
+      log.push("SYS", "🛑 任务已被用户终止：抓取/编译/重试队列已停，无残留子进程", "warn");
+      toast.push("任务已被用户终止：抓取、编译与重试队列已停止", 4000);
     }
   } catch (e) {
     log.push("SYS", `🛑 已停止托管，但底层进程清理失败：${errMsg(e)}`, "err");

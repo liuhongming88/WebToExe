@@ -128,7 +128,12 @@ impl WsShared {
     fn consume_pair_token(&self, token: &str) -> Result<String, (String, String)> {
         let t = token.trim().to_uppercase();
         if t.len() < 8 {
-            return Err(("bad_token".into(), "配对码格式错误".into()));
+            // 短码/空码同样归入「已作废或不存在」：刷新后旧码一定失效，
+            // 报「格式错误」会让用户以为是输入格式问题而不是码已过期。
+            return Err((
+                "bad_token".into(),
+                "配对码已作废或不存在，请在电脑端重新生成后扫码".into(),
+            ));
         }
         // 防重放：已消费哈希窗口内 → 拒绝
         {
@@ -143,7 +148,10 @@ impl WsShared {
         {
             let mut tokens = self.pair_tokens.lock().unwrap();
             let Some(pt) = tokens.get_mut(&t) else {
-                return Err(("bad_token".into(), "配对码不存在".into()));
+                return Err((
+                    "bad_token".into(),
+                    "配对码已作废或不存在，请在电脑端重新生成后扫码".into(),
+                ));
             };
             if pt.used {
                 return Err(("bad_token".into(), "配对码已被使用".into()));

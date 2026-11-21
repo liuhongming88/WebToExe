@@ -2073,6 +2073,9 @@ fn chrono_ms() -> u64 {
 /// g++ 的 `undefined reference` / `collect2: error` 都在最后，头部多是#include 展开噪音。
 const MAX_ERROR_CHARS: usize = 12_000;
 
+/// 超长报错时额外保留的头部字符数：第一条 `error:` 是根因，必须原样回喂模型。
+const MAX_ERROR_HEAD_CHARS: usize = 500;
+
 /// 把 g++ 的完整 stderr 整理成 BuildDone.error。
 /// 原则：一行都不筛（`undefined reference`、`note:`、caret 定位行全部保留），
 /// 只在超长时从头部裁剪，并在开头标注退出码，便于 AI 判断是语法错还是链接错。
@@ -2089,8 +2092,13 @@ fn format_build_error(raw: &str, exit: Option<i32>) -> String {
     if total <= MAX_ERROR_CHARS {
         return format!("{head}：\n{body}");
     }
+    // 超长：前 500 字原封不动保留（第一条 error 才是根因），再保尾（ld / undefined reference 在最后）。
+    // 只保尾会让模型看到一堆 note/caret 行而看不到真正的第一条错误。
+    let head_part: String = body.chars().take(MAX_ERROR_HEAD_CHARS).collect();
     let tail: String = body.chars().skip(total - MAX_ERROR_CHARS).collect();
-    format!("{head}：\n…（更早的报错已省略，以下为最后 {MAX_ERROR_CHARS} 字）\n{tail}")
+    format!(
+        "{head}：\n{head_part}\n…（中段已省略，以下为最后 {MAX_ERROR_CHARS} 字）\n{tail}"
+    )
 }
 
 /// Windows 常用 API 符号 → MinGW 链接库映射（全能编译引擎·能力①：编译参数自动寻址）。
@@ -2597,14 +2605,25 @@ mod tests {
         assert!(msg.contains("未输出任何错误信息"), "msg={msg}");
     }
 
-    /// 超长报错从头部裁剪，保留尾部（真正的错误总结在最后）。
+    /// 超长报错：头部前 500 字原封不动 + 尾部保留（真正的错误总结在最后）。
     #[test]
     fn build_error_truncates_head_and_keeps_tail() {
-        let raw = format!("{}\nFINAL_LINE: undefined reference", "x".repeat(MAX_ERROR_CHARS + 500));
+        let raw = format!(
+            "FIRST_ERROR: missing semicolon\n{}\nFINAL_LINE: undefined reference",
+            "x".repeat(MAX_ERROR_CHARS + 500)
+        );
         let msg = format_build_error(&raw, Some(1));
-        assert!(msg.contains("更早的报错已省略"));
+        assert!(msg.contains("中段已省略"));
         assert!(msg.contains("FINAL_LINE: undefined reference"), "尾部错误必须保留");
-        assert!(msg.chars().count() < MAX_ERROR_CHARS + 200);
+        assert!(
+            msg.contains("FIRST_ERROR: missing semicolon"),
+            "头部第一条错误必须原样保留（前 500 字）"
+        );
+        assert!(
+            msg.chars().count() < MAX_ERROR_CHARS + MAX_ERROR_HEAD_CHARS + 400,
+            "总长度必须受控：{}",
+            msg.chars().count()
+        );
     }
 
     /// 链接库智能补齐（能力①）：经典 undefined reference → 自动补 -lole32。

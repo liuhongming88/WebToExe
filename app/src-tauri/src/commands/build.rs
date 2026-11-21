@@ -109,6 +109,22 @@ pub struct TestSuiteResult {
     pub cases: Vec<CaseResult>,
 }
 
+/// 平台注入噪声剥离：`[SYS]` 会为防秒退在 main 结尾物理注入 `system("pause")` /
+/// `cin.get()`，程序退出时会多打印一行「Press any key to continue . . .」。
+/// 这行不是被测逻辑，`[AGENT]` 判题若把它当成输出差异就是平台自己跟自己打架
+/// （左右互搏：SYS 加的好代码被 AGENT 判失败 → 无限重写）。判题前统一剥掉。
+fn strip_blocking_noise(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            !(low.contains("press any key")
+                || l.contains("按任意键")
+                || l.contains("按任意键继续"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// 归一化输出：统一 CRLF、去掉每行尾空白与首尾空行。
 fn normalize_output(text: &str) -> String {
     text.replace("\r\n", "\n")
@@ -122,18 +138,33 @@ fn normalize_output(text: &str) -> String {
 
 /// 判定输出是否符合期望：按行窗口比对（允许程序额外打印提示语），
 /// 避免直接用 contains 造成「提示语里刚好出现数字」的误判。
+///
+/// 判题口径与 `[SYS]` 注入统一：
+/// 1. 先剥离 `system("pause")` 产生的「Press any key / 按任意键继续」噪声；
+/// 2. 允许交互程序带 `> ` 提示符——同一行去掉提示符前缀后再参与比对。
 fn output_matches(actual: &str, expected: &str) -> bool {
-    let actual_norm = normalize_output(actual);
-    let expected_norm = normalize_output(expected);
-    let a: Vec<&str> = actual_norm
+    let actual_norm = strip_blocking_noise(&normalize_output(actual));
+    let expected_norm = strip_blocking_noise(&normalize_output(expected));
+    let a: Vec<String> = actual_norm
         .lines()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty())
+        .flat_map(|l| {
+            let mut v = vec![l.to_string()];
+            if let Some(rest) = l.strip_prefix('>') {
+                let r = rest.trim_start_matches(|c: char| c == ' ' || c == '>');
+                if !r.is_empty() {
+                    v.push(r.to_string());
+                }
+            }
+            v
+        })
         .collect();
-    let e: Vec<&str> = expected_norm
+    let e: Vec<String> = expected_norm
         .lines()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty())
+        .map(|l| l.to_string())
         .collect();
     if e.is_empty() || a.len() < e.len() {
         return false;
@@ -673,6 +704,39 @@ pub async fn start_build(
                 crate::events::emit_build(&handle, &bid, "done", serde_json::to_value(&done).unwrap());
             }
             Err(e) => {
+                // 编译错误绝不吞：只回传 `code: message` 会把真实原因（detail / g++ stderr）
+                // 整个丢掉，AI 拿到 "INTERNAL_ERROR: 内部错误" 只能瞎改。
+                // 这里把 detail 原样拼进 error，并单独打一条 stderr 日志，前端 collectErrors
+                // 会直接把它当「完整报错」回喂网页 AI。
+                let mut error = format!("{}: {}", e.code, e.message);
+                let detail = e
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string);
+                if let Some(d) = &detail {
+                    error.push('\n');
+                    error.push_str(d);
+                }
+                crate::events::emit_build(
+                    &handle,
+                    &bid,
+                    "log",
+                    serde_json::json!({
+                        "stream": "stderr",
+                        "line": format!(
+                            "[BUILD] 构建阶段错误（{}）：{}{}",
+                            e.code,
+                            e.message,
+                            detail
+                                .as_deref()
+                                .map(|d| format!("；真实原因：{d}"))
+                                .unwrap_or_default()
+                        ),
+                        "ts": crate::builder::cpp17::chrono_ms(),
+                    }),
+                );
                 crate::events::emit_build(
                     &handle,
                     &bid,
@@ -682,7 +746,8 @@ pub async fn start_build(
                         "ok": false,
                         "exitCode": null,
                         "code": e.code,
-                        "error": format!("{}: {}", e.code, e.message),
+                        "error": error,
+                        "detail": detail,
                         "durationMs": started.elapsed().as_millis() as u64,
                     }),
                 );
@@ -1266,7 +1331,9 @@ pub async fn run_exe_probe(
                         if stdout.len() < LIMIT {
                             stdout.push_str(&text);
                         }
-                        if !input_sent && wants_input(&stdout) {
+                        // 判「是否在等输入」前先剥掉 system("pause") 的退出提示，
+                        // 否则防秒退那行会被误当作交互请求（同样是 SYS/AGENT 口径打架）。
+                        if !input_sent && wants_input(&strip_blocking_noise(&stdout)) {
                             input_sent = true;
                             interactive = true;
                             if let Some(si) = stdin.as_mut() {
@@ -1444,7 +1511,6 @@ mod tests {
 
     #[test]
     fn expected_output_matches_with_prompts() {
-        // 程序先打印提示语再输出结果：按输出中的行窗口判定，不看提示语
         assert!(output_matches("请输入两个数字：\n3\n", "3"));
         assert!(output_matches("3\r\n", "3"));
         assert!(!output_matches("请输入两个数字：\n5\n", "3"));
@@ -1452,6 +1518,26 @@ mod tests {
         assert!(!output_matches("请输入3个数字：\n", "3"));
         // 多行期望值整体匹配
         assert!(output_matches("提示\n1\n2\n", "1\n2"));
+    }
+
+    /// 左右互搏回归：`[SYS]` 注入的 system("pause") 会多打一行退出提示，
+    /// `[AGENT]` 判题必须忽略它，绝不能再判失败并触发无限重写。
+    #[test]
+    fn pause_noise_is_ignored_by_judge() {
+        assert!(output_matches("12*3\n36\nPress any key to continue . . .", "36"));
+        assert!(output_matches("36\n请按任意键继续. . .", "36"));
+        assert!(
+            output_matches("12*3\n36\r\nPress any key to continue . . .\r\n", "36")
+        );
+        // 噪声剥离不影响真实差异判定
+        assert!(!output_matches("5\nPress any key to continue . . .", "36"));
+    }
+
+    /// 交互提示符不算结果：同一行 `> 36` 应等价于 `36`。
+    #[test]
+    fn prompt_prefix_is_tolerated_by_judge() {
+        assert!(output_matches("请输入表达式\n> 36\n", "36"));
+        assert!(!output_matches("> 35\n", "36"));
     }
 
     #[test]

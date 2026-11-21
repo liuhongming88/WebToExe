@@ -296,6 +296,9 @@ async fn multimodal_page(
     State(state): State<GatewayState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    // 真·一次性：每次打开配对页（含点「刷新」重开）都先作废全部未使用的旧码，
+    // 保证同一时刻只有屏幕上的这一枚有效，旧码立刻失效。
+    state.ws.revoke_unused_pair_tokens();
     let (token, _expiry) = state.ws.gen_pair_token();
     let addr = pair_addr(&q, state.port);
     let (http_scheme, ws_scheme) = if pair_tls(&q) { ("https", "wss") } else { ("http", "ws") };

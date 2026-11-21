@@ -1782,6 +1782,15 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// 真实 g++ 用例的全局互斥锁（默认并行 `cargo test` 下两个真编译用例会互踩，
+    /// 5.47s 并行跑时 2 红、`--test-threads=1` 才绿）。串行化后默认门禁也全绿。
+    static REAL_GPP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 取锁；前一个用例若 panic 污染了锁，用 into_inner 继续（不让一次失败连坐后续）。
+    fn real_gpp_guard() -> std::sync::MutexGuard<'static, ()> {
+        REAL_GPP_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     // —— 产物名定位：find_meta_root 沿父目录向上找项目根 ——
 
     /// task_root = <项目>/.wte-tasks/<uuid>，其上两层即含 meta.json 的项目根。
@@ -2614,6 +2623,7 @@ mod tests {
     // 工具链缺失时跳过（CI / 无 MinGW 环境不阻塞 cargo test）。
     #[test]
     fn brain_build_real_case_compiles_exe() {
+        let _guard = real_gpp_guard();
         let Some(_gpp) = find_gpp() else {
             eprintln!("[skip] 本机无 g++，跳过真实编译集成测试");
             return;
@@ -2653,6 +2663,7 @@ mod tests {
     // 这是「产物列表全是英文数字」修复的最终验收点。
     #[test]
     fn gpp_build_uses_project_root_meta_title() {
+        let _guard = real_gpp_guard();
         let Some(_gpp) = find_gpp() else {
             eprintln!("[skip] 本机无 g++，跳过真实编译集成测试");
             return;
