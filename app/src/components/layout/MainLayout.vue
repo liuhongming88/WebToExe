@@ -1816,16 +1816,12 @@ onBeforeUnmount(() => {
 /* 编程模式：网页收起后，思考面板撑满整个中栏（内联高度让位） */
 .brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
 /* 编程 = 开发者终端：原专业模式那条独立坞取消，工具栏并进终端底部，
-   平时收成一枚半透明气泡（不抢视线），鼠标悬停 / 键盘聚焦时渐显全量 */
+   压成一枚悬浮气泡；常驻淡显（.38）保证模式气泡始终找得到，鼠标悬停 / 聚焦时渐显全量 */
 .dev-dock-merge {
   flex-shrink: 0; width: 100%; min-width: 0;
   display: flex; justify-content: center;
   padding: 0 12px 8px;
-  opacity: 0.3;
-  transition: opacity 0.25s ease;
 }
-.dev-dock-merge:hover,
-.dev-dock-merge:focus-within { opacity: 1; }
 /* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
 .dev-dock-merge :deep(.dock-root) {
   width: auto; max-width: 100%;
