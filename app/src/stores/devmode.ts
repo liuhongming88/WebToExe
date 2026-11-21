@@ -787,12 +787,21 @@ export const useDevmodeStore = defineStore("devmode", {
       model: "",
       apiKey: "",
     },
+    /**
+     * 悬浮岛发起、终端消费一次的指令信号（工具已收进底部悬浮岛，跨组件只能走 store）：
+     * 每次 +1 表示「请打开一次 ＋ 菜单（本次操作目标 / 清空终端…）」。
+     */
+    terminalMenuTick: 0,
   }),
   getters: {
     /** 当前线路是不是内置免费池（终端工具栏那枚 chip 用它显示 🐑 / 💰） */
     onFreePool: (s): boolean => isFreePoolBase(s.gateway.baseUrl),
   },
   actions: {
+    /** 悬浮岛「本次操作目标」入口：发一次信号，终端收到就把 ＋ 菜单弹开 */
+    requestTerminalMenu() {
+      this.terminalMenuTick += 1;
+    },
     setEnabled(on: boolean) {
       const wasOn = this.enabled;
       this.enabled = on;

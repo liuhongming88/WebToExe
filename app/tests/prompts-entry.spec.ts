@@ -17,19 +17,19 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("DevTerminal 在输入栏左侧放 💡 按钮并 emit open-prompts", () => {
+  it("对话框只留话筒/截图/发送，💡 已收进底部悬浮岛", () => {
     const src = read(DEV);
-    // 1. 事件声明（与 open-welfare 并列）
-    expect(src).toMatch(/defineEmits<\{[^}]*"open-prompts"/);
-    // 2. 按钮存在且点击即 emit
-    expect(src).toContain('class="icon prompt"');
-    expect(src).toMatch(/@click\.stop="emit\('open-prompts'\)"/);
-    // 3. 必须落在 bar-left（工具图标行），不挪到别处
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
     expect(leftStart).toBeGreaterThan(-1);
     expect(rightStart).toBeGreaterThan(leftStart);
-    expect(src.slice(leftStart, rightStart)).toContain('class="icon prompt"');
+    const barLeft = src.slice(leftStart, rightStart);
+    // 对话框：(话筒 + 截图) 两枚图标，工具全在坞里
+    expect(barLeft).toContain('class="icon mic"');
+    expect(barLeft).toContain('class="icon shot"');
+    expect(barLeft).not.toContain('class="icon prompt"');
+    // 💡 入口仍在，位置换成悬浮岛
+    expect(read(DOCK)).toContain('class="dk-btn prompt"');
   });
 
   it("MainLayout 收到事件后开弹层并 focusTab('prompts')", () => {

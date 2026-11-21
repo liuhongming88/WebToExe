@@ -23,6 +23,7 @@ vi.mock("../src/api/invoke", () => {
 
 import DevTerminal from "../src/components/dev/DevTerminal.vue";
 import NewProjectPopover from "../src/components/layout/NewProjectPopover.vue";
+import { useDevmodeStore } from "../src/stores/devmode";
 import { useOrchestratorStore } from "../src/stores/orchestrator";
 import { useProjectStore } from "../src/stores/project";
 
@@ -35,8 +36,14 @@ function mountTerminal() {
   return { wrapper, project: useProjectStore() };
 }
 
-async function openPlusMenu(wrapper: ReturnType<typeof mount>): Promise<void> {
-  await wrapper.find("button.plus").trigger("click");
+/**
+ * ＋ 触发按钮已从对话框搬进底部悬浮岛（对话框只留话筒/截图/发送），
+ * 跨组件通过 devmode 的一次性信号打开同一个菜单，这里用同一入口驱动。
+ */
+async function openPlusMenu(_wrapper: ReturnType<typeof mount>): Promise<void> {
+  useDevmodeStore().requestTerminalMenu();
+  await flushPromises();
+  await flushPromises();
 }
 
 describe("DevTerminal ＋ 分析上下文", () => {

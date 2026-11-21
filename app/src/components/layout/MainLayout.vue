@@ -1066,6 +1066,20 @@ const rightEmpty = computed(() => !layout.showCode && !layout.showLog);
 /** 左右栏是否是被儿童模式自动折叠的（退出时据此恢复，避免抢走用户的手动折叠） */
 const kidAutoCollapsed = ref(false);
 
+/**
+ * 🧠 主脑回复卡片定位：终端态贴到对话框正上方、与中栏同宽（半透明浮着），
+ * 不再从右下角飘出去盖住右栏代码区；聊天态维持原右下浮层（网页是原生窗口，只能浮在 DOM 之上）。
+ */
+const replyCardVars = computed(() => {
+  if (!dev.enabled) return undefined;
+  const rail = railCollapsed.value ? 0 : railW.value;
+  const right = rightCollapsed.value || rightEmpty.value ? 0 : (rightW.value ?? Math.round(window.innerWidth * 0.29));
+  return {
+    "--arc-left": `${rail + 12}px`,
+    "--arc-right": `${Math.max(0, right) + 12}px`,
+  } as Record<string, string>;
+});
+
 // 进入儿童模式自动隐藏中间网页，退出时恢复；immediate 保证冷启动即儿童模式也生效
 watch(
   () => kid.enabled,
@@ -1590,7 +1604,14 @@ onBeforeUnmount(() => {
     <AutoScavengeBubble />
     <!-- D6：平台主脑直接回复（闲聊/问答）上屏卡片。网页侧不承载这类回复，
          旧逻辑只写日志 → 用户视角「我发了，没反应」。 -->
-    <div v-if="chat.replyCard" class="ai-reply-card" role="status" aria-live="polite">
+    <div
+      v-if="chat.replyCard"
+      class="ai-reply-card"
+      :class="{ 'arc-dev': dev.enabled }"
+      :style="replyCardVars"
+      role="status"
+      aria-live="polite"
+    >
       <div class="arc-head">
         <span>🤖 平台主脑</span>
         <button class="arc-close" title="关闭" @click="chat.dismissReply()">×</button>
@@ -2100,7 +2121,8 @@ onBeforeUnmount(() => {
 
 /* ========== 右栏（代码预览 + 执行日志抽屉） ========== */
 .right {
-  width: 38%; min-width: 400px; flex-shrink: 0;
+  /* 默认 29%（原 38% 把中栏挤窄，终端底栏按钮被挤到换行）；下限 380px 保证代码行还有可读宽度 */
+  width: 29%; min-width: 380px; flex-shrink: 0;
   display: flex; flex-direction: column;
   transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;
@@ -2255,6 +2277,17 @@ onBeforeUnmount(() => {
   background: var(--bg-elevated, #1e2230);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
   overflow: hidden;
+}
+/* 终端态：贴到对话框正上方，跟中栏同宽，半透明毛玻璃（不抢终端内容，也不越界盖右栏） */
+.ai-reply-card.arc-dev {
+  left: var(--arc-left, 352px);
+  right: var(--arc-right, 440px);
+  width: auto;
+  bottom: 168px;
+  background: rgba(24, 28, 40, 0.72);
+  backdrop-filter: blur(10px);
+  border-color: rgba(122, 162, 255, 0.32);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
 }
 .arc-head {
   display: flex;

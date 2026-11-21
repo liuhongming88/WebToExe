@@ -18,6 +18,7 @@ import { useLogStore } from "../../stores/log";
 import { useMacrosStore, type MacroShortcut } from "../../stores/macros";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useSkillsStore } from "../../stores/skills";
+import { useDevmodeStore } from "../../stores/devmode";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
@@ -42,6 +43,26 @@ const macros = useMacrosStore();
 const skills = useSkillsStore();
 const taskStore = useTaskStore();
 const pluginStore = usePluginStore();
+const dev = useDevmodeStore();
+
+/** 🐑 免费池 ⇄ 💰 我的 API：终端态才出现的一枚图标，绿=白嫖、金=花自己的钱 */
+async function toggleRoute() {
+  if (dev.busy) {
+    toast.push("任务执行中，跑完再切", 2200);
+    return;
+  }
+  if (dev.onFreePool) {
+    const ok = await dev.setRoute(false);
+    if (!ok) {
+      toast.push("先配外脑网关（设置 → 极客保险箱）", 3000);
+      return;
+    }
+    toast.push("已切到我的 API 💰", 1800);
+    return;
+  }
+  const ok = await dev.setRoute(true);
+  if (ok) toast.push("已切回免费池 🐑", 1800);
+}
 const desktop = "__TAURI_INTERNALS__" in window;
 
 // —— 控制坞自适应收缩（宽窗口全显示；窗口/中栏变窄时，把放不下的图标动态收进「⋯更多」） ——
@@ -672,6 +693,21 @@ onUnmounted(() => {
     >
       <span class="dk-prompt-emoji" aria-hidden="true">💡</span>
     </button>
+    <!-- 🐑 免费池 ⇄ 💰 我的 API：只在终端态出现，一枚图标（绿=白嫖 / 金=花自己的钱） -->
+    <button
+      v-if="dev.enabled && fitLevel < 2"
+      class="dk-btn route-chip"
+      :class="{ free: dev.onFreePool }"
+      :title="
+        dev.onFreePool
+          ? '🐑 当前走内置免费池（免 Key）· 点击切到我的 API'
+          : '💰 当前走我的 API（花自己的 Key）· 点击切回内置免费池'
+      "
+      :aria-label="dev.onFreePool ? '当前：免费池，点击切换' : '当前：我的 API，点击切换'"
+      @click.stop="toggleRoute"
+    >
+      {{ dev.onFreePool ? "🐑" : "💰" }}
+    </button>
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
          专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标。
          中栏窄到放不下时收进「更多」（fitLevel≥1，那里给三段式分段切换） -->
@@ -734,6 +770,16 @@ onUnmounted(() => {
           </template>
           <div class="dk-pop-sep"></div>
         </div>
+        <!-- 终端态：对话框中原来的 ＋ 已收进这里（只挂分析目标，不改构建项目） -->
+        <button
+          v-if="dev.enabled"
+          class="dk-pop-item"
+          title="把目录 / 文件挂成这次的操作目标（只作分析素材，不改构建项目）"
+          @click="dev.requestTerminalMenu(); moreOpen = false"
+        >
+          🎯 本次操作目标（目录 / 文件分析）
+        </button>
+        <div v-if="dev.enabled" class="dk-pop-sep"></div>
         <div class="dk-pop-head">切换网页模型 · 当前 {{ webchat.currentSiteName }}</div>
         <button class="dk-pop-item" :class="{ active: !agent.pinnedSite }" @click="pickSite('')">Auto（智能路由）</button>
         <div
@@ -955,6 +1001,16 @@ onUnmounted(() => {
   border: 1px solid transparent; border-radius: 999px; cursor: pointer;
   background: transparent; color: var(--accent);
   transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
+}
+/* 🐑 免费池 / 💰 我的 API：绿色=免 Key 白嫖，金色=花自己的 Key，颜色就是状态 */
+.dk-btn.route-chip { font-size: 16px; line-height: 1; }
+.dk-btn.route-chip.free {
+  background: rgba(52, 199, 123, 0.14);
+  border-color: rgba(52, 199, 123, 0.5);
+}
+.dk-btn.route-chip:not(.free) {
+  background: rgba(255, 196, 61, 0.12);
+  border-color: rgba(255, 196, 61, 0.5);
 }
 :global(:root[data-theme="light"]) .dk-btn { color: #2a6dd4; }
 /* 悬停：出现极细蓝虚线圆环 + 呼吸灯效果（边框亮度与光晕脉动） */

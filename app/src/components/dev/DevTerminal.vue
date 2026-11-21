@@ -26,7 +26,6 @@ import { api, errMsg } from "../../api/invoke";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import ModeSwitch from "../common/ModeSwitch.vue";
 
 /** 🎁 福利图标 → 扩展中心【Token 福利】Tab；💡 提示词图标 → 扩展中心【提示词】Tab */
 const emit = defineEmits<{ "open-welfare": []; "open-prompts": [] }>();
@@ -159,29 +158,84 @@ const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+// 悬浮岛点「本次操作目标」→ 打开 ＋ 菜单（工具已搬进坞，跨组件只能走 store 信号）
+watch(
+  () => dev.terminalMenuTick,
+  () => {
+    menuOpen.value = true;
+  },
+);
 /**
- * 🐑 免费池 ⇄ 💰 我的 API：一枚 chip 切线路。
- * 切到「我的 API」但没配过 → 不硬切，直接告诉用户去哪儿填 Base/Key，避免请求打到空地址。
+ * 🎤 语音输入：说一句 → 转文字填进需求框（Web Speech API，不可用就明说，不静默失败）。
  */
-async function toggleRoute() {
-  if (dev.busy) {
-    toast.push("任务执行中，等这一轮跑完再切线路", 3000);
+const listening = ref(false);
+let rec: { stop: () => void } | null = null;
+function toggleMic() {
+  const Ctor =
+    (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
+      .SpeechRecognition ??
+    (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition;
+  if (!Ctor) {
+    toast.push("当前环境不支持语音识别", 2400);
     return;
   }
-  if (dev.onFreePool) {
-    const ok = await dev.setRoute(false);
-    if (!ok) {
-      toast.push(
-        "还没配「我的 API」：设置 → 极客保险箱 → 外脑网关，填 Base URL / Key / Model，再切回来",
-        5000,
-      );
+  if (listening.value) {
+    try {
+      rec?.stop();
+    } catch {
+      /* 已结束 */
+    }
+    listening.value = false;
+    return;
+  }
+  const r = new Ctor() as {
+    lang: string;
+    interimResults: boolean;
+    continuous: boolean;
+    onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+    onend: (() => void) | null;
+    onerror: (() => void) | null;
+    start: () => void;
+    stop: () => void;
+  };
+  r.lang = "zh-CN";
+  r.interimResults = false;
+  r.continuous = false;
+  r.onresult = (e) => {
+    const text = Array.from({ length: e.results.length }, (_, i) => e.results[i][0]?.transcript ?? "")
+      .join("")
+      .trim();
+    if (text) draft.value = (draft.value ? `${draft.value}\n` : "") + text;
+  };
+  r.onend = () => {
+    listening.value = false;
+  };
+  r.onerror = () => {
+    listening.value = false;
+    toast.push("没听清，再说一次？", 2200);
+  };
+  try {
+    r.start();
+    rec = r;
+    listening.value = true;
+  } catch {
+    listening.value = false;
+  }
+}
+
+/** 📷 截图：抓一张当前屏幕，把路径插进需求里（主脑可用工具读这个文件） */
+async function shotToDraft() {
+  try {
+    const r = await api.captureScreen();
+    if (!r?.path) {
+      toast.push("截图没存下来，再试一次", 2600);
       return;
     }
-    toast.push("已切到我的 API 💰（走你自己的 Key）", 3000);
-    return;
+    draft.value = `${draft.value ? `${draft.value}\n` : ""}[截图] ${r.path}`;
+    toast.push("截图已插入需求", 1800);
+  } catch (e) {
+    toast.push(`截图失败：${errMsg(e)}`, 3000);
   }
-  const ok = await dev.setRoute(true);
-  if (ok) toast.push("已切回内置免费池 🐑（免 Key）", 3000);
 }
 // 技能下拉的搜索与版本标签走共用口径（与控制坞同一套筛选规则）
 const { keyword: skillKeyword, filtered: skillFiltered } = useSkillPicker(
@@ -742,45 +796,23 @@ onUnmounted(() => {
         />
         <div class="bar">
           <div class="bar-left">
-            <!-- 单图标模式切换：与浮动坞一致，一次只显示「专业 / 儿童」切换图标 -->
-            <ModeSwitch class="dev-seg" tone="dark" variant="single" />
-            <!-- 🐑 免费池 ⇄ 💰 我的 API：一枚 chip 切线路，先看清在烧谁的钱 -->
+            <!-- 对话框只留三颗：话筒 / 截图 / 发送。模式、线路、技能、提示词、福利全部收进底部悬浮岛 -->
             <button
-              class="pill route-chip"
-              :class="{ free: dev.onFreePool }"
-              :title="
-                dev.onFreePool
-                  ? '当前：内置免费池（免 Key）· 点击切到我的 API'
-                  : '当前：我的 API（花自己的 Key）· 点击切回内置免费池'
-              "
-              @click.stop="toggleRoute"
+              class="icon mic"
+              :class="{ active: listening }"
+              :title="listening ? '正在收音…点击停止' : '语音输入（说一句，转成文字填进输入框）'"
+              aria-label="语音输入"
+              @click.stop="toggleMic"
             >
-              {{ dev.onFreePool ? "🐑 免费池" : "💰 我的API" }}
+              🎤
             </button>
-            <button class="icon plus" :class="{ open: menuOpen }" title="更多：本次操作目标 / 全部允许 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
-            <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 4h2a2 2 0 0 1 0 4h-2v4H7a2 2 0 0 0 0 4h2v2h4v-2a2 2 0 0 1 4 0v2h2v-4h2a2 2 0 0 1 0-4h-2V8h2a2 2 0 0 0 0-4h-2V2h-4v2a2 2 0 0 1-4 0V2H9z" />
-              </svg>
-              <span class="pill-text">{{ skillLabel }}</span>
-            </button>
-            <!-- 💡 提示词库：打开扩展中心【提示词】Tab（prompts.chat 搜索 / 一键取用） -->
             <button
-              class="icon prompt"
-              title="💡 提示词：打开提示词库搜索（prompts.chat），一键复制取用"
-              aria-label="提示词"
-              @click.stop="emit('open-prompts')"
+              class="icon shot"
+              title="截图：抓一张当前屏幕，把图片路径插进需求里"
+              aria-label="截图"
+              @click.stop="shotToDraft"
             >
-              💡
-            </button>
-            <!-- 🎁 福利领取：打开扩展中心 Token 福利 Tab（每日领取免费 Token、集卡进化） -->
-            <button
-              class="icon welfare"
-              title="🎁 Token 福利：每日领取免费额度、集卡进化（白/蓝/金/闪）"
-              aria-label="Token 福利"
-              @click.stop="emit('open-welfare')"
-            >
-              🎁
+              📷
             </button>
           </div>
 
@@ -1272,6 +1304,12 @@ onUnmounted(() => {
 .box:disabled { opacity: 0.6; }
 .bar { display: flex; align-items: center; gap: 8px; }
 .bar-left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 🎤 正在收音：蓝环点亮，一眼看出话筒开着 */
+.icon.mic.active {
+  background: rgba(91, 157, 255, 0.22);
+  border-color: rgba(91, 157, 255, 0.7);
+  color: #fff;
+}
 .dev-seg { margin-right: 2px; }
 .bar-right { flex-shrink: 0; display: flex; align-items: center; gap: 10px; }
 .icon {
@@ -1307,8 +1345,13 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
-/* 🐑 免费池 ⇄ 💰 我的 API：绿色=白嫖，金色=花自己的钱，颜色本身就是状态 */
-.pill.route-chip { max-width: none; font-variant-numeric: tabular-nums; }
+/* 🐑 免费池 ⇄ 💰 我的 API：只留一枚图标（36px 圆胶囊），绿色=白嫖，金色=花自己的钱 */
+.pill.route-chip {
+  max-width: none;
+  width: 34px; padding: 0;
+  justify-content: center;
+  font-size: 14px;
+}
 .pill.route-chip.free {
   background: rgba(52, 199, 123, 0.14);
   border-color: rgba(52, 199, 123, 0.5);
