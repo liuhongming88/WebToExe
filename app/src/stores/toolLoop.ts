@@ -613,7 +613,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     }
     model = r.model || model;
     // 模型结果刚回来但令牌已作废：丢弃这次回复，不再解析工具调用、不再落盘
-    if (stopRequested(opts)) {
+    // 注意：这里只认物理令牌（isAborted），协作式 shouldStop 仍按老语义在轮次边界生效，
+    // 保证「本轮已执行的工具步骤」不被丢弃（可据此续跑）。
+    if (opts.isAborted?.()) {
       return done({
         ok: false,
         stopReason: "canceled",
