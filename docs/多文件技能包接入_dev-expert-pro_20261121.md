@@ -62,4 +62,49 @@
 1. **`scripts/*.py` 未接执行**：`skill_lookup.py` 需要沙箱调 Python 的通道（当前平台无 Python 工具白名单），本阶段只保证"资料可读"，不保证"脚本可跑"。硬塞执行器会引入新的越权面，需单独设计。
 2. **`hooks/` 未接**：30 个写入前检查（UTF-8、密钥扫描、SQL 注入、残留调试码…）属于"新执行层"，与现有 `security/gate.rs` 职责重叠，要合并而不是并行。
 3. **`@专题` 深链未做**：如 `@arkui` 现在挂 `arkui/index.md` + `quick-rules/_index.md`，再往下 40 份 API 明细按需读；留给"多轮按需续读"（需要模型可调 `read_skill_asset` 的自家网关通道，网页通道做不到）。
-4. **卡片展示**：扩展中心已能显示标题/版本/描述；`metadata.summary` 未解析（避免加字段动 `SkillMeta` 契约，收益低）。
+4. **卡片展示**：技能卡片能显示标题/版本/描述；`metadata.summary` 未解析（避免加字段动 `SkillMeta` 契约，收益低）。
+
+## 六、验收复跑（2026-11-21 09:55，读的是装机目录里的真包）
+
+### 1. 真包链路（Rust：`get_skills` → `list_skill_assets` → `read_skill_asset`）
+
+```
+[卡片] title=编程专家 Pro version=1.1.0 bytes=7646 packaged=true
+[资料] 共 153 个文件，md 112 个
+[资料] references/harmonyos.md -> 4026 B
+[资料] references/code-generation.md -> 15918 B
+[资料] references/execution-safety.md -> 35193 B
+[正文] references/harmonyos.md 前 220 字：
+# 鸿蒙 / ArkTS / ArkUI
+修改鸿蒙应用、排查编译或进行设备验证时读取。此页是工作指引，执行记录才是具体项目的通过证据。
+## 内置知识按问题读取
+| 编写/修改 ArkUI 页面、组件、状态、布局和导航 | [ArkUI 知识索引](harmonyos/arkui/index.md)…
+```
+
+标题来自 `metadata.displayName`、版本来自 `metadata.version`；153 个文件 / 112 份 md 是真实枚举结果——接入前 SKILL.md 那张路由表在平台侧全是死链，现在每一行都读得到。
+
+用例：`skills::tests::live_dev_expert_pro_package`（`#[ignore]`，跑法 `cargo test --lib -- --ignored --nocapture live_dev_expert_pro_package`）。
+
+### 2. 注入演练（前端真实 `skillMount.ts`，只把 IPC 读盘换成 fs 读同一个包）
+
+输入 `@harmonyos 帮我写个带列表的鸿蒙 ArkUI 页面`：
+
+```
+[SKILL] 技能包 dev-expert-pro 已就位（入口 3526 字）
+[SKILL] 检测到 专题=harmonyos，开始挂载资料
+[SKILL] 已挂载 references/harmonyos.md（1972B → 注入 908 字）
+```
+
+注入块 1794 字，结构 = 判定（`专题=harmonyos`）+ SKILL.md「执行原则与规则优先级」节选 + 鸿蒙正文节选 + 「资料使用铁律」（API 名/组件名/版本号必须来自资料原文，未覆盖写"未在资料中确认"）。
+
+输入 `@架构师 @coder 重构这块代码` → `检测到 角色=架构师`，挂 `references/karpathy-coding-guidelines.md`（7609B → 注入 908 字）。角色只取第一个命中的标签，coder 被忽略，这是 `planMount` 的既定语义。
+
+### 3. 界面截图与一处事实纠偏
+
+- `shot-main.png`：新构建 `web-to-exe.exe` 主界面（PID 23016）。
+- `shot-extension-hub.png`：扩展中心「已安装」11 项插件技能（LINTER / API / PROVIDER / SKILL / TOOLCHAIN）。
+- `shot-skill-dropdown.png`：技能选择下拉，可看到 `codebase-design`、`cpp-coding-standards`、`grilling`、`tdd`、`verification-loop` 等 `SKILL.md` 技能包已被识别。
+
+**纠偏**：扩展中心「已安装」是**插件注册表**，不是技能库——`dev-expert-pro` 不会出现在那里；它出现在技能选择下拉（按 id 排序，在 `cpp_qt` 之后），标题显示中文「编程专家 Pro」，版本号只在右键「技能说明」弹窗里出现。
+
+**截图受限（如实记录）**：本次桌面会话的截图面与真实窗口不在同一显示面（`PrintWindow` 能抓到窗口内容，但系统级鼠标/滚轮事件投递不到窗口），所以技能下拉滚不到 `dev-expert-pro` 所在的那几行、也做不了右键说明弹窗。因此卡片元信息与多文件读取改用上面第 1 段真包用例打印，而不是伪造截图。
