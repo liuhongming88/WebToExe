@@ -612,6 +612,17 @@ async function buildLocalFileContext(path: string): Promise<string> {
 const MAX_STREAM_CHARS = 20000;
 /** 开发者网关在 providers.json 中的固定 id（保存配置时覆盖，不影响其他供应商） */
 const GATEWAY_PROVIDER_ID = "dev-gateway";
+/** 内置免费池网关（Rust 内嵌，免 Key；端口被占时由 Rust 上浮后重写回 8787） */
+const FREE_POOL_BASE = "http://127.0.0.1:8787/v1";
+/** 用户自己那套「我的 API」记在这里：切回免费池再切回来时不用重填 */
+const LS_CUSTOM_GATEWAY = "webtoexe.devgateway.custom";
+
+/** 是不是指向本机免费池网关（空值也算：默认就是免费池） */
+function isFreePoolBase(base: string): boolean {
+  const b = base.trim().toLowerCase();
+  if (!b) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost):87\d\d/.test(b);
+}
 
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
@@ -777,6 +788,10 @@ export const useDevmodeStore = defineStore("devmode", {
       apiKey: "",
     },
   }),
+  getters: {
+    /** 当前线路是不是内置免费池（终端工具栏那枚 chip 用它显示 🐑 / 💰） */
+    onFreePool: (s): boolean => isFreePoolBase(s.gateway.baseUrl),
+  },
   actions: {
     setEnabled(on: boolean) {
       const wasOn = this.enabled;
@@ -1027,12 +1042,48 @@ export const useDevmodeStore = defineStore("devmode", {
         };
         await api.saveBrainConfig(next);
         this.gateway = { baseUrl, model, apiKey };
+        // 记住「我的 API」这一套：切回免费池再切回来时不用重填
+        if (!isFreePoolBase(baseUrl)) {
+          try {
+            localStorage.setItem(LS_CUSTOM_GATEWAY, JSON.stringify({ baseUrl, model, apiKey }));
+          } catch {
+            /* 隐私模式 / 存储禁用：只在本次会话内有效 */
+          }
+        }
         this.log("ok", `网关已保存：${baseUrl} · ${model}${apiKey ? " · 已带密钥" : ""}`);
         return true;
       } catch (e) {
         this.log("err", `保存网关失败：${errMsg(e)}`);
         return false;
       }
+    },
+    /**
+     * 一枚 chip 切线路：🐑 内置免费池 ⇄ 💰 我的 API。
+     * 切到「我的 API」但从来没配过 → 返回 false，由界面提示去「设置 → 极客保险箱」填 Base/Key。
+     */
+    async setRoute(free: boolean): Promise<boolean> {
+      if (free) {
+        this.gateway = { baseUrl: FREE_POOL_BASE, model: "auto", apiKey: "" };
+        const ok = await this.saveGateway();
+        if (ok) this.log("ok", "已切到内置免费池（免 Key）");
+        return ok;
+      }
+      let saved: { baseUrl?: string; model?: string; apiKey?: string } | null = null;
+      try {
+        const raw = localStorage.getItem(LS_CUSTOM_GATEWAY);
+        if (raw) saved = JSON.parse(raw);
+      } catch {
+        saved = null;
+      }
+      if (!saved?.baseUrl) return false;
+      this.gateway = {
+        baseUrl: String(saved.baseUrl),
+        model: String(saved.model ?? ""),
+        apiKey: String(saved.apiKey ?? ""),
+      };
+      const ok = await this.saveGateway();
+      if (ok) this.log("ok", "已切到我的 API");
+      return ok;
     },
     /**
      * 一次性把返回代码写进终端：网关本身已经一次性返回完整结果，之前 240 字/10ms

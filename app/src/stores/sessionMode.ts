@@ -14,12 +14,13 @@ export type SessionMode = "chat" | "build";
 const KEY = "webtoexe.sessionMode";
 
 /**
- * 默认 chat：新用户开机先落在「聊天」——网页（豆包）可见、首启引导正常出现。
- * 「编程」= 开发者终端（网页隐藏、API 默认走内置免费池），由用户点 💻 主动进入。
+ * 开机即终端：引导已完成后默认直接落在「开发者终端」（编程只有这一套，网页当插件点 💬 再开）。
+ * 首次安装（引导未完成）仍落聊天——引导卡与开发者模式互斥，先完成命名/项目再进终端。
  */
 function readMode(): SessionMode {
   try {
-    return localStorage.getItem(KEY) === "build" ? "build" : "chat";
+    if (localStorage.getItem("webtoexe.has_logged_in") !== "1") return "chat";
+    return "build";
   } catch {
     return "chat";
   }

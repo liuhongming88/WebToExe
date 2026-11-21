@@ -159,6 +159,30 @@ const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const menuOpen = ref(false);
 const skillOpen = ref(false);
+/**
+ * 🐑 免费池 ⇄ 💰 我的 API：一枚 chip 切线路。
+ * 切到「我的 API」但没配过 → 不硬切，直接告诉用户去哪儿填 Base/Key，避免请求打到空地址。
+ */
+async function toggleRoute() {
+  if (dev.busy) {
+    toast.push("任务执行中，等这一轮跑完再切线路", 3000);
+    return;
+  }
+  if (dev.onFreePool) {
+    const ok = await dev.setRoute(false);
+    if (!ok) {
+      toast.push(
+        "还没配「我的 API」：设置 → 极客保险箱 → 外脑网关，填 Base URL / Key / Model，再切回来",
+        5000,
+      );
+      return;
+    }
+    toast.push("已切到我的 API 💰（走你自己的 Key）", 3000);
+    return;
+  }
+  const ok = await dev.setRoute(true);
+  if (ok) toast.push("已切回内置免费池 🐑（免 Key）", 3000);
+}
 // 技能下拉的搜索与版本标签走共用口径（与控制坞同一套筛选规则）
 const { keyword: skillKeyword, filtered: skillFiltered } = useSkillPicker(
   computed(() => skills.list),
@@ -720,6 +744,19 @@ onUnmounted(() => {
           <div class="bar-left">
             <!-- 单图标模式切换：与浮动坞一致，一次只显示「专业 / 儿童」切换图标 -->
             <ModeSwitch class="dev-seg" tone="dark" variant="single" />
+            <!-- 🐑 免费池 ⇄ 💰 我的 API：一枚 chip 切线路，先看清在烧谁的钱 -->
+            <button
+              class="pill route-chip"
+              :class="{ free: dev.onFreePool }"
+              :title="
+                dev.onFreePool
+                  ? '当前：内置免费池（免 Key）· 点击切到我的 API'
+                  : '当前：我的 API（花自己的 Key）· 点击切回内置免费池'
+              "
+              @click.stop="toggleRoute"
+            >
+              {{ dev.onFreePool ? "🐑 免费池" : "💰 我的API" }}
+            </button>
             <button class="icon plus" :class="{ open: menuOpen }" title="更多：本次操作目标 / 全部允许 / 清空终端" @click.stop="menuOpen = !menuOpen">＋</button>
             <button class="pill skill-pill" :title="skillTip" @click.stop="toggleSkillOpen">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1270,6 +1307,20 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
+/* 🐑 免费池 ⇄ 💰 我的 API：绿色=白嫖，金色=花自己的钱，颜色本身就是状态 */
+.pill.route-chip { max-width: none; font-variant-numeric: tabular-nums; }
+.pill.route-chip.free {
+  background: rgba(52, 199, 123, 0.14);
+  border-color: rgba(52, 199, 123, 0.5);
+  color: #7fe3aa;
+}
+.pill.route-chip.free:hover { border-color: rgba(52, 199, 123, 0.8); color: #a8f0c6; }
+.pill.route-chip:not(.free) {
+  background: rgba(255, 196, 61, 0.12);
+  border-color: rgba(255, 196, 61, 0.5);
+  color: #ffd98a;
+}
+.pill.route-chip:not(.free):hover { border-color: rgba(255, 196, 61, 0.8); color: #ffe7b3; }
 .pill svg { flex-shrink: 0; opacity: 0.85; }
 .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 圆形发送 */
