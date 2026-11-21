@@ -34,11 +34,16 @@ onBeforeUnmount(() => void webchat.setToastOverlay(false));
   pointer-events: none;
 }
 .toast {
-  padding: 10px 22px; border-radius: 999px;
+  padding: 9px 20px; border-radius: 14px;
   background: var(--bg-elevated); color: var(--text-main);
   border: 1px solid var(--border-color);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-  font-size: 13px; white-space: pre-line;
+  font-size: 13px; line-height: 1.5; white-space: pre-line;
+  /* 收窄到中栏宽度量级，长文案换行不再横飘到代码框 */
+  max-width: min(460px, 86vw);
+  text-align: center;
+  word-break: break-word;
+  box-sizing: border-box;
   animation: toast-in 0.25s ease;
 }
 @keyframes toast-in {
