@@ -70,6 +70,16 @@ describe("💡 提示词直达 · 专业模式输入工具栏", () => {
     expect(at).toBeGreaterThan(-1);
     expect(src.slice(at, at + 200)).toContain("openPromptsHub()");
   });
+
+  it("组件已挂载时的请求必须有 watch 兜住（否则点了没反应）", () => {
+    const src = read(LAYOUT);
+    expect(src).toMatch(/watch\(\s*\(\) => layout\.pendingOpenPrompts/);
+    // watch 回调里也要先 consume 再开页，避免重复弹
+    const at = src.indexOf("() => layout.pendingOpenPrompts");
+    const body = src.slice(at, at + 260);
+    expect(body).toContain("consumeOpenPrompts()");
+    expect(body).toContain("openPromptsHub()");
+  });
 });
 
 describe("💡 提示词直达 · 扩展中心", () => {

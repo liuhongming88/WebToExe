@@ -110,6 +110,17 @@ async function openPromptsHub(origin?: string) {
   const from = origin || (kid.enabled ? "儿童模式" : dev.enabled ? "开发者模式" : "专业模式");
   extHubRef.value?.focusTab?.("prompts", from);
 }
+/**
+ * 💡 组件已挂载时的请求：控制坞（FloatingDock）点击只是置 store 标志，
+ * 而 onMounted 只在冷启动那一刻跑一次——不监听就只能"点了没反应"。
+ * 真实机验收抓到过这个哑火，别再改回去。
+ */
+watch(
+  () => layout.pendingOpenPrompts,
+  (pending) => {
+    if (pending && layout.consumeOpenPrompts()) void openPromptsHub();
+  }
+);
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
