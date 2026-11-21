@@ -2,6 +2,11 @@
 //!
 //! 设计说明：后台高频轮询线程已移除（会产生无意义的失败日志刷屏），
 //! 只保留手动兜底入口 `read_clipboard_code`。
+//!
+//! V9.0 蓝图功能③：恢复「后台剪贴板侦测」，但**用序列号探测替代轮询读取**——
+//! 每 2s 只调一次 `GetClipboardSequenceNumber()`（微秒级、永不失败、不 OpenClipboard），
+//! 序列号变化才真正读剪贴板，读失败/非文本/超长一律静默。彻底规避旧坑
+//! 「高频轮询 → OpenClipboard 失败 → 刷失败日志」。
 
 use crate::error::AppError;
 use clipboard_win::{formats, get_clipboard};
@@ -121,4 +126,150 @@ fn looks_like_cpp_strict(s: &str) -> bool {
         || s.contains("using namespace")
         || s.contains("cout <<")
         || s.contains("printf(")
+}
+
+// —— V9.0 功能③：后台剪贴板侦测（低频序列号探测 + 哈希去重 + 静默失败）——
+
+/// 剪贴板探测间隔：2 秒。这是「序列号探测」不是「读剪贴板轮询」，
+/// 开销约等于零（不 OpenClipboard、不产生失败日志），符合蓝图红线。
+const WATCH_POLL: Duration = Duration::from_secs(2);
+/// 单条剪贴板内容的最大字节数：超过直接忽略（静默），防止复制超大文本撑爆内存/日志。
+const WATCH_MAX_BYTES: usize = 1024 * 1024;
+/// 预览最多保留的字数（推给前端 / 落日志用，绝不传全文）。
+const WATCH_PREVIEW_CHARS: usize = 120;
+
+/// 剪贴板侦测事件（发给前端的载荷）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardWatchEvent {
+    /// `code` / `url` / `text`
+    pub kind: String,
+    /// 前 120 字预览
+    pub preview: String,
+    /// 文本字节数
+    pub bytes: usize,
+}
+
+/// 启动后台剪贴板侦测线程（在 `lib.rs::setup` 里调用一次）。
+///
+/// - 每 2s 探测一次序列号，只有变化才读内容，天然低频；
+/// - 内容哈希去重，同一内容反复复制只发一次；
+/// - 读失败 / 空 / 超长一律静默，**绝不写失败日志**（旧坑根因）；
+/// - 识别到「代码 / 网址 / 长文本」才 emit `clipboard-watch`，短文本不打扰。
+pub fn start_clipboard_watch(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        use tauri::Emitter;
+        let mut last_seq = unsafe {
+            windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
+        };
+        let mut last_hash: Option<u64> = None;
+        loop {
+            std::thread::sleep(WATCH_POLL);
+            let seq = unsafe {
+                windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
+            };
+            if seq == last_seq {
+                continue; // 序列号没变：剪贴板没更新
+            }
+            last_seq = seq;
+            // 静默失败：读不到就跳过这一拍，等下一次变化
+            let Ok(text) = read_text() else { continue };
+            if text.is_empty() || text.len() > WATCH_MAX_BYTES {
+                continue;
+            }
+            let h = hash_text(&text);
+            if last_hash == Some(h) {
+                continue; // 内容没变（不同程序重复写入同内容）
+            }
+            last_hash = Some(h);
+            let Some(kind) = classify(&text) else {
+                continue; // 不关注的内容（短文本等）
+            };
+            let preview: String = text.chars().take(WATCH_PREVIEW_CHARS).collect();
+            let payload = ClipboardWatchEvent {
+                kind: kind.to_string(),
+                bytes: text.len(),
+                preview,
+            };
+            // emit 失败只吞不报：前端有没有监听器都不影响主流程
+            let _ = app.emit("clipboard-watch", payload);
+        }
+    });
+}
+
+/// 内容哈希：进程内去重用（非跨进程/跨重启，够用；M2 再考虑落盘去重）。
+fn hash_text(s: &str) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// 轻量内容分类（M1 只做文本三类，图片/OCR 属 M2）：
+/// - 网址：http/https 开头
+/// - 代码：含常见代码特征
+/// - 长文本：≥ 80 字
+/// 其余（短文本）不关注。
+fn classify(text: &str) -> Option<&'static str> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return Some("url");
+    }
+    if looks_like_code(t) {
+        return Some("code");
+    }
+    if t.chars().count() >= 80 {
+        return Some("text");
+    }
+    None
+}
+
+/// 宽松代码特征（覆盖 C/C++/Python/JS/Rust/Go 常见片段，不追求精确，M2 再细分）。
+fn looks_like_code(s: &str) -> bool {
+    s.contains("#include")
+        || s.contains("int main")
+        || s.contains("std::")
+        || s.contains("using namespace")
+        || s.contains("def ")
+        || s.contains("import ")
+        || s.contains("function ")
+        || s.contains("const ")
+        || s.contains("=>")
+        || (s.contains('{') && s.contains('}'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_url_code_text_and_ignore_short() {
+        assert_eq!(classify("https://example.com/a?b=1"), Some("url"));
+        assert_eq!(classify("#include <cstdio>\nint main(){}"), Some("code"));
+        assert_eq!(classify("def f():\n    return 1"), Some("code"));
+        assert_eq!(classify("这是一段足够长的普通文本，用来测试剪贴板侦测里长文本分类的阈值是否生效，需要超过八十个字符才能被判定为 text，所以这里多写一点。"), Some("text"));
+        assert_eq!(classify("hello"), None); // 短文本不关注
+        assert_eq!(classify("   "), None);
+    }
+
+    #[test]
+    fn hash_is_stable_and_different_for_different_content() {
+        let a = hash_text("same content");
+        let b = hash_text("same content");
+        assert_eq!(a, b, "同内容哈希必须稳定，否则去重失效");
+        // 不同内容原则上不同哈希（DefaultHasher 无碰撞保证，但这两组几乎不会撞）
+        assert_ne!(hash_text("content A"), hash_text("content B"));
+    }
+
+    #[test]
+    fn code_detector_covers_common_languages() {
+        assert!(looks_like_code("int main(){ return 0; }"));
+        assert!(looks_like_code("const x = () => 1"));
+        assert!(looks_like_code("fn main() { println!(); }"));
+        assert!(!looks_like_code("这是一段中文说明，没有代码特征。"));
+    }
 }

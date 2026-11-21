@@ -780,6 +780,9 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            // V9.0 蓝图功能③：后台剪贴板侦测（低频序列号探测 + 哈希去重 + 静默失败）。
+            // setup 阶段启动一次独立线程，绝不阻塞启动；前端通过 `clipboard-watch` 事件接收。
+            crate::clipboard_watch::start_clipboard_watch(app.handle().clone());
             Ok(())
         })
         // 关闭窗口：空闲时正常退出；有构建/安装任务在跑时才隐藏到托盘，避免误杀流程
