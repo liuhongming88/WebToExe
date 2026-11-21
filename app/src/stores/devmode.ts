@@ -647,6 +647,20 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
  */
 let streamRaw = "";
 let streamVisibleLen = 0;
+/** 已经打印到终端的计划步骤数（`⇒ 计划：…` 只加不减，保证终端一直有东西在往外冒） */
+let planStepsPrinted = 0;
+
+/** 从（可能还没闭合的）plan 围栏里抽出已到达的 steps[].title（解转义后） */
+function planStepTitles(raw: string): string[] {
+  if (!raw.includes("```plan")) return [];
+  const out: string[] = [];
+  const re = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw))) {
+    out.push(m[1].replace(/\\(["\\/])/g, "$1").replace(/\\n/g, " ").trim());
+  }
+  return out.filter(Boolean);
+}
 
 /** 去掉 ```plan … ``` 围栏（含未闭合到文末的情况）：协议块不进终端，正文照常流 */
 function stripPlanFences(raw: string): string {
@@ -947,6 +961,7 @@ export const useDevmodeStore = defineStore("devmode", {
       pendingBuf = "";
       streamRaw = "";
       streamVisibleLen = 0;
+      planStepsPrinted = 0;
       this.lines = [];
       this.lineSeq = 0;
       this.streamIndex = -1;
@@ -1046,8 +1061,24 @@ export const useDevmodeStore = defineStore("devmode", {
       // 先落到「本轮原始全文」，再按可见快照算增量：```plan 围栏会被剔掉，
       // 围栏内这段时间终端不动（不是卡死，是正在思考），闭合后正文立刻接上继续滚。
       streamRaw += text;
+      // 但「正在思考」也不能一声不响：计划步骤一到就逐条打印，终端始终在往外冒字。
+      const titles = planStepTitles(streamRaw);
+      while (planStepsPrinted < titles.length) {
+        const t = titles[planStepsPrinted];
+        pendingBuf += `\n⇒ 计划 ${planStepsPrinted + 1}：${t}`;
+        planStepsPrinted++;
+      }
       const visible = stripPlanFences(streamRaw);
-      if (visible.length <= streamVisibleLen) return;
+      if (visible.length <= streamVisibleLen) {
+        // 计划阶段只有步骤在长：仍要把增量冲出去，否则要等到正文才刷屏
+        if (pendingBuf && flushTimer === null) {
+          flushTimer = setTimeout(() => {
+            flushTimer = null;
+            flushStreamPending(this);
+          }, STREAM_FLUSH_MS);
+        }
+        return;
+      }
       pendingBuf += visible.slice(streamVisibleLen);
       streamVisibleLen = visible.length;
       if (flushTimer !== null) return;
@@ -1061,6 +1092,7 @@ export const useDevmodeStore = defineStore("devmode", {
       flushStreamPending(this);
       streamRaw = "";
       streamVisibleLen = 0;
+      planStepsPrinted = 0;
       this.streamIndex = -1;
       this.streamCount = 0;
     },

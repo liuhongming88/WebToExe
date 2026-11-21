@@ -71,11 +71,28 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(dev.streamIndex).toBe(-1);
   });
 
+  it("计划阶段也要有东西往外冒：plan 里的 step 标题逐条打印", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream('```plan\n{"version":1,"steps":[{"id":"s1","title":"读取入口"');
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toContain("⇒ 计划 1：读取入口");
+    dev.appendStream(',{"id":"s2","title":"写计算器"}');
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text).toContain("⇒ 计划 2：写计算器");
+    // 同一条标题重复到达不重复打印
+    dev.appendStream(']}');
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[0].text.match(/⇒ 计划/g)?.length).toBe(2);
+  });
+
   it("计划围栏不进终端；代码本体（code=true）绕过围栏过滤直接滚出来", () => {
     const dev = useDevmodeStore();
+    dev.beginStreamTurn();
     // 第一轮：模型先吐协议计划（围栏未闭合时终端不显示）
     dev.appendStream("```plan\n{\"steps\":[");
     vi.advanceTimersByTime(150);
+    // 协议 JSON 不进终端（此时还没有 step 标题，什么都不该滚动）
     expect(dev.lines.length).toBe(0);
     // 计划闭合 + 正文：只有正文可见
     dev.appendStream("]}\n```\n正在生成计算器");
