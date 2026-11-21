@@ -71,4 +71,15 @@ describe("首启登录引导", () => {
     expect(wrapper.find(".onboard").exists()).toBe(false);
     expect(switchSite).not.toHaveBeenCalled();
   });
+
+  // 2026-11-21 口径：登录可选，免账号也能用免费池 + L6 主脑开工
+  it("「跳过，先用免费池」直接完成，且不切站点", async () => {
+    const { wrapper, switchSite } = await mountOverlay();
+    await wrapper.find("button.skip").trigger("click");
+    await flushPromises();
+    expect(switchSite).not.toHaveBeenCalled();
+    expect(wrapper.find(".onboard").exists()).toBe(false);
+    expect(localStorage.getItem(LS_KEY)).toBe("1");
+    expect(useToastStore().items.map((t) => t.text).join(" ")).toContain("已跳过网页登录");
+  });
 });

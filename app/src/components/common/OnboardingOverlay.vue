@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // 首次启动智能引导蒙层：只盖住右侧代码区（中间 AI 网页必须露出，否则没法登录）。
-// 三段式登录：打开软件默认停在豆包（DeepSeek 网页端已限流）→ 按钮「登录千问」→
-// 按钮「登录 DeepSeek」→ 「登录完成」→ 蒙层消失并弹出欢迎提示。
+// 三段式登录：打开软件默认停在豆包（语音首选）→「千问」→「DeepSeek」→「登录完成」→
+// 蒙层消失并弹出欢迎提示。2026-11-21 口径更新：登录是**可选**的，多站点只为让主脑多了几条
+// 可用通道（各站点强项不同）；不想登账号的人可直接「跳过，先用免费池」，靠内置免费算力 +
+// L6 主脑照样开工，之后随时从控制坞「⋯更多」补登。
 //
 // V8.0 全局状态管理：visible 不再由组件本地 ref 判定，改读 layout.onboardVisible
 // （全局），且必须与开发者模式互斥——dev.enabled 时绝不渲染，避免引导卡片与
@@ -49,9 +51,9 @@ const PLATFORM_OPTIONS = [
 ] as const;
 
 const STEPS = [
-  { id: "doubao", name: "豆包" },
-  { id: "tongyi", name: "千问" },
-  { id: "deepseek", name: "DeepSeek" },
+  { id: "doubao", name: "豆包", role: "日常对话 · 语音首选" },
+  { id: "tongyi", name: "千问", role: "前端样式 · 交互原型" },
+  { id: "deepseek", name: "DeepSeek", role: "复杂逻辑 · C++ 主生成" },
 ] as const;
 
 const layout = useLayoutStore();
@@ -201,6 +203,23 @@ async function next() {
   await webchat.attach();
   toast.push("登录完成，奇思妙想和愿望我都可以帮你实现！", 6000);
 }
+
+/** 跳过网页登录：不切站点、不要求账号，直接带着免费池 + L6 主脑开工。
+ *  画像/命名照存（推荐与环境检测仍有用），只是不做三站点登录这一步。 */
+async function skipLogin() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    saveAgentName();
+    await saveProfile();
+    layout.markOnboardDone();
+    theme.refresh();
+    await webchat.attach();
+    toast.push("已跳过网页登录：先用免费算力池开工，随时可在控制坞「⋯更多」里登录", 6000);
+  } finally {
+    busy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -271,15 +290,19 @@ async function next() {
       </div>
       <p class="tip">
         <template v-if="stepIndex === 0">
-          请先在中间登录 <b>{{ current.name }}</b>（默认已打开）<br />
-          完成后点下方按钮，继续设置千问与 DeepSeek
+          中间已打开 <b>{{ current.name }}</b>（{{ current.role }}）<br />
+          登录是<b>可选</b>的：现在不登也能用免费算力池 + L6 主脑开工<br />
+          想全用上，继续登千问与 DeepSeek（三站点可随时在控制坞「⋯更多」切换）
         </template>
         <template v-else>
-          中间网页已切换到 <b>{{ current.name }}</b> 登录页<br />
-          完成登录后继续下一步
+          中间已切换到 <b>{{ current.name }}</b>（{{ current.role }}）<br />
+          登完点下一步；不想登就点「跳过，先用免费池」
         </template>
       </p>
-      <button class="done" :disabled="busy" @click="next">{{ buttonText }}</button>
+      <div class="btn-row">
+        <button class="done" :disabled="busy" @click="next">{{ buttonText }}</button>
+        <button class="skip" :disabled="busy" @click="skipLogin">跳过，先用免费池</button>
+      </div>
     </div>
   </div>
 </template>
@@ -339,8 +362,9 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 .detect-label { font-size: 13px; color: var(--text-main); font-weight: 600; }
 .detect-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
 .detect-advice { font-size: 11.5px; color: #fbbf24; margin-top: 4px; }
-.tip { margin: 0 0 24px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
+.tip { margin: 0 0 20px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
 .tip b { color: var(--text-main); }
+.btn-row { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }
 .done {
   padding: 12px 36px; border: none; border-radius: 999px; cursor: pointer;
   font-size: 15px; font-weight: 700; color: #fff;
@@ -350,4 +374,14 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 }
 .done:hover { transform: scale(1.05); }
 .done:disabled { opacity: 0.6; cursor: wait; transform: none; }
+/* 跳过登录：给不想登账号的人留条直线通路（免费池 + L6 主脑照样能开工） */
+.skip {
+  padding: 11px 20px; border-radius: 999px; cursor: pointer;
+  font-size: 13px; font-weight: 600;
+  color: var(--text-muted); background: transparent;
+  border: 1px dashed var(--border-color);
+  transition: color 0.15s, border-color 0.15s;
+}
+.skip:hover { color: var(--text-main); border-color: var(--accent); }
+.skip:disabled { opacity: 0.6; cursor: wait; }
 </style>
