@@ -27,6 +27,7 @@ import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
+import SiteManager from "../webchat/SiteManager.vue";
 import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
 import { DOCK_FIT_MAX, dockOverflows, measureDock, type DockBox } from "../../utils/dockFit";
 
@@ -45,24 +46,9 @@ const taskStore = useTaskStore();
 const pluginStore = usePluginStore();
 const dev = useDevmodeStore();
 
-/** 🐑 免费池 ⇄ 💰 我的 API：终端态才出现的一枚图标，绿=白嫖、金=花自己的钱 */
-async function toggleRoute() {
-  if (dev.busy) {
-    toast.push("任务执行中，跑完再切", 2200);
-    return;
-  }
-  if (dev.onFreePool) {
-    const ok = await dev.setRoute(false);
-    if (!ok) {
-      toast.push("先配外脑网关（设置 → 极客保险箱）", 3000);
-      return;
-    }
-    toast.push("已切到我的 API 💰", 1800);
-    return;
-  }
-  const ok = await dev.setRoute(true);
-  if (ok) toast.push("已切回免费池 🐑", 1800);
-}
+/** 🌐 网页站点管理面板（常驻按钮直接打开，不再只能从「⋯」里翻） */
+const siteOpen = ref(false);
+
 const desktop = "__TAURI_INTERNALS__" in window;
 
 // —— 控制坞自适应收缩（宽窗口全显示；窗口/中栏变窄时，把放不下的图标动态收进「⋯更多」） ——
@@ -424,74 +410,15 @@ function useInfoSkill() {
   infoOpen.value = false;
 }
 
-// —— 更多：切换站点 / 刷新网页 / 选图 / 发现技能 / 自定义指令 ——
+// —— 更多：刷新网页 / 选图 / 发现技能 / 自定义指令 ——
+// 站点切换、添加、删除已整体搬进 SiteManager（坞上 🌐 常驻按钮直接打开），
+// 「⋯」里只留一条指路项，不再把一整段站点列表塞进三点菜单。
 const moreOpen = ref(false);
 /** 自定义指令弹窗（由控制坞「更多」菜单打开） */
 const macroOpen = ref(false);
 /** Craft 像素裁图面板（由控制坞「更多」菜单打开） */
 const craftOpen = ref(false);
-async function pickSite(siteId: string) {
-  moreOpen.value = false;
-  agent.pinSite(siteId);
-  if (siteId) {
-    const err = await webchat.switchSite(siteId);
-    if (err) toast.push(`切换站点失败：${err}`);
-  }
-}
 
-/** 一键添加网页：输入网址 → 注册自定义站点 → 自动挂到中栏并设为当前模型 */
-const addSiteUrl = ref("");
-const addSiteBusy = ref(false);
-async function addSite() {
-  if (addSiteBusy.value) return;
-  if (!addSiteUrl.value.trim()) {
-    toast.push("请先输入网页网址");
-    return;
-  }
-  addSiteBusy.value = true;
-  try {
-    const err = await webchat.addSite(addSiteUrl.value);
-    if (err) {
-      toast.push(`添加网页失败：${err}`);
-      return;
-    }
-    addSiteUrl.value = "";
-    agent.pinSite(webchat.currentSite);
-    moreOpen.value = false;
-    toast.push(`已添加并切换到 ${webchat.currentSiteName}`);
-  } finally {
-    addSiteBusy.value = false;
-  }
-}
-
-/** 删除站点：自定义站点真删除；内置站点（DeepSeek/豆包/通义）本地隐藏，可一键恢复 */
-const deleteBusy = ref<string | null>(null);
-async function doDelete(s: { id: string; name: string; isCustom?: boolean }) {
-  const tip = s.isCustom
-    ? `确定删除自定义站点「${s.name}」吗？`
-    : `确定删除内置站点「${s.name}」吗？\n删除后不再出现在模型列表，可随时点「恢复已隐藏站点」。`;
-  if (!confirm(tip)) return;
-  deleteBusy.value = s.id;
-  try {
-    const err = await webchat.hideSite(s.id);
-    if (err) {
-      toast.push(`删除失败：${err}`);
-      return;
-    }
-    if (agent.pinnedSite === s.id) agent.pinSite("");
-    toast.push(`已删除 ${s.name}`);
-    moreOpen.value = false; // 删除完成自动关面板
-  } finally {
-    deleteBusy.value = null;
-  }
-}
-
-/** 恢复所有被隐藏的内置站点 */
-async function restoreSites() {
-  await webchat.restoreHiddenSites();
-  toast.push("已恢复被隐藏的内置站点");
-  moreOpen.value = false;
-}
 function reload() {
   moreOpen.value = false;
   void webchat.reload();
@@ -528,6 +455,7 @@ const menuOpen = computed(
   () =>
     skillOpen.value ||
     moreOpen.value ||
+    siteOpen.value ||
     listening.value ||
     macroOpen.value ||
     infoOpen.value ||
@@ -544,6 +472,7 @@ watch(menuOpen, (open) => {
 function onDocClick() {
   skillOpen.value = false;
   moreOpen.value = false;
+  siteOpen.value = false;
 }
 /** Esc 关闭技能说明弹窗 */
 function onKeydown(e: KeyboardEvent) {
@@ -587,7 +516,10 @@ onUnmounted(() => {
       </span>
       <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()">✕</button>
     </div>
-    <!-- 语音 -->
+    <!-- 语音 / 截屏：只在「没有 composer」的网页对话态出现。
+         开发者终端自带 🎤📷（就在输入框里），坞里再放一份就是同一行两个话筒两个相机，
+         用户反馈「下面气泡重复、还占宽度」——收一份走。 -->
+    <template v-if="!dev.enabled">
     <button
       class="dk-btn"
       :class="{ listening }"
@@ -606,6 +538,7 @@ onUnmounted(() => {
         <circle cx="12" cy="13" r="3.5" />
       </svg>
     </button>
+    </template>
     <span class="dk-sep"></span>
     <!-- 自动编译：只在编程模式出现（聊天不编译） -->
     <button
@@ -693,25 +626,26 @@ onUnmounted(() => {
     >
       <span class="dk-prompt-emoji" aria-hidden="true">💡</span>
     </button>
-    <!-- 🐑 免费池 ⇄ 💰 我的 API：只在终端态出现，一枚图标（绿=白嫖 / 金=花自己的钱） -->
-    <button
-      v-if="dev.enabled && fitLevel < 2"
-      class="dk-btn route-chip"
-      :class="{ free: dev.onFreePool }"
-      :title="
-        dev.onFreePool
-          ? '🐑 当前走内置免费池（免 Key）· 点击切到我的 API'
-          : '💰 当前走我的 API（花自己的 Key）· 点击切回内置免费池'
-      "
-      :aria-label="dev.onFreePool ? '当前：免费池，点击切换' : '当前：我的 API，点击切换'"
-      @click.stop="toggleRoute"
-    >
-      {{ dev.onFreePool ? "🐑" : "💰" }}
-    </button>
+    <!-- 🐑 免费池 ⇄ 💰 我的 API 已搬进开发者终端输入框（那颗属于「这次烧谁的钱」，
+         跟发送按钮同一层决策）；坞里不再重复，避免中栏一变窄就被收进⋯。 -->
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
          专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标。
          中栏窄到放不下时收进「更多」（fitLevel≥1，那里给三段式分段切换） -->
     <ModeSwitch v-if="fitLevel < 1" class="dock-seg" variant="single" />
+    <!-- 🌐 网页 AI 站点：常驻、不参与收缩。添加 / 删除 / 恢复站点都在这里，
+         用户不想用豆包时可以随时换成别的网页 AI，不用去「⋯」里翻。 -->
+    <div class="dk-wrap">
+      <button
+        class="dk-btn site"
+        :class="{ open: siteOpen }"
+        title="🌐 网页 AI 站点：切换 / 添加 / 删除（不想用豆包就换别的）"
+        aria-label="网页 AI 站点管理"
+        @click.stop="siteOpen = !siteOpen; moreOpen = false"
+      >
+        <span class="dk-site-emoji" aria-hidden="true">🌐</span>
+      </button>
+      <SiteManager v-if="siteOpen" @close="siteOpen = false" />
+    </div>
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
@@ -780,52 +714,9 @@ onUnmounted(() => {
           🎯 本次操作目标（目录 / 文件分析）
         </button>
         <div v-if="dev.enabled" class="dk-pop-sep"></div>
-        <div class="dk-pop-head">切换网页模型 · 当前 {{ webchat.currentSiteName }}</div>
-        <button class="dk-pop-item" :class="{ active: !agent.pinnedSite }" @click="pickSite('')">Auto（智能路由）</button>
-        <div
-          v-for="s in webchat.sites"
-          :key="s.id"
-          class="dk-pop-item-wrap"
-        >
-          <button
-            class="dk-pop-item"
-            :class="{ active: webchat.currentSite === s.id, custom: s.isCustom }"
-            @click="pickSite(s.id)"
-          >
-            <span class="dk-pop-item-name">{{ s.name }}</span>
-            <span v-if="s.isCustom" class="dk-pop-tag tag-custom">自定义</span>
-          </button>
-          <button
-            class="dk-pop-del"
-            :title="`删除站点：${s.name}`"
-            :disabled="deleteBusy === s.id"
-            @click.stop="doDelete(s)"
-          >
-            {{ deleteBusy === s.id ? "..." : "✕" }}
-          </button>
-        </div>
-        <button
-          v-if="webchat.hiddenSites.length"
-          class="dk-pop-item"
-          @click="restoreSites"
-        >
-          ♻️ 恢复已隐藏的内置站点（{{ webchat.hiddenSites.length }}）
+        <button class="dk-pop-item" @click.stop="siteOpen = true; moreOpen = false">
+          🌐 网页 AI 站点（切换 / 添加 / 删除）· 当前 {{ webchat.currentSiteName }}
         </button>
-        <div class="dk-pop-sep"></div>
-        <div class="dk-pop-head">一键添加网页</div>
-        <div class="dk-addsite">
-          <input
-            v-model="addSiteUrl"
-            class="dk-addsite-input"
-            type="text"
-            placeholder="粘贴网址，如 chat.moonshot.cn"
-            :disabled="addSiteBusy"
-            @keydown.enter.prevent="addSite"
-          />
-          <button class="dk-addsite-btn" :disabled="addSiteBusy" @click="addSite">
-            {{ addSiteBusy ? "添加中…" : "＋ 添加" }}
-          </button>
-        </div>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">技能与快捷指令</div>
         <button class="dk-pop-item" @click="openDiscover">🧩 发现技能</button>
@@ -1002,16 +893,9 @@ onUnmounted(() => {
   background: transparent; color: var(--accent);
   transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
 }
-/* 🐑 免费池 / 💰 我的 API：绿色=免 Key 白嫖，金色=花自己的 Key，颜色就是状态 */
-.dk-btn.route-chip { font-size: 16px; line-height: 1; }
-.dk-btn.route-chip.free {
-  background: rgba(52, 199, 123, 0.14);
-  border-color: rgba(52, 199, 123, 0.5);
-}
-.dk-btn.route-chip:not(.free) {
-  background: rgba(255, 196, 61, 0.12);
-  border-color: rgba(255, 196, 61, 0.5);
-}
+/* 🌐 网页 AI 站点：常驻入口（不参与 fitLevel 收缩），青色微光和技能/提示词区分 */
+.dk-site-emoji { font-size: 15px; line-height: 1; }
+.dk-btn.site:hover:not(:disabled) { color: #8fd8ff; }
 :global(:root[data-theme="light"]) .dk-btn { color: #2a6dd4; }
 /* 悬停：出现极细蓝虚线圆环 + 呼吸灯效果（边框亮度与光晕脉动） */
 .dk-btn:hover:not(:disabled) {
@@ -1089,39 +973,8 @@ onUnmounted(() => {
 }
 .dk-pop-item:hover { background: var(--bg-panel); }
 .dk-pop-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
-.dk-pop-item-wrap { display: flex; align-items: center; gap: 2px; }
-.dk-pop-item-wrap .dk-pop-item { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; }
-.dk-pop-item.custom { background: rgba(110, 168, 254, 0.05); }
-.dk-pop-item.custom:hover { background: rgba(110, 168, 254, 0.12); }
-.dk-pop-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.dk-pop-tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; flex-shrink: 0; }
-.tag-custom { background: rgba(110, 168, 254, 0.12); color: var(--accent); }
-.dk-pop-del {
-  flex-shrink: 0; width: 22px; height: 22px; border-radius: 4px; border: none;
-  background: transparent; color: #9a9a9a; font-size: 13px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  transition: all 0.15s;
-}
-.dk-pop-del:hover:not(:disabled) { background: rgba(255, 80, 80, 0.2); color: #ff6b6b; }
-.dk-pop-del:disabled { opacity: 0.4; cursor: not-allowed; }
+/* 站点列表 / 一键添加网页的样式已随功能搬到 SiteManager.vue（那份自带样式，不在这里留空壳） */
 .dk-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
-/* 一键添加网页：网址输入 + 添加按钮 */
-.dk-addsite { display: flex; gap: 6px; padding: 2px 6px 4px; }
-.dk-addsite-input {
-  flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px;
-  border-radius: 5px; border: 1px solid var(--border-color);
-  background: var(--bg-panel); color: var(--text-main); outline: none;
-}
-.dk-addsite-input:focus { border-color: var(--accent); }
-.dk-addsite-input:disabled { opacity: 0.6; }
-.dk-addsite-btn {
-  flex-shrink: 0; padding: 6px 10px; font-size: 12px; cursor: pointer;
-  border-radius: 5px; border: 1px solid var(--border-color);
-  background: rgba(110, 168, 254, 0.14); color: var(--accent);
-  white-space: nowrap;
-}
-.dk-addsite-btn:hover:not(:disabled) { border-color: var(--accent); }
-.dk-addsite-btn:disabled { opacity: 0.6; cursor: default; }
 /* 二级展开项（分任务 / 接口注入的子列表）与空态、元信息 */
 .dk-pop-item.sub { padding-left: 22px; font-size: 12px; }
 .dk-pop-empty { padding: 7px 10px 9px; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }

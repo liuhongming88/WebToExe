@@ -26,9 +26,33 @@ import { api, errMsg } from "../../api/invoke";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import ModeSwitch from "../common/ModeSwitch.vue";
 
 /** 🎁 福利图标 → 扩展中心【Token 福利】Tab；💡 提示词图标 → 扩展中心【提示词】Tab */
 const emit = defineEmits<{ "open-welfare": []; "open-prompts": [] }>();
+
+/**
+ * 🐑 免费池 ⇄ 💰 我的 API：对话框里常驻一枚，绿色=白嫖、金色=花自己的钱。
+ * 以前只挂在底部悬浮坞上——中栏一变窄，坞就会把这颗按「次要」收进⋯，用户就找不到切换入口了。
+ * 放进 composer 的意义：它属于「这次生成烧谁的钱」，跟发送按钮是同一层决策，不该被布局收缩掉。
+ */
+async function toggleRoute() {
+  if (dev.busy) {
+    toast.push("任务执行中，跑完再切", 2200);
+    return;
+  }
+  if (dev.onFreePool) {
+    const ok = await dev.setRoute(false);
+    if (!ok) {
+      toast.push("先配外脑网关（设置 → 极客保险箱）", 3000);
+      return;
+    }
+    toast.push("已切到我的 API 💰", 1800);
+    return;
+  }
+  const ok = await dev.setRoute(true);
+  if (ok) toast.push("已切回免费池 🐑", 1800);
+}
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
 for (const [name, lang] of Object.entries({ cpp, c, python, javascript, typescript, json, bash, xml, css, rust })) {
@@ -883,7 +907,22 @@ onUnmounted(() => {
         />
         <div class="bar">
           <div class="bar-left">
-            <!-- 对话框只留三颗：话筒 / 截图 / 发送。模式、线路、技能、提示词、福利全部收进底部悬浮岛 -->
+            <!-- 常驻四颗：儿童 👦 / 线路 🐑💰 / 话筒 / 截图。
+                 这四颗是「这次怎么跑」的核心开关，不进底部悬浮坞、也不进 ⋯ 菜单——
+                 坞会随中栏变窄把它们收起来，用户就以为按钮丢了。 -->
+            <ModeSwitch class="dev-seg" tone="dark" variant="single" />
+            <button
+              class="pill route-chip"
+              :class="{ free: dev.onFreePool }"
+              :title="
+                dev.onFreePool
+                  ? '当前：内置免费池（免 Key）· 点击切到我的 API'
+                  : '当前：我的 API（花自己的 Key）· 点击切回内置免费池'
+              "
+              @click.stop="toggleRoute"
+            >
+              {{ dev.onFreePool ? "🐑 免费" : "💰 我的API" }}
+            </button>
             <button
               class="icon mic"
               :class="{ active: listening }"
@@ -1457,12 +1496,17 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
-/* 🐑 免费池 ⇄ 💰 我的 API：只留一枚图标（36px 圆胶囊），绿色=白嫖，金色=花自己的钱 */
+/* 🐑 免费池 ⇄ 💰 我的 API：图标 + 两字状态（🐑 免费 / 💰 我的），
+   绿色=白嫖、金色=花自己的钱。宽度跟文字自适应，不能做成 34px 死宽——那会把「我的」挤到只剩一个字。 */
 .pill.route-chip {
   max-width: none;
-  width: 34px; padding: 0;
+  width: auto;
+  flex-shrink: 0;
+  padding: 0 10px;
+  gap: 4px;
+  white-space: nowrap;
   justify-content: center;
-  font-size: 14px;
+  font-size: 12px;
 }
 .pill.route-chip.free {
   background: rgba(52, 199, 123, 0.14);

@@ -257,6 +257,7 @@ onUnmounted(() => {
 
 /* 画面区吃掉顶栏以外的全部空间；视频按中间板块宽度自适应，高度等比放大，超出部分裁掉 */
 .video-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -268,10 +269,13 @@ onUnmounted(() => {
 }
 .window-video {
   display: block;
+  /* 用户定的口径：以「中栏宽度」为准铺满，画面等比放大；上下超出的部分直接裁掉。
+     不能用 object-fit:cover——cover 在竖长容器里会改按高度缩放，反而把画面左右裁掉
+     （真机截图里品牌字被切掉就是这个原因）。width:100% + height:auto 才是按宽度缩放。 */
   width: 100%;
-  height: 100%;
-  /* 中栏是竖长条：按 contain 完整显示整帧，只在中栏内留上下黑边，不裁掉画面内容 */
-  object-fit: contain;
+  height: auto;
+  max-height: none;
+  object-fit: fill;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }

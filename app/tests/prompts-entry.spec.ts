@@ -17,14 +17,16 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("对话框只留话筒/截图/发送，💡 已收进底部悬浮岛", () => {
+  it("对话框常驻 👦/线路/话筒/截图，💡 仍在悬浮岛", () => {
     const src = read(DEV);
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
     expect(leftStart).toBeGreaterThan(-1);
     expect(rightStart).toBeGreaterThan(leftStart);
     const barLeft = src.slice(leftStart, rightStart);
-    // 对话框：(话筒 + 截图) 两枚图标，工具全在坞里
+    // 对话框：儿童模式 + 线路 + 话筒 + 截图 四颗常驻（坞会收缩，这四颗不能被收走）
+    expect(barLeft).toContain('class="dev-seg"');
+    expect(barLeft).toContain('class="pill route-chip"');
     expect(barLeft).toContain('class="icon mic"');
     expect(barLeft).toContain('class="icon shot"');
     expect(barLeft).not.toContain('class="icon prompt"');
