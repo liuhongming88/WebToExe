@@ -348,6 +348,8 @@ pub fn run() {
             // L6 开关与账本（设置页「循环内核」卡片用）
             commands::kernel::kernel_set_enabled,
             commands::kernel::kernel_ledger_recent,
+            // V9.0 圆桌讨论日志落盘：审查员/主脑/判负 三条发言结构化追加 JSONL。
+            commands::debate::debate_log_append,
             commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,

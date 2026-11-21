@@ -142,6 +142,33 @@ export type AgentPhase =
 const MAX_ROUNDS = 4;
 
 /**
+ * V9.0 圆桌讨论日志落盘：把辩论发言结构化追加到 `debate.jsonl`。
+ * 失败静默——日志只是复盘佐证，绝不能因为写盘失败打断辩论主流程。
+ */
+function logDebate(rec: {
+  source: "reviewer" | "main" | "verdict";
+  speaker: string;
+  round: number;
+  viewpoint: string;
+  conclusion: string;
+  divergence?: string;
+}): void {
+  void api
+    .debateLogAppend({
+      source: rec.source,
+      speaker: rec.speaker,
+      round: rec.round,
+      viewpoint: rec.viewpoint,
+      conclusion: rec.conclusion,
+      divergence: rec.divergence ?? "",
+      project: useProjectStore().root ?? "",
+    })
+    .catch(() => {
+      /* 日志落盘失败不打断主流程 */
+    });
+}
+
+/**
  * Self-Improving 级别一：从工具循环 steps 提取「最终修复动作」摘要。
  * 只取成功执行的 apply_patch（补丁）/ write_file（整写）概况，供后台反思总结引用。
  */
@@ -6193,6 +6220,13 @@ export const useAgentStore = defineStore("agent", {
             `超过最大辩论轮数（${this.debateMaxRounds} 轮），编译仍失败，请手动介入。`,
             "err",
           );
+          logDebate({
+            source: "verdict",
+            speaker: "系统",
+            round: this.debateRounds,
+            viewpoint: `超过最大辩论轮数（${this.debateMaxRounds} 轮）`,
+            conclusion: "判负",
+          });
           this.stop("failed", `多智体辩论 ${this.debateMaxRounds} 轮仍未修复，已判负：请人工介入`);
           return;
         }
@@ -6211,6 +6245,13 @@ export const useAgentStore = defineStore("agent", {
           this.round += 1;
           if (this.mode !== "auto") return;
           log.push("DEBATE", "审查员指出错误核心，正在回传主脑重写代码…", "ok");
+          logDebate({
+            source: "main",
+            speaker: "主脑",
+            round: this.debateRounds,
+            viewpoint: advice,
+            conclusion: "重写中",
+          });
           this.phase = "cooldown";
           this.beginCooldown(
             debatePrompt(advice, detail, this.debateRounds, this.debateMaxRounds),
@@ -6262,6 +6303,13 @@ export const useAgentStore = defineStore("agent", {
         );
         if (rpa && rpa.trim()) {
           log.push("DEBATE", "▼ 审查员（网页 RPA 副脑）的审查意见", "ok", rpa.trim());
+          logDebate({
+            source: "reviewer",
+            speaker: "RPA 副脑",
+            round: this.debateRounds + 1,
+            viewpoint: rpa.trim(),
+            conclusion: "需重写",
+          });
           return rpa.trim();
         }
         const r = await api.reviewCode(code, detail);
@@ -6271,6 +6319,13 @@ export const useAgentStore = defineStore("agent", {
             `审查员未给出建议（${r.note ?? "未知原因"}），本轮降级为普通重试`,
             "warn",
           );
+          logDebate({
+            source: "reviewer",
+            speaker: "审查员",
+            round: this.debateRounds + 1,
+            viewpoint: r.note ?? "审查员不可用",
+            conclusion: "降级重试",
+          });
           return "";
         }
         // 折叠面板②：审查员的审查意见全文（V9.0 token 计量：审查消耗对用户可见）
@@ -6280,9 +6335,23 @@ export const useAgentStore = defineStore("agent", {
           "ok",
           r.advice.trim(),
         );
+        logDebate({
+          source: "reviewer",
+          speaker: r.reviewer,
+          round: this.debateRounds + 1,
+          viewpoint: r.advice.trim(),
+          conclusion: "需重写",
+        });
         return r.advice.trim();
       } catch (e) {
         log.push("DEBATE", `审查员调用异常：${errMsg(e)}，本轮降级为普通重试`, "warn");
+        logDebate({
+          source: "reviewer",
+          speaker: "审查员",
+          round: this.debateRounds + 1,
+          viewpoint: `调用异常：${errMsg(e)}`,
+          conclusion: "降级重试",
+        });
         return "";
       } finally {
         this.reviewing = false;

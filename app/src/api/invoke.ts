@@ -1851,6 +1851,16 @@ export const api = {
         stopReason: string;
       }>
     >("kernel_ledger_recent", { limit }),
+  /** V9.0 圆桌讨论日志落盘：追加一条结构化 JSONL（失败静默，不影响辩论主流程） */
+  debateLogAppend: (record: {
+    source: string;
+    speaker: string;
+    round: number;
+    viewpoint: string;
+    conclusion: string;
+    divergence: string;
+    project: string;
+  }) => invoke<null>("debate_log_append", { record }),
   /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
    * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。

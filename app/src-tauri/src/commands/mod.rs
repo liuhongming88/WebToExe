@@ -11,6 +11,7 @@ pub mod computer_use;
 pub mod computer_use_os;
 pub mod computer_use_probe;
 pub mod craft;
+pub mod debate;
 pub mod desktop_look;
 pub mod dsh_market;
 pub mod env;
