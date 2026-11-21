@@ -622,7 +622,7 @@ onUnmounted(() => {
           <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
         </svg>
       </button>
-      <div v-if="moreOpen" class="dk-pop wide">
+      <div v-if="moreOpen" class="dk-pop wide right">
         <div class="dk-pop-head">切换网页模型 · 当前 {{ webchat.currentSiteName }}</div>
         <button class="dk-pop-item" :class="{ active: !agent.pinnedSite }" @click="pickSite('')">Auto（智能路由）</button>
         <div
@@ -884,6 +884,9 @@ onUnmounted(() => {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
 .dk-pop.wide { min-width: 220px; max-height: 320px; overflow-y: auto; }
+/* 「更多」菜单在坞最右：改成右对齐贴按钮右缘，向左展开，
+   避免以按钮居中弹出时右半边越过中栏右分隔线、被右侧代码面板压住/裁掉 */
+.dk-pop.right { left: auto; right: 0; transform: none; }
 .dk-pop-head { padding: 5px 10px 7px; font-size: 11px; color: var(--text-muted); }
 /* 技能搜索：粘在弹窗顶部，列表再长也不用滚回去找输入框 */
 .dk-skill-search {

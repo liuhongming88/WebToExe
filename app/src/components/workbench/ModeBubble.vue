@@ -14,7 +14,6 @@
     @click.stop="toggle"
   >
     <span class="mb-emoji" aria-hidden="true">{{ mode.isChat ? "💻" : "💬" }}</span>
-    <span class="mb-tail" aria-hidden="true"></span>
   </button>
 </template>
 
@@ -71,18 +70,5 @@ function toggle() {
 .mb-emoji {
   font-size: 15px;
   line-height: 1;
-}
-/* 气泡尾巴：让按钮读起来像「对话气泡」而不是普通圆钮 */
-.mb-tail {
-  position: absolute;
-  left: 7px;
-  bottom: -4px;
-  width: 8px;
-  height: 8px;
-  background: inherit;
-  border-left: 1px solid rgba(255, 255, 255, 0.14);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-  transform: rotate(-45deg);
-  border-bottom-left-radius: 2px;
 }
 </style>

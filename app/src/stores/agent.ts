@@ -1759,7 +1759,7 @@ async function autoPrefetchLocalFiles(text: string): Promise<string> {
 
 export const useAgentStore = defineStore("agent", {
   state: () => ({
-    mode: "manual" as AgentMode,
+    mode: "auto" as AgentMode,
     phase: "idle" as AgentPhase,
     /** 当前轮次（首次生成记为第 1 轮） */
     round: 1,
