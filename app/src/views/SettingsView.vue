@@ -239,9 +239,18 @@ const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: strin
   { id: "maintain", label: "运行与维护", icon: "♻️", tip: "循环内核 / 记忆库 / 缓存 / 安装目录 / 检查更新" },
   { id: "advanced", label: "高级", icon: "🔒", tip: "核心开发者工具 / 开发者自举模式（保险箱锁）" },
 ];
+/**
+ * 保险箱锁定时对外只暴露「通用 / 高级」两栏：
+ * 其余栏（模型与 API / 生成与编译 / 环境 / 打包 / 运维）全部是明文 Key、路径与发布参数，
+ * 未解锁时连 Tab 都不该出现，杜绝「点一下 tab 就看到明文」。
+ */
+const visibleSettingsTabs = computed(() =>
+  vaultUnlocked.value
+    ? settingsTabs
+    : settingsTabs.filter((t) => t.id === "general" || t.id === "advanced"),
+);
 const activeTab = ref<SettingsTabId>("general");
-const settingsEl = ref<HTMLElement | null>(null);
-// 切换 Tab 后回到顶部，避免长页面残留滚动位置
+const settingsEl = ref<HTMLElement | null>(null);// 切换 Tab 后回到顶部，避免长页面残留滚动位置
 watch(activeTab, () => settingsEl.value?.scrollTo({ top: 0 }));
 
 const vaultUnlocked = ref(localStorage.getItem(VAULT_KEY) === "1");
@@ -298,6 +307,8 @@ function lockVault() {
   unlockCount.value = 0;
   vaultUnlocked.value = false;
   localStorage.setItem(VAULT_KEY, "0");
+  // 上锁后若正停在明文 Key / 发布参数栏，立刻退回「高级」锁面板，不留残影
+  if (activeTab.value !== "general" && activeTab.value !== "advanced") activeTab.value = "advanced";
   toast.push("🔒 极客保险箱已上锁", 3000);
 }
 
@@ -1125,9 +1136,9 @@ async function clearCache() {
     </div>
 
     <!-- 顶部 Tab 导航：与扩展中心 ext-tabs 统一（图标 + 文字、紫色渐变激活态） -->
-    <nav class="settings-tabs" aria-label="设置分类">
+    <nav class="settings-tabs" :class="{ 'tabs-icon-only': theme.uiScale > 1.101 }" aria-label="设置分类">
       <button
-        v-for="t in settingsTabs"
+        v-for="t in visibleSettingsTabs"
         :key="t.id"
         :title="t.tip"
         class="settings-tab"
@@ -1235,12 +1246,12 @@ async function clearCache() {
     >
       <div class="vl-lock-icon">🔒</div>
       <div class="vl-title">高级设置已锁定</div>
-      <div class="vl-sub">核心开发者工具 / 开发者自举模式等进阶调试开关都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
+      <div class="vl-sub">核心开发者工具等进阶调试开关都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
     <!-- 解锁态：高级设置区「咧」地展开（含一键上锁条） -->
-    <div class="vault-reveal">
+    <div v-if="vaultUnlocked" class="vault-reveal">
       <div class="vault-open-bar" v-show="activeTab === 'advanced'">
         <span class="vault-badge ok">🔓 已解锁 · 全部高级设置已展开</span>
         <button class="vault-lock-btn" @click="lockVault">
@@ -2235,7 +2246,7 @@ async function clearCache() {
 .settings-tab {
   flex-shrink: 0;
   min-width: 0;
-  max-width: 132px;
+  max-width: none;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
@@ -2269,6 +2280,13 @@ async function clearCache() {
 .settings-tab-ico {
   font-size: 14px;
   line-height: 1;
+}
+/* 用户放大字号（主题用 CSS zoom 整体缩放）时：Tab 只留图标，标签不显示，避免中文被 zoom 撑爆 */
+.settings-tabs.tabs-icon-only .settings-tab {
+  padding: 7px 9px;
+}
+.settings-tabs.tabs-icon-only .settings-tab-label {
+  display: none;
 }
 
 /* ===== 第二战 dsh-mnemon：记忆库面板 ===== */
@@ -2431,6 +2449,13 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
   background: linear-gradient(90deg, rgba(77, 141, 255, 0.45), transparent);
 }
 .cat-title:first-of-type { margin-top: 4px; }
+
+/* ===== 关于 WebToExeLhm（小白可见，锁定时也展示） ===== */
+.about-panel { display: flex; flex-direction: column; gap: 6px; }
+.about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.about-left { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.about-ver { font-size: 12px; color: var(--text-muted); }
+.about-tip { margin: 0; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
 
 /* ===== 界面字号（D7） ===== */
 .font-panel { display: flex; flex-direction: column; gap: 8px; }
