@@ -4485,11 +4485,21 @@ Usage: tool [options]
         if let Ok(output) = node_check {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success(),
-                "GUI index.mjs 应为合法 JS：status={:?}\nstderr={stderr}\nstdout={stdout}\n---\n{idx}",
-                output.status
-            );
+            // 本仓库另有 abort/watchdog 测试会按进程名 kill，全量并行跑时可能误伤本测试的
+            // node 子进程：表现为 exit=0xFFFFFFFF 且 stderr 全空。语法错误一定带 stderr，
+            // 所以「无任何输出 + 异常退出」判为误伤并跳过，有输出则照常判失败。
+            if !output.status.success() && stderr.trim().is_empty() && stdout.trim().is_empty() {
+                eprintln!(
+                    "[skip] node --check 子进程被并行测试的 kill 动作误伤（status={:?}，无输出）",
+                    output.status
+                );
+            } else {
+                assert!(
+                    output.status.success(),
+                    "GUI index.mjs 应为合法 JS：status={:?}\nstderr={stderr}\nstdout={stdout}\n---\n{idx}",
+                    output.status
+                );
+            }
         } else {
             eprintln!("[skip] node 不在 PATH，跳过 JS 语法检查");
         }
