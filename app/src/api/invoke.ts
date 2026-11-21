@@ -624,6 +624,13 @@ export interface CrashReport {
 }
 
 /** 技能元信息（skills/ 目录下的散装 .md 或技能包目录 <id>/） */
+/** 技能包内可读资料条目（多文件技能包的 references/ 等，按需加载） */
+export interface SkillAsset {
+  /** 包内相对路径，如 references/harmonyos.md */
+  path: string;
+  bytes: number;
+}
+
 export interface SkillMeta {
   name: string;
   title: string;
@@ -1343,6 +1350,11 @@ export const api = {
   getSkills: () => invoke<SkillMeta[]>("get_skills"),
   /** 读取技能 md 全文（拼到系统 Prompt 最前方；ext__ 前缀读外部只读技能） */
   readSkill: (name: string) => invoke<string>("read_skill", { name }),
+  /** 技能包内资料清单（references/scripts 等；多文件技能包按需加载） */
+  listSkillAssets: (name: string) => invoke<SkillAsset[]>("list_skill_assets", { name }),
+  /** 读取技能包内单个资料文件（相对路径，后端只读校验防路径穿越） */
+  readSkillAsset: (name: string, rel: string) =>
+    invoke<string>("read_skill_asset", { name, rel }),
   /** 崩溃诊断：上报结构化报告，后端返回只读诊断指令（不写盘、不改代码） */
   reportCrash: (report: CrashReport) => invoke<string>("report_crash", { report }),
   /** 弹出文件对话框选择技能包 zip；用户取消返回 null */

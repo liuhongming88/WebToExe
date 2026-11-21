@@ -29,6 +29,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { loadSkillMount } from "../utils/skillMount";
 import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
 import { useEnvSnapshotStore } from "./envSnapshot";
 
@@ -2169,7 +2170,11 @@ export const useDevmodeStore = defineStore("devmode", {
           skill: skills.current,
           requirement: req,
         })}`;
-        let prompt = `${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
+        // 多文件技能包挂载：@Architect/@Coder/@QA 或 @专题 触发；无标签时零变化。
+        // 只在标签命中时读盘，失败不阻断出码（日志可见，便于归因）。
+        const mount = await loadSkillMount(req);
+        for (const line of mount.log) this.log("sys", `[SKILL] ${line}`);
+        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件

@@ -303,6 +303,8 @@ pub fn run() {
             commands::syntax_check::syntax_check,
             skills::get_skills,
             skills::read_skill,
+        skills::list_skill_assets,
+        skills::read_skill_asset,
             skills::pick_skill_package,
             skills::install_skill_package,
             skills::uninstall_skill,

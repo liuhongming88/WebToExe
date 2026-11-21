@@ -59,6 +59,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
+import { loadSkillMount } from "../utils/skillMount";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 // L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
 import { roleSystemBlock } from "../utils/managerAgent";
@@ -1372,7 +1373,17 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withRole = roleBlock
     ? withSelf.replace("\n【用户需求】", `\n${roleBlock}\n\n【用户需求】`)
     : withSelf;
-  const out = anchor ? withRole + "\n" + anchor : withRole;
+  // 多文件技能包挂载（dev-expert-pro）：@Architect/@Coder/@QA 或 @专题 才触发，
+  // 读盘失败只记日志、绝不阻断发送；无标签时 block 为空，行为与旧版完全一致。
+  const mount = await loadSkillMount(requirement);
+  const withMount = mount.block
+    ? withRole.replace("\n【用户需求】", `\n${mount.block}\n\n【用户需求】`)
+    : withRole;
+  if (mount.log.length) {
+    const ilog = useLogStore();
+    for (const line of mount.log) ilog.push("SKILL", line);
+  }
+  const out = anchor ? withMount + "\n" + anchor : withMount;
   if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
   // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。

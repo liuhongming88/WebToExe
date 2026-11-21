@@ -1115,13 +1115,27 @@ fn external_skills_dirs() -> Vec<std::path::PathBuf> {
     .collect()
 }
 
-/// 把外部 `SKILL.md` 的 YAML frontmatter 里的 `name:` / `description:` 抽出来。
-/// 不引 serde_yaml 依赖：只需两个顶层标量，手工解析足够（值支持单/双引号）。
-/// 返回 (name, description)，取不到则为空串，由调用方回退到目录名 / 正文首行。
-fn parse_skill_frontmatter(body: &str) -> (String, String) {
-    let mut name = String::new();
-    let mut desc = String::new();
+/// `SKILL.md` frontmatter 的四个标量：路由用的 name/description，
+/// 扩展中心卡片用的 displayName / version（`metadata:` 块内的同名字段也认）。
+/// 只解析不做 schema 校验：外部包千奇百怪，解析失败一律回落空串。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SkillFrontmatter {
+    pub name: String,
+    pub description: String,
+    pub display_name: String,
+    pub version: String,
+}
+
+/// 抽 `SKILL.md` 的 YAML frontmatter。
+/// 不引 serde_yaml 依赖：只需四个标量，手工解析足够（值支持单/双引号）。
+///
+/// 为什么连 `metadata:` 块一起认：agentskills 规范里展示名与版本常写成
+/// `metadata: { displayName, version }`（如 dev-expert-pro 包），
+/// 只认顶层会把「编程专家 Pro / 1.1.0」丢掉，卡片上只剩目录名。
+fn parse_skill_frontmatter_meta(body: &str) -> SkillFrontmatter {
+    let mut fm = SkillFrontmatter::default();
     let mut in_front = false;
+    let mut in_meta = false;
     for line in body.lines() {
         let t = line.trim();
         if t == "---" {
@@ -1137,21 +1151,48 @@ fn parse_skill_frontmatter(body: &str) -> (String, String) {
         if !in_front {
             continue;
         }
-        for (key, slot) in [("name:", &mut name), ("description:", &mut desc)] {
-            if let Some(v) = t.strip_prefix(key) {
-                let v = v
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .trim()
-                    .to_string();
-                if slot.is_empty() {
-                    *slot = v;
-                }
+        // metadata 块：遇到非缩进的键即结束（顶格 name/description 在后）
+        if !in_meta {
+            if t == "metadata:" {
+                in_meta = true;
+                continue;
+            }
+        } else if !line.starts_with(' ') && !line.starts_with('\t') && !t.is_empty() {
+            in_meta = false;
+            if t == "metadata:" {
+                in_meta = true;
+                continue;
             }
         }
+        let Some((key, value)) = t.split_once(':') else { continue };
+        let key = key.trim();
+        let value = value
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_string();
+        if value.is_empty() {
+            continue;
+        }
+        let slot = match key {
+            "name" => &mut fm.name,
+            "description" => &mut fm.description,
+            "displayName" | "display_name" => &mut fm.display_name,
+            "version" => &mut fm.version,
+            _ => continue,
+        };
+        if slot.is_empty() {
+            *slot = value;
+        }
     }
-    (name, desc)
+    fm
+}
+
+/// 兼容旧调用点：只要 name / description 时用它，行为与旧版一致。
+fn parse_skill_frontmatter(body: &str) -> (String, String) {
+    let fm = parse_skill_frontmatter_meta(body);
+    (fm.name, fm.description)
 }
 
 /// 外部技能 id 前缀：与本地 `<id>.md` / `<id>/prompt.md` 命名空间硬隔离，
@@ -1202,27 +1243,29 @@ fn scan_external_skills_root(root: &std::path::Path, out: &mut Vec<SkillMeta>, s
         if body.trim().is_empty() {
             continue;
         }
-        let (fm_name, fm_desc) = parse_skill_frontmatter(&body);
+        let meta = parse_skill_frontmatter_meta(&body);
         let id = format!("{EXTERNAL_SKILL_PREFIX}{normalized}");
         if !seen.insert(id.clone()) {
             continue; // 更高优先级目录里已有同名技能
         }
-        let title = if fm_name.is_empty() {
+        let title = if !meta.display_name.is_empty() {
+            meta.display_name
+        } else if !meta.name.is_empty() {
+            meta.name
+        } else {
             body.lines()
                 .find(|l| l.trim_start().starts_with('#'))
                 .map(|l| l.trim_start().trim_start_matches('#').trim().to_string())
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| raw_name.clone())
-        } else {
-            fm_name
         };
         out.push(SkillMeta {
             name: id,
             title,
             bytes: body.len(),
             language: normalize_language(&normalized),
-            description: fm_desc,
-            version: String::new(),
+            description: meta.description,
+            version: meta.version,
             packaged: true,
             role: String::new(),
             workflow: String::new(),
@@ -1308,7 +1351,69 @@ pub fn ensure_default_skills() {
     }
 }
 
-/// 列出技能目录下全部技能：散装 .md + 技能包目录（含 manifest.json + prompt.md），按 id 排序。
+/// 解析本地技能包目录（skills/<id>/）。两种契约都支持：
+/// - `manifest.json` + `prompt.md`：旧式 zip 包，字段最全（role / workflow / 成功标准）
+/// - `SKILL.md`：agentskills 规范，frontmatter 的 displayName/version 直接进卡片
+/// 两者都缺返回 None（不是技能目录，跳过）。
+fn scan_local_skill_dir(dir: &std::path::Path) -> Option<SkillMeta> {
+    let id = dir.file_name().and_then(|s| s.to_str())?.to_string();
+    if !valid_skill_id(&id) {
+        return None;
+    }
+    let manifest_path = dir.join("manifest.json");
+    let prompt_path = dir.join("prompt.md");
+    if manifest_path.is_file() && prompt_path.is_file() {
+        let body = std::fs::read_to_string(&manifest_path).ok()?;
+        let m: SkillManifest = serde_json::from_str(&body).ok()?;
+        if !valid_skill_id(&m.id) {
+            return None;
+        }
+        let prompt = std::fs::read_to_string(&prompt_path).unwrap_or_default();
+        return Some(SkillMeta {
+            name: m.id,
+            title: if m.name.is_empty() {
+                "未命名技能包".to_string()
+            } else {
+                m.name
+            },
+            bytes: prompt.len(),
+            language: normalize_language(&m.language),
+            description: m.description,
+            version: m.version,
+            packaged: true,
+            role: m.role,
+            workflow: m.workflow,
+            success_metrics: m.success_metrics,
+        });
+    }
+    let skill_md = dir.join("SKILL.md");
+    let body = std::fs::read_to_string(&skill_md).ok()?;
+    if body.trim().is_empty() {
+        return None;
+    }
+    let fm = parse_skill_frontmatter_meta(&body);
+    let title = if !fm.display_name.is_empty() {
+        fm.display_name
+    } else if !fm.name.is_empty() {
+        fm.name
+    } else {
+        id.clone()
+    };
+    Some(SkillMeta {
+        name: id.clone(),
+        title,
+        bytes: body.len(),
+        language: normalize_language(&id),
+        description: fm.description,
+        version: fm.version,
+        packaged: true,
+        role: String::new(),
+        workflow: String::new(),
+        success_metrics: String::new(),
+    })
+}
+
+/// 列出技能目录下全部技能：散装 .md + 技能包目录（manifest+prompt 或 SKILL.md），按 id 排序。
 #[tauri::command]
 pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
     ensure_default_skills();
@@ -1319,32 +1424,14 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
     for ent in rd.flatten() {
         let path = ent.path();
         if path.is_dir() {
-            // 技能包目录：必须同时具备 manifest.json 与 prompt.md
-            let manifest_path = path.join("manifest.json");
-            let prompt_path = path.join("prompt.md");
-            if !(manifest_path.is_file() && prompt_path.is_file()) {
-                continue;
+            // 技能包目录两种契约都认：
+            // ① 旧契约 manifest.json + prompt.md（zip 安装）
+            // ② 新契约 SKILL.md（agentskills 规范，允许带 references/ 多文件知识库）
+            if let Some(meta) = scan_local_skill_dir(&path) {
+                if !out.iter().any(|s| s.name == meta.name) {
+                    out.push(meta);
+                }
             }
-            let body = std::fs::read_to_string(&manifest_path).unwrap_or_default();
-            let Ok(m) = serde_json::from_str::<SkillManifest>(&body) else {
-                continue;
-            };
-            if !valid_skill_id(&m.id) {
-                continue;
-            }
-            let prompt = std::fs::read_to_string(&prompt_path).unwrap_or_default();
-            out.push(SkillMeta {
-                name: m.id,
-                title: if m.name.is_empty() { "未命名技能包".to_string() } else { m.name },
-                bytes: prompt.len(),
-                language: normalize_language(&m.language),
-                description: m.description,
-                version: m.version,
-                packaged: true,
-                role: m.role,
-                workflow: m.workflow,
-                success_metrics: m.success_metrics,
-            });
             continue;
         }
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
@@ -1426,6 +1513,12 @@ pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> 
         return Err(crate::error::AppError::new("SKILL_NOT_FOUND", format!("外部技能 {name} 不存在")));
     }
     let dir = skills_dir();
+    // 新契约技能包：skills/<id>/SKILL.md（多文件知识库的入口）
+    let pkg_skill_md = dir.join(&name).join("SKILL.md");
+    if pkg_skill_md.is_file() {
+        return std::fs::read_to_string(&pkg_skill_md)
+            .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()));
+    }
     let pkg_prompt = dir.join(&name).join("prompt.md");
     if pkg_prompt.is_file() {
         return std::fs::read_to_string(&pkg_prompt)
@@ -1436,6 +1529,168 @@ pub async fn read_skill(name: String) -> Result<String, crate::error::AppError> 
         crate::error::AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在"))
     })?;
     Ok(body)
+}
+
+// —— 多文件技能包：按需加载包内资料（dev-expert-pro 这类带 references/ 的知识库）——
+// 边界：只读；只认包内相对路径；单文件 ≤1MB；只收文本类扩展名。
+// 模型只拿到"可读清单 + 指定文件正文"，不需要知道真实安装路径。
+const MAX_ASSET_BYTES: u64 = 1024 * 1024;
+const MAX_ASSET_COUNT: usize = 300;
+const MAX_ASSET_DEPTH: usize = 4;
+
+/// 包内可读资料条目（相对路径 + 字节数）。
+#[derive(Debug, serde::Serialize)]
+pub struct SkillAsset {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// 技能根目录：ext__ 走外部只读目录，其余走本地 skills/<id>/。
+fn resolve_skill_root(name: &str) -> Result<std::path::PathBuf, crate::error::AppError> {
+    if !valid_skill_id(name) {
+        return Err(crate::error::AppError::new("SKILL_INVALID", "非法的技能名"));
+    }
+    if let Some(raw) = name.strip_prefix(EXTERNAL_SKILL_PREFIX) {
+        for root in external_skills_dirs() {
+            let Ok(rd) = std::fs::read_dir(&root) else { continue };
+            for ent in rd.flatten() {
+                let dir = ent.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) else { continue };
+                let normalized: String = dir_name
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+                    .collect();
+                if normalized == raw {
+                    return Ok(dir);
+                }
+            }
+        }
+        return Err(crate::error::AppError::new("SKILL_NOT_FOUND", format!("外部技能 {name} 不存在")));
+    }
+    let dir = skills_dir().join(name);
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    Err(crate::error::AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不是多文件包")))
+}
+
+/// 文本类扩展名白名单：二进制（图片 / zip / 可执行）不参与按需加载。
+fn is_text_asset_ext(p: &std::path::Path) -> bool {
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "md" | "markdown" | "txt" | "json" | "yaml" | "yml" | "py" | "js" | "ts" | "rs"
+            | "c" | "h" | "cpp" | "hpp" | "toml" | "csv"
+    )
+}
+
+fn collect_assets(dir: &std::path::Path, rel_prefix: &str, out: &mut Vec<SkillAsset>, depth: usize) {
+    if depth > MAX_ASSET_DEPTH || out.len() >= MAX_ASSET_COUNT {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if path.is_dir() {
+            collect_assets(&path, &rel, out, depth + 1);
+            if out.len() >= MAX_ASSET_COUNT {
+                return;
+            }
+            continue;
+        }
+        if !is_text_asset_ext(&path) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if meta.len() > MAX_ASSET_BYTES {
+            continue;
+        }
+        out.push(SkillAsset { path: rel, bytes: meta.len() });
+        if out.len() >= MAX_ASSET_COUNT {
+            return;
+        }
+    }
+}
+
+/// 列出技能包内资料（references/ scripts/ 等）：最多 300 条、深度 4、只文本类。
+#[tauri::command]
+pub async fn list_skill_assets(name: String) -> Result<Vec<SkillAsset>, crate::error::AppError> {
+    let root = resolve_skill_root(&name)?;
+    let mut out = Vec::new();
+    collect_assets(&root, "", &mut out, 0);
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// 包内相对路径校验：拒绝对路径、`..`、控制字符与非白名单字符；
+/// canonicalize 后必须仍在技能根内（软链也逃不出去）。
+fn resolve_asset_path(
+    root: &std::path::Path,
+    rel: &str,
+) -> Result<std::path::PathBuf, crate::error::AppError> {
+    let rel = rel.trim().replace('\\', "/");
+    let invalid = rel.is_empty()
+        || rel.len() > 512
+        || rel.starts_with('/')
+        || rel.contains("..")
+        || rel.chars().any(|c| c == '\0' || c.is_control())
+        || !rel
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+    if invalid {
+        return Err(crate::error::AppError::new(
+            "SKILL_ASSET_INVALID",
+            format!("非法的资料路径：{rel}"),
+        ));
+    }
+    let root_canon = std::fs::canonicalize(root)
+        .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()))?;
+    let target = root_canon.join(&rel);
+    let target_canon = std::fs::canonicalize(&target).map_err(|_| {
+        crate::error::AppError::new("SKILL_ASSET_NOT_FOUND", format!("资料不存在：{rel}"))
+    })?;
+    if !target_canon.starts_with(&root_canon) {
+        return Err(crate::error::AppError::new("SKILL_ASSET_INVALID", "资料路径越出技能包"));
+    }
+    if !target_canon.is_file() {
+        return Err(crate::error::AppError::new(
+            "SKILL_ASSET_NOT_FOUND",
+            format!("资料不是文件：{rel}"),
+        ));
+    }
+    Ok(target_canon)
+}
+
+/// 按需读取技能包资料全文（挂载专题时由前端读取后注入，不进模型自造）。
+#[tauri::command]
+pub async fn read_skill_asset(name: String, rel: String) -> Result<String, crate::error::AppError> {
+    let root = resolve_skill_root(&name)?;
+    let path = resolve_asset_path(&root, &rel)?;
+    if !is_text_asset_ext(&path) {
+        return Err(crate::error::AppError::new("SKILL_ASSET_NOT_TEXT", "只支持文本类资料"));
+    }
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| crate::error::AppError::internal().with_detail(e.to_string()))?;
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err(crate::error::AppError::new(
+            "SKILL_ASSET_TOO_BIG",
+            "资料超过 1MB，已拒绝读取",
+        ));
+    }
+    std::fs::read_to_string(&path)
+        .map_err(|e| crate::error::AppError::new("SKILL_ASSET_NOT_TEXT", format!("读取失败：{e}")))
 }
 
 /// 弹出文件对话框选择技能包 zip（返回 None 表示用户取消）。
@@ -2516,6 +2771,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// metadata 块里的 displayName / version 必须被认出来（扩展中心卡片用它们）
+    #[test]
+    fn frontmatter_reads_display_name_and_version() {
+        let body = "---\nname: dev-expert-pro\ndescription: \"编程专家 Pro：融合工程专题\"\nmetadata:\n  slug: \"dev-expert-pro\"\n  displayName: \"编程专家 Pro\"\n  version: \"1.1.0\"\n---\n\n# 编程专家 Pro\n";
+        let fm = parse_skill_frontmatter_meta(body);
+        assert_eq!(fm.name, "dev-expert-pro");
+        assert_eq!(fm.display_name, "编程专家 Pro");
+        assert_eq!(fm.version, "1.1.0");
+        assert!(fm.description.starts_with("编程专家 Pro"));
+    }
+
+    /// 没有 metadata 块的普通 SKILL.md：行为与旧解析器一致，顶层 version 也认
+    #[test]
+    fn frontmatter_without_metadata_keeps_old_behavior() {
+        let body = "---\nname: tdd\ndescription: 测试驱动开发。\n---\n# TDD\n";
+        let fm = parse_skill_frontmatter_meta(body);
+        assert_eq!(fm.name, "tdd");
+        assert_eq!(fm.description, "测试驱动开发。");
+        assert!(fm.display_name.is_empty());
+        let body2 = "---\nname: x\nversion: \"2.0\"\n---\n";
+        assert_eq!(parse_skill_frontmatter_meta(body2).version, "2.0");
+    }
+
+    /// 目录技能包只放 SKILL.md（无 manifest/prompt）：必须被列表识别，子资料可列可读
+    #[test]
+    fn local_skill_dir_with_skill_md_is_listed() {
+        let root = temp_dir("skillmd");
+        let dir = root.join("dev-expert-pro");
+        std::fs::create_dir_all(dir.join("references")).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: dev-expert-pro\ndescription: 专家包\nmetadata:\n  displayName: \"编程专家 Pro\"\n  version: \"1.1.0\"\n---\n# x\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("references").join("harmonyos.md"), "# 鸿蒙\n").unwrap();
+
+        let meta = scan_local_skill_dir(&dir).expect("SKILL.md 包应被识别");
+        assert_eq!(meta.name, "dev-expert-pro");
+        assert_eq!(meta.title, "编程专家 Pro");
+        assert_eq!(meta.version, "1.1.0");
+        assert!(meta.packaged);
+
+        let mut out = Vec::new();
+        collect_assets(&dir, "", &mut out, 0);
+        assert!(out.iter().any(|a| a.path == "references/harmonyos.md"));
+        let p = resolve_asset_path(&dir, "references/harmonyos.md").unwrap();
+        assert!(p.ends_with("harmonyos.md"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 资料路径红线：`..` / 绝对路径 / 反斜杠穿越一律拒绝，包内正常路径放行
+    #[test]
+    fn asset_path_rejects_traversal_and_absolute() {
+        let root = temp_dir("assets");
+        std::fs::create_dir_all(root.join("references")).unwrap();
+        std::fs::write(root.join("references").join("a.md"), "ok").unwrap();
+        std::fs::write(root.join("secret.md"), "no").unwrap();
+        for bad in [
+            "../secret.md",
+            "references/../../secret.md",
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "references\\..\\..\\secret.md",
+        ] {
+            assert!(resolve_asset_path(&root, bad).is_err(), "应拒绝：{bad}");
+        }
+        assert!(resolve_asset_path(&root, "references/a.md").is_ok());
+        assert!(resolve_asset_path(&root, "nope.md").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
