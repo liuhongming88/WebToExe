@@ -24,19 +24,12 @@ function readStoredScale(): number {
 }
 
 /** 用 CSS zoom 缩放整个界面：所有硬编码 px 字号 / 间距一起放大，不改任何组件样式。
- *  注意：只设 zoom 会把内容整体顶出视口右侧/底部（放大 10% 就裁掉右边缘），
- *  所以同时把 html 的逻辑宽高按 1/scale 反向补偿，让内容渲染后正好铺满窗口。 */
+ *  注意：zoom 会把内容按比例顶出视口，凡是「固定像素宽/高 + 居中」的容器都会被裁掉右边和底部，
+ *  所以这里只记录 --ui-scale 供具体容器做反向补偿（不直接改 html 宽高，否则整页布局会崩）。 */
 function applyScale(scale: number) {
   try {
     const el = document.documentElement;
     el.style.zoom = String(scale);
-    if (Math.abs(scale - 1) < 0.001) {
-      el.style.width = "";
-      el.style.height = "";
-    } else {
-      el.style.width = `calc(100% / ${scale})`;
-      el.style.height = `calc(100% / ${scale})`;
-    }
     el.style.setProperty("--ui-scale", String(scale));
   } catch {
     // 极老内核不支持 zoom：忽略，不影响主流程

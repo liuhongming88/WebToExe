@@ -2162,11 +2162,12 @@ async function clearCache() {
 </template>
 
 <style scoped>
-/* 与扩展中心 .ext-modal 完全同款：1320px 宽、#1e1e1e 底、14px 圆角、#374151 边框、外投影 */
+/* 与扩展中心 .ext-modal 完全同款：1320px 宽、#1e1e1e 底、14px 圆角、#374151 边框、外投影。
+   字号放大用的是 html zoom，逻辑视口会缩成 100vw / ui-scale，所以宽高必须同比例收敛，否则右侧被裁。 */
 .settings {
-  width: min(1320px, calc(100vw - 32px));
-  max-width: 1320px;
-  height: calc(100vh - 52px);
+  width: min(1320px, calc(100vw / var(--ui-scale, 1) - 32px));
+  max-width: none;
+  height: calc(100vh / var(--ui-scale, 1) - 52px);
   margin: 8px auto;
   padding: 14px 18px 24px;
   background: #1e1e1e;
