@@ -319,7 +319,8 @@ pub fn probe_body(entry: &ModelEntry, kind: ProbeKind) -> Value {
             "messages": [{"role": "user", "content": "Call the ping tool now. Use a tool call, do not answer in text."}],
             "tools": ping_tools(),
             "tool_choice": "auto",
-            "max_tokens": 64,
+            // 推理型模型会把预算烧在 reasoning 上，64 太少会把「想调工具」截断成纯文本
+            "max_tokens": 256,
             "temperature": 0,
             "stream": false,
         }),
@@ -457,6 +458,17 @@ pub async fn probe(entry: &ModelEntry, kind: ProbeKind) -> ProbeOutcome {
     } else {
         Some("无 choices".to_string())
     };
+    // 推理型模型把预算烧在 reasoning 上被截断（finish_reason=length / stop_reason=max_tokens）
+    // 时还没吐出 tool_calls——这属于「没测出来」，不是「不支持」，绝不写进 6 小时缓存。
+    if kind == ProbeKind::Tools && !ok && truncated_by_budget(&v) {
+        return ProbeOutcome {
+            ok: false,
+            conclusive: false,
+            latency_ms,
+            status: Some(status),
+            error: Some("响应被 max_tokens 截断（推理预算耗尽），未能判定，稍后放大预算重探".into()),
+        };
+    }
     ProbeOutcome {
         ok,
         conclusive: true,
@@ -464,6 +476,20 @@ pub async fn probe(entry: &ModelEntry, kind: ProbeKind) -> ProbeOutcome {
         status: Some(status),
         error,
     }
+}
+
+/// 响应是否因为输出预算被截断（OpenAI `finish_reason=length` / Anthropic `stop_reason=max_tokens`）。
+pub fn truncated_by_budget(v: &Value) -> bool {
+    let oa = v
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(|f| f.as_str());
+    if oa == Some("length") {
+        return true;
+    }
+    v.get("stop_reason").and_then(|s| s.as_str()) == Some("max_tokens")
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -628,6 +654,17 @@ mod tests {
         assert!(kept.iter().all(|m| m.id != "dumb"));
         assert!(kept.iter().any(|m| m.id == "unknown"), "没探过的不能当不支持直接杀掉");
         let _ = now;
+    }
+
+    #[test]
+    fn truncated_by_budget_makes_probe_inconclusive() {
+        let truncated = json!({"choices":[{"finish_reason":"length","message":{"content":null,"reasoning":"Let me call ping…"}}]});
+        assert!(truncated_by_budget(&truncated));
+        assert!(!has_tool_calls(&truncated), "本来也确实没吐 tool_calls");
+        let anthropic = json!({"stop_reason":"max_tokens","content":[{"type":"text","text":"..."}]});
+        assert!(truncated_by_budget(&anthropic));
+        let done = json!({"choices":[{"finish_reason":"stop","message":{"content":"no tools"}}]});
+        assert!(!truncated_by_budget(&done));
     }
 
     #[test]
