@@ -1,6 +1,11 @@
 <template>
   <transition name="fade-slow">
-    <div v-if="visible" class="splash-screen" @click="emitFinished">
+    <div
+      v-if="visible"
+      class="splash-screen"
+      :style="{ bottom: `${Math.max(0, bottomInset)}px` }"
+      @click="emitFinished"
+    >
       <!-- 启动动画 = 中栏「网页窗口」的内容：主界面其余部分照常显示、照常可交互。
            视频按 1280×720 原生尺寸为上限居中播放，绝不放大。顶栏只是窗口边框，
            不是旧动画叠层（极光 / CRT 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示已全部清除）。 -->
@@ -58,6 +63,10 @@
 import { ref, onMounted, onUnmounted } from "vue";
 
 const emit = defineEmits<{ (e: "ready"): void; (e: "finished"): void }>();
+
+/** 底部要留出来的高度（px）：中栏下方的工具条（输入框 + 悬浮坞）不能被视频压住。
+ *  由 MainLayout 实测「中栏底边 → 输入框顶边」的距离传进来；0 = 铺满（聊天/儿童模式无工具条）。 */
+const props = withDefaults(defineProps<{ bottomInset?: number }>(), { bottomInset: 0 });
 
 /** 本次进程是否已播过开机动画：模块级变量，路由切换（如全局设置→返回工作台）
  *  重建组件实例时仍然保留 → 只有软件启动那一次播放，返回工作台不再重播。 */
@@ -167,7 +176,11 @@ onUnmounted(() => {
    左右两栏照常显示、照常可点，不再是满屏盖住整个软件窗口。 */
 .splash-screen {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  /* bottom 由 bottomInset 控制：有工具条时把底部整段留出来，视频不抵满中栏 */
+  bottom: 0;
   z-index: 3000;
   background: #000;
   display: flex;

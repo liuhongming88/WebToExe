@@ -1234,6 +1234,41 @@ watch(
   { immediate: true },
 );
 
+/* ===== 开机视频给中栏底部「工具条」让位 =====
+   开发者模式的中栏底部是输入框（含 👦 / 💰我的API / 🎤 / 📷 / ↑ 那排）+ 悬浮坞，
+   视频层若一直铺到中栏最底，就会把这排工具抵满盖住。这里实测「中栏底边 → 输入框顶边」
+   的距离传给 StartupSplash：视频只铺到工具条上沿，工具条整段露出来。
+   没有工具条（网页聊天 / 儿童模式）时是 0，照旧铺满中栏。 */
+const centerEl = ref<HTMLElement | null>(null);
+const splashBottom = ref(0);
+let splashRO: ResizeObserver | null = null;
+
+function measureSplashBottom() {
+  const center = centerEl.value;
+  const wrap = center?.querySelector<HTMLElement>(".composer-wrap") ?? null;
+  if (!center || !wrap) {
+    splashBottom.value = 0;
+    return;
+  }
+  const cRect = center.getBoundingClientRect();
+  const wRect = wrap.getBoundingClientRect();
+  const inset = Math.round(cRect.bottom - wRect.top);
+  // 防御：量出负数或超过中栏六成高（布局还没稳定）时按铺满处理，宁可不留白也不把画面压没
+  splashBottom.value = inset > 0 && inset < cRect.height * 0.6 ? inset : 0;
+}
+
+/** 输入框高度会随内容变（多行会自动长高），所以订阅尺寸变化而不是只量一次 */
+function watchComposerBand() {
+  if (typeof ResizeObserver === "undefined") return;
+  const center = centerEl.value;
+  if (!center) return;
+  splashRO?.disconnect();
+  splashRO = new ResizeObserver(() => measureSplashBottom());
+  splashRO.observe(center);
+  const wrap = center.querySelector<HTMLElement>(".composer-wrap");
+  if (wrap) splashRO.observe(wrap);
+}
+
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
@@ -1245,6 +1280,11 @@ onMounted(() => {
   void employee.loadEmployees();
   // 🥢 文件拖拽：Tauri v2 原生 onDragDropEvent（只有桌面端才注册）
   registerDragDrop();
+  // 开机视频让位：先把工具条那一段量出来，再订阅尺寸变化（窗口拉伸 / 输入框长高都跟上）
+  void nextTick(() => {
+    measureSplashBottom();
+    watchComposerBand();
+  });
   // 🎁 设置页「一键领取免费额度」跨路由请求：跳回工作台后直接打开 Token 福利 Tab
   if (layout.consumeOpenTokenWelfare()) {
     void openTokenFromTitle();
@@ -1264,8 +1304,22 @@ watch(
   },
 );
 
+// 模式切换会换掉中栏底部那一块（开发者模式是 composer、专业模式是主脑输入条、儿童模式没有）：
+// 换完重新量一次并重订尺寸订阅，别拿着旧高度当留白
+watch(
+  () => [dev.enabled, kid.enabled, mode.mode] as const,
+  () => {
+    void nextTick(() => {
+      measureSplashBottom();
+      watchComposerBand();
+    });
+  },
+);
+
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
 onBeforeUnmount(() => {
+  splashRO?.disconnect();
+  splashRO = null;
   if (dragDropUnlisten) {
     try { dragDropUnlisten(); } catch { /* 忽略清理异常 */ }
     dragDropUnlisten = null;
@@ -1396,10 +1450,11 @@ onBeforeUnmount(() => {
         <div class="work-zone">
           <!-- 中栏：儿童模式显示极简主页；否则原生 AI 网页铺满 + 底部悬浮控制坞。
                RightPanel 用 v-show 常驻挂载（儿童模式下后台静默跑 RPA，不能卸载 Webview） -->
-          <section class="center">
+          <section class="center" ref="centerEl">
             <!-- 开机视频：只铺满中栏（不是整个软件窗口）。绝对定位 + 中栏 position:relative，
-                 左右两栏照常可见可点；播完淡出，中栏直接露开发者终端。 -->
-            <StartupSplash @ready="onBootReady" @finished="onBootFinished" />
+                 左右两栏照常可见可点；播完淡出，中栏直接露开发者终端。
+                 bottom-inset 把底部「输入框 + 悬浮坞」那一整段留出来，视频不抵满中栏。 -->
+            <StartupSplash :bottom-inset="splashBottom" @ready="onBootReady" @finished="onBootFinished" />
             <section v-if="kid.enabled" class="kid-center">
               <KidHome @open-welfare="openTokenFromKid" />
             </section>
