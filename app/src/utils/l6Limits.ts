@@ -2,24 +2,27 @@
 // 放在独立 util，避免 agent.ts ↔ devmode.ts 循环导入。
 import { api } from "../api/invoke";
 
-let frontMaxTurnsResolved = false;
-let frontMaxTurnsValue: number | null = null;
+let frontMaxTurnsPromise: Promise<number | null> | null = null;
 
 /**
- * 读取 L6 内核 frontMaxTurns（进程内只解析一次）。
- * - 后端返回有效正数 → 用之；
- * - 关闭 / 不可用 / 出错 → 回落调用方传入的 fallback（各链路保留自己的历史默认）。
+ * 读取 L6 内核 frontMaxTurns（进程内只解析一次，并发调用共享同一个 Promise）。
+ * - 内核开启 → 用内核值（与主脑轮次对齐，封顶 40）；
+ * - 内核关闭 / 不可用 / 出错 → 回落调用方传入的 fallback。
+ *
+ * 关键：内核关闭时 `kernelLimits().frontMaxTurns` 恒为 6（那是主脑链路的历史默认），
+ * 不能覆盖 devmode 各链路自己的历史默认（10/12/8），所以必须看 `enabled` 再决定。
  */
-export async function l6FrontMaxTurns(fallback = 6): Promise<number> {
-  if (!frontMaxTurnsResolved) {
-    frontMaxTurnsResolved = true;
-    try {
-      const limits = await api.kernelLimits();
-      const v = Number(limits?.frontMaxTurns);
-      frontMaxTurnsValue = Number.isFinite(v) && v > 0 ? v : null;
-    } catch {
-      frontMaxTurnsValue = null;
-    }
+export function l6FrontMaxTurns(fallback = 6): Promise<number> {
+  if (!frontMaxTurnsPromise) {
+    frontMaxTurnsPromise = (async () => {
+      try {
+        const limits = await api.kernelLimits();
+        const v = Number(limits?.frontMaxTurns);
+        return limits?.enabled && Number.isFinite(v) && v > 0 ? v : null;
+      } catch {
+        return null;
+      }
+    })();
   }
-  return frontMaxTurnsValue ?? fallback;
+  return frontMaxTurnsPromise.then((v) => v ?? fallback);
 }
