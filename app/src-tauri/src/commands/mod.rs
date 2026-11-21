@@ -37,6 +37,7 @@ pub mod scrapling_bridge;
 pub mod syntax_check;
 pub mod toolchain;
 pub mod tunnel;
+pub mod tray_idle;
 pub mod ui_cloner;
 pub mod upgrade_center;
 pub mod ui_tree;

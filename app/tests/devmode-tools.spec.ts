@@ -86,6 +86,9 @@ vi.mock("../src/api/invoke", () => ({
       instantExit: false,
       pid: 1,
     }),
+    // V9.0 最小挂机：mock 需提供（devmode 走 runTrackedBuild 时 fire-and-forget 调用）
+    traySetBusy: async () => {},
+    notifyDone: async () => {},
   },
 }));
 

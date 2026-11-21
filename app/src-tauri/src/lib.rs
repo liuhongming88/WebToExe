@@ -583,6 +583,10 @@ pub fn run() {
             // ccache 编译缓存偏好（默认关；构建侧据此决定是否自举 + 走 ccache wrapper）
             commands::ccache::ccache_get_pref,
             commands::ccache::ccache_set_pref,
+            // V9.0 最小挂机（P0 底座确认 / 蓝图功能①）：托盘忙/闲 + 任务完成通知。
+            // 零新增架构：依赖已注册 main-tray + tauri_plugin_notification。
+            commands::tray_idle::tray_set_busy,
+            commands::tray_idle::notify_done,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，

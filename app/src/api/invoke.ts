@@ -2488,6 +2488,11 @@ export const api = {
       error: string | null;
     } | null>("pick_app_splash", { root }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
+  /** V9.0 最小挂机：托盘忙/闲状态（更新 tooltip）。尽力而为，失败不抛。 */
+  traySetBusy: (busy: boolean, label?: string) =>
+    invoke<void>("tray_set_busy", { busy, label: label ?? null }),
+  /** V9.0 最小挂机：任务完成系统通知。尽力而为，失败不抛。 */
+  notifyDone: (title: string, body: string) => invoke<void>("notify_done", { title, body }),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
   /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */

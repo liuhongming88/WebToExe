@@ -1323,17 +1323,35 @@ export const useDevmodeStore = defineStore("devmode", {
       sourceHtmlPath?: string,
     ): Promise<BuildDone | null> {
       const build = useBuildStore();
-      await build.start(root, outputDir, undefined, sourceHtmlPath);
-      if (build.startError) {
-        return {
-          buildId: build.buildId ?? "",
-          ok: false,
-          code: "BUILD_START_FAILED",
-          error: build.startError,
-          durationMs: 0,
-        };
+      // V9.0 最小挂机：编译打包是「后台干活」最纯粹的段，入队即托盘忙。
+      // 尽力而为：挂机指示失败绝不阻塞 / 影响编译主流程（fire-and-forget）。
+      api.traySetBusy(true, "编译打包中").catch(() => {});
+      let done: BuildDone | null = null;
+      try {
+        await build.start(root, outputDir, undefined, sourceHtmlPath);
+        if (build.startError) {
+          return {
+            buildId: build.buildId ?? "",
+            ok: false,
+            code: "BUILD_START_FAILED",
+            error: build.startError,
+            durationMs: 0,
+          };
+        }
+        done = await waitBuildDone();
+        return done;
+      } finally {
+        // 托盘复位 + 完成通知（无论成功/失败/超时；done=null 表示超时无结果，只复位不通知）。
+        // 「仅窗口隐藏时通知、前台不打扰」属 P1 打磨（优雅通知形态）。
+        api.traySetBusy(false).catch(() => {});
+        if (done) {
+          const title = done.ok ? "🎉 构建完成" : "❌ 构建失败";
+          const body = done.ok
+            ? `产物已生成：${done.outputPath || `${root}\\dist`}`
+            : (done.error || done.code || "编译失败").slice(0, 200);
+          api.notifyDone(title, body).catch(() => {});
+        }
       }
-      return waitBuildDone();
     },
 
     /** 已有项目的显式构建：直接走磁盘前置校验，不要求本轮必须先 write_file。 */
