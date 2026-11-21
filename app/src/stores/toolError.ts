@@ -22,7 +22,14 @@ export type ToolErrorCode =
   /** V8.3 眼手增强：ref 绑定的快照已过期或界面已变，模型应重新 desktop_snapshot */
   | "STALE_REF"
   /** A 级命门写入守卫：覆盖项目入口/清单等命门文件前必须先 read_file 确认现状 */
-  | "GUARDED_NEEDS_READ";
+  | "GUARDED_NEEDS_READ"
+  /** read_skill 白名单拒绝：技能未安装 / 技能名非法 / 资料路径越界 */
+  | "SKILL_NOT_INSTALLED"
+  | "SKILL_NAME_INVALID"
+  | "SKILL_NAME_EMPTY"
+  | "SKILL_PATH_INVALID"
+  /** read_skill 已通过白名单，但读盘失败（资料不存在 / 非文本 / 过大） */
+  | "SKILL_READ_FAILED";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

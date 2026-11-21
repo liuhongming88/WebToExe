@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "note": "第三方/知识类技能的路由表。id 必须与 skills/ 目录名一致（外部只读目录自动加 ext__ 前缀，匹配时会同时认两者）。mode=prompt-mount 表示把技能知识拼进 prompt（不切换当前技能）；mode=select 表示命中后切换当前技能。triggers.strong 权重 3，weak 权重 1，negative 命中 -3。",
+  "rules": [
+    {
+      "id": "uizze-ui",
+      "title": "Uizze UI 设计",
+      "kind": "skill-package",
+      "mode": "prompt-mount",
+      "priority": 70,
+      "triggers": {
+        "strong": [
+          "去ai味",
+          "ai味",
+          "塑料感",
+          "塑料味",
+          "ui质感",
+          "质感",
+          "ui设计",
+          "界面美化",
+          "美化界面",
+          "视觉规范",
+          "设计规范",
+          "配色",
+          "排版",
+          "审美",
+          "看着丑",
+          "不好看"
+        ],
+        "weak": ["主页", "页面", "大屏", "看板", "落地页", "官网", "组件", "界面", "h5"]
+      },
+      "negative": ["算法", "linux内核", "编译原理"]
+    },
+    {
+      "id": "dev-expert-pro",
+      "title": "编程专家 Pro",
+      "kind": "skill-package",
+      "mode": "prompt-mount",
+      "priority": 65,
+      "triggers": {
+        "strong": [
+          "架构设计",
+          "分层设计",
+          "接口设计",
+          "code review",
+          "代码审查",
+          "代码评审",
+          "重构",
+          "单元测试",
+          "技术选型",
+          "依赖管理",
+          "发布流程"
+        ],
+        "weak": ["架构", "模块", "工程化", "目录结构", "技术方案"]
+      }
+    },
+    {
+      "id": "grilling",
+      "title": "穷追拷问",
+      "kind": "external",
+      "mode": "select",
+      "priority": 60,
+      "triggers": {
+        "strong": ["拷问", "质询", "压力测试方案", "挑刺", "挑毛病", "方案体检", "追问到底", "找漏洞"],
+        "weak": ["方案", "计划", "思路", "决策"]
+      }
+    },
+    {
+      "id": "tdd",
+      "title": "测试驱动开发",
+      "kind": "external",
+      "mode": "select",
+      "priority": 55,
+      "triggers": {
+        "strong": ["tdd", "测试驱动", "先写测试", "红绿重构", "红灯绿灯"],
+        "weak": ["单元测试", "覆盖率"]
+      }
+    },
+    {
+      "id": "verification-loop",
+      "title": "六阶段验证",
+      "kind": "external",
+      "mode": "select",
+      "priority": 55,
+      "triggers": {
+        "strong": ["六阶段验证", "verification loop", "交付前验证", "全量验证", "回归验证", "发版前检查"],
+        "weak": ["验证", "自测"]
+      }
+    },
+    {
+      "id": "cpp-coding-standards",
+      "title": "C++ 编码规范",
+      "kind": "external",
+      "mode": "prompt-mount",
+      "priority": 50,
+      "triggers": {
+        "strong": ["c++规范", "cpp规范", "c++标准", "core guidelines", "编码规范", "现代c++"],
+        "weak": ["c++", "cpp"]
+      }
+    },
+    {
+      "id": "codebase-design",
+      "title": "代码库接口设计",
+      "kind": "external",
+      "mode": "prompt-mount",
+      "priority": 50,
+      "triggers": {
+        "strong": ["深模块", "模块接口设计", "职责边界", "代码库设计", "接口抽象"],
+        "weak": ["模块划分", "耦合"]
+      }
+    },
+    {
+      "id": "domain-modeling",
+      "title": "领域建模",
+      "kind": "external",
+      "mode": "prompt-mount",
+      "priority": 50,
+      "triggers": {
+        "strong": ["领域建模", "领域模型", "术语表", "统一术语", "业务概念梳理"],
+        "weak": ["概念模型", "名词表"]
+      }
+    },
+    {
+      "id": "improve-codebase-architecture",
+      "title": "架构体检",
+      "kind": "external",
+      "mode": "select",
+      "priority": 60,
+      "triggers": {
+        "strong": ["架构体检", "架构审查", "架构治理", "可深化", "重构机会", "架构报告"],
+        "weak": ["架构问题", "技术债"]
+      }
+    }
+  ]
+}

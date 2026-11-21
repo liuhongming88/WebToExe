@@ -59,7 +59,8 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount, loadUiMount } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
 // L6 多智能体自主编排：网页通道按需求判定角色（os/research/ui/code/chat），注入角色化工作规范。
@@ -1412,7 +1413,26 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
     const ilog = useLogStore();
     for (const line of uiMount.log) ilog.push("SKILL", line);
   }
-  const out = anchor ? withUi + "\n" + anchor : withUi;
+  // 点名已安装技能（@ 可在句中）：此前 parse 只认开头，句子里的 @tdd / @grilling 全部失效。
+  const knownSkills = useSkillsStore().list.map((s) => s.name);
+  const tagged = await loadTaggedSkillBlock(requirement, knownSkills);
+  const withTagged = tagged.block
+    ? withUi.replace("\n【用户需求】", `\n${tagged.block}\n\n【用户需求】`)
+    : withUi;
+  if (tagged.log.length) {
+    const ilog = useLogStore();
+    for (const line of tagged.log) ilog.push("SKILL", line);
+  }
+  // skillRoute.json 自动命中（没打 @ 也能命中第三方技能）
+  const routedMount = await loadRoutedSkillBlock(requirement, knownSkills);
+  const withRouted = routedMount.block
+    ? withTagged.replace("\n【用户需求】", `\n${routedMount.block}\n\n【用户需求】`)
+    : withTagged;
+  if (routedMount.log.length) {
+    const ilog = useLogStore();
+    for (const line of routedMount.log) ilog.push("SKILL", line);
+  }
+  const out = anchor ? withRouted + "\n" + anchor : withRouted;
   if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
   // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。
@@ -2982,14 +3002,34 @@ export const useAgentStore = defineStore("agent", {
         return requirement;
       }
 
+      // ── 第三方 / 知识类技能路由（skillRoute.json）──
+      // 内置规则完全没命中（L5 兜底）时，先让第三方技能接一手：例如「帮我拷问这个架构方案」
+      // 此前落到 cpp_console，现在命中 grilling 并切换过去。只接管 L5，避免抢内置 L3/L4 的活。
+      if (intent.layer.startsWith("L5")) {
+        const routed = matchSkillRoute(requirement, available);
+        if (routed && routed.mode === "select") {
+          const err = await skills.applyAuto(routed.id);
+          log.push(
+            "SKILL",
+            err
+              ? `🎯 第三方技能 ${routed.id} 切换失败：${err}`
+              : `🎯 需求命中第三方技能「${routed.title}」（得分 ${routed.score}，触发：${[...routed.strong, ...routed.weak].slice(0, 2).join("/")}），已自动切换。`,
+            err ? "err" : "ok",
+          );
+          if (!err) return requirement;
+        }
+      }
+
       // ── 分派：按 intent.mode + intent.skill 挂载技能 ──
       log.push("SKILL", `🧠 [${intent.layer}] ${intent.reason}`, "info");
       if (intent.mode === "hybrid") {
         log.push("SKILL", "🖐 混合任务：代码与桌面操作将在开发者模式同一轮执行（键鼠动作走安全审批）", "info");
       }
 
-      if (!intent.skill) {
-        // 没命中技能（可能是 L2 网页 AI 硬拦、或者分析结果没有匹配的可用技能）
+      if (!intent.skill && !(modelAssist && available.length > 1 && /^(L4|L5)/.test(intent.layer))) {
+        // 没命中技能（可能是 L2 网页 AI 硬拦、或者分析结果没有匹配的可用技能）。
+        // V8.5.1：L4/L5 且只有一个候选为空时，仍然交给模型仲裁——否则「分析客户流失」
+        // 这类需求在没装 web 技能的环境里会被直接掐断，连第三方技能都没机会出手。
         return requirement;
       }
 

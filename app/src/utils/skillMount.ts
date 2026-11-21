@@ -11,6 +11,7 @@
 // 真正落进 prompt 的是「执行原则节选 + 命中的资料正文节选」，不是整包 1.2MB；
 // 模型拿不到、也不需要安装路径，避免它自己拼磁盘路径去读。
 import { api } from "../api/invoke";
+import { matchSkillRoute } from "./skillRoute";
 
 /** 首个接管的技能包 id（本地 skills/<id>/ 或外部 ext__<id>） */
 export const EXPERT_SKILL = "dev-expert-pro";
@@ -89,10 +90,24 @@ export function parseLeadingTags(raw: string, max = 3): string[] {
   return tags;
 }
 
+/** 取输入里所有 @标签（不再限制「开头连续」）：用户在句中打 @ 也能认。 */
+export function parseAllTags(raw: string, max = 8): string[] {
+  const out: string[] = [];
+  const re = /@([^\s@，。！？；：、,.!?;:()（）[\]【】"“”'‘’]{1,24})/g;
+  let m: RegExpExecArray | null;
+  const text = raw ?? "";
+  while ((m = re.exec(text)) && out.length < max) {
+    const t = m[1].replace(/[^\p{L}\p{N}_.\-/#]/gu, "");
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
 /** 从标签里判定角色与专题：角色取第一个命中的，专题取所有命中的（最多 2 个）。
- *  未知标签不认——平台有员工命名空间，乱认会把 @张三 当成专题。 */
+ *  V8.5.1：改为**全文本**扫描（句中 @ 也认），仍只认白名单标签——平台有员工命名空间，
+ *  乱认会把 @张三 当成专题。 */
 export function planMount(raw: string): { role: EngineerRole | null; topics: string[] } {
-  const tags = parseLeadingTags(raw);
+  const tags = parseAllTags(raw);
   let role: EngineerRole | null = null;
   const topics: string[] = [];
   for (const tag of tags) {
@@ -289,9 +304,11 @@ export const UI_TAGS: Record<string, true> = {
   "审美": true,
 };
 
-/** UI 任务关键词：只认强信号，避免「写个排序算法」被误挂 */
+/** UI 任务关键词：只认强信号，避免「写个排序算法」被误挂。
+ *  V8.5.1 扩词：小程序 / App / 后台 / 报表图表 / 海报 / 美化排版 这些高频说法此前全漏，
+ *  导致 uizze-ui 在真实需求上的自动命中率只有 20%（实测 4/20）。 */
 const UI_INTENT_RE =
-  /(大屏|看板|仪表盘|数据可视化|信息图|落地页|官网|门户|首页|网页|页面|h5|前端|界面|组件|交互|设计稿|原型|dashboard|landing\s*page|web\s*ui|ui\/ux)/i;
+  /(大屏|看板|仪表盘|驾驶舱|数据可视化|信息图|落地页|着陆页|官网|门户|首页|主页|网页|页面|h5|前端|界面|组件|交互|设计稿|原型|小程序|app|移动端|后台|管理后台|管理系统|报表|图表|海报|banner|封面|宣传图|美化|配色|排版|质感|审美|dashboard|landing\s*page|web\s*ui|ui\/ux)/i;
 
 /** 语言 → 是否天然产出界面 */
 function isUiLanguage(language?: string): boolean {
@@ -380,4 +397,75 @@ export async function loadUiMount(
     return out;
   }
   return { block: "", log: [`UI 技能包 ${UI_SKILL} 未安装，跳过自动挂载（不阻断任务）`] };
+}
+
+// ---------- 点名已安装技能（@任意已装技能）：全文本标签识别 ----------
+//
+// V8.5.1：用户不需要把 @ 写在开头。凡是输入里出现 @<已安装技能名>（含句中、多个），
+// 就把该技能的入口正文节选挂进 prompt。只认已安装的技能（白名单来自 skills store），
+// 未知 @ 一律忽略（平台有员工命名空间，不能把 @张三 当成技能）。
+//
+// 注意：dev-expert-pro / uizze-ui 有专属挂载逻辑，这里跳过，避免两份内容互相打脸。
+
+const TAGGED_BUDGET = 900;
+
+export async function loadTaggedSkillBlock(
+  raw: string,
+  knownSkills: string[],
+  deps: {
+    readSkill: (id: string) => Promise<string>;
+  } = { readSkill: (id) => api.readSkill(id) },
+): Promise<{ block: string; log: string[] }> {
+  const skip = new Set([EXPERT_SKILL, EXPERT_SKILL_EXT, UI_SKILL, UI_SKILL_EXT]);
+  const tags = parseAllTags(raw);
+  const hit = tags
+    .map((t) => knownSkills.find((n) => n.toLowerCase() === t.toLowerCase() || n.toLowerCase() === `ext__${t.toLowerCase()}`))
+    .filter((n): n is string => !!n && !skip.has(n));
+  if (!hit.length) return { block: "", log: [] };
+  const parts: string[] = [];
+  const log: string[] = [];
+  for (const name of hit.slice(0, 2)) {
+    try {
+      const body = await deps.readSkill(name);
+      if (!body.trim()) continue;
+      parts.push(`【点名技能 · ${name}】\n${clipText(body, TAGGED_BUDGET)}`);
+      log.push(`已按 @${name} 挂载技能入口（${body.length} 字，节选 ${Math.min(body.length, TAGGED_BUDGET)} 字）`);
+    } catch {
+      log.push(`@${name} 读取失败，已跳过（不阻断任务）`);
+    }
+  }
+  if (!parts.length) return { block: "", log };
+  const block = `【用户点名技能】以下内容由用户 @ 指定，与本轮任务直接相关，优先按其规范执行：\n${parts.join("\n\n")}`;
+  return { block, log };
+}
+
+/**
+ * skillRoute.json 自动命中（用户没打 @）：只处理 mode=prompt-mount 且不是
+ * dev-expert-pro / uizze-ui（这两个有专属挂载逻辑，避免重复注入两份内容）。
+ */
+export async function loadRoutedSkillBlock(
+  raw: string,
+  knownSkills: string[],
+  deps: {
+    readSkill: (id: string) => Promise<string>;
+  } = { readSkill: (id) => api.readSkill(id) },
+): Promise<{ block: string; log: string[]; id: string }> {
+  const routed = matchSkillRoute(raw, knownSkills);
+  if (!routed || routed.mode !== "prompt-mount") return { block: "", log: [], id: "" };
+  if (routed.id === EXPERT_SKILL || routed.id === UI_SKILL) return { block: "", log: [], id: "" };
+  for (const id of [routed.id, `ext__${routed.id}`]) {
+    try {
+      const body = await deps.readSkill(id);
+      if (!body.trim()) continue;
+      const block = `【技能自动命中 · ${routed.title}（${id}，触发词：${[...routed.strong, ...routed.weak].slice(0, 3).join("/")}）】\n${clipText(body, TAGGED_BUDGET)}`;
+      return {
+        block,
+        log: [`需求命中第三方技能 ${id}（得分 ${routed.score}），已自动挂载入口节选`],
+        id,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return { block: "", log: [`命中第三方技能 ${routed.id} 但读取失败，已跳过`], id: "" };
 }

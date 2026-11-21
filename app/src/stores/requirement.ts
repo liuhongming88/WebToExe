@@ -1218,11 +1218,157 @@ function analyzeIntentBase(text: string, available: string[]): IntentAnalysis {
       matched,
     };
   }
-  // ── L5 兜底（cpp_console 原生 .exe 最保守） ──
+  // ── L4.5 高频领域词（V8.5.1：把「小程序 / 管理系统 / 报表图表 / 海报 / 算法 / SQL / 修 bug」
+  //    这批日常需求从 L5 兜底里救出来；此前它们全部落到 cpp_console，网页需求被当成 C++ 控制台）──
+  const MINIAPP_RE = /(小程序|微信小程序|支付宝小程序|抖音小程序|快应用|公众号|公众号页面)/i;
+  if (MINIAPP_RE.test(t)) {
+    matched.push(...(t.match(MINIAPP_RE) ?? []));
+    const target = has("mobile_web") ? "mobile_web" : has("web_exe") ? "web_exe" : "";
+    return {
+      mode: "web",
+      skill: target,
+      reason: "小程序类需求 → 先产出可运行的 H5（同一份代码可套壳 APK / 小程序 WebView）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const ADMIN_SYSTEM_RE =
+    /(管理系统|后台管理|管理后台|后台系统|考勤|人事|库存|订单管理|工单|台账|会员管理|crm|erp|oa系统|预约|挂号|叫号|点单|订餐|记账|点餐|排班)/i;
+  if (ADMIN_SYSTEM_RE.test(t)) {
+    matched.push(...(t.match(ADMIN_SYSTEM_RE) ?? []));
+    const board = /(大屏|看板|驾驶舱|仪表盘|dashboard)/i.test(t);
+    const target = board
+      ? has("bigdata_dashboard")
+        ? "bigdata_dashboard"
+        : has("mobile_web")
+          ? "mobile_web"
+          : ""
+      : has("mobile_web")
+        ? "mobile_web"
+        : has("web_exe")
+          ? "web_exe"
+          : "";
+    return {
+      mode: "web",
+      skill: target,
+      reason: board ? "业务系统 + 看板形态 → 桌面大屏套壳" : "业务系统 / 管理类需求 → H5 套壳（不再落控制台）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const REPORT_CHART_RE = /(报表|经营报表|统计表|周报|月报|数据图表|可视化图表|图表|统计图|曲线图)/i;
+  if (REPORT_CHART_RE.test(t)) {
+    matched.push(...(t.match(REPORT_CHART_RE) ?? []));
+    const board = /(大屏|看板|驾驶舱|仪表盘|dashboard|可视化)/i.test(t);
+    const target = board
+      ? has("bigdata_dashboard")
+        ? "bigdata_dashboard"
+        : has("mobile_web")
+          ? "mobile_web"
+          : ""
+      : has("mobile_web")
+        ? "mobile_web"
+        : "";
+    return {
+      mode: "web",
+      skill: target,
+      reason: board ? "报表 / 可视化需求 → 桌面大屏" : "报表 / 图表需求 → H5 页面（可打印可投屏）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const POSTER_VISUAL_RE = /(海报|易拉宝|宣传单|宣传图|banner|封面图|朋友圈图|logo|图标|插画|配图|主视觉|kv)/i;
+  if (POSTER_VISUAL_RE.test(t)) {
+    matched.push(...(t.match(POSTER_VISUAL_RE) ?? []));
+    const target = has("mobile_web") ? "mobile_web" : has("web_exe") ? "web_exe" : "";
+    return {
+      mode: "web",
+      skill: target,
+      reason: "平面 / 视觉设计类需求 → 产出可导出的 HTML 版式（配合 UI 设计技能出稿）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const ALGO_RE = /(算法|排序|查找|动态规划|数据结构|链表|二叉树|图论|leetcode|刷题|贪心|递归|dfs|bfs|哈希表|红黑树)/i;  if (ALGO_RE.test(t)) {
+    matched.push(...(t.match(ALGO_RE) ?? []));
+    const target = has("cpp_console") ? "cpp_console" : has("cpp_console_utf8") ? "cpp_console_utf8" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: "算法 / 数据结构问题 → C++ 控制台（可编译可验证）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const SQL_RE = /(sql|联表|建表|索引优化|查询语句|数据库语句|存储过程|视图)/i;
+  if (SQL_RE.test(t)) {
+    matched.push(...(t.match(SQL_RE) ?? []));
+    const target = has("python") ? "python" : has("cpp_console") ? "cpp_console" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: "数据库 / SQL 需求 → Python 脚本（可连库执行、便于验证）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+  const BUG_FIX_RE = /(修一下|修复|报错|崩溃|越界|闪退|异常|bug|bugly|运行不起来|跑不起来|编译失败)/i;  if (BUG_FIX_RE.test(t)) {
+    matched.push(...(t.match(BUG_FIX_RE) ?? []));
+    const webish = /(网页|页面|前端|h5|小程序|界面|样式|css|浏览器)/i.test(t);
+    const target = webish
+      ? has("mobile_web")
+        ? "mobile_web"
+        : ""
+      : has("cpp_console")
+        ? "cpp_console"
+        : has("python")
+          ? "python"
+          : "";
+    return {
+      mode: webish ? "web" : "developer",
+      skill: target,
+      reason: webish ? "网页侧缺陷修复 → 沿用 H5 链路" : "运行期缺陷（崩溃 / 越界 / 报错）→ 本机调试链路",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+
+  // 桌面本地工具（非网页）：托盘 / 小工具 / WinForm 类诉求走 Win32 原生 GUI
+  const DESKTOP_APP_RE = /(桌面小工具|桌面工具|托盘|winform|wpf|win32|系统工具|本地小工具|桌面程序|桌面软件)/i;
+  if (DESKTOP_APP_RE.test(t)) {
+    matched.push(...(t.match(DESKTOP_APP_RE) ?? []));
+    const target = has("cpp_gui") ? "cpp_gui" : has("cpp_console") ? "cpp_console" : "";
+    return {
+      mode: "developer",
+      skill: target,
+      reason: "桌面本地工具 → Win32 原生 GUI（不套浏览器壳）",
+      layer: "L4 领域语义",
+      matched,
+    };
+  }
+
+  // ── L5 兜底（按 mode 分流，V8.5.1 修复：web 模式绝不再回落 cpp_console）──
+  // 走到这里说明上面所有专项特征都没命中。mode 恒为 web（让网页 AI 出 HTML → 套壳），
+  // 因此技能也必须是 web 侧产物：大屏词 → bigdata_dashboard，其余 → mobile_web。
+  // 历史 Bug：这里曾回落 cpp_console，导致「做个医院预约挂号系统」被当成 C++ 控制台实现。
+  const fallbackBoard = /(大屏|看板|仪表盘|驾驶舱|可视化|dashboard)/i.test(t);
+  const webFallback = fallbackBoard
+    ? has("bigdata_dashboard")
+      ? "bigdata_dashboard"
+      : has("mobile_web")
+        ? "mobile_web"
+        : ""
+    : has("mobile_web")
+      ? "mobile_web"
+      : has("web_exe")
+        ? "web_exe"
+        : "";
   return {
-    mode: "web", // 没代码词 → 让网页 AI 生成 HTML → web_exe 套壳
-    skill: has("cpp_console") ? "cpp_console" : "",
-    reason: "未命中专项特征，回落 cpp_console（原生最保守兜底）",
+    mode: "web",
+    skill: webFallback,
+    reason: webFallback
+      ? `未命中专项特征，web 模式兜底 ${webFallback}（H5 Web 套壳，不再回落控制台 C++）`
+      : "未命中专项特征，且没有可用的 web 技能（请检查技能包安装）",
     layer: "L5 兜底",
     matched,
   };

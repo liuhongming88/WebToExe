@@ -10,6 +10,8 @@ import { buildDshNpxCommand, dshRiskLevel, suggestMcpPreset, useAutoScavengeStor
 import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
+import { useSkillsStore } from "./skills";
+import { checkSkillRead } from "../utils/skillReadGuard";
 import {
   consumeDesktopGrant,
   grantDesktopTask,
@@ -362,6 +364,7 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "dsh_market_search", // DSH 插件市场：只出候选不占基础 Token，安装必过黄卡（用户红线）
   "invoke_plugin", // 已安装插件的调用通道：需求驱动链路「装完立刻干活」用
   "search_prompt_template", // 自主提示词优化：宽泛需求先取社区高分模板再落盘
+  "read_skill", // V8.5.1：按需读已安装技能正文 / 包内资料（白名单 + 路径防护）
   "prompt_search",
   "open_app",
   "move_file",
@@ -1488,6 +1491,58 @@ register(
 
 register(
   {
+    name: "read_skill",
+    description:
+      "读取已安装技能的正文或包内资料（只读）。当需求涉及某套方法论 / 规范 / 参考手册，" +
+      "而这些内容还没被自动挂进当前 prompt 时，用它补齐再动手。" +
+      "skill 必须是已安装技能名（含 ext__ 外部技能，未安装会直接被拒）；" +
+      "path 是包内相对路径（如 references/workflow.md），不填则读入口 SKILL.md。" +
+      "禁绝对路径 / .. / 盘符，越界读取一律拒绝。",
+    args: {
+      skill: {
+        type: "string",
+        description: "已安装技能名，如 uizze-ui / dev-expert-pro / grilling",
+        required: true,
+      },
+      path: {
+        type: "string",
+        description: "包内相对路径，如 references/workflow.md；不填读入口 SKILL.md",
+      },
+      max_chars: {
+        type: "number",
+        description: "返回内容上限（默认 6000，上限 12000），超出部分截断并标注",
+      },
+    },
+    available: true,
+    tier: "on-demand",
+  },
+  async (args, ctx) => {
+    const skills = useSkillsStore();
+    await skills.ensure();
+    const installed = skills.list.map((s) => s.name);
+    const verdict = checkSkillRead({ name: str(args, "skill"), path: str(args, "path") }, installed);
+    if (!verdict.ok) throw toolError(verdict.code, verdict.message);
+    const max = Math.max(500, Math.min(12000, num(args, "max_chars", 6000)));
+    ctx.onProgress?.(`读取技能 ${verdict.name}${verdict.path ? ` / ${verdict.path}` : " / SKILL.md"}…`);
+    let body = "";
+    try {
+      body = verdict.path ? await api.readSkillAsset(verdict.name, verdict.path) : await api.readSkill(verdict.name);
+    } catch (e) {
+      throw toolError("SKILL_READ_FAILED", `读取失败：${errMsg(e)}（技能可能未安装或资料不存在）`);
+    }
+    const clipped = body.length > max ? `${body.slice(0, max)}\n…（后文已省略，原文 ${body.length} 字）` : body;
+    return {
+      skill: verdict.name,
+      path: verdict.path || "SKILL.md",
+      bytes: body.length,
+      content: clipped,
+      note: "按技能规范执行后再改动代码；不要向用户复述资料原文，也不要拼磁盘绝对路径。",
+    };
+  },
+);
+
+register(
+  {
     name: "prompt_search",
     description:
       "V8.0 生态王牌：从 prompts.chat 提示词库按关键字搜索现成 AI 提示词（社区 CC0 公共领域，可商用）。" +
@@ -2116,6 +2171,7 @@ const LOW_RISK_TOOLS = new Set([
   "write_text", // 知识文件写入：受项目根约束
   "external_tools_probe", // 只读探测
   "everything_search", // 只读搜索
+  "read_skill", // V8.5.1 只读技能资料：白名单 + 包内相对路径
   "tailscale_status", // 只读状态
 ]);
 const HIGH_RISK_TOOLS = new Set([

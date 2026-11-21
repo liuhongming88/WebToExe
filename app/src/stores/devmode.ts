@@ -20,6 +20,8 @@ import { useTaskQueueStore } from "./taskQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
+// A 级命门写入守卫：任务开局清零「本轮已读」记账
+import { resetWriteGuard } from "./writeGuard";
 import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
@@ -30,7 +32,7 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
-import { loadSkillMount, loadUiMount } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
 import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTriage";
@@ -647,19 +649,55 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
  */
 let streamRaw = "";
 let streamVisibleLen = 0;
-/** 已经打印到终端的计划步骤数（`⇒ 计划：…` 只加不减，保证终端一直有东西在往外冒） */
-let planStepsPrinted = 0;
+/** 本轮已经打印过的步骤状态（title → 上次打印的状态），同一轮状态没变就不重复打 */
+let planStatePrinted = new Map<string, string>();
+/** 第几轮模型输出（用于终端里的轮次分隔线，不再每轮把 6 条计划全量重打） */
+let streamTurnSeq = 0;
+/** 这一轮是否已经吐出过内容（正文 / 代码 / 计划任意一种），决定下一轮开头要不要打分隔线 */
+let turnHadOutput = false;
 
-/** 从（可能还没闭合的）plan 围栏里抽出已到达的 steps[].title（解转义后） */
-function planStepTitles(raw: string): string[] {
-  if (!raw.includes("```plan")) return [];
-  const out: string[] = [];
-  const re = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw))) {
-    out.push(m[1].replace(/\\(["\\/])/g, "$1").replace(/\\n/g, " ").trim());
+const PLAN_STATUS_CN: Record<string, string> = {
+  done: "已完成",
+  doing: "进行中",
+  pending: "待开始",
+  todo: "待开始",
+  blocked: "受阻",
+  skipped: "跳过",
+  fail: "失败",
+  failed: "失败",
+};
+
+/** 从（可能还没闭合的）plan 围栏里抽出 { title, status }（字段顺序任意，解转义后） */
+export function planStepStates(raw: string): Array<{ title: string; status: string }> {
+  const out: Array<{ title: string; status: string }> = [];
+  let i = 0;
+  while (i < raw.length) {
+    const start = raw.indexOf("```plan", i);
+    if (start < 0) break;
+    const end = raw.indexOf("```", start + 7);
+    const body = raw.slice(start, end < 0 ? raw.length : end);
+    // 按 title 出现顺序扫；status 取同一对象内（到下一个 title 之前）最近的那个。
+    // 围栏未闭合、对象还缺右引号时也要能先冒出标题（终端不能干等）。
+    const titleRe = /"title"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+    const titleHits: Array<{ index: number; title: string }> = [];
+    let tm: RegExpExecArray | null;
+    while ((tm = titleRe.exec(body))) {
+      titleHits.push({
+        index: tm.index,
+        title: tm[1].replace(/\\(["\\/])/g, "$1").replace(/\\n/g, " ").trim(),
+      });
+    }
+    titleHits.forEach((hit, k) => {
+      if (!hit.title) return;
+      const nextIdx = k + 1 < titleHits.length ? titleHits[k + 1].index : body.length;
+      const seg = body.slice(hit.index, nextIdx);
+      const s = /"status"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(seg);
+      out.push({ title: hit.title, status: (s?.[1] ?? "pending").trim().toLowerCase() });
+    });
+    if (end < 0) break; // 围栏还没闭合：先按已到达的内容算，闭合后继续
+    i = end + 3;
   }
-  return out.filter(Boolean);
+  return out;
 }
 
 /** 去掉 ```plan … ``` 围栏（含未闭合到文末的情况）：协议块不进终端，正文照常流 */
@@ -821,6 +859,13 @@ export const useDevmodeStore = defineStore("devmode", {
     streamIndex: -1,
     /** 本轮已接收的流式字符数 */
     streamCount: 0,
+    /**
+     * 本轮是否已经吐出「看得见的东西」（正文或代码）。
+     * 忙碌提示语靠它分档：已经在往外冒字 →「正在极速生成中」；
+     * 一个字都还没来（模型在读上下文 / 出计划 / 等首 token）→「WebToExeLhm 正在深度思考，请稍后」。
+     * 不清 Zero 就会有「明明没动静还喊极速」的假进度。
+     */
+    streamSeenText: false,
     /** 本轮是否已触发自动降级（主通道失败 → 备用通道） */
     fallbackUsed: false,
     /** 外脑网关配置（本地面板可直接改，保存后写入 brain 配置） */
@@ -961,11 +1006,13 @@ export const useDevmodeStore = defineStore("devmode", {
       pendingBuf = "";
       streamRaw = "";
       streamVisibleLen = 0;
-      planStepsPrinted = 0;
+      planStatePrinted = new Map<string, string>();
+      streamTurnSeq = 0;
       this.lines = [];
       this.lineSeq = 0;
       this.streamIndex = -1;
       this.streamCount = 0;
+      this.streamSeenText = false;
       this.history = [];
       // 清空终端同时丢弃排队任务与中断标记，避免旧任务在用户无感知时继续跑
       try {
@@ -1046,9 +1093,11 @@ export const useDevmodeStore = defineStore("devmode", {
     appendStream(text: string, isCode = false) {
       if (!text) return;
       if (this.streamCount >= MAX_STREAM_CHARS) return;
+      turnHadOutput = true; // 本轮有过输出：下一轮 beginStreamTurn 才会打轮次分隔线
       if (isCode) {
         // 写文件工具的参数正文：这就是要落盘的代码，直接铺进终端（不过滤、不占 plan 缓冲），
         // 让它像 `cat file` 一样一行行往上滚。
+        this.streamSeenText = true; // 代码流也算「看得见的输出」，不是空转
         pendingBuf += text;
         if (flushTimer === null) {
           flushTimer = setTimeout(() => {
@@ -1062,12 +1111,32 @@ export const useDevmodeStore = defineStore("devmode", {
       // 围栏内这段时间终端不动（不是卡死，是正在思考），闭合后正文立刻接上继续滚。
       streamRaw += text;
       // 但「正在思考」也不能一声不响：计划步骤一到就逐条打印，终端始终在往外冒字。
-      const titles = planStepTitles(streamRaw);
-      while (planStepsPrinted < titles.length) {
-        const t = titles[planStepsPrinted];
-        pendingBuf += `\n⇒ 计划 ${planStepsPrinted + 1}：${t}`;
-        planStepsPrinted++;
+      // 去重口径（P1 计划重复输出修复）：同一轮里
+      //   ① 新标题 → 打一行 `⇒ 计划 N：title`；
+      //   ② 已打印过的标题只在**状态变化**时打一行 `⇒ 步骤 N：已完成/受阻/…`；
+      //   ③ 状态没变一律不出声——不再每轮把整份计划重打一遍。
+      const states = planStepStates(streamRaw);
+      // 同一标题可能在本轮出现多次（模型整份重吐）：以最后一次出现的 status 为准
+      const order: string[] = [];
+      const latest = new Map<string, string>();
+      for (const st of states) {
+        if (!latest.has(st.title)) order.push(st.title);
+        latest.set(st.title, st.status);
       }
+      order.forEach((title, idx) => {
+        const status = latest.get(title) ?? "pending";
+        const prev = planStatePrinted.get(title);
+        if (prev === undefined) {
+          pendingBuf += `\n⇒ 计划 ${idx + 1}：${title}`;
+          planStatePrinted.set(title, status);
+          return;
+        }
+        if (prev !== status) {
+          const cn = PLAN_STATUS_CN[status] ?? status;
+          pendingBuf += `\n⇒ 步骤 ${idx + 1}：${cn}`;
+          planStatePrinted.set(title, status);
+        }
+      });
       const visible = stripPlanFences(streamRaw);
       if (visible.length <= streamVisibleLen) {
         // 计划阶段只有步骤在长：仍要把增量冲出去，否则要等到正文才刷屏
@@ -1081,6 +1150,7 @@ export const useDevmodeStore = defineStore("devmode", {
       }
       pendingBuf += visible.slice(streamVisibleLen);
       streamVisibleLen = visible.length;
+      this.streamSeenText = true; // 正文开始滚了 → 提示语切到「极速生成中」
       if (flushTimer !== null) return;
       flushTimer = setTimeout(() => {
         flushTimer = null;
@@ -1090,11 +1160,25 @@ export const useDevmodeStore = defineStore("devmode", {
     /** 新一轮模型输出开始：丢掉上一轮的原始缓冲，流式行从新的一行重新滚（工具循环每轮都调） */
     beginStreamTurn() {
       flushStreamPending(this);
+      // 终端已清空 = 新任务开局：轮次从 1 数起，绝不继承上个任务的计数
+      const freshSession = this.lines.length === 0;
+      // 上一轮真的吐出过东西（正文/代码/计划）才加轮次分隔线，避免空轮也打一条
+      const prevHadOutput = turnHadOutput;
       streamRaw = "";
       streamVisibleLen = 0;
-      planStepsPrinted = 0;
+      planStatePrinted = new Map<string, string>();
+      turnHadOutput = false;
+      if (freshSession) {
+        streamTurnSeq = 0;
+      } else if (prevHadOutput) {
+        streamTurnSeq += 1;
+        // 轮次分隔线：同一轮只输出变化的步骤状态，多轮之间靠这一行分界
+        this.log("sys", `── 第 ${streamTurnSeq + 1} 轮 ──`);
+      }
       this.streamIndex = -1;
       this.streamCount = 0;
+      // 新一轮从「深度思考」起步：首 token 到达前不能谎报极速生成
+      this.streamSeenText = false;
     },
     /** 读取已保存的网关配置（与设置页共用同一份 brain 配置） */
     async loadGateway() {
@@ -1204,6 +1288,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const usage = useUsageStore();
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
@@ -1263,6 +1348,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const project = useProjectStore();
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
@@ -1351,6 +1437,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const project = useProjectStore();
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
@@ -1518,6 +1605,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const toast = useToastStore();
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
@@ -1746,6 +1834,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
@@ -2223,9 +2312,12 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
       this.streamCount = 0;
+      // A 级守卫：新一轮任务从零记账（读到哪份文件才算哪份，绝不跨任务继承读取凭证）
+      resetWriteGuard();
       await this.bindStream();
       this.log("req", `> ${req}`);
       // 🧭 情境参谋的「先澄清」闸门：信息不足以定验收标准时，把问题抛给用户，
@@ -2337,7 +2429,13 @@ export const useDevmodeStore = defineStore("devmode", {
         // 强制「先审阅需求、再出图、再 1:1 实现、最后渲染比对」，从源头压掉塑料感。
         const uiMount = await loadUiMount(req, { language: skills.language });
         for (const line of uiMount.log) this.log("sys", `[SKILL] ${line}`);
-        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
+        // 点名 / 自动命中的第三方技能（@ 可在句中；skillRoute.json 兜底不走 @ 的情况）
+        const knownSkills = skills.list.map((s) => s.name);
+        const tagged = await loadTaggedSkillBlock(req, knownSkills);
+        for (const line of tagged.log) this.log("sys", `[SKILL] ${line}`);
+        const routedMount = await loadRoutedSkillBlock(req, knownSkills);
+        for (const line of routedMount.log) this.log("sys", `[SKILL] ${line}`);
+        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
