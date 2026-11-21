@@ -24,6 +24,28 @@ describe("engineeringIntelligence", () => {
     expect(block).not.toContain("Graphify");
   });
 
+  it("交互通道（网页）注入 Grill-Me 澄清铁律，并要求先反问", () => {
+    const block = engineeringIntelligenceBlock({
+      language: "cpp",
+      requirement: "帮我写个俄罗斯方块",
+      interactive: true,
+    });
+    expect(block).toContain("Grill-Me 澄清铁律");
+    expect(block).toContain("先反问");
+    expect(block).toContain("一次最多 2 问");
+  });
+
+  it("一次性出码通道（开发者流水线）不注入 Grill 铁律，只允许写明假设", () => {
+    const block = engineeringIntelligenceBlock({
+      language: "cpp",
+      requirement: "帮我写个俄罗斯方块",
+    });
+    expect(block).not.toContain("Grill-Me 澄清铁律");
+    expect(block).not.toContain("先反问");
+    expect(block).toContain("写明假设");
+    expect(block).toContain("禁止反问");
+  });
+
   it("Archify 只在 HTML + 图解意图时追加", () => {
     expect(
       shouldApplyArchify({ language: "html", requirement: "画一个系统架构图" }),

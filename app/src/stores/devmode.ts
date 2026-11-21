@@ -30,6 +30,10 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { loadSkillMount } from "../utils/skillMount";
+// 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
+// 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
+import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTriage";
+import { detectCapabilityGap, gapLogLine } from "../utils/capabilityGap";
 import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
 import { useEnvSnapshotStore } from "./envSnapshot";
 
@@ -2516,6 +2520,11 @@ export const useDevmodeStore = defineStore("devmode", {
             return;
           }
           // 4) 报错 + 上一版代码原样回传网关，要求输出完整修复版
+          //    先分诊：把 3KB 日志判成「哪一类错 + 只准改什么」，避免模型顺手大改把结构写坏。
+          const triage = triageBuildError(err, skills.language);
+          this.log("sys", `[TRIAGE] ${triage.logLine}`);
+          const gap = detectCapabilityGap(err);
+          if (gap.kind !== "none") this.log("sys", `[GAP] ${gapLogLine(gap)}`);
           prompt = [
             CONSTRAINT,
             ...(this.forceDegrade ? [FORCE_DEGRADE_RULE] : []),
@@ -2526,6 +2535,7 @@ export const useDevmodeStore = defineStore("devmode", {
             "```",
             `【编译报错】`,
             err,
+            triageRepairInstruction(triage),
             "请根据上述报错修复代码，输出完整可编译源码。",
           ].join("\n");
           round += 1;

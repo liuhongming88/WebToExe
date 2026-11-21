@@ -1099,6 +1099,8 @@ function systemProtocol(requirement: string, siteId?: string, contextBlock = "")
     language: skillStore.language,
     skill: skillStore.current,
     requirement,
+    // 网页通道是交互式的：用户能继续回答 → 允许并鼓励「关键信息缺失先反问」（Grill-Me 铁律）。
+    interactive: true,
   });
   // M3-3 design tokens：仅 UI 类技能（HTML / cpp_gui / cpp_qt）注入「界面设计基调」块，
   // 与当前三模式联动（dev=极简 / pro=仪表盘 / kid=儿童）。控制台/纯算法脚本无 UI，不注入。

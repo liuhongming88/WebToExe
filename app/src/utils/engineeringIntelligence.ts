@@ -20,6 +20,11 @@ export interface EngineeringIntelOptions {
   skill?: string;
   /** 用户原始需求 */
   requirement?: string;
+  /**
+   * 是否交互通道（用户能在同一对话里继续回答）。
+   * true：关键信息缺失时应先反问；false（开发者流水线一次性出码）：反问会卡死流水线，只能写明假设。
+   */
+  interactive?: boolean;
 }
 
 /** 图解/架构解释意图：命中且是 HTML 产物时追加 Archify 规范 */
@@ -30,14 +35,31 @@ const ARCHIFY_RE =
 const GRAPHIFY_RE =
   /codegraph|graphify|代码图谱|知识图谱|调用关系|依赖关系|关系网|核心依赖|项目结构|项目里.*(依赖|箭|关系)|分析.*(依赖|结构)/i;
 
-/** Karpathy Guidelines：需求澄清与边界（蒸馏版） */
-const KARPATHY_RULES = [
-  "【一、Karpathy Guidelines：先想清楚，再动手】",
-  "1. 开工前用一句话复述需求，并列出「本次要做什么 / 明确不做什么」；需求含糊时先按最合理假设推进，但必须在开头一行写明假设。",
-  "2. 先定验收标准：主流程 1 条、边界情况 2–3 条（空输入 / 异常 / 重复操作）。写代码时始终对照验收标准。",
-  "3. 用最小实现满足验收标准：禁止为「以后可能要」提前抽象、加配置项或引入新依赖。",
-  "4. 不确定的 API / 库行为不要编造；改用标准库或明确降级方案，并在交付说明里标注。",
-  "5. 交付前自查：逐条对照验收标准，确认没有遗漏、没有顺手改动无关代码。",
+/** Karpathy Guidelines：需求澄清与边界（蒸馏版）
+ *  第 1 条按通道分裂：交互通道允许也要求反问；一次性出码通道禁止反问（反问=流水线空转）。 */
+function karpathyRules(interactive: boolean): string {
+  const first = interactive
+    ? "1. 开工前用一句话复述需求，并列出「本次要做什么 / 明确不做什么」；需求缺关键信息（交付形态 / 技术栈 / 数据来源 / 验收标准）且写错代价高时，先反问（见下方 Grill 铁律），问清再动手。"
+    : "1. 开工前用一句话复述需求，并列出「本次要做什么 / 明确不做什么」；需求含糊时先按最合理假设推进，但必须在开头一行写明假设（本通道一次性出码，禁止反问）。";
+  return [
+    "【一、Karpathy Guidelines：先想清楚，再动手】",
+    first,
+    "2. 先定验收标准：主流程 1 条、边界情况 2–3 条（空输入 / 异常 / 重复操作）。写代码时始终对照验收标准。",
+    "3. 用最小实现满足验收标准：禁止为「以后可能要」提前抽象、加配置项或引入新依赖。",
+    "4. 不确定的 API / 库行为不要编造；改用标准库或明确降级方案，并在交付说明里标注。",
+    "5. 交付前自查：逐条对照验收标准，确认没有遗漏、没有顺手改动无关代码。",
+  ].join("\n");
+}
+
+/** Grill-Me 澄清铁律（仅交互通道注入）：把「问清楚」变成可执行的硬约束，避免问成审问，
+ *  也避免像以前那样不问就瞎写然后编译报错来回打转。 */
+const GRILL_RULES = [
+  "【一·五、Grill-Me 澄清铁律（交互通道）】",
+  "1. 只问「不问就会写错」的四件事：交付形态（控制台 / 桌面 UI / 网页）、技术栈与版本、数据从哪来、验收怎么算过。其余细节一律按最合理默认处理，不要问。",
+  "2. 一次最多 2 问，每问给 2–3 个候选并标出你的推荐；禁止开放式「你想要什么」，禁止把 10 个问题一次甩给用户。",
+  "3. 能从需求原文、项目记忆、上一次对话推断出来的，不许再问；能默认的写「按 X 默认，需要改就说」。",
+  "4. 问完必须停住等回答，不要边问边先写半成品代码（半成品会让用户以为已经开工）。",
+  "5. 用户说「别问了直接做」→ 立即开工，把假设写在第一句，别再追问。",
 ].join("\n");
 
 /** Ponytail：复用优先、最小改动（蒸馏版） */
@@ -87,9 +109,11 @@ export function shouldApplyGraphify(opts: EngineeringIntelOptions = {}): boolean
  * 常驻 Karpathy + Ponytail；Graphify / Archify 仅在需求命中时追加，避免浪费 token。
  */
 export function engineeringIntelligenceBlock(opts: EngineeringIntelOptions = {}): string {
+  const interactive = opts.interactive === true;
   return [
     "【工程智能层 · Karpathy Guidelines + Ponytail（平台内置）】",
-    KARPATHY_RULES,
+    karpathyRules(interactive),
+    interactive ? GRILL_RULES : "",
     "",
     PONYTAIL_RULES,
     shouldApplyGraphify(opts) ? `\n${GRAPHIFY_RULES}` : "",
