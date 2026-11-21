@@ -2162,7 +2162,20 @@ async function clearCache() {
 </template>
 
 <style scoped>
-.settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+/* 与扩展中心 .ext-modal 完全同款：1320px 宽、#1e1e1e 底、14px 圆角、#374151 边框、外投影 */
+.settings {
+  width: min(1320px, calc(100vw - 32px));
+  max-width: 1320px;
+  height: calc(100vh - 52px);
+  margin: 8px auto;
+  padding: 14px 18px 24px;
+  background: #1e1e1e;
+  border: 1px solid #374151;
+  border-radius: 14px;
+  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.6);
+  color: #e5e7eb;
+  overflow: auto;
+}
 
 /* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
 .settings-head {
