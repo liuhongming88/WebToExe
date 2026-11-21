@@ -1053,7 +1053,8 @@ onUnmounted(() => {
 .md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
 /* 活跃流式行：纯文本 pre-wrap，避开每批 SSE 都触发 markdown+hljs 全量解析 */
 .stream-plain {
-  color: #e6edf3; font-size: 12.5px; line-height: 1.62;
+  /* 流式输出直接按「代码绿」走：黑客帝国那股绿字往上滚的观感，而不是白字一次性刷出 */
+  color: #7ee787; font-size: 12.5px; line-height: 1.62;
   white-space: pre-wrap; word-break: break-all;
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;

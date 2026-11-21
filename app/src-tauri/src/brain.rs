@@ -930,6 +930,118 @@ async fn chat_free_pool_with_timeout(
     ))
 }
 
+/// 免 Key 免费池【流式】补全：终端要看到代码一行行往上滚，不能再等整段一次性返回。
+/// 先 A（Pollinations）后 B（OVH），都拿不到内容就返回 FREE_POOL_DOWN，由调用方退回非流式。
+async fn chat_free_pool_stream(
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+) -> Result<String, AppError> {
+    let _permit = CHAT_GATE.acquire().await;
+    let body = serde_json::json!({
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user },
+        ],
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "stream": true,
+    });
+
+    match free_pool_stream_once(FREE_POLL_URL, FREE_POLL_MODEL, &body, on_delta).await {
+        Ok(text) if !text.trim().is_empty() => {
+            diag(&format!("[brain] free-pool 通道A 流式 OK（{} chars）", text.len()));
+            return Ok(text);
+        }
+        Ok(_) => diag("[brain] free-pool 通道A 流式返回空内容，切通道B"),
+        Err(e) => diag(&format!("[brain] free-pool 通道A 流式失败，切 OVH：{}", e.message)),
+    }
+
+    match free_pool_stream_once(FREE_OVH_URL, FREE_OVH_MODEL, &body, on_delta).await {
+        Ok(text) if !text.trim().is_empty() => {
+            diag(&format!("[brain] free-pool 通道B 流式 OK（{} chars）", text.len()));
+            return Ok(text);
+        }
+        _ => diag("[brain] free-pool 通道B 流式不可用"),
+    }
+
+    Err(AppError::new(
+        "BRAIN_FREE_POOL_DOWN",
+        "[Brain] 免费池流式通道不可用，退回非流式",
+    ))
+}
+
+/// 免费池单次【流式】请求：POST(stream:true) → 逐行 SSE → on_delta；返回拼接后的全文。
+/// 不设整体超时（生成长代码远超 4s），只用「每块 30s」的卡顿看门狗。
+async fn free_pool_stream_once(
+    url: &str,
+    model: &str,
+    body: &serde_json::Value,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+) -> Result<String, AppError> {
+    const CHUNK_STALL_MS: u64 = 30_000;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", "免费池客户端初始化失败").with_detail(e.to_string()))?;
+
+    let mut payload = body.clone();
+    payload["model"] = serde_json::Value::String(model.to_string());
+    payload["stream"] = serde_json::Value::Bool(true);
+
+    let resp = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .body(payload.to_string())
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::new("BRAIN_UNAVAILABLE", "免费池流式请求失败").with_detail(e.to_string())
+        })?;
+    if !resp.status().is_success() {
+        return Err(AppError::new(
+            "BRAIN_HTTP_ERROR",
+            format!("免费池流式 HTTP {}", resp.status().as_u16()),
+        ));
+    }
+
+    use futures_util::StreamExt;
+    let mut out = String::new();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(Duration::from_millis(CHUNK_STALL_MS), stream.next()).await;
+        match next {
+            Ok(Some(Ok(bytes))) => {
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+                while let Some(pos) = buf.find('\n') {
+                    let line = buf[..pos].trim_end_matches('\r').to_string();
+                    buf.drain(..=pos);
+                    let _ = consume_sse_line(&line, &mut out, on_delta);
+                }
+            }
+            Ok(Some(Err(e))) => {
+                return Err(AppError::new("BRAIN_UNAVAILABLE", "免费池流式读取中断")
+                    .with_detail(e.to_string()))
+            }
+            Ok(None) => break,
+            Err(_) => {
+                // 卡住 30s：已经吐出内容就当正常结束，一个字都没有才算失败
+                if out.trim().is_empty() {
+                    return Err(AppError::new("BRAIN_FREE_POOL_DOWN", "免费池流式首包超时"));
+                }
+                break;
+            }
+        }
+    }
+    if !buf.trim().is_empty() {
+        let _ = consume_sse_line(&buf, &mut out, on_delta);
+    }
+    Ok(out)
+}
+
 /// 免费池单次请求：POST 到 OpenAI 兼容端点，解析 `choices[0].message.content`。
 /// `timeout_ms`：主脑生成/修复保持快速失败（FREE_POOL_TIMEOUT_MS）；
 /// 意图兜底已改为走本地免 Key 网关（见 `free_pool_intent`），不再经此直连境外端点。
@@ -1379,9 +1491,19 @@ async fn chat_stream_once(
     on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
     if is_free_pool(cfg) {
-        let text = chat_free_pool(system, user, max_tokens).await?;
-        on_delta(&text);
-        return Ok((text, None));
+        // 免费池优先走流式：终端要看到代码一行行往上滚，一次性刷出观感像「卡死/静态」。
+        // 流式通道不可用时才退回原来的一次性补全，行为不丢。
+        match chat_free_pool_stream(system, user, max_tokens, on_delta).await {
+            Ok(text) if !text.trim().is_empty() => return Ok((text, None)),
+            other => {
+                if let Err(e) = &other {
+                    diag(&format!("[brain] 免费池流式不可用，退回非流式：{}", e.message));
+                }
+                let text = chat_free_pool(system, user, max_tokens).await?;
+                on_delta(&text);
+                return Ok((text, None));
+            }
+        }
     }
     // 硬性兜底（强制）：生成请求的 max_tokens 绝不低于 8192，
     // 防止 DeepSeek-R1 等推理模型「思考耗尽预算 → 正文空 → 输出截断」。
