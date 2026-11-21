@@ -1,43 +1,216 @@
-//! 最小挂机（P0 底座确认 / 蓝图功能① 极简起步）。
+//! 托盘挂机状态机（V9.0 蓝图功能① 完整版）。
 //!
 //! 零新增架构：依赖已注册的系统托盘 `main-tray`（lib.rs TrayIconBuilder）+ 已注册的
-//! `tauri_plugin_notification` 通知插件。前端在长任务生命周期调用：
-//!   - 任务开始 → `tray_set_busy(true, Some("编译打包中"))`
-//!   - 任务结束 → `tray_set_busy(false, None)` + `notify_done("构建完成", "产物已生成")`
+//! `tauri_plugin_notification` 通知插件。
 //!
-//! 说明：这是「真·后台长时任务」的最小闭环（托盘忙/闲状态 + 优雅完成通知），
-//! 不引入独立挂机队列（队列与断点恢复属 P1 挂机模式完整实现，见 V9.0 蓝图功能① P2）。
+//! 状态机（`idle → queued → running → idle`，多任务按计数排队）：
+//!
+//! ```text
+//!          tray_task_push        tray_task_begin
+//!   idle ────────────────▶ queued ───────────────▶ running
+//!     ▲                     ▲   │                    │
+//!     │      finish         │   │ finish(队列还有)   │
+//!     └─────────────────────┘   └────────────────────┘
+//! ```
+//!
+//! - `tray_task_push(label)`：任务入队（还没开跑）→ queued，托盘提示「排队 N 个」
+//! - `tray_task_begin(id, label)`：真正开跑 → running，托盘提示 label
+//! - `tray_task_finish(id, ok, title, body, notify)`：收尾 → 完成通知 + 出队；队列空才回 idle
+//! - `tray_state_get()`：读快照（phase / queued / running / label / finished），供前端看板与验收
+//!
+//! 兼容入口 `tray_set_busy` / `notify_done` 保留，内部走同一状态机，
+//! devmode 既有调用点零返工。
 
+use serde::Serialize;
+use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
 /// 托盘基础文案（与 lib.rs `TrayIconBuilder::tooltip` 保持一致，避免状态切换后丢失品牌）。
 const TRAY_TOOLTIP_BASE: &str = "WebToExeLhm AI 软件工厂";
 
-/// 托盘忙/闲状态：动态更新 tooltip。
-///
-/// - `busy=true`：`<基础> · <label 或「忙碌中」>`（后台有长任务在跑）
-/// - `busy=false`：`<基础> · 空闲`
-///
-/// 用 tooltip 而非图标：图标需额外资源文件，tooltip 零资源依赖、可即时切换，
-/// 符合「极简起步」红线；图标态变化留给 P1（挂机模式完整版）。
-#[tauri::command]
-pub fn tray_set_busy(app: AppHandle, busy: bool, label: Option<String>) -> Result<(), String> {
-    let Some(tray) = app.tray_by_id("main-tray") else {
-        return Err("系统托盘未就绪（main-tray）".into());
-    };
-    let tip = if busy {
-        let verb = label.unwrap_or_else(|| "忙碌中".into());
-        format!("{TRAY_TOOLTIP_BASE} · {verb}")
-    } else {
-        format!("{TRAY_TOOLTIP_BASE} · 空闲")
-    };
-    tray.set_tooltip(Some(&tip)).map_err(|e| e.to_string())
+/// 挂机状态机相位
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayPhase {
+    #[default]
+    Idle,
+    Queued,
+    Running,
 }
 
-/// 任务完成通知：系统通知（点击唤起主窗口由 P1 打磨阶段接 `on_notification_event`）。
-///
-/// 非关键路径：通知失败不阻塞调用方（返回 Ok，仅日志），保证挂机通知永远不拖累主流程。
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraySnapshot {
+    pub phase: TrayPhase,
+    /// 排队等待的任务数（不含正在跑的）
+    pub queued: usize,
+    /// 正在跑的任务数
+    pub running: usize,
+    /// 当前正在跑的任务标签
+    pub label: Option<String>,
+    /// 已弹完成通知的累计条数（前端看板计数用）
+    pub finished: usize,
+}
+
+#[derive(Debug, Default)]
+struct TrayMachine {
+    queued: usize,
+    running: usize,
+    label: Option<String>,
+    finished: usize,
+    /// 已 begin 未 finish 的任务 id → 标签（支持多任务并行挂机）
+    live: std::collections::HashMap<String, String>,
+}
+
+static MACHINE: Mutex<Option<TrayMachine>> = Mutex::new(None);
+
+fn with_machine<T>(f: impl FnOnce(&mut TrayMachine) -> T) -> T {
+    let mut guard = MACHINE.lock().unwrap_or_else(|e| e.into_inner());
+    let m = guard.get_or_insert_with(TrayMachine::default);
+    f(m)
+}
+
+fn snapshot_of(m: &TrayMachine) -> TraySnapshot {
+    TraySnapshot {
+        phase: phase_of(m),
+        queued: m.queued,
+        running: m.running,
+        label: m.label.clone(),
+        finished: m.finished,
+    }
+}
+
+fn phase_of(m: &TrayMachine) -> TrayPhase {
+    if m.running > 0 {
+        TrayPhase::Running
+    } else if m.queued > 0 {
+        TrayPhase::Queued
+    } else {
+        TrayPhase::Idle
+    }
+}
+
+fn tooltip_of(m: &TrayMachine) -> String {
+    match phase_of(m) {
+        TrayPhase::Idle => format!("{TRAY_TOOLTIP_BASE} · 空闲"),
+        TrayPhase::Queued => format!("{TRAY_TOOLTIP_BASE} · 排队 {} 个任务", m.queued),
+        TrayPhase::Running => {
+            let label = m.label.clone().unwrap_or_else(|| "任务执行中".into());
+            if m.queued > 0 {
+                format!("{TRAY_TOOLTIP_BASE} · {label}（另排队 {} 个）", m.queued)
+            } else {
+                format!("{TRAY_TOOLTIP_BASE} · {label}")
+            }
+        }
+    }
+}
+
+/// 托盘提示同步：失败只记 stderr，绝不让状态机把任务拖挂。
+fn sync_tooltip(app: &AppHandle) {
+    let tip = with_machine(|m| tooltip_of(m));
+    match app.tray_by_id("main-tray") {
+        Some(tray) => {
+            if let Err(e) = tray.set_tooltip(Some(&tip)) {
+                eprintln!("[tray_idle] tooltip 更新失败（非致命）：{e}");
+            }
+        }
+        None => eprintln!("[tray_idle] 系统托盘未就绪（main-tray），跳过 tooltip"),
+    }
+}
+
+/// 状态快照（前端看板 / 验收脚本读）。
+#[tauri::command]
+pub fn tray_state_get() -> TraySnapshot {
+    with_machine(|m| snapshot_of(m))
+}
+
+/// 任务入队（还没开跑）。返回最新快照。
+#[tauri::command]
+pub fn tray_task_push(app: AppHandle, label: Option<String>) -> TraySnapshot {
+    let snap = with_machine(|m| {
+        m.queued += 1;
+        if m.label.is_none() {
+            m.label = label;
+        }
+        snapshot_of(m)
+    });
+    sync_tooltip(&app);
+    snap
+}
+
+/// 任务真正开跑。`id` 用于配对 finish（重复 begin 幂等，不会多算 running）。
+#[tauri::command]
+pub fn tray_task_begin(app: AppHandle, id: String, label: Option<String>) -> TraySnapshot {
+    let snap = with_machine(|m| {
+        m.queued = m.queued.saturating_sub(1);
+        let lab = label.unwrap_or_else(|| "任务执行中".into());
+        if m.live.insert(id, lab.clone()).is_none() {
+            m.running += 1;
+        }
+        m.label = Some(lab);
+        snapshot_of(m)
+    });
+    sync_tooltip(&app);
+    snap
+}
+
+/// 任务收尾：出队 + 完成通知。`notify=false` 时只出队不弹通知。
+#[tauri::command]
+pub fn tray_task_finish(
+    app: AppHandle,
+    id: String,
+    ok: bool,
+    title: Option<String>,
+    body: Option<String>,
+    notify: Option<bool>,
+) -> TraySnapshot {
+    let (snap, should_notify, label) = with_machine(|m| {
+        let label = m.live.remove(&id);
+        if label.is_some() {
+            m.running = m.running.saturating_sub(1);
+        }
+        // 还在跑的任务优先显示；没有跑的就保留排队标签，全空则清空
+        m.label = m
+            .live
+            .values()
+            .next()
+            .cloned()
+            .or_else(|| if m.queued > 0 { m.label.clone() } else { None });
+        let should_notify = notify.unwrap_or(true);
+        if should_notify {
+            m.finished += 1;
+        }
+        (snapshot_of(m), should_notify, label)
+    });
+    sync_tooltip(&app);
+    if should_notify {
+        let t = title.unwrap_or_else(|| if ok { "任务完成".into() } else { "任务失败".into() });
+        let b = body.unwrap_or_else(|| {
+            label
+                .map(|l| format!("{l} 已结束"))
+                .unwrap_or_else(|| "挂机任务已结束".into())
+        });
+        if let Err(e) = app.notification().builder().title(&t).body(&b).show() {
+            eprintln!("[tray_idle] 完成通知失败（非致命）：{e}");
+        }
+    }
+    snap
+}
+
+/// 兼容入口（devmode 既有"编译打包中"调用）：等价于 begin/finish 一个匿名任务。
+#[tauri::command]
+pub fn tray_set_busy(app: AppHandle, busy: bool, label: Option<String>) -> Result<(), String> {
+    const COMPAT_ID: &str = "__tray_legacy__";
+    if busy {
+        let _ = tray_task_begin(app, COMPAT_ID.into(), label);
+    } else {
+        let _ = tray_task_finish(app, COMPAT_ID.into(), true, None, None, Some(false));
+    }
+    Ok(())
+}
+
+/// 兼容入口：任务完成通知（不改状态机相位，只弹通知）。
 #[tauri::command]
 pub fn notify_done(app: AppHandle, title: String, body: String) -> Result<(), String> {
     app.notification()
@@ -49,4 +222,43 @@ pub fn notify_done(app: AppHandle, title: String, body: String) -> Result<(), St
             eprintln!("[tray_idle] notify_done 失败（非致命）：{e}");
             e.to_string()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phase(queued: usize, running: usize) -> TrayPhase {
+        let m = TrayMachine {
+            queued,
+            running,
+            ..Default::default()
+        };
+        phase_of(&m)
+    }
+
+    #[test]
+    fn phase_transitions_are_monotonic() {
+        assert_eq!(phase(0, 0), TrayPhase::Idle);
+        assert_eq!(phase(1, 0), TrayPhase::Queued);
+        assert_eq!(phase(0, 1), TrayPhase::Running);
+        // 有任务在跑时，排队数不能把相位盖成 queued
+        assert_eq!(phase(2, 1), TrayPhase::Running);
+    }
+
+    #[test]
+    fn tooltip_reflects_queue_depth() {
+        let running = TrayMachine {
+            queued: 2,
+            running: 1,
+            label: Some("编译打包中".into()),
+            ..Default::default()
+        };
+        let tip = tooltip_of(&running);
+        assert!(tip.contains("编译打包中"), "running 标签要出现在 tooltip");
+        assert!(tip.contains("另排队 2 个"), "排队深度要出现在 tooltip");
+
+        let idle = tooltip_of(&TrayMachine::default());
+        assert_eq!(idle, "WebToExeLhm AI 软件工厂 · 空闲");
+    }
 }

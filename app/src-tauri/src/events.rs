@@ -24,6 +24,23 @@ pub fn emit_build(app: &tauri::AppHandle, build_id: &str, event: &str, payload: 
     }
 }
 
+/// 内核级「必须让用户看见」的错误（账本落盘失败等）。
+///
+/// 为什么独立一个通道：L6 账本是验收命门，写入失败以前被 `let _ = append(...)` 吞掉，
+/// 结果是"预算开着、账本一条没有、谁也不知道"。这里统一发 `kernel://error`，
+/// 前端必须红字 + toast，绝不静默。
+pub fn emit_kernel_error(code: &str, message: &str) {
+    let Some(app) = crate::app_handle() else {
+        // setup 之前 / 单元测试：只落 stderr，不 panic
+        eprintln!("[kernel][{code}] {message}");
+        return;
+    };
+    let payload = serde_json::json!({ "code": code, "message": message });
+    if let Err(e) = app.emit("kernel://error", payload) {
+        eprintln!("[kernel][{code}] 事件发射失败: {e} / {message}");
+    }
+}
+
 fn chrono_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

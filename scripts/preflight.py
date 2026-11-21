@@ -279,7 +279,12 @@ def check_parallel_build(rep: Report, repo: Path) -> None:
 
 
 def check_git_dirty(repo: Path, rep: Report) -> None:
-    """8. git 未提交量（并行会话的改动会混进来，打包前要知道）。"""
+    """8. git 未提交量 —— 硬门禁（FAIL）。
+
+    2026-11-22 刘总指令："只要工作区脏，脚本直接报错，打不出包。"
+    理由：打包产物会把并行会话的半成品一起编进安装包，导致"真机测的到底是哪版"无从追溯。
+    脏了就两条路：commit，或加进 .gitignore（后者只对确属产物的路径成立）。
+    """
     code, out = run(["git", "-C", str(repo), "status", "--porcelain"])
     if code != 0:
         rep.add("8 git 未提交", WARN, f"git status 失败: {out.strip()[:200]}", "确认 git 可用")
@@ -292,9 +297,9 @@ def check_git_dirty(repo: Path, rep: Report) -> None:
     untracked = [l for l in lines if l.startswith("??")]
     rep.add(
         "8 git 未提交",
-        WARN,
-        f"已跟踪改动 {len(modified)} 个，未跟踪 {len(untracked)} 个",
-        "打包产物会包含未提交改动；确认这些改动是你预期内的（多会话并行时尤其注意）",
+        FAIL,
+        f"工作树不干净：已跟踪改动 {len(modified)} 个，未跟踪 {len(untracked)} 个",
+        "先 commit（或把确实属于产物的路径写进 .gitignore）再打包；脏树打出来的包无法回溯版本",
     )
     for l in lines[:12]:
         print(f"      {l}")

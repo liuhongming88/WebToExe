@@ -247,6 +247,12 @@ fn kill_orphan_webview2() {}
 // ---- 模块级全局句柄（主脑桥 RealOrchestratorBridge 要用，run() 外也能访问） ----
 static GLOBAL_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
+/// 全局 AppHandle 取用入口（run() 作用域外的模块用它发事件，例如内核落盘失败报警）。
+/// 未初始化（单元测试 / setup 之前）返回 None，调用方必须容忍。
+pub fn app_handle() -> Option<tauri::AppHandle> {
+    GLOBAL_HANDLE.get().cloned()
+}
+
 pub fn run() {
     // 启动耗时基准：后续 page-load / window-show 打点都以这一刻为 0ms
     mark_boot_start();
@@ -416,6 +422,7 @@ pub fn run() {
             commands::app::send_web_image,
             commands::app::force_extract_web_code,
             clipboard_watch::read_clipboard_code,
+            clipboard_watch::clipboard_watch_set,
             commands::brain::get_brain_config,
             commands::brain::save_brain_config,
             commands::brain::squash_errors,
@@ -592,10 +599,14 @@ pub fn run() {
             // ccache 编译缓存偏好（默认关；构建侧据此决定是否自举 + 走 ccache wrapper）
             commands::ccache::ccache_get_pref,
             commands::ccache::ccache_set_pref,
-            // V9.0 最小挂机（P0 底座确认 / 蓝图功能①）：托盘忙/闲 + 任务完成通知。
+            // V9.0 托盘挂机状态机（蓝图功能① 完整版）：idle/queued/running + 队列计数。
             // 零新增架构：依赖已注册 main-tray + tauri_plugin_notification。
             commands::tray_idle::tray_set_busy,
             commands::tray_idle::notify_done,
+            commands::tray_idle::tray_state_get,
+            commands::tray_idle::tray_task_push,
+            commands::tray_idle::tray_task_begin,
+            commands::tray_idle::tray_task_finish,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，
@@ -804,9 +815,17 @@ pub fn run() {
                     }
                 }
             });
-            // V9.0 蓝图功能③：后台剪贴板侦测（低频序列号探测 + 哈希去重 + 静默失败）。
-            // setup 阶段启动一次独立线程，绝不阻塞启动；前端通过 `clipboard-watch` 事件接收。
-            crate::clipboard_watch::start_clipboard_watch(app.handle().clone());
+            // 账本/圆桌日志目录启动自检：目录缺失造不出来时，前端必须看到红字（不是默默空账本）
+            match crate::kernel::config::ensure_runtime_dirs() {
+                Ok(dir) => {
+                    println!("[kernel] 账本目录就绪：{}", dir.join("ledger").display());
+                }
+                Err(e) => crate::events::emit_kernel_error("ledger-dir-unavailable", &e),
+            }
+            // V9.0 蓝图功能③：后台剪贴板侦测 —— **隐私开关默认关闭**。
+            // 这里不再自动启动线程；只有用户在设置里打开「剪贴板侦测」时才启动
+            // （前端启动时按 localStorage 里记住的开关调用 clipboard_watch_set）。
+            let _ = &crate::clipboard_watch::set_clipboard_watch;
             Ok(())
         })
         // 关闭窗口：空闲时正常退出；有构建/安装任务在跑时才隐藏到托盘，避免误杀流程

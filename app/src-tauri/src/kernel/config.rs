@@ -93,6 +93,25 @@ pub fn ledger_path() -> Option<PathBuf> {
     app_dir().map(|d| d.join("ledger").join(LEDGER_FILE))
 }
 
+/// 启动自检：账本 / 圆桌日志目录必须落地。
+///
+/// 为什么在启动时做：账本 `tasks.jsonl` 只在"任务结束且预算开启"时才写，
+/// 一旦写路径本身就坏（目录没建、权限没给），用户看到的是"预算开着但账本永远空"，
+/// 而写失败以前被吞掉。这里在启动阶段就把目录建好、空文件占位，
+/// 让「目录缺失」与「写入失败」成为两件可以被分别发现的事。
+pub fn ensure_runtime_dirs() -> Result<PathBuf, String> {
+    let dir = app_dir().ok_or_else(|| "无法定位 %APPDATA%/WebToExeLhm".to_string())?;
+    for (sub, file) in [("ledger", LEDGER_FILE), ("debate", "debate.jsonl")] {
+        let d = dir.join(sub);
+        std::fs::create_dir_all(&d).map_err(|e| format!("创建目录 {} 失败：{e}", d.display()))?;
+        let f = d.join(file);
+        if !f.exists() {
+            std::fs::write(&f, b"").map_err(|e| format!("建占位文件 {} 失败：{e}", f.display()))?;
+        }
+    }
+    Ok(dir)
+}
+
 /// 解析配置文本。任何畸形输入都回落默认（`enabled=false`）。
 pub fn parse(json: &str) -> KernelConfig {
     serde_json::from_str::<ConfigFile>(json)

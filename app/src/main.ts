@@ -5,6 +5,8 @@ import router from "./router";
 import { pinia } from "./stores/pinia";
 import { useClipCodeStore } from "./stores/clipCode";
 import { useSessionModeStore } from "./stores/sessionMode";
+import { useLogStore } from "./stores/log";
+import { useToastStore } from "./stores/toast";
 import { api } from "./api/invoke";
 
 // 禁用默认右键菜单：避免 Webview 触发浏览器系统级原生右键菜单/权限申请弹窗
@@ -13,6 +15,8 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // V9.0 功能③：后台剪贴板侦测（后端已做 2s 序列号探测 + 去重 + 静默失败）。
 // M1 只「记录到执行日志」验证链路，不弹通知、不做意图分类（留 M2/M3）。
+// 剪贴板侦测默认关闭（隐私）：只有用户上次显式打开过，启动时才恢复后台侦测。
+// 开关状态存在 localStorage（设置→通用→剪贴板侦测）。没开过 = 后端线程根本不启动。
 listen("clipboard-watch", (e) => {
   const p = e.payload as { kind: string; preview: string; bytes: number };
   const d = new Date();
@@ -31,4 +35,21 @@ listen("clipboard-watch", (e) => {
   }
 });
 
+// L6 内核命门：账本/圆桌日志落盘失败必须红字可见。
+// 后端以前用 `let _ = append(...)` 吞掉错误 → "预算开着、账本全空、没人知道"。
+// 现在统一走 `kernel://error`：执行日志一条红色 + toast 一条，绝不静默。
+listen("kernel://error", (e) => {
+  const p = e.payload as { code?: string; message?: string };
+  const msg = p?.message || "内核落盘失败";
+  useLogStore(pinia).push("SYS", msg, "err");
+  useToastStore(pinia).push(msg, 8000);
+});
+
 createApp(App).use(pinia).use(router).mount("#app");
+
+// 启动时恢复"剪贴板侦测"开关（默认关）。失败不打扰：只是没开侦测而已。
+if (localStorage.getItem("wte.clipboardWatch") === "1") {
+  api.clipboardWatchSet(true).catch(() => {
+    /* 后端未就绪（浏览器预览 / 单测环境）→ 忽略 */
+  });
+}

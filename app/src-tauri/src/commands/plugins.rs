@@ -3688,6 +3688,11 @@ mod tests {
         dir
     }
 
+    /// node 子进程在并行测试里同时拉起多个时，本机会偶发「exit≠0 且 stderr 为空」的静默失败
+    /// （实测：gui_index_mjs_is_valid_js 单独跑必绿，全量并行跑偶红）。用一把进程内锁把
+    /// node 检查串成串，顺带把 stdout 与退出码印进断言，避免再次误判成语法错误。
+    static NODE_CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// 写一个假 plugin.json 到 dir。
     fn write_plugin_json(dir: &Path, id: &str, name: &str, version: &str, ptype: &str, enabled: bool) {
         std::fs::create_dir_all(dir).unwrap();
@@ -4473,14 +4478,17 @@ Usage: tool [options]
         let idx = std::fs::read_to_string(&idx_path).unwrap();
 
         // 用 node --check 验证 JS 语法（node 不在 PATH 时跳过，不阻断 CI）
+        let _node_guard = NODE_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let node_check = std::process::Command::new("node")
             .args(["--check", idx_path.to_str().unwrap()])
             .output();
         if let Ok(output) = node_check {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success(),
-                "GUI index.mjs 应为合法 JS：\n{stderr}\n---\n{idx}"
+                "GUI index.mjs 应为合法 JS：status={:?}\nstderr={stderr}\nstdout={stdout}\n---\n{idx}",
+                output.status
             );
         } else {
             eprintln!("[skip] node 不在 PATH，跳过 JS 语法检查");
@@ -4659,6 +4667,7 @@ Usage: tool [options]
             ("rest", "https://api.xxx.com/v1"),
             ("mcp", "npx -y @modelcontextprotocol/server-filesystem ./data"),
         ] {
+            let _node_guard = NODE_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let base = tmp_dir(&format!("api-syntax-{kind}"));
             let info = api_to_plugin_in(&base, ep, kind, None, None, None).expect("应生成插件");
             let mjs = base.join(&info.id).join("index.mjs");

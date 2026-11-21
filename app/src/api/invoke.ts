@@ -2209,6 +2209,8 @@ export const api = {
     ),
   /** 手动兜底：读取系统剪贴板并提取 C++ 代码（中栏「从剪贴板读取代码」） */
   readClipboardCode: () => invoke<{ code: string; bytes: number }>("read_clipboard_code"),
+  /** 剪贴板侦测开关（V9 功能③）：默认关；打开后后端才启动序列号侦测线程 */
+  clipboardWatchSet: (enabled: boolean) => invoke<boolean>("clipboard_watch_set", { enabled }),
   /**
    * 手动/自动兜底：让网页桥接立即全页扫描代码块并通过 web-ai-code 回传。
    * @param skipValidate true = 跳过桥接的完整性校验（已知代码被截断时用，否则桥接会拒收，

@@ -3240,7 +3240,7 @@ fn kernel_charge(
 }
 
 /// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
-/// 关闭预算时不记（保持旧行为零副作用）；写盘失败只吞不报，绝不影响构建结果。
+/// 关闭预算时不记（保持旧行为零副作用）；写盘失败**不再吞**——发 `kernel://error` 让前端红字可见。
 fn record_kernel_ledger(
     cfg: &crate::kernel::config::KernelConfig,
     req: &str,
@@ -3278,7 +3278,16 @@ fn record_kernel_ledger(
         ok,
         stop_reason: stop_reason.to_string(),
     };
-    let _ = crate::kernel::ledger::TaskLedger::new(path).append(&rec);
+    match crate::kernel::ledger::TaskLedger::new(path.clone()).append(&rec) {
+        Ok(()) => {}
+        Err(e) => {
+            // 命门：账本写不进去必须让用户看见（以前 `let _ =` 吞掉，导致"预算开着账本全空"没人发现）
+            crate::events::emit_kernel_error(
+                "ledger-write-failed",
+                &format!("任务账本写入失败（{}）：{e}", path.display()),
+            );
+        }
+    }
 }
 
 /// 空项目状态标记（注入到 user prompt 最前面）：主脑据此走「从零新建」分支。

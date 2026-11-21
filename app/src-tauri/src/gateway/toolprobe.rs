@@ -58,6 +58,9 @@ pub struct ProbeState {
     /// 最近一次探测延迟。
     #[serde(default)]
     pub latency_ms: u64,
+    /// 「未判定」连续次数：用来做指数退避，避免每分钟轰 429 的模型把免费池打穿。
+    #[serde(default)]
+    pub inconclusive_streak: u32,
 }
 
 impl ProbeState {
@@ -165,11 +168,16 @@ impl ToolProbePool {
         s.tool_at = Some(unix_now());
         s.tool_error = error;
         s.latency_ms = latency_ms;
+        s.inconclusive_streak = 0;
     }
 
     /// 探测本身没拿到结论（429 / 连接失败 / 非 JSON）：**绝不能判成「不支持」**，
     /// 否则一个限流就把好模型永久打成哑巴。这里只记错误，并把缓存时间倒退，
-    /// 让它 10 分钟后重探（而不是等满 6 小时）。
+    /// 让它过一会儿重探（而不是等满 6 小时）。
+    ///
+    /// 退避策略（2026-11-22）：连续未判定时按 2→4→8→16→32→60 分钟指数退避。
+    /// 原因：原来固定 10 分钟重探，21 个 unknown 模型每轮都会轰一遍 429，
+    /// 越打越限流、永远探不出来（审计里 21/32 未判定就是这么来的）。
     pub fn record_tool_inconclusive(&self, id: &str, error: String, latency_ms: u64) {
         let mut g = match self.states.lock() {
             Ok(g) => g,
@@ -178,8 +186,10 @@ impl ToolProbePool {
         let s = g.entry(id.to_string()).or_default();
         s.tool_error = Some(error);
         s.latency_ms = latency_ms;
-        // 保持 tool_supported 原值（通常是 None），把时间戳往前挪 TTL-10min → 10min 后视为过期重探
-        let back = TOOL_TTL.as_secs().saturating_sub(600);
+        s.inconclusive_streak = s.inconclusive_streak.saturating_add(1);
+        // 保持 tool_supported 原值（通常是 None），把时间戳往前挪 TTL-delay → delay 秒后视为过期重探
+        let delay = backoff_secs(s.inconclusive_streak);
+        let back = TOOL_TTL.as_secs().saturating_sub(delay);
         s.tool_at = Some(unix_now().saturating_sub(back));
     }
 
@@ -218,6 +228,18 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// 未判定后的重探间隔（秒）：10 / 20 / 40 分钟，1 小时封顶。
+///
+/// 这是「探活自己的配额」：探活不走业务限流桶（它是独立 reqwest 直连），
+/// 真正被限流的是上游服务商。指数退避让被 429 的模型不再每分钟挨打，
+/// 同时保证它最终还能被探出来（上限 1 小时，远小于 6 小时 TTL）。
+pub fn backoff_secs(streak: u32) -> u64 {
+    const BASE: u64 = 600;
+    const CAP: u64 = 3600;
+    let exp = streak.saturating_sub(1).min(5);
+    BASE.saturating_mul(1u64 << exp).min(CAP)
 }
 
 // ---------------------------------------------------------------------------
@@ -609,6 +631,25 @@ mod tests {
             api_key_ref: None,
             api_kind: "openai".into(),
         }
+    }
+
+    #[test]
+    fn inconclusive_probe_backs_off_and_never_marks_unsupported() {
+        // 退避阶梯：10 / 20 / 40 分钟，1 小时封顶（首次不得低于 10 分钟量级）
+        assert_eq!(backoff_secs(1), 600);
+        assert_eq!(backoff_secs(2), 1200);
+        assert_eq!(backoff_secs(3), 2400);
+        assert_eq!(backoff_secs(4), 3600);
+        assert_eq!(backoff_secs(9), 3600);
+
+        let pool = ToolProbePool::new();
+        pool.record_tool_inconclusive("m", "HTTP 429".into(), 12);
+        let s = pool.get("m");
+        assert_eq!(s.inconclusive_streak, 1);
+        assert_eq!(s.tool_supported, None, "未判定绝不能写成不支持");
+        // 探成功后连续计数归零，下一次失败从 2 分钟重新开始
+        pool.record_tool("m", true, None, 20);
+        assert_eq!(pool.get("m").inconclusive_streak, 0);
     }
 
     #[test]

@@ -259,6 +259,18 @@ const unlockCount = ref(0);
 const vaultShake = ref(false);
 let vaultTimer: number | null = null;
 
+/** 剪贴板侦测开关（V9 功能③）：默认关，只有用户显式打开才让后端启动侦测线程 */
+const CLIP_WATCH_KEY = "wte.clipboardWatch";
+const clipWatchOn = ref(localStorage.getItem(CLIP_WATCH_KEY) === "1");
+function toggleClipWatch() {
+  const next = !clipWatchOn.value;
+  clipWatchOn.value = next;
+  localStorage.setItem(CLIP_WATCH_KEY, next ? "1" : "0");
+  api.clipboardWatchSet(next).catch(() => {
+    /* 后端不可用时只影响侦测，不影响其它设置 */
+  });
+}
+
 function clearVaultTimer() {
   if (vaultTimer !== null) {
     clearTimeout(vaultTimer);
@@ -1240,6 +1252,27 @@ async function clearCache() {
         </div>
       </div>
       <p class="font-tip">主题色只换强调色，不改底色/文字对比度，所以换任何一档都不会看不清。</p>
+
+      <!-- 隐私：剪贴板侦测默认关（V9 功能③）。关着的时候后端只刷新序列号，不读内容 -->
+      <div class="font-row theme-color-row">
+        <div class="font-label">
+          剪贴板侦测
+          <small>复制到代码/网址时给一次轻提示；默认关闭，关着不读取剪贴板内容</small>
+        </div>
+        <button
+          class="clip-watch-btn"
+          :class="{ on: clipWatchOn }"
+          role="switch"
+          :aria-checked="clipWatchOn ? 'true' : 'false'"
+          :title="clipWatchOn ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+          @click="toggleClipWatch"
+        >
+          {{ clipWatchOn ? "已开启" : "已关闭" }}
+        </button>
+      </div>
+      <p class="font-tip">
+        开启后每 2 秒只探测一次剪贴板序列号，内容有变化才读一次；读失败一律静默，不写失败日志。
+      </p>
     </div>
 
     <div class="cat-title" v-show="activeTab === 'general'"><span>新手引导</span></div>
@@ -2489,6 +2522,18 @@ async function clearCache() {
 
 /* ===== 主题色（客户自选强调色） ===== */
 .theme-color-row { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border-color); }
+/* 剪贴板侦测开关：默认灰（关），点开变蓝（开），比 checkbox 更容易看清 */
+.clip-watch-btn {
+  flex-shrink: 0; min-width: 84px; height: 30px; padding: 0 12px;
+  border-radius: 999px; border: 1px solid var(--border-color);
+  background: transparent; color: var(--text-muted);
+  font-size: 12px; cursor: pointer;
+}
+.clip-watch-btn.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
 .accent-swatches { display: flex; gap: 6px; flex-wrap: wrap; }
 .accent-dot {
   display: flex; align-items: center; gap: 6px;

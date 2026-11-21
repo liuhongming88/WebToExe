@@ -156,8 +156,37 @@ pub struct ClipboardWatchEvent {
 /// - 内容哈希去重，同一内容反复复制只发一次；
 /// - 读失败 / 空 / 超长一律静默，**绝不写失败日志**（旧坑根因）；
 /// - 识别到「代码 / 网址 / 长文本」才 emit `clipboard-watch`，短文本不打扰。
+///
+/// 隐私开关（2026-11-22）：**默认关闭**。线程只有在用户显式打开时才启动，
+/// 关闭期间只做 2s 一次的序列号刷新（不读内容、不发事件），避免"开机就在偷看剪贴板"。
+static WATCH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WATCH_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 打开 / 关闭后台剪贴板侦测。返回当前生效状态（幂等，可反复调用）。
+pub fn set_clipboard_watch(on: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    WATCH_ON.store(on, Ordering::Relaxed);
+    if on && !WATCH_STARTED.swap(true, Ordering::SeqCst) {
+        match crate::app_handle() {
+            Some(app) => start_clipboard_watch(app),
+            None => {
+                // setup 之前调用：不置位，等真正有 AppHandle 时再启动
+                WATCH_STARTED.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    on
+}
+
+/// 前端设置页开关：剪贴板侦测（默认关）。
+#[tauri::command]
+pub fn clipboard_watch_set(enabled: bool) -> bool {
+    set_clipboard_watch(enabled)
+}
+
 pub fn start_clipboard_watch(app: tauri::AppHandle) {
     std::thread::spawn(move || {
+        use std::sync::atomic::Ordering;
         use tauri::Emitter;
         let mut last_seq = unsafe {
             windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
@@ -172,6 +201,10 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 continue; // 序列号没变：剪贴板没更新
             }
             last_seq = seq;
+            if !WATCH_ON.load(Ordering::Relaxed) {
+                // 用户关着开关：只记序列号，绝不读内容（隐私红线）
+                continue;
+            }
             // 静默失败：读不到就跳过这一拍，等下一次变化
             let Ok(text) = read_text() else { continue };
             if text.is_empty() || text.len() > WATCH_MAX_BYTES {
