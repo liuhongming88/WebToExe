@@ -1235,6 +1235,21 @@ async function clearCache() {
       </div>
     </details>
 
+    <!-- 关于 WebToExeLhm：小白可见的基础信息（版本 / 数据大屏入口），不含任何明文 Key 与路径 -->
+    <div class="cat-title" v-show="activeTab === 'general'"><span>关于 WebToExeLhm</span></div>
+    <div class="panel about-panel" v-show="activeTab === 'general'">
+      <div class="about-row">
+        <div class="about-left">
+          <b>WebToExeLhm 工业级多智能体工作台</b>
+          <span class="about-ver">v{{ appInfo?.version ?? "8.4.36" }}</span>
+        </div>
+        <button class="sh-btn" @click="showMatrix = true"><span>🖥</span> 打开数据大屏</button>
+      </div>
+      <p class="about-tip">
+        全部配置只存在本机；高危开关集中在「高级 → 极客保险箱」，解锁后才显示。
+      </p>
+    </div>
+
     <!-- 极客保险箱：锁着时只有一把锁（下方全部高级设置隐藏）；6 连击解锁后「咧」地展开 -->
     <div class="cat-title" v-show="activeTab === 'advanced'"><span>极客保险箱</span></div>
     <div
@@ -2183,7 +2198,7 @@ async function clearCache() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 2px 0 10px;
+  padding: 0 0 10px;
   flex-shrink: 0;
 }
 .sh-title {
