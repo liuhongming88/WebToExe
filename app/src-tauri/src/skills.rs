@@ -128,7 +128,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 14] = [
+const BUILTIN_SKILLS: [&str; 15] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -146,6 +146,8 @@ const BUILTIN_SKILLS: [&str; 14] = [
     "book_to_skill",
     // V8.5 效率工具路由：Everything / Upscayl / Tailscale / Obsidian 等
     "windows_toolbox",
+    // V8.5 知识工作：中文 Markdown 写作与排版规范（knowledge-work-plugins 中文化）
+    "knowledge-work-md",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -1083,6 +1085,82 @@ const WINDOWS_TOOLBOX_MD: &str = r#"# 技能：Windows 效率工具箱（windows
 4. 用户没明确要求时，不要主动打开 GUI 工具。
 "#;
 
+// V8.5 知识工作：中文 Markdown 写作与排版规范（源自 knowledge-work-plugins 的 markdown 约定，中文化）
+const KNOWLEDGE_WORK_MD: &str = r#"# 技能：中文 Markdown 写作与排版规范（knowledge-work-md）
+
+本规范用于所有 Markdown 交付物（README、方案文档、纪要、报告、技术说明）。目标是「读者扫一遍就能拿到结论」，而不是把信息堆满。
+
+## 一、结构规则
+
+1. 一份文档只有一个一级标题 `#`，标题写清对象与用途（如 `# WebToExeLhm 8.4 发版说明`）。
+2. 用 `##` 分节，`###` 只在确实需要下钻时使用，最深到 `####`。
+3. 不跳级：`##` 下不能直接出现 `####`。
+4. 不为每一句话造一个标题。一节至少要容纳两段或一张表，否则把它降级成正文加粗。
+5. 标题里不带句号、不带装饰符号（`【】`、`★`、重复的感叹号）。
+
+## 二、开篇与段落
+
+- 开篇第一段给结论或 TL;DR：读者不往下读也知道答案。
+- 一段一个意思，长度控制在 4 行以内；段落之间必须空一行。
+- 不用「首先 / 其次 / 最后」「众所周知」「总而言之」这类填充词做过渡。
+- 需要并列的并列项用列表，不要用「另外」「还有」串成长段。
+
+## 三、列表
+
+- 无序并列用 `-`，有先后顺序用 `1. 2. 3.`；同一层级不混用。
+- 列表项保持同一语法形态（都是动宾短语，或都是名词短语）。
+- 单条列表项超过 2 行时，改成「一句话 + 缩进说明」的两级结构。
+- 列表超过 5 项先分组，用一句话概括分组依据。
+
+## 四、表格
+
+- 表格只用于多维对比（参数对比、方案对比、字段说明），不用来排版。
+- 列数不超过 6；表格上方写一句话说明这张表在比什么。
+- 表头必须完整，不留空单元格；没有值写「—」而不是留空。
+
+## 五、代码与命令
+
+- 代码块必须标语言：`cpp`、`python`、`bash`、`powershell`、`json`、`toml`。
+- 行内提到命令、路径、字段名、版本号时用反引号，例如 `cargo build --release`、`%APPDATA%\WebToExeLhm`。
+- 不把整段终端输出塞进行内代码；输出超过 3 行改用代码块。
+- 贴命令时给出执行目录，避免读者在错误目录下执行。
+
+## 六、强调与语气
+
+- 粗体只标真正需要记住的结论，一节最多一处。
+- 不用全大写、不用连续多个感叹号、不用表情符号代替信息。
+- 结论用陈述句；风险用「条件 + 后果 + 应对」，不写恐吓式措辞。
+
+## 七、中文排版细节
+
+- 中文与英文、数字之间留一个半角空格：`Tauri 2 框架`、`8 个 L6 角色`。
+- 中文正文使用全角标点；代码、路径、URL 内保持原文标点。
+- 数字与单位之间留空格：`60 GB`、`1.25 倍`。
+- 引号用中文引号「」或 “”，不要混用英文直引号包裹中文。
+- 版本号、命令、文件名不翻译。
+
+## 八、链接与引用
+
+- 链接文字要说明指向什么：`[Tauri 2 官方迁移指南](...)`，禁止「点击这里」「详见此处」。
+- 引用外部结论时标注来源与时间；无法核实的内容标注「待核实」，不假装确定。
+
+## 九、交付前自检清单
+
+- 只有一个一级标题，层级没有跳级。
+- 没有孤立的单行小节，没有空标题。
+- 每张表都有表头与用途说明。
+- 每个代码块都标了语言。
+- 没有残留 TODO、占位符、示例人名（张三/某某）。
+- 中英混排空格统一，标点统一为全角。
+- 开篇有结论，结尾不复述全文。
+
+## 十、反冗余（与平台 ponytail 准则一致）
+
+- 能用一个段落说清的，不拆成三个小节。
+- 同一段说明不在文档里重复出现；需要复述时给链接或章节号。
+- 不为「可能以后要用」预留空章节。
+"#;
+
 pub(crate) fn skills_dir() -> std::path::PathBuf {
     crate::toolchain::manager::app_data_root().join("skills")
 }
@@ -1287,7 +1365,7 @@ fn external_skills() -> Vec<SkillMeta> {
 
 /// 内置技能版本号：升级内置技能（如 cpp_gui 加视觉质量层）时 +1，
 /// ensure_default_skills 会把旧标记/无标记的内置文件升级到当前版，自定义内容备份保留。
-const BUILTIN_SKILL_VERSION: u32 = 14;
+const BUILTIN_SKILL_VERSION: u32 = 15;
 const BUILTIN_MARKER_PREFIX: &str = "<!-- wte-builtin:v";
 
 fn builtin_marker() -> String {
@@ -1328,6 +1406,8 @@ pub fn ensure_default_skills() {
         ("embedded_c.md", EMBEDDED_C_MD),
         ("book_to_skill.md", BOOK_TO_SKILL_MD),
         ("windows_toolbox.md", WINDOWS_TOOLBOX_MD),
+        // V8.5 知识工作：中文 Markdown 规范（首次启动即写入，新用户技能库不为空）
+        ("knowledge-work-md.md", KNOWLEDGE_WORK_MD),
     ] {
         let path = dir.join(file);
         let needs_write = if !path.exists() {

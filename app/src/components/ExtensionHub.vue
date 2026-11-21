@@ -1025,10 +1025,10 @@ const openSourcePicks: Array<{
     id: "knowledge-work-md",
     icon: "📝",
     name: "knowledge-work-md",
-    tag: "技能库已装",
-    desc: "中文 Markdown 规范技能包：标题层级、列表表格、代码块标注、中英混排空距、交付自检清单。已写入本机技能库，可在已安装页手动挂载。",
-    action: "看已安装",
-    tab: "installed",
+    tag: "随包内置",
+    desc: "中文 Markdown 规范技能包：标题层级、列表表格、代码块标注、中英混排空距、交付自检清单。已作为内置技能随包写入技能库（首次启动自动生成），并上架专家中心「文档规范专家」。",
+    action: "去专家中心召唤",
+    tab: "experts",
   },
 ];
 
@@ -1991,7 +1991,7 @@ watch(
                   <button
                     v-if="s.tab"
                     class="kw-pick-btn"
-                    @click="switchTab(s.tab)"
+                    @click="s.tab && switchTab(s.tab)"
                   >
                     {{ s.action }}
                   </button>
