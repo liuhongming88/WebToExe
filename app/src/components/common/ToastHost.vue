@@ -38,7 +38,7 @@ onBeforeUnmount(() => void webchat.setToastOverlay(false));
   background: var(--bg-elevated); color: var(--text-main);
   border: 1px solid var(--border-color);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-  font-size: 13px; white-space: nowrap;
+  font-size: 13px; white-space: pre-line;
   animation: toast-in 0.25s ease;
 }
 @keyframes toast-in {
