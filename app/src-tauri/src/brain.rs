@@ -2455,10 +2455,10 @@ where
     // 仍存在的边界：上游不返回 usage（免费池 / 未实现 stream_options 的网关）时按 0 记，
     // 账本如实显示「未计量」，不做字符数估算。Anthropic 原生 SSE 的用量暂未解析。
     let kcfg = crate::kernel::config::load();
-    let mut kbudget: Option<crate::kernel::budget::TaskBudget> = kcfg
-        .enabled
-        .then(|| crate::kernel::budget::TaskBudget::new(kcfg.limits));
-    let mut kreflect = crate::kernel::reflect::Reflector::new(kcfg.reflect);
+    // 判停 / 记账 / 升级阶梯全部交给内核驱动器（唯一权威）：这里不再手写 tick_round / charge。
+    let mut kdrv: Option<crate::kernel::Driver> =
+        kcfg.enabled
+            .then(|| crate::kernel::Driver::new(kcfg.limits, kcfg.reflect, cancel.clone()));
     // —— L6 经济路由：任务难度打分 → 三档模型（Cheap/Mid/Strong）——
     // 本地零成本，不调模型；Strong 在未授权付费时被 tier_for 压回 Mid（付费红线）。
     // 当前档位用于记账与日志归因，并随反射阶梯升档（升档同样走付费红线）。
@@ -2482,17 +2482,20 @@ where
 
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
     // 状态注入（防呆护栏）：把项目根 root 传给 call_brain，空项目时在 user prompt 最前面注入状态标记。
-    let mut text = call_brain(
-        root,
-        &cfg,
-        &system,
-        &crate::orchestrator::build_brain_user_prompt(req, None),
-        stage,
-        Some(ktier),
-        &mut on_event,
-        &mut kbudget,
-    )
-    .await?;
+    let mut text = {
+        let (t, usage) = call_brain(
+            root,
+            &cfg,
+            &system,
+            &crate::orchestrator::build_brain_user_prompt(req, None),
+            stage,
+            Some(ktier),
+            &mut on_event,
+        )
+        .await?;
+        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+        t
+    };
 
     loop {
         // 取消熔断：前端点了取消 → 立即终止
@@ -2501,20 +2504,19 @@ where
                 return Err(AppError::new("ORCH_CANCELED", "主脑任务已取消"));
             }
         }
-        if let Some(b) = kbudget.as_mut() {
-            use crate::kernel::budget::BudgetVerdict;
-            if let BudgetVerdict::Exhausted(dim) = b.tick_round() {
-                let snap = b.snapshot();
-                let msg = format!(
-                    "任务预算耗尽（{:?}）：已用 {} 轮 / {} 秒，最高维度占用 {:.0}%。已停止，\
-                     调大 %APPDATA%/WebToExeLhm/budget.json 的 limits 后可重试。",
-                    dim,
-                    snap.spent.rounds,
-                    snap.spent.wall_ms / 1000,
-                    snap.ratio * 100.0
+        if let Some(d) = kdrv.as_mut() {
+            // 轮前判停（轮次 / 墙钟 / 金额 / 取消）由内核统一裁决，不再各处手写
+            if let Err(sig) = d.begin_round() {
+                record_kernel_ledger(
+                    &kcfg,
+                    req,
+                    Some(d.snapshot()),
+                    root,
+                    false,
+                    sig.reason.as_str(),
+                    ktier,
                 );
-                record_kernel_ledger(&kcfg, req, Some(snap), root, false, "budgetExhausted", ktier);
-                return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", msg));
+                return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
             }
         } else if turns >= max_turns {
             return Err(AppError::new(
@@ -2611,7 +2613,7 @@ where
             }
             // 下一轮：把（可能新增的）手册带进对话，让主脑基于全文继续决策。
             turns += 1;
-            text = call_brain(
+            let (t, usage) = call_brain(
                 root,
                 &cfg,
                 &system,
@@ -2619,9 +2621,10 @@ where
                 stage,
                 Some(ktier),
                 &mut on_event,
-                &mut kbudget,
             )
             .await?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            text = t;
             continue;
         }
 
@@ -2663,7 +2666,7 @@ where
                 }
             }
             turns += 1;
-            text = call_brain(
+            let (t, usage) = call_brain(
                 root,
                 &cfg,
                 &system,
@@ -2671,9 +2674,10 @@ where
                 stage,
                 Some(ktier),
                 &mut on_event,
-                &mut kbudget,
             )
             .await?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            text = t;
             continue;
         }
 
@@ -2723,7 +2727,9 @@ where
                 "【MCP 输出 · {preset}】\n{out_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
+            let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            text = t;
             continue;
         }
 
@@ -2840,7 +2846,9 @@ where
                 "【用户回答】\n{answer}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
+            let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            text = t;
             continue;
         }
 
@@ -2874,7 +2882,9 @@ where
                 "【观察结果】\n{observe_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event, &mut kbudget).await?;
+            let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+            text = t;
             continue;
         }
 
@@ -2887,8 +2897,10 @@ where
             log.push(line.clone());
             on_event("log", path, line);
             // L6：成功即阶梯清零 + 记一条账本（关闭时函数内部直接 return）
-            kreflect.on_success();
-            record_kernel_ledger(&kcfg, req, kbudget.as_ref().map(|b| b.snapshot()), root, true, "finished", ktier);
+            if let Some(d) = kdrv.as_mut() {
+                d.on_working();
+            }
+            record_kernel_ledger(&kcfg, req, kdrv.as_ref().map(|d| d.snapshot()), root, true, "finished", ktier);
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: None,
@@ -2930,8 +2942,10 @@ where
             log.push(line.clone());
             on_event("log", path, line);
             // L6：编译通过 = 真进展，阶梯清零 + 记账本
-            kreflect.on_success();
-            record_kernel_ledger(&kcfg, req, kbudget.as_ref().map(|b| b.snapshot()), root, true, "finished", ktier);
+            if let Some(d) = kdrv.as_mut() {
+                d.on_working();
+            }
+            record_kernel_ledger(&kcfg, req, kdrv.as_ref().map(|d| d.snapshot()), root, true, "finished", ktier);
             return Ok(BrainProtocolOutcome {
                 success: true,
                 exe_path: outcome.exe_path,
@@ -2943,39 +2957,42 @@ where
         // 编译失败：L6 开启 → 反思升级阶梯（换策略→升档→拆任务→上报）；
         // 关闭 → 旧 Guardian 连续同一报错 2 次直接熔断（逐字保留，行为不变）。
         let feedback = crate::orchestrator::clean_stderr(&outcome.stderr);
-        if kbudget.is_some() {
+        if let Some(d) = kdrv.as_mut() {
             let key = crate::orchestrator::guardian_compile_key(&outcome.stderr);
-            let (esc, refl) = kreflect.on_failure(
-                crate::kernel::reflect::ErrorClass::Compile,
-                &key,
-                &feedback,
-            );
-            if let crate::kernel::reflect::Escalation::GiveUp(reason) = &esc {
-                let line = format!("[主脑动作] {verb} {path} -> [L6 上报] {reason}");
-                log.push(line.clone());
-                on_event("log", path, line);
-                record_kernel_ledger(
-                    &kcfg,
-                    req,
-                    kbudget.as_ref().map(|b| b.snapshot()),
-                    root,
-                    false,
-                    "giveUp",
-                    ktier,
-                );
-                return Err(AppError::new("ORCH_L6_GIVEUP", reason.clone()));
-            }
-            if let crate::kernel::reflect::Escalation::EscalateModel(t) = &esc {
-                // 只记录"该升档了"：升到 Strong 也过一遍付费红线，本内核不静默扣费
-                ktier = crate::route::complexity::clamp_tier(*t, paid_allowed);
-            }
-            let hint = escalation_hint_for(&esc, &refl.diagnosis);
-            if !hint.is_empty() {
-                let head = hint.lines().next().unwrap_or("").to_string();
-                let line = format!("[主脑动作] {verb} {path} -> [L6 阶梯 第 {} 次] {head}", refl.streak);
-                log.push(line.clone());
-                on_event("log", path.clone(), line);
-                escalation_hint = Some(hint);
+            match d.on_failure(crate::kernel::reflect::ErrorClass::Compile, &key, &feedback) {
+                Err(sig) => {
+                    // 阶梯走到头（GiveUp）：内核给理由，宿主落账本 + 上报用户
+                    let line = format!("[主脑动作] {verb} {path} -> [L6 上报] {}", sig.message);
+                    log.push(line.clone());
+                    on_event("log", path, line);
+                    record_kernel_ledger(
+                        &kcfg,
+                        req,
+                        Some(d.snapshot()),
+                        root,
+                        false,
+                        sig.reason.as_str(),
+                        ktier,
+                    );
+                    return Err(AppError::new("ORCH_L6_GIVEUP", sig.message));
+                }
+                Ok((esc, refl)) => {
+                    if let crate::kernel::reflect::Escalation::EscalateModel(t) = &esc {
+                        // 只记录"该升档了"：升到 Strong 也过一遍付费红线，本内核不静默扣费
+                        ktier = crate::route::complexity::clamp_tier(*t, paid_allowed);
+                    }
+                    let hint = escalation_hint_for(&esc, &refl.diagnosis);
+                    if !hint.is_empty() {
+                        let head = hint.lines().next().unwrap_or("").to_string();
+                        let line = format!(
+                            "[主脑动作] {verb} {path} -> [L6 阶梯 第 {} 次] {head}",
+                            refl.streak
+                        );
+                        log.push(line.clone());
+                        on_event("log", path.clone(), line);
+                        escalation_hint = Some(hint);
+                    }
+                }
             }
         } else if guardian.record_failure(crate::orchestrator::guardian_compile_key(
             &outcome.stderr,
@@ -3012,7 +3029,7 @@ where
             Some(fix) => format!("【历史修复经验】\n{fix}\n\n{user_prompt}"),
             None => user_prompt,
         };
-        text = call_brain(
+        let (t, usage) = call_brain(
             root,
             &cfg,
             &system,
@@ -3020,9 +3037,10 @@ where
             stage,
             Some(ktier),
             &mut on_event,
-            &mut kbudget,
         )
         .await?;
+        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier)?;
+        text = t;
     }
 }
 
@@ -3044,6 +3062,35 @@ fn escalation_hint_for(
         Escalation::SplitTask(hint) => format!("【拆任务】{hint}"),
         Escalation::GiveUp(reason) => format!("【停止】{reason}"),
     }
+}
+
+/// L6 轮后记账 + 触顶判停：统一走内核驱动器（唯一权威），不再各处手写 charge。
+/// 关掉 L6（`kdrv = None`）时直接放行，逐字保持旧行为。
+fn kernel_charge(
+    kdrv: &mut Option<crate::kernel::Driver>,
+    usage: Option<crate::kernel::budget::Usage>,
+    kcfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    root: &std::path::Path,
+    tier: crate::route::complexity::ModelTier,
+) -> Result<(), AppError> {
+    let Some(d) = kdrv.as_mut() else {
+        return Ok(());
+    };
+    let Some(sig) = d.on_usage(usage) else {
+        return Ok(());
+    };
+    diag(&format!("[l6] 停止：{}", sig.message));
+    record_kernel_ledger(
+        kcfg,
+        req,
+        Some(d.snapshot()),
+        root,
+        false,
+        sig.reason.as_str(),
+        tier,
+    );
+    Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message))
 }
 
 /// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
@@ -3135,8 +3182,7 @@ async fn call_brain<F>(
     stage: Option<&str>,
     tier: Option<crate::route::complexity::ModelTier>,
     on_event: &mut F,
-    budget: &mut Option<crate::kernel::budget::TaskBudget>,
-) -> Result<String, AppError>
+) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError>
 where
     F: FnMut(&str, String, String) + Send,
 {
@@ -3168,39 +3214,9 @@ where
         .await
         {
             Ok((t, usage)) => {
-                // —— L6 token 维度记账 ——
-                // 上游真的给了 usage 才记；免费池/部分网关不给就留空（账本 tokens 如实为 0），
-                // 绝不按字符数估算充数。触顶立即返回，防止「已超限还多跑一轮」。
-                if let (Some(b), Some(u)) = (budget.as_mut(), usage) {
-                    use crate::kernel::budget::BudgetVerdict;
-                    match b.charge(u) {
-                        BudgetVerdict::Exhausted(dim) => {
-                            let snap = b.snapshot();
-                            diag(&format!(
-                                "[l6] token 预算耗尽（{dim:?}）：in={} out={} / 上限 {}",
-                                snap.spent.tokens_in,
-                                snap.spent.tokens_out,
-                                snap.limits.max_tokens
-                            ));
-                            return Err(AppError::new(
-                                "ORCH_L6_BUDGET_EXHAUSTED",
-                                format!(
-                                    "任务 Token 预算耗尽（{dim:?}）：已用 {} + {} = {} tokens（上限 {}）。\
-                                     已停止，调大 %APPDATA%/WebToExeLhm/budget.json 的 limits.maxTokens 后可重试。",
-                                    snap.spent.tokens_in,
-                                    snap.spent.tokens_out,
-                                    snap.spent.total_tokens(),
-                                    snap.limits.max_tokens
-                                ),
-                            ));
-                        }
-                        BudgetVerdict::Warning(ratio) => {
-                            diag(&format!("[l6] token 预算已用 {:.0}%", ratio * 100.0));
-                        }
-                        BudgetVerdict::Ok => {}
-                    }
-                }
-                return Ok(t);
+                // 记账不在这里做：usage 原样交回主循环，由内核驱动器统一 charge + 判停。
+                // （关掉 L6 时 `kernel_charge` 直接放行，行为与旧版一致。）
+                return Ok((t, usage));
             }
             Err(e) if e.code == "BRAIN_STREAM_INTERRUPTED" && attempt < MAX_RETRIES => {
                 attempt += 1;
