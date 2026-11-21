@@ -208,7 +208,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 }
 .modal {
   width: 620px;
-  max-width: calc(100vw - 48px);
+  max-width: calc(calc(100vw / var(--ui-scale, 1)) - 48px);
   padding: 22px;
   border-radius: 12px;
   border: 1px solid #35373c;

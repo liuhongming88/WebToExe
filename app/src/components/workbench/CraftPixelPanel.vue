@@ -306,8 +306,8 @@ function close() {
   border: 1px solid #333;
   border-radius: 12px;
   width: 780px;
-  max-width: 92vw;
-  max-height: 90vh;
+  max-width: calc(92vw / var(--ui-scale, 1));
+  max-height: calc(90vh / var(--ui-scale, 1));
   display: flex;
   flex-direction: column;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);

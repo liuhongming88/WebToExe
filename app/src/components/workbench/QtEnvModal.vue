@@ -101,7 +101,7 @@ async function saveAndRebuild() {
   background: rgba(0, 0, 0, 0.55);
 }
 .qt-modal {
-  width: 460px; max-width: 92vw; background: var(--bg-panel); border: 1px solid var(--border-color);
+  width: 460px; max-width: calc(92vw / var(--ui-scale, 1)); background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
 }
 .qm-title { font-size: 14.5px; font-weight: 600; color: var(--text-main); }

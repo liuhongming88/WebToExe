@@ -128,8 +128,8 @@ async function resolve(approve: boolean) {
 }
 @keyframes sgFade { from { opacity: 0; } to { opacity: 1; } }
 .sg-card {
-  width: min(500px, 94vw);
-  max-height: 86vh; overflow: auto;
+  width: min(500px, calc(94vw / var(--ui-scale, 1)));
+  max-height: calc(86vh / var(--ui-scale, 1)); overflow: auto;
   padding: 18px 20px 14px;
   border-radius: 14px;
   border: 1px solid rgba(77, 141, 255, 0.55);

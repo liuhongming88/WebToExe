@@ -2080,10 +2080,10 @@ watch(
 }
 .ext-modal {
   /* 全屏大弹窗：宽度吃满 1320px（窄屏自适应），高度扣除标题栏(36)与上下呼吸位(32) */
-  width: min(1320px, calc(100vw - 32px));
+  width: min(1320px, calc(calc(100vw / var(--ui-scale, 1)) - 32px));
   max-width: none;
-  height: calc(100vh - 68px);
-  max-height: calc(100vh - 68px);
+  height: calc(calc(100vh / var(--ui-scale, 1)) - 68px);
+  max-height: calc(calc(100vh / var(--ui-scale, 1)) - 68px);
   display: flex;
   flex-direction: column;
   background: #1e1e1e;

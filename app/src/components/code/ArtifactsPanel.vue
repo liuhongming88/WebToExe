@@ -473,7 +473,7 @@ onMounted(() => {
   display: flex; align-items: center; justify-content: center;
 }
 .modal {
-  width: 460px; max-width: 90vw;
+  width: 460px; max-width: calc(90vw / var(--ui-scale, 1));
   background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 12px; padding: 20px 24px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);

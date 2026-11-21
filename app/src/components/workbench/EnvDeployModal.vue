@@ -273,7 +273,7 @@ async function importLocalModel() {
   display: flex; align-items: center; justify-content: center;
 }
 .env-modal {
-  width: 480px; max-width: 92vw; max-height: 86vh; overflow-y: auto;
+  width: 480px; max-width: calc(92vw / var(--ui-scale, 1)); max-height: calc(86vh / var(--ui-scale, 1)); overflow-y: auto;
   background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 12px; padding: 18px 22px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);

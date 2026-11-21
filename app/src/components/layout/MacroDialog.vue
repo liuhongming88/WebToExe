@@ -111,7 +111,7 @@ function close() {
   background: rgba(0, 0, 0, 0.45);
 }
 .modal {
-  width: min(520px, 92vw); max-height: 84vh; overflow: auto;
+  width: min(520px, calc(92vw / var(--ui-scale, 1))); max-height: calc(84vh / var(--ui-scale, 1)); overflow: auto;
   background: var(--bg-base); border: 1px solid var(--border-color);
   border-radius: 12px; padding: 16px 18px 14px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);

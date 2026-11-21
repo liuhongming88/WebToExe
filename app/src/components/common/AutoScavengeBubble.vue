@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
      平台最高层级为 100000/99999/99998 三个极端层，故取 99990：盖住所有
      常规弹层，仍让位于崩溃兜底/致命错误这类极端浮层。 */
   z-index: 99990;
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, calc(calc(100vw / var(--ui-scale, 1)) - 32px));
 }
 .scav-card {
   background: var(--bg-elevated);

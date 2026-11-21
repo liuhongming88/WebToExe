@@ -965,7 +965,7 @@ onUnmounted(() => {
   background: rgba(0, 0, 0, 0.45);
 }
 .skill-card {
-  width: min(720px, 84vw); max-height: 78vh;
+  width: min(720px, calc(84vw / var(--ui-scale, 1))); max-height: calc(78vh / var(--ui-scale, 1));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);

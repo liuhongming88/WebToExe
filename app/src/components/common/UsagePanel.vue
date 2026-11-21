@@ -140,7 +140,7 @@ onBeforeUnmount(() => {
 }
 @keyframes upFade { from { opacity: 0; } to { opacity: 1; } }
 .up-card {
-  width: min(460px, 94vw);
+  width: min(460px, calc(94vw / var(--ui-scale, 1)));
   padding: 16px 18px 14px;
   border-radius: 14px;
   border: 1px solid var(--border-color);

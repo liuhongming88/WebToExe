@@ -89,8 +89,8 @@ function confirm() {
 }
 @keyframes rgFade { from { opacity: 0; } to { opacity: 1; } }
 .rg-card {
-  width: min(520px, 94vw);
-  max-height: 86vh; overflow: auto;
+  width: min(520px, calc(94vw / var(--ui-scale, 1)));
+  max-height: calc(86vh / var(--ui-scale, 1)); overflow: auto;
   padding: 18px 20px 14px;
   border-radius: 14px;
   border: 1px solid rgba(255, 149, 0, 0.55);

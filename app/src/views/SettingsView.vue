@@ -2232,7 +2232,7 @@ async function clearCache() {
   max-width: none;
   height: calc(100vh / var(--ui-scale, 1) - 52px);
   /* 兜底：任何档位下都不允许超过视口（低缩放档曾把头部按钮顶出屏幕，导致「关不掉」） */
-  max-height: calc(100vh - 56px);
+  max-height: calc(calc(100vh / var(--ui-scale, 1)) - 56px);
   margin: 8px auto;
   padding: 14px 18px 24px;
   background: #1e1e1e;
@@ -2583,7 +2583,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   background: rgba(0, 0, 0, 0.55);
 }
 .update-modal {
-  width: 420px; max-width: 90vw; background: var(--bg-panel); border: 1px solid var(--border-color);
+  width: 420px; max-width: calc(90vw / var(--ui-scale, 1)); background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
 }
 .um-title { font-size: 15px; font-weight: 600; color: var(--text-main); }
@@ -2813,7 +2813,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   background: rgba(0, 0, 0, 0.55);
 }
 .env-modal {
-  width: 460px; max-width: 92vw; background: var(--bg-panel); border: 1px solid var(--border-color);
+  width: 460px; max-width: calc(92vw / var(--ui-scale, 1)); background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
 }
 .em-title { font-size: 14.5px; font-weight: 600; color: var(--text-main); }
@@ -2846,7 +2846,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   background: rgba(0, 0, 0, 0.55);
 }
 .pkg-modal {
-  width: min(760px, 92vw); max-height: 80vh; display: flex; flex-direction: column; gap: 10px;
+  width: min(760px, calc(92vw / var(--ui-scale, 1))); max-height: calc(80vh / var(--ui-scale, 1)); display: flex; flex-direction: column; gap: 10px;
   background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px;
   padding: 16px 18px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
 }
@@ -2855,7 +2855,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 @keyframes pkg-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .pkg-sub { font-size: 12px; color: var(--text-muted); line-height: 1.6; }
 .pkg-log {
-  flex: 1; min-height: 220px; max-height: 46vh; overflow: auto; margin: 0;
+  flex: 1; min-height: 220px; max-height: calc(46vh / var(--ui-scale, 1)); overflow: auto; margin: 0;
   background: #0d1117; border: 1px solid var(--border-color); border-radius: 6px;
   padding: 10px 12px; font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 11.5px; line-height: 1.55; color: #c9d1d9; white-space: pre-wrap; word-break: break-all;

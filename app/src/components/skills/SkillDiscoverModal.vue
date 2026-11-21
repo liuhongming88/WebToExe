@@ -833,8 +833,8 @@ function installDshPlugin(p: DshPluginLite) {
 }
 .modal {
   width: 680px;
-  max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 80px);
+  max-width: calc(calc(100vw / var(--ui-scale, 1)) - 48px);
+  max-height: calc(calc(100vh / var(--ui-scale, 1)) - 80px);
   overflow: auto;
   padding: 20px;
   border-radius: 10px;

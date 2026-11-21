@@ -189,7 +189,7 @@ const swatches = computed(() => {
   backdrop-filter: blur(2px);
 }
 .cloner-card {
-  width: min(460px, 92vw);
+  width: min(460px, calc(92vw / var(--ui-scale, 1)));
   background: #171b26;
   border: 1px solid rgba(120, 150, 210, 0.28);
   border-radius: 16px;

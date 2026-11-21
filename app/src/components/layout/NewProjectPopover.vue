@@ -223,7 +223,7 @@ async function submit() {
 .np-card {
   position: fixed;
   /* 宽度由 place() 按左栏宽度内联设置（不超出左栏，避免被原生网页盖住） */
-  max-height: 72vh;
+  max-height: calc(72vh / var(--ui-scale, 1));
   overflow: auto;
   display: flex;
   flex-direction: column;

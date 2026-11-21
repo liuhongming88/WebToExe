@@ -1544,7 +1544,7 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 无边框窗口（decorations:false）没有系统描边与阴影，用 1px 内描边收边，
    否则深色界面会和桌面糊在一起、看不出窗口边界 */
-.layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.layout { display: flex; flex-direction: column; height: calc(100vh / var(--ui-scale, 1)); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 /* 最外层三栏 Flex 容器：min-width:0 允许中栏在 flex 里收缩到 0，
    否则长代码行会把中栏按 min-content 撑宽，挤爆右栏（最大化不换行 Bug 的根因） */
 .body { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
@@ -2162,8 +2162,8 @@ onBeforeUnmount(() => {
   right: 24px;
   bottom: 96px;
   z-index: 2600;
-  width: min(440px, calc(100vw - 48px));
-  max-height: 46vh;
+  width: min(440px, calc(calc(100vw / var(--ui-scale, 1)) - 48px));
+  max-height: calc(46vh / var(--ui-scale, 1));
   display: flex;
   flex-direction: column;
   border-radius: 14px;

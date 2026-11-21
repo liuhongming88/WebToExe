@@ -127,7 +127,7 @@ async function onLanguageChange(e: Event): Promise<void> {
 .req-body {
   padding: 0 12px 9px; display: flex; flex-direction: column; gap: 7px;
   /* 展开时也封顶：最多占右侧约四成高度，超出内部滚动，绝不把代码预览挤扁 */
-  max-height: min(40vh, 320px); overflow-y: auto;
+  max-height: min(calc(40vh / var(--ui-scale, 1)), 320px); overflow-y: auto;
 }
 .req-goal {
   margin: 0; font-size: 12.5px; line-height: 1.55;

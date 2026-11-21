@@ -837,8 +837,8 @@ function demoLightAll() {
 }
 .tw-detail {
   position: relative;
-  width: min(460px, 92vw);
-  max-height: 86vh;
+  width: min(460px, calc(92vw / var(--ui-scale, 1)));
+  max-height: calc(86vh / var(--ui-scale, 1));
   overflow-y: auto;
   padding: 22px 24px 18px;
   border-radius: 18px;

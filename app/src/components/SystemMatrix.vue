@@ -295,7 +295,7 @@ const qaPoints = [
   padding: 24px;
 }
 .mx-stage {
-  width: min(1080px, 96vw); max-height: 90vh; overflow: auto;
+  width: min(1080px, calc(96vw / var(--ui-scale, 1))); max-height: calc(90vh / var(--ui-scale, 1)); overflow: auto;
   border: 1px solid rgba(0, 243, 255, 0.35);
   border-radius: 16px;
   background: linear-gradient(180deg, rgba(10, 12, 18, 0.98), rgba(8, 10, 16, 0.98));

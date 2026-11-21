@@ -625,7 +625,7 @@ onBeforeUnmount(() => {
 /* 内嵌形态：撑满外层 Tab，去掉遮罩与浮层视觉。
    用双类选择器提高优先级，确保覆盖下方 .mm-mask / .mm-card 基础样式
    （曾因同单类优先级、基础样式后写，导致 embedded 宽度被 .mm-card 的
-   width:min(460px,92vw) 压回固定值 → 手机遥控面板只占左边一小块）。 */
+   width:min(460px,calc(92vw / var(--ui-scale, 1))) 压回固定值 → 手机遥控面板只占左边一小块）。 */
 .mm-mask.mm-mask-embedded {
   position: static;
   inset: auto;
@@ -644,7 +644,7 @@ onBeforeUnmount(() => {
   background: transparent;
 }
 .mm-card {
-  width: min(460px, 92vw);
+  width: min(460px, calc(92vw / var(--ui-scale, 1)));
   border-radius: 14px;
   border: 1px solid rgba(35, 213, 213, 0.4);
   background: var(--bg-card, #121a2c);

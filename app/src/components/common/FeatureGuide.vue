@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(3px);
 }
 .fg-card {
-  width: min(880px, 94vw); max-height: 84vh;
+  width: min(880px, calc(94vw / var(--ui-scale, 1))); max-height: calc(84vh / var(--ui-scale, 1));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid rgba(77, 141, 255, 0.38);

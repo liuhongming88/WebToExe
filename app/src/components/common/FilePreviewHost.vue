@@ -112,7 +112,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   padding: 28px;
 }
 .fp-box {
-  width: min(920px, 92vw); max-height: 88vh;
+  width: min(920px, calc(92vw / var(--ui-scale, 1))); max-height: calc(88vh / var(--ui-scale, 1));
   display: flex; flex-direction: column;
   background: var(--bg-panel, #151a22);
   border: 1px solid var(--border-color, #2a3240);
@@ -120,7 +120,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
-.fp-box.image { width: min(1180px, 94vw); }
+.fp-box.image { width: min(1180px, calc(94vw / var(--ui-scale, 1))); }
 .fp-head {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 12px;
@@ -153,7 +153,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 }
 .fp-box.image .fp-body { padding: 0; align-items: center; }
 .fp-img {
-  max-width: 100%; max-height: 78vh; object-fit: contain;
+  max-width: 100%; max-height: calc(78vh / var(--ui-scale, 1)); object-fit: contain;
   display: block; border-radius: 4px;
   background: #0b0f16;
 }
