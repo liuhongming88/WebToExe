@@ -3317,6 +3317,22 @@ fn ledger_write(
     ok: bool,
     stop_reason: &str,
 ) {
+    let Some(path) = crate::kernel::config::ledger_path() else {
+        return;
+    };
+    ledger_write_to(&path, cell, cfg, req, root, ok, stop_reason);
+}
+
+/// 同上，但落账路径由调用方给定（单测用；生产走 `ledger_write` 的 APPDATA 路径）。
+fn ledger_write_to(
+    path: &std::path::Path,
+    cell: &LedgerCell,
+    cfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    root: &std::path::Path,
+    ok: bool,
+    stop_reason: &str,
+) {
     let (tier, snap) = {
         let mut g = cell.lock().unwrap_or_else(|e| e.into_inner());
         if g.written {
@@ -3325,7 +3341,7 @@ fn ledger_write(
         g.written = true;
         (g.tier, g.snap.clone())
     };
-    record_kernel_ledger(cfg, req, snap, root, ok, stop_reason, tier);
+    record_kernel_ledger_at(path, cfg, req, snap, root, ok, stop_reason, tier);
 }
 
 /// 记一条任务账本（`%APPDATA%/WebToExeLhm/ledger/tasks.jsonl`）。
@@ -3345,6 +3361,23 @@ fn record_kernel_ledger(
     let Some(path) = crate::kernel::config::ledger_path() else {
         return;
     };
+    record_kernel_ledger_at(&path, cfg, req, snap, root, ok, stop_reason, tier);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_kernel_ledger_at(
+    path: &std::path::Path,
+    cfg: &crate::kernel::config::KernelConfig,
+    req: &str,
+    snap: Option<crate::kernel::budget::BudgetSnapshot>,
+    root: &std::path::Path,
+    ok: bool,
+    stop_reason: &str,
+    tier: crate::route::complexity::ModelTier,
+) {
+    if !cfg.enabled {
+        return;
+    }
     let ctx = crate::route::complexity::RouteContext {
         needs_build: true,
         ..Default::default()
@@ -3367,7 +3400,7 @@ fn record_kernel_ledger(
         ok,
         stop_reason: stop_reason.to_string(),
     };
-    match crate::kernel::ledger::TaskLedger::new(path.clone()).append(&rec) {
+    match crate::kernel::ledger::TaskLedger::new(path.to_path_buf()).append(&rec) {
         Ok(()) => {}
         Err(e) => {
             // 命门：账本写不进去必须让用户看见（以前 `let _ =` 吞掉，导致"预算开着账本全空"没人发现）
@@ -6034,6 +6067,67 @@ mod tests {
         ));
         std::fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    /// 账本生死线：**失败路径也要落一行**，且同一任务只落一次、带真实 tokens。
+    /// 这条测试直接打落账口，不依赖网络与模型，能证明"预算开着账本全空"不再发生。
+    #[test]
+    fn ledger_failure_path_lands_exactly_one_row_with_tokens() {
+        let dir = tempdir();
+        let path = dir.join("tasks.jsonl");
+        let cfg = crate::kernel::config::KernelConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let root = dir.join("task_root_0001");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let snap = crate::kernel::budget::BudgetSnapshot {
+            limits: crate::kernel::budget::BudgetLimits::default(),
+            spent: crate::kernel::budget::BudgetSpent {
+                tokens_in: 1200,
+                tokens_out: 800,
+                rounds: 2,
+                wall_ms: 4_000,
+                cost_cents: 0,
+            },
+            ratio: 0.01,
+            exhausted: None,
+        };
+
+        let cell = ledger_cell();
+        ledger_note(&cell, crate::route::complexity::ModelTier::Strong, Some(snap));
+        // 失败分支落账（上游 402 这类真实中止）
+        ledger_write_to(
+            &path,
+            &cell,
+            &cfg,
+            "做一个待办事项网页",
+            &root,
+            false,
+            "aborted:PROVIDER_HTTP_402",
+        );
+        // 之后成功分支再落一次：必须被去重，不能双写
+        ledger_write_to(
+            &path,
+            &cell,
+            &cfg,
+            "做一个待办事项网页",
+            &root,
+            true,
+            "finished",
+        );
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 1, "同一任务只允许一行，实际: {text}");
+        let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["stopReason"], "aborted:PROVIDER_HTTP_402");
+        assert_eq!(v["tokens"], 2000, "tokens 必须带真实快照: {v}");
+        assert_eq!(v["taskId"], "task_root_0001");
+        assert_eq!(v["tier"], "strong");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn skill_meta(name: &str, title: &str, desc: &str) -> crate::skills::SkillMeta {
