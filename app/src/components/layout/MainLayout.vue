@@ -1155,6 +1155,18 @@ watch(
   { immediate: true },
 );
 
+/**
+ * 🔗 一套编程：开发者终端是唯一的「编程」。
+ * 退出终端（模式切到专业 / 儿童）时把会话直接落回聊天——网页放回来，
+ * 不再回落到旧的专业编程面板（思考轨迹 + 指令控制台 + 独立工具栏）那条重复路径。
+ */
+watch(
+  () => dev.enabled,
+  (on) => {
+    if (!on && mode.isBuild) mode.setMode("chat");
+  },
+);
+
 // 主题 / 儿童模式 / 开发者模式 / Webview 挂载状态 任一变化 → 重新向 Webview 推送主题
 const syncWebTheme = () => {
   // 模式由 store 的 hostThemeMode 计算（开发者模式 CSS 硬兜底深色、儿童模式强制浅色），
@@ -1506,9 +1518,9 @@ onBeforeUnmount(() => {
               </Transition>
             </div>
 
-            <!-- 编程模式底部工具条：网页收起后 RightPanel 里的坞一起消失，
-                 这里挂一整条独立坞（话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不是只剩一颗按钮 -->
-            <div v-if="mode.isBuild && !kid.enabled && !dev.enabled" class="build-dock">
+            <!-- 编程 = 开发者终端：专业工具栏并进终端底部，平时收成半透明气泡，悬停渐显全量
+                 （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->
+            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge">
               <FloatingDock />
             </div>
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
@@ -1803,10 +1815,30 @@ onBeforeUnmount(() => {
 .brain-zone.brain-hidden { display: none; }
 /* 编程模式：网页收起后，思考面板撑满整个中栏（内联高度让位） */
 .brain-zone.brain-fill { flex: 1 1 auto; height: auto !important; max-height: none; }
-/* 编程模式下的模式气泡坞：中栏底部居中，网页收起后仍能切回聊天 */
-.build-dock {
-  /* 编程模式的坞：普通流横条贴在 .center 底部，与网页里的那条同一套样式（高 48px + 顶边框） */
+/* 编程 = 开发者终端：原专业模式那条独立坞取消，工具栏并进终端底部，
+   平时收成一枚半透明气泡（不抢视线），鼠标悬停 / 键盘聚焦时渐显全量 */
+.dev-dock-merge {
   flex-shrink: 0; width: 100%; min-width: 0;
+  display: flex; justify-content: center;
+  padding: 0 12px 8px;
+  opacity: 0.3;
+  transition: opacity 0.25s ease;
+}
+.dev-dock-merge:hover,
+.dev-dock-merge:focus-within { opacity: 1; }
+/* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
+.dev-dock-merge :deep(.dock-root) {
+  width: auto; max-width: 100%;
+  height: 42px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: rgba(17, 17, 17, 0.9);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+:global(:root[data-theme="light"]) .dev-dock-merge :deep(.dock-root) {
+  background: rgba(250, 251, 253, 0.94);
 }
 /* 只展开思考轨迹 / 只展开任务日志时，让当前面板吃满整个面板高度（否则会留一大片空白） */
 .brain-zone.only-trace :deep(.trace) {
