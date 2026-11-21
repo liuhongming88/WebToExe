@@ -1098,7 +1098,33 @@ async function clearCache() {
 
 <template>
   <div ref="settingsEl" class="settings">
-    <!-- 顶部 Tab 导航：与扩展中心统一（图标 + 文字、紫色渐变激活态），把「单页长滚动」归并为 7 类 -->
+    <!-- 设置页头部：与扩展中心 ext-head 统一（扁平一行：图标 + 标题 + 副标题 + 右侧按钮） -->
+    <div class="settings-head">
+      <div class="sh-title">
+        <span class="sh-ico">⚙️</span>
+        <h2>全局设置</h2>
+        <span class="sh-sub">配置只保存在本机，不写注册表、不改系统环境变量</span>
+      </div>
+      <div class="sh-actions">
+        <span v-if="appInfo" class="sh-ver">v{{ appInfo.version }}</span>
+        <button class="sh-btn" title="打开 SystemMatrix 数据大屏" @click="showMatrix = true">
+          <span>🖥</span> 数据大屏
+        </button>
+        <button class="sh-btn" title="功能引导" @click="guideOpen = true">
+          <span>🎓</span> 功能引导
+        </button>
+        <RouterLink to="/" class="sh-home" title="返回工作台" aria-label="返回工作台">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5" />
+            <path d="M5.5 9.5V21h13V9.5" />
+          </svg>
+          <span>返回工作台</span>
+        </RouterLink>
+      </div>
+    </div>
+
+    <!-- 顶部 Tab 导航：与扩展中心 ext-tabs 统一（图标 + 文字、紫色渐变激活态） -->
     <nav class="settings-tabs" aria-label="设置分类">
       <button
         v-for="t in settingsTabs"
@@ -1113,21 +1139,6 @@ async function clearCache() {
       </button>
     </nav>
 
-    <!-- 「关于 WebToExeLhm」横条按钮：与设置窗口同宽，点击弹出 SystemMatrix 数据大屏 -->
-    <button type="button" class="about-gate" v-show="activeTab === 'general'" @click="showMatrix = true">
-      <span class="ag-sheen" aria-hidden="true"></span>
-      <span class="ag-ico" aria-hidden="true">
-        <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
-      </span>
-      <span class="ag-main">
-        <span class="ag-title">关于 WebToExeLhm</span>
-        <span class="ag-sub">数据大屏 · Crafted by liuhongming88</span>
-      </span>
-      <span class="ag-ver">v{{ appInfo?.version ?? "—" }}</span>
-      <svg class="ag-arrow" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
-    </button>
-
-    <!-- 开源许可声明：第三方组件的归属与许可在此面板披露（协议要求），主界面不展示第三方品牌 -->
     <details v-show="activeTab === 'general'" class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
       <summary style="cursor: pointer; color: #cbd5e1;">开源许可声明（第三方组件归属）</summary>
       <p style="margin: 8px 0 6px;">本产品包含以下按开源许可证分发的第三方组件，其版权归原作者所有；本产品对这些组件不主张原创，分发时未修改其源代码：</p>
@@ -1145,30 +1156,6 @@ async function clearCache() {
       </ul>
       <p style="margin: 0;">如与随包文件内容不一致，以 <code>resources/bin/WTE-ENGINE-NOTICE.txt</code> 为准。</p>
     </details>
-
-    <!-- 头部 Hero：标题 / 版本 / 功能引导入口 -->
-    <div class="hero" v-show="activeTab === 'general'">
-      <div class="hero-main">
-        <h1>全局设置</h1>
-        <p class="hero-sub">配置只保存在本机 %APPDATA%/WebToExeLhm，不写注册表、不改系统环境变量</p>
-      </div>
-      <div class="hero-actions">
-        <span v-if="appInfo" class="hero-ver">v{{ appInfo.version }}</span>
-        <button class="hero-btn" @click="guideOpen = true">
-          <span class="hero-btn-ico">🎓</span>
-          功能引导
-        </button>
-        <!-- 返回工作台：右上角主页按钮（原左上角「← 返回工作台」字号太小，几乎看不见） -->
-        <RouterLink to="/" class="home-btn" title="返回工作台" aria-label="返回工作台">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 10.5 12 3l9 7.5" />
-            <path d="M5.5 9.5V21h13V9.5" />
-          </svg>
-          <span>返回工作台</span>
-        </RouterLink>
-      </div>
-    </div>
 
     <!-- D7 · 界面字号：年纪大 / 字小看不清的用户可直接调大，立即生效并记住 -->
     <div class="cat-title" v-show="activeTab === 'general'"><span>界面与字号</span></div>
@@ -2165,6 +2152,74 @@ async function clearCache() {
 
 <style scoped>
 .settings { max-width: 880px; margin: 0 auto; padding: 22px 26px 44px; height: 100vh; overflow: auto; }
+
+/* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0 10px;
+  flex-shrink: 0;
+}
+.sh-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.sh-ico { font-size: 16px; }
+.sh-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f3f4f6;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sh-sub {
+  font-size: 11px;
+  color: #9ca3af;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.sh-ver {
+  font-size: 11px;
+  color: #9ca3af;
+  padding: 2px 8px;
+  border: 1px solid #374151;
+  border-radius: 6px;
+}
+.sh-btn,
+.sh-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #374151;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.sh-btn:hover,
+.sh-home:hover {
+  color: #e5e7eb;
+  border-color: #4b5563;
+  background: rgba(255, 255, 255, 0.05);
+}
 
 /* ===== 设置页顶部 Tab 导航（与扩展中心 .ext-tabs 统一：图标+文字、紫色渐变激活态） ===== */
 .settings-tabs {
