@@ -1235,21 +1235,6 @@ async function clearCache() {
       </div>
     </details>
 
-    <!-- 关于 WebToExeLhm：小白可见的基础信息（版本 / 数据大屏入口），不含任何明文 Key 与路径 -->
-    <div class="cat-title" v-show="activeTab === 'general'"><span>关于 WebToExeLhm</span></div>
-    <div class="panel about-panel" v-show="activeTab === 'general'">
-      <div class="about-row">
-        <div class="about-left">
-          <b>WebToExeLhm 工业级多智能体工作台</b>
-          <span class="about-ver">v{{ appInfo?.version ?? "8.4.36" }}</span>
-        </div>
-        <button class="sh-btn" @click="showMatrix = true"><span>🖥</span> 打开数据大屏</button>
-      </div>
-      <p class="about-tip">
-        全部配置只存在本机；高危开关集中在「高级 → 极客保险箱」，解锁后才显示。
-      </p>
-    </div>
-
     <!-- 极客保险箱：锁着时只有一把锁（下方全部高级设置隐藏）；6 连击解锁后「咧」地展开 -->
     <div class="cat-title" v-show="activeTab === 'advanced'"><span>极客保险箱</span></div>
     <div
@@ -2374,97 +2359,6 @@ async function clearCache() {
 .evo-val { color: #a8d8ea; }
 .evo-msg { margin: 6px 0 0; font-size: 11px; color: #4fc1ff; }
 
-/* ===== 「关于 WebToExeLhm」横条按钮（System Matrix 数据大屏入口）===== */
-.about-gate {
-  position: relative; display: flex; align-items: center; gap: 12px;
-  width: 100%; height: 52px; padding: 0 18px; margin: 0 0 16px;
-  border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 12px;
-  background: #0a0a0a; overflow: hidden; cursor: pointer; text-align: left;
-  transition: border-color 0.25s, box-shadow 0.25s;
-}
-.about-gate:hover {
-  border-color: #00f3ff;
-  box-shadow: 0 0 22px rgba(0, 243, 255, 0.35);
-}
-/* hover 时背后流光从左扫到右 */
-.ag-sheen {
-  position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, rgba(232, 121, 249, 0.18) 50%, transparent 100%);
-  transform: translateX(-100%);
-}
-.about-gate:hover .ag-sheen { animation: shimmer 2s infinite; }
-.ag-ico {
-  width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  color: #00f3ff; background: rgba(0, 243, 255, 0.1);
-  border: 1px solid rgba(0, 243, 255, 0.45);
-}
-.ag-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.ag-title {
-  font-size: 14px; font-weight: 700; letter-spacing: 1px;
-  background: linear-gradient(90deg, #00f3ff, #ffffff);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
-.ag-sub { font-size: 11px; color: rgba(0, 243, 255, 0.55); font-family: Consolas, monospace; margin-top: 1px; }
-.ag-ver {
-  font-size: 12px; font-family: Consolas, monospace; color: #00f3ff; flex-shrink: 0;
-  border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 6px;
-  padding: 2px 8px; background: rgba(0, 243, 255, 0.08);
-}
-.ag-arrow { color: #00f3ff; flex-shrink: 0; transition: transform 0.25s; }
-.about-gate:hover .ag-arrow { transform: translateX(3px); }
-@keyframes shimmer { 100% { transform: translateX(100%); } }
-
-/* ===== 头部 Hero：标题 / 版本 / 功能引导入口 ===== */
-.hero {
-  display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;
-  margin-bottom: 16px; padding: 16px 18px;
-  border: 1px solid rgba(77, 141, 255, 0.28);
-  border-radius: 14px;
-  background:
-    radial-gradient(120% 150% at 0% 0%, rgba(77, 141, 255, 0.18) 0%, transparent 62%),
-    var(--bg-panel);
-}
-.hero-main { flex: 1; min-width: 0; }
-/* 返回工作台：右上角实心胶囊 + 主页图标，比原来 12px 的灰色小字显眼得多 */
-.home-btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 15px; font-size: 12px; font-weight: 600;
-  color: #fff; background: var(--accent); text-decoration: none;
-  border: 1px solid var(--accent); border-radius: 999px;
-  box-shadow: 0 4px 14px rgba(77, 107, 254, 0.35);
-  transition: background 0.18s, box-shadow 0.18s, transform 0.18s;
-}
-.home-btn:hover {
-  background: var(--accent-hover); color: #fff;
-  box-shadow: 0 6px 18px rgba(77, 107, 254, 0.5);
-  transform: translateY(-1px);
-}
-.home-btn:active { transform: translateY(0); }
-.home-btn svg { flex-shrink: 0; }
-.home-btn span { white-space: nowrap; }
-h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing: 0.2px; }
-.hero-sub { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
-.hero-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.hero-ver {
-  font-size: 11px; color: var(--text-muted); font-family: Consolas, monospace;
-  padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 999px;
-}
-.hero-btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 15px; font-size: 12px; font-weight: 600; cursor: pointer;
-  color: var(--accent); background: rgba(77, 141, 255, 0.1);
-  /* 默认透明边框，悬停才亮起极细蓝虚线框 */
-  border: 1px solid transparent; border-radius: 999px;
-  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
-}
-.hero-btn:hover {
-  border: 1px dashed var(--accent);
-  background: rgba(77, 141, 255, 0.18);
-  box-shadow: 0 0 12px rgba(77, 141, 255, 0.4);
-}
-.hero-btn-ico { font-size: 13px; }
-
 /* ===== 分类标题：分组之间的细标题 + 渐隐分隔线 ===== */
 .cat-title {
   display: flex; align-items: center; gap: 10px;
@@ -2477,13 +2371,6 @@ h1 { font-size: 20px; margin: 6px 0 4px; color: var(--text-main); letter-spacing
   background: linear-gradient(90deg, rgba(77, 141, 255, 0.45), transparent);
 }
 .cat-title:first-of-type { margin-top: 4px; }
-
-/* ===== 关于 WebToExeLhm（小白可见，锁定时也展示） ===== */
-.about-panel { display: flex; flex-direction: column; gap: 6px; }
-.about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.about-left { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.about-ver { font-size: 12px; color: var(--text-muted); }
-.about-tip { margin: 0; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
 
 /* ===== 界面字号（D7） ===== */
 .font-panel { display: flex; flex-direction: column; gap: 8px; }
@@ -2804,7 +2691,6 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .sr-builtin { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .btn.danger { padding: 5px 12px; font-size: 12px; }
 .btn.danger:hover:not(:disabled) { border-color: #e05d5d; color: #ff9c9c; }
-.about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.9; }
 .credit { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 .agent-name-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 10px 12px; background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px; }
 .an-label { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
