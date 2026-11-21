@@ -27,6 +27,7 @@ import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import UsagePanel from "../common/UsagePanel.vue";
 import { skillVersionLabel, useSkillPicker } from "../../composables/useSkillPicker";
+import { DOCK_FIT_MAX, dockOverflows, measureDock, type DockBox } from "../../utils/dockFit";
 
 const agent = useAgentStore();
 const orchestrator = useOrchestratorStore();
@@ -46,18 +47,14 @@ const desktop = "__TAURI_INTERNALS__" in window;
 // —— 控制坞自适应收缩（宽窗口全显示；窗口/中栏变窄时，把放不下的图标动态收进「⋯更多」） ——
 // 收缩顺序按「重要性从低到高」：模式切换 → 提示词 → 终止 → 技能，
 // 语音 / 截屏 / 自动编译 / 更多 这四颗是核心入口，永不收起。
-const DOCK_FIT_MAX = 4;
 /** 当前收缩档位：0=全显示，1=收模式，2=再收提示词，3=再收终止，4=再收技能 */
 const fitLevel = ref(0);
 const dockEl = ref<HTMLElement | null>(null);
 let dockRO: ResizeObserver | null = null;
 let fitBusy = false;
-
-/** 子元素都是 flex-shrink:0，可视宽度不够就是溢出（原来会被硬截断）。
- *  留 4px 容差：scrollWidth 含 padding 的口径差异，避免「差几像素就误收图标」。 */
-function dockOverflows(el: HTMLElement) {
-  return el.scrollWidth - el.clientWidth > 4;
-}
+/** 量测口径已抽到 utils/dockFit：可用宽取父容器（中栏），内容宽取 dock 自身内容宽。
+ *  8.4.42 的 `scrollWidth - clientWidth` 在真机上恒为 0（dock 无宽度上限、子项不收缩），
+ *  导致图标永远不会收进「⋯更多」，只会被中栏裁掉。 */
 
 /** 从最宽松档位开始试，逐级往回收，直到不再溢出（最多 4 级） */
 async function refitDock() {
@@ -70,10 +67,12 @@ async function refitDock() {
       await nextTick();
     }
     let level = 0;
-    while (level < DOCK_FIT_MAX && dockOverflows(el)) {
+    let box: DockBox | null = measureDock(el);
+    while (level < DOCK_FIT_MAX && box && dockOverflows(box.contentWidth, box.availWidth)) {
       level += 1;
       fitLevel.value = level;
       await nextTick();
+      box = measureDock(el);
     }
   } finally {
     fitBusy = false;
@@ -894,7 +893,9 @@ onUnmounted(() => {
    半透明仍可点击（opacity 不影响事件），功能入口不丢失。 */
 .dock-root {
   flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; align-items: center;
+  /* safe center：极端窄到仍放不下时，溢出只往右侧走，不会把左边的🎙/📷顶出栏外 */
+  justify-content: safe center;
   width: 100%; height: 48px;
   background: var(--bg-base);
   border-top: 1px solid var(--border-color);
@@ -908,6 +909,8 @@ onUnmounted(() => {
   position: relative;
   display: flex; align-items: center; gap: 4px;
   padding: 0 6px;
+  /* 宽度上限跟着中栏走：JS 量测收缩之前，绝不先把图标甩出栏外被硬裁 */
+  max-width: 100%;
   border-radius: 999px;
   background: transparent;
   pointer-events: auto;
