@@ -1092,10 +1092,12 @@ async fn chat_once(
     system: &str,
     user: &str,
     max_tokens: u32,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
     // 内置免费池：免 Key · 免配置，优先 Pollinations，失败静默切 OVH，再失败返回 Err（调用方走本地正则兜底）
     if is_free_pool(cfg) {
-        return chat_free_pool(system, user, max_tokens).await;
+        let text = chat_free_pool(system, user, max_tokens).await?;
+        // 免费池是境外免 Key 端点，不返回 usage（无法计量）→ 如实 None，绝不编造数字
+        return Ok((text, None));
     }
     // —— V8.5 强制兜底：防止 test_connection 仅传 8 个 token 被推理模型截断为空 ——
     // chat_stream 已经有 max(8192)，chat 保持更温和的 max(256)（正常代码生成传数百，仅 ping 走这里）
@@ -1299,6 +1301,9 @@ const STALL_TIMEOUT_MS: u64 = 30_000; // 已收到首字后，任意 30s 内无�
 /// 流式对话对外入口：与 `chat` 相同的降级策略。
 ///
 /// 只有「尚未输出任何增量」时才会切到兜底通道，避免前端看到两段拼接文本。
+///
+/// 返回 `(完整文本, 上游 usage)`：usage 供 L6 预算内核记账（`kernel::budget::TaskBudget::charge`）。
+/// 上游不给 usage（免费池 / 部分网关）时返回 `None`，调用方按「未计量」如实处理，绝不编造数字。
 pub async fn chat_stream<F>(
     cfg: &BrainConfig,
     system: &str,
@@ -1307,7 +1312,7 @@ pub async fn chat_stream<F>(
     stage: Option<&str>,
     mut on_delta: F,
     on_warn: &mut (dyn FnMut(&str) + Send),
-) -> Result<String, AppError>
+) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError>
 where
     F: FnMut(&str) + Send,
 {
@@ -1352,11 +1357,11 @@ async fn chat_stream_once(
     stage: Option<&str>,
     on_delta: &mut (dyn FnMut(&str) + Send),
     on_warn: &mut (dyn FnMut(&str) + Send),
-) -> Result<String, AppError> {
+) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
     if is_free_pool(cfg) {
         let text = chat_free_pool(system, user, max_tokens).await?;
         on_delta(&text);
-        return Ok(text);
+        return Ok((text, None));
     }
     // 硬性兜底（强制）：生成请求的 max_tokens 绝不低于 8192，
     // 防止 DeepSeek-R1 等推理模型「思考耗尽预算 → 正文空 → 输出截断」。
@@ -1406,6 +1411,12 @@ async fn chat_stream_once(
         "max_tokens": max_tokens,
         "stream": true,
     });
+    // 要求上游在流末尾回传 usage（OpenAI 兼容 `stream_options.include_usage`）：
+    // L6 预算内核的 token 维度只认上游真实数字；不支持的网关会忽略该字段，不会报错。
+    // Anthropic 原生协议没有这个开关（用量在 message_start/message_delta 事件里，暂未解析）。
+    if !anthropic {
+        body["stream_options"] = serde_json::json!({ "include_usage": true });
+    }
     if let Some(s) = stage.filter(|s| matches!(*s, "architect" | "module" | "race" | "repair")) {
         body["stage"] = serde_json::json!(s);
         diag(&format!("[brain] 请求携带分阶段路由标记 stage={s}"));
@@ -1522,6 +1533,8 @@ async fn chat_stream_once(
         let mut out = String::new();
         let mut buf = String::new();
         let mut interrupted: Option<String> = None;
+        // 上游 usage：SSE 末端块（`data: {"usage":{...},"choices":[]}`）才有，取最后一次
+        let mut usage: Option<crate::kernel::budget::Usage> = None;
         let mut stream = resp.bytes_stream();
         // —— V6.3 首字/卡顿超时看门狗：任何一次读取都包在 tokio::time::timeout 里 ——
         // 未收到首字 → FIRST_TOKEN_TIMEOUT_MS（15s）；已收到 → 每 chunk 距上次数据
@@ -1550,7 +1563,9 @@ async fn chat_stream_once(
                                 on_delta(&d);
                             }
                         } else {
-                            consume_sse_line(&line, &mut out, on_delta);
+                            if let Some(u) = consume_sse_line(&line, &mut out, on_delta) {
+                                usage = Some(u);
+                            }
                         }
                     }
                 }
@@ -1584,7 +1599,9 @@ async fn chat_stream_once(
                     on_delta(&d);
                 }
             } else {
-                consume_sse_line(&tail, &mut out, on_delta);
+                if let Some(u) = consume_sse_line(&tail, &mut out, on_delta) {
+                    usage = Some(u);
+                }
             }
         }
         // 断流兜底：已经收到闭合代码块就强行收工，交给调用方提取代码去编译
@@ -1596,7 +1613,7 @@ async fn chat_stream_once(
                     out.len()
                 ));
                 on_warn(msg);
-                return Ok(out);
+                return Ok((out, usage));
             }
             diag(&format!("[brain] 流式响应中断且无完整代码块：{detail}"));
             return Err(AppError::new(
@@ -1612,7 +1629,7 @@ async fn chat_stream_once(
                 format!("流式返回内容为空（{endpoint}），请检查模型名称"),
             ));
         }
-        return Ok(out);
+        return Ok((out, usage));
     }
 
     // 网关没有按 SSE 返回：按普通 OpenAI JSON 解析，再把整段内容一次性交给回调
@@ -1645,7 +1662,33 @@ async fn chat_stream_once(
         .with_detail(clip_chars(&raw, 300)));
     }
     on_delta(&content);
-    Ok(content)
+    Ok((content, usage_from_json(&value)))
+}
+
+/// 从 OpenAI 兼容 JSON（或经 anthropic 适配后的等价结构）里取 `usage`。
+///
+/// 兼容三种写法：`usage.prompt_tokens/completion_tokens`（OpenAI 标准）、
+/// `usage.input_tokens/output_tokens`（Anthropic 原生，经适配层已归一为前者）、
+/// `usage.total_tokens` 单独给出时按 0/0 记（无法拆分就不编造）。
+fn usage_from_json(v: &serde_json::Value) -> Option<crate::kernel::budget::Usage> {
+    let u = v.get("usage")?;
+    let prompt = u
+        .get("prompt_tokens")
+        .or_else(|| u.get("input_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let completion = u
+        .get("completion_tokens")
+        .or_else(|| u.get("output_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    if prompt == 0 && completion == 0 {
+        return None;
+    }
+    Some(crate::kernel::budget::Usage {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+    })
 }
 
 /// 文本里是否已经包含「闭合」的代码块（成对的 ``` 围栏）。
@@ -1657,29 +1700,34 @@ fn has_closed_code_block(text: &str) -> bool {
 }
 
 /// 解析一行 SSE `data:`：兼容 `choices[0].delta.content` / `message.content` / `text`。
+/// 解析一行 SSE `data:`：兼容 `choices[0].delta.content` / `message.content` / `text`。
+///
+/// 返回该行携带的 `usage`（OpenAI `stream_options.include_usage` 的最后一块
+/// 是 `{"usage":{...},"choices":[]}`，无文本增量，只能从这里取）。
 fn consume_sse_line(
     line: &str,
     out: &mut String,
     on_delta: &mut (dyn FnMut(&str) + Send),
-) {
-    let Some(data) = line.strip_prefix("data:") else { return };
+) -> Option<crate::kernel::budget::Usage> {
+    let Some(data) = line.strip_prefix("data:") else { return None };
     let data = data.trim();
     if data.is_empty() || data == "[DONE]" {
-        return;
+        return None;
     }
     let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
-        return;
+        return None;
     };
+    let usage = usage_from_json(&v);
     let delta = v["choices"][0]["delta"]["content"]
         .as_str()
         .or_else(|| v["choices"][0]["message"]["content"].as_str())
         .or_else(|| v["choices"][0]["text"].as_str())
         .unwrap_or("");
-    if delta.is_empty() {
-        return;
+    if !delta.is_empty() {
+        out.push_str(delta);
+        on_delta(delta);
     }
-    out.push_str(delta);
-    on_delta(delta);
+    usage
 }
 
 /// 从端点里取主机名（小写，去掉端口），用于判断是否直连。
@@ -2119,7 +2167,7 @@ where
         )
         .await
         {
-            Ok(t) => break Ok(t),
+            Ok((t, _usage)) => break Ok(t),
             Err(e) if e.code == "BRAIN_STREAM_INTERRUPTED" && attempt < MAX_STREAM_RETRIES => {
                 attempt += 1;
                 on_warn(&format!(
@@ -2364,8 +2412,10 @@ where
     // —— L6 P0 接线（`%APPDATA%/WebToExeLhm/budget.json`，默认 enabled=false）——
     // 关闭时下面每个 L6 分支都不走，循环逐字保持旧行为（可一键回退）。
     // 打开后：判停交给 TaskBudget（轮次/墙钟/金额），失败交给 Reflector 升级阶梯。
-    // 注意：本轮不记 Token —— `call_brain` 只返回文本，上游 usage 未透传；
-    // 因此 `maxTokens` 形同虚设，只对轮次 / 墙钟 / 金额三维生效（账本里 tokens=0 如实记录）。
+    // Token 维度（V8.4.36 起真实生效）：`call_brain` → `chat_stream` 已把上游 usage
+    // 透传回来，每轮调模型后 `TaskBudget::charge` 记账，触顶立即停。
+    // 仍存在的边界：上游不返回 usage（免费池 / 未实现 stream_options 的网关）时按 0 记，
+    // 账本如实显示「未计量」，不做字符数估算。Anthropic 原生 SSE 的用量暂未解析。
     let kcfg = crate::kernel::config::load();
     let mut kbudget: Option<crate::kernel::budget::TaskBudget> = kcfg
         .enabled
@@ -2389,6 +2439,7 @@ where
         &crate::orchestrator::build_brain_user_prompt(req, None),
         stage,
         &mut on_event,
+        &mut kbudget,
     )
     .await?;
 
@@ -2516,6 +2567,7 @@ where
                 &crate::orchestrator::build_brain_user_prompt(req, None),
                 stage,
                 &mut on_event,
+                &mut kbudget,
             )
             .await?;
             continue;
@@ -2566,6 +2618,7 @@ where
                 &crate::orchestrator::build_brain_user_prompt(req, None),
                 stage,
                 &mut on_event,
+                &mut kbudget,
             )
             .await?;
             continue;
@@ -2617,7 +2670,7 @@ where
                 "【MCP 输出 · {preset}】\n{out_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2734,7 +2787,7 @@ where
                 "【用户回答】\n{answer}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2768,7 +2821,7 @@ where
                 "【观察结果】\n{observe_text}\n\n{}",
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
-            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event).await?;
+            text = call_brain(root, &cfg, &system, &next_user, stage, &mut on_event, &mut kbudget).await?;
             continue;
         }
 
@@ -2913,6 +2966,7 @@ where
             &user_prompt,
             stage,
             &mut on_event,
+            &mut kbudget,
         )
         .await?;
     }
@@ -3026,6 +3080,7 @@ async fn call_brain<F>(
     user: &str,
     stage: Option<&str>,
     on_event: &mut F,
+    budget: &mut Option<crate::kernel::budget::TaskBudget>,
 ) -> Result<String, AppError>
 where
     F: FnMut(&str, String, String) + Send,
@@ -3056,7 +3111,41 @@ where
         )
         .await
         {
-            Ok(t) => return Ok(t),
+            Ok((t, usage)) => {
+                // —— L6 token 维度记账 ——
+                // 上游真的给了 usage 才记；免费池/部分网关不给就留空（账本 tokens 如实为 0），
+                // 绝不按字符数估算充数。触顶立即返回，防止「已超限还多跑一轮」。
+                if let (Some(b), Some(u)) = (budget.as_mut(), usage) {
+                    use crate::kernel::budget::BudgetVerdict;
+                    match b.charge(u) {
+                        BudgetVerdict::Exhausted(dim) => {
+                            let snap = b.snapshot();
+                            diag(&format!(
+                                "[l6] token 预算耗尽（{dim:?}）：in={} out={} / 上限 {}",
+                                snap.spent.tokens_in,
+                                snap.spent.tokens_out,
+                                snap.limits.max_tokens
+                            ));
+                            return Err(AppError::new(
+                                "ORCH_L6_BUDGET_EXHAUSTED",
+                                format!(
+                                    "任务 Token 预算耗尽（{dim:?}）：已用 {} + {} = {} tokens（上限 {}）。\
+                                     已停止，调大 %APPDATA%/WebToExeLhm/budget.json 的 limits.maxTokens 后可重试。",
+                                    snap.spent.tokens_in,
+                                    snap.spent.tokens_out,
+                                    snap.spent.total_tokens(),
+                                    snap.limits.max_tokens
+                                ),
+                            ));
+                        }
+                        BudgetVerdict::Warning(ratio) => {
+                            diag(&format!("[l6] token 预算已用 {:.0}%", ratio * 100.0));
+                        }
+                        BudgetVerdict::Ok => {}
+                    }
+                }
+                return Ok(t);
+            }
             Err(e) if e.code == "BRAIN_STREAM_INTERRUPTED" && attempt < MAX_RETRIES => {
                 attempt += 1;
             }
@@ -3159,7 +3248,7 @@ where
     // 第二优先级：设置页里配置的其它 Provider
     for (label, ch) in dev_fallback_channels(cfg) {
         match chat_stream(&ch, system, req, MAX_TOKENS_GENERATION, stage, &mut *on_delta, &mut *on_warn).await {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok((text, _usage)) if !text.trim().is_empty() => {
                 // 有回复就算降级成功：是代码还是闲聊由调用方（extract_dev_code）再判断
                 diag(&format!("[brain] dev 降级成功 -> {label}"));
                 return Some((text, ch.model.clone(), label));
@@ -5565,7 +5654,7 @@ mod tests {
         cfg.api_key = "sk-dsh-test".to_string();
         cfg.timeout_ms = 5000;
         let mut deltas: Vec<String> = Vec::new();
-        let text = chat_stream(
+        let (text, usage) = chat_stream(
             &cfg,
             "sys",
             "hi",
@@ -5578,6 +5667,8 @@ mod tests {
         .unwrap();
         assert_eq!(text, "hello");
         assert_eq!(deltas, vec!["hel".to_string(), "lo".to_string()]);
+        // 该流没带 usage 块：必须如实返回 None，而不是估算/编造
+        assert!(usage.is_none(), "无 usage 块时应为 None，实际 {usage:?}");
 
         let req = seen.lock().await.clone();
         let lower = req.to_ascii_lowercase();
@@ -5587,7 +5678,57 @@ mod tests {
         assert!(req.contains("\"model\":\"dsh-test\""), "req = {req}");
         // M2：stage 字段必须透传到网关（分阶段路由依据）
         assert!(req.contains("\"stage\":\"repair\""), "req = {req}");
+        // usage 透传的前提：请求必须带 stream_options.include_usage，否则上游不会回传用量
+        assert!(
+            req.contains("\"include_usage\":true"),
+            "请求未要求 usage：{req}"
+        );
         server.await.unwrap();
+    }
+
+    /// `consume_sse_line` 必须从末尾的 usage 块取到用量（OpenAI 流式的最后一块 choices 为空）。
+    #[test]
+    fn sse_line_extracts_usage_from_final_chunk() {
+        let mut out = String::new();
+        let mut deltas: Vec<String> = Vec::new();
+        let mut push = |d: &str| deltas.push(d.to_string());
+        // 1) 普通增量块：不该带 usage
+        let u1 = consume_sse_line(
+            r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
+            &mut out,
+            &mut push,
+        );
+        assert!(u1.is_none());
+        // 2) usage 块：choices 为空、只有 usage，必须解析出来（且不重复写正文）
+        let u2 = consume_sse_line(
+            r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":80,"total_tokens":200}}"#,
+            &mut out,
+            &mut push,
+        );
+        let u2 = u2.expect("usage 块应解析出用量");
+        assert_eq!(u2.prompt_tokens, 120);
+        assert_eq!(u2.completion_tokens, 80);
+        assert_eq!(u2.total(), 200);
+        assert_eq!(out, "hi");
+        // 3) [DONE] 与坏行：静默返回 None，不 panic
+        assert!(consume_sse_line("data: [DONE]", &mut out, &mut push).is_none());
+        assert!(consume_sse_line("data: {bad json", &mut out, &mut push).is_none());
+        drop(push); // 释放对 deltas 的可变借用，后面才能断言
+        assert_eq!(deltas, vec!["hi".to_string()]);
+    }
+
+    /// 非流式（网关忽略 stream 直接返回 JSON）也要取到 usage。
+    #[test]
+    fn usage_from_json_handles_openai_and_empty() {
+        let v: serde_json::Value = serde_json::json!({
+            "choices":[{"message":{"content":"ok"}}],
+            "usage":{"prompt_tokens":33,"completion_tokens":7}
+        });
+        let u = usage_from_json(&v).expect("应解析出 usage");
+        assert_eq!((u.prompt_tokens, u.completion_tokens), (33, 7));
+        // 没有 usage 字段 / 全 0：返回 None，绝不返回 0/0 的假数据
+        assert!(usage_from_json(&serde_json::json!({"choices":[]})).is_none());
+        assert!(usage_from_json(&serde_json::json!({"usage":{"prompt_tokens":0,"completion_tokens":0}})).is_none());
     }
 
     /// 未启用副大脑时不发请求，直接返回本地清洗结果。
