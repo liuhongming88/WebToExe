@@ -3,7 +3,7 @@
 // 它是中栏 HTML 文档流里的一行（不是悬浮窗），与面板同宽、紧贴原生网页下边框，
 // 因此永远不会被 HWND 盖住；停靠栏常驻可见，不再自动淡出。
 // 注意：任何下拉/弹窗展开时都要临时隐藏原生网页，否则会被 HWND 盖住。
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import MarkdownIt from "markdown-it";
 import { api, errMsg, type SkillMeta } from "../../api/invoke";
@@ -42,6 +42,63 @@ const skills = useSkillsStore();
 const taskStore = useTaskStore();
 const pluginStore = usePluginStore();
 const desktop = "__TAURI_INTERNALS__" in window;
+
+// —— 控制坞自适应收缩（宽窗口全显示；窗口/中栏变窄时，把放不下的图标动态收进「⋯更多」） ——
+// 收缩顺序按「重要性从低到高」：模式切换 → 提示词 → 终止 → 技能，
+// 语音 / 截屏 / 自动编译 / 更多 这四颗是核心入口，永不收起。
+const DOCK_FIT_MAX = 4;
+/** 当前收缩档位：0=全显示，1=收模式，2=再收提示词，3=再收终止，4=再收技能 */
+const fitLevel = ref(0);
+const dockEl = ref<HTMLElement | null>(null);
+let dockRO: ResizeObserver | null = null;
+let fitBusy = false;
+
+/** 子元素都是 flex-shrink:0，可视宽度不够就是溢出（原来会被硬截断）。
+ *  留 4px 容差：scrollWidth 含 padding 的口径差异，避免「差几像素就误收图标」。 */
+function dockOverflows(el: HTMLElement) {
+  return el.scrollWidth - el.clientWidth > 4;
+}
+
+/** 从最宽松档位开始试，逐级往回收，直到不再溢出（最多 4 级） */
+async function refitDock() {
+  const el = dockEl.value;
+  if (!el || fitBusy) return;
+  fitBusy = true;
+  try {
+    if (fitLevel.value !== 0) {
+      fitLevel.value = 0;
+      await nextTick();
+    }
+    let level = 0;
+    while (level < DOCK_FIT_MAX && dockOverflows(el)) {
+      level += 1;
+      fitLevel.value = level;
+      await nextTick();
+    }
+  } finally {
+    fitBusy = false;
+  }
+}
+
+onMounted(() => {
+  void refitDock();
+  if (typeof ResizeObserver === "undefined") return;
+  dockRO = new ResizeObserver(() => void refitDock());
+  const el = dockEl.value;
+  if (el) {
+    dockRO.observe(el);
+    // 父容器宽度（中栏）变化同样会改变可用宽度：栏位拖动、窗口缩放都走这里
+    if (el.parentElement) dockRO.observe(el.parentElement);
+  }
+});
+onUnmounted(() => {
+  dockRO?.disconnect();
+  dockRO = null;
+});
+
+/** 编程/聊天模式切换、插件唤醒芯片出现，都会改变行内宽度 → 重新量一次 */
+watch(() => mode.isBuild, () => void refitDock());
+watch(() => agent.wokenPlugins.length, () => void refitDock());
 
 // —— 分任务 / 接口注入（「更多」菜单内的二级展开） ——
 const taskPickOpen = ref(false);
@@ -491,7 +548,7 @@ onUnmounted(() => {
   <!-- 停靠栏：中栏底部的一行 HTML（与面板同宽），原生网页在其上方，互不遮挡。
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
-    <div class="dock">
+    <div ref="dockEl" class="dock">
     <!-- 会话用途：只这一颗按钮。图标表示「点它去哪里」（💻=去编程 / 💬=回聊天） -->
     <ModeBubble class="dock-mode" />
     <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留上面那颗切换按钮 -->
@@ -546,6 +603,7 @@ onUnmounted(() => {
     </button>
     <!-- 🛑 终止任务（常显，红色）：物理停掉抓取与编译，避免"逻辑中止、物理还在跑" -->
     <button
+      v-if="fitLevel < 3"
       class="dk-btn stop"
       title="🛑 终止任务：立刻结束抓取/编译/重试队列，并强杀底层 g++ / node 子进程"
       @click="stopRun"
@@ -553,8 +611,9 @@ onUnmounted(() => {
       <span class="dk-stop-emoji" aria-hidden="true">🛑</span>
     </button>
     <span class="dk-sep"></span>
-    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言（仅编程模式） -->
-    <div v-if="mode.isBuild" class="dk-wrap">
+    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言（仅编程模式）；
+         中栏窄到放不下时收进「更多」菜单（fitLevel=4） -->
+    <div v-if="mode.isBuild && fitLevel < 4" class="dk-wrap">
       <button
         class="dk-btn skill"
         :class="{ open: skillOpen }"
@@ -603,8 +662,10 @@ onUnmounted(() => {
       </div>
     </div>
     <span class="dk-sep"></span>
-    <!-- 💡 提示词库直达：打开扩展中心【提示词】Tab（与 📱 手机、🎁 福利同机制，直达对应分页） -->
+    <!-- 💡 提示词库直达：打开扩展中心【提示词】Tab（与 📱 手机、🎁 福利同机制，直达对应分页）；
+         中栏窄到放不下时收进「更多」（fitLevel≥2） -->
     <button
+      v-if="fitLevel < 2"
       class="dk-btn prompt"
       title="💡 提示词库：打开扩展中心【提示词】Tab，搜索 prompts.chat 一键取用"
       aria-label="提示词库"
@@ -613,8 +674,9 @@ onUnmounted(() => {
       <span class="dk-prompt-emoji" aria-hidden="true">💡</span>
     </button>
     <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
-         专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标 -->
-    <ModeSwitch class="dock-seg" variant="single" />
+         专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标。
+         中栏窄到放不下时收进「更多」（fitLevel≥1，那里给三段式分段切换） -->
+    <ModeSwitch v-if="fitLevel < 1" class="dock-seg" variant="single" />
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
@@ -623,6 +685,56 @@ onUnmounted(() => {
         </svg>
       </button>
       <div v-if="moreOpen" class="dk-pop wide right">
+        <!-- 自适应收缩区：中栏窄到放不下的图标收进这里，功能一个不少（拉宽窗口会自动归位） -->
+        <div v-if="fitLevel > 0" class="dk-fit">
+          <div class="dk-pop-head">中栏太窄，这些图标已自动收进来</div>
+          <div v-if="fitLevel >= 1" class="dk-fit-mode">
+            <ModeSwitch variant="tri" />
+            <span class="dk-fit-note">模式：专业 / 儿童 / 开发者</span>
+          </div>
+          <button
+            v-if="fitLevel >= 2"
+            class="dk-pop-item"
+            @click="layout.requestOpenPrompts(); moreOpen = false"
+          >
+            💡 提示词库（prompts.chat 直达）
+          </button>
+          <button v-if="fitLevel >= 3" class="dk-pop-item" @click="stopRun(); moreOpen = false">
+            🛑 终止任务（立刻停抓取 / 编译队列）
+          </button>
+          <template v-if="fitLevel >= 4">
+            <div class="dk-pop-head">技能 / 目标语言 · 当前 {{ skills.currentTitle }}</div>
+            <div class="dk-skill-search">
+              <input
+                v-model="skillKeyword"
+                type="text"
+                placeholder="搜索技能 / 语言 / 专题…"
+                spellcheck="false"
+                @keydown.esc.prevent="skillKeyword = ''"
+              />
+              <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+            </div>
+            <button
+              class="dk-pop-item"
+              :class="{ active: skills.mode === 'auto' }"
+              title="按需求与抓到的代码自动判断 C++ / Python / H5"
+              @click="chooseSkill('')"
+            >
+              🤖 自动识别（按需求判断）
+            </button>
+            <button
+              v-for="s in skillFiltered"
+              :key="s.name"
+              class="dk-pop-item skill-item"
+              :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
+              @click="chooseSkill(s.name)"
+            >
+              <span class="dk-skill-name">{{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}</span>
+            </button>
+            <div v-if="!skillFiltered.length" class="dk-pop-empty">没有匹配的技能，换个词试试</div>
+          </template>
+          <div class="dk-pop-sep"></div>
+        </div>
         <div class="dk-pop-head">切换网页模型 · 当前 {{ webchat.currentSiteName }}</div>
         <button class="dk-pop-item" :class="{ active: !agent.pinnedSite }" @click="pickSite('')">Auto（智能路由）</button>
         <div
@@ -884,6 +996,10 @@ onUnmounted(() => {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
 .dk-pop.wide { min-width: 220px; max-height: 320px; overflow-y: auto; }
+/* 自适应收缩区：把放不下的图标搬进「更多」后的容器 */
+.dk-fit { display: flex; flex-direction: column; gap: 1px; }
+.dk-fit-mode { display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
+.dk-fit-note { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
 /* 「更多」菜单在坞最右：改成右对齐贴按钮右缘，向左展开，
    避免以按钮居中弹出时右半边越过中栏右分隔线、被右侧代码面板压住/裁掉 */
 .dk-pop.right { left: auto; right: 0; transform: none; }
