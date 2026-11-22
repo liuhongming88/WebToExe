@@ -32,6 +32,10 @@ describe("intentClassifier · 动作类型（7 类）", () => {
     expect(action("把 index.html 整份覆盖成新的落地页")).toBe("modify");
     // 反例：覆盖率是名词，不许被当成修改动作
     expect(action("看看这个项目的测试覆盖率")).not.toBe("modify");
+    // 含「文案」二字但实际是改代码（曾被写作类规则吃掉→闲聊）
+    expect(action("先读取 src/main.cpp 现状，再把 main 里的打印文案改成 guard probe ok，其余逻辑不要动")).toBe(
+      "modify",
+    );
   });
 
   it("build：构建/打包动词", () => {

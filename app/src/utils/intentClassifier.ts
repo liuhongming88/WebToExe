@@ -159,7 +159,8 @@ export function classifyIntent(text: string): IntentClassifyResult {
   // ② 纯写作类
   if (WRITING_ONLY.test(t)) {
     exclusions.push("写作类");
-    const codeDeliverable = /程序|代码|脚本|网页|页面|网站|工具|系统|应用|插件|游戏|api|html|css|javascript|python|c\+\+|生成器|组件|界面|窗口|app/i;
+    const codeDeliverable =
+      /程序|代码|脚本|网页|页面|网站|工具|系统|应用|插件|游戏|api|html|css|javascript|python|c\+\+|生成器|组件|界面|窗口|app|src\/|\.(?:cpp|c|h|hpp|cc|py|js|ts|vue|html|css|json|rs|go|java)\b|函数|方法|变量|编译|打印|控制台|终端|日志/i;
     if (!codeDeliverable.test(t)) {
       signals.push("写作类（非代码）");
       return {
