@@ -154,19 +154,19 @@ describe("极客保险箱：未解锁（小白视角）", () => {
 });
 
 describe("极客保险箱：双击 6 次解锁", () => {
-  it("第 6 次双击后解锁，隐藏子分页展开（白嫖平台打头）并写入本地记忆", async () => {
+  it("第 6 次双击后解锁，隐藏子分页展开（模型与 API 打头）并写入本地记忆", async () => {
     const { wrapper } = mountSettings();
     await openGeek(wrapper);
     for (let i = 0; i < 6; i++) await dblclickVault(wrapper);
 
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
-    // 解锁后极客子分页导航出现：白嫖平台 / 模型与 API / … / 极客调试（原「高级」改名）
+    // 解锁后极客子分页导航出现：模型与 API / 生成与编译 / … / 极客调试（原「高级」改名）
     const tabs = wrapper.findAll(".settings-tab");
-    expect(tabs.length).toBeGreaterThanOrEqual(7);
-    expect(tabs[0].text()).toContain("白嫖平台");
-    expect(wrapper.text()).toContain("模型与 API");
+    expect(tabs.length).toBeGreaterThanOrEqual(6);
+    expect(tabs[0].text()).toContain("模型与 API");
+    expect(wrapper.text()).toContain("生成与编译");
     expect(wrapper.text()).toContain("极客调试");
-    expect(wrapper.find(".settings-tab.active").text()).toContain("白嫖平台");
+    expect(wrapper.find(".settings-tab.active").text()).toContain("模型与 API");
     expect(wrapper.text()).toContain("技术栈自动识别");
     expect(wrapper.text()).toContain("安装目录");
     expect(wrapper.text()).toContain("开发者自举模式");

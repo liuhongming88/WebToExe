@@ -24,6 +24,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+// 线路 chip 未配置时直达全局设置（useRouter），mock 必须一并提供
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: vi.fn().mockResolvedValue(undefined) }),
+  useRoute: () => ({ path: "/", query: {} }),
+  RouterLink: { name: "RouterLink", template: "<a><slot /></a>" },
+}));
 vi.mock("../src/api/invoke", () => {
   const generic = () => vi.fn(async () => ({}));
   const api = new Proxy(

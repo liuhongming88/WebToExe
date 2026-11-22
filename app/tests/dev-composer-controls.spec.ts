@@ -25,6 +25,21 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
     expect(src).toContain("async function toggleRoute()");
     expect(src).toMatch(/toggleRoute[\s\S]{0,400}?dev\.setRoute/);
   });
+
+  it("线路 chip 只留图标（🐑 / 💰），状态文案进悬停提示", () => {
+    const src = read(DEV);
+    const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
+    expect(barLeft).toMatch(/dev\.onFreePool \? "🐑" : "💰"/);
+    expect(barLeft).not.toContain("我的API");
+    expect(barLeft).not.toContain("🐑 免费");
+    // 悬停提示保留且说明配置去向
+    expect(barLeft).toContain("模型与 API");
+  });
+
+  it("未配置我的 API 时点击线路 chip 直达全局设置「模型与 API」分页", () => {
+    const src = read(DEV);
+    expect(src).toMatch(/toggleRoute[\s\S]{0,700}?router\.push\(\{ path: "\/settings", query: \{ panel: "gateway-sources" \} \}\)/);
+  });
 });
 
 describe("控制坞 · 不再重复", () => {

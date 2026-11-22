@@ -233,17 +233,16 @@ const VAULT_HINTS = [
 
 /** 设置页顶层分组（2026-11-22 二轮改造）：默认全局只露「普通设置 / 极客高级设置」两个按钮。
  * 极客锁挂在高级组上——锁定态点进去只有一把锁；6 连击解锁后隐藏子分页
- * （白嫖平台 / 模型与 API / 生成与编译 / 环境与工具 / 打包与发布 / 运行与维护 / 极客调试）才展开。 */
-type SettingsTabId = "general" | "freeapi" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
+ * （模型与 API / 生成与编译 / 环境与工具 / 打包与发布 / 运行与维护 / 极客调试）才展开。 */
+type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
 type SettingsGroupId = "normal" | "geek";
 const settingsGroups: { id: SettingsGroupId; label: string; icon: string; tip: string }[] = [
   { id: "normal", label: "普通设置", icon: "⚙️", tip: "界面字号 / 新手引导 / 开源许可" },
-  { id: "geek", label: "极客高级设置", icon: "🔒", tip: "极客保险箱 · 6 连击解锁后展开白嫖平台 / 模型与 API 等高级分页" },
+  { id: "geek", label: "极客高级设置", icon: "🔒", tip: "极客保险箱 · 6 连击解锁后展开模型与 API / 生成与编译等高级分页" },
 ];
 const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
   { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 新手引导" },
-  { id: "freeapi", label: "白嫖平台", icon: "🎁", tip: "免费额度 API 平台手动配置（智谱 / 硅基流动 / 百炼 / DeepSeek）" },
-  { id: "models", label: "模型与 API", icon: "🧠", tip: "免费模型池 / 我的模型源 / 私有 Key / 副脑 / 模型战绩" },
+  { id: "models", label: "模型与 API", icon: "🧠", tip: "API 平台手动配置 / 免费模型池 / 我的模型源 / 私有 Key / 副脑 / 模型战绩" },
   { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
   { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
   { id: "ship", label: "打包与发布", icon: "🚀", tip: "应用图标 / 启动屏 / 发布配置" },
@@ -254,13 +253,13 @@ const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: strin
 const geekTabs = computed(() => settingsTabs.filter((t) => t.id !== "general"));
 const settingsGroup = ref<SettingsGroupId>("normal");
 const activeTab = ref<SettingsTabId>("general");
-/** 切换顶层分组：普通组只有通用一栏；极客组解锁后默认落在白嫖平台 */
+/** 切换顶层分组：普通组只有通用一栏；极客组解锁后默认落在模型与 API */
 function switchGroup(g: SettingsGroupId) {
   settingsGroup.value = g;
   if (g === "normal") {
     activeTab.value = "general";
   } else if (vaultUnlocked.value && activeTab.value === "general") {
-    activeTab.value = "freeapi";
+    activeTab.value = "models";
   }
 }
 const settingsEl = ref<HTMLElement | null>(null);// 切换 Tab 后回到顶部，避免长页面残留滚动位置
@@ -308,8 +307,8 @@ function bumpVault() {
     clearVaultTimer();
     vaultUnlocked.value = true;
     localStorage.setItem(VAULT_KEY, "1");
-    // 解锁瞬间若正停在极客组锁面板，直接展开第一个隐藏子分页（白嫖平台）
-    if (settingsGroup.value === "geek" && activeTab.value === "general") activeTab.value = "freeapi";
+    // 解锁瞬间若正停在极客组锁面板，直接展开第一个隐藏子分页（模型与 API）
+    if (settingsGroup.value === "geek" && activeTab.value === "general") activeTab.value = "models";
     toast.push("🔓 极客保险箱已解锁！", 5000);
     return;
   }
@@ -1209,7 +1208,7 @@ async function clearCache() {
       </button>
     </nav>
 
-    <!-- 极客组子分页：解锁后才展开（白嫖平台 / 模型与 API / … / 极客调试），与扩展中心 ext-tabs 统一 -->
+    <!-- 极客组子分页：解锁后才展开（模型与 API / 生成与编译 / … / 极客调试），与扩展中心 ext-tabs 统一 -->
     <nav
       v-if="settingsGroup === 'geek' && vaultUnlocked"
       class="settings-tabs"
@@ -1392,7 +1391,7 @@ async function clearCache() {
     >
       <div class="vl-lock-icon">🔒</div>
       <div class="vl-title">极客高级设置已锁定</div>
-      <div class="vl-sub">白嫖平台 / 模型与 API / 核心开发者工具等进阶分页都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
+      <div class="vl-sub">模型与 API / 生成与编译 / 核心开发者工具等进阶分页都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
@@ -1405,8 +1404,8 @@ async function clearCache() {
         </button>
       </div>
 
-    <!-- 白嫖平台分页：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
-    <details class="panel" v-show="activeTab === 'freeapi'">
+    <!-- 极客保险箱第一栏：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
+    <details class="panel" v-show="activeTab === 'models'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         API 平台模型手动配置

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 🚀 开发者模式终端：全黑极客面板，所有输出直接来自外脑网关（不经过网页 RPA）。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js/lib/core";
 import cpp from "highlight.js/lib/languages/cpp";
@@ -51,7 +52,10 @@ async function toggleRoute() {
   if (dev.onFreePool) {
     const ok = await dev.setRoute(false);
     if (!ok) {
-      toast.push("先配外脑网关（设置 → 极客保险箱）", 3000);
+      // 没配过自己的 API：不空弹提示，直接带去全局设置「模型与 API」分页填 Key / 地址
+      //（panel=gateway-sources 深链本次会话免 6 连击，不写永久解锁）
+      toast.push("去「模型与 API」填你的 Key / 地址 💰", 2600);
+      void router.push({ path: "/settings", query: { panel: "gateway-sources" } });
       return;
     }
     toast.push("已切到我的 API 💰", 1800);
@@ -244,6 +248,7 @@ function chunkFileName(path: string): string {
 }
 
 const dev = useDevmodeStore();
+const router = useRouter();
 const project = useProjectStore();
 const skills = useSkillsStore();
 const agent = useAgentStore();
@@ -1120,12 +1125,13 @@ onUnmounted(() => {
               :class="{ free: dev.onFreePool }"
               :title="
                 dev.onFreePool
-                  ? '当前：内置免费池（免 Key）· 点击切到我的 API'
+                  ? '当前：内置免费池（免 Key）· 点击切到我的 API（未配置时直达全局设置 · 模型与 API）'
                   : '当前：我的 API（花自己的 Key）· 点击切回内置免费池'
               "
+              :aria-label="dev.onFreePool ? '切换到我的 API' : '切回内置免费池'"
               @click.stop="toggleRoute"
             >
-              {{ dev.onFreePool ? "🐑 免费" : "💰 我的API" }}
+              {{ dev.onFreePool ? "🐑" : "💰" }}
             </button>
             <button
               class="icon mic"
@@ -1659,17 +1665,17 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
-/* 🐑 免费池 ⇄ 💰 我的 API：图标 + 两字状态（🐑 免费 / 💰 我的），
-   绿色=白嫖、金色=花自己的钱。宽度跟文字自适应，不能做成 34px 死宽——那会把「我的」挤到只剩一个字。 */
+/* 🐑 免费池 ⇄ 💰 我的 API：只留图标（🐑 / 💰），状态与去向全进悬停提示。
+   绿色=白嫖、金色=花自己的钱。固定方宽，与 🎤 图标按钮同排对齐。 */
 .pill.route-chip {
   max-width: none;
-  width: auto;
+  width: 30px;
   flex-shrink: 0;
-  padding: 0 10px;
-  gap: 4px;
+  padding: 0;
+  gap: 0;
   white-space: nowrap;
   justify-content: center;
-  font-size: 12px;
+  font-size: 14px;
 }
 .pill.route-chip.free {
   background: rgba(52, 199, 123, 0.14);
