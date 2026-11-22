@@ -1,12 +1,11 @@
 {
   "version": "8.4.44",
-  "notes": "WebToExeLhm v8.4.44：① 命门写入守卫进生产流水线——请求里明令「不要读取」却要整份覆盖时直接拒绝写入并说明缘由（磁盘零改动）；允许先读后改，覆盖命门文件前强制 .bak 全量快照。② 物理急刹车——停止按钮作废 runSeq 令牌、真杀编译进程（abort_task）、迟到结果一律丢弃，实测 busy 1.0 秒内解除，停后无补写、无残留 g++。③ 计划输出不再刷屏——同标题只首打、状态变化才打，跨轮重新编号。④ 意图分类器修复——「整份覆盖 / 重写 src/main.cpp / 覆盖 index.html」等改码需求不再被误判为闲聊，含「文案」字样的改码需求也不会被写作类规则吞掉。⑤ 并行资源条改为「声明 + 实况」如实口径（编译槽声明 2 实况串行、extproc 未装闸门如实标注）。⑥ 对话轮 150s 看门狗兜底，失败路径落账 LedgerCell。",
-  "pub_date": "2026-11-22T02:27:04Z",
+  "notes": "WebToExeLhm v8.4.44（重打包）：① 中间网页恢复「插件」本色——默认不再被平台强制注入主题（不注入底色/文字色、不扫白底、不模拟点站点主题按钮），网页白就白、深就深；打开网页也不会再把平台主题改掉。② 平台主题单向化——儿童/开发者模式的强制深浅退出时按本地真源恢复，反复进出模式不再把平台恢复成错误浅色。③ 主题色真正打通——全局设置的六档主题色现在覆盖按钮/选中态/强调线（原 145 处硬编码蓝色全部改走 --accent）。④ 全局设置新增「网页跟随平台深色」开关，默认关闭，要跟随才开。",
+  "pub_date": "2026-11-22T04:52:35Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTZSbGxxSXlpQ1QrUmpJZE5ISU5DYVQ0YzJUaHNzU0NSL1ZXYmV0Vnd2TWE1RXh1ZTJ0bnJwOUd1Tnh3NERoZytLODRyVVE2dzZMVmVtNkw5ZDRJREFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzE0MTc4CWZpbGU6V2ViVG9FeGVMaG1fOC40LjQ0X3g2NC1zZXR1cC5leGUJdmVyc2lvbjo4LjQuNDQKQkxiRXFIdGJYSHdFT1RsREVqbllHMFNnK2VNTVZ3eEtkR1hnSDdqaDR6SStYdktVeVFxQmd5Y3pvcGpNcDdxalVCYVBFL1lia1R5QW82Q2VlNDg4Q2c9PQo=",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTdaMWJacTA5SlpFeCtWaXNFc0Q3L1plcWpSWUh3YnVsWnNCS3hxcUU1c1QrN1p5ZkxySVJyUTZFOEQ5ZFlGTkdNTUYrN1lKZWRUeml4ZXc3Umg0TXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzIzMTU1CWZpbGU6V2ViVG9FeGVMaG1fOC40LjQ0X3g2NC1zZXR1cC5leGUJdmVyc2lvbjo4LjQuNDQKd0lTbXJJV0xQekl0ME8xZVk2UE1WajVla1liSXhEZms4djdoQnBiOWc5QnNkNDFsVWJMcW8rZy9DcXhXKzRTK1gxYkZmNWgyYVB4OEM0eGViYWdYQWc9PQo=",
       "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.4.44/WebToExeLhm_8.4.44_x64-setup.exe"
     }
   }
 }
-
