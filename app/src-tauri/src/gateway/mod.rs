@@ -320,6 +320,8 @@ pub async fn start_server_with_limits(
         health::register_global(state.health.clone());
         ratelimit::register_global(state.ratelimit.clone());
         budget::register_global(state.budget.clone());
+        // 设备级每日配额句柄（只读看板用，不参与调度）
+        quota::register_global(state.quota.clone());
         // 注册 WS 全局共享句柄（InMemory dispatcher 后台推送取会话 tx 用）
         ws::register_global(state.ws.clone());
         // 工具调用能力探活：载入缓存 + 起后台探测循环（不阻塞请求路径）

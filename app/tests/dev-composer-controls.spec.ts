@@ -38,7 +38,20 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
 
   it("未配置我的 API 时点击线路 chip 直达全局设置「模型与 API」分页", () => {
     const src = read(DEV);
-    expect(src).toMatch(/toggleRoute[\s\S]{0,700}?router\.push\(\{ path: "\/settings", query: \{ panel: "gateway-sources" \} \}\)/);
+    expect(src).toMatch(/toggleRoute[\s\S]{0,700}?router\.push\(\{ path: "\/settings" \}\)/);
+    // 模型源已迁到扩展中心，不再用 gateway-sources 深链打开保险箱
+    expect(src).not.toContain('panel: "gateway-sources"');
+  });
+
+  it("⚔️ 圆桌辩论入口常驻 composer：调用 agent.toggleDebate，状态看 debateUiOn", () => {
+    const src = read(DEV);
+    const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
+    expect(barLeft).toContain("⚔️");
+    expect(barLeft).toContain("debate-chip");
+    expect(barLeft).toContain("agent.toggleDebate()");
+    expect(barLeft).toContain("agent.debateUiOn");
+    // toggleDebate 必须有实现且持久化，不能只是模板里的空调用
+    expect(src).toContain("useAgentStore");
   });
 });
 

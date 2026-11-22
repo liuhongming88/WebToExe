@@ -4,7 +4,7 @@
 //! 只保留手动兜底入口 `read_clipboard_code`。
 //!
 //! V9.0 蓝图功能③：恢复「后台剪贴板侦测」，但**用序列号探测替代轮询读取**——
-//! 每 2s 只调一次 `GetClipboardSequenceNumber()`（微秒级、永不失败、不 OpenClipboard），
+//! 每 0.5s 只调一次 `GetClipboardSequenceNumber()`（微秒级、永不失败、不 OpenClipboard），
 //! 序列号变化才真正读剪贴板，读失败/非文本/超长一律静默。彻底规避旧坑
 //! 「高频轮询 → OpenClipboard 失败 → 刷失败日志」。
 
@@ -171,7 +171,7 @@ struct ClipboardOcrEvent {
     pub ok: bool,
 }
 
-/// 启动后台剪贴板侦测线程（在 `lib.rs::setup` 里调用一次）。
+/// 启动后台剪贴板侦测线程（`lib.rs::setup` 在用户上次打开过开关时恢复调用一次）。
 ///
 /// - 每 0.5s 探测一次序列号，只有变化才读内容，天然低频；
 /// - 内容哈希去重，同一内容反复复制只发一次；
@@ -179,7 +179,8 @@ struct ClipboardOcrEvent {
 /// - 识别到「代码 / 网址 / 长文本」才 emit `clipboard-watch`，短文本不打扰。
 ///
 /// 隐私开关（2026-11-22）：**默认关闭**。线程只有在用户显式打开时才启动，
-/// 关闭期间只做 2s 一次的序列号刷新（不读内容、不发事件），避免"开机就在偷看剪贴板"。
+/// 关闭期间仍按 0.5s 只刷新序列号（不打开剪贴板、不读内容、不发事件），
+/// 避免"开机就在偷看剪贴板"。
 static WATCH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WATCH_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

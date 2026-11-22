@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+// V9.0 托盘挂机链路 · 非编译任务完成通知
+//   ① busy 结束补系统通知（写码 / 纯对话 / 桌面操作没走 tray_task_push 队列）；
+//   ② 编译打包已由 runTrackedBuild 的 tray.finish 弹过通知 → 不重复；
+//   ③ 通知点击唤起窗口由 Rust on_action("tap") 负责（源码契约）。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const mocks = vi.hoisted(() => ({
+  traySetTask: vi.fn().mockResolvedValue({}),
+  notifyDone: vi.fn().mockResolvedValue(undefined),
+  trayStateGet: vi.fn().mockResolvedValue({ phase: "idle", queued: 0, running: 0, label: null, finished: 0 }),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isMaximized: vi.fn().mockResolvedValue(false),
+    onResized: vi.fn().mockResolvedValue(() => {}),
+    minimize: vi.fn().mockResolvedValue(undefined),
+    toggleMaximize: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+  }),
+}));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("9.0.0") }));
+vi.mock("../src/api/invoke", () => ({
+  api: {
+    traySetTask: (...a: unknown[]) => mocks.traySetTask(...a),
+    notifyDone: (...a: unknown[]) => mocks.notifyDone(...a),
+    trayStateGet: (...a: unknown[]) => mocks.trayStateGet(...a),
+  },
+  errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+
+import TitleBar from "../src/components/layout/TitleBar.vue";
+import { useDevmodeStore } from "../src/stores/devmode";
+
+function mountBar() {
+  setActivePinia(createPinia());
+  return mount(TitleBar);
+}
+
+function seedTask(dev: ReturnType<typeof useDevmodeStore>, lastKind: "ok" | "err") {
+  dev.lines = [
+    { id: 1, kind: "req", text: "> 写一个贪吃蛇" },
+    { id: 2, kind: lastKind, text: lastKind === "ok" ? "已完成" : "失败" },
+  ] as typeof dev.lines;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("TitleBar · 非编译任务完成通知", () => {
+  it("busy: true → false 弹「任务完成」，正文带需求摘要", async () => {
+    const w = mountBar();
+    const dev = useDevmodeStore();
+    seedTask(dev, "ok");
+
+    dev.busy = true;
+    await flushPromises();
+    dev.busy = false;
+    await flushPromises();
+
+    expect(mocks.notifyDone).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyDone.mock.calls[0][0]).toBe("🎉 任务完成");
+    expect(String(mocks.notifyDone.mock.calls[0][1])).toContain("写一个贪吃蛇");
+    w.unmount();
+  });
+
+  it("本轮最后一条定论是 err → 弹「任务失败」", async () => {
+    const w = mountBar();
+    const dev = useDevmodeStore();
+    seedTask(dev, "err");
+
+    dev.busy = true;
+    await flushPromises();
+    dev.busy = false;
+    await flushPromises();
+
+    expect(mocks.notifyDone).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyDone.mock.calls[0][0]).toBe("❌ 任务失败");
+    expect(String(mocks.notifyDone.mock.calls[0][1])).toContain("未完成");
+    w.unmount();
+  });
+
+  it("编译打包已通知（lastTrayNotifyAt 晚于本轮开始）→ 不重复弹", async () => {
+    const w = mountBar();
+    const dev = useDevmodeStore();
+    seedTask(dev, "ok");
+
+    dev.busy = true;
+    await flushPromises();
+    dev.lastTrayNotifyAt = Date.now(); // 模拟 runTrackedBuild 的 tray.finish 已通知
+    dev.busy = false;
+    await flushPromises();
+
+    expect(mocks.notifyDone).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("初始挂载（busy 一直是 false）不补发通知", async () => {
+    const w = mountBar();
+    await flushPromises();
+    expect(mocks.notifyDone).not.toHaveBeenCalled();
+    w.unmount();
+  });
+});
+
+describe("托盘挂机 · 源码链路契约", () => {
+  const root = resolve(__dirname, "..");
+  const read = (p: string) => readFileSync(resolve(root, p), "utf8");
+
+  it("通知点击唤起主窗口：Rust on_action 处理 tap → show + unminimize + set_focus", () => {
+    const src = read("src-tauri/src/lib.rs");
+    const at = src.indexOf("notification().on_action");
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, at + 900);
+    expect(body).toContain('action.action_id() != "tap"');
+    expect(body).toContain("win.show()");
+    expect(body).toContain("win.unminimize()");
+    expect(body).toContain("win.set_focus()");
+  });
+
+  it("notify_done 与 tray_task_finish 都注册为 IPC（完成通知有后端出口）", () => {
+    const src = read("src-tauri/src/lib.rs");
+    expect(src).toContain("commands::tray_idle::notify_done");
+    expect(src).toContain("commands::tray_idle::tray_task_finish");
+  });
+
+  it("编译打包由 tray.finish 统一通知，并写 lastTrayNotifyAt 供去重", () => {
+    const src = read("src/stores/devmode.ts");
+    const at = src.indexOf("async runTrackedBuild");
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, at + 1400);
+    expect(body).toContain('tray.push("编译打包中")');
+    expect(body).toContain("tray.finish(trayId");
+    expect(body).toContain("this.lastTrayNotifyAt = Date.now()");
+    // 失败/超时也要出队：finish 不能放在 try 成功分支里
+    expect(body).toMatch(/finally \{[\s\S]*?tray\.finish/);
+  });
+});

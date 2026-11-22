@@ -2962,7 +2962,8 @@ export const useAgentStore = defineStore("agent", {
       // needsClarify=true 时仅记日志提示，不阻断（澄清面板由下游 clarifyGate 统一弹）；
       // shouldRunIntentClassifier 过滤掉寒暄/明确 build 的简单场景，避免日志噪音。
       if (shouldRunIntentClassifier(requirement)) {
-        const p0 = classifyIntent(requirement);
+        // 副脑结果并入动作分类：用本轮 analyze 已经拿到的 brain 结论，避免规则与副脑两套口径
+        const p0 = classifyIntent(requirement, reqStore.intentDecision?.brain ?? null);
         log.push("SKILL", intentLogLine(p0), p0.needsClarify ? "warn" : "info");
       }
 

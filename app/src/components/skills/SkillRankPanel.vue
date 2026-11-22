@@ -4,12 +4,12 @@
 // 可内嵌内容面板（扩展中心 Tab 内容，非独立弹窗壳）。
 // 与 SkillDiscoverModal（发现新技能）的本质区别：
 //   发现 = 按用户即时需求搜索仓库（慢、频控、结果不定）；
-//   天梯 = 官方（刘总）每日维护的 Top 50 必装技能，前端直接拉取 skill-rank.json 渲染。
+//   天梯 = GitHub / Gitee / SkillsMP 三源技能仓库按 Star 聚合的前 50 热榜。
 //
 // UI：极客排行榜风格——领奖台（Top 3 金银铜）+ 排行榜列表（4+）。
 //   每张卡片：排名（No.1…）、技能名、作者、GitHub Star 数、一句话描述，
 //   右侧大【一键吞噬/安装】按钮；已安装 → 绿色【已安装】状态。
-// 数据源：Rust fetch_raw_text 拉取（no_proxy 直连、原样返回 JSON），不爬 GitHub API。
+// 数据源：search_skill_repos（GitHub+Gitee 双源）+ search_skillsmp（SkillsMP 市场），三源按 Star 聚合。
 import { computed, onMounted } from "vue";
 import { storeToRefs } from "pinia";
 import { useSkillRankStore, type RankSkill } from "../../stores/skillRank";
@@ -34,7 +34,7 @@ const metaLine = computed(() => {
   const parts: string[] = [];
   if (sourceNote.value) parts.push(sourceNote.value);
   if (updatedAt.value) parts.push(`更新于 ${updatedAt.value.slice(0, 10)}`);
-  if (!parts.length && loading.value) return "正在从官方源拉取…";
+  if (!parts.length && loading.value) return "正在拉取三源热榜…";
   return parts.join(" · ");
 });
 
@@ -42,12 +42,14 @@ const metaLine = computed(() => {
 function iconOf(s: RankSkill): string {
   if (s.icon) return s.icon;
   if (s.source === "builtin") return s.kind === "plugin" ? "🔌" : "🧩";
+  if (s.source === "skillsmp") return "🌐";
   return s.source === "github" ? "📦" : "🧩";
 }
 
 /** 来源徽标（GT / GH / 内置） */
 function srcBadge(s: RankSkill): string {
   if (s.source === "builtin") return "内置";
+  if (s.source === "skillsmp") return "MP";
   return s.source === "github" ? "GH" : "GT";
 }
 
@@ -93,14 +95,14 @@ onMounted(load);
       <div class="rank-title-row">
         <span class="rank-flame">🔥</span>
         <h3 class="rank-title">Skill 天梯热榜</h3>
-        <span class="rank-badge">官方每日精选 · Top 50</span>
+        <span class="rank-badge">GitHub · Gitee · SkillsMP 按星聚合</span>
       </div>
       <div class="rank-meta">
         <span v-if="metaLine" class="rank-meta-text">{{ metaLine }}</span>
         <button
           class="rank-refresh"
           :disabled="loading"
-          :title="`重新拉取榜单（${sourceNote || '官方源'}）`"
+          :title="`重新拉取榜单（${sourceNote || '三源'}）`"
           @click="load"
         >
           <span v-if="loading" class="rank-spinner" />
@@ -188,16 +190,15 @@ onMounted(load);
       </div>
 
       <p class="rank-foot">
-        数据源：{{ sourceNote }} · 内置条目随安装包分发（无需安装、不可卸载）；
-        榜单条目可经官方 skill-rank.json 云端更新，点击【一键吞噬】按来源安装：
-        Gitee → 技能库（skills/），GitHub → 技能插件（plugins/，安全扫描 + 热重载）
+        数据源：{{ sourceNote }} · 三源（GitHub / Gitee / SkillsMP）按 Star 降序聚合前 50；
+        点击【一键吞噬】按来源安装：Gitee → 技能库（skills/），GitHub / SkillsMP → 插件库（plugins/，安全扫描 + 热重载）
       </p>
     </template>
 
     <!-- 空态 -->
     <div v-else class="rank-empty">
       <p class="rank-empty-ico">📭</p>
-      <p>暂无天梯数据{{ error ? "" : "，点击上方【刷新】拉取官方榜单" }}</p>
+      <p>暂无热榜数据{{ error ? "" : "，点击上方【刷新】重拉三源热榜" }}</p>
       <p v-if="error" class="rank-empty-err">{{ error }}</p>
     </div>
   </div>

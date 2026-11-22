@@ -7,7 +7,7 @@
 // 这里只做「理解与决策」，不阻断发送：卡片是提示，Prompt 才是实际约束。
 import { defineStore } from "pinia";
 import { api, type ExtEnvInfo, type IntentResult } from "../api/invoke";
-import { classifyIntent } from "../utils/intentClassifier";
+import { classifyIntent, type IntentClassifyResult, type BrainActionHint } from "../utils/intentClassifier";
 import { useSkillsStore, detectCodeLanguage, type CodeLanguage } from "./skills";
 import { useMemoryStore } from "./memory";
 import { usePreviewStore } from "./preview";
@@ -682,7 +682,11 @@ const UI_ADD_RE =
  *   ② P0 判 question / lookup——这类句子是否真的要干活，仍由强代码信号决定
  *      （例如「能不能做个计算器」是请求，不能只回话）。
  */
-export function classifyUserIntent(text: string): UserIntent {
+export function classifyUserIntent(
+  text: string,
+  /** 副脑结果（可选）：置信度 ≥70 时并入动作裁决，补规则拿不准的句子 */
+  brain?: BrainActionHint | null,
+): UserIntent {
   const t = String(text || "").trim();
   if (!t) return "CHAT";
   // 铁律：本地代码/页面绝对路径仍是执行任务，绝不判 CHAT；
@@ -699,7 +703,8 @@ export function classifyUserIntent(text: string): UserIntent {
     return "BUILD";
   }
   // 统一优先级表：P0 有把握时直接采用它的结论（两套规则从此同一口径）。
-  const p0 = classifyIntent(t);
+  // 副脑结果（若有）已在 classifyIntent 内并入动作裁决。
+  const p0 = classifyIntent(t, brain);
   if (p0.confidence >= 70 && p0.action !== "question" && p0.action !== "lookup") {
     if (p0.action === "create") return "CREATE";
     if (p0.action === "modify") return "MODIFY";
@@ -743,17 +748,21 @@ const GREETING_RE =
  *   ② 明确的寒暄 / 致谢 / 身份询问（允许后面跟逗号续句）；
  *   ③ P0 classifyIntent 判 action=chat 且 confidence ≥ 70（有明确闲聊信号，不会只是缺动词）。
  */
-export function isPureChatTurn(text: string): boolean {
+export function isPureChatTurn(
+  text: string,
+  /** 副脑结果（可选）：副脑判 chat 且置信度 ≥70 时，连"只打名词"也可以判闲聊 */
+  brain?: BrainActionHint | null,
+): boolean {
   const t = String(text || "").trim();
   if (!t) return false;
   // ① 长文无执行信号 → 讨论/说明文本
   if (isChatOnlyIntent(t)) return true;
   // ② 先看 classifyUserIntent：不是 CHAT 就继续往下走（明确 CREATE/MODIFY/BUILD/ANALYZE 一律放行）
-  const intent = classifyUserIntent(t);
+  const intent = classifyUserIntent(t, brain);
   if (intent !== "CHAT") return false;
   // ③ 问 P0：它的 greetings/chat 分支已经带了「问候后是否跟代码请求」的判断，
   //    所以直接信 P0 的结论——chat(confidence ≥ 70) 就是真闲聊。
-  const p0 = classifyIntent(t);
+  const p0 = classifyIntent(t, brain);
   if (p0.action === "chat" && p0.confidence >= 70) return true;
   // 兜底：classifyUserIntent = CHAT 但 P0 也拿不准（confidence < 70）→ 大概率是「只打名词」，放行流水线
   return false;
@@ -1923,6 +1932,8 @@ export const useRequirementStore = defineStore("requirement", {
     deployAsk: null as DeployAsk | null,
     /** 三层叠加意图路由：最近一次决策（UI 展示判定来源 / 语言下拉） */
     intentDecision: null as IntentDecision | null,
+    /** 最近一次 P0 动作分类（副脑结果已并入）：供 routeSkill 日志与流水线复用 */
+    intentAction: null as IntentClassifyResult | null,
     /** 判定来源标签（context / brain / memory / local），卡片展示用 */
     intentSource: null as IntentSource | null,
     /** 🧠 意图拆解在途（主脑正在思考）：路由/兜底未返回时置真，
@@ -2135,6 +2146,8 @@ export const useRequirementStore = defineStore("requirement", {
           freePool,
         });
         this.intentDecision = decision;
+        // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
+        this.intentAction = classifyIntent(text, decision.brain);
         this.intentSource = decision.source;
         return decision;
       } finally {
@@ -2211,6 +2224,8 @@ export const useRequirementStore = defineStore("requirement", {
         feasibility: feasibilityOf(checks),
       };
       this.intentDecision = decision;
+      // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
+      this.intentAction = classifyIntent(clean, decision.brain);
       // 常用任务画像：只统计真实进入需求分析的任务，作为「能力升级 / 推荐安装」的唯一依据。
       // 同一句需求重复 analyze（语言校正 / 澄清重跑）由 store 内部 5 分钟去重。
       try {

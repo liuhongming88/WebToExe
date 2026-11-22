@@ -6,7 +6,7 @@ import {
   shouldRunIntentClassifier,
   type IntentClassifyResult,
 } from "../src/utils/intentClassifier";
-import { classifyUserIntent } from "../src/stores/requirement";
+import { classifyUserIntent, isPureChatTurn } from "../src/stores/requirement";
 
 describe("intentClassifier · 动作类型（7 类）", () => {
   const action = (text: string) => classifyIntent(text).action;
@@ -236,6 +236,56 @@ describe("intentClassifier · 统一优先级表（#22）", () => {
     expect(classifyIntent("输出一份折线图代码").needsClarify).toBe(true);
     expect(classifyUserIntent("输出一份折线图代码")).toBe("CREATE");
     expect(classifyUserIntent("能不能做个计算器")).toBe("CREATE");
+  });
+});
+
+describe("intentClassifier · 副脑结果并入动作分类", () => {
+  const brain = (intent_type: "code" | "chat" | "analyze" | "research", confidence = 85) =>
+    ({ intent_type, confidence }) as const;
+
+  it("副脑判 code：规则拿不准的名词需求提升为 create 并解除澄清", () => {
+    const base = classifyIntent("贪吃蛇");
+    expect(base.action).toBe("chat");
+    expect(base.needsClarify).toBe(true);
+
+    const merged = classifyIntent("贪吃蛇", brain("code", 85));
+    expect(merged.action).toBe("create");
+    expect(merged.confidence).toBeGreaterThanOrEqual(85);
+    expect(merged.needsClarify).toBe(false);
+    expect(merged.signals).toContain("副脑:code");
+  });
+
+  it("副脑判 chat：采纳为闲聊；但用户明确写代码时不覆盖 create", () => {
+    expect(classifyIntent("嗯嗯", brain("chat", 80)).action).toBe("chat");
+    expect(classifyIntent("写个贪吃蛇游戏", brain("chat", 90)).action).toBe("create");
+  });
+
+  it("副脑判 analyze / research：一律归为只读分析（不写盘）", () => {
+    const a = classifyIntent("写个贪吃蛇游戏", brain("analyze", 80));
+    expect(a.action).toBe("analyze");
+    expect(a.signals).toContain("副脑:analyze");
+    expect(classifyIntent("帮我看看这个项目", brain("research", 75)).action).toBe("analyze");
+  });
+
+  it("用户明确 build 指令不被副脑 code 覆盖", () => {
+    expect(classifyIntent("重新打包一下 exe", brain("code", 95)).action).toBe("build");
+  });
+
+  it("副脑置信度 <70 不采信（保持纯规则结论）", () => {
+    const base = classifyIntent("贪吃蛇");
+    const merged = classifyIntent("贪吃蛇", brain("code", 62));
+    expect(merged.action).toBe(base.action);
+    expect(merged.confidence).toBe(base.confidence);
+    expect(merged.signals).not.toContain("副脑:code");
+  });
+
+  it("链路：classifyUserIntent / isPureChatTurn 同步消费副脑结论", () => {
+    expect(classifyUserIntent("贪吃蛇")).toBe("CHAT"); // 只打名词：规则拿不准
+    expect(classifyUserIntent("贪吃蛇", { intent_type: "code", confidence: 85 })).toBe("CREATE");
+    expect(classifyUserIntent("随便聊聊这个方案", { intent_type: "chat", confidence: 85 })).toBe("CHAT");
+    // 副脑判 chat → 连"只打名词"也判定为闲聊
+    expect(isPureChatTurn("贪吃蛇", { intent_type: "chat", confidence: 85 })).toBe(true);
+    expect(isPureChatTurn("贪吃蛇")).toBe(false);
   });
 });
 

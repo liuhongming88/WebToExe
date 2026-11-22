@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// 统一算力调度台：私有身份、Key 脱敏、齿轮跳回极客保险箱（两套 UI 不合并）
+// 统一算力调度台：私有身份、Key 脱敏、齿轮留在扩展中心展开我的模型源
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { flushPromises, mount, shallowMount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -133,7 +134,7 @@ describe("统一算力调度台", () => {
     w.unmount();
   });
 
-  it("齿轮经扩展中心只负责跳转：关闭弹层并携带渠道 id 回保险箱", async () => {
+  it("齿轮留在扩展中心：切到 Token 福利并展开我的模型源", async () => {
     const w = shallowMount(ExtensionHub, {
       props: { visible: true },
       global: {
@@ -146,12 +147,17 @@ describe("统一算力调度台", () => {
       },
     });
     await w.find(".pool-stub").trigger("click");
+    await flushPromises();
+    await nextTick();
 
-    expect(w.emitted("update:visible")).toEqual([[false]]);
-    expect(mocks.routerPush).toHaveBeenCalledWith({
-      path: "/settings",
-      query: { panel: "gateway-sources", channel: "deepseek" },
-    });
+    // 模型源已迁到扩展中心：不再关闭弹层、不再跳全局设置
+    expect(w.emitted("update:visible")).toBeUndefined();
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect((w.find(".ext-section-token").element as HTMLElement).style.display).not.toBe("none");
+    const sources = w.find("details.ext-sources");
+    expect(sources.exists()).toBe(true);
+    // 默认收起，但齿轮/编辑入口会显式展开
+    expect(sources.attributes("open")).toBeDefined();
   });
 
   it("头部 ⚙ 配置按钮只要图标（悬停提示去向），点击携带空渠道 id 跳模型与 API 分页", async () => {

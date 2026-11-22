@@ -872,6 +872,11 @@ export const useDevmodeStore = defineStore("devmode", {
     forceDegrade: false,
     busy: false,
     /**
+     * 最近一次「编译打包」由托盘队列自己弹完成通知的时间戳。
+     * TitleBar 在 busy 结束时据此跳过重复通知（非编译任务才补通知）。
+     */
+    lastTrayNotifyAt: 0,
+    /**
      * V8.6 岗位分派消费健康度：jobId → 模型（仅本次运行，不持久化）。
      * 用户手动填的 job.model 永远优先；这里只填补空缺，把「采集了但没用」接上。
      */
@@ -1648,6 +1653,8 @@ export const useDevmodeStore = defineStore("devmode", {
             : (done.error || done.code || "编译失败").slice(0, 200)
           : undefined;
         await tray.finish(trayId, done?.ok ?? false, title, body, !!done);
+        // 记下「本次编译已弹过通知」，TitleBar 不再补发非编译任务的完成通知
+        if (done) this.lastTrayNotifyAt = Date.now();
       }
     },
 

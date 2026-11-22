@@ -11,6 +11,21 @@
 //! 跨天（本地日期变化）自动重置计数。计数仅存内存（网关与主程序同生共死，
 //! 重启即清零——本地场景可接受；云端版需 Redis/持久化，见 docs）。
 
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// 全局配额句柄：网关启动时注册，供只读 IPC `gateway_quota_usage` 查当日用量。
+static GLOBAL: OnceLock<Arc<Mutex<QuotaState>>> = OnceLock::new();
+
+/// 注册全局配额状态（重复注册忽略，以首次为准）。
+pub fn register_global(state: Arc<Mutex<QuotaState>>) {
+    let _ = GLOBAL.set(state);
+}
+
+/// 读取全局配额状态；网关未启动时返回 None。
+pub fn global() -> Option<&'static Arc<Mutex<QuotaState>>> {
+    GLOBAL.get()
+}
+
 /// 每日请求次数上限（单设备）。
 pub fn daily_request_max() -> u64 {
     std::env::var("WTE_QUOTA_REQUESTS")

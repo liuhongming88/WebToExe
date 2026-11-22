@@ -16,7 +16,6 @@
        C 我的插件：图标 + 名字 + 运行 + 卸载，隐藏底层 ID（web-tool-…），报错友好化。 -->
 <script setup lang="ts">
 import { ref, computed, watch, nextTick } from "vue";
-import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
 import { useDevmodeStore } from "../stores/devmode";
@@ -38,6 +37,7 @@ import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
+import GatewaySourcesPanel from "./GatewaySourcesPanel.vue";
 import TeamPanel from "./hub/TeamPanel.vue";
 import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
@@ -929,14 +929,22 @@ function closeModal() {
   emit("update:visible", false);
 }
 
-const router = useRouter();
-/** 调度台齿轮：关闭扩展中心并跳回极客保险箱，携带私有渠道 id 精确定位。 */
-function editPrivateNode(channelId: string) {
-  closeModal();
-  void router.push({
-    path: "/settings",
-    query: { panel: "gateway-sources", channel: channelId },
-  });
+/** 我的模型源：默认收起，避免主界面杂乱；调度台齿轮/私有节点编辑直接展开定位。 */
+const sourcesOpen = ref(false);
+const sourcesEl = ref<HTMLElement | null>(null);
+const gatewayFocusChannel = ref("");
+
+function onSourcesToggle(e: Event) {
+  sourcesOpen.value = (e.target as HTMLDetailsElement).open;
+}
+
+/** 调度台齿轮 / 私有节点编辑：留在扩展中心，切到 Token 福利并展开「我的模型源」。 */
+async function editPrivateNode(channelId: string) {
+  gatewayFocusChannel.value = channelId;
+  sourcesOpen.value = true;
+  switchTab("token");
+  await nextTick();
+  sourcesEl.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
 }
 
 // ================= V8.0 · Tab 化大弹窗 =================
@@ -985,7 +993,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
   { id: "experts", label: "专家团队", icon: "👥", tip: "组织架构 · 专家搜索 / 召唤 / 复制 @ 别名 · 并行协作室 · 关联本地专家技能目录" },
   { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
-  { id: "discover", label: "发现技能", icon: "🔍", tip: "官方天梯热榜 Top 50 + 精选开源 + Gitee / GitHub 双源搜索" },
+  { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
 
   { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
   { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
@@ -1051,7 +1059,7 @@ watch(activeTab, async (id) => {
   await nextTick();
   tabsEl.value
     ?.querySelector<HTMLElement>(`.ext-tab[data-tab="${id}"]`)
-    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 });
 
 /**
@@ -2119,6 +2127,23 @@ watch(
 
           <!-- ---- Tab · 🎁 Token 福利（卡牌养成：聚合免费 Token + 每日领取进化） ---- -->
           <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
+            <!-- 我的模型源：进阶能力，默认收起；免费网关开箱即用，无需任何配置 -->
+            <details
+              ref="sourcesEl"
+              class="ext-sources"
+              :open="sourcesOpen"
+              @toggle="onSourcesToggle"
+            >
+              <summary class="ext-sources-head">
+                <span>我的模型源 · 外部 Agent 直连</span>
+                <span class="ext-sources-tag">高级 · 默认收起</span>
+              </summary>
+              <p class="ext-sources-note">
+                免费网关默认可用，不需要配置。只有需要<strong>多个中转站、私有付费渠道</strong>，
+                或让 Cursor / Cline 直连本机网关时才展开这里。
+              </p>
+              <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
+            </details>
             <TokenWelfarePanel />
           </div>
 
@@ -2457,6 +2482,51 @@ watch(
 .ext-section-token {
   padding: 12px 16px 16px;
 }
+/* 我的模型源：进阶配置，默认收起在 Token 福利顶部 */
+.ext-sources {
+  margin-bottom: 14px;
+  border: 1px solid #2b3a4f;
+  border-radius: 10px;
+  background: #131a26;
+  padding: 0 12px 12px;
+}
+.ext-sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 2px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: #cfdcec;
+}
+.ext-sources-head::-webkit-details-marker { display: none; }
+.ext-sources-head::before {
+  content: "▸";
+  color: #7d8ea6;
+  margin-right: 6px;
+  transition: transform 0.15s;
+}
+.ext-sources[open] .ext-sources-head::before { transform: rotate(90deg); }
+.ext-sources-head > span:first-child { flex: 1; }
+.ext-sources-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: #7d8ea6;
+  border: 1px solid #2b3a4f;
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.ext-sources-note {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: #8b9bb0;
+}
+.ext-sources-note strong { color: #cfdcec; }
 .prompt-search-bar {
   display: flex;
   gap: 8px;

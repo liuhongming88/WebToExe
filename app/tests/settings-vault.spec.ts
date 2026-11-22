@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { useLayoutStore } from "../src/stores/layout";
 
 // 设置页会用到路由、Tauri 插件与后端 IPC，这里全部替换为无副作用实现
 const currentRoute = vi.hoisted(() => ({
@@ -215,18 +216,18 @@ describe("极客保险箱：双击 6 次解锁", () => {
   });
 });
 
-describe("极客保险箱：调度台 ⚙ 配置直达", () => {
-  it("本次自动展开模型与 API 分页并携带渠道 id，但不写入永久解锁状态", async () => {
+describe("旧深链兼容：模型源已迁到扩展中心", () => {
+  it("不再解锁保险箱，而是请求扩展中心打开 Token 福利页", async () => {
     currentRoute.query = { panel: "gateway-sources", channel: "deepseek" };
     const { wrapper } = mountSettings();
     await nextTick();
 
-    expect(wrapper.find(".vault-lock").exists()).toBe(false);
-    expect(wrapper.find("#gateway-sources").attributes("open")).toBeDefined();
-    expect(wrapper.text()).toContain("默认只用内置免费池");
-    // 深链直接落在极客组「模型与 API」子分页
-    expect(wrapper.find(".settings-tab.active").text()).toContain("模型与 API");
+    // 模型源已从全局设置移除，旧链接不能再把保险箱打开
+    expect(wrapper.find(".vault-lock").exists()).toBe(true);
+    expect(wrapper.find("#gateway-sources").exists()).toBe(false);
     expect(localStorage.getItem(VAULT_KEY)).toBeNull();
+    // 转而请求扩展中心落到 Token 福利（我的模型源默认收起）
+    expect(useLayoutStore().pendingHubTab).toBe("token");
   });
 });
 

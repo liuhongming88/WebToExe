@@ -32,10 +32,8 @@ import { api, errMsg, type StorageUsage, type ExtEnvInfo, type BrainConfig, type
 import { onPackageLog, type PackageLog } from "../api/events";
 import ToolchainCard from "../components/ToolchainCard.vue";
 import EnvHealthPanel from "../components/EnvHealthPanel.vue";
-import BrainCard from "../components/BrainCard.vue";
 import L6KernelCard from "../components/L6KernelCard.vue";
-import ApiManualConfig from "../components/ApiManualConfig.vue";
-import GatewaySourcesPanel from "../components/GatewaySourcesPanel.vue";
+import ModelGatewayPanel from "../components/ModelGatewayPanel.vue";
 import ModelLeaderboard from "../components/ModelLeaderboard.vue";
 import FeatureGuide from "../components/common/FeatureGuide.vue";
 import SystemMatrix from "../components/SystemMatrix.vue";
@@ -75,12 +73,6 @@ function onSettingsKeydown(e: KeyboardEvent) {
   }
   void router.push("/");
 }
-/** 调度台齿轮直达：展开「我的模型源」并把目标渠道 id 传给面板高亮。 */
-const gatewaySourcesOpen = ref(route.query.panel === "gateway-sources");
-const gatewaySourcesDetails = ref<HTMLElement | null>(null);
-const gatewayFocusChannel = computed(() =>
-  typeof route.query.channel === "string" ? route.query.channel : "",
-);
 const memory = useMemoryStore();
 const agentName = useAgentNameStore();
 const evoMetrics = useEvoMetricsStore();
@@ -242,7 +234,7 @@ const settingsGroups: { id: SettingsGroupId; label: string; icon: string; tip: s
 ];
 const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
   { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 主题色 / 剪贴板侦测" },
-  { id: "models", label: "模型与 API", icon: "🧠", tip: "API 平台手动配置 / 免费模型池 / 我的模型源 / 私有 Key / 副脑 / 模型战绩" },
+  { id: "models", label: "模型与 API", icon: "🧠", tip: "免费 / API 直连开关 / 免费模型池 / 今日额度 / 副脑 / 模型战绩" },
   { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
   { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
   { id: "ship", label: "打包与发布", icon: "🚀", tip: "应用图标 / 启动屏 / 发布配置" },
@@ -713,10 +705,23 @@ async function testWebAcquire() {
   }
 }
 
-/** 高级设置里保存成功后同步顶部状态 */
-function onBrainSaved(cfg: BrainConfig) {
-  brain.value = cfg;
-  void probeLocalGateway();
+/** 副脑总开关：只改 enabled，通道沿用上方「模型网关」的配置 */
+const repairSaving = ref(false);
+async function toggleRepair(e: Event) {
+  const on = (e.target as HTMLInputElement).checked;
+  repairSaving.value = true;
+  try {
+    // 先读最新配置，避免用页面挂载时的旧快照覆盖刚保存的网关设置
+    const cur = await api.getBrainConfig();
+    const saved = await api.saveBrainConfig({ ...cur, enabled: on });
+    brain.value = saved;
+    toast.push(on ? "已开启 AI 报错自动修复" : "已关闭 AI 报错自动修复");
+  } catch (err) {
+    brain.value = { ...brain.value, enabled: !on };
+    toast.push(`保存失败：${errMsg(err)}`);
+  } finally {
+    repairSaving.value = false;
+  }
 }
 
 // ---------- 第三方环境引导中心 ----------
@@ -1104,6 +1109,11 @@ async function pickAppSplash() {
 
 // 事件监听已由 App.vue 在应用启动时注册一次，这里只刷新状态，避免重复绑定
 onMounted(() => {
+  // 旧深链兼容：模型源已迁到「扩展中心 → Token 福利 → 我的模型源」，不再打开保险箱
+  if (route.query.panel === "gateway-sources") {
+    layout.requestOpenHubTab("token");
+    void router.replace("/");
+  }
   // Esc 返回工作台：原来设置页只能靠右上角「返回工作台」按钮或重启应用退出，
   // 键盘用户/自动化脚本都出不去（2026-11-18 真机走查记录）。
   window.addEventListener("keydown", onSettingsKeydown);
@@ -1125,20 +1135,6 @@ onMounted(() => {
   api.getPublishConfig().then((c) => (publishCfg.value = c)).catch(() => {});
   void loadCcachePref();
   void federation.refresh();
-  if (route.query.panel === "gateway-sources") {
-    // 来自调度台 ⚙ 配置按钮的显式编辑意图：本次直接进入保险箱「模型与 API」分页，
-    // 不强迫用户重复 6 连击；不写入永久解锁记忆，下次正常进入设置页仍沿用原锁定状态。
-    vaultUnlocked.value = true;
-    settingsGroup.value = "geek";
-    activeTab.value = "models";
-    gatewaySourcesOpen.value = true;
-    void nextTick(() => {
-      const el = gatewaySourcesDetails.value;
-      if (el && typeof el.scrollIntoView === "function") {
-        el.scrollIntoView({ block: "start", behavior: "smooth" });
-      }
-    });
-  }
 });
 
 // 安装 / 卸载完成后刷新占用，无需用户手动点刷新
@@ -1371,41 +1367,17 @@ async function clearCache() {
         </button>
       </div>
 
-    <!-- 极客保险箱第一栏：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
-    <details class="panel" v-show="activeTab === 'models'">
+    <!-- 极客保险箱第一栏：模型网关（一个开关：免费 / API 直连） -->
+    <details class="panel" v-show="activeTab === 'models'" open>
       <summary class="panel-head">
         <span class="caret">▸</span>
-        API 平台模型手动配置
+        模型网关 · 免费 / API 直连
       </summary>
       <p class="note">
-        选择平台（智谱 GLM / 硅基流动 / DeepSeek / 阿里云百炼）→ 连接地址与 Key 可手动修改 → 模型下拉自选。
-        勾选 <strong>API 手动配置模式</strong> 后，除网页 AI 外大脑（生成）与副脑（报错修复）全部
-        <strong>直连所选 API 平台</strong>，绕过本地 8787 免 Key 网关，生成与编译质量更有保证；
-        取消勾选即恢复本地网关。
+        默认走 <strong>免费网关</strong>：免 Key 免费模型池 + 免费 Token 额度。
+        打开开关后才使用你填写的 <strong>API 通道</strong>（平台地址 / Key / 模型），保存即生效，关掉即回到免费网关。
       </p>
-      <ApiManualConfig />
-    </details>
-
-    <!-- 极客保险箱第二栏：本地 AI 算力总控台（多源聚合 + 自动降级 + 外部 Agent 直连） -->
-    <details
-      v-show="activeTab === 'models'"
-      id="gateway-sources"
-      ref="gatewaySourcesDetails"
-      class="panel"
-      :open="gatewaySourcesOpen"
-    >
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        我的模型源 · 本地 AI 算力总控台
-      </summary>
-      <p class="note">
-        不用买付费中转站：把 <strong>自己的 API Key / 中转站</strong> 填进来，与内置免费池聚合成一个池子。
-        主脑按「<strong>自动切换（auto）</strong>」调用时<strong>默认只用内置免费池</strong>，遇到断网 / 超时 / 429 / 5xx 自动换下一个免费节点；
-        只有你在「今日免费额度」面板里勾选授权后，免费池用尽时才会使用私有付费渠道（充值额度不会静默扣费）。
-        私有 Key 经 Windows DPAPI 加密存储，配置文件只留引用、绝不明文落盘。
-        设置页同时提供 <strong>外部固定 Key</strong>，填进 Cursor / Cline 等任意 OpenAI 兼容工具即可直连本机网关。
-      </p>
-      <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
+      <ModelGatewayPanel />
     </details>
 
     <!-- 极客保险箱补栏：外部设计资源库（MCP 预设）——远程托管，平台不拉起进程、不代管账号 -->
@@ -1900,15 +1872,16 @@ async function clearCache() {
 
 
 
+    <!-- 副脑只留一个开关：修复通道跟随上方「模型网关」，不再单独配 API -->
     <details class="panel" v-show="activeTab === 'models'">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        AI 报错自动修复（智能副驾）
+        AI 报错自动修复
       </summary>
-      <div class="brain-card">
-        <div class="bc-head">
-          <span class="bc-title">AI 报错自动修复</span>
-          <div class="bc-badges">
+      <div class="repair-row">
+        <div class="repair-info">
+          <div class="repair-title">
+            <b>编译出错时自动修复</b>
             <span class="gw-state" :class="{ on: gatewayOnline === true }">
               {{
                 gatewayOnline === null
@@ -1922,26 +1895,20 @@ async function clearCache() {
               {{ brainLoading ? "读取中…" : brain.enabled ? "已开启" : "未开启" }}
             </span>
           </div>
+          <p class="repair-desc">
+            不用自己看懂报错，AI 自动帮你修。修复通道跟随上方「模型网关」：
+            默认走免费网关，切到 API 就跟着走 API，无需在这里重复配置。
+          </p>
         </div>
-        <p class="bc-main">代码出错时自动帮你修好，不用自己看懂报错。</p>
-        <p class="bc-sub">
-          {{
-            brainLoading
-              ? "正在读取配置…"
-              : brain.engine === "api"
-                ? `极速模式：使用 API 修复（${brain.model || "默认模型"}）`
-                : "免费模式：网页 AI 修复，失败时自动用本地 8787 网关兜底（免 Key）"
-          }}
-        </p>
-
-        <!-- 大模型平台 API 配置：解锁极客保险箱后直接可见（预置智谱 GLM/硅基流动/阿里云百炼/DeepSeek，填 Key 即可；也支持自定义地址+Key+模型） -->
-        <p class="bc-tip">
-          大模型平台 API 配置：预置 <b>智谱 GLM / 硅基流动 / 阿里云百炼 / DeepSeek</b> 填 Key 即可，
-          也可<b>自定义</b>地址 + Key + 模型。
-        </p>
-        <div class="bc-adv-body">
-          <BrainCard @saved="onBrainSaved" />
-        </div>
+        <label class="repair-switch" :class="{ disabled: brainLoading || repairSaving }">
+          <input
+            type="checkbox"
+            :checked="brain.enabled"
+            :disabled="brainLoading || repairSaving"
+            @change="toggleRepair"
+          />
+          <span>{{ repairSaving ? "保存中…" : "启用自动修复" }}</span>
+        </label>
       </div>
     </details>
 
@@ -2799,14 +2766,22 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
   padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* 副大脑：默认只显示一张极简卡片，输入项收进「高级设置」折叠区 */
-.brain-card {
-  background: var(--bg-base); border: 1px solid var(--border-color);
-  border-left: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px;
+/* 副脑：只保留一个总开关，通道复用上方「模型网关」 */
+.repair-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 12px 14px; border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent); border-radius: 8px; background: var(--bg-base);
 }
-.bc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.bc-badges { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.bc-title { font-size: 14px; font-weight: 600; color: var(--text-main); }
+.repair-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.repair-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.repair-title b { font-size: 13px; color: var(--text-main); }
+.repair-desc { margin: 0; font-size: 12px; line-height: 1.7; color: var(--text-muted); }
+.repair-switch {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  font-size: 12.5px; color: var(--text-main); cursor: pointer;
+}
+.repair-switch input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
+.repair-switch.disabled { opacity: 0.6; cursor: default; }
 /* 本地 8787 网关状态灯：未连接置灰，连接后变绿 */
 .gw-state {
   font-size: 11px; padding: 2px 9px; border-radius: 10px; white-space: nowrap;
@@ -2818,19 +2793,6 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
   background: var(--bg-elevated); color: var(--text-muted);
 }
 .bc-state.on { background: rgba(34, 197, 94, 0.16); color: #86efac; }
-.bc-main { margin: 8px 0 4px; font-size: 12.5px; line-height: 1.7; color: var(--text-main); }
-.bc-sub { margin: 0; font-size: 11.5px; color: var(--text-muted); }
-/* 大模型平台 API 配置提示行（预置平台 + 自定义说明） */
-.bc-tip {
-  margin: 10px 0 0; font-size: 11.5px; line-height: 1.7; color: var(--text-muted);
-  border-top: 1px dashed var(--border-color); padding-top: 10px;
-}
-.bc-tip b { color: var(--accent); }
-/* BrainCard 直接可见后：去掉它自身的卡片外壳，避免双重边框 */
-.bc-adv-body { margin-top: 10px; }
-.bc-adv-body :deep(.card) {
-  background: transparent; border: 0; border-radius: 0; padding: 0;
-}
 /* 极客保险箱：未解锁时只有一把锁 + 双击抖动反馈 */
 .vault-lock {
   margin-bottom: 10px; padding: 18px 16px 16px;

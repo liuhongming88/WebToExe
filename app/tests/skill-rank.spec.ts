@@ -1,58 +1,69 @@
 // @vitest-environment jsdom
-// Skill 天梯热榜 · 三层数据源：内置榜单兜底 / 云端静默覆盖 / 全失败不报错
+// Skill 天梯热榜 · 三源聚合（GitHub + Gitee + SkillsMP 按 Star 降序）
 //
-// 背景（线上事故）：官方 skill-rank.json 从未上线，GitHub 直连不通，
-// Gitee 搜索 API 恒返回 []，导致面板必然红字「天梯拉取失败」。
-// 修复后（刘总定稿）：本地兜底 resources/skill-rank.json → 云端静默覆盖 →
-// 失败静默用内置数据，只留一行极小黄字「当前展示为内置数据，网络恢复后将自动同步」。
+// 定稿（刘总）：热榜 = 三源技能仓库按 Star 合并排名；本机内置榜仅三源全挂时兜底。
+// - search_skill_repos：GitHub + Gitee 双源并行合并（按 star 降序）
+// - search_skillsmp：SkillsMP 市场（skillsmp.com/api/v1/skills/search，按 star 降序）
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const readBuiltinSkillRank = vi.fn();
-const fetchRawText = vi.fn();
 const searchSkillRepos = vi.fn();
+const searchSkillsMp = vi.fn();
 
 vi.mock("../src/api/invoke", () => ({
   api: {
     readBuiltinSkillRank: () => readBuiltinSkillRank(),
-    fetchRawText: (...a: unknown[]) => fetchRawText(...a),
     searchSkillRepos: (...a: unknown[]) => searchSkillRepos(...a),
+    searchSkillsMp: (...a: unknown[]) => searchSkillsMp(...a),
+    confirmScavengeSkill: vi.fn(),
+    installSkillFromGitee: vi.fn(),
   },
   errMsg: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 
-import { useSkillRankStore, SKILL_RANK_SOURCES, BUILTIN_HINT } from "../src/stores/skillRank";
+import { useSkillRankStore, BUILTIN_HINT, HOTLIST_SIZE } from "../src/stores/skillRank";
 import { BUILTIN_RANK } from "../src/data/skillRankBuiltin";
 
-/** 随包内置榜单文件（与 Rust include_str! 同一份） */
+/** 随包内置兜底榜单文件（与 Rust include_str! 同一份） */
 const BUILTIN_FILE = JSON.parse(
   readFileSync(resolve(process.cwd(), "src-tauri/resources/skill-rank.json"), "utf8"),
 ) as { skills: unknown[]; updatedAt?: string };
 
-/** 官方源返回的合法 JSON（模拟云端下发 1 条社区技能） */
-const REMOTE_JSON = JSON.stringify({
-  updatedAt: "2026-11-16T00:00:00Z",
-  skills: [
-    {
-      rank: 1,
-      name: "社区榜技能",
-      author: "someone",
-      owner: "someone",
-      repo: "awesome-skill",
-      source: "gitee",
-      stars: 128,
-      desc: "来自官方源",
-    },
-  ],
-});
+/** 构造一条 SkillRepo */
+function repo(o: {
+  source: string;
+  owner: string;
+  repo: string;
+  name: string;
+  stars: number;
+  description?: string;
+}) {
+  return {
+    source: o.source,
+    owner: o.owner,
+    repo: o.repo,
+    name: o.name,
+    description: o.description ?? "",
+    stars: o.stars,
+    updatedAt: "",
+    htmlUrl: "",
+    defaultBranch: "",
+  };
+}
+
+/** 构造一页 SkillRepoPage */
+function page(items: unknown[]) {
+  return { items, page: 1, perPage: HOTLIST_SIZE, hasMore: false, total: items.length };
+}
 
 beforeEach(() => {
   setActivePinia(createPinia());
   readBuiltinSkillRank.mockReset();
-  fetchRawText.mockReset();
   searchSkillRepos.mockReset();
+  searchSkillsMp.mockReset();
   readBuiltinSkillRank.mockResolvedValue({
     ok: true,
     text: JSON.stringify(BUILTIN_FILE),
@@ -60,81 +71,87 @@ beforeEach(() => {
   });
 });
 
-describe("skillRank store", () => {
-  it("随包内置榜单文件合法：15 条、rank 连续、全部标 builtin", () => {
-    const skills = BUILTIN_FILE.skills as { rank: number; source: string; stars: number }[];
-    expect(skills.length).toBe(15);
-    expect(skills.every((s, i) => s.rank === i + 1)).toBe(true);
-    expect(skills.every((s) => s.source === "builtin")).toBe(true);
-    // 内置条目拿不到 star/下载量，一律为 0（不允许编造数据）
-    expect(skills.every((s) => s.stars === 0)).toBe(true);
-  });
-
-  it("TS 常量兜底与 resources 文件条数一致（两份数据不许对不上）", () => {
-    expect(BUILTIN_RANK.length).toBe((BUILTIN_FILE.skills as unknown[]).length);
-  });
-
-  it("官方源全部失败：静默回落内置榜单，只有黄字提示、没有 error", async () => {
-    fetchRawText.mockResolvedValue({ ok: false, text: "", error: "目标返回 HTTP 404" });
-    searchSkillRepos.mockResolvedValue({ items: [], page: 1, perPage: 20, hasMore: false, total: 0 });
+describe("skillRank store（三源聚合热榜）", () => {
+  it("三源按 Star 降序聚合：rank 连续、source 保留、不落内置", async () => {
+    searchSkillRepos.mockResolvedValue(
+      page([
+        repo({ source: "gitee", owner: "g1", repo: "r1", name: "gitee-skill", stars: 100 }),
+        repo({ source: "github", owner: "gh1", repo: "r2", name: "gh-skill", stars: 500 }),
+      ]),
+    );
+    searchSkillsMp.mockResolvedValue(
+      page([repo({ source: "skillsmp", owner: "mp1", repo: "r3", name: "mp-skill", stars: 900 })]),
+    );
 
     const store = useSkillRankStore();
     await store.load();
 
-    expect(store.error).toBe("");
-    expect(store.notice).toBe(BUILTIN_HINT);
-    expect(store.items.length).toBe(BUILTIN_FILE.skills.length);
-    expect(store.usingBuiltin).toBe(true);
-    expect(store.sourceNote).toContain("内置");
-    // 三个候选源都试过了
-    expect(fetchRawText).toHaveBeenCalledTimes(SKILL_RANK_SOURCES.length);
+    expect(store.items.map((s) => s.stars)).toEqual([900, 500, 100]);
+    expect(store.items[0].source).toBe("skillsmp");
+    expect(store.items.every((s, i) => s.rank === i + 1)).toBe(true);
+    expect(store.usingBuiltin).toBe(false);
+    expect(store.notice).toBe("");
+    expect(store.sourceNote).toContain("GitHub");
+    // SkillsMP 多词并行（默认 2 个检索词）
+    expect(searchSkillsMp).toHaveBeenCalledTimes(2);
   });
 
-  it("云端可用：静默覆盖内置榜单，黄字消失", async () => {
-    fetchRawText.mockResolvedValue({ ok: true, text: REMOTE_JSON, error: null });
+  it("跨源去重：同 owner/repo/name 只保留一条", async () => {
+    searchSkillRepos.mockResolvedValue(
+      page([
+        repo({ source: "gitee", owner: "x", repo: "y", name: "same", stars: 10 }),
+        repo({ source: "github", owner: "x", repo: "y", name: "same", stars: 10 }),
+      ]),
+    );
+    searchSkillsMp.mockResolvedValue(page([]));
 
     const store = useSkillRankStore();
     await store.load();
 
     expect(store.items.length).toBe(1);
-    expect(store.items[0].name).toBe("社区榜技能");
-    expect(store.items[0].stars).toBe(128);
-    expect(store.usingBuiltin).toBe(false);
-    expect(store.error).toBe("");
-    expect(store.notice).toBe("");
-    expect(store.sourceNote).toContain("官方源");
-    // 主源成功即停，不打备源
-    expect(fetchRawText).toHaveBeenCalledTimes(1);
+    expect(store.items[0].name).toBe("same");
   });
 
-  it("云端返回空 skills：格式校验不通过，仍用内置榜单", async () => {
-    fetchRawText.mockResolvedValue({ ok: true, text: '{"skills":[]}', error: null });
-    searchSkillRepos.mockResolvedValue({ items: [], page: 1, perPage: 20, hasMore: false, total: 0 });
+  it("SkillsMP 单源失败：仍用 GitHub/Gitee 结果，不落内置", async () => {
+    searchSkillRepos.mockResolvedValue(
+      page([repo({ source: "github", owner: "gh", repo: "r", name: "only-gh", stars: 50 })]),
+    );
+    searchSkillsMp.mockRejectedValue(new Error("429 quota"));
+
+    const store = useSkillRankStore();
+    await store.load();
+
+    expect(store.items.length).toBe(1);
+    expect(store.usingBuiltin).toBe(false);
+    expect(store.items[0].name).toBe("only-gh");
+  });
+
+  it("三源全挂：回落本机内置兜底榜，给出明确提示、无红字", async () => {
+    searchSkillRepos.mockRejectedValue(new Error("github/gitee offline"));
+    searchSkillsMp.mockRejectedValue(new Error("skillsmp offline"));
 
     const store = useSkillRankStore();
     await store.load();
 
     expect(store.items.length).toBe(BUILTIN_FILE.skills.length);
-    expect(store.error).toBe("");
+    expect(store.usingBuiltin).toBe(true);
     expect(store.notice).toBe(BUILTIN_HINT);
+    expect(store.error).toBe("");
   });
 
-  it("Rust 命令不可用（老内核/异常）时退回 TS 常量，面板依然有内容", async () => {
-    readBuiltinSkillRank.mockRejectedValue(new Error("command not found"));
-    fetchRawText.mockRejectedValue(new Error("offline"));
-    searchSkillRepos.mockRejectedValue(new Error("offline"));
-
-    const store = useSkillRankStore();
-    await store.load();
-
-    expect(store.items.length).toBe(BUILTIN_RANK.length);
-    expect(store.error).toBe("");
-    expect(store.notice).toBe(BUILTIN_HINT);
+  it("内置兜底榜文件合法：15 条、rank 连续、全部标 builtin、star 为 0", () => {
+    const skills = BUILTIN_FILE.skills as { rank: number; source: string; stars: number }[];
+    expect(skills.length).toBe(15);
+    expect(skills.every((s, i) => s.rank === i + 1)).toBe(true);
+    expect(skills.every((s) => s.source === "builtin")).toBe(true);
+    expect(skills.every((s) => s.stars === 0)).toBe(true);
+    // TS 常量兜底与 resources 文件条数一致
+    expect(BUILTIN_RANK.length).toBe(skills.length);
   });
 
-  it("内置条目：isInstalled 恒为 true，install 直接拒绝且提示已内置", async () => {
-    fetchRawText.mockResolvedValue({ ok: false, text: "", error: "boom" });
+  it("内置兜底条目：isInstalled 恒为 true，install 直接拒绝且提示已内置", async () => {
     searchSkillRepos.mockRejectedValue(new Error("offline"));
+    searchSkillsMp.mockRejectedValue(new Error("offline"));
 
     const store = useSkillRankStore();
     await store.load();

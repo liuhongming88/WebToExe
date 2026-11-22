@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::commands::plugins;
 use crate::error::AppError;
-use crate::gateway::{self, budget, catalog, health, ratelimit, toolprobe};
+use crate::gateway::{self, budget, catalog, health, quota, ratelimit, toolprobe};
 
 /// 读取免费模型渠道的健康度 + 频控快照。
 #[tauri::command]
@@ -37,6 +37,29 @@ pub fn gateway_provider_health() -> serde_json::Value {
         "providers": providers,
         "rate": rate,
         "note": format!("{} 个算力节点（含私有）", providers.len()),
+    })
+}
+
+/// 设备级今日免费额度（只读）。
+///
+/// 数据源是网关请求路径上的 `QuotaState`（100 次 / 10 万 Token，UTC 跨天清零）。
+/// 只做展示，不参与调度；网关未启动时返回 `ok=false`，前端显示「网关未启动」。
+#[tauri::command]
+pub fn gateway_quota_usage() -> serde_json::Value {
+    let Some(state) = quota::global() else {
+        return json!({ "ok": false, "note": "网关尚未启动" });
+    };
+    let mut q = state.lock().unwrap();
+    // check() 负责跨天归零；随后读取同一份计数
+    let _ = q.check();
+    let (requests, tokens, request_limit, token_limit) = q.usage();
+    json!({
+        "ok": true,
+        "date": q.date.clone(),
+        "requests": requests,
+        "tokens": tokens,
+        "requestLimit": request_limit,
+        "tokenLimit": token_limit,
     })
 }
 

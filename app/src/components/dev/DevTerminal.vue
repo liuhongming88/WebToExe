@@ -52,10 +52,9 @@ async function toggleRoute() {
   if (dev.onFreePool) {
     const ok = await dev.setRoute(false);
     if (!ok) {
-      // 没配过自己的 API：不空弹提示，直接带去全局设置「模型与 API」分页填 Key / 地址
-      //（panel=gateway-sources 深链本次会话免 6 连击，不写永久解锁）
+      // 没配过自己的 API：直接带去全局设置的「模型网关」填 Key / 地址
       toast.push("去「模型与 API」填你的 Key / 地址 💰", 2600);
-      void router.push({ path: "/settings", query: { panel: "gateway-sources" } });
+      void router.push({ path: "/settings" });
       return;
     }
     toast.push("已切到我的 API 💰", 1800);
@@ -1133,6 +1132,22 @@ onUnmounted(() => {
             >
               {{ dev.onFreePool ? "🐑" : "💰" }}
             </button>
+            <!-- ⚔️ 圆桌辩论：开启后主脑代码先交审查员检阅，通过才编译。
+                 开关状态持久化在 agent store（localStorage），与副脑配置里的 debate 是「或」关系。 -->
+            <button
+              class="pill debate-chip"
+              :class="{ on: agent.debateUiOn }"
+              :title="
+                agent.debateUiOn
+                  ? '华山论剑已开启：生成后先交审查员检阅再编译 · 点击关闭'
+                  : '华山论剑：开启后代码先交审查员检阅再编译 · 点击开启'
+              "
+              :aria-label="agent.debateUiOn ? '关闭圆桌辩论' : '开启圆桌辩论'"
+              :aria-pressed="agent.debateUiOn ? 'true' : 'false'"
+              @click.stop="agent.toggleDebate()"
+            >
+              ⚔️
+            </button>
             <button
               class="icon mic"
               :class="{ active: listening }"
@@ -1689,6 +1704,26 @@ onUnmounted(() => {
   color: #ffd98a;
 }
 .pill.route-chip:not(.free):hover { border-color: rgba(255, 196, 61, 0.8); color: #ffe7b3; }
+/* ⚔️ 圆桌辩论：关闭时压低存在感，开启时红灯常亮 */
+.pill.debate-chip {
+  max-width: none;
+  width: 30px;
+  flex-shrink: 0;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  font-size: 14px;
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+.pill.debate-chip:hover { opacity: 0.85; filter: none; }
+.pill.debate-chip.on {
+  opacity: 1;
+  filter: none;
+  background: rgba(255, 123, 123, 0.14);
+  border-color: rgba(255, 123, 123, 0.55);
+  color: #ffb3b3;
+}
 .pill svg { flex-shrink: 0; opacity: 0.85; }
 .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 圆形发送 */

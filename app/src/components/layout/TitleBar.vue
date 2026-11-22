@@ -57,6 +57,45 @@ watch(
   { immediate: true },
 );
 
+/** 最后一条「已定论」日志：用来判断这轮任务算成功还是失败（stream 行是过程，跳过）。 */
+function lastSettledKind(): "ok" | "warn" | "err" | null {
+  for (let i = dev.lines.length - 1; i >= 0; i--) {
+    const k = dev.lines[i].kind;
+    if (k === "ok" || k === "warn" || k === "err") return k;
+  }
+  return null;
+}
+
+// 非编译任务（写码 / 纯对话 / 桌面操作）没有走 tray_task_push 队列，
+// 完成时补一条系统通知；点击通知由 lib.rs 的 notification().on_action 唤起窗口。
+// 编译打包在 runTrackedBuild 里已由托盘队列弹过通知，用 lastTrayNotifyAt 去重。
+let busySince = 0;
+watch(
+  () => dev.busy,
+  (busy) => {
+    if (busy) {
+      busySince = Date.now();
+      return;
+    }
+    if (!busySince) return;
+    const since = busySince;
+    busySince = 0;
+    if (dev.lastTrayNotifyAt >= since) return;
+    const task = currentTask.value;
+    const failed = lastSettledKind() === "err";
+    const title = failed ? "❌ 任务失败" : "🎉 任务完成";
+    const body = task
+      ? `${failed ? "未完成" : "已完成"}：${task.slice(0, 80)}`
+      : "后台任务已结束";
+    void api.notifyDone(title, body).catch(() => {
+      /* 通知不可用（权限/非 Tauri 预览）时静默，不影响任务 */
+    });
+  },
+  // sync：drainQueue 可能在 busy=false 的同一 tick 立刻把 busy 设回 true，
+  // 批处理会吞掉这次「完成」瞬时状态。
+  { flush: "sync" },
+);
+
 async function syncMaximized() {
   try {
     maximized.value = await win.isMaximized();

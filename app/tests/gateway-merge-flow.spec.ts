@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+// 模型网关合并后的「链路 / 互联互通」契约：
+//   设置页只剩统一网关面板，旧 guest 深链能转到扩展中心；
+//   扩展中心的「我的模型源」归位到 Token 福利顶部且默认收起；
+//   调度台齿轮 / 私有节点编辑 → 切 Token 福利并展开模型源；
+//   副脑开关只改 enabled，通道沿用统一网关。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { flushPromises, shallowMount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+
+const mocks = vi.hoisted(() => ({
+  routerPush: vi.fn(),
+}));
+
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../src/api/invoke", () => {
+  const known: Record<string, unknown> = {};
+  return {
+    api: new Proxy(known, { get: () => vi.fn().mockResolvedValue({}) }),
+    errMsg: (e: unknown) => String(e),
+  };
+});
+
+import ExtensionHub from "../src/components/ExtensionHub.vue";
+import ProviderPoolBlock from "../src/components/hub/ProviderPoolBlock.vue";
+
+const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
+const SETTINGS = "../src/views/SettingsView.vue";
+const HUB = "../src/components/ExtensionHub.vue";
+
+function mountHub() {
+  return shallowMount(ExtensionHub, {
+    props: { visible: true },
+    global: { stubs: { teleport: true } },
+  });
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe("设置页 · 只保留统一网关", () => {
+  it("模型源面板已迁出设置页，统一网关面板在位", () => {
+    const src = read(SETTINGS);
+    expect(src).toContain("ModelGatewayPanel");
+    expect(src).not.toContain("GatewaySourcesPanel");
+    // 旧「我的模型源」独立区块入口不应再出现在设置页代码里
+    expect(src).not.toContain('panel: "gateway-sources"');
+  });
+
+  it("旧 ?panel=gateway-sources 深链自动转扩展中心 Token 福利", () => {
+    const src = read(SETTINGS);
+    expect(src).toMatch(/route\.query\.panel === "gateway-sources"/);
+    expect(src).toMatch(/requestOpenHubTab\("token"\)/);
+    expect(src).toMatch(/router\.replace\("\/"\)/);
+  });
+
+  it("副脑开关只改 enabled：先读最新配置再合并保存，不重写通道", () => {
+    const src = read(SETTINGS);
+    const at = src.indexOf("async function toggleRepair");
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, at + 700);
+    expect(body).toMatch(/const cur = await api\.getBrainConfig\(\)/);
+    expect(body).toMatch(/api\.saveBrainConfig\(\{ \.\.\.cur, enabled: on \}\)/);
+  });
+});
+
+describe("扩展中心 · 我的模型源归位", () => {
+  it("模型源在 Token 福利 Tab 内，默认收起（open 绑定 false）", () => {
+    const src = read(HUB);
+    const token = src.slice(src.indexOf('v-show="activeTab === \'token\'"'));
+    expect(token).toContain("ext-sources");
+    expect(token).toContain("GatewaySourcesPanel");
+    expect(token).toContain("高级 · 默认收起");
+    expect(src).toMatch(/const sourcesOpen = ref\(false\)/);
+    expect(src).toMatch(/:open="sourcesOpen"/);
+  });
+
+  it("默认渲染时模型源折叠块未展开", () => {
+    const w = mountHub();
+    const sources = w.find("details.ext-sources");
+    expect(sources.exists()).toBe(true);
+    expect(sources.attributes("open")).toBeUndefined();
+    w.unmount();
+  });
+
+  it("调度台齿轮 / 私有节点编辑 → 切到 Token 福利并展开模型源", async () => {
+    const w = mountHub();
+    expect(w.find(".ext-tab[data-tab='token']").classes()).not.toContain("active");
+
+    w.findComponent(ProviderPoolBlock).vm.$emit("edit-private", "deepseek");
+    await flushPromises();
+
+    expect(w.find(".ext-tab[data-tab='token']").classes()).toContain("active");
+    const sources = w.find("details.ext-sources");
+    expect(sources.attributes("open")).toBeDefined();
+    w.unmount();
+  });
+});

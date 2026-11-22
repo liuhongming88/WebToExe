@@ -30,6 +30,12 @@ export type IntentAction =
   | "question"
   | "lookup";
 
+/** 副脑结果的最小形状（只取动作分类需要两列，避免把整个 api 类型拖进纯函数） */
+export interface BrainActionHint {
+  intent_type: "code" | "chat" | "analyze" | "research";
+  confidence: number;
+}
+
 export interface IntentClassifyResult {
   /** 动作类型（7 类之一，兜底 chat） */
   action: IntentAction;
@@ -121,7 +127,56 @@ function hitAll(re: RegExp, text: string): string[] {
  *   ⑩ question 标记 → question（70）
  *   ⑪ 兜底 → chat（55，needsClarify）
  */
-export function classifyIntent(text: string): IntentClassifyResult {
+export function classifyIntent(text: string, brain?: BrainActionHint | null): IntentClassifyResult {
+  return mergeBrainAction(classifyIntentRules(text), brain);
+}
+
+/**
+ * 把副脑结果并入 P0 动作分类（副脑置信度 <70 时不采信，保持纯规则结论）。
+ *
+ * 为什么需要：副脑返回的 `intent_type`（code / chat / analyze / research）此前只用于
+ * 判语言，动作分类完全由关键词决定，于是「只打名词」「整段粘贴分析文本」这类
+ * 规则拿不准的句子仍可能进/不进开发流水线。合并规则：
+ *   - analyze / research → analyze（只读检查，不写盘；research 没有独立动作位）
+ *   - chat              → 仅当规则也没判出明确执行动作（create/modify/build）时采纳
+ *   - code              → 规则判 chat/question/lookup 且置信度 <70 时提升为 create
+ * 用户明确的 build / modify 指令不会被副脑的 code 覆盖。
+ */
+export function mergeBrainAction(
+  base: IntentClassifyResult,
+  brain?: BrainActionHint | null,
+): IntentClassifyResult {
+  if (!brain || !Number.isFinite(brain.confidence) || brain.confidence < 70) return base;
+  const tag = `副脑:${brain.intent_type}`;
+  const signals = base.signals.includes(tag) ? base.signals : [...base.signals, tag];
+  const bump = (action: IntentAction): IntentClassifyResult => {
+    const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
+    return {
+      ...base,
+      action,
+      confidence,
+      signals,
+      needsClarify: confidence < 70,
+      clarifyHint: confidence < 70 ? base.clarifyHint : undefined,
+    };
+  };
+  const settled =
+    base.action === "create" || base.action === "modify" || base.action === "build";
+  switch (brain.intent_type) {
+    case "analyze":
+    case "research":
+      return bump("analyze");
+    case "chat":
+      return settled ? { ...base, signals } : bump("chat");
+    case "code":
+    default:
+      return base.action === "chat" || base.action === "question" || base.action === "lookup"
+        ? (base.confidence < 70 ? bump("create") : { ...base, signals })
+        : { ...base, signals };
+  }
+}
+
+function classifyIntentRules(text: string): IntentClassifyResult {
   const raw = String(text || "");
   const t = raw.trim();
   const exclusions: string[] = [];

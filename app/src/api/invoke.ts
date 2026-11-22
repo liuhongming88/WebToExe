@@ -1278,6 +1278,17 @@ export interface ProviderHealthPayload {
   note: string;
 }
 
+/** 设备级今日免费额度（后端 `gateway_quota_usage`，只读看板） */
+export interface GatewayQuotaUsage {
+  ok: boolean;
+  date?: string;
+  requests?: number;
+  tokens?: number;
+  requestLimit?: number;
+  tokenLimit?: number;
+  note?: string;
+}
+
 /** 一键测试连接结果（后端 `gateway_probe_provider`，用户显式点击，允许私有渠道） */
 export interface ProviderProbeResult {
   ok: boolean;
@@ -1462,6 +1473,9 @@ export const api = {
   /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */
   searchSkillRepos: (query: string, page: number, perPage = 20) =>
     invoke<SkillRepoPage>("search_skill_repos", { query, page, perPage }),
+  /** SkillsMP 社区市场搜索（天梯第三源）：GET skillsmp.com/api/v1/skills/search，按 star 降序 */
+  searchSkillsMp: (query: string, page = 1, perPage = 20) =>
+    invoke<SkillRepoPage>("search_skillsmp", { query, page, perPage }),
   /** GitHub 高星 MCP 搜索（只读发现，不执行仓库代码；按 Star 降序） */
   searchMcpRepos: (query: string, page = 1, perPage = 20) =>
     invoke<SkillRepoPage>("search_mcp_repos", { query, page, perPage }),
@@ -1883,6 +1897,8 @@ export const api = {
    * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
    */
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
+  /** 设备级今日免费额度（请求次数 / Token 估算，UTC 跨天重置） */
+  gatewayQuotaUsage: () => invoke<GatewayQuotaUsage>("gateway_quota_usage"),
   gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
   /** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
   gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),

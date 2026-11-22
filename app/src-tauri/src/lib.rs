@@ -321,6 +321,7 @@ pub fn run() {
             skills::remove_skill_root,
             skills::search_gitee_skills,
             skills::search_skill_repos,
+            skills::search_skillsmp,
             skills::search_mcp_repos,
             skills::install_skill_from_gitee,
             qt::get_qt_env,
@@ -579,6 +580,7 @@ pub fn run() {
             security::gate::security_resolve,
             security::gate::security_set_permission,
             commands::gateway::gateway_provider_health,
+            commands::gateway::gateway_quota_usage,
             commands::gateway::gateway_probe_provider,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
             commands::gateway::proxy_gateway_get,

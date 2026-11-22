@@ -2447,6 +2447,113 @@ pub async fn search_skill_repos(
     Ok(SkillRepoPage { items, page, per_page, has_more, total })
 }
 
+/// SkillsMP 社区市场搜索（天梯第三源）：GET https://skillsmp.com/api/v1/skills/search
+/// - 匿名可用（50 次/日、10 次/分），按 star 降序；
+/// - 映射为 SkillRepo（source = "skillsmp"；owner/repo 从 githubUrl 解析；html_url = SkillsMP 技能页）；
+/// - 单源失败只影响本命令，不拖垮 Gitee/GitHub 双源。
+#[tauri::command]
+pub async fn search_skillsmp(
+    query: Option<String>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<SkillRepoPage, crate::error::AppError> {
+    use crate::error::AppError;
+
+    let q = {
+        let t = query.unwrap_or_default();
+        let t = t.trim();
+        if t.is_empty() { "agent".to_string() } else { t.to_string() }
+    };
+    let page = page.unwrap_or(1).max(1);
+    let per_page = per_page.unwrap_or(20).clamp(1, 50);
+
+    let url = format!(
+        "https://skillsmp.com/api/v1/skills/search?q={}&page={}&limit={}&sortBy=stars",
+        url_encode(&q),
+        page,
+        per_page
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .user_agent("WebToExeLhm/1.0 (Windows; skill hotlist)")
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| {
+            AppError::new("SKILLSMP_CLIENT", "SkillsMP 客户端初始化失败").with_detail(e.to_string())
+        })?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::new("SKILLSMP_SEARCH", "SkillsMP 搜索请求失败，请检查网络")
+                .with_detail(e.to_string())
+        })?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let msg = if status == 429 {
+            "SkillsMP 匿名额度已用完（50 次/日），请稍后再试".to_string()
+        } else {
+            format!("SkillsMP 返回 HTTP {status}")
+        };
+        return Err(AppError::new("SKILLSMP_SEARCH", msg));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| {
+        AppError::new("SKILLSMP_SEARCH", format!("解析 SkillsMP 响应失败：{e}"))
+    })?;
+
+    let mut out: Vec<SkillRepo> = Vec::new();
+    if let Some(items) = v["data"]["skills"].as_array() {
+        for item in items {
+            let name = item["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let author = item["author"].as_str().unwrap_or("").trim().to_string();
+            let gh = item["githubUrl"].as_str().unwrap_or("");
+            let (owner, repo) =
+                parse_github_tree_owner_repo(gh).unwrap_or_else(|| (author.clone(), name.clone()));
+            if owner.is_empty() || repo.is_empty() {
+                continue;
+            }
+            let skill_url = item["skillUrl"].as_str().unwrap_or("").to_string();
+            out.push(SkillRepo {
+                source: "skillsmp".to_string(),
+                owner,
+                repo,
+                name,
+                description: item["description"].as_str().unwrap_or("").to_string(),
+                stars: item["stars"].as_u64().unwrap_or(0),
+                updated_at: String::new(),
+                html_url: if skill_url.is_empty() { gh.to_string() } else { skill_url },
+                default_branch: String::new(),
+            });
+        }
+    }
+    let has_more = v["data"]["pagination"]["hasNext"].as_bool().unwrap_or(false);
+    let total = {
+        let t = v["data"]["pagination"]["total"].as_u64().unwrap_or(0) as usize;
+        if t == 0 { out.len() } else { t }
+    };
+
+    Ok(SkillRepoPage { items: out, page, per_page, has_more, total })
+}
+
+/// 从 `https://github.com/{owner}/{repo}/tree/{branch}/...` 解析出 (owner, repo)。
+fn parse_github_tree_owner_repo(url: &str) -> Option<(String, String)> {
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("http://github.com/"))?;
+    let mut segs = rest.split('/').filter(|s| !s.is_empty());
+    let owner = segs.next()?.to_string();
+    let repo = segs.next()?.to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner, repo))
+}
+
 /// 拼接 GitHub MCP 搜索词：留空默认 `mcp server`；用户输入没带 mcp 时补上，
 /// 避免搜出与 MCP 无关的高星仓库。
 fn build_mcp_query(raw: &str) -> String {

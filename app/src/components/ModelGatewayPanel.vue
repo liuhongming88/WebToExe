@@ -1,0 +1,577 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
+import { api, errMsg, type BrainConfig, type GatewayQuotaUsage, type Provider } from "../api/invoke";
+import { useProviderHealthStore } from "../stores/providerHealth";
+import { useTokenWelfareStore } from "../stores/tokenWelfare";
+import { useLayoutStore } from "../stores/layout";
+
+/**
+ * 模型网关（极简版）
+ *
+ * 只有两种状态，一个开关决定：
+ * - 免费网关（默认）：免 Key 免费模型池 + 免费 Token 额度；
+ * - API 直连：只保留一个 API 通道（平台地址 + Key + 模型 + 测试 + 保存）。
+ *
+ * 自定义中转站 / 外部 Agent 直连 Key 属于进阶能力，收在「扩展中心 → Token 福利」
+ * 的「我的模型源」折叠块里，不占用全局设置。
+ */
+
+interface Preset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  models: string[];
+  apiKind?: "openai" | "anthropic";
+}
+
+const PRESETS: Preset[] = [
+  {
+    id: "deepseek",
+    label: "DeepSeek 官方",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  {
+    id: "zhipu",
+    label: "智谱 GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash",
+    models: ["glm-4-flash", "glm-4-air", "glm-4-plus", "glm-4.5-flash"],
+  },
+  {
+    id: "siliconflow",
+    label: "硅基流动",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "deepseek-ai/DeepSeek-V3",
+    models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-8B", "moonshotai/Kimi-K2-Instruct"],
+  },
+  {
+    id: "dashscope",
+    label: "阿里云百炼",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+    models: ["qwen-plus", "qwen-turbo", "qwen-max"],
+  },
+  { id: "custom", label: "自定义", baseUrl: "", model: "", models: [] },
+];
+
+/** 免费网关固定入口：主脑与副脑共用，不再单独配置 */
+const FREE_BASE = "http://127.0.0.1:8787/v1";
+const FREE_KEY = "sk-not-needed";
+
+const cfg = reactive<BrainConfig>({
+  enabled: false,
+  engine: "rpa",
+  baseUrl: "",
+  model: "",
+  apiKey: "",
+  crossReview: false,
+  timeoutMs: 60000,
+  apiFallback: { enabled: true, baseUrl: "", model: "auto", apiKey: "", timeoutMs: 60000, apiKind: "openai" },
+  debate: { enabled: false, reviewerModel: "", maxRounds: 2 },
+  providers: [],
+  activeProviderId: "",
+  manualApiMode: false,
+  apiKind: "openai",
+});
+
+/** free = 免费网关；api = API 直连 */
+const mode = ref<"free" | "api">("free");
+const presetId = ref("deepseek");
+const baseUrl = ref("");
+const apiKey = ref("");
+const model = ref("");
+const apiKind = ref<"openai" | "anthropic">("openai");
+const fetchedModels = ref<string[]>([]);
+
+const loading = ref(false);
+const saving = ref(false);
+const testing = ref(false);
+const fetching = ref(false);
+const msg = ref("");
+const testMsg = ref("");
+const showKey = ref(false);
+
+const currentPreset = computed(() => PRESETS.find((p) => p.id === presetId.value) ?? null);
+const modelOptions = computed(() => {
+  const list = [...new Set([...fetchedModels.value, ...(currentPreset.value?.models ?? [])])];
+  const cur = model.value.trim();
+  return cur && !list.includes(cur) ? [cur, ...list] : list;
+});
+
+/* ---------------- 免费网关数据 ---------------- */
+const router = useRouter();
+const layout = useLayoutStore();
+const health = useProviderHealthStore();
+const welfare = useTokenWelfareStore();
+
+const freeRows = computed(() => health.rows.filter((r) => !r.private));
+const freeGreen = computed(() => freeRows.value.filter((r) => r.tone === "green").length);
+const freeYellow = computed(() => freeRows.value.filter((r) => r.tone === "yellow").length);
+const freeRed = computed(() => freeRows.value.filter((r) => r.tone === "red").length);
+const freeNames = computed(() => freeRows.value.slice(0, 6).map((r) => r.name || r.id));
+
+const tokenProgress = computed(() => Math.max(0, Math.min(100, welfare.progressPct)));
+
+/* ---------------- 设备级今日额度 ---------------- */
+const quota = ref<GatewayQuotaUsage | null>(null);
+let quotaTimer: ReturnType<typeof setInterval> | null = null;
+
+async function loadQuota() {
+  try {
+    quota.value = await api.gatewayQuotaUsage();
+  } catch {
+    quota.value = { ok: false };
+  }
+}
+
+/** 紧凑数字：100000 → 10万，32000 → 3.2万，9999 → 9999 */
+function fmtQuota(n?: number): string {
+  const v = Number(n ?? 0);
+  if (v >= 10000) {
+    const w = v / 10000;
+    return `${w >= 10 ? Math.round(w) : w.toFixed(1)}万`;
+  }
+  return String(v);
+}
+
+/* ---------------- 读取 / 保存 ---------------- */
+function applyPreset(id: string) {
+  presetId.value = id;
+  const p = PRESETS.find((x) => x.id === id);
+  if (!p) return;
+  baseUrl.value = p.baseUrl;
+  model.value = p.model;
+  apiKind.value = p.apiKind ?? "openai";
+  fetchedModels.value = [];
+  msg.value = "";
+  testMsg.value = "";
+  if (id === "custom") apiKey.value = "";
+}
+
+function fillFormFrom(c: Pick<BrainConfig, "baseUrl" | "model" | "apiKey" | "apiKind">) {
+  baseUrl.value = c.baseUrl ?? "";
+  model.value = c.model ?? "";
+  apiKey.value = c.apiKey ?? "";
+  apiKind.value = c.apiKind === "anthropic" ? "anthropic" : "openai";
+  const hit = PRESETS.find(
+    (p) => p.id !== "custom" && p.baseUrl.replace(/\/+$/, "") === baseUrl.value.replace(/\/+$/, ""),
+  );
+  presetId.value = hit?.id ?? "custom";
+}
+
+function providerOf(): Provider {
+  return {
+    id: presetId.value,
+    name: currentPreset.value?.label ?? "自定义平台",
+    baseUrl: baseUrl.value.trim(),
+    apiKey: apiKey.value.trim(),
+    model: model.value.trim(),
+    apiKind: apiKind.value,
+  };
+}
+
+const readyToConnect = computed(() => !!baseUrl.value.trim() && !!model.value.trim() && !!apiKey.value.trim());
+
+async function persist(apiMode: boolean) {
+  saving.value = true;
+  msg.value = "";
+  testMsg.value = "";
+  try {
+    const provider = providerOf();
+    // 只在「切到 API」时写 provider；切回免费网关不能拿空 Key 覆盖已保存的渠道
+    const providers = apiMode
+      ? [...cfg.providers.filter((p) => p.id !== provider.id), provider]
+      : cfg.providers;
+    const next: BrainConfig = {
+      ...cfg,
+      enabled: apiMode ? true : cfg.enabled,
+      engine: apiMode ? "api" : "rpa",
+      baseUrl: apiMode ? provider.baseUrl : FREE_BASE,
+      model: apiMode ? provider.model : "auto",
+      apiKey: apiMode ? provider.apiKey : FREE_KEY,
+      apiKind: apiMode ? provider.apiKind : "openai",
+      manualApiMode: apiMode,
+      activeProviderId: apiMode ? provider.id : "dsh",
+      providers,
+      // 关掉开关必须真的回到免费网关，否则旧 apiFallback 会把通道又拉回付费平台
+      apiFallback: apiMode
+        ? {
+            ...cfg.apiFallback,
+            enabled: true,
+            baseUrl: provider.baseUrl,
+            model: provider.model,
+            apiKey: provider.apiKey,
+            apiKind: provider.apiKind,
+          }
+        : {
+            enabled: true,
+            baseUrl: FREE_BASE,
+            model: "auto",
+            apiKey: FREE_KEY,
+            timeoutMs: 60000,
+            apiKind: "openai",
+          },
+    };
+    const saved = await api.saveBrainConfig(next);
+    Object.assign(cfg, saved);
+    mode.value = saved.manualApiMode ? "api" : "free";
+    msg.value = apiMode ? "✅ 已切换到 API 直连，立即生效" : "✅ 已切回免费网关，立即生效";
+    void loadQuota();
+  } catch (e) {
+    msg.value = `保存失败：${errMsg(e)}`;
+    mode.value = apiMode ? "free" : "api";
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function toggleMode() {
+  if (saving.value) return;
+  if (mode.value === "free") {
+    mode.value = "api";
+    if (!baseUrl.value.trim()) applyPreset(presetId.value);
+    if (readyToConnect.value) {
+      await persist(true);
+    } else {
+      msg.value = "填好 Key 与模型后点「保存设置」即生效";
+    }
+    return;
+  }
+  mode.value = "free";
+  await persist(false);
+}
+
+async function fetchModels() {
+  if (!baseUrl.value.trim() || fetching.value) return;
+  fetching.value = true;
+  testMsg.value = "正在获取模型列表…";
+  try {
+    const r = await api.fetchGatewayModels(baseUrl.value.trim(), apiKey.value.trim());
+    fetchedModels.value = r.models;
+    testMsg.value = r.ok ? `✅ ${r.message}` : r.message;
+    if (r.models.length && !r.models.includes(model.value.trim())) model.value = r.models[0];
+  } catch (e) {
+    testMsg.value = `获取失败：${errMsg(e)}`;
+  } finally {
+    fetching.value = false;
+  }
+}
+
+async function testConnection() {
+  testing.value = true;
+  testMsg.value = "";
+  try {
+    const r = await api.testBrainConnection({
+      ...cfg,
+      enabled: true,
+      engine: "api",
+      baseUrl: baseUrl.value.trim(),
+      model: model.value.trim(),
+      apiKey: apiKey.value.trim(),
+      apiKind: apiKind.value,
+      manualApiMode: true,
+      providers: [],
+      activeProviderId: "",
+    });
+    testMsg.value = r.ok
+      ? `✅ 链路正常，延迟 ${r.latencyMs}ms`
+      : `❌ 不通：${r.message}（${r.latencyMs}ms）`;
+  } catch (e) {
+    testMsg.value = `❌ ${errMsg(e)}`;
+  } finally {
+    testing.value = false;
+  }
+}
+
+async function saveApi() {
+  if (!baseUrl.value.trim()) {
+    msg.value = "请先选择平台或填写连接地址";
+    return;
+  }
+  if (!model.value.trim()) {
+    msg.value = "请填写或选择模型";
+    return;
+  }
+  if (!apiKey.value.trim()) {
+    msg.value = "请填写该平台的 API Key";
+    return;
+  }
+  await persist(true);
+}
+
+function goWelfare() {
+  layout.requestOpenTokenWelfare();
+  void router.push("/");
+}
+
+onMounted(async () => {
+  loading.value = true;
+  health.startPolling();
+  void welfare.init();
+  void loadQuota();
+  quotaTimer = setInterval(loadQuota, 5000);
+  try {
+    const loaded = await api.getBrainConfig();
+    Object.assign(cfg, loaded);
+    mode.value = loaded.manualApiMode ? "api" : "free";
+    const active = loaded.providers?.find((p) => p.id === loaded.activeProviderId) ?? null;
+    fillFormFrom(active ?? loaded);
+    if (!baseUrl.value.trim()) applyPreset("deepseek");
+  } catch {
+    applyPreset("deepseek");
+  } finally {
+    loading.value = false;
+  }
+});
+
+onBeforeUnmount(() => {
+  health.stopPolling();
+  if (quotaTimer) {
+    clearInterval(quotaTimer);
+    quotaTimer = null;
+  }
+});
+</script>
+
+<template>
+  <div class="mg">
+    <!-- 一个开关决定走哪条路 -->
+    <div class="mg-switch">
+      <div class="mg-switch-text">
+        <b>{{ mode === "api" ? "API 直连" : "免费网关" }}</b>
+        <span>{{ mode === "api" ? "使用你填写的 API 平台与 Key" : "免 Key · 免费模型池 · 免费额度" }}</span>
+      </div>
+      <button
+        class="mg-toggle"
+        :class="{ on: mode === 'api' }"
+        role="switch"
+        :aria-checked="mode === 'api' ? 'true' : 'false'"
+        :disabled="saving"
+        @click="toggleMode"
+      >
+        <span class="mg-knob" />
+      </button>
+    </div>
+
+    <!-- 免费网关 -->
+    <template v-if="mode === 'free'">
+      <div class="mg-free">
+        <div class="mg-card">
+          <div class="mg-card-head">
+            <span class="mg-card-title">免费模型池</span>
+            <button class="mg-link" :disabled="health.loading" @click="health.refresh()">
+              {{ health.loading ? "刷新中…" : "刷新" }}
+            </button>
+          </div>
+          <div class="mg-stat">
+            <b>{{ freeRows.length }}</b>
+            <span>个免费通道</span>
+            <em class="ok">{{ freeGreen }} 可用</em>
+            <em v-if="freeYellow" class="warn">{{ freeYellow }} 波动</em>
+            <em v-if="freeRed" class="bad">{{ freeRed }} 不可用</em>
+          </div>
+          <div v-if="freeNames.length" class="mg-chips">
+            <span v-for="n in freeNames" :key="n" class="mg-chip">{{ n }}</span>
+          </div>
+          <p v-else class="mg-tip">
+            {{ health.error ? `读取失败：${health.error}` : "网关启动后这里会显示免费通道状态" }}
+          </p>
+          <div class="mg-quota">
+            <template v-if="quota?.ok">
+              <span>今日额度</span>
+              <b>请求 {{ quota.requests ?? 0 }}/{{ quota.requestLimit ?? 0 }}</b>
+              <span>·</span>
+              <b>Token {{ fmtQuota(quota.tokens) }}/{{ fmtQuota(quota.tokenLimit) }}</b>
+            </template>
+            <span v-else>今日额度：网关未启动</span>
+          </div>
+        </div>
+
+        <div class="mg-card">
+          <div class="mg-card-head">
+            <span class="mg-card-title">免费 Token 额度</span>
+            <span class="mg-level">{{ welfare.levelShort }}</span>
+          </div>
+          <div class="mg-stat">
+            <b>{{ welfare.claimedCount }}/{{ welfare.totalCount }}</b>
+            <span>个平台已领取</span>
+            <em class="ok">连续 {{ welfare.effectiveStreak }} 天</em>
+          </div>
+          <div class="mg-progress"><i :style="{ width: tokenProgress + '%' }" /></div>
+          <button class="mg-btn primary" @click="goWelfare">去领取免费额度</button>
+        </div>
+      </div>
+      <p class="mg-foot">
+        想用自己的 API Key？打开上面的开关，填一个平台即可。自定义中转站与外部 Agent 直连在「扩展中心 → Token 福利 → 我的模型源」。
+      </p>
+    </template>
+
+    <!-- API 直连：只保留一个通道 -->
+    <template v-else>
+      <div class="mg-api">
+        <div class="mg-field">
+          <label>平台</label>
+          <select v-model="presetId" @change="applyPreset(presetId)">
+            <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+          </select>
+          <span class="mg-hint">选平台自动填地址与模型</span>
+        </div>
+
+        <div class="mg-field">
+          <label>连接地址</label>
+          <input v-model.trim="baseUrl" spellcheck="false" placeholder="https://api.example.com/v1" />
+        </div>
+
+        <div class="mg-field">
+          <label>API Key</label>
+          <div class="mg-key">
+            <input
+              v-model.trim="apiKey"
+              :type="showKey ? 'text' : 'password'"
+              spellcheck="false"
+              placeholder="粘贴平台 Key"
+            />
+            <button class="mg-link" @click="showKey = !showKey">{{ showKey ? "隐藏" : "显示" }}</button>
+          </div>
+        </div>
+
+        <div class="mg-field">
+          <label>模型</label>
+          <div class="mg-model">
+            <input v-model.trim="model" list="mg-models" spellcheck="false" placeholder="选择或手动输入模型名" />
+            <datalist id="mg-models">
+              <option v-for="m in modelOptions" :key="m" :value="m" />
+            </datalist>
+            <button class="mg-link" :disabled="fetching || !baseUrl.trim()" @click="fetchModels">
+              {{ fetching ? "获取中…" : "获取列表" }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mg-protocol">
+          <label><input v-model="apiKind" type="radio" value="openai" /> OpenAI 兼容</label>
+          <label><input v-model="apiKind" type="radio" value="anthropic" /> Anthropic 原生</label>
+        </div>
+
+        <div class="mg-actions">
+          <button class="mg-btn" :disabled="testing" @click="testConnection">
+            {{ testing ? "测试中…" : "测试链路" }}
+          </button>
+          <button class="mg-btn primary" :disabled="saving" @click="saveApi">
+            {{ saving ? "保存中…" : "保存设置" }}
+          </button>
+        </div>
+
+        <p v-if="testMsg" class="mg-msg" :class="{ ok: testMsg.startsWith('✅') }">{{ testMsg }}</p>
+        <p v-if="msg" class="mg-msg" :class="{ ok: msg.startsWith('✅') }">{{ msg }}</p>
+      </div>
+      <p class="mg-foot">
+        保存后立即生效；关掉开关即回到免费网关。自定义中转站 / 外部 Agent 直连见「扩展中心 → Token 福利 → 我的模型源」。
+      </p>
+    </template>
+
+    <p v-if="loading" class="mg-tip">正在读取当前配置…</p>
+  </div>
+</template>
+
+<style scoped>
+.mg { display: flex; flex-direction: column; gap: 12px; }
+
+.mg-switch {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-panel);
+}
+.mg-switch-text { display: flex; flex-direction: column; gap: 3px; }
+.mg-switch-text b { font-size: 14px; color: var(--text-main); }
+.mg-switch-text span { font-size: 12px; color: var(--text-muted); }
+.mg-toggle {
+  position: relative; width: 46px; height: 26px; flex-shrink: 0;
+  border: 1px solid var(--border-color); border-radius: 999px;
+  background: var(--bg-base); cursor: pointer; transition: background 0.18s, border-color 0.18s;
+}
+.mg-toggle .mg-knob {
+  position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--text-muted); transition: transform 0.18s, background 0.18s;
+}
+.mg-toggle.on { background: var(--accent); border-color: var(--accent); }
+.mg-toggle.on .mg-knob { transform: translateX(20px); background: #06121a; }
+.mg-toggle:disabled { opacity: 0.6; cursor: default; }
+
+.mg-free { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 820px) { .mg-free { grid-template-columns: 1fr; } }
+.mg-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 13px 14px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-panel);
+}
+.mg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mg-card-title { font-size: 13px; font-weight: 700; color: var(--text-main); }
+.mg-level { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 1px 8px; }
+.mg-stat { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.mg-stat b { font-size: 22px; color: var(--accent); }
+.mg-stat span { font-size: 12px; color: var(--text-muted); }
+.mg-stat em { font-style: normal; font-size: 11px; }
+.mg-stat em.ok { color: var(--success); }
+.mg-stat em.warn { color: #e8b34b; }
+.mg-stat em.bad { color: #ff7b7b; }
+.mg-quota {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px dashed var(--border-color);
+  font-size: 11.5px; color: var(--text-muted);
+}
+.mg-quota b { color: var(--text-main); font-variant-numeric: tabular-nums; font-weight: 600; }
+.mg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mg-chip {
+  font-size: 11px; color: var(--text-muted); border: 1px solid var(--border-color);
+  border-radius: 999px; padding: 2px 8px; max-width: 140px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mg-progress { height: 6px; border-radius: 4px; background: var(--bg-base); overflow: hidden; }
+.mg-progress i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
+.mg-btn {
+  padding: 7px 12px; border-radius: 7px; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-main);
+}
+.mg-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.mg-btn.primary { background: var(--accent); border-color: var(--accent); color: #06121a; font-weight: 700; }
+.mg-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.mg-link {
+  border: none; background: transparent; color: var(--accent); font-size: 11.5px;
+  cursor: pointer; padding: 2px 4px; white-space: nowrap;
+}
+.mg-link:disabled { opacity: 0.45; cursor: default; }
+
+.mg-api {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-panel);
+}
+.mg-field { display: flex; align-items: center; gap: 10px; }
+.mg-field > label { width: 72px; flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
+.mg-field input:not([type="radio"]), .mg-field select {
+  flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; font-size: 12px;
+  border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-main);
+  font-family: Consolas, monospace;
+}
+.mg-field select { max-width: 280px; font-family: inherit; }
+.mg-field input:focus, .mg-field select:focus { outline: none; border-color: var(--accent); }
+.mg-key, .mg-model { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.mg-key input, .mg-model input {
+  flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; font-size: 12px;
+  border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-main);
+  font-family: Consolas, monospace;
+}
+.mg-hint { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.mg-protocol { display: flex; gap: 16px; padding-left: 82px; }
+.mg-protocol label { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted); cursor: pointer; }
+.mg-actions { display: flex; gap: 10px; padding-left: 82px; }
+.mg-msg { margin: 0; font-size: 11.5px; color: #ff7b7b; line-height: 1.6; padding-left: 82px; }
+.mg-msg.ok { color: var(--success); }
+.mg-foot { margin: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.6; }
+.mg-tip { margin: 0; font-size: 12px; color: var(--text-muted); }
+</style>
