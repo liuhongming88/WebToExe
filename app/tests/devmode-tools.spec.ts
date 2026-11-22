@@ -108,6 +108,14 @@ vi.mock("../src/stores/project", () => ({
 
 vi.mock("../src/stores/skills", () => ({
   useSkillsStore: () => ({ language: "cpp", current: "cpp", detected: "cpp" }),
+  // verify/devmode 已改用 detectCodeLanguage 嗅探源码语言，mock 需同步提供同语义桩
+  detectCodeLanguage: (code: string) => {
+    const s = String(code ?? "").toLowerCase();
+    if (s.includes("#include") || s.includes("int main(") || s.includes("std::cout")) return "cpp";
+    if (s.includes("<!doctype") || s.includes("<html") || s.includes("<body")) return "html";
+    if (/^\s*def /m.test(s) || s.includes("print(")) return "python";
+    return null;
+  },
 }));
 
 const BUILD = vi.hoisted(() => ({
