@@ -8,11 +8,11 @@
     "L4": "插件员工（动态，一个插件一名可派活员工）"
   },
   "resources": {
-    "webchat": { "capacity": 1, "note": "网页对话通道：同一时刻只允许一个工单占用（R1 硬上限）" },
-    "gxx": { "capacity": 2, "note": "编译槽：不同项目可并行，同项目串行（R2）" },
-    "fs": { "capacity": 1, "note": "项目文件锁：按 projectId，读共享写独占（R3）" },
-    "extproc": { "capacity": 3, "note": "外部进程（MCP/插件）：同插件同 method 不并发（R4）" },
-    "quota": { "capacity": 0, "note": "模型配额：按 provider 限流，超限挂起不失败（R5）" }
+    "webchat": { "capacity": 1, "actual": "实况 1", "note": "网页对话通道：同一时刻只允许一个工单占用（R1 硬上限，已实现）" },
+    "gxx": { "capacity": 2, "actual": "实况 串行", "note": "编译槽：设计为不同项目可并行（R2），当前实现是全局单槽串行，多单按队列排队" },
+    "fs": { "capacity": 1, "actual": "实况 写独占", "note": "项目文件锁：按 projectId 读共享写独占（R3，写路径已由单任务令牌保证独占）" },
+    "extproc": { "capacity": 3, "actual": "实况 未闸", "note": "外部进程（MCP/插件）：设计为同插件同 method 不并发（R4），当前未装闸门，靠插件自身限流" },
+    "quota": { "capacity": 0, "actual": "实况 按渠道", "note": "模型配额：按 provider 限流，超限挂起不失败（R5）" }
   },
   "agents": {
     "orchestrator_agent": {

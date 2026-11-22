@@ -163,7 +163,7 @@ function releaseWork(taskId: string, agent: string) {
 }
 
 const workers = ref<WorkerRow[]>([]);
-const resources = ref<Array<{ id: string; capacity: number; note: string }>>([]);
+const resources = ref<Array<{ id: string; capacity: number; note: string; actual: string }>>([]);
 const registryVersion = ref("");
 const copied = ref("");
 
@@ -306,6 +306,9 @@ onMounted(async () => {
       id,
       capacity: Number(v?.capacity ?? 0),
       note: String(v?.note ?? ""),
+      // 实况口径（P1-5）：名册声明的是设计容量，这里必须如实标当前代码真正做到的闸门，
+      // 否则「声明 2 路并行」会让人以为真能并行 2 单（实际是全局串行）。
+      actual: String(v?.actual ?? "未闸（按额度）"),
     }));
   } catch {
     // 读不到工人池不影响 L0/L1/L2/L4 展示
@@ -328,7 +331,7 @@ onMounted(async () => {
       <span class="team-badge">{{ totalHead }} 在册</span>
     </div>
 
-    <!-- 资源容量条：解释"能同时跑几单" -->
+    <!-- 资源容量条：声明容量 + 代码实况（P1-5 文案与实现对齐，不再只报设计值） -->
     <div v-if="resources.length" class="team-res">
       <span class="team-res-title">并行资源</span>
       <span
@@ -338,6 +341,7 @@ onMounted(async () => {
         :title="r.note"
       >
         {{ r.id }} <b>{{ r.capacity > 0 ? r.capacity : "按额度" }}</b>
+        <i class="team-res-actual">{{ r.actual }}</i>
       </span>
     </div>
 
@@ -656,6 +660,13 @@ onMounted(async () => {
 }
 .team-res-chip b {
   color: #a78bfa;
+}
+/* 实况标签：和紫色「声明容量」区分开，一眼看出哪些是真闸、哪些还是靠串行 */
+.team-res-actual {
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 10px;
+  color: #94a3b8;
 }
 .team-layer {
   border: 1px solid #262a33;
