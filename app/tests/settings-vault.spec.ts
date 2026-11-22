@@ -230,7 +230,7 @@ describe("极客保险箱：调度台 ⚙ 配置直达", () => {
   });
 });
 
-describe("设置页：功能引导按钮前移 + 普通设置默认折叠", () => {
+describe("设置页：功能引导按钮前移 + 普通设置默认展开", () => {
   it("分组导航打头的功能引导按钮（与分组按钮同样式）打开引导弹层，Esc 关闭", async () => {
     const { wrapper } = mountSettings();
     const btn = wrapper
@@ -247,16 +247,16 @@ describe("设置页：功能引导按钮前移 + 普通设置默认折叠", () =
     expect(document.body.querySelector(".fg-mask")).toBeNull();
   });
 
-  it("界面与字号面板默认折叠，点击标题展开", async () => {
+  it("界面与字号面板默认展开（普通设置仅 2 项无需折叠），点击标题可收起", async () => {
     const { wrapper } = mountSettings();
     const font = wrapper
       .findAll("details.panel")
       .find((p) => p.text().includes("界面与字号"));
     expect(font).toBeTruthy();
-    expect(font!.attributes("open")).toBeUndefined();
+    expect(font!.attributes("open")).toBeDefined();
     await font!.find("summary").trigger("click");
     await nextTick();
-    expect(font!.attributes("open")).toBeDefined();
+    expect(font!.attributes("open")).toBeUndefined();
   });
 });
 
