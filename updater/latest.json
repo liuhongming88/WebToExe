@@ -1,11 +1,12 @@
 {
-  "version": "8.4.26",
-  "notes": "WebToExeLhm v8.2.0：统一算力调度台与极客保险箱双 UI 数据同源（私有优先 / 免费兜底 / 429 与超时自动降级 / 保存即热重载）；调度台隐藏明文 Key，改密钥经齿轮跳回保险箱；全链路预览与打开（聊天流路径胶囊、图片内联 Lightbox、产物缩略图与打开所在目录）；开发者模式「+」按钮语义收紧（仅作本次请求操作对象，不改项目骨架）；内嵌网页最小化联动与幽灵窗口闭环；监工 15s 硬兜底；端口顺延自动改写。",
-  "pub_date": "2026-11-17T05:09:05Z",
+  "version": "8.4.44",
+  "notes": "WebToExeLhm v8.4.44：① 命门写入守卫进生产流水线——请求里明令「不要读取」却要整份覆盖时直接拒绝写入并说明缘由（磁盘零改动）；允许先读后改，覆盖命门文件前强制 .bak 全量快照。② 物理急刹车——停止按钮作废 runSeq 令牌、真杀编译进程（abort_task）、迟到结果一律丢弃，实测 busy 1.0 秒内解除，停后无补写、无残留 g++。③ 计划输出不再刷屏——同标题只首打、状态变化才打，跨轮重新编号。④ 意图分类器修复——「整份覆盖 / 重写 src/main.cpp / 覆盖 index.html」等改码需求不再被误判为闲聊，含「文案」字样的改码需求也不会被写作类规则吞掉。⑤ 并行资源条改为「声明 + 实况」如实口径（编译槽声明 2 实况串行、extproc 未装闸门如实标注）。⑥ 对话轮 150s 看门狗兜底，失败路径落账 LedgerCell。",
+  "pub_date": "2026-11-22T02:12:05Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUhOcFoyNWhkSFZ5WlNCbWNtOXRJSFJoZFhKcElITmxZM0psZENCclpYa0tVbFZVYkc1NFQzVjNZVkJxUVhvMlpWbHFLMk15YWtacFVVdEZORlF3TldkVmRtazVWbmwwVlhOb01IaE1hRnBtYkhoTWNsWlNkaXR2U2xWRGRYTllSamw0Vld4UlJuZG5hR2RGVUcweVowZ3hSbVF4ZFVJcmQxWlNiM3B2YjNGUlNFRlJQUXAwY25WemRHVmtJR052YlcxbGJuUTZJSFJwYldWemRHRnRjRG94TnprME9Ea3hNVFE1Q1dacGJHVTZWMlZpVkc5RmVHVk1hRzFmT0M0eUxqQmZlRFkwTFhObGRIVndMbVY0WlFsMlpYSnphVzl1T2pndU1pNHdDazFQUm1sa05UWkRRVTV4Ulc5SVEwVmxXR3BrWVZrMlFqUk5SV2czWkU5RldESkhhakJNTHpaekwwNURUSHBVVkdjNU9VTjFNbk5CTkV0SVlXMVNOREZzVjBsWVVuSndVWEJ0VnpGaU4ydENNVFZxV0VSM1BUMEs=",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.2.0/WebToExeLhm_8.2.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQTQ1ZXQrdjMyOFNyb01RZWFQVkxYZzVzaXdhLzB5VlVNaTlTdFNjdW5UZTRBL1dxY1FjUFZPVTgxTTNtdmVYbldkd1IxNlRCaUZ3eFB2NkdVemZubXdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzEyMzUxCWZpbGU6V2ViVG9FeGVMaG1fOC40LjQ0X3g2NC1zZXR1cC5leGUJdmVyc2lvbjo4LjQuNDQKQXpDRnAxMWpjSGlUOER4Y2p0Q2trU2NWUmFpUm5ZaEdSbEE0UnZOU3R3VEp6SmlCQ0RnZEV4VXZ5WHcwdWZjVDFpN1N6bzBJdXlsUFR0UWNpZlFoQWc9PQo=",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.4.44/WebToExeLhm_8.4.44_x64-setup.exe"
     }
   }
 }
+

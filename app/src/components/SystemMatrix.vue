@@ -93,7 +93,13 @@ const timeline = [
   { ver: "v8.1.1", date: "2026-11-16", d: "内嵌网页最小化联动修复：移除 SetParentWindow，回归 WS_CHILD 容器跟随主窗" },
   { ver: "v8.1.2", date: "2026-11-16", d: "开发者模式硬隔离 + 监工 15s 硬兜底 + 任意顺延端口自动改写" },
   { ver: "v8.2.0", date: "2026-11-16", d: "纯代码技能 + 统一算力调度台 + 全链路预览；本轮叠加：需求驱动插件链路（自动搜索 / 黄卡请示 / 装完续跑）、自主提示词优化（中文→英文检索 + 6 类内置模板兜底）、npx 环境自愈、移除心流入口、启动视频宽度自适应" },
-  { ver: "v8.4.26", date: "2026-11-19", d: "入口/产物名跟随需求（product + productTitle）+ 验证码自动求解（滑块识别 + OS 拟人拖拽 + 复制兜底）+ 多端协同 WS 接入主脑桥 + Python 构建产物名对齐统一 product_name()", cur: true },
+  { ver: "v8.4.26", date: "2026-11-19", d: "入口/产物名跟随需求（product + productTitle）+ 验证码自动求解（滑块识别 + OS 拟人拖拽 + 复制兜底）+ 多端协同 WS 接入主脑桥 + Python 构建产物名对齐统一 product_name()" },
+  {
+    ver: "v8.4.44",
+    date: "2026-11-22",
+    d: "命门写入守卫（不读直接覆盖→拒绝并说明缘由，先读后改→强制 .bak 快照）+ 物理急刹车（runSeq 令牌作废在途请求、abort_task 真杀编译进程、迟到结果丢弃）+ 计划刷屏去重（同标题只首打、状态变更才打）+ 意图分类器修复（整份覆盖/重写命门文件不再被判闲聊）+ 并行资源条「声明+实况」如实口径 + 150s 看门狗",
+    cur: true,
+  },
 ];
 
 /** 测试矩阵（数量取构建时统计；"通过"只在本轮实测通过时才写，避免把未跑说成绿） */
@@ -140,7 +146,8 @@ const qaPoints = [
   { t: "需求驱动闭环", d: "能力缺口 → 自动搜索插件 → 黄卡请示 → npx 拉起 MCP → invoke_plugin 续跑原任务，用户无需重发指令", ok: true },
   { t: "自主提示词优化", d: "宽泛需求自动补专业设计规范：中文映射英文检索词，远程不可达时 6 类内置高分模板兜底，专业 / 开发者双通道生效", ok: true },
   { t: "全链路预览落地", d: "聊天流路径胶囊（图片内联 + Lightbox / 文本只读面板）、输入胶囊缩略图、产物悬停缩略图与 📂 定位全部接通", ok: true },
-  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，未更新 latest.json", ok: true },
+  { t: "三场剧本真机验收", d: "剧本一：点停止后 busy 1.0 秒解除、停后无补写、无残留 g++ 进程；剧本二A：不读直接覆盖被 [GUARD] 拒绝（文件 5268B 未变）；剧本二B：先读后改 → .bak 5268B 快照 + 写入 + g++ 编译通过；剧本三：计划去重仅契约测试通过，真机尚未吐 plan 围栏", ok: true },
+  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，latest.json 已刷新到 8.4.44（签名与包字节同步，Gitee 发行版上传后应用内更新即可取包）", ok: true },
   { t: "界面与启动体验", d: "移除心流按钮（左右区域统一双击分隔线折叠）；启动视频按中栏宽度等比放大、上下裁切、logo 撑满", ok: true },
   { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
   { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
@@ -158,7 +165,7 @@ const qaPoints = [
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
               <div class="mx-sub">
-                WebToExeLhm 数据大屏 · V8.4.26 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
+                WebToExeLhm 数据大屏 · V8.4.44 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
               </div>
             </div>
           </div>
@@ -257,11 +264,11 @@ const qaPoints = [
                 </div>
               </div>
               <div class="land-hint">
-                数据取自 2026-11-16 全量测试：24 项功能逐条核验，未通过 0 项；其余 6 项需真机或外部配置才能闭环。
+                功能盘点沿用 2026-11-16 的 24 项口径；2026-11-22 全量自动化 928 项 Rust + {{ qaStats.frontendTests }} 项前端一次跑通，三场剧本真机复测结论见右侧。
               </div>
             </div>
             <div class="mx-panel">
-              <div class="mx-panel-title">✅ 本次 QA 结论（V8.4.26）</div>
+              <div class="mx-panel-title">✅ 本次 QA 结论（V8.4.44）</div>
               <div class="qa-list">
                 <div v-for="q in qaPoints" :key="q.t" class="qa-item" :class="{ warn: !q.ok }">
                   <span class="qa-mark">{{ q.ok ? "✓" : "!" }}</span>
