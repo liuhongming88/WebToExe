@@ -800,16 +800,37 @@ pub fn dedupe_preset_plugins(p: &McpPreset, base: &Path) -> usize {
 
 /// 判断 preset 是否已接入（按 endpoint 命令匹配 plugins 目录里的 mcp 插件）。
 fn installed_plugin_id(p: &McpPreset) -> Option<String> {
-    let dir = crate::commands::plugins::plugins_dir();
-    let entries = std::fs::read_dir(&dir).ok()?;
+    preset_plugin_entry(&crate::commands::plugins::plugins_dir(), p)
+        .map(|(id, _, _)| id)
+}
+
+/// 找到预设对应的已装插件（id、目录、当前 endpoint）。
+///
+/// 单独抽出来是为了「旧插件就地升级」：早期 CodeGraph 的 endpoint 缺 `serve --mcp`，
+/// MCP 进程会直接退出 → tools/list 永远 0 个工具。挂载时必须能识别并修正它。
+fn preset_plugin_entry(
+    base: &Path,
+    p: &McpPreset,
+) -> Option<(String, std::path::PathBuf, String)> {
+    let entries = std::fs::read_dir(base).ok()?;
     for e in entries.flatten() {
         let manifest = e.path().join("plugin.json");
-        let raw = std::fs::read_to_string(&manifest).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        if v.get("apiKind").and_then(|x| x.as_str()) == Some("mcp")
-            && endpoint_matches(p, v.get("endpoint").and_then(|x| x.as_str()).unwrap_or(""))
-        {
-            return v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string());
+        let Ok(raw) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if v.get("apiKind").and_then(|x| x.as_str()) != Some("mcp") {
+            continue;
+        }
+        let ep = v.get("endpoint").and_then(|x| x.as_str()).unwrap_or("");
+        if endpoint_matches(p, ep) {
+            return Some((
+                v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                e.path(),
+                ep.to_string(),
+            ));
         }
     }
     None
@@ -1173,11 +1194,51 @@ pub async fn mcp_preset_run(
 pub fn ensure_preset_installed(preset_id: &str) -> Result<(String, bool), AppError> {
     let p = preset_of(preset_id)?;
     let base = crate::commands::plugins::plugins_dir();
-    dedupe_preset_plugins(p, &base);
-    if let Some(id) = installed_plugin_id(p) {
+    ensure_preset_installed_in(&base, p)
+}
+
+/// 接入内核（base 可注入，便于单测）。
+///
+/// 若已存在旧版插件（endpoint 与当前预设命令不一致，如 CodeGraph 早期缺 `serve --mcp`），
+/// 就地升级 plugin.json 的 endpoint，而不是把它们当作「已接入」继续用坏命令。
+pub fn ensure_preset_installed_in(
+    base: &Path,
+    p: &McpPreset,
+) -> Result<(String, bool), AppError> {
+    dedupe_preset_plugins(p, base);
+    let want = preset_mcp_command(p).unwrap_or_else(|_| p.command.to_string());
+    if let Some((id, dir, ep)) = preset_plugin_entry(base, p) {
+        // 两个都可能过期：endpoint 命令（缺 serve --mcp）与适配器模板（不支持 tools/list）。
+        let adapter_ok = std::fs::read_to_string(dir.join("index.mjs"))
+            .map(|s| s.contains("tools/list") && s.contains("tools/call"))
+            .unwrap_or(false);
+        if ep.trim() != want.trim() || !adapter_ok {
+            let manifest = dir.join("plugin.json");
+            let mut name = p.name.to_string();
+            let mut desc = p.summary.to_string();
+            if let Ok(raw) = std::fs::read_to_string(&manifest) {
+                if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    name = v.get("name").and_then(|x| x.as_str()).unwrap_or(&name).to_string();
+                    desc = v
+                        .get("description")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or(&desc)
+                        .to_string();
+                    v["endpoint"] = serde_json::Value::String(want);
+                    let _ = std::fs::write(
+                        &manifest,
+                        serde_json::to_string_pretty(&v).unwrap_or(raw),
+                    );
+                }
+            }
+            // 旧适配器只会 spawn 一次、不产出 tools/list：必须同步换成当前 JSON-RPC 客户端，
+            // 否则 endpoint 修好了、扫描仍是 0 个工具（2026-11-22 实测）。
+            crate::commands::plugins::rewrite_plugin_adapter(&dir, &id, &name, &desc, "mcp");
+            return Ok((id, true));
+        }
         return Ok((id, false));
     }
-    let info = install_preset_in(&base, p.id)?;
+    let info = install_preset_in(base, p.id)?;
     Ok((info.id, true))
 }
 
@@ -1325,6 +1386,55 @@ mod tests {
         assert!(endpoint.contains("@colbymchenry/codegraph"), "{endpoint}");
         assert!(endpoint.contains("serve --mcp"), "接入的必须是真 MCP 服务：{endpoint}");
         assert_eq!(v["type"], "api");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_repairs_legacy_endpoint() {
+        // 实测 bug：11-17 装的 CodeGraph 插件 endpoint 缺 `serve --mcp`，
+        // 挂载复用它 → 进程一启动就退出 → tools/list 永远 0 个工具、路由找不到 server。
+        let base = temp_base("repair");
+        let dir = base.join("local-api-old");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::json!({
+                "apiKind": "mcp",
+                "id": "local-api-old",
+                "name": "CodeGraph 代码图谱",
+                "endpoint": "npx -y @colbymchenry/codegraph@1.6.2",
+                "entry": "index.mjs",
+                "runtime": "node",
+                "type": "api",
+                "methods": ["get_system_prompt", "callApi"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // 旧的“一次性 spawn”适配器：没有 tools/list，扫描永远是 0 个工具
+        std::fs::write(
+            dir.join("index.mjs"),
+            "import { spawn } from 'node:child_process'; // legacy adapter\n",
+        )
+        .unwrap();
+
+        let p = mcp_presets()[0].clone();
+        let (id, updated) = ensure_preset_installed_in(&base, &p).unwrap();
+        assert_eq!(id, "local-api-old");
+        assert!(updated, "旧 endpoint 必须被就地升级");
+        let raw = std::fs::read_to_string(dir.join("plugin.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let ep = v["endpoint"].as_str().unwrap();
+        assert!(ep.contains("serve --mcp"), "升级后必须是真 MCP 服务：{ep}");
+        // 旧适配器必须同步换成支持 JSON-RPC 的新模板
+        let adapter = std::fs::read_to_string(dir.join("index.mjs")).unwrap();
+        assert!(adapter.contains("tools/list"), "适配器必须支持 tools/list");
+        assert!(adapter.contains("tools/call"), "适配器必须支持 tools/call");
+
+        // 第二次挂载：已修好 → 幂等，不再报告更新
+        let (id2, updated2) = ensure_preset_installed_in(&base, &p).unwrap();
+        assert_eq!(id2, "local-api-old");
+        assert!(!updated2);
         let _ = std::fs::remove_dir_all(&base);
     }
 

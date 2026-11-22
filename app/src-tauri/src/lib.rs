@@ -295,20 +295,6 @@ pub fn run() {
             build_output: builder::yield_io::BuildOutputStore::new(),
         })
         .manage(commands::orchestrator::OrchestratorState::new())
-        // 后台剪贴板高频轮询已移除：改为用户点「从剪贴板读取」时按需读取（read_clipboard_code），
-        // 避免无意义的轮询日志刷屏。
-        .setup(|app| {
-            // 注册全局 AppHandle（供 bridge impl 在文件底部 emit 事件 / 调 orchestrator）
-            let _ = GLOBAL_HANDLE.set(app.handle().clone());
-            // 延迟 1.5s 让网关先起 → 再装主脑桥（避免 WS 路由就绪时桥尚未安装）
-            let app_h = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                let bridge = Arc::new(RealOrchestratorBridge { handle: app_h });
-                gateway::ws::install_orchestrator_bridge(bridge);
-            });
-            Ok(())
-        })
         .invoke_handler(tauri::generate_handler![
             commands::project::pick_project_dir,
             commands::project::create_auto_project,
@@ -662,6 +648,29 @@ pub fn run() {
         // 系统托盘：左键恢复窗口，右键菜单提供「显示主窗口 / 退出」，
         // 避免关闭后隐藏到托盘却没有入口恢复或退出。
         .setup(|app| {
+            // ⚠️ 只能有一个 .setup：Tauri 的 Builder::setup 是覆盖语义，出现第二个会让前一个静默失效。
+            // 曾因此踩坑：GLOBAL_HANDLE / 主脑桥 / 剪贴板兜底启动全在失效的 setup 里，release 下从未执行。
+            // 注册全局 AppHandle（供 bridge impl / 剪贴板线程 / 内核报警在 run() 外发事件）
+            let _ = GLOBAL_HANDLE.set(app.handle().clone());
+            // 剪贴板侦测：以后端落盘状态为准兜底启动。
+            // 前端 localStorage 在 WebView 数据目录重建 / 多实例时可能读不到，
+            // 会出现「设置页显示已开启，后台线程却没动」——这里直接读 clipboard_watch.json。
+            crate::clipboard_watch::debug_log(&format!(
+                "setup: handle={} saved_on={} requested={}",
+                app_handle().is_some(),
+                clipboard_watch::saved_on(),
+                clipboard_watch::watch_requested()
+            ));
+            if clipboard_watch::saved_on() || clipboard_watch::watch_requested() {
+                clipboard_watch::set_clipboard_watch(true);
+            }
+            // 延迟 1.5s 让网关先起 → 再装主脑桥（避免 WS 路由就绪时桥尚未安装）
+            let app_h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                let bridge = Arc::new(RealOrchestratorBridge { handle: app_h });
+                gateway::ws::install_orchestrator_bridge(bridge);
+            });
             // 孤儿 msedgewebview2 清理已移到 run() 最开头（Builder 构建窗口之前执行），
             // 避免在 setup 里执行时把 tauri.conf.json 已自动创建的本实例 WebView2 误杀。
             // 自身完整性校验（反篡改）：启动最早期验签 web-to-exe.exe，失败闪退。

@@ -183,20 +183,90 @@ struct ClipboardOcrEvent {
 static WATCH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WATCH_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 侦测开关落盘路径：`%APPDATA%/WebToExeLhm/clipboard_watch.json`。
+/// 为什么后端也存一份：前端 localStorage 在 WebView 数据目录重建/多实例时可能读不到，
+/// 导致「界面显示已开启、后台线程却没启动」。setup 里以这里的落盘状态为准兜底。
+fn state_file() -> Option<std::path::PathBuf> {
+    crate::kernel::config::app_dir().map(|d| d.join("clipboard_watch.json"))
+}
+
+/// 读取上次持久化的开关状态（默认关，符合隐私红线）。
+pub fn saved_on() -> bool {
+    let Some(p) = state_file() else { return false };
+    let Ok(raw) = std::fs::read_to_string(p) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return false };
+    v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)
+}
+
+fn persist_on(on: bool) {
+    let Some(p) = state_file() else { return };
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(p, format!("{{\"on\":{on}}}"));
+}
+
+/// 诊断日志：仅当环境变量 `WTE_CLIP_DEBUG=1` 时写 `clipboard/watch-debug.log`。
+/// 生产默认不写任何日志（保护隐私，也不污染磁盘）。
+pub(crate) fn debug_log(msg: &str) {
+    if std::env::var_os("WTE_CLIP_DEBUG").is_none() {
+        return;
+    }
+    let Some(dir) = crate::kernel::config::app_dir() else { return };
+    let dir = dir.join("clipboard");
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("watch-debug.log"))
+    {
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
 /// 打开 / 关闭后台剪贴板侦测。返回当前生效状态（幂等，可反复调用）。
 pub fn set_clipboard_watch(on: bool) -> bool {
     use std::sync::atomic::Ordering;
     WATCH_ON.store(on, Ordering::Relaxed);
+    persist_on(on);
+    debug_log(&format!("set_clipboard_watch(on={on})"));
     if on && !WATCH_STARTED.swap(true, Ordering::SeqCst) {
         match crate::app_handle() {
             Some(app) => start_clipboard_watch(app),
             None => {
-                // setup 之前调用：不置位，等真正有 AppHandle 时再启动
-                WATCH_STARTED.store(false, Ordering::SeqCst);
+                // setup 之前调用（WebView 可能在 setup 前就加载）：等 AppHandle 就绪再启动，
+                // 不能像旧版那样直接放弃——那会造成「设置显示已开启、后台线程永远没启动」。
+                debug_log("no app handle; wait for setup");
+                std::thread::spawn(|| {
+                    for _ in 0..600 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if !WATCH_ON.load(Ordering::Relaxed) {
+                            WATCH_STARTED.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        if let Some(app) = crate::app_handle() {
+                            debug_log("app handle ready; starting deferred watch");
+                            start_clipboard_watch(app);
+                            return;
+                        }
+                    }
+                    WATCH_STARTED.store(false, Ordering::SeqCst);
+                    debug_log("app handle never appeared; watch not started");
+                });
             }
         }
     }
     on
+}
+
+/// 前端是否已请求打开侦测（供 setup 兜底判断：即使落盘读取失败，也不要丢请求）。
+pub fn watch_requested() -> bool {
+    WATCH_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// 前端设置页开关：剪贴板侦测（默认关）。
@@ -229,8 +299,10 @@ fn read_clipboard_image() -> Option<ClipboardImage> {
     } else if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
         CF_DIB
     } else {
+        debug_log("no CF_DIB/CF_DIBV5 available");
         return None;
     };
+    debug_log(&format!("dib format={format}"));
 
     // 剪贴板常被浏览器/截图工具短暂占用：重试几次，失败就静默跳过。
     let mut opened = false;
@@ -267,7 +339,13 @@ fn read_clipboard_image() -> Option<ClipboardImage> {
         bytes
     };
 
-    let (w, h, rgba) = dib_to_rgba(&dib)?;
+    let (w, h, rgba) = match dib_to_rgba(&dib) {
+        Some(v) => v,
+        None => {
+            debug_log(&format!("dib_to_rgba failed, raw {}B", dib.len()));
+            return None;
+        }
+    };
     let img = RgbaImage::from_raw(w, h, rgba)?;
     let mut full = Vec::new();
     image::DynamicImage::ImageRgba8(img.clone())
@@ -424,6 +502,7 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 pub fn start_clipboard_watch(app: tauri::AppHandle) {
+    debug_log("watch thread started");
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
         use tauri::Emitter;
@@ -442,11 +521,14 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
             last_seq = seq;
             if !WATCH_ON.load(Ordering::Relaxed) {
                 // 用户关着开关：只记序列号，绝不读内容（隐私红线）
+                debug_log("seq changed but watch off");
                 continue;
             }
+            debug_log(&format!("seq -> {seq}, trying image"));
             // 图片优先：截图（Win+Shift+S）会以 CF_DIB 进剪贴板。
             // 先弹“已捕获”气泡，OCR 在后台异步补文字，识别慢也不阻塞监听线程。
             if let Some(img) = read_clipboard_image() {
+                debug_log(&format!("image captured {}B -> {}", img.png.len(), img.path));
                 let h = hash_bytes(&img.png);
                 if last_hash == Some(h) {
                     continue;
@@ -481,7 +563,12 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
             }
 
             // 静默失败：读不到就跳过这一拍，等下一次变化
-            let Ok(text) = read_text() else { continue };
+            debug_log("no image; trying text");
+            let Ok(text) = read_text() else {
+                debug_log("read_text failed");
+                continue;
+            };
+            debug_log(&format!("text {}B", text.len()));
             if text.is_empty() || text.len() > WATCH_MAX_BYTES {
                 continue;
             }

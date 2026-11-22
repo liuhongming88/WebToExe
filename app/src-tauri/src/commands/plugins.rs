@@ -1966,6 +1966,22 @@ rl.on("line", async (line) => {{
     )
 }
 
+/// 就地重写插件适配器 `index.mjs`。
+///
+/// 用于旧版 MCP 插件升级：11-17 那批适配器不支持 JSON-RPC（没有 initialize/tools/list），
+/// 只会一次性 spawn 命令 → MCP Hub 扫描永远是 0 个工具、路由找不到 server。
+/// 挂载时把 adapter 一并刷新为当前模板，才能真正打通。
+pub(crate) fn rewrite_plugin_adapter(
+    dir: &Path,
+    id: &str,
+    display: &str,
+    desc: &str,
+    api_kind: &str,
+) -> bool {
+    let src = api_tool_index_mjs(id, display, desc, api_kind);
+    std::fs::write(dir.join("index.mjs"), src.as_bytes()).is_ok()
+}
+
 /// API / MCP 地址 → 插件（纯逻辑，base=plugins 根目录，便于单测）。
 pub fn api_to_plugin_in(
     base: &Path,
