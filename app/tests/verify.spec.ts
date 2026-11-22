@@ -219,4 +219,33 @@ describe("acceptBuild · 产物验收", () => {
     const r = await acceptBuild({ root: "D:/proj", language: "html", code: GOOD_HTML });
     expect(r.ok).toBe(true);
   });
+
+  it("语言残留：language=html 但源码是纯 C++ → 走 exe 探针而非 H5 假失败", async () => {
+    h.artifacts = async () => [goodExe];
+    h.impl = async () => probeOk;
+    const cpp = `#include <iostream>\nint main(){ std::cout << "hi"; return 0; }`;
+    const r = await acceptBuild({
+      root: "D:/proj",
+      outputPath: "D:/proj/dist/app.exe",
+      language: "html",
+      code: cpp,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain("可运行");
+    expect(r.summary).not.toContain("H5");
+  });
+
+  it("语言残留：language=html 但源码是 Python → 不报 H5 假失败", async () => {
+    h.artifacts = async () => [goodExe];
+    h.impl = async () => probeOk;
+    const py = `def main():\n    print("hi")\n\nmain()`;
+    const r = await acceptBuild({
+      root: "D:/proj",
+      outputPath: "D:/proj/dist/app.exe",
+      language: "html",
+      code: py,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.summary).not.toContain("H5");
+  });
 });

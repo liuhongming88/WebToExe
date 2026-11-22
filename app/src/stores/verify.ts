@@ -4,6 +4,7 @@
 // 纯逻辑 + 一个 IPC 包装，便于在单测里用 jsdom 复现真实点击行为。
 import { api } from "../api/invoke";
 import { indexHtml } from "./codeIndex";
+import { detectCodeLanguage } from "./skills";
 import {
   buildIntentContract,
   mechanicalCheck,
@@ -205,8 +206,12 @@ export async function acceptBuild(opts: {
   if (!target) return fail("构建声称成功，但没有匹配到任何产物文件");
   if (!target.bytes) return fail(`产物为空（0 字节）：${target.path}`, target.path, 0);
 
-  // H5：源码可得时做静态断言（DOM 引用 / 内联事件 / script），比只看文件存在更有信息量
-  if (opts.language === "html" && opts.code?.trim()) {
+  // H5：源码可得时做静态断言（DOM 引用 / 内联事件 / script），比只看文件存在更有信息量。
+  // 语言以「内容嗅探」为准：技能声明的 language 可能是残留（如把 C++ 项目标成 html），
+  // 拿纯 C++ 源码跑 H5 断言会报「缺少 <html>/<body>」的假失败。嗅探出明确的
+  // cpp / python 时跳过 H5 断言，落到下面的 exe 运行探针。
+  const sniffed = opts.code ? detectCodeLanguage(opts.code) : null;
+  if (opts.language === "html" && sniffed !== "cpp" && sniffed !== "python" && opts.code?.trim()) {
     const h5 = probeHtml(opts.code);
     if (!h5.ok) return fail(`H5 行为断言未通过：${h5.summary}`, target.path, target.bytes);
     return { ok: true, summary: `产物就绪（${target.name}，${target.bytes} 字节）；${h5.summary}`, artifactPath: target.path, bytes: target.bytes };

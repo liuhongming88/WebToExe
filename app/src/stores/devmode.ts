@@ -15,7 +15,7 @@ import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
 import { dispatchJobModels, jobModelReason, rankProviders, type ScoutBrief } from "./scout";
 import { useProviderHealthStore } from "./providerHealth";
-import { useSkillsStore } from "./skills";
+import { useSkillsStore, detectCodeLanguage } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
 import { useTrayQueueStore } from "./trayQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
@@ -2185,10 +2185,12 @@ export const useDevmodeStore = defineStore("devmode", {
         )];
         // P0-07 产物验收：编译通过 ≠ 产物可用，必须确认产物存在、非空、能启动。
         // V8.3 再加意图契约：TODO 占位 / 空函数体 / 只贴代码不落盘，一律判不通过。
+        // 语言以本轮源码嗅探为准，不盲信技能声明的 language（残留会把 C++ 当 H5 验收）。
+        const lang = detectCodeLanguage(code) ?? skills.language;
         const acceptance = await acceptBuildWithIntent({
           root,
           outputPath: done.outputPath,
-          language: skills.language,
+          language: lang,
           code,
           userNeed: req,
           writtenFiles: files,
@@ -2882,10 +2884,12 @@ export const useDevmodeStore = defineStore("devmode", {
           const done = await waitBuildDone();
           if (done?.ok) {
             const output = done.outputPath || `${root}\\dist`;
+            // 语言以本轮源码嗅探为准，不盲信技能声明的 language（残留会把 C++ 当 H5 验收）。
+            const lang = detectCodeLanguage(code) ?? skills.language;
             const acceptance = await acceptBuildWithIntent({
               root,
               outputPath: done.outputPath,
-              language: skills.language,
+              language: lang,
               code,
               userNeed: req,
               writtenFiles: writtenEntry ? [writtenEntry] : undefined,
