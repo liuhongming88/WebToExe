@@ -124,7 +124,7 @@ const stageText: Record<string, string> = {
 .state.ready { background: #14301f; color: #67d19a; }
 .state.missing { background: #332a12; color: #e8b34b; }
 .state.error { background: #331515; color: #f06a6a; }
-.state.installing { background: #15233a; color: #6ea8fe; }
+.state.installing { background: #15233a; color: var(--accent); }
 .hint { margin-top: 10px; font-size: 12px; color: #8fa0c0; }
 .hint.err { color: #f06a6a; }
 .danger-hint { color: #f06a6a; }

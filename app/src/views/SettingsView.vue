@@ -10,6 +10,7 @@ import { useEnvsStore } from "../stores/envs";
 import { useLayoutStore } from "../stores/layout";
 import { useLogStore } from "../stores/log";
 import { useThemeStore, ACCENT_PRESETS } from "../stores/theme";
+import { useWebchatStore } from "../stores/webchat";
 import { useToastStore } from "../stores/toast";
 import { useBootstrapStore } from "../stores/bootstrap";
 import { useProjectStore } from "../stores/project";
@@ -46,6 +47,7 @@ const envs = useEnvsStore();
 const layout = useLayoutStore();
 const log = useLogStore();
 const theme = useThemeStore();
+const webchat = useWebchatStore();
 const toast = useToastStore();
 
 /** 界面字号选项（D7：设置页必须有可调字号控件）
@@ -1252,6 +1254,28 @@ async function clearCache() {
         </div>
       </div>
       <p class="font-tip">主题色只换强调色，不改底色/文字对比度，所以换任何一档都不会看不清。</p>
+
+      <!-- 网页配色：默认不干预。网页只是插件，它自己白就白、深就深，也不许反过来牵动平台主题 -->
+      <div class="font-row theme-color-row">
+        <div class="font-label">
+          网页跟随平台深色
+          <small>默认关闭：中间网页用它自己的配色，我们不注入、不改它的底色和文字色</small>
+        </div>
+        <button
+          class="clip-watch-btn"
+          :class="{ on: webchat.webThemeFollow }"
+          role="switch"
+          :aria-checked="webchat.webThemeFollow ? 'true' : 'false'"
+          :title="webchat.webThemeFollow ? '当前：跟随（点一下关掉）' : '当前：不跟随（点一下开启）'"
+          @click="webchat.setWebThemeFollow(!webchat.webThemeFollow)"
+        >
+          {{ webchat.webThemeFollow ? "跟随" : "不跟随" }}
+        </button>
+      </div>
+      <p class="font-tip">
+        关着的时候网页完全用站点自己的主题（白就白、深就深）；开启后才会把平台深浅推给网页。
+        反过来永远不成立：网页配色不会改变平台主题色。
+      </p>
 
       <!-- 隐私：剪贴板侦测默认关（V9 功能③）。关着的时候后端只刷新序列号，不读内容 -->
       <div class="font-row theme-color-row">
@@ -2498,7 +2522,7 @@ async function clearCache() {
 }
 .cat-title::after {
   content: ""; flex: 1; height: 1px;
-  background: linear-gradient(90deg, rgba(77, 141, 255, 0.45), transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 45%, transparent), transparent);
 }
 .cat-title:first-of-type { margin-top: 4px; }
 
@@ -2516,8 +2540,8 @@ async function clearCache() {
 }
 .font-btn b { font-size: 13px; }
 .font-btn span { font-size: 10.5px; color: var(--text-muted); }
-.font-btn:hover { border-color: rgba(77, 141, 255, 0.55); }
-.font-btn.active { border-color: #4d8dff; background: rgba(77, 141, 255, 0.16); color: #7fb0ff; }
+.font-btn:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.font-btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); color: #7fb0ff; }
 .font-tip { margin: 0; font-size: 11.5px; color: var(--text-muted); }
 
 /* ===== 主题色（客户自选强调色） ===== */
@@ -2560,8 +2584,8 @@ async function clearCache() {
   background: var(--bg-panel);
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.panel:hover { border-color: rgba(77, 141, 255, 0.4); }
-.panel[open] { border-color: rgba(77, 141, 255, 0.5); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
+.panel:hover { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.panel[open] { border-color: color-mix(in srgb, var(--accent) 50%, transparent); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
 /* 保险箱内部嵌套的卡片用更深的底色，形成层次 */
 .panel .panel { background: var(--bg-base); }
 .panel summary.panel-head {
@@ -2689,7 +2713,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .um-pct { font-size: 11.5px; color: var(--text-muted); }
 .um-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .btn.primary { border-color: var(--accent); color: var(--accent); }
-.btn.primary:hover:not(:disabled) { background: rgba(110, 168, 254, 0.14); }
+.btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .note.size { margin: 6px 0 10px; font-family: Consolas, monospace; color: var(--text-main); }
 .help {
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 50%;
@@ -2708,14 +2732,14 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 /* 核心开发者工具：打包 + 一键更新并排；更新按钮高亮发光 */
 .dev-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .btn.boot-update {
-  border-color: #4d8dff; color: #eaf1ff; font-weight: 650;
-  background: linear-gradient(135deg, rgba(77, 141, 255, 0.28), rgba(77, 107, 254, 0.12));
-  box-shadow: 0 0 12px rgba(77, 141, 255, 0.35);
+  border-color: var(--accent); color: #eaf1ff; font-weight: 650;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, transparent), color-mix(in srgb, var(--accent) 12%, transparent));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .btn.boot-update:hover:not(:disabled) {
   border-color: #86b0ff; color: #fff;
-  background: linear-gradient(135deg, rgba(77, 141, 255, 0.45), rgba(77, 107, 254, 0.22));
-  box-shadow: 0 0 16px rgba(77, 141, 255, 0.55);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 45%, transparent), color-mix(in srgb, var(--accent) 22%, transparent));
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .dev-msg { display: block; margin: 8px 0 0; }
 .msg { margin-left: 10px; font-size: 12px; color: var(--success); }
@@ -2779,20 +2803,20 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 /* 极客保险箱：未解锁时只有一把锁 + 双击抖动反馈 */
 .vault-lock {
   margin-bottom: 10px; padding: 18px 16px 16px;
-  border: 1px dashed rgba(77, 141, 255, 0.45); border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px;
   background:
-    radial-gradient(90% 120% at 50% 0%, rgba(77, 141, 255, 0.12) 0%, transparent 70%),
+    radial-gradient(90% 120% at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 70%),
     var(--bg-base);
   user-select: none; text-align: center; cursor: pointer;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .vault-lock:hover {
   border-color: var(--accent); border-style: solid;
-  box-shadow: 0 0 16px rgba(77, 141, 255, 0.25);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .vl-lock-icon {
   font-size: 26px; line-height: 1; margin-bottom: 8px;
-  filter: drop-shadow(0 0 10px rgba(77, 141, 255, 0.5));
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 50%, transparent));
 }
 .vl-title { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
 .vl-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
@@ -2808,7 +2832,7 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .mp-head strong { font-size: 13px; color: var(--text-main); }
 .mp-tag {
   font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
-  color: var(--accent); border: 1px solid rgba(77, 141, 255, 0.4);
+  color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .mp-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
 .mp-sub code { font-family: Consolas, monospace; color: var(--text-main); }
@@ -2846,15 +2870,15 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .vault-lock-btn {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
-  color: var(--accent); background: rgba(77, 141, 255, 0.1);
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
   /* 默认透明边框，悬停才亮起极细蓝虚线框 */
   border: 1px solid transparent; border-radius: 999px;
   transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
 }
 .vault-lock-btn:hover {
   border: 1px dashed var(--accent);
-  background: rgba(77, 141, 255, 0.18);
-  box-shadow: 0 0 10px rgba(77, 141, 255, 0.35);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .vlb-ico { font-size: 12px; }
 /* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
@@ -2868,11 +2892,11 @@ h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 6
 .sr-name { font-size: 12.5px; color: var(--text-main); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sr-tag {
   font-size: 10px; padding: 0 6px; border-radius: 8px;
-  background: rgba(110, 168, 254, 0.16); color: #6ea8fe;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
 }
 .sr-tag.py { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .sr-ver { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; }
-.sr-current { font-size: 10px; padding: 0 6px; border-radius: 8px; background: rgba(110, 168, 254, 0.2); color: var(--accent); }
+.sr-current { font-size: 10px; padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
 .sr-desc { font-size: 11.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr-builtin { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .btn.danger { padding: 5px 12px; font-size: 12px; }

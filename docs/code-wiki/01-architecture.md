@@ -38,7 +38,8 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
 │  ├─ axum Gateway  127.0.0.1/0.0.0.0:8787…8791                │
 │  │    ├─ /v1/chat/completions 多源聚合 + 降级                │
 │  │    ├─ /v1/ws 多端协同 WebSocket                           │
-│  │    └─ /v1/mobile 手机静态页                               │
+│  │    ├─ /v1/mobile 手机静态页                               │
+│  │    └─ V9.0 巡航引擎（6h 雷达 / 3min 复探 / 402·429 冷却） │
 │  └─ 子进程：g++ / windres / PyInstaller / 插件 stdio         │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -57,9 +58,10 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
            │  api.*()（app/src/api/invoke.ts）
 IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
            │  #[tauri::command]
-命令层    app/src-tauri/src/commands/*（232 个 handler）
+命令层    app/src-tauri/src/commands/*（244 个 handler / 49 个模块）
            │
 领域层    brain（模型） / builder（构建） / gateway（网关）
+          gateway::cruise（V9.0 免费算力巡航）
           skills / plugin_runtime / memory / security / toolchain
            │
 系统层    g++ / windres / PyInstaller / Edge WebView2 / Win32 / UIA
@@ -71,7 +73,7 @@ IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
 
 | 模式 | 入口组件 | 生成通道 | 特点 |
 |---|---|---|---|
-| 儿童模式 `kid` | `components/kid/KidHome.vue` | 网页 AI / API | 极简 UI，强制浅色主题，独立产物 Logo |
+| 儿童模式 `kid` | `components/kid/KidHome.vue` | 网页 AI / API | 极简 UI，强制浅色主题，独立产物 Logo；全窗口唯一标题栏（白底 + 主题色描边），🚀 图标退出 |
 | 专业模式 `pro` | `components/workbench/RightPanel.vue` | 内嵌网页 AI（RPA） | 中栏是真实网页，抓码后本地编译 |
 | 开发者模式 `dev` | `components/dev/DevTerminal.vue` | 本地网关 API + 工具闭环 | 强制深色，终端流式输出，工具循环落盘编译 |
 
@@ -147,6 +149,7 @@ commands::build::start_build
    - 3s 后启动运行时自动检测（node/python/git/mingw）；
    - `brain::heal_persisted_local_endpoints()` 归一历史顺延端口；
    - 启动内嵌网关（`WTE_GATEWAY=off` 可关闭）+ 插件市场轮询；
+   - 网关启动后调用 `gateway::cruise::spawn_cruise()`：90s 后首次雷达，之后每 6h；每 3min 复探冷却节点；
    - 联邦自愈下拉：拉取 `reports-index.json` → minisign 验签 → 白名单热重载；
    - 写入内置技能 / 内置插件；
    - 清洗失效环境缓存（`envs.json` / `env_memory.json` / `env-index.json`）；
@@ -166,19 +169,19 @@ WebToExe 工业级多智能体工作台/
 │  │  ├─ App.vue                根组件：主题、模式、首帧回执、事件绑定
 │  │  ├─ router.ts              /（工作台）/settings
 │  │  ├─ api/                   invoke.ts / events.ts / govern.ts
-│  │  ├─ stores/                66 个 Pinia store（见 02-frontend.md）
+│  │  ├─ stores/                79 个 Pinia store（见 02-frontend.md）
 │  │  ├─ components/            布局 / 工作台 / 代码 / 技能 / 生态组件
 │  │  ├─ utils/                 意图契约 / 接缝门禁 / 独立验证等纯函数
 │  │  └─ data/                  内置技能排名等静态数据
-│  ├─ tests/                    112 个 Vitest 测试文件
+│  ├─ tests/                    171 个 Vitest 测试文件
 │  └─ src-tauri/
 │     ├─ src/
 │     │  ├─ lib.rs              模块声明 / AppState / 命令注册 / 启动
 │     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
 │     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
 │     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
-│     │  ├─ commands/           232 个 IPC 命令（33 个子模块）
-│     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度
+│     │  ├─ commands/           244 个 IPC 命令（49 个子模块）
+│     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度 + cruise 巡航引擎
 │     │  ├─ security/           项目根校验 + 审批门
 │     │  ├─ skills.rs           内置技能 + 外部技能安装
 │     │  ├─ plugin_runtime.rs   插件 JSON-RPC over stdio

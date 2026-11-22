@@ -42,6 +42,7 @@ import TeamPanel from "./hub/TeamPanel.vue";
 import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
+import CruiseConsole from "./hub/CruiseConsole.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -942,7 +943,7 @@ function editPrivateNode(channelId: string) {
 // Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
 // 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
 //（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "mcp";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp";
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -981,6 +982,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "rank", label: "天梯热榜", icon: "🔥", tip: "官方精选 Top 50" },
   { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索" },
   { id: "token", label: "Token 福利", icon: "🎁", tip: "每日免费 Token" },
+  { id: "cruise", label: "巡航引擎", icon: "🚀", tip: "极客白嫖控制台：免费算力永不欠费（自动找池 / 冷却切换 / 自动领取）" },
 ];
 function switchTab(id: ExtTab) {
   if (id === activeTab.value) return;
@@ -2023,6 +2025,11 @@ watch(
             <TokenWelfarePanel />
           </div>
 
+          <!-- ---- Tab · 🚀 巡航引擎（V9.0 极客白嫖控制台：找池 / 冷却切换 / 自动领取可视化） ---- -->
+          <div v-show="activeTab === 'cruise'" class="ext-section ext-section-cruise">
+            <CruiseConsole />
+          </div>
+
           <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
           <div v-show="activeTab === 'prompts'" class="ext-section ext-section-prompts">
             <div class="prompt-search-bar">
@@ -2349,7 +2356,7 @@ watch(
   flex: 1;
   min-width: 0;
   padding: 8px 12px;
-  border: 1px solid rgba(77, 141, 255, 0.3);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.22);
   color: var(--text-main, #e5e7eb);
@@ -2357,23 +2364,23 @@ watch(
   outline: none;
 }
 .prompt-search-input:focus {
-  border-color: var(--accent, #4d8dff);
-  box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.18);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .prompt-search-btn {
   flex-shrink: 0;
   padding: 8px 14px;
-  border: 1px solid rgba(77, 141, 255, 0.5);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
   border-radius: 8px;
-  background: rgba(77, 141, 255, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: #cfe0ff;
   font-size: 13px;
   cursor: pointer;
   transition: background 0.18s, border-color 0.18s;
 }
 .prompt-search-btn:hover:not(:disabled) {
-  background: rgba(77, 141, 255, 0.32);
-  border-color: var(--accent, #4d8dff);
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  border-color: var(--accent);
 }
 .prompt-search-btn:disabled {
   opacity: 0.6;
@@ -2413,8 +2420,8 @@ watch(
   transition: background 0.15s, border-color 0.15s;
 }
 .prompt-item:hover {
-  background: rgba(77, 141, 255, 0.1);
-  border-color: rgba(77, 141, 255, 0.35);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .prompt-item-title {
   font-size: 13px;
@@ -2442,8 +2449,8 @@ watch(
   font-size: 10.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(77, 141, 255, 0.12);
-  color: var(--accent, #4d8dff);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
 }
 .ext-section-title {
   font-size: 11px;

@@ -3,10 +3,10 @@
 > 面向开发者的代码地图：项目整体架构、模块职责、关键类与函数、依赖关系、运行方式、已知问题与功能闭环。
 >
 > 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
-> 代码基线：`8.4.26`（工作区已包含未发版的 V8.5 改动：SendInput 全链路、新领域技能、主脑桥回查等）
+> 代码基线：`8.4.44`（工作区包含未提交的 V9.0 免费算力巡航引擎改动）
 >
-> 文档核对时间：2026-11-19。核对方式：直接阅读源码 + 运行测试。
-> 测试实测：Rust `cargo test --lib` **730 passed / 24 ignored / 0 failed**；前端 `vitest run` **1305 passed / 112 files**。
+> 文档核对时间：2026-11-22。核对方式：直接阅读源码 + `cargo check --lib` + `npm run build`。
+> 实测口径：Rust **944 项（913 passed / 31 ignored）** / 前端 **1845 passed / 2 skipped** / IPC **244** / 源码 **157K+ 行**。
 
 ## 文档索引
 
@@ -14,7 +14,7 @@
 |---|---|---|
 | [01 整体架构](01-architecture.md) | 分层、进程模型、三种工作模式、启动流程、目录结构 | 第一次接触仓库 |
 | [02 前端设计](02-frontend.md) | 启动链路、Pinia stores 分组、组件布局、IPC 封装、关键流程 | 改 UI / 改状态机 |
-| [03 后端设计](03-backend.md) | 232 个 IPC 命令、模块职责、构建流水线、错误与事件、数据目录 | 改 Rust / 加命令 |
+| [03 后端设计](03-backend.md) | 244 个 IPC 命令、模块职责、构建流水线、错误与事件、数据目录 | 改 Rust / 加命令 |
 | [04 多智能体与工具循环](04-agent-tool-loop.md) | 总控、意图识别、toolRegistry、toolLoop、自愈与验收门禁 | 改 Agent / 修工具调用 |
 | [05 插件、技能、网关与更新](05-plugins-gateway-update.md) | 内嵌网关、多源调度、插件运行时、技能库、福利雷达、发版签名 | 做生态 / 发版 |
 | [06 运行、构建与排障](06-build-run-troubleshooting.md) | 依赖、命令、环境变量、数据目录、FAQ | 本地跑起来 / 出包 |
@@ -22,6 +22,7 @@
 | [08 互联网采集能力](08-web-acquisition.md) | 10 个开源采集项目分析、统一 `web_acquire` 路由、安装与合规 | 做数据采集 / 增强联网能力 |
 | [09 书籍转技能](09-book-to-skill.md) | book-to-skill 方法论梳理、平台化改造、`book_extract` 与知识通道 | 做知识库 / 把书变成技能 |
 | [10 Windows 效率工具箱](10-windows-toolbox.md) | 10 个工具的接入决策、Everything/Upscayl/Tailscale 命令 | 找文件 / 图片放大 / 异地组网 |
+| [11 免费算力巡航引擎](11-free-compute-cruise-engine.md) | V9.0 四大机制：全网雷达、自动领取、402/429 冷却切换、极客控制台 | 改网关调度 / 做免费池 / 排查 402 |
 
 ## 一分钟读懂仓库
 
@@ -56,6 +57,8 @@
 | 模型调用层 | `app/src-tauri/src/brain.rs` |
 | 主脑协议循环 | `app/src-tauri/src/orchestrator.rs` |
 | 内嵌网关 | `app/src-tauri/src/gateway/` |
+| 免费算力巡航引擎 | `app/src-tauri/src/gateway/cruise.rs` → `spawn_cruise()` |
+| 巡航控制台 | `app/src/components/hub/CruiseConsole.vue` + `stores/cruise.ts` |
 | 统一采集路由 | `app/src-tauri/src/commands/web_acquire.rs` |
 | 书籍抽取（book-to-skill） | `app/src-tauri/src/commands/book_extract.rs` |
 | Windows 效率工具桥 | `app/src-tauri/src/commands/external_tools.rs` |

@@ -416,6 +416,16 @@ pub async fn stream_model(
             let ms = t0.elapsed().as_millis() as u64;
             circuit.record_failure(&entry.id);
             health.note_failure(&entry.id, e.status, ms, &e.message);
+            // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
+            if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
+                crate::gateway::cruise::classify(e.status, &e.message)
+            {
+                let reason: String = e.message.chars().take(80).collect();
+                crate::gateway::cruise::note_cooled(
+                    &entry.id,
+                    &format!("指定模型 status={:?} {}", e.status, reason),
+                );
+            }
             Err(e)
         }
     }
@@ -551,6 +561,17 @@ pub async fn stream_auto(
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure(&entry.id);
                     health.note_failure(&entry.id, e.status, ms, &e.message);
+                    // V9.0 巡航：冷却类失败记事件 + 统计；每跳过一个失败节点计一次切换
+                    if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
+                        crate::gateway::cruise::classify(e.status, &e.message)
+                    {
+                        let reason: String = e.message.chars().take(80).collect();
+                        crate::gateway::cruise::note_cooled(
+                            &entry.id,
+                            &format!("status={:?} {}", e.status, reason),
+                        );
+                    }
+                    crate::gateway::cruise::note_switchover();
                     last_err = e.clone();
                     tried.push(entry.id.to_string());
                     continue;
@@ -587,6 +608,17 @@ pub async fn stream_auto(
                 }
             };
             let head_text = String::from_utf8_lossy(&first);
+            // V9.0 巡航：200 但首帧是额度错误（insufficient_quota / 余额不足）→ 长冷却 + 换下一个，
+            // 兜底那些返回 200 却在 SSE 首帧塞错误的免费代理。
+            if crate::gateway::cruise::looks_like_quota_error(&head_text) {
+                let ms = t0.elapsed().as_millis() as u64;
+                health.note_quota_error(&entry.id, ms, "响应体额度错误");
+                crate::gateway::cruise::note_cooled(&entry.id, "200 响应体额度错误");
+                crate::gateway::cruise::note_switchover();
+                last_err = ChatFailure::new(format!("{} 响应体额度错误，已冷却 30 分钟", entry.id));
+                tried.push(entry.id.to_string());
+                continue;
+            }
             if !first_block_has_content(&head_text) {
                 let ms = t0.elapsed().as_millis() as u64;
                 circuit.record_failure(&entry.id);
@@ -610,12 +642,20 @@ pub async fn stream_auto(
         // 第一轮 attempted==0 说明全部被降级/频控/熔断挡住 → 进入第二轮半开
     }
 
-    Err(ChatFailure::new(format!(
-        "免费池全部失败（尝试 {} 个：{}）：{}",
+    // V9.0 巡航：两轮全失败也绝不把底层 402/429 抛给用户 —— 记全灭事件 + 友好提示，
+    // 让上层（主脑）自动重试，或引导用户去巡航控制台扫新池子。
+    eprintln!(
+        "[cruise] 免费池全灭，尝试 {} 个：{}；最后错误 status={:?}：{}",
         tried.len(),
         tried.join(", "),
+        last_err.status,
         last_err.message
-    )))
+    );
+    crate::gateway::cruise::note_exhausted(tried.len());
+    Err(ChatFailure::new(
+        "免费算力巡航：当前免费节点均处于冷却/限流中，已自动切换重试；若持续失败，请到「扩展中心 · 巡航控制台」扫描新池子或绑定自有 Key。"
+            .to_string(),
+    ))
 }
 
 #[cfg(test)]

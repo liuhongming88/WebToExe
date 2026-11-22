@@ -9,8 +9,8 @@
 | `builder` | `builder/*` | C++17 / Python / Web 套壳 / APK / 依赖部署 / yield 输出 |
 | `brain` | `brain.rs`（270KB） | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
 | `orchestrator` | `orchestrator.rs`（130KB） | 主脑协议循环（纯核心，可单测） |
-| `commands` | `commands/*`（35 个子模块） | 238 个 Tauri IPC 命令 |
-| `gateway` | `gateway/*` | 内嵌 axum 网关、调度、健康、WS、完整性 |
+| `commands` | `commands/*`（49 个子模块） | 244 个 Tauri IPC 命令（含 V9.0 `commands/cruise.rs`、L6 账本汇总） |
+| `gateway` | `gateway/*` | 内嵌 axum 网关、调度、健康、WS、完整性、V9.0 `cruise.rs` 免费算力巡航 |
 | `security` | `security/*` | 项目根校验、审批门、契约预检 |
 | `skills` | `skills.rs`（124KB） | 内置技能、外部技能安装、Gitee/GitHub 搜索 |
 | `plugin_runtime` | `plugin_runtime.rs`（102KB） | 插件 JSON-RPC over stdio、进程看门狗 |
@@ -46,7 +46,7 @@ pub struct AppState {
 
 ### 3.1 注册
 
-全部命令在 `lib.rs:283-532` 的 `tauri::generate_handler!` 中注册，共 **234 个** handler。按领域分组：
+全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **244 个** handler。按领域分组：
 
 | 分组 | 代表命令 |
 |---|---|
@@ -56,10 +56,12 @@ pub struct AppState {
 | 模型 / 大脑 | `get_brain_config`、`save_brain_config`、`chat_with_tools`、`dev_chat_with_tools`、`generate_via_api`、`route_prompt`、`route_intent`、`free_pool_intent`、`review_code`、`generate_test_cases`、`test_brain_connection`、`fetch_gateway_models` |
 | 网页 RPA / 采集 | `mount_web_chat`、`set_web_chat_bounds`、`set_web_chat_visible`、`send_web_prompt`、`set_web_takeover`、`release_web_submit_hold`、`extract_web_dom`、`exec_webview_script`、`inject_real_paste`、`force_extract_web_code`、`spawn_rpa_probe`、`web_acquire`、`web_capabilities` |
 | 网关 | `gateway_upstreams_get/save`、`gateway_external_key_get/rotate`、`proxy_gateway_get`、`gateway_provider_health`、`remote_access_get/set` |
+| L6 循环内核 | `kernel_limits`、`kernel_set_enabled`、`kernel_ledger_recent`、`kernel_ledger_summary`（近 24h 汇总） |
+| 免费算力巡航（V9.0） | `cruise_status`、`cruise_scan_now`、`cruise_probe`、`cruise_events`、`cruise_claim`、`cruise_claim_report` |
 | 插件 / 技能 | `get_plugins`、`install_plugin_zip`、`exe_to_plugin`、`web_to_plugin`、`api_to_plugin`、`scavenge_skill`、`dsh_market_*`、`mcp_preset_*` |
 | 桌面自动化 | `computer_click`、`computer_type_text`、`computer_key_press`、`computer_key_chord`、`computer_foreground_window`、`computer_clipboard_write`、`desktop_snapshot`、`desktop_find`、`desktop_click_ref`、`desktop_type_ref` |
 | 环境 / 工具链 | `get_toolchain_status`、`install_toolchain`、`get_env_health`、`fix_all_env`、`install_missing_env` |
-| 生态 | `welfare_*`、`publish_release`、`report_issue`、`bootstrap_*`、`memory_*` |
+| 生态 | `welfare_*`、`cruise_*`（V9.0 巡航）、`publish_release`、`report_issue`、`bootstrap_*`、`memory_*` |
 | 手机 / 多端 | `remote_probe`、`remote_tunnel_start/stop/status`、`build_mobile_apk`、`adb_*` |
 
 ### 3.2 命令约定
@@ -265,6 +267,8 @@ WebToExeLhm/
 ├─ memory/                 长期记忆
 ├─ logs/                   brain.log / 构建日志
 ├─ gateway/                网关缓存
+├─ cruise_stats.json       V9.0 巡航每日统计（跨天清零）
+├─ discovered_pools.json   V9.0 雷达发现池（verified 才入模型池）
 └─ mobile/                 手机端静态页资源
 ```
 

@@ -423,6 +423,23 @@
 
   var _lastApplied = null; // 上次完整应用过的模式（去重）
   function applyHostTheme(mode) {
+    // V8.4.45：`off` = 宿主不干预站点配色。
+    // 网页只是插件，站点自己白就白、深就深；平台主题绝不能被网页牵走，
+    // 反过来我们也不再硬改站点的底色/文字色（过去那套 forcedCss + 白底根治
+    // 会把站点改成「白底浅字」看不见内容）。这里只做拆卸，不留任何注入。
+    if (mode === "off") {
+      window.__WTE_THEME_MODE__ = "off";
+      // 清掉以前记下的模式：否则下次页面加载会按旧值再强刷一遍
+      try { localStorage.removeItem(THEME_KEY); } catch (e) { /* noop */ }
+      _lastApplied = "off";
+      applyHostTheme._token = (applyHostTheme._token || 0) + 1;
+      wfTeardown();
+      var st = document.getElementById("__wte_theme");
+      if (st) st.remove();
+      var inv = document.getElementById("__wte_invert");
+      if (inv) inv.remove();
+      return;
+    }
     mode = mode === "dark" || mode === "kid" ? mode : "light";
     // 记住「宿主期望的模式」：页面跳转/迟到的桥接注入都能靠它自愈
     window.__WTE_THEME_MODE__ = mode;

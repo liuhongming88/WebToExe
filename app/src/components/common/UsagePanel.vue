@@ -196,7 +196,7 @@ onBeforeUnmount(() => {
   display: block; height: 100%; border-radius: 999px;
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s;
 }
-.up-fill.ok { background: linear-gradient(90deg, #4d8dff, #78b3ff); }
+.up-fill.ok { background: linear-gradient(90deg, var(--accent), #78b3ff); }
 .up-fill.warn { background: linear-gradient(90deg, #ffb340, #ffd08a); }
 .up-fill.over { background: linear-gradient(90deg, #ff4d4f, #ff8b8d); }
 .up-sub { margin-top: 5px; font-size: 11px; color: var(--text-muted); }
@@ -224,11 +224,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
   transition: background 0.15s, border-color 0.15s, box-shadow 0.2s;
 }
-.up-btn.ghost:hover:not(:disabled) { border-color: var(--accent); background: rgba(77, 141, 255, 0.1); }
+.up-btn.ghost:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .up-btn.ghost:disabled { opacity: 0.5; cursor: default; }
 .up-btn.go {
-  border-color: rgba(77, 141, 255, 0.55);
-  background: rgba(77, 141, 255, 0.18); color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent);
 }
-.up-btn.go:hover { background: rgba(77, 141, 255, 0.3); box-shadow: 0 0 12px rgba(77, 141, 255, 0.35); }
+.up-btn.go:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 35%, transparent); }
 </style>

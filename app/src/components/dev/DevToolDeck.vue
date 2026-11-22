@@ -437,7 +437,7 @@ onMounted(() => {
   border: 1px solid #2b3547;
   border-radius: 14px;
   background: linear-gradient(180deg, #18202c 0%, #11161e 100%);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(77, 141, 255, 0.12), 0 0 26px rgba(77, 141, 255, 0.1);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 10%, transparent);
   color: #c9d1d9;
   font-family: "Cascadia Mono", Consolas, monospace;
   animation: deck-in 0.16s ease-out;
@@ -481,7 +481,7 @@ onMounted(() => {
   cursor: pointer;
 }
 .hd-btn:hover { background: #222a39; color: #c9d1d9; }
-.hd-btn.on { background: rgba(77, 141, 255, 0.18); border-color: rgba(77, 141, 255, 0.55); color: #9ec5ff; }
+.hd-btn.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: #9ec5ff; }
 
 /* 芯片按网格排：每格等宽（minmax 104px），窗口宽了自动多列，
    不会出现「第一行 7 颗、第二行 4 颗、右边空一大块」的锯齿观感 */
@@ -624,7 +624,7 @@ onMounted(() => {
   font-size: 10.5px;
   cursor: pointer;
 }
-.mini:hover { border-color: #4d8dff; }
+.mini:hover { border-color: var(--accent); }
 
 .link {
   align-self: flex-start;

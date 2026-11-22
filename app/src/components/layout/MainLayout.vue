@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import Header from "./Header.vue";
 import TabBar from "../TabBar.vue";
 import AgentLog from "../AgentLog.vue";
 import TraceTimeline from "../trace/TraceTimeline.vue";
@@ -1354,8 +1353,8 @@ onBeforeUnmount(() => {
     <!-- V8.0 唯一一条顶栏：decorations:false 自绘标题栏（品牌 + 📱 手机直连 + - □ ×），
          📱 就在最小化按钮左边，点击直达扩展中心【手机遥控】Tab -->
     <TitleBar @open-mobile="openMobileFromTitle" />
-    <!-- 顶栏已移除：专业模式不再占用整行高度；儿童模式保留自己的极简顶栏（含退出入口） -->
-    <Header v-if="kid.enabled" />
+    <!-- 儿童模式不再额外占一条顶栏：退出入口已收进 TitleBar 的 🚀 图标，
+         全窗口只保留一条 36px 自绘标题栏，内容区最大化。 -->
     <!-- V6.0 多任务 Tab 栏：专业/开发者模式常驻；新建任务 + 仅开发者模式在栏右端显示 -->
     <TabBar v-if="!kid.enabled" />
     <div class="body" :class="{ resizing }">
@@ -1728,13 +1727,13 @@ onBeforeUnmount(() => {
   content: "";
   position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
   transform: translateX(-50%);
-  background: #4d8dff;
+  background: var(--accent);
   opacity: 0.6;
   transition: opacity 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
 }
 .split:hover::before {
   width: 2px; opacity: 1;
-  box-shadow: 0 0 8px rgba(77, 141, 255, 0.9), 0 0 2px rgba(77, 141, 255, 0.9);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 90%, transparent), 0 0 2px color-mix(in srgb, var(--accent) 90%, transparent);
 }
 /* 右分隔线的线固定在右栏左缘（覆盖上面居中定位） */
 .split.split-r::before { left: 0; transform: none; }
@@ -1752,7 +1751,7 @@ onBeforeUnmount(() => {
   width: 340px; flex-shrink: 0; min-width: 240px;
   display: flex; flex-direction: column;
   padding: 8px; background: var(--bg-base);
-  border-right: 1px solid rgba(77, 141, 255, 0.45);
+  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   overflow: hidden;
   transition: width 0.2s ease;
 }
@@ -1767,7 +1766,7 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 /* 当前已有项目：只用淡蓝底标出，不常显边框 */
-.rail-btn.new.active { background: rgba(77, 141, 255, 0.12); }
+.rail-btn.new.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 @keyframes rail-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
   50% { box-shadow: 0 0 9px 1px rgba(93, 158, 255, 0.8); border-color: rgba(93, 158, 255, 1); }
@@ -1864,7 +1863,7 @@ onBeforeUnmount(() => {
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
   flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
-  border-right: 1px solid rgba(77, 141, 255, 0.45); background: var(--bg-base);
+  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
 /* 网页容器：撑满中栏除分隔按钮外的全部空间（控制坞在 RightPanel 内部预留条里） */
@@ -1898,16 +1897,16 @@ onBeforeUnmount(() => {
 }
 .brain-grip {
   width: 42px; height: 3px; border-radius: 999px;
-  background: rgba(77, 141, 255, 0.45);
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
   transition: background 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
 }
 .brain-resize:hover .brain-grip,
 .brain-zone.brain-resizing .brain-grip {
   width: 64px;
-  background: #4d8dff;
-  box-shadow: 0 0 10px rgba(77, 141, 255, 0.9);
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 90%, transparent);
 }
-.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.5); transition: none; }
+.brain-zone.brain-resizing { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); transition: none; }
 /* 两个面板都收起时只剩需求输入栏：高度自动压在 60px，拖动条隐藏（没内容可拉高） */
 .brain-zone.brain-collapsed .brain-resize { display: none; }
 /* 只剩控制台气泡：去掉顶部拖动条留白，气泡在条内垂直居中；
@@ -1962,11 +1961,11 @@ onBeforeUnmount(() => {
   height: 40px; box-sizing: border-box;
   margin: 0 auto;
   padding: 0 5px 0 11px;
-  border: 1px solid rgba(77, 141, 255, 0.28);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   border-radius: 999px;
   background: #080a0f; /* 比思考轨迹/日志再深一档，明确「这是平台自己的控制台」 */
   font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(77, 141, 255, 0.06);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px color-mix(in srgb, var(--accent) 6%, transparent);
   transform-origin: bottom center;
   transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
@@ -1983,8 +1982,8 @@ onBeforeUnmount(() => {
 }
 /* 聚焦：整条胶囊亮一圈，提示「你可以在这儿下指令」 */
 .brain-console:focus-within {
-  border-color: rgba(77, 141, 255, 0.62);
-  box-shadow: 0 0 0 1px rgba(77, 141, 255, 0.16), 0 0 14px rgba(77, 141, 255, 0.14);
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 14px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 :global(:root[data-theme="light"]) .brain-console { background: #eef2f9; border-color: rgba(42, 109, 212, 0.28); }
 /* 装软件模式：整条胶囊点亮，提示当前输入会被当作软件名处理 */
@@ -2004,7 +2003,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
-.bc-btn:hover { border: 1px dashed var(--accent); background: rgba(77, 141, 255, 0.1); }
+.bc-btn:hover { border: 1px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .bc-btn.on {
   border: 1px solid rgba(52, 199, 123, 0.7);
   background: rgba(52, 199, 123, 0.16);
@@ -2109,20 +2108,20 @@ onBeforeUnmount(() => {
   cursor: help; user-select: none;
   transition: border-color 0.18s, background 0.18s, opacity 0.18s;
 }
-.bc-route:hover { opacity: 1; border-color: var(--accent); background: rgba(77, 141, 255, 0.14); }
+.bc-route:hover { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 /* 发送：圆形图标键（纸飞机），与左侧方形功能键形成节奏对比 */
 .bc-send {
   flex-shrink: 0; width: 30px; height: 30px;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; border: 1px solid rgba(77, 141, 255, 0.5); border-radius: 50%;
-  background: rgba(77, 141, 255, 0.16); color: #cfe0ff;
+  padding: 0; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: #cfe0ff;
   cursor: pointer;
   transition: background 0.18s, border-color 0.18s, box-shadow 0.25s, transform 0.18s;
 }
 .bc-send:hover {
-  background: rgba(77, 141, 255, 0.32);
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
   border-color: var(--accent);
-  box-shadow: 0 0 12px rgba(77, 141, 255, 0.45);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
   transform: scale(1.06);
 }
 .bc-send:active { transform: scale(0.92); }
@@ -2157,7 +2156,7 @@ onBeforeUnmount(() => {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
   max-height: 240px; overflow-y: auto;
   display: flex; flex-direction: column;
-  border: 1px solid rgba(77, 141, 255, 0.3); border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 12px;
   background: #0d1220; box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55);
   z-index: 30;
 }
@@ -2168,7 +2167,7 @@ onBeforeUnmount(() => {
   font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
 }
 .bc-mention-item + .bc-mention-item { border-top: 1px solid rgba(255, 255, 255, 0.05); }
-.bc-mention-item.active { background: rgba(77, 141, 255, 0.16); }
+.bc-mention-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .bc-mention-layer {
   flex-shrink: 0; font-size: 9px; line-height: 1.6;
   padding: 0 5px; border-radius: 4px; border: 1px solid transparent;

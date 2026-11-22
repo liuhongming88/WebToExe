@@ -822,11 +822,14 @@ fn tauri_err(e: tauri::Error) -> AppError {
     AppError::internal().with_detail(e.to_string())
 }
 
-/// 主题模式归一化：只接受 light / dark / kid（与桥接里 __WTE_APPLY_THEME__ 的取值一致）。
+/// 主题模式归一化：接受 dark / light / kid / off（与桥接里 __WTE_APPLY_THEME__ 的取值一致）。
+/// `off` = 不干预站点：网页自己白就白、深就深（V8.4.45 默认值，
+/// 见 `webtoexe.webThemeFollow` 开关，默认关闭）。
 fn normalize_theme_mode(mode: Option<&str>) -> &'static str {
     match mode {
         Some("dark") => "dark",
         Some("kid") => "kid",
+        Some("off") => "off",
         _ => "light",
     }
 }

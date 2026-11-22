@@ -13,6 +13,8 @@
 pub mod budget;
 pub mod catalog;
 pub mod circuit;
+/// V9.0 免费算力巡航引擎：失败分类 / 事件流 / 每日统计 / 全网雷达 / 发现池
+pub mod cruise;
 pub mod health;
 pub mod integrity;
 pub mod market;

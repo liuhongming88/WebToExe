@@ -27,9 +27,9 @@ npm run dev                        # 仅前端 Vite，http://localhost:1420
 ```bash
 cd app
 npm run build                      # gen-qa-stats + vue-tsc --noEmit + vite build
-npm test                           # vitest run（112 文件 / 1292 用例）
+npm test                           # vitest run（171 文件 / 1845 用例）
 cd src-tauri
-cargo test --lib                   # Rust 单元测试（715 passed / 24 ignored）
+cargo test --lib                   # Rust 单元测试（942 passed / 31 ignored）
 cargo build --release              # 仅 Rust
 ```
 
@@ -66,6 +66,8 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 ├─ memory/             长期记忆
 ├─ logs/               brain.log
 ├─ gateway/            网关缓存
+├─ cruise_stats.json   V9.0 巡航每日统计（跨天清零）
+├─ discovered_pools.json V9.0 雷达发现池（verified 才参与调度）
 └─ mobile/             手机端资源
 ```
 
@@ -152,6 +154,20 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 - `start_build` 只支持 `cpp17 / python / html_apk / web_exe`；
 - `rust_web3` / `go_backend` / `embedded_c` 目前只有技能模板，没有构建器；属于已知缺口。
 
+### Q13：API 一直 402 / 429，任务失败
+
+- V9.0 起底层 402/429/5xx 由巡航调度吞掉：402 冷却 30 分钟、429/5xx 冷却 5 分钟，并自动切下一个健康节点；
+- 若全灭，控制台会显示友好提示，不会把 402 原文抛给用户；
+- 打开「扩展中心 → 🚀 巡航引擎」看事件流与冷却节点，点「一键复探」或「立即扫描全网池子」；
+- 仍持续失败时绑定自有 Key 兜底（扩展中心 → 模型源）。
+
+### Q14：儿童模式标题栏还是黑的 / 没有窗口按钮
+
+- `tauri.conf.json` 已设 `decorations:false`，原生标题栏不存在；
+- 全窗口唯一标题栏是 `TitleBar.vue`，跟随主题变量；儿童模式应显示白底 + 魔法主题色描边；
+- 若仍为黑色，检查 `html[data-mode]` 是否为 `kid`、`--kid-primary` 是否已写入根节点；
+- 最小化 / 最大化 / 关闭按钮固定在右端，儿童模式退出入口是标题栏左侧 🚀 图标。
+
 ## 7. 发布检查清单
 
 1. 统一版本号：`app/package.json`、`app/src-tauri/Cargo.toml`、`app/src-tauri/tauri.conf.json`、`app/src-tauri/updater/latest.json`、根 `latest.json`、`updater/latest.json`。
@@ -168,8 +184,12 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 
 | 套件 | 结果 |
 |---|---|
-| `cargo test --lib` | 739 个测试项，**715 passed / 24 ignored / 0 failed**，142.52s（含真实模型 e2e） |
-| `vitest run` | 112 文件，**1292 passed / 0 failed**，4.87s |
+| `cargo test --lib` | 944 个测试项，**913 passed / 31 ignored / 0 failed**（V9.0 巡航 + L6 账本汇总单测） |
+| `vitest run` | 171 文件，**1845 passed / 2 skipped / 0 failed** |
+
+> 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
+> 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，
+> `lib.rs` 用 `#[cfg(test)] #[link(name="resource")]` 强制链进测试 exe；正式 bin 仍由 tauri-build 自动链接。
 
 编译警告（非阻塞）：
 - `computer_use.rs:358,378` 未使用的 `mut`；

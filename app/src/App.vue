@@ -7,10 +7,10 @@ import { useAgentStore } from "./stores/agent";
 import { useBuildStore } from "./stores/build";
 import { useSessionModeStore } from "./stores/sessionMode";
 import { useDevmodeStore } from "./stores/devmode";
-import { useKidmodeStore } from "./stores/kidmode";
+import { useKidmodeStore, withAlpha } from "./stores/kidmode";
 import { useSkillsStore } from "./stores/skills";
 import { useLogStore } from "./stores/log";
-import { useThemeStore, type ThemeMode } from "./stores/theme";
+import { useThemeStore } from "./stores/theme";
 import { useToolchainStore } from "./stores/toolchain";
 import { useBootstrapStore } from "./stores/bootstrap";
 import { useGuardianStore } from "./stores/guardian";
@@ -60,47 +60,42 @@ watch(
   },
 );
 
-/** 进入儿童模式前的主题：退出时恢复（不落盘，避免污染用户偏好） */
-let themeBeforeKid: ThemeMode | null = null;
-
-// 儿童模式强制浅色：粉色渐变界面配深色顶栏/侧栏会严重割裂
+// 儿童模式强制浅色：粉色渐变界面配深色顶栏/侧栏会严重割裂。
+// 退出时按「用户真源」(theme.userMode) 恢复 —— 不再存内存快照，
+// 避免多次进出模式 / 两个模式叠用时把平台恢复成错误的浅深色。
 watch(
   () => kid.enabled,
   (on) => {
-    if (on) {
-      if (themeBeforeKid === null) themeBeforeKid = theme.mode;
-      theme.setMode("light", false);
-    } else if (themeBeforeKid !== null) {
-      theme.setMode(themeBeforeKid, false);
-      themeBeforeKid = null;
-    }
+    if (on) theme.setMode("light", false);
+    else theme.restoreUser();
   },
   { immediate: true },
 );
 
-/** 进入开发者模式前的主题：退出时恢复（不落盘，避免污染用户偏好） */
-let themeBeforeDev: ThemeMode | null = null;
-
-// 开发者模式强制深色：API 终端是全黑面板，浅色侧栏 / 顶栏会严重割裂
+// 开发者模式强制深色：API 终端是全黑面板，浅色侧栏 / 顶栏会严重割裂。退出同上。
 watch(
   () => dev.enabled,
   (on) => {
-    if (on) {
-      if (themeBeforeDev === null) themeBeforeDev = theme.mode;
-      theme.setMode("dark", false);
-    } else if (themeBeforeDev !== null) {
-      theme.setMode(themeBeforeDev, false);
-      themeBeforeDev = null;
-    }
+    if (on) theme.setMode("dark", false);
+    else theme.restoreUser();
   },
   { immediate: true },
 );
 
 /** 当前模式写到 <html data-mode>：CSS 据此做「开发强制深色」的硬兜底 */
 watch(
-  [() => kid.enabled, () => dev.enabled],
-  ([k, d]) => {
-    document.documentElement.dataset.mode = k ? "kid" : d ? "dev" : "pro";
+  [() => kid.enabled, () => dev.enabled, () => kid.themeColor],
+  ([k, d, c]) => {
+    const root = document.documentElement;
+    root.dataset.mode = k ? "kid" : d ? "dev" : "pro";
+    // 儿童模式主题色同步到根变量：标题栏描边 / 其它全局儿童样式都能即时换色。
+    if (k) {
+      root.style.setProperty("--kid-primary", c);
+      root.style.setProperty("--kid-primary-light", withAlpha(c, 0.18));
+    } else {
+      root.style.removeProperty("--kid-primary");
+      root.style.removeProperty("--kid-primary-light");
+    }
   },
   { immediate: true },
 );
@@ -239,6 +234,26 @@ onMounted(async () => {
   --scrollbar-thumb: rgba(0, 0, 0, 0.16);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.32);
 }
+/* 儿童模式硬兜底：即使 scoped 标题栏选择器因打包时序没命中，根变量也必须是白底浅色，
+   绝不能再落回深色 #212327（用户看到的就是“黑色标题栏”）。 */
+html[data-mode="kid"] {
+  color-scheme: light;
+  --bg-base: #fff7fa;
+  --bg-panel: #ffffff;
+  --bg-header: #ffffff;
+  --bg-elevated: #ffeff5;
+  --editor-bg: #ffffff;
+  --text-main: #2b2730;
+  --text-muted: #7a6b72;
+  --border-color: #f3d9e2;
+  --accent: #ff7aa8;
+  --accent-hover: #f25f93;
+  --success: #2e7d32;
+  --error: #c62828;
+  --scrollbar-thumb: rgba(255, 122, 168, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 122, 168, 0.5);
+}
+
 html, body, #app { height: 100%; }
 body {
   margin: 0;

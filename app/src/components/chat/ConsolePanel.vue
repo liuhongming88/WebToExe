@@ -197,7 +197,7 @@ watch(
 .row { display: flex; gap: 6px; align-items: flex-start; padding: 1px 0; }
 .t { flex-shrink: 0; color: var(--text-muted); user-select: none; }
 .tag { flex-shrink: 0; font-weight: 600; }
-.tag.user { color: #6ea8fe; }
+.tag.user { color: var(--accent); }
 .tag.agent { color: #4ec9b0; }
 .tag.web { color: #dcdcaa; }
 .tag.build { color: #c586c0; }
@@ -238,7 +238,7 @@ watch(
   transition: all 0.15s;
 }
 .reinject-btn:hover {
-  color: var(--accent, #6ea8fe); border-color: var(--accent, #6ea8fe);
+  color: var(--accent); border-color: var(--accent);
   background: rgba(110,168,254,0.1);
 }
 .head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }

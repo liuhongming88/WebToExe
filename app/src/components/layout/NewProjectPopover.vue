@@ -230,9 +230,9 @@ async function submit() {
   gap: 8px;
   padding: 14px 16px 12px;
   background: var(--bg-panel);
-  border: 1px solid rgba(77, 141, 255, 0.45);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(77, 141, 255, 0.12) inset;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent) inset;
   color: var(--text-main);
   animation: np-in 0.16s ease;
 }
@@ -281,7 +281,7 @@ async function submit() {
 }
 .np-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(77, 141, 255, 0.16);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .np-input-invalid {
   border-color: #f87171;
@@ -306,7 +306,7 @@ async function submit() {
 .np-tpl-item.active {
   border-style: solid;
   border-color: var(--accent);
-  background: rgba(77, 141, 255, 0.1);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .np-tpl-icon { font-size: 15px; flex-shrink: 0; }
 .np-tpl-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }

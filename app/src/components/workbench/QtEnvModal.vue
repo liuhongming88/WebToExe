@@ -118,5 +118,5 @@ async function saveAndRebuild() {
 .qm-err { font-size: 12px; color: #ff9c9c; }
 .qm-footer { display: flex; justify-content: flex-end; gap: 10px; }
 .btn.primary { border-color: var(--accent); color: var(--accent); }
-.btn.primary:hover:not(:disabled) { background: rgba(110, 168, 254, 0.14); }
+.btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 </style>

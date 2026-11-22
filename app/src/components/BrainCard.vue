@@ -911,20 +911,20 @@ select.input { font-family: inherit; }
   border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 10px;
   background: var(--bg-base); transition: border-color 0.15s ease;
 }
-.prov-item.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(110, 168, 254, 0.22); }
+.prov-item.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
 .prov-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .prov-name { flex: 0 1 220px; font-family: inherit; }
 .prov-tag {
   font-size: 10px; padding: 2px 8px; border-radius: 20px;
   background: var(--bg-panel); color: var(--text-muted); flex-shrink: 0;
 }
-.prov-item.active .prov-tag { background: rgba(110, 168, 254, 0.15); color: var(--accent); }
+.prov-item.active .prov-tag { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 /* 预置 vs 自定义区分 */
 .prov-item.preset { background: var(--bg-panel, #232323); opacity: 0.9; }
-.prov-item.custom { background: linear-gradient(180deg, rgba(110, 168, 254, 0.06), transparent); border-color: rgba(110, 168, 254, 0.3); }
+.prov-item.custom { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, transparent), transparent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .prov-type { font-size: 10px; padding: 1px 7px; border-radius: 10px; flex-shrink: 0; }
 .tag-preset { background: rgba(128, 128, 128, 0.18); color: #9a9a9a; border: 1px solid rgba(128, 128, 128, 0.25); }
-.tag-custom { background: rgba(110, 168, 254, 0.12); color: var(--accent); border: 1px solid rgba(110, 168, 254, 0.3); }
+.tag-custom { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
 /* 删除按钮红色 */
 .mini.danger { color: #ff8a8a; border-color: rgba(255, 100, 100, 0.35); background: rgba(255, 80, 80, 0.08); }
 .mini.danger:hover:not(:disabled) { background: rgba(255, 80, 80, 0.18); color: #ff6b6b; border-color: rgba(255, 100, 100, 0.55); }
@@ -933,8 +933,8 @@ select.input { font-family: inherit; }
 .free-pool-hint {
   font-size: 11.5px; color: var(--accent); line-height: 1.6;
   padding: 6px 10px; border-radius: 6px;
-  background: rgba(110, 168, 254, 0.08);
-  border: 1px solid rgba(110, 168, 254, 0.2);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .key-line { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .key-line .input { flex: 1; min-width: 0; }

@@ -132,8 +132,8 @@ async function resolve(approve: boolean) {
   max-height: calc(86vh / var(--ui-scale, 1)); overflow: auto;
   padding: 18px 20px 14px;
   border-radius: 14px;
-  border: 1px solid rgba(77, 141, 255, 0.55);
-  border-left: 4px solid #4d8dff;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-left: 4px solid var(--accent);
   background: #14161c;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
   animation: sgPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
@@ -152,8 +152,8 @@ async function resolve(approve: boolean) {
   display: flex; flex-direction: column; gap: 4px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(77, 141, 255, 0.28);
-  background: rgba(77, 141, 255, 0.08);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .sg-desc-label { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.4px; }
 .sg-desc-text { font-size: 13px; line-height: 1.6; color: var(--text-main); word-break: break-word; }
@@ -172,8 +172,8 @@ async function resolve(approve: boolean) {
 }
 .sg-btn.deny:hover { border-color: #ff4d4f; background: rgba(255, 77, 79, 0.1); }
 .sg-btn.allow {
-  border-color: rgba(77, 141, 255, 0.65);
-  background: rgba(77, 141, 255, 0.2);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: #cfe0ff;
 }
 .sg-btn.allow:hover:not(:disabled) { filter: brightness(1.15); }

@@ -91,12 +91,19 @@ fn pool_slot() -> &'static RwLock<Arc<Vec<ModelEntry>>> {
     POOL.get_or_init(|| RwLock::new(Arc::new(build_pool())))
 }
 
-/// 构建一次完整模型池（内置 seed + 外部渠道 overlay）。
+/// 构建一次完整模型池（内置 seed + 外部渠道 overlay + 巡航发现池）。
 fn build_pool() -> Vec<ModelEntry> {
     let mut pool = builtin_seed();
     match load_upstreams() {
         Some(ext) => overlay(&mut pool, ext),
         None => eprintln!("[gateway-rust] upstreams.json 未找到或解析失败，使用内置免费池（28 款）"),
+    }
+    // V9.0 巡航引擎：把雷达发现并探活通过的免费节点并入池（priority=6，兜底不抢内置）。
+    // id 前缀 disc- 保证不与内置/用户节点碰撞，直接 append 即可。
+    let discovered = crate::gateway::cruise::discovered_model_entries();
+    if !discovered.is_empty() {
+        eprintln!("[cruise] 并入 {} 个雷达发现池节点", discovered.len());
+        pool.extend(discovered);
     }
     pool
 }

@@ -104,7 +104,7 @@ async function onLanguageChange(e: Event): Promise<void> {
   padding: 7px 34px 7px 10px; border: none; background: transparent;
   color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.req-head:hover { background: rgba(77, 141, 255, 0.07); }
+.req-head:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .req-badge {
   flex-shrink: 0; padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 700; line-height: 1.5;
@@ -136,8 +136,8 @@ async function onLanguageChange(e: Event): Promise<void> {
 .req-meta { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   padding: 2px 8px; border-radius: 6px; font-size: 11px;
-  color: var(--text-main); background: rgba(77, 141, 255, 0.12);
-  border: 1px solid rgba(77, 141, 255, 0.24);
+  color: var(--text-main); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
 }
 /* 语言防呆下拉：可点选纠正，改后立即重置流水线重编译 */
 .lang-chip {

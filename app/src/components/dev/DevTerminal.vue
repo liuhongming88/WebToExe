@@ -1233,7 +1233,7 @@ onUnmounted(() => {
   overflow: hidden;
   background: #0d1117; color: #c9d1d9;
   font-family: "Cascadia Mono", Consolas, monospace;
-  box-shadow: inset 0 0 0 1px rgba(77, 141, 255, 0.12), inset 0 0 40px rgba(77, 141, 255, 0.05);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), inset 0 0 40px color-mix(in srgb, var(--accent) 5%, transparent);
 }
 .dev-head {
   position: relative;
@@ -1243,7 +1243,7 @@ onUnmounted(() => {
 /* 顶栏底部一条极细的发光分隔线（青色渐变，两端淡出） */
 .dev-head::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(77, 141, 255, 0.55), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 55%, transparent), transparent);
   pointer-events: none;
 }
 /* macOS 风格三色小圆点 */
@@ -1277,7 +1277,7 @@ onUnmounted(() => {
   border: 1px solid #263043; border-radius: 8px; cursor: pointer;
   background: #131a26; color: #8ab4f8;
 }
-.dots-btn:hover, .dots-btn.open { border-color: #4d8dff; color: #4d8dff; }
+.dots-btn:hover, .dots-btn.open { border-color: var(--accent); color: var(--accent); }
 .dots-btn.busy { cursor: wait; }
 .dots-btn .spinner {
   width: 12px; height: 12px; border-radius: 50%;
@@ -1318,13 +1318,13 @@ onUnmounted(() => {
 }
 /* 语义分色：说明 = 蓝 / 聊天正文 = 白 / 代码 = 绿（代码走 accent，默认护眼绿） */
 .ln.sys { color: #79a9e6; font-size: 11.5px; }
-.ln.req { color: #4d8dff; font-weight: 700; }
+.ln.req { color: var(--accent); font-weight: 700; }
 .ln.stream { color: #e6edf3; }
 .ln.ok { color: #3fb950; }
 /* 自动降级提示：黄字，不当作错误打断用户 */
 .ln.warn { color: #d6a23a; }
 .ln.err { color: #ff6b6b; }
-.cursor { color: #4d8dff; }
+.cursor { color: var(--accent); }
 
 /* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */
 .md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
@@ -1357,14 +1357,14 @@ onUnmounted(() => {
 .md :deep(.file-link) {
   display: inline-flex; align-items: baseline; gap: 3px;
   padding: 0 6px; margin: 0 2px; border-radius: 6px;
-  border: 1px solid rgba(77, 141, 255, 0.35);
-  background: rgba(77, 141, 255, 0.12);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: #79c0ff; text-decoration: none; word-break: break-all;
   cursor: pointer;
 }
 .md :deep(.file-link:hover) {
-  background: rgba(77, 141, 255, 0.26);
-  border-color: #4d8dff; color: #fff;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: var(--accent); color: #fff;
 }
 .md :deep(.file-link .fl-ico) { font-size: 11px; }
 /* 图片路径点击后就地展开的缩略图；再点缩略图进全屏 Lightbox */
@@ -1554,15 +1554,15 @@ onUnmounted(() => {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.04),
     0 10px 30px rgba(0, 0, 0, 0.45),
-    0 0 22px rgba(77, 141, 255, 0.07);
+    0 0 22px color-mix(in srgb, var(--accent) 7%, transparent);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .composer:focus-within {
-  border-color: #4d8dff;
+  border-color: var(--accent);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 10px 30px rgba(0, 0, 0, 0.5),
-    0 0 28px rgba(77, 141, 255, 0.24);
+    0 0 28px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 .composer.busy { border-color: #2b3a52; }
 /* —— 分析上下文胶囊：输入框上方一行，可移除 / 可一键分析 —— */
@@ -1573,8 +1573,8 @@ onUnmounted(() => {
 .ctx-pill {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   padding: 3px 6px 3px 8px; border-radius: 999px;
-  border: 1px solid rgba(77, 141, 255, 0.38);
-  background: rgba(77, 141, 255, 0.1);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   font-size: 11.5px; color: #cfe0ff;
 }
 .ctx-ico { font-size: 12px; line-height: 1; }
@@ -1588,7 +1588,7 @@ onUnmounted(() => {
 .ctx-thumb {
   width: 16px; height: 16px; flex-shrink: 0;
   border-radius: 4px; object-fit: cover;
-  border: 1px solid rgba(77, 141, 255, 0.45);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .ctx-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-run {
@@ -1714,7 +1714,7 @@ onUnmounted(() => {
   border-radius: 5px; border: 1px solid #263043;
   background: #0f141c; color: #c9d1d9; outline: none; font-family: inherit;
 }
-.pop.skill-pop .skill-search input:focus { border-color: #4d8dff; }
+.pop.skill-pop .skill-search input:focus { border-color: var(--accent); }
 .pop.skill-pop .skill-clear {
   flex-shrink: 0; width: 22px; height: 22px; border: none; border-radius: 4px;
   background: transparent; color: #6e7d91; font-size: 12px; cursor: pointer;
@@ -1734,7 +1734,7 @@ onUnmounted(() => {
   font-family: inherit;
 }
 .pop-item:hover { background: #222a39; color: #fff; }
-.pop-item.active { background: rgba(77, 141, 255, 0.14); color: #8ab4f8; }
+.pop-item.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: #8ab4f8; }
 .pop-item.danger { color: #d98c8c; }
 .pop-item.danger:hover { background: rgba(255, 90, 90, 0.1); color: #ff9d9d; }
 .pop-item.danger.danger-on {
@@ -1746,9 +1746,9 @@ onUnmounted(() => {
   margin-top: 14px;
   padding: 14px 16px;
   border-radius: 12px;
-  border: 1px solid rgba(77, 141, 255, 0.35);
-  background: linear-gradient(180deg, rgba(77, 141, 255, 0.08), rgba(13, 17, 23, 0.9));
-  box-shadow: 0 0 24px rgba(77, 141, 255, 0.12);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 8%, transparent), rgba(13, 17, 23, 0.9));
+  box-shadow: 0 0 24px color-mix(in srgb, var(--accent) 12%, transparent);
   animation: ask-in 0.18s ease-out;
 }
 @keyframes ask-in {
@@ -1762,15 +1762,15 @@ onUnmounted(() => {
 .ask-badge {
   font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
   padding: 2px 8px; border-radius: 6px;
-  background: rgba(77, 141, 255, 0.18); color: #8ab4f8;
-  border: 1px solid rgba(77, 141, 255, 0.3);
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: #8ab4f8;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .ask-skip {
   font-size: 11.5px; padding: 2px 10px; border-radius: 6px; cursor: pointer;
   border: 1px solid #2b3547; background: transparent; color: #8b98ab;
   font-family: inherit;
 }
-.ask-skip:hover { color: #c9d1d9; border-color: #4d6bfe; }
+.ask-skip:hover { color: #c9d1d9; border-color: var(--accent); }
 .ask-q {
   margin: 4px 0 12px;
   font-size: 13px; line-height: 1.65; color: #e6edf3;
@@ -1787,7 +1787,7 @@ onUnmounted(() => {
   transition: border-color 0.12s, background 0.12s, transform 0.12s;
 }
 .ask-opt:hover {
-  border-color: #4d8dff; background: #222a39; transform: translateY(-1px); color: #fff;
+  border-color: var(--accent); background: #222a39; transform: translateY(-1px); color: #fff;
 }
 .ask-free {
   display: flex; gap: 8px;
@@ -1798,10 +1798,10 @@ onUnmounted(() => {
   color: #e6edf3; font-family: inherit; font-size: 12.5px; line-height: 1.5;
 }
 .ask-input::placeholder { color: #6b7a90; }
-.ask-input:focus { outline: none; border-color: #4d8dff; }
+.ask-input:focus { outline: none; border-color: var(--accent); }
 .ask-submit {
   flex-shrink: 0; padding: 0 16px; border-radius: 8px; cursor: pointer;
-  border: 1px solid #4d8dff; background: #4d8dff; color: #fff;
+  border: 1px solid var(--accent); background: var(--accent); color: #fff;
   font-family: inherit; font-size: 12.5px; font-weight: 600;
 }
 .ask-submit:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -1815,14 +1815,14 @@ onUnmounted(() => {
   font-family: inherit; font-size: 12.5px;
 }
 .queue-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.queue-btn:not(:disabled):hover { border-color: #4d8dff; color: #fff; }
+.queue-btn:not(:disabled):hover { border-color: var(--accent); color: #fff; }
 .send.stop { background: #e5484d; border-color: #e5484d; }
 .send.stop:hover { background: #f2555a; }
 .queue-hint { display: flex; justify-content: center; margin-bottom: 8px; }
 .resume-btn {
   padding: 5px 14px; border-radius: 999px; cursor: pointer;
-  border: 1px solid rgba(77, 141, 255, 0.45); background: rgba(77, 141, 255, 0.12);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: #8ab4f8; font-family: inherit; font-size: 12px;
 }
-.resume-btn:hover { background: rgba(77, 141, 255, 0.22); color: #fff; }
+.resume-btn:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); color: #fff; }
 </style>

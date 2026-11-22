@@ -198,15 +198,15 @@ async function restoreSites() {
   cursor: pointer;
 }
 .sp-item:hover { background: var(--bg-panel); }
-.sp-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
-.sp-item.custom { background: rgba(110, 168, 254, 0.05); }
+.sp-item.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.sp-item.custom { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .sp-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sp-tag {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 8px;
   font-size: 10px;
-  background: rgba(110, 168, 254, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
 .sp-del {
@@ -241,7 +241,7 @@ async function restoreSites() {
   padding: 6px 10px;
   border: 1px solid var(--border-color);
   border-radius: 5px;
-  background: rgba(110, 168, 254, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
   font-size: 12px;
   white-space: nowrap;

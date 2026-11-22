@@ -84,6 +84,20 @@ pub fn kernel_set_enabled(enabled: bool) -> Result<KernelLimits, String> {
     Ok(kernel_limits())
 }
 
+/// 账本汇总：默认最近 24 小时，用于 L6 面板展示真实消耗（任务数/Token/金额）。
+#[tauri::command]
+pub fn kernel_ledger_summary(
+    hours: Option<u32>,
+) -> crate::kernel::ledger::LedgerSummary {
+    let Some(path) = crate::kernel::config::ledger_path() else {
+        return crate::kernel::ledger::LedgerSummary::default();
+    };
+    let h = hours.unwrap_or(24).clamp(1, 24 * 30) as u64;
+    let now = crate::kernel::ledger::TaskRecord::now_ts();
+    let since = now.saturating_sub(h * 3600);
+    crate::kernel::ledger::TaskLedger::new(path).summary_since(since)
+}
+
 /// 读账本最近 N 条（默认 5，封顶 30）。文件不存在返回空数组，不报错。
 #[tauri::command]
 pub fn kernel_ledger_recent(limit: Option<u32>) -> Vec<crate::kernel::ledger::TaskRecord> {

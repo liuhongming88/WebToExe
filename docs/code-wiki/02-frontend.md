@@ -12,7 +12,7 @@ index.html
 - `main.ts:1-10`：`createApp(App).use(pinia).use(router).mount("#app")`。
 - `App.vue:42`：`theme.init()` 在 setup 阶段同步执行，避免首帧闪白。
 - `App.vue:49-54`：监听 `theme.mode`，同步中栏网页主题（覆盖所有切换入口）。
-- `App.vue:60-99`：儿童模式强制浅色、开发者模式强制深色；退出时恢复进入前的主题。
+- `App.vue`：儿童模式强制浅色、开发者模式强制深色；退出时恢复进入前的主题；儿童主题色同步写入根 CSS 变量 `--kid-primary`（标题栏描边即时换色）。
 - `App.vue:107-125`：双 `requestAnimationFrame` + 400ms 兜底，通知后端 `app_front_ready` 显示窗口。
 - `App.vue:138-161`：`build.bind()` / `toolchain.bind()` / `agent.bind()` / `crashCopilot.bind()` 注册事件监听；加载 bootstrap 配置、守护 Agent、长期记忆。
 
@@ -33,7 +33,8 @@ index.html
 入口：`components/layout/MainLayout.vue`（模板从 `1119` 行开始）。
 
 ```
-TitleBar（原生标题栏区域）
+TitleBar（全窗口唯一 36px 自绘标题栏：logo + 运行时版本 chip + 儿童🚀退出 + 手机 + 最小化/最大化/关闭）
+（原生装饰已由 tauri.conf.json `decorations:false` 关闭）
 ┌──────────┬────────────────────────────────┬──────────────────────┐
 │ 侧边 rail │ 中栏                            │ 右栏                  │
 │ 品牌/项目 │ 儿童：KidHome                   │ AgentLog（执行日志）  │
@@ -43,14 +44,14 @@ TitleBar（原生标题栏区域）
 └──────────┴────────────────────────────────┴──────────────────────┘
 ```
 
-- `MainLayout.vue:1146-1210`：左侧 rail（品牌、项目列表、新建项目、扩展中心、设置）。
-- `MainLayout.vue:1236-1245`：中栏按模式切换 `KidHome` / `DevTerminal` / `RightPanel`。
-- `MainLayout.vue:1403-1423`：右栏日志、轨迹、代码预览、产物面板；分隔线双击展开/隐藏（`layout` store）。
+- `MainLayout.vue`：左侧 rail（品牌、项目列表、新建项目、扩展中心、设置）。
+- `MainLayout.vue`：中栏按模式切换 `KidHome` / `DevTerminal` / `RightPanel`；儿童模式不再额外渲染 `Header` 顶栏，退出入口收进 `TitleBar` 的 🚀 图标。
+- `MainLayout.vue`：右栏日志、轨迹、代码预览、产物面板；分隔线双击展开/隐藏（`layout` store）。
 - 浮层统一在根部：`ToastHost`、`SecurityGate`、`AutoScavengeBubble`、`UiClonerModal`、`FilePreviewHost`。
 
-## 4. Pinia stores（66 个）分组
+## 4. Pinia stores（79 个）分组
 
-> 只列职责与关键入口，不逐一展开 66 个文件。核心 10 个在下一节单独说明。
+> 只列职责与关键入口，不逐一展开 79 个文件。核心 10 个在下一节单独说明。
 
 ### 4.1 任务编排 / Agent
 
@@ -109,6 +110,8 @@ TitleBar（原生标题栏区域）
 | `pluginStore.ts` / `discover.ts` / `autoScavenge.ts` | 插件管理、技能发现、自动吞噬黄卡 |
 | `providerHealth.ts` / `usage.ts` / `modelStats` | 网关健康度、用量、模型统计 |
 | `tokenWelfare.ts` | Token 福利雷达与领取 |
+| `cruise.ts` | V9.0 免费算力巡航控制台状态：5s 轮询、扫描、探活、自动领取 |
+| `theme.ts` / `kidmode.ts` | 深浅主题、界面缩放、强调色；儿童模式主题色与技能锁定 |
 | `security.ts` | 前端风险提示与二次确认（不是硬拦截） |
 | `trace.ts` | 执行轨迹事件与摘要 |
 | `toast.ts` / `layout.ts` / `theme.ts` / `log.ts` | 全局 UI 状态 |
@@ -266,6 +269,15 @@ MCP 意图短路 → 研究型需求走 researchLane
 - 导入时把人设压缩到约 200-400 字，只保留「定位 + 擅长场景 + 工作方式」，避免撑爆网页首轮单条协议预算；名称含空格 / `·` / 括号时额外生成可被 `@` 解析的别名。
 - 团队页 L2 增加搜索框，可按名称 / 职责 / 垂类过滤 135 位专家（6 内置 + 129 导入）。
 
+### 5.13 `cruise.ts` + `CruiseConsole.vue` — V9.0 极客白嫖控制台
+
+- `useCruiseStore`：`startPolling()` 打开面板时每 5s 拉 `cruise_status`，卸载即 `stopPolling()`，不常驻。
+- 指标：`poolsFound` / `quotaYuan` / `switchovers` / `healthy/degraded` / `discovered`。
+- 动作：`scanNow(force)`、`probeAll()`、`probeNode(id)`、`claim(url, tokenId)`。
+- `claim()` 调 `cruise_claim` 注入网页 AI Webview 的领取脚本；后端回传 `imported` 时表示已自动合成 API 配置。
+- `CruiseConsole.vue` 位于扩展中心「🚀 巡航引擎」Tab（`ExtensionHub.vue`），包含指标卡、自动领取条、事件流、冷却节点列表。
+- 详细设计见 [11 免费算力巡航引擎](11-free-compute-cruise-engine.md)。
+
 ## 6. IPC 封装
 
 `app/src/api/invoke.ts`：
@@ -279,7 +291,7 @@ MCP 意图短路 → 研究型需求走 researchLane
 
 ## 7. 测试
 
-- 目录：`app/tests/`，112 个文件，**1292 个用例全部通过**。
+- 目录：`app/tests/`，**171 个文件 / 1845 个用例**（`gen-qa-stats` 口径）。
 - 覆盖重点：
   - 意图识别与需求契约：`requirement.spec.ts`、`intent-contract.spec.ts`；
   - 工具循环与权限：`tool-loop.spec.ts`、`permission-gate.spec.ts`；

@@ -39,6 +39,21 @@ pub struct TaskRecord {
     pub ok: bool,
     /// 停止原因：finished / budgetExhausted / giveUp / canceled / error
     pub stop_reason: String,
+    /// 该任务执行时 L6 预算内核是否开启。关闭时账本仍然记录（只统计不判停），
+    /// 这个字段用于区分「记账模式」和「强制预算模式」，旧账本缺省为 false。
+    #[serde(default)]
+    pub l6_enabled: bool,
+}
+
+/// 账本汇总（用于 L6 面板的近 N 小时 / 今日消耗展示）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerSummary {
+    pub tasks: u64,
+    pub ok_tasks: u64,
+    pub rounds: u64,
+    pub tokens: u64,
+    pub cost_cents: u64,
 }
 
 impl TaskRecord {
@@ -80,6 +95,25 @@ impl TaskLedger {
         f.write_all(b"\n")?;
         drop(f);
         self.maybe_rotate()
+    }
+
+    /// 汇总 `since_ts`（Unix 秒）之后的记录：任务数 / 成功数 / 轮次 / Token / 金额。
+    /// 用于 L6 面板展示「近 24 小时消耗」，不依赖数据库。
+    pub fn summary_since(&self, since_ts: u64) -> LedgerSummary {
+        let mut s = LedgerSummary::default();
+        for rec in self.read_all() {
+            if rec.ts < since_ts {
+                continue;
+            }
+            s.tasks = s.tasks.saturating_add(1);
+            if rec.ok {
+                s.ok_tasks = s.ok_tasks.saturating_add(1);
+            }
+            s.rounds = s.rounds.saturating_add(rec.rounds as u64);
+            s.tokens = s.tokens.saturating_add(rec.tokens);
+            s.cost_cents = s.cost_cents.saturating_add(rec.cost_cents);
+        }
+        s
     }
 
     /// 读取全部记录（坏行跳过，不影响其它记录）。滚动重写也复用它。
@@ -180,6 +214,7 @@ mod tests {
             cost_cents: 0,
             ok,
             stop_reason: if ok { "finished" } else { "giveUp" }.into(),
+            l6_enabled: false,
         }
     }
 
@@ -192,6 +227,22 @@ mod tests {
         let recent = l.recent(2);
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[1].task_id, "c");
+        let _ = fs::remove_file(l.path());
+    }
+
+    #[test]
+    fn summary_aggregates_since_timestamp() {
+        let l = temp_ledger("summary");
+        l.append(&rec("a", "low", true)).unwrap();
+        l.append(&rec("b", "low", false)).unwrap();
+        let s = l.summary_since(0);
+        assert_eq!(s.tasks, 2);
+        assert_eq!(s.ok_tasks, 1);
+        assert_eq!(s.rounds, 6);
+        assert_eq!(s.tokens, 2000);
+        // 未来时间点：不应统计到任何旧记录
+        let empty = l.summary_since(TaskRecord::now_ts() + 10);
+        assert_eq!(empty.tasks, 0);
         let _ = fs::remove_file(l.path());
     }
 

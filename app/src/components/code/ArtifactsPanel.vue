@@ -447,10 +447,10 @@ onMounted(() => {
 .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .icon-btn.run { color: #4ec9b0; border-color: rgba(78, 201, 176, 0.55); }
 .icon-btn.run:hover:not(:disabled) { background: #4ec9b0; border-color: #4ec9b0; color: #fff; }
-.icon-btn.pub { border-color: rgba(77, 141, 255, 0.55); }
-.icon-btn.pub:hover:not(:disabled) { background: #4d8dff; border-color: #4d8dff; color: #fff; }
+.icon-btn.pub { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.icon-btn.pub:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
 .icon-btn.view { color: #79c0ff; border-color: rgba(121, 192, 255, 0.55); }
-.icon-btn.view:hover:not(:disabled) { background: #4d8dff; border-color: #4d8dff; color: #fff; }
+.icon-btn.view:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
 /* 图片产物悬停缩略图：固定定位浮在列表外，不撑开左栏 */
 .art-thumb {
   position: fixed; z-index: 960; pointer-events: none;

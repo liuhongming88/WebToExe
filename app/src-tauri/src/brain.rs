@@ -2643,6 +2643,10 @@ where
     let mut kdrv: Option<crate::kernel::Driver> =
         kcfg.enabled
             .then(|| crate::kernel::Driver::new(kcfg.limits, kcfg.reflect, cancel.clone()));
+    // 账本计量器：**即使 L6 关闭也持续记账**（只统计、不判停）。
+    // 这是「预算关着、账本永远空」的根因修复：L6 开关只控制“是否强制执行预算/反思”，
+    // 不应该控制“是否留下消耗记录”。上游回传 usage 时照记 Token/金额。
+    let mut meter = crate::kernel::budget::TaskBudget::new(kcfg.limits);
     // —— L6 经济路由：任务难度打分 → 三档模型（Cheap/Mid/Strong）——
     // 本地零成本，不调模型；Strong 在未授权付费时被 tier_for 压回 Mid（付费红线）。
     // 当前档位用于记账与日志归因，并随反射阶梯升档（升档同样走付费红线）。
@@ -2665,6 +2669,15 @@ where
     // V6.8 感知动作连读护栏：连续读同一目标超上限即熔断（防只看不改的死循环）
     let mut read_guard = crate::orchestrator::ReadGuard::new(3);
 
+    // L6 开启时：首轮也要走轮前判停，否则账本轮次会少 1（首轮在 loop 外调用模型）。
+    if let Some(d) = kdrv.as_mut() {
+        if let Err(sig) = d.begin_round() {
+            ledger_write(&ledger, &kcfg, req, root, false, sig.reason.as_str());
+            return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
+        }
+        ledger_note(&ledger, ktier, Some(d.snapshot()));
+    }
+
     // —— 首轮：主脑拿到需求，返回 write_file / apply_patch / finish ——
     // 状态注入（防呆护栏）：把项目根 root 传给 call_brain，空项目时在 user prompt 最前面注入状态标记。
     let mut text = {
@@ -2678,7 +2691,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+        kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
         t
     };
 
@@ -2808,7 +2821,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -2861,7 +2874,7 @@ where
                 &mut on_event,
             )
             .await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -2913,7 +2926,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -3032,7 +3045,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -3068,7 +3081,7 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
-            kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
         }
@@ -3219,7 +3232,7 @@ where
             &mut on_event,
         )
         .await?;
-        kernel_charge(&mut kdrv, usage, &kcfg, req, root, ktier, &ledger)?;
+        kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
         text = t;
     }
 }
@@ -3248,6 +3261,7 @@ fn escalation_hint_for(
 /// 关掉 L6（`kdrv = None`）时直接放行，逐字保持旧行为。
 fn kernel_charge(
     kdrv: &mut Option<crate::kernel::Driver>,
+    meter: &mut crate::kernel::budget::TaskBudget,
     usage: Option<crate::kernel::budget::Usage>,
     kcfg: &crate::kernel::config::KernelConfig,
     req: &str,
@@ -3255,18 +3269,25 @@ fn kernel_charge(
     tier: crate::route::complexity::ModelTier,
     ledger: &LedgerCell,
 ) -> Result<(), AppError> {
-    let Some(d) = kdrv.as_mut() else {
-        return Ok(());
-    };
-    let Some(sig) = d.on_usage(usage) else {
-        // 正常记账：把最新快照留在落账口，供后续任意分支（含失败）使用
+    if let Some(d) = kdrv.as_mut() {
+        // L6 开启：轮次由 begin_round 计，这里只记 usage + 判停
+        let Some(sig) = d.on_usage(usage) else {
+            ledger_note(ledger, tier, Some(d.snapshot()));
+            return Ok(());
+        };
+        diag(&format!("[l6] 停止：{}", sig.message));
         ledger_note(ledger, tier, Some(d.snapshot()));
-        return Ok(());
-    };
-    diag(&format!("[l6] 停止：{}", sig.message));
-    ledger_note(ledger, tier, Some(d.snapshot()));
-    ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
-    Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message))
+        ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
+        return Err(AppError::new("ORCH_L6_BUDGET_EXHAUSTED", sig.message));
+    }
+
+    // L6 关闭：仍然持续记账（只统计，不判停）。轮次 = 实际模型调用次数。
+    let _ = meter.tick_round();
+    if let Some(u) = usage {
+        let _ = meter.charge(u);
+    }
+    ledger_note(ledger, tier, Some(meter.snapshot()));
+    Ok(())
 }
 
 /// 唯一落账口的状态：档位 + 最后一次预算快照 + 本任务是否已落账。
@@ -3375,9 +3396,8 @@ fn record_kernel_ledger_at(
     stop_reason: &str,
     tier: crate::route::complexity::ModelTier,
 ) {
-    if !cfg.enabled {
-        return;
-    }
+    // 注意：这里**不再** `if !cfg.enabled { return }`。
+    // L6 开关只控制是否强制预算/反思，不控制是否记账；否则默认关闭时账本永远是空的。
     let ctx = crate::route::complexity::RouteContext {
         needs_build: true,
         ..Default::default()
@@ -3399,6 +3419,7 @@ fn record_kernel_ledger_at(
         cost_cents: s.map(|x| x.spent.cost_cents).unwrap_or(0),
         ok,
         stop_reason: stop_reason.to_string(),
+        l6_enabled: cfg.enabled,
     };
     match crate::kernel::ledger::TaskLedger::new(path.to_path_buf()).append(&rec) {
         Ok(()) => {}
@@ -6127,6 +6148,50 @@ mod tests {
         assert_eq!(v["tokens"], 2000, "tokens 必须带真实快照: {v}");
         assert_eq!(v["taskId"], "task_root_0001");
         assert_eq!(v["tier"], "strong");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// L6 默认关闭时也必须在账本留痕：开关只控制“强制预算/反思”，不控制记账。
+    #[test]
+    fn ledger_records_even_when_l6_disabled() {
+        let dir = tempdir();
+        let path = dir.join("tasks.jsonl");
+        let cfg = crate::kernel::config::KernelConfig::default();
+        assert!(!cfg.enabled, "默认必须是关闭，避免意外启用预算判停");
+        let root = dir.join("task_root_disabled");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let snap = crate::kernel::budget::BudgetSnapshot {
+            limits: crate::kernel::budget::BudgetLimits::default(),
+            spent: crate::kernel::budget::BudgetSpent {
+                tokens_in: 300,
+                tokens_out: 200,
+                rounds: 1,
+                wall_ms: 1_000,
+                cost_cents: 0,
+            },
+            ratio: 0.001,
+            exhausted: None,
+        };
+        let cell = ledger_cell();
+        ledger_note(&cell, crate::route::complexity::ModelTier::Cheap, Some(snap));
+        ledger_write_to(
+            &path,
+            &cell,
+            &cfg,
+            "做一个计算器",
+            &root,
+            true,
+            "finished",
+        );
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 1, "L6 关闭也必须落一行，实际: {text}");
+        let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["tokens"], 500, "关闭态也必须记真实 usage: {v}");
+        assert_eq!(v["l6Enabled"], false);
+        assert_eq!(v["tier"], "cheap");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

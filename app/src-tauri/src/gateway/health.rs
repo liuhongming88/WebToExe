@@ -23,6 +23,8 @@ use serde::Serialize;
 
 /// 5xx / 429 / 连接失败触发的降级冷却时长（用户要求 5 分钟）。
 pub const DEGRADE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+/// 402 / 响应体额度错误的长冷却：欠费不会 5 分钟自愈，冷却 30 分钟避免反复锤死节点。
+pub const COOLDOWN_LONG: Duration = Duration::from_secs(30 * 60);
 /// 延迟 EMA 平滑系数（越大越跟随新采样）。
 const LATENCY_EMA_ALPHA: f64 = 0.4;
 /// 延迟惩罚上限（ms），防止极慢渠道分数无限负。
@@ -199,13 +201,31 @@ impl ProviderHealthPool {
         s.last_error = Some(err.to_string());
         s.last_update = Some(now);
         s.update_latency(latency_ms);
+        // V9.0 巡航引擎：402（欠费）/ 408（超时）也纳入冷却；402 走长冷却（欠费不会 5 分钟自愈）。
         let trigger = match status {
-            Some(c) => c >= 500 || c == 429,
+            Some(c) => c >= 500 || c == 429 || c == 402 || c == 408,
             None => true,
         };
+        let cooldown = match status {
+            Some(402) => COOLDOWN_LONG,
+            _ => DEGRADE_COOLDOWN,
+        };
         if trigger {
-            s.degraded_until = Some(now + DEGRADE_COOLDOWN);
+            s.degraded_until = Some(now + cooldown);
         }
+    }
+
+    /// 响应体额度错误（HTTP 200 但 body 喊欠费/余额不足）→ 长冷却，同 402 处置。
+    /// 用于兜底那些返回 200 却在 SSE 首帧里塞 `insufficient_quota` 的免费代理。
+    pub fn note_quota_error(&self, key: &str, latency_ms: u64, err: &str) {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let s = states.entry(key.to_string()).or_default();
+        s.total = s.total.saturating_add(1);
+        s.last_error = Some(err.to_string());
+        s.last_update = Some(now);
+        s.update_latency(latency_ms);
+        s.degraded_until = Some(now + COOLDOWN_LONG);
     }
 
     /// 全量渠道快照（结合 catalog：展示每个免费渠道的通断状态，含从未请求的）。
@@ -359,6 +379,22 @@ mod tests {
         let pool = ProviderHealthPool::new();
         pool.note_failure("ovh-y", Some(400), 50, "bad request");
         assert!(pool.is_available("ovh-y"), "4xx(非429) 不应降级");
+    }
+
+    #[test]
+    fn failure_402_degrades_long_cruise() {
+        // V9.0 巡航引擎：402（欠费）必须立即冷却，否则会被反复重试锤死
+        let pool = ProviderHealthPool::new();
+        pool.note_failure("openrouter-x", Some(402), 60, "insufficient_quota");
+        assert!(!pool.is_available("openrouter-x"), "402 应降级冷却");
+    }
+
+    #[test]
+    fn quota_error_in_body_degrades_long() {
+        // 200 但响应体喊欠费 → note_quota_error 长冷却
+        let pool = ProviderHealthPool::new();
+        pool.note_quota_error("disc-x", 90, "data: {\"error\":{\"code\":\"insufficient_quota\"}}");
+        assert!(!pool.is_available("disc-x"), "响应体额度错误应降级");
     }
 
     #[test]

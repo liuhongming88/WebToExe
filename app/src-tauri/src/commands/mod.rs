@@ -7,6 +7,8 @@ pub mod brain;
 pub mod build;
 pub mod ccache;
 pub mod ccache_policy;
+/// V9.0 免费算力巡航引擎命令层（状态/扫描/探活/事件/自动领取）
+pub mod cruise;
 pub mod computer_use;
 pub mod computer_use_os;
 pub mod computer_use_probe;

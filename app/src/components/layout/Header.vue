@@ -120,7 +120,7 @@ function resetWorkspace() {
   font-weight: 800;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  background: linear-gradient(135deg, #ff8fb5, #a78bfa 55%, #6ea8fe);
+  background: linear-gradient(135deg, #ff8fb5, #a78bfa 55%, var(--accent));
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -142,7 +142,7 @@ function resetWorkspace() {
 .mode-chip:hover {
   color: var(--text-main);
   border-color: var(--accent);
-  background: rgba(77, 141, 255, 0.1);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 /* 总控徽标：金色胶囊，busy 时呼吸脉冲 */
 .orch-pill {

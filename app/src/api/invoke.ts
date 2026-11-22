@@ -339,6 +339,39 @@ export interface WelfareRadarDto {
   elapsedMs: number;
 }
 
+/** V9.0 免费算力巡航引擎 · 事件（冷却/切换/搜寻/领取/全灭/复探） */
+export interface CruiseEventDto {
+  ts: number;
+  kind: string;
+  node: string;
+  detail: string;
+}
+/** V9.0 巡航每日统计账本（跨天自动清零） */
+export interface CruiseStatsDto {
+  date: string;
+  pools_found: number;
+  pools_verified: number;
+  quota_claimed_yuan: number;
+  switchovers: number;
+  coolings: number;
+  claims_attempted: number;
+  claims_succeeded: number;
+  last_scan_at: string;
+}
+/** V9.0 巡航引擎实时状态 */
+export interface CruiseStatusDto {
+  engine_online: boolean;
+  stats?: CruiseStatsDto;
+  healthy: number;
+  degraded: number;
+  total: number;
+  discovered: number;
+  discovered_total: number;
+  seconds_since_last_scan: number;
+  scan_allowed: boolean;
+  events: CruiseEventDto[];
+}
+
 /** prompts.chat 提示词单条命中（V8.0 生态王牌） */
 export interface PromptHit {
   id: string;
@@ -1852,8 +1885,18 @@ export const api = {
         costCents: number;
         ok: boolean;
         stopReason: string;
+        l6Enabled?: boolean;
       }>
     >("kernel_ledger_recent", { limit }),
+  /** 账本汇总（默认最近 24 小时）：任务数 / 成功数 / 轮次 / Token / 金额（分） */
+  kernelLedgerSummary: (hours = 24) =>
+    invoke<{
+      tasks: number;
+      okTasks: number;
+      rounds: number;
+      tokens: number;
+      costCents: number;
+    }>("kernel_ledger_summary", { hours }),
   /** V9.0 圆桌讨论日志落盘：追加一条结构化 JSONL（失败静默，不影响辩论主流程） */
   debateLogAppend: (record: {
     source: string;
@@ -2056,7 +2099,7 @@ export const api = {
     y: number,
     width: number,
     height: number,
-    themeMode?: "dark" | "light" | "kid",
+    themeMode?: "dark" | "light" | "kid" | "off",
     visible?: boolean,
   ) =>
     invoke<{ ok: boolean; existed: boolean; siteId: string; url: string }>("mount_web_chat", {
@@ -2368,6 +2411,32 @@ export const api = {
   /** 📡 Token 雷达（隐藏彩蛋）：抓白名单厂商官方页 → 本地免费池 LLM 提取 JSON →
    *  落盘 free_tokens.json → 合并回活动列表。安全红线：不抓 AIHOT；节流 300s。 */
   welfareRadar: () => invoke<WelfareRadarDto>("welfare_radar"),
+  /** 🚀 V9.0 免费算力巡航引擎：实时状态（统计 + 健康/冷却节点 + 事件流） */
+  cruiseStatus: () => invoke<CruiseStatusDto>("cruise_status"),
+  /** 🚀 立即触发全网雷达扫描（GitHub/Gitee free-api → 解析 README → 探活入池），5 分钟节流 */
+  cruiseScanNow: (force?: boolean) =>
+    invoke<{
+      ok: boolean;
+      rate_limited?: boolean;
+      retry_after_secs?: number;
+      report?: { repos_scanned: number; new_found: number; new_verified: number };
+    }>("cruise_scan_now", { force: force ?? false }),
+  /** 🚀 手动探活冷却节点（传 id 探单个，不传复探全部发现池节点） */
+  cruiseProbe: (node?: string) =>
+    invoke<{ ok: boolean; recovered: number | boolean }>("cruise_probe", { node: node ?? null }),
+  /** 🚀 拉取最近事件流（控制台实时滚动） */
+  cruiseEvents: (limit?: number) =>
+    invoke<{ events: CruiseEventDto[] }>("cruise_events", { limit: limit ?? 40 }),
+  /** 🚀 自动领取福利：在网页 AI Webview 注入通用点击脚本，结果异步回传事件流 */
+  cruiseClaim: (url?: string, selectorHint?: string, tokenId?: string) =>
+    invoke<{
+      ok: boolean;
+      mounted?: boolean;
+      pending?: boolean;
+      hint?: string;
+      error?: string;
+      imported?: string | null;
+    }>("cruise_claim", { url: url ?? null, selector_hint: selectorHint ?? null, token_id: tokenId ?? null }),
   /** 用户画像持久化：首次安装 Onboarding 问答采集（年纪/身份/用途/平台偏好），
    *  落盘 %APPDATA%/WebToExeLhm/profile.json，重启不丢。 */
   profileLoad: () => invoke<UserProfile>("profile_load"),

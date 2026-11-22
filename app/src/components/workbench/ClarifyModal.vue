@@ -232,7 +232,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   border: 1px solid #35373c; background: transparent; color: #9b9b9b;
   font-size: 18px; line-height: 1;
 }
-.close:hover { color: #fff; border-color: #4d6bfe; }
+.close:hover { color: #fff; border-color: var(--accent); }
 
 .req {
   display: flex; align-items: baseline; gap: 10px;
@@ -264,7 +264,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, transform 0.15s;
 }
-.card:hover { border-color: #4d6bfe; background: #262a31; transform: translateY(-2px); }
+.card:hover { border-color: var(--accent); background: #262a31; transform: translateY(-2px); }
 .icon { font-size: 26px; line-height: 1; }
 .title { font-size: 15px; font-weight: 650; }
 .desc { font-size: 11.5px; line-height: 1.5; color: #a8a8a6; }
@@ -277,10 +277,10 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   border-radius: 8px; border: 1px solid #2e3036; background: #101114; color: #e8e8e6;
 }
 .free-input::placeholder { color: #6b6b6b; }
-.free-input:focus { outline: none; border-color: #4d6bfe; }
+.free-input:focus { outline: none; border-color: var(--accent); }
 .free-btn {
   flex-shrink: 0; padding: 0 16px; border-radius: 8px; cursor: pointer;
-  border: 1px solid #4d6bfe; background: #4d6bfe; color: #fff; font-size: 13px; font-weight: 600;
+  border: 1px solid var(--accent); background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
 }
 .free-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .free-btn:not(:disabled):hover { background: #5d7bff; }

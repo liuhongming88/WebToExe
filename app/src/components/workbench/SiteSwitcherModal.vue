@@ -114,7 +114,7 @@ async function retry() {
   border: 1px solid #35373c; background: transparent; color: #9b9b9b;
   font-size: 18px; line-height: 1;
 }
-.close:hover { color: #fff; border-color: #4d6bfe; }
+.close:hover { color: #fff; border-color: var(--accent); }
 
 .grid {
   display: grid;
@@ -142,8 +142,8 @@ async function retry() {
   white-space: normal;
   transition: border-color 0.15s, background 0.15s, transform 0.15s;
 }
-.card:hover { border-color: #4d6bfe; background: #262a31; transform: translateY(-1px); }
-.card.active { border-color: #4d6bfe; background: #23283a; }
+.card:hover { border-color: var(--accent); background: #262a31; transform: translateY(-1px); }
+.card.active { border-color: var(--accent); background: #23283a; }
 .card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .name { font-size: 14px; font-weight: 650; }
 .cat {
@@ -152,7 +152,7 @@ async function retry() {
   padding: 2px 8px;
   border-radius: 10px;
   color: #aebaff;
-  background: rgba(77, 107, 254, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .desc { margin: 9px 0 8px; font-size: 12px; line-height: 1.6; color: #b4b4b4; min-height: 38px; }
 .voice-tag {
@@ -191,7 +191,7 @@ async function retry() {
   margin-top: 10px; padding: 6px 12px; border-radius: 4px; cursor: pointer;
   border: 1px solid #35373c; background: #212327; color: #e8e8e6; font-size: 12px;
 }
-.retry:hover { border-color: #4d6bfe; }
+.retry:hover { border-color: var(--accent); }
 .foot { margin: 16px 0 0; font-size: 11px; line-height: 1.6; color: #757575; }
 .foot code { color: #aebaff; font-family: Consolas, monospace; }
 </style>

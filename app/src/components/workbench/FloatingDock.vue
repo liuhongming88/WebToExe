@@ -903,7 +903,7 @@ onUnmounted(() => {
   animation: wte-breathe 1.8s ease-in-out infinite;
 }
 .dk-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.dk-btn.open { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
+.dk-btn.open { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 /* 呼吸灯：悬停时边框与光晕亮度缓慢脉动，如呼吸 */
 @keyframes wte-breathe {
   0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
@@ -972,7 +972,7 @@ onUnmounted(() => {
   border: none; border-radius: 5px; background: transparent; color: var(--text-main); cursor: pointer;
 }
 .dk-pop-item:hover { background: var(--bg-panel); }
-.dk-pop-item.active { background: rgba(110, 168, 254, 0.14); color: var(--accent); }
+.dk-pop-item.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 /* 站点列表 / 一键添加网页的样式已随功能搬到 SiteManager.vue（那份自带样式，不在这里留空壳） */
 .dk-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
 /* 二级展开项（分任务 / 接口注入的子列表）与空态、元信息 */

@@ -13,8 +13,18 @@ import { useThemeStore } from "./theme";
 import { useKidmodeStore } from "./kidmode";
 import { useDevmodeStore } from "./devmode";
 
-/** 网页主题模式（与桥接 __WTE_APPLY_THEME__ 的取值一致） */
-export type WebThemeMode = "dark" | "light" | "kid";
+/** 网页主题模式（与桥接 __WTE_APPLY_THEME__ 的取值一致）。off = 不干预站点配色 */
+export type WebThemeMode = "dark" | "light" | "kid" | "off";
+
+/** 「网页跟随平台深色」开关（默认关：网页是插件，用它自己的配色） */
+const LS_WEB_THEME_FOLLOW = "webtoexe.webThemeFollow";
+function readWebThemeFollow(): boolean {
+  try {
+    return localStorage.getItem(LS_WEB_THEME_FOLLOW) === "1";
+  } catch {
+    return false;
+  }
+}
 
 /** 右栏容器（由 RightPanel 挂载时注册） */
 let host: HTMLElement | null = null;
@@ -251,6 +261,12 @@ export const useWebchatStore = defineStore("webchat", {
     /** 发送节奏（已固化「正常」，仅用于挂载后向网页桥接下发一次） */
     /** 截图转代码上传中（左侧工具栏按钮据此禁用防连点） */
     shotBusy: false,
+    /**
+     * 网页是否跟随平台深/浅色（默认 false）。
+     * false 时我们给网页下发 `off`：不注入任何配色、不点站点主题按钮，
+     * 站点自己白就白、深就深 —— 也绝不会反过来牵动平台主题。
+     */
+    webThemeFollow: readWebThemeFollow(),
   }),
   getters: {
     currentSiteInfo(state): WebSiteInfo | null {
@@ -708,7 +724,7 @@ export const useWebchatStore = defineStore("webchat", {
             r.y,
             r.width,
             r.height,
-            this.hostThemeMode(),
+            this.themeModeForMount(),
             this.gateVisible,
           );
           this.mounted = true;
@@ -761,7 +777,7 @@ export const useWebchatStore = defineStore("webchat", {
       const r = await this.waitMountRect();
       if (!host || !r) return null;
       try {
-        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.hostThemeMode(), this.gateVisible);
+        await api.mountWebChat(siteId, r.x, r.y, r.width, r.height, this.themeModeForMount(), this.gateVisible);
         this.mounted = true;
         lastSent = null;
         await this.applyVisibility();
@@ -889,6 +905,8 @@ export const useWebchatStore = defineStore("webchat", {
      * 宿主「实际渲染」的主题模式。
      * 开发者模式由 CSS 硬兜底成深色（theme.mode 可能仍是 light）、儿童模式强制浅色，
      * 都不能只看 theme.isDark，否则平台深色、网页白底。
+     * 注意：只有在用户显式打开「网页跟随平台深色」时这个值才会被推给网页；
+     * 默认 `off`——网页是插件，它自己白就白、深就深，平台配色不被它牵走。
      */
     hostThemeMode(): WebThemeMode {
       const kid = useKidmodeStore();
@@ -898,14 +916,34 @@ export const useWebchatStore = defineStore("webchat", {
       return theme.isDark || dev.enabled ? "dark" : "light";
     },
 
+    /** 挂载 / 切站时真正下发给网页的模式：跟随开关关着就发 off（不干预站点） */
+    themeModeForMount(): WebThemeMode {
+      return this.webThemeFollow ? this.hostThemeMode() : "off";
+    },
+
+    /** 开关「网页跟随平台深色」：默认关，关掉立刻把站点恢复成它自己的配色 */
+    async setWebThemeFollow(on: boolean) {
+      this.webThemeFollow = on;
+      try {
+        localStorage.setItem(LS_WEB_THEME_FOLLOW, on ? "1" : "0");
+      } catch {
+        /* 本地存储不可用：本次仍生效 */
+      }
+      await this.applyWebTheme();
+      void import("./memory").then((m) =>
+        m.useMemoryStore().rememberPref("ui.webThemeFollow", on ? "网页跟随平台" : "网页用自己配色"),
+      );
+    },
+
     /**
      * 把主题推给中间网页（真正的 CSS/自愈逻辑在 web_ai_bridge.js）：
      * 桥接已落地就立即应用，否则在页面内轮询等待（30s），覆盖最晚一轮兜底注入。
      * 主题切换 / 站点切换 / attach 成功后都应该调用。
+     * 跟随开关关闭时下发 `off`：桥接只做拆卸，绝不改站点配色。
      */
     async applyWebTheme(modeOverride?: WebThemeMode) {
       if (!this.mounted) return;
-      const mode = modeOverride ?? this.hostThemeMode();
+      const mode = this.webThemeFollow ? (modeOverride ?? this.hostThemeMode()) : "off";
       // 桥接可能还没落地（千问等站点的兜底注入要 2.5s 以上），这里轮询等它出现再推；
       // 轮询窗口必须覆盖最晚一轮注入（12.5s），30s 留足余量。
       const script = `

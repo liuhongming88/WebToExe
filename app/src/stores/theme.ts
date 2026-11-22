@@ -130,6 +130,13 @@ function applyAccent(key: AccentKey) {
 export const useThemeStore = defineStore("theme", {
   state: () => ({
     mode: readStored() as ThemeMode,
+    /**
+     * 用户自己选的主题（真源，落 localStorage）。
+     * 儿童模式 / 开发者模式的「强制深浅」只改 mode，不动 userMode；
+     * 退出时 restoreUser() 按这里恢复 —— 不再用内存快照，
+     * 避免多次进出模式后把平台恢复成错误的浅/深色。
+     */
+    userMode: readStored() as ThemeMode,
     /** 界面缩放：1 = 100%，设置页「界面字号」可调，持久化到 localStorage */
     uiScale: readStoredScale(),
     /** 主题色（强调色）：客户在设置里自选，重启仍生效 */
@@ -201,6 +208,8 @@ export const useThemeStore = defineStore("theme", {
       if (this.mode === mode) return;
       this.mode = mode;
       if (persist) {
+        // 用户手动切主题才算「真源」：模式强制切换（persist=false）不写这里
+        this.userMode = mode;
         try {
           localStorage.setItem(STORAGE_KEY, mode);
         } catch {
@@ -212,6 +221,14 @@ export const useThemeStore = defineStore("theme", {
         );
       }
       apply(mode);
+    },
+    /**
+     * 退出「模式强制深浅」（儿童/开发者）时恢复用户自己的主题。
+     * 真源是 userMode（来自 localStorage），不是某次进入模式时的内存快照：
+     * 多次进出模式、或两个模式叠用，也不会把平台恢复成错误的浅/深色。
+     */
+    restoreUser() {
+      if (this.mode !== this.userMode) this.setMode(this.userMode, false);
     },
   },
 });

@@ -35,6 +35,14 @@ mod workspace;
 #[cfg(test)]
 mod test_guard;
 
+// 测试 harness 必须带 Windows 应用清单（comctl32 v6）：tauri 依赖导入 TaskDialogIndirect，
+// 而 System32 的 comctl32 v5 不导出该符号。缺失清单会让测试 exe 在加载阶段报
+// STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)。resource.lib 由 tauri-build 生成，
+// 这里只在 test 配置强制整包链接，避免污染正式 bin（bin 已由 tauri-build 自动链接）。
+#[cfg(all(test, target_os = "windows"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
@@ -354,6 +362,7 @@ pub fn run() {
             // L6 开关与账本（设置页「循环内核」卡片用）
             commands::kernel::kernel_set_enabled,
             commands::kernel::kernel_ledger_recent,
+            commands::kernel::kernel_ledger_summary,
             // V9.0 圆桌讨论日志落盘：审查员/主脑/判负 三条发言结构化追加 JSONL。
             commands::debate::debate_log_append,
             commands::build::get_build_output,
@@ -593,6 +602,13 @@ pub fn run() {
             commands::welfare::welfare_sync,
             commands::welfare::welfare_verify,
             commands::welfare::welfare_radar,
+            // V9.0 免费算力巡航引擎：状态/雷达扫描/手动探活/事件流/自动领取
+            commands::cruise::cruise_status,
+            commands::cruise::cruise_scan_now,
+            commands::cruise::cruise_probe,
+            commands::cruise::cruise_events,
+            commands::cruise::cruise_claim,
+            commands::cruise::cruise_claim_report,
             // 用户画像持久化（首次安装 Onboarding 问答 → 针对性检测 + 默认推荐）
             commands::profile::profile_load,
             commands::profile::profile_save,
@@ -685,6 +701,8 @@ pub fn run() {
                 });
                 // 插件市场真实轮询：定期拉 Gitee manifest.json 刷新内存缓存（与网关同生共死）
                 gateway::market::spawn_poller();
+                // V9.0 免费算力巡航引擎：后台拉起 6h 全网雷达 + 3min 冷却节点复探
+                gateway::cruise::spawn_cruise();
             }
 
             // 联邦自愈下行（P3）：启动后异步拉取 reports-index.json → minisign 验签 →

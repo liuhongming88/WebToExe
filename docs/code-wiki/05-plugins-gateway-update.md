@@ -59,6 +59,7 @@ start_server(port, max_port)
 - 内置 **28 款免费模型** seed（`builtin_seed()`），按 `source` 决定鉴权方式与优先级：
   - `ovh` priority 1 < `kilo` 2 < `pollinations` 3 < 其它 4；
 - 用户私有渠道来自 `providers.json`，`channel_id` 非空即视为私有；
+- V9.0 巡航发现池（`discovered_pools.json` 中 `verified=true`）以 `source="discovered"`、`priority=6` 追加在后，不抢内置池主调度位；
 - `interleave_candidates()`：跨 source 混合，避免单一 source 抖动全灭。
 
 `gateway/upstream.rs`：
@@ -74,6 +75,9 @@ auto/fast 候选链
 
 - 首字超时：普通 `FIRST_TOKEN_TIMEOUT`，fast 更短；
 - 成功记延迟 EMA + 健康缓存；失败按状态码决定是否降级 5 分钟；
+- V9.0：402 / 响应体额度错误 → 30 分钟长冷却；429/408/5xx/连接失败 → 5 分钟；4xx 配置错误不冷却；
+- V9.0：首帧若为 `insufficient_quota` 等额度错误，HTTP 200 也直接换下一个节点；
+- 两轮全灭返回友好提示（不透出底层 402/429），并由巡航引擎记 `exhausted` 事件；
 - 私有节点再多也给免费池留至少一次兜底机会（`upstream.rs:247-254`）。
 
 ### 1.5 健康 / 熔断 / 限流 / 配额 / 厂商预算
@@ -97,6 +101,21 @@ auto/fast 候选链
 - 配置文件只存 `apiKeyRef`，明文不进磁盘、不进日志；
 - 统一算力调度台只显示节点名称与健康度，不显示 endpoint / Key；
 - 修改密钥通过节点旁齿轮跳回极客保险箱。
+
+### 1.7 V9.0 免费算力巡航引擎
+
+`gateway/cruise.rs` + `commands/cruise.rs` + `components/hub/CruiseConsole.vue`：
+
+| 能力 | 实现 |
+|---|---|
+| 后台雷达 | `spawn_cruise()`：启动 90s 后首次，之后每 6h；GitHub/Gitee 搜 `free-api` / `llm-proxy` → README 解析 → `/v1/models` 探活 → `discovered_pools.json` → `reload_pool()` |
+| 冷却复探 | 每 3min 对 `source=discovered` 的 degraded 节点探活，通则 `note_success` 恢复调度 |
+| 失败分类 | `FailureKind::{Cooldown{long}, NoRetry, Transient}`；402 长冷却、429/5xx 短冷却、4xx 不惩罚 |
+| 自动领取 | `cruise_claim` 向 web-chat Webview 注入点击脚本；`cruise_claim_report` 回传额度；暴露 BaseURL/Key 时 `import_claimed_pool` 探活并 DPAPI 加密入池 |
+| 统计/事件 | `cruise_stats.json` 每日账本（跨天清零）+ 200 条环形事件流 |
+| 控制台 | 扩展中心「🚀 巡航引擎」Tab：今日新池 / 已领额度 / 健康节点 / 事件流 / 冷却节点 / 一键复探 / 一键领取 |
+
+完整设计、边界与测试见 [11 免费算力巡航引擎](11-free-compute-cruise-engine.md)。
 
 ## 2. 多端协同（WebSocket）
 

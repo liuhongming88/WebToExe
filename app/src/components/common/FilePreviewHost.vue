@@ -142,7 +142,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   border: 1px solid var(--border-color, #2a3240);
   background: var(--bg-panel, #151a22); color: var(--text-main, #e6edf3);
 }
-.fp-btn:hover { border-color: var(--accent, #4d8dff); color: var(--accent, #4d8dff); }
+.fp-btn:hover { border-color: var(--accent); color: var(--accent); }
 .fp-close { width: 28px; padding: 5px 0; text-align: center; }
 .fp-close:hover { border-color: #ff6b6b; color: #ff6b6b; }
 .fp-body {
@@ -177,8 +177,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .fp-hint.err { color: #ff9c9c; }
 .fp-open {
   display: block; margin-top: 10px; cursor: pointer;
-  padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent, #4d8dff);
-  background: var(--accent, #4d8dff); color: #fff; font-size: 12.5px;
+  padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent);
+  background: var(--accent); color: #fff; font-size: 12.5px;
 }
 .fp-open:hover { filter: brightness(1.08); }
 .fp-trunc {

@@ -11,8 +11,18 @@ interface LedgerRow {
   tier: string;
   rounds: number;
   tokens: number;
+  costCents: number;
   ok: boolean;
   stopReason: string;
+  l6Enabled?: boolean;
+}
+
+interface LedgerSummary {
+  tasks: number;
+  okTasks: number;
+  rounds: number;
+  tokens: number;
+  costCents: number;
 }
 
 const enabled = ref(false);
@@ -21,6 +31,7 @@ const frontMaxTurns = ref(6);
 const configPath = ref("");
 const ledgerPath = ref("");
 const rows = ref<LedgerRow[]>([]);
+const summary = ref<LedgerSummary>({ tasks: 0, okTasks: 0, rounds: 0, tokens: 0, costCents: 0 });
 const busy = ref(false);
 const msg = ref("");
 const msgErr = ref(false);
@@ -43,6 +54,8 @@ async function refresh() {
     ledgerPath.value = l.ledgerPath ?? "";
     const ledger = await api.kernelLedgerRecent(5);
     rows.value = Array.isArray(ledger) ? ledger : [];
+    const s = await api.kernelLedgerSummary(24);
+    if (s && typeof s === "object") summary.value = s;
   } catch (e) {
     msg.value = errMsg(e);
     msgErr.value = true;
@@ -97,7 +110,7 @@ onMounted(refresh);
 
     <div class="hint">
       主脑自愈轮次上限 <b>{{ maxRounds }}</b> 轮 · 前端工具循环 <b>{{ frontMaxTurns }}</b> 轮。
-      关闭时保持旧口径（8 轮 + 同错 2 次熔断），开启后按预算判停、按阶梯升级，预算花完或需要拍板才上报。
+      关闭时仍会持续记账（只统计、不判停）；开启后按预算判停、按阶梯升级，预算花完或需要拍板才上报。
     </div>
     <div class="hint mono">配置：{{ configPath || "（未定位到 %APPDATA%）" }}</div>
 
@@ -108,23 +121,38 @@ onMounted(refresh);
     </div>
     <div v-if="msg" class="hint" :class="{ err: msgErr }">{{ msg }}</div>
 
-    <div class="ledger-head">最近任务账本 <span class="mono">{{ ledgerPath ? "tasks.jsonl" : "" }}</span></div>
-    <div v-if="!rows.length" class="hint">暂无记录（开关打开后每完成/上报一次任务会写一条）。</div>
+    <div class="ledger-head">近 24 小时消耗 <span class="mono">{{ ledgerPath ? "tasks.jsonl" : "" }}</span></div>
+    <div class="summary">
+      <div class="sum-item"><b>{{ summary.tasks }}</b><span>任务</span></div>
+      <div class="sum-item"><b>{{ summary.okTasks }}</b><span>成功</span></div>
+      <div class="sum-item"><b>{{ summary.rounds }}</b><span>轮次</span></div>
+      <div class="sum-item"><b>{{ summary.tokens }}</b><span>Tokens</span></div>
+      <div class="sum-item"><b>{{ (summary.costCents / 100).toFixed(2) }}</b><span>元</span></div>
+    </div>
+
+    <div v-if="!rows.length" class="hint">
+      暂无记录：每个任务结束/上报都会写一条；L6 关闭时也会记账，只是不做预算判停。
+    </div>
     <table v-else class="ledger">
       <thead>
-        <tr><th>时间</th><th>难度</th><th>轮次</th><th>结果</th></tr>
+        <tr><th>时间</th><th>难度</th><th>轮次</th><th>Tokens</th><th>金额</th><th>结果</th></tr>
       </thead>
       <tbody>
         <tr v-for="(r, i) in rows" :key="i">
           <td>{{ timeText(r.ts) }}</td>
           <td>{{ r.score }} · {{ r.bucket }}</td>
           <td>{{ r.rounds }}</td>
-          <td :class="r.ok ? 'ok' : 'bad'">{{ stopLabel[r.stopReason] ?? r.stopReason }}</td>
+          <td>{{ r.tokens }}</td>
+          <td>{{ ((r.costCents ?? 0) / 100).toFixed(2) }} 元</td>
+          <td :class="r.ok ? 'ok' : 'bad'">
+            {{ stopLabel[r.stopReason] ?? r.stopReason }}
+            <span v-if="!r.l6Enabled" class="tag">仅记账</span>
+          </td>
         </tr>
       </tbody>
     </table>
     <div class="hint">
-      已知边界：主脑调用暂不透传 usage，Token 维度暂不生效（账本里 tokens 记 0）；轮次 / 墙钟 / 金额三维已生效。
+      Token 维度取决于上游是否回传 usage；网页 AI 通道不返回 usage 时记 0，但轮次/金额仍按本地口径记账。
     </div>
   </div>
 </template>
@@ -144,6 +172,21 @@ onMounted(refresh);
 .btn.primary { background: #2f6fed; border-color: #2f6fed; }
 .btn:disabled { opacity: 0.6; cursor: default; }
 .ledger-head { margin-top: 16px; font-size: 12px; font-weight: 600; color: var(--text-main); }
+.summary {
+  margin-top: 8px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px;
+}
+.sum-item {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 8px 4px; border-radius: 8px; background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+}
+.sum-item b { font-size: 15px; color: var(--text-main); font-variant-numeric: tabular-nums; }
+.sum-item span { font-size: 10.5px; color: var(--text-muted); }
+.tag {
+  margin-left: 6px; padding: 1px 5px; border-radius: 4px;
+  font-size: 10px; color: var(--text-muted); background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+}
 .ledger { margin-top: 8px; width: 100%; border-collapse: collapse; font-size: 12px; }
 .ledger th { text-align: left; font-weight: 500; color: #8fa0c0; padding: 6px 8px; border-bottom: 1px solid var(--border-color); }
 .ledger td { padding: 6px 8px; border-bottom: 1px dashed var(--border-color); color: #b9c2d8; }

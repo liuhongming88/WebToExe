@@ -21,12 +21,19 @@
  */
 import { onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getVersion } from "@tauri-apps/api/app";
+import { useKidmodeStore } from "../../stores/kidmode";
+import { useDevmodeStore } from "../../stores/devmode";
 
 const emit = defineEmits<{ "open-mobile": [] }>();
+const kid = useKidmodeStore();
+const dev = useDevmodeStore();
 
 const win = getCurrentWindow();
 /** 最大化态：用于切换「最大化 □ / 还原 ❐」图标 */
 const maximized = ref(false);
+/** 运行时版本号：让用户一眼区分“跑的是不是最新包”，避免旧 exe 背锅。 */
+const version = ref("");
 let unlisten: (() => void) | null = null;
 
 async function syncMaximized() {
@@ -39,6 +46,11 @@ async function syncMaximized() {
 
 onMounted(async () => {
   await syncMaximized();
+  try {
+    version.value = await getVersion();
+  } catch {
+    /* 浏览器预览/权限缺失时不显示版本，不影响标题栏 */
+  }
   try {
     unlisten = await win.onResized(() => void syncMaximized());
   } catch {
@@ -78,6 +90,12 @@ async function closeWin() {
     /* 忽略 */
   }
 }
+
+/** 儿童模式唯一退出入口（图标不写中文，避免标题栏出现文字堆叠）。 */
+async function exitKid() {
+  await kid.set(false);
+  if (!dev.enabled) dev.setEnabled(true);
+}
 </script>
 
 <template>
@@ -89,9 +107,23 @@ async function closeWin() {
     <div class="tb-brand">
       <span class="tb-logo" aria-hidden="true">W</span>
       <span class="tb-name">WebToExeLhm</span>
+      <span v-if="version && !kid.enabled" class="tb-ver">v{{ version }}</span>
     </div>
 
     <div class="tb-spacer"></div>
+
+    <!-- 儿童模式：唯一退出入口（🚀 回开发者终端），不再额外占一条 48px 顶栏 -->
+    <button
+      v-if="kid.enabled"
+      class="tb-exit"
+      type="button"
+      title="回到开发者终端"
+      aria-label="回到开发者终端"
+      @click.stop="exitKid"
+      @mousedown.stop
+    >
+      🚀
+    </button>
 
     <!-- 右：📱 手机直连（紧贴最小化按钮左侧）→ 扩展中心【手机遥控】Tab -->
     <button
@@ -124,8 +156,9 @@ async function closeWin() {
         <path d="M2.5 2.5V0.5h7v7h-2" />
       </svg>
     </button>
-    <button class="tb-ctl close" type="button" title="关闭" aria-label="关闭" @click.stop="closeWin" @mousedown.stop>
-      <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.1">
+    <!-- 关闭按钮：常驻右端，带独立描边和悬停红底，避免“找不到关闭按钮” -->
+    <button class="tb-ctl close" type="button" title="关闭窗口" aria-label="关闭窗口" @click.stop="closeWin" @mousedown.stop>
+      <svg viewBox="0 0 10 10" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35">
         <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" />
       </svg>
     </button>
@@ -141,10 +174,17 @@ async function closeWin() {
   align-items: center;
   height: 36px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #171a22, #12141b);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  /* 不依赖 color-mix：老 WebView2 不支持时会让 background 整条失效，露出窗口黑底。
+     深色模式用深蓝灰渐变 + 顶部主题色细线，浅色/儿童模式由下面规则覆盖成白底。 */
+  background: linear-gradient(180deg, #252b38, var(--bg-header));
+  border-top: 2px solid var(--accent);
+  border-bottom: 1px solid var(--border-color);
+  box-sizing: border-box;
+  color: var(--text-main);
   user-select: none;
   -webkit-user-select: none;
+  position: relative;
+  z-index: 10000;
 }
 
 /* ---- 左：品牌 ---- */
@@ -165,14 +205,42 @@ async function closeWin() {
   font-size: 10px;
   font-weight: 700;
   color: #0b0d12;
-  background: linear-gradient(135deg, #23d5d5, #4f8ef7);
+  background: linear-gradient(135deg, var(--accent, #23d5d5), #4f8ef7);
   box-shadow: 0 0 8px rgba(35, 213, 213, 0.35);
 }
 .tb-name {
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.2px;
-  color: #cfd8e6;
+  color: var(--text-main);
+}
+.tb-ver {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+}
+/* 儿童模式退出入口：只放图标，标题栏不出现中文字符堆叠 */
+.tb-exit {
+  width: 30px;
+  height: 26px;
+  margin-right: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all .15s ease;
+}
+.tb-exit:hover {
+  border-color: var(--kid-primary, #FFB6C1);
+  background: var(--kid-primary-light, rgba(255, 182, 193, 0.18));
+  transform: translateY(-1px);
 }
 
 /* 中间可拖拽空白 */
@@ -193,7 +261,7 @@ async function closeWin() {
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: #8aa0c0;
+  color: var(--text-muted);
   cursor: pointer;
   transition: color 0.15s, background 0.15s, box-shadow 0.15s, transform 0.12s;
 }
@@ -211,7 +279,7 @@ async function closeWin() {
   width: 1px;
   height: 16px;
   margin-right: 4px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--border-color);
   flex-shrink: 0;
 }
 
@@ -225,7 +293,7 @@ async function closeWin() {
   padding: 0;
   border: none;
   background: transparent;
-  color: #c8d4e6;
+  color: var(--text-main);
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
@@ -236,9 +304,15 @@ async function closeWin() {
 .tb-ctl:active {
   background: rgba(255, 255, 255, 0.05);
 }
+.tb-ctl.close {
+  margin-left: 2px;
+  border-left: 1px solid var(--border-color);
+  color: #ff8b84;
+}
 .tb-ctl.close:hover {
   background: #e81123;
   color: #fff;
+  border-left-color: #e81123;
 }
 .tb-ctl.close:active {
   background: #c50f1f;
@@ -256,9 +330,9 @@ async function closeWin() {
   color: #5b6472;
 }
 :global(:root[data-theme="light"]) .tb-phone:hover {
-  color: #4d6bfe;
-  background: rgba(77, 107, 254, 0.1);
-  box-shadow: 0 0 0 1px rgba(77, 107, 254, 0.32) inset;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
 }
 :global(:root[data-theme="light"]) .tb-sep {
   background: rgba(0, 0, 0, 0.12);
@@ -272,5 +346,28 @@ async function closeWin() {
 }
 :global(:root[data-theme="light"]) .tb-ctl:active {
   background: rgba(0, 0, 0, 0.04);
+}
+:global(:root[data-theme="light"]) .tb-ctl.close {
+  color: #c62828;
+}
+:global(html[data-mode="kid"]) .tb-ctl.close {
+  color: #d64a63;
+}
+
+/* ---- 儿童模式专属：白底 + 魔法主题色描边（换色即时生效） ---- */
+:global(html[data-mode="kid"]) .tb {
+  background: linear-gradient(180deg, #ffffff, #fffafb);
+  border-bottom: 2px solid var(--kid-primary, #FFB6C1);
+  box-shadow: 0 2px 10px var(--kid-primary-light, rgba(255, 182, 193, 0.22));
+}
+:global(html[data-mode="kid"]) .tb-name {
+  color: #3a3040;
+}
+:global(html[data-mode="kid"]) .tb-ctl {
+  color: #4a4050;
+}
+:global(html[data-mode="kid"]) .tb-ctl:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #111;
 }
 </style>

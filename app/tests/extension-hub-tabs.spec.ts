@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(12);
+    expect(labels.length).toBe(13); // V9.0 新增「巡航引擎」Tab
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -77,7 +77,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(12);
+    expect(wrapper.findAll(".ext-tab").length).toBe(13); // V9.0 新增「巡航引擎」Tab
     wrapper.unmount();
   });
 });

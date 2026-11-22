@@ -698,22 +698,22 @@ onUnmounted(() => {
 }
 .tool.primary {
   border: 1px solid rgba(110, 152, 255, 0.65);
-  background: rgba(77, 107, 254, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: #9db8ff; font-weight: 600;
   border-radius: 999px; padding: 3px 11px;
 }
 .tool:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
 .tool.primary:hover:not(:disabled) {
-  border-color: #7aa2ff; background: rgba(77, 107, 254, 0.26); color: #c7d7ff;
+  border-color: #7aa2ff; background: color-mix(in srgb, var(--accent) 26%, transparent); color: #c7d7ff;
 }
 /* 浅色主题：同样的蓝描边胶囊，字色压深保证可读 */
 :global(:root[data-theme="light"]) .tool.primary {
-  border-color: rgba(77, 107, 254, 0.5);
-  background: rgba(77, 107, 254, 0.09);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
   color: #3f5fd0;
 }
 :global(:root[data-theme="light"]) .tool.primary:hover:not(:disabled) {
-  border-color: #4d6bfe; background: rgba(77, 107, 254, 0.16); color: #2b46b8;
+  border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); color: #2b46b8;
 }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 大文件防卡顿提示条：琥珀色，与超纲依赖提示同风格 */
@@ -811,7 +811,7 @@ onUnmounted(() => {
   width: 64px; height: 64px; border-radius: 18px;
   display: flex; align-items: center; justify-content: center;
   color: var(--accent);
-  background: linear-gradient(135deg, rgba(110, 168, 254, 0.16), rgba(167, 139, 250, 0.12));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, transparent), rgba(167, 139, 250, 0.12));
   border: 1px solid var(--border-color);
 }
 .empty-art svg { width: 34px; height: 34px; }

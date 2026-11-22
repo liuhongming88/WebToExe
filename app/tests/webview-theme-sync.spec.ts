@@ -212,4 +212,32 @@ describe("web_ai_bridge 宿主主题同步", () => {
     apply("dark");
     expect((window as unknown as { __WTE_THEME_MODE__?: string }).__WTE_THEME_MODE__).toBe("dark");
   });
+
+  // V8.4.45：网页只是插件，默认不干预它的配色（也不许它反过来动平台主题）
+  describe("off 模式（默认：宿主不干预站点）", () => {
+    it("不下发任何强制样式，也不拨站点原生开关", () => {
+      const apply = loadThemeModule();
+      const { clicks } = plantThemeButton();
+      siteRenders("light");
+      apply("off");
+      expect(document.getElementById("__wte_theme")).toBeNull();
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(document.documentElement.getAttribute("data-theme")).toBeNull();
+      expect(document.documentElement.style.colorScheme).not.toBe("dark");
+      vi.advanceTimersByTime(6000); // 主题看门狗期间也不许点站点按钮
+      expect(clicks()).toBe(0);
+    });
+
+    it("先被强改过、再切 off → 注入的样式被摘掉，旧模式记忆也清掉", () => {
+      const apply = loadThemeModule();
+      apply("dark");
+      expect(document.getElementById("__wte_theme")).not.toBeNull();
+      expect(localStorage.getItem("__wte_theme")).toBe("dark");
+      apply("off");
+      expect(document.getElementById("__wte_theme")).toBeNull();
+      // 不清掉的话，下次页面加载会按旧值再强刷一遍
+      expect(localStorage.getItem("__wte_theme")).toBeNull();
+      expect((window as unknown as { __WTE_THEME_MODE__?: string }).__WTE_THEME_MODE__).toBe("off");
+    });
+  });
 });

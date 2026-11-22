@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
   width: min(880px, calc(94vw / var(--ui-scale, 1))); max-height: calc(84vh / var(--ui-scale, 1));
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--bg-panel);
-  border: 1px solid rgba(77, 141, 255, 0.38);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
   border-radius: 14px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
   animation: fg-in 0.18s ease;
@@ -337,7 +337,7 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex; align-items: flex-start; gap: 12px;
   padding: 18px 20px 16px;
-  background: linear-gradient(140deg, rgba(77, 141, 255, 0.22) 0%, rgba(125, 87, 255, 0.16) 55%, transparent 100%);
+  background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 22%, transparent) 0%, rgba(125, 87, 255, 0.16) 55%, transparent 100%);
   border-bottom: 1px solid var(--border-color);
 }
 .fg-hero-text { flex: 1; min-width: 0; }
@@ -346,8 +346,8 @@ onBeforeUnmount(() => {
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
   padding: 2px 8px; border-radius: 999px;
   color: var(--accent);
-  background: rgba(77, 141, 255, 0.14);
-  border: 1px solid rgba(77, 141, 255, 0.35);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .fg-title { margin-top: 8px; font-size: 18px; font-weight: 800; color: var(--text-main); }
 .fg-sub { margin-top: 4px; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
@@ -377,9 +377,9 @@ onBeforeUnmount(() => {
   background: transparent; color: var(--text-main); cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
-.fg-nav-item:hover { background: var(--bg-elevated); border-color: rgba(77, 141, 255, 0.45); }
+.fg-nav-item:hover { background: var(--bg-elevated); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .fg-nav-item.active {
-  background: rgba(77, 141, 255, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid var(--accent);
 }
 .fg-nav-icon { font-size: 15px; line-height: 1.4; flex-shrink: 0; }
@@ -400,11 +400,11 @@ onBeforeUnmount(() => {
   background: var(--bg-base);
   transition: border-color 0.15s, transform 0.15s;
 }
-.fg-item:hover { border-color: rgba(77, 141, 255, 0.5); transform: translateY(-1px); }
+.fg-item:hover { border-color: color-mix(in srgb, var(--accent) 50%, transparent); transform: translateY(-1px); }
 .fg-item-icon {
   flex-shrink: 0; width: 22px; height: 22px; line-height: 22px; text-align: center;
   border-radius: 6px; font-size: 12px;
-  background: rgba(77, 141, 255, 0.12); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent);
 }
 .fg-item-text { min-width: 0; }
 .fg-item-text b { font-size: 12.5px; color: var(--text-main); }

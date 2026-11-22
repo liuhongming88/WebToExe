@@ -202,6 +202,23 @@ build.start
 - `retryNoCode()`：无代码重试；
 - `retryWith()`：按错误类型重试。
 
+### 6.3.1 L6 循环内核与账本（V9.0 优化）
+
+L6 分两层：
+- **编排层**：`managerAgent.ts` 判角色 → 计划链 → 按角色注入规范/工具 → 失败换角色 → 聚合；
+- **循环内核层**：`kernel/`（`TaskBudget` 轮次/墙钟/Token/金额 + `Reflector` 阶梯 + `TaskLedger` JSONL）。
+
+V9.0 关键修复：**账本与 L6 开关解耦**。
+- 以前 `budget.json enabled=false`（默认）时，`record_kernel_ledger_at` 直接 return，账本永远是空的；
+- 现在 `enabled` 只控制“是否强制预算/反思判停”，**不控制记账**；
+- L6 关闭时用独立 `TaskBudget` 计量器统计每轮 Token/金额/轮次，任务结束仍写一条账本；
+- L6 开启时首轮也补 `begin_round()`，修掉“首轮在 loop 外导致轮次少 1”；
+- `TaskRecord` 新增 `l6Enabled` 字段，区分「强制预算」与「仅记账」；
+- 新增 `kernel_ledger_summary`（默认近 24h）返回任务数/成功数/轮次/Token/金额，供设置页 L6 面板展示；
+- `L6KernelCard.vue` 增加近 24h 汇总与每行 Tokens/金额/“仅记账”标记。
+
+边界：Token 维度仍取决于上游是否回传 `usage`；网页 AI / 免费池不返回 usage 时按 0 记，绝不用字符数估算。
+
 ## 6.4 UI 设计智能层
 
 所有 UI 类任务（HTML / Win32 / Qt / 大屏 / 儿童界面）在进入模型前自动追加：

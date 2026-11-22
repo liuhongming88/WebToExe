@@ -135,7 +135,7 @@ function confirm() {
   border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
   transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 }
-.rg-btn.ghost:hover { border-color: var(--accent); background: rgba(77, 141, 255, 0.1); }
+.rg-btn.ghost:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .rg-btn.go {
   border-color: rgba(255, 149, 0, 0.6);
   background: rgba(255, 149, 0, 0.18);

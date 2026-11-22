@@ -34,4 +34,11 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/32x32.png");
     println!("cargo:rerun-if-changed=icons/128x128.png");
     println!("cargo:rerun-if-changed=icons/128x128@2x.png");
+
+    // 测试 harness 也要带 comctl32 v6 清单：tauri 依赖会导入 TaskDialogIndirect，
+    // 而 System32 的 comctl32 v5 不导出该符号。若测试 exe 没有 v6 清单，加载器会直接
+    // STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)，表现为 cargo test 一启动就崩，跟代码无关。
+    // resource.lib 由 tauri-build 在 OUT_DIR 生成；lib.rs 里用 cfg(test) 的 #[link] 强制
+    // 链进单元测试 harness（rustc-link-arg-tests 对 --lib 单测不生效，实测会被忽略）。
+    println!("cargo:rustc-link-search=native={}", env::var("OUT_DIR").unwrap());
 }

@@ -101,7 +101,7 @@ const busy = computed(() => agent.auto || build.busy);
 .ld-status { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ld-count { font-size: 10px; color: var(--text-muted); background: var(--bg-base); border-radius: 999px; padding: 1px 7px; flex-shrink: 0; }
 /* 方向箭头：折叠时 ∧（朝上提示可展开），展开时 ∨；亮蓝色，一眼可见 */
-.ld-chevron { display: flex; color: #4d8dff; transition: transform 0.25s ease; transform: rotate(0deg); }
+.ld-chevron { display: flex; color: var(--accent); transition: transform 0.25s ease; transform: rotate(0deg); }
 .ld-chevron.open { transform: rotate(180deg); }
 .ld-body { flex: 1; min-height: 0; overflow: hidden; }
 .log-drawer:not(.open) .ld-body { visibility: hidden; }
