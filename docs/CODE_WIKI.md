@@ -1,10 +1,10 @@
 # WebToExeLhm Code Wiki
 
-> 代码基线：**8.4.44 + V9.0 免费算力巡航引擎（工作区未提交）** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
+> 代码基线：**8.4.44（tag `v8.4.44`，工作区干净）+ V9.0 免费算力巡航引擎** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
 >
 > 本页是 Code Wiki 入口。完整分章文档位于 [`docs/code-wiki/`](code-wiki/README.md)。
 >
-> 核对时间：2026-11-22 · 实测：Rust 944 项（913 passed / 31 ignored）/ 前端 1845 passed（2 skipped）/ IPC 244
+> 核对时间：2026-11-22 · 静态盘点：Rust `#[test]` 881 + `#[tokio::test]` 58 / 前端 172 个 spec、1682 个 `it()` / IPC 注册 285（前端调用 229）
 
 ## 分章索引
 
@@ -13,15 +13,16 @@
 | [README](code-wiki/README.md) | Wiki 索引、一分钟读懂仓库、关键入口速查、架构原则 |
 | [01 整体架构](code-wiki/01-architecture.md) | 分层、进程模型、三种工作模式、启动流程、目录结构 |
 | [02 前端设计](code-wiki/02-frontend.md) | 启动链路、Pinia stores 分组、三栏布局、IPC 封装、关键调用链 |
-| [03 后端设计](code-wiki/03-backend.md) | 244 个 IPC 命令、模块职责、构建流水线、错误与事件、数据目录 |
+| [03 后端设计](code-wiki/03-backend.md) | 285 个 IPC handler、模块职责、构建流水线、错误与事件、数据目录 |
 | [04 多智能体与工具循环](code-wiki/04-agent-tool-loop.md) | 总控、L1–L7 意图识别、toolRegistry、toolLoop、验收门禁、自愈 |
 | [05 插件、技能、网关与更新](code-wiki/05-plugins-gateway-update.md) | 内嵌网关、多源调度、WS 多端、插件运行时、技能库、福利雷达、签名发版 |
 | [06 运行、构建与排障](code-wiki/06-build-run-troubleshooting.md) | 环境、命令、环境变量、数据目录、14 条 FAQ、发版检查清单 |
-| [07 V8.5 审计报告](code-wiki/07-v85-audit.md) | 版本一致性、V8.5 改动、P0/P1/P2 问题、功能闭环矩阵、修复顺序 |
+| [07 V8.5 审计报告（历史）](code-wiki/07-v85-audit.md) | V8.5 版本一致性、改动、P0/P1/P2 问题（历史存档） |
 | [08 互联网采集能力](code-wiki/08-web-acquisition.md) | 10 个开源采集项目分析、`web_acquire` 统一路由、安装与合规 |
 | [09 书籍转技能](code-wiki/09-book-to-skill.md) | book-to-skill 方法论、`book_extract` 知识通道 |
 | [10 Windows 效率工具箱](code-wiki/10-windows-toolbox.md) | Everything / Upscayl / Tailscale 等工具接入 |
 | [11 免费算力巡航引擎](code-wiki/11-free-compute-cruise-engine.md) | V9.0 四大机制、402/429 调度、雷达与自动领取、控制台 |
+| [12 L6 意图理解评估与 V9.0 差距](code-wiki/12-l6-intent-v9-gap.md) | 意图理解真实能力栈、L1–L6 达标判定、V9.0 逐项差距、P0/P1/P2 修复清单 |
 
 ## 一句话定位
 
@@ -33,7 +34,7 @@ WebToExeLhm 是一个「网页 / API 大模型 → 本地可执行程序」的�
 ```
 Vue 3 组件
   → Pinia（orchestrator · agent · devmode · toolLoop · build ...）
-    → Tauri IPC（api/invoke.ts，232 个命令）
+    → Tauri IPC（api/invoke.ts，前端调用 229 / 后端注册 285）
       → Rust commands/*
         → builder/（cpp17 · python · web_exe · apk）
         → gateway/（内嵌 OpenAI 兼容网关 + WS 多端）

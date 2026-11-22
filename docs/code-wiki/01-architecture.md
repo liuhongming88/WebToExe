@@ -58,7 +58,7 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
            │  api.*()（app/src/api/invoke.ts）
 IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
            │  #[tauri::command]
-命令层    app/src-tauri/src/commands/*（244 个 handler / 49 个模块）
+命令层    app/src-tauri/src/commands/*（285 个 handler / 49 个模块）
            │
 领域层    brain（模型） / builder（构建） / gateway（网关）
           gateway::cruise（V9.0 免费算力巡航）
@@ -173,14 +173,14 @@ WebToExe 工业级多智能体工作台/
 │  │  ├─ components/            布局 / 工作台 / 代码 / 技能 / 生态组件
 │  │  ├─ utils/                 意图契约 / 接缝门禁 / 独立验证等纯函数
 │  │  └─ data/                  内置技能排名等静态数据
-│  ├─ tests/                    171 个 Vitest 测试文件
+│  ├─ tests/                    172 个 Vitest 测试文件
 │  └─ src-tauri/
 │     ├─ src/
 │     │  ├─ lib.rs              模块声明 / AppState / 命令注册 / 启动
 │     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
 │     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
 │     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
-│     │  ├─ commands/           244 个 IPC 命令（49 个子模块）
+│     │  ├─ commands/           285 个 IPC handler（49 个子模块）
 │     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度 + cruise 巡航引擎
 │     │  ├─ security/           项目根校验 + 审批门
 │     │  ├─ skills.rs           内置技能 + 外部技能安装
@@ -202,7 +202,39 @@ WebToExe 工业级多智能体工作台/
 
 | 取舍 | 现状 | 影响 |
 |---|---|---|
-| 一条命令一个文件 vs 合并 | 命令按领域拆分 33 个模块，`project.rs` 223KB、`plugins.rs` 187KB 偏大 | 可维护性下降，后续应按子域再拆 |
+| 一条命令一个文件 vs 合并 | 命令按领域拆成 49 个模块，`project.rs` 5232 行、`plugins.rs` 4637 行、`brain.rs` 7192 行偏大 | 可维护性下降，后续应按子域再拆 |
 | 前端意图 vs 后端意图 | 主入口统一在 `requirement.analyzeIntent`，后端 `brain::route_intent` 仅辅助 | 避免多套规则打架，但前后端仍有两套提示词需同步 |
 | 网页 RPA vs API | 专业模式白嫖网页，开发者模式走网关 | 网页侧不稳定因素多（限流/验证码/截断），需要多重兜底 |
 | 演示态 vs 真实链路 | 多端协同已有主脑桥，但桥内实现仍是兜底编译 | 功能“接通”但未真正执行用户 prompt，见 07 审计 |
+
+## 10. 模块依赖关系（编译期与运行期）
+
+**Rust 编译期依赖方向（上层可依赖下层，反向不允许）**：
+
+```
+lib.rs（装配层：模块声明 / AppState / 命令注册 / 启动编排）
+  ├─ commands/* ─────────┬─→ builder/*        （构建器：cpp17 / python / web_exe / apk）
+  │                      ├─→ brain.rs          （模型调用 / 路由 / 提示词）
+  │                      ├─→ gateway/*        （网关 / 调度 / 巡航 / WS）
+  │                      ├─→ plugin_runtime   （插件 stdio）
+  │                      ├─→ skills / memory / reports / publish
+  │                      └─→ security / toolchain / workspace / web_sites
+  ├─ gateway/* ──────────┴─→ brain.rs（上游对话）/ kernel（预算与账本）
+  ├─ brain.rs ─────────────→ kernel/*（Driver / TaskBudget / Reflector / Ledger）
+  ├─ brain.rs ─────────────→ route/complexity（难度打分 → 模型档位）
+  └─ builder/* ────────────→ toolchain（g++ / windres / PyInstaller 路径）
+```
+
+**运行期数据依赖**（谁调谁）：
+
+| 调用方 | 被调用方 | 契约 |
+|---|---|---|
+| Vue 组件 | Pinia store | props / emit / `store.action()` |
+| Pinia store | `api/invoke.ts` | 强类型 `invoke<T>(cmd, args)`，错误统一 `{code,message,detail}` |
+| `commands/*` | 领域模块 | 函数调用；重活 `tauri::async_runtime::spawn` |
+| `gateway/router` | `gateway/upstream` → 远端 | OpenAI 兼容 HTTP；失败走 `circuit` / `health` / `cruise` |
+| `gateway/ws` | `OrchestratorBridge` | trait 注入；当前实现是兜底编译（`lib.rs:978`） |
+| `builder/*` | 本机工具链 | 子进程 + 取消标志 `AppState.builds` |
+| 前端事件层 | Rust `emit` | `build://{id}`、`plugin://trace`、`kernel://error`、`clipboard-watch` |
+
+> 依赖风险：`brain.rs` 同时承担「模型调用 / 提示词 / 路由 / 预算记账」，是当前耦合中心；拆分时应先抽 `prompt` 与 `ledger` 两个稳定接口，再动循环体。

@@ -9,7 +9,7 @@
 | `builder` | `builder/*` | C++17 / Python / Web 套壳 / APK / 依赖部署 / yield 输出 |
 | `brain` | `brain.rs`（270KB） | 模型配置、chat / stream、tool_calls、路由、审查、测试生成 |
 | `orchestrator` | `orchestrator.rs`（130KB） | 主脑协议循环（纯核心，可单测） |
-| `commands` | `commands/*`（49 个子模块） | 244 个 Tauri IPC 命令（含 V9.0 `commands/cruise.rs`、L6 账本汇总） |
+| `commands` | `commands/*`（49 个子模块） | 285 个 Tauri IPC handler（含 V9.0 `commands/cruise.rs`、L6 账本汇总） |
 | `gateway` | `gateway/*` | 内嵌 axum 网关、调度、健康、WS、完整性、V9.0 `cruise.rs` 免费算力巡航 |
 | `security` | `security/*` | 项目根校验、审批门、契约预检 |
 | `skills` | `skills.rs`（124KB） | 内置技能、外部技能安装、Gitee/GitHub 搜索 |
@@ -46,7 +46,7 @@ pub struct AppState {
 
 ### 3.1 注册
 
-全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **244 个** handler。按领域分组：
+全部命令在 `lib.rs` 的 `tauri::generate_handler!` 中注册，共 **285 个** handler（去重后 285；前端 `api/invoke.ts` 实际调用 229 个）。按领域分组：
 
 | 分组 | 代表命令 |
 |---|---|

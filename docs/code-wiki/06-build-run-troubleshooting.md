@@ -27,9 +27,9 @@ npm run dev                        # 仅前端 Vite，http://localhost:1420
 ```bash
 cd app
 npm run build                      # gen-qa-stats + vue-tsc --noEmit + vite build
-npm test                           # vitest run（171 文件 / 1845 用例）
+npm test                           # vitest run（172 个 spec / 1682 个 it）
 cd src-tauri
-cargo test --lib                   # Rust 单元测试（942 passed / 31 ignored）
+cargo test --lib                   # Rust 单元测试（881 #[test] + 58 #[tokio::test]）
 cargo build --release              # 仅 Rust
 ```
 
@@ -180,12 +180,12 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 8. 配置 `TAURI_SIGNING_PRIVATE_KEY`，验证自动更新链路。
 9. 真机验证：启动、专业模式抓码、开发者工具闭环、网关、手机遥控、更新。
 
-## 8. 测试现状（2026-11-19 实测）
+## 8. 测试现状（2026-11-22 静态盘点）
 
 | 套件 | 结果 |
 |---|---|
-| `cargo test --lib` | 944 个测试项，**913 passed / 31 ignored / 0 failed**（V9.0 巡航 + L6 账本汇总单测） |
-| `vitest run` | 171 文件，**1845 passed / 2 skipped / 0 failed** |
+| `cargo test --lib` | 881 个 `#[test]` + 58 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
+| `vitest run` | 172 个 spec、1682 个 `it()`（静态盘点；实际通过数随版本变化） |
 
 > 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
 > 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，
