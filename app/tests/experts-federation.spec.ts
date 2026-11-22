@@ -10,7 +10,6 @@ const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const EXPERTS = "../public/experts.json";
 const EMPLOYEE = "../src/stores/employee.ts";
 const HUB = "../src/components/ExtensionHub.vue";
-const PANEL = "../src/components/hub/ExpertCenterPanel.vue";
 const TEAM = "../src/components/hub/TeamPanel.vue";
 const BUILD = "../src/stores/build.ts";
 const DEVMODE = "../src/stores/devmode.ts";
@@ -51,26 +50,31 @@ describe("专家中心", () => {
     expect(src).toContain("dispatchExpert");
   });
 
-  it("专家库 + 团队专家双入口：专家库负责搜索/召唤，团队页保留行内召唤", () => {
+  it("专家团队单入口（原专家库+团队专家合并）：TeamPanel 承担搜索/召唤/协作，旧 id 别名直达", () => {
     const src = read(HUB);
-    expect(src).toContain('{ id: "experts", label: "专家库"');
-    expect(src).toContain('{ id: "team", label: "团队专家"');
-    expect(src).toContain("ExpertCenterPanel");
+    // 合并后只保留 experts 一个 Tab，标签「专家团队」；team/rank/cruise 旧 id 走别名
+    expect(src).toContain('{ id: "experts", label: "专家团队"');
+    expect(src).not.toContain('{ id: "team", label:');
     expect(src).toContain("TeamPanel");
+    expect(src).not.toContain("ExpertCenterPanel />");
     expect(src).toContain('v-show="activeTab === \'experts\'"');
-    expect(src).toContain('v-show="activeTab === \'team\'"');
-    // 129 位导入专家需要可搜索的卡片库；TeamPanel 继续承担组织架构与行内召唤
-    const panel = read(PANEL);
-    expect(panel).toContain("dispatchExpert");
-    expect(panel).toContain("expert-search");
-    expect(panel).toContain("mentionToken");
-    // 召唤能力必须真的落在团队页里（行内召唤按钮 + 召唤台），否则只是换个页签名字
+    expect(src).not.toContain('v-show="activeTab === \'team\'"');
+    expect(src).toContain('team: "experts"');
+    expect(src).toContain("normalizeTab");
+    // 召唤能力必须真的落在团队页里（行内召唤按钮 + 召唤台 + 搜索），否则只是换个页签名字
     const team = read(TEAM);
     expect(team).toContain("team-summon");
     expect(team).toContain("expert-desk");
     expect(team).toContain("pickExpert");
     expect(team).toContain("summonExpert");
     expect(team).toContain("dispatchExpert");
+    expect(team).toContain("expert-search");
+    // 载入提示：名册拉取期间必须弹用户锁定文案，不再静默卡住
+    expect(team).toContain("正在载入专家，请稍后！");
+    expect(team).toContain("employee.loading");
+    const emp = read(EMPLOYEE);
+    expect(emp).toContain("loading: false");
+    expect(emp).toContain("loadEmployeesInflight");
   });
 });
 

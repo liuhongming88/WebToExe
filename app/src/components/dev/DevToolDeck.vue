@@ -181,7 +181,7 @@
         <span class="exp-sub">{{ e.sub || e.role }}</span>
       </button>
       <div v-if="!expertLoading && !experts.length" class="sub-tip">专家库为空，去扩展中心 · 专家库加载</div>
-      <button class="link" @click.stop="emit('open-hub', 'experts')">👥 打开扩展中心 · 专家库（129 位，其中 122 位为模板）</button>
+      <button class="link" @click.stop="emit('open-hub', 'experts')">👥 打开扩展中心 · 专家团队（搜索 / 召唤 / 并行协作）</button>
     </div>
 
   </div>

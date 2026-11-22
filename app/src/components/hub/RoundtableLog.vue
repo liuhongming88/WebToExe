@@ -1,0 +1,177 @@
+<template>
+  <div class="rt">
+    <div class="rt-head">
+      <div class="rt-title">
+        <span class="rt-ico">🗣</span>
+        <div>
+          <div class="rt-name">圆桌群聊日志</div>
+          <div class="rt-sub">多 Agent 辩论的发言、结论与分歧，关进程也不丢（debate.jsonl）</div>
+        </div>
+      </div>
+      <div class="rt-actions">
+        <input v-model="query" class="rt-filter" placeholder="筛选角色 / 项目 / 观点" />
+        <button class="rt-btn" type="button" :disabled="loading" @click="reload">
+          {{ loading ? "读取中…" : "刷新" }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="err" class="rt-err">{{ err }}</div>
+
+    <div v-if="!loading && !rows.length" class="rt-empty">
+      <div class="rt-empty-ico">🪑</div>
+      <div class="rt-empty-title">还没有圆桌记录</div>
+      <div class="rt-empty-sub">触发一次多 Agent 辩论（审查员 → 主脑重写）后，这里会出现群聊式回放。</div>
+    </div>
+
+    <div v-else class="rt-scroll">
+      <div v-for="(r, i) in filtered" :key="i" class="rt-row" :class="`src-${r.source}`">
+        <div class="rt-avatar">{{ initial(r.speaker) }}</div>
+        <div class="rt-bubble">
+          <div class="rt-meta">
+            <span class="rt-speaker">{{ r.speaker }}</span>
+            <span class="rt-tag">{{ sourceLabel(r.source) }}</span>
+            <span v-if="r.round" class="rt-round">第 {{ r.round }} 轮</span>
+            <span class="rt-time">{{ timeText(r.ts) }}</span>
+          </div>
+          <div class="rt-view">{{ r.viewpoint }}</div>
+          <div class="rt-foot">
+            <span class="rt-concl" :class="{ bad: isBad(r.conclusion) }">{{ r.conclusion }}</span>
+            <span v-if="r.divergence" class="rt-div">分歧：{{ r.divergence }}</span>
+            <span v-if="r.project" class="rt-proj" :title="r.project">{{ shortProject(r.project) }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="rows.length && !filtered.length" class="rt-empty-sub rt-no-match">
+        没有匹配的记录，换个关键词试试。
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { api, errMsg } from "../../api/invoke";
+
+interface RoundRow {
+  ts: number;
+  source: string;
+  speaker: string;
+  round: number;
+  viewpoint: string;
+  conclusion: string;
+  divergence: string;
+  project: string;
+}
+
+const rows = ref<RoundRow[]>([]);
+const loading = ref(false);
+const query = ref("");
+const err = ref("");
+
+async function reload() {
+  loading.value = true;
+  err.value = "";
+  try {
+    const list = await api.debateLogRecent(200);
+    rows.value = Array.isArray(list) ? list : [];
+  } catch (e) {
+    err.value = errMsg(e);
+    rows.value = [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => void reload());
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  if (!q) return rows.value;
+  return rows.value.filter((r) =>
+    [r.speaker, r.source, r.viewpoint, r.conclusion, r.divergence, r.project]
+      .join(" ")
+      .toLowerCase()
+      .includes(q),
+  );
+});
+
+function sourceLabel(s: string) {
+  if (s === "reviewer") return "审查员";
+  if (s === "main") return "主脑";
+  if (s === "verdict") return "裁决";
+  return s || "发言";
+}
+function isBad(c: string) {
+  return /失败|判负|降级|需重写|拒绝/.test(c || "");
+}
+function initial(name: string) {
+  const t = (name || "?").trim();
+  return t.slice(0, 1).toUpperCase();
+}
+function shortProject(p: string) {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join("/");
+}
+function timeText(ts: number) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+</script>
+
+<style scoped>
+.rt { color: var(--text-main); }
+.rt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rt-title { display: flex; gap: 10px; align-items: center; }
+.rt-ico { font-size: 22px; }
+.rt-name { font-size: 15px; font-weight: 700; }
+.rt-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+.rt-actions { display: flex; gap: 8px; align-items: center; }
+.rt-filter {
+  width: 210px; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--border-color); background: var(--bg-panel); color: var(--text-main);
+  font-size: 12px; outline: none;
+}
+.rt-filter:focus { border-color: var(--accent); }
+.rt-btn {
+  height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border-color);
+  background: var(--bg-elevated); color: var(--text-main); font-size: 12px; cursor: pointer;
+}
+.rt-btn:hover { border-color: var(--accent); }
+.rt-btn:disabled { opacity: 0.6; cursor: default; }
+.rt-empty { padding: 48px 16px; text-align: center; }
+.rt-err {
+  margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+  color: #ff8fa3; background: rgba(255, 92, 122, 0.08); border: 1px solid #6b2740;
+}
+.rt-empty-ico { font-size: 34px; }
+.rt-empty-title { margin-top: 8px; font-size: 14px; font-weight: 600; }
+.rt-empty-sub { margin-top: 4px; font-size: 12px; color: var(--text-muted); }
+.rt-scroll { margin-top: 14px; max-height: 58vh; overflow: auto; padding-right: 4px; }
+.rt-row { display: flex; gap: 10px; margin-bottom: 12px; }
+.rt-avatar {
+  width: 30px; height: 30px; flex: 0 0 auto; border-radius: 9px;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  color: #fff; background: linear-gradient(135deg, #6d7cff, #8b5cf6);
+}
+.rt-row.src-main .rt-avatar { background: linear-gradient(135deg, #0ea5e9, #2563eb); }
+.rt-row.src-verdict .rt-avatar { background: linear-gradient(135deg, #f59e0b, #ef4444); }
+.rt-bubble {
+  flex: 1; min-width: 0; padding: 9px 11px; border-radius: 10px;
+  background: var(--bg-panel); border: 1px solid var(--border-color);
+}
+.rt-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rt-speaker { font-size: 12px; font-weight: 700; }
+.rt-tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg-elevated); color: var(--text-muted); }
+.rt-round { font-size: 10px; color: var(--text-muted); }
+.rt-time { margin-left: auto; font-size: 10px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rt-view { margin-top: 5px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.rt-foot { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 10.5px; }
+.rt-concl { color: #16a34a; font-weight: 600; }
+.rt-concl.bad { color: #d97706; }
+.rt-div { color: #d97706; }
+.rt-proj { margin-left: auto; color: var(--text-muted); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-no-match { text-align: center; padding: 12px; }
+</style>

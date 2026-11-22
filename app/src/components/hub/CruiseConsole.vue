@@ -66,6 +66,8 @@ const poolsFound = computed(() => stats.value?.pools_found ?? 0);
 const poolsVerified = computed(() => stats.value?.pools_verified ?? 0);
 const quotaYuan = computed(() => (stats.value?.quota_claimed_yuan ?? 0).toFixed(1));
 const switchovers = computed(() => stats.value?.switchovers ?? 0);
+const healthPct = computed(() => (total.value ? Math.round((healthy.value / total.value) * 100) : 0));
+const todayLabel = computed(() => stats.value?.date || "今日");
 
 function fmtClock(ts: number): string {
   if (!ts) return "--:--:--";
@@ -131,6 +133,7 @@ onBeforeUnmount(() => store.stopPolling());
         <span class="cruise-ico">🚀</span>
         <b>极客白嫖控制台</b>
         <span class="cruise-sub">全网雷达自动找池 · 402/429 自动冷却切换 · 免费算力永不欠费</span>
+        <span class="cruise-today">{{ todayLabel }}</span>
       </div>
       <div class="cruise-actions">
         <span class="cruise-pill" :class="online ? 'on' : 'off'">
@@ -163,6 +166,7 @@ onBeforeUnmount(() => store.stopPolling());
         <div class="stat-num">{{ healthy }}<small>/ {{ total }}</small></div>
         <div class="stat-label">健康节点</div>
         <div class="stat-sub">冷却中 {{ degraded }} · 今日自动切换 {{ switchovers }} 次</div>
+        <div class="stat-bar"><i :style="{ width: `${healthPct}%` }"></i></div>
       </div>
     </div>
 
@@ -255,6 +259,12 @@ onBeforeUnmount(() => store.stopPolling());
 .cruise-ico { font-size: 20px; }
 .cruise-title b { font-size: 17px; color: #eaf2ff; }
 .cruise-sub { font-size: 11.5px; color: #7e93b5; }
+.cruise-today {
+  padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 600;
+  color: #7dd3fc; background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-variant-numeric: tabular-nums;
+}
 .cruise-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cruise-pill {
   display: inline-flex; align-items: center; gap: 6px;
@@ -319,6 +329,15 @@ onBeforeUnmount(() => store.stopPolling());
 .stat-num small { font-size: 15px; color: #6f86a8; font-weight: 500; }
 .stat-label { font-size: 12px; color: #9fb3d1; margin-top: 4px; }
 .stat-sub { font-size: 10.5px; color: #5f7597; margin-top: 4px; }
+.stat-bar {
+  margin-top: 8px; height: 4px; border-radius: 99px; overflow: hidden;
+  background: #16233a;
+}
+.stat-bar i {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, #fbbf24, #3ddc84);
+  transition: width 0.4s ease;
+}
 
 .cruise-grid {
   display: grid; grid-template-columns: 1.6fr 1fr; gap: 12px;

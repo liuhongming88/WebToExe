@@ -4,6 +4,7 @@ import App from "./App.vue";
 import router from "./router";
 import { pinia } from "./stores/pinia";
 import { useClipCodeStore } from "./stores/clipCode";
+import { useClipImageStore } from "./stores/clipImage";
 import { useSessionModeStore } from "./stores/sessionMode";
 import { useLogStore } from "./stores/log";
 import { useToastStore } from "./stores/toast";
@@ -13,12 +14,18 @@ import { api } from "./api/invoke";
 // （即那个突兀的 localhost:1420 提示框）盖在 UI 之上。
 window.addEventListener("contextmenu", (e) => e.preventDefault());
 
-// V9.0 功能③：后台剪贴板侦测（后端已做 2s 序列号探测 + 去重 + 静默失败）。
+// V9.0 功能③：后台剪贴板侦测（后端已做 0.5s 序列号探测 + 去重 + 静默失败）。
 // M1 只「记录到执行日志」验证链路，不弹通知、不做意图分类（留 M2/M3）。
 // 剪贴板侦测默认关闭（隐私）：只有用户上次显式打开过，启动时才恢复后台侦测。
 // 开关状态存在 localStorage（设置→通用→剪贴板侦测）。没开过 = 后端线程根本不启动。
 listen("clipboard-watch", (e) => {
-  const p = e.payload as { kind: string; preview: string; bytes: number };
+  const p = e.payload as {
+    kind: string;
+    preview: string;
+    bytes: number;
+    imagePath?: string;
+    imageDataUrl?: string;
+  };
   const d = new Date();
   const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   api.appendHistoryLog(day, [`[CLIP] ${p.kind} ${p.bytes}B ${p.preview}`]).catch(() => {});
@@ -33,6 +40,20 @@ listen("clipboard-watch", (e) => {
         /* 读不到就算了：不打断用户 */
       });
   }
+  // 截图请缨：先弹气泡（缩略图），OCR 结果由 clipboard-ocr 补上。
+  if (p.kind === "image" && p.imagePath && useSessionModeStore(pinia).isBuild) {
+    useClipImageStore(pinia).offer(p);
+  }
+});
+
+listen("clipboard-ocr", (e) => {
+  const p = e.payload as { imagePath?: string; text?: string; ok?: boolean };
+  if (!p?.imagePath) return;
+  useClipImageStore(pinia).applyOcr({
+    imagePath: p.imagePath,
+    text: p.text || "",
+    ok: !!p.ok,
+  });
 });
 
 // L6 内核命门：账本/圆桌日志落盘失败必须红字可见。

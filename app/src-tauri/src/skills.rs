@@ -1180,19 +1180,105 @@ fn external_skills_dirs() -> Vec<std::path::PathBuf> {
     if std::env::var("WTE_EXTERNAL_SKILLS").ok().as_deref() == Some("0") {
         return Vec::new();
     }
-    let Some(home) = dirs::home_dir() else {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.extend(
+            [
+                ".agents/skills",   // 跨 harness 通用（Claude Code / Codex / Pi / Omarchy 软链目标）
+                ".claude/skills",   // Claude Code 私有
+                ".codex/skills",    // Codex 私有
+                ".pi/agent/skills", // Pi
+            ]
+            .iter()
+            .map(|rel| home.join(rel))
+            .filter(|p| p.is_dir()),
+        );
+    }
+    // 用户显式关联的本地技能根目录（如桌面 SKILL 专家库）：只读合并，实时随源目录更新。
+    // 放在 home 约定目录之后：同名技能以跨 harness 通用目录为先，用户关联目录兜底。
+    for p in user_skill_roots() {
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
+/// 用户关联技能根目录的持久化文件：skills/skill_roots.json（绝对路径字符串数组）。
+/// 放在 skills_dir 内：get_skills 只认 .md 与技能包目录，json 不会被误当技能。
+fn skill_roots_file() -> std::path::PathBuf {
+    skills_dir().join("skill_roots.json")
+}
+
+/// 读用户关联根目录（容错：文件不存在 / 解析失败一律返回空，绝不 panic）。
+fn user_skill_roots() -> Vec<std::path::PathBuf> {
+    let Ok(body) = std::fs::read_to_string(skill_roots_file()) else {
         return Vec::new();
     };
-    [
-        ".agents/skills",   // 跨 harness 通用（Claude Code / Codex / Pi / Omarchy 软链目标）
-        ".claude/skills",   // Claude Code 私有
-        ".codex/skills",    // Codex 私有
-        ".pi/agent/skills", // Pi
-    ]
-    .iter()
-    .map(|rel| home.join(rel))
-    .filter(|p| p.is_dir())
-    .collect()
+    let Ok(arr) = serde_json::from_str::<Vec<String>>(&body) else {
+        return Vec::new();
+    };
+    arr.into_iter()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// 写用户关联根目录（原子写：先写临时文件再 rename，避免半截 JSON）。
+fn write_user_skill_roots(roots: &[std::path::PathBuf]) -> Result<(), crate::error::AppError> {
+    use crate::error::AppError;
+    let dir = skills_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let list: Vec<String> = roots
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    let body = serde_json::to_string_pretty(&list)
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let tmp = dir.join("skill_roots.json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    std::fs::rename(&tmp, skill_roots_file())
+        .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    Ok(())
+}
+
+/// 列出用户关联的本地技能根目录（绝对路径）。
+#[tauri::command]
+pub async fn list_skill_roots() -> Result<Vec<String>, crate::error::AppError> {
+    Ok(user_skill_roots()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect())
+}
+
+/// 关联一个本地技能根目录（只读扫描其下 <dir>/SKILL.md 技能包，绝不写回源目录）。
+/// 校验：必须是已存在的目录；去重后落盘，返回最新列表。
+#[tauri::command]
+pub async fn add_skill_root(path: String) -> Result<Vec<String>, crate::error::AppError> {
+    use crate::error::AppError;
+    let p = std::path::PathBuf::from(path.trim());
+    if !p.is_dir() {
+        return Err(AppError::new("SKILL_ROOT_INVALID", "所选路径不是已存在的目录"));
+    }
+    let mut roots = user_skill_roots();
+    if !roots.contains(&p) {
+        roots.push(p);
+        write_user_skill_roots(&roots)?;
+    }
+    Ok(roots.into_iter().map(|r| r.to_string_lossy().to_string()).collect())
+}
+
+/// 取消关联一个本地技能根目录（只删关联记录，不动源目录里的任何文件）。
+#[tauri::command]
+pub async fn remove_skill_root(path: String) -> Result<Vec<String>, crate::error::AppError> {
+    let p = std::path::PathBuf::from(path.trim());
+    let mut roots = user_skill_roots();
+    let before = roots.len();
+    roots.retain(|r| r != &p);
+    if roots.len() != before {
+        write_user_skill_roots(&roots)?;
+    }
+    Ok(roots.into_iter().map(|r| r.to_string_lossy().to_string()).collect())
 }
 
 /// `SKILL.md` frontmatter 的四个标量：路由用的 name/description，
@@ -2052,6 +2138,106 @@ pub async fn uninstall_skill(name: String) -> Result<(), crate::error::AppError>
         return Ok(());
     }
     Err(AppError::new("SKILL_NOT_FOUND", format!("技能 {name} 不存在")))
+}
+
+/// 一键把提示词存成技能（扩展中心 · 提示词板块）。
+///
+/// 把提示词全文写成本地技能包 `skills/<id>/`（manifest.json + prompt.md），
+/// 与 zip 安装的技能同契约：技能库可见、@技能 可匹配、主脑可 read_skill 注入。
+/// id 以 `prompt-` 前缀隔离命名空间；同名已存在时覆盖更新（先删旧目录再 rename）。
+/// 写入走 staging 原子范式：临时目录写完整 → rename 到位，绝不落半截包。
+#[tauri::command]
+pub async fn save_prompt_skill(
+    id_hint: String,
+    title: String,
+    content: String,
+    description: String,
+) -> Result<SkillMeta, crate::error::AppError> {
+    use crate::error::AppError;
+    let title = title.trim().to_string();
+    let content = content.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::new("SKILL_INVALID", "提示词标题不能为空"));
+    }
+    if content.is_empty() {
+        return Err(AppError::new("SKILL_INVALID", "提示词内容为空，无法存为技能"));
+    }
+    if content.len() as u64 > MAX_SKILL_BYTES {
+        return Err(AppError::new("SKILL_TOO_LARGE", "提示词超过 1MB 技能上限"));
+    }
+    // id：优先用外部 slug（英文稳定），非法字符折连字符；空 slug 用时间戳兜底
+    let base: String = id_hint
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    let base = base.trim_matches('-').to_string();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut id = if base.is_empty() {
+        format!("prompt-{ts}")
+    } else if base.starts_with("prompt-") {
+        base
+    } else {
+        format!("prompt-{base}")
+    };
+    if id.len() > 64 {
+        let mut cut = 64;
+        while !id.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        id.truncate(cut);
+        id = id.trim_matches('-').to_string();
+    }
+    if !valid_skill_id(&id) {
+        return Err(AppError::new("SKILL_INVALID", "生成的技能 id 非法"));
+    }
+    if BUILTIN_SKILLS.contains(&id.as_str()) {
+        return Err(AppError::new("SKILL_BUILTIN", "内置技能不可覆盖"));
+    }
+    let dir = skills_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+    let staging = dir.join(format!(".staging-{id}-{ts}"));
+    let write_result = (|| -> Result<(), AppError> {
+        std::fs::create_dir_all(&staging)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        let manifest = SkillManifest {
+            id: id.clone(),
+            name: title.clone(),
+            version: "1.0.0".to_string(),
+            description: description.trim().to_string(),
+            language: default_language(),
+            role: String::new(),
+            workflow: String::new(),
+            success_metrics: String::new(),
+        };
+        let body = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::fs::write(staging.join("manifest.json"), body)
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        std::fs::write(staging.join("prompt.md"), format!("# {title}\n\n{content}\n"))
+            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let target = dir.join(&id);
+    if target.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&target) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(AppError::internal().with_detail(e.to_string()));
+        }
+    }
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::internal().with_detail(e.to_string()));
+    }
+    scan_local_skill_dir(&target)
+        .ok_or_else(|| AppError::internal().with_detail("技能包写入后校验失败"))
 }
 
 // ---------- Gitee 技能发现与一键安装 ----------
@@ -3321,5 +3507,98 @@ mod tests {
             .unwrap();
         println!("[正文] references/workflow.md 前 200 字：\n{}", &body.chars().take(200).collect::<String>());
         assert!(body.contains("image first") || body.contains("Image-first") || body.contains("UI image"));
+    }
+
+    /// 提示词一键存技能：写入 → 列表可见 → 全文可读 → 覆盖更新 → 卸载干净。
+    #[tokio::test]
+    async fn save_prompt_skill_roundtrip() {
+        ensure_default_skills();
+        let meta = save_prompt_skill(
+            "code-review-test".into(),
+            "代码审查测试提示词".into(),
+            "你是一名严格的代码审查员，逐条列出缺陷。".into(),
+            "来自 prompts.chat 的测试条目".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta.name, "prompt-code-review-test");
+        assert!(meta.packaged);
+        assert_eq!(meta.title, "代码审查测试提示词");
+        let list = get_skills().await.unwrap();
+        assert!(list.iter().any(|s| s.name == "prompt-code-review-test"));
+        let body = read_skill("prompt-code-review-test".to_string()).await.unwrap();
+        assert!(body.contains("严格的代码审查员"));
+        // 覆盖更新：同 id 再存一次，内容换新且不报错
+        let meta2 = save_prompt_skill(
+            "code-review-test".into(),
+            "代码审查测试提示词 v2".into(),
+            "第二版全文内容。".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta2.name, "prompt-code-review-test");
+        let body2 = read_skill("prompt-code-review-test".to_string()).await.unwrap();
+        assert!(body2.contains("第二版全文内容"));
+        uninstall_skill("prompt-code-review-test".to_string()).await.unwrap();
+        assert!(!skills_dir().join("prompt-code-review-test").exists());
+    }
+
+    /// 提示词存技能的红线：空内容 / 空标题拒绝，非法字符折连字符，内置名不可覆盖。
+    #[tokio::test]
+    async fn save_prompt_skill_rejects_bad_input() {
+        let err = save_prompt_skill("x".into(), "标题".into(), "  ".into(), String::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SKILL_INVALID");
+        let err = save_prompt_skill("x".into(), "  ".into(), "内容".into(), String::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SKILL_INVALID");
+        // 非法字符（空格 / 斜杠）折成连字符，不产生路径穿越
+        let meta = save_prompt_skill(
+            "a b/../c".into(),
+            "折叠测试".into(),
+            "内容".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+        assert!(valid_skill_id(&meta.name));
+        assert!(!meta.name.contains('/') && !meta.name.contains(".."));
+        uninstall_skill(meta.name.clone()).await.unwrap();
+    }
+
+    /// 用户关联技能根目录：关联 → 外部扫描可见（ext__ 前缀）→ 取消关联 → 不再可见。
+    #[tokio::test]
+    async fn skill_roots_add_scan_remove() {
+        let root = temp_dir("roots");
+        let pkg = root.join("root-test-expert");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("SKILL.md"),
+            "---\nname: root-test-expert\ndescription: 关联目录测试专家\n---\n# 关联目录测试专家\n正文",
+        )
+        .unwrap();
+        let root_str = root.to_string_lossy().to_string();
+        let listed = add_skill_root(root_str.clone()).await.unwrap();
+        assert!(listed.iter().any(|p| p == &root_str));
+        // 重复关联去重
+        let listed2 = add_skill_root(root_str.clone()).await.unwrap();
+        assert_eq!(listed.len(), listed2.len());
+        // 外部扫描能拿到 ext__ 前缀技能
+        let ext = external_skills();
+        assert!(ext.iter().any(|s| s.name == "ext__root-test-expert"));
+        // 非法路径拒绝
+        let err = add_skill_root(root.join("not-exist").to_string_lossy().to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "SKILL_ROOT_INVALID");
+        // 取消关联后不再可见
+        let listed3 = remove_skill_root(root_str.clone()).await.unwrap();
+        assert!(!listed3.iter().any(|p| p == &root_str));
+        let ext2 = external_skills();
+        assert!(!ext2.iter().any(|s| s.name == "ext__root-test-expert"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

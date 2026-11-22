@@ -577,6 +577,15 @@ function demoLightAll() {
   perspective: 900px;
   aspect-ratio: 3 / 4;
   cursor: pointer;
+  /* 立体悬浮：hover 时整卡抬起 + 阴影加深（激活爆点动画期间由 animation 接管 transform） */
+  transition: transform 0.18s ease;
+}
+.tw-card-wrap:hover { transform: translateY(-5px) scale(1.02); }
+.tw-card-wrap:hover .tw-face {
+  box-shadow:
+    0 18px 38px rgba(0, 0, 0, 0.6),
+    0 7px 16px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 .tw-card-inner {
   position: relative;
@@ -672,11 +681,15 @@ function demoLightAll() {
   overflow: hidden;
 }
 
-/* --- 正面：未领取（灰色） --- */
+/* --- 正面：未领取（灰色 + 立体阴影） --- */
 .tw-front {
   border: 1px dashed rgba(140, 150, 170, 0.45);
   background: linear-gradient(160deg, #1b2028 0%, #14181f 100%);
   filter: grayscale(0.55);
+  box-shadow:
+    0 12px 26px rgba(0, 0, 0, 0.5),
+    0 4px 10px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .tw-lock { position: absolute; top: 8px; right: 10px; font-size: 13px; opacity: 0.66; }
 /* 核实角标：左上角，颜色随状态变 */
@@ -719,51 +732,85 @@ function demoLightAll() {
 }
 .tw-claim-btn:hover { transform: scale(1.06); }
 
-/* --- 背面：已领取（点亮，随等级换肤 · 赛博朋克暗色主题） --- */
+/* --- 背面：已领取（点亮，随等级换肤 · 赛博朋克暗色主题 + 立体阴影） --- */
 .tw-back {
   transform: rotateY(180deg);
   border: 1px solid rgba(120, 160, 220, 0.5);
   background: linear-gradient(160deg, #1b2a44 0%, #0e1628 100%);
   color: #dbe7fb;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow:
+    0 12px 26px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .tw-back.lv0 {
   border-color: rgba(120, 160, 220, 0.5);
-  /* 白卡也有 subtle 光晕（比蓝卡弱一档，不喧宾夺主） */
-  box-shadow: 0 0 14px rgba(140, 180, 230, 0.28), 0 8px 24px rgba(0, 0, 0, 0.5);
+  /* 白卡也有 subtle 光晕（比蓝卡弱一档，不喧宾夺主）+ 立体投影 */
+  box-shadow:
+    0 0 14px rgba(140, 180, 230, 0.28),
+    0 12px 26px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .tw-back.lv1 {
   border-color: rgba(90, 160, 255, 0.7);
   background: linear-gradient(160deg, #172544 0%, #0d1a33 100%);
-  box-shadow: 0 0 24px rgba(90, 160, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    0 0 24px rgba(90, 160, 255, 0.45),
+    0 12px 26px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .tw-back.lv2 {
   border-color: rgba(240, 190, 90, 0.75);
   background: linear-gradient(160deg, #2a2010 0%, #1a150a 100%);
-  box-shadow: 0 0 28px rgba(240, 190, 90, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    0 0 28px rgba(240, 190, 90, 0.45),
+    0 12px 26px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .tw-back.lv3 {
   border-color: rgba(190, 120, 255, 0.8);
   background: linear-gradient(160deg, #281638 0%, #1a0e28 100%);
-  box-shadow: 0 0 36px rgba(190, 120, 255, 0.55), 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow:
+    0 0 36px rgba(190, 120, 255, 0.55),
+    0 12px 26px rgba(0, 0, 0, 0.55),
+    0 4px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   /* 闪卡呼吸辉光：光晕周期涨落，卡牌像在「呼吸」 */
   animation: tw-card-breathe 3.2s ease-in-out infinite;
 }
 @keyframes tw-card-breathe {
-  0%, 100% { box-shadow: 0 0 30px rgba(190, 120, 255, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5); }
-  50%      { box-shadow: 0 0 46px rgba(190, 120, 255, 0.7), 0 8px 24px rgba(0, 0, 0, 0.5); }
+  0%, 100% {
+    box-shadow:
+      0 0 30px rgba(190, 120, 255, 0.45),
+      0 12px 26px rgba(0, 0, 0, 0.55),
+      0 4px 10px rgba(0, 0, 0, 0.4),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 46px rgba(190, 120, 255, 0.7),
+      0 12px 26px rgba(0, 0, 0, 0.55),
+      0 4px 10px rgba(0, 0, 0, 0.4),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
 }
-/* 闪卡流光：斜向高光扫过（带色调，暗底不突兀）。
-   所有已领取卡都有，白卡最弱、闪卡最强（双扫光 + 呼吸辉光），逐级增强。 */
+/* 🌈 七彩流光：水平彩虹光带左右往返扫描（白卡最弱、闪卡最强 + 双光交错），逐级增强。 */
 .tw-shine {
   position: absolute;
   inset: -50%;
   background: linear-gradient(
-    115deg,
-    transparent 38%,
-    rgba(200, 215, 255, 0.55) 48%,
-    rgba(200, 215, 255, 0.15) 54%,
-    transparent 62%
+    90deg,
+    transparent 30%,
+    rgba(255, 90, 90, 0.5) 38%,
+    rgba(255, 180, 60, 0.5) 44%,
+    rgba(255, 240, 100, 0.5) 50%,
+    rgba(90, 220, 130, 0.5) 56%,
+    rgba(80, 170, 255, 0.5) 62%,
+    rgba(170, 100, 255, 0.5) 68%,
+    transparent 76%
   );
   transform: translateX(-120%);
   animation: tw-shine-sweep 2.6s ease-in-out infinite;
@@ -775,23 +822,32 @@ function demoLightAll() {
 .tw-back.lv1 .tw-shine { opacity: 0.42; animation-duration: 2.4s; }
 /* 金卡：扫光明显 */
 .tw-back.lv2 .tw-shine { opacity: 0.6; animation-duration: 2.2s; }
-/* 闪卡：最强扫光 + 双光交错（第二道相位错开，流光更密） */
+/* 闪卡：最强扫光 + 双光交错（第二道相位错开，七彩更密） */
 .tw-back.lv3 .tw-shine { opacity: 0.95; animation-duration: 1.9s; }
 .tw-shine-2 {
   opacity: 0.5;
   animation-delay: 0.9s;
+  animation-direction: reverse;
   background: linear-gradient(
-    115deg,
-    transparent 42%,
-    rgba(255, 214, 150, 0.5) 52%,
-    rgba(255, 214, 150, 0.14) 58%,
-    transparent 66%
+    90deg,
+    transparent 32%,
+    rgba(170, 100, 255, 0.45) 40%,
+    rgba(80, 170, 255, 0.45) 46%,
+    rgba(90, 220, 130, 0.45) 52%,
+    rgba(255, 240, 100, 0.45) 58%,
+    rgba(255, 180, 60, 0.45) 64%,
+    rgba(255, 90, 90, 0.45) 70%,
+    transparent 78%
   );
 }
+/* 左右往返扫描：左 → 右 → 左，一个周期扫两遍 */
 @keyframes tw-shine-sweep {
   0% { transform: translateX(-120%); }
-  55%, 100% { transform: translateX(120%); }
+  50% { transform: translateX(120%); }
+  100% { transform: translateX(-120%); }
 }
+/* 激活（领取成功）瞬间：七彩扫光提速拉满，配合爆点动画一起炸 */
+.tw-card-wrap.is-flashing .tw-shine { opacity: 1; animation-duration: 0.9s; }
 .tw-back-top {
   display: flex;
   align-items: center;

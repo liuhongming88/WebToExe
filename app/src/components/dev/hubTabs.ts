@@ -13,4 +13,6 @@ export type HubTab =
   | "models"
   | "mcp"
   | "prompts"
-  | "token";
+  | "token"
+  | "cruise"
+  | "roundtable";

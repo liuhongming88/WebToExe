@@ -38,6 +38,29 @@ pub struct DebateRecord {
     pub project: String,
 }
 
+/// 读取最近 N 条圆桌记录（默认 100，封顶 500），按文件顺序返回（旧 → 新）。
+/// 文件不存在 / 坏行都静默跳过，前端拿到空数组即可显示“暂无圆桌”。
+#[tauri::command]
+pub fn debate_log_recent(limit: Option<u32>) -> Vec<DebateRecord> {
+    let Some(base) = crate::kernel::config::app_dir() else {
+        return Vec::new();
+    };
+    let path = base.join(DEBATE_LOG_DIR).join(DEBATE_LOG_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut records: Vec<DebateRecord> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<DebateRecord>(l).ok())
+        .collect();
+    let n = limit.unwrap_or(100).clamp(1, 500) as usize;
+    if records.len() > n {
+        records = records.split_off(records.len() - n);
+    }
+    records
+}
+
 fn now_ts() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -596,6 +596,9 @@ async function runStation(emp: EmployeeMeta, target: string): Promise<string | n
   return null;
 }
 
+/** 名册加载在途 Promise：多个面板同时 onMounted 拉取时共用一次请求，不重复打 IPC/fetch */
+let loadEmployeesInflight: Promise<void> | null = null;
+
 export const useEmployeeStore = defineStore("employee", {
 
   state: () => ({
@@ -605,6 +608,8 @@ export const useEmployeeStore = defineStore("employee", {
     /** 专家人设提示词（id → prompt），@ 召唤时注入派发文本 */
     expertPrompts: {} as Record<string, string>,
     loaded: false,
+    /** 名册加载中（面板据此弹「正在载入专家，请稍后！」，不再静默卡住） */
+    loading: false,
     /** agent_registry.json 版本号（日志/排查用） */
     registryVersion: "",
     /** 上一次 @ 路由的完整回执文本（开发者模式终端等非对话流界面读它来显示结果） */
@@ -617,8 +622,20 @@ export const useEmployeeStore = defineStore("employee", {
     },
   },
   actions: {
-    /** 拉取员工清单：agent_registry.json + 已装插件（enabled）合并；幂等 */
+    /** 拉取员工清单（带 loading 态 + 在途去重）：面板切专家页时据此显示载入提示 */
     async loadEmployees(): Promise<void> {
+      if (loadEmployeesInflight) return loadEmployeesInflight;
+      this.loading = true;
+      const store = this;
+      loadEmployeesInflight = this.fetchEmployees().finally(() => {
+        store.loading = false;
+        loadEmployeesInflight = null;
+      });
+      return loadEmployeesInflight;
+    },
+
+    /** 实际拉取：agent_registry.json + 已装插件（enabled）+ 专家清单合并；幂等 */
+    async fetchEmployees(): Promise<void> {
       // agent_registry.json：员工 id 基准（guardian.ts 同源加载模式）
       try {
         const res = await fetch(`${import.meta.env.BASE_URL}agent_registry.json`);

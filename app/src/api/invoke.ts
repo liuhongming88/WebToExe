@@ -7,6 +7,24 @@ export interface AppErrorPayload {
   detail?: string;
 }
 
+/** MCP Hub 工具信息（mcp_hub.rs / McpToolInfo） */
+export interface McpToolInfo {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown> | null;
+  serverId: string;
+  serverName: string;
+}
+
+/** 托盘挂机状态机快照（后端 tray_idle.rs / TraySnapshot） */
+export interface TraySnapshot {
+  phase: "idle" | "queued" | "running";
+  queued: number;
+  running: number;
+  label: string | null;
+  finished: number;
+}
+
 export function errMsg(e: unknown): string {
   const x = e as AppErrorPayload;
   if (x && x.message) return x.message;
@@ -396,6 +414,13 @@ export interface PromptSearchResult {
   nextCursor?: string | null;
   error?: string | null;
   elapsedMs: number;
+}
+
+/** prompts.chat 单条提示词全文（「一键存为技能」用；ok=false 时降级到 contentPreview） */
+export interface PromptGetResult {
+  ok: boolean;
+  content: string;
+  error?: string | null;
 }
 
 /** Scrapling 兜底引擎返回的单个代码块（code 模式） */
@@ -1407,6 +1432,20 @@ export const api = {
     invoke<SkillMeta>("install_skill_package", { zipPath }),
   /** 卸载技能：删除技能包目录或散装 md（内置技能不可卸载） */
   uninstallSkill: (name: string) => invoke<void>("uninstall_skill", { name }),
+  /** 一键把提示词存成技能：写入 skills/prompt-<slug>/（manifest+prompt.md，同名覆盖更新） */
+  savePromptSkill: (args: { idHint: string; title: string; content: string; description?: string }) =>
+    invoke<SkillMeta>("save_prompt_skill", {
+      idHint: args.idHint,
+      title: args.title,
+      content: args.content,
+      description: args.description ?? "",
+    }),
+  /** 用户关联的本地技能根目录列表（如桌面 SKILL 专家库；只读合并进技能库） */
+  listSkillRoots: () => invoke<string[]>("list_skill_roots"),
+  /** 关联一个本地技能根目录（其下 <dir>/SKILL.md 技能包实时进技能库，绝不写回源目录） */
+  addSkillRoot: (path: string) => invoke<string[]>("add_skill_root", { path }),
+  /** 取消关联（只删关联记录，不动源目录文件） */
+  removeSkillRoot: (path: string) => invoke<string[]>("remove_skill_root", { path }),
   /** Gitee 技能搜索：query 为空时后端默认搜 WebToExeLhm-Skill */
   searchGiteeSkills: (query: string) =>
     invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
@@ -1629,6 +1668,38 @@ export const api = {
       cwd: opts.cwd ?? null,
       timeoutMs: opts.timeoutMs ?? null,
     }),
+  /** V9.0 MCP Hub：统一编目（已安装服务 + 内置未安装预设） */
+  mcpHubServers: () =>
+    invoke<
+      Array<{
+        id: string;
+        name: string;
+        description: string;
+        endpoint: string;
+        installed: boolean;
+        enabled: boolean;
+        tools: McpToolInfo[];
+        toolCount: number;
+        error?: string | null;
+      }>
+    >("mcp_hub_servers"),
+  /** V9.0 MCP Hub：扫描某个服务的 tools/list */
+  mcpHubTools: (serverId: string) => invoke<McpToolInfo[]>("mcp_hub_tools", { serverId }),
+  /** V9.0 MCP Hub：按工具名自动路由到对应 MCP 服务并 tools/call */
+  mcpHubRoute: (opts: { tool: string; arguments?: Record<string, unknown>; serverId?: string }) =>
+    invoke<{
+      serverId: string;
+      serverName: string;
+      tool: string;
+      result: Record<string, unknown>;
+      ms: number;
+    }>("mcp_hub_route", {
+      tool: opts.tool,
+      arguments: opts.arguments ?? null,
+      serverId: opts.serverId ?? null,
+    }),
+  /** V9.0 MCP Hub：一键挂载内置预设并预取工具 */
+  mcpHubMount: (presetId: string) => invoke<Record<string, unknown>>("mcp_hub_mount", { presetId }),
   /** V8.0 Agent Reach · 更新/设置已安装 API 插件的密钥（DPAPI 加密落盘，幂等） */
   apiKeySet: (pluginId: string, apiKey: string) =>
     invoke<{ ok: boolean }>("api_key_set", { pluginId, apiKey }),
@@ -1907,6 +1978,20 @@ export const api = {
     divergence: string;
     project: string;
   }) => invoke<null>("debate_log_append", { record }),
+  /** 读取最近 N 条圆桌日志（默认 100，后端封顶 500） */
+  debateLogRecent: (limit = 100) =>
+    invoke<
+      Array<{
+        ts: number;
+        source: string;
+        speaker: string;
+        round: number;
+        viewpoint: string;
+        conclusion: string;
+        divergence: string;
+        project: string;
+      }>
+    >("debate_log_recent", { limit }),
   /**
    * M3-1 yield 构建会话：按 offset 增量拉取构建输出（与 build://log 事件互补，
    * 用于补齐历史与断点续传）。offset 首次传 0，返回 nextOffset 供下次使用。
@@ -2462,6 +2547,10 @@ export const api = {
       tag: args.tag ?? null,
       cursor: args.cursor ?? null,
     }),
+  /** 拉取单条提示词全文（MCP get_prompt）：搜索只回预览，存技能必须拿全文。
+   *  slug 优先、id 兜底；失败 ok=false，前端降级用 contentPreview。 */
+  promptGet: (args: { slug: string; id?: string }) =>
+    invoke<PromptGetResult>("prompt_get", { slug: args.slug, id: args.id ?? null }),
   /** V8.0 安全网关：主脑调键鼠动作时 Rust 挂起并发 security://approval 事件；
    *  用户点【允许/拒绝】后回传一次性 Token（opId = 事件里的 op_id），底层才真正执行。
    *  注意：本命令不上 toolRegistry——主脑永远拿不到 token。 */
@@ -2618,11 +2707,28 @@ export const api = {
       error: string | null;
     } | null>("pick_app_splash", { root }),
   clearCache: () => invoke<{ ok: boolean; freedBytes: number }>("clear_cache"),
-  /** V9.0 最小挂机：托盘忙/闲状态（更新 tooltip）。尽力而为，失败不抛。 */
+  /** V9.0 最小挂机：托盘忙/闲状态（兼容入口，内部等价 begin/finish）。 */
   traySetBusy: (busy: boolean, label?: string) =>
     invoke<void>("tray_set_busy", { busy, label: label ?? null }),
   /** V9.0 最小挂机：任务完成系统通知。尽力而为，失败不抛。 */
   notifyDone: (title: string, body: string) => invoke<void>("notify_done", { title, body }),
+  /** 托盘挂机状态机快照（idle/queued/running + 队列/运行数） */
+  trayStateGet: () => invoke<TraySnapshot>("tray_state_get"),
+  /** 任务入队（还没开跑） */
+  trayTaskPush: (label?: string) =>
+    invoke<TraySnapshot>("tray_task_push", { label: label ?? null }),
+  /** 任务真正开跑（id 用于配对 finish） */
+  trayTaskBegin: (id: string, label?: string) =>
+    invoke<TraySnapshot>("tray_task_begin", { id, label: label ?? null }),
+  /** 任务收尾：出队 + 可选完成通知 */
+  trayTaskFinish: (id: string, ok: boolean, title?: string, body?: string, notify = true) =>
+    invoke<TraySnapshot>("tray_task_finish", {
+      id,
+      ok,
+      title: title ?? null,
+      body: body ?? null,
+      notify,
+    }),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
   /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */

@@ -1281,7 +1281,7 @@ async function clearCache() {
       <div class="font-row theme-color-row">
         <div class="font-label">
           剪贴板侦测
-          <small>复制到代码/网址时给一次轻提示；默认关闭，关着不读取剪贴板内容</small>
+          <small>复制代码/网址或截图后立即给一次提示；默认关闭，关着不读取剪贴板内容（含截图）</small>
         </div>
         <button
           class="clip-watch-btn"
@@ -1295,7 +1295,7 @@ async function clearCache() {
         </button>
       </div>
       <p class="font-tip">
-        开启后每 2 秒只探测一次剪贴板序列号，内容有变化才读一次；读失败一律静默，不写失败日志。
+        开启后每 0.5 秒只探测一次剪贴板序列号，内容有变化才读一次；截图会落盘到本机暂存目录（最多保留 40 张）并做 OCR；读失败一律静默，不写失败日志。
       </p>
     </div>
 

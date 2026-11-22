@@ -39,10 +39,11 @@ import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import TeamPanel from "./hub/TeamPanel.vue";
-import ExpertCenterPanel from "./hub/ExpertCenterPanel.vue";
 import OfficePanel from "./hub/OfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import CruiseConsole from "./hub/CruiseConsole.vue";
+import RoundtableLog from "./hub/RoundtableLog.vue";
+import McpHubPanel from "./hub/McpHubPanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -940,10 +941,21 @@ function editPrivateNode(channelId: string) {
 
 // ================= V8.0 · Tab 化大弹窗 =================
 // 扩展中心从 Popover 三区块升级为居中大 Modal + 顶部大 Tab 导航。
-// Tab 列表：大模型 / 接入新工具 / 我的插件 / 发现新技能 / 🔥 Skill 天梯热榜。
-// 用户指令：在扩展中心新增【🔥 Skill 天梯热榜】大 Tab，与「发现新技能」不同
-//（发现=按需求搜索；热榜=官方精选必装技能榜，前端直接拉 skill-rank.json 渲染，不爬 GitHub API）。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp";
+// Tab 列表（2026-11-22 去重合并）：
+// - 「专家库 + 团队专家」合并为一个【专家团队】：TeamPanel 本就是超集（组织架构 + 搜索 + 召唤 + 协作室），
+//   旧 ExpertCenterPanel 已删除；外部旧 id "team" 由 normalizeTab 别名直达，不破坏既有入口。
+// - 「发现技能 + 天梯热榜」合并为一个【发现技能】：热榜置顶 + 精选开源 + 双源搜索同页；旧 id "rank" 别名直达。
+// - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "roundtable";
+/** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
+const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
+  team: "experts",
+  rank: "discover",
+  cruise: "models",
+};
+function normalizeTab(id: ExtTab): ExtTab {
+  return TAB_ALIAS[id] ?? id;
+}
 const activeTab = ref<ExtTab>("installed");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
@@ -971,24 +983,23 @@ function goBack() {
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
-  { id: "experts", label: "专家库", icon: "👥", tip: "129 位专家（内置 7 位垂类实证 + 122 位模板，可自定义）· 搜索 / 召唤 / 复制 @ 别名" },
-  { id: "team", label: "团队专家", icon: "🏛", tip: "五层组织架构 · 专家召唤 · 并行资源" },
+  { id: "experts", label: "专家团队", icon: "👥", tip: "组织架构 · 专家搜索 / 召唤 / 复制 @ 别名 · 并行协作室 · 关联本地专家技能目录" },
   { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
-  { id: "discover", label: "发现技能", icon: "🔍", tip: "搜索 Gitee / GitHub" },
+  { id: "discover", label: "发现技能", icon: "🔍", tip: "官方天梯热榜 Top 50 + 精选开源 + Gitee / GitHub 双源搜索" },
 
   { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
   { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
-  { id: "models", label: "算力调度", icon: "🧠", tip: "算力节点健康度" },
-  { id: "rank", label: "天梯热榜", icon: "🔥", tip: "官方精选 Top 50" },
-  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索" },
+  { id: "models", label: "算力调度", icon: "🧠", tip: "节点健康度 + 会话模型 + 巡航引擎（自动找池 / 冷却切换 / 自动领取）" },
+  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
   { id: "token", label: "Token 福利", icon: "🎁", tip: "每日免费 Token" },
-  { id: "cruise", label: "巡航引擎", icon: "🚀", tip: "极客白嫖控制台：免费算力永不欠费（自动找池 / 冷却切换 / 自动领取）" },
+  { id: "roundtable", label: "圆桌日志", icon: "🗣", tip: "多 Agent 辩论的群聊式回放：谁说了什么、结论与分歧" },
 ];
 function switchTab(id: ExtTab) {
-  if (id === activeTab.value) return;
+  const target = normalizeTab(id);
+  if (target === activeTab.value) return;
   tabHistory.value.push(activeTab.value);
-  activeTab.value = id;
-  if (id === "installed") void pluginStore.fetchPlugins();
+  activeTab.value = target;
+  if (target === "installed") void pluginStore.fetchPlugins();
 }
 
 /**
@@ -1052,7 +1063,7 @@ watch(activeTab, async (id) => {
 function focusTab(id: ExtTab, origin = "") {
   tabHistory.value = [];
   openedFrom.value = origin;
-  activeTab.value = id;
+  activeTab.value = normalizeTab(id);
 }
 defineExpose({ focusTab });
 
@@ -1110,6 +1121,76 @@ async function usePrompt(p: PromptHit) {
   }
   const ok = await orchestrator.dispatch(text);
   toast.push(ok ? `已把「${p.title}」注入主脑对话` : "注入失败，请查看主脑状态");
+}
+
+/** 💾 一键把提示词存成技能：先拉全文（搜索只回预览），失败降级预览，再写本地技能包 */
+const promptSavingId = ref("");
+async function savePromptAsSkill(p: PromptHit) {
+  if (promptSavingId.value) return;
+  promptSavingId.value = p.id;
+  try {
+    // ① 全文优先：MCP get_prompt 拿完整提示词；拿不到才降级 contentPreview（并如实告知）
+    let content = "";
+    let degraded = false;
+    try {
+      const full = await api.promptGet({ slug: p.slug, id: p.id });
+      if (full.ok && full.content.trim()) content = full.content.trim();
+    } catch {
+      // 网络失败走降级
+    }
+    if (!content) {
+      content = (p.contentPreview || p.description || "").trim();
+      degraded = true;
+    }
+    if (!content) {
+      toast.push("该提示词没有可用内容，无法存为技能");
+      return;
+    }
+    // ② 写技能包（skills/prompt-<slug>/），与 zip 安装同契约：技能库 / @技能 / 主脑全链路可用
+    const meta = await api.savePromptSkill({
+      idHint: p.slug || p.id,
+      title: p.title,
+      content,
+      description: p.description || `来自 prompts.chat（@${p.author}）`,
+    });
+    const { useSkillsStore } = await import("../stores/skills");
+    await useSkillsStore().ensure();
+    toast.push(
+      degraded
+        ? `已存为技能「${meta.title}」（全文拉取失败，暂存预览内容，可稍后重试覆盖）`
+        : `已存为技能「${meta.title}」，技能库 / @技能 可用`,
+      degraded ? 5200 : 3600,
+    );
+  } catch (e) {
+    toast.push(`存技能失败：${errMsg(e)}`, 4600);
+  } finally {
+    promptSavingId.value = "";
+  }
+}
+
+/** 📥 关联本地专家技能目录（如桌面 SKILL）：只读合并进技能库，多文件专家包实时可用 */
+const expertRootBusy = ref(false);
+async function importExpertRoots() {
+  if (expertRootBusy.value) return;
+  const sel = await openDialog({
+    directory: true,
+    multiple: false,
+    title: "选择专家技能根目录（其下每个文件夹是一个 SKILL.md 技能包）",
+  });
+  if (!sel || typeof sel !== "string") return;
+  expertRootBusy.value = true;
+  try {
+    await api.addSkillRoot(sel);
+    const { useSkillsStore } = await import("../stores/skills");
+    const skills = useSkillsStore();
+    await skills.ensure();
+    const extCount = skills.list.filter((s) => s.name.startsWith("ext__")).length;
+    toast.push(`已关联目录，技能库现有 ${extCount} 个外部技能包（含多文件专家资料，只读不写回）`, 4600);
+  } catch (e) {
+    toast.push(`关联失败：${errMsg(e)}`, 4600);
+  } finally {
+    expertRootBusy.value = false;
+  }
 }
 
 // ===== V8.2 核心 MCP 推荐（内置预设硬编码：codegraph / Graphify）=====
@@ -1319,7 +1400,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 专家库 · 团队专家 · 办公室 · 发现技能 · 手机遥控 · 统一算力调度台 · 天梯热榜 · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家团队 · 办公室 · 发现技能（含天梯热榜） · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1338,7 +1419,7 @@ watch(
             :key="t.id"
             :data-tab="t.id"
             class="ext-tab"
-            :class="{ active: activeTab === t.id, 'ext-tab-hot': t.id === 'rank' }"
+            :class="{ active: activeTab === t.id, 'ext-tab-hot': t.id === 'discover' }"
             :title="t.tip"
             @click="switchTab(t.id)"
           >
@@ -1401,10 +1482,14 @@ watch(
               今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
               {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
             </div>
+            <!-- 🚀 巡航引擎（原独立 Tab，现并入算力调度：找池 / 冷却切换 / 自动领取与节点健康同页联动） -->
+            <div class="ext-section-title">巡航引擎 · 免费算力永不欠费</div>
+            <CruiseConsole />
           </div>
 
           <!-- ---- Tab · 核心 MCP 推荐（V8.2：内置预设硬编码，离线可用）---- -->
           <div v-show="activeTab === 'mcp'" class="ext-section">
+            <McpHubPanel />
             <div class="ext-section-title">核心 MCP 推荐（平台内置配置 · 点一下即接入）</div>
             <div class="ext-mcp-hint">
               这些 MCP 启动命令由平台内置维护（编译期常量、离线可用，上游主页归属已保留）。
@@ -1962,11 +2047,24 @@ watch(
             </div>
           </div>
 
-          <!-- ---- Tab · 🏛 团队（V8.3 P0：四层职工一览 + 并行资源 + 别名派活） ---- -->
+          <!-- ---- Tab · 👥 专家团队（原「专家库 + 团队专家」合并：TeamPanel 是超集，
+               组织架构 + 专家搜索 / 召唤 + 并行协作室一页全有；旧 ExpertCenterPanel 已删） ---- -->
           <div v-show="activeTab === 'experts'" class="ext-section">
-            <ExpertCenterPanel />
-          </div>
-          <div v-show="activeTab === 'team'" class="ext-section">
+            <div class="expert-root-bar">
+              <button
+                class="expert-root-btn"
+                :disabled="expertRootBusy"
+                title="把本地文件夹（如桌面 SKILL 专家库）关联为只读技能根目录：其下每个 SKILL.md 技能包实时进技能库，多文件资料按需加载，绝不写回源目录"
+                @click="importExpertRoots"
+              >
+                <span v-if="expertRootBusy" class="ext-spinner" />
+                <span v-else>📥</span>
+                {{ expertRootBusy ? "关联中…" : "关联本地专家技能目录" }}
+              </button>
+              <span class="expert-root-tip">
+                桌面 SKILL 里的详细专家（多文件技能包）关联后即进技能库，@技能 可匹配、主脑可注入；平台内专家人设照旧可召唤。
+              </span>
+            </div>
             <TeamPanel />
           </div>
 
@@ -1975,8 +2073,12 @@ watch(
             <OfficePanel />
           </div>
 
-          <!-- ---- Tab · 🔍 发现新技能（内嵌技能发现面板，不再另开弹窗） ---- -->
+          <!-- ---- Tab · 🔍 发现技能（原「发现技能 + 天梯热榜」合并：热榜置顶 + 精选开源 + 双源搜索同页） ---- -->
           <div v-show="activeTab === 'discover'" class="ext-section ext-section-embed">
+            <!-- 🔥 官方天梯热榜 Top 50（原独立 Tab，现置顶内嵌：先逛榜，再搜更多） -->
+            <div class="discover-rank-wrap">
+              <SkillRankPanel />
+            </div>
             <!-- 精选开源：已落地到平台的三套开源能力（点动作直达对应 Tab / 上游仓库） -->
             <div class="kw-lane">
               <div class="kw-lane-head">精选开源 · 已接入本平台的能力</div>
@@ -2015,19 +2117,14 @@ watch(
             <MobileRemotePanel embedded />
           </div>
 
-          <!-- ---- Tab · 🔥 Skill 天梯热榜 ---- -->
-          <div v-show="activeTab === 'rank'" class="ext-section ext-section-rank">
-            <SkillRankPanel />
-          </div>
-
           <!-- ---- Tab · 🎁 Token 福利（卡牌养成：聚合免费 Token + 每日领取进化） ---- -->
           <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
             <TokenWelfarePanel />
           </div>
 
-          <!-- ---- Tab · 🚀 巡航引擎（V9.0 极客白嫖控制台：找池 / 冷却切换 / 自动领取可视化） ---- -->
-          <div v-show="activeTab === 'cruise'" class="ext-section ext-section-cruise">
-            <CruiseConsole />
+          <!-- ---- Tab · 🗣 圆桌日志（V9.0 多 Agent 群聊式回放：发言 / 结论 / 分歧） ---- -->
+          <div v-show="activeTab === 'roundtable'" class="ext-section ext-section-roundtable">
+            <RoundtableLog />
           </div>
 
           <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
@@ -2043,7 +2140,7 @@ watch(
                 {{ promptSearching ? "搜索中…" : "🔍 搜索" }}
               </button>
             </div>
-            <p class="prompt-hint">来自 prompts.chat 提示词库（社区 CC0 可商用），点击结果一键注入主脑对话</p>
+            <p class="prompt-hint">来自 prompts.chat 提示词库（社区 CC0 可商用）：点卡片一键注入主脑对话；点「💾 存为技能」把全文存进技能库，@技能 可匹配、主脑可注入</p>
             <div v-if="promptError" class="prompt-error">⚠️ {{ promptError }}</div>
             <div v-if="promptSearched && !promptResults.length && !promptSearching" class="prompt-empty">
               没有找到匹配的提示词，换个关键词试试。
@@ -2058,6 +2155,16 @@ watch(
                 <div v-if="p.tags && p.tags.length" class="prompt-item-tags">
                   <span v-for="t in p.tags" :key="t" class="prompt-tag">{{ t }}</span>
                 </div>
+                <button
+                  class="prompt-save-btn"
+                  :disabled="promptSavingId === p.id"
+                  title="拉取提示词全文并存为本地技能包（skills/prompt-…），技能库 / @技能 / 主脑全链路可用"
+                  @click.stop="savePromptAsSkill(p)"
+                >
+                  <span v-if="promptSavingId === p.id" class="ext-spinner" />
+                  <span v-else>💾</span>
+                  {{ promptSavingId === p.id ? "存技能中…" : "存为技能" }}
+                </button>
               </li>
             </ul>
           </div>
@@ -2251,8 +2358,10 @@ watch(
   overflow: auto;
   padding: 0;
 }
-.ext-section-rank {
-  padding: 8px 16px 12px;
+/* ===== 发现 Tab · 天梯热榜置顶区（原独立 Tab 内嵌，保留原内边距） ===== */
+.discover-rank-wrap {
+  flex: 0 0 auto;
+  padding: 8px 16px 0;
 }
 /* ===== 发现 Tab · 精选开源三卡（不占满高度，滚动交给下方内嵌面板） ===== */
 .kw-lane {
@@ -2412,7 +2521,8 @@ watch(
   overflow-y: auto;
 }
 .prompt-item {
-  padding: 8px 10px;
+  position: relative;
+  padding: 8px 10px 34px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.03);
@@ -2423,6 +2533,57 @@ watch(
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
+/* 💾 存为技能：卡片右下角常驻按钮（点卡片本体仍是注入主脑，两条路互不干扰） */
+.prompt-save-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.prompt-save-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: var(--accent);
+}
+.prompt-save-btn:disabled { opacity: 0.6; cursor: wait; }
+/* 📥 关联本地专家技能目录：专家团队页顶部工具条 */
+.expert-root-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.expert-root-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.expert-root-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: var(--accent);
+}
+.expert-root-btn:disabled { opacity: 0.6; cursor: wait; }
+.expert-root-tip { font-size: 11.5px; color: #8b96ab; line-height: 1.5; flex: 1; min-width: 200px; }
 .prompt-item-title {
   font-size: 13px;
   font-weight: 700;

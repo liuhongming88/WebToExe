@@ -108,6 +108,29 @@ describe("loadEmployees 合并导入专家", () => {
   });
 });
 
+describe("loadEmployees 载入态与在途去重", () => {
+  it("拉取期间 loading=true（面板弹「正在载入专家，请稍后！」），完成后复位；并发调用共用一次请求", async () => {
+    let registryCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("agent_registry.json")) registryCalls++;
+        // 模拟慢网络：名册拉取要等一拍，loading 态才有机会被面板看到
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true, json: async () => ({ version: "t", agents: {}, experts: {} }) };
+      }),
+    );
+    const store = useEmployeeStore();
+    const p1 = store.loadEmployees();
+    const p2 = store.loadEmployees(); // 在途去重：第二个调用方不再重复打请求
+    expect(store.loading).toBe(true);
+    await Promise.all([p1, p2]);
+    expect(store.loading).toBe(false);
+    expect(store.loaded).toBe(true);
+    expect(registryCalls).toBe(1);
+  });
+});
+
 describe("mergeExpertDocs（内置 + 导入专家）", () => {
   it("内置优先、导入追加，同 id / 同名去重，并带出垂类与别名", () => {
     const builtin = {

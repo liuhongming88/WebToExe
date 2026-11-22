@@ -9,8 +9,11 @@
 //! 「高频轮询 → OpenClipboard 失败 → 刷失败日志」。
 
 use crate::error::AppError;
+use base64::Engine;
 use clipboard_win::{formats, get_clipboard};
+use image::{ImageFormat, RgbaImage};
 use serde::Serialize;
+use std::io::Cursor;
 use std::time::Duration;
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -130,9 +133,11 @@ fn looks_like_cpp_strict(s: &str) -> bool {
 
 // —— V9.0 功能③：后台剪贴板侦测（低频序列号探测 + 哈希去重 + 静默失败）——
 
-/// 剪贴板探测间隔：2 秒。这是「序列号探测」不是「读剪贴板轮询」，
-/// 开销约等于零（不 OpenClipboard、不产生失败日志），符合蓝图红线。
-const WATCH_POLL: Duration = Duration::from_secs(2);
+/// 剪贴板探测间隔：0.5 秒（截图请缨要求「截完立刻弹」）。
+/// 这是「序列号探测」不是「读剪贴板轮询」：每拍只调一次 GetClipboardSequenceNumber，
+/// 序列号没变就直接跳过，不 OpenClipboard、不产生失败日志，仍符合蓝图红线。
+/// 只有序列号变化（真的复制/截图）时才读内容，所以 0.5s 不会带来额外开销。
+const WATCH_POLL: Duration = Duration::from_millis(500);
 /// 单条剪贴板内容的最大字节数：超过直接忽略（静默），防止复制超大文本撑爆内存/日志。
 const WATCH_MAX_BYTES: usize = 1024 * 1024;
 /// 预览最多保留的字数（推给前端 / 落日志用，绝不传全文）。
@@ -142,17 +147,33 @@ const WATCH_PREVIEW_CHARS: usize = 120;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardWatchEvent {
-    /// `code` / `url` / `text`
+    /// `code` / `url` / `text` / `image`
     pub kind: String,
-    /// 前 120 字预览
+    /// 前 120 字预览（图片为识别提示）
     pub preview: String,
-    /// 文本字节数
+    /// 文本/图片字节数
     pub bytes: usize,
+    /// 图片：落盘 PNG 绝对路径（供 desktop_look / 主脑分析）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
+    /// 图片：缩略图 data URL（前端气泡直接预览，不依赖 asset 协议）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+}
+
+/// OCR 完成事件（与 image 事件分开：气泡先出现，文字识别完再补上）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardOcrEvent {
+    pub image_path: String,
+    pub text: String,
+    pub chars: usize,
+    pub ok: bool,
 }
 
 /// 启动后台剪贴板侦测线程（在 `lib.rs::setup` 里调用一次）。
 ///
-/// - 每 2s 探测一次序列号，只有变化才读内容，天然低频；
+/// - 每 0.5s 探测一次序列号，只有变化才读内容，天然低频；
 /// - 内容哈希去重，同一内容反复复制只发一次；
 /// - 读失败 / 空 / 超长一律静默，**绝不写失败日志**（旧坑根因）；
 /// - 识别到「代码 / 网址 / 长文本」才 emit `clipboard-watch`，短文本不打扰。
@@ -184,6 +205,224 @@ pub fn clipboard_watch_set(enabled: bool) -> bool {
     set_clipboard_watch(enabled)
 }
 
+/// 从剪贴板 DIB 转成 PNG 的结果（全图落盘 + 缩略图 data URL）。
+struct ClipboardImage {
+    png: Vec<u8>,
+    path: String,
+    data_url: String,
+}
+
+/// 读取剪贴板里的截图（CF_DIB / CF_DIBV5），转 PNG、落盘并生成缩略图。
+/// 非图片 / 非 24-32 位 / 超限 / 被占用时返回 None，绝不影响文本路径。
+#[cfg(windows)]
+fn read_clipboard_image() -> Option<ClipboardImage> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+    const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+
+    let format = if unsafe { IsClipboardFormatAvailable(CF_DIBV5) } != 0 {
+        CF_DIBV5
+    } else if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
+        CF_DIB
+    } else {
+        return None;
+    };
+
+    // 剪贴板常被浏览器/截图工具短暂占用：重试几次，失败就静默跳过。
+    let mut opened = false;
+    for _ in 0..4 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    if !opened {
+        return None;
+    }
+
+    let dib = unsafe {
+        let handle = GetClipboardData(format);
+        if handle.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let size = GlobalSize(handle);
+        if size == 0 || size > 64 * 1024 * 1024 {
+            CloseClipboard();
+            return None;
+        }
+        let ptr = GlobalLock(handle);
+        if ptr.is_null() {
+            CloseClipboard();
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+        let _ = GlobalUnlock(handle);
+        CloseClipboard();
+        bytes
+    };
+
+    let (w, h, rgba) = dib_to_rgba(&dib)?;
+    let img = RgbaImage::from_raw(w, h, rgba)?;
+    let mut full = Vec::new();
+    image::DynamicImage::ImageRgba8(img.clone())
+        .write_to(&mut Cursor::new(&mut full), ImageFormat::Png)
+        .ok()?;
+
+    let (tw, th) = if w > 360 || h > 360 {
+        let scale = 360.0 / f64::from(w.max(h));
+        (
+            (f64::from(w) * scale).round().max(1.0) as u32,
+            (f64::from(h) * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (w, h)
+    };
+    let thumb = if (tw, th) == (w, h) {
+        img
+    } else {
+        image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle)
+    };
+    let mut thumb_png = Vec::new();
+    image::DynamicImage::ImageRgba8(thumb)
+        .write_to(&mut Cursor::new(&mut thumb_png), ImageFormat::Png)
+        .ok()?;
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&thumb_png)
+    );
+
+    let dir = crate::kernel::config::app_dir()?.join("clipboard");
+    std::fs::create_dir_all(&dir).ok()?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    let path = dir.join(format!("clip-{ts}.png"));
+    std::fs::write(&path, &full).ok()?;
+    prune_clipboard_images(&dir, 40);
+    Some(ClipboardImage {
+        png: full,
+        path: path.display().to_string(),
+        data_url,
+    })
+}
+
+#[cfg(not(windows))]
+fn read_clipboard_image() -> Option<ClipboardImage> {
+    None
+}
+
+/// 只保留最近 `keep` 张截图，避免 %APPDATA% 无限膨胀。
+fn prune_clipboard_images(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("png"))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, e.path()))
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(t, _)| *t);
+    let drop_n = files.len().saturating_sub(keep);
+    for (_, p) in files.into_iter().take(drop_n) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// BITMAPINFOHEADER / BITMAPV5HEADER / BITMAPCOREHEADER → RGBA 像素。
+/// 仅支持 BI_RGB 的 24/32 位（截图工具的标准输出）；其它格式静默忽略。
+fn dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if dib.len() < 12 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    if header_size < 12 || dib.len() < header_size {
+        return None;
+    }
+    let (width, raw_height, bpp, pixel_offset) = if header_size == 12 {
+        (
+            u16::from_le_bytes(dib[4..6].try_into().ok()?) as i32,
+            u16::from_le_bytes(dib[6..8].try_into().ok()?) as i32,
+            u16::from_le_bytes(dib[10..12].try_into().ok()?),
+            header_size,
+        )
+    } else {
+        if dib.len() < 40 {
+            return None;
+        }
+        let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+        let bpp = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+        // BI_RGB(0) 是截图标准输出；32 位的 BI_BITFIELDS(3)（浏览器/Chrome 复制图片常用）
+        // 标准掩码 0x00FF0000/0x0000FF00/0x000000FF/0xFF000000 与 BGRX 字节序一致，可直接解析。
+        if compression != 0 && !(compression == 3 && bpp == 32) {
+            return None;
+        }
+        // 40 字节 BITMAPINFOHEADER + BI_BITFIELDS：3 个掩码 DWORD 紧跟在头之后、像素之前；
+        // V4/V5 头（≥108 字节）把掩码放在头内部，像素仍从 header_size 开始。
+        let pixel_offset = if compression == 3 && header_size < 108 {
+            header_size + 12
+        } else {
+            header_size
+        };
+        (
+            i32::from_le_bytes(dib[4..8].try_into().ok()?),
+            i32::from_le_bytes(dib[8..12].try_into().ok()?),
+            bpp,
+            pixel_offset,
+        )
+    };
+    if width <= 0 || raw_height == 0 || (bpp != 24 && bpp != 32) {
+        return None;
+    }
+    let w = width as u32;
+    let h = raw_height.unsigned_abs();
+    if w > 10_000 || h > 10_000 || u64::from(w) * u64::from(h) > 40_000_000 {
+        return None;
+    }
+    let stride = ((w as usize * bpp as usize + 31) / 32) * 4;
+    let need = pixel_offset.checked_add(stride.checked_mul(h as usize)?)?;
+    if dib.len() < need {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for y in 0..h {
+        let src_y = if raw_height > 0 { h - 1 - y } else { y };
+        let row = pixel_offset + src_y as usize * stride;
+        for x in 0..w {
+            let i = row + x as usize * (bpp as usize / 8);
+            let b = dib[i];
+            let g = dib[i + 1];
+            let r = dib[i + 2];
+            let a = if bpp == 32 {
+                let a = dib[i + 3];
+                if a == 0 && (r | g | b) != 0 { 255 } else { a }
+            } else {
+                255
+            };
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    Some((w, h, rgba))
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 pub fn start_clipboard_watch(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -205,6 +444,42 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 // 用户关着开关：只记序列号，绝不读内容（隐私红线）
                 continue;
             }
+            // 图片优先：截图（Win+Shift+S）会以 CF_DIB 进剪贴板。
+            // 先弹“已捕获”气泡，OCR 在后台异步补文字，识别慢也不阻塞监听线程。
+            if let Some(img) = read_clipboard_image() {
+                let h = hash_bytes(&img.png);
+                if last_hash == Some(h) {
+                    continue;
+                }
+                last_hash = Some(h);
+                let payload = ClipboardWatchEvent {
+                    kind: "image".to_string(),
+                    bytes: img.png.len(),
+                    preview: "截图已捕获，正在识别文字…".to_string(),
+                    image_path: Some(img.path.clone()),
+                    image_data_url: Some(img.data_url),
+                };
+                let _ = app.emit("clipboard-watch", payload);
+
+                let app2 = app.clone();
+                let data = img.png;
+                let path = img.path;
+                tauri::async_runtime::spawn(async move {
+                    let text = crate::commands::desktop_look::ocr_text(&data)
+                        .await
+                        .unwrap_or_default();
+                    let text: String = text.chars().take(4000).collect();
+                    let event = ClipboardOcrEvent {
+                        image_path: path,
+                        chars: text.chars().count(),
+                        ok: !text.trim().is_empty(),
+                        text,
+                    };
+                    let _ = app2.emit("clipboard-ocr", event);
+                });
+                continue;
+            }
+
             // 静默失败：读不到就跳过这一拍，等下一次变化
             let Ok(text) = read_text() else { continue };
             if text.is_empty() || text.len() > WATCH_MAX_BYTES {
@@ -223,6 +498,8 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 kind: kind.to_string(),
                 bytes: text.len(),
                 preview,
+                image_path: None,
+                image_data_url: None,
             };
             // emit 失败只吞不报：前端有没有监听器都不影响主流程
             let _ = app.emit("clipboard-watch", payload);
@@ -330,9 +607,49 @@ mod tests {
         assert_ne!(hash_text("content A"), hash_text("content B"));
     }
 
+    /// 32 位 BI_BITFIELDS（浏览器复制图片常用）：40 字节头后跟 12 字节颜色掩码，
+    /// 像素必须从 52 开始读，否则会把掩码当成第一批像素，整图错色。
     #[test]
-    fn code_detector_covers_common_languages() {
-        assert!(looks_like_code("int main(){\nreturn 0;\n}"));
+    fn dib_32bpp_bitfields_skips_color_masks() {
+        let mut dib = vec![0u8; 40 + 12 + 8];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[16..20].copy_from_slice(&3u32.to_le_bytes());
+        dib[20..24].copy_from_slice(&8u32.to_le_bytes());
+        // 掩码区故意填成会误导解码的值
+        for b in dib.iter_mut().take(52).skip(40) {
+            *b = 0xEE;
+        }
+        // 像素 0 = 红，像素 1 = 绿（B,G,R,A）
+        dib[52..56].copy_from_slice(&[0, 0, 255, 255]);
+        dib[56..60].copy_from_slice(&[0, 255, 0, 255]);
+        let (w, h, rgba) = dib_to_rgba(&dib).expect("32bpp BI_BITFIELDS 应可解析");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgba, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    /// 正高度 = 底向上存储：解码后第 0 行必须是图像顶部（最后一段字节）。
+    #[test]
+    fn dib_positive_height_flips_rows() {
+        let mut dib = vec![0u8; 40 + 2 * 4];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes()); // 高度 2（底向上）
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        // 文件里第一行 = 图像底部（红），第二行 = 图像顶部（绿）
+        dib[40..44].copy_from_slice(&[0, 0, 255, 255]);
+        dib[44..48].copy_from_slice(&[0, 255, 0, 255]);
+        let (w, h, rgba) = dib_to_rgba(&dib).expect("32bpp BI_RGB 应可解析");
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(rgba, vec![0, 255, 0, 255, 255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn code_detector_covers_common_languages() {        assert!(looks_like_code("int main(){\nreturn 0;\n}"));
         assert!(looks_like_code("const x = () => 1\nconst y = 2\nx + y"));
         assert!(looks_like_code("fn main() {\nprintln!();\n}"));
         assert!(!looks_like_code("这是一段中文说明，没有代码特征。"));

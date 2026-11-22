@@ -24,6 +24,7 @@ import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
 import RiskGuard from "../common/RiskGuard.vue";
+import ClipboardImagePrompt from "../common/ClipboardImagePrompt.vue";
 import SecurityGate from "../common/SecurityGate.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import UiClonerModal from "../common/UiClonerModal.vue";
@@ -130,7 +131,17 @@ async function openPromptsHub(origin?: string) {
  * 旧的两条专用 emit（open-welfare / open-prompts）已收口成这一条，来源界面名照旧自动判断。
  */
 async function openHubFromDev(
-  tab: "installed" | "experts" | "discover" | "mobile" | "models" | "mcp" | "prompts" | "token",
+  tab:
+    | "installed"
+    | "experts"
+    | "discover"
+    | "mobile"
+    | "models"
+    | "mcp"
+    | "prompts"
+    | "token"
+    | "cruise"
+    | "roundtable",
 ) {
   showExtension.value = true;
   // 必须先等一帧：弹层刚置位还没挂载，此刻 focusTab 会打在上一个实例上
@@ -1698,6 +1709,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="arc-body">{{ chat.replyCard.text }}</div>
     </div>
+    <!-- 📷 截图请缨：剪贴板图片/截图 OCR 后浮出，用户点一下即可让主脑识图 -->
+    <ClipboardImagePrompt />
     <!-- 🎨 UI Cloner：复刻优秀 UI 弹窗（传图/贴网址 → 设计令牌 → 一键带风格写码） -->
     <UiClonerModal v-if="showCloner" @close="showCloner = false" @generated="onClonerGenerated" />
   </div>
@@ -1706,7 +1719,7 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 无边框窗口（decorations:false）没有系统描边与阴影，用 1px 内描边收边，
    否则深色界面会和桌面糊在一起、看不出窗口边界 */
-.layout { display: flex; flex-direction: column; height: calc(100vh / var(--ui-scale, 1)); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.layout { position: relative; display: flex; flex-direction: column; height: calc(100vh / var(--ui-scale, 1)); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 /* 最外层三栏 Flex 容器：min-width:0 允许中栏在 flex 里收缩到 0，
    否则长代码行会把中栏按 min-content 撑宽，挤爆右栏（最大化不换行 Bug 的根因） */
 .body { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }

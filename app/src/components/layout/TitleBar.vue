@@ -24,10 +24,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useTrayQueueStore } from "../../stores/trayQueue";
 
 const emit = defineEmits<{ "open-mobile": [] }>();
 const kid = useKidmodeStore();
 const dev = useDevmodeStore();
+const tray = useTrayQueueStore();
 
 const win = getCurrentWindow();
 /** 最大化态：用于切换「最大化 □ / 还原 ❐」图标 */
@@ -46,6 +48,7 @@ async function syncMaximized() {
 
 onMounted(async () => {
   await syncMaximized();
+  tray.startPolling();
   try {
     version.value = await getVersion();
   } catch {
@@ -59,6 +62,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  tray.stopPolling();
   unlisten?.();
   unlisten = null;
 });
@@ -108,6 +112,19 @@ async function exitKid() {
       <span class="tb-logo" aria-hidden="true">W</span>
       <span class="tb-name">WebToExeLhm</span>
       <span v-if="version && !kid.enabled" class="tb-ver">v{{ version }}</span>
+      <!-- 托盘挂机队列：后端状态机实时快照（运行中优先显示任务标签） -->
+      <span
+        v-if="!kid.enabled && tray.busy"
+        class="tb-tray"
+        :title="tray.snapshot.running > 0 ? `正在挂机：${tray.snapshot.label || '任务'}（排队 ${tray.snapshot.queued}）` : `挂机队列：${tray.snapshot.queued} 个任务排队`"
+      >
+        <span class="tb-tray-dot" :class="{ run: tray.snapshot.running > 0 }"></span>
+        {{
+          tray.snapshot.running > 0
+            ? (tray.snapshot.label || "挂机中")
+            : `排队 ${tray.snapshot.queued}`
+        }}
+      </span>
     </div>
 
     <div class="tb-spacer"></div>
@@ -224,6 +241,40 @@ async function exitKid() {
   color: var(--text-muted);
   background: var(--bg-elevated);
   border: 1px solid var(--border-color);
+}
+.tb-tray {
+  margin-left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-main);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-tray-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #f0a020;
+  box-shadow: 0 0 0 2px rgba(240, 160, 32, 0.16);
+}
+.tb-tray-dot.run {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+  animation: tb-pulse 1.4s ease-in-out infinite;
+}
+@keyframes tb-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 /* 儿童模式退出入口：只放图标，标题栏不出现中文字符堆叠 */
 .tb-exit {

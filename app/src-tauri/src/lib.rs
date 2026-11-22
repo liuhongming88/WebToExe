@@ -323,6 +323,10 @@ pub fn run() {
             skills::pick_skill_package,
             skills::install_skill_package,
             skills::uninstall_skill,
+            skills::save_prompt_skill,
+            skills::list_skill_roots,
+            skills::add_skill_root,
+            skills::remove_skill_root,
             skills::search_gitee_skills,
             skills::search_skill_repos,
             skills::search_mcp_repos,
@@ -365,6 +369,7 @@ pub fn run() {
             commands::kernel::kernel_ledger_summary,
             // V9.0 圆桌讨论日志落盘：审查员/主脑/判负 三条发言结构化追加 JSONL。
             commands::debate::debate_log_append,
+            commands::debate::debate_log_recent,
             commands::build::get_build_output,
             commands::build::apk_ready,
             commands::build::open_output_dir,
@@ -506,6 +511,10 @@ pub fn run() {
             commands::mcp_presets::mcp_preset_install,
             commands::mcp_presets::mcp_preset_run,
             commands::mcp_presets::mcp_preset_analyze,
+            commands::mcp_hub::mcp_hub_servers,
+            commands::mcp_hub::mcp_hub_tools,
+            commands::mcp_hub::mcp_hub_route,
+            commands::mcp_hub::mcp_hub_mount,
             commands::plugins::api_key_set,
             commands::plugins::api_key_clear,
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
@@ -546,6 +555,7 @@ pub fn run() {
             commands::os_tools::os_open_app,
             // V8.0 生态王牌：prompts.chat 提示词库搜索（MCP 远程 HTTP 端点，无需 key/无体积增量）
             commands::prompt_mcp::prompt_search,
+            commands::prompt_mcp::prompt_get,
             // 安全底线（V8.0）：键鼠动作必须先经前端二次确认（security://approval）
             // → 用户点【允许】→ security_resolve(token) → 才真正执行。
             commands::computer_use::computer_click,

@@ -265,6 +265,78 @@ pub async fn prompt_search(
     })
 }
 
+/// prompt_get 返回（ok=false 时 error 为可读原因；content 为提示词全文）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptGetResult {
+    pub ok: bool,
+    pub content: String,
+    pub error: Option<String>,
+}
+
+/// 从 get_prompt 响应里宽容提取全文：顶层 content / prompt.content / data.content 都认。
+fn extract_prompt_content(v: &Value) -> Option<String> {
+    let pick = |x: &Value| {
+        x.get("content")
+            .and_then(|c| c.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty())
+    };
+    pick(v)
+        .or_else(|| v.get("prompt").and_then(pick))
+        .or_else(|| v.get("data").and_then(pick))
+}
+
+/// prompt_get({ slug, id? }) -> PromptGetResult
+///
+/// 拉取单条提示词全文（MCP get_prompt，无需 key）。搜索接口只回 contentPreview，
+/// 「一键存为技能」必须拿全文，否则存进去的是半截提示词。
+/// slug 优先；slug 未命中且给了 id 时再试 id。失败返回 ok=false（不抛 IPC 异常）。
+#[tauri::command]
+pub async fn prompt_get(slug: String, id: Option<String>) -> Result<PromptGetResult, AppError> {
+    let fail = |msg: String| PromptGetResult { ok: false, content: String::new(), error: Some(msg) };
+    let slug = slug.trim().to_string();
+    let id = id.unwrap_or_default().trim().to_string();
+    if slug.is_empty() && id.is_empty() {
+        return Ok(fail("缺少提示词 slug / id".to_string()));
+    }
+    let client = match client() {
+        Ok(c) => c,
+        Err(e) => return Ok(fail(e.message.clone())),
+    };
+    // 依次尝试 slug / id 两种参数名（MCP schema 以 slug 为主，id 兜底）
+    let mut attempts: Vec<Value> = Vec::new();
+    if !slug.is_empty() {
+        attempts.push(serde_json::json!({ "slug": slug }));
+    }
+    if !id.is_empty() {
+        attempts.push(serde_json::json!({ "id": id }));
+    }
+    let mut last_err = "未能获取提示词全文".to_string();
+    for args in attempts {
+        let body = build_call("get_prompt", args);
+        let data = match mcp_call(&client, &body).await {
+            Ok(d) => d,
+            Err(e) => {
+                last_err = e.message.clone();
+                continue;
+            }
+        };
+        let inner = match extract_content_json(&data) {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = e.message.clone();
+                continue;
+            }
+        };
+        if let Some(content) = extract_prompt_content(&inner) {
+            return Ok(PromptGetResult { ok: true, content, error: None });
+        }
+        last_err = "响应里没有提示词全文（content 字段缺失）".to_string();
+    }
+    Ok(fail(last_err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +387,19 @@ mod tests {
         assert_eq!(50u32.clamp(1, MAX_LIMIT), 50);
         assert_eq!(0u32.clamp(1, MAX_LIMIT), 1);
         assert_eq!(10u32.clamp(1, MAX_LIMIT), 10);
+    }
+
+    #[test]
+    fn extract_prompt_content_reads_top_level_and_nested() {
+        let top = serde_json::json!({"content": "全文 A"});
+        assert_eq!(extract_prompt_content(&top).as_deref(), Some("全文 A"));
+        let nested = serde_json::json!({"prompt": {"content": "全文 B"}});
+        assert_eq!(extract_prompt_content(&nested).as_deref(), Some("全文 B"));
+        let data = serde_json::json!({"data": {"content": "全文 C"}});
+        assert_eq!(extract_prompt_content(&data).as_deref(), Some("全文 C"));
+        // 空串 / 缺字段一律 None（调用方据此降级到预览内容）
+        assert!(extract_prompt_content(&serde_json::json!({"content": "  "})).is_none());
+        assert!(extract_prompt_content(&serde_json::json!({"title": "x"})).is_none());
     }
 
     /// 联网实测（#[ignore]）：确认 prompt_search 经真实 MCP 端点返回结果。

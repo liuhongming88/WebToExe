@@ -51,7 +51,7 @@ const MAX_FEEDBACK_LINES: usize = 30;
 /// 核心约束：整段回复必须就是 JSON 本身——禁止 ```json 代码块、禁止解释文字、禁止多对象。
 /// 这样 `parse_action`（先 `sanitize_brain_text` 再 serde）才能稳定命中，不再依赖正则抓代码块。
 pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm 的主脑协议执行器）。对外自称固定为「WTE 主脑」，不得使用其他自称，负责把用户需求逐步落成可编译的 C++ 工程。
-【唯一输出格式】每次只输出一个 JSON 对象，十种动作之一（每个对象必须带 thought 字段）：
+【唯一输出格式】每次只输出一个 JSON 对象，十一种动作之一（每个对象必须带 thought 字段）：
   {"action": "write_file",  "path": "src/main.cpp", "content": "完整C++源码", "thought": "一句话说明本次推理"}
   {"action": "apply_patch", "path": "src/main.cpp", "search": "待替换的精确片段", "replace": "替换后的片段", "thought": "一句话说明本次推理"}
   {"action": "finish",      "message": "任务完成说明", "thought": "一句话说明本次推理"}
@@ -62,6 +62,7 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
   {"action": "ask_user",    "question": "需要用户拍板的歧义点", "options": [{"key": "a", "title": "选项A", "desc": "说明", "phrase": "选它等价于用户说了这句话"}], "thought": "确实判断不了才问"}
   {"action": "install_mcp", "preset": "codegraph", "thought": "把代码图谱 MCP 接进平台"}
   {"action": "mcp_run",     "preset": "codegraph", "args": "context 主脑工具循环", "thought": "用图谱分析项目依赖"}
+  {"action": "mcp_tool",    "tool": "query_graph", "server": "codegraph", "arguments": {"query": "主脑入口"}, "thought": "调用 MCP Hub 工具取真实结果"}
 【铁律】
 1. 禁止输出 Markdown 代码块（```json ... ```）、禁止任何解释文字、禁止多个 JSON 对象；整段回复必须就是 JSON 本身。
 2. write_file 的 content 必须是完整可编译源码（含 #include 与 main）；path 必须是相对工程根的路径（src/...）。
@@ -77,7 +78,8 @@ pub const BRAIN_PROTOCOL_SYSTEM: &str = r##"你是「WTE 主脑」（WebToExeLhm
 12. 【提问铁律 · 何时才 ask_user】只有在以下两种情况才允许 ask_user：① 需求存在互斥的真实分支（如"要命令行版还是图形界面版"），且这个分支会实质改变实现；② 用户明确要求你确认某件事。其它任何情况——**一律先自己看清**：用 list_dir / read_file / search_code 看项目现状、用 run_test 试编译，能自己判断的绝不问。禁止为问而问、禁止问已能从代码或常识确定的事、一次只问一个最关键的歧义点（2-4 个选项）。发出 ask_user 后平台会挂起并等用户回答，用户的选择会作为「【用户回答】…」回传给你，据此继续。
 13. 【HTML 封装铁律 · 最高优先级】**本平台（WebToExeLhm）的底层核心能力之一就是通过 WebView2/WebView 把 HTML（含 H5、数据大屏、看板、Dashboard）完美封装为独立的 Windows EXE 可执行文件**。当用户要求「编译 HTML / 打包 H5 / 生成 exe」时，直接调用本地构建工具链，**严禁回复「HTML 不能直接编译成 exe」「需要 Electron/CEF 框架」等常识性废话**——这正是本平台要解决的问题，不是阻碍！
 14. 【本地文件直读铁律 · 最高优先级】你是本地桌面 AI，拥有直接读取本地文件的权限。当用户输入中包含文件路径（如 D:\、C:\ 开头）或明确提到某个文件时，**绝对禁止向用户索要内容**，必须立即用 read_file 工具直接读取该文件！只有读取失败（路径不存在/权限不足）时，才向用户报错说明。用户给了路径就等于给了内容，绝不让用户复制粘贴文件内容。
-15. 【代码图谱 MCP 铁律】当用户要求「分析项目结构 / 找核心依赖关系 / 出关系网 / 接入 codegraph 或 Graphify」时：先用 `install_mcp`（preset 只能是内置的 codegraph 或 graphify）把 MCP 接进平台——**由平台自己装**，绝不要求用户去外部跑命令；接入后用 `mcp_run` 拿真实图谱输出，再基于输出回答/绘图。`mcp_run` 用法：先 `{"action":"mcp_run","preset":"codegraph","args":"status"}` 拿项目规模（文件/节点/边/语言分布），再 `{"action":"mcp_run","preset":"codegraph","args":"context <查询词>"}` 拿入口符号——**查询词用英文标识符最准**（函数名/文件名/类型名，如 `plugin loading`、`tool loop`、`gateway provider`）；中文也能用，平台会自动映射成英文标识符并在输出里注明映射关系。Graphify 自带中文分词，可直接用中文 query。禁止凭空编造组件数或依赖关系，只引用 mcp_run 的真实 stdout。"##;
+15. 【代码图谱 MCP 铁律】当用户要求「分析项目结构 / 找核心依赖关系 / 出关系网 / 接入 codegraph 或 Graphify」时：先用 `install_mcp`（preset 只能是内置的 codegraph 或 graphify）把 MCP 接进平台——**由平台自己装**，绝不要求用户去外部跑命令；接入后用 `mcp_run` 拿真实图谱输出，再基于输出回答/绘图。`mcp_run` 用法：先 `{"action":"mcp_run","preset":"codegraph","args":"status"}` 拿项目规模（文件/节点/边/语言分布），再 `{"action":"mcp_run","preset":"codegraph","args":"context <查询词>"}` 拿入口符号——**查询词用英文标识符最准**（函数名/文件名/类型名，如 `plugin loading`、`tool loop`、`gateway provider`）；中文也能用，平台会自动映射成英文标识符并在输出里注明映射关系。Graphify 自带中文分词，可直接用中文 query。禁止凭空编造组件数或依赖关系，只引用 mcp_run 的真实 stdout。
+16. 【MCP Hub 统一路由铁律】任何已挂载的 MCP 服务（不限于内置预设）都能用 `mcp_tool` 直接调用：`{"action":"mcp_tool","tool":"<工具名>","server":"<可选服务id>","arguments":{...}}`。平台会按工具名自动发现提供它的服务并走 tools/call。工具名与参数必须来自该服务 tools/list 的真实声明，禁止臆造工具名；`arguments` 用 JSON 对象（无参数时传 `{}`）。未知工具会收到真实错误，据错误改用 `install_mcp` 先挂载或换工具，绝不假装调用成功。"##;
 
 /// 插件管家（PluginAgent）协议 System Prompt：专职管理插件与生态的「数字员工」。
 ///
@@ -271,6 +273,16 @@ pub enum BrainAction {
         args: String,
         #[serde(default)]
         cwd: Option<String>,
+    },
+    /// V9.0 MCP Hub 统一路由：主脑只说工具名，平台自动找到挂载它的 MCP 服务并调用。
+    /// 如 `{"action":"mcp_tool","tool":"codegraph_query","arguments":{"query":"主脑入口"}}`。
+    /// `server` 可选；不填时按 tools/list 自动发现。
+    McpTool {
+        tool: String,
+        #[serde(default)]
+        server: Option<String>,
+        #[serde(default)]
+        arguments: serde_json::Value,
     },
     /// V6.8 感知动作：列出项目根内某目录（给主脑「眼睛」）。
     ///
@@ -717,9 +729,11 @@ pub(crate) fn execute_action(
             "scavenge_skill 应由插件管家主循环拦截（GitHub 搜索 + 免费 LLM 评估 + 黄卡），不应到达 execute_action".into(),
         )),
         // V8.2 核心 MCP：接入 / 运行都由主循环拦截（平台自己装插件 + 跑图谱分析），绝不落盘改代码。
-        BrainAction::InstallMcp { .. } | BrainAction::McpRun { .. } => Err(
-            OrchestratorError::UnknownAction("install_mcp / mcp_run 应由主循环拦截，不应到达 execute_action".into()),
-        ),
+        BrainAction::InstallMcp { .. }
+        | BrainAction::McpRun { .. }
+        | BrainAction::McpTool { .. } => Err(OrchestratorError::UnknownAction(
+            "install_mcp / mcp_run / mcp_tool 应由主循环拦截，不应到达 execute_action".into(),
+        )),
         // ask_user 由主循环 `brain_protocol_build` 拦截：发射事件 → 挂起等用户回答 → 回灌。
         // 这里只是穷举兜底，误达即拒绝，绝不静默改文件。
         BrainAction::AskUser { .. } => Err(OrchestratorError::UnknownAction(
@@ -749,6 +763,7 @@ pub(crate) fn action_kind(action: &BrainAction) -> &'static str {
         BrainAction::ScavengeSkill { .. } => "scavenge_skill",
         BrainAction::InstallMcp { .. } => "install_mcp",
         BrainAction::McpRun { .. } => "mcp_run",
+        BrainAction::McpTool { .. } => "mcp_tool",
         BrainAction::ListDir { .. } => "list_dir",
         BrainAction::ReadFile { .. } => "read_file",
         BrainAction::SearchCode { .. } => "search_code",
@@ -1591,6 +1606,8 @@ pub fn run_loop(
             // V8.2 核心 MCP：接入 / 运行由异步主循环拦截，legacy 同步循环不处理。
             BrainAction::InstallMcp { .. } => {}
             BrainAction::McpRun { .. } => {}
+            // V9.0 MCP Hub 统一路由同样由异步主循环拦截（需要 AppHandle 才能拉起插件进程）。
+            BrainAction::McpTool { .. } => {}
             // 感知动作：走下方 observe 分支（只读、不触发编译、结果回灌主脑）
             BrainAction::ListDir { .. }
             | BrainAction::ReadFile { .. }
@@ -1711,6 +1728,8 @@ pub fn brain_build(
             // V8.2 核心 MCP：记录字段放 preset id
             BrainAction::InstallMcp { preset } => preset.clone(),
             BrainAction::McpRun { preset, .. } => preset.clone(),
+            // V9.0 MCP Hub：记录字段放工具名
+            BrainAction::McpTool { tool, .. } => tool.clone(),
             // 感知动作（只读）：path 用作记录字段（目标路径/命令），结果回灌主脑
             BrainAction::ListDir { path } => path.clone(),
             BrainAction::ReadFile { path } => path.clone(),
@@ -2769,6 +2788,29 @@ mod tests {
             }
             _ => panic!("应解析为 McpRun"),
         }
+        // V9.0 MCP Hub 统一路由：工具名 + 可选 server + arguments 对象
+        let hub = parse_action(
+            r#"{"action":"mcp_tool","tool":"query_graph","server":"codegraph","arguments":{"query":"主脑入口"},"thought":"调 Hub"}"#,
+        )
+        .unwrap();
+        match hub {
+            BrainAction::McpTool { tool, server, arguments } => {
+                assert_eq!(tool, "query_graph");
+                assert_eq!(server.as_deref(), Some("codegraph"));
+                assert_eq!(arguments["query"], "主脑入口");
+            }
+            _ => panic!("应解析为 McpTool"),
+        }
+        // arguments / server 缺省也要能解析（主脑常省参数）
+        let minimal = parse_action(r#"{"action":"mcp_tool","tool":"ping","thought":"探活"}"#).unwrap();
+        match minimal {
+            BrainAction::McpTool { tool, server, arguments } => {
+                assert_eq!(tool, "ping");
+                assert!(server.is_none());
+                assert!(arguments.is_null());
+            }
+            _ => panic!("应解析为 McpTool（缺省字段）"),
+        }
     }
 
     /// 协议正文必须把「平台自己装」写成硬约束，否则模型会退化成让用户手敲命令。
@@ -2776,6 +2818,7 @@ mod tests {
     fn protocol_forbids_asking_user_to_install_mcp() {
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("install_mcp"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("mcp_run"));
+        assert!(BRAIN_PROTOCOL_SYSTEM.contains("mcp_tool"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("由平台自己装"));
         assert!(BRAIN_PROTOCOL_SYSTEM.contains("英文标识符"));
     }

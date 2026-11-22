@@ -17,6 +17,7 @@ import { dispatchJobModels, jobModelReason, rankProviders, type ScoutBrief } fro
 import { useProviderHealthStore } from "./providerHealth";
 import { useSkillsStore } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
+import { useTrayQueueStore } from "./trayQueue";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
@@ -1618,9 +1619,11 @@ export const useDevmodeStore = defineStore("devmode", {
       sourceHtmlPath?: string,
     ): Promise<BuildDone | null> {
       const build = useBuildStore();
-      // V9.0 最小挂机：编译打包是「后台干活」最纯粹的段，入队即托盘忙。
-      // 尽力而为：挂机指示失败绝不阻塞 / 影响编译主流程（fire-and-forget）。
-      api.traySetBusy(true, "编译打包中").catch(() => {});
+      // V9.0 托盘挂机队列：入队 → 开跑 → 收尾，后端状态机负责排队/运行/通知。
+      // 全链路失败都静默，挂机指示绝不阻塞或影响编译主流程。
+      const tray = useTrayQueueStore();
+      const trayId = await tray.push("编译打包中");
+      await tray.begin(trayId, "编译打包中");
       let done: BuildDone | null = null;
       try {
         await build.start(root, outputDir, undefined, sourceHtmlPath);
@@ -1636,16 +1639,15 @@ export const useDevmodeStore = defineStore("devmode", {
         done = await waitBuildDone();
         return done;
       } finally {
-        // 托盘复位 + 完成通知（无论成功/失败/超时；done=null 表示超时无结果，只复位不通知）。
+        // 出队 + 完成通知（无论成功/失败/超时；done=null 表示超时无结果，只出队不通知）。
         // 「仅窗口隐藏时通知、前台不打扰」属 P1 打磨（优雅通知形态）。
-        api.traySetBusy(false).catch(() => {});
-        if (done) {
-          const title = done.ok ? "🎉 构建完成" : "❌ 构建失败";
-          const body = done.ok
+        const title = done ? (done.ok ? "🎉 构建完成" : "❌ 构建失败") : undefined;
+        const body = done
+          ? done.ok
             ? `产物已生成：${done.outputPath || `${root}\\dist`}`
-            : (done.error || done.code || "编译失败").slice(0, 200);
-          api.notifyDone(title, body).catch(() => {});
-        }
+            : (done.error || done.code || "编译失败").slice(0, 200)
+          : undefined;
+        await tray.finish(trayId, done?.ok ?? false, title, body, !!done);
       }
     },
 

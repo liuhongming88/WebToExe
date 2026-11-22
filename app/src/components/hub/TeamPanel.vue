@@ -318,6 +318,11 @@ onMounted(async () => {
 
 <template>
   <div class="team-panel">
+    <!-- 专家名册载入提示：名册 + 插件清单拉取要几秒，切进专家页不再静默卡住 -->
+    <div v-if="employee.loading" class="team-loading" role="status">
+      <span class="team-loading-spin" aria-hidden="true" />
+      正在载入专家，请稍后！
+    </div>
     <div class="team-head">
       <div>
         <h3>团队组织架构</h3>
@@ -605,6 +610,28 @@ onMounted(async () => {
   gap: 12px;
   min-height: 0;
 }
+/* 专家名册载入提示条：琥珀描边 + 旋转圈，文案与用户锁定口径一致 */
+.team-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid rgba(255, 196, 92, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 196, 92, 0.1);
+  color: #ffcf6b;
+  font-size: 13px;
+  font-weight: 600;
+}
+.team-loading-spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 196, 92, 0.3);
+  border-top-color: #ffcf6b;
+  border-radius: 50%;
+  animation: team-loading-rot 0.8s linear infinite;
+}
+@keyframes team-loading-rot { to { transform: rotate(360deg); } }
 .team-head {
   display: flex;
   align-items: flex-start;

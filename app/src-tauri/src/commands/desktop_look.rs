@@ -101,7 +101,7 @@ fn fallback(image_path: String, message: &str) -> DesktopLook {
 /// Windows 系统 OCR（Windows.Media.Ocr）：无视觉模型时的文字兜底。
 /// 只提文字，不给坐标；语言包缺失 / 非 Windows 时返回 Err，由调用方明确降级。
 #[cfg(windows)]
-async fn ocr_text(data: &[u8]) -> Result<String, String> {
+pub(crate) async fn ocr_text(data: &[u8]) -> Result<String, String> {
     use windows::Graphics::Imaging::BitmapDecoder;
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
@@ -140,7 +140,7 @@ async fn ocr_text(data: &[u8]) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-async fn ocr_text(_data: &[u8]) -> Result<String, String> {
+pub(crate) async fn ocr_text(_data: &[u8]) -> Result<String, String> {
     Err("系统 OCR 仅支持 Windows".to_string())
 }
 

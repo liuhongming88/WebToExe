@@ -2765,6 +2765,7 @@ where
             crate::orchestrator::BrainAction::ScavengeSkill { keyword, .. } => keyword.clone(),
             crate::orchestrator::BrainAction::InstallMcp { preset } => preset.clone(),
             crate::orchestrator::BrainAction::McpRun { preset, .. } => preset.clone(),
+            crate::orchestrator::BrainAction::McpTool { tool, .. } => tool.clone(),
             crate::orchestrator::BrainAction::ListDir { path } => path.clone(),
             crate::orchestrator::BrainAction::ReadFile { path } => path.clone(),
             crate::orchestrator::BrainAction::SearchCode { path, .. } => path.clone(),
@@ -2926,6 +2927,69 @@ where
                 crate::orchestrator::build_brain_user_prompt(req, None)
             );
             let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+            kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+            text = t;
+            continue;
+        }
+
+        // —— V9.0 MCP Hub 统一路由（mcp_tool）——
+        // 主脑只说工具名，平台自动找到挂载该工具的 MCP 服务并 tools/call。
+        // 与 mcp_run 的区别：mcp_run 跑内置预设 CLI 一次性命令；mcp_tool 走标准 MCP JSON-RPC
+        // （tools/list 发现 + tools/call 调用），工具来自任意已挂载的第三方 MCP 服务。
+        if let crate::orchestrator::BrainAction::McpTool { tool, server, arguments } = &action {
+            let tool_name = tool.clone();
+            let server_id = server.clone();
+            let args = if arguments.is_null() {
+                None
+            } else {
+                Some(arguments.clone())
+            };
+            let line0 = format!("[MCP Hub] 正在路由工具 {tool_name} ...");
+            log.push(line0.clone());
+            on_event("log", tool_name.clone(), line0);
+            let out_text = match crate::app_handle() {
+                Some(app) => match crate::commands::mcp_hub::mcp_hub_route(
+                    app,
+                    tool_name.clone(),
+                    args,
+                    server_id,
+                )
+                .await
+                {
+                    Ok(r) => format!(
+                        "server={}({}) tool={} ms={}\n{}",
+                        r.server_name,
+                        r.server_id,
+                        r.tool,
+                        r.ms,
+                        serde_json::to_string_pretty(&r.result)
+                            .unwrap_or_else(|_| r.result.to_string())
+                    ),
+                    Err(e) => format!("工具调用失败：{e}"),
+                },
+                None => "工具调用失败：AppHandle 未初始化".to_string(),
+            };
+            let line = format!(
+                "[MCP Hub] {tool_name} 调用完成（{} 字已回灌主脑）",
+                out_text.chars().count()
+            );
+            log.push(line.clone());
+            on_event("log", tool_name.clone(), line);
+            turns += 1;
+            let next_user = format!(
+                "【MCP Hub 工具结果 · {tool_name}】\n{out_text}\n\n{}",
+                crate::orchestrator::build_brain_user_prompt(req, None)
+            );
+            let (t, usage) = call_brain(
+                root,
+                &cfg,
+                &system,
+                &next_user,
+                stage,
+                Some(ktier),
+                &mut on_event,
+            )
+            .await?;
             kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
             text = t;
             continue;
