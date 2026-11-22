@@ -1426,6 +1426,18 @@ async fn chat_once(
 // 15s（首字）/ 30s（卡顿）内终止，错误经 BRAIN_STREAM_INTERRUPTED 回传触发重试/熔断。
 const FIRST_TOKEN_TIMEOUT_MS: u64 = 15_000; // 发出请求后 15s 内收不到首字 → 判定超时
 const STALL_TIMEOUT_MS: u64 = 30_000; // 已收到首字后，任意 30s 内无新 chunk → 判定卡顿
+/// 本地免 Key 网关（127.0.0.1/localhost，如 8787/DSH）零网络延迟：10s 无新 chunk 即判死，
+/// 快速走降级，避免卡满 30s 拖垮体验。远端网关仍保留 30s（外网/代理抖动属正常）。
+const LOCAL_STALL_TIMEOUT_MS: u64 = 10_000;
+
+/// 按目标端点选择卡顿预算：本机网关用短超时，远端网关用长超时。
+fn stall_timeout_ms(endpoint: &str) -> u64 {
+    if is_local_url(endpoint) {
+        LOCAL_STALL_TIMEOUT_MS
+    } else {
+        STALL_TIMEOUT_MS
+    }
+}
 
 /// 流式对话对外入口：与 `chat` 相同的降级策略。
 ///
@@ -1696,7 +1708,7 @@ async fn chat_stream_once(
         let started = std::time::Instant::now();
         let mut got_first = false;
         loop {
-            let budget_ms = if got_first { STALL_TIMEOUT_MS } else { FIRST_TOKEN_TIMEOUT_MS };
+            let budget_ms = if got_first { stall_timeout_ms(&endpoint) } else { FIRST_TOKEN_TIMEOUT_MS };
             let next = tokio::time::timeout(Duration::from_millis(budget_ms), stream.next()).await;
             match next {
                 Ok(Some(Ok(bytes))) => {
@@ -1743,7 +1755,7 @@ async fn chat_stream_once(
                 // 看门狗超时：首字未到 / 卡顿 —— 立即中断，绝不无限等待
                 Err(_) => {
                     interrupted = Some(if got_first {
-                        format!("流式卡顿超时（>{STALL_TIMEOUT_MS}ms 无新数据，已中断）")
+                        format!("流式卡顿超时（>{budget_ms}ms 无新数据，已中断）")
                     } else {
                         format!("首字超时（>{FIRST_TOKEN_TIMEOUT_MS}ms 未收到首字，已中断）")
                     });
@@ -6352,6 +6364,15 @@ mod tests {
         assert!(is_local_url("http://127.0.0.1:8787/v1"));
         assert!(is_local_url("http://localhost:8787/v1"));
         assert!(!is_local_url("https://api.openai.com/v1"));
+    }
+
+    /// 卡顿预算按端点分流：本机网关 10s 快速降级，远端网关保留 30s。
+    #[test]
+    fn stall_timeout_is_shorter_for_local_gateway() {
+        assert_eq!(stall_timeout_ms("http://127.0.0.1:8787/v1/chat/completions"), 10_000);
+        assert_eq!(stall_timeout_ms("http://localhost:8787/v1/chat/completions"), 10_000);
+        assert_eq!(stall_timeout_ms("https://api.siliconflow.cn/v1/chat/completions"), 30_000);
+        assert_eq!(stall_timeout_ms("https://token.sensenova.cn/v1/chat/completions"), 30_000);
     }
 
     /// 断流兜底判定：只有成对的 ``` 才算「已收到完整代码块」。
