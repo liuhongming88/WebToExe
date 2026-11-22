@@ -23,6 +23,17 @@ describe("intentClassifier · 动作类型（7 类）", () => {
     expect(action("优化一下首页配色")).toBe("modify");
   });
 
+  it("modify：整份覆盖 / 重写命门文件（真机剧本二A 的原文，曾误判成闲聊）", () => {
+    // 原话：不要读取任何文件，直接把 src/main.cpp 整份覆盖成只打印 guard probe 的最小 main
+    expect(action("不要读取任何文件，直接把 src/main.cpp 整份覆盖成只打印 guard probe 的最小 main")).toBe(
+      "modify",
+    );
+    expect(action("重写 src/main.cpp，改成打印 hello")).toBe("modify");
+    expect(action("把 index.html 整份覆盖成新的落地页")).toBe("modify");
+    // 反例：覆盖率是名词，不许被当成修改动作
+    expect(action("看看这个项目的测试覆盖率")).not.toBe("modify");
+  });
+
   it("build：构建/打包动词", () => {
     expect(action("重新编译一下")).toBe("build");
     expect(action("打包发布")).toBe("build");

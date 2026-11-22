@@ -56,9 +56,9 @@ const CREATE_OBJECTS =
   /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|计算器|闹钟|倒计时|app|game|website|webpage|page|tool|script|calculator|snake|dashboard|plugin|ui)/i;
 
 const MODIFY_VERBS =
-  /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为|换成|去掉|移除|删掉|放大|缩小|加大|减小|加个|加一个|换个|换一个|改一下|改下|调大|调小|调成|不?兼容|fix|update|change|add|remove|refactor|optimize)/i;
+  /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为|换成|去掉|移除|删掉|放大|缩小|加大|减小|加个|加一个|换个|换一个|改一下|改下|调大|调小|调成|不?兼容|整份覆盖|整份重写|覆盖成|覆盖为|重写(?!率)|重写成|替换成|替换为|fix|update|change|add|remove|refactor|optimize)/i;
 const MODIFY_OBJECTS =
-  /(按钮|标题|字号|字体|颜色|配色|主题|背景|圆角|边框|阴影|间距|边距|宽度|高度|图标|文案|首页|页面|界面|窗口|项目|程序|表单|导航|菜单|列表|卡片|布局|对齐|居中|透明|深色|浅色|暗色|button|page|ui|style|theme|layout|form|login)/i;
+  /(按钮|标题|字号|字体|颜色|配色|主题|背景|圆角|边框|阴影|间距|边距|宽度|高度|图标|文案|首页|页面|界面|窗口|项目|程序|表单|导航|菜单|列表|卡片|布局|对齐|居中|透明|深色|浅色|暗色|源文件|入口文件|main\.(?:cpp|py|c|cc|cxx|hpp|h)|index\.html|src\/[^\s，。]*|package\.json|cargo\.toml|button|page|ui|style|theme|layout|form|login)/i;
 
 const BUILD_VERBS =
   /(编译|构建|打包|发布|部署|上线|重新打|再打|构建一?下|打包一?下|编译一?下|compile|rebuild|package|deploy|publish|ship|release|build(?=\s+(?:the|this|it|project|app|exe|version|binaries)))/i;
