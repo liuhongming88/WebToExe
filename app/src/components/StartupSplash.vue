@@ -7,7 +7,7 @@
       @click="emitFinished"
     >
       <!-- 启动动画 = 中栏「网页窗口」的内容：主界面其余部分照常显示、照常可交互。
-           视频按 1280×720 原生尺寸为上限居中播放，绝不放大。顶栏只是窗口边框，
+           视频铺满中栏窗口区域（等比裁切填充，不留上下黑边），顶栏只是窗口边框，
            不是旧动画叠层（极光 / CRT 扫描线 / ASCII 激光 / 品牌文字流光 / 跳过提示已全部清除）。 -->
       <div class="video-window">
       <div class="window-bar">
@@ -268,27 +268,23 @@ onUnmounted(() => {
   color: rgba(255, 170, 170, 0.85);
 }
 
-/* 画面区吃掉顶栏以外的全部空间；视频按中间板块宽度自适应，高度等比放大，超出部分裁掉 */
+/* 画面区吃掉顶栏以外的全部空间；视频铺满整块（等比裁切填充），底边直抵输入框上沿不留黑边 */
 .video-body {
   position: relative;
   flex: 1;
   min-height: 0;
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   background: #000;
   overflow: hidden;
 }
 .window-video {
   display: block;
-  /* 用户定的口径：以「中栏宽度」为准铺满，画面等比放大；上下超出的部分直接裁掉。
-     不能用 object-fit:cover——cover 在竖长容器里会改按高度缩放，反而把画面左右裁掉
-     （真机截图里品牌字被切掉就是这个原因）。width:100% + height:auto 才是按宽度缩放。 */
+  /* 铺满窗口区域（object-fit:cover）：中栏是竖长容器，按高度填充会左右轻微裁切，
+     品牌字水平居中（约占画面中部五成宽），不会被切到；这样视频底边直抵输入框上沿，
+     不再上下留黑边（用户报「视频和对话框中间漏了」）。 */
   width: 100%;
-  height: auto;
-  max-height: none;
-  object-fit: fill;
+  height: 100%;
+  object-fit: cover;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */
 }
