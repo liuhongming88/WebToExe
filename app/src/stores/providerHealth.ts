@@ -89,6 +89,13 @@ function toolAgeLabelOf(p: ProviderHealthItem): string {
 
 type RateItem = ProviderRateItem;
 
+/** 行内测试连接的展示态：ok=连通；msg 进悬停提示；at 用于展示「x 秒前测过」 */
+export interface ProviderTestResult {
+  ok: boolean;
+  msg: string;
+  at: number;
+}
+
 export const useProviderHealthStore = defineStore("providerHealth", {
   state: () => ({
     rows: [] as ProviderRow[],
@@ -99,6 +106,9 @@ export const useProviderHealthStore = defineStore("providerHealth", {
     error: "",
     lastAt: 0,
     timer: null as ReturnType<typeof setInterval> | null,
+    /** 行内一键测试连接：按渠道 id 记忙态与最近一次结果（🔌 按钮用） */
+    testing: {} as Record<string, boolean>,
+    testResults: {} as Record<string, ProviderTestResult>,
   }),
   getters: {
     /** 各灯色计数，供 Tab 徽标用 */
@@ -162,6 +172,30 @@ export const useProviderHealthStore = defineStore("providerHealth", {
       if (this.timer) {
         clearInterval(this.timer);
         this.timer = null;
+      }
+    },
+    /**
+     * 一键测试连接（用户显式点击行内 🔌）：实测该渠道能否连通，私有渠道也放行。
+     * 忙态按 id 隔离（可同时点多行）；结果落 testResults 供图标/悬停提示展示，
+     * 随后 refresh 让健康度灯色跟随后端口径。
+     */
+    async probe(id: string) {
+      if (this.testing[id]) return;
+      this.testing = { ...this.testing, [id]: true };
+      try {
+        const r = await api.gatewayProbeProvider(id);
+        const msg = r.ok
+          ? `连接正常 · ${r.latencyMs}ms`
+          : r.error
+            ? `连接失败：${r.error}`
+            : `连接失败${r.status ? ` · HTTP ${r.status}` : ""}`;
+        this.testResults = { ...this.testResults, [id]: { ok: r.ok, msg, at: Date.now() } };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.testResults = { ...this.testResults, [id]: { ok: false, msg: `测试失败：${msg}`, at: Date.now() } };
+      } finally {
+        this.testing = { ...this.testing, [id]: false };
+        void this.refresh();
       }
     },
   },

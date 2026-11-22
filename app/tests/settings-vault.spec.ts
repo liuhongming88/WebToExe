@@ -87,6 +87,22 @@ async function dblclickVault(wrapper: ReturnType<typeof mountSettings>["wrapper"
   await nextTick();
 }
 
+/** v-show 可见性断言：直接查 style 属性（jsdom 的 getComputedStyle 有缓存怪癖，isVisible 不可靠） */
+function isShown(wrapper: ReturnType<typeof mountSettings>["wrapper"], sel: string): boolean {
+  const el = wrapper.find(sel);
+  return el.exists() && !(el.attributes("style") ?? "").includes("display: none");
+}
+
+/** 切到「极客高级设置」组（锁面板与隐藏子分页都在这个组里） */
+async function openGeek(wrapper: ReturnType<typeof mountSettings>["wrapper"]) {
+  const btn = wrapper
+    .findAll(".settings-group-btn")
+    .find((b) => b.text().includes("极客高级设置"));
+  if (!btn) throw new Error("找不到极客高级设置分组按钮");
+  await btn.trigger("click");
+  await nextTick();
+}
+
 beforeEach(() => {
   localStorage.clear();
   currentRoute.query = {};
@@ -97,16 +113,28 @@ afterEach(() => {
 });
 
 describe("极客保险箱：未解锁（小白视角）", () => {
-  it("只显示新手引导与发送节奏，下方全部区块隐藏且出现锁面板", () => {
+  it("默认只露普通设置/极客高级设置两个按钮，普通组只有基础引导，极客组里是锁面板", async () => {
     const { wrapper } = mountSettings();
+    // 顶层分组：默认全局只有两个按钮
+    const groups = wrapper.findAll(".settings-group-btn");
+    expect(groups).toHaveLength(2);
+    expect(groups[0].text()).toContain("普通设置");
+    expect(groups[1].text()).toContain("极客高级设置");
+    // 普通组：基础引导 + 许可入口，没有任何极客子分页
     expect(wrapper.text()).toContain("新手引导");
-    // 「发送节奏」已固化并迁出设置页（现由 webchat store 下发到网页桥接），
-    // 小白视角下设置页只剩基础引导 + 关于/许可入口 + 锁面板。
-    // 注：正文标题已由「关于 WebToExeLhm」改为「开源许可声明（第三方组件归属）」，断言跟随真实 UI。
     expect(wrapper.text()).toContain("开源许可声明");
+    expect(wrapper.find(".settings-tabs").exists()).toBe(false);
+    // 锁面板是 v-show：普通组里节点在但必须不可见
+    expect(isShown(wrapper, ".vault-lock")).toBe(false);
+    expect(wrapper.text()).not.toContain("技术栈自动识别");
+    expect(wrapper.text()).not.toContain("安装目录");
+    expect(wrapper.text()).not.toContain("开发者自举模式");
+
+    // 极客组：锁面板出现，隐藏子分页依旧不渲染
+    await openGeek(wrapper);
     expect(wrapper.text()).toContain("极客保险箱");
-    expect(wrapper.find(".vault-lock").exists()).toBe(true);
-    // 发送节奏以下的区块均不渲染
+    expect(isShown(wrapper, ".vault-lock")).toBe(true);
+    expect(wrapper.find(".settings-tabs").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("技术栈自动识别");
     expect(wrapper.text()).not.toContain("安装目录");
     expect(wrapper.text()).not.toContain("开发者自举模式");
@@ -114,6 +142,7 @@ describe("极客保险箱：未解锁（小白视角）", () => {
 
   it("连击 5 次仍锁定，并提示剩余次数", async () => {
     const { wrapper } = mountSettings();
+    await openGeek(wrapper);
     for (let i = 1; i <= 5; i++) {
       await dblclickVault(wrapper);
       expect(wrapper.find(".vl-count").text()).toContain(`${i} / 6`);
@@ -125,27 +154,67 @@ describe("极客保险箱：未解锁（小白视角）", () => {
 });
 
 describe("极客保险箱：双击 6 次解锁", () => {
-  it("第 6 次双击后解锁，完整设置区块出现并写入本地记忆", async () => {
+  it("第 6 次双击后解锁，隐藏子分页展开（白嫖平台打头）并写入本地记忆", async () => {
     const { wrapper } = mountSettings();
+    await openGeek(wrapper);
     for (let i = 0; i < 6; i++) await dblclickVault(wrapper);
 
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
+    // 解锁后极客子分页导航出现：白嫖平台 / 模型与 API / … / 极客调试（原「高级」改名）
+    const tabs = wrapper.findAll(".settings-tab");
+    expect(tabs.length).toBeGreaterThanOrEqual(7);
+    expect(tabs[0].text()).toContain("白嫖平台");
+    expect(wrapper.text()).toContain("模型与 API");
+    expect(wrapper.text()).toContain("极客调试");
+    expect(wrapper.find(".settings-tab.active").text()).toContain("白嫖平台");
     expect(wrapper.text()).toContain("技术栈自动识别");
     expect(wrapper.text()).toContain("安装目录");
     expect(wrapper.text()).toContain("开发者自举模式");
     expect(localStorage.getItem(VAULT_KEY)).toBe("1");
   });
 
-  it("已解锁状态在下次打开设置页时直接生效，不再出现锁面板", () => {
+  it("已解锁状态在下次打开设置页时直接生效，极客组不再出现锁面板", async () => {
     localStorage.setItem(VAULT_KEY, "1");
     const { wrapper } = mountSettings();
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
+    await openGeek(wrapper);
+    expect(wrapper.find(".vault-lock").exists()).toBe(false);
+    expect(wrapper.find(".settings-tabs").exists()).toBe(true);
     expect(wrapper.text()).toContain("技术栈自动识别");
+  });
+
+  it("一键上锁后回到极客组锁面板，子分页立刻收起", async () => {
+    localStorage.setItem(VAULT_KEY, "1");
+    const { wrapper } = mountSettings();
+    await openGeek(wrapper);
+    expect(wrapper.find(".settings-tabs").exists()).toBe(true);
+
+    await wrapper.find(".vault-lock-btn").trigger("click");
+    await nextTick();
+    expect(wrapper.find(".vault-lock").exists()).toBe(true);
+    expect(wrapper.find(".settings-tabs").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("技术栈自动识别");
+    expect(localStorage.getItem(VAULT_KEY)).toBe("0");
+  });
+
+  it("切回普通设置组只显示通用内容，极客子分页收起", async () => {
+    localStorage.setItem(VAULT_KEY, "1");
+    const { wrapper } = mountSettings();
+    await openGeek(wrapper);
+    expect(wrapper.find(".settings-tabs").exists()).toBe(true);
+
+    const normal = wrapper
+      .findAll(".settings-group-btn")
+      .find((b) => b.text().includes("普通设置"));
+    await normal!.trigger("click");
+    await nextTick();
+    expect(wrapper.find(".settings-tabs").exists()).toBe(false);
+    expect(wrapper.text()).toContain("新手引导");
   });
 });
 
-describe("极客保险箱：调度台齿轮直达", () => {
-  it("本次自动展开我的模型源并携带渠道 id，但不写入永久解锁状态", async () => {
+describe("极客保险箱：调度台 ⚙ 配置直达", () => {
+  it("本次自动展开模型与 API 分页并携带渠道 id，但不写入永久解锁状态", async () => {
     currentRoute.query = { panel: "gateway-sources", channel: "deepseek" };
     const { wrapper } = mountSettings();
     await nextTick();
@@ -153,6 +222,8 @@ describe("极客保险箱：调度台齿轮直达", () => {
     expect(wrapper.find(".vault-lock").exists()).toBe(false);
     expect(wrapper.find("#gateway-sources").attributes("open")).toBeDefined();
     expect(wrapper.text()).toContain("默认只用内置免费池");
+    // 深链直接落在极客组「模型与 API」子分页
+    expect(wrapper.find(".settings-tab.active").text()).toContain("模型与 API");
     expect(localStorage.getItem(VAULT_KEY)).toBeNull();
   });
 });
@@ -181,6 +252,7 @@ describe("设置页退出：Esc 返回工作台", () => {
 describe("极客保险箱：3 秒超时清零", () => {
   it("连击中断超过 3 秒后计数归零，需要重新开始", async () => {
     const { wrapper } = mountSettings();
+    await openGeek(wrapper);
     await dblclickVault(wrapper);
     await dblclickVault(wrapper);
     expect(wrapper.find(".vl-count").text()).toContain("2 / 6");

@@ -1278,6 +1278,16 @@ export interface ProviderHealthPayload {
   note: string;
 }
 
+/** 一键测试连接结果（后端 `gateway_probe_provider`，用户显式点击，允许私有渠道） */
+export interface ProviderProbeResult {
+  ok: boolean;
+  /** 是否结论性（false = 限流/网络抖动等未判定，不代表渠道坏） */
+  conclusive: boolean;
+  latencyMs: number;
+  status: number | null;
+  error: string | null;
+}
+
 /** V8.1 我的模型源：单个模型（OpenAI 兼容 chat/completions） */
 export interface UpstreamModel {
   id: string;
@@ -1873,6 +1883,7 @@ export const api = {
    * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
    */
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
+  gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
   /** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
   gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),
   /** V8.1：保存模型源（私有 Key DPAPI 加密落盘 + 网关模型池热重载） */
@@ -2729,6 +2740,10 @@ export const api = {
       body: body ?? null,
       notify,
     }),
+  /** 设置/清空托盘 tooltip 的「当前任务」文案（只影响提示，不改变排队相位）。
+   *  主脑写码 / 对话 / 桌面操作等未走挂机队列的长任务用它把进度显示在托盘。 */
+  traySetTask: (label?: string | null) =>
+    invoke<TraySnapshot>("tray_set_task", { label: label ?? null }),
   /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
   /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */

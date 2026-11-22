@@ -587,6 +587,7 @@ pub fn run() {
             security::gate::security_resolve,
             security::gate::security_set_permission,
             commands::gateway::gateway_provider_health,
+            commands::gateway::gateway_probe_provider,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
             commands::gateway::proxy_gateway_get,
             // V8.1 本地 AI 算力总控台：我的模型源（多源聚合）+ 外部固定 Key
@@ -633,6 +634,7 @@ pub fn run() {
             commands::tray_idle::tray_task_push,
             commands::tray_idle::tray_task_begin,
             commands::tray_idle::tray_task_finish,
+            commands::tray_idle::tray_set_task,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，
@@ -776,20 +778,21 @@ pub fn run() {
             });
 
             let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "tray_settings", "常用设置", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExeLhm", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &settings_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
-                .tooltip("WebToExeLhm AI 软件工厂")
+                .tooltip(crate::commands::tray_idle::initial_tooltip())
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "tray_show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                    "tray_show" => reveal_main_window(app, "tray-show"),
+                    "tray_settings" => {
+                        // 常用设置：先恢复窗口，再让前端路由到 /settings。
+                        // 前端监听 `tray://open-settings`（main.ts），不依赖托盘回调直接操作 WebView。
+                        reveal_main_window(app, "tray-settings");
+                        let _ = app.emit("tray://open-settings", ());
                     }
                     "tray_quit" => app.exit(0),
                     _ => {}
@@ -886,28 +889,26 @@ pub fn run() {
                         .unwrap_or(false);
                 // 诊断：任何 CloseRequested 都落一行日志，便于排查「静默退出」是否由窗口关闭触发
                 eprintln!(
-                    "[WebToExeLhm] CloseRequested 触发（busy={busy}）—— {}",
-                    if busy {
-                        "有任务在跑，隐藏到托盘"
-                    } else {
-                        "空闲，允许关闭退出"
-                    }
+                    "[WebToExeLhm] CloseRequested 触发（busy={busy}）—— 关闭主窗口一律隐藏到托盘"
                 );
-                if busy {
-                    api.prevent_close();
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.hide();
-                        // 🪟 隐藏到托盘时同步隐藏内嵌 Webview2 子窗口，防止其残留成幽灵窗口
-                        if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
-                            let _ = web.hide();
-                        }
-                        let _ = app.emit(
-                            "tray-toast",
-                            "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）",
-                        );
+                // 刘总要求：关闭主窗口只保留托盘图标（不退出应用）。
+                // 真正退出只走托盘右键菜单「退出 WebToExeLhm」，避免长任务被 X 误杀。
+                api.prevent_close();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                    // 🪟 隐藏到托盘时同步隐藏内嵌 Webview2 子窗口，防止其残留成幽灵窗口
+                    if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
+                        let _ = web.hide();
                     }
+                    let _ = app.emit(
+                        "tray-toast",
+                        if busy {
+                            "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）"
+                        } else {
+                            "已最小化至托盘（点击托盘图标恢复，右键可退出）"
+                        },
+                    );
                 }
-                // 非 busy：不拦截，窗口关闭后应用自动退出
             }
         })
         .run(tauri::generate_context!())

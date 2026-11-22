@@ -231,30 +231,44 @@ const VAULT_HINTS = [
   "最后一下，见证奇迹！还有 1 次...",
 ];
 
-/** 设置页顶部 Tab 分页：把原「单页长滚动」归并为 7 类，减少滚动、消除重复面板 */
-type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
+/** 设置页顶层分组（2026-11-22 二轮改造）：默认全局只露「普通设置 / 极客高级设置」两个按钮。
+ * 极客锁挂在高级组上——锁定态点进去只有一把锁；6 连击解锁后隐藏子分页
+ * （白嫖平台 / 模型与 API / 生成与编译 / 环境与工具 / 打包与发布 / 运行与维护 / 极客调试）才展开。 */
+type SettingsTabId = "general" | "freeapi" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
+type SettingsGroupId = "normal" | "geek";
+const settingsGroups: { id: SettingsGroupId; label: string; icon: string; tip: string }[] = [
+  { id: "normal", label: "普通设置", icon: "⚙️", tip: "界面字号 / 新手引导 / 开源许可" },
+  { id: "geek", label: "极客高级设置", icon: "🔒", tip: "极客保险箱 · 6 连击解锁后展开白嫖平台 / 模型与 API 等高级分页" },
+];
 const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
   { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 新手引导" },
-  { id: "models", label: "模型与 API", icon: "🧠", tip: "API 配置 / 我的模型源 / 副脑 / 模型战绩" },
+  { id: "freeapi", label: "白嫖平台", icon: "🎁", tip: "免费额度 API 平台手动配置（智谱 / 硅基流动 / 百炼 / DeepSeek）" },
+  { id: "models", label: "模型与 API", icon: "🧠", tip: "免费模型池 / 我的模型源 / 私有 Key / 副脑 / 模型战绩" },
   { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
   { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
   { id: "ship", label: "打包与发布", icon: "🚀", tip: "应用图标 / 启动屏 / 发布配置" },
   { id: "maintain", label: "运行与维护", icon: "♻️", tip: "循环内核 / 记忆库 / 缓存 / 安装目录 / 检查更新" },
-  { id: "advanced", label: "高级", icon: "🔒", tip: "核心开发者工具 / 开发者自举模式（保险箱锁）" },
+  { id: "advanced", label: "极客调试", icon: "🧰", tip: "核心开发者工具 / 开发者自举模式" },
 ];
-/**
- * 保险箱锁定时对外只暴露「通用 / 高级」两栏：
- * 其余栏（模型与 API / 生成与编译 / 环境 / 打包 / 运维）全部是明文 Key、路径与发布参数，
- * 未解锁时连 Tab 都不该出现，杜绝「点一下 tab 就看到明文」。
- */
-const visibleSettingsTabs = computed(() =>
-  vaultUnlocked.value
-    ? settingsTabs
-    : settingsTabs.filter((t) => t.id === "general" || t.id === "advanced"),
-);
+/** 极客组子分页（解锁后才渲染）：通用归普通设置组，不在这里出现 */
+const geekTabs = computed(() => settingsTabs.filter((t) => t.id !== "general"));
+const settingsGroup = ref<SettingsGroupId>("normal");
 const activeTab = ref<SettingsTabId>("general");
+/** 切换顶层分组：普通组只有通用一栏；极客组解锁后默认落在白嫖平台 */
+function switchGroup(g: SettingsGroupId) {
+  settingsGroup.value = g;
+  if (g === "normal") {
+    activeTab.value = "general";
+  } else if (vaultUnlocked.value && activeTab.value === "general") {
+    activeTab.value = "freeapi";
+  }
+}
 const settingsEl = ref<HTMLElement | null>(null);// 切换 Tab 后回到顶部，避免长页面残留滚动位置
-watch(activeTab, () => settingsEl.value?.scrollTo({ top: 0 }));
+watch(activeTab, () => {
+  const el = settingsEl.value;
+  // jsdom 等环境没有 Element.scrollTo，防御性守卫（真实浏览器不受影响）
+  if (el && typeof el.scrollTo === "function") el.scrollTo({ top: 0 });
+});
 
 const vaultUnlocked = ref(localStorage.getItem(VAULT_KEY) === "1");
 const unlockCount = ref(0);
@@ -294,6 +308,8 @@ function bumpVault() {
     clearVaultTimer();
     vaultUnlocked.value = true;
     localStorage.setItem(VAULT_KEY, "1");
+    // 解锁瞬间若正停在极客组锁面板，直接展开第一个隐藏子分页（白嫖平台）
+    if (settingsGroup.value === "geek" && activeTab.value === "general") activeTab.value = "freeapi";
     toast.push("🔓 极客保险箱已解锁！", 5000);
     return;
   }
@@ -322,8 +338,9 @@ function lockVault() {
   unlockCount.value = 0;
   vaultUnlocked.value = false;
   localStorage.setItem(VAULT_KEY, "0");
-  // 上锁后若正停在明文 Key / 发布参数栏，立刻退回「高级」锁面板，不留残影
-  if (activeTab.value !== "general" && activeTab.value !== "advanced") activeTab.value = "advanced";
+  // 上锁后留在极客组展示锁面板，明文 Key / 发布参数分页立刻收起，不留残影
+  settingsGroup.value = "geek";
+  activeTab.value = "advanced";
   toast.push("🔒 极客保险箱已上锁", 3000);
 }
 
@@ -1110,9 +1127,11 @@ onMounted(() => {
   void loadCcachePref();
   void federation.refresh();
   if (route.query.panel === "gateway-sources") {
-    // 来自调度台齿轮的显式编辑意图：本次直接进入保险箱，不强迫用户重复 6 连击；
-    // 不写入永久解锁记忆，下次正常进入设置页仍沿用原锁定状态。
+    // 来自调度台 ⚙ 配置按钮的显式编辑意图：本次直接进入保险箱「模型与 API」分页，
+    // 不强迫用户重复 6 连击；不写入永久解锁记忆，下次正常进入设置页仍沿用原锁定状态。
     vaultUnlocked.value = true;
+    settingsGroup.value = "geek";
+    activeTab.value = "models";
     gatewaySourcesOpen.value = true;
     void nextTick(() => {
       const el = gatewaySourcesDetails.value;
@@ -1175,10 +1194,30 @@ async function clearCache() {
       </div>
     </div>
 
-    <!-- 顶部 Tab 导航：与扩展中心 ext-tabs 统一（图标 + 文字、紫色渐变激活态） -->
-    <nav class="settings-tabs" :class="{ 'tabs-icon-only': theme.uiScale > 1.101 }" aria-label="设置分类">
+    <!-- 顶层分组：默认全局只露「普通设置 / 极客高级设置」两个按钮，极客锁挂在高级组上 -->
+    <nav class="settings-groups" aria-label="设置分组">
       <button
-        v-for="t in visibleSettingsTabs"
+        v-for="g in settingsGroups"
+        :key="g.id"
+        :title="g.tip"
+        class="settings-group-btn"
+        :class="{ active: settingsGroup === g.id }"
+        @click="switchGroup(g.id)"
+      >
+        <span class="sg-ico">{{ g.id === "geek" ? (vaultUnlocked ? "🔓" : "🔒") : g.icon }}</span>
+        <span class="sg-label">{{ g.label }}</span>
+      </button>
+    </nav>
+
+    <!-- 极客组子分页：解锁后才展开（白嫖平台 / 模型与 API / … / 极客调试），与扩展中心 ext-tabs 统一 -->
+    <nav
+      v-if="settingsGroup === 'geek' && vaultUnlocked"
+      class="settings-tabs"
+      :class="{ 'tabs-icon-only': theme.uiScale > 1.101 }"
+      aria-label="极客高级分类"
+    >
+      <button
+        v-for="t in geekTabs"
         :key="t.id"
         :title="t.tip"
         class="settings-tab"
@@ -1342,32 +1381,32 @@ async function clearCache() {
       </div>
     </details>
 
-    <!-- 极客保险箱：锁着时只有一把锁（下方全部高级设置隐藏）；6 连击解锁后「咧」地展开 -->
-    <div class="cat-title" v-show="activeTab === 'advanced'"><span>极客保险箱</span></div>
+    <!-- 极客保险箱：锁挂在「极客高级设置」组上，锁着时点进去只有一把锁；6 连击解锁后隐藏子分页「咧」地展开 -->
+    <div class="cat-title" v-show="settingsGroup === 'geek'"><span>极客保险箱</span></div>
     <div
-      v-if="!vaultUnlocked" v-show="activeTab === 'advanced'"
+      v-if="!vaultUnlocked" v-show="settingsGroup === 'geek'"
       class="vault-lock"
       :class="{ 'vault-shake': vaultShake }"
       title="如果你知道怎么操作，连续双击这里 6 次解锁"
       @dblclick="bumpVault"
     >
       <div class="vl-lock-icon">🔒</div>
-      <div class="vl-title">高级设置已锁定</div>
-      <div class="vl-sub">核心开发者工具等进阶调试开关都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
+      <div class="vl-title">极客高级设置已锁定</div>
+      <div class="vl-sub">白嫖平台 / 模型与 API / 核心开发者工具等进阶分页都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
       <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
     </div>
 
-    <!-- 解锁态：高级设置区「咧」地展开（含一键上锁条） -->
+    <!-- 解锁态：极客组「咧」地展开（含一键上锁条） -->
     <div v-if="vaultUnlocked" class="vault-reveal">
-      <div class="vault-open-bar" v-show="activeTab === 'advanced'">
+      <div class="vault-open-bar" v-show="settingsGroup === 'geek'">
         <span class="vault-badge ok">🔓 已解锁 · 全部高级设置已展开</span>
         <button class="vault-lock-btn" @click="lockVault">
           <span class="vlb-ico">🔒</span> 一键上锁
         </button>
       </div>
 
-    <!-- 极客保险箱第一栏：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
-    <details class="panel" v-show="activeTab === 'models'">
+    <!-- 白嫖平台分页：API 平台模型手动配置（可折叠；勾选手动模式后大脑/副脑直连 API，绕过本地网关） -->
+    <details class="panel" v-show="activeTab === 'freeapi'">
       <summary class="panel-head">
         <span class="caret">▸</span>
         API 平台模型手动配置
@@ -2454,6 +2493,48 @@ async function clearCache() {
 }
 .settings-tabs.tabs-icon-only .settings-tab-label {
   display: none;
+}
+
+/* 顶层分组按钮：默认全局只露「普通设置 / 极客高级设置」两个，比子分页 Tab 更醒目 */
+.settings-groups {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.settings-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border: 1px solid rgba(55, 65, 81, 0.7);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: #9ca3af;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.settings-group-btn:hover {
+  color: #e5e7eb;
+  border-color: rgba(139, 92, 246, 0.45);
+  background: rgba(255, 255, 255, 0.06);
+}
+.settings-group-btn.active {
+  color: #fff;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.32), rgba(217, 70, 239, 0.22));
+  border-color: rgba(139, 92, 246, 0.6);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.25);
+}
+.sg-ico {
+  font-size: 15px;
+  line-height: 1;
+}
+.sg-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ===== 第二战 dsh-mnemon：记忆库面板 ===== */

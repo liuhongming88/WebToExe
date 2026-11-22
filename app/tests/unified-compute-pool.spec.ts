@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 const mocks = vi.hoisted(() => ({
   healthGet: vi.fn(),
+  probeGet: vi.fn(),
   routerPush: vi.fn(),
 }));
 
@@ -16,6 +17,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../src/api/invoke", () => {
   const known = {
     gatewayProviderHealth: mocks.healthGet,
+    gatewayProbeProvider: mocks.probeGet,
   };
   return {
     api: new Proxy(known, {
@@ -86,6 +88,7 @@ function healthPayload() {
 beforeEach(() => {
   mocks.healthGet.mockReset();
   mocks.healthGet.mockResolvedValue(healthPayload());
+  mocks.probeGet.mockReset();
   mocks.routerPush.mockReset();
   setActivePinia(createPinia());
 });
@@ -149,5 +152,45 @@ describe("统一算力调度台", () => {
       path: "/settings",
       query: { panel: "gateway-sources", channel: "deepseek" },
     });
+  });
+
+  it("头部 ⚙ 配置按钮只要图标（悬停提示去向），点击携带空渠道 id 跳模型与 API 分页", async () => {
+    const w = mount(ProviderPoolBlock);
+    await flushPromises();
+
+    const cfg = w.find(".pool-config-btn");
+    expect(cfg.exists()).toBe(true);
+    expect(cfg.text()).toBe("⚙");
+    expect(cfg.attributes("title")).toContain("模型与 API");
+    await cfg.trigger("click");
+    expect(w.emitted("edit-private")).toEqual([[""]]);
+    w.unmount();
+  });
+
+  it("每行 🔌 测试连接：实测连通变 ✅，失败变 ❌，详情进悬停提示", async () => {
+    mocks.probeGet.mockResolvedValue({ ok: true, conclusive: true, latencyMs: 123, status: 200, error: null });
+    const w = mount(ProviderPoolBlock);
+    await flushPromises();
+
+    const rows = w.findAll(".pool-row:not(.pool-row-head)");
+    expect(rows).toHaveLength(2);
+    // 每行都有测试按钮（私有行同时保留 ⚙）
+    expect(w.findAll(".node-test")).toHaveLength(2);
+    expect(rows[0].find(".node-test").text()).toBe("🔌");
+
+    await rows[0].find(".node-test").trigger("click");
+    await flushPromises();
+    expect(mocks.probeGet).toHaveBeenCalledWith("deepseek-chat");
+    expect(rows[0].find(".node-test").text()).toBe("✅");
+    expect(rows[0].find(".node-test").attributes("title")).toContain("连接正常 · 123ms");
+
+    // 第二行实测失败：❌ + 错误进悬停提示
+    mocks.probeGet.mockResolvedValue({ ok: false, conclusive: true, latencyMs: 8000, status: null, error: "连接超时" });
+    await rows[1].find(".node-test").trigger("click");
+    await flushPromises();
+    expect(mocks.probeGet).toHaveBeenCalledWith("gpt-oss-120b");
+    expect(rows[1].find(".node-test").text()).toBe("❌");
+    expect(rows[1].find(".node-test").attributes("title")).toContain("连接失败：连接超时");
+    w.unmount();
   });
 });

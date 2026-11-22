@@ -19,9 +19,10 @@
  * - 最大化自动避让任务栏（含自动隐藏任务栏留 1px）：`WM_NCCALCSIZE` 里按 rcWork 收敛；
  * - 拖拽/双击最大化：`data-tauri-drag-region` + 本组件的 dblclick。
  */
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
+import { api } from "../../api/invoke";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useTrayQueueStore } from "../../stores/trayQueue";
@@ -37,6 +38,24 @@ const maximized = ref(false);
 /** 运行时版本号：让用户一眼区分“跑的是不是最新包”，避免旧 exe 背锅。 */
 const version = ref("");
 let unlisten: (() => void) | null = null;
+
+/** 当前长任务的摘要：取终端里第一条 `req` 行（用户需求），用于托盘 tooltip。 */
+const currentTask = computed(() => {
+  const req = dev.lines.find((l) => l.kind === "req");
+  return (req?.text || "").replace(/^>\s*/, "").trim();
+});
+
+// 主脑写码 / 纯对话 / 桌面操作等长任务没有走挂机队列，但窗口关到托盘后
+// 用户仍需要从 tooltip 看到“现在在干什么”。busy 翻转或需求文案到达时同步。
+watch(
+  [() => dev.busy, currentTask],
+  ([busy, task]) => {
+    void api.traySetTask(busy ? task || "任务执行中" : null).catch(() => {
+      /* 托盘不可用时静默：tooltip 是增强体验，不影响主任务 */
+    });
+  },
+  { immediate: true },
+);
 
 async function syncMaximized() {
   try {

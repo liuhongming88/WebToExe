@@ -10,10 +10,31 @@ import { useProviderHealthStore, type ProviderRow } from "../../stores/providerH
 
 const emit = defineEmits<{ (e: "edit-private", channelId: string): void }>();
 const store = useProviderHealthStore();
-const { rows, ready, note, loading, error, lastAt } = storeToRefs(store);
+const { rows, ready, note, loading, error, lastAt, testing, testResults } = storeToRefs(store);
 
 function editPrivate(row: ProviderRow) {
   if (row.private && row.channel_id) emit("edit-private", row.channel_id);
+}
+
+/** 头部 ⚙：图标-only 配置入口，跳全局设置「模型与 API」分页（极客保险箱），悬停有提示 */
+function openConfig() {
+  emit("edit-private", "");
+}
+
+/** 行内 🔌 测试连接：图标随结果变色，详情进悬停提示 */
+function testIcon(id: string): string {
+  if (testing.value[id]) return "⏳";
+  const r = testResults.value[id];
+  if (!r) return "🔌";
+  return r.ok ? "✅" : "❌";
+}
+
+function testTitle(id: string): string {
+  if (testing.value[id]) return "正在测试连接…";
+  const r = testResults.value[id];
+  if (!r) return "测试连接：实测该渠道能否连通（私有渠道用你自己的 Key）";
+  const ago = Math.max(0, Math.round((Date.now() - r.at) / 1000));
+  return `${r.msg} · ${ago}s 前 · 点击重测`;
 }
 
 onMounted(() => store.startPolling());
@@ -55,6 +76,12 @@ function fmtTokens(n: number): string {
       <div class="pool-actions">
         <span v-if="ready" class="pool-live">● 实时</span>
         <span v-else class="pool-off">● 网关未就绪</span>
+        <button
+          class="pool-config-btn"
+          title="配置私有 Key / 地址（极客保险箱）→ 全局设置 · 模型与 API"
+          aria-label="配置私有 Key / 地址"
+          @click="openConfig"
+        >⚙</button>
         <button class="pool-btn" :disabled="loading" @click="store.refresh()">
           {{ loading ? "刷新中…" : "刷新" }}
         </button>
@@ -78,7 +105,7 @@ function fmtTokens(n: number): string {
         <span class="c-rate">频控水位</span>
         <span class="c-budget">日额度</span>
         <span class="c-state">状态</span>
-        <span class="c-edit">配置</span>
+        <span class="c-edit">操作</span>
       </div>
       <div
         v-for="r in rows"
@@ -125,6 +152,14 @@ function fmtTokens(n: number): string {
         <span class="c-state" :title="r.last_error || ''">{{ r.label }}</span>
         <span class="c-edit">
           <button
+            class="node-test"
+            :class="{ 'test-ok': testResults[r.id]?.ok === true, 'test-fail': testResults[r.id]?.ok === false }"
+            :disabled="!!testing[r.id]"
+            :title="testTitle(r.id)"
+            :aria-label="`测试 ${r.name || r.id} 连接`"
+            @click="store.probe(r.id)"
+          >{{ testIcon(r.id) }}</button>
+          <button
             v-if="r.private"
             class="node-edit"
             title="跳回极客保险箱修改此私有节点"
@@ -136,7 +171,7 @@ function fmtTokens(n: number): string {
     </div>
 
     <div class="pool-foot">
-      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 免费池优先，免费用尽且已授权才使用私有节点 · 齿轮仅跳回保险箱，不合并两套 UI
+      更新于 {{ fmtTime(lastAt) }} · 每 5 秒自动刷新 · 免费池优先，免费用尽且已授权才使用私有节点 · 🔌 实测连接 · ⚙ 跳回保险箱配置，不合并两套 UI
     </div>
   </div>
 </template>
@@ -230,7 +265,7 @@ function fmtTokens(n: number): string {
 }
 .pool-row {
   display: grid;
-  grid-template-columns: 16px minmax(130px, 1.5fr) 62px 50px 58px 58px 100px 100px minmax(120px, 1.8fr) 34px;
+  grid-template-columns: 16px minmax(130px, 1.5fr) 62px 50px 58px 58px 100px 100px minmax(120px, 1.8fr) 62px;
   align-items: center;
   gap: 8px;
   padding: 7px 8px;
@@ -384,6 +419,54 @@ function fmtTokens(n: number): string {
 .c-edit {
   display: flex;
   justify-content: center;
+  gap: 4px;
+}
+/* 头部图标-only 配置入口：与行内齿轮同语义，悬停提示说明去向 */
+.pool-config-btn {
+  width: 27px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid #33455c;
+  border-radius: 6px;
+  color: #cfdcec;
+  background: #1c2534;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+.pool-config-btn:hover {
+  border-color: #23d5d5;
+  color: #23d5d5;
+  box-shadow: 0 0 8px rgba(35, 213, 213, 0.3);
+}
+/* 行内测试连接：🔌 待测 / ⏳ 忙 / ✅ 通 / ❌ 断，详情全在 title 悬停 */
+.node-test {
+  width: 27px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid #33455c;
+  border-radius: 6px;
+  color: #cfdcec;
+  background: #1c2534;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+.node-test:hover:not(:disabled) {
+  border-color: #23d5d5;
+  box-shadow: 0 0 8px rgba(35, 213, 213, 0.3);
+}
+.node-test:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.node-test.test-ok {
+  border-color: rgba(53, 208, 127, 0.6);
+  background: rgba(53, 208, 127, 0.12);
+}
+.node-test.test-fail {
+  border-color: rgba(239, 83, 80, 0.6);
+  background: rgba(239, 83, 80, 0.12);
 }
 .node-edit {
   width: 27px;

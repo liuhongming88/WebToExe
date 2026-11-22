@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::commands::plugins;
 use crate::error::AppError;
-use crate::gateway::{self, budget, catalog, health, ratelimit};
+use crate::gateway::{self, budget, catalog, health, ratelimit, toolprobe};
 
 /// 读取免费模型渠道的健康度 + 频控快照。
 #[tauri::command]
@@ -38,6 +38,45 @@ pub fn gateway_provider_health() -> serde_json::Value {
         "rate": rate,
         "note": format!("{} 个算力节点（含私有）", providers.len()),
     })
+}
+
+/// 一键测试连接（算力调度台行内 🔌 按钮，用户显式点击）。
+///
+/// 对指定渠道发一次极小 chat 请求，如实返回 ok / 延迟 / 错误。
+/// 与后台探测的区别：**允许私有渠道**（用户自己的 Key、自己的额度、自己决定要不要花）。
+/// 结论性结果按后台同款口径喂回健康度池与探测缓存，调度台灯色即时跟随。
+#[tauri::command]
+pub async fn gateway_probe_provider(id: String) -> Result<serde_json::Value, AppError> {
+    let entry = catalog::pool()
+        .iter()
+        .find(|e| e.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::new("PROBE_NOT_FOUND", format!("渠道 {id} 不存在（可能已被移除）")))?;
+    let out = toolprobe::probe_connection(&entry).await;
+    if out.conclusive {
+        if let Some(pool) = toolprobe::global() {
+            pool.record_chat(&entry.id, out.ok, out.latency_ms);
+        }
+    }
+    if let Some(pool) = health::global() {
+        if out.ok {
+            pool.note_success(&entry.id, out.latency_ms);
+        } else {
+            pool.note_failure(
+                &entry.id,
+                out.status,
+                out.latency_ms,
+                out.error.as_deref().unwrap_or("连接测试失败"),
+            );
+        }
+    }
+    Ok(json!({
+        "ok": out.ok,
+        "conclusive": out.conclusive,
+        "latencyMs": out.latency_ms,
+        "status": out.status,
+        "error": out.error,
+    }))
 }
 
 /// 把 path 规范化为以 `/` 开头的相对路径（兼容前端传完整 URL 或裸路径）。

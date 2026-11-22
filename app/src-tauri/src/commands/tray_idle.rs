@@ -61,6 +61,9 @@ struct TrayMachine {
     finished: usize,
     /// 已 begin 未 finish 的任务 id → 标签（支持多任务并行挂机）
     live: std::collections::HashMap<String, String>,
+    /// 前台「当前任务」文案（主脑写码 / 对话 / 操作桌面等未走队列的长任务）。
+    /// 只影响 tooltip，不改变 phase/queued/running，避免把 UI 的挂机 chip 误点亮。
+    ambient: Option<String>,
 }
 
 static MACHINE: Mutex<Option<TrayMachine>> = Mutex::new(None);
@@ -93,7 +96,12 @@ fn phase_of(m: &TrayMachine) -> TrayPhase {
 
 fn tooltip_of(m: &TrayMachine) -> String {
     match phase_of(m) {
-        TrayPhase::Idle => format!("{TRAY_TOOLTIP_BASE} · 空闲"),
+        TrayPhase::Idle => match m.ambient.as_deref() {
+            Some(task) if !task.trim().is_empty() => {
+                format!("{TRAY_TOOLTIP_BASE} · 当前任务：{task}")
+            }
+            _ => format!("{TRAY_TOOLTIP_BASE} · 空闲"),
+        },
         TrayPhase::Queued => format!("{TRAY_TOOLTIP_BASE} · 排队 {} 个任务", m.queued),
         TrayPhase::Running => {
             let label = m.label.clone().unwrap_or_else(|| "任务执行中".into());
@@ -104,6 +112,11 @@ fn tooltip_of(m: &TrayMachine) -> String {
             }
         }
     }
+}
+
+/// 初始 tooltip（lib.rs 建托盘时用，保证「空闲」也带品牌与状态，而不是裸品牌名）。
+pub(crate) fn initial_tooltip() -> String {
+    tooltip_of(&TrayMachine::default())
 }
 
 /// 托盘提示同步：失败只记 stderr，绝不让状态机把任务拖挂。
@@ -123,6 +136,29 @@ fn sync_tooltip(app: &AppHandle) {
 #[tauri::command]
 pub fn tray_state_get() -> TraySnapshot {
     with_machine(|m| snapshot_of(m))
+}
+
+/// 设置「当前任务」文案（只影响托盘 tooltip，不改变排队/运行相位）。
+///
+/// 主脑写码 / 纯对话 / 桌面操作这类长任务没有走 `tray_task_push` 队列，
+/// 但用户把窗口关到托盘后仍需从 tooltip 看到「现在在干什么」。前端在
+/// `dev.busy` 翻转时调用：开始传任务摘要，结束传 None 清空。
+#[tauri::command]
+pub fn tray_set_task(app: AppHandle, label: Option<String>) -> TraySnapshot {
+    let snap = with_machine(|m| {
+        m.ambient = label.and_then(|l| {
+            let t = l.trim().to_string();
+            if t.is_empty() {
+                None
+            } else {
+                // tooltip 过长会被 Windows 截断：统一收敛到 60 字。
+                Some(t.chars().take(60).collect())
+            }
+        });
+        snapshot_of(m)
+    });
+    sync_tooltip(&app);
+    snap
 }
 
 /// 任务入队（还没开跑）。返回最新快照。
@@ -260,5 +296,26 @@ mod tests {
 
         let idle = tooltip_of(&TrayMachine::default());
         assert_eq!(idle, "WebToExeLhm AI 软件工厂 · 空闲");
+    }
+
+    #[test]
+    fn ambient_tooltip_shows_current_task_but_yields_to_running() {
+        let idle = TrayMachine {
+            ambient: Some("主脑写代码：贪吃蛇".into()),
+            ..Default::default()
+        };
+        let tip = tooltip_of(&idle);
+        assert!(tip.contains("当前任务"), "空闲时也要显示当前任务：{tip}");
+        assert!(tip.contains("贪吃蛇"), "任务摘要要出现在 tooltip：{tip}");
+
+        let running = TrayMachine {
+            running: 1,
+            label: Some("编译打包中".into()),
+            ambient: Some("主脑写代码：贪吃蛇".into()),
+            ..Default::default()
+        };
+        let tip = tooltip_of(&running);
+        assert!(tip.contains("编译打包中"), "运行中的队列任务优先展示：{tip}");
+        assert!(!tip.contains("当前任务"), "有运行任务时不再重复 ambient：{tip}");
     }
 }

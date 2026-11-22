@@ -373,8 +373,20 @@ pub fn has_tool_calls(v: &Value) -> bool {
 
 /// 对单个模型执行一次探测。只探内置免费池（私有渠道按用户钱走，不擅自消耗）。
 pub async fn probe(entry: &ModelEntry, kind: ProbeKind) -> ProbeOutcome {
+    probe_inner(entry, kind, false).await
+}
+
+/// 用户显式触发的一键测试连接（算力调度台行内 🔌 按钮）。
+///
+/// 与后台探测的唯一区别：**允许私有渠道**——用户自己点的、花自己的 Key 与额度，
+/// 平台不替用户做主拦着。Anthropic 协议仍不支持（探测体是 OpenAI 形状），如实报错。
+pub async fn probe_connection(entry: &ModelEntry) -> ProbeOutcome {
+    probe_inner(entry, ProbeKind::Chat, true).await
+}
+
+async fn probe_inner(entry: &ModelEntry, kind: ProbeKind, allow_private: bool) -> ProbeOutcome {
     let started = std::time::Instant::now();
-    if entry.channel_id.is_some() {
+    if entry.channel_id.is_some() && !allow_private {
         return ProbeOutcome {
             ok: false,
             conclusive: false,
@@ -631,6 +643,28 @@ mod tests {
             api_key_ref: None,
             api_kind: "openai".into(),
         }
+    }
+
+    #[test]
+    fn explicit_connection_test_allows_private_but_background_still_refuses() {
+        let mut e = entry("priv-node");
+        e.channel_id = Some("deepseek".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // 后台探测：私有渠道依旧被守卫拦下（不擅自花用户的钱）
+        let bg = rt.block_on(probe(&e, ProbeKind::Chat));
+        assert!(!bg.ok);
+        assert!(bg.error.unwrap().contains("私有渠道不参与后台探测"));
+        // 用户显式测试：私有守卫放行，走到真实连接层（127.0.0.1:9 不可达 → 如实报连接错误）
+        let manual = rt.block_on(probe_connection(&e));
+        assert!(!manual.ok);
+        let err = manual.error.unwrap_or_default();
+        assert!(
+            !err.contains("私有渠道不参与后台探测"),
+            "显式测试不应再被私有守卫拦截，实际错误：{err}"
+        );
     }
 
     #[test]

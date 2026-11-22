@@ -56,6 +56,12 @@ listen("clipboard-ocr", (e) => {
   });
 });
 
+// 托盘右键「常用设置」：后端已先把窗口恢复，这里只负责路由到设置页。
+// 用 push 而不是 replace：用户从设置页点返回能回到工作台原状态。
+listen("tray://open-settings", () => {
+  void router.push("/settings");
+});
+
 // L6 内核命门：账本/圆桌日志落盘失败必须红字可见。
 // 后端以前用 `let _ = append(...)` 吞掉错误 → "预算开着、账本全空、没人知道"。
 // 现在统一走 `kernel://error`：执行日志一条红色 + toast 一条，绝不静默。
