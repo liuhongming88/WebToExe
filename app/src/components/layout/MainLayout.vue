@@ -32,6 +32,7 @@ import FilePreviewHost from "../common/FilePreviewHost.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLayoutStore, watchLayoutPersist, BRAIN_MIN_H } from "../../stores/layout";
+import type { HubTab } from "../dev/hubTabs";
 import { useChatStore } from "../../stores/chat";
 import { useSkillsStore } from "../../stores/skills";
 import { api, errMsg, type ProjectMeta } from "../../api/invoke";
@@ -1303,6 +1304,11 @@ onMounted(() => {
   if (layout.consumeOpenPrompts()) {
     void openPromptsHub();
   }
+  // 🖥 托盘右键「极客白嫖控制台 / 圆桌日志」：main.ts 已把路由拉回工作台并置位
+  {
+    const tab = layout.consumeOpenHubTab();
+    if (tab) void openHubFromDev(tab as HubTab);
+  }
 });
 
 // 💡 提示词直达：FloatingDock 的 💡 按钮在页面存活期间点击，只在挂载时消费一次是收不到的，
@@ -1311,6 +1317,16 @@ watch(
   () => layout.pendingOpenPrompts,
   (v) => {
     if (v && layout.consumeOpenPrompts()) void openPromptsHub();
+  },
+);
+
+// 🖥 托盘右键直达：页面存活期间再点托盘菜单，同样置位即消费（不能只靠 onMounted 一次）。
+watch(
+  () => layout.pendingHubTab,
+  (v) => {
+    if (!v) return;
+    const tab = layout.consumeOpenHubTab();
+    if (tab) void openHubFromDev(tab as HubTab);
   },
 );
 

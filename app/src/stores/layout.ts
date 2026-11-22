@@ -87,6 +87,13 @@ export const useLayoutStore = defineStore("layout", {
        * 与 Token 福利同一套机制：组件树深处拿不到 ExtensionHub 实例。
        */
       pendingOpenPrompts: false,
+      /**
+       * 托盘右键「极客白嫖控制台 / 圆桌日志」跨路由请求：
+       * 托盘回调在 Rust 侧发事件，主进程（main.ts）负责路由回工作台并置位；
+       * MainLayout 挂载或标志变化时消费 → showExtension + focusTab。
+       * null = 无请求；字符串 = 目标 Tab（"cruise" / "roundtable"）。
+       */
+      pendingHubTab: null as string | null,
     };
   },
   actions: {
@@ -153,6 +160,16 @@ export const useLayoutStore = defineStore("layout", {
     consumeOpenPrompts(): boolean {
       const v = this.pendingOpenPrompts;
       this.pendingOpenPrompts = false;
+      return v;
+    },
+    /** 托盘右键请求打开扩展中心某个 Tab（"cruise" / "roundtable"） */
+    requestOpenHubTab(tab: string) {
+      this.pendingHubTab = tab;
+    },
+    /** MainLayout 消费：返回待打开的 Tab，并清除标志（一次性） */
+    consumeOpenHubTab(): string | null {
+      const v = this.pendingHubTab;
+      this.pendingHubTab = null;
       return v;
     },
   },

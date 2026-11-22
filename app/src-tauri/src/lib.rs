@@ -91,13 +91,19 @@ fn boot_trace(event: &str) {
 /// 兜底路径：`on_page_load` 后 1200ms 仍没收到回执（前端 JS 报错 / 白屏 / 资源缺失），
 /// 由定时线程强制 show，避免窗口永远不出现。
 pub fn reveal_main_window(app: &tauri::AppHandle, from: &str) {
-    if MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
+    // 首次显示才记 boot_trace；但**不能**在已显示过后提前 return ——
+    // 窗口关到托盘隐藏后，托盘菜单「常用设置 / 极客白嫖控制台」必须能把它重新叫出来。
+    if !MAIN_WINDOW_SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        boot_trace(&format!("window-show (trigger={from})"));
     }
-    boot_trace(&format!("window-show (trigger={from})"));
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
+        let _ = win.unminimize();
         let _ = win.set_focus();
+        // 与托盘左键恢复一致：内嵌 Webview2 子窗口显式 show()，杜绝恢复后子窗口仍不可见。
+        if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
+            let _ = web.show();
+        }
     }
 }
 
@@ -777,22 +783,36 @@ pub fn run() {
                 reveal_main_window(&handle, "setup-3000ms");
             });
 
-            let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+            // 左键已负责「显示主窗口」（见 on_tray_icon_event），右键菜单不再重复放该项。
+            // V9.0 快速入口：常用设置 / 极客白嫖控制台 / 圆桌日志 / 退出。
             let settings_item = MenuItem::with_id(app, "tray_settings", "常用设置", true, None::<&str>)?;
+            let cruise_item = MenuItem::with_id(app, "tray_cruise", "极客白嫖控制台", true, None::<&str>)?;
+            let roundtable_item = MenuItem::with_id(app, "tray_roundtable", "圆桌日志", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "退出 WebToExeLhm", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &settings_item, &quit_item])?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[&settings_item, &cruise_item, &roundtable_item, &quit_item],
+            )?;
 
             let mut tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip(crate::commands::tray_idle::initial_tooltip())
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "tray_show" => reveal_main_window(app, "tray-show"),
                     "tray_settings" => {
-                        // 常用设置：先恢复窗口，再让前端路由到 /settings。
-                        // 前端监听 `tray://open-settings`（main.ts），不依赖托盘回调直接操作 WebView。
+                        // 常用设置：恢复窗口 → 前端路由到 /settings。
                         reveal_main_window(app, "tray-settings");
                         let _ = app.emit("tray://open-settings", ());
+                    }
+                    "tray_cruise" => {
+                        // 极客白嫖控制台（并入「算力调度」页，旧 id cruise 由前端别名直达）。
+                        reveal_main_window(app, "tray-cruise");
+                        let _ = app.emit("tray://open-hub", "cruise");
+                    }
+                    "tray_roundtable" => {
+                        // V9.0 圆桌日志：多 Agent 辩论的群聊式回放。
+                        reveal_main_window(app, "tray-roundtable");
+                        let _ = app.emit("tray://open-hub", "roundtable");
                     }
                     "tray_quit" => app.exit(0),
                     _ => {}

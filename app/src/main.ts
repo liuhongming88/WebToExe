@@ -5,6 +5,7 @@ import router from "./router";
 import { pinia } from "./stores/pinia";
 import { useClipCodeStore } from "./stores/clipCode";
 import { useClipImageStore } from "./stores/clipImage";
+import { useLayoutStore } from "./stores/layout";
 import { useSessionModeStore } from "./stores/sessionMode";
 import { useLogStore } from "./stores/log";
 import { useToastStore } from "./stores/toast";
@@ -60,6 +61,17 @@ listen("clipboard-ocr", (e) => {
 // 用 push 而不是 replace：用户从设置页点返回能回到工作台原状态。
 listen("tray://open-settings", () => {
   void router.push("/settings");
+});
+
+// 托盘右键「极客白嫖控制台 / 圆桌日志」：目标是扩展中心里的某个 Tab。
+// 若当前停在设置页，先切回工作台（MainLayout 挂载后消费标志并 focusTab）。
+listen("tray://open-hub", async (e) => {
+  const tab = String(e.payload ?? "").trim();
+  if (!tab) return;
+  if (router.currentRoute.value.path !== "/") {
+    await router.push("/");
+  }
+  useLayoutStore(pinia).requestOpenHubTab(tab);
 });
 
 // L6 内核命门：账本/圆桌日志落盘失败必须红字可见。
