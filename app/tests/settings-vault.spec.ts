@@ -113,16 +113,18 @@ afterEach(() => {
 });
 
 describe("极客保险箱：未解锁（小白视角）", () => {
-  it("默认只露普通设置/极客高级设置两个按钮，普通组只有基础引导，极客组里是锁面板", async () => {
+  it("默认露功能引导+普通设置+极客高级设置三个按钮，普通组只有基础面板，极客组里是锁面板", async () => {
     const { wrapper } = mountSettings();
-    // 顶层分组：默认全局只有两个按钮
+    // 顶层导航：功能引导打头（同样式），其后两个分组按钮
     const groups = wrapper.findAll(".settings-group-btn");
-    expect(groups).toHaveLength(2);
-    expect(groups[0].text()).toContain("普通设置");
-    expect(groups[1].text()).toContain("极客高级设置");
-    // 普通组：基础引导 + 许可入口，没有任何极客子分页
-    expect(wrapper.text()).toContain("新手引导");
+    expect(groups).toHaveLength(3);
+    expect(groups[0].text()).toContain("功能引导");
+    expect(groups[1].text()).toContain("普通设置");
+    expect(groups[2].text()).toContain("极客高级设置");
+    // 普通组：基础面板（默认折叠）+ 许可入口，没有任何极客子分页
+    expect(wrapper.text()).toContain("界面与字号");
     expect(wrapper.text()).toContain("开源许可声明");
+    expect(wrapper.text()).not.toContain("新手引导");
     expect(wrapper.find(".settings-tabs").exists()).toBe(false);
     // 锁面板是 v-show：普通组里节点在但必须不可见
     expect(isShown(wrapper, ".vault-lock")).toBe(false);
@@ -209,7 +211,7 @@ describe("极客保险箱：双击 6 次解锁", () => {
     await normal!.trigger("click");
     await nextTick();
     expect(wrapper.find(".settings-tabs").exists()).toBe(false);
-    expect(wrapper.text()).toContain("新手引导");
+    expect(wrapper.text()).toContain("界面与字号");
   });
 });
 
@@ -225,6 +227,36 @@ describe("极客保险箱：调度台 ⚙ 配置直达", () => {
     // 深链直接落在极客组「模型与 API」子分页
     expect(wrapper.find(".settings-tab.active").text()).toContain("模型与 API");
     expect(localStorage.getItem(VAULT_KEY)).toBeNull();
+  });
+});
+
+describe("设置页：功能引导按钮前移 + 普通设置默认折叠", () => {
+  it("分组导航打头的功能引导按钮（与分组按钮同样式）打开引导弹层，Esc 关闭", async () => {
+    const { wrapper } = mountSettings();
+    const btn = wrapper
+      .findAll(".settings-group-btn")
+      .find((b) => b.text().includes("功能引导"));
+    expect(btn).toBeTruthy();
+    await btn!.trigger("click");
+    await nextTick();
+    // FeatureGuide Teleport 到 body
+    expect(document.body.querySelector(".fg-mask")).not.toBeNull();
+    expect(document.body.textContent).toContain("软件功能引导");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(document.body.querySelector(".fg-mask")).toBeNull();
+  });
+
+  it("界面与字号面板默认折叠，点击标题展开", async () => {
+    const { wrapper } = mountSettings();
+    const font = wrapper
+      .findAll("details.panel")
+      .find((p) => p.text().includes("界面与字号"));
+    expect(font).toBeTruthy();
+    expect(font!.attributes("open")).toBeUndefined();
+    await font!.find("summary").trigger("click");
+    await nextTick();
+    expect(font!.attributes("open")).toBeDefined();
   });
 });
 

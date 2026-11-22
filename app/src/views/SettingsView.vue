@@ -212,7 +212,7 @@ async function onClearMem(kind: "env" | "prefs" | "fixes" | "all") {
   memBusy.value = "";
   memMsg.value = err ? `清空失败：${err}` : `✅ 已清空${label}`;
 }
-/** 软件功能引导弹窗（头部按钮打开） */
+/** 软件功能引导弹窗（分组导航「功能引导」按钮打开） */
 const guideOpen = ref(false);
 /** 数据大屏（System Matrix）弹窗：由顶部赛博朋克流光按钮唤起 */
 const showMatrix = ref(false);
@@ -237,11 +237,11 @@ const VAULT_HINTS = [
 type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
 type SettingsGroupId = "normal" | "geek";
 const settingsGroups: { id: SettingsGroupId; label: string; icon: string; tip: string }[] = [
-  { id: "normal", label: "普通设置", icon: "⚙️", tip: "界面字号 / 新手引导 / 开源许可" },
+  { id: "normal", label: "普通设置", icon: "⚙️", tip: "界面字号 / 主题色 / 剪贴板侦测 / 开源许可" },
   { id: "geek", label: "极客高级设置", icon: "🔒", tip: "极客保险箱 · 6 连击解锁后展开模型与 API / 生成与编译等高级分页" },
 ];
 const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
-  { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 新手引导" },
+  { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 主题色 / 剪贴板侦测" },
   { id: "models", label: "模型与 API", icon: "🧠", tip: "API 平台手动配置 / 免费模型池 / 我的模型源 / 私有 Key / 副脑 / 模型战绩" },
   { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
   { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
@@ -1179,9 +1179,6 @@ async function clearCache() {
         <button class="sh-btn" title="关于 WebToExeLhm · 打开 SystemMatrix 数据大屏" @click="showMatrix = true">
           <span>🖥</span> 数据大屏
         </button>
-        <button class="sh-btn" title="功能引导" @click="guideOpen = true">
-          <span>🎓</span> 功能引导
-        </button>
         <RouterLink to="/" class="sh-home" title="返回工作台" aria-label="返回工作台">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"
                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1193,8 +1190,16 @@ async function clearCache() {
       </div>
     </div>
 
-    <!-- 顶层分组：默认全局只露「普通设置 / 极客高级设置」两个按钮，极客锁挂在高级组上 -->
+    <!-- 顶层分组：功能引导打头（与分组按钮同样式），其后默认只露「普通设置 / 极客高级设置」，极客锁挂在高级组上 -->
     <nav class="settings-groups" aria-label="设置分组">
+      <button
+        class="settings-group-btn"
+        title="功能引导 · 一屏看懂当前全部功能与入口"
+        @click="guideOpen = true"
+      >
+        <span class="sg-ico">🎓</span>
+        <span class="sg-label">功能引导</span>
+      </button>
       <button
         v-for="g in settingsGroups"
         :key="g.id"
@@ -1246,9 +1251,13 @@ async function clearCache() {
       <p style="margin: 0;">如与随包文件内容不一致，以 <code>resources/bin/WTE-ENGINE-NOTICE.txt</code> 为准。</p>
     </details>
 
-    <!-- D7 · 界面字号：年纪大 / 字小看不清的用户可直接调大，立即生效并记住 -->
-    <div class="cat-title" v-show="activeTab === 'general'"><span>界面与字号</span></div>
-    <div class="panel font-panel" v-show="activeTab === 'general'">
+    <!-- D7 · 界面与字号：折叠面板默认收起，点开调字号 / 主题色 / 网页跟随 / 剪贴板侦测 -->
+    <details class="panel" v-show="activeTab === 'general'">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        界面与字号
+      </summary>
+      <div class="panel-body font-panel">
       <div class="font-row">
         <div class="font-label">
           界面字号
@@ -1335,48 +1344,6 @@ async function clearCache() {
       <p class="font-tip">
         开启后每 0.5 秒只探测一次剪贴板序列号，内容有变化才读一次；截图会落盘到本机暂存目录（最多保留 40 张）并做 OCR；读失败一律静默，不写失败日志。
       </p>
-    </div>
-
-    <div class="cat-title" v-show="activeTab === 'general'"><span>新手引导</span></div>
-
-    <details class="panel guide-section" v-show="activeTab === 'general'" open>
-      <summary class="panel-head">
-        <span class="caret">▸</span>
-        <strong class="panel-title">🚀 新手引导：3 步做出第一个程序</strong>
-        <span class="guide-tip">点击标题展开 / 收起</span>
-      </summary>
-      <div class="guide-steps">
-        <div class="step">
-          <span class="no">1</span>
-          <div class="txt">
-            <b>新建项目</b>
-            <p>点左侧栏的「新建项目」，在向上弹出的面板里起个名字、选一种起点（C++ / Python / 网页 / 空白），平台自动建好标准目录骨架。</p>
-          </div>
-        </div>
-        <div class="step">
-          <span class="no">2</span>
-          <div class="txt">
-            <b>登录中间网页 AI</b>
-            <p>中间会打开一个 AI 网页（DeepSeek / 豆包等），用你的账号登录就行。之后直接在网页里和 AI 对话。</p>
-          </div>
-        </div>
-        <div class="step">
-          <span class="no">3</span>
-          <div class="txt">
-            <b>说一句话，自动生成</b>
-            <p>直接在中间网页里对 AI 说你要什么，比如「用 C++ 写个贪吃蛇」。平台会自动把代码抓到右侧预览，开启「自动编译」后全自动编译、报错、修复，直到出 exe。</p>
-          </div>
-        </div>
-        <div class="step highlight">
-          <span class="no">✨</span>
-          <div class="txt">
-            <b>推荐：开启「AI 报错自动修复」（零配置）</b>
-            <p>在下方「AI 报错自动修复」区块勾选【启用自动修复】，修复方式选【免费模式】，保存即可。代码出错时会自动用网页 AI 帮忙修正，不花一分钱，也不用填任何 Key。</p>
-          </div>
-        </div>
-        <p class="guide-foot">
-          💡 最小路径：新建项目 → 登录网页 → 说需求 → 等 exe。全程不需要懂编程。
-        </p>
       </div>
     </details>
 
@@ -2268,7 +2235,7 @@ async function clearCache() {
     </details>
     </div><!-- /vault-reveal -->
 
-    <!-- 软件功能引导：头部「功能引导」按钮打开 -->
+    <!-- 软件功能引导：分组导航「功能引导」按钮打开 -->
     <FeatureGuide v-model:open="guideOpen" />
 
     <!-- SystemMatrix 数据大屏：顶部「关于 WebToExeLhm」按钮唤起，v-model:visible 控制显隐 -->
@@ -2363,7 +2330,7 @@ async function clearCache() {
 }
 
 /* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
-/* 吸顶：内容再长也滚不走进出口，保证「返回工作台 / 数据大屏 / 功能引导」永远点得到 */
+/* 吸顶：内容再长也滚不走进出口，保证「返回工作台 / 数据大屏」永远点得到 */
 .settings-head {
   display: flex;
   align-items: center;
@@ -2697,11 +2664,9 @@ async function clearCache() {
 }
 .panel[open] summary.panel-head .caret { transform: rotate(90deg); }
 .panel .panel-body { margin-top: 10px; }
-.panel .guide-tip { margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .panel .note, .panel .speed-list { margin-top: 2px; }
 /* 展开淡入：details 原生折叠，用轻量动画补齐观感 */
-.panel[open] .panel-body,
-.panel[open] .guide-steps {
+.panel[open] .panel-body {
   animation: panelIn 0.18s ease;
 }
 @keyframes panelIn {
@@ -2709,20 +2674,6 @@ async function clearCache() {
   to { opacity: 1; transform: translateY(0); }
 }
 h2 { font-size: 13px; color: var(--text-muted); margin: 0 0 10px; font-weight: 600; }
-.guide-tip { margin-left: auto; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
-.guide-steps {
-  display: flex; flex-direction: column; gap: 8px;
-  background: var(--bg-base); border: 1px solid var(--border-color); border-left: 3px solid var(--accent);
-  border-radius: 10px; padding: 12px 14px;
-}
-.step { display: flex; align-items: flex-start; gap: 10px; }
-.step .no {
-  flex-shrink: 0; width: 20px; height: 20px; line-height: 20px; text-align: center;
-  border-radius: 50%; font-size: 11.5px; font-weight: 600;
-  color: var(--accent); border: 1px solid var(--accent);
-}
-.step .txt b { font-size: 12.5px; color: var(--text-main); }
-.step .txt p { margin: 2px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
 .dir {
   background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 6px;
   padding: 12px 14px; font-family: Consolas, monospace; font-size: 12px;
