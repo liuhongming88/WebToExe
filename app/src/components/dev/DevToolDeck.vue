@@ -420,7 +420,9 @@ onMounted(() => {
 </script>
 
 <style scoped>
-/* 甲板本体：从输入框正上方弹起，宽高都封顶，内容多了内部滚动，不把输入框顶走 */
+/* 甲板本体：从输入框正上方弹起，宽高都封顶，内容多了内部滚动，不把输入框顶走。
+   背景走半透明 + 背景模糊：底下的代码/日志仍能透出来，用户知道「甲板是浮在上面的一层」，
+   而不是把整块内容挡死（甲板一开就看不见后面的字，等于丢上下文）。 */
 .deck {
   position: absolute;
   left: 0;
@@ -434,10 +436,12 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
   padding: 10px 10px 12px;
-  border: 1px solid #2b3547;
+  border: 1px solid rgba(120, 150, 200, 0.22);
   border-radius: 14px;
-  background: linear-gradient(180deg, #18202c 0%, #11161e 100%);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 10%, transparent);
+  background: linear-gradient(180deg, rgba(24, 32, 44, 0.74) 0%, rgba(17, 22, 30, 0.68) 100%);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 10%, transparent);
   color: #c9d1d9;
   font-family: "Cascadia Mono", Consolas, monospace;
   animation: deck-in 0.16s ease-out;
@@ -532,8 +536,8 @@ onMounted(() => {
   gap: 4px;
   padding: 3px;
   border-radius: 10px;
-  background: #0f141c;
-  border: 1px solid #232c3b;
+  background: rgba(15, 20, 28, 0.52);
+  border: 1px solid rgba(120, 150, 200, 0.18);
 }
 .seg-btn {
   height: 24px;
@@ -563,14 +567,14 @@ onMounted(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #30363d #0f141c;
+  scrollbar-color: #30363d rgba(15, 20, 28, 0.5);
   padding: 8px;
-  border: 1px solid #232c3b;
+  border: 1px solid rgba(120, 150, 200, 0.18);
   border-radius: 10px;
-  background: #0f141c;
+  background: rgba(15, 20, 28, 0.52);
 }
 .sub::-webkit-scrollbar { width: 8px; }
-.sub::-webkit-scrollbar-track { background: #0f141c; }
+.sub::-webkit-scrollbar-track { background: rgba(15, 20, 28, 0.5); }
 .sub::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
 .sub-hd { font-size: 11px; color: #7d8ea6; padding: 2px 4px 4px; }
 .sub-tip { font-size: 11.5px; color: #8ab4f8; line-height: 1.6; padding: 4px; }

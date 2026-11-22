@@ -106,6 +106,25 @@ describe("🛠 工具岛 · 芯片平铺（用户点名的入口都在）", () =
     expect(deck).toMatch(/\.sub\s*\{[^}]*height:\s*196px/);
     expect(deck).toMatch(/\.sub\s*\{[^}]*overflow-y:\s*auto/);
   });
+
+  it("甲板背景半透明 + 背景模糊：不许整块挡死后面的代码/日志", () => {
+    // 用户原话「工具岛背景要半透明，不要完全遮挡后面内容」。
+    // 判据：deck 与子面板的底色必须是 rgba(...)，且带 backdrop-filter；
+    // 出现不透明的 #18202c / #11161e / #0f141c 实心底色即为回归。
+    expect(deck).toMatch(/\.deck\s*\{[\s\S]*?background:\s*linear-gradient\(180deg,\s*rgba\(/);
+    expect(deck).toMatch(/\.deck\s*\{[\s\S]*?backdrop-filter:\s*blur\(/);
+    expect(deck).toMatch(/\.sub\s*\{[\s\S]*?background:\s*rgba\(/);
+    expect(deck).not.toMatch(/\.deck\s*\{[\s\S]*?background:\s*linear-gradient\(180deg,\s*#/);
+    expect(deck).not.toMatch(/\.sub\s*\{[\s\S]*?background:\s*#0f141c/);
+  });
+
+  it("坞 ⋯ 与工具岛去重：终端态不再重复「本次操作目标」与「提示词库」", () => {
+    const dock = read(DOCK);
+    // 工具岛 ＋文件·文件夹 已是同一入口（同样 dev.requestTerminalMenu + add-target）
+    expect(dock).not.toContain("🎯 本次操作目标（目录 / 文件分析）");
+    // 提示词库：终端态由工具岛 💡 提示词 芯片负责
+    expect(dock).toContain('v-if="fitLevel >= 2 && !dev.enabled"');
+  });
 });
 
 describe("@ 召唤 · 输入即弹列表", () => {

@@ -661,8 +661,9 @@ onUnmounted(() => {
             <ModeSwitch variant="tri" />
             <span class="dk-fit-note">模式：专业 / 儿童 / 开发者</span>
           </div>
+          <!-- 💡 提示词库：终端态不再重复一份（工具岛有 💡 提示词 芯片，直达同一页） -->
           <button
-            v-if="fitLevel >= 2"
+            v-if="fitLevel >= 2 && !dev.enabled"
             class="dk-pop-item"
             @click="layout.requestOpenPrompts(); moreOpen = false"
           >
@@ -704,16 +705,8 @@ onUnmounted(() => {
           </template>
           <div class="dk-pop-sep"></div>
         </div>
-        <!-- 终端态：对话框中原来的 ＋ 已收进这里（只挂分析目标，不改构建项目） -->
-        <button
-          v-if="dev.enabled"
-          class="dk-pop-item"
-          title="把目录 / 文件挂成这次的操作目标（只作分析素材，不改构建项目）"
-          @click="dev.requestTerminalMenu(); moreOpen = false"
-        >
-          🎯 本次操作目标（目录 / 文件分析）
-        </button>
-        <div v-if="dev.enabled" class="dk-pop-sep"></div>
+        <!-- 终端态：这儿不再放「🎯 本次操作目标」——工具岛 ＋文件·文件夹 就是同一个入口
+             （同样走 dev.requestTerminalMenu + add-target），一个终端里两份重复入口只会让人犹豫。 -->
         <button class="dk-pop-item" @click.stop="siteOpen = true; moreOpen = false">
           🌐 网页 AI 站点（切换 / 添加 / 删除）· 当前 {{ webchat.currentSiteName }}
         </button>
