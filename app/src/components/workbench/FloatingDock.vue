@@ -584,7 +584,7 @@ onUnmounted(() => {
           <div class="skill-card skill-picker" @click.stop>
             <div class="sc-head">
               <div class="sc-title">技能 / 目标语言</div>
-              <span class="sp-hint">左键选用 · 右键看说明</span>
+              <span class="sp-hint">左键选 · 右键说明</span>
               <button class="sc-close" title="关闭（Esc）" @click="skillOpen = false">✕</button>
             </div>
             <div class="dk-skill-search">
@@ -963,7 +963,7 @@ onUnmounted(() => {
 
 /* —— 技能选择弹层（居中，不再贴着坞按钮被裁）—— */
 .skill-picker {
-  width: min(560px, calc(88vw / var(--ui-scale, 1)));
+  width: min(372px, calc(84vw / var(--ui-scale, 1)));
   max-height: calc(76vh / var(--ui-scale, 1));
 }
 .sp-hint { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
