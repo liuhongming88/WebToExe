@@ -132,7 +132,9 @@ describe("pluginRisk：第三方插件风险判定", () => {
 });
 
 describe("主脑/插件管家护栏注入（协议层，Task #36）", () => {
-  const agentSrc = readFileSync(resolve(process.cwd(), "src/stores/agent.ts"), "utf8");
+  const agentSrc =
+    readFileSync(resolve(process.cwd(), "src/stores/agent.ts"), "utf8") +
+    readFileSync(resolve(process.cwd(), "src/stores/agentPrompts.ts"), "utf8");
   const orchSrc = readFileSync(resolve(process.cwd(), "src-tauri/src/orchestrator.rs"), "utf8");
 
   it("agent.ts GLOBAL_RULES 注入安全红线（禁删/禁格式化/禁改系统配置）", () => {

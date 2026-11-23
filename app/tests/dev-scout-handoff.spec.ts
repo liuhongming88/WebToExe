@@ -12,7 +12,7 @@ const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
 
 describe("情境参谋结论 → 执行交接", () => {
   const devmode = src("src/stores/devmode.ts");
-  const agent = src("src/stores/agent.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
 
   it("generate 接收参谋结论", () => {
     expect(devmode).toMatch(

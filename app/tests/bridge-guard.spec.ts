@@ -101,7 +101,7 @@ describe("网页桥接：提问回声不算回答", () => {
 
 describe("网页桥接：分段发送的止损", () => {
   const bridge = src("src-tauri/scripts/web_ai_bridge.js");
-  const agent = src("src/stores/agent.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
 
   it("每段最少 1500 字（不再把一条指令切成七八段）", () => {
     expect(bridge).toMatch(/const MIN_PART_CHARS = 1500;/);
@@ -146,7 +146,7 @@ describe("网页桥接：限流预检（先探再填）", () => {
   });
 
   it("限流事件复用 engine-limited，直接接到既有切站链路", () => {
-    const agent = src("src/stores/agent.ts");
+    const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
     expect(agent).toContain('p.stage === "engine-limited"');
     expect(agent).toContain("failoverSite");
   });

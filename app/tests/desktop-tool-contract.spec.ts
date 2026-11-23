@@ -40,7 +40,7 @@ describe("GUI 提示词与工具池一致性（防「写了不存在的工具」
   const ghosts = ["wte_shot", "simulate_click", "simulate_type", "simulate_key"];
 
   it("agent.ts 的 GUI 插件铁律不再引用不存在的工具", () => {
-    const src = read("../src/stores/agent.ts");
+    const src = read("../src/stores/agent.ts") + read("../src/stores/agentPrompts.ts");
     for (const g of ghosts) {
       expect(src.includes(g), `agent.ts 不应再出现 ${g}`).toBe(false);
     }
@@ -62,7 +62,7 @@ describe("GUI 提示词与工具池一致性（防「写了不存在的工具」
   });
 
   it("GUI/CLI 插件提示词用 invoke_plugin 调方法，不把 checkOutput 当工具名", () => {
-    const agent = read("../src/stores/agent.ts");
+    const agent = read("../src/stores/agent.ts") + read("../src/stores/agentPrompts.ts");
     expect(agent).not.toContain("必须调用 checkOutput");
     expect(agent).toContain("invoke_plugin");
     expect(agent).toContain("checkOutput");

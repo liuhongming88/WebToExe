@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const agent = readFileSync(new URL("../src/stores/agent.ts", import.meta.url), "utf8");
+const agent = readFileSync(new URL("../src/stores/agent.ts", import.meta.url), "utf8") +
+  readFileSync(new URL("../src/stores/agentPrompts.ts", import.meta.url), "utf8");
 
 describe("情境参谋结论落地（agent 入口）", () => {
   it("专业/儿童模式把 mustClarify 的建议问句真正弹给用户", () => {

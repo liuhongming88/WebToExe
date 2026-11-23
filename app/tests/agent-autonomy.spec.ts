@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
-const agent = read("src/stores/agent.ts");
+const agent = read("src/stores/agent.ts") + read("src/stores/agentPrompts.ts");
 const planner = read("src/stores/taskPlanner.ts");
 const env = read("src/stores/envSnapshot.ts");
 

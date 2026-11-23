@@ -12,7 +12,7 @@ function read(rel: string): string {
 
 describe("RPA 假失败防线", () => {
   const bridge = read("src-tauri/scripts/web_ai_bridge.js");
-  const agent = read("src/stores/agent.ts");
+  const agent = read("src/stores/agent.ts") + read("src/stores/agentPrompts.ts");
 
   it("发送基线固定在本轮 deliver 开始，不随第二次 fill 重置", () => {
     expect(bridge).toContain("const replyBaseline");

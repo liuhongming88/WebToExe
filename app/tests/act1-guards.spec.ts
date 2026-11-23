@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
 
 describe("B1 缝合通道前端闸门", () => {
-  const agent = src("src/stores/agent.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
 
   it("定义了缝合通道超时常量", () => {
     expect(agent).toMatch(/const REFINE_TIMEOUT_MS = \d+_?\d*;/);
@@ -88,7 +88,7 @@ describe("B5 发送确认不止依赖输入框清空", () => {
 });
 
 describe("B6 产物截断不再直接判失败", () => {
-  const agent = src("src/stores/agent.ts");
+  const agent = src("src/stores/agent.ts") + src("src/stores/agentPrompts.ts");
 
   it("截断分支会自动补要而不是只提示重试", () => {
     const idx = agent.indexOf('if (msg.includes("截断"))');
