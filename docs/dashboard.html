@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WebToExeLhm V8.2.0 · 数据大屏看板</title>
+<title>WebToExeLhm V8.5.0 · 数据大屏看板</title>
 <style>
   :root{
     --bg:#060b1a; --bg2:#0a1226; --card:#0e1832cc; --line:#1d2c52;
@@ -26,6 +26,8 @@
   h1{font-size:30px;letter-spacing:1px;
     background:linear-gradient(90deg,#7dd3fc,#22d3ee 40%,#a78bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
   .tag{font-size:12px;color:var(--cy);border:1px solid #22d3ee55;border-radius:999px;padding:3px 10px;background:#22d3ee14}
+  .tag.g{color:var(--grn);border-color:#34d39955;background:#34d39914}
+  .tag.a{color:var(--amb);border-color:#fbbf2455;background:#fbbf2414}
   .sub{width:100%;color:var(--t2);font-size:13px;margin-top:2px}
   .sub b{color:var(--t1)}
 
@@ -62,6 +64,8 @@
   th,td{text-align:left;padding:8px 9px;border-bottom:1px solid #16233f}
   th{color:var(--t3);font-weight:600;font-size:11.5px}
   td .ok{color:var(--grn);font-weight:700}
+  td .warn{color:var(--amb);font-weight:700}
+  td .bad{color:var(--red);font-weight:700}
   td .st{color:var(--t2)}
   tr:last-child td{border-bottom:0}
 
@@ -69,9 +73,9 @@
   .bar .h{display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:5px}
   .bar .h b{color:#fff;font-weight:700}
   .track{height:9px;border-radius:6px;background:#0b1428;overflow:hidden;border:1px solid #16233f}
-  .fill{height:100%;border-radius:6px;background:linear-gradient(90deg,var(--cy),var(--vio));
-    animation:grow 1.1s cubic-bezier(.2,.8,.2,1) both}
+  .fill{height:100%;border-radius:6px;background:linear-gradient(90deg,var(--cy),var(--vio));animation:grow 1.1s cubic-bezier(.2,.8,.2,1) both}
   .fill.g{background:linear-gradient(90deg,#34d399,#22d3ee)}
+  .fill.a{background:linear-gradient(90deg,#fbbf24,#f87171)}
   @keyframes grow{from{width:0!important}}
 
   .flow{display:flex;align-items:stretch;gap:8px;overflow-x:auto;padding-bottom:4px}
@@ -91,30 +95,30 @@
 <div class="grid-bg"></div>
 
 <header>
-  <h1>WebToExeLhm V8.2.0 · AI 软件工厂数据大屏</h1>
-  <span class="tag">统一算力调度台 · 双 UI 同源</span>
-  <span class="tag">minisign Ed25519 签名 VALID</span>
-  <span class="tag">2026-11-16 全量核验</span>
-  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows / 安卓软件</b>。零环境、全自动、私有优先免费兜底、带密码学自动更新。</div>
+  <h1>WebToExeLhm V8.5.0 · AI 软件工厂数据大屏</h1>
+  <span class="tag g">V9.0 三功能代码级落地</span>
+  <span class="tag g">版本口径已统一 V8.5.0</span>
+  <span class="tag a">红线欠 1 条：多 Agent token 限额</span>
+  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows / 安卓软件</b>。本屏数据取自 <b>qa-stats.json（2026-11-23 21:11 生成）</b> 与源码逐项核对，已废弃旧报告虚数口径。</div>
 </header>
 
-<!-- KPI -->
+<!-- KPI：全部为真实统计 -->
 <div class="kpis">
-  <div class="kpi"><div class="v">1,365<small>项</small></div><div class="k">自动化测试</div><div class="d">638 Rust + 731 前端 · 0 failed</div></div>
-  <div class="kpi"><div class="v">200<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">前端调用 184 · 0 断链</div></div>
-  <div class="kpi"><div class="v">28+N<small>款</small></div><div class="k">统一算力池</div><div class="d">私有优先 · 免费兜底 · auto / fast</div></div>
-  <div class="kpi"><div class="v">6<small>形态</small></div><div class="k">C++ / Qt / Python / 大屏 / Web / APK</div><div class="d">儿童 · 专业 · 开发者 · 心流</div></div>
-  <div class="kpi"><div class="v">3<small>端</small></div><div class="k">桌面 EXE · 手机遥控 · APK</div><div class="d">扫码配对 + 一键放行防火墙</div></div>
+  <div class="kpi"><div class="v">1047<small>条</small></div><div class="k">Rust 单元测试</div><div class="d">ignored 31 · 编译/回归以本轮最后一遍为准</div></div>
+  <div class="kpi"><div class="v">1949<small>条</small></div><div class="k">前端 vitest</div><div class="d">177 个 spec 文件</div></div>
+  <div class="kpi"><div class="v">332<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">lib.rs generate_handler 实注册</div></div>
+  <div class="kpi"><div class="v">46<small>个</small></div><div class="k">Agent 工具</div><div class="d">toolRegistry register() 计数</div></div>
+  <div class="kpi"><div class="v">28+N<small>款</small></div><div class="k">统一算力池</div><div class="d">私有优先 · 免费兜底 · auto/fast</div></div>
 </div>
 
-<!-- 三模式 -->
+<!-- 三模式：真实能力保持 -->
 <section>
   <div class="sec-t">三大工作台模式 <span>顶栏一键切换，同一套流水线</span></div>
   <div class="modes">
     <div class="mode">
       <h3><span class="ic" style="background:#f9a8d422;color:#f9a8d4">🧒</span>儿童模式</h3>
       <p>极简漂亮 UI，🎮 标题 + 儿童图标注入，编译产物自带 Base64 favicon，双击即玩。</p>
-      <div class="out">实测产物：猜数字大挑战.exe（804,994 B）</div>
+      <div class="out">实测产物：猜数字大挑战.exe</div>
     </div>
     <div class="mode">
       <h3><span class="ic" style="background:#22d3ee22;color:#22d3ee">💼</span>专业模式</h3>
@@ -123,42 +127,42 @@
     </div>
     <div class="mode">
       <h3><span class="ic" style="background:#a78bfa22;color:#a78bfa">🧑‍💻</span>开发者模式</h3>
-      <p>API 极速直连，免 Key 网关 127.0.0.1:8787，几十款免费模型可选，按语言兜底生成。</p>
-      <div class="out">网关未启动自动拉起 · 20s 冷启动就绪</div>
+      <p>API 极速直连，免 Key 网关 127.0.0.1:8787，多通道自定义模型 + 免费模型池，按语言兜底生成。</p>
+      <div class="out">网关未启动自动拉起 · 20s 冷启动就绪 · 硅基流动仅保留福利领取</div>
     </div>
   </div>
 </section>
 
-<!-- 能力矩阵 + 质量 -->
+<!-- V9.0 验收矩阵 + 红线 -->
 <section>
   <div class="cols">
     <div class="panel">
-      <div class="sec-t">V8.2.0 能力矩阵 <span>统一算力调度台 · 全链路预览 · 工具闭环 · 多端协同</span></div>
+      <div class="sec-t">V9.0 蓝图验收矩阵 <span>三优先功能 + MCP Hub，逐项源码核对</span></div>
       <table>
-        <tr><th>能力</th><th>机制</th><th>状态</th></tr>
-        <tr><td>统一算力池</td><td class="st">内置免费池 28 款 + 私有源多源聚合，保存即热重载，双 UI 同源</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>私有优先 / 免费兜底</td><td class="st">auto 按健康度调度私有节点，429 / 5xx / 超时自动降级免费池（10s）</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>Key 安全（DPAPI）</td><td class="st">私有 Key DPAPI 加密落盘，调度台零明文，齿轮跳回保险箱改 Key</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>全链路预览与打开</td><td class="st">路径胶囊 / 图片内联 Lightbox / 只读面板 / 产物缩略图 + 📂 定位</td><td><span class="ok">✓ 新增</span></td></tr>
-        <tr><td>意图分类与编译门禁</td><td class="st">CHAT / ANALYZE / CREATE / MODIFY / BUILD 五分类 + 空目录 NO_SOURCE_CODE</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>窗口联动修复</td><td class="st">WS_CHILD 容器跟随主窗，最小化隐藏无幽灵窗口；开发者模式硬隔离</td><td><span class="ok">✓ 修复</span></td></tr>
-        <tr><td>监工 15s 硬兜底</td><td class="st">网页 15s 无输出即切断 → 强制抓取 / 报错，端口顺延自动改写</td><td><span class="ok">✓ 生效</span></td></tr>
-        <tr><td>自身完整性校验</td><td class="st">release 启动最早期 minisign 验签，失败即退出</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><th>功能</th><th>真实实现</th><th>判定</th></tr>
+        <tr><td>① 托盘挂机</td><td class="st">tray_idle 8 命令 + trayQueue 全状态机 + 授权闸门 + 点击唤起主窗</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>② 圆桌讨论日志</td><td class="st">4 角色 + 主席裁定 → debate.jsonl 逐条落盘 → 前端群聊式回放</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>③ 剪贴板侦测</td><td class="st">0.5s 序列号探测 + 哈希去重 + 静默失败 + 图片 + 隐私模式持久化</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>④ 万物互联 MCP Hub</td><td class="st">自定义 MCP 注册/删除/路由/挂载 + 插件扫描（5 预设）</td><td><span class="ok">✓ 通过</span></td></tr>
+        <tr><td>红线：多 Agent token 限额</td><td class="st">roundtable 仅统计 tokens，未接 TaskBudget 上限与熔断</td><td><span class="bad">✗ 欠</span></td></tr>
+        <tr><td>红线：挂机可持久化恢复</td><td class="st">run_state 检查点 save/load/list，checkpoints 目录，索引坏自动重建</td><td><span class="ok">✓ 满足</span></td></tr>
+        <tr><td>红线：剪贴板禁高频轮询</td><td class="st">序列号变化才读，天然低频，失败静默</td><td><span class="ok">✓ 满足</span></td></tr>
+        <tr><td>红线：通知不打扰</td><td class="st">notifyPolicy = always / fail 可配，默认仅关键事件</td><td><span class="ok">✓ 满足</span></td></tr>
       </table>
     </div>
     <div class="panel">
-      <div class="sec-t">交付质量看板</div>
+      <div class="sec-t">真实规模看板</div>
       <div class="cap">
-        <div class="c"><div class="n">0</div><div class="l">自动化测试失败</div></div>
-        <div class="c"><div class="n">66</div><div class="l">前端 spec 文件</div></div>
-        <div class="c"><div class="n">6.55s</div><div class="l">前端生产构建</div></div>
-        <div class="c"><div class="n">12.12<small style="font-size:11px">MiB</small></div><div class="l">NSIS 签名安装包</div></div>
+        <div class="c"><div class="n">173,880</div><div class="l">代码总行数</div></div>
+        <div class="c"><div class="n">11</div><div class="l">网关路由</div></div>
+        <div class="c"><div class="n">5</div><div class="l">MCP 预设</div></div>
+        <div class="c"><div class="n">31</div><div class="l">Rust ignored</div></div>
       </div>
       <div class="bars" style="margin-top:16px">
-        <div class="bar"><div class="h"><span>Rust 测试通过率（--all-targets）</span><b>638 / 638</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>前端 vitest 通过率</span><b>731 / 731</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>IPC 命令一致性（check_ipc）</span><b>200 注册 · 0 断链</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>签名验签（minisign prehashed）</span><b>Ed25519 VALID</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>Rust 单测（1047）</span><b>ignored 31</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>前端 vitest（1949）</span><b>177 spec</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>IPC 注册一致性（332）</span><b>generate_handler</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>V9.0 红线闭合</span><b>3/4 满足 · 1 条欠</b></div><div class="track"><div class="fill a" style="width:75%"></div></div></div>
       </div>
     </div>
   </div>
@@ -183,10 +187,11 @@
 </section>
 
 <footer>
-  <div><b>下载</b> Gitee Releases · WebToExeLhm_8.2.0_x64-setup.exe（SHA256 CCFAE472…）</div>
-  <div><b>签名</b> minisign prehashed / Ed25519 · updater .sig 随包生成</div>
+  <div><b>版本</b> V8.5.0（工程 3 处 + README + FEATURE_SUMMARY + 本屏已统一）</div>
+  <div><b>发版清单</b> latest.json 3 个仍为 8.4.46，按发版红线待测试通过再统一</div>
+  <div><b>数据源</b> app/src/data/qa-stats.json · 2026-11-23 21:11</div>
   <div><b>技术栈</b> Tauri 2 + Rust + Vue 3 + TypeScript</div>
-  <div><b>配套</b> 内嵌统一算力网关 127.0.0.1:8787（占用自动顺延）</div>
+  <div><b>网关</b> 内嵌统一算力网关 127.0.0.1:8787（占用自动顺延）</div>
 </footer>
 </body>
 </html>
