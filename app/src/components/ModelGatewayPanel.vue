@@ -62,6 +62,30 @@ const PRESETS: Preset[] = [
 const FREE_BASE = "http://127.0.0.1:8787/v1";
 const FREE_KEY = "sk-not-needed";
 
+/**
+ * 内置 token 参考价（元 / 百万 tokens）。
+ * 平台价格会调整，这里只做「选模型时心里有数」的参考，界面必须标注以官网为准。
+ */
+const MODEL_PRICES: Record<string, { in: number; out: number }> = {
+  "deepseek-chat": { in: 2, out: 8 },
+  "deepseek-reasoner": { in: 4, out: 16 },
+  "glm-4-flash": { in: 0, out: 0 },
+  "glm-4-air": { in: 0.5, out: 0.5 },
+  "glm-4-plus": { in: 5, out: 5 },
+  "glm-4.5-flash": { in: 0, out: 0 },
+  "deepseek-ai/DeepSeek-V3": { in: 2, out: 8 },
+  "Qwen/Qwen3-8B": { in: 0.35, out: 1.4 },
+  "moonshotai/Kimi-K2-Instruct": { in: 4, out: 16 },
+  "qwen-plus": { in: 0.8, out: 2 },
+  "qwen-turbo": { in: 0.3, out: 0.6 },
+  "qwen-max": { in: 2.4, out: 9.6 },
+};
+
+/** 价格展示：0 元直接写「免费」，其余带 ¥ */
+function fmtPrice(v: number): string {
+  return v === 0 ? "免费" : `¥${v}`;
+}
+
 const cfg = reactive<BrainConfig>({
   enabled: false,
   engine: "rpa",
@@ -96,6 +120,8 @@ const testMsg = ref("");
 const showKey = ref(false);
 
 const currentPreset = computed(() => PRESETS.find((p) => p.id === presetId.value) ?? null);
+/** 当前模型的 token 参考价（未知模型为 null，界面如实提示） */
+const currentPrice = computed(() => MODEL_PRICES[model.value.trim()] ?? null);
 const modelOptions = computed(() => {
   const list = [...new Set([...fetchedModels.value, ...(currentPreset.value?.models ?? [])])];
   const cur = model.value.trim();
@@ -319,7 +345,8 @@ onMounted(async () => {
     Object.assign(cfg, loaded);
     mode.value = loaded.manualApiMode ? "api" : "free";
     const active = loaded.providers?.find((p) => p.id === loaded.activeProviderId) ?? null;
-    fillFormFrom(active ?? loaded);
+    const formSource = active ?? (loaded.manualApiMode ? loaded : null);
+    if (formSource) fillFormFrom(formSource);
     if (!baseUrl.value.trim()) applyPreset("deepseek");
   } catch {
     applyPreset("deepseek");
@@ -450,6 +477,13 @@ onBeforeUnmount(() => {
               {{ fetching ? "获取中…" : "获取列表" }}
             </button>
           </div>
+          <p class="mg-price" :class="{ muted: !currentPrice }">
+            <template v-if="currentPrice">
+              Token 参考价：输入 {{ fmtPrice(currentPrice.in) }} / 输出 {{ fmtPrice(currentPrice.out) }}
+              <span>（元 / 百万 tokens，以平台官网为准）</span>
+            </template>
+            <template v-else>该模型暂无内置参考价，请以平台官网为准</template>
+          </p>
         </div>
 
         <div class="mg-protocol">
@@ -551,7 +585,7 @@ onBeforeUnmount(() => {
   padding: 14px; border: 1px solid var(--border-color); border-radius: 10px;
   background: var(--bg-panel);
 }
-.mg-field { display: flex; align-items: center; gap: 10px; }
+.mg-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mg-field > label { width: 72px; flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
 .mg-field input:not([type="radio"]), .mg-field select {
   flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; font-size: 12px;
@@ -567,6 +601,12 @@ onBeforeUnmount(() => {
   font-family: Consolas, monospace;
 }
 .mg-hint { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.mg-price {
+  margin: 0; font-size: 11.5px; color: var(--text-main);
+  flex-basis: 100%; padding-left: 82px; line-height: 1.6;
+}
+.mg-price span { color: var(--text-muted); }
+.mg-price.muted { color: var(--text-muted); }
 .mg-protocol { display: flex; gap: 16px; padding-left: 82px; }
 .mg-protocol label { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted); cursor: pointer; }
 .mg-actions { display: flex; gap: 10px; padding-left: 82px; }

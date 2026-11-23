@@ -15,7 +15,9 @@ describe("情境参谋结论 → 执行交接", () => {
   const agent = src("src/stores/agent.ts");
 
   it("generate 接收参谋结论", () => {
-    expect(devmode).toMatch(/async generate\(requirement: string, scout\?: ScoutBrief \| null\)/);
+    expect(devmode).toMatch(
+      /async generate\(requirement: string, scout\?: ScoutBrief \| null, extraContext\?: string\)/,
+    );
   });
 
   it("参谋说必须先澄清时，先把问题抛回用户再开工", () => {

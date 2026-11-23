@@ -59,6 +59,13 @@ const MAX_LINES = 260;
 const FORBID_READ_RE =
   /(不要|别|禁止|不许|无需|不准)(先)?(读取|读|查看|打开)(任何|所有|工程|项目)?(文件|源码|目录)/;
 
+/**
+ * 用户明确在问「上次为什么失败 / 接着修」时才注入最近失败上下文。
+ * 无关的新任务不注入，避免把上一个项目的报错带进新需求。
+ */
+const WANTS_LAST_FAILURE_RE =
+  /(上次|上一次|刚才|之前).{0,12}(失败|报错|错误|没成功|未完成|中断|问题)|为什么.{0,10}(失败|没成功|不行)|失败原因|自行修复|接着修|继续修|续跑/;
+
 /** 按语言推算本轮会写入的入口文件（与后端 write_code 的落盘约定一致），用于写盘前的命门预判 */
 function guardEntryFor(language: string | undefined): string {
   switch ((language || "").toLowerCase()) {
@@ -1340,7 +1347,7 @@ export const useDevmodeStore = defineStore("devmode", {
      * 用户粘贴技术分析 / 架构说明 / 长段提问时，只把文字交给网关回复，
      * 绝不启动 toolLoop、绝不 write_file、绝不调用编译器。
      */
-    async chatOnly(requirement: string) {
+    async chatOnly(requirement: string, extraContext?: string) {
       const req = requirement.trim();
       if (!req || this.busy) return;
       const skills = useSkillsStore();
@@ -1357,7 +1364,16 @@ export const useDevmodeStore = defineStore("devmode", {
           "sys",
           "[CHAT] 意图判定：CHAT（无明确执行指令）→ 仅对话，不写文件、不编译",
         );
-        const prompt = [CHAT_ONLY_SYSTEM, formatDevHistory(this.history), "", "【用户输入】", req].join("\n");
+        const prompt = [
+          CHAT_ONLY_SYSTEM,
+          formatDevHistory(this.history),
+          "",
+          "【用户输入】",
+          req,
+          extraContext ? `\n${extraContext}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
         this.log(
           "sys",
           `[TEAM] 岗位=${DEV_JOBS.chat.name} · 模型=${jobModel(DEV_JOBS.chat, this.dispatchModels) || "auto"} · 仅对话不落盘`,
@@ -1840,6 +1856,11 @@ export const useDevmodeStore = defineStore("devmode", {
       // 知识技能（book_to_skill）：只写 Markdown，不编译。必须放在代码闭环之前，
       // 否则写出的 SKILL.md / chapters 会被当成源码项目去编译。
       if (useSkillsStore().current === "book_to_skill") return this.knowledge(req);
+      // 上次失败上下文：用户明确问「上次为什么失败 / 接着修」时，注入持久化失败记录。
+      // 以前这类问题主脑拿不到失败原因，只能猜或答非所问。
+      const failureBlock = WANTS_LAST_FAILURE_RE.test(req)
+        ? useTaskQueueStore().failureContextBlock()
+        : null;
       // ⓪ 代码图谱 MCP 需求：由平台自己接入内置 MCP 并跑 status/context，不进写盘编译。
       //    **与 agent.ts 主脑路径完全一致**（同一 MCP_INTENT_RE 判分）：
       //    开发者模式「用 codegraph/graphify 分析依赖」同样由平台自装自跑，
@@ -1865,16 +1886,16 @@ export const useDevmodeStore = defineStore("devmode", {
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
       if (!utility && !targetedAnalysis && isPureChatTurn(req)) {
-        await this.chatOnly(req);
+        await this.chatOnly(req, failureBlock ?? undefined);
         return true;
       }
       const intent = utility ? "CREATE" : classifyUserIntent(req);
       if (!utility && !targetedAnalysis && intent === "CHAT") {
-        await this.chatOnly(req);
+        await this.chatOnly(req, failureBlock ?? undefined);
         return true;
       }
       if (targetedAnalysis || intent === "ANALYZE") {
-        await this.generate(req);
+        await this.generate(req, null, failureBlock ?? undefined);
         return true;
       }
       if (intent === "BUILD") return this.buildExisting(req);
@@ -2005,6 +2026,7 @@ export const useDevmodeStore = defineStore("devmode", {
         const user = [
           "【用户原始需求】",
           req,
+          failureBlock ? `\n${failureBlock}` : "",
           "",
           promptSpec
             ? `【专业设计规范】（自动匹配：prompts.chat《${promptSpec.title}》· ${promptSpec.votes} 票，必须遵守）\n${promptSpec.content}`
@@ -2155,6 +2177,7 @@ export const useDevmodeStore = defineStore("devmode", {
         if (!built) {
           const message = "工具循环已结束，但没有真实构建成功终态；平台不会重复触发构建";
           this.log("err", message);
+          this.noteRunFailure(req, message);
           this.rememberTurn(req, `${loop.content}\n${message}`);
           return false;
         }
@@ -2206,6 +2229,7 @@ export const useDevmodeStore = defineStore("devmode", {
         if (!acceptance.ok) {
           const message = `构建成功但产物验收未通过：${acceptance.summary}`;
           this.log("err", `❌ ${message}`);
+          this.noteRunFailure(req, message);
           this.rememberTurn(req, `${loop.content}\n${message}`);
           toast.push("产物验收未通过，详见开发者终端", 5000);
           return false;
@@ -2260,6 +2284,7 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch (e) {
         const m = errMsg(e);
         this.log("err", `开发者工具闭环异常：${m}`);
+        this.noteRunFailure(req, m);
         notifyLocalGatewayOffline(m);
         return false;
       } finally {
@@ -2267,6 +2292,20 @@ export const useDevmodeStore = defineStore("devmode", {
         // 串行排空队列：不递归调用自己，用 draining 标记防止重入
         void this.drainQueue();
       }
+    },
+
+    /**
+     * 把本轮失败写入持久化任务记录（原需求 / 真实错误 / 摘要）。
+     * 之后用户问「分析上次失败原因」时，模型能拿到结构化事实，而不是猜。
+     * 已有同需求运行中/失败记录时由 taskQueue 合并，避免刷屏。
+     */
+    noteRunFailure(req: string, fallback = "执行失败") {
+      const lastErr = [...this.lines].reverse().find((l) => l.kind === "err")?.text?.trim();
+      useTaskQueueStore().recordFailure({
+        prompt: req,
+        reason: (lastErr || fallback).slice(0, 2000),
+        summary: this.history[this.history.length - 1]?.content,
+      });
     },
 
     /**
@@ -2291,10 +2330,12 @@ export const useDevmodeStore = defineStore("devmode", {
           } catch (e) {
             this.log("err", `[QUEUE] 排队任务异常：${errMsg(e)}`);
           }
+          // 失败原因取本轮最后一条真实错误，而不是笼统的「执行失败」
+          const lastErr = [...this.lines].reverse().find((l) => l.kind === "err")?.text?.trim();
           q.finish(next.id, {
             ok,
             canceled,
-            reason: canceled ? "用户取消" : ok ? undefined : "执行失败",
+            reason: canceled ? "用户取消" : ok ? undefined : (lastErr || "执行失败"),
             summary: this.history[this.history.length - 1]?.content,
           });
         }
@@ -2408,7 +2449,7 @@ export const useDevmodeStore = defineStore("devmode", {
         this.log("sys", `[TEAM] ${this.dispatchNote}｜${parts.join(" ")}`);
       }
     },
-    async generate(requirement: string, scout?: ScoutBrief | null) {
+    async generate(requirement: string, scout?: ScoutBrief | null, extraContext?: string) {
       const req = requirement.trim();
       if (!req || this.busy) return;
       const project = useProjectStore();
@@ -2547,7 +2588,7 @@ export const useDevmodeStore = defineStore("devmode", {
         for (const line of tagged.log) this.log("sys", `[SKILL] ${line}`);
         const routedMount = await loadRoutedSkillBlock(req, knownSkills);
         for (const line of routedMount.log) this.log("sys", `[SKILL] ${line}`);
-        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}`;
+        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
@@ -2611,6 +2652,7 @@ export const useDevmodeStore = defineStore("devmode", {
             } else {
               this.log("err", note || "网关请求失败：请检查 Base URL / API Key / 模型名");
             }
+            this.noteRunFailure(req, note || "网关请求失败：请检查 Base URL / API Key / 模型名");
             toast.push("外脑网关请求失败，请检查设置", 4000);
             return;
           }
@@ -2681,6 +2723,7 @@ export const useDevmodeStore = defineStore("devmode", {
               "err",
               "[ERROR] API 输出被截断（模型思考过程耗尽 max_tokens / 正文没有产出）。已自动调大生成上限到 16384，请重试同一条指令。",
             );
+            this.noteRunFailure(req, "API 输出被截断（max_tokens 不足 / 正文没有产出）");
             toast.push("检测到 API 输出截断，已调大 max_tokens，请重试", 4000);
             return;
           }
@@ -2697,6 +2740,7 @@ export const useDevmodeStore = defineStore("devmode", {
               this.streamIndex = -1;
               this.streamCount = 0;
               this.log("err", "[ERROR] 断点续写失败：模型未返回代码片段，流水线中止");
+              this.noteRunFailure(req, "断点续写失败：模型未返回代码片段");
               toast.push("代码被截断且续写失败，请重试或换用输出上限更高的模型", 5000);
               return;
             }
@@ -2859,6 +2903,7 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("warn", `⛔ 语法预检未过（${gate.checked} 个文件，${gate.duration_ms}ms），跳过全量构建直接修复`);
             if (round === MAX_FIX_ROUNDS) {
               this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+              this.noteRunFailure(req, `语法预检连续修复 ${MAX_FIX_ROUNDS} 次仍失败`);
               toast.push("语法预检连续失败，已中止（详见开发者终端）", 5000);
               return;
             }
@@ -2886,6 +2931,7 @@ export const useDevmodeStore = defineStore("devmode", {
           await build.start(root);
           if (build.startError) {
             this.log("err", `构建受理失败：${build.startError}`);
+            this.noteRunFailure(req, `构建受理失败：${build.startError}`);
             return;
           }
           const done = await waitBuildDone();
@@ -2904,6 +2950,7 @@ export const useDevmodeStore = defineStore("devmode", {
             });
             if (!acceptance.ok) {
               this.log("err", `❌ 构建成功但产物验收未通过：${acceptance.summary}`);
+              this.noteRunFailure(req, `构建成功但产物验收未通过：${acceptance.summary}`);
               this.rememberTurn(
                 req,
                 `${writtenEntry ? `已写入：${writtenEntry}\n` : ""}构建成功但验收未通过：${acceptance.summary}`,
@@ -2933,6 +2980,7 @@ export const useDevmodeStore = defineStore("devmode", {
           this.log("err", `❌ 编译失败：\n${err.slice(0, 3000)}`);
           if (round === MAX_FIX_ROUNDS) {
             this.log("err", `已连续修复 ${MAX_FIX_ROUNDS} 次仍失败，流水线中止`);
+            this.noteRunFailure(req, `编译连续修复 ${MAX_FIX_ROUNDS} 次仍失败：${err.slice(0, 600)}`);
             // 联邦自进化 P1：连续修复失败才采集（首轮失败属于正常自修，不入库）
             void useFederationStore().capture({
               stage: "compile",
@@ -2972,6 +3020,7 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch (e) {
         const m = errMsg(e);
         this.log("err", `开发者流水线异常：${m}`);
+        this.noteRunFailure(req, m);
         notifyLocalGatewayOffline(m);
       } finally {
         this.busy = false;

@@ -13,6 +13,10 @@ const LOOP = vi.hoisted(() => ({
 }));
 const DEV_CHAT = vi.hoisted(() => vi.fn(async () => ({ ok: true, content: "", tool_calls: [], model: "dev-gw" })));
 const GENERATE_FALLBACK = vi.hoisted(() => vi.fn(async () => {}));
+/** 纯 API 流水线 / 纯聊天的模型请求（记录 prompt，断言失败上下文注入） */
+const GENERATE_CODE = vi.hoisted(() =>
+  vi.fn(async () => ({ ok: true, code: "", text: "这是纯聊天回复", model: "dev-gw", note: "" })),
+);
 const READ_ALL = vi.hoisted(() =>
   vi.fn(async (_root: string) => ({
     files: [{ path: "app/src/main.ts", code: "export const ok = true;", bytes: 24 }],
@@ -67,7 +71,7 @@ vi.mock("../src/api/invoke", () => ({
   api: {
     devChatWithTools: DEV_CHAT,
     prepareProjectSrc: async () => ({ removed: CLEANED.n, entry: null }),
-    generateDevCode: async () => ({ ok: true, code: "", text: "这是纯聊天回复", model: "dev-gw", note: "" }),
+    generateDevCode: GENERATE_CODE,
     readProjectSourcesAll: READ_ALL,
     probeProjectRoot: PROBE_ROOT,
     readProjectFiles: async (_root: string, paths: string[]) => ({
@@ -103,11 +107,13 @@ vi.mock("../src/stores/project", () => ({
     root: "D:/proj",
     autoCreated: false,
     ensureAuto: async () => true,
+    // 分析类请求会先做目录体检：给一个通过的结果，避免被体检闸门提前拦下
+    probe: async () => ({ looksLikeInstallDir: false, sourceFiles: 1, topEntries: 2, reason: "" }),
   }),
 }));
 
 vi.mock("../src/stores/skills", () => ({
-  useSkillsStore: () => ({ language: "cpp", current: "cpp", detected: "cpp" }),
+  useSkillsStore: () => ({ language: "cpp", current: "cpp", detected: "cpp", list: [], contents: {} }),
   // verify/devmode 已改用 detectCodeLanguage 嗅探源码语言，mock 需同步提供同语义桩
   detectCodeLanguage: (code: string) => {
     const s = String(code ?? "").toLowerCase();
@@ -202,6 +208,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
         : { ok: false, tool: "compile", error: { code: "EXEC_FAILED", message: "构建失败" }, elapsedMs: 1 };
     });
     GENERATE_FALLBACK.mockClear();
+    GENERATE_CODE.mockClear();
     READ_ALL.mockClear();
     PROBE_ROOT.mockClear();
     ARTIFACTS.list = [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 1 }];
@@ -227,7 +234,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     const ok = await store.generateWithTools(req);
     expect(ok).toBe(true);
     expect(operate).not.toHaveBeenCalled();
-    expect(generate).toHaveBeenCalledWith(req);
+    expect(generate).toHaveBeenCalledWith(req, null, undefined);
   });
 
   it("分析上下文读取附加目标目录，而不是左侧当前构建项目", async () => {
@@ -420,6 +427,51 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(ok).toBe(true);
     expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
     expect(LOOP.opts).toBeNull(); // 不启动工具循环
+  });
+
+  it("问「上次失败」时，模型输入拿到持久化的原需求与真实失败原因", async () => {
+    const q = useTaskQueueStore();
+    q.recordFailure({
+      prompt: "写一个计算器并编译",
+      reason: "g++: fatal error: iostream: No such file or directory",
+      summary: "已写入 src/main.cpp",
+    });
+    const store = useDevmodeStore();
+    await store.generateWithTools("分析上次失败的原因并自行修复");
+
+    expect(GENERATE_CODE).toHaveBeenCalledTimes(1);
+    const prompt = String(GENERATE_CODE.mock.calls[0][0]);
+    expect(prompt).toContain("最近一次失败任务");
+    expect(prompt).toContain("写一个计算器并编译");
+    expect(prompt).toContain("iostream: No such file or directory");
+    expect(prompt).toContain("已写入 src/main.cpp");
+  });
+
+  it("无关的新任务不注入上次失败上下文", async () => {
+    const q = useTaskQueueStore();
+    q.recordFailure({ prompt: "写一个计算器并编译", reason: "构建失败：缺少头文件" });
+    const store = useDevmodeStore();
+    await store.generateWithTools("分析这个项目的代码");
+
+    const prompt = String(GENERATE_CODE.mock.calls[0][0]);
+    expect(prompt).not.toContain("最近一次失败任务");
+  });
+
+  it("任务失败时把真实错误写入队列，供下次分析召回", async () => {
+    // 工具循环声称成功，但没有可用的构建终态 → 平台判失败
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "写完了",
+      steps: [{ call: { name: "write_file" }, result: { ok: true, data: { entryPath: "src/main.cpp" } } }],
+    };
+    const store = useDevmodeStore();
+    const ok = await store.generateWithTools("写一个 Hello World");
+    expect(ok).toBe(false);
+
+    const block = useTaskQueueStore().failureContextBlock();
+    expect(block).toContain("写一个 Hello World");
+    expect(block).toContain("没有真实构建成功终态");
   });
 
   it("大段纯文本（CHAT_ONLY）只对话：不启动工具循环、不编译", async () => {

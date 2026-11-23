@@ -1,16 +1,16 @@
 {
-  "generatedAt": "2026-11-23 00:25",
+  "generatedAt": "2026-11-23 08:41",
   "rustTests": 954,
   "rustIgnored": 31,
-  "frontendTests": 1897,
-  "specFiles": 175,
+  "frontendTests": 1910,
+  "specFiles": 176,
   "ipcCommands": 254,
-  "codeLines": 159804,
-  "frontendLines": 77471,
+  "codeLines": 160087,
+  "frontendLines": 77754,
   "rustLines": 82333,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（118 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（175 个 spec）",
+    "frontend": "vitest list --json（176 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "codeLines": "前端 src(.ts/.vue) + Rust src(.rs) 实际行数"
   },

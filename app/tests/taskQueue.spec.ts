@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // 任务队列：排队 / 取消 / 续跑的状态机单测（纯 store，不依赖 UI）
 import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -129,5 +130,80 @@ describe("taskQueue · 续跑", () => {
     expect(q.tasks).toHaveLength(0);
     expect(q.buildResumePrompt()).toBeNull();
     expect(q.shouldStop()).toBe(false);
+  });
+});
+
+describe("taskQueue · 持久化与重启恢复", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  it("任务与失败原因在重启后恢复，待执行任务仍待执行", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("写一个记账软件");
+    q.enqueue("写一个贪吃蛇");
+    const t = q.next()!;
+    q.finish(t.id, {
+      ok: false,
+      reason: "g++ 报错：main.cpp:12 未定义标识符 Hello",
+      summary: "已写入 src/main.cpp",
+    });
+
+    // 模拟重启：内存 store 丢弃，留下本地持久化数据
+    setActivePinia(createPinia());
+    const q2 = useTaskQueueStore();
+    expect(q2.tasks).toHaveLength(0); // 不隐式恢复，避免组件测试串味
+    q2.restore();
+
+    expect(q2.tasks.map((x) => x.prompt)).toEqual(["写一个记账软件", "写一个贪吃蛇"]);
+    expect(q2.tasks[0].status).toBe("failed");
+    expect(q2.tasks[0].reason).toContain("main.cpp:12 未定义标识符");
+    expect(q2.tasks[0].summary).toBe("已写入 src/main.cpp");
+    expect(q2.tasks[1].status).toBe("queued");
+  });
+
+  it("重启时运行中的任务转为明确中断，不自动重放写盘或编译", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("写一个计算器");
+    q.next();
+
+    setActivePinia(createPinia());
+    const q2 = useTaskQueueStore();
+    q2.restore();
+
+    expect(q2.tasks[0].status).toBe("canceled");
+    expect(q2.tasks[0].reason).toContain("重启");
+    expect(q2.activeId).toBe(0);
+    expect(q2.pending).toHaveLength(0);
+    expect(q2.tasks[0].status).not.toBe("running");
+  });
+
+  it("续跑提示带上失败原因，模型才知道上次错在哪", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("修好编译错误");
+    const t = q.next()!;
+    q.finish(t.id, { ok: false, reason: "g++ 报错：未定义引用 WinMain" });
+    const prompt = q.buildResumePrompt()!;
+    expect(prompt).toContain("g++ 报错：未定义引用 WinMain");
+  });
+
+  it("失败任务可生成持久化失败上下文，供后续「分析上次失败」注入", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("写一个计算器并编译");
+    const t = q.next()!;
+    q.finish(t.id, { ok: false, reason: "构建失败：缺少头文件", summary: "已写入 src/main.cpp" });
+    const block = q.failureContextBlock()!;
+    expect(block).toContain("写一个计算器并编译");
+    expect(block).toContain("构建失败：缺少头文件");
+    expect(block).toContain("已写入 src/main.cpp");
+  });
+
+  it("没有失败任务时不生成失败上下文", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("写一个计算器");
+    const t = q.next()!;
+    q.finish(t.id, { ok: true, summary: "完成" });
+    expect(q.failureContextBlock()).toBeNull();
   });
 });

@@ -169,6 +169,22 @@ describe("模型网关 · 免费模式（默认）", () => {
 });
 
 describe("模型网关 · 切到 API 直连", () => {
+  it("免费默认配置只展开 API 表单，不自动保存免费入口与占位 Key", async () => {
+    mocks.getBrainConfig.mockResolvedValue(brainConfig());
+    const w = mountPanel();
+    await flushPromises();
+
+    await w.find(".mg-toggle").trigger("click");
+    await flushPromises();
+
+    expect(mocks.saveBrainConfig).not.toHaveBeenCalled();
+    expect(w.text()).toContain("填好 Key 与模型后点「保存设置」即生效");
+    const values = w.findAll("input").map((i) => (i.element as HTMLInputElement).value);
+    expect(values).not.toContain(FREE_BASE);
+    expect(values).not.toContain("sk-not-needed");
+    w.unmount();
+  });
+
   it("选平台自动填地址与模型；填 Key 保存后写入单一 provider 与 apiFallback", async () => {
     const w = mountPanel();
     await flushPromises();
@@ -201,6 +217,26 @@ describe("模型网关 · 切到 API 直连", () => {
     // 旧 apiFallback 不能把调用拉回免费网关
     expect(sent.apiFallback.baseUrl).toBe("https://api.deepseek.com/v1");
     expect(sent.apiFallback.apiKey).toBe("sk-my-key");
+    w.unmount();
+  });
+
+  it("API 直连展示当前模型的 token 参考价，未知模型如实提示", async () => {
+    const w = mountPanel();
+    await flushPromises();
+    await w.find(".mg-toggle").trigger("click");
+    await flushPromises();
+
+    // 默认预设 DeepSeek → deepseek-chat
+    expect(w.text()).toContain("Token 参考价：输入 ¥2 / 输出 ¥8");
+    expect(w.text()).toContain("以平台官网为准");
+
+    await w.find(".mg-model input").setValue("deepseek-reasoner");
+    await flushPromises();
+    expect(w.text()).toContain("Token 参考价：输入 ¥4 / 输出 ¥16");
+
+    await w.find(".mg-model input").setValue("my-unknown-model");
+    await flushPromises();
+    expect(w.text()).toContain("该模型暂无内置参考价");
     w.unmount();
   });
 

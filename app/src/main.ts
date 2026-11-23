@@ -7,8 +7,10 @@ import { useClipCodeStore } from "./stores/clipCode";
 import { useClipImageStore } from "./stores/clipImage";
 import { useLayoutStore } from "./stores/layout";
 import { useSessionModeStore } from "./stores/sessionMode";
+import { useTaskQueueStore } from "./stores/taskQueue";
 import { useLogStore } from "./stores/log";
 import { useToastStore } from "./stores/toast";
+import { clipboardFeedback } from "./utils/clipboardFeedback";
 import { api } from "./api/invoke";
 
 // 禁用默认右键菜单：避免 Webview 触发浏览器系统级原生右键菜单/权限申请弹窗
@@ -30,6 +32,9 @@ listen("clipboard-watch", (e) => {
   const d = new Date();
   const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   api.appendHistoryLog(day, [`[CLIP] ${p.kind} ${p.bytes}B ${p.preview}`]).catch(() => {});
+  // 网址 / 长文本：给一句轻量提示，避免「识别到了却毫无反馈」
+  const feedback = clipboardFeedback(p);
+  if (feedback) useToastStore(pinia).push(feedback, 3000);
   // 编程模式：剪贴板代码 → 预览 + 询问是否编译；聊天模式只记日志，不打扰
   if (p.kind === "code" && useSessionModeStore(pinia).isBuild) {
     api
@@ -83,6 +88,10 @@ listen("kernel://error", (e) => {
   useLogStore(pinia).push("SYS", msg, "err");
   useToastStore(pinia).push(msg, 8000);
 });
+
+// 任务队列重启恢复：待执行任务保留、失败原因不丢；重启前运行中的任务转为「中断」，
+// 绝不自动重放写盘/编译，等用户显式续跑。
+useTaskQueueStore(pinia).restore();
 
 createApp(App).use(pinia).use(router).mount("#app");
 
