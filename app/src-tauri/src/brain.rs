@@ -1478,8 +1478,8 @@ async fn chat_once(
 // 网关断流但 TCP 未复位），`stream.next()` 永远不返回 → orchestrator://done 永不发射
 // → 前端 loading 永不复位、输入框锁死。这两档超时保证任何一次模型调用必然在
 // 15s（首字）/ 30s（卡顿）内终止，错误经 BRAIN_STREAM_INTERRUPTED 回传触发重试/熔断。
-const FIRST_TOKEN_TIMEOUT_MS: u64 = 15_000; // 发出请求后 15s 内收不到首字 → 判定超时
-const STALL_TIMEOUT_MS: u64 = 30_000; // 已收到首字后，任意 30s 内无新 chunk → 判定卡顿
+const FIRST_TOKEN_TIMEOUT_MS: u64 = 20_000; // 发出请求后 20s 内收不到首字 → 判定超时（上游慢热给足余量）
+const STALL_TIMEOUT_MS: u64 = 45_000; // 已收到首字后，任意 45s 内无新 chunk → 判定卡顿
 /// 本地免 Key 网关（127.0.0.1/localhost，如 8787/DSH）零网络延迟：10s 无新 chunk 即判死，
 /// 快速走降级，避免卡满 30s 拖垮体验。远端网关仍保留 30s（外网/代理抖动属正常）。
 const LOCAL_STALL_TIMEOUT_MS: u64 = 10_000;
@@ -1808,6 +1808,8 @@ async fn chat_stream_once(
                 Ok(None) => break,
                 // 看门狗超时：首字未到 / 卡顿 —— 立即中断，绝不无限等待
                 Err(_) => {
+                    // 先告诉用户"是上游在抽风，不是平台挂了"，再走降级/重试
+                    on_warn("[SYS] 上游流式无响应，正在重连…");
                     interrupted = Some(if got_first {
                         format!("流式卡顿超时（>{budget_ms}ms 无新数据，已中断）")
                     } else {

@@ -591,6 +591,7 @@ pub fn run() {
             security::budget_cap::security_budget_cap_resolve,
             commands::gateway::gateway_provider_health,
             commands::gateway::gateway_quota_usage,
+            commands::gateway::quota_inventory,
             commands::gateway::gateway_probe_provider,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
             commands::gateway::proxy_gateway_get,
@@ -666,6 +667,8 @@ pub fn run() {
             let _ = GLOBAL_HANDLE.set(app.handle().clone());
             // L7 防线二 · 任务级 Budget Cap：注入 AppHandle 供挂起弹窗事件发射
             security::budget_cap::install_handle(app.handle().clone());
+            // 系统通知的「是 / 否」只注册动作；是否读取剪贴板仍由隐私开关决定。
+            clipboard_watch::register_notifications(app.handle());
             // 剪贴板侦测：以后端落盘状态为准兜底启动。
             // 前端 localStorage 在 WebView 数据目录重建 / 多实例时可能读不到，
             // 会出现「设置页显示已开启，后台线程却没动」——这里直接读 clipboard_watch.json。
@@ -876,8 +879,26 @@ pub fn run() {
             let notify_handle = app.handle().clone();
             let win_handle = notify_handle.clone();
             let _ = notify_handle.notification().on_action(move |action| {
-                if action.action_id() != "tap" {
+                let notification_id = action.notification().map(|n| n.id());
+                let clipboard_action = crate::clipboard_watch::handle_notification_action(
+                    &win_handle,
+                    action.action_id(),
+                    notification_id,
+                );
+                // 「否」只清理待确认快照，不恢复窗口；「是」与正文点击才进入工作台。
+                if clipboard_action && action.action_id() == "clipboard-no" {
                     return;
+                }
+                if !clipboard_action && action.action_id() != "tap" {
+                    return;
+                }
+                if !clipboard_action {
+                    if let Some(target) = notification_id.and_then(|id| {
+                        crate::commands::tray_idle::artifact_notification_target(id)
+                    }) {
+                        // 先携带来源通知的产物目标，再恢复窗口；前端切项目并高亮对应卡片。
+                        let _ = win_handle.emit("tray://open-artifact", target);
+                    }
                 }
                 if let Some(win) = win_handle.get_webview_window("main") {
                     let _ = win.show();

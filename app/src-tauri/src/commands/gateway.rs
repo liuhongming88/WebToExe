@@ -63,6 +63,77 @@ pub fn gateway_quota_usage() -> serde_json::Value {
     })
 }
 
+/// 额度总览（Step 2 · 赛博账本面板）：三段式水位一次性喂给前端。
+///
+/// - 【平台今日赠送】= `quota_core` 设备层（10 万 Token/日）；
+/// - 【免费池节点水位】= `provider:kilo / ovh / pollinations` 各自的独立窗口；
+/// - 【个人福利金】= `welfare/state.json` 已领卡数 + 额度文案（金额型绝不折算 token）。
+///
+/// `resetsAt` 是 UTC 秒（次日 00:00），`nowTs` 供前端算「距离重置 XXh XXm」倒计时。
+/// 额度耗尽由 `remaining == 0 && limit > 0` 判定，前端对应渠道卡片直接置灰，不弹红字。
+#[tauri::command]
+pub fn quota_inventory() -> serde_json::Value {
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    let Some(core) = crate::quota_core::global() else {
+        return json!({ "ok": false, "note": "额度内核尚未启动" });
+    };
+
+    let inv = core.inventory();
+    let to_window = |w: &crate::quota_core::QuotaWindow| {
+        let remaining = w.remaining();
+        let exhausted = w.limit > 0 && remaining == 0;
+        json!({
+            "scope": w.scope,
+            "label": w.label,
+            "used": w.used,
+            "limit": w.limit,
+            "remaining": remaining,
+            "resetsAt": w.resets_at,
+            "exhausted": exhausted,
+        })
+    };
+
+    let mut device = json!(null);
+    let mut providers = Vec::new();
+    for w in &inv {
+        if w.scope == crate::quota_core::DEVICE_SCOPE {
+            device = to_window(w);
+        } else if w.scope.starts_with("provider:") {
+            providers.push(to_window(w));
+        }
+    }
+
+    let (store, _fresh) = crate::commands::welfare::read_store();
+    let claimed_count = store.claimed.len() as u32;
+    let quotas: Vec<String> = store
+        .campaigns
+        .iter()
+        .filter(|c| store.claimed.contains_key(&c.id))
+        .map(|c| c.quota.clone())
+        .collect();
+
+    json!({
+        "ok": true,
+        "nowTs": now_ts,
+        "device": device,
+        "providers": providers,
+        "welfare": {
+            "claimedCount": claimed_count,
+            "quotas": quotas,
+            "streak": store.streak,
+            "note": if claimed_count == 0 {
+                "尚未领取福利金".to_string()
+            } else {
+                format!("已领 {claimed_count} 张福利卡（金额型额度，不折算 Token）")
+            }
+        }
+    })
+}
+
 /// 一键测试连接（算力调度台行内 🔌 按钮，用户显式点击）。
 ///
 /// 对指定渠道发一次极小 chat 请求，如实返回 ok / 延迟 / 错误。

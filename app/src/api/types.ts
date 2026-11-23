@@ -1262,6 +1262,31 @@ export interface GatewayQuotaUsage {
   note?: string;
 }
 
+/** 赛博账本面板数据（后端 `quota_inventory`） */
+export interface QuotaWindowDto {
+  scope: string;
+  label: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  resetsAt: number;
+  exhausted: boolean;
+}
+
+export interface QuotaInventoryDto {
+  ok: boolean;
+  note?: string;
+  nowTs: number;
+  device: QuotaWindowDto | null;
+  providers: QuotaWindowDto[];
+  welfare: {
+    claimedCount: number;
+    quotas: string[];
+    streak: number;
+    note: string;
+  };
+}
+
 /** 一键测试连接结果（后端 `gateway_probe_provider`，用户显式点击，允许私有渠道） */
 export interface ProviderProbeResult {
   ok: boolean;

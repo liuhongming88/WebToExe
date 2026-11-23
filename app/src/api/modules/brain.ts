@@ -1,6 +1,6 @@
 // brain 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { BrainConfig, BrainConnection, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
+import type { BrainConfig, BrainConnection, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, QuotaInventoryDto, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
 
 /** V9.0 全自动圆桌会议：单条角色发言 */
 export interface RoundSpeechResult {
@@ -46,6 +46,8 @@ export const brainApi = {
   gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
 /** 设备级今日免费额度（请求次数 / Token 估算，UTC 跨天重置） */
   gatewayQuotaUsage: () => invoke<GatewayQuotaUsage>("gateway_quota_usage"),
+/** 赛博账本（额度内核 v2 三段式水位：平台赠送 / 免费池节点 / 个人福利金） */
+  quotaInventory: () => invoke<QuotaInventoryDto>("quota_inventory"),
   gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
 /** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
   gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),

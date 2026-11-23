@@ -522,7 +522,7 @@ fn now_ms() -> i64 {
 }
 
 /// 读库：文件不存在 / 解析失败 → 默认库（记忆缺失不能阻断启动）
-fn read_store() -> (WelfareStore, bool) {
+pub(crate) fn read_store() -> (WelfareStore, bool) {
     let path = store_path();
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return (WelfareStore::default(), true);

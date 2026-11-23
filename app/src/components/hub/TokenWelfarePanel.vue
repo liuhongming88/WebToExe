@@ -9,8 +9,8 @@
        · Demo：演示连续天数 + 一键点亮全部，方便一眼看全四级卡面
      不触碰编译/构建/主脑工具链。 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { api, errMsg, type BrainConfig, type Provider } from "../../api/invoke";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { api, errMsg, type BrainConfig, type Provider, type QuotaInventoryDto } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import {
   useTokenWelfareStore,
@@ -21,6 +21,65 @@ import {
 
 const store = useTokenWelfareStore();
 const toast = useToastStore();
+
+/** 🧮 赛博账本（额度内核 v2）：三段式水位 + 重置倒计时 */
+const inv = ref<QuotaInventoryDto | null>(null);
+const invLoading = ref(false);
+const invErr = ref("");
+const countdown = ref("");
+let countdownTimer: number | undefined;
+
+function fmt(n: number | undefined | null): string {
+  return (n ?? 0).toLocaleString("en-US");
+}
+
+/** 撞线（耗尽）时渠道卡片置灰，不弹红字 */
+function exhaustedOf(w: QuotaInventoryDto["device"]): boolean {
+  return !!w?.exhausted;
+}
+
+/** 已用占比（0-100，超限封顶，避免进度条溢出） */
+function pct(w: QuotaInventoryDto["device"]): number {
+  if (!w || !w.limit) return 0;
+  return Math.min(100, Math.round((w.used / w.limit) * 100));
+}
+
+async function loadInventory() {
+  invLoading.value = true;
+  invErr.value = "";
+  try {
+    const r = await api.quotaInventory();
+    if (r.ok) {
+      inv.value = r;
+      tickCountdown();
+    } else {
+      inv.value = null;
+      invErr.value = r.note || "额度内核尚未就绪（网关未启动）";
+    }
+  } catch (e) {
+    inv.value = null;
+    invErr.value = errMsg(e);
+  } finally {
+    invLoading.value = false;
+  }
+}
+
+function tickCountdown() {
+  const resetsAt = inv.value?.device?.resetsAt;
+  if (!resetsAt) {
+    countdown.value = "";
+    return;
+  }
+  const left = resetsAt * 1000 - Date.now();
+  if (left <= 0) {
+    countdown.value = "已到重置点";
+    void loadInventory();
+    return;
+  }
+  const h = Math.floor(left / 3_600_000);
+  const m = Math.floor((left % 3_600_000) / 60_000);
+  countdown.value = `${h} 小时 ${m} 分`;
+}
 
 /** 详情弹窗当前卡牌 */
 const detail = ref<WelfareCampaign | null>(null);
@@ -55,6 +114,12 @@ function apiPresetOf(id: string) {
 /** 启动即从后端 JSON 库加载（首次运行后端返回内置清单） */
 onMounted(() => {
   void store.init();
+  void loadInventory();
+  countdownTimer = window.setInterval(tickCountdown, 30_000);
+});
+
+onUnmounted(() => {
+  if (countdownTimer) window.clearInterval(countdownTimer);
 });
 
 /** 距上次抓取/核实多久 */
@@ -282,6 +347,89 @@ function demoLightAll() {
       </div>
       <div class="tw-level-badge" :class="`lv${store.level}`">
         <span class="tw-level-name">{{ store.levelShort }}</span>
+      </div>
+    </div>
+
+    <!-- ===== 赛博账本：三段式额度水位（额度内核 v2） ===== -->
+    <div class="tw-ledger">
+      <div class="tw-ledger-head">
+        <div class="tw-ledger-title">🧮 赛博账本 · 额度内核 v2</div>
+        <div class="tw-ledger-right">
+          <span v-if="countdown" class="tw-countdown">距离重置还有 <b>{{ countdown }}</b></span>
+          <button class="tw-ledger-refresh" :disabled="invLoading" @click="loadInventory">
+            <span v-if="invLoading" class="tw-spin" />
+            <span v-else>↻</span>
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <div v-if="invErr" class="tw-ledger-note">{{ invErr }}</div>
+
+      <div v-else-if="inv" class="tw-wl">
+        <!-- ① 平台今日赠送 -->
+        <section class="tw-wl-card" :class="{ 'is-exhausted': exhaustedOf(inv.device) }">
+          <div class="tw-wl-head">
+            <span class="tw-wl-name">{{ inv.device?.label || "平台今日赠送额度" }}</span>
+            <span class="tw-wl-cap">{{ fmt(inv.device?.limit) }} Tokens</span>
+          </div>
+          <div class="tw-wl-nums">
+            <span>已用 <b>{{ fmt(inv.device?.used) }}</b></span>
+            <span>剩余 <b>{{ fmt(inv.device?.remaining) }}</b></span>
+          </div>
+          <div class="tw-wl-bar">
+            <i :style="{ width: pct(inv.device) + '%' }" />
+          </div>
+          <div class="tw-wl-foot">
+            {{ exhaustedOf(inv.device) ? "额度已耗尽，绑定自己的 Key 可立刻恢复" : "明日 00:00 自动续上" }}
+          </div>
+        </section>
+
+        <!-- ② 免费池节点水位 -->
+        <section class="tw-wl-card">
+          <div class="tw-wl-head">
+            <span class="tw-wl-name">免费池节点水位</span>
+            <span class="tw-wl-cap">{{ inv.providers.length }} 节点</span>
+          </div>
+          <div v-if="inv.providers.length" class="tw-node-list">
+            <div
+              v-for="p in inv.providers"
+              :key="p.scope"
+              class="tw-node"
+              :class="{ 'is-exhausted': p.exhausted }"
+            >
+              <div class="tw-node-top">
+                <span class="tw-node-name">{{ p.label }}</span>
+                <span class="tw-node-nums">{{ fmt(p.remaining) }} / {{ fmt(p.limit) }}</span>
+              </div>
+              <div class="tw-wl-bar">
+                <i :style="{ width: pct(p) + '%' }" />
+              </div>
+              <div class="tw-node-foot">{{ p.exhausted ? "额度已耗尽，绑定自己的 Key 可立刻恢复" : `已用 ${fmt(p.used)}` }}</div>
+            </div>
+          </div>
+          <div v-else class="tw-ledger-note">免费池尚未注册节点</div>
+        </section>
+
+        <!-- ③ 个人福利金 -->
+        <section class="tw-wl-card">
+          <div class="tw-wl-head">
+            <span class="tw-wl-name">个人福利金</span>
+            <span class="tw-wl-cap">金额型 · 不折算 Token</span>
+          </div>
+          <div class="tw-welfare-body">
+            <template v-if="inv.welfare.quotas?.length">
+              <div class="tw-welfare-money">{{ inv.welfare.quotas.join(" · ") }}</div>
+            </template>
+            <template v-else>
+              <div class="tw-welfare-money">14 元（未领取）</div>
+            </template>
+            <div class="tw-welfare-sub">
+              连续 {{ inv.welfare.streak }} 天 · 已领 {{ inv.welfare.claimedCount }} 次
+              <template v-if="inv.welfare.note"> · {{ inv.welfare.note }}</template>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -571,6 +719,129 @@ function demoLightAll() {
   animation: tw-badge-spin 4s linear infinite;
 }
 @keyframes tw-badge-spin { to { filter: hue-rotate(360deg); } }
+
+/* ===================== 赛博账本（额度内核 v2） ===================== */
+.tw-ledger {
+  border: 1px solid rgba(120, 140, 180, 0.3);
+  border-radius: 16px;
+  background: linear-gradient(135deg, #161d29 0%, #101620 100%);
+  padding: 14px 16px 16px;
+}
+.tw-ledger-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.tw-ledger-title {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #e9f0fb;
+}
+.tw-ledger-right { display: inline-flex; align-items: center; gap: 10px; }
+.tw-countdown {
+  font-size: 12px;
+  color: #9aa6bb;
+  white-space: nowrap;
+}
+.tw-countdown b { color: #ffcf6b; font-variant-numeric: tabular-nums; }
+.tw-ledger-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border: 1px solid rgba(90, 160, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(90, 160, 255, 0.1);
+  color: #9fc4ff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tw-ledger-refresh:hover:not(:disabled) { background: rgba(90, 160, 255, 0.2); }
+.tw-ledger-refresh:disabled { opacity: 0.6; cursor: wait; }
+.tw-ledger-note {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(150, 170, 200, 0.35);
+  background: rgba(255, 255, 255, 0.03);
+  color: #8b96ab;
+  font-size: 12px;
+}
+.tw-wl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.tw-wl-card {
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(120, 150, 190, 0.28);
+  background: rgba(255, 255, 255, 0.025);
+  transition: filter 0.25s, opacity 0.25s;
+}
+/* 撞线优雅置灰：整卡去饱和、降透明度，不弹红字 */
+.tw-wl-card.is-exhausted {
+  filter: grayscale(0.85) brightness(0.8);
+  opacity: 0.72;
+  border-color: rgba(140, 150, 165, 0.25);
+}
+.tw-wl-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tw-wl-name { font-size: 13px; font-weight: 800; color: #dde6f4; }
+.tw-wl-cap { font-size: 11px; color: #7d89a0; white-space: nowrap; }
+.tw-wl-nums {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #9aa6bb;
+}
+.tw-wl-nums b { color: #e5e7eb; font-variant-numeric: tabular-nums; }
+.tw-wl-bar {
+  margin-top: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+.tw-wl-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38d9a9, #5aa0ff);
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tw-wl-card.is-exhausted .tw-wl-bar i { background: linear-gradient(90deg, #6b7280, #8a93a5); }
+.tw-wl-foot { margin-top: 7px; font-size: 11px; color: #7d89a0; }
+.tw-node-list { display: flex; flex-direction: column; gap: 10px; margin-top: 9px; }
+.tw-node { padding: 8px 9px; border-radius: 9px; background: rgba(0, 0, 0, 0.18); }
+.tw-node.is-exhausted { filter: grayscale(0.8) brightness(0.82); opacity: 0.72; }
+.tw-node-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tw-node-name { font-size: 12px; font-weight: 700; color: #c3ccdb; }
+.tw-node-nums { font-size: 11px; color: #9aa6bb; font-variant-numeric: tabular-nums; }
+.tw-node-foot { margin-top: 5px; font-size: 10.5px; color: #7d89a0; }
+.tw-welfare-body { margin-top: 9px; }
+.tw-welfare-money {
+  font-size: 20px;
+  font-weight: 800;
+  background: linear-gradient(135deg, #ffd479, #ff8a5b);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+.tw-welfare-sub { margin-top: 6px; font-size: 11px; color: #7d89a0; }
 
 /* ===================== 工具条 ===================== */
 .tw-toolbar {
