@@ -316,6 +316,20 @@ fn one() -> u32 {
     1
 }
 
+impl Event {
+    /// 统一构造：`v`/`ts` 必须真填，否则重放时拿不到"事件发生的那天"，
+    /// 跨天语义与 `resets_at` 都会算错（P0 真机自检踩到过）。
+    fn new(ev: &str, scope: &str) -> Self {
+        Event {
+            v: 1,
+            ts: unix_now(),
+            ev: ev.to_string(),
+            scope: scope.to_string(),
+            ..Default::default()
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 内核
 // ---------------------------------------------------------------------------
@@ -456,15 +470,12 @@ impl QuotaCore {
             g.ensure_window(scope, label, limit, kind, source);
         }
         drop(g);
-        self.append(&Event {
-            ev: "grant".into(),
-            scope: scope.into(),
-            limit,
-            kind: kind.as_str().into(),
-            source: source.as_str().into(),
-            label: label.into(),
-            ..Default::default()
-        });
+        let mut ev = Event::new("grant", scope);
+        ev.limit = limit;
+        ev.kind = kind.as_str().into();
+        ev.source = source.as_str().into();
+        ev.label = label.into();
+        self.append(&ev);
     }
 
     /// 记一次请求进入（设备层次数，沿用 100 次/日口径）。
@@ -473,11 +484,7 @@ impl QuotaCore {
         g.roll();
         g.requests = g.requests.saturating_add(1);
         drop(g);
-        self.append(&Event {
-            ev: "request".into(),
-            scope: DEVICE_SCOPE.into(),
-            ..Default::default()
-        });
+        self.append(&Event::new("request", DEVICE_SCOPE));
     }
 
     /// 今日设备请求次数。
@@ -543,12 +550,8 @@ impl QuotaCore {
             drop(g);
         }
         if actual > 0 {
-            let mut dev = Event {
-                ev: "consume".into(),
-                scope: DEVICE_SCOPE.into(),
-                tokens: actual,
-                ..Default::default()
-            };
+            let mut dev = Event::new("consume", DEVICE_SCOPE);
+            dev.tokens = actual;
             if res.scope == DEVICE_SCOPE {
                 self.append(&dev);
             } else {
@@ -614,28 +617,18 @@ impl QuotaCore {
         {
             let g = self.lock();
             for (scope, w) in g.windows.iter() {
-                let ev = Event {
-                    ev: "grant".into(),
-                    ts: unix_now(),
-                    scope: scope.clone(),
-                    limit: w.limit,
-                    kind: w.kind.as_str().into(),
-                    source: w.source.as_str().into(),
-                    label: w.label.clone(),
-                    ..Default::default()
-                };
+                let mut ev = Event::new("grant", scope);
+                ev.limit = w.limit;
+                ev.kind = w.kind.as_str().into();
+                ev.source = w.source.as_str().into();
+                ev.label = w.label.clone();
                 if let Ok(s) = serde_json::to_string(&ev) {
                     lines.push_str(&s);
                     lines.push('\n');
                 }
                 if w.used > 0 {
-                    let ev = Event {
-                        ev: "consume".into(),
-                        ts: unix_now(),
-                        scope: scope.clone(),
-                        tokens: w.used,
-                        ..Default::default()
-                    };
+                    let mut ev = Event::new("consume", scope);
+                    ev.tokens = w.used;
                     if let Ok(s) = serde_json::to_string(&ev) {
                         lines.push_str(&s);
                         lines.push('\n');
@@ -776,6 +769,14 @@ pub fn boot() -> Option<ReplayReport> {
         return None;
     }
     let (core, report) = QuotaCore::open(default_path());
+    // 设备层「平台每日赠送额度」也落一条 grant：重放时 resets_at 才有值（UI 能说清何时续上）
+    core.ensure_grant(
+        DEVICE_SCOPE,
+        DEVICE_GRANT_LABEL,
+        device_limit(),
+        WindowKind::Daily,
+        WindowSource::LocalEstimate,
+    );
     // 匿名免费池三条节点水位（与 budget.rs 默认预算同源，保证两套口径不打架）
     for (id, label, limit) in [
         ("ovh", "OVH 免费节点", crate::gateway::budget::daily_budget("ovh")),
