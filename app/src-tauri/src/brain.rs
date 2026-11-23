@@ -2308,7 +2308,7 @@ pub async fn generate_dev_code<F, G>(
 ) -> Result<ApiGenerateOutcome, AppError>
 where
     F: FnMut(&str) + Send,
-    G: FnMut(&str) + Send,
+    G: FnMut(&str, &str, &str) + Send,
 {
     let mut cfg = load_config();
     cfg.enabled = true;
@@ -2392,7 +2392,7 @@ where
                 "[brain] dev 主通道失败（{}）：{}，开始自动降级",
                 e.code, e.message
             ));
-            on_fallback("备用 API 通道");
+            on_fallback("备用 API 通道", e.code, &e.message);
             // —— 第二 / 第三优先级：其它 Provider → 内置免费池 ——
             match dev_fallback_generate(&cfg, system, req, stage, &mut on_delta, on_warn).await {
                 Some((t, m, channel)) => (t, m, Some(format!("auto-fallback:{channel}"))),

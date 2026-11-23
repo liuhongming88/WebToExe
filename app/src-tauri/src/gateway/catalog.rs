@@ -9,7 +9,6 @@
 //! - pollinations→ POLLI_CHAT       （免 Key）
 //! - ovh         → OVH_CHAT         （匿名档免 Key）
 //! - openrouter  → KILO_CHAT        （发现用，实际经 kilo 网关透传执行）
-//! - siliconflow → SILICONFLOW_CHAT （需 API Key，POC 仅在配置了 key 时启用）
 //!
 //! V6.3 #1【upstreams.json 配置化】：
 //! 外部渠道配置经 `upstreams.json` 注入，与内置池按 id overlay 合并
@@ -36,8 +35,7 @@
 //!   ]
 //! }
 //! ```
-//! `source` 决定上游鉴权方式：`"siliconflow"` 才会带 `Authorization: Bearer <key>`
-//! （key 来自环境变量 SILICONFLOW_API_KEY）；其余渠道免 Key 直连。
+//! 免 Key 渠道直连；需要 Key 的私有渠道经 `apiKeyRef` 指向 DPAPI 密文注入 Bearer。
 //!
 //! V8.1【本地 AI 算力总控台 · 多源聚合】：
 //! - 渠道可带 `apiKeyRef`：指向 `%APPDATA%/WebToExeLhm/secrets/<ref>.bin`（DPAPI 密文），
@@ -56,8 +54,6 @@ pub const KILO_CHAT: &str = "https://api.kilo.ai/api/gateway/chat/completions";
 pub const POLLI_CHAT: &str = "https://text.pollinations.ai/openai";
 /// OVHcloud AI Endpoints 匿名档免 Key
 pub const OVH_CHAT: &str = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions";
-/// 硅基流动（需 API Key）
-pub const SILICONFLOW_CHAT: &str = "https://api.siliconflow.cn/v1/chat/completions";
 
 /// 单条模型目录条目（owned：`upstreams.json` 注入后不再依赖静态字面量）。
 #[derive(Clone, Debug)]

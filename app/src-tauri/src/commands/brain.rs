@@ -286,8 +286,11 @@ pub async fn dev_generate_code(
         move |delta: &str| {
             let _ = stream_handle.emit("dev-stream", serde_json::json!({ "text": delta }));
         },
-        move |label: &str| {
-            let _ = fallback_handle.emit("dev-fallback", serde_json::json!({ "label": label }));
+        move |label: &str, code: &str, reason: &str| {
+            let _ = fallback_handle.emit(
+                "dev-fallback",
+                serde_json::json!({ "label": label, "code": code, "reason": reason }),
+            );
         },
         &mut on_warn,
     )

@@ -274,8 +274,6 @@ pub async fn start_server_with_limits(
     max_port: u16,
     quota_limits: Option<(u64, u64)>,
 ) -> Result<u16, String> {
-    let siliconflow_key = std::env::var("SILICONFLOW_API_KEY").ok();
-
     // 端口自增（V8.0 恢复）：8787 被占（含只绑 127.0.0.1 的第三方软件）就顺延到 8788…，
     // 不再让用户去任务管理器杀进程；真实端口记录在 ACTIVE_PORT，Rust 侧自动重写地址。
     let last = max_port.max(port);
@@ -304,7 +302,6 @@ pub async fn start_server_with_limits(
         };
         let state = GatewayState {
             port: candidate,
-            siliconflow_key: siliconflow_key.clone(),
             token: gateway_token(),
             quota: std::sync::Arc::new(std::sync::Mutex::new(quota_state)),
             circuit: std::sync::Arc::new(circuit::CircuitBreaker::new()),

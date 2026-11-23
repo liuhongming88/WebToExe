@@ -53,8 +53,6 @@ fn parse_tier(raw: &str) -> Option<ModelTier> {
 #[derive(Clone)]
 pub struct GatewayState {
     pub port: u16,
-    /// 硅基流动 API Key（POC 从环境变量 SILICONFLOW_API_KEY 读；免 Key 通道不需要）
-    pub siliconflow_key: Option<String>,
     /// 动态鉴权 token（网关启动自签发；请求须带 `Authorization: Bearer <token>`）。
     pub token: String,
     /// 每日配额熔断（单设备限额：请求次数 / Token 估算，跨天重置）。
@@ -551,7 +549,6 @@ async fn chat_completions(
     let call: Result<Body, upstream::ChatFailure> = if model == "auto" {
         upstream::stream_auto(
             body.clone(),
-            state.siliconflow_key.clone(),
             false,
             tier,
             &state.circuit,
@@ -563,7 +560,6 @@ async fn chat_completions(
     } else if model == "fast" {
         upstream::stream_auto(
             body.clone(),
-            state.siliconflow_key.clone(),
             true,
             tier,
             &state.circuit,
@@ -578,7 +574,6 @@ async fn chat_completions(
                 match upstream::stream_model(
                     &entry,
                     body.clone(),
-                    state.siliconflow_key.clone(),
                     &state.circuit,
                     &state.health,
                     &state.ratelimit,
@@ -596,7 +591,6 @@ async fn chat_completions(
                         );
                         upstream::stream_auto(
                             body.clone(),
-                            state.siliconflow_key.clone(),
                             false,
                             tier,
                             &state.circuit,

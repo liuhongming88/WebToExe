@@ -146,7 +146,6 @@ impl ChatFailure {
 async fn call_upstream(
     entry: &ModelEntry,
     mut body: Value,
-    api_key: Option<&str>,
 ) -> Result<reqwest::Response, ChatFailure> {
     let anthropic = crate::anthropic::is_anthropic(&entry.api_kind);
     // model 字段覆写为目录 id（auto/fast 候选时前端传的是 "auto"/"fast"，上游不识别）；
@@ -187,19 +186,12 @@ async fn call_upstream(
         .timeout(UPSTREAM_TIMEOUT);
     // 鉴权（V8.1 多源聚合）：
     // - 渠道带 apiKeyRef → 解密 secrets/<ref>.bin（DPAPI）注入私有 Key；
-    // - 否则 source=="siliconflow" → 用环境变量 SILICONFLOW_API_KEY 兜底；
     // - 其余免 Key 通道（OVH 匿名档 / kilo / pollinations）不加任何凭据。
     let entry_key = entry
         .api_key_ref
         .as_deref()
         .and_then(crate::commands::plugins::secret_load);
-    // 只有「内置的官方硅基流动端点」才允许用环境变量 Key 兜底：
-    // 用户自定义渠道即便 source 写成 siliconflow，也绝不把本机环境凭据发给任意地址。
-    let official_siliconflow =
-        entry.source == "siliconflow" && entry.endpoint == catalog::SILICONFLOW_CHAT;
-    let bearer = entry_key
-        .as_deref()
-        .or(if official_siliconflow { api_key } else { None });
+    let bearer = entry_key.as_deref();
     if anthropic {
         // Anthropic 版本头必须始终携带；x-api-key 仅在拿到 Key 时注入（本地免 Key 代理可留空）
         req = req.header("anthropic-version", crate::anthropic::ANTHROPIC_VERSION);
@@ -370,7 +362,6 @@ fn count_budget(body: Body, ledger: Arc<BudgetLedger>, key: String) -> Body {
 pub async fn stream_model(
     entry: &ModelEntry,
     body: Value,
-    api_key: Option<String>,
     circuit: &CircuitBreaker,
     health: &ProviderHealthPool,
     rate: &RateLedger,
@@ -404,7 +395,7 @@ pub async fn stream_model(
         )));
     }
     let t0 = Instant::now();
-    match call_upstream(entry, body, api_key.as_deref()).await {
+    match call_upstream(entry, body).await {
         Ok(resp) => {
             let ms = t0.elapsed().as_millis() as u64;
             circuit.record_success(&entry.id);
@@ -464,7 +455,6 @@ fn order_auto_candidates(
 /// - 成功记延迟 EMA + 健康缓存 + 消耗预算；失败按状态码决定是否降级 5 分钟。
 pub async fn stream_auto(
     body: Value,
-    api_key: Option<String>,
     fast: bool,
     tier: Option<ModelTier>,
     circuit: &CircuitBreaker,
@@ -555,7 +545,7 @@ pub async fn stream_auto(
             }
             attempted += 1;
             let t0 = Instant::now();
-            let resp = match call_upstream(entry, body.clone(), api_key.as_deref()).await {
+            let resp = match call_upstream(entry, body.clone()).await {
                 Ok(r) => r,
                 Err(e) => {
                     let ms = t0.elapsed().as_millis() as u64;
@@ -804,7 +794,7 @@ mod tests {
             let budget = Arc::new(BudgetLedger::new());
             for entry in chain.iter().take(2) {
                 let t0 = Instant::now();
-                let r = stream_model(entry, body.clone(), None, &circuit, &health, &rate, &budget).await;
+                let r = stream_model(entry, body.clone(), &circuit, &health, &rate, &budget).await;
                 let ms = t0.elapsed().as_millis();
                 match r {
                     Ok(_) => println!("  {:>6} 档 · {:<48} 首字 {} ms  ✅", t.as_str(), entry.id, ms),

@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::catalog::{ModelEntry, SILICONFLOW_CHAT};
+use super::catalog::ModelEntry;
 use super::health::ProviderHealthPool;
 
 /// 聊天可用性缓存时长（10 分钟）。
@@ -424,15 +424,7 @@ async fn probe_inner(entry: &ModelEntry, kind: ProbeKind, allow_private: bool) -
     let bearer = entry
         .api_key_ref
         .as_deref()
-        .and_then(crate::commands::plugins::secret_load)
-        .or_else(|| {
-            // 只有官方硅基流动端点才允许用环境变量 Key 兜底（与 upstream 同口径）
-            if entry.source == "siliconflow" && entry.endpoint == SILICONFLOW_CHAT {
-                std::env::var("SILICONFLOW_API_KEY").ok()
-            } else {
-                None
-            }
-        });
+        .and_then(crate::commands::plugins::secret_load);
     let mut req = client.post(entry.endpoint.as_str()).json(&probe_body(entry, kind));
     if let Some(k) = bearer.as_deref() {
         req = req.bearer_auth(k);
