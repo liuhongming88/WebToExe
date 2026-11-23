@@ -236,6 +236,10 @@ export function onDevStream(cb: (p: DevStreamDelta) => void): Promise<() => void
 export interface DevFallback {
   /** 备用通道说明，如「备用 API 通道」/「内置免费池」 */
   label?: string;
+  /** 主通道失败的错误码（如 BRAIN_HTTP_ERROR / BRAIN_UNAVAILABLE） */
+  code?: string;
+  /** 真实失败原因（如 HTTP 402 余额不足 / 模型不存在） */
+  reason?: string;
 }
 export function onDevFallback(cb: (p: DevFallback) => void): Promise<() => void> {
   return listen<DevFallback>("dev-fallback", (e) => cb(e.payload));

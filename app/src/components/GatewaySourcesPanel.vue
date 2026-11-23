@@ -48,12 +48,6 @@ const PRESETS: Preset[] = [
     models: "glm-4-flash\nglm-4.5-flash",
   },
   {
-    id: "siliconflow",
-    label: "硅基流动",
-    endpoint: "https://api.siliconflow.cn/v1/chat/completions",
-    models: "deepseek-ai/DeepSeek-V3",
-  },
-  {
     id: "dashscope",
     label: "阿里云百炼",
     endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",

@@ -10,7 +10,7 @@
      不触碰编译/构建/主脑工具链。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api } from "../../api/invoke";
+import { api, errMsg, type BrainConfig, type Provider } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import {
   useTokenWelfareStore,
@@ -27,6 +27,30 @@ const detail = ref<WelfareCampaign | null>(null);
 
 /** 演示连续天数预设（覆盖 0/白/蓝/金/闪 各级） */
 const demoOptions = [0, 3, 8, 18, 33];
+
+/** 🔌 福利平台 → API 通道预设（OpenAI 兼容端点；领到 Key 后一键接入网关，衔接多通道配置） */
+const API_PRESETS: Record<
+  string,
+  { baseUrl: string; model: string; apiKind: "openai" | "anthropic"; hint: string }
+> = {
+  deepseek: { baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", apiKind: "openai", hint: "控制台创建 API Key" },
+  siliconflow: { baseUrl: "https://api.siliconflow.cn/v1", model: "", apiKind: "openai", hint: "填模型名，如 deepseek-ai/DeepSeek-V3.1" },
+  bailian: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", apiKind: "openai", hint: "百炼创建 API-KEY" },
+  moonshot: { baseUrl: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", apiKind: "openai", hint: "平台创建 API Key" },
+  volcengine: { baseUrl: "https://ark.cn-beijing.volces.com/api/v3", model: "", apiKind: "openai", hint: "填模型接入点 ID（ep-xxx）" },
+  bigmodel: { baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", apiKind: "openai", hint: "BigModel 创建 API Key" },
+  qianfan: { baseUrl: "https://qianfan.baidubce.com/v2", model: "ernie-4.0-8k", apiKind: "openai", hint: "千帆创建 API Key" },
+  hunyuan: { baseUrl: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-lite", apiKind: "openai", hint: "混元创建 API Key" },
+};
+
+const importKey = ref("");
+const importModel = ref("");
+const importShowKey = ref(false);
+const importing = ref(false);
+
+function apiPresetOf(id: string) {
+  return API_PRESETS[id] ?? null;
+}
 
 /** 启动即从后端 JSON 库加载（首次运行后端返回内置清单） */
 onMounted(() => {
@@ -111,6 +135,10 @@ async function claim(c: WelfareCampaign) {
 /** 打开详情 */
 function openDetail(c: WelfareCampaign) {
   detail.value = c;
+  // 🔌 接入网关表单：每次打开详情重置 Key，模型带出平台默认
+  importKey.value = "";
+  importModel.value = apiPresetOf(c.id)?.model ?? "";
+  importShowKey.value = false;
   // ✨ 点开即视为「已看到」，清掉新发现角标
   store.markSeen(c.id);
 }
@@ -121,6 +149,61 @@ async function gotoClaim(c: WelfareCampaign) {
     await api.openUrl(c.claimUrl);
   } catch {
     toast.push("打开浏览器失败，请手动访问：" + c.claimUrl, 5000);
+  }
+}
+
+/** 🔌 领到 Key 后一键接入网关：把该平台作为 API 通道写入 providers（衔接多通道配置） */
+async function importToGateway(c: WelfareCampaign) {
+  const preset = apiPresetOf(c.id);
+  if (!preset) return;
+  const key = importKey.value.trim();
+  if (!key) {
+    toast.push("请先粘贴该平台的 API Key", 3200);
+    return;
+  }
+  const model = importModel.value.trim() || preset.model;
+  if (!model) {
+    toast.push("请填写模型名（或接入点 ID）", 3200);
+    return;
+  }
+  importing.value = true;
+  try {
+    const cfg = await api.getBrainConfig();
+    const provider: Provider = {
+      id: c.id,
+      name: c.platform,
+      baseUrl: preset.baseUrl,
+      apiKey: key,
+      model,
+      apiKind: preset.apiKind,
+    };
+    const next: BrainConfig = {
+      ...cfg,
+      enabled: true,
+      engine: "api",
+      baseUrl: preset.baseUrl,
+      model,
+      apiKey: key,
+      apiKind: preset.apiKind,
+      manualApiMode: true,
+      activeProviderId: c.id,
+      providers: [...cfg.providers.filter((p) => p.id !== c.id), provider],
+      apiFallback: {
+        ...cfg.apiFallback,
+        enabled: true,
+        baseUrl: preset.baseUrl,
+        model,
+        apiKey: key,
+        apiKind: preset.apiKind,
+      },
+    };
+    await api.saveBrainConfig(next);
+    toast.push(`⚡ 已接入「${c.platform}」API 通道并启用：${model}`, 4600);
+    importKey.value = "";
+  } catch (e) {
+    toast.push("接入失败：" + errMsg(e), 4600);
+  } finally {
+    importing.value = false;
   }
 }
 
@@ -318,6 +401,37 @@ function demoLightAll() {
         <div class="tw-detail-meta">
           <span class="tw-meta-item">⏳ 截止：{{ detail.deadline }}</span>
           <span v-for="t in detail.tags" :key="t" class="tw-tag">{{ t }}</span>
+        </div>
+
+        <!-- 🔌 接入网关：领到 Key 后一键写入 API 通道（OpenAI 兼容平台） -->
+        <div v-if="apiPresetOf(detail.id)" class="tw-import">
+          <div class="tw-import-title">🔌 领到 Key 后接入网关（直连该平台）</div>
+          <div class="tw-import-row">
+            <label>API Key</label>
+            <input
+              v-model.trim="importKey"
+              :type="importShowKey ? 'text' : 'password'"
+              spellcheck="false"
+              placeholder="粘贴平台 Key"
+            />
+            <button class="tw-link" @click="importShowKey = !importShowKey">
+              {{ importShowKey ? "隐藏" : "显示" }}
+            </button>
+          </div>
+          <div class="tw-import-row">
+            <label>模型</label>
+            <input
+              v-model.trim="importModel"
+              spellcheck="false"
+              :placeholder="apiPresetOf(detail.id)?.model || '填模型名 / 接入点 ID'"
+            />
+          </div>
+          <div class="tw-import-meta">
+            {{ apiPresetOf(detail.id)?.baseUrl }} · {{ apiPresetOf(detail.id)?.hint }}
+          </div>
+          <button class="tw-btn-primary" :disabled="importing || !importKey.trim()" @click="importToGateway(detail)">
+            {{ importing ? "接入中…" : "⚡ 加入 API 通道并启用" }}
+          </button>
         </div>
 
         <!-- 核实结果：抓取或单条核实后显示（真实 HTTP 探测） -->
@@ -932,6 +1046,22 @@ function demoLightAll() {
 }
 .tw-detail-desc { margin: 10px 0 12px; font-size: 13px; line-height: 1.75; color: #c3ccdb; }
 .tw-detail-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tw-import {
+  margin-top: 14px; padding: 12px; border: 1px dashed rgba(56, 189, 248, 0.45);
+  border-radius: 10px; background: rgba(14, 165, 233, 0.08);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.tw-import-title { font-size: 12.5px; font-weight: 600; color: #7dd3fc; }
+.tw-import-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tw-import-row label { width: 52px; font-size: 12px; color: #94a3b8; flex: none; }
+.tw-import-row input {
+  flex: 1; min-width: 140px; padding: 7px 10px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25); color: #e5e7eb; font-size: 12.5px;
+}
+.tw-import-row input:focus { outline: none; border-color: #38bdf8; }
+.tw-import-meta { font-size: 11px; color: #64748b; word-break: break-all; }
+.tw-link { background: none; border: none; color: #7dd3fc; cursor: pointer; font-size: 12px; padding: 0; }
 .tw-meta-item { font-size: 12px; color: #9aa6bb; }
 .tw-tag {
   font-size: 11px;

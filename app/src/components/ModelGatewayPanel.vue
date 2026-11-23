@@ -11,7 +11,7 @@ import { useLayoutStore } from "../stores/layout";
  *
  * 只有两种状态，一个开关决定：
  * - 免费网关（默认）：免 Key 免费模型池 + 免费 Token 额度；
- * - API 直连：只保留一个 API 通道（平台地址 + Key + 模型 + 测试 + 保存）。
+ * - API 直连：支持多个 API 通道（预置平台 + 自定义可重复添加），选中即启用。
  *
  * 自定义中转站 / 外部 Agent 直连 Key 属于进阶能力，收在「扩展中心 → Token 福利」
  * 的「我的模型源」折叠块里，不占用全局设置。
@@ -40,13 +40,6 @@ const PRESETS: Preset[] = [
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     model: "glm-4-flash",
     models: ["glm-4-flash", "glm-4-air", "glm-4-plus", "glm-4.5-flash"],
-  },
-  {
-    id: "siliconflow",
-    label: "硅基流动",
-    baseUrl: "https://api.siliconflow.cn/v1",
-    model: "deepseek-ai/DeepSeek-V3",
-    models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-8B", "moonshotai/Kimi-K2-Instruct"],
   },
   {
     id: "dashscope",
@@ -102,14 +95,25 @@ const cfg = reactive<BrainConfig>({
   apiKind: "openai",
 });
 
-/** free = 免费网关；api = API 直连 */
+/** 一个 API 通道（可多个，与预置平台并列） */
+interface ApiChannel {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  apiKind: "openai" | "anthropic";
+  /** 预置可选项（选平台自动带出） */
+  models: string[];
+  /** 从平台拉取到的模型列表 */
+  fetched: string[];
+}
+
+/** free = 免费网关；api = API 直连（支持多个自定义/预置通道） */
 const mode = ref<"free" | "api">("free");
-const presetId = ref("deepseek");
-const baseUrl = ref("");
-const apiKey = ref("");
-const model = ref("");
-const apiKind = ref<"openai" | "anthropic">("openai");
-const fetchedModels = ref<string[]>([]);
+const channels = ref<ApiChannel[]>([]);
+const activeId = ref("");
+const addPresetId = ref("custom");
 
 const loading = ref(false);
 const saving = ref(false);
@@ -119,14 +123,25 @@ const msg = ref("");
 const testMsg = ref("");
 const showKey = ref(false);
 
-const currentPreset = computed(() => PRESETS.find((p) => p.id === presetId.value) ?? null);
-/** 当前模型的 token 参考价（未知模型为 null，界面如实提示） */
-const currentPrice = computed(() => MODEL_PRICES[model.value.trim()] ?? null);
-const modelOptions = computed(() => {
-  const list = [...new Set([...fetchedModels.value, ...(currentPreset.value?.models ?? [])])];
-  const cur = model.value.trim();
+const active = computed(() => channels.value.find((c) => c.id === activeId.value) ?? null);
+
+/** 通道的模型可选项：拉取列表 + 预置列表，当前值兜底 */
+function modelOptions(ch: ApiChannel): string[] {
+  const list = [...new Set([...ch.fetched, ...ch.models])];
+  const cur = ch.model.trim();
   return cur && !list.includes(cur) ? [cur, ...list] : list;
-});
+}
+/** 通道当前模型的 token 参考价（未知模型为 null） */
+function currentPrice(ch: ApiChannel) {
+  return MODEL_PRICES[ch.model.trim()] ?? null;
+}
+/** 参考价展示文案（避免模板里做非空断言） */
+function priceText(ch: ApiChannel): string {
+  const p = currentPrice(ch);
+  return p
+    ? `Token 参考价：输入 ${fmtPrice(p.in)} / 输出 ${fmtPrice(p.out)}（元 / 百万 tokens，以平台官网为准）`
+    : "该模型暂无内置参考价，请以平台官网为准";
+}
 
 /* ---------------- 免费网关数据 ---------------- */
 const router = useRouter();
@@ -165,75 +180,99 @@ function fmtQuota(n?: number): string {
 }
 
 /* ---------------- 读取 / 保存 ---------------- */
-function applyPreset(id: string) {
-  presetId.value = id;
-  const p = PRESETS.find((x) => x.id === id);
-  if (!p) return;
-  baseUrl.value = p.baseUrl;
-  model.value = p.model;
-  apiKind.value = p.apiKind ?? "openai";
-  fetchedModels.value = [];
-  msg.value = "";
-  testMsg.value = "";
-  if (id === "custom") apiKey.value = "";
-}
-
-function fillFormFrom(c: Pick<BrainConfig, "baseUrl" | "model" | "apiKey" | "apiKind">) {
-  baseUrl.value = c.baseUrl ?? "";
-  model.value = c.model ?? "";
-  apiKey.value = c.apiKey ?? "";
-  apiKind.value = c.apiKind === "anthropic" ? "anthropic" : "openai";
-  const hit = PRESETS.find(
-    (p) => p.id !== "custom" && p.baseUrl.replace(/\/+$/, "") === baseUrl.value.replace(/\/+$/, ""),
-  );
-  presetId.value = hit?.id ?? "custom";
-}
-
-function providerOf(): Provider {
+/** 新建一个通道（id 去重；预置平台可重复添加为 -2/-3） */
+function makeChannel(p: Preset): ApiChannel {
+  const used = new Set(channels.value.map((c) => c.id));
+  let id = p.id;
+  let n = 2;
+  while (used.has(id)) id = `${p.id}-${n++}`;
   return {
-    id: presetId.value,
-    name: currentPreset.value?.label ?? "自定义平台",
-    baseUrl: baseUrl.value.trim(),
-    apiKey: apiKey.value.trim(),
-    model: model.value.trim(),
-    apiKind: apiKind.value,
+    id,
+    name: p.label,
+    baseUrl: p.baseUrl,
+    apiKey: "",
+    model: p.model,
+    apiKind: p.apiKind ?? "openai",
+    models: [...(p.models ?? [])],
+    fetched: [],
   };
 }
 
-const readyToConnect = computed(() => !!baseUrl.value.trim() && !!model.value.trim() && !!apiKey.value.trim());
+function addChannel(p: Preset) {
+  const ch = makeChannel(p);
+  channels.value.push(ch);
+  if (!activeId.value) activeId.value = ch.id;
+  msg.value = "";
+  testMsg.value = "";
+}
+
+function addSelectedChannel() {
+  const p = PRESETS.find((x) => x.id === addPresetId.value) ?? PRESETS[0];
+  addChannel(p);
+}
+
+function removeChannel(i: number) {
+  const removed = channels.value[i];
+  channels.value.splice(i, 1);
+  if (activeId.value === removed?.id) activeId.value = channels.value[0]?.id ?? "";
+  msg.value = "";
+}
+
+function providerOf(ch: ApiChannel): Provider {
+  return {
+    id: ch.id.trim() || "custom",
+    name: ch.name.trim() || ch.id.trim(),
+    baseUrl: ch.baseUrl.trim(),
+    apiKey: ch.apiKey.trim(),
+    model: ch.model.trim(),
+    apiKind: ch.apiKind === "anthropic" ? "anthropic" : "openai",
+  };
+}
 
 async function persist(apiMode: boolean) {
   saving.value = true;
   msg.value = "";
   testMsg.value = "";
   try {
-    const provider = providerOf();
-    // 只在「切到 API」时写 provider；切回免费网关不能拿空 Key 覆盖已保存的渠道
-    const providers = apiMode
-      ? [...cfg.providers.filter((p) => p.id !== provider.id), provider]
-      : cfg.providers;
-    const next: BrainConfig = {
-      ...cfg,
-      enabled: apiMode ? true : cfg.enabled,
-      engine: apiMode ? "api" : "rpa",
-      baseUrl: apiMode ? provider.baseUrl : FREE_BASE,
-      model: apiMode ? provider.model : "auto",
-      apiKey: apiMode ? provider.apiKey : FREE_KEY,
-      apiKind: apiMode ? provider.apiKind : "openai",
-      manualApiMode: apiMode,
-      activeProviderId: apiMode ? provider.id : "dsh",
-      providers,
-      // 关掉开关必须真的回到免费网关，否则旧 apiFallback 会把通道又拉回付费平台
-      apiFallback: apiMode
-        ? {
+    const act = active.value;
+    if (apiMode && !act) {
+      msg.value = "请先添加并选择一个 API 通道";
+      mode.value = "free";
+      return;
+    }
+    const next: BrainConfig = apiMode
+      ? {
+          ...cfg,
+          enabled: true,
+          engine: "api",
+          baseUrl: act!.baseUrl.trim(),
+          model: act!.model.trim(),
+          apiKey: act!.apiKey.trim(),
+          apiKind: act!.apiKind,
+          manualApiMode: true,
+          activeProviderId: act!.id,
+          providers: channels.value.map(providerOf).filter((p) => p.baseUrl || p.id !== "custom"),
+          apiFallback: {
             ...cfg.apiFallback,
             enabled: true,
-            baseUrl: provider.baseUrl,
-            model: provider.model,
-            apiKey: provider.apiKey,
-            apiKind: provider.apiKind,
-          }
-        : {
+            baseUrl: act!.baseUrl.trim(),
+            model: act!.model.trim(),
+            apiKey: act!.apiKey.trim(),
+            apiKind: act!.apiKind,
+          },
+        }
+      : {
+          ...cfg,
+          enabled: cfg.enabled,
+          engine: "rpa",
+          baseUrl: FREE_BASE,
+          model: "auto",
+          apiKey: FREE_KEY,
+          apiKind: "openai",
+          manualApiMode: false,
+          activeProviderId: "dsh",
+          providers: cfg.providers,
+          apiFallback: {
             enabled: true,
             baseUrl: FREE_BASE,
             model: "auto",
@@ -241,11 +280,13 @@ async function persist(apiMode: boolean) {
             timeoutMs: 60000,
             apiKind: "openai",
           },
-    };
+        };
     const saved = await api.saveBrainConfig(next);
     Object.assign(cfg, saved);
     mode.value = saved.manualApiMode ? "api" : "free";
-    msg.value = apiMode ? "✅ 已切换到 API 直连，立即生效" : "✅ 已切回免费网关，立即生效";
+    msg.value = apiMode
+      ? `✅ 已保存 ${next.providers.length} 个 API 通道，当前启用「${act!.name || act!.id}」`
+      : "✅ 已切回免费网关，立即生效";
     void loadQuota();
   } catch (e) {
     msg.value = `保存失败：${errMsg(e)}`;
@@ -259,27 +300,24 @@ async function toggleMode() {
   if (saving.value) return;
   if (mode.value === "free") {
     mode.value = "api";
-    if (!baseUrl.value.trim()) applyPreset(presetId.value);
-    if (readyToConnect.value) {
-      await persist(true);
-    } else {
-      msg.value = "填好 Key 与模型后点「保存设置」即生效";
-    }
+    if (!channels.value.length) addChannel(PRESETS[0]);
+    if (!activeId.value) activeId.value = channels.value[0]?.id ?? "";
+    msg.value = "添加/选择通道后点「保存设置」即生效";
     return;
   }
   mode.value = "free";
   await persist(false);
 }
 
-async function fetchModels() {
-  if (!baseUrl.value.trim() || fetching.value) return;
+async function fetchModels(ch: ApiChannel) {
+  if (!ch.baseUrl.trim() || fetching.value) return;
   fetching.value = true;
   testMsg.value = "正在获取模型列表…";
   try {
-    const r = await api.fetchGatewayModels(baseUrl.value.trim(), apiKey.value.trim());
-    fetchedModels.value = r.models;
+    const r = await api.fetchGatewayModels(ch.baseUrl.trim(), ch.apiKey.trim());
+    ch.fetched = r.models;
     testMsg.value = r.ok ? `✅ ${r.message}` : r.message;
-    if (r.models.length && !r.models.includes(model.value.trim())) model.value = r.models[0];
+    if (r.models.length && !r.models.includes(ch.model.trim())) ch.model = r.models[0];
   } catch (e) {
     testMsg.value = `获取失败：${errMsg(e)}`;
   } finally {
@@ -287,7 +325,7 @@ async function fetchModels() {
   }
 }
 
-async function testConnection() {
+async function testConnection(ch: ApiChannel) {
   testing.value = true;
   testMsg.value = "";
   try {
@@ -295,10 +333,10 @@ async function testConnection() {
       ...cfg,
       enabled: true,
       engine: "api",
-      baseUrl: baseUrl.value.trim(),
-      model: model.value.trim(),
-      apiKey: apiKey.value.trim(),
-      apiKind: apiKind.value,
+      baseUrl: ch.baseUrl.trim(),
+      model: ch.model.trim(),
+      apiKey: ch.apiKey.trim(),
+      apiKind: ch.apiKind,
       manualApiMode: true,
       providers: [],
       activeProviderId: "",
@@ -314,16 +352,21 @@ async function testConnection() {
 }
 
 async function saveApi() {
-  if (!baseUrl.value.trim()) {
-    msg.value = "请先选择平台或填写连接地址";
+  const act = active.value;
+  if (!act) {
+    msg.value = "请先添加并选择一个 API 通道";
     return;
   }
-  if (!model.value.trim()) {
-    msg.value = "请填写或选择模型";
+  if (!act.baseUrl.trim()) {
+    msg.value = "请填写该通道的连接地址";
     return;
   }
-  if (!apiKey.value.trim()) {
-    msg.value = "请填写该平台的 API Key";
+  if (!act.model.trim()) {
+    msg.value = "请填写该通道的模型";
+    return;
+  }
+  if (!act.apiKey.trim()) {
+    msg.value = "请填写该通道的 API Key";
     return;
   }
   await persist(true);
@@ -344,12 +387,29 @@ onMounted(async () => {
     const loaded = await api.getBrainConfig();
     Object.assign(cfg, loaded);
     mode.value = loaded.manualApiMode ? "api" : "free";
-    const active = loaded.providers?.find((p) => p.id === loaded.activeProviderId) ?? null;
-    const formSource = active ?? (loaded.manualApiMode ? loaded : null);
-    if (formSource) fillFormFrom(formSource);
-    if (!baseUrl.value.trim()) applyPreset("deepseek");
+    const list = (loaded.providers ?? []).map(
+      (p): ApiChannel => ({
+        id: p.id,
+        name: p.name,
+        baseUrl: p.baseUrl,
+        apiKey: p.apiKey ?? "",
+        model: p.model,
+        apiKind: p.apiKind === "anthropic" ? "anthropic" : "openai",
+        models: [],
+        fetched: [],
+      }),
+    );
+    channels.value = list;
+    activeId.value = loaded.activeProviderId || list[0]?.id || "";
+    if (!channels.value.length) {
+      const seed = makeChannel(PRESETS[0]);
+      channels.value = [seed];
+      activeId.value = seed.id;
+    }
   } catch {
-    applyPreset("deepseek");
+    const seed = makeChannel(PRESETS[0]);
+    channels.value = [seed];
+    activeId.value = seed.id;
   } finally {
     loading.value = false;
   }
@@ -437,64 +497,67 @@ onBeforeUnmount(() => {
       </p>
     </template>
 
-    <!-- API 直连：只保留一个通道 -->
+    <!-- API 直连：多通道管理（预置平台 + 自定义可重复添加） -->
     <template v-else>
       <div class="mg-api">
-        <div class="mg-field">
-          <label>平台</label>
-          <select v-model="presetId" @change="applyPreset(presetId)">
-            <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
-          </select>
-          <span class="mg-hint">选平台自动填地址与模型</span>
-        </div>
-
-        <div class="mg-field">
-          <label>连接地址</label>
-          <input v-model.trim="baseUrl" spellcheck="false" placeholder="https://api.example.com/v1" />
-        </div>
-
-        <div class="mg-field">
-          <label>API Key</label>
-          <div class="mg-key">
-            <input
-              v-model.trim="apiKey"
-              :type="showKey ? 'text' : 'password'"
-              spellcheck="false"
-              placeholder="粘贴平台 Key"
-            />
-            <button class="mg-link" @click="showKey = !showKey">{{ showKey ? "隐藏" : "显示" }}</button>
+        <div v-for="(c, i) in channels" :key="c.id" class="mg-channel" :class="{ on: c.id === activeId }">
+          <div class="mg-channel-head">
+            <label class="mg-radio">
+              <input v-model="activeId" type="radio" :value="c.id" />
+              <b>{{ c.name || c.id }}</b>
+            </label>
+            <button class="mg-link danger" @click="removeChannel(i)">删除</button>
           </div>
-        </div>
 
-        <div class="mg-field">
-          <label>模型</label>
-          <div class="mg-model">
-            <input v-model.trim="model" list="mg-models" spellcheck="false" placeholder="选择或手动输入模型名" />
-            <datalist id="mg-models">
-              <option v-for="m in modelOptions" :key="m" :value="m" />
-            </datalist>
-            <button class="mg-link" :disabled="fetching || !baseUrl.trim()" @click="fetchModels">
-              {{ fetching ? "获取中…" : "获取列表" }}
+          <div class="mg-field">
+            <label>名称</label>
+            <input v-model.trim="c.name" spellcheck="false" placeholder="通道名称" />
+          </div>
+          <div class="mg-field">
+            <label>连接地址</label>
+            <input v-model.trim="c.baseUrl" spellcheck="false" placeholder="https://api.example.com/v1" />
+          </div>
+          <div class="mg-field">
+            <label>API Key</label>
+            <div class="mg-key">
+              <input v-model.trim="c.apiKey" :type="showKey ? 'text' : 'password'" spellcheck="false" placeholder="粘贴平台 Key" />
+              <button class="mg-link" @click="showKey = !showKey">{{ showKey ? "隐藏" : "显示" }}</button>
+            </div>
+          </div>
+          <div class="mg-field">
+            <label>模型</label>
+            <div class="mg-model">
+              <input v-model.trim="c.model" :list="`mg-models-${c.id}`" spellcheck="false" placeholder="选择或手动输入模型名" />
+              <datalist :id="`mg-models-${c.id}`">
+                <option v-for="m in modelOptions(c)" :key="m" :value="m" />
+              </datalist>
+              <button class="mg-link" :disabled="fetching || !c.baseUrl.trim()" @click="fetchModels(c)">
+                {{ fetching ? "获取中…" : "获取列表" }}
+              </button>
+            </div>
+            <p class="mg-price" :class="{ muted: !currentPrice(c) }">{{ priceText(c) }}</p>
+          </div>
+
+          <div class="mg-protocol">
+            <label><input v-model="c.apiKind" type="radio" value="openai" /> OpenAI 兼容</label>
+            <label><input v-model="c.apiKind" type="radio" value="anthropic" /> Anthropic 原生</label>
+          </div>
+
+          <div class="mg-channel-actions">
+            <button class="mg-btn" :disabled="testing" @click="testConnection(c)">
+              {{ testing ? "测试中…" : "测试链路" }}
             </button>
           </div>
-          <p class="mg-price" :class="{ muted: !currentPrice }">
-            <template v-if="currentPrice">
-              Token 参考价：输入 {{ fmtPrice(currentPrice.in) }} / 输出 {{ fmtPrice(currentPrice.out) }}
-              <span>（元 / 百万 tokens，以平台官网为准）</span>
-            </template>
-            <template v-else>该模型暂无内置参考价，请以平台官网为准</template>
-          </p>
         </div>
 
-        <div class="mg-protocol">
-          <label><input v-model="apiKind" type="radio" value="openai" /> OpenAI 兼容</label>
-          <label><input v-model="apiKind" type="radio" value="anthropic" /> Anthropic 原生</label>
+        <div class="mg-add">
+          <select v-model="addPresetId" class="mg-select">
+            <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+          </select>
+          <button class="mg-btn ghost" @click="addSelectedChannel">+ 添加通道</button>
         </div>
 
         <div class="mg-actions">
-          <button class="mg-btn" :disabled="testing" @click="testConnection">
-            {{ testing ? "测试中…" : "测试链路" }}
-          </button>
           <button class="mg-btn primary" :disabled="saving" @click="saveApi">
             {{ saving ? "保存中…" : "保存设置" }}
           </button>
@@ -504,7 +567,7 @@ onBeforeUnmount(() => {
         <p v-if="msg" class="mg-msg" :class="{ ok: msg.startsWith('✅') }">{{ msg }}</p>
       </div>
       <p class="mg-foot">
-        保存后立即生效；关掉开关即回到免费网关。自定义中转站 / 外部 Agent 直连见「扩展中心 → Token 福利 → 我的模型源」。
+        支持多个 API 通道（预置平台 + 自定义可重复添加），选中即启用；关掉开关回到免费网关。
       </p>
     </template>
 
@@ -585,6 +648,23 @@ onBeforeUnmount(() => {
   padding: 14px; border: 1px solid var(--border-color); border-radius: 10px;
   background: var(--bg-panel);
 }
+.mg-channel {
+  border: 1px solid var(--border-color); border-radius: 10px;
+  padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--bg-base);
+}
+.mg-channel.on { border-color: var(--accent); box-shadow: 0 0 10px rgba(35, 213, 213, 0.15); }
+.mg-channel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mg-radio { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.mg-radio b { font-size: 13px; color: var(--text-main); }
+.mg-add { display: flex; gap: 10px; align-items: center; }
+.mg-select {
+  padding: 7px 10px; border-radius: 6px; font-size: 12px; max-width: 220px;
+  border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-main);
+}
+.mg-channel-actions { display: flex; gap: 10px; padding-left: 82px; }
+.mg-link.danger { color: #e29a9a; }
+.mg-link.danger:hover { color: #ff6b6b; }
 .mg-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mg-field > label { width: 72px; flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
 .mg-field input:not([type="radio"]), .mg-field select {

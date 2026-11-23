@@ -509,7 +509,7 @@ export const useDevmodeStore = defineStore("devmode", {
       if (devUnlisten.length) return;
       devUnlisten = [
         await onDevStream((p) => this.appendStream(p.text, p.code === true)),
-        await onDevFallback((p) => this.onFallback(p.label)),
+        await onDevFallback((p) => this.onFallback(p.label, p.code, p.reason)),
         await onDevWarn((p) => this.onWarn(p.text)),
       ];
     },
@@ -519,17 +519,20 @@ export const useDevmodeStore = defineStore("devmode", {
       this.log("warn", text);
       if (text.includes("正在自动重试")) this.streamIndex = -1;
     },
-    /** 主通道失败：按真实原因提示（402=渠道额度不足，不是「本地网关连不上」） */
-    onFallback(label?: string) {
+    /** 主通道失败：按真实原因提示（402=渠道额度不足 / 400=模型不存在 / 超时 / 连接失败） */
+    onFallback(label?: string, code?: string, reason?: string) {
       if (this.fallbackUsed) return;
       this.fallbackUsed = true;
-      const reason = (label || "").trim();
-      const quota = /402|余额|额度|欠费|quota|insufficient/i.test(reason);
+      const codeText = (code || "").trim();
+      const reasonText = (reason || "").trim();
+      // 真实原因优先；后端没传时退回 label（兼容旧事件）
+      const detail = reasonText || codeText || (label || "").trim();
+      const quota = /402|余额|额度|欠费|quota|insufficient/i.test(`${codeText} ${reasonText}`);
       this.log(
         "warn",
         quota
-          ? `[WARN] 主通道额度不足${reason ? `（${reason}）` : ""}，正在切换下一条通道…（本地网关本身在线，请检查该上游渠道余额）`
-          : `[WARN] 主通道不可用${reason ? `（${reason}）` : ""}，正在自动切换备用通道…`,
+          ? `[WARN] 主通道额度不足${detail ? `（${detail}）` : ""}，正在切换下一条通道…（请检查该上游渠道余额）`
+          : `[WARN] 主通道不可用${detail ? `（${detail}）` : ""}，正在自动切换备用通道…`,
       );
     },
     /** 把网关增量堆到 pendingBuf；100ms 定时器批量合并进响应式 lines，避免逐 token O(n²) 重渲染 */

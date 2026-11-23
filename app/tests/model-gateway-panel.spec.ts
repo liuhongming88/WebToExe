@@ -178,7 +178,7 @@ describe("模型网关 · 切到 API 直连", () => {
     await flushPromises();
 
     expect(mocks.saveBrainConfig).not.toHaveBeenCalled();
-    expect(w.text()).toContain("填好 Key 与模型后点「保存设置」即生效");
+    expect(w.text()).toContain("添加/选择通道后点「保存设置」即生效");
     const values = w.findAll("input").map((i) => (i.element as HTMLInputElement).value);
     expect(values).not.toContain(FREE_BASE);
     expect(values).not.toContain("sk-not-needed");
@@ -251,7 +251,7 @@ describe("模型网关 · 切到 API 直连", () => {
     await flushPromises();
 
     expect(mocks.saveBrainConfig).not.toHaveBeenCalled();
-    expect(w.text()).toContain("请填写该平台的 API Key");
+    expect(w.text()).toContain("请填写该通道的 API Key");
     w.unmount();
   });
 
