@@ -14,6 +14,10 @@ use std::time::Instant;
 
 /// 默认单任务 Token 上限：30 万（约等于免费池 40 轮的中等对话量）
 pub const DEFAULT_MAX_TOKENS: u64 = 300_000;
+/// 后台挂机单任务 Token 上限（防线二 · 任务级 Budget Cap，架构师定调 10 万）。
+/// 与 `DEFAULT_MAX_TOKENS` 分工：前者是常规任务上限，后者是**挂机任务**的硬预算，
+/// 达上限**挂起**任务并弹窗等人类拍板（HITL），拍板「继续」才上调放行。
+pub const DEFAULT_IDLE_BUDGET_CAP: u64 = 100_000;
 /// 默认单任务墙钟上限：15 分钟
 pub const DEFAULT_MAX_WALL_MS: u64 = 900_000;
 /// 默认单任务轮次上限：40（替代原 max_turns=8 / maxTurns=6）
@@ -182,6 +186,13 @@ impl TaskBudget {
     pub fn charge_cost_cents(&mut self, cents: u64) -> BudgetVerdict {
         self.spent.cost_cents = self.spent.cost_cents.saturating_add(cents);
         self.evaluate()
+    }
+
+    /// 防线二 · 人类拍板「继续」后上调 Token 上限（不重置已用，避免重复刷账）。
+    /// 语义：每次拍板在既有上限上再叠一个 `extra` 的预算窗口，任务继续跑；
+    /// 若再次达上限，会再次挂起等拍板（循环可控，不会无限自动烧钱）。
+    pub fn add_token_budget(&mut self, extra: u64) {
+        self.limits.max_tokens = self.limits.max_tokens.saturating_add(extra);
     }
 
     /// 当前最大维度占用比
@@ -366,6 +377,32 @@ mod tests {
         assert_eq!(
             b.tick_round(),
             BudgetVerdict::Exhausted(ExhaustedDim::WallClock)
+        );
+    }
+
+    /// 防线二：人类拍板「继续」→ 上限上调，任务可继续（已用不重置）。
+    #[test]
+    fn add_token_budget_raises_cap_without_resetting_usage() {
+        let mut b = TaskBudget::new(limits(40, 100_000));
+        // 用满 10 万 → 触顶
+        assert_eq!(
+            b.charge(Usage {
+                prompt_tokens: 80_000,
+                completion_tokens: 20_000
+            }),
+            BudgetVerdict::Exhausted(ExhaustedDim::Tokens)
+        );
+        // 拍板「继续」：上限 +10 万，已用保持不变
+        b.add_token_budget(DEFAULT_IDLE_BUDGET_CAP);
+        assert_eq!(b.limits().max_tokens, 200_000);
+        assert_eq!(b.spent().total_tokens(), 100_000, "已用不得被重置");
+        // 还能再跑一段，再次触顶时再次挂起
+        assert_eq!(
+            b.charge(Usage {
+                prompt_tokens: 60_000,
+                completion_tokens: 60_000
+            }),
+            BudgetVerdict::Exhausted(ExhaustedDim::Tokens)
         );
     }
 }

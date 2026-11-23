@@ -3,8 +3,14 @@
 //! 子模块：
 //! - [`gate`]：computer_use（键鼠/屏幕控制）审批网关——主脑调用 click/type_text/press_key
 //!   必须先经用户二次确认（一次性 Token），绝不裸放键鼠动作机。
+//! - [`redline`]：L7 安全红线全局拦截器——不可饶恕红线（资金/发布/环境变量/删大量文件）
+//!   直接 `Err` 拒绝、绕过 AI 幻觉；连续拦截触发 `security://redline` 红色冻结。
+//! - [`budget_cap`]：L7 防线二·任务级 Budget Cap——任务 Token 达上限**挂起**并弹窗等人类拍板
+//!   （HITL），拍板「继续」才上调上限放行，否则终止。与 `redline` 的不可协商红线分工明确。
 
+pub mod budget_cap;
 pub mod gate;
+pub mod redline;
 
 use crate::error::AppError;
 use std::path::{Component, Path, PathBuf};

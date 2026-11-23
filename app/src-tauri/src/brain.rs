@@ -3496,6 +3496,23 @@ fn kernel_charge(
             ledger_note(ledger, tier, Some(d.snapshot()));
             return Ok(());
         };
+        // —— L7 防线二 · 任务级 Budget Cap（挂起 + 人类确认，HITL）——
+        // 仅 Token 维度走「挂起询问」：这是**可协商**的资源红线（达上限不是静默停，
+        // 而是等人类拍板「老板，该任务已消耗 X Token，是否继续？」）。
+        // 人类点「继续」→ 上调 Token 上限放行；点「停止」/ 超时 → 落账终止。
+        // 其余维度（轮次/墙钟/金额）保持原样硬停——它们不是"烧钱预算"的拍板问题。
+        if sig.exhausted == Some(crate::kernel::budget::ExhaustedDim::Tokens) {
+            let used = d.snapshot().spent.total_tokens();
+            let cap = d.budget().limits().max_tokens;
+            diag(&format!("[l7] 任务 Token 达上限 {cap}，挂起等待人类确认（已用 {used}）"));
+            if crate::security::budget_cap::suspend_and_await(used, cap) {
+                d.add_token_budget(crate::security::budget_cap::DEFAULT_IDLE_BUDGET_CAP);
+                diag("[l7] 人类拍板「继续」，上调 Token 上限后继续任务");
+                ledger_note(ledger, tier, Some(d.snapshot()));
+                return Ok(());
+            }
+            diag("[l7] 人类拍板「停止」或超时，任务终止");
+        }
         diag(&format!("[l6] 停止：{}", sig.message));
         ledger_note(ledger, tier, Some(d.snapshot()));
         ledger_write(ledger, kcfg, req, root, false, sig.reason.as_str());
@@ -6798,8 +6815,10 @@ mod tests {
         .unwrap();
         assert_eq!(text, "hello");
         assert_eq!(deltas, vec!["hel".to_string(), "lo".to_string()]);
-        // 该流没带 usage 块：必须如实返回 None，而不是估算/编造
-        assert!(usage.is_none(), "无 usage 块时应为 None，实际 {usage:?}");
+        // 该流没带 usage 块：按新口径（L6 账本必须能算出 tokens）改为字节估算，
+        // 不能是 None —— 否则免费池任务在账本里永远是 tokens=0。
+        let u = usage.expect("无 usage 块时也必须给出估算值");
+        assert!(u.total() > 0, "估算值必须为正：{u:?}");
 
         let req = seen.lock().await.clone();
         let lower = req.to_ascii_lowercase();

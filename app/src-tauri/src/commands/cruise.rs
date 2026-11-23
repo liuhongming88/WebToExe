@@ -161,14 +161,31 @@ fn claim_inject_script(selector_hint: Option<&str>, token_id: Option<&str>, url:
 
 /// 自动领取：若给 url 先导航网页 AI Webview 到领取页，再注入通用点击脚本。
 /// 结果异步回传（页面需能调用 __TAURI__，否则落 window.__CRUISE_CLAIM_RESULT__）。
+///
+/// L7 防线二 · 白嫖防滥用：autoClaim 默认 12 小时冷却（`force=true` 绕过，供用户手动）。
 #[tauri::command]
 pub async fn cruise_claim(
     app: tauri::AppHandle,
     url: Option<String>,
     selector_hint: Option<String>,
     token_id: Option<String>,
+    force: Option<bool>,
 ) -> Result<Value, AppError> {
     use tauri::Manager;
+    // 白嫖防滥用：自动领取（force 未传）必须过 12 小时冷却，防止脚本反复薅免费额度封号。
+    if !cruise::claim_eligible(force.unwrap_or(false)) {
+        return Ok(json!({
+            "ok": false,
+            "rate_limited": true,
+            "retry_after_secs": cruise::CLAIM_COOLDOWN_SECS,
+            "seconds_since_last_claim": cruise::seconds_since_last_claim(),
+            "hint": format!(
+                "自动领取每 {} 小时只准 1 次（防线二 · 白嫖防滥用）；您可稍后再试或手动领取。",
+                cruise::CLAIM_COOLDOWN_SECS / 3600
+            ),
+        }));
+    }
+    cruise::mark_claim_started();
     let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) else {
         return Ok(json!({ "ok": false, "mounted": false, "hint": "请先打开「网页 AI」窗口，并登录对应平台后再领取" }));
     };

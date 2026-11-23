@@ -585,6 +585,10 @@ pub fn run() {
             commands::desktop_look::desktop_look,
             security::gate::security_resolve,
             security::gate::security_set_permission,
+            // L7 安全红线：人类接管红色冻结弹窗后复位连续拦截计数
+            security::redline::security_reset_strikes,
+            // L7 防线二：人类对「任务 Token 达上限」拍板（继续/停止）
+            security::budget_cap::security_budget_cap_resolve,
             commands::gateway::gateway_provider_health,
             commands::gateway::gateway_quota_usage,
             commands::gateway::gateway_probe_provider,
@@ -660,6 +664,8 @@ pub fn run() {
             // 曾因此踩坑：GLOBAL_HANDLE / 主脑桥 / 剪贴板兜底启动全在失效的 setup 里，release 下从未执行。
             // 注册全局 AppHandle（供 bridge impl / 剪贴板线程 / 内核报警在 run() 外发事件）
             let _ = GLOBAL_HANDLE.set(app.handle().clone());
+            // L7 防线二 · 任务级 Budget Cap：注入 AppHandle 供挂起弹窗事件发射
+            security::budget_cap::install_handle(app.handle().clone());
             // 剪贴板侦测：以后端落盘状态为准兜底启动。
             // 前端 localStorage 在 WebView 数据目录重建 / 多实例时可能读不到，
             // 会出现「设置页显示已开启，后台线程却没动」——这里直接读 clipboard_watch.json。

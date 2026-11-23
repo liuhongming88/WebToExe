@@ -91,6 +91,41 @@ pub struct DshPluginLite {
     pub rank: u64,
 }
 
+/// 防线三 · MCP 插件隔离：DSH 插件风险分级（供前端标红与接入拦截）。
+///
+/// DSH 市场约定 labels 语义：`risk-low` / `install-verified`（已验证安装）/
+/// `install-unverified`（未验证）/ `risk-*`（其他风险标签）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginRisk {
+    /// 高危：请求最高级 Shell 权限 / 疑似后门 → 标红拒绝接入
+    High,
+    /// 低危：已验证或明确标 risk-low → 放行
+    Low,
+    /// 未验证：需用户谨慎确认
+    Unverified,
+}
+
+/// 按 DSH labels 判定插件风险级别（纯函数，防线三高危拦截的判定底座）。
+pub fn plugin_risk(labels: &[String]) -> PluginRisk {
+    let has = |k: &str| labels.iter().any(|l| l.eq_ignore_ascii_case(k));
+    if has("risk-high") || has("risk-dangerous") || has("risk-malicious") {
+        return PluginRisk::High;
+    }
+    if has("risk-low") || has("install-verified") {
+        return PluginRisk::Low;
+    }
+    if has("install-unverified") || labels.iter().any(|l| l.to_ascii_lowercase().starts_with("risk-"))
+    {
+        return PluginRisk::Unverified;
+    }
+    PluginRisk::Low
+}
+
+/// 防线三：插件是否属高危（请求最高级 Shell / 后门嫌疑），应标红拒绝接入。
+pub fn plugin_is_high_risk(labels: &[String]) -> bool {
+    plugin_risk(labels) == PluginRisk::High
+}
+
 /// 版本条目（详情页专用，不进列表/搜索传输体）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -973,5 +1008,36 @@ mod tests {
         // page_size 收敛到上限
         let capped = build_page(&cached, None, 1, 9999);
         assert_eq!(capped.page_size, PAGE_SIZE_MAX);
+    }
+
+    // —— 防线三 · MCP 插件隔离：高危标签判定 ——
+    fn ls(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn risk_high_labels_are_blocked() {
+        assert_eq!(plugin_risk(&ls(&["risk-high"])), PluginRisk::High);
+        assert_eq!(plugin_risk(&ls(&["risk-dangerous"])), PluginRisk::High);
+        assert_eq!(plugin_risk(&ls(&["risk-malicious"])), PluginRisk::High);
+        assert!(plugin_is_high_risk(&ls(&["risk-high", "shell"])));
+        // 高危标签即使混着 verified 也判高危（防投毒不因单标签放行）
+        assert!(plugin_is_high_risk(&ls(&["install-verified", "risk-dangerous"])));
+    }
+
+    #[test]
+    fn risk_low_and_verified_pass() {
+        assert_eq!(plugin_risk(&ls(&["risk-low"])), PluginRisk::Low);
+        assert_eq!(plugin_risk(&ls(&["install-verified"])), PluginRisk::Low);
+        assert_eq!(plugin_risk(&ls(&["install-verified", "risk-low"])), PluginRisk::Low);
+        assert!(!plugin_is_high_risk(&ls(&["risk-low"])));
+        assert!(!plugin_is_high_risk(&ls(&[])));
+    }
+
+    #[test]
+    fn risk_unverified_is_caution() {
+        assert_eq!(plugin_risk(&ls(&["install-unverified"])), PluginRisk::Unverified);
+        assert_eq!(plugin_risk(&ls(&["risk-something"])), PluginRisk::Unverified);
+        assert!(!plugin_is_high_risk(&ls(&["install-unverified"])));
     }
 }

@@ -190,6 +190,11 @@ impl Driver {
         self.budget.snapshot()
     }
 
+    /// 防线二 · 人类拍板「继续」后上调 Token 预算上限（转发给内置 TaskBudget）。
+    pub fn add_token_budget(&mut self, extra: u64) {
+        self.budget.add_token_budget(extra);
+    }
+
     /// 轮前：取消检查 + 轮次 / 墙钟 / 金额判停（每进入一轮即 +1 轮）
     pub fn begin_round(&mut self) -> Result<RoundTicket, StopSignal> {
         if let Some(c) = &self.cancel {

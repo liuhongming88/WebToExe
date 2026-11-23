@@ -773,14 +773,15 @@ pub fn spawn_cruise() {
     let e = engine.clone();
     let e2 = engine.clone();
     tauri::async_runtime::spawn(async move {
-        // 雷达：启动后 90s 首次（错开启动高峰），之后每 6 小时一次
+        // 雷达：启动后 90s 首次（错开启动高峰），之后每 12 小时一次
+        // （L7 防线二 · 白嫖防滥用：自动搜寻免费池每 12 小时只准 1 次，防脚本爆破封 IP）
         let mut first = true;
         loop {
             let wait = if first {
                 first = false;
                 Duration::from_secs(90)
             } else {
-                Duration::from_secs(6 * 3600)
+                Duration::from_secs(12 * 3600)
             };
             tokio::time::sleep(wait).await;
             // 雷达扫描失败不允许崩循环
@@ -823,6 +824,9 @@ pub fn note_exhausted(tried: usize) {
 // ---------------------------------------------------------------------------
 
 static LAST_SCAN_UNIX: AtomicU64 = AtomicU64::new(0);
+/// L7 防线二 · 白嫖防滥用：autoClaim 冷却窗口（12 小时），防脚本反复薅免费额度封号。
+pub const CLAIM_COOLDOWN_SECS: u64 = 12 * 3600;
+static LAST_CLAIM_UNIX: AtomicU64 = AtomicU64::new(0);
 
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
@@ -843,6 +847,19 @@ pub fn mark_scan_started() {
 }
 pub fn seconds_since_last_scan() -> u64 {
     now_unix().saturating_sub(LAST_SCAN_UNIX.load(Ordering::Relaxed))
+}
+/// L7 防线二 · autoClaim 是否允许（12 小时冷却；force=true 绕过，供用户手动触发）。
+pub fn claim_eligible(force: bool) -> bool {
+    if force {
+        return true;
+    }
+    now_unix().saturating_sub(LAST_CLAIM_UNIX.load(Ordering::Relaxed)) >= CLAIM_COOLDOWN_SECS
+}
+pub fn mark_claim_started() {
+    LAST_CLAIM_UNIX.store(now_unix(), Ordering::Relaxed);
+}
+pub fn seconds_since_last_claim() -> u64 {
+    now_unix().saturating_sub(LAST_CLAIM_UNIX.load(Ordering::Relaxed))
 }
 /// 已验证并入池的发现池节点数。
 pub fn discovered_count() -> usize {
