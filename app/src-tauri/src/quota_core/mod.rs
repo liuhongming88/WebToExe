@@ -220,6 +220,9 @@ struct Inner {
     /// 设备层今日请求次数（防脚本爆破，沿用旧 100 次/日口径）
     requests: u64,
     requests_day: String,
+    /// 每个 scope 最近一次 grant 事件落在哪一天（UTC 日键）。
+    /// 用途：`ensure_grant` 幂等——同一天重复启动不再追加 grant 行。
+    grant_day: HashMap<String, String>,
 }
 
 impl Inner {
@@ -230,6 +233,7 @@ impl Inner {
             requests: 0,
             requests_day: day.clone(),
             day,
+            grant_day: HashMap::new(),
         }
     }
 
@@ -456,20 +460,34 @@ impl QuotaCore {
     ) {
         let mut g = self.lock();
         g.roll();
+        let today = g.day.clone();
         let existed = g.windows.contains_key(scope);
+        let mut limit_raised = false;
+        let mut label_changed = false;
         if existed {
             if let Some(w) = g.windows.get_mut(scope) {
                 if limit > w.limit {
                     w.limit = limit;
+                    limit_raised = true;
                 }
-                if w.label.is_empty() {
+                if w.label.is_empty() && w.label != label {
                     w.label = label.to_string();
+                    label_changed = true;
                 }
             }
         } else {
             g.ensure_window(scope, label, limit, kind, source);
         }
+        // 幂等：今日已为同一 scope 落过 grant，且限额/文案没变 → 不重复写盘。
+        let same_day_grant = g.grant_day.get(scope).map(|d| d == &today).unwrap_or(false);
+        let need_emit = !existed || limit_raised || label_changed || !same_day_grant;
+        if need_emit {
+            g.grant_day.insert(scope.to_string(), today);
+        }
         drop(g);
+        if !need_emit {
+            return;
+        }
         let mut ev = Event::new("grant", scope);
         ev.limit = limit;
         ev.kind = kind.as_str().into();
@@ -725,6 +743,13 @@ fn apply_event(inner: &mut Inner, ev: &Event) {
             if let Some(w) = inner.windows.get_mut(&ev.scope) {
                 w.day = inner.day.clone();
             }
+            // 记住该 scope 的 grant 落在哪一天，供 `ensure_grant` 幂等判定
+            let gday = if day.is_empty() {
+                utc_day_from_ts(ev.ts)
+            } else {
+                day.clone()
+            };
+            inner.grant_day.insert(ev.scope.clone(), gday);
         }
         "consume" => {
             if ev.scope.is_empty() || ev.tokens == 0 {
@@ -983,6 +1008,61 @@ mod tests {
         assert!(report.lines >= 2, "应重放到 consume 事件: {report:?}");
         assert_eq!(c2.usage(DEVICE_SCOPE).0, 1_000, "重启后设备已用必须保留");
         assert_eq!(c2.usage(&provider_scope("ovh")).0, 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 同一天反复启动不得重复刷 grant 行（真机 7 次启动写出 28 行的回归测试）。
+    #[test]
+    fn grant_is_idempotent_within_same_day() {
+        let dir = tmpdir();
+        let path = dir.join("windows.jsonl");
+        {
+            let c = Arc::new(QuotaCore::open(Some(path.clone())).0);
+            c.ensure_grant(
+                &provider_scope("ovh"),
+                "OVH 免费节点",
+                40_000,
+                WindowKind::Daily,
+                WindowSource::LocalEstimate,
+            );
+            c.ensure_grant(
+                &provider_scope("ovh"),
+                "OVH 免费节点",
+                40_000,
+                WindowKind::Daily,
+                WindowSource::LocalEstimate,
+            );
+        }
+        {
+            // 模拟第二次启动（同一天）
+            let c = Arc::new(QuotaCore::open(Some(path.clone())).0);
+            c.ensure_grant(
+                &provider_scope("ovh"),
+                "OVH 免费节点",
+                40_000,
+                WindowKind::Daily,
+                WindowSource::LocalEstimate,
+            );
+        }
+        let count = |p: &Path| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .filter(|l| l.contains("\"ev\":\"grant\"") && l.contains("provider:ovh"))
+                .count()
+        };
+        assert_eq!(count(&path), 1, "同一天同一 scope 只应有一条 grant");
+
+        // 限额被调高 → 必须补一条，留下“额度变化”的审计痕迹
+        let c = Arc::new(QuotaCore::open(Some(path.clone())).0);
+        c.ensure_grant(
+            &provider_scope("ovh"),
+            "OVH 免费节点",
+            60_000,
+            WindowKind::Daily,
+            WindowSource::LocalEstimate,
+        );
+        assert_eq!(count(&path), 2, "限额调高应补一条 grant");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
