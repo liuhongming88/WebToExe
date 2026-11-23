@@ -18,6 +18,7 @@ use super::budget::{self, BudgetLedger};
 use super::catalog::{self, ModelEntry};
 use super::circuit::CircuitBreaker;
 use super::health::ProviderHealthPool;
+use crate::quota_core::{self, Reservation, SettleGuard};
 use crate::route::complexity::ModelTier;
 use super::quota::estimate_tokens;
 use super::ratelimit::RateLedger;
@@ -351,6 +352,63 @@ fn count_budget(body: Body, ledger: Arc<BudgetLedger>, key: String) -> Body {
     Body::from_stream(counted)
 }
 
+// ---------------------------------------------------------------------------
+// 额度内核 v2（`quota_core`）接入口
+//
+// 裁决铁律：**网关侧不允许任何绕过记账的通道**。
+// v2 开启时，每次上游请求都必须先 `reserve_channel` 拿到预留才允许发请求；
+// 流结束/断开统一由 `SettleGuard` 结算（拿不到 usage 就按字节估），失败则归还。
+// v2 关闭（`WTE_QUOTA_V2=0`）时整段退化成旧的 `BudgetLedger`，可一键回退。
+// ---------------------------------------------------------------------------
+
+fn quota_v2_active() -> bool {
+    quota_core::enabled() && quota_core::global().is_some()
+}
+
+/// 该模型条目是否属于「官方白嫖池」（无私有渠道 id）。
+fn entry_is_official_pool(entry: &ModelEntry) -> bool {
+    entry.channel_id.is_none()
+}
+
+/// 渠道额度 scope（与 `budget::budget_key` 同键，保证组与组之间不串味）。
+fn entry_quota_scope(entry: &ModelEntry) -> String {
+    quota_core::provider_scope(&entry_budget_key(entry))
+}
+
+/// 本次请求要预留多少 Token（请求体字节 / 4，封顶见 `MAX_RESERVE_PER_CALL`）。
+fn wanted_tokens(body: &Value) -> u64 {
+    let bytes = serde_json::to_string(body).map(|s| s.len()).unwrap_or(0);
+    quota_core::estimate_prompt_tokens(bytes)
+}
+
+/// 渠道额度闸：拿到预留才放行；拿不到就带理由跳过（绝不发上游请求）。
+fn reserve_entry_quota(entry: &ModelEntry, body: &Value) -> Result<Option<Reservation>, String> {
+    if !quota_v2_active() {
+        return Ok(None);
+    }
+    let scope = entry_quota_scope(entry);
+    let label = format!("{} 渠道水位", entry.id);
+    match quota_core::reserve_channel(
+        &scope,
+        &label,
+        wanted_tokens(body),
+        entry_is_official_pool(entry),
+    ) {
+        Ok(r) => Ok(r),
+        Err(e) => Err(e.message()),
+    }
+}
+
+/// v2 流式结算包装：按流过字节估算，`Drop` 时结算（断流也不漏账）。
+fn count_quota_v2(body: Body, guard: Arc<SettleGuard>) -> Body {
+    let counted = body.into_data_stream().inspect(move |chunk| {
+        if let Ok(bytes) = chunk {
+            guard.add_bytes(bytes.len());
+        }
+    });
+    Body::from_stream(counted)
+}
+
 /// 具体模型：POST 上游 → SSE 字节流原样透传。
 ///
 /// 四重保护（依次）：
@@ -387,7 +445,13 @@ pub async fn stream_model(
         )));
     }
     let bkey = entry_budget_key(entry);
-    if !budget.allow(&bkey) {
+    // 额度闸：v2 开启时走两阶段账本（拿不到预留就不发请求）；关闭时退回旧内存水位。
+    let mut ticket = match reserve_entry_quota(entry, &body) {
+        Ok(t) => t,
+        Err(msg) => return Err(ChatFailure::new(msg)),
+    };
+    let v2 = ticket.is_some();
+    if !v2 && !budget.allow(&bkey) {
         return Err(ChatFailure::new(format!(
             "{} 所在渠道今日免费额度已用尽（{} Token）。请改用 auto 自动切换到其它免费渠道。",
             entry.id,
@@ -401,10 +465,15 @@ pub async fn stream_model(
             circuit.record_success(&entry.id);
             health.note_success(&entry.id, ms);
             // Anthropic 渠道在这里完成 SSE → OpenAI 帧翻译，其余渠道原样透传
-            Ok(count_budget(upstream_body(entry, resp), budget.clone(), bkey))
+            let body = upstream_body(entry, resp);
+            match ticket.take().and_then(quota_core::settle_guard) {
+                Some(guard) => Ok(count_quota_v2(body, guard)),
+                None => Ok(count_budget(body, budget.clone(), bkey)),
+            }
         }
         Err(e) => {
             let ms = t0.elapsed().as_millis() as u64;
+            quota_core::release(ticket.take());
             circuit.record_failure(&entry.id);
             health.note_failure(&entry.id, e.status, ms, &e.message);
             // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
@@ -535,11 +604,21 @@ pub async fn stream_auto(
             if round == 1 && available {
                 continue;
             }
-            if !budget.allow(&entry_budget_key(entry)) {
+            // 额度闸（v2：两阶段账本；关闭：旧内存水位）
+            let mut ticket = match reserve_entry_quota(entry, &body) {
+                Ok(t) => t,
+                Err(msg) => {
+                    tried.push(format!("{}[额度]", entry.id));
+                    last_err = ChatFailure::new(msg);
+                    continue;
+                }
+            };
+            if !quota_v2_active() && !budget.allow(&entry_budget_key(entry)) {
                 tried.push(format!("{}[日额度]", entry.id));
                 continue;
             }
             if !rate.allow(&entry.id) {
+                quota_core::release(ticket.take());
                 tried.push(format!("{}[频控]", entry.id));
                 continue;
             }
@@ -548,6 +627,7 @@ pub async fn stream_auto(
             let resp = match call_upstream(entry, body.clone()).await {
                 Ok(r) => r,
                 Err(e) => {
+                    quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure(&entry.id);
                     health.note_failure(&entry.id, e.status, ms, &e.message);
@@ -572,6 +652,7 @@ pub async fn stream_auto(
             let first = match tokio::time::timeout(first_timeout, stream.next()).await {
                 Ok(Some(Ok(b))) => b,
                 Ok(Some(Err(e))) => {
+                    quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure(&entry.id);
                     health.note_failure(&entry.id, None, ms, &format!("读取首块失败：{e}"));
@@ -580,6 +661,7 @@ pub async fn stream_auto(
                     continue;
                 }
                 Ok(None) => {
+                    quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure(&entry.id);
                     health.note_failure(&entry.id, None, ms, "空响应");
@@ -588,6 +670,7 @@ pub async fn stream_auto(
                     continue;
                 }
                 Err(_) => {
+                    quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
                     circuit.record_failure(&entry.id);
                     health.note_failure(&entry.id, None, ms, "首字超时");
@@ -601,6 +684,7 @@ pub async fn stream_auto(
             // V9.0 巡航：200 但首帧是额度错误（insufficient_quota / 余额不足）→ 长冷却 + 换下一个，
             // 兜底那些返回 200 却在 SSE 首帧塞错误的免费代理。
             if crate::gateway::cruise::looks_like_quota_error(&head_text) {
+                quota_core::release(ticket.take());
                 let ms = t0.elapsed().as_millis() as u64;
                 health.note_quota_error(&entry.id, ms, "响应体额度错误");
                 crate::gateway::cruise::note_cooled(&entry.id, "200 响应体额度错误");
@@ -610,6 +694,7 @@ pub async fn stream_auto(
                 continue;
             }
             if !first_block_has_content(&head_text) {
+                quota_core::release(ticket.take());
                 let ms = t0.elapsed().as_millis() as u64;
                 circuit.record_failure(&entry.id);
                 health.note_failure(&entry.id, None, ms, "首块无正文");
@@ -623,11 +708,11 @@ pub async fn stream_auto(
             health.note_success(&entry.id, ms);
             let rest = stream;
             let combined = stream::once(async move { Ok::<_, axum::Error>(first) }).chain(rest);
-            return Ok(count_budget(
-                Body::from_stream(combined),
-                budget.clone(),
-                entry_budget_key(entry),
-            ));
+            let out_body = Body::from_stream(combined);
+            return Ok(match ticket.take().and_then(quota_core::settle_guard) {
+                Some(guard) => count_quota_v2(out_body, guard),
+                None => count_budget(out_body, budget.clone(), entry_budget_key(entry)),
+            });
         }
         // 第一轮 attempted==0 说明全部被降级/频控/熔断挡住 → 进入第二轮半开
     }

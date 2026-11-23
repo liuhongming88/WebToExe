@@ -449,18 +449,21 @@ fn check_auth(headers: &HeaderMap, expect: &str) -> bool {
 }
 
 /// 配额检查：超限返回 429 错误响应，放行返回 None。
+///
+/// 注意：这是 **v2 关闭时的回退路径**。文案已统一成「平台每日赠送额度」口径——
+/// 旧的「今日免费 Token 已用完（单设备每日约 …）」说法会让人以为在甩锅给上游，已下线。
 fn check_quota(quota: &Mutex<QuotaState>) -> Option<Response> {
     let mut q = quota.lock().unwrap();
     match q.check() {
         QuotaDecision::Allow { .. } => None,
         QuotaDecision::ExceededRequests { limit } => Some(json_error(
             429,
-            format!("今日免费额度已用完（单设备每日 {limit} 次请求）。请绑定自己的 API Key 继续使用。"),
+            format!("{}今日请求次数已用完（每日 {limit} 次），明日 00:00 自动续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
             "quota_exceeded",
         )),
-        QuotaDecision::ExceededTokens { limit } => Some(json_error(
+        QuotaDecision::ExceededTokens { .. } => Some(json_error(
             429,
-            format!("今日免费 Token 已用完（单设备每日约 {limit} Token）。请绑定自己的 API Key 继续使用。"),
+            format!("{}今日已用完，明日 00:00 自动为您续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
             "quota_exceeded",
         )),
     }

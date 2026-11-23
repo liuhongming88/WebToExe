@@ -1844,6 +1844,20 @@ async fn chat_stream_once(
                 completion_tokens: a_out,
             });
         }
+        // 【额度闭环】上游不回 usage（免费池 / 不实现 stream_options 的网关）时按字节估算。
+        // 不估算 → 账本永远 tokens=0，"成功任务写 tokens"这条 L6 验收永远过不了。
+        // 估算口径：4 字节/token（与 quota_core::estimate_prompt_tokens 同源）。
+        if usage.is_none() && !out.trim().is_empty() {
+            let prompt = crate::quota_core::estimate_prompt_tokens(body_text.len());
+            let completion = crate::quota_core::estimate_prompt_tokens(out.len());
+            usage = Some(crate::kernel::budget::Usage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+            });
+            diag(&format!(
+                "[usage] 上游未回 usage，按字节估算 prompt={prompt} completion={completion}"
+            ));
+        }
         // 断流兜底：已经收到闭合代码块就强行收工，交给调用方提取代码去编译
         if let Some(detail) = interrupted {
             if has_closed_code_block(&out) {
@@ -2642,6 +2656,15 @@ where
     // 账本只在"成功、预算触顶、放弃"三类写，所以常规报错任务永远不落账
     // ——「预算开着账本全空」的另一半根因就在这里。
     let cell = ledger_cell();
+    // 【Step 1 账本收口】"悬起不落账"兜底：任务一开始就先落一条 `running` 行，
+    // 再挂 15 分钟看门狗。这样即使进程崩溃 / 模型挂死，账本也不会空着——
+    // 一行 `running`（裸奔证据）+ 一行终态（正常收尾）；看门狗到点仍未终态则补 `aborted:watchdog_timeout`。
+    ledger_mark_running(&cell, requirement.trim(), root);
+    ledger_spawn_watchdog(
+        cell.clone(),
+        requirement.trim().to_string(),
+        root.to_path_buf(),
+    );
     let res = brain_protocol_build_inner(
         root,
         requirement,
@@ -3527,9 +3550,173 @@ fn ledger_note(
     }
 }
 
+/// 看门狗时长：任务超 15 分钟仍未终态 → 强制落 `aborted:watchdog_timeout`，防"悬起不落账"。
+const LEDGER_WATCHDOG_SECS: u64 = 15 * 60;
+
+/// 任务开始先落一条 `running` 行（不走 `LedgerCell`，不占"只落一次"的名额）。
+fn ledger_mark_running(cell: &LedgerCell, req: &str, root: &std::path::Path) {
+    let kcfg = crate::kernel::config::load();
+    let Some(path) = crate::kernel::config::ledger_path() else {
+        return;
+    };
+    let tier = {
+        let g = cell.lock().unwrap_or_else(|e| e.into_inner());
+        g.tier
+    };
+    record_kernel_ledger_at(&path, &kcfg, req, None, root, false, "running", tier);
+}
+
+/// 15 分钟看门狗：到点仍未终态就补一条 `aborted:watchdog_timeout`。
+fn ledger_spawn_watchdog(cell: LedgerCell, req: String, root: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(LEDGER_WATCHDOG_SECS));
+        let already = {
+            let g = cell.lock().unwrap_or_else(|e| e.into_inner());
+            g.written
+        };
+        if already {
+            return;
+        }
+        diag("[ledger] 看门狗触发：任务 15 分钟未终态，强制落 aborted:watchdog_timeout");
+        let kcfg = crate::kernel::config::load();
+        ledger_write(&cell, &kcfg, &req, &root, false, "aborted:watchdog_timeout");
+    });
+}
+
+/// 开发者模式的任务边界：前端 Agent Loop 驱动（每轮一次 IPC），后端无法直接看到"任务结束"，
+/// 所以按「活跃会话」归集：首次调用开一个会话（先落 running 行），
+/// 每轮累加估算 Token；空闲 `DEV_SESSION_IDLE_SECS` 仍无新调用 → 收尾落终态行。
+/// 这样开发者模式的真实长任务也会在 `ledger/tasks.jsonl` 留痕（tokens>0）。
+const DEV_SESSION_IDLE_SECS: u64 = 120;
+
+struct DevSession {
+    req: String,
+    root: std::path::PathBuf,
+    cell: LedgerCell,
+    tokens: std::sync::atomic::AtomicU64,
+    rounds: std::sync::atomic::AtomicU64,
+    last_ok: std::sync::atomic::AtomicBool,
+}
+
+static DEV_SESSION: OnceLock<Mutex<Option<Arc<DevSession>>>> = OnceLock::new();
+static DEV_SESSION_ACT: OnceLock<Mutex<u64>> = OnceLock::new();
+
+fn dev_session_slot() -> &'static Mutex<Option<Arc<DevSession>>> {
+    DEV_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn dev_activity_slot() -> &'static Mutex<u64> {
+    DEV_SESSION_ACT.get_or_init(|| Mutex::new(0))
+}
+
+fn dev_snapshot(s: &DevSession) -> crate::kernel::budget::BudgetSnapshot {
+    use std::sync::atomic::Ordering;
+    let tokens = s.tokens.load(Ordering::Relaxed);
+    crate::kernel::budget::BudgetSnapshot {
+        limits: crate::kernel::budget::BudgetLimits::default(),
+        spent: crate::kernel::budget::BudgetSpent {
+            tokens_in: tokens * 3 / 4,
+            tokens_out: tokens - tokens * 3 / 4,
+            rounds: s.rounds.load(Ordering::Relaxed) as u32,
+            wall_ms: 0,
+            cost_cents: 0,
+        },
+        ratio: 0.0,
+        exhausted: None,
+    }
+}
+
+fn dev_close_session(reason: &str) {
+    let slot = dev_session_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(s) = slot else { return };
+    use std::sync::atomic::Ordering;
+    let ok = s.last_ok.load(Ordering::Relaxed) && s.tokens.load(Ordering::Relaxed) > 0;
+    let snap = dev_snapshot(&s);
+    ledger_note(&s.cell, crate::route::complexity::ModelTier::Mid, Some(snap));
+    ledger_write(
+        &s.cell,
+        &crate::kernel::config::load(),
+        &s.req,
+        &s.root,
+        ok,
+        reason,
+    );
+}
+
+/// 记一轮开发者模式的模型调用（prompt/输出字节 → 估算 Token）。
+/// 首次调用开任务会话并落 `running` 行；空闲超时由看门狗收尾。
+pub fn dev_note_round(prompt_bytes: usize, out_bytes: usize, ok: bool) {
+    use std::sync::atomic::Ordering;
+    let now = unix_secs();
+    {
+        let mut act = dev_activity_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *act > 0 && now.saturating_sub(*act) > DEV_SESSION_IDLE_SECS {
+            drop(act);
+            dev_close_session("finished(idle)");
+        }
+        let mut act = dev_activity_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *act = now;
+    }
+    let mut slot = dev_session_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let root = std::env::var("APPDATA")
+            .map(|a| {
+                std::path::PathBuf::from(a)
+                    .join("WebToExeLhm")
+                    .join("dev-tasks")
+                    .join(format!("dev_{now}"))
+            })
+            .unwrap_or_else(|_| std::path::PathBuf::from("dev_task"));
+        let _ = std::fs::create_dir_all(&root);
+        let cell = ledger_cell();
+        ledger_mark_running(&cell, "[开发者模式] 任务进行中", &root);
+        *slot = Some(Arc::new(DevSession {
+            req: "[开发者模式] 任务进行中".to_string(),
+            root,
+            cell,
+            tokens: std::sync::atomic::AtomicU64::new(0),
+            rounds: std::sync::atomic::AtomicU64::new(0),
+            last_ok: std::sync::atomic::AtomicBool::new(false),
+        }));
+        // 空闲看门狗：只在本会话第一次创建时挂一次
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(DEV_SESSION_IDLE_SECS));
+            let now2 = unix_secs();
+            let act = *dev_activity_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if now2.saturating_sub(act) >= DEV_SESSION_IDLE_SECS {
+                dev_close_session("finished(idle)");
+            }
+        });
+    }
+    let Some(s) = slot.clone() else { return };
+    drop(slot);
+    let est = crate::quota_core::estimate_prompt_tokens(prompt_bytes)
+        + crate::quota_core::estimate_prompt_tokens(out_bytes);
+    s.tokens.fetch_add(est, Ordering::Relaxed);
+    s.rounds.fetch_add(1, Ordering::Relaxed);
+    s.last_ok.store(ok, Ordering::Relaxed);
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// 落一条账本；同一任务只落一次。写盘失败由 `record_kernel_ledger` 发 `kernel://error`。
-fn ledger_write(
-    cell: &LedgerCell,
+fn ledger_write(    cell: &LedgerCell,
     cfg: &crate::kernel::config::KernelConfig,
     req: &str,
     root: &std::path::Path,

@@ -128,6 +128,8 @@ impl QuotaWindow {
 pub struct Reservation {
     scope: String,
     tokens: u64,
+    /// 是否占用「平台每日赠送额度」父闸。自有 Key 渠道为 `false`（用户自己付费，不吃平台赠送）。
+    counts_device: bool,
 }
 
 impl Reservation {
@@ -136,6 +138,9 @@ impl Reservation {
     }
     pub fn tokens(&self) -> u64 {
         self.tokens
+    }
+    pub fn counts_device(&self) -> bool {
+        self.counts_device
     }
 }
 
@@ -514,6 +519,21 @@ impl QuotaCore {
 
     /// 请求前预留：设备父闸 + scope 子表，同一把锁内判定。
     pub fn reserve(&self, scope: &str, want: u64) -> Result<Reservation, QuotaErr> {
+        self.reserve_scoped(scope, want, true)
+    }
+
+    /// 自有 Key 渠道的预留：只校验自己的子表，**不占**平台每日赠送额度。
+    pub fn reserve_exempt(&self, scope: &str, want: u64) -> Result<Reservation, QuotaErr> {
+        self.reserve_scoped(scope, want, false)
+    }
+
+    /// `counts_device=true` 时匿名免费池/网关请求都要过设备父闸（架构师裁决 2）。
+    fn reserve_scoped(
+        &self,
+        scope: &str,
+        want: u64,
+        counts_device: bool,
+    ) -> Result<Reservation, QuotaErr> {
         let mut g = self.lock();
         g.roll();
         let want = want.clamp(1, MAX_RESERVE_PER_CALL);
@@ -531,19 +551,21 @@ impl QuotaCore {
             }
         }
         // 父闸：设备赠送额度（匿名池也占用它）
-        let dev_rem = g.remaining(DEVICE_SCOPE);
-        if dev_rem < want {
-            let resets = g.windows.get(DEVICE_SCOPE).map(|w| w.resets_at).unwrap_or(0);
-            return Err(QuotaErr::DeviceGiftExhausted { resets_at: resets });
+        if counts_device {
+            let dev_rem = g.remaining(DEVICE_SCOPE);
+            if dev_rem < want {
+                let resets = g.windows.get(DEVICE_SCOPE).map(|w| w.resets_at).unwrap_or(0);
+                return Err(QuotaErr::DeviceGiftExhausted { resets_at: resets });
+            }
+            g.add(DEVICE_SCOPE, want);
         }
-
-        g.add(DEVICE_SCOPE, want);
         if scope != DEVICE_SCOPE {
             g.add(scope, want);
         }
         Ok(Reservation {
             scope: scope.to_string(),
             tokens: want,
+            counts_device,
         })
     }
 
@@ -554,13 +576,17 @@ impl QuotaCore {
             let mut g = self.lock();
             if actual > res.tokens {
                 let extra = actual - res.tokens;
-                g.add(DEVICE_SCOPE, extra);
+                if res.counts_device {
+                    g.add(DEVICE_SCOPE, extra);
+                }
                 if res.scope != DEVICE_SCOPE {
                     g.add(&res.scope, extra);
                 }
             } else {
                 let back = res.tokens - actual;
-                g.sub(DEVICE_SCOPE, back);
+                if res.counts_device {
+                    g.sub(DEVICE_SCOPE, back);
+                }
                 if res.scope != DEVICE_SCOPE {
                     g.sub(&res.scope, back);
                 }
@@ -570,10 +596,12 @@ impl QuotaCore {
         if actual > 0 {
             let mut dev = Event::new("consume", DEVICE_SCOPE);
             dev.tokens = actual;
-            if res.scope == DEVICE_SCOPE {
+            if res.counts_device && res.scope == DEVICE_SCOPE {
                 self.append(&dev);
             } else {
-                self.append(&dev);
+                if res.counts_device {
+                    self.append(&dev);
+                }
                 dev.scope = res.scope.clone();
                 self.append(&dev);
             }
@@ -583,7 +611,9 @@ impl QuotaCore {
     /// 归还预留（请求失败/取消）。不写事件。
     pub fn release(&self, res: Reservation) {
         let mut g = self.lock();
-        g.sub(DEVICE_SCOPE, res.tokens);
+        if res.counts_device {
+            g.sub(DEVICE_SCOPE, res.tokens);
+        }
         if res.scope != DEVICE_SCOPE {
             g.sub(&res.scope, res.tokens);
         }
@@ -599,9 +629,23 @@ impl QuotaCore {
         }
     }
 
-    /// 全量窗口（设备层排最前）——前端额度面板数据源。
-    pub fn inventory(&self) -> Vec<QuotaWindow> {
+    /// 为"没有水位"的自有渠道开一个不限子窗口（limit=0 = 不限），已存在则不动。
+    pub fn open_unlimited_if_absent(&self, scope: &str, label: &str) {
         let mut g = self.lock();
+        if g.windows.contains_key(scope) {
+            return;
+        }
+        g.ensure_window(
+            scope,
+            label,
+            0,
+            WindowKind::Daily,
+            WindowSource::LocalEstimate,
+        );
+    }
+
+    /// 全量窗口（设备层排最前）——前端额度面板数据源。
+    pub fn inventory(&self) -> Vec<QuotaWindow> {        let mut g = self.lock();
         g.roll();
         let mut out: Vec<QuotaWindow> = g
             .windows
@@ -770,11 +814,11 @@ fn apply_event(inner: &mut Inner, ev: &Event) {
 
 static GLOBAL: OnceLock<Arc<QuotaCore>> = OnceLock::new();
 
-/// v2 灰度开关：`WTE_QUOTA_V2=1` 打开（默认关，P0 验收通过后调默认）。
+/// v2 开关：**默认开启**，`WTE_QUOTA_V2=0/false` 可一键回退旧路径（灰度已转正）。
 pub fn enabled() -> bool {
     std::env::var("WTE_QUOTA_V2")
-        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+        .map(|v| !(v.trim() == "0" || v.eq_ignore_ascii_case("false")))
+        .unwrap_or(true)
 }
 
 /// 本机账本路径（`%APPDATA%/WebToExeLhm/quota/windows.jsonl`）。
@@ -852,6 +896,31 @@ pub fn reserve_for(scope: &str, want: u64) -> Result<Option<Reservation>, QuotaE
     core.reserve(scope, want).map(Some)
 }
 
+/// 渠道级预留（`gateway/upstream.rs` 用）：一次搞定"该渠道有没有水位 + 该不该占设备父闸"。
+///
+/// - 内置匿名免费节点（ovh/kilo/pollinations）：boot 已立水位，`counts_device=true`；
+/// - 用户自有 Key 渠道：自动开一个「不限」子窗口（limit=0），`counts_device=false`
+///   —— 不占平台每日赠送额度（架构师裁决 2/3：只对官方白嫖池计入）。
+pub fn reserve_channel(
+    scope: &str,
+    label: &str,
+    want: u64,
+    counts_device: bool,
+) -> Result<Option<Reservation>, QuotaErr> {
+    if !enabled() {
+        return Ok(None);
+    }
+    let Some(core) = global() else {
+        return Ok(None);
+    };
+    core.open_unlimited_if_absent(scope, label);
+    if counts_device {
+        core.reserve(scope, want).map(Some)
+    } else {
+        core.reserve_exempt(scope, want).map(Some)
+    }
+}
+
 /// 结算（`None` 时什么都不做）。
 pub fn settle(res: Option<Reservation>, actual: Option<u64>) {
     if let (Some(core), Some(r)) = (global(), res) {
@@ -864,6 +933,59 @@ pub fn release(res: Option<Reservation>) {
     if let (Some(core), Some(r)) = (global(), res) {
         core.release(r);
     }
+}
+
+/// 流式响应的结算守卫：**流被客户端断开/进程提前退出也会结算**，
+/// 避免"SSE 还没读完就断了 → 预扣永远挂着"这种漏账。
+pub struct SettleGuard {
+    core: Arc<QuotaCore>,
+    res: Mutex<Option<Reservation>>,
+    counted: std::sync::atomic::AtomicU64,
+}
+
+impl SettleGuard {
+    /// 累加已流过的字节（按 4 字节/token 粗估）。
+    pub fn add_bytes(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let est = estimate_prompt_tokens(bytes);
+        self.counted
+            .fetch_add(est, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// 当前估算用量（诊断用）。
+    pub fn counted(&self) -> u64 {
+        self.counted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        let Some(res) = self
+            .res
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return;
+        };
+        let counted = self.counted.load(std::sync::atomic::Ordering::Relaxed);
+        if counted > 0 {
+            self.core.settle(res, Some(counted));
+        } else {
+            self.core.release(res);
+        }
+    }
+}
+
+/// 把预留挂到一个结算守卫上（v2 未启用/未 boot 时返回 `None`）。
+pub fn settle_guard(res: Reservation) -> Option<Arc<SettleGuard>> {
+    let core = global()?.clone();
+    Some(Arc::new(SettleGuard {
+        core,
+        res: Mutex::new(Some(res)),
+        counted: std::sync::atomic::AtomicU64::new(0),
+    }))
 }
 
 /// 免费节点 / 账号 scope 名。
@@ -1063,6 +1185,39 @@ mod tests {
             WindowSource::LocalEstimate,
         );
         assert_eq!(count(&path), 2, "限额调高应补一条 grant");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 自有 Key 渠道不吃「平台每日赠送额度」（架构师裁决 2/3）：只记自己的子表。
+    #[test]
+    fn exempt_scope_does_not_touch_device_gift() {
+        let dir = tmpdir();
+        let (c, _) = core_at(&dir);
+        c.open_unlimited_if_absent("provider:own-key", "自有 Key");
+        let r = c.reserve_exempt("provider:own-key", 5_000).unwrap();
+        assert!(!r.counts_device(), "自有 Key 必须不占父闸");
+        c.settle(r, Some(5_000));
+        assert_eq!(c.usage(DEVICE_SCOPE).0, 0, "自有 Key 不吃平台赠送额度");
+        assert_eq!(c.usage("provider:own-key").0, 5_000, "自有子表要记消耗");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 流式结算守卫：流被中途丢弃也必须结算（断流漏账的回归测试）。
+    #[test]
+    fn settle_guard_settles_even_when_stream_aborted() {
+        let dir = tmpdir();
+        let (c, _) = core_at(&dir);
+        let r = c.reserve(&provider_scope("ovh"), 5_000).unwrap();
+        let guard = SettleGuard {
+            core: c.clone(),
+            res: Mutex::new(Some(r)),
+            counted: std::sync::atomic::AtomicU64::new(0),
+        };
+        guard.add_bytes(400); // 400 B ≈ 100 token
+        assert_eq!(guard.counted(), 100);
+        drop(guard); // 模拟断流：Drop 负责结算
+        assert_eq!(c.usage(DEVICE_SCOPE).0, 100, "断流也必须结算实际用量");
+        assert_eq!(c.usage(&provider_scope("ovh")).0, 100);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

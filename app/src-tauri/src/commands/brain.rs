@@ -250,7 +250,11 @@ pub async fn dev_chat_with_tools(
     // 工具循环也走流式：模型的每一段输出实时回推到终端（dev-stream），
     // 前端早已监听该事件并合并成绿灯行，这里只需把 delta 发出去。
     let stream_handle = app.clone();
-    brain::chat_with_tools_dev(
+    // 账本口径：开发者模式每轮 IPC 都算一次真实模型调用（prompt 字节 → Token 估算）
+    let prompt_bytes = serde_json::to_string(&messages)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let res = brain::chat_with_tools_dev(
         messages,
         tools,
         max_tokens.unwrap_or(8192),
@@ -265,7 +269,19 @@ pub async fn dev_chat_with_tools(
             );
         },
     )
-    .await
+    .await;
+    match &res {
+        Ok(o) => {
+            let out_bytes = o.content.len()
+                + o.tool_calls
+                    .iter()
+                    .map(|c| c.arguments.len())
+                    .sum::<usize>();
+            brain::dev_note_round(prompt_bytes, out_bytes, o.ok);
+        }
+        Err(_) => brain::dev_note_round(prompt_bytes, 0, false),
+    }
+    res
 }
 
 /// 🚀 开发者模式直连外脑网关：用顶层网关配置（Base URL / Model / Key）生成代码，
@@ -289,7 +305,8 @@ pub async fn dev_generate_code(
     let mut on_warn = move |text: &str| {
         let _ = warn_handle.emit("dev-warn", serde_json::json!({ "text": text }));
     };
-    brain::generate_dev_code(
+    let prompt_bytes = requirement.len();
+    let res = brain::generate_dev_code(
         &requirement,
         &language,
         stage.as_deref(),
@@ -306,7 +323,15 @@ pub async fn dev_generate_code(
         },
         &mut on_warn,
     )
-    .await
+    .await;
+    match &res {
+        Ok(o) => {
+            let out_bytes = o.code.len() + o.text.as_ref().map(|t| t.len()).unwrap_or(0);
+            brain::dev_note_round(prompt_bytes, out_bytes, o.ok);
+        }
+        Err(_) => brain::dev_note_round(prompt_bytes, 0, false),
+    }
+    res
 }
 
 /// 自动路由：读取 model_stats.json 计算得分 → 选站点 → 可选由副大脑改写 Prompt。
