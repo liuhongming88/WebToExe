@@ -828,6 +828,49 @@ static LAST_SCAN_UNIX: AtomicU64 = AtomicU64::new(0);
 pub const CLAIM_COOLDOWN_SECS: u64 = 12 * 3600;
 static LAST_CLAIM_UNIX: AtomicU64 = AtomicU64::new(0);
 
+/// 限流时间戳落盘（重启不重置，真正「每 12 小时 1 次」跨会话生效）。
+///
+/// 为什么落盘：`LAST_SCAN_UNIX` / `LAST_CLAIM_UNIX` 若只留进程内，应用重启即清零，
+/// 12 小时冷却被绕过——白嫖防滥用形同虚设。落盘后无论重启与否都按真实墙钟计时。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct CruiseLimits {
+    last_scan_unix: u64,
+    last_claim_unix: u64,
+}
+
+static LIMITS_LOADED: std::sync::Once = std::sync::Once::new();
+
+fn last_limits_path() -> std::path::PathBuf {
+    crate::toolchain::manager::app_data_root().join("cruise_limits.json")
+}
+
+fn load_limits() -> Option<CruiseLimits> {
+    let raw = std::fs::read_to_string(last_limits_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_limits(l: &CruiseLimits) {
+    let _ = (|| -> std::io::Result<()> {
+        let dir = crate::toolchain::manager::app_data_root();
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join("cruise_limits.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(l).unwrap_or_default())?;
+        std::fs::rename(&tmp, last_limits_path())?;
+        Ok(())
+    })();
+}
+
+/// 首次访问时从磁盘加载限流时间戳（幂等，只执行一次）。
+fn ensure_limits_loaded() {
+    LIMITS_LOADED.call_once(|| {
+        if let Some(l) = load_limits() {
+            LAST_SCAN_UNIX.store(l.last_scan_unix, Ordering::Relaxed);
+            LAST_CLAIM_UNIX.store(l.last_claim_unix, Ordering::Relaxed);
+        }
+    });
+}
+
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -837,28 +880,44 @@ fn now_unix() -> u64 {
 
 /// 手动「立即扫描」是否允许（5 分钟节流；force=true 绕过）。
 pub fn scan_eligible(force: bool) -> bool {
+    ensure_limits_loaded();
     if force {
         return true;
     }
     now_unix().saturating_sub(LAST_SCAN_UNIX.load(Ordering::Relaxed)) >= 300
 }
 pub fn mark_scan_started() {
-    LAST_SCAN_UNIX.store(now_unix(), Ordering::Relaxed);
+    ensure_limits_loaded();
+    let t = now_unix();
+    LAST_SCAN_UNIX.store(t, Ordering::Relaxed);
+    save_limits(&CruiseLimits {
+        last_scan_unix: t,
+        last_claim_unix: LAST_CLAIM_UNIX.load(Ordering::Relaxed),
+    });
 }
 pub fn seconds_since_last_scan() -> u64 {
+    ensure_limits_loaded();
     now_unix().saturating_sub(LAST_SCAN_UNIX.load(Ordering::Relaxed))
 }
 /// L7 防线二 · autoClaim 是否允许（12 小时冷却；force=true 绕过，供用户手动触发）。
 pub fn claim_eligible(force: bool) -> bool {
+    ensure_limits_loaded();
     if force {
         return true;
     }
     now_unix().saturating_sub(LAST_CLAIM_UNIX.load(Ordering::Relaxed)) >= CLAIM_COOLDOWN_SECS
 }
 pub fn mark_claim_started() {
-    LAST_CLAIM_UNIX.store(now_unix(), Ordering::Relaxed);
+    ensure_limits_loaded();
+    let t = now_unix();
+    LAST_CLAIM_UNIX.store(t, Ordering::Relaxed);
+    save_limits(&CruiseLimits {
+        last_scan_unix: LAST_SCAN_UNIX.load(Ordering::Relaxed),
+        last_claim_unix: t,
+    });
 }
 pub fn seconds_since_last_claim() -> u64 {
+    ensure_limits_loaded();
     now_unix().saturating_sub(LAST_CLAIM_UNIX.load(Ordering::Relaxed))
 }
 /// 已验证并入池的发现池节点数。
