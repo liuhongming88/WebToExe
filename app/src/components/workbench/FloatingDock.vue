@@ -961,9 +961,11 @@ onUnmounted(() => {
 .vl-dot { width: 8px; height: 8px; border-radius: 50%; background: #ff6b6b; flex-shrink: 0; animation: dk-pulse 1.1s infinite; }
 .vl-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* —— 技能选择弹层（居中，不再贴着坞按钮被裁）—— */
-.skill-picker {
-  width: min(372px, calc(84vw / var(--ui-scale, 1)));
+/* —— 技能选择弹层（居中，不再贴着坞按钮被裁）——
+   注意必须用 .skill-card.skill-picker 双重类：.skill-card 在后面定义，单类会把它
+   的 720px 宽度重新盖回来（上一版就是这样"改了没变"）。 */
+.skill-card.skill-picker {
+  width: min(480px, calc(84vw / var(--ui-scale, 1)));
   max-height: calc(76vh / var(--ui-scale, 1));
 }
 .sp-hint { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
