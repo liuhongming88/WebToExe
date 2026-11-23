@@ -254,6 +254,8 @@ pub async fn dev_chat_with_tools(
     let prompt_bytes = serde_json::to_string(&messages)
         .map(|s| s.len())
         .unwrap_or(0);
+    // 任务起点就开账：running 行不等模型返回（长任务期间账本不能是空的）
+    brain::dev_open_task();
     let res = brain::chat_with_tools_dev(
         messages,
         tools,
@@ -306,6 +308,8 @@ pub async fn dev_generate_code(
         let _ = warn_handle.emit("dev-warn", serde_json::json!({ "text": text }));
     };
     let prompt_bytes = requirement.len();
+    // 任务起点就开账：running 行不等模型返回（单发长生成期间账本不能是空的）
+    brain::dev_open_task();
     let res = brain::generate_dev_code(
         &requirement,
         &language,

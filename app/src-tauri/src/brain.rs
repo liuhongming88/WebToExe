@@ -3663,61 +3663,84 @@ fn dev_close_session(reason: &str) {
     );
 }
 
+/// 任务一开始就开账（不等首轮模型返回）：保证 `running` 行立刻可见。
+/// 开发者模式的任务由前端驱动，后端只能靠"第一次调用"判定起点，所以入口就要敲这一下。
+pub fn dev_open_task() {
+    let _ = ensure_dev_session();
+}
+
+/// 确保当前有一个活跃的开发者模式任务会话（没有就开 + 挂空闲看门狗）。
+fn ensure_dev_session() -> Option<Arc<DevSession>> {
+    let mut slot = dev_session_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return slot.clone();
+    }
+    let now = unix_secs();
+    let root = std::env::var("APPDATA")
+        .map(|a| {
+            std::path::PathBuf::from(a)
+                .join("WebToExeLhm")
+                .join("dev-tasks")
+                .join(format!("dev_{now}"))
+        })
+        .unwrap_or_else(|_| std::path::PathBuf::from("dev_task"));
+    let _ = std::fs::create_dir_all(&root);
+    let cell = ledger_cell();
+    ledger_mark_running(&cell, "[开发者模式] 任务进行中", &root);
+    *slot = Some(Arc::new(DevSession {
+        req: "[开发者模式] 任务进行中".to_string(),
+        root,
+        cell,
+        tokens: std::sync::atomic::AtomicU64::new(0),
+        rounds: std::sync::atomic::AtomicU64::new(0),
+        last_ok: std::sync::atomic::AtomicBool::new(false),
+    }));
+    let s = slot.clone();
+    drop(slot);
+    *dev_activity_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = now;
+    // 空闲看门狗：只在本会话第一次创建时挂一次；循环检查，避免"检查一次就退出"漏收尾
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(DEV_SESSION_IDLE_SECS));
+        let open = dev_session_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !open {
+            return;
+        }
+        let now2 = unix_secs();
+        let act = *dev_activity_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if now2.saturating_sub(act) >= DEV_SESSION_IDLE_SECS {
+            dev_close_session("finished(idle)");
+        }
+    });
+    s
+}
+
 /// 记一轮开发者模式的模型调用（prompt/输出字节 → 估算 Token）。
 /// 首次调用开任务会话并落 `running` 行；空闲超时由看门狗收尾。
 pub fn dev_note_round(prompt_bytes: usize, out_bytes: usize, ok: bool) {
     use std::sync::atomic::Ordering;
     let now = unix_secs();
-    {
-        let mut act = dev_activity_slot()
+    let stale = {
+        let act = *dev_activity_slot()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if *act > 0 && now.saturating_sub(*act) > DEV_SESSION_IDLE_SECS {
-            drop(act);
-            dev_close_session("finished(idle)");
-        }
-        let mut act = dev_activity_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *act = now;
+        act > 0 && now.saturating_sub(act) > DEV_SESSION_IDLE_SECS
+    };
+    if stale {
+        dev_close_session("finished(idle)");
     }
-    let mut slot = dev_session_slot()
+    *dev_activity_slot()
         .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let root = std::env::var("APPDATA")
-            .map(|a| {
-                std::path::PathBuf::from(a)
-                    .join("WebToExeLhm")
-                    .join("dev-tasks")
-                    .join(format!("dev_{now}"))
-            })
-            .unwrap_or_else(|_| std::path::PathBuf::from("dev_task"));
-        let _ = std::fs::create_dir_all(&root);
-        let cell = ledger_cell();
-        ledger_mark_running(&cell, "[开发者模式] 任务进行中", &root);
-        *slot = Some(Arc::new(DevSession {
-            req: "[开发者模式] 任务进行中".to_string(),
-            root,
-            cell,
-            tokens: std::sync::atomic::AtomicU64::new(0),
-            rounds: std::sync::atomic::AtomicU64::new(0),
-            last_ok: std::sync::atomic::AtomicBool::new(false),
-        }));
-        // 空闲看门狗：只在本会话第一次创建时挂一次
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(DEV_SESSION_IDLE_SECS));
-            let now2 = unix_secs();
-            let act = *dev_activity_slot()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if now2.saturating_sub(act) >= DEV_SESSION_IDLE_SECS {
-                dev_close_session("finished(idle)");
-            }
-        });
-    }
-    let Some(s) = slot.clone() else { return };
-    drop(slot);
+        .unwrap_or_else(|e| e.into_inner()) = now;
+    let Some(s) = ensure_dev_session() else { return };
     let est = crate::quota_core::estimate_prompt_tokens(prompt_bytes)
         + crate::quota_core::estimate_prompt_tokens(out_bytes);
     s.tokens.fetch_add(est, Ordering::Relaxed);
@@ -3733,7 +3756,8 @@ fn unix_secs() -> u64 {
 }
 
 /// 落一条账本；同一任务只落一次。写盘失败由 `record_kernel_ledger` 发 `kernel://error`。
-fn ledger_write(    cell: &LedgerCell,
+fn ledger_write(
+    cell: &LedgerCell,
     cfg: &crate::kernel::config::KernelConfig,
     req: &str,
     root: &std::path::Path,
