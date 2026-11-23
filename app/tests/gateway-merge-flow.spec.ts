@@ -31,6 +31,7 @@ import ProviderPoolBlock from "../src/components/hub/ProviderPoolBlock.vue";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const SETTINGS = "../src/views/SettingsView.vue";
+const MODELS = "../src/components/settings/ModelsPanel.vue";
 const HUB = "../src/components/ExtensionHub.vue";
 
 function mountHub() {
@@ -49,7 +50,9 @@ beforeEach(() => {
 describe("设置页 · 只保留统一网关", () => {
   it("模型源面板已迁出设置页，统一网关面板在位", () => {
     const src = read(SETTINGS);
-    expect(src).toContain("ModelGatewayPanel");
+    const models = read(MODELS);
+    // 设置页只负责容器；统一网关面板已下沉到「模型与 API」分页组件
+    expect(models).toContain("ModelGatewayPanel");
     expect(src).not.toContain("GatewaySourcesPanel");
     // 旧「我的模型源」独立区块入口不应再出现在设置页代码里
     expect(src).not.toContain('panel: "gateway-sources"');
@@ -63,7 +66,7 @@ describe("设置页 · 只保留统一网关", () => {
   });
 
   it("副脑开关只改 enabled：先读最新配置再合并保存，不重写通道", () => {
-    const src = read(SETTINGS);
+    const src = read(MODELS);
     const at = src.indexOf("async function toggleRepair");
     expect(at).toBeGreaterThan(-1);
     const body = src.slice(at, at + 700);
