@@ -861,8 +861,13 @@ function chooseMention(m: EmployeeMeta) {
 }
 
 /* —— 输入框左侧两颗入口的动作（＋ 添加 / 🛡 权限）—— */
-async function onAdd(kind: "dir" | "file" | "image") {
+async function onAdd(kind: "new" | "dir" | "file" | "image") {
   addMenuOpen.value = false;
+  // 新建项目：交回 MainLayout（它持有 NewProjectPopover 与项目切换逻辑）
+  if (kind === "new") {
+    window.dispatchEvent(new CustomEvent("wte:new-project"));
+    return;
+  }
   if (kind === "dir") await pickAnalysisDir();
   else if (kind === "file") await pickAnalysisFile();
   else await pickAnalysisImage();
@@ -1066,7 +1071,7 @@ onUnmounted(() => {
               <button
                 class="icon plus"
                 :class="{ open: addMenuOpen }"
-                title="添加：打开目录 / 打开文件 / 选择图片"
+                title="添加：新建项目 / 打开目录 / 打开文件 / 选择图片"
                 aria-label="添加"
                 @click.stop="addMenuOpen = !addMenuOpen; permMenuOpen = false"
               >
@@ -1074,6 +1079,7 @@ onUnmounted(() => {
               </button>
               <div v-if="addMenuOpen" class="mini-pop">
                 <div class="mini-head">添加本次操作目标</div>
+                <button class="mini-item" @click.stop="onAdd('new')">➕ 新建项目</button>
                 <button class="mini-item" @click.stop="onAdd('dir')">📂 打开目录</button>
                 <button class="mini-item" @click.stop="onAdd('file')">📄 打开文件</button>
                 <button class="mini-item" @click.stop="onAdd('image')">🖼️ 选择图片</button>

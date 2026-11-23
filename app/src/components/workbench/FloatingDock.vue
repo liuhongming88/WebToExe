@@ -723,7 +723,7 @@ onUnmounted(() => {
           </button>
         </template>
         <div class="dk-pop-sep"></div>
-        <button class="dk-pop-item" @click="pickAndUpload">🖼️ 选择图片上传</button>
+        <button class="dk-pop-item" @click="pickAndUpload">🖼️ 图生代码</button>
         <button class="dk-pop-item" @click="openCraft">📐 像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
         <div class="dk-pop-sep"></div>

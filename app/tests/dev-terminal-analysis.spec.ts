@@ -57,10 +57,11 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.dispatch.mockClear();
   });
 
-  it("＋ 菜单只提供目录/文件分析入口，不再出现项目切换", async () => {
+  it("＋ 菜单置顶新建项目，并提供目录/文件分析入口", async () => {
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
     const text = wrapper.text();
+    expect(text).toContain("新建项目");
     expect(text).toContain("打开目录");
     expect(text).toContain("打开文件");
     expect(text).not.toContain("项目：");
@@ -70,7 +71,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper, project } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".mini-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[1].trigger("click");
     await flushPromises();
 
     expect(wrapper.find(".ctx-pill").exists()).toBe(true);
@@ -85,7 +86,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo/src/main.cpp");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".mini-item")[1].trigger("click");
+    await wrapper.findAll(".mini-item")[2].trigger("click");
     await flushPromises();
 
     expect(wrapper.find(".ctx-name").text()).toBe("main.cpp");
@@ -98,7 +99,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".mini-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[1].trigger("click");
     await flushPromises();
 
     await wrapper.find(".ctx-run").trigger("click");
@@ -116,7 +117,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".mini-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[1].trigger("click");
     await flushPromises();
 
     await wrapper.find("textarea").setValue("帮我梳理这个项目的架构");
@@ -132,7 +133,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".mini-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[1].trigger("click");
     await flushPromises();
 
     await wrapper.find(".ctx-x").trigger("click");

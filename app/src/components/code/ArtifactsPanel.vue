@@ -10,6 +10,7 @@ import { useArtifactsStore } from "../../stores/artifacts";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
+import { useLayoutStore } from "../../stores/layout";
 import { useTaskStore } from "../../stores/taskStore";
 import { useWebchatStore } from "../../stores/webchat";
 import { useFilePreviewStore } from "../../stores/filePreview";
@@ -29,12 +30,30 @@ function modeLogo(mode?: string): string {
 const build = useBuildStore();
 const log = useLogStore();
 const project = useProjectStore();
+const layout = useLayoutStore();
 const taskStore = useTaskStore();
 const webchat = useWebchatStore();
 
 const artifactsStore = useArtifactsStore();
 /** 产物列表：单一数据源在 artifactsStore（Pinia），构建完成/主脑 done 后由 store 刷新 */
 const artifacts = computed(() => artifactsStore.list);
+/** 面板内折叠（只收列表，标题栏常驻） */
+const collapsed = ref(false);
+/** 产物范围：「当前」只看本项目（默认）/「全部」含最近编译过的项目 */
+const scope = ref<"current" | "all">("current");
+
+/** 路径比较：忽略大小写、长路径前缀与尾部斜杠 */
+function normPath(p?: string): string {
+  return String(p || "").replace(/^\\\\\?\\/, "").replace(/[\\/]+$/, "").toLowerCase();
+}
+
+/** 按范围过滤后的产物列表 */
+const shown = computed(() => {
+  if (scope.value === "all") return artifacts.value;
+  const root = normPath(project.root ?? "");
+  if (!root) return artifacts.value;
+  return artifacts.value.filter((a) => normPath(a.root) === root);
+});
 const installing = ref("");
 /** ADB 环境引导弹窗：点「一键安装」但未检测到 adb 时弹出 */
 const adbGuideOpen = ref(false);
@@ -292,14 +311,47 @@ onMounted(() => {
 
 <template>
   <div class="panel">
-    <div class="artifacts">
-      <div
-        v-for="a in artifacts"
-        :key="a.path"
-        class="art"
-        @mouseenter="onArtHover(a, $event)"
-        @mouseleave="onArtLeave(a)"
-      >
+    <!-- 隐藏态：只留一条恢复入口（隐藏不会把面板彻底移除，否则没地方点回来） -->
+    <button v-if="!layout.showArtifacts" class="art-restore" @click="layout.showArtifacts = true">
+      📦 构建产物 · 展开
+    </button>
+    <template v-else>
+      <!-- 标题栏：折叠/展开、范围切换（当前项目 / 全部项目）、隐藏 -->
+      <div class="art-head">
+        <button
+          class="ah-title"
+          :title="collapsed ? '展开产物列表' : '折叠产物列表'"
+          @click="collapsed = !collapsed"
+        >
+          <span class="ah-caret">{{ collapsed ? "▸" : "▾" }}</span>
+          <span class="ah-ico">📦</span>
+          <span class="ah-txt">构建产物</span>
+          <span class="ah-count">{{ shown.length }}</span>
+        </button>
+        <div class="ah-tools">
+          <button
+            class="ah-btn"
+            :class="{ on: scope === 'all' }"
+            :title="scope === 'all' ? '显示全部项目（含最近编译过的）' : '只看当前项目的产物'"
+            @click="scope = scope === 'all' ? 'current' : 'all'"
+          >
+            {{ scope === "all" ? "全部" : "当前" }}
+          </button>
+          <button class="ah-btn" title="隐藏产物列表" @click="layout.showArtifacts = false">✕</button>
+        </div>
+      </div>
+
+      <div v-show="!collapsed" class="artifacts">
+        <div v-if="!shown.length" class="empty">
+          {{ scope === "all" ? "还没有构建产物" : "当前项目还没有构建产物" }}
+        </div>
+        <div
+          v-for="a in shown"
+          :key="a.path"
+          class="art"
+          @mouseenter="onArtHover(a, $event)"
+          @mouseleave="onArtLeave(a)"
+        >
         <img class="art-logo" :src="modeLogo(a.mode)" alt="" :title="`${a.mode === 'kid' ? '儿童模式' : a.mode === 'dev' ? '开发者模式' : '专业模式'}产物`" />
         <span class="art-name" :title="a.path">{{ displayName(a) }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
@@ -327,7 +379,8 @@ onMounted(() => {
           <button class="icon-btn del" title="删除这个产物" @click="deleteArtifact(a)">🗑</button>
         </div>
       </div>
-    </div>
+      </div>
+    </template>
 
     <!-- 图片产物悬停缩略图：固定定位，避免被左栏滚动容器裁切 -->
     <img
@@ -412,6 +465,37 @@ onMounted(() => {
 
 <style scoped>
 .panel { flex: 1; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; }
+/* 标题栏：左侧折叠 + 计数，右侧范围切换（当前/全部）+ 隐藏 */
+.art-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; border-bottom: 1px solid var(--border-color); flex-shrink: 0;
+}
+.ah-title {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  padding: 2px 4px; border: none; background: transparent;
+  color: var(--text-main); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.ah-title:hover { color: var(--accent); }
+.ah-caret { font-size: 10px; color: var(--text-muted); }
+.ah-count {
+  padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 15px;
+  color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border-color);
+}
+.ah-tools { margin-left: auto; display: flex; gap: 4px; }
+.ah-btn {
+  padding: 2px 7px; border-radius: 6px; cursor: pointer;
+  font-size: 10.5px; line-height: 15px;
+  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-muted);
+}
+.ah-btn:hover { border-color: var(--accent); color: var(--accent); }
+.ah-btn.on { border-color: var(--accent); color: #fff; background: var(--accent); }
+/* 隐藏态：左栏只留一条恢复入口 */
+.art-restore {
+  margin: 8px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  text-align: left; font-family: inherit; font-size: 12px;
+  border: 1px dashed var(--border-color); background: transparent; color: var(--text-muted);
+}
+.art-restore:hover { border-color: var(--accent); color: var(--accent); }
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;

@@ -4,7 +4,8 @@ import { defineStore } from "pinia";
 
 const LS_CODE = "webtoexe.layout.showCode";
 const LS_LOG = "webtoexe.layout.showLog";
-const LS_ARTIFACTS = "webtoexe.layout.showArtifacts";
+// v2：产物列表面板改为默认可显隐（左栏唯一的常驻板块），升 key 让旧的隐式 "0" 失效一次
+const LS_ARTIFACTS = "webtoexe.layout.showArtifacts.v2";
 // 新手引导是否已完成（"1"=已登录完成，与 OnboardingOverlay 旧 key 保持一致）
 const LS_ONBOARD_DONE = "webtoexe.has_logged_in";
 // v2：默认高度改为「窗口高 30%」（专业模式 70/30 布局），升 key 让旧值（240px）失效一次
@@ -45,8 +46,8 @@ export const useLayoutStore = defineStore("layout", {
       showCode: blankRight ? true : codeOn,
       /** 是否显示执行日志（默认开，占下半区一半高度） */
       showLog: blankRight ? true : logOn,
-      /** 是否显示构建产物（默认关，开启后与代码预览上下分屏） */
-      showArtifacts: readBool(LS_ARTIFACTS, false),
+      /** 是否显示构建产物（左栏产物列表；默认开，可折叠/隐藏） */
+      showArtifacts: readBool(LS_ARTIFACTS, true),
       /**
        * 主脑面板展开模式（默认不展开）：
        * 0=思考轨迹+任务文本框都隐藏；1=只展开思考轨迹；2=只展开任务文本框；3=同时展开。

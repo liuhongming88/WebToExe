@@ -20,6 +20,7 @@ import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionHub from "../ExtensionHub.vue";
 import TitleBar from "./TitleBar.vue";
 import NewProjectPopover from "./NewProjectPopover.vue";
+import ProjectListPopover from "./ProjectListPopover.vue";
 import FeatureGuide from "../common/FeatureGuide.vue";
 import OnboardingOverlay from "../common/OnboardingOverlay.vue";
 import ToastHost from "../common/ToastHost.vue";
@@ -163,6 +164,8 @@ watch(
 );
 // 新建项目面板显隐（从按钮上方展开；window.prompt 会弹在窗口中央被原生网页盖住）
 const showNewProject = ref(false);
+// 项目列表面板显隐（左栏底部「项目列表」按钮；单击展开详情，双击切换）
+const showProjectList = ref(false);
 const newProjBtn = ref<HTMLElement | null>(null);
 // 功能引导：首次启动（已登录且没看过）自动弹一次；之后从控制坞「更多」或设置页进入
 const LS_GUIDE_SEEN = "webtoexe.feature_guide.seen";
@@ -1020,6 +1023,16 @@ function toggleMic() {
 
 onBeforeUnmount(() => stopMic());
 
+/** 「项目列表」面板里点「新建项目」：先收列表，再开新建面板 */
+function openNewProjectPanel() {
+  showProjectList.value = false;
+  showNewProject.value = true;
+}
+/** 开发者终端「＋ → 新建项目」请求（DevTerminal 用 CustomEvent 交给持面板的 MainLayout） */
+function onNewProjectRequest() {
+  openNewProjectPanel();
+}
+
 /**
  * 新建项目（RAE 规范）：由「新建项目」按钮上方展开的面板提交，
  * 创建成功立即切换项目上下文、刷新代码预览与产物面板。
@@ -1283,6 +1296,8 @@ function watchComposerBand() {
 onMounted(() => {
   // 聊天气泡只订阅一次网页桥接事件
   void chat.hook();
+  // 开发者终端「＋ → 新建项目」跨组件请求：DevTerminal 只 dispatch，这里统一开面板
+  window.addEventListener("wte:new-project", onNewProjectRequest);
   // 重启后接回上次项目（workspace.json 落盘 → 启动读回，记忆不再断链）
   void project.restore();
   // 折叠状态变化自动落盘（重启后保持用户的布局习惯）
@@ -1353,6 +1368,7 @@ watch(
 
 // 拖拽监听器在组件卸载时解绑（避免内存泄漏 & 重复注册）
 onBeforeUnmount(() => {
+  window.removeEventListener("wte:new-project", onNewProjectRequest);
   splashRO?.disconnect();
   splashRO = null;
   if (dragDropUnlisten) {
@@ -1407,19 +1423,19 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 贴底工具组（margin-top: auto 自动推到底部）：
-             新建项目（未创建项目时先选目录再写代码）放在最上面一个 -->
+             项目列表（当前 + 已编译项目，点开可切换/新建）放在最上面一个 -->
         <div class="rail-bottom">
           <button
             ref="newProjBtn"
             class="rail-btn new"
             :class="{ active: !!project.root }"
-            :title="project.root ? project.root : '选择工作目录，开始生成代码'"
-            @click="showNewProject = !showNewProject"
+            :title="project.root ? `项目列表（当前：${project.root}）` : '项目列表：新建或切换项目'"
+            @click="showProjectList = !showProjectList; showNewProject = false"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
               <path d="M12 5v14M5 12h14" />
             </svg>
-            <span class="txt">{{ project.root ? "切换项目" : "新建项目" }}</span>
+            <span class="txt">项目列表</span>
           </button>          <button
             class="rail-btn"
             :class="{ active: layout.showCode }"
@@ -1696,6 +1712,13 @@ onBeforeUnmount(() => {
     <EnvDeployModal />
     <ClarifyModal />
     <SkillDiscoverModal />
+    <!-- 项目列表面板：从左栏「项目列表」按钮上方展开（当前项目 + 最近/已编译项目） -->
+    <ProjectListPopover
+      :visible="showProjectList"
+      :anchor-el="newProjBtn"
+      @update:visible="showProjectList = $event"
+      @new-project="openNewProjectPanel"
+    />
     <!-- 新建项目面板：从左侧栏按钮上方展开（替代被网页遮挡的 window.prompt） -->
     <NewProjectPopover
       :visible="showNewProject"
