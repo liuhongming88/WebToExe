@@ -7,6 +7,7 @@ import {
   runIntentTaskset,
   validateIntentCaseset,
   INTENT_CASES,
+  INTENT_CASESET_VERSION,
 } from "../src/utils/intentTaskset";
 
 describe("意图考卷自检", () => {
@@ -16,7 +17,7 @@ describe("意图考卷自检", () => {
 
   it("指纹稳定：同一份考卷永远同一 hash", () => {
     expect(intentCaseSetHash()).toBe(intentCaseSetHash());
-    expect(intentCaseSetHash().startsWith("v1:")).toBe(true);
+    expect(intentCaseSetHash().startsWith(`${INTENT_CASESET_VERSION}:`)).toBe(true);
   });
 });
 

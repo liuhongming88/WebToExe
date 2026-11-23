@@ -96,10 +96,63 @@ const CPP_NAME_RE = /c\+\+|(?<![a-z])cpp(?![a-z])|win\s*32/i;
 /** Python 语言名：与 C++ 同级，同样优先于任何视觉词 */
 const PY_NAME_RE = /\bpython\b|\.py\b|pyinstaller/i;
 /** 原生倾向词（第二优先级）：没点名语言时，控制台 / 黑框 / console 仍视为原生交付 */
-const NATIVE_HINT_RE = /控制台|\bconsole\b|黑框|原生/i;
+const NATIVE_HINT_RE =
+  /控制台|\bconsole\b|黑框|原生|(?<![a-z])exe(?![a-z])|可执行文件|双击运行|桌面程序|桌面应用/i;
 /** 明确要求网页/移动端交付的词（第三优先级：只在完全没提 C++/Python 时生效） */
 const WEB_HARD_RE =
-  /(?<![a-z])h5(?![a-z])|网页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|数据大屏|可视化|看板|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
+  /(?<![a-z])h5(?![a-z])|网页|web\s*app|webapp|前端|小游戏|安卓|apk|webview|打地鼠|大屏|可视化|看板|dashboard|架构图|流程图|时序图|关系图|依赖图|调用图|原理图|交互式图/i;
+
+/**
+ * 否定式网页提及：「不是要网页 / 别做 H5 / 不用 web」是在**排除**网页，不能当成 H5 信号。
+ * 实测缺口：「不是要网页，我要能双击运行的 exe」被 网页 二字带偏成 html/dashboard。
+ * 做法：判定前把这些否定片段抹掉，再跑原有的语言词 > 视觉词分层。
+ */
+const NEGATED_WEB_RE =
+  /(不(?:是|要|做|用|想|需要)|别|无需|不用|不需要)[^，,。；;！？\n]{0,6}(?:网页|网站|web\s*app|webapp|h5|html|前端)/gi;
+
+function stripNegatedWebHints(text: string): string {
+  return String(text || "").replace(NEGATED_WEB_RE, " ");
+}
+
+/**
+ * 否定消解（长尾语义 P0-4）：
+ * 把「不是不要网页」「说反了，就要 H5」「不要用 C++，改用 Python」「Don't use C++; use Python instead」
+ * 这类反讽 / 自我纠正 / 改换句式还原成真实意图，避免把否定词后面那个词当成主角。
+ * 只做可解释的文本层归约，不引入模型调用。
+ */
+function resolveNegatedLanguage(text: string): string {
+  let t = String(text || "");
+  // ① 双重否定 → 肯定：「不是不要网页」= 要网页
+  t = t.replace(/不是不要|并非不要|不是不想要|不是不想做|不是不想|不是不能/g, "要");
+  // ② 自指纠正：「不要网页这句话我说反了，就要 H5」→ 以「就要 H5」为准
+  if (/说反了|讲反了|说错了/.test(t)) {
+    const m = /(?:就要|要|改用|换成|改成)\s*(.+)$/.exec(t);
+    if (m) t = m[1].trim();
+  }
+  // ③ 显式改换：「不要用 C++，改用 Python」→ 以改换后的子句为准
+  const sw = /改用|改成|换成|换为/.exec(t);
+  if (sw) t = t.slice(sw.index + sw[0].length).trim();
+  // ④ 否定当前语言/形态：删除被否定的提及，让真正点名的语言生效
+  t = t.replace(
+    /(?:不要|别|不用|不需要|不想|无需)\s*(?:用|写|做|要|搞)?\s*(?:c\+\+|cpp|python|java|html|h5|网页|网站|web\s*app|webapp|前端|exe)/gi,
+    " ",
+  );
+  t = t.replace(
+    /\b(?:don'?t|do\s+not|not)\s+(?:use|write|build|make)\s+(?:(?:c\+\+|cpp|python|java|html|h5)|website|web|exe)/gi,
+    " ",
+  );
+  return t;
+}
+
+/** 只说了交付形态、没有任何内容对象：「做个网页」「来个网站」。
+ *  信息量不足以直接开工（做什么内容？给谁用？），应触发澄清而不是按 90 分硬猜。 */
+const BARE_DELIVERY_RE =
+  /^(帮我|请|麻烦|给我|我要|我想|需要你)?\s*(做|写|生成|创建|搭建|搞|整|来)(一个|个|一下|下)?\s*(网页|网站|web|h5|页面|游戏|工具|软件|程序|应用|app)[。.!！]?$/i;
+
+/** 裸交付形态请求（缺内容槽位）→ 压置信度，逼出 Grill-Me 澄清 */
+export function isBareDeliveryRequest(text: string): boolean {
+  return BARE_DELIVERY_RE.test(String(text || "").trim());
+}
 
 /**
  * 文本里的显式语言（null = 没点名）。
@@ -109,14 +162,16 @@ const WEB_HARD_RE =
  *   ③ 网页 / H5 / 大屏等视觉词（只有完全没提原生语言时才走 H5 引擎）
  */
 export function detectExplicitLanguage(text: string): CodeLanguage | null {
-  if (CPP_NAME_RE.test(text)) return "cpp";
-  if (PY_NAME_RE.test(text)) return "python";
-  if (NATIVE_HINT_RE.test(text)) return "cpp";
-  if (WEB_HARD_RE.test(text) || HTML_RE.test(text)) return "html";
+  const t = stripNegatedWebHints(resolveNegatedLanguage(text));
+  if (CPP_NAME_RE.test(t)) return "cpp";
+  if (PY_NAME_RE.test(t)) return "python";
+  if (NATIVE_HINT_RE.test(t)) return "cpp";
+  if (WEB_HARD_RE.test(t) || HTML_RE.test(t)) return "html";
   return null;
 }
 /** UI 形态词（含「大屏 UI」这类只有 UI 没有「窗口/界面」的写法） */
-const GUI_RE = /(窗口|界面|按钮|gui|可视化|窗体|对话框|桌面程序|桌面应用|大屏|看板|仪表盘|面板|(?<![a-z])ui(?![a-z]))/i;
+const GUI_RE =
+  /(窗口|界面|按钮|gui|可视化|窗体|对话框|桌面程序|桌面应用|大屏|看板|仪表盘|面板|(?<![a-z])ui(?![a-z])|(?<![a-z])exe(?![a-z])|可执行文件|双击运行)/i;
 const NET_RE = /(联网|网络请求|http|https|下载|爬虫|socket|websocket|请求接口|接口调用|api\s*调用)/i;
 
 /** 依赖探测规则（顺序稳定，便于卡片展示） */
@@ -137,13 +192,14 @@ const DEP_RULES: Array<{ id: string; re: RegExp }> = [
 /** 当前语言：手动锁定技能时尊重用户选择；自动模式按「语言词 > 视觉词 > 兜底」嗅探 */
 export function detectRequirementLanguage(text: string, locked?: CodeLanguage): CodeLanguage {
   if (locked) return locked;
+  const t = stripNegatedWebHints(text);
   // ① 语言词优先：点名 C++/Python 就锁定该语言，绝不被大屏/网页等视觉词覆盖
-  if (CPP_NAME_RE.test(text)) return "cpp";
-  if (PY_NAME_RE.test(text)) return "python";
+  if (CPP_NAME_RE.test(t)) return "cpp";
+  if (PY_NAME_RE.test(t)) return "python";
   // ② 原生倾向词：没点名 Python 时，控制台/黑框/console 仍判原生
-  if (NATIVE_HINT_RE.test(text)) return "cpp";
+  if (NATIVE_HINT_RE.test(t)) return "cpp";
   // ③ 视觉词兜底：只有完全没提 C++/Python 才允许走 H5
-  if (WEB_HARD_RE.test(text) || HTML_RE.test(text)) return "html";
+  if (WEB_HARD_RE.test(t) || HTML_RE.test(t)) return "html";
   return "cpp";
 }
 
@@ -325,6 +381,9 @@ export function memoryDominantLanguage(topics: string[] = []): CodeLanguage | nu
  */
 export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   const explicit = detectExplicitLanguage(text);
+  // 槽位检查（P0-5）：只说了「做个网页/来个工具」却没有任何内容对象 → 缺内容槽位，
+  // 即使交付形态明确也不能按 90 分硬开工，压到 55 让 Grill-Me 追问「做什么内容」。
+  const bare = isBareDeliveryRequest(text);
   // WHAT 功能域语义：文本点名（用户亲口说「做什么」）最可靠，其次副脑判断；都不明则留空。
   // 与语言判定正交——先定域、再据域推导技术栈（WHY→HOW）。
   const domain: IntentDomain =
@@ -344,8 +403,9 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
       domain,
       source: src,
       brain: ctx.brain,
-      // 用户亲口点名语言：零歧义，绝不触发澄清弹窗
-      confidence: 90,
+      // 用户亲口点名语言：零歧义，绝不触发澄清弹窗；
+      // 但「裸交付形态」（只说要网页/工具，没说做什么内容）例外——压到 55 触发澄清。
+      confidence: bare ? 55 : 90,
       ...dimConfs("explicit", domain, ui_type),
     };
   }
@@ -503,7 +563,7 @@ const CPP_INTENT_RULES: IntentWordRule[] = [
  *   ④ 只有完全没提原生语言时，网页/H5/大屏等视觉词才走 H5 引擎。
  */
 export function detectTechIntent(text: string): TechIntentResult {
-  const t = text.trim();
+  const t = stripNegatedWebHints(text.trim());
   if (!t) return { intent: null, words: [] };
   const hit = (rules: IntentWordRule[]) =>
     rules.filter((r) => r.re.test(t)).map((r) => r.word);
@@ -525,6 +585,14 @@ export function detectTechIntent(text: string): TechIntentResult {
  *  放进来会让 ui_type 被误标成 dashboard（历史教训）。它们的 Web 归属由
  *  GENERIC_WEB_INTENT_RE + resolveWebTarget 的「非大屏」分支处理。 */
 export const BOARD_INTENT_RE =
+  /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|可视化)/i;
+
+/**
+ * 技能路由用宽词表（含「网页 / h5」）：这里的「网页」只表示「该走 Web 引擎」，
+ * 与交付形态（BOARD_INTENT_RE）刻意分开——形态判定不能把普通网页当大屏，
+ * 但路由层保留「网页 → 桌面 Web 套壳」这条既有护栏（requirement.spec.ts:158）。
+ */
+export const BOARD_ROUTE_RE =
   /(数据大屏|可视化大屏|监控大屏|大屏|数据可视化|可视化看板|数据看板|看板|驾驶舱|指挥中心|报表看板|dashboard|bi\s*看板|网页|h5|可视化)/i;
 
 /** 明确移动端意图词：只有命中才允许 html_apk 打包成安卓 APK */
@@ -656,7 +724,7 @@ export const LOCAL_SOURCE_FILE_RE =
  * 又不会把技术讨论里孤立的「代码」「生成」当成任务（长文讨论另有 isChatOnlyIntent 拦截）。
  */
 const CODE_REQUEST_RE =
-  /(写|做|实现|开发|制作|生成|创建|搭建|输出|给我|提供|来|整|搞)[^。；\n]{0,20}(代码|源码|html|css|javascript|js|页面|网页|网站|官网|落地页|大屏|看板|图表|折线图|柱状图|可视化|组件|程序|脚本|工具|游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|编辑器|浏览器|管理器|查看器|计算器|应用|app|api|界面|窗口|模块)/i;
+  /(写|做|实现|开发|制作|生成|创建|搭建|输出|给我|提供|来|整|搞)[^。；\n]{0,20}(代码|源码|html|css|javascript|js|页面|网页|网站|官网|落地页|大屏|看板|图表|折线图|柱状图|可视化|组件|程序|脚本|工具|游戏|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|播放器|编辑器|浏览器|管理器|查看器|计算器|应用|app|api|界面|窗口|模块|控制台|hello\s*world)/i;
 
 /** 写作类需求：是「写字」不是「写代码」，避免自我介绍 / 文案被送进构建流水线 */
 const WRITING_ONLY_RE =
@@ -773,6 +841,10 @@ export function isPureChatTurn(
 /** 行首枚举：1. / 1、/ 1) / （1）/ ① / - / * / • */
 const ENUM_LINE_RE = /^\s*(?:\d{1,2}[.、)）]|[(（]\d{1,2}[)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[-*•·])\s*(.+)$/;
 
+/** 自然语序子任务必须含动作动词，否则只是普通长句，不拆 */
+const SEQ_ACTION_RE =
+  /(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为|删除|去掉|打包|编译|构建|部署|生成|创建|写|做|实现|开发|制作|测试|运行|安装|上传|下载|分析|检查|设计|接入|集成|迁移|发布|替换|升级)/;
+
 /**
  * 把复杂需求拆成可逐步执行的子任务（不调模型，纯规则，稳定可测）。
  *
@@ -799,8 +871,28 @@ export function decomposeRequirement(text: string, max = 6): string[] {
     if (parts.length >= 3) items = parts;
   }
 
-  const cleaned = [...new Set(items.map((s) => s.replace(/[。.；;，,\s]+$/, "").trim()))]
-    .filter((s) => s.length >= 4 && s.length <= 120);
+  if (items.length < 2) {
+    // 自然语序复合意图（I-L5）：「先修复编译错误，再把界面改成深色，最后打包成 exe」
+    // 只在「标点 + 顺序词」处切，且每段都必须含动作动词——宁可不拆，也不把正常长句切碎。
+    const parts = src
+      .split(/[，,；;]\s*(?=(?:再|然后|随后|接着|接下来|最后|其次|之后|下一步|顺便|同时))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length >= 2 && parts.length <= max && parts.every((p) => SEQ_ACTION_RE.test(p))) {
+      items = parts;
+    }
+  }
+
+  const cleaned = [
+    ...new Set(
+      items.map((s) =>
+        s
+          .replace(/^(?:先|首先|再|然后|随后|接着|接下来|最后|其次|之后|下一步|顺便|同时)[，,、\s]*/, "")
+          .replace(/[。.；;，,\s]+$/, "")
+          .trim(),
+      ),
+    ),
+  ].filter((s) => s.length >= 4 && s.length <= 120);
   return cleaned.length >= 2 ? cleaned.slice(0, max) : [];
 }
 
@@ -1416,7 +1508,7 @@ export function analyzeIntent(text: string, available: string[]): IntentAnalysis
 export function resolveWebTarget(requirement: string, available: string[]): WebTargetPick | null {
   const has = (n: string) => available.includes(n);
   const mobile = requirement.match(MOBILE_INTENT_RE);
-  const board = requirement.match(BOARD_INTENT_RE);
+  const board = requirement.match(BOARD_ROUTE_RE);
   // 「网页 / H5 / 可视化」是弱信号：游戏、官网、落地页、博客等通用网页需求
   // 不能被误判成数据大屏（实测：「3D 迷宫游戏网页」曾路由到 bigdata_dashboard）。
   const strongBoard =

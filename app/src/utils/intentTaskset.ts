@@ -19,7 +19,10 @@ import {
 import type { CodeLanguage } from "../stores/skills";
 import { buildIntentContract, type CheckKind, type DeliverableKind, type IntentContract } from "./intentContract";
 
-export const INTENT_CASESET_VERSION = "v1";
+export const INTENT_CASESET_VERSION = "v2";
+// v2（2026-11-24）：修正交付形态口径——「网页」≠「大屏」。
+// v1 把「打地鼠网页小游戏」「网页计算器」期望成 dashboard，实际是靠 BOARD_INTENT_RE 里的
+// 「网页」二字硬撑；现收窄大屏词表后，这两条按真实语义改为 web。语料 prompt 未改动。
 
 export interface IntentExpect {
   /** 期望语言；undefined = 模糊需求，不作断言（只看要不要澄清） */
@@ -91,13 +94,13 @@ export const INTENT_CASES: readonly IntentEvalCase[] = [
     prompt: "做一个打地鼠网页小游戏",
     expect: {
       language: "html",
-      uiType: "dashboard",
+      uiType: "web",
       deliverable: "web",
       clarify: false,
       checks: ["has_required_words", "no_todo"],
       notChecks: ["compile_ok"],
     },
-    focus: "网页交付不强制编译；点名词要进契约",
+    focus: "网页小游戏=web 形态；不误判大屏，不强制编译；点名词要进契约",
   },
   {
     id: "dashboard-sales",
@@ -115,8 +118,8 @@ export const INTENT_CASES: readonly IntentEvalCase[] = [
   {
     id: "web-calculator",
     prompt: "做一个计算器网页，四则运算，除零要有提示",
-    expect: { language: "html", uiType: "dashboard", deliverable: "web", clarify: false, notChecks: ["compile_ok"] },
-    focus: "明确网页：语言锁定，不触发澄清",
+    expect: { language: "html", uiType: "web", deliverable: "web", clarify: false, notChecks: ["compile_ok"] },
+    focus: "明确网页工具：语言锁定，形态 web（不是大屏），不触发澄清",
   },
   {
     id: "explicit-python",

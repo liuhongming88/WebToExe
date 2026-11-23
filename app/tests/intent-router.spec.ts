@@ -59,8 +59,9 @@ describe("技能名映射：技能 → 语言 / 交付形态", () => {
     expect(uiTypeFromLang("cpp", "做一个带窗口的记事本")).toBe("gui");
     expect(uiTypeFromLang("html", "做一个手机端页面")).toBe("mobile");
     expect(uiTypeFromLang("html", "做一个数据大屏")).toBe("dashboard");
-    // 既有语义：BOARD_INTENT_RE 把「网页」也归为 dashboard（与 resolveWebTarget 一致）
-    expect(uiTypeFromLang("html", "做个好看的网页")).toBe("dashboard");
+    // 2026-11-24 口径修正：交付形态与技能路由分表——普通「网页」= web，不再当大屏；
+    // 路由层（BOARD_ROUTE_RE）仍保留「网页 → 桌面 Web 套壳」的弱信号命中（见 requirement.spec.ts:158）。
+    expect(uiTypeFromLang("html", "做个好看的网页")).toBe("web");
     // 无大屏/移动端词 → 通用 web
     expect(uiTypeFromLang("html", "做个好看的动画")).toBe("web");
     expect(uiTypeFromLang("python", "批量改名")).toBe("");
