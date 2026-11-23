@@ -6718,13 +6718,13 @@ mod tests {
         assert!(!is_local_url("https://api.openai.com/v1"));
     }
 
-    /// 卡顿预算按端点分流：本机网关 10s 快速降级，远端网关保留 30s。
+    /// 卡顿预算按端点分流：本机网关 10s 快速降级，远端网关保留 45s（上游慢热余量）。
     #[test]
     fn stall_timeout_is_shorter_for_local_gateway() {
         assert_eq!(stall_timeout_ms("http://127.0.0.1:8787/v1/chat/completions"), 10_000);
         assert_eq!(stall_timeout_ms("http://localhost:8787/v1/chat/completions"), 10_000);
-        assert_eq!(stall_timeout_ms("https://api.siliconflow.cn/v1/chat/completions"), 30_000);
-        assert_eq!(stall_timeout_ms("https://token.sensenova.cn/v1/chat/completions"), 30_000);
+        assert_eq!(stall_timeout_ms("https://api.siliconflow.cn/v1/chat/completions"), 45_000);
+        assert_eq!(stall_timeout_ms("https://token.sensenova.cn/v1/chat/completions"), 45_000);
     }
 
     /// 断流兜底判定：只有成对的 ``` 才算「已收到完整代码块」。
