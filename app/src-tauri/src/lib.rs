@@ -11,6 +11,7 @@ mod error;
 mod events;
 mod exe_analysis;
 mod ext_env;
+mod evolve;
 mod gitee_tokens;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
@@ -305,6 +306,10 @@ pub fn run() {
             commands::project::validate_cpp_project,
             commands::project::write_code,
             crash_diag::report_crash,
+            evolve::evolve_status,
+            evolve::evolve_start,
+            evolve::evolve_apply_patch,
+            evolve::evolve_read_file,
             commands::project::list_snapshots,
             commands::project::rollback_snapshot,
             commands::project::clear_snapshots,
@@ -464,6 +469,8 @@ pub fn run() {
             commands::brain::review_code,
             // V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论
             commands::brain::roundtable_convene,
+            // L7 支付页首次生成圆桌：Architect → Coder → QA → Healer（落盘前资金链路评审）
+            roundtable::roundtable_first_generation,
             commands::brain::heal_selector,
             commands::brain::pick_brain_pack,
             commands::brain::generate_test_cases,

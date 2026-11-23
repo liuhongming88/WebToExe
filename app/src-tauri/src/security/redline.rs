@@ -43,10 +43,16 @@ pub fn reset_strikes() {
 /// - `publish`：向公网发布代码（Gitee/GitHub release、公网部署）
 /// - `env_write`：修改系统环境变量（全局 PATH / 系统级变量）
 /// - `delete_many`：删除大量文件（一次超过 [`DELETE_MANY_THRESHOLD`]）
+/// - `escape_sandbox`：自进化写入试图越出影子沙箱（直接覆盖活源码/活安装目录/系统目录）
 pub fn is_forbidden_always(kind: &str) -> bool {
     matches!(
         kind,
-        "pay" | "publish" | "env_write" | "delete_many" | "shell_high_risk"
+        "pay"
+            | "publish"
+            | "env_write"
+            | "delete_many"
+            | "shell_high_risk"
+            | "escape_sandbox"
     )
 }
 
@@ -111,7 +117,14 @@ mod tests {
 
     #[test]
     fn forbidden_always_kinds() {
-        for k in ["pay", "publish", "env_write", "delete_many", "shell_high_risk"] {
+        for k in [
+            "pay",
+            "publish",
+            "env_write",
+            "delete_many",
+            "shell_high_risk",
+            "escape_sandbox",
+        ] {
             assert!(is_forbidden_always(k), "{k} 应为不可饶恕红线");
         }
         for k in ["delete_entry", "ps_kill", "click_at", "list_dir"] {

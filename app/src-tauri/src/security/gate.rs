@@ -20,10 +20,13 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 /// 审批请求在途超时：超过则命令端超时判拒绝（避免前端无响应时永久挂起主脑）。
 pub const OP_TTL_SECS: u64 = 300;
+/// 后台审批提醒通知的固定 ID：重复请求只刷新同一条 Toast，不刷屏。
+const SECURITY_ATTENTION_NOTIFICATION_ID: i32 = -7_700_001;
 /// 在途审批上限：防止恶意或异常大量请求堆积，超限直接拒绝新请求。
 const MAX_PENDING: usize = 64;
 /// 一次性 Token 最短长度（uuid 去横线 = 32 字符，天然满足）。
@@ -54,7 +57,15 @@ pub fn set_permission_level(level: &str) {
 /// 完全访问级别下仍然必须逐个确认的破坏性动作（删除 / 结束进程 / 写注册表）。
 /// 系统目录由 os_tools 的路径红线独立硬拦截，不依赖本函数。
 fn needs_confirm_even_full(kind: &str) -> bool {
-    matches!(kind, "ps_kill" | "reg_write" | "delete_entry" | "os_delete_entry")
+    matches!(
+        kind,
+        "ps_kill"
+            | "reg_write"
+            | "delete_entry"
+            | "os_delete_entry"
+            // 自进化应用补丁：即使完全访问也绝不自动放行（写活 exe 必须人类点头）
+            | "self_evolve_apply"
+    )
 }
 
 /// 前端切换权限级别时调用（不涉及任何动作执行，仅更新放行策略）。
@@ -78,6 +89,8 @@ struct PendingOp {
     desc: String,
     /// 注册时刻（TTL 计算）。
     created_at: Instant,
+    /// 本操作的确认时效（秒）。键鼠 300s，删除等高危操作可单独收紧到 60s。
+    ttl_secs: u64,
     /// oneshot 发送端：`security_resolve` 审批通过后发送结果；命令端 await 该 receiver。
     /// 通道消费一次即失效——这就是「一次性 Token + 原子消费」的落点。
     tx: Option<tokio::sync::oneshot::Sender<bool>>,
@@ -98,7 +111,7 @@ fn sweep_expired() {
             let now = Instant::now();
             map.retain(|_, op| {
                 // 过期且通道仍存在 → 判拒绝（发送 false 让命令端超时/拒绝）
-                if now.duration_since(op.created_at).as_secs() > OP_TTL_SECS {
+                if now.duration_since(op.created_at).as_secs() > op.ttl_secs {
                     if let Some(tx) = op.tx.take() {
                         let _ = tx.send(false);
                     }
@@ -129,6 +142,23 @@ pub fn request_approval(
     kind: &str,
     desc: &str,
 ) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), AppError> {
+    request_approval_with_ttl(app, kind, desc, OP_TTL_SECS)
+}
+
+/// 带自定义时效的审批入口（删除等高危操作使用更短的 60s 窗口）。
+///
+/// 所有审批都必须先过 [`crate::security::redline::guard_dangerous_action`]：
+/// 不可饶恕红线（pay / publish / env_write / delete_many / shell_high_risk）在这里
+/// 直接拒绝，连确认框都不会弹，避免 AI 用「让用户点允许」绕过红线。
+pub fn request_approval_with_ttl(
+    app: &AppHandle,
+    kind: &str,
+    desc: &str,
+    ttl_secs: u64,
+) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), AppError> {
+    // 第一道：不可饶恕红线直接熔断（绕过 full 权限与人工确认）。
+    crate::security::redline::guard_dangerous_action(app, kind, desc)?;
+
     // 完全访问：非破坏性动作直接放行，不再逐条弹确认框。
     // 删除 / 结束进程 / 写注册表仍然逐个确认；系统目录由 os_tools 的路径红线硬拦截。
     if PERMISSION_LEVEL.load(Ordering::Relaxed) == 2 && !needs_confirm_even_full(kind) {
@@ -140,8 +170,7 @@ pub fn request_approval(
     let op_id = Uuid::new_v4().simple().to_string();
     let token = gen_token();
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-
-    {
+    let pending = {
         let mut guard = ops()
             .lock()
             .map_err(|_| AppError::new("SECURITY_BUSY", "审批网关锁竞争，请重试"))?;
@@ -160,17 +189,52 @@ pub fn request_approval(
                 kind: kind.to_string(),
                 desc: desc.to_string(),
                 created_at: Instant::now(),
+                ttl_secs,
                 tx: Some(tx),
             },
         );
-    }
+        map.len()
+    };
+
+    // L7 后台挂机：托盘提示待确认数量，避免窗口隐藏后只能静默等超时。
+    crate::commands::tray_idle::set_security_pending(app, pending);
 
     // emit 事件给前端（主窗口）；失败不致命——命令端会在 TTL 后超时判拒绝
     let _ = app.emit(
         "security://approval",
         serde_json::json!({ "op_id": op_id, "kind": kind, "desc": desc, "token": token }),
     );
+    // L7 专属：后台审批必须弹系统通知（点击通知 → 主窗口显示 → 审批弹窗已在队列中）。
+    notify_security_attention(app, kind, desc);
     Ok((op_id, rx))
+}
+
+/// 后台审批提醒文案：删除类用更明确的「删除高危文件」，其余用通用高危操作。
+fn attention_title(kind: &str) -> &'static str {
+    if kind.contains("delete") {
+        "AI 请求删除高危文件，请点击处理！"
+    } else {
+        "AI 请求高危操作，请点击处理！"
+    }
+}
+
+/// 弹系统通知（Windows 右下角 Toast）。失败只记 stderr，绝不影响审批主流程。
+fn notify_security_attention(app: &AppHandle, kind: &str, desc: &str) {
+    let body = if desc.trim().is_empty() {
+        "AI 正在等待你的安全确认，点击恢复主窗口处理"
+    } else {
+        desc
+    };
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .id(SECURITY_ATTENTION_NOTIFICATION_ID)
+        .title(attention_title(kind))
+        .body(body)
+        .show()
+    {
+        eprintln!("[security] 后台审批通知失败（非致命）：{e}");
+    }
 }
 
 /// 前端确认入口：用户点【允许/拒绝】后调用，带一次性 Token。
@@ -179,36 +243,42 @@ pub fn request_approval(
 /// 注意：本命令**不**注册到 toolRegistry——主脑永远拿不到 token，只能由用户交互产生。
 #[tauri::command]
 pub async fn security_resolve(
-    _app: AppHandle,
+    app: AppHandle,
     op_id: String,
     approve: bool,
     token: String,
 ) -> Result<(), AppError> {
-    let mut guard = ops()
-        .lock()
-        .map_err(|_| AppError::new("SECURITY_BUSY", "审批网关锁竞争，请重试"))?;
-    let map = guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("SECURITY_NO_OP", "审批网关未初始化"))?;
+    let pending = {
+        let mut guard = ops()
+            .lock()
+            .map_err(|_| AppError::new("SECURITY_BUSY", "审批网关锁竞争，请重试"))?;
+        let map = guard
+            .as_mut()
+            .ok_or_else(|| AppError::new("SECURITY_NO_OP", "审批网关未初始化"))?;
 
-    let op = map
-        .remove(&op_id)
-        .ok_or_else(|| AppError::new("SECURITY_NO_OP", "审批请求不存在或已处理"))?;
+        let op = map
+            .remove(&op_id)
+            .ok_or_else(|| AppError::new("SECURITY_NO_OP", "审批请求不存在或已处理"))?;
 
-    // Token 校验：长度 + 常量时间比较（防时序侧信道）
-    if token.len() < TOKEN_MIN_LEN || !const_time_eq(&token, &op.token) {
-        // token 错误：把 op 放回去（保留原 op，避免一次错误 token 就毁掉请求）
-        map.insert(op_id, op);
-        return Err(AppError::new(
-            "SECURITY_BAD_TOKEN",
-            "确认令牌无效，请重新发起",
-        ));
-    }
+        // Token 校验：长度 + 常量时间比较（防时序侧信道）
+        if token.len() < TOKEN_MIN_LEN || !const_time_eq(&token, &op.token) {
+            // token 错误：把 op 放回去（保留原 op，避免一次错误 token 就毁掉请求）
+            map.insert(op_id, op);
+            return Err(AppError::new(
+                "SECURITY_BAD_TOKEN",
+                "确认令牌无效，请重新发起",
+            ));
+        }
 
-    // token 匹配：发送审批结果，通道消费一次即失效
-    if let Some(tx) = op.tx {
-        let _ = tx.send(approve);
-    }
+        // token 匹配：发送审批结果，通道消费一次即失效
+        if let Some(tx) = op.tx {
+            let _ = tx.send(approve);
+        }
+        map.len()
+    };
+
+    // 处理完一条：刷新托盘待确认提示（0 条时恢复普通任务/空闲文案）。
+    crate::commands::tray_idle::set_security_pending(&app, pending);
     Ok(())
 }
 
@@ -312,6 +382,23 @@ mod tests {
         assert!(!is_guarded_kind("mouse_location"));
         assert!(!is_guarded_kind("main_display_size"));
         assert!(!is_guarded_kind("list_dir"));
+    }
+
+    /// L7 后台审批通知文案：删除必须用「删除高危文件」的明确提示。
+    #[test]
+    fn attention_title_distinguishes_delete() {
+        assert_eq!(
+            attention_title("delete_entry"),
+            "AI 请求删除高危文件，请点击处理！"
+        );
+        assert_eq!(
+            attention_title("os_delete_entry"),
+            "AI 请求删除高危文件，请点击处理！"
+        );
+        assert_eq!(
+            attention_title("ps_kill"),
+            "AI 请求高危操作，请点击处理！"
+        );
     }
 
     #[test]
