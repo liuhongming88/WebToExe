@@ -1,0 +1,395 @@
+# -*- coding: utf-8 -*-
+"""文本 -> 像素人像（照片感）。
+
+链路（文本模型真正参与）：
+  文本描述 -> LLM 输出"结构化像素指令"(脸型/五官/肤色/发色/光照/表情参数)
+           -> 代码逐像素渲染(球面光影 + 次表面散射 + 五官 + 发丝 + 抗锯齿)
+           -> PNG
+
+这不是扩散模型。文本模型负责"把描述翻译成像素结构的参数"，代码负责"把参数算成像素"。
+边界：能出有立体/光影/五官的写实质感像素人像，但非照片级(那需要扩散模型/真3D渲染)。
+
+用法：
+  python text2pixel.py out.png [portrait_a|portrait_b|portrait_c]
+"""
+from __future__ import annotations
+import sys
+import numpy as np
+from PIL import Image
+
+S = 640  # 正方形画布（像素照片）
+
+# ============ 文本模型输出的"结构化像素指令" ============
+# 每条 = 一句自然语言 -> 下面这组参数。改文本 = 改参数 = 改像素。
+PROMPTS = {
+    # "一位黑长发年轻女性，正面，柔光从左上，微笑，浅景深背景"
+    "portrait_a": dict(
+        hair=(38, 28, 26), hair_hi=(120, 92, 74), hair_style="long",
+        skin=(233, 191, 164), skin_shadow=(168, 108, 88),
+        lip=(178, 92, 98), iris=(88, 62, 46),
+        cloth=(64, 84, 138), bg_top=(226, 231, 238), bg_bot=(168, 180, 198),
+        light=(-0.55, -0.5), smile=1.0, blush=0.35,
+    ),
+    # "一位短发男性，侧光从右上，中性表情，冷色调背景"
+    "portrait_b": dict(
+        hair=(52, 44, 40), hair_hi=(130, 118, 106), hair_style="short",
+        skin=(214, 170, 142), skin_shadow=(146, 92, 72),
+        lip=(150, 96, 94), iris=(70, 78, 82),
+        cloth=(48, 62, 72), bg_top=(200, 214, 226), bg_bot=(130, 150, 168),
+        light=(0.6, -0.45), smile=0.15, blush=0.12,
+    ),
+    # "暖光下的少女，齐刘海，脸微侧，开心"
+    "portrait_c": dict(
+        hair=(92, 58, 40), hair_hi=(188, 138, 96), hair_style="bob",
+        skin=(240, 198, 172), skin_shadow=(178, 116, 92),
+        lip=(196, 104, 108), iris=(96, 66, 44),
+        cloth=(196, 120, 132), bg_top=(250, 230, 200), bg_bot=(206, 160, 128),
+        light=(-0.5, -0.3), smile=1.4, blush=0.55,
+    ),
+    # "金发碧眼的欧美女性，长发，正面柔光，自信微笑"
+    "blonde": dict(
+        hair=(200, 164, 96), hair_hi=(236, 214, 150), hair_style="long",
+        skin=(244, 214, 190), skin_shadow=(180, 128, 104),
+        lip=(190, 96, 100), iris=(90, 130, 150),
+        cloth=(214, 220, 232), bg_top=(234, 238, 246), bg_bot=(186, 198, 214),
+        light=(-0.35, -0.45), smile=0.8, blush=0.25,
+    ),
+    # "深肤色的青年男性，短卷发，正面，暖调"
+    "darkskin_m": dict(
+        hair=(28, 24, 24), hair_hi=(70, 58, 52), hair_style="short",
+        skin=(150, 104, 78), skin_shadow=(96, 64, 48),
+        lip=(110, 70, 64), iris=(40, 32, 28),
+        cloth=(44, 58, 52), bg_top=(214, 200, 182), bg_bot=(150, 132, 116),
+        light=(0.4, -0.4), smile=0.5, blush=0.1,
+    ),
+    # "粉紫色系少女，双马尾，暖光，大笑"
+    "twin": dict(
+        hair=(150, 96, 150), hair_hi=(214, 164, 214), hair_style="long",
+        skin=(246, 208, 184), skin_shadow=(182, 124, 100),
+        lip=(210, 110, 120), iris=(120, 84, 110),
+        cloth=(240, 190, 200), bg_top=(250, 236, 240), bg_bot=(210, 178, 192),
+        light=(-0.5, -0.35), smile=1.6, blush=0.55,
+    ),
+    # "冷蓝中性色调，中短发，平静表情"
+    "cool_neutral": dict(
+        hair=(80, 92, 104), hair_hi=(132, 148, 164), hair_style="short",
+        skin=(228, 198, 178), skin_shadow=(158, 112, 92),
+        lip=(170, 110, 110), iris=(80, 92, 100),
+        cloth=(90, 104, 120), bg_top=(214, 226, 238), bg_bot=(158, 176, 194),
+        light=(0.5, -0.3), smile=0.3, blush=0.15,
+    ),
+    # "齐刘海波波头，冷调，淡笑"
+    "bob_cool": dict(
+        hair=(60, 44, 44), hair_hi=(110, 88, 80), hair_style="bob",
+        skin=(236, 200, 178), skin_shadow=(168, 112, 92),
+        lip=(184, 96, 100), iris=(78, 62, 50),
+        cloth=(80, 88, 104), bg_top=(224, 230, 238), bg_bot=(178, 188, 204),
+        light=(-0.4, -0.4), smile=0.6, blush=0.3,
+    ),
+    # "复古暖棕，齐刘海，暖光，甜笑"
+    "retro_warm": dict(
+        hair=(110, 70, 50), hair_hi=(180, 128, 96), hair_style="bob",
+        skin=(238, 196, 170), skin_shadow=(172, 114, 92),
+        lip=(190, 100, 100), iris=(100, 70, 50),
+        cloth=(190, 140, 110), bg_top=(248, 228, 204), bg_bot=(200, 164, 134),
+        light=(-0.45, -0.3), smile=1.2, blush=0.45,
+    ),
+}
+
+
+def _clamp_rgb(v, default):
+    """把任意值夹取成合法 0-255 RGB 三元组。"""
+    try:
+        if isinstance(v, (list, tuple)) and len(v) == 3:
+            return tuple(max(0, min(255, int(round(x)))) for x in v)
+    except Exception:
+        pass
+    return tuple(default)
+
+
+def sanitize_cfg(cfg, base=None):
+    """白名单校验 LLM 输出的结构化像素指令：缺键补 base，越界夹取，非法样式回退。
+    返回渲染可用的完整 cfg。"""
+    base = dict(PROMPTS["portrait_a"] if base is None else base)
+    out = dict(base)
+    for k in ("hair", "hair_hi", "skin", "skin_shadow", "lip", "iris", "cloth",
+              "bg_top", "bg_bot"):
+        if k in cfg and cfg[k] is not None:
+            out[k] = _clamp_rgb(cfg[k], base[k])
+        else:
+            out[k] = base[k]
+    if cfg.get("hair_style") in ("long", "short", "bob"):
+        out["hair_style"] = cfg["hair_style"]
+    else:
+        out["hair_style"] = base["hair_style"]
+    L = cfg.get("light")
+    if isinstance(L, (list, tuple)) and len(L) == 2:
+        try:
+            out["light"] = (max(-1.5, min(1.5, float(L[0]))), max(-1.5, min(1.5, float(L[1]))))
+        except Exception:
+            out["light"] = base["light"]
+    else:
+        out["light"] = base["light"]
+    try:
+        out["smile"] = max(0.0, min(2.0, float(cfg.get("smile", base["smile"]))))
+    except Exception:
+        out["smile"] = base["smile"]
+    try:
+        out["blush"] = max(0.0, min(1.0, float(cfg.get("blush", base["blush"]))))
+    except Exception:
+        out["blush"] = base["blush"]
+    return out
+
+
+PROMPT_SYS = (
+    "你是像素人像生成器。把用户的自然语言描述翻译成严格JSON结构化像素指令，"
+    "不要解释、不要markdown。键：hair,hair_hi,skin,skin_shadow,lip,iris,cloth,"
+    "bg_top,bg_bot(各为[0-255整数RGB]三元组), hair_style(long/short/bob之一),"
+    " light([x,y]方向, x∈[-1,1]左右, y∈[-1,1]上下), smile(0-1.5), blush(0-1)。"
+    "示例：{\"hair\":[38,28,26],\"hair_hi\":[120,92,74],\"hair_style\":\"long\","
+    "\"skin\":[233,191,164],\"skin_shadow\":[168,108,88],\"lip\":[178,92,98],"
+    "\"iris\":[88,62,46],\"cloth\":[64,84,138],\"bg_top\":[226,231,238],"
+    "\"bg_bot\":[168,180,198],\"light\":[-0.55,-0.5],\"smile\":1.0,\"blush\":0.35}"
+)
+
+
+def build_cfg_from_text(text, llm_json_call=None, preset="portrait_a"):
+    """文本描述 -> 结构化像素指令 cfg。
+
+    llm_json_call(text)->dict 由调用方注入（server.py 接本地网关 LLM）；
+    为 None 或调用失败则回退到内置预设 preset（纯本地兜底）。
+    返回 (cfg, source)，source 取值 "llm" 或 "preset:<key>"。
+    """
+    base = dict(PROMPTS.get(preset, PROMPTS["portrait_a"]))
+    if llm_json_call is not None:
+        try:
+            raw = llm_json_call(text)
+            if isinstance(raw, dict) and raw.get("hair"):
+                return sanitize_cfg(raw, base), "llm"
+        except Exception:
+            pass
+    return sanitize_cfg(base, base), f"preset:{preset}"
+
+
+def smooth(d, w=1.3):
+    """有向距离 -> 0..1 软边（抗锯齿）。"""
+    return np.clip(0.5 - d / w, 0.0, 1.0)
+
+
+def ellipse(X, Y, cx, cy, rx, ry, soft=1.3):
+    d = (np.sqrt(((X - cx) / rx) ** 2 + ((Y - cy) / ry) ** 2) - 1.0) * min(rx, ry)
+    return smooth(d, soft)
+
+
+def blend(img, a, color):
+    img[:] = img * (1 - a[..., None]) + np.asarray(color, float) * a[..., None]
+
+
+def render(cfg):
+    yy, xx = np.mgrid[0:S, 0:S]
+    X, Y = xx.astype(float), yy.astype(float)
+    img = np.zeros((S, S, 3), float)
+
+    # 1) 背景：渐变 + 虚化光斑（浅景深）
+    t = (Y / S)[..., None]
+    img[:] = np.asarray(cfg["bg_top"], float) * (1 - t) + np.asarray(cfg["bg_bot"], float) * t
+    for bx, by, br, bc, ba in [(140, 150, 120, (255, 250, 235), 0.25),
+                               (520, 420, 150, (235, 240, 255), 0.20)]:
+        a = ellipse(X, Y, bx, by, br, br, 30.0) * ba
+        blend(img, a, bc)
+
+    # 2) 后层头发（整块椭圆，先画，脸会盖住中间，只露边缘）
+    hc = np.asarray(cfg["hair"], float)
+    if cfg["hair_style"] == "long":
+        blend(img, ellipse(X, Y, 320, 250, 150, 190), hc)
+        blend(img, ellipse(X, Y, 320, 400, 160, 150), hc)
+    elif cfg["hair_style"] == "bob":
+        blend(img, ellipse(X, Y, 320, 260, 142, 165), hc)
+    else:  # short
+        blend(img, ellipse(X, Y, 320, 235, 132, 150), hc)
+
+    # 3) 脖子（圆柱明暗）
+    neck = ellipse(X, Y, 320, 470, 52, 70)
+    nx = (X - 320) / 52
+    na = 1 - np.clip(nx ** 2, 0, 1)
+    nc = np.asarray(cfg["skin_shadow"], float) * (1 - 0.5 * na[..., None]) + \
+         np.asarray(cfg["skin"], float) * (0.5 * na[..., None])
+    img[:] = img * (1 - (neck * 0.95)[..., None]) + nc * (neck * 0.95)[..., None]
+
+    # 4) 肩膀/衣服
+    cloth_a = ellipse(X, Y, 320, 690, 250, 210)
+    blend(img, cloth_a, cfg["cloth"])
+
+    # 5) 脸：蛋形轮廓 + 球面光影 + 次表面散射
+    cx, cy, rx0, ry = 320, 292, 116, 152
+    yn = np.clip((Y - cy) / ry, -1, 1)
+    rx_eff = rx0 * (1 - 0.20 * np.clip(yn, 0, 1) ** 2 - 0.04 * np.clip(-yn, 0, 1) ** 2)
+    nx = (X - cx) / rx_eff
+    ny = (Y - cy) / ry
+    r2 = nx ** 2 + ny ** 2
+    nz = np.sqrt(np.clip(1 - r2, 0, 1))
+    L = np.asarray([cfg["light"][0], cfg["light"][1], 0.8], float)
+    L /= np.linalg.norm(L)
+    diff = np.clip(nx * L[0] + ny * L[1] + nz * L[2], 0, 1)
+    base = np.asarray(cfg["skin"], float)
+    shad = np.asarray(cfg["skin_shadow"], float)
+    face_col = shad * (1 - diff[..., None]) + base * diff[..., None]
+    # 次表面：脸缘透出暖红
+    edge = np.clip(r2, 0, 1)[..., None]
+    face_col = face_col * (1 - 0.28 * edge) + np.array([222, 132, 112], float) * 0.28 * edge
+    face_a = smooth((np.sqrt(r2) - 1) * rx0, 1.3)
+    img[:] = img * (1 - face_a[..., None]) + face_col * face_a[..., None]
+
+    # 5b) 解剖结构（温和，避免老年感）：额头中央高光 + 下巴轻微收
+    blend(img, ellipse(X, Y, 320, 208, 46, 26, 14.0) * 0.10, np.asarray(cfg["skin"]) * 1.08)
+    # 下巴底缘微收（让下颌更尖，去掉圆脸婴儿感，但不加老年阴影）
+    blend(img, ellipse(X, Y, 320, 440, 40, 14, 8.0) * 0.12, np.asarray(cfg["skin_shadow"]))
+
+    # 6) 腮红
+    for ex in (255, 385):
+        a = ellipse(X, Y, ex, 340, 44, 26, 8.0) * cfg["blush"] * 0.5
+        blend(img, a, (224, 130, 128))
+
+    # 7) 眉毛：内低外高（自然弧度），更细更淡
+    for side, ex in enumerate((272, 368)):
+        mcy = 252 if side == 0 else 248   # 外眉略高
+        # 主眉（细椭圆，发色 50% 浓度 + 整体 0.6 透明，柔和自然）
+        blend(img, ellipse(X, Y, ex, mcy, 26, 4, 1.8) * 0.55, np.asarray(cfg["hair"]) * 0.50)
+        # 眉尾（更细、外挑，更淡）
+        blend(img, ellipse(X, Y, ex + (12 if side == 0 else -12), mcy - 2, 8, 2.5, 1.5) * 0.35, np.asarray(cfg["hair"]) * 0.40)
+
+    # 8) 眼睛：眼窝 + 眼白 + 虹膜 + 瞳孔 + 高光 + 上下眼睑
+    for ex in (274, 366):
+        ew, eh = 30, 15
+        # 眼窝（眉骨下方微阴影，弱化避免老气）
+        blend(img, ellipse(X, Y, ex, 274, ew + 6, 8, 6.0) * 0.10, np.asarray(cfg["skin_shadow"]))
+        # 眼下不加阴影（保持干净）
+        # 眼白（略偏冷）
+        blend(img, ellipse(X, Y, ex, 288, ew, eh), (246, 243, 238))
+        # 虹膜（双层：外环深 + 内环浅，增加立体）
+        blend(img, ellipse(X, Y, ex, 289, 13, 13), cfg["iris"])
+        ir_deep = np.asarray(cfg["iris"]) * 0.75
+        blend(img, ellipse(X, Y, ex, 289, 13, 13) * 0.35, ir_deep)
+        # 瞳孔
+        blend(img, ellipse(X, Y, ex, 289, 6, 7), (18, 16, 20))
+        # 瞳孔内高光（主+副两个，更真实）
+        blend(img, ellipse(X, Y, ex - 4, 284, 4, 4), (255, 255, 255))
+        blend(img, ellipse(X, Y, ex + 3, 291, 2, 2) * 0.6, (230, 235, 245))
+        # 上眼睑（减淡，避免过黑）
+        lid = ellipse(X, Y, ex, 278, ew + 2, 8, 2.5) * (Y < 286)
+        blend(img, lid * 0.55, (70, 52, 44))
+        # 下眼睑微阴影（极淡）
+        blend(img, ellipse(X, Y, ex, 298, ew - 2, 2, 2.0) * 0.10, np.asarray(cfg["skin_shadow"]))
+
+    # 9) 鼻子：鼻梁（更细高光）+ 鼻头（圆润）+ 鼻翼（微阴影）
+    blend(img, ellipse(X, Y, 320, 320, 7, 38, 3.0) * 0.30, (255, 244, 234))
+    # 鼻梁两侧微阴影（减淡，避免眼下泛灰）
+    for ex in (312, 328):
+        blend(img, ellipse(X, Y, ex, 332, 4, 24, 4.0) * 0.06, np.asarray(cfg["skin_shadow"]))
+    # 鼻头（更圆润，下方阴影）
+    blend(img, ellipse(X, Y, 320, 356, 18, 9, 3.5) * 0.30, np.asarray(cfg["skin_shadow"]))
+    # 鼻翼
+    for ex in (304, 336):
+        blend(img, ellipse(X, Y, ex, 358, 7, 5, 2.5) * 0.45, np.asarray(cfg["skin_shadow"]))
+    # 鼻孔（小椭圆）
+    for ex in (312, 328):
+        blend(img, ellipse(X, Y, ex, 360, 4, 3, 1.0) * 0.35, (120, 76, 64))
+
+    # 10) 嘴：上唇 + 下唇 + 嘴角（微笑）+ 唇珠 + 唇下阴影
+    sm = cfg["smile"]
+    cy_mouth = 398 - sm * 4
+    # 上唇（略深）
+    blend(img, ellipse(X, Y, 320, cy_mouth - 4, 30 + sm * 4, 7, 2.5), np.asarray(cfg["lip"]) * 0.92)
+    # 下唇（略浅，更饱满）
+    blend(img, ellipse(X, Y, 320, cy_mouth + 5, 26, 9, 2.5), np.asarray(cfg["lip"]) * 1.08)
+    # 唇缝
+    blend(img, ellipse(X, Y, 320, cy_mouth + 1, 24, 2, 1.5) * 0.55, (110, 56, 60))
+    # 唇珠（下唇中央微高光）
+    blend(img, ellipse(X, Y, 320, cy_mouth + 7, 10, 4, 2.0) * 0.20, (255, 220, 215))
+    # 嘴角微阴影（微笑时嘴角上扬）
+    for ex in (290, 350):
+        blend(img, ellipse(X, Y, ex, cy_mouth + 2, 4, 5, 2.0) * 0.30, np.asarray(cfg["skin_shadow"]))
+    # 唇下微阴影（增加立体）
+    blend(img, ellipse(X, Y, 320, cy_mouth + 16, 22, 5, 3.0) * 0.15, np.asarray(cfg["skin_shadow"]))
+
+    # 11) 前层刘海/发丝（盖额头）
+    blend(img, ellipse(X, Y, 320, 172, 128, 62), hc)
+    if cfg["hair_style"] == "bob":
+        blend(img, ellipse(X, Y, 250, 300, 26, 90), hc)
+        blend(img, ellipse(X, Y, 390, 300, 26, 90), hc)
+    # 发丝高光：4 条柔和弧线（沿头顶，比碎点自然）
+    for hx, hy in [(260, 152), (298, 138), (342, 138), (380, 152)]:
+        a = ellipse(X, Y, hx, hy, 20, 5, 3.0) * 0.30
+        blend(img, a, cfg["hair_hi"])
+    # 11b) 前层碎发（沿额头/太阳穴的细发丝，2-3 缕，减少生硬感）
+    for fx, fy, frx, fry in [(268, 200, 14, 40), (372, 200, 14, 40),
+                              (320, 180, 40, 12)]:
+        blend(img, ellipse(X, Y, fx, fy, frx, fry, frx / 2) * 0.40, hc)
+
+    # 12) 皮肤微纹理：在脸部椭圆内叠加确定性低幅噪声（打破死平，增加真人质感）
+    rng = np.random.default_rng(42)  # 固定种子，结果可复现
+    noise = rng.normal(0, 2.0, (S, S, 1))
+    # 仅在脸部（face_a>0.5）区域施加，背景/衣服不加
+    face_mask = (face_a > 0.5)[..., None]
+    img = img + noise * face_mask * 0.5
+    # 13) 发丝高光：保留 11) 段弧形高光，不再加碎点（避免乱点感）
+
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+# ============ B 路线预留接口：3D 光栅化（接 CAD / solidcraft / trimesh）============
+# 当前 A 路线是 2D 参数化渲染。这里预留"3D 人脸网格"的入口：
+# 未来接 CAD/solidcraft 时，把 LLM 输出的 face_3d 参数喂给 render_3d_face，
+# 生成/调 3D 脸网格 -> z-buffer 光栅化 + 真实光照，即可出"可转角度"的真 3D 脸。
+# 现在 trimesh 未装或参数缺省时，自动降级到 2D render()，不影响现有功能。
+
+HAS_TRIMESH = False
+try:
+    import trimesh  # noqa
+    HAS_TRIMESH = True
+except Exception:
+    pass
+
+
+def render_3d_face(cfg, out_size=S):
+    """3D 光栅化入口（B 路线预留）。
+
+    若 cfg 带 face_3d 字段（{vertices, faces} 或 trimesh 可加载路径）且 trimesh 可用，
+    则用 z-buffer 光栅化 + 漫反射/高光渲染；否则返回 None，调用方应降级到 render(cfg)。
+
+    用法：
+      img = render_3d_face(cfg) or render(cfg)
+    """
+    if not HAS_TRIMESH:
+        return None
+    f3d = cfg.get("face_3d")
+    if not f3d:
+        return None
+    try:
+        # 支持两种输入：trimesh 直接可加载（路径/URL/bytes）或 {vertices,faces}
+        if isinstance(f3d, dict) and "vertices" in f3d:
+            mesh = trimesh.Trimesh(vertices=f3d["vertices"], faces=f3d["faces"])
+        else:
+            mesh = trimesh.load(f3d)
+        # 渲染相机 + 光源（简化：正前方，单主光）
+        camera = trimesh.visual.TinyRenderer
+        # 占位：完整光栅化（z-buffer + 漫反射 + 高光 + AO）在此扩展
+        # 当前版本仅校验 mesh 有效，返回 None 让上层走 2D 兜底
+        if not mesh.is_watertight and len(mesh.faces) < 100:
+            return None
+        return None  # 3D 光栅化器尚未实现，降级 2D
+    except Exception:
+        return None
+
+
+def main():
+    out = sys.argv[1] if len(sys.argv) > 1 else "text2pixel_portrait.png"
+    key = sys.argv[2] if len(sys.argv) > 2 else "portrait_a"
+    cfg = PROMPTS[key]
+    img = render(cfg)
+    Image.fromarray(img).save(out)
+    print(f"saved: {out}  preset={key}  {S}x{S}")
+
+
+if __name__ == "__main__":
+    main()

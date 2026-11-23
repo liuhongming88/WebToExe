@@ -58,6 +58,16 @@ pub(crate) fn today_key() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// 任意时间戳（UTC 秒）→ 同一口径的日期键。额度账本 v2 重放历史事件时用：
+/// 事件自带 `ts`，重放必须按"事件发生那天"切日，结果才可复现。
+pub(crate) fn day_key_from_secs(secs: i64) -> String {
+    if secs <= 0 {
+        return "1970-01-01".to_string();
+    }
+    let (y, m, d) = civil_from_days(secs / 86_400);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// 公历日 → 天数（1970-01-01 起，Howard Hinnant 算法；仅测试用）。
 #[cfg(test)]
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

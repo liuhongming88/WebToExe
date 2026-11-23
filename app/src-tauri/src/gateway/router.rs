@@ -510,13 +510,34 @@ async fn chat_completions(
             "unauthorized",
         );
     }
-    // —— 每日配额熔断（防脚本爆破）：超限 → 429 ——
-    if let Some(err) = check_quota(&state.quota) {
+    // —— 每日额度闸（v2 灰度优先；`WTE_QUOTA_V2` 未开启则走旧 quota）——
+    // 口径统一成「平台每日赠送额度」：用完的提示必须说"明天自动续上"，不能像防滥用限流。
+    let mut v2_res: Option<crate::quota_core::Reservation> = None;
+    let mut v2_prompt_tokens: u64 = 0;
+    if crate::quota_core::enabled() {
+        if let Some(core) = crate::quota_core::global() {
+            let req_limit = crate::gateway::quota::daily_request_max();
+            if core.requests_today() >= req_limit {
+                return json_error(
+                    429,
+                    format!("{}今日请求次数已用完（每日 {req_limit} 次），明日 00:00 自动续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
+                    "quota_exceeded",
+                );
+            }
+            core.note_request();
+            v2_prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
+            match crate::quota_core::reserve_for(crate::quota_core::DEVICE_SCOPE, v2_prompt_tokens) {
+                Ok(r) => v2_res = r,
+                Err(e) => return json_error(429, e.message(), "quota_exceeded"),
+            }
+        }
+    } else if let Some(err) = check_quota(&state.quota) {
         return err;
     }
-    // 记账：请求次数 +1（请求进入即计，与后续校验/上游成败无关——
-    // 防爆破必须按「进入网关」计，否则空消息等无效请求可无限刷）。
-    state.quota.lock().unwrap().record_request();
+    // 旧口径：请求次数按「进入网关」计（防空消息爆破）；v2 已在上面 `note_request` 计过。
+    if !crate::quota_core::enabled() {
+        state.quota.lock().unwrap().record_request();
+    }
     let quota = state.quota.clone();
 
     // messages 非空校验（契约 bad_messages）
@@ -619,7 +640,16 @@ async fn chat_completions(
     match call {
         Ok(stream_body) => {
             if is_stream {
-                // 流式透传：wrap body 按字节估算 token，响应结束后累加
+                // v2：流式按"字节→token"累计，流结束（Body 被 drop）时一次性结算；
+                //     拿不到真实 usage 就按累计估算（账本标 est_only 语义）。
+                if let Some(res) = v2_res.take() {
+                    let guard = Arc::new(SettleOnce {
+                        res: std::sync::Mutex::new(Some(res)),
+                        out: Arc::new(std::sync::atomic::AtomicU64::new(v2_prompt_tokens)),
+                    });
+                    let counting = counting_body_v2(stream_body, guard);
+                    return sse_response(counting);
+                }
                 let counting = counting_body(stream_body, quota.clone());
                 sse_response(counting)
             } else {
@@ -631,10 +661,18 @@ async fn chat_completions(
                             .as_str()
                             .map(|s| estimate_tokens(s.len()))
                             .unwrap_or(0);
-                        quota.lock().unwrap().add_tokens(est);
+                        if let Some(res) = v2_res.take() {
+                            crate::quota_core::settle(
+                                Some(res),
+                                Some(v2_prompt_tokens + est as u64),
+                            );
+                        } else {
+                            quota.lock().unwrap().add_tokens(est);
+                        }
                         Json(agg).into_response()
                     }
                     Err(e) => {
+                        crate::quota_core::release(v2_res.take());
                         eprintln!("[gateway] 502 上游聚合失败: {e}");
                         json_error(502, e, "upstream_failed")
                     }
@@ -642,10 +680,52 @@ async fn chat_completions(
             }
         }
         Err(f) => {
+            // 请求失败：预留额度必须归还，不能把"没发生的一次调用"记成消耗
+            crate::quota_core::release(v2_res.take());
             eprintln!("[gateway] 502 上游失败: {}", f.message);
             json_error(502, f.message, "upstream_failed")
         }
     }
+}
+
+/// 流式结算守卫：Body 流被消费完/断开时（`Arc` 最后一个引用释放）自动 `settle`。
+/// 用 `Arc` + `Drop` 而不是"读完再补记账"，是因为 SSE 可能在任意时刻断线，
+/// 断线也必须把已经吐出去的字节记进账本。
+struct SettleOnce {
+    res: std::sync::Mutex<Option<crate::quota_core::Reservation>>,
+    out: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Drop for SettleOnce {
+    fn drop(&mut self) {
+        let r = self
+            .res
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(r) = r {
+            let used = self.out.load(std::sync::atomic::Ordering::Relaxed);
+            let reserved = r.tokens();
+            crate::quota_core::settle(Some(r), Some(used.max(reserved)));
+        }
+    }
+}
+
+/// v2 流式计数包装：逐块累加估算 token，守卫随流释放时结算。
+fn counting_body_v2(body: Body, guard: Arc<SettleOnce>) -> Body {
+    use futures_util::StreamExt;
+    let out = guard.out.clone();
+    let stream = body.into_data_stream().inspect(move |chunk| {
+        if let Ok(bytes) = chunk {
+            let est = estimate_tokens(bytes.len());
+            if est > 0 {
+                out.fetch_add(est, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // 持有 guard 到流结束（闭包被 Body 持有，Body drop → guard drop → settle）
+        let _hold = &guard;
+    });
+    Body::from_stream(stream)
 }
 
 /// 流式 body 计数包装：逐块累加响应字节 → 估算 token → 计入配额。

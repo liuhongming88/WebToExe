@@ -94,24 +94,24 @@ export function toolsForRole(role: AgentRole): string[] {
       ];
     case "research":
       return [
-        "read_file", "list_dir", "grep", "search_files", "list_dir_tree",
+        "read_file", "list_dir", "grep", "search_files", "list_dir_tree", "open_project",
         "external_tools_probe", "dsh_market_search", "everything_search",
       ];
     case "architect":
       // 只读 + 出方案：禁止 write_file / apply_patch / compile —— 架构师不落盘、不编译
       return [
-        "read_file", "list_dir", "list_dir_tree", "grep", "search_files",
+        "read_file", "list_dir", "list_dir_tree", "grep", "search_files", "open_project",
         "search_prompt_template", "dsh_market_search", "external_tools_probe", "finish",
       ];
     case "ui":
       return [
-        "read_file", "list_dir", "grep", "search_files",
+        "read_file", "list_dir", "grep", "search_files", "open_project",
         "write_file", "apply_patch", "syntax_check", "compile", "finish",
         "search_prompt_template", "dsh_market_search",
       ];
     case "code":
       return [
-        "read_file", "list_dir", "grep", "search_files", "syntax_check",
+        "read_file", "list_dir", "grep", "search_files", "syntax_check", "open_project",
         "write_file", "apply_patch", "compile", "finish",
         "dsh_market_search", "scavenge_skill",
       ];

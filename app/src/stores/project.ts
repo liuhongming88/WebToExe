@@ -86,6 +86,34 @@ function projectStamp(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
+/** 需求里出现「这就是要改的项目目录」的信号词（路径前后 16 字内命中才算，避免把素材目录当项目） */
+const DIR_INTENT_RE = /(项目|工程|目录|文件夹|源码|代码|针对|优化|修复|分析|修改|检查|打开)/;
+
+/** 系统目录/骨架目录不允许当项目根（避免自动切换把工具指向 C:\Windows 之类） */
+const BLOCKED_ROOT_RE =
+  /^[A-Za-z]:[\\/](?:Windows|Program Files(?: \(x86\))?|ProgramData|Recovery|System Volume Information)(?:[\\/]|$)/i;
+
+/**
+ * 从需求原话里抽出用户显式点名的本机项目目录（Windows 绝对路径）。
+ * 例：「本次只针对 D:\\pm_ws-证照大师最终版，不要改当前项目」→ D:\pm_ws-证照大师最终版
+ *
+ * 只在路径附近出现「项目/目录/针对/优化…」这类信号时才算命中，
+ * 避免把「用 D:\images 里的图标」误判成要切换项目。
+ */
+export function extractExplicitDir(requirement: string): string {
+  const text = String(requirement || "").replace(/```[\s\S]*?```/g, " ").replace(/^\\\\\?\\/, "");
+  const re = /[A-Za-z]:[\\/][^\s"'“”‘’「」『』<>|*?。，、；;！!）)]*/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const raw = m[0].replace(/[\\/]+$/, "");
+    // 太短的（如 C:\）不像项目目录，跳过
+    if (raw.length < 5) continue;
+    const around = text.slice(Math.max(0, m.index - 16), m.index + raw.length + 16);
+    if (DIR_INTENT_RE.test(around)) return raw;
+  }
+  return "";
+}
+
 /** 自动建目录的并发去重：begin() 与 onCode 可能同时触发，只能建一个 */
 let autoCreateInflight: Promise<boolean> | null = null;
 
@@ -121,6 +149,20 @@ export const useProjectStore = defineStore("project", {
      */
     async ensureAuto(requirement = "", forceNew = false): Promise<boolean> {
       const req = requirement.trim();
+      // 用户在本轮原话里点名了本机项目目录 → 优先切过去，不被旧的自动项目绑死
+      const explicit = extractExplicitDir(req);
+      if (explicit && explicit.replace(/[\\/]+$/, "") !== this.root) {
+        const r = await this.switchTo(explicit);
+        if (r.ok) {
+          useLogStore().push("SYS", `已按需求切换到指定项目目录：${r.root}`, "ok");
+          return true;
+        }
+        useLogStore().push(
+          "SYS",
+          `需求指定的目录不可用：${explicit}（不存在/不可访问/被安全策略拒绝），继续使用当前项目`,
+          "warn",
+        );
+      }
       if (this.root && !forceNew) return true;
       // 同一需求重复触发（平台输入框发出后网页侧又回传一次）不能再建第二个目录
       if (this.root && forceNew && req && this.autoCreatedFor === req) return true;
@@ -229,6 +271,52 @@ export const useProjectStore = defineStore("project", {
       const state = await this.validate();
       if (state !== "unusable") void this.recordOpen();
       return state;
+    },
+    /**
+     * 切换当前构建项目到指定目录（用户点名 / open_project 工具调用）。
+     * 与 open() 的差别：目录不可用时会回滚到原 root，不把当前项目弄丢。
+     */
+    async switchTo(path: string): Promise<{ ok: boolean; state: "ok" | "unusable"; root: string | null }> {
+      const clean = String(path || "").replace(/^\\\\\?\\/, "").replace(/[\\/]+$/, "");
+      if (!clean) return { ok: false, state: "unusable", root: this.root };
+      if (BLOCKED_ROOT_RE.test(clean)) return { ok: false, state: "unusable", root: this.root };
+      const prev = this.root;
+      this.root = clean;
+      const state = await this.validate();
+      if (state === "unusable") {
+        this.root = prev;
+        return { ok: false, state: "unusable", root: prev };
+      }
+      // 用户点名的目录视为用户选定目录，后续新需求不再自动另开
+      this.autoCreated = false;
+      this.autoCreatedFor = "";
+      void this.recordOpen();
+      return { ok: true, state: "ok", root: this.root };
+    },
+    /**
+     * 把「只有文件夹名、没有盘符」的项目引用解析成真实绝对路径。
+     * 先查最近项目（快且安全），再让后端在盘符根 / 桌面 / 文档 / 下载做浅层查找。
+     */
+    async resolveDirByName(name: string): Promise<string | null> {
+      const needle = String(name || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+      if (!needle) return null;
+      const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+      try {
+        const recent = await api.getRecentProjects();
+        const hit = recent.find((r) => {
+          const b = base(r.path);
+          return b === needle || b.includes(needle) || needle.includes(b);
+        });
+        if (hit?.path) return hit.path;
+      } catch {
+        // 最近项目读取失败时继续走后端扫描
+      }
+      try {
+        const hits = await api.findDirByName(needle);
+        return hits[0] ?? null;
+      } catch {
+        return null;
+      }
     },
     /** 记录到最近项目（workspace.json）；note 为空时后端保留旧状态。失败不影响主流程 */
     async recordOpen(note = "") {

@@ -27,6 +27,7 @@ mod security;
 mod skills;
 pub mod tool_error;
 mod qt;
+pub mod quota_core;
 mod toolchain;
 mod updater_manifest;
 mod web_sites;
@@ -331,6 +332,7 @@ pub fn run() {
             commands::project::read_project_sources,
             commands::project::read_project_sources_all,
             commands::project::probe_project_root,
+            commands::project::find_dir_by_name,
             commands::project::save_code_history,
             commands::project::list_code_history,
             commands::project::get_code_history,
@@ -883,6 +885,24 @@ pub fn run() {
                     println!("[kernel] 账本目录就绪：{}", dir.join("ledger").display());
                 }
                 Err(e) => crate::events::emit_kernel_error("ledger-dir-unavailable", &e),
+            }
+            // 额度内核 v2（P0 灰度）：启动重放账本。目标 <50ms，超预算只记诊断不打前端；
+            // 整表报废（corrupted）必须报红字，不能让"额度账本坏了"静默发生。
+            if let Some(rep) = crate::quota_core::boot() {
+                println!(
+                    "[quota-v2] replay {} 行，{} 条有效，{} 条跳过，{}ms{}",
+                    rep.lines,
+                    rep.applied,
+                    rep.skipped_invalid,
+                    rep.elapsed_ms,
+                    if rep.slow { "（超 50ms 预算）" } else { "" }
+                );
+                if rep.corrupted {
+                    crate::events::emit_kernel_error(
+                        "quota-ledger-corrupt",
+                        "额度账本损坏已备份重建：历史用量可能归零，本日赠送额度按新账本重新计。",
+                    );
+                }
             }
             // V9.0 蓝图功能③：后台剪贴板侦测 —— **隐私开关默认关闭**。
             // 这里不再自动启动线程；只有用户在设置里打开「剪贴板侦测」时才启动

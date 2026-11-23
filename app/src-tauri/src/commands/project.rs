@@ -3352,6 +3352,66 @@ fn read_source_files(root: &Path) -> Vec<SourceFile> {
     out
 }
 
+/// 兜底读取：`<root>/src/` 里没有可识别源码时（前端项目 / 源码直接放在根目录），
+/// 在整个项目根递归扫描全量语言（含 html/js/css/vue/ts…），让 list_dir / read_file
+/// 也能分析任意项目，而不是返回空目录。
+/// 噪声目录（node_modules/.git/target 等）剪枝；单文件超 2MB 截断。
+fn read_all_source_files(root: &Path) -> Vec<SourceFile> {
+    let mut out: Vec<SourceFile> = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            !(e.file_type().is_dir() && is_noise_dir(&e.file_name().to_string_lossy()))
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        if out.len() >= MAX_CONTEXT_FILES {
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(root)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let Ok(mut code) = std::fs::read_to_string(f.path()) else {
+            continue;
+        };
+        if code.len() > MAX_FILE_READ_BYTES {
+            code = truncate_code(&code, MAX_FILE_READ_BYTES).0;
+        }
+        out.push(SourceFile {
+            path: rel,
+            bytes: code.len(),
+            code,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// 先按 C++/Python 的 `src/` 约定读；没有结果再全量兜底，兼容前端/脚本项目。
+fn read_project_files_smart(root: &Path) -> Vec<SourceFile> {
+    let narrow = read_source_files(root);
+    if narrow.is_empty() {
+        read_all_source_files(root)
+    } else {
+        narrow
+    }
+}
+
+
 fn history_path() -> PathBuf {
     crate::toolchain::manager::app_data_root().join("history.json")
 }
@@ -3756,7 +3816,7 @@ fn extract_signatures(code: &str) -> Vec<String> {
 #[tauri::command]
 pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     let root = security::validate_project_root(&root)?;
-    let all = read_source_files(&root);
+    let all = read_project_files_smart(&root);
     let total_bytes = all.iter().map(|f| f.bytes).sum();
     let files = all
         .into_iter()
@@ -3781,7 +3841,7 @@ pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<Sour
         .map(|p| p.trim().replace('\\', "/").trim_start_matches("./").to_string())
         .filter(|p| !p.is_empty() && !p.contains(".."))
         .collect();
-    let all = read_source_files(&root);
+    let all = read_project_files_smart(&root);
     let mut files: Vec<SourceFile> = Vec::new();
     let mut total = 0usize;
     let mut truncated = false;
@@ -3970,6 +4030,62 @@ pub async fn record_project_open(
     note: String,
 ) -> Result<(), AppError> {
     crate::workspace::record_open(&path, &skill, &note)
+}
+
+/// 按目录名在常见位置（各盘符根、用户主目录/桌面/文档/下载）查找项目目录。
+/// 只做浅层扫描（1 层），用于把用户口头的「pm_ws-xxx」解析成真实绝对路径，
+/// 避免工具只能拿到一个没有盘符的文件夹名、误以为项目是空的。
+#[tauri::command]
+pub async fn find_dir_by_name(name: String) -> Result<Vec<String>, AppError> {
+    let needle = name.trim().trim_end_matches(['\\', '/']).to_string();
+    if needle.is_empty() {
+        return Err(AppError::new("FIND_EMPTY", "目录名不能为空"));
+    }
+    let nd = needle.to_lowercase();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for c in b'C'..=b'Z' {
+        let p = PathBuf::from(format!("{}:\\", c as char));
+        if p.exists() {
+            roots.push(p);
+        }
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let h = PathBuf::from(home);
+        roots.push(h.clone());
+        for sub in ["Desktop", "Documents", "Downloads"] {
+            roots.push(h.join(sub));
+        }
+    }
+    let mut exact: Vec<String> = Vec::new();
+    let mut fuzzy: Vec<String> = Vec::new();
+    'outer: for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let nm = e.file_name().to_string_lossy().to_lowercase();
+            let p = e.path().to_string_lossy().into_owned();
+            if nm == nd {
+                exact.push(p);
+            } else if nm.contains(&nd) || nd.contains(nm.as_str()) {
+                fuzzy.push(p);
+            }
+            if exact.len() + fuzzy.len() >= 50 {
+                break 'outer;
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for p in exact.into_iter().chain(fuzzy.into_iter()) {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out.truncate(20);
+    Ok(out)
 }
 
 #[cfg(test)]

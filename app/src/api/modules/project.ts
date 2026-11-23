@@ -214,6 +214,8 @@ export const projectApi = {
     } | null>("pick_app_splash", { root }),
 /** 最近打开的项目列表（工作区记忆） */
   getRecentProjects: () => invoke<RecentProject[]>("get_recent_projects"),
+  /** 按目录名在常见位置（盘符根/桌面/文档/下载）浅层查找目录，返回候选绝对路径 */
+  findDirByName: (name: string) => invoke<string[]>("find_dir_by_name", { name }),
 /** 记录一次项目打开/状态更新（同路径去重上移；note 为空时保留旧状态） */
   recordProjectOpen: (path: string, skill: string, note: string) =>
     invoke<void>("record_project_open", { path, skill, note }),
