@@ -9,6 +9,7 @@
 //! - 所有进化写入只允许落在影子沙箱内（`escape_sandbox` 是不可饶恕红线）；
 //! - 应用补丁写活 exe 前必须过 `security::gate` 人类一次性 Token（`self_evolve_apply`）。
 
+pub mod apply;
 pub mod compile;
 pub mod manifest;
 pub mod sandbox;

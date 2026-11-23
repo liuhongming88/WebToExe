@@ -42,6 +42,9 @@
     "targets": [
       "nsis"
     ],
+    "externalBin": [
+      "target/release/wte-evolve-launcher.exe"
+    ],
     "resources": [
       "resources/*",
       "resources/mobile/*",

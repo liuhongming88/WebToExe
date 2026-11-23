@@ -12,6 +12,12 @@ default-run = "web-to-exe"
 name = "web_to_exe_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# L7 自进化启动器：外部 bin 需按 Tauri `externalBin` 的
+# 「binary-name{-target-triple}{.system-extension}」规则命名，否则打包期找不到。
+[[bin]]
+name = "wte-evolve-launcher-x86_64-pc-windows-msvc"
+path = "src/bin/evolve_launcher.rs"
+
 [features]
 # 官方模板必备：release 时嵌入 frontendDist 资源，而非加载 devUrl
 custom-protocol = ["tauri/custom-protocol"]
