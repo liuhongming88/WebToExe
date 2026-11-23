@@ -7,7 +7,7 @@
 //
 // 本文件保持纯函数（无 Pinia / 无 IPC），可直接单测。
 
-export type PlanStatus = "pending" | "doing" | "done" | "blocked" | "skipped";
+export type PlanStatus = "pending" | "doing" | "done" | "blocked" | "skipped" | "failed";
 
 export interface PlanStep {
   id: string;
@@ -15,6 +15,10 @@ export interface PlanStep {
   status: PlanStatus;
   /** 模型对该步的补充说明（可选，用于展示「为什么这么做」） */
   note?: string;
+  /** 执行该步的角色（pm/architect/coder/qa/healer），缺省由平台按任务推断 */
+  role?: string;
+  /** 该步的具体任务描述（比 title 更细；缺省回退 title） */
+  task?: string;
 }
 
 /** 需求完成级 · 完成路径中的一步（「怎么完成」的具体一步） */
@@ -133,7 +137,7 @@ export function diffPlans(oldPlan: Plan | null, newPlan: Plan): PlanDiff {
   };
 }
 
-const ALLOWED_STATUS: readonly PlanStatus[] = ["pending", "doing", "done", "blocked", "skipped"];
+const ALLOWED_STATUS: readonly PlanStatus[] = ["pending", "doing", "done", "blocked", "skipped", "failed"];
 
 function coerceStatus(raw: unknown): PlanStatus {
   const s = String(raw ?? "pending").toLowerCase();
@@ -183,6 +187,8 @@ export function normalizePlan(raw: unknown, taskSpecId: string | null): Plan | n
       title,
       status: coerceStatus(so.status),
       note: typeof so.note === "string" ? so.note.slice(0, 240) : undefined,
+      role: typeof so.role === "string" ? so.role.trim().slice(0, 24) || undefined : undefined,
+      task: typeof so.task === "string" ? so.task.trim().slice(0, 300) || undefined : undefined,
     });
   }
   if (!steps.length) return null;
@@ -283,8 +289,10 @@ export const PLAN_PROTOCOL_PROMPT = [
   ' "acceptance": ["验收条件1", "验收条件2"],',
   ' "path": [{"step": "第一步做什么", "how": "具体怎么做", "verify": "这一步怎么算完成"}],',
   ' "constraints": ["已知限制/坑"],',
-  ' "steps": [{"id": "s1", "title": "读取项目现状", "status": "doing"}]}',
+  ' "steps": [{"id": "s1", "role": "architect", "task": "先调用 list_dir / read_file 扫描项目现状", "title": "项目扫描", "status": "doing"}]}',
   "```",
+  "【复杂任务强制扫描】需求涉及多文件 / 多步 / 需要构建产物时，第一步必须先调用 list_dir / read_file 扫描项目结构，再输出 ```plan；禁止不看现状直接写码。",
+  "【每步必带角色】steps 每一项必须包含 id / role / task / status：role 只能取 pm / architect / coder / qa / healer，task 写清该步具体做什么（比 title 更细）。",
   "首轮必须填全 goal / deliverable / acceptance（≥1 条）/ path（≥1 步），缺一平台会打回一次列出缺项；steps 是执行步骤，status 只能取 pending / doing / done / blocked / skipped。",
   "执行到收尾时，请把每条 acceptance 标成 {\\\"text\\\":\\\"…\\\",\\\"met\\\":true}（已满足）或 {\\\"text\\\":\\\"…\\\",\\\"met\\\":false}（未满足，须继续修），全部 met:true 才能 finish。",
   "上一轮的 id 尽量沿用，方便平台 diff；version 每轮 +1，漏写或倒退由平台自动补上。",
@@ -323,6 +331,7 @@ const STATUS_ICON: Record<PlanStatus, string> = {
   done: "✅",
   blocked: "⛔",
   skipped: "⏭",
+  failed: "❌",
 };
 
 /** 把 diff 渲染成左栏 log 的行（第一条是版本头，其余每行一步变更） */
@@ -347,4 +356,104 @@ export function planToSummary(plan: Plan): string {
 /** 判断当前计划是否全部结束（用于工具循环外部的收尾提示） */
 export function isPlanSettled(plan: Plan): boolean {
   return plan.steps.every((s) => s.status === "done" || s.status === "skipped" || s.status === "blocked");
+}
+
+/** 当前正在执行的步骤（status=doing 的第一个；无则 null）——状态机的「唯一在做」锚点 */
+export function currentStep(plan: Plan | null): PlanStep | null {
+  if (!plan) return null;
+  return plan.steps.find((s) => s.status === "doing") ?? null;
+}
+
+/** 是否已有任何步骤被标 failed（failed 是硬中断信号，与 blocked 不同） */
+export function isPlanFailed(plan: Plan | null): boolean {
+  return !!plan?.steps.some((s) => s.status === "failed");
+}
+
+/**
+ * 状态机 · 完成一步：把 stepId 标 done，并把下一个 pending 提升为 doing。
+ * 纯函数（不改原对象）；返回新 Plan。若没有 pending 可提升，则不产生新的 doing（计划自然收敛）。
+ */
+export function markStepDone(plan: Plan, stepId: string): Plan {
+  const steps = plan.steps.map((s) => (s.id === stepId ? { ...s, status: "done" as PlanStatus } : s));
+  const next = steps.find((s) => s.status === "pending");
+  if (next) next.status = "doing";
+  return { ...plan, steps };
+}
+
+/** 状态机 · 失败中断：把 stepId 标 failed，并附失败说明（供 UI 与 trace 展示根因） */
+export function markStepFailed(plan: Plan, stepId: string, note?: string): Plan {
+  const steps = plan.steps.map((s) =>
+    s.id === stepId ? { ...s, status: "failed" as PlanStatus, note: note ?? s.note } : s,
+  );
+  return { ...plan, steps };
+}
+
+/**
+ * 状态机 · 转 @Healer：把失败步骤的 role 改为 healer 并保持 doing（修复回合），
+ * 同时把其它任何 doing 降回 pending，保证「同一时刻只有一个 doing」。
+ */
+export function handoffToHealer(plan: Plan, stepId: string): Plan {
+  const steps = plan.steps.map((s) => {
+    if (s.id === stepId) {
+      return { ...s, role: "healer", status: "doing" as PlanStatus, note: `① 转 @Healer 修复：${s.note ?? s.title}` };
+    }
+    return s.status === "doing" ? { ...s, status: "pending" as PlanStatus } : s;
+  });
+  return { ...plan, steps };
+}
+
+/** 自我反思 Prompt：计划全部步骤完成后，强制核对用户最初的需求是否真的完成 */
+export const REFLECT_PROMPT = [
+  "【自我反思 · 收尾前必做】计划步骤已全部执行完毕。",
+  "请严格核对：你是否真正完成了用户最初的原始需求？逐条比对目标与验收标准，不要凭感觉说完成。",
+  "如果发现任何遗漏或未达标项，请把补充步骤写回 ```plan 围栏（新增 steps 或把未完成步骤改回 pending/doing），不要直接结束。",
+  "只有在确认全部完成、无遗漏后，才输出最终结果。",
+].join("\n");
+
+/* ------------------------------------------------------------------ *
+ * 步骤完成硬校验（白名单）：任何轻量工具成功都不能冒充「该步完成」
+ * ------------------------------------------------------------------ */
+
+/** 步骤类型：按 title/task 语义归类，决定「算完成」的硬标准 */
+export type StepKind = "scan" | "build" | "verify" | "generic";
+
+const SCAN_RE = /(扫描|分析|读取|读一下|核对|排查|调研|定位|梳理|审查|通读|scan|analyz|read|inspect|survey)/i;
+const BUILD_RE = /(编译|构建|打包|链接|生成.*(exe|二进制|产物)|compile|build|link|package)/i;
+const VERIFY_RE = /(验证|测试|自测|冒烟|回归|复现|verify|test|smoke)/i;
+
+export function classifyStep(step: PlanStep): StepKind {
+  const text = `${step.title ?? ""} ${step.task ?? ""}`;
+  if (BUILD_RE.test(text)) return "build";
+  if (VERIFY_RE.test(text)) return "verify";
+  if (SCAN_RE.test(text)) return "scan";
+  return "generic";
+}
+
+export interface StepDoneContext {
+  /** 本轮真正成功的业务工具名（finish 不计入） */
+  okTools: string[];
+  /** 本轮是否拿到真实构建成功（compile/build 返回 ok 且 data.ok === true） */
+  buildOk: boolean;
+  /** 本轮是否无失败工具 */
+  noFailure: boolean;
+}
+
+/**
+ * 步骤完成硬校验：
+ * - scan  ：必须 read_file / grep 成功。list_dir 只看到目录，不算「扫描完成」。
+ * - build ：必须 compile / build 真实成功（data.ok === true）。仅发起调用、只看输出都不算。
+ * - verify：必须真实跑一次构建或测试，口头声明不算。
+ * - generic：任一业务工具成功即可。
+ * 本轮有任何工具失败 → 一律不算完成（失败优先）。
+ */
+export function stepCompletionSatisfied(step: PlanStep, ctx: StepDoneContext): boolean {
+  if (!ctx.noFailure) return false;
+  const ok = new Set(ctx.okTools);
+  const kind = classifyStep(step);
+  if (kind === "build") return ctx.buildOk && (ok.has("compile") || ok.has("build"));
+  if (kind === "scan") return ok.has("read_file") || ok.has("grep");
+  if (kind === "verify") {
+    return ctx.buildOk || ok.has("compile") || ok.has("build") || ok.has("run_tests") || ok.has("test");
+  }
+  return ok.size > 0;
 }

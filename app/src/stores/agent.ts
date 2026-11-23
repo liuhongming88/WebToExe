@@ -106,6 +106,7 @@ import {
 import { useSkillsStore, type CodeLanguage } from "./skills";
 import { useUsageStore } from "./usage";
 import { useTaskPlannerStore } from "./taskPlanner";
+import { usePlanStore } from "./plan";
 import { useEnvSnapshotStore } from "./envSnapshot";
 import { runUiAcceptance } from "./uiAcceptance";
 import { useGuardianStore } from "./guardian";
@@ -146,6 +147,13 @@ function selfEvoSystemBlock(): string {
     "⚠️ 高危能力：修改自身源码前必须先 read_self_source 确认现状；补丁失败绝不重试硬改，改坏先 rollback_self_patch 还原。",
   ].join("\n");
 }
+
+/**
+ * L7 支付页识别：命中即在首份代码落盘前召集
+ * Architect → Coder → QA → Healer 圆桌，做资金链路评审。
+ */
+const PAYMENT_REQUIREMENT_RE =
+  /支付|付款|收银|结算|充值|钱包|退款|checkout|payment|stripe|paypal|alipay|wechat\s*pay/i;
 
 /** 全量注入阈值：项目源码总量在此之下时不做选择，直接全量发给主脑 */
 const RAG_FULL_BYTES = 48 * 1024;
@@ -778,6 +786,10 @@ export const useAgentStore = defineStore("agent", {
     debateMaxRounds: 2,
     /** 「先审后编」预评审已消耗的打回轮次（上限 PRE_REVIEW_MAX） */
     preReviewRounds: 0,
+    /** L7 支付页首代圆桌是否已开过（每个任务只开一次） */
+    firstGenRoundtableDone: false,
+    /** L7 支付页首代圆桌进行中（防并发重复开会） */
+    firstGenRoundtableBusy: false,
     /** 正在等待审查员回复（左侧指示灯显示「辩论中」） */
     reviewing: false,
     /** 上一次编译报错的特征签名（取首个非空行前 80 字符）：连续两次相同 → 判定外包员工罢工 */
@@ -1531,6 +1543,8 @@ export const useAgentStore = defineStore("agent", {
       this.apiFallbackBusy = false;
       this.debateRounds = 0;
       this.preReviewRounds = 0;
+      this.firstGenRoundtableDone = false;
+      this.firstGenRoundtableBusy = false;
       this.lastErrorSignature = "";
       this.diagFingerprints = [];
       this.compileFailCount = 0;
@@ -2667,6 +2681,12 @@ export const useAgentStore = defineStore("agent", {
         `🗺 Plan v1 初始计划（依据 TaskSpec ${seedPlan.taskSpecId ?? "-"}）：${seedPlan.steps.map((s) => `${s.id}·${s.title}`).join(" → ")}`,
         "info",
       );
+      try {
+        // 新任务开始：清掉上一任务的计划流水线，避免 UI 一直显示旧 Plan
+        usePlanStore().clear();
+      } catch {
+        /* 非 Pinia 环境忽略 */
+      }
       const loop = await runModelToolLoop({
         system: TOOL_REPAIR_SYSTEM,
         // 插件/技能安装仅开发者模式可用：专业模式不挂 MCP、不弹黄卡（与 toolRegistry 的 gate 一致）
@@ -2699,6 +2719,13 @@ export const useAgentStore = defineStore("agent", {
         maxTokens: 8192,
         taskSpecId: spec?.id ?? null,
         initialPlan: seedPlan,
+        onPlan: (p) => {
+          try {
+            usePlanStore().setPlan(p);
+          } catch {
+            /* 非 Pinia 环境忽略 */
+          }
+        },
         // 主脑可在工具循环里主动调用 force_extract_web 做底层暴力抓取
         forceExtract: async () => {
           const ok = await this.tryForceCapture(true);
@@ -3873,6 +3900,60 @@ export const useAgentStore = defineStore("agent", {
       }
     },
 
+    /**
+     * L7 支付页首代圆桌：Architect → Coder → QA → Healer。
+     *
+     * 每个任务只在首份代码落盘前开一次；非支付需求 / 会议未开成 / 异常都不阻塞写入。
+     * 发言逐条写入前端 DEBATE 日志，后端同时落盘 debate.jsonl，可回放。
+     */
+    async runFirstGenRoundtable(code: string): Promise<void> {
+      if (this.firstGenRoundtableDone || this.firstGenRoundtableBusy) return;
+      const requirement = this.originalRequirement || "";
+      if (!PAYMENT_REQUIREMENT_RE.test(requirement)) {
+        this.firstGenRoundtableDone = true;
+        return;
+      }
+      this.firstGenRoundtableBusy = true;
+      const log = useLogStore();
+      log.push(
+        "DEBATE",
+        "▼ 支付页首次生成 · 自动圆桌开会（架构师→编码→质检→自愈修复师）",
+        "info",
+        `【需求】\n${requirement}`,
+      );
+      this.status = "支付页首次生成：圆桌评审中（架构→编码→质检→自愈）…";
+      try {
+        const rt = await api.roundtableFirstGeneration(requirement, code);
+        if (!rt.usedBrain) {
+          log.push(
+            "DEBATE",
+            `圆桌未开成（${rt.note ?? "未知原因"}），按原流程继续写入首份代码`,
+            "warn",
+          );
+          return;
+        }
+        for (const sp of rt.speeches ?? []) {
+          log.push(
+            "DEBATE",
+            `▼ ${sp.title} · ${sp.verdict}（${sp.tokens ?? 0} tokens）${sp.note ? ` · ${sp.note}` : ""}`,
+            sp.note ? "warn" : "ok",
+            sp.viewpoint,
+          );
+        }
+        log.push(
+          "DEBATE",
+          `▼ 圆桌主席 · 首代会议纪要（${rt.verdict}，共 ${rt.tokens ?? 0} tokens）`,
+          rt.verdict === "通过" ? "ok" : "warn",
+          `【共识修复方案】\n${rt.agreedFix || "（无需改写）"}\n\n【风险与验收】\n${rt.risks || "（无）"}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
+        );
+      } catch (e) {
+        log.push("DEBATE", `圆桌评审异常（${errMsg(e)}），按原流程继续写入`, "warn");
+      } finally {
+        this.firstGenRoundtableBusy = false;
+        this.firstGenRoundtableDone = true;
+      }
+    },
+
     async applyCode(code: string) {
       const log = useLogStore();
       const skills = useSkillsStore();
@@ -3925,6 +4006,9 @@ export const useAgentStore = defineStore("agent", {
           );
         }
       }
+      // L7：支付页首份代码落盘前，自动召集 Architect → Coder → QA → Healer 圆桌。
+      // 只在首次生成触发一次；会议结果写 DEBATE 日志 + debate.jsonl，不阻塞落盘。
+      await this.runFirstGenRoundtable(code);
       // --- 以下为原有逻辑 ---
       const preview = usePreviewStore();
       const prev = preview.versions[preview.versions.length - 1]?.code;

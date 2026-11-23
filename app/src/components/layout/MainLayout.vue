@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import TabBar from "../TabBar.vue";
 import AgentLog from "../AgentLog.vue";
+import PlanPipeline from "../plan/PlanPipeline.vue";
 import TraceTimeline from "../trace/TraceTimeline.vue";
 import CodePreview from "../code/CodePreview.vue";
 import LogDrawer from "../code/LogDrawer.vue";
@@ -1271,7 +1272,13 @@ let splashRO: ResizeObserver | null = null;
 
 function measureSplashBottom() {
   const center = centerEl.value;
-  const wrap = center?.querySelector<HTMLElement>(".composer-wrap") ?? null;
+  // 以「输入框本体（.composer）」为准，而不是外层 .composer-wrap：
+  // wrap 上方还挂着「↻ 继续上次任务」气泡 / 生成中提示，量 wrap 会把这段也算进去，
+  // 视频底边就停在气泡上方 → 用户看到的「视频和对话框没紧挨着」。视频直接贴到输入框上沿。
+  const wrap =
+    center?.querySelector<HTMLElement>(".composer") ??
+    center?.querySelector<HTMLElement>(".composer-wrap") ??
+    null;
   if (!center || !wrap) {
     splashBottom.value = 0;
     return;
@@ -1291,7 +1298,10 @@ function watchComposerBand() {
   splashRO?.disconnect();
   splashRO = new ResizeObserver(() => measureSplashBottom());
   splashRO.observe(center);
+  // 输入框本体 + 外层（提示气泡增减会改 wrap 高度）都订阅：任何一处变化都重新量贴边位置
+  const composer = center.querySelector<HTMLElement>(".composer");
   const wrap = center.querySelector<HTMLElement>(".composer-wrap");
+  if (composer) splashRO.observe(composer);
   if (wrap) splashRO.observe(wrap);
 }
 
@@ -1542,6 +1552,8 @@ onBeforeUnmount(() => {
               >
                 <span class="brain-grip"></span>
               </div>
+              <!-- 🗺 计划流水线：Plan JSON → 横向进度条（步骤1完成→步骤2进行中→步骤3等待） -->
+              <PlanPipeline />
               <!-- 🧠 AI 思考轨迹：由中栏控制坞「展开」按钮控制显隐（4 态循环：思考→任务→同时→都隐藏） -->
               <TraceTimeline v-show="brainModeEff === 1 || brainModeEff === 3" />
               <AgentLog v-show="brainModeEff === 2 || brainModeEff === 3" />

@@ -32,6 +32,11 @@ import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
 import { hasChanges, takeChangeSummary } from "./writeGuard";
+// L7：同目标多路径择优 + 路径历史成败（compile/build、三种抓取通道）
+import { noteToolPath, pickPreferredCalls, scoreToolPath, pathStats } from "../utils/toolPath";
+// L7：检查点步骤 + 置信分（无 Tauri / 测试环境自动降级为内存）
+import { useRunStateStore } from "./runState";
+import { inferredConfidence, objectiveConfidence } from "../utils/goalSpec";
 
 /** V8.3 眼手增强 · Observe-Act-Verify 闭环协议（仅注入，不改工具循环本体）。 */
 export const DESKTOP_LOOP_PROMPT = [
@@ -83,12 +88,19 @@ import { rescueArguments, salvageToolCalls } from "./toolSalvage";
 import { honestFailureContent } from "../utils/honestFailure";
 import {
   PLAN_PROTOCOL_PROMPT,
+  REFLECT_PROMPT,
   bumpVersion,
+  currentStep,
+  classifyStep,
   diffPlans,
   extractPlanFromText,
+  handoffToHealer,
   isPlanSettled,
+  markStepDone,
+  markStepFailed,
   planDiffToLog,
   planToSummary,
+  stepCompletionSatisfied,
   validateCompletionPlan,
   type Plan,
 } from "./planEvolution";
@@ -141,6 +153,8 @@ export interface ModelToolLoopOptions extends ToolContext {
   chat?: ModelChatFn;
   /** 模块三 · 初始计划；缺省时从空计划起步 */
   initialPlan?: Plan;
+  /** 回调：计划每次演进（模型 ingest / 状态机 mutate）都通知上层，用于 UI 实时渲染流水线 */
+  onPlan?: (plan: Plan | null) => void;
   /** 模块三 · 关联的 TaskSpec.id，用于给每次 plan 打标签 */
   taskSpecId?: string | null;
   /** 模块三 · 关掉 PLAN_PROTOCOL_PROMPT 注入（默认开启） */
@@ -263,7 +277,9 @@ export type ModelLoopStopReason =
   /** 模型/网关不支持 Function Calling：只输出代码块文本，一次工具都没调 → 交给上层代码块流水线降级 */
   | "no_tool_calling"
   /** 用户取消：每轮开头检查 shouldStop，命中后干净退出（不硬杀进行中的编译） */
-  | "canceled";
+  | "canceled"
+  /** 计划状态机：某步骤失败且 @Healer 修复仍失败 → failed 中断 */
+  | "plan_failed";
 
 export interface ModelToolLoopResult {
   ok: boolean;
@@ -354,6 +370,28 @@ function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
         for (const line of planDiffToLog(diff, next.reason)) {
           log.push("ORCHESTRATOR", line, next.steps.some((s) => s.status === "blocked") ? "warn" : "info");
         }
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      return true;
+    },
+    /**
+     * 计划状态机写入：外部以纯函数式（Plan→Plan）改写当前计划并推进版本。
+     * 只用于「平台兜底推进 / 失败转 Healer / 标 failed」；模型自己的 ingest 仍优先。
+     */
+    mutate(transform: (p: Plan) => Plan, reason: string): boolean {
+      if (!current) return false;
+      const raw = transform(current);
+      const diff = diffPlans(current, raw);
+      if (diff.empty) return false;
+      const next: Plan = { ...raw, version: (current.version ?? 0) + 1, reason: raw.reason ?? reason };
+      current = next;
+      history.push(next);
+      traceEvent("plan", true, `plan_v${next.version}_${reason}`, { summary: planToSummary(next), reason });
+      try {
+        const log = useLogStore();
+        const level = next.steps.some((s) => s.status === "failed") ? "warn" : "info";
+        for (const line of planDiffToLog(diff, reason)) log.push("ORCHESTRATOR", line, level);
       } catch {
         /* 单测 / 非 Pinia 环境忽略 */
       }
@@ -554,6 +592,12 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const steps: ModelToolStep[] = [];
   const planTaskId = opts.taskSpecId ?? opts.initialPlan?.taskSpecId ?? null;
   const tracker = createPlanTracker(planTaskId, opts.initialPlan ?? null);
+  // 开局把初始计划推给上层 UI（PlanPipeline）
+  try {
+    opts.onPlan?.(tracker.current);
+  } catch {
+    /* UI 回调失败绝不影响主循环 */
+  }
   let model = "";
   let failures = 0;
   /** V8.0 收尾：本轮是否已写入源码 / 已编译 / 已自动推进次数 */
@@ -562,6 +606,18 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let buildNudges = 0;
   /** 计划驱动：模型带着未完成步骤提前 finish 时的推进次数 */
   let planNudges = 0;
+  /** 计划状态机：当前 doing 步连续失败次数（1=已转 Healer，2=Healer 也失败→failed 中断） */
+  let stepFailStreak = 0;
+  /** 计划全部完成后是否已进入过反思轮（只反思一次，防无限打转） */
+  let reflected = false;
+  /** 本轮是否有工具调用成功（状态机判定「这一步算完成」的客观依据） */
+  let turnToolOk = false;
+  /** 本轮成功的业务工具名（finish 不计）——步骤完成白名单校验的客观证据 */
+  let turnOkTools: string[] = [];
+  /** 本轮是否拿到真实构建成功（compile/build 且 data.ok === true） */
+  let turnBuildOk = false;
+  /** 当前 doing 步「工具成功但不满足完成标准」的连续次数（超上限判 failed 中断） */
+  let stepStallStreak = 0;
   /** V8.3 能力缺口自动补位：已推过的缺口实体（同一实体只推一次，防打转）+ 总次数 */
   const nudgedGaps = new Set<string>();
   let gapNudges = 0;
@@ -597,6 +653,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
+    turnToolOk = false; // 每轮开头重置，避免 reflection 的 continue 跳过轮末重置
+    turnOkTools = [];
+    turnBuildOk = false;
     // 协作式取消 + 物理令牌：轮次边界检查，避免把进行中的落盘 / 编译切成半截
     if (stopRequested(opts)) {
       return done({
@@ -641,6 +700,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       });
     }
     const planUpdated = tracker.ingest(r.content ?? "", turn);
+    try {
+      opts.onPlan?.(tracker.current);
+    } catch {
+      /* UI 回调失败绝不影响主循环 */
+    }
     // 第 2 条 · Plan-and-Execute 硬强制：长指令必须先输出 Plan JSON 围栏，否则打回一次。
     // 模型已输出 plan（tracker.current 有 steps）则本任务不再强制；仍未输出则打回提醒。
     // 需求完成级（从执行者→策划者）：首回合门禁从「有步骤」升级为「需求完成方案完整」。
@@ -727,9 +791,26 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       }
       // 第 2 条 · 模型刚输出 Plan JSON（无工具调用）：推动它按第一步执行，而非提前 final。
       // 这是「先规划再动手」的闭环：模型输出计划后，平台明确要求它开始执行第一步。
-      if (planUpdated && (tracker.current?.steps?.length ?? 0) > 0) {
+      const curPlan = tracker.current;
+      if (planUpdated && (curPlan?.steps?.length ?? 0) > 0) {
         messages.push({ role: "user", content: PLAN_READY_NUDGE });
         continue;
+      }
+      // 计划状态机 · 未完成步骤时不许提前 final：推模型继续做剩余步骤
+      if (curPlan && curPlan.steps.length && !isPlanSettled(curPlan) && planNudges < 3) {
+        const pend = curPlan.steps.filter((s) => s.status === "pending" || s.status === "doing");
+        if (pend.length) {
+          planNudges++;
+          traceEvent("plan", false, "plan_unsettled_final", { turn, pending: pend.map((s) => s.id) });
+          messages.push({
+            role: "user",
+            content:
+              `【计划未完成】还有 ${pend.length} 步没有结束：` +
+              `${pend.map((s) => `${s.id}·${s.title}`).join("；")}。` +
+              "请继续执行这些步骤，完成后把 ```plan 里对应 status 改为 done，再输出最终结果。",
+          });
+          continue;
+        }
       }
       // V8.0 无 Tool Calling 降级：这是「模型/网关不支持 function calling」的可靠兜底。
       // 特征：本轮要产出构建物，但模型从第一轮起就一次工具都没调过，却直接吐了代码块。
@@ -767,14 +848,28 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     });
 
     let pendingGap: CapabilityGap | null = null;
+    // L7 多工具路径择优：compile/build、wte_fetch/web_acquire 这类同目标备选，
+    // 本轮只执行评分最高的一条，其余用结构化回执跳过（不再同时跑两遍、互相覆盖产物）。
+    const preferred = pickPreferredCalls(
+      calls.map((c) => ({ id: c.id, name: c.name })),
+      { expectBuild: !!opts.expectBuild },
+    );
     // 本轮是否有工具失败：用于失败后「自省引导」（先分析原因再动手）
     let turnFailed = false;
     for (const c of calls) {
       // 参数容错：半截 JSON / 尾随逗号 / 单引号 / 同义词键（content→code）都先整形一次
       const argText = rescueArguments(c.arguments ?? "", c.name);
       const call: ToolCall = { name: c.name, args: parseArgs(argText) };
+      const skipReason = preferred.skipped.get(c.id);
       let result: ToolResult;
-      if (argText && !argText.trim().startsWith("{")) {
+      if (skipReason) {
+        result = {
+          ok: false,
+          tool: c.name,
+          error: { code: "TOOL_UNAVAILABLE", message: skipReason },
+          elapsedMs: 0,
+        };
+      } else if (argText && !argText.trim().startsWith("{")) {
         result = badArgsResult(c.name, "工具参数不是合法 JSON 对象");
       } else if ((c.name === "compile" || c.name === "build") && !wroteSource) {
         // Bug2 执行时序错乱修复：compile/build 必须先等源码落盘（write_file/apply_patch）。
@@ -809,11 +904,45 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         // startBuild 的 { buildId } 只代表受理；只有 BuildDone(ok:true) 才算构建成功。
         compiled = result.ok && data?.ok === true && typeof data.durationMs === "number";
       }
-      traceEvent("tool", result.ok, c.name, {
-        turn,
-        code: result.error?.code,
-        elapsedMs: result.elapsedMs,
-      });
+      // 每步置信分：构建/编译成功是客观证据（可到 95），普通工具成功封顶 85，失败 25
+      const stepConfidence =
+        (c.name === "compile" || c.name === "build") && result.ok
+          ? objectiveConfidence(95, "构建客观通过")
+          : result.ok
+            ? inferredConfidence(75, "工具调用返回成功")
+            : inferredConfidence(25, `工具失败：${result.error?.code ?? "unknown"}`);
+      traceEvent(
+        "tool",
+        result.ok,
+        skipReason ? `${c.name}（备选路径已跳过）` : c.name,
+        {
+          turn,
+          code: result.error?.code,
+          elapsedMs: result.elapsedMs,
+          pathScore: scoreToolPath(c.name, pathStats(), { expectBuild: !!opts.expectBuild }),
+        },
+        stepConfidence,
+      );
+      if (!skipReason) noteToolPath(c.name, result.ok);
+      // 写入检查点：每步都留痕（seq / 角色 / 动作 / 置信分），断点恢复时能还原“做到哪一步”
+      try {
+        const rs = useRunStateStore();
+        if (rs.current) {
+          const seq = rs.step(
+            "coder",
+            c.name,
+            (result.error?.message ?? JSON.stringify(result.data ?? {})).slice(0, 300),
+            stepConfidence,
+          );
+          // 每 3 步或构建成功时落一次快照：崩溃/断电后最多丢 2 步
+          const milestone =
+            seq % 3 === 0 ||
+            ((c.name === "compile" || c.name === "build") && result.ok);
+          if (milestone) void rs.save();
+        }
+      } catch {
+        // 无 Pinia / 浏览器环境：检查点降级为无，不影响工具执行
+      }
       // A 级守卫红字：覆盖命门文件被放行时，终端必须留痕（用户一眼能看到）
       const guardInfo = (result.data as { guard?: { file?: string; backup?: string | null } } | undefined)
         ?.guard;
@@ -910,6 +1039,22 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           });
           break;
         }
+        // 自我反思（只在多步计划收尾时触发一次）：核对用户最初需求是否真完成，遗漏则补回 Plan
+        if (!reflected && planned && planned.steps.length >= 2) {
+          reflected = true;
+          traceEvent("plan", true, "reflect_gate", { turn });
+          try {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              "🔍 全部步骤完成，进入自我反思：核对原始需求是否真的完成",
+              "info",
+            );
+          } catch {
+            /* 单测 / 非 Pinia 环境忽略 */
+          }
+          messages.push({ role: "user", content: REFLECT_PROMPT });
+          break;
+        }
         const data = result.data as { summary?: string } | undefined;
         return done({
           ok: true,
@@ -964,7 +1109,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           messages,
         });
       }
-      if (!result.ok) {
+      // 备选路径跳过是“主动不执行”，不是失败：不计失败次数，也不触发自省/缺口引导
+      if (!result.ok && !skipReason) {
         turnFailed = true;
         failures++;
         // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
@@ -989,7 +1135,15 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             }
           }
         }
-      } else {
+      } else if (result.ok) {
+        turnToolOk = true;
+        if (c.name !== "finish") turnOkTools.push(c.name);
+        if (
+          (c.name === "compile" || c.name === "build") &&
+          (result.data as { ok?: boolean } | undefined)?.ok === true
+        ) {
+          turnBuildOk = true;
+        }
         // 第 3 条 · 无进展才停：工具成功 = 有实质进展，重置失败计数与自省引导额度。
         // 这样只要模型每轮内有一次成功就不停（接近「直到 finish」）；
         // 仅连续失败（无任何进展）才累计到阈值停止，避免在原地打转。
@@ -1049,6 +1203,124 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         messages,
       });
     }
+
+    // ===== 计划状态机：按当前 doing 步推进 / 失败转 @Healer / Healer 也失败则 failed 中断 =====
+    const machineCur = tracker.current;
+    const doing = currentStep(machineCur);
+    if (doing) {
+      if (turnFailed) {
+        if (stepFailStreak === 0) {
+          stepFailStreak = 1;
+          tracker.mutate((p) => handoffToHealer(p, doing.id), "step_handoff_healer");
+          traceEvent("plan", false, "step_handoff_healer", { turn, stepId: doing.id });
+          try {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              `🩹 步骤 ${doing.id}（${doing.title}）失败，转 @Healer 修复`,
+              "warn",
+            );
+          } catch {
+            /* 单测 / 非 Pinia 环境忽略 */
+          }
+          messages.push({
+            role: "user",
+            content:
+              `【步骤执行失败 · 转 @Healer】当前步骤 ${doing.id}（${doing.title}）执行失败。` +
+              "已转交 @Healer 修复：请先 read_file / grep 读错误根因，给出定点修复并重试；修复成功后再把该步标 done。",
+          });
+        } else {
+          tracker.mutate((p) => markStepFailed(p, doing.id, "Healer 修复仍失败"), "step_failed");
+          traceEvent("plan", false, "step_failed", { turn, stepId: doing.id });
+          try {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              `❌ 计划步骤 ${doing.id}（${doing.title}）@Healer 修复仍失败，任务中断`,
+              "err",
+            );
+          } catch {
+            /* 单测 / 非 Pinia 环境忽略 */
+          }
+          return done({
+            ok: false,
+            stopReason: "plan_failed",
+            content:
+              `计划步骤 ${doing.id}（${doing.title}）执行失败且 @Healer 未能修复，任务已中断。` +
+              (lastFailedError(steps) ? `末次错误：${lastFailedError(steps)}` : ""),
+            model,
+            steps,
+            messages,
+          });
+        }
+      } else if (turnToolOk) {
+        // 硬校验：本轮虽有工具成功，但必须满足该步骤类型的完成标准，才算 done。
+        // 关键约束：list_dir 成功≠扫描完成；发起 compile≠构建成功。
+        const ctx = { okTools: turnOkTools, buildOk: turnBuildOk, noFailure: !turnFailed };
+        if (!stepCompletionSatisfied(doing, ctx)) {
+          stepStallStreak++;
+          const kind = classifyStep(doing);
+          traceEvent("plan", false, "step_unmet", {
+            turn,
+            stepId: doing.id,
+            kind,
+            okTools: turnOkTools,
+          });
+          if (stepStallStreak <= 2) {
+            const hint =
+              kind === "scan"
+                ? "该步是扫描/分析步：仅 list_dir、浏览目录不算完成，必须 read_file 或 grep 至少一个核心文件并给出结论。"
+                : kind === "build"
+                  ? "该步是编译/构建步：必须真正调用 compile / build 并拿到 ok:true 的构建终态；仅发起调用或只看日志不算完成。"
+                  : kind === "verify"
+                    ? "该步是验证步：必须真实跑一次验证（编译 / 测试 / 冒烟），口头声明不算完成。"
+                    : "该步尚未拿到任何成功的工具结果，请真正执行该步。";
+            messages.push({
+              role: "user",
+              content:
+                `【步骤未达标】步骤 ${doing.id}（${doing.title}）未满足完成标准，不能推进下一步。${hint}`,
+            });
+          } else {
+            tracker.mutate((p) => markStepFailed(p, doing.id, "多次未满足步骤完成标准"), "step_failed");
+            traceEvent("plan", false, "step_failed", { turn, stepId: doing.id });
+            try {
+              useLogStore().push(
+                "ORCHESTRATOR",
+                `❌ 步骤 ${doing.id}（${doing.title}）多次未满足完成标准，任务中断`,
+                "err",
+              );
+            } catch {
+              /* 单测 / 非 Pinia 环境忽略 */
+            }
+            return done({
+              ok: false,
+              stopReason: "plan_failed",
+              content:
+                `计划步骤 ${doing.id}（${doing.title}）多次执行仍未满足完成标准（类型 ${kind}），任务已中断。`,
+              model,
+              steps,
+              messages,
+            });
+          }
+        } else {
+          // 本轮无失败且满足该步硬标准 → 判定完成，自动推进下一个 pending 步
+          stepFailStreak = 0;
+          stepStallStreak = 0;
+          const advanced = tracker.mutate((p) => markStepDone(p, doing.id), "step_done_advance");
+          if (advanced) {
+            traceEvent("plan", true, "step_done_advance", { turn, stepId: doing.id });
+            const nxt = currentStep(tracker.current);
+            if (nxt) {
+              messages.push({
+                role: "user",
+                content:
+                  `【步骤完成】步骤 ${doing.id} 已完成，自动进入下一步 ${nxt.id}（${nxt.title}）。` +
+                  "请按该步执行；完成后继续推进。",
+              });
+            }
+          }
+        }
+      }
+    }
+    turnToolOk = false;
   }
 
   return done({

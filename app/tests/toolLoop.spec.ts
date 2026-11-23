@@ -937,3 +937,74 @@ describe("runModelToolLoop · 需求完成级（从执行者→策划者）", ()
     ).toBe(true);
   });
 });
+
+describe("runModelToolLoop · 自我反思（多步计划收尾）", () => {
+  const PLAN2 = (extra = "") =>
+    '```plan\n{"version":1,"goal":"产出","steps":[' +
+    '{"id":"s1","title":"写入口","status":"done"},' +
+    '{"id":"s2","title":"编译","status":"done"}' +
+    `${extra}]}\n\`\`\``;
+
+  it("多步计划完成后 finish → 先推一轮反思，确认后才 final", async () => {
+    const chat = scripted([
+      // ① 两步计划，全部 done（满足 settle）
+      { content: PLAN2() },
+      // ② finish → 应被反思拦截（break，不直接 return）
+      { calls: [{ name: "finish", args: { summary: "初版完成" } }] },
+      // ③ 反思后确认无遗漏 → 无工具调用，走 final
+      { content: "已核对原始需求，无遗漏。" },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "写一个 hello 并编译验证",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: false,
+      maxTurns: 8,
+      chat,
+    });
+    // 反思 Prompt 已注入
+    expect(r.messages.some((m) => m.role === "user" && m.content.includes("自我反思"))).toBe(true);
+    // 第一次 finish 的 summary 没有被当成最终结果；反思确认后才 final
+    expect(r.ok).toBe(true);
+    expect(r.content).toBe("已核对原始需求，无遗漏。");
+  });
+
+  it("反思发现遗漏 → 补回 Plan 步骤并继续推进，补齐后才 final", async () => {
+    const chat = scripted([
+      { content: PLAN2() },
+      { calls: [{ name: "finish", args: { summary: "初版完成" } }] },
+      // 反思轮：发现遗漏，补一步 pending
+      {
+        content:
+          '```plan\n{"version":2,"goal":"产出","steps":[' +
+          '{"id":"s1","title":"写入口","status":"done"},' +
+          '{"id":"s2","title":"编译","status":"done"},' +
+          '{"id":"s3","title":"补 README","status":"pending"}]}\n```',
+      },
+      // 执行补的步骤
+      { calls: [{ name: "write_file", args: { code: "# readme" } }] },
+      // 把 s3 标 done
+      {
+        content:
+          '```plan\n{"version":3,"goal":"产出","steps":[' +
+          '{"id":"s1","title":"写入口","status":"done"},' +
+          '{"id":"s2","title":"编译","status":"done"},' +
+          '{"id":"s3","title":"补 README","status":"done"}]}\n```',
+      },
+      // 二次 finish（reflected 已 true → 放行）
+      { calls: [{ name: "finish", args: { summary: "补充完成" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "写程序并附带说明文档",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: false,
+      maxTurns: 12,
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.content).toBe("补充完成");
+  });
+});
