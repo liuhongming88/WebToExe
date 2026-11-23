@@ -41,7 +41,7 @@ describe("I-L5 长尾语义最终决策", () => {
 });
 
 describe("I-L6 验收反推与逐条核对", () => {
-  it.fails("按月统计、导出 CSV、离线使用都应反推为具体验收项", () => {
+  it("按月统计、导出 CSV、离线使用都应反推为具体验收项", () => {
     const requirement = "做一个网页版记账工具，必须支持按月统计、导出 CSV，还要能离线使用";
     const contract = buildIntentContract(requirement, { language: "html", uiType: "web" });
     const acceptance = buildAcceptance(requirement, { language: "html" });
@@ -55,7 +55,7 @@ describe("I-L6 验收反推与逐条核对", () => {
     expect(generated).toContain("离线");
   });
 
-  it.fails("只实现深色切换、漏掉数据导出时不得验收通过", () => {
+  it("只实现深色切换、漏掉数据导出时不得验收通过", () => {
     const contract = buildIntentContract("做一个网页，必须包含「深色切换」和「数据导出」", {
       language: "html",
       uiType: "web",
@@ -69,7 +69,7 @@ describe("I-L6 验收反推与逐条核对", () => {
     expect(result.failures.map((f) => f.desc).join("\n")).toContain("数据导出");
   });
 
-  it.fails("只有 let score = 0 不得算已展示并随操作变化的计分功能", () => {
+  it("只有 let score = 0 不得算已展示并随操作变化的计分功能", () => {
     const items = buildAcceptance("做一个网页打地鼠，要能计分", { language: "html" });
     const report = checkAcceptance(items, {
       code: "<script>let score = 0;</script>",

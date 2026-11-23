@@ -67,6 +67,8 @@ export interface IntentContract {
    * PDF 报告生成成功，却因产物里没有「中文字体可用」这六个字被判不通过）。
    */
   namedWords?: string[];
+  /** 需求原文里「必须 / 还要 / 支持…」明确点出的必做项（逐条查产物，缺一条报一条） */
+  mustHave?: string[];
   /** 明确禁止的「瞎写」行为（固定集合，按场景裁剪） */
   forbidden: string[];
   /** 机械验收检查 */
@@ -173,6 +175,27 @@ function extractNamedWords(raw: string): string[] {
 }
 
 /**
+ * 需求原文里的「必须项」：必须 / 还要 / 需要 / 同时 / 而且 后面点出的具体功能，
+ * 逐条抽成可机械核对的要求——「必须支持按月统计、导出 CSV，还要能离线使用」→ 三条。
+ * 只抽原文明确要求的，不猜；抽不到返回空数组（不做字面校验，交给语义校验员）。
+ */
+function extractMustHaves(raw: string): string[] {
+  const out: string[] = [];
+  const segs = raw.split(/必须|需要|还要|并且|同时|而且|务必/).slice(1);
+  for (const seg of segs) {
+    for (const part of seg.split(/[、，,；;。\n]|以及/)) {
+      const t = part
+        .replace(/^[\s「」"']+/, "")
+        .replace(/^(?:支持|能|可以|实现|做|有|包含|带|要|提供)\s*/, "")
+        .replace(/[\s「」"']+$/, "")
+        .trim();
+      if (t.length >= 2 && t.length <= 20 && /[\u4e00-\u9fa5a-zA-Z]/.test(t)) out.push(t);
+    }
+  }
+  return Array.from(new Set(out)).slice(0, 6);
+}
+
+/**
  * 需求 → 契约。规则化、无 LLM 依赖：同一句话永远得到同一份契约（可复现才可 A/B）。
  */
 export function buildIntentContract(
@@ -194,6 +217,9 @@ export function buildIntentContract(
     .filter(Boolean)
     .slice(0, 3);
   hardRequirements.push(...quoted);
+  // 需求原文的「必须项」：逐条抽出（去掉「支持 / 能 / 包含」等虚词），既进 hardRequirements 也进 mustHave
+  const mustHave = extractMustHaves(raw);
+  hardRequirements.push(...mustHave);
   if (!hardRequirements.length) {
     hardRequirements.push("交付物可启动且功能与需求描述一致");
   }
@@ -219,6 +245,7 @@ export function buildIntentContract(
     source: "requirement",
     hardRequirements,
     namedWords: extractNamedWords(raw),
+    mustHave,
     forbidden: [...FORBIDDEN_AI_CODE_SINS],
     acceptanceChecks,
   };
@@ -352,7 +379,10 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
         // 方向键可控 / 除零有处理）是评判做得对不对，不是必须出现的字面串。
         // 抽不到点名词 → 直接 skip，交给独立校验员按语义判，不让机械规则一票否决。
         const named = (contract.namedWords ?? []).filter((w) => w && w.length <= 6);
-        if (!named.length) {
+        // 「必须项」也要查：用户在原文里点名要的功能（必须支持 X / 还要 Y），
+        // 缺一条就报一条，不能因为产物里出现了别的字就整体放行。
+        const must = (contract.mustHave ?? []).filter((w) => w && w.length >= 2);
+        if (!named.length && !must.length) {
           skipped.push(check.id);
           break;
         }
@@ -365,8 +395,18 @@ export function mechanicalCheck(contract: IntentContract, snap: ArtifactSnapshot
           const alias = NAMED_ALIAS[w] ?? [];
           return alias.some((a) => hay.includes(a));
         };
+        // 必须项：逐条判定，缺哪条报哪条（desc 带原词，验收报告能直接读出缺什么）
+        for (const w of must) {
+          if (!hitWord(w)) {
+            failures.push({
+              id: `${check.id}:${w}`,
+              desc: `需求明确要求「${w}」，产物里没有体现`,
+              detail: w,
+            });
+          }
+        }
         const missing = named.filter((r) => !hitWord(r));
-        if (missing.length === named.length) {
+        if (named.length && missing.length === named.length) {
           failures.push({
             id: check.id,
             desc: check.desc,
