@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { DEV_JOBS } from "../src/stores/devmode";
 
 const DEVMODE = resolve(__dirname, "../src/stores/devmode.ts");
-const INVOKE = resolve(__dirname, "../src/api/invoke.ts");
+const INVOKE = resolve(__dirname, "../src/api/modules/misc.ts");
 const BRAIN = resolve(__dirname, "../src-tauri/src/brain.rs");
 const BRAIN_CMD = resolve(__dirname, "../src-tauri/src/commands/brain.rs");
 

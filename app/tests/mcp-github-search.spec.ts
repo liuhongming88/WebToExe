@@ -23,7 +23,7 @@ describe("MCP GitHub 高星搜索", () => {
   });
 
   it("前端 API 与扩展中心已接线", () => {
-    const api = read("src/api/invoke.ts");
+    const api = read("src/api/modules/skills.ts");
     expect(api).toContain("searchMcpRepos");
     expect(api).toContain('"search_mcp_repos"');
 

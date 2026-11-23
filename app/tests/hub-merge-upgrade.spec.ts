@@ -11,7 +11,8 @@ import { resolve } from "node:path";
 
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const HUB = "../src/components/ExtensionHub.vue";
-const INVOKE = "../src/api/invoke.ts";
+const INVOKE = "../src/api/modules/skills.ts";
+const API_TYPES = "../src/api/types.ts";
 const LIB_RS = "../src-tauri/src/lib.rs";
 const SKILLS_RS = "../src-tauri/src/skills.rs";
 const PROMPT_RS = "../src-tauri/src/commands/prompt_mcp.rs";
@@ -66,7 +67,7 @@ describe("提示词一键存为技能", () => {
   });
 
   it("前端：invoke 封装 + 提示词卡片「存为技能」按钮 + 全文失败降级预览", () => {
-    const inv = read(INVOKE);
+    const inv = read(INVOKE) + read(API_TYPES);
     expect(inv).toContain('"save_prompt_skill"');
     expect(inv).toContain('"prompt_get"');
     expect(inv).toContain("interface PromptGetResult");

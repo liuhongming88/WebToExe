@@ -1,0 +1,107 @@
+// brain 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
+import { invoke } from "@tauri-apps/api/core";
+import type { BrainConfig, BrainConnection, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
+export const brainApi = {
+/**
+   * 算力健康度（V8.0 步骤 4）：直读网关侧 ProviderHealthPool + RateLedger 内存态。
+   * 与 HTTP `GET /v1/provider-health` 同源同结构，走 IPC 免端口探测/CORS。
+   */
+  gatewayProviderHealth: () => invoke<ProviderHealthPayload>("gateway_provider_health"),
+/** 设备级今日免费额度（请求次数 / Token 估算，UTC 跨天重置） */
+  gatewayQuotaUsage: () => invoke<GatewayQuotaUsage>("gateway_quota_usage"),
+  gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
+/** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
+  gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),
+/** V8.1：保存模型源（私有 Key DPAPI 加密落盘 + 网关模型池热重载） */
+  gatewayUpstreamsSave: (channels: UpstreamChannel[]) =>
+    invoke<{ ok: boolean; path: string; count: number; poolCount: number; envOverride?: string | null }>(
+      "gateway_upstreams_save",
+      { config: { channels } },
+    ),
+/** V8.1：获取网关外部固定 Key（供 Cursor / Cline 等外部 Agent 直接调用本地网关） */
+  gatewayExternalKeyGet: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_get"),
+/** V8.1：轮换外部固定 Key（旧 Key 立刻失效） */
+  gatewayExternalKeyRotate: () => invoke<GatewayExternalKeyPayload>("gateway_external_key_rotate"),
+/** 免费/付费路由：读取是否允许 auto 使用私有（付费）渠道（默认 false） */
+  gatewayPaidChannelsGet: () => invoke<{ ok: boolean; allow: boolean }>("gateway_paid_channels_get"),
+/** 免费/付费路由：显式授权 / 撤销付费渠道参与 auto 调度 */
+  gatewayPaidChannelsSet: (allow: boolean) =>
+    invoke<{ ok: boolean; allow: boolean }>("gateway_paid_channels_set", { allow }),
+/**
+   * V8.0 阻断修复：本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）。
+   * Rust 底层请求 127.0.0.1:8787，不通自动扫 8788/8789；前端绝不直连端口。
+   * 返回 { ok, status, body, port }；body 为原始字符串，调用方自行 JSON.parse。
+   */
+  proxyGatewayGet: (path: string, headers?: Record<string, string>) =>
+    invoke<{ ok: boolean; status: number; body: string; port: number }>("proxy_gateway_get", {
+      path,
+      headers: headers ?? null,
+    }),
+/** V9.0 圆桌讨论日志落盘：追加一条结构化 JSONL（失败静默，不影响辩论主流程） */
+  debateLogAppend: (record: {
+    source: string;
+    speaker: string;
+    round: number;
+    viewpoint: string;
+    conclusion: string;
+    divergence: string;
+    project: string;
+  }) => invoke<null>("debate_log_append", { record }),
+/** 读取最近 N 条圆桌日志（默认 100，后端封顶 500） */
+  debateLogRecent: (limit = 100) =>
+    invoke<
+      Array<{
+        ts: number;
+        source: string;
+        speaker: string;
+        round: number;
+        viewpoint: string;
+        conclusion: string;
+        divergence: string;
+        project: string;
+      }>
+    >("debate_log_recent", { limit }),
+/** 读取本地文件做预览：图片 → data URL，文本/代码 → 只读内容 */
+  previewLocalFile: (path: string) => invoke<LocalFilePreview>("preview_local_file", { path }),
+/** 副脑扩展包：选择本地 JSON 并解析关键字段 */
+  pickBrainPack: () =>
+    invoke<{ baseUrl: string; model: string; apiKey: string; timeoutMs?: number } | null>(
+      "pick_brain_pack",
+    ),
+  getBrainConfig: () => invoke<BrainConfig>("get_brain_config"),
+  saveBrainConfig: (config: BrainConfig) =>
+    invoke<BrainConfig>("save_brain_config", { config }),
+/** 测试副大脑连通性：不抛错，用 ok=false + message 表示失败 */
+  testBrainConnection: (config: BrainConfig) =>
+    invoke<BrainConnection>("test_brain_connection", { config }),
+/** 拉取网关模型列表（GET {baseUrl}/models）；404 时返回 ok=false 的温和提示 */
+  fetchGatewayModels: (baseUrl: string, apiKey: string) =>
+    invoke<GatewayModels>("fetch_gateway_models", { baseUrl, apiKey }),
+  getModelStats: () => invoke<ModelStats>("get_model_stats"),
+/** 模型排名（交叉审查选备选模型、战绩排序共用） */
+  getModelRank: () => invoke<ModelRankEntry[]>("get_model_rank"),
+/** 记录模型战绩：success / fixed / compile_fail / probe_fail / timeout / latency */
+  recordModelStat: (
+    model: string,
+    event: "success" | "fixed" | "compile_fail" | "probe_fail" | "timeout" | "latency",
+    latencyMs?: number,
+  ) => invoke<ModelStat>("record_model_stat", { model, event, latencyMs: latencyMs ?? null }),
+  resetModelStats: () => invoke<{ ok: boolean }>("reset_model_stats"),
+/** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */
+  reviewCode: (code: string, error: string) =>
+    invoke<ReviewResult>("review_code", { code, error }),
+/** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
+  refineCode: (raw: string) =>
+    invoke<RefineResult>("refine_code", { rawCode: raw }),
+/** 环境自治部署：为 Whisper 等大模型选择本地模型文件（.bin / .gguf / .onnx / .pt 等）。
+   *  返回 null = 用户取消；ok=false + error = 选择后处理失败。 */
+  pickModelFile: (libName?: string) =>
+    invoke<{
+      ok: boolean;
+      path: string | null;
+      name: string | null;
+      bytes: number;
+      canceled: boolean;
+      error: string | null;
+    } | null>("pick_model_file", { libName: libName ?? null }),
+};

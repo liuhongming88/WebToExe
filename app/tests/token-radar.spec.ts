@@ -10,7 +10,8 @@ import { resolve } from "node:path";
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const WELFARE = "../src-tauri/src/commands/welfare.rs";
 const LIB = "../src-tauri/src/lib.rs";
-const INVOKE = "../src/api/invoke.ts";
+const INVOKE = "../src/api/modules/welfare.ts";
+const API_TYPES = "../src/api/types.ts";
 const STORE = "../src/stores/tokenWelfare.ts";
 const PANEL = "../src/components/hub/TokenWelfarePanel.vue";
 
@@ -94,7 +95,7 @@ describe("Token 雷达 · 三级降级（刘总保底策略）", () => {
   });
 
   it("验收指标 fetched/filtered/timeout 透传 + 前端 Log 文案（成功/超时）", () => {
-    const dto = read(INVOKE);
+    const dto = read(API_TYPES);
     expect(dto).toContain("fetched: number;");
     expect(dto).toContain("filtered: number;");
     expect(dto).toContain("timeout: boolean;");
@@ -185,7 +186,7 @@ describe("Token 雷达 · 命令注册与落盘", () => {
 
 describe("Token 雷达 · 前端接线", () => {
   it("invoke.ts 暴露 welfareRadar + WelfareRadarDto + WelfareLoadDto.lastRadar", () => {
-    const src = read(INVOKE);
+    const src = read(INVOKE) + read(API_TYPES);
     expect(src).toContain('welfareRadar: () => invoke<WelfareRadarDto>("welfare_radar")');
     expect(src).toContain("interface WelfareRadarDto");
     expect(src).toContain("rateLimited");

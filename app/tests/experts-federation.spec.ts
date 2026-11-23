@@ -13,7 +13,7 @@ const HUB = "../src/components/ExtensionHub.vue";
 const TEAM = "../src/components/hub/TeamPanel.vue";
 const BUILD = "../src/stores/build.ts";
 const DEVMODE = "../src/stores/devmode.ts";
-const INVOKE = "../src/api/invoke.ts";
+const INVOKE = "../src/api/modules/system.ts";
 const LIB_RS = "../src-tauri/src/lib.rs";
 const REPORTS_RS = "../src-tauri/src/reports.rs";
 
