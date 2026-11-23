@@ -339,6 +339,8 @@ pub fn run() {
             skills::search_skillsmp,
             skills::search_mcp_repos,
             skills::install_skill_from_gitee,
+            // L7 工具生态 · Skill 天梯热榜一键译中文（复用免 Key 免费池，失败原样回退英文）
+            commands::skill_translate::skill_translate,
             qt::get_qt_env,
             qt::save_qt_env,
             ext_env::get_ext_envs,

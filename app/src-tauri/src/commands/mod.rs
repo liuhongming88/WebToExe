@@ -38,6 +38,7 @@ pub mod profile;
 pub mod prompt_mcp;
 pub mod remote_link;
 pub mod scrapling_bridge;
+pub mod skill_translate;
 pub mod syntax_check;
 pub mod toolchain;
 pub mod tunnel;

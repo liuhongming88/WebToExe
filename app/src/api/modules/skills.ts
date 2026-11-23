@@ -322,4 +322,9 @@ export const skillsApi = {
 /** 需求路由：后端保证不抛错，副大脑不可用时按本地关键词兜底 */
   routePrompt: (requirement: string) =>
     invoke<RouteResult>("route_prompt", { requirement }),
+// ---------- L7 工具生态 · Skill 天梯一键译中文 ----------
+  /** 批量把榜单条目（key/name/desc）交给免 Key 免费池译成简体中文；
+   *  后端任何失败都原样回退英文，绝不阻塞/破坏榜单展示。 */
+  skillTranslate: (items: { key: string; name: string; desc: string }[]) =>
+    invoke<{ key: string; name: string; desc: string }[]>("skill_translate", { items }),
 };

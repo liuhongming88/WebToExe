@@ -10,12 +10,13 @@
 //   每张卡片：排名（No.1…）、技能名、作者、GitHub Star 数、一句话描述，
 //   右侧大【一键吞噬/安装】按钮；已安装 → 绿色【已安装】状态。
 // 数据源：search_skill_repos（GitHub+Gitee 双源）+ search_skillsmp（SkillsMP 市场），三源按 Star 聚合。
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { useSkillRankStore, type RankSkill } from "../../stores/skillRank";
 import { useToastStore } from "../../stores/toast";
 import { useSkillsStore } from "../../stores/skills";
 import { usePluginStore } from "../../stores/pluginStore";
+import { api } from "../../api/invoke";
 
 const rankStore = useSkillRankStore();
 const { items, loading, error, notice, updatedAt, sourceNote, installingKey } =
@@ -23,6 +24,28 @@ const { items, loading, error, notice, updatedAt, sourceNote, installingKey } =
 const toast = useToastStore();
 const skills = useSkillsStore();
 const pluginStore = usePluginStore();
+
+/** 🌐 译中文：是否正在翻译（按钮 loading） */
+const translating = ref(false);
+/** 翻译缓存：key → 中文 {name,desc}；不改 store 源数据，天然可撤销/可复用 */
+const transCache = ref<Record<string, { name: string; desc: string }>>({});
+
+/** 条目唯一 key（与后端 TransPair.key 一致） */
+function keyOf(s: RankSkill): string {
+  return `${s.source}:${s.owner}/${s.repo}`;
+}
+/** 展示名：有中文缓存优先，否则原文 */
+function displayName(s: RankSkill): string {
+  return transCache.value[keyOf(s)]?.name || s.name;
+}
+/** 展示描述：有中文缓存优先，否则原文 */
+function displayDesc(s: RankSkill): string {
+  return transCache.value[keyOf(s)]?.desc || s.desc;
+}
+/** 是否已有中文（避免重复翻译） */
+function hasZh(s: RankSkill): boolean {
+  return !!transCache.value[keyOf(s)];
+}
 
 /** 领奖台前三名（金银铜），空时返回 [] */
 const podium = computed(() => items.value.slice(0, 3));
@@ -76,6 +99,36 @@ async function installSkill(s: RankSkill) {
   }
 }
 
+/** 🌐 一键译中文：未翻译条目交给免 Key 免费池批量翻译，成功写入缓存；失败保持英文 */
+async function translateAll() {
+  if (translating.value) return;
+  const pending = items.value.filter((s) => !hasZh(s));
+  if (!pending.length) {
+    toast.push("🌐 榜单已全部是中文");
+    return;
+  }
+  translating.value = true;
+  try {
+    const res = await api.skillTranslate(
+      pending.map((s) => ({ key: keyOf(s), name: s.name, desc: s.desc })),
+    );
+    // 后端任何失败都原样回退英文；这里按 key 合并，命中才覆盖缓存
+    let got = 0;
+    for (const r of res) {
+      if (r && transCache.value[r.key] === undefined && r.name) {
+        transCache.value[r.key] = { name: r.name, desc: r.desc ?? "" };
+        got++;
+      }
+    }
+    toast.push(got > 0 ? `🌐 已译中文 ${got} 条` : "🌐 翻译无新增（可能已全部中文）");
+  } catch (e) {
+    // 失败绝不破坏榜单：保持英文，仅提示
+    toast.push(`🌐 翻译失败，保持英文：${String(e)}`);
+  } finally {
+    translating.value = false;
+  }
+}
+
 /** 打开时预取插件/技能库（已安装标记需要最新列表）+ 首次拉取榜单 */
 async function load() {
   await Promise.all([pluginStore.fetchPlugins().catch(() => null), skills.ensure().catch(() => null)]);
@@ -99,6 +152,16 @@ onMounted(load);
       </div>
       <div class="rank-meta">
         <span v-if="metaLine" class="rank-meta-text">{{ metaLine }}</span>
+        <button
+          class="rank-translate"
+          :disabled="translating || !items.length"
+          :title="`把榜单技能名/描述批量译成简体中文（免 Key 免费池，失败保持英文）`"
+          @click="translateAll"
+        >
+          <span v-if="translating" class="rank-spinner dark" />
+          <span v-else>🌐</span>
+          {{ translating ? "翻译中…" : "译中文" }}
+        </button>
         <button
           class="rank-refresh"
           :disabled="loading"
@@ -137,11 +200,11 @@ onMounted(load);
           <div class="podium-card">
             <div class="podium-rank">{{ rankNo(s.rank) }}</div>
             <span class="podium-icon">{{ iconOf(s) }}</span>
-            <div class="podium-name" :title="s.name">{{ s.name }}</div>
+            <div class="podium-name" :title="displayName(s)">{{ displayName(s) }}</div>
             <div class="podium-author">{{ s.author }}</div>
             <div v-if="s.stars > 0" class="podium-stars">⭐ {{ s.stars }}</div>
             <div v-else class="podium-stars">{{ srcBadge(s) }}</div>
-            <p class="podium-desc" :title="s.desc">{{ s.desc }}</p>
+            <p class="podium-desc" :title="displayDesc(s)">{{ displayDesc(s) }}</p>
             <button
               class="rank-btn"
               :class="{ installed: rankStore.isInstalled(s) }"
@@ -167,7 +230,7 @@ onMounted(load);
           <span class="rank-ico">{{ iconOf(s) }}</span>
           <div class="rank-main">
             <div class="rank-row-top">
-              <span class="rank-name" :title="s.name">{{ s.name }}</span>
+              <span class="rank-name" :title="displayName(s)">{{ displayName(s) }}</span>
               <span class="rank-src" :class="s.source">{{ srcBadge(s) }}</span>
               <span v-if="s.stars > 0" class="rank-stars">⭐ {{ s.stars }}</span>
             </div>
@@ -175,7 +238,7 @@ onMounted(load);
               <span class="rank-author">{{ s.author }}</span>
               <span class="rank-repo">{{ s.owner }}/{{ s.repo }}</span>
             </div>
-            <p class="rank-desc" :title="s.desc">{{ s.desc || "（无描述）" }}</p>
+            <p class="rank-desc" :title="displayDesc(s)">{{ displayDesc(s) || "（无描述）" }}</p>
           </div>
           <button
             class="rank-btn"
@@ -281,6 +344,30 @@ onMounted(load);
 }
 .rank-refresh:disabled {
   opacity: 0.55;
+  cursor: wait;
+}
+/* 🌐 译中文：琥珀描边强调（区别于刷新），翻译中是等待态 */
+.rank-translate {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #ffb340;
+  background: rgba(255, 179, 64, 0.1);
+  border: 1px solid rgba(255, 179, 64, 0.45);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.rank-translate:hover:not(:disabled) {
+  background: rgba(255, 179, 64, 0.18);
+  border-color: #ffb340;
+}
+.rank-translate:disabled {
+  opacity: 0.6;
   cursor: wait;
 }
 .rank-err {
@@ -624,6 +711,11 @@ onMounted(load);
 .rank-spinner.light {
   border-color: rgba(255, 255, 255, 0.35);
   border-top-color: #fff;
+}
+/* 深色 spinner（放在浅色按钮/琥珀按钮上）：环用半透明墨色 */
+.rank-spinner.dark {
+  border-color: rgba(255, 179, 64, 0.35);
+  border-top-color: #ffb340;
 }
 @keyframes rank-spin {
   to {
