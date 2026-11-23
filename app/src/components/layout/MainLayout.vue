@@ -1320,6 +1320,15 @@ watch(
   },
 );
 
+// 🎁 Token 福利直达：底部气泡的 🎁 与设置页跨路由请求都只置 store 标志，
+// 页面存活期间必须 watch 消费，否则「点了没反应」。
+watch(
+  () => layout.pendingOpenTokenWelfare,
+  (v) => {
+    if (v && layout.consumeOpenTokenWelfare()) void openTokenFromTitle();
+  },
+);
+
 // 🖥 托盘右键直达：页面存活期间再点托盘菜单，同样置位即消费（不能只靠 onMounted 一次）。
 watch(
   () => layout.pendingHubTab,

@@ -11,18 +11,19 @@ const DECK = "../src/components/dev/DevToolDeck.vue";
 const DOCK = "../src/components/workbench/FloatingDock.vue";
 const LAYOUT = "../src/components/layout/MainLayout.vue";
 
-describe("🛠 工具岛 · 悬停触发", () => {
-  it("工具条包在 hover 区里，甲板是它的子节点（移进去不闪断）", () => {
+describe("🛠 工具岛 · 已退场（V8.5 极简工具条）", () => {
+  it("DevTerminal 不再挂载悬停甲板，改为 composer 内 ＋/🛡 两级 mini 菜单", () => {
     const src = read(DEV);
-    expect(src).toContain('class="tool-zone"');
-    expect(src).toContain('@mouseenter="onToolEnter"');
-    expect(src).toContain('@mouseleave="onToolLeave"');
-    expect(src).toContain("<DevToolDeck");
-    expect(src).toContain(':pinned="deckPinned"');
-    // 300ms 缓冲：斜着移进甲板不该被当成离开
-    expect(src).toContain("300");
-    // 坞 ⋯ 的老路径仍可用：信号进来就钉住并直开 ＋ 页
-    expect(src).toContain('deckInitialSub.value = "add"');
+    // 工具岛整段撤出：没有 hover 区、没有 DevToolDeck 实例、没有 300ms 移入缓冲
+    expect(src).not.toContain('class="tool-zone"');
+    expect(src).not.toContain("@mouseenter=\"onToolEnter\"");
+    expect(src).not.toContain("<DevToolDeck");
+    expect(src).not.toContain("deckInitialSub");
+    // 取而代之：＋ 添加 / 🛡 权限 两枚常驻图标 + 各自的 mini-pop
+    expect(src).toContain('class="icon plus"');
+    expect(src).toContain('class="icon shield"');
+    expect(src).toContain('class="mini-pop"');
+    expect(src).toContain("setPermLevel(p.id)");
   });
 
   it("旧的 ＋ 菜单整段已删，不出现第二份目录/文件入口", () => {
@@ -118,12 +119,17 @@ describe("🛠 工具岛 · 芯片平铺（用户点名的入口都在）", () =
     expect(deck).not.toMatch(/\.sub\s*\{[\s\S]*?background:\s*#0f141c/);
   });
 
-  it("坞 ⋯ 与工具岛去重：终端态不再重复「本次操作目标」与「提示词库」", () => {
+  it("坞 ⋯ 与 composer 去重：两边已有的一律不在「更多」里重复", () => {
     const dock = read(DOCK);
-    // 工具岛 ＋文件·文件夹 已是同一入口（同样 dev.requestTerminalMenu + add-target）
     expect(dock).not.toContain("🎯 本次操作目标（目录 / 文件分析）");
-    // 提示词库：终端态由工具岛 💡 提示词 芯片负责
-    expect(dock).toContain('v-if="fitLevel >= 2 && !dev.enabled"');
+    // 气泡已有 🧩 插件 / 🎁 福利 / 模式 / 技能，composer 已有 💡 提示词与 📷🎤 发送，
+    // 所以「更多」里这些旧入口必须全部删掉
+    expect(dock).not.toContain("💡 提示词库（prompts.chat 直达）");
+    expect(dock).not.toContain("🛑 终止任务（立刻停抓取 / 编译队列）");
+    expect(dock).not.toContain("🧩 发现技能");
+    expect(dock).not.toContain("📊 今日免费额度");
+    expect(dock).not.toContain("网页 AI 站点（切换 / 添加 / 删除）");
+    expect(dock).not.toContain('variant="tri"');
   });
 });
 
@@ -154,9 +160,11 @@ describe("@ 召唤 · 输入即弹列表", () => {
     expect(dev).toContain('finalText.startsWith("@")');
   });
 
-  it("甲板 @ 芯片把 @ 补到光标处并唤出候选", () => {
-    expect(dev).toContain("function openMentionFromDeck");
-    expect(dev).toContain('@open-mention="openMentionFromDeck"');
+  it("甲板 @ 芯片已撤；composer 里 @ 仍走输入即弹列表", () => {
+    expect(dev).not.toContain("function openMentionFromDeck");
+    expect(dev).not.toContain('@open-mention=');
+    // @ 能力本身不能丢：输入框仍绑 refreshMention
+    expect(dev).toContain('@input="refreshMention"');
   });
 });
 

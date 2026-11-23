@@ -32,6 +32,15 @@ const TOKEN_MIN_LEN: usize = 16;
 /// 当前权限级别：0=manual 1=auto 2=full（默认 auto，与前端 runPermission 默认一致）。
 static PERMISSION_LEVEL: AtomicU8 = AtomicU8::new(1);
 
+/// 当前是否为「完全允许」级别（3 档里的 full）。
+///
+/// 文件类工具（list_dir / read_file / write_file / apply_patch / search_code）据此判断
+/// 是否解除「锁死当前项目根」：用户显式点了完全允许，就允许跨项目绝对路径访问，
+/// 否则会出现「用户允许了我，底层还锁死」的死循环。
+pub fn permission_is_full() -> bool {
+    PERMISSION_LEVEL.load(Ordering::Relaxed) >= 2
+}
+
 /// 同步前端「权限审批级别」（manual / auto / full）。
 pub fn set_permission_level(level: &str) {
     let v = match level.trim().to_ascii_lowercase().as_str() {

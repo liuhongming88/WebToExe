@@ -564,9 +564,8 @@ onUnmounted(() => {
       <span class="dk-stop-emoji" aria-hidden="true">🛑</span>
     </button>
     <span class="dk-sep"></span>
-    <!-- 技能选择：紧贴「更多」左侧，决定代码风格与落盘语言（仅编程模式）；
-         中栏窄到放不下时收进「更多」菜单（fitLevel=4） -->
-    <div v-if="mode.isBuild && fitLevel < 4" class="dk-wrap">
+    <!-- 技能选择：决定代码风格与落盘语言（仅编程模式）——常驻，不再被窄宽收进「更多」 -->
+    <div v-if="mode.isBuild" class="dk-wrap">
       <button
         class="dk-btn skill"
         :class="{ open: skillOpen }"
@@ -615,23 +614,32 @@ onUnmounted(() => {
       </div>
     </div>
     <span class="dk-sep"></span>
-    <!-- 💡 提示词库直达：打开扩展中心【提示词】Tab（与 📱 手机、🎁 福利同机制，直达对应分页）；
-         中栏窄到放不下时收进「更多」（fitLevel≥2） -->
+    <!-- 🧩 插件：直达扩展中心【已安装】（安装 / 启用 / 卸载插件）——常驻 -->
     <button
-      v-if="fitLevel < 2"
-      class="dk-btn prompt"
-      title="💡 提示词库：打开扩展中心【提示词】Tab，搜索 prompts.chat 一键取用"
-      aria-label="提示词库"
-      @click.stop="layout.requestOpenPrompts()"
+      v-if="mode.isBuild"
+      class="dk-btn plugin"
+      title="插件：打开扩展中心【已安装】，安装 / 启用 / 卸载插件"
+      aria-label="插件"
+      @click.stop="layout.requestOpenHubTab('installed')"
     >
-      <span class="dk-prompt-emoji" aria-hidden="true">💡</span>
+      <span class="dk-emoji" aria-hidden="true">🧩</span>
     </button>
+    <!-- 🎁 Token 福利：每日免费额度 / 领取——常驻在最下面一排 -->
+    <button
+      v-if="mode.isBuild"
+      class="dk-btn welfare"
+      title="Token 福利：每日免费额度 / 领取"
+      aria-label="Token 福利"
+      @click.stop="layout.requestOpenTokenWelfare()"
+    >
+      <span class="dk-emoji" aria-hidden="true">🎁</span>
+    </button>
+    <span class="dk-sep"></span>
     <!-- 🐑 免费池 ⇄ 💰 我的 API 已搬进开发者终端输入框（那颗属于「这次烧谁的钱」，
          跟发送按钮同一层决策）；坞里不再重复，避免中栏一变窄就被收进⋯。 -->
-    <!-- 单图标模式切换：一次只显示一个图标，点击三态循环（专业→儿童→开发者→专业）；
-         专业模式悬停时图标自动交替「儿童↔开发者」；儿童/开发者显示「专业」图标。
-         中栏窄到放不下时收进「更多」（fitLevel≥1，那里给三段式分段切换） -->
-    <ModeSwitch v-if="fitLevel < 1" class="dock-seg" variant="single" />
+    <!-- 单图标模式切换（专业 / 儿童 / 开发者）：常驻在气泡里，儿童模式从这里进；
+         不再参与收缩，也不在「更多」里重复一段。 -->
+    <ModeSwitch class="dock-seg" variant="single" />
     <!-- 🌐 网页 AI 站点：常驻、不参与收缩。添加 / 删除 / 恢复站点都在这里，
          用户不想用豆包时可以随时换成别的网页 AI，不用去「⋯」里翻。 -->
     <div class="dk-wrap">
@@ -654,65 +662,9 @@ onUnmounted(() => {
         </svg>
       </button>
       <div v-if="moreOpen" class="dk-pop wide right">
-        <!-- 自适应收缩区：中栏窄到放不下的图标收进这里，功能一个不少（拉宽窗口会自动归位） -->
-        <div v-if="fitLevel > 0" class="dk-fit">
-          <div class="dk-pop-head">中栏太窄，这些图标已自动收进来</div>
-          <div v-if="fitLevel >= 1" class="dk-fit-mode">
-            <ModeSwitch variant="tri" />
-            <span class="dk-fit-note">模式：专业 / 儿童 / 开发者</span>
-          </div>
-          <!-- 💡 提示词库：终端态不再重复一份（工具岛有 💡 提示词 芯片，直达同一页） -->
-          <button
-            v-if="fitLevel >= 2 && !dev.enabled"
-            class="dk-pop-item"
-            @click="layout.requestOpenPrompts(); moreOpen = false"
-          >
-            💡 提示词库（prompts.chat 直达）
-          </button>
-          <button v-if="fitLevel >= 3" class="dk-pop-item" @click="stopRun(); moreOpen = false">
-            🛑 终止任务（立刻停抓取 / 编译队列）
-          </button>
-          <template v-if="fitLevel >= 4">
-            <div class="dk-pop-head">技能 / 目标语言 · 当前 {{ skills.currentTitle }}</div>
-            <div class="dk-skill-search">
-              <input
-                v-model="skillKeyword"
-                type="text"
-                placeholder="搜索技能 / 语言 / 专题…"
-                spellcheck="false"
-                @keydown.esc.prevent="skillKeyword = ''"
-              />
-              <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
-            </div>
-            <button
-              class="dk-pop-item"
-              :class="{ active: skills.mode === 'auto' }"
-              title="按需求与抓到的代码自动判断 C++ / Python / H5"
-              @click="chooseSkill('')"
-            >
-              🤖 自动识别（按需求判断）
-            </button>
-            <button
-              v-for="s in skillFiltered"
-              :key="s.name"
-              class="dk-pop-item skill-item"
-              :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
-              @click="chooseSkill(s.name)"
-            >
-              <span class="dk-skill-name">{{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}</span>
-            </button>
-            <div v-if="!skillFiltered.length" class="dk-pop-empty">没有匹配的技能，换个词试试</div>
-          </template>
-          <div class="dk-pop-sep"></div>
-        </div>
-        <!-- 终端态：这儿不再放「🎯 本次操作目标」——工具岛 ＋文件·文件夹 就是同一个入口
-             （同样走 dev.requestTerminalMenu + add-target），一个终端里两份重复入口只会让人犹豫。 -->
-        <button class="dk-pop-item" @click.stop="siteOpen = true; moreOpen = false">
-          🌐 网页 AI 站点（切换 / 添加 / 删除）· 当前 {{ webchat.currentSiteName }}
-        </button>
-        <div class="dk-pop-sep"></div>
-        <div class="dk-pop-head">技能与快捷指令</div>
-        <button class="dk-pop-item" @click="openDiscover">🧩 发现技能</button>
+        <!-- 去重原则：气泡 / 对话框里已经常驻的按钮（模式 / 技能 / 插件 / 福利 / 提示词 / 站点 /
+             终止 / 额度）这里一律不再重复，只留真正独有的动作。 -->
+        <div class="dk-pop-head">快捷指令</div>
         <button class="dk-pop-item" @click="openMacros">⌨ 自定义指令</button>
         <button
           v-for="m in macros.items"
@@ -767,7 +719,6 @@ onUnmounted(() => {
         <button class="dk-pop-item" @click="toggleBrainEntry">
           {{ layout.brainPanelMode > 0 ? "🧠 收起任务日志与轨迹" : "🧠 展开任务日志与轨迹" }}
         </button>
-        <button class="dk-pop-item" @click="openUsage">📊 今日免费额度</button>
         <button class="dk-pop-item" @click="toggleTheme">
           {{ theme.isDark ? "🌙 切换到浅色主题" : "☀️ 切换到深色主题" }}
         </button>
@@ -837,7 +788,9 @@ onUnmounted(() => {
 .dock-root.menu-open { opacity: 1; }
 .dock {
   position: relative;
-  display: flex; align-items: center; gap: 4px;
+  display: flex; align-items: center; gap: 4px; row-gap: 6px;
+  /* 窄栏时换行，而不是把常驻按钮收进「⋯」或硬裁掉（用户明确要求这些按钮常驻可见） */
+  flex-wrap: wrap;
   padding: 0 6px;
   /* 宽度上限跟着中栏走：JS 量测收缩之前，绝不先把图标甩出栏外被硬裁 */
   max-width: 100%;

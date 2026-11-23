@@ -17,24 +17,27 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("对话框常驻 👦/线路/话筒/截图，💡 仍在悬浮岛", () => {
+  it("对话框左侧：＋ / 🛡 / 线路 / ⚔️ / 💡；📷🎤 在右侧（💡 已从悬浮岛移回 composer）", () => {
     const src = read(DEV);
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
     expect(leftStart).toBeGreaterThan(-1);
     expect(rightStart).toBeGreaterThan(leftStart);
     const barLeft = src.slice(leftStart, rightStart);
-    // 对话框：儿童模式 + 线路 + 话筒 三颗在左侧（坞会收缩，这几颗不能被收走）；
-    // 截图按使用频率排到右侧，紧贴发送键左边（用户口径：📷 就在发送按钮左边）
-    expect(barLeft).toContain('class="dev-seg"');
+    // V8.5 极简：低频入口全部撤出输入框上方，只留 ＋ / 🛡 / 线路 / ⚔️ / 💡
+    expect(barLeft).toContain('class="icon plus"');
+    expect(barLeft).toContain('class="icon shield"');
     expect(barLeft).toContain('class="pill route-chip"');
-    expect(barLeft).toContain('class="icon mic"');
+    expect(barLeft).toContain("debate-chip");
+    expect(barLeft).toContain('class="icon prompt"');
+    expect(barLeft).toContain('emit(\'open-hub\', \'prompts\')');
     expect(barLeft).not.toContain('class="icon shot"');
-    expect(barLeft).not.toContain('class="icon prompt"');
+    expect(barLeft).not.toContain('class="icon mic"');
     const barRight = src.slice(rightStart);
     expect(barRight).toContain('class="icon shot"');
-    // 💡 入口仍在，位置换成悬浮岛
-    expect(read(DOCK)).toContain('class="dk-btn prompt"');
+    expect(barRight).toContain('class="icon mic"');
+    // 坞里不再重复一份 💡（去重原则：气泡与对话框不重复同一入口）
+    expect(read(DOCK)).not.toContain('class="dk-btn prompt"');
   });
 
   it("MainLayout 收到事件后开弹层并 focusTab('prompts')", () => {
@@ -51,11 +54,12 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
   });
 });
 
-describe("💡 提示词直达 · 专业模式输入工具栏", () => {
-  it("FloatingDock 有 💡 图标且走 store 请求，不直接 import 扩展中心", () => {
+describe("💡 提示词直达 · 输入工具栏", () => {
+  it("FloatingDock 不再重复 💡（提示词已回到 composer），也不直接 import 扩展中心", () => {
     const src = read(DOCK);
-    expect(src).toContain('class="dk-btn prompt"');
-    expect(src).toContain("layout.requestOpenPrompts()");
+    expect(src).not.toContain('class="dk-btn prompt"');
+    expect(src).toContain("layout.requestOpenHubTab('installed')");
+    expect(src).toContain("layout.requestOpenTokenWelfare()");
     expect(src).not.toContain("ExtensionHub");
   });
 

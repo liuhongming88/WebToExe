@@ -10,6 +10,7 @@ import { buildDshNpxCommand, dshRiskLevel, suggestMcpPreset, useAutoScavengeStor
 import { setCloneTokens } from "./designTokens";
 import type { TaskLanguage } from "./taskspec";
 import { useDevmodeStore } from "./devmode";
+import { useProjectStore } from "./project";
 import { useSkillsStore } from "./skills";
 import { checkSkillRead } from "../utils/skillReadGuard";
 import {
@@ -161,11 +162,32 @@ interface RegisteredTool {
   run: Executor;
 }
 
-const SOURCE_RE = /\.(cpp|cc|cxx|c|h|hpp|hh|hxx|py|html?|css|js|json|md|txt)$/i;
+const SOURCE_RE =
+  /\.(cpp|cc|cxx|c\+\+|c|h|hpp|hh|hxx|py|pyw|html?|css|scss|less|js|jsx|mjs|cjs|ts|tsx|vue|svelte|json|md|mdx|txt|rs|go|java|kt|swift|cs|rb|php|sh|ps1)$/i;
 
 function needRoot(ctx: ToolContext): string {
   if (!ctx.root) throw Object.assign(new Error("缺少项目根目录（ctx.root）"), { code: "BAD_ARGS" });
   return ctx.root;
+}
+
+/** 绝对路径样式（Windows 盘符 / UNC / 斜杠根）。 */
+function isAbsPathLike(p: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(p.trim());
+}
+
+/**
+ * 文件工具的目标根：默认锁死当前项目根；
+ * 「完全允许」下，绝对路径按原样放行（可跨项目读写查）。
+ *
+ * 这是「UI 点了完全允许、底层还锁死」的死锁修复：用户已显式授权，
+ * 权限层就不能再把主脑按在同一个 root 里反复撞墙。
+ */
+function targetRootFor(prefixOrPath: string, ctx: ToolContext): { root: string; prefix: string } {
+  const raw = prefixOrPath.trim();
+  if (isAbsPathLike(raw) && useDevmodeStore().runPermission === "full") {
+    return { root: raw, prefix: "" };
+  }
+  return { root: needRoot(ctx), prefix: raw.replace(/\\/g, "/") };
 }
 
 /** 前端兜底超时：长耗时工具（如 UI Cloner 网页抓取）超过阈值时抛可读错误，绝不无限挂起 */
@@ -385,10 +407,62 @@ function register(spec: ToolSpec, run: Executor): void {
 
 // ---------- 内置工具 ----------
 
+/** 前缀在项目根下零命中时，把它当作「另一个项目文件夹名」解析并切换；成功返回新根。 */
+async function switchByFolderName(prefix: string, currentRoot: string): Promise<string | null> {
+  const name = String(prefix || "").trim().replace(/[\\/]+$/, "");
+  if (!name || name.includes("/") || name.includes("\\") || isAbsPathLike(name)) return null;
+  const project = useProjectStore();
+  const dir = await project.resolveDirByName(name);
+  if (!dir || dir === currentRoot) return null;
+  const r = await project.switchTo(dir);
+  return r.ok ? r.root : null;
+}
+
+register(
+  {
+    name: "open_project",
+    description:
+      "把当前构建项目切换到指定的本机目录。可传绝对路径（如 D:\\work\\my-app），也可只传文件夹名（如 pm_ws-证照大师最终版），" +
+      "平台会在盘符根/桌面/文档/下载自动解析真实路径。切换后 list_dir / read_file / grep / apply_patch / compile 全部以该目录为根。",
+    args: { path: { type: "string", description: "项目目录绝对路径或文件夹名", required: true } },
+    available: true,
+  },
+  async (args, ctx) => {
+    const raw = str(args, "path").trim();
+    const project = useProjectStore();
+    let path = raw;
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(raw)) {
+      // 只有文件夹名：先解析成真实绝对路径，再切换
+      const dir = await project.resolveDirByName(raw);
+      if (!dir) {
+        throw Object.assign(
+          new Error(
+            `没找到名为「${raw}」的项目目录（已查最近项目、各盘符根、桌面/文档/下载）。` +
+              `请提供绝对路径，或在界面里直接选择该文件夹。`,
+          ),
+          { code: "BAD_ARGS" },
+        );
+      }
+      path = dir;
+    }
+    const r = await project.switchTo(path);
+    if (!r.ok || !r.root) {
+      throw Object.assign(
+        new Error(`目录不可用：${path}（不存在、不可访问或被安全策略拒绝；当前仍是 ${project.root ?? "未选择"}）`),
+        { code: "EXEC_FAILED" },
+      );
+    }
+    // 同一轮后续工具立即使用新根，无需重开对话
+    ctx.root = r.root;
+    return { root: r.root, switched: true, entryFiles: project.entryFiles };
+  },
+);
+
 register(
   {
     name: "list_dir",
-    description: "列出项目内源码文件（相对路径 + 字节数），可按前缀过滤",
+    description:
+      "列出项目内源码文件（相对路径 + 字节数），可按前缀过滤。当前权限为「完全允许」时也接受绝对路径目录，直接列出该目录（可跨项目）。",
     args: {
       prefix: { type: "string", description: "只返回该前缀下的文件，如 src/" },
       limit: { type: "number", description: "最多返回条数，默认 200" },
@@ -396,16 +470,53 @@ register(
     available: true,
   },
   async (args, ctx) => {
-    const root = needRoot(ctx);
-    const prefix = typeof args.prefix === "string" ? args.prefix.replace(/\\/g, "/") : "";
+    const rawPrefix = typeof args.prefix === "string" ? args.prefix : "";
+    const wantAbs = isAbsPathLike(rawPrefix.trim());
+    if (!wantAbs) needRoot(ctx); // 无项目根且非绝对路径：先给出 BAD_ARGS，别让模型看到空目录
+    const full = useDevmodeStore().runPermission === "full";
+    // 绝对路径 / 跨项目目录：仅在「完全允许」下放行；否则给出可操作指引，别让模型以为目录是空的
+    if (wantAbs && !full) {
+      throw Object.assign(
+        new Error(
+          `list_dir 只接受相对项目根的路径前缀。${rawPrefix.trim()} 在项目根之外：` +
+            `请在设置里把权限切到「完全允许」后重试，或先 open_project 切换项目根（当前项目根：${ctx.root || "未选择"}）。`,
+        ),
+        { code: "BAD_ARGS" },
+      );
+    }
+    const { root, prefix } = targetRootFor(wantAbs ? rawPrefix.trim() : rawPrefix, ctx);
     const limit = Math.max(1, Math.min(500, num(args, "limit", 200)));
+    const pickFiles = (ar: { files: Array<{ path: string; bytes: number }> }, pre: string) =>
+      ar.files
+        .filter((f) => SOURCE_RE.test(f.path))
+        .filter((f) => !pre || f.path.startsWith(pre))
+        .slice(0, limit)
+        .map((f) => ({ path: f.path, bytes: f.bytes }));
     const a = await api.analyzeProject(root);
-    const files = a.files
-      .filter((f) => SOURCE_RE.test(f.path))
-      .filter((f) => !prefix || f.path.startsWith(prefix))
-      .slice(0, limit)
-      .map((f) => ({ path: f.path, bytes: f.bytes }));
-    return { files, totalBytes: a.totalBytes };
+    let files = pickFiles(a, prefix);
+    let totalBytes = a.totalBytes;
+    // 传进来的其实是「另一个项目的文件夹名」：零命中时解析真实目录并自动切换
+    if (!files.length && rawPrefix.trim() && !wantAbs) {
+      const newRoot = await switchByFolderName(rawPrefix, root);
+      if (newRoot) {
+        ctx.root = newRoot;
+        const b = await api.analyzeProject(newRoot);
+        files = pickFiles(b, "");
+        totalBytes = b.totalBytes;
+        return {
+          files,
+          totalBytes,
+          root: newRoot,
+          switched: true,
+          note: `已把「${rawPrefix.trim()}」解析为项目目录 ${newRoot} 并自动切换。`,
+        };
+      }
+    }
+    const note =
+      prefix && !files.length
+        ? `当前项目根 ${root} 下没有以 ${prefix} 开头的源码文件。若目标在其它目录，请先 open_project 切换，或切到「完全允许」后直接传绝对路径。`
+        : undefined;
+    return { files, totalBytes, root, ...(note ? { note } : {}) };
   },
 );
 
@@ -417,11 +528,46 @@ register(
     available: true,
   },
   async (args, ctx) => {
+    const raw = str(args, "path").trim();
+    const full = useDevmodeStore().runPermission === "full";
+    if (!raw) {
+      throw Object.assign(new Error("read_file 缺少必填参数 path（相对项目根的路径或完全允许下的绝对路径）"), {
+        code: "BAD_ARGS",
+      });
+    }
+    if (isAbsPathLike(raw)) {
+      if (!full) {
+        throw Object.assign(
+          new Error(
+            `read_file 收到绝对路径 ${raw}，但当前权限不是「完全允许」。` +
+              `请切到「完全允许」后重试，或传相对项目根的路径（当前项目根：${ctx.root || "未选择"}）。`,
+          ),
+          { code: "BAD_ARGS" },
+        );
+      }
+      // 完全允许：按原样读取绝对路径（目录部分当根、文件名当相对路径），可跨项目
+      const norm = raw.replace(/\\/g, "/");
+      const dir = norm.slice(0, norm.lastIndexOf("/")) || norm;
+      const name = norm.slice(norm.lastIndexOf("/") + 1);
+      const bundle = await api.readProjectFiles(dir, [name]);
+      const file = bundle.files[0];
+      if (!file) {
+        throw new Error(
+          `文件未找到或不可读：${raw}。请确认绝对路径存在；目录内只读单个文件时不要带通配符。`,
+        );
+      }
+      noteRead(file.path);
+      return { path: raw, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
+    }
     const root = needRoot(ctx);
-    const path = str(args, "path");
-    const bundle = await api.readProjectFiles(root, [path]);
+    const bundle = await api.readProjectFiles(root, [raw]);
     const file = bundle.files[0];
-    if (!file) throw new Error(`文件未找到或不可读：${path}`);
+    if (!file) {
+      throw new Error(
+        `文件未找到或不可读：${raw}（当前项目根：${root}）。` +
+          `请确认路径是相对项目根的路径；若目标在其它目录，先 open_project 切换项目根，或切到「完全允许」后传绝对路径。`,
+      );
+    }
     // A 级守卫记账：本轮确实读过它，后续覆盖命门文件才会被放行
     noteRead(file.path);
     return { path: file.path, code: file.code, bytes: file.bytes, truncated: bundle.truncated };
@@ -440,7 +586,16 @@ register(
     available: true,
   },
   async (args, ctx) => {
-    const root = needRoot(ctx);
+    const rawPrefix = typeof args.prefix === "string" ? args.prefix : "";
+    const { root, prefix } = targetRootFor(rawPrefix, ctx);
+    if (isAbsPathLike(rawPrefix) && useDevmodeStore().runPermission !== "full") {
+      throw Object.assign(
+        new Error(
+          `grep 的 prefix 收到绝对路径 ${rawPrefix}，但当前权限不是「完全允许」。请切到「完全允许」后重试，或改用相对项目根的路径前缀。`,
+        ),
+        { code: "BAD_ARGS" },
+      );
+    }
     const patternText = str(args, "pattern");
     let re: RegExp;
     try {
@@ -448,27 +603,39 @@ register(
     } catch {
       throw Object.assign(new Error(`正则语法错误：${patternText}`), { code: "BAD_ARGS" });
     }
-    const prefix = typeof args.prefix === "string" ? args.prefix.replace(/\\/g, "/") : "";
     const maxResults = Math.max(1, Math.min(200, num(args, "maxResults", 40)));
     const budget = Math.max(8 * 1024, Math.min(512 * 1024, ctx.maxBytes ?? 128 * 1024));
-    const a = await api.analyzeProject(root);
-    const targets = a.files
-      .filter((f) => SOURCE_RE.test(f.path))
-      .filter((f) => !prefix || f.path.startsWith(prefix))
-      .sort((x, y) => x.bytes - y.bytes);
-    const hits: Array<{ path: string; line: number; text: string }> = [];
-    let used = 0;
-    for (const f of targets) {
-      if (used >= budget || hits.length >= maxResults) break;
-      used += f.bytes;
-      const bundle = await api.readProjectFiles(root, [f.path]);
-      const code = bundle.files[0]?.code ?? "";
-      const lines = code.split(/\r?\n/);
-      for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
-        if (re.test(lines[i])) hits.push({ path: f.path, line: i + 1, text: lines[i].trim().slice(0, 200) });
+    const scan = async (scanRoot: string, pre: string) => {
+      const a = await api.analyzeProject(scanRoot);
+      const targets = a.files
+        .filter((f) => SOURCE_RE.test(f.path))
+        .filter((f) => !pre || f.path.startsWith(pre))
+        .sort((x, y) => x.bytes - y.bytes);
+      const hits: Array<{ path: string; line: number; text: string }> = [];
+      let used = 0;
+      for (const f of targets) {
+        if (used >= budget || hits.length >= maxResults) break;
+        used += f.bytes;
+        const bundle = await api.readProjectFiles(scanRoot, [f.path]);
+        const code = bundle.files[0]?.code ?? "";
+        const lines = code.split(/\r?\n/);
+        for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
+          if (re.test(lines[i])) hits.push({ path: f.path, line: i + 1, text: lines[i].trim().slice(0, 200) });
+        }
+      }
+      return { hits, scannedBytes: used, truncated: used >= budget };
+    };
+    const res = await scan(root, prefix);
+    // 前缀其实是另一个项目的文件夹名：零命中时解析真实目录并自动切换
+    if (!res.hits.length && rawPrefix.trim() && !isAbsPathLike(rawPrefix)) {
+      const newRoot = await switchByFolderName(rawPrefix, root);
+      if (newRoot) {
+        ctx.root = newRoot;
+        const r2 = await scan(newRoot, "");
+        return { pattern: patternText, ...r2, root: newRoot, switched: true };
       }
     }
-    return { pattern: patternText, hits, scannedBytes: used, truncated: used >= budget };
+    return { pattern: patternText, ...res };
   },
 );
 
@@ -2161,6 +2328,7 @@ export function onDemandToolSummaries(exclude?: ReadonlySet<string>): string {
 /** Tool 风险分级：用于开发者模式 runPermission gate 判断是否弹黄卡 */
 const LOW_RISK_TOOLS = new Set([
   "read_file", "grep", "list_dir", "search_files", "syntax_check",
+  "open_project", // 只切换项目根，不读写任何文件
   "list_build_types", "ask_user", "load_tool", "help", "finish",
   "load_project", "scan_tech", "validate_project", "list_dir_tree",
   "desktop_snapshot", "desktop_find", // V8.3 眼：只读，无需审批

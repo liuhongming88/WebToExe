@@ -15,12 +15,16 @@ const DOCK = "../src/components/workbench/FloatingDock.vue";
 const SITE = "../src/components/webchat/SiteManager.vue";
 
 describe("开发者终端输入栏 · 常驻决策项", () => {
-  it("👦 儿童模式与 🐑/💰 线路切换都在 composer 里，且不依赖坞的收缩档位", () => {
+  it("🐑/💰 线路切换在 composer 里，儿童/开发者模式切换在下方气泡坞（不依赖收缩档位）", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
-    expect(barLeft).toContain('variant="single"');
     expect(barLeft).toContain("🐑");
     expect(barLeft).toContain("toggleRoute");
+    // 模式切换已下沉到气泡坞常驻（不再挤占输入框上方空间）
+    expect(src).not.toContain('<ModeSwitch variant="single"');
+    const dock = read(DOCK);
+    expect(dock).toContain('<ModeSwitch class="dock-seg" variant="single" />');
+    expect(dock).not.toMatch(/<ModeSwitch[^>]*v-if="fitLevel/);
     // 线路切换的实现要在同一个文件里，且点之前先拦「任务执行中」
     expect(src).toContain("async function toggleRoute()");
     expect(src).toMatch(/toggleRoute[\s\S]{0,400}?dev\.setRoute/);

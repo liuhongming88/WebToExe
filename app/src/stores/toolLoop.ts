@@ -757,6 +757,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         };
       } else {
         result = await executeTool(call, toolCtx);
+        // open_project 可能在本轮切换项目根：回写给 opts，后续轮次继续用新根
+        if (toolCtx.root && toolCtx.root !== opts.root) opts.root = toolCtx.root;
       }
       steps.push({ turn, call, result });
       // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建。
@@ -970,16 +972,17 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       traceEvent("tool", false, "self_reflect", { turn });
     }
 
-    // 连续 4 次工具失败：模型在原地打转，停止并交给上层降级。
+    // 连续 3 次工具失败：模型在原地打转，立即熔断并交给上层降级（用户明确要求：最多重试 3 次，
+    // 不允许它自己跟自己较劲跑到第 15 轮白烧 Token）。
     // 思想③：诚实失败——附尝试次数与末次错误，明确未构造出有效结果、不返回坏结果。
-    if (failures >= 4) {
+    if (failures >= 3) {
       return done({
         ok: false,
         stopReason: "tool_error",
         content: honestFailureContent({
           phase: "工具调用",
           attempts: failures,
-          limit: 4,
+          limit: 3,
           note: "连续多次工具调用失败",
           lastError: lastFailedError(steps),
         }),
@@ -1030,6 +1033,8 @@ export async function runOrchestratedLoop(
       system: roleSystem ? `${opts.system.trim()}${handoffBlock}\n\n${roleSystem}`.trim() : opts.system,
     };
     last = await runModelToolLoop(loopOpts);
+    // 本轮若通过 open_project 切换了项目根，交给下一个角色沿用，避免又退回旧项目
+    if (loopOpts.root && loopOpts.root !== opts.root) opts.root = loopOpts.root;
     // note 是聚合摘要（buildOrchestrationResult 拼 role:✓/✗(note)）：成功取内容首 48 字，
     // 失败取 stopReason；完整 content 由外层 { ...last } 保留，不在此截断。
     outcomes.push({

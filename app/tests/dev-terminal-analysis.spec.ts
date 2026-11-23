@@ -43,12 +43,11 @@ function mountTerminal() {
 }
 
 /**
- * ＋ 触发按钮已从对话框搬进底部悬浮岛（对话框只留话筒/截图/发送），
- * 跨组件通过 devmode 的一次性信号打开同一个菜单，这里用同一入口驱动。
+ * ＋ 触发按钮已从悬浮岛搬回 composer 最左侧（V8.5 极简：工具岛退场），
+ * 直接点这颗按钮打开 mini 菜单，与用户真实操作路径一致。
  */
-async function openPlusMenu(_wrapper: ReturnType<typeof mount>): Promise<void> {
-  useDevmodeStore().requestTerminalMenu();
-  await flushPromises();
+async function openPlusMenu(wrapper: ReturnType<typeof mount>): Promise<void> {
+  await wrapper.find("button.icon.plus").trigger("click");
   await flushPromises();
 }
 
@@ -62,16 +61,16 @@ describe("DevTerminal ＋ 分析上下文", () => {
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
     const text = wrapper.text();
-    expect(text).toContain("选择项目目录（按需求分析 / 操作）");
-    expect(text).toContain("选择文件（只分析这个文件）");
-    expect(text).not.toContain("📁 项目：");
+    expect(text).toContain("打开目录");
+    expect(text).toContain("打开文件");
+    expect(text).not.toContain("项目：");
   });
 
   it("选中目录后只挂胶囊，不改变 project.root", async () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper, project } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[0].trigger("click");
     await flushPromises();
 
     expect(wrapper.find(".ctx-pill").exists()).toBe(true);
@@ -86,7 +85,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo/src/main.cpp");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".pop-item")[1].trigger("click");
+    await wrapper.findAll(".mini-item")[1].trigger("click");
     await flushPromises();
 
     expect(wrapper.find(".ctx-name").text()).toBe("main.cpp");
@@ -99,7 +98,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[0].trigger("click");
     await flushPromises();
 
     await wrapper.find(".ctx-run").trigger("click");
@@ -117,7 +116,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[0].trigger("click");
     await flushPromises();
 
     await wrapper.find("textarea").setValue("帮我梳理这个项目的架构");
@@ -133,7 +132,7 @@ describe("DevTerminal ＋ 分析上下文", () => {
     h.openDialog.mockResolvedValue("D:/rea-demo");
     const { wrapper } = mountTerminal();
     await openPlusMenu(wrapper);
-    await wrapper.findAll(".pop-item")[0].trigger("click");
+    await wrapper.findAll(".mini-item")[0].trigger("click");
     await flushPromises();
 
     await wrapper.find(".ctx-x").trigger("click");

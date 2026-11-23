@@ -15,17 +15,21 @@ const between = (src: string, a: string, b: string) => {
 };
 
 describe("🎛 对话框底栏 · 按钮顺序", () => {
-  it("📷 截图从左侧挪到右侧，紧贴发送键左边（线路/语音留在左边）", () => {
+  it("左侧：＋ 添加 / 🛡 权限 / 🐑💰 线路 / ⚔️ 辩论 / 💡 提示词；右侧：📷 截图 → 🎤 语音 → 发送", () => {
     const src = read(DEV_TERM);
     const left = between(src, '<div class="bar-left">', '<div class="bar-right">');
     const right = between(src, '<div class="bar-right">', 'class="send"');
-    // 左侧只剩「模式 / 线路 / 语音」
+    expect(left).toContain('class="icon plus"');
+    expect(left).toContain('class="icon shield"');
     expect(left).toContain("route-chip");
-    expect(left).toContain('class="icon mic"');
+    expect(left).toContain("debate-chip");
+    expect(left).toContain('class="icon prompt"');
+    // 截图与话筒都在右侧，且截图在话筒左边、话筒在发送键左边
     expect(left).not.toContain('class="icon shot"');
-    // 右侧截图在发送键之前
+    expect(left).not.toContain('class="icon mic"');
     expect(right).toContain('class="icon shot"');
-    expect(right.indexOf('class="icon shot"')).toBeGreaterThan(0);
+    expect(right).toContain('class="icon mic"');
+    expect(right.indexOf('class="icon shot"')).toBeLessThan(right.indexOf('class="icon mic"'));
     expect(right).not.toContain("route-chip");
   });
 });

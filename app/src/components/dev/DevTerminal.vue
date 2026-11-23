@@ -28,8 +28,7 @@ import { api, errMsg } from "../../api/invoke";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import ModeSwitch from "../common/ModeSwitch.vue";
-import DevToolDeck from "./DevToolDeck.vue";
+import { useLayoutStore } from "../../stores/layout";
 import type { HubTab } from "./hubTabs";
 
 /**
@@ -252,58 +251,32 @@ const project = useProjectStore();
 const skills = useSkillsStore();
 const agent = useAgentStore();
 const toast = useToastStore();
+const layout = useLayoutStore();
+type PermLevel = "manual" | "auto" | "full";
 const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const boxEl = ref<HTMLTextAreaElement | null>(null);
 const skillOpen = ref(false);
 /**
- * 🛠 工具岛（悬停工具条弹出的甲板）：
- *   - 悬停打开 → 移开延时收起（160ms 防抖动 / 300ms 缓冲，鼠标斜着移进甲板不会闪断）；
- *   - 📌 钉住 → 移开也不收，直到点 ✕ 或点别处；
- *   - 坞 ⋯ / 专业模式「本次操作目标」仍走 dev.requestTerminalMenu()，那边进来默认钉住并展开 ＋ 页。
+ * 极简重构（V8.5）：工具岛不再悬停弹两层甲板。
+ * 输入框左侧只留两颗纯净入口：① ＋ 添加（目录/文件/图片）② 🛡 权限三档；
+ * 插件 / 技能 / 儿童模式 / Token 福利一律收进下方气泡坞，不再重复堆在输入框上方。
  */
-const deckOpen = ref(false);
-const deckPinned = ref(false);
-/** 由坞 ⋯ 进入时默认展开的子面板（普通悬停进入为 undefined，即不展开任何子面板） */
-const deckInitialSub = ref<"add" | null>(null);
-let deckOpenTimer: number | undefined;
-let deckCloseTimer: number | undefined;
-
-function clearDeckTimers() {
-  if (deckOpenTimer !== undefined) { window.clearTimeout(deckOpenTimer); deckOpenTimer = undefined; }
-  if (deckCloseTimer !== undefined) { window.clearTimeout(deckCloseTimer); deckCloseTimer = undefined; }
+const addMenuOpen = ref(false);
+const permMenuOpen = ref(false);
+const PERM: Array<{ id: PermLevel; label: string; tip: string }> = [
+  { id: "auto", label: "自动允许", tip: "常规操作 AI 自审，高风险才弹黄卡" },
+  { id: "manual", label: "手动允许", tip: "每个写操作都弹黄卡，逐个确认" },
+  { id: "full", label: "完全允许", tip: "不审批直接跑，并放开跨项目文件访问" },
+];
+function setPermLevel(level: PermLevel) {
+  if (dev.runPermission !== level) {
+    dev.setRunPermission(level);
+    toast.push(`权限已设为「${PERM.find((p) => p.id === level)?.label ?? level}」`, 2200);
+  }
+  permMenuOpen.value = false;
 }
-function onToolEnter() {
-  if (deckCloseTimer !== undefined) { window.clearTimeout(deckCloseTimer); deckCloseTimer = undefined; }
-  if (deckOpen.value || deckOpenTimer !== undefined) return;
-  deckOpenTimer = window.setTimeout(() => {
-    deckOpenTimer = undefined;
-    deckInitialSub.value = null;
-    deckOpen.value = true;
-  }, 160);
-}
-function onToolLeave() {
-  if (deckOpenTimer !== undefined) { window.clearTimeout(deckOpenTimer); deckOpenTimer = undefined; }
-  if (!deckOpen.value || deckPinned.value) return;
-  deckCloseTimer = window.setTimeout(() => {
-    deckCloseTimer = undefined;
-    if (!deckPinned.value) deckOpen.value = false;
-  }, 300);
-}
-function closeDeck() {
-  clearDeckTimers();
-  deckOpen.value = false;
-  deckPinned.value = false;
-}
-/** 坞 ⋯ 的「本次操作目标」信号：钉住 + 直开 ＋ 页（老路径的落点，行为保持不变） */
-watch(
-  () => dev.terminalMenuTick,
-  () => {
-    deckInitialSub.value = "add";
-    deckPinned.value = true;
-    deckOpen.value = true;
-  },
-);
+const permLabel = computed(() => PERM.find((p) => p.id === dev.runPermission)?.label ?? "自动允许");
 /**
  * 🎤 语音输入：说一句 → 转文字填进需求框（Web Speech API，不可用就明说，不静默失败）。
  */
@@ -887,47 +860,19 @@ function chooseMention(m: EmployeeMeta) {
   });
 }
 
-/* —— 工具岛甲板动作（甲板只负责“点哪颗”，具体能力留在终端里，不重复实现）—— */
-async function onDeckAdd(kind: "dir" | "file" | "image") {
+/* —— 输入框左侧两颗入口的动作（＋ 添加 / 🛡 权限）—— */
+async function onAdd(kind: "dir" | "file" | "image") {
+  addMenuOpen.value = false;
   if (kind === "dir") await pickAnalysisDir();
   else if (kind === "file") await pickAnalysisFile();
   else await pickAnalysisImage();
-  if (!deckPinned.value) deckOpen.value = false;
 }
-function insertAtCaret(text: string) {
-  const el = boxEl.value;
-  const pos = el?.selectionStart ?? draft.value.length;
-  draft.value = draft.value.slice(0, pos) + text + draft.value.slice(pos);
-  void nextTick(() => {
-    const p = pos + text.length;
-    el?.focus();
-    el?.setSelectionRange(p, p);
-  });
-}
-/** 🎓 技能：复用已有技能弹窗（带搜索），不在甲板里再造一份列表 */
-function openSkillFromDeck() {
-  closeDeck();
-  void toggleSkillOpen();
-}
-/** @ 召唤：甲板点它就往光标处补一个 @，候选面板随即弹出（不用用户自己再敲） */
-function openMentionFromDeck() {
-  closeDeck();
-  const el = boxEl.value;
-  const pos = el?.selectionStart ?? draft.value.length;
-  draft.value = draft.value.slice(0, pos) + "@" + draft.value.slice(pos);
-  void nextTick(() => {
-    el?.focus();
-    el?.setSelectionRange(pos + 1, pos + 1);
-    refreshMention();
-  });
-}
-
 function onDocClick() {
   skillOpen.value = false;
   headMenuOpen.value = false;
+  addMenuOpen.value = false;
+  permMenuOpen.value = false;
   closeMention();
-  // 甲板钉住时点别处也要收：钉住语义是「别因为移开鼠标就收」，不是「永久占屏」
-  if (deckOpen.value) closeDeck();
 }
 
 /** 全局 Esc：提问面板打开时跳过本轮 ask_user，否则关闭所有菜单 */
@@ -938,7 +883,8 @@ function onDocKeydown(e: KeyboardEvent) {
   }
   if (e.key === "Escape") {
     if (mentionOpen.value) closeMention();
-    else if (deckOpen.value) closeDeck();
+    else if (addMenuOpen.value) addMenuOpen.value = false;
+    else if (permMenuOpen.value) permMenuOpen.value = false;
   }
 }
 
@@ -1111,14 +1057,52 @@ onUnmounted(() => {
             <span class="mention-sub">{{ m.sub || m.role || "" }}</span>
           </button>
         </div>
-        <!-- 🛠 工具岛：鼠标移进工具条就弹起甲板（移开 300ms 收，📌 可钉住） -->
-        <div class="tool-zone" @mouseenter="onToolEnter" @mouseleave="onToolLeave">
-          <div class="bar">
+        <!-- 极简工具条（V8.5）：不再有悬停工具岛。
+             左起：＋ 添加（目录/文件/图片）→ 🛡 权限三档 → 🐑/💰 计费 → 💡 提示词；
+             右侧：📷 截图 → 🎤 语音 → 发送/停止。其余低频入口全在下方气泡坞。 -->
+        <div class="bar">
           <div class="bar-left">
-            <!-- 常驻四颗：儿童 👦 / 线路 🐑💰 / 话筒 / 截图。
-                 这四颗是「这次怎么跑」的核心开关，不进底部悬浮坞、也不进 ⋯ 菜单——
-                 坞会随中栏变窄把它们收起来，用户就以为按钮丢了。 -->
-            <ModeSwitch class="dev-seg" tone="dark" variant="single" />
+            <div class="mini-wrap">
+              <button
+                class="icon plus"
+                :class="{ open: addMenuOpen }"
+                title="添加：打开目录 / 打开文件 / 选择图片"
+                aria-label="添加"
+                @click.stop="addMenuOpen = !addMenuOpen; permMenuOpen = false"
+              >
+                ＋
+              </button>
+              <div v-if="addMenuOpen" class="mini-pop">
+                <div class="mini-head">添加本次操作目标</div>
+                <button class="mini-item" @click.stop="onAdd('dir')">📂 打开目录</button>
+                <button class="mini-item" @click.stop="onAdd('file')">📄 打开文件</button>
+                <button class="mini-item" @click.stop="onAdd('image')">🖼️ 选择图片</button>
+              </div>
+            </div>
+            <div class="mini-wrap">
+              <button
+                class="icon shield"
+                :class="{ open: permMenuOpen, full: dev.runPermission === 'full' }"
+                :title="`权限：${permLabel}（点开切换三档）`"
+                aria-label="权限"
+                @click.stop="permMenuOpen = !permMenuOpen; addMenuOpen = false"
+              >
+                🛡
+              </button>
+              <div v-if="permMenuOpen" class="mini-pop perm-pop">
+                <div class="mini-head">权限（当前：{{ permLabel }}）</div>
+                <button
+                  v-for="p in PERM"
+                  :key="p.id"
+                  class="mini-item perm-item"
+                  :class="{ on: dev.runPermission === p.id, warn: p.id === 'full' }"
+                  @click.stop="setPermLevel(p.id)"
+                >
+                  <span class="perm-name">{{ p.label }}</span>
+                  <span class="perm-tip">{{ p.tip }}</span>
+                </button>
+              </div>
+            </div>
             <button
               class="pill route-chip"
               :class="{ free: dev.onFreePool }"
@@ -1132,30 +1116,26 @@ onUnmounted(() => {
             >
               {{ dev.onFreePool ? "🐑" : "💰" }}
             </button>
-            <!-- ⚔️ 圆桌辩论：开启后主脑代码先交审查员检阅，通过才编译。
-                 开关状态持久化在 agent store（localStorage），与副脑配置里的 debate 是「或」关系。 -->
             <button
               class="pill debate-chip"
               :class="{ on: agent.debateUiOn }"
               :title="
                 agent.debateUiOn
-                  ? '华山论剑已开启：生成后先交审查员检阅再编译 · 点击关闭'
-                  : '华山论剑：开启后代码先交审查员检阅再编译 · 点击开启'
+                  ? '圆桌辩论：已开启（多专家交叉质询后再落方案）· 点击关闭'
+                  : '圆桌辩论：已关闭 · 点击开启（多专家交叉质询后再落方案）'
               "
               :aria-label="agent.debateUiOn ? '关闭圆桌辩论' : '开启圆桌辩论'"
-              :aria-pressed="agent.debateUiOn ? 'true' : 'false'"
               @click.stop="agent.toggleDebate()"
             >
               ⚔️
             </button>
             <button
-              class="icon mic"
-              :class="{ active: listening }"
-              :title="listening ? '正在收音…点击停止' : '语音输入（说一句，转成文字填进输入框）'"
-              aria-label="语音输入"
-              @click.stop="toggleMic"
+              class="icon prompt"
+              title="💡 提示词库：打开扩展中心【提示词】Tab，搜索 prompts.chat 一键取用"
+              aria-label="提示词库"
+              @click.stop="emit('open-hub', 'prompts')"
             >
-              🎤
+              💡
             </button>
           </div>
 
@@ -1170,7 +1150,6 @@ onUnmounted(() => {
             >
               排队
             </button>
-            <!-- 截图贴在发送键左边：按使用频率排（线路 > 语音 > 截图），最不常点的离拇指最近 -->
             <button
               class="icon shot"
               title="截图：抓一张当前屏幕，把图片路径插进需求里"
@@ -1178,6 +1157,15 @@ onUnmounted(() => {
               @click.stop="shotToDraft"
             >
               📷
+            </button>
+            <button
+              class="icon mic"
+              :class="{ active: listening }"
+              :title="listening ? '正在收音…点击停止' : '语音输入（说一句，转成文字填进输入框）'"
+              aria-label="语音输入"
+              @click.stop="toggleMic"
+            >
+              🎤
             </button>
             <button
               class="send"
@@ -1194,21 +1182,6 @@ onUnmounted(() => {
               </svg>
             </button>
           </div>
-          </div>
-          <DevToolDeck
-            v-if="deckOpen || deckPinned"
-            :pinned="deckPinned"
-            :initial-sub="deckInitialSub"
-            @close="closeDeck"
-            @hover-out="onToolLeave"
-            @toggle-pin="deckPinned = !deckPinned"
-            @add-target="onDeckAdd"
-            @insert-text="insertAtCaret"
-            @open-hub="emit('open-hub', $event)"
-            @open-skill="openSkillFromDeck"
-            @open-mention="openMentionFromDeck"
-            @clear="clearTerminal"
-          />
         </div>
 
         <!-- ＋ 菜单已并入工具岛（＋ 文件·文件夹 → 目录 / 文件 / 图片），这里不再重复一份 -->
@@ -1632,7 +1605,32 @@ onUnmounted(() => {
 .bar { display: flex; align-items: center; gap: 8px; }
 /* 工具岛触发区：鼠标移进来就弹甲板；甲板是它的绝对定位子节点，
    鼠标从工具条斜着移进甲板仍算「没离开」，不会闪断。 */
-.tool-zone { display: block; }
+/* ＋ / 🛡 的二级菜单：向上弹出，干净两列，不再铺一整块工具岛 */
+.mini-wrap { position: relative; flex-shrink: 0; }
+.mini-pop {
+  position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 130;
+  min-width: 208px; display: flex; flex-direction: column; gap: 2px; padding: 6px;
+  background: #171d28; border: 1px solid #2b3547; border-radius: 12px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
+}
+.mini-pop.perm-pop { min-width: 252px; }
+.mini-head { padding: 4px 8px 6px; font-size: 11px; color: #6e7d91; }
+.mini-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 7px 9px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: #c9d1d9; font-family: inherit; font-size: 12px; cursor: pointer;
+}
+.mini-item:hover { background: #222a39; color: #fff; }
+.mini-item.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: #9ec5ff; }
+.mini-item.warn.on { background: rgba(255, 120, 120, 0.16); color: #ffd7d7; }
+.perm-item { flex-direction: column; align-items: flex-start; gap: 2px; }
+.perm-name { font-weight: 600; }
+.perm-tip { font-size: 10.5px; color: #7d8ea6; line-height: 1.5; white-space: normal; }
+.icon.shield.full {
+  color: #ffd7d7;
+  border-color: rgba(255, 120, 120, 0.55);
+  background: rgba(255, 120, 120, 0.14);
+}
 /* @ 召唤候选：紧贴输入框上方，最多 8 条，多了内部滚动 */
 .pop.mention-pop { min-width: 260px; max-height: 262px; overflow-y: auto; z-index: 130; }
 .pop.mention-pop .pop-item { display: flex; align-items: center; gap: 8px; width: 100%; }

@@ -884,6 +884,10 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
 }
 
 /// 免 Key 免费池补全（带超时）：主脑走 4s 快速失败；意图兜底走 10s（境外端点首包常 >4s）。
+///
+/// **额度铁律（架构师裁决）**：这条直连通道也必须先过额度账本的 `reserve`，拿不到预留就
+/// **不发请求**——把"撞 429 / 被上游封 IP"前移到"根本不打"。v2 未开启时 `reserve_for`
+/// 返回 `Ok(None)`，行为与旧版完全一致。
 async fn chat_free_pool_with_timeout(
     system: &str,
     user: &str,
@@ -902,25 +906,47 @@ async fn chat_free_pool_with_timeout(
         "max_tokens": max_tokens,
         "stream": false,
     });
+    let prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
 
-    // 首选 Pollinations
-    match free_pool_once(FREE_POLL_URL, FREE_POLL_MODEL, &body, timeout_ms).await {
-        Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool 通道A OK ({} chars)", text.len()));
-            return Ok(text);
+    // 首选 Pollinations → 备选 OVH（两级降级；每级各自预留、失败归还）
+    for (url, model, provider, tag) in [
+        (FREE_POLL_URL, FREE_POLL_MODEL, "pollinations", "A"),
+        (FREE_OVH_URL, FREE_OVH_MODEL, "ovh", "B"),
+    ] {
+        let gate = match crate::quota_core::reserve_for(
+            &crate::quota_core::provider_scope(provider),
+            prompt_tokens,
+        ) {
+            Ok(g) => g,
+            Err(e) => {
+                diag(&format!(
+                    "[brain] free-pool 通道{tag} 额度不足，跳过不发请求：{}",
+                    e.message()
+                ));
+                continue;
+            }
+        };
+        match free_pool_once(url, model, &body, timeout_ms).await {
+            Ok(text) if !text.trim().is_empty() => {
+                crate::quota_core::settle(
+                    gate,
+                    Some(prompt_tokens + (text.len() as u64 / 4)),
+                );
+                diag(&format!("[brain] free-pool 通道{tag} OK ({} chars)", text.len()));
+                return Ok(text);
+            }
+            Ok(_) => {
+                crate::quota_core::release(gate);
+                diag(&format!("[brain] free-pool 通道{tag} 返回空内容"));
+            }
+            Err(e) => {
+                crate::quota_core::release(gate);
+                diag(&format!(
+                    "[brain] free-pool 通道{tag}（{provider}）失败：{}",
+                    e.message
+                ));
+            }
         }
-        Ok(_) => diag("[brain] free-pool 通道A 返回空内容，切通道B"),
-        Err(e) => diag(&format!("[brain] free-pool Pollinations 失败，切 OVH：{}", e.message)),
-    }
-
-    // 备选 OVH
-    match free_pool_once(FREE_OVH_URL, FREE_OVH_MODEL, &body, timeout_ms).await {
-        Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool 通道B OK ({} chars)", text.len()));
-            return Ok(text);
-        }
-        Ok(_) => diag("[brain] free-pool 通道B 返回空内容"),
-        Err(e) => diag(&format!("[brain] free-pool 通道B 失败：{}", e.message)),
     }
 
     // 两级都挂了：返回超时/不可用，调用方静默走本地正则
@@ -931,7 +957,8 @@ async fn chat_free_pool_with_timeout(
 }
 
 /// 免 Key 免费池【流式】补全：终端要看到代码一行行往上滚，不能再等整段一次性返回。
-/// 先 A（Pollinations）后 B（OVH），都拿不到内容就返回 FREE_POOL_DOWN，由调用方退回非流式。
+/// A（Pollinations）→ B（OVH），都拿不到内容就返回 FREE_POOL_DOWN，由调用方退回非流式。
+/// 与上同规矩：每一级都先过账本预留。
 async fn chat_free_pool_stream(
     system: &str,
     user: &str,
@@ -948,22 +975,49 @@ async fn chat_free_pool_stream(
         "max_tokens": max_tokens,
         "stream": true,
     });
+    let prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
 
-    match free_pool_stream_once(FREE_POLL_URL, FREE_POLL_MODEL, &body, on_delta).await {
-        Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool 通道A 流式 OK（{} chars）", text.len()));
-            return Ok(text);
+    for (url, model, provider, tag) in [
+        (FREE_POLL_URL, FREE_POLL_MODEL, "pollinations", "A"),
+        (FREE_OVH_URL, FREE_OVH_MODEL, "ovh", "B"),
+    ] {
+        let gate = match crate::quota_core::reserve_for(
+            &crate::quota_core::provider_scope(provider),
+            prompt_tokens,
+        ) {
+            Ok(g) => g,
+            Err(e) => {
+                diag(&format!(
+                    "[brain] free-pool 通道{tag} 流式额度不足，跳过不发请求：{}",
+                    e.message()
+                ));
+                continue;
+            }
+        };
+        match free_pool_stream_once(url, model, &body, on_delta).await {
+            Ok(text) if !text.trim().is_empty() => {
+                crate::quota_core::settle(
+                    gate,
+                    Some(prompt_tokens + (text.len() as u64 / 4)),
+                );
+                diag(&format!(
+                    "[brain] free-pool 通道{tag} 流式 OK（{} chars）",
+                    text.len()
+                ));
+                return Ok(text);
+            }
+            Ok(_) => {
+                crate::quota_core::release(gate);
+                diag(&format!("[brain] free-pool 通道{tag} 流式返回空内容"));
+            }
+            Err(e) => {
+                crate::quota_core::release(gate);
+                diag(&format!(
+                    "[brain] free-pool 通道{tag}（{provider}）流式失败：{}",
+                    e.message
+                ));
+            }
         }
-        Ok(_) => diag("[brain] free-pool 通道A 流式返回空内容，切通道B"),
-        Err(e) => diag(&format!("[brain] free-pool 通道A 流式失败，切 OVH：{}", e.message)),
-    }
-
-    match free_pool_stream_once(FREE_OVH_URL, FREE_OVH_MODEL, &body, on_delta).await {
-        Ok(text) if !text.trim().is_empty() => {
-            diag(&format!("[brain] free-pool 通道B 流式 OK（{} chars）", text.len()));
-            return Ok(text);
-        }
-        _ => diag("[brain] free-pool 通道B 流式不可用"),
     }
 
     Err(AppError::new(
@@ -2680,6 +2734,9 @@ where
     let mut guardian = crate::orchestrator::Guardian::new(2);
     // V6.8 感知动作连读护栏：连续读同一目标超上限即熔断（防只看不改的死循环）
     let mut read_guard = crate::orchestrator::ReadGuard::new(3);
+    // 工具报错熔断：同一段任务里工具连续失败 3 次 → 立刻停手，绝不让它烧到第 15 轮。
+    // 用户反馈：主脑反复报 list_dir / read_file 被拒，界面已点「完全允许」，它仍跟自己较劲。
+    let mut tool_err_streak = 0usize;
 
     // L6 开启时：首轮也要走轮前判停，否则账本轮次会少 1（首轮在 loop 外调用模型）。
     if let Some(d) = kdrv.as_mut() {
@@ -3130,8 +3187,40 @@ where
         // 执行完不触发编译，结果作为下一轮 user prompt 回灌主脑（参考 feedback 回灌方式），
         // 主脑据此看清磁盘再决定 write_file / apply_patch，不再「盲改」。
         if crate::orchestrator::is_observe_action(&action) {
-            let observe =
-                crate::orchestrator::observe_action(root, &action).map_err(AppError::from)?;
+            let observe = match crate::orchestrator::observe_action(root, &action) {
+                Ok(v) => v,
+                Err(e) => {
+                    let err: AppError = e.into();
+                    tool_err_streak += 1;
+                    let line = format!(
+                        "[主脑动作] {kind} {path} -> [工具报错 {tool_err_streak}/3] {}",
+                        err.message
+                    );
+                    log.push(line.clone());
+                    on_event("log", path.clone(), line);
+                    if tool_err_streak >= 3 {
+                        return Err(AppError::new(
+                            "ORCH_TOOL_STREAK",
+                            format!(
+                                "工具连续 {tool_err_streak} 次报错，已熔断停止重试。最近一次：{}。请检查权限或路径后重新下达需求。",
+                                err.message
+                            ),
+                        ));
+                    }
+                    // 把真实原因回灌主脑（含修法提示），让它换参数/换工具，而不是继续瞎试
+                    let next_user = format!(
+                        "【工具报错】{}\n修正提示：绝对路径需要「完全允许」权限；相对路径必须相对当前项目根 {}。\n\n{}",
+                        err.message,
+                        root.display(),
+                        crate::orchestrator::build_brain_user_prompt(req, None)
+                    );
+                    let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+                    kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+                    text = t;
+                    continue;
+                }
+            };
+            tool_err_streak = 0;
             let observe_text = observe.unwrap_or_default();
             // 连读护栏：同动作同目标连续读取超上限 → 熔断，防只看不改的死循环
             let read_key = crate::orchestrator::observe_key(&action);
@@ -3166,7 +3255,40 @@ where
         read_guard.reset();
 
         // 执行动作（write_file / apply_patch 落盘 / finish 结束）
-        if let Some(message) = crate::orchestrator::execute_action(root, &action).map_err(AppError::from)? {
+        let executed = match crate::orchestrator::execute_action(root, &action) {
+            Ok(v) => v,
+            Err(e) => {
+                let err: AppError = e.into();
+                tool_err_streak += 1;
+                let line = format!(
+                    "[主脑动作] {kind} {path} -> [工具报错 {tool_err_streak}/3] {}",
+                    err.message
+                );
+                log.push(line.clone());
+                on_event("log", path.clone(), line);
+                if tool_err_streak >= 3 {
+                    return Err(AppError::new(
+                        "ORCH_TOOL_STREAK",
+                        format!(
+                            "工具连续 {tool_err_streak} 次报错，已熔断停止重试。最近一次：{}。请检查权限或路径后重新下达需求。",
+                            err.message
+                        ),
+                    ));
+                }
+                let next_user = format!(
+                    "【工具报错】{}\n修正提示：绝对路径需要「完全允许」权限；相对路径必须相对当前项目根 {}。\n\n{}",
+                    err.message,
+                    root.display(),
+                    crate::orchestrator::build_brain_user_prompt(req, None)
+                );
+                let (t, usage) = call_brain(root, &cfg, &system, &next_user, stage, Some(ktier), &mut on_event).await?;
+                kernel_charge(&mut kdrv, &mut meter, usage, &kcfg, req, root, ktier, &ledger)?;
+                text = t;
+                continue;
+            }
+        };
+        tool_err_streak = 0;
+        if let Some(message) = executed {
             let line = format!("[主脑动作] {kind} -> [结束] {message}");
             log.push(line.clone());
             on_event("log", path, line);

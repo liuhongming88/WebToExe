@@ -635,11 +635,36 @@ fn scan_braces(s: &str) -> Option<&str> {
 // 动作执行
 // ---------------------------------------------------------------------------
 
+/// 是否为绝对路径样式（Windows 盘符 / UNC / 正斜杠根）。
+fn is_absolute_like(p: &str) -> bool {
+    let t = p.trim();
+    t.starts_with('/')
+        || t.starts_with("\\\\")
+        || (t.len() >= 2 && t.as_bytes()[1] == b':' && t.as_bytes()[0].is_ascii_alphabetic())
+}
+
+/// 解析文件工具的目标路径。
+///
+/// - 默认（manual / auto）：锁死当前项目根，越界即拒（`normalize_inside`）；
+/// - **完全允许（full）**：绝对路径按原样放行，允许跨项目读写查。
+///   这是「用户点了完全允许，主脑却仍被沙箱锁死在同一项目根」的死锁修复点：
+///   用户已显式授权，底层必须立即放开，不能只放行审批层。
+fn resolve_target(root: &Path, rel: &str) -> Result<std::path::PathBuf, OrchestratorError> {
+    if is_absolute_like(rel) && crate::security::gate::permission_is_full() {
+        return Ok(security::normalize_abs(Path::new(rel.trim())));
+    }
+    if is_absolute_like(rel) {
+        return Err(OrchestratorError::PathInvalid(format!(
+            "绝对路径 {rel} 在项目根之外：当前权限不是「完全允许」。请在设置里切到「完全允许」，或改用相对项目根的路径（当前根：{}）",
+            root.display()
+        )));
+    }
+    security::normalize_inside(root, rel).map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))
+}
+
 /// 写入目标文件（自动创建父目录），路径经越界防护。
 fn write_file(root: &Path, rel: &str, content: &str) -> Result<(), OrchestratorError> {
-    let target = security::normalize_inside(root, rel).map_err(|e| {
-        OrchestratorError::PathInvalid(e.message.clone())
-    })?;
+    let target = resolve_target(root, rel)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| OrchestratorError::WriteFailed(format!("创建目录失败：{e}")))?;
@@ -651,9 +676,7 @@ fn write_file(root: &Path, rel: &str, content: &str) -> Result<(), OrchestratorE
 
 /// 读取目标文件。
 fn read_file(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
-    let target = security::normalize_inside(root, rel).map_err(|e| {
-        OrchestratorError::PathInvalid(e.message.clone())
-    })?;
+    let target = resolve_target(root, rel)?;
     std::fs::read_to_string(&target)
         .map_err(|e| OrchestratorError::ReadFailed(format!("{}：{e}", target.display())))
 }
@@ -680,8 +703,7 @@ fn apply_patch(
         return Err(OrchestratorError::PatchFailed(detail));
     }
     // apply_fuzzy_patch 纯函数返回修改后字符串；这里回写落盘
-    let target = security::normalize_inside(root, rel)
-        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let target = resolve_target(root, rel)?;
     std::fs::write(&target, &result.new_code)
         .map_err(|e| OrchestratorError::WriteFailed(format!("{}：{e}", target.display())))?;
     Ok(())
@@ -834,8 +856,7 @@ pub(crate) fn observe_key(action: &BrainAction) -> String {
 
 /// list_dir：列出项目根内某目录条目（名称 + 类型），最多 [`OBSERVE_MAX_ENTRIES`] 条。
 fn list_dir(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
-    let target = security::normalize_inside(root, rel)
-        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let target = resolve_target(root, rel)?;
     if !target.is_dir() {
         return Err(OrchestratorError::ReadFailed(format!(
             "list_dir 目标不是目录：{}",
@@ -866,8 +887,7 @@ fn list_dir(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
 
 /// read_file：读取项目根内某文件，内容截断到 [`OBSERVE_MAX_CHARS`] 字符并标记。
 fn read_file_observed(root: &Path, rel: &str) -> Result<String, OrchestratorError> {
-    let target = security::normalize_inside(root, rel)
-        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let target = resolve_target(root, rel)?;
     let raw = std::fs::read_to_string(&target)
         .map_err(|e| OrchestratorError::ReadFailed(format!("{}：{e}", target.display())))?;
     let len = raw.chars().count();
@@ -888,8 +908,7 @@ fn search_code(root: &Path, rel: &str, pattern: &str) -> Result<String, Orchestr
             "search_code 的 pattern 不能为空".into(),
         ));
     }
-    let target = security::normalize_inside(root, rel)
-        .map_err(|e| OrchestratorError::PathInvalid(e.message.clone()))?;
+    let target = resolve_target(root, rel)?;
     let mut hits: Vec<String> = Vec::new();
     if target.is_dir() {
         search_dir(root, &target, pat, 0, &mut hits)?;

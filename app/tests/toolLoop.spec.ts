@@ -228,7 +228,7 @@ describe("runModelToolLoop · 工具闭环", () => {
     });
     expect(r.stopReason).toBe("tool_error");
     expect(r.content).toContain("unconstructable");
-    expect(r.content).toMatch(/工具调用已尝试 \d+\/4 次/);
+    expect(r.content).toMatch(/工具调用已尝试 \d+\/3 次/);
     expect(r.content).toContain("不返回半成品");
     expect(r.content).toContain("末次错误");
   });
