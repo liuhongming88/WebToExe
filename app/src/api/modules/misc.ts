@@ -85,6 +85,14 @@ export const miscApi = {
    */
   abortTask: () =>
     invoke<{ killed: string[]; skipped: string[] }>("abort_task", {}),
+/** L7 安全红线：人类接管红色冻结弹窗后，复位后端连续拦截计数 */
+  securityResetStrikes: () => invoke<null>("security_reset_strikes", {}),
+/**
+   * L7 防线二 · 任务级 Budget Cap：人类对「任务 Token 达上限」拍板。
+   * @param approved true=继续（后端上调 Token 上限放行）；false=停止（任务终止）。
+   */
+  securityBudgetCapResolve: (approved: boolean) =>
+    invoke<null>("security_budget_cap_resolve", { approved }),
 /**
    * L6 预算口径：前端工具循环轮次与主脑共用 `%APPDATA%/WebToExeLhm/budget.json`。
    * 关闭（默认）时 `frontMaxTurns` 仍为 6，开启后与主脑轮次对齐（封顶 40）。

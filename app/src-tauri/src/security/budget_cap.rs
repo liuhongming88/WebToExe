@@ -99,39 +99,66 @@ pub fn security_budget_cap_resolve(approved: bool) {
 mod tests {
     use super::*;
 
+    /// 测试互斥：gate 是全局单例，并行测试共享 SUSPENDED/PENDING 会互相干扰，
+    /// 必须串行跑，且每个用例开始前清理全局状态。
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 清空全局状态（仅测试用）：确保用例间不残留挂起标记 / 未消费拍板。
+    fn reset_for_test() {
+        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        SUSPENDED.store(false, Ordering::SeqCst);
+    }
+
+    /// 等 PENDING 真正就位再拍板（消除 50ms 竞态），带超时。
+    fn resolve_when_ready(approved: bool) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(2000);
+        while std::time::Instant::now() < deadline {
+            {
+                let g = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_some() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        resolve(approved);
+    }
+
     #[test]
     fn resolve_without_pending_is_noop() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
         // 无挂起请求时 resolve 不 panic、不写任何状态
         resolve(true);
         resolve(false);
         assert!(!suspended());
+        reset_for_test();
     }
 
     #[test]
     fn suspend_resolve_roundtrip() {
-        // 单测用线程模拟人类拍板：开一个 resolve 线程，主线程挂起等结果
-        let handle = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            resolve(true);
-        });
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        // 用线程模拟人类拍板：PENDING 就位后发「继续」
+        let handle = std::thread::spawn(|| resolve_when_ready(true));
         let approved = suspend_and_await(100_000, 100_000);
         assert!(approved, "拍板「继续」应返回 true");
         let _ = handle.join();
         assert!(!suspended(), "拍板后必须复位挂起状态");
+        reset_for_test();
     }
 
     #[test]
     fn concurrent_suspend_second_is_rejected() {
-        // 用两个并发挂起请求验证互锁：第一个占用 SUSPENDED，第二个直接按「停止」。
-        // 第一个由 resolve 线程在 50ms 后拍板「停止」，避免单测阻塞。
-        let resolver = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            resolve(false);
-        });
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        // 第一个挂起：resolve 线程 50ms 后拍板「停止」
+        let resolver = std::thread::spawn(|| resolve_when_ready(false));
         let first = suspend_and_await(100, 100);
         assert!(!first, "拍板「停止」应返回 false");
         let _ = resolver.join();
         assert!(!suspended(), "拍板后必须复位挂起状态");
+        reset_for_test();
 
         // 手动占用挂起状态模拟「第一个还没拍板」，第二个应立即拒绝
         assert!(
@@ -142,5 +169,6 @@ mod tests {
         );
         assert!(!suspend_and_await(100, 100), "并发挂起请求必须按「停止」处理");
         SUSPENDED.store(false, Ordering::SeqCst);
+        reset_for_test();
     }
 }

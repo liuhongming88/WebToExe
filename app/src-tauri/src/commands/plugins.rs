@@ -2104,7 +2104,20 @@ pub async fn api_to_plugin(
     name: Option<String>,
     description: Option<String>,
     api_key: Option<String>,
+    risk_labels: Option<Vec<String>>,
 ) -> Result<PluginInfo, AppError> {
+    // —— L7 防线三 · 高危权限拦截（后端强制，防绕过前端标红）——
+    // DSH 市场候选带 risk-high / risk-dangerous / risk-malicious 标签，或请求最高级
+    // Shell 权限 / 读系统敏感环境变量 → 直接标红拒绝，绝不进入安装流程。
+    // 前端标红只是提示，这里才是真正过不去的闸门（不可饶恕红线语义）。
+    if let Some(labels) = &risk_labels {
+        if crate::commands::dsh_market::plugin_is_high_risk(labels) {
+            return Err(AppError::new(
+                "REDLINE_FORBIDDEN",
+                "该插件带高危标签（risk-high / risk-dangerous / risk-malicious），疑似请求最高级 Shell 权限或读取系统敏感环境变量，已标红拒绝接入。请自行评估仓库源码后手动安装，切勿自动接入。",
+            ));
+        }
+    }
     api_to_plugin_in(
         &plugins_dir(),
         &endpoint,

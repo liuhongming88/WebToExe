@@ -27,9 +27,14 @@ export const useTrayQueueStore = defineStore("trayQueue", {
         /* 托盘状态读不到不打扰主流程 */
       }
     },
-    /** 入队并返回前端配对 id（后端不可用时也返回 id，begin/finish 会静默失败）。 */
+    /** 入队并返回前端配对 id（后端不可用时也返回 id，begin/finish 会静默失败）。
+     *  L7 安全红线：挂机须先勾选安全协议（wte.idleContractAccepted=1）且总开关开启
+     *  （wte.idleEnabled!==0）。协议未勾选 → 不真正挂机（跳过队列，防 L7 全自主挂机未获授权）。 */
     async push(label: string): Promise<string> {
       const id = `tray-${Date.now()}-${++seq}`;
+      const contract = localStorage.getItem("wte.idleContractAccepted") === "1";
+      const enabled = localStorage.getItem("wte.idleEnabled") !== "0";
+      if (!contract || !enabled) return id;
       try {
         this.snapshot = await api.trayTaskPush(label);
       } catch {

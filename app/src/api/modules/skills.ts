@@ -139,6 +139,8 @@ export const skillsApi = {
     name?: string;
     description?: string;
     apiKey?: string;
+    /** L7 防线三：DSH 市场候选风险标签（risk-*），后端标红拒绝高危接入 */
+    riskLabels?: string[];
   }) =>
     invoke<PluginInfo>("api_to_plugin", {
       endpoint: opts.endpoint,
@@ -146,6 +148,7 @@ export const skillsApi = {
       name: opts.name ?? null,
       description: opts.description ?? null,
       apiKey: opts.apiKey ?? null,
+      riskLabels: opts.riskLabels ?? null,
     }),
 // ---- V8.2 核心 MCP 推荐（内置预设：codegraph / Graphify）----
   /** 内置预设清单（编译期硬编码，离线可用） */

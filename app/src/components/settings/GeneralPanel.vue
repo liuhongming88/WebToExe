@@ -27,6 +27,41 @@ function toggleClipWatch() {
     /* 后端不可用时只影响侦测，不影响其它设置 */
   });
 }
+
+// —— L7 安全红线·挂机授权边界（防线一/四）——
+// 开启「托盘挂机」必须已勾选安全协议「允许 AI 在后台执行命令/运行代码，但危险操作等待我手动确认」。
+// 协议未勾选时挂机不生效（trayQueue.push 会跳过后端），确保 L7 全自主挂机只发生在人类明确授权后。
+const IDLE_ENABLED_KEY = "wte.idleEnabled";
+const IDLE_CONTRACT_KEY = "wte.idleContractAccepted";
+/** 托盘挂机总开关（默认开，兼容现状；但需协议已勾选才真正挂机） */
+const idleEnabled = ref(localStorage.getItem(IDLE_ENABLED_KEY) !== "0");
+/** 挂机安全协议是否已勾选（默认未勾选：红线要求显式同意） */
+const idleContract = ref(localStorage.getItem(IDLE_CONTRACT_KEY) === "1");
+
+/** 勾选/取消安全协议 */
+function toggleIdleContract() {
+  const next = !idleContract.value;
+  idleContract.value = next;
+  localStorage.setItem(IDLE_CONTRACT_KEY, next ? "1" : "0");
+}
+
+/** 切换托盘挂机总开关：未勾选协议时阻止开启并提示 */
+function toggleIdleEnabled() {
+  if (idleEnabled.value) {
+    // 关 → 直接关
+    idleEnabled.value = false;
+    localStorage.setItem(IDLE_ENABLED_KEY, "0");
+    return;
+  }
+  // 开 → 必须已勾选安全协议
+  if (!idleContract.value) {
+    // 未勾选协议：不允许开启，并提示用户先勾选
+    window.alert("⚠ 请先勾选「挂机安全协议」：允许 AI 在后台执行命令/运行代码，但危险操作将等待你手动确认。");
+    return;
+  }
+  idleEnabled.value = true;
+  localStorage.setItem(IDLE_ENABLED_KEY, "1");
+}
 </script>
 
 <template>
@@ -144,5 +179,69 @@ function toggleClipWatch() {
       </p>
       </div>
     </details>
+
+    <!-- L7 安全红线·挂机授权边界（防线一/四）：开启「托盘挂机」必须先勾选安全协议 -->
+    <details open class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        挂机安全协议（L7 红线）
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            托盘挂机
+            <small>关窗后任务在托盘继续跑；必须先勾选下方安全协议才生效</small>
+          </div>
+          <button
+            class="clip-watch-btn"
+            :class="{ on: idleEnabled }"
+            role="switch"
+            :aria-checked="idleEnabled ? 'true' : 'false'"
+            :title="idleEnabled ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+            @click="toggleIdleEnabled"
+          >
+            {{ idleEnabled ? "已开启" : "已关闭" }}
+          </button>
+        </div>
+        <p class="font-tip">挂机未勾选协议时不会真正在后台执行（安全红线兜底），须先勾选下方协议。</p>
+
+        <label class="idle-contract" :class="{ checked: idleContract }">
+          <input
+            type="checkbox"
+            :checked="idleContract"
+            @change="toggleIdleContract"
+          />
+          <span class="idle-contract-text">
+            允许 AI 在后台执行命令/运行代码，但危险操作将等待我手动确认。
+          </span>
+        </label>
+        <p class="font-tip">
+          勾选即同意：托盘挂机期间 AI 可后台跑构建/执行命令，但<b>删除大量文件、资金支付、公网发布、修改系统环境变量</b>等不可饶恕红线将一律被拒绝，须你亲自完成。
+        </p>
+      </div>
+    </details>
   </div>
 </template>
+
+<style scoped>
+/* L7 安全红线·挂机授权协议 checkbox */
+.idle-contract {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin: 6px 0 4px; padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-left: 3px solid rgba(148, 163, 184, 0.4);
+  border-radius: 9px;
+  background: rgba(148, 163, 184, 0.06);
+  cursor: pointer; user-select: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+.idle-contract.checked {
+  border-color: rgba(64, 200, 124, 0.5);
+  border-left-color: #40c87c;
+  background: rgba(64, 200, 124, 0.08);
+}
+.idle-contract input { margin-top: 2px; accent-color: #40c87c; flex-shrink: 0; }
+.idle-contract-text {
+  font-size: 12.5px; line-height: 1.6; color: var(--text-main, #e2e8f0);
+}
+</style>

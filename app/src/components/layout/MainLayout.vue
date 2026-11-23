@@ -27,6 +27,8 @@ import ToastHost from "../common/ToastHost.vue";
 import RiskGuard from "../common/RiskGuard.vue";
 import ClipboardImagePrompt from "../common/ClipboardImagePrompt.vue";
 import SecurityGate from "../common/SecurityGate.vue";
+import RedlineAlert from "../common/RedlineAlert.vue";
+import BudgetCapDialog from "../common/BudgetCapDialog.vue";
 import AutoScavengeBubble from "../common/AutoScavengeBubble.vue";
 import UiClonerModal from "../common/UiClonerModal.vue";
 import FilePreviewHost from "../common/FilePreviewHost.vue";
@@ -1733,6 +1735,12 @@ onBeforeUnmount(() => {
     <!-- V8.0 键鼠动作审批弹窗：主脑调 click/type_text/press_key 时 Rust 挂起，
          用户点【允许】回传一次性 Token 才真正执行（安全底线，绝不裸放动作机） -->
     <SecurityGate />
+    <!-- L7 安全红线·红色冻结弹窗：连续拦截 3 次时 Rust emit security://redline，
+         弹出全屏红色警告并强行中止当前任务（防线四·人工终极接管） -->
+    <RedlineAlert />
+    <!-- L7 防线二·任务级 Budget Cap（挂起 + 人类确认，HITL）：任务 Token 达上限时
+         Rust emit security://budget-cap，弹出琥珀色弹窗「是否继续？」，人类拍板后才放行/终止 -->
+    <BudgetCapDialog />
     <ToastHost />
     <!-- 🖼 全链路预览：聊天流路径 / 输入胶囊 / 产物列表共用图片 Lightbox 与文本只读面板 -->
     <FilePreviewHost />

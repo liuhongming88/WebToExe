@@ -472,6 +472,8 @@ export const useAutoScavengeStore = defineStore("autoScavenge", {
           apiKind: "mcp",
           name: pend.plugin.title || pend.plugin.name,
           description: `[DSH Market] ${pend.plugin.description || pend.plugin.name} · 作者 ${pend.plugin.author || "未知"}`,
+          // L7 防线三 · 高危权限拦截：透传候选风险标签，后端标红拒绝高危接入
+          riskLabels: pend.plugin.labels,
         });
         this.stage = "done";
         this.result = {
