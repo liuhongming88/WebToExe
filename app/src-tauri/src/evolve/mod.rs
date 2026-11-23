@@ -9,6 +9,7 @@
 //! - 所有进化写入只允许落在影子沙箱内（`escape_sandbox` 是不可饶恕红线）；
 //! - 应用补丁写活 exe 前必须过 `security::gate` 人类一次性 Token（`self_evolve_apply`）。
 
+pub mod compile;
 pub mod manifest;
 pub mod sandbox;
 
@@ -34,7 +35,7 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     (now_ms() / 1000) as u64
 }
 
@@ -78,7 +79,7 @@ fn save_session(s: &EvolveSession) -> Result<(), AppError> {
         .map_err(|e| AppError::internal().with_detail(e.to_string()))
 }
 
-fn current_session() -> Result<EvolveSession, AppError> {
+pub(crate) fn current_session() -> Result<EvolveSession, AppError> {
     let g = SESSION
         .lock()
         .map_err(|_| AppError::new("EVOLVE_LOCK", "进化会话锁竞争，请重试"))?;
@@ -87,13 +88,28 @@ fn current_session() -> Result<EvolveSession, AppError> {
         .ok_or_else(|| AppError::new("EVOLVE_NO_SESSION", "当前没有进行中的自进化会话"))
 }
 
-fn update_session(mut s: EvolveSession) -> Result<EvolveSession, AppError> {
+pub(crate) fn update_session(mut s: EvolveSession) -> Result<EvolveSession, AppError> {
     s.updated_at = now_secs();
     save_session(&s)?;
     if let Ok(mut g) = SESSION.lock() {
         *g = Some(s.clone());
     }
     Ok(s)
+}
+
+/// 按编译阶段推进会话状态（check→compiling / test→testing / build→packaging）。
+pub(crate) fn note_state(stage: String) -> Result<(), AppError> {
+    let s = current_session()?;
+    let state = match stage.as_str() {
+        "check" => "compiling",
+        "test" => "testing",
+        "frontend-build" | "build" => "packaging",
+        _ => return Ok(()),
+    };
+    let mut ns = s;
+    ns.state = state.to_string();
+    let _ = update_session(ns)?;
+    Ok(())
 }
 
 /// 读当前会话（无会话返回 None，不报错）。
