@@ -8,6 +8,7 @@ import { desktopApi } from "./modules/desktop";
 import { welfareApi } from "./modules/welfare";
 import { systemApi } from "./modules/system";
 import { miscApi } from "./modules/misc";
+import { evolveApi } from "./modules/evolve";
 
 export * from "./base";
 export * from "./types";
@@ -23,6 +24,7 @@ export const api = {
   ...welfareApi,
   ...systemApi,
   ...miscApi,
+  ...evolveApi,
 };
 
 /**

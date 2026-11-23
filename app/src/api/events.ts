@@ -223,6 +223,14 @@ export function onWebAiDom(cb: (p: { dom: string }) => void): Promise<() => void
 export function onPackageLog(cb: (p: PackageLog) => void): Promise<() => void> {
   return listen<PackageLog>("package://log", (e) => cb(e.payload));
 }
+/** 自举进化：沙箱编译/测试/打包的单行流式日志（evolve://log） */
+export function onEvolveLog(cb: (p: { stage: string; stream: string; line: string }) => void): Promise<() => void> {
+  return listen<{ stage: string; stream: string; line: string }>("evolve://log", (e) => cb(e.payload));
+}
+/** 自举进化：补丁包就绪，请求人类最高级别授权（evolve://approval） */
+export function onEvolveApproval(cb: (p: { session: unknown; message: string }) => void): Promise<() => void> {
+  return listen<{ session: unknown; message: string }>("evolve://approval", (e) => cb(e.payload));
+}
 /** 🚀 开发者模式：外脑网关 SSE 增量（stream: true 时逐 token 回传） */
 export interface DevStreamDelta {
   text: string;

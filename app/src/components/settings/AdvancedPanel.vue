@@ -6,6 +6,7 @@ import { onPackageLog, type PackageLog } from "../../api/events";
 import { useBootstrapStore } from "../../stores/bootstrap";
 import { useLayoutStore } from "../../stores/layout";
 import { useLogStore } from "../../stores/log";
+import EvolvePanel from "./EvolvePanel.vue";
 
 const route = useRoute();
 const layout = useLayoutStore();
@@ -215,6 +216,8 @@ async function applyBootstrapUpdate() {
         </div>
       </div>
     </details>
+
+    <EvolvePanel />
 
     <!-- 自举打包实时日志 -->
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">

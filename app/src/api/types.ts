@@ -817,6 +817,52 @@ export interface BootstrapSourceFile {
   content: string;
 }
 
+/** L7 自举进化会话（后端 EvolveSession，camelCase） */
+export interface EvolveSession {
+  id: string;
+  /** cloning | mutating | compiling | testing | packaging | awaiting_approval | applying | applied | failed_rolled_back | rejected | failed */
+  state: string;
+  brief: string;
+  sessionDir: string;
+  repoDir: string;
+  targetDir: string;
+  patchZip?: string | null;
+  result?: string | null;
+  error?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  mutateRounds: number;
+}
+
+/** 沙箱内变异编译/测试/前端构建的结构化结果（CompileOutcome） */
+export interface EvolveCompileOutcome {
+  ok: boolean;
+  stage: string;
+  exitCode?: number | null;
+  tail: string;
+}
+
+/** evolve://log 单行流式日志 */
+export interface EvolveLogLine {
+  stage: string;
+  stream: string;
+  line: string;
+}
+
+/** evolve://approval 最高级别通知载荷 */
+export interface EvolveApprovalPayload {
+  session: EvolveSession;
+  message: string;
+}
+
+/** 启动器写回的进化结果（*.result.json） */
+export interface EvolveResult {
+  sessionId?: string;
+  ok: boolean;
+  message: string;
+  ts?: number;
+}
+
 /** 模块二 · Rust 补丁失败明细 */
 export interface RustPatchFailure {
   index: number;

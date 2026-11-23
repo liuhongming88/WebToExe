@@ -1,0 +1,190 @@
+<script setup lang="ts">
+// 自举进化隔离舱面板（设置页 · 极客调试）。四步安全隔离流程的人机入口：
+// 开影子沙箱 → 变异编译/自测门禁 → 生成补丁包 → 人类授权 + 崩溃回滚。
+import { computed, onMounted, ref } from "vue";
+import { useEvolveStore } from "../../stores/evolve";
+import { useToastStore } from "../../stores/toast";
+
+const evolve = useEvolveStore();
+const toast = useToastStore();
+const brief = ref("");
+
+const stateLabel = computed(() => {
+  const map: Record<string, string> = {
+    cloning: "克隆影子沙箱",
+    mutating: "沙箱改码中",
+    compiling: "编译中",
+    testing: "自测中",
+    packaging: "打包中",
+    awaiting_approval: "等待人类授权",
+    applying: "正在应用补丁",
+    applied: "进化成功",
+    failed_rolled_back: "进化失败·已回滚",
+    rejected: "已放弃",
+    failed: "进化失败",
+  };
+  return evolve.session ? (map[evolve.session.state] ?? evolve.session.state) : "空闲";
+});
+
+const canStart = computed(() => !evolve.busy && (!evolve.session || ["applied", "failed_rolled_back", "rejected", "failed"].includes(evolve.session.state)));
+const canMutate = computed(() => !!evolve.session && !evolve.busy);
+const canBuild = computed(() => !!evolve.session && !evolve.busy && ["mutating", "compiling", "testing", "packaging"].includes(evolve.session.state));
+
+function logText() {
+  return evolve.log.map((l) => `[${l.stage}/${l.stream}] ${l.line}`).join("\n");
+}
+
+async function start() {
+  await evolve.start(brief.value);
+  if (evolve.session && evolve.session.state !== "failed") brief.value = "";
+}
+
+onMounted(async () => {
+  await evolve.bind();
+  await evolve.refreshStatus();
+  await evolve.loadResult();
+});
+</script>
+
+<template>
+  <details class="panel">
+    <summary class="panel-head">
+      <span class="caret">▸</span>
+      🧬 自举进化隔离舱（L7）
+    </summary>
+    <p class="note">
+      把「主脑改自己代码」收敛为不可绕过的安全链路：只能改影子沙箱副本 → 沙箱内
+      <code>cargo check/test</code> 全绿 → 生成 <code>patch.zip</code> → 人类授权重启 →
+      崩溃自动回滚 <code>.bak</code>。绝不动运行中的主程序。
+    </p>
+
+    <div class="pub-form">
+      <div class="pf-row">
+        <label class="pf-label">进化目标</label>
+        <div class="evolve-brief">
+          <input
+            v-model="brief"
+            class="evolve-input"
+            type="text"
+            placeholder="例：为支持新视觉模型，升级 brain.rs 的视觉路由"
+          />
+          <button class="btn primary" :disabled="!canStart" @click="start">
+            {{ evolve.busy && evolve.runningStage === "cloning" ? "克隆中…" : "🧬 开始进化" }}
+          </button>
+        </div>
+      </div>
+      <div class="pf-row">
+        <label class="pf-label">会话状态</label>
+        <div class="evolve-state">
+          <span class="chip" :class="{ ok: evolve.awaitingApproval, warn: evolve.session?.state === 'failed' }">
+            {{ stateLabel }}
+          </span>
+          <code v-if="evolve.session" class="evolve-id">{{ evolve.session.id }}</code>
+        </div>
+      </div>
+      <div v-if="evolve.session?.patchZip" class="pf-row">
+        <label class="pf-label">补丁包</label>
+        <code class="evolve-path">{{ evolve.session.patchZip }}</code>
+      </div>
+      <div v-if="evolve.result" class="pf-row">
+        <label class="pf-label">上次结果</label>
+        <span class="msg" :class="{ err: !evolve.result.ok }">{{ evolve.result.message }}</span>
+      </div>
+
+      <div class="dev-actions">
+        <button class="btn" :disabled="!canMutate" @click="evolve.compileCheck()">
+          {{ evolve.runningStage === "cargo check" ? "check 中…" : "① cargo check" }}
+        </button>
+        <button class="btn" :disabled="!canMutate" @click="evolve.compileTest()">
+          {{ evolve.runningStage === "cargo test" ? "test 中…" : "② cargo test" }}
+        </button>
+        <button class="btn" :disabled="!canMutate" @click="evolve.frontendBuild()">
+          {{ evolve.runningStage === "前端构建" ? "构建中…" : "③ 前端构建" }}
+        </button>
+        <button class="btn primary" :disabled="!canBuild" @click="evolve.buildPatch()">
+          {{ evolve.runningStage === "build-patch" ? "打包中…" : "④ 生成补丁包" }}
+        </button>
+      </div>
+
+      <div v-if="evolve.log.length" class="evolve-log">
+        <div class="evolve-log-head">编译/自测日志（沙箱内）</div>
+        <pre class="evolve-log-body">{{ logText() }}</pre>
+      </div>
+    </div>
+  </details>
+</template>
+
+<style scoped>
+.evolve-brief {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+}
+.evolve-input {
+  flex: 1;
+  background: var(--bg-base);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 7px 10px;
+  color: var(--text-main);
+  font-size: 12px;
+}
+.evolve-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.evolve-id {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: Consolas, monospace;
+}
+.evolve-path {
+  font-size: 11px;
+  color: var(--accent);
+  font-family: Consolas, monospace;
+  word-break: break-all;
+}
+.chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+}
+.chip.ok {
+  color: #fff;
+  background: var(--accent);
+  border-color: transparent;
+}
+.chip.warn {
+  color: #fff;
+  background: var(--error);
+  border-color: transparent;
+}
+.evolve-log {
+  margin-top: 4px;
+}
+.evolve-log-head {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.evolve-log-body {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  background: #0d1117;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #c9d1d9;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+</style>

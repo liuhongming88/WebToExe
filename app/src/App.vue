@@ -17,6 +17,8 @@ import { useGuardianStore } from "./stores/guardian";
 import { useMemoryStore } from "./stores/memory";
 import { useWebchatStore } from "./stores/webchat";
 import { useCrashCopilotStore } from "./stores/crashCopilot";
+import { useEvolveStore } from "./stores/evolve";
+import EvolveApprovalModal from "./components/evolve/EvolveApprovalModal.vue";
 import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 import { useUsageStore } from "./stores/usage";
 
@@ -32,6 +34,7 @@ const guardian = useGuardianStore();
 const memory = useMemoryStore();
 const webchat = useWebchatStore();
 const crashCopilot = useCrashCopilotStore();
+const evolve = useEvolveStore();
 const upgradeCenter = useUpgradeCenterStore();
 
 /**
@@ -149,7 +152,7 @@ onMounted(async () => {
   }, 7000);
   // 事件监听全局注册一次（各 store 内部有幂等守卫）
   try {
-    await Promise.all([build.bind(), toolchain.bind(), agent.bind(), crashCopilot.bind()]);
+    await Promise.all([build.bind(), toolchain.bind(), agent.bind(), crashCopilot.bind(), evolve.bind()]);
   } catch (e) {
     console.error("[WebToExeLhm] 事件监听注册失败", e);
   }
@@ -192,6 +195,7 @@ onMounted(async () => {
 
 <template>
   <RouterView />
+  <EvolveApprovalModal />
 </template>
 
 <style>
