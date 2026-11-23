@@ -1,6 +1,43 @@
 // brain 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
 import type { BrainConfig, BrainConnection, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
+
+/** V9.0 全自动圆桌会议：单条角色发言 */
+export interface RoundSpeechResult {
+  /** "pm"/"architect"/"coder"/"qa" */
+  role: string;
+  /** "PM 产品经理" 等 */
+  title: string;
+  /** 观点正文 */
+  viewpoint: string;
+  /** 通过 / 需重写 / 存疑 */
+  verdict: string;
+  /** 该角色失败原因（None=成功） */
+  note?: string;
+  /** 该角色消耗 token */
+  tokens: number;
+  ts: number;
+}
+
+/** V9.0 全自动圆桌会议：会议最终报告（usedBrain=false 即会议未开成） */
+export interface RoundtableResult {
+  /** 通过 / 需重写 / 降级重试 */
+  verdict: string;
+  /** 共识修改方案（回传主脑重写的核心） */
+  agreedFix: string;
+  /** 风险与验收要点 */
+  risks: string;
+  /** 角色间分歧（无则空串） */
+  divergence: string;
+  /** 各角色发言（按发言顺序） */
+  speeches: RoundSpeechResult[];
+  /** false = 会议未开成（网关不可用等），前端降级 */
+  usedBrain: boolean;
+  /** 会议级失败原因 */
+  note?: string;
+  /** 全会议 token 总量 */
+  tokens: number;
+}
 export const brainApi = {
 /**
    * 算力健康度（V8.0 步骤 4）：直读网关侧 ProviderHealthPool + RateLedger 内存态。
@@ -90,6 +127,14 @@ export const brainApi = {
 /** 多智体辩论：请审查员审查「代码 + 报错」；后端保证不抛错 */
   reviewCode: (code: string, error: string) =>
     invoke<ReviewResult>("review_code", { code, error }),
+/** V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论；
+   * 后端保证不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。 */
+  roundtableConvene: (code: string, error: string, requirement?: string) =>
+    invoke<RoundtableResult>("roundtable_convene", {
+      code,
+      error,
+      requirement: requirement ?? null,
+    }),
 /** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
   refineCode: (raw: string) =>
     invoke<RefineResult>("refine_code", { rawCode: raw }),

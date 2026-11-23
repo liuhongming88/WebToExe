@@ -355,3 +355,230 @@ export function composeEvidencePrompt(subject: string, items: EvidenceItem[], qu
   ].join("\n");
 }
 
+// ---------------------------------------------------------------------------
+// V9.0 主动嗅觉 · 市场侦察（商业嗅觉）：战略型需求 → 竞品/需求取证 → MVP 方案
+// ---------------------------------------------------------------------------
+// 与「装配评估」（isResearchAsk，评估已有外部项目）互补：
+//   - isResearchAsk：用户有明确对象（某项目/库能不能接），要的是技术结论；
+//   - isStrategicAsk：用户没有明确对象，问的是方向/市场/机会（做什么好、有没有搞头），
+//     要的是市场简报 + MVP 方案，让用户拍板后再进写码流水线。
+// 铁律（与自主研究一致）：先取证再结论、结论可执行、取证失败如实报缺口、只读。
+
+/** 战略/市场型信号：单命中即判「问方向」，不是「要程序」、也不是「评估某项目」。
+ *  刻意保守（宁可漏判走正常流水线，也不误判吞掉写码需求）。 */
+const STRATEGIC_WORDS = [
+  "做什么好",
+  "做什么项目",
+  "做什么有前景",
+  "做什么能赚",
+  "搞什么好",
+  "搞什么有前景",
+  "有没有市场",
+  "有没有前景",
+  "有没有搞头",
+  "有没有需求",
+  "有没有空间",
+  "前景怎么样",
+  "前景如何",
+  "市场大不大",
+  "需求大不大",
+  "值不值得做",
+  "该不该做",
+  "要不要做",
+  "能不能做起来",
+  "适不适合做",
+  "可不可行",
+  "竞品",
+  "竞品是谁",
+  "风口",
+  "蓝海",
+  "红海",
+  "冷启动",
+  "从零做",
+  "商业机会",
+  "变现路径",
+  "赚钱路子",
+  "副业",
+];
+
+/** 是否值得走「市场侦察」（战略型需求），而不是写码流水线 / 装配评估 / 闲聊。
+ *  判定：命中市场信号 + 无外部强实体 + 无装配语义 + 长度适中。
+ *  注意：战略型需求常是「我想做个X，有没有市场」——构建动词开头不代表要直接写码，
+ *  只要命中市场信号（问方向/前景/值不值得）就按战略型处理，让用户先拍板方向。 */
+export function isStrategicAsk(text: string): boolean {
+  const raw = (text || "").trim();
+  if (!raw) return false;
+  if (raw.length > 200) return false; // 超长按正式需求处理，不做战略分流
+  const body = stripPrefixes(raw);
+  if (!body) return false;
+  const lower = body.toLowerCase();
+  // 有明确对象（URL / owner-repo / 包命令）→ 不是「问方向」，可能是装配评估或正常需求
+  const hasStrongEntity =
+    extractUrls(raw).length > 0 || extractRepos(raw).length > 0 || PKG_CMD_RE.test(raw);
+  if (hasStrongEntity) return false;
+  // 装配语义（接入/评估/选型某项目）→ 归 isResearchAsk，不归市场侦察
+  if (ASSEMBLY_WORDS.some((w) => lower.includes(w.toLowerCase()))) return false;
+  // 命中市场信号 → 战略型
+  return STRATEGIC_WORDS.some((w) => lower.includes(w.toLowerCase()));
+}
+
+/** 市场侦察单条竞品 */
+export interface MarketCompetitor {
+  name: string;
+  highlight: string;
+  url?: string;
+}
+
+/** 市场侦察简报（商业嗅觉产出） */
+export interface MarketBrief {
+  /** 主题短语 */
+  subject: string;
+  /** 竞品 3-5 个（来自真实取证，无则空数组） */
+  competitors: MarketCompetitor[];
+  /** 差异化机会（一句话） */
+  opportunity: string;
+  /** 建议 MVP 范围（可执行、可验收） */
+  mvpScope: string;
+  /** 风险与坑 */
+  risks: string;
+  /** 已取证的来源 URL（诚实可核对） */
+  verified: string[];
+}
+
+/** 给主脑的市场侦察指令（系统级约束：基于证据、可执行、只读） */
+export function marketDirective(subject: string): string {
+  const who = subject || "该方向";
+  return [
+    "【主动嗅觉 · V9.0 市场侦察】本条需求是「战略型/模糊」——用户问的是方向/市场/值不值得做，不是要一个具体程序。",
+    `侦察主题：${who}`,
+    "执行纪律：",
+    "1) 结论必须建立在已取证的证据（竞品项目 / 需求信号 / 行业线索）之上，禁止只给「我觉得」。",
+    "2) 产出 4 项（缺一不可，缺了就明说「未取证到」）：",
+    "   a. 竞品 3-5 个（名称 + 各自亮点/差异化 + 有 URL 就附）；",
+    "   b. 差异化机会：这个方向还没被满足的、值得切入的点；",
+    "   c. 建议 MVP 范围：最小可验证的版本（能跑、能验收，不要大而全）；",
+    "   d. 风险与坑：需求是否真实、变现路径、技术/合规/竞争风险。",
+    "3) MVP 范围必须可执行、可验收（列出 2-4 条验收标准），禁止只给愿景。",
+    "4) 取证失败（无网/被墙/搜索无命中）时：说明失败原因 + 还需要用户补的最小信息，禁止一上来就要求用户提供素材。",
+    "5) 只读调研：不改任何东西、不安装、不执行外部脚本。",
+  ].join("\n");
+}
+
+/** 市场侦察骨架（无 LLM 可用时的兜底结构，保证「不空手」） */
+export function marketSkeleton(subject: string): string {
+  const who = subject || "该方向";
+  return [
+    `【${who} · 市场侦察（平台本地取证）】`,
+    "竞品：待从证据确认（平台尝试抓取相关项目）",
+    "差异化机会：待从证据确认",
+    "建议 MVP：待从证据确认",
+    "风险：待从证据确认",
+    "",
+    "说明：本条由平台本地取证得出；未取证到的项明确标注，不做猜测。",
+  ].join("\n");
+}
+
+/** 交给主脑的市场证据包 + 原始问题 */
+export function composeMarketEvidencePrompt(
+  subject: string,
+  items: EvidenceItem[],
+  question: string,
+): string {
+  const body = items
+    .map(
+      (it, i) =>
+        `—— 证据 ${i + 1} [${it.label}] ${it.url} ——\n${it.lines.join("\n") || "(无匹配到可用行)"}`,
+    )
+    .join("\n\n");
+  return [
+    `侦察主题：${subject}`,
+    `用户原始问题：${question}`,
+    "",
+    "以下是平台刚刚自动抓取到的市场/项目证据（可能不完整，但都是真实抓到的）：",
+    body || "（本次未抓到可用证据）",
+    "",
+    "请严格依据上述证据给出竞品、差异化机会、建议 MVP 范围、风险；",
+    "证据里没有的项必须写「未取证到」，禁止编造项目名或数据。",
+  ].join("\n");
+}
+
+/** 从模型输出里抠出第一个完整 JSON 对象（容忍 ```json 包裹与前后废话）。
+ *  researchGate 是纯函数零依赖，不能引用 scout.ts 的同名工具，故本地实现。 */
+function extractJsonObject(text: string): Record<string, unknown> | null {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : text;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** 防御式解析模型输出为 MarketBrief（容忍 ```json 包裹与前后废话），失败返回 null */
+export function parseMarketBrief(text: string): MarketBrief | null {
+  const candidate = extractJsonObject(text);
+  if (!candidate) return null;
+  const subject = String(candidate.subject ?? "").trim();
+  if (!subject) return null; // 主题缺失视为脏数据
+  const compRaw = Array.isArray(candidate.competitors) ? candidate.competitors : [];
+  const competitors: MarketCompetitor[] = compRaw
+    .slice(0, 5)
+    .map((c) => {
+      const o = c as Record<string, unknown>;
+      return {
+        name: String(o.name ?? "").trim(),
+        highlight: String(o.highlight ?? "").trim(),
+        url: o.url ? String(o.url).trim() : undefined,
+      };
+    })
+    .filter((c) => c.name.length > 0);
+  return {
+    subject,
+    competitors,
+    opportunity: String(candidate.opportunity ?? "").trim(),
+    mvpScope: String(candidate.mvp_scope ?? candidate.mvpScope ?? "").trim(),
+    risks: String(candidate.risks ?? "").trim(),
+    verified: Array.isArray(candidate.verified)
+      ? candidate.verified.map((v) => String(v)).filter((v) => v.length > 0)
+      : [],
+  };
+}
+
+/** 市场侦察取证失败时的诚实说明 */
+export function marketGapText(subject: string, tried: string[], reasons: string[]): string {
+  const who = subject || "该方向";
+  const lines = [
+    `【${who} · 市场侦察未果】`,
+    `平台已尝试 ${tried.length} 个取证入口（${tried.join(" / ")}），均未拿到可用内容。`,
+  ];
+  if (reasons.length) {
+    lines.push(`失败原因：${reasons.slice(0, 3).join("；")}`);
+  }
+  lines.push(
+    "请补一条最小信息即可继续：这个方向的 1-2 个代表产品/网站名称或链接（有其一即可，无需贴全文）。",
+  );
+  return lines.join("\n");
+}
+
+/** 用户可见的市场简报（短、可核对） */
+export function marketSummary(brief: MarketBrief): string {
+  const lines = [
+    `🧭【${brief.subject} · 市场侦察】`,
+    brief.competitors.length
+      ? `竞品（${brief.competitors.length} 个）：` +
+        brief.competitors.map((c) => `\n   · ${c.name}${c.highlight ? ` — ${c.highlight}` : ""}${c.url ? `（${c.url}）` : ""}`).join("")
+      : "竞品：未取证到",
+    `差异化机会：${brief.opportunity || "未取证到"}`,
+    `建议 MVP：${brief.mvpScope || "未取证到"}`,
+    `风险：${brief.risks || "未取证到"}`,
+  ];
+  if (brief.verified.length) {
+    lines.push(`\n已取证 ${brief.verified.length} 处（平台自动抓取，可核对）：\n${brief.verified.map((u) => `   · ${u}`).join("\n")}`);
+  }
+  lines.push("\n（以上由平台自动侦察得出；你可回复「就按这个做」进入开发，或补充调整。）");
+  return lines.join("\n");
+}
+

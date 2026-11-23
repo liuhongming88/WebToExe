@@ -17,6 +17,22 @@ export interface PlanStep {
   note?: string;
 }
 
+/** 需求完成级 · 完成路径中的一步（「怎么完成」的具体一步） */
+export interface CompletionPathStep {
+  /** 这一步做什么 */
+  step: string;
+  /** 具体怎么做（工具/方式） */
+  how?: string;
+  /** 这一步怎么算完成（验收） */
+  verify?: string;
+}
+
+/** 需求完成级 · 验收标准条目（met 由模型在收尾时逐条确认：true=满足 / false=未满足） */
+export interface AcceptanceItem {
+  text: string;
+  met?: boolean;
+}
+
 export interface Plan {
   /** 递增版本号（第 N 次演进） */
   version: number;
@@ -25,6 +41,17 @@ export interface Plan {
   steps: PlanStep[];
   /** 本次演进的触发原因（如 "syntax_error@main.cpp:42"） */
   reason?: string;
+  // ===== 需求完成级（从执行者 → 策划者）=====
+  /** 目标：这个需求要达成什么（用户要什么） */
+  goal?: string;
+  /** 交付物：验收时应存在/满足的东西（文件名、产物、行为） */
+  deliverable?: string;
+  /** 验收标准：可核对的条件数组，缺一不可 */
+  acceptance?: AcceptanceItem[];
+  /** 完成路径：怎么完成（有序，每步含验收） */
+  path?: CompletionPathStep[];
+  /** 已知约束与风险 */
+  constraints?: string[];
 }
 
 export interface PlanDiff {
@@ -122,7 +149,16 @@ function coerceStatus(raw: unknown): PlanStatus {
  */
 export function normalizePlan(raw: unknown, taskSpecId: string | null): Plan | null {
   if (!raw || typeof raw !== "object") return null;
-  const r = raw as { steps?: unknown; version?: unknown; reason?: unknown };
+  const r = raw as {
+    steps?: unknown;
+    version?: unknown;
+    reason?: unknown;
+    goal?: unknown;
+    deliverable?: unknown;
+    acceptance?: unknown;
+    path?: unknown;
+    constraints?: unknown;
+  };
   const list = Array.isArray(r.steps)
     ? r.steps
     : Array.isArray(raw)
@@ -151,12 +187,82 @@ export function normalizePlan(raw: unknown, taskSpecId: string | null): Plan | n
   }
   if (!steps.length) return null;
   const rawVersion = typeof r.version === "number" && r.version > 0 ? Math.floor(r.version) : 1;
+  // ===== 需求完成级：解析 goal / deliverable / acceptance / path / constraints（缺省不报错，向后兼容）=====
+  const goal = typeof r.goal === "string" ? r.goal.trim().slice(0, 400) : undefined;
+  const deliverable =
+    typeof r.deliverable === "string" ? r.deliverable.trim().slice(0, 400) : undefined;
+  let acceptance: AcceptanceItem[] | undefined;
+  if (Array.isArray(r.acceptance) && r.acceptance.length) {
+    acceptance = r.acceptance
+      .map((a): AcceptanceItem | null => {
+        if (typeof a === "string") return { text: a.trim().slice(0, 240) };
+        if (a && typeof a === "object") {
+          const o = a as Record<string, unknown>;
+          const text = String(o.text ?? o.title ?? "").trim().slice(0, 240);
+          if (!text) return null;
+          return { text, met: typeof o.met === "boolean" ? o.met : undefined };
+        }
+        return null;
+      })
+      .filter((x): x is AcceptanceItem => !!x);
+    if (!acceptance.length) acceptance = undefined;
+  }
+  let path: CompletionPathStep[] | undefined;
+  if (Array.isArray(r.path) && r.path.length) {
+    path = r.path
+      .map((p): CompletionPathStep | null => {
+        if (typeof p === "string") return { step: p.trim().slice(0, 200) };
+        if (p && typeof p === "object") {
+          const o = p as Record<string, unknown>;
+          const step = String(o.step ?? o.title ?? "").trim().slice(0, 200);
+          if (!step) return null;
+          return {
+            step,
+            how: typeof o.how === "string" ? o.how.slice(0, 300) : undefined,
+            verify: typeof o.verify === "string" ? o.verify.slice(0, 240) : undefined,
+          };
+        }
+        return null;
+      })
+      .filter((x): x is CompletionPathStep => !!x);
+    if (!path.length) path = undefined;
+  }
+  const constraints = Array.isArray(r.constraints)
+    ? r.constraints
+        .map((c) => String(c).trim().slice(0, 200))
+        .filter(Boolean)
+        .slice(0, 12)
+    : undefined;
   return {
     version: rawVersion,
     taskSpecId,
     steps,
     reason: typeof r.reason === "string" ? r.reason.slice(0, 240) : undefined,
+    goal,
+    deliverable,
+    acceptance,
+    path,
+    constraints,
   };
+}
+
+/**
+ * 需求完成级 · 方案完整性校验（三态：通过 / 打回 / 降级）。
+ * 通过 = goal/deliverable/acceptance(≥1)/path(≥1) 齐全；
+ * 打回 = 缺项（返回 missing 列表，由上层结构化提示补全）；
+ * 降级 = 上层打回一次后仍未补齐，由上层记录缺口并不再阻塞（本函数只给判定，不决策）。
+ */
+export function validateCompletionPlan(plan: Plan | null): {
+  ok: boolean;
+  missing: string[];
+} {
+  if (!plan) return { ok: false, missing: ["需求完成方案（plan 围栏）"] };
+  const missing: string[] = [];
+  if (!plan.goal?.trim()) missing.push("goal（目标）");
+  if (!plan.deliverable?.trim()) missing.push("deliverable（交付物）");
+  if (!plan.acceptance?.length) missing.push("acceptance（验收标准，≥1 条）");
+  if (!plan.path?.length) missing.push("path（完成路径，≥1 步）");
+  return { ok: missing.length === 0, missing };
 }
 
 /** 让 version 严格递增：模型如果忘记 +1，平台代劳 */
@@ -167,18 +273,21 @@ export function bumpVersion(previous: Plan | null, incoming: Plan): Plan {
 
 /** 模型可见的 Plan Prompt 补丁（追加在工具协议之后） */
 export const PLAN_PROTOCOL_PROMPT = [
-  "【动态计划 · 每轮必须遵守】",
-  "在每一次输出工具 JSON 或最终代码之前，先在回复顶部用一个 ```plan 围栏说明当前计划，形如：",
+  "【角色 · 策划者 · 每轮必须遵守】",
+  "你不是执行者，是策划者：拿到需求先思考「这个需求怎么完成」，再动手执行；禁止拿到需求直接写码。",
+  "在每一次输出工具 JSON 或最终代码之前，先在回复顶部用一个 ```plan 围栏输出「需求完成方案」，形如：",
   "```plan",
-  '{"version": 2, "reason": "首次语法报错，需要拆分定位", "steps": [',
-  '  {"id": "s1", "title": "读取 main.cpp", "status": "done"},',
-  '  {"id": "s2", "title": "定位报错行 · 缺 #include", "status": "doing"},',
-  '  {"id": "s3", "title": "apply_patch 补上 <windows.h>", "status": "pending"}',
-  " ]}",
+  '{"version": 1, "reason": "这个需求怎么完成：整体思路与为什么选这条路",',
+  ' "goal": "这个需求要达成什么",',
+  ' "deliverable": "验收时应存在的产物/行为",',
+  ' "acceptance": ["验收条件1", "验收条件2"],',
+  ' "path": [{"step": "第一步做什么", "how": "具体怎么做", "verify": "这一步怎么算完成"}],',
+  ' "constraints": ["已知限制/坑"],',
+  ' "steps": [{"id": "s1", "title": "读取项目现状", "status": "doing"}]}',
   "```",
-  "status 只能取 pending / doing / done / blocked / skipped；steps 允许增删；上一轮的 id 尽量沿用，方便平台 diff。",
-  "如果计划与上轮完全一致，也请原样重复一次围栏；平台以此确认你已经消化了上一轮观察结果。",
-  "version 每轮 +1；漏写或倒退由平台自动补上。",
+  "首轮必须填全 goal / deliverable / acceptance（≥1 条）/ path（≥1 步），缺一平台会打回一次列出缺项；steps 是执行步骤，status 只能取 pending / doing / done / blocked / skipped。",
+  "执行到收尾时，请把每条 acceptance 标成 {\\\"text\\\":\\\"…\\\",\\\"met\\\":true}（已满足）或 {\\\"text\\\":\\\"…\\\",\\\"met\\\":false}（未满足，须继续修），全部 met:true 才能 finish。",
+  "上一轮的 id 尽量沿用，方便平台 diff；version 每轮 +1，漏写或倒退由平台自动补上。",
 ].join("\n");
 
 const PLAN_FENCE_RE = /```[ \t]*plan[ \t]*\r?\n([\s\S]*?)```/gi;

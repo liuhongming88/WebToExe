@@ -122,7 +122,7 @@ import {
   WRITING_FOR_AGENTS_INJECTION,
 } from "../utils/skillsLint";
 import { classifyIntent, intentLogLine, shouldRunIntentClassifier } from "../utils/intentClassifier";
-import { isResearchAsk } from "../utils/researchGate";
+import { isResearchAsk, isStrategicAsk } from "../utils/researchGate";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { buildAcceptance, checkAcceptance } from "./acceptance";
@@ -1958,6 +1958,14 @@ export const useAgentStore = defineStore("agent", {
         const { useResearchLaneStore } = await import("./researchLane");
         useLogStore().push("BRAIN", "🔎 命中装配评估需求：走自主研究通道（平台自己取证）");
         return await useResearchLaneStore().run(text);
+      }
+      // 🧭 主动嗅觉（V9.0 市场侦察）：战略型需求（做什么好/有没有市场/值不值得做）
+      // → 平台自动侦察竞品/需求 → 市场简报 + MVP 方案，用户拍板方向后再进写码流水线。
+      // 与装配评估互补：那是评估已有对象，这是问方向（无明确对象）。
+      if (isStrategicAsk(text) && !useDevmodeStore().enabled) {
+        const { useResearchLaneStore } = await import("./researchLane");
+        useLogStore().push("BRAIN", "🧭 命中战略型需求：主动市场侦察（竞品/需求/MVP 方案）");
+        return await useResearchLaneStore().runMarket(text);
       }
       // #P0：澄清闸门插在 routeAndSend 开头（与 onUserPrompt 对齐），保证两条派发路径
       // 都会在任何真实执行（autoPrefetch / scout / routeSkill）之前先弹卡。
@@ -5192,6 +5200,59 @@ export const useAgentStore = defineStore("agent", {
           });
           return rpa.trim();
         }
+        // —— V9.0 全自动圆桌会议：@PM/@Architect/@Coder/@QA 多角色自由讨论 ——
+        // 会议替代原「单网关审查员」路径；会议未开成时降级回 reviewCode（不额外消耗成本）。
+        this.status = "⚔️ 圆桌会议进行中（PM→架构师→编码→质检）…";
+        const reqStore = useRequirementStore();
+        const recent = reqStore.recentDialogue;
+        const requirement = reqStore.spec
+          ? reqStore.promptBlock
+          : (recent.length > 0 ? recent[recent.length - 1] : "");
+        const rt = await api.roundtableConvene(code, detail, requirement);
+        if (rt.usedBrain) {
+          // 像看戏一样逐条回放每个角色的发言
+          for (const sp of rt.speeches ?? []) {
+            log.push(
+              "DEBATE",
+              `▼ ${sp.title} · ${sp.verdict}（${sp.tokens ?? 0} tokens）${sp.note ? ` · ${sp.note}` : ""}`,
+              sp.note ? "warn" : "ok",
+              sp.viewpoint,
+            );
+          }
+          const rtAdvice = (rt.agreedFix ?? "").trim();
+          if (rt.verdict === "通过") {
+            // 主席裁决通过：无需改写，直接重新编译
+            log.push(
+              "DEBATE",
+              `▼ 圆桌主席 · 会议纪要（共 ${rt.tokens ?? 0} tokens）`,
+              "ok",
+              `裁决：通过。无需改写，直接重新编译。${rt.risks ? `\n\n【风险与验收】\n${rt.risks}` : ""}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
+            );
+            logDebate({
+              source: "verdict",
+              speaker: "圆桌主席",
+              round: this.debateRounds + 1,
+              viewpoint: "通过",
+              conclusion: "通过",
+            });
+            return "";
+          }
+          log.push(
+            "DEBATE",
+            `▼ 圆桌主席 · 会议纪要（${rt.verdict}，共 ${rt.tokens ?? 0} tokens）`,
+            "warn",
+            `【共识修改方案】\n${rtAdvice || "（未形成共识）"}\n\n【风险与验收】\n${rt.risks || "（无）"}${rt.divergence ? `\n\n【分歧】\n${rt.divergence}` : ""}`,
+          );
+          logDebate({
+            source: "verdict",
+            speaker: "圆桌主席",
+            round: this.debateRounds + 1,
+            viewpoint: rtAdvice || rt.verdict,
+            conclusion: rt.verdict,
+          });
+          return rtAdvice;
+        }
+        // 会议未开成：降级为原单审查员路径
         const r = await api.reviewCode(code, detail);
         if (!r.usedBrain || !r.advice.trim()) {
           log.push(

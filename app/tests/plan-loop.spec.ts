@@ -91,7 +91,9 @@ describe("runModelToolLoop · Plan 演进", () => {
     };
     await runModelToolLoop({ system: "BASE", user: "U", root: "/x", language: "cpp", chat });
     expect(capturedSystem).toContain("BASE");
-    expect(capturedSystem).toContain("动态计划");
+    // 需求完成级：协议标题改为「角色 · 策划者」，仍以「每轮必须遵守」标识协议注入
+    expect(capturedSystem).toContain("策划者");
+    expect(capturedSystem).toContain("每轮必须遵守");
   });
 
   it("disablePlanProtocol=true 时不拼 Plan 协议", async () => {

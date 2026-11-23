@@ -17,9 +17,15 @@ import { api } from "../api/invoke";
 import {
   composeEvidencePrompt,
   composeEvidenceSummary,
+  composeMarketEvidencePrompt,
   extractRepos,
   extractUrls,
+  marketDirective,
+  marketGapText,
+  marketSkeleton,
+  marketSummary,
   parseGithubSearch,
+  parseMarketBrief,
   pickEvidenceLines,
   readmeCandidates,
   researchConclusionSkeleton,
@@ -27,6 +33,7 @@ import {
   researchGapText,
   researchSubject,
   type EvidenceItem,
+  type MarketBrief,
 } from "../utils/researchGate";
 import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
@@ -37,6 +44,12 @@ export type EvidenceChatter = (
   tools: unknown[],
   maxTokens?: number,
 ) => Promise<{ ok: boolean; content: string }>;
+/** 侦察源 = 扩展中心「插件技能分页」：按意愿搜 Gitee/GitHub 技能仓库（复用 searchSkillRepos，不另起轮子） */
+export type SkillSearchImpl = (
+  query: string,
+  page: number,
+  perPage?: number,
+) => Promise<import("../api/invoke").SkillRepoPage>;
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -44,15 +57,23 @@ const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(
 let fetchImpl: EvidenceFetcher = (url) => api.fetchUrlText(url);
 let chatImpl: EvidenceChatter = (messages, tools, maxTokens) =>
   api.chatWithTools(messages, tools, maxTokens);
+let searchImpl: SkillSearchImpl = (q, p, pp) => api.searchSkillRepos(q, p, pp ?? 20);
 
-/** 仅测试用：替换取证 / 结论通道，传 null 恢复默认 */
-export function setResearchIo(next: { fetch?: EvidenceFetcher | null; chat?: EvidenceChatter | null }): void {
+/** 仅测试用：替换取证 / 结论 / 技能搜索通道，传 null 恢复默认 */
+export function setResearchIo(next: {
+  fetch?: EvidenceFetcher | null;
+  chat?: EvidenceChatter | null;
+  search?: SkillSearchImpl | null;
+}): void {
   if (next.fetch !== undefined) {
     fetchImpl = next.fetch ?? ((url) => api.fetchUrlText(url));
   }
   if (next.chat !== undefined) {
     chatImpl = next.chat ??
     ((messages, tools, maxTokens) => api.chatWithTools(messages, tools, maxTokens));
+  }
+  if (next.search !== undefined) {
+    searchImpl = next.search ?? ((q, p, pp) => api.searchSkillRepos(q, p, pp ?? 20));
   }
 }
 
@@ -210,6 +231,118 @@ export const useResearchLaneStore = defineStore("researchLane", {
       this.subject = "";
       this.tried = [];
       this.evidence = [];
+    },
+
+    /**
+     * V9.0 主动嗅觉 · 市场侦察（商业嗅觉）：战略型需求（做什么好/有没有市场/值不值得做）
+     * 由平台自己取证（GitHub 相关项目 + README）→ 主脑出市场简报（竞品/差异化/MVP/风险）。
+     * 返回 true 表示「本轮已由平台处理完」（调用方不要继续进写码流水线）。
+     * 只读、失败如实报缺口、永不抛错；与 run（装配评估）互补。
+     */
+    async runMarket(text: string): Promise<boolean> {
+      const question = (text || "").trim();
+      if (!question) return false;
+      if (this.running) return true; // 防重入
+      const subject = researchSubject(question);
+      const log = useLogStore();
+      const chat = useChatStore();
+      this.running = true;
+      this.concluded = false;
+      this.subject = subject;
+      this.tried = [];
+      this.evidence = [];
+      log.push("BRAIN", `🧭 主动嗅觉 · 市场侦察：${subject}（平台自己取证据，不出「你觉得」）`);
+      try {
+        const tried: string[] = [];
+        const reasons: string[] = [];
+        const evidence: EvidenceItem[] = [];
+        const candidates: Array<{ name: string; highlight: string; url?: string }> = [];
+
+        // ① 侦察源 = 扩展中心「插件技能分页」：按意愿搜 Gitee/GitHub 技能仓库。
+        //    复用 searchSkillRepos（SkillDiscoverModal 同款），不另起搜索轮子、不抓 README——
+        //    技能仓库的 description 就是最相关的情报（名称/亮点/来源，可直接做竞品证据）。
+        const sourceLabel = `扩展中心技能分页搜索：${subject}`;
+        tried.push(sourceLabel);
+        try {
+          const page = await searchImpl(subject, 1, 5);
+          const items = page?.items ?? [];
+          if (items.length) {
+            log.push(
+              "BRAIN",
+              `扩展中心技能分页命中 ${items.length} 个（${items[0].source} · ${items[0].name} 等）`,
+            );
+            for (const it of items.slice(0, 5)) {
+              const name = it.name || it.repo;
+              const desc = (it.description || "").trim();
+              candidates.push({
+                name,
+                highlight: desc ? desc.slice(0, 140) : `${it.source} · ${it.owner}/${it.repo}`,
+                url: it.htmlUrl,
+              });
+              if (desc) {
+                evidence.push({
+                  url: it.htmlUrl,
+                  label: `${it.source} · ${name}`,
+                  lines: [desc.slice(0, 200)],
+                });
+              }
+            }
+          } else {
+            reasons.push(`${sourceLabel}：无可用命中`);
+          }
+        } catch (e) {
+          reasons.push(`${sourceLabel}：${errMsg(e)}`);
+        }
+
+        this.tried = tried;
+        this.evidence = evidence;
+
+        // 取证全败：如实说明缺口（绝不编结论）
+        if (!evidence.length && !candidates.length) {
+          const gap = marketGapText(subject, tried, reasons);
+          chat.push("ai", gap);
+          log.push("BRAIN", `市场侦察未果（尝试 ${tried.length} 个入口）：${reasons.slice(0, 2).join("；")}`, "warn");
+          return true;
+        }
+
+        // 有证据：主脑出市场简报（单轮、无工具）
+        let brief: MarketBrief | null = null;
+        try {
+          const r = await chatImpl(
+            [
+              { role: "system", content: marketDirective(subject) },
+              { role: "user", content: composeMarketEvidencePrompt(subject, evidence, question) },
+            ],
+            [],
+            3000,
+          );
+          if (r?.ok && (r.content || "").trim()) brief = parseMarketBrief(r.content.trim());
+        } catch (e) {
+          log.push("BRAIN", `市场简报生成失败，改用本地骨架：${errMsg(e)}`, "warn");
+        }
+
+        const verified = evidence.map((e) => e.url).concat(candidates.map((c) => c.url ?? "").filter(Boolean));
+        if (!brief) {
+          // 骨架：用真实竞品候选填充，保证「不空手且不编造」
+          brief = {
+            subject,
+            competitors: candidates.slice(0, 5).map((c) => ({ name: c.name, highlight: c.highlight, url: c.url })),
+            opportunity: "未取证到（搜索无可用命中或模型不可用）",
+            mvpScope: "待从证据确认",
+            risks: "待从证据确认",
+            verified: [...new Set(verified)],
+          };
+        } else if (!brief.verified.length) {
+          brief.verified = [...new Set(verified)];
+        }
+
+        chat.push("ai", marketSummary(brief));
+        this.concluded = true;
+        log.push("BRAIN", `✅ 市场侦察完成：取证 ${evidence.length} 处，竞品 ${brief.competitors.length} 个，简报已出`, "ok");
+        return true;
+      } finally {
+        this.running = false;
+      }
     },
   },
 });

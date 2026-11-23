@@ -3,10 +3,17 @@ import { describe, expect, it } from "vitest";
 import {
   composeEvidencePrompt,
   composeEvidenceSummary,
+  composeMarketEvidencePrompt,
   extractRepos,
   extractUrls,
   isResearchAsk,
+  isStrategicAsk,
+  marketDirective,
+  marketGapText,
+  marketSkeleton,
+  marketSummary,
   parseGithubSearch,
+  parseMarketBrief,
   pickEvidenceLines,
   readmeCandidates,
   researchConclusionSkeleton,
@@ -122,5 +129,95 @@ describe("researchGate · 结论与缺口文案", () => {
     const prompt = composeEvidencePrompt("o/r", items, "能不能接");
     expect(prompt).toContain("用户原始问题：能不能接");
     expect(prompt).toContain("未取证到");
+  });
+});
+
+describe("researchGate · 主动嗅觉 · 是否走市场侦察", () => {
+  it("战略型需求（问方向/市场）→ 命中", () => {
+    expect(isStrategicAsk("我想做一个AI工具，有没有市场？")).toBe(true);
+    expect(isStrategicAsk("做个什么副业好")).toBe(true);
+    expect(isStrategicAsk("这个方向值不值得做")).toBe(true);
+    expect(isStrategicAsk("做宠物护理App有没有前景")).toBe(true);
+  });
+
+  it("写程序类需求不被吞（构建动词开头）", () => {
+    expect(isStrategicAsk("写一个贪吃蛇游戏")).toBe(false);
+    expect(isStrategicAsk("帮我做一个计算器")).toBe(false);
+  });
+
+  it("有明确外部对象（URL/owner-repo）→ 不归市场侦察", () => {
+    expect(isStrategicAsk("看看 https://github.com/o/r 这个值不值得做")).toBe(false);
+  });
+
+  it("装配评估语义 → 归 isResearchAsk，不归市场侦察", () => {
+    expect(isStrategicAsk("这个免费模型能不能接入我的平台")).toBe(false);
+  });
+
+  it("纯闲聊 / 普通判断不命中", () => {
+    expect(isStrategicAsk("你好")).toBe(false);
+    expect(isStrategicAsk("这个报错怎么修")).toBe(false);
+    expect(isStrategicAsk("解释一下什么是闭包")).toBe(false);
+  });
+
+  it("超长需求按正式需求处理", () => {
+    expect(isStrategicAsk("做".repeat(220) + "有没有市场")).toBe(false);
+  });
+});
+
+describe("researchGate · 主动嗅觉 · 简报与解析", () => {
+  it("marketDirective 含 4 项产出纪律", () => {
+    const d = marketDirective("宠物护理");
+    expect(d).toContain("市场侦察");
+    expect(d).toContain("竞品");
+    expect(d).toContain("差异化机会");
+    expect(d).toContain("MVP");
+  });
+
+  it("marketSkeleton 兜底结构齐全（不空手）", () => {
+    const s = marketSkeleton("宠物护理");
+    expect(s).toContain("宠物护理");
+    expect(s).toContain("待从证据确认");
+  });
+
+  it("parseMarketBrief 容忍 ```json 包裹，缺 subject 视为脏数据", () => {
+    const ok = parseMarketBrief('```json\n{"subject":"宠物护理","competitors":[{"name":"A","highlight":"x"}],"opportunity":"o","mvp_scope":"m","risks":"r","verified":["u"]}\n```');
+    expect(ok).not.toBeNull();
+    expect(ok!.subject).toBe("宠物护理");
+    expect(ok!.competitors).toHaveLength(1);
+    expect(parseMarketBrief("毫无 JSON 的文本")).toBeNull();
+    expect(parseMarketBrief('{"opportunity":"x"}')).toBeNull();
+  });
+
+  it("marketGapText 诚实说明缺口与最小补充项", () => {
+    const g = marketGapText("宠物护理", ["https://api.github.com/search/repositories?q=..."], ["无命中"]);
+    expect(g).toContain("市场侦察未果");
+    expect(g).toContain("无命中");
+    expect(g).toContain("代表产品/网站");
+  });
+
+  it("marketSummary 含 4 项且带验证来源", () => {
+    const brief = {
+      subject: "宠物护理",
+      competitors: [{ name: "A", highlight: "在线问诊", url: "https://a.com" }],
+      opportunity: "上门护理空白",
+      mvpScope: "做预约小程序",
+      risks: "监管风险",
+      verified: ["https://a.com"],
+    };
+    const s = marketSummary(brief);
+    expect(s).toContain("宠物护理");
+    expect(s).toContain("上门护理空白");
+    expect(s).toContain("做预约小程序");
+    expect(s).toContain("https://a.com");
+  });
+
+  it("composeMarketEvidencePrompt 带真实证据与用户问题", () => {
+    const items = [
+      { url: "https://raw.githubusercontent.com/o/r/HEAD/README.md", label: "o/r · README", lines: ["# 宠物护理"] },
+    ];
+    const p = composeMarketEvidencePrompt("宠物护理", items, "有没有市场");
+    expect(p).toContain("宠物护理");
+    expect(p).toContain("有没有市场");
+    expect(p).toContain("https://raw.githubusercontent.com/o/r/HEAD/README.md");
   });
 });

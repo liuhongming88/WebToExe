@@ -3,6 +3,7 @@
 use crate::brain::{self, BrainConfig, ConnectionOutcome, SquashOutcome};
 use crate::error::AppError;
 use crate::model_stats::{self, ModelStat, ModelStats};
+use crate::roundtable;
 use crate::AppState;
 
 /// 自愈产物的跨站点污染守卫（真机 11-19 04:39 现场）：
@@ -161,6 +162,17 @@ pub async fn select_project_files(
 #[tauri::command]
 pub async fn review_code(code: String, error: String) -> brain::ReviewOutcome {
     brain::review_code(&code, &error).await
+}
+
+/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论；
+/// 永不抛错，usedBrain=false 即会议未开成（前端降级为普通重试）。
+#[tauri::command]
+pub async fn roundtable_convene(
+    code: String,
+    error: String,
+    requirement: Option<String>,
+) -> roundtable::RoundtableReport {
+    roundtable::convene_roundtable(&code, &error, requirement.as_deref().unwrap_or("")).await
 }
 
 /// AI 自动测试：编译成功后读取本地源码，让副大脑生成 stdin/stdout 测试用例。

@@ -347,6 +347,7 @@ describe("runModelToolLoop · 多轮上下文与真实构建终态", () => {
       })
       .mockResolvedValueOnce({ buildId: "good", ok: true, durationMs: 5, outputPath: "D:/proj/dist/app.exe" });
     const chat = scripted([
+      { content: '```plan\n{"version":1,"reason":"这个需求怎么完成","goal":"产出可编译程序","deliverable":"app.exe","acceptance":[{"text":"编译通过","met":true}],"path":[{"step":"写入口","how":"write_file","verify":"编译通过"}],"steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
       { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
       { calls: [{ name: "compile", args: {} }] },
       { calls: [{ name: "finish", args: { summary: "不应提前成功" } }] },
@@ -411,6 +412,7 @@ describe("runModelToolLoop · expectBuild 自动推进（V8.0 复合指令闭环
 
   it("write_file 后模型一直不 compile → 自动推进 2 次后抛出无法自动构建", async () => {
     const chat = scripted([
+      { content: '```plan\n{"version":1,"reason":"这个需求怎么完成","goal":"产出可编译程序","deliverable":"app.exe","acceptance":[{"text":"编译通过","met":true}],"path":[{"step":"写入口","how":"write_file","verify":"编译通过"}],"steps":[{"id":"s1","title":"写入口","status":"doing"}]}\n```' },
       { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
       { content: "a" }, // final#1 → nudge
       { content: "b" }, // final#2 → nudge
@@ -847,8 +849,8 @@ describe("runModelToolLoop · 第2条 Plan-and-Execute 硬强制", () => {
 
   it("模型已输出 plan（首轮）→ 不再打回，正常推进", async () => {
     const chat = scripted([
-      // ① 先出 plan（合法，status=done 视计划已落地）
-      { content: '```plan\n{"version":1,"reason":"先规划","steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
+      // ① 先出完整「需求完成方案」（合法：goal/deliverable/acceptance/path 齐全，status=done 视计划已落地）
+      { content: '```plan\n{"version":1,"reason":"这个需求怎么完成","goal":"产出可编译程序","deliverable":"app.exe","acceptance":[{"text":"编译通过","met":true}],"path":[{"step":"写入口","how":"write_file","verify":"编译通过"}],"steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
       // ② 执行
       { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
       // ③ finish
@@ -865,5 +867,73 @@ describe("runModelToolLoop · 第2条 Plan-and-Execute 硬强制", () => {
     // 模型合法先出 plan → 不应有「计划硬强制」打回
     expect(r.messages.some((m) => m.role === "user" && m.content.includes("计划硬强制"))).toBe(false);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe("runModelToolLoop · 需求完成级（从执行者→策划者）", () => {
+  const PLAN_FALSE =
+    '```plan\n{"version":1,"reason":"这个需求怎么完成","goal":"产出可编译程序","deliverable":"app.exe","acceptance":[{"text":"编译通过","met":false}],"path":[{"step":"写入口","how":"write_file","verify":"编译通过"}],"steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```';
+  const PLAN_TRUE =
+    '```plan\n{"version":2,"reason":"这个需求怎么完成","goal":"产出可编译程序","deliverable":"app.exe","acceptance":[{"text":"编译通过","met":true}],"path":[{"step":"写入口","how":"write_file","verify":"编译通过"}],"steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```';
+
+  it("首回合只给旧式 steps-only plan（缺 goal/acceptance）→ 打回一次列出缺项，补全后放行", async () => {
+    const chat = scripted([
+      // ① 旧式 steps-only plan：缺 goal/deliverable/acceptance/path → 门禁打回
+      { content: '```plan\n{"version":1,"reason":"先规划","steps":[{"id":"s1","title":"写入口","status":"done"}]}\n```' },
+      // ② 打回后补全需求完成方案 → 放行
+      { content: PLAN_TRUE },
+      // ③ 执行
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      // ④ finish
+      { calls: [{ name: "finish", args: { summary: "完成" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "先分析，再写一个 Hello World，编译出 EXE",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: false,
+      maxTurns: 10,
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    // 打回消息携带缺项
+    expect(
+      r.messages.some(
+        (m) => m.role === "user" && m.content.includes("方案缺项") && m.content.includes("goal"),
+      ),
+    ).toBe(true);
+  });
+
+  it("acceptance 仍 met:false 时调 finish → 被打回要求继续修；改标 met:true 后放行", async () => {
+    const chat = scripted([
+      // ① 方案：验收标注未满足（met:false）
+      { content: PLAN_FALSE },
+      // ② 执行 + 构建
+      { calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      { calls: [{ name: "compile", args: {} }] },
+      // ③ 试图 finish：此时 acceptance 仍 met:false → 验收门禁打回
+      { calls: [{ name: "finish", args: { summary: "不应提前成功" } }] },
+      // ④ 打回后模型改标 met:true
+      { content: PLAN_TRUE },
+      // ⑤ 再次 finish → 全部 met:true → 放行
+      { calls: [{ name: "finish", args: { summary: "真实构建成功" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "写码并编译",
+      root: "D:/proj",
+      language: "cpp",
+      expectBuild: true,
+      maxTurns: 12,
+      waitForBuild: async () => ({ buildId: "b-real", ok: true, durationMs: 1 }),
+      chat,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.content).toBe("真实构建成功");
+    // 收到过「验收未确认」打回
+    expect(
+      r.messages.some((m) => m.role === "user" && m.content.includes("验收未确认")),
+    ).toBe(true);
   });
 });

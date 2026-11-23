@@ -89,6 +89,7 @@ import {
   isPlanSettled,
   planDiffToLog,
   planToSummary,
+  validateCompletionPlan,
   type Plan,
 } from "./planEvolution";
 
@@ -320,19 +321,28 @@ function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
     get history() {
       return history;
     },
-    /** 从模型文本回复里抽取计划；无变化返回 false */
+    /** 从模型文本回复里抽取计划；无实质变化返回 false */
     ingest(replyText: string, turn: number): boolean {
       const parsed = extractPlanFromText(replyText, taskSpecId);
       if (!parsed) return false;
       const next = bumpVersion(current, parsed);
       const diff = diffPlans(current, next);
-      // 计划没变：只推进版本号 + 记 trace，绝不往终端再打一遍（否则每轮刷「Plan vN→vN+1」噪音）
-      if (diff.empty && current) {
+      // 需求完成级：仅改 acceptance / goal / deliverable / path / constraints 也算「计划实质更新」。
+      // 否则模型只改验收 met（steps 不变）时 planUpdated=false，会被误判成 final，
+      // 验收门禁永远走不到——这是「从执行者→策划者」必须修的真实行为缺口。
+      const metaChanged =
+        next.goal !== current?.goal ||
+        next.deliverable !== current?.deliverable ||
+        JSON.stringify(next.acceptance) !== JSON.stringify(current?.acceptance) ||
+        JSON.stringify(next.path) !== JSON.stringify(current?.path) ||
+        JSON.stringify(next.constraints) !== JSON.stringify(current?.constraints);
+      const meaningful = !diff.empty || metaChanged;
+      // 计划没变（steps 与需求完成字段都一致）：只推进版本号 + 记 trace，绝不往终端再打一遍
+      if (!meaningful && current) {
         current = next;
         traceEvent("plan", true, `plan_noop_turn${turn}`, { summary: planToSummary(next) });
         return false;
       }
-      if (diff.empty && current && current.version === next.version) return false;
       current = next;
       history.push(next);
       traceEvent("plan", true, `plan_v${next.version}_turn${turn}`, {
@@ -563,8 +573,13 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
    * 否则结构化打回一次（不无限打回，避免小模型死循环）。
    */
   const planHardEnabled =
-    !((opts.initialPlan?.steps?.length ?? 0) > 0) && isLongInstruction(opts.user);
+    !((opts.initialPlan?.steps?.length ?? 0) > 0) &&
+    (opts.expectBuild || isLongInstruction(opts.user));
   let planHardNudges = 0;
+  /** 需求完成级 · 方案缺口降级是否已提示过（只提示一次，防刷屏） */
+  let planGapLogged = false;
+  /** 需求完成级 · finish 前验收逐条确认的推进次数（最多 2 次，防死循环） */
+  let acceptNudges = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -628,13 +643,37 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     const planUpdated = tracker.ingest(r.content ?? "", turn);
     // 第 2 条 · Plan-and-Execute 硬强制：长指令必须先输出 Plan JSON 围栏，否则打回一次。
     // 模型已输出 plan（tracker.current 有 steps）则本任务不再强制；仍未输出则打回提醒。
+    // 需求完成级（从执行者→策划者）：首回合门禁从「有步骤」升级为「需求完成方案完整」。
+    // 三态：通过（goal/deliverable/acceptance/path 齐全）→ 锚定执行；
+    //      打回（缺项 → 结构化列出缺项，不执行工具）；降级（打回一次后仍缺 → 记缺口不阻塞）。
     if (planHardEnabled && planHardNudges < 1) {
-      const hasPlan = (tracker.current?.steps?.length ?? 0) > 0;
-      if (!hasPlan) {
+      const v = validateCompletionPlan(tracker.current);
+      if (!v.ok) {
         planHardNudges++;
-        messages.push({ role: "user", content: PLAN_HARD_REQUIRED_NUDGE });
-        traceEvent("plan", false, "plan_required_nudge", { turn });
+        messages.push({
+          role: "user",
+          content:
+            `${PLAN_HARD_REQUIRED_NUDGE}\n` +
+            `【方案缺项】${v.missing.join("、")}。请在 \`\`\`plan 里补全这些字段再动手执行。`,
+        });
+        traceEvent("plan", false, "plan_required_nudge", { turn, missing: v.missing });
         continue;
+      }
+    } else if (planHardEnabled && planGapLogged === false) {
+      // 已打回过一次：仍缺项 → 三态·降级（记录缺口，不再阻塞，避免小模型死循环）
+      const v = validateCompletionPlan(tracker.current);
+      if (!v.ok) {
+        planGapLogged = true;
+        traceEvent("plan", false, "plan_plan_gap_degraded", { turn, missing: v.missing });
+        try {
+          useLogStore().push(
+            "ORCHESTRATOR",
+            `⚠ 需求完成方案未补齐（${v.missing.join("、")}），已降级为执行（记缺口不阻塞）`,
+            "warn",
+          );
+        } catch {
+          /* 单测 / 非 Pinia 环境忽略 */
+        }
       }
     }
     // 步骤 3 · Tool Call 救援：免费池小模型常把调用写成围栏 JSON / 半截 JSON / 纯文本，
@@ -851,6 +890,25 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             });
             break;
           }
+        }
+        // 需求完成级 · 验收逐条核对：模型声明了 acceptance 但未全部 met:true 时，打回要求逐条标注
+        // （最多 2 次，防死循环）；仍不确认 → 记缺口放行（验收是辅助，不硬卡真实任务）。
+        if (
+          planned?.acceptance?.length &&
+          planned.acceptance.some((a) => a.met !== true) &&
+          acceptNudges < 2
+        ) {
+          const unmet = planned.acceptance.filter((a) => a.met !== true).map((a) => a.text);
+          acceptNudges++;
+          traceEvent("plan", false, "acceptance_unconfirmed_finish", { unmet });
+          messages.push({
+            role: "user",
+            content:
+              `【验收未确认】你已声明验收标准，请在 \`\`\`plan 的 acceptance 里逐条标注 met：` +
+              `已满足标 {\"text\":\"…\",\"met\":true}，未满足标 {\"text\":\"…\",\"met\":false}（未满足须继续修）。` +
+              `当前未确认：${unmet.join("；")}。全部 met:true 才能 finish。`,
+          });
+          break;
         }
         const data = result.data as { summary?: string } | undefined;
         return done({

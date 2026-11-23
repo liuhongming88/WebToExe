@@ -9,7 +9,7 @@ beforeEach(() => {
 afterEach(async () => {
   // 恢复真实 IO，避免模块级注入污染其它 spec
   const { setResearchIo } = await import("../src/stores/researchLane");
-  setResearchIo({ fetch: null, chat: null });
+  setResearchIo({ fetch: null, chat: null, search: null });
 });
 
 describe("researchLane · 取证与结论", () => {
@@ -86,5 +86,60 @@ describe("researchLane · 取证与结论", () => {
     release({ ok: true, text: "base_url 可配置" });
     await first;
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("researchLane · 主动嗅觉 · 市场侦察（扩展中心技能分页源）", () => {
+  it("走技能分页搜索 → 主脑出市场简报（竞品来自 SkillRepo）", async () => {
+    const { useResearchLaneStore, setResearchIo } = await import("../src/stores/researchLane");
+    const { useChatStore } = await import("../src/stores/chat");
+    const searchMock = vi.fn(async () => ({
+      items: [
+        { source: "github", owner: "a", repo: "pet-care", name: "pet-care", description: "宠物上门护理预约", stars: 120, updatedAt: "2026-01-01", htmlUrl: "https://github.com/a/pet-care", defaultBranch: "main" },
+        { source: "gitee", owner: "b", repo: "pet-clinic", name: "pet-clinic", description: "宠物在线问诊小程序", stars: 88, updatedAt: "2026-01-02", htmlUrl: "https://gitee.com/b/pet-clinic", defaultBranch: "" },
+      ],
+      page: 1,
+      perPage: 5,
+      hasMore: false,
+      total: 2,
+    }));
+    const chatMock = vi.fn(async () => ({
+      ok: true,
+      content: '{"subject":"pet-care","competitors":[{"name":"pet-care","highlight":"上门护理","url":"https://github.com/a/pet-care"}],"opportunity":"上门护理空白","mvp_scope":"做预约小程序","risks":"监管","verified":["https://github.com/a/pet-care"]}',
+    }));
+    setResearchIo({ search: searchMock, chat: chatMock });
+
+    const store = useResearchLaneStore();
+    const handled = await store.runMarket("做个宠物护理方向，有没有市场？");
+
+    expect(handled).toBe(true);
+    expect(store.concluded).toBe(true);
+    expect(store.evidence.length).toBe(2); // 两个 SkillRepo 的 description 都入证据
+    expect(searchMock).toHaveBeenCalledWith(expect.stringContaining("宠物护理"), 1, 5);
+    const bubbles = useChatStore().bubbles;
+    const ai = bubbles.filter((b) => b.role === "ai").pop();
+    expect(ai?.text).toContain("pet-care");
+    expect(ai?.text).toContain("上门护理空白");
+    expect(ai?.text).toContain("做预约小程序");
+  });
+
+  it("技能分页无命中 → 诚实报缺口（不编结论、不调主脑）", async () => {
+    const { useResearchLaneStore, setResearchIo } = await import("../src/stores/researchLane");
+    const { useChatStore } = await import("../src/stores/chat");
+    const chatMock = vi.fn(async () => ({ ok: true, content: "不该被调用" }));
+    setResearchIo({
+      search: async () => ({ items: [], page: 1, perPage: 5, hasMore: false, total: 0 }),
+      chat: chatMock,
+    });
+
+    const store = useResearchLaneStore();
+    const handled = await store.runMarket("做宠物护理有没有前景");
+
+    expect(handled).toBe(true);
+    expect(store.concluded).toBe(false);
+    expect(chatMock).not.toHaveBeenCalled();
+    const last = useChatStore().bubbles.filter((b) => b.role === "ai").pop();
+    expect(last?.text).toContain("市场侦察未果");
+    expect(last?.text).toContain("代表产品/网站");
   });
 });

@@ -10,6 +10,7 @@ import {
   normalizePlan,
   planDiffToLog,
   planToSummary,
+  validateCompletionPlan,
   PLAN_PROTOCOL_PROMPT,
 } from "../src/stores/planEvolution";
 
@@ -249,5 +250,68 @@ describe("planEvolution · PLAN_PROTOCOL_PROMPT", () => {
     expect(PLAN_PROTOCOL_PROMPT).toContain("```plan");
     expect(PLAN_PROTOCOL_PROMPT).toContain("pending / doing / done / blocked / skipped");
     expect(PLAN_PROTOCOL_PROMPT).toContain("每轮必须遵守");
+  });
+
+  it("需求完成级：协议明示策划者定位 + 要求 goal/deliverable/acceptance/path", () => {
+    expect(PLAN_PROTOCOL_PROMPT).toContain("策划者");
+    expect(PLAN_PROTOCOL_PROMPT).toContain("goal");
+    expect(PLAN_PROTOCOL_PROMPT).toContain("deliverable");
+    expect(PLAN_PROTOCOL_PROMPT).toContain("acceptance");
+    expect(PLAN_PROTOCOL_PROMPT).toContain("path");
+  });
+});
+
+describe("planEvolution · 需求完成级（从执行者→策划者）", () => {
+  it("normalizePlan 解析 goal/deliverable/acceptance/path/constraints", () => {
+    const p = normalizePlan(
+      {
+        version: 1,
+        reason: "这个需求怎么完成",
+        goal: "产出可运行 EXE",
+        deliverable: "app.exe",
+        acceptance: [{ text: "编译通过", met: true }, "产物存在"],
+        path: [{ step: "写入口", how: "write_file", verify: "编译通过" }],
+        constraints: ["需离屏构建"],
+        steps: [{ id: "s1", title: "写入口", status: "done" }],
+      },
+      null,
+    );
+    expect(p).not.toBeNull();
+    expect(p!.goal).toBe("产出可运行 EXE");
+    expect(p!.deliverable).toBe("app.exe");
+    expect(p!.acceptance).toHaveLength(2);
+    expect(p!.acceptance![0]).toMatchObject({ text: "编译通过", met: true });
+    expect(p!.acceptance![1]).toMatchObject({ text: "产物存在" });
+    expect(p!.path).toHaveLength(1);
+    expect(p!.path![0]).toMatchObject({ step: "写入口", how: "write_file", verify: "编译通过" });
+    expect(p!.constraints).toEqual(["需离屏构建"]);
+  });
+
+  it("normalizePlan 缺省不报错（旧式 steps-only plan 仍可用，新字段为 undefined）", () => {
+    const p = normalizePlan({ steps: ["读取源码"] }, null);
+    expect(p).not.toBeNull();
+    expect(p!.goal).toBeUndefined();
+    expect(p!.acceptance).toBeUndefined();
+    expect(p!.path).toBeUndefined();
+  });
+
+  it("validateCompletionPlan：null / 缺项 / 齐全 三态", () => {
+    expect(validateCompletionPlan(null)).toMatchObject({ ok: false });
+    const partial = normalizePlan({ steps: ["x"] }, null);
+    const v1 = validateCompletionPlan(partial);
+    expect(v1.ok).toBe(false);
+    expect(v1.missing).toContain("goal（目标）");
+    expect(v1.missing).toContain("acceptance（验收标准，≥1 条）");
+    const full = normalizePlan(
+      {
+        goal: "g",
+        deliverable: "d",
+        acceptance: ["a1"],
+        path: [{ step: "p1" }],
+        steps: [{ id: "s1", title: "x", status: "done" }],
+      },
+      null,
+    );
+    expect(validateCompletionPlan(full).ok).toBe(true);
   });
 });

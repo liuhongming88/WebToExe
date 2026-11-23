@@ -1409,6 +1409,9 @@ export const useDevmodeStore = defineStore("devmode", {
           req,
           failureBlock ? `\n${failureBlock}` : "",
           "",
+          // 需求完成级（从执行者→策划者）：进入需求即明示策划者定位，先答「怎么完成」再执行
+          "【角色 · 策划者】你不是执行者，是策划者：先思考这个需求怎么完成（目标 / 交付物 / 验收标准 / 完成路径），再动手执行；禁止拿到需求直接写码。首轮请在 ```plan 里输出完整「需求完成方案」（goal / deliverable / acceptance / path），缺项会被打回。",
+          "",
           promptSpec
             ? `【专业设计规范】（自动匹配：prompts.chat《${promptSpec.title}》· ${promptSpec.votes} 票，必须遵守）\n${promptSpec.content}`
             : "",

@@ -21,6 +21,8 @@ mod orchestrator;
 mod plugin_runtime;
 mod publish;
 mod reports;
+/// V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论
+mod roundtable;
 /// L6 P0 路由：任务难度打分 → 模型档位（当前只入库，未接线）
 mod route;
 mod security;
@@ -460,6 +462,8 @@ pub fn run() {
             commands::brain::free_pool_intent,
             commands::brain::select_project_files,
             commands::brain::review_code,
+            // V9.0 全自动圆桌会议：编译失败时召集 @PM/@Architect/@Coder/@QA 多角色自由讨论
+            commands::brain::roundtable_convene,
             commands::brain::heal_selector,
             commands::brain::pick_brain_pack,
             commands::brain::generate_test_cases,
