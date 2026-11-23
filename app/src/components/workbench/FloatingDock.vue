@@ -474,9 +474,11 @@ function onDocClick() {
   moreOpen.value = false;
   siteOpen.value = false;
 }
-/** Esc 关闭技能说明弹窗 */
+/** Esc 关闭技能说明 / 技能选择弹层 */
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === "Escape" && infoOpen.value) infoOpen.value = false;
+  if (e.key !== "Escape") return;
+  if (skillOpen.value) skillOpen.value = false;
+  if (infoOpen.value) infoOpen.value = false;
 }
 onMounted(() => {
   document.addEventListener("click", onDocClick);
@@ -498,9 +500,7 @@ onUnmounted(() => {
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div ref="dockEl" class="dock">
-    <!-- 会话用途：只这一颗按钮。图标表示「点它去哪里」（💻=去编程 / 💬=回聊天） -->
-    <ModeBubble class="dock-mode" />
-    <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留上面那颗切换按钮 -->
+    <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留模式切换按钮 -->
     <template v-if="mode.isBuild">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
     <div
@@ -577,41 +577,53 @@ onUnmounted(() => {
           <path d="M18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />
         </svg>
       </button>
-      <div v-if="skillOpen" class="dk-pop wide">
-        <div class="dk-pop-head">技能 / 目标语言 · 右键看说明</div>
-        <div class="dk-skill-search">
-          <input
-            v-model="skillKeyword"
-            type="text"
-            placeholder="搜索技能 / 语言 / 专题…"
-            spellcheck="false"
-            @keydown.esc.prevent="skillKeyword = ''"
-          />
-          <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+      <!-- 技能选择改成「居中弹层」：原来贴在坞按钮旁向下弹，宽度被中栏裁掉、
+           只剩半截文字。现在盖一层蒙版、卡片在屏幕正中，列表内部滚动。 -->
+      <Teleport to="body">
+        <div v-if="skillOpen" class="skill-mask" @click.self="skillOpen = false">
+          <div class="skill-card skill-picker" @click.stop>
+            <div class="sc-head">
+              <div class="sc-title">技能 / 目标语言</div>
+              <span class="sp-hint">左键选用 · 右键看说明</span>
+              <button class="sc-close" title="关闭（Esc）" @click="skillOpen = false">✕</button>
+            </div>
+            <div class="dk-skill-search">
+              <input
+                v-model="skillKeyword"
+                type="text"
+                placeholder="搜索技能 / 语言 / 专题…"
+                spellcheck="false"
+                @keydown.esc.prevent="skillKeyword = ''"
+              />
+              <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+            </div>
+            <div class="sp-list">
+              <button
+                class="dk-pop-item"
+                :class="{ active: skills.mode === 'auto' }"
+                title="按需求与抓到的代码自动判断 C++ / Python / H5"
+                @click="chooseSkill('')"
+              >
+                🤖 自动识别（按需求判断）
+              </button>
+              <div class="dk-pop-sep"></div>
+              <button
+                v-for="s in skillFiltered"
+                :key="s.name"
+                class="dk-pop-item skill-item"
+                :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
+                :title="`${s.title}（左键选用，右键查看功能与用法）`"
+                @click="chooseSkill(s.name)"
+                @contextmenu.prevent.stop="openSkillInfo(s)"
+              >
+                <span class="dk-skill-name">{{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}</span>
+                <span v-if="skillVersionLabel(s)" class="dk-pop-meta">{{ skillVersionLabel(s) }}</span>
+              </button>
+              <div v-if="!skillFiltered.length" class="dk-pop-empty">没有匹配的技能，换个词试试</div>
+            </div>
+          </div>
         </div>
-        <button
-          class="dk-pop-item"
-          :class="{ active: skills.mode === 'auto' }"
-          title="按需求与抓到的代码自动判断 C++ / Python / H5"
-          @click="chooseSkill('')"
-        >
-          🤖 自动识别（按需求判断）
-        </button>
-        <div class="dk-pop-sep"></div>
-        <button
-          v-for="s in skillFiltered"
-          :key="s.name"
-          class="dk-pop-item skill-item"
-          :class="{ active: skills.mode !== 'auto' && skills.current === s.name }"
-          :title="`${s.title}（左键选用，右键查看功能与用法）`"
-          @click="chooseSkill(s.name)"
-          @contextmenu.prevent.stop="openSkillInfo(s)"
-        >
-          <span class="dk-skill-name">{{ skills.mode !== "auto" && skills.current === s.name ? "✓ " : "" }}{{ s.title }}</span>
-          <span v-if="skillVersionLabel(s)" class="dk-pop-meta">{{ skillVersionLabel(s) }}</span>
-        </button>
-        <div v-if="!skillFiltered.length" class="dk-pop-empty">没有匹配的技能，换个词试试</div>
-      </div>
+      </Teleport>
     </div>
     <span class="dk-sep"></span>
     <!-- 🧩 插件：直达扩展中心【已安装】（安装 / 启用 / 卸载插件）——常驻 -->
@@ -654,6 +666,9 @@ onUnmounted(() => {
       </button>
       <SiteManager v-if="siteOpen" @close="siteOpen = false" />
     </div>
+    <!-- 会话用途（💻=去编程 / 💬=回聊天）：挪到「⋯更多」左边，与其它工具同一簇；
+         聊天模式下坞里只剩它一颗，所以放在 isBuild 块之外，两种模式都可见。 -->
+    <ModeBubble class="dock-mode" />
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
@@ -732,6 +747,8 @@ onUnmounted(() => {
       <span class="vl-text">{{ voiceText || interimText || "正在聆听…" }}</span>
     </div>
     </template>
+    <!-- 聊天模式：坞里只剩这颗模式切换（编程项全部隐藏） -->
+    <ModeBubble v-if="!mode.isBuild" class="dock-mode" />
     </div>
   </div>
 
@@ -943,6 +960,18 @@ onUnmounted(() => {
 }
 .vl-dot { width: 8px; height: 8px; border-radius: 50%; background: #ff6b6b; flex-shrink: 0; animation: dk-pulse 1.1s infinite; }
 .vl-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* —— 技能选择弹层（居中，不再贴着坞按钮被裁）—— */
+.skill-picker {
+  width: min(560px, calc(88vw / var(--ui-scale, 1)));
+  max-height: calc(76vh / var(--ui-scale, 1));
+}
+.sp-hint { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.sp-list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 4px 8px 10px;
+}
 
 /* —— 技能说明弹窗（右键技能项打开）—— */
 .skill-mask {
