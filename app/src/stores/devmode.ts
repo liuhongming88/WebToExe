@@ -17,9 +17,11 @@ import { dispatchJobModels, jobModelReason, rankProviders, type ScoutBrief } fro
 import { useProviderHealthStore } from "./providerHealth";
 import { useSkillsStore, detectCodeLanguage } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
-import { useTrayQueueStore } from "./trayQueue";
+import { shouldNotifyDone, useTrayQueueStore } from "./trayQueue";
+import { useSessionModeStore } from "./sessionMode";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
+import { useSecurityStore } from "./security";
 import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
 // A 级命门写入守卫：任务开局清零「本轮已读」记账
 import {
@@ -46,7 +48,10 @@ import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTr
 import { detectCapabilityGap, gapLogLine } from "../utils/capabilityGap";
 import { rolesForTask, systemInjectionForRole } from "../utils/managerAgent";
 import { ANTI_REDUNDANCY_RULES } from "../utils/antiRedundancy";
+// L7 缺口 #4：Eval 结果回流调度（evolved 明显更优时给生成链加强化约束）
+import { evalScheduleBias } from "../utils/evalPolicy";
 import { useEnvSnapshotStore } from "./envSnapshot";
+import { useLogStore } from "./log";
 
 export * from "./devmodePure";
 import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, isTargetedSourceAnalysis, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase } from "./devmodePure";
@@ -328,6 +333,10 @@ export const useDevmodeStore = defineStore("devmode", {
     setEnabled(on: boolean) {
       const wasOn = this.enabled;
       this.enabled = on;
+      // 开发者终端 = 编程会话（两者是同一件事）。从儿童模式返回终端时，
+      // sessionMode 仍是进儿童前被置的 chat → 底部坞只剩一颗 💬（用户看到的
+      // 「儿童切开发者，下面按钮是网页聊天状态」）。进终端一律同步回编程态。
+      if (on) useSessionModeStore().setMode("build");
       // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
       // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
       if (on) {
@@ -428,6 +437,19 @@ export const useDevmodeStore = defineStore("devmode", {
       // 每次 log 都要新建一行：先把 pendingBuf 提交，避免"上一秒的流式尾巴"落到新行之后
       flushStreamPending(this);
       this.lines.push({ id: ++this.lineSeq, kind, text });
+      // 中间区只留给人机对话 / 流式生成 / 最终结果；
+      // 技术提示（[TEAM]/[API]/网关/巡航）与报错原因同步到右侧日志，不在中间刷屏。
+      if (kind === "sys" || kind === "warn" || kind === "err") {
+        try {
+          useLogStore().push(
+            "SYS",
+            text,
+            kind === "err" ? "err" : kind === "warn" ? "warn" : "info",
+          );
+        } catch {
+          // 单测 / Pinia 尚未就绪时忽略转发，绝不影响主流程
+        }
+      }
       if (this.lines.length > MAX_LINES) {
         const removed = this.lines.length - MAX_LINES;
         this.lines.splice(0, removed);
@@ -713,6 +735,84 @@ export const useDevmodeStore = defineStore("devmode", {
       return ok;
     },
     /**
+     * 429 自救：网关额度/限流拦下时，问用户「切 API 继续 / 取消暂停」。
+     * 返回 true 表示已切到私有 API 通道，调用方应重跑本次任务；false 表示暂停。
+     * 只认「平台每日赠送额度 / quota_exceeded / HTTP 429」这类终态，不误伤网页站点限流。
+     */
+    async askSwitchToApi(errText: string, stage: string): Promise<boolean> {
+      // 已经在 API 通道上还收到 429：不再循环弹窗切换（避免同一个 Key 反复重试）
+      if (!this.onFreePool) return false;
+      const hit = /quota_exceeded|rate.?limit|too many|每日赠送额度|今日.{0,10}(额度|请求次数).{0,10}用完|HTTP\s*429|\b429\b/i.test(
+        errText || "",
+      );
+      if (!hit) return false;
+      const security = useSecurityStore();
+      const toast = useToastStore();
+      const go = await security.request({
+        title: "网关限流：切换到你的 API 通道继续？",
+        subtitle: `${stage}被内置网关以 429 拦下。取消 = 任务暂停；确定 = 改用你自己的 API Key 继续本次任务。`,
+        items: [
+          `网关原话：${errText.slice(0, 300)}`,
+          "平台每日赠送额度用完后当天不会恢复；切到 API 通道后按你自己的 Key 计费。",
+        ],
+        level: "warn",
+        confirmText: "确定：连接 API 并继续",
+        cancelText: "取消（任务暂停）",
+        requireCheck: false,
+      });
+      if (!go) {
+        this.log("warn", "任务已暂停：已取消切换 API 通道，可稍后在顶部点 💰 再重试");
+        return false;
+      }
+      const r = await this.activatePrivateProvider();
+      if (!r.ok) {
+        this.log("err", r.error);
+        toast.push(r.error, 5000);
+        // 没配 Key：自动跳设置页「模型与API」，填好 Key 后再回来重试
+        // （hash 路由直接改 hash，避免 store 静态 import router 把测试环境拖进 createWebHashHistory）
+        if (typeof window !== "undefined") window.location.hash = "/settings";
+        return false;
+      }
+      this.log("ok", `已切换到 API 通道：${r.name}，自动继续本次任务`);
+      toast.push(`已连接 API 通道「${r.name}」，继续执行`, 3500);
+      return true;
+    },
+    /** 从已配置 Provider 中挑一个非本地网关、带 Key 的私有渠道并激活（不改 Key 明文） */
+    async activatePrivateProvider(): Promise<{ ok: boolean; name: string; error: string }> {
+      try {
+        const c = await api.getBrainConfig();
+        const isLocal = (u: string) =>
+          /(^|\/\/)(127\.0\.0\.1|localhost|0\.0\.0\.0)(:\d+)?/i.test(u || "") || isFreePoolBase(u || "");
+        const target = (c.providers ?? []).find(
+          (p) => (p.apiKey ?? "").trim().length > 0 && !isLocal(p.baseUrl),
+        );
+        if (!target) {
+          return {
+            ok: false,
+            name: "",
+            error: "没有可用的私有 API：请到 设置 → 模型网关 绑定自己的 Key 后再试",
+          };
+        }
+        await api.saveBrainConfig({
+          ...c,
+          enabled: true,
+          engine: "api",
+          activeProviderId: target.id,
+          baseUrl: target.baseUrl,
+          model: target.model || c.model || "auto",
+          apiKey: target.apiKey,
+        });
+        this.gateway = {
+          baseUrl: target.baseUrl,
+          model: target.model || "auto",
+          apiKey: target.apiKey,
+        };
+        return { ok: true, name: target.name || target.id, error: "" };
+      } catch (e) {
+        return { ok: false, name: "", error: `切换 API 通道失败：${errMsg(e)}` };
+      }
+    },
+    /**
      * 一次性把返回代码写进终端：网关本身已经一次性返回完整结果，之前 240 字/10ms
      * 的假打字动画只是纯人为延迟（2 万字符 ≈ 830ms，修复轮 3 次 ≈ 2.5s 白等）。
      * 走 log("stream", ...) 自动分配 lineId，v-for 稳定 key 生效。
@@ -740,6 +840,8 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamCount = 0;
       await this.bindStream();
       this.log("req", `> ${req.length > 500 ? `${req.slice(0, 500)}…` : req}`);
+      // 429 自救成功后，finally 里用这个标记重跑本轮
+      let retryAfterSwitch: string | null = null;
       try {
         this.log(
           "sys",
@@ -768,8 +870,15 @@ export const useDevmodeStore = defineStore("devmode", {
         );
         usage.recordCall(prompt.length, (r.code?.length ?? 0) + (r.text?.length ?? 0));
         if (!r.ok) {
-          this.log("err", r.note || "网关请求失败：请检查 Base URL / API Key / 模型名");
-          notifyLocalGatewayOffline(r.note || "网关请求失败");
+          const m = r.note || "网关请求失败：请检查 Base URL / API Key / 模型名";
+          this.log("err", m);
+          // 429 自救：网关额度/限流拦下时（ok=false 也走这里，不再只靠 catch 异常），
+          // 弹「切 API 继续 / 取消暂停」，成功则在 finally 里重跑本轮。
+          if (await this.askSwitchToApi(m, "纯聊天请求")) {
+            retryAfterSwitch = req;
+          } else {
+            notifyLocalGatewayOffline(m);
+          }
           return;
         }
         const reply =
@@ -780,9 +889,17 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch (e) {
         const m = errMsg(e);
         this.log("err", `纯聊天请求异常：${m}`);
-        notifyLocalGatewayOffline(m);
+        if (await this.askSwitchToApi(m, "纯聊天请求")) {
+          retryAfterSwitch = req;
+        } else {
+          notifyLocalGatewayOffline(m);
+        }
       } finally {
         this.busy = false;
+        if (retryAfterSwitch) {
+          const again = retryAfterSwitch;
+          setTimeout(() => void this.chatOnly(again, extraContext), 60);
+        }
       }
     },
 
@@ -1043,15 +1160,36 @@ export const useDevmodeStore = defineStore("devmode", {
       } finally {
         // 出队 + 完成通知（无论成功/失败/超时；done=null 表示超时无结果，只出队不通知）。
         // 「仅窗口隐藏时通知、前台不打扰」属 P1 打磨（优雅通知形态）。
-        const title = done ? (done.ok ? "🎉 构建完成" : "❌ 构建失败") : undefined;
+        const outputPath = done?.outputPath?.trim() || "";
+        const productName = outputPath
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/\.[^.]+$/, "") || "任务";
+        const title = done
+          ? done.ok
+            ? outputPath
+              ? `${productName}已生成，点击查看`
+              : "构建完成"
+            : "❌ 构建失败"
+          : undefined;
         const body = done
           ? done.ok
-            ? `产物已生成：${done.outputPath || `${root}\\dist`}`
+            ? `产物已生成：${outputPath || `${root}\\dist`}`
             : (done.error || done.code || "编译失败").slice(0, 200)
           : undefined;
-        await tray.finish(trayId, done?.ok ?? false, title, body, !!done);
-        // 记下「本次编译已弹过通知」，TitleBar 不再补发非编译任务的完成通知
-        if (done) this.lastTrayNotifyAt = Date.now();
+        // V9.0 通知策略：成功任务在「仅失败通知」下不弹，失败始终通知。
+        const notify = !!done && shouldNotifyDone(!!done?.ok);
+        await tray.finish(
+          trayId,
+          done?.ok ?? false,
+          title,
+          body,
+          notify,
+          done?.ok ? outputPath : undefined,
+          root,
+        );
+        // 只有真的弹过通知才记时间，否则 TitleBar 的兜底通知会被误吞
+        if (notify) this.lastTrayNotifyAt = Date.now();
       }
     },
 
@@ -1467,17 +1605,20 @@ export const useDevmodeStore = defineStore("devmode", {
           ? `\n\n${useSkillsStore().contents["windows_toolbox"] ?? ""}\n\n【本轮是工具调用任务】不要写代码、不要调用 compile；直接调用工具箱里的工具并汇报真实结果。`
           : "";
         const envBlock = await envBlockFor(root, skills.language);
+        // 验收失败最多回灌复修一次；每轮都重新读取本轮真实产物并完整复验。
+        let repairBlock = "";
+        for (let acceptanceAttempt = 0; acceptanceAttempt < 2; acceptanceAttempt++) {
         // 角色化注入由 runOrchestratedLoop 按 plan 驱动（system 不再预拼 roleBlock，
         // 否则换角色时旧角色规范会残留）；单角色时行为与原先 runModelToolLoop 一致。
         const loop = await runOrchestratedLoop(
           {
             system: `${DEV_TOOLS_SYSTEM}${osBlock}${toolboxBlock}${degradeRule}${engineeringBlock}${designBlock}${projectMem ? `\n\n${projectMem}` : ""}`,
-            user: `${user}\n\n${envBlock}`,
+            user: `${user}${repairBlock ? `\n\n${repairBlock}` : ""}\n\n${envBlock}`,
             history: this.history.map((m) => ({ ...m })),
             root,
             language: skills.language,
             expectBuild: true,
-            initialPlan: planSeed,
+            initialPlan: acceptanceAttempt === 0 ? planSeed : planSeed ? initialPlan(null, subtasks) : undefined,
             /** 物理急刹车：工具闭环每轮/每步开工前先问一次「本轮还被允许跑吗」 */
             isAborted: () => this.runSeq !== myRun,
             // 混合任务：桌面眼手工具开局即展开，避免模型先 load_tool 多花一轮
@@ -1507,6 +1648,13 @@ export const useDevmodeStore = defineStore("devmode", {
         }
 
         if (!loop.ok) {
+          if (acceptanceAttempt > 0) {
+            const message = `复修执行未完成（${loop.stopReason}）：${loop.content.slice(0, 240)}`;
+            this.log("err", `❌ ${message}`);
+            this.noteRunFailure(req, message);
+            this.rememberTurn(req, message);
+            return false;
+          }
           if (loop.stopReason === "no_tool_calling") {
             this.log(
               "warn",
@@ -1611,11 +1759,29 @@ export const useDevmodeStore = defineStore("devmode", {
           contract: useRequirementStore().intentContract ?? undefined,
         });
         if (!acceptance.ok) {
-          const message = `构建成功但产物验收未通过：${acceptance.summary}`;
+          const failures = [
+            acceptance.summary,
+            ...acceptance.intent.failures.map((f) => `${f.desc}${f.detail ? `（${f.detail}）` : ""}`),
+          ].filter((text, index, all) => !!text && all.indexOf(text) === index);
+          if (acceptanceAttempt === 0) {
+            if (this.runSeq !== myRun || useTaskQueueStore().shouldStop()) {
+              this.log("warn", "[QUEUE] 任务已取消，不再进入自动复修");
+              return false;
+            }
+            repairBlock = [
+              "【首次验收失败 · 自动复修】",
+              "首次执行已完成，但以下验收项仍未通过：",
+              ...failures.map((failure) => `- ${failure}`),
+              "请针对上述具体缺漏再次调用真实工具修复并重新构建；不得只解释原因或直接 finish。",
+            ].join("\n");
+            this.log("warn", `🔁 首次验收未通过，携带 ${failures.length} 条失败详情进入一次自动复修`);
+            continue;
+          }
+          const message = `构建成功但产物验收未通过（自动复修后）：${acceptance.summary}`;
           this.log("err", `❌ ${message}`);
           this.noteRunFailure(req, message);
-          this.rememberTurn(req, `${loop.content}\n${message}`);
-          toast.push("产物验收未通过，详见开发者终端", 5000);
+          this.rememberTurn(req, `${loop.content}\n${message}\n${failures.join("；")}`);
+          toast.push("自动复修后验收仍未通过，详见开发者终端", 5000);
           return false;
         }
         this.log("ok", `🧪 产物验收通过：${acceptance.summary}`);
@@ -1665,6 +1831,8 @@ export const useDevmodeStore = defineStore("devmode", {
           last: `需求「${req.slice(0, 80)}」已完成并构建成功`,
         });
         return true;
+        }
+        return false;
       } catch (e) {
         const m = errMsg(e);
         this.log("err", `开发者工具闭环异常：${m}`);
@@ -1865,6 +2033,8 @@ export const useDevmodeStore = defineStore("devmode", {
         this.busy = false;
         return;
       }
+      // 429 自救成功后，finally 里用这个标记重跑本轮
+      let retryAfterSwitch: string | null = null;
       try {
         // 需求理解：开发者模式同样先结构化 + 能力探测，把环境契约叠在 CONSTRAINT 之后
         const requirement = useRequirementStore();
@@ -1973,6 +2143,13 @@ export const useDevmodeStore = defineStore("devmode", {
         const routedMount = await loadRoutedSkillBlock(req, knownSkills);
         for (const line of routedMount.log) this.log("sys", `[SKILL] ${line}`);
         let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
+        // L7 缺口 #4 · Eval 回流：同一考卷下 evolved 明显更优时，才把强化约束前置。
+        // 没有证据 / evolved 更差 → 保持历史行为（绝不凭感觉改 Prompt）。
+        const evalBias = evalScheduleBias();
+        if (evalBias.preferEvolved) {
+          prompt = `【Eval 回流 · 强化生成】${evalBias.reason}\n要求：先给出可运行的最小闭环，再补边界与异常路径；不要省略错误处理。\n\n${prompt}`;
+          this.log("sys", `[EVAL] ${evalBias.reason}`);
+        }
         // round 只统计编译/语法修复轮次；输出截断补要单独计数，互不占用
         let truncRetry = 0;
         // 非空 = 处于断点续写模式：下一轮只补剩余部分，收到后与它拼成完整文件
@@ -2027,6 +2204,12 @@ export const useDevmodeStore = defineStore("devmode", {
           }
           if (!r.ok) {
             const note = r.note || "";
+            // 429 自救优先：网关额度/限流拦下时弹「切 API 继续 / 取消暂停」，
+            // 命中则交给 finally 重跑，不再只留一条红字让用户干瞪眼。
+            if (await this.askSwitchToApi(note, "开发者流水线")) {
+              retryAfterSwitch = req;
+              return;
+            }
             if (/402|insufficient|余额|额度|欠费/i.test(note)) {
               // 402 是上游渠道「没钱了」，不是网络/网关故障：旧文案一律说「本地网关连接失败」，误导排查方向
               this.log(
@@ -2405,9 +2588,17 @@ export const useDevmodeStore = defineStore("devmode", {
         const m = errMsg(e);
         this.log("err", `开发者流水线异常：${m}`);
         this.noteRunFailure(req, m);
-        notifyLocalGatewayOffline(m);
+        if (await this.askSwitchToApi(m, "开发者流水线")) {
+          retryAfterSwitch = req;
+        } else {
+          notifyLocalGatewayOffline(m);
+        }
       } finally {
         this.busy = false;
+        if (retryAfterSwitch) {
+          const again = retryAfterSwitch;
+          setTimeout(() => void this.generate(again), 60);
+        }
       }
     },
   },

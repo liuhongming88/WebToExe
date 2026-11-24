@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // 🚀 开发者模式终端：全黑极客面板，所有输出直接来自外脑网关（不经过网页 RPA）。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js/lib/core";
 import cpp from "highlight.js/lib/languages/cpp";
@@ -29,6 +28,8 @@ import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLayoutStore } from "../../stores/layout";
+import { useSecurityStore } from "../../stores/security";
+import { useRouter } from "vue-router";
 import type { HubTab } from "./hubTabs";
 
 /**
@@ -39,28 +40,89 @@ import type { HubTab } from "./hubTabs";
 const emit = defineEmits<{ "open-hub": [tab: HubTab] }>();
 
 /**
- * 🐑 免费池 ⇄ 💰 我的 API：对话框里常驻一枚，绿色=白嫖、金色=花自己的钱。
- * 以前只挂在底部悬浮坞上——中栏一变窄，坞就会把这颗按「次要」收进⋯，用户就找不到切换入口了。
- * 放进 composer 的意义：它属于「这次生成烧谁的钱」，跟发送按钮是同一层决策，不该被布局收缩掉。
+ * 🐑 / 💰 单切换按钮：默认 🐑 免费网关薅羊毛，点一下弹确认框再切。
+ * 确认切 API：没配 → 自动跳 设置 → 模型与API 填 Key；配了 → 自动启用。
+ * 取消 → 保持当前模式（不切换）。
  */
 async function toggleRoute() {
   if (dev.busy) {
     toast.push("任务执行中，跑完再切", 2200);
     return;
   }
-  if (dev.onFreePool) {
-    const ok = await dev.setRoute(false);
-    if (!ok) {
-      // 没配过自己的 API：直接带去全局设置的「模型网关」填 Key / 地址
-      toast.push("去「模型与 API」填你的 Key / 地址 💰", 2600);
-      void router.push({ path: "/settings" });
+  const toApi = dev.onFreePool; // 当前免费 → 要切 API
+  if (toApi) {
+    const go = await security.request({
+      title: "切换到 API 通道？",
+      subtitle: "当前为免费网关薅羊毛模式。切换后将走你自己的 API Key 计费。",
+      items: ["确认后若还没配置 API，会自动跳到 设置 → 模型与API 填 Key。"],
+      level: "warn",
+      confirmText: "确认：切换 API",
+      cancelText: "取消",
+      requireCheck: false,
+    });
+    if (!go) {
+      toast.push("已取消，保持免费网关薅羊毛模式 🐑", 2200);
       return;
     }
-    toast.push("已切到我的 API 💰", 1800);
+    await enableApiRoute();
+  } else {
+    const go = await security.request({
+      title: "切回免费网关薅羊毛？",
+      subtitle: "当前为 API 通道。切回后请求走内置免费池，不再消耗你的 Key。",
+      items: [],
+      level: "warn",
+      confirmText: "确认：切回免费",
+      cancelText: "取消",
+      requireCheck: false,
+    });
+    if (!go) {
+      toast.push("已取消，保持 API 通道 💰", 2200);
+      return;
+    }
+    const ok = await dev.setRoute(true);
+    toast.push(ok ? "已切回本地网关薅羊毛模式（免 Key）🐑" : "切换失败，请查看终端日志", 2600);
+  }
+}
+
+/** 确认后启用 API 通道：已配置直接启用；未配置自动跳设置页填 Key */
+async function enableApiRoute() {
+  // 与 429 自救同源：从「模型与API」的私有 Provider 里挑一个带 Key 的激活，
+  // 不用 devmode 那套 localStorage 自定义网关（两套配置必须收敛成同一份）。
+  const r = await dev.activatePrivateProvider();
+  if (r.ok) {
+    toast.push(`已开启 API 通道「${r.name}」：请求走你的 API 💰`, 3000);
     return;
   }
-  const ok = await dev.setRoute(true);
-  if (ok) toast.push("已切回免费池 🐑", 1800);
+  toast.push(r.error || "API 通道未配置：已跳到 设置 → 模型与API，填好 Key 后再点 💰 启用", 4600);
+  void router.push("/settings");
+}
+
+/**
+ * 🧪 测试不限流：只跳过本机内置网关的「平台每日赠送额度」闸，便于联调；
+ * 鉴权、上游渠道限流都不变，进程重启自动复原。发版时按钮随开发终端隐藏。
+ */
+const testUnlimited = ref(false);
+onMounted(async () => {
+  try {
+    testUnlimited.value = await api.gatewayTestUnlimitedGet();
+  } catch {
+    /* 旧后端没有该命令：静默保持关闭 */
+  }
+});
+async function toggleTestUnlimited() {
+  try {
+    const next = !testUnlimited.value;
+    testUnlimited.value = await api.gatewayTestUnlimitedSet(next);
+    dev.log(
+      "warn",
+      next
+        ? "[TEST] 已跳过本机网关每日额度闸（仅调试用，重启自动复原）"
+        : "[TEST] 已恢复本机网关每日额度闸",
+    );
+    toast.push(next ? "测试不限流已开启（重启自动复原）" : "测试不限流已关闭", 2600);
+  } catch (e) {
+    toast.push(`切换不限流失败：${errMsg(e)}`, 3000);
+  }
 }
 
 /* —— 代码高亮 + Markdown 渲染（只作用于终端展示层，不改动生成/编译逻辑） —— */
@@ -246,12 +308,15 @@ function chunkFileName(path: string): string {
 }
 
 const dev = useDevmodeStore();
-const router = useRouter();
 const project = useProjectStore();
 const skills = useSkillsStore();
 const agent = useAgentStore();
 const toast = useToastStore();
 const layout = useLayoutStore();
+const security = useSecurityStore();
+const router = useRouter();
+/** 开发期专属入口：正式包（build）自动隐藏 */
+const isDev = import.meta.env.DEV;
 type PermLevel = "manual" | "auto" | "full";
 const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
@@ -371,11 +436,11 @@ function setAccent(s: AccentScheme) {
   accentScheme.value = s;
   try { localStorage.setItem(ACCENT_KEY, s); } catch {}
   toast.push(
-    s === "green" ? "代码配色：护眼绿" : s === "white" ? "代码配色：纯白" : "代码配色：默认蓝紫",
+    s === "green" ? "流式输出：绿色" : s === "white" ? "流式输出：白色" : "流式输出：蓝色",
     1400,
   );
 }
-/** 三个圆点：护眼绿 / 白色 / 当前默认 */
+/** 三个圆点：绿色 / 白色 / 蓝色（直接驱动中间流式输出文字颜色） */
 const ACCENT_DOTS: Array<{ key: AccentScheme; color: string; glow: string }> = [
   { key: "green",   color: "#7ee787", glow: "rgba(126, 231, 135, 0.55)" },
   { key: "white",   color: "#f0f6ff", glow: "rgba(240, 246, 255, 0.4)" },
@@ -519,7 +584,12 @@ async function analyzeNow() {
 const canSend = computed(() => draft.value.trim().length > 0 || analysisTargets.value.length > 0);
 /** 任务队列：排队 / 停止 / 续跑 */
 const queue = useTaskQueueStore();
-const canResume = computed(() => !dev.busy && !!queue.resumable);
+/** ✕ 关掉「继续上次任务」气泡：按任务 id 记住，换一个新中断任务会重新出现 */
+const resumeDismissedFor = ref<number | null>(null);
+const canResume = computed(() => {
+  const t = queue.resumable;
+  return !dev.busy && !!t && resumeDismissedFor.value !== t.id;
+});
 
 /**
  * 等待计时：dev.busy 一开跑就起表，每秒 +1；收工归零。
@@ -559,9 +629,14 @@ onUnmounted(stopBusyTicker);
  */
 const TAIL_LIMIT = 120;
 const tailLimit = TAIL_LIMIT;
-const hiddenCount = computed(() => Math.max(0, dev.lines.length - TAIL_LIMIT));
+/** 中间输出区只保留：人机对话（req）、流式生成（stream）、最终结果（ok）。
+ *  sys / warn / err 这类「调用了什么、为什么失败」的技术提示已同步到右侧日志，
+ *  不再占用中间区刷屏。 */
+const CENTER_KINDS = new Set<string>(["req", "stream", "ok"]);
+const centerLines = computed(() => dev.lines.filter((l) => CENTER_KINDS.has(l.kind)));
+const hiddenCount = computed(() => Math.max(0, centerLines.value.length - TAIL_LIMIT));
 const tailLines = computed(() =>
-  hiddenCount.value > 0 ? dev.lines.slice(hiddenCount.value) : dev.lines,
+  hiddenCount.value > 0 ? centerLines.value.slice(hiddenCount.value) : centerLines.value,
 );
 /** 当前活跃流式行的稳定 id：模板据此切换 plain/markdown 渲染，避免逐 token 全量重解析 */
 const activeStreamId = computed(() => {
@@ -629,13 +704,13 @@ function onOutScroll() {
 
 /** 末尾行文本长度：流式追加时行数不变、只有 text 变长，必须单独监听它才跟得住 */
 const tailLen = computed(() => {
-  const arr = dev.lines;
+  const arr = centerLines.value;
   if (!arr.length) return 0;
   const last = arr[arr.length - 1].text?.length ?? 0;
   // 流式行不一定是最后一行（工具日志会插到它后面），所以把活跃流式行的长度也算进来，
   // 否则代码往上滚的时候终端不跟手。
   const idx = dev.streamIndex;
-  const cur = idx >= 0 && idx < arr.length ? (arr[idx].text?.length ?? 0) : 0;
+  const cur = idx >= 0 && idx < dev.lines.length ? (dev.lines[idx].text?.length ?? 0) : 0;
   return last + cur;
 });
 
@@ -656,7 +731,7 @@ async function scrollToEnd() {
     if (el) el.scrollTop = el.scrollHeight;
   });
 }
-watch([() => dev.lines.length, tailLen], scrollToEnd);
+watch([() => centerLines.value.length, tailLen], scrollToEnd);
 
 async function send() {
   const text = draft.value.trim();
@@ -907,14 +982,14 @@ onUnmounted(() => {
 <template>
   <div class="dev" :data-accent="accentScheme">
     <div class="dev-head">
-      <span class="traffic" aria-label="代码强调色主题切换" title="点击切换代码配色主题">
+      <span class="traffic" aria-label="流式输出配色切换" title="点击切换中间流式输出的文字颜色">
         <button
           v-for="d in ACCENT_DOTS"
           :key="d.key"
           class="tl-btn"
           :class="{ active: accentScheme === d.key }"
           :style="{ '--dot-color': d.color, '--dot-glow': d.glow }"
-          :aria-label="`切换标题颜色：${d.key === 'green' ? '护眼绿' : d.key === 'white' ? '白色' : '默认'}`"
+          :aria-label="`流式输出颜色：${d.key === 'green' ? '绿色' : d.key === 'white' ? '白色' : '蓝色'}`"
           @click="setAccent(d.key)"
         >
           <i class="tl" />
@@ -1004,10 +1079,20 @@ onUnmounted(() => {
 
     <!-- 底部指令框：深色圆角 Composer（＋ / 项目 / 技能 / 全部允许 / ⋯ → 三模式切换 → 圆形发送） -->
     <div class="composer-wrap">
-      <!-- 续跑：上一个任务被取消 / 失败后出现 -->
-      <div v-if="canResume" class="queue-hint">
+      <!-- 续跑气泡：悬浮在输入框上方，不占布局高度；左侧 ↻ 继续/重做，右侧 ✕ 关掉气泡内关闭
+           （任务本身不删，换新中断任务会重新出现） -->
+      <div v-if="canResume" class="queue-hint" role="group" aria-label="继续上次任务">
         <button class="resume-btn" title="从中断处继续上一个任务" @click.stop="dev.resumeLast()">
-          ↻ 继续上次任务
+          <span class="resume-ico" aria-hidden="true">↻</span>
+          <span class="resume-txt">继续上次任务</span>
+        </button>
+        <button
+          class="queue-hint-x"
+          title="关闭提示（任务不会被删除，之后仍可继续）"
+          aria-label="关闭继续上次任务提示"
+          @click.stop="resumeDismissedFor = queue.resumable?.id ?? null"
+        >
+          ✕
         </button>
       </div>
       <!-- 生成中提示：首 token 到达前说「深度思考」，已经在往外冒正文/代码才说「极速生成」，
@@ -1109,18 +1194,37 @@ onUnmounted(() => {
                 </button>
               </div>
             </div>
+            <!-- 🐑 / 💰 单切换按钮：默认 🐑 免费薅羊毛，点一下弹确认框再切（确认切 API 未配置会跳设置页） -->
+            <div class="route-switch" role="group" aria-label="计费线路">
+              <button
+                class="pill route-chip"
+                :class="dev.onFreePool ? 'free' : 'api'"
+                :title="
+                  dev.onFreePool
+                    ? '当前：本地网关薅羊毛 🐑（免 Key）· 点击切 API 通道'
+                    : '当前：API 通道 💰（走你的 Key）· 点击切回免费薅羊毛'
+                "
+                :aria-pressed="dev.onFreePool"
+                @click.stop="toggleRoute"
+              >
+                {{ dev.onFreePool ? "🐑" : "💰" }}
+              </button>
+            </div>
+            <!-- 🧪 测试不限流：只跳过本机网关的每日额度闸，便于联调；进程重启自动复原。
+                 开发期（import.meta.env.DEV）可见，正式包自动隐藏。 -->
             <button
-              class="pill route-chip"
-              :class="{ free: dev.onFreePool }"
+              v-if="isDev"
+              class="pill test-chip"
+              :class="{ on: testUnlimited }"
               :title="
-                dev.onFreePool
-                  ? '当前：内置免费池（免 Key）· 点击切到我的 API（未配置时直达全局设置 · 模型与 API）'
-                  : '当前：我的 API（花自己的 Key）· 点击切回内置免费池'
+                testUnlimited
+                  ? '测试不限流：已开启（跳过本机网关每日额度闸 · 重启自动复原）· 点击关闭'
+                  : '测试不限流：已关闭 · 点击跳过本机网关每日额度闸（仅调试用）'
               "
-              :aria-label="dev.onFreePool ? '切换到我的 API' : '切回内置免费池'"
-              @click.stop="toggleRoute"
+              :aria-pressed="testUnlimited"
+              @click.stop="toggleTestUnlimited"
             >
-              {{ dev.onFreePool ? "🐑" : "💰" }}
+              🧪
             </button>
             <button
               class="pill debate-chip"
@@ -1324,27 +1428,43 @@ onUnmounted(() => {
 /* 自动降级提示：黄字，不当作错误打断用户 */
 .ln.warn { color: #d6a23a; }
 .ln.err { color: #ff6b6b; }
-.cursor { color: var(--accent); }
+.cursor { color: var(--stream-ink, var(--accent)); }
 
 /* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */
 .md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
 /* 活跃流式行：纯文本 pre-wrap，避开每批 SSE 都触发 markdown+hljs 全量解析 */
+/* 三个圆点直接驱动中间流式输出的文字颜色：绿色 / 白色 / 蓝色 */
+.dev[data-accent="green"] {
+  --stream-ink: #7ee787;
+  --stream-ink-border: rgba(126, 231, 135, 0.35);
+  --stream-ink-bg: rgba(126, 231, 135, 0.12);
+}
+.dev[data-accent="white"] {
+  --stream-ink: #f0f6ff;
+  --stream-ink-border: rgba(240, 246, 255, 0.32);
+  --stream-ink-bg: rgba(240, 246, 255, 0.1);
+}
+.dev[data-accent="default"] {
+  --stream-ink: #79c0ff;
+  --stream-ink-border: rgba(121, 192, 255, 0.35);
+  --stream-ink-bg: rgba(121, 192, 255, 0.12);
+}
 .stream-plain {
-  /* 流式输出直接按「代码绿」走：黑客帝国那股绿字往上滚的观感，而不是白字一次性刷出 */
-  color: #7ee787; font-size: 12.5px; line-height: 1.62;
+  /* 流式输出跟随顶部圆点：绿 / 白 / 蓝，点哪个就滚哪个颜色的字 */
+  color: var(--stream-ink, #7ee787); font-size: 12.5px; line-height: 1.62;
   white-space: pre-wrap; word-break: break-all;
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;
 }
-/* 流式行里的代码正文：仍是绿字纯文本（不套 pre，避免换行被截断出横向滚动条） */
-.stream-plain :deep(.stream-code) { color: #7ee787; }
-/* 流式行里的路径胶囊：保持可点，颜色压到绿色系 */
+/* 流式行里的代码正文：继承当前圆点颜色（不套 pre，避免换行被截断出横向滚动条） */
+.stream-plain :deep(.stream-code) { color: inherit; }
+/* 流式行里的路径胶囊：保持可点，颜色跟随当前圆点 */
 .stream-plain :deep(.file-link) {
   display: inline-flex; align-items: baseline; gap: 3px;
   padding: 0 6px; margin: 0 2px; border-radius: 6px;
-  border: 1px solid rgba(126, 231, 135, 0.35);
-  background: rgba(126, 231, 135, 0.12);
-  color: #7ee787; text-decoration: none; word-break: break-all;
+  border: 1px solid var(--stream-ink-border, rgba(126, 231, 135, 0.35));
+  background: var(--stream-ink-bg, rgba(126, 231, 135, 0.12));
+  color: var(--stream-ink, #7ee787); text-decoration: none; word-break: break-all;
 }
 .md :deep(p) { margin: 6px 0; }
 .md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {
@@ -1495,9 +1615,14 @@ onUnmounted(() => {
 .composer-wrap {
   flex-shrink: 0; padding: 0 12px 12px;
   background: #0d1117;
+  /* 开机视频层是 z-index:3000；对话框必须浮在视频之上，否则会被整块盖住 */
+  position: relative; z-index: 3001;
   /* 强制居中：无论中栏多宽，输入框都稳定停在中栏底部正中 */
   display: flex; flex-direction: column; align-items: center;
-  width: 100%; box-sizing: border-box;
+  /* min-width:0 必须留着：flex 子项默认 min-width:auto，工具条的最小内容宽度
+     会把 wrap（连同输入框）撑得比中栏还宽，右侧越过中栏边界压到右栏。
+     max-width:100% 再兜一层，保证对话框永远收在中栏内。 */
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
 }
 /* 生成中提示：只在 Enter 发送后的忙碌状态出现，位于输入框上方 */
 .gen-hint {
@@ -1545,8 +1670,8 @@ onUnmounted(() => {
 .composer {
   position: relative;
   display: flex; flex-direction: column;
-  /* 中栏再宽也不无限拉长：封顶 900px 并水平居中 */
-  width: 100%; max-width: 900px; box-sizing: border-box;
+  /* 中栏再宽也不无限拉长：封顶 900px 并水平居中；100% 保证永不越出中栏 */
+  width: 100%; max-width: min(900px, 100%); min-width: 0; box-sizing: border-box;
   padding: 12px 14px 10px;
   border: 1px solid #263043; border-radius: 16px;
   /* 暗色渐变 + 顶部微高光：输入区与工具栏融为一个整体 */
@@ -1684,8 +1809,14 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
-/* 🐑 免费池 ⇄ 💰 我的 API：只留图标（🐑 / 💰），状态与去向全进悬停提示。
-   绿色=白嫖、金色=花自己的钱。固定方宽，与 🎤 图标按钮同排对齐。 */
+/* 🐑 / 💰 双图标直选线路：绿色=本地网关薅羊毛（免 Key），金色=API 通道。
+   两个图标常驻，选中的高亮，未选中的降饱和——点哪个就是哪个模式。 */
+.route-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
 .pill.route-chip {
   max-width: none;
   width: 30px;
@@ -1695,6 +1826,13 @@ onUnmounted(() => {
   white-space: nowrap;
   justify-content: center;
   font-size: 14px;
+  opacity: 0.45;
+  filter: saturate(0.5);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+.pill.route-chip.active {
+  opacity: 1;
+  filter: none;
 }
 .pill.route-chip.free {
   background: rgba(52, 199, 123, 0.14);
@@ -1702,12 +1840,32 @@ onUnmounted(() => {
   color: #7fe3aa;
 }
 .pill.route-chip.free:hover { border-color: rgba(52, 199, 123, 0.8); color: #a8f0c6; }
-.pill.route-chip:not(.free) {
+.pill.route-chip.api {
   background: rgba(255, 196, 61, 0.12);
   border-color: rgba(255, 196, 61, 0.5);
   color: #ffd98a;
 }
-.pill.route-chip:not(.free):hover { border-color: rgba(255, 196, 61, 0.8); color: #ffe7b3; }
+.pill.route-chip.api:hover { border-color: rgba(255, 196, 61, 0.8); color: #ffe7b3; }
+/* 🧪 测试不限流（调试专用）：关闭时低存在感，开启时青色常亮 */
+.pill.test-chip {
+  max-width: none;
+  width: 30px;
+  flex-shrink: 0;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  font-size: 14px;
+  opacity: 0.45;
+  filter: saturate(0.5);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+.pill.test-chip.on {
+  opacity: 1;
+  filter: none;
+  background: rgba(56, 214, 214, 0.14);
+  border-color: rgba(56, 214, 214, 0.65);
+  color: #9af0f0;
+}
 /* ⚔️ 圆桌辩论：关闭时压低存在感，开启时红灯常亮 */
 .pill.debate-chip {
   max-width: none;
@@ -1863,11 +2021,47 @@ onUnmounted(() => {
 .queue-btn:not(:disabled):hover { border-color: var(--accent); color: #fff; }
 .send.stop { background: #e5484d; border-color: #e5484d; }
 .send.stop:hover { background: #f2555a; }
-.queue-hint { display: flex; justify-content: center; margin-bottom: 8px; }
-.resume-btn {
-  padding: 5px 14px; border-radius: 999px; cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: #8ab4f8; font-family: inherit; font-size: 12px;
+/* 续跑气泡：绝对定位悬浮在输入框上方，不占布局（不再把对话框往下顶）。
+   气泡内左 ↻ 继续/重做，右 ✕ 关闭，整个提示是一枚完整的胶囊。 */
+.queue-hint {
+  position: absolute; top: 0; left: 50%; z-index: 4;
+  transform: translate(-50%, calc(-100% - 8px));
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 3px 3px 3px 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  border-radius: 999px;
+  background: rgba(20, 26, 36, 0.94);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(10px);
+  white-space: nowrap;
+  animation: resume-in 0.18s ease-out;
 }
-.resume-btn:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); color: #fff; }
+@keyframes resume-in {
+  from { opacity: 0; transform: translate(-50%, calc(-100% - 2px)); }
+  to { opacity: 1; transform: translate(-50%, calc(-100% - 8px)); }
+}
+.resume-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 7px 3px 3px; border: none; border-radius: 999px;
+  background: transparent; cursor: pointer;
+  color: #9ec5ff; font-family: inherit; font-size: 12px;
+}
+.resume-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 17px; height: 17px; border-radius: 50%;
+  font-size: 11px; line-height: 1;
+  color: #cfe4ff;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.resume-btn:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: #fff; }
+.resume-btn:hover .resume-ico { background: color-mix(in srgb, var(--accent) 45%, transparent); color: #fff; }
+/* 气泡内的关闭：与继续按钮同属一枚胶囊，不再是外面单飞的圆钮 */
+.queue-hint-x {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; margin-left: 1px;
+  border: none; border-radius: 50%;
+  background: transparent; color: #7d8ea8;
+  font-size: 10px; line-height: 1; cursor: pointer;
+}
+.queue-hint-x:hover { background: rgba(229, 72, 77, 0.22); color: #ffd7d7; }
 </style>

@@ -15,36 +15,55 @@ const DOCK = "../src/components/workbench/FloatingDock.vue";
 const SITE = "../src/components/webchat/SiteManager.vue";
 
 describe("开发者终端输入栏 · 常驻决策项", () => {
-  it("🐑/💰 线路切换在 composer 里，儿童/开发者模式切换在下方气泡坞（不依赖收缩档位）", () => {
+  it("🐑/💰 线路为单切换按钮：点一下弹确认框再切，确认切 API 走 activatePrivateProvider", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
     expect(barLeft).toContain("🐑");
     expect(barLeft).toContain("toggleRoute");
+    // 旧的「双图标直选」已收成单切换，不再有 setRouteFree / setRouteApi
+    expect(src).not.toContain("setRouteFree");
+    expect(src).not.toContain("setRouteApi");
     // 模式切换已下沉到气泡坞常驻（不再挤占输入框上方空间）
     expect(src).not.toContain('<ModeSwitch variant="single"');
     const dock = read(DOCK);
     expect(dock).toContain('<ModeSwitch class="dock-seg" variant="single" />');
     expect(dock).not.toMatch(/<ModeSwitch[^>]*v-if="fitLevel/);
-    // 线路切换的实现要在同一个文件里，且点之前先拦「任务执行中」
+    // 单切换按钮：点一下先弹 security.request 确认框，确认后切 API 走 activatePrivateProvider
     expect(src).toContain("async function toggleRoute()");
-    expect(src).toMatch(/toggleRoute[\s\S]{0,400}?dev\.setRoute/);
+    expect(src).toMatch(/toggleRoute[\s\S]{0,600}?security\.request/);
+    expect(src).toContain("async function enableApiRoute()");
+    expect(src).toMatch(/enableApiRoute[\s\S]{0,400}?activatePrivateProvider/);
   });
 
-  it("线路 chip 只留图标（🐑 / 💰），状态文案进悬停提示", () => {
+  it("线路按钮：单切换图标，🐑/💰 随 dev.onFreePool 切换，状态文案进悬停提示", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
+    // 一枚切换 chip 同时承载两个图标（按模式渲染）
+    expect(barLeft).toContain("🐑");
+    expect(barLeft).toContain("💰");
+    expect(barLeft).toContain('class="pill route-chip"');
     expect(barLeft).toMatch(/dev\.onFreePool \? "🐑" : "💰"/);
+    expect(barLeft).toMatch(/dev\.onFreePool \? 'free' : 'api'/);
     expect(barLeft).not.toContain("我的API");
-    expect(barLeft).not.toContain("🐑 免费");
-    // 悬停提示保留且说明配置去向
-    expect(barLeft).toContain("模型与 API");
+    // 悬停提示保留且说明两个方向
+    expect(barLeft).toContain("薅羊毛");
+    expect(barLeft).toContain("API 通道");
   });
 
-  it("未配置我的 API 时点击线路 chip 直达全局设置「模型与 API」分页", () => {
+  it("确认切 API 未配置时自动跳设置页填 Key（不再只 toast）", () => {
     const src = read(DEV);
-    expect(src).toMatch(/toggleRoute[\s\S]{0,700}?router\.push\(\{ path: "\/settings" \}\)/);
+    expect(src).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings"\)/);
     // 模型源已迁到扩展中心，不再用 gateway-sources 深链打开保险箱
     expect(src).not.toContain('panel: "gateway-sources"');
+  });
+
+  it("「继续上次任务」气泡带 ✕：按任务 id 记忆关闭，任务本身保留", () => {
+    const src = read(DEV);
+    expect(src).toContain("queue-hint-x");
+    expect(src).toContain("resumeDismissedFor");
+    // 关闭只记住当前任务 id，不删任务；换新中断任务会重新出现
+    expect(src).toMatch(/resumeDismissedFor = queue\.resumable\?\.id/);
+    expect(src).toMatch(/resumeDismissedFor\.value !== t\.id/);
   });
 
   it("⚔️ 圆桌辩论入口常驻 composer：调用 agent.toggleDebate，状态看 debateUiOn", () => {

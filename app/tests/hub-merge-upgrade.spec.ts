@@ -39,13 +39,80 @@ describe("扩展中心 Tab 合并（发现+热榜 / 算力+巡航）", () => {
     expect(rankAt).toBeGreaterThan(discoverAt);
     expect(rankAt).toBeLessThan(discoverEnd);
     const modelsAt = src.indexOf('v-show="activeTab === \'models\'"');
-    const cruiseAt = src.indexOf("<CruiseConsole />");
+    const cruiseAt = src.indexOf("<CruiseConsole");
     const mcpAt = src.indexOf('v-show="activeTab === \'mcp\'"');
     expect(cruiseAt).toBeGreaterThan(modelsAt);
     expect(cruiseAt).toBeLessThan(mcpAt);
     // 独立区块已删：不允许再出现 rank / cruise 的 v-show 区块
     expect(src).not.toContain('v-show="activeTab === \'rank\'"');
     expect(src).not.toContain('v-show="activeTab === \'cruise\'"');
+  });
+});
+
+// V8.4.46 两页分工：算力调度 = 免费池运行态（健康/水位/切换），Token 福利 = 免费池补给（领取/核实/雷达）。
+// 两边都必须服务于网关免费池，但同一件事只能有一个入口 —— 契约一旦回退就立刻红。
+describe("Token 福利 / 算力调度 分工（免费池补给 vs 运行态）", () => {
+  const CRUISE = "../src/components/hub/CruiseConsole.vue";
+
+  it("算力调度保留节点健康与额度水位，领取下拉收口到 Token 福利", () => {
+    const hub = read(HUB);
+    expect(hub).toContain("ProviderPoolBlock");
+    expect(hub).toContain("今日额度");
+    const cruise = read(CRUISE);
+    expect(cruise).not.toContain("一键自动领取");
+    expect(cruise).toContain("emit('open-welfare')");
+    expect(hub).toContain('@open-welfare="switchTab(\'token\')"');
+  });
+
+  it("Token 福利只做免费池补给：保留个人福利金，水位/今日额度不再重复", () => {
+    const tw = read(WELFARE_PANEL);
+    expect(tw).toContain("个人福利金");
+    expect(tw).toContain("见【算力调度】页");
+    expect(tw).not.toContain("免费池节点水位");
+    expect(tw).not.toContain("平台今日赠送额度");
+  });
+});
+
+// 🧪 免费池自检按钮：内部开发用，正式包必须自动隐藏（import.meta.env.DEV），
+// 且后端一定是真打本地网关 model=auto（不是假成功）。
+describe("免费池自检按钮（仅开发构建）", () => {
+  it("前端按钮由 import.meta.env.DEV 控制，正式包不渲染", () => {
+    const hub = read(HUB);
+    expect(hub).toContain("const DEV_ONLY = import.meta.env.DEV");
+    expect(hub).toContain('v-if="DEV_ONLY"');
+    expect(hub).toContain("免费池测试");
+    expect(hub).toContain("api.freePoolSelftest()");
+  });
+
+  it("后端 free_pool_selftest 已注册，真实请求本地网关 model=auto", () => {
+    const gw = read("../src-tauri/src/commands/gateway.rs");
+    expect(gw).toContain("pub async fn free_pool_selftest");
+    expect(gw).toContain('"model": "auto"');
+    expect(gw).toContain("/v1/chat/completions");
+    expect(read(LIB_RS)).toContain("commands::gateway::free_pool_selftest");
+  });
+});
+
+// 2026-11-23：Gitee 匿名搜索 403 → 设置项补 Token；终端 🐑/💰 改为双图标直选线路。
+describe("技能搜索源设置 + 终端线路双图标", () => {
+  it("设置项：BuildPanel 有 Gitee Token 输入/保存，后端带 access_token 搜索", () => {
+    const bp = read("../src/components/settings/BuildPanel.vue");
+    expect(bp).toContain("技能搜索源 · Gitee Token");
+    expect(bp).toContain("api.setGiteeSearchToken");
+    expect(read(LIB_RS)).toContain("skills::set_gitee_search_token");
+    const skills = read(SKILLS_RS);
+    expect(skills).toContain("pub fn gitee_search_token()");
+    expect(skills).toContain("&access_token=");
+    expect(skills).toContain("search_sources.json");
+  });
+
+  it("终端 🐑/💰 为单切换按钮：点一下弹确认框，确认切 API 未配置则跳设置页", () => {
+    const dev = read("../src/components/dev/DevTerminal.vue");
+    expect(dev).toContain("toggleRoute");
+    expect(dev).toContain("enableApiRoute");
+    expect(dev).toContain("activatePrivateProvider");
+    expect(dev).toContain("已开启 API 通道");
+    expect(dev).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings"\)/);
   });
 });
 
