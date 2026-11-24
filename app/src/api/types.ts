@@ -14,6 +14,14 @@ export interface McpToolInfo {
   serverName: string;
 }
 
+/** 托盘任务最近完成记录（后端 tray_idle.rs / FinishedTask） */
+export interface TrayFinishedTask {
+  label: string;
+  ok: boolean;
+  /** Unix 毫秒 */
+  atMs: number;
+}
+
 /** 托盘挂机状态机快照（后端 tray_idle.rs / TraySnapshot） */
 export interface TraySnapshot {
   phase: "idle" | "queued" | "running";
@@ -21,6 +29,7 @@ export interface TraySnapshot {
   running: number;
   label: string | null;
   finished: number;
+  recent: TrayFinishedTask[];
 }
 
 
@@ -128,6 +137,8 @@ export interface BrainConfig {
   manualApiMode?: boolean;
   /** 当前激活 Provider 的上游协议 */
   apiKind?: "openai" | "anthropic";
+  /** 调试开关「随机池」：开启后免费网关 auto 调度把 28 个免费模型随机打散，避免集中 429 */
+  freePoolShuffle?: boolean;
 }
 
 /** 审查员回传结果：usedBrain=false 时前端降级为普通重试 */
@@ -1175,6 +1186,39 @@ export interface PluginProbeCheck {
   detail: string;
 }
 
+/** V9.1 内置连接器表单字段 */
+export interface ConnectorField {
+  key: string;
+  label: string;
+  placeholder: string;
+  secret: boolean;
+  required: boolean;
+}
+
+/** V9.1 内置连接器预设（GitHub / S3 兼容对象存储） */
+export interface ConnectorPreset {
+  id: string;
+  name: string;
+  icon: string;
+  summary: string;
+  /** 保存凭据后生成的插件 id（主脑按它调用） */
+  pluginId: string;
+  fields: ConnectorField[];
+  actions: string[];
+  homepage: string;
+}
+
+/** V9.1 连接器接入状态 */
+export interface ConnectorStatus {
+  id: string;
+  name: string;
+  pluginId: string;
+  installed: boolean;
+  enabled: boolean;
+  hasCredential: boolean;
+  version: string;
+}
+
 /** G13 插件冒烟自检结论：ok=可用 / needs_fix=待修 / unknown=找不到 */
 export interface PluginProbeInfo {
   id: string;
@@ -1341,6 +1385,21 @@ export interface ProviderProbeResult {
   latencyMs: number;
   status: number | null;
   error: string | null;
+}
+
+/** 🧪 免费池端到端自检结果（开发期内部按钮，走本地网关 model=auto） */
+export interface FreePoolSelftestResult {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  /** 真实应答模型（空 = 未拿到） */
+  model: string;
+  /** 回复片段（空 = 未拿到） */
+  content: string;
+  /** usage.total_tokens */
+  tokens: number;
+  /** 失败时的网关原话（429 额度闸 / 502 上游失败 / 全池熔断等） */
+  error: string;
 }
 
 /** V8.1 我的模型源：单个模型（OpenAI 兼容 chat/completions） */

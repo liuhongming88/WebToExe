@@ -231,6 +231,10 @@ pub struct BrainConfig {
     /// 当前激活 Provider 的上游协议（openai / anthropic），由 apply_active_provider 同步
     #[serde(default = "default_api_kind")]
     pub api_kind: String,
+    /// 调试开关「随机池」：开启后免费网关 auto 调度不再按健康度择优，而是把 28 个免费模型
+    /// 随机打散均匀使用，避免少数高分模型被集中打到 429。仅对本机内置网关 + auto/fast 生效。
+    #[serde(default)]
+    pub free_pool_shuffle: bool,
 }
 
 fn default_timeout_ms() -> u64 {
@@ -257,6 +261,7 @@ impl Default for BrainConfig {
             active_provider_id: String::new(),
             manual_api_mode: false,
             api_kind: default_api_kind(),
+            free_pool_shuffle: false,
         }
     }
 }
@@ -1799,6 +1804,12 @@ async fn chat_stream_once(
         body["wte_tier"] = serde_json::json!(t);
         diag(&format!("[brain] 请求携带难度档位 wte_tier={t}"));
     }
+    // —— 调试开关「随机池」：免费池 28 个模型随机打散均匀使用，避免健康度集中的少数高分模型被 429 ——
+    // 复用 should_send_tier 的门槛（仅本机内置网关 + auto/fast + OpenAI 兼容），外部网关不认该字段，零污染。
+    if cfg.free_pool_shuffle && should_send_tier(cfg, anthropic) {
+        body["wte_shuffle"] = serde_json::json!(true);
+        diag("[brain] 调试随机池已开启：免费模型将随机打散调度");
+    }
     let key = if anthropic {
         cfg.api_key.trim().to_string()
     } else {
@@ -2361,6 +2372,7 @@ pub async fn generate_code(
         providers: Vec::new(),
         active_provider_id: String::new(),
         manual_api_mode: false,
+        free_pool_shuffle: false,
     };
     let text = match chat(&api_cfg, system, req, 8000).await {
         Ok(t) => t,
@@ -2468,6 +2480,7 @@ pub async fn refine_code(raw: &str, _language: Option<&str>) -> RefineOutcome {
         providers: Vec::new(),
         active_provider_id: String::new(),
         manual_api_mode: false,
+        free_pool_shuffle: false,
     };
     let user = format!(
         "以下是网页抓取的碎片代码（可能截断/未闭合/含多余 markdown 标记）：\n\n{}",
@@ -4218,6 +4231,7 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
                 providers: Vec::new(),
                 active_provider_id: String::new(),
                 manual_api_mode: false,
+                free_pool_shuffle: false,
             },
         ));
     }
@@ -8141,6 +8155,7 @@ int add(int a, int b){ return a + b; }
             providers: Vec::new(),
             active_provider_id: String::new(),
             manual_api_mode: false,
+            free_pool_shuffle: false,
         };
         let text = match chat(
             &cfg,

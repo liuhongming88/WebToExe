@@ -128,6 +128,7 @@ const cfg = reactive<BrainConfig>({
   activeProviderId: "",
   manualApiMode: false,
   apiKind: "openai",
+  freePoolShuffle: false,
 });
 
 /** 一个 API 通道（可多个，与预置平台并列） */
@@ -385,6 +386,19 @@ async function persist(apiMode: boolean) {
   }
 }
 
+/** 免费池「随机池」开关：只落盘该标记，不触发模式切换 / 不覆盖其他字段 */
+async function saveShuffleOnly() {
+  saving.value = true;
+  try {
+    const saved = await api.saveBrainConfig({ ...cfg, freePoolShuffle: cfg.freePoolShuffle });
+    Object.assign(cfg, saved);
+  } catch (e) {
+    msg.value = `随机池开关保存失败：${errMsg(e)}`;
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function toggleMode() {
   if (saving.value) return;
   if (mode.value === "free") {
@@ -494,6 +508,7 @@ onMounted(async () => {
     const loaded = await api.getBrainConfig();
     Object.assign(cfg, loaded);
     autoSelect.value = loaded.activeProviderId === "auto";
+    cfg.freePoolShuffle = loaded.freePoolShuffle ?? false;
     emit("update:mode", loaded.manualApiMode ? "api" : "free");
     const norm = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
     const seenPreset = new Set<string>();
@@ -545,7 +560,17 @@ defineExpose({ toggleMode, goWelfare });
       <div class="mg-free">
         <div class="mg-card">
           <div class="mg-card-head">
-            <span class="mg-card-title">免费模型池</span>
+            <div class="mg-head-left">
+              <span class="mg-card-title">免费模型池</span>
+              <label
+                class="mg-shuffle"
+                :class="{ on: cfg.freePoolShuffle }"
+                title="调试开关：开启后 28 个免费模型随机打散均匀使用，避免健康度集中的少数模型被 429"
+              >
+                <input v-model="cfg.freePoolShuffle" type="checkbox" @change="saveShuffleOnly()" />
+                <b>调试·随机池</b>
+              </label>
+            </div>
             <button class="mg-link" :disabled="health.loading" @click="health.refresh()">
               {{ health.loading ? "刷新中…" : "刷新" }}
             </button>
@@ -791,7 +816,18 @@ defineExpose({ toggleMode, goWelfare });
   background: var(--bg-panel);
 }
 .mg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mg-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .mg-card-title { font-size: 13px; font-weight: 700; color: var(--text-main); }
+.mg-shuffle {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border: 1px solid var(--border-color); border-radius: 999px;
+  font-size: 11px; color: var(--text-muted); cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  user-select: none;
+}
+.mg-shuffle input { display: none; }
+.mg-shuffle b { font-weight: 600; white-space: nowrap; }
+.mg-shuffle.on { color: #2563eb; border-color: #2563eb; background: rgba(37, 99, 235, 0.1); }
 .mg-level { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 1px 8px; }
 .mg-stat { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .mg-stat b { font-size: 22px; color: var(--accent); }
