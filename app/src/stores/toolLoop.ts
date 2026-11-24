@@ -11,6 +11,7 @@ import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
 import type { MemoryGateResult } from "../utils/memoryGate";
+import { digestSession } from "../utils/sessionDigest";
 // L6 多智能体编排：角色类型（type-only，编译期擦除，无运行时循环依赖）
 import type { AgentRole, RoleOutcome } from "../utils/managerAgent";
 import {
@@ -468,6 +469,22 @@ function recordLoopMemory(opts: ModelToolLoopOptions, result: ModelToolLoopResul
         project: opts.root,
         outcome: "succeeded",
       });
+      // 结论蒸馏：把本轮「已经定下来的口径」沉淀成跨会话结论（纯规则、零模型调用）。
+      // 任何异常都吞掉 —— 蒸馏失败只丢一条记忆，绝不拖垮任务收尾。
+      try {
+        const conclusions = digestSession({
+          user: opts.user,
+          content: result.content,
+          ok: true,
+          project: opts.root,
+          existing: store.events.filter((e) => e.kind === "conclusion"),
+        });
+        for (const c of conclusions) {
+          store.appendConclusion({ text: c.text, key: c.key, project: opts.root });
+        }
+      } catch {
+        /* 蒸馏失败不影响主流程 */
+      }
       return;
     }
     if (
@@ -796,10 +813,22 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         messages.push({ role: "user", content: PLAN_READY_NUDGE });
         continue;
       }
-      // 计划状态机 · 未完成步骤时不许提前 final：推模型继续做剩余步骤
-      if (curPlan && curPlan.steps.length && !isPlanSettled(curPlan) && planNudges < 3) {
-        const pend = curPlan.steps.filter((s) => s.status === "pending" || s.status === "doing");
+      // 计划状态机 · 未完成步骤时不许提前 final；预算耗尽后返回诚实失败。
+      if (curPlan && curPlan.steps.length && !isPlanSettled(curPlan)) {
+        const pend = curPlan.steps.filter((s) => s.status !== "done" && s.status !== "skipped");
         if (pend.length) {
+          if (planNudges >= 3) {
+            return done({
+              ok: false,
+              stopReason: "plan_failed",
+              content:
+                `【计划未完成】自动推进 ${planNudges} 次后仍有 ${pend.length} 步未结束：` +
+                `${pend.map((s) => `${s.id}·${s.title}（${s.status}）`).join("；")}。`,
+              model,
+              steps,
+              messages,
+            });
+          }
           planNudges++;
           traceEvent("plan", false, "plan_unsettled_final", { turn, pending: pend.map((s) => s.id) });
           messages.push({
@@ -808,6 +837,29 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
               `【计划未完成】还有 ${pend.length} 步没有结束：` +
               `${pend.map((s) => `${s.id}·${s.title}`).join("；")}。` +
               "请继续执行这些步骤，完成后把 ```plan 里对应 status 改为 done，再输出最终结果。",
+          });
+          continue;
+        }
+      }
+      // 普通文本 final 同样必须通过逐项验收，不能绕过 finish 门禁。
+      if (curPlan?.acceptance?.length) {
+        const unmet = curPlan.acceptance.filter((a) => a.met !== true).map((a) => a.text);
+        if (unmet.length) {
+          if (acceptNudges >= 2) {
+            return done({
+              ok: false,
+              stopReason: "plan_failed",
+              content: `【验收未通过】自动复验 ${acceptNudges} 次后仍有 ${unmet.length} 项未满足：${unmet.join("；")}。`,
+              model,
+              steps,
+              messages,
+            });
+          }
+          acceptNudges++;
+          traceEvent("plan", false, "acceptance_unconfirmed_final", { turn, unmet });
+          messages.push({
+            role: "user",
+            content: `【验收未通过】仍有 ${unmet.length} 项未满足：${unmet.join("；")}。请继续执行并修复，全部验收通过后才能输出最终结果。`,
           });
           continue;
         }
@@ -998,14 +1050,23 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           break;
         }
         // 计划驱动执行：模型自己播种的计划还有未结束步骤时，不允许直接 finish。
-        // 这是「计划只写在日志里、执行却随心所欲」的根治：最多推进 2 次，
-        // 仍不收敛就带警告放行（计划是辅助，不能反而卡死真实任务）。
+        // 自动推进预算耗尽后必须诚实失败，不能把未执行步骤包装成成功。
         const planned = tracker.current;
-        if (planned && planned.steps.length && !isPlanSettled(planned) && planNudges < 2) {
-          const pending = planned.steps.filter(
-            (s) => s.status !== "done" && s.status !== "skipped" && s.status !== "blocked",
-          );
+        if (planned && planned.steps.length && !isPlanSettled(planned)) {
+          const pending = planned.steps.filter((s) => s.status !== "done" && s.status !== "skipped");
           if (pending.length) {
+            if (planNudges >= 2) {
+              return done({
+                ok: false,
+                stopReason: "plan_failed",
+                content:
+                  `【计划未完成】自动推进 ${planNudges} 次后仍有 ${pending.length} 步未结束：` +
+                  `${pending.map((s) => `${s.id}·${s.title}（${s.status}）`).join("；")}。`,
+                model,
+                steps,
+                messages,
+              });
+            }
             planNudges++;
             traceEvent("plan", false, "plan_unsettled_finish", {
               pending: pending.map((s) => s.id),
@@ -1020,24 +1081,31 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             break;
           }
         }
-        // 需求完成级 · 验收逐条核对：模型声明了 acceptance 但未全部 met:true 时，打回要求逐条标注
-        // （最多 2 次，防死循环）；仍不确认 → 记缺口放行（验收是辅助，不硬卡真实任务）。
-        if (
-          planned?.acceptance?.length &&
-          planned.acceptance.some((a) => a.met !== true) &&
-          acceptNudges < 2
-        ) {
+        // 需求完成级 · 验收逐条核对：未满足项先回灌修复，预算耗尽后诚实失败。
+        if (planned?.acceptance?.length) {
           const unmet = planned.acceptance.filter((a) => a.met !== true).map((a) => a.text);
-          acceptNudges++;
-          traceEvent("plan", false, "acceptance_unconfirmed_finish", { unmet });
-          messages.push({
-            role: "user",
-            content:
-              `【验收未确认】你已声明验收标准，请在 \`\`\`plan 的 acceptance 里逐条标注 met：` +
-              `已满足标 {\"text\":\"…\",\"met\":true}，未满足标 {\"text\":\"…\",\"met\":false}（未满足须继续修）。` +
-              `当前未确认：${unmet.join("；")}。全部 met:true 才能 finish。`,
-          });
-          break;
+          if (unmet.length) {
+            if (acceptNudges >= 2) {
+              return done({
+                ok: false,
+                stopReason: "plan_failed",
+                content: `【验收未通过】自动复验 ${acceptNudges} 次后仍有 ${unmet.length} 项未满足：${unmet.join("；")}。`,
+                model,
+                steps,
+                messages,
+              });
+            }
+            acceptNudges++;
+            traceEvent("plan", false, "acceptance_unconfirmed_finish", { unmet });
+            messages.push({
+              role: "user",
+              content:
+                `【验收未确认】你已声明验收标准，请在 \`\`\`plan 的 acceptance 里逐条标注 met：` +
+                `已满足标 {\"text\":\"…\",\"met\":true}，未满足标 {\"text\":\"…\",\"met\":false}（未满足须继续修）。` +
+                `当前未确认：${unmet.join("；")}。全部 met:true 才能 finish。`,
+            });
+            break;
+          }
         }
         // 自我反思（只在多步计划收尾时触发一次）：核对用户最初需求是否真完成，遗漏则补回 Plan
         if (!reflected && planned && planned.steps.length >= 2) {

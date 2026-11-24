@@ -73,11 +73,18 @@ describe("checkAcceptance · 逐条核对", () => {
     expect(rep.results[0].evidence).toContain("未找到计分");
   });
 
-  it("源码含计分实现 → 通过", () => {
+  it("源码含计分实现（更新 + 可见展示）→ 通过", () => {
     const rep = checkAcceptance([base("score")], {
-      code: "int score = 0; score += 10;",
+      code: 'int score = 0; score += 10; std::cout << "得分" << score;',
     });
     expect(rep.ok).toBe(true);
+  });
+
+  it("只更新不展示 / 只展示不更新 → 均不通过", () => {
+    expect(checkAcceptance([base("score")], { code: "int score = 0; score += 10;" }).ok).toBe(false);
+    expect(checkAcceptance([base("score")], { code: "let score = 0; el.textContent = score;" }).ok).toBe(
+      false,
+    );
   });
 
   it("键盘检查命中 GetAsyncKeyState / keydown", () => {

@@ -658,7 +658,11 @@ describe("计划驱动执行", () => {
       language: "cpp",
       chat,
     });
-    expect(r.ok).toBe(true);
+    // 语义变更（并行会话）：自动推进预算耗尽后不再「带警告放行」，而是诚实失败。
+    // 未执行的步骤绝不能包装成成功——与 L6 验收反推同一口径。
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("plan_failed");
+    expect(r.content).toContain("永远做不完");
     const nudges = r.messages.filter((m) => String(m.content).includes("【计划未完成】"));
     expect(nudges).toHaveLength(2);
   });

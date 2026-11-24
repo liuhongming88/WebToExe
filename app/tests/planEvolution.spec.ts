@@ -238,10 +238,10 @@ describe("planEvolution · 渲染", () => {
     expect(planToSummary(p)).toBe("s1:done s2:doing");
   });
 
-  it("isPlanSettled：只要没 doing/pending 就算结束", () => {
+  it("isPlanSettled：只有 done/skipped 才算结束（blocked 是未完成，不许放行）", () => {
     expect(isPlanSettled({ version: 1, taskSpecId: null, steps: [{ id: "s1", title: "a", status: "done" }, { id: "s2", title: "b", status: "skipped" }] })).toBe(true);
     expect(isPlanSettled({ version: 1, taskSpecId: null, steps: [{ id: "s1", title: "a", status: "doing" }] })).toBe(false);
-    expect(isPlanSettled({ version: 1, taskSpecId: null, steps: [{ id: "s1", title: "a", status: "blocked" }] })).toBe(true);
+    expect(isPlanSettled({ version: 1, taskSpecId: null, steps: [{ id: "s1", title: "a", status: "blocked" }] })).toBe(false);
   });
 });
 

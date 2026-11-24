@@ -27,6 +27,7 @@ import {
 } from "../utils/memoryGate";
 import { useLogStore } from "./log";
 import { FACT_TS_SUFFIX, governProjectFacts } from "../utils/projectFacts";
+import { sameTopic } from "../utils/sessionDigest";
 
 /** Prompt 里最多携带的环境经验 / 踩坑条数（防止记忆库变大后撑爆 Token） */
 const PROMPT_ENV_LIMIT = 12;
@@ -196,6 +197,39 @@ export const useMemoryStore = defineStore("memory", {
         ref: opts.ref,
       });
       persistMemoryEvents(this.events);
+    },
+
+    /**
+     * 沉淀一条「结论」：跨会话直接沿用的已确认判断（Honcho conclusions 的本地化实现）。
+     * 三种结果：added 新增 / dup 同一件事已记过 / superseded 口径变更（新结论取代旧结论）。
+     * 只写本地事件日志，不调后端 —— 失败绝不阻断主流程。
+     */
+    appendConclusion(item: {
+      text: string;
+      key: string;
+      project?: string;
+    }): "added" | "dup" | "superseded" {
+      const text = String(item.text ?? "").trim();
+      const key = String(item.key ?? "").trim();
+      if (!text || !key) return "dup";
+      const norm = (p?: string) => String(p ?? "").trim().replace(/\\/g, "/").toLowerCase();
+      const scope = this.events.filter(
+        (e) => e.kind === "conclusion" && norm(e.project) === norm(item.project),
+      );
+      // 同一件事的等价表述不再重复沉淀（否则每次开会话都多一条同义结论）
+      if (scope.some((e) => sameTopic(e.text, text))) return "dup";
+      // 同一主语、不同内容 → 口径变更：新结论取代旧结论，召回时旧的自动失效
+      const old = scope.find((e) => e.key && e.key === key);
+      this.events = appendMemoryEvent(this.events, {
+        kind: "conclusion",
+        text,
+        project: item.project,
+        outcome: "unknown",
+        key,
+        supersedes: old?.id,
+      });
+      persistMemoryEvents(this.events);
+      return old ? "superseded" : "added";
     },
 
     /**

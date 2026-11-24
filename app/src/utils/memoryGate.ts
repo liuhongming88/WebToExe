@@ -7,7 +7,14 @@
 // 命中策略：关键词 + BM25-lite（无需向量库、零模型调用、确定性可单测）。
 // 门禁铁律：**只告警不阻断**——检索失败或没有命中都不能影响主任务执行。
 
-export type MemoryEventKind = "issue" | "attempt" | "fix" | "decision" | "note";
+export type MemoryEventKind =
+  | "issue"
+  | "attempt"
+  | "fix"
+  | "decision"
+  | "note"
+  /** 「已经定下来的判断」：由 sessionDigest 蒸馏产出，跨会话直接沿用（Honcho conclusions 的本地化） */
+  | "conclusion";
 export type MemoryEventOutcome = "failed" | "succeeded" | "unknown";
 
 export interface MemoryEvent {
@@ -20,6 +27,10 @@ export interface MemoryEvent {
   outcome?: MemoryEventOutcome;
   /** 关联事件 id（如 fix 指向它修好的 issue） */
   ref?: string;
+  /** 结论主语（仅 conclusion 用）：同一 key 的新结论会取代旧结论 */
+  key?: string;
+  /** 被本事件取代的旧事件 id（仅 conclusion 用）；被取代的事件不再参与召回 */
+  supersedes?: string;
   /** 毫秒时间戳 */
   ts: number;
 }
@@ -32,6 +43,8 @@ const KIND_WEIGHT: Record<MemoryEventKind, number> = {
   // 失败与修复权重最高：门禁最需要拦住「重复上次失败」
   issue: 1.2,
   fix: 1.15,
+  // 结论是「已确认口径」，命中后应当优先被模型看到，权重与 issue 持平
+  conclusion: 1.2,
   decision: 1.05,
   attempt: 0.9,
   note: 0.7,
@@ -39,6 +52,7 @@ const KIND_WEIGHT: Record<MemoryEventKind, number> = {
 
 const KIND_LABEL: Record<MemoryEventKind, string> = {
   issue: "失败",
+  conclusion: "结论",
   attempt: "做法",
   fix: "修复",
   decision: "决策",
@@ -84,7 +98,8 @@ function isValidEvent(e: unknown): e is MemoryEvent {
       v.kind === "attempt" ||
       v.kind === "fix" ||
       v.kind === "decision" ||
-      v.kind === "note")
+      v.kind === "note" ||
+      v.kind === "conclusion")
   );
 }
 
@@ -110,6 +125,8 @@ export function appendMemoryEvent(
     project: normalizeProject(input.project) || undefined,
     outcome: input.outcome,
     ref: input.ref,
+    key: input.key?.trim() || undefined,
+    supersedes: input.supersedes,
     ts,
   };
   return [event, ...events].slice(0, EVENT_CAP);
@@ -215,8 +232,15 @@ export function rankMemoryEvents(
   const qTokens = [...new Set(tokenize(query))];
   if (!qTokens.length) return [];
 
+  // 被后口径取代的旧结论不再参与召回（否则新旧两版会同时注入，自相矛盾）
+  const superseded = new Set(
+    events.map((e) => e.supersedes).filter((id): id is string => typeof id === "string" && !!id),
+  );
   const scope = events.filter(
-    (e) => inScope(e, opts.project) && (!opts.kinds || opts.kinds.includes(e.kind)),
+    (e) =>
+      !superseded.has(e.id) &&
+      inScope(e, opts.project) &&
+      (!opts.kinds || opts.kinds.includes(e.kind)),
   );
   if (!scope.length) return [];
 
@@ -316,11 +340,18 @@ export function checkMemoryGate(
   const lines = [
     `【记忆门禁 · 执行前必读（命中 ${hits.length} 条历史经验，自动注入，不是用户新指令）】`,
   ];
+  // 结论优先：已确认口径直接沿用，别让模型重新"发明"一遍
+  for (const h of hits) {
+    const e = h.event;
+    if (e.kind !== "conclusion") continue;
+    lines.push(`- [结论] ${clip(e.text, 160)}${e.ts ? `（${formatDate(e.ts)}）` : ""}`);
+  }
   // 同一批命中里若既有失败又有修复，把修复附在第一条失败后面（照抄方向，别再试错）
   const fixHit = hits.find((h) => h.event.kind === "fix");
   let fixUsed = false;
   for (const h of hits) {
     const e = h.event;
+    if (e.kind === "conclusion") continue;
     const date = e.ts ? formatDate(e.ts) : "";
     lines.push(`- [${KIND_LABEL[e.kind]}] ${clip(e.text, 160)}${date ? `（${date}）` : ""}`);
     if (e.kind === "issue" && fixHit && !fixUsed) {
