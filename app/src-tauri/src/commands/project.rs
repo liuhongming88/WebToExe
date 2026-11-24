@@ -3856,6 +3856,64 @@ fn collect_top_dirs(files: &[SourceFile]) -> Vec<String> {
     set.into_iter().take(20).collect()
 }
 
+/// 轻量全量清单：只取 (相对路径, 字节数)，不读文件内容。
+/// 供 analyze_project / list_dir / grep 拿到**真实的全量文件集合**（1748 个而非 32 个），
+/// 内容由 read_file / read_project_files 按需直读，不再从「32 文件上下文预算」里筛。
+fn scan_project_file_list(root: &Path) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            !(e.file_type().is_dir() && is_noise_dir(&e.file_name().to_string_lossy()))
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        if out.len() >= MAX_STAT_FILES {
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(root)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let len = f.metadata().map(|m| m.len() as usize).unwrap_or(0);
+        out.push((rel, len));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// 与 [`collect_top_dirs`] 同口径，但入参是轻量清单的 (path, bytes)，避免为算目录再读全文。
+fn collect_top_dirs_from_list(entries: &[(String, usize)]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for (rel, _) in entries {
+        let p = rel.replace('\\', "/");
+        let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+        match segs.len() {
+            0 => {}
+            1 => {
+                set.insert("(根)".to_string());
+            }
+            _ => {
+                set.insert(format!("{}/{}", segs[0], segs[1]));
+            }
+        }
+    }
+    set.into_iter().take(20).collect()
+}
+
 /// 从单份源码里提取核心签名：class/struct 声明 + 函数定义行（不含控制流语句）。
 fn extract_signatures(code: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -3913,17 +3971,26 @@ fn extract_signatures(code: &str) -> Vec<String> {
 pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     let root = security::validate_project_root(&root)?;
     let scan_root = root.to_string_lossy().to_string();
-    // 规模统计走全量扫描（不套 32 预算）；签名展示仍取前 32 个文件，避免前端被 1700+ 文件卡死。
-    let stats = scan_all_source_files(&root);
-    let source_files = stats.len();
-    let total_bytes = stats.iter().map(|f| f.bytes).sum();
-    let top_dirs = collect_top_dirs(&stats);
-    let files = read_project_files_smart(&root)
+    // 全量轻量清单：list_dir / grep 据此看到 1700+ 真实文件（不再只见根目录 32 个辅助文件）。
+    // 签名只对前 300 个文件生成，避免全量签名拖垮前端；path / bytes 一律全量回传。
+    let entries = scan_project_file_list(&root);
+    let source_files = entries.len();
+    let total_bytes = entries.iter().map(|(_, b)| *b).sum();
+    let top_dirs = collect_top_dirs_from_list(&entries);
+    const SIGNATURE_LIMIT: usize = 300;
+    let files = entries
         .into_iter()
-        .map(|f| AnalyzedFile {
-            signatures: extract_signatures(&f.code),
-            path: f.path,
-            bytes: f.bytes,
+        .enumerate()
+        .map(|(i, (path, bytes))| AnalyzedFile {
+            signatures: if i < SIGNATURE_LIMIT {
+                std::fs::read_to_string(root.join(&path))
+                    .map(|c| extract_signatures(&c))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            path,
+            bytes,
         })
         .collect();
     Ok(AnalyzeResult { files, total_bytes, root: scan_root, source_files, top_dirs })
@@ -3990,44 +4057,49 @@ pub async fn audit_project_stats(root: String) -> Result<AuditStats, AppError> {
 #[tauri::command]
 pub async fn read_project_files(root: String, paths: Vec<String>) -> Result<SourceBundle, AppError> {
     let root = security::validate_project_root(&root)?;
-    let wanted: std::collections::BTreeSet<String> = paths
+    let wanted: Vec<String> = paths
         .into_iter()
         .map(|p| p.trim().replace('\\', "/").trim_start_matches("./").to_string())
-        .filter(|p| !p.is_empty() && !p.contains(".."))
+        .filter(|p| {
+            !p.is_empty()
+                && !p.contains("..")
+                && !p.starts_with('/')
+                && !(p.len() > 1 && p.as_bytes()[1] == b':')
+        })
         .collect();
-    let all = read_project_files_smart(&root);
     let mut files: Vec<SourceFile> = Vec::new();
     let mut total = 0usize;
     let mut truncated = false;
     let mut warnings: Vec<String> = Vec::new();
-    for mut f in all.into_iter().filter(|f| wanted.contains(&f.path)) {
+    // 按请求路径直接读盘：不再从「32 文件上下文预算」的集合里筛，
+    // 否则 app/src、app/src-tauri 下的文件永远读不到（模型会误判成「源码不在项目里」）。
+    for rel in wanted {
         if files.len() >= MAX_CONTEXT_FILES {
             truncated = true;
             break;
         }
-        // 1) 单文件 2MB 硬上限（大文件防爆：防止超大文件整体读入内存撑爆前端）
-        if f.code.len() > MAX_FILE_READ_BYTES {
-            let (c, _t) = truncate_code(&f.code, MAX_FILE_READ_BYTES);
-            f.code = c;
-            f.bytes = f.code.len();
-            truncated = true;
-            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", f.path));
-            log::warn!("read_project_files 单文件超 2MB 截断: {}", f.path);
+        let abs = root.join(&rel);
+        if !dunce::simplified(&abs).starts_with(dunce::simplified(&root)) {
+            warnings.push(format!("路径越界，已跳过 {}", rel));
+            continue;
         }
-        // 2) 跨文件累计预算（Prompt 膨胀防线）
+        let Ok(mut code) = std::fs::read_to_string(&abs) else {
+            warnings.push(format!("文件不可读 {}", rel));
+            continue;
+        };
+        if code.len() > MAX_FILE_READ_BYTES {
+            code = truncate_code(&code, MAX_FILE_READ_BYTES).0;
+            truncated = true;
+            warnings.push(format!("文件 {} 超过 2MB，已截断（防前端内存溢出）", rel));
+        }
         let remain = MAX_CONTEXT_BYTES.saturating_sub(total);
-        if f.code.len() > remain {
-            let (c, _t) = truncate_code(&f.code, remain);
-            f.code = c;
-            f.bytes = f.code.len();
+        if code.len() > remain {
+            code = truncate_code(&code, remain).0;
             truncated = true;
-            warnings.push(format!("文件 {} 超过上下文预算，已截断", f.path));
+            warnings.push(format!("文件 {} 超过上下文预算，已截断", rel));
         }
-        total += f.bytes;
-        files.push(f);
-        if truncated {
-            break;
-        }
+        total += code.len();
+        files.push(SourceFile { path: rel, bytes: code.len(), code });
     }
     Ok(SourceBundle {
         files,
@@ -4246,7 +4318,8 @@ pub async fn find_dir_by_name(name: String) -> Result<Vec<String>, AppError> {
 mod tests {
     use super::{
         braces_unbalanced, install_dir_reason, is_probe_source_ext, looks_like_full_project,
-        read_project_files, scan_all_source_files, truncate_code, MAX_CONTEXT_BYTES,
+        read_project_files, scan_all_source_files, scan_project_file_list, truncate_code,
+        MAX_CONTEXT_BYTES,
     };
 
     // ---- 全量统计：scan_all_source_files 不得被 32 文件上下文预算截断 ----
@@ -4266,6 +4339,24 @@ mod tests {
         assert!(
             scanned.iter().any(|f| f.path.starts_with("app/src/")),
             "必须扫到 app/src 下的 ts"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn scan_project_file_list_covers_app_subtree() {
+        let base = std::env::temp_dir().join(format!("wte_list_{}", std::process::id()));
+        let app_src = base.join("app").join("src");
+        std::fs::create_dir_all(&app_src).unwrap();
+        for i in 0..40 {
+            std::fs::write(app_src.join(format!("c{i}.ts")), "export {};\n").unwrap();
+        }
+        std::fs::write(base.join("README.md"), "# r\n").unwrap();
+        let list = scan_project_file_list(&base);
+        assert!(list.len() > 32, "全量清单应超过 32，实际 {}", list.len());
+        assert!(
+            list.iter().any(|(p, _)| p == "app/src/c0.ts"),
+            "必须包含 app/src 下的文件"
         );
         std::fs::remove_dir_all(&base).ok();
     }
