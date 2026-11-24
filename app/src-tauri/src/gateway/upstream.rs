@@ -4,7 +4,7 @@
 //! 不解析、不重编码、不落地缓冲，实现方案要求的「中间不缓冲、零延迟」。
 //! 只有 auto/fast 需要「试首字」判断，命中后才把「首块 + 剩余流」透传。
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -334,6 +334,17 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// 上游主机指纹（`scheme://host`，忽略路径/查询）。
+///
+/// 同一主机下的模型共用同一个匿名额度池：OVH 一个模型 429，其它 OVH 模型也一定 429。
+/// `stream_auto` 因此按主机整体跳过，避免把预算浪费在同一个被限流的上游上。
+pub fn endpoint_host_id(endpoint: &str) -> String {
+    let trimmed = endpoint.trim();
+    let after_scheme = trimmed.split("://").nth(1).unwrap_or(trimmed);
+    let host = after_scheme.split('/').next().unwrap_or(after_scheme);
+    host.split('?').next().unwrap_or(host).to_ascii_lowercase()
+}
+
 /// 厂商级预算键（同渠道各模型共用一个额度池）。
 fn entry_budget_key(entry: &ModelEntry) -> String {
     budget::budget_key(&entry.source, entry.channel_id.as_deref())
@@ -365,11 +376,6 @@ fn quota_v2_active() -> bool {
     quota_core::enabled() && quota_core::global().is_some()
 }
 
-/// 该模型条目是否属于「官方白嫖池」（无私有渠道 id）。
-fn entry_is_official_pool(entry: &ModelEntry) -> bool {
-    entry.channel_id.is_none()
-}
-
 /// 渠道额度 scope（与 `budget::budget_key` 同键，保证组与组之间不串味）。
 fn entry_quota_scope(entry: &ModelEntry) -> String {
     quota_core::provider_scope(&entry_budget_key(entry))
@@ -382,18 +388,17 @@ fn wanted_tokens(body: &Value) -> u64 {
 }
 
 /// 渠道额度闸：拿到预留才放行；拿不到就带理由跳过（绝不发上游请求）。
+///
+/// **设备父闸只在 router 记一次**：router 已按整次请求预留并在流结束时结算，
+/// 这里再 `counts_device=true` 会把同一请求记两遍（实测一次请求扣 2.9万+3万，
+/// 5 次就把每日 10 万额度打穿）。渠道层只守自己的 provider 子窗口。
 fn reserve_entry_quota(entry: &ModelEntry, body: &Value) -> Result<Option<Reservation>, String> {
     if !quota_v2_active() {
         return Ok(None);
     }
     let scope = entry_quota_scope(entry);
     let label = format!("{} 渠道水位", entry.id);
-    match quota_core::reserve_channel(
-        &scope,
-        &label,
-        wanted_tokens(body),
-        entry_is_official_pool(entry),
-    ) {
+    match quota_core::reserve_channel(&scope, &label, wanted_tokens(body), false) {
         Ok(r) => Ok(r),
         Err(e) => Err(e.message()),
     }
@@ -474,7 +479,7 @@ pub async fn stream_model(
         Err(e) => {
             let ms = t0.elapsed().as_millis() as u64;
             quota_core::release(ticket.take());
-            circuit.record_failure(&entry.id);
+            circuit.record_failure_with_status(&entry.id, e.status);
             health.note_failure(&entry.id, e.status, ms, &e.message);
             // V9.0 巡航：冷却类失败（402/429/5xx）记事件，供控制台展示
             if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
@@ -513,6 +518,43 @@ fn order_auto_candidates(
     });
 }
 
+/// 调试「随机池」开关：免费候选随机打散（均匀使用 28 模型，避免健康度集中的少数被打 429），
+/// 已授权付费渠道仍按 priority 排后（付费额度不参与随机）。
+fn shuffle_free_keep_private_priority(candidates: &mut [ModelEntry]) {
+    let mut free: Vec<ModelEntry> = candidates
+        .iter()
+        .filter(|m| m.channel_id.is_none())
+        .cloned()
+        .collect();
+    shuffle_slice(&mut free);
+    let mut private: Vec<ModelEntry> = candidates
+        .iter()
+        .filter(|m| m.channel_id.is_some())
+        .cloned()
+        .collect();
+    private.sort_by_key(|m| m.priority);
+    free.extend(private);
+    candidates.clone_from_slice(&free);
+}
+
+/// 零依赖 Fisher–Yates 洗牌（xorshift64* 伪随机；工程原则：不引入 rand 依赖）。
+/// 用系统纳秒做种子，同一毫秒内多次调用也可能得到不同顺序，满足「随便用」的分散诉求。
+fn shuffle_slice<T>(v: &mut [T]) {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let mut s = seed | 1; // 避免全 0 进入退化状态
+    for i in (1..v.len()).rev() {
+        // xorshift64*
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        let r = s.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        v.swap(i, (r as usize) % (i + 1));
+    }
+}
+
 /// auto/fast：候选链按【私有优先 + 健康度打分】排序后逐个试首字，命中后返回「首块 + 剩余流」透传。
 ///
 /// 调度（Rust 原生，取代外部 FreeLLMAPI）：
@@ -530,6 +572,26 @@ pub async fn stream_auto(
     health: &ProviderHealthPool,
     rate: &RateLedger,
     budget: &Arc<BudgetLedger>,
+) -> Result<Body, ChatFailure> {
+    stream_auto_with_deadline(body, fast, tier, circuit, health, rate, budget, None, false).await
+}
+
+/// 与 `stream_auto` 相同，但带调用方总预算（`deadline`）。
+///
+/// 意图兜底等「用户正在等回复」的链路必须能在预算内给出结论：
+/// - 预算耗尽立即停止尝试，返回明确失败（上层可重试或如实降级）；
+/// - 每次尝试的首字超时收敛到「剩余预算」，不会用 30s 首字超时把 15s 预算撑爆。
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_auto_with_deadline(
+    body: Value,
+    fast: bool,
+    tier: Option<ModelTier>,
+    circuit: &CircuitBreaker,
+    health: &ProviderHealthPool,
+    rate: &RateLedger,
+    budget: &Arc<BudgetLedger>,
+    deadline: Option<Instant>,
+    shuffle: bool,
 ) -> Result<Body, ChatFailure> {
     // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
     let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
@@ -564,10 +626,16 @@ pub async fn stream_auto(
         }
     }
     // 3) 免费池内部按健康度择优；已授权的私有渠道排在免费池之后，按 priority → 健康度。
-    let ranks = health.ranks();
-    order_auto_candidates(&mut candidates, &ranks);
-    // 3.5) L6 经济路由：难度档位偏好排在「红线 + 健康度」之后，只改尝试顺序不改候选集。
-    candidates = tier_preferred(candidates, tier);
+    //    调试「随机池」开关开启时跳过择优：免费候选随机打散，均匀使用 28 个模型避免集中 429；
+    //    已授权付费渠道仍按 priority 排后（付费额度不参与随机，绝不后台随机烧钱）。
+    if shuffle {
+        shuffle_free_keep_private_priority(&mut candidates);
+    } else {
+        let ranks = health.ranks();
+        order_auto_candidates(&mut candidates, &ranks);
+        // 3.5) L6 经济路由：难度档位偏好排在「红线 + 健康度」之后，只改尝试顺序不改候选集。
+        candidates = tier_preferred(candidates, tier);
+    }
 
     let base_attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
     let private_count = candidates.iter().filter(|m| m.channel_id.is_some()).count();
@@ -581,14 +649,32 @@ pub async fn stream_auto(
     let first_timeout = if fast { FAST_FIRST_TOKEN_TIMEOUT } else { FIRST_TOKEN_TIMEOUT };
     let mut last_err = ChatFailure::new("免费池暂无候选模型");
     let mut tried: Vec<String> = Vec::new();
+    // 本轮已被限流/连接失败的上游主机：同主机其它模型共用额度池，整组跳过，
+    // 把有限的预算留给真正不同的免费节点（kilo / pollinations / 发现池）。
+    let mut cooled_hosts: HashSet<String> = HashSet::new();
+    let mut budget_exhausted = false;
 
     // 两轮：①健康渠道优先（attempts 个）；②健康全灭时对降级渠道半开探测（≤2 个）。
-    for round in 0..2 {
+    'rounds: for round in 0..2 {
         let limit = if round == 0 { attempts } else { 2 };
         let mut attempted = 0usize;
         for entry in candidates.iter() {
             if attempted >= limit {
                 break;
+            }
+            // 调用方预算耗尽：立即收口，绝不继续拖时间
+            if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    budget_exhausted = true;
+                    break 'rounds;
+                }
+            }
+            let host = endpoint_host_id(&entry.endpoint);
+            if cooled_hosts.contains(&host) {
+                if round == 0 {
+                    tried.push(format!("{}[同源冷却]", entry.id));
+                }
+                continue;
             }
             if !circuit.allow(&entry.id) {
                 if round == 0 {
@@ -624,21 +710,53 @@ pub async fn stream_auto(
             }
             attempted += 1;
             let t0 = Instant::now();
-            let resp = match call_upstream(entry, body.clone()).await {
-                Ok(r) => r,
-                Err(e) => {
+            // 有预算时：按「还能试几个不同节点」切片，保证在一个慢模型上耗尽预算之前
+            // 先轮询到别的免费节点（429 的节点会立刻返回，几乎不消耗预算）。
+            // 无预算时保持原行为（单次尝试沿用首字超时 / 上游总超时）。
+            let attempt_budget = match deadline {
+                Some(dl) => {
+                    let left = dl.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        budget_exhausted = true;
+                        break 'rounds;
+                    }
+                    // 同源冷却的主机不再计入可试节点（它们会被整组跳过）
+                    let remaining_nodes = candidates
+                        .iter()
+                        .filter(|m| !cooled_hosts.contains(&endpoint_host_id(&m.endpoint)))
+                        .count()
+                        .max(1);
+                    let slots = remaining_nodes.min(3) as u32;
+                    (left / slots)
+                        .max(Duration::from_secs(4))
+                        .min(first_timeout)
+                        .min(left)
+                }
+                None => UPSTREAM_TIMEOUT,
+            };
+            // 本次预算 < 正常首字超时 → 是我们主动切片探测，不是上游真的挂了。
+            // 这种超时不能写 10 分钟熔断，否则一次运行就会把整池锁死。
+            let sliced_probe = attempt_budget < first_timeout;
+            let resp = match tokio::time::timeout(attempt_budget, call_upstream(entry, body.clone()))
+                .await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
                     quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
-                    circuit.record_failure(&entry.id);
+                    circuit.record_failure_with_status(&entry.id, e.status);
                     health.note_failure(&entry.id, e.status, ms, &e.message);
-                    // V9.0 巡航：冷却类失败记事件 + 统计；每跳过一个失败节点计一次切换
-                    if let crate::gateway::cruise::FailureKind::Cooldown { .. } =
-                        crate::gateway::cruise::classify(e.status, &e.message)
-                    {
+                    // 只有「账号级」失败才整组跳过同源主机：
+                    //   429 限流 / 402 欠费 / 5xx 服务端故障 → 同主机的兄弟模型大概率同样不可用；
+                    //   单模型超时 / 空响应 / 首块无正文 → 可能是重型模型慢，不能连累同源的轻量模型。
+                    let account_level = matches!(e.status, Some(429) | Some(402))
+                        || e.status.is_some_and(|s| s >= 500);
+                    if account_level {
+                        cooled_hosts.insert(host.clone());
                         let reason: String = e.message.chars().take(80).collect();
                         crate::gateway::cruise::note_cooled(
                             &entry.id,
-                            &format!("status={:?} {}", e.status, reason),
+                            &format!("status={:?} {}（同源整组跳过）", e.status, reason),
                         );
                     }
                     crate::gateway::cruise::note_switchover();
@@ -646,10 +764,26 @@ pub async fn stream_auto(
                     tried.push(entry.id.to_string());
                     continue;
                 }
+                Err(_) => {
+                    // 预算内的整次尝试超时（建连/响应头阶段挂住）
+                    quota_core::release(ticket.take());
+                    let ms = t0.elapsed().as_millis() as u64;
+                    if sliced_probe {
+                        health.note_probe_timeout(&entry.id, ms, "预算切片内未出首字（探测）");
+                    } else {
+                        circuit.record_failure(&entry.id);
+                        health.note_failure(&entry.id, None, ms, "上游响应超时");
+                    }
+                    crate::gateway::cruise::note_cooled(&entry.id, "上游响应超时");
+                    crate::gateway::cruise::note_switchover();
+                    last_err = ChatFailure::new(format!("{} 上游响应超时（>{:?}）", entry.id, attempt_budget));
+                    tried.push(entry.id.to_string());
+                    continue;
+                }
             };
             let mut stream = upstream_body(entry, resp).into_data_stream();
-            // 首字超时兜底：免费池偶尔会挂住
-            let first = match tokio::time::timeout(first_timeout, stream.next()).await {
+            // 首字超时兜底：免费池偶尔会挂住（同样收敛在剩余预算内）
+            let first = match tokio::time::timeout(attempt_budget, stream.next()).await {
                 Ok(Some(Ok(b))) => b,
                 Ok(Some(Err(e))) => {
                     quota_core::release(ticket.take());
@@ -672,10 +806,14 @@ pub async fn stream_auto(
                 Err(_) => {
                     quota_core::release(ticket.take());
                     let ms = t0.elapsed().as_millis() as u64;
-                    circuit.record_failure(&entry.id);
-                    health.note_failure(&entry.id, None, ms, "首字超时");
+                    if sliced_probe {
+                        health.note_probe_timeout(&entry.id, ms, "预算切片内首字超时（探测）");
+                    } else {
+                        circuit.record_failure(&entry.id);
+                        health.note_failure(&entry.id, None, ms, "首字超时");
+                    }
                     last_err =
-                        ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, first_timeout));
+                        ChatFailure::new(format!("{} 首字超时（>{:?}）", entry.id, attempt_budget));
                     tried.push(entry.id.to_string());
                     continue;
                 }
@@ -687,7 +825,8 @@ pub async fn stream_auto(
                 quota_core::release(ticket.take());
                 let ms = t0.elapsed().as_millis() as u64;
                 health.note_quota_error(&entry.id, ms, "响应体额度错误");
-                crate::gateway::cruise::note_cooled(&entry.id, "200 响应体额度错误");
+                cooled_hosts.insert(host.clone());
+                crate::gateway::cruise::note_cooled(&entry.id, "200 响应体额度错误（同源整组跳过）");
                 crate::gateway::cruise::note_switchover();
                 last_err = ChatFailure::new(format!("{} 响应体额度错误，已冷却 30 分钟", entry.id));
                 tried.push(entry.id.to_string());
@@ -727,6 +866,12 @@ pub async fn stream_auto(
         last_err.message
     );
     crate::gateway::cruise::note_exhausted(tried.len());
+    if budget_exhausted {
+        return Err(ChatFailure::new(
+            "免费池排队超时：本轮预算内未等到可用节点，已停止继续尝试（调用方可重试或切换通道）。"
+                .to_string(),
+        ));
+    }
     Err(ChatFailure::new(
         "免费算力巡航：当前免费节点均处于冷却/限流中，已自动切换重试；若持续失败，请到「扩展中心 · 巡航控制台」扫描新池子或绑定自有 Key。"
             .to_string(),
@@ -771,6 +916,24 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_host_groups_same_provider_models() {
+        // OVH 同主机多模型必须归为同一组，429 时整组跳过，不浪费预算。
+        assert_eq!(
+            endpoint_host_id("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions?a=1"),
+            endpoint_host_id("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions")
+        );
+        assert_ne!(
+            endpoint_host_id("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"),
+            endpoint_host_id("https://api.kilo.ai/api/gateway/chat/completions"),
+            "不同上游不能互相拖累"
+        );
+        assert_eq!(
+            endpoint_host_id("https://TEXT.Pollinations.ai/openai"),
+            "text.pollinations.ai"
+        );
+    }
+
+    #[test]
     fn paid_channels_require_explicit_authorization() {
         let candidates = vec![
             entry("ovh-free", None, 1),
@@ -782,6 +945,46 @@ mod tests {
 
         let all = selectable_candidates(candidates, true);
         assert_eq!(all.len(), 2, "显式授权后才允许使用付费渠道");
+    }
+
+    #[test]
+    fn shuffle_keeps_all_candidates_free_first_private_by_priority() {
+        let mut candidates = vec![
+            entry("free-a", None, 1),
+            entry("free-b", None, 1),
+            entry("free-c", None, 1),
+            entry("private-low", Some("p2"), 5),
+            entry("private-high", Some("p1"), 0),
+        ];
+        let mut before: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+        shuffle_free_keep_private_priority(&mut candidates);
+        let after: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+        // 候选不丢不增
+        before.sort();
+        let mut after_sorted = after.clone();
+        after_sorted.sort();
+        assert_eq!(after_sorted, before, "随机打散不得增删候选");
+        // 免费池在前、付费按 priority 排后（随机只作用于免费池）
+        let private_start = after
+            .iter()
+            .position(|id| id.starts_with("private"))
+            .expect("必须存在付费候选");
+        assert!(
+            after[..private_start].iter().all(|id| !id.starts_with("private")),
+            "免费候选必须排在付费之前"
+        );
+        assert_eq!(after[private_start], "private-high", "付费候选按 priority 升序排后");
+        assert_eq!(after[private_start + 1], "private-low");
+    }
+
+    #[test]
+    fn shuffle_slice_is_total_on_empty_and_singleton() {
+        let mut empty: Vec<u32> = vec![];
+        shuffle_slice(&mut empty);
+        assert!(empty.is_empty());
+        let mut one = vec![7u32];
+        shuffle_slice(&mut one);
+        assert_eq!(one, vec![7]);
     }
 
     /// 经济性实测报告（默认忽略，手动跑）：

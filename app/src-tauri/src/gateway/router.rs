@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tower_http::services::ServeDir;
 
 use super::budget::BudgetLedger;
@@ -38,6 +39,9 @@ use crate::route::complexity::ModelTier;
 
 /// 请求体里的难度档位字段名（本平台扩展；转发上游前会被剔除）。
 const WTE_TIER_FIELD: &str = "wte_tier";
+/// 请求体里的调试「随机池」开关字段名（本平台扩展；转发上游前会被剔除）。
+/// 开启后 auto 调度把免费候选随机打散，均匀使用 28 个模型，避免集中 429。
+const WTE_SHUFFLE_FIELD: &str = "wte_shuffle";
 
 /// 档位标签 → `ModelTier`（认不出的标签当"未指定"，退回纯健康度调度）。
 fn parse_tier(raw: &str) -> Option<ModelTier> {
@@ -182,7 +186,7 @@ fn mobile_dir() -> String {
 /// 常解析到手机根本访问不到的虚拟网卡地址，手机扫码后连不上（用户实测）。
 /// UDP `connect` 只做本机路由查询（不发包）：返回的 local_addr 即默认路由出口网卡，
 /// 天然落在真实 WiFi/以太网适配器上；无默认路由时回退主机名解析。
-fn local_lan_ip() -> Option<String> {
+pub fn local_lan_ip() -> Option<String> {
     if let Ok(s) = std::net::UdpSocket::bind("0.0.0.0:0") {
         if s.connect("8.8.8.8:80").is_ok() {
             if let Ok(addr) = s.local_addr() {
@@ -517,29 +521,33 @@ async fn chat_completions(
     // 口径统一成「平台每日赠送额度」：用完的提示必须说"明天自动续上"，不能像防滥用限流。
     let mut v2_res: Option<crate::quota_core::Reservation> = None;
     let mut v2_prompt_tokens: u64 = 0;
-    if crate::quota_core::enabled() {
-        if let Some(core) = crate::quota_core::global() {
-            let req_limit = crate::gateway::quota::daily_request_max();
-            if core.requests_today() >= req_limit {
-                return json_error(
-                    429,
-                    format!("{}今日请求次数已用完（每日 {req_limit} 次），明日 00:00 自动续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
-                    "quota_exceeded",
-                );
+    // 测试开关（开发终端「不限流」）：只跳过本机网关的每日额度闸，
+    // 鉴权与上游调度不变；发版时该入口随开发终端一起隐藏。
+    if !crate::gateway::test_unlimited() {
+        if crate::quota_core::enabled() {
+            if let Some(core) = crate::quota_core::global() {
+                let req_limit = crate::gateway::quota::daily_request_max();
+                if core.requests_today() >= req_limit {
+                    return json_error(
+                        429,
+                        format!("{}今日请求次数已用完（每日 {req_limit} 次），明日 00:00 自动续上。绑定自己的 API Key 可立即继续使用。", crate::quota_core::DEVICE_GRANT_LABEL),
+                        "quota_exceeded",
+                    );
+                }
+                core.note_request();
+                v2_prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
+                match crate::quota_core::reserve_for(crate::quota_core::DEVICE_SCOPE, v2_prompt_tokens) {
+                    Ok(r) => v2_res = r,
+                    Err(e) => return json_error(429, e.message(), "quota_exceeded"),
+                }
             }
-            core.note_request();
-            v2_prompt_tokens = crate::quota_core::estimate_prompt_tokens(body.to_string().len());
-            match crate::quota_core::reserve_for(crate::quota_core::DEVICE_SCOPE, v2_prompt_tokens) {
-                Ok(r) => v2_res = r,
-                Err(e) => return json_error(429, e.message(), "quota_exceeded"),
-            }
+        } else if let Some(err) = check_quota(&state.quota) {
+            return err;
         }
-    } else if let Some(err) = check_quota(&state.quota) {
-        return err;
-    }
-    // 旧口径：请求次数按「进入网关」计（防空消息爆破）；v2 已在上面 `note_request` 计过。
-    if !crate::quota_core::enabled() {
-        state.quota.lock().unwrap().record_request();
+        // 旧口径：请求次数按「进入网关」计（防空消息爆破）；v2 已在上面 `note_request` 计过。
+        if !crate::quota_core::enabled() {
+            state.quota.lock().unwrap().record_request();
+        }
     }
     let quota = state.quota.clone();
 
@@ -564,14 +572,30 @@ async fn chat_completions(
         .get(WTE_TIER_FIELD)
         .and_then(|v| v.as_str())
         .and_then(parse_tier);
+    // 调试「随机池」开关：body 里带 wte_shuffle=true 时，auto 调度打散免费候选，均匀使用 28 模型
+    let shuffle = body
+        .get(WTE_SHUFFLE_FIELD)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let mut body = body;
     if let Some(obj) = body.as_object_mut() {
         obj.remove(WTE_TIER_FIELD);
+        obj.remove(WTE_SHUFFLE_FIELD);
     }
+
+    // 调用方总预算（可选）：意图兜底等交互链路会带 `x-wte-budget-ms`，
+    // 网关据此在预算内轮询节点并收敛单次首字超时，避免调用方先超时、把网关的
+    // 真实失败原因吞掉（旧表现：客户端 4s 超时 → 静默降级本地规则）。
+    let budget_ms = headers
+        .get("x-wte-budget-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|ms| (1_000..=180_000).contains(ms));
+    let deadline = budget_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
 
     // 解析目标模型 → 上游调用（健康度排序 + 频控 + 熔断 + L6 难度档位）
     let call: Result<Body, upstream::ChatFailure> = if model == "auto" {
-        upstream::stream_auto(
+        upstream::stream_auto_with_deadline(
             body.clone(),
             false,
             tier,
@@ -579,10 +603,12 @@ async fn chat_completions(
             &state.health,
             &state.ratelimit,
             &state.budget,
+            deadline,
+            shuffle,
         )
         .await
     } else if model == "fast" {
-        upstream::stream_auto(
+        upstream::stream_auto_with_deadline(
             body.clone(),
             true,
             tier,
@@ -590,6 +616,8 @@ async fn chat_completions(
             &state.health,
             &state.ratelimit,
             &state.budget,
+            deadline,
+            shuffle,
         )
         .await
     } else {
@@ -613,7 +641,7 @@ async fn chat_completions(
                             "[gateway] 私有渠道 {} 不可用（{}），自动降级到内置免费池 auto",
                             entry.id, e.message
                         );
-                        upstream::stream_auto(
+                        upstream::stream_auto_with_deadline(
                             body.clone(),
                             false,
                             tier,
@@ -621,6 +649,8 @@ async fn chat_completions(
                             &state.health,
                             &state.ratelimit,
                             &state.budget,
+                            deadline,
+                            shuffle,
                         )
                         .await
                     }
