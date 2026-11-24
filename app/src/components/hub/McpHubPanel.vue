@@ -39,6 +39,9 @@
           <button class="mh-btn" type="button" :disabled="probing === s.id" @click="probe(s.id)">
             {{ probing === s.id ? "扫描中…" : "扫描工具" }}
           </button>
+          <button v-if="s.custom" class="mh-btn danger" type="button" @click="removeCustom(s.id)">
+            删除
+          </button>
         </div>
       </div>
       <div v-if="s.tools.length" class="mh-tools">
@@ -46,6 +49,44 @@
       </div>
       <div v-else class="mh-tools empty">
         {{ s.toolCount ? `${s.toolCount} 个工具（点扫描查看）` : "尚未扫描工具" }}
+      </div>
+    </div>
+
+    <!-- V9.0 自定义外部 MCP Server：命令 + 参数 + 环境变量，持久化到 mcp_custom_servers.json -->
+    <div class="mh-sec">自定义外部 MCP Server</div>
+    <div class="mh-custom">
+      <div class="mh-custom-row">
+        <input v-model="cName" class="mh-input" placeholder="名称（可空，默认取命令名）" />
+        <input
+          v-model="cCommand"
+          class="mh-input args"
+          placeholder="可执行文件，如 npx / node / C:\mcp\server.exe"
+        />
+      </div>
+      <textarea
+        v-model="cArgs"
+        class="mh-ta"
+        rows="2"
+        placeholder="参数，每行一个，例如：&#10;-y&#10;@modelcontextprotocol/server-github"
+      ></textarea>
+      <textarea
+        v-model="cEnv"
+        class="mh-ta"
+        rows="2"
+        placeholder="环境变量，每行 KEY=VALUE，例如：&#10;GITHUB_PERSONAL_ACCESS_TOKEN=xxx"
+      ></textarea>
+      <div class="mh-custom-foot">
+        <button
+          class="mh-btn primary"
+          type="button"
+          :disabled="!!adding || !cCommand.trim()"
+          @click="addCustom"
+        >
+          {{ adding ? "注册中…" : "注册并挂载" }}
+        </button>
+        <span class="mh-hint">
+          注册后出现在「已挂载服务」，可扫描工具并参与路由；危险命令仍由运行时黑名单拦截。
+        </span>
       </div>
     </div>
 
@@ -78,9 +119,16 @@ interface HubServer {
   tools: McpToolInfo[];
   toolCount: number;
   error?: string | null;
+  custom?: boolean;
 }
 
 const servers = ref<HubServer[]>([]);
+// V9.0 自定义外部 MCP 表单
+const cName = ref("");
+const cCommand = ref("");
+const cArgs = ref("");
+const cEnv = ref("");
+const adding = ref(false);
 const loading = ref(false);
 const probing = ref("");
 const mounting = ref("");
@@ -133,6 +181,52 @@ async function mount(presetId: string) {
     err.value = errMsg(e);
   } finally {
     mounting.value = "";
+  }
+}
+
+/** 注册自定义外部 MCP Server（args 每行一个；env 每行 KEY=VALUE）。 */
+async function addCustom() {
+  adding.value = true;
+  err.value = "";
+  try {
+    const args = cArgs.value
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const env: Record<string, string> = {};
+    for (const line of cEnv.value.split("\n")) {
+      const s = line.trim();
+      if (!s) continue;
+      const i = s.indexOf("=");
+      if (i <= 0) throw new Error(`环境变量行应为 KEY=VALUE：${s}`);
+      env[s.slice(0, i).trim()] = s.slice(i + 1).trim();
+    }
+    await api.mcpHubCustomAdd({
+      name: cName.value.trim(),
+      command: cCommand.value.trim(),
+      args,
+      env,
+    });
+    cName.value = "";
+    cCommand.value = "";
+    cArgs.value = "";
+    cEnv.value = "";
+    await reload();
+  } catch (e) {
+    err.value = errMsg(e);
+  } finally {
+    adding.value = false;
+  }
+}
+
+async function removeCustom(serverId: string) {
+  if (!window.confirm(`删除自定义 MCP 服务 ${serverId}？插件目录会一并删除。`)) return;
+  err.value = "";
+  try {
+    await api.mcpHubCustomRemove(serverId);
+    await reload();
+  } catch (e) {
+    err.value = errMsg(e);
   }
 }
 
@@ -218,6 +312,21 @@ onMounted(() => void reload());
   padding: 2px 6px; border-radius: 5px; font-size: 10.5px;
   background: var(--bg-elevated); border: 1px solid var(--border-color);
 }
+.mh-btn.danger { border-color: rgba(229, 72, 77, 0.5); color: #e5484d; }
+.mh-custom {
+  margin-top: 8px; padding: 10px; border-radius: 9px;
+  border: 1px solid var(--border-color); background: var(--bg-panel);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.mh-custom-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.mh-ta {
+  width: 100%; padding: 7px 9px; border-radius: 8px; outline: none; resize: vertical;
+  border: 1px solid var(--border-color); background: var(--bg-panel); color: var(--text-main);
+  font-size: 11.5px; font-family: inherit; line-height: 1.5;
+}
+.mh-ta:focus { border-color: var(--accent); }
+.mh-custom-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mh-hint { font-size: 10.5px; color: var(--text-muted); }
 .mh-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .mh-preset {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;

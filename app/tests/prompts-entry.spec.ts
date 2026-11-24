@@ -27,7 +27,7 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
     // V8.5 极简：低频入口全部撤出输入框上方，只留 ＋ / 🛡 / 线路 / ⚔️ / 💡
     expect(barLeft).toContain('class="icon plus"');
     expect(barLeft).toContain('class="icon shield"');
-    expect(barLeft).toContain('class="pill route-chip"');
+    expect(barLeft).toContain('class="pill route-chip');
     expect(barLeft).toContain("debate-chip");
     expect(barLeft).toContain('class="icon prompt"');
     expect(barLeft).toContain('emit(\'open-hub\', \'prompts\')');

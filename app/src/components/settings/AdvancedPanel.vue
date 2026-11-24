@@ -1,16 +1,68 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { api, errMsg } from "../../api/invoke";
 import { onPackageLog, type PackageLog } from "../../api/events";
 import { useBootstrapStore } from "../../stores/bootstrap";
 import { useLayoutStore } from "../../stores/layout";
 import { useLogStore } from "../../stores/log";
+import { useRunStateStore } from "../../stores/runState";
+import { useOrchestratorStore } from "../../stores/orchestrator";
 import EvolvePanel from "./EvolvePanel.vue";
 
 const route = useRoute();
 const layout = useLayoutStore();
 const log = useLogStore();
+
+// ---------- V9.0 断点续跑：未完成任务（检查点）列表 ----------
+const runState = useRunStateStore();
+const orchestrator = useOrchestratorStore();
+const resumingId = ref("");
+const resumeMsg = ref("");
+
+onMounted(() => {
+  void runState.refresh().catch(() => {
+    /* 无后端（浏览器预览）时列表为空，不打扰 */
+  });
+});
+
+function fmtTime(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 从检查点恢复并继续派发（真实走 orchestrator.resumeTask，不新建任务）。 */
+async function resumeCheckpoint(taskId: string) {
+  if (resumingId.value) return;
+  resumingId.value = taskId;
+  resumeMsg.value = "";
+  try {
+    const ok = await orchestrator.resumeTask(taskId);
+    resumeMsg.value = ok ? `已从检查点继续：${taskId}` : `恢复未成功：${taskId}（详见执行日志）`;
+    log.push(
+      "ORCHESTRATOR",
+      ok ? `断点续跑已启动：${taskId}` : `断点续跑失败：${taskId}`,
+      ok ? "ok" : "err",
+    );
+  } catch (e) {
+    resumeMsg.value = `恢复失败：${errMsg(e)}`;
+  } finally {
+    resumingId.value = "";
+    await runState.refresh().catch(() => {});
+  }
+}
+
+async function removeCheckpoint(taskId: string) {
+  if (!window.confirm(`删除检查点 ${taskId}？删除后无法再断点续跑。`)) return;
+  try {
+    await runState.remove(taskId);
+    log.push("SYS", `已删除检查点：${taskId}`, "info");
+  } catch (e) {
+    resumeMsg.value = `删除失败：${errMsg(e)}`;
+  }
+}
 
 // ---------- 开发者自举模式：开关 + 绑定源码根 ----------
 const bootstrap = useBootstrapStore();
@@ -217,6 +269,47 @@ async function applyBootstrapUpdate() {
       </div>
     </details>
 
+    <!-- V9.0 断点续跑：未完成任务检查点（恢复 / 删除） -->
+    <details open class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        ♻️ 未完成任务（断点续跑）
+      </summary>
+      <p class="note">
+        长任务按步骤自动保存全状态快照；程序崩溃 / 主动暂停后可在这里从断点继续，不必从头再来。
+        删除检查点后该任务不可再恢复。
+      </p>
+      <p v-if="resumeMsg" class="msg" :class="{ err: resumeMsg.includes('失败') || resumeMsg.includes('未成功') }">
+        {{ resumeMsg }}
+      </p>
+      <p v-if="!runState.summaries.length" class="note">暂无保存的检查点。</p>
+      <div v-else class="ck-list">
+        <div v-for="cp in runState.summaries" :key="cp.taskId" class="ck-row">
+          <div class="ck-main">
+            <div class="ck-title">
+              <span class="ck-badge" :class="cp.isPaused ? 'paused' : 'live'">
+                {{ cp.isPaused ? "已暂停" : "进行中" }}
+              </span>
+              {{ cp.requirement || "（无需求描述）" }}
+            </div>
+            <div class="ck-meta">
+              {{ cp.taskId }} · {{ fmtTime(cp.updatedAt) }} · {{ cp.domainTag || "通用" }}
+              · 步骤 {{ cp.steps }} · 目标 v{{ cp.goalVersions }}
+              <template v-if="cp.lastChangeNote"> · {{ cp.lastChangeNote }}</template>
+            </div>
+          </div>
+          <div class="ck-acts">
+            <button class="btn primary" :disabled="!!resumingId" @click="resumeCheckpoint(cp.taskId)">
+              {{ resumingId === cp.taskId ? "恢复中…" : "继续" }}
+            </button>
+            <button class="btn" :disabled="!!resumingId" @click="removeCheckpoint(cp.taskId)">
+              删除
+            </button>
+          </div>
+        </div>
+      </div>
+    </details>
+
     <EvolvePanel />
 
     <!-- 自举打包实时日志 -->
@@ -238,3 +331,28 @@ async function applyBootstrapUpdate() {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* V9.0 断点续跑检查点列表 */
+.ck-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.ck-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 11px; border-radius: 9px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
+  background: rgba(148, 163, 184, 0.04);
+}
+.ck-main { flex: 1; min-width: 0; }
+.ck-title {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 12.5px; color: var(--text-main, #e2e8f0);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ck-badge { flex-shrink: 0; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; }
+.ck-badge.paused { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
+.ck-badge.live { background: rgba(64, 200, 124, 0.16); color: #40c87c; }
+.ck-meta {
+  margin-top: 3px; font-size: 11px; color: var(--text-muted, #94a3b8);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ck-acts { display: flex; gap: 6px; flex-shrink: 0; }
+</style>

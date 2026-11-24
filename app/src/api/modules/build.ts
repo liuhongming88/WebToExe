@@ -58,8 +58,12 @@ export const buildApi = {
   revealArtifact: (root: string, path: string) =>
     invoke<{ ok: boolean }>("reveal_artifact", { root, path }),
 /** 一键生成手机端 APK：内置单文件 H5 + 平台内置壳模板（无需 Android SDK），产物复制到桌面 */
-  buildMobileApk: () =>
-    invoke<{ ok: boolean; apkPath: string; note: string }>("build_mobile_apk"),
+  buildMobileApk: (opts?: { host?: string; port?: number; secure?: boolean }) =>
+    invoke<{ ok: boolean; apkPath: string; note: string }>("build_mobile_apk", {
+      host: opts?.host ?? null,
+      port: opts?.port ?? null,
+      secure: opts?.secure ?? null,
+    }),
 /** G07 产物探活统一裁决：一次调用返回 ok / 退出码 / 存活时长 / 窗口标题 / 原因 */
   probeArtifact: (path: string, timeoutMs = 3000, launcher = false) =>
     invoke<SmokeVerdict>("probe_artifact", { path, timeoutMs, launcher }),

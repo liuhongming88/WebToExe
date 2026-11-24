@@ -14,6 +14,13 @@ import { usePreviewStore } from "./preview";
 import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
 import type { IntentContract } from "../utils/intentContract";
 import { useTaskProfileStore } from "./taskProfile";
+import { useToastStore } from "./toast";
+
+/** 免费池拥堵时的可见提示：模型在真实重试/切换通道，绝不静默让用户干等。 */
+export const POOL_CONGESTED_TEXT = "当前免费模型拥挤，正在为您重试/切换通道…";
+/** 真实模型全部失败后的诚实提示：允许本地兜底，但不许伪装成模型判断。 */
+export const POOL_DEGRADED_TEXT =
+  "免费模型通道暂时不可用，本次已用本地规则判断（非真实模型结果），可稍后重试。";
 
 /** 能力三态：available = 直接可用；pending = 等待用户决定部署还是降级；degradable = 已同意降级；blocked = 环境阻断 */
 export type CapState = "available" | "pending" | "degradable" | "blocked";
@@ -192,7 +199,7 @@ const DEP_RULES: Array<{ id: string; re: RegExp }> = [
 /** 当前语言：手动锁定技能时尊重用户选择；自动模式按「语言词 > 视觉词 > 兜底」嗅探 */
 export function detectRequirementLanguage(text: string, locked?: CodeLanguage): CodeLanguage {
   if (locked) return locked;
-  const t = stripNegatedWebHints(text);
+  const t = stripNegatedWebHints(resolveNegatedLanguage(text));
   // ① 语言词优先：点名 C++/Python 就锁定该语言，绝不被大屏/网页等视觉词覆盖
   if (CPP_NAME_RE.test(t)) return "cpp";
   if (PY_NAME_RE.test(t)) return "python";
@@ -211,7 +218,14 @@ export function detectRequirementLanguage(text: string, locked?: CodeLanguage): 
 // ============================================================================
 
 /** 意图来源（前端日志 / 卡片展示用） */
-export type IntentSource = "context" | "brain" | "brain-local" | "memory" | "local" | "free-pool";
+export type IntentSource =
+  | "context"
+  | "brain"
+  | "brain-local"
+  | "memory"
+  | "local"
+  | "free-pool"
+  | "web-ai";
 
 /**
  * WHAT 功能域语义（终极意图理解引擎 · 骨架）：
@@ -261,6 +275,47 @@ export interface IntentCtx {
   brain: IntentResult | null;
   /** ③.5 层：免 Key 免费池兜底结果（方案①：副脑未命中语言时免费池静默判断；null = 未调用/失败） */
   freePool?: IntentResult | null;
+  /** ③.6 层：用户已挂载的网页 AI 兜底（免费池全灭时仍能判断；null = 未挂载/失败） */
+  webAi?: IntentResult | null;
+}
+
+/** 网页 AI 兜底提示词：只许输出一行 JSON，页面抓取后可直接解析。 */
+export function buildWebAiIntentPrompt(text: string): string {
+  return [
+    "你是意图分类器。只输出一行 JSON，不要解释，不要 markdown 代码围栏。",
+    '格式：{"intent_type":"code","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","confidence":0-100}',
+    "规则：点名 C++/Python 优先；控制台/黑框=console；窗口/桌面/按钮=gui；网页/H5/前端=web；手机/安卓=mobile；大屏/看板/仪表盘=dashboard；纯聊天或分析才用 analyze。",
+    `用户需求：${text}`,
+  ].join("\n");
+}
+
+/** 解析网页 AI 返回的意图 JSON：容忍 ```json 围栏和前后解释，字段非法则返回 null。 */
+export function parseWebAiIntent(raw: string): IntentResult | null {
+  const text = String(raw || "");
+  const m = /\{[\s\S]*\}/.exec(text);
+  if (!m) return null;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(m[0]) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const lang = String(obj.language ?? "").trim();
+  if (!["cpp", "html", "python", ""].includes(lang)) return null;
+  const ui = String(obj.ui_type ?? "").trim();
+  const uiOk = ["console", "gui", "web", "mobile", "dashboard", ""].includes(ui);
+  const domain = String(obj.domain ?? "").trim();
+  const domainOk = ["game", "tool", "data", "network", "vision", "audio", ""].includes(domain);
+  const confidence = typeof obj.confidence === "number" ? obj.confidence : 76;
+  return {
+    ok: true,
+    source: "brain",
+    intent_type: obj.intent_type === "analyze" ? "analyze" : "code",
+    language: lang as IntentResult["language"],
+    ui_type: (uiOk ? ui : "") as IntentResult["ui_type"],
+    domain: (domainOk ? domain : "") as IntentResult["domain"],
+    confidence: Math.max(0, Math.min(100, confidence)),
+  };
 }
 
 /** 技能名 → 目标语言（cpp_gui/cpp_qt/cpp_console → cpp；mobile/bigdata/kid/css/svg/gsap → html；python → python） */
@@ -387,7 +442,11 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   // WHAT 功能域语义：文本点名（用户亲口说「做什么」）最可靠，其次副脑判断；都不明则留空。
   // 与语言判定正交——先定域、再据域推导技术栈（WHY→HOW）。
   const domain: IntentDomain =
-    domainFromText(text) || ctx.brain?.domain || (ctx.freePool?.domain as IntentDomain) || "";
+    domainFromText(text) ||
+    ctx.brain?.domain ||
+    (ctx.freePool?.domain as IntentDomain) ||
+    (ctx.webAi?.domain as IntentDomain) ||
+    "";
   // 第一层：上下文锚定（anchor = 手动技能 或 预览代码语言）
   const anchor = ctx.contextLang ?? ctx.previewLang;
   // ① 显式语言点名：优先级最高，副脑误判不能覆盖
@@ -426,9 +485,9 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
       ...dimConfs("context", domain, ui_type),
     };
   }
-  // ③ 副脑推理（副脑返回了语言 → 采用）
+  // ③ 真实副脑推理优先；本地副脑结果不能抢占后续真实免费池。
   const brainLang = ctx.brain?.language ?? "";
-  if (brainLang) {
+  if (brainLang && ctx.brain?.source === "brain") {
     const ui_type = ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text);
     const brainConf = clampConfidence(ctx.brain?.confidence ?? 60);
     return {
@@ -436,7 +495,7 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
       intent_type: "code",
       ui_type,
       domain,
-      source: ctx.brain?.source === "brain" ? "brain" : "brain-local",
+      source: "brain",
       brain: ctx.brain,
       // 副脑置信度透传；副脑没给（老字段）→ 保守按 60，仍可能触发澄清
       confidence: brainConf,
@@ -447,7 +506,7 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
   // 免费池判断是「合理线索但非用户亲口」：给 78（≥70 不触发 Grill-Me），
   // 弱于上下文锚定（85）、强于记忆唤醒（75）——规则没命中 + 免费池命中 → 顺畅不弹窗。
   const freeLang = ctx.freePool?.language ?? "";
-  if (freeLang) {
+  if (freeLang && ctx.freePool?.source === "free-pool") {
     const ui_type = ctx.freePool?.ui_type ?? uiTypeFromLang(freeLang as CodeLanguage, text);
     return {
       language: freeLang as CodeLanguage,
@@ -458,6 +517,38 @@ export function decideIntent(text: string, ctx: IntentCtx): IntentDecision {
       brain: ctx.brain,
       confidence: 78,
       ...dimConfs("free-pool", domain, ui_type),
+    };
+  }
+  // ③.6 网页 AI 兜底：免费池全灭时，用用户已挂载的网页 AI 做真实判断。
+  // 只要网页还在，就不该被迫退回本地正则——这是「网关全瘫 ≠ 智能全瘫」的最后一道真实模型。
+  const webLang = ctx.webAi?.language ?? "";
+  if (webLang) {
+    const ui_type = ctx.webAi?.ui_type ?? uiTypeFromLang(webLang as CodeLanguage, text);
+    return {
+      language: webLang as CodeLanguage,
+      intent_type: "code",
+      ui_type,
+      domain,
+      source: "web-ai",
+      brain: ctx.brain,
+      // 网页 AI 是真实模型，但走的是页面抓取，置信度略低于免 Key 网关的 78
+      confidence: 76,
+      ...dimConfs("free-pool", domain, ui_type),
+    };
+  }
+  // 真实模型均未命中时，才采用本地副脑结果，并明确标注 brain-local。
+  if (brainLang) {
+    const ui_type = ctx.brain?.ui_type ?? uiTypeFromLang(brainLang, text);
+    const brainConf = clampConfidence(ctx.brain?.confidence ?? 60);
+    return {
+      language: brainLang,
+      intent_type: "code",
+      ui_type,
+      domain,
+      source: "brain-local",
+      brain: ctx.brain,
+      confidence: brainConf,
+      ...dimConfs("brain", domain, ui_type, brainConf),
     };
   }
   // ④ 记忆唤醒（模棱两可 + 历史主导语言）
@@ -563,7 +654,7 @@ const CPP_INTENT_RULES: IntentWordRule[] = [
  *   ④ 只有完全没提原生语言时，网页/H5/大屏等视觉词才走 H5 引擎。
  */
 export function detectTechIntent(text: string): TechIntentResult {
-  const t = stripNegatedWebHints(text.trim());
+  const t = stripNegatedWebHints(resolveNegatedLanguage(text.trim()));
   if (!t) return { intent: null, words: [] };
   const hit = (rules: IntentWordRule[]) =>
     rules.filter((r) => r.re.test(t)).map((r) => r.word);
@@ -2200,7 +2291,19 @@ export const useRequirementStore = defineStore("requirement", {
       const skills = useSkillsStore();
       // 🧠 思考气泡：意图拆解在途（路由 + 兜底可能数秒），让 UI 显示「主脑思考中」
       this.intentThinking = true;
+      // 免费池拥堵时（>3s 仍未返回）主动弹提示：用户必须知道系统在重试/切换，
+      // 而不是「卡住了」或静默走本地规则。
+      let congestedNotice: ReturnType<typeof setTimeout> | null = null;
+      let freePoolTried = false;
+      const notify = (msg: string, ms: number) => {
+        try {
+          useToastStore().push(msg, ms);
+        } catch {
+          // 单测/无 Pinia 环境不因提示中断意图判定
+        }
+      };
       try {
+        congestedNotice = setTimeout(() => notify(POOL_CONGESTED_TEXT, 8000), 3000);
         // 第三层：副脑推理（判断权交给 API；失败/异常静默，由 decideIntent 兜底）
         let brain: IntentResult | null = null;
         // P2：传入之前几轮真实需求（排除当前这条）作为多轮消歧义上下文
@@ -2211,16 +2314,39 @@ export const useRequirementStore = defineStore("requirement", {
         } catch {
           brain = null;
         }
-        // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：副脑未命中语言
-        // （不可用/未启用/空判断）时，免费池静默判断用户到底要做什么——零成本、免配置。
-        // 只有在规则也没命中时才可能走到这里（副脑命中则 brain.language 非空，直接采用）。
+        // ③.5 免 Key 免费池兜底（方案① · 架构师最高裁决）：只有真实副脑命中才跳过免费池；
+        // source=local 即使带语言也只是本地降级，仍须尝试真实模型，不能提前收口。
         let freePool: IntentResult | null = null;
-        if (!brain || !brain.language) {
+        if (!brain || brain.source !== "brain" || !brain.language) {
+          freePoolTried = true;
           try {
             const fr = await api.freePoolIntent(text, context || undefined);
             if (fr && typeof fr === "object" && "ok" in fr) freePool = fr;
           } catch {
             freePool = null;
+          }
+        }
+        // ③.6 网页 AI 兜底：免费网关/免费池全灭时，只要用户已挂载网页 AI，就还能做出真实判断。
+        // 「网关全瘫 ≠ 智能全瘫」——网页还在，就不该被迫退回本地正则。
+        let webAi: IntentResult | null = null;
+        const realBrain = !!brain && brain.source === "brain" && !!brain.language;
+        const realPool = !!freePool && freePool.source === "free-pool" && !!freePool.language;
+        if (!realBrain && !realPool) {
+          try {
+            const { useWebchatStore } = await import("./webchat");
+            const webchat = useWebchatStore();
+            // 网页 AI 在「中栏」：专业模式启动即挂载；开发者模式默认不挂，
+            // 这里按需后台挂载（隐藏），否则会误判成「没有网页可兜底」。
+            if (!webchat.mounted) {
+              await webchat.attach(true);
+            }
+            if (webchat.mounted) {
+              notify("免费模型不可用，正在改用网页 AI 兜底判断…", 8000);
+              const raw = await webchat.brainAsk(buildWebAiIntentPrompt(text), 45000);
+              webAi = parseWebAiIntent(raw);
+            }
+          } catch {
+            webAi = null;
           }
         }
         // 第一层：上下文锚定（manual 模式 = 用户锁定技能；auto 模式 = 预览代码强信号）
@@ -2236,13 +2362,24 @@ export const useRequirementStore = defineStore("requirement", {
           memoryLang,
           brain,
           freePool,
+          webAi,
         });
+        // 不静默降级：尝试过真实模型但没命中，且最终靠本地/记忆兜底时，必须明示。
+        const realModelHit =
+          decision.source === "brain" ||
+          decision.source === "free-pool" ||
+          decision.source === "web-ai";
+        const explicitUserAnchor = decision.confidence >= 70 && decision.source !== "memory";
+        if (freePoolTried && !realModelHit && !explicitUserAnchor) {
+          notify(POOL_DEGRADED_TEXT, 9000);
+        }
         this.intentDecision = decision;
         // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
         this.intentAction = classifyIntent(text, decision.brain);
         this.intentSource = decision.source;
         return decision;
       } finally {
+        if (congestedNotice) clearTimeout(congestedNotice);
         // 意图拆解完成/异常：收起思考气泡（无论命中/降级/异常）
         this.intentThinking = false;
       }

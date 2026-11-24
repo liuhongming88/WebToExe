@@ -26,9 +26,16 @@ const stateLabel = computed(() => {
   return evolve.session ? (map[evolve.session.state] ?? evolve.session.state) : "空闲";
 });
 
-const canStart = computed(() => !evolve.busy && (!evolve.session || ["applied", "failed_rolled_back", "rejected", "failed"].includes(evolve.session.state)));
-const canMutate = computed(() => !!evolve.session && !evolve.busy);
-const canBuild = computed(() => !!evolve.session && !evolve.busy && ["mutating", "compiling", "testing", "packaging"].includes(evolve.session.state));
+/** 可改码/可编译的活跃态：终态（待审批/已应用/失败/已放弃）不再允许重复跑门禁。 */
+const ACTIVE_STATES = ["mutating", "compiling", "testing", "packaging"];
+const TERMINAL_STATES = ["applied", "failed_rolled_back", "rejected", "failed"];
+const canStart = computed(() => !evolve.busy && (!evolve.session || TERMINAL_STATES.includes(evolve.session.state)));
+const canMutate = computed(
+  () => !!evolve.session && !evolve.busy && ["mutating", "compiling", "testing"].includes(evolve.session.state),
+);
+const canBuild = computed(() => !!evolve.session && !evolve.busy && ACTIVE_STATES.includes(evolve.session.state));
+/** 放弃会话：任何未进终态（含 awaiting_approval）都允许，避免错过事件后卡死。 */
+const canDiscard = computed(() => !!evolve.session && !evolve.busy && !TERMINAL_STATES.includes(evolve.session.state));
 
 function logText() {
   return evolve.log.map((l) => `[${l.stage}/${l.stream}] ${l.line}`).join("\n");
@@ -37,6 +44,12 @@ function logText() {
 async function start() {
   await evolve.start(brief.value);
   if (evolve.session && evolve.session.state !== "failed") brief.value = "";
+}
+
+/** 放弃本次进化（清理影子沙箱）；用于卡在 mutating / 错过审批事件的会话。 */
+async function discard() {
+  if (!window.confirm("放弃本次进化？影子沙箱会被清理，沙箱内尚未打包的改动将丢失。")) return;
+  await evolve.reject();
 }
 
 onMounted(async () => {
@@ -103,6 +116,21 @@ onMounted(async () => {
         </button>
         <button class="btn primary" :disabled="!canBuild" @click="evolve.buildPatch()">
           {{ evolve.runningStage === "build-patch" ? "打包中…" : "④ 生成补丁包" }}
+        </button>
+      </div>
+
+      <!-- 应用 / 放弃：重启后若会话停在待授权，refreshStatus 会恢复这里的入口 -->
+      <div v-if="evolve.awaitingApproval || canDiscard" class="dev-actions">
+        <button
+          v-if="evolve.awaitingApproval"
+          class="btn primary"
+          :disabled="evolve.busy"
+          @click="evolve.approve()"
+        >
+          🚀 立即重启并应用补丁
+        </button>
+        <button v-if="canDiscard" class="btn" :disabled="evolve.busy" @click="discard()">
+          ✋ 放弃本次进化
         </button>
       </div>
 

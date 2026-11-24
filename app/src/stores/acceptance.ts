@@ -133,19 +133,26 @@ function find(re: RegExp, code: string): string | null {
 function judgeCode(check: AcceptanceCheck, code: string): Judge {
   switch (check) {
     case "score": {
-      // 只有「let score = 0」是初始化，不等于「分数随操作变化」。
-      // 必须见到真实更新：score++ / score += / score = score + 1 等写回操作。
+      // 初始化、内部更新、静态文案单独出现都不算完成：分数必须变化并输出给用户。
       const update = find(
         /score\s*(?:\+\+|--|\+=|-=|\*=|\/=)|score\s*=\s*score\s*[+\-*/]|score\s*=\s*[^;\n]{0,40}\bscore\b/i,
         code,
       );
+      const display = find(
+        /(?:textContent|innerText|innerHTML)\s*=\s*[^;\n]*(?:\bscore\b|分数|计分|得分)|std::cout\s*<<[^;\n]*\bscore\b|\bprintf\s*\([^;\n]*\bscore\b|\bprint\s*\([^;\n]*\bscore\b|\{\{[^}\n]*\bscore\b[^}\n]*\}\}/i,
+        code,
+      );
       const label = find(/分数|计分|得分|Score/i, code);
-      if (update) return { ok: true, evidence: `命中计分更新「${update}」` };
+      if (update && display) {
+        return { ok: true, evidence: `命中计分更新「${update}」与可见展示「${display}」` };
+      }
       return {
         ok: false,
-        evidence: label
-          ? `只有计分展示「${label}」、未见分数随操作变化`
-          : "源码中未找到计分相关实现",
+        evidence: update
+          ? `只有计分更新「${update}」、未见用户可见展示`
+          : label
+            ? `只有计分文案「${label}」、未见分数随操作变化并展示`
+            : "源码中未找到计分相关实现",
       };
     }
     case "keyboard": {

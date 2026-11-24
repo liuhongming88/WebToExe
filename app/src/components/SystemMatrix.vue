@@ -41,16 +41,16 @@ const kpis = computed(() => [
   { k: "自动化测试", v: fmt(testTotal), unit: "项", tag: `${qaStats.rustTests} Rust + ${qaStats.frontendTests} 前端` },
   { k: "Rust 测试", v: fmt(qaStats.rustTests), unit: "项", tag: `cargo test --lib · 含 ${qaStats.rustIgnored} 处 ignored` },
   { k: "前端测试", v: fmt(qaStats.frontendTests), unit: "项", tag: `${qaStats.specFiles} 个 spec · vitest` },
-  { k: "功能落地", v: "24", unit: "项", tag: "18 全绿 · 6 需真机/配置" },
+  { k: "MCP 预设", v: String(qaStats.mcpPresets), unit: "个", tag: "内置 · 一键挂载 + 自定义外部注册" },
   { k: "IPC 命令", v: fmt(qaStats.ipcCommands), unit: "个", tag: "generate_handler 注册 · 去重计数" },
-  { k: "主脑工具", v: "28", unit: "个", tag: "core / on-demand 渐进式披露" },
+  { k: "主脑工具", v: String(qaStats.toolCount), unit: "个", tag: "toolRegistry register() 实数" },
   {
     k: "代码规模",
     v: wan(qaStats.codeLines),
     unit: "万行",
     tag: `前端 ${fmt(qaStats.frontendLines)} · Rust ${fmt(qaStats.rustLines)}`,
   },
-  { k: "网关接口", v: "9", unit: "/9", tag: "401 鉴权 · WS 101" },
+  { k: "网关接口", v: String(qaStats.gatewayRoutes), unit: "条", tag: "router.rs .route() 实数" },
   { k: "已装插件", v: "8", unit: "个", tag: "真实子进程调用通过" },
   { k: "统一算力池", v: "28+N", unit: "款", tag: "私有优先 · 免费兜底 · auto / fast" },
   { k: "每日配额", v: "100", unit: "次 / 100k Token", tag: "超额 429 熔断" },
@@ -60,13 +60,13 @@ const kpis = computed(() => [
 const capabilities = [
   { k: "工作模式", v: "3", d: "专业 / 开发者 / 儿童" },
   { k: "多智能体", v: "6+6", d: "6 内置 Agent + 6 内置专家" },
-  { k: "主脑工具", v: "28", d: "toolRegistry 结构化工具" },
+  { k: "主脑工具", v: String(qaStats.toolCount), d: "toolRegistry 结构化工具（动态统计）" },
   { k: "IPC 命令", v: String(qaStats.ipcCommands), d: "generate_handler 注册" },
   { k: "内置技能", v: "9", d: "大屏 / Qt / 网页 / 控制台…" },
   { k: "扩展中心", v: "9", d: "已安装 / 专家 / 手机 / 算力…" },
   { k: "插件形态", v: "4", d: "EXE / 网页 / Skill 包 / API·MCP" },
   { k: "产物形态", v: "6", d: "控制台 / GUI / Qt / 大屏 / Python / APK" },
-  { k: "网关接口", v: "9", d: "健康 / 模型 / 对话 / 用量 / WS…" },
+  { k: "网关接口", v: String(qaStats.gatewayRoutes), d: "健康 / 模型 / 对话 / 用量 / WS…" },
   { k: "内置提示词模板", v: "6", d: "打地鼠 / 小游戏 / 落地页 / 看板 / 工具 / 通用" },
 ];
 
@@ -98,7 +98,17 @@ const timeline = [
     ver: "v8.4.44",
     date: "2026-11-22",
     d: "命门写入守卫（不读直接覆盖→拒绝并说明缘由，先读后改→强制 .bak 快照）+ 物理急刹车（runSeq 令牌作废在途请求、abort_task 真杀编译进程、迟到结果丢弃）+ 计划刷屏去重（同标题只首打、状态变更才打）+ 意图分类器修复（整份覆盖/重写命门文件不再被判闲聊）+ 并行资源条「声明+实况」如实口径 + 150s 看门狗",
+  },
+  {
+    ver: "v8.4.46",
+    date: "2026-11-23",
+    d: "手机远控改为 4G/5G 优先：配对码为唯一主入口 + APK 构建时内置服务器地址 + 远端通道记忆与自动重建 + Tailscale 固定地址检测/引导/一键固化进 APK；模型网关设置页三块式重设计 + 429 额度终态不再误报主通道故障；点 X 关闭改为直接隐藏主窗口并补系统通知（修「点 X 无反应」）；从儿童模式返回终端同步回编程态（底部坞不再停留在聊天态）；Token 福利与算力调度按「免费池补给 vs 运行态」去重（水位/额度只留算力调度，领取入口只留 Token 福利）；扩展中心新增「免费池测试」开发按钮（import.meta.env.DEV 控制，正式包自动隐藏），Tab 按同类项重排（专家/办公室/圆桌 → MCP/已安装/发现/添加本地/提示词 → 算力/福利/手机）；生成与编译页新增「技能搜索源 · Gitee Token」（匿名搜索 403 的可选配置）；终端线路改为 🐑/💰 双图标直选（🐑=本地网关薅羊毛，💰=API 通道），不再跳设置页",
     cur: true,
+  },
+  {
+    ver: "v8.4.45",
+    date: "2026-11-23",
+    d: "V9.0 收尾六项：远程任务接本机真总控（超时降级如实标注）+ 托盘队列覆盖全任务并落盘 + 自定义外部 MCP 注册/删除 + 圆桌开关上移至设置页且日志可回放 + 剪贴板侦测范围/通知策略/断点续跑面板 + 版本与大屏口径改为代码动态统计",
   },
 ];
 
@@ -127,14 +137,15 @@ const tests = [
   },
 ];
 
-/** 功能落地分布（本次全量测试 24 项） */
-const landing = [
-  { label: "完全通过", n: 18, color: "#34f5c5" },
-  { label: "需真机 / 外部配置", n: 6, color: "#fbbf24" },
-  { label: "未通过", n: 0, color: "#f472b6" },
+/** V9.0 收尾六项（每项都有可核验的落点，不写宣传口径） */
+const v9Delivered = [
+  { t: "1 远程执行接真总控", d: "手机 task:start → remote://task → orchestrator.dispatch → remote_task_result 回执；仅超时才降级 g++ 并在手机端标注" },
+  { t: "2 托盘队列全任务", d: "写码/分析也出入队列；后端 tray_queue.json 启动恢复最近完成；设置页可看运行/排队/最近完成并清理" },
+  { t: "3 自定义外部 MCP", d: "命令 + args + env 结构化写入 plugin.json，与内置预设同构走 tools/list / tools/call；可删除且清缓存" },
+  { t: "4 圆桌开关与回放", d: "设置页与中栏共用同一持久化开关；圆桌日志支持按会话顺序逐条回放" },
+  { t: "5 剪贴板/通知/续跑", d: "侦测范围（关/仅代码/代码+网址/全部）后端过滤；通知支持仅失败；高级设置列出检查点可继续/删除" },
+  { t: "6 版本与大屏口径", d: "版本统一 8.4.45 + V9.0；大屏工具数/路由数/MCP 预设数改为代码统计" },
 ];
-const landingTotal = computed(() => landing.reduce((s, x) => s + x.n, 0));
-const landingPct = (n: number) => Math.round((n / (landingTotal.value || 1)) * 100);
 
 /** 本次 QA 结论要点 */
 const qaPoints = [
@@ -147,7 +158,7 @@ const qaPoints = [
   { t: "自主提示词优化", d: "宽泛需求自动补专业设计规范：中文映射英文检索词，远程不可达时 6 类内置高分模板兜底，专业 / 开发者双通道生效", ok: true },
   { t: "全链路预览落地", d: "聊天流路径胶囊（图片内联 + Lightbox / 文本只读面板）、输入胶囊缩略图、产物悬停缩略图与 📂 定位全部接通", ok: true },
   { t: "三场剧本真机验收", d: "剧本一：点停止后 busy 1.0 秒解除、停后无补写、无残留 g++ 进程；剧本二A：不读直接覆盖被 [GUARD] 拒绝（文件 5268B 未变）；剧本二B：先读后改 → .bak 5268B 快照 + 写入 + g++ 编译通过；剧本三：计划去重仅契约测试通过，真机尚未吐 plan 围栏", ok: true },
-  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，latest.json 已刷新到 8.4.44（签名与包字节同步，Gitee 发行版上传后应用内更新即可取包）", ok: true },
+  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，latest.json 刷新到 8.4.45（签名与包字节同步，Gitee 发行版上传后应用内更新即可取包）", ok: true },
   { t: "界面与启动体验", d: "移除心流按钮（左右区域统一双击分隔线折叠）；启动视频按中栏宽度等比放大、上下裁切、logo 撑满", ok: true },
   { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
   { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
@@ -165,7 +176,7 @@ const qaPoints = [
             <div>
               <div class="mx-title">SYSTEM MATRIX</div>
               <div class="mx-sub">
-                WebToExeLhm 数据大屏 · V8.4.44 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
+                WebToExeLhm 数据大屏 · V9.0 质量态势 · 统计于 {{ qaStats.generatedAt }}（构建时由代码实测生成）
               </div>
             </div>
           </div>
@@ -246,29 +257,23 @@ const qaPoints = [
           <!-- 功能落地分布 + 本次 QA 结论 -->
           <section class="mx-cols">
             <div class="mx-panel">
-              <div class="mx-panel-title">🧭 功能落地 · {{ landingTotal }} 项</div>
-              <div class="land-bar">
-                <div
-                  v-for="l in landing"
-                  :key="l.label"
-                  class="land-seg"
-                  :style="{ width: landingPct(l.n) + '%', background: l.color }"
-                  :title="`${l.label}：${l.n} 项`"
-                ></div>
-              </div>
-              <div class="land-legend">
-                <div v-for="l in landing" :key="l.label" class="land-item">
-                  <span class="land-dot" :style="{ background: l.color }"></span>
-                  <span class="land-label">{{ l.label }}</span>
-                  <span class="land-n" :style="{ color: l.color }">{{ l.n }}</span>
+              <div class="mx-panel-title">🧭 V9.0 收尾交付清单 · 6 项</div>
+              <div class="qa-list">
+                <div v-for="q in v9Delivered" :key="q.t" class="qa-item">
+                  <span class="qa-mark">✓</span>
+                  <div>
+                    <div class="qa-t">{{ q.t }}</div>
+                    <div class="qa-d">{{ q.d }}</div>
+                  </div>
                 </div>
               </div>
               <div class="land-hint">
-                功能盘点沿用 2026-11-16 的 24 项口径；2026-11-22 全量自动化 928 项 Rust + {{ qaStats.frontendTests }} 项前端一次跑通，三场剧本真机复测结论见右侧。
+                清单逐项对应真实 IPC / 落盘文件 / 可跑测试；数量口径全部由
+                <code>scripts/gen-qa-stats.mjs</code> 在构建时从代码统计，不再手填。
               </div>
             </div>
             <div class="mx-panel">
-              <div class="mx-panel-title">✅ 本次 QA 结论（V8.4.44）</div>
+              <div class="mx-panel-title">✅ 本次 QA 结论（V9.0 · 8.4.46）</div>
               <div class="qa-list">
                 <div v-for="q in qaPoints" :key="q.t" class="qa-item" :class="{ warn: !q.ok }">
                   <span class="qa-mark">{{ q.ok ? "✓" : "!" }}</span>

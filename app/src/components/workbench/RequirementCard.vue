@@ -28,6 +28,8 @@ const sourceMeta = computed<{ text: string; cls: string }>(() => {
       return { text: "副脑判断", cls: "brain" };
     case "brain-local":
       return { text: "副脑兜底", cls: "brain" };
+    case "web-ai":
+      return { text: "网页 AI 兜底", cls: "brain" };
     case "memory":
       return { text: "记忆唤醒", cls: "mem" };
     default:

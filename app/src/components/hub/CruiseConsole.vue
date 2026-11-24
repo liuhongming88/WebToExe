@@ -4,10 +4,13 @@
      实时事件流：冷却 / 切换 / 搜寻 / 领取 / 全灭，让「API 永远不欠费」肉眼可见。
      注意：402/429/5xx 已在 Rust 侧被巡航调度吞掉并自动切节点，这里只展示不抛错。 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { storeToRefs } from "pinia";
 import { useCruiseStore } from "../../stores/cruise";
-import { api, type CruiseEventDto, type WelfareCampaignDto } from "../../api/invoke";
+import type { CruiseEventDto } from "../../api/invoke";
+
+/** 领取福利统一在【Token 福利】页（卡牌/核实/雷达），这里只保留「去领取」入口。 */
+const emit = defineEmits<{ "open-welfare": [] }>();
 
 const store = useCruiseStore();
 const {
@@ -23,42 +26,8 @@ const {
   stats,
   scanning,
   probing,
-  claiming,
   lastError,
-  lastHint,
 } = storeToRefs(store);
-
-/** 机制 #2：领取目标来自后端 welfare_load 的真实活动清单（不在前端硬编码 URL）。 */
-const campaigns = ref<WelfareCampaignDto[]>([]);
-const claimTarget = ref("");
-const claimMessage = ref("");
-
-async function loadCampaigns() {
-  try {
-    const r = await api.welfareLoad();
-    campaigns.value = (r.campaigns ?? []).filter((c) => c.claimUrl);
-    if (!claimTarget.value && campaigns.value.length) {
-      claimTarget.value = campaigns.value[0].id;
-    }
-  } catch {
-    // 福利后端未就绪时不影响巡航控制台主体
-  }
-}
-
-async function autoClaim() {
-  const c = campaigns.value.find((x) => x.id === claimTarget.value);
-  if (!c) {
-    claimMessage.value = "暂无可领取的活动";
-    return;
-  }
-  claimMessage.value = `正在打开「${c.platform}」领取页并注入点击脚本…`;
-  const r = await store.claim(c.claimUrl, c.id);
-  claimMessage.value = r?.ok
-    ? r.imported
-      ? `领取成功，已自动合成 API 配置（${r.imported}）`
-      : "已注入领取脚本，2 秒后结果回传事件流"
-    : r?.hint || r?.error || "领取失败";
-}
 
 const recent = computed(() => events.value.slice(0, 14));
 const cooled = computed(() => events.value.filter((e) => e.kind === "cooled").slice(0, 8));
@@ -121,7 +90,6 @@ function eventTitle(e: CruiseEventDto): string {
 
 onMounted(() => {
   store.startPolling();
-  void loadCampaigns();
 });
 onBeforeUnmount(() => store.stopPolling());
 </script>
@@ -170,23 +138,14 @@ onBeforeUnmount(() => store.stopPolling());
       </div>
     </div>
 
-    <!-- 机制 #2：自动领取福利。复用网页 AI Webview 静默点击，不新开浏览器；
-         领取页若露出 BaseURL/Key，后端探活通过后自动合成 API 配置。 -->
+    <!-- 领取入口收口：【Token 福利】页统一负责活动领取 / 核实 / 雷达；
+         本页只保留跳转，避免两处各有一份「领取」下拉。 -->
     <div class="cruise-claim">
       <div class="claim-label">
-        🤖 自动领取福利
-        <span>由主脑在网页 AI 窗口静默点击「领取」，领完自动合成 API 配置</span>
+        🎁 领取免费额度
+        <span>活动领取 / 活动核实 / Token 雷达统一在【Token 福利】页，领到的额度与 Key 会补进网关免费池</span>
       </div>
-      <select v-model="claimTarget" class="claim-select" :disabled="claiming || !campaigns.length">
-        <option v-if="!campaigns.length" value="">暂无可领取活动</option>
-        <option v-for="c in campaigns" :key="c.id" :value="c.id">
-          {{ c.emoji }} {{ c.platform }} · {{ c.quota }}
-        </option>
-      </select>
-      <button class="cruise-btn primary" :disabled="claiming || !claimTarget" @click="autoClaim">
-        {{ claiming ? "领取中…" : "一键自动领取" }}
-      </button>
-      <span v-if="claimMessage || lastHint" class="claim-msg">{{ claimMessage || lastHint }}</span>
+      <button class="cruise-btn primary" @click="emit('open-welfare')">去「Token 福利」领取 →</button>
     </div>
 
     <div class="cruise-grid">

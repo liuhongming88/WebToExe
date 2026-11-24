@@ -137,8 +137,9 @@ const LARGE_FILE_LINES = 2000;
 /** 当前代码总行数 */
 const lineCountOf = (code: string) => (code ? code.split("\n").length : 0);
 const isLargeFile = computed(() => lineCountOf(preview.code) > LARGE_FILE_LINES);
-/** 是否已加载全文：大文件默认只显示前 N 行，点「加载全文」后全量（仍只读防卡顿） */
-const showFull = ref(false);
+/** 是否已加载全文：默认直接展示完整代码（用户要看到成品，而不是截断的前 2000 行）。
+ *  大文件仍保持只读，避免 Monaco 全量增量 diff 卡顿。 */
+const showFull = ref(true);
 /** 大文件一律只读：防止编辑时 Monaco 做增量 diff/重排卡顿 */
 const editorReadOnly = computed(() => isLargeFile.value);
 /** 传给 Monaco 的值：大文件且未加载全文 → 截断到前 N 行（不全量传） */

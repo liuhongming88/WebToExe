@@ -97,6 +97,35 @@ async function runEval(mode: "sample" | "full") {
 const skillMsg = ref("");
 const skillBusy = ref("");
 
+// ---------- 技能搜索源：Gitee Token（匿名搜索已 403，可选；不影响 GitHub/SkillsMP） ----------
+const giteeToken = ref("");
+const giteeBusy = ref(false);
+const giteeMsg = ref("");
+
+async function loadSearchSources() {
+  try {
+    giteeToken.value = (await api.getSearchSources())?.giteeToken ?? "";
+  } catch (e) {
+    giteeMsg.value = `读取搜索源配置失败：${String(e)}`;
+  }
+}
+
+async function saveGiteeToken() {
+  giteeBusy.value = true;
+  giteeMsg.value = "";
+  try {
+    const t = giteeToken.value.trim();
+    await api.setGiteeSearchToken(t);
+    giteeMsg.value = t
+      ? "已保存：下次「发现技能」搜索会自动带上 Gitee Token"
+      : "已清除：Gitee 源将跳过，仅搜 GitHub + SkillsMP";
+  } catch (e) {
+    giteeMsg.value = `保存失败：${String(e)}`;
+  } finally {
+    giteeBusy.value = false;
+  }
+}
+
 async function uninstallSkill(name: string) {
   if (skillBusy.value) return;  skillBusy.value = name;
   skillMsg.value = "";
@@ -108,6 +137,7 @@ async function uninstallSkill(name: string) {
 onMounted(() => {
   void skills.ensure();
   void loadCcachePref();
+  void loadSearchSources();
 });
 </script>
 
@@ -236,6 +266,33 @@ onMounted(() => {
         </div>
       </div>
       <span v-if="skillMsg" class="msg">{{ skillMsg }}</span>
+    </details>
+
+    <details class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        技能搜索源 · Gitee Token
+      </summary>
+      <p class="note">
+        Gitee 匿名搜索接口现已要求 <code>access_token</code>（未配置时返回 403）。
+        不填也能搜：「发现技能」会自动只走 GitHub + SkillsMP。
+        Token 仅存本机 <code>%APPDATA%\WebToExeLhm\search_sources.json</code>，不会上传。
+      </p>
+      <div class="pf-row">
+        <input
+          v-model="giteeToken"
+          class="pf-input"
+          type="password"
+          placeholder="Gitee 私人令牌（留空 = 不搜 Gitee）"
+          spellcheck="false"
+          autocomplete="off"
+          @keyup.enter="saveGiteeToken"
+        />
+        <button class="btn" :disabled="giteeBusy" @click="saveGiteeToken">
+          {{ giteeBusy ? "保存中…" : "保存" }}
+        </button>
+      </div>
+      <span v-if="giteeMsg" class="msg">{{ giteeMsg }}</span>
     </details>
   </div>
 </template>

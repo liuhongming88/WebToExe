@@ -163,3 +163,25 @@ describe("skillRank store（三源聚合热榜）", () => {
     expect(r.error).toContain("内置");
   });
 });
+
+// 🌐 译中文：榜单结果必须本地持久化（否则每次重启重烧免费池额度），
+// 且免费池不可用时绝不谎报「已翻译」；并行任务也要有同一套翻译入口。
+describe("译中文（技能榜单 + 并行任务）", () => {
+  const read = (p: string) => readFileSync(resolve(process.cwd(), p), "utf8");
+
+  it("技能榜单：翻译缓存落 localStorage，失败提示真实原因", () => {
+    const src = read("src/components/skills/SkillRankPanel.vue");
+    expect(src).toContain('TRANS_CACHE_KEY = "wte.skillRankZh.v1"');
+    expect(src).toContain("saveTransCache()");
+    expect(src).toContain("翻译未生效");
+    expect(src).not.toContain("可能已全部中文");
+  });
+
+  it("并行任务：交付摘要与统一汇总都有译中文入口，失败保持原文", () => {
+    const src = read("src/components/hub/TeamPanel.vue");
+    expect(src).toContain("translateTaskOutput");
+    expect(src).toContain("translateCollabSummary");
+    expect(src).toContain("api.skillTranslate");
+    expect(src).toContain("免费池额度不足或模型不可用");
+  });
+});

@@ -283,22 +283,37 @@ export const miscApi = {
     invoke<void>("tray_set_busy", { busy, label: label ?? null }),
 /** V9.0 最小挂机：任务完成系统通知。尽力而为，失败不抛。 */
   notifyDone: (title: string, body: string) => invoke<void>("notify_done", { title, body }),
-/** 托盘挂机状态机快照（idle/queued/running + 队列/运行数） */
+/** V9.0 多端协同：本机真实总控执行完远程任务后回执（false=已超时/任务不存在，前端可忽略） */
+  remoteTaskResult: (taskId: string, ok: boolean, summary: string) =>
+    invoke<boolean>("remote_task_result", { taskId, ok, summary }),
+/** 托盘挂机状态机快照（idle/queued/running + 队列/运行数 + 最近完成） */
   trayStateGet: () => invoke<TraySnapshot>("tray_state_get"),
+/** 清空「最近完成」记录（不动正在跑/排队任务） */
+  trayQueueClear: () => invoke<TraySnapshot>("tray_queue_clear"),
 /** 任务入队（还没开跑） */
   trayTaskPush: (label?: string) =>
     invoke<TraySnapshot>("tray_task_push", { label: label ?? null }),
 /** 任务真正开跑（id 用于配对 finish） */
   trayTaskBegin: (id: string, label?: string) =>
     invoke<TraySnapshot>("tray_task_begin", { id, label: label ?? null }),
-/** 任务收尾：出队 + 可选完成通知 */
-  trayTaskFinish: (id: string, ok: boolean, title?: string, body?: string, notify = true) =>
+/** 任务收尾：出队 + 可选完成通知；成功产物绑定通知 ID，点击可精确定位。 */
+  trayTaskFinish: (
+    id: string,
+    ok: boolean,
+    title?: string,
+    body?: string,
+    notify = true,
+    artifactPath?: string,
+    projectRoot?: string,
+  ) =>
     invoke<TraySnapshot>("tray_task_finish", {
       id,
       ok,
       title: title ?? null,
       body: body ?? null,
       notify,
+      artifactPath: artifactPath ?? null,
+      projectRoot: projectRoot ?? null,
     }),
 /** 设置/清空托盘 tooltip 的「当前任务」文案（只影响提示，不改变排队相位）。
    *  主脑写码 / 对话 / 桌面操作等未走挂机队列的长任务用它把进度显示在托盘。 */

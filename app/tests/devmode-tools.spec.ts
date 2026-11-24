@@ -10,6 +10,8 @@ const LOOP = vi.hoisted(() => ({
   opts: null as Record<string, unknown> | null,
   /** 每次工具循环调用记录一次（队列排空断言用） */
   calls: [] as string[],
+  /** 模拟本轮真实执行造成的环境变化（如复修后出现产物） */
+  afterCall: null as ((callCount: number) => void) | null,
 }));
 const DEV_CHAT = vi.hoisted(() => vi.fn(async () => ({ ok: true, content: "", tool_calls: [], model: "dev-gw" })));
 const GENERATE_FALLBACK = vi.hoisted(() => vi.fn(async () => {}));
@@ -40,6 +42,7 @@ vi.mock("../src/stores/toolLoop", () => {
   const record = async (opts: Record<string, unknown>) => {
     LOOP.opts = opts;
     LOOP.calls.push(String(opts.user ?? ""));
+    LOOP.afterCall?.(LOOP.calls.length);
     return (
       LOOP.result ?? { ok: true, stopReason: "final", content: "完成", steps: [] }
     );
@@ -214,6 +217,7 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     ARTIFACTS.list = [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 1 }];
     CLEANED.n = 0;
     LOOP.calls.length = 0;
+    LOOP.afterCall = null;
   });
 
   it("附加项目目录的分析请求直接读源码，不进资源管理器 / 桌面截图", async () => {
@@ -359,6 +363,112 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     ]);
     expect(String(LOOP.opts?.user)).toContain("【任务拆解（按顺序完成，禁止跳步）】");
     expect(store.lines.some((l) => l.text.includes("复杂需求已拆解为 3 步"))).toBe(true);
+  });
+
+  it("自然语序复合需求同样播种 initialPlan 并进入编排循环", async () => {
+    const store = useDevmodeStore();
+    LOOP.result = { ok: true, stopReason: "final", content: "完成", steps: [] };
+    await store.generateWithTools("先修复编译错误，再把界面改成深色，最后打包成 exe");
+    const steps = LOOP.opts?.initialPlan?.steps ?? [];
+    expect(steps).toHaveLength(3);
+    expect(steps[0].title).toContain("修复编译错误");
+    expect(steps[1].title).toContain("深色");
+    expect(steps[2].title).toContain("打包");
+    expect(steps.map((s) => s.status)).toEqual(["doing", "pending", "pending"]);
+    expect(LOOP.calls).toHaveLength(1);
+    expect(String(LOOP.opts?.user)).toContain("【任务拆解（按顺序完成，禁止跳步）】");
+  });
+
+  it("意图验收不符后应携带失败详情再次执行并重新验收", async () => {
+    const store = useDevmodeStore();
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    ARTIFACTS.list = [];
+    LOOP.afterCall = (callCount) => {
+      if (callCount === 2) {
+        ARTIFACTS.list = [{ name: "app.exe", path: "D:/proj/dist/app.exe", bytes: 1024, modifiedMs: 2 }];
+      }
+    };
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "完成",
+      steps: [
+        {
+          turn: 1,
+          call: { name: "write_file", args: { code: "int main(){return 0;}" } },
+          result: { ok: true, data: { entryPath: "src/main.cpp" } },
+        },
+        {
+          turn: 1,
+          call: { name: "compile", args: {} },
+          result: { ok: true, data: { buildId: "b1", ok: true, durationMs: 1, outputPath: "D:/proj/dist/app.exe" } },
+        },
+      ],
+    };
+    const ok = await store.generateWithTools("写一个 Hello World");
+    expect(ok).toBe(true);
+    expect(LOOP.calls).toHaveLength(2);
+    expect(LOOP.calls[0]).not.toContain("自动复修");
+    expect(LOOP.calls[1]).toContain("【首次验收失败 · 自动复修】");
+    expect(LOOP.calls[1]).toContain("dist 下找不到任何产物文件");
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("自动复修后仍未通过验收则诚实失败，且最多两轮", async () => {
+    const store = useDevmodeStore();
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    ARTIFACTS.list = [];
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "完成",
+      steps: [
+        {
+          turn: 1,
+          call: { name: "write_file", args: { code: "int main(){return 0;}" } },
+          result: { ok: true, data: { entryPath: "src/main.cpp" } },
+        },
+        {
+          turn: 1,
+          call: { name: "compile", args: {} },
+          result: { ok: true, data: { buildId: "b1", ok: true, durationMs: 1, outputPath: "D:/proj/dist/app.exe" } },
+        },
+      ],
+    };
+    const ok = await store.generateWithTools("写一个 Hello World");
+    expect(ok).toBe(false);
+    expect(LOOP.calls).toHaveLength(2);
+    expect(generate).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("产物验收未通过（自动复修后）"))).toBe(true);
+  });
+
+  it("首次验收后用户已取消则不再自动复修", async () => {
+    const store = useDevmodeStore();
+    ARTIFACTS.list = [];
+    LOOP.afterCall = () => {
+      useTaskQueueStore().cancelRequested = true;
+    };
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "完成",
+      steps: [
+        {
+          turn: 1,
+          call: { name: "write_file", args: { code: "int main(){return 0;}" } },
+          result: { ok: true, data: { entryPath: "src/main.cpp" } },
+        },
+        {
+          turn: 1,
+          call: { name: "compile", args: {} },
+          result: { ok: true, data: { buildId: "b1", ok: true, durationMs: 1, outputPath: "D:/proj/dist/app.exe" } },
+        },
+      ],
+    };
+    const ok = await store.generateWithTools("写一个 Hello World");
+    expect(ok).toBe(false);
+    expect(LOOP.calls).toHaveLength(1);
+    expect(store.lines.some((l) => l.text.includes("不再进入自动复修"))).toBe(true);
   });
 
   it("普通一句话需求不拆解（不塞假计划）", async () => {

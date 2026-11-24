@@ -21,6 +21,8 @@ import { useEvolveStore } from "./stores/evolve";
 import EvolveApprovalModal from "./components/evolve/EvolveApprovalModal.vue";
 import { useUpgradeCenterStore } from "./stores/upgradeCenter";
 import { useUsageStore } from "./stores/usage";
+import { useOrchestratorStore } from "./stores/orchestrator";
+import { maybeAutoEval } from "./utils/evalPolicy";
 
 const agent = useAgentStore();
 const build = useBuildStore();
@@ -36,6 +38,7 @@ const webchat = useWebchatStore();
 const crashCopilot = useCrashCopilotStore();
 const evolve = useEvolveStore();
 const upgradeCenter = useUpgradeCenterStore();
+const orchestrator = useOrchestratorStore();
 
 /**
  * V8.4.44 启动姿态（用户定的唯一形态）：
@@ -167,6 +170,17 @@ onMounted(async () => {
   void guardian.init();
   // 第三个守护 Agent：唤醒长期记忆（环境经验 / 用户偏好 / 踩坑修复）
   void memory.load();
+  // L7 P3：检测上次未完成的长任务，提示可用「继续上次任务」断点续跑（不自动烧 Token）
+  void orchestrator.detectUnfinished();
+  // L7 缺口 #4：考卷/版本变更后自动补跑一次样卷（同一 hash 只跑一次；非开发者模式直接跳过）
+  void maybeAutoEval({
+    push: (category, message, level) =>
+      log.push(
+        category as Parameters<typeof log.push>[0],
+        message,
+        (level as Parameters<typeof log.push>[2]) ?? "info",
+      ),
+  });
   // 能力升级巡检：启动后延迟 20s 静默跑一次。
   // 只有「存在常用任务画像 + 距上次检查 >24h」才真正发请求；无画像绝不乱搜。
   setTimeout(() => {

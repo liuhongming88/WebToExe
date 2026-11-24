@@ -260,6 +260,12 @@ function clearPhoto() {
 async function sendPhoto(prompt: string): Promise<boolean> {
   const img = pendingImage.value;
   if (!img) return false;
+  // 图片走的是网页 AI 的多模态附件框：网页没就绪（未登录/未挂载）时硬发只会静默失败，
+  // 这里明确告知，照片留在预览区不丢，孩子/家长知道下一步该做什么。
+  if (!agent.webReady) {
+    toast.push("照片要发给网页 AI 才能看哦：请家长先登录网页版，或先用文字许愿～", 4200);
+    return false;
+  }
   let needHideAgain = false;
   try {
     // 儿童模式下 Webview 被硬隐藏到屏幕外；发送前临时拉回来注入图片
@@ -705,17 +711,17 @@ function fmtSize(bytes: number): string {
           class="big-btn photo"
           :class="{ picked: !!pendingImage }"
           :disabled="shotBusy"
-          title="拍张照片让 AI 看看里面有什么（选图后先预览再发送）"
+          title="从相册/文件里选一张照片，让 AI 看看里面有什么（选图后先预览再发送）"
           @click="pickPhoto"
         >
-          {{ shotBusy ? "⏳ 打开相册…" : pendingImage ? "📸 已选照片" : "📸 拍张照片" }}
+          {{ shotBusy ? "⏳ 打开相册…" : pendingImage ? "📸 已选照片" : "📸 选张照片" }}
         </button>
-        <!-- 🧩 物品拆解：拍照 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
+        <!-- 🧩 物品拆解：选图 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
         <button
           class="big-btn disasm"
           :class="{ active: disasmMode, picked: !!pendingImage && disasmMode }"
           :disabled="shotBusy || !!pendingImage"
-          title="拍个物品让 AI 画出它的内部结构（拆解模式）"
+          title="选一张物品照片，让 AI 画出它的内部结构（拆解模式）"
           @click="disasmMode = true; pickPhoto()"
         >
           {{ shotBusy ? "⏳ 打开相册…" : "🧩 物品拆解" }}

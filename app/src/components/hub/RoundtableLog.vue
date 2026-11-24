@@ -10,6 +10,15 @@
       </div>
       <div class="rt-actions">
         <input v-model="query" class="rt-filter" placeholder="筛选角色 / 项目 / 观点" />
+        <button
+          class="rt-btn"
+          type="button"
+          :disabled="!filtered.length"
+          :title="replayOn ? '停止回放，展示全部记录' : '按会话顺序逐条回放辩论过程'"
+          @click="toggleReplay"
+        >
+          {{ replayOn ? `停止回放 ${replayCount}/${filtered.length}` : "回放" }}
+        </button>
         <button class="rt-btn" type="button" :disabled="loading" @click="reload">
           {{ loading ? "读取中…" : "刷新" }}
         </button>
@@ -25,7 +34,7 @@
     </div>
 
     <div v-else class="rt-scroll">
-      <div v-for="(r, i) in filtered" :key="i" class="rt-row" :class="`src-${r.source}`">
+      <div v-for="(r, i) in displayed" :key="i" class="rt-row" :class="`src-${r.source}`">
         <div class="rt-avatar">{{ initial(r.speaker) }}</div>
         <div class="rt-bubble">
           <div class="rt-meta">
@@ -50,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, errMsg } from "../../api/invoke";
 
 interface RoundRow {
@@ -69,12 +78,45 @@ const loading = ref(false);
 const query = ref("");
 const err = ref("");
 
+// V9.0 日志回放：按会话顺序（后端已按旧→新返回）逐条显现，可停/可重播。
+const replayOn = ref(false);
+const replayCount = ref(0);
+let replayTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopReplayTimer() {
+  if (replayTimer != null) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+  }
+}
+
+function toggleReplay() {
+  if (replayOn.value) {
+    replayOn.value = false;
+    stopReplayTimer();
+    return;
+  }
+  if (!filtered.value.length) return;
+  replayOn.value = true;
+  replayCount.value = 0;
+  stopReplayTimer();
+  replayTimer = setInterval(() => {
+    replayCount.value += 1;
+    if (replayCount.value >= filtered.value.length) stopReplayTimer();
+  }, 450);
+}
+
+onUnmounted(stopReplayTimer);
+
 async function reload() {
   loading.value = true;
   err.value = "";
   try {
     const list = await api.debateLogRecent(200);
     rows.value = Array.isArray(list) ? list : [];
+    // 刷新后旧回放位置失效：停止回放，展示完整记录
+    replayOn.value = false;
+    stopReplayTimer();
   } catch (e) {
     err.value = errMsg(e);
     rows.value = [];
@@ -95,6 +137,11 @@ const filtered = computed(() => {
       .includes(q),
   );
 });
+
+/** 回放中只显示已“播放”的条数；停止时展示全部。 */
+const displayed = computed(() =>
+  replayOn.value ? filtered.value.slice(0, replayCount.value) : filtered.value,
+);
 
 function sourceLabel(s: string) {
   if (s === "reviewer") return "审查员";

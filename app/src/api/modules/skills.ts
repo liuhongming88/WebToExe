@@ -38,6 +38,9 @@ export const skillsApi = {
 /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */
   searchSkillRepos: (query: string, page: number, perPage = 20) =>
     invoke<SkillRepoPage>("search_skill_repos", { query, page, perPage }),
+/** 搜索源设置：Gitee 匿名搜索已要求 access_token，未配置时自动只走 GitHub/SkillsMP */
+  getSearchSources: () => invoke<{ giteeToken: string }>("get_search_sources"),
+  setGiteeSearchToken: (token: string) => invoke<void>("set_gitee_search_token", { token }),
 /** SkillsMP 社区市场搜索（天梯第三源）：GET skillsmp.com/api/v1/skills/search，按 star 降序 */
   searchSkillsMp: (query: string, page = 1, perPage = 20) =>
     invoke<SkillRepoPage>("search_skillsmp", { query, page, perPage }),
@@ -228,6 +231,8 @@ export const skillsApi = {
         tools: McpToolInfo[];
         toolCount: number;
         error?: string | null;
+        /** 用户注册的外部自定义 MCP（可删除） */
+        custom?: boolean;
       }>
     >("mcp_hub_servers"),
 /** V9.0 MCP Hub：扫描某个服务的 tools/list */
@@ -247,6 +252,27 @@ export const skillsApi = {
     }),
 /** V9.0 MCP Hub：一键挂载内置预设并预取工具 */
   mcpHubMount: (presetId: string) => invoke<Record<string, unknown>>("mcp_hub_mount", { presetId }),
+/** V9.0 MCP Hub：注册自定义外部 MCP Server（命令 + 参数 + 环境变量） */
+  mcpHubCustomAdd: (opts: {
+    name: string;
+    command: string;
+    args?: string[];
+    env?: Record<string, string>;
+    description?: string;
+  }) =>
+    invoke<{ id: string; name: string; command: string; args: string[]; env: Record<string, string> }>(
+      "mcp_hub_custom_add",
+      {
+        name: opts.name,
+        command: opts.command,
+        args: opts.args ?? [],
+        env: opts.env ?? {},
+        description: opts.description ?? "",
+      },
+    ),
+/** V9.0 MCP Hub：删除自定义外部 MCP Server（含插件目录与记录） */
+  mcpHubCustomRemove: (serverId: string) =>
+    invoke<void>("mcp_hub_custom_remove", { serverId }),
 /**
    * V8.0 能力缺口自主补全：GitHub 搜索（Star 排序）→ 顶部仓库 README → 免费 LLM 评估。
    * 评估通过返回 status=awaiting（前端黄卡【允许/拒绝】），评估不通过报错。

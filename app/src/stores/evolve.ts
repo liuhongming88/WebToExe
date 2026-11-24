@@ -59,6 +59,14 @@ export const useEvolveStore = defineStore("evolve", {
     async refreshStatus() {
       try {
         this.session = await api.evolveStatus();
+        // 重启回来时 evolve://approval 事件早已丢失：从持久化会话恢复「等待授权」入口，
+        // 否则会话停在 awaiting_approval 后既不能应用也不能放弃。
+        if (this.session?.state === "awaiting_approval" && !this.approval) {
+          this.approval = {
+            session: this.session,
+            message: `补丁包已就绪（${this.session.id}），需要重启应用。点击【立即重启并应用】前还会再经一次安全确认。`,
+          };
+        }
       } catch {
         // 后端无会话/命令不存在：保持现状
       }
@@ -152,12 +160,18 @@ export const useEvolveStore = defineStore("evolve", {
     /** 人类点【立即重启】：验签→写交易文件→拉起启动器→退出主程序 */
     async approve() {
       const toast = useToastStore();
+      // 先收起自进化审批模态，避免与紧随其后的 security::gate 安全确认框叠两层；
+      // 若安全确认被拒绝，面板仍会按 session.state=awaiting_approval 显示应用入口。
+      this.approval = null;
       try {
         await api.evolveApproveApply();
         // 正常路径：后端 app.exit(0)，进程直接退出
       } catch (e) {
-        // 进程退出可能打断 IPC 回包，报错属预期；不弹错误提示
-        void e;
+        const msg = errMsg(e);
+        // 进程退出会打断 IPC 回包（channel closed），属预期；其余失败（拒绝授权/超时/
+        // 验签失败/缺启动器）必须让用户看到，不能静默。
+        if (/channel|closed|IPC/i.test(msg)) return;
+        toast.push(`应用补丁失败：${msg}`, 8000);
       }
     },
 

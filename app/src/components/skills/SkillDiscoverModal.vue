@@ -502,7 +502,7 @@ function installDshPlugin(p: DshPluginLite) {
     return;
   }
   if (p.sourceType !== "npm") {
-    toast.push(`Git 源插件请到仓库手动安装：${p.repositoryUrl || p.name}（或用主脑「技能搜索」吞噬）`);
+    toast.push(`Git 源插件请到仓库手动安装：${p.repositoryUrl || p.name}（或用主脑「技能搜索」安装）`);
     return;
   }
   if (dshRiskLevel(p) === "danger") {

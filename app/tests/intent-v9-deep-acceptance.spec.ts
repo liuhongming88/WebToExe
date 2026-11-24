@@ -3,6 +3,8 @@
 import { describe, expect, it } from "vitest";
 import {
   decideIntent,
+  detectRequirementLanguage,
+  detectTechIntent,
   shouldClarifyIntent,
   type IntentCtx,
 } from "../src/stores/requirement";
@@ -38,6 +40,21 @@ describe("I-L5 长尾语义最终决策", () => {
       expect(shouldClarifyIntent(d)).toBe(false);
     });
   }
+});
+
+describe("I-L5 语言嗅探与技术栈路由的否定归一", () => {
+  it("所有入口都识别中英文否定换语言、自我纠正与普通正例", () => {
+    for (const text of ["不要用 C++，改用 Python 写个脚本", "Don't use C++; use Python instead for a CLI script"]) {
+      expect(detectRequirementLanguage(text)).toBe("python");
+      expect(detectTechIntent(text).intent).toBeNull();
+    }
+    expect(detectRequirementLanguage("不要网页这句话我说反了，就要 H5")).toBe("html");
+    expect(detectTechIntent("不要网页这句话我说反了，就要 H5").intent).toBe("h5");
+    expect(detectRequirementLanguage("用 C++ 写桌面程序")).toBe("cpp");
+    expect(detectTechIntent("用 C++ 写桌面程序").intent).toBe("cpp");
+    expect(detectRequirementLanguage("用 Python 写 CLI")).toBe("python");
+    expect(detectTechIntent("用 Python 写 CLI").intent).toBeNull();
+  });
 });
 
 describe("I-L6 验收反推与逐条核对", () => {
@@ -79,5 +96,35 @@ describe("I-L6 验收反推与逐条核对", () => {
     });
     expect(report.results.find((r) => r.item.check === "score")?.status).not.toBe("passed");
     expect(report.ok).toBe(false);
+  });
+
+  it("计分必须同时具有更新证据和用户可见展示证据", () => {
+    const items = buildAcceptance("做一个网页打地鼠，要能计分", { language: "html" });
+    const scoreResult = (report: ReturnType<typeof checkAcceptance>) =>
+      report.results.find((r) => r.item.check === "score")?.status;
+    const updateOnly = checkAcceptance(items, {
+      code: "<script>let score = 0; function hit(){ score++; }</script>",
+      language: "html",
+      buildOk: true,
+      probeOk: true,
+    });
+    expect(scoreResult(updateOnly)).toBe("failed");
+    expect(updateOnly.ok).toBe(false);
+
+    const staticOnly = checkAcceptance(items, {
+      code: "<html><body><span>得分：0</span></body></html>",
+      language: "html",
+      buildOk: true,
+      probeOk: true,
+    });
+    expect(scoreResult(staticOnly)).toBe("failed");
+
+    const visibleAndUpdating = checkAcceptance(items, {
+      code: "<html><body><span id=\"score\">0</span><script>let score = 0; function hit(){ score++; document.querySelector(\"#score\").textContent = `得分：${score}`; }</script></body></html>",
+      language: "html",
+      buildOk: true,
+      probeOk: true,
+    });
+    expect(scoreResult(visibleAndUpdating)).toBe("passed");
   });
 });

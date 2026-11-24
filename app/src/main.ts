@@ -8,10 +8,14 @@ import { useClipImageStore } from "./stores/clipImage";
 import { useLayoutStore } from "./stores/layout";
 import { useSessionModeStore } from "./stores/sessionMode";
 import { useTaskQueueStore } from "./stores/taskQueue";
+import { useArtifactsStore } from "./stores/artifacts";
+import { useProjectStore } from "./stores/project";
+import { useDevmodeStore } from "./stores/devmode";
 import { useLogStore } from "./stores/log";
 import { useToastStore } from "./stores/toast";
-import { clipboardFeedback } from "./utils/clipboardFeedback";
-import { api } from "./api/invoke";
+import { useOrchestratorStore } from "./stores/orchestrator";
+import { clipboardFeedback, type ClipboardWatchPayload } from "./utils/clipboardFeedback";
+import { api, errMsg } from "./api/invoke";
 
 // 禁用默认右键菜单：避免 Webview 触发浏览器系统级原生右键菜单/权限申请弹窗
 // （即那个突兀的 localhost:1420 提示框）盖在 UI 之上。
@@ -22,34 +26,44 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 // 剪贴板侦测默认关闭（隐私）：只有用户上次显式打开过，启动时才恢复后台侦测。
 // 开关状态存在 localStorage（设置→通用→剪贴板侦测）。没开过 = 后端线程根本不启动。
 listen("clipboard-watch", (e) => {
-  const p = e.payload as {
-    kind: string;
-    preview: string;
-    bytes: number;
-    imagePath?: string;
-    imageDataUrl?: string;
-  };
+  const p = e.payload as ClipboardWatchPayload;
   const d = new Date();
   const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
   api.appendHistoryLog(day, [`[CLIP] ${p.kind} ${p.bytes}B ${p.preview}`]).catch(() => {});
   // 网址 / 长文本：给一句轻量提示，避免「识别到了却毫无反馈」
   const feedback = clipboardFeedback(p);
   if (feedback) useToastStore(pinia).push(feedback, 3000);
-  // 编程模式：剪贴板代码 → 预览 + 询问是否编译；聊天模式只记日志，不打扰
-  if (p.kind === "code" && useSessionModeStore(pinia).isBuild) {
-    api
-      .readClipboardCode()
-      .then((r) => {
-        if (r && r.code) useClipCodeStore(pinia).offer(r.code);
-      })
-      .catch(() => {
-        /* 读不到就算了：不打断用户 */
-      });
+  // 编程模式：使用事件里的捕获快照生成确认条，绝不重读可能已变化的系统剪贴板。
+  if (p.kind === "code" && p.content && useSessionModeStore(pinia).isBuild) {
+    useClipCodeStore(pinia).offer(p.content);
   }
   // 截图请缨：先弹气泡（缩略图），OCR 结果由 clipboard-ocr 补上。
   if (p.kind === "image" && p.imagePath && useSessionModeStore(pinia).isBuild) {
     useClipImageStore(pinia).offer(p);
   }
+});
+
+// 系统通知「是，立即分析」：分析通知绑定的捕获快照，而非当前剪贴板。
+listen("clipboard://analyze", async (e) => {
+  const p = e.payload as ClipboardWatchPayload;
+  if (router.currentRoute.value.path !== "/") await router.push("/");
+  // 分析结果由开发者终端 / 截图气泡展示；这是用户显式确认后的界面切换。
+  useSessionModeStore(pinia).setMode("build");
+
+  if (p.kind === "image" && p.imagePath) {
+    const clip = useClipImageStore(pinia);
+    // 原事件已建气泡时保留异步 OCR 结果，不能确认时重置掉。
+    if (clip.pending?.imagePath !== p.imagePath) clip.offer(p);
+    await clip.analyze();
+    return;
+  }
+
+  const content = p.content;
+  if (p.kind !== "code" || !content?.trim()) return;
+  const dev = useDevmodeStore(pinia);
+  await dev.chatOnly(
+    `请分析以下从剪贴板捕获的报错或代码，说明问题原因并给出修复建议。只分析，不修改文件、不编译：\n\n${content}`,
+  );
 });
 
 listen("clipboard-ocr", (e) => {
@@ -60,6 +74,45 @@ listen("clipboard-ocr", (e) => {
     text: p.text || "",
     ok: !!p.ok,
   });
+});
+
+// V9.0 多端协同：手机 / 远程下发的任务交给本机**真实总控**执行，完成后回执给后端。
+// 后端用 oneshot + 15 分钟超时等待：只有前端迟迟不回执才降级到本地 g++ 兜底。
+listen("remote://task", async (e) => {
+  const p = e.payload as {
+    sessionId?: string;
+    taskId?: string;
+    prompt?: string;
+    employee?: string;
+  };
+  const taskId = String(p?.taskId || "").trim();
+  const prompt = String(p?.prompt || "").trim();
+  if (!taskId) return;
+  if (!prompt) {
+    await api.remoteTaskResult(taskId, false, "远程任务缺少 prompt，未执行").catch(() => {});
+    return;
+  }
+  const log = useLogStore(pinia);
+  const from = log.entries.length;
+  const orch = useOrchestratorStore(pinia);
+  let ok = false;
+  let reason = "";
+  try {
+    // wait=true：开发者模式也等工具闭环真正结束，避免提前报「已完成」
+    ok = await orch.dispatch(prompt, true);
+    if (!ok) reason = "本机总控执行失败";
+  } catch (err) {
+    reason = errMsg(err);
+  }
+  const recent = log.entries.slice(from).filter((x) => x.tag !== "USER");
+  const tail =
+    (ok
+      ? [...recent].reverse().find((x) => x.level === "ok")?.text
+      : [...recent].reverse().find((x) => x.level === "err")?.text) || "";
+  const summary = (tail || reason || (ok ? "本机真实总控已完成任务" : "本机真实总控执行中止"))
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
+  await api.remoteTaskResult(taskId, ok, summary).catch(() => {});
 });
 
 // 托盘右键「常用设置」：后端已先把窗口恢复，这里只负责路由到设置页。
@@ -77,6 +130,26 @@ listen("tray://open-hub", async (e) => {
     await router.push("/");
   }
   useLayoutStore(pinia).requestOpenHubTab(tab);
+});
+
+// 系统通知深链：恢复主窗口后切到产物所属项目，并滚动高亮对应卡片。
+listen("tray://open-artifact", async (e) => {
+  const p = e.payload as { path?: string; root?: string | null };
+  if (!p?.path) return;
+  if (router.currentRoute.value.path !== "/") await router.push("/");
+  const project = useProjectStore(pinia);
+  const artifacts = useArtifactsStore(pinia);
+  const norm = (v?: string | null) =>
+    String(v || "").replace(/^\\\\\?\\/, "").replace(/[\\/]+$/, "").toLowerCase();
+  if (p.root && norm(p.root) !== norm(project.root)) {
+    const switched = await project.switchTo(p.root);
+    if (!switched.ok) {
+      useToastStore(pinia).push("产物所属项目已不可用，请在项目列表中确认", 4000);
+      return;
+    }
+  }
+  artifacts.focus(p.path);
+  await artifacts.refresh(p.root || project.root);
 });
 
 // L6 内核命门：账本/圆桌日志落盘失败必须红字可见。

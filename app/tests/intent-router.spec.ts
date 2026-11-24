@@ -1,7 +1,8 @@
 // 三层叠加认知架构 · 意图路由单测
 // 第一层 上下文锚定 / 第二层 历史记忆唤醒 / 第三层 副脑推理 / 本地正则兜底
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { api } from "../src/api/invoke";
 import {
   decideIntent,
   skillLanguageOf,
@@ -11,9 +12,13 @@ import {
   shouldClarifyIntent,
   domainFromText,
   useRequirementStore,
+  POOL_DEGRADED_TEXT,
+  parseWebAiIntent,
   type IntentCtx,
 } from "../src/stores/requirement";
 import { useMemoryStore } from "../src/stores/memory";
+import { useToastStore } from "../src/stores/toast";
+import { useWebchatStore } from "../src/stores/webchat";
 
 const noCtx = (over: Partial<IntentCtx> = {}): IntentCtx => ({
   contextLang: null,
@@ -330,6 +335,24 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
     expect(d.source).toBe("brain");
   });
 
+  it("本地副脑结果不抢占真实免费池", () => {
+    const d = decideIntent("帮我写个代码", noCtx({
+      brain: brain("cpp", "console", "local"),
+      freePool: freePool("html", "web", "free-pool"),
+    }));
+    expect(d.language).toBe("html");
+    expect(d.source).toBe("free-pool");
+  });
+
+  it("免费池本地降级结果不得冒充真实 free-pool 命中", () => {
+    const d = decideIntent("帮我写个代码", noCtx({
+      freePool: freePool("html", "web", "local"),
+    }));
+    expect(d.source).toBe("local");
+    expect(d.confidence).toBe(55);
+    expect(shouldClarifyIntent(d)).toBe(true);
+  });
+
   it("免费池未命中（language 空）→ 落本地兜底，不误用 freePool", () => {
     const d = decideIntent("帮我写个代码", noCtx({ freePool: freePool("") }));
     expect(d.source).toBe("local");
@@ -339,6 +362,170 @@ describe("③.5 免 Key 免费池兜底（方案① · 置信度融合）", () =
   it("免费池兜底 domain 融合：文本/副脑均未判域时用免费池域", () => {
     const d = decideIntent("做个东西", noCtx({ freePool: freePool("html", "dashboard", "free-pool", 78, "data") }));
     expect(d.domain).toBe("data");
+  });
+
+  it("resolveIntent：副脑本地降级带语言仍调用免费池并采用真实结果", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("cpp", "console", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("html", "web", "free-pool"));
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const d = await req.resolveIntent("帮我写个代码");
+      expect(pool).toHaveBeenCalledTimes(1);
+      expect(d.language).toBe("html");
+      expect(d.source).toBe("free-pool");
+      expect(req.intentThinking).toBe(false);
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+    }
+  });
+
+  it("resolveIntent：真实模型全失败时明示降级，不静默走本地规则", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("", "", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("", "", "local"));
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const d = await req.resolveIntent("帮我写个代码");
+      expect(d.source).toBe("local");
+      expect(d.confidence).toBe(55);
+      const toast = useToastStore();
+      expect(toast.items.some((t) => t.text === POOL_DEGRADED_TEXT)).toBe(true);
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+    }
+  });
+
+  it("网页 AI 兜底：解析容错（围栏/前后解释）且非法字段返回 null", () => {
+    const ok = parseWebAiIntent(
+      '好的，结果如下：\n```json\n{"intent_type":"code","language":"html","ui_type":"dashboard","domain":"data","confidence":88}\n```',
+    );
+    expect(ok).not.toBeNull();
+    expect(ok?.language).toBe("html");
+    expect(ok?.ui_type).toBe("dashboard");
+    expect(ok?.domain).toBe("data");
+    expect(parseWebAiIntent("我不会，没结果")).toBeNull();
+    expect(parseWebAiIntent('{"language":"java"}')).toBeNull();
+  });
+
+  it("decideIntent：免费池失手后由网页 AI 接管（source=web-ai）", () => {
+    const d = decideIntent(
+      "帮我写个程序",
+      noCtx({
+        brain: brain("cpp", "console", "local"),
+        freePool: null,
+        webAi: brain("html", "dashboard", "brain", 80, "data"),
+      }),
+    );
+    expect(d.language).toBe("html");
+    expect(d.source).toBe("web-ai");
+    expect(d.ui_type).toBe("dashboard");
+  });
+
+  it("优先级：真实免费池命中时不再调用网页 AI", () => {
+    const d = decideIntent(
+      "帮我写个程序",
+      noCtx({
+        freePool: freePool("html", "dashboard", "free-pool"),
+        webAi: brain("cpp", "console", "brain"),
+      }),
+    );
+    expect(d.source).toBe("free-pool");
+    expect(d.language).toBe("html");
+  });
+
+  it("resolveIntent：未挂载时先后台挂载（含开发者模式），再询问网页 AI", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("", "", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("", "", "local"));
+    const webchat = useWebchatStore();
+    webchat.mounted = false;
+    const attach = vi.spyOn(webchat, "attach").mockImplementation(async (force?: boolean) => {
+      expect(force).toBe(true);
+      webchat.mounted = true;
+      return null;
+    });
+    const ask = vi
+      .spyOn(webchat, "brainAsk")
+      .mockResolvedValue('{"intent_type":"code","language":"python","confidence":78}');
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const d = await req.resolveIntent("帮我写个程序");
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(d.source).toBe("web-ai");
+      expect(d.language).toBe("python");
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      attach.mockRestore();
+      ask.mockRestore();
+      webchat.mounted = false;
+    }
+  });
+
+  it("resolveIntent：免费池全灭时改用已挂载网页 AI 兜底", async () => {
+    setActivePinia(createPinia());
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 0,
+    };
+    const route = vi.spyOn(api, "routeIntent").mockResolvedValue(brain("", "", "local"));
+    const pool = vi.spyOn(api, "freePoolIntent").mockResolvedValue(freePool("", "", "local"));
+    const webchat = useWebchatStore();
+    webchat.mounted = true;
+    const ask = vi
+      .spyOn(webchat, "brainAsk")
+      .mockResolvedValue(
+        '{"intent_type":"code","language":"html","ui_type":"dashboard","domain":"data","confidence":82}',
+      );
+    try {
+      const req = useRequirementStore();
+      req.recentDialogue = [];
+      const d = await req.resolveIntent("帮我写个程序");
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(d.source).toBe("web-ai");
+      expect(d.language).toBe("html");
+      expect(d.ui_type).toBe("dashboard");
+    } finally {
+      route.mockRestore();
+      pool.mockRestore();
+      ask.mockRestore();
+      webchat.mounted = false;
+    }
   });
 });
 

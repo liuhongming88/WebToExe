@@ -109,12 +109,13 @@ watch(
 
 <style scoped>
 .web-pane { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; background: var(--bg-base); position: relative; }
-/* 左右各留 20px 原生层外的 HTML 边带：
-   折叠按钮与分隔线都画在这条边带上，否则会被 HWND 盖住看不见（z-index 无效）。 */
+/* 网页铺满中栏：不再左右各留 20px 边带——原生 Webview 宽度=中栏宽度。
+   分隔线命中区都在相邻栏内（split-r 贴右栏左缘向右展开，split-l 一半在左栏），
+   不会被 HWND 盖住；min-width:0 防止 flex 最小内容宽度把网页撑歪。 */
 .web-host {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  min-height: 0; overflow: hidden;
-  margin: 0 20px;
+  min-height: 0; min-width: 0; overflow: hidden;
+  margin: 0;
   position: relative; /* 启动动画作为网页窗口的绝对定位覆盖层，与原生网页矩形对齐 */
 }
 .tip { padding: 24px; max-width: 320px; text-align: center; }

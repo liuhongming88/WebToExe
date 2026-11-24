@@ -25,7 +25,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../../api/invoke";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
-import { useTrayQueueStore } from "../../stores/trayQueue";
+import { shouldNotifyDone, useTrayQueueStore } from "../../stores/trayQueue";
 
 const emit = defineEmits<{ "open-mobile": [] }>();
 const kid = useKidmodeStore();
@@ -66,23 +66,42 @@ function lastSettledKind(): "ok" | "warn" | "err" | null {
   return null;
 }
 
-// 非编译任务（写码 / 纯对话 / 桌面操作）没有走 tray_task_push 队列，
-// 完成时补一条系统通知；点击通知由 lib.rs 的 notification().on_action 唤起窗口。
-// 编译打包在 runTrackedBuild 里已由托盘队列弹过通知，用 lastTrayNotifyAt 去重。
+// V9.0：写码 / 分析 / 对话 / 桌面操作等**所有**长任务都进托盘队列（不再只覆盖编译打包）。
+// 这些任务由用户在前台发起，不属于 L7「自主挂机」，因此 push 用 force 记账
+// （不产生任何自主执行，只让设置页队列面板看到真实在跑的任务）。
+// 完成通知仍走下方 notifyDone；编译打包在 runTrackedBuild 里已由托盘队列弹过通知，
+// 用 lastTrayNotifyAt 去重，这里出队时传 notify=false，避免重复弹。
 let busySince = 0;
+/** 本轮 busy 的托盘队列配对：resolve 时 begin 已完成，保证 finish 顺序正确。 */
+let busyTray: Promise<string> | null = null;
 watch(
   () => dev.busy,
   (busy) => {
     if (busy) {
       busySince = Date.now();
+      const label = `主脑任务：${currentTask.value || "执行中"}`.slice(0, 40);
+      busyTray = tray.push(label, true).then(async (id) => {
+        if (id) await tray.begin(id, label);
+        return id;
+      });
       return;
     }
+    const pendingTray = busyTray;
+    busyTray = null;
     if (!busySince) return;
     const since = busySince;
     busySince = 0;
-    if (dev.lastTrayNotifyAt >= since) return;
     const task = currentTask.value;
     const failed = lastSettledKind() === "err";
+    // 出队（先于通知去重，避免「编译已通知」分支把队列条目留在 running）
+    if (pendingTray) {
+      void pendingTray.then((id) => {
+        if (id) void tray.finish(id, !failed, undefined, undefined, false);
+      });
+    }
+    if (dev.lastTrayNotifyAt >= since) return;
+    // V9.0 通知策略：成功任务在「仅失败通知」下不打扰，失败始终通知。
+    if (!shouldNotifyDone(!failed)) return;
     const title = failed ? "❌ 任务失败" : "🎉 任务完成";
     const body = task
       ? `${failed ? "未完成" : "已完成"}：${task.slice(0, 80)}`

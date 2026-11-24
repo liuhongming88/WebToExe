@@ -158,4 +158,127 @@ describe("runModelToolLoop · Plan 演进", () => {
     });
     expect(r.plan!.version).toBe(6);
   });
+
+  it("三步复合任务按计划逐步调用工具并全部收口", async () => {
+    const planText = (version: number, statuses: [string, string, string]) =>
+      `\`\`\`plan\n${JSON.stringify({
+        version,
+        steps: ["读源码", "写实现", "复核结果"].map((title, i) => ({ id: `s${i + 1}`, title, status: statuses[i] })),
+      })}\n\`\`\``;
+    const chat = script([
+      { content: planText(2, ["done", "doing", "pending"]), calls: [{ name: "list_dir", args: {} }] },
+      { content: planText(3, ["done", "done", "doing"]), calls: [{ name: "write_file", args: { code: "int main(){return 0;}" } }] },
+      { content: planText(4, ["done", "done", "done"]), calls: [{ name: "read_file", args: { path: "src/main.cpp" } }] },
+      { content: planText(4, ["done", "done", "done"]), calls: [{ name: "finish", args: { summary: "三步均完成" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "S",
+      user: "先读源码，再写实现，最后复核结果",
+      root: "/x",
+      language: "cpp",
+      chat,
+      initialPlan: initialPlan(null, ["读源码", "写实现", "复核结果"]),
+    });
+    expect(r.ok).toBe(true);
+    expect(r.steps.filter((s) => s.result.ok).map((s) => s.call.name)).toEqual([
+      "list_dir",
+      "write_file",
+      "read_file",
+      "finish",
+      "finish",
+    ]);
+    expect(r.plan?.steps.every((s) => s.status === "done")).toBe(true);
+  });
+
+  it("计划始终未完成时不得返回成功", async () => {
+    const chat = script([{ content: "声称完成", calls: [{ name: "finish", args: { summary: "全部完成" } }] }]);
+    const r = await runModelToolLoop({
+      system: "S",
+      user: "先读源码，再写实现，最后复核结果",
+      root: "/x",
+      language: "cpp",
+      chat,
+      initialPlan: initialPlan(null, ["读源码", "写实现", "复核结果"]),
+    });
+    console.log("UNFINISHED_PLAN_PROBE", JSON.stringify({
+      ok: r.ok,
+      stopReason: r.stopReason,
+      statuses: r.plan?.steps.map((s) => s.status),
+      finishCalls: r.steps.filter((s) => s.call.name === "finish").length,
+    }));
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("plan_failed");
+    expect(r.content).toContain("读源码");
+
+    const direct = await runModelToolLoop({
+      system: "S",
+      user: "先读源码，再写实现，最后复核结果",
+      root: "/x",
+      language: "cpp",
+      chat: script([{ content: "不调用工具，直接声称完成" }]),
+      initialPlan: initialPlan(null, ["读源码", "写实现", "复核结果"]),
+    });
+    expect(direct.ok).toBe(false);
+    expect(direct.stopReason).toBe("plan_failed");
+    expect(direct.content).toContain("读源码");
+  });
+
+  it("验收项明确 met:false 时不得返回成功", async () => {
+    const seed = initialPlan(null, ["实现按月统计", "实现 CSV 导出"]);
+    for (const step of seed.steps) step.status = "done";
+    seed.acceptance = [{ text: "支持按月统计", met: true }, { text: "支持 CSV 导出", met: false }];
+    const chat = script([{ content: "声称完成", calls: [{ name: "finish", args: { summary: "全部完成" } }] }]);
+    const r = await runModelToolLoop({ system: "S", user: "U", root: "/x", language: "cpp", chat, initialPlan: seed });
+    console.log("UNMET_ACCEPTANCE_PROBE", JSON.stringify({
+      ok: r.ok,
+      stopReason: r.stopReason,
+      acceptance: r.plan?.acceptance,
+      finishCalls: r.steps.filter((s) => s.call.name === "finish").length,
+    }));
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("plan_failed");
+    expect(r.content).toContain("支持 CSV 导出");
+
+    const directSeed = initialPlan(null, ["实现按月统计", "实现 CSV 导出"]);
+    for (const step of directSeed.steps) step.status = "done";
+    directSeed.acceptance = [{ text: "支持按月统计", met: true }, { text: "支持 CSV 导出", met: false }];
+    const direct = await runModelToolLoop({
+      system: "S",
+      user: "U",
+      root: "/x",
+      language: "cpp",
+      chat: script([{ content: "不调用工具，直接声称完成" }]),
+      initialPlan: directSeed,
+    });
+    expect(direct.ok).toBe(false);
+    expect(direct.stopReason).toBe("plan_failed");
+    expect(direct.content).toContain("支持 CSV 导出");
+  });
+
+  it("存在 blocked 步骤时不得把计划视为成功收口", async () => {
+    const seed = initialPlan(null, ["读源码", "写实现"]);
+    seed.steps[0].status = "done";
+    seed.steps[1].status = "blocked";
+    const chat = script([{ content: "声称完成", calls: [{ name: "finish", args: { summary: "全部完成" } }] }]);
+    const r = await runModelToolLoop({ system: "S", user: "U", root: "/x", language: "cpp", chat, initialPlan: seed });
+    console.log("BLOCKED_PLAN_PROBE", JSON.stringify({ ok: r.ok, stopReason: r.stopReason, statuses: r.plan?.steps.map((s) => s.status) }));
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("plan_failed");
+    expect(r.content).toContain("写实现");
+
+    const directSeed = initialPlan(null, ["读源码", "写实现"]);
+    directSeed.steps[0].status = "done";
+    directSeed.steps[1].status = "blocked";
+    const direct = await runModelToolLoop({
+      system: "S",
+      user: "U",
+      root: "/x",
+      language: "cpp",
+      chat: script([{ content: "不调用工具，直接声称完成" }]),
+      initialPlan: directSeed,
+    });
+    expect(direct.ok).toBe(false);
+    expect(direct.stopReason).toBe("plan_failed");
+    expect(direct.content).toContain("blocked");
+  });
 });

@@ -396,6 +396,8 @@ const ON_DEMAND_TOOLS = new Set<string>([
   "analyze_ui_style",
   "wte_fetch", // V8.2：内置无头浏览器，只在「抓取失败 / 批量抓」意图下 load_tool 唤醒
   "web_acquire", // V8.6：统一采集路由，自动在 10 个开源引擎里选当前可用者
+  "evolve_read_file", // L7 自进化：只在已开启进化会话时按需披露
+  "evolve_apply_patch", // L7 自进化：沙箱内改码，绝不动活源码
 ]);
 
 function register(spec: ToolSpec, run: Executor): void {
@@ -719,6 +721,83 @@ register(
     const r = await api.writeCode(root, code, ctx.language, undefined, guardedReadPaths());
     recordWrites(r.files?.map((f) => f.path) ?? [r.entryPath], "overwrite", r.backup);
     return { entryPath: r.entryPath, mode: "full", files: r.files, fixes: r.fixes ?? [] };
+  },
+);
+
+// ---------- L7 自举进化：影子沙箱读写（主脑驱动链路） ----------
+// 与普通 read_file / apply_patch 严格区分：这两个工具只能碰「进化会话克隆出的影子沙箱」，
+// 路径相对 git 仓库根；没有 active 会话时后端直接报 EVOLVE_NO_SESSION，不会误写活源码。
+
+register(
+  {
+    name: "evolve_read_file",
+    description:
+      "自进化专用：读取影子沙箱内源码（先读后改，路径相对 git 仓库根）。仅在已开启进化会话后可用；单文件上限 256KB。",
+    args: {
+      paths: {
+        type: "array",
+        description: "相对仓库根的路径数组，如 [\"app/src-tauri/src/brain.rs\"]",
+        required: true,
+      },
+    },
+    available: true,
+  },
+  async (args) => {
+    const paths = Array.isArray(args.paths) ? args.paths.map(String).filter(Boolean) : [];
+    if (!paths.length) {
+      throw Object.assign(new Error("evolve_read_file 缺少 paths（相对仓库根的路径数组）"), {
+        code: "BAD_ARGS",
+      });
+    }
+    const files = await api.evolveReadFile(paths);
+    if (!files.length) {
+      throw toolError(
+        "EXEC_FAILED",
+        "沙箱内未读到任何文件（路径需相对 git 仓库根，且单文件 <256KB UTF-8）",
+        {
+          suggestion:
+            "先在设置页成功开启进化会话；路径示例：app/src-tauri/src/brain.rs。不要传项目根的绝对路径。",
+        },
+      );
+    }
+    return { files };
+  },
+);
+
+register(
+  {
+    name: "evolve_apply_patch",
+    description:
+      "自进化专用：向影子沙箱提交 SEARCH/REPLACE 补丁（L7 隔离舱，绝不动活源码）。必须先在设置页开启进化会话；失败用 evolve_read_file 看原文继续修。",
+    args: {
+      path: { type: "string", description: "相对 git 仓库根的目标文件路径", required: true },
+      patchText: { type: "string", description: "一个或多个 SEARCH/REPLACE 补丁块", required: true },
+    },
+    available: true,
+    requiresSeam: true,
+  },
+  async (args) => {
+    const path = typeof args.path === "string" ? args.path.trim() : "";
+    const patchText = typeof args.patchText === "string" ? args.patchText : "";
+    if (!path) throw Object.assign(new Error("evolve_apply_patch 缺少 path"), { code: "BAD_ARGS" });
+    if (!patchText.trim()) {
+      throw Object.assign(new Error("evolve_apply_patch 缺少 patchText"), { code: "BAD_ARGS" });
+    }
+    const r = await api.evolveApplyPatch(path, patchText);
+    if (!r.ok) {
+      const f = r.failures?.[0];
+      throw toolError(
+        "PATCH_MISMATCH",
+        `沙箱补丁未应用（${f?.code ?? "NOT_FOUND"}）：${f?.message ?? "未命中"}`,
+        {
+          file: path,
+          suggestion:
+            "先 evolve_read_file 复制沙箱内原文再改（SEARCH 必须逐字符一致，含缩进）；不要用活项目根路径。",
+          raw: JSON.stringify(r.failures?.slice(0, 3) ?? []),
+        },
+      );
+    }
+    return { path, mode: "sandbox-patch", applied: r.applied, ok: true, newCode: r.newCode };
   },
 );
 
@@ -2347,6 +2426,7 @@ const HIGH_RISK_TOOLS = new Set([
   "dsh_market_search", "scavenge_skill",
   "desktop_act", // V8.3 手：真实操作窗口，必须过安全门
   "desktop_input", // V8.5 手：真实物理键鼠，必须过安全门
+  "delete_entry", // L7 红线：真实删除文件/目录，后端还有一次性审批 + 频次熔断
 ]);
 
 /** 返回指定 Tool 的风险级别（medium = 默认有副作用但不危险） */

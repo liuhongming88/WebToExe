@@ -11,6 +11,7 @@ import { useTeamCollaborationStore } from "../../stores/teamCollaboration";
 import type { CollaborationSession, CollaborationTask, CollaborationTaskStatus } from "../../utils/teamCollaboration";
 import { useTaskQueueStore } from "../../stores/taskQueue";
 import { useDevmodeStore } from "../../stores/devmode";
+import { api } from "../../api/invoke";
 
 interface WorkerRow {
   id: string;
@@ -87,6 +88,58 @@ function collabTaskLabel(task: CollaborationTask): string {
 
 function collabStatusLabel(session: CollaborationSession): string {
   return { draft: "待启动", running: "协作中", done: "已完成", partial: "部分完成", failed: "失败" }[session.status];
+}
+
+// ---- 🌐 并行任务译中文：专家交付/统一汇总可能是英文，就地翻译，不改原数据 ----
+const taskZh = ref<Record<string, string>>({});
+const summaryZh = ref<Record<string, string>>({});
+const translatingKey = ref("");
+const translatingSummary = ref(false);
+
+/** 调后端免费池翻译（复用 skill_translate）；模型原样返回英文时视为失败 */
+async function translatePair(key: string, text: string): Promise<string> {
+  const r = await api.skillTranslate([{ key, name: "", desc: text }]);
+  const zh = (r?.[0]?.desc ?? "").trim();
+  return zh && zh !== text.trim() ? zh : "";
+}
+
+async function translateTaskOutput(task: CollaborationTask) {
+  const text = task.output?.summary?.trim();
+  if (!text || translatingKey.value) return;
+  translatingKey.value = task.id;
+  try {
+    const zh = await translatePair(`task:${task.id}`, text);
+    if (zh) {
+      taskZh.value[task.id] = zh;
+      toast.push("🌐 已译成中文");
+    } else {
+      toast.push("翻译未生效：免费池额度不足或模型不可用，已保持原文", 4500);
+    }
+  } catch (e) {
+    toast.push(`翻译失败：${String(e)}`, 4500);
+  } finally {
+    translatingKey.value = "";
+  }
+}
+
+async function translateCollabSummary() {
+  const s = collabSession.value;
+  const text = s?.summary?.trim();
+  if (!s || !text || translatingSummary.value) return;
+  translatingSummary.value = true;
+  try {
+    const zh = await translatePair(`summary:${s.id}`, text);
+    if (zh) {
+      summaryZh.value[s.id] = zh;
+      toast.push("🌐 统一汇总已译成中文");
+    } else {
+      toast.push("翻译未生效：免费池额度不足或模型不可用，已保持原文", 4500);
+    }
+  } catch (e) {
+    toast.push(`翻译失败：${String(e)}`, 4500);
+  } finally {
+    translatingSummary.value = false;
+  }
 }
 
 async function startCollaboration() {
@@ -454,6 +507,15 @@ onMounted(async () => {
             <div class="collab-task-head">
               <strong>{{ task.id }} · {{ task.employeeName }}</strong>
               <span class="collab-task-state" :class="task.status">{{ collabTaskLabel(task) }}</span>
+              <button
+                v-if="task.output?.summary"
+                class="collab-zh-btn"
+                :disabled="translatingKey === task.id"
+                title="把该专家交付摘要译成简体中文（免费池，失败保持原文）"
+                @click="translateTaskOutput(task)"
+              >
+                {{ translatingKey === task.id ? "翻译中…" : "🌐 译中文" }}
+              </button>
             </div>
             <div class="collab-task-meta">
               {{ task.dependsOn.length ? `DAG 上游：${task.dependsOn.join("、")}` : "独立节点：可与其他成员并行" }}
@@ -463,6 +525,7 @@ onMounted(async () => {
             <div v-if="task.error" class="collab-error">{{ task.error }}</div>
             <div v-if="task.output" class="collab-output">
               <p>{{ task.output.summary }}</p>
+              <p v-if="taskZh[task.id]" class="collab-zh">{{ taskZh[task.id] }}</p>
               <details>
                 <summary>查看交付、证据与风险</summary>
                 <pre>{{ task.output.deliverable }}</pre>
@@ -487,7 +550,16 @@ onMounted(async () => {
 
         <div v-if="collabSession.summary" class="collab-summary">
           <strong>统一汇总</strong>
+          <button
+            class="collab-zh-btn"
+            :disabled="translatingSummary"
+            title="把统一汇总译成简体中文（免费池，失败保持原文）"
+            @click="translateCollabSummary"
+          >
+            {{ translatingSummary ? "翻译中…" : "🌐 译中文" }}
+          </button>
           <pre>{{ collabSession.summary }}</pre>
+          <pre v-if="summaryZh[collabSession.id]" class="collab-zh-pre">{{ summaryZh[collabSession.id] }}</pre>
           <button class="desk-btn" :disabled="collab.running" @click="executeCollaboration">按汇总结论进入执行流水线</button>
         </div>
 
@@ -1201,6 +1273,40 @@ onMounted(async () => {
   color: #d1d5db;
   font-size: 11px;
   line-height: 1.55;
+}
+/* 🌐 并行任务译中文：琥珀描边按钮 + 中文结果高亮块（不改原交付） */
+.collab-zh-btn {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px dashed rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.08);
+  color: #fbbf24;
+  font-size: 10px;
+  cursor: pointer;
+}
+.collab-zh-btn:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.18);
+}
+.collab-zh-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.collab-zh {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-left: 2px solid rgba(251, 191, 36, 0.6);
+  border-radius: 0 6px 6px 0;
+  background: rgba(251, 191, 36, 0.06);
+  color: #fde68a;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.collab-zh-pre {
+  border-left: 2px solid rgba(251, 191, 36, 0.6);
+  border-radius: 0 6px 6px 0;
+  background: rgba(251, 191, 36, 0.06);
+  color: #fde68a;
 }
 .collab-output summary,
 .collab-blackboard summary {

@@ -1,6 +1,6 @@
-// 开机视频给中栏底部工具条让位的契约测试。
-// 用户口径：「视频要把窗口中间下边工具栏留出来，不要下面抵满了」——
-// 即中栏底部的输入框（👦 / 💰我的API / 🎤 / 📷 / ↑ 那排）+ 悬浮坞不能被视频压住。
+// 开机视频与中栏底部工具条的层级 / 几何契约测试。
+// 用户口径：视频高度满屏，中心整体上移一个对话框高度，对话框与工具按钮置于最顶层，
+// 不能再出现「视频和对话框中间断开了」的留白。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,24 +8,49 @@ import { resolve } from "node:path";
 const read = (p: string) => readFileSync(resolve(__dirname, p), "utf8");
 const SPLASH = "../src/components/StartupSplash.vue";
 const LAYOUT = "../src/components/layout/MainLayout.vue";
+const DEVTERMINAL = "../src/components/dev/DevTerminal.vue";
 
-describe("🎬 开机视频 · 中栏底部工具条留白", () => {
-  it("启动层不再是 inset:0 铺满，底边由 bottomInset 控制", () => {
+describe("🎬 开机视频 · 满屏 + 对话框置顶", () => {
+  it("启动层铺满中栏；对话框高度只用于上移视频，不再在底部留缺口", () => {
     const src = read(SPLASH);
     expect(src).not.toContain("inset: 0;");
     expect(src).toContain("bottomInset");
-    expect(src).toContain("bottom: `${Math.max(0, bottomInset)}px`");
-    // 左侧/顶/右仍顶满，只让底部那一截
-    expect(src).toMatch(/top: 0;[\s\S]{0,80}left: 0;/);
+    expect(src).toContain("--splash-dialog-h");
+    // 旧契约：底边由 bottomInset 截断 → 已废弃
+    expect(src).not.toContain("bottom: `${Math.max(0, bottomInset)}px`");
+    expect(src).toMatch(/\.splash-screen \{[\s\S]*?bottom: 0;/);
+  });
+
+  it("视频高度补足一个对话框高度并整体上移，画面中心落在可视区中心", () => {
+    const src = read(SPLASH);
+    expect(src).toContain("height: calc(100% + var(--splash-dialog-h, 0px))");
+    expect(src).toContain("translateY(calc(-1 * var(--splash-dialog-h, 0px)))");
+  });
+
+  it("对话框与工具坞浮在启动视频之上（z-index 高于 3000）", () => {
+    expect(read(DEVTERMINAL)).toMatch(/\.composer-wrap \{[\s\S]*?z-index: 3001/);
+    expect(read(LAYOUT)).toMatch(/\.dev-dock-merge \{[\s\S]*?z-index: 3002/);
   });
 
   it("MainLayout 按「中栏底边 → 输入框顶边」实测，不用写死像素", () => {
     const src = read(LAYOUT);
     expect(src).toContain("measureSplashBottom");
+    // 贴的是输入框本体 .composer，不是会带上「继续上次任务」气泡的外层 wrap
+    expect(src).toContain('.querySelector<HTMLElement>(".composer")');
     expect(src).toContain('.querySelector<HTMLElement>(".composer-wrap")');
     expect(src).toContain("cRect.bottom - wRect.top");
     expect(src).toContain(':bottom-inset="splashBottom"');
     expect(src).toContain('ref="centerEl"');
+  });
+
+  it("视频底边贴输入框上沿：提示气泡（续跑/生成中）不参与留白计算", () => {
+    const src = read(LAYOUT);
+    // 先取 .composer，取不到才退 .composer-wrap
+    expect(src.indexOf('.querySelector<HTMLElement>(".composer")')).toBeLessThan(
+      src.indexOf('.querySelector<HTMLElement>(".composer-wrap")'),
+    );
+    // 输入框本体与 wrap 都订阅尺寸变化，气泡增减不会让视频停在旧位置
+    expect(src).toMatch(/if \(composer\) splashRO\.observe\(composer\)/);
   });
 
   it("输入框长高 / 窗口拉伸 / 换模式都会重新量（不订阅尺寸就会停在旧留白）", () => {

@@ -1,11 +1,74 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { ACCENT_PRESETS, useThemeStore } from "../../stores/theme";
 import { useWebchatStore } from "../../stores/webchat";
+import { useTrayQueueStore } from "../../stores/trayQueue";
+import { useAgentStore } from "../../stores/agent";
 import { api } from "../../api/invoke";
 
 const theme = useThemeStore();
 const webchat = useWebchatStore();
+const tray = useTrayQueueStore();
+const agent = useAgentStore();
+/** 最近完成任务（老后端可能没有 recent 字段，兜底空数组） */
+const recentTasks = computed(() => tray.snapshot.recent || []);
+
+/** 相对时间：刚刚 / N 分钟前 / N 小时前 / 日期 */
+function timeAgo(ms: number): string {
+  if (!ms) return "";
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+// V9.0 剪贴板侦测范围（后端是唯一执行方，前端只回显与下发）
+const CLIP_MODE_KEY = "wte.clipboardMode";
+const CLIP_MODES: { value: string; label: string; hint: string }[] = [
+  { value: "off", label: "关", hint: "不产生任何剪贴板提示（仍保留序列号探测）" },
+  { value: "code", label: "仅代码", hint: "只识别代码与报错堆栈" },
+  { value: "code_url", label: "代码+网址", hint: "代码 + http/https 链接" },
+  { value: "all", label: "全部", hint: "代码 / 网址 / 长文本 / 截图 OCR（默认）" },
+];
+const clipMode = ref(localStorage.getItem(CLIP_MODE_KEY) || "all");
+function setClipMode(mode: string) {
+  clipMode.value = mode;
+  localStorage.setItem(CLIP_MODE_KEY, mode);
+  api.clipboardModeSet(mode).catch(() => {
+    /* 后端不可用（浏览器预览）时只影响范围，不影响其它设置 */
+  });
+}
+
+// V9.0 通知策略：always（默认）/ fail（仅失败通知）
+const NOTIFY_POLICY_KEY = "wte.notifyPolicy";
+const NOTIFY_POLICIES: { value: "always" | "fail"; label: string }[] = [
+  { value: "always", label: "完成即通知" },
+  { value: "fail", label: "仅失败通知" },
+];
+const notifyPolicyVal = ref<"always" | "fail">(
+  localStorage.getItem(NOTIFY_POLICY_KEY) === "fail" ? "fail" : "always",
+);
+function setNotifyPolicy(v: "always" | "fail") {
+  notifyPolicyVal.value = v;
+  localStorage.setItem(NOTIFY_POLICY_KEY, v);
+}
+
+onMounted(() => {
+  void tray.refresh();
+  // 后端落盘状态是权威（WebView 数据目录重建时 localStorage 可能丢）
+  api
+    .clipboardModeGet()
+    .then((m) => {
+      if (!m) return;
+      clipMode.value = m;
+      localStorage.setItem(CLIP_MODE_KEY, m);
+    })
+    .catch(() => {
+      /* 浏览器预览 / 单测环境无后端 → 用本地值 */
+    });
+});
 
 /** 界面字号选项（D7：设置页必须有可调字号控件）
  *  只保留 小 / 标准 / 大 三档：140% 会把整页顶出视口，已去掉。
@@ -177,6 +240,25 @@ function toggleIdleEnabled() {
       <p class="font-tip">
         开启后每 0.5 秒只探测一次剪贴板序列号，内容有变化才读一次；截图会落盘到本机暂存目录（最多保留 40 张）并做 OCR；读失败一律静默，不写失败日志。
       </p>
+
+      <!-- V9.0 侦测范围：只识别你关心的类型（后端按模式过滤，非仅前端隐藏） -->
+      <div class="font-row theme-color-row">
+        <div class="font-label">
+          侦测范围
+          <small>关 = 不产生任何提示；仅代码含报错堆栈；代码+网址再加链接；全部含截图 OCR 与长文本</small>
+        </div>
+        <div class="font-btns" role="group" aria-label="剪贴板侦测范围">
+          <button
+            v-for="m in CLIP_MODES"
+            :key="m.value"
+            :class="['font-btn', { active: clipMode === m.value }]"
+            :title="m.hint"
+            @click="setClipMode(m.value)"
+          >
+            <b>{{ m.label }}</b>
+          </button>
+        </div>
+      </div>
       </div>
     </details>
 
@@ -218,6 +300,78 @@ function toggleIdleEnabled() {
         <p class="font-tip">
           勾选即同意：托盘挂机期间 AI 可后台跑构建/执行命令，但<b>删除大量文件、资金支付、公网发布、修改系统环境变量</b>等不可饶恕红线将一律被拒绝，须你亲自完成。
         </p>
+
+        <!-- V9.0 通知策略：完成即通知 / 仅失败通知 -->
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            完成通知
+            <small>「仅失败通知」时成功任务不打扰，失败仍然必弹（编译打包与非编译任务同一策略）</small>
+          </div>
+          <div class="font-btns" role="group" aria-label="完成通知策略">
+            <button
+              v-for="p in NOTIFY_POLICIES"
+              :key="p.value"
+              :class="['font-btn', { active: notifyPolicyVal === p.value }]"
+              @click="setNotifyPolicy(p.value)"
+            >
+              <b>{{ p.label }}</b>
+            </button>
+          </div>
+        </div>
+
+        <!-- V9.0 托盘队列面板：计数 / 最近完成 / 清理（事实来源是后端 tray_queue.json） -->
+        <div class="tray-queue">
+          <div class="tray-queue-head">
+            <b>托盘队列</b>
+            <span class="tray-queue-stat">
+              运行 {{ tray.snapshot.running }} · 排队 {{ tray.snapshot.queued }} · 已通知 {{ tray.snapshot.finished }}
+            </span>
+            <button
+              class="tray-queue-clear"
+              :disabled="!recentTasks.length"
+              @click="tray.clear()"
+            >
+              清理记录
+            </button>
+          </div>
+          <p v-if="!recentTasks.length" class="font-tip">暂无已完成任务记录。</p>
+          <ul v-else class="tray-queue-list">
+            <li v-for="(t, i) in recentTasks" :key="`${t.atMs}-${i}`">
+              <span class="tray-queue-dot" :class="t.ok ? 'ok' : 'err'"></span>
+              <span class="tray-queue-label">{{ t.label }}</span>
+              <span class="tray-queue-at">{{ timeAgo(t.atMs) }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </details>
+
+    <!-- V9.0 圆桌辩论开关（原仅在中栏 ⚔️ 小按钮，入口过深；此处与它状态一致） -->
+    <details open class="panel">
+      <summary class="panel-head">
+        <span class="caret">▸</span>
+        圆桌辩论（多专家交叉质询）
+      </summary>
+      <div class="panel-body font-panel">
+        <div class="font-row theme-color-row">
+          <div class="font-label">
+            圆桌辩论
+            <small>开启后主脑代码先交审查员检阅，通过才编译；过程日志可在扩展中心「圆桌日志」逐条回放</small>
+          </div>
+          <button
+            class="clip-watch-btn"
+            :class="{ on: agent.debateUiOn }"
+            role="switch"
+            :aria-checked="agent.debateUiOn ? 'true' : 'false'"
+            :title="agent.debateUiOn ? '当前：开启（点一下关闭）' : '当前：关闭（点一下开启）'"
+            @click="agent.toggleDebate()"
+          >
+            {{ agent.debateUiOn ? "已开启" : "已关闭" }}
+          </button>
+        </div>
+        <p class="font-tip">
+          与中栏 ⚔️ 按钮是同一个开关（localStorage 持久化），两处状态实时一致。
+        </p>
       </div>
     </details>
   </div>
@@ -244,4 +398,37 @@ function toggleIdleEnabled() {
 .idle-contract-text {
   font-size: 12.5px; line-height: 1.6; color: var(--text-main, #e2e8f0);
 }
+
+/* V9.0 托盘队列面板 */
+.tray-queue {
+  margin-top: 12px; padding: 10px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 9px;
+  background: rgba(148, 163, 184, 0.04);
+}
+.tray-queue-head {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 12.5px; color: var(--text-main, #e2e8f0);
+}
+.tray-queue-stat { color: #94a3b8; font-size: 12px; }
+.tray-queue-clear {
+  margin-left: auto; padding: 3px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 7px;
+  background: transparent; color: #cbd5e1; font-size: 12px; cursor: pointer;
+}
+.tray-queue-clear:disabled { opacity: 0.4; cursor: not-allowed; }
+.tray-queue-list {
+  list-style: none; margin: 8px 0 0; padding: 0;
+  max-height: 180px; overflow-y: auto;
+  font-size: 12px;
+}
+.tray-queue-list li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 0; color: var(--text-main, #e2e8f0);
+}
+.tray-queue-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.tray-queue-dot.ok { background: #40c87c; }
+.tray-queue-dot.err { background: #f87171; }
+.tray-queue-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tray-queue-at { color: #94a3b8; flex-shrink: 0; }
 </style>

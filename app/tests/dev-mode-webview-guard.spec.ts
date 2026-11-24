@@ -53,9 +53,11 @@ describe("开发者模式幽灵窗口防护", () => {
     expect(ub).toMatch(/if \(this\.modeHidden\) return/);
     // applyVisibility 硬互斥：最小化 / 开发者模式都强制不可见（原生层盖在 HTML 之上，v-show 挡不住）
     expect(src).toMatch(/const visible = !windowMinimized && !useDevmodeStore\(\)\.enabled && this\.shouldShow/);
-    // attach 在开发者模式直接放弃（不创建子 Webview）
+    // attach 常规路径在开发者模式放弃（不创建子 Webview）；
+    // force=true 仅供副脑兜底后台挂载，且必须先立 modeHidden，绝不亮到中栏。
     const attach = src.slice(src.indexOf("async attach"), src.indexOf("async switchSite"));
-    expect(attach).toMatch(/if \(useDevmodeStore\(\)\.enabled\) return null/);
+    expect(attach).toMatch(/if \(devOn && !force\) return null/);
+    expect(attach).toMatch(/this\.modeHidden = true/);
   });
 
   it("最小化联动：Rust window://minimized 事件监听 + 恢复时 updateBounds/applyVisibility 落位", () => {

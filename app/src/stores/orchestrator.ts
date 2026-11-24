@@ -23,6 +23,17 @@ import {
 import { initialPlan as buildInitialPlan } from "./planEvolution";
 import { useProjectStore } from "./project";
 import { useChatStore } from "./chat";
+// L7 P3：断点续跑 / 目标变更溯源 / 领域泛化
+import { useRunStateStore } from "./runState";
+import { currentGoal } from "../utils/goalSpec";
+import {
+  detectDomain,
+  domainPlanSeed,
+  domainProfile,
+  type DomainTag,
+} from "../utils/domainProfile";
+// L7 缺口 #4：版本变更自动跑 Eval（结果写回调度策略）
+import { maybeAutoEval } from "../utils/evalPolicy";
 
 /**
  * 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI。
@@ -84,6 +95,9 @@ export function isNetworkReason(reason: string): boolean {
   return NETWORK_REASON_RE.test(reason);
 }
 
+/** 断点续跑口令：必须是明确指令，避免把「继续写代码」误当成恢复任务 */
+const RESUME_RE = /^(继续上次任务|继续上次|恢复任务|断点续跑|接着上次|resume\b)/i;
+
 /** 总控的最高优先级判定：超纲 → UI → 普通代码（命中越靠前优先级越高） */
 export function classifyTask(text: string): TaskKind {
   const t = text.trim();
@@ -105,6 +119,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     degraded: false,
     /** 最近一次仲裁结论，便于 UI / 日志追溯 */
     lastDecision: "" as "" | "abort" | "retry",
+    /** L7 当前任务的检查点 id（空 = 尚未建立） */
+    runTaskId: "",
+    /** L7 当前领域：code / novel / video / doc */
+    domain: "code" as DomainTag,
   }),
   getters: {
     /** 顶部徽标：👑 + 当前角色文案 */
@@ -134,14 +152,209 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       s.phase === "repairing",
   },
   actions: {
+    /** 是否为「断点续跑」口令（光说“继续”只在当前任务确实暂停时生效） */
+    isResumeCommand(text: string): boolean {
+      const t = text.trim();
+      if (RESUME_RE.test(t)) return true;
+      if (t === "继续") {
+        try {
+          return !!useRunStateStore().current?.isPaused;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    },
+
+    /**
+     * 同步检查点：新需求建任务，需求变化则追加目标版本 + 标记旧步骤失效。
+     * 任何失败都只记日志，绝不阻断真实任务。
+     */
+    async syncCheckpoint(text: string): Promise<void> {
+      try {
+        const rs = useRunStateStore();
+        const trimmed = text.trim();
+        const domain = detectDomain(trimmed);
+        this.domain = domain;
+
+        if (!rs.current) {
+          const created = rs.create(trimmed, domain);
+          this.runTaskId = created.taskId;
+          const goal = currentGoal(created);
+          useLogStore().push(
+            "ORCHESTRATOR",
+            `🧭 检查点已建立：任务 ${this.runTaskId.slice(0, 8)} · 领域 ${domainProfile(domain).displayName} · 子目标 ${goal?.parsedSubgoals.length ?? 0} 条 / 量化验收 ${goal?.quantAcceptance.length ?? 0} 条`,
+            "info",
+          );
+          if (goal?.ambiguityMarks.length) {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              `⚠️ 目标歧义 ${goal.ambiguityMarks.length} 处：${goal.ambiguityMarks.slice(0, 2).join("；")}`,
+              "warn",
+            );
+          }
+        } else if (rs.current.requirement.trim() !== trimmed) {
+          const diff = rs.revise(trimmed, "总控收到新需求，目标已更新");
+          this.runTaskId = rs.current.taskId;
+          if (diff?.changed) {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              `🎯 目标变更（第 ${rs.current.goalHistory.length} 版）：${diff.note}；旧步骤已标记失效（保留可追溯，不删除）`,
+              "warn",
+            );
+          }
+        } else {
+          rs.setPaused(false);
+          this.runTaskId = rs.current.taskId;
+        }
+        await rs.save();
+      } catch {
+        // 检查点属于增强能力：失败不影响本轮真实任务
+      }
+    },
+
+    /** 阶段落盘（由 note / dispatch / 仲裁调用） */
+    noteCheckpoint(phase: string, paused = false): void {
+      try {
+        const rs = useRunStateStore();
+        if (!rs.current) return;
+        rs.notePhase(phase, paused);
+        void rs.save();
+      } catch {
+        /* ignore */
+      }
+    },
+
+    /** 启动时检测未完成任务（只提示，不自动续跑，避免用户没准备好就烧 Token） */
+    async detectUnfinished(): Promise<void> {
+      try {
+        const rs = useRunStateStore();
+        const list = await rs.refresh();
+        // done 的检查点也会带 resumeNote，不能当成未完成；只有暂停或停在非 done 阶段才算
+        const pending = list.filter(
+          (x) => x.isPaused || (x.resumeNote.length > 0 && !x.resumeNote.includes("done")),
+        );
+        if (!pending.length) return;
+        const latest = pending.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        useLogStore().push(
+          "ORCHESTRATOR",
+          `👑 检测到未完成任务（${latest.domainTag} · ${latest.latestSeq} 个检查点 · 目标 ${latest.goalVersions} 版）：说「继续上次任务」即可断点续跑`,
+          "warn",
+        );
+      } catch {
+        /* 列表失败不影响启动 */
+      }
+    },
+
+    /**
+     * 断点续跑：从磁盘恢复完整状态 → 校验环境漂移 → 带着「已完成/未完成」摘要继续派发。
+     * 不走 dispatch，避免把恢复误判成「新需求」而重写目标。
+     */
+    async resumeTask(taskId?: string): Promise<boolean> {
+      const log = useLogStore();
+      const rs = useRunStateStore();
+      let id = taskId?.trim() || "";
+      if (!id) {
+        await rs.refresh();
+        const pending = rs.summaries
+          .filter(
+            (x) => x.isPaused || (x.resumeNote.length > 0 && !x.resumeNote.includes("done")),
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        id = (pending[0] ?? rs.summaries[0])?.taskId ?? "";
+      }
+      if (!id) {
+        log.push("ORCHESTRATOR", "👑 没有可恢复的任务检查点（先执行一次任务，平台会自动建检查点）", "warn");
+        return false;
+      }
+      const loaded = await rs.load(id);
+      if (!loaded) {
+        log.push("ORCHESTRATOR", `👑 断点续跑失败：检查点 ${id.slice(0, 8)} 读取不到（可能已被删除或磁盘不可用）`, "err");
+        return false;
+      }
+      const state = loaded.state;
+      this.runTaskId = state.taskId;
+      this.domain = (state.domainTag as DomainTag) || "code";
+      this.lastPrompt = state.requirement;
+      this.intent = classifyUserIntent(state.requirement);
+      this.taskKind = classifyTask(state.requirement);
+      log.push(
+        "ORCHESTRATOR",
+        `👑 断点续跑：恢复任务 ${state.taskId.slice(0, 8)} @ 第 ${loaded.seq} 个检查点（目标 ${state.goalHistory.length} 版 / 步骤 ${state.steps.length} 步 / 领域 ${domainProfile(state.domainTag).displayName}）`,
+        "ok",
+      );
+      if (loaded.degraded) {
+        log.push(
+          "ORCHESTRATOR",
+          `⚠️ 检查点已降级恢复：${loaded.indexRecovered ? "索引损坏已重建" : "较高序号快照损坏"}${loaded.skippedCorrupt.length ? `（跳过 ${loaded.skippedCorrupt.join(", ")}）` : ""}，请确认最近改动是否完整`,
+          "warn",
+        );
+      }
+      for (const w of loaded.warnings.slice(0, 3)) {
+        log.push("ORCHESTRATOR", `⚠️ 检查点告警：${w}`, "warn");
+      }
+      const goal = currentGoal(state);
+      if (goal?.ambiguityMarks.length) {
+        log.push(
+          "ORCHESTRATOR",
+          `🎯 当前目标仍有 ${goal.ambiguityMarks.length} 处歧义：${goal.ambiguityMarks.slice(0, 2).join("；")}`,
+          "warn",
+        );
+      }
+      const root = useProjectStore().root;
+      if (root && Object.keys(state.envChecksums).length) {
+        const drift = await rs.checkEnvDrift(root);
+        if (drift.length) {
+          log.push(
+            "ORCHESTRATOR",
+            `⚠️ 环境漂移：${drift.length} 个文件与检查点不一致（${drift
+              .slice(0, 3)
+              .map((d) => d.path)
+              .join("、")}），恢复后将重新构建校验`,
+            "warn",
+          );
+        }
+      }
+      rs.setPaused(false);
+      await rs.save();
+
+      const alive = state.steps.filter((s) => !s.isStale).length;
+      const brief =
+        `\n\n【断点续跑】已恢复第 ${loaded.seq} 个检查点：历史目标 ${state.goalHistory.length} 版，` +
+        `已记录 ${state.steps.length} 步（有效 ${alive} 步，其余因目标变更失效）。` +
+        `请从中断处继续，已完成且仍有效的步骤不要重做；若目标已变化，以最新目标为准。`;
+      this.phase = "generating";
+      this.running = true;
+      this.noteCheckpoint("generating");
+      const { useAgentStore } = await import("./agent");
+      const agent = useAgentStore();
+      agent.transientRetries = 0;
+      const ok = await agent.routeAndSend(state.requirement + brief);
+      this.running = false;
+      // 成功时保留 agent.note() 已经写入的完成态，不能回退成「生成中」
+      if (!ok) {
+        this.phase = agent.phase === "waiting" ? "repairing" : "aborted";
+      } else if (this.phase === "generating") {
+        this.phase = "done";
+      }
+      this.noteCheckpoint(this.phase, !ok);
+      return ok;
+    },
+
     /**
      * 唯一需求入口：分类 → 派发 requirement / skill / dep_fetch → 交给执行智能体。
      * 开发者模式直接转 API 流水线；其余一律走 agent.routeAndSend（含技能挂载）。
+     *
+     * `wait=true` 供多端协同远程任务使用：开发者模式也等工具闭环真正结束再返回，
+     * 避免远程端在任务刚排入本地流水线时就收到「已完成」。
      */
-    async dispatch(prompt: string): Promise<boolean> {
+    async dispatch(prompt: string, wait = false): Promise<boolean> {
       const text = prompt.trim();
       if (!text) return false;
       const log = useLogStore();
+
+      // 断点续跑口令：先于一切意图判定（否则「继续上次任务」会被当闲聊）。
+      if (this.isResumeCommand(text)) return await this.resumeTask();
 
       // ⓪ 代码图谱 MCP 需求：**平台自己装、自己跑**，绝不进"写盘 + 编译"流水线，
       //    也绝不交给网页 AI（它没有本地权限，实测只会回"请在终端执行 codegraph status"）。
@@ -159,10 +372,32 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // 开发者模式：总控直接转交 API 流水线（开发者是主动模式，不做闲聊拦截）。
       const { useDevmodeStore } = await import("./devmode");
-      if (useDevmodeStore().enabled) {
+      const devEnabled = useDevmodeStore().enabled;
+
+      // L7 检查点：非闲聊轮次先建/更新任务状态（含目标版本 diff），再进入执行流水线。
+      // 开发者模式下即使意图被判成 CHAT，也会真实生成，必须建检查点。
+      if (this.intent !== "CHAT" || devEnabled) await this.syncCheckpoint(text);
+      // L7 Eval 自动化：考卷/版本变更时后台补跑一次样卷，结果回流调度（不阻塞本轮）
+      void maybeAutoEval(log);
+
+      if (devEnabled) {
         this.phase = "generating";
+        this.noteCheckpoint("generating");
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
-        void useDevmodeStore().generateWithTools(text);
+        const pending = useDevmodeStore().generateWithTools(text);
+        if (wait) {
+          // 远程任务：等真实闭环结束再回填，绝不提前报完成
+          let ok = false;
+          try {
+            ok = await pending;
+          } finally {
+            this.running = false;
+            this.phase = ok ? "done" : "aborted";
+            this.noteCheckpoint(this.phase, !ok);
+          }
+          return ok;
+        }
+        void pending;
         this.running = false;
         return true;
       }
@@ -202,7 +437,13 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           : spec?.goal
             ? [spec.goal]
             : ["生成代码", "编译通过"];
-        const seed = buildInitialPlan(taskSpec?.id ?? null, acceptance);
+        // L7 领域泛化：非代码领域用领域模板替代「生成代码 → 编译通过」，
+        // 避免网文/视频脚本/文档被硬套编译验收。
+        const domainSeed = domainPlanSeed(this.domain, acceptance);
+        const seed = buildInitialPlan(
+          taskSpec?.id ?? null,
+          domainSeed.length ? domainSeed : acceptance,
+        );
         log.push(
           "ORCHESTRATOR",
           `🗺 Plan v1 初始计划（依据 ${taskSpec ? `TaskSpec ${taskSpec.id}` : "需求摘要"}）：${seed.steps.map((s) => `${s.id}·${s.title}`).join(" → ")}`,
@@ -229,6 +470,7 @@ export const useOrchestratorStore = defineStore("orchestrator", {
 
       // 派发 skills + 执行智能体：技能挂载与需求契约都在 routeAndSend 内完成
       this.phase = "generating";
+      this.noteCheckpoint("generating");
       log.push(
         "ORCHESTRATOR",
         "👑 代码生成中：已派发技能调度 Agent + 执行智能体，开始组装 Prompt…",
@@ -250,6 +492,8 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           log.push("ORCHESTRATOR", "👑 派发失败：任务未启动（详见上方原因）", "warn");
         }
       }
+      // 阶段落盘：中止 / 修复中标记为暂停，供下次启动「检测到未完成任务」使用
+      this.noteCheckpoint(this.phase, this.phase === "aborted" || this.phase === "repairing");
       return ok;
     },
 
@@ -338,6 +582,8 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     note(phase: OrchestratorPhase) {
       this.phase = phase;
       if (phase === "done" || phase === "aborted" || phase === "idle") this.running = false;
+      // 每个生命周期节点都落一次检查点（done 时解除暂停，aborted 时标记可续跑）
+      this.noteCheckpoint(phase, phase === "aborted");
     },
 
     /**
@@ -406,9 +652,11 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       }
       this.phase = "idle";
       this.running = false;
+      // 中止也保存到检查点：用户下次说「继续上次任务」能从断点接着跑
+      this.noteCheckpoint("aborted", true);
       log.push(
         "ORCHESTRATOR",
-        "👑 仲裁结果：彻底中止本轮任务，已清空全部排队重试，状态机回到待命",
+        "👑 仲裁结果：彻底中止本轮任务，已清空全部排队重试，状态机回到待命（检查点已保留，可断点续跑）",
         "err",
       );
 

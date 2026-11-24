@@ -681,13 +681,20 @@ export const useWebchatStore = defineStore("webchat", {
       await this.applyVisibility();
     },
 
-    /** 挂载到右栏矩形（幂等）；失败按 0/2/5/10s 退避自动重连 */
-    async attach(): Promise<string | null> {
+    /** 挂载到中栏矩形（幂等）；失败按 0/2/5/10s 退避自动重连。
+     *  force=true：副脑兜底专用——开发者模式也允许后台挂载，但保持隐藏，不打断纯 API 终端。 */
+    async attach(force = false): Promise<string | null> {
       // 主窗口最小化/恢复联动（幂等注册；开发者模式下也要注册，切回专业模式才能恢复显示）
       void ensureWindowStateGuard();
-      // 开发者模式纯 API 终端：不挂载中间网页桥（不创建子 Webview，规避本机 WebView2
+      const devOn = useDevmodeStore().enabled;
+      // 开发者模式纯 API 终端：常规路径不挂载中间网页桥（不创建子 Webview，规避本机 WebView2
       // 环境异常导致的 0x8007139F 反复失败，也让「纯 API 终端」用户不被无谓重连打扰）。
-      if (useDevmodeStore().enabled) return null;
+      if (devOn && !force) return null;
+      if (devOn) {
+        // 副脑兜底：只借网页 AI 做一次真实判断，绝不让它在中栏露脸
+        this.modeHidden = true;
+        lastVisible = false;
+      }
       this.error = "";
       // 浏览器预览没有原生 Webview 层：直接说明原因，不做无意义的重连
       if (!DESKTOP) {
