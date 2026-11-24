@@ -415,6 +415,31 @@ const GENERIC_DIR_NAMES = new Set([
   "node_modules", "src-tauri", "site", "scripts", "updater", "target", "resources",
 ]);
 
+/** 项目根体检（P0-2 全程锁定）：拒绝把安装目录 / 非源码目录当作项目根。
+ *  只在「切换」时把关；完全空目录（顶层 0 项）视为新项目放行。 */
+async function rejectBadRoot(target: string): Promise<void> {
+  const probe = await api.probeProjectRoot(target).catch(() => null);
+  if (!probe) return;
+  if (probe.looksLikeInstallDir) {
+    throw Object.assign(
+      new Error(
+        `拒绝把安装目录当项目根：${target}（疑似 WebToExeLhm 程序安装目录）。` +
+          `请 open_project 到真正的源码工程根（含 package.json / Cargo.toml / app/src 的目录）。`,
+      ),
+      { code: "BAD_ARGS" },
+    );
+  }
+  if (probe.sourceFiles === 0 && probe.topEntries > 0) {
+    throw Object.assign(
+      new Error(
+        `拒绝把非源码目录当项目根：${target}（扫到 0 个源码文件、${probe.topEntries} 个顶层条目）。` +
+          `请提供真正的项目源码目录，或选一个完全空目录新建项目。`,
+      ),
+      { code: "BAD_ARGS" },
+    );
+  }
+}
+
 /** 前缀在项目根下零命中时，把它当作「另一个项目文件夹名」解析并切换；成功返回新根。 */
 async function switchByFolderName(prefix: string, currentRoot: string): Promise<string | null> {
   const name = String(prefix || "").trim().replace(/[\\/]+$/, "");
@@ -425,6 +450,12 @@ async function switchByFolderName(prefix: string, currentRoot: string): Promise<
   const project = useProjectStore();
   const dir = await project.resolveDirByName(name);
   if (!dir || dir === currentRoot) return null;
+  // 中途自动切换同样体检：安装目录 / 非源码目录一律不切（P0-2 全程锁定）
+  try {
+    await rejectBadRoot(dir);
+  } catch {
+    return null;
+  }
   const r = await project.switchTo(dir);
   return r.ok ? r.root : null;
 }
@@ -456,6 +487,7 @@ register(
       }
       path = dir;
     }
+    await rejectBadRoot(path);
     const r = await project.switchTo(path);
     if (!r.ok || !r.root) {
       throw Object.assign(

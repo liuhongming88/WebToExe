@@ -220,6 +220,17 @@ export const useProjectStore = defineStore("project", {
           this.root = null;
           return false;
         }
+        // 恢复同样体检（P0-2 全程锁定）：上次若误存成程序安装目录，绝不把它当项目根接回来。
+        const probe = await this.probe();
+        if (probe?.looksLikeInstallDir) {
+          useLogStore().push(
+            "SYS",
+            `上次项目是程序安装目录（${this.root}），已忽略恢复；请选择项目源码目录`,
+            "warn",
+          );
+          this.root = null;
+          return false;
+        }
         useLogStore().push("SYS", `已恢复上次项目：${this.root}`, "info");
         return true;
       } catch {
