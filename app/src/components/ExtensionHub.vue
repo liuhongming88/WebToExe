@@ -989,18 +989,24 @@ function goBack() {
   closeModal();
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
-  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
-  { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
+  // ① 组织与协作：专家 → 办公室 → 圆桌
   { id: "experts", label: "专家团队", icon: "👥", tip: "组织架构 · 专家搜索 / 召唤 / 复制 @ 别名 · 并行协作室 · 关联本地专家技能目录" },
   { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
-  { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
-
-  { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
-  { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
-  { id: "models", label: "算力调度", icon: "🧠", tip: "节点健康度 + 会话模型 + 巡航引擎（自动找池 / 冷却切换 / 自动领取）" },
-  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
-  { id: "token", label: "Token 福利", icon: "🎁", tip: "每日免费 Token" },
   { id: "roundtable", label: "圆桌日志", icon: "🗣", tip: "多 Agent 辩论的群聊式回放：谁说了什么、结论与分歧" },
+
+  // ② 能力扩展：MCP → 发现 → 添加本地 → 插件（已安装）
+  { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
+  { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
+  { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
+  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
+
+  // ③ 算力与设备：算力调度（运行态）→ Token 福利（补给）→ 手机遥控
+  { id: "models", label: "算力调度", icon: "🧠", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
+  { id: "token", label: "Token 福利", icon: "🎁", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
+  { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
+
+  // ④ 提示词放最右
+  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
 ];
 function switchTab(id: ExtTab) {
   const target = normalizeTab(id);
@@ -1008,6 +1014,35 @@ function switchTab(id: ExtTab) {
   tabHistory.value.push(activeTab.value);
   activeTab.value = target;
   if (target === "installed") void pluginStore.fetchPlugins();
+}
+
+/**
+ * 🧪 免费池自检（内部开发用）：真实打一次 model=auto 的 chat 请求，
+ * 走完额度闸 → 渠道选择 → 熔断/频控 → 上游重试，并如实显示模型/耗时/错误原话。
+ * 只在开发构建渲染；`tauri build` 产出的正式包 import.meta.env.DEV=false，按钮不会出现。
+ */
+const DEV_ONLY = import.meta.env.DEV;
+const poolTesting = ref(false);
+const poolTestOk = ref(false);
+const poolTestMsg = ref("");
+
+async function runPoolTest() {
+  if (poolTesting.value) return;
+  poolTesting.value = true;
+  poolTestOk.value = false;
+  poolTestMsg.value = "正在用 model=auto 发起真实请求…";
+  try {
+    const r = await api.freePoolSelftest();
+    poolTestOk.value = r.ok;
+    poolTestMsg.value = r.ok
+      ? `✅ ${r.model || "auto"} · ${r.latencyMs}ms · ${r.tokens} tokens · 回复「${r.content.slice(0, 40)}」`
+      : `❌ HTTP ${r.status} · ${r.latencyMs}ms · ${r.error || "无错误详情"}`;
+  } catch (e) {
+    poolTestOk.value = false;
+    poolTestMsg.value = `❌ ${errMsg(e)}`;
+  } finally {
+    poolTesting.value = false;
+  }
 }
 
 /**
@@ -1490,9 +1525,18 @@ watch(
               今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
               {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
             </div>
-            <!-- 🚀 巡航引擎（原独立 Tab，现并入算力调度：找池 / 冷却切换 / 自动领取与节点健康同页联动） -->
+            <!-- 🧪 免费池自检（仅开发构建渲染：import.meta.env.DEV，`tauri build` 正式包自动隐藏） -->
+            <div v-if="DEV_ONLY" class="ext-pool-test">
+              <button class="ext-pool-test-btn" :disabled="poolTesting" @click="runPoolTest">
+                {{ poolTesting ? "测试中…" : "🧪 免费池测试" }}
+              </button>
+              <span v-if="poolTestMsg" class="ext-pool-test-msg" :class="{ ok: poolTestOk }">
+                {{ poolTestMsg }}
+              </span>
+            </div>
+            <!-- 🚀 巡航引擎（原独立 Tab，现并入算力调度：找池 / 冷却切换与节点健康同页联动） -->
             <div class="ext-section-title">巡航引擎 · 免费算力永不欠费</div>
-            <CruiseConsole />
+            <CruiseConsole @open-welfare="switchTab('token')" />
           </div>
 
           <!-- ---- Tab · 核心 MCP 推荐（V8.2：内置预设硬编码，离线可用）---- -->
@@ -2125,8 +2169,9 @@ watch(
             <MobileRemotePanel embedded />
           </div>
 
-          <!-- ---- Tab · 🎁 Token 福利（卡牌养成：聚合免费 Token + 每日领取进化） ---- -->
+          <!-- ---- Tab · 🎁 Token 福利（免费池补给：活动领取 + 核实 + 雷达） ---- -->
           <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
+            <TokenWelfarePanel />
             <!-- 我的模型源：进阶能力，默认收起；免费网关开箱即用，无需任何配置 -->
             <details
               ref="sourcesEl"
@@ -2139,12 +2184,11 @@ watch(
                 <span class="ext-sources-tag">高级 · 默认收起</span>
               </summary>
               <p class="ext-sources-note">
-                免费网关默认可用，不需要配置。只有需要<strong>多个中转站、私有付费渠道</strong>，
-                或让 Cursor / Cline 直连本机网关时才展开这里。
+                免费网关默认可用，无需配置。这里只做<strong>网关侧汇总</strong>（免费池 + 私有源 + 外部 Agent 直连 Key）；
+                多中转站 / 自定义 API 的增删改请在「设置 → 模型网关」维护。
               </p>
               <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
             </details>
-            <TokenWelfarePanel />
           </div>
 
           <!-- ---- Tab · 🗣 圆桌日志（V9.0 多 Agent 群聊式回放：发言 / 结论 / 分歧） ---- -->
@@ -2916,6 +2960,38 @@ watch(
 }
 .ext-usage-line.over {
   color: #ff6b6d;
+}
+/* 🧪 免费池自检（仅开发构建渲染；正式包不出现） */
+.ext-pool-test {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.ext-pool-test-btn {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(139, 92, 246, 0.6);
+  background: rgba(139, 92, 246, 0.08);
+  color: #a78bfa;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ext-pool-test-btn:hover:not(:disabled) {
+  background: rgba(139, 92, 246, 0.18);
+}
+.ext-pool-test-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ext-pool-test-msg {
+  font-size: 11px;
+  color: #ff6b6d;
+  line-height: 1.4;
+}
+.ext-pool-test-msg.ok {
+  color: #4ade80;
 }
 /* ===== 区块 B · 接入新工具 ===== */
 .ext-tool-row {

@@ -50,17 +50,41 @@ describe("扩展中心顶部 Tab", () => {
     wrapper.unmount();
   });
 
+  it("同类项相邻：专家/办公室/圆桌 → MCP/发现/添加本地/已安装 → 算力/福利/手机 → 提示词最右", () => {
+    const wrapper = mountHub();
+    const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
+    expect(labels).toEqual([
+      "专家团队",
+      "办公室",
+      "圆桌日志",
+      "MCP 推荐",
+      "发现技能",
+      "添加本地",
+      "已安装",
+      "算力调度",
+      "Token 福利",
+      "手机遥控",
+      "提示词",
+    ]);
+    wrapper.unmount();
+  });
+
+  const tabIndex = (wrapper: ReturnType<typeof mountHub>, label: string) =>
+    wrapper.findAll(".ext-tab-label").findIndex((n) => n.text() === label);
+
   it("点击页签切换激活态，返回按钮按历史栈回退", async () => {
     const wrapper = mountHub();
-    // 默认停在「已安装」
-    expect(wrapper.findAll(".ext-tab")[0].classes()).toContain("active");
+    // 默认停在「已安装」（按 label 定位，Tab 顺序调整不影响本用例）
+    const installed = tabIndex(wrapper, "已安装");
+    expect(wrapper.findAll(".ext-tab")[installed].classes()).toContain("active");
 
-    await wrapper.findAll(".ext-tab")[2].trigger("click");
-    expect(wrapper.findAll(".ext-tab")[2].classes()).toContain("active");
-    expect(wrapper.findAll(".ext-tab")[0].classes()).not.toContain("active");
+    const target = tabIndex(wrapper, "圆桌日志");
+    await wrapper.findAll(".ext-tab")[target].trigger("click");
+    expect(wrapper.findAll(".ext-tab")[target].classes()).toContain("active");
+    expect(wrapper.findAll(".ext-tab")[installed].classes()).not.toContain("active");
 
     await wrapper.find(".ext-back").trigger("click");
-    expect(wrapper.findAll(".ext-tab")[0].classes()).toContain("active");
+    expect(wrapper.findAll(".ext-tab")[installed].classes()).toContain("active");
 
     wrapper.unmount();
   });

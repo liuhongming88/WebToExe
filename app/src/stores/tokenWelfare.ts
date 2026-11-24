@@ -166,6 +166,38 @@ function loadPersisted(): Persisted {
   }
 }
 
+/** 🎫 用户自定义添加的「领取额度卡片」（仅本地保存，不污染后端福利库） */
+const CUSTOM_LS_KEY = "webtoexe.token.welfare.custom.v1";
+const CUSTOM_CAP = 50;
+
+function loadCustomCampaigns(): WelfareCampaign[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_LS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr)) return [];
+    return (arr as unknown[])
+      .filter(
+        (c): c is WelfareCampaign =>
+          !!c &&
+          typeof c === "object" &&
+          typeof (c as WelfareCampaign).id === "string" &&
+          typeof (c as WelfareCampaign).platform === "string",
+      )
+      .slice(0, CUSTOM_CAP);
+  } catch {
+    return [];
+  }
+}
+
+function persistCustomCampaigns(list: WelfareCampaign[]): void {
+  try {
+    localStorage.setItem(CUSTOM_LS_KEY, JSON.stringify(list.slice(0, CUSTOM_CAP)));
+  } catch {
+    /* 配额满 / 隐私模式：自定义卡片不落盘也不影响主流程 */
+  }
+}
+
 /** 连续天数 → 卡牌等级（0 天按白卡处理） */
 function levelOf(streak: number): CardLevel {
   if (streak >= 30) return 3;
@@ -201,6 +233,8 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
     const p = loadPersisted();
     return {
       campaigns: seedCampaigns(),
+      /** 用户自定义添加的领取额度卡（与内置/雷达卡并列展示，仅本地保存） */
+      customCampaigns: loadCustomCampaigns(),
       claimed: p.claimed as Record<string, string>,
       streak: p.streak,
       lastClaimDate: p.lastClaimDate,
@@ -229,12 +263,16 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
     };
   },
   getters: {
+    /** 全部可展示卡牌 = 内置/雷达卡 + 用户自定义卡 */
+    allCampaigns(state): WelfareCampaign[] {
+      return [...state.campaigns, ...state.customCampaigns];
+    },
     /** 已领取（点亮）卡牌数 */
     claimedCount(state): number {
-      return state.campaigns.filter((c) => !!state.claimed[c.id]).length;
+      return this.allCampaigns.filter((c) => !!state.claimed[c.id]).length;
     },
     totalCount(state): number {
-      return state.campaigns.length;
+      return state.campaigns.length + state.customCampaigns.length;
     },
     /** 有效连续天数：断签（上次领取早于昨天）则归零 */
     effectiveStreak(state): number {
@@ -518,6 +556,34 @@ export const useTokenWelfareStore = defineStore("tokenWelfare", {
       this.lastClaimDate = "";
       this.demoStreak = -1;
       this.persist();
+    },
+    /**
+     * 🎫 自定义添加一张「领取额度卡片」（平台名 + 额度说明必填）。
+     * 只写本地、不污染后端福利库；删掉后可随时重新添加。
+     */
+    addCustomCampaign(partial: { platform: string; quota: string; desc?: string; emoji?: string }) {
+      const platform = String(partial.platform ?? "").trim();
+      const quota = String(partial.quota ?? "").trim();
+      if (!platform || !quota) return;
+      const card: WelfareCampaign = {
+        id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        platform,
+        emoji: String(partial.emoji ?? "").trim() || "🎫",
+        quota,
+        claimUrl: "",
+        deadline: "自定义",
+        desc: String(partial.desc ?? "").trim() || `${platform} 自定义额度`,
+        tags: ["自定义"],
+        guide: [],
+      };
+      this.customCampaigns = [card, ...this.customCampaigns];
+      persistCustomCampaigns(this.customCampaigns);
+    },
+    /** 🎫 删除一张自定义卡片 */
+    removeCustomCampaign(id: string) {
+      if (!id.startsWith("custom-")) return;
+      this.customCampaigns = this.customCampaigns.filter((c) => c.id !== id);
+      persistCustomCampaigns(this.customCampaigns);
     },
   },
 });

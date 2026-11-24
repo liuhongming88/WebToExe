@@ -9,7 +9,7 @@
        · Demo：演示连续天数 + 一键点亮全部，方便一眼看全四级卡面
      不触碰编译/构建/主脑工具链。 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { api, errMsg, type BrainConfig, type Provider, type QuotaInventoryDto } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 import {
@@ -22,27 +22,10 @@ import {
 const store = useTokenWelfareStore();
 const toast = useToastStore();
 
-/** 🧮 赛博账本（额度内核 v2）：三段式水位 + 重置倒计时 */
+/** 🧮 赛博账本：个人福利金（额度水位/节点健康已收口到算力调度页，不再重复拉两份） */
 const inv = ref<QuotaInventoryDto | null>(null);
 const invLoading = ref(false);
 const invErr = ref("");
-const countdown = ref("");
-let countdownTimer: number | undefined;
-
-function fmt(n: number | undefined | null): string {
-  return (n ?? 0).toLocaleString("en-US");
-}
-
-/** 撞线（耗尽）时渠道卡片置灰，不弹红字 */
-function exhaustedOf(w: QuotaInventoryDto["device"]): boolean {
-  return !!w?.exhausted;
-}
-
-/** 已用占比（0-100，超限封顶，避免进度条溢出） */
-function pct(w: QuotaInventoryDto["device"]): number {
-  if (!w || !w.limit) return 0;
-  return Math.min(100, Math.round((w.used / w.limit) * 100));
-}
 
 async function loadInventory() {
   invLoading.value = true;
@@ -51,7 +34,6 @@ async function loadInventory() {
     const r = await api.quotaInventory();
     if (r.ok) {
       inv.value = r;
-      tickCountdown();
     } else {
       inv.value = null;
       invErr.value = r.note || "额度内核尚未就绪（网关未启动）";
@@ -64,21 +46,33 @@ async function loadInventory() {
   }
 }
 
-function tickCountdown() {
-  const resetsAt = inv.value?.device?.resetsAt;
-  if (!resetsAt) {
-    countdown.value = "";
+/** 📍 打卡：滚动到下方卡牌领取区；卡牌未加载则先拉一次 */
+const cardsEl = ref<HTMLElement | null>(null);
+function punchIn() {
+  cardsEl.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!store.allCampaigns.length) void store.init();
+  toast.push("🎯 已定位到福利卡牌领取区", 2400);
+}
+
+/** 🎫 自定义添加领取额度卡片（仅本地，不污染官方福利库） */
+const customOpen = ref(false);
+const customForm = ref({ platform: "", quota: "", emoji: "🎫", desc: "" });
+function addCustomCard() {
+  const platform = customForm.value.platform.trim();
+  const quota = customForm.value.quota.trim();
+  if (!platform || !quota) {
+    toast.push("请至少填写「平台名」和「额度说明」", 2800);
     return;
   }
-  const left = resetsAt * 1000 - Date.now();
-  if (left <= 0) {
-    countdown.value = "已到重置点";
-    void loadInventory();
-    return;
-  }
-  const h = Math.floor(left / 3_600_000);
-  const m = Math.floor((left % 3_600_000) / 60_000);
-  countdown.value = `${h} 小时 ${m} 分`;
+  store.addCustomCampaign({
+    platform,
+    quota,
+    emoji: customForm.value.emoji,
+    desc: customForm.value.desc,
+  });
+  customForm.value = { platform: "", quota: "", emoji: "🎫", desc: "" };
+  customOpen.value = false;
+  toast.push("✅ 已添加自定义额度卡", 2600);
 }
 
 /** 详情弹窗当前卡牌 */
@@ -115,11 +109,6 @@ function apiPresetOf(id: string) {
 onMounted(() => {
   void store.init();
   void loadInventory();
-  countdownTimer = window.setInterval(tickCountdown, 30_000);
-});
-
-onUnmounted(() => {
-  if (countdownTimer) window.clearInterval(countdownTimer);
 });
 
 /** 距上次抓取/核实多久 */
@@ -348,14 +337,14 @@ function demoLightAll() {
       <div class="tw-level-badge" :class="`lv${store.level}`">
         <span class="tw-level-name">{{ store.levelShort }}</span>
       </div>
+      <button class="tw-punch" title="跳到下方福利卡领取区" @click="punchIn">📍 打卡</button>
     </div>
 
-    <!-- ===== 赛博账本：三段式额度水位（额度内核 v2） ===== -->
+    <!-- ===== 赛博账本：个人福利金（免费池额度/节点健康统一在【算力调度】页） ===== -->
     <div class="tw-ledger">
       <div class="tw-ledger-head">
-        <div class="tw-ledger-title">🧮 赛博账本 · 额度内核 v2</div>
+        <div class="tw-ledger-title">🧮 赛博账本 · 个人福利金</div>
         <div class="tw-ledger-right">
-          <span v-if="countdown" class="tw-countdown">距离重置还有 <b>{{ countdown }}</b></span>
           <button class="tw-ledger-refresh" :disabled="invLoading" @click="loadInventory">
             <span v-if="invLoading" class="tw-spin" />
             <span v-else>↻</span>
@@ -367,49 +356,9 @@ function demoLightAll() {
       <div v-if="invErr" class="tw-ledger-note">{{ invErr }}</div>
 
       <div v-else-if="inv" class="tw-wl">
-        <!-- ① 平台今日赠送 -->
-        <section class="tw-wl-card" :class="{ 'is-exhausted': exhaustedOf(inv.device) }">
-          <div class="tw-wl-head">
-            <span class="tw-wl-name">{{ inv.device?.label || "平台今日赠送额度" }}</span>
-            <span class="tw-wl-cap">{{ fmt(inv.device?.limit) }} Tokens</span>
-          </div>
-          <div class="tw-wl-nums">
-            <span>已用 <b>{{ fmt(inv.device?.used) }}</b></span>
-            <span>剩余 <b>{{ fmt(inv.device?.remaining) }}</b></span>
-          </div>
-          <div class="tw-wl-bar">
-            <i :style="{ width: pct(inv.device) + '%' }" />
-          </div>
-          <div class="tw-wl-foot">
-            {{ exhaustedOf(inv.device) ? "额度已耗尽，绑定自己的 Key 可立刻恢复" : "明日 00:00 自动续上" }}
-          </div>
-        </section>
-
-        <!-- ② 免费池节点水位 -->
-        <section class="tw-wl-card">
-          <div class="tw-wl-head">
-            <span class="tw-wl-name">免费池节点水位</span>
-            <span class="tw-wl-cap">{{ inv.providers.length }} 节点</span>
-          </div>
-          <div v-if="inv.providers.length" class="tw-node-list">
-            <div
-              v-for="p in inv.providers"
-              :key="p.scope"
-              class="tw-node"
-              :class="{ 'is-exhausted': p.exhausted }"
-            >
-              <div class="tw-node-top">
-                <span class="tw-node-name">{{ p.label }}</span>
-                <span class="tw-node-nums">{{ fmt(p.remaining) }} / {{ fmt(p.limit) }}</span>
-              </div>
-              <div class="tw-wl-bar">
-                <i :style="{ width: pct(p) + '%' }" />
-              </div>
-              <div class="tw-node-foot">{{ p.exhausted ? "额度已耗尽，绑定自己的 Key 可立刻恢复" : `已用 ${fmt(p.used)}` }}</div>
-            </div>
-          </div>
-          <div v-else class="tw-ledger-note">免费池尚未注册节点</div>
-        </section>
+        <div class="tw-ledger-note">
+          免费池今日额度 / 节点健康水位 → 见【算力调度】页
+        </div>
 
         <!-- ③ 个人福利金 -->
         <section class="tw-wl-card">
@@ -482,10 +431,24 @@ function demoLightAll() {
       </div>
     </div>
 
+    <!-- ===== 自定义领取额度（本地卡，不污染官方福利库） ===== -->
+    <div class="tw-custom-bar">
+      <button class="tw-custom-add" @click="customOpen = !customOpen">
+        {{ customOpen ? "收起" : "＋ 自定义领取额度" }}
+      </button>
+      <div v-if="customOpen" class="tw-custom-form">
+        <input v-model.trim="customForm.platform" placeholder="平台名（必填）" spellcheck="false" />
+        <input v-model.trim="customForm.quota" placeholder="额度说明（必填），如 新用户送 50 万 Token" spellcheck="false" />
+        <input v-model.trim="customForm.emoji" placeholder="图标，如 🎫" maxlength="4" spellcheck="false" />
+        <input v-model.trim="customForm.desc" placeholder="备注（可选）" spellcheck="false" />
+        <button class="tw-custom-save" @click="addCustomCard">添加</button>
+      </div>
+    </div>
+
     <!-- ===== 卡牌网格 ===== -->
-    <div class="tw-grid">
+    <div ref="cardsEl" class="tw-grid" id="tw-card-deck">
       <div
-        v-for="c in store.campaigns"
+        v-for="c in store.allCampaigns"
         :key="c.id"
         class="tw-card-wrap"
         :class="{
@@ -495,6 +458,12 @@ function demoLightAll() {
         }"
         @click="openDetail(c)"
       >
+        <button
+          v-if="c.id.startsWith('custom-')"
+          class="tw-custom-del"
+          title="删除这张自定义卡"
+          @click.stop="store.removeCustomCampaign(c.id)"
+        >✕</button>
         <div class="tw-card-inner">
           <!-- 正面：未领取（灰色带锁） -->
           <div class="tw-face tw-front">
@@ -719,6 +688,23 @@ function demoLightAll() {
   animation: tw-badge-spin 4s linear infinite;
 }
 @keyframes tw-badge-spin { to { filter: hue-rotate(360deg); } }
+/* 白卡右侧的「打卡」入口：跳转到下方卡牌领取区 */
+.tw-punch {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 14px;
+  border: 1px solid rgba(90, 160, 255, 0.45);
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(90, 160, 255, 0.18), rgba(122, 107, 255, 0.18));
+  color: #bfd6ff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.15s, background 0.15s, border-color 0.15s;
+}
+.tw-punch:hover { transform: translateY(-1px); border-color: #5aa0ff; background: rgba(90, 160, 255, 0.28); }
 
 /* ===================== 赛博账本（额度内核 v2） ===================== */
 .tw-ledger {
@@ -773,6 +759,10 @@ function demoLightAll() {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
+}
+/* 账本内的跨页指引条：独占一行，不参与卡片分栏 */
+.tw-wl > .tw-ledger-note {
+  grid-column: 1 / -1;
 }
 .tw-wl-card {
   padding: 12px 13px;
@@ -833,8 +823,8 @@ function demoLightAll() {
 .tw-node-foot { margin-top: 5px; font-size: 10.5px; color: #7d89a0; }
 .tw-welfare-body { margin-top: 9px; }
 .tw-welfare-money {
-  font-size: 20px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 700;
   background: linear-gradient(135deg, #ffd479, #ff8a5b);
   -webkit-background-clip: text;
   background-clip: text;
@@ -955,10 +945,84 @@ function demoLightAll() {
 /* ===================== 卡牌网格 ===================== */
 .tw-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 10px;
 }
+
+/* 🎫 自定义领取额度：入口 + 内联表单 */
+.tw-custom-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tw-custom-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px dashed rgba(255, 190, 90, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 190, 90, 0.08);
+  color: #ffcf6b;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tw-custom-add:hover { background: rgba(255, 190, 90, 0.16); border-color: #ffbe5a; }
+.tw-custom-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(150, 170, 200, 0.25);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.tw-custom-form input {
+  min-width: 150px;
+  flex: 1;
+  padding: 7px 11px;
+  border: 1px solid rgba(150, 170, 200, 0.3);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  color: #e5e7eb;
+  font-size: 12px;
+  outline: none;
+}
+.tw-custom-form input:focus { border-color: #5aa0ff; }
+.tw-custom-save {
+  padding: 7px 16px;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #38d9a9, #5aa0ff);
+  color: #052e22;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tw-custom-save:hover { filter: brightness(1.1); }
+/* 自定义卡右上角的删除按钮 */
+.tw-custom-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(255, 120, 120, 0.5);
+  border-radius: 50%;
+  background: rgba(255, 80, 80, 0.2);
+  color: #ff9a9a;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tw-custom-del:hover { background: rgba(255, 80, 80, 0.45); color: #fff; }
 .tw-card-wrap {
+  position: relative;
   perspective: 900px;
   aspect-ratio: 3 / 4;
   cursor: pointer;
