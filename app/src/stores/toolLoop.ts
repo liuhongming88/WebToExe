@@ -965,7 +965,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           elapsedMs: 0,
         };
       } else {
-        result = await executeTool(call, toolCtx);
+        result = await executeTool(call, { ...toolCtx, requirement: opts.user });
         // open_project 可能在本轮切换项目根：回写给 opts，后续轮次继续用新根
         if (toolCtx.root && toolCtx.root !== opts.root) opts.root = toolCtx.root;
       }

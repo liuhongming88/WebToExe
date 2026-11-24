@@ -7,7 +7,7 @@
  * 本用例守住前端工具清单这一侧：删除工具必须在册且带隔离/确认契约，写工具不得自我宣称可当删除用。
  */
 import { describe, it, expect } from "vitest";
-import { getTool, riskOfTool } from "../src/stores/toolRegistry";
+import { getTool, riskOfTool, executeTool } from "../src/stores/toolRegistry";
 
 describe("删除意图守卫（V9.0 P0）", () => {
   it("删除需求必须命中 delete_entry，且带隔离 + confirm 双重契约", () => {
@@ -27,5 +27,25 @@ describe("删除意图守卫（V9.0 P0）", () => {
     for (const w of writes) {
       expect(w.description).not.toMatch(/用于删除|删除文件用|删除目录用/);
     }
+  });
+
+  it("删除意图下 move_file / 写工具被意图死锁拒绝（只放行 delete_entry）", async () => {
+    const req = "把项目根下的 PROJECT_REPORT.md 删掉";
+    for (const name of ["move_file", "write_file", "write_text", "apply_patch"]) {
+      const r = await executeTool(
+        { name, args: { src: "a.md", dst: "b.md", path: "a.md", content: "覆盖" } },
+        { root: "C:\\Users\\Administrator\\AppData\\Local\\Temp", requirement: req },
+      );
+      expect(r.ok, `${name} 在删除意图下必须被拒`).toBe(false);
+      expect(r.error?.code).toBe("DELETE_INTENT_FORBID_WRITE");
+    }
+  });
+
+  it("非删除需求不受意图死锁影响", async () => {
+    const r = await executeTool(
+      { name: "write_file", args: { path: "a.md", content: "hi" } },
+      { root: "C:\\Users\\Administrator\\AppData\\Local\\Temp", requirement: "帮我写一个说明文档" },
+    );
+    expect(r.error?.code).not.toBe("DELETE_INTENT_FORBID_WRITE");
   });
 });

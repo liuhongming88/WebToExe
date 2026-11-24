@@ -29,7 +29,12 @@ export type ToolErrorCode =
   | "SKILL_NAME_EMPTY"
   | "SKILL_PATH_INVALID"
   /** read_skill 已通过白名单，但读盘失败（资料不存在 / 非文本 / 过大） */
-  | "SKILL_READ_FAILED";
+  | "SKILL_READ_FAILED"
+  /**
+   * V9.0 P0 意图死锁：当前需求是删除文件/目录，却调用 write_file / write_text /
+   * apply_patch / move_file 等写盘或搬移类工具——一律拒绝，只放行 delete_entry。
+   */
+  | "DELETE_INTENT_FORBID_WRITE";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

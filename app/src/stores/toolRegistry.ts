@@ -44,6 +44,13 @@ export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolEr
 export interface ToolContext {
   /** 项目根目录（绝对路径）；list_dir / read_file / grep / syntax_check / build / apply_patch 必需 */
   root?: string;
+  /**
+   * 当前任务的需求原文（V9.0 P0 意图守卫用）。
+   * 用于识别「删除文件/目录」意图：命中后 write_file / write_text / apply_patch /
+   * patch_file / move_file 等写盘或搬移类工具一律 fail-closed，只允许 delete_entry
+   * 走人工审批 + 隔离区。
+   */
+  requirement?: string;
   /** 当前任务语言（决定默认构建流水线） */
   language?: TaskLanguage;
   /** 显式构建类型（cpp17 / python / web_exe / html_apk），缺省按 language 推导 */
@@ -2723,6 +2730,23 @@ async function guardBeforePackage(
   }
 }
 
+/** V9.0 P0 · 删除意图判定（与后端 `orchestrator::is_delete_intent` 同口径） */
+export function isDeleteIntent(requirement: string): boolean {
+  const r = (requirement || "").toLowerCase();
+  const verbs = ["删除", "删掉", "删了", "删去", "移除", "清空", "清理掉", "delete", "remove file", "rm "];
+  const objs = [
+    "文件", "目录", "文件夹", "file", "folder", "dir", ".md", ".html", ".htm", ".txt",
+    ".csv", ".json", ".log", ".png", ".jpg", ".jpeg", ".exe", ".rs", ".ts", ".vue", ".cpp", ".py",
+  ];
+  return verbs.some((v) => r.includes(v)) && objs.some((o) => r.includes(o));
+}
+
+/** V9.0 P0 · 删除意图下必须拒绝的「写盘 / 搬移 / 改名」类工具（只放行 delete_entry） */
+const DELETE_INTENT_FORBID_TOOLS = new Set([
+  "write_file", "write_text", "apply_patch", "patch_file",
+  "edit_file", "create_file", "move_file", "rename_file", "copy_file",
+]);
+
 export async function executeTool(
   call: ToolCall,
   ctx: ToolContext = {},
@@ -2744,6 +2768,23 @@ export async function executeTool(
     return done({
       ok: false,
       error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },
+    });
+  }
+  // V9.0 P0 意图守卫：删除需求只允许 delete_entry（人工审批 + 隔离区），
+  // 绝不允许用 write/覆盖/移动/改名「糊弄」用户——覆盖等于变相删除，搬移等于藏文件。
+  if (
+    ctx.requirement &&
+    isDeleteIntent(ctx.requirement) &&
+    DELETE_INTENT_FORBID_TOOLS.has(call.name)
+  ) {
+    return done({
+      ok: false,
+      error: {
+        code: "DELETE_INTENT_FORBID_WRITE",
+        message:
+          `本需求是删除文件/目录，禁止 ${call.name} 写盘/搬移/改名（会覆盖原文件或用搬移藏起来糊弄用户）；` +
+          "请只用 delete_entry：先 confirm:false 拿预览核对，再 confirm:true 走人工审批，目标会先进 .wte-quarantine 隔离区，始终可找回。",
+      },
     });
   }
   // 两层调用守卫（user-invoked 编排层不可互调 / 循环检测）。
