@@ -9,6 +9,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Manager;
 
+/// 载体契约守卫（V9.0）：声明 Web 类构建（web_exe / html_apk），磁盘却只有 C/C++ 源码时，
+/// fail-closed 返回 `DELIVERY_CONTRACT_VIOLATION`，杜绝"网页/大屏被洗成原生 exe"。
+fn guard_web_carrier(
+    declared_web: bool,
+    has_html: bool,
+    has_cpp: bool,
+    has_py: bool,
+) -> Result<(), (&'static str, &'static str)> {
+    if declared_web && !has_html && has_cpp && !has_py {
+        return Err((
+            "DELIVERY_CONTRACT_VIOLATION",
+            "交付契约要求 Web/H5 载体，但 src/ 只有 C/C++ 源码：请改用 index.html，不要以 C++ 冒充网页/大屏",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildStart {
@@ -603,11 +620,17 @@ pub async fn start_build(
     // 有 source_html_path 时跳过 src/index.html 检查（快速通道直接打包本地文件）；
     // 无 source_html_path 时 src/index.html 不存在就直接拒绝调用打包器。
     let has_source_html_path = source_html_path.as_ref().map(|p| !p.trim().is_empty()).unwrap_or(false);
-    // 【V8.2.1 对称绝缘】声明 Web 类流水线，但磁盘里其实只有 C/C++ 源码、没有 html：
-    // 说明技能状态残留成 H5（2026-11-18 实测：src/main.cpp 已就位却报「Web 构建缺少源码」）。
-    // 磁盘是唯一真相 → 改走 cpp17，别让用户拿到一个假失败。
-    if (build_type == "web_exe" || build_type == "html_apk") && !has_html && has_cpp && !has_py {
-        build_type = "cpp17".to_string();
+    // 【V9.0 载体契约 · fail-closed】声明 Web 类流水线，磁盘里却只有 C/C++ 源码：
+    // 不再"磁盘是唯一真相→自动改走 cpp17"——那是把错误合法化（2026-11-24 真机：
+    // 要"数据大屏看板"，agent 写了 src/main.cpp，被自动洗成原生 exe 还成功出包）。
+    // 现在直接失败并回写原因，让上游按交付契约补 index.html。
+    if let Err((code, detail)) = guard_web_carrier(
+        build_type == "web_exe" || build_type == "html_apk",
+        has_html,
+        has_cpp,
+        has_py,
+    ) {
+        return Err(AppError::new(code, detail));
     }
     if (build_type == "web_exe" || build_type == "html_apk") && !has_html && !has_source_html_path {
         return Err(AppError::new(
@@ -1620,6 +1643,31 @@ mod tests {
         assert_eq!(out[0].name, "数据大屏.exe");
         assert!(out[0].path.contains("工业级多智能体工作台"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// V9.0 真机回归：声明 Web 构建、磁盘只有 C/C++ 源码 → 必须失败，禁止自动改走 cpp17。
+    #[test]
+    fn web_declared_but_only_cpp_is_fail_closed() {
+        assert!(super::guard_web_carrier(true, false, true, false).is_err());
+    }
+
+    /// 正常 Web 构建（有 html）放行。
+    #[test]
+    fn web_declared_with_html_passes() {
+        assert!(super::guard_web_carrier(true, true, false, false).is_ok());
+        assert!(super::guard_web_carrier(true, true, true, false).is_ok());
+    }
+
+    /// 声明原生 cpp17 不受 Web 守卫影响。
+    #[test]
+    fn cpp_declared_is_not_guarded() {
+        assert!(super::guard_web_carrier(false, false, true, false).is_ok());
+    }
+
+    /// 有 Python 源码时不按"只有 C/C++"处理（避免误伤混合工程）。
+    #[test]
+    fn web_with_python_is_not_auto_denied() {
+        assert!(super::guard_web_carrier(true, false, true, true).is_ok());
     }
 }
 
