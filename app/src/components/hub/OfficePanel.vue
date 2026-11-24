@@ -174,29 +174,32 @@ onUnmounted(() => {
       <div class="metric done"><b>{{ live.metrics.done }}</b><span>已交付</span></div>
     </section>
 
-    <!-- 主体：左组织架构 + 右任务流 -->
+    <!-- 主体：上下单列（组织架构折叠在上 + 实时任务流在下） -->
     <div class="hud-body">
-      <!-- 组织架构实时状态矩阵 -->
-      <section class="hud-panel org">
-        <div class="panel-head">
-          <h3>组织架构 · 实时状态</h3>
-          <span class="panel-tip">状态灯如实反映谁在跑、谁在等</span>
-        </div>
+      <!-- 组织架构：折叠板块，默认收起，点开看单列状态灯 -->
+      <details class="hud-panel org">
+        <summary class="org-summary">
+          <div class="panel-head">
+            <h3>组织架构 · 实时状态</h3>
+            <span class="panel-tip">{{ live.workers.length }} 名在册 · {{ live.metrics.busy }} 忙碌 · 点开查看</span>
+          </div>
+        </summary>
         <div class="org-grid">
           <div v-for="w in live.workers" :key="w.id" class="org-node" :class="w.state">
             <div class="node-top">
               <span class="node-lamp" :class="w.state"></span>
               <span class="node-name" :title="w.role">{{ w.name }}</span>
+              <span class="node-layer">{{ w.layer }}</span>
+              <span class="spacer"></span>
+              <span class="node-state" :class="w.state">{{ STATE_LABEL[w.state] }}</span>
             </div>
-            <span class="node-layer">{{ w.layer }}</span>
-            <span class="node-state" :class="w.state">{{ STATE_LABEL[w.state] }}</span>
             <div v-if="w.progress != null" class="node-progress">
               <i :style="{ width: `${w.progress * 100}%` }"></i>
             </div>
             <div v-if="w.taskTitle" class="node-task" :title="w.taskTitle">{{ w.taskTitle }}</div>
           </div>
         </div>
-      </section>
+      </details>
 
       <!-- 实时任务流 -->
       <section class="hud-panel flow">
@@ -482,14 +485,11 @@ onUnmounted(() => {
 }
 .hud-body {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 @media (max-width: 980px) {
-  .hud-body {
-    grid-template-columns: 1fr;
-  }
   .hud-metrics {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -517,10 +517,22 @@ onUnmounted(() => {
   font-size: 10.5px;
   color: #6b7290;
 }
+.org-summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.org-summary::-webkit-details-marker {
+  display: none;
+}
+.org-summary:hover h3 {
+  color: var(--accent);
+}
 .org-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+  margin-top: 10px;
 }
 .org-node {
   display: flex;
@@ -582,12 +594,13 @@ onUnmounted(() => {
   color: #8b93b0;
   border: 1px solid #2a2f45;
   border-radius: 5px;
-  align-self: flex-start;
   padding: 0 5px;
+  flex-shrink: 0;
 }
 .node-state {
   font-size: 10px;
   color: #6b7290;
+  flex-shrink: 0;
 }
 .node-state.running {
   color: var(--accent);
