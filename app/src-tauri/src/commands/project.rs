@@ -3224,6 +3224,11 @@ const MAX_CONTEXT_BYTES: usize = 512 * 1024;
 /// 防止超大文件（>2MB）被整体读入内存导致前端内存溢出。
 const MAX_FILE_READ_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONTEXT_FILES: usize = 32;
+
+/// 统计扫描（audit_project_stats / analyze_project 回传真实规模）的文件上限。
+/// 与「喂模型上下文」的 MAX_CONTEXT_FILES 解耦：28 万行级的真项目动辄 300+ 源码文件，
+/// 若沿用 32 预算做统计，报告与大屏的数字会被截断成 32，用户看到的规模是假的。
+const MAX_STAT_FILES: usize = 20_000;
 /// history.json 最多保留的快照数量
 const HISTORY_MAX_ENTRIES: usize = 20;
 
@@ -3391,6 +3396,52 @@ fn read_all_source_files(root: &Path) -> Vec<SourceFile> {
         if code.len() > MAX_FILE_READ_BYTES {
             code = truncate_code(&code, MAX_FILE_READ_BYTES).0;
         }
+        out.push(SourceFile {
+            path: rel,
+            bytes: code.len(),
+            code,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// 全量统计扫描：整个项目根递归、剪枝噪声目录，但**不套用** MAX_CONTEXT_FILES 预算，
+/// 用于 audit_project_stats 与 analyze_project 回传真实规模（文件数 / 行数 / 字节数 / 语言分布）。
+/// 与 read_all_source_files 的区别：后者服务「喂模型 32 文件」的上下文读取，本函数只服务统计，
+/// 上限用 MAX_STAT_FILES，避免 300+ 源码文件的真实项目被统计成「只有 32 个文件」。
+fn scan_all_source_files(root: &Path) -> Vec<SourceFile> {
+    let mut out: Vec<SourceFile> = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(8)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            !(e.file_type().is_dir() && is_noise_dir(&e.file_name().to_string_lossy()))
+        })
+        .filter_map(|e| e.ok());
+    for f in walker {
+        if out.len() >= MAX_STAT_FILES {
+            break;
+        }
+        if !f.file_type().is_file() || !is_probe_source_ext(f.path()) {
+            continue;
+        }
+        let rel = f
+            .path()
+            .strip_prefix(root)
+            .unwrap_or(f.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_noise_file(&rel) {
+            continue;
+        }
+        let Ok(code) = std::fs::read_to_string(f.path()) else {
+            continue;
+        };
         out.push(SourceFile {
             path: rel,
             bytes: code.len(),
@@ -3862,11 +3913,12 @@ fn extract_signatures(code: &str) -> Vec<String> {
 pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     let root = security::validate_project_root(&root)?;
     let scan_root = root.to_string_lossy().to_string();
-    let all = read_project_files_smart(&root);
-    let source_files = all.len();
-    let total_bytes = all.iter().map(|f| f.bytes).sum();
-    let top_dirs = collect_top_dirs(&all);
-    let files = all
+    // 规模统计走全量扫描（不套 32 预算）；签名展示仍取前 32 个文件，避免前端被 1700+ 文件卡死。
+    let stats = scan_all_source_files(&root);
+    let source_files = stats.len();
+    let total_bytes = stats.iter().map(|f| f.bytes).sum();
+    let top_dirs = collect_top_dirs(&stats);
+    let files = read_project_files_smart(&root)
         .into_iter()
         .map(|f| AnalyzedFile {
             signatures: extract_signatures(&f.code),
@@ -3901,7 +3953,7 @@ pub struct AuditStats {
 #[tauri::command]
 pub async fn audit_project_stats(root: String) -> Result<AuditStats, AppError> {
     let root = security::validate_project_root(&root)?;
-    let all = read_project_files_smart(&root);
+    let all = scan_all_source_files(&root);
     let mut map: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
     let mut lines = 0usize;
     let mut bytes = 0usize;
@@ -4194,8 +4246,29 @@ pub async fn find_dir_by_name(name: String) -> Result<Vec<String>, AppError> {
 mod tests {
     use super::{
         braces_unbalanced, install_dir_reason, is_probe_source_ext, looks_like_full_project,
-        read_project_files, truncate_code, MAX_CONTEXT_BYTES,
+        read_project_files, scan_all_source_files, truncate_code, MAX_CONTEXT_BYTES,
     };
+
+    // ---- 全量统计：scan_all_source_files 不得被 32 文件上下文预算截断 ----
+
+    #[test]
+    fn scan_all_source_files_ignores_context_budget() {
+        let base = std::env::temp_dir().join(format!("wte_stat_{}", std::process::id()));
+        let app_src = base.join("app").join("src");
+        std::fs::create_dir_all(&app_src).unwrap();
+        for i in 0..40 {
+            std::fs::write(app_src.join(format!("m{i}.ts")), format!("export const v{i} = {i};\n"))
+                .unwrap();
+        }
+        std::fs::write(base.join("README.md"), "# r\n").unwrap();
+        let scanned = scan_all_source_files(&base);
+        assert!(scanned.len() > 32, "统计不能被 32 预算截断，实际 {}", scanned.len());
+        assert!(
+            scanned.iter().any(|f| f.path.starts_with("app/src/")),
+            "必须扫到 app/src 下的 ts"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
 
     // ---- 项目目录体检：is_probe_source_ext / install_dir_reason ----
 
