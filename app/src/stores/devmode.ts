@@ -2061,11 +2061,14 @@ export const useDevmodeStore = defineStore("devmode", {
         state: r.state,
         exhausted: r.rateExhausted || r.budgetExhausted,
       }));
+      // L6 模型升级策略（V9.0）：@Architect（coder）与 @Healer（fixer）负责架构设计与
+      // 复杂修复（Rust 编译幻觉高发），质量权重拉满，强制优先分派强模型；
+      // 普通 UI / 文案类（chat）权重压低，把便宜模型留给简单活。
       const jobs = [
-        { id: DEV_JOBS.coder.id, qualityWeight: 1 },
-        { id: DEV_JOBS.fixer.id, qualityWeight: 0.9 },
-        { id: DEV_JOBS.reviewer.id, qualityWeight: 0.8 },
-        { id: DEV_JOBS.chat.id, qualityWeight: 0.3 },
+        { id: DEV_JOBS.coder.id, qualityWeight: 1.6 },
+        { id: DEV_JOBS.fixer.id, qualityWeight: 1.4 },
+        { id: DEV_JOBS.reviewer.id, qualityWeight: 0.7 },
+        { id: DEV_JOBS.chat.id, qualityWeight: 0.15 },
       ];
       this.dispatchModels = dispatchJobModels(jobs, providers, (p) => [p.id]);
       const top = rankProviders(providers)[0];
