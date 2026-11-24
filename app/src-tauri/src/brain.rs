@@ -2755,6 +2755,12 @@ fn aggregate_system_prompt(
          不得把第三方能力说成平台自研，也不得在用户追问「我的 Key 用在谁家」时含糊其辞。",
     );
     out.push_str(
+        "\n\n【写盘决策铁律 · 必须遵守】\n\
+         - 写「报告 / 文档 / README / 数据大屏 HTML / 清单 / 章节 / .md/.html/.txt/.json/.csv」等非源码产物，一律用 write_text（可写项目根任意路径），绝不使用 write_file。\n\
+         - 写「C++ / Python 入口源码」才用 write_file（只落 src/）；局部改动用 apply_patch。\n\
+         - 不要在 write_file 与 write_text 之间反复纠结：按上面两条一次判定、一次落盘。",
+    );
+    out.push_str(
         "\n\n【技能上下文（自动注入，供主脑参考的构建规范）】\n\
          - 本清单只列技能元数据（常驻，几十字/个），**不注入全文**（防上下文爆炸）。\n\
          - 主脑如需某技能完整规范，在回复中输出 `[技能:技能名]` 标记，宿主下一轮自动注入全文。",

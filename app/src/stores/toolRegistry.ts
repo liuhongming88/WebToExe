@@ -846,8 +846,9 @@ register(
   {
     name: "write_text",
     description:
-      "在项目根内写任意文本文件（Markdown / 清单 / 章节），自动创建目录；" +
-      "用于书籍→技能等非源码产出。源码请用 write_file / apply_patch。",
+      "在项目根内写任意文本文件（报告 / README / 数据大屏 HTML / 清单 / 章节 / .md/.html/.txt/.json/.csv），自动创建目录；" +
+      "凡是「非源码产物」一律用它——写总结报告、数据大屏、文档永远走 write_text，不要用 write_file。" +
+      "源码请用 write_file / apply_patch。",
     args: {
       path: { type: "string", description: "项目内相对路径，如 skills/my-book/SKILL.md", required: true },
       content: { type: "string", description: "完整文本内容", required: true },
@@ -871,8 +872,9 @@ register(
   {
     name: "write_file",
     description:
-      "完整重写项目入口源码（整份落盘，旧文件自动备份）。用于「整体重写整个文件」；" +
-      "只改局部请优先用 apply_patch 提交 SEARCH/REPLACE 补丁（成本更低且保留用户手工改动）。" +
+      "完整重写项目入口源码（整份落盘，旧文件自动备份；只写 src/ 下的 C++/Python 源码）。" +
+      "用于「整体重写整个文件」；只改局部请优先用 apply_patch 提交 SEARCH/REPLACE 补丁（成本更低且保留用户手工改动）。" +
+      "报告 / 文档 / 网页大屏等非源码产物请用 write_text，不要用 write_file。" +
       "写完必须用 compile 触发本地构建验证。",
     args: {
       code: { type: "string", description: "完整源码内容", required: true },
