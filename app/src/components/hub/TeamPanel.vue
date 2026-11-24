@@ -247,7 +247,30 @@ const layerCount = computed(() => {
   return c;
 });
 
-/** 状态灯：协作运行时显示真实任务状态，其余时间保留组织在岗口径 */
+/** 普通任务（dev.generate / 纯聊天 / 编译修复）没有 collab session，靠 devmode.currentJob
+ *  映射到真实在岗员工，否则员工状态灯永远全灭、看不出「谁在干活」。 */
+const JOB_EMPLOYEE: Record<string, string> = {
+  chat: "orchestrator_agent",
+  plan: "requirement_analyst",
+  analysis: "requirement_analyst",
+  code: "executor_agent",
+  build: "executor_agent",
+  fix: "healer_agent",
+  knowledge: "skill_agent",
+  desktop: "web_ai_manager_agent",
+};
+const JOB_LABEL: Record<string, string> = {
+  chat: "对话中",
+  plan: "拆需求中",
+  analysis: "分析中",
+  code: "编码中",
+  build: "构建中",
+  fix: "修复中",
+  knowledge: "知识抽取",
+  desktop: "桌面操作",
+};
+
+/** 状态灯：协作运行时显示真实任务状态；普通任务靠 currentJob 点亮在岗者；其余保留组织在岗口径 */
 function lampOf(layer?: string, employeeId = ""): { text: string; cls: string } {
   const activeRun = collab.sessions.find((s) => s.status === "running");
   const task = activeRun?.tasks.find((t) => t.employeeId === employeeId);
@@ -255,6 +278,13 @@ function lampOf(layer?: string, employeeId = ""): { text: string; cls: string } 
   if (task?.status === "done") return { text: "已交付", cls: "on" };
   if (task?.status === "failed") return { text: "失败", cls: "fault" };
   if (task?.status === "queued") return { text: "等待上游", cls: "standby" };
+  // 普通任务的实时状态：dev.busy + currentJob → 命中者亮「执行中」
+  if (dev.busy && dev.currentJob) {
+    const owner = JOB_EMPLOYEE[dev.currentJob] ?? "";
+    if (owner && owner === employeeId) {
+      return { text: JOB_LABEL[dev.currentJob] ?? "执行中", cls: "busy" };
+    }
+  }
   if (layer === "L0") return { text: "在岗", cls: "on" };
   if (layer === "L1") return { text: "在岗", cls: "on" };
   if (layer === "L2") return { text: "待命", cls: "standby" };
@@ -334,6 +364,17 @@ onMounted(async () => {
         </p>
       </div>
       <span class="team-badge">{{ totalHead }} 在册</span>
+    </div>
+
+    <!-- 任务执行中：当前在岗岗位 + 员工，让「谁在干活」一眼可见（普通任务也生效） -->
+    <div v-if="dev.busy" class="team-live" role="status">
+      <span class="team-live-dot" aria-hidden="true" />
+      <span class="team-live-text">任务执行中 · 当前阶段</span>
+      <strong class="team-live-job">{{ JOB_LABEL[dev.currentJob] || "处理中" }}</strong>
+      <span v-if="JOB_EMPLOYEE[dev.currentJob]" class="team-live-who">
+        {{ employee.all.find((e) => e.id === JOB_EMPLOYEE[dev.currentJob])?.name || JOB_EMPLOYEE[dev.currentJob] }}
+      </span>
+      <span v-if="dev.reasonSeen && !dev.streamSeenText" class="team-live-think">思考中…</span>
     </div>
 
     <!-- 资源容量条：声明容量 + 代码实况（P1-5 文案与实现对齐，不再只报设计值） -->
@@ -662,6 +703,47 @@ onMounted(async () => {
   border: 1px solid rgba(139, 92, 246, 0.35);
   border-radius: 999px;
   padding: 2px 8px;
+}
+/* 任务执行中状态条：呼吸绿点 + 当前阶段，普通任务也能看到「谁在干活」 */
+.team-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: 1px solid rgba(63, 185, 80, 0.35);
+  border-radius: 10px;
+  background: rgba(63, 185, 80, 0.1);
+  font-size: 12px;
+  color: #8b949e;
+}
+.team-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3fb950;
+  box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.18);
+  animation: team-live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes team-live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.team-live-job {
+  color: #7ee787;
+  font-weight: 600;
+}
+.team-live-who {
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(126, 231, 135, 0.3);
+  color: #9be9a8;
+  font-size: 11px;
+}
+.team-live-think {
+  margin-left: auto;
+  font-size: 11px;
+  color: #8b949e;
 }
 .team-res {
   display: flex;
