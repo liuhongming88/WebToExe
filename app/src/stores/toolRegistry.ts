@@ -2370,9 +2370,104 @@ register(
   },
 );
 
+// ---------------------------------------------------------------------------
+// V9.0 L6 · 项目认知地图（CodeGraph）：给主脑一张「全局地图」，解决大项目盲人摸象
+// ---------------------------------------------------------------------------
+
+/** 从文件清单统计顶层模块（目录级） */
+function codegraphModules(files: Array<{ path: string; bytes: number }>): Array<{ dir: string; files: number; bytes: number }> {
+  const map = new Map<string, { files: number; bytes: number }>();
+  for (const f of files) {
+    const seg = f.path.split(/[\\/]/)[0] || "(根)";
+    const cur = map.get(seg) ?? { files: 0, bytes: 0 };
+    cur.files++;
+    cur.bytes += f.bytes || 0;
+    map.set(seg, cur);
+  }
+  return [...map.entries()]
+    .map(([dir, v]) => ({ dir, ...v }))
+    .sort((a, b) => b.files - a.files)
+    .slice(0, 20);
+}
+
+/** 生成 CodeGraph Markdown（确定性，不靠模型自由发挥） */
+function buildCodegraphMd(
+  stats: {
+    root: string;
+    files: number;
+    lines: number;
+    bytes: number;
+    generatedAtMs: number;
+    languages: Array<{ ext: string; files: number; lines: number }>;
+  },
+  modules: Array<{ dir: string; files: number; bytes: number }>,
+): string {
+  const langs = stats.languages
+    .filter((l) => l.files > 0)
+    .sort((a, b) => b.lines - a.lines)
+    .slice(0, 12)
+    .map((l) => `| ${l.ext || "无扩展名"} | ${l.files} | ${l.lines} |`)
+    .join("\n");
+  const mods = modules
+    .map((m) => `| ${m.dir} | ${m.files} | ${(m.bytes / 1024).toFixed(0)} KB |`)
+    .join("\n");
+  return [
+    `# 项目认知地图（CodeGraph）`,
+    ``,
+    `- 扫描根：${stats.root}`,
+    `- 生成时间：${new Date(stats.generatedAtMs).toLocaleString()}`,
+    `- 规模：${stats.files} 文件 / ${stats.lines} 行 / ${(stats.bytes / 1048576).toFixed(1)} MiB`,
+    ``,
+    `## 顶层模块（按文件数排序，前 20）`,
+    ``,
+    `| 目录 | 文件数 | 体积 |`,
+    `| --- | --- | --- |`,
+    mods,
+    ``,
+    `## 语言分布`,
+    ``,
+    `| 扩展名 | 文件数 | 行数 |`,
+    `| --- | --- | --- |`,
+    langs,
+    ``,
+    `## 使用说明`,
+    `- 这张图是「全局地图」：先用它判断前端/后端/脚本各在哪个目录，再 read_file 精准读具体文件；`,
+    `- 分析类任务第一步应调用 build_codegraph；改动前用 list_dir / grep 核对具体模块。`,
+  ].join("\n");
+}
+
+register(
+  {
+    name: "build_codegraph",
+    description:
+      "构建项目认知地图（CodeGraph）：确定性扫描项目（文件/行数/语言分布 + 顶层模块统计），生成 .wte/codegraph.md。" +
+      "第一次分析几百上千文件的大项目前先调用它，拿全局地图（哪里是前端 / 后端 / 脚本）再精准 read_file 具体文件，避免盲人摸象。",
+    args: {
+      out: { type: "string", description: "输出路径（相对项目根，默认 .wte/codegraph.md）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const stats = await api.auditProjectStats(root);
+    const a = await api.analyzeProject(root);
+    const modules = codegraphModules((a.files ?? []) as Array<{ path: string; bytes: number }>);
+    const outRel = (str(args, "out").trim() || ".wte/codegraph.md").replace(/^[\\/]+/, "");
+    await api.writeTextFile(root, outRel, buildCodegraphMd(stats, modules), false, guardedReadPaths());
+    noteChange(outRel, "create");
+    return {
+      out: outRel,
+      files: stats.files,
+      lines: stats.lines,
+      modules: modules.slice(0, 8),
+    };
+  },
+);
+
 register(
   {
     name: "check_env",
+
     description:
       "环境自给：检查当前缺什么（工具链 mingw/qt/node/python 与依赖库）。" +
       "返回 { items: [{id, kind, present, version?}], missing: [...] }。" +

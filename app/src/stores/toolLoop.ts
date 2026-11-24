@@ -91,6 +91,7 @@ import { honestFailureContent } from "../utils/honestFailure";
 import {
   PLAN_PROTOCOL_PROMPT,
   REFLECT_PROMPT,
+  REPLAN_PROMPT,
   bumpVersion,
   currentStep,
   classifyStep,
@@ -650,6 +651,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let stepFailStreak = 0;
   /** 计划全部完成后是否已进入过反思轮（只反思一次，防无限打转） */
   let reflected = false;
+  /** V9.0 L6 动态重规划：同一工具连续失败跟踪（连续 2 次 → 触发 replan，最多 1 次） */
+  let lastFailedToolName: string | null = null;
+  let sameToolFailStreak = 0;
+  let replanNudges = 0;
   /** 本轮是否有工具调用成功（状态机判定「这一步算完成」的客观依据） */
   let turnToolOk = false;
   /** 本轮成功的业务工具名（finish 不计）——步骤完成白名单校验的客观证据 */
@@ -1204,6 +1209,13 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       if (!result.ok && !skipReason) {
         turnFailed = true;
         failures++;
+        // V9.0 L6 动态重规划：跟踪「同一工具连续失败」
+        if (c.name === lastFailedToolName) {
+          sameToolFailStreak++;
+        } else {
+          lastFailedToolName = c.name;
+          sameToolFailStreak = 1;
+        }
         // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
         // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
         // 而不是让它在原地重试或直接判失败（后者正是「不自己去装工具」的老毛病）。
@@ -1273,6 +1285,22 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           "【失败自省】上一步工具失败了。请先读结构化错误（error.context.suggestion / file / line）定位根因，说清失败原因与下一步改法，再调用工具；禁止不明原因就原样重试或直接放弃。",
       });
       traceEvent("tool", false, "self_reflect", { turn });
+    }
+
+    // V9.0 L6 动态重规划：同一工具连续 2 轮失败 → 强制推翻原计划，换一套新解法
+    if (sameToolFailStreak >= 2 && replanNudges < 1) {
+      replanNudges++;
+      messages.push({ role: "user", content: REPLAN_PROMPT });
+      try {
+        useLogStore().push(
+          "ORCHESTRATOR",
+          `♻️ 工具「${lastFailedToolName ?? "未知"}」连续 ${sameToolFailStreak} 次失败，触发动态重规划`,
+          "warn",
+        );
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      traceEvent("plan", false, "replan", { turn, tool: lastFailedToolName });
     }
 
     // 连续 3 次工具失败：模型在原地打转，立即熔断并交给上层降级（用户明确要求：最多重试 3 次，
