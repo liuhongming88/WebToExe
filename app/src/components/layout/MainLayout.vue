@@ -135,19 +135,7 @@ async function openPromptsHub(origin?: string) {
  * 组件树深处的甲板拿不到 ExtensionHub 实例，只有持实例的 MainLayout 能 focusTab；
  * 旧的两条专用 emit（open-welfare / open-prompts）已收口成这一条，来源界面名照旧自动判断。
  */
-async function openHubFromDev(
-  tab:
-    | "installed"
-    | "experts"
-    | "discover"
-    | "mobile"
-    | "models"
-    | "mcp"
-    | "prompts"
-    | "token"
-    | "cruise"
-    | "roundtable",
-) {
+async function openHubFromDev(tab: HubTab) {
   showExtension.value = true;
   // 必须先等一帧：弹层刚置位还没挂载，此刻 focusTab 会打在上一个实例上
   await nextTick();
