@@ -950,7 +950,7 @@ register(
     name: "apply_self_patch",
     description:
       "修改 WebToExeLhm 平台自身源码（源码自举专用，需开发者模式开启【允许主脑修改自身源码】）。" +
-      "仅支持 SEARCH/REPLACE 精确补丁，拒绝整文件覆盖。前端改动热重载，Rust 改动需重启生效。",
+      "仅支持 SEARCH/REPLACE 精确补丁，拒绝整文件覆盖。补丁后必须 compile/build 验证，失败立即 rollback_self_patch 还原；前端改动热重载，Rust 改动需重启生效。",
     args: {
       patch: { type: "string", description: "一个或多个 SEARCH/REPLACE 补丁块（必填，无整写）", required: true },
       path: { type: "string", description: "源码根内相对路径，如 app/src-tauri/src/memory.rs", required: true },

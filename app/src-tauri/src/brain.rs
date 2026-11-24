@@ -2761,6 +2761,13 @@ fn aggregate_system_prompt(
          - 不要在 write_file 与 write_text 之间反复纠结：按上面两条一次判定、一次落盘。",
     );
     out.push_str(
+        "\n\n【自举诊断闭环 · 修平台自身 bug 时强制走完】\n\
+         1. 先用 read_self_source 读到真实源码，定位问题所在文件与行（禁止凭印象改）；\n\
+         2. 用 apply_self_patch 提交 SEARCH/REPLACE 精确补丁（绝不允许整文件覆盖）；\n\
+         3. 每打一块补丁必须用 compile / build 验证编译，前端改动跑 vue-tsc / 测试；\n\
+         4. 验证失败立即 rollback_self_patch 一键还原，再重新定位，绝不让坏的改动留在盘上。",
+    );
+    out.push_str(
         "\n\n【技能上下文（自动注入，供主脑参考的构建规范）】\n\
          - 本清单只列技能元数据（常驻，几十字/个），**不注入全文**（防上下文爆炸）。\n\
          - 主脑如需某技能完整规范，在回复中输出 `[技能:技能名]` 标记，宿主下一轮自动注入全文。",
