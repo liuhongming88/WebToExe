@@ -360,24 +360,20 @@ function demoLightAll() {
           免费池今日额度 / 节点健康水位 → 见【算力调度】页
         </div>
 
-        <!-- ③ 个人福利金 -->
+        <!-- ③ 个人福利金：扁条横排、宽度铺满、不做卡片（高度压到最小） -->
         <section class="tw-wl-card">
-          <div class="tw-wl-head">
-            <span class="tw-wl-name">个人福利金</span>
-            <span class="tw-wl-cap">金额型 · 不折算 Token</span>
-          </div>
-          <div class="tw-welfare-body">
+          <span class="tw-wl-name">个人福利金</span>
+          <span class="tw-wl-cap">金额型 · 不折算 Token</span>
+          <span class="tw-welfare-money">
             <template v-if="inv.welfare.quotas?.length">
-              <div class="tw-welfare-money">{{ inv.welfare.quotas.join(" · ") }}</div>
+              {{ inv.welfare.quotas.join(" · ") }}
             </template>
-            <template v-else>
-              <div class="tw-welfare-money">14 元（未领取）</div>
-            </template>
-            <div class="tw-welfare-sub">
-              连续 {{ inv.welfare.streak }} 天 · 已领 {{ inv.welfare.claimedCount }} 次
-              <template v-if="inv.welfare.note"> · {{ inv.welfare.note }}</template>
-            </div>
-          </div>
+            <template v-else>14 元（未领取）</template>
+          </span>
+          <span class="tw-welfare-sub">
+            连续 {{ inv.welfare.streak }} 天 · 已领 {{ inv.welfare.claimedCount }} 次
+            <template v-if="inv.welfare.note"> · {{ inv.welfare.note }}</template>
+          </span>
         </section>
       </div>
     </div>
@@ -755,33 +751,30 @@ function demoLightAll() {
   color: #8b96ab;
   font-size: 12px;
 }
+/* 账本内单条信息纵向铺满：原 auto-fit 分栏会把单卡片压成 210px 一列、右侧大片留白 */
 .tw-wl {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-/* 账本内的跨页指引条：独占一行，不参与卡片分栏 */
-.tw-wl > .tw-ledger-note {
-  grid-column: 1 / -1;
-}
+/* 个人福利金扁条：不要卡片外观，一行横排铺满，高度压到最小 */
 .tw-wl-card {
-  padding: 12px 13px;
-  border-radius: 12px;
-  border: 1px solid rgba(120, 150, 190, 0.28);
-  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding: 6px 2px;
+  border: 0;
+  border-top: 1px dashed rgba(120, 150, 190, 0.22);
+  border-radius: 0;
+  background: none;
   transition: filter 0.25s, opacity 0.25s;
 }
-/* 撞线优雅置灰：整卡去饱和、降透明度，不弹红字 */
+/* 撞线优雅置灰：整条去饱和、降透明度，不弹红字 */
 .tw-wl-card.is-exhausted {
   filter: grayscale(0.85) brightness(0.8);
   opacity: 0.72;
-  border-color: rgba(140, 150, 165, 0.25);
-}
-.tw-wl-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  border-color: rgba(140, 150, 165, 0.2);
 }
 .tw-wl-name { font-size: 13px; font-weight: 800; color: #dde6f4; }
 .tw-wl-cap { font-size: 11px; color: #7d89a0; white-space: nowrap; }
@@ -821,9 +814,9 @@ function demoLightAll() {
 .tw-node-name { font-size: 12px; font-weight: 700; color: #c3ccdb; }
 .tw-node-nums { font-size: 11px; color: #9aa6bb; font-variant-numeric: tabular-nums; }
 .tw-node-foot { margin-top: 5px; font-size: 10.5px; color: #7d89a0; }
-.tw-welfare-body { margin-top: 9px; }
+/* 金额/福利额度：与名称同排展示，窄屏才折行，不再挤成窄竖条 */
 .tw-welfare-money {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   background: linear-gradient(135deg, #ffd479, #ff8a5b);
   -webkit-background-clip: text;
@@ -831,7 +824,7 @@ function demoLightAll() {
   -webkit-text-fill-color: transparent;
   color: transparent;
 }
-.tw-welfare-sub { margin-top: 6px; font-size: 11px; color: #7d89a0; }
+.tw-welfare-sub { margin-left: auto; font-size: 11px; color: #7d89a0; white-space: nowrap; }
 
 /* ===================== 工具条 ===================== */
 .tw-toolbar {
