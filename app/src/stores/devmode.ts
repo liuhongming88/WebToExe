@@ -6,6 +6,7 @@ import { defineStore } from "pinia";
 import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/invoke";
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
+import { markDevStreamBeat } from "./devStreamBeat";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
@@ -565,7 +566,10 @@ export const useDevmodeStore = defineStore("devmode", {
     async bindStream() {
       if (devUnlisten.length) return;
       devUnlisten = [
-        await onDevStream((p) => this.appendStream(p.text, p.code === true)),
+        await onDevStream((p) => {
+          markDevStreamBeat();
+          return this.appendStream(p.text, p.code === true);
+        }),
         await onDevFallback((p) => this.onFallback(p.label, p.code, p.reason)),
         await onDevWarn((p) => this.onWarn(p.text)),
       ];

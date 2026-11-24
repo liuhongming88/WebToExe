@@ -7,6 +7,7 @@
 // 通道策略：网页 AI（RPA）只吃文本代码块，本循环只用于 API / 副脑通道；
 // 网关不支持 function calling 时会返回空 tool_calls，循环自然以 final 结束（内容为空则降级）。
 import { api } from "../api/invoke";
+import { lastDevStreamBeatAt } from "./devStreamBeat";
 import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
@@ -230,9 +231,17 @@ export function guardChatTurn<T>(
     pollMs?: number;
     /** 超时 / 取消时抛出的错误文案（测试可断言） */
     label?: string;
+    /**
+     * 最近一次「流式增量」时间戳（ms）。守门员只从该时间点起算静默时长——
+     * 模型持续吐字就继续等待，避免把 > timeoutMs 的正常长生成（整页 HTML 等）误判成「无响应」。
+     */
+    lastActivity?: () => number;
+    /** 总时长硬上限（ms，默认 15 分钟）：即使一直在吐字也兜底，防止无限延长 */
+    hardCapMs?: number;
   } = {},
 ): Promise<T> {
   const timeoutMs = opts.timeoutMs ?? 150_000;
+  const hardCapMs = opts.hardCapMs ?? 900_000;
   const pollMs = opts.pollMs ?? 500;
   const label = opts.label ?? "模型通道";
   return new Promise<T>((resolve, reject) => {
@@ -254,9 +263,23 @@ export function guardChatTurn<T>(
     timer = setInterval(() => {
       if (opts.shouldStop?.()) {
         finish(() => reject(new Error(`${label} 请求已被用户停止，本轮中断`)));
-      } else if (Date.now() - t0 > timeoutMs) {
+        return;
+      }
+      const now = Date.now();
+      // 静默判定：只从「本次请求开始（t0）或最近一次流式增量」起算。
+      // 模型持续吐字时静默时长短，不会触发；真卡住（长时间无增量）才中断。
+      const act = opts.lastActivity?.() ?? 0;
+      const lastActive = act >= t0 ? act : t0;
+      if (now - lastActive > timeoutMs) {
+        const silent = Math.round((now - lastActive) / 1000);
         finish(() =>
-          reject(new Error(`${label} ${Math.round(timeoutMs / 1000)} 秒无响应，本轮中断（不会让停止键失效）`)),
+          reject(new Error(`${label} ${silent} 秒无新输出（疑似卡住），本轮中断，可重试`)),
+        );
+        return;
+      }
+      if (now - t0 > hardCapMs) {
+        finish(() =>
+          reject(new Error(`${label} 超过 ${Math.round(hardCapMs / 1000)} 秒总上限，已强制结束，可重试`)),
         );
       }
     }, pollMs);
@@ -690,7 +713,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       // L6：角色化时按角色白名单裁剪（opts.role 非空才过滤，老调用方行为不变）
       r = await guardChatTurn(
         chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens),
-        { shouldStop: () => stopRequested(opts) },
+        { shouldStop: () => stopRequested(opts), lastActivity: lastDevStreamBeatAt },
       );
     } catch (e) {
       return done({
