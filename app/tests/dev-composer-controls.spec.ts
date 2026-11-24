@@ -52,7 +52,7 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
 
   it("确认切 API 未配置时自动跳设置页填 Key（不再只 toast）", () => {
     const src = read(DEV);
-    expect(src).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings"\)/);
+    expect(src).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings\?tab=models"\)/);
     // 模型源已迁到扩展中心，不再用 gateway-sources 深链打开保险箱
     expect(src).not.toContain('panel: "gateway-sources"');
   });

@@ -94,7 +94,7 @@ async function enableApiRoute() {
     return;
   }
   toast.push(r.error || "API 通道未配置：已跳到 设置 → 模型与API，填好 Key 后再点 💰 启用", 4600);
-  void router.push("/settings");
+  void router.push("/settings?tab=models");
 }
 
 /**

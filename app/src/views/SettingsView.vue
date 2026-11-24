@@ -165,6 +165,12 @@ onMounted(() => {
     layout.requestOpenHubTab("token");
     void router.replace("/");
   }
+  // 深链：/settings?tab=models → 极客保险箱已解锁则直接落「模型与API」，
+  // 未解锁先落极客组（6 连击解锁后 switchGroup/unlock 会自动切到 models）。
+  if (route.query.tab === "models") {
+    settingsGroup.value = "geek";
+    if (vaultUnlocked.value) activeTab.value = "models";
+  }
   // Esc 返回工作台：原来设置页只能靠右上角「返回工作台」按钮或重启应用退出，
   // 键盘用户/自动化脚本都出不去（2026-11-18 真机走查记录）。
   window.addEventListener("keydown", onSettingsKeydown);

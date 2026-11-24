@@ -770,7 +770,7 @@ export const useDevmodeStore = defineStore("devmode", {
         toast.push(r.error, 5000);
         // 没配 Key：自动跳设置页「模型与API」，填好 Key 后再回来重试
         // （hash 路由直接改 hash，避免 store 静态 import router 把测试环境拖进 createWebHashHistory）
-        if (typeof window !== "undefined") window.location.hash = "/settings";
+        if (typeof window !== "undefined") window.location.hash = "/settings?tab=models";
         return false;
       }
       this.log("ok", `已切换到 API 通道：${r.name}，自动继续本次任务`);

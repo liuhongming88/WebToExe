@@ -112,7 +112,7 @@ describe("技能搜索源设置 + 终端线路双图标", () => {
     expect(dev).toContain("enableApiRoute");
     expect(dev).toContain("activatePrivateProvider");
     expect(dev).toContain("已开启 API 通道");
-    expect(dev).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings"\)/);
+    expect(dev).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings\?tab=models"\)/);
   });
 });
 
