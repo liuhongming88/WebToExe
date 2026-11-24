@@ -468,6 +468,11 @@ fn looks_like_source_tree_or_install(root: &std::path::Path) -> bool {
 
 /// prepare_project_src 的同步实现（便于单测直接跑真实文件系统）。
 fn prepare_src_blocking(root_path: &std::path::Path, language: &str) -> std::io::Result<usize> {
+    // 【防误删】核心兜底：项目根是源码工程 / 安装目录时，什么都不清，也不新建 src。
+    // 不管从哪个入口进来（异步命令或直接调本函数），都绝不把工程源码搬进 .wte-backup。
+    if looks_like_source_tree_or_install(root_path) {
+        return Ok(0);
+    }
     let src = root_path.join("src");
     std::fs::create_dir_all(&src)?;
     let want: &[&str] = match language {
