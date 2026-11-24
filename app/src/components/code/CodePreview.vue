@@ -11,7 +11,7 @@ import { useBuildStore } from "../../stores/build";
 import { useDevmodeStore } from "../../stores/devmode";
 import { useLogStore } from "../../stores/log";
 import { useOrchestratorStore } from "../../stores/orchestrator";
-import RequirementCard from "../workbench/RequirementCard.vue";
+// 需求理解卡已移到中间栏（MainLayout 的 dev-center），右栏代码预览不再承载需求对话
 import ClipboardCodePrompt from "../common/ClipboardCodePrompt.vue";
 import KebabMenu from "./KebabMenu.vue";
 import { usePreviewStore } from "../../stores/preview";
@@ -564,8 +564,7 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- 需求理解卡：发送前展示平台对需求的结构化理解与能力三态（非阻塞） -->
-    <RequirementCard />
+    <!-- 需求理解卡已移到中间栏（MainLayout dev-center），见 MainLayout.vue -->
 
     <!-- 超纲依赖熔断：黄色提示条（不阻断查看/编辑，仅告知平台能力边界） -->
     <div v-if="agent.depLimitTip" class="dep-limit">

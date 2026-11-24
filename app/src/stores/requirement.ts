@@ -15,6 +15,7 @@ import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
 import type { IntentContract } from "../utils/intentContract";
 import { useTaskProfileStore } from "./taskProfile";
 import { useToastStore } from "./toast";
+import { setLastRequirementText, isDashboardRequirement } from "./reqLastText";
 
 /** 免费池拥堵时的可见提示：模型在真实重试/切换通道，绝不静默让用户干等。 */
 export const POOL_CONGESTED_TEXT = "当前免费模型拥挤，正在为您重试/切换通道…";
@@ -2421,6 +2422,8 @@ export const useRequirementStore = defineStore("requirement", {
       this.ffmpegReady = ff?.configured === true;
       this.ffmpegRoot = ff?.root ?? "";
 
+      // 记录本次需求原文：skills.language 据此对「大屏/看板」题材做 web 硬覆盖
+      setLastRequirementText(clean);
       const skills = useSkillsStore();
       // 三层叠加认知架构：上下文锚定 > 副脑推理 > 记忆唤醒 > 本地正则。
       // 开发者模式指定（langOverride）永远最高优先级；否则走三层叠加决策。
@@ -2437,7 +2440,9 @@ export const useRequirementStore = defineStore("requirement", {
             ...dimConfs("explicit", domainFromText(clean) || "", uiTypeFromLang(langOverride, clean)),
           }
         : await this.resolveIntent(clean);
-      const language = decision.language;
+      const dashboardWeb = isDashboardRequirement(clean);
+      // 大屏/看板/驾驶舱天生 web 载体：语言与交付形态按 HTML 走，压住副脑/记忆/项目文件带来的 cpp 惯性
+      const language: CodeLanguage = dashboardWeb ? "html" : decision.language;
       const deps = detectRequirementDeps(clean);
       const gui = language === "cpp" && GUI_RE.test(clean);
       const network = NET_RE.test(clean);
@@ -2452,7 +2457,10 @@ export const useRequirementStore = defineStore("requirement", {
         notes: [],
         feasibility: feasibilityOf(checks),
       };
-      this.intentDecision = decision;
+      // 大屏题材：意图卡/日志同步显示 web + html，避免「我理解的需求」仍写成 Windows 桌面程序
+      this.intentDecision = dashboardWeb
+        ? { ...decision, language: "html", ui_type: "web" }
+        : decision;
       // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
       this.intentAction = classifyIntent(clean, decision.brain);
       // 常用任务画像：只统计真实进入需求分析的任务，作为「能力升级 / 推荐安装」的唯一依据。

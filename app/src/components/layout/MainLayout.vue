@@ -17,6 +17,7 @@ import EnvDeployModal from "../workbench/EnvDeployModal.vue";
 import ClarifyModal from "../workbench/ClarifyModal.vue";
 import KidHome from "../kid/KidHome.vue";
 import DevTerminal from "../dev/DevTerminal.vue";
+import RequirementCard from "../workbench/RequirementCard.vue";
 import SkillDiscoverModal from "../skills/SkillDiscoverModal.vue";
 import ExtensionHub from "../ExtensionHub.vue";
 import TitleBar from "./TitleBar.vue";
@@ -1520,6 +1521,8 @@ onBeforeUnmount(() => {
             <!-- 🚀 开发者模式：隐藏中间网页，换成纯 API 终端（不碰任何网页桥接）。
                  编程只有这一套：终端流里包含需求 / 思考 / 动作 / 结果，右栏仍是代码预览 + 日志。 -->
             <section v-else-if="dev.enabled" class="dev-center">
+              <!-- 「我理解的需求」卡属于需求对话：归中间栏，不再挂右栏代码预览 -->
+              <RequirementCard />
               <DevTerminal @open-hub="openHubFromDev" />
             </section>
             <div v-show="!kid.enabled && !dev.enabled && mode.isChat" class="center-web">

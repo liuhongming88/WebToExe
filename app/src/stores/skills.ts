@@ -3,6 +3,7 @@
 // 技能模式：auto（默认，按需求关键词自动识别）/ manual（用户手动指定，绝对尊重）。
 import { defineStore } from "pinia";
 import { api, errMsg, type SkillMeta } from "../api/invoke";
+import { isDashboardRequirement } from "./reqLastText";
 
 const LS_KEY = "webtoexe.skill.current";
 const LS_MODE = "webtoexe.skill.mode";
@@ -138,6 +139,10 @@ export const useSkillsStore = defineStore("skills", {
     },
     /** 当前技能的目标语言：决定 write_code 落盘文件与构建流水线（html → H5 套壳 APK） */
     language(): "cpp" | "python" | "html" {
+      // 题材型「大屏/看板/驾驶舱/可视化」天生是 web 载体：优先于技能与项目的 cpp 惯性。
+      // 2026-11-24 真机复现：项目含 main.cpp 时，数据大屏被判成 C++ Windows 原生程序，
+      // 生成 GDI 手绘代码并被判「验收通过」，产物是 exe 而非 HTML 大屏。
+      if (isDashboardRequirement()) return "html";
       const meta = this.list.find((s) => s.name === this.current);
       if (meta?.language === "python") return "python";
       if (meta?.language === "html") return "html";

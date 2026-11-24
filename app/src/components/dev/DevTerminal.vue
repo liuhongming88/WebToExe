@@ -1808,7 +1808,14 @@ onUnmounted(() => {
   background: #1d2330; color: #cfd8e6;
   font-family: inherit; font-size: 16px; line-height: 1;
 }
-.icon:hover, .icon.open { border-color: #3a465c; background: #222a39; }
+/* 统一悬停点亮：青色描边 + 背景提亮 + 外发光，和底部气泡坞一致（原来只从 #1d2330 微变深，几乎看不见） */
+.icon:hover, .icon.open {
+  border-color: rgba(122, 176, 255, 0.62);
+  background: linear-gradient(180deg, rgba(122, 176, 255, 0.26), rgba(122, 176, 255, 0.10));
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(110, 170, 255, 0.40);
+}
+.icon:active { transform: scale(0.94); }
 .icon.plus { font-size: 15px; font-weight: 700; }
 /* 💡 提示词库：淡青光效，与 🎁 金色区分开（同类直达入口，不同语义） */
 .icon.prompt { font-size: 14px; color: #8fd8ff; }
