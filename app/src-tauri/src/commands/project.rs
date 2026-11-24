@@ -3778,6 +3778,31 @@ pub struct AnalyzedFile {
 pub struct AnalyzeResult {
     pub files: Vec<AnalyzedFile>,
     pub total_bytes: usize,
+    /// 实际扫描的项目根（回传真实路径，杜绝「以为在扫源码、实则扫安装目录」）
+    pub root: String,
+    /// 源码文件数（显式回传，前端/模型可据此判断扫描是否落空）
+    pub source_files: usize,
+    /// 命中的顶层目录（如 app/src、app/src-tauri），一眼看出扫了哪些子树
+    pub top_dirs: Vec<String>,
+}
+
+/// 汇总扫描命中的顶层目录（取路径前两段，如 app/src、app/src-tauri），最多 20 个。
+fn collect_top_dirs(files: &[SourceFile]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for f in files {
+        let rel = f.path.replace('\\', "/");
+        let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        match segs.len() {
+            0 => {}
+            1 => {
+                set.insert("(根)".to_string());
+            }
+            _ => {
+                set.insert(format!("{}/{}", segs[0], segs[1]));
+            }
+        }
+    }
+    set.into_iter().take(20).collect()
 }
 
 /// 从单份源码里提取核心签名：class/struct 声明 + 函数定义行（不含控制流语句）。
@@ -3836,8 +3861,11 @@ fn extract_signatures(code: &str) -> Vec<String> {
 #[tauri::command]
 pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     let root = security::validate_project_root(&root)?;
+    let scan_root = root.to_string_lossy().to_string();
     let all = read_project_files_smart(&root);
+    let source_files = all.len();
     let total_bytes = all.iter().map(|f| f.bytes).sum();
+    let top_dirs = collect_top_dirs(&all);
     let files = all
         .into_iter()
         .map(|f| AnalyzedFile {
@@ -3846,7 +3874,7 @@ pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
             bytes: f.bytes,
         })
         .collect();
-    Ok(AnalyzeResult { files, total_bytes })
+    Ok(AnalyzeResult { files, total_bytes, root: scan_root, source_files, top_dirs })
 }
 
 /// read_project_files({ root, paths }) -> { files, totalBytes, truncated, warnings }

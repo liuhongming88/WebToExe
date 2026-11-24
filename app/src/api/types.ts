@@ -651,6 +651,12 @@ export interface AnalyzedFile {
 export interface AnalyzeResult {
   files: AnalyzedFile[];
   totalBytes: number;
+  /** 实际扫描的项目根（回传真实路径，防止「以为在扫源码、实则扫安装目录」） */
+  root?: string;
+  /** 源码文件数（显式回传，前端可据此判断扫描是否落空） */
+  sourceFiles?: number;
+  /** 命中的顶层目录（如 app/src、app/src-tauri） */
+  topDirs?: string[];
 }
 
 /** 崩溃来源（平台内核 / 插件 / MCP / 目标程序） */
