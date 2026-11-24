@@ -1,0 +1,147 @@
+// 交付路由契约 DRC（V9.0 · 地基第一块）
+//
+// 它补的是 intentContract 没管住的那一层：**载体（carrier）与数据真实性**。
+// 2026-11-24 真机翻车：要"数据大屏看板"，产物却是 src/main.cpp（Win32 GDI 硬编码
+// 12 个月假数据）并成功出 大屏.exe，验收只校"窗口驻留"就判通过。
+//
+// 根因不是模型笨，是"形态"和"载体"被混为一谈：
+//   - 大屏 = 桌面 .exe 是「交付形态」（web_exe 套壳），没问题；
+//   - 但套壳里应该是 HTML，实际塞进了 C++ 源码 → 载体错了；
+//   - 构建层"磁盘源码是唯一真相"又把错误合法化（声明 web_exe 却只有 .cpp → 自动改走 cpp17）；
+//   - 验收只查图标/背景/圆角/字体，不查载体、不查数据来源。
+//
+// 本模块全部纯函数、$0、可复现，只产出"该走什么载体 / 有没有违规"，不碰 IO、不调 LLM。
+
+import { buildIntentContract, type IntentContract } from "./intentContract";
+
+/** 载体：真正决定"编译成什么"的源码类别（形态独立于载体） */
+export type Carrier = "html" | "cpp" | "python" | "unknown";
+
+/** 数据真实性策略 */
+export type DataSourcePolicy = "real_required" | "mock_allowed" | "none";
+
+export interface DeliverySpec {
+  /** 交付形态（复用 intentContract 判定） */
+  deliverable: IntentContract["deliverable"];
+  /** 语言（原样透传） */
+  language: string;
+  /** 载体决策结果 */
+  carrier: Carrier;
+  /** 数据真实性要求 */
+  dataSource: DataSourcePolicy;
+  /** 决策依据（人话，进日志与失败说明） */
+  reason: string;
+}
+
+/** 载体 / 数据违规 */
+export interface CarrierViolation {
+  code: "CARRIER_MISMATCH" | "DATA_FAKE" | "FALSE_SUMMARY";
+  desc: string;
+  detail?: string;
+}
+
+/**
+ * 决定载体。核心规则：**原文形态优先于语言惯性**。
+ * 大屏 / 看板 / 网页 / H5 默认载体 = html（web_exe 套壳），
+ * 只有用户明确点名 C++/Python/Qt/Win32/原生/桌面程序 才允许 native 载体。
+ *
+ * 注意：不依赖 intentContract.detectDeliverable 的返回值——那里"先判语言、后判题材"
+ * 会让「大屏 + 残留 cpp」被短路成 console（2026-11-24 真机复现），所以这里直接看原文。
+ */
+export function decideCarrier(contract: IntentContract): Carrier {
+  const text = contract.goal ?? "";
+  const lang = (contract.language ?? "").toLowerCase();
+  const boardish = /(大屏|看板|驾驶舱|仪表盘|数据可视化|可视化|报表|bi\s*看板)/i.test(text);
+  const webish = /(网页|h5|前端|html|落地页|网站|站点|页面|首页|官网|门户|后台|管理系统)/i.test(text);
+  const explicitNative = /(c\+\+|cpp|qt|win32|原生|控制台|桌面程序|桌面应用|mfc|delphi)/i.test(text);
+
+  if (lang === "html") return "html";
+  // 用户点名原生语言 → 尊重，但只在这两者里选
+  if (explicitNative || lang === "python") return lang === "python" ? "python" : "cpp";
+  // 大屏 / 网页类：载体一律 html（形态优先）
+  if (boardish || webish) return "html";
+  if (lang === "cpp") return "cpp";
+  return "unknown";
+}
+
+/** 数据真实性：大屏/看板/报表类，只要没明确允许示例数据，就按"必须真实数据源"卡 */
+export function decideDataSource(contract: IntentContract): DataSourcePolicy {
+  const text = (contract.goal ?? "") + " " + (contract.hardRequirements ?? []).join(" ");
+  const needsData = /(大屏|看板|报表|驾驶舱|数据可视化|图表|统计)/i.test(text);
+  if (!needsData) return "none";
+  const mockAllowed = /(示例数据|假数据|演示数据|mock|测试数据|占位数据)/i.test(text);
+  return mockAllowed ? "mock_allowed" : "real_required";
+}
+
+/** 汇总成一份可贯穿全链的交付契约 */
+export function buildDeliverySpec(text: string, ctx: { language?: string; uiType?: string } = {}): DeliverySpec {
+  const contract = buildIntentContract(text, ctx);
+  const carrier = decideCarrier(contract);
+  const dataSource = decideDataSource(contract);
+  // deliverable 用"原文形态"兜底：detectDeliverable 会因语言短路误判（大屏→console），
+  // 这里按载体把形态纠回，保证下游读到的形态与载体自洽。
+  const raw = (text || "").trim();
+  const boardish = /(大屏|看板|驾驶舱|仪表盘|数据可视化|可视化|报表)/i.test(raw);
+  const webish = /(网页|h5|前端|html|落地页|网站|站点|页面|首页|官网|门户|后台|管理系统)/i.test(raw);
+  const deliverable = boardish ? "dashboard" : webish ? "web" : contract.deliverable;
+  const reason =
+    carrier === "html"
+      ? `交付形态「${deliverable}」→ 载体 html（web_exe 套壳）`
+      : `用户点名原生语言 → 载体 ${carrier}`;
+  return { deliverable, language: contract.language, carrier, dataSource, reason };
+}
+
+/**
+ * 载体一致性校验：磁盘产物与契约载体不符时，返回违规，而不是"顺着磁盘走"。
+ * 这就是把 commands/build.rs 那处"自动改走 cpp17"的洗白逻辑关进笼子的纯函数版本。
+ */
+export function carrierMismatch(carrier: Carrier, filePaths: string[]): CarrierViolation | null {
+  const hasHtml = filePaths.some((p) => /\.(html?|vue|js|ts|css|json|md)$/i.test(p));
+  const hasSrc = filePaths.some((p) => /\.(c|cc|cpp|cxx|h|hpp)$/i.test(p));
+  const hasPy = filePaths.some((p) => /\.py$/i.test(p));
+
+  if (carrier === "html" && !hasHtml && (hasSrc || hasPy)) {
+    return {
+      code: "CARRIER_MISMATCH",
+      desc: "契约要求 html 载体，但产物只写了原生源码",
+      detail: `期望 .html，实际 ${filePaths.filter((p) => /\.(c|cc|cpp|cxx|h|hpp|py)$/i.test(p)).join(", ")}`,
+    };
+  }
+  if (carrier === "cpp" && !hasSrc && !hasHtml) {
+    return { code: "CARRIER_MISMATCH", desc: "契约要求原生 C++ 载体，但未发现任何源码", detail: filePaths.join(", ") };
+  }
+  return null;
+}
+
+/**
+ * "假成功"检测：agent 声称"分析已完成 / 未生成代码 / 纯文本结果"，
+ * 但落盘产物非空 —— 二者矛盾即违规。防"跑通了却报没跑"与"没跑却报跑了"两种假象。
+ */
+export function falseSummaryDetect(summary: string, filePaths: string[]): CarrierViolation | null {
+  const claimsNoArtifact = /(未生成(新)?代码|纯文本结果|仅分析|分析已完成[^\n]*未(生成|产出|落盘)|不产生文件)/i.test(summary ?? "");
+  const hasArtifact = (filePaths ?? []).length > 0;
+  if (claimsNoArtifact && hasArtifact) {
+    return {
+      code: "FALSE_SUMMARY",
+      desc: "小结声称未生成产物，但实际存在落盘产物，归因与产物矛盾",
+      detail: filePaths.join(", "),
+    };
+  }
+  return null;
+}
+
+/**
+ * 大屏五要素：标题 / 时间标注 / 主图 / 图例 / 数据来源。缺一项即判"不完整"。
+ * 这是把 project.rs 现有 4 项视觉门禁（图标/背景/圆角/字体）补到"内容完整"的纯函数版。
+ */
+export function dashboardGaps(html: string): string[] {
+  const gaps: string[] = [];
+  if (!/<title[^>]*>[^<]+<\/title>/i.test(html) && !/(<h[1-6][^>]*>|chart\.setOption|title\s*:)/i.test(html)) {
+    gaps.push("缺标题");
+  }
+  if (!/(\d{4}[-/年]\d{1,2}|更新时间|time|date)/i.test(html)) gaps.push("缺时间标注");
+  if (!/(canvas|svg|echarts|chart|d3|高德|leaflet|img)/i.test(html)) gaps.push("缺可视化主图");
+  if (!/(legend|图例|series\s*:|data\s*:)/i.test(html)) gaps.push("缺图例/数据序列");
+  if (!/(数据来源|来源|source|api|fetch|\.csv|\.json|接口)/i.test(html)) gaps.push("缺数据来源说明");
+  return gaps;
+}
