@@ -30,6 +30,15 @@ describe("detectDeliverable", () => {
     expect(detectDeliverable("装一个 mcp 插件")).toBe("plugin");
     expect(detectDeliverable("做一个落地页")).toBe("web");
   });
+
+  it("大屏 + 残留 cpp 字段仍判大屏，不被语言短路（真机回归）", () => {
+    expect(detectDeliverable("做一个销售数据大屏看板", "cpp", "")).toBe("dashboard");
+    expect(detectDeliverable("数据大屏看板", "cpp", "gui")).toBe("dashboard");
+  });
+
+  it("网页形态 + 残留 cpp 字段仍判 web", () => {
+    expect(detectDeliverable("做一个落地页", "cpp", "")).toBe("web");
+  });
 });
 
 describe("buildIntentContract", () => {
