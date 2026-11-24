@@ -285,11 +285,19 @@ const GATEWAY_KEY = "sk-free";
  */
 async function applyGatewayToBrainConfig() {
   const cfg = await api.getBrainConfig();
-  const id = "dsh-free";
-  const existing = cfg.providers.find((p) => p.id === id);
+  const isLocal = (u?: string) => /(127\.0\.0\.1|localhost|0\.0\.0\.0):8787/i.test(u || "");
+  // 复用已存在的本机网关条目（后端全新安装播种的 dsh，或历史 dsh-free），
+  // 不再新增第二条同址重复——否则「自定义 API」里会同时出现「本地 DSH 网关」和「DSH 免费大模型网关」。
+  const existing =
+    cfg.providers.find((p) => isLocal(p.baseUrl)) ||
+    cfg.providers.find((p) =>
+      ["dsh", "dsh-free", "provider-dsh-free", "free-pool", "provider-local-dsh"].includes(p.id),
+    );
+  const id = existing?.id || "dsh";
+  const name = existing?.name || "本地 DSH 网关";
   const provider: Provider = {
     id,
-    name: "DSH 免费大模型网关",
+    name,
     baseUrl: GATEWAY_BASE,
     apiKey: GATEWAY_KEY,
     model: existing?.model || "auto",

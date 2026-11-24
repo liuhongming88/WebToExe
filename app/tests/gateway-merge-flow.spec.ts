@@ -106,4 +106,16 @@ describe("扩展中心 · 我的模型源归位", () => {
     expect(sources.attributes("open")).toBeDefined();
     w.unmount();
   });
+
+  it("一键接入内置网关复用已有本机网关条目，不再新增 dsh-free 造成重复", () => {
+    const src = read(HUB);
+    const at = src.indexOf("async function applyGatewayToBrainConfig()");
+    expect(at).toBeGreaterThan(-1);
+    const body = src.slice(at, at + 1200);
+    // 复用已存在的本机网关条目（dsh / dsh-free 任一），不再写死 id="dsh-free" 新建一条同址重复
+    expect(body).toMatch(/isLocal\(p\.baseUrl\)/);
+    expect(body).not.toMatch(/const id = "dsh-free"/);
+    // 找不到才回落到默认 id="dsh"，与后端全新安装播种保持一致
+    expect(body).toContain('existing?.id || "dsh"');
+  });
 });

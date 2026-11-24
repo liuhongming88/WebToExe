@@ -341,6 +341,41 @@ pub fn normalize_providers(list: &mut Vec<Provider>) {
     }
 }
 
+/// 同一个「本机内置网关」地址 + 同一模型只保留一条 Provider。
+///
+/// 根因：全新安装由后端播种 id="dsh"「本地 DSH 网关」；扩展中心「一键免费获取内置大模型」
+/// 又注入 id="dsh-free"「DSH 免费大模型网关」。两者 base_url/model 完全一致，
+/// 「自定义 API」列表里就会出现两条一模一样的本地网关。这里收敛：激活项优先保留，其余同址同模型删掉。
+fn dedupe_local_gateway(list: &mut Vec<Provider>, active_id: &str) {
+    let is_local = |u: &str| {
+        let u = u.trim();
+        u.contains("127.0.0.1:8787") || u.contains("localhost:8787") || u.contains("0.0.0.0:8787")
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    // 激活项优先占位，避免去重时把用户正在用的那条删掉
+    if let Some(i) = list
+        .iter()
+        .position(|p| p.id == active_id && is_local(&p.base_url))
+    {
+        seen.insert(format!("{}|{}", list[i].base_url.trim(), list[i].model.trim()));
+    }
+    let mut drop_idx: Vec<usize> = Vec::new();
+    for (i, p) in list.iter().enumerate() {
+        if !is_local(&p.base_url) || p.id == active_id {
+            continue;
+        }
+        let key = format!("{}|{}", p.base_url.trim(), p.model.trim());
+        if seen.contains(&key) {
+            drop_idx.push(i);
+        } else {
+            seen.insert(key);
+        }
+    }
+    for i in drop_idx.into_iter().rev() {
+        list.remove(i);
+    }
+}
+
 /// 当前激活项：优先匹配 id，找不到则退回第一条；「auto」走自动择优（取第一条已填 Key 的通道）。
 fn active_provider_index(cfg: &BrainConfig) -> Option<usize> {
     if cfg.active_provider_id == AUTO_PROVIDER_MARKER {
@@ -573,6 +608,8 @@ pub fn load_config() -> BrainConfig {
     if !file_active.trim().is_empty() {
         cfg.active_provider_id = file_active;
     }
+    // 收敛：后端播种的 dsh 与扩展中心注入的 dsh-free 同址同模型 → 只留一条
+    dedupe_local_gateway(&mut cfg.providers, &cfg.active_provider_id);
     apply_active_provider(&mut cfg);
 
     // 🔧 V8.5 关键修复：load_config 读出来后也同步 api_fallback 到顶层。
@@ -6646,6 +6683,47 @@ mod tests {
             model: model.to_string(),
             api_kind: "openai".to_string(),
         }
+    }
+
+    fn mk_local(id: &str, model: &str) -> Provider {
+        Provider {
+            id: id.to_string(),
+            name: id.to_string(),
+            base_url: DEFAULT_BASE_URL.to_string(),
+            api_key: LOCAL_PLACEHOLDER_KEY.to_string(),
+            model: model.to_string(),
+            api_kind: "openai".to_string(),
+        }
+    }
+
+    #[test]
+    fn dedupe_local_gateway_merges_same_addr_same_model() {
+        // dsh（后端播种）+ dsh-free（扩展中心注入）同址同模型 → 只留一条
+        let mut list = vec![mk_local("dsh", "auto"), mk_local("dsh-free", "auto")];
+        dedupe_local_gateway(&mut list, "dsh");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "dsh");
+    }
+
+    #[test]
+    fn dedupe_local_gateway_keeps_active_one() {
+        // 激活项靠后也要保留激活的那条，不能把它删掉
+        let mut list = vec![mk_local("dsh", "auto"), mk_local("dsh-free", "auto")];
+        dedupe_local_gateway(&mut list, "dsh-free");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "dsh-free");
+    }
+
+    #[test]
+    fn dedupe_local_gateway_keeps_distinct_models_and_external() {
+        // 同址不同模型、以及外部地址都不能被误删
+        let mut list = vec![
+            mk_local("dsh", "auto"),
+            mk_local("dsh-x", "glm-4-flash"),
+            mk_provider("ext", "deepseek-chat", "sk-ext"),
+        ];
+        dedupe_local_gateway(&mut list, "dsh");
+        assert_eq!(list.len(), 3);
     }
 
     #[test]
