@@ -7,7 +7,7 @@ import { api, errMsg, type BookExtractResult, type BrainConfig } from "../api/in
 import type { BuildDone } from "../api/events";
 import { onDevFallback, onDevStream, onDevWarn } from "../api/events";
 import { markDevStreamBeat } from "./devStreamBeat";
-import { setLastRequirementText } from "./reqLastText";
+import { isDashboardRequirement } from "./reqLastText";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
@@ -1422,9 +1422,9 @@ export const useDevmodeStore = defineStore("devmode", {
     async generateWithTools(requirement: string): Promise<boolean> {
       const req = requirement.trim();
       if (!req) return false;
-      // 需求原文落心跳：skills.language 据此把「大屏/看板」强判成 web（HTML），
-      // 压住项目里 .cpp 文件把需求带偏（2026-11-24 真机：CREATE→角色化编排走的就是这条路）
-      setLastRequirementText(req);
+      // 需求级强制语言：大屏/看板天生 web 载体 → 写进 skills.forcedLang（store 单实例，跨模块可靠）。
+      // 2026-11-24 真机：CREATE→角色化编排走的就是这条路，曾被判 cpp + 「os」角色，产物是 GDI exe
+      useSkillsStore().forcedLang = isDashboardRequirement(req) ? "html" : "";
       // 忙时不再静默丢弃：收进队列，等当前任务结束后串行执行
       if (this.busy) {
         const q = useTaskQueueStore();
@@ -2067,10 +2067,8 @@ export const useDevmodeStore = defineStore("devmode", {
     async generate(requirement: string, scout?: ScoutBrief | null, extraContext?: string) {
       const req = requirement.trim();
       if (!req || this.busy) return;
-      // 记录需求原文：skills.language 据此对「大屏/看板」题材强制 web（HTML）。
-      // 2026-11-24 真机：CREATE → 角色化编排这条路径不经过 requirement.analyze，
-      // 不在这里写就会漏判，大屏仍被按 cpp Windows 程序生成（GDI exe）。
-      setLastRequirementText(req);
+      // 需求级强制语言：大屏/看板 = web（store 单实例承载，主路径与工具闭环路径都要写）
+      useSkillsStore().forcedLang = isDashboardRequirement(req) ? "html" : "";
       const project = useProjectStore();
       const skills = useSkillsStore();
       const build = useBuildStore();

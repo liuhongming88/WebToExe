@@ -1,25 +1,13 @@
-// 最近一次需求的原文 + 题材判定。
+// 「大屏 / 看板」题材判定：纯函数，无模块级状态。
 //
-// 背景（V9.0.0 真机复现，2026-11-24）：项目里有 main.cpp 时，skills 的当前技能
-// 会被判成 cpp，「数据大屏/看板」需求就一路按 C++ Windows 原生程序生成（GDI 手绘
-// 卡片），产物是 exe 而不是 HTML 大屏。detectDeliverable 里虽有「大屏→web」规则，
-// 但它只用于验收，没有参与生成路由。
+// 背景（V9.0.0 真机复现，2026-11-24）：项目里有 main.cpp 时，数据大屏需求会被判成
+// C++ Windows 原生程序（GDI 手绘卡片），产物是 exe 而不是 HTML 大屏、还被判「验收通过」。
 //
-// 这里把最近需求原文放到一个无依赖的小模块，让 skills.language 能据题材做硬覆盖：
-// 大屏/看板/驾驶舱/可视化报表 天生是 web 载体，强制 html。
-let lastText = "";
-
-export function setLastRequirementText(text: string): void {
-  lastText = text || "";
-}
-
-export function lastRequirementText(): string {
-  return lastText;
-}
-
-/** 题材型 web 载体：大屏 / 看板 / 驾驶舱 / 仪表盘 / 可视化报表。 */
+// 状态不能放这里：skills.language 是独立模块的 getter，跨 bundle 内联时模块级变量
+// 可能不共享（写入与读取不是同一份实例）。题材结果改由 skills store 的 forcedLang
+// 承载（store 实例唯一），这里只提供纯判断。
 const DASHBOARD_RE = /(大屏|看板|dashboard|驾驶舱|仪表盘|可视化报表|数据可视化)/i;
 
-export function isDashboardRequirement(text: string = lastText): boolean {
+export function isDashboardRequirement(text: string): boolean {
   return DASHBOARD_RE.test(text || "");
 }

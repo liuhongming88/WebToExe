@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { isDashboardRequirement, setLastRequirementText } from "../src/stores/reqLastText";
+import { isDashboardRequirement } from "../src/stores/reqLastText";
 import { useSkillsStore } from "../src/stores/skills";
 
 describe("大屏题材强制 web 载体（V9.0.0 真机回归）", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    setLastRequirementText("");
   });
 
   it("识别大屏 / 看板 / 驾驶舱 / 仪表盘", () => {
@@ -17,19 +16,19 @@ describe("大屏题材强制 web 载体（V9.0.0 真机回归）", () => {
     expect(isDashboardRequirement("写个贪吃蛇小游戏")).toBe(false);
   });
 
-  it("skills.language 在大屏需求下强制返回 html，不被 cpp 项目惯性带偏", () => {
+  it("forcedLang=html 时 skills.language 返回 html，不被 cpp 技能/项目带偏", () => {
     const skills = useSkillsStore();
-    skills.current = "cpp-native";
-    skills.list = [{ name: "cpp-native", title: "C++ 原生", language: "cpp" } as any];
-    setLastRequirementText("生产制造数据大屏，做成单页 HTML");
+    skills.current = "cpp_console";
+    skills.list = [{ name: "cpp_console", title: "C++ 控制台", language: "cpp" } as any];
+    skills.forcedLang = "html";
     expect(skills.language).toBe("html");
   });
 
-  it("非大屏需求仍尊重技能语言", () => {
+  it("forcedLang 为空时仍按技能语言走（不误伤普通需求）", () => {
     const skills = useSkillsStore();
-    skills.current = "cpp-native";
-    skills.list = [{ name: "cpp-native", title: "C++ 原生", language: "cpp" } as any];
-    setLastRequirementText("写个 C++ 控制台计算器");
+    skills.current = "cpp_console";
+    skills.list = [{ name: "cpp_console", title: "C++ 控制台", language: "cpp" } as any];
+    skills.forcedLang = "";
     expect(skills.language).toBe("cpp");
   });
 });

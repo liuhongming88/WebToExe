@@ -15,7 +15,7 @@ import { buildTaskSpec, toPromptBlock, type TaskSpec } from "./taskspec";
 import type { IntentContract } from "../utils/intentContract";
 import { useTaskProfileStore } from "./taskProfile";
 import { useToastStore } from "./toast";
-import { setLastRequirementText, isDashboardRequirement } from "./reqLastText";
+import { isDashboardRequirement } from "./reqLastText";
 
 /** 免费池拥堵时的可见提示：模型在真实重试/切换通道，绝不静默让用户干等。 */
 export const POOL_CONGESTED_TEXT = "当前免费模型拥挤，正在为您重试/切换通道…";
@@ -2422,8 +2422,6 @@ export const useRequirementStore = defineStore("requirement", {
       this.ffmpegReady = ff?.configured === true;
       this.ffmpegRoot = ff?.root ?? "";
 
-      // 记录本次需求原文：skills.language 据此对「大屏/看板」题材做 web 硬覆盖
-      setLastRequirementText(clean);
       const skills = useSkillsStore();
       // 三层叠加认知架构：上下文锚定 > 副脑推理 > 记忆唤醒 > 本地正则。
       // 开发者模式指定（langOverride）永远最高优先级；否则走三层叠加决策。
