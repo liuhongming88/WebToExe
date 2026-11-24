@@ -409,10 +409,19 @@ function register(spec: ToolSpec, run: Executor): void {
 
 // ---------- 内置工具 ----------
 
+/** 通用目录名：是「文件前缀」，不是「另一个项目名」，绝不据此切换项目根。 */
+const GENERIC_DIR_NAMES = new Set([
+  "src", "dist", "build", "app", "docs", "doc", "test", "tests", "public", "assets",
+  "node_modules", "src-tauri", "site", "scripts", "updater", "target", "resources",
+]);
+
 /** 前缀在项目根下零命中时，把它当作「另一个项目文件夹名」解析并切换；成功返回新根。 */
 async function switchByFolderName(prefix: string, currentRoot: string): Promise<string | null> {
   const name = String(prefix || "").trim().replace(/[\\/]+$/, "");
   if (!name || name.includes("/") || name.includes("\\") || isAbsPathLike(name)) return null;
+  // 通用目录名（src/app/dist…）是文件前缀，不是「另一个项目名」。真机 11-24：
+  // list_dir prefix="src/" 被误解析成 D:\photo_master_src 并切换了项目根。
+  if (GENERIC_DIR_NAMES.has(name.toLowerCase())) return null;
   const project = useProjectStore();
   const dir = await project.resolveDirByName(name);
   if (!dir || dir === currentRoot) return null;

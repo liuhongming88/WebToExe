@@ -3401,8 +3401,23 @@ fn read_all_source_files(root: &Path) -> Vec<SourceFile> {
     out
 }
 
-/// 先按 C++/Python 的 `src/` 约定读；没有结果再全量兜底，兼容前端/脚本项目。
+/// 判断 root 是否像「多目录源码工程」（前端 + 后端分离，如 WebToExeLhm 的 app/src + src-tauri）。
+/// 这类工程的真实代码不在根 src/ 下，若仍按 src/ 约定读，list_dir/analyze 只会扫到
+/// 根 src 的零散文件，漏掉 app/src、src-tauri 的几百个文件。
+fn looks_like_full_project(root: &Path) -> bool {
+    root.join("app").join("src").is_dir()
+        || root.join("app").join("src-tauri").is_dir()
+        || root.join("src-tauri").is_dir()
+        || root.join("package.json").exists()
+        || root.join("Cargo.toml").exists()
+}
+
+/// 先按 C++/Python 的 `src/` 约定读；多目录工程或 src/ 无结果时全量递归兜底，
+/// 兼容前端/脚本/全栈项目。
 fn read_project_files_smart(root: &Path) -> Vec<SourceFile> {
+    if looks_like_full_project(root) {
+        return read_all_source_files(root);
+    }
     let narrow = read_source_files(root);
     if narrow.is_empty() {
         read_all_source_files(root)
@@ -4096,8 +4111,8 @@ pub async fn find_dir_by_name(name: String) -> Result<Vec<String>, AppError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        braces_unbalanced, install_dir_reason, is_probe_source_ext, read_project_files, truncate_code,
-        MAX_CONTEXT_BYTES,
+        braces_unbalanced, install_dir_reason, is_probe_source_ext, looks_like_full_project,
+        read_project_files, truncate_code, MAX_CONTEXT_BYTES,
     };
 
     // ---- 项目目录体检：is_probe_source_ext / install_dir_reason ----
@@ -4154,6 +4169,17 @@ mod tests {
             install_dir_reason(&base).is_some(),
             "含 web-to-exe.exe 的目录必须被识别为安装目录"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 多目录源码工程（app/src + src-tauri）必须被识别为全量工程，否则 analyze 漏扫。
+    #[test]
+    fn looks_like_full_project_detects_app_src() {
+        let base = std::env::temp_dir().join(format!("wte_fullproj_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("app").join("src")).unwrap();
+        std::fs::create_dir_all(base.join("app").join("src-tauri").join("src")).unwrap();
+        assert!(looks_like_full_project(&base), "app/src + src-tauri 应判为多目录工程");
         let _ = std::fs::remove_dir_all(&base);
     }
 
