@@ -78,12 +78,12 @@ export function buildDeliverySpec(text: string, ctx: { language?: string; uiType
   const contract = buildIntentContract(text, ctx);
   const carrier = decideCarrier(contract);
   const dataSource = decideDataSource(contract);
-  // deliverable 用"原文形态"兜底：detectDeliverable 会因语言短路误判（大屏→console），
-  // 这里按载体把形态纠回，保证下游读到的形态与载体自洽。
+  // deliverable 兜底：detectDeliverable 已修复语言短路（大屏/网页 → web 载体），
+  // 这里按原文形态再兜一层，保证下游读到的形态与载体自洽（大屏的 deliverable 是 web，形态是 dashboard）。
   const raw = (text || "").trim();
   const boardish = /(大屏|看板|驾驶舱|仪表盘|数据可视化|可视化|报表)/i.test(raw);
   const webish = /(网页|h5|前端|html|落地页|网站|站点|页面|首页|官网|门户|后台|管理系统)/i.test(raw);
-  const deliverable = boardish ? "dashboard" : webish ? "web" : contract.deliverable;
+  const deliverable = boardish || webish ? "web" : contract.deliverable;
   const reason =
     carrier === "html"
       ? `交付形态「${deliverable}」→ 载体 html（web_exe 套壳）`

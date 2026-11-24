@@ -139,9 +139,10 @@ export function detectDeliverable(text: string, language = "", uiType = ""): Del
   // 文件/能力型交付（无歧义，最优先）
   if (/(pdf|报告文档)/i.test(text)) return "pdf";
   if (/(插件|plugin|mcp|skill)/i.test(text)) return "plugin";
-  // 题材型「大屏/看板」与「网页/H5」形态优先于语言：它们天生是 web 载体。
-  // （2026-11-24 真机：要"销售数据大屏看板"，却因残留 cpp 字段被语言短路成 console/exe）
-  if (/(大屏|看板|dashboard|驾驶舱)/i.test(text)) return "dashboard";
+  // 题材型「大屏/看板」与「网页/H5」形态优先于语言：它们天生是 web 载体（deliverable=web，
+  // 「dashboard」只是 ui_type 形态细分，不是交付物类型）。
+  // （2026-11-24 真机：大屏 + 残留 cpp 字段被语言短路成 console/exe）
+  if (/(大屏|看板|dashboard|驾驶舱)/i.test(text)) return "web";
   if (uiType === "web" || uiType === "mobile") return "web";
   if (/^html$/.test(language)) return "web";
   if (/(网页|h5|前端|html|落地页|网站|站点|页面)/i.test(text)) return "web";

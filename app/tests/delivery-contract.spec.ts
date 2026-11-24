@@ -10,13 +10,13 @@ import {
 describe("交付路由契约 DRC：载体决策", () => {
   it("数据大屏看板 → 载体 html（不是 cpp）", () => {
     const s = buildDeliverySpec("做一个销售数据大屏看板");
-    expect(s.deliverable).toBe("dashboard");
+    expect(s.deliverable).toBe("web");
     expect(s.carrier).toBe("html");
   });
 
   it("大屏只要没点名原生语言，即使语言字段残留 cpp，也回 html", () => {
     const s = buildDeliverySpec("做一个监控大屏", { language: "cpp" });
-    expect(s.deliverable).toBe("dashboard");
+    expect(s.deliverable).toBe("web");
     expect(s.carrier).toBe("html");
   });
 

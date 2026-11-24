@@ -17,7 +17,7 @@ const snap = (over: Partial<ArtifactSnapshot> = {}): ArtifactSnapshot => ({
 describe("detectDeliverable", () => {
   it("识别游戏与大屏", () => {
     expect(detectDeliverable("写一个贪吃蛇游戏")).toBe("game");
-    expect(detectDeliverable("做一个销售数据大屏看板")).toBe("dashboard");
+    expect(detectDeliverable("做一个销售数据大屏看板")).toBe("web");
   });
 
   it("cpp 无 GUI 判控制台、有 GUI 判 exe", () => {
@@ -31,9 +31,9 @@ describe("detectDeliverable", () => {
     expect(detectDeliverable("做一个落地页")).toBe("web");
   });
 
-  it("大屏 + 残留 cpp 字段仍判大屏，不被语言短路（真机回归）", () => {
-    expect(detectDeliverable("做一个销售数据大屏看板", "cpp", "")).toBe("dashboard");
-    expect(detectDeliverable("数据大屏看板", "cpp", "gui")).toBe("dashboard");
+  it("大屏 + 残留 cpp 字段仍判 web 载体，不被语言短路（真机回归）", () => {
+    expect(detectDeliverable("做一个销售数据大屏看板", "cpp", "")).toBe("web");
+    expect(detectDeliverable("数据大屏看板", "cpp", "gui")).toBe("web");
   });
 
   it("网页形态 + 残留 cpp 字段仍判 web", () => {
@@ -52,7 +52,7 @@ describe("buildIntentContract", () => {
 
   it("大屏契约要求真实数据与兜底", () => {
     const c = buildIntentContract("做个销售数据大屏看板");
-    expect(c.deliverable).toBe("dashboard");
+    expect(c.deliverable).toBe("web");
     expect(c.hardRequirements.join("|")).toContain("异常/空数据有兜底显示");
   });
 
