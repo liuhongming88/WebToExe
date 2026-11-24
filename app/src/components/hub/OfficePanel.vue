@@ -52,6 +52,19 @@ const STATE_LABEL: Record<string, string> = {
 /** 运转状态：主流水线或协作室任一在跑都算「运转中」 */
 const running = computed(() => live.devBusy || live.collabRunning);
 
+/** 组织架构卡片：只展示核心 L0 主脑 + L1 职能部门（主脑排第一） */
+const coreWorkers = computed(() =>
+  live.workers
+    .filter((w) => w.layer === "L0" || w.layer === "L1")
+    .slice()
+    .sort((a, b) => (a.layer === b.layer ? a.name.localeCompare(b.name) : a.layer === "L0" ? -1 : 1)),
+);
+
+/** 人像图标：L0 主脑戴冠，L1 部门白领 */
+function layerIcon(layer: string): string {
+  return layer === "L0" ? "👑" : "🧑‍💼";
+}
+
 function fmt(ts: number): string {
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, "0");
@@ -179,30 +192,27 @@ onUnmounted(() => {
 
     <!-- 主体：上下单列（组织架构折叠在上 + 实时任务流在下） -->
     <div class="hud-body">
-      <!-- 组织架构：折叠板块，默认收起，点开看单列状态灯（合并模式下隐藏，完整名册在下方） -->
-      <details v-if="!hideOrg" class="hud-panel org">
-        <summary class="org-summary">
-          <div class="panel-head">
-            <h3>组织架构 · 实时状态</h3>
-            <span class="panel-tip">{{ live.workers.length }} 名在册 · {{ live.metrics.busy }} 忙碌 · 点开查看</span>
-          </div>
-        </summary>
+      <!-- 组织架构：核心 L0 主脑 + L1 部门，正方形卡片一行 10 个 -->
+      <section v-if="!hideOrg" class="hud-panel org">
+        <div class="panel-head">
+          <h3>组织架构 · 实时状态</h3>
+          <span class="panel-tip">{{ coreWorkers.length }} 名核心 · 主脑领衔 · 右上角状态灯</span>
+        </div>
         <div class="org-grid">
-          <div v-for="w in live.workers" :key="w.id" class="org-node" :class="w.state">
-            <div class="node-top">
-              <span class="node-lamp" :class="w.state"></span>
-              <span class="node-name" :title="w.role">{{ w.name }}</span>
-              <span class="node-layer">{{ w.layer }}</span>
-              <span class="spacer"></span>
-              <span class="node-state" :class="w.state">{{ STATE_LABEL[w.state] }}</span>
-            </div>
-            <div v-if="w.progress != null" class="node-progress">
-              <i :style="{ width: `${w.progress * 100}%` }"></i>
-            </div>
-            <div v-if="w.taskTitle" class="node-task" :title="w.taskTitle">{{ w.taskTitle }}</div>
+          <div
+            v-for="w in coreWorkers"
+            :key="w.id"
+            class="org-card"
+            :class="w.state"
+            :title="`${w.name} · ${w.role}`"
+          >
+            <span class="org-lamp" :class="w.state"></span>
+            <div class="org-avatar" aria-hidden="true">{{ layerIcon(w.layer) }}</div>
+            <div class="org-post">{{ w.name }}</div>
+            <div class="org-duty">{{ w.role }}</div>
           </div>
         </div>
-      </details>
+      </section>
 
       <!-- 实时任务流 -->
       <section class="hud-panel flow">
@@ -520,122 +530,93 @@ onUnmounted(() => {
   font-size: 10.5px;
   color: #6b7290;
 }
-.org-summary {
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-.org-summary::-webkit-details-marker {
-  display: none;
-}
-.org-summary:hover h3 {
-  color: var(--accent);
-}
 .org-grid {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
-.org-node {
+.org-card {
+  position: relative;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 8px 10px;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 8px 6px;
   border: 1px solid #2a2f45;
-  border-radius: 9px;
+  border-radius: 10px;
   background: rgba(17, 20, 30, 0.72);
-  transition: border-color 0.15s;
+  text-align: center;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.org-node.running {
+.org-card.running {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.org-node.done {
+.org-card.done {
   border-color: rgba(52, 211, 153, 0.4);
 }
-.org-node.failed {
+.org-card.failed {
   border-color: rgba(248, 113, 113, 0.45);
 }
-.node-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.org-card.queued {
+  border-color: rgba(251, 191, 36, 0.4);
 }
-.node-lamp {
+.org-lamp {
+  position: absolute;
+  top: 6px;
+  right: 6px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: #4b5563;
-  flex-shrink: 0;
 }
-.node-lamp.running {
+.org-lamp.running {
   background: var(--accent);
   box-shadow: 0 0 8px var(--accent);
   animation: hud-blink 1.4s ease-in-out infinite;
 }
-.node-lamp.done {
+.org-lamp.done {
   background: #34d399;
   box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
 }
-.node-lamp.failed {
+.org-lamp.failed {
   background: #f87171;
 }
-.node-lamp.queued {
+.org-lamp.queued {
   background: #fbbf24;
 }
-.node-name {
-  font-size: 12px;
+.org-avatar {
+  font-size: 28px;
+  line-height: 1;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 35%, transparent));
+}
+.org-post {
+  font-size: 11px;
+  font-weight: 700;
   color: #e6e8f0;
-  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 100%;
 }
-.node-layer {
-  font-size: 9.5px;
-  color: #8b93b0;
-  border: 1px solid #2a2f45;
-  border-radius: 5px;
-  padding: 0 5px;
-  flex-shrink: 0;
-}
-.node-state {
-  font-size: 10px;
+.org-duty {
+  font-size: 9px;
   color: #6b7290;
-  flex-shrink: 0;
-}
-.node-state.running {
-  color: var(--accent);
-}
-.node-state.done {
-  color: #34d399;
-}
-.node-state.failed {
-  color: #fca5a5;
-}
-.node-state.queued {
-  color: #fbbf24;
-}
-.node-progress {
-  height: 3px;
-  border-radius: 999px;
-  background: #1f2937;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
+  word-break: break-all;
 }
-.node-progress i {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
-  border-radius: inherit;
-}
-.node-task {
-  font-size: 9.5px;
-  color: #6b7290;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+@media (max-width: 980px) {
+  .org-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 .flow {
   display: flex;

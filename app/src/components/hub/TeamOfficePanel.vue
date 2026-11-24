@@ -11,8 +11,8 @@ import TeamPanel from "./TeamPanel.vue";
 
 <template>
   <div class="team-office">
-    <!-- 看板：hide-org 让组织架构只保留下方完整名册，避免「看板列一遍、名册又列一遍」 -->
-    <OfficePanel hide-org />
+    <!-- 看板：组织架构用核心 L0+L1 正方形卡片展示，完整名册（含 L2/L3/L4）在下方折叠区 -->
+    <OfficePanel />
 
     <!-- 操作台：完整专家名册 + 协作室 + 责任派活，折叠收纳 -->
     <details class="team-desk">
