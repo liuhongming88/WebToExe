@@ -42,10 +42,26 @@ pub fn gateway_provider_health() -> serde_json::Value {
 
 /// 设备级今日免费额度（只读）。
 ///
-/// 数据源是网关请求路径上的 `QuotaState`（100 次 / 10 万 Token，UTC 跨天清零）。
-/// 只做展示，不参与调度；网关未启动时返回 `ok=false`，前端显示「网关未启动」。
+/// **必须与实际执法账本同源**：v2 开启时读 `quota_core` 设备层；
+/// 旧实现固定读 `QuotaState`（v2 开启后不再计数），会出现
+/// 「面板显示 0/10 万，实际请求却被判额度耗尽」的自相矛盾。
 #[tauri::command]
 pub fn gateway_quota_usage() -> serde_json::Value {
+    if crate::quota_core::enabled() {
+        if let Some(core) = crate::quota_core::global() {
+            let (used, limit, resets_at) = core.usage(crate::quota_core::DEVICE_SCOPE);
+            return json!({
+                "ok": true,
+                "date": "",
+                "requests": core.requests_today(),
+                "tokens": used,
+                "requestLimit": quota::daily_request_max(),
+                "tokenLimit": limit,
+                "resetsAt": resets_at,
+                "source": "quota_core",
+            });
+        }
+    }
     let Some(state) = quota::global() else {
         return json!({ "ok": false, "note": "网关尚未启动" });
     };
@@ -60,6 +76,7 @@ pub fn gateway_quota_usage() -> serde_json::Value {
         "tokens": tokens,
         "requestLimit": request_limit,
         "tokenLimit": token_limit,
+        "source": "gateway_quota",
     })
 }
 
@@ -173,7 +190,101 @@ pub async fn gateway_probe_provider(id: String) -> Result<serde_json::Value, App
     }))
 }
 
-/// 把 path 规范化为以 `/` 开头的相对路径（兼容前端传完整 URL 或裸路径）。
+/// 🧪 免费池端到端自检（开发期内部使用；正式包前端不渲染按钮）。
+///
+/// 直接向本机网关 `POST /v1/chat/completions`（model=auto，极短 prompt），
+/// 走完整个免费池链路：额度闸 → 渠道选择 → 熔断/频控 → 上游重试。
+/// 返回真实选中的模型、首响耗时、回复片段与错误原话——不伪造成功。
+/// 明确只打本地网关（不接 URL 参数），不会把额度打到任意地址。
+#[tauri::command]
+pub async fn free_pool_selftest() -> Result<Value, AppError> {
+    let port = gateway::active_port();
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let started = std::time::Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(40))
+        .build()
+        .map_err(|e| AppError::internal().with_detail(format!("构建 HTTP 客户端失败：{e}")))?;
+    let body = json!({
+        "model": "auto",
+        "stream": false,
+        "max_tokens": 16,
+        "messages": [{ "role": "user", "content": "只回复两个字：收到" }]
+    });
+    let resp = match client
+        .post(&url)
+        // V8.1 起网关强制鉴权：动态 token 与客户端同进程内存态，绝不落盘/外传。
+        .bearer_auth(gateway::gateway_token())
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(json!({
+                "ok": false,
+                "status": 0,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "model": "",
+                "content": "",
+                "tokens": 0,
+                "error": format!("本地网关不可达（{url}）：{e}"),
+            }))
+        }
+    };
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let model = parsed
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let content = parsed
+        .get("choices")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("message"))
+        .and_then(|v| v.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let tokens = parsed
+        .get("usage")
+        .and_then(|v| v.get("total_tokens"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let ok = (200..300).contains(&status) && !content.is_empty();
+    // 失败时把网关原话带出来（429 额度闸 / 502 上游失败 / 503 全池熔断），绝不吞错。
+    let error = if ok {
+        String::new()
+    } else {
+        parsed
+            .get("error")
+            .and_then(|v| v.get("message"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let head: String = text.chars().take(240).collect();
+                if head.is_empty() {
+                    format!("网关返回 HTTP {status}")
+                } else {
+                    head
+                }
+            })
+    };
+    Ok(json!({
+        "ok": ok,
+        "status": status,
+        "latencyMs": latency_ms,
+        "model": model,
+        "content": content,
+        "tokens": tokens,
+        "error": error,
+    }))
+}
+
 fn normalize_gateway_path(path: &str) -> String {
     let p = path.trim();
     // 剥离可能误传的 127.0.0.1:8787 前缀
@@ -561,6 +672,19 @@ pub fn gateway_paid_channels_get() -> Value {
         "allow": gateway::upstream::allow_paid_channels(),
     })
 }
+
+/// 测试用：读取「不限流」开关（只跳过本机网关的每日额度闸，鉴权不变）。
+#[tauri::command]
+pub fn gateway_test_unlimited_get() -> bool {
+    gateway::test_unlimited()
+}
+
+/// 测试用：切换「不限流」开关；进程重启自动复原。发版时入口随开发终端隐藏。
+#[tauri::command]
+pub fn gateway_test_unlimited_set(enabled: bool) -> bool {
+    gateway::set_test_unlimited(enabled)
+}
+
 
 /// 显式授权 / 撤销付费渠道参与 auto 调度（充值额度绝不在后台静默使用）。
 #[tauri::command]

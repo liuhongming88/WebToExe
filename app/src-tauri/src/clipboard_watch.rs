@@ -15,6 +15,8 @@ use image::{ImageFormat, RgbaImage};
 use serde::Serialize;
 use std::io::Cursor;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
 const MAX_BYTES: usize = 1024 * 1024;
 /// 单次读取的重试次数：剪贴板常被其他程序短暂占用（OpenClipboard 失败），重试比直接跳过稳。
@@ -140,7 +142,7 @@ fn looks_like_cpp_strict(s: &str) -> bool {
 const WATCH_POLL: Duration = Duration::from_millis(500);
 /// 单条剪贴板内容的最大字节数：超过直接忽略（静默），防止复制超大文本撑爆内存/日志。
 const WATCH_MAX_BYTES: usize = 1024 * 1024;
-/// 预览最多保留的字数（推给前端 / 落日志用，绝不传全文）。
+/// 预览最多保留的字数（推给前端 / 落日志用；全文仅用于确认后的本次分析）。
 const WATCH_PREVIEW_CHARS: usize = 120;
 
 /// 剪贴板侦测事件（发给前端的载荷）。
@@ -159,6 +161,10 @@ pub struct ClipboardWatchEvent {
     /// 图片：缩略图 data URL（前端气泡直接预览，不依赖 asset 协议）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_data_url: Option<String>,
+    /// 捕获时的文本快照：只在本地事件与待确认内存中传递，不写历史日志。
+    /// 用户点「是」时分析这份快照，而非重读可能已变化的系统剪贴板。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 /// OCR 完成事件（与 image 事件分开：气泡先出现，文字识别完再补上）。
@@ -183,6 +189,74 @@ struct ClipboardOcrEvent {
 /// 避免"开机就在偷看剪贴板"。
 static WATCH_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WATCH_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// V9.0 侦测范围：0=关 1=仅代码 2=代码+网址 3=全部（默认全部，与旧行为一致）。
+static CLIP_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
+
+/// 可选侦测范围（前端下拉/按钮用，顺序即展示顺序）。
+pub const CLIP_MODES: [&str; 4] = ["off", "code", "code_url", "all"];
+
+fn mode_to_u8(mode: &str) -> u8 {
+    match mode.trim().to_lowercase().as_str() {
+        "off" => 0,
+        "code" => 1,
+        "code_url" => 2,
+        "all" | "" => 3,
+        _ => 3,
+    }
+}
+
+fn mode_name(v: u8) -> &'static str {
+    match v {
+        0 => "off",
+        1 => "code",
+        2 => "code_url",
+        _ => "all",
+    }
+}
+
+/// 当前范围是否放行某类内容（`image` / `code` / `url` / `text`）。
+///
+/// 模型：off 全部拦截；code 只放代码（含报错堆栈）；code_url 再加网址；
+/// all 放行全部（图片 OCR / 长文本）。
+fn mode_allows(kind: &str) -> bool {
+    let mode = CLIP_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    match mode {
+        0 => false,
+        1 => kind == "code",
+        2 => kind == "code" || kind == "url",
+        _ => true,
+    }
+}
+
+/// 当前侦测范围。
+pub fn current_mode() -> &'static str {
+    mode_name(CLIP_MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// 设置侦测范围（非法值按 all 处理并持久化），返回最终生效值。
+pub fn set_clipboard_mode(mode: &str) -> &'static str {
+    let v = mode_to_u8(mode);
+    CLIP_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+    persist_state(
+        WATCH_ON.load(std::sync::atomic::Ordering::Relaxed),
+        mode_name(v),
+    );
+    mode_name(v)
+}
+static CLIP_NOTIFICATION_ID: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(700_000);
+static PENDING_CLIP_NOTIFICATIONS: std::sync::Mutex<
+    Option<std::collections::HashMap<i32, ClipboardWatchEvent>>,
+> = std::sync::Mutex::new(None);
+
+fn with_pending_notifications<T>(
+    f: impl FnOnce(&mut std::collections::HashMap<i32, ClipboardWatchEvent>) -> T,
+) -> T {
+    let mut guard = PENDING_CLIP_NOTIFICATIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(std::collections::HashMap::new))
+}
 
 /// 侦测开关落盘路径：`%APPDATA%/WebToExeLhm/clipboard_watch.json`。
 /// 为什么后端也存一份：前端 localStorage 在 WebView 数据目录重建/多实例时可能读不到，
@@ -199,12 +273,26 @@ pub fn saved_on() -> bool {
     v.get("on").and_then(|b| b.as_bool()).unwrap_or(false)
 }
 
-fn persist_on(on: bool) {
+/// 读取上次持久化的侦测范围（默认 all，与旧版行为一致）。
+pub fn saved_mode() -> &'static str {
+    let Some(p) = state_file() else { return "all" };
+    let Ok(raw) = std::fs::read_to_string(p) else { return "all" };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return "all" };
+    mode_name(mode_to_u8(v.get("mode").and_then(|m| m.as_str()).unwrap_or("all")))
+}
+
+/// 开关 + 范围一起落盘（旧版只有 `on`，额外字段向后兼容）。
+fn persist_state(on: bool, mode: &str) {
     let Some(p) = state_file() else { return };
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(p, format!("{{\"on\":{on}}}"));
+    let body = serde_json::json!({ "on": on, "mode": mode });
+    let _ = std::fs::write(p, body.to_string());
+}
+
+fn persist_on(on: bool) {
+    persist_state(on, current_mode());
 }
 
 /// 诊断日志：仅当环境变量 `WTE_CLIP_DEBUG=1` 时写 `clipboard/watch-debug.log`。
@@ -274,6 +362,104 @@ pub fn watch_requested() -> bool {
 #[tauri::command]
 pub fn clipboard_watch_set(enabled: bool) -> bool {
     set_clipboard_watch(enabled)
+}
+
+/// 读取侦测范围（off / code / code_url / all）。
+#[tauri::command]
+pub fn clipboard_mode_get() -> String {
+    current_mode().to_string()
+}
+
+/// 设置侦测范围：只影响「识别到什么」，不改总开关；落盘供下次启动恢复。
+#[tauri::command]
+pub fn clipboard_mode_set(mode: String) -> String {
+    set_clipboard_mode(&mode).to_string()
+}
+
+/// 注册系统通知里的「是 / 否」按钮。只注册动作，不启动监听，隐私开关仍默认关闭。
+pub(crate) fn register_notifications(app: &AppHandle) {
+    let actions = ActionType::builder("clipboard-analysis")
+        .actions(vec![
+            Action::builder("clipboard-yes", "是，立即分析").build(),
+            Action::builder("clipboard-no", "否，忽略").build(),
+        ])
+        .build();
+    if let Err(e) = app.notification().register_action_types(vec![actions]) {
+        eprintln!("[clipboard] 注册通知动作失败（非致命）：{e}");
+    }
+}
+
+/// 主窗口不在前台时发系统级询问；正在应用内操作时沿用现有气泡，不重复打扰。
+fn notify_clipboard(app: &AppHandle, payload: &ClipboardWatchEvent) {
+    if !matches!(payload.kind.as_str(), "code" | "image") {
+        return;
+    }
+    let in_foreground = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    if in_foreground {
+        return;
+    }
+    let notification_id = CLIP_NOTIFICATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    with_pending_notifications(|pending| {
+        pending.insert(notification_id, payload.clone());
+        if pending.len() > 32 {
+            if let Some(oldest) = pending.keys().min().copied() {
+                pending.remove(&oldest);
+            }
+        }
+    });
+    let body = if payload.kind == "image" {
+        "检测到您复制了截图，需要我帮您分析吗？"
+    } else if payload.content.as_deref().is_some_and(is_error_log) {
+        "检测到您复制了报错代码，需要我帮您分析吗？"
+    } else {
+        "检测到您复制了代码，需要我帮您分析吗？"
+    };
+    let result = app
+        .notification()
+        .builder()
+        .id(notification_id)
+        .action_type_id("clipboard-analysis")
+        .title("WebToExeLhm 主脑")
+        .body(body)
+        .show();
+    if let Err(e) = result {
+        with_pending_notifications(|pending| {
+            pending.remove(&notification_id);
+        });
+        eprintln!("[clipboard] 系统询问通知失败（非致命）：{e}");
+    }
+}
+
+/// 处理本模块发出的通知动作。返回 true 表示已消费，不再走普通产物通知逻辑。
+pub(crate) fn handle_notification_action(
+    app: &AppHandle,
+    action_id: &str,
+    notification_id: Option<i32>,
+) -> bool {
+    let Some(id) = notification_id else { return false };
+    if !with_pending_notifications(|pending| pending.contains_key(&id)) {
+        return false;
+    }
+    match action_id {
+        "clipboard-no" => {
+            with_pending_notifications(|pending| {
+                pending.remove(&id);
+            });
+        }
+        "clipboard-yes" => {
+            let payload = with_pending_notifications(|pending| pending.remove(&id));
+            if let Some(payload) = payload {
+                let _ = app.emit("clipboard://analyze", payload);
+            }
+        }
+        // 点通知正文只恢复窗口，由已有应用内气泡承载确认，绝不未经同意直接分析。
+        "tap" => {}
+        _ => return false,
+    }
+    true
 }
 
 /// 从剪贴板 DIB 转成 PNG 的结果（全图落盘 + 缩略图 data URL）。
@@ -529,6 +715,11 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
             // 图片优先：截图（Win+Shift+S）会以 CF_DIB 进剪贴板。
             // 先弹“已捕获”气泡，OCR 在后台异步补文字，识别慢也不阻塞监听线程。
             if let Some(img) = read_clipboard_image() {
+                // V9.0 范围过滤：仅代码 / 代码+网址 时截图不入队（不占暂存、不跑 OCR）。
+                if !mode_allows("image") {
+                    debug_log("image skipped by mode");
+                    continue;
+                }
                 debug_log(&format!("image captured {}B -> {}", img.png.len(), img.path));
                 let h = hash_bytes(&img.png);
                 if last_hash == Some(h) {
@@ -541,7 +732,9 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                     preview: "截图已捕获，正在识别文字…".to_string(),
                     image_path: Some(img.path.clone()),
                     image_data_url: Some(img.data_url),
+                    content: None,
                 };
+                notify_clipboard(&app, &payload);
                 let _ = app.emit("clipboard-watch", payload);
 
                 let app2 = app.clone();
@@ -581,6 +774,11 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
             let Some(kind) = classify(&text) else {
                 continue; // 不关注的内容（短文本等）
             };
+            // V9.0 范围过滤：例如「仅代码」时网址/长文本不弹提示、不进日志。
+            if !mode_allows(kind) {
+                debug_log(&format!("kind {kind} skipped by mode"));
+                continue;
+            }
             let preview: String = text.chars().take(WATCH_PREVIEW_CHARS).collect();
             let payload = ClipboardWatchEvent {
                 kind: kind.to_string(),
@@ -588,7 +786,9 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 preview,
                 image_path: None,
                 image_data_url: None,
+                content: Some(text),
             };
+            notify_clipboard(&app, &payload);
             // emit 失败只吞不报：前端有没有监听器都不影响主流程
             let _ = app.emit("clipboard-watch", payload);
         }
@@ -604,6 +804,36 @@ fn hash_text(s: &str) -> u64 {
     h.finish()
 }
 
+/// 编译器、运行时与测试框架的常见报错特征。用于通知文案和纯堆栈文本分类，
+/// 不把代码里普通的 `console.error()` 当作已经发生的故障。
+fn is_error_log(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    const MARKERS: [&str; 12] = [
+        "traceback (most recent call last)",
+        "exception in thread",
+        "unhandled promise rejection",
+        "undefined reference to",
+        "stack backtrace:",
+        "thread 'main' panicked",
+        "typeerror:",
+        "referenceerror:",
+        "syntaxerror:",
+        "modulenotfounderror:",
+        "segmentation fault",
+        "caused by:",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+        || s.lines().any(|line| {
+            let t = line.trim_start().to_lowercase();
+            t.starts_with("error:")
+                || t.starts_with("error[")
+                || t.starts_with("fatal error:")
+                || t.starts_with("panic:")
+                || t.contains(": error ")
+                || t.contains(": fatal error ")
+        })
+}
+
 /// 轻量内容分类（M1 只做文本三类，图片/OCR 属 M2）：
 /// - 网址：http/https 开头
 /// - 代码：含常见代码特征
@@ -617,7 +847,9 @@ fn classify(text: &str) -> Option<&'static str> {
     if t.starts_with("http://") || t.starts_with("https://") {
         return Some("url");
     }
-    if looks_like_code(t) {
+    if looks_like_code(t)
+        || (is_error_log(t) && t.lines().filter(|l| !l.trim().is_empty()).count() >= 3)
+    {
         return Some("code");
     }
     if t.chars().count() >= 80 {
@@ -684,6 +916,51 @@ mod tests {
         // 收紧后的合同：单行 / 两行 demo 没有编译价值，后台侦测不再判代码。
         assert_eq!(classify("int main(){ return 0; }"), None);
         assert_eq!(classify("#include <cstdio>\nint main(){}"), None);
+    }
+
+    #[test]
+    fn error_logs_are_code_even_without_language_keywords() {
+        let python = "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\nModuleNotFoundError: No module named 'demo'";
+        assert!(is_error_log(python));
+        assert_eq!(classify(python), Some("code"));
+        let rust = "error[E0308]: mismatched types\n --> src/main.rs:2:9\n  = expected `i32`, found `&str`";
+        assert!(is_error_log(rust));
+        assert_eq!(classify(rust), Some("code"));
+        assert!(!is_error_log("const report = () => {\n  console.error('expected');\n};"));
+        assert_eq!(classify("error: one short line"), None);
+    }
+
+    /// V9.0 侦测范围过滤：code / code_url / all 的放行集合必须精确。
+    /// 用串行化锁避免与其它用例共享全局 CLIP_MODE 互相干扰。
+    #[test]
+    fn clipboard_mode_filters_kinds() {
+        use std::sync::atomic::Ordering;
+        let prev = CLIP_MODE.load(Ordering::Relaxed);
+
+        CLIP_MODE.store(mode_to_u8("code"), Ordering::Relaxed);
+        assert!(mode_allows("code"));
+        assert!(!mode_allows("url"));
+        assert!(!mode_allows("text"));
+        assert!(!mode_allows("image"));
+
+        CLIP_MODE.store(mode_to_u8("code_url"), Ordering::Relaxed);
+        assert!(mode_allows("code") && mode_allows("url"));
+        assert!(!mode_allows("text") && !mode_allows("image"));
+
+        CLIP_MODE.store(mode_to_u8("all"), Ordering::Relaxed);
+        for k in ["code", "url", "text", "image"] {
+            assert!(mode_allows(k), "all 应放行 {k}");
+        }
+
+        CLIP_MODE.store(mode_to_u8("off"), Ordering::Relaxed);
+        assert!(!mode_allows("code"), "off 必须全部拦截");
+        assert!(!mode_allows("url"));
+
+        // 非法值回落 all（保持旧行为，不因未知输入把侦测关死）
+        assert_eq!(mode_to_u8("nonsense"), 3);
+        assert_eq!(mode_name(2), "code_url");
+
+        CLIP_MODE.store(prev, Ordering::Relaxed);
     }
 
     #[test]

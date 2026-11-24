@@ -14,8 +14,12 @@
 
 pub mod budget;
 pub mod config;
+/// 领域适配层（L7）：代码 / 网文 / 视频脚本 / 文档的验收口径与置信上限
+pub mod domain;
 pub mod ledger;
 pub mod reflect;
+/// 长任务全状态快照 / 断点续跑 / 目标变更溯源（L7 P3）
+pub mod run_state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

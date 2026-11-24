@@ -2298,6 +2298,61 @@ fn valid_gitee_segment(s: &str, max_len: usize) -> bool {
         && s != ".."
 }
 
+// ---------------------------------------------------------------------------
+// 技能搜索源设置（V8.4.46）：Gitee 匿名搜索接口已要求 access_token，
+// 未配置时直接 403（GitHub / SkillsMP 不受影响）。
+// 独立落盘 %APPDATA%/WebToExeLhm/search_sources.json，不碰主配置与保险箱。
+// ---------------------------------------------------------------------------
+
+/// 搜索源配置文件路径。
+fn search_sources_path() -> Option<std::path::PathBuf> {
+    crate::kernel::config::app_dir().map(|d| d.join("search_sources.json"))
+}
+
+/// 读取 Gitee 搜索 Token（空 = 未配置，搜索自动降级为 GitHub/SkillsMP 两源）。
+pub fn gitee_search_token() -> String {
+    let Some(p) = search_sources_path() else {
+        return String::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return String::new();
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| {
+            v.get("giteeToken")
+                .and_then(|t| t.as_str())
+                .map(|s| s.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// 设置页读取当前搜索源配置。
+#[tauri::command]
+pub fn get_search_sources() -> serde_json::Value {
+    serde_json::json!({ "giteeToken": gitee_search_token() })
+}
+
+/// 设置页保存 Gitee Token（传空字符串 = 清除）。
+#[tauri::command]
+pub fn set_gitee_search_token(token: String) -> Result<(), crate::error::AppError> {
+    use crate::error::AppError;
+    let path = search_sources_path()
+        .ok_or_else(|| AppError::new("SEARCH_SOURCE_FAILED", "无法定位应用数据目录"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            AppError::new("SEARCH_SOURCE_FAILED", "创建搜索源配置目录失败")
+                .with_detail(e.to_string())
+        })?;
+    }
+    let body = serde_json::json!({ "giteeToken": token.trim() });
+    let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(&path, text).map_err(|e| {
+        AppError::new("SEARCH_SOURCE_FAILED", "写入搜索源配置失败").with_detail(e.to_string())
+    })?;
+    Ok(())
+}
+
 /// 搜索 Gitee 技能仓库：query 为空时默认 "WebToExeLhm-Skill"，按 star 数降序取前 20 条。
 /// 注意：Gitee 匿名搜索可能返回空列表（官方限制），前端需引导用户确认网络或稍后再试。
 #[tauri::command]
@@ -2315,6 +2370,13 @@ pub async fn search_gitee_skills(
         "https://gitee.com/api/v5/search/repositories?q={}&sort=stars_count&order=desc&per_page=20",
         url_encode(q)
     );
+    // 配置了设置页 Gitee Token 就带上（匿名接口已 403）；未配置保持原行为。
+    let token = gitee_search_token();
+    let url = if token.is_empty() {
+        url
+    } else {
+        format!("{url}&access_token={}", url_encode(&token))
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("WebToExeLhm/1.0 (Windows; skill discover)")
@@ -2612,6 +2674,13 @@ async fn fetch_gitee_page(
         per_page,
         page
     );
+    // 同 search_gitee_skills：有 Token 才带，匿名保持原样。
+    let token = gitee_search_token();
+    let url = if token.is_empty() {
+        url
+    } else {
+        format!("{url}&access_token={}", url_encode(&token))
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("WebToExeLhm/1.0 (Windows; skill discover)")

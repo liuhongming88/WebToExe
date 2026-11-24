@@ -28,6 +28,22 @@ pub mod ws;
 
 use router::{build_router, GatewayState};
 
+/// 测试开关：跳过内置网关的「平台每日赠送额度」闸。
+/// 只在开发终端手工开启，进程重启即失效；不改变鉴权，也不影响上游渠道自身的限流。
+static TEST_UNLIMITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 当前是否处于「测试不限流」状态。
+pub fn test_unlimited() -> bool {
+    TEST_UNLIMITED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 切换「测试不限流」；返回切换后的状态。
+pub fn set_test_unlimited(on: bool) -> bool {
+    TEST_UNLIMITED.store(on, std::sync::atomic::Ordering::Relaxed);
+    on
+}
+
+
 /// 默认监听端口（8787 归 Rust 内置网关所有；与旧外挂网关 / brain.rs DEFAULT_BASE_URL 一致）。
 pub const DEFAULT_PORT: u16 = 8787;
 /// 端口自增上限（V8.0 恢复自增：8787 被占用时自动尝试到 8791）。

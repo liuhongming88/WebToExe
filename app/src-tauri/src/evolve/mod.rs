@@ -186,6 +186,16 @@ pub fn evolve_apply_patch(
     patch_text: String,
 ) -> Result<patch::ApplyPatchResult, AppError> {
     let s = current_session()?;
+    // L7 看门狗：沙箱变异轮数封顶，防止主脑在「改→错→改」里死循环烧配额。
+    if s.mutate_rounds >= compile::MAX_MUTATE_ROUNDS {
+        return Err(AppError::new(
+            "EVOLVE_ROUND_LIMIT",
+            format!(
+                "影子沙箱变异已达上限（{} 轮），自动改码已停止。请人工检查沙箱，或放弃本次进化后重开。",
+                compile::MAX_MUTATE_ROUNDS
+            ),
+        ));
+    }
     let repo = PathBuf::from(&s.repo_dir);
     let target = sandbox::resolve_inside(&repo, &path)?;
     sandbox::guard_no_symlink_escape(&repo, &target)?;
