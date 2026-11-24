@@ -3524,7 +3524,8 @@ where
         read_guard.reset();
 
         // 执行动作（write_file / apply_patch 落盘 / finish 结束）
-        let executed = match crate::orchestrator::execute_action(root, &action) {
+        // V9.0 P0 意图守卫：删除任务下 write_file / apply_patch 直接 fail-closed 拒绝（跨意图越权死锁）
+        let executed = match crate::orchestrator::execute_action_guarded(root, &action, req) {
             Ok(v) => v,
             Err(e) => {
                 let err: AppError = e.into();

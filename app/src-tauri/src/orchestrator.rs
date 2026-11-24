@@ -460,6 +460,10 @@ pub enum OrchestratorError {
     ReadGuardTripped(String),
     #[error("主脑调用失败：{0}")]
     ModelCall(String),
+    /// V9.0 P0 · 删除意图 → 写工具 的跨意图越权死锁（意图契约层）：
+    /// 需求是"删除文件/目录"，主脑却下达 write_file / apply_patch（覆盖原文件或写代码顶替）。
+    #[error("删除意图禁止写盘动作：{0}")]
+    DeleteIntentForbidWrite(String),
     #[error("超过最大轮次 {turns}，已熔断")]
     MaxTurnsExceeded { turns: usize },
 }
@@ -485,6 +489,7 @@ impl From<OrchestratorError> for AppError {
             GuardianTripped(m) => ("ORCH_GUARDIAN_TRIPPED", m),
             ReadGuardTripped(m) => ("ORCH_LOOP_GUARD", m),
             ModelCall(m) => ("ORCH_MODEL_CALL", m),
+            DeleteIntentForbidWrite(m) => ("DELETE_INTENT_FORBID_WRITE", m),
         };
         AppError::new(code, message)
     }
@@ -771,6 +776,53 @@ pub(crate) fn execute_action(
             "感知动作应走 observe_action，不应到达 execute_action".into(),
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// V9.0 P0 · 意图契约守卫（删除意图 → 写工具 的跨意图越权死锁）
+// ---------------------------------------------------------------------------
+
+/// 动作是否为「写盘」类（write_file / apply_patch）——删除任务下这两类一律禁止。
+pub(crate) fn is_write_action(action: &BrainAction) -> bool {
+    matches!(
+        action,
+        BrainAction::WriteFile { .. } | BrainAction::ApplyPatch { .. }
+    )
+}
+
+/// 需求是否为「删除文件/目录」意图。
+///
+/// 判定口径：同时出现「删除类动词」与「文件/目录对象（含常见扩展名）」才判定命中，
+/// 避免把「删掉这个功能 / 删掉这段代码」这类开发需求误判成删除任务。
+pub fn is_delete_intent(requirement: &str) -> bool {
+    let r = requirement.to_lowercase();
+    let verbs = [
+        "删除", "删掉", "删了", "删去", "移除", "清空", "清理掉", "delete", "remove file", "rm ",
+    ];
+    let objects = [
+        "文件", "目录", "文件夹", "file", "folder", "dir", ".md", ".html", ".htm", ".txt",
+        ".csv", ".json", ".log", ".png", ".jpg", ".jpeg", ".exe", ".rs", ".ts", ".vue", ".cpp",
+        ".py",
+    ];
+    verbs.iter().any(|v| r.contains(v)) && objects.iter().any(|o| r.contains(o))
+}
+
+/// 带意图守卫的动作执行：删除意图下，write_file / apply_patch 直接 fail-closed 拒绝
+/// （`DeleteIntentForbidWrite`），逼主脑改用 delete_entry / os_delete（隔离区 + 审计）；
+/// 其余动作原样走 [`execute_action`]。
+pub(crate) fn execute_action_guarded(
+    root: &Path,
+    action: &BrainAction,
+    requirement: &str,
+) -> Result<Option<String>, OrchestratorError> {
+    if is_delete_intent(requirement) && is_write_action(action) {
+        return Err(OrchestratorError::DeleteIntentForbidWrite(
+            "本需求是删除文件/目录，禁止 write_file / apply_patch 写盘（会覆盖原文件或写代码顶替）；\
+             请改用 delete_entry 或 os_delete（带隔离区 .wte-quarantine 与 .wte-audit.log 审计）。"
+                .into(),
+        ));
+    }
+    execute_action(root, action)
 }
 
 /// 动作名称（记录用）。
@@ -1860,6 +1912,50 @@ mod tests {
         let task_root = base.join(".wte-tasks").join("abc");
         std::fs::create_dir_all(&task_root).unwrap();
         assert!(find_meta_root(&task_root).is_none(), "无 meta.json 应返回 None");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // —— V9.0 P0 意图契约守卫：删除意图禁止写盘 —————————————————
+
+    #[test]
+    fn delete_intent_matches_delete_requirements() {
+        assert!(is_delete_intent("把项目根下的 PROJECT_REPORT.md 删掉"));
+        assert!(is_delete_intent("删除 src/index.html"));
+        assert!(is_delete_intent("帮我移除这个目录"));
+        assert!(is_delete_intent("delete src/main.cpp"));
+        // 开发需求不误判
+        assert!(!is_delete_intent("写一个贪吃蛇游戏"));
+        assert!(!is_delete_intent("删掉这个功能，改成登录页"));
+        assert!(!is_delete_intent("分析一下项目结构"));
+    }
+
+    #[test]
+    fn delete_intent_blocks_write_file_and_apply_patch() {
+        let base = std::env::temp_dir().join(format!("wte_del_guard_{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let write = BrainAction::WriteFile {
+            path: "x.md".into(),
+            content: "覆盖".into(),
+        };
+        // 删除需求 → write_file 拒，且文件不能落盘
+        assert!(matches!(
+            execute_action_guarded(&base, &write, "删除 x.md 这个文件"),
+            Err(OrchestratorError::DeleteIntentForbidWrite(_))
+        ));
+        assert!(!base.join("x.md").exists(), "被拒后绝不能落盘覆盖原文件");
+
+        // 非删除需求 → 放行
+        assert!(execute_action_guarded(&base, &write, "帮我写个说明 x.md").is_ok());
+        assert!(base.join("x.md").exists());
+
+        // 删除需求下的非写动作（finish）不受影响
+        let finish = BrainAction::Finish {
+            message: "done".into(),
+        };
+        assert!(matches!(
+            execute_action_guarded(&base, &finish, "删除 x.md"),
+            Ok(Some(_))
+        ));
         let _ = std::fs::remove_dir_all(&base);
     }
 
