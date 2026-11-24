@@ -140,14 +140,18 @@ export function pickPreferredCalls<T extends PathCall>(
     chosen.add(winner.id);
     handled.add(winner.id);
     for (const loser of ranked.slice(1)) {
+      const wScore = scoreToolPath(winner.name, stats, opts);
+      const lScore = scoreToolPath(loser.name, stats, opts);
+      if (wScore === lScore) {
+        // 评分相同 = 没有真正的「更优路径」，两条都放行，别误杀（真机曾打出「评分 85 > 85」）
+        chosen.add(loser.id);
+        handled.add(loser.id);
+        continue;
+      }
       handled.add(loser.id);
       skipped.set(
         loser.id,
-        `同一目标已有更优路径 ${winner.name}（评分 ${scoreToolPath(
-          winner.name,
-          stats,
-          opts,
-        )} > ${scoreToolPath(loser.name, stats, opts)}），本路径已跳过，避免重复执行/互相覆盖`,
+        `同一目标已有更优路径 ${winner.name}（评分 ${wScore} > ${lScore}），本路径已跳过，避免重复执行/互相覆盖`,
       );
     }
   }

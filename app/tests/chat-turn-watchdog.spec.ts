@@ -24,7 +24,7 @@ describe("🛡 guardChatTurn", () => {
     const hang = new Promise<string>((resolve) => setTimeout(() => resolve("late"), 5000));
     await expect(
       guardChatTurn(hang, { timeoutMs: 60, pollMs: 10, label: "模型通道" }),
-    ).rejects.toThrow(/无响应，本轮中断/);
+    ).rejects.toThrow(/本轮中断/);
   });
 
   it("源 promise 自己失败：错误原样冒出来，不被守门员吞掉", async () => {

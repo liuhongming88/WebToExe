@@ -2108,7 +2108,14 @@ export const useDevmodeStore = defineStore("devmode", {
         await requirement.analyze(req, skills.language);
         // #1/#2 上下文组装：分析意图自动注入本地项目源码；检测到远程仓库 URL 则抓取页面文本。
         // 必须在拼 Prompt 之前完成，保证「用户只打一句也能看到当前代码情况」。
-        const analyze = isAnalyzeIntent(req);
+        // 纯分析才走「只展示不落盘」。需求里带交付动词（生成/做成/输出 HTML 大屏…）必须落盘，
+          // 否则「分析项目并生成大屏」会被判成纯分析：只留一段文字、产物列表还是空的（2026-11-24 真机）
+          const analyze =
+            isAnalyzeIntent(req) &&
+            !(
+              isDashboardRequirement(req) ||
+              /(生成|做成|输出|写出|搭建|实现|写个|做一个).{0,14}(html|网页|页面|大屏|看板|网站|h5|程序|应用|exe|apk)/i.test(req)
+            );
         const analysisTarget = extractDevAnalysisTarget(req);
         // 附加目标优先于左侧构建项目：用户明确说了「本次只分析这个目录/文件」。
         // 这里只读目标，绝不改 project.root，也不初始化 / 清理任何项目。
