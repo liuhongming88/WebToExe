@@ -2252,6 +2252,117 @@ register(
   },
 );
 
+// ---------------------------------------------------------------------------
+// P1-5 自检流水线（扫描 → 报告 → 数据大屏）：模板化、确定性，不靠模型自由发挥
+// ---------------------------------------------------------------------------
+
+/** 由确定性统计生成 Markdown 总结报告 */
+function buildAuditReport(stats: { root: string; files: number; lines: number; bytes: number; generatedAtMs: number; languages: Array<{ ext: string; files: number; lines: number }> }): string {
+  const langs = stats.languages
+    .filter((l) => l.files > 0)
+    .slice()
+    .sort((a, b) => b.lines - a.lines)
+    .map((l) => `| ${l.ext || "无扩展名"} | ${l.files} | ${l.lines} |`)
+    .join("\n");
+  return [
+    `# 项目自检报告`,
+    ``,
+    `- 扫描根：${stats.root}`,
+    `- 生成时间：${new Date(stats.generatedAtMs).toLocaleString()}`,
+    `- 源码文件：${stats.files} 个`,
+    `- 代码行数：${stats.lines} 行`,
+    `- 总体积：${stats.bytes} 字节`,
+    ``,
+    `## 语言分布`,
+    ``,
+    `| 扩展名 | 文件数 | 行数 |`,
+    `| --- | --- | --- |`,
+    langs,
+    ``,
+    `> 本报告由 audit_project 模板确定性生成（非模型自由发挥）。`,
+  ].join("\n");
+}
+
+/** 由确定性统计生成单文件数据大屏（内联 CSS、无外链、可离线打开） */
+function buildAuditDashboard(stats: { root: string; files: number; lines: number; bytes: number; generatedAtMs: number; languages: Array<{ ext: string; files: number; lines: number }> }): string {
+  const sorted = stats.languages.slice().sort((a, b) => b.lines - a.lines);
+  const maxLines = Math.max(1, ...sorted.map((l) => l.lines));
+  const rows = sorted
+    .map((l) => {
+      const pct = Math.max(2, Math.round((l.lines / maxLines) * 100));
+      return (
+        `<div class="row"><span class="ext">${l.ext || "其他"}</span>` +
+        `<div class="bar"><i style="width:${pct}%"></i></div>` +
+        `<span class="n">${l.files} 文件 · ${l.lines} 行</span></div>`
+      );
+    })
+    .join("");
+  return `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目数据大屏</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0b0f17;color:#e2e8f0;font-family:"Microsoft YaHei",system-ui,sans-serif;padding:28px}
+h1{font-size:24px;margin-bottom:6px}
+.sub{color:#94a3b8;font-size:13px;margin-bottom:22px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:26px}
+.card{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:18px}
+.card .k{font-size:12px;color:#94a3b8}
+.card .v{font-size:30px;font-weight:700;margin-top:6px}
+.panel{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:20px}
+.panel h2{font-size:14px;color:#94a3b8;margin-bottom:16px}
+.row{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.ext{width:80px;font-size:13px;color:#cbd5e1}
+.bar{flex:1;height:12px;background:#1e293b;border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#22d3ee);border-radius:6px}
+.n{width:140px;text-align:right;font-size:12px;color:#94a3b8}
+.foot{margin-top:20px;color:#64748b;font-size:12px}
+</style></head><body>
+<h1>项目数据大屏</h1>
+<div class="sub">扫描根：${stats.root} · 生成于 ${new Date(stats.generatedAtMs).toLocaleString()}</div>
+<div class="cards">
+<div class="card"><div class="k">源码文件</div><div class="v">${stats.files}</div></div>
+<div class="card"><div class="k">代码行数</div><div class="v">${stats.lines.toLocaleString()}</div></div>
+<div class="card"><div class="k">总体积</div><div class="v">${(stats.bytes / 1024).toFixed(0)} KB</div></div>
+<div class="card"><div class="k">语言种类</div><div class="v">${stats.languages.length}</div></div>
+</div>
+<div class="panel"><h2>语言分布（按行数）</h2>${rows}</div>
+<div class="foot">由 audit_project 模板确定性生成 · 无外链 · 可离线打开</div>
+</body></html>`;
+}
+
+register(
+  {
+    name: "audit_project",
+    description:
+      "一键自检当前项目：确定性扫描（文件数 / 行数 / 语言分布）→ 生成「PROJECT_REPORT.md 总结报告 + dashboard.html 数据大屏」，两步产物一次落盘。" +
+      "模板化流水线，不依赖模型自由发挥；分析平台自身 / 任意项目时优先用它，而不是自己手写报告。",
+    args: {
+      out_dir: { type: "string", description: "产物输出目录（相对项目根，默认根目录）" },
+    },
+    available: true,
+  },
+  async (args, ctx) => {
+    const root = needRoot(ctx);
+    const outDir = str(args, "out_dir").trim().replace(/[\\/]+$/, "");
+    const stats = await api.auditProjectStats(root);
+    const reportRel = (outDir ? outDir + "/" : "") + "PROJECT_REPORT.md";
+    const dashRel = (outDir ? outDir + "/" : "") + "dashboard.html";
+    await api.writeTextFile(root, reportRel, buildAuditReport(stats), false, guardedReadPaths());
+    await api.writeTextFile(root, dashRel, buildAuditDashboard(stats), false, guardedReadPaths());
+    noteChange(reportRel, "create");
+    noteChange(dashRel, "create");
+    return {
+      report: reportRel,
+      dashboard: dashRel,
+      files: stats.files,
+      lines: stats.lines,
+      languages: stats.languages.length,
+    };
+  },
+);
+
 register(
   {
     name: "check_env",

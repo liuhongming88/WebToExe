@@ -322,6 +322,7 @@ pub fn run() {
             commands::project::rollback_snapshot,
             commands::project::clear_snapshots,
             commands::project::analyze_project,
+            commands::project::audit_project_stats,
             commands::project::read_project_files,
             commands::syntax_check::syntax_check,
             skills::get_skills,

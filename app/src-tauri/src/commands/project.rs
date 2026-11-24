@@ -3877,6 +3877,60 @@ pub async fn analyze_project(root: String) -> Result<AnalyzeResult, AppError> {
     Ok(AnalyzeResult { files, total_bytes, root: scan_root, source_files, top_dirs })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LangStat {
+    pub ext: String,
+    pub files: usize,
+    pub lines: usize,
+}
+
+/// 自检流水线第一步：确定性统计（文件数 / 行数 / 字节 / 语言分布），
+/// 供 audit_project 模板直接生成「报告 + 数据大屏」，不再靠模型自由发挥。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditStats {
+    pub root: String,
+    pub files: usize,
+    pub lines: usize,
+    pub bytes: usize,
+    pub languages: Vec<LangStat>,
+    pub generated_at_ms: u64,
+}
+
+#[tauri::command]
+pub async fn audit_project_stats(root: String) -> Result<AuditStats, AppError> {
+    let root = security::validate_project_root(&root)?;
+    let all = read_project_files_smart(&root);
+    let mut map: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+    let mut lines = 0usize;
+    let mut bytes = 0usize;
+    for f in &all {
+        let lc = f.code.lines().count();
+        lines += lc;
+        bytes += f.bytes;
+        let ext = std::path::Path::new(&f.path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let entry = map.entry(ext).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += lc;
+    }
+    let languages = map
+        .into_iter()
+        .map(|(ext, (files, lines))| LangStat { ext, files, lines })
+        .collect();
+    Ok(AuditStats {
+        root: root.to_string_lossy().to_string(),
+        files: all.len(),
+        lines,
+        bytes,
+        languages,
+        generated_at_ms: now_ms(),
+    })
+}
+
 /// read_project_files({ root, paths }) -> { files, totalBytes, truncated, warnings }
 ///
 /// Project RAG 第二步：只读取主脑点名要修改的文件，避免全量塞入 Prompt。

@@ -659,6 +659,23 @@ export interface AnalyzeResult {
   topDirs?: string[];
 }
 
+/** 单语言统计（文件数 + 行数） */
+export interface LangStat {
+  ext: string;
+  files: number;
+  lines: number;
+}
+
+/** 自检流水线确定性统计：文件数 / 行数 / 字节 / 语言分布 */
+export interface AuditStats {
+  root: string;
+  files: number;
+  lines: number;
+  bytes: number;
+  languages: LangStat[];
+  generatedAtMs: number;
+}
+
 /** 崩溃来源（平台内核 / 插件 / MCP / 目标程序） */
 export type CrashSource = "kernel" | "plugin" | "mcp" | "target";
 /** 结构化崩溃报告：crash://detected 事件载荷；reportCrash 入参（省略 ts） */
