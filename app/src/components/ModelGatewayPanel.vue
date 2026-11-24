@@ -107,13 +107,17 @@ interface ApiChannel {
   models: string[];
   /** 从平台拉取到的模型列表 */
   fetched: string[];
+  /** 属于哪个大厂预置（deepseek/zhipu/dashscope）；自定义通道为空 */
+  preset?: string;
 }
 
+/** 受控模式：由父组件（设置页标题行开关）通过 v-model:mode 传入，避免开关与面板内部状态脱节 */
+const props = defineProps<{ mode: "free" | "api" }>();
+const emit = defineEmits<{ (e: "update:mode", v: "free" | "api"): void }>();
 /** free = 免费网关；api = API 直连（支持多个自定义/预置通道） */
-const mode = ref<"free" | "api">("free");
+const mode = computed(() => props.mode);
 const channels = ref<ApiChannel[]>([]);
 const activeId = ref("");
-const addPresetId = ref("custom");
 
 const loading = ref(false);
 const saving = ref(false);
@@ -153,9 +157,7 @@ const freeRows = computed(() => health.rows.filter((r) => !r.private));
 const freeGreen = computed(() => freeRows.value.filter((r) => r.tone === "green").length);
 const freeYellow = computed(() => freeRows.value.filter((r) => r.tone === "yellow").length);
 const freeRed = computed(() => freeRows.value.filter((r) => r.tone === "red").length);
-const freeNames = computed(() => freeRows.value.slice(0, 6).map((r) => r.name || r.id));
-
-const tokenProgress = computed(() => Math.max(0, Math.min(100, welfare.progressPct)));
+const freeNames = computed(() => freeRows.value.map((r) => r.name || r.id));
 
 /* ---------------- 设备级今日额度 ---------------- */
 const quota = ref<GatewayQuotaUsage | null>(null);
@@ -195,7 +197,42 @@ function makeChannel(p: Preset): ApiChannel {
     apiKind: p.apiKind ?? "openai",
     models: [...(p.models ?? [])],
     fetched: [],
+    preset: p.id === "custom" ? undefined : p.id,
   };
+}
+
+/** 大厂预置（固定三张，地址与模型内置，只填 Key） */
+const PRESET_CARDS = PRESETS.filter((p) => p.id !== "custom");
+
+/** 取某个大厂预置对应的通道（尚未填 Key 时为 null） */
+function presetChannel(p: Preset): ApiChannel | null {
+  return channels.value.find((c) => c.preset === p.id) ?? null;
+}
+
+/** 预置通道首次输入 Key 时创建；之后实时写回 */
+function onPresetKey(p: Preset, value: string) {
+  let ch = presetChannel(p);
+  if (!ch) {
+    ch = makeChannel(p);
+    channels.value.push(ch);
+  }
+  ch.apiKey = value;
+  // 当前选中项不存在（例如从免费网关遗留的 dsh）或还没选时，自动启用刚填 Key 的通道
+  if (!channels.value.some((c) => c.id === activeId.value)) activeId.value = ch.id;
+}
+
+/** 预置卡内改模型（避免模板里对函数返回值直接 v-model） */
+function setPresetModel(p: Preset, value: string) {
+  const ch = presetChannel(p);
+  if (ch) ch.model = value;
+}
+
+/** 自定义通道（不归属任何预置） */
+const customChannels = computed(() => channels.value.filter((c) => !c.preset));
+
+/** 本地网关通道：即使「API 直连」也照样占平台每日额度，必须在 UI 上说清 */
+function isLocalGateway(ch: ApiChannel): boolean {
+  return /127\.0\.0\.1|localhost|0\.0\.0\.0/.test(ch.baseUrl);
 }
 
 function addChannel(p: Preset) {
@@ -206,15 +243,18 @@ function addChannel(p: Preset) {
   testMsg.value = "";
 }
 
-function addSelectedChannel() {
-  const p = PRESETS.find((x) => x.id === addPresetId.value) ?? PRESETS[0];
-  addChannel(p);
+function addCustomChannel() {
+  addChannel(PRESETS.find((x) => x.id === "custom")!);
 }
 
-function removeChannel(i: number) {
-  const removed = channels.value[i];
+function removeChannelById(id: string) {
+  const i = channels.value.findIndex((c) => c.id === id);
+  if (i < 0) return;
   channels.value.splice(i, 1);
-  if (activeId.value === removed?.id) activeId.value = channels.value[0]?.id ?? "";
+  if (activeId.value === id) {
+    activeId.value =
+      channels.value.find((c) => c.apiKey.trim())?.id ?? channels.value[0]?.id ?? "";
+  }
   msg.value = "";
 }
 
@@ -237,7 +277,7 @@ async function persist(apiMode: boolean) {
     const act = active.value;
     if (apiMode && !act) {
       msg.value = "请先添加并选择一个 API 通道";
-      mode.value = "free";
+      emit("update:mode", "free");
       return;
     }
     const next: BrainConfig = apiMode
@@ -251,7 +291,10 @@ async function persist(apiMode: boolean) {
           apiKind: act!.apiKind,
           manualApiMode: true,
           activeProviderId: act!.id,
-          providers: channels.value.map(providerOf).filter((p) => p.baseUrl || p.id !== "custom"),
+          // 只落盘「已填 Key」的通道：空预置卡不写进 providers.json，避免又堆出一屏重复项
+          providers: channels.value
+            .filter((c) => c.apiKey.trim() || c.id === act!.id)
+            .map(providerOf),
           apiFallback: {
             ...cfg.apiFallback,
             enabled: true,
@@ -283,14 +326,14 @@ async function persist(apiMode: boolean) {
         };
     const saved = await api.saveBrainConfig(next);
     Object.assign(cfg, saved);
-    mode.value = saved.manualApiMode ? "api" : "free";
+    emit("update:mode", saved.manualApiMode ? "api" : "free");
     msg.value = apiMode
       ? `✅ 已保存 ${next.providers.length} 个 API 通道，当前启用「${act!.name || act!.id}」`
       : "✅ 已切回免费网关，立即生效";
     void loadQuota();
   } catch (e) {
     msg.value = `保存失败：${errMsg(e)}`;
-    mode.value = apiMode ? "free" : "api";
+    emit("update:mode", apiMode ? "free" : "api");
   } finally {
     saving.value = false;
   }
@@ -299,13 +342,24 @@ async function persist(apiMode: boolean) {
 async function toggleMode() {
   if (saving.value) return;
   if (mode.value === "free") {
-    mode.value = "api";
-    if (!channels.value.length) addChannel(PRESETS[0]);
-    if (!activeId.value) activeId.value = channels.value[0]?.id ?? "";
-    msg.value = "添加/选择通道后点「保存设置」即生效";
+    emit("update:mode", "api");
+    // 切到 API 就立即生效：优先选已填 Key 的通道，避免"切了开关但没保存"的假象
+    const usable = channels.value.find(
+      (c) => c.apiKey.trim() && c.baseUrl.trim() && c.model.trim(),
+    );
+    if (usable) {
+      activeId.value = usable.id;
+      await persist(true);
+    } else {
+      // 免费网关遗留的 activeId（如 dsh）在 API 列表里不存在，必须清掉，否则保存会说“没选通道”
+      if (!channels.value.some((c) => c.id === activeId.value)) {
+        activeId.value = channels.value[0]?.id ?? "";
+      }
+      msg.value = "切到 API 直连：填好 Key 后点「保存设置」即可生效";
+    }
     return;
   }
-  mode.value = "free";
+  emit("update:mode", "free");
   await persist(false);
 }
 
@@ -354,7 +408,9 @@ async function testConnection(ch: ApiChannel) {
 async function saveApi() {
   const act = active.value;
   if (!act) {
-    msg.value = "请先添加并选择一个 API 通道";
+    msg.value = channels.value.length
+      ? "请先选择一个 API 通道"
+      : "请先填写一个大厂 Key，或添加自定义 API";
     return;
   }
   if (!act.baseUrl.trim()) {
@@ -386,30 +442,33 @@ onMounted(async () => {
   try {
     const loaded = await api.getBrainConfig();
     Object.assign(cfg, loaded);
-    mode.value = loaded.manualApiMode ? "api" : "free";
-    const list = (loaded.providers ?? []).map(
-      (p): ApiChannel => ({
+    emit("update:mode", loaded.manualApiMode ? "api" : "free");
+    const norm = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
+    const seenPreset = new Set<string>();
+    const list = (loaded.providers ?? []).map((p): ApiChannel => {
+      // 地址与大厂预置完全一致 → 归入预置卡，不再重复出现在自定义区
+      let hit: Preset | undefined = PRESET_CARDS.find(
+        (x) => norm(x.baseUrl) === norm(p.baseUrl),
+      );
+      if (hit && seenPreset.has(hit.id)) hit = undefined;
+      if (hit) seenPreset.add(hit.id);
+      return {
         id: p.id,
         name: p.name,
         baseUrl: p.baseUrl,
         apiKey: p.apiKey ?? "",
         model: p.model,
         apiKind: p.apiKind === "anthropic" ? "anthropic" : "openai",
-        models: [],
+        models: hit ? [...hit.models] : [],
         fetched: [],
-      }),
-    );
+        preset: hit?.id,
+      };
+    });
     channels.value = list;
     activeId.value = loaded.activeProviderId || list[0]?.id || "";
-    if (!channels.value.length) {
-      const seed = makeChannel(PRESETS[0]);
-      channels.value = [seed];
-      activeId.value = seed.id;
-    }
   } catch {
-    const seed = makeChannel(PRESETS[0]);
-    channels.value = [seed];
-    activeId.value = seed.id;
+    channels.value = [];
+    activeId.value = "";
   } finally {
     loading.value = false;
   }
@@ -422,28 +481,13 @@ onBeforeUnmount(() => {
     quotaTimer = null;
   }
 });
+
+/** 供父组件（设置页标题行）驱动开关与跳转，避免在标题行重复实现通道逻辑 */
+defineExpose({ toggleMode, goWelfare });
 </script>
 
 <template>
   <div class="mg">
-    <!-- 一个开关决定走哪条路 -->
-    <div class="mg-switch">
-      <div class="mg-switch-text">
-        <b>{{ mode === "api" ? "API 直连" : "免费网关" }}</b>
-        <span>{{ mode === "api" ? "使用你填写的 API 平台与 Key" : "免 Key · 免费模型池 · 免费额度" }}</span>
-      </div>
-      <button
-        class="mg-toggle"
-        :class="{ on: mode === 'api' }"
-        role="switch"
-        :aria-checked="mode === 'api' ? 'true' : 'false'"
-        :disabled="saving"
-        @click="toggleMode"
-      >
-        <span class="mg-knob" />
-      </button>
-    </div>
-
     <!-- 免费网关 -->
     <template v-if="mode === 'free'">
       <div class="mg-free">
@@ -478,35 +522,121 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="mg-card">
-          <div class="mg-card-head">
-            <span class="mg-card-title">免费 Token 额度</span>
-            <span class="mg-level">{{ welfare.levelShort }}</span>
-          </div>
-          <div class="mg-stat">
-            <b>{{ welfare.claimedCount }}/{{ welfare.totalCount }}</b>
-            <span>个平台已领取</span>
-            <em class="ok">连续 {{ welfare.effectiveStreak }} 天</em>
-          </div>
-          <div class="mg-progress"><i :style="{ width: tokenProgress + '%' }" /></div>
-          <button class="mg-btn primary" @click="goWelfare">去领取免费额度</button>
-        </div>
       </div>
       <p class="mg-foot">
-        想用自己的 API Key？打开上面的开关，填一个平台即可。自定义中转站与外部 Agent 直连在「扩展中心 → Token 福利 → 我的模型源」。
+        今日额度按 UTC 零点（北京时间 08:00）自动重置；也可以切到「API 直连」用自己填的 Key，不占平台额度。
       </p>
     </template>
 
-    <!-- API 直连：多通道管理（预置平台 + 自定义可重复添加） -->
+    <!-- API 直连：大厂预置（只填 Key）+ 自定义 API（可增删/测试） -->
     <template v-else>
       <div class="mg-api">
-        <div v-for="(c, i) in channels" :key="c.id" class="mg-channel" :class="{ on: c.id === activeId }">
+        <div class="mg-sec-title">
+          大厂模型预置
+          <small>地址与模型已内置，粘贴 Key 就能用</small>
+        </div>
+
+        <div
+          v-for="p in PRESET_CARDS"
+          :key="p.id"
+          class="mg-channel"
+          :class="{ on: presetChannel(p) && presetChannel(p)!.id === activeId }"
+        >
+          <div class="mg-channel-head">
+            <label class="mg-radio">
+              <input
+                v-model="activeId"
+                type="radio"
+                :value="presetChannel(p)?.id ?? ''"
+                :disabled="!presetChannel(p) || !presetChannel(p)!.apiKey.trim()"
+              />
+              <b>{{ p.label }}</b>
+            </label>
+            <span class="mg-tag">{{ presetChannel(p)?.apiKey.trim() ? "已填 Key" : "待填 Key" }}</span>
+          </div>
+
+          <template v-if="presetChannel(p)">
+            <div class="mg-field">
+              <label>连接地址</label>
+              <input :value="presetChannel(p)!.baseUrl" readonly />
+            </div>
+            <div class="mg-field">
+              <label>API Key</label>
+              <div class="mg-key">
+                <input
+                  :value="presetChannel(p)!.apiKey"
+                  :type="showKey ? 'text' : 'password'"
+                  spellcheck="false"
+                  placeholder="粘贴平台 Key 即可启用"
+                  @input="onPresetKey(p, ($event.target as HTMLInputElement).value)"
+                />
+                <button class="mg-link" @click="showKey = !showKey">{{ showKey ? "隐藏" : "显示" }}</button>
+              </div>
+            </div>
+            <div class="mg-field">
+              <label>模型</label>
+              <div class="mg-model">
+                <input
+                  :value="presetChannel(p)!.model"
+                  :list="`mg-models-${p.id}`"
+                  spellcheck="false"
+                  placeholder="选择或手动输入模型名"
+                  @input="setPresetModel(p, ($event.target as HTMLInputElement).value)"
+                />
+                <datalist :id="`mg-models-${p.id}`">
+                  <option v-for="m in modelOptions(presetChannel(p)!)" :key="m" :value="m" />
+                </datalist>
+                <button
+                  class="mg-link"
+                  :disabled="fetching || !presetChannel(p)!.apiKey.trim()"
+                  @click="fetchModels(presetChannel(p)!)"
+                >
+                  {{ fetching ? "获取中…" : "获取列表" }}
+                </button>
+              </div>
+              <p class="mg-price" :class="{ muted: !currentPrice(presetChannel(p)!) }">
+                {{ priceText(presetChannel(p)!) }}
+              </p>
+            </div>
+            <div class="mg-channel-actions">
+              <button class="mg-btn" :disabled="testing" @click="testConnection(presetChannel(p)!)">
+                {{ testing ? "测试中…" : "测试链路" }}
+              </button>
+            </div>
+          </template>
+
+          <div v-else class="mg-field">
+            <label>API Key</label>
+            <div class="mg-key">
+              <input
+                :type="showKey ? 'text' : 'password'"
+                spellcheck="false"
+                placeholder="粘贴平台 Key 即可启用"
+                @input="onPresetKey(p, ($event.target as HTMLInputElement).value)"
+              />
+              <button class="mg-link" @click="showKey = !showKey">{{ showKey ? "隐藏" : "显示" }}</button>
+            </div>
+            <p class="mg-tip">{{ p.baseUrl }} · 默认模型 {{ p.model }}</p>
+          </div>
+        </div>
+
+        <div class="mg-sec-title">
+          自定义 API
+          <small>可添加多个，兼容 OpenAI 或 Anthropic 协议</small>
+        </div>
+
+        <div
+          v-for="c in customChannels"
+          :key="c.id"
+          class="mg-channel"
+          :class="{ on: c.id === activeId }"
+        >
           <div class="mg-channel-head">
             <label class="mg-radio">
               <input v-model="activeId" type="radio" :value="c.id" />
               <b>{{ c.name || c.id }}</b>
             </label>
-            <button class="mg-link danger" @click="removeChannel(i)">删除</button>
+            <button class="mg-link danger" @click="removeChannelById(c.id)">删除</button>
           </div>
 
           <div class="mg-field">
@@ -536,6 +666,9 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p class="mg-price" :class="{ muted: !currentPrice(c) }">{{ priceText(c) }}</p>
+            <p v-if="isLocalGateway(c)" class="mg-local-warn">
+              ⚠ 本地网关地址：选中后仍走平台免费池，同样受每日额度限制
+            </p>
           </div>
 
           <div class="mg-protocol">
@@ -551,10 +684,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="mg-add">
-          <select v-model="addPresetId" class="mg-select">
-            <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
-          </select>
-          <button class="mg-btn ghost" @click="addSelectedChannel">+ 添加通道</button>
+          <button class="mg-btn ghost" @click="addCustomChannel">+ 添加自定义 API</button>
         </div>
 
         <div class="mg-actions">
@@ -567,7 +697,7 @@ onBeforeUnmount(() => {
         <p v-if="msg" class="mg-msg" :class="{ ok: msg.startsWith('✅') }">{{ msg }}</p>
       </div>
       <p class="mg-foot">
-        支持多个 API 通道（预置平台 + 自定义可重复添加），选中即启用；关掉开关回到免费网关。
+        保存后立即生效；大厂预置只填 Key，自定义通道可填任意兼容地址。关掉开关回到本地网关。
       </p>
     </template>
 
@@ -578,29 +708,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .mg { display: flex; flex-direction: column; gap: 12px; }
 
-.mg-switch {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 10px;
-  background: var(--bg-panel);
-}
-.mg-switch-text { display: flex; flex-direction: column; gap: 3px; }
-.mg-switch-text b { font-size: 14px; color: var(--text-main); }
-.mg-switch-text span { font-size: 12px; color: var(--text-muted); }
-.mg-toggle {
-  position: relative; width: 46px; height: 26px; flex-shrink: 0;
-  border: 1px solid var(--border-color); border-radius: 999px;
-  background: var(--bg-base); cursor: pointer; transition: background 0.18s, border-color 0.18s;
-}
-.mg-toggle .mg-knob {
-  position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
-  background: var(--text-muted); transition: transform 0.18s, background 0.18s;
-}
-.mg-toggle.on { background: var(--accent); border-color: var(--accent); }
-.mg-toggle.on .mg-knob { transform: translateX(20px); background: #06121a; }
-.mg-toggle:disabled { opacity: 0.6; cursor: default; }
-
-.mg-free { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-@media (max-width: 820px) { .mg-free { grid-template-columns: 1fr; } }
+.mg-free { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .mg-card {
   display: flex; flex-direction: column; gap: 10px;
   padding: 13px 14px; border: 1px solid var(--border-color); border-radius: 10px;
@@ -625,8 +733,7 @@ onBeforeUnmount(() => {
 .mg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .mg-chip {
   font-size: 11px; color: var(--text-muted); border: 1px solid var(--border-color);
-  border-radius: 999px; padding: 2px 8px; max-width: 140px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-radius: 999px; padding: 2px 8px; white-space: nowrap;
 }
 .mg-progress { height: 6px; border-radius: 4px; background: var(--bg-base); overflow: hidden; }
 .mg-progress i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
@@ -694,4 +801,19 @@ onBeforeUnmount(() => {
 .mg-msg.ok { color: var(--success); }
 .mg-foot { margin: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.6; }
 .mg-tip { margin: 0; font-size: 12px; color: var(--text-muted); }
+.mg-sec-title {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: 12.5px; font-weight: 700; color: var(--text);
+  padding: 2px 0 2px;
+}
+.mg-sec-title small { font-weight: 400; font-size: 11px; color: var(--text-muted); }
+.mg-tag {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 8px;
+  color: var(--text-muted); background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+}
+.mg-local-warn {
+  flex-basis: 100%; margin: 4px 0 0; padding-left: 82px;
+  font-size: 11px; color: #e6a23c; line-height: 1.6;
+}
 </style>

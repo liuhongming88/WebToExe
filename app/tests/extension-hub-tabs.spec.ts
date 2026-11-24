@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(11); // 2026-11-24 专家团队+办公室合并为「专家/团队办公室」
+    expect(labels.length).toBe(12); // 专家团队+办公室合并为「专家/团队办公室」，另含像素工坊骨架
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -58,6 +58,7 @@ describe("扩展中心顶部 Tab", () => {
       "圆桌日志",
       "MCP 推荐",
       "连接器",
+      "像素工坊",
       "发现技能",
       "添加本地",
       "已安装",
@@ -101,7 +102,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(11); // 与 tabs 数组一致（专家团队+办公室合并后 11 个）
+    expect(wrapper.findAll(".ext-tab").length).toBe(12); // 与 tabs 数组一致（含像素工坊骨架）
     wrapper.unmount();
   });
 });

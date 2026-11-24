@@ -32,6 +32,11 @@ const brainLoading = ref(true);
 /** 本地 8787 网关状态：null=检测中，true=已连接，false=未检测到 */
 const gatewayOnline = ref<boolean | null>(null);
 
+/** 模型网关模式：free=免费网关（蓝），api=API 直连（红），由标题行开关切换 */
+const gatewayMode = ref<"free" | "api">("free");
+/** 子面板实例：标题行开关 / Token 福利按钮调用其 toggleMode / goWelfare */
+const gatewayRef = ref<InstanceType<typeof ModelGatewayPanel> | null>(null);
+
 /** 探测本地网关：只要网关有 HTTP 响应就算已连接，仅连接层失败才判为未启动 */
 async function probeLocalGateway() {
   try {
@@ -87,15 +92,28 @@ onMounted(() => {
   <div class="settings-panel-group">
     <!-- 极客保险箱第一栏：模型网关（一个开关：免费 / API 直连） -->
     <details class="panel" open>
-      <summary class="panel-head">
+      <summary class="panel-head gw-head">
         <span class="caret">▸</span>
-        模型网关 · 免费 / API 直连
+        <span class="gw-title">模型网关 · 免费 / API 直连</span>
+        <span class="gw-state" :class="gatewayMode">
+          {{ gatewayMode === "api" ? "API 直连" : "本地网关" }}
+        </span>
+        <button class="gw-welfare" @click.stop.prevent="gatewayRef?.goWelfare()">🎁 Token 福利</button>
+        <button
+          class="gw-toggle"
+          :class="{ api: gatewayMode === 'api' }"
+          role="switch"
+          :aria-checked="gatewayMode === 'api' ? 'true' : 'false'"
+          @click.stop.prevent="gatewayRef?.toggleMode()"
+        >
+          <span class="gw-knob" />
+        </button>
       </summary>
       <p class="note">
         默认走 <strong>免费网关</strong>：免 Key 免费模型池 + 免费 Token 额度。
         打开开关后才使用你填写的 <strong>API 通道</strong>（平台地址 / Key / 模型），保存即生效，关掉即回到免费网关。
       </p>
-      <ModelGatewayPanel />
+      <ModelGatewayPanel ref="gatewayRef" v-model:mode="gatewayMode" />
     </details>
 
     <!-- 副脑只留一个开关：修复通道跟随上方「模型网关」，不再单独配 API -->
