@@ -1964,10 +1964,63 @@ fn fs_remove_output(output_dir: &Path, out: &Path) -> Result<(), AppError> {
     std::fs::create_dir_all(output_dir)
         .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
     if out.exists() {
-        std::fs::remove_file(out)
-            .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
+        let name = out
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Err(first) = std::fs::remove_file(out) {
+            // 第一删失败：大概率是上次产物还在运行、锁住了 exe（2026-11-24 真机：
+            // 大屏.exe 残留多实例锁文件，重建时被洗成泛化 INTERNAL_ERROR，用户只看到“没反应”）。
+            // 先精确结束占用它的同名进程再重试，仍失败才回传明确的 ARTIFACT_LOCKED。
+            let killed = kill_process_holding_exe(&name);
+            if let Err(second) = std::fs::remove_file(out) {
+                let hint = if killed {
+                    "已自动结束占用进程但仍无法删除"
+                } else {
+                    "无法自动结束占用进程（可能是系统关键进程或权限不足）"
+                };
+                return Err(AppError::new(
+                    "ARTIFACT_LOCKED",
+                    format!(
+                        "产物「{name}」正被运行中的程序占用，{hint}。请手动关闭该程序后重新构建。[{first}；{second}]"
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// 精确结束占用产物的同名进程（仅按 exe 文件名匹配，并对系统关键进程名单直接拒绝）。
+/// 返回是否成功结束了至少一个进程。绝不无差别 `taskkill /IM msedgewebview2.exe`（会误杀用户浏览器）。
+pub(crate) fn kill_process_holding_exe(image: &str) -> bool {
+    if image.trim().is_empty() {
+        return false;
+    }
+    const DENY: &[&str] = &[
+        "msedgewebview2.exe",
+        "explorer.exe",
+        "svchost.exe",
+        "csrss.exe",
+        "winlogon.exe",
+        "services.exe",
+        "lsass.exe",
+        "smss.exe",
+        "wininit.exe",
+        "taskhostw.exe",
+        "dwm.exe",
+        "system",
+        "registry",
+        "conhost.exe",
+    ];
+    let low = image.to_ascii_lowercase();
+    if DENY.iter().any(|d| *d == low) {
+        return false;
+    }
+    let out = std::process::Command::new("taskkill")
+        .args(["/IM", image, "/F", "/T"])
+        .output();
+    matches!(out, Ok(o) if o.status.success())
 }
 
 /// 生成 version.rc（Windows 版本资源）：把创作者署名刻进产物 exe 的属性页。
@@ -2451,6 +2504,32 @@ fn can_initguid(sources: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真机回归（2026-11-24）：产物 exe 残留进程锁文件时，重建/删产物必须
+    /// 精确结束占用进程再重试，绝不抛泛化 INTERNAL_ERROR。这里固守黑名单与空名边界。
+    #[test]
+    fn kill_holding_exe_rejects_denylist_and_empty() {
+        assert!(!kill_process_holding_exe(""));
+        assert!(!kill_process_holding_exe("   "));
+        // 系统关键进程名一律拒绝自动结束（避免误杀浏览器/系统服务）
+        assert!(!kill_process_holding_exe("msedgewebview2.exe"));
+        assert!(!kill_process_holding_exe("explorer.exe"));
+        assert!(!kill_process_holding_exe("MSEDGEWEBVIEW2.EXE"));
+    }
+
+    /// fs_remove_output：文件不存在直接 Ok（幂等）；存在的普通文件应被成功删除。
+    #[test]
+    fn fs_remove_output_handles_missing_and_removable() {
+        let dir = tmp_dir("fs-remove-output");
+        let outdir = dir.join("dist");
+        let out = outdir.join("demo.exe");
+        assert!(fs_remove_output(&outdir, &out).is_ok());
+        assert!(outdir.exists(), "输出目录必须被创建");
+        std::fs::write(&out, b"stub").unwrap();
+        assert!(fs_remove_output(&outdir, &out).is_ok());
+        assert!(!out.exists(), "可删产物必须被删除");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("webtoexe-{tag}-{}", uuid::Uuid::new_v4()));

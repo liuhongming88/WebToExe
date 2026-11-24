@@ -1075,8 +1075,28 @@ pub async fn delete_artifact(root: String, path: String) -> Result<SimpleOk, App
             "只能删除 dist/ 目录下的构建产物",
         ));
     }
-    std::fs::remove_file(&target)
-        .map_err(|e| AppError::new("ARTIFACT_DELETE_FAILED", "删除产物失败").with_detail(e.to_string()))?;
+    let name = target
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Err(first) = std::fs::remove_file(&target) {
+        // 产物可能正被运行中的程序占用：先精确结束同名进程再重试，
+        // 仍失败才回传明确 ARTIFACT_LOCKED（不再只报“删除产物失败”让人无从下手）。
+        let killed = crate::builder::cpp17::kill_process_holding_exe(&name);
+        if let Err(second) = std::fs::remove_file(&target) {
+            let hint = if killed {
+                "已自动结束占用进程但仍无法删除"
+            } else {
+                "无法自动结束占用进程（可能是系统关键进程或权限不足）"
+            };
+            return Err(AppError::new(
+                "ARTIFACT_LOCKED",
+                format!(
+                    "产物「{name}」正被运行中的程序占用，{hint}。请手动关闭该程序后重试。[{first}；{second}]"
+                ),
+            ));
+        }
+    }
     Ok(SimpleOk { ok: true })
 }
 
