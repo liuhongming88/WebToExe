@@ -398,6 +398,12 @@ pub async fn prepare_project_src(
     entry: Option<String>,
 ) -> Result<PrepareSrcResult, AppError> {
     let root_path = crate::security::validate_project_root(&root)?;
+    // 【防误删】项目根是源码工程 / 安装目录时，直接跳过改名与清理，绝不动里面的任何文件。
+    // 真机教训：项目根误设为源码工程本体或安装目录时，切语言会把 app/src 的源码整体搬进
+    // .wte-backup，看起来像「代码被删了」。宁可少清理也不误删。
+    if looks_like_source_tree_or_install(&root_path) {
+        return Ok(PrepareSrcResult { removed: 0, entry: None });
+    }
     // 先改名再清理：清理会按语言把其它语言的源码移进备份，main.cpp 很可能就是被
     // 清走的那个（skills.language 残留 html 的历史问题），先改名能保住入口文件。
     let renamed = entry
@@ -439,6 +445,25 @@ fn rename_entry_source(src: &std::path::Path, entry: &str) -> Option<String> {
     }
     std::fs::rename(&cur, &want).ok()?;
     Some(name.to_string())
+}
+
+/// 判断 root 是否像「源码工程本体 / 安装目录」而非 AI 生成项目的空目录。
+/// 命中即跳过语言清理，绝不把里面的源码搬进 .wte-backup（用户强调：切忌删除硬盘内容）。
+fn looks_like_source_tree_or_install(root: &std::path::Path) -> bool {
+    const MARKERS: &[&str] = &[
+        ".git",
+        "package.json",
+        "Cargo.toml",
+        "node_modules",
+        "src-tauri",
+        "web-to-exe.exe",
+        "tauri.conf.json",
+    ];
+    if MARKERS.iter().any(|m| root.join(m).exists()) {
+        return true;
+    }
+    // app/src 存在 = WebToExe 前端工程本体
+    root.join("app").join("src").is_dir()
 }
 
 /// prepare_project_src 的同步实现（便于单测直接跑真实文件系统）。
@@ -1532,6 +1557,26 @@ mod tests {
         let removed = prepare_src_blocking(&base, "cpp").unwrap();
         assert_eq!(removed, 0);
         assert!(!base.join(BACKUP_DIR).exists(), "无需清理时不应创建备份目录");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 防误删：项目根若像源码工程 / 安装目录，切语言时绝不动里面的源码。
+    #[test]
+    fn prepare_src_skips_when_root_looks_like_source_tree_or_install() {
+        let base = std::env::temp_dir().join(format!("wte_prepare_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.ts"), "export const x = 1").unwrap();
+        // 放一个工程标志（package.json），模拟项目根被误设成源码工程本体
+        std::fs::write(base.join("package.json"), "{}").unwrap();
+
+        assert!(looks_like_source_tree_or_install(&base));
+        let removed = prepare_src_blocking(&base, "cpp").unwrap();
+        assert_eq!(removed, 0, "源码工程根下不得清理任何文件");
+        assert!(src.join("main.ts").exists(), "工程源码必须原样保留");
+        assert!(!base.join(BACKUP_DIR).exists(), "不应产生备份目录");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 

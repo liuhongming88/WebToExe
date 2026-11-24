@@ -1508,6 +1508,21 @@ export const useDevmodeStore = defineStore("devmode", {
       await this.bindStream();
       this.log("req", `> ${req}`);
       try {
+        // 项目根防呆（L7）：需求要读真实源码（分析/统计项目结构等）时先体检项目根，
+        // 安装目录/空目录当场阻断。2026-11-24 真机：项目根=安装目录 D:\WebToExeLhm，
+        // 「分析平台项目并生成大屏」扫到的是程序文件而非源码工程，整链断掉。
+        // CREATE 主路径没有 analyze 分支的体检，必须在这里补一道。
+        if (isAnalyzeIntent(req) && project.root) {
+          const rootProbe = await project.probe();
+          if (rootProbe && (rootProbe.looksLikeInstallDir || rootProbe.sourceFiles === 0)) {
+            this.log(
+              "warn",
+              `[CTX] 当前项目目录体检未通过：${rootProbe.reason}（源码 ${rootProbe.sourceFiles} 个，顶层 ${rootProbe.topEntries} 项）。请点左侧「切换项目」选择真实源码目录后重试。`,
+            );
+            this.busy = false;
+            return false;
+          }
+        }
         // 需求理解：与 generate 一致（探测 + 能力契约），再拼工具闭环提示
         const requirement = useRequirementStore();
         await requirement.analyze(req, skills.language);
@@ -2092,6 +2107,20 @@ export const useDevmodeStore = defineStore("devmode", {
       resetWriteGuard();
       await this.bindStream();
       this.log("req", `> ${req}`);
+      // 项目根防呆（L7）：需求要读真实源码时先体检项目根，安装目录/空目录当场阻断。
+      // 与 generateWithTools 同一道闸；纯 API 回退路径也必须有，否则「分析平台项目并生成大屏」
+      // 在安装目录根上照样产出空壳。
+      if (isAnalyzeIntent(req) && project.root) {
+        const rootProbe = await project.probe();
+        if (rootProbe && (rootProbe.looksLikeInstallDir || rootProbe.sourceFiles === 0)) {
+          this.log(
+            "warn",
+            `[CTX] 当前项目目录体检未通过：${rootProbe.reason}（源码 ${rootProbe.sourceFiles} 个，顶层 ${rootProbe.topEntries} 项）。请点左侧「切换项目」选择真实源码目录后重试。`,
+          );
+          this.busy = false;
+          return;
+        }
+      }
       // 🧭 情境参谋的「先澄清」闸门：信息不足以定验收标准时，把问题抛给用户，
       // 而不是带着猜测开工——这是参谋结论第一次真正管住执行，不是只写日志。
       if (scout?.mustClarify && scout.clarifyQuestion) {

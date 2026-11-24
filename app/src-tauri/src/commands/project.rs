@@ -3549,6 +3549,11 @@ fn is_probe_source_ext(path: &Path) -> bool {
 /// 这类目录里可能有 .exe / .asar / 大量二进制，但没有任何源码。用户误选后 AI
 /// 只会拿到空上下文，然后反问一堆无关问题。
 fn install_dir_reason(root: &Path) -> Option<&'static str> {
+    // 安装目录最硬的标志：目录里躺着平台自己的可执行文件。D:\WebToExeLhm 这类自定义
+    // 安装路径不在 Program Files / AppData 下，靠路径模式永远识别不出来，但 exe 一定在。
+    if root.join("web-to-exe.exe").is_file() {
+        return Some("目录含 web-to-exe.exe（WebToExeLhm 安装目录，不是项目源码）");
+    }
     let p = root
         .to_string_lossy()
         .to_ascii_lowercase()
@@ -4135,6 +4140,21 @@ mod tests {
         assert!(
             install_dir_reason(std::path::Path::new(r"C:\Users\me\AppData\Roaming\SomeApp")).is_some()
         );
+    }
+
+    /// 防误删关键：自定义安装目录（D:\WebToExeLhm）不在 Program Files/AppData 下，
+    /// 但目录里有 web-to-exe.exe，必须被识别为安装目录，否则项目根防呆形同虚设。
+    #[test]
+    fn install_dir_reason_hits_custom_install_with_exe() {
+        let base = std::env::temp_dir().join(format!("wte_probe_install_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("web-to-exe.exe"), b"fake").unwrap();
+        assert!(
+            install_dir_reason(&base).is_some(),
+            "含 web-to-exe.exe 的目录必须被识别为安装目录"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
