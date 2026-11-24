@@ -14,10 +14,10 @@
     "windows": [
       {
         "title": "WebToExeLhm",
-        "width": 1500,
-        "height": 950,
-        "minWidth": 1120,
-        "minHeight": 700,
+        "width": 1476,
+        "height": 1027,
+        "minWidth": 1390,
+        "minHeight": 800,
         "resizable": true,
         "center": true,
         "devtools": false,

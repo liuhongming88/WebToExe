@@ -6,9 +6,17 @@
 
 一句话生成并编译本地软件。零环境、全自动，支持 C++ / Python / H5 极速出包！
 
-> **当前仓库版本：V8.4.44（2026-11-22，tag `v8.4.44`，工作区干净；V9.0 免费算力巡航引擎已提交）**
+> **当前仓库版本：V8.5.0（2026-11-23；V9.0 三大优先功能已落地）**
 >
 > 📚 **Code Wiki（完整结构化文档）**：[docs/code-wiki/README.md](docs/code-wiki/README.md)
+
+## ✅ V9.0 收尾六项（已落地，可核验）
+1. **远程任务接真总控**：手机 `task:start` → 本机 `remote://task` → `orchestrator.dispatch` → `remote_task_result` 回执；仅超时才降级 g++ 兜底，并在手机端如实标注「降级」。
+2. **托盘队列覆盖全任务**：写码 / 分析 / 对话也出入队列；后端 `tray_queue.json` 启动恢复「最近完成」；设置页可看运行 / 排队 / 最近完成并清理。
+3. **自定义外部 MCP Server**：名称 + 命令 + args + env 注册，结构化写入 `plugin.json`，与内置预设同构走 tools/list、tools/call；支持删除并清理路由缓存。
+4. **圆桌开关与日志回放**：开关从仅中栏小按钮上移到设置页（与中栏共用同一持久化值）；圆桌日志可按会话顺序逐条回放。
+5. **剪贴板范围 / 通知策略 / 断点续跑**：侦测范围（关 / 仅代码 / 代码+网址 / 全部）由后端过滤；通知支持「完成即通知 / 仅失败通知」；高级设置列出未完成检查点，可继续或删除。
+6. **版本与大屏口径统一**：版本统一 `8.5.0`；大屏工具数 / 网关路由数 / MCP 预设数改由 `scripts/gen-qa-stats.mjs` 从代码统计。
 
 ## 🚀 V9.0 免费算力巡航引擎（工作区已实现）
 - **全网雷达**：后台每 6 小时搜 GitHub/Gitee 的 `free-api` / `llm-proxy`，解析 README 的 BaseURL/Key，`/v1/models` 探活后自动并入免费池。
@@ -86,4 +94,4 @@ cd src-tauri && cargo test --lib   # Rust 单元测试
 Tauri 2 + Rust + Vue 3 + TypeScript
 
 ## 📊 数据大屏看板
-[docs/dashboard.html](docs/dashboard.html) —— 单文件静态页，展示 V8.2.0 能力矩阵、流水线与交付质量指标（638 项 Rust 测试 + 731 项前端测试全绿、IPC 200 命令 0 断链、统一算力池 28+N、安装包 SHA256 等）。
+[docs/dashboard.html](docs/dashboard.html) —— 单文件静态页，展示能力矩阵、流水线与交付质量指标（Rust / 前端测试全绿、IPC 命令 0 断链、统一算力池、安装包 SHA256 等；具体数量以 `app/src/data/qa-stats.json` 的构建时统计为准）。

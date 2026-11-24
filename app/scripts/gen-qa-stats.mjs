@@ -10,7 +10,10 @@
  *   rustIgnored     Rust 源码里标了 #[ignore] 的个数（联网 / 真机类）
  *   frontendTests   `vitest list --json` 列出的用例数 = `npm run test` 跑的数量
  *   specFiles       前端 spec 文件数
- *   ipcCommands     lib.rs 里 generate_handler! 注册的 commands::*::* 条目数
+ *   ipcCommands     lib.rs 里 generate_handler! 注册的条目数（含 remote_ipc 等非 commands:: 前缀）
+ *   toolCount       前端 toolRegistry.ts 里 register(...) 实际注册的工具数
+ *   gatewayRoutes   gateway/router.rs 里 .route(...) 注册的 HTTP 路由数
+ *   mcpPresets      commands/mcp_presets.rs 里内置 MCP 预设数
  *   codeLines       前端 src(.ts/.vue) 与 Rust src(.rs) 的实际行数
  */
 import { execFileSync } from "node:child_process";
@@ -90,7 +93,20 @@ const feLines = countLines(feFiles);
 const libRs = readFileSync(join(rustDir, "lib.rs"), "utf8");
 const handlerStart = libRs.indexOf("generate_handler![");
 const handlerBody = handlerStart >= 0 ? libRs.slice(handlerStart) : "";
-const ipcCommands = new Set(handlerBody.match(/commands::[A-Za-z0-9_]+::[A-Za-z0-9_]+/g) || []).size;
+// 以「行首缩进 + 标识符 + 逗号」统计条目：commands::x::y 与 remote_ipc::z 都算，不会漏。
+const ipcCommands = (handlerBody.split("]")[0].match(/^\s*[A-Za-z0-9_:]+,\s*$/gm) || []).length;
+
+// —— 主脑工具数（前端 toolRegistry.ts 里以行首 register( 开头的注册调用）——
+const toolRegistrySrc = readFileSync(join(appDir, "src", "stores", "toolRegistry.ts"), "utf8");
+const toolCount = (toolRegistrySrc.match(/^register\(/gm) || []).length;
+
+// —— 网关接口数（router.rs 的 .route(...)）——
+const routerSrc = readFileSync(join(rustDir, "gateway", "router.rs"), "utf8");
+const gatewayRoutes = (routerSrc.match(/\.route\(/g) || []).length;
+
+// —— 内置 MCP 预设数（mcp_presets.rs 的 id: "..."）——
+const presetSrc = readFileSync(join(rustDir, "commands", "mcp_presets.rs"), "utf8");
+const mcpPresets = (presetSrc.match(/^\s*id: "/gm) || []).length;
 
 const now = new Date();
 const pad = (n) => String(n).padStart(2, "0");
@@ -105,6 +121,9 @@ const stats = {
   frontendTests,
   specFiles,
   ipcCommands,
+  toolCount,
+  gatewayRoutes,
+  mcpPresets,
   codeLines: feLines + rustLines,
   frontendLines: feLines,
   rustLines,
@@ -112,6 +131,9 @@ const stats = {
     rust: `app/src-tauri/src/**/*.rs（${rsFiles.length} 个文件，#[test]/#[tokio::test] 计数）`,
     frontend: `vitest list --json（${specFiles} 个 spec）`,
     ipc: "lib.rs generate_handler! 注册条目",
+    tools: "src/stores/toolRegistry.ts 的 register(...) 调用",
+    gateway: "src-tauri/src/gateway/router.rs 的 .route(...)",
+    mcp: "src-tauri/src/commands/mcp_presets.rs 的预设 id",
     codeLines: "前端 src(.ts/.vue) + Rust src(.rs) 实际行数",
   },
   repo: dirname(repoDir),
@@ -122,5 +144,5 @@ mkdirSync(outDir, { recursive: true });
 const outFile = join(outDir, "qa-stats.json");
 writeFileSync(outFile, `${JSON.stringify(stats, null, 2)}\n`, "utf8");
 console.log(
-  `[qa-stats] Rust ${rustTests}(+${rustIgnored} ignored) / 前端 ${frontendTests}(${specFiles} spec) / IPC ${ipcCommands} / 代码 ${stats.codeLines} 行 → ${outFile}`,
+  `[qa-stats] Rust ${rustTests}(+${rustIgnored} ignored) / 前端 ${frontendTests}(${specFiles} spec) / IPC ${ipcCommands} / 工具 ${toolCount} / 路由 ${gatewayRoutes} / MCP ${mcpPresets} / 代码 ${stats.codeLines} 行 → ${outFile}`,
 );

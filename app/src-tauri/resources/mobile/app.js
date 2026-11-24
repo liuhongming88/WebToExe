@@ -44,6 +44,9 @@
     btnConnectLabel: $("btn-connect").querySelector(".btn-label"),
     btnConnectSpin: $("btn-connect").querySelector(".btn-spinner"),
     connectHint: $("connect-hint"),
+    btnAdv: $("btn-adv"),
+    advFields: $("adv-fields"),
+    srvSummary: $("srv-summary"),
     connDot: $("conn-dot"),
     connStatus: $("conn-status"),
     connAddr: $("conn-addr"),
@@ -70,6 +73,8 @@
     btnScanClose: $("btn-scan-close"),
     btnScanFlash: $("btn-scan-flash"),
     btnScanSwitch: $("btn-scan-switch"),
+    btnScanPhoto: $("btn-scan-photo"),
+    scanFile: $("scan-file"),
     screenScan: $("screen-scan"),
     scanHint: $("scan-hint"),
     scanError: $("scan-error"),
@@ -701,11 +706,14 @@
 
   function readForm() {
     var host = (el.inpServer.value || "").trim();
-    if (!host) host = hostFromLocation() || "127.0.0.1";
-    var port = (el.inpPort.value || "").trim() || portFromLocation();
+    if (!host) host = hostFromLocation() || defaultsHost() || "127.0.0.1";
+    var port = (el.inpPort.value || "").trim() || portFromLocation() || (defaultsCfg() && String(defaultsCfg().port || ""));
     var path = (el.inpPath.value || "").trim() || "/v1/ws";
     var pair = (el.inpPair.value || "").trim();
-    var cfg = { host: host, port: port, path: path, pair: pair, wss: location.protocol === "https:" };
+    // 4G/5G 远端：APK 内置的是 https/wss 地址（隧道 443）；只有用户没改 host 时才沿用
+    var d = defaultsCfg();
+    var wss = location.protocol === "https:" || (!!(d && d.secure) && host === d.host);
+    var cfg = { host: host, port: port, path: path, pair: pair, wss: wss };
     return cfg;
   }
 
@@ -804,13 +812,43 @@
     closeStream();
   }
 
+  /** APK 构建时固化的服务器（file:// 域没有 location.host，靠它免填 IP）。 */
+  function defaultsCfg() {
+    var d = window.__WTE_DEFAULT_SERVER__;
+    return d && d.host ? d : null;
+  }
+  function defaultsHost() { var d = defaultsCfg(); return d ? d.host : ""; }
+
   function init() {
     // 自动读取 URL 参数（二维码携带）
     var q = urlParams();
     var saved = loadConn();
-    var cfg = { host: q.host || (saved && saved.host) || hostFromLocation(), port: q.port || (saved && saved.port) || portFromLocation(), path: q.path || (saved && saved.path) || "/v1/ws", pair: q.pair || "" };
-    if (q.pair) cfg.host = q.host || hostFromLocation();
+    var d = defaultsCfg();
+    var cfg = {
+      host: q.host || (saved && saved.host) || (d && d.host) || hostFromLocation(),
+      port: q.port || (saved && saved.port) || (d && d.port) || portFromLocation(),
+      path: q.path || (saved && saved.path) || "/v1/ws",
+      pair: q.pair || ""
+    };
+    if (q.pair) cfg.host = q.host || (d && d.host) || hostFromLocation();
     fillForm(cfg);
+
+    // APK 模式：内置服务器已固化 → 只露配对码，服务器/端口收进「高级」
+    if (d) {
+      document.body.classList.add("apk-mode");
+      if (el.srvSummary) {
+        el.srvSummary.textContent = "内置服务器：" + d.host + (d.port ? ":" + d.port : "");
+      }
+      if (el.btnAdv && el.advFields) {
+        el.btnAdv.addEventListener("click", function () {
+          el.advFields.hidden = !el.advFields.hidden;
+          el.btnAdv.textContent = el.advFields.hidden ? "修改" : "收起";
+        });
+      }
+    } else if (el.srvSummary) {
+      var shownHost = cfg.host || "自动";
+      el.srvSummary.textContent = "服务器：" + shownHost + (cfg.port ? ":" + cfg.port : "");
+    }
 
     // 事件绑定
     el.connectForm.addEventListener("submit", function (e) { e.preventDefault(); connectFromForm(); });
@@ -853,6 +891,15 @@
       currentCamera = currentCamera === "environment" ? "user" : "environment";
       restartScan();
     });
+    // 拍照扫码兜底：HTTP 页面 / 微信内置浏览器 / 系统拒绝摄像头时仍能连上
+    el.btnScanPhoto.addEventListener("click", function () {
+      if (el.scanFile) el.scanFile.click();
+    });
+    el.scanFile.addEventListener("change", function () {
+      var f = el.scanFile.files && el.scanFile.files[0];
+      if (f) decodeQrFile(f);
+      el.scanFile.value = ""; // 允许重复选择同一张照片
+    });
 
     // 页面可见性变化 → 暂停/恢复扫码
     document.addEventListener("visibilitychange", function () {
@@ -874,6 +921,41 @@
   function showScanError(msg) {
     el.scanError.hidden = !msg;
     el.scanError.textContent = msg || "";
+  }
+
+  /** 摄像头为什么调不起来（给用户可执行的原因，而不是裸报错）。 */
+  function cameraBlockedHint() {
+    var tips = [];
+    if (!window.isSecureContext) {
+      tips.push("当前是 HTTP 页面，iOS/Chrome 都不允许网页直接取摄像头");
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      tips.push("当前浏览器/WebView 不支持摄像头取流");
+    }
+    if (/MicroMessenger/i.test(navigator.userAgent || "")) {
+      tips.push("微信内置浏览器限制摄像头，请用系统浏览器打开");
+    }
+    return tips.join("；");
+  }
+
+  /** 拍照扫码：用 &lt;input type=file capture&gt; 拍照后在本地解码，不需要实时取流。 */
+  function decodeQrFile(file) {
+    if (typeof Html5Qrcode === "undefined") {
+      toast("扫码库加载失败，请刷新页面重试");
+      return;
+    }
+    showScanError("");
+    el.scanHint.textContent = "正在识别照片…";
+    var inst = new Html5Qrcode("qr-file-reader");
+    inst.scanFile(file, false).then(function (text) {
+      try { inst.clear(); } catch (e) { /* 清理失败不影响结果 */ }
+      onQrCodeDecoded(text);
+    }).catch(function (err) {
+      try { inst.clear(); } catch (e) { /* ignore */ }
+      var msg = String(err && err.message ? err.message : err);
+      showScanError("照片里没识别到二维码（" + msg + "）。请对准桌面端二维码重拍，或手动填写配对码。");
+      el.scanHint.textContent = "将二维码对准摄像头";
+    });
   }
 
   function startScan() {
@@ -916,17 +998,27 @@
       }).catch(function (err) {
         scanning = false;
         var msg = String(err && err.message ? err.message : err);
+        var hint = cameraBlockedHint();
         if (/not.*allowed|denied|permission/i.test(msg)) {
-          showScanError("摄像头权限被拒绝，请在系统设置里允许摄像头");
+          showScanError(
+            "摄像头权限被拒绝" + (hint ? "（" + hint + "）" : "") +
+              "。请点下方【📷 拍照扫码】，或手动填写配对码。"
+          );
         } else if (/NotFoundError|no.*device|camera/i.test(msg)) {
-          showScanError("没找到摄像头设备");
+          showScanError("没找到摄像头设备。请点【📷 拍照扫码】或手动填写配对码。");
         } else {
-          showScanError("启动摄像头失败：" + msg);
+          showScanError("启动摄像头失败：" + msg + "。请点【📷 拍照扫码】或手动填写配对码。");
         }
+        el.scanHint.textContent = "摄像头不可用 → 拍照扫码 / 手动填写";
       });
     }).catch(function (err) {
       var msg = String(err && err.message ? err.message : err);
-      showScanError("枚举摄像头失败：" + msg);
+      var hint = cameraBlockedHint();
+      showScanError(
+        "枚举摄像头失败：" + msg + (hint ? "（" + hint + "）" : "") +
+          "。请点下方【📷 拍照扫码】，或关闭后手动填写配对码。"
+      );
+      el.scanHint.textContent = "摄像头不可用 → 拍照扫码 / 手动填写";
     });
   }
 
