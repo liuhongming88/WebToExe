@@ -13,6 +13,9 @@ import { useOfficeLiveStore } from "../../stores/officeLive";
 import { useEmployeeStore } from "../../stores/employee";
 import { useThemeStore, ACCENT_PRESETS } from "../../stores/theme";
 
+/** 合并进「专家/团队办公室」时置 true：组织架构只保留下方完整名册，看板不再重复列状态灯 */
+defineProps<{ hideOrg?: boolean }>();
+
 const office = useOfficeStore();
 const tower = useWatchtowerStore();
 const toast = useToastStore();
@@ -176,8 +179,8 @@ onUnmounted(() => {
 
     <!-- 主体：上下单列（组织架构折叠在上 + 实时任务流在下） -->
     <div class="hud-body">
-      <!-- 组织架构：折叠板块，默认收起，点开看单列状态灯 -->
-      <details class="hud-panel org">
+      <!-- 组织架构：折叠板块，默认收起，点开看单列状态灯（合并模式下隐藏，完整名册在下方） -->
+      <details v-if="!hideOrg" class="hud-panel org">
         <summary class="org-summary">
           <div class="panel-head">
             <h3>组织架构 · 实时状态</h3>

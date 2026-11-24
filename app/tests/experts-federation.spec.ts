@@ -50,16 +50,19 @@ describe("专家中心", () => {
     expect(src).toContain("dispatchExpert");
   });
 
-  it("专家团队单入口（原专家库+团队专家合并）：TeamPanel 承担搜索/召唤/协作，旧 id 别名直达", () => {
+  it("专家/团队办公室单入口（原专家团队+办公室合并）：TeamOfficePanel 承载名册/召唤/协作，旧 id 别名直达", () => {
     const src = read(HUB);
-    // 合并后只保留 experts 一个 Tab，标签「专家团队」；team/rank/cruise 旧 id 走别名
-    expect(src).toContain('{ id: "experts", label: "专家团队"');
+    // 合并后只保留 office 一个 Tab，标签「专家/团队办公室」；team/experts/rank/cruise 旧 id 走别名
+    expect(src).toContain('{ id: "office", label: "专家/团队办公室"');
+    expect(src).not.toContain('{ id: "experts", label:');
     expect(src).not.toContain('{ id: "team", label:');
-    expect(src).toContain("TeamPanel");
+    expect(src).toContain("TeamOfficePanel");
     expect(src).not.toContain("ExpertCenterPanel />");
-    expect(src).toContain('v-show="activeTab === \'experts\'"');
+    expect(src).toContain('v-show="activeTab === \'office\'"');
+    expect(src).not.toContain('v-show="activeTab === \'experts\'"');
     expect(src).not.toContain('v-show="activeTab === \'team\'"');
-    expect(src).toContain('team: "experts"');
+    expect(src).toContain('team: "office"');
+    expect(src).toContain('experts: "office"');
     expect(src).toContain("normalizeTab");
     // 召唤能力必须真的落在团队页里（行内召唤按钮 + 召唤台 + 搜索），否则只是换个页签名字
     const team = read(TEAM);

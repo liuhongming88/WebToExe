@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(11); // 2026-11-22 去重合并：专家双Tab→专家团队、发现+热榜→发现技能、算力+巡航→算力调度
+    expect(labels.length).toBe(11); // 2026-11-24 专家团队+办公室合并为「专家/团队办公室」
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -50,14 +50,14 @@ describe("扩展中心顶部 Tab", () => {
     wrapper.unmount();
   });
 
-  it("同类项相邻：专家/办公室/圆桌 → MCP/发现/添加本地/已安装 → 算力/福利/手机 → 提示词最右", () => {
+  it("同类项相邻：专家/团队办公室/圆桌 → MCP/连接器/发现/添加本地/已安装 → 算力/福利/手机 → 提示词最右", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
     expect(labels).toEqual([
-      "专家团队",
-      "办公室",
+      "专家/团队办公室",
       "圆桌日志",
       "MCP 推荐",
+      "连接器",
       "发现技能",
       "添加本地",
       "已安装",
@@ -101,7 +101,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(11); // 与 tabs 数组一致（合并后 11 个）
+    expect(wrapper.findAll(".ext-tab").length).toBe(11); // 与 tabs 数组一致（专家团队+办公室合并后 11 个）
     wrapper.unmount();
   });
 });

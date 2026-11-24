@@ -38,12 +38,12 @@ import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
 import GatewaySourcesPanel from "./GatewaySourcesPanel.vue";
-import TeamPanel from "./hub/TeamPanel.vue";
-import OfficePanel from "./hub/OfficePanel.vue";
+import TeamOfficePanel from "./hub/TeamOfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
 import CruiseConsole from "./hub/CruiseConsole.vue";
 import RoundtableLog from "./hub/RoundtableLog.vue";
 import McpHubPanel from "./hub/McpHubPanel.vue";
+import ConnectorPanel from "./hub/ConnectorPanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -954,10 +954,11 @@ async function editPrivateNode(channelId: string) {
 //   旧 ExpertCenterPanel 已删除；外部旧 id "team" 由 normalizeTab 别名直达，不破坏既有入口。
 // - 「发现技能 + 天梯热榜」合并为一个【发现技能】：热榜置顶 + 精选开源 + 双源搜索同页；旧 id "rank" 别名直达。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "roundtable";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
-  team: "experts",
+  team: "office",
+  experts: "office",
   rank: "discover",
   cruise: "models",
 };
@@ -990,12 +991,12 @@ function goBack() {
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   // ① 组织与协作：专家 → 办公室 → 圆桌
-  { id: "experts", label: "专家团队", icon: "👥", tip: "组织架构 · 专家搜索 / 召唤 / 复制 @ 别名 · 并行协作室 · 关联本地专家技能目录" },
-  { id: "office", label: "办公室", icon: "🗂", tip: "人机共用任务中枢 · 工单四栏 + 值班员" },
+  { id: "office", label: "专家/团队办公室", icon: "👥", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活，互联互通" },
   { id: "roundtable", label: "圆桌日志", icon: "🗣", tip: "多 Agent 辩论的群聊式回放：谁说了什么、结论与分歧" },
 
-  // ② 能力扩展：MCP → 发现 → 添加本地 → 插件（已安装）
+  // ② 能力扩展：MCP → 连接器 → 发现 → 添加本地 → 插件（已安装）
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
+  { id: "connectors", label: "连接器", icon: "🔌", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
   { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
   { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
@@ -1003,7 +1004,7 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   // ③ 算力与设备：算力调度（运行态）→ Token 福利（补给）→ 手机遥控
   { id: "models", label: "算力调度", icon: "🧠", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
   { id: "token", label: "Token 福利", icon: "🎁", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
-  { id: "mobile", label: "手机遥控", icon: "📱", tip: "WiFi 扫码配对" },
+  { id: "mobile", label: "手机遥控", icon: "📱", tip: "扫手机二维码远程指挥电脑（扫码 / 输码，可 4G/5G 跨网）" },
 
   // ④ 提示词放最右
   { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
@@ -1082,9 +1083,9 @@ const openSourcePicks: Array<{
     icon: "📝",
     name: "knowledge-work-md",
     tag: "随包内置",
-    desc: "中文 Markdown 规范技能包：标题层级、列表表格、代码块标注、中英混排空距、交付自检清单。已作为内置技能随包写入技能库（首次启动自动生成），并上架专家中心「文档规范专家」。",
-    action: "去专家中心召唤",
-    tab: "experts",
+    desc: "中文 Markdown 规范技能包：标题层级、列表表格、代码块标注、中英混排空距、交付自检清单。已作为内置技能随包写入技能库（首次启动自动生成），并上架专家/团队办公室「文档规范专家」。",
+    action: "去专家办公室召唤",
+    tab: "office",
   },
 ];
 
@@ -1443,7 +1444,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 专家团队 · 办公室 · 发现技能（含天梯热榜） · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家/团队办公室 · 发现技能（含天梯热榜） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1653,6 +1654,12 @@ watch(
             >
               {{ mcpGhLoading ? "加载中…" : "加载更多" }}
             </button>
+          </div>
+
+          <!-- ---- Tab · 连接器（V9.1：GitHub / S3 兼容对象存储）---- -->
+          <div v-show="activeTab === 'connectors'" class="ext-section">
+            <div class="ext-section-title">连接器 · GitHub / 对象存储</div>
+            <ConnectorPanel />
           </div>
 
           <!-- ---- Tab · 接入新工具 ---- -->
@@ -2099,9 +2106,8 @@ watch(
             </div>
           </div>
 
-          <!-- ---- Tab · 👥 专家团队（原「专家库 + 团队专家」合并：TeamPanel 是超集，
-               组织架构 + 专家搜索 / 召唤 + 并行协作室一页全有；旧 ExpertCenterPanel 已删） ---- -->
-          <div v-show="activeTab === 'experts'" class="ext-section">
+          <!-- ---- Tab · 👥 专家/团队办公室（原「专家团队 + 办公室」合并：看板 + 名册 + 协作室 + 责任派活一页互联互通） ---- -->
+          <div v-show="activeTab === 'office'" class="ext-section">
             <div class="expert-root-bar">
               <button
                 class="expert-root-btn"
@@ -2117,12 +2123,7 @@ watch(
                 桌面 SKILL 里的详细专家（多文件技能包）关联后即进技能库，@技能 可匹配、主脑可注入；平台内专家人设照旧可召唤。
               </span>
             </div>
-            <TeamPanel />
-          </div>
-
-          <!-- ---- Tab · 🗂 办公室（V8.3 P1：工单四栏 + 值班员归纳，人机共用中枢） ---- -->
-          <div v-show="activeTab === 'office'" class="ext-section">
-            <OfficePanel />
+            <TeamOfficePanel />
           </div>
 
           <!-- ---- Tab · 🔍 发现技能（原「发现技能 + 天梯热榜」合并：热榜置顶 + 精选开源 + 双源搜索同页） ---- -->
@@ -2164,8 +2165,8 @@ watch(
             <SkillDiscoverModal embedded />
           </div>
 
-          <!-- ---- Tab · 📱 手机遥控（内嵌多端协同面板） ---- -->
-          <div v-show="activeTab === 'mobile'" class="ext-section ext-section-embed">
+          <!-- ---- Tab · 📱 手机遥控（简化卡片：真实二维码 + 配对码，扫码/输码远程指挥电脑） ---- -->
+          <div v-show="activeTab === 'mobile'" class="ext-section ext-section-embed mm-center">
             <MobileRemotePanel embedded />
           </div>
 
@@ -2426,6 +2427,12 @@ watch(
   min-height: 0;
   overflow: auto;
   padding: 0;
+}
+/* 手机遥控：卡片水平居中（纵向靠顶），避免贴左边 */
+.mm-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 /* ===== 发现 Tab · 天梯热榜置顶区（原独立 Tab 内嵌，保留原内边距） ===== */
 .discover-rank-wrap {

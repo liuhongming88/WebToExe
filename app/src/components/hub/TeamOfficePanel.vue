@@ -1,0 +1,74 @@
+<script setup lang="ts">
+// 「专家 / 团队办公室」合并面板（V8.5）：
+//   上半 = 虚拟办公室 HUD 看板（指标带 + 实时任务流 + 值班员 + 工单台账，主题色跟随全局）；
+//   下半 = 专家团队操作台（五层名册 + 协作室 + 责任派活 + L2 召唤），折叠收纳、点开即用。
+// 互联互通：两个子面板共享同一套 Pinia store（employee / taskQueue / devmode /
+//   teamCollaboration / teamWork / office / officeLive），派活、召唤、协作一旦发生，
+//   上方看板的「实时忙碌 / 主队列排队 / 协作中 / 在办工单」即时联动，不另造执行器。
+import OfficePanel from "./OfficePanel.vue";
+import TeamPanel from "./TeamPanel.vue";
+</script>
+
+<template>
+  <div class="team-office">
+    <!-- 看板：hide-org 让组织架构只保留下方完整名册，避免「看板列一遍、名册又列一遍」 -->
+    <OfficePanel hide-org />
+
+    <!-- 操作台：完整专家名册 + 协作室 + 责任派活，折叠收纳 -->
+    <details class="team-desk">
+      <summary class="team-desk-summary">
+        <span class="team-desk-ico" aria-hidden="true">👥</span>
+        <span class="team-desk-title">专家名册 · 协作室 · 责任派活</span>
+        <span class="team-desk-tip">点开操作 · 实时状态与上方看板互通</span>
+      </summary>
+      <div class="team-desk-body">
+        <TeamPanel />
+      </div>
+    </details>
+  </div>
+</template>
+
+<style scoped>
+.team-office {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.team-desk {
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, #2a2f45);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 3%, #12151f);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 6px 24px rgba(0, 0, 0, 0.32);
+}
+.team-desk-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.team-desk-summary::-webkit-details-marker {
+  display: none;
+}
+.team-desk-ico {
+  font-size: 15px;
+}
+.team-desk-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f3f4f6;
+}
+.team-desk:hover .team-desk-title {
+  color: var(--accent);
+}
+.team-desk-tip {
+  font-size: 10.5px;
+  color: #6b7290;
+  margin-left: auto;
+}
+.team-desk-body {
+  padding: 0 10px 12px;
+}
+</style>
