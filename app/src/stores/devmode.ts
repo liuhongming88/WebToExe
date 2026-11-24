@@ -15,7 +15,14 @@ import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, isAnal
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
-import { dispatchJobModels, jobModelReason, rankProviders, type ScoutBrief } from "./scout";
+import {
+  dispatchJobModels,
+  jobModelReason,
+  rankProviders,
+  strongProviderPool,
+  type JobTier,
+  type ScoutBrief,
+} from "./scout";
 import { useProviderHealthStore } from "./providerHealth";
 import { useSkillsStore, detectCodeLanguage } from "./skills";
 import { useTaskQueueStore } from "./taskQueue";
@@ -2061,19 +2068,20 @@ export const useDevmodeStore = defineStore("devmode", {
         state: r.state,
         exhausted: r.rateExhausted || r.budgetExhausted,
       }));
-      // L6 模型升级策略（V9.0）：@Architect（coder）与 @Healer（fixer）负责架构设计与
-      // 复杂修复（Rust 编译幻觉高发），质量权重拉满，强制优先分派强模型；
-      // 普通 UI / 文案类（chat）权重压低，把便宜模型留给简单活。
-      const jobs = [
-        { id: DEV_JOBS.coder.id, qualityWeight: 1.6 },
-        { id: DEV_JOBS.fixer.id, qualityWeight: 1.4 },
-        { id: DEV_JOBS.reviewer.id, qualityWeight: 0.7 },
-        { id: DEV_JOBS.chat.id, qualityWeight: 0.15 },
+      // L6 模型升级策略（V9.0）：@Architect（coder）与 @Healer（fixer）是「强制档」——
+      // 只在强模型池（健康分头部集群）里分派，修复/架构绝不下放给弱模型；
+      // reviewer 走普通池，chat（简单 UI / 文案）走便宜池（渠道尾部）。
+      const jobs: Array<{ id: string; qualityWeight: number; tier: JobTier }> = [
+        { id: DEV_JOBS.coder.id, qualityWeight: 1.6, tier: "strong" },
+        { id: DEV_JOBS.fixer.id, qualityWeight: 1.4, tier: "strong" },
+        { id: DEV_JOBS.reviewer.id, qualityWeight: 0.7, tier: "normal" },
+        { id: DEV_JOBS.chat.id, qualityWeight: 0.15, tier: "economy" },
       ];
       this.dispatchModels = dispatchJobModels(jobs, providers, (p) => [p.id]);
       const top = rankProviders(providers)[0];
+      const strongPool = strongProviderPool(providers);
       this.dispatchNote = top
-        ? `按健康度分派：${jobModelReason(top)}`
+        ? `按健康度分派：${jobModelReason(top)}｜强模型池 ${strongPool.length} 家（Architect/Healer 锁定）`
         : "健康度暂无数据，保持网关 auto";
       if (top) {
         const parts = Object.entries(this.dispatchModels).map(

@@ -214,11 +214,32 @@ export function jobModelReason(p: ProviderHealthLike): string {
   return `${name}（成功率 ${rate} · 延迟 ${lat} · 健康分 ${score}）`;
 }
 
+/** 岗位强度档位：strong = 强制用强模型（架构/修复），normal = 普通模型，economy = 便宜模型。 */
+export type JobTier = "strong" | "normal" | "economy";
+
 export interface JobSpec {
   /** 岗位 id（coder / fixer / reviewer / chat …） */
   id: string;
   /** 质量权重：1 = 最吃质量（编码），0 = 只要能用（闲聊） */
   qualityWeight: number;
+  /** L6 档位：声明后会按档位分池，不再全局轮转（Architect/Healer 必须是 strong） */
+  tier?: JobTier;
+}
+
+/** 强模型池的入选带宽：与榜首健康分差距在此以内视为同一梯队。 */
+export const STRONG_TIER_GAP = 1.5;
+
+/**
+ * 强模型池（L6 心智升级）：健康分头部集群，上限为可用渠道数的 1/3，至少 1 家。
+ * 头部带宽用 STRONG_TIER_GAP 而不是固定名次，避免渠道抖动时把强模型挤出去。
+ */
+export function strongProviderPool(list: ProviderHealthLike[]): ProviderHealthLike[] {
+  const ranked = rankProviders(list);
+  if (ranked.length === 0) return [];
+  const topScore = ranked[0].score ?? 0;
+  const head = ranked.filter((p) => (p.score ?? 0) >= topScore - STRONG_TIER_GAP);
+  const cap = Math.max(1, Math.ceil(ranked.length / 3));
+  return head.slice(0, Math.max(1, Math.min(cap, head.length)));
 }
 
 /**
@@ -236,15 +257,41 @@ export function dispatchJobModels(
   const ranked = rankProviders(providers).filter((p) => modelsOf(p).length > 0);
   if (ranked.length === 0) return {};
 
+  // 没声明档位：保持 V8.6 的全局轮转（质量权重高的先挑最好渠道）。
+  if (!jobs.some((j) => j.tier)) {
+    const out: Record<string, string> = {};
+    const sortedJobs = [...jobs].sort((a, b) => b.qualityWeight - a.qualityWeight);
+    sortedJobs.forEach((job, i) => {
+      const provider = ranked[i % ranked.length];
+      out[job.id] = modelsOf(provider)[0];
+    });
+    return out;
+  }
+
+  // 声明档位（L6）：强岗只在强模型池里挑，普通/便宜岗不许占用强池。
   const out: Record<string, string> = {};
-  // 最吃质量的岗位先用最好的渠道
-  const sortedJobs = [...jobs].sort((a, b) => b.qualityWeight - a.qualityWeight);
-  sortedJobs.forEach((job, i) => {
-    const provider = ranked[i % ranked.length];
-    const models = modelsOf(provider);
-    // 同一渠道内优先取列表第一个（网关按声明顺序给出优先模型）
-    out[job.id] = models[0];
+  const strong = strongProviderPool(ranked).filter((p) => modelsOf(p).length > 0);
+  const strongIds = new Set(strong.map((p) => p.id));
+  const rest = ranked.filter((p) => !strongIds.has(p.id));
+  const tail = [...ranked].reverse();
+  const normalPool = rest.length ? rest : ranked;
+
+  const strongJobs = [...jobs]
+    .filter((j) => j.tier === "strong")
+    .sort((a, b) => b.qualityWeight - a.qualityWeight);
+  strongJobs.forEach((job, i) => {
+    const pool = strong.length ? strong : normalPool;
+    out[job.id] = modelsOf(pool[i % pool.length])[0];
   });
+
+  const normalJobs = [...jobs]
+    .filter((j) => j.tier !== "strong")
+    .sort((a, b) => b.qualityWeight - a.qualityWeight);
+  normalJobs.forEach((job, i) => {
+    const pool = job.tier === "economy" ? tail : normalPool;
+    out[job.id] = modelsOf(pool[i % pool.length])[0];
+  });
+
   return out;
 }
 
