@@ -8,6 +8,7 @@
 //   - 只做确定性可判定的项（产物/计分/键盘/重开/中文/单文件/占位实现），
 //     语义级判断仍交给 intentContract / independentVerifier。
 import type { CodeLanguage } from "./skills";
+import { dashboardGaps } from "../utils/deliverySpec";
 
 export type AcceptanceCheck =
   | "build"
@@ -17,7 +18,8 @@ export type AcceptanceCheck =
   | "restart"
   | "chinese"
   | "single-file"
-  | "no-placeholder";
+  | "no-placeholder"
+  | "dashboard-data";
 
 export interface AcceptanceItem {
   id: string;
@@ -74,6 +76,7 @@ const RULES: Rule[] = [
   { check: "keyboard", label: "键盘输入已接入（方向键 / 按键事件）", kind: "must", req: /键盘|方向键|WASD|空格键|按键|keydown/i },
   { check: "restart", label: "有「重新开始 / 再来一局」入口", kind: "should", req: /重新开始|重开|再玩一次|再来一局|restart|reset/i },
   { check: "chinese", label: "界面文案为中文，无英文报错", kind: "should", req: /[\u4e00-\u9fa5]/ },
+  { check: "dashboard-data", label: "大屏有真实数据来源与可视化主图（非硬编码假数据）", kind: "must", req: /大屏|看板|dashboard|驾驶舱|数据可视化|可视化看板|报表/i },
 ];
 
 /**
@@ -177,6 +180,13 @@ function judgeCode(check: AcceptanceCheck, code: string): Judge {
     case "no-placeholder": {
       const hit = find(/\bTODO\b|\bFIXME\b|待实现|占位实现|not implemented/i, code);
       return { ok: !hit, evidence: hit ? `发现占位标记：${hit}` : "无占位标记" };
+    }
+    case "dashboard-data": {
+      const gaps = dashboardGaps(code);
+      return {
+        ok: gaps.length === 0,
+        evidence: gaps.length ? `大屏缺：${gaps.join("、")}` : "大屏标题/时间/主图/图例/数据来源齐全",
+      };
     }
     default:
       return { ok: true, evidence: "无需代码检查" };

@@ -37,6 +37,13 @@ describe("buildAcceptance · 需求转验收条目", () => {
     expect(items.map((i) => i.check)).toContain("single-file");
   });
 
+  it("大屏需求生成数据真实性验收项（must）", () => {
+    const items = buildAcceptance("做个销售数据大屏看板", { language: "html" });
+    const d = items.find((i) => i.check === "dashboard-data");
+    expect(d).toBeTruthy();
+    expect(d?.kind).toBe("must");
+  });
+
   it("空需求也至少给出编译/启动/占位三项", () => {
     const items = buildAcceptance("");
     const checks = items.map((i) => i.check);
@@ -110,6 +117,25 @@ describe("checkAcceptance · 逐条核对", () => {
     expect(checkAcceptance([base("no-placeholder")], { code: "// TODO: 写逻辑" }).ok).toBe(false);
     expect(checkAcceptance([base("no-placeholder")], { code: "// 待实现" }).ok).toBe(false);
     expect(checkAcceptance([base("no-placeholder")], { code: "void f(){}" }).ok).toBe(true);
+  });
+
+  it("大屏源码缺数据来源/图例 → 数据真实性验收不通过", () => {
+    const rep = checkAcceptance([base("dashboard-data")], {
+      code: "<html><body><canvas></canvas></body></html>",
+    });
+    expect(rep.ok).toBe(false);
+    expect(rep.results[0].evidence).toContain("缺");
+  });
+
+  it("大屏源码五要素齐全 → 数据真实性验收通过", () => {
+    const full = `<!doctype html><html><head><title>销售大屏</title></head>
+    <body><div id="chart"></div><script>
+    var chart = echarts.init(document.getElementById('chart'));
+    chart.setOption({ title:{text:'销售'}, legend:{data:['销量']}, series:[{type:'bar'}] });
+    document.write('更新时间: 2026-11-24');
+    document.write('数据来源: 本地 sales.json');
+    </script></body></html>`;
+    expect(checkAcceptance([base("dashboard-data")], { code: full }).ok).toBe(true);
   });
 
   it("should 项失败不影响整体通过", () => {
