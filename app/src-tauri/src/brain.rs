@@ -26,6 +26,9 @@ pub const LOCAL_PLACEHOLDER_KEY: &str = "sk-not-needed";
 // ---------- 内置免费池（free-pool）：免 Key · 免配置 · 自动降级 ----------
 /// 激活 Provider 的 model/id 为这个值、且没有填写地址时，走免费池逻辑（不读 base_url/api_key）。
 pub const FREE_POOL_MARKER: &str = "free-pool";
+/// 自动择优路由标记：前端开启「自动选择」时 active_provider_id 存这个值，
+/// 后端从已填 Key 的通道中自动选一条可用通道（当前取第一条有 Key 的，健康度评分与多模态切换后续接入）。
+pub const AUTO_PROVIDER_MARKER: &str = "auto";
 
 /// 代码生成的 max_tokens 强制下限（全能编译引擎·输出保底）。
 /// 推理型模型（DeepSeek-R1 等）内部思考会吃掉大量 token，若 max_tokens 太小，
@@ -49,8 +52,15 @@ const FREE_POOL_DEV_TIMEOUT_MS: u64 = 10_000;
 /// 而非直连境外免费端点——旧实现直连 Pollinations/OVH 10s 超时，曾致实测 14.56s 延迟。
 /// 发现失败/超时 **2s 内快速降级**本地正则，绝不复现「卡住主线程 14 秒」。
 const INTENT_GATEWAY_DISCOVER_TIMEOUT_MS: u64 = 2000;
-/// 本地网关意图请求预算（发现成功后单次请求；本地代理国内免费模型，应远快于此）。
-const INTENT_GATEWAY_TIMEOUT_MS: u64 = 4000;
+/// 本地网关意图请求单次预算：免费池拥挤时网关需要逐个节点轮询 + 首字探测，
+/// 旧的 4s 会在网关真正给出结论前先超时（表现为静默降级本地规则）。放宽到 18s。
+const INTENT_GATEWAY_TIMEOUT_MS: u64 = 18_000;
+/// 单次意图请求最多尝试次数（首次 + 2 次重试），429/超时会退避后重试。
+const INTENT_GATEWAY_MAX_ATTEMPTS: u32 = 3;
+/// 单次意图请求的总预算：重试共享，避免最坏情况拖到 3×18s。
+const INTENT_GATEWAY_TOTAL_BUDGET_MS: u64 = 50_000;
+/// 重试退避（指数）：第 1 次重试 1.5s，第 2 次重试 3s。
+const INTENT_GATEWAY_BACKOFF_MS: [u64; 2] = [1_500, 3_000];
 /// 发现成功缓存 TTL：30s 内复用已发现基址，避免每次意图都盲扫 5 端口。
 const INTENT_GATEWAY_UP_TTL_SECS: u64 = 30;
 /// 发现失败负缓存 TTL：5s 内不再重扫（网关未启动时避免每次意图都等 2s 发现）。
@@ -326,8 +336,15 @@ pub fn normalize_providers(list: &mut Vec<Provider>) {
     }
 }
 
-/// 当前激活项：优先匹配 id，找不到则退回第一条。
+/// 当前激活项：优先匹配 id，找不到则退回第一条；「auto」走自动择优（取第一条已填 Key 的通道）。
 fn active_provider_index(cfg: &BrainConfig) -> Option<usize> {
+    if cfg.active_provider_id == AUTO_PROVIDER_MARKER {
+        return cfg
+            .providers
+            .iter()
+            .position(|p| !p.api_key.trim().is_empty())
+            .or(if cfg.providers.is_empty() { None } else { Some(0) });
+    }
     cfg.providers
         .iter()
         .position(|p| p.id == cfg.active_provider_id)
@@ -888,7 +905,8 @@ async fn chat_free_pool(system: &str, user: &str, max_tokens: u32) -> Result<Str
 /// **额度铁律（架构师裁决）**：这条直连通道也必须先过额度账本的 `reserve`，拿不到预留就
 /// **不发请求**——把"撞 429 / 被上游封 IP"前移到"根本不打"。v2 未开启时 `reserve_for`
 /// 返回 `Ok(None)`，行为与旧版完全一致。
-async fn chat_free_pool_with_timeout(
+/// `pub`：供命令层复用（如 Skill 天梯「一键译中文」`skill_translate`），走同一闸门与额度铁律。
+pub async fn chat_free_pool_with_timeout(
     system: &str,
     user: &str,
     max_tokens: u32,
@@ -1434,7 +1452,7 @@ async fn chat_once(
         };
         return Err(AppError::new(
             code,
-            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+            http_error_message(status.as_u16(), &raw, &endpoint),
         )
         .with_detail(clip_chars(&raw, 300)));
     }
@@ -1733,7 +1751,7 @@ async fn chat_stream_once(
         };
         return Err(AppError::new(
             code,
-            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+            http_error_message(status.as_u16(), &raw, &endpoint),
         )
         .with_detail(clip_chars(&raw, 300)));
     }
@@ -3962,10 +3980,42 @@ const DEV_INTENT_GUARD: &str = "你是一个强大的全栈 AI。请先判断用
 /// 是否属于「通道不可用」类错误（连接失败 / 超时 / 限流 / 5xx / 响应异常）。
 /// 这类错误应静默切换备用通道，而不是直接把红字甩给用户。
 fn is_channel_failure(e: &AppError) -> bool {
+    // 平台每日额度用完是「今天都不该再试」的终态：它不是通道故障，
+    // 继续切 28 个备用通道只会把同一个 429 放大成「全部模型不可用」的假象。
+    if is_quota_exhausted(e) {
+        return false;
+    }
     matches!(
         e.code,
         "BRAIN_UNAVAILABLE" | "BRAIN_RATE_LIMITED" | "BRAIN_HTTP_ERROR" | "BRAIN_BAD_RESPONSE"
     )
+}
+
+/// 是否是「平台今日赠送额度用完」这类终态错误（而非通道临时故障）。
+fn is_quota_exhausted(e: &AppError) -> bool {
+    let text = format!("{} {}", e.message, e.detail.as_deref().unwrap_or(""));
+    text.contains("quota_exceeded")
+        || text.contains("今日请求次数已用完")
+        || text.contains("今日已用完")
+}
+
+/// HTTP 错误文案：429 若网关给了明确原因（如今日额度用完），直接用网关原话，
+/// 只留「HTTP 429」会让用户误以为所有模型都挂了。
+fn http_error_message(status: u16, raw: &str, endpoint: &str) -> String {
+    if status == 429 {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+            if let Some(msg) = v
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+            {
+                if !msg.trim().is_empty() {
+                    return msg.trim().to_string();
+                }
+            }
+        }
+    }
+    format!("网关返回 HTTP {status}（{endpoint}）")
 }
 
 fn is_local_host(host: &str) -> bool {
@@ -4955,20 +5005,30 @@ async fn discover_intent_gateway(ports: &[u16]) -> Option<(String, String)> {
     }
 }
 
+/// 意图网关单次尝试的失败：区分「可重试」（429/超时/连接/5xx）与「重试无用」（400/401/403/404）。
+struct IntentAttemptError {
+    err: AppError,
+    retryable: bool,
+}
+
 /// 意图兜底 · 本地网关单次请求（OpenAI 兼容 `/v1/chat/completions`，model=auto）。
-/// 免 Key、no_proxy 直连、Bearer 动态 token（网关启动自签发）；超时 INTENT_GATEWAY_TIMEOUT_MS。
+/// 免 Key、no_proxy 直连、Bearer 动态 token（网关启动自签发）。
+/// `budget_ms` 同时作为本次 HTTP 超时并透传为 `x-wte-budget-ms`，
+/// 让网关在自己的轮询里遵守同一份预算（不会出现「调用方先超时、结论被吞」）。
 async fn gateway_intent_once(
     base_url: &str,
     token: &str,
     prompt: &str,
-) -> Result<String, AppError> {
+    budget_ms: u64,
+) -> Result<String, IntentAttemptError> {
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_millis(INTENT_GATEWAY_TIMEOUT_MS))
+        .timeout(Duration::from_millis(budget_ms))
         .build()
-        .map_err(|e| {
-            AppError::new("BRAIN_UNAVAILABLE", "意图网关客户端初始化失败")
-                .with_detail(e.to_string())
+        .map_err(|e| IntentAttemptError {
+            err: AppError::new("BRAIN_UNAVAILABLE", "意图网关客户端初始化失败")
+                .with_detail(e.to_string()),
+            retryable: false,
         })?;
     let body = serde_json::json!({
         "model": "auto",
@@ -4983,32 +5043,45 @@ async fn gateway_intent_once(
     let resp = client
         .post(format!("{base_url}/chat/completions"))
         .bearer_auth(token)
+        .header("x-wte-budget-ms", budget_ms.to_string())
         .json(&body)
         .send()
         .await
         .map_err(|e| {
-            let kind = if e.is_timeout() {
-                "意图网关请求超时"
+            let (kind, retryable) = if e.is_timeout() {
+                ("意图网关请求超时", true)
             } else if e.is_connect() {
-                "意图网关无法连接"
+                ("意图网关无法连接", true)
             } else {
-                "意图网关请求失败"
+                ("意图网关请求失败", false)
             };
-            AppError::new("BRAIN_UNAVAILABLE", kind)
+            IntentAttemptError {
+                err: AppError::new("BRAIN_UNAVAILABLE", kind),
+                retryable,
+            }
         })?;
     let status = resp.status();
     if status == 429 {
-        return Err(AppError::new("BRAIN_RATE_LIMITED", "意图网关限流 (429)"));
+        return Err(IntentAttemptError {
+            err: AppError::new("BRAIN_RATE_LIMITED", "意图网关限流 (429)"),
+            retryable: true,
+        });
     }
     if !status.is_success() {
-        return Err(AppError::new(
-            "BRAIN_UNAVAILABLE",
-            format!("意图网关 HTTP {}", status.as_u16()),
-        ));
+        return Err(IntentAttemptError {
+            err: AppError::new(
+                "BRAIN_UNAVAILABLE",
+                format!("意图网关 HTTP {}", status.as_u16()),
+            ),
+            // 5xx 是上游暂时不可用，可重试；其余 4xx 重试同请求无意义。
+            retryable: status.is_server_error(),
+        });
     }
-    let json: serde_json::Value = resp.json().await.map_err(|e| {
-        AppError::new("BRAIN_UNAVAILABLE", "意图网关响应解析失败")
-            .with_detail(e.to_string())
+    let json: serde_json::Value = resp.json().await.map_err(|e| IntentAttemptError {
+        // 200 但响应体损坏：免费池抖动时重试一次是合理的。
+        err: AppError::new("BRAIN_UNAVAILABLE", "意图网关响应解析失败")
+            .with_detail(e.to_string()),
+        retryable: true,
     })?;
     let text = json
         .get("choices")
@@ -5020,6 +5093,54 @@ async fn gateway_intent_once(
         .trim()
         .to_string();
     Ok(text)
+}
+
+/// 带重试的意图请求：429/超时/连接失败/5xx 退避后重试，最多 3 次尝试。
+/// 返回 `(文本, 实际尝试次数)`；尝试次数供上层如实告知「重试后命中」。
+async fn gateway_intent_with_retry(
+    base_url: &str,
+    token: &str,
+    prompt: &str,
+) -> Result<(String, u32), AppError> {
+    let started = Instant::now();
+    let mut last: Option<AppError> = None;
+    for attempt in 0..INTENT_GATEWAY_MAX_ATTEMPTS {
+        // 总预算保护：每次尝试至少保留 1.5s，否则直接收口
+        let elapsed = started.elapsed().as_millis() as u64;
+        let remaining = INTENT_GATEWAY_TOTAL_BUDGET_MS.saturating_sub(elapsed);
+        if remaining < 1_500 {
+            break;
+        }
+        let budget = remaining.min(INTENT_GATEWAY_TIMEOUT_MS);
+        match gateway_intent_once(base_url, token, prompt, budget).await {
+            Ok(text) => return Ok((text, attempt + 1)),
+            Err(failure) => {
+                let retryable = failure.retryable;
+                let reason = failure.err.message.clone();
+                last = Some(failure.err);
+                if !retryable || attempt + 1 >= INTENT_GATEWAY_MAX_ATTEMPTS {
+                    break;
+                }
+                let idx = (attempt as usize).min(INTENT_GATEWAY_BACKOFF_MS.len() - 1);
+                let backoff = INTENT_GATEWAY_BACKOFF_MS[idx];
+                // 退避不能吃掉总预算：剩余不足时直接收口
+                let left = INTENT_GATEWAY_TOTAL_BUDGET_MS
+                    .saturating_sub(started.elapsed().as_millis() as u64);
+                if left <= backoff + 1_000 {
+                    break;
+                }
+                diag(&format!(
+                    "[brain] 意图网关失败（{}），{}ms 后重试（第 {}/{} 次）",
+                    reason,
+                    backoff,
+                    attempt + 1,
+                    INTENT_GATEWAY_MAX_ATTEMPTS
+                ));
+                tokio::time::sleep(Duration::from_millis(backoff)).await;
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::new("BRAIN_UNAVAILABLE", "意图网关不可用")))
 }
 
 /// 免 Key 本地网关意图兜底（方案① · 架构师最高裁决 · 刘总端口自愈整改）：
@@ -5056,13 +5177,19 @@ async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) ->
         ),
         _ => requirement.to_string(),
     };
-    // ① 本地免 Key 网关（自动发现 + 缓存，2s 硬上限）：绝不复现旧「卡 14 秒」路径
+    // ① 本地免 Key 网关（自动发现 + 缓存，带退避重试）：绝不复现旧「卡 14 秒」路径
     match discover_intent_gateway(ports).await {
-        Some((base_url, token)) => match gateway_intent_once(&base_url, &token, &prompt).await {
-            Ok(text) => match parse_intent(&text) {
+        Some((base_url, token)) => match gateway_intent_with_retry(&base_url, &token, &prompt).await {
+            Ok((text, attempts)) => match parse_intent(&text) {
                 Some(parsed) => IntentOutcome {
                     ok: true,
                     source: "free-pool".to_string(),
+                    note: if attempts > 1 {
+                        // 如实告知：这是重试后才命中的，不是一次顺利命中
+                        Some(format!("免费模型通道拥挤，重试 {} 次后已命中", attempts - 1))
+                    } else {
+                        None
+                    },
                     ..parsed
                 },
                 None => IntentOutcome {
@@ -5933,7 +6060,7 @@ pub async fn chat_with_tools(
     if !status.is_success() {
         return Err(AppError::new(
             "BRAIN_HTTP_ERROR",
-            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+            http_error_message(status.as_u16(), &raw, &endpoint),
         )
         .with_detail(clip_chars(&raw, 300)));
     }
@@ -6147,7 +6274,7 @@ where
         let raw = resp.text().await.unwrap_or_default();
         return Err(AppError::new(
             "BRAIN_HTTP_ERROR",
-            format!("网关返回 HTTP {}（{endpoint}）", status.as_u16()),
+            http_error_message(status.as_u16(), &raw, &endpoint),
         )
         .with_detail(clip_chars(&raw, 300)));
     }
@@ -6966,6 +7093,70 @@ mod tests {
         );
     }
 
+    /// V9.0 独立验收：隔离本机开发网关状态，在独立端口跑真实模型意图矩阵。
+    /// 手动跑：cargo test --lib brain::tests::free_pool_intent_live_v9_matrix -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "依赖外网与免费池，按需手动执行"]
+    async fn free_pool_intent_live_v9_matrix() {
+        use crate::gateway::start_server_with_limits;
+
+        let port = 18901u16;
+        start_server_with_limits(port, port, Some((50, 200_000)))
+            .await
+            .expect("独立验收网关应启动");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        let cases = [
+            ("长尾换说法", "帮我搞个能看数据的漂亮页面", None, "html", ""),
+            ("中文否定", "不是要网页，我要能双击运行的 exe", None, "cpp", "gui"),
+            ("英文否定", "Build a desktop exe, not a website", None, "cpp", "gui"),
+            ("英文 CLI", "Write a Python CLI tool that renames photos", None, "python", ""),
+            (
+                "跨轮指代",
+                "还是刚才那个，但加个深色窗口",
+                Some("用 C++ 写一个控制台计算器"),
+                "cpp",
+                "gui",
+            ),
+        ];
+        let mut stats: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut quality_mismatches = Vec::new();
+        let mut silent_degraded = Vec::new();
+        for (name, raw, context, expected_lang, expected_ui) in cases {
+            let r = free_pool_intent_on(raw, context, &[port]).await;
+            println!(
+                "V9_LIVE {name}: source={} intent_type={} language={} ui_type={} domain={} confidence={} note={:?}",
+                r.source, r.intent_type, r.language, r.ui_type, r.domain, r.confidence, r.note
+            );
+            *stats.entry(r.source.clone()).or_insert(0) += 1;
+            if r.source == "free-pool" {
+                // 只有真实模型命中才校验判词质量（本地兜底不冒充模型结果）
+                let ui_ok = expected_ui.is_empty()
+                    || (expected_lang == "html" && r.language == "html" && expected_ui.is_empty())
+                    || (r.ui_type == expected_ui
+                        || (name == "长尾换说法" && r.ui_type == "dashboard"));
+                if r.intent_type != "code" || r.language != expected_lang || !ui_ok {
+                    quality_mismatches.push(format!(
+                        "{name}: 期望 code/{expected_lang}/{expected_ui}，实际 type={} lang={} ui={} note={:?}",
+                        r.intent_type, r.language, r.ui_type, r.note
+                    ));
+                }
+            } else if r.note.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                // 禁止静默降级：非真实模型命中必须给出可解释原因
+                silent_degraded.push(format!("{name}: source={} 但没有任何降级说明", r.source));
+            }
+        }
+        println!("V9_STATS {}", serde_json::to_string(&stats).unwrap_or_default());
+        let hits = *stats.get("free-pool").unwrap_or(&0);
+        assert!(
+            hits >= 1,
+            "真实矩阵必须至少有 1 条真实免费池命中（当前 {:?}）；若为 0，说明仍是「全量静默降级」，不得宣告通过",
+            stats
+        );
+        assert!(quality_mismatches.is_empty(), "真实命中判词质量不符：\n{}", quality_mismatches.join("\n"));
+        assert!(silent_degraded.is_empty(), "存在静默降级：\n{}", silent_degraded.join("\n"));
+    }
+
     /// 确定性离线回归（刘总端口自愈整改核心）：
     /// 意图兜底必须走**本地网关自动发现**，且能顺延到非默认端口（如 8788），
     /// 而不是硬编码 127.0.0.1:8787 / 直连境外端点。
@@ -7029,6 +7220,56 @@ mod tests {
         );
         assert_eq!(r2.source, "local", "网关不可达应降级本地关键词（source=local）");
         assert!(r2.note.is_some(), "应携带降级说明");
+
+        server.abort();
+    }
+
+    /// 429 不再一次就降级：同一请求内退避重试，第三次命中即视为真实免费池结果。
+    #[tokio::test]
+    async fn gateway_intent_retries_429_then_succeeds() {
+        use axum::extract::State;
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits2 = hits.clone();
+        async fn health() -> &'static str {
+            r#"{"ok":true,"gateway":"free-gateway","pool":"free-pool","host":"127.0.0.1","port":0,"version":"9.9.9-rust","auth":"dynamic-token|external-key","externalKey":false,"sources":1}"#
+        }
+        // 前两次 429（模拟上游限流），第三次成功
+        async fn completions(State(h): State<std::sync::Arc<AtomicUsize>>) -> Response {
+            let n = h.fetch_add(1, AtomicOrdering::SeqCst);
+            if n < 2 {
+                return (axum::http::StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
+            }
+            Json(serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": r#"{"intent_type":"code","language":"html","ui_type":"web","domain":"","confidence":88}"#
+                    }
+                }]
+            }))
+            .into_response()
+        }
+        let app = Router::new()
+            .route("/health", get(health))
+            .route("/v1/chat/completions", post(completions))
+            .with_state(hits2);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let base = format!("http://127.0.0.1:{port}/v1");
+        let (text, attempts) = gateway_intent_with_retry(&base, "t", "帮我写个代码")
+            .await
+            .expect("两次 429 后应重试成功，而不是直接降级本地规则");
+        assert_eq!(attempts, 3, "首次 + 2 次重试");
+        assert!(text.contains("html"), "应拿到重试后的真实结果");
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 3);
 
         server.abort();
     }

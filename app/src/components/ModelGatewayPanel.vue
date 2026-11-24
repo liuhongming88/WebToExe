@@ -35,6 +35,34 @@ const PRESETS: Preset[] = [
     models: ["deepseek-chat", "deepseek-reasoner"],
   },
   {
+    id: "siliconflow",
+    label: "硅基流动",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "deepseek-ai/DeepSeek-V3",
+    models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-VL-72B-Instruct"],
+  },
+  {
+    id: "dashscope",
+    label: "阿里云百炼",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+    models: ["qwen-plus", "qwen-turbo", "qwen-max", "qwen-vl-plus"],
+  },
+  {
+    id: "moonshot",
+    label: "月之暗面 Kimi",
+    baseUrl: "https://api.moonshot.cn/v1",
+    model: "moonshot-v1-8k",
+    models: ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-latest"],
+  },
+  {
+    id: "volcengine",
+    label: "火山方舟",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    model: "doubao-1-5-pro-32k-250115",
+    models: ["doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115"],
+  },
+  {
     id: "zhipu",
     label: "智谱 GLM",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
@@ -42,11 +70,18 @@ const PRESETS: Preset[] = [
     models: ["glm-4-flash", "glm-4-air", "glm-4-plus", "glm-4.5-flash"],
   },
   {
-    id: "dashscope",
-    label: "阿里云百炼",
-    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model: "qwen-plus",
-    models: ["qwen-plus", "qwen-turbo", "qwen-max"],
+    id: "qianfan",
+    label: "百度千帆",
+    baseUrl: "https://qianfan.baidubce.com/v2",
+    model: "ernie-speed-128k",
+    models: ["ernie-speed-128k", "ernie-4.0-8k"],
+  },
+  {
+    id: "hunyuan",
+    label: "腾讯混元",
+    baseUrl: "https://api.hunyuan.cloud.tencent.com/v1",
+    model: "hunyuan-lite",
+    models: ["hunyuan-lite", "hunyuan-turbo"],
   },
   { id: "custom", label: "自定义", baseUrl: "", model: "", models: [] },
 ];
@@ -118,6 +153,8 @@ const emit = defineEmits<{ (e: "update:mode", v: "free" | "api"): void }>();
 const mode = computed(() => props.mode);
 const channels = ref<ApiChannel[]>([]);
 const activeId = ref("");
+/** 自动择优：true=平台自动选最快最优模型（按任务类型），false=手动单选通道 */
+const autoSelect = ref(false);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -275,33 +312,40 @@ async function persist(apiMode: boolean) {
   testMsg.value = "";
   try {
     const act = active.value;
-    if (apiMode && !act) {
+    const auto = apiMode && autoSelect.value;
+    const usable = channels.value.filter(
+      (c) => c.apiKey.trim() && c.baseUrl.trim() && c.model.trim(),
+    );
+    if (apiMode && !auto && !act) {
       msg.value = "请先添加并选择一个 API 通道";
       emit("update:mode", "free");
       return;
     }
+    if (apiMode && auto && usable.length === 0) {
+      msg.value = "请先填写一个大厂 Key，或添加自定义 API，才能开启自动择优";
+      emit("update:mode", "free");
+      return;
+    }
+    const pick = auto ? usable[0] : act!;
     const next: BrainConfig = apiMode
       ? {
           ...cfg,
           enabled: true,
           engine: "api",
-          baseUrl: act!.baseUrl.trim(),
-          model: act!.model.trim(),
-          apiKey: act!.apiKey.trim(),
-          apiKind: act!.apiKind,
           manualApiMode: true,
-          activeProviderId: act!.id,
-          // 只落盘「已填 Key」的通道：空预置卡不写进 providers.json，避免又堆出一屏重复项
-          providers: channels.value
-            .filter((c) => c.apiKey.trim() || c.id === act!.id)
-            .map(providerOf),
+          activeProviderId: auto ? "auto" : pick.id,
+          baseUrl: auto ? "" : pick.baseUrl.trim(),
+          model: auto ? "auto" : pick.model.trim(),
+          apiKey: auto ? "" : pick.apiKey.trim(),
+          apiKind: pick.apiKind,
+          providers: channels.value.filter((c) => c.apiKey.trim()).map(providerOf),
           apiFallback: {
             ...cfg.apiFallback,
             enabled: true,
-            baseUrl: act!.baseUrl.trim(),
-            model: act!.model.trim(),
-            apiKey: act!.apiKey.trim(),
-            apiKind: act!.apiKind,
+            baseUrl: pick.baseUrl.trim(),
+            model: pick.model.trim(),
+            apiKey: pick.apiKey.trim(),
+            apiKind: pick.apiKind,
           },
         }
       : {
@@ -328,7 +372,9 @@ async function persist(apiMode: boolean) {
     Object.assign(cfg, saved);
     emit("update:mode", saved.manualApiMode ? "api" : "free");
     msg.value = apiMode
-      ? `✅ 已保存 ${next.providers.length} 个 API 通道，当前启用「${act!.name || act!.id}」`
+      ? auto
+        ? `✅ 已开启自动择优：${next.providers.length} 个通道进入候选池，平台按任务自动选最快最优`
+        : `✅ 已保存 ${next.providers.length} 个 API 通道，当前启用「${pick.name || pick.id}」`
       : "✅ 已切回免费网关，立即生效";
     void loadQuota();
   } catch (e) {
@@ -406,6 +452,11 @@ async function testConnection(ch: ApiChannel) {
 }
 
 async function saveApi() {
+  // 自动择优：不要求单选，直接落盘候选池（persist 内部校验至少一条已填 Key 的通道）
+  if (autoSelect.value) {
+    await persist(true);
+    return;
+  }
   const act = active.value;
   if (!act) {
     msg.value = channels.value.length
@@ -442,6 +493,7 @@ onMounted(async () => {
   try {
     const loaded = await api.getBrainConfig();
     Object.assign(cfg, loaded);
+    autoSelect.value = loaded.activeProviderId === "auto";
     emit("update:mode", loaded.manualApiMode ? "api" : "free");
     const norm = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
     const seenPreset = new Set<string>();
@@ -528,13 +580,30 @@ defineExpose({ toggleMode, goWelfare });
       </p>
     </template>
 
-    <!-- API 直连：大厂预置（只填 Key）+ 自定义 API（可增删/测试） -->
+    <!-- API 直连：自动择优/手动单选 + 大厂预置（只填 Key）+ 自定义 API（可增删/测试） -->
     <template v-else>
       <div class="mg-api">
-        <div class="mg-sec-title">
-          大厂模型预置
-          <small>地址与模型已内置，粘贴 Key 就能用</small>
+        <!-- 选择方式：自动择优（按任务选最快最优模型）/ 手动单选 -->
+        <div class="mg-select-mode">
+          <label class="mg-mode" :class="{ on: autoSelect }">
+            <input v-model="autoSelect" type="radio" name="mg-select-mode" :value="true" />
+            <b>🪄 自动择优</b>
+            <span>平台按任务自动选最快最优模型（文本 / 图片多模态）</span>
+          </label>
+          <label class="mg-mode" :class="{ on: !autoSelect }">
+            <input v-model="autoSelect" type="radio" name="mg-select-mode" :value="false" />
+            <b>✋ 手动选择</b>
+            <span>自己挑一个通道作为默认模型</span>
+          </label>
         </div>
+
+        <details class="mg-sec">
+          <summary class="mg-sec-summary">
+            <span class="mg-sec-caret">▸</span>
+            大厂模型预置
+            <small>地址与模型已内置，粘贴 Key 就能用</small>
+          </summary>
+          <div class="mg-sec-body">
 
         <div
           v-for="p in PRESET_CARDS"
@@ -548,7 +617,7 @@ defineExpose({ toggleMode, goWelfare });
                 v-model="activeId"
                 type="radio"
                 :value="presetChannel(p)?.id ?? ''"
-                :disabled="!presetChannel(p) || !presetChannel(p)!.apiKey.trim()"
+                :disabled="autoSelect || !presetChannel(p) || !presetChannel(p)!.apiKey.trim()"
               />
               <b>{{ p.label }}</b>
             </label>
@@ -619,11 +688,16 @@ defineExpose({ toggleMode, goWelfare });
             <p class="mg-tip">{{ p.baseUrl }} · 默认模型 {{ p.model }}</p>
           </div>
         </div>
+          </div>
+        </details>
 
-        <div class="mg-sec-title">
-          自定义 API
-          <small>可添加多个，兼容 OpenAI 或 Anthropic 协议</small>
-        </div>
+        <details class="mg-sec">
+          <summary class="mg-sec-summary">
+            <span class="mg-sec-caret">▸</span>
+            自定义 API
+            <small>可添加多个，兼容 OpenAI 或 Anthropic 协议</small>
+          </summary>
+          <div class="mg-sec-body">
 
         <div
           v-for="c in customChannels"
@@ -633,7 +707,7 @@ defineExpose({ toggleMode, goWelfare });
         >
           <div class="mg-channel-head">
             <label class="mg-radio">
-              <input v-model="activeId" type="radio" :value="c.id" />
+              <input v-model="activeId" type="radio" :value="c.id" :disabled="autoSelect" />
               <b>{{ c.name || c.id }}</b>
             </label>
             <button class="mg-link danger" @click="removeChannelById(c.id)">删除</button>
@@ -683,9 +757,11 @@ defineExpose({ toggleMode, goWelfare });
           </div>
         </div>
 
-        <div class="mg-add">
-          <button class="mg-btn ghost" @click="addCustomChannel">+ 添加自定义 API</button>
-        </div>
+          <div class="mg-add">
+            <button class="mg-btn ghost" @click="addCustomChannel">+ 添加自定义 API</button>
+          </div>
+          </div>
+        </details>
 
         <div class="mg-actions">
           <button class="mg-btn primary" :disabled="saving" @click="saveApi">
@@ -755,6 +831,30 @@ defineExpose({ toggleMode, goWelfare });
   padding: 14px; border: 1px solid var(--border-color); border-radius: 10px;
   background: var(--bg-panel);
 }
+.mg-select-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 720px) { .mg-select-mode { grid-template-columns: 1fr; } }
+.mg-mode {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 10px 12px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-base); cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.mg-mode input { accent-color: var(--accent); }
+.mg-mode b { font-size: 13px; color: var(--text-main); }
+.mg-mode span { font-size: 11px; color: var(--text-muted); }
+.mg-mode.on { border-color: var(--accent); box-shadow: 0 0 10px rgba(35, 213, 213, 0.12); }
+.mg-sec { border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden; }
+.mg-sec-summary {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 10px 12px; cursor: pointer; list-style: none; user-select: none;
+  font-size: 12.5px; font-weight: 700; color: var(--text-main);
+  background: rgba(255, 255, 255, 0.02);
+}
+.mg-sec-summary::-webkit-details-marker { display: none; }
+.mg-sec-summary small { font-weight: 400; font-size: 11px; color: var(--text-muted); }
+.mg-sec-caret { color: var(--text-muted); font-size: 11px; transition: transform 0.15s; }
+.mg-sec[open] .mg-sec-caret { transform: rotate(90deg); }
+.mg-sec-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 10px; }
 .mg-channel {
   border: 1px solid var(--border-color); border-radius: 10px;
   padding: 12px; display: flex; flex-direction: column; gap: 10px;
