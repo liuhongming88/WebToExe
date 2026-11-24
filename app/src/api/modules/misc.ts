@@ -43,6 +43,8 @@ export const miscApi = {
       deleted: boolean;
       preview: number | null;
       freedBytes: number;
+      /** 删除前隔离落点（.wte-quarantine），物理删除后仍可找回 */
+      quarantine?: string | null;
     }>("os_delete_entry", { path, confirm, recursive, projectRoot: projectRoot ?? null }),
 /** 静默确保运行时就绪（已就绪直接返回，否则自动下载安装）；供触发点无感调用 */
   ensureRuntime: (id: string) =>

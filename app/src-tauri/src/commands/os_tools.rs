@@ -32,6 +32,9 @@ pub struct DeleteResult {
     /// confirm 为 false 时返回预览信息（文件数），实际未删除
     pub preview: Option<u64>,
     pub freed_bytes: u64,
+    /// 删除前物理隔离到 .wte-quarantine/<stamp> 的落点（可一键找回）；
+    /// 预览分支为 None。物理删除 ≠ 数据丢失，隔离副本始终保留。
+    pub quarantine: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -263,7 +266,20 @@ where
             deleted: false,
             preview: Some(preview_count),
             freed_bytes: 0,
+            quarantine: None,
         });
+    }
+
+    // 闸 5：产物类保护——报告 / 文档 / 网页 / 图片默认拒绝物理删除。
+    // 从源头堵死「模型自作主张清理刚生成的报告」这类误删（隔离区之外再兜一层）。
+    if target.is_file() && is_artifact_path(&target) {
+        return Err(AppError::new(
+            "OS_PROTECTED_ARTIFACT",
+            format!(
+                "产物类文件默认禁止删除：{}（如需清理请在界面手动确认）",
+                target.display()
+            ),
+        ));
     }
 
     if target.is_dir() && !recursive {
@@ -277,6 +293,9 @@ where
     before_delete(preview_count)?;
 
     let freed = target_byte_size(&target);
+    // 【防误删铁律】物理删除前先把目标整体隔离到 .wte-quarantine/<stamp>，
+    // 保证任何删除都能一键找回；隔离失败则中止删除（宁可删不掉，也绝不丢文件）。
+    let quarantine = quarantine_copy(&target, proj)?;
     if target.is_dir() {
         std::fs::remove_dir_all(&target).map_err(|e| {
             AppError::new("OS_DELETE_FAILED", "删除目录失败").with_detail(e.to_string())
@@ -292,6 +311,7 @@ where
         deleted: true,
         preview: None,
         freed_bytes: freed,
+        quarantine: Some(quarantine),
     })
 }
 
@@ -325,6 +345,112 @@ fn target_byte_size(p: &Path) -> u64 {
         }
     }
     total
+}
+
+/// 产物类扩展名（报告 / 文档 / 网页 / 图片）：默认拒绝物理删除。
+fn is_artifact_path(p: &Path) -> bool {
+    const ARTIFACT_EXTS: &[&str] = &[
+        "md", "html", "htm", "txt", "csv", "json", "svg", "xml", "log", "pdf", "docx", "xlsx",
+        "pptx", "png", "jpg", "jpeg", "gif", "webp",
+    ];
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .map(|e| ARTIFACT_EXTS.contains(&e.as_str()))
+        .unwrap_or(false)
+}
+
+/// 追加一行审计日志到 `<项目根>/.wte-audit.log`（删/移操作的长期留痕）。
+fn append_audit(proj: &Path, line: &str) {
+    if proj.as_os_str().is_empty() || !proj.exists() {
+        return;
+    }
+    let log = proj.join(".wte-audit.log");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(f, "[{now_ms}] {line}")
+        });
+}
+
+/// 删除前隔离：把目标整体拷贝到 `<项目根>/.wte-quarantine/<毫秒时间戳>/<相对路径>`。
+/// 返回隔离落点（供 UI/账本展示「已隔离，可找回」）。隔离失败 → 上报错误，删除被中止。
+fn quarantine_copy(target: &Path, proj: &Path) -> Result<String, AppError> {
+    // 隔离根：优先项目根内 .wte-quarantine；项目根无效时退到用户目录 / 临时目录。
+    let qroot = if !proj.as_os_str().is_empty() && proj.exists() {
+        proj.join(".wte-quarantine")
+    } else if let Some(home) = dirs::home_dir() {
+        home.join(".wte-quarantine")
+    } else {
+        std::env::temp_dir().join(".wte-quarantine")
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // 同一毫秒内多次删除：加序号避免覆盖前一份隔离。
+    let mut stamp = format!("{now_ms}");
+    let mut n = 0u32;
+    while qroot.join(&stamp).exists() {
+        n += 1;
+        stamp = format!("{now_ms}-{n}");
+    }
+    // 相对路径：目标在项目根内则保留层级；在外则放 external/<文件名>。
+    let rel = target
+        .strip_prefix(proj)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from("external").join(
+                target
+                    .file_name()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("unknown")),
+            )
+        });
+    let dir = qroot.join(&stamp);
+    let dst = dir.join(&rel);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            AppError::new("OS_QUARANTINE_FAILED", "创建隔离目录失败（删除已中止）")
+                .with_detail(e.to_string())
+        })?;
+    }
+    copy_recursive(target, &dst).map_err(|e| {
+        AppError::new("OS_QUARANTINE_FAILED", "隔离备份失败（删除已中止，原文件未动）")
+            .with_detail(e.to_string())
+    })?;
+    // 留痕：记录原始路径，便于人工找回。
+    let _ = std::fs::write(
+        dir.join(".origin.txt"),
+        format!("original={}\ndeletedAt={}\n", target.display(), now_ms),
+    );
+    append_audit(proj, &format!("quarantine {} => {}", target.display(), dst.display()));
+    Ok(dst.to_string_lossy().into_owned())
+}
+
+/// 递归拷贝（文件 / 目录）。
+fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(src, dst).map(|_| ())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -608,7 +734,7 @@ mod tests {
     fn delete_requires_confirm_first() {
         let (root, proj, home) = temp_tree();
         let roots = roots_of(&root, &proj, &home);
-        let victim = home.join("docs/doomed.txt");
+        let victim = home.join("docs/doomed.bin");
         std::fs::write(&victim, b"x").unwrap();
 
         // 未确认 → 只预览不删
@@ -648,6 +774,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 防误删：物理删除前必须隔离到 .wte-quarantine，删除后副本仍可原样找回。
+    #[test]
+    fn quarantine_copy_keeps_backup_before_delete() {
+        let (root, proj, home) = temp_tree();
+        let roots = roots_of(&root, &proj, &home);
+        let victim = home.join("docs/payload.bin");
+        std::fs::write(&victim, b"precious").unwrap();
+        let done = delete_entry_in(&victim.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap();
+        assert!(done.deleted);
+        assert!(!victim.exists(), "确认后应物理删除");
+        let q = done.quarantine.expect("应返回隔离落点");
+        assert!(Path::new(&q).is_file(), "隔离副本必须存在");
+        assert_eq!(std::fs::read_to_string(&q).unwrap(), "precious");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 闸 5：产物类文件（.md/.html/.txt…）默认拒绝物理删除，原样保留。
+    #[test]
+    fn artifact_files_are_protected_from_deletion() {
+        let (root, proj, home) = temp_tree();
+        let roots = roots_of(&root, &proj, &home);
+        let report = home.join("docs/REPORT.md");
+        std::fs::write(&report, b"# report").unwrap();
+        let err = delete_entry_in(&report.to_string_lossy(), true, false, &roots, &proj.to_string_lossy()).unwrap_err();
+        assert_eq!(err.code, "OS_PROTECTED_ARTIFACT");
+        assert!(report.exists(), "产物类文件必须原样保留");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // ---- L7 删除红线 ----
 
     /// 闸 1：通配符（* / ?）一律熔断，不做任何模糊展开。
@@ -680,7 +835,7 @@ mod tests {
     fn denied_approval_never_deletes() {
         let (root, proj, home) = temp_tree();
         let roots = roots_of(&root, &proj, &home);
-        let victim = home.join("docs/keep.txt");
+        let victim = home.join("docs/keep.bin");
         std::fs::write(&victim, b"precious").unwrap();
 
         let err = delete_entry_in_with_guard(

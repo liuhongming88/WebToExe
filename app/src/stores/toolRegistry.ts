@@ -2198,9 +2198,11 @@ register(
   {
     name: "delete_entry",
     description:
-      "OS 级：删除文件或目录。安全铁律（双重强制）：① 必须先 list_dir 确认目标存在；" +
+      "OS 级：删除文件或目录。安全铁律（多重强制）：① 必须先 list_dir 确认目标存在；" +
       "② 必须传 confirm: true 才真正执行，否则只返回 preview（将删条目数）供核对；" +
-      "删除目录需 recursive: true。禁止删除系统目录与项目骨架。",
+      "③ 删除目录需 recursive: true；" +
+      "④ 产物类文件（.md/.html/.txt/.json/.csv/.png 等报告/文档/网页/图片）默认禁止删除、会被直接拒绝——不要试图清理自己刚生成的产物；" +
+      "⑤ 任何删除都会先把目标隔离到 .wte-quarantine 再物理删除，始终可找回。禁止删除系统目录与项目骨架。",
     args: {
       path: { type: "string", description: "目标绝对路径（在允许范围内）", required: true },
       confirm: { type: "boolean", description: "确认删除（false 只返回预览不删除）", required: true },
