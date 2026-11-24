@@ -12,7 +12,6 @@ export type HubTab =
   | "mobile"
   | "models"
   | "mcp"
-  | "pixel"
   | "prompts"
   | "token"
   | "cruise"

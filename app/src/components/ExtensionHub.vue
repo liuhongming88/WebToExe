@@ -44,7 +44,6 @@ import CruiseConsole from "./hub/CruiseConsole.vue";
 import RoundtableLog from "./hub/RoundtableLog.vue";
 import McpHubPanel from "./hub/McpHubPanel.vue";
 import ConnectorPanel from "./hub/ConnectorPanel.vue";
-import PixelWorkshopPanel from "./hub/PixelWorkshopPanel.vue";
 import { api, errMsg, type Provider, type PluginInfo, type WebSiteInfo, type PromptHit, type SkillRepo } from "../api/invoke";
 import { judgeGuiStartup } from "../utils/guiStartup";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -963,7 +962,7 @@ async function editPrivateNode(channelId: string) {
 //   旧 ExpertCenterPanel 已删除；外部旧 id "team" 由 normalizeTab 别名直达，不破坏既有入口。
 // - 「发现技能 + 天梯热榜」合并为一个【发现技能】：热榜置顶 + 精选开源 + 双源搜索同页；旧 id "rank" 别名直达。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
-type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "pixel" | "roundtable";
+type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
@@ -1006,7 +1005,6 @@ const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
   // ② 能力扩展：MCP → 连接器 → 发现 → 添加本地 → 插件（已安装）
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
   { id: "connectors", label: "连接器", icon: "🔌", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
-  { id: "pixel", label: "像素工坊", icon: "🎨", tip: "本地图像处理、像素级拆解与参考图互通；当前为板块骨架，适配器下一阶段接入" },
   { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
   { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
   { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
@@ -1454,7 +1452,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 专家/团队办公室 · 发现技能（含天梯热榜） · 连接器 · 像素工坊 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
+            <span class="ext-head-sub">已安装 · 专家/团队办公室 · 发现技能（含天梯热榜） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1670,11 +1668,6 @@ watch(
           <div v-show="activeTab === 'connectors'" class="ext-section">
             <div class="ext-section-title">连接器 · GitHub / 对象存储</div>
             <ConnectorPanel />
-          </div>
-
-          <!-- ---- Tab · 🎨 像素工坊（本地图像处理 / 像素级拆解 / 参考图互通） ---- -->
-          <div v-show="activeTab === 'pixel'" class="ext-section ext-section-pixel">
-            <PixelWorkshopPanel />
           </div>
 
           <!-- ---- Tab · 接入新工具 ---- -->
