@@ -8,7 +8,7 @@
 use crate::commands::plugins::{discover_gateway_on_ports, GATEWAY_DISCOVER_PORTS};
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -349,6 +349,127 @@ fn active_provider_index(cfg: &BrainConfig) -> Option<usize> {
         .iter()
         .position(|p| p.id == cfg.active_provider_id)
         .or(if cfg.providers.is_empty() { None } else { Some(0) })
+}
+
+// —— 自动择优路由（active_provider_id == "auto"）——
+// 请求时按任务类型（文本 / 多模态）+ 通道健康度动态选一条，而不是配置加载时锁死第一条。
+
+#[derive(Clone, Copy, Default)]
+struct ApiProviderStat {
+    success: u32,
+    fail: u32,
+    total_latency_ms: u64,
+}
+
+static API_PROVIDER_STATS: OnceLock<Mutex<HashMap<String, ApiProviderStat>>> = OnceLock::new();
+
+fn api_provider_stats() -> &'static Mutex<HashMap<String, ApiProviderStat>> {
+    API_PROVIDER_STATS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 记录一次通道请求结果（成功/失败 + 总延迟），供自动择优评分。
+fn record_api_provider(id: &str, ok: bool, latency_ms: u64) {
+    if id.is_empty() || id == AUTO_PROVIDER_MARKER {
+        return;
+    }
+    let mut map = api_provider_stats().lock().unwrap();
+    let s = map.entry(id.to_string()).or_default();
+    if ok {
+        s.success += 1;
+    } else {
+        s.fail += 1;
+    }
+    s.total_latency_ms += latency_ms;
+}
+
+/// 健康度评分：成功率优先、平均延迟次之；无记录返回 0（按配置顺序兜底）。
+fn provider_score(id: &str) -> i64 {
+    let map = api_provider_stats().lock().unwrap();
+    let Some(s) = map.get(id) else { return 0 };
+    let total = s.success + s.fail;
+    if total == 0 {
+        return 0;
+    }
+    let succ_rate = s.success as f64 / total as f64;
+    let avg_latency = s.total_latency_ms as f64 / total as f64;
+    (succ_rate * 1000.0 - avg_latency / 100.0).max(0.0) as i64
+}
+
+/// 请求是否带图片（多模态）——纯文本启发式，作为第一版的路由依据。
+fn is_multimodal_request(user: &str) -> bool {
+    let u = user.to_ascii_lowercase();
+    u.contains("data:image")
+        || u.contains("base64,")
+        || u.contains("![")
+        || u.contains("image_url")
+        || u.contains("图片")
+        || u.contains("截图")
+        || u.contains("识别图")
+        || u.contains("看图")
+        || u.contains("多模态")
+}
+
+/// 模型名是否支持多模态（vision）——按命名启发式，后续可改为配置标注。
+fn model_supports_vision(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.contains("vl")
+        || m.contains("vision")
+        || m.contains("gpt-4o")
+        || m.contains("gpt-4.1")
+        || m.contains("gemini")
+        || m.contains("claude-3")
+        || m.contains("claude-4")
+        || m.contains("doubao")
+}
+
+/// 自动择优选通道：多模态任务优先 vision 模型；同池内按健康度评分取最优。
+fn auto_pick_provider<'a>(cfg: &'a BrainConfig, user: &str) -> Option<&'a Provider> {
+    let filled: Vec<&Provider> = cfg
+        .providers
+        .iter()
+        .filter(|p| !p.api_key.trim().is_empty())
+        .collect();
+    if filled.is_empty() {
+        return None;
+    }
+    let need_vision = is_multimodal_request(user);
+    let pool: Vec<&Provider> = if need_vision {
+        let vis: Vec<&Provider> = filled
+            .iter()
+            .copied()
+            .filter(|p| model_supports_vision(&p.model))
+            .collect();
+        if vis.is_empty() { filled } else { vis }
+    } else {
+        filled
+    };
+    // 分数相等时保持配置顺序（取第一个最高分），避免同分时跳到列表末尾
+    let mut best: Option<&Provider> = None;
+    let mut best_score = i64::MIN;
+    for p in pool {
+        let s = provider_score(&p.id);
+        if s > best_score {
+            best_score = s;
+            best = Some(p);
+        }
+    }
+    best
+}
+
+/// 自动择优的配置副本：auto 模式下覆盖 base/model/key/kind 为选中通道，其余字段不变。
+fn auto_route_cfg(cfg: &BrainConfig, user: &str) -> BrainConfig {
+    if cfg.active_provider_id != AUTO_PROVIDER_MARKER {
+        return cfg.clone();
+    }
+    let mut out = cfg.clone();
+    if let Some(p) = auto_pick_provider(cfg, user) {
+        out.base_url = p.base_url.trim().to_string();
+        out.model = p.model.trim().to_string();
+        out.api_key = p.api_key.trim().to_string();
+        out.api_kind = p.api_kind.clone();
+        diag(&format!("[brain] auto-route -> {} / {}", p.name, p.model));
+    }
+    out
 }
 
 /// 把激活 Provider 的地址 / Key / 模型同步到顶层字段，
@@ -1304,9 +1425,22 @@ async fn chat_once(
     let max_tokens = max_tokens.max(256);
     // 并发锁：排队等前一个请求完成，防止免费网关直接返回 429
     let _permit = CHAT_GATE.acquire().await;
+    // —— 自动择优：active_provider_id=="auto" 时按任务类型 + 健康度动态选通道 ——
+    let started = Instant::now();
+    let route_id: Option<String> = if cfg.active_provider_id == AUTO_PROVIDER_MARKER {
+        auto_pick_provider(cfg, user).map(|p| p.id.clone())
+    } else {
+        Some(cfg.active_provider_id.clone())
+    };
+    let record = |ok: bool| {
+        if let Some(id) = route_id.as_deref() {
+            record_api_provider(id, ok, started.elapsed().as_millis() as u64);
+        }
+    };
+    let cfg = auto_route_cfg(cfg, user);
     // 协议分流：Anthropic 原生 → /v1/messages + x-api-key；其余 → OpenAI 兼容 chat/completions
     let anthropic = crate::anthropic::is_anthropic(&cfg.api_kind);
-    let base = resolve_base(cfg);
+    let base = resolve_base(&cfg);
     let endpoint = if anthropic {
         crate::anthropic::messages_endpoint(&base)
     } else {
@@ -1405,6 +1539,7 @@ async fn chat_once(
             } else {
                 "提示：若本机开着 VPN/代理，请确认该域名可直连；国内接口已自动绕过系统代理。"
             };
+            record(false);
             return Err(
                 AppError::new("BRAIN_UNAVAILABLE", format!("{kind}（{endpoint}）")).with_detail(
                     format!(
@@ -1450,6 +1585,7 @@ async fn chat_once(
         } else {
             "BRAIN_HTTP_ERROR"
         };
+        record(false);
         return Err(AppError::new(
             code,
             http_error_message(status.as_u16(), &raw, &endpoint),
@@ -1457,10 +1593,16 @@ async fn chat_once(
         .with_detail(clip_chars(&raw, 300)));
     }
 
-    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-        AppError::new("BRAIN_BAD_RESPONSE", format!("返回的不是兼容 OpenAI 的 JSON（{endpoint}）"))
-            .with_detail(format!("{e}\n{}", clip_chars(&raw, 300)))
-    })?;
+    let value: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            record(false);
+            return Err(
+                AppError::new("BRAIN_BAD_RESPONSE", format!("返回的不是兼容 OpenAI 的 JSON（{endpoint}）"))
+                    .with_detail(format!("{e}\n{}", clip_chars(&raw, 300))),
+            );
+        }
+    };
     let value = if anthropic {
         crate::anthropic::from_anthropic_response(&value, &cfg.model)
     } else {
@@ -1478,6 +1620,7 @@ async fn chat_once(
             "[brain] ⚠️ HTTP 200 但 content 为空！raw body 预览：{}",
             clip_chars(&raw, 500)
         ));
+        record(false);
         return Err(AppError::new(
             "BRAIN_BAD_RESPONSE",
             format!("返回内容为空（{endpoint}），请检查模型名称或增加 max_tokens"),
@@ -1485,6 +1628,7 @@ async fn chat_once(
         .with_detail(clip_chars(&raw, 500)));
     }
     // —— L6 预算内核记账：把本轮真实 usage 透出（上游不给 → None，调用方如实处理）——
+    record(true);
     Ok((content, usage_from_json(&value)))
 }
 
@@ -6478,6 +6622,53 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mk_provider(id: &str, model: &str, key: &str) -> Provider {
+        Provider {
+            id: id.to_string(),
+            name: id.to_string(),
+            base_url: format!("https://{id}.example.com/v1"),
+            api_key: key.to_string(),
+            model: model.to_string(),
+            api_kind: "openai".to_string(),
+        }
+    }
+
+    #[test]
+    fn auto_route_multimodal_prefers_vision_model() {
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.providers = vec![
+            mk_provider("text-only", "deepseek-chat", "sk-text"),
+            mk_provider("vision", "Qwen2.5-VL-72B-Instruct", "sk-vision"),
+        ];
+        let picked = auto_pick_provider(&cfg, "帮我识别这张图片里的文字").unwrap();
+        assert_eq!(picked.id, "vision");
+    }
+
+    #[test]
+    fn auto_route_text_uses_all_candidates_in_order() {
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.providers = vec![
+            mk_provider("auto-test-a", "deepseek-chat", "sk-a"),
+            mk_provider("auto-test-b", "glm-4-flash", "sk-b"),
+        ];
+        // 无健康度记录 → 按配置顺序取第一条（文本任务不强制 vision）
+        let picked = auto_pick_provider(&cfg, "写一个 C++ 冒泡排序").unwrap();
+        assert_eq!(picked.id, "auto-test-a");
+    }
+
+    #[test]
+    fn multimodal_and_vision_heuristics() {
+        assert!(is_multimodal_request("识别这张图片的文字"));
+        assert!(is_multimodal_request("data:image/png;base64,xxxx"));
+        assert!(!is_multimodal_request("写一个排序算法"));
+        assert!(model_supports_vision("Qwen2.5-VL-72B-Instruct"));
+        assert!(model_supports_vision("gpt-4o"));
+        assert!(!model_supports_vision("deepseek-chat"));
+        assert!(!model_supports_vision("glm-4-flash"));
+    }
 
     /// 工具参数里的代码要能「边生成边解出来」：模型吐半截 JSON 也要出得到代码前缀
     #[test]
