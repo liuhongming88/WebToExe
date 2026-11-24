@@ -632,7 +632,7 @@ const tailLimit = TAIL_LIMIT;
 /** 中间输出区只保留：人机对话（req）、流式生成（stream）、最终结果（ok）。
  *  sys / warn / err 这类「调用了什么、为什么失败」的技术提示已同步到右侧日志，
  *  不再占用中间区刷屏。 */
-const CENTER_KINDS = new Set<string>(["req", "stream", "ok"]);
+const CENTER_KINDS = new Set<string>(["req", "stream", "reason", "ok"]);
 const centerLines = computed(() => dev.lines.filter((l) => CENTER_KINDS.has(l.kind)));
 const hiddenCount = computed(() => Math.max(0, centerLines.value.length - TAIL_LIMIT));
 const tailLines = computed(() =>
@@ -1041,6 +1041,11 @@ onUnmounted(() => {
             ><span class="fl-ico">{{ isImagePath(c.v) ? "🖼" : isTextPath(c.v) ? "📄" : "📦" }}</span>{{ chunkFileName(c.v) }}</a>
             <span v-else>{{ c.v }}</span>
           </template>
+        </div>
+        <!-- 思考链（reasoning_content）：灰字独立块，边生成边下滚，不混正文/代码 -->
+        <div v-else-if="l.kind === 'reason'" class="reason-block">
+          <span class="reason-tag">💭 思考</span>
+          <pre class="reason-text">{{ l.text }}</pre>
         </div>
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </template>
@@ -1465,6 +1470,26 @@ onUnmounted(() => {
   border: 1px solid var(--stream-ink-border, rgba(126, 231, 135, 0.35));
   background: var(--stream-ink-bg, rgba(126, 231, 135, 0.12));
   color: var(--stream-ink, #7ee787); text-decoration: none; word-break: break-all;
+}
+/* 思考块：低饱和灰字，左侧细线+标签，视觉上明确区别于正文流 */
+.reason-block {
+  margin: 6px 0 8px;
+  padding: 6px 10px 7px;
+  border-left: 2px solid rgba(139, 148, 158, 0.55);
+  background: rgba(139, 148, 158, 0.08);
+  border-radius: 0 6px 6px 0;
+}
+.reason-tag {
+  display: inline-block; margin-bottom: 3px;
+  font-size: 10.5px; letter-spacing: .3px;
+  color: #8b949e;
+}
+.reason-text {
+  margin: 0; padding: 0;
+  font-size: 11.5px; line-height: 1.6;
+  color: #9aa4ae; opacity: .92;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: "Cascadia Mono", Consolas, monospace;
 }
 .md :deep(p) { margin: 6px 0; }
 .md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {

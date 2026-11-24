@@ -54,7 +54,7 @@ import { useEnvSnapshotStore } from "./envSnapshot";
 import { useLogStore } from "./log";
 
 export * from "./devmodePure";
-import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, isTargetedSourceAnalysis, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase } from "./devmodePure";
+import { MAX_LINES, FORBID_READ_RE, WANTS_LAST_FAILURE_RE, guardEntryFor, envBlockFor, MAX_FIX_ROUNDS, MAX_TRUNC_RETRY, TRUNC_WRITE_RE, extractWantedProduct, extractWantedCnTitle, CONTINUE_TAIL_CHARS, stitchContinuation, BUILD_TIMEOUT_MS, extractLocalHtmlPath, dirOfPath, extractDevAnalysisTarget, isTargetedSourceAnalysis, CONSTRAINT, FORCE_DEGRADE_RULE, DEV_TOOLS_SYSTEM, DESKTOP_OPERATE_SYSTEM, DESKTOP_OPERATE_PROMPT, BOOK_KNOWLEDGE_RULES, DEV_INTENT_RE, UTILITY_INTENT_RE, WANTS_CODE_RE, isVagueRequirement, toPromptSearchQueries, localPromptSpec, REFUSAL_RE, FORCE_CODE_INSTRUCTION, CHAT_ONLY_SYSTEM, DevLineKind, DevLine, DevHistoryMessage, DEV_HISTORY_MESSAGES, DEV_HISTORY_USER_CHARS, compactAssistant, formatDevHistory, extractRepoUrl, DEV_JOBS, jobModel, buildLocalProjectContext, buildLocalFileContext, MAX_STREAM_CHARS, GATEWAY_PROVIDER_ID, FREE_POOL_BASE, LS_CUSTOM_GATEWAY, isFreePoolBase, REASON_MARK } from "./devmodePure";
 
 /** dev-stream / dev-fallback 事件只绑定一次，避免多轮请求重复注册 */
 let devUnlisten: Array<() => void> = [];
@@ -180,8 +180,30 @@ function flushStreamPending(store: {
   store.streamCount += chunk.length;
 }
 
-/** 等本轮构建结束：build.start 受理后 stage 立刻离开 idle，结束时会回到 done/failed */
-function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> {
+/**
+ * 思考链（reasoning）缓冲：与正文同一套 100ms 节流，但落在独立的 "reason" 行，
+ * 这样灰字思考块可以边生成边往下滚，正文/代码另起一行互不干扰。
+ */
+let reasonBuf = "";
+let reasonTimer: ReturnType<typeof setTimeout> | null = null;
+/** 把思考增量并到「最后一条 reason 行」；中间插入了别的行就新起一块 */
+function flushReasonPending(store: { lines: DevLine[]; lineSeq: number }): void {
+  if (reasonTimer !== null) {
+    clearTimeout(reasonTimer);
+    reasonTimer = null;
+  }
+  if (!reasonBuf) return;
+  const chunk = reasonBuf;
+  reasonBuf = "";
+  const last = store.lines[store.lines.length - 1];
+  if (last && last.kind === "reason") {
+    last.text += chunk;
+    return;
+  }
+  store.lines.push({ id: ++store.lineSeq, kind: "reason", text: chunk });
+}
+
+/** 等本轮构建结束：build.start 受理后 stage 立刻离开 idle，结束时会回到 done/failed */function waitBuildDone(timeoutMs = BUILD_TIMEOUT_MS): Promise<BuildDone | null> {
   return new Promise((resolve) => {
     const build = useBuildStore();
     const t0 = Date.now();
@@ -261,6 +283,14 @@ export const useDevmodeStore = defineStore("devmode", {
     /** 强制降级：选中后把「无大模型也能编译通过 + UI 完整」的硬约束注入给 AI */
     forceDegrade: false,
     busy: false,
+    /**
+     * 当前在岗岗位（团队页员工状态灯靠它实时点亮）：
+     * 空串 = 空闲；chat / plan / code / build / fix / analysis / knowledge / desktop。
+     * 与 busy 配合：busy=true 且 currentJob 有值时，对应员工显示「正在干活」。
+     */
+    currentJob: "" as string,
+    /** 本轮是否已收到思考链（reasoning）增量，用于忙碌提示语分档 */
+    reasonSeen: false,
     /**
      * 最近一次「编译打包」由托盘队列自己弹完成通知的时间戳。
      * TitleBar 在 busy 结束时据此跳过重复通知（非编译任务才补通知）。
@@ -461,6 +491,11 @@ export const useDevmodeStore = defineStore("devmode", {
         clearTimeout(flushTimer);
         flushTimer = null;
       }
+      if (reasonTimer !== null) {
+        clearTimeout(reasonTimer);
+        reasonTimer = null;
+      }
+      reasonBuf = "";
       pendingBuf = "";
       streamRaw = "";
       streamVisibleLen = 0;
@@ -561,6 +596,22 @@ export const useDevmodeStore = defineStore("devmode", {
     appendStream(text: string, isCode = false) {
       if (!text) return;
       if (this.streamCount >= MAX_STREAM_CHARS) return;
+      // 思考增量（后端用 \u0000RSN\u0000 哨兵前缀标记）：单独进 reason 块，
+      // 不进 streamRaw / 计划围栏过滤，保证思考内容原样实时可见。
+      if (text.startsWith(REASON_MARK)) {
+        const r = text.slice(REASON_MARK.length);
+        if (!r) return;
+        turnHadOutput = true;
+        this.reasonSeen = true;
+        reasonBuf += r;
+        if (reasonTimer === null) {
+          reasonTimer = setTimeout(() => {
+            reasonTimer = null;
+            flushReasonPending(this);
+          }, STREAM_FLUSH_MS);
+        }
+        return;
+      }
       turnHadOutput = true; // 本轮有过输出：下一轮 beginStreamTurn 才会打轮次分隔线
       if (isCode) {
         // 写文件工具的参数正文：这就是要落盘的代码，直接铺进终端（不过滤、不占 plan 缓冲），
@@ -628,6 +679,7 @@ export const useDevmodeStore = defineStore("devmode", {
     /** 新一轮模型输出开始：丢掉上一轮的原始缓冲，流式行从新的一行重新滚（工具循环每轮都调） */
     beginStreamTurn() {
       flushStreamPending(this);
+      flushReasonPending(this);
       // 终端已清空 = 新任务开局：轮次从 1 数起，绝不继承上个任务的计数
       const freshSession = this.lines.length === 0;
       // 上一轮真的吐出过东西（正文/代码/计划）才加轮次分隔线，避免空轮也打一条
@@ -834,6 +886,8 @@ export const useDevmodeStore = defineStore("devmode", {
       const skills = useSkillsStore();
       const usage = useUsageStore();
       this.busy = true;
+      this.currentJob = "chat"; // 团队页：总控/对话岗位亮灯
+      this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;
@@ -1143,6 +1197,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const tray = useTrayQueueStore();
       const trayId = await tray.push("编译打包中");
       await tray.begin(trayId, "编译打包中");
+      this.currentJob = "build"; // 团队页：构建岗位亮灯
       let done: BuildDone | null = null;
       try {
         await build.start(root, outputDir, undefined, sourceHtmlPath);
@@ -2013,6 +2068,8 @@ export const useDevmodeStore = defineStore("devmode", {
       const usage = useUsageStore();
 
       this.busy = true;
+      this.currentJob = "code"; // 团队页：编码岗位（执行者）亮灯
+      this.reasonSeen = false;
       this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
       this.lines = [];
       this.streamIndex = -1;

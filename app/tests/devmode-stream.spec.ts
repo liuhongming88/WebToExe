@@ -3,7 +3,7 @@
 // 定时器 flush 后才能一次性看到合并结果；log() 触发时要先冲掉尾巴再 push 新行。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
-import { useDevmodeStore } from "../src/stores/devmode";
+import { useDevmodeStore, REASON_MARK } from "../src/stores/devmode";
 
 describe("devmode 流式渲染批量合并（P0-1）", () => {
   beforeEach(() => {
@@ -104,6 +104,30 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     vi.advanceTimersByTime(150);
     expect(dev.lines[0].text).toContain("int main(){");
     expect(dev.lines[0].text).toContain("return 0;}");
+  });
+
+  it("思考链（reasoning）走独立 reason 块，不混进正文流、也不进计划过滤", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    // 后端带哨兵前缀的思考增量：不走 streamRaw / 围栏过滤，直接进 reason 块
+    dev.appendStream(`${REASON_MARK}先想一下`);
+    dev.appendStream(`${REASON_MARK}再验算`);
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.length).toBe(1);
+    expect(dev.lines[0].kind).toBe("reason");
+    expect(dev.lines[0].text).toBe("先想一下再验算");
+    // 正文到达：另起一条 stream 行，与思考块分开
+    dev.appendStream("最终答案");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.length).toBe(2);
+    expect(dev.lines[1].kind).toBe("stream");
+    expect(dev.lines[1].text).toBe("最终答案");
+    // 下一轮思考必须新起一块（不复用上一轮的思考行）
+    dev.beginStreamTurn();
+    dev.appendStream(`${REASON_MARK}第二轮思考`);
+    vi.advanceTimersByTime(150);
+    expect(dev.lines[dev.lines.length - 1].kind).toBe("reason");
+    expect(dev.lines[dev.lines.length - 1].text).toBe("第二轮思考");
   });
 
   it("DevLine 稳定 id：log + splice 后前 N 行 id 保持单调递增", () => {

@@ -481,7 +481,11 @@ export const CHAT_ONLY_SYSTEM = [
   "只有确实缺一个无法自行判断的关键信息时才追问，最多一句；其余情况直接回答。",
 ].join("\n");
 
-export type DevLineKind = "sys" | "req" | "stream" | "ok" | "warn" | "err";
+/** 思考增量的流式哨兵前缀（与后端 brain.rs 的 REASON_MARK 保持一致） */
+export const REASON_MARK = "\u0000RSN\u0000";
+
+/** reason = 模型思考链（reasoning_content）单独成块，灰字实时下滚，不混正文 */
+export type DevLineKind = "sys" | "req" | "stream" | "reason" | "ok" | "warn" | "err";
 export interface DevLine {
   /** 稳定 id：v-for 用它做 key；MAX_LINES splice 后不会误伤未变动的行 */
   id: number;

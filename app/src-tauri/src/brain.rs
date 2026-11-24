@@ -26,6 +26,10 @@ pub const LOCAL_PLACEHOLDER_KEY: &str = "sk-not-needed";
 // ---------- 内置免费池（free-pool）：免 Key · 免配置 · 自动降级 ----------
 /// 激活 Provider 的 model/id 为这个值、且没有填写地址时，走免费池逻辑（不读 base_url/api_key）。
 pub const FREE_POOL_MARKER: &str = "free-pool";
+/// 思考增量的流式哨兵前缀：推理模型（DeepSeek-R1 / GLM / Claude-thinking 等）返回的
+/// `delta.reasoning_content` 以前被整段丢弃，终端只看得到最终正文。现在用这个前缀
+/// 把思考塞进同一条流式通道，前端识别后单独渲染成「思考」灰字块，不混进正文/计划围栏。
+pub const REASON_MARK: &str = "\u{0}RSN\u{0}";
 /// 自动择优路由标记：前端开启「自动选择」时 active_provider_id 存这个值，
 /// 后端从已填 Key 的通道中自动选一条可用通道（当前取第一条有 Key 的，健康度评分与多模态切换后续接入）。
 pub const AUTO_PROVIDER_MARKER: &str = "auto";
@@ -2184,6 +2188,15 @@ fn consume_sse_line(
         return None;
     };
     let usage = usage_from_json(&v);
+    // 思考链优先单独外发（不进 out，避免把 reasoning 混进正文/代码块）：
+    // 主流推理模型用 `delta.reasoning_content`，部分网关用 `delta.reasoning`。
+    let reason = v["choices"][0]["delta"]["reasoning_content"]
+        .as_str()
+        .or_else(|| v["choices"][0]["delta"]["reasoning"].as_str())
+        .unwrap_or("");
+    if !reason.is_empty() {
+        on_delta(&format!("{REASON_MARK}{reason}"));
+    }
     let delta = v["choices"][0]["delta"]["content"]
         .as_str()
         .or_else(|| v["choices"][0]["message"]["content"].as_str())
@@ -6564,6 +6577,16 @@ where
                         continue;
                     };
                     let Some(delta) = choice.get("delta") else { continue };
+                    // 思考链：工具循环里同样实时外发（带哨兵前缀），前端单独渲染灰字块
+                    if let Some(r) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !r.is_empty() {
+                            on_delta(&format!("{REASON_MARK}{r}"), false);
+                        }
+                    }
                     if let Some(txt) = delta.get("content").and_then(|v| v.as_str()) {
                         if !txt.is_empty() {
                             content.push_str(txt);
@@ -7301,6 +7324,42 @@ mod tests {
         assert!(consume_sse_line("data: {bad json", &mut out, &mut push).is_none());
         drop(push); // 释放对 deltas 的可变借用，后面才能断言
         assert_eq!(deltas, vec!["hi".to_string()]);
+    }
+
+    /// 思考链必须单独外发（带哨兵前缀）、不能混进 out 正文，否则代码提取会被 reasoning 污染。
+    #[test]
+    fn sse_line_forwards_reasoning_with_mark() {
+        let mut out = String::new();
+        let mut deltas: Vec<String> = Vec::new();
+        let mut push = |d: &str| deltas.push(d.to_string());
+        consume_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"先想一下"}}]}"#,
+            &mut out,
+            &mut push,
+        );
+        // 同时带 content + reasoning 的块：正文进 out，思考带前缀单独出
+        consume_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"再验算","content":"答案"}}]}"#,
+            &mut out,
+            &mut push,
+        );
+        // 兼容网关的 reasoning 简写字段
+        consume_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning":"收尾"}}]}"#,
+            &mut out,
+            &mut push,
+        );
+        drop(push);
+        assert_eq!(out, "答案", "reasoning 不得混进正文");
+        assert_eq!(
+            deltas,
+            vec![
+                format!("{REASON_MARK}先想一下"),
+                format!("{REASON_MARK}再验算"),
+                "答案".to_string(),
+                format!("{REASON_MARK}收尾"),
+            ]
+        );
     }
 
     /// 非流式（网关忽略 stream 直接返回 JSON）也要取到 usage。
