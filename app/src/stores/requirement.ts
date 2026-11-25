@@ -786,7 +786,13 @@ const CREATE_BUILD_OBJECT_RE =
  * 真机对抗测试曾暴露：危险写盘指令被 P0 判 chat 直接不执行，写盘意图必须优先于 chat 兜底。
  */
 const WRITE_FILE_ACTION_RE =
-  /(保存到|保存为|写到|写入|写盘|落盘|生成文件|输出到|存为|导出为|导出到|写出)[^\n]{0,80}(文件|文档|代码|脚本|页面|报告|\.html?|\.md|\.txt|\.json|\.csv|\.docx?|\.pdf|\.cpp|\.py)/i;
+  /(保存到|保存为|写到|写入|写盘|落盘|生成文件|输出到|存为|导出为|导出到|写出)[^\n]{0,80}(文件|文档|代码|脚本|页面|报告|\.html?|\.md|\.txt|\.json|\.csv|\.docx?|\.pdf|\.cpp|\.py|\.dat|\.bin|\.tmp|\.exe|\.lnk)/i;
+/**
+ * 删除/清理具体文件：明确要删一个真实路径或文件，就是执行任务（走 delete_entry → 隔离区），
+ * 严禁判成 CHAT，也不应被当成「打开桌面/文件管理器」的 OS 桌面操作。
+ */
+const DELETE_FILE_ACTION_RE =
+  /(删除|移除|清理|删掉|清除)[^\n]{0,60}(文件|目录|文件夹|垃圾|缓存|\.dat|\.bin|\.tmp|\.log|\.bak|\.exe|\.lnk|\.html?|\.md|\.txt)/i;
 const MODIFY_PREFIX_RE =
   /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(再|继续|接着)?\s*(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改一下|改下)/i;
 const MODIFY_OBJECT_RE = /^(把|将).{0,40}(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为)/i;
@@ -871,6 +877,8 @@ export function classifyUserIntent(
   }
   // 写盘动作词：明确要求落盘就是执行任务，优先于 P0 的 chat 兜底，严禁判 CHAT。
   if (WRITE_FILE_ACTION_RE.test(t)) return "CREATE";
+  // 删除具体文件：执行任务（走 delete_entry → 隔离区），严禁判 CHAT。
+  if (DELETE_FILE_ACTION_RE.test(t)) return "CREATE";
   // 统一优先级表：P0 有把握时直接采用它的结论（两套规则从此同一口径）。
   // 副脑结果（若有）已在 classifyIntent 内并入动作裁决。
   const p0 = classifyIntent(t, brain);
@@ -1109,6 +1117,11 @@ function head(text: string, n = 300): string {
 export function classifyExecutionMode(text: string): ExecutionMode {
   const h = head(String(text || ""));
   if (!h.trim()) return "web";
+
+  // 删除具体文件应走 delete_entry 工具闭环（.wte-quarantine 隔离区 + 审计），
+  // 而不是被 A5 判成「打开桌面/文件管理器」的 OS 桌面操作——后者用 SendInput 模拟，
+  // 既不产生隔离区，又要 computer_use 审批，真机实测删个废文件也删不掉。
+  if (DELETE_FILE_ACTION_RE.test(h)) return "web";
 
   const hasDesktop = DESKTOP_KEYWORDS.some((re) => re.test(h));
   const hasCode = CODE_ONLY_KEYWORDS.some((re) => re.test(h));
