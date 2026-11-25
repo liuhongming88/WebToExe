@@ -30,6 +30,7 @@ import {
   type CapabilityGap,
 } from "../utils/capabilityGap";
 import { mcpMountForIntent } from "../utils/engineeringIntelligence";
+import { isModernWebTarget, judgeModernWeb } from "../utils/modernWeb";
 import { useTaskProfileStore } from "./taskProfile";
 import { resetDesktopGrant } from "../utils/desktopGrant";
 // A/B 双保险：命门写入守卫的红字警告 + 本轮变更清单（收尾打印）
@@ -100,6 +101,7 @@ import {
   handoffToHealer,
   isPlanSettled,
   isMetaTool,
+  downgradeUnverifiedDone,
   markStepDone,
   markStepFailed,
   planDiffToLog,
@@ -324,6 +326,14 @@ export interface ModelToolLoopResult {
 const defaultChat: ModelChatFn = (messages, tools, maxTokens) =>
   api.chatWithTools(messages, tools, maxTokens);
 
+/** 值转字符串（写盘回读校验用：兼容 string / 数字 / undefined） */
+function str(v: unknown): string {
+  return typeof v === "string" ? v : v == null ? "" : String(v);
+}
+
+/** 需要「写完立刻读回」的写盘类工具：自报成功不算数，内容必须能读出来。 */
+const WRITE_BACK_TOOLS = new Set(["write_text", "write_file", "apply_patch"]);
+
 function parseArgs(raw: string): Record<string, unknown> {
   if (!raw || !raw.trim()) return {};
   try {
@@ -363,11 +373,15 @@ function createPlanTracker(taskSpecId: string | null, initial: Plan | null) {
     get history() {
       return history;
     },
-    /** 从模型文本回复里抽取计划；无实质变化返回 false */
-    ingest(replyText: string, turn: number): boolean {
+    /** 从模型文本回复里抽取计划；无实质变化返回 false
+     *  allowSelfDone=false（本轮带工具调用时）：模型自报的 done 一律降级为 doing，
+     *  必须由平台硬校验推进——防止「只展开 schema / 只读一个文件」就宣布整步完成。 */
+    ingest(replyText: string, turn: number, opts?: { allowSelfDone?: boolean }): boolean {
       const parsed = extractPlanFromText(replyText, taskSpecId);
       if (!parsed) return false;
-      const next = bumpVersion(current, parsed);
+      // 完成权收归平台：带工具调用的回合，自报 done 只是「申请完成」，未经硬校验不落地。
+      const accepted = opts?.allowSelfDone === false ? downgradeUnverifiedDone(current, parsed) : parsed;
+      const next = bumpVersion(current, accepted);
       const diff = diffPlans(current, next);
       // 需求完成级：仅改 acceptance / goal / deliverable / path / constraints 也算「计划实质更新」。
       // 否则模型只改验收 met（steps 不变）时 planUpdated=false，会被误判成 final，
@@ -660,6 +674,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let turnToolOk = false;
   /** 本轮成功的业务工具名（finish 不计）——步骤完成白名单校验的客观证据 */
   let turnOkTools: string[] = [];
+  /** L6 反思铁律：跨轮跟踪「同工具同参数」连续执行次数，第 3 次直接拦截 */
+  let lastCallKey = "";
+  let sameCallStreak = 0;
   /** 本轮是否拿到真实构建成功（compile/build 且 data.ok === true） */
   let turnBuildOk = false;
   /** 当前 doing 步「工具成功但不满足完成标准」的连续次数（超上限判 failed 中断） */
@@ -745,7 +762,16 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         messages,
       });
     }
-    const planUpdated = tracker.ingest(r.content ?? "", turn);
+    // 完成权收归平台：本轮若调了 finish 以外的工具，模型自报 done 只算「申请完成」，
+    // 必须过硬校验（证据见 okTools）；仅有 finish 的纯收口轮保持原有语义。
+    const businessCalls = (r.tool_calls ?? []).filter((c) => {
+      // 兼容两种结构：OpenAI 嵌套 {function:{name}} 与平台扁平 {name}
+      const raw = c as { function?: { name?: string }; name?: string };
+      return (raw.function?.name ?? raw.name ?? "") !== "finish";
+    });
+    const planUpdated = tracker.ingest(r.content ?? "", turn, {
+      allowSelfDone: businessCalls.length === 0,
+    });
     try {
       opts.onPlan?.(tracker.current);
     } catch {
@@ -942,8 +968,29 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       const argText = rescueArguments(c.arguments ?? "", c.name);
       const call: ToolCall = { name: c.name, args: parseArgs(argText) };
       const skipReason = preferred.skipped.get(c.id);
+      // L6 反思铁律：同工具 + 同参数连续第 3 次直接拦截，逼模型换路径（换工具 / 换参数 / 换思路）。
+      const callKey = `${c.name}|${argText}`;
+      if (callKey === lastCallKey) sameCallStreak += 1;
+      else {
+        lastCallKey = callKey;
+        sameCallStreak = 1;
+      }
       let result: ToolResult;
-      if (skipReason) {
+      // finish 是收口工具，合法重复（每次带新证据）；只拦业务工具的原地打转。
+      if (sameCallStreak >= 3 && c.name !== "finish") {
+        result = {
+          ok: false,
+          tool: c.name,
+          error: {
+            code: "REPEATED_CALL",
+            message:
+              `「${c.name}」以完全相同的参数已连续执行 ${sameCallStreak} 次，本次被平台拦截。` +
+              "反思铁律：重复同一条命令不是努力。请说清这几次为什么没成功（缺库/路径/参数/逻辑），" +
+              "然后换一种做法——换参数、换工具或先把问题拆小，再执行。",
+          },
+          elapsedMs: 0,
+        };
+      } else if (skipReason) {
         result = {
           ok: false,
           tool: c.name,
@@ -974,6 +1021,62 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         result = await executeTool(call, { ...toolCtx, requirement: opts.user });
         // open_project 可能在本轮切换项目根：回写给 opts，后续轮次继续用新根
         if (toolCtx.root && toolCtx.root !== opts.root) opts.root = toolCtx.root;
+        // L6 写盘回读：工具自报成功不等于真落盘，立刻读回核对（空文件 / 读不到一律判失败）。
+        if (result.ok && WRITE_BACK_TOOLS.has(c.name)) {
+          const targetPath = str(
+            (call.args as { path?: unknown }).path ??
+              (result.data as { path?: unknown; entryPath?: unknown } | undefined)?.path ??
+              (result.data as { entryPath?: unknown } | undefined)?.entryPath,
+          );
+          if (targetPath) {
+            const back = await executeTool(
+              { name: "read_file", args: { path: targetPath } },
+              { ...toolCtx, requirement: opts.user },
+            );
+            const body = back.ok
+              ? str(
+                  (back.data as { content?: unknown; code?: unknown; text?: unknown } | undefined)?.content ??
+                    (back.data as { code?: unknown } | undefined)?.code ??
+                    (back.data as { text?: unknown } | undefined)?.text,
+                )
+              : "";
+            // 只有「读得到但内容为空」才判假成功；读失败（路径不在白名单 / 测试环境无盘）
+            // 不误杀写盘本身，只留痕，避免把正常落盘判死。
+            if (back.ok && !body.trim()) {
+              result = {
+                ok: false,
+                tool: c.name,
+                error: {
+                  code: "EXEC_FAILED",
+                  message:
+                    `写盘后回读校验失败：${targetPath} ${back.ok ? "内容为空" : "读不回来"}。` +
+                    "工具自报成功不算完成——请确认路径与完整内容后重写，并在写完后再读一次确认。",
+                },
+                elapsedMs: 0,
+              };
+            } else if (isModernWebTarget(targetPath)) {
+              // MWG 门禁（层 2）：网页产物落盘即扫，违反现代 Web 规范直接打回。
+              const verdict = judgeModernWeb(targetPath, body);
+              if (!verdict.ok) {
+                result = {
+                  ok: false,
+                  tool: c.name,
+                  error: { code: verdict.code as "REJECTED_BY_MODERN_WEB_RULES", message: verdict.message ?? "" },
+                  elapsedMs: 0,
+                };
+                try {
+                  useLogStore().push(
+                    "ORCHESTRATOR",
+                    `🛑 MWG 门禁打回：${targetPath} 有 ${verdict.violations.length} 处违规，清单已交给 @Healer`,
+                    "warn",
+                  );
+                } catch {
+                  /* 单测 / 非 Pinia 环境忽略 */
+                }
+              }
+            }
+          }
+        }
       }
       steps.push({ turn, call, result });
       // V8.0 收尾：追踪写入 / 编译标志，供 final 分支决定是否自动推进构建。

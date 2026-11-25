@@ -399,6 +399,83 @@ export async function loadUiMount(
   return { block: "", log: [`UI 技能包 ${UI_SKILL} 未安装，跳过自动挂载（不阻断任务）`] };
 }
 
+// ---------- 现代 Web 规范（MWG）：网页类任务默认自动挂载 ----------
+//
+// 目的：把 MWG（Modern Web Guidance）变成 @Coder 的强制前端心智——
+// 无障碍焦点管理、原生 <dialog>、prefers-reduced-motion、flex/grid 布局、
+// 可点元素必须是 button/a、零外链单文件。
+// 技能文件：skills/modern-web-expert.md（存在则挂全文节选；不存在则用内置蒸馏，行为不降级）。
+
+export const MODERN_WEB_SKILL = "modern-web-expert";
+
+const MODERN_WEB_RE =
+  /(大屏|看板|仪表盘|驾驶舱|数据可视化|信息图|落地页|着陆页|官网|门户|首页|网页|页面|h5|html|前端|界面|表单|弹窗|模态|交互|dashboard|landing\s*page|web\s*ui)/i;
+
+/** 是否该自动挂 MWG（纯函数，单测直接喂参数） */
+export function shouldMountModernWeb(ctx: { language?: string; requirement?: string }): boolean {
+  const text = (ctx.requirement ?? "").trim();
+  const tags = parseLeadingTags(text).map((t) => t.toLowerCase());
+  if (tags.some((t) => t === "mwg" || t === MODERN_WEB_SKILL)) return true;
+  if (isUiLanguage(ctx.language)) return true;
+  return !!text && MODERN_WEB_RE.test(text);
+}
+
+const MWG_BUDGET = 1400;
+
+/** 内置蒸馏（技能文件缺失时的托底，与 skills/modern-web-expert.md 同口径） */
+export function composeModernWebBlock(input: { skill?: string; budget?: number }): {
+  block: string;
+  log: string[];
+} {
+  const head = "【现代 Web 规范 · MWG（强制）】以下不是建议，是交付门禁；违反任一条会被平台打回。";
+  const body = [
+    "1. 可点击只用 <button> / <a href>；禁止 <div onclick> / <span onclick> / 内联 on* 属性，事件统一 addEventListener（可用委托 + closest()）。键盘 Tab 能到、Enter/Space 能触发、focus-visible 可见。",
+    "2. 弹窗/抽屉/遮罩一律用原生 <dialog> + showModal()：自带焦点陷阱、Esc 关闭、背景隔离；关闭后焦点必须回到触发元素；遮罩用 ::backdrop。禁止手写 class=modal 遮罩。",
+    "3. 所有 animation / transition 必须尊重 prefers-reduced-motion：放进 @media (prefers-reduced-motion: no-preference)，或在 reduce 分支里置 0；无限循环动画必须可关；数字滚动给静止终值。",
+    "4. 布局只用 flex / grid + gap / minmax；禁止 float、table 布局、绝对定位拼版；过渡只动 transform / opacity，不动 width/height/top/left。",
+    "5. 间距字阶用 rem / clamp()；颜色用 oklch()/light-dark()/color-scheme 并保证对比度 ≥ 4.5:1；圆角阴影描边走 CSS 变量令牌。",
+    "6. 结构：<!DOCTYPE html>、lang、viewport meta、<title> 齐全；一个 h1 且层级不跳；语义标签优先；装饰图形 aria-hidden。",
+    "7. 表单：每个输入配 label（或包裹式），给 type 与 autocomplete，错误用 aria-live=\"polite\" 播报。",
+    "8. 产物必须单文件离线：零外链（CDN/字体/图床全禁）；图片给 loading=\"lazy\" + aspect-ratio；列表超 200 行要分页或虚拟化。",
+    "9. 四态齐全（loading / empty / error / success），每态真实文案；不许只做成功态。",
+  ].join("\n");
+  let block = `${head}\n${body}`;
+  const log = [`MWG（${input.skill ?? MODERN_WEB_SKILL}）已挂载为 @Coder 前端心智（${block.length} 字）`];
+  const budget = input.budget ?? MWG_BUDGET;
+  if (block.length > budget) {
+    block = block.slice(0, budget) + "\n…（完整规范见 skills/modern-web-expert.md）";
+    log.push(`MWG 超出预算 ${budget} 字，已截断保留核心规则`);
+  }
+  return { block, log };
+}
+
+/** 读盘出口：网页任务 → 优先挂 skills/modern-web-expert.md 正文，读不到用内置蒸馏。 */
+export async function loadModernWebMount(
+  raw: string,
+  opts?: { language?: string; budget?: number },
+  deps: {
+    readSkill: (id: string) => Promise<string>;
+  } = { readSkill: (id) => api.readSkill(id) },
+): Promise<{ block: string; log: string[] }> {
+  if (!shouldMountModernWeb({ language: opts?.language, requirement: raw })) return { block: "", log: [] };
+  try {
+    const entry = await deps.readSkill(MODERN_WEB_SKILL);
+    if (entry.trim()) {
+      const budget = opts?.budget ?? MWG_BUDGET;
+      const clipped = entry.length > budget ? `${entry.slice(0, budget)}\n…（已截断）` : entry;
+      return {
+        block: `【现代 Web 规范 · MWG（强制门禁，来源 skills/${MODERN_WEB_SKILL}.md）】\n${clipped}`,
+        log: [`已挂载 ${MODERN_WEB_SKILL}.md 作为 @Coder 前端心智（${entry.length} 字）`],
+      };
+    }
+  } catch {
+    // 技能文件没装：用内置蒸馏托底，不阻断
+  }
+  const fallback = composeModernWebBlock({ budget: opts?.budget });
+  fallback.log.push(`skills/${MODERN_WEB_SKILL}.md 未安装，已使用内置 MWG 铁律托底`);
+  return fallback;
+}
+
 // ---------- 点名已安装技能（@任意已装技能）：全文本标签识别 ----------
 //
 // V8.5.1：用户不需要把 @ 写在开头。凡是输入里出现 @<已安装技能名>（含句中、多个），

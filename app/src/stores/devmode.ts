@@ -50,7 +50,7 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
-import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
 import { triageBuildError, triageRepairInstruction } from "../utils/buildErrorTriage";
@@ -2250,13 +2250,17 @@ export const useDevmodeStore = defineStore("devmode", {
         // 强制「先审阅需求、再出图、再 1:1 实现、最后渲染比对」，从源头压掉塑料感。
         const uiMount = await loadUiMount(req, { language: skills.language });
         for (const line of uiMount.log) this.log("sys", `[SKILL] ${line}`);
+        // MWG（现代 Web 规范）：网页 / 大屏类任务默认挂给 @Coder，强制现代写法（无障碍焦点、原生 dialog、
+        // prefers-reduced-motion、flex/grid、button/a 可点、零外链单文件）。
+        const mwgMount = await loadModernWebMount(req, { language: skills.language });
+        for (const line of mwgMount.log) this.log("sys", `[MWG] ${line}`);
         // 点名 / 自动命中的第三方技能（@ 可在句中；skillRoute.json 兜底不走 @ 的情况）
         const knownSkills = skills.list.map((s) => s.name);
         const tagged = await loadTaggedSkillBlock(req, knownSkills);
         for (const line of tagged.log) this.log("sys", `[SKILL] ${line}`);
         const routedMount = await loadRoutedSkillBlock(req, knownSkills);
         for (const line of routedMount.log) this.log("sys", `[SKILL] ${line}`);
-        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
+        let prompt = `${mount.block ? `${mount.block}\n\n` : ""}${uiMount.block ? `${uiMount.block}\n\n` : ""}${mwgMount.block ? `${mwgMount.block}\n\n` : ""}${tagged.block ? `${tagged.block}\n\n` : ""}${routedMount.block ? `${routedMount.block}\n\n` : ""}${CONSTRAINT}\n${MODEL_FALLBACK_RULE}${degradeRule}\n${requirement.promptBlock}${engineeringBlock}${designBlock}${memCtx}${historyCtx}${localCtx}${repoCtx}${scoutBlock}\n\n【需求】${req}${extraContext ? `\n\n${extraContext}` : ""}`;
         // L7 缺口 #4 · Eval 回流：同一考卷下 evolved 明显更优时，才把强化约束前置。
         // 没有证据 / evolved 更差 → 保持历史行为（绝不凭感觉改 Prompt）。
         const evalBias = evalScheduleBias();

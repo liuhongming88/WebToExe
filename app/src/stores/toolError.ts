@@ -34,7 +34,14 @@ export type ToolErrorCode =
    * V9.0 P0 意图死锁：当前需求是删除文件/目录，却调用 write_file / write_text /
    * apply_patch / move_file 等写盘或搬移类工具——一律拒绝，只放行 delete_entry。
    */
-  | "DELETE_INTENT_FORBID_WRITE";
+  | "DELETE_INTENT_FORBID_WRITE"
+  /**
+   * V9.0 L6 反思铁律：同一工具 + 同一参数已连续执行两次仍无变化，第三次直接拦截。
+   * 反思必须产出新动作，禁止用「重复同一条命令」冒充努力。
+   */
+  | "REPEATED_CALL"
+  /** V9.0 MWG 门禁：产物违反现代 Web 规范（如 div onclick 无键盘支持、手写模态代替 <dialog>） */
+  | "REJECTED_BY_MODERN_WEB_RULES";
 
 /** 结构化错误的上下文：给模型「修哪儿、怎么修」的最小必要信息 */
 export interface ToolErrorContext {

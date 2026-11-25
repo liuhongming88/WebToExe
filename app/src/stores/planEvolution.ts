@@ -355,6 +355,30 @@ export function planToSummary(plan: Plan): string {
   return plan.steps.map((s) => `${s.id}:${s.status}`).join(" ");
 }
 
+/**
+ * 完成权收归平台（L6 铁律）：模型可以在 ```plan 里自报 done，但那只是「申请完成」。
+ * 这里把「上一版没 done、这一版自报 done」的步降级回 doing 并标注待硬校验；
+ * 真正落地必须经 stepCompletionSatisfied + markStepDone 的平台硬校验。
+ * 真机教训：09:17 只 展开 schema 就自报 s2 done，进度全虚。
+ */
+export function downgradeUnverifiedDone(prev: Plan | null, next: Plan): Plan {
+  if (!prev) return next;
+  const prevDone = new Set(prev.steps.filter((s) => s.status === "done").map((s) => s.id));
+  const steps = next.steps.map((s) => {
+    if (s.status !== "done" || prevDone.has(s.id)) return s;
+    return {
+      ...s,
+      status: "doing" as PlanStatus,
+      note: `${s.note ?? ""}${s.note ? " · " : ""}自报完成待平台硬校验`,
+    };
+  });
+  if (!steps.some((s) => s.status === "doing")) {
+    const target = steps.find((s) => s.status === "pending") ?? steps.find((s) => s.status !== "done");
+    if (target) target.status = "doing";
+  }
+  return { ...next, steps };
+}
+
 /** 判断当前计划是否全部成功收口；blocked/failed 仍需显式处理，不能视为完成。 */
 export function isPlanSettled(plan: Plan): boolean {
   return plan.steps.every((s) => s.status === "done" || s.status === "skipped");

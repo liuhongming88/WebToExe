@@ -135,6 +135,11 @@ export function buildTaskSpec(goal: string, facts: TaskSpecFacts): TaskSpec {
       "无 http(s):// 外链资源",
       "内联 <script> 通过语法检查",
       "浏览器打开无脚本语法错误，核心交互可用",
+      // MWG（现代 Web 规范）门禁：违反任一条，产物被平台打回 REJECTED_BY_MODERN_WEB_RULES
+      "可点击元素是 <button> / <a href>，无 <div onclick>、无内联 on* 属性，键盘可操作",
+      "弹窗/遮罩使用原生 <dialog>（showModal），Esc 可关闭且焦点回到触发元素",
+      "动画/过渡尊重 prefers-reduced-motion，无限循环动画可关闭",
+      "布局只用 flex/grid，无 float 或 table 布局；过渡只作用于 transform/opacity",
     );
   } else {
     must.push(

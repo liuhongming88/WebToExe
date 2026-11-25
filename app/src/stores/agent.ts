@@ -59,7 +59,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
@@ -251,6 +251,15 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withUi = uiMount.block
     ? withMount.replace("\n【用户需求】", `\n${uiMount.block}\n\n【用户需求】`)
     : withMount;
+  // MWG：网页/大屏类任务把现代 Web 规范挂给编码角色（焦点管理、原生 dialog、reduced-motion、flex/grid、button 可点）。
+  const mwgMount = await loadModernWebMount(requirement, { language: useSkillsStore().language });
+  const withMwg = mwgMount.block
+    ? withUi.replace("\n【用户需求】", `\n${mwgMount.block}\n\n【用户需求】`)
+    : withUi;
+  if (mwgMount.log.length) {
+    const ilog = useLogStore();
+    for (const line of mwgMount.log) ilog.push("SKILL", line);
+  }
   if (uiMount.log.length) {
     const ilog = useLogStore();
     for (const line of uiMount.log) ilog.push("SKILL", line);
@@ -259,8 +268,8 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const knownSkills = useSkillsStore().list.map((s) => s.name);
   const tagged = await loadTaggedSkillBlock(requirement, knownSkills);
   const withTagged = tagged.block
-    ? withUi.replace("\n【用户需求】", `\n${tagged.block}\n\n【用户需求】`)
-    : withUi;
+    ? withMwg.replace("\n【用户需求】", `\n${tagged.block}\n\n【用户需求】`)
+    : withMwg;
   if (tagged.log.length) {
     const ilog = useLogStore();
     for (const line of tagged.log) ilog.push("SKILL", line);
