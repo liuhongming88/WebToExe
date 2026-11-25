@@ -276,7 +276,7 @@ function classifyIntentRules(text: string): IntentClassifyResult {
   // 带「吗/呢/啊/吧/么」疑问语气 + 无构建对象 + 句首不是构建动词 + 不含疑问词（什么/怎么/为何/哪个/啥/如何/为什么/有没有）
   // → 一律 chat，绝不进 create。
   // 注意：「C++ 是什么」「有没有免费的模型」含疑问词，仍走 question/lookup，不被 ②.5 抢走。
-  const QUEST_TONE_RE = /[吗呢吧么]\s*[？?]?\s*$/;
+  const QUEST_TONE_RE = /[吗呢吧么不]\s*[？?]?\s*$/;
   const QUESTION_WORD_RE = /(什么|怎么|为何|哪个|啥|如何|为什么|有没有)/;
   const hasCreateObject =
     /(程序|软件|工具|游戏|脚本|页面|网站|应用|项目|exe|代码|功能|模块|界面|窗口|接口|api|大屏|看板|组件|插件|系统|计算器|编辑器|播放器|浏览器|管理器|查看器|贪吃蛇|俄罗斯方块|扫雷|2048|迷宫|闹钟|倒计时)/i.test(t);
@@ -315,6 +315,23 @@ function classifyIntentRules(text: string): IntentClassifyResult {
       needsClarify: false,
       clarifyHint: "已收到：这次不做。要改做别的，直接说新目标即可。",
       exclusions: [...exclusions, "否定指令"],
+    };
+  }
+
+  // ②.8 复述确认句（你是说 / 你的意思是 / 也就是说 / 换言之）：
+  // 用户在确认或澄清上一轮说法，不是下执行指令。即使句中带「优化/修改/写/编译」等
+  // 动作词，也只是复述对方原话，绝不能被当成 build/modify/create 进开发流水线。
+  // 真机教训：问「你是说你不能根据你的代码编译副本进行自我优化？」里的「优化」曾
+  // 被 MODIFY_VERBS 命中，判成 modify 后展开 evolve 工具空转 17 轮、烧 14.9 万 token。
+  const RESTATE_CONFIRM_RE = /^(你是说|你的意思是|也就是说|换言之|换句话说|那就是说|所以你是说|就是说)/;
+  if (RESTATE_CONFIRM_RE.test(t)) {
+    signals.push("复述确认");
+    return {
+      action: "chat",
+      confidence: 88,
+      signals,
+      needsClarify: false,
+      exclusions: [...exclusions, "复述确认句"],
     };
   }
 

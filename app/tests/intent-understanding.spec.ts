@@ -96,3 +96,17 @@ describe("功能域锁定：主脑生成不跑偏（看板不再写成打地鼠�
     expect(b).toContain("data");
   });
 });
+
+describe("追问/确认句与疑问语气：不被动作词误判进开发流水线", () => {
+  it("「你是说你不能根据你的代码编译副本进行自我优化？」判 CHAT（含『优化』也不能进 modify）", () => {
+    expect(classifyUserIntent("你是说你不能根据你的代码编译副本进行自我优化？")).toBe("CHAT");
+  });
+
+  it("「你现在自己能进行L6进化不？」判 CHAT（『能…不？』疑问语气）", () => {
+    expect(classifyUserIntent("你现在自己能进行L6进化不？")).toBe("CHAT");
+  });
+
+  it("复述确认句不误伤真实修改指令「帮我优化这个项目的代码」", () => {
+    expect(classifyUserIntent("帮我优化这个项目的代码")).toBe("MODIFY");
+  });
+});
