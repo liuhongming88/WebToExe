@@ -41,6 +41,8 @@ export interface CapCheck {
 export interface RequirementSpec {
   goal: string;
   language: CodeLanguage;
+  /** WHAT 功能域（data/tool/game/vision/network/audio/""）：主脑生成必须按域锁定，禁止跑偏成其它类型程序 */
+  domain: IntentDomain;
   deliverable: string;
   gui: boolean;
   deps: string[];
@@ -2079,12 +2081,28 @@ export function checkIntentFit(
 }
 
 /** 生成给 AI 的环境契约：替代过去「一刀切」的重型依赖拦截 */
+/** 功能域锁定块：主脑生成必须按域实现，禁止跑偏成其它类型程序（真机教训：数据看板被写成打地鼠）。 */
+export function domainLockBlock(domain: string): string {
+  const lock: Record<string, string> = {
+    data: "数据处理/可视化：必须生成数据看板/大屏（图表+表格+指标+数据流），严禁生成游戏、计算器、记事本等无关程序。",
+    game: "游戏：必须生成可玩的小游戏（交互逻辑+分数/状态+胜负判定），严禁生成数据报表、看板、工具等无关程序。",
+    tool: "实用工具：必须生成用户点名的工具（计算器/转换器/生成器等），严禁生成游戏、大屏等无关程序。",
+    vision: "图像/视觉：必须围绕图像识别/处理实现，严禁生成无关程序。",
+    network: "网络/爬虫：必须围绕网络请求/抓取实现，严禁生成无关程序。",
+    audio: "音频/语音：必须围绕音频处理实现，严禁生成无关程序。",
+  };
+  return lock[domain] ? `\n\n【功能域锁定】${lock[domain]}` : "";
+}
+
 export function buildPromptBlock(spec: RequirementSpec): string {
   const lines = [
     "【需求理解 · 环境契约（平台已完成能力探测，必须严格遵守）】",
     `目标：${goalSummary(spec.goal)}`,
     `交付形态：${spec.deliverable}`,
   ];
+  if (spec.domain) {
+    lines.push(`功能域：${spec.domain}——必须按该域实现，严禁跑偏成其它类型的程序。`);
+  }
   const avail = spec.checks.filter((c) => c.state === "available");
   const degraded = spec.checks.filter((c) => c.state === "degradable");
   const blocked = spec.checks.filter((c) => c.state === "blocked");
@@ -2486,6 +2504,7 @@ export const useRequirementStore = defineStore("requirement", {
       this.spec = {
         goal: clean,
         language,
+        domain: decision.domain || domainFromText(clean),
         deliverable: deliverableOf(language, gui, skills.current),
         gui,
         deps,

@@ -11,7 +11,7 @@ import { isDashboardRequirement } from "./reqLastText";
 import { useBuildStore, NO_SOURCE_TOAST_TEXT } from "./build";
 import { usePreviewStore } from "./preview";
 import { useProjectStore } from "./project";
-import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
+import { classifyExecutionMode, classifyUserIntent, decomposeRequirement, domainLockBlock, isAnalyzeIntent, isPureChatTurn, MODEL_FALLBACK_RULE, useRequirementStore } from "./requirement";
 import { initialPlan } from "./planEvolution";
 import { useMemoryStore } from "./memory";
 // 情境参谋的结论（由主脑传入）：路线 / 必须守住的边界 / 是否该先澄清
@@ -1633,10 +1633,13 @@ export const useDevmodeStore = defineStore("devmode", {
         // 换项目自动隔离，避免把 A 项目的约定套到 B 项目上。
         const projectMem = useMemoryStore().projectPromptBlock(root);
         if (projectMem) this.log("sys", "[MEMORY] 已注入本项目记忆（技术栈 / 入口 / 上次成果）");
+        // 功能域锁定：data/tool/game 等判出来后必须钉进主脑 prompt，禁止生成跑偏（看板写成打地鼠的教训）
+        const domainLock = requirement.spec?.domain ? domainLockBlock(requirement.spec.domain) : "";
         const user = [
           "【用户原始需求】",
           req,
           failureBlock ? `\n${failureBlock}` : "",
+          domainLock,
           "",
           // 需求完成级（从执行者→策划者）：进入需求即明示策划者定位，先答「怎么完成」再执行
           "【角色 · 策划者】你不是执行者，是策划者：先思考这个需求怎么完成（目标 / 交付物 / 验收标准 / 完成路径），再动手执行；禁止拿到需求直接写码。首轮请在 ```plan 里输出完整「需求完成方案」（goal / deliverable / acceptance / path），缺项会被打回。",

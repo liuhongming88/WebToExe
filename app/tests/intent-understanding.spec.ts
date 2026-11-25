@@ -2,7 +2,7 @@
 // 副脑输出 action（用户要我执行什么动作），前端直采，不再只靠正则猜词。
 import { describe, expect, it } from "vitest";
 import { classifyIntent } from "../src/utils/intentClassifier";
-import { classifyUserIntent } from "../src/stores/requirement";
+import { classifyUserIntent, buildPromptBlock, domainLockBlock, type RequirementSpec } from "../src/stores/requirement";
 
 describe("副脑 action 直采：真正听懂「做什么动作」", () => {
   it("副脑判 analyze 能覆盖正则的 create（分析不被当成写代码）", () => {
@@ -65,5 +65,34 @@ describe("用户真实例子回归", () => {
   it("无副脑时「分析我们平台项目」正则兜底也判 ANALYZE", () => {
     const intent = classifyUserIntent("分析我们平台项目", null);
     expect(intent).toBe("ANALYZE");
+  });
+});
+
+describe("功能域锁定：主脑生成不跑偏（看板不再写成打地鼠）", () => {
+  it("domainLockBlock(data) 锁定数据大屏，严禁游戏", () => {
+    const b = domainLockBlock("data");
+    expect(b).toContain("数据");
+    expect(b).toContain("严禁生成游戏");
+  });
+
+  it("domainLockBlock(空) 返回空串", () => {
+    expect(domainLockBlock("")).toBe("");
+  });
+
+  it("buildPromptBlock 把功能域写进主脑 prompt", () => {
+    const spec = {
+      goal: "写个数据看板",
+      language: "html",
+      domain: "data",
+      deliverable: "web",
+      gui: false,
+      deps: [],
+      checks: [],
+      notes: [],
+      feasibility: "available",
+    } as unknown as RequirementSpec;
+    const b = buildPromptBlock(spec);
+    expect(b).toContain("功能域");
+    expect(b).toContain("data");
   });
 });
