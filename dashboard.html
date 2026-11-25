@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebToExe 工作台 · 架构数据大屏</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#151b23; --panel-2:#1b232d; --line:#263140;
+    --fg:#e6edf3; --fg-dim:#8b97a6; --fg-mute:#5c6875;
+    --accent:#2dd4bf; --accent-2:#38bdf8; --warn:#f5a524; --danger:#f2555a; --ok:#3fb950;
+    --r:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:var(--bg);color:var(--fg);
+    font-family:"Segoe UI","Microsoft YaHei",-apple-system,system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;}
+  body{padding:28px clamp(16px,3vw,44px) 56px;}
+  .mono{font-family:"Cascadia Mono",Consolas,ui-monospace,monospace;font-variant-numeric:tabular-nums}
+
+  header{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-end;
+    justify-content:space-between;border-bottom:1px solid var(--line);
+    padding-bottom:20px;margin-bottom:24px}
+  .brand{display:flex;gap:14px;align-items:center}
+  .logo{width:44px;height:44px;border-radius:12px;flex:0 0 auto;
+    background:linear-gradient(140deg,var(--accent),var(--accent-2));
+    display:grid;place-items:center;box-shadow:0 8px 24px -10px rgba(45,212,191,.7)}
+  .logo svg{width:24px;height:24px;stroke:#08131a;stroke-width:2;fill:none;
+    stroke-linecap:round;stroke-linejoin:round}
+  h1{font-size:clamp(20px,2.4vw,27px);font-weight:650;letter-spacing:-.02em}
+  .sub{color:var(--fg-dim);font-size:13px;margin-top:4px}
+  .stamp{text-align:right;font-size:12px;color:var(--fg-mute);line-height:1.7}
+  .stamp b{color:var(--accent);font-weight:600}
+
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));
+    gap:14px;margin-bottom:22px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
+    padding:18px 18px 16px;position:relative;overflow:hidden;
+    transition:transform .18s ease,border-color .18s ease}
+  .kpi:hover{transform:translateY(-2px);border-color:#37485c}
+  .kpi::after{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+    background:linear-gradient(90deg,var(--accent),transparent);opacity:.85}
+  .kpi .lbl{font-size:12px;color:var(--fg-dim);letter-spacing:.02em}
+  .kpi .val{font-size:clamp(24px,2.6vw,31px);font-weight:680;margin:8px 0 4px;
+    letter-spacing:-.02em}
+  .kpi .note{font-size:11.5px;color:var(--fg-mute)}
+
+  .grid{display:grid;gap:16px;grid-template-columns:repeat(12,1fr)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
+    padding:18px 20px 20px;transition:border-color .18s ease}
+  .card:hover{border-color:#37485c}
+  .card h2{font-size:13.5px;font-weight:600;color:var(--fg);
+    display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .card h2 span{font-size:11px;font-weight:400;color:var(--fg-mute)}
+  .c12{grid-column:span 12}.c8{grid-column:span 8}.c7{grid-column:span 7}
+  .c6{grid-column:span 6}.c5{grid-column:span 5}.c4{grid-column:span 4}
+
+  svg{display:block;width:100%;height:auto;overflow:visible}
+  .bar{transition:opacity .15s ease}
+  .bar:hover{opacity:.78}
+  .gl{stroke:#2b3745;stroke-width:1}
+  .axis{fill:var(--fg-mute);font-size:10.5px}
+  .vlab{fill:var(--fg);font-size:11px;font-weight:600}
+
+  .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px;font-size:11.5px;
+    color:var(--fg-dim)}
+  .legend i{width:9px;height:9px;border-radius:3px;display:inline-block;margin-right:5px}
+
+  table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:6px}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #1f2933;vertical-align:top}
+  th{color:var(--fg-mute);font-weight:500;font-size:11px;letter-spacing:.04em;
+    text-transform:uppercase}
+  td.risk{white-space:nowrap}
+  .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;
+    font-weight:600;border:1px solid transparent}
+  .tag.h{color:#ffb4b6;background:rgba(242,85,90,.13);border-color:rgba(242,85,90,.38)}
+  .tag.m{color:#ffd79a;background:rgba(245,165,36,.12);border-color:rgba(245,165,36,.35)}
+  .tag.l{color:#9be3b0;background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.32)}
+
+  .stack{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+  .layer{border:1px solid var(--line);border-radius:11px;padding:11px 14px;
+    background:var(--panel-2);display:flex;gap:12px;align-items:center;
+    transition:border-color .18s ease,transform .18s ease}
+  .layer:hover{border-color:#3d5166;transform:translateX(2px)}
+  .layer .idx{font-size:11px;font-weight:700;color:#08131a;background:var(--accent);
+    min-width:22px;height:22px;border-radius:7px;display:grid;place-items:center}
+  .layer .t{font-size:12.5px;font-weight:600}
+  .layer .d{font-size:11.5px;color:var(--fg-dim);margin-top:2px;line-height:1.55}
+  .arrow{align-self:center;color:var(--fg-mute);font-size:12px;padding-left:26px}
+
+  footer{margin-top:30px;padding-top:16px;border-top:1px solid var(--line);
+    color:var(--fg-mute);font-size:11.5px;line-height:1.9}
+  footer code{color:var(--fg-dim)}
+
+  @media (max-width:900px){.c8,.c7,.c6,.c5,.c4{grid-column:span 12}}
+  @media (max-width:520px){
+    body{padding:18px 14px 40px}
+    .stamp{text-align:left}
+    .kpi .val{font-size:24px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 17V7l8 10 8-10v10"/></svg>
+    </div>
+    <div>
+      <h1>WebToExe 工业级多智能体工作台</h1>
+      <div class="sub">架构数据大屏 · 确定性扫描结果汇总（离线单文件，无外部依赖）</div>
+    </div>
+  </div>
+  <div class="stamp">
+    版本线 <b>v8.0.0</b><br>
+    扫描根 <code class="mono">D:\WebToExe 工业级多智能体工作台</code><br>
+    生成方式 确定性扫描 + 核心文件实读
+  </div>
+</header>
+
+<section class="kpis" id="kpis"></section>
+
+<section class="grid">
+  <div class="card c8">
+    <h2>质量门禁通过量 <span>既有验收记录 · 单位：通过用例数</span></h2>
+    <svg id="chartTests" viewBox="0 0 620 240" role="img" aria-label="测试通过数量柱状图"></svg>
+    <div class="legend" id="legendTests"></div>
+  </div>
+
+  <div class="card c4">
+    <h2>扫描覆盖构成 <span>文件类型</span></h2>
+    <svg id="chartCover" viewBox="0 0 260 240" role="img" aria-label="扫描覆盖构成环形图"></svg>
+    <div class="legend" id="legendCover"></div>
+  </div>
+
+  <div class="card c7">
+    <h2>长期记忆笔记增长 <span>.workbuddy/memory · 单日字节数</span></h2>
+    <svg id="chartMemory" viewBox="0 0 640 250" role="img" aria-label="长期记忆笔记每日字节量折线图"></svg>
+  </div>
+
+  <div class="card c5">
+    <h2>QA 自动化脚本 <span>.workbuddy/qa · 13 个脚本字节数</span></h2>
+    <svg id="chartQa" viewBox="0 0 560 250" role="img" aria-label="QA 脚本体积横向条形图"></svg>
+  </div>
+
+  <div class="card c6">
+    <h2>分层架构 <span>前端 → 命令 → 领域/基础设施</span></h2>
+    <div class="stack">
+      <div class="layer"><div class="idx">1</div><div>
+        <div class="t">前端层 · Vue 3 + TypeScript</div>
+        <div class="d">DevTerminal / SecurityGate.vue / ExtensionHub / evoMetrics；invoke() 调后端命令</div></div></div>
+      <div class="arrow">↓ Tauri IPC · generate_handler! 白名单</div>
+      <div class="layer"><div class="idx">2</div><div>
+        <div class="t">命令层 · app/src-tauri/src/commands</div>
+        <div class="d">visual.rs（7 视觉命令）· prompt_mcp.rs（提示词 MCP）· patch.rs（补丁与回滚）</div></div></div>
+      <div class="arrow">↓</div>
+      <div class="layer"><div class="idx">3</div><div>
+        <div class="t">领域/基础设施层</div>
+        <div class="d">security/gate.rs 安全网关 · gateway/health.rs 健康池 · ratelimit.rs 频控 · ws.rs 多端协同 · upstream.rs 双轮路由</div></div></div>
+    </div>
+  </div>
+
+  <div class="card c6">
+    <h2>架构风险清单 <span>按影响级别排序</span></h2>
+    <table>
+      <thead><tr><th>级别</th><th>风险点</th><th>建议动作</th></tr></thead>
+      <tbody>
+        <tr><td class="risk"><span class="tag h">高</span></td>
+          <td>四处 latest.json 手工同步签名与时间戳，易漏</td>
+          <td>单脚本一次写入并校验一致性</td></tr>
+        <tr><td class="risk"><span class="tag h">高</span></td>
+          <td>安装版依赖固定偏移的 3 字节 patch</td>
+          <td>构建期断言 bundle 类型标记存在</td></tr>
+        <tr><td class="risk"><span class="tag m">中</span></td>
+          <td>IPC 命令集合靠离线脚本比对</td>
+          <td>纳入 CI 提交前门禁</td></tr>
+        <tr><td class="risk"><span class="tag m">中</span></td>
+          <td>记忆笔记单日膨胀至 164 KB</td>
+          <td>按周归档，仅结论入上下文</td></tr>
+        <tr><td class="risk"><span class="tag m">中</span></td>
+          <td>上游健康状态为进程内，重启清零</td>
+          <td>快照落盘 + 冷启动预热</td></tr>
+        <tr><td class="risk"><span class="tag l">低</span></td>
+          <td>视觉坐标绑定主屏物理像素</td>
+          <td>多屏按目标窗口 DPI 换算</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>
+  数据来源：本次会话真实扫描（源文件 5252 个 / 顶层 90 项 / 97,141,228 字节）与核心文件实读
+  （<code>.workbuddy/memory/MEMORY.md</code>、<code>.workbuddy/qa/check_ipc.js</code>）。
+  图表为内联 SVG，页面不加载任何外部资源。<br>
+  架构文字报告见同目录 <code>PROJECT_REPORT.md</code>。
+</footer>
+
+<script>
+/* ---------- 真实扫描数据（本次会话实测） ---------- */
+const MEMORY = [
+  ["11-08",10578],["11-09",49236],["11-10",72239],["11-11",81085],
+  ["11-12",124650],["11-13",136164],["11-14",164135],["11-15",44020],
+  ["11-16",23782],["11-18",24494],["11-19",3699],["11-20",29126],
+  ["11-21",38204],["11-22",20992],["11-23",19363]
+];
+const QA_SCRIPTS = [
+  ["check_ipc.js",1723],["run_ignored2.ps1",1162],["gateway_smoke.ps1",1024],
+  ["run_ignored.ps1",979],["retest_intent.ps1",915],["find_install.ps1",782],
+  ["appdata.ps1",759],["build_signed.ps1",753],["publish_cfg.ps1",416],
+  ["proc_info.ps1",293],["key_fmt.ps1",240],["procs.ps1",204],["body.json",61]
+];
+const TESTS = [
+  ["Rust 单测",579,"#2dd4bf"],["前端 vitest",539,"#38bdf8"],
+  ["网关/限流",54,"#f5a524"],["手机 E2E",7,"#a78bfa"]
+];
+const SCAN = {files:5252, tops:90, bytes:97141228, reportBytes:8569};
+const COVER = [
+  ["源文件",5252,"#2dd4bf"],["顶层条目",90,"#38bdf8"],["QA 脚本",13,"#f5a524"]
+];
+
+const fmt = n => n.toLocaleString("en-US");
+const kb = n => (n/1024).toFixed(1) + " KB";
+const NS = "http://www.w3.org/2000/svg";
+const el = (t, a) => { const e = document.createElementNS(NS, t);
+  for (const k in a) e.setAttribute(k, a[k]); return e; };
+const txt = (a, s, content) => { const e = el("text", a); e.textContent = content; return e; };
+
+/* ---------- KPI ---------- */
+const KPI = [
+  ["源文件总数", fmt(SCAN.files), "确定性扫描 · 全量计数"],
+  ["顶层条目", fmt(SCAN.tops), "项目根一级节点"],
+  ["工程体积", (SCAN.bytes/1048576).toFixed(1) + " MB", fmt(SCAN.bytes) + " 字节"],
+  ["架构报告", kb(SCAN.reportBytes), "PROJECT_REPORT.md 已落盘"],
+  ["质量门禁用例", fmt(579+539+54+7), "Rust + vitest + 网关 + E2E"]
+];
+document.getElementById("kpis").innerHTML = KPI.map(([l,v,n]) =>
+  `<div class="kpi"><div class="lbl">${l}</div>
+   <div class="val mono">${v}</div><div class="note">${n}</div></div>`).join("");
+
+/* ---------- 柱状图：测试通过量 ---------- */
+(function(){
+  const svg = document.getElementById("chartTests");
+  const W = 620, H = 240, pad = {l:44, r:16, t:16, b:46};
+  const max = Math.max(...TESTS.map(d => d[1]));
+  const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
+  const top = Math.ceil(max/100)*100;
+  for (let i = 0; i <= 4; i++){
+    const y = pad.t + ih - (ih*i/4);
+    svg.appendChild(el("line",{x1:pad.l,y1:y,x2:W-pad.r,y2:y,class:"gl"}));
+    svg.appendChild(txt({x:pad.l-8,y:y+3.5,class:"axis","text-anchor":"end"},
+      fmt(Math.round(top*i/4))));
+  }
+  const bw = iw / TESTS.length, barW = Math.min(92, bw*0.5);
+  TESTS.forEach((d, i) => {
+    const h = d[1] / top * ih;
+    const x = pad.l + bw*i + (bw - barW)/2;
+    const y = pad.t + ih - h;
+    const g = el("g", {class:"bar"});
+    const ttl = el("title", {}); ttl.textContent = `${d[0]}：${d[1]} 通过`;
+    g.appendChild(ttl);
+    g.appendChild(el("rect",{x,y,width:barW,height:Math.max(h,2),rx:6,fill:d[2],opacity:.92}));
+    g.appendChild(txt({x:x+barW/2,y:y-8,class:"vlab","text-anchor":"middle"}, fmt(d[1])));
+    svg.appendChild(g);
+    svg.appendChild(txt({x:x+barW/2,y:H-pad.b+20,class:"axis","text-anchor":"middle"}, d[0]));
+  });
+  svg.appendChild(el("line",{x1:pad.l,y1:pad.t+ih,x2:W-pad.r,y2:pad.t+ih,
+    stroke:"#3a4a5c","stroke-width":1.2}));
+  document.getElementById("legendTests").innerHTML =
+    TESTS.map(d => `<span><i style="background:${d[2]}"></i>${d[0]}</span>`).join("") +
+    `<span>合计 <b class="mono" style="color:var(--fg)">${fmt(579+539+54+7)}</b> 用例</span>`;
+})();
+
+/* ---------- 环形图：扫描覆盖构成 ---------- */
+(function(){
+  const svg = document.getElementById("chartCover");
+  const cx = 130, cy = 118, R = 86, r = 56;
+  const total = COVER.reduce((s,d) => s + d[1], 0);
+  let ang = -Math.PI/2;
+  COVER.forEach(d => {
+    const sweep = d[1]/total * Math.PI*2;
+    const a2 = ang + sweep;
+    const p = (rad, a) => [cx + rad*Math.cos(a), cy + rad*Math.sin(a)];
+    const [x1,y1] = p(R,ang), [x2,y2] = p(R,a2), [x3,y3] = p(r,a2), [x4,y4] = p(r,ang);
+    const large = sweep > Math.PI ? 1 : 0;
+    const path = el("path",{
+      d:`M${x1},${y1} A${R},${R} 0 ${large} 1 ${x2},${y2} L${x3},${y3} A${r},${r} 0 ${large} 0 ${x4},${y4} Z`,
+      fill:d[2], opacity:.9, stroke:"#0d1117","stroke-width":2});
+    const ttl = el("title",{}); ttl.textContent = `${d[0]}：${fmt(d[1])}`;
+    path.appendChild(ttl); svg.appendChild(path);
+    ang = a2;
+  });
+  svg.appendChild(txt({x:cx,y:cy-4,"text-anchor":"middle",class:"vlab",
+    style:"font-size:22px"}, fmt(SCAN.files)));
+  svg.appendChild(txt({x:cx,y:cy+16,"text-anchor":"middle",class:"axis"}, "源文件总数"));
+  document.getElementById("legendCover").innerHTML =
+    COVER.map(d => `<span><i style="background:${d[2]}"></i>${d[0]} ${fmt(d[1])}</span>`).join("");
+})();
+
+/* ---------- 折线+面积：记忆笔记增长 ---------- */
+(function(){
+  const svg = document.getElementById("chartMemory");
+  const W = 640, H = 250, pad = {l:52, r:16, t:18, b:44};
+  const iw = W-pad.l-pad.r, ih = H-pad.t-pad.b;
+  const max = Math.ceil(Math.max(...MEMORY.map(d => d[1]))/1024/40)*40; // KB 上界
+  const step = iw/(MEMORY.length-1);
+  for (let i = 0; i <= 4; i++){
+    const y = pad.t + ih - ih*i/4;
+    svg.appendChild(el("line",{x1:pad.l,y1:y,x2:W-pad.r,y2:y,class:"gl"}));
+    svg.appendChild(txt({x:pad.l-8,y:y+3.5,class:"axis","text-anchor":"end"},
+      Math.round(max*i/4) + "K"));
+  }
+  const pt = d => [pad.l + step*MEMORY.indexOf(d), pad.t + ih - (d[1]/1024)/max*ih];
+  const pts = MEMORY.map(pt);
+  const line = pts.map((p,i)=> (i?"L":"M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  const area = line + ` L${pts[pts.length-1][0].toFixed(1)},${pad.t+ih} L${pts[0][0].toFixed(1)},${pad.t+ih} Z`;
+  const grad = el("linearGradient",{id:"memGrad",x1:0,y1:0,x2:0,y2:1});
+  grad.appendChild(el("stop",{offset:"0%","stop-color":"#2dd4bf","stop-opacity":.28}));
+  grad.appendChild(el("stop",{offset:"100%","stop-color":"#2dd4bf","stop-opacity":0}));
+  const defs = el("defs",{}); defs.appendChild(grad); svg.appendChild(defs);
+  svg.appendChild(el("path",{d:area,fill:"url(#memGrad)"}));
+  svg.appendChild(el("path",{d:line,fill:"none",stroke:"#2dd4bf","stroke-width":2.2,
+    "stroke-linejoin":"round","stroke-linecap":"round"}));
+  const peak = MEMORY.reduce((a,b)=> b[1]>a[1]?b:a);
+  pts.forEach((p,i) => {
+    const d = MEMORY[i], isPeak = d === peak;
+    const c = el("circle",{cx:p[0],cy:p[1],r:isPeak?4.6:3,
+      fill:isPeak?"#f5a524":"#0d1117",stroke:"#2dd4bf","stroke-width":2});
+    const ttl = el("title",{}); ttl.textContent = `${d[0]}：${kb(d[1])}`;
+    c.appendChild(ttl); svg.appendChild(c);
+    if (isPeak) svg.appendChild(txt({x:p[0],y:p[1]-12,class:"vlab",
+      "text-anchor":"middle",style:"fill:#f5a524"}, kb(d[1])));
+    if (i % 2 === 0 || isPeak)
+      svg.appendChild(txt({x:p[0],y:H-pad.b+20,class:"axis","text-anchor":"middle"}, d[0]));
+  });
+  const sum = MEMORY.reduce((s,d)=>s+d[1],0);
+  svg.appendChild(txt({x:W-pad.r,y:pad.t+10,class:"axis","text-anchor":"end"},
+    `15 天累计 ${kb(sum)}`));
+})();
+
+/* ---------- 横向条形：QA 脚本体积 ---------- */
+(function(){
+  const svg = document.getElementById("chartQa");
+  const rows = QA_SCRIPTS;
+  const W = 560, rowH = 17, gap = 3.4, pad = {l:118, r:56, t:10, b:10};
+  const H = pad.t + pad.b + rows.length*(rowH+gap);
+  svg.setAttribute("viewBox", `0 0 ${W} ${Math.max(H,250)}`);
+  const max = Math.max(...rows.map(d => d[1]));
+  const iw = W-pad.l-pad.r;
+  rows.forEach((d,i) => {
+    const y = pad.t + i*(rowH+gap);
+    const w = Math.max(d[1]/max*iw, 3);
+    svg.appendChild(txt({x:pad.l-10,y:y+rowH*0.72,class:"axis","text-anchor":"end"}, d[0]));
+    const g = el("g",{class:"bar"});
+    const ttl = el("title",{}); ttl.textContent = `${d[0]}：${fmt(d[1])} 字节`;
+    g.appendChild(ttl);
+    g.appendChild(el("rect",{x:pad.l,y,width:iw,height:rowH,rx:4,fill:"#1b232d"}));
+    g.appendChild(el("rect",{x:pad.l,y,width:w,height:rowH,rx:4,
+      fill:d[0].endsWith(".js")?"#38bdf8":"#2dd4bf",opacity:.9}));
+    svg.appendChild(g);
+    svg.appendChild(txt({x:pad.l+w+8,y:y+rowH*0.72,class:"axis",
+      style:"fill:var(--fg-dim)"}, d[1] + " B"));
+  });
+})();
+</script>
+</body>
+</html>

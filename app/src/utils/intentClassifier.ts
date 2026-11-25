@@ -33,6 +33,10 @@ export type IntentAction =
 /** 副脑结果的最小形状（只取动作分类需要两列，避免把整个 api 类型拖进纯函数） */
 export interface BrainActionHint {
   intent_type: "code" | "chat" | "analyze" | "research";
+  /** 副脑判断的动作语义：create|modify|build|analyze|delete|move|chat|question|lookup|research|"" */
+  action?: string;
+  /** 动作对象（文件路径/文件名/元素/产品名），无则空 */
+  target?: string;
   confidence: number;
 }
 
@@ -142,11 +146,51 @@ export function classifyIntent(text: string, brain?: BrainActionHint | null): In
  *   - code              → 规则判 chat/question/lookup 且置信度 <70 时提升为 create
  * 用户明确的 build / modify 指令不会被副脑的 code 覆盖。
  */
+/** 副脑动作语义 → 前端 IntentAction 归一（delete/move 都属"执行任务"，映射 create 走工具闭环）。 */
+function normalizeBrainAction(action?: string): IntentAction | "" {
+  switch ((action || "").trim().toLowerCase()) {
+    case "create": return "create";
+    case "modify": return "modify";
+    case "build": return "build";
+    case "analyze": return "analyze";
+    case "delete":
+    case "move": return "create";
+    case "chat": return "chat";
+    case "question": return "question";
+    case "lookup": return "lookup";
+    case "research": return "analyze";
+    default: return "";
+  }
+}
+
 export function mergeBrainAction(
   base: IntentClassifyResult,
   brain?: BrainActionHint | null,
 ): IntentClassifyResult {
-  if (!brain || !Number.isFinite(brain.confidence) || brain.confidence < 70) return base;
+  if (!brain || !Number.isFinite(brain.confidence)) return base;
+  // 核心：副脑给出有效动作语义且够自信（≥55）→ 直接采用副脑动作，正则退为兜底。
+  // 这是「懂用户意图」的关键——副脑理解了要做什么动作，就不再靠正则猜词。
+  const brainAction = normalizeBrainAction(brain.action);
+  if (brainAction && brain.confidence >= 55) {
+    // 防回归：正则已是高置信硬信号（≥90，如「写个计算器」动词+对象）且副脑结论不同 →
+    // 不信副脑（弱模型误判不能覆盖用户明确指令）；其余情况副脑动作直采。
+    const settled =
+      base.action === "create" || base.action === "modify" || base.action === "build";
+    if (settled && base.confidence >= 90 && brainAction !== base.action) {
+      return { ...base, signals: [...base.signals, `副脑:${brainAction}`] };
+    }
+    const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
+    return {
+      ...base,
+      action: brainAction,
+      confidence,
+      signals: [...base.signals, `副脑:${brainAction}`],
+      needsClarify: confidence < 70,
+      clarifyHint: confidence < 70 ? base.clarifyHint : undefined,
+    };
+  }
+  // 副脑没给有效 action 或不够自信 → 保留旧逻辑（intent_type 映射兜底）
+  if (brain.confidence < 70) return base;
   const tag = `副脑:${brain.intent_type}`;
   const signals = base.signals.includes(tag) ? base.signals : [...base.signals, tag];
   const bump = (action: IntentAction): IntentClassifyResult => {

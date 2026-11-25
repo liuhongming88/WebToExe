@@ -5102,6 +5102,14 @@ pub struct IntentOutcome {
     /// WHAT 功能域语义（终极意图理解引擎）：game|tool|data|network|vision|audio|""
     /// 副脑先判「用户到底要做什么」，再据域推导技术栈（WHY→HOW）。
     pub domain: String,
+    /// 动作语义（真正"听懂用户要干什么"）：
+    /// create|modify|build|analyze|delete|move|chat|question|lookup|research|""
+    /// 副脑先判「用户要我执行什么动作」，再据动作推导工具链；空 = 副脑没判出（前端正则兜底）。
+    pub action: String,
+    /// 动作对象（用户要操作的东西：文件路径/文件名/界面元素/项目名），无则空。
+    pub target: String,
+    /// 需要澄清时副脑给出的具体追问（≤60 字），无则空。
+    pub clarify_question: String,
     /// 置信度 0-100：<70 触发前端需求澄清弹窗（Grill-Me），不直接发主脑
     pub confidence: u8,
     pub note: Option<String>,
@@ -5111,7 +5119,7 @@ const INTENT_MAX_TOKENS: u32 = 320;
 
 const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图路由器。请判断用户需求的技术意图，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"delete\"|\"move\"|\"chat\"|\"question\"|\"lookup\"|\"research\"|\"\",\"target\":\"\",\"clarify_question\":\"\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
 规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/寒暄；analyze 表示检查/分析现有代码；\
 research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
 这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
@@ -5129,7 +5137,15 @@ domain=audio 表示音频/语音（播放器/录音/音效）；完全无法判�
 6) 无法判断时对应字段留空字符串 \"\"。\
 7) 输入可能含两段：先「对话上下文（之前几轮真实需求，仅供消歧义参考…）」再「本次需求：…」。\
 上下文是历史真实需求，用于消歧义指代（如『刚才那个方案』『和上次一样』指向上一轮的交付形态/语言），\
-但最终判定以「本次需求」为准，绝不让历史需求覆盖当前意图。";
+但最终判定以「本次需求」为准，绝不让历史需求覆盖当前意图。\
+8) action 是最重要字段——判断「用户要我执行什么动作」：\
+create=做新东西（写/做/生成/实现/开发/搭建）；modify=改现有的（修复/修改/优化/调整/加个/去掉）；\
+build=编译/打包/部署；analyze=检查/分析现有代码；delete=删除/清理文件或目录；move=移动/改名文件或目录；\
+chat=纯闲聊/写作/讨论；question=咨询（是什么/怎么做/为什么/能不能）；lookup=确认状态（有没有/装没装/支持不支持）；\
+research=装配评估（外部库能不能接、要改哪几处）。\
+delete/move 属于 code 意图（要执行文件操作，不是闲聊）；question/lookup 视上下文可判 chat。\
+9) target 提取用户要操作的具体对象：删除/移动/修改时给文件路径或文件名；创建时给产品名（如「贪吃蛇」）；无法确定留 \"\"。\
+10) clarify_question：信息不足以动手、需要追问一个关键问题（如交付形态/目标文件）时，给 ≤60 字追问；信息足够时留 \"\"。";
 
 /// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
 /// `context`：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」），
@@ -5144,6 +5160,9 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
             language: String::new(),
             ui_type: String::new(),
             domain: String::new(),
+            action: "chat".to_string(),
+            target: String::new(),
+            clarify_question: String::new(),
             confidence: 90,
             note: Some("空需求，按闲聊处理".to_string()),
         };
@@ -5392,6 +5411,9 @@ async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) ->
             language: String::new(),
             ui_type: String::new(),
             domain: String::new(),
+            action: "chat".to_string(),
+            target: String::new(),
+            clarify_question: String::new(),
             confidence: 90,
             note: Some("空需求，按闲聊处理".to_string()),
         };
@@ -5447,6 +5469,12 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         #[serde(default)]
         intent_type: String,
         #[serde(default)]
+        action: String,
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        clarify_question: String,
+        #[serde(default)]
         language: String,
         #[serde(default)]
         ui_type: String,
@@ -5462,6 +5490,9 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
     }
     let reply: Reply = serde_json::from_str(&content[start..=end]).ok()?;
     let intent_type = normalize_intent_type(&reply.intent_type);
+    let action = normalize_action(&reply.action);
+    let target = reply.target.trim().to_string();
+    let clarify_question = reply.clarify_question.trim().to_string();
     let language = normalize_language(&reply.language);
     let ui_type = normalize_ui_type(&reply.ui_type);
     let domain = normalize_domain(&reply.domain);
@@ -5478,6 +5509,9 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         language,
         ui_type,
         domain,
+        action,
+        target,
+        clarify_question,
         confidence,
         note: None,
     })
@@ -5489,6 +5523,17 @@ fn normalize_intent_type(v: &str) -> String {
         t
     } else {
         "code".to_string()
+    }
+}
+
+/// 动作语义归一：create|modify|build|analyze|delete|move|chat|question|lookup|research|""
+/// 副脑先判「用户要我执行什么动作」，未知/非法留空（前端正则兜底）。
+fn normalize_action(v: &str) -> String {
+    let t = v.trim().to_lowercase();
+    match t.as_str() {
+        "create" | "modify" | "build" | "analyze" | "delete" | "move" | "chat" | "question"
+        | "lookup" | "research" => t.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -5731,6 +5776,10 @@ fn local_intent(raw: &str) -> IntentOutcome {
         language: language.to_string(),
         ui_type: ui_type.to_string(),
         domain: domain.to_string(),
+        // 本地关键词兜底只判语言/形态/域，不判动作语义——动作交给前端 P0 正则兜底
+        action: String::new(),
+        target: String::new(),
+        clarify_question: String::new(),
         confidence,
         note: None,
     }

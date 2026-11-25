@@ -284,8 +284,8 @@ export interface IntentCtx {
 export function buildWebAiIntentPrompt(text: string): string {
   return [
     "你是意图分类器。只输出一行 JSON，不要解释，不要 markdown 代码围栏。",
-    '格式：{"intent_type":"code","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","confidence":0-100}',
-    "规则：点名 C++/Python 优先；控制台/黑框=console；窗口/桌面/按钮=gui；网页/H5/前端=web；手机/安卓=mobile；大屏/看板/仪表盘=dashboard；纯聊天或分析才用 analyze。",
+    '格式：{"intent_type":"code","action":"create|modify|build|analyze|delete|move|chat|question|lookup|research|","target":"","clarify_question":"","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","confidence":0-100}',
+    "规则：action 是最重要字段，判断用户要我执行什么动作——create=做新的；modify=改现有；build=编译打包；analyze=分析检查；delete=删文件；move=移动改名；chat=闲聊；question=咨询；lookup=确认状态；research=装配评估。点名 C++/Python 优先；控制台/黑框=console；窗口/桌面/按钮=gui；网页/H5/前端=web；手机/安卓=mobile；大屏/看板/仪表盘=dashboard；分析或纯聊天才用 analyze/chat。",
     `用户需求：${text}`,
   ].join("\n");
 }
@@ -307,6 +307,9 @@ export function parseWebAiIntent(raw: string): IntentResult | null {
   const uiOk = ["console", "gui", "web", "mobile", "dashboard", ""].includes(ui);
   const domain = String(obj.domain ?? "").trim();
   const domainOk = ["game", "tool", "data", "network", "vision", "audio", ""].includes(domain);
+  const action = String(obj.action ?? "").trim();
+  const target = String(obj.target ?? "").trim();
+  const clarify_question = String(obj.clarify_question ?? "").trim();
   const confidence = typeof obj.confidence === "number" ? obj.confidence : 76;
   return {
     ok: true,
@@ -315,6 +318,9 @@ export function parseWebAiIntent(raw: string): IntentResult | null {
     language: lang as IntentResult["language"],
     ui_type: (uiOk ? ui : "") as IntentResult["ui_type"],
     domain: (domainOk ? domain : "") as IntentResult["domain"],
+    action,
+    target,
+    clarify_question,
     confidence: Math.max(0, Math.min(100, confidence)),
   };
 }

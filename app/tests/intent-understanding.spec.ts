@@ -1,0 +1,69 @@
+// 副脑从「分类器」升级为「意图理解器」后的回归测试：
+// 副脑输出 action（用户要我执行什么动作），前端直采，不再只靠正则猜词。
+import { describe, expect, it } from "vitest";
+import { classifyIntent } from "../src/utils/intentClassifier";
+import { classifyUserIntent } from "../src/stores/requirement";
+
+describe("副脑 action 直采：真正听懂「做什么动作」", () => {
+  it("副脑判 analyze 能覆盖正则的 create（分析不被当成写代码）", () => {
+    const r = classifyIntent("分析我们平台项目", {
+      intent_type: "analyze",
+      action: "analyze",
+      confidence: 88,
+    });
+    expect(r.action).toBe("analyze");
+    expect(r.confidence).toBeGreaterThanOrEqual(85);
+  });
+
+  it("副脑判 delete 映射为 create（删除是执行任务，走工具闭环）", () => {
+    const r = classifyIntent("删掉那个临时文件", {
+      intent_type: "code",
+      action: "delete",
+      confidence: 90,
+    });
+    expect(r.action).toBe("create");
+  });
+
+  it("副脑判 move 映射为 create（移动/改名也是执行任务）", () => {
+    const r = classifyIntent("把 main.cpp 改名为 app.cpp", {
+      intent_type: "code",
+      action: "move",
+      confidence: 90,
+    });
+    expect(r.action).toBe("create");
+  });
+
+  it("正则硬信号 create(90) 不被副脑误判 chat 覆盖（防弱模型回归）", () => {
+    const r = classifyIntent("写个计算器程序", {
+      intent_type: "chat",
+      action: "chat",
+      confidence: 60,
+    });
+    expect(r.action).toBe("create");
+  });
+});
+
+describe("用户真实例子回归", () => {
+  it("「写个数据看板」判 CREATE，不判 CHAT", () => {
+    const intent = classifyUserIntent("写个数据看板", {
+      intent_type: "code",
+      action: "create",
+      confidence: 90,
+    });
+    expect(intent).toBe("CREATE");
+  });
+
+  it("「分析我们平台项目」+ 副脑 analyze 判 ANALYZE，不判 CREATE", () => {
+    const intent = classifyUserIntent("分析我们平台项目", {
+      intent_type: "analyze",
+      action: "analyze",
+      confidence: 88,
+    });
+    expect(intent).toBe("ANALYZE");
+  });
+
+  it("无副脑时「分析我们平台项目」正则兜底也判 ANALYZE", () => {
+    const intent = classifyUserIntent("分析我们平台项目", null);
+    expect(intent).toBe("ANALYZE");
+  });
+});

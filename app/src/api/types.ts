@@ -636,6 +636,12 @@ export interface IntentResult {
   ui_type: "console" | "gui" | "web" | "mobile" | "dashboard" | "";
   /** WHAT 功能域语义：game|tool|data|network|vision|audio|""（副脑先判「做什么」，再推技术栈） */
   domain: "game" | "tool" | "data" | "network" | "vision" | "audio" | "";
+  /** 动作语义：create|modify|build|analyze|delete|move|chat|question|lookup|research|""（副脑判断「用户要我执行什么动作」） */
+  action: string;
+  /** 动作对象：用户要操作的文件/路径/元素/产品名，无则空 */
+  target: string;
+  /** 需要澄清时副脑给出的追问（≤60字），无则空 */
+  clarify_question: string;
   /** 置信度 0-100：<70 触发需求澄清弹窗（Grill-Me），不直接发主脑 */
   confidence: number;
   note?: string;
