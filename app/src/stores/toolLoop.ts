@@ -99,6 +99,7 @@ import {
   extractPlanFromText,
   handoffToHealer,
   isPlanSettled,
+  isMetaTool,
   markStepDone,
   markStepFailed,
   planDiffToLog,
@@ -1240,7 +1241,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         }
       } else if (result.ok) {
         turnToolOk = true;
-        if (c.name !== "finish") turnOkTools.push(c.name);
+        // 元工具（load_tool 等）只是展开 schema，不算业务进展，不能作为步骤完成证据。
+        if (c.name !== "finish" && !isMetaTool(c.name)) turnOkTools.push(c.name);
         if (
           (c.name === "compile" || c.name === "build") &&
           (result.data as { ok?: boolean } | undefined)?.ok === true

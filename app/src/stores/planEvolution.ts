@@ -438,6 +438,16 @@ const SCAN_RE = /(扫描|分析|读取|读一下|核对|排查|调研|定位|梳
 const BUILD_RE = /(编译|构建|打包|链接|生成.*(exe|二进制|产物)|compile|build|link|package)/i;
 const VERIFY_RE = /(验证|测试|自测|冒烟|回归|复现|verify|test|smoke)/i;
 
+/**
+ * 元工具（只影响后续可调用的工具清单，不产生任何业务副作用）。
+ * 它们成功不算「这一步做完了」——否则模型只要展开一次 schema 就会被判定完成，
+ * 真机上出现过「大屏实现」步只 load_tool 就被标 done、文件零落盘的空转。
+ */
+export const META_TOOL_NAMES = new Set(["load_tool"]);
+export function isMetaTool(name: string): boolean {
+  return META_TOOL_NAMES.has(name);
+}
+
 export function classifyStep(step: PlanStep): StepKind {
   const text = `${step.title ?? ""} ${step.task ?? ""}`;
   if (BUILD_RE.test(text)) return "build";
@@ -465,7 +475,9 @@ export interface StepDoneContext {
  */
 export function stepCompletionSatisfied(step: PlanStep, ctx: StepDoneContext): boolean {
   if (!ctx.noFailure) return false;
-  const ok = new Set(ctx.okTools);
+  // 元工具（load_tool 等）只展开 schema，不产生业务结果，一律不计入完成证据。
+  const okTools = ctx.okTools.filter((n) => !isMetaTool(n));
+  const ok = new Set(okTools);
   const kind = classifyStep(step);
   if (kind === "build") return ctx.buildOk && (ok.has("compile") || ok.has("build"));
   if (kind === "scan") return ok.has("read_file") || ok.has("grep");
