@@ -41,6 +41,25 @@ describe("副脑 action 直采：真正听懂「做什么动作」", () => {
     });
     expect(r.action).toBe("create");
   });
+
+  it("副脑判 chat 且够自信（≥70）能覆盖正则 create(90)，弱模型（<70）不覆盖", () => {
+    // 弱模型拿不准（60）→ 正则 create(90) 保留
+    expect(
+      classifyIntent("写个计算器程序", {
+        intent_type: "chat",
+        action: "chat",
+        confidence: 60,
+      }).action,
+    ).toBe("create");
+    // 副脑很有把握这是反问/闲聊（82）→ 覆盖正则 create(90)，不再空转生成
+    expect(
+      classifyIntent("写个计算器程序", {
+        intent_type: "chat",
+        action: "chat",
+        confidence: 82,
+      }).action,
+    ).toBe("chat");
+  });
 });
 
 describe("用户真实例子回归", () => {
@@ -108,5 +127,17 @@ describe("追问/确认句与疑问语气：不被动作词误判进开发流水
 
   it("复述确认句不误伤真实修改指令「帮我优化这个项目的代码」", () => {
     expect(classifyUserIntent("帮我优化这个项目的代码")).toBe("MODIFY");
+  });
+
+  it("「现在写数据看板还会用错工具不？」判 CHAT（『还会…不？』能力问询，不能因『写看板』判 create）", () => {
+    expect(classifyUserIntent("现在写数据看板还会用错工具不？")).toBe("CHAT");
+  });
+
+  it("能力问询不误伤真实指令「帮我写个数据看板」", () => {
+    expect(classifyUserIntent("帮我写个数据看板")).toBe("CREATE");
+  });
+
+  it("并列祈使「帮我写个计算器还会写个闹钟」不带疑问尾音，仍判 CREATE", () => {
+    expect(classifyUserIntent("帮我写个计算器还会写个闹钟")).toBe("CREATE");
   });
 });

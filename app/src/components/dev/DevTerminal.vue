@@ -322,6 +322,14 @@ const draft = ref("");
 const outEl = ref<HTMLElement | null>(null);
 const boxEl = ref<HTMLTextAreaElement | null>(null);
 const skillOpen = ref(false);
+/** 思考块默认折叠为一行「💭 思考」标签；点击展开、再点收回（省界面空间，不看就不刷大段 reasoning） */
+const expandedReasons = ref<Set<number>>(new Set());
+function toggleReason(id: number) {
+  const next = new Set(expandedReasons.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  expandedReasons.value = next;
+}
 /**
  * 极简重构（V8.5）：工具岛不再悬停弹两层甲板。
  * 输入框左侧只留两颗纯净入口：① ＋ 添加（目录/文件/图片）② 🛡 权限三档；
@@ -1043,9 +1051,11 @@ onUnmounted(() => {
           </template>
         </div>
         <!-- 思考链（reasoning_content）：灰字独立块，边生成边下滚，不混正文/代码 -->
-        <div v-else-if="l.kind === 'reason'" class="reason-block">
-          <span class="reason-tag">💭 思考</span>
-          <pre class="reason-text">{{ l.text }}</pre>
+        <div v-else-if="l.kind === 'reason'" class="reason-block" :class="{ open: expandedReasons.has(l.id) }">
+          <button type="button" class="reason-tag" :title="expandedReasons.has(l.id) ? '点击收起思考' : '点击展开思考'" @click="toggleReason(l.id)">
+            💭 思考<span class="reason-caret">{{ expandedReasons.has(l.id) ? "▾" : "▸" }}</span>
+          </button>
+          <pre v-if="expandedReasons.has(l.id)" class="reason-text">{{ l.text }}</pre>
         </div>
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </template>
@@ -1470,19 +1480,25 @@ onUnmounted(() => {
   background: rgba(121, 169, 230, 0.12);
   color: #79a9e6; text-decoration: none; word-break: break-all;
 }
-/* 思考块：低饱和灰字，左侧细线+标签，视觉上明确区别于正文流 */
+/* 思考块：默认折叠成一行「💭 思考」标签，点开才显示 reasoning 正文（省界面空间，不看就不刷大段） */
 .reason-block {
   margin: 6px 0 8px;
-  padding: 6px 10px 7px;
+  padding: 4px 10px;
   border-left: 2px solid rgba(139, 148, 158, 0.55);
   background: rgba(139, 148, 158, 0.08);
   border-radius: 0 6px 6px 0;
 }
+.reason-block.open { padding: 6px 10px 7px; }
 .reason-tag {
-  display: inline-block; margin-bottom: 3px;
+  display: inline-flex; align-items: center; gap: 5px;
+  margin: 0; padding: 0; border: 0; background: none;
   font-size: 10.5px; letter-spacing: .3px;
-  color: #8b949e;
+  color: #8b949e; cursor: pointer; user-select: none;
+  font-family: inherit; line-height: 1.5;
 }
+.reason-tag:hover { color: #c9d1d9; }
+.reason-caret { font-size: 9px; opacity: .8; }
+.reason-block.open .reason-tag { margin-bottom: 4px; }
 .reason-text {
   margin: 0; padding: 0;
   font-size: 11.5px; line-height: 1.6;

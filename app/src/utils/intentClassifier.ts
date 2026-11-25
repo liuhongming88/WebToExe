@@ -177,6 +177,20 @@ export function mergeBrainAction(
     const settled =
       base.action === "create" || base.action === "modify" || base.action === "build";
     if (settled && base.confidence >= 90 && brainAction !== base.action) {
+      // 例外：副脑判 chat/question（闲聊/问询）且够自信（≥70）→ 仍信副脑。
+      // 「写数据看板还会用错工具不？」正则因「写+看板」双命中判 create(90)，
+      // 但真实意图是反问/元问题，只有副脑能懂——此时正则的 90 是误判，不能挡副脑。
+      const brainAsks =
+        brainAction === "chat" || brainAction === "question" || brainAction === "lookup";
+      if (brainAsks && brain.confidence >= 70) {
+        return {
+          ...base,
+          action: brainAction,
+          confidence: Math.round(brain.confidence),
+          signals: [...base.signals, `副脑:${brainAction}`],
+          needsClarify: false,
+        };
+      }
       return { ...base, signals: [...base.signals, `副脑:${brainAction}`] };
     }
     const confidence = Math.max(base.confidence, Math.min(100, Math.round(brain.confidence)));
@@ -332,6 +346,26 @@ function classifyIntentRules(text: string): IntentClassifyResult {
       signals,
       needsClarify: false,
       exclusions: [...exclusions, "复述确认句"],
+    };
+  }
+
+  // ②.9 能力/状态问询（会不会 / 能不能 / 还会…不 / 是不是还…）：
+  // 「现在写数据看板还会用错工具不？」里的「写数据看板」是复述上一话题，真实意图是
+  // 问「还会不会用错」，是能力/状态问询，不是执行指令。绝不能因「写+看板」双命中
+  // 就判 create 去生成看板（真机误判：问能力句被功能域锁定成「必须生成数据看板」）。
+  // 末尾必须带疑问尾音（吗/呢/吧/么/不），避免「帮我写计算器还会写闹钟」这类并列
+  // 祈使被误拦。
+  const CAPABILITY_ASK_RE =
+    /(会不会|能不能|还能不能|还会不会|会不会再|是否还会|还能再|还会|是不是还)/;
+  const ASK_TAIL_RE = /[吗呢吧么不]\s*[？?]?\s*$/;
+  if (CAPABILITY_ASK_RE.test(t) && ASK_TAIL_RE.test(t)) {
+    signals.push("能力/状态问询");
+    return {
+      action: "chat",
+      confidence: 88,
+      signals,
+      needsClarify: false,
+      exclusions: [...exclusions, "能力问询"],
     };
   }
 

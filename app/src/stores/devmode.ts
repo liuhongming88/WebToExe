@@ -44,6 +44,7 @@ import { executeTool } from "./toolRegistry";
 import { acceptBuildWithIntent } from "./verify";
 import { useFederationStore } from "./federation";
 import { NAMED_ALIAS } from "../utils/intentContract";
+import type { BrainActionHint } from "../utils/intentClassifier";
 import {
   designIntelligenceBlock,
   shouldApplyDesignIntelligence,
@@ -1478,13 +1479,34 @@ export const useDevmodeStore = defineStore("devmode", {
       // tailscale_status 等工具。不能被 CHAT 短路成只回话。
       const utility = !WANTS_CODE_RE.test(req) && UTILITY_INTENT_RE.test(req);
       if (utility) await useSkillsStore().preload("windows_toolbox");
+      // 【副脑前置理解】开发者模式也不能只靠正则猜词：先问副脑「用户要我执行什么动作」。
+      // 副脑判 chat/question（能力问询/元问题/追问）且够自信时，即便正则因「写看板/优化」等
+      // 词判成 create/modify，也拦下走纯对话——否则「问能力」会进工具循环空转烧 token。
+      // 受控 3s 超时：副脑慢/挂时降级正则（至少不比现状差），绝不卡主流程。
+      let brainHint: BrainActionHint | null = null;
+      try {
+        const probed = await Promise.race([
+          api.routeIntent(req),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ]);
+        if (probed && typeof probed === "object" && "ok" in probed && (probed.action || probed.intent_type)) {
+          brainHint = {
+            intent_type: probed.intent_type,
+            action: probed.action || "",
+            target: probed.target || "",
+            confidence: typeof probed.confidence === "number" ? probed.confidence : 0,
+          };
+        }
+      } catch {
+        brainHint = null;
+      }
       // 纯讨论/说明文本（长文且开头无执行信号）一律只回话，绝不进代码流水线。
       // 必须放在 classifyUserIntent 之前：正文后段的「实现 XX 工具」会把意图判成 CREATE。
-      if (!utility && !targetedAnalysis && isPureChatTurn(req)) {
+      if (!utility && !targetedAnalysis && isPureChatTurn(req, brainHint)) {
         await this.chatOnly(req, failureBlock ?? undefined);
         return true;
       }
-      const intent = utility || destructiveFileIntent ? "CREATE" : classifyUserIntent(req);
+      const intent = utility || destructiveFileIntent ? "CREATE" : classifyUserIntent(req, brainHint);
       if (!utility && !targetedAnalysis && intent === "CHAT") {
         await this.chatOnly(req, failureBlock ?? undefined);
         return true;
