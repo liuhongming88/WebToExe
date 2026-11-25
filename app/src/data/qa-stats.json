@@ -1,24 +1,24 @@
 {
-  "generatedAt": "2026-11-25 12:33",
-  "rustTests": 1085,
+  "generatedAt": "2026-11-25 18:50",
+  "rustTests": 1088,
   "rustIgnored": 32,
-  "frontendTests": 2106,
-  "specFiles": 189,
-  "ipcCommands": 341,
+  "frontendTests": 2170,
+  "specFiles": 194,
+  "ipcCommands": 342,
   "toolCount": 48,
   "gatewayRoutes": 11,
   "mcpPresets": 5,
-  "codeLines": 181305,
-  "frontendLines": 87152,
-  "rustLines": 94153,
+  "codeLines": 183735,
+  "frontendLines": 89332,
+  "rustLines": 94403,
   "source": {
     "rust": "app/src-tauri/src/**/*.rs（132 个文件，#[test]/#[tokio::test] 计数）",
-    "frontend": "vitest list --json（189 个 spec）",
+    "frontend": "vitest list --json（194 个 spec）",
     "ipc": "lib.rs generate_handler! 注册条目",
     "tools": "src/stores/toolRegistry.ts 的 register(...) 调用",
     "gateway": "src-tauri/src/gateway/router.rs 的 .route(...)",
     "mcp": "src-tauri/src/commands/mcp_presets.rs 的预设 id",
     "codeLines": "前端 src(.ts/.vue) + Rust src(.rs) 实际行数"
   },
-  "repo": "D:\\"
+  "repo": "E:\\"
 }
