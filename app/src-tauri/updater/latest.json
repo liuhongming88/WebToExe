@@ -1,11 +1,11 @@
 {
-  "version": "8.4.44",
-  "notes": "WebToExeLhm v8.4.44（重打包②）：① 中间网页恢复插件本色——默认不再被平台强制注入主题，网页白就白、深就深，打开网页不会改平台主题。② 平台主题单向化——儿童/开发者模式的强制深浅退出时按本地真源恢复。③ 主题色真正打通——六档主题色覆盖按钮/选中态/强调线（原 145 处硬编码蓝全部改走 --accent）。④ 全局设置新增「网页跟随平台深色」，默认关闭。⑤ 工具岛改成半透明磨砂底，不再把后面的代码/日志挡死。⑥ 坞 ⋯ 与工具岛去重：删掉重复的「本次操作目标」入口，终端态不再重复「提示词库」。",
-  "pub_date": "2026-11-22T05:15:15Z",
+  "version": "9.0.0",
+  "notes": "WebToExeLhm v9.0.0：公司式多智能体落地——复合需求拆成 TaskRun/TaskStep 串行执行（分析→报告→大屏真实交棒，下游只收 summary/evidence/artifacts/downstreamInputs）；执行者自报成功不算完成，必须独立读回产物验收；员工按能力/输入输出/工具权限分派，显式 @员工 锁定 ownerLocked 直连，不静默改派；并行在资源隔离就绪前一律 blocked；虚拟办公室展示真实 TaskRun 状态；未闭合代码围栏判定为截断，拒绝把 Markdown 当源码。",
+  "pub_date": "2026-11-25T14:59:19Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXdTb2dxY1ZXRDg4dkdvUGNvVS94RTFFUlJzekRJc1VQa1FwTEQ2NHYxRTZGb1FpeUJqRUtzVE83OFpLR2x1bHJsUHRwdEFLN3U4TTJxOER5WWttVVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzI0NTE1CWZpbGU6V2ViVG9FeGVMaG1fOC40LjQ0X3g2NC1zZXR1cC5leGUJdmVyc2lvbjo4LjQuNDQKWk4rSnZNYXZ3WkRJSEk5TWJOemk5SlR3UHdBaUc4K0o2NXY4Yi9RTnNMSDFkdjlmMUVJc3pFMHNVWUp4ajJxcjc4M3VOeEZITE4rTkFPTmVhWFFQREE9PQo=",
-      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v8.4.44/WebToExeLhm_8.4.44_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUbG54T3V3YVBqQXdGSlBRUXZQb05veFJaM2U4QVlFYjhMTkZNS1hlWEhLbWQrUDZ5VTc1WXZrMDM2YlJaOVFnVG1LZ2l2MjFHaktsNU5iRlZzeFRTQnNuMFJXL1JyK3d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjE4NzIwCWZpbGU6V2ViVG9FeGVMaG1fOS4wLjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjkuMC4wCmF4MVhBNWJNeVZpMjJmc3M3akRDcVNwM3FYamt1Y1R3WmwvQlJRTFJDU2hoTG9ycC9UMTNKVDV6Y1lyTzV1TExlYlg0bjBBUWYycmJyM3A3dGpvZkJ3PT0K",
+      "url": "https://gitee.com/WebToExe/WebToExeLhm/releases/download/v9.0.0/WebToExeLhm_9.0.0_x64-setup.exe"
     }
   }
 }

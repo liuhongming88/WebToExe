@@ -100,10 +100,15 @@ const timeline = [
     d: "命门写入守卫（不读直接覆盖→拒绝并说明缘由，先读后改→强制 .bak 快照）+ 物理急刹车（runSeq 令牌作废在途请求、abort_task 真杀编译进程、迟到结果丢弃）+ 计划刷屏去重（同标题只首打、状态变更才打）+ 意图分类器修复（整份覆盖/重写命门文件不再被判闲聊）+ 并行资源条「声明+实况」如实口径 + 150s 看门狗",
   },
   {
+    ver: "v9.0.0",
+    date: "2026-11-25",
+    d: "公司式多智能体落地：复合需求拆成 TaskRun/TaskStep 串行执行（分析→报告→大屏真实交棒，下游只收 summary/evidence/artifacts/downstreamInputs）+ 独立读回验收通过才算完成 + 员工按能力/IO/权限分派、@员工 ownerLocked 直连不改派 + 并行在资源隔离就绪前 fail-closed + 虚拟办公室展示真实 TaskRun 状态；未闭合代码围栏判定为截断，拒绝把 Markdown 当源码",
+    cur: true,
+  },
+  {
     ver: "v8.4.46",
     date: "2026-11-23",
     d: "手机远控改为 4G/5G 优先：配对码为唯一主入口 + APK 构建时内置服务器地址 + 远端通道记忆与自动重建 + Tailscale 固定地址检测/引导/一键固化进 APK；模型网关设置页三块式重设计 + 429 额度终态不再误报主通道故障；点 X 关闭改为直接隐藏主窗口并补系统通知（修「点 X 无反应」）；从儿童模式返回终端同步回编程态（底部坞不再停留在聊天态）；Token 福利与算力调度按「免费池补给 vs 运行态」去重（水位/额度只留算力调度，领取入口只留 Token 福利）；扩展中心新增「免费池测试」开发按钮（import.meta.env.DEV 控制，正式包自动隐藏），Tab 按同类项重排（专家/办公室/圆桌 → MCP/已安装/发现/添加本地/提示词 → 算力/福利/手机）；生成与编译页新增「技能搜索源 · Gitee Token」（匿名搜索 403 的可选配置）；终端线路改为 🐑/💰 双图标直选（🐑=本地网关薅羊毛，💰=API 通道），不再跳设置页",
-    cur: true,
   },
   {
     ver: "v8.4.45",
@@ -120,7 +125,8 @@ const tests = [
     result: `${qaStats.rustTests} 项（${qaStats.rustIgnored} ignored）`,
     ok: true,
   },
-  { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "6/6", ok: true },
+  { name: "网关冒烟集成", cmd: "cargo test --test gateway_smoke", result: "3/6（上游 429 限流）", ok: false },
+  { name: "真实模型冒烟", cmd: "LIVE=1 vitest toolLoop-live", result: "401 待可用线路", ok: false },
   { name: "真实工具链编译", cmd: "web_exe_kid_compile.rs", result: "1/1", ok: true },
   { name: "前端类型检查", cmd: "vue-tsc --noEmit", result: "0 错误", ok: true },
   {
@@ -144,11 +150,14 @@ const v9Delivered = [
   { t: "3 自定义外部 MCP", d: "命令 + args + env 结构化写入 plugin.json，与内置预设同构走 tools/list / tools/call；可删除且清缓存" },
   { t: "4 圆桌开关与回放", d: "设置页与中栏共用同一持久化开关；圆桌日志支持按会话顺序逐条回放" },
   { t: "5 剪贴板/通知/续跑", d: "侦测范围（关/仅代码/代码+网址/全部）后端过滤；通知支持仅失败；高级设置列出检查点可继续/删除" },
-  { t: "6 版本与大屏口径", d: "版本统一 8.4.45 + V9.0；大屏工具数/路由数/MCP 预设数改为代码统计" },
+  { t: "6 版本与大屏口径", d: "版本统一 9.0.0（package / Cargo / tauri.conf / 大屏同口径）；大屏工具数/路由数/MCP 预设数改为代码统计" },
 ];
 
 /** 本次 QA 结论要点 */
 const qaPoints = [
+  { t: "多智能体串行交棒", d: "分析→报告→大屏按真实 TaskRun 逐步执行，下游只收直接依赖的 summary/evidence/artifacts/downstreamInputs；执行者自报成功不算完成，必须独立读回产物", ok: true },
+  { t: "员工分派与直连", d: "按能力/输入输出/工具权限分派；显式 @员工 锁定 ownerLocked 直达，能力不匹配则执行前阻断并说明，不静默改派", ok: true },
+  { t: "并行安全闸", d: "runId、同根文件锁、桌面/WebView/配额隔离未就绪前，parallel 一律 blocked，不静默串行也不并发执行", ok: true },
   {
     t: "自动化全绿",
     d: `Rust ${qaStats.rustTests} 项 + 前端 ${qaStats.frontendTests} 项一次跑通、0 失败；类型检查零错误；IPC ${qaStats.ipcCommands} 个命令注册可核验`,
@@ -158,7 +167,7 @@ const qaPoints = [
   { t: "自主提示词优化", d: "宽泛需求自动补专业设计规范：中文映射英文检索词，远程不可达时 6 类内置高分模板兜底，专业 / 开发者双通道生效", ok: true },
   { t: "全链路预览落地", d: "聊天流路径胶囊（图片内联 + Lightbox / 文本只读面板）、输入胶囊缩略图、产物悬停缩略图与 📂 定位全部接通", ok: true },
   { t: "三场剧本真机验收", d: "剧本一：点停止后 busy 1.0 秒解除、停后无补写、无残留 g++ 进程；剧本二A：不读直接覆盖被 [GUARD] 拒绝（文件 5268B 未变）；剧本二B：先读后改 → .bak 5268B 快照 + 写入 + g++ 编译通过；剧本三：计划去重仅契约测试通过，真机尚未吐 plan 围栏", ok: true },
-  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，latest.json 刷新到 8.4.45（签名与包字节同步，Gitee 发行版上传后应用内更新即可取包）", ok: true },
+  { t: "交付物可用", d: "静默安装 → 启动 → 自签验签通过；updater 签名随包生成，latest.json 刷新到 9.0.0（签名与包字节同步，Gitee 发行版上传后应用内更新即可取包）", ok: true },
   { t: "界面与启动体验", d: "移除心流按钮（左右区域统一双击分隔线折叠）；启动视频按中栏宽度等比放大、上下裁切、logo 撑满", ok: true },
   { t: "网关全通", d: "/health、/models、/usage、/provider-health、手机 H5、配对码、WS 101 全绿", ok: true },
   { t: "真机类待闭环", d: "手机扫码配对、APK 真机安装、防火墙放行（UAC）、Release 上传、联邦上行", ok: false },
@@ -273,7 +282,7 @@ const qaPoints = [
               </div>
             </div>
             <div class="mx-panel">
-              <div class="mx-panel-title">✅ 本次 QA 结论（V9.0 · 8.4.46）</div>
+              <div class="mx-panel-title">✅ 本次 QA 结论（V9.0.0）</div>
               <div class="qa-list">
                 <div v-for="q in qaPoints" :key="q.t" class="qa-item" :class="{ warn: !q.ok }">
                   <span class="qa-mark">{{ q.ok ? "✓" : "!" }}</span>
