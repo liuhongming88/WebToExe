@@ -677,6 +677,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   /** L6 反思铁律：跨轮跟踪「同工具同参数」连续执行次数，第 3 次直接拦截 */
   let lastCallKey = "";
   let sameCallStreak = 0;
+  /** 门禁/截断类错误是「可重试提示」不是致命失败：原地重试计数，最多 3 次，超了才 failed */
+  let retryableStreak = 0;
+  let pendingRetryable: { message: string } | null = null;
+  const TRUNC_RE = /不配平|疑似被截断|输出被截断|HTML 不完整|缺少 <\/html>/i;
   /** 本轮是否拿到真实构建成功（compile/build 且 data.ok === true） */
   let turnBuildOk = false;
   /** 当前 doing 步「工具成功但不满足完成标准」的连续次数（超上限判 failed 中断） */
@@ -1311,39 +1315,58 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       }
       // 备选路径跳过是“主动不执行”，不是失败：不计失败次数，也不触发自省/缺口引导
       if (!result.ok && !skipReason) {
-        turnFailed = true;
-        failures++;
-        // V9.0 L6 动态重规划：跟踪「同一工具连续失败」
-        if (c.name === lastFailedToolName) {
-          sameToolFailStreak++;
+        const retryable =
+          result.error?.code === "REJECTED_BY_MODERN_WEB_RULES" ||
+          (!!result.error?.message && TRUNC_RE.test(result.error.message));
+        if (retryable && retryableStreak < 3) {
+          // 门禁/截断是可重试提示，不是掐断计划的凶手：不置 turnFailed，不累计 failures。
+          retryableStreak++;
+          pendingRetryable = {
+            message:
+              (result.error?.code === "REJECTED_BY_MODERN_WEB_RULES"
+                ? "【现代 Web 门禁 · 原地重试】本轮网页落盘不合规，未计失败。请按下面清单在原文上定点改，再重新落盘；不要跳到别的步骤。\n"
+                : "【输出被截断 · 原地重试】本轮写盘被拒绝，未计失败。绝对不要重写整份代码：只输出缺失的尾部片段，用 apply_patch 追加；或改用 write_text 分块（先写 HTML+CSS 头，再 append 脚本尾）。\n") +
+              (result.error?.message ?? ""),
+          };
         } else {
-          lastFailedToolName = c.name;
-          sameToolFailStreak = 1;
+          turnFailed = true;
+          failures++;
         }
-        // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
-        // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
-        // 而不是让它在原地重试或直接判失败（后者正是「不自己去装工具」的老毛病）。
-        if (!pendingGap) {
-          const gapText = [
-            result.error?.message,
-            result.error?.code,
-            JSON.stringify(result.data ?? {}),
-          ]
-            .filter(Boolean)
-            .join("\n");
-          const g = detectCapabilityGap(gapText);
-          if (g.kind !== "none" && !nudgedGaps.has(g.entity)) {
-            pendingGap = g;
-            // 真实发生过的缺口才进画像：扩展中心据此给「针对常用任务」的补位建议。
-            try {
-              useTaskProfileStore().recordGap(g.entity, g.kind);
-            } catch {
-              /* 单测 / 非 Pinia 环境忽略 */
+        // 只有「真失败」（不可重试，或重试已超 3 次）才参与动态重规划 / 缺口识别
+        if (!retryable || retryableStreak >= 3) {
+          if (c.name === lastFailedToolName) {
+            sameToolFailStreak++;
+          } else {
+            lastFailedToolName = c.name;
+            sameToolFailStreak = 1;
+          }
+          // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
+          // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
+          // 而不是让它在原地重试或直接判失败（后者正是「不自己去装工具」的老毛病）。
+          if (!pendingGap) {
+            const gapText = [
+              result.error?.message,
+              result.error?.code,
+              JSON.stringify(result.data ?? {}),
+            ]
+              .filter(Boolean)
+              .join("\n");
+            const g = detectCapabilityGap(gapText);
+            if (g.kind !== "none" && !nudgedGaps.has(g.entity)) {
+              pendingGap = g;
+              // 真实发生过的缺口才进画像：扩展中心据此给「针对常用任务」的补位建议。
+              try {
+                useTaskProfileStore().recordGap(g.entity, g.kind);
+              } catch {
+                /* 单测 / 非 Pinia 环境忽略 */
+              }
             }
           }
         }
       } else if (result.ok) {
         turnToolOk = true;
+        retryableStreak = 0;
+        pendingRetryable = null;
         // 元工具（load_tool 等）只是展开 schema，不算业务进展，不能作为步骤完成证据。
         if (c.name !== "finish" && !isMetaTool(c.name)) turnOkTools.push(c.name);
         if (
@@ -1361,6 +1384,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     }
 
     // 循环结束后再推（不能在 tool_calls 中间插 user 消息，会破坏 tool 消息序列）
+    if (pendingRetryable) {
+      messages.push({ role: "user", content: pendingRetryable.message });
+      pendingRetryable = null;
+    }
     if (pendingGap) {
       nudgedGaps.add(pendingGap.entity);
       if (gapNudges < 2) {
