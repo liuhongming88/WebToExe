@@ -1396,7 +1396,14 @@ onUnmounted(() => {
   border: 1px solid #263043; border-radius: 8px; cursor: pointer;
   background: #131a26; color: #8ab4f8;
 }
-.dots-btn:hover, .dots-btn.open { border-color: var(--accent); color: var(--accent); }
+/* 悬停点亮：和输入区 .icon 按钮同一套（青色描边 + 背景提亮 + 外发光），
+   原来只把边框/文字换 accent 色，背景还是深色，图标看起来依旧暗淡 */
+.dots-btn:hover, .dots-btn.open {
+  border-color: rgba(122, 176, 255, 0.62);
+  background: linear-gradient(180deg, rgba(122, 176, 255, 0.26), rgba(122, 176, 255, 0.10));
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(110, 170, 255, 0.40);
+}
 .dots-btn.busy { cursor: wait; }
 .dots-btn .spinner {
   width: 12px; height: 12px; border-radius: 50%;
