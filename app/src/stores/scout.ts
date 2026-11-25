@@ -242,8 +242,18 @@ export function strongProviderPool(list: ProviderHealthLike[]): ProviderHealthLi
   // 这类廉价型号分数照样 1000，真机实测把修复活派给 sensenova-6.8-flash-lite 直接产
   // BAD_ARGS。强池先按型号名排除廉价档，排空了才退回纯健康分头部。
   const cheap = /(lite|free|mini|tiny|nano|small|flash-lite|turbo)/i;
-  const strong = head.filter((p) => !cheap.test(`${p.name ?? ""} ${p.id ?? ""}`));
-  const picked = strong.length ? strong : head;
+  const headStrong = head.filter((p) => !cheap.test(`${p.name ?? ""} ${p.id ?? ""}`));
+  let picked = headStrong;
+  if (!picked.length) {
+    // 真机二次教训：免费池（nemotron:free）健康分虚高到榜首，头部全是廉价档时，
+    // 不能退回「谁分高用谁」——到付费强模型里挑最优，架构/修复绝不派给 free/lite。
+    const paid = ranked.filter(
+      (p) =>
+        !/free/i.test(`${p.name ?? ""} ${p.id ?? ""}`) &&
+        !/(lite|flash-lite|mini|nano|tiny|small)/i.test(`${p.name ?? ""} ${p.id ?? ""}`),
+    );
+    picked = paid.length ? paid : head;
+  }
   const cap = Math.max(1, Math.ceil(ranked.length / 3));
   return picked.slice(0, Math.max(1, Math.min(cap, picked.length)));
 }
