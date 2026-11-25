@@ -104,12 +104,15 @@ export function scanModernWebHtml(html: string): ModernWebViolation[] {
     });
   }
 
-  // R7：动画改了会重排的属性
-  const layoutMotion = /transition\s*:\s*[^;{}]*(width|height|top|left|right|bottom|margin)/i.exec(src);
+  // R7：动画改了会重排的属性 —— 只拦「transition: all」与真正引起布局抖动的
+  // top/left/right/bottom/margin；进度条 width/height 过渡是业界常规用法，不误杀。
+  const layoutMotion =
+    /transition\s*:\s*all/i.exec(src) ??
+    /transition\s*:\s*[^;{}]*(top|left|right|bottom|margin)/i.exec(src);
   if (layoutMotion) {
     out.push({
       rule: "MWG-7-layout-animation",
-      detail: "过渡动画作用在 width/height/top/left 等布局属性上，每帧都会重排，低端机掉帧。",
+      detail: "过渡动画作用在 all / top / left / margin 等会重排的属性上，每帧重排，低端机掉帧。",
       fix: "改为过渡 transform（translate/scale）与 opacity；尺寸变化用 clip-path 或容器查询替代。",
       snippet: snippet(src, layoutMotion.index),
     });

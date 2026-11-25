@@ -238,8 +238,14 @@ export function strongProviderPool(list: ProviderHealthLike[]): ProviderHealthLi
   if (ranked.length === 0) return [];
   const topScore = ranked[0].score ?? 0;
   const head = ranked.filter((p) => (p.score ?? 0) >= topScore - STRONG_TIER_GAP);
+  // 健康分只反映「能不能连通」，不反映「脑子够不够」：flash-lite / free / mini / nano
+  // 这类廉价型号分数照样 1000，真机实测把修复活派给 sensenova-6.8-flash-lite 直接产
+  // BAD_ARGS。强池先按型号名排除廉价档，排空了才退回纯健康分头部。
+  const cheap = /(lite|free|mini|tiny|nano|small|flash-lite|turbo)/i;
+  const strong = head.filter((p) => !cheap.test(`${p.name ?? ""} ${p.id ?? ""}`));
+  const picked = strong.length ? strong : head;
   const cap = Math.max(1, Math.ceil(ranked.length / 3));
-  return head.slice(0, Math.max(1, Math.min(cap, head.length)));
+  return picked.slice(0, Math.max(1, Math.min(cap, picked.length)));
 }
 
 /**

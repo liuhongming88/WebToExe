@@ -63,11 +63,14 @@ describe("MWG 扫描器", () => {
     expect(scanModernWebHtml(html).map((v) => v.rule)).toContain("MWG-4-no-reduced-motion");
   });
 
-  it("float 布局与布局属性过渡都被识别", () => {
-    const html = `<html><head><meta name="viewport" content="x"><style>.l{float:left}.c{transition:width .3s}</style></head></html>`;
+  it("float 布局与布局属性过渡都被识别；进度条 width 过渡不误杀", () => {
+    const html = `<html><head><meta name="viewport" content="x"><style>.l{float:left}.c{transition:all .3s}.d{transition:left .3s}</style></head></html>`;
     const rules = scanModernWebHtml(html).map((v) => v.rule);
     expect(rules).toContain("MWG-5-float-layout");
     expect(rules).toContain("MWG-7-layout-animation");
+    // 真机教训：进度条 .meter{transition:width} 被误判成布局抖动，把合格产物打回给 Healer
+    const meter = `<html><head><meta name="viewport" content="x"><style>.m{transition:width .6s cubic-bezier(.22,1,.36,1)}</style></head></html>`;
+    expect(scanModernWebHtml(meter).map((v) => v.rule)).not.toContain("MWG-7-layout-animation");
   });
 
   it("门禁打回时抛固定错误码并带完整清单", () => {
