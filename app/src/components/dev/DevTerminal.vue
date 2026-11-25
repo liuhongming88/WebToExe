@@ -982,7 +982,7 @@ onUnmounted(() => {
 <template>
   <div class="dev" :data-accent="accentScheme">
     <div class="dev-head">
-      <span class="traffic" aria-label="流式输出配色切换" title="点击切换中间流式输出的文字颜色">
+      <span v-if="false" class="traffic" aria-label="流式输出配色切换" title="点击切换中间流式输出的文字颜色">
         <button
           v-for="d in ACCENT_DOTS"
           :key="d.key"
@@ -1425,15 +1425,14 @@ onUnmounted(() => {
   display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
   font-family: "Cascadia Mono", Consolas, monospace;
 }
-/* 语义分色：说明 = 蓝 / 聊天正文 = 白 / 代码 = 绿（代码走 accent，默认护眼绿） */
+/* 三色收敛：平台 = 蓝 / 用户与正文 = 白 / 代码 = 绿 */
 .ln.sys { color: #79a9e6; font-size: 11.5px; }
-.ln.req { color: var(--accent); font-weight: 700; }
+.ln.req { color: #e6edf3; font-weight: 700; }
 .ln.stream { color: #e6edf3; }
-.ln.ok { color: #3fb950; }
-/* 自动降级提示：黄字，不当作错误打断用户 */
-.ln.warn { color: #d6a23a; }
-.ln.err { color: #ff6b6b; }
-.cursor { color: var(--stream-ink, var(--accent)); }
+.ln.ok { color: #79a9e6; }
+.ln.warn { color: #79a9e6; }
+.ln.err { color: #79a9e6; }
+.cursor { color: #e6edf3; }
 
 /* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */
 .md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
@@ -1455,21 +1454,21 @@ onUnmounted(() => {
   --stream-ink-bg: rgba(121, 192, 255, 0.12);
 }
 .stream-plain {
-  /* 流式输出跟随顶部圆点：绿 / 白 / 蓝，点哪个就滚哪个颜色的字 */
-  color: var(--stream-ink, #7ee787); font-size: 12.5px; line-height: 1.62;
+  /* 正文固定白色，代码固定绿色（不再随顶部圆点切换） */
+  color: #e6edf3; font-size: 12.5px; line-height: 1.62;
   white-space: pre-wrap; word-break: break-all;
   font-family: "Cascadia Mono", Consolas, monospace;
   padding: 4px 0;
 }
-/* 流式行里的代码正文：继承当前圆点颜色（不套 pre，避免换行被截断出横向滚动条） */
-.stream-plain :deep(.stream-code) { color: inherit; }
-/* 流式行里的路径胶囊：保持可点，颜色跟随当前圆点 */
+/* 流式行里的代码正文：固定绿色 */
+.stream-plain :deep(.stream-code) { color: #7ee787; }
+/* 流式行里的路径胶囊：保持可点，蓝色链接 */
 .stream-plain :deep(.file-link) {
   display: inline-flex; align-items: baseline; gap: 3px;
   padding: 0 6px; margin: 0 2px; border-radius: 6px;
-  border: 1px solid var(--stream-ink-border, rgba(126, 231, 135, 0.35));
-  background: var(--stream-ink-bg, rgba(126, 231, 135, 0.12));
-  color: var(--stream-ink, #7ee787); text-decoration: none; word-break: break-all;
+  border: 1px solid rgba(121, 169, 230, 0.35);
+  background: rgba(121, 169, 230, 0.12);
+  color: #79a9e6; text-decoration: none; word-break: break-all;
 }
 /* 思考块：低饱和灰字，左侧细线+标签，视觉上明确区别于正文流 */
 .reason-block {
@@ -1560,6 +1559,12 @@ onUnmounted(() => {
 .md :deep(.hljs-attr), .md :deep(.hljs-attribute), .md :deep(.hljs-property) { color: #79c0ff; }
 .md :deep(.hljs-variable), .md :deep(.hljs-params) { color: #ffa198; }
 .md :deep(.hljs-meta), .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
+/* 三色收敛：代码统一绿色，关闭语法高亮多色（平台蓝 / 正文白 / 代码绿） */
+.md :deep(pre.code-card code.hljs),
+.md :deep(pre.code-card code.hljs *),
+.md :deep(pre.code-card code:not(.hljs)) {
+  color: #7ee787 !important;
+}
 
 /* 🟢 护眼绿：代码块 hljs 令牌全换成绿色系 */
 .dev[data-accent="green"] .md :deep(.hljs-keyword),
