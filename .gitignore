@@ -129,3 +129,11 @@ graphify-out/
 /app/scripts/text2pixel.py
 /app/scripts/text2pixel_ref.py
 /app/scripts/rl_plus_brain.py
+
+# 平台自举 / 根目录构建生成的产物（a16db90 全量提交时误入库，已移出索引；磁盘文件保留）
+/.wte/
+/icon.o
+/icon.rc
+/version.o
+/version.rc
+/assets/app.ico
