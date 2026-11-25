@@ -301,6 +301,26 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
   });
 
+  it("删除文件意图 + 工具闭环失败 → 封杀回退（不回退 generate，报 TASK_UNSUPPORTED）", async () => {
+    const store = useDevmodeStore();
+    vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = { ok: false, stopReason: "plan_failed", content: "步骤执行失败", steps: [] };
+    const ok = await store.generateWithTools("删除文件 C:\\proj\\junk.dat");
+    expect(ok).toBe(false);
+    expect(GENERATE_FALLBACK).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("TASK_UNSUPPORTED"))).toBe(true);
+  });
+
+  it("移动文件意图 + 工具闭环失败 → 同样封杀回退", async () => {
+    const store = useDevmodeStore();
+    vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = { ok: false, stopReason: "plan_failed", content: "步骤执行失败", steps: [] };
+    const ok = await store.generateWithTools("移动文件 D:\\proj\\a.txt 到 D:\\proj\\b.txt");
+    expect(ok).toBe(false);
+    expect(GENERATE_FALLBACK).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("TASK_UNSUPPORTED"))).toBe(true);
+  });
+
   it("清理残留源码后提示已备份到 .wte-backup", async () => {
     const store = useDevmodeStore();
     CLEANED.n = 3;

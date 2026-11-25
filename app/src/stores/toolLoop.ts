@@ -681,6 +681,15 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let retryableStreak = 0;
   let pendingRetryable: { message: string } | null = null;
   const TRUNC_RE = /不配平|疑似被截断|输出被截断|HTML 不完整|缺少 <\/html>/i;
+  /** L6 Reflection：步骤失败后「放弃旧方案、重新生成全新 Plan」的回灌次数（最多 1 次，
+   *  超过仍失败才真正中断——门禁/回退流水线都不允许成为掐断计划的凶手）。 */
+  let stepReflectNudges = 0;
+  /** Reflection 回灌文案：步骤失败不是「回退流水线写代码兜底」，而是让主脑推翻旧方案重规划。 */
+  const STEP_FAILED_REFLECT_PROMPT =
+    "【反思重规划 · SYSTEM】步骤执行失败。你之前的方案行不通，请放弃刚才的思路，不要再沿用旧步骤，重新生成一个全新的 Plan：\n" +
+    "① 一句话说清旧方案为什么失败（根因，不要复制报错原文）；\n" +
+    "② 用 ```plan 围栏输出全新计划（version+1，把走不通的步骤标 blocked 或 skipped，新步骤写清 task 与 verify）；\n" +
+    "③ 严格按新计划执行。禁止把同一条失败路径再试一次，也禁止改用写代码的方式顶替该步骤。"
   /** 本轮是否拿到真实构建成功（compile/build 且 data.ok === true） */
   let turnBuildOk = false;
   /** 当前 doing 步「工具成功但不满足完成标准」的连续次数（超上限判 failed 中断） */
@@ -1482,6 +1491,25 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         } else {
           tracker.mutate((p) => markStepFailed(p, doing.id, "Healer 修复仍失败"), "step_failed");
           traceEvent("plan", false, "step_failed", { turn, stepId: doing.id });
+          // 【L6 Reflection】步骤失败：先推翻旧方案重规划（回灌反思提示继续跑），
+          // 绝不在此处 return 触发上层「回退纯 API 流水线」——那会让模型写代码顶替失败步骤。
+          if (stepReflectNudges < 1) {
+            stepReflectNudges++;
+            stepFailStreak = 0;
+            stepStallStreak = 0;
+            messages.push({ role: "user", content: STEP_FAILED_REFLECT_PROMPT });
+            try {
+              useLogStore().push(
+                "ORCHESTRATOR",
+                `♻️ 步骤 ${doing.id}（${doing.title}）@Healer 修复仍失败，触发反思重规划（放弃旧方案、重新生成全新 Plan）`,
+                "warn",
+              );
+            } catch {
+              /* 单测 / 非 Pinia 环境忽略 */
+            }
+            traceEvent("plan", false, "step_reflect_replan", { turn, stepId: doing.id });
+            continue;
+          }
           try {
             useLogStore().push(
               "ORCHESTRATOR",
@@ -1532,6 +1560,24 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           } else {
             tracker.mutate((p) => markStepFailed(p, doing.id, "多次未满足步骤完成标准"), "step_failed");
             traceEvent("plan", false, "step_failed", { turn, stepId: doing.id });
+            // 【L6 Reflection】同上：步骤失败先重规划，绝不 return 触发上层回退流水线。
+            if (stepReflectNudges < 1) {
+              stepReflectNudges++;
+              stepFailStreak = 0;
+              stepStallStreak = 0;
+              messages.push({ role: "user", content: STEP_FAILED_REFLECT_PROMPT });
+              try {
+                useLogStore().push(
+                  "ORCHESTRATOR",
+                  `♻️ 步骤 ${doing.id}（${doing.title}）多次未满足完成标准，触发反思重规划（放弃旧方案、重新生成全新 Plan）`,
+                  "warn",
+                );
+              } catch {
+                /* 单测 / 非 Pinia 环境忽略 */
+              }
+              traceEvent("plan", false, "step_reflect_replan", { turn, stepId: doing.id });
+              continue;
+            }
             try {
               useLogStore().push(
                 "ORCHESTRATOR",

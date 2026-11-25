@@ -1429,6 +1429,12 @@ export const useDevmodeStore = defineStore("devmode", {
     async generateWithTools(requirement: string): Promise<boolean> {
       const req = requirement.trim();
       if (!req) return false;
+      // 【封杀越权补丁】删除/移动文件意图：绝不能被 CHAT 短路成只回话，也不能在工具闭环失败后
+      // 回退纯 API 流水线写代码顶替。必须在函数入口就识别，强制走 delete_entry / move_file 闭环。
+      const destructiveFileIntent =
+        /(删除|删掉|删了|删去|移除|清空|清理掉|delete|remove file|rm\s+|移动|搬移|搬运|改名|重命名|剪切|移走|挪走)[^\n]{0,60}(文件|目录|文件夹|file|folder|dir|路径|\.\w+)/i.test(
+          req,
+        );
       // 需求级强制语言：大屏/看板天生 web 载体 → 写进 skills.forcedLang（store 单实例，跨模块可靠）。
       // 2026-11-24 真机：CREATE→角色化编排走的就是这条路，曾被判 cpp + 「os」角色，产物是 GDI exe
       useSkillsStore().forcedLang = isDashboardRequirement(req) ? "html" : "";
@@ -1478,7 +1484,7 @@ export const useDevmodeStore = defineStore("devmode", {
         await this.chatOnly(req, failureBlock ?? undefined);
         return true;
       }
-      const intent = utility ? "CREATE" : classifyUserIntent(req);
+      const intent = utility || destructiveFileIntent ? "CREATE" : classifyUserIntent(req);
       if (!utility && !targetedAnalysis && intent === "CHAT") {
         await this.chatOnly(req, failureBlock ?? undefined);
         return true;
@@ -1738,6 +1744,18 @@ export const useDevmodeStore = defineStore("devmode", {
             this.log("err", `❌ ${message}`);
             this.noteRunFailure(req, message);
             this.rememberTurn(req, message);
+            return false;
+          }
+          // 【封杀越权补丁】删除/移动文件意图：工具闭环未完成时，绝不允许回退纯 API 流水线
+          // 写代码顶替（真机教训：删除请求被写成 DeleteFileA 的 C++ exe，绕过隔离区直接删文件）。
+          // 底层工具做不了就报 TASK_UNSUPPORTED，只能走 delete_entry / move_file（隔离区 + 审批）。
+          if (destructiveFileIntent) {
+            const msg =
+              "TASK_UNSUPPORTED：删除/移动文件意图，工具闭环未完成。已禁止回退写代码（防止写程序绕过 .wte-quarantine 隔离区）；" +
+              "请只使用 delete_entry / move_file 完成操作（需人工审批 + 隔离区审计）。";
+            this.log("err", `[GUARD] ${msg}`);
+            this.noteRunFailure(req, msg);
+            this.rememberTurn(req, msg);
             return false;
           }
           if (loop.stopReason === "no_tool_calling") {

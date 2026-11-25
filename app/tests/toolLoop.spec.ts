@@ -667,6 +667,29 @@ describe("计划驱动执行", () => {
     expect(nudges).toHaveLength(2);
   });
 
+  it("步骤失败先反思重规划（Reflection）：回灌「反思重规划」提示，而不是立即中断", async () => {
+    const chat = scripted([
+      {
+        content: planFence([{ id: "s1", title: "执行删除", status: "doing" }]),
+        calls: [{ name: "read_file", args: { path: "no_such.cpp" } }],
+      },
+      { calls: [{ name: "read_file", args: { path: "no_such.cpp" } }] },
+    ]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "删除文件 D:\\proj\\junk.dat",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+    });
+    // 第一次 step_failed 被 Reflection 接住：回灌「反思重规划」提示，让主脑放弃旧方案重新 Plan
+    const reflect = r.messages.filter(
+      (m) => m.role === "user" && String(m.content).includes("反思重规划"),
+    );
+    expect(reflect).toHaveLength(1);
+    expect(String(reflect[0].content)).toContain("放弃刚才的思路");
+  });
+
   it("模型从未播种计划时不受影响", async () => {
     const chat = scripted([{ content: "", calls: [{ name: "finish", args: { summary: "完成" } }] }]);
     const r = await runModelToolLoop({

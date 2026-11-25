@@ -793,6 +793,12 @@ const WRITE_FILE_ACTION_RE =
  */
 const DELETE_FILE_ACTION_RE =
   /(删除|移除|清理|删掉|清除)[^\n]{0,60}(文件|目录|文件夹|垃圾|缓存|\.dat|\.bin|\.tmp|\.log|\.bak|\.exe|\.lnk|\.html?|\.md|\.txt)/i;
+/**
+ * 移动/搬移/改名具体文件：明确要挪动或重命名一个真实路径，就是执行任务（走 move_file / rename_file），
+ * 严禁判成 CHAT，也不应被当成「打开文件管理器拖动」的 OS 桌面操作。
+ */
+const MOVE_FILE_ACTION_RE =
+  /(移动|搬移|搬运|改名|重命名|剪切|移走|挪走)[^\n]{0,60}(文件|目录|文件夹|路径|\.\w+)/i;
 const MODIFY_PREFIX_RE =
   /^(帮我|请|麻烦|给我|替我|我要|我想|需要你|现在|立刻|马上|直接|先)?\s*(再|继续|接着)?\s*(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改一下|改下)/i;
 const MODIFY_OBJECT_RE = /^(把|将).{0,40}(修复|修改|优化|重构|调整|新增|添加|完善|更新|改造|改成|改为)/i;
@@ -879,6 +885,8 @@ export function classifyUserIntent(
   if (WRITE_FILE_ACTION_RE.test(t)) return "CREATE";
   // 删除具体文件：执行任务（走 delete_entry → 隔离区），严禁判 CHAT。
   if (DELETE_FILE_ACTION_RE.test(t)) return "CREATE";
+  // 移动/改名具体文件：执行任务（走 move_file / rename_file），严禁判 CHAT。
+  if (MOVE_FILE_ACTION_RE.test(t)) return "CREATE";
   // 统一优先级表：P0 有把握时直接采用它的结论（两套规则从此同一口径）。
   // 副脑结果（若有）已在 classifyIntent 内并入动作裁决。
   const p0 = classifyIntent(t, brain);
@@ -1122,6 +1130,8 @@ export function classifyExecutionMode(text: string): ExecutionMode {
   // 而不是被 A5 判成「打开桌面/文件管理器」的 OS 桌面操作——后者用 SendInput 模拟，
   // 既不产生隔离区，又要 computer_use 审批，真机实测删个废文件也删不掉。
   if (DELETE_FILE_ACTION_RE.test(h)) return "web";
+  // 移动/改名具体文件应走 move_file / rename_file 工具闭环，不是桌面拖动操作。
+  if (MOVE_FILE_ACTION_RE.test(h)) return "web";
 
   const hasDesktop = DESKTOP_KEYWORDS.some((re) => re.test(h));
   const hasCode = CODE_ONLY_KEYWORDS.some((re) => re.test(h));
