@@ -320,11 +320,23 @@ async function assertBuildable(root: string, type: string): Promise<void> {
     // 读不到源码目录时不在这里误伤，交给后端 start_build 的硬断言兜底
     return;
   }
+  const rule = ENTRY_RULES[type];
+  const hasEntry = (list: string[]) => (rule ? list.some((p) => rule.re.test(p)) : list.length > 0);
+  // 真机教训：write_text 落盘的网页大屏在「项目根」，而 readProjectSources 只扫 src/，
+  // 于是 compile 对一份 22KB 的 index.html 判 NO_SOURCE_CODE，计划永远收不了口。
+  // 这里补一次全根兜底扫描，再下结论。
+  if (!files.length || !hasEntry(files)) {
+    try {
+      const all = await api.readProjectSourcesAll(root);
+      files = all.files.map((f) => f.path);
+    } catch {
+      /* 全根扫描失败就沿用 src/ 结果 */
+    }
+  }
   if (!files.length) {
     throw Object.assign(new Error("当前目录为空，请先生成代码"), { code: "NO_SOURCE_CODE" });
   }
-  const rule = ENTRY_RULES[type];
-  if (rule && !files.some((p) => rule.re.test(p))) {
+  if (rule && !hasEntry(files)) {
     throw Object.assign(
       new Error(`当前目录缺少核心入口文件（${rule.label}），请先生成代码`),
       { code: "NO_SOURCE_CODE" },
