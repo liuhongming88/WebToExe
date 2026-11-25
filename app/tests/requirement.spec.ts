@@ -12,6 +12,7 @@ import {
   detectTechIntent,
   feasibilityOf,
   isAnalyzeIntent,
+  isMetaSelfQuestion,
   isPureChatTurn,
   MODEL_FALLBACK_RULE,
   analyzeIntent,
@@ -318,6 +319,18 @@ describe("isPureChatTurn · 三模式统一的纯聊天判定", () => {
       "整体风格要克制，数据要真实可读。".repeat(8);
     expect(isPureChatTurn(req)).toBe(false);
     expect(classifyUserIntent(req)).toBe("CREATE");
+  });
+
+  it("问平台自身的元问题（能否进化 / 是否有意识）→ 纯聊天，绝不进工具链", () => {
+    expect(isPureChatTurn("你能自己进化吗")).toBe(true);
+    expect(isPureChatTurn("平台Agent能否自己进化")).toBe(true);
+    expect(isPureChatTurn("你有意识吗")).toBe(true);
+    expect(isPureChatTurn("你会不会取代人类")).toBe(true);
+    expect(isMetaSelfQuestion("你能自己进化吗")).toBe(true);
+    // 不误伤：带交付物的能力请求仍是任务
+    expect(isPureChatTurn("帮我写一个能自动进化的贪吃蛇游戏")).toBe(false);
+    expect(isMetaSelfQuestion("你能写个计算器吗")).toBe(false);
+    expect(isMetaSelfQuestion("平台支持导出 EXE 吗")).toBe(false);
   });
 
   it("空输入 → 不是纯聊天（交给上层提示）", () => {

@@ -13,9 +13,11 @@
 import {
   decideIntent,
   shouldClarifyIntent,
+  detectExplicitLanguage,
   type IntentCtx,
   type IntentDecision,
 } from "../stores/requirement";
+import { normalizeIntentText } from "./intentUnderstanding";
 import type { CodeLanguage } from "../stores/skills";
 import { buildIntentContract, type CheckKind, type DeliverableKind, type IntentContract } from "./intentContract";
 
@@ -189,6 +191,91 @@ export const INTENT_CASES: readonly IntentEvalCase[] = [
     focus: "小游戏 → 网页交付；不因「游戏」改判原生",
   },
 ];
+
+// ============================================================================
+// 纠正样本 → 考卷回流
+// 用户纠正过的误判不能只躺在 localStorage 里当 few-shot，它应该沉淀成可复现的考卷：
+// 下次规则退化时回归测试能抓住，而不是等用户再骂一遍。
+// 铁律：这里只产出「候选用例草稿」，绝不自动改写冻结的 INTENT_CASES
+// （改了 hash 就不可比）；人工复核后粘进 INTENT_CASES 并升级版本号。
+// ============================================================================
+
+/** 与 intentFeedback.IntentFeedbackSample 结构兼容（type-only 解耦，避免运行期循环依赖） */
+export interface IntentFeedbackLike {
+  text: string;
+  right?: string;
+  wrong?: string;
+  note?: string;
+  ts: number;
+}
+
+/** 纠正结论里的交付形态线索（按特异性从高到低） */
+const FB_UI_HINTS: Array<{ re: RegExp; ui: IntentDecision["ui_type"] }> = [
+  { re: /(大屏|看板|dashboard|仪表盘|驾驶舱)/i, ui: "dashboard" },
+  { re: /(安卓|apk|手机|移动端)/i, ui: "mobile" },
+  { re: /(窗口|桌面|gui|窗体|exe)/i, ui: "gui" },
+  { re: /(控制台|console|命令行|黑框)/i, ui: "console" },
+  { re: /(网页|网站|web|html|h5|前端)/i, ui: "web" },
+];
+
+/**
+ * 把用户纠正样本转成考卷候选用例草稿（零模型）。
+ * - 只保留「纠正结论里有明确语言/形态」的样本，产不出断言的直接跳过，不造空考卷；
+ * - prompt 用用户原话（考的就是这句话当初被误判），expect 从纠正结论推导；
+ * - id 用 prompt 指纹，天然去重、可复现。
+ */
+export function draftIntentCasesFromFeedback(
+  samples: readonly IntentFeedbackLike[],
+  opts: { max?: number } = {},
+): IntentEvalCase[] {
+  const max = Math.max(1, opts.max ?? 20);
+  const out: IntentEvalCase[] = [];
+  const seen = new Set<string>();
+  for (const s of samples) {
+    const prompt = String(s.text ?? "").trim();
+    const right = String(s.right ?? "").trim();
+    if (!prompt || !right) continue;
+    const key = normalizeIntentText(prompt);
+    if (seen.has(key)) continue;
+    const lang = detectExplicitLanguage(right);
+    const ui = FB_UI_HINTS.find((h) => h.re.test(right))?.ui;
+    const expect: IntentExpect = {};
+    if (lang) expect.language = lang;
+    if (ui) expect.uiType = ui;
+    // 用户已给出纠正结论 = 意图明确，不应再触发澄清
+    if (lang || ui) expect.clarify = false;
+    if (!Object.keys(expect).length) continue;
+    seen.add(key);
+    out.push({
+      id: `fb-${fnv1a(prompt)}`,
+      prompt,
+      expect,
+      focus: `用户纠正样本回流：曾误判「${s.wrong || "未知"}」→ 正确「${right}」${s.note ? `（${s.note}）` : ""}`,
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** 命中率统计：拿当前平台规则回跑纠正样本，衡量「纠错是否已被内化」 */
+export function intentFeedbackCoverage(
+  samples: readonly IntentFeedbackLike[],
+  opts: { max?: number } = {},
+): { total: number; passed: number; accuracy: number; misses: string[] } {
+  const drafts = draftIntentCasesFromFeedback(samples, opts);
+  const misses: string[] = [];
+  let passed = 0;
+  for (const c of drafts) {
+    if (evaluateIntentCase(c).pass) passed++;
+    else misses.push(`${c.prompt}（期望 ${JSON.stringify(c.expect)}）`);
+  }
+  return {
+    total: drafts.length,
+    passed,
+    accuracy: drafts.length ? passed / drafts.length : 1,
+    misses,
+  };
+}
 
 /** 稳定 hash（FNV-1a 32bit）：只用于指纹，不用于安全 */
 function fnv1a(s: string): string {

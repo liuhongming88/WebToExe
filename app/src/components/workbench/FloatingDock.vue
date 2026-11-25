@@ -650,9 +650,13 @@ onUnmounted(() => {
     <!-- 会话用途（💻=去编程 / 💬=回聊天）：挪到「⋯更多」左边，与其它工具同一簇；
          聊天模式下坞里只剩它一颗，所以放在 isBuild 块之外，两种模式都可见。 -->
     <ModeBubble class="dock-mode" />
+    <!-- 🎓 新手引导：常驻气泡，点一下直接弹出引导弹窗（不再埋进「更多」里多点一次） -->
+    <button class="dk-btn guide" title="新手引导：5 分钟上手全流程" aria-label="新手引导" @click.stop="openGuide">
+      <span class="dk-emoji" aria-hidden="true">🎓</span>
+    </button>
     <!-- 更多 -->
     <div class="dk-wrap">
-      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 功能引导 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
+      <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
           <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
         </svg>
@@ -726,7 +730,7 @@ onUnmounted(() => {
   <!-- 添加快捷指令弹窗（Teleport 到 body，自带隐藏原生网页逻辑） -->
   <MacroDialog :open="macroOpen" @close="macroOpen = false" />
   <CraftPixelPanel v-if="craftOpen" @close="craftOpen = false" />
-  <!-- 软件功能引导：从「更多」菜单打开 -->
+  <!-- 软件功能引导：从气泡 🎓 直接打开 -->
   <FeatureGuide v-model:open="guideOpen" />
   <!-- 今日免费额度看板：进度条 + 剩余 token + 绑定自己的 Key 入口 -->
   <UsagePanel v-model:open="usageOpen" />

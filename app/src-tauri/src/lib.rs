@@ -664,6 +664,7 @@ pub fn run() {
             commands::cruise::cruise_scan_now,
             commands::cruise::cruise_probe,
             commands::cruise::cruise_events,
+            commands::cruise::cruise_endpoints,
             commands::cruise::cruise_claim,
             commands::cruise::cruise_claim_report,
             // 用户画像持久化（首次安装 Onboarding 问答 → 针对性检测 + 默认推荐）

@@ -35,7 +35,10 @@ const PROBE_ROOT = vi.hoisted(() =>
 );
 const EXECUTE_TOOL = vi.hoisted(() => vi.fn());
 
-vi.mock("../src/stores/toolLoop", () => {
+vi.mock("../src/stores/toolLoop", async (importOriginal) => {
+  // 保留真实纯函数（DESKTOP_LOOP_PROMPT / circuitBreakerAdvice 等），
+  // 只把两个执行器替换成可断言的记录桩。
+  const actual = await importOriginal<typeof import("../src/stores/toolLoop")>();
   // L6 编排：devmode 主流程走 runOrchestratedLoop（内部按计划驱动 runModelToolLoop）。
   // 此处统一记录 LOOP.opts（基础 opts 含 expectBuild/root/chat/waitForBuild/askUser/history）
   // 并返回 LOOP.result，保持原断言语义（对基础 opts 断言 + 队列排空计数）。
@@ -48,6 +51,7 @@ vi.mock("../src/stores/toolLoop", () => {
     );
   };
   return {
+    ...actual,
     runModelToolLoop: record,
     runOrchestratedLoop: record,
   };

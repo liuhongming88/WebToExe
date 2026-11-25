@@ -1,7 +1,7 @@
 # 07 V8.5 审计报告（历史存档）
 
 > ⚠️ 本章是 **2026-11-19 的历史审计**，版本号、统计数字、问题清单均已过期。
-> 当前（`8.4.44` + V9.0）的意图智能度与差距请看 [12 L6 意图理解评估与 V9.0 差距](12-l6-intent-v9-gap.md)。
+> 意图智能度与差距请看 [12 L6 意图理解评估与 V9.0 差距](12-l6-intent-v9-gap.md)；具体升级路线见 [13 自然语言理解升级方案](13-natural-language-understanding.md)。
 
 > 审计对象：当前工作区（代码基线 `8.4.26` + 未提交的 V8.5 改动）
 > 审计方式：源码逐文件核对 + `git diff` + `cargo test --lib` + `vitest run`
@@ -129,7 +129,7 @@
 
 | # | 问题 | 证据 | 影响 |
 |---|---|---|---|
-| P2-1 | 超大文件 | `agent.ts` 316KB、`project.rs` 223KB、`plugins.rs` 187KB、`orchestrator.rs` 130KB、`skills.rs` 124KB | 可维护性差、合并冲突高 |
+| P2-1 | 超大文件 | `brain.rs` 378KB、`agent.ts` 311KB、`project.rs` 233KB、`plugins.rs` 210KB、`skills.rs` 182KB、`orchestrator.rs` 134KB | 可维护性差、合并冲突高 |
 | P2-2 | 生产模块大量 `unwrap/expect` | `plugins.rs` 141、`project.rs` 105、`plugin_runtime.rs` 68、`orchestrator.rs` 65 | Mutex 中毒 / 解析失败时可能 panic |
 | P2-3 | 编译 warning | `computer_use.rs:358,378` 未使用 mut；`ui_tree.rs:118` 字段未读；`gitee_tokens.rs:29` 常量未用；`app.rs:799` 非 snake_case | 噪声掩盖真实告警 |
 | P2-4 | 仓库根目录大文件 | `mingw64-13.2.0.7z` 86MB、`WebToExeLhm_8.2.0_x64-setup.exe` 30MB、多个 build log | 仓库体积大、易误提交 |

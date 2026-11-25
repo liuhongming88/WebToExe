@@ -373,6 +373,7 @@ export function highlightMentions(text: string, employees: EmployeeMeta[]): Ment
 export const STATION_DUTY: Record<string, string> = {
   orchestrator_agent: "总控：分类 + 派发整条流水线",
   requirement_analyst: "拆需求：子任务 / 任务级 / 验收清单（不写码）",
+  intent_understanding_agent: "懂人话：把口语整理成意图 IR 与缺口清单（不写码）",
   skill_agent: "配技能：列已装技能并挑最合适的那把",
   dep_fetch: "查环境：工具链与依赖现状（缺什么一目了然）",
   executor_agent: "开工：走完整写作 / 编译流水线",
@@ -419,6 +420,39 @@ async function runStation(emp: EmployeeMeta, target: string): Promise<string | n
         }`,
         `硬约束：\n${brief.constraints.map((c) => `  · ${c}`).join("\n")}`,
         t ? "" : "用法：@情境 <你的需求>，我给你这份需求的模式口径与该走的通道。",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+
+    // ① 意图理解专家：只把口语翻译成 Intent IR，不写码、不派单
+    if (emp.id === "intent_understanding_agent") {
+      if (!t) {
+        return "意图理解在线。把用户原话发我，我输出：动作 / 目标 / 交付物 / 功能 / 约束 / 缺口 / 假设。";
+      }
+      const req = await import("./requirement");
+      const { classifyIntent } = await import("../utils/intentClassifier");
+      const { buildIntentEcho, resolveContrast } = await import("../utils/intentUnderstanding");
+      const contrast = resolveContrast(t);
+      const tech = req.detectTechIntent(contrast.text);
+      const language =
+        req.detectExplicitLanguage(contrast.text) ??
+        (tech.intent === "h5" ? "html" : tech.intent === "cpp" ? "cpp" : "");
+      const action = classifyIntent(contrast.text).action;
+      const echo = buildIntentEcho({
+        text: contrast.text,
+        originalText: t,
+        language,
+        uiType: "",
+        action,
+      });
+      return [
+        `【意图 IR】动作=${action}｜目标=${echo.goal}`,
+        `交付=${echo.deliverable || "未定"}｜功能=${echo.features.join("、") || "未说"}｜约束=${echo.constraints.join("、") || "无"}`,
+        `缺口=${echo.missing.length ? echo.missing.join("、") : "无"}${
+          echo.assumptions.length ? `｜假设=${echo.assumptions.join("；")}` : ""
+        }`,
+        contrast.excluded.length ? `已排除=${contrast.excluded.join("、")}` : "",
       ]
         .filter(Boolean)
         .join("\n");

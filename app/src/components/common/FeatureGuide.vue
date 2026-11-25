@@ -1,10 +1,10 @@
 <!-- 软件功能引导：一屏讲清「这个软件能干什么、每个区域在哪、进阶怎么玩」。
-     入口：设置页分组导航打头的「🎓 功能引导」按钮、控制坞「更多 → 🎓 软件功能引导」；首次启动（已登录且未看过）自动弹一次。
+     入口：设置页分组导航打头的「🎓 功能引导」按钮、控制坞 🎓 新手引导气泡；首次启动（已登录且未看过）自动弹一次。
      2026-11-22 按当前 UI 全量重建：设置页双分组（普通设置 / 极客高级设置）+ 折叠面板、
      扩展中心 11 Tab、算力调度 🔌 测试连接 / ⚙ 直达配置、开发者终端 🐑/💰 图标线路 chip、
      提示词一键存技能、本地专家目录关联、托盘挂机队列、剪贴板侦测默认关。 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { onBeforeUnmount, watch } from "vue";
 import { useWebchatStore } from "../../stores/webchat";
 
 const props = defineProps<{ open: boolean }>();
@@ -232,15 +232,12 @@ const GROUPS: Group[] = [
       {
         icon: "🎓",
         name: "随时重看这份引导",
-        text: "设置页分组导航最前的「🎓 功能引导」按钮，或控制坞「⋯更多 → 🎓 软件功能引导」；按 Esc 可关闭任何弹层。",
+        text: "设置页分组导航最前的「🎓 功能引导」按钮，或控制坞左下角 🎓 新手引导气泡；按 Esc 可关闭任何弹层。",
       },
     ],
   },
 ];
 
-
-const active = ref(GROUPS[0].id);
-const current = computed(() => GROUPS.find((g) => g.id === active.value) ?? GROUPS[0]);
 
 function close() {
   localStorage.setItem(LS_SEEN, "1");
@@ -257,7 +254,6 @@ watch(
     // 原生 Webview 永远盖住同矩形 HTML：引导弹窗打开时须隐藏网页，否则会被盖死（z-index 对原生层无效）
     void webchat.setOverlay(v);
     if (v) {
-      active.value = GROUPS[0].id;
       window.addEventListener("keydown", onKey);
     } else {
       window.removeEventListener("keydown", onKey);
@@ -285,42 +281,28 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="fg-body">
-          <nav class="fg-nav">
-            <button
-              v-for="g in GROUPS"
-              :key="g.id"
-              class="fg-nav-item"
-              :class="{ active: active === g.id }"
-              @click="active = g.id"
-            >
-              <span class="fg-nav-icon">{{ g.icon }}</span>
-              <span class="fg-nav-main">
-                <b>{{ g.title }}</b>
-                <span>{{ g.desc }}</span>
-              </span>
-            </button>
-          </nav>
-
           <div class="fg-list">
-            <div class="fg-list-head">
-              <span class="fg-list-icon">{{ current.icon }}</span>
-              <span class="fg-list-title">{{ current.title }}</span>
-              <span class="fg-list-desc">{{ current.desc }}</span>
-            </div>
-            <div class="fg-items">
-              <div v-for="it in current.items" :key="it.name" class="fg-item">
-                <span class="fg-item-icon">{{ it.icon }}</span>
-                <div class="fg-item-text">
-                  <b>{{ it.name }}</b>
-                  <p>{{ it.text }}</p>
+            <section v-for="g in GROUPS" :key="g.id" class="fg-group">
+              <div class="fg-list-head">
+                <span class="fg-list-icon">{{ g.icon }}</span>
+                <span class="fg-list-title">{{ g.title }}</span>
+                <span class="fg-list-desc">{{ g.desc }}</span>
+              </div>
+              <div class="fg-items">
+                <div v-for="it in g.items" :key="it.name" class="fg-item">
+                  <span class="fg-item-icon">{{ it.icon }}</span>
+                  <div class="fg-item-text">
+                    <b>{{ it.name }}</b>
+                    <p>{{ it.text }}</p>
+                  </div>
                 </div>
               </div>
-            </div>
+            </section>
           </div>
         </div>
 
         <div class="fg-foot">
-          <span class="fg-foot-tip">随时可从设置页「🎓 功能引导」按钮或控制坞「更多 → 🎓 软件功能引导」再次打开</span>
+          <span class="fg-foot-tip">随时可从工具气泡 🎓 或设置页「🎓 功能引导」再次打开</span>
           <button class="fg-ok" @click="close">我知道了</button>
         </div>
       </div>
@@ -376,33 +358,15 @@ onBeforeUnmount(() => {
 .fg-close:hover { color: var(--text-main); border-color: var(--accent); }
 .fg-body {
   flex: 1; min-height: 0;
-  display: flex; gap: 0;
+  display: flex;
   overflow: hidden;
 }
-.fg-nav {
-  width: 216px; flex-shrink: 0;
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 12px; overflow: auto;
-  border-right: 1px solid var(--border-color);
-  background: var(--bg-base);
-}
-.fg-nav-item {
-  display: flex; align-items: flex-start; gap: 9px;
-  padding: 9px 10px; text-align: left;
-  border: 1px dashed transparent; border-radius: 9px;
-  background: transparent; color: var(--text-main); cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.fg-nav-item:hover { background: var(--bg-elevated); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.fg-nav-item.active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border: 1px solid var(--accent);
-}
-.fg-nav-icon { font-size: 15px; line-height: 1.4; flex-shrink: 0; }
-.fg-nav-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.fg-nav-main b { font-size: 12.5px; font-weight: 600; }
-.fg-nav-main span { font-size: 10.5px; line-height: 1.45; color: var(--text-muted); }
 .fg-list { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; padding: 14px 18px 16px; }
+/* 无分页标签：所有分组顺序平铺，用虚线分隔，一次滚动看全 */
+.fg-group + .fg-group {
+  margin-top: 18px; padding-top: 16px;
+  border-top: 1px dashed var(--border-color);
+}
 .fg-list-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .fg-list-icon { font-size: 16px; }
 .fg-list-title { font-size: 14px; font-weight: 700; color: var(--text-main); }

@@ -6,7 +6,7 @@
 // 所有 402/429/5xx 错误在 Rust 侧 `upstream::stream_auto` 已被吞掉并自动切节点，
 // 这里只负责把「引擎在跑、今天薅到了多少、哪个节点在冷却」可视化给用户。
 import { defineStore } from "pinia";
-import { api, errMsg, type CruiseEventDto, type CruiseStatsDto } from "../api/invoke";
+import { api, errMsg, type CruiseEndpointDto, type CruiseEventDto, type CruiseStatsDto } from "../api/invoke";
 
 /** 轮询间隔：5s（事件流是秒级变化，统计是分钟级，5s 足够丝滑） */
 const POLL_MS = 5000;
@@ -23,6 +23,8 @@ export const useCruiseStore = defineStore("cruise", {
     scanAllowed: true,
     events: [] as CruiseEventDto[],
     stats: null as CruiseStatsDto | null,
+    /** 免 Token 端点爬取明细（扫描 / 复探后刷新，不参与 5s 轮询，避免反复读盘） */
+    endpoints: [] as CruiseEndpointDto[],
     scanning: false,
     probing: false,
     claiming: false,
@@ -68,6 +70,7 @@ export const useCruiseStore = defineStore("cruise", {
     },
     startPolling() {
       void this.refresh();
+      void this.loadEndpoints();
       this.stopPolling();
       this.timer = setInterval(() => void this.refresh(), POLL_MS);
     },
@@ -75,6 +78,15 @@ export const useCruiseStore = defineStore("cruise", {
       if (this.timer) {
         clearInterval(this.timer);
         this.timer = null;
+      }
+    },
+    /** 免 Token 端点爬取明细：只在面板打开 / 扫描 / 复探后拉取（低频，避免每次轮询都读盘） */
+    async loadEndpoints() {
+      try {
+        const r = await api.cruiseEndpoints();
+        this.endpoints = r?.endpoints ?? [];
+      } catch (e) {
+        this.lastError = this.lastError || errMsg(e);
       }
     },
     async scanNow(force = false) {
@@ -87,6 +99,7 @@ export const useCruiseStore = defineStore("cruise", {
           this.lastError = "扫描失败";
         }
         await this.refresh();
+        await this.loadEndpoints();
         return r;
       } catch (e) {
         this.lastError = errMsg(e);
@@ -99,6 +112,7 @@ export const useCruiseStore = defineStore("cruise", {
       try {
         await api.cruiseProbe();
         await this.refresh();
+        await this.loadEndpoints();
       } catch (e) {
         this.lastError = errMsg(e);
       } finally {
@@ -110,6 +124,7 @@ export const useCruiseStore = defineStore("cruise", {
       try {
         await api.cruiseProbe(node);
         await this.refresh();
+        await this.loadEndpoints();
       } catch (e) {
         this.lastError = errMsg(e);
       } finally {

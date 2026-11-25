@@ -129,7 +129,7 @@ function toggleIdleEnabled() {
 
 <template>
   <div class="settings-panel-group">
-    <details open class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
+    <details class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
       <summary style="cursor: pointer; color: #cbd5e1;">开源许可声明（第三方组件归属）</summary>
       <p style="margin: 8px 0 6px;">本产品包含以下按开源许可证分发的第三方组件，其版权归原作者所有；本产品对这些组件不主张原创，分发时未修改其源代码：</p>
       <ul style="margin: 0 0 6px 18px; padding: 0;">
@@ -147,8 +147,8 @@ function toggleIdleEnabled() {
       <p style="margin: 0;">如与随包文件内容不一致，以 <code>resources/bin/WTE-ENGINE-NOTICE.txt</code> 为准。</p>
     </details>
 
-    <!-- D7 · 界面与字号：普通设置仅 2 项，默认展开（无需折叠），调字号 / 主题色 / 网页跟随 / 剪贴板侦测 -->
-    <details open class="panel">
+    <!-- D7 · 界面与字号：默认折叠（普通设置统一收起，用户点开哪项看哪项） -->
+    <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         界面与字号
@@ -263,7 +263,7 @@ function toggleIdleEnabled() {
     </details>
 
     <!-- L7 安全红线·挂机授权边界（防线一/四）：开启「托盘挂机」必须先勾选安全协议 -->
-    <details open class="panel">
+    <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
         挂机安全协议（L7 红线）

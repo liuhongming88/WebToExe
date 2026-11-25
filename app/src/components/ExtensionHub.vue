@@ -37,6 +37,7 @@ import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
 import TokenWelfarePanel from "./hub/TokenWelfarePanel.vue";
+import EndpointCrawlerPanel from "./hub/EndpointCrawlerPanel.vue";
 import GatewaySourcesPanel from "./GatewaySourcesPanel.vue";
 import TeamOfficePanel from "./hub/TeamOfficePanel.vue";
 import ProviderPoolBlock from "./hub/ProviderPoolBlock.vue";
@@ -2181,6 +2182,8 @@ watch(
           <!-- ---- Tab · 🎁 Token 福利（免费池补给：活动领取 + 核实 + 雷达） ---- -->
           <div v-show="activeTab === 'token'" class="ext-section ext-section-token">
             <TokenWelfarePanel />
+            <!-- 免 Token API 端点爬取：与福利领取同页，构成「免费池补给」完整闭环 -->
+            <EndpointCrawlerPanel />
             <!-- 我的模型源：进阶能力，默认收起；免费网关开箱即用，无需任何配置 -->
             <details
               ref="sourcesEl"

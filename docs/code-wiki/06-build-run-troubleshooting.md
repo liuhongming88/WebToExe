@@ -27,9 +27,9 @@ npm run dev                        # 仅前端 Vite，http://localhost:1420
 ```bash
 cd app
 npm run build                      # gen-qa-stats + vue-tsc --noEmit + vite build
-npm test                           # vitest run（172 个 spec / 1682 个 it）
+npm test                           # vitest run（186 个 spec / 1900 个 it）
 cd src-tauri
-cargo test --lib                   # Rust 单元测试（881 #[test] + 58 #[tokio::test]）
+cargo test --lib                   # Rust 单元测试（1002 #[test] + 63 #[tokio::test]）
 cargo build --release              # 仅 Rust
 ```
 
@@ -186,8 +186,8 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 
 | 套件 | 结果 |
 |---|---|
-| `cargo test --lib` | 881 个 `#[test]` + 58 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
-| `vitest run` | 172 个 spec、1682 个 `it()`（静态盘点；实际通过数随版本变化） |
+| `cargo test --lib` | 1002 个 `#[test]` + 63 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
+| `vitest run` | 186 个 spec、1900 个 `it()`（静态盘点；实际通过数随版本变化） |
 
 > 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
 > 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，

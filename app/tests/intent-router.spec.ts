@@ -4,6 +4,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { api } from "../src/api/invoke";
 import {
+  clearIntentCache,
   decideIntent,
   skillLanguageOf,
   uiTypeFromSkill,
@@ -36,6 +37,11 @@ const brain = (language: string, uiType = "", source = "brain", confidence = 75,
   ui_type: uiType as "console" | "gui" | "web" | "mobile" | "dashboard" | "",
   domain: domain as "game" | "tool" | "data" | "network" | "vision" | "audio" | "",
   confidence,
+});
+
+// P0-7 语义缓存是模块级短 TTL 缓存：每条用例前清空，避免上一用例的真实模型结果串到下一用例
+beforeEach(() => {
+  clearIntentCache();
 });
 
 describe("技能名映射：技能 → 语言 / 交付形态", () => {

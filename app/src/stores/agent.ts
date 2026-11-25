@@ -60,6 +60,7 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { loadSkillMount, loadUiMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { recordIntentFeedback } from "../utils/intentFeedback";
 import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
 import { l6FrontMaxTurns } from "../utils/l6Limits";
@@ -112,6 +113,7 @@ import { runUiAcceptance } from "./uiAcceptance";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { clarifyFactsFromChoice, clarifyReuseText, clarifyContract, weakestClarifyDimension, clarifyStatsFromEvents, recommendedClarifyThreshold, CLARIFY_EVENT } from "../utils/clarifyMemory";
+import { clarifyQuestion } from "../utils/intentUnderstanding";
 import { contractBrief } from "../utils/intentContract";
 import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
@@ -1274,7 +1276,19 @@ export const useAgentStore = defineStore("agent", {
       const stats = clarifyStatsFromEvents(memory.events, root);
       const threshold = recommendedClarifyThreshold(stats);
       const intent = requirement.intentDecision;
-      if (!shouldClarifyIntent(intent, threshold)) return text;
+      // P0-1：先把「我理解你要…」说人话回显到日志；有假设也明说，不闷头开工。
+      const echo = requirement.intentEcho;
+      if (echo) {
+        useLogStore().push("BRAIN", `🧠 我理解你要：${echo.summary}`, "info");
+        if (echo.assumptions.length) {
+          useLogStore().push("BRAIN", `🧠 我按这些默认值处理：${echo.assumptions.join("；")}（不对可在澄清卡里改）`, "warn");
+        }
+      }
+      // P0-2：缺什么问什么。置信度够但内容槽位缺失（「做个网页」）也要问，
+      // 不能因为语言猜对了就直接开工。
+      const slot = requirement.intentSlots.find((s) => s === "content") ?? requirement.intentSlots[0];
+      const slotAsk = slot === "content";
+      if (!shouldClarifyIntent(intent, threshold) && !slotAsk) return text;
 
       // 只问最弱的那一维：分维置信度最低者优先（平手时交付形态优先，因为 4 个选项回答的正是它）。
       const weak = weakestClarifyDimension(intent);
@@ -1282,9 +1296,14 @@ export const useAgentStore = defineStore("agent", {
       // 不能只写进日志（以前两套澄清机制各管各的）。
       const p0 = shouldRunIntentClassifier(text) ? classifyIntent(text) : null;
       const p0Hint = p0?.needsClarify && p0.clarifyHint ? p0.clarifyHint : "";
+      const slotHint = slot ? clarifyQuestion(slot) : "";
       this.clarifyHint = [
-        p0Hint ? `动作判断：${p0Hint}` : "",
-        weak ? `最需要确认的是「${weak.label}」（置信度 ${weak.value}）：${weak.question}` : "",
+        slotHint ? `还缺关键信息：${slotHint}` : "",
+        echo ? `我目前理解：${echo.summary}` : "",
+        slot === "content" ? "" : p0Hint ? `动作判断：${p0Hint}` : "",
+        weak && slot !== "content"
+          ? `最需要确认的是「${weak.label}」（置信度 ${weak.value}）：${weak.question}`
+          : "",
       ]
         .filter(Boolean)
         .join("；");
@@ -1295,7 +1314,7 @@ export const useAgentStore = defineStore("agent", {
       if (reused) {
         await requirement.analyze(reused);
         // 复用后置信度仍未过闸（说明上次答案也覆盖不了本次意图）→ 老老实实问
-        if (!shouldClarifyIntent(requirement.intentDecision, threshold)) {
+        if (!shouldClarifyIntent(requirement.intentDecision, threshold) && !slotAsk) {
           this.originalRequirement = reused;
           // 契约化：复用等价于一次澄清，执行与验收读同一份契约
           requirement.setIntentContract(clarifyContract(reused, text));
@@ -1319,9 +1338,11 @@ export const useAgentStore = defineStore("agent", {
       );
       useLogStore().push(
         "BRAIN",
-        `意图置信度 ${intent?.confidence ?? "?"} < ${threshold}，AI 不瞎猜，请选择交付形态${
-          weak ? `（最不确定：${weak.label}）` : ""
-        }`,
+        slot === "content"
+          ? `意图里还缺「做什么内容」，AI 不瞎猜，先问清再开工`
+          : `意图置信度 ${intent?.confidence ?? "?"} < ${threshold}，AI 不瞎猜，请选择交付形态${
+              weak ? `（最不确定：${weak.label}）` : ""
+            }`,
         "warn",
       );
       const choice = await new Promise<string | null>((resolve) => {
@@ -1339,6 +1360,21 @@ export const useAgentStore = defineStore("agent", {
         return null; // 用户取消（Esc / 点遮罩）：放弃本轮
       }
       this.originalRequirement = choice;
+      // P0-6：用户改选 = 一次明确纠正，沉淀样本供下次同类需求 few-shot（按项目隔离）。
+      if (choice.trim() !== text.trim()) {
+        const wrongHint =
+          requirement.intentEcho?.summary ||
+          [requirement.intentDecision?.language, requirement.intentDecision?.ui_type]
+            .filter(Boolean)
+            .join(" ");
+        recordIntentFeedback({
+          text,
+          wrong: wrongHint,
+          right: choice,
+          note: "澄清卡改选",
+          scope: root ?? "",
+        });
+      }
       await requirement.analyze(choice);
       // ② 契约化：把澄清答案落成 IntentContract（目标 / 交付物 / 约束 / 验收项 / 歧义）。
       //    后续执行（修复闭环 prompt）与构建验收都用这一份，不再各推各的。
@@ -4132,6 +4168,17 @@ export const useAgentStore = defineStore("agent", {
       const req = useRequirementStore();
       const preview = usePreviewStore();
       const code = preview.code || "";
+      // P0-6：手动下拉纠正语言 = 最可信的纠正样本（原话 → 正确语言），沉淀给下次同类需求。
+      const prevLang = req.intentDecision?.language || "";
+      if (prevLang !== language) {
+        recordIntentFeedback({
+          text: this.originalRequirement || req.intentEcho?.goal || "",
+          wrong: prevLang,
+          right: language,
+          note: "手动纠正交付语言",
+          scope: useProjectStore().root ?? "",
+        });
+      }
       // 1. 更新需求理解卡（语言 / 交付形态 / 依赖清单 / 三态）
       req.applyLanguage(language);
       // 2. 切对应技能（决定 write_code 落盘目标与编译流水线）
