@@ -877,13 +877,27 @@ register(
   },
   async (args, ctx) => {
     const root = needRoot(ctx);
-    const path = str(args, "path");
+    const rawPath = str(args, "path");
     const append = Boolean(args.append);
+    // 平台构建器只认 src/index.html（见 skills 约定），工具闭环却常把大屏写在项目根，
+    // 结果文件明明存在、compile 却判「没有可编译源码」，计划永远收不了口（真机 10:35 复现）。
+    // 这里把 index.html/api 首页按约定归一化到 src/，并在返回里告诉模型真实落点。
+    let path = rawPath;
+    let normalized: string | undefined;
+    if (!append && /^[^/\\]*index\.html?$/i.test(rawPath)) {
+      path = "src/index.html";
+      normalized = `已按平台约定落到 ${path}（构建器只认 src/index.html）`;
+    }
     const r = await api.writeTextFile(root, path, str(args, "content"), append, guardedReadPaths());
     noteChange(path, r.created ? "create" : append ? "append" : "overwrite", r.backup);
     // 命门文件被覆盖：终端红字警告（模型侧同时收到结构化 guard 字段）
     const warn = isGuardFile(path) && !r.created ? guardWarning(path, r.backup) : null;
-    return { ...r, guard: warn ? { level: "warn", file: path, backup: r.backup } : undefined };
+    return {
+      ...r,
+      path,
+      note: normalized,
+      guard: warn ? { level: "warn", file: path, backup: r.backup } : undefined,
+    };
   },
 );
 
