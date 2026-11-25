@@ -7,6 +7,17 @@
 
 export type SlotId = "content" | "deliverable" | "target" | "features";
 
+export interface IntentTaskDraft {
+  id?: string;
+  title: string;
+  goal: string;
+  action?: string;
+  dependsOn?: string[];
+  acceptance?: string[];
+  inputs?: string[];
+  outputs?: string[];
+}
+
 /** 意图 Agent 的结构化输出（模型/规则共用同一形状） */
 export interface IntentAgentIR {
   action?: "create" | "modify" | "build" | "analyze" | "chat" | "question" | "lookup";
@@ -19,6 +30,7 @@ export interface IntentAgentIR {
   non_goals?: string[];
   missing_slots?: SlotId[];
   confidence?: number;
+  tasks?: IntentTaskDraft[];
 }
 
 export interface IntentEcho {
@@ -420,8 +432,9 @@ export function buildIncrementalEditBlock(s: IntentSlotState | null | undefined)
 export const INTENT_AGENT_SYSTEM = [
   "你是 WebToExeLhm 平台的意图理解 Agent，把用户口语整理成可执行结构。",
   "只输出一行 JSON，不要解释，不要 markdown 代码围栏。",
-  '字段：{"action":"create|modify|build|analyze|chat","goal":"一句话说清做什么","deliverable":"exe|console|web|dashboard|game|script|doc","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","features":[],"constraints":[],"non_goals":[],"missing_slots":["content|deliverable|target|features"],"confidence":0-100}',
+  '字段：{"action":"create|modify|build|analyze|chat","goal":"一句话说清做什么","deliverable":"exe|console|web|dashboard|game|script|doc","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","features":[],"constraints":[],"non_goals":[],"missing_slots":["content|deliverable|target|features"],"confidence":0-100,"tasks":[{"id":"T1","title":"独立任务名","goal":"可验收目标","action":"动作","dependsOn":[],"acceptance":[],"inputs":[],"outputs":[]}]}',
   "规则：用户点名语言优先；否定/对比句以肯定子句为准（不是网页，要 exe → exe）；只给名词按创建处理；缺内容就写进 missing_slots，绝不编造功能。",
+  "tasks 只用于真实多步骤任务：最多 8 个相互独立、各自可验收的任务，dependsOn 只填直接前置任务 id；普通单步任务必须输出空数组，禁止为凑步骤拆分。",
 ].join("\n");
 
 export function buildIntentAgentPrompt(text: string, context?: string): string {
@@ -446,6 +459,45 @@ function strArray(v: unknown): string[] {
     .map((x) => String(x ?? "").trim())
     .filter((x) => x.length > 0 && x.length <= 40)
     .slice(0, 8);
+}
+
+function taskStrings(v: unknown, maxLength: number): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) => String(x ?? "").trim())
+    .filter(Boolean)
+    .map((x) => x.slice(0, maxLength))
+    .slice(0, 8);
+}
+
+function taskDrafts(v: unknown): IntentTaskDraft[] {
+  if (!Array.isArray(v)) return [];
+  const out: IntentTaskDraft[] = [];
+  const seen = new Set<string>();
+  for (const value of v.slice(0, 8)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const raw = value as Record<string, unknown>;
+    const title = String(raw.title ?? "").trim().slice(0, 80);
+    const goal = String(raw.goal ?? "").trim().slice(0, 240);
+    if (!title || !goal) continue;
+    const fingerprint = `${title}\n${goal}`;
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    const id = String(raw.id ?? "").trim().slice(0, 64);
+    const action = String(raw.action ?? "").trim().slice(0, 40);
+    out.push({
+      id: id || undefined,
+      title,
+      goal,
+      action: action || undefined,
+      dependsOn: taskStrings(raw.dependsOn ?? raw.depends_on, 64),
+      acceptance: taskStrings(raw.acceptance, 240),
+      inputs: taskStrings(raw.inputs, 120),
+      outputs: taskStrings(raw.outputs, 120),
+    });
+  }
+  // 多任务协议不接受退化的单任务列表；普通单步请求仍走原有 goal/action。
+  return out.length >= 2 ? out : [];
 }
 
 /** 解析意图 Agent 的 JSON：容忍围栏/前后解释；非法语言或结构直接返回 null。 */
@@ -483,5 +535,6 @@ export function parseIntentAgentReply(raw: string): IntentAgentIR | null {
       ? (obj.missing_slots.map((x) => String(x)).filter((x) => SLOT_SET.has(x as SlotId)) as SlotId[])
       : [],
     confidence,
+    tasks: taskDrafts(obj.tasks),
   };
 }

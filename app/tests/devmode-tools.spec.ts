@@ -194,6 +194,7 @@ vi.mock("../src/stores/requirement", async (importOriginal) => {
 // 真实 store（Pinia），用于替换 generate 为 spy 以断言回退
 import { extractDevAnalysisTarget, useDevmodeStore } from "../src/stores/devmode";
 import { useTaskQueueStore } from "../src/stores/taskQueue";
+import { createTaskRun } from "../src/stores/taskGraph";
 
 describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
   beforeEach(() => {
@@ -239,10 +240,46 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
       kind: "dir",
       path: "D:\\WebToExe 工业级多智能体工作台",
     });
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "基于实际源码，本项目的入口、状态管理与构建链路如下，且各部分职责清晰。",
+      steps: [
+        {
+          turn: 1,
+          call: { name: "read_file", args: { path: "app/src/main.ts" } },
+          result: { ok: true, data: { path: "app/src/main.ts", code: "export const ok = true;" } },
+        },
+      ],
+    };
     const ok = await store.generateWithTools(req);
     expect(ok).toBe(true);
     expect(operate).not.toHaveBeenCalled();
-    expect(generate).toHaveBeenCalledWith(req, null, undefined);
+    expect(generate).not.toHaveBeenCalled();
+    expect(PROBE_ROOT).toHaveBeenCalledWith("D:\\WebToExe 工业级多智能体工作台");
+    expect(PROBE_ROOT).not.toHaveBeenCalledWith("D:/proj");
+    expect(LOOP.opts?.root).toBe("D:\\WebToExe 工业级多智能体工作台");
+    expect(LOOP.opts?.rootLocked).toBe(true);
+    expect(LOOP.opts?.expectBuild).toBe(false);
+    expect(LOOP.opts?.pluginInstall).toBe(false);
+    expect(Array.from(LOOP.opts?.allowedTools as Set<string>)).toEqual([
+      "list_dir", "read_file", "grep", "finish",
+    ]);
+  });
+
+  it("分析没有真实读取证据时明确失败，绝不回退纯文本生成", async () => {
+    const store = useDevmodeStore();
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "我已经完成分析，项目架构合理，没有发现明显问题。",
+      steps: [],
+    };
+    const ok = await store.generateWithTools("分析一下当前项目");
+    expect(ok).toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+    expect(store.lines.some((l) => l.text.includes("未产生有效"))).toBe(true);
   });
 
   it("分析上下文读取附加目标目录，而不是左侧当前构建项目", async () => {
@@ -554,16 +591,27 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     expect(store.lines.some((l) => l.text.includes("没有可续跑的任务"))).toBe(true);
   });
 
-  it("分析类意图直接走 generate（不需要工具）", async () => {
+  it("普通分析类意图同样走只读工具闭环", async () => {
     const store = useDevmodeStore();
-    vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "真实源码显示项目入口清晰，状态集中管理，构建链路完整且易于维护。",
+      steps: [{
+        turn: 1,
+        call: { name: "list_dir", args: {} },
+        result: { ok: true, data: { files: [{ path: "src/main.cpp", bytes: 20 }] } },
+      }],
+    };
     const ok = await store.generateWithTools("分析这个项目的代码");
     expect(ok).toBe(true);
-    expect(GENERATE_FALLBACK).toHaveBeenCalledTimes(1);
-    expect(LOOP.opts).toBeNull(); // 不启动工具循环
+    expect(generate).not.toHaveBeenCalled();
+    expect(LOOP.opts?.root).toBe("D:/proj");
+    expect(LOOP.opts?.rootLocked).toBe(true);
   });
 
-  it("问「上次失败」时，模型输入拿到持久化的原需求与真实失败原因", async () => {
+  it("问「上次失败」时，只读分析输入拿到持久化的原需求与真实失败原因", async () => {
     const q = useTaskQueueStore();
     q.recordFailure({
       prompt: "写一个计算器并编译",
@@ -571,23 +619,43 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
       summary: "已写入 src/main.cpp",
     });
     const store = useDevmodeStore();
-    await store.generateWithTools("分析上次失败的原因并自行修复");
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "上次失败的直接原因是构建环境缺少标准头文件，需要先检查编译器配置。",
+      steps: [{
+        turn: 1,
+        call: { name: "read_file", args: { path: "src/main.cpp" } },
+        result: { ok: true, data: { code: "#include <iostream>" } },
+      }],
+    };
+    await store.generateWithTools("分析上次失败的原因");
 
-    expect(GENERATE_CODE).toHaveBeenCalledTimes(1);
-    const prompt = String(GENERATE_CODE.mock.calls[0][0]);
+    const prompt = String(LOOP.opts?.user ?? "");
     expect(prompt).toContain("最近一次失败任务");
     expect(prompt).toContain("写一个计算器并编译");
     expect(prompt).toContain("iostream: No such file or directory");
     expect(prompt).toContain("已写入 src/main.cpp");
+    expect(GENERATE_CODE).not.toHaveBeenCalled();
   });
 
   it("无关的新任务不注入上次失败上下文", async () => {
     const q = useTaskQueueStore();
     q.recordFailure({ prompt: "写一个计算器并编译", reason: "构建失败：缺少头文件" });
     const store = useDevmodeStore();
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "真实源码显示项目结构完整，本次分析与上次构建失败没有关联。",
+      steps: [{
+        turn: 1,
+        call: { name: "list_dir", args: {} },
+        result: { ok: true, data: { files: [{ path: "src/main.cpp", bytes: 20 }] } },
+      }],
+    };
     await store.generateWithTools("分析这个项目的代码");
 
-    const prompt = String(GENERATE_CODE.mock.calls[0][0]);
+    const prompt = String(LOOP.opts?.user ?? "");
     expect(prompt).not.toContain("最近一次失败任务");
   });
 
@@ -693,5 +761,113 @@ describe("generateWithTools · DevTerminal 工具闭环（问题②）", () => {
     LOOP.result = { ok: true, stopReason: "final", content: "ok", steps: [] };
     await store.generateWithTools("写个 Hello");
     expect(LOOP.opts?.askUser).toEqual(expect.any(Function));
+  });
+
+  it("结构化分析使用隔离 history，返回真实证据且不自动排空外部队列", async () => {
+    const store = useDevmodeStore();
+    store.rememberTurn("旧聊天秘密", "旧 transcript 不应进入本步");
+    const drain = vi.spyOn(store, "drainQueue").mockImplementation(async () => {});
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "真实源码表明入口、状态和构建职责清晰，本结论有文件读取证据支撑。",
+      steps: [{
+        turn: 1,
+        call: { name: "read_file", args: { path: "src/main.cpp" } },
+        result: { ok: true, data: { path: "src/main.cpp", code: "int main(){return 0;}" } },
+      }],
+    };
+    const run = createTaskRun({
+      id: "run-analysis",
+      goal: "分析项目",
+      sourceText: "分析当前项目",
+      tasks: [{ id: "analysis", title: "分析源码", goal: "形成真实结论", action: "analyze" }],
+      assignments: {
+        analysis: { owner: "reviewer_agent", ownerLocked: true, allowedTools: ["read_file", "finish", "write_text"] },
+      },
+    });
+    const outcome = await store.executeStructuredStep({ run, step: run.steps[0], handoffs: [] });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.evidence).toEqual(["read_file src/main.cpp"]);
+    expect(outcome.artifacts).toEqual([]);
+    expect(LOOP.opts?.history).toEqual([]);
+    expect(String(LOOP.opts?.user)).not.toContain("旧聊天秘密");
+    expect(String(LOOP.opts?.user)).not.toContain("旧 transcript");
+    expect(Array.from(LOOP.opts?.allowedTools as Set<string>)).toEqual(["read_file", "finish"]);
+    expect(drain).not.toHaveBeenCalled();
+    expect(store.lastTaskOutcome).toEqual(outcome);
+  });
+
+  it("结构化大屏只能通过真实写盘交棒，index.html 采用工具返回的归一化路径", async () => {
+    const store = useDevmodeStore();
+    const drain = vi.spyOn(store, "drainQueue").mockImplementation(async () => {});
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = {
+      ok: true,
+      stopReason: "final",
+      content: "大屏已写入 src/index.html。",
+      steps: [{
+        turn: 1,
+        call: { name: "write_text", args: { path: "index.html", content: "<html>真实内容</html>" } },
+        result: { ok: true, data: { path: "src/index.html" } },
+      }],
+    };
+    const run = createTaskRun({
+      id: "run-dashboard",
+      goal: "生成大屏",
+      tasks: [{ id: "dashboard", title: "生成大屏", goal: "写入 HTML", action: "dashboard", outputs: ["index.html"] }],
+    });
+    const outcome = await store.executeStructuredStep({ run, step: run.steps[0], handoffs: [] });
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.artifacts).toEqual(["src/index.html"]);
+    expect(LOOP.opts?.history).toEqual([]);
+    expect(LOOP.opts?.expectBuild).toBe(false);
+    expect(LOOP.opts?.rootLocked).toBe(true);
+    expect(LOOP.opts?.disablePlanProtocol).toBe(true);
+    expect(Array.from(LOOP.opts?.allowedTools as Set<string>)).toEqual([
+      "list_dir", "read_file", "grep", "write_text", "finish",
+    ]);
+    expect(String(LOOP.opts?.user)).toContain("index.html");
+    expect(generate).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+  });
+
+  it("产物员工缺少 write_text 授权时执行前 blocked，模型和文件工具均不调用", async () => {
+    const store = useDevmodeStore();
+    const run = createTaskRun({
+      id: "run-read-only-owner",
+      goal: "生成报告",
+      tasks: [{ id: "report", title: "生成报告", goal: "写入报告", action: "report", outputs: ["report.md"] }],
+      assignments: {
+        report: { owner: "reviewer_agent", ownerLocked: true, allowedTools: ["read_file", "finish"] },
+      },
+    });
+
+    const outcome = await store.executeStructuredStep({ run, step: run.steps[0], handoffs: [] });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.stopReason).toBe("blocked");
+    expect(outcome.error).toContain("write_text");
+    expect(LOOP.opts).toBeNull();
+    expect(EXECUTE_TOOL).not.toHaveBeenCalled();
+  });
+
+  it("结构化步骤只有完成自述而没有真实产物时明确失败，绝不文本兜底", async () => {
+    const store = useDevmodeStore();
+    const generate = vi.spyOn(store, "generate").mockImplementation(GENERATE_FALLBACK);
+    LOOP.result = { ok: true, stopReason: "final", content: "我已经生成完整报告和大屏。", steps: [] };
+    const run = createTaskRun({
+      id: "run-no-artifact",
+      goal: "生成报告",
+      tasks: [{ id: "report", title: "生成报告", goal: "写入报告", action: "report", outputs: ["report.md"] }],
+    });
+    const outcome = await store.executeStructuredStep({ run, step: run.steps[0], handoffs: [] });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.stopReason).toBe("execution_failed");
+    expect(outcome.artifacts).toBeUndefined();
+    expect(outcome.summary).toBeUndefined();
+    expect(generate).not.toHaveBeenCalled();
   });
 });

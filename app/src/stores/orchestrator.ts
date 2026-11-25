@@ -34,6 +34,29 @@ import {
 } from "../utils/domainProfile";
 // L7 缺口 #4：版本变更自动跑 Eval（结果写回调度策略）
 import { maybeAutoEval } from "../utils/evalPolicy";
+import type { IntentTaskDraft } from "../utils/intentUnderstanding";
+import {
+  cloneTaskRun,
+  createTaskRun,
+  recoverInterruptedRun,
+  validateTaskGraph,
+  type TaskRun,
+} from "./taskGraph";
+import {
+  runSerialScheduler,
+  type TaskVerificationContext,
+  type TaskVerificationResult,
+} from "./scheduler";
+import { useTaskQueueStore } from "./taskQueue";
+import { planStructuredTaskAssignments, useEmployeeStore } from "./employee";
+import { dirOfPath, extractDevAnalysisTarget } from "./devmodePure";
+
+const TASK_RUN_BLACKBOARD_KEY = "__taskRun";
+
+function normalizedArtifactPath(path: string): string {
+  const clean = path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  return /^[^/\\]*index\.html?$/i.test(clean) ? "src/index.html" : clean;
+}
 
 /**
  * 代码图谱（内置 MCP 预设）意图：命中即由平台自己接入并执行，不进写盘编译、不交网页 AI。
@@ -48,7 +71,7 @@ export const MCP_INTENT_RE =
 /** 三模式共享的意图文案（总控日志 / 徽标统一口径） */
 const INTENT_LABEL: Record<UserIntent, string> = {
   CHAT: "闲聊 / 讨论（不写盘、不编译）",
-  ANALYZE: "分析（注入项目上下文，纯文本答复）",
+  ANALYZE: "分析（真实工具读取证据，不写盘、不编造结论）",
   CREATE: "创建（生成完整源码并构建）",
   MODIFY: "修改（保留现有源码，最小补丁）",
   BUILD: "构建（已有项目直接编译）",
@@ -123,6 +146,8 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     runTaskId: "",
     /** L7 当前领域：code / novel / video / doc */
     domain: "code" as DomainTag,
+    /** 当前结构化任务图；只含紧凑步骤结果，不含聊天 transcript。 */
+    activeRun: null as TaskRun | null,
   }),
   getters: {
     /** 顶部徽标：👑 + 当前角色文案 */
@@ -246,6 +271,286 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       }
     },
 
+    /** 发布并持久化紧凑 TaskRun；blackboard 不保存模型消息或工具 transcript。 */
+    async persistTaskRun(run: TaskRun): Promise<void> {
+      const snapshot = cloneTaskRun(run);
+      this.activeRun = snapshot;
+      const rs = useRunStateStore();
+      if (!rs.current) return;
+      const paused = snapshot.status === "blocked" || snapshot.status === "failed" || snapshot.status === "canceled";
+      rs.current = {
+        ...rs.current,
+        blackboard: {
+          ...rs.current.blackboard,
+          [TASK_RUN_BLACKBOARD_KEY]: JSON.stringify(snapshot),
+        },
+        resumeNote: `TaskRun ${snapshot.id}：${snapshot.status}${snapshot.stopReason ? `（${snapshot.stopReason}）` : ""}`,
+        isPaused: paused,
+        updatedAt: Date.now(),
+      };
+      await rs.save();
+    },
+
+    /** 从真实意图草稿建立串行任务图。图错误必须显式失败，不能静默揉回单步。 */
+    async startStructuredRun(tasks: IntentTaskDraft[], sourceText: string): Promise<boolean> {
+      try {
+        const employees = useEmployeeStore();
+        if (!employees.loaded) await employees.loadEmployees();
+        const assignments = planStructuredTaskAssignments(tasks, sourceText, employees.all);
+        // 执行前检查完整任务图：后续步骤无人有权承接时，不先执行上游制造部分交付。
+        const preflightError = Object.values(assignments).find((assignment) => assignment.blockedReason)?.blockedReason;
+        if (preflightError) {
+          for (const assignment of Object.values(assignments)) {
+            assignment.allowedTools = [];
+            assignment.blockedReason = preflightError;
+          }
+        }
+        const run = createTaskRun({
+          id: `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+          goal: sourceText,
+          sourceText,
+          mode: "serial",
+          tasks,
+          assignments,
+        });
+        useLogStore().push(
+          "ORCHESTRATOR",
+          `👑 员工分派：${run.steps.map((step) => `${step.id}→${step.owner ?? "未指派"}${step.ownerLocked ? "（锁定）" : ""}`).join("；")}`,
+          preflightError ? "warn" : "info",
+        );
+        return await this.executeTaskRun(run);
+      } catch (e) {
+        const message = `结构化任务图创建失败：${errMsg(e)}`;
+        useLogStore().push("ORCHESTRATOR", `👑 ${message}`, "err");
+        this.phase = "aborted";
+        this.running = false;
+        this.noteCheckpoint("aborted", true);
+        return false;
+      }
+    },
+
+    /** 严格执行 claim → execute → independent verify → complete，并持久化每个原子迁移。 */
+    async executeTaskRun(initialRun: TaskRun): Promise<boolean> {
+      const log = useLogStore();
+      if (initialRun.mode === "parallel") {
+        // 当前 devmode 流状态、同根写盘、desktop/webview/quota 尚无跨实例硬隔离；
+        // 绝不能把 parallel 静默降为串行，更不能在未授权资源上强行并发。
+        const blocked = cloneTaskRun(initialRun);
+        const reason = "并行资源隔离尚未就绪：需要 runId 同根写锁、员工容量及 gxx/desktop/webview/quota 硬闸门";
+        blocked.status = "blocked";
+        blocked.stopReason = "blocked";
+        blocked.updatedAt = Date.now();
+        blocked.version += 1;
+        for (const step of blocked.steps) {
+          if (step.status !== "ready" && step.status !== "pending") continue;
+          step.status = "blocked";
+          step.version += 1;
+          step.blockedReason = reason;
+          step.result = {
+            ok: false,
+            summary: "",
+            evidence: [],
+            artifacts: [],
+            downstreamInputs: [],
+            verifiedBy: null,
+            stopReason: "blocked",
+            error: reason,
+            blockedReason: reason,
+          };
+        }
+        this.activeRun = blocked;
+        this.phase = "aborted";
+        this.running = false;
+        await this.persistTaskRun(blocked);
+        log.push("ORCHESTRATOR", `👑 ${reason}；任务未执行`, "warn");
+        return false;
+      }
+      this.activeRun = cloneTaskRun(initialRun);
+      this.phase = "generating";
+      this.running = true;
+      useTaskQueueStore().cancelRequested = false;
+      await this.persistTaskRun(initialRun);
+      log.push(
+        "ORCHESTRATOR",
+        `👑 串行任务 ${initialRun.id} 已启动：${initialRun.steps.map((step) => `${step.id}·${step.title}`).join(" → ")}`,
+        "info",
+      );
+      let finalRun: TaskRun;
+      try {
+        finalRun = await runSerialScheduler(initialRun, {
+          owner: "devmode-executor",
+          verifierOwner: "independent-verifier",
+          shouldCancel: () => useTaskQueueStore().shouldStop(),
+          execute: async (context) => {
+            if (context.step.blockedReason) {
+              return {
+                ok: false,
+                stopReason: "blocked" as const,
+                error: context.step.blockedReason,
+                blockedReason: context.step.blockedReason,
+              };
+            }
+            const { useDevmodeStore } = await import("./devmode");
+            return await useDevmodeStore().executeStructuredStep(context);
+          },
+          verify: (context) => this.verifyStructuredStep(context),
+          onUpdate: (run) => this.persistTaskRun(run),
+        });
+      } catch (e) {
+        log.push("ORCHESTRATOR", `👑 串行调度异常停止：${errMsg(e)}`, "err");
+        this.phase = "aborted";
+        this.running = false;
+        this.noteCheckpoint("aborted", true);
+        return false;
+      }
+      this.activeRun = cloneTaskRun(finalRun);
+      this.running = false;
+      this.phase = finalRun.status === "done" ? "done" : "aborted";
+      await this.persistTaskRun(finalRun);
+      if (finalRun.status === "done") {
+        log.push("ORCHESTRATOR", `👑 串行任务 ${finalRun.id} 已完成：所有步骤均通过独立验收`, "ok");
+        return true;
+      }
+      const stopped = finalRun.steps.find((step) => ["blocked", "failed", "canceled"].includes(step.status));
+      log.push(
+        "ORCHESTRATOR",
+        `👑 串行任务已诚实停止：${finalRun.status}${finalRun.stopReason ? ` / ${finalRun.stopReason}` : ""}${stopped?.result?.error ? `；${stopped.result.error}` : ""}。后续步骤未执行。`,
+        "warn",
+      );
+      return false;
+    },
+
+    /** 独立验收：执行者不能自报 done；产物必须由另一通道真实读回且非空。 */
+    async verifyStructuredStep(context: TaskVerificationContext): Promise<TaskVerificationResult> {
+      const produced = context.result;
+      if (!produced.ok) return { ok: false, stopReason: "verification_failed", error: "执行结果不是成功态" };
+      const declared = context.step.outputs.map(normalizedArtifactPath).filter(Boolean);
+      const actual = [...new Set(produced.artifacts.map(normalizedArtifactPath).filter(Boolean))];
+      if (declared.length || actual.length) {
+        const root = useProjectStore().root;
+        if (!root) {
+          const error = "独立验收受阻：产物工作区已不可用";
+          return { ok: false, stopReason: "blocked", error };
+        }
+        const missing = declared.filter((path) => !actual.includes(path));
+        if (!actual.length || missing.length) {
+          return {
+            ok: false,
+            stopReason: "verification_failed",
+            error: `声明产物未真实写入：${(missing.length ? missing : declared).join("、") || "无产物"}`,
+          };
+        }
+        const { executeTool } = await import("./toolRegistry");
+        const evidence: string[] = [];
+        for (const path of (declared.length ? declared : actual)) {
+          const read = await executeTool(
+            { name: "read_file", args: { path } },
+            { root, rootLocked: true, allowedTools: new Set(["read_file"]) },
+          );
+          const data = read.data as { path?: unknown; code?: unknown } | undefined;
+          if (!read.ok || typeof data?.code !== "string" || data.code.trim().length < 20) {
+            return {
+              ok: false,
+              stopReason: "verification_failed",
+              error: `独立读回失败或内容为空：${path}${read.error?.message ? `（${read.error.message}）` : ""}`,
+              evidence,
+            };
+          }
+          evidence.push(`verify read_file ${String(data.path || path)}`);
+        }
+        return { ok: true, evidence };
+      }
+
+      if (produced.summary.trim().length < 20) {
+        return { ok: false, stopReason: "verification_failed", error: "分析摘要过短，不能通过独立验收" };
+      }
+      const readEvidence = produced.evidence.find((item) => item.startsWith("read_file "));
+      const listEvidence = produced.evidence.find((item) => item.startsWith("list_dir"));
+      if (!readEvidence && !listEvidence) {
+        return { ok: false, stopReason: "verification_failed", error: "分析缺少可独立复核的文件或目录读取证据" };
+      }
+      const target = extractDevAnalysisTarget(context.run.sourceText);
+      const analysisRoot = target
+        ? target.kind === "dir"
+          ? target.path
+          : dirOfPath(target.path)
+        : useProjectStore().root;
+      if (!analysisRoot) {
+        return { ok: false, stopReason: "blocked", error: "独立验收受阻：分析根目录已不可用" };
+      }
+      const { executeTool } = await import("./toolRegistry");
+      if (readEvidence) {
+        const path = readEvidence.slice("read_file ".length).trim();
+        const read = await executeTool(
+          { name: "read_file", args: { path } },
+          { root: analysisRoot, rootLocked: true, allowedTools: new Set(["read_file"]) },
+        );
+        const data = read.data as { path?: unknown; code?: unknown } | undefined;
+        if (!read.ok || typeof data?.code !== "string" || !data.code.trim()) {
+          return { ok: false, stopReason: "verification_failed", error: `独立复核源文件失败：${path}` };
+        }
+        return { ok: true, evidence: [`verify read_file ${String(data.path || path)}`] };
+      }
+      const listed = await executeTool(
+        { name: "list_dir", args: { limit: 20 } },
+        { root: analysisRoot, rootLocked: true, allowedTools: new Set(["list_dir"]) },
+      );
+      const data = listed.data as { files?: unknown[] } | undefined;
+      if (!listed.ok || !Array.isArray(data?.files) || !data.files.length) {
+        return { ok: false, stopReason: "verification_failed", error: "独立复核分析目录失败或目录为空" };
+      }
+      return { ok: true, evidence: ["verify list_dir"] };
+    },
+
+    /** 结构化恢复：running/verifying 先转 interrupted/blocked，等待人工确认，绝不自动重放。 */
+    async resumeStructuredRun(serialized: string): Promise<boolean> {
+      const log = useLogStore();
+      const rs = useRunStateStore();
+      let parsed: TaskRun;
+      try {
+        parsed = JSON.parse(serialized) as TaskRun;
+        if (!parsed || typeof parsed.id !== "string" || !Array.isArray(parsed.steps)) throw new Error("缺少 run id 或 steps");
+        if (parsed.steps.some((step) => !step || typeof step.id !== "string" || !Array.isArray(step.dependsOn))) {
+          throw new Error("步骤结构损坏");
+        }
+        const validation = validateTaskGraph(parsed.steps);
+        if (!validation.ok) throw new Error(validation.errors.join("；"));
+      } catch (e) {
+        log.push("ORCHESTRATOR", `👑 TaskRun 检查点损坏，已停止恢复且不回退文本续跑：${errMsg(e)}`, "err");
+        this.phase = "aborted";
+        this.running = false;
+        rs.setPaused(true);
+        await rs.save();
+        return false;
+      }
+
+      const recovered = recoverInterruptedRun(parsed);
+      this.activeRun = recovered;
+      const interrupted = recovered.steps.some((step) => step.interrupted);
+      if (interrupted || recovered.status === "blocked" || recovered.status === "failed" || recovered.status === "canceled") {
+        await this.persistTaskRun(recovered);
+        this.phase = "aborted";
+        this.running = false;
+        log.push(
+          "ORCHESTRATOR",
+          interrupted
+            ? "👑 检测到 running/verifying 中断步骤，已标记 interrupted/blocked；需人工确认处理方式，平台不会自动重放"
+            : `👑 TaskRun 当前为 ${recovered.status}，不会借断点续跑自动重放失败、受阻或取消步骤`,
+          "warn",
+        );
+        return false;
+      }
+      if (recovered.status === "done") {
+        await this.persistTaskRun(recovered);
+        this.phase = "done";
+        this.running = false;
+        log.push("ORCHESTRATOR", "👑 TaskRun 已全部完成，无需重复执行", "ok");
+        return true;
+      }
+      log.push("ORCHESTRATOR", "👑 检查点中没有执行到一半的步骤，仅从安全 ready/pending 状态继续串行调度", "info");
+      return await this.executeTaskRun(recovered);
+    },
+
     /**
      * 断点续跑：从磁盘恢复完整状态 → 校验环境漂移 → 带着「已完成/未完成」摘要继续派发。
      * 不走 dispatch，避免把恢复误判成「新需求」而重写目标。
@@ -315,6 +620,10 @@ export const useOrchestratorStore = defineStore("orchestrator", {
           );
         }
       }
+      if (state.blackboard[TASK_RUN_BLACKBOARD_KEY] !== undefined) {
+        return await this.resumeStructuredRun(state.blackboard[TASK_RUN_BLACKBOARD_KEY]);
+      }
+
       rs.setPaused(false);
       await rs.save();
 
@@ -383,6 +692,26 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       if (devEnabled) {
         this.phase = "generating";
         this.noteCheckpoint("generating");
+        const requirement = useRequirementStore();
+        requirement.intentTasks = [];
+        try {
+          await requirement.resolveIntent?.(text);
+        } catch (e) {
+          log.push("ORCHESTRATOR", `👑 多步骤意图解析不可用，保留原单步工具链：${errMsg(e)}`, "warn");
+        }
+        const drafts = requirement.intentTasks ?? [];
+        if (drafts.length >= 2) {
+          log.push(
+            "ORCHESTRATOR",
+            `👑 已接收 ${drafts.length} 个真实结构化步骤：串行执行、紧凑交棒、逐步独立验收`,
+            "info",
+          );
+          const pending = this.startStructuredRun(drafts, text);
+          if (wait) return await pending;
+          void pending;
+          this.running = false;
+          return true;
+        }
         log.push("ORCHESTRATOR", "👑 代码生成中：已转交开发者工具闭环（toolRegistry 落盘 + 编译）", "info");
         const pending = useDevmodeStore().generateWithTools(text);
         if (wait) {

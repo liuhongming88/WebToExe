@@ -37,7 +37,9 @@ import {
   runModelToolLoop,
   runOrchestratedLoop,
   type CircuitBreakerAdvice,
+  type ModelToolLoopResult,
 } from "./toolLoop";
+import type { TaskExecutionContext, TaskExecutionResult } from "./scheduler";
 // A 级命门写入守卫：任务开局清零「本轮已读」记账
 import {
   resetWriteGuard,
@@ -272,6 +274,95 @@ function readRunPermissionPersisted(): "manual" | "auto" | "full" {
   }
 }
 
+function compactTaskText(value: unknown, max = 4000): string {
+  const text = String(value ?? "").trim();
+  return text.length > max ? `${text.slice(0, max)}\n…（交棒摘要已截断）` : text;
+}
+
+function structuredStepRequest(context: TaskExecutionContext): string {
+  const { run, step, handoffs } = context;
+  const handoffText = handoffs.length
+    ? handoffs.map((handoff, index) => [
+        `交棒 ${index + 1}`,
+        `摘要：${compactTaskText(handoff.summary)}`,
+        `证据：${handoff.evidence.slice(0, 16).join("；") || "无"}`,
+        `产物：${handoff.artifacts.slice(0, 16).join("；") || "无"}`,
+        `下游输入：${handoff.downstreamInputs.slice(0, 16).join("；") || "无"}`,
+      ].join("\n")).join("\n\n")
+    : "无直接前置交棒";
+  return [
+    `【总目标】${run.goal}`,
+    `【原始需求与操作目标】${run.sourceText}`,
+    `【当前步骤】${step.id} · ${step.title}`,
+    `【本步目标】${step.goal}`,
+    step.action ? `【动作】${step.action}` : "",
+    step.acceptance.length ? `【验收标准】\n${step.acceptance.map((item) => `- ${item}`).join("\n")}` : "",
+    step.inputs.length ? `【声明输入】${step.inputs.join("；")}` : "",
+    step.outputs.length ? `【必须写入的相对路径】${step.outputs.join("；")}` : "",
+    `【上游结构化交棒（唯一上游上下文，禁止索要聊天全文）】\n${handoffText}`,
+  ].filter(Boolean).join("\n\n");
+}
+
+function isStructuredAnalysis(step: TaskExecutionContext["step"]): boolean {
+  if (/^(analyze|analysis|research|investigate)$/i.test(step.action.trim())) return true;
+  return step.outputs.length === 0 && /分析|调研|研究|审查/.test(`${step.title}\n${step.goal}`);
+}
+
+const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "finish"];
+const STRUCTURED_OUTPUT_TOOLS = ["list_dir", "read_file", "grep", "write_text", "finish"];
+
+/** 步骤授权只能收窄执行边界；空授权仅用于兼容本次改造前的安全检查点。 */
+function structuredAllowedTools(granted: readonly string[], boundary: readonly string[]): Set<string> {
+  const requested = granted.length ? granted : boundary;
+  return new Set(requested.filter((tool) => boundary.includes(tool)));
+}
+
+function loopFailure(loop: ModelToolLoopResult): TaskExecutionResult {
+  const stopReason: TaskExecutionResult["stopReason"] = loop.stopReason === "canceled"
+    ? "canceled"
+    : loop.stopReason === "budget" || loop.stopReason === "no_progress"
+      ? loop.stopReason
+      : loop.stopReason === "needs_user"
+        ? "blocked"
+        : "execution_failed";
+  const error = `工具闭环未完成（${loop.stopReason}）：${compactTaskText(loop.content, 500) || "无模型结论"}`;
+  return {
+    ok: false,
+    stopReason,
+    error,
+    blockedReason: stopReason === "blocked" ? error : undefined,
+  };
+}
+
+function toolStepPath(step: ModelToolLoopResult["steps"][number]): string {
+  const data = step.result.data as { path?: unknown; entryPath?: unknown } | undefined;
+  return String(data?.path ?? data?.entryPath ?? step.call.args?.path ?? "").trim();
+}
+
+function successfulToolEvidence(steps: ModelToolLoopResult["steps"]): string[] {
+  return steps
+    .filter((step) => step.result.ok && step.call.name !== "finish")
+    .map((step) => `${step.call.name}${toolStepPath(step) ? ` ${toolStepPath(step)}` : ""}`)
+    .slice(0, 16);
+}
+
+function writtenArtifactPaths(steps: ModelToolLoopResult["steps"]): string[] {
+  const paths: string[] = [];
+  for (const step of steps) {
+    if (!step.result.ok || !["write_text", "write_file", "apply_patch"].includes(step.call.name)) continue;
+    const data = step.result.data as {
+      path?: unknown;
+      entryPath?: unknown;
+      files?: Array<{ path?: unknown }>;
+    } | undefined;
+    for (const path of [data?.path, data?.entryPath, ...(data?.files ?? []).map((file) => file.path)]) {
+      const value = String(path ?? "").trim();
+      if (value) paths.push(value);
+    }
+  }
+  return [...new Set(paths)].slice(0, 32);
+}
+
 export const useDevmodeStore = defineStore("devmode", {
   state: () => ({
     // V8.0 启动姿态：开发者模式是会话内功能，开机一律回专业模式，不恢复上次选择。
@@ -323,6 +414,8 @@ export const useDevmodeStore = defineStore("devmode", {
     lines: [] as DevLine[],
     /** 最近 6 轮用户输入 + 模型/执行摘要（仅当前会话，不持久化） */
     history: [] as DevHistoryMessage[],
+    /** 最近一个结构化步骤的真实紧凑结果；不把聊天全文当作交棒。 */
+    lastTaskOutcome: null as TaskExecutionResult | null,
     /** 主脑调用 ask_user：是否正在等待用户作答 */
     askUserPending: false,
     /** 当前澄清问题 */
@@ -1497,13 +1590,314 @@ export const useDevmodeStore = defineStore("devmode", {
     },
 
     /**
+     * 只读源码分析：真实读取 analysisRoot，绝不创建/清理项目、切换根或回退纯文本生成。
+     * 分析成功必须同时具有有效读取证据与实质结论，模型自报完成不算证据。
+     */
+    async analyzeWithTools(
+      requirement: string,
+      extraContext?: string,
+      options: { structured?: boolean; signal?: AbortSignal; allowedTools?: readonly string[] } = {},
+    ): Promise<boolean> {
+      const req = requirement.trim();
+      const structured = options.structured === true;
+      const allowedTools = structuredAllowedTools(options.allowedTools ?? [], STRUCTURED_ANALYSIS_TOOLS);
+      if (structured && (!allowedTools.has("finish") || !["list_dir", "read_file", "grep"].some((tool) => allowedTools.has(tool)))) {
+        const error = "分析员工未获得只读工具与 finish 的最小授权，已停止且未调用模型";
+        this.lastTaskOutcome = { ok: false, stopReason: "blocked", error, blockedReason: error };
+        return false;
+      }
+      if (!req) return false;
+      if (this.busy) {
+        if (structured) {
+          const error = "开发者工具闭环正被其它任务占用，当前步骤未排队、未执行";
+          this.lastTaskOutcome = { ok: false, stopReason: "blocked", error, blockedReason: error };
+        }
+        return false;
+      }
+      const project = useProjectStore();
+      const target = extractDevAnalysisTarget(req);
+      const analysisRoot = target
+        ? target.kind === "dir"
+          ? target.path
+          : dirOfPath(target.path)
+        : project.root;
+      if (!analysisRoot) {
+        const message = "分析受阻：尚未选择项目目录，也未附加本次操作目标";
+        this.log("err", `[ANALYZE] ${message}`);
+        this.rememberTurn(req, message);
+        if (structured) {
+          this.lastTaskOutcome = { ok: false, stopReason: "blocked", error: message, blockedReason: message };
+        }
+        return false;
+      }
+
+      this.busy = true;
+      this.currentJob = "analysis";
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      const myRun = ++this.runSeq;
+      if (!structured) useTaskQueueStore().cancelRequested = false;
+      await this.bindStream();
+      this.log("req", `> ${req}`);
+      try {
+        if (target?.kind !== "file") {
+          const probe = await api.probeProjectRoot(analysisRoot).catch(() => null);
+          if (probe && (probe.looksLikeInstallDir || probe.sourceFiles === 0)) {
+            const message = `分析目录体检未通过：${probe.reason}（源码 ${probe.sourceFiles} 个，顶层 ${probe.topEntries} 项）`;
+            this.log("warn", `[ANALYZE] ${message}。请选择真实源码目录后重试。`);
+            this.noteRunFailure(req, message);
+            this.rememberTurn(req, message);
+            if (structured) {
+              this.lastTaskOutcome = { ok: false, stopReason: "blocked", error: message, blockedReason: message };
+            }
+            return false;
+          }
+        }
+
+        const projectMem = useMemoryStore().projectPromptBlock(analysisRoot);
+        const targetHint = target?.kind === "file"
+          ? `本次只分析文件 ${target.path}；请用 read_file 读取相对分析根的路径 ${target.path.split(/[\\/]/).pop()}。`
+          : `本次只分析目录 ${analysisRoot}；所有 list_dir/read_file/grep 参数均使用相对该根的路径。`;
+        this.log("sys", `[ANALYZE] 只读工具闭环：${analysisRoot}（根已锁定，不修改左侧构建项目）`);
+        const loop = await runModelToolLoop({
+          system: [
+            "你是只读源码分析员。必须先用 list_dir / read_file / grep 获取真实代码证据，再给出有依据的分析结论。",
+            "禁止编造文件、符号或问题；禁止写盘、构建、安装、桌面操作和切换项目。没有读取证据就明确报告受阻。",
+            `【只读分析根】${analysisRoot}`,
+            projectMem ? `【该目标的项目记忆】\n${projectMem}` : "",
+          ].filter(Boolean).join("\n\n"),
+          user: `${req}\n\n${targetHint}${extraContext ? `\n\n${extraContext}` : ""}`,
+          history: structured ? [] : this.history.map((m) => ({ ...m })),
+          root: analysisRoot,
+          language: useSkillsStore().language,
+          role: "research",
+          allowedTools,
+          rootLocked: true,
+          pluginInstall: false,
+          expectBuild: false,
+          disablePlanProtocol: true,
+          maxTurns: await l6FrontMaxTurns(12),
+          maxContextChars: l6MaxContextChars("research"),
+          maxTokens: 6144,
+          isAborted: () => this.runSeq !== myRun || options.signal?.aborted === true,
+          shouldStop: () => options.signal?.aborted === true || useTaskQueueStore().shouldStop(),
+          chat: (messages, tools, maxTokens) => {
+            this.beginStreamTurn();
+            return api.devChatWithTools(messages, tools, maxTokens);
+          },
+          onProgress: (m) => this.log("sys", m),
+        });
+
+        if (loop.stopReason === "canceled") {
+          this.log("warn", "[ANALYZE] 分析已按你的要求取消");
+          this.rememberTurn(req, `${loop.content}\n（用户取消）`);
+          if (structured) this.lastTaskOutcome = { ...loopFailure(loop), evidence: successfulToolEvidence(loop.steps) };
+          return false;
+        }
+        if (!loop.ok) {
+          const message = loop.stopReason === "no_tool_calling"
+            ? "当前模型/网关不支持 Function Calling，无法执行只读源码分析；已停止，未回退纯文本编造结论"
+            : `只读源码分析未完成（${loop.stopReason}）：${loop.content.slice(0, 240)}`;
+          this.log("err", `[ANALYZE] ${message}`);
+          this.noteRunFailure(req, message);
+          this.rememberTurn(req, message);
+          if (structured) {
+            this.lastTaskOutcome = {
+              ...loopFailure(loop),
+              error: message,
+              blockedReason: loop.stopReason === "needs_user" ? message : undefined,
+              evidence: successfulToolEvidence(loop.steps),
+            };
+          }
+          return false;
+        }
+
+        const evidence = loop.steps.filter((s) => {
+          if (!s.result.ok) return false;
+          const data = s.result.data as {
+            code?: unknown;
+            files?: unknown[];
+            hits?: unknown[];
+          } | undefined;
+          if (s.call.name === "read_file") return typeof data?.code === "string" && data.code.trim().length > 0;
+          if (s.call.name === "list_dir") return Array.isArray(data?.files) && data.files.length > 0;
+          if (s.call.name === "grep") return Array.isArray(data?.hits) && data.hits.length > 0;
+          return false;
+        });
+        const text = (loop.content ?? "").trim();
+        if (!evidence.length || text.length < 20) {
+          const message = !evidence.length
+            ? "分析未产生有效的 list_dir/read_file/grep 读取证据，已停止且不把模型自述当作完成"
+            : "分析结论过短或为空，已停止且不把空回答当作完成";
+          this.log("err", `[ANALYZE] ${message}`);
+          this.noteRunFailure(req, message);
+          this.rememberTurn(req, message);
+          if (structured) {
+            this.lastTaskOutcome = {
+              ok: false,
+              stopReason: "execution_failed",
+              error: message,
+              evidence: successfulToolEvidence(loop.steps),
+            };
+          }
+          return false;
+        }
+        if (this.streamCount === 0) await this.streamCode(text);
+        this.rememberTurn(req, text);
+        const compactEvidence = successfulToolEvidence(evidence);
+        if (structured) {
+          this.lastTaskOutcome = {
+            ok: true,
+            summary: compactTaskText(text),
+            evidence: compactEvidence,
+            artifacts: [],
+            downstreamInputs: compactEvidence,
+          };
+        }
+        this.log("ok", `[ANALYZE] 已基于 ${evidence.length} 条真实读取证据完成分析；未修改目标目录或当前构建项目`);
+        return true;
+      } catch (e) {
+        const message = `只读源码分析异常：${errMsg(e)}`;
+        this.log("err", `[ANALYZE] ${message}`);
+        this.noteRunFailure(req, message);
+        this.rememberTurn(req, message);
+        if (structured) this.lastTaskOutcome = { ok: false, stopReason: "execution_failed", error: message };
+        return false;
+      } finally {
+        this.busy = false;
+        // 结构化 TaskRun 由串行调度器独占推进，不能在此插入外部队列写任务。
+        if (!structured) void this.drainQueue();
+      }
+    },
+
+    /** TaskRun 的单步执行入口：只返回真实工具结果，绝不回退纯文本或伪造产物。 */
+    async executeStructuredStep(context: TaskExecutionContext): Promise<TaskExecutionResult> {
+      const request = structuredStepRequest(context);
+      this.lastTaskOutcome = null;
+      if (this.busy) {
+        const error = "开发者工具闭环正被其它任务占用，当前步骤未排队、未执行";
+        return { ok: false, stopReason: "blocked", error, blockedReason: error };
+      }
+      if (isStructuredAnalysis(context.step)) {
+        await this.analyzeWithTools(request, undefined, {
+          structured: true,
+          signal: context.signal,
+          allowedTools: context.step.allowedTools,
+        });
+        return this.lastTaskOutcome ?? {
+          ok: false,
+          stopReason: "execution_failed",
+          error: "分析步骤未返回结构化执行结果",
+        };
+      }
+
+      const allowedTools = structuredAllowedTools(context.step.allowedTools, STRUCTURED_OUTPUT_TOOLS);
+      if (!allowedTools.has("write_text") || !allowedTools.has("finish")) {
+        const error = `员工 ${context.step.owner ?? "未指派"} 未获得 write_text 与 finish 授权，产物步骤已阻塞且未调用工具`;
+        return { ok: false, stopReason: "blocked", error, blockedReason: error };
+      }
+
+      const project = useProjectStore();
+      if (!project.root) {
+        // 不用原始分析需求建目录，避免 ensureAuto 把被分析目录误切为产物构建根。
+        const created = await project.ensureAuto(`多步骤任务 ${context.run.id}`);
+        if (!created) {
+          const error = "产物工作区不可用：自动创建项目目录失败";
+          return { ok: false, stopReason: "blocked", error, blockedReason: error };
+        }
+      }
+      const root = project.root;
+      if (!root) {
+        const error = "产物工作区不可用：尚未选择项目目录";
+        return { ok: false, stopReason: "blocked", error, blockedReason: error };
+      }
+
+      const finish = (outcome: TaskExecutionResult): TaskExecutionResult => {
+        this.lastTaskOutcome = outcome;
+        return outcome;
+      };
+      this.busy = true;
+      this.currentJob = "code";
+      this.streamSeenText = false; // 开跑即「深度思考」，首 token 到达后才改口
+      this.lines = [];
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      const myRun = ++this.runSeq;
+      await this.bindStream();
+      this.log("req", `> ${context.step.title}`);
+      try {
+        const loop = await runModelToolLoop({
+          system: [
+            "你是多步骤任务中的产物执行员工。上游结构化交棒是唯一上游上下文，禁止索要或使用聊天全文。",
+            "必须通过真实工具完成：可先 list_dir/read_file/grep 核对输入，再用 write_text 写入本步产物；只允许已授权工具。",
+            "报告、Markdown、JSON、CSV 与 HTML 大屏一律使用 write_text；禁止只贴代码围栏、禁止编造写入路径、禁止编译或清理其它步骤产物。",
+            "index.html 会被平台真实归一化为 src/index.html，最终汇报必须以工具返回路径为准。",
+            `【锁定的产物根】${root}`,
+          ].join("\n\n"),
+          user: `${request}\n\n【执行要求】必须写入【必须写入的相对路径】列出的每个文件；若未声明路径，则按本步目标选择合适相对路径并至少真实写入一个产物。完成后用一句话列出真实产物路径。`,
+          history: [],
+          root,
+          language: useSkillsStore().language,
+          allowedTools,
+          initialDisclosed: ["write_text"],
+          rootLocked: true,
+          pluginInstall: false,
+          expectBuild: false,
+          disablePlanProtocol: true,
+          maxTurns: await l6FrontMaxTurns(10),
+          maxContextChars: l6MaxContextChars("coder"),
+          maxTokens: 8192,
+          isAborted: () => this.runSeq !== myRun || context.signal?.aborted === true,
+          shouldStop: () => context.signal?.aborted === true || useTaskQueueStore().shouldStop(),
+          chat: (messages, tools, maxTokens) => {
+            this.beginStreamTurn();
+            return api.devChatWithTools(messages, tools, maxTokens);
+          },
+          onProgress: (m) => this.log("sys", m),
+        });
+        const evidence = successfulToolEvidence(loop.steps);
+        const artifacts = writtenArtifactPaths(loop.steps);
+        if (!loop.ok) {
+          const outcome = { ...loopFailure(loop), evidence, artifacts };
+          this.log("err", `[TASK ${context.step.id}] ${outcome.error}`);
+          return finish(outcome);
+        }
+        if (!artifacts.length) {
+          const error = "步骤声称完成，但没有 write_text/write_file/apply_patch 的真实成功产物";
+          this.log("err", `[TASK ${context.step.id}] ${error}`);
+          return finish({ ok: false, stopReason: "execution_failed", error, evidence });
+        }
+        const text = (loop.content ?? "").trim();
+        const summary = compactTaskText(text || `已真实写入：${artifacts.join("、")}`);
+        if (text && this.streamCount === 0) await this.streamCode(text);
+        this.log("ok", `[TASK ${context.step.id}] 真实产物已写入：${artifacts.join("、")}；等待独立读回验收`);
+        return finish({
+          ok: true,
+          summary,
+          evidence,
+          artifacts,
+          downstreamInputs: artifacts,
+        });
+      } catch (e) {
+        const error = `结构化产物步骤异常：${errMsg(e)}`;
+        this.log("err", `[TASK ${context.step.id}] ${error}`);
+        return finish({ ok: false, stopReason: "execution_failed", error });
+      } finally {
+        this.busy = false;
+        // 同一 TaskRun 的报告与大屏必须先后独占同根，不自动排空外部队列。
+      }
+    },
+
+    /**
      * 开发者工具闭环（问题② · DevTerminal 接入 toolRegistry）：
      * 用户输入「生成需求」时像专业模式一样走 runModelToolLoop——模型经 toolRegistry
      * 调 write_file / apply_patch 落盘、compile 本地构建验证、finish 收尾，而不是
      * 只做纯文本聊天。通道打到开发者网关（devChatWithTools），不受 API 兜底开关限制。
      *
-     * 回退策略：分析类意图 / 网关不支持 function calling / 循环失败 → 回退 generate
-     * （纯 API 流水线）。成功则复用 waitBuildDone 等跟踪构建结果。
+     * 回退策略：构建类请求在网关不支持 function calling / 循环失败时可回退 generate；
+     * 分析类请求走 analyzeWithTools，任何失败都明确停止，绝不回退纯文本。
      */
     async generateWithTools(requirement: string): Promise<boolean> {
       const req = requirement.trim();
@@ -1590,8 +1984,7 @@ export const useDevmodeStore = defineStore("devmode", {
         return true;
       }
       if (targetedAnalysis || intent === "ANALYZE") {
-        await this.generate(req, null, failureBlock ?? undefined);
-        return true;
+        return this.analyzeWithTools(req, failureBlock ?? undefined);
       }
       if (intent === "BUILD") return this.buildExisting(req);
 
@@ -2263,10 +2656,11 @@ export const useDevmodeStore = defineStore("devmode", {
       resetWriteGuard();
       await this.bindStream();
       this.log("req", `> ${req}`);
-      // 项目根防呆（L7）：需求要读真实源码时先体检项目根，安装目录/空目录当场阻断。
+      const analysisTarget = extractDevAnalysisTarget(req);
+      // 项目根防呆（L7）：附加了分析目标时只体检目标，不能先探测左侧构建根造成目录串扰。
       // 与 generateWithTools 同一道闸；纯 API 回退路径也必须有，否则「分析平台项目并生成大屏」
       // 在安装目录根上照样产出空壳。
-      if (isAnalyzeIntent(req) && project.root) {
+      if (isAnalyzeIntent(req) && !analysisTarget && project.root) {
         const rootProbe = await project.probe();
         if (rootProbe && (rootProbe.looksLikeInstallDir || rootProbe.sourceFiles === 0)) {
           this.log(
@@ -2301,7 +2695,6 @@ export const useDevmodeStore = defineStore("devmode", {
               isDashboardRequirement(req) ||
               /(生成|做成|输出|写出|搭建|实现|写个|做一个).{0,14}(html|网页|页面|大屏|看板|网站|h5|程序|应用|exe|apk)/i.test(req)
             );
-        const analysisTarget = extractDevAnalysisTarget(req);
         // 附加目标优先于左侧构建项目：用户明确说了「本次只分析这个目录/文件」。
         // 这里只读目标，绝不改 project.root，也不初始化 / 清理任何项目。
         const analysisRoot = analysisTarget

@@ -20,6 +20,7 @@ import {
   buildIntentEcho,
   type IntentEcho,
   type IntentSlotState,
+  type IntentTaskDraft,
   type SlotId,
 } from "../utils/intentUnderstanding";
 import { buildIntentFeedbackContext } from "../utils/intentFeedback";
@@ -383,6 +384,7 @@ export function parseWebAiIntent(raw: string): IntentResult | null {
     features: ir.features,
     constraints: ir.constraints,
     missing_slots: ir.missing_slots,
+    tasks: ir.tasks ?? [],
   };
 }
 
@@ -2280,6 +2282,8 @@ export const useRequirementStore = defineStore("requirement", {
     intentSlotState: null as IntentSlotState | null,
     /** P0-9 决策可观测：最近一次意图判定依据（需求卡展示「为什么这么判」） */
     intentTrace: null as IntentTrace | null,
+    /** 最近一次真实模型返回的多步骤任务草稿；本地兜底不会编造任务。 */
+    intentTasks: [] as IntentTaskDraft[],
   }),
   getters: {
     promptBlock: (s): string => (s.spec ? buildPromptBlock(s.spec) : ""),
@@ -2566,6 +2570,11 @@ export const useRequirementStore = defineStore("requirement", {
           notify(POOL_DEGRADED_TEXT, 9000);
         }
         this.intentDecision = decision;
+        this.intentTasks = brain?.tasks?.length
+          ? brain.tasks
+          : freePool?.tasks?.length
+            ? freePool.tasks
+            : (webAi?.tasks ?? []);
         // 副脑结果并入动作分类：routeSkill / 日志直接用这一份，不再各自重跑纯规则
         this.intentAction = classifyIntent(effective, decision.brain);
         this.intentSource = decision.source;

@@ -44,6 +44,10 @@ export type { ToolErrorCode, ToolErrorContext, ToolErrorPayload } from "./toolEr
 export interface ToolContext {
   /** 项目根目录（绝对路径）；list_dir / read_file / grep / syntax_check / build / apply_patch 必需 */
   root?: string;
+  /** 当前步骤可执行的工具白名单；模型可见 schema 与真实执行共用同一份授权。 */
+  allowedTools?: ReadonlySet<string>;
+  /** 锁定当前读取根：禁止 open_project、绝对路径越界及 list_dir/grep 的隐式切根。 */
+  rootLocked?: boolean;
   /**
    * 当前任务的需求原文（V9.0 P0 意图守卫用）。
    * 用于识别「删除文件/目录」意图：命中后 write_file / write_text / apply_patch /
@@ -534,6 +538,9 @@ register(
   async (args, ctx) => {
     const rawPrefix = typeof args.prefix === "string" ? args.prefix : "";
     const wantAbs = isAbsPathLike(rawPrefix.trim());
+    if (wantAbs && ctx.rootLocked) {
+      throw Object.assign(new Error("当前分析根目录已锁定，请使用相对路径，禁止跨目录读取"), { code: "BAD_ARGS" });
+    }
     if (!wantAbs) needRoot(ctx); // 无项目根且非绝对路径：先给出 BAD_ARGS，别让模型看到空目录
     const full = useDevmodeStore().runPermission === "full";
     // 绝对路径 / 跨项目目录：仅在「完全允许」下放行；否则给出可操作指引，别让模型以为目录是空的
@@ -558,7 +565,7 @@ register(
     let files = pickFiles(a, prefix);
     let totalBytes = a.totalBytes;
     // 传进来的其实是「另一个项目的文件夹名」：零命中时解析真实目录并自动切换
-    if (!files.length && rawPrefix.trim() && !wantAbs) {
+    if (!ctx.rootLocked && !files.length && rawPrefix.trim() && !wantAbs) {
       const newRoot = await switchByFolderName(rawPrefix, root);
       if (newRoot) {
         ctx.root = newRoot;
@@ -598,6 +605,9 @@ register(
       });
     }
     if (isAbsPathLike(raw)) {
+      if (ctx.rootLocked) {
+        throw Object.assign(new Error("当前分析根目录已锁定，请使用相对路径，禁止跨目录读取"), { code: "BAD_ARGS" });
+      }
       if (!full) {
         throw Object.assign(
           new Error(
@@ -649,6 +659,9 @@ register(
   },
   async (args, ctx) => {
     const rawPrefix = typeof args.prefix === "string" ? args.prefix : "";
+    if (isAbsPathLike(rawPrefix) && ctx.rootLocked) {
+      throw Object.assign(new Error("当前分析根目录已锁定，请使用相对路径，禁止跨目录读取"), { code: "BAD_ARGS" });
+    }
     const { root, prefix } = targetRootFor(rawPrefix, ctx);
     if (isAbsPathLike(rawPrefix) && useDevmodeStore().runPermission !== "full") {
       throw Object.assign(
@@ -689,7 +702,7 @@ register(
     };
     const res = await scan(root, prefix);
     // 前缀其实是另一个项目的文件夹名：零命中时解析真实目录并自动切换
-    if (!res.hits.length && rawPrefix.trim() && !isAbsPathLike(rawPrefix)) {
+    if (!ctx.rootLocked && !res.hits.length && rawPrefix.trim() && !isAbsPathLike(rawPrefix)) {
       const newRoot = await switchByFolderName(rawPrefix, root);
       if (newRoot) {
         ctx.root = newRoot;
@@ -2665,13 +2678,16 @@ const ROLE_ALWAYS_TOOLS = new Set([
 export function toolSchemasForModel(opts?: {
   disclosed?: ReadonlySet<string>;
   role?: AgentRole;
+  allowedTools?: ReadonlySet<string>;
 }): ModelToolSchema[] {
   const disclosed = opts?.disclosed;
+  const allowedTools = opts?.allowedTools;
   const roleWhitelist = opts?.role ? new Set(toolsForRole(opts.role)) : null;
   return listTools()
     .filter((t) => isToolAvailable(t))
     .filter((t) => !disclosed || t.tier !== "on-demand" || disclosed.has(t.name))
     .filter((t) => !roleWhitelist || roleWhitelist.has(t.name) || ROLE_ALWAYS_TOOLS.has(t.name))
+    .filter((t) => !allowedTools || allowedTools.has(t.name))
     .map(toModelSchema);
 }
 
@@ -2679,9 +2695,13 @@ export function toolSchemasForModel(opts?: {
  * on-demand 工具的「一行摘要」清单：拼进系统提示词，
  * 让模型知道有哪些能力可按需展开，但不为它们付完整 schema 的 Token。
  */
-export function onDemandToolSummaries(exclude?: ReadonlySet<string>): string {
+export function onDemandToolSummaries(
+  exclude?: ReadonlySet<string>,
+  allowedTools?: ReadonlySet<string>,
+): string {
   const lines = listTools()
     .filter((t) => t.tier === "on-demand" && isToolAvailable(t) && !exclude?.has(t.name))
+    .filter((t) => !allowedTools || allowedTools.has(t.name))
     .map((t) => `- ${t.name}：${t.description.split(/[。；;]/)[0]}`);
   return lines.length ? lines.join("\n") : "";
 }
@@ -2889,6 +2909,23 @@ export async function executeTool(
     return done({
       ok: false,
       error: { code: "TOOL_UNAVAILABLE", message: `${tool.spec.name} 尚未接入` },
+    });
+  }
+  // 步骤级最小授权是执行边界，不只是提示词或 schema 过滤：即使模型伪造 tool_call，
+  // 也不能越过本步白名单写盘、切项目、安装插件或操作桌面。
+  if (ctx.allowedTools && !ctx.allowedTools.has(call.name)) {
+    return done({
+      ok: false,
+      error: {
+        code: "TOOL_DENIED",
+        message: `当前步骤未授权 ${call.name}；只允许：${Array.from(ctx.allowedTools).join("、")}`,
+      },
+    });
+  }
+  if (ctx.rootLocked && call.name === "open_project") {
+    return done({
+      ok: false,
+      error: { code: "TOOL_DENIED", message: "当前分析目标根目录已锁定，禁止 open_project 切换项目" },
     });
   }
   // V9.0 P0 意图守卫：删除需求只允许 delete_entry（人工审批 + 隔离区），

@@ -1,4 +1,6 @@
 // 后端 IPC 的 DTO / 配置类型集中定义（由 invoke.ts 统一 re-export）。
+import type { IntentTaskDraft } from "../utils/intentUnderstanding";
+
 export interface AppErrorPayload {
   code: string;
   message: string;
@@ -670,6 +672,8 @@ export interface IntentResult {
   constraints?: string[];
   /** 意图 Agent 补充：仍缺失的槽位（content / deliverable / target / features） */
   missing_slots?: string[];
+  /** 真实多步骤任务草稿；普通单步请求为空或不返回。 */
+  tasks?: IntentTaskDraft[];
   note?: string;
 }
 

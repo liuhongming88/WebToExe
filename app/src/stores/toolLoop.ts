@@ -725,6 +725,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   const maxTurns = Math.max(1, Math.min(20, opts.maxTurns ?? 12));
   const maxToolChars = Math.max(500, Math.min(20000, opts.maxToolChars ?? 6000));
   const maxContextChars = Math.max(20_000, opts.maxContextChars ?? 120_000);
+  // 明确授权的只读步骤本来就不会写盘/编译，不能套用构建任务的「只读空转」熔断；
+  // 完全相同的调用签名与结果仍会按 no_progress 拦截。
+  const readOnlyLane = !!opts.allowedTools && opts.allowedTools.size > 0 &&
+    Array.from(opts.allowedTools).every((name) => READ_ONLY_TOOLS.has(name) || CONTROL_TOOLS.has(name));
   const systemText = opts.disablePlanProtocol
     ? opts.system
     : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
@@ -735,7 +739,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   // 模型不必先多花一轮 load_tool，也不用等工具失败后才靠 gap 兜底。
   // 代码图谱本身由 orchestrator.runMcpIntent 车道接管（平台自装自跑内置 MCP 预设），
   // 本处只处理社区 MCP 技能路径；未命中则保持原样，绝不额外展开。
-  const mcpMount = opts.pluginInstall === false
+  const mcpMount = opts.pluginInstall === false || opts.allowedTools
     ? { tools: [] as string[], label: "" }
     : mcpMountForIntent(opts.user);
   // 插件/技能安装仅开发者模式可用：专业模式下不挂载 MCP 工具，铁律里也不出现这两步。
@@ -746,7 +750,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     ...(opts.initialDisclosed ?? []),
     ...mcpMount.tools,
   ]);
-  const onDemand = onDemandToolSummaries(disclosed);
+  const onDemand = onDemandToolSummaries(disclosed, opts.allowedTools);
   // 自动挂载了社区 MCP 工具时，注入「用户授权流」提示：装插件必须过黄卡，不得绕过。
   const mcpMountBlock = mcpMount.tools.length
     ? [
@@ -774,12 +778,14 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     "② 禁止在错误信息不明确时盲目重复上一次调用；",
     "③ 同一工具连续失败 2 次必须改变策略（换工具 / 先 read_file 确认现状 / 用 load_tool 查参数）。",
     "【能力缺口铁律】报错出现「不是内部或外部命令 / command not found / No module named / Cannot find module」时，",
-    pluginInstall
-      ? "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ scavenge_skill 找开源替代 → ⑤ dsh_market_search 查插件市场。"
-      : "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ 用工程内已有依赖或纯标准库改写绕开该缺口。插件市场与开源技能安装仅在开发者模式可用，不得调不存在的工具。",
+    opts.allowedTools
+      ? "当前步骤采用最小工具授权：只能使用已下发工具；缺少必要能力时如实报告受阻，禁止安装插件、切换项目或调用未授权工具。"
+      : pluginInstall
+        ? "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ scavenge_skill 找开源替代 → ⑤ dsh_market_search 查插件市场。"
+        : "必须按序自救：① auto_install_exe 查本机已装程序 → ② check_env 看可静默安装项 → ③ install_env 安装 → ④ 用工程内已有依赖或纯标准库改写绕开该缺口。插件市场与开源技能安装仅在开发者模式可用，不得调不存在的工具。",
     "禁止原地重复同一条失败命令；禁止未尝试上述路径就判定任务失败或改用假数据糊弄。",
     "",
-    DESKTOP_LOOP_PROMPT,
+    opts.allowedTools ? "" : DESKTOP_LOOP_PROMPT,
   ]
     .filter(Boolean)
     .join("\n");
@@ -956,7 +962,11 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       // 每轮重算：load_tool 展开后，下一轮立即带上完整 schema
       // L6：角色化时按角色白名单裁剪（opts.role 非空才过滤，老调用方行为不变）
       r = await guardChatTurn(
-        chat(messages, toolSchemasForModel({ disclosed, role: opts.role }), opts.maxTokens),
+        chat(
+          messages,
+          toolSchemasForModel({ disclosed, role: opts.role, allowedTools: opts.allowedTools }),
+          opts.maxTokens,
+        ),
         { shouldStop: () => stopRequested(opts), lastActivity: lastDevStreamBeatAt },
       );
     } catch (e) {
@@ -1249,8 +1259,8 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         };
       } else {
         result = await executeTool(call, { ...toolCtx, requirement: opts.user });
-        // open_project 可能在本轮切换项目根：回写给 opts，后续轮次继续用新根
-        if (toolCtx.root && toolCtx.root !== opts.root) opts.root = toolCtx.root;
+        // open_project 可能在本轮切换项目根；锁定根的分析步骤绝不传播任何根变化。
+        if (!toolCtx.rootLocked && toolCtx.root && toolCtx.root !== opts.root) opts.root = toolCtx.root;
         // L6 写盘回读：工具自报成功不等于真落盘，立刻读回核对（空文件 / 读不到一律判失败）。
         if (result.ok && WRITE_BACK_TOOLS.has(c.name)) {
           const targetPath = str(
@@ -1878,7 +1888,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           });
         }
         const allReadOnly = business.every((c) => READ_ONLY_TOOLS.has(c.name));
-        if (allReadOnly && !wroteSource && !compiled) {
+        if (!readOnlyLane && allReadOnly && !wroteSource && !compiled) {
           readOnlyTurns++;
           if (readOnlyTurns >= READ_ONLY_IDLE_LIMIT) {
             try {

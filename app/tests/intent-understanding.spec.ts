@@ -2,6 +2,7 @@
 // 副脑输出 action（用户要我执行什么动作），前端直采，不再只靠正则猜词。
 import { describe, expect, it } from "vitest";
 import { classifyIntent } from "../src/utils/intentClassifier";
+import { parseIntentAgentReply } from "../src/utils/intentUnderstanding";
 import { classifyUserIntent, buildPromptBlock, domainLockBlock, type RequirementSpec } from "../src/stores/requirement";
 
 describe("副脑 action 直采：真正听懂「做什么动作」", () => {
@@ -139,5 +140,46 @@ describe("追问/确认句与疑问语气：不被动作词误判进开发流水
 
   it("并列祈使「帮我写个计算器还会写个闹钟」不带疑问尾音，仍判 CREATE", () => {
     expect(classifyUserIntent("帮我写个计算器还会写个闹钟")).toBe("CREATE");
+  });
+});
+
+describe("多步骤意图任务草稿", () => {
+  it("兼容 depends_on / dependsOn，并保留旧字段归一化", () => {
+    const ir = parseIntentAgentReply(JSON.stringify({
+      action: "create",
+      goal: "先调研再实现",
+      language: "html",
+      ui_type: "web",
+      features: ["计分"],
+      tasks: [
+        { id: "T1", title: "调研", goal: "给出方案", acceptance: ["有结论"], outputs: ["方案"] },
+        { id: "T2", title: "实现", goal: "按方案实现", depends_on: ["T1"], inputs: ["方案"] },
+        { id: "T3", title: "验收", goal: "独立验收", dependsOn: ["T2"] },
+      ],
+    }));
+    expect(ir?.language).toBe("html");
+    expect(ir?.features).toEqual(["计分"]);
+    expect(ir?.tasks).toHaveLength(3);
+    expect(ir?.tasks?.[1].dependsOn).toEqual(["T1"]);
+    expect(ir?.tasks?.[2].dependsOn).toEqual(["T2"]);
+    expect(ir?.tasks?.[0].acceptance).toEqual(["有结论"]);
+  });
+
+  it("普通单步任务 tasks 为空，多任务最多保留 8 个", () => {
+    const single = parseIntentAgentReply(JSON.stringify({
+      tasks: [{ title: "唯一任务", goal: "一次完成" }],
+    }));
+    expect(single?.tasks).toEqual([]);
+
+    const many = parseIntentAgentReply(JSON.stringify({
+      tasks: Array.from({ length: 10 }, (_, index) => ({
+        id: `T${index + 1}`,
+        title: `任务 ${index + 1}`,
+        goal: `独立交付 ${index + 1}`,
+      })),
+    }));
+    expect(many?.tasks).toHaveLength(8);
+    expect(many?.tasks?.[7]?.id).toBe("T8");
+    expect(parseIntentAgentReply('{"goal":"普通任务"}')?.tasks).toEqual([]);
   });
 });

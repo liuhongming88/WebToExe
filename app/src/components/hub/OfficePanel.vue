@@ -46,6 +46,8 @@ const STATE_LABEL: Record<string, string> = {
   queued: "等待上游",
   done: "已交付",
   failed: "失败",
+  blocked: "受阻",
+  canceled: "已取消",
   idle: "待命",
 };
 
@@ -559,8 +561,12 @@ onUnmounted(() => {
 .org-card.done {
   border-color: rgba(52, 211, 153, 0.4);
 }
-.org-card.failed {
+.org-card.failed,
+.org-card.canceled {
   border-color: rgba(248, 113, 113, 0.45);
+}
+.org-card.blocked {
+  border-color: rgba(251, 146, 60, 0.5);
 }
 .org-card.queued {
   border-color: rgba(251, 191, 36, 0.4);
@@ -583,8 +589,12 @@ onUnmounted(() => {
   background: #34d399;
   box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
 }
-.org-lamp.failed {
+.org-lamp.failed,
+.org-lamp.canceled {
   background: #f87171;
+}
+.org-lamp.blocked {
+  background: #fb923c;
 }
 .org-lamp.queued {
   background: #fbbf24;

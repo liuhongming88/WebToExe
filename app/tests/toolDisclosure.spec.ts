@@ -54,6 +54,31 @@ describe("tool tier 分层", () => {
     const coreOnly = JSON.stringify(toolSchemasForModel({ disclosed: new Set() })).length;
     expect(coreOnly).toBeLessThan(full * 0.8);
   });
+
+  it("步骤白名单同时裁剪 schema 与按需工具摘要", () => {
+    const allowedTools = new Set(["list_dir", "read_file", "grep", "finish"]);
+    const names = toolSchemasForModel({ role: "research", allowedTools }).map((s) => s.function.name);
+    expect(new Set(names)).toEqual(allowedTools);
+    expect(names).not.toContain("open_project");
+    expect(onDemandToolSummaries(new Set(), allowedTools)).toBe("");
+  });
+
+  it("执行层拒绝白名单外的 open_project，并锁定绝对路径读取", async () => {
+    const denied = await executeTool(
+      { name: "open_project", args: { path: "D:/other" } },
+      { root: "D:/analysis", rootLocked: true, allowedTools: new Set(["read_file"]) },
+    );
+    expect(denied.ok).toBe(false);
+    expect(denied.error?.code).toBe("TOOL_DENIED");
+
+    const escaped = await executeTool(
+      { name: "read_file", args: { path: "D:/other/secret.ts" } },
+      { root: "D:/analysis", rootLocked: true },
+    );
+    expect(escaped.ok).toBe(false);
+    expect(escaped.error?.code).toBe("BAD_ARGS");
+    expect(escaped.error?.message).toContain("根目录已锁定");
+  });
 });
 
 describe("force_extract_web（底层暴力抓取）", () => {

@@ -2,8 +2,9 @@
 //
 // 数据源：
 //   employee           组织名册（L0 总控 / L1 部门 / L2 专家 / L3 工人 / L4 插件）
-//   taskQueue          主流水线串行队列（active=正在执行，pending=排队）
-//   devmode            主流水线运行态（busy + 终端 plan 围栏进度）
+//   orchestrator       结构化 TaskRun（真实步骤 owner/status/result，优先级最高）
+//   taskQueue          旧主流水线串行队列（active=正在执行，pending=排队）
+//   devmode            旧主流水线运行态（busy + 终端 plan 围栏进度）
 //   teamCollaboration  专家协作室（2–4 人只读并行，有真实节点状态）
 //   office             工单台账（openCount 只用于顶部指标）
 //
@@ -19,8 +20,9 @@ import { useTaskQueueStore } from "./taskQueue";
 import { useDevmodeStore, planStepStates } from "./devmode";
 import { useTeamCollaborationStore } from "./teamCollaboration";
 import { useOfficeStore } from "./office";
+import { useOrchestratorStore } from "./orchestrator";
 
-export type LiveWorkerState = "running" | "queued" | "done" | "failed" | "idle";
+export type LiveWorkerState = "running" | "queued" | "done" | "failed" | "blocked" | "canceled" | "idle";
 
 export interface LiveWorker {
   id: string;
@@ -51,12 +53,21 @@ export const useOfficeLiveStore = defineStore("officeLive", () => {
   const dev = useDevmodeStore();
   const collab = useTeamCollaborationStore();
   const office = useOfficeStore();
+  const orchestrator = useOrchestratorStore();
 
-  /** 主流水线当前任务（无则 null） */
-  const activeTask = computed(() => queue.active);
+  /** 结构化运行直接展示真实目标；旧队列任务仍保持原展示协议。 */
+  const activeTask = computed(() => {
+    if (queue.active) return queue.active;
+    const run = orchestrator.activeRun;
+    return run && ["pending", "running", "blocked"].includes(run.status) ? { prompt: run.goal } : null;
+  });
 
-  /** 主流水线单任务完成度：从终端 plan 围栏解析，解析不到返回 null（不编造） */
+  /** 完成度优先取 TaskRun 真实 done/total；旧任务才解析终端 plan 围栏。 */
   const mainProgress = computed<{ done: number; total: number } | null>(() => {
+    const run = orchestrator.activeRun;
+    if (!queue.active && run && ["pending", "running", "blocked"].includes(run.status) && run.steps.length) {
+      return { done: run.steps.filter((step) => step.status === "done").length, total: run.steps.length };
+    }
     if (!dev.busy) return null;
     const raw = dev.lines.map((l) => l.text).join("\n");
     const steps = planStepStates(raw);
@@ -89,17 +100,38 @@ export const useOfficeLiveStore = defineStore("officeLive", () => {
       })),
   );
 
-  /** 全员工实时状态灯：协作室节点状态优先，其次主流水线当前责任人 */
+  /** 全员工状态灯：TaskRun 真实步骤优先，其次协作室，最后才是旧队列 @ 前缀。 */
   const workers = computed<LiveWorker[]>(() => {
-    const activeRun = collab.sessions.find((s) => s.status === "running");
+    const run = orchestrator.activeRun;
+    const activeCollab = collab.sessions.find((s) => s.status === "running");
     const ownerId = activeOwner.value?.id ?? null;
     const main = mainProgress.value;
     return employee.all.map((e) => {
-      const task = activeRun?.tasks.find((t) => t.employeeId === e.id);
+      const owned = run?.steps.filter((step) => step.owner === e.id) ?? [];
+      const structured =
+        owned.find((step) => step.status === "running" || step.status === "verifying") ??
+        owned.find((step) => step.status === "blocked") ??
+        owned.find((step) => step.status === "failed") ??
+        owned.find((step) => step.status === "canceled") ??
+        (run && ["pending", "running"].includes(run.status)
+          ? owned.find((step) => step.status === "ready" || step.status === "pending")
+          : undefined) ??
+        [...owned].reverse().find((step) => step.status === "done");
+      const task = activeCollab?.tasks.find((t) => t.employeeId === e.id);
       let state: LiveWorkerState = "idle";
       let taskTitle: string | undefined;
       let progress: number | undefined;
-      if (task?.status === "running") {
+      if (structured) {
+        taskTitle = structured.result?.error ?? `${structured.id} · ${structured.title}`;
+        if (structured.status === "running" || structured.status === "verifying") state = "running";
+        else if (structured.status === "ready" || structured.status === "pending") state = "queued";
+        else if (structured.status === "done") {
+          state = "done";
+          progress = 1;
+        } else if (structured.status === "blocked") state = "blocked";
+        else if (structured.status === "canceled") state = "canceled";
+        else state = "failed";
+      } else if (task?.status === "running") {
         state = "running";
         taskTitle = task.instruction;
       } else if (task?.status === "done") {
@@ -154,6 +186,9 @@ export const useOfficeLiveStore = defineStore("officeLive", () => {
     workers,
     metrics,
     collabRunning: computed(() => collab.running),
-    devBusy: computed(() => dev.busy),
+    devBusy: computed(() =>
+      dev.busy || ["pending", "running"].includes(orchestrator.activeRun?.status ?? ""),
+    ),
+    taskRun: computed(() => orchestrator.activeRun),
   };
 });

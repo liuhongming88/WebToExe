@@ -4431,6 +4431,9 @@ fn extract_dev_code(text: &str, language: &str) -> Option<String> {
     {
         return Some(code);
     }
+    if has_unclosed_fence(text) {
+        return None;
+    }
     let trimmed = text.trim();
     let looks_code = match language {
         "python" => trimmed.contains("import ") || trimmed.contains("def "),
@@ -4480,6 +4483,21 @@ fn scan_fenced_blocks(text: &str) -> Vec<FencedBlock> {
         offset = body_start + end + 3;
     }
     out
+}
+
+/// 是否存在未闭合围栏。未闭合通常意味着模型输出被截断，绝不能把整段
+/// Markdown（含围栏与解释文字）fallback 成源码交给编译器。
+fn has_unclosed_fence(text: &str) -> bool {
+    let mut offset = 0usize;
+    while let Some(rel) = text[offset..].find("```") {
+        let start = offset + rel;
+        let after = &text[start + 3..];
+        let Some(nl) = after.find('\n') else { return true };
+        let body_start = start + 3 + nl + 1;
+        let Some(end) = text[body_start..].find("```") else { return true };
+        offset = body_start + end + 3;
+    }
+    false
 }
 
 /// 是否是 C++ 文件名（.cpp/.h/.hpp…）
@@ -4675,6 +4693,9 @@ pub(crate) fn extract_cpp(text: &str) -> Option<String> {
         .collect();
 
     if blocks.is_empty() {
+        if has_unclosed_fence(text) {
+            return None;
+        }
         let trimmed = text.trim();
         if trimmed.contains("#include") || trimmed.contains("int main") {
             return Some(trimmed.to_string());
@@ -5088,6 +5109,28 @@ fn parse_route(
 //   前端再叠加「上下文锚定（第一层）」与「历史记忆唤醒（第二层）」。
 // ============================================================================
 
+/// 多步骤任务草稿：仅真实多步且每步可独立验收时由副脑输出。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IntentTask {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default, alias = "depends_on", deserialize_with = "de_string_list")]
+    pub depends_on: Vec<String>,
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub acceptance: Vec<String>,
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub inputs: Vec<String>,
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub outputs: Vec<String>,
+}
+
 /// 意图分类结果：source = brain（副脑判断）| local（本地关键词兜底）
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct IntentOutcome {
@@ -5115,6 +5158,9 @@ pub struct IntentOutcome {
     /// 意图 Agent 补充：一句话目标（供「我理解你要…」回显 / 澄清卡）
     #[serde(default)]
     pub goal: String,
+    /// 真实多步骤需求的任务草稿；普通单步或本地兜底为空。
+    #[serde(default)]
+    pub tasks: Vec<IntentTask>,
     /// 用户明说的功能点
     #[serde(default, deserialize_with = "de_string_list")]
     pub features: Vec<String>,
@@ -5137,6 +5183,45 @@ where
 {
     let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(json_string_list(raw))
+}
+
+fn de_intent_tasks<'de, D>(deserializer: D) -> Result<Vec<IntentTask>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let items = match raw {
+        Some(serde_json::Value::Array(items)) => items,
+        _ => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Ok(mut task) = serde_json::from_value::<IntentTask>(item) else {
+            continue;
+        };
+        task.id = task.id.trim().to_string();
+        task.title = task.title.trim().to_string();
+        task.goal = task.goal.trim().to_string();
+        task.action = task.action.trim().to_string();
+        task.acceptance = task
+            .acceptance
+            .into_iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .take(8)
+            .collect();
+        if task.title.is_empty() || task.goal.is_empty() {
+            continue;
+        }
+        out.push(task);
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    if out.len() < 2 {
+        out.clear();
+    }
+    Ok(out)
 }
 
 fn json_string_list(raw: Option<serde_json::Value>) -> Vec<String> {
@@ -5168,11 +5253,11 @@ fn json_string_list(raw: Option<serde_json::Value>) -> Vec<String> {
     out
 }
 
-const INTENT_MAX_TOKENS: u32 = 480;
+const INTENT_MAX_TOKENS: u32 = 1600;
 
 const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图理解 Agent。请把用户口语整理成可执行结构，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"delete\"|\"move\"|\"chat\"|\"question\"|\"lookup\"|\"research\"|\"\",\"target\":\"\",\"clarify_question\":\"\",\"goal\":\"一句话说清做什么\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"features\":[],\"constraints\":[],\"non_goals\":[],\"missing_slots\":[\"content\"|\"deliverable\"|\"target\"|\"features\"],\"confidence\":0-100}。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"delete\"|\"move\"|\"chat\"|\"question\"|\"lookup\"|\"research\"|\"\",\"target\":\"\",\"clarify_question\":\"\",\"goal\":\"一句话说清做什么\",\"tasks\":[{\"id\":\"step-1\",\"title\":\"步骤名\",\"goal\":\"本步目标\",\"action\":\"create\",\"dependsOn\":[],\"acceptance\":[\"可独立验证的完成标准\"],\"inputs\":[],\"outputs\":[]}],\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"features\":[],\"constraints\":[],\"non_goals\":[],\"missing_slots\":[\"content\"|\"deliverable\"|\"target\"|\"features\"],\"confidence\":0-100}。\
 规则：1) intent_type=code 表示用户要编写可运行程序或执行文件操作（删除/移动）；chat 表示纯闲聊/寒暄/咨询/确认状态；analyze 表示检查/分析现有代码；\
 research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
 这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
@@ -5203,7 +5288,10 @@ constraints 只写用户明说的约束（离线/单文件/免安装/深色/响�
 11) 输入可能含两段：先「对话上下文」再「本次需求」。上下文是历史真实需求 + 历史纠错样本，\
 只用于消歧义（如『刚才那个方案』『和上次一样』）与避免重犯同样的错，最终判定以「本次需求」为准，\
 绝不让历史需求覆盖当前意图。\
-12) clarify_question：信息不足以动手、需要追问一个关键问题（如交付形态/目标文件）时，给 ≤60 字追问；信息足够时留 \"\"。";
+12) clarify_question：信息不足以动手、需要追问一个关键问题（如交付形态/目标文件）时，给 ≤60 字追问；信息足够时留 \"\"。\
+13) tasks 仅用于真实多步骤需求：最多 8 步，每步必须有非空 title/goal 和可独立验收的 acceptance；\
+dependsOn 只引用前面步骤的 id（无依赖为 []，避免循环依赖），inputs/outputs 写本步输入与产物；\
+普通单步、闲聊或步骤无法独立验收时不要硬拆，tasks=[]。";
 
 /// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
 /// `context`：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」），
@@ -5223,6 +5311,7 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
             clarify_question: String::new(),
             confidence: 90,
             goal: String::new(),
+            tasks: Vec::new(),
             features: Vec::new(),
             constraints: Vec::new(),
             non_goals: Vec::new(),
@@ -5479,6 +5568,7 @@ async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) ->
             clarify_question: String::new(),
             confidence: 90,
             goal: String::new(),
+            tasks: Vec::new(),
             features: Vec::new(),
             constraints: Vec::new(),
             non_goals: Vec::new(),
@@ -5550,6 +5640,8 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         domain: String,
         #[serde(default)]
         goal: String,
+        #[serde(default, deserialize_with = "de_intent_tasks")]
+        tasks: Vec<IntentTask>,
         #[serde(default, deserialize_with = "de_string_list")]
         features: Vec<String>,
         #[serde(default, deserialize_with = "de_string_list")]
@@ -5596,6 +5688,7 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         confidence,
         goal: reply.goal.trim().chars().take(120).collect(),
         action: normalize_action(&reply.action, &intent_type),
+        tasks: reply.tasks,
         features: reply.features,
         constraints: reply.constraints,
         non_goals: reply.non_goals,
@@ -5899,6 +5992,7 @@ fn local_intent(raw: &str) -> IntentOutcome {
             "research" => "research".to_string(),
             _ => String::new(),
         },
+        tasks: Vec::new(),
         features: Vec::new(),
         constraints: Vec::new(),
         non_goals: Vec::new(),
@@ -7907,6 +8001,50 @@ mod tests {
         assert_eq!(out.missing_slots, vec!["features"]);
     }
 
+    /// 多步骤草稿保留 camelCase 协议与 depends_on 别名，并过滤非法项、限制数量。
+    #[test]
+    fn parse_intent_preserves_and_sanitizes_tasks() {
+        let out = parse_intent(
+            r#"{"intent_type":"code","language":"cpp","tasks":[{"id":" prepare ","title":" 准备需求 ","goal":" 明确输入输出 ","action":"analyze","dependsOn":[],"acceptance":[" 需求确认 "],"inputs":["原始需求"],"outputs":["需求清单"]},{"id":"build","title":"实现","goal":"完成程序","depends_on":["prepare"],"acceptance":["编译运行通过"]}]}"#,
+        )
+        .expect("应保留合法任务草稿");
+        assert_eq!(out.tasks.len(), 2);
+        assert_eq!(out.tasks[0].id, "prepare");
+        assert_eq!(out.tasks[0].title, "准备需求");
+        assert_eq!(out.tasks[0].goal, "明确输入输出");
+        assert_eq!(out.tasks[0].inputs, vec!["原始需求"]);
+        assert_eq!(out.tasks[1].depends_on, vec!["prepare"]);
+        let serialized = serde_json::to_value(&out.tasks[1]).expect("任务应可序列化");
+        assert_eq!(serialized["dependsOn"], serde_json::json!(["prepare"]));
+        assert!(serialized.get("depends_on").is_none());
+
+        let mut tasks = (0..10)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("step-{i}"),
+                    "title": format!("步骤 {i}"),
+                    "goal": "可验收目标"
+                })
+            })
+            .collect::<Vec<_>>();
+        tasks.insert(0, serde_json::json!({"title":"", "goal":"丢弃"}));
+        tasks.insert(1, serde_json::json!({"title":"丢弃", "goal":" "}));
+        let limited = parse_intent(
+            &serde_json::json!({"intent_type":"code","language":"cpp","tasks":tasks})
+                .to_string(),
+        )
+        .expect("非法任务不应拖垮整个意图解析");
+        assert_eq!(limited.tasks.len(), 8);
+        assert_eq!(limited.tasks[0].id, "step-0");
+        assert_eq!(limited.tasks[7].id, "step-7");
+
+        let single = parse_intent(
+            r#"{"intent_type":"code","language":"cpp","tasks":[{"title":"唯一步骤","goal":"普通单步"}]}"#,
+        )
+        .expect("单任务输入仍应解析意图");
+        assert!(single.tasks.is_empty(), "少于两个任务时按普通单步处理");
+    }
+
     /// 老 schema（只有 5 字段）仍可解析：新字段走默认值，不破坏旧副脑。
     #[test]
     fn parse_intent_keeps_legacy_schema_compatible() {
@@ -7916,6 +8054,7 @@ mod tests {
         assert_eq!(out.action, "create", "缺 action 时按 intent_type 推导");
         assert!(out.features.is_empty() && out.constraints.is_empty());
         assert!(out.goal.is_empty());
+        assert!(out.tasks.is_empty());
     }
 
     /// 本地兜底也补齐 goal/action，前端理解回显不再只靠网页通道。
@@ -7925,6 +8064,7 @@ mod tests {
         // 合流规则：写码类本地兜底不填动作，交前端 P0 正则判定
         assert_eq!(out.action, "");
         assert!(out.goal.contains("贪吃蛇"));
+        assert!(out.tasks.is_empty());
         let analyze = local_intent("帮我分析下这个项目代码");
         assert_eq!(analyze.action, "analyze");
     }
@@ -8335,6 +8475,19 @@ int add(int a, int b){ return a + b; }
         assert!(code.contains("filename=src/math_utils.h"), "code={code}");
         assert!(code.contains("filename=src/math_utils.cpp"), "code={code}");
         assert_eq!(code.matches("```cpp").count(), 3);
+    }
+
+    /// 未闭合围栏表示响应被截断：不得把 Markdown 与说明文字整体当成源码。
+    #[test]
+    fn extract_code_rejects_unclosed_fences() {
+        let cpp = "下面是代码：\n```cpp\n#include <iostream>\nint main(){return 0;}";
+        assert!(extract_cpp(cpp).is_none());
+
+        let python = "下面是代码：\n```python\nimport sys\ndef main():\n    print(sys.version)";
+        assert!(extract_dev_code(python, "python").is_none());
+
+        let html = "下面是页面：\n```html\n<!DOCTYPE html>\n<html><body>ok</body></html>";
+        assert!(extract_dev_code(html, "html").is_none());
     }
 
     /// 自愈解析：容忍代码块围栏和前后解释文字，只认 new_selector 字段。

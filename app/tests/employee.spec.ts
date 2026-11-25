@@ -10,6 +10,7 @@ import {
   highlightMentions,
   mentionToken,
   mergeExpertDocs,
+  planStructuredTaskAssignments,
   useEmployeeStore,
   type EmployeeMeta,
 } from "../src/stores/employee";
@@ -23,14 +24,16 @@ const AGENTS: EmployeeMeta[] = [
   { id: "healer_agent", name: "自举修复专家", kind: "agent", role: "自愈", sub: "内置 Agent" },
   { id: "memory_agent", name: "记忆管理 Agent", kind: "agent", role: "长期记忆", sub: "内置 Agent" },
   { id: "web_ai_manager_agent", name: "网页监工 Agent", kind: "agent", role: "网页完整性", sub: "内置 Agent" },
+  { id: "executor_agent", name: "项目经理", kind: "agent", role: "真实执行", aliases: ["执行"], permissions: { writeFiles: true } },
 ];
 const PLUGINS: EmployeeMeta[] = [
   { id: "provider-web-rpa", name: "网页白嫖通道", kind: "plugin", role: "RPA", sub: "provider" },
 ];
 
+const DISPATCH = vi.hoisted(() => vi.fn(async () => true));
 // mock 动态 import 的总控（runEmployeeCommand 未命中分支会回退 dispatch）
 vi.mock("../src/stores/orchestrator", () => ({
-  useOrchestratorStore: () => ({ dispatch: vi.fn(async () => true) }),
+  useOrchestratorStore: () => ({ dispatch: DISPATCH }),
 }));
 // mock invoke：employee store 仅用到 errMsg
 vi.mock("../src/api/invoke", () => ({
@@ -278,6 +281,50 @@ describe("highlightMentions（@ 高亮分段）", () => {
   });
 });
 
+describe("结构化任务员工分派", () => {
+  const employees: EmployeeMeta[] = [
+    { id: "reviewer_agent", name: "质检部长", kind: "agent", aliases: ["质检"], outputs: ["review_verdict", "root_cause"], permissions: { writeFiles: false } },
+    { id: "requirement_analyst", name: "需求分析师", kind: "agent", aliases: ["需求"], outputs: ["requirement_spec"], permissions: { writeFiles: false } },
+    { id: "executor_agent", name: "项目经理", kind: "agent", aliases: ["执行"], outputs: ["sources", "artifact"], permissions: { writeFiles: true, execute: true } },
+  ];
+  const tasks = [
+    { id: "analysis", title: "分析源码", goal: "形成有证据的审查结论", action: "analyze" },
+    { id: "report", title: "生成报告", goal: "写入分析报告", action: "report", dependsOn: ["analysis"], outputs: ["report.md"] },
+  ];
+
+  it("按能力与 I/O 自动选择只读质检和写盘执行，并授予最小工具集", () => {
+    const assignments = planStructuredTaskAssignments(tasks, "分析后生成报告", employees);
+    expect(assignments.analysis).toMatchObject({
+      owner: "reviewer_agent",
+      ownerLocked: false,
+      allowedTools: ["list_dir", "read_file", "grep", "finish"],
+    });
+    expect(assignments.report).toMatchObject({
+      owner: "executor_agent",
+      ownerLocked: false,
+      allowedTools: ["list_dir", "read_file", "grep", "write_text", "finish"],
+    });
+  });
+
+  it("显式 @执行 锁定全部步骤，不在步骤间改派", () => {
+    const assignments = planStructuredTaskAssignments(tasks, "@执行 分析后生成报告", employees);
+    expect(assignments.analysis).toMatchObject({ owner: "executor_agent", ownerLocked: true });
+    expect(assignments.report).toMatchObject({ owner: "executor_agent", ownerLocked: true });
+    expect(assignments.report.blockedReason).toBeUndefined();
+  });
+
+  it("显式 @质检 遇到写盘步骤时整张任务预先阻塞，绝不静默换成执行员工", () => {
+    const assignments = planStructuredTaskAssignments(tasks, "@质检 分析后生成报告", employees);
+    expect(assignments.analysis.owner).toBe("reviewer_agent");
+    expect(assignments.report.owner).toBe("reviewer_agent");
+    expect(assignments.analysis.ownerLocked).toBe(true);
+    expect(assignments.report.ownerLocked).toBe(true);
+    expect(assignments.analysis.allowedTools).toEqual([]);
+    expect(assignments.report.allowedTools).toEqual([]);
+    expect(assignments.report.blockedReason).toContain("不改派");
+  });
+});
+
 describe("useEmployeeStore.runEmployeeCommand（P2 路由入口）", () => {
   it("@ 未命中 → @not_found 友好提示 + 回退总控 dispatch + 返回 true", async () => {
     const store = useEmployeeStore();
@@ -298,5 +345,12 @@ describe("useEmployeeStore.runEmployeeCommand（P2 路由入口）", () => {
     store.loaded = true;
     const handled = await store.runEmployeeCommand("帮我做看板");
     expect(handled).toBe(false);
+  });
+
+  it("@执行 交回总控时保留负责人标签，供 TaskRun ownerLocked 直连", async () => {
+    const store = useEmployeeStore();
+    const executor = AGENTS.find((employee) => employee.id === "executor_agent")!;
+    await store.routeEmployee(executor, "分析项目并生成报告");
+    expect(DISPATCH).toHaveBeenCalledWith("@执行 分析项目并生成报告");
   });
 });

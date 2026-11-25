@@ -13,6 +13,8 @@ import { useChatStore } from "./chat";
 import { useLogStore } from "./log";
 import { usePluginStore } from "./pluginStore";
 import { ROLE_LABELS, ROLE_TAGS } from "../utils/skillMount";
+import type { IntentTaskDraft } from "../utils/intentUnderstanding";
+import type { TaskStepAssignment } from "./taskGraph";
 
 /** 员工类型：内置 Agent（agent_registry.json）/ 专家（Expert 中心）/ 插件（PluginAgent） */
 export type EmployeeKind = "agent" | "expert" | "plugin";
@@ -41,6 +43,13 @@ export interface EmployeeMeta {
   outputs?: string[];
   /** 专家绑定的技能集；Agent 对应 registry builtins */
   skills?: string[];
+  /** 注册表声明的执行边界；结构化分派据此禁止越权写盘 */
+  permissions?: {
+    writeFiles?: boolean;
+    execute?: boolean;
+    dispatch?: boolean;
+    kill?: boolean;
+  };
 }
 
 /** @ 解析结果（P0 §7.2） */
@@ -250,7 +259,7 @@ const ROLE_SYNONYMS: Record<string, string> = {
   记忆: "memory_agent",
 };
 
-export function resolveMention(token: string, employees: EmployeeMeta[]): EmployeeMeta | null {
+export function resolveMention(token: string, employees: readonly EmployeeMeta[]): EmployeeMeta | null {
   if (!token) return null;
   const t = token.trim().toLowerCase();
   const exact =
@@ -288,6 +297,87 @@ export function parseEmployeeMention(text: string, employees: EmployeeMeta[]): M
   const emp = resolveMention(m.token, employees);
   if (!emp) return { employeeId: null, rest: null };
   return { employeeId: emp.id, rest: m.rest };
+}
+
+export const STRUCTURED_ANALYSIS_TOOLS = ["list_dir", "read_file", "grep", "finish"] as const;
+export const STRUCTURED_OUTPUT_TOOLS = ["list_dir", "read_file", "grep", "write_text", "finish"] as const;
+
+function isAnalysisDraft(draft: IntentTaskDraft): boolean {
+  if (/^(analyze|analysis|research|investigate)$/i.test(draft.action?.trim() ?? "")) return true;
+  return !(draft.outputs?.length) && /分析|调研|研究|审查/.test(`${draft.title}\n${draft.goal}`);
+}
+
+function preferredAnalysisOwner(draft: IntentTaskDraft): string {
+  const text = `${draft.action ?? ""}\n${draft.title}\n${draft.goal}`;
+  if (/需求|澄清|requirement/i.test(text)) return "requirement_analyst";
+  if (/意图|语义|intent/i.test(text)) return "intent_understanding_agent";
+  return "reviewer_agent";
+}
+
+/** 能力 + 输出契约 + 工具权限三重校验；显式负责人不满足时绝不改派。 */
+function supportsStructuredDraft(emp: EmployeeMeta, draft: IntentTaskDraft, analysis: boolean): boolean {
+  if (emp.kind !== "agent") return false;
+  if (emp.id === "executor_agent") return emp.permissions?.writeFiles === true;
+  if (!analysis || emp.id !== preferredAnalysisOwner(draft)) return false;
+  const requiredOutputs: Record<string, string[]> = {
+    reviewer_agent: ["review_verdict", "root_cause"],
+    requirement_analyst: ["requirement_spec"],
+    intent_understanding_agent: ["intent_ir"],
+  };
+  return (requiredOutputs[emp.id] ?? []).some((output) => emp.outputs?.includes(output));
+}
+
+/**
+ * 把真实意图草稿分派给员工。自动分派可在同能力候选人中选择；显式 @员工 锁定全部步骤，
+ * 任一步越权都会在执行前阻塞整张运行，避免先做一半再换人。
+ */
+export function planStructuredTaskAssignments(
+  tasks: readonly IntentTaskDraft[],
+  sourceText: string,
+  employees: readonly EmployeeMeta[],
+): Record<string, TaskStepAssignment> {
+  const mention = matchMention(sourceText);
+  const explicit = mention.token ? resolveMention(mention.token, employees) : null;
+  const assignments: Record<string, TaskStepAssignment> = {};
+
+  if (mention.token) {
+    const unsupported = tasks.find((draft) => {
+      const analysis = isAnalysisDraft(draft);
+      return !explicit || !supportsStructuredDraft(explicit, draft, analysis);
+    });
+    const error = !explicit
+      ? `显式指定员工 @${mention.token} 不存在或当前不可用，已停止且不改派`
+      : unsupported
+        ? `员工「${explicit.name}」不具备步骤 ${unsupported.id || unsupported.title} 所需的能力、I/O 契约或工具权限，已停止且不改派`
+        : undefined;
+    for (const [index, draft] of tasks.entries()) {
+      const analysis = isAnalysisDraft(draft);
+      assignments[draft.id?.trim() || `step-${index + 1}`] = {
+        owner: explicit?.id ?? mention.token,
+        ownerLocked: true,
+        allowedTools: error ? [] : [...(analysis ? STRUCTURED_ANALYSIS_TOOLS : STRUCTURED_OUTPUT_TOOLS)],
+        blockedReason: error,
+      };
+    }
+    return assignments;
+  }
+
+  for (const [index, draft] of tasks.entries()) {
+    const analysis = isAnalysisDraft(draft);
+    const preferred = analysis ? preferredAnalysisOwner(draft) : "executor_agent";
+    const candidates = analysis ? [preferred, "executor_agent"] : ["executor_agent"];
+    const owner = candidates
+      .map((id) => employees.find((emp) => emp.id === id))
+      .find((emp): emp is EmployeeMeta => Boolean(emp && supportsStructuredDraft(emp, draft, analysis)));
+    const id = draft.id?.trim() || `step-${index + 1}`;
+    assignments[id] = {
+      owner: owner?.id ?? preferred,
+      ownerLocked: false,
+      allowedTools: owner ? [...(analysis ? STRUCTURED_ANALYSIS_TOOLS : STRUCTURED_OUTPUT_TOOLS)] : [],
+      blockedReason: owner ? undefined : `步骤 ${id} 没有满足能力、I/O 与工具权限的可用员工`,
+    };
+  }
+  return assignments;
 }
 
 /** 当前正在输入的 @ 前缀（@ 后的子串）；非 @ 输入 / 前缀含空格 → null */
@@ -689,6 +779,7 @@ export const useEmployeeStore = defineStore("employee", {
             inputs: a?.inputs ?? [],
             outputs: a?.outputs ?? [],
             skills: a?.builtins ?? [],
+            permissions: { ...(a?.permissions ?? {}) },
           }));
         }
       } catch {
@@ -771,7 +862,8 @@ export const useEmployeeStore = defineStore("employee", {
             }
           }
           const { useOrchestratorStore } = await import("./orchestrator");
-          const ok = await useOrchestratorStore().dispatch(target);
+          // 保留显式负责人；结构化 TaskRun 据此 ownerLocked，不能剥掉 @ 后静默改派。
+          const ok = await useOrchestratorStore().dispatch(`@${alias} ${target}`);
           return ok
             ? `【@${alias}】已派发执行：${target}`
             : `【@${alias}】派发未成功，已降级总控调度`;
