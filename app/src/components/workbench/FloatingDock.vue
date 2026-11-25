@@ -22,7 +22,6 @@ import { useDevmodeStore } from "../../stores/devmode";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
-import { useThemeStore } from "../../stores/theme";
 import { useTaskStore } from "../../stores/taskStore";
 import { usePluginStore } from "../../stores/pluginStore";
 import FeatureGuide from "../common/FeatureGuide.vue";
@@ -38,7 +37,6 @@ const layout = useLayoutStore();
 const log = useLogStore();
 const mode = useSessionModeStore();
 const toast = useToastStore();
-const theme = useThemeStore();
 const discover = useDiscoverStore();
 const macros = useMacrosStore();
 const skills = useSkillsStore();
@@ -181,13 +179,6 @@ function openUsage() {
   usageOpen.value = true;
 }
 
-// —— 主题切换：由「更多」菜单触发（左下角按钮已移除） ——
-function toggleTheme() {
-  moreOpen.value = false;
-  theme.toggle();
-  toast.push(theme.isDark ? "已切换到深色主题" : "已切换到浅色主题");
-}
-
 // —— 自动编译（托管）——
 function toggleAuto() {
   if (agent.auto) {
@@ -220,16 +211,6 @@ async function stopRun() {
     log.push("SYS", `🛑 已停止托管，但底层进程清理失败：${errMsg(e)}`, "err");
     toast.push("已停止托管（底层进程未能确认清理，见执行日志）", 5000);
   }
-}
-
-// —— 底部默认只留网页：指令控制台与日志/轨迹面板都从「更多」菜单手动打开 ——
-function toggleConsoleEntry() {
-  moreOpen.value = false;
-  layout.toggleConsole();
-}
-function toggleBrainEntry() {
-  moreOpen.value = false;
-  layout.toggleBrainPanelVisible();
 }
 
 // —— 截屏 / 选图：直接上传到网页附件区并自动发送 ——
@@ -727,16 +708,6 @@ onUnmounted(() => {
         <button class="dk-pop-item" @click="openCraft">📐 像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload">🔄 刷新网页</button>
         <div class="dk-pop-sep"></div>
-        <div class="dk-pop-head">界面</div>
-        <button class="dk-pop-item" @click="toggleConsoleEntry">
-          {{ layout.consoleOpen ? "⌨ 收起指令控制台" : "⌨ 打开指令控制台" }}
-        </button>
-        <button class="dk-pop-item" @click="toggleBrainEntry">
-          {{ layout.brainPanelMode > 0 ? "🧠 收起任务日志与轨迹" : "🧠 展开任务日志与轨迹" }}
-        </button>
-        <button class="dk-pop-item" @click="toggleTheme">
-          {{ theme.isDark ? "🌙 切换到浅色主题" : "☀️ 切换到深色主题" }}
-        </button>
         <button class="dk-pop-item" @click="openGuide">🎓 软件功能引导</button>
       </div>
     </div>
