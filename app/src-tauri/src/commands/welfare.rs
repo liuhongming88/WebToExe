@@ -671,6 +671,19 @@ pub fn extract_deadline(text: &str) -> Option<String> {
 // 网络探测
 // ---------------------------------------------------------------------------
 
+/// 按 UTF-8 字符边界截断（`String::truncate` 切在中文/emoji 中间会 panic：
+/// `assertion failed: self.is_char_boundary(new_len)`）。
+fn truncate_utf8(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
 fn http_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         // 本机常年挂着系统代理，直连国内站点更稳（与 fetch_raw_text 一致）
@@ -728,9 +741,7 @@ async fn probe_one(client: &reqwest::Client, c: &WelfareCampaign) -> ProbeResult
     }
 
     let mut body = resp.text().await.unwrap_or_default();
-    if body.len() > MAX_BODY {
-        body.truncate(MAX_BODY);
-    }
+    truncate_utf8(&mut body, MAX_BODY);
     out.latency_ms = started.elapsed().as_millis() as u64;
     out.title = extract_title(&body);
 
@@ -1278,9 +1289,7 @@ async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarIt
     let body = resp.text().await.unwrap_or_default();
     out.latency_ms = started.elapsed().as_millis() as u64;
     let mut text = html_to_text(&body);
-    if text.len() > RADAR_MAX_BODY {
-        text.truncate(RADAR_MAX_BODY);
-    }
+    truncate_utf8(&mut text, RADAR_MAX_BODY);
     out.body_chars = text.chars().count();
     if text.trim().is_empty() {
         out.error = Some("未从页面提取到可读文本".into());
@@ -1316,9 +1325,7 @@ async fn scan_one_source(id: &str, url: &str) -> (RadarSourceResult, Vec<RadarIt
         }
     };
     let mut page_text = page_text;
-    if page_text.len() > RADAR_MAX_BODY {
-        page_text.truncate(RADAR_MAX_BODY);
-    }
+    truncate_utf8(&mut page_text, RADAR_MAX_BODY);
     match llm_extract_items(&page_text).await {
         Ok((mut items, filtered)) => {
             for it in items.iter_mut() {
@@ -2073,9 +2080,7 @@ mod tests {
             };
             let body = resp.text().await.unwrap_or_default();
             let mut text = html_to_text(&body);
-            if text.len() > RADAR_MAX_BODY {
-                text.truncate(RADAR_MAX_BODY);
-            }
+            truncate_utf8(&mut text, RADAR_MAX_BODY);
             println!("{id:12} 抓取 {} 字符", text.chars().count());
             // 喂 LLM
             match llm_extract_items_on(&text, port, token.clone()).await {

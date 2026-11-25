@@ -1020,6 +1020,31 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- P1-1 熔断自愈出口：budget / no_progress 熔断后先停在这里让用户选续跑方式，
+         不再默默回退重跑（那只会把同一份上下文再烧一遍）。 -->
+    <div v-if="dev.circuitBreaker" class="breaker-bar" role="alert">
+      <span class="bz-ico">🧯</span>
+      <div class="bz-main">
+        <div class="bz-title">{{ dev.circuitBreaker.title }}</div>
+        <div class="bz-detail" :title="dev.circuitBreaker.cause || dev.circuitBreaker.detail">
+          {{ dev.circuitBreaker.detail }}
+          <span v-if="dev.circuitBreaker.cause" class="bz-cause">· {{ dev.circuitBreaker.cause.slice(0, 80) }}</span>
+        </div>
+      </div>
+      <div class="bz-acts">
+        <button class="bz-btn" title="只先完成最小可运行闭环，做完再逐步加功能" @click.stop="dev.retryNarrowed()">
+          缩小范围重试
+        </button>
+        <button class="bz-btn" title="免费池 ⇄ 你的 API 互换一条推理通道后再跑" @click.stop="dev.retryWithAnotherChannel()">
+          换模型/通道
+        </button>
+        <button class="bz-btn" title="保留已落盘成果，从最近检查点继续" @click.stop="dev.retryFromCheckpoint()">
+          检查点续跑
+        </button>
+        <button class="bz-x" title="关闭出口条（自己改输入）" @click.stop="dev.dismissCircuitBreaker()">×</button>
+      </div>
+    </div>
+
     <!-- 输出区：流式内容按 Markdown 渲染（代码块走 highlight.js 高亮），状态行保持终端小字。
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
@@ -1355,6 +1380,33 @@ onUnmounted(() => {
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 55%, transparent), transparent);
   pointer-events: none;
 }
+/* P1-1 熔断自愈出口条：黄色警示 + 三个可选续跑动作 */
+.breaker-bar {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 12px; flex-shrink: 0;
+  background: rgba(250, 204, 21, 0.1);
+  border-bottom: 1px solid rgba(250, 204, 21, 0.35);
+  color: #fbbf24; font-size: 12px; line-height: 1.5;
+}
+.bz-ico { flex-shrink: 0; font-size: 14px; }
+.bz-main { flex: 1; min-width: 0; }
+.bz-title { font-weight: 700; }
+.bz-detail { opacity: 0.85; word-break: break-word; }
+.bz-cause { opacity: 0.6; }
+.bz-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.bz-btn {
+  all: unset; cursor: pointer; padding: 3px 9px; border-radius: 6px;
+  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  color: #1a1a1a; background: #fbbf24;
+}
+.bz-btn:hover { filter: brightness(1.08); }
+.bz-btn:active { transform: translateY(1px); }
+.bz-x {
+  all: unset; cursor: pointer; width: 20px; height: 20px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 5px; opacity: 0.7; font-size: 15px;
+}
+.bz-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
 /* macOS 风格三色小圆点 */
 .traffic { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .tl-btn {

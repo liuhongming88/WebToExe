@@ -134,6 +134,158 @@ function stopRequested(opts: {
   return !!opts.shouldStop?.() || !!opts.isAborted?.();
 }
 
+/**
+ * 无进展熔断阈值（P0）：
+ * - NO_PROGRESS_REPEAT_LIMIT：连续 N 轮「工具签名 + 结构化结果」完全一致 → 原地打转；
+ * - READ_ONLY_IDLE_LIMIT：连续 N 轮只调只读工具、全程没有任何写盘/编译 → 无限探索。
+ * 三值都取小值——有进展的任务每轮签名都会变（写码 → 编译 → 修复），不会被误杀。
+ */
+const NO_PROGRESS_REPEAT_LIMIT = 3;
+const READ_ONLY_IDLE_LIMIT = 5;
+/** 控制类工具不参与「无进展」计数：finish / ask_user / load_tool 的重复是流程推进，不是打转 */
+const CONTROL_TOOLS = new Set(["finish", "ask_user", "load_tool"]);
+/** 只读工具：不写盘、不编译、不改变工程状态 */
+const READ_ONLY_TOOLS = new Set([
+  "list_dir",
+  "read_file",
+  "grep",
+  "syntax_check",
+  "read_self_source",
+  "read_skill",
+  "analyze_ui_style",
+  "everything_search",
+  "check_env",
+  "desktop_snapshot",
+  "desktop_find",
+  "desktop_look",
+]);
+
+/** 单条消息的字符体量（内容 + 工具调用参数 + 固定开销），中文约 2 字/token */
+function messageChars(m: ModelMessage): number {
+  let n = (m.content?.length ?? 0) + 32;
+  if (m.tool_calls) {
+    for (const c of m.tool_calls) {
+      n += (c.function?.name?.length ?? 0) + (c.function?.arguments?.length ?? 0) + 16;
+    }
+  }
+  return n;
+}
+
+/** 估算当前上下文体量（字符）：整表扫一遍，只在开局 / 消息表缩减时使用 */
+function estimateContextChars(messages: ModelMessage[]): number {
+  let n = 0;
+  for (const m of messages) n += messageChars(m);
+  return n;
+}
+
+/**
+ * 轻量结构化指纹（P1-4）：替代 no_progress 判据里的 `JSON.stringify`。
+ * 工具结果可能包含整份源码（几十万字符），每轮全量 stringify 既慢又吃内存；
+ * 这里只做「长度 + FNV-1a 哈希 + 白名单字段」，深度封顶 3 层、数组取前 20 条，
+ * 足以判断「两轮结果是否完全一致」，且开销与内容体量脱钩。
+ */
+export function lightStableSignature(value: unknown): string {
+  let h = 0x811c9dc5;
+  let n = 0;
+  const feed = (s: string): void => {
+    n += s.length;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+  };
+  const walk = (v: unknown, depth: number): void => {
+    if (v === null || v === undefined) {
+      feed(String(v));
+      return;
+    }
+    if (typeof v === "string") {
+      // 长文本只取首尾：中间内容变化不影响「是否同一份结果」的判定
+      feed(v.length > 4000 ? `${v.length}:${v.slice(0, 2000)}…${v.slice(-200)}` : v);
+      return;
+    }
+    if (typeof v === "number" || typeof v === "boolean") {
+      feed(String(v));
+      return;
+    }
+    if (Array.isArray(v)) {
+      feed(`[${v.length}]`);
+      if (depth < 3) v.slice(0, 20).forEach((x) => walk(x, depth + 1));
+      return;
+    }
+    if (typeof v === "object") {
+      if (depth >= 3) {
+        feed("obj");
+        return;
+      }
+      const keys = Object.keys(v as Record<string, unknown>).sort().slice(0, 30);
+      feed(`{${keys.join(",")}}`);
+      for (const k of keys) walk((v as Record<string, unknown>)[k], depth + 1);
+      return;
+    }
+    feed(String(v));
+  };
+  walk(value, 0);
+  return `${n}:${h.toString(36)}`;
+}
+
+/** 熔断自愈：可熔断的停止原因 */
+export type CircuitBreakerStop = "budget" | "no_progress";
+
+export interface CircuitBreakerAction {
+  id: "narrow" | "switch-model" | "resume-checkpoint";
+  label: string;
+  hint: string;
+}
+
+export interface CircuitBreakerAdvice {
+  reason: CircuitBreakerStop;
+  title: string;
+  /** 可见的中止原因（脱敏后展示给用户） */
+  detail: string;
+  /** 后端给出的原始原因摘要（最长 240 字） */
+  cause: string;
+  actions: CircuitBreakerAction[];
+}
+
+/**
+ * 熔断出口（P1-1）：budget / no_progress 停止后，不再让上层「默默重跑」，
+ * 而是给出三种人类可选的续跑方式。纯函数，便于单测与 UI 复用。
+ * 其他 stopReason（canceled / tool_error / max_turns…）返回 null，走原有分支。
+ */
+export function circuitBreakerAdvice(
+  stopReason: string,
+  content = "",
+): CircuitBreakerAdvice | null {
+  if (stopReason !== "budget" && stopReason !== "no_progress") return null;
+  const budget = stopReason === "budget";
+  return {
+    reason: stopReason,
+    title: budget ? "上下文预算耗尽，已熔断" : "检测到原地打转，已熔断",
+    detail: budget
+      ? "本轮累计上下文超过预算上限，继续跑只会重复烧 token。请选择一种续跑方式。"
+      : "连续多轮重复同一批工具调用（或只读空转），继续跑不会有新进展。请选择一种续跑方式。",
+    cause: String(content ?? "").trim().slice(0, 240),
+    actions: [
+      {
+        id: "narrow",
+        label: "缩小范围重试",
+        hint: "只先完成最小可运行闭环，做完再逐步加功能",
+      },
+      {
+        id: "switch-model",
+        label: "换模型/通道重试",
+        hint: "切到免费池或你的私有 API，换一条推理通道",
+      },
+      {
+        id: "resume-checkpoint",
+        label: "从检查点续跑",
+        hint: "保留已落盘成果，从上次检查点继续，不重头再来",
+      },
+    ],
+  };
+}
+
 export type ModelChatFn = (
   messages: unknown[],
   tools: unknown[],
@@ -150,6 +302,13 @@ export interface ModelToolLoopOptions extends ToolContext {
   maxTokens?: number;
   /** 单条工具结果回灌上限（字符，默认 6000） */
   maxToolChars?: number;
+  /**
+   * 上下文预算（字符估算，默认 120000 ≈ 60k token）：
+   * 每轮开头按 messages 累计字符估算上下文体量，超限即以 stopReason="budget" 熔断。
+   * 轮数上限只防「轮数」，防不住每轮回灌大量工具结果把上下文撑爆后继续空转；
+   * 这是「无界思考烧 token」的硬闸（实测一句元问题被工具化思考 18 轮）。
+   */
+  maxContextChars?: number;
   /** 可注入的模型通道（单测用；默认 api.chatWithTools） */
   chat?: ModelChatFn;
   /** 模块三 · 初始计划；缺省时从空计划起步 */
@@ -280,7 +439,11 @@ export type ModelLoopStopReason =
   /** 用户取消：每轮开头检查 shouldStop，命中后干净退出（不硬杀进行中的编译） */
   | "canceled"
   /** 计划状态机：某步骤失败且 @Healer 修复仍失败 → failed 中断 */
-  | "plan_failed";
+  | "plan_failed"
+  /** 上下文预算耗尽：累计上下文超过 maxContextChars，主动熔断，避免无界思考烧 token */
+  | "budget"
+  /** 无进展：连续多轮「调用签名 + 结果」完全一致，或连续多轮只读空转，判定模型在原地打转 */
+  | "no_progress";
 
 export interface ModelToolLoopResult {
   ok: boolean;
@@ -491,7 +654,9 @@ function recordLoopMemory(opts: ModelToolLoopOptions, result: ModelToolLoopResul
       result.stopReason === "tool_error" ||
       result.stopReason === "needs_user" ||
       result.stopReason === "chat_failed" ||
-      result.stopReason === "max_turns"
+      result.stopReason === "max_turns" ||
+      result.stopReason === "budget" ||
+      result.stopReason === "no_progress"
     ) {
       const reason = lastFailedError(result.steps) ?? result.content;
       store.appendEvent("issue", `任务失败：${task}｜原因：${oneLine(String(reason), 160)}`, {
@@ -520,6 +685,7 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   // 默认 12 给 write→compile→fix→compile→finish 类流程足够余量，避免在收敛前被掐断。
   const maxTurns = Math.max(1, Math.min(20, opts.maxTurns ?? 12));
   const maxToolChars = Math.max(500, Math.min(20000, opts.maxToolChars ?? 6000));
+  const maxContextChars = Math.max(20_000, opts.maxContextChars ?? 120_000);
   const systemText = opts.disablePlanProtocol
     ? opts.system
     : `${opts.system.trim()}\n\n${PLAN_PROTOCOL_PROMPT}`.trim();
@@ -653,6 +819,10 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   let planGapLogged = false;
   /** 需求完成级 · finish 前验收逐条确认的推进次数（最多 2 次，防死循环） */
   let acceptNudges = 0;
+  /** P0 无进展熔断：上一轮「业务工具签名 + 结果」指纹 / 连续重复次数 / 连续只读轮数 */
+  let lastTurnSig = "";
+  let noProgressStreak = 0;
+  let readOnlyTurns = 0;
   /** 统一出口：记录 trace 后再返回 */
   const done = (r: Omit<ModelToolLoopResult, "plan" | "planHistory">): ModelToolLoopResult => {
     const full: ModelToolLoopResult = { ...r, plan: tracker.current, planHistory: tracker.history };
@@ -669,6 +839,13 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
     return full;
   };
 
+  /**
+   * P1-4 增量上下文估算：开局整表算一次，之后每轮只累加「新增消息」，
+   * 把每轮 O(全部消息) 的扫描降为 O(本轮新增)；仅在消息表缩短时整表重算。
+   */
+  let contextMeasured = messages.length;
+  let contextChars = estimateContextChars(messages);
+
   for (let turn = 1; turn <= maxTurns; turn++) {
     turnToolOk = false; // 每轮开头重置，避免 reflection 的 continue 跳过轮末重置
     turnOkTools = [];
@@ -679,6 +856,37 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
         ok: false,
         stopReason: "canceled",
         content: "任务已被用户取消",
+        model,
+        steps,
+        messages,
+      });
+    }
+    // P0 上下文预算闸：轮数上限之外的第二道硬闸。每轮开头按累计字符估算上下文，
+    // 超过预算立刻熔断——防止模型在元问题/模糊需求上「每轮读一点、想一点」无限空转。
+    if (messages.length < contextMeasured) {
+      // 消息表被裁剪（理论上不会，但兜底）：整表重算，避免游标越界后低估
+      contextMeasured = messages.length;
+      contextChars = estimateContextChars(messages);
+    } else if (messages.length > contextMeasured) {
+      for (let i = contextMeasured; i < messages.length; i++) contextChars += messageChars(messages[i]);
+      contextMeasured = messages.length;
+    }
+    if (contextChars > maxContextChars) {
+      try {
+        useLogStore().push(
+          "ORCHESTRATOR",
+          `🧯 上下文预算耗尽（≈${contextChars} 字符 / 上限 ${maxContextChars}），已自动熔断，避免无界思考继续烧 token`,
+          "warn",
+        );
+      } catch {
+        /* 单测 / 非 Pinia 环境忽略 */
+      }
+      return done({
+        ok: false,
+        stopReason: "budget",
+        content:
+          `已达到上下文预算上限（累计约 ${contextChars} 字符，上限 ${maxContextChars}），` +
+          "为避免无界思考持续消耗 token，本轮已自动熔断。请缩小需求范围或分步提出。",
         model,
         steps,
         messages,
@@ -1387,6 +1595,82 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
           }
         }
       }
+    }
+    // P0 无进展熔断：轮数没到、也没连续失败，但模型在「原地打转」时也必须停。
+    // 两类判据：
+    //   ① 连续 NO_PROGRESS_REPEAT_LIMIT 轮「业务工具签名 + 结构化结果」完全一致 → 空转；
+    //   ② 连续 READ_ONLY_IDLE_LIMIT 轮只调只读工具、全程零写盘/零编译 → 无限探索。
+    // 有失败时不计（失败由 failures>=4 → tool_error 专门收口），控制类工具不计。
+    if (!turnFailed) {
+      const business = calls.filter((c) => !CONTROL_TOOLS.has(c.name));
+      if (business.length) {
+        const callSig = business.map((c) => `${c.name}:${c.arguments ?? ""}`).join("|");
+        const resultSig = steps
+          .filter((s) => s.turn === turn && !CONTROL_TOOLS.has(s.call.name))
+          .map(
+            (s) =>
+              `${s.call.name}:${s.result.ok ? 1 : 0}:${lightStableSignature(s.result.data ?? s.result.error ?? {})}`,
+          )
+          .join("|");
+        const turnSig = `${callSig}##${resultSig}`;
+        if (turnSig === lastTurnSig) noProgressStreak++;
+        else {
+          lastTurnSig = turnSig;
+          noProgressStreak = 1;
+        }
+        if (noProgressStreak >= NO_PROGRESS_REPEAT_LIMIT) {
+          try {
+            useLogStore().push(
+              "ORCHESTRATOR",
+              `🧯 连续 ${noProgressStreak} 轮重复同一批工具调用且结果完全一致，已判定原地打转并熔断`,
+              "warn",
+            );
+          } catch {
+            /* 单测 / 非 Pinia 环境忽略 */
+          }
+          return done({
+            ok: false,
+            stopReason: "no_progress",
+            content:
+              `检测到连续 ${noProgressStreak} 轮重复执行同一批工具调用且结果完全一致（无任何进展），` +
+              `已自动熔断，避免继续空转消耗 token。重复内容：${callSig.slice(0, 200)}`,
+            model,
+            steps,
+            messages,
+          });
+        }
+        const allReadOnly = business.every((c) => READ_ONLY_TOOLS.has(c.name));
+        if (allReadOnly && !wroteSource && !compiled) {
+          readOnlyTurns++;
+          if (readOnlyTurns >= READ_ONLY_IDLE_LIMIT) {
+            try {
+              useLogStore().push(
+                "ORCHESTRATOR",
+                `🧯 连续 ${readOnlyTurns} 轮只读查看、零写盘零编译，已判定无限探索并熔断`,
+                "warn",
+              );
+            } catch {
+              /* 单测 / 非 Pinia 环境忽略 */
+            }
+            return done({
+              ok: false,
+              stopReason: "no_progress",
+              content:
+                `已连续 ${readOnlyTurns} 轮只做只读查看（${business.map((c) => c.name).join("、")}），` +
+                "全程没有写入或编译任何文件，判定为原地打转，已自动熔断。请直接给出结论，或先落盘源码再继续。",
+              model,
+              steps,
+              messages,
+            });
+          }
+        } else {
+          readOnlyTurns = 0;
+        }
+      }
+    } else {
+      lastTurnSig = "";
+      noProgressStreak = 0;
+      readOnlyTurns = 0;
     }
     turnToolOk = false;
   }

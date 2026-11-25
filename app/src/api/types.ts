@@ -374,6 +374,24 @@ export interface CruiseStatusDto {
   events: CruiseEventDto[];
 }
 
+/** V9.0 巡航发现池 · 免 Token API 端点（爬取结果明细） */
+export interface CruiseEndpointDto {
+  id: string;
+  name: string;
+  /** 完整 chat/completions 地址 */
+  endpoint: string;
+  /** /v1/models 探活地址 */
+  modelsUrl: string;
+  source: string;
+  /** 是否带 Key（Key 只以 DPAPI 密文保存在保险箱，前端只知有/无） */
+  hasKey: boolean;
+  foundAt: string;
+  /** true = 探活通过并已自动并入模型池 */
+  verified: boolean;
+  /** 来源仓库（展示用） */
+  repo: string;
+}
+
 /** prompts.chat 提示词单条命中（V8.0 生态王牌） */
 export interface PromptHit {
   id: string;
@@ -638,6 +656,14 @@ export interface IntentResult {
   domain: "game" | "tool" | "data" | "network" | "vision" | "audio" | "";
   /** 置信度 0-100：<70 触发需求澄清弹窗（Grill-Me），不直接发主脑 */
   confidence: number;
+  /** 意图 Agent 补充：一句话目标（仅网页 AI / Agent 通道返回） */
+  goal?: string;
+  /** 意图 Agent 补充：用户明说的功能点 */
+  features?: string[];
+  /** 意图 Agent 补充：用户明说的约束（离线 / 单文件 / 深色…） */
+  constraints?: string[];
+  /** 意图 Agent 补充：仍缺失的槽位（content / deliverable / target / features） */
+  missing_slots?: string[];
   note?: string;
 }
 

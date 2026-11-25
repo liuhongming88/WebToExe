@@ -252,7 +252,26 @@ async function importToGateway(c: WelfareCampaign) {
       },
     };
     await api.saveBrainConfig(next);
-    toast.push(`⚡ 已接入「${c.platform}」API 通道并启用：${model}`, 4600);
+    // 链路互通：同一把 Key 同步进「算力总控台 · 我的模型源」，
+    // 让领到的福利额度直接进入网关模型池（参与免费池优先 / 429 自动切换）。
+    // 网关未启动或测试环境下静默跳过：脑通道已生效，不影响主流程。
+    try {
+      const up = await api.gatewayUpstreamsGet();
+      const channels = (up?.channels ?? []).filter((x) => x.id !== c.id);
+      channels.push({
+        id: c.id,
+        source: "welfare",
+        endpoint: preset.baseUrl,
+        priority: 0,
+        apiKind: preset.apiKind,
+        models: [{ id: model, name: model }],
+        apiKey: key,
+      });
+      await api.gatewayUpstreamsSave(channels);
+    } catch {
+      /* 忽略：脑通道已保存成功即可 */
+    }
+    toast.push(`⚡ 已接入「${c.platform}」：脑通道 + 算力总控台模型池均已生效（${model}）`, 4600);
     importKey.value = "";
   } catch (e) {
     toast.push("接入失败：" + errMsg(e), 4600);

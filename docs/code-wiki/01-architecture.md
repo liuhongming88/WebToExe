@@ -58,7 +58,7 @@ Cargo 关键依赖说明见 `app/src-tauri/Cargo.toml:23-91`：
            │  api.*()（app/src/api/invoke.ts）
 IPC 层    Tauri invoke + listen（事件名见 03-backend.md）
            │  #[tauri::command]
-命令层    app/src-tauri/src/commands/*（285 个 handler / 49 个模块）
+命令层    app/src-tauri/src/commands/*（283 个 handler / 52 个模块）
            │
 领域层    brain（模型） / builder（构建） / gateway（网关）
           gateway::cruise（V9.0 免费算力巡航）
@@ -173,14 +173,14 @@ WebToExe 工业级多智能体工作台/
 │  │  ├─ components/            布局 / 工作台 / 代码 / 技能 / 生态组件
 │  │  ├─ utils/                 意图契约 / 接缝门禁 / 独立验证等纯函数
 │  │  └─ data/                  内置技能排名等静态数据
-│  ├─ tests/                    172 个 Vitest 测试文件
+│  ├─ tests/                    186 个 Vitest 测试文件
 │  └─ src-tauri/
 │     ├─ src/
 │     │  ├─ lib.rs              模块声明 / AppState / 命令注册 / 启动
 │     │  ├─ brain.rs            模型调用（chat / stream / tool_calls）
 │     │  ├─ orchestrator.rs     主脑协议循环（纯核心，可测）
 │     │  ├─ builder/            cpp17 / python / web_exe / apk / dep_fetch
-│     │  ├─ commands/           285 个 IPC handler（49 个子模块）
+│     │  ├─ commands/           283 个 IPC handler（52 个子模块）
 │     │  ├─ gateway/            内嵌 axum 网关 + WS + 调度 + cruise 巡航引擎
 │     │  ├─ security/           项目根校验 + 审批门
 │     │  ├─ skills.rs           内置技能 + 外部技能安装
@@ -202,7 +202,7 @@ WebToExe 工业级多智能体工作台/
 
 | 取舍 | 现状 | 影响 |
 |---|---|---|
-| 一条命令一个文件 vs 合并 | 命令按领域拆成 49 个模块，`project.rs` 5232 行、`plugins.rs` 4637 行、`brain.rs` 7192 行偏大 | 可维护性下降，后续应按子域再拆 |
+| 一条命令一个文件 vs 合并 | 命令按领域拆成 52 个模块，`project.rs` 233KB、`plugins.rs` 210KB、`brain.rs` 378KB 偏大 | 可维护性下降，后续应按子域再拆 |
 | 前端意图 vs 后端意图 | 主入口统一在 `requirement.analyzeIntent`，后端 `brain::route_intent` 仅辅助 | 避免多套规则打架，但前后端仍有两套提示词需同步 |
 | 网页 RPA vs API | 专业模式白嫖网页，开发者模式走网关 | 网页侧不稳定因素多（限流/验证码/截断），需要多重兜底 |
 | 演示态 vs 真实链路 | 多端协同已有主脑桥，但桥内实现仍是兜底编译 | 功能“接通”但未真正执行用户 prompt，见 07 审计 |

@@ -22,7 +22,13 @@ import { useSessionModeStore } from "./sessionMode";
 import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { useUsageStore } from "./usage";
 import { useSecurityStore } from "./security";
-import { DESKTOP_LOOP_PROMPT, runModelToolLoop, runOrchestratedLoop } from "./toolLoop";
+import {
+  DESKTOP_LOOP_PROMPT,
+  circuitBreakerAdvice,
+  runModelToolLoop,
+  runOrchestratedLoop,
+  type CircuitBreakerAdvice,
+} from "./toolLoop";
 // A 级命门写入守卫：任务开局清零「本轮已读」记账
 import {
   resetWriteGuard,
@@ -40,7 +46,8 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { l6FrontMaxTurns } from "../utils/l6Limits";
+import { l6FrontMaxTurns, l6MaxContextChars, refreshContextBudgetFromQuota } from "../utils/l6Limits";
+import { buildIncrementalEditBlock, needsContext } from "../utils/intentUnderstanding";
 import { loadSkillMount, loadUiMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 // 编译失败先分诊（只定类 + 只准改什么），再交给能力缺口模块给安装路径：
 // 两模块职责不重叠——分诊管「这轮怎么改代码」，缺口管「缺的东西去哪装」。
@@ -314,6 +321,13 @@ export const useDevmodeStore = defineStore("devmode", {
     askUserOptions: [] as string[],
     /** 作答回调：DevTerminal 面板提交/取消时 resolve */
     askUserResolve: null as ((answer: string | null) => void) | null,
+    /**
+     * P1-1 熔断自愈出口：budget / no_progress 熔断后给出三种续跑方式，
+     * null = 当前没有待处理的熔断（终端据此决定是否渲染出口条）。
+     */
+    circuitBreaker: null as CircuitBreakerAdvice | null,
+    /** 熔断 / 续跑重放用的需求原文（进入主生成路径时写入） */
+    lastRequirement: "",
     /** 队列排空中（防重入：任务结束会触发 drainQueue） */
     draining: false,
     /** DevLine 稳定自增 id；配合 v-for :key="l.id" 避免 splice 后整列表 patch */
@@ -863,6 +877,70 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch (e) {
         return { ok: false, name: "", error: `切换 API 通道失败：${errMsg(e)}` };
       }
+    },
+    /** P1-1 关闭熔断出口条（用户自己去改输入） */
+    dismissCircuitBreaker() {
+      this.circuitBreaker = null;
+    },
+    /** P1-1 出口 ①：缩小范围重试——只先完成最小可运行闭环，避免再次撑爆预算 */
+    async retryNarrowed(): Promise<boolean> {
+      const base = this.lastRequirement.trim();
+      this.circuitBreaker = null;
+      if (!base) return false;
+      const narrowed = [
+        "【缩小范围重试】上一轮因上下文预算耗尽或原地打转被熔断。",
+        "本轮只先完成「最小可运行闭环」：一个能启动的主界面 + 核心功能，做完再逐步加细节；不要一次铺开全部功能。",
+        `原需求：${base}`,
+      ].join("\n");
+      await this.generate(narrowed);
+      return true;
+    },
+    /** P1-1 出口 ②：换模型/通道重试——免费池 ⇄ 私有 API 互换后再跑一次 */
+    async retryWithAnotherChannel(): Promise<boolean> {
+      const base = this.lastRequirement.trim();
+      this.circuitBreaker = null;
+      if (!base) return false;
+      if (this.onFreePool) {
+        const r = await this.activatePrivateProvider();
+        if (!r.ok) {
+          this.log("warn", `${r.error}；本次继续用内置免费池重试`);
+        } else {
+          this.log("ok", `已切换到 API 通道「${r.name}」，重试本轮需求`);
+        }
+      } else {
+        const ok = await this.setRoute(true);
+        if (!ok) return false;
+        this.log("ok", "已切回内置免费池，重试本轮需求");
+      }
+      await this.generate(base);
+      return true;
+    },
+    /** P1-1 出口 ③：从检查点续跑——保留已落盘成果，只补未完成部分 */
+    async retryFromCheckpoint(): Promise<boolean> {
+      const base = this.lastRequirement.trim();
+      this.circuitBreaker = null;
+      if (!base) return false;
+      const { useRunStateStore } = await import("./runState");
+      const run = useRunStateStore();
+      const cur = run.current;
+      const recent = (cur?.steps ?? [])
+        .slice(-6)
+        .map((s) => `- ${s.agentRole}：${s.action}`)
+        .join("\n");
+      const note = cur?.resumeNote?.trim();
+      const resume = [
+        "【从检查点续跑】上一轮被熔断，但已落盘的成果必须保留：",
+        "① 先 list_dir / read_file 确认磁盘上已存在的文件与当前进度；",
+        "② 只补未完成的功能，已通过编译的部分不要重写；",
+        `③ 检查点备注：${note || "无"}`,
+        recent ? `④ 最近步骤：\n${recent}` : "",
+        `原需求：${base}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      this.log("sys", "[RESUME] 已按检查点续跑（保留现有源码，只补未完成部分）");
+      await this.generate(resume);
+      return true;
     },
     /**
      * 一次性把返回代码写进终端：网关本身已经一次性返回完整结果，之前 240 字/10ms
@@ -1499,6 +1577,11 @@ export const useDevmodeStore = defineStore("devmode", {
       useTaskQueueStore().cancelRequested = false;
       await this.bindStream();
       this.log("req", `> ${req}`);
+      // P1-1：记住本轮原始需求，熔断后可原样重放；新一轮开跑先清掉旧熔断出口
+      this.lastRequirement = req;
+      this.circuitBreaker = null;
+      // P1-4：按当日额度水位收紧上下文预算（额度快见底时不让单轮吃满二十万字符）
+      void refreshContextBudgetFromQuota();
       try {
         // 需求理解：与 generate 一致（探测 + 能力契约），再拼工具闭环提示
         const requirement = useRequirementStore();
@@ -1601,6 +1684,8 @@ export const useDevmodeStore = defineStore("devmode", {
           "【用户原始需求】",
           req,
           failureBlock ? `\n${failureBlock}` : "",
+          // P1-3：跟进轮（再大一点 / 换个颜色 / 加个计分）强制走增量修改，禁止重写整份
+          needsContext(req) ? `\n${buildIncrementalEditBlock(requirement.intentSlotState)}` : "",
           "",
           // 需求完成级（从执行者→策划者）：进入需求即明示策划者定位，先答「怎么完成」再执行
           "【角色 · 策划者】你不是执行者，是策划者：先思考这个需求怎么完成（目标 / 交付物 / 验收标准 / 完成路径），再动手执行；禁止拿到需求直接写码。首轮请在 ```plan 里输出完整「需求完成方案」（goal / deliverable / acceptance / path），缺项会被打回。",
@@ -1683,6 +1768,8 @@ export const useDevmodeStore = defineStore("devmode", {
                 ? ["desktop_pointer", "desktop_snapshot", "desktop_find", "wait_for_window", "desktop_look", "desktop_act", "desktop_input", "open_app"]
                 : undefined,
             maxTurns: await l6FrontMaxTurns(8),
+            // P1-4：上下文预算按角色分级（架构师 > 编码 > 聊天），并与当日额度水位联动
+            maxContextChars: l6MaxContextChars(role),
             maxTokens: 8192,
             // 工具循环每轮开新流式行：上一轮的正文已经收尾，不能和这一轮粘成一坨
             chat: (messages, tools, maxTokens) => {
@@ -1703,6 +1790,21 @@ export const useDevmodeStore = defineStore("devmode", {
         }
 
         if (!loop.ok) {
+          // P1-1 熔断自愈：budget/no_progress 不再「默默回退重跑」——那只会再烧一轮 token。
+          // 先停在这里，把可见原因与三种续跑出口交给终端，由用户拍板。
+          const advice = circuitBreakerAdvice(loop.stopReason, loop.content);
+          if (advice) {
+            this.log("warn", `🧯 ${advice.title}：${advice.cause || advice.detail}`);
+            this.log(
+              "sys",
+              "可选续跑方式：① 缩小范围重试（先做最小闭环） ② 换模型/通道重试 ③ 从检查点续跑（保留已落盘成果）",
+            );
+            this.circuitBreaker = advice;
+            this.busy = false;
+            this.noteRunFailure(req, `${advice.title}：${advice.cause}`);
+            this.rememberTurn(req, `${advice.title}\n${advice.cause}`);
+            return false;
+          }
           if (acceptanceAttempt > 0) {
             const message = `复修执行未完成（${loop.stopReason}）：${loop.content.slice(0, 240)}`;
             this.log("err", `❌ ${message}`);

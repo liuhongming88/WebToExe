@@ -398,6 +398,37 @@ pub fn discovered_model_entries() -> Vec<crate::gateway::catalog::ModelEntry> {
         .collect()
 }
 
+/// 发现池快照（供前端「免 Token 端点爬取」列表展示）。
+///
+/// 安全契约：只回传 `hasKey` 布尔，**绝不回传 api_key_ref 原文、更不回传 Key 明文**。
+/// 排序：已探活（已自动入池）在前，其余按发现时间倒序。
+pub fn discovered_snapshot() -> Vec<Value> {
+    let store = load_discovered_store();
+    let mut list: Vec<Value> = store
+        .discovered
+        .into_iter()
+        .map(|e| {
+            serde_json::json!({
+                "id": e.id,
+                "name": e.name,
+                "endpoint": e.endpoint,
+                "modelsUrl": e.models_url,
+                "source": e.source,
+                "hasKey": e.api_key_ref.is_some(),
+                "foundAt": e.found_at,
+                "verified": e.verified,
+                "repo": e.repo,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let av = a["verified"].as_bool().unwrap_or(false);
+        let bv = b["verified"].as_bool().unwrap_or(false);
+        bv.cmp(&av)
+    });
+    list
+}
+
 /// 端点归一化指纹（去重用：host + path，忽略尾部斜杠与 query）。
 fn endpoint_fingerprint(url: &str) -> String {
     let u = url.trim().trim_end_matches('/').to_ascii_lowercase();

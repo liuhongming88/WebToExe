@@ -6,6 +6,10 @@ export interface ClipboardWatchPayload {
   kind: string;
   preview: string;
   bytes: number;
+  imagePath?: string;
+  imageDataUrl?: string;
+  /** 捕获时的文本快照；确认分析时绝不重读系统剪贴板 */
+  content?: string;
 }
 
 /** 截断预览，避免把整段长文本塞进 toast */

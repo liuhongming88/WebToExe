@@ -533,6 +533,13 @@ pub fn spawn_command(runtime: &str, entry: &Path, plugin_dir: &Path) -> Result<C
                     }
                 }
             }
+            // V9.1 连接器：GitHub 动作需要 git，优先下发宿主内置运行时绝对路径
+            // （找不到时适配器回退 PATH 上的 git，并如实报错）。
+            if v.get("connectorKind").is_some() {
+                if let Some(git) = crate::commands::connectors::git_exe() {
+                    cmd.env("WTE_GIT", git.display().to_string());
+                }
+            }
         }
     }
     Ok(cmd)

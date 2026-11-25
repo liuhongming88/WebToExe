@@ -1,6 +1,6 @@
 # 11 免费算力巡航引擎（V9.0）
 
-> 代码基线：`8.4.44`（tag `v8.4.44`，工作区干净；V9.0 巡航引擎已提交）
+> 代码基线：`8.5.0`（V9.0 巡航引擎已提交）
 > 核对时间：2026-11-22 · 核对方式：直接阅读源码 + `cargo check --lib` + `npm run build`
 >
 > 一句话定位：把分散的「免费池 / Token 福利 / 健康度」重构成一个**自动找池、自动领取、自动冷却切换**的统一引擎，让平台的 OpenAI 兼容网关尽可能不因 402/429 断供。
@@ -235,7 +235,7 @@
 | `cruise_claim` | `url?` / `selector_hint?` / `token_id?` | `ok` / `pending` / `hint` / `error` | 注入自动领取 |
 | `cruise_claim_report` | `result` | `ok` / `recorded` / `imported` | 页面 JS 回传 |
 
-注册位置：`app/src-tauri/src/lib.rs` 的 `invoke_handler!`（当前 IPC 注册总数 **285**，其中 `kernel_ledger_summary` 属于 L6，不计入巡航）。
+注册位置：`app/src-tauri/src/lib.rs` 的 `invoke_handler!`（当前 IPC 注册总数 **283**，其中 `kernel_ledger_summary` 属于 L6，不计入巡航）。
 
 ---
 
@@ -307,7 +307,7 @@ npm run build       # gen-qa-stats + vue-tsc + vite
 npm test            # vitest
 ```
 
-当前基线（静态盘点）：Rust **881 `#[test]` + 58 `#[tokio::test]`** / 前端 **172 个 spec、1682 个 `it()`** / IPC 注册 **285**（前端调用 229）。
+当前基线（静态盘点）：Rust **1002 `#[test]` + 63 `#[tokio::test]`** / 前端 **186 个 spec、1900 个 `it()`** / IPC 注册 **283**（前端 `api/` 层 325 处 invoke 调用）。
 
 > 若 `cargo test` 一启动就报 `0xc0000139`，不是业务代码问题：测试 harness 缺少
 > comctl32 v6 清单，导致 `TaskDialogIndirect` 解析失败。本项目已修复：

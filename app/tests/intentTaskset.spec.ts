@@ -1,8 +1,10 @@
 // 意图层固定考卷：模糊需求 → 期望契约（零模型、可复现）。
 import { describe, expect, it } from "vitest";
 import {
+  draftIntentCasesFromFeedback,
   evaluateIntentCase,
   intentCaseSetHash,
+  intentFeedbackCoverage,
   intentReportLine,
   runIntentTaskset,
   validateIntentCaseset,
@@ -44,6 +46,44 @@ describe("意图考卷：平台要先听懂，再谈模型水平", () => {
     for (const k of ["意图考卷", "语言", "形态", "交付物", "澄清", "契约"]) {
       expect(line).toContain(k);
     }
+  });
+});
+
+describe("纠正样本 → 考卷回流", () => {
+  const now = Date.now();
+  const samples = [
+    { text: "做一个打地鼠网页小游戏", wrong: "cpp 控制台", right: "用 HTML 写个网页小游戏", note: "澄清卡改选", ts: now },
+    { text: "做一个销售数据大屏看板", wrong: "cpp", right: "用 HTML 写个网页大屏", ts: now },
+    { text: "只有原话没有纠正结论", ts: now },
+  ];
+
+  it("只产出可断言的候选用例，且绝不自动改写冻结考卷", () => {
+    const before = intentCaseSetHash();
+    const drafts = draftIntentCasesFromFeedback(samples);
+    expect(drafts).toHaveLength(2);
+    expect(drafts[0].id.startsWith("fb-")).toBe(true);
+    expect(drafts[0].prompt).toBe("做一个打地鼠网页小游戏");
+    expect(drafts[0].expect.language).toBe("html");
+    expect(drafts[0].expect.uiType).toBe("web");
+    expect(drafts[0].expect.clarify).toBe(false);
+    // 冻结考卷指纹不变：回流只产草稿，人工复核后才进 INTENT_CASES
+    expect(intentCaseSetHash()).toBe(before);
+  });
+
+  it("id 稳定：同一条纠正样本重复回流指纹一致（可去重）", () => {
+    const pick = (list: ReturnType<typeof draftIntentCasesFromFeedback>) =>
+      list.find((c) => c.prompt === "做一个打地鼠网页小游戏")!.id;
+    const a = pick(draftIntentCasesFromFeedback(samples));
+    const b = pick(draftIntentCasesFromFeedback([...samples].reverse()));
+    expect(a).toBe(b);
+  });
+
+  it("命中率统计：已内化的纠正样本准确率 100%，无断言样本不计入", () => {
+    const cov = intentFeedbackCoverage(samples);
+    expect(cov.total).toBe(2);
+    expect(cov.passed).toBe(2);
+    expect(cov.accuracy).toBe(1);
+    expect(cov.misses).toEqual([]);
   });
 });
 

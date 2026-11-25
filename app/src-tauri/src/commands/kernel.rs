@@ -9,6 +9,103 @@
 //!   - `enabled=true` → 与主脑轮次对齐（封顶 40，避免一次任务烧太久）。
 
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::kernel::run_state::{
+    derive_goal, detect_env_drift, CheckpointManager, CheckpointSummary, EnvDrift, GoalSpec,
+    LoadedCheckpoint, RunState, SaveOutcome,
+};
+
+fn checkpoint_manager() -> Result<CheckpointManager, String> {
+    CheckpointManager::default_manager()
+        .ok_or_else(|| "无法定位 %APPDATA%/WebToExeLhm（检查点目录不可用）".to_string())
+}
+
+fn parse_task_id(task_id: &str) -> Result<uuid::Uuid, String> {
+    uuid::Uuid::parse_str(task_id.trim()).map_err(|e| format!("非法 taskId：{e}"))
+}
+
+/// 写入一份全状态快照（原子落盘 + 索引 + 锚点清理）。
+#[tauri::command]
+pub fn run_state_save(mut state: RunState) -> Result<SaveOutcome, String> {
+    checkpoint_manager()?.save(&mut state)
+}
+
+/// 读取最近一个有效检查点；索引/快照损坏时自动降级并在返回值里说明。
+#[tauri::command]
+pub fn run_state_load(task_id: String) -> Result<LoadedCheckpoint, String> {
+    let id = parse_task_id(&task_id)?;
+    checkpoint_manager()?.load(id)
+}
+
+/// 列出所有未删除任务的最新检查点摘要（按更新时间倒序）。
+#[tauri::command]
+pub fn run_state_list() -> Vec<CheckpointSummary> {
+    checkpoint_manager()
+        .map(|m| m.list())
+        .unwrap_or_default()
+}
+
+/// 删除任务检查点（用户主动放弃任务）。
+#[tauri::command]
+pub fn run_state_delete(task_id: String) -> Result<(), String> {
+    let id = parse_task_id(&task_id)?;
+    checkpoint_manager()?.delete(id)
+}
+
+/// 目标派生：子目标 / 量化验收 / 歧义标记（纯规则，零网络）。
+#[tauri::command]
+pub fn run_state_derive_goal(raw: String) -> GoalSpec {
+    derive_goal(&raw)
+}
+
+/// 领域识别：code / novel / video / doc。
+#[tauri::command]
+pub fn run_state_detect_domain(text: String) -> String {
+    crate::kernel::domain::detect_domain(&text).tag().to_string()
+}
+
+/// 领域适配器清单（前端计划面板展示模板与验收提示）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainInfo {
+    pub tag: String,
+    pub display_name: String,
+    pub subgoal_templates: Vec<String>,
+    pub acceptance_hints: Vec<String>,
+    pub requires_objective_evidence: bool,
+    pub confidence_ceiling: u8,
+}
+
+#[tauri::command]
+pub fn run_state_domain_profiles() -> Vec<DomainInfo> {
+    crate::kernel::domain::all_profiles()
+        .iter()
+        .map(|p| DomainInfo {
+            tag: p.tag().to_string(),
+            display_name: p.display_name().to_string(),
+            subgoal_templates: p.subgoal_templates().iter().map(|s| s.to_string()).collect(),
+            acceptance_hints: p.acceptance_hints().iter().map(|s| s.to_string()).collect(),
+            requires_objective_evidence: p.requires_objective_evidence(),
+            confidence_ceiling: p.confidence_ceiling(),
+        })
+        .collect()
+}
+
+/// 采集一组文件的 sha256（保存检查点前记录环境基线）。
+#[tauri::command]
+pub fn run_state_checksums(root: String, files: Vec<String>) -> BTreeMap<String, String> {
+    crate::kernel::run_state::checksum_files(Path::new(&root), &files)
+}
+
+/// 恢复前环境漂移校验：返回变更 / 缺失文件。
+#[tauri::command]
+pub fn run_state_env_drift(task_id: String, root: String) -> Result<Vec<EnvDrift>, String> {
+    let id = parse_task_id(&task_id)?;
+    let loaded = checkpoint_manager()?.load(id)?;
+    Ok(detect_env_drift(Path::new(&root), &loaded.state))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

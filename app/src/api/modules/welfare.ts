@@ -1,6 +1,6 @@
 // welfare 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { CruiseEventDto, CruiseStatusDto, WelfareLoadDto, WelfareProbeDto, WelfareRadarDto, WelfareSyncDto } from "../types";
+import type { CruiseEndpointDto, CruiseEventDto, CruiseStatusDto, WelfareLoadDto, WelfareProbeDto, WelfareRadarDto, WelfareSyncDto } from "../types";
 export const welfareApi = {
 /** 🎁 Token 福利：读取本地 JSON 库（活动列表 + 领取状态 + 连续天数 + 上次同步） */
   welfareLoad: () => invoke<WelfareLoadDto>("welfare_load"),
@@ -38,6 +38,9 @@ export const welfareApi = {
 /** 🚀 拉取最近事件流（控制台实时滚动） */
   cruiseEvents: (limit?: number) =>
     invoke<{ events: CruiseEventDto[] }>("cruise_events", { limit: limit ?? 40 }),
+/** 🧲 免 Token 端点爬取结果明细（来源仓库 / 探活状态 / 是否已自动入池） */
+  cruiseEndpoints: () =>
+    invoke<{ ok: boolean; endpoints: CruiseEndpointDto[] }>("cruise_endpoints"),
 /** 🚀 自动领取福利：在网页 AI Webview 注入通用点击脚本，结果异步回传事件流 */
   cruiseClaim: (url?: string, selectorHint?: string, tokenId?: string) =>
     invoke<{

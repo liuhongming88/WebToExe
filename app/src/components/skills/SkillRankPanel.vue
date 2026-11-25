@@ -8,7 +8,7 @@
 //
 // UI：极客排行榜风格——领奖台（Top 3 金银铜）+ 排行榜列表（4+）。
 //   每张卡片：排名（No.1…）、技能名、作者、GitHub Star 数、一句话描述，
-//   右侧大【一键吞噬/安装】按钮；已安装 → 绿色【已安装】状态。
+//   右侧大【一键安装】按钮；已安装 → 绿色【已安装】状态。
 // 数据源：search_skill_repos（GitHub+Gitee 双源）+ search_skillsmp（SkillsMP 市场），三源按 Star 聚合。
 import { computed, onMounted, ref } from "vue";
 import { storeToRefs } from "pinia";
@@ -27,8 +27,50 @@ const pluginStore = usePluginStore();
 
 /** 🌐 译中文：是否正在翻译（按钮 loading） */
 const translating = ref(false);
+/** 实时翻译进度：已处理条数 / 本轮待译总数 */
+const transDone = ref(0);
+const transTotal = ref(0);
+/** 免费池暂不可用（自动/手动翻译均未生效）时置顶提示，避免「点了没反应」 */
+const transFailed = ref(false);
+const rootEl = ref<HTMLElement | null>(null);
+/** 单批条数：小批量让「译好一条显示一条」，也避免大 JSON 被模型截断 */
+const TRANS_BATCH = 8;
+/** 翻译缓存的本地持久化键：重启/刷新后中文结果不再丢，避免每次重新消耗免费池额度 */
+const TRANS_CACHE_KEY = "wte.skillRankZh.v1";
+/** 汉字的宽松判定：翻译结果必须至少含一个汉字，否则不算中文 */
+const CJK_RE = /[\u4e00-\u9fa5]/;
 /** 翻译缓存：key → 中文 {name,desc}；不改 store 源数据，天然可撤销/可复用 */
-const transCache = ref<Record<string, { name: string; desc: string }>>({});
+const transCache = ref<Record<string, { name: string; desc: string }>>(loadTransCache());
+
+/** 读取本地翻译缓存（JSON 损坏/隐私模式一律当空，不影响榜单） */
+function loadTransCache(): Record<string, { name: string; desc: string }> {
+  try {
+    const raw = localStorage.getItem(TRANS_CACHE_KEY);
+    if (!raw) return {};
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== "object") return {};
+    // 清洗：历史版本曾把「英文原文」写进缓存（changed 判定失效/旧实现），
+    // 导致 hasZh() 误判为已翻译 → 自动翻译被整体跳过，界面永远英文。
+    // 只保留真正含中文的结果，坏缓存下次启动自动淘汰。
+    const clean: Record<string, { name: string; desc: string }> = {};
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const name = String((v as { name?: unknown } | null)?.name ?? "").trim();
+      const desc = String((v as { desc?: unknown } | null)?.desc ?? "").trim();
+      if (!name || !CJK_RE.test(name + desc)) continue;
+      clean[k] = { name, desc };
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+function saveTransCache() {
+  try {
+    localStorage.setItem(TRANS_CACHE_KEY, JSON.stringify(transCache.value));
+  } catch {
+    // 存储已满 / 隐私模式：缓存失败不影响本次展示
+  }
+}
 
 /** 条目唯一 key（与后端 TransPair.key 一致） */
 function keyOf(s: RankSkill): string {
@@ -42,9 +84,10 @@ function displayName(s: RankSkill): string {
 function displayDesc(s: RankSkill): string {
   return transCache.value[keyOf(s)]?.desc || s.desc;
 }
-/** 是否已有中文（避免重复翻译） */
+/** 是否已有中文（必须真的含中文，防止英文坏缓存冒充已翻译） */
 function hasZh(s: RankSkill): boolean {
-  return !!transCache.value[keyOf(s)];
+  const zh = transCache.value[keyOf(s)];
+  return !!zh && CJK_RE.test(zh.name + zh.desc);
 }
 
 /** 领奖台前三名（金银铜），空时返回 [] */
@@ -79,7 +122,7 @@ function srcBadge(s: RankSkill): string {
 /** 安装按钮文案 */
 function btnLabel(s: RankSkill): string {
   if (s.source === "builtin") return "✓ 已内置";
-  return rankStore.isInstalled(s) ? "✓ 已安装" : "一键吞噬";
+  return rankStore.isInstalled(s) ? "✓ 已安装" : "一键安装";
 }
 
 /** 排名徽标文案（No.1 / No.2 …） */
@@ -87,61 +130,119 @@ function rankNo(n: number): string {
   return `No.${n}`;
 }
 
-/** 一键吞噬/安装：按来源分流，成功/失败均 toast */
+/** 一键安装：按来源分流，成功/失败均 toast */
 async function installSkill(s: RankSkill) {
   if (rankStore.isInstalled(s)) return;
   const label = `${s.name}（${s.owner}/${s.repo}）`;
   const r = await rankStore.install(s);
   if (r.ok) {
-    toast.push(`🔥 天梯吞噬成功：${label}`);
+    toast.push(`🔥 天梯安装成功：${label}`);
   } else {
-    toast.push(`吞噬失败：${r.error ?? "未知错误"}`);
+    toast.push(`安装失败：${r.error ?? "未知错误"}`);
   }
 }
 
-/** 🌐 一键译中文：未翻译条目交给免 Key 免费池批量翻译，成功写入缓存；失败保持英文 */
+/** 🌐 手动点按钮：译完当前所有英文条目 */
 async function translateAll() {
+  if (translating.value) return;
+  await translatePending(false);
+}
+
+/**
+ * 🌐 实时翻译：小批量循环翻译未翻译条目，每批回来立即写缓存并刷新界面，
+ * 做到「译好一条显示一条」；首批失败即停，避免免费池不可用时连打多枪。
+ * @param auto 自动触发（不弹「已全部中文」等噪音提示）
+ */
+async function translatePending(auto: boolean) {
   if (translating.value) return;
   const pending = items.value.filter((s) => !hasZh(s));
   if (!pending.length) {
-    toast.push("🌐 榜单已全部是中文");
+    if (!auto) toast.push("🌐 榜单已全部是中文");
     return;
   }
   translating.value = true;
+  transFailed.value = false;
+  transDone.value = 0;
+  transTotal.value = pending.length;
+  let got = 0;
   try {
-    const res = await api.skillTranslate(
-      pending.map((s) => ({ key: keyOf(s), name: s.name, desc: s.desc })),
-    );
-    // 后端任何失败都原样回退英文；这里按 key 合并，命中才覆盖缓存
-    let got = 0;
-    for (const r of res) {
-      if (r && transCache.value[r.key] === undefined && r.name) {
-        transCache.value[r.key] = { name: r.name, desc: r.desc ?? "" };
-        got++;
+    for (let i = 0; i < pending.length; i += TRANS_BATCH) {
+      const batch = pending.slice(i, i + TRANS_BATCH);
+      try {
+        const res = await api.skillTranslate(
+          batch.map((s) => ({ key: keyOf(s), name: s.name, desc: s.desc })),
+        );
+        // 后端失败会原样回退英文：只有「内容真的变了」才算翻译成功。
+        const byKey = new Map(batch.map((s) => [keyOf(s), s]));
+        let batchGot = 0;
+        for (const r of res) {
+          const src = r?.key ? byKey.get(r.key) : undefined;
+          if (!src || !r.name) continue;
+          const changed = r.name !== src.name || (r.desc ?? "") !== src.desc;
+          const hasCjk = CJK_RE.test(r.name + (r.desc ?? ""));
+          if (transCache.value[r.key] === undefined && changed && hasCjk) {
+            transCache.value[r.key] = { name: r.name, desc: r.desc ?? "" };
+            batchGot++;
+          }
+        }
+        transDone.value += batch.length;
+        if (batchGot > 0) {
+          got += batchGot;
+          // 每批都落盘 + 立即触发响应式刷新：后面的批次继续时，前面已译好的先显示
+          saveTransCache();
+        } else {
+          // 免费池不可用/额度不足：后面的批次大概率同样失败，停止但保留已译结果
+          break;
+        }
+      } catch {
+        // 单批异常不破坏榜单；已译部分保留
+        break;
       }
     }
-    toast.push(got > 0 ? `🌐 已译中文 ${got} 条` : "🌐 翻译无新增（可能已全部中文）");
-  } catch (e) {
-    // 失败绝不破坏榜单：保持英文，仅提示
-    toast.push(`🌐 翻译失败，保持英文：${String(e)}`);
+    if (got > 0) {
+      const left = pending.length - got;
+      toast.push(
+        left > 0
+          ? `🌐 已实时译中文 ${got} 条，剩余 ${left} 条免费池暂未译（可点【译中文】重试）`
+          : `🌐 已实时译中文 ${got} 条（已缓存，下次打开直接生效）`,
+      );
+    } else {
+      // 不能假装译好了：把真实原因直接挂在榜单顶部
+      transFailed.value = true;
+      toast.push("🌐 翻译未生效：免费池额度不足或模型不可用，已保持英文", 4500);
+    }
   } finally {
     translating.value = false;
   }
 }
 
-/** 打开时预取插件/技能库（已安装标记需要最新列表）+ 首次拉取榜单 */
+/**
+ * 打开时预取插件/技能库（已安装标记需要最新列表）+ 首次拉取榜单。
+ * 翻译只在用户点【实时翻译】时发起：免费池额度宝贵，不在后台自动消耗。
+ */
 async function load() {
   await Promise.all([pluginStore.fetchPlugins().catch(() => null), skills.ensure().catch(() => null)]);
   await rankStore.load();
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+});
 </script>
 
 <template>
-  <div class="rank">
+  <div ref="rootEl" class="rank">
     <!-- 静默提示：用内置数据时置顶一行极小黄字，说明不是软件坏了 -->
     <p v-if="notice" class="rank-notice">{{ notice }}</p>
+
+    <!-- 实时翻译进度：译好一批显示一批，避免「点了没反应」 -->
+    <p v-if="translating" class="rank-trans-progress">
+      <span class="rank-spinner dark" />
+      🌐 正在实时翻译 {{ transDone }}/{{ transTotal }} 条，译好一条显示一条…
+    </p>
+    <p v-else-if="transFailed" class="rank-trans-failed">
+      🌐 实时翻译暂不可用（免费池额度不足或模型不可用），已保持英文；可点【译中文】重试
+    </p>
 
     <!-- 头部：标题 + 元信息 + 重试 -->
     <div class="rank-head">
@@ -160,7 +261,7 @@ onMounted(load);
         >
           <span v-if="translating" class="rank-spinner dark" />
           <span v-else>🌐</span>
-          {{ translating ? "翻译中…" : "译中文" }}
+          {{ translating ? `翻译中 ${transDone}/${transTotal}` : "译中文" }}
         </button>
         <button
           class="rank-refresh"
@@ -254,7 +355,7 @@ onMounted(load);
 
       <p class="rank-foot">
         数据源：{{ sourceNote }} · 三源（GitHub / Gitee / SkillsMP）按 Star 降序聚合前 50；
-        点击【一键吞噬】按来源安装：Gitee → 技能库（skills/），GitHub / SkillsMP → 插件库（plugins/，安全扫描 + 热重载）
+        点击【一键安装】按来源安装：Gitee → 技能库（skills/），GitHub / SkillsMP → 插件库（plugins/，安全扫描 + 热重载）
       </p>
     </template>
 
@@ -387,6 +488,23 @@ onMounted(load);
   color: #d9a441;
   opacity: 0.9;
   user-select: none;
+}
+/* 实时翻译进度 / 不可用提示：贴在榜单顶部，点了按钮一定有反馈 */
+.rank-trans-progress,
+.rank-trans-failed {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0; padding: 5px 9px; border-radius: 8px;
+  font-size: 11px; line-height: 1.5; user-select: none;
+}
+.rank-trans-progress {
+  color: #9ec5ff;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.rank-trans-failed {
+  color: #d9a441;
+  background: rgba(217, 164, 65, 0.08);
+  border: 1px solid rgba(217, 164, 65, 0.25);
 }
 .rank-retry {
   padding: 2px 8px;
@@ -634,7 +752,7 @@ onMounted(load);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* ===== 一键吞噬 / 已安装 ===== */
+/* ===== 一键安装 / 已安装 ===== */
 .rank-btn {
   flex-shrink: 0;
   min-width: 92px;

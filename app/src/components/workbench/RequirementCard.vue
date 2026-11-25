@@ -3,13 +3,17 @@
 // 非阻塞：只做提示，绝不停下任务；真实约束通过 Prompt 环境契约发给 AI。
 // 三层叠加认知架构：卡片头部展示意图来源（上下文/副脑/记忆/本地），
 // 语言支持防呆下拉纠正 —— 用户改语言后立即重置流水线重新编译。
-import { computed } from "vue";
-import { useRequirementStore, type IntentSource } from "../../stores/requirement";
+import { computed, ref } from "vue";
+import { useRequirementStore, clearIntentCache, type IntentSource } from "../../stores/requirement";
 import { useAgentStore } from "../../stores/agent";
+import { useProjectStore } from "../../stores/project";
 import type { CodeLanguage } from "../../stores/skills";
+import { recordIntentFeedback, loadIntentFeedback } from "../../utils/intentFeedback";
+import { draftIntentCasesFromFeedback, intentFeedbackCoverage } from "../../utils/intentTaskset";
 
 const req = useRequirementStore();
 const agent = useAgentStore();
+const project = useProjectStore();
 
 const badge = computed(() => {
   const f = req.spec?.feasibility;
@@ -28,6 +32,8 @@ const sourceMeta = computed<{ text: string; cls: string }>(() => {
       return { text: "副脑判断", cls: "brain" };
     case "brain-local":
       return { text: "副脑兜底", cls: "brain" };
+    case "web-ai":
+      return { text: "网页 AI 兜底", cls: "brain" };
     case "memory":
       return { text: "记忆唤醒", cls: "mem" };
     default:
@@ -38,11 +44,116 @@ const sourceMeta = computed<{ text: string; cls: string }>(() => {
 const stateText = (s: string): string =>
   s === "available" ? "可用" : s === "degradable" ? "降级" : "阻断";
 
+/** P0-9 决策可观测：把这次为什么这么判浓缩成一行，细节放 title */
+const trace = computed(() => req.intentTrace);
+const traceSummary = computed(() => {
+  const t = trace.value;
+  if (!t) return "";
+  return [
+    `来源 ${sourceMeta.value.text}`,
+    `置信 ${t.confidence}`,
+    `${t.elapsedMs}ms`,
+    t.cacheHit ? "语义缓存命中" : "",
+    t.feedbackHits ? `纠错样本×${t.feedbackHits}` : "",
+    t.slotUsed ? "已带多轮槽位" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+});
+const traceTitle = computed(() => {
+  const t = trace.value;
+  if (!t) return "";
+  return [
+    `判定文本：${t.text}`,
+    `通道：副脑${t.channel.brain ? "✓" : "✗"} 免费池${t.channel.freePool ? "✓" : "✗"} 网页AI${t.channel.webAi ? "✓" : "✗"}`,
+    `分维置信：语言 ${t.dims.language} / 域 ${t.dims.domain} / 形态 ${t.dims.uiType}`,
+    t.feedbackSample ? `命中样本：${t.feedbackSample.replace(/^- /, "")}` : "",
+    t.missing.length ? `缺失槽位：${t.missing.join("、")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+});
+
 /** 用户手动纠正语言：更新意图卡 + 重置流水线重新编译（防呆安全网） */
 async function onLanguageChange(e: Event): Promise<void> {
   const lang = (e.target as HTMLSelectElement).value as CodeLanguage;
   if (!req.spec || req.spec.language === lang) return;
   await agent.recompileWithLanguage(lang);
+}
+
+// ============================================================================
+// P1-2 纠正样本闭环：用户在需求卡上直接标记「判错了」→ 落样本库 + 清语义缓存，
+// 并可一键导出「考卷候选用例」JSON 与当前覆盖率（复用 intentTaskset 的纯函数）。
+// ============================================================================
+const fixOpen = ref(false);
+const rightLang = ref<CodeLanguage>("cpp");
+const rightUi = ref("");
+const rightNote = ref("");
+const fixMsg = ref("");
+
+function openFix(): void {
+  if (!req.spec) return;
+  rightLang.value = req.spec.language;
+  rightUi.value = "";
+  rightNote.value = "";
+  fixMsg.value = "";
+  fixOpen.value = true;
+}
+
+/** 标记误判：记录用户纠正 → 清意图缓存（下一条同类输入立即用新规则） → 展示覆盖率 */
+function onRecordCorrection(): void {
+  const t = req.intentTrace;
+  if (!t || !req.spec) return;
+  const scope = project.root ?? "";
+  const wrong = `语言=${req.spec.language}；交付=${req.spec.deliverable}`;
+  const right = [
+    `语言：${rightLang.value}`,
+    rightUi.value ? `形态：${rightUi.value}` : "",
+    rightNote.value.trim() ? `说明：${rightNote.value.trim()}` : "",
+  ]
+    .filter(Boolean)
+    .join("，");
+  const saved = recordIntentFeedback({
+    text: t.text,
+    wrong,
+    right,
+    note: rightNote.value.trim().slice(0, 40) || "需求卡标记误判",
+    scope,
+  });
+  if (!saved) {
+    fixMsg.value = "记录失败：缺少纠正结论";
+    return;
+  }
+  clearIntentCache();
+  const cov = intentFeedbackCoverage(loadIntentFeedback(scope));
+  fixMsg.value = `已记录并清空语义缓存；当前纠错样本覆盖 ${cov.passed}/${cov.total}（${Math.round(cov.accuracy * 100)}%）`;
+}
+
+/** 导出考卷候选：把纠正样本转成可粘进冻结考卷的用例草稿（不自动改 INTENT_CASES） */
+function onExportDrafts(): void {
+  const scope = project.root ?? "";
+  const drafts = draftIntentCasesFromFeedback(loadIntentFeedback(scope));
+  if (!drafts.length) {
+    fixMsg.value = "暂无可导出的考卷候选（纠正结论需包含明确语言或交付形态）";
+    return;
+  }
+  const payload = JSON.stringify(
+    { version: 1, exportedAt: new Date().toISOString(), scope, cases: drafts },
+    null,
+    2,
+  );
+  try {
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "intent-feedback-cases.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    fixMsg.value = `已导出 ${drafts.length} 条考卷候选`;
+  } catch {
+    fixMsg.value = "导出失败：当前环境不允许下载";
+  }
 }
 </script>
 
@@ -86,6 +197,40 @@ async function onLanguageChange(e: Event): Promise<void> {
       <ul v-if="req.spec.notes.length" class="req-notes">
         <li v-for="(n, i) in req.spec.notes" :key="i">{{ n }}</li>
       </ul>
+      <div v-if="trace" class="req-trace" :title="traceTitle">
+        <span class="trk">判定依据</span>
+        <span class="trv">{{ traceSummary }}</span>
+        <button class="tr-fix" title="平台理解错了？记一条纠正样本，下条同类输入立即生效" @click.stop="openFix">
+          判错了？
+        </button>
+      </div>
+      <!-- P1-2 纠正闭环：记录误判 → 清语义缓存 → 可导出考卷候选 -->
+      <div v-if="fixOpen" class="req-fix" @click.stop>
+        <div class="rf-row">
+          <span class="rf-label">正确语言</span>
+          <select v-model="rightLang" class="rf-sel">
+            <option value="cpp">C++</option>
+            <option value="html">H5</option>
+            <option value="python">Python</option>
+          </select>
+          <span class="rf-label">交付形态</span>
+          <select v-model="rightUi" class="rf-sel">
+            <option value="">未指定</option>
+            <option value="console">控制台</option>
+            <option value="gui">桌面窗口</option>
+            <option value="web">网页</option>
+            <option value="dashboard">大屏/看板</option>
+            <option value="mobile">移动端</option>
+          </select>
+        </div>
+        <input v-model="rightNote" class="rf-note" maxlength="60" placeholder="可选：补充一句正确理解" />
+        <div class="rf-acts">
+          <button class="rf-btn primary" @click="onRecordCorrection">记录纠正</button>
+          <button class="rf-btn" @click="onExportDrafts">导出考卷候选</button>
+          <button class="rf-btn ghost" @click="fixOpen = false">关闭</button>
+          <span v-if="fixMsg" class="rf-msg">{{ fixMsg }}</span>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -184,6 +329,49 @@ async function onLanguageChange(e: Event): Promise<void> {
   background: rgba(250, 204, 21, 0.1); border: 1px solid rgba(250, 204, 21, 0.28);
   font-size: 11px; line-height: 1.5; color: #fbbf24;
 }
+/* P0-9 决策可观测：一行展示来源 / 置信 / 耗时 / 缓存 / 命中样本，细节看 title */
+.req-trace {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  font-size: 10.5px; line-height: 1.5; opacity: 0.78;
+  padding-top: 2px; border-top: 1px dashed var(--border-color);
+}
+.req-trace .trk {
+  flex-shrink: 0; font-weight: 700;
+  color: color-mix(in srgb, var(--accent) 78%, var(--text-main));
+}
+.req-trace .trv { flex: 1; min-width: 0; word-break: break-word; }
+.tr-fix {
+  flex-shrink: 0; padding: 1px 7px; border-radius: 999px; cursor: pointer;
+  font-size: 10px; font-weight: 700;
+  color: #fbbf24; background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+.tr-fix:hover { background: rgba(250, 204, 21, 0.24); }
+/* P1-2 纠正面板 */
+.req-fix {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  border-radius: 8px; background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.3);
+}
+.rf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.rf-label { font-weight: 700; opacity: 0.8; }
+.rf-sel, .rf-note {
+  padding: 2px 6px; border-radius: 5px; font: inherit; font-size: 11px;
+  color: var(--text-main); background: var(--bg-base);
+  border: 1px solid var(--border-color); outline: none;
+}
+.rf-note { width: 100%; }
+.rf-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.rf-btn {
+  padding: 2px 9px; border-radius: 6px; cursor: pointer;
+  font-size: 11px; font-weight: 600; font: inherit;
+  color: var(--text-main); background: transparent;
+  border: 1px solid var(--border-color);
+}
+.rf-btn.primary { color: #1a1a1a; background: #fbbf24; border-color: #fbbf24; }
+.rf-btn.ghost { opacity: 0.7; }
+.rf-btn:hover { filter: brightness(1.08); }
+.rf-msg { flex: 1; min-width: 0; opacity: 0.85; word-break: break-word; }
 :global(:root[data-theme="light"]) .req-badge.ready { color: #047857; background: #d1fae5; }
 :global(:root[data-theme="light"]) .req-badge.degraded,
 :global(:root[data-theme="light"]) .req-notes { color: #8a6100; }

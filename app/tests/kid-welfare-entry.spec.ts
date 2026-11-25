@@ -12,6 +12,35 @@ const KID = "../src/components/kid/KidHome.vue";
 const LAYOUT = "../src/components/layout/MainLayout.vue";
 const HUB = "../src/components/ExtensionHub.vue";
 
+// 📸 选图 / 🧩 物品拆解：这条链路依赖网页多模态附件框，必须「有就绪检查、失败保留照片」，
+// 不能静默发出去然后什么都不发生。
+describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
+  it("按钮文案与实际行为一致（打开相册/文件选择，不是相机）", () => {
+    const src = read(KID);
+    expect(src).toContain("📸 选张照片");
+    expect(src).not.toContain("📸 拍张照片");
+    expect(src).toContain("api.pickImage()");
+    expect(src).toContain("🧩 物品拆解");
+  });
+
+  it("拆解模式用 DISASM_PROMPT（解剖图解），清图后复位", () => {
+    const src = read(KID);
+    expect(src).toContain("disasmMode");
+    expect(src).toContain("DISASM_PROMPT");
+    expect(src).toMatch(/内部解剖图解/);
+    expect(src).toMatch(/function clearPhoto[\s\S]{0,300}?disasmMode\.value = false/);
+  });
+
+  it("网页未就绪时不硬发：明确提示并保留已选照片", () => {
+    const src = read(KID);
+    expect(src).toMatch(/if \(!agent\.webReady\)/);
+    expect(src).toContain("照片要发给网页 AI 才能看");
+    // 发送走 sendWebImage，成功后清理预览并复位拆解模式
+    expect(src).toContain("api.sendWebImage(img.path, prompt)");
+    expect(src).toMatch(/pendingImage\.value = null;[\s\S]{0,120}?disasmMode\.value = false/);
+  });
+});
+
 describe("儿童模式 🎁 直达 Token 福利 Tab", () => {
   it("KidHome 右上角有 🎁 按钮并 emit open-welfare", () => {
     const src = read(KID);

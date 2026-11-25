@@ -27,9 +27,9 @@ npm run dev                        # 仅前端 Vite，http://localhost:1420
 ```bash
 cd app
 npm run build                      # gen-qa-stats + vue-tsc --noEmit + vite build
-npm test                           # vitest run（172 个 spec / 1682 个 it）
+npm test                           # vitest run（186 个 spec / 1900 个 it）
 cd src-tauri
-cargo test --lib                   # Rust 单元测试（881 #[test] + 58 #[tokio::test]）
+cargo test --lib                   # Rust 单元测试（1002 #[test] + 63 #[tokio::test]）
 cargo build --release              # 仅 Rust
 ```
 
@@ -144,6 +144,8 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 - 局域网：确认手机与电脑同一网段；`remote_probe` 用 UDP 探测真实出口网卡，避免虚拟网卡。
 - 跨网：使用 Tailscale 虚拟 IP 或 Cloudflare Quick Tunnel。
 - APK 需 CAMERA 权限；扫码按钮固定为「扫码连接WebToExeLhm」。
+- 手机页面走 `http://局域网IP:端口` 时，iOS Safari / Chrome / 微信内置浏览器会**禁止** `getUserMedia`，报「枚举摄像头失败：Permission denied」。页面已内置兜底：点【📷 拍照扫码】用系统相机拍下桌面端二维码后在本地解码，或直接手动填写 host/端口/配对码；实时摄像头仅在 HTTPS 或具备 `onPermissionRequest` 权限授权的 WebView 壳里可用。
+- **手机端主入口是配对码，不是页内扫码**：APK 构建时会把当前局域网 IP + 网关端口注入 `window.__WTE_DEFAULT_SERVER__`（WebView 是 `file://` 域，没有 `location.host`），装好后只需输入 8 位配对码；电脑 IP 变了重新生成 APK，或在 APK 连接页点「修改」手改服务器地址。网页版二维码请用手机**系统相机/微信**扫（URL 自带 pair，会自动连接）。
 
 ### Q11：多端协同任务只产出 Hello World
 
@@ -184,8 +186,8 @@ npx tauri build                    # 先跑 beforeBuildCommand，再打包 NSIS
 
 | 套件 | 结果 |
 |---|---|
-| `cargo test --lib` | 881 个 `#[test]` + 58 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
-| `vitest run` | 172 个 spec、1682 个 `it()`（静态盘点；实际通过数随版本变化） |
+| `cargo test --lib` | 1002 个 `#[test]` + 63 个 `#[tokio::test]`（静态盘点；实际通过数随版本变化） |
+| `vitest run` | 186 个 spec、1900 个 `it()`（静态盘点；实际通过数随版本变化） |
 
 > 测试 exe 启动即报 `0xc0000139` 的修复：tauri 导入 comctl32 v6 的 `TaskDialogIndirect`，
 > 但单元测试 harness 默认没有 v6 清单。`build.rs` 已把 `resource.lib` 的搜索路径加入，

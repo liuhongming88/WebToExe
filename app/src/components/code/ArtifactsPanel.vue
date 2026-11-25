@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 中间栏「构建产物」板块：扫描当前项目 dist/ 目录下的产物，
 // 支持一键运行、打开目录、APK 一键安装到手机。显隐由左侧工具栏控制。
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { RouterLink } from "vue-router";
 import { api, errMsg, type Artifact } from "../../api/invoke";
@@ -10,7 +10,6 @@ import { useArtifactsStore } from "../../stores/artifacts";
 import { useBuildStore } from "../../stores/build";
 import { useLogStore } from "../../stores/log";
 import { useProjectStore } from "../../stores/project";
-import { useLayoutStore } from "../../stores/layout";
 import { useTaskStore } from "../../stores/taskStore";
 import { useWebchatStore } from "../../stores/webchat";
 import { useFilePreviewStore } from "../../stores/filePreview";
@@ -30,7 +29,6 @@ function modeLogo(mode?: string): string {
 const build = useBuildStore();
 const log = useLogStore();
 const project = useProjectStore();
-const layout = useLayoutStore();
 const taskStore = useTaskStore();
 const webchat = useWebchatStore();
 
@@ -39,21 +37,37 @@ const artifactsStore = useArtifactsStore();
 const artifacts = computed(() => artifactsStore.list);
 /** 面板内折叠（只收列表，标题栏常驻） */
 const collapsed = ref(false);
-/** 产物范围：「当前」只看本项目（默认）/「全部」含最近编译过的项目 */
-const scope = ref<"current" | "all">("current");
 
 /** 路径比较：忽略大小写、长路径前缀与尾部斜杠 */
 function normPath(p?: string): string {
   return String(p || "").replace(/^\\\\\?\\/, "").replace(/[\\/]+$/, "").toLowerCase();
 }
 
-/** 按范围过滤后的产物列表 */
+/** 只展示当前项目的产物 */
 const shown = computed(() => {
-  if (scope.value === "all") return artifacts.value;
   const root = normPath(project.root ?? "");
   if (!root) return artifacts.value;
   return artifacts.value.filter((a) => normPath(a.root) === root);
 });
+
+const artEls = new Map<string, HTMLElement>();
+function setArtRef(path: string, el: unknown) {
+  const key = normPath(path);
+  if (el instanceof HTMLElement) artEls.set(key, el);
+  else artEls.delete(key);
+}
+function isFocused(a: Artifact): boolean {
+  return !!artifactsStore.focusedPath && normPath(a.path) === normPath(artifactsStore.focusedPath);
+}
+/** 通知点击：即使面板已折叠也自动展开，并把目标卡片滚进可视区。 */
+async function revealFocused() {
+  if (!artifactsStore.focusedPath) return;
+  collapsed.value = false;
+  await nextTick();
+  artEls
+    .get(normPath(artifactsStore.focusedPath))
+    ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 const installing = ref("");
 /** ADB 环境引导弹窗：点「一键安装」但未检测到 adb 时弹出 */
 const adbGuideOpen = ref(false);
@@ -303,55 +317,41 @@ watch(() => project.root, () => {
   artifactsStore.clear();
   void refresh();
 });
+watch(() => artifactsStore.focusVersion, () => void revealFocused());
+watch(shown, () => void revealFocused());
 
-onMounted(() => {
-  void refresh();
+onMounted(async () => {
+  await refresh();
+  await revealFocused();
 });
 </script>
 
 <template>
   <div class="panel">
-    <!-- 隐藏态：只留一条恢复入口（隐藏不会把面板彻底移除，否则没地方点回来） -->
-    <button v-if="!layout.showArtifacts" class="art-restore" @click="layout.showArtifacts = true">
-      📦 构建产物 · 展开
-    </button>
-    <template v-else>
-      <!-- 标题栏：折叠/展开、范围切换（当前项目 / 全部项目）、隐藏 -->
-      <div class="art-head">
-        <button
-          class="ah-title"
-          :title="collapsed ? '展开产物列表' : '折叠产物列表'"
-          @click="collapsed = !collapsed"
-        >
-          <span class="ah-caret">{{ collapsed ? "▸" : "▾" }}</span>
-          <span class="ah-ico">📦</span>
-          <span class="ah-txt">构建产物</span>
-          <span class="ah-count">{{ shown.length }}</span>
-        </button>
-        <div class="ah-tools">
-          <button
-            class="ah-btn"
-            :class="{ on: scope === 'all' }"
-            :title="scope === 'all' ? '显示全部项目（含最近编译过的）' : '只看当前项目的产物'"
-            @click="scope = scope === 'all' ? 'current' : 'all'"
-          >
-            {{ scope === "all" ? "全部" : "当前" }}
-          </button>
-          <button class="ah-btn" title="隐藏产物列表" @click="layout.showArtifacts = false">✕</button>
-        </div>
-      </div>
+    <!-- 标题栏只保留折叠箭头、名称与非零计数 -->
+    <div class="art-head">
+      <button
+        class="ah-title"
+        :title="collapsed ? '展开我的产物' : '折叠我的产物'"
+        @click="collapsed = !collapsed"
+      >
+        <span class="ah-caret">{{ collapsed ? "▸" : "▾" }}</span>
+        <span>📦 我的产物</span>
+        <span v-if="shown.length" class="ah-count">{{ shown.length }}</span>
+      </button>
+    </div>
 
-      <div v-show="!collapsed" class="artifacts">
-        <div v-if="!shown.length" class="empty">
-          {{ scope === "all" ? "还没有构建产物" : "当前项目还没有构建产物" }}
-        </div>
-        <div
-          v-for="a in shown"
-          :key="a.path"
-          class="art"
-          @mouseenter="onArtHover(a, $event)"
-          @mouseleave="onArtLeave(a)"
-        >
+    <div v-show="!collapsed" class="artifacts">
+      <div v-if="!shown.length" class="empty">暂无产物，在中间输入需求即可自动生成</div>
+      <div
+        v-for="a in shown"
+        :key="a.path"
+        :ref="(el) => setArtRef(a.path, el)"
+        class="art"
+        :class="{ focused: isFocused(a) }"
+        @mouseenter="onArtHover(a, $event)"
+        @mouseleave="onArtLeave(a)"
+      >
         <img class="art-logo" :src="modeLogo(a.mode)" alt="" :title="`${a.mode === 'kid' ? '儿童模式' : a.mode === 'dev' ? '开发者模式' : '专业模式'}产物`" />
         <span class="art-name" :title="a.path">{{ displayName(a) }}</span>
         <span class="art-meta">{{ fmtSize(a.bytes) }} · {{ fmtTime(a.modifiedMs) }}</span>
@@ -379,8 +379,7 @@ onMounted(() => {
           <button class="icon-btn del" title="删除这个产物" @click="deleteArtifact(a)">🗑</button>
         </div>
       </div>
-      </div>
-    </template>
+    </div>
 
     <!-- 图片产物悬停缩略图：固定定位，避免被左栏滚动容器裁切 -->
     <img
@@ -465,7 +464,7 @@ onMounted(() => {
 
 <style scoped>
 .panel { flex: 1; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; }
-/* 标题栏：左侧折叠 + 计数，右侧范围切换（当前/全部）+ 隐藏 */
+/* 标题栏：只保留折叠箭头、名称与非零计数 */
 .art-head {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 8px; border-bottom: 1px solid var(--border-color); flex-shrink: 0;
@@ -481,21 +480,6 @@ onMounted(() => {
   padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 15px;
   color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border-color);
 }
-.ah-tools { margin-left: auto; display: flex; gap: 4px; }
-.ah-btn {
-  padding: 2px 7px; border-radius: 6px; cursor: pointer;
-  font-size: 10.5px; line-height: 15px;
-  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-muted);
-}
-.ah-btn:hover { border-color: var(--accent); color: var(--accent); }
-.ah-btn.on { border-color: var(--accent); color: #fff; background: var(--accent); }
-/* 隐藏态：左栏只留一条恢复入口 */
-.art-restore {
-  margin: 8px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
-  text-align: left; font-family: inherit; font-size: 12px;
-  border: 1px dashed var(--border-color); background: transparent; color: var(--text-muted);
-}
-.art-restore:hover { border-color: var(--accent); color: var(--accent); }
 .tool {
   font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
@@ -508,6 +492,10 @@ onMounted(() => {
 .art {
   display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; padding: 5px 8px;
   border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
+}
+.art.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .art-name { flex: 1; font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; word-break: break-all; }
 /* 模式专属 Logo：20px 小图，置于名称左侧 */
@@ -548,7 +536,8 @@ onMounted(() => {
 .icon-btn.del:hover:not(:disabled) { background: #e5484d; border-color: #e5484d; color: #fff; }
 .empty {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  color: var(--text-muted); font-size: 13px; padding: 20px;
+  color: var(--text-muted); font-size: 12px; line-height: 1.7;
+  text-align: center; padding: 20px; opacity: 0.55;
 }
 /* ADB 引导弹窗：与其它弹窗同款遮罩 */
 .mask {

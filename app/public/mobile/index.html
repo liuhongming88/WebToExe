@@ -21,36 +21,24 @@
       </div>
       <div class="pet-label" id="pet-label">等配对码</div>
       <div class="brand-name">WebToExeLhm 手机远控</div>
-      <div class="brand-sub">扫码配对 · 远程指挥桌面端</div>
+      <div class="brand-sub">输入配对码 · 远程指挥桌面端</div>
     </div>
 
     <form id="connect-form" class="card" autocomplete="off">
-      <!-- 扫码按钮（放在表单上方，醒目位置） -->
-      <button type="button" id="btn-scan" class="btn btn-scan">
-        <span class="scan-icon">📷</span>
-        <span class="scan-label">扫码连接 WebToExeLhm</span>
-        <span class="scan-sub">桌面端「多端协同」页面扫码即得</span>
-      </button>
-
-      <div class="scan-sep"><span>或手动填写</span></div>
-
+      <!-- 主入口：只填配对码。APK 已内置服务器，网页版自动取当前地址 -->
       <div class="field">
-        <label for="inp-server">服务器地址</label>
-        <div class="row">
-          <input id="inp-server" type="text" inputmode="url" placeholder="192.168.1.100" />
-          <input id="inp-port" type="number" inputmode="numeric" placeholder="8787" class="port" />
-        </div>
-        <p class="hint">默认同源自动取当前页面地址；手机与桌面须同一局域网</p>
-      </div>
-
-      <div class="field">
-        <label for="inp-pair">配对码 / Token</label>
-        <input id="inp-pair" type="text" inputmode="text" placeholder="桌面扫码页显示的一次性配对码" autocapitalize="off" spellcheck="false" />
-      </div>
-
-      <div class="field">
-        <label for="inp-path">WS 路径</label>
-        <input id="inp-path" type="text" inputmode="url" value="/v1/ws" />
+        <label for="inp-pair">配对码</label>
+        <input
+          id="inp-pair"
+          class="pair-input"
+          type="text"
+          inputmode="text"
+          maxlength="8"
+          placeholder="输入 8 位配对码"
+          autocapitalize="characters"
+          spellcheck="false"
+        />
+        <p class="hint">桌面端「多端协同」实时显示；一次性，120 秒内有效</p>
       </div>
 
       <button id="btn-connect" type="submit" class="btn btn-primary">
@@ -58,12 +46,40 @@
         <span class="btn-spinner" hidden></span>
       </button>
 
+      <div class="srv-line">
+        <span id="srv-summary">服务器：自动取当前地址</span>
+        <button type="button" id="btn-adv" class="link-btn">修改</button>
+      </div>
+
+      <!-- 高级：默认收起；APK 内置地址，一般无需展开 -->
+      <div id="adv-fields" class="adv-fields" hidden>
+        <div class="field">
+          <label for="inp-server">服务器地址</label>
+          <div class="row">
+            <input id="inp-server" type="text" inputmode="url" placeholder="192.168.1.100" />
+            <input id="inp-port" type="number" inputmode="numeric" placeholder="8787" class="port" />
+          </div>
+          <p class="hint">手机与桌面须同一局域网；电脑 IP 变了在这里改</p>
+        </div>
+
+        <div class="field">
+          <label for="inp-path">WS 路径</label>
+          <input id="inp-path" type="text" inputmode="url" value="/v1/ws" />
+        </div>
+
+        <button type="button" id="btn-scan" class="btn btn-scan">
+          <span class="scan-icon">📷</span>
+          <span class="scan-label">页内扫码（多数手机浏览器不支持）</span>
+          <span class="scan-sub">推荐用手机系统相机扫桌面二维码，或直接输入配对码</span>
+        </button>
+      </div>
+
       <div id="connect-hint" class="hint-line" hidden></div>
     </form>
 
     <div class="foot-note">
-      <p>没有配对码？在桌面端 WebToExeLhm 打开「多端协同」，扫码即得。</p>
-      <p>二维码可直接用手机相机扫码打开本页并自动带码。</p>
+      <p>APK 版已内置服务器，只需输入配对码。</p>
+      <p>网页版用手机系统相机/微信扫桌面二维码，会自动带码打开并连接。</p>
     </div>
   </section>
 
@@ -147,9 +163,15 @@
     <div class="scan-footer">
       <button id="btn-scan-flash" class="btn-ghost" type="button" hidden>💡 手电筒</button>
       <button id="btn-scan-switch" class="btn-ghost" type="button" hidden>🔄 切换前后摄像头</button>
+      <!-- 摄像头被 HTTP / 微信 / 系统权限拒绝时的兜底：拍照后本地识别二维码（不依赖实时取流） -->
+      <button id="btn-scan-photo" class="btn-ghost" type="button">📷 拍照扫码（摄像头不可用时）</button>
+      <input id="scan-file" type="file" accept="image/*" capture="environment" hidden />
       <div class="scan-error" id="scan-error" hidden></div>
     </div>
   </section>
+
+  <!-- 离线解码容器：拍照扫码用（不可见，不能用 display:none 以免部分内核不给画布） -->
+  <div id="qr-file-reader" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden"></div>
 
   <div class="landscape-tip">
     <div>

@@ -10,6 +10,7 @@ import { onBeforeUnmount, onMounted, computed, ref, watch } from "vue";
 import { useAgentStore } from "../../stores/agent";
 import { useRequirementStore } from "../../stores/requirement";
 import { useWebchatStore } from "../../stores/webchat";
+import { slotOptions } from "../../utils/intentUnderstanding";
 
 const agent = useAgentStore();
 const requirement = useRequirementStore();
@@ -73,6 +74,25 @@ const ask = computed(() => agent.clarifyPayload);
  * 为空时回退 originalRequirement（它在 clarifyGate 执行时还没赋值） */
 const original = computed(() => agent.clarifyText?.trim() || agent.originalRequirement.trim());
 
+/** P0-1：平台对用户原话的结构化理解（我理解你要…） */
+const echo = computed(() => requirement.intentEcho);
+
+/** P0-2：真正缺的槽位；内容缺失优先问内容，而不是交付形态 */
+const missing = computed(() => requirement.intentSlots ?? []);
+const contentMissing = computed(() => !ask.value && missing.value.includes("content"));
+const contentOptions = slotOptions("content");
+
+/** 用户确认「平台理解对了」：不重跑意图，直接按原需求开工 */
+function confirmEcho() {
+  const t = original.value;
+  if (t) agent.resolveClarify(t);
+}
+
+/** 只补内容槽位：原始需求 + 具体内容，交付形态沿用已判定结果 */
+function chooseContent(opt: { label: string; value: string }) {
+  agent.resolveClarify(`${original.value}。具体内容：${opt.value}`);
+}
+
 /** 展示的选项：主脑中途提问用后端给的 options，否则回退固定 4 交付形态 */
 const options = computed<ClarifyOption[]>(() => {
   const opts = ask.value?.options;
@@ -131,8 +151,13 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       <div class="modal" role="dialog" aria-modal="true" aria-label="需求澄清">
         <div class="head">
           <div>
-            <h2>{{ ask ? "🤔 主脑需要你定" : "🤔 我猜不准，你来定" }}</h2>
-            <p v-if="!ask" class="sub">
+            <h2>{{ ask ? "🤔 主脑需要你定" : contentMissing ? "🤔 先告诉我做什么" : "🤔 我猜不准，你来定" }}</h2>
+            <p v-if="!ask && contentMissing" class="sub">
+              置信度
+              <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
+              —— 交付形态大致有数，但「具体做什么内容」还没说清。AI 不瞎猜，先选一个方向，或在下面直接输入：
+            </p>
+            <p v-else-if="!ask" class="sub">
               意图置信度
               <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
               （低于 70）—— AI 无法确定你想要的交付形态，为避免「瞎猜」导致编译翻车，请选择：
@@ -159,7 +184,26 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           <span class="req-text">{{ ask ? ask.question : (original || "（未识别到文本）") }}</span>
         </div>
 
-        <div class="grid">
+        <!-- P0-1：把平台的理解说人话回显出来，理解对了可一键确认 -->
+        <div v-if="echo && !ask" class="echo">
+          <div class="echo-head">
+            <span class="echo-label">我理解你要</span>
+            <b class="echo-text">{{ echo.summary }}</b>
+            <button v-if="!missing.length" class="echo-ok" @click="confirmEcho">对，就按这个来</button>
+          </div>
+          <div v-if="echo.assumptions.length" class="echo-assume">
+            默认按：{{ echo.assumptions.join("；") }}（不对就在下面改）
+          </div>
+        </div>
+
+        <!-- P0-2：内容缺失优先问内容；否则维持交付形态四选一 -->
+        <div v-if="contentMissing" class="grid content-grid">
+          <button v-for="opt in contentOptions" :key="opt.label" class="card" @click="chooseContent(opt)">
+            <span class="title">{{ opt.label }}</span>
+            <span class="desc">{{ opt.desc }}</span>
+          </button>
+        </div>
+        <div v-else class="grid">
           <button
             v-for="opt in options"
             :key="opt.key"
@@ -187,7 +231,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           {{
             ask
               ? "你的选择将直接回传给主脑，继续当前推理。也可自由输入回答；右上角关闭 = 跳过本轮提问。"
-              : "选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。也可直接输入你的完整想法（P3 自由文本）。右上角关闭 = 放弃本轮。"
+              : contentMissing
+                ? "选定内容后会带上你原来的需求一起重新理解；交付形态沿用当前判断。也可直接输入完整想法。"
+                : "选定后将以「显式点名」回写需求并重跑意图路由（置信度 → 90），语言随之锁定，不会再猜错。也可直接输入你的完整想法（P3 自由文本）。右上角关闭 = 放弃本轮。"
           }}
         </p>
       </div>
@@ -244,6 +290,25 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   padding: 1px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
 }
 .req-text { font-size: 12px; line-height: 1.6; color: #c8c8c6; word-break: break-all; }
+
+/* P0-1 理解回显 */
+.echo {
+  margin-top: 10px; padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(64, 158, 255, 0.08);
+  border: 1px solid rgba(64, 158, 255, 0.28);
+}
+.echo-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.echo-label { flex-shrink: 0; font-size: 11px; color: #7fb3ff; }
+.echo-text { flex: 1; min-width: 180px; font-size: 12px; line-height: 1.6; color: #e8f1ff; word-break: break-all; }
+.echo-ok {
+  flex-shrink: 0; padding: 4px 10px;
+  border-radius: 6px; border: 1px solid rgba(64, 158, 255, 0.5);
+  background: rgba(64, 158, 255, 0.16); color: #cfe4ff;
+  font-size: 11px; cursor: pointer;
+}
+.echo-ok:hover { background: rgba(64, 158, 255, 0.28); }
+.echo-assume { margin-top: 6px; font-size: 11px; line-height: 1.6; color: #ffd479; }
 
 .grid {
   display: grid;

@@ -91,7 +91,7 @@ fn verify_patch(patch_zip: &Path, exe: &Path, sig: &Path) -> Result<(), AppError
 /// 人类【立即重启】入口：验签 → 解包 → 写交易文件 → 拉起启动器 → 退出主程序。
 /// 备份与替换由启动器在「主进程退出、文件锁释放后」执行，绝不在运行中自我覆盖。
 #[tauri::command]
-pub fn evolve_approve_apply(app: tauri::AppHandle) -> Result<(), AppError> {
+pub async fn evolve_approve_apply(app: tauri::AppHandle) -> Result<(), AppError> {
     let s = crate::evolve::current_session()?;
     let patch_zip = s
         .patch_zip
@@ -100,6 +100,33 @@ pub fn evolve_approve_apply(app: tauri::AppHandle) -> Result<(), AppError> {
         .ok_or_else(|| AppError::new("EVOLVE_NO_PATCH", "尚未生成补丁包，无法应用"))?;
     if !patch_zip.is_file() {
         return Err(AppError::new("EVOLVE_NO_PATCH", "补丁包不存在，请重新打包"));
+    }
+
+    // L7 设计 D4：写活 exe 前必须再过一次 security::gate 的人类一次性 Token。
+    // 前端弹窗点击只是「发起」；后端这里才是最终闸门，即使完全访问权限也必须人工确认
+    // （gate::needs_confirm_even_full 已把 self_evolve_apply 列入强制确认）。
+    let (_op_id, rx) = crate::security::gate::request_approval(
+        &app,
+        "self_evolve_apply",
+        &format!(
+            "应用自进化补丁 {}：将备份当前 exe 并替换，60 秒内崩溃自动回滚",
+            s.id
+        ),
+    )?;
+    let approved = tokio::time::timeout(std::time::Duration::from_secs(180), rx)
+        .await
+        .map_err(|_| {
+            AppError::new(
+                "EVOLVE_APPROVAL_TIMEOUT",
+                "等待人类安全确认超时（180s），已取消应用补丁",
+            )
+        })?
+        .unwrap_or(false);
+    if !approved {
+        return Err(AppError::new(
+            "EVOLVE_APPROVAL_DENIED",
+            "人类未授权本次应用（安全确认被拒绝），补丁未写入",
+        ));
     }
 
     let (new_exe, new_sig) = extract_artifact(&s.id, &patch_zip)?;

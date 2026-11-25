@@ -291,7 +291,7 @@ MCP 意图短路 → 研究型需求走 researchLane
 
 ## 7. 测试
 
-- 目录：`app/tests/`，**172 个 spec / 1682 个 `it()`**（静态盘点口径）。
+- 目录：`app/tests/`，**186 个 spec / 1900 个 `it()`**（静态盘点口径）。
 - 覆盖重点：
   - 意图识别与需求契约：`requirement.spec.ts`、`intent-contract.spec.ts`；
   - 工具循环与权限：`tool-loop.spec.ts`、`permission-gate.spec.ts`；

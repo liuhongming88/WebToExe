@@ -16,6 +16,9 @@ export const useArtifactsStore = defineStore("artifacts", {
     root: "" as string,
     /** 刷新中（防止并发重复拉取） */
     refreshing: false,
+    /** 系统通知点击后需要高亮的产物；版本号保证重复点击同一路径也会重新定位 */
+    focusedPath: "",
+    focusVersion: 0,
   }),
   actions: {
     /**
@@ -35,6 +38,11 @@ export const useArtifactsStore = defineStore("artifacts", {
       } finally {
         this.refreshing = false;
       }
+    },
+    /** 系统通知深链：记录目标产物；面板据此展开、滚动并高亮。 */
+    focus(path: string) {
+      this.focusedPath = path;
+      this.focusVersion += 1;
     },
     /** 切换项目时清空（避免短暂显示上个项目的产物） */
     clear() {

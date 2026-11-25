@@ -63,6 +63,15 @@ pub async fn cruise_scan_now(force: Option<bool>) -> Result<Value, AppError> {
     }))
 }
 
+/// 发现池列表：免 Token 端点爬取结果（来源仓库 / 探活状态 / 是否已自动入池）。
+///
+/// 与 `cruise_status` 的计数互补：这里给出「爬到了哪些端点」的明细，
+/// 供前端【Token 福利 → 免 Token 端点爬取】逐条展示与复探。
+#[tauri::command]
+pub async fn cruise_endpoints() -> Result<Value, AppError> {
+    Ok(json!({ "ok": true, "endpoints": cruise::discovered_snapshot() }))
+}
+
 /// 手动探活：传 node 探单个；不传则复探所有冷却中的发现池节点。
 #[tauri::command]
 pub async fn cruise_probe(node: Option<String>) -> Result<Value, AppError> {

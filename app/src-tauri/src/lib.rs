@@ -306,6 +306,7 @@ pub fn run() {
             commands::project::validate_cpp_project,
             commands::project::write_code,
             crash_diag::report_crash,
+            remote_ipc::remote_task_result,
             evolve::evolve_status,
             evolve::evolve_start,
             evolve::evolve_apply_patch,
@@ -335,6 +336,8 @@ pub fn run() {
             skills::add_skill_root,
             skills::remove_skill_root,
             skills::search_gitee_skills,
+            skills::get_search_sources,
+            skills::set_gitee_search_token,
             skills::search_skill_repos,
             skills::search_skillsmp,
             skills::search_mcp_repos,
@@ -378,6 +381,16 @@ pub fn run() {
             commands::kernel::kernel_set_enabled,
             commands::kernel::kernel_ledger_recent,
             commands::kernel::kernel_ledger_summary,
+            // L7 P3：长任务全状态快照 / 断点续跑 / 目标溯源 / 领域适配
+            commands::kernel::run_state_save,
+            commands::kernel::run_state_load,
+            commands::kernel::run_state_list,
+            commands::kernel::run_state_delete,
+            commands::kernel::run_state_derive_goal,
+            commands::kernel::run_state_detect_domain,
+            commands::kernel::run_state_domain_profiles,
+            commands::kernel::run_state_checksums,
+            commands::kernel::run_state_env_drift,
             // V9.0 圆桌讨论日志落盘：审查员/主脑/判负 三条发言结构化追加 JSONL。
             commands::debate::debate_log_append,
             commands::debate::debate_log_recent,
@@ -448,6 +461,8 @@ pub fn run() {
             commands::app::force_extract_web_code,
             clipboard_watch::read_clipboard_code,
             clipboard_watch::clipboard_watch_set,
+            clipboard_watch::clipboard_mode_get,
+            clipboard_watch::clipboard_mode_set,
             commands::brain::get_brain_config,
             commands::brain::save_brain_config,
             commands::brain::squash_errors,
@@ -530,6 +545,12 @@ pub fn run() {
             commands::mcp_hub::mcp_hub_tools,
             commands::mcp_hub::mcp_hub_route,
             commands::mcp_hub::mcp_hub_mount,
+            commands::mcp_hub::mcp_hub_custom_add,
+            commands::mcp_hub::mcp_hub_custom_remove,
+            // V9.1 内置连接器：GitHub / S3 兼容对象存储（复用插件通道 + DPAPI 保险箱）
+            commands::connectors::connector_presets,
+            commands::connectors::connector_status,
+            commands::connectors::connector_save,
             commands::plugins::api_key_set,
             commands::plugins::api_key_clear,
             // 技能自动吞噬（GitHub/Gitee 搜索 + 两阶段确认安装）
@@ -609,12 +630,15 @@ pub fn run() {
             commands::gateway::gateway_quota_usage,
             commands::gateway::quota_inventory,
             commands::gateway::gateway_probe_provider,
+            commands::gateway::free_pool_selftest,
             // V8.0 Agent Reach 阻断修复：前端本地网关 fetch 全走 Rust 代理（根治 Failed to fetch）
             commands::gateway::proxy_gateway_get,
             // V8.1 本地 AI 算力总控台：我的模型源（多源聚合）+ 外部固定 Key
             commands::gateway::gateway_upstreams_get,
             commands::gateway::gateway_upstreams_save,
             commands::gateway::gateway_paid_channels_get,
+            commands::gateway::gateway_test_unlimited_get,
+            commands::gateway::gateway_test_unlimited_set,
             commands::gateway::gateway_paid_channels_set,
             commands::gateway::gateway_external_key_get,
             commands::gateway::gateway_external_key_rotate,
@@ -639,6 +663,7 @@ pub fn run() {
             commands::cruise::cruise_scan_now,
             commands::cruise::cruise_probe,
             commands::cruise::cruise_events,
+            commands::cruise::cruise_endpoints,
             commands::cruise::cruise_claim,
             commands::cruise::cruise_claim_report,
             // 用户画像持久化（首次安装 Onboarding 问答 → 针对性检测 + 默认推荐）
@@ -656,6 +681,7 @@ pub fn run() {
             commands::tray_idle::tray_task_begin,
             commands::tray_idle::tray_task_finish,
             commands::tray_idle::tray_set_task,
+            commands::tray_idle::tray_queue_clear,
         ])
         // 主窗口显示时机：不再在 PageLoadEvent::Finished 直接 show。
         // 那一刻只是 HTML/JS/CSS 资源加载完，JS 还没执行、Vue 还没挂载，
@@ -694,9 +720,13 @@ pub fn run() {
                 clipboard_watch::saved_on(),
                 clipboard_watch::watch_requested()
             ));
+            // V9.0 侦测范围：先恢复上次保存的范围，再按开关启动线程（避免默认 all 闪一下）。
+            clipboard_watch::set_clipboard_mode(clipboard_watch::saved_mode());
             if clipboard_watch::saved_on() || clipboard_watch::watch_requested() {
                 clipboard_watch::set_clipboard_watch(true);
             }
+            // V9.0 托盘队列：启动恢复「最近完成」记录（排队/运行不恢复，避免假状态卡住 tooltip）。
+            commands::tray_idle::load_queue(app.handle());
             // 延迟 1.5s 让网关先起 → 再装主脑桥（避免 WS 路由就绪时桥尚未安装）
             let app_h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -992,20 +1022,54 @@ pub fn run() {
                 // 刘总要求：关闭主窗口只保留托盘图标（不退出应用）。
                 // 真正退出只走托盘右键菜单「退出 WebToExeLhm」，避免长任务被 X 误杀。
                 api.prevent_close();
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.hide();
-                    // 🪟 隐藏到托盘时同步隐藏内嵌 Webview2 子窗口，防止其残留成幽灵窗口
-                    if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
-                        let _ = web.hide();
+                // 直接隐藏「触发本事件的窗口」：不再按 label 二次查找 ——
+                // 查找失败时只剩 prevent_close 生效，表现正是用户看到的「点 X 毫无反应」。
+                // hide 万一失败就退化为最小化（用户至少要看到窗口收起，不能"没反应"）。
+                let hidden = match app.hide() {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("[WebToExeLhm] 隐藏主窗口失败（{e}），退化为最小化");
+                        app.minimize().is_ok()
                     }
-                    let _ = app.emit(
-                        "tray-toast",
-                        if busy {
-                            "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）"
-                        } else {
-                            "已最小化至托盘（点击托盘图标恢复，右键可退出）"
-                        },
-                    );
+                };
+                // 落一行文件日志（dev 控制台不可见时也能事后核对「点 X 到底有没有触发」）。
+                if let Some(dir) = crate::kernel::config::app_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("tray-close.log"))
+                    {
+                        use std::io::Write;
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let _ = writeln!(f, "{ts} CloseRequested busy={busy} hidden={hidden}");
+                    }
+                }
+                // 🪟 隐藏到托盘时同步隐藏内嵌 Webview2 子窗口，防止其残留成幽灵窗口
+                if let Some(web) = app.get_webview(crate::commands::app::WEB_CHAT_LABEL) {
+                    let _ = web.hide();
+                }
+                {
+                    let toast = if busy {
+                        "智能体正在后台为您写代码，已最小化至托盘（点击托盘图标恢复）"
+                    } else {
+                        "已最小化至托盘（点击托盘图标恢复，右键可退出）"
+                    };
+                    let _ = app.emit("tray-toast", toast);
+                    // Windows 11 默认把新托盘图标收进「^」溢出区，用户点 X 后看不到图标，
+                    // 会误以为"关不掉/没反应"。这里补一条系统通知作为可见反馈：
+                    // 点通知即恢复窗口（on_action 的 tap 分支），不改变"X 不退出"的既有策略。
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title("WebToExeLhm 仍在运行")
+                        .body(format!(
+                            "{toast}。若右下角没看到图标，请点任务栏的 ^ 展开。"
+                        ))
+                        .show();
                 }
             }
         })
@@ -1077,44 +1141,158 @@ mod webview2_tests {
 }
 
 // ---------------------------------------------------------------------------
-// 多端协同主脑桥：把 WS 网关的 task:start 转进真实编译路径
+// 多端协同主脑桥：把 WS 网关的 task:start 转进**真实本地总控**（V9.0）
 // ---------------------------------------------------------------------------
 
+/// 远程任务等待前端真实总控回执的超时上限。
+///
+/// 只有「前端回执迟迟不来」（WebView 未就绪 / JS 异常 / 总控卡死）才超时；
+/// 正常路径由前端在 orchestrator 完成（phase=done/aborted）后立刻回填。
+const REMOTE_TASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 远程任务回执（前端 `remote_task_result` 写入）。
+struct RemoteTaskOutcome {
+    ok: bool,
+    summary: String,
+}
+
+/// taskId → 回执 oneshot 发送端。前端完成真实派发后经 IPC 回填。
+static REMOTE_TASK_WAITERS: Mutex<
+    Option<HashMap<String, tokio::sync::oneshot::Sender<RemoteTaskOutcome>>>,
+> = Mutex::new(None);
+
+fn remote_waiters() -> std::sync::MutexGuard<'static, Option<HashMap<String, tokio::sync::oneshot::Sender<RemoteTaskOutcome>>>> {
+    REMOTE_TASK_WAITERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 登记一个等待槽（同一 taskId 重复登记时替换旧槽，旧槽自然断开）。
+fn register_remote_waiter(task_id: &str) -> tokio::sync::oneshot::Receiver<RemoteTaskOutcome> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    remote_waiters()
+        .get_or_insert_with(HashMap::new)
+        .insert(task_id.to_string(), tx);
+    rx
+}
+
+/// 清理仍未被消费的等待槽（超时 / 前端未回执）。
+fn drop_remote_waiter(task_id: &str) {
+    if let Some(map) = remote_waiters().as_mut() {
+        map.remove(task_id);
+    }
+}
+
+/// 前端真实总控完成后回填结果。
+///
+/// 返回 `true` 表示回执被对应等待槽接收；`false` 表示任务已超时/不存在
+/// （前端可据此忽略，不再重试）。
+fn deliver_remote_result(task_id: &str, ok: bool, summary: String) -> bool {
+    let Some(tx) = remote_waiters()
+        .as_mut()
+        .and_then(|m| m.remove(task_id))
+    else {
+        return false;
+    };
+    tx.send(RemoteTaskOutcome { ok, summary }).is_ok()
+}
+
+/// IPC 外壳：命令必须放在子模块里，否则与 `generate_handler!` 在同一模块
+/// 会触发宏生成的 `__cmd__*` 符号重复定义（E0255）。
+mod remote_ipc {
+    /// V9.0 多端协同：前端完成真实总控派发后回填结果。
+    #[tauri::command]
+    pub fn remote_task_result(task_id: String, ok: bool, summary: String) -> bool {
+        super::deliver_remote_result(&task_id, ok, summary)
+    }
+}
+
 /// Tauri 主程序里的主脑桥实现：持有 AppHandle。
-/// WS 网关的 InMemoryDispatcher 优先查 ORCH_BRIDGE——存在就走本实现（真实 g++ 编译 + 日志流）；
-/// 不存在就 fallback 到 spawn_coder_build（同一条路径，同样真实）；
-/// 两者都没有才回演示任务（g++ 也没找到时兜底）。
+///
+/// V9.0 起不再直接跑 g++ 兜底：先把任务 emit 给前端 `remote://task`，
+/// 由**本机真实总控**（requirement → skills → agent → 编译）执行，
+/// 完成后前端调 `remote_task_result` 回填 → 这里推 done 帧给手机。
+/// 只有超时/前端不可用时才降级到 `FallbackDispatcher`（同一条真实 g++ 路径），
+/// 且会在手机上明确标注「降级兜底」，不伪造成功。
 struct RealOrchestratorBridge {
-    #[allow(dead_code)]
     handle: tauri::AppHandle,
 }
 
 impl gateway::ws::OrchestratorBridge for RealOrchestratorBridge {
-    fn spawn_orchestrator(&self, sid: &str, task_id: &str, prompt: &str, _employee: &str) {
+    fn spawn_orchestrator(&self, sid: &str, task_id: &str, prompt: &str, employee: &str) {
         let sid = sid.to_string();
         let task_id = task_id.to_string();
         let prompt = prompt.to_string();
-        // 先给手机推一个启动 ack，再跑真实 g++ 编译
+        let employee = employee.to_string();
+        let handle = self.handle.clone();
         tokio::spawn(async move {
-            // 启动 ack
-            {
-                let chunk = format!(
-                    "[主脑桥] orchestrator://{} task {}：{}",
-                    &sid,
-                    &task_id,
-                    prompt.chars().take(60).collect::<String>()
-                );
+            let push = |ty: &str, payload: serde_json::Value| {
                 if let Some(tx) = gateway::ws::get_bridge_tx(&sid) {
-                    let _ = tx.send(gateway::ws::frame_for_bridge(
-                        "stream",
+                    let _ = tx.send(gateway::ws::frame_for_bridge(ty, &task_id, payload));
+                }
+            };
+            // 启动 ack：让手机立刻知道任务已被本机接收（不是假进度，只是受理回执）
+            push(
+                "stream",
+                serde_json::json!({
+                    "taskId": &task_id,
+                    "chunk": format!(
+                        "[主脑桥] 已转交本机真实总控（员工：{}） task {}：{}",
+                        if employee.trim().is_empty() { "默认" } else { employee.trim() },
                         &task_id,
-                        serde_json::json!({ "taskId": &task_id, "chunk": chunk }),
-                    ));
+                        prompt.chars().take(60).collect::<String>()
+                    )
+                }),
+            );
+
+            let rx = register_remote_waiter(&task_id);
+            let emitted = handle
+                .emit(
+                    "remote://task",
+                    serde_json::json!({
+                        "sessionId": &sid,
+                        "taskId": &task_id,
+                        "prompt": &prompt,
+                        "employee": &employee,
+                    }),
+                )
+                .is_ok();
+
+            let outcome = if emitted {
+                match tokio::time::timeout(REMOTE_TASK_TIMEOUT, rx).await {
+                    Ok(Ok(o)) => Some(o),
+                    _ => None,
+                }
+            } else {
+                // 无前端窗口（headless / 测试）→ 立即降级，不空等 15 分钟
+                None
+            };
+
+            match outcome {
+                Some(o) => {
+                    let status = if o.ok { "completed" } else { "failed" };
+                    push(
+                        "done",
+                        serde_json::json!({
+                            "taskId": &task_id,
+                            "status": status,
+                            "result": { "summary": o.summary, "artifacts": [] },
+                            "error": if o.ok { serde_json::Value::Null } else { serde_json::Value::String(o.summary.clone()) },
+                        }),
+                    );
+                }
+                None => {
+                    drop_remote_waiter(&task_id);
+                    push(
+                        "stream",
+                        serde_json::json!({
+                            "taskId": &task_id,
+                            "chunk": "[主脑桥] 本机总控超时未回执，降级到本地 g++ 兜底（会明确标注）\n"
+                        }),
+                    );
+                    // 真实 g++ 编译兜底（spawn_coder_build 内部已通过 get_session_tx 广播完整日志流）
+                    let fallback = gateway::ws::FallbackDispatcher::new();
+                    fallback.spawn_fallback_coder(&sid, &prompt);
                 }
             }
-            // 真实 g++ 编译兜底（spawn_coder_build 内部已通过 get_session_tx 广播完整日志流）
-            let fallback = gateway::ws::FallbackDispatcher::new();
-            fallback.spawn_fallback_coder(&sid, &prompt);
         });
     }
 }

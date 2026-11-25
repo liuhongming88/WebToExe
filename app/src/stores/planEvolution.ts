@@ -353,9 +353,9 @@ export function planToSummary(plan: Plan): string {
   return plan.steps.map((s) => `${s.id}:${s.status}`).join(" ");
 }
 
-/** 判断当前计划是否全部结束（用于工具循环外部的收尾提示） */
+/** 判断当前计划是否全部成功收口；blocked/failed 仍需显式处理，不能视为完成。 */
 export function isPlanSettled(plan: Plan): boolean {
-  return plan.steps.every((s) => s.status === "done" || s.status === "skipped" || s.status === "blocked");
+  return plan.steps.every((s) => s.status === "done" || s.status === "skipped");
 }
 
 /** 当前正在执行的步骤（status=doing 的第一个；无则 null）——状态机的「唯一在做」锚点 */

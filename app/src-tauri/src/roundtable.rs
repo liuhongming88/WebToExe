@@ -14,22 +14,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::brain::{chat_with_usage, load_config};
 use crate::commands::debate::{debate_log_append, DebateRecord};
 
-/// 圆桌角色（发言顺序固定：PM → Architect → Coder → QA）。
+/// 圆桌角色（编译失败：PM → Architect → Coder → QA；支付页首代：Architect → Coder → QA → Healer）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundRole {
     Pm,
     Architect,
     Coder,
     Qa,
+    Healer,
 }
 
 impl RoundRole {
-    /// 发言顺序。
+    /// 编译失败会议的发言顺序。
     pub const ORDER: [RoundRole; 4] = [
         RoundRole::Pm,
         RoundRole::Architect,
         RoundRole::Coder,
         RoundRole::Qa,
+    ];
+
+    /// 支付页首次生成会议的发言顺序（架构 → 编码 → 质检 → 自愈修复师）。
+    pub const FIRST_GEN_ORDER: [RoundRole; 4] = [
+        RoundRole::Architect,
+        RoundRole::Coder,
+        RoundRole::Qa,
+        RoundRole::Healer,
     ];
 
     /// 落盘 source 值（与 `DebateRecord.source` 兼容的字符串）。
@@ -39,6 +48,7 @@ impl RoundRole {
             RoundRole::Architect => "architect",
             RoundRole::Coder => "coder",
             RoundRole::Qa => "qa",
+            RoundRole::Healer => "healer",
         }
     }
 
@@ -49,6 +59,7 @@ impl RoundRole {
             RoundRole::Architect => "架构师",
             RoundRole::Coder => "编码工程师",
             RoundRole::Qa => "质检",
+            RoundRole::Healer => "自愈修复师",
         }
     }
 
@@ -78,6 +89,42 @@ impl RoundRole {
                  任务：判断修复后必须通过哪些验收，评估回归风险与边界条件。\n\
                  输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后给出风险与验收要点（不超过 240 字）。"
             }
+            RoundRole::Healer => {
+                "你是圆桌会议的自愈修复师 @Healer，从可恢复性视角出发。\n\
+                 任务：给出让这份代码重新可运行的最小修复补丁方向，并标明失败时的回滚点。\n\
+                 输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后按【修复】【回滚】两段给出方案（不超过 320 字）。"
+            }
+        }
+    }
+
+    /// 支付页首次生成会议的系统提示（代码尚未编译，目标是资金链路防错）。
+    fn system_first_gen(self) -> &'static str {
+        match self {
+            RoundRole::Architect => {
+                "你是支付页首次生成评审的架构师 @Architect。\n\
+                 任务：在代码落盘前，从结构上检查支付链路是否完整：金额计算、订单状态机、幂等键、支付回调验签、失败重试与并发。\n\
+                 输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后给出结构与资金风险点（不超过 260 字）。\n\
+                 要求：只指出必须改的问题，不要输出完整代码。"
+            }
+            RoundRole::Coder => {
+                "你是支付页首次生成评审的资深编码工程师 @Coder。\n\
+                 任务：给出最多 3 条可立即执行的修改点（改哪里、改成什么），这是落盘前的最终执行依据。\n\
+                 输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后按【修改点 1/2/3】分条（不超过 320 字）。\n\
+                 要求：改法必须具体，不要输出完整代码。"
+            }
+            RoundRole::Qa => {
+                "你是支付页首次生成评审的质量保证 @QA。\n\
+                 任务：列出支付页上线前必须通过的验收项与回归风险（金额边界、重复支付、回调重放、网络失败、移动端布局）。\n\
+                 输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后给出验收与风险要点（不超过 240 字）。"
+            }
+            RoundRole::Healer => {
+                "你是支付页首次生成评审的自愈修复师 @Healer。\n\
+                 任务：综合前序意见，给出把风险降到可接受的最小修复方案，以及修复失败时的回滚方案。\n\
+                 输出格式：第一行写「裁决：通过」或「裁决：需重写」或「裁决：存疑」，换行后按【修复方案】【回滚点】两段（不超过 320 字）。\n\
+                 要求：修复方案必须可落地；不要输出完整代码。"
+            }
+            // 支付页首代会议不使用 PM 角色，保留兜底避免 match 不完整。
+            RoundRole::Pm => "",
         }
     }
 
@@ -195,11 +242,21 @@ fn build_dossier(requirement: &str, code: &str, error: &str) -> String {
     )
 }
 
+/// 支付页首代组卷：需求 + 待落盘代码 + 明确的资金链路检查目标。
+fn build_first_gen_dossier(requirement: &str, code: &str) -> String {
+    let req = clip_chars(requirement.trim(), 1_200);
+    format!(
+        "【用户需求】\n{}\n\n【首次生成、尚未落盘的代码】\n```html\n{}\n```\n\n【本次会议目标】\n在代码落盘/编译前做首代评审，重点检查：金额计算与精度、订单状态与幂等、支付回调验签与重放、失败重试、并发与重复提交。",
+        if req.is_empty() { "（未提供，请从代码推断支付页用途）" } else { &req },
+        squeeze_code(code),
+    )
+}
+
 /// 防御式解析：第一行「裁决：通过|需重写|存疑」拆出裁决，其余为观点。
 /// 缺裁决行 → 按角色默认：Coder/Architect 默认「需重写」，PM/QA 默认「存疑」。
 fn split_viewpoint(text: &str, role: RoundRole) -> (String, String) {
     let default_verdict = match role {
-        RoundRole::Coder | RoundRole::Architect => "需重写",
+        RoundRole::Coder | RoundRole::Architect | RoundRole::Healer => "需重写",
         RoundRole::Pm | RoundRole::Qa => "存疑",
     };
     let mut verdict = default_verdict.to_string();
@@ -337,11 +394,156 @@ pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> R
     report
 }
 
-/// 聚合各角色观点 → 最终报告。
-fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
-    let by_role = |id: &str| speeches.iter().find(|s| s.role == id && s.note.is_none());
+/// 支付页首次生成圆桌：Architect → Coder → QA → Healer，在代码落盘前做资金链路评审。
+///
+/// 与编译失败会议的区别：
+/// - 没有编译报错，组卷是「需求 + 待落盘代码 + 首代检查目标」；
+/// - 角色用首代专用提示词，Healer 必须给出最小修复方案与回滚点；
+/// - 逐条落盘 `debate.jsonl`，前端可见记录；会议失败返回 `usedBrain=false` 由前端降级。
+pub async fn convene_first_generation(code: &str, requirement: &str) -> RoundtableReport {
+    let cfg = load_config();
+    if !cfg.enabled {
+        return fail("副大脑未启用");
+    }
+    if code.trim().is_empty() {
+        return fail("待评审代码为空");
+    }
 
-    // 裁决优先级：任一明确「通过」且无「需重写」→ 通过；有「需重写」→ 需重写；否则降级重试
+    let dossier = build_first_gen_dossier(requirement, code);
+    let mut speeches: Vec<RoundSpeech> = Vec::new();
+    let mut tokens_total: u64 = 0;
+
+    for role in RoundRole::FIRST_GEN_ORDER {
+        let system = role.system_first_gen();
+        if system.is_empty() {
+            continue;
+        }
+        let mut cfg_i = cfg.clone();
+        cfg_i.timeout_ms = cfg_i.timeout_ms.max(20_000);
+        if !cfg_i.debate.reviewer_model.trim().is_empty() {
+            cfg_i.model = cfg_i.debate.reviewer_model.clone();
+        }
+
+        let prior = prior_block(&speeches);
+        let user = role.user(&dossier, &prior);
+
+        let speech = match chat_with_usage(&cfg_i, system, &user, 1_200).await {
+            Ok((text, usage)) => {
+                let tokens = usage.map(|u| u.total()).unwrap_or(0);
+                tokens_total += tokens;
+                let raw = text.trim().trim_matches('`').trim().to_string();
+                if raw.is_empty() {
+                    RoundSpeech {
+                        role: role.id().into(),
+                        title: role.title().into(),
+                        viewpoint: "（发言为空）".into(),
+                        verdict: "存疑".into(),
+                        note: Some("返回为空".into()),
+                        tokens: 0,
+                        ts: now_ts(),
+                    }
+                } else {
+                    let (viewpoint, verdict) = split_viewpoint(&raw, role);
+                    RoundSpeech {
+                        role: role.id().into(),
+                        title: role.title().into(),
+                        viewpoint: clip_chars(&viewpoint, 1_600),
+                        verdict,
+                        note: None,
+                        tokens,
+                        ts: now_ts(),
+                    }
+                }
+            }
+            Err(e) => RoundSpeech {
+                role: role.id().into(),
+                title: role.title().into(),
+                viewpoint: "（发言失败）".into(),
+                verdict: "存疑".into(),
+                note: Some(e.message),
+                tokens: 0,
+                ts: now_ts(),
+            },
+        };
+
+        let _ = debate_log_append(DebateRecord {
+            ts: speech.ts,
+            source: speech.role.clone(),
+            speaker: speech.title.clone(),
+            round: 1,
+            viewpoint: speech.viewpoint.clone(),
+            conclusion: speech.verdict.clone(),
+            divergence: String::new(),
+            project: String::new(),
+        });
+
+        speeches.push(speech);
+    }
+
+    let mut report = aggregate_first_generation(&speeches, tokens_total);
+    let _ = debate_log_append(DebateRecord {
+        ts: now_ts(),
+        source: "verdict".into(),
+        speaker: "圆桌主席（支付页首代）".into(),
+        round: 1,
+        viewpoint: report.agreed_fix.clone(),
+        conclusion: report.verdict.clone(),
+        divergence: report.divergence.clone(),
+        project: String::new(),
+    });
+    report.used_brain = true;
+    report.note = None;
+    report
+}
+
+/// 首代聚合：修复方案优先 Healer（自愈），其次 Coder / Architect；风险取 QA。
+fn aggregate_first_generation(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
+    let by_role = |id: &str| speeches.iter().find(|s| s.role == id && s.note.is_none());
+    let verdict = verdict_of(speeches);
+    let agreed_fix = if verdict == "通过" {
+        String::new()
+    } else {
+        ["healer", "coder", "architect"]
+            .iter()
+            .find_map(|id| {
+                by_role(id).and_then(|s| {
+                    let t = s.viewpoint.trim();
+                    if t.is_empty() || t.starts_with("（") {
+                        None
+                    } else {
+                        Some(clip_chars(t, 1_200))
+                    }
+                })
+            })
+            .unwrap_or_default()
+    };
+    let risks = by_role("qa")
+        .map(|s| clip_chars(s.viewpoint.trim(), 1_200))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_default();
+    RoundtableReport {
+        verdict,
+        agreed_fix,
+        risks,
+        divergence: divergence_of(speeches),
+        speeches: speeches.to_vec(),
+        used_brain: false,
+        note: None,
+        tokens,
+    }
+}
+
+/// Tauri IPC：支付页首次生成圆桌（前端在首份代码落盘前调用）。
+#[tauri::command]
+pub async fn roundtable_first_generation(
+    code: String,
+    requirement: String,
+) -> RoundtableReport {
+    convene_first_generation(&code, &requirement).await
+}
+
+/// 会议裁决聚合：任一角色明确「需重写」→ 需重写；否则有「通过」→ 通过；全失败 → 降级重试。
+fn verdict_of(speeches: &[RoundSpeech]) -> String {
     let mut any_pass = false;
     let mut any_rewrite = false;
     let mut any_ok = false;
@@ -356,7 +558,7 @@ fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
             any_rewrite = true;
         }
     }
-    let verdict = if !any_ok {
+    if !any_ok {
         "降级重试".to_string()
     } else if any_rewrite {
         "需重写".to_string()
@@ -364,7 +566,32 @@ fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
         "通过".to_string()
     } else {
         "存疑".to_string()
-    };
+    }
+}
+
+/// 角色间分歧：裁决不一致时逐条列出，供主席纪要展示。
+fn divergence_of(speeches: &[RoundSpeech]) -> String {
+    let verdicts: Vec<(&str, &str)> = speeches
+        .iter()
+        .filter(|s| s.note.is_none())
+        .map(|s| (s.title.as_str(), s.verdict.as_str()))
+        .collect();
+    let uniq: std::collections::HashSet<&str> = verdicts.iter().map(|(_, v)| *v).collect();
+    if uniq.len() <= 1 {
+        return String::new();
+    }
+    verdicts
+        .iter()
+        .map(|(t, v)| format!("{t}：{v}"))
+        .collect::<Vec<String>>()
+        .join("；")
+}
+
+/// 聚合各角色观点 → 最终报告。
+fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
+    let by_role = |id: &str| speeches.iter().find(|s| s.role == id && s.note.is_none());
+
+    let verdict = verdict_of(speeches);
 
     // 共识修改方案：Coder > Architect > PM 的第一个有实质内容观点。
     // 裁决「通过」= 无需改写 → 不产出修改方案（主脑不重写，直接重试编译）。
@@ -392,24 +619,7 @@ fn aggregate(speeches: &[RoundSpeech], tokens: u64) -> RoundtableReport {
         .filter(|t| !t.is_empty())
         .unwrap_or_default();
 
-    // 分歧：各角色裁决不一致时收集
-    let divergence = {
-        let verdicts: Vec<(&str, &str)> = speeches
-            .iter()
-            .filter(|s| s.note.is_none())
-            .map(|s| (s.title.as_str(), s.verdict.as_str()))
-            .collect();
-        let uniq: std::collections::HashSet<&str> = verdicts.iter().map(|(_, v)| *v).collect();
-        if uniq.len() <= 1 {
-            String::new()
-        } else {
-            let parts: Vec<String> = verdicts
-                .iter()
-                .map(|(t, v)| format!("{t}：{v}"))
-                .collect();
-            parts.join("；")
-        }
-    };
+    let divergence = divergence_of(speeches);
 
     RoundtableReport {
         verdict,
@@ -432,7 +642,59 @@ mod tests {
         assert_eq!(RoundRole::Pm.id(), "pm");
         assert_eq!(RoundRole::Coder.id(), "coder");
         assert_eq!(RoundRole::Qa.title(), "质检");
+        assert_eq!(RoundRole::Healer.id(), "healer");
+        assert_eq!(RoundRole::Healer.title(), "自愈修复师");
         assert_eq!(RoundRole::ORDER.len(), 4);
+    }
+
+    /// 支付页首代顺序必须是 架构 → 编码 → 质检 → 自愈，且不含 PM。
+    #[test]
+    fn first_generation_order_is_architect_to_healer() {
+        let ids: Vec<&str> = RoundRole::FIRST_GEN_ORDER.iter().map(|r| r.id()).collect();
+        assert_eq!(ids, vec!["architect", "coder", "qa", "healer"]);
+        for role in RoundRole::FIRST_GEN_ORDER {
+            assert!(!role.system_first_gen().is_empty(), "{:?} 缺首代提示词", role.id());
+        }
+    }
+
+    #[test]
+    fn first_generation_dossier_targets_money_path() {
+        let d = build_first_gen_dossier("做一个在线支付收银台", "<html>pay</html>");
+        assert!(d.contains("在线支付收银台"));
+        assert!(d.contains("尚未落盘"));
+        assert!(d.contains("金额计算"));
+        assert!(d.contains("幂等"));
+    }
+
+    /// 首代聚合：意见冲突时，修复方案优先采用 Healer 的自愈方案。
+    #[test]
+    fn first_generation_aggregate_prefers_healer_fix() {
+        let speeches = vec![
+            speech("architect", "架构师", "结构：回调缺验签", "需重写"),
+            speech("coder", "编码工程师", "【修改点 1】补验签函数", "需重写"),
+            speech("qa", "质检", "验收：重复回调只入账一次", "需重写"),
+            speech("healer", "自愈修复师", "【修复方案】金额改整数分 + 幂等键\n【回滚点】支付初始化", "需重写"),
+        ];
+        let r = aggregate_first_generation(&speeches, 88);
+        assert_eq!(r.verdict, "需重写");
+        assert!(r.agreed_fix.contains("幂等键"));
+        assert!(r.risks.contains("重复回调"));
+        assert_eq!(r.tokens, 88);
+    }
+
+    /// 首代全票通过时不产出修改方案（不打扰首轮落盘）。
+    #[test]
+    fn first_generation_pass_has_no_fix() {
+        let speeches = vec![
+            speech("architect", "架构师", "结构完整", "通过"),
+            speech("coder", "编码工程师", "实现没问题", "通过"),
+            speech("qa", "质检", "验收可过", "通过"),
+            speech("healer", "自愈修复师", "无需修复", "通过"),
+        ];
+        let r = aggregate_first_generation(&speeches, 10);
+        assert_eq!(r.verdict, "通过");
+        assert!(r.agreed_fix.is_empty());
+        assert!(r.divergence.is_empty());
     }
 
     #[test]

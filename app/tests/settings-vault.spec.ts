@@ -231,7 +231,7 @@ describe("旧深链兼容：模型源已迁到扩展中心", () => {
   });
 });
 
-describe("设置页：功能引导按钮前移 + 普通设置默认展开", () => {
+describe("设置页：功能引导按钮前移 + 普通设置默认折叠", () => {
   it("分组导航打头的功能引导按钮（与分组按钮同样式）打开引导弹层，Esc 关闭", async () => {
     const { wrapper } = mountSettings();
     const btn = wrapper
@@ -248,16 +248,16 @@ describe("设置页：功能引导按钮前移 + 普通设置默认展开", () =
     expect(document.body.querySelector(".fg-mask")).toBeNull();
   });
 
-  it("界面与字号面板默认展开（普通设置仅 2 项无需折叠），点击标题可收起", async () => {
+  it("普通设置默认全部折叠：界面与字号初始收起，点击标题可展开", async () => {
     const { wrapper } = mountSettings();
     const font = wrapper
       .findAll("details.panel")
       .find((p) => p.text().includes("界面与字号"));
     expect(font).toBeTruthy();
-    expect(font!.attributes("open")).toBeDefined();
+    expect(font!.attributes("open")).toBeUndefined();
     await font!.find("summary").trigger("click");
     await nextTick();
-    expect(font!.attributes("open")).toBeUndefined();
+    expect(font!.attributes("open")).toBeDefined();
   });
 });
 

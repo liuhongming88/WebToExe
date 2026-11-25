@@ -39,7 +39,22 @@ const MOBILE_CSS: &str = include_str!("../../resources/mobile/app.css");
 const MOBILE_QR_LIB: &str = include_str!("../../resources/mobile/html5-qrcode.min.js");
 
 /// 合成单文件 HTML：APK 壳只注入 assets/www/index.html，外链 app.js/app.css/qrcode-lib 会 404。
+///
+/// 同时把「当前电脑的局域网 IP + 网关端口」固化进页面（APK 壳是 file:// 域，
+/// location.host 为空，不注入的话手机必须手填服务器地址）。用户仍可在「高级」里改。
 pub fn mobile_single_file() -> String {
+    let host = crate::gateway::router::local_lan_ip().unwrap_or_default();
+    mobile_single_file_with(&host, crate::gateway::active_port(), false)
+}
+
+/// 按指定服务器合成单文件 HTML：
+/// - `secure=true` 用于 4G/5G 远端（Cloudflare 隧道 / Tailscale Funnel，wss://host:443）
+/// - `secure=false` 用于局域网（ws://192.168.x.x:8787）
+pub fn mobile_single_file_with(host: &str, port: u16, secure: bool) -> String {
+    let host_json = serde_json::to_string(host).unwrap_or_else(|_| "\"\"".into());
+    let inject = format!(
+        "<script>window.__WTE_DEFAULT_SERVER__={{host:{host_json},port:{port},secure:{secure},apk:true}};</script>"
+    );
     MOBILE_HTML
         .replace(
             r#"<link rel="stylesheet" href="./app.css" />"#,
@@ -51,7 +66,7 @@ pub fn mobile_single_file() -> String {
         )
         .replace(
             r#"<script src="./app.js"></script>"#,
-            &format!("<script>{MOBILE_JS}</script>"),
+            &format!("{inject}<script>{MOBILE_JS}</script>"),
         )
 }
 
@@ -69,16 +84,27 @@ pub struct MobileApkResult {
 /// 用平台内置的 WebView 壳模板（resources/apk-template.apk）把内置手机端页面套成 APK，
 /// 全程不依赖 Android SDK / Gradle；产物复制到桌面供用户自己装到手机。
 #[tauri::command]
-pub async fn build_mobile_apk(app: tauri::AppHandle) -> Result<MobileApkResult, AppError> {
+pub async fn build_mobile_apk(
+    app: tauri::AppHandle,
+    host: Option<String>,
+    port: Option<u16>,
+    secure: Option<bool>,
+) -> Result<MobileApkResult, AppError> {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use tauri::Manager;
 
+    let host = host
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| crate::gateway::router::local_lan_ip().unwrap_or_default());
+    let port = port.unwrap_or_else(crate::gateway::active_port);
+    let secure = secure.unwrap_or(false);
     let root = crate::toolchain::manager::app_data_root().join("mobile-apk");
     let src = root.join("src");
     std::fs::create_dir_all(&src)
         .map_err(|e| AppError::internal().with_detail(format!("创建手机端工程失败：{e}")))?;
-    std::fs::write(src.join("index.html"), mobile_single_file())
+    std::fs::write(src.join("index.html"), mobile_single_file_with(&host, port, secure))
         .map_err(|e| AppError::internal().with_detail(format!("写入手机端页面失败：{e}")))?;
     let out = root.join("dist");
     std::fs::create_dir_all(&out)
@@ -130,6 +156,11 @@ mod mobile_tests {
         assert!(html.contains("WebSocket") || html.contains("<script>"), "脚本未内联");
         assert!(!html.contains(r#"href="./app.css""#), "仍有外链样式");
         assert!(!html.contains(r#"src="./app.js""#), "仍有外链脚本");
+        // APK 内置服务器：file:// 域没有 location.host，必须注入默认 host/port
+        assert!(
+            html.contains("__WTE_DEFAULT_SERVER__"),
+            "未注入默认服务器，APK 里手机仍需手填 IP"
+        );
     }
 }
 

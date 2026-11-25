@@ -3,11 +3,13 @@ import { projectApi } from "./modules/project";
 import { brainApi } from "./modules/brain";
 import { buildApi } from "./modules/build";
 import { skillsApi } from "./modules/skills";
+import { connectorApi } from "./modules/connectors";
 import { webApi } from "./modules/web";
 import { desktopApi } from "./modules/desktop";
 import { welfareApi } from "./modules/welfare";
 import { systemApi } from "./modules/system";
 import { miscApi } from "./modules/misc";
+import { runStateApi } from "./modules/runState";
 import { evolveApi } from "./modules/evolve";
 
 export * from "./base";
@@ -19,11 +21,13 @@ export const api = {
   ...brainApi,
   ...buildApi,
   ...skillsApi,
+  ...connectorApi,
   ...webApi,
   ...desktopApi,
   ...welfareApi,
   ...systemApi,
   ...miscApi,
+  ...runStateApi,
   ...evolveApi,
 };
 

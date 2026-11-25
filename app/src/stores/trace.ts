@@ -18,6 +18,13 @@ export type TracePhase =
   | "probe"
   | "finish";
 
+/** 单步置信分：value 0-100，ceiling 依据上限（推理 85 / 客观证据 100） */
+export interface TraceConfidence {
+  value: number;
+  basis: string;
+  ceiling: number;
+}
+
 export interface TraceEvent {
   /** 相对会话开始的毫秒数 */
   at: number;
@@ -25,6 +32,47 @@ export interface TraceEvent {
   ok: boolean;
   label: string;
   detail?: unknown;
+  /**
+   * 每步置信分（L7 缺口 #3）。
+   * 过去只有意图判定 / 协作交付有 confidence，工具、诊断、补丁步是空白；
+   * 这里按「阶段 + 是否客观通过」统一推断，调用方也可显式覆盖。
+   */
+  confidence: TraceConfidence;
+}
+
+/**
+ * 默认置信度推断：
+ *   - 构建 / 探针通过 = 客观证据，可到 95；
+ *   - 工具返回成功、计划推进 = 推理级，封顶 85；
+ *   - 诊断 / 补丁未验证 = 65~70；
+ *   - 失败步骤 = 25（明确知道自己没通过）。
+ */
+export function inferConfidence(phase: TracePhase, ok: boolean): TraceConfidence {
+  if (!ok) {
+    return { value: 25, basis: "该步未通过/失败", ceiling: 85 };
+  }
+  switch (phase) {
+    case "build":
+      return { value: 95, basis: "构建客观通过", ceiling: 100 };
+    case "probe":
+      return { value: 90, basis: "运行探针通过", ceiling: 100 };
+    case "tool":
+      return { value: 75, basis: "工具调用返回成功（未编译验证）", ceiling: 85 };
+    case "patch":
+      return { value: 70, basis: "补丁已写入（未编译验证）", ceiling: 85 };
+    case "diagnose":
+      return { value: 65, basis: "静态诊断（未执行验证）", ceiling: 85 };
+    case "plan":
+      return { value: 80, basis: "计划推进", ceiling: 85 };
+    case "intent":
+      return { value: 85, basis: "意图判定", ceiling: 85 };
+    case "task":
+      return { value: 80, basis: "任务规格生成", ceiling: 85 };
+    case "finish":
+      return { value: 85, basis: "收尾（以已完成步骤为证）", ceiling: 85 };
+    default:
+      return { value: 75, basis: "步骤完成", ceiling: 85 };
+  }
 }
 
 export interface TraceSession {
@@ -50,14 +98,26 @@ export function startTrace(requirement?: string): TraceSession {
 }
 
 /** 追加一条打点 + 顺便 emit 给 TraceTimeline 面板；会话不存在时自动创建，永不抛错 */
-export function traceEvent(phase: TracePhase, ok: boolean, label: string, detail?: unknown): void {
+export function traceEvent(
+  phase: TracePhase,
+  ok: boolean,
+  label: string,
+  detail?: unknown,
+  confidence?: TraceConfidence,
+): void {
   const session = current ?? startTrace();
+  const conf = confidence ?? inferConfidence(phase, ok);
   session.events.push({
     at: Date.now() - session.startedAt,
     phase,
     ok,
     label,
     detail,
+    // 传进来的置信分也必须按 ceiling 封顶，避免调用方越界刷分
+    confidence: {
+      ...conf,
+      value: Math.max(0, Math.min(conf.ceiling, conf.value)),
+    },
   });
   // 🔧 V8.5 桥接面板：把 TracePhase 映射为面板能识别的 action/status
   // 注意：vitest node 环境没有 window → skip emit（内存打点照常）
@@ -128,18 +188,34 @@ export interface TraceSummary {
   failed: number;
   byPhase: Record<string, number>;
   firstFailure?: TraceEvent;
+  /** 全链平均置信分（0-100，无事件为 0） */
+  avgConfidence: number;
+  /** 置信分 < 70 的步数（应该被复核的步骤） */
+  lowConfidence: number;
 }
 
 export function traceSummary(): TraceSummary {
   const session = current;
   if (!session) {
-    return { id: "none", durationMs: 0, total: 0, failed: 0, byPhase: {} };
+    return {
+      id: "none",
+      durationMs: 0,
+      total: 0,
+      failed: 0,
+      byPhase: {},
+      avgConfidence: 0,
+      lowConfidence: 0,
+    };
   }
   const byPhase: Record<string, number> = {};
   let failed = 0;
   let firstFailure: TraceEvent | undefined;
+  let confSum = 0;
+  let lowConfidence = 0;
   for (const e of session.events) {
     byPhase[e.phase] = (byPhase[e.phase] ?? 0) + 1;
+    confSum += e.confidence?.value ?? 0;
+    if ((e.confidence?.value ?? 0) < 70) lowConfidence++;
     if (!e.ok) {
       failed++;
       if (!firstFailure) firstFailure = e;
@@ -152,5 +228,7 @@ export function traceSummary(): TraceSummary {
     failed,
     byPhase,
     firstFailure,
+    avgConfidence: session.events.length ? Math.round(confSum / session.events.length) : 0,
+    lowConfidence,
   };
 }

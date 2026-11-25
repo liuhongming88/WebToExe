@@ -11,6 +11,9 @@
 use crate::error::AppError;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +56,49 @@ const SYSTEM_ROOTS: &[&str] = &[
 
 /// 项目内禁删/禁移的骨架路径片段
 const PROTECTED_REL: &[&str] = &[".wte", "src", "resources", "build", "dist", "target", ".git", "node_modules"];
+
+/// 删除确认的时效：高危操作只给 60 秒，超时视为拒绝。
+pub const DELETE_APPROVAL_TTL_SECS: u64 = 60;
+/// 删除频次熔断窗口：1 秒内最多 3 次（超过即熔断，防 AI 循环删）。
+const DELETE_RATE_WINDOW: Duration = Duration::from_secs(1);
+const DELETE_RATE_MAX: usize = 3;
+
+/// 已受理的删除请求时刻（滑动窗口；仅记录 confirm=true 的真实删除尝试）。
+static DELETE_ATTEMPTS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
+/// 路径里带通配符 = 批量/模糊删除意图，直接熔断（绝不交给删除逻辑展开）。
+fn has_wildcard(path: &str) -> bool {
+    path.contains('*') || path.contains('?')
+}
+
+/// 纯函数：给定历史时刻与当前时刻，判断窗口内是否已达上限（便于单测）。
+fn rate_limited(history: &[Instant], now: Instant) -> bool {
+    history
+        .iter()
+        .filter(|t| now.duration_since(**t) <= DELETE_RATE_WINDOW)
+        .count()
+        >= DELETE_RATE_MAX
+}
+
+/// 记录一次删除尝试；1 秒内超过 3 次立即熔断。
+fn record_delete_attempt(now: Instant) -> Result<(), AppError> {
+    let mut guard = DELETE_ATTEMPTS
+        .lock()
+        .map_err(|_| AppError::new("OS_DELETE_BUSY", "删除频次守卫锁竞争，请重试"))?;
+    guard.retain(|t| now.duration_since(*t) <= DELETE_RATE_WINDOW);
+    if rate_limited(&guard, now) {
+        return Err(AppError::new(
+            "OS_DELETE_RATE_LIMITED",
+            format!(
+                "删除调用频次异常（{} 秒内超过 {} 次），已强行熔断；请逐个确认后再操作",
+                DELETE_RATE_WINDOW.as_secs(),
+                DELETE_RATE_MAX
+            ),
+        ));
+    }
+    guard.push(now);
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------
 // 路径拦截（纯函数，可测试）
@@ -168,13 +214,8 @@ fn move_file_in(src: &str, dst: &str, roots: &[PathBuf], project_root: &str) -> 
 // delete_file
 // ---------------------------------------------------------------------------
 
-/// `os_delete_entry({ path, confirm?, recursive?, projectRoot? })`
-/// - `confirm != true`：只返回预览（不删除），要求调用方先 list_dir 核对；
-/// - `confirm == true`：执行删除（文件或目录），目录需 `recursive: true`。
-pub fn delete_entry(path: &str, confirm: bool, recursive: bool, project_root: &str) -> Result<DeleteResult, AppError> {
-    delete_entry_in(path, confirm, recursive, &resolve_roots(project_root), project_root)
-}
-
+/// 测试专用：不做额外回调的删除入口（生产路径必须走 [`os_delete_entry`] 的审批门禁）。
+#[cfg(test)]
 fn delete_entry_in(
     path: &str,
     confirm: bool,
@@ -182,6 +223,24 @@ fn delete_entry_in(
     roots: &[PathBuf],
     project_root: &str,
 ) -> Result<DeleteResult, AppError> {
+    delete_entry_in_with_guard(path, confirm, recursive, roots, project_root, |_| Ok(()))
+}
+
+/// 删除核心：真正移除前执行 `before_delete(最新条目数)`。
+///
+/// `before_delete` 是生产路径的最后一道闸：审批通过后、`remove_dir_all` 之前
+/// 再数一次目标，防止「等待审批期间目录被塞入大量文件」绕过批量删除红线。
+fn delete_entry_in_with_guard<F>(
+    path: &str,
+    confirm: bool,
+    recursive: bool,
+    roots: &[PathBuf],
+    project_root: &str,
+    before_delete: F,
+) -> Result<DeleteResult, AppError>
+where
+    F: FnOnce(u64) -> Result<(), AppError>,
+{
     let target = crate::security::normalize_abs(Path::new(path));
     let proj = Path::new(project_root.trim());
     let root_refs: Vec<&Path> = roots.iter().map(|p| p.as_path()).collect();
@@ -207,14 +266,18 @@ fn delete_entry_in(
         });
     }
 
+    if target.is_dir() && !recursive {
+        return Err(AppError::new(
+            "OS_DIR_NEEDS_RECURSIVE",
+            "删除目录需 recursive: true（已确认预览）",
+        ));
+    }
+
+    // 落盘前最后一闸：数量越界 / 审批失效都会在这里中止，绝不先删后报。
+    before_delete(preview_count)?;
+
     let freed = target_byte_size(&target);
     if target.is_dir() {
-        if !recursive {
-            return Err(AppError::new(
-                "OS_DIR_NEEDS_RECURSIVE",
-                "删除目录需 recursive: true（已确认预览）",
-            ));
-        }
         std::fs::remove_dir_all(&target).map_err(|e| {
             AppError::new("OS_DELETE_FAILED", "删除目录失败").with_detail(e.to_string())
         })?;
@@ -341,15 +404,80 @@ pub async fn os_move_file(
     move_file(&src, &dst, project_root.as_deref().unwrap_or(""))
 }
 
-/// 删除文件/目录。`confirm != true` 只返回预览；`recursive` 仅目录删除需要。
+/// 删除文件/目录（唯一的删除 IPC 入口，物理强制四道闸）：
+///
+/// 1. **通配符熔断**：路径含 `*` / `?` 直接拒绝（批量/模糊删除意图）；
+/// 2. **频次熔断**：`confirm=true` 的真实删除 1 秒内超过 3 次 → 直接拒绝；
+/// 3. **批量红线**：预览条目数 > 200 → `delete_many` 红线，连确认框都不弹；
+/// 4. **一次性审批**：60 秒 TTL 的 Token，用户点【允许】才执行；落盘前再复核一次数量。
+///
+/// `confirm != true` 只返回预览（不审批、不删除）；`recursive` 仅目录删除需要。
 #[tauri::command]
 pub async fn os_delete_entry(
+    app: AppHandle,
     path: String,
     confirm: bool,
     recursive: bool,
     project_root: Option<String>,
 ) -> Result<DeleteResult, AppError> {
-    delete_entry(&path, confirm, recursive, project_root.as_deref().unwrap_or(""))
+    // 闸 1：通配符 → 立即熔断，绝不进入路径解析/删除逻辑。
+    if has_wildcard(&path) {
+        return Err(AppError::new(
+            "OS_DELETE_WILDCARD",
+            "删除路径禁止包含通配符（* / ?）：请给出确切文件或目录路径",
+        ));
+    }
+    // 闸 2：频次熔断（只统计真实删除，纯预览不计数）。
+    if confirm {
+        record_delete_attempt(Instant::now())?;
+    }
+
+    let root = project_root.as_deref().unwrap_or("");
+    let roots = resolve_roots(root);
+    let preview = delete_entry_in_with_guard(&path, false, recursive, &roots, root, |_| Ok(()))?;
+    let count = preview.preview.unwrap_or(0);
+
+    // 闸 3：批量删除红线（>200 项）→ 不可饶恕，直接拒绝。
+    if crate::security::redline::delete_is_many(usize::try_from(count).unwrap_or(usize::MAX)) {
+        crate::security::redline::guard_dangerous_action(
+            &app,
+            "delete_many",
+            &format!("删除「{path}」将移除 {count} 项（阈值 200）"),
+        )?;
+    }
+    if !confirm {
+        return Ok(preview);
+    }
+
+    // 闸 4：后端一次性审批（60 秒 TTL）；拒绝/超时绝不执行。
+    let desc = format!("删除「{path}」（共 {count} 项）");
+    let (_op_id, rx) = crate::security::gate::request_approval_with_ttl(
+        &app,
+        "delete_entry",
+        &desc,
+        DELETE_APPROVAL_TTL_SECS,
+    )?;
+    let approved = tokio::time::timeout(Duration::from_secs(DELETE_APPROVAL_TTL_SECS), rx)
+        .await
+        .map_err(|_| AppError::new("SECURITY_TIMEOUT", "删除审批超时，操作已取消"))?
+        .map_err(|_| AppError::new("SECURITY_CHANNEL", "审批通道已关闭"))?;
+    if !approved {
+        return Err(AppError::new("SECURITY_DENIED", "用户拒绝：未删除任何文件"));
+    }
+
+    // 落盘前复核：等待审批期间目录若增长到红线以上，仍然中止。
+    delete_entry_in_with_guard(&path, true, recursive, &roots, root, |latest| {
+        let latest_n = usize::try_from(latest).unwrap_or(usize::MAX);
+        if crate::security::redline::delete_is_many(latest_n) {
+            crate::security::redline::guard_dangerous_action(
+                &app,
+                "delete_many",
+                &format!("删除「{path}」复核为 {latest_n} 项（阈值 200）"),
+            )
+        } else {
+            Ok(())
+        }
+    })
 }
 
 /// 启动外部应用（白名单 + 允许目录内可执行文件）。
@@ -517,6 +645,90 @@ mod tests {
         let roots = roots_of(&root, &proj, &home);
         let err = delete_entry_in(r"C:\Windows\System32\a.dll", true, false, &roots, &proj.to_string_lossy()).unwrap_err();
         assert_eq!(err.code, "OS_FORBIDDEN_ROOT");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---- L7 删除红线 ----
+
+    /// 闸 1：通配符（* / ?）一律熔断，不做任何模糊展开。
+    #[test]
+    fn wildcard_paths_are_rejected() {
+        assert!(has_wildcard(r"D:\proj\*.cpp"));
+        assert!(has_wildcard(r"D:\proj\file?.txt"));
+        assert!(!has_wildcard(r"D:\proj\main.cpp"));
+        assert!(!has_wildcard(""));
+    }
+
+    /// 闸 2：1 秒内第 4 次删除调用必须熔断；窗口外的旧记录不计数。
+    ///
+    /// `rate_limited(history)` 判断的是「即将发起的这一笔是否应熔断」：
+    /// 窗口内已有 3 笔 → true（第 4 笔拒绝）；已有 2 笔 → false（第 3 笔放行）。
+    #[test]
+    fn delete_rate_limit_blocks_fourth_call_in_one_second() {
+        let now = Instant::now();
+        let at = |ms: u64| now - Duration::from_millis(ms);
+        assert!(!rate_limited(&[at(900), at(600)], now));
+        assert!(rate_limited(&[at(900), at(600), at(300)], now));
+        // 超过窗口的历史不参与计数
+        assert!(!rate_limited(&[at(5_000), at(4_000), at(3_000)], now));
+        // 混入窗口内 3 条 → 熔断
+        assert!(rate_limited(&[at(5_000), at(900), at(600), at(300)], now));
+    }
+
+    /// 闸 4：审批拒绝（或超时返回 false）时，文件必须原样保留。
+    #[test]
+    fn denied_approval_never_deletes() {
+        let (root, proj, home) = temp_tree();
+        let roots = roots_of(&root, &proj, &home);
+        let victim = home.join("docs/keep.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+
+        let err = delete_entry_in_with_guard(
+            &victim.to_string_lossy(),
+            true,
+            false,
+            &roots,
+            &proj.to_string_lossy(),
+            |_| Err(AppError::new("SECURITY_DENIED", "用户拒绝：未删除任何文件")),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "SECURITY_DENIED");
+        assert!(victim.exists(), "未获批准绝不允许落盘删除");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 闸 3 + 落盘前复核：超过 200 项时回调必须拦住 remove_dir_all。
+    #[test]
+    fn bulk_delete_is_blocked_before_removal() {
+        let (root, proj, home) = temp_tree();
+        let roots = roots_of(&root, &proj, &home);
+        let dir = home.join("docs/bulk");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..(crate::security::redline::DELETE_MANY_THRESHOLD + 1) {
+            std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+
+        let err = delete_entry_in_with_guard(
+            &dir.to_string_lossy(),
+            true,
+            true,
+            &roots,
+            &proj.to_string_lossy(),
+            |latest| {
+                if crate::security::redline::delete_is_many(latest as usize) {
+                    Err(AppError::new(
+                        "REDLINE_FORBIDDEN",
+                        "删除大量文件属于不可饶恕红线",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "REDLINE_FORBIDDEN");
+        assert!(dir.exists(), "批量删除红线必须拦在落盘之前");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

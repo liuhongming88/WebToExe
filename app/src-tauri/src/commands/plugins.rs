@@ -349,7 +349,7 @@ fn valid_plugin_id(id: &str) -> bool {
 }
 
 /// 读取 `dir/plugin.json` 并解析为 PluginInfo；失败返回 None（该目录视为非插件目录）。
-fn parse_plugin_info(dir: &Path) -> Option<PluginInfo> {
+pub(crate) fn parse_plugin_info(dir: &Path) -> Option<PluginInfo> {
     let raw = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
     let mut info: PluginInfo = serde_json::from_str(&raw).ok()?;
     info.dir = dir
@@ -1801,7 +1801,12 @@ function mcpEnsure() {
   if (!cmdline) throw new Error("未配置 MCP 启动命令");
   const parts = cmdline.split(/\s+/).filter(Boolean);
   let exe = parts[0];
-  const args = parts.slice(1);
+  // V9.0 自定义外部 MCP：args/env 结构化存进 plugin.json（支持参数带空格 / 注入 API Key），
+  // 预设插件没有这两个字段时行为与旧版完全一致。
+  const args = parts.slice(1).concat(Array.isArray(manifest.mcpArgs) ? manifest.mcpArgs.map(String) : []);
+  const extraEnv = manifest.env && typeof manifest.env === "object" ? manifest.env : {};
+  const spawnEnv = { ...process.env };
+  for (const [k, v] of Object.entries(extraEnv)) { if (k) spawnEnv[k] = String(v); }
   // npx/npm 走宿主下发的绝对路径（WTE_NPX），避免 PATH 里混入已断开的网络盘；
   // cwd 固定到宿主给定的安全本地目录（WTE_SAFE_CWD），绝不继承坏 cwd。
   const baseName = path.basename(exe).toLowerCase();
@@ -1814,8 +1819,8 @@ function mcpEnsure() {
   const q = (a) => (/[\s"]/.test(String(a)) ? '"' + String(a).replace(/"/g, '\\"') + '"' : String(a));
   const isCmd = /\.(cmd|bat)$/i.test(exe);
   const child = isCmd
-    ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [exe, ...args].map(q).join(" ")], { windowsHide: true, cwd: safeCwd })
-    : spawn(exe, args, { windowsHide: true, cwd: safeCwd });
+    ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", [exe, ...args].map(q).join(" ")], { windowsHide: true, cwd: safeCwd, env: spawnEnv })
+    : spawn(exe, args, { windowsHide: true, cwd: safeCwd, env: spawnEnv });
   child.stdout.on("data", (d) => {
     mcpBuf += d.toString();
     let i;

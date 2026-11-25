@@ -26,6 +26,11 @@ pub const HEALTHY_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const COOLDOWN_BASE: Duration = Duration::from_secs(10 * 60);
 /// 连续失败指数退避封顶（1h）。
 pub const COOLDOWN_MAX: Duration = Duration::from_secs(60 * 60);
+/// 429 限流的短冷却基数：先冷却 30 秒，立刻把机会让给下一个免费节点。
+/// 连续 429 按 30s → 60s → 120s … 指数退避，封顶 30 分钟，避免反复锤同一条上游。
+pub const COOLDOWN_RATE_LIMIT_BASE: Duration = Duration::from_secs(30);
+/// 429 指数退避封顶（30min）。
+pub const COOLDOWN_RATE_LIMIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// 单渠道熔断状态。
 #[derive(Debug, Clone)]
@@ -89,7 +94,12 @@ impl CircuitBreaker {
 
     /// 失败一次：连续失败 +1，冷宫按指数退避（基础 10min × 2^(n-1)，封顶 1h）。
     pub fn record_failure(&self, key: &str) {
-        self.record_failure_at(key, Instant::now());
+        self.record_failure_with_status(key, None);
+    }
+
+    /// 带 HTTP 状态码的失败记账（429 走短冷却 30s 起，其余仍按 10min 起）。
+    pub fn record_failure_with_status(&self, key: &str, status: Option<u16>) {
+        self.record_failure_status_at(key, Instant::now(), status);
     }
 
     // ---- 带显式时刻的内部实现（供单测模拟时间，不暴露公开 API） ----
@@ -116,17 +126,27 @@ impl CircuitBreaker {
     }
 
     fn record_failure_at(&self, key: &str, now: Instant) {
+        self.record_failure_status_at(key, now, None);
+    }
+
+    /// 失败记账内核：429 用 30s 起步的短冷却，其它失败保持 10min 起步。
+    /// 两者都按连续失败次数指数退避，分别封顶 30min / 1h。
+    fn record_failure_status_at(&self, key: &str, now: Instant, status: Option<u16>) {
         let mut states = self.states.lock().unwrap();
         let st = states.entry(key.to_string()).or_insert_with(CircuitState::new);
         st.consecutive_failures = st.consecutive_failures.saturating_add(1);
-        // 指数退避：base * 2^(n-1)，封顶 COOLDOWN_MAX
+        let (base, cap) = if status == Some(429) {
+            (COOLDOWN_RATE_LIMIT_BASE, COOLDOWN_RATE_LIMIT_MAX)
+        } else {
+            (COOLDOWN_BASE, COOLDOWN_MAX)
+        };
+        // 指数退避：base * 2^(n-1)，封顶 cap
         let n = st.consecutive_failures;
         let cooldown = if n <= 1 {
-            COOLDOWN_BASE
+            base
         } else {
             let exp = n - 1;
-            let base = COOLDOWN_BASE.saturating_mul(1u32 << exp.min(10) as u32);
-            base.min(COOLDOWN_MAX)
+            base.saturating_mul(1u32 << exp.min(10) as u32).min(cap)
         };
         st.cooldown_until = Some(now + cooldown);
         // 失败不清健康缓存（健康缓存过期自然失效，不因单次失败清空）
@@ -171,6 +191,31 @@ mod tests {
         assert!(!cb.allow_at("k", t(0) + Duration::from_secs(9 * 60 + 59)));
         assert!(cb.allow_at("k", t(0) + Duration::from_secs(10 * 60)));
         assert!(!cb.is_healthy_at("k", t(0) + Duration::from_secs(10 * 60)));
+    }
+
+    #[test]
+    fn rate_limited_cools_30s_then_exponential_backoff() {
+        let cb = CircuitBreaker::new();
+        // 第 1 次 429 → 30s 短冷却（先让位给下一个免费节点）
+        cb.record_failure_status_at("k", t(0), Some(429));
+        assert!(!cb.allow_at("k", t(29)), "429 应冷却 30 秒");
+        assert!(cb.allow_at("k", t(30)));
+        // 第 2 次 429 → 60s
+        cb.record_failure_status_at("k", t(30), Some(429));
+        assert!(!cb.allow_at("k", t(89)));
+        assert!(cb.allow_at("k", t(90)));
+        // 第 3 次 429 → 120s
+        cb.record_failure_status_at("k", t(90), Some(429));
+        assert!(!cb.allow_at("k", t(209)));
+        assert!(cb.allow_at("k", t(210)));
+    }
+
+    #[test]
+    fn server_error_keeps_10min_base() {
+        let cb = CircuitBreaker::new();
+        cb.record_failure_status_at("k", t(0), Some(503));
+        assert!(!cb.allow_at("k", t(9 * 60)), "5xx 不应套用 429 的 30s 短冷却");
+        assert!(cb.allow_at("k", t(10 * 60)));
     }
 
     #[test]

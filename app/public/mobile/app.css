@@ -549,3 +549,44 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
   border: 1px solid rgba(255, 70, 70, 0.4); border-radius: 10px;
   color: #ff9999; font-size: 13px; text-align: center;
 }
+
+/* ============ 配对码主入口（APK 内置服务器，只需输码） ============ */
+.pair-input {
+  text-align: center;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 6px;
+  text-transform: uppercase;
+  padding: 14px 12px;
+}
+.pair-input::placeholder {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  text-transform: none;
+  color: #6b7280;
+}
+.srv-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: #8b93a7;
+}
+.link-btn {
+  background: none;
+  border: none;
+  color: #22d3ee;
+  font-size: 12px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.adv-fields {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+}
+/* APK 是 file:// 域，页内摄像头永远不可用 → 直接隐藏，避免误点 */
+body.apk-mode .btn-scan { display: none; }

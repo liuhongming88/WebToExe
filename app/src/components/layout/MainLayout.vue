@@ -191,7 +191,9 @@ watch(
   { immediate: true },
 );
 
-/** 左右栏宽度：拖拽亮蓝分隔线调整；rightW = null 时沿用默认 38% */
+/** 左右栏宽度：拖拽亮蓝分隔线调整；rightW = null 时沿用默认 29%。
+ *  中栏最小宽度固定：窗口再缩也不能把输入框和工具按钮挤变形。 */
+const CENTER_MIN_W = 640;
 // 左栏默认 340px：扩展中心弹窗严格落在左栏 HTML 带内（原生 Webview 只在中栏），
 // 加宽后输入框/按钮不再被挤成两截，也不必把弹窗越界到网页区域去。
 const railW = ref(340);
@@ -212,7 +214,10 @@ function startRailDrag(e: PointerEvent) {
     if (!dragging && Math.abs(ev.clientX - startX) < 5) return;
     dragging = true;
     railCollapsed.value = false; // 真正拖拽才退出折叠态
-    railW.value = Math.round(Math.min(520, Math.max(240, ev.clientX - left)));
+    // 上限同时受「中栏最小宽度」约束：拖宽左栏不能把中栏挤到变形
+    const rightNow = rightW.value ?? Math.round(window.innerWidth * 0.29);
+    const maxByCenter = Math.round(window.innerWidth - rightNow - CENTER_MIN_W);
+    railW.value = Math.round(Math.min(520, maxByCenter, Math.max(240, ev.clientX - left)));
   };
   const up = () => {
     resizing.value = false;
@@ -223,14 +228,17 @@ function startRailDrag(e: PointerEvent) {
   window.addEventListener("pointerup", up);
 }
 
-/** 拖拽中/右分隔线：调整右栏宽度（最小 320px，最大 62% 主区宽） */
+/** 拖拽中/右分隔线：调整右栏宽度（最小 380px，且中栏不得低于 CENTER_MIN_W） */
 function startRightDrag(e: PointerEvent) {
   e.preventDefault();
   const main = (e.currentTarget as HTMLElement).closest(".main-content") as HTMLElement | null;
   const rect = main?.getBoundingClientRect();
   if (!rect) return;
   resizing.value = true;
-  const max = Math.max(320, Math.round(rect.width * 0.62));
+  const max = Math.max(
+    380,
+    Math.min(Math.round(rect.width * 0.62), Math.round(rect.width - CENTER_MIN_W)),
+  );
   // 移动阈值：双击抖动不误重置折叠态（见 startRailDrag 注释）
   const startX = e.clientX;
   let dragging = false;
@@ -238,7 +246,7 @@ function startRightDrag(e: PointerEvent) {
     if (!dragging && Math.abs(ev.clientX - startX) < 5) return;
     dragging = true;
     rightCollapsed.value = false;
-    rightW.value = Math.round(Math.min(max, Math.max(320, rect.right - ev.clientX)));
+    rightW.value = Math.round(Math.min(max, Math.max(380, rect.right - ev.clientX)));
   };
   const up = () => {
     resizing.value = false;
@@ -1249,11 +1257,11 @@ watch(
   { immediate: true },
 );
 
-/* ===== 开机视频给中栏底部「工具条」让位 =====
-   开发者模式的中栏底部是输入框（含 👦 / 💰我的API / 🎤 / 📷 / ↑ 那排）+ 悬浮坞，
-   视频层若一直铺到中栏最底，就会把这排工具抵满盖住。这里实测「中栏底边 → 输入框顶边」
-   的距离传给 StartupSplash：视频只铺到工具条上沿，工具条整段露出来。
-   没有工具条（网页聊天 / 儿童模式）时是 0，照旧铺满中栏。 */
+/* ===== 开机视频：满屏 + 按对话框高度整体上移 =====
+   开发者模式的中栏底部是输入框（含 👦 / 💰我的API / 🎤 / 📷 / ↑ 那排）+ 悬浮坞。
+   视频始终铺满中栏，对话框与工具坞浮在视频之上（z-index 更高）；
+   这里实测「中栏底边 → 输入框顶边」的高度传给 StartupSplash，用于把画面整体上移，
+   让画面中心落在对话框以上的可视区中心，而不是被底部对话框压住。 */
 const centerEl = ref<HTMLElement | null>(null);
 const splashBottom = ref(0);
 let splashRO: ResizeObserver | null = null;
@@ -1931,7 +1939,12 @@ onBeforeUnmount(() => {
 
 /* ========== 中栏：原生 AI 网页铺满 + 底部悬浮控制坞 ========== */
 .center {
-  flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  flex: 1; display: flex; flex-direction: column;
+  /* 最小宽度按 UI 缩放折算：CSS zoom 下 640px 会被放大（110% → 704px），
+     叠加右栏 380px 后会超过窗口，导致中栏压到右栏、输入框越界。
+     除以 --ui-scale 后，物理最小宽仍约 640px，110% 缩放下不再溢出。 */
+  min-width: calc(640px / var(--ui-scale, 1));
+  min-height: 0;
   border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--bg-base);
   overflow: hidden; position: relative;
 }
@@ -1995,6 +2008,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0; width: 100%; min-width: 0;
   display: flex; justify-content: center;
   padding: 0 12px 8px;
+  /* 开机视频层 z-index:3000：工具坞同样浮到最顶层，不被视频盖住 */
+  position: relative; z-index: 3002;
 }
 /* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
 .dev-dock-merge :deep(.dock-root) {

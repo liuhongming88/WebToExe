@@ -1,6 +1,6 @@
 // brain 域 IPC（由 invoke.ts 聚合为统一的 api 对象）。
 import { invoke } from "@tauri-apps/api/core";
-import type { BrainConfig, BrainConnection, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, QuotaInventoryDto, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
+import type { BrainConfig, BrainConnection, FreePoolSelftestResult, GatewayExternalKeyPayload, GatewayModels, GatewayQuotaUsage, LocalFilePreview, ModelRankEntry, ModelStat, ModelStats, ProviderHealthPayload, ProviderProbeResult, QuotaInventoryDto, RefineResult, ReviewResult, UpstreamChannel, UpstreamsPayload } from "../types";
 
 /** V9.0 全自动圆桌会议：单条角色发言 */
 export interface RoundSpeechResult {
@@ -49,6 +49,13 @@ export const brainApi = {
 /** 赛博账本（额度内核 v2 三段式水位：平台赠送 / 免费池节点 / 个人福利金） */
   quotaInventory: () => invoke<QuotaInventoryDto>("quota_inventory"),
   gatewayProbeProvider: (id: string) => invoke<ProviderProbeResult>("gateway_probe_provider", { id }),
+  /** 🧪 免费池端到端自检（开发期按钮：model=auto 走完整免费池链路，返回真实模型/耗时/原话） */
+  freePoolSelftest: () => invoke<FreePoolSelftestResult>("free_pool_selftest"),
+  /** 测试用：读取「不限流」开关（只跳过本机网关每日额度闸，鉴权与上游调度不变） */
+  gatewayTestUnlimitedGet: () => invoke<boolean>("gateway_test_unlimited_get"),
+  /** 测试用：切换「不限流」开关（进程重启自动复原；发版入口随开发终端隐藏） */
+  gatewayTestUnlimitedSet: (enabled: boolean) =>
+    invoke<boolean>("gateway_test_unlimited_set", { enabled }),
 /** V8.1：我的模型源（多源聚合）读取；Key 只回 hasKey，不回明文 */
   gatewayUpstreamsGet: () => invoke<UpstreamsPayload>("gateway_upstreams_get"),
 /** V8.1：保存模型源（私有 Key DPAPI 加密落盘 + 网关模型池热重载） */
@@ -137,6 +144,10 @@ export const brainApi = {
       error,
       requirement: requirement ?? null,
     }),
+/** L7 支付页首次生成圆桌：Architect → Coder → QA → Healer（落盘前资金链路评审）；
+   *  后端保证不抛错，usedBrain=false 即会议未开成（前端按原流程继续写入）。 */
+  roundtableFirstGeneration: (requirement: string, code: string) =>
+    invoke<RoundtableResult>("roundtable_first_generation", { code, requirement }),
 /** Draft & Refine：网页碎片代码缝合（补全缺失的 </html>/括号），已完整时直通 */
   refineCode: (raw: string) =>
     invoke<RefineResult>("refine_code", { rawCode: raw }),

@@ -5084,17 +5084,74 @@ pub struct IntentOutcome {
     pub domain: String,
     /// 置信度 0-100：<70 触发前端需求澄清弹窗（Grill-Me），不直接发主脑
     pub confidence: u8,
+    /// 意图 Agent 补充：一句话目标（供「我理解你要…」回显 / 澄清卡）
+    #[serde(default)]
+    pub goal: String,
+    /// 动作：create|modify|build|analyze|chat|question|lookup|""
+    #[serde(default)]
+    pub action: String,
+    /// 用户明说的功能点
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub features: Vec<String>,
+    /// 用户明说的约束（离线 / 单文件 / 深色…）
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub constraints: Vec<String>,
+    /// 用户明确排除项（否定/对比句里的 A）
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub non_goals: Vec<String>,
+    /// 仍缺失的槽位：content|deliverable|target|features
+    #[serde(default, deserialize_with = "de_string_list")]
+    pub missing_slots: Vec<String>,
     pub note: Option<String>,
 }
 
-const INTENT_MAX_TOKENS: u32 = 320;
+/// 容错反序列化字符串数组：模型偶尔给数字 / 单字符串，统一整理成 Vec<String>。
+fn de_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(json_string_list(raw))
+}
 
-const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图路由器。请判断用户需求的技术意图，\
+fn json_string_list(raw: Option<serde_json::Value>) -> Vec<String> {
+    let items: Vec<String> = match raw {
+        Some(serde_json::Value::Array(list)) => list
+            .into_iter()
+            .filter_map(|v| match v {
+                serde_json::Value::String(s) => Some(s),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(serde_json::Value::String(s)) => vec![s],
+        _ => Vec::new(),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let v = item.trim();
+        if v.is_empty() || v.chars().count() > 40 {
+            continue;
+        }
+        if !out.iter().any(|x| x == v) {
+            out.push(v.to_string());
+        }
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
+}
+
+const INTENT_MAX_TOKENS: u32 = 480;
+
+const INTENT_SYSTEM: &str = "你是 WebToExeLhm 平台意图理解 Agent。请把用户口语整理成可执行结构，\
 只输出一个 JSON 对象，不要输出任何解释、代码块、前后缀或多余文字。\
-字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"confidence\":0-100}。\
+字段：{\"intent_type\":\"code\"|\"chat\"|\"analyze\"|\"research\",\"action\":\"create\"|\"modify\"|\"build\"|\"analyze\"|\"chat\"|\"question\"|\"lookup\",\"goal\":\"一句话说清做什么\",\"language\":\"cpp\"|\"html\"|\"python\"|\"\",\"ui_type\":\"console\"|\"gui\"|\"web\"|\"mobile\"|\"dashboard\"|\"\",\"domain\":\"game\"|\"tool\"|\"data\"|\"network\"|\"vision\"|\"audio\"|\"\",\"features\":[],\"constraints\":[],\"non_goals\":[],\"missing_slots\":[\"content\"|\"deliverable\"|\"target\"|\"features\"],\"confidence\":0-100}。\
 规则：1) intent_type=code 表示用户要编写可运行程序；chat 表示纯闲聊/寒暄；analyze 表示检查/分析现有代码；\
 research 表示「装配评估」——问某个外部项目/库/插件/SDK 能不能接进来、要不要选它、要改哪几处配置（base_url/鉴权/模型名/限流），\
-这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。\
+这类必须先查仓库与文档再判断，绝不当闲聊回一段经验之谈。action 与之一一对应：code→create（改现有功能用 modify），\
+analyze→analyze，chat→chat，research→lookup。\
 2) 先判 domain（WHAT 功能域——用户到底要做什么），再据 domain 推导 language/ui_type（HOW——怎么做）：\
 domain=game 表示游戏/小游戏（打地鼠/贪吃蛇/五子棋/扫雷/井字棋等，可视需求给 html canvas 或 C++ 控制台）；\
 domain=tool 表示工具/实用程序（计算器/转换器/生成器/二维码等）；\
@@ -5103,13 +5160,18 @@ domain=network 表示网络/爬虫/抓取（python 爬虫或 C++ 网络请求）
 domain=vision 表示图像识别（人脸/OCR/车牌，优先 C++ OpenCV）；\
 domain=audio 表示音频/语音（播放器/录音/音效）；完全无法判断时留 \"\"。\
 3) language 仅在 intent_type=code 时有意义：cpp=原生 C++（控制台/桌面程序）；html=网页/大屏/H5；python=Python 脚本。\
+用户点名语言优先，产品题材（贪吃蛇/计算器）不锁语言。\
 4) ui_type 仅在 code 时有意义：cpp 下 console=控制台、gui=窗口界面；html 下 web=通用网页、mobile=手机/移动端、dashboard=数据大屏/看板。\
-5) confidence 是你对判定的把握度 0-100：明确硬信号（文本点名 C++/控制台/网页/大屏）给 85-95；\
+5) goal 用一句中文说清「做什么」，不超过 60 字；features 只写用户明说或强暗示的功能点（如计分/倒计时/重开），\
+constraints 只写用户明说的约束（离线/单文件/免安装/深色/响应式…），绝不编造。\
+6) non_goals 记录用户明确否定/排除的内容（「不要 C++」「不是网页」里的被否定项），否定/对比句以肯定子句为准。\
+7) missing_slots 只填真正缺失的槽位：没说清做什么内容→content；没说清交付形态→deliverable；没说要改哪个项目→target；\
+只说了空泛壳子没任何功能→features。信息足够时给空数组 []。\
+8) confidence 是你对判定的把握度 0-100：明确硬信号（文本点名 C++/控制台/网页/大屏）给 85-95；\
 仅凭上下文推断给 60-75；完全无法判断时 language 留空字符串 \"\" 且 confidence 给 20-40。\
-6) 无法判断时对应字段留空字符串 \"\"。\
-7) 输入可能含两段：先「对话上下文（之前几轮真实需求，仅供消歧义参考…）」再「本次需求：…」。\
-上下文是历史真实需求，用于消歧义指代（如『刚才那个方案』『和上次一样』指向上一轮的交付形态/语言），\
-但最终判定以「本次需求」为准，绝不让历史需求覆盖当前意图。";
+9) 输入可能含两段：先「对话上下文」再「本次需求」。上下文是历史真实需求 + 历史纠错样本，\
+只用于消歧义（如『刚才那个方案』『和上次一样』）与避免重犯同样的错，最终判定以「本次需求」为准，\
+绝不让历史需求覆盖当前意图。";
 
 /// 意图路由：副脑优先，断网/未启用/解析失败回退本地关键词。永不抛错。
 /// `context`：之前几轮的真实需求（对话上下文），仅供副脑消歧义（如「刚才那个方案」），
@@ -5125,6 +5187,12 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
             ui_type: String::new(),
             domain: String::new(),
             confidence: 90,
+            goal: String::new(),
+            action: "chat".to_string(),
+            features: Vec::new(),
+            constraints: Vec::new(),
+            non_goals: Vec::new(),
+            missing_slots: vec!["content".to_string()],
             note: Some("空需求，按闲聊处理".to_string()),
         };
     }
@@ -5140,7 +5208,7 @@ pub async fn route_intent(raw: &str, context: Option<&str>) -> IntentOutcome {
     // 对话上下文仅作消歧义线索，当前需求仍是判定主体（绝不让历史需求喧宾夺主）。
     let prompt = match context {
         Some(c) if !c.trim().is_empty() => format!(
-            "对话上下文（之前几轮真实需求，仅供消歧义参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
+            "对话上下文与历史纠错样本（仅供消歧义与防重犯参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
             c.trim(),
             requirement
         ),
@@ -5373,13 +5441,19 @@ async fn free_pool_intent_on(raw: &str, context: Option<&str>, ports: &[u16]) ->
             ui_type: String::new(),
             domain: String::new(),
             confidence: 90,
+            goal: String::new(),
+            action: "chat".to_string(),
+            features: Vec::new(),
+            constraints: Vec::new(),
+            non_goals: Vec::new(),
+            missing_slots: vec!["content".to_string()],
             note: Some("空需求，按闲聊处理".to_string()),
         };
     }
     let local = local_intent(requirement);
     let prompt = match context {
         Some(c) if !c.trim().is_empty() => format!(
-            "对话上下文（之前几轮真实需求，仅供消歧义参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
+            "对话上下文与历史纠错样本（仅供消歧义与防重犯参考，不要当成本次需求）：\n{}\n\n本次需求：\n{}",
             c.trim(),
             requirement
         ),
@@ -5433,6 +5507,18 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
         #[serde(default)]
         domain: String,
         #[serde(default)]
+        goal: String,
+        #[serde(default)]
+        action: String,
+        #[serde(default, deserialize_with = "de_string_list")]
+        features: Vec<String>,
+        #[serde(default, deserialize_with = "de_string_list")]
+        constraints: Vec<String>,
+        #[serde(default, deserialize_with = "de_string_list")]
+        non_goals: Vec<String>,
+        #[serde(default, deserialize_with = "de_string_list")]
+        missing_slots: Vec<String>,
+        #[serde(default)]
         confidence: Option<u8>,
     }
     let start = content.find('{')?;
@@ -5451,16 +5537,59 @@ fn parse_intent(content: &str) -> Option<IntentOutcome> {
     } else {
         reply.confidence.unwrap_or(75).min(100)
     };
+    // 语言为空 = 无法判断：内容/交付槽位必然缺失，副脑没给就补上，别让澄清漏问。
+    let mut missing_slots = normalize_slots(reply.missing_slots);
+    if language.is_empty() && !missing_slots.iter().any(|s| s == "deliverable") {
+        missing_slots.push("deliverable".to_string());
+    }
     Some(IntentOutcome {
         ok: true,
         source: "brain".to_string(),
-        intent_type,
+        intent_type: intent_type.clone(),
         language,
         ui_type,
         domain,
         confidence,
+        goal: reply.goal.trim().chars().take(120).collect(),
+        action: normalize_action(&reply.action, &intent_type),
+        features: reply.features,
+        constraints: reply.constraints,
+        non_goals: reply.non_goals,
+        missing_slots,
         note: None,
     })
+}
+
+/// 动作归一：模型给了合法值就用；否则按 intent_type 推导（找不到映射时不瞎编）。
+fn normalize_action(v: &str, intent_type: &str) -> String {
+    let t = v.trim().to_lowercase();
+    if matches!(
+        t.as_str(),
+        "create" | "modify" | "build" | "analyze" | "chat" | "question" | "lookup"
+    ) {
+        return t;
+    }
+    match intent_type {
+        "analyze" => "analyze".to_string(),
+        "chat" => "chat".to_string(),
+        "research" => "lookup".to_string(),
+        _ => "create".to_string(),
+    }
+}
+
+/// 槽位归一：只保留前端认识的 4 个槽位（去重、保序）。
+fn normalize_slots(v: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in v {
+        let s = item.trim().to_lowercase();
+        if !matches!(s.as_str(), "content" | "deliverable" | "target" | "features") {
+            continue;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 fn normalize_intent_type(v: &str) -> String {
@@ -5712,6 +5841,16 @@ fn local_intent(raw: &str) -> IntentOutcome {
         ui_type: ui_type.to_string(),
         domain: domain.to_string(),
         confidence,
+        goal: raw.trim().chars().take(120).collect(),
+        action: match intent_type {
+            "analyze" => "analyze".to_string(),
+            "research" => "lookup".to_string(),
+            _ => "create".to_string(),
+        },
+        features: Vec::new(),
+        constraints: Vec::new(),
+        non_goals: Vec::new(),
+        missing_slots: Vec::new(),
         note: None,
     }
 }
@@ -7699,6 +7838,43 @@ mod tests {
     }
 
     // ============ 第三层：意图路由（route_intent）单测 ============
+
+    /// 意图 Agent schema：goal / action / features / constraints / non_goals / missing_slots 全量解析。
+    #[test]
+    fn parse_intent_reads_agent_ir_fields() {
+        let out = parse_intent(
+            r#"{"intent_type":"code","action":"create","goal":"做个能计分的打地鼠","language":"html","ui_type":"web","domain":"game","features":["计分","倒计时"],"constraints":["单文件"],"non_goals":["C++"],"missing_slots":["features","unknown"],"confidence":88}"#,
+        )
+        .expect("应解析意图 Agent 全量字段");
+        assert_eq!(out.goal, "做个能计分的打地鼠");
+        assert_eq!(out.action, "create");
+        assert_eq!(out.features, vec!["计分", "倒计时"]);
+        assert_eq!(out.constraints, vec!["单文件"]);
+        assert_eq!(out.non_goals, vec!["C++"]);
+        // 非法槽位被丢弃，合法槽位保留顺序
+        assert_eq!(out.missing_slots, vec!["features"]);
+    }
+
+    /// 老 schema（只有 5 字段）仍可解析：新字段走默认值，不破坏旧副脑。
+    #[test]
+    fn parse_intent_keeps_legacy_schema_compatible() {
+        let out = parse_intent(r#"{"intent_type":"code","language":"cpp","ui_type":"console","confidence":85}"#)
+            .expect("旧 schema 必须继续可用");
+        assert_eq!(out.language, "cpp");
+        assert_eq!(out.action, "create", "缺 action 时按 intent_type 推导");
+        assert!(out.features.is_empty() && out.constraints.is_empty());
+        assert!(out.goal.is_empty());
+    }
+
+    /// 本地兜底也补齐 goal/action，前端理解回显不再只靠网页通道。
+    #[test]
+    fn local_intent_fills_goal_and_action() {
+        let out = local_intent("用 C++ 写个控制台贪吃蛇");
+        assert_eq!(out.action, "create");
+        assert!(out.goal.contains("贪吃蛇"));
+        let analyze = local_intent("帮我分析下这个项目代码");
+        assert_eq!(analyze.action, "analyze");
+    }
 
     /// 副脑返回围栏 JSON 也能正确解析。
     #[test]

@@ -25,7 +25,11 @@ describe("System Matrix 数据大屏", () => {
     // 统计时间戳必须露出来，用户能一眼看出这屏数据是什么时候算的
     expect(text).toContain(qaStats.generatedAt);
     expect(text).toContain("统一算力池");
-    expect(text).toContain("24 项"); // 功能落地总数
+    // V9.0：工具 / 路由 / MCP 预设也必须是代码统计值
+    expect(text).toContain(String(qaStats.toolCount));
+    expect(text).toContain(String(qaStats.gatewayRoutes));
+    expect(text).toContain(String(qaStats.mcpPresets));
+    expect(text).toContain("V9.0 收尾交付清单"); // 原「24 项」静态口径已替换
   });
 
   it("能力矩阵展示代码可核验的真实入口数量", () => {
@@ -33,16 +37,25 @@ describe("System Matrix 数据大屏", () => {
     const caps = w.findAll(".cap");
     expect(caps.length).toBe(10);
     const text = w.text();
-    expect(text).toContain("28"); // 主脑工具
+    expect(text).toContain(String(qaStats.toolCount)); // 主脑工具（动态）
     expect(text).toContain("6+6");
     expect(text).toContain("内置提示词模板");
   });
 
-  it("功能落地分布为 18 / 6 / 0", () => {
-    const w = mount(SystemMatrix, { props: { visible: true, version: "8.2.0" } });
-    const segs = w.findAll(".land-seg");
-    expect(segs.length).toBe(3);
-    expect(w.findAll(".land-n").map((n) => n.text())).toEqual(["18", "6", "0"]);
+  it("V9.0 收尾清单 6 项逐条可见（不再使用手填的功能落地分布）", () => {
+    const w = mount(SystemMatrix, { props: { visible: true, version: "8.4.45" } });
+    expect(w.findAll(".land-seg").length).toBe(0);
+    const text = w.text();
+    for (const t of [
+      "1 远程执行接真总控",
+      "2 托盘队列全任务",
+      "3 自定义外部 MCP",
+      "4 圆桌开关与回放",
+      "5 剪贴板/通知/续跑",
+      "6 版本与大屏口径",
+    ]) {
+      expect(text).toContain(t);
+    }
   });
 
   it("visible=false 时不渲染", () => {

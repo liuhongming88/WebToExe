@@ -1,7 +1,7 @@
 // P1-3 模型工具循环集成测试：用脚本化模型 + 内存项目，真实驱动五个工具闭环。
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { isLongInstruction } from "../src/stores/toolLoop";
+import { circuitBreakerAdvice, isLongInstruction, lightStableSignature } from "../src/stores/toolLoop";
 import { useDevmodeStore } from "../src/stores/devmode";
 
 const FILES: Record<string, string> = {
@@ -244,6 +244,48 @@ describe("runModelToolLoop · 工具闭环", () => {
     expect(r.ok).toBe(false);
     expect(r.stopReason).toBe("max_turns");
     expect(r.steps).toHaveLength(2);
+  });
+
+  it("上下文预算耗尽 → budget 熔断（元问题不会无界思考烧 token）", async () => {
+    let calls = 0;
+    const chat: ModelChatFn = async () => {
+      calls++;
+      return {
+        ok: true,
+        content: "",
+        tool_calls: [{ id: `c${calls}`, name: "list_dir", arguments: "{}" }],
+        model: "fake",
+      };
+    };
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "x".repeat(25000),
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+      maxContextChars: 20000,
+      maxTurns: 20,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("budget");
+    expect(r.content).toContain("上下文预算");
+    // 首轮就超预算：一次模型调用都不该发生
+    expect(calls).toBe(0);
+  });
+
+  it("连续重复同一批成功工具调用 → no_progress 熔断（不陪模型原地打转）", async () => {
+    const chat = scripted([{ calls: [{ name: "list_dir", args: {} }] }]);
+    const r = await runModelToolLoop({
+      system: "sys",
+      user: "看看这个项目",
+      root: "D:/proj",
+      language: "cpp",
+      chat,
+      maxTurns: 12,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.stopReason).toBe("no_progress");
+    expect(r.steps).toHaveLength(3);
   });
 
   it("模型通道抛错 → chat_failed（不向上抛异常）", async () => {
@@ -1010,5 +1052,39 @@ describe("runModelToolLoop · 自我反思（多步计划收尾）", () => {
     });
     expect(r.ok).toBe(true);
     expect(r.content).toBe("补充完成");
+  });
+});
+
+describe("P1 熔断自愈出口与轻量签名", () => {
+  it("只有 budget / no_progress 给出口，其他 stopReason 返回 null", () => {
+    expect(circuitBreakerAdvice("canceled")).toBeNull();
+    expect(circuitBreakerAdvice("tool_error", "x")).toBeNull();
+    expect(circuitBreakerAdvice("max_turns", "x")).toBeNull();
+
+    const budget = circuitBreakerAdvice("budget", "累计 120000 字符");
+    expect(budget?.reason).toBe("budget");
+    expect(budget?.cause).toContain("120000");
+    expect(budget?.actions.map((a) => a.id)).toEqual([
+      "narrow",
+      "switch-model",
+      "resume-checkpoint",
+    ]);
+
+    const stuck = circuitBreakerAdvice("no_progress", "连续 3 轮重复 list_dir");
+    expect(stuck?.title).toContain("原地打转");
+    expect(stuck?.actions).toHaveLength(3);
+  });
+
+  it("轻量签名：同构结果一致、不同结果可分，且长文本不会按全文展开", () => {
+    const a = { ok: true, files: ["a.cpp", "b.cpp"], note: "x".repeat(5000) };
+    const b = { note: "x".repeat(5000), files: ["a.cpp", "b.cpp"], ok: true };
+    expect(lightStableSignature(a)).toBe(lightStableSignature(b));
+    expect(lightStableSignature({ ok: false })).not.toBe(lightStableSignature({ ok: true }));
+
+    const big = lightStableSignature({ code: "y".repeat(200_000) });
+    // 长度 + hash，不带原文：体积恒定且可比较
+    expect(big.length).toBeLessThan(40);
+    expect(big).toBe(lightStableSignature({ code: "y".repeat(200_000) }));
+    expect(big).not.toBe(lightStableSignature({ code: "y".repeat(199_999) }));
   });
 });

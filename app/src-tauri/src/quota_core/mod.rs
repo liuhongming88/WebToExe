@@ -1133,6 +1133,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 渠道层预留不得重复扣设备父闸：router 已按整次请求计过设备额度。
+    /// 旧实现两处都 `counts_device=true`，一次请求扣两遍，5 次就打穿 10 万/日。
+    #[test]
+    fn channel_reservation_does_not_double_charge_device() {
+        let dir = tmpdir();
+        let path = dir.join("windows.jsonl");
+        let (c, _) = QuotaCore::open(Some(path));
+        c.ensure_grant(
+            DEVICE_SCOPE,
+            DEVICE_GRANT_LABEL,
+            100_000,
+            WindowKind::Daily,
+            WindowSource::LocalEstimate,
+        );
+        c.ensure_grant(
+            &provider_scope("kilo"),
+            "Kilo 免费节点",
+            50_000,
+            WindowKind::Daily,
+            WindowSource::LocalEstimate,
+        );
+
+        // ① router：按 prompt 预留设备额度
+        let dev = c.reserve(DEVICE_SCOPE, 1_000).unwrap();
+        // ② 渠道层：只守 provider 子窗口，不得再扣设备
+        let ch = c.reserve_exempt(&provider_scope("kilo"), 2_000).unwrap();
+        assert_eq!(c.usage(DEVICE_SCOPE).0, 1_000, "渠道预留不得重复扣设备额度");
+        assert_eq!(c.usage(&provider_scope("kilo")).0, 2_000);
+
+        // ③ 结算：设备只按整次响应结算一次
+        c.settle(dev, Some(1_500));
+        c.settle(ch, Some(1_800));
+        assert_eq!(c.usage(DEVICE_SCOPE).0, 1_500);
+        assert_eq!(c.usage(&provider_scope("kilo")).0, 1_800);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 同一天反复启动不得重复刷 grant 行（真机 7 次启动写出 28 行的回归测试）。
     #[test]
     fn grant_is_idempotent_within_same_day() {

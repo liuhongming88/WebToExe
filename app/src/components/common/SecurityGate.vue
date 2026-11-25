@@ -23,7 +23,7 @@ const queue = ref<SecurityRequest[]>([]);
 const current = computed(() => queue.value[0] ?? null);
 const busy = ref(false);
 
-/** 动作类别 → 中文名 */
+/** 动作类别 → 中文名（L7：删除 / 进程 / 注册表等后台高危操作同样走本弹窗） */
 const KIND_LABEL: Record<string, string> = {
   click_at: "鼠标点击",
   type_text: "文本输入",
@@ -32,10 +32,19 @@ const KIND_LABEL: Record<string, string> = {
   drag: "鼠标拖拽（自动过滑块验证）",
   desktop_click_ref: "点击窗口元素",
   desktop_type_ref: "向窗口输入文本",
+  delete_entry: "删除文件/目录（高危）",
+  os_delete_entry: "删除文件/目录（高危）",
+  ps_kill: "终止进程（高危）",
+  reg_write: "写入注册表（高危）",
+  clipboard_write: "写入剪贴板",
+  clipboard: "写入剪贴板",
+  foreground_window: "前置窗口",
 };
 const kindLabel = computed(() =>
   current.value ? (KIND_LABEL[current.value.kind] ?? current.value.kind) : "",
 );
+/** 删除类：额外强调不可撤销 */
+const isDelete = computed(() => current.value?.kind.includes("delete") ?? false);
 
 let unlisten: UnlistenFn | null = null;
 
@@ -85,12 +94,12 @@ async function resolve(approve: boolean) {
 <template>
   <Teleport to="body">
     <div v-if="current" class="sg-mask" @keydown.esc="resolve(false)">
-      <div class="sg-card" role="alertdialog" aria-modal="true" aria-label="键鼠动作安全确认">
+      <div class="sg-card" role="alertdialog" aria-modal="true" aria-label="高危操作安全确认">
         <div class="sg-head">
-          <span class="sg-icon" aria-hidden="true">🖱️</span>
+          <span class="sg-icon" aria-hidden="true">!</span>
           <div class="sg-titles">
             <div class="sg-title">安全确认 · {{ kindLabel }}</div>
-            <div class="sg-sub">主脑正在尝试操作你的键鼠，需要你亲自确认</div>
+            <div class="sg-sub">主脑正在请求执行高危操作，需要你亲自确认</div>
           </div>
         </div>
 
@@ -100,8 +109,9 @@ async function resolve(approve: boolean) {
             <span class="sg-desc-text">{{ current.desc }}</span>
           </div>
           <div class="sg-tip">
-            · 只有点击【允许】才会真正执行；【拒绝】或 5 分钟无响应都会取消操作。<br />
+            · 只有点击【允许】才会真正执行；【拒绝】或超时都会取消操作。<br />
             · 确认令牌为一次性：用完即失效，无法被主脑重放。<br />
+            <template v-if="isDelete">· 删除不可撤销，请务必核对路径无误后再允许。<br /></template>
             · 提示：如非你本意，请立即【拒绝】并检查主脑指令来源。
           </div>
         </div>
@@ -142,7 +152,12 @@ async function resolve(approve: boolean) {
 :global(:root[data-theme="light"]) .sg-card { background: #fff; box-shadow: 0 20px 50px rgba(16, 24, 40, 0.24); }
 
 .sg-head { display: flex; align-items: flex-start; gap: 10px; }
-.sg-icon { font-size: 22px; line-height: 1.2; flex-shrink: 0; }
+.sg-icon {
+  flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 800; line-height: 1;
+  color: #fff; background: #ff4d4f;
+}
 .sg-titles { min-width: 0; }
 .sg-title { font-size: 15px; font-weight: 700; color: var(--text-main); }
 .sg-sub { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--text-muted); }

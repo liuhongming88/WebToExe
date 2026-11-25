@@ -3,7 +3,7 @@
     <div
       v-if="visible"
       class="splash-screen"
-      :style="{ bottom: `${Math.max(0, bottomInset)}px` }"
+      :style="{ '--splash-dialog-h': `${Math.max(0, bottomInset)}px` }"
       @click="emitFinished"
     >
       <!-- 启动动画 = 中栏「网页窗口」的内容：主界面其余部分照常显示、照常可交互。
@@ -179,7 +179,8 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   right: 0;
-  /* bottom 由 bottomInset 控制：有工具条时把底部整段留出来，视频不抵满中栏 */
+  /* 视频铺满整个中栏：对话框改为浮在视频之上（z-index 更高），
+     不再用 bottomInset 在底部留缺口——那正是「视频和对话框断开」的来源。 */
   bottom: 0;
   z-index: 3000;
   background: #000;
@@ -279,11 +280,12 @@ onUnmounted(() => {
 }
 .window-video {
   display: block;
-  /* 铺满窗口区域（object-fit:cover）：中栏是竖长容器，按高度填充会左右轻微裁切，
-     品牌字水平居中（约占画面中部五成宽），不会被切到；这样视频底边直抵输入框上沿，
-     不再上下留黑边（用户报「视频和对话框中间漏了」）。 */
   width: 100%;
-  height: 100%;
+  /* 高度满屏 + 整体上移一个对话框高度：
+     高度补足 dialog-h 再上移 dialog-h，画面中心正好落在「对话框以上」可视区的中心，
+     底边仍然抵满中栏底部（被对话框盖住），不再出现视频与对话框之间的断缝。 */
+  height: calc(100% + var(--splash-dialog-h, 0px));
+  transform: translateY(calc(-1 * var(--splash-dialog-h, 0px)));
   object-fit: cover;
   background: #000;
   pointer-events: none; /* 点击穿透到父层，统一由 splash-screen 处理跳过 */

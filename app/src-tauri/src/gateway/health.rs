@@ -21,8 +21,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-/// 5xx / 429 / 连接失败触发的降级冷却时长（用户要求 5 分钟）。
+/// 5xx / 连接失败触发的降级冷却时长（用户要求 5 分钟）。
 pub const DEGRADE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+/// 429 限流的短冷却：先冷却 30 秒，自动切到下一个免费节点；连续 429 由熔断层继续指数退避。
+pub const DEGRADE_RATE_LIMIT: Duration = Duration::from_secs(30);
 /// 402 / 响应体额度错误的长冷却：欠费不会 5 分钟自愈，冷却 30 分钟避免反复锤死节点。
 pub const COOLDOWN_LONG: Duration = Duration::from_secs(30 * 60);
 /// 延迟 EMA 平滑系数（越大越跟随新采样）。
@@ -208,6 +210,8 @@ impl ProviderHealthPool {
         };
         let cooldown = match status {
             Some(402) => COOLDOWN_LONG,
+            // 429：先冷却 30 秒让位给其它免费节点（不是判死刑，也不允许反复锤同一条上游）
+            Some(429) => DEGRADE_RATE_LIMIT,
             _ => DEGRADE_COOLDOWN,
         };
         if trigger {
@@ -226,6 +230,20 @@ impl ProviderHealthPool {
         s.last_update = Some(now);
         s.update_latency(latency_ms);
         s.degraded_until = Some(now + COOLDOWN_LONG);
+    }
+
+    /// 探测超时（调用方预算切片导致的主动放弃）→ 只做 30 秒短降级。
+    /// 这类超时不是上游故障，若按 5 分钟降级会在一次运行里把整池锁死，
+    /// 后续请求全部被误判为「不可用」。
+    pub fn note_probe_timeout(&self, key: &str, latency_ms: u64, err: &str) {
+        let now = Instant::now();
+        let mut states = self.states.lock().unwrap();
+        let s = states.entry(key.to_string()).or_default();
+        s.total = s.total.saturating_add(1);
+        s.last_error = Some(err.to_string());
+        s.last_update = Some(now);
+        s.update_latency(latency_ms);
+        s.degraded_until = Some(now + DEGRADE_RATE_LIMIT);
     }
 
     /// 全量渠道快照（结合 catalog：展示每个免费渠道的通断状态，含从未请求的）。

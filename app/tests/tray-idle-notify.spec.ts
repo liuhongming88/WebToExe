@@ -117,11 +117,23 @@ describe("托盘挂机 · 源码链路契约", () => {
     const src = read("src-tauri/src/lib.rs");
     const at = src.indexOf("notification().on_action");
     expect(at).toBeGreaterThan(-1);
-    const body = src.slice(at, at + 900);
+    const body = src.slice(at, at + 1800);
     expect(body).toContain('action.action_id() != "tap"');
     expect(body).toContain("win.show()");
     expect(body).toContain("win.unminimize()");
     expect(body).toContain("win.set_focus()");
+    expect(body).toContain("artifact_notification_target");
+    expect(body).toContain('emit("tray://open-artifact"');
+  });
+
+  it("通知深链恢复后切项目、刷新并高亮目标产物", () => {
+    const main = read("src/main.ts");
+    expect(main).toContain('listen("tray://open-artifact"');
+    expect(main).toContain("project.switchTo");
+    expect(main).toContain("artifacts.focus");
+    const panel = read("src/components/code/ArtifactsPanel.vue");
+    expect(panel).toContain("scrollIntoView");
+    expect(panel).toContain("focused: isFocused");
   });
 
   it("notify_done 与 tray_task_finish 都注册为 IPC（完成通知有后端出口）", () => {
@@ -134,9 +146,9 @@ describe("托盘挂机 · 源码链路契约", () => {
     const src = read("src/stores/devmode.ts");
     const at = src.indexOf("async runTrackedBuild");
     expect(at).toBeGreaterThan(-1);
-    const body = src.slice(at, at + 1400);
+    const body = src.slice(at, at + 2400);
     expect(body).toContain('tray.push("编译打包中")');
-    expect(body).toContain("tray.finish(trayId");
+    expect(body).toMatch(/tray\.finish\(\s*trayId/);
     expect(body).toContain("this.lastTrayNotifyAt = Date.now()");
     // 失败/超时也要出队：finish 不能放在 try 成功分支里
     expect(body).toMatch(/finally \{[\s\S]*?tray\.finish/);
