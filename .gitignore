@@ -137,3 +137,10 @@ graphify-out/
 /version.o
 /version.rc
 /assets/app.ico
+
+# E 盘工作区遗留的本地产物 / 本地配置（不入库，磁盘文件保留）
+/.pybuild/
+/.trae/
+/_f3d_llm.json
+/f3d_api_v10.json
+*.bak-*
