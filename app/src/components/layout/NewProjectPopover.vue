@@ -38,15 +38,17 @@ const cardBottom = ref(0);
 const cardW = ref(320);
 
 /** 把面板对齐到锚点按钮上方：底边贴按钮上缘，左边缘与按钮对齐；
- *  宽度不超过按钮本身（= 左栏可视宽度），保证整个面板都落在左栏 HTML 带内，
- *  不会伸到原生 AI 网页（HWND）下方被盖住，也不用临时隐藏网页。 */
+ *  宽度严格跟随按钮（= 左栏可视宽度），保证整个面板都落在左栏 HTML 带内，
+ *  不会伸到原生 AI 网页（HWND）下方被盖住，也不用临时隐藏网页。
+ *  与 ProjectListPopover 同一套定位口径：不再钳 200~340，避免面板比按钮宽、右偏。 */
 function place() {
   const el = props.anchorEl;
   if (!el) return;
   const r = el.getBoundingClientRect();
-  const W = Math.max(200, Math.min(340, Math.round(r.width)));
+  // 表单最小 200px 保底；按钮（左栏）≥240px 时严格跟随按钮宽度，绝不超出左栏。
+  const W = Math.max(200, Math.round(r.width));
   cardW.value = W;
-  cardLeft.value = Math.max(8, Math.min(window.innerWidth - W - 8, r.left));
+  cardLeft.value = Math.round(r.left);
   cardBottom.value = Math.max(8, window.innerHeight - r.top + 10);
 }
 function onResize() {
