@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import LineIcon from "./LineIcon.vue";
 import { useKidmodeStore } from "../../stores/kidmode";
 import { useDevmodeStore } from "../../stores/devmode";
 
@@ -36,7 +37,8 @@ function toggleKid() {
 </script>
 
 <template>
-  <!-- 单图标版（浮动坞 / 开发者终端）：一颗 👦，按下就切儿童 -->
+  <!-- 单图标版（标题栏）：线性轮廓的儿童头像，配色跟随所在工具栏——
+       与旁边的手机 / 网页 AI 图标同一套观感，不再用彩色 emoji -->
   <button
     v-if="variant === 'single'"
     class="one"
@@ -47,7 +49,7 @@ function toggleKid() {
     :title="tip"
     @click.stop="toggleKid()"
   >
-    <span aria-hidden="true">👦</span>
+    <LineIcon name="kid" :size="15" />
   </button>
 
   <!-- 分段版（儿童页内）：同样只有儿童一档，亮起表示当前就在儿童模式 -->
