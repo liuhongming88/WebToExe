@@ -184,6 +184,12 @@ export interface ProviderHealthLike {
   latency_ms: number;
   state: string;
   exhausted?: boolean;
+  /**
+   * true = 极客保险箱用户私有节点（自带 Key / 可能计费），false = 内置免费池节点。
+   * 岗位分派必须与网关 auto 同口径：未授权付费渠道时私有节点一律不进候选，
+   * 否则会把活派给欠费/无效的付费 Key（实测硅基流动 402 余额不足 → 岗位直接 502）。
+   */
+  private?: boolean;
 }
 
 /**

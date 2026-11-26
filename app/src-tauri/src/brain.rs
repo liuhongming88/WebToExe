@@ -4251,9 +4251,13 @@ fn is_local_host(host: &str) -> bool {
 
 /// 备用通道候选：只取用户已配置、且与主通道地址不同的 Provider。
 /// 云端 Provider 没有 Key 时跳过（只会拿到 401，白白拖慢降级）。
+/// 未授权付费渠道时，云端（自有 Key / 中转）Provider 一律不进降级链——
+/// 与网关 auto 的 `selectable_candidates` 同口径，否则会把活派给欠费 Key
+/// （实测硅基流动 402 余额不足，降级链排第一、白烧一次请求）。
 fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
     let primary_base = resolve_base(cfg).to_lowercase();
     let primary_id = cfg.active_provider_id.trim().to_string();
+    let paid_allowed = crate::gateway::upstream::allow_paid_channels();
     let mut seen: HashSet<String> = HashSet::new();
     seen.insert(primary_base);
     let mut out: Vec<(String, BrainConfig)> = Vec::new();
@@ -4272,8 +4276,15 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
         }
         let host = host_of(&format!("{base}/chat/completions"));
         let key = p.api_key.trim().to_string();
-        if !is_local_host(&host) && key.is_empty() {
-            continue;
+        if !is_local_host(&host) {
+            if !paid_allowed {
+                // 付费红线：私有云端渠道只能在用户显式授权后使用
+                diag(&format!("[brain] 跳过私有云端降级通道 {id}（未授权付费渠道）"));
+                continue;
+            }
+            if key.is_empty() {
+                continue;
+            }
         }
         let model = if p.model.trim().is_empty() {
             DEFAULT_MODEL.to_string()

@@ -2642,15 +2642,22 @@ export const useDevmodeStore = defineStore("devmode", {
       } catch {
         /* 网关未启动：保持 auto，不阻断任务 */
       }
-      const providers = health.rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        score: r.score,
-        success_rate: r.success_rate,
-        latency_ms: r.latency_ms,
-        state: r.state,
-        exhausted: r.rateExhausted || r.budgetExhausted,
-      }));
+      // 与网关 auto 同口径：未授权付费渠道时，用户私有节点（自带 Key / 可能计费）
+      // 一律不进岗位候选，只用内置免费池。否则会把活派给欠费 Key（实测硅基流动
+      // 402 余额不足），主力岗位直接 502、整条流水线停摆。
+      const allowPaid = useUsageStore().allowPaidChannels;
+      const providers = health.rows
+        .filter((r) => allowPaid || !r.private)
+        .map((r) => ({
+          id: r.id,
+          name: r.name,
+          score: r.score,
+          success_rate: r.success_rate,
+          latency_ms: r.latency_ms,
+          state: r.state,
+          exhausted: r.rateExhausted || r.budgetExhausted,
+          private: r.private,
+        }));
       // L6 模型升级策略（V9.0）：@Architect（coder）与 @Healer（fixer）是「强制档」——
       // 只在强模型池（健康分头部集群）里分派，修复/架构绝不下放给弱模型；
       // reviewer 走普通池，chat（简单 UI / 文案）走便宜池（渠道尾部）。
@@ -2664,8 +2671,8 @@ export const useDevmodeStore = defineStore("devmode", {
       const top = rankProviders(providers)[0];
       const strongPool = strongProviderPool(providers);
       this.dispatchNote = top
-        ? `按健康度分派：${jobModelReason(top)}｜强模型池 ${strongPool.length} 家（Architect/Healer 锁定）`
-        : "健康度暂无数据，保持网关 auto";
+        ? `${allowPaid ? "按健康度分派" : "按健康度分派（仅免费池：未授权付费渠道）"}：${jobModelReason(top)}｜强模型池 ${strongPool.length} 家（Architect/Healer 锁定）`
+        : "免费池暂无可用节点，保持网关 auto";
       if (top) {
         const parts = Object.entries(this.dispatchModels).map(
           ([id, model]) => `${id}=${model || "auto"}`,
