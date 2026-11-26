@@ -266,6 +266,79 @@ mod port_tests {
         assert_eq!(canonical_for("http://127.0.0.1:11434/v1", 8787), "http://127.0.0.1:11434/v1");
         assert_eq!(canonical_for("http://127.0.0.1:87879/v1", 8787), "http://127.0.0.1:87879/v1");
     }
+
+    #[test]
+    fn grab_same_pack_second_instance_is_never_killed() {
+        // 同包双开：占用者路径 == 自身路径 → 绝不能杀（会打断用户正在用的会话）
+        let self_exe = r"C:\Program Files\WebToExeLhm\web-to-exe.exe";
+        assert!(!should_grab_port(
+            "web-to-exe.exe",
+            self_exe,
+            "web-to-exe.exe",
+            self_exe,
+            "web-to-exe.exe"
+        ));
+    }
+
+    #[test]
+    fn grab_old_pack_residual_is_released() {
+        // 旧包残留：名字是本平台 exe 但路径不同 → 平台优先，杀旧换新
+        assert!(should_grab_port(
+            "web-to-exe.exe",
+            r"D:\old\web-to-exe.exe",
+            "web-to-exe.exe",
+            r"D:\WebToExeLhm\web-to-exe.exe",
+            "web-to-exe.exe"
+        ));
+    }
+
+    #[test]
+    fn grab_rainbow_node_only_with_deepseek_marker() {
+        // 彩虹助手：node 挂 deepseek-flash → 可抢占
+        assert!(should_grab_port(
+            "node.exe",
+            r"C:\node\node.exe",
+            "node C:\\rainbow\\gateway.js --model deepseek-flash",
+            r"D:\WebToExeLhm\web-to-exe.exe",
+            "web-to-exe.exe"
+        ));
+        // 无关 node 服务（无 deepseek/rainbow/8787 关键词）→ 不碰
+        assert!(!should_grab_port(
+            "node.exe",
+            r"C:\node\node.exe",
+            "node C:\\myapp\\index.js",
+            r"D:\WebToExeLhm\web-to-exe.exe",
+            "web-to-exe.exe"
+        ));
+    }
+
+    #[test]
+    fn grab_workbuddy_python_only_with_server_marker() {
+        assert!(should_grab_port(
+            "python.exe",
+            r"C:\python\python.exe",
+            "python C:\\workbuddy\\server.py --port 8787",
+            r"D:\WebToExeLhm\web-to-exe.exe",
+            "web-to-exe.exe"
+        ));
+        // 无关 python 程序 → 不碰
+        assert!(!should_grab_port(
+            "python.exe",
+            r"C:\python\python.exe",
+            "python C:\\scripts\\crawl.py",
+            r"D:\WebToExeLhm\web-to-exe.exe",
+            "web-to-exe.exe"
+        ));
+    }
+
+    #[test]
+    fn grab_unknown_or_empty_process_is_refused() {
+        let self_exe = r"D:\WebToExeLhm\web-to-exe.exe";
+        // 未知进程
+        assert!(!should_grab_port("nginx.exe", r"C:\nginx\nginx.exe", "nginx", self_exe, "web-to-exe.exe"));
+        // 空进程名
+        assert!(!should_grab_port("", "", "", self_exe, "web-to-exe.exe"));
+    }
 }
 
 /// 探测 127.0.0.1:port 是否已被别的进程监听。
@@ -284,6 +357,179 @@ async fn tcp_listening(port: u16) -> bool {
     )
 }
 
+// ---------------------------------------------------------------------------
+// 端口抢占（V9.0.1：平台优先）。
+//
+// 背景：8787 是本平台免费模型网关的默认端口。历史上被「同族残留进程」抢占——
+// 彩虹助手 node(挂 deepseek-flash)、WorkBuddy python(server.py)、旧包 web-to-exe.exe——
+// 导致网关被迫顺延到 8788…，前端写死的 8787 连不上。V8.0 的「自动上浮」只是不杀进程、
+// 让用户去任务管理器手动杀；这里改为**平台优先**：启动时若 8787 被同族残留占用，
+// 自动精确释放（仅白名单，绝不无差别 taskkill /IM），重试绑定 8787。
+//
+// 安全护栏（与 lib.rs 的 WebView2 孤儿清理同一原则）：
+// - 只杀「平台同族残留进程」：旧版 web-to-exe.exe、node 挂 deepseek/rainbow、python 挂 server.py/workbuddy；
+// - 占用者 exe 路径 == 当前实例自身 exe 路径 = 同包双开，不杀（避免打断正在用的会话）；
+// - 其它任何进程一律不碰，仍走顺延兜底。
+// - 可用环境变量 WTE_PORT_GRAB=off 整体关闭抢占（回滚到纯顺延）。
+// ---------------------------------------------------------------------------
+
+/// 判定一个监听进程是否可被平台安全抢占（杀掉释放端口）。
+///
+/// 纯函数，便于单测：绝不无差别按进程名杀，只认同族残留 + 路径非本实例。
+/// `self_exe` = 当前实例完整 exe 路径，`self_name` = 当前实例 exe 文件名（自适应不硬编码）。
+pub(crate) fn should_grab_port(
+    name: &str,
+    exe_path: &str,
+    cmdline: &str,
+    self_exe: &str,
+    self_name: &str,
+) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let exe_path = exe_path.trim().to_ascii_lowercase();
+    let cmdline = cmdline.to_ascii_lowercase();
+    let self_exe = self_exe.trim().to_ascii_lowercase();
+    let self_name = self_name.trim().to_ascii_lowercase();
+
+    // 同包双开：占用者就是当前这个 exe 的另一个实例 → 杀掉会打断用户 → 不抢。
+    if !exe_path.is_empty() && !self_exe.is_empty() && exe_path == self_exe {
+        return false;
+    }
+
+    // 旧版/旧包平台残留（路径不同于当前实例）→ 平台优先，杀旧换新。
+    if !self_name.is_empty() && name == self_name {
+        return true;
+    }
+
+    match name.as_str() {
+        // 彩虹助手：node 挂 deepseek-flash / rainbow 网关
+        "node.exe" => {
+            cmdline.contains("deepseek") || cmdline.contains("rainbow") || cmdline.contains("8787")
+        }
+        // WorkBuddy：python server.py 本地服务
+        "python.exe" | "pythonw.exe" => {
+            cmdline.contains("server.py") || cmdline.contains("workbuddy") || cmdline.contains("8787")
+        }
+        _ => false,
+    }
+}
+
+/// 查监听 `port` 的进程：返回 `(pid, name, exe_path, cmdline)`。
+///
+/// netstat 拿 PID（最稳），PowerShell CIM 一次拿进程名/ExecutablePath/CommandLine。
+/// 任何一步失败返回 None，调用方按「查不到→不抢占」保守处理。
+#[cfg(windows)]
+fn listening_process(port: u16) -> Option<(u32, String, String, String)> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let out = Command::new("netstat")
+        .args(["-ano", "-p", "tcp"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let want = format!(":{port}");
+    let mut pid: Option<u32> = None;
+    for line in text.lines() {
+        if !line.contains("LISTENING") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // TCP  0.0.0.0:8787  0.0.0.0:0  LISTENING  1234
+        if cols.len() < 5 {
+            continue;
+        }
+        let local = cols[1];
+        if !local.ends_with(&want) {
+            continue;
+        }
+        if let Ok(p) = cols.last().unwrap_or(&"").parse::<u32>() {
+            pid = Some(p);
+            break;
+        }
+    }
+    let pid = pid?;
+
+    let ps = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &format!(
+                "$p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; \
+                 if($p){{ Write-Output (([string]$p.Name)+'|'+[string]$p.ExecutablePath+'|'+[string]$p.CommandLine) }}"
+            ),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let detail = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+    if detail.is_empty() {
+        return None;
+    }
+    let mut parts = detail.splitn(3, '|');
+    let name = parts.next().unwrap_or("").trim().to_string();
+    let path = parts.next().unwrap_or("").trim().to_string();
+    let cmdline = parts.next().unwrap_or("").trim().to_string();
+    Some((pid, name, path, cmdline))
+}
+
+#[cfg(not(windows))]
+fn listening_process(_port: u16) -> Option<(u32, String, String, String)> {
+    None
+}
+
+/// 平台优先：尝试释放被同族残留进程占用的端口。返回是否已释放（可重试绑定）。
+///
+/// 只对白名单进程精确 `taskkill /PID /T /F`；不命中白名单直接返回 false（走顺延）。
+async fn grab_port(port: u16) -> bool {
+    let Some((pid, name, path, cmdline)) = listening_process(port) else {
+        return false;
+    };
+    let self_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let self_name = crate::self_exe_name();
+    if !should_grab_port(&name, &path, &cmdline, &self_exe, &self_name) {
+        eprintln!(
+            "[WebToExeLhm] 端口 {port} 被 {name}({pid}) 占用，非平台同族残留，不抢占（走顺延）"
+        );
+        return false;
+    }
+    println!(
+        "[WebToExeLhm] 端口 {port} 被平台同族残留 {name}({pid}) 占用，执行平台优先抢占（释放）"
+    );
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                // taskkill 异步生效，给端口一个释放窗口再让调用方重试绑定
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                true
+            }
+            other => {
+                eprintln!("[WebToExeLhm] 释放 {name}({pid}) 失败：{other:?}，走顺延");
+                false
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        let _ = name;
+        false
+    }
+}
+
 /// 启动内嵌网关，可显式指定每日配额限额（测试注入；`None` = 读 env / 默认值）。
 pub async fn start_server_with_limits(
     port: u16,
@@ -294,10 +540,22 @@ pub async fn start_server_with_limits(
     // 不再让用户去任务管理器杀进程；真实端口记录在 ACTIVE_PORT，Rust 侧自动重写地址。
     let last = max_port.max(port);
     let mut last_err = String::new();
+    // 平台优先（V9.0.1）：默认端口被占时先尝试精确抢占同族残留（WTE_PORT_GRAB=off 可关闭回滚）。
+    let grab_enabled = std::env::var("WTE_PORT_GRAB").map(|s| s != "off").unwrap_or(true);
+    let mut tried_grab = false;
     for candidate in port..=last {
         if tcp_listening(candidate).await {
-            last_err = format!("端口 {candidate} 已被占用");
-            continue;
+            let grabbed = if candidate == DEFAULT_PORT && grab_enabled && !tried_grab {
+                tried_grab = true;
+                grab_port(candidate).await && !tcp_listening(candidate).await
+            } else {
+                false
+            };
+            if !grabbed {
+                last_err = format!("端口 {candidate} 已被占用");
+                continue;
+            }
+            // 抢占成功：端口已释放，继续往下执行 bind。
         }
         // 多端协同（P3/P5）：绑 0.0.0.0 供局域网手机直连（/v1/ws + /v1/mobile/）。
         // 鉴权面不受影响：/v1/chat/completions 仍强制 Bearer token + 配额熔断；/v1/ws 走一次性配对 token。
