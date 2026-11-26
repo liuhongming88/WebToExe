@@ -98,6 +98,13 @@ app/src-tauri/resources/bin/wte_hunter-worker.exe
 /app/src/*.o
 /app/src/*.rc
 /app/src/assets/app.ico
+# 同上，生成工程根恰为 app/ 时的落盘产物
+/app/icon.o
+/app/icon.rc
+/app/version.o
+/app/version.rc
+/app/assets/app.ico
+/app/src/index.html
 /app/src/.codegraph/
 /app/.codegraph/
 /app/src-tauri/.codegraph/
