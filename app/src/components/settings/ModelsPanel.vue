@@ -98,7 +98,7 @@ onMounted(() => {
         <span class="gw-state" :class="gatewayMode">
           {{ gatewayMode === "api" ? "API 直连" : "本地网关" }}
         </span>
-        <button class="gw-welfare" @click.stop.prevent="gatewayRef?.goWelfare()">🎁 Token 福利</button>
+        <button class="gw-welfare" @click.stop.prevent="gatewayRef?.goWelfare()">Token 福利</button>
         <button
           class="gw-toggle"
           :class="{ api: gatewayMode === 'api' }"
@@ -131,7 +131,7 @@ onMounted(() => {
                 gatewayOnline === null
                   ? "⚪ 检测本地网关中…"
                   : gatewayOnline
-                    ? "✅ 本地网关已连接"
+                    ? "本地网关已连接"
                     : "⚪ 未检测到本地网关"
               }}
             </span>

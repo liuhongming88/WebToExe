@@ -208,7 +208,7 @@ onMounted(() => {
       </summary>
       <div class="mem-block">
         <div class="mem-head">
-          <strong>🧪 固定考卷 {{ EVAL_TASKS.length }} 条</strong>
+          <strong>固定考卷 {{ EVAL_TASKS.length }} 条</strong>
           <button class="btn mini" :disabled="evalRunning" @click="runEval('sample')">
             {{ evalRunning ? "运行中…" : "跑 1 条抽样" }}
           </button>
@@ -236,12 +236,12 @@ onMounted(() => {
         技能库
       </summary>
       <p class="note">
-        技能约束会拼接到系统 Prompt 最前方。可在中栏控制坞「更多 → 🧩 发现技能」搜索并安装技能包，
+        技能约束会拼接到系统 Prompt 最前方。可在中栏控制坞「更多 → 发现技能」搜索并安装技能包，
         也可直接导入 zip（manifest.json + prompt.md）。
       </p>
       <div class="skill-list">
         <div v-for="s in skills.list" :key="s.name" class="skill-row">
-          <span class="sr-icon">{{ s.packaged ? "📦" : "📄" }}</span>
+          <span class="sr-icon">{{ s.packaged ? "" : "📄" }}</span>
           <span class="sr-main">
             <span class="sr-name">
               {{ s.title }}

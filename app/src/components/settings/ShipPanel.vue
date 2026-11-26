@@ -112,7 +112,7 @@ onMounted(() => {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🖼️ 资产（应用图标）
+        资产（应用图标）
       </summary>
       <p class="note">
         选一张 PNG，自动生成 16/24/32/48/64/256 六种尺寸的 <code>app.ico</code> 写入项目
@@ -121,7 +121,7 @@ onMounted(() => {
       </p>
       <div class="icon-row">
         <button class="btn" :disabled="iconBusy || !project.root" @click="pickAppIcon">
-          {{ iconBusy ? "处理中…" : "🖼️ 选择 PNG 生成图标" }}
+          {{ iconBusy ? "处理中…" : "选择 PNG 生成图标" }}
         </button>
         <span v-if="iconMsg" class="msg" :class="{ err: iconMsgErr }">{{ iconMsg }}</span>
       </div>
@@ -136,7 +136,7 @@ onMounted(() => {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🖼️ 启动屏（Web 应用）
+        启动屏（Web 应用）
       </summary>
       <p class="note">
         选一张 PNG 作为 Web 桌面应用的启动屏：写入项目 <code>assets/splash.png</code>，下次
@@ -145,7 +145,7 @@ onMounted(() => {
       </p>
       <div class="icon-row">
         <button class="btn" :disabled="splashBusy || !project.root" @click="pickAppSplash">
-          {{ splashBusy ? "处理中…" : "🖼️ 选择 PNG 设为启动屏" }}
+          {{ splashBusy ? "处理中…" : "选择 PNG 设为启动屏" }}
         </button>
         <span v-if="splashMsg" class="msg" :class="{ err: splashMsgErr }">{{ splashMsg }}</span>
       </div>
@@ -159,7 +159,7 @@ onMounted(() => {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🚀 发布配置
+        发布配置
       </summary>
       <p class="note">
         「构建产物」里的 exe / apk 可一键发布到 Gitee / GitHub Release。

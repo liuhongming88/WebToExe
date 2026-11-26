@@ -208,7 +208,7 @@ async function applyBootstrapUpdate() {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🧰 核心开发者工具
+        核心开发者工具
       </summary>
       <p class="note">
         用当前源码重新打包平台自身（执行 <code>npx tauri build</code>），产物在
@@ -216,14 +216,14 @@ async function applyBootstrapUpdate() {
       </p>
       <div class="dev-actions">
         <button class="btn primary" :disabled="pkgRunning" @click="startPackageSelf">
-          {{ pkgRunning ? "📦 打包中…" : "📦 打包当前项目 (自举)" }}
+          {{ pkgRunning ? "打包中…" : "打包当前项目 (自举)" }}
         </button>
         <button
           class="btn boot-update"
           :disabled="pkgRunning || updApplying"
           @click="applyBootstrapUpdate"
         >
-          {{ updApplying ? "🚀 正在重启并覆盖安装…" : "🚀 一键重启并应用更新" }}
+          {{ updApplying ? "正在重启并覆盖安装…" : "一键重启并应用更新" }}
         </button>
       </div>
       <span v-if="updMsg" class="msg dev-msg" :class="{ err: updMsg.startsWith('更新失败') }">
@@ -234,10 +234,10 @@ async function applyBootstrapUpdate() {
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🐛 开发者自举模式
+        开发者自举模式
       </summary>
       <p class="note">
-        开启后，左侧执行日志区会出现 <code>🐛 捕获报错并修复</code> 按钮：一键把最近报错日志
+        开启后，左侧执行日志区会出现 <code>捕获报错并修复</code> 按钮：一键把最近报错日志
         交给副大脑分析，自动生成修复补丁、备份原文件为 <code>.bak</code> 并重新编译；编译失败自动回滚。
         需先绑定平台自身源码目录（通常指向 <code>.../WebUI编译器/app</code>）。
       </p>
@@ -259,7 +259,7 @@ async function applyBootstrapUpdate() {
           <div class="boot-source">
             <code class="boot-path">{{ bootstrap.config.sourceRoot || "（未绑定）" }}</code>
             <button class="btn" :disabled="bootSaving" @click="bindBootstrapSource">
-              📂 绑定当前源码目录
+              绑定当前源码目录
             </button>
           </div>
         </div>
@@ -316,7 +316,7 @@ async function applyBootstrapUpdate() {
     <div v-if="pkgModalOpen" class="pkg-mask" @click="closePkgModal">
       <div class="pkg-modal" @click.stop>
         <div class="pkg-title">
-          📦 打包当前项目（自举）
+          打包当前项目（自举）
           <span v-if="pkgRunning" class="pkg-spin">运行中…</span>
         </div>
         <div class="pkg-sub">正在调用 npx tauri build，日志实时刷新；完成后可关闭本窗口。</div>

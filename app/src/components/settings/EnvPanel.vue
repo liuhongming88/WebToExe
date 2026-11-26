@@ -203,7 +203,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🧩 第三方环境引导
+        第三方环境引导
       </summary>
       <p class="note">
         编译到 Qt / OpenCV / FFmpeg 代码时会自动检测环境；也可提前在这里配置。
@@ -211,12 +211,12 @@ watch(() => toolchain.info.state, () => void loadUsage());
       </p>
       <div class="env-list">
         <div class="env-row">
-          <span class="er-icon">🖼️</span>
+          <span class="er-icon"></span>
           <span class="er-main">
             <span class="er-name">Qt6（GUI 桌面框架）</span>
             <span class="er-desc">填 Qt 的 MinGW 工具链目录（含 bin/windeployqt.exe）</span>
           </span>
-          <span class="er-status" :class="{ ok: !!qtEnv }">{{ qtEnv ? "✅ 已配置" : "未配置" }}</span>
+          <span class="er-status" :class="{ ok: !!qtEnv }">{{ qtEnv ? "已配置" : "未配置" }}</span>
           <button class="btn" @click="openEnvWizard('qt')">{{ qtEnv ? "重新配置" : "配置" }}</button>
         </div>
         <div v-for="e in envs.list" :key="e.id" class="env-row">
@@ -226,7 +226,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
             <span class="er-desc">{{ e.hint }}</span>
             <span v-if="e.root" class="er-path">{{ e.root }}</span>
           </span>
-          <span class="er-status" :class="{ ok: e.configured }">{{ e.configured ? "✅ 已配置" : "未配置" }}</span>
+          <span class="er-status" :class="{ ok: e.configured }">{{ e.configured ? "已配置" : "未配置" }}</span>
           <button class="btn" @click="openEnvWizard(e.id as 'opencv' | 'ffmpeg')">
             {{ e.configured ? "重新配置" : "配置" }}
           </button>
@@ -259,7 +259,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🌐 采集引擎矩阵（10 个开源项目）
+        采集引擎矩阵（10 个开源项目）
       </summary>
       <div class="panel-body">
         <p class="hint">
@@ -325,7 +325,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <!-- 第三方环境配置向导 -->
     <div v-if="envWizardOpen && currentWizardMeta()" class="env-mask" @click="envWizardOpen = false">
       <div class="env-modal" @click.stop>
-        <div class="em-title">🧩 配置 {{ currentWizardMeta()?.name }}</div>
+        <div class="em-title">配置 {{ currentWizardMeta()?.name }}</div>
         <div class="em-desc">{{ currentWizardMeta()?.hint }}</div>
         <div class="em-actions">
           <button class="btn" @click="openEnvUrl(currentWizardMeta()?.url || '')">

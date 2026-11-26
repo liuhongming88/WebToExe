@@ -393,20 +393,20 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🧬 @Evo 自进化引擎
+        @Evo 自进化引擎
         <span class="panel-sub">学会你的偏好 · 把问题上报到 Gitee 反馈仓库</span>
       </summary>
 
       <!-- ====== 上半：@Evo 学会的偏好规则 ====== -->
       <div class="mem-block evo-block">
         <div class="mem-head">
-          <strong>🧠 @Evo 学会的偏好规则（{{ evoLearnedPrefs.length }}）</strong>
+          <strong>@Evo 学会的偏好规则（{{ evoLearnedPrefs.length }}）</strong>
           <div class="evo-controls">
             <span v-if="evoCooldownSec() > 0" class="evo-cooldown">
               冷却 {{ evoCooldownSec() }}s · 轮次进度 {{ evoTurnProgress() }}/5
             </span>
             <button class="btn mini primary" :disabled="evoBusy" @click="runEvoNow">
-              {{ evoBusy ? "🧠 自省中…" : "🔄 立即自省" }}
+              {{ evoBusy ? "自省中…" : "立即自省" }}
             </button>
           </div>
         </div>
@@ -450,7 +450,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
 
       <!-- 反馈仓库配置 -->
       <div class="fed-cfg">
-        <label class="fed-cfg-label">🔐 Gitee 个人令牌（Token）</label>
+        <label class="fed-cfg-label">Gitee 个人令牌（Token）</label>
         <div class="fed-cfg-row">
           <input
             v-model="fedToken"
@@ -460,7 +460,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
             spellcheck="false"
           />
           <button class="btn" :disabled="fedSaving" @click="saveFedConfig">
-            {{ fedSaving ? "保存中…" : "💾 保存配置" }}
+            {{ fedSaving ? "保存中…" : "保存配置" }}
           </button>
         </div>
         <p class="fed-tip">
@@ -474,17 +474,17 @@ watch(() => toolchain.info.state, () => void loadUsage());
         <span class="msg">
           待发送：<b>{{ federation.status.pending }}</b> 条 · 通道：{{
             federation.status.configured
-              ? "✅ 已配置，填好 token 就能上报"
+              ? "已配置，填好 token 就能上报"
               : federation.status.enabled
-                ? "📝 已启用，还缺 token"
+                ? "已启用，还缺 token"
                 : "❌ 未启用"
           }}
         </span>
         <button class="btn" :disabled="fedBusy || !federation.status.pending" @click="flushFedReports">
-          📤 立即上报
+          立即上报
         </button>
         <button class="btn" :disabled="fedBusy || !federation.status.pending" @click="clearFedReports">
-          🗑️ 清空本地
+          清空本地
         </button>
         <span v-if="fedMsg" class="msg" :class="{ err: fedMsgErr }">{{ fedMsg }}</span>
       </div>
@@ -544,7 +544,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🧠 记忆库（{{ memory.env.length + memory.prefs.length + memory.fixes.length }}）
+        记忆库（{{ memory.env.length + memory.prefs.length + memory.fixes.length }}）
       </summary>
       <p class="note">
         主脑长期记忆：环境经验（已部署库路径）、用户偏好（UI 风格 / 常用参数）、踩坑修复（报错 → 解决方案）。
@@ -554,7 +554,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
       <!-- 项目记忆：按项目隔离的事实，可逐条撤销 / 全部忘掉 -->
       <div class="mem-block">
         <div class="mem-head">
-          <strong>📌 项目记忆（{{ projectFactRows.length }}）</strong>
+          <strong>项目记忆（{{ projectFactRows.length }}）</strong>
           <button
             class="btn mini danger"
             :disabled="!!memBusy || !project.root || !projectFactRows.length"
@@ -579,7 +579,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
       <!-- 意图自检：冻结语料，零模型，验证「平台有没有先听懂」 -->
       <div class="mem-block">
         <div class="mem-head">
-          <strong>🎯 意图自检（零模型）</strong>
+          <strong>意图自检（零模型）</strong>
           <button class="btn mini primary" @click="runIntentCheck">
             {{ intentReport ? "重跑" : "跑一遍" }}
           </button>
@@ -600,7 +600,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
       <!-- 用户偏好 -->
       <div class="mem-block">
         <div class="mem-head">
-          <strong>👤 用户偏好（{{ memory.prefs.length }}）</strong>
+          <strong>用户偏好（{{ memory.prefs.length }}）</strong>
           <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('prefs')">清空</button>
         </div>
         <div v-if="memory.prefs.length" class="mem-list">
@@ -634,7 +634,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
       <!-- 踩坑修复 -->
       <div class="mem-block">
         <div class="mem-head">
-          <strong>🐛 踩坑修复（{{ memory.fixes.length }}）</strong>
+          <strong>踩坑修复（{{ memory.fixes.length }}）</strong>
           <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('fixes')">清空</button>
         </div>
         <div v-if="memory.fixes.length" class="mem-list">
@@ -655,7 +655,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
       <!-- 环境经验 -->
       <div class="mem-block">
         <div class="mem-head">
-          <strong>📂 环境经验（{{ memory.env.length }}）</strong>
+          <strong>环境经验（{{ memory.env.length }}）</strong>
           <button class="btn mini" :disabled="!!memBusy" @click="onClearMem('env')">清空</button>
         </div>
         <div v-if="memory.env.length" class="mem-list">
@@ -684,13 +684,13 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <details class="panel">
       <summary class="panel-head">
         <span class="caret">▸</span>
-        🔄 检查更新与智能体
+        检查更新与智能体
       </summary>
       <div class="update-row">
         <button class="btn" :disabled="updateState === 'checking'" @click="checkUpdate">
-          {{ updateState === "checking" ? "🔄 检查中…" : "🔄 检查更新" }}
+          {{ updateState === "checking" ? "检查中…" : "检查更新" }}
         </button>
-        <span v-if="updateState === 'none'" class="update-ok">✅ 当前已是最新版本</span>
+        <span v-if="updateState === 'none'" class="update-ok">当前已是最新版本</span>
         <span v-if="updateState === 'error'" class="update-err" :title="updateErr">
           检查失败：{{ updateErr }}
         </span>
@@ -716,7 +716,7 @@ watch(() => toolchain.info.state, () => void loadUsage());
     <!-- 新版本弹窗：版本号 + 更新日志 + 下载安装进度 -->
     <div v-if="pendingUpdate" class="update-mask" @click="closeUpdate">
       <div class="update-modal" @click.stop>
-        <div class="um-title">🎉 发现新版本 v{{ updateVersion }}</div>
+        <div class="um-title">发现新版本 v{{ updateVersion }}</div>
         <div v-if="updateNotes" class="um-notes">{{ updateNotes }}</div>
         <div v-else class="um-notes muted">（无更新日志）</div>
         <div v-if="installing" class="um-progress">

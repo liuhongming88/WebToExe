@@ -63,7 +63,7 @@ onMounted(async () => {
   <details class="panel">
     <summary class="panel-head">
       <span class="caret">▸</span>
-      🧬 自举进化隔离舱（L7）
+      自举进化隔离舱（L7）
     </summary>
     <p class="note">
       把「主脑改自己代码」收敛为不可绕过的安全链路：只能改影子沙箱副本 → 沙箱内
@@ -82,7 +82,7 @@ onMounted(async () => {
             placeholder="例：为支持新视觉模型，升级 brain.rs 的视觉路由"
           />
           <button class="btn primary" :disabled="!canStart" @click="start">
-            {{ evolve.busy && evolve.runningStage === "cloning" ? "克隆中…" : "🧬 开始进化" }}
+            {{ evolve.busy && evolve.runningStage === "cloning" ? "克隆中…" : "开始进化" }}
           </button>
         </div>
       </div>
@@ -127,7 +127,7 @@ onMounted(async () => {
           :disabled="evolve.busy"
           @click="evolve.approve()"
         >
-          🚀 立即重启并应用补丁
+          立即重启并应用补丁
         </button>
         <button v-if="canDiscard" class="btn" :disabled="evolve.busy" @click="discard()">
           ✋ 放弃本次进化
