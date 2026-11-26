@@ -59,7 +59,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount, loadUiMount, loadMaterialMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadMaterialMount, loadLogoMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 import { recordIntentFeedback } from "../utils/intentFeedback";
 import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
@@ -259,11 +259,20 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withMat = matMount.block
     ? withUi.replace("\n【用户需求】", `\n${matMount.block}\n\n【用户需求】`)
     : withUi;
+  // Logo 设计（logo_design）：标志类任务接管，先定方向、过纯黑与小尺寸，再交纯矢量 SVG 四套变体。
+  const logoMount = await loadLogoMount(requirement);
+  const withLogo = logoMount.block
+    ? withMat.replace("\n【用户需求】", `\n${logoMount.block}\n\n【用户需求】`)
+    : withMat;
   // MWG：网页/大屏类任务把现代 Web 规范挂给编码角色（焦点管理、原生 dialog、reduced-motion、flex/grid、button 可点）。
   const mwgMount = await loadModernWebMount(requirement, { language: useSkillsStore().language });
   const withMwg = mwgMount.block
-    ? withMat.replace("\n【用户需求】", `\n${mwgMount.block}\n\n【用户需求】`)
-    : withMat;
+    ? withLogo.replace("\n【用户需求】", `\n${mwgMount.block}\n\n【用户需求】`)
+    : withLogo;
+  if (logoMount.log.length) {
+    const ilog = useLogStore();
+    for (const line of logoMount.log) ilog.push("SKILL", line);
+  }
   if (mwgMount.log.length) {
     const ilog = useLogStore();
     for (const line of mwgMount.log) ilog.push("SKILL", line);

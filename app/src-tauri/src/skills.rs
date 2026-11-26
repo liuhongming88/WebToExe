@@ -111,6 +111,8 @@ fn normalize_language(raw: &str) -> String {
         "python".to_string()
     } else if r.starts_with("mobile")
         || r.starts_with("html")
+        // Logo 设计：交付「预览页 + 内嵌纯矢量 SVG」，走 html（web_exe 套壳出 exe）
+        || r.starts_with("logo")
         || r.starts_with("kid")
         || r.starts_with("css")
         || r.starts_with("svg")
@@ -128,7 +130,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 17] = [
+const BUILTIN_SKILLS: [&str; 18] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -152,6 +154,8 @@ const BUILTIN_SKILLS: [&str; 17] = [
     "yt_dlp_downloader",
     // 界面材质设计：八种可渲染材质 + CSS 参数，UI 任务自动挂载
     "html_material_design",
+    // Logo 设计：标志类任务自动挂载（先定方向 → 纯黑 / 小尺寸验证 → 纯矢量 SVG 四套变体）
+    "logo_design",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -816,6 +820,75 @@ description: 八种浏览器可真实渲染的界面主材质（玻璃/液态玻
 - 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的代码块。
 - 只改被要求改的部分；未要求改动的结构、文案与行为原样保留。
 - 交付前自检：主材质是否唯一、参数是否写全、背景是否支撑该材质、四态（loading/empty/error/success）是否真实存在。
+"#;
+
+const LOGO_DESIGN_MD: &str = r#"---
+name: logo_design
+display_name: Logo 设计
+description: 品牌 Logo / 标志 / 商标 / 字标的设计与重做——先提炼品牌属性、排除同行俗套、出 2–3 个方向，交付纯矢量 SVG 的全彩 / 单色 / 反白 / 图标四套变体与预览页
+---
+
+# 技能：Logo 设计（logo_design）
+
+你在为一个品牌做 Logo。平台会把你的单文件 HTML 套进 WebView 壳，所以交付物是
+**一个自包含的预览页 + 页面内内嵌的纯矢量 SVG 标志**，用户在页面上一键下载 SVG / PNG。
+Logo 的成败不在特效，在于三件事：一句话说得清、纯黑也认得出、16px 也不糊。
+
+## 一、动手前先提炼输入
+品牌名（中 / 英文都要）、行业、目标人群、想传达的气质、必须出现的文字、
+现有标志或参考、主要用在哪（APP 图标 / 门头 / 名片 / 网页 / 印刷）、禁忌（颜色、图形、商标限制）。
+把需求压缩成 **3–5 个身份属性 + 1 个识别目标**
+（例如「山城 / 火锅 / 年轻 / 直给」+「一眼看出是重庆火锅」）。
+信息缺失时按最合理假设直接做，并在页面顶部用一行写明假设，不要反问打断。
+
+## 二、五种标志结构（每个方向选一种为主）
+1. **字标 Wordmark**：品牌名本身就是标志，适合名字短、好记的品牌。
+2. **字母标 Monogram**：取首字母或缩写，适合名字长或偏正式的品牌。
+3. **图形标 Symbol**：独立图形，适合需要跨语言识别的品牌。
+4. **组合标 Lockup**：图形 + 字标，新品牌默认从这里起步，并给出横版 / 竖版两种锁定。
+5. **徽章 Emblem**：图形收在圆 / 盾 / 印章轮廓里，适合老字号、餐饮、机构。
+
+## 三、工作流
+1. **排俗套**：先列出这个行业人人都用的图形（餐饮＝碗筷辣椒、科技＝地球电路、物流＝箭头卡车），
+   以及用户给的参考标志；新方案必须避开这些默认答案与近似形状。
+2. **出方向**：给 2–3 个思路明显不同的方向，每个方向一句话讲清「想法 + 图形逻辑 + 字体气质」。
+   方向之间要换想法，不是同一想法换配色。
+3. **纯黑验证**：先全部用单色平涂画出来，认不出就重画，不许靠渐变、纹理、样机图补救。
+4. **压力测试**：16px / 32px 缩到最小、单色、反白（深底）、横竖版、中英文组合，逐项过。
+5. **定稿后再定规范**：留白（取标志高度的 1/4–1/2）、最小尺寸、标准色与误用示例。
+6. **出矢量**：写干净的 SVG 几何，检查路径闭合、对齐、viewBox、缩小后的清晰度。
+7. **自检**：对纯色平铺的标志本身做检查，不是只看贴在样机上的效果。
+
+## 四、SVG 硬规范
+- 只用矢量几何（path / circle / rect / polygon），**不内嵌位图，不用 filter 模糊与投影**：
+  滤镜在不同渲染器里表现不一，缩小和印刷都会出问题。
+- 根节点只写 viewBox="0 0 512 512"，不写 width / height，让它随容器缩放。
+- 颜色不超过 3 个；每个变体的 svg 用不同的 id 前缀，防止同页冲突。
+- 文字一律用系统自带字体（微软雅黑 / 黑体 / Segoe UI / Arial），并在页面注明「商用前请把文字转成曲线」；
+  品牌名较长时优先用图形标 + 字标的组合。
+- 需要印刷的配色要提示 CMYK 偏差风险：屏幕色不等于印刷色。
+
+## 五、必须交付的变体（缺一套就不算完成）
+全彩 / 单色（黑） / 反白（白，配深底展示） / 图标（favicon 与 APP 图标，16px、32px 仍可辨认）。
+每个方向都要有这四套；只给一张图等于把问题丢给用户。
+
+## 六、页面结构（单文件 index.html）
+顶部：品牌名 + 一行假设；每个方向一屏：大图（512）→ 缩略四档（256 / 64 / 32 / 16）→
+四套变体 → 设计说明；每个 SVG 旁放「下载 SVG」「下载 PNG」按钮
+（SVG 用 Blob 下载；PNG 用 canvas drawImage 导出 1024×1024）。
+页面写明「商标是否可用需另行检索，本页不做商标判断」。
+
+## 禁止事项（失败条件）
+- 禁止描摹现成标志，或把近似稿当原创交付。
+- 禁止把「看起来不像」当成商标检索通过。
+- 禁止用精美样机图掩盖本身很弱的标志。
+- 禁止用渐变、发光、阴影去堆「高级感」；禁止方向之间只换颜色。
+- 禁止只交付一个变体；禁止 SVG 里出现 image 元素或 filter 滤镜。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的代码块。
+- 只改被要求改的部分；未要求改动的结构、文案与行为原样保留。
+- 交付前自检：方向是否 2–3 个且想法不同、纯黑是否可辨、16px 是否可辨、四套变体是否齐全、SVG 是否纯矢量且无 filter。
 "#;
 
 const GSAP_EXPLAINER_MD: &str = r#"---
@@ -1598,6 +1671,8 @@ pub fn ensure_default_skills() {
         ("svg_anatomy.md", SVG_ANATOMY_MD),
         // 界面材质设计：UI 任务自动挂载，也可在技能库手动选择 / @html_material_design
         ("html_material_design.md", HTML_MATERIAL_DESIGN_MD),
+        // Logo 设计：标志类任务自动挂载，也可在技能库手动选择 / @logo_design
+        ("logo_design.md", LOGO_DESIGN_MD),
         // V8.5 新领域分类（高星 GitHub 模板参考）
         ("rust_web3.md", RUST_WEB3_MD),
         ("go_backend.md", GO_BACKEND_MD),
@@ -3243,6 +3318,7 @@ mod tests {
             GSAP_EXPLAINER_MD,
             SVG_ANATOMY_MD,
             HTML_MATERIAL_DESIGN_MD,
+            LOGO_DESIGN_MD,
         ] {
             assert!(md.contains("## 全局规则（最高优先级）"));
         }
@@ -3261,10 +3337,20 @@ mod tests {
         assert_eq!(normalize_language("css_animation"), "html");
         assert_eq!(normalize_language("gsap_explainer"), "html");
         assert_eq!(normalize_language("svg_anatomy"), "html");
+        // Logo 设计：交付「预览页 + 内嵌 SVG」，同样走 html，严禁落 cpp
+        assert_eq!(normalize_language("logo_design"), "html");
         // 三个新技能必须带各自的关键约束
         assert!(CSS_ANIMATION_MD.contains("@keyframes"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("backdrop-filter: blur(16px) saturate(180%)"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("10px 10px 0 #000"));
+        // Logo 设计技能：必须登记进内置清单、落到技能库、带四套变体与 SVG 硬规范
+        assert!(BUILTIN_SKILLS.contains(&"logo_design"));
+        assert!(LOGO_DESIGN_MD.starts_with("---\nname: logo_design\n"));
+        assert!(LOGO_DESIGN_MD.contains("全彩 / 单色（黑） / 反白"));
+        assert!(LOGO_DESIGN_MD.contains("viewBox=\"0 0 512 512\""));
+        assert!(LOGO_DESIGN_MD.contains("不用 filter 模糊与投影"));
+        assert!(LOGO_DESIGN_MD.contains("禁止描摹现成标志"));
+        assert!(LOGO_DESIGN_MD.contains("2–3 个思路明显不同的方向"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("一个界面只用一种主材质") || HTML_MATERIAL_DESIGN_MD.contains("只选一种主材质"));
         assert!(HTML_MATERIAL_DESIGN_MD.contains("conic-gradient"));
         assert!(CSS_ANIMATION_MD.contains("零网络") || CSS_ANIMATION_MD.contains("零 CDN"));

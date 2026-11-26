@@ -320,6 +320,8 @@ function isUiLanguage(language?: string): boolean {
 /** 是否该自动挂 uizze-ui（纯函数，单测直接喂参数） */
 export function shouldMountUiSkill(ctx: { language?: string; requirement?: string }): boolean {
   const text = (ctx.requirement ?? "").trim();
+  // Logo / 标志任务由 logo_design 接管：不再叠加「先出 UI 图再 1:1 实现」的界面流程
+  if (isLogoIntent(text)) return false;
   const tags = parseLeadingTags(text).map((t) => t.toLowerCase());
   if (tags.some((t) => UI_TAGS[t])) return true;
   if (isUiLanguage(ctx.language)) return true;
@@ -416,6 +418,8 @@ export function shouldMountMaterial(ctx: { language?: string; requirement?: stri
   const text = (ctx.requirement ?? "").trim();
   const tags = parseLeadingTags(text).map((t) => t.toLowerCase());
   if (tags.some((t) => t === "材质" || t === "material" || t === MATERIAL_SKILL)) return true;
+  // Logo 任务不挂界面材质（材质只服务于界面层级，与标志无关），由 logo_design 接管
+  if (isLogoIntent(text)) return false;
   if (text && MATERIAL_INTENT_RE.test(text)) return true;
   return shouldMountUiSkill(ctx);
 }
@@ -456,6 +460,79 @@ export async function loadMaterialMount(
     return { block: "", log: [] };
   }
   return composeMaterialBlock({ budget: opts?.budget });
+}
+
+// ---------- Logo 设计（logo_design）：标志类任务自动挂载 ----------
+//
+// 来源：平台内置技能 logo_design——由公开发布的 logo-design 智能体技能改写成中文本平台版，
+// 融合「设计流程」（提炼属性 → 排俗套 → 出方向 → 纯黑验证 → 压力测试）与
+// 「SVG 交付规范」（四套变体、纯矢量、无滤镜、viewBox 自适应）两家的长处。纯方法论，无脚本无依赖。
+// 目的：模型默认会把 logo 做成「渐变 + 发光 + 字母缩写」；这里先逼它定方向、过纯黑与小尺寸，
+// 再交纯矢量 SVG 的四套变体。完整知识在技能库文件里，用户可 @logo_design 取全文。
+// Logo 任务同时接管 UI 审阅 / 界面材质的自动挂载（那两套是给软件界面用的，对标志是干扰）。
+
+export const LOGO_SKILL = "logo_design";
+
+/** 显式标签：@logo / @logo_design / @logo-design / @标志 */
+const LOGO_TAGS: Record<string, true> = {
+  logo: true,
+  logo_design: true,
+  "logo-design": true,
+  标志: true,
+};
+
+/** Logo 任务关键词：只认强信号。「标识符」是编程词，显式排除。 */
+const LOGO_INTENT_RE =
+  /(logo(?![a-z])|标志|标识(?!符)|徽标|商标|字标|品牌标记|wordmark|lettermark|monogram|logomark|brand\s*mark|favicon|站点图标|网站图标|图标设计|icon\s*design)/i;
+
+/** 是否 Logo / 标志任务（不看语言）：显式标签命中，或需求文本命中关键词。 */
+export function isLogoIntent(requirement?: string): boolean {
+  const text = (requirement ?? "").trim();
+  if (!text) return false;
+  if (parseLeadingTags(text).some((t) => LOGO_TAGS[t.toLowerCase()])) return true;
+  return LOGO_INTENT_RE.test(text);
+}
+
+/** 是否该自动挂 Logo 技能（纯函数，单测直接喂参数） */
+export function shouldMountLogo(ctx: { requirement?: string }): boolean {
+  return isLogoIntent(ctx.requirement);
+}
+
+const LOGO_BUDGET = 1500;
+
+/** 内置蒸馏铁律：工作流 + SVG 硬规范 + 四套变体，约 900 字，不塞整篇长文。 */
+export function composeLogoBlock(input?: { budget?: number }): { block: string; log: string[] } {
+  const head = "【Logo 设计 · 先定方向再画图，纯黑也要认得出（强制）】";
+  const body = [
+    "Logo 的成败不在特效：一句话说得清、纯黑也认得出、16px 也不糊，三条缺一不可。",
+    "1. 先把需求压成 3–5 个身份属性 + 1 个识别目标（行业 / 人群 / 气质 / 必用文字 / 使用场景 / 禁忌）；信息缺失按最合理假设直接做，并在页面顶部写明假设。",
+    "2. 排俗套：先列出这个行业人人都用的图形和用户给的参考，新方案必须避开；禁止描摹现成标志或交近似稿。",
+    "3. 出 2–3 个想法明显不同的方向（换想法，不是换配色），每个一句话讲清「想法 + 图形逻辑 + 字体气质」。结构从字标 / 字母标 / 图形标 / 组合标（横竖两种锁定）/ 徽章里选。",
+    "4. 纯黑验证：先用单色平涂画出来，认不出就重画；不许靠渐变、纹理、样机图补救。",
+    "5. 压力测试：16px / 32px、单色、反白（深底）、中英文组合逐项过；过了才定留白、最小尺寸、标准色与误用示例。",
+    '6. 交付纯矢量 SVG：只用 path / circle / rect / polygon；不内嵌位图，不用 filter 模糊与投影；根节点只写 viewBox="0 0 512 512"，不写 width/height；颜色不超过 3 个；每个变体用不同的 id 前缀。',
+    "7. 四套变体缺一不可：全彩 / 单色（黑）/ 反白（白，配深底）/ 图标（favicon 与 APP 图标）。文字只用系统字体，页面注明「商用前请把文字转成曲线」。",
+    "8. 页面：每个方向一屏（512 大图 → 256/64/32/16 四档缩略 → 四套变体 → 设计说明），每个 SVG 带「下载 SVG」「下载 PNG」按钮；写明「商标是否可用需另行检索，本页不做商标判断」。",
+  ].join("\n");
+  const budget = input?.budget ?? LOGO_BUDGET;
+  let block = `${head}\n${body}`;
+  const log = [`Logo 设计：已自动挂载 ${LOGO_SKILL} 铁律（${block.length} 字）`];
+  if (block.length > budget) {
+    block = block.slice(0, budget) + `\n…（完整方法论见技能 ${LOGO_SKILL}）`;
+    log.push(`Logo 铁律超出预算 ${budget} 字，已截断`);
+  }
+  return { block, log };
+}
+
+/** 读盘出口：只有 Logo / 标志任务才挂；不依赖技能是否安装（内置蒸馏始终可用），其余任务零注入。 */
+export async function loadLogoMount(
+  raw: string,
+  opts?: { budget?: number },
+): Promise<{ block: string; log: string[] }> {
+  if (!shouldMountLogo({ requirement: raw })) {
+    return { block: "", log: [] };
+  }
+  return composeLogoBlock({ budget: opts?.budget });
 }
 
 // ---------- 现代 Web 规范（MWG）：网页类任务默认自动挂载 ----------
