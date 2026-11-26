@@ -115,4 +115,4 @@
 
 ---
 
-*数据大屏见同目录 `dashboard.html`（完全离线，双击即可打开）。*
+*数据大屏见 [docs/reports/dashboard.html](docs/reports/dashboard.html)（完全离线，双击即可打开）。*
