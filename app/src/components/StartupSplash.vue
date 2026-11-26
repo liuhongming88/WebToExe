@@ -228,7 +228,7 @@ onUnmounted(() => {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.05);
   color: rgba(255, 255, 255, 0.75);
-  font-size: 11px;
+  font-size: var(--fs-12);
   cursor: pointer;
   transition: background 0.2s, color 0.2s, border-color 0.2s;
 }

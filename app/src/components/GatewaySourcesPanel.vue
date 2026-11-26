@@ -411,7 +411,7 @@ onMounted(async () => {
 .gs-input.tiny { width: 64px; }
 .gs-input.models { resize: vertical; font-family: Consolas, monospace; }
 .gs-badge {
-  font-size: 11px; color: #8aa0c0; border: 1px solid #2a3a56;
+  font-size: var(--fs-12); color: #8aa0c0; border: 1px solid #2a3a56;
   border-radius: 999px; padding: 2px 8px; white-space: nowrap;
 }
 .gs-badge.has { color: #23d5d5; border-color: #23d5d5; }
@@ -423,14 +423,14 @@ onMounted(async () => {
 }
 .gs-btn:hover { border-color: #23d5d5; color: #23d5d5; }
 .gs-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.gs-btn.mini { padding: 4px 8px; font-size: 11px; }
+.gs-btn.mini { padding: 4px 8px; font-size: var(--fs-12); }
 .gs-btn.primary { background: #23d5d5; border-color: #23d5d5; color: #06121a; font-weight: 700; }
 .gs-btn.primary:hover { background: #3ee6e6; color: #06121a; }
 .gs-btn.ghost { background: transparent; }
 .gs-btn.danger { border-color: #4a2a34; color: #e29a9a; background: transparent; }
-.gs-btn.danger:hover { border-color: #ff6b6b; color: #ff6b6b; }
+.gs-btn.danger:hover { border-color: var(--c-alert); color: var(--c-alert); }
 .gs-ok { color: #4ade80; font-size: 12px; }
 .gs-err { color: #ff7b7b; font-size: 12px; }
 .gs-warn { color: #f0b34a; font-size: 12px; margin: 0; line-height: 1.6; }
-.gs-path { color: #5a6f8f; font-size: 11px; margin: 0; word-break: break-all; }
+.gs-path { color: #5a6f8f; font-size: var(--fs-12); margin: 0; word-break: break-all; }
 </style>

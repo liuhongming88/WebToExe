@@ -110,13 +110,13 @@ onMounted(() => {
 .epc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .epc-btn.primary {
   color: #fff; border-color: transparent;
-  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  background: linear-gradient(135deg, #0ea5e9, var(--accent));
 }
 .epc-btn.mini { padding: 2px 8px; font-size: var(--fs-12); }
 .epc-note { margin: 8px 0 10px; font-size: var(--fs-12); line-height: 1.6; opacity: 0.72; }
 .epc-err {
   margin: 0 0 10px; padding: 6px 10px; border-radius: 6px; font-size: var(--fs-12);
-  color: #fca5a5; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3);
+  color: var(--c-alert); background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3);
 }
 .epc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
 .epc-row {

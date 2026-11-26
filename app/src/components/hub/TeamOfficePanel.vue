@@ -73,7 +73,7 @@ import TeamPanel from "./TeamPanel.vue";
 .team-desk-title {
   font-size: var(--fs-13);
   font-weight: 700;
-  color: #f3f4f6;
+  color: var(--t1);
 }
 .team-desk:hover .team-desk-title {
   color: var(--accent);

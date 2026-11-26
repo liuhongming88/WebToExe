@@ -162,7 +162,7 @@ onBeforeUnmount(() => {
 }
 .up-x:hover { border-color: var(--accent); color: var(--text-main); }
 
-.up-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--text-muted); }
+.up-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: var(--fs-12); color: var(--text-muted); }
 .up-src {
   padding: 2px 8px; border-radius: 999px;
   border: 1px solid var(--border-color);
@@ -180,10 +180,10 @@ onBeforeUnmount(() => {
 .up-metric { margin-top: 14px; }
 .up-metric-head {
   display: flex; align-items: baseline; justify-content: space-between;
-  font-size: 12.5px; color: var(--text-main);
+  font-size: var(--fs-13); color: var(--text-main);
 }
 .up-num { font-weight: 700; font-variant-numeric: tabular-nums; }
-.up-num i { font-style: normal; font-weight: 500; font-size: 11px; color: var(--text-muted); }
+.up-num i { font-style: normal; font-weight: 500; font-size: var(--fs-12); color: var(--text-muted); }
 .up-num.ok { color: var(--accent); }
 .up-num.warn { color: #ffb340; }
 .up-num.over { color: #ff5b5d; }
@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
 .up-fill.ok { background: linear-gradient(90deg, var(--accent), #78b3ff); }
 .up-fill.warn { background: linear-gradient(90deg, #ffb340, #ffd08a); }
 .up-fill.over { background: linear-gradient(90deg, #ff4d4f, #ff8b8d); }
-.up-sub { margin-top: 5px; font-size: 11px; color: var(--text-muted); }
+.up-sub { margin-top: 5px; font-size: var(--fs-12); color: var(--text-muted); }
 
 .up-route {
   margin-top: 14px; padding: 9px 11px; border-radius: 9px;
@@ -208,19 +208,19 @@ onBeforeUnmount(() => {
 :global(:root[data-theme="light"]) .up-route { background: rgba(16, 24, 40, 0.03); }
 .up-route-row {
   display: flex; align-items: center; gap: 8px;
-  font-size: 12.5px; color: var(--text-main); cursor: pointer;
+  font-size: var(--fs-13); color: var(--text-main); cursor: pointer;
 }
 .up-route-row input { accent-color: var(--accent); cursor: pointer; }
 
 .up-tip {
   margin-top: 14px; padding-top: 10px;
   border-top: 1px dashed var(--border-color);
-  font-size: 11px; line-height: 1.7; color: var(--text-muted);
+  font-size: var(--fs-12); line-height: 1.7; color: var(--text-muted);
 }
 
 .up-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .up-btn {
-  padding: 7px 15px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  padding: 7px 15px; border-radius: 8px; font-size: var(--fs-13); font-weight: 600; cursor: pointer;
   border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
   transition: background 0.15s, border-color 0.15s, box-shadow 0.2s;
 }

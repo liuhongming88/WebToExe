@@ -2082,7 +2082,7 @@ onBeforeUnmount(() => {
 }
 /* 麦克风：录音时变红 + 呼吸脉动（一眼看出在收音） */
 .bc-btn.mic.active {
-  border: 1px solid #ef4444;
+  border: 1px solid var(--c-alert);
   background: rgba(239, 68, 68, 0.18);
   animation: wte-mic-breathe 1.2s ease-in-out infinite;
 }
@@ -2098,10 +2098,10 @@ onBeforeUnmount(() => {
 /* 🧹 清空会话：默认中性灰，待确认态变红提示「再点一次」 */
 .bc-btn.broom { color: var(--text-muted); font-size: 13px; }
 .bc-btn.broom.armed {
-  border: 1px solid #ef4444;
+  border: 1px solid var(--c-alert);
   background: rgba(239, 68, 68, 0.18);
-  color: #fca5a5;
-  font-size: 10px;
+  color: var(--c-alert);
+  font-size: var(--fs-12);
   font-weight: 700;
 }
 @keyframes wte-mic-breathe {
@@ -2128,8 +2128,8 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.06);
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 11px;
-  color: #d1d5db;
+  font-size: var(--fs-12);
+  color: var(--t2);
 }
 .bc-image-chip img {
   width: 28px;
@@ -2147,16 +2147,16 @@ onBeforeUnmount(() => {
 .bc-image-del {
   background: transparent;
   border: none;
-  color: #9ca3af;
+  color: var(--t2);
   cursor: pointer;
   font-size: 12px;
   padding: 0 2px;
   border-radius: 3px;
 }
-.bc-image-del:hover { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.bc-image-del:hover { background: rgba(239, 68, 68, 0.2); color: var(--c-alert); }
 .bc-image-hint {
-  font-size: 10px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   margin-left: auto;
 }
 
@@ -2175,7 +2175,7 @@ onBeforeUnmount(() => {
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--border-color); border-radius: 6px;
   background: rgba(255, 255, 255, 0.05);
-  font-size: 11px; line-height: 1; opacity: 0.8;
+  font-size: var(--fs-12); line-height: 1; opacity: 0.8;
   cursor: help; user-select: none;
   transition: border-color 0.18s, background 0.18s, opacity 0.18s;
 }
@@ -2204,7 +2204,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(160, 120, 255, 0.5);
   background: rgba(24, 18, 44, 0.96);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5), 0 0 12px rgba(160, 120, 255, 0.18);
-  color: #d8ccff; font-size: 11px; line-height: 1;
+  color: #d8ccff; font-size: var(--fs-12); line-height: 1;
   pointer-events: none; z-index: 28; white-space: nowrap;
 }
 :global(:root[data-theme="light"]) .bc-think { background: #ffffff; border-color: rgba(120, 90, 220, 0.4); color: #5b3fa8; }
@@ -2240,7 +2240,7 @@ onBeforeUnmount(() => {
 .bc-mention-item + .bc-mention-item { border-top: 1px solid rgba(255, 255, 255, 0.05); }
 .bc-mention-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .bc-mention-layer {
-  flex-shrink: 0; font-size: 9px; line-height: 1.6;
+  flex-shrink: 0; font-size: var(--fs-12); line-height: 1.6;
   padding: 0 5px; border-radius: 4px; border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -2248,15 +2248,15 @@ onBeforeUnmount(() => {
 .bc-mention-layer.l1 { color: #8fd0ff; border-color: rgba(143, 208, 255, 0.4); background: rgba(143, 208, 255, 0.08); }
 .bc-mention-layer.l2 { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.45); background: rgba(196, 181, 253, 0.1); }
 .bc-mention-layer.l3 { color: #a7f3d0; border-color: rgba(167, 243, 208, 0.4); background: rgba(167, 243, 208, 0.08); }
-.bc-mention-layer.l4 { color: #9ca3af; border-color: rgba(156, 163, 175, 0.35); background: rgba(156, 163, 175, 0.08); }
+.bc-mention-layer.l4 { color: var(--t2); border-color: rgba(156, 163, 175, 0.35); background: rgba(156, 163, 175, 0.08); }
 .bc-mention-foot {
   position: sticky; bottom: 0;
-  padding: 5px 12px; font-size: 10px; color: #6b7a96;
+  padding: 5px 12px; font-size: var(--fs-12); color: #6b7a96;
   background: #0d1220; border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 .bc-mention-name { color: var(--accent); font-size: 13px; font-weight: 700; white-space: nowrap; }
-.bc-mention-sub { font-size: 10px; color: #8fa0c0; flex-shrink: 0; }
-.bc-mention-role { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-mention-sub { font-size: var(--fs-12); color: #8fa0c0; flex-shrink: 0; }
+.bc-mention-role { font-size: var(--fs-12); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bc-mention-enter-active, .bc-mention-leave-active { transition: opacity 0.12s ease, transform 0.12s ease; }
 .bc-mention-enter-from, .bc-mention-leave-to { opacity: 0; transform: translateY(4px); }
 /* 🚀 开发者模式 API 终端：占满中栏 */
@@ -2392,7 +2392,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(0, 255, 170, 0.3);
 }
 .drag-path {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #9de6ff;
   font-family: "Consolas", monospace;
   white-space: nowrap;
@@ -2445,7 +2445,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   padding: 8px 10px 8px 14px;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: #9dbcff;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);

@@ -346,7 +346,7 @@ const qaPoints = [
   background: linear-gradient(90deg, #00f3ff, #e879f9);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
-.mx-sub { font-size: 11px; color: rgba(0, 243, 255, 0.55); letter-spacing: 1px; margin-top: 2px; }
+.mx-sub { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.55); letter-spacing: 1px; margin-top: 2px; }
 .mx-head-right { display: flex; align-items: center; gap: 12px; }
 .mx-badge {
   font-family: Consolas, monospace; font-size: 12px; color: #00f3ff;
@@ -369,7 +369,7 @@ const qaPoints = [
 }
 .mq-line { font-size: 13px; color: #9beef7; }
 .mq-tag {
-  font-size: 11px; white-space: nowrap; color: #e879f9;
+  font-size: var(--fs-12); white-space: nowrap; color: #e879f9;
   border: 1px solid rgba(232, 121, 249, 0.4); border-radius: 999px; padding: 3px 10px;
 }
 
@@ -396,9 +396,9 @@ const qaPoints = [
   transition: transform 0.8s;
 }
 .kpi:hover::before { transform: translateX(100%); }
-.kpi-k { font-size: 10.5px; color: rgba(0, 243, 255, 0.6); letter-spacing: 0.5px; }
+.kpi-k { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.6); letter-spacing: 0.5px; }
 .kpi-v { font-size: 22px; font-weight: 800; color: #00f3ff; margin: 4px 0 2px; font-family: Consolas, monospace; }
-.kpi-unit { font-size: 10px; color: rgba(216, 248, 255, 0.5); font-weight: 400; margin-left: 3px; }
+.kpi-unit { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.5); font-weight: 400; margin-left: 3px; }
 .kpi-tag { font-size: 9.5px; color: rgba(216, 248, 255, 0.4); }
 
 /* 双栏 */
@@ -422,7 +422,7 @@ const qaPoints = [
   font-family: Consolas, monospace; font-size: 18px; font-weight: 800;
   color: #00f3ff; line-height: 1.1;
 }
-.cap-k { font-size: 11px; font-weight: 700; color: #9beef7; margin-top: 3px; }
+.cap-k { font-size: var(--fs-12); font-weight: 700; color: #9beef7; margin-top: 3px; }
 .cap-d { font-size: 9.5px; color: rgba(216, 248, 255, 0.45); margin-top: 2px; line-height: 1.45; }
 
 /* 四阵地 */
@@ -432,21 +432,21 @@ const qaPoints = [
   width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex-shrink: 0;
   background: var(--fc); box-shadow: 0 0 8px var(--fc);
 }
-.fort-t { font-size: 12.5px; font-weight: 700; color: var(--fc); }
-.fort-d { font-size: 11px; color: rgba(216, 248, 255, 0.6); line-height: 1.5; margin-top: 2px; }
+.fort-t { font-size: var(--fs-13); font-weight: 700; color: var(--fc); }
+.fort-d { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.6); line-height: 1.5; margin-top: 2px; }
 
 /* 时间线 */
 .tl { display: flex; flex-direction: column; gap: 8px; }
 .tl-item { display: flex; gap: 12px; padding: 6px 10px; border-radius: 8px; }
 .tl-item.cur { background: rgba(0, 243, 255, 0.08); border: 1px solid rgba(0, 243, 255, 0.3); }
 .tl-ver {
-  font-family: Consolas, monospace; font-size: 11px; color: #00f3ff;
+  font-family: Consolas, monospace; font-size: var(--fs-12); color: #00f3ff;
   border: 1px solid rgba(0, 243, 255, 0.3); border-radius: 6px; padding: 2px 8px;
   white-space: nowrap; align-self: flex-start;
 }
 .tl-item.cur .tl-ver { background: rgba(0, 243, 255, 0.15); }
-.tl-date { font-size: 10px; color: rgba(0, 243, 255, 0.5); font-family: Consolas, monospace; }
-.tl-d { font-size: 11px; color: rgba(216, 248, 255, 0.65); margin-top: 2px; line-height: 1.5; }
+.tl-date { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.5); font-family: Consolas, monospace; }
+.tl-d { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.65); margin-top: 2px; line-height: 1.5; }
 
 /* 测试矩阵 */
 .tests { display: flex; flex-direction: column; gap: 6px; }
@@ -454,9 +454,9 @@ const qaPoints = [
   display: grid; grid-template-columns: 1.2fr 2fr auto; gap: 10px; align-items: center;
   padding: 6px 10px; border-radius: 8px; background: rgba(0, 243, 255, 0.02);
 }
-.test-name { font-size: 11.5px; color: #9beef7; }
-.test-cmd { font-size: 10.5px; font-family: Consolas, monospace; color: rgba(216, 248, 255, 0.45); }
-.test-result { font-size: 11.5px; font-weight: 700; color: rgba(216, 248, 255, 0.5); }
+.test-name { font-size: var(--fs-12); color: #9beef7; }
+.test-cmd { font-size: var(--fs-12); font-family: Consolas, monospace; color: rgba(216, 248, 255, 0.45); }
+.test-result { font-size: var(--fs-12); font-weight: 700; color: rgba(216, 248, 255, 0.5); }
 .test-result.ok { color: #34f5c5; }
 
 /* 功能落地分布 */
@@ -468,10 +468,10 @@ const qaPoints = [
 .land-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; }
 .land-item { display: flex; align-items: center; gap: 6px; }
 .land-dot { width: 8px; height: 8px; border-radius: 50%; }
-.land-label { font-size: 11px; color: rgba(216, 248, 255, 0.65); }
+.land-label { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.65); }
 .land-n { font-size: 13px; font-weight: 800; font-family: Consolas, monospace; }
 .land-hint {
-  margin-top: 10px; font-size: 10.5px; line-height: 1.6;
+  margin-top: 10px; font-size: var(--fs-12); line-height: 1.6;
   color: rgba(216, 248, 255, 0.45); border-top: 1px dashed rgba(0, 243, 255, 0.15); padding-top: 9px;
 }
 
@@ -481,7 +481,7 @@ const qaPoints = [
 .qa-mark {
   width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 10px; font-weight: 800; border-radius: 50%;
+  font-size: var(--fs-12); font-weight: 800; border-radius: 50%;
   color: #34f5c5; border: 1px solid rgba(52, 245, 197, 0.5); background: rgba(52, 245, 197, 0.1);
 }
 .qa-item.warn .qa-mark {
@@ -489,14 +489,14 @@ const qaPoints = [
 }
 .qa-t { font-size: 12px; font-weight: 700; color: #9beef7; }
 .qa-item.warn .qa-t { color: #fbbf24; }
-.qa-d { font-size: 10.5px; color: rgba(216, 248, 255, 0.55); line-height: 1.55; margin-top: 2px; }
+.qa-d { font-size: var(--fs-12); color: rgba(216, 248, 255, 0.55); line-height: 1.55; margin-top: 2px; }
 
 /* ===== 底部 ===== */
 .mx-foot {
   display: flex; align-items: center; justify-content: space-between;
   padding: 12px 22px; border-top: 1px solid rgba(0, 243, 255, 0.18);
 }
-.mx-credit { font-size: 11px; color: rgba(0, 243, 255, 0.4); font-family: Consolas, monospace; }
+.mx-credit { font-size: var(--fs-12); color: rgba(0, 243, 255, 0.4); font-family: Consolas, monospace; }
 .mx-update {
   font-size: 12px; color: #00f3ff; cursor: pointer;
   border: 1px solid rgba(0, 243, 255, 0.35); border-radius: 8px; padding: 6px 14px;

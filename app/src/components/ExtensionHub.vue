@@ -2809,7 +2809,7 @@ watch(
   padding: 5px 10px;
   font-size: 12px;
   border-radius: 8px;
-  border: 1px solid #3b82f6;
+  border: 1px solid var(--accent);
   background: rgba(59, 130, 246, 0.16);
   color: #93c5fd;
   cursor: pointer;
@@ -2820,7 +2820,7 @@ watch(
 .kw-pick-btn-ghost {
   border-color: var(--t3);
   background: #1f1f1f;
-  color: #d1d5db;
+  color: var(--t2);
 }
 .kw-pick-btn-ghost:hover {
   background: #2a2a2a;
@@ -2859,12 +2859,12 @@ watch(
   list-style: none;
   font-size: 13px;
   font-weight: 600;
-  color: #cfdcec;
+  color: var(--t1);
 }
 .ext-sources-head::-webkit-details-marker { display: none; }
 .ext-sources-head::before {
   content: "▸";
-  color: #7d8ea6;
+  color: var(--t2);
   margin-right: 6px;
   transition: transform 0.15s;
 }
@@ -2874,7 +2874,7 @@ watch(
   flex-shrink: 0;
   font-size: var(--fs-12);
   font-weight: 400;
-  color: #7d8ea6;
+  color: var(--t2);
   border: 1px solid #2b3a4f;
   border-radius: 999px;
   padding: 1px 8px;
@@ -2883,9 +2883,9 @@ watch(
   margin: 0 0 10px;
   font-size: var(--fs-12);
   line-height: 1.7;
-  color: #8b9bb0;
+  color: var(--t2);
 }
-.ext-sources-note strong { color: #cfdcec; }
+.ext-sources-note strong { color: var(--t1); }
 .prompt-search-bar {
   display: flex;
   gap: 8px;
@@ -3012,7 +3012,7 @@ watch(
   border-color: var(--accent);
 }
 .expert-root-btn:disabled { opacity: 0.6; cursor: wait; }
-.expert-root-tip { font-size: var(--fs-12); color: #8b96ab; line-height: 1.5; flex: 1; min-width: 200px; }
+.expert-root-tip { font-size: var(--fs-12); color: var(--t2); line-height: 1.5; flex: 1; min-width: 200px; }
 .prompt-item-title {
   font-size: 13px;
   font-weight: 700;
@@ -3060,7 +3060,7 @@ watch(
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.04);
-  color: #b8bcc4;
+  color: var(--t2);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.15s;
@@ -3100,18 +3100,18 @@ watch(
   gap: 6px;
   margin-top: 4px;
   font-size: var(--fs-12);
-  color: #b9c0cc;
+  color: var(--t2);
   cursor: pointer;
   user-select: none;
 }
 .combo-auto input {
-  accent-color: #6c7cff;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .combo-eval {
   margin-top: 4px;
   font-size: var(--fs-12);
-  color: #b9c0cc;
+  color: var(--t2);
 }
 .combo-eval b {
   color: #7ee2a8;
@@ -3214,7 +3214,7 @@ watch(
   outline: none;
 }
 .ext-model-select:focus {
-  border-color: #6366f1;
+  border-color: var(--accent);
 }
 .ext-model-empty {
   flex: 1;
@@ -3230,7 +3230,7 @@ watch(
   padding: 7px 12px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, #6366f1, var(--accent));
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   color: #fff;
   font-size: 12px;
   font-weight: 600;
@@ -3423,7 +3423,7 @@ watch(
   align-items: center;
   gap: 5px;
   font-size: var(--fs-12);
-  color: #a1a1aa;
+  color: var(--t2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3845,7 +3845,7 @@ watch(
   font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.4px;
-  color: #7cc7ff;
+  color: var(--accent);
   padding: 1px 5px;
   border-radius: 999px;
   background: rgba(79, 140, 255, 0.14);
@@ -3857,7 +3857,7 @@ watch(
   font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.4px;
-  color: #4be3c3;
+  color: var(--accent);
   padding: 1px 5px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.14);
@@ -3875,7 +3875,7 @@ watch(
   border: 1px solid rgba(16, 185, 129, 0.25);
 }
 .ext-gui-tip code {
-  color: #4be3c3;
+  color: var(--accent);
   background: rgba(16, 185, 129, 0.12);
   padding: 0 3px;
   border-radius: 4px;
@@ -3918,7 +3918,7 @@ watch(
   padding: 9px 14px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, #6366f1, var(--accent));
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   color: #fff;
   font-size: 12px;
   font-weight: 650;
@@ -3967,7 +3967,7 @@ watch(
   margin-top: 3px;
   font-size: var(--fs-12);
   line-height: 1.5;
-  color: #93a4b8;
+  color: var(--t2);
 }
 .cap-refresh {
   flex: 0 0 auto;
@@ -4017,7 +4017,7 @@ watch(
 .cap-desc {
   margin-top: 2px;
   font-size: var(--fs-12);
-  color: #7d8ea3;
+  color: var(--t2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4036,7 +4036,7 @@ watch(
 }
 .cap-badge.gap {
   background: rgba(248, 113, 113, 0.14);
-  color: #fca5a5;
+  color: var(--c-alert);
 }
 .cap-btn {
   flex: 0 0 auto;
@@ -4059,7 +4059,7 @@ watch(
 }
 .cap-empty {
   font-size: var(--fs-12);
-  color: #7d8ea3;
+  color: var(--t2);
   line-height: 1.6;
   padding: 2px 0;
 }

@@ -325,7 +325,7 @@ function close() {
   background: transparent; border: none; color: #8b8b96;
   font-size: 16px; cursor: pointer; padding: 2px 6px; border-radius: 4px;
 }
-.craft-close:hover { background: #e74c3c; color: #fff; }
+.craft-close:hover { background: var(--c-alert); color: #fff; }
 .craft-body {
   padding: 16px 18px 20px;
   overflow-y: auto;
@@ -333,9 +333,9 @@ function close() {
   flex-direction: column;
   gap: 12px;
 }
-.craft-msg { font-size: 12.5px; padding: 8px 12px; border-radius: 7px; }
+.craft-msg { font-size: var(--fs-13); padding: 8px 12px; border-radius: 7px; }
 .craft-msg.ok { background: rgba(46, 204, 113, 0.12); color: #6ee7b7; }
-.craft-msg.err { background: rgba(231, 76, 60, 0.12); color: #f87171; }
+.craft-msg.err { background: rgba(231, 76, 60, 0.12); color: var(--c-alert); }
 .craft-empty {
   display: flex; flex-direction: column; align-items: center; gap: 16px;
   padding: 26px 0;
@@ -375,7 +375,7 @@ function close() {
   position: absolute;
   top: -22px; left: 0;
   background: #6ee7b7; color: #06281c;
-  font-size: 11px; font-weight: 700;
+  font-size: var(--fs-12); font-weight: 700;
   padding: 2px 6px; border-radius: 4px;
   white-space: nowrap;
 }

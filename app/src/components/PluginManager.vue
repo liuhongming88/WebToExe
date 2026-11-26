@@ -201,7 +201,7 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 .title-row { display: flex; gap: 8px; align-items: baseline; }
 .name { font-weight: bold; color: #fff; }
 .version { font-size: 12px; color: #888; }
-.probe-badge { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid transparent; }
+.probe-badge { font-size: var(--fs-12); padding: 1px 8px; border-radius: 10px; border: 1px solid transparent; }
 .probe-badge.ok { color: #2ecc71; background: rgba(46, 204, 113, 0.14); border-color: rgba(46, 204, 113, 0.4); }
 .probe-badge.needs_fix { color: #e2b93b; background: rgba(226, 185, 59, 0.14); border-color: rgba(226, 185, 59, 0.4); }
 .probe-badge.unknown, .probe-badge.checking { color: #888; background: rgba(136, 136, 136, 0.12); border-color: #444; }
@@ -211,7 +211,7 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
 .card-actions { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 8px; align-items: center; }
 .toggle-btn { background: #333; color: #aaa; border: none; padding: 4px 10px; border-radius: 12px; font-size: 12px; cursor: pointer; }
 .toggle-btn.active { background: rgba(46, 204, 113, 0.2); color: #2ecc71; }
-.run-btn { background: rgba(0, 122, 204, 0.18); color: #4fc1ff; border: 1px solid rgba(0, 122, 204, 0.5); padding: 4px 10px; border-radius: 12px; font-size: 12px; cursor: pointer; }
+.run-btn { background: rgba(0, 122, 204, 0.18); color: var(--accent); border: 1px solid rgba(0, 122, 204, 0.5); padding: 4px 10px; border-radius: 12px; font-size: 12px; cursor: pointer; }
 .run-btn:hover:not(:disabled) { background: rgba(0, 122, 204, 0.32); }
 .run-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .empty { text-align: center; color: #666; margin-top: 40px; }
@@ -225,12 +225,12 @@ const onToggle = async (plugin: { id: string; enabled: boolean }) => {
   padding: 8px 14px; background: #1a1a22; border-bottom: 1px solid #2a2a35;
   font-size: 13px; color: #aaa;
 }
-.run-header b { color: #4fc1ff; }
+.run-header b { color: var(--accent); }
 .run-close { background: none; border: none; color: #888; font-size: 14px; cursor: pointer; }
 .run-close:hover { color: #fff; }
 .run-body { padding: 14px; min-height: 60px; max-height: 240px; overflow-y: auto; }
 .run-stream { font-family: Consolas, monospace; font-size: 13px; color: #d4d4d4; white-space: pre-wrap; line-height: 1.5; }
 .run-waiting { color: #666; font-size: 13px; }
 .run-ok { margin-top: 8px; color: #2ecc71; font-size: 12px; }
-.run-error { margin-top: 8px; color: #e74c3c; font-size: 12px; }
+.run-error { margin-top: 8px; color: var(--c-alert); font-size: 12px; }
 </style>

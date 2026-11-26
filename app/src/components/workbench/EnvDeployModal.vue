@@ -292,14 +292,14 @@ async function importLocalModel() {
 .em-lib-name { font-size: 17px; font-weight: 700; color: var(--accent); font-family: Consolas, monospace; }
 .em-lib-meta { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip {
-  font-size: 11.5px; color: var(--text-muted);
+  font-size: var(--fs-12); color: var(--text-muted);
   background: var(--bg-elevated); border: 1px solid var(--border-color);
   border-radius: 20px; padding: 2px 10px;
 }
 .chip-src { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .em-link { font-size: 12px; color: var(--accent); text-decoration: none; align-self: flex-start; }
 .em-link:hover { text-decoration: underline; }
-.em-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.7; }
+.em-desc { font-size: var(--fs-13); color: var(--text-muted); line-height: 1.7; }
 
 .em-progress { display: flex; flex-direction: column; gap: 6px; }
 .ep-label { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
@@ -313,15 +313,15 @@ async function importLocalModel() {
   background: linear-gradient(90deg, var(--accent), var(--accent-hover));
   transition: width 0.25s ease;
 }
-.ep-msg { font-size: 11.5px; color: var(--text-muted); }
+.ep-msg { font-size: var(--fs-12); color: var(--text-muted); }
 
-.em-done { font-size: 12.5px; color: var(--success); }
-.em-err { font-size: 12.5px; color: #ff9c9c; }
+.em-done { font-size: var(--fs-13); color: var(--success); }
+.em-err { font-size: var(--fs-13); color: var(--c-alert); }
 
 .em-model { display: flex; flex-direction: column; gap: 6px; }
 .em-model-row { display: flex; align-items: center; gap: 10px; }
 .em-model-path {
-  font-size: 11.5px; color: var(--text-muted); font-family: Consolas, monospace;
+  font-size: var(--fs-12); color: var(--text-muted); font-family: Consolas, monospace;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
 }
 
@@ -329,7 +329,7 @@ async function importLocalModel() {
 .btn {
   padding: 7px 16px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--border-color); background: transparent;
-  color: var(--text-main); font-size: 12.5px;
+  color: var(--text-main); font-size: var(--fs-13);
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }

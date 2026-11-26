@@ -186,12 +186,12 @@ watch(
   gap: 8px; padding: 4px 10px;
   border-bottom: 1px solid var(--border-color);
 }
-.head-title { font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
+.head-title { font-size: var(--fs-12); font-weight: 600; color: var(--text-muted); }
 .log {
   flex: 1; overflow-y: auto; padding: 10px 12px;
   font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.6;
 }
-.empty { color: var(--text-muted); font-family: inherit; font-size: 12.5px; line-height: 1.85; }
+.empty { color: var(--text-muted); font-family: inherit; font-size: var(--fs-13); line-height: 1.85; }
 .empty p { margin: 0 0 10px; }
 .empty b { color: var(--text-main); }
 .row { display: flex; gap: 6px; align-items: flex-start; padding: 1px 0; }
@@ -206,16 +206,16 @@ watch(
 /* 总控与站点路由都显示成同一个品牌名，配色也保持一致，避免"同名两色"的疑惑 */
 .tag.orchestrator { color: #56b6c2; }
 .tag.router { color: #56b6c2; }
-.tag.rag { color: #7cc7ff; }
+.tag.rag { color: var(--accent); }
 .tag.debate { color: #c792ea; }
-.tag.test { color: #4fc1ff; }
+.tag.test { color: var(--accent); }
 .tag.queue { color: #ffa657; }
 .txt { flex: 1; min-width: 0; color: var(--text-main); white-space: pre-wrap; word-break: break-word; }
 /* 主脑 action 携带 pluginId 时的调度徽章：与 tag 同高，靠右独立着色 */
 .plugin-badge {
-  flex-shrink: 0; align-self: center; font-size: 11px; font-weight: 600;
+  flex-shrink: 0; align-self: center; font-size: var(--fs-12); font-weight: 600;
   padding: 0 7px; border-radius: 10px; line-height: 18px; white-space: nowrap;
-  color: #7cc7ff; background: rgba(86, 182, 194, 0.14); border: 1px solid rgba(86, 182, 194, 0.35);
+  color: var(--accent); background: rgba(86, 182, 194, 0.14); border: 1px solid rgba(86, 182, 194, 0.35);
 }
 /* 辩论折叠面板：▼ 标题行可点击展开完整代码/审查意见 */
 .fold summary { cursor: pointer; list-style: none; }
@@ -224,7 +224,7 @@ watch(
 .fold pre {
   margin: 5px 0 3px; padding: 8px 10px; max-height: 240px; overflow: auto;
   background: var(--bg-base); border: 1px solid var(--border-color); border-radius: 5px;
-  font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
+  font-size: var(--fs-12); line-height: 1.55; white-space: pre-wrap; word-break: break-all;
   color: var(--text-main);
 }
 .row.ok .txt { color: var(--success); }
@@ -232,7 +232,7 @@ watch(
 .row.err .txt { color: #ff7b72; }
 .reinject-btn {
   flex-shrink: 0;
-  font-size: 11px; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  font-size: var(--fs-12); padding: 3px 8px; border-radius: 6px; cursor: pointer;
   background: rgba(255,255,255,0.06); color: var(--text-muted);
   border: 1px solid var(--border-color); white-space: nowrap;
   transition: all 0.15s;

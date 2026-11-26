@@ -343,7 +343,7 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 .profile-title { font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 10px; }
 .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
 .profile-item { display: flex; flex-direction: column; gap: 4px; }
-.profile-label { font-size: 11.5px; color: var(--text-muted); }
+.profile-label { font-size: var(--fs-12); color: var(--text-muted); }
 .profile-select {
   padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color);
   background: var(--bg-panel); color: var(--text-main); font-size: 13px;
@@ -363,8 +363,8 @@ h2 { margin: 0 0 12px; font-size: 20px; color: var(--text-main); }
 .detect-icon { flex-shrink: 0; font-size: 16px; line-height: 1.4; }
 .detect-main { flex: 1; min-width: 0; }
 .detect-label { font-size: 13px; color: var(--text-main); font-weight: 600; }
-.detect-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
-.detect-advice { font-size: 11.5px; color: #fbbf24; margin-top: 4px; }
+.detect-detail { font-size: var(--fs-12); color: var(--text-muted); margin-top: 2px; }
+.detect-advice { font-size: var(--fs-12); color: #fbbf24; margin-top: 4px; }
 .tip { margin: 0 0 20px; font-size: 14px; line-height: 1.9; color: var(--text-muted); }
 .tip b { color: var(--text-main); }
 .btn-row { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; }

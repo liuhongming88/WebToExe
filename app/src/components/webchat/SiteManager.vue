@@ -162,7 +162,7 @@ async function restoreSites() {
   gap: 8px;
   padding: 4px 6px 6px;
 }
-.sp-title { flex: 1; font-size: 12.5px; font-weight: 600; color: var(--text-main); }
+.sp-title { flex: 1; font-size: var(--fs-13); font-weight: 600; color: var(--text-main); }
 .sp-close {
   width: 22px; height: 22px; flex-shrink: 0;
   border: 1px solid var(--border-color); border-radius: 5px;
@@ -171,13 +171,13 @@ async function restoreSites() {
 .sp-close:hover { color: var(--text-main); border-color: var(--accent); }
 .sp-note {
   padding: 0 6px 8px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   color: var(--text-muted);
 }
 .sp-head-sub {
   padding: 4px 6px 6px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .sp-row { display: flex; align-items: center; gap: 2px; }
@@ -192,7 +192,7 @@ async function restoreSites() {
   border-radius: 5px;
   background: transparent;
   color: var(--text-main);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -205,7 +205,7 @@ async function restoreSites() {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 8px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
@@ -220,7 +220,7 @@ async function restoreSites() {
   cursor: pointer;
   transition: all 0.15s;
 }
-.sp-del:hover:not(:disabled) { background: rgba(255, 80, 80, 0.2); color: #ff6b6b; }
+.sp-del:hover:not(:disabled) { background: rgba(255, 80, 80, 0.2); color: var(--c-alert); }
 .sp-del:disabled { opacity: 0.4; cursor: not-allowed; }
 .sp-sep { height: 1px; margin: 4px 2px; background: var(--border-color); }
 .sp-add { display: flex; gap: 6px; padding: 2px 4px 4px; }

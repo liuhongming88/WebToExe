@@ -148,7 +148,7 @@ async function retry() {
 .name { font-size: 14px; font-weight: 650; }
 .cat {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   padding: 2px 8px;
   border-radius: 10px;
   color: #aebaff;
@@ -160,25 +160,25 @@ async function retry() {
   margin-top: 8px;
   padding: 1px 8px;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #ffd479;
   background: rgba(255, 193, 79, 0.16);
   border: 1px solid rgba(255, 193, 79, 0.35);
 }
 .strengths { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .strength {
-  font-size: 10px;
+  font-size: var(--fs-12);
   padding: 1px 6px;
   border-radius: 6px;
   color: #a6c8ff;
   background: rgba(90, 145, 255, 0.12);
 }
-.host { font-size: 11px; color: #7f7f7f; font-family: Consolas, monospace; }
+.host { font-size: var(--fs-12); color: #7f7f7f; font-family: Consolas, monospace; }
 .current {
   position: absolute;
   right: 10px;
   bottom: 10px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   padding: 1px 7px;
   border-radius: 8px;
   color: #9adfa5;
@@ -192,6 +192,6 @@ async function retry() {
   border: 1px solid #35373c; background: #212327; color: #e8e8e6; font-size: 12px;
 }
 .retry:hover { border-color: var(--accent); }
-.foot { margin: 16px 0 0; font-size: 11px; line-height: 1.6; color: #757575; }
+.foot { margin: 16px 0 0; font-size: var(--fs-12); line-height: 1.6; color: #757575; }
 .foot code { color: #aebaff; font-family: Consolas, monospace; }
 </style>

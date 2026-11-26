@@ -341,7 +341,7 @@ onBeforeUnmount(() => {
 .fg-hero-text { flex: 1; min-width: 0; }
 .fg-badge {
   display: inline-block;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+  font-size: var(--fs-12); font-weight: 700; letter-spacing: 0.5px;
   padding: 2px 8px; border-radius: 999px;
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
 .fg-list-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .fg-list-icon { font-size: 16px; }
 .fg-list-title { font-size: 14px; font-weight: 700; color: var(--text-main); }
-.fg-list-desc { font-size: 11.5px; color: var(--text-muted); }
+.fg-list-desc { font-size: var(--fs-12); color: var(--text-muted); }
 .fg-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 760px) { .fg-items { grid-template-columns: 1fr; } }
 .fg-item {
@@ -387,17 +387,17 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent);
 }
 .fg-item-text { min-width: 0; }
-.fg-item-text b { font-size: 12.5px; color: var(--text-main); }
-.fg-item-text p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--text-muted); }
+.fg-item-text b { font-size: var(--fs-13); color: var(--text-main); }
+.fg-item-text p { margin: 3px 0 0; font-size: var(--fs-12); line-height: 1.65; color: var(--text-muted); }
 .fg-foot {
   display: flex; align-items: center; gap: 12px;
   padding: 11px 18px;
   border-top: 1px solid var(--border-color);
   background: var(--bg-header, var(--bg-base));
 }
-.fg-foot-tip { flex: 1; min-width: 0; font-size: 11px; color: var(--text-muted); }
+.fg-foot-tip { flex: 1; min-width: 0; font-size: var(--fs-12); color: var(--text-muted); }
 .fg-ok {
-  flex-shrink: 0; padding: 7px 20px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  flex-shrink: 0; padding: 7px 20px; font-size: var(--fs-13); font-weight: 600; cursor: pointer;
   border: 1px solid var(--accent); border-radius: 999px;
   background: var(--accent); color: #fff;
 }

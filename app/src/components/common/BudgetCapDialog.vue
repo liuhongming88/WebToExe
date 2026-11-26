@@ -120,7 +120,7 @@ async function decide(approved: boolean) {
   color: #f7d48a;
   font-size: 14px; font-weight: 700; line-height: 1.5;
 }
-.bc-detail { margin-top: 12px; font-size: 12.5px; line-height: 1.7; color: #e8d5a8; }
+.bc-detail { margin-top: 12px; font-size: var(--fs-13); line-height: 1.7; color: #e8d5a8; }
 .bc-detail b { color: #f7b84b; }
 .bc-detail ul { margin: 8px 0 0; padding-left: 18px; }
 .bc-detail li { margin: 4px 0; }

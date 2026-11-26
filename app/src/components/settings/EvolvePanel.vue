@@ -164,12 +164,12 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 .evolve-id {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
   font-family: Consolas, monospace;
 }
 .evolve-path {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--accent);
   font-family: Consolas, monospace;
   word-break: break-all;
@@ -177,7 +177,7 @@ onMounted(async () => {
 .chip {
   padding: 2px 9px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   background: var(--bg-elevated);
   border: 1px solid var(--border-color);
   color: var(--text-muted);
@@ -196,7 +196,7 @@ onMounted(async () => {
   margin-top: 4px;
 }
 .evolve-log-head {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
   margin-bottom: 6px;
 }
@@ -209,7 +209,7 @@ onMounted(async () => {
   border-radius: 6px;
   padding: 10px 12px;
   font-family: Consolas, monospace;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   color: #c9d1d9;
   white-space: pre-wrap;

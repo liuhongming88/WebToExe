@@ -269,7 +269,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .conf { color: #ffd479; }
 .dims { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .dim {
-  padding: 2px 8px; border-radius: 6px; font-size: 11px; color: #a8a8a6;
+  padding: 2px 8px; border-radius: 6px; font-size: var(--fs-12); color: #a8a8a6;
   background: rgba(255, 255, 255, 0.05); border: 1px solid #2e3036;
 }
 .dim.weak { color: #ff9d7a; border-color: rgba(255, 122, 61, 0.5); background: rgba(255, 122, 61, 0.08); }
@@ -286,7 +286,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   border-radius: 8px; background: #101114; border: 1px solid #26282d;
 }
 .req-label {
-  flex-shrink: 0; font-size: 11px; color: #7f7f7f;
+  flex-shrink: 0; font-size: var(--fs-12); color: #7f7f7f;
   padding: 1px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
 }
 .req-text { font-size: 12px; line-height: 1.6; color: #c8c8c6; word-break: break-all; }
@@ -299,16 +299,16 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
   border: 1px solid rgba(64, 158, 255, 0.28);
 }
 .echo-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.echo-label { flex-shrink: 0; font-size: 11px; color: #7fb3ff; }
+.echo-label { flex-shrink: 0; font-size: var(--fs-12); color: #7fb3ff; }
 .echo-text { flex: 1; min-width: 180px; font-size: 12px; line-height: 1.6; color: #e8f1ff; word-break: break-all; }
 .echo-ok {
   flex-shrink: 0; padding: 4px 10px;
   border-radius: 6px; border: 1px solid rgba(64, 158, 255, 0.5);
   background: rgba(64, 158, 255, 0.16); color: #cfe4ff;
-  font-size: 11px; cursor: pointer;
+  font-size: var(--fs-12); cursor: pointer;
 }
 .echo-ok:hover { background: rgba(64, 158, 255, 0.28); }
-.echo-assume { margin-top: 6px; font-size: 11px; line-height: 1.6; color: #ffd479; }
+.echo-assume { margin-top: 6px; font-size: var(--fs-12); line-height: 1.6; color: #ffd479; }
 
 .grid {
   display: grid;
@@ -332,9 +332,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .card:hover { border-color: var(--accent); background: #262a31; transform: translateY(-2px); }
 .icon { font-size: 26px; line-height: 1; }
 .title { font-size: 15px; font-weight: 650; }
-.desc { font-size: 11.5px; line-height: 1.5; color: #a8a8a6; }
+.desc { font-size: var(--fs-12); line-height: 1.5; color: #a8a8a6; }
 
-.foot { margin: 16px 0 0; font-size: 11px; line-height: 1.7; color: #757575; }
+.foot { margin: 16px 0 0; font-size: var(--fs-12); line-height: 1.7; color: #757575; }
 
 .free { display: flex; gap: 8px; margin-top: 14px; }
 .free-input {

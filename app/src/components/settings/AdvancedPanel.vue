@@ -344,14 +344,14 @@ async function applyBootstrapUpdate() {
 .ck-main { flex: 1; min-width: 0; }
 .ck-title {
   display: flex; align-items: center; gap: 7px;
-  font-size: 12.5px; color: var(--text-main, #e2e8f0);
+  font-size: var(--fs-13); color: var(--text-main, #e2e8f0);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ck-badge { flex-shrink: 0; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; }
+.ck-badge { flex-shrink: 0; font-size: var(--fs-12); padding: 1px 7px; border-radius: 999px; }
 .ck-badge.paused { background: rgba(245, 158, 11, 0.16); color: #f59e0b; }
 .ck-badge.live { background: rgba(64, 200, 124, 0.16); color: #40c87c; }
 .ck-meta {
-  margin-top: 3px; font-size: 11px; color: var(--text-muted, #94a3b8);
+  margin-top: 3px; font-size: var(--fs-12); color: var(--text-muted, var(--t2));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ck-acts { display: flex; gap: 6px; flex-shrink: 0; }

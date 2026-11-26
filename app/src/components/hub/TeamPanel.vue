@@ -754,12 +754,12 @@ onMounted(async () => {
 .team-head h3 {
   margin: 0 0 4px;
   font-size: 14px;
-  color: #f3f4f6;
+  color: var(--t1);
 }
 .team-sub {
   margin: 0;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--t2);
   line-height: 1.7;
 }
 .team-sub code {
@@ -829,11 +829,11 @@ onMounted(async () => {
 }
 .team-res-title {
   font-size: var(--fs-12);
-  color: #9ca3af;
+  color: var(--t2);
 }
 .team-res-chip {
   font-size: var(--fs-12);
-  color: #cbd5e1;
+  color: var(--t2);
   border: 1px solid #374151;
   border-radius: 999px;
   padding: 1px 8px;
@@ -847,7 +847,7 @@ onMounted(async () => {
   margin-left: 4px;
   font-style: normal;
   font-size: var(--fs-12);
-  color: #94a3b8;
+  color: var(--t2);
 }
 .team-layer {
   border: 1px solid #262a33;
@@ -868,7 +868,7 @@ onMounted(async () => {
 }
 .team-layer-label {
   font-size: var(--fs-13);
-  color: #e5e7eb;
+  color: var(--t1);
   font-weight: 600;
 }
 .team-layer-count {
@@ -881,7 +881,7 @@ onMounted(async () => {
 .team-layer-tip {
   margin-left: auto;
   font-size: var(--fs-12);
-  color: #6b7280;
+  color: var(--t3);
 }
 .expert-search {
   width: 210px;
@@ -890,12 +890,12 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #374151;
   background: #111827;
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: 12px;
   outline: none;
 }
 .expert-search:focus {
-  border-color: #8b5cf6;
+  border-color: var(--accent);
 }
 .team-rows {
   display: flex;
@@ -918,7 +918,7 @@ onMounted(async () => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4b5563;
+  background: var(--t3);
 }
 .team-lamp.on {
   background: #22c55e;
@@ -932,10 +932,10 @@ onMounted(async () => {
   box-shadow: 0 0 7px rgba(96, 165, 250, 0.65);
 }
 .team-lamp.fault {
-  background: #ef4444;
+  background: var(--c-alert);
 }
 .team-lamp.idle {
-  background: #4b5563;
+  background: var(--t3);
 }
 .team-lamp-text {
   font-size: var(--fs-12);
@@ -954,14 +954,14 @@ onMounted(async () => {
   color: #93c5fd;
 }
 .team-lamp-text.fault {
-  color: #fca5a5;
+  color: var(--c-alert);
 }
 .team-lamp-text.idle {
-  color: #6b7280;
+  color: var(--t3);
 }
 .team-name {
   font-size: var(--fs-13);
-  color: #f3f4f6;
+  color: var(--t1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -975,7 +975,7 @@ onMounted(async () => {
 }
 .team-role {
   font-size: var(--fs-12);
-  color: #9ca3af;
+  color: var(--t2);
   line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1010,12 +1010,12 @@ onMounted(async () => {
 .team-empty {
   padding: 12px;
   font-size: var(--fs-12);
-  color: #6b7280;
+  color: var(--t3);
   text-align: center;
 }
 .team-foot {
   font-size: var(--fs-12);
-  color: #6b7280;
+  color: var(--t3);
   line-height: 1.6;
 }
 
@@ -1078,7 +1078,7 @@ onMounted(async () => {
 }
 .desk-tip {
   font-size: var(--fs-12);
-  color: #6b7280;
+  color: var(--t3);
 }
 .spacer {
   flex: 1;
@@ -1099,7 +1099,7 @@ onMounted(async () => {
   padding: 1px 7px;
   border: 1px solid #374151;
   border-radius: 999px;
-  color: #9ca3af;
+  color: var(--t2);
   font-size: var(--fs-12);
   white-space: nowrap;
 }
@@ -1121,7 +1121,7 @@ onMounted(async () => {
 }
 .collab-session-state.failed,
 .collab-task-state.failed {
-  color: #fca5a5;
+  color: var(--c-alert);
   border-color: rgba(239, 68, 68, 0.45);
 }
 .collab-picker {
@@ -1136,7 +1136,7 @@ onMounted(async () => {
   font-weight: 700;
 }
 .collab-hint {
-  color: #6b7280;
+  color: var(--t3);
   font-size: var(--fs-12);
 }
 .collab-member-chip {
@@ -1160,7 +1160,7 @@ onMounted(async () => {
 }
 .collab-assignment > span {
   overflow: hidden;
-  color: #d1d5db;
+  color: var(--t2);
   font-size: var(--fs-12);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1173,7 +1173,7 @@ onMounted(async () => {
   border-radius: 7px;
   outline: none;
   background: #111827;
-  color: #d1d5db;
+  color: var(--t2);
   font-size: var(--fs-12);
 }
 .collab-assignment input:focus,
@@ -1210,11 +1210,11 @@ onMounted(async () => {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   transition: width 0.25s ease;
 }
 .collab-goal {
-  color: #d1d5db;
+  color: var(--t2);
   font-size: var(--fs-12);
   line-height: 1.6;
   white-space: pre-wrap;
@@ -1245,7 +1245,7 @@ onMounted(async () => {
 }
 .collab-task-head strong {
   overflow: hidden;
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: var(--fs-12);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1258,7 +1258,7 @@ onMounted(async () => {
 }
 .collab-task-instruction {
   margin-top: 5px;
-  color: #9ca3af;
+  color: var(--t2);
   font-size: var(--fs-12);
   line-height: 1.55;
   white-space: pre-wrap;
@@ -1270,7 +1270,7 @@ onMounted(async () => {
 }
 .collab-output p {
   margin: 0 0 5px;
-  color: #d1d5db;
+  color: var(--t2);
   font-size: var(--fs-12);
   line-height: 1.55;
 }
@@ -1320,7 +1320,7 @@ onMounted(async () => {
   max-height: 260px;
   margin: 7px 0;
   overflow: auto;
-  color: #cbd5e1;
+  color: var(--t2);
   font-family: inherit;
   font-size: var(--fs-12);
   line-height: 1.6;
@@ -1340,7 +1340,7 @@ onMounted(async () => {
 .collab-verdict.invalid,
 .collab-error {
   margin-top: 5px;
-  color: #fca5a5;
+  color: var(--c-alert);
   font-size: var(--fs-12);
   line-height: 1.5;
 }
@@ -1361,7 +1361,7 @@ onMounted(async () => {
   flex-direction: column;
   gap: 3px;
   margin-top: 6px;
-  color: #d1d5db;
+  color: var(--t2);
   font-size: var(--fs-12);
   line-height: 1.5;
 }
@@ -1424,12 +1424,12 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #374151;
   background: #111827;
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: 12px;
   outline: none;
 }
 .work-select:focus {
-  border-color: #8b5cf6;
+  border-color: var(--accent);
 }
 .work-input {
   flex: 1;
@@ -1438,12 +1438,12 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #374151;
   background: #111827;
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: 12px;
   outline: none;
 }
 .work-input:focus {
-  border-color: #8b5cf6;
+  border-color: var(--accent);
 }
 .work-board {
   display: flex;
@@ -1468,29 +1468,29 @@ onMounted(async () => {
   padding: 3px 8px;
   border-radius: 999px;
   background: #1f2937;
-  color: #d1d5db;
+  color: var(--t2);
   max-width: 100%;
 }
 .work-item em {
-  color: #9ca3af;
+  color: var(--t2);
   font-style: normal;
   font-size: var(--fs-12);
 }
 .work-x {
   border: none;
   background: transparent;
-  color: #fca5a5;
+  color: var(--c-alert);
   font-size: var(--fs-12);
   cursor: pointer;
   padding: 0 2px;
 }
 .work-x:hover {
-  color: #f87171;
+  color: var(--c-alert);
   text-decoration: underline;
 }
 .work-empty {
   font-size: var(--fs-12);
-  color: #6b7280;
+  color: var(--t3);
 }
 .desk-input {
   width: 100%;
@@ -1500,13 +1500,13 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #374151;
   background: #111827;
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: 12px;
   line-height: 1.6;
   outline: none;
 }
 .desk-input:focus {
-  border-color: #8b5cf6;
+  border-color: var(--accent);
 }
 .desk-actions {
   display: flex;

@@ -189,7 +189,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 .menu-item {
-  text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
+  text-align: left; white-space: nowrap; font-size: var(--fs-13); padding: 8px 10px;
   border: none; border-radius: 4px; background: transparent; color: var(--text-main); cursor: pointer;
 }
 .menu-item.danger { color: #ff9aa5; }
@@ -211,7 +211,7 @@ onUnmounted(() => document.removeEventListener("click", onDocClick));
   display: flex; align-items: center; gap: 10px; padding: 8px 4px;
   border-bottom: 1px solid var(--border-color); font-size: 12px;
 }
-.row.header { color: var(--text-muted); font-size: 11px; padding-top: 0; }
+.row.header { color: var(--text-muted); font-size: var(--fs-12); padding-top: 0; }
 .row:last-child { border-bottom: none; }
 .col { flex: 0 0 96px; min-width: 0; }
 .col.name { flex: 1 1 auto; font-weight: 600; }

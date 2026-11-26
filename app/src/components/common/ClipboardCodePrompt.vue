@@ -104,13 +104,13 @@ watch(
   min-width: 0;
 }
 .ccp-title {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: #dde5f2;
 }
 .ccp-meta {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #8b93a3;
 }
 .ccp-note {
@@ -122,7 +122,7 @@ watch(
   max-height: 72px;
   overflow: hidden;
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.45;
   color: #a9b4c6;
   background: rgba(0, 0, 0, 0.32);
@@ -144,7 +144,7 @@ watch(
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   color: #d5dbe6;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .ccp-btn:hover {
@@ -168,7 +168,7 @@ watch(
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #7d8798;
   cursor: pointer;
 }

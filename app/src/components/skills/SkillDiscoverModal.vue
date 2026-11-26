@@ -893,7 +893,7 @@ function installDshPlugin(p: DshPluginLite) {
 /* dshfind 双 Tab */
 .tabs { display: flex; gap: 6px; margin-top: 14px; border-bottom: 1px solid var(--border-color); }
 .tab {
-  padding: 6px 14px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 12.5px;
+  padding: 6px 14px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: var(--fs-13);
   color: var(--text-muted); border: 1px solid transparent; border-bottom: none;
 }
 .tab:hover { color: var(--text-main); }
@@ -910,15 +910,15 @@ function installDshPlugin(p: DshPluginLite) {
   border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-base);
 }
 .inst-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.inst-name { font-size: 12.5px; font-weight: 650; color: var(--text-main); }
-.inst-meta { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; }
-.inst-cur { flex-shrink: 0; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; font-weight: 650; }
+.inst-name { font-size: var(--fs-13); font-weight: 650; color: var(--text-main); }
+.inst-meta { font-size: var(--fs-12); color: var(--text-muted); font-family: Consolas, monospace; }
+.inst-cur { flex-shrink: 0; font-size: var(--fs-12); padding: 1px 6px; border-radius: 4px; font-weight: 650; }
 .inst-cur.on { background: rgba(52, 211, 153, 0.16); color: #34d399; }
-.inst-cur.off { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
+.inst-cur.off { background: rgba(148, 163, 184, 0.16); color: var(--t2); }
 .inst-actions { flex-shrink: 0; display: flex; gap: 6px; }
-.btn.mini { padding: 4px 10px; font-size: 11.5px; }
+.btn.mini { padding: 4px 10px; font-size: var(--fs-12); }
 .btn.mini.danger:hover:not(:disabled) { color: var(--error); border-color: var(--error); }
-.muted-pane { margin: 4px 0 0; font-size: 11.5px; color: var(--text-muted); }
+.muted-pane { margin: 4px 0 0; font-size: var(--fs-12); color: var(--text-muted); }
 /* 意愿搜索行：AI 员工按用户意愿提取关键词 */
 .wish { display: flex; gap: 10px; margin-top: 16px; }
 /* 精确搜索行：输入框 + 搜索按钮 */
@@ -926,11 +926,11 @@ function installDshPlugin(p: DshPluginLite) {
 .input {
   flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px;
   border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-main);
-  font-size: 12.5px; font-family: Consolas, monospace; outline: none;
+  font-size: var(--fs-13); font-family: Consolas, monospace; outline: none;
 }
 .input:focus { border-color: var(--accent); }
 .btn {
-  padding: 8px 16px; border-radius: 6px; font-size: 12.5px; cursor: pointer;
+  padding: 8px 16px; border-radius: 6px; font-size: var(--fs-13); cursor: pointer;
   border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -952,7 +952,7 @@ function installDshPlugin(p: DshPluginLite) {
 .reco { margin-top: 18px; }
 .reco-head { display: flex; align-items: baseline; gap: 8px; }
 .reco-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
-.reco-tip { font-size: 11px; color: var(--text-muted); }
+.reco-tip { font-size: var(--fs-12); color: var(--text-muted); }
 .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
 .card {
   display: flex; align-items: center; gap: 10px; padding: 10px 12px;
@@ -960,10 +960,10 @@ function installDshPlugin(p: DshPluginLite) {
 }
 .card-icon { font-size: 20px; line-height: 1; }
 .card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.card-name { font-size: 12.5px; font-weight: 650; color: var(--text-main); }
-.card-repo { font-size: 10.5px; color: var(--text-muted); font-family: Consolas, monospace; }
+.card-name { font-size: var(--fs-13); font-weight: 650; color: var(--text-main); }
+.card-repo { font-size: var(--fs-12); color: var(--text-muted); font-family: Consolas, monospace; }
 .card-desc {
-  margin: 2px 0 0; font-size: 11px; color: var(--text-muted);
+  margin: 2px 0 0; font-size: var(--fs-12); color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .card .btn { flex-shrink: 0; padding: 6px 12px; }
@@ -982,30 +982,30 @@ function installDshPlugin(p: DshPluginLite) {
 }
 /* 来源徽标：GH=GitHub / GT=Gitee */
 .src {
-  flex-shrink: 0; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+  flex-shrink: 0; font-size: var(--fs-12); font-weight: 700; padding: 1px 6px; border-radius: 4px;
   font-family: Consolas, monospace; letter-spacing: 0.3px;
 }
 .src.github { background: rgba(110, 84, 148, 0.18); color: #a78bfa; }
 .src.gitee { background: rgba(200, 80, 60, 0.16); color: #e07a5f; }
-.installed { flex-shrink: 0; font-size: 11px; font-weight: 650; color: #34d399; }
-.full { font-size: 11px; color: var(--text-muted); font-family: Consolas, monospace; }
-.stars { margin-left: auto; flex-shrink: 0; font-size: 11px; color: #e8b34b; }
+.installed { flex-shrink: 0; font-size: var(--fs-12); font-weight: 650; color: #34d399; }
+.full { font-size: var(--fs-12); color: var(--text-muted); font-family: Consolas, monospace; }
+.stars { margin-left: auto; flex-shrink: 0; font-size: var(--fs-12); color: #e8b34b; }
 .desc {
   margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-main);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.time { font-size: 10.5px; color: var(--text-muted); }
+.time { font-size: var(--fs-12); color: var(--text-muted); }
 .btn.install { flex-shrink: 0; }
 /* 懒加载哨兵 + 底部状态 */
 .sentinel { height: 1px; }
-.loadmore { padding: 8px 0 2px; text-align: center; font-size: 11px; color: var(--text-muted); }
+.loadmore { padding: 8px 0 2px; text-align: center; font-size: var(--fs-12); color: var(--text-muted); }
 .loadmore.done { color: var(--text-muted); opacity: 0.75; }
 .err { margin: 14px 0 0; font-size: 12px; color: var(--error); }
 /* 搜索源状态提示：Gitee 未配置 Token 时的显式降级说明 */
 .src-hint {
   margin: 10px 0 0;
   padding: 7px 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   border-radius: 8px;
   border: 1px solid rgba(245, 158, 11, 0.45);
@@ -1014,8 +1014,8 @@ function installDshPlugin(p: DshPluginLite) {
 }
 .state { padding: 28px 0 12px; text-align: center; font-size: 12px; }
 .state .muted { margin: 0; color: var(--text-muted); }
-.state .small { margin-top: 6px; font-size: 11px; opacity: 0.8; }
-.foot { margin: 16px 0 0; font-size: 11px; line-height: 1.6; color: var(--text-muted); }
+.state .small { margin-top: 6px; font-size: var(--fs-12); opacity: 0.8; }
+.foot { margin: 16px 0 0; font-size: var(--fs-12); line-height: 1.6; color: var(--text-muted); }
 .foot code { color: var(--accent); font-family: Consolas, monospace; }
 /* 数据源切换器（market Tab 内二级 segmented，复用 .tabs/.tab 样式） */
 .src-switch { margin-top: 8px; }
@@ -1023,12 +1023,12 @@ function installDshPlugin(p: DshPluginLite) {
 .src.npm { background: rgba(52, 211, 153, 0.16); color: #34d399; }
 .src.git { background: rgba(110, 84, 148, 0.18); color: #a78bfa; }
 /* DSH 风险徽标：ok=绿 / warn=黄（install-unverified 或无标签）/ danger=红（risk-*） */
-.lab { flex-shrink: 0; font-size: 10px; font-weight: 650; padding: 1px 6px; border-radius: 4px; }
+.lab { flex-shrink: 0; font-size: var(--fs-12); font-weight: 650; padding: 1px 6px; border-radius: 4px; }
 .lab.ok { background: rgba(52, 211, 153, 0.16); color: #34d399; }
 .lab.warn { background: rgba(232, 179, 75, 0.18); color: #e8b34b; }
-.lab.danger { background: rgba(239, 68, 68, 0.16); color: #ef4444; }
+.lab.danger { background: rgba(239, 68, 68, 0.16); color: var(--c-alert); }
 /* DSH 分类筛选行 */
 .dsh-cats { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .select { max-width: 220px; flex: none; }
-.dsh-total { margin-left: auto; font-size: 11px; color: var(--text-muted); }
+.dsh-total { margin-left: auto; font-size: var(--fs-12); color: var(--text-muted); }
 </style>

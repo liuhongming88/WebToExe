@@ -161,12 +161,12 @@ onMounted(refresh);
 .card { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px; padding: 16px; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .name { font-size: 14px; font-weight: 600; }
-.state { font-size: 11px; padding: 3px 9px; border-radius: 20px; white-space: nowrap; }
+.state { font-size: var(--fs-12); padding: 3px 9px; border-radius: 20px; white-space: nowrap; }
 .state.on { background: #14301f; color: #67d19a; }
 .state.off { background: #2a2f3a; color: #9aa4b8; }
 .hint { margin-top: 10px; font-size: 12px; line-height: 1.7; color: #8fa0c0; }
 .hint.err { color: #f06a6a; }
-.hint.mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; }
+.hint.mono { font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-12); word-break: break-all; }
 .actions { margin-top: 12px; display: flex; gap: 8px; }
 .btn { padding: 8px 16px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main); cursor: pointer; font-size: 13px; }
 .btn.primary { background: #2f6fed; border-color: #2f6fed; }
@@ -181,10 +181,10 @@ onMounted(refresh);
   border: 1px solid var(--border-color);
 }
 .sum-item b { font-size: 15px; color: var(--text-main); font-variant-numeric: tabular-nums; }
-.sum-item span { font-size: 10.5px; color: var(--text-muted); }
+.sum-item span { font-size: var(--fs-12); color: var(--text-muted); }
 .tag {
   margin-left: 6px; padding: 1px 5px; border-radius: 4px;
-  font-size: 10px; color: var(--text-muted); background: var(--bg-elevated);
+  font-size: var(--fs-12); color: var(--text-muted); background: var(--bg-elevated);
   border: 1px solid var(--border-color);
 }
 .ledger { margin-top: 8px; width: 100%; border-collapse: collapse; font-size: 12px; }

@@ -118,7 +118,7 @@ async function takeOver() {
   color: #ffb3ae;
   font-size: 14px; font-weight: 700; line-height: 1.5;
 }
-.rl-detail { margin-top: 12px; font-size: 12.5px; line-height: 1.7; color: #f0b9b4; }
+.rl-detail { margin-top: 12px; font-size: var(--fs-13); line-height: 1.7; color: #f0b9b4; }
 .rl-detail b { color: #ff6b61; }
 .rl-detail ul { margin: 8px 0 0; padding-left: 18px; }
 .rl-detail li { margin: 4px 0; }

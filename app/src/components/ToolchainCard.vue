@@ -120,7 +120,7 @@ const stageText: Record<string, string> = {
 .card { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px; padding: 16px; }
 .head { display: flex; align-items: center; justify-content: space-between; }
 .name { font-size: 14px; font-weight: 600; }
-.state { font-size: 11px; padding: 3px 9px; border-radius: 20px; text-transform: uppercase; }
+.state { font-size: var(--fs-12); padding: 3px 9px; border-radius: 20px; text-transform: uppercase; }
 .state.ready { background: #14301f; color: #67d19a; }
 .state.missing { background: #332a12; color: #e8b34b; }
 .state.error { background: #331515; color: #f06a6a; }

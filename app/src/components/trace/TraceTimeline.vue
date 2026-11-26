@@ -189,7 +189,7 @@ onUnmounted(() => {
 }
 .trace-title { font-size: 12px; font-weight: 700; color: var(--text-main); }
 .trace-count {
-  font-size: 10.5px; font-weight: 600; line-height: 1;
+  font-size: var(--fs-12); font-weight: 600; line-height: 1;
   padding: 2px 7px; border-radius: 999px;
   color: var(--accent); background: var(--bg-elevated);
   border: 1px solid var(--border-color);
@@ -201,7 +201,7 @@ onUnmounted(() => {
   opacity: 0.75;
 }
 .trace-btn:hover { background: var(--bg-panel); opacity: 1; }
-.trace-chevron { font-size: 11px; color: var(--text-muted); }
+.trace-chevron { font-size: var(--fs-12); color: var(--text-muted); }
 
 .trace-body {
   flex: 1; min-height: 0; overflow-y: auto;
@@ -221,7 +221,7 @@ onUnmounted(() => {
 .trace-node {
   width: 16px; height: 16px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 10px; font-weight: 700; flex-shrink: 0;
+  font-size: var(--fs-12); font-weight: 700; flex-shrink: 0;
   border: 1px solid var(--border-color); background: var(--bg-elevated);
 }
 .trace-node.success { color: #2ecc71; border-color: rgba(46, 204, 113, 0.6); background: rgba(46, 204, 113, 0.12); }
@@ -251,11 +251,11 @@ onUnmounted(() => {
   flex: 1; min-width: 0; font-size: 12px; color: var(--text-main);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.trace-ms { flex-shrink: 0; font-size: 10.5px; color: var(--text-muted); }
+.trace-ms { flex-shrink: 0; font-size: var(--fs-12); color: var(--text-muted); }
 .trace-ms.ok { color: #2ecc71; }
 .trace-ms.err { color: #ff5c5c; font-weight: 700; }
 .trace-error {
-  margin-top: 4px; font-size: 11px; line-height: 1.5; color: #ff8f8f;
+  margin-top: 4px; font-size: var(--fs-12); line-height: 1.5; color: #ff8f8f;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 /* 浅色主题：错误字压深保证可读 */

@@ -94,7 +94,7 @@ const pct = computed(() =>
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #647aa8;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .pp-track {
   display: flex;
@@ -136,7 +136,7 @@ const pct = computed(() =>
   display: flex;
   gap: 6px;
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--fs-12);
 }
 .pp-role {
   color: #a78bfa;
@@ -173,12 +173,12 @@ const pct = computed(() =>
   color: #34d399;
 }
 .pp-step.failed .pp-dot {
-  border-color: #f87171;
+  border-color: var(--c-alert);
   box-shadow: 0 0 8px #f8717166;
 }
 .pp-step.failed .pp-st,
 .pp-step.failed .pp-name {
-  color: #f87171;
+  color: var(--c-alert);
 }
 .pp-step.pending .pp-dot {
   opacity: 0.7;
@@ -190,7 +190,7 @@ const pct = computed(() =>
   background: linear-gradient(90deg, #22d3ee, #1d2c52);
 }
 .pp-line.failed {
-  background: #f87171;
+  background: var(--c-alert);
 }
 
 .pp-bar {

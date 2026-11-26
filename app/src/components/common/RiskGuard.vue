@@ -114,7 +114,7 @@ function confirm() {
   border-radius: 10px;
   border: 1px solid rgba(255, 149, 0, 0.28);
   background: rgba(255, 149, 0, 0.08);
-  font-size: 12.5px; line-height: 1.65; color: var(--text-main);
+  font-size: var(--fs-13); line-height: 1.65; color: var(--text-main);
 }
 .rg-card.danger .rg-list { border-color: rgba(255, 77, 79, 0.3); background: rgba(255, 77, 79, 0.09); }
 .rg-list li { margin: 2px 0; word-break: break-word; }
@@ -123,7 +123,7 @@ function confirm() {
 
 .rg-check {
   display: flex; align-items: center; gap: 8px;
-  margin-top: 12px; font-size: 12.5px; color: var(--text-main);
+  margin-top: 12px; font-size: var(--fs-13); color: var(--text-main);
   cursor: pointer; user-select: none;
 }
 .rg-check input { width: 14px; height: 14px; accent-color: #ff4d4f; cursor: pointer; }
@@ -131,7 +131,7 @@ function confirm() {
 .rg-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .rg-btn {
   padding: 7px 16px; border-radius: 8px;
-  font-size: 12.5px; font-weight: 600; cursor: pointer;
+  font-size: var(--fs-13); font-weight: 600; cursor: pointer;
   border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
   transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 }
@@ -145,5 +145,5 @@ function confirm() {
 .rg-btn.go:hover:not(:disabled) { filter: brightness(1.15); }
 .rg-btn.go:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.rg-foot-tip { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--text-muted); opacity: 0.85; }
+.rg-foot-tip { margin-top: 10px; font-size: var(--fs-12); line-height: 1.5; color: var(--text-muted); opacity: 0.85; }
 </style>

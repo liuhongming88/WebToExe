@@ -208,7 +208,7 @@ function fmtTokens(n: number): string {
 }
 .pool-sub {
   font-size: var(--fs-12);
-  color: #7d8ea6;
+  color: var(--t2);
 }
 .pool-actions {
   display: flex;
@@ -230,7 +230,7 @@ function fmtTokens(n: number): string {
   border-radius: 6px;
   border: 1px solid #33455c;
   background: #1c2534;
-  color: #cfdcec;
+  color: var(--t1);
   cursor: pointer;
 }
 .pool-btn:hover:not(:disabled) {
@@ -271,7 +271,7 @@ function fmtTokens(n: number): string {
   padding: 7px 8px;
   border-radius: 7px;
   font-size: 12px;
-  color: #cfdcec;
+  color: var(--t1);
 }
 .pool-row:not(.pool-row-head):hover {
   background: rgba(35, 213, 213, 0.06);
@@ -282,7 +282,7 @@ function fmtTokens(n: number): string {
 }
 .pool-row-head {
   font-size: var(--fs-12);
-  color: #7d8ea6;
+  color: var(--t2);
   border-bottom: 1px solid #26333f;
   border-radius: 0;
   padding-bottom: 6px;
@@ -353,7 +353,7 @@ function fmtTokens(n: number): string {
 }
 .c-src {
   font-size: var(--fs-12);
-  color: #7d8ea6;
+  color: var(--t2);
 }
 .c-num {
   text-align: right;
@@ -388,7 +388,7 @@ function fmtTokens(n: number): string {
 .c-budget em {
   font-style: normal;
   font-size: var(--fs-12);
-  color: #7d8ea6;
+  color: var(--t2);
   font-variant-numeric: tabular-nums;
   min-width: 44px;
   text-align: right;
@@ -428,7 +428,7 @@ function fmtTokens(n: number): string {
   padding: 0;
   border: 1px solid #33455c;
   border-radius: 6px;
-  color: #cfdcec;
+  color: var(--t1);
   background: #1c2534;
   cursor: pointer;
   font-size: 13px;
@@ -446,7 +446,7 @@ function fmtTokens(n: number): string {
   padding: 0;
   border: 1px solid #33455c;
   border-radius: 6px;
-  color: #cfdcec;
+  color: var(--t1);
   background: #1c2534;
   cursor: pointer;
   font-size: 12px;

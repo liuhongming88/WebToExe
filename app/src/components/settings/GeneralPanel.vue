@@ -129,8 +129,8 @@ function toggleIdleEnabled() {
 
 <template>
   <div class="settings-panel-group">
-    <details class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: #94a3b8;">
-      <summary style="cursor: pointer; color: #cbd5e1;">开源许可声明（第三方组件归属）</summary>
+    <details class="license-note" style="margin: 2px 0 16px; padding: 8px 12px; border: 1px solid rgba(148,163,184,.18); border-radius: 10px; font-size: 12px; line-height: 1.7; color: var(--t2);">
+      <summary style="cursor: pointer; color: var(--t2);">开源许可声明（第三方组件归属）</summary>
       <p style="margin: 8px 0 6px;">本产品包含以下按开源许可证分发的第三方组件，其版权归原作者所有；本产品对这些组件不主张原创，分发时未修改其源代码：</p>
       <ul style="margin: 0 0 6px 18px; padding: 0;">
         <li>
@@ -396,7 +396,7 @@ function toggleIdleEnabled() {
 }
 .idle-contract input { margin-top: 2px; accent-color: #40c87c; flex-shrink: 0; }
 .idle-contract-text {
-  font-size: 12.5px; line-height: 1.6; color: var(--text-main, #e2e8f0);
+  font-size: var(--fs-13); line-height: 1.6; color: var(--text-main, #e2e8f0);
 }
 
 /* V9.0 托盘队列面板 */
@@ -408,13 +408,13 @@ function toggleIdleEnabled() {
 }
 .tray-queue-head {
   display: flex; align-items: center; gap: 10px;
-  font-size: 12.5px; color: var(--text-main, #e2e8f0);
+  font-size: var(--fs-13); color: var(--text-main, #e2e8f0);
 }
-.tray-queue-stat { color: #94a3b8; font-size: 12px; }
+.tray-queue-stat { color: var(--t2); font-size: 12px; }
 .tray-queue-clear {
   margin-left: auto; padding: 3px 10px;
   border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 7px;
-  background: transparent; color: #cbd5e1; font-size: 12px; cursor: pointer;
+  background: transparent; color: var(--t2); font-size: 12px; cursor: pointer;
 }
 .tray-queue-clear:disabled { opacity: 0.4; cursor: not-allowed; }
 .tray-queue-list {
@@ -428,7 +428,7 @@ function toggleIdleEnabled() {
 }
 .tray-queue-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .tray-queue-dot.ok { background: #40c87c; }
-.tray-queue-dot.err { background: #f87171; }
+.tray-queue-dot.err { background: var(--c-alert); }
 .tray-queue-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tray-queue-at { color: #94a3b8; flex-shrink: 0; }
+.tray-queue-at { color: var(--t2); flex-shrink: 0; }
 </style>

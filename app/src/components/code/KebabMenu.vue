@@ -173,7 +173,7 @@ async function openProjectDir() {
 }
 .kebab-head {
   padding: 6px 10px 4px;
-  font-size: 10px; letter-spacing: 1.6px;
+  font-size: var(--fs-12); letter-spacing: 1.6px;
   color: rgba(0, 255, 170, 0.55);
   font-family: "Consolas", "JetBrains Mono", monospace;
 }
@@ -188,7 +188,7 @@ async function openProjectDir() {
 .kebab-item .ki { font-size: 14px; width: 18px; text-align: center; flex-shrink: 0; }
 .kebab-item .kt { flex: 1; }
 .kebab-item .kk {
-  font-size: 10px; color: rgba(255, 255, 255, 0.35);
+  font-size: var(--fs-12); color: rgba(255, 255, 255, 0.35);
   font-family: "Consolas", monospace; letter-spacing: 0.5px;
 }
 </style>

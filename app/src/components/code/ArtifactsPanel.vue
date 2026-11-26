@@ -476,9 +476,9 @@ onMounted(async () => {
   transition: color var(--dur) ease;
 }
 .ah-title:hover { color: var(--t1); }
-.ah-caret { font-size: 10px; color: var(--t3); letter-spacing: 0; }
+.ah-caret { font-size: var(--fs-12); color: var(--t3); letter-spacing: 0; }
 .ah-count {
-  padding: 0 6px; border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 11px; line-height: 16px; letter-spacing: 0;
+  padding: 0 6px; border-radius: var(--r-sm); font-family: var(--font-mono); font-size: var(--fs-12); line-height: 16px; letter-spacing: 0;
   color: var(--t2); background: var(--ink-1); border: 1px solid var(--line);
 }
 .tool {
@@ -503,7 +503,7 @@ onMounted(async () => {
   box-shadow: var(--glow-ring);
 }
 /* 文件名用等宽字体：一眼能对齐、能分辨大小写与扩展名 */
-.art-name { flex: 1; font-family: var(--font-mono); font-weight: 600; font-size: 12.5px; color: var(--t1); min-width: 0; word-break: break-all; }
+.art-name { flex: 1; font-family: var(--font-mono); font-weight: 600; font-size: var(--fs-13); color: var(--t1); min-width: 0; word-break: break-all; }
 /* 模式专属 Logo：20px 小图，置于名称左侧 */
 .art-logo {
   width: 20px; height: 20px; flex-shrink: 0; border-radius: var(--r-sm);
@@ -512,7 +512,7 @@ onMounted(async () => {
 /* 左栏只有 232px：文件大小与时间独占一行，按钮靠左换行。等宽数字，列表上下滚动时不跳字 */
 .art-meta {
   width: 100%; padding-left: 28px; box-sizing: border-box;
-  font-family: var(--font-mono); font-size: 11.5px; color: var(--t3); white-space: nowrap;
+  font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t3); white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 /* 运行 / 发布 / 打开目录：默认无边无底的「幽灵按钮」，悬停才显形，一排五个不再像五颗糖 */
@@ -547,7 +547,7 @@ onMounted(async () => {
 }
 .empty {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  color: var(--t3); font-size: 12.5px; line-height: 1.7;
+  color: var(--t3); font-size: var(--fs-13); line-height: 1.7;
   text-align: center; padding: 20px;
 }
 /* ADB 引导弹窗：与其它弹窗同款遮罩 */

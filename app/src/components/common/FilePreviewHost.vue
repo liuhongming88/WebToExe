@@ -132,19 +132,19 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .fp-title { flex: 1; min-width: 0; }
 .fp-name { font-size: 13px; font-weight: 700; color: var(--text-main, #e6edf3); }
 .fp-path {
-  font-size: 10.5px; color: var(--text-muted, #7d8ea6);
+  font-size: var(--fs-12); color: var(--text-muted, var(--t2));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
 }
-.fp-size { font-size: 10.5px; color: var(--text-muted, #7d8ea6); flex-shrink: 0; }
+.fp-size { font-size: var(--fs-12); color: var(--text-muted, var(--t2)); flex-shrink: 0; }
 .fp-btn, .fp-close {
-  flex-shrink: 0; cursor: pointer; font-size: 11.5px;
+  flex-shrink: 0; cursor: pointer; font-size: var(--fs-12);
   padding: 5px 9px; border-radius: 7px;
   border: 1px solid var(--border-color, #2a3240);
   background: var(--bg-panel, #151a22); color: var(--text-main, #e6edf3);
 }
 .fp-btn:hover { border-color: var(--accent); color: var(--accent); }
 .fp-close { width: 28px; padding: 5px 0; text-align: center; }
-.fp-close:hover { border-color: #ff6b6b; color: #ff6b6b; }
+.fp-close:hover { border-color: var(--c-alert); color: var(--c-alert); }
 .fp-body {
   flex: 1; min-height: 0; overflow: auto;
   display: flex; align-items: flex-start; justify-content: center;
@@ -173,17 +173,17 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 .fp-md :deep(pre) {
   background: #161b22; border-radius: 8px; padding: 10px 12px; overflow-x: auto;
 }
-.fp-hint { color: var(--text-muted, #7d8ea6); font-size: 12.5px; line-height: 1.8; padding: 22px; }
-.fp-hint.err { color: #ff9c9c; }
+.fp-hint { color: var(--text-muted, var(--t2)); font-size: var(--fs-13); line-height: 1.8; padding: 22px; }
+.fp-hint.err { color: var(--c-alert); }
 .fp-open {
   display: block; margin-top: 10px; cursor: pointer;
   padding: 7px 14px; border-radius: 8px; border: 1px solid var(--accent);
-  background: var(--accent); color: #fff; font-size: 12.5px;
+  background: var(--accent); color: #fff; font-size: var(--fs-13);
 }
 .fp-open:hover { filter: brightness(1.08); }
 .fp-trunc {
   position: sticky; bottom: 0; margin-top: 10px;
   padding: 8px 10px; border-radius: 8px;
-  background: rgba(214, 162, 58, 0.12); color: #d6a23a; font-size: 11.5px;
+  background: rgba(214, 162, 58, 0.12); color: #d6a23a; font-size: var(--fs-12);
 }
 </style>

@@ -102,7 +102,7 @@ const handleCloseTask = (task: TaskContext) => {
 .status-dot.thinking { background: #f1c40f; }
 .status-dot.compiling { background: #3498db; }
 .status-dot.success { background: #2ecc71; }
-.status-dot.error { background: #e74c3c; }
+.status-dot.error { background: var(--c-alert); }
 .tab-close {
   background: transparent;
   border: none;
@@ -115,7 +115,7 @@ const handleCloseTask = (task: TaskContext) => {
   flex-shrink: 0;
 }
 .tab-close:hover {
-  background: #e74c3c;
+  background: var(--c-alert);
   color: #fff;
 }
 </style>

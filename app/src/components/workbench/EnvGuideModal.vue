@@ -137,18 +137,18 @@ async function saveAndRebuild() {
   width: 460px; max-width: calc(92vw / var(--ui-scale, 1)); background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
 }
-.em-title { font-size: 14.5px; font-weight: 600; color: var(--text-main); }
-.em-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.8; }
+.em-title { font-size: var(--fs-15); font-weight: 600; color: var(--text-main); }
+.em-desc { font-size: var(--fs-13); color: var(--text-muted); line-height: 1.8; }
 .em-actions { display: flex; }
 .em-field { display: flex; flex-direction: column; gap: 6px; }
 .em-label { font-size: 12px; color: var(--text-muted); }
 .em-input {
-  font-size: 12.5px; color: var(--text-main); background: var(--bg-base);
+  font-size: var(--fs-13); color: var(--text-main); background: var(--bg-base);
   border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;
   font-family: Consolas, monospace; outline: none;
 }
 .em-input:focus { border-color: var(--accent); }
-.em-err { font-size: 12px; color: #ff9c9c; }
+.em-err { font-size: 12px; color: var(--c-alert); }
 .em-tip { font-size: 12px; color: var(--success); }
 .em-footer { display: flex; justify-content: flex-end; gap: 10px; }
 .btn.primary { border-color: var(--accent); color: var(--accent); }

@@ -446,7 +446,7 @@ onUnmounted(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4b5563;
+  background: var(--t3);
 }
 .hud-state.on {
   color: var(--accent);
@@ -583,7 +583,7 @@ onUnmounted(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #4b5563;
+  background: var(--t3);
 }
 .org-lamp.running {
   background: var(--accent);
@@ -596,7 +596,7 @@ onUnmounted(() => {
 }
 .org-lamp.failed,
 .org-lamp.canceled {
-  background: #f87171;
+  background: var(--c-alert);
 }
 .org-lamp.blocked {
   background: #fb923c;
@@ -666,7 +666,7 @@ onUnmounted(() => {
 }
 .flow-title {
   font-size: 12px;
-  color: #d1d5db;
+  color: var(--t2);
   line-height: 1.5;
   word-break: break-all;
 }
@@ -680,7 +680,7 @@ onUnmounted(() => {
   flex: 1;
   height: 4px;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent), #8b5cf6);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
   transition: width 0.25s ease;
 }
@@ -726,7 +726,7 @@ onUnmounted(() => {
   border-radius: 50%;
 }
 .dot.green { background: #34d399; box-shadow: 0 0 8px #34d399; }
-.dot.red { background: #f87171; box-shadow: 0 0 8px #f87171; }
+.dot.red { background: var(--c-alert); box-shadow: 0 0 8px var(--c-alert); }
 .watch-tag {
   font-size: var(--fs-12);
   color: #8b93b0;
@@ -758,10 +758,10 @@ onUnmounted(() => {
   padding: 8px 10px;
   background: #151824;
 }
-.suggest.p0 { border-left-color: #f87171; }
+.suggest.p0 { border-left-color: var(--c-alert); }
 .suggest.p1 { border-left-color: #fbbf24; }
 .suggest.p2 { border-left-color: #60a5fa; }
-.suggest.p3 { border-left-color: #94a3b8; }
+.suggest.p3 { border-left-color: var(--t2); }
 .suggest-row {
   display: flex;
   align-items: center;
@@ -793,10 +793,10 @@ onUnmounted(() => {
   padding: 1px 5px;
   color: #0b0d12;
 }
-.prio.p0 { background: #f87171; }
+.prio.p0 { background: var(--c-alert); }
 .prio.p1 { background: #fbbf24; }
 .prio.p2 { background: #60a5fa; }
-.prio.p3 { background: #cbd5e1; }
+.prio.p3 { background: var(--t2); }
 .spacer { flex: 1; }
 .usage {
   display: flex;
@@ -861,7 +861,7 @@ onUnmounted(() => {
   font-size: var(--fs-13);
   font-weight: 800;
   letter-spacing: 0.3px;
-  color: #f3f4f6;
+  color: var(--t1);
 }
 .fold-badge {
   font-size: var(--fs-12);
@@ -959,10 +959,10 @@ details.hud-panel[open] > summary {
   border-radius: 10px;
   padding: 8px 10px;
 }
-.ticket.p0 { border-left-color: #f87171; }
+.ticket.p0 { border-left-color: var(--c-alert); }
 .ticket.p1 { border-left-color: #fbbf24; }
 .ticket.p2 { border-left-color: #60a5fa; }
-.ticket.p3 { border-left-color: #94a3b8; }
+.ticket.p3 { border-left-color: var(--t2); }
 /* 已结卡片压缩：历史单只留关键信息，不再把台账撑成一眼看不到头 */
 .ticket.compact { padding: 6px 8px; }
 .ticket.compact .ticket-title { font-size: 12px; }

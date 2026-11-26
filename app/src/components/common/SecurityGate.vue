@@ -170,18 +170,18 @@ async function resolve(approve: boolean) {
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
-.sg-desc-label { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.4px; }
+.sg-desc-label { font-size: var(--fs-12); font-weight: 700; color: var(--accent); letter-spacing: 0.4px; }
 .sg-desc-text { font-size: 13px; line-height: 1.6; color: var(--text-main); word-break: break-word; }
 
 .sg-tip {
   margin-top: 10px; padding: 0 2px;
-  font-size: 11px; line-height: 1.7; color: var(--text-muted); opacity: 0.9;
+  font-size: var(--fs-12); line-height: 1.7; color: var(--text-muted); opacity: 0.9;
 }
 
 .sg-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .sg-btn {
   padding: 7px 18px; border-radius: 8px;
-  font-size: 12.5px; font-weight: 600; cursor: pointer;
+  font-size: var(--fs-13); font-weight: 600; cursor: pointer;
   border: 1px solid var(--border-color); background: transparent; color: var(--text-main);
   transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 }

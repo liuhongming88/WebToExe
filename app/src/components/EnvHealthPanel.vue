@@ -163,14 +163,14 @@ const stageText: Record<string, string> = {
 .env-panel { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 10px; padding: 16px; }
 .env-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
 .env-sub { font-size: 12px; color: #8fa0c0; margin-bottom: 14px; line-height: 1.6; }
-.env-sub code { background: var(--bg-base); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+.env-sub code { background: var(--bg-base); padding: 1px 5px; border-radius: 4px; font-size: var(--fs-12); }
 .env-list { display: flex; flex-direction: column; gap: 10px; }
 .env-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-base); border: 1px solid var(--border-color); }
 .env-icon { font-size: 16px; line-height: 22px; }
 .env-info { flex: 1; min-width: 0; }
 .env-name { font-size: 13px; font-weight: 600; color: var(--text-main); }
-.env-hint { font-size: 11px; color: #8fa0c0; margin-top: 3px; word-break: break-all; }
-.env-state { font-size: 10px; padding: 2px 8px; border-radius: 20px; text-transform: uppercase; flex-shrink: 0; margin-top: 3px; }
+.env-hint { font-size: var(--fs-12); color: #8fa0c0; margin-top: 3px; word-break: break-all; }
+.env-state { font-size: var(--fs-12); padding: 2px 8px; border-radius: 20px; text-transform: uppercase; flex-shrink: 0; margin-top: 3px; }
 .env-state.ready { background: #14301f; color: #67d19a; }
 .env-state.missing { background: #332a12; color: #e8b34b; }
 .env-state.error { background: #331515; color: #f06a6a; }

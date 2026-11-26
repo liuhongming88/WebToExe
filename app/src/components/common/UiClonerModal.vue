@@ -251,11 +251,11 @@ const swatches = computed(() => {
   font-size: 13px;
 }
 .cloner-pick:hover {
-  border-color: #3b82f6;
+  border-color: var(--accent);
   color: #7fb4ff;
 }
 .cloner-path {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #8b93a7;
   margin: 6px 0 0;
   word-break: break-all;
@@ -272,7 +272,7 @@ const swatches = computed(() => {
   box-sizing: border-box;
 }
 .cloner-url:focus {
-  border-color: #3b82f6;
+  border-color: var(--accent);
 }
 .cloner-hint {
   font-size: 12px;
@@ -285,7 +285,7 @@ const swatches = computed(() => {
   padding: 11px;
   border-radius: 10px;
   border: none;
-  background: #3b82f6;
+  background: var(--accent);
   color: #fff;
   font-size: 14px;
   font-weight: 600;
@@ -333,7 +333,7 @@ const swatches = computed(() => {
   margin: 0 0 4px;
 }
 .cloner-source {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #8b93a7;
   margin: 0 0 10px;
 }
@@ -350,7 +350,7 @@ const swatches = computed(() => {
   box-sizing: border-box;
 }
 .cloner-desc:focus {
-  border-color: #3b82f6;
+  border-color: var(--accent);
 }
 .cloner-foot {
   display: flex;
@@ -369,7 +369,7 @@ const swatches = computed(() => {
   padding: 9px 18px;
   border-radius: 10px;
   border: none;
-  background: linear-gradient(135deg, #3b82f6, #7c3aed);
+  background: linear-gradient(135deg, var(--accent), #7c3aed);
   color: #fff;
   font-weight: 600;
   cursor: pointer;

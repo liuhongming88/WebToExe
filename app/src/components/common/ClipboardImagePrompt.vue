@@ -73,7 +73,7 @@ async function copyOcr() {
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28);
 }
 .cip-head { display: flex; align-items: center; justify-content: space-between; }
-.cip-title { font-size: 12.5px; font-weight: 700; }
+.cip-title { font-size: var(--fs-13); font-weight: 700; }
 .cip-x {
   width: 22px; height: 22px; border: 0; border-radius: 6px;
   background: transparent; color: var(--text-muted); font-size: 17px; line-height: 1; cursor: pointer;
@@ -82,25 +82,25 @@ async function copyOcr() {
 .cip-body { display: flex; gap: 10px; margin-top: 8px; }
 .cip-thumb { width: 132px; height: 84px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-elevated); }
 .cip-info { min-width: 0; flex: 1; }
-.cip-status { font-size: 10.5px; }
+.cip-status { font-size: var(--fs-12); }
 .cip-ocr.pending { color: #d97706; }
 .cip-ocr.ok { color: #16a34a; }
 .cip-ocr.bad { color: #d97706; }
 .cip-ocr-text {
-  margin-top: 5px; font-size: 11.5px; line-height: 1.55;
+  margin-top: 5px; font-size: var(--fs-12); line-height: 1.55;
   max-height: 64px; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
 .cip-ocr-text.muted { color: var(--text-muted); }
 .cip-analysis {
   margin-top: 8px; padding: 7px 8px; border-radius: 8px;
   background: var(--bg-elevated); border: 1px solid var(--border-color);
-  font-size: 11.5px; line-height: 1.55; max-height: 150px; overflow: auto; white-space: pre-wrap;
+  font-size: var(--fs-12); line-height: 1.55; max-height: 150px; overflow: auto; white-space: pre-wrap;
 }
 .cip-actions { display: flex; gap: 7px; margin-top: 10px; }
 .cip-btn {
   height: 28px; padding: 0 10px; border-radius: 7px; cursor: pointer;
   border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
 }
 .cip-btn:hover { border-color: var(--accent); }
 .cip-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }

@@ -310,7 +310,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 .scav-item-path {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--text-sub);
   word-break: break-all;
 }

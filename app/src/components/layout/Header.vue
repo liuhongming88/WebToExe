@@ -114,7 +114,7 @@ function resetWorkspace() {
   border-bottom: 1px solid var(--border-color);
 }
 .brand { display: flex; align-items: baseline; gap: 6px; flex-shrink: 0; }
-.brand-sub { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; color: var(--text-muted); white-space: nowrap; }
+.brand-sub { font-size: var(--fs-12); font-weight: 600; letter-spacing: 0.5px; color: var(--text-muted); white-space: nowrap; }
 .tag {
   font-size: 16px;
   font-weight: 800;
@@ -133,7 +133,7 @@ function resetWorkspace() {
 }
 /* 当前模式胶囊：儿童模式下可点击切回专业工作台 */
 .mode-chip {
-  flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
+  flex-shrink: 0; font-size: var(--fs-12); line-height: 1; padding: 5px 10px;
   border: 1px solid var(--border-color); border-radius: 999px;
   color: var(--text-muted); background: transparent;
   white-space: nowrap; user-select: none; cursor: pointer;
@@ -146,7 +146,7 @@ function resetWorkspace() {
 }
 /* 总控徽标：金色胶囊，busy 时呼吸脉冲 */
 .orch-pill {
-  flex-shrink: 0; font-size: 11px; line-height: 1; padding: 5px 10px;
+  flex-shrink: 0; font-size: var(--fs-12); line-height: 1; padding: 5px 10px;
   border: 1px solid rgba(214, 178, 86, 0.45); border-radius: 999px;
   color: #e8c979; background: rgba(214, 178, 86, 0.1);
   white-space: nowrap; user-select: none;

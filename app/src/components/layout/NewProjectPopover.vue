@@ -253,11 +253,11 @@ async function submit() {
 .np-close {
   margin-left: auto; width: 24px; height: 24px; flex-shrink: 0;
   border: 1px solid var(--border-color); border-radius: 6px;
-  background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px;
+  background: transparent; color: var(--text-muted); cursor: pointer; font-size: var(--fs-12);
   transition: color 0.15s, border-color 0.15s;
 }
 .np-close:hover { color: var(--text-main); border-color: var(--accent); }
-.np-sub { margin: 0 0 2px; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+.np-sub { margin: 0 0 2px; font-size: var(--fs-12); line-height: 1.6; color: var(--text-muted); }
 /* 打开已有目录：与「创建项目」并列的第二条路，视觉上弱化为次要入口 */
 .np-open-existing {
   width: 100%; padding: 7px 10px; border-radius: 8px;
@@ -268,9 +268,9 @@ async function submit() {
 }
 .np-open-existing:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .np-open-existing:disabled { opacity: 0.55; cursor: default; }
-.np-open-tip { margin: -2px 0 2px; font-size: 11px; line-height: 1.55; color: var(--text-muted); }
+.np-open-tip { margin: -2px 0 2px; font-size: var(--fs-12); line-height: 1.55; color: var(--text-muted); }
 .np-field { display: flex; flex-direction: column; gap: 5px; }
-.np-label { font-size: 11.5px; color: var(--text-muted); }
+.np-label { font-size: var(--fs-12); color: var(--text-muted); }
 .np-input {
   width: 100%; box-sizing: border-box;
   padding: 8px 10px; border-radius: 8px;
@@ -284,7 +284,7 @@ async function submit() {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .np-input-invalid {
-  border-color: #f87171;
+  border-color: var(--c-alert);
   box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.15);
   animation: np-shake 0.28s ease;
 }
@@ -310,12 +310,12 @@ async function submit() {
 }
 .np-tpl-icon { font-size: 15px; flex-shrink: 0; }
 .np-tpl-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.np-tpl-main b { font-size: 12.5px; font-weight: 600; }
-.np-tpl-main span { font-size: 10.5px; color: var(--text-muted); }
+.np-tpl-main b { font-size: var(--fs-13); font-weight: 600; }
+.np-tpl-main span { font-size: var(--fs-12); color: var(--text-muted); }
 .np-tpl-check { margin-left: auto; font-size: 12px; color: var(--accent); }
-.np-err { font-size: 11.5px; color: #f87171; line-height: 1.5; }
+.np-err { font-size: var(--fs-12); color: var(--c-alert); line-height: 1.5; }
 .np-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
-.np-foot-tip { font-size: 10.5px; line-height: 1.4; color: var(--text-muted); opacity: 0.85; }
+.np-foot-tip { font-size: var(--fs-12); line-height: 1.4; color: var(--text-muted); opacity: 0.85; }
 .np-foot-btns { display: flex; justify-content: flex-end; gap: 8px; }
 .np-cancel {
   flex-shrink: 0; padding: 6px 12px; font-size: 12px; cursor: pointer;

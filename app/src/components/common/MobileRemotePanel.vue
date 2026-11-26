@@ -469,7 +469,7 @@ onBeforeUnmount(() => {
   border: 1px dashed #23d5d5; border-radius: 10px;
   background: rgba(10, 15, 30, 0.7); color: #fff;
 }
-.mm-code.expired { border-color: #ff6b6b; color: #ff9a9a; text-decoration: line-through; }
+.mm-code.expired { border-color: var(--c-alert); color: #ff9a9a; text-decoration: line-through; }
 .mm-expired { color: #ff9a9a; font-weight: 600; }
 .mm-actions { display: flex; gap: 8px; }
 .mm-actions-apk { margin-top: 8px; }
@@ -481,7 +481,7 @@ onBeforeUnmount(() => {
 .mm-btn.primary:disabled { opacity: 0.4; cursor: not-allowed; }
 /* 一键直连 APK：紫蓝渐变，和刷新按钮区分 */
 .mm-btn.apk {
-  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   color: #fff;
 }
 .mm-btn.apk:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -529,7 +529,7 @@ onBeforeUnmount(() => {
 }
 .mm-remote-actions { display: flex; gap: 8px; }
 .mm-btn.tunnel {
-  background: linear-gradient(90deg, #0ea5e9, #6366f1);
+  background: linear-gradient(90deg, #0ea5e9, var(--accent));
   color: #fff;
 }
 .mm-btn.tunnel:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -538,7 +538,7 @@ onBeforeUnmount(() => {
   background: transparent; cursor: pointer; font-weight: 600;
   color: #a5b4fc; border: 1px solid rgba(139, 92, 246, 0.5);
 }
-.mm-btn.ghost-sm.danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); }
+.mm-btn.ghost-sm.danger { color: var(--c-alert); border-color: rgba(248, 113, 113, 0.45); }
 .mm-btn.ghost-sm:disabled { opacity: 0.45; cursor: not-allowed; }
 .mm-remote-err {
   margin: 8px 0 0; font-size: var(--fs-12); line-height: 1.55; color: #ff9a9a;

@@ -104,7 +104,7 @@ const busy = computed(() => agent.auto || build.busy);
 .ld-dot.busy { background: var(--c-glow); box-shadow: var(--glow-md); animation: ld-blink 1.4s ease-in-out infinite; }
 @keyframes ld-blink { 50% { opacity: 0.35; } }
 .ld-status { flex: 1; min-width: 0; font-size: 12px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ld-count { font-family: var(--font-mono); font-size: 11px; color: var(--t2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.ld-count { font-family: var(--font-mono); font-size: var(--fs-12); color: var(--t2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 /* 方向箭头：折叠时 ∧（朝上提示可展开），展开时 ∨；跟随强调色 */
 .ld-chevron { display: flex; color: var(--t2); transition: transform 0.25s ease, color var(--dur) ease; transform: rotate(0deg); }
 .ld-bar:hover .ld-chevron { color: var(--accent); }

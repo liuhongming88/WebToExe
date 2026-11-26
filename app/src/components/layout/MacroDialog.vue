@@ -154,16 +154,16 @@ function close() {
   display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin-bottom: 4px;
   border-radius: 6px; background: var(--bg-panel);
 }
-.item-label { font-size: 12.5px; font-weight: 650; color: var(--text-main); flex-shrink: 0; }
+.item-label { font-size: var(--fs-13); font-weight: 650; color: var(--text-main); flex-shrink: 0; }
 .item-prompt {
-  flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted);
+  flex: 1; min-width: 0; font-size: var(--fs-12); color: var(--text-muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .del {
   width: 22px; height: 22px; flex-shrink: 0; border: none; border-radius: 5px;
-  background: transparent; color: var(--text-muted); cursor: pointer; font-size: 11px;
+  background: transparent; color: var(--text-muted); cursor: pointer; font-size: var(--fs-12);
 }
 .del:hover { background: #e5534b; color: #fff; }
 
-.foot { margin: 14px 0 0; font-size: 11px; color: var(--text-muted); line-height: 1.6; }
+.foot { margin: 14px 0 0; font-size: var(--fs-12); color: var(--text-muted); line-height: 1.6; }
 </style>

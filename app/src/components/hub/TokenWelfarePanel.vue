@@ -602,7 +602,7 @@ function demoLightAll() {
   flex-direction: column;
   gap: 14px;
   padding: 4px 2px 18px;
-  color: #e5e7eb;
+  color: var(--t1);
 }
 
 /* ===================== 顶部横幅 ===================== */
@@ -656,7 +656,7 @@ function demoLightAll() {
   -webkit-text-fill-color: #c7cede;
   color: #c7cede;
 }
-.tw-streak-cap { font-size: var(--fs-12); color: #8b96ab; margin-top: 4px; letter-spacing: 1px; }
+.tw-streak-cap { font-size: var(--fs-12); color: var(--t2); margin-top: 4px; letter-spacing: 1px; }
 .tw-hero-mid { flex: 1; min-width: 0; }
 .tw-status { font-size: 14px; line-height: 1.5; color: #d7deec; }
 .tw-status b { color: #fff; }
@@ -678,7 +678,7 @@ function demoLightAll() {
 .tw-hero.lv2 .tw-bar i { background: linear-gradient(90deg, #ffb648, #ff7a45); }
 .tw-hero.lv3 .tw-bar i { background: linear-gradient(90deg, #be78ff, #ff6bd6); }
 .tw-sub { font-size: 12px; color: #9aa6bb; }
-.tw-sub b { color: #e5e7eb; }
+.tw-sub b { color: var(--t1); }
 .tw-level-badge {
   flex-shrink: 0;
   width: 66px;
@@ -767,7 +767,7 @@ function demoLightAll() {
   border-radius: 10px;
   border: 1px dashed rgba(150, 170, 200, 0.35);
   background: rgba(255, 255, 255, 0.03);
-  color: #8b96ab;
+  color: var(--t2);
   font-size: 12px;
 }
 /* 账本内单条信息纵向铺满：原 auto-fit 分栏会把单卡片压成 210px 一列、右侧大片留白 */
@@ -804,7 +804,7 @@ function demoLightAll() {
   font-size: 12px;
   color: #9aa6bb;
 }
-.tw-wl-nums b { color: #e5e7eb; font-variant-numeric: tabular-nums; }
+.tw-wl-nums b { color: var(--t1); font-variant-numeric: tabular-nums; }
 .tw-wl-bar {
   margin-top: 7px;
   height: 7px;
@@ -819,7 +819,7 @@ function demoLightAll() {
   background: linear-gradient(90deg, #38d9a9, #5aa0ff);
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.tw-wl-card.is-exhausted .tw-wl-bar i { background: linear-gradient(90deg, #6b7280, #8a93a5); }
+.tw-wl-card.is-exhausted .tw-wl-bar i { background: linear-gradient(90deg, var(--t3), #8a93a5); }
 .tw-wl-foot { margin-top: 7px; font-size: var(--fs-12); color: #7d89a0; }
 .tw-node-list { display: flex; flex-direction: column; gap: 10px; margin-top: 9px; }
 .tw-node { padding: 8px 9px; border-radius: 9px; background: rgba(0, 0, 0, 0.18); }
@@ -930,7 +930,7 @@ function demoLightAll() {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.02);
 }
-.tw-demo-label { color: #8b96ab; }
+.tw-demo-label { color: var(--t2); }
 .tw-demo-btn {
   min-width: 26px;
   padding: 2px 7px;
@@ -1000,7 +1000,7 @@ function demoLightAll() {
   border: 1px solid rgba(150, 170, 200, 0.3);
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.25);
-  color: #e5e7eb;
+  color: var(--t1);
   font-size: 12px;
   outline: none;
 }
@@ -1177,7 +1177,7 @@ function demoLightAll() {
   color: #c3ccdb;
   word-break: break-all;
 }
-.tw-front-quota { margin-top: 4px; font-size: var(--fs-12); color: #8b96ab; }
+.tw-front-quota { margin-top: 4px; font-size: var(--fs-12); color: var(--t2); }
 .tw-claim-btn {
   margin-top: 14px;
   padding: 6px 16px;
@@ -1362,7 +1362,7 @@ function demoLightAll() {
   background: linear-gradient(160deg, #1c2330 0%, #151a24 100%);
   border: 1px solid rgba(120, 140, 180, 0.35);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-  color: #e5e7eb;
+  color: var(--t1);
 }
 .tw-detail.lv1 { border-color: rgba(90, 160, 255, 0.6); }
 .tw-detail.lv2 { border-color: rgba(240, 190, 90, 0.65); }
@@ -1400,14 +1400,14 @@ function demoLightAll() {
 }
 .tw-import-title { font-size: var(--fs-13); font-weight: 600; color: #7dd3fc; }
 .tw-import-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tw-import-row label { width: 52px; font-size: 12px; color: #94a3b8; flex: none; }
+.tw-import-row label { width: 52px; font-size: 12px; color: var(--t2); flex: none; }
 .tw-import-row input {
   flex: 1; min-width: 140px; padding: 7px 10px; border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(0, 0, 0, 0.25); color: #e5e7eb; font-size: var(--fs-13);
+  background: rgba(0, 0, 0, 0.25); color: var(--t1); font-size: var(--fs-13);
 }
 .tw-import-row input:focus { outline: none; border-color: #38bdf8; }
-.tw-import-meta { font-size: var(--fs-12); color: #64748b; word-break: break-all; }
+.tw-import-meta { font-size: var(--fs-12); color: var(--t3); word-break: break-all; }
 .tw-link { background: none; border: none; color: #7dd3fc; cursor: pointer; font-size: 12px; padding: 0; }
 .tw-meta-item { font-size: 12px; color: #9aa6bb; }
 .tw-tag {
@@ -1477,7 +1477,7 @@ function demoLightAll() {
   font-size: var(--fs-13);
   font-weight: 600;
   background: transparent;
-  color: #8b96ab;
+  color: var(--t2);
   border: 1px dashed rgba(150, 170, 200, 0.3);
 }
 .tw-btn-primary:hover,

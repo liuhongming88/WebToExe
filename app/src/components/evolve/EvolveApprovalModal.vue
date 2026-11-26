@@ -71,7 +71,7 @@ async function onReject() {
   color: var(--text-main);
 }
 .evolve-badge {
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: #fff;
   background: var(--accent);
@@ -90,7 +90,7 @@ async function onReject() {
   color: var(--text-main);
 }
 .evolve-note {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   color: var(--text-muted);
   background: var(--bg-elevated);

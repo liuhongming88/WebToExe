@@ -115,8 +115,8 @@ watch(
 /* 主脑 action 携带 pluginId 时的调度徽章：独立着色，一眼看出「换了哪个脑子」 */
 .plugin-badge {
   display: inline-block; margin-left: 8px; padding: 0 7px;
-  font-size: 11px; font-weight: 600; line-height: 18px; border-radius: 10px;
-  color: #7cc7ff; background: rgba(86, 182, 194, 0.14); border: 1px solid rgba(86, 182, 194, 0.35);
+  font-size: var(--fs-12); font-weight: 600; line-height: 18px; border-radius: 10px;
+  color: var(--accent); background: rgba(86, 182, 194, 0.14); border: 1px solid rgba(86, 182, 194, 0.35);
 }
 /* 不同类型的日志颜色 */
 .log-line.info .msg { color: #9cdcfe; }

@@ -274,9 +274,9 @@ function onExportDrafts(): void {
 .req-title { flex-shrink: 0; font-size: 13px; font-weight: 600; }
 .req-goal-mini {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 12.5px; color: var(--t2);
+  font-size: var(--fs-13); color: var(--t2);
 }
-.req-caret { flex-shrink: 0; font-size: 11px; color: var(--t3); }
+.req-caret { flex-shrink: 0; font-size: var(--fs-12); color: var(--t3); }
 .req-close {
   position: absolute; top: 5px; right: 5px; width: 24px; height: 24px;
   padding: 0; line-height: 1; border: none; border-radius: var(--r-sm);
@@ -310,11 +310,11 @@ function onExportDrafts(): void {
   outline: none;
 }
 .lang-select option { color: #1a1a1a; background: #fff; }
-.caret { font-size: 9px; color: var(--t3); pointer-events: none; }
+.caret { font-size: var(--fs-12); color: var(--t3); pointer-events: none; }
 /* 三层叠加意图来源标签：只用形态区分——实心=大脑推断，描边=上下文/记忆，中性=本地（不再各占一个色相） */
 .src-badge {
   flex-shrink: 0; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px;
-  font-size: 11.5px; font-weight: 600; line-height: 1.5;
+  font-size: var(--fs-12); font-weight: 600; line-height: 1.5;
 }
 .src-badge.ctx {
   color: var(--c-glow);
@@ -331,13 +331,13 @@ function onExportDrafts(): void {
 .req-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .req-check {
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-  font-size: 12.5px; line-height: 1.5;
+  font-size: var(--fs-13); line-height: 1.5;
 }
 .dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; transform: translateY(-1px); }
 .dot.available { background: var(--success); }
 .dot.degradable { background: var(--c-gold); }
 .dot.blocked { background: var(--c-alert); }
-.ck-state { flex-shrink: 0; font-weight: 600; font-size: 11.5px; }
+.ck-state { flex-shrink: 0; font-weight: 600; font-size: var(--fs-12); }
 .ck-state.available { color: var(--success); }
 .ck-state.degradable { color: var(--c-gold); }
 .ck-state.blocked { color: var(--c-alert); }
@@ -353,14 +353,14 @@ function onExportDrafts(): void {
 /* P0-9 决策可观测：一行展示来源 / 置信 / 耗时 / 缓存 / 命中样本，细节看 title */
 .req-trace {
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-  font-size: 11.5px; line-height: 1.5; color: var(--t2);
+  font-size: var(--fs-12); line-height: 1.5; color: var(--t2);
   padding-top: 4px; border-top: 1px solid var(--line);
 }
 .req-trace .trk { flex-shrink: 0; font-weight: 600; color: var(--t1); }
 .req-trace .trv { flex: 1; min-width: 0; word-break: break-word; }
 .tr-fix {
   flex-shrink: 0; padding: 1px 8px; border-radius: 999px; cursor: pointer;
-  font-size: 11px; font-weight: 600;
+  font-size: var(--fs-12); font-weight: 600;
   color: var(--c-gold); background: color-mix(in srgb, var(--c-gold) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--c-gold) 40%, transparent);
 }

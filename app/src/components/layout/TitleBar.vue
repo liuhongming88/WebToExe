@@ -296,14 +296,14 @@ async function exitKid() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #0b0d12;
   background: linear-gradient(135deg, var(--accent, #23d5d5), #4f8ef7);
   box-shadow: 0 0 8px rgba(35, 213, 213, 0.35);
 }
 .tb-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   letter-spacing: 0.2px;
   color: var(--text-main);
@@ -312,7 +312,7 @@ async function exitKid() {
   margin-left: 6px;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 500;
   letter-spacing: 0.2px;
   color: var(--text-muted);
@@ -327,7 +327,7 @@ async function exitKid() {
   max-width: 190px;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   font-weight: 500;
   color: var(--text-main);
   background: var(--bg-elevated);

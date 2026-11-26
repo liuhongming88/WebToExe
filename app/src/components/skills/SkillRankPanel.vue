@@ -467,7 +467,7 @@ onMounted(async () => {
   color: var(--text-main);
 }
 .rank-badge {
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 650;
   padding: 2px 8px;
   border-radius: 999px;
@@ -479,7 +479,7 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .rank-meta-text {
@@ -495,7 +495,7 @@ onMounted(async () => {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--text-main);
   background: var(--bg-elevated);
@@ -518,7 +518,7 @@ onMounted(async () => {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 650;
   color: #ffb340;
   background: rgba(255, 179, 64, 0.1);
@@ -537,7 +537,7 @@ onMounted(async () => {
 }
 .rank-err {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: var(--error);
   display: flex;
   align-items: center;
@@ -547,7 +547,7 @@ onMounted(async () => {
 /* 静默提示：用内置数据时置顶一行极小黄字（不打扰、不吓人） */
 .rank-notice {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: #d9a441;
   opacity: 0.9;
@@ -558,7 +558,7 @@ onMounted(async () => {
 .rank-trans-failed {
   display: flex; align-items: center; gap: 6px;
   margin: 0; padding: 5px 9px; border-radius: 8px;
-  font-size: 11px; line-height: 1.5; user-select: none;
+  font-size: var(--fs-12); line-height: 1.5; user-select: none;
 }
 .rank-trans-progress {
   color: #9ec5ff;
@@ -572,7 +572,7 @@ onMounted(async () => {
 }
 .rank-retry {
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--accent);
   border: 1px solid var(--accent);
   border-radius: 4px;
@@ -657,7 +657,7 @@ onMounted(async () => {
   border-radius: 0 0 8px 8px;
 }
 .podium-rank {
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 800;
   letter-spacing: 0.4px;
   color: var(--text-muted);
@@ -667,7 +667,7 @@ onMounted(async () => {
   line-height: 1;
 }
 .podium-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   color: var(--text-main);
   overflow: hidden;
@@ -676,7 +676,7 @@ onMounted(async () => {
   max-width: 100%;
 }
 .podium-author {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
   max-width: 100%;
   overflow: hidden;
@@ -684,12 +684,12 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .podium-stars {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #e8b34b;
 }
 .podium-desc {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.45;
   color: var(--text-muted);
   display: -webkit-box;
@@ -754,7 +754,7 @@ onMounted(async () => {
   min-width: 0;
 }
 .rank-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 650;
   color: var(--text-main);
   overflow: hidden;
@@ -763,7 +763,7 @@ onMounted(async () => {
 }
 .rank-src {
   flex-shrink: 0;
-  font-size: 9px;
+  font-size: var(--fs-12);
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
@@ -785,7 +785,7 @@ onMounted(async () => {
 .rank-stars {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #e8b34b;
 }
 .rank-row-sub {
@@ -795,11 +795,11 @@ onMounted(async () => {
   min-width: 0;
 }
 .rank-author {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .rank-repo {
-  font-size: 10px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
   opacity: 0.8;
   font-family: Consolas, monospace;
@@ -809,7 +809,7 @@ onMounted(async () => {
 }
 .rank-desc {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.4;
   color: var(--text-muted);
   overflow: hidden;
@@ -856,7 +856,7 @@ onMounted(async () => {
 /* ===== 底部说明 / 空态 ===== */
 .rank-foot {
   margin: 4px 0 0;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   color: var(--text-muted);
 }
@@ -874,15 +874,15 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #374151;
   background: #242424;
-  color: #cbd5e1;
+  color: var(--t2);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s;
 }
 .rank-page-btn:hover:not(:disabled) {
-  border-color: #8b5cf6;
-  color: #f3f4f6;
+  border-color: var(--accent);
+  color: var(--t1);
   background: rgba(139, 92, 246, 0.14);
 }
 .rank-page-btn:disabled {
@@ -913,7 +913,7 @@ onMounted(async () => {
 }
 .rank-empty-err {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: var(--error);
   max-width: 420px;
 }

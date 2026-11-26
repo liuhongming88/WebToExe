@@ -207,10 +207,10 @@ function timeText(ts: number) {
 .rt-avatar {
   width: 30px; height: 30px; flex: 0 0 auto; border-radius: 9px;
   display: grid; place-items: center; font-size: 12px; font-weight: 700;
-  color: #fff; background: linear-gradient(135deg, #6d7cff, #8b5cf6);
+  color: #fff; background: linear-gradient(135deg, #6d7cff, var(--accent));
 }
 .rt-row.src-main .rt-avatar { background: linear-gradient(135deg, #0ea5e9, #2563eb); }
-.rt-row.src-verdict .rt-avatar { background: linear-gradient(135deg, #f59e0b, #ef4444); }
+.rt-row.src-verdict .rt-avatar { background: linear-gradient(135deg, #f59e0b, var(--c-alert)); }
 .rt-bubble {
   flex: 1; min-width: 0; padding: 9px 11px; border-radius: 10px;
   background: var(--bg-panel); border: 1px solid var(--border-color);

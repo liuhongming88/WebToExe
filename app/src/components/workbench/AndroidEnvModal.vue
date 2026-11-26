@@ -73,12 +73,12 @@ function close() {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
 h3 { margin: 0 0 10px; font-size: 16px; }
-.desc { color: var(--text-muted); font-size: 12.5px; line-height: 1.7; word-break: break-all; }
+.desc { color: var(--text-muted); font-size: var(--fs-13); line-height: 1.7; word-break: break-all; }
 .sec { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--text-main); }
-ol { margin: 0; padding-left: 20px; color: var(--text-muted); font-size: 12.5px; line-height: 1.9; }
+ol { margin: 0; padding-left: 20px; color: var(--text-muted); font-size: var(--fs-13); line-height: 1.9; }
 code {
   background: var(--bg-elevated); border: 1px solid var(--border-color);
-  border-radius: 4px; padding: 1px 6px; font-size: 11.5px;
+  border-radius: 4px; padding: 1px 6px; font-size: var(--fs-12);
 }
 .note { margin: 12px 0 0; font-size: 12px; color: var(--text-muted); line-height: 1.7; }
 .foot { display: flex; justify-content: flex-end; margin-top: 18px; }

@@ -140,7 +140,7 @@ watch(
   background: rgba(28, 22, 12, 0.94); color: var(--text-main);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.cg-title { font-size: 12.5px; font-weight: 600; color: #fbbf24; }
+.cg-title { font-size: var(--fs-13); font-weight: 600; color: #fbbf24; }
 .cg-body { font-size: 12px; color: var(--text-muted); }
 .cg-btn {
   padding: 5px 12px; border-radius: 6px; font-size: 12px; cursor: pointer;

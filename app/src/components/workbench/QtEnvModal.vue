@@ -104,18 +104,18 @@ async function saveAndRebuild() {
   width: 460px; max-width: calc(92vw / var(--ui-scale, 1)); background: var(--bg-panel); border: 1px solid var(--border-color);
   border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
 }
-.qm-title { font-size: 14.5px; font-weight: 600; color: var(--text-main); }
-.qm-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.8; }
+.qm-title { font-size: var(--fs-15); font-weight: 600; color: var(--text-main); }
+.qm-desc { font-size: var(--fs-13); color: var(--text-muted); line-height: 1.8; }
 .qm-actions { display: flex; }
 .qm-field { display: flex; flex-direction: column; gap: 6px; }
 .qm-label { font-size: 12px; color: var(--text-muted); }
 .qm-input {
-  font-size: 12.5px; color: var(--text-main); background: var(--bg-base);
+  font-size: var(--fs-13); color: var(--text-main); background: var(--bg-base);
   border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px;
   font-family: Consolas, monospace; outline: none;
 }
 .qm-input:focus { border-color: var(--accent); }
-.qm-err { font-size: 12px; color: #ff9c9c; }
+.qm-err { font-size: 12px; color: var(--c-alert); }
 .qm-footer { display: flex; justify-content: flex-end; gap: 10px; }
 .btn.primary { border-color: var(--accent); color: var(--accent); }
 .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, transparent); }
