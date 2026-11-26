@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useDevmodeStore } from "../src/stores/devmode";
 import { useProviderHealthStore, type ProviderRow } from "../src/stores/providerHealth";
+import { useUsageStore } from "../src/stores/usage";
 
 function row(id: string, success_rate: number, latency_ms: number, score: number | null): ProviderRow {
   return {
@@ -74,5 +75,40 @@ describe("开发者岗位分派消费健康度", () => {
     expect(Object.values(dev.dispatchModels)).not.toContain("bad-model");
     expect(Object.values(dev.dispatchModels)).not.toContain("capped-model");
     expect(dev.dispatchModels.coder).toBe("ok-model");
+  });
+
+  // 真机事故回归：硅基流动 Key 欠费（上游 402），但健康分虚高到 1000，
+  // 岗位分派把它派给 coder → 主通道直接 502、流水线停摆。
+  // 未授权付费渠道时，私有节点必须与网关 auto 同口径：不进候选。
+  it("未授权付费渠道时私有节点不参与分派，只用内置免费池", async () => {
+    const health = useProviderHealthStore();
+    const paid = row("deepseek-ai/DeepSeek-V3", 1, 0, 1000);
+    paid.private = true;
+    paid.channel_id = "siliconflow";
+    health.rows = [paid, row("Qwen3.5-397B-A17B", 0.95, 800, 9.2)];
+    const usage = useUsageStore();
+    usage.allowPaidChannels = false;
+
+    const dev = useDevmodeStore();
+    await dev.refreshTeamDispatch();
+
+    expect(Object.values(dev.dispatchModels)).not.toContain("deepseek-ai/DeepSeek-V3");
+    expect(dev.dispatchModels.coder).toBe("Qwen3.5-397B-A17B");
+    expect(dev.dispatchNote).toContain("仅免费池");
+  });
+
+  it("授权付费渠道后私有节点重新进入候选", async () => {
+    const health = useProviderHealthStore();
+    const paid = row("deepseek-ai/DeepSeek-V3", 1, 0, 1000);
+    paid.private = true;
+    paid.channel_id = "siliconflow";
+    health.rows = [paid, row("Qwen3.5-397B-A17B", 0.95, 800, 9.2)];
+    const usage = useUsageStore();
+    usage.allowPaidChannels = true;
+
+    const dev = useDevmodeStore();
+    await dev.refreshTeamDispatch();
+
+    expect(dev.dispatchModels.coder).toBe("deepseek-ai/DeepSeek-V3");
   });
 });
