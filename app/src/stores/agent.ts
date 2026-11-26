@@ -60,6 +60,14 @@ import {
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
 import { loadSkillMount, loadUiMount, loadMaterialMount, loadLogoMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import {
+  buildReproCard,
+  buildReproCardMd,
+  classifyFailureSignal,
+  isReproReady,
+  missingReproFields,
+  reproHash,
+} from "./reproGatePure";
 import { recordIntentFeedback } from "../utils/intentFeedback";
 import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
@@ -830,6 +838,10 @@ export const useAgentStore = defineStore("agent", {
     lastPatchFeedback: "",
     /** 模块二 · 连续补丁未落地次数：≥3 才降级为整份重写，之前坚持让 AI 修锚点重出补丁 */
     patchFailures: 0,
+    /** 复现闸门（批次 1）：已拦过的失败 hash 集合，同 hash 再次出现直接复用已落盘的复现卡，不重复停下 */
+    reproGatedHashes: [] as string[],
+    /** 复现闸门总开关（批次 1 回滚用）：false 时完全跳过复现卡拦截，回到旧行为 */
+    reproGateEnabled: true,
     /**
      * 截断自动补要（真机 11-19 04:58 现场）：网页输出到一半停下，落盘安检直接拒收，
      * 平台只丢一句「请重试」就停——用户得自己再发一次，这就是装傻。
@@ -5744,6 +5756,47 @@ export const useAgentStore = defineStore("agent", {
       const fingerprint = diags.length ? failureFingerprint(diags) : "";
       if (diags.length) {
         log.push("AGENT", `🧭 结构化诊断：${summarizeDiagnostics(diags)}`, "warn");
+      }
+      // 复现闸门（批次 1 · P0）：runtime/behavior/unknown 失败且复现信息不全时，先落卡停下，
+      // 不进猜测分支。编译错误（diags 非空或 classify=compile）自带错误码+行号，就是完整复现，
+      // 必须放行；网络/超时等瞬态失败不是代码问题，复现卡无意义，也放行。
+      if (this.reproGateEnabled && diags.length === 0) {
+        const rsignal = classifyFailureSignal(detail);
+        if (rsignal !== "compile" && !isTransientFailure(detail)) {
+          const card = buildReproCard(rsignal, {
+            detail,
+            language: useSkillsStore().language,
+          });
+          if (!isReproReady(card)) {
+            const hash = reproHash(detail);
+            // 同 hash 已拦过：直接复用已落盘的复现卡，不再重复停下（避免死循环）
+            if (!this.reproGatedHashes.includes(hash)) {
+              this.reproGatedHashes = [...this.reproGatedHashes.slice(-19), hash];
+              const root = useProjectStore().root;
+              if (root) {
+                try {
+                  await api.writeTextFile(
+                    root,
+                    `.wte/repro/${hash}.md`,
+                    buildReproCardMd(card, rsignal, detail),
+                    false,
+                    [],
+                  );
+                } catch {
+                  // 落盘失败不阻断拦截：复现卡是辅助，拦截本身只靠内存判断
+                }
+              }
+              const missing = missingReproFields(card);
+              log.push(
+                "AGENT",
+                `🔍 复现闸门：${rsignal} 类失败但复现信息不全（缺：${missing.join("、")}），先停下等你补全，不进猜测修复`,
+                "warn",
+              );
+              useToastStore().push(`失败信息不足，请补充复现信息：${missing.join("、")}`, 8000);
+              return;
+            }
+          }
+        }
       }
       // 守护 Agent：同一报错连续出现 N 次直接熔断（阈值来自 agent_registry.json）
       useGuardianStore().noteError(sig);
