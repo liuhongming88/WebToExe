@@ -501,7 +501,7 @@ onUnmounted(() => {
           <template v-if="i > 0"> · </template>{{ p.name }}
         </template>
       </span>
-      <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()">✕</button>
+      <button class="wake-clear" title="清除唤醒指示" @click.stop="agent.clearWokenPlugins()"><LineIcon name="close" :size="12" /></button>
     </div>
     <!-- 语音 / 截屏：只在「没有 composer」的网页对话态出现。
          开发者终端自带 🎤📷（就在输入框里），坞里再放一份就是同一行两个话筒两个相机，
@@ -513,17 +513,11 @@ onUnmounted(() => {
       :title="listening ? '停止录音并发送' : '语音输入：说话后点一下停止，文字自动塞进网页'"
       @click="toggleVoice"
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="9" y="3" width="6" height="11" rx="3" />
-        <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-      </svg>
+      <LineIcon name="mic" />
     </button>
     <!-- 截屏 -->
     <button class="dk-btn" :disabled="capturing || webchat.shotBusy" title="截屏并上传到网页" @click="captureAndUpload">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
-        <circle cx="12" cy="13" r="3.5" />
-      </svg>
+      <LineIcon name="camera" />
     </button>
     </template>
     <span class="dk-sep"></span>
@@ -535,10 +529,7 @@ onUnmounted(() => {
       :title="agent.auto ? '自动编译已开启（点击暂停接管）' : '开启自动编译：抓到代码自动编译运行'"
       @click="toggleAuto"
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="5" y="8" width="14" height="11" rx="2" />
-        <path d="M12 8V4M9 4h6M9 13h.01M15 13h.01M9 16h6" />
-      </svg>
+      <LineIcon name="chip" />
       <span class="dk-dot" :class="{ on: agent.auto }"></span>
     </button>
     <!-- 🛑 终止任务（常显，红色）：物理停掉抓取与编译，避免"逻辑中止、物理还在跑" -->
@@ -548,7 +539,7 @@ onUnmounted(() => {
       title="🛑 终止任务：立刻结束抓取/编译/重试队列，并强杀底层 g++ / node 子进程"
       @click="stopRun"
     >
-      <LineIcon name="stop" :size="16" :stroke="2.4" />
+      <LineIcon name="stop" :size="20" :stroke="2.4" />
     </button>
     <span class="dk-sep"></span>
     <!-- 技能选择：决定代码风格与落盘语言（仅编程模式）——常驻，不再被窄宽收进「更多」 -->
@@ -559,10 +550,7 @@ onUnmounted(() => {
         :title="`技能：${skills.currentTitle}（点击切换）`"
         @click.stop="skillOpen = !skillOpen"
       >
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 3.5l1.7 4.1L18 9.3l-4.3 1.7L12 15l-1.7-4L6 9.3l4.3-1.7z" />
-          <path d="M18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />
-        </svg>
+        <LineIcon name="sparkle" />
       </button>
       <!-- 技能选择改成「居中弹层」：原来贴在坞按钮旁向下弹，宽度被中栏裁掉、
            只剩半截文字。现在盖一层蒙版、卡片在屏幕正中，列表内部滚动。 -->
@@ -572,7 +560,7 @@ onUnmounted(() => {
             <div class="sc-head">
               <div class="sc-title">技能 / 目标语言</div>
               <span class="sp-hint">左键选 · 右键说明</span>
-              <button class="sc-close" title="关闭（Esc）" @click="skillOpen = false">✕</button>
+              <button class="sc-close" title="关闭（Esc）" @click="skillOpen = false"><LineIcon name="close" /></button>
             </div>
             <div class="dk-skill-search">
               <input
@@ -582,7 +570,7 @@ onUnmounted(() => {
                 spellcheck="false"
                 @keydown.esc.prevent="skillKeyword = ''"
               />
-              <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''">✕</button>
+              <button v-if="skillKeyword" class="dk-skill-clear" title="清空搜索" @click="skillKeyword = ''"><LineIcon name="close" :size="12" /></button>
             </div>
             <div class="sp-list">
               <button
@@ -663,15 +651,13 @@ onUnmounted(() => {
     <!-- 更多 -->
     <div class="dk-wrap">
       <button class="dk-btn" :class="{ open: moreOpen }" title="更多：切换模型 / 技能 / 主题 / 选图 / 刷新网页" @click="moreOpen = !moreOpen">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
-        </svg>
+        <LineIcon name="more" />
       </button>
       <div v-if="moreOpen" class="dk-pop wide right">
         <!-- 去重原则：气泡 / 对话框里已经常驻的按钮（模式 / 技能 / 插件 / 福利 / 提示词 / 站点 /
              终止 / 额度）这里一律不再重复，只留真正独有的动作。 -->
         <div class="dk-pop-head">快捷指令</div>
-        <button class="dk-pop-item" @click="openMacros"><LineIcon name="command" :size="14" />自定义指令</button>
+        <button class="dk-pop-item" @click="openMacros"><LineIcon name="command" :size="16" />自定义指令</button>
         <button
           v-for="m in macros.items"
           :key="m.id"
@@ -679,11 +665,11 @@ onUnmounted(() => {
           :title="m.prompt"
           @click="runMacro(m)"
         >
-          <LineIcon name="zap" :size="14" /><span>{{ m.label }}</span>
+          <LineIcon name="zap" :size="16" /><span>{{ m.label }}</span>
         </button>
         <div class="dk-pop-sep"></div>
         <div class="dk-pop-head">任务与接口</div>
-        <button class="dk-pop-item" @click="toggleTaskPick"><LineIcon name="split" :size="14" />分任务（选择任务）</button>
+        <button class="dk-pop-item" @click="toggleTaskPick"><LineIcon name="split" :size="16" />分任务（选择任务）</button>
         <template v-if="taskPickOpen">
           <button
             v-for="t in taskStore.taskList"
@@ -695,9 +681,9 @@ onUnmounted(() => {
             <span class="dot" :class="t.status"></span>{{ t.name }}
           </button>
           <div v-if="!taskStore.taskList.length" class="dk-pop-empty">还没有任务，新建一个吧</div>
-          <button class="dk-pop-item sub" @click="newTaskFromDock"><LineIcon name="plus" :size="14" />新建任务</button>
+          <button class="dk-pop-item sub" @click="newTaskFromDock"><LineIcon name="plus" :size="16" />新建任务</button>
         </template>
-        <button class="dk-pop-item" @click="toggleInject"><LineIcon name="plug" :size="14" />接口注入（工具接口）</button>
+        <button class="dk-pop-item" @click="toggleInject"><LineIcon name="plug" :size="16" />接口注入（工具接口）</button>
         <template v-if="injectOpen">
           <div v-if="!enabledPlugins.length" class="dk-pop-empty">
             没有已启用的插件，请先到「扩展中心」安装或启用
@@ -714,11 +700,11 @@ onUnmounted(() => {
           </button>
         </template>
         <div class="dk-pop-sep"></div>
-        <button class="dk-pop-item" @click="pickAndUpload"><LineIcon name="image" :size="14" />图生代码</button>
-        <button class="dk-pop-item" @click="openCraft"><LineIcon name="crop" :size="14" />像素裁图</button>
-        <button v-if="desktop" class="dk-pop-item" @click="reload"><LineIcon name="refresh" :size="14" />刷新网页</button>
+        <button class="dk-pop-item" @click="pickAndUpload"><LineIcon name="image" :size="16" />图生代码</button>
+        <button class="dk-pop-item" @click="openCraft"><LineIcon name="crop" :size="16" />像素裁图</button>
+        <button v-if="desktop" class="dk-pop-item" @click="reload"><LineIcon name="refresh" :size="16" />刷新网页</button>
         <div class="dk-pop-sep"></div>
-        <button class="dk-pop-item" @click="openGuide"><LineIcon name="graduation" :size="14" />软件功能引导</button>
+        <button class="dk-pop-item" @click="openGuide"><LineIcon name="graduation" :size="16" />软件功能引导</button>
       </div>
     </div>
 
@@ -747,7 +733,7 @@ onUnmounted(() => {
       <div class="skill-card" @click.stop>
         <div class="sc-head">
           <div class="sc-title">{{ infoSkill.title }}</div>
-          <button class="sc-close" title="关闭（Esc）" @click="infoOpen = false">✕</button>
+          <button class="sc-close" title="关闭（Esc）" @click="infoOpen = false"><LineIcon name="close" /></button>
         </div>
         <div class="sc-meta">
           <span class="sc-badge">{{ infoSkill.language === "html" ? "H5 / Web" : infoSkill.language === "python" ? "Python" : "C++" }}</span>
@@ -960,6 +946,7 @@ onUnmounted(() => {
 .sc-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; }
 .sc-title { flex: 1; font-size: 14px; font-weight: 600; color: var(--t1); }
 .sc-close {
+  display: flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; flex-shrink: 0; font-size: 12px;
   border: 1px solid var(--line); border-radius: var(--r-sm);
   background: transparent; color: var(--t3); cursor: pointer;

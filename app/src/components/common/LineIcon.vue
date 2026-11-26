@@ -7,18 +7,19 @@
  * 也因此不上任何字体图标（字体文件更重）。
  *
  * 用法：<LineIcon name="gift" />  /  <LineIcon name="zap" :size="14" />
- * 线宽统一 1.8，颜色跟随 currentColor（父元素的 color）。
+ * 线宽统一 1.9（与控制坞原有内联图标一致，混排时粗细才齐），颜色跟随 currentColor。
  */
 import { computed } from "vue";
 
 /** 24×24 视口内的线条路径（描边风格，与系统级图标同一套观感） */
 const ICONS: Record<string, string> = {
   // —— 动作 ——
-  stop: '<rect x="6" y="6" width="12" height="12" rx="2" />',
+  stop: '<rect x="5.5" y="5.5" width="13" height="13" rx="2.5" />',
+  chip: '<rect x="5" y="8" width="14" height="11" rx="2" /><path d="M12 8V4M9 4h6M9 13h.01M15 13h.01M9 16h6" />',
   plus: '<path d="M12 5v14M5 12h14" />',
   close: '<path d="M6 6l12 12M18 6 6 18" />',
   check: '<path d="m5 12 5 5 9-10" />',
-  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+  more: '<circle cx="5" cy="12" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.9" fill="currentColor" stroke="none"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6" />',
   search: '<circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />',
   zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z" />',
@@ -69,7 +70,7 @@ const ICONS: Record<string, string> = {
 
 const props = withDefaults(defineProps<{ name: string; size?: number; stroke?: number }>(), {
   size: 18,
-  stroke: 1.8,
+  stroke: 1.9,
 });
 const body = computed(() => ICONS[props.name] ?? ICONS.dot);
 </script>
