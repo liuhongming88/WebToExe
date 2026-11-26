@@ -7353,6 +7353,7 @@ mod tests {
             role: String::new(),
             workflow: String::new(),
             success_metrics: String::new(),
+            invocation: "both".to_string(),
         }
     }
 

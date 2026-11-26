@@ -88,6 +88,48 @@ describe("skillAgent.pickSkill · 外部技能 description 加分", () => {
   });
 });
 
+describe("skillAgent · 批次4 触发权限位 invocation", () => {
+  it("manual 技能不参与自动匹配，除非显式点名", () => {
+    const available = ["cpp_console", "ext__tdd"];
+    const descriptions = {
+      ext__tdd: "Test-driven development. Use when the user mentions red-green-refactor.",
+    };
+    // 不传 invocations：旧行为兼容（manual 未声明仍可路由）
+    const legacy = pickSkill("用 red-green-refactor 做测试", available, descriptions);
+    expect(legacy?.name).toBe("ext__tdd");
+
+    // 声明 ext__tdd 为 manual：自动匹配被过滤，回落 cpp_console
+    const gated = pickSkill("用 red-green-refactor 做测试", available, descriptions, undefined, {
+      ext__tdd: "manual",
+    });
+    expect(gated?.name).toBe("cpp_console");
+
+    // 用户显式点名 ext__tdd：manual 放行
+    const explicit = pickSkill("用 red-green-refactor 做测试", available, descriptions, undefined, {
+      ext__tdd: "manual",
+    }, "ext__tdd");
+    expect(explicit?.name).toBe("ext__tdd");
+  });
+
+  it("selectSkillWithModel 的 manual 候选不进模型目录", async () => {
+    const candidates: SkillCandidate[] = [
+      { name: "cpp_console", invocation: "both" },
+      { name: "ext__tdd", invocation: "manual" },
+    ];
+    const chat = async (_m: SkillChatMessage[], _t: number) =>
+      JSON.stringify({ skill: "ext__tdd", confidence: 0.9, reason: "测试" });
+    const decision = await selectSkillWithModel(
+      "做测试驱动开发",
+      candidates,
+      { name: "cpp_console", reason: "兜底", score: 35 },
+      chat,
+    );
+    // manual 被过滤，模型即便选 ext__tdd 也因不在目录而拒绝，回落规则
+    expect(decision.source).toBe("rule");
+    expect(decision.pick?.name).toBe("cpp_console");
+  });
+});
+
 describe("思想①· retrieval-before-generation：复用已审核产物优先", () => {
   it("isReviewedArtifact 只认成功闭环沉淀的「自动·」组合技能", () => {
     expect(isReviewedArtifact("自动·数据大屏看板")).toBe(true);

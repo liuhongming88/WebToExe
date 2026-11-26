@@ -36,6 +36,8 @@ export interface SkillCandidate {
   title?: string;
   description?: string;
   language?: string;
+  /** 批次 4 · 触发权限位：manual = 仅人工点名/总控编排，模型不得自行触发 */
+  invocation?: "manual" | "auto" | "both";
 }
 
 export interface SkillChatMessage {
@@ -123,9 +125,18 @@ export function pickSkill(
   descriptions?: Record<string, string>,
   /** 已审核产物验证次数（name -> wins），缺省按 1 次；一般无需传 */
   reviewedWins?: Record<string, number>,
+  /** 批次 4 · name -> invocation（manual/auto/both），缺省 both；manual 技能仅显式点名才可路由 */
+  invocations?: Record<string, string>,
+  /** 用户显式点名的技能名（manual 技能仅在此时放行自动匹配） */
+  explicit?: string,
 ): SkillPick | null {
   const text = requirement.trim();
-  const has = (name: string) => available.includes(name);
+  // 批次 4：先按 invocation 过滤 manual（模型不得自行触发），再计分。
+  const allowed = available.filter((name) => {
+    const inv = invocations?.[name] ?? "both";
+    return inv !== "manual" || name === explicit;
+  });
+  const has = (name: string) => allowed.includes(name);
   let best: SkillPick | null = null;
   for (const rule of RULES) {
     if (!has(rule.name)) continue;
@@ -143,7 +154,7 @@ export function pickSkill(
   // 思想①：内置强特征未命中时，先检索「已审核产物池」——成功闭环自动组装的「自动·」组合技能。
   // 命中即复用（检索优先于生成），优先级高于外部技能的泛化触发句。
   // 仅在 best 为空（内置没命中）时有机会胜出，确保大屏/Qt/网页硬锁不被抢跑。
-  const reviewed = collectReviewedArtifacts(available, descriptions, reviewedWins);
+  const reviewed = collectReviewedArtifacts(allowed, descriptions, reviewedWins);
   if (reviewed.length && !best) {
     const reuse = reviewedReuseScore(text, reviewed);
     if (reuse) {
@@ -257,13 +268,18 @@ export async function selectSkillWithModel(
   candidates: SkillCandidate[],
   fallback: SkillPick | null,
   chat: SkillChat,
-  options: { fallbackConfidence?: number; minConfidence?: number } = {},
+  options: { fallbackConfidence?: number; minConfidence?: number; explicit?: string } = {},
 ): Promise<SkillRouteDecision> {
-  const catalog = candidateCatalog(requirement, candidates);
+  // 批次 4：manual 技能不得进入模型候选（除非用户显式点名），模型不得自行触发。
+  const routeCandidates = candidates.filter((candidate) => {
+    const inv = candidate.invocation ?? "both";
+    return inv !== "manual" || candidate.name === options.explicit;
+  });
+  const catalog = candidateCatalog(requirement, routeCandidates);
   const names = new Set(catalog.map((candidate) => candidate.name));
   // 候选裁剪后必须把规则候选补回，保证模型始终能看到可靠兜底项。
   if (fallback && !names.has(fallback.name)) {
-    const original = candidates.find((candidate) => candidate.name === fallback.name);
+    const original = routeCandidates.find((candidate) => candidate.name === fallback.name);
     catalog.push(original ?? { name: fallback.name });
     names.add(fallback.name);
   }

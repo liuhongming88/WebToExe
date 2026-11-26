@@ -2020,6 +2020,8 @@ export const useAgentStore = defineStore("agent", {
             title: s.title,
             description: s.description,
             language: s.language,
+            // 批次 4：manual 技能不进模型候选，除非用户显式点名
+            invocation: (s.invocation || "both") as "manual" | "auto" | "both",
           })),
           { name: target, reason: intent.reason, score: fallbackConfidence * 100 },
           async (messages, maxTokens) => {

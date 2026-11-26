@@ -752,6 +752,8 @@ export interface SkillMeta {
   workflow: string;
   /** 交付标准（修复闭环会带回给 AI；散装 md / 旧技能包为空串） */
   successMetrics: string;
+  /** 批次 4 · 触发权限位：manual / auto / both（缺省 both） */
+  invocation: string;
 }
 
 /** Gitee 技能仓库条目（技能发现弹窗使用） */

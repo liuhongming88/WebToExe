@@ -29,6 +29,9 @@ pub struct SkillMeta {
     pub workflow: String,
     /// 交付标准（如「代码必须一次性编译通过」；修复闭环会带回给 AI）
     pub success_metrics: String,
+    /// 技能触发权限位：manual = 仅人工点名/总控编排；auto = 模型可自行触发；both = 两者皆可。
+    /// 缺省 "both"（旧技能包不写此字段也能解析，向后兼容）。
+    pub invocation: String,
 }
 
 /// 技能包清单（zip 根部的 manifest.json）。
@@ -53,10 +56,17 @@ pub struct SkillManifest {
     /// 交付标准（可选）
     #[serde(default)]
     pub success_metrics: String,
+    /// 技能触发权限位（可选）：manual / auto / both，缺省 both（向后兼容）
+    #[serde(default = "default_invocation")]
+    pub invocation: String,
 }
 
 fn default_language() -> String {
     "cpp".to_string()
+}
+
+fn default_invocation() -> String {
+    "both".to_string()
 }
 
 /// 单技能 prompt.md 大小红线：1MB（超出大概率是打包错误的仓库内容）
@@ -100,6 +110,7 @@ fn synthesize_manifest(prefix: &str) -> SkillManifest {
         role: String::new(),
         workflow: String::new(),
         success_metrics: String::new(),
+        invocation: default_invocation(),
     }
 }
 
@@ -1571,6 +1582,7 @@ fn scan_external_skills_root(root: &std::path::Path, out: &mut Vec<SkillMeta>, s
             role: String::new(),
             workflow: String::new(),
             success_metrics: String::new(),
+            invocation: "both".to_string(),
         });
     }
 }
@@ -1740,6 +1752,7 @@ fn scan_local_skill_dir(dir: &std::path::Path) -> Option<SkillMeta> {
             role: m.role,
             workflow: m.workflow,
             success_metrics: m.success_metrics,
+            invocation: if m.invocation.is_empty() { "both".to_string() } else { m.invocation },
         });
     }
     let skill_md = dir.join("SKILL.md");
@@ -1766,6 +1779,7 @@ fn scan_local_skill_dir(dir: &std::path::Path) -> Option<SkillMeta> {
         role: String::new(),
         workflow: String::new(),
         success_metrics: String::new(),
+        invocation: "both".to_string(),
     })
 }
 
@@ -1820,6 +1834,7 @@ pub async fn get_skills() -> Result<Vec<SkillMeta>, crate::error::AppError> {
             role: String::new(),
             workflow: String::new(),
             success_metrics: String::new(),
+            invocation: "both".to_string(),
         });
     }
     // 合并外部只读技能（~/.agents/skills 等）：id 带 ext__ 前缀，与本地命名空间隔离；
@@ -2250,6 +2265,7 @@ pub async fn install_skill_package(zip_path: String) -> Result<SkillMeta, crate:
         role: manifest.role,
         workflow: manifest.workflow,
         success_metrics: manifest.success_metrics,
+        invocation: if manifest.invocation.is_empty() { "both".to_string() } else { manifest.invocation },
     })
 }
 
@@ -2350,6 +2366,7 @@ pub async fn save_prompt_skill(
             role: String::new(),
             workflow: String::new(),
             success_metrics: String::new(),
+            invocation: default_invocation(),
         };
         let body = serde_json::to_string_pretty(&manifest)
             .map_err(|e| AppError::internal().with_detail(e.to_string()))?;
@@ -3211,6 +3228,7 @@ pub async fn install_skill_from_gitee(
         role: manifest.role,
         workflow: manifest.workflow,
         success_metrics: manifest.success_metrics,
+        invocation: if manifest.invocation.is_empty() { "both".to_string() } else { manifest.invocation },
     })
 }
 
@@ -3226,6 +3244,22 @@ mod tests {
         assert_eq!(build_mcp_query("playwright"), "playwright mcp");
         // 用户已经写了 mcp，不重复拼
         assert_eq!(build_mcp_query("MCP browser"), "MCP browser");
+    }
+
+    /// 批次 4 · 兼容性：旧技能包 manifest 不写 invocation 字段，反序列化后缺省 "both"（向后兼容）。
+    #[test]
+    fn manifest_invocation_defaults_to_both() {
+        let m: SkillManifest = serde_json::from_str(
+            r#"{"id":"legacy","name":"旧技能","version":"1.0.0","description":"d","language":"cpp"}"#,
+        )
+        .expect("旧 manifest 必须可解析");
+        assert_eq!(m.invocation, "both");
+
+        let m2: SkillManifest = serde_json::from_str(
+            r#"{"id":"manual-skill","name":"手动","version":"1.0.0","description":"d","language":"cpp","invocation":"manual"}"#,
+        )
+        .expect("带 invocation 的 manifest 必须可解析");
+        assert_eq!(m2.invocation, "manual");
     }
 
     /// P0-A 外部技能兼容：SKILL.md 的 YAML frontmatter 只取 name/description，
@@ -3763,6 +3797,7 @@ mod tests {
             role: String::new(),
             workflow: String::new(),
             success_metrics: String::new(),
+            invocation: "both".to_string(),
         }
     }
 
