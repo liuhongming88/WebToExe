@@ -399,6 +399,65 @@ export async function loadUiMount(
   return { block: "", log: [`UI 技能包 ${UI_SKILL} 未安装，跳过自动挂载（不阻断任务）`] };
 }
 
+// ---------- 界面材质设计（html_material_design）：UI 任务自动挂载 ----------
+//
+// 来源：平台内置技能 html_material_design（八种浏览器可真实渲染的主材质 + CSS 参数）。
+// 目的：模型默认只会给「白底 + 圆角 + 浅灰边框」；在写界面前先把材质选对、参数写全，
+// 一条 prompt 就能把玻璃 / 液态玻璃 / 新拟态 / 黏土 / 镭射 / 颗粒 / 哑光 / 粗野区分开。
+// 这里用内置蒸馏（约 1.3k 字），完整知识仍在技能库文件里，用户可 @html_material_design 取全文。
+
+export const MATERIAL_SKILL = "html_material_design";
+
+const MATERIAL_INTENT_RE =
+  /(材质|玻璃拟态|液态玻璃|新拟态|黏土|镭射|颗粒噪点|哑光|粗野主义|glassmorphism|liquid\s*glass|neumorphism|claymorphism|iridescent|grain|brutalism|matte|质感|审美|配色|排版|ui\s*设计|界面美化)/i;
+
+/** 是否该自动挂材质技能（纯函数）：显式 @材质 命中，或本来就是 UI 产出任务。 */
+export function shouldMountMaterial(ctx: { language?: string; requirement?: string }): boolean {
+  const text = (ctx.requirement ?? "").trim();
+  const tags = parseLeadingTags(text).map((t) => t.toLowerCase());
+  if (tags.some((t) => t === "材质" || t === "material" || t === MATERIAL_SKILL)) return true;
+  if (text && MATERIAL_INTENT_RE.test(text)) return true;
+  return shouldMountUiSkill(ctx);
+}
+
+const MATERIAL_BUDGET = 1700;
+
+/** 内置蒸馏铁律：八种材质只留「适用场景 + 关键 CSS 参数」，不塞整篇长文。 */
+export function composeMaterialBlock(input?: { budget?: number }): { block: string; log: string[] } {
+  const head = "【界面材质设计 · 先定材质再写界面（强制）】";
+  const body = [
+    "决定界面贵的是材质，不是布局。动手前先选一种主材质，并写出可复现的 CSS 参数；只写“高级感/科技感”不算。",
+    "1. 玻璃拟态（弹窗/卡片/侧栏）：backdrop-filter: blur(16px) saturate(180%); background: rgba(255,255,255,.16); 1px 内侧白高光 + 柔和投影。背后必须有彩色斑块，否则退化成灰片。",
+    "2. 液态玻璃（主视觉大卡片/按钮，一处即可）：顶边镜面高光弧 + 1px 彩色色散边；backdrop blur 10px saturate(210%)，30px 圆角；inset 0 1px 1px rgba(255,255,255,.95) + 深柔影。",
+    "3. 新拟态（设置页/开关/控制器）：面板与背景同色、无边框；box-shadow: 14px 14px 28px #AEB7C8, -14px -14px 26px #FFF；按压改内阴影，26px 圆角。对比度天生低，别用于需要快速扫读的页面。",
+    "4. 黏土（消费级/教育/活动页）：38px 圆角 + 饱和填充；inset 0 8px 14px rgba(255,255,255,.45) + inset 0 -10px 18px rgba(190,72,42,.35) + 大号彩色投影。顶部内高光 + 底部内阴影是关键。",
+    "5. 镭射幻彩（一张主图或一个按钮）：conic-gradient pink→cyan→mint→amber + 斜向白色镜面高光（mix-blend-mode: screen）；近黑底、26px 圆角。没有斜向高光，彩虹只是彩虹。",
+    "6. 颗粒噪点（深色主题救渐变）：纯色上叠 fractal noise，opacity .3，看不见图案只换触感；深色底 #26262F + 1px #3B3B48。浅色底要减量。",
+    "7. 哑光扁平（工具型/文档/长时间注视的默认起点）：零阴影、零高光、零渐变；层级只靠色块明度 + 1px 细线 #D2CDC2，14px 圆角。",
+    "8. 粗野主义（创意工作室/作品集/活动页，产品界面慎用）：3px 实黑边框 + box-shadow: 10px 10px 0 #000（零模糊）+ 零圆角 + 黑白大字。影子一模糊就成普通投影。",
+    "铁律：① 一个界面只用一种主材质，变化靠层级不靠换材质；② 材质跟着背景走（玻璃要彩色内容、新拟态要同色底、颗粒要深色底）；③ 描述必须带参数（blur 像素/透明度/圆角/投影偏移），参数比形容词有用；④ 禁止玻璃+黏土+镭射同屏拼盘。",
+  ].join("\n");
+  const budget = input?.budget ?? MATERIAL_BUDGET;
+  let block = `${head}\n${body}`;
+  const log = [`材质设计：已自动挂载 ${MATERIAL_SKILL} 铁律（${block.length} 字）`];
+  if (block.length > budget) {
+    block = block.slice(0, budget) + "\n…（完整材质库见技能 html_material_design）";
+    log.push(`材质铁律超出预算 ${budget} 字，已截断保留前八种材质`);
+  }
+  return { block, log };
+}
+
+/** 读盘出口：UI 任务才挂；不依赖技能是否安装（内置蒸馏始终可用），非 UI 任务零注入。 */
+export async function loadMaterialMount(
+  raw: string,
+  opts?: { language?: string; budget?: number },
+): Promise<{ block: string; log: string[] }> {
+  if (!shouldMountMaterial({ language: opts?.language, requirement: raw })) {
+    return { block: "", log: [] };
+  }
+  return composeMaterialBlock({ budget: opts?.budget });
+}
+
 // ---------- 现代 Web 规范（MWG）：网页类任务默认自动挂载 ----------
 //
 // 目的：把 MWG（Modern Web Guidance）变成 @Coder 的强制前端心智——

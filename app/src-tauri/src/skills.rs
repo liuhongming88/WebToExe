@@ -128,7 +128,7 @@ fn normalize_language(raw: &str) -> String {
 }
 
 /// 内置技能名（不可卸载）
-const BUILTIN_SKILLS: [&str; 16] = [
+const BUILTIN_SKILLS: [&str; 17] = [
     "cpp_console",
     "cpp_console_utf8",
     "cpp_gui",
@@ -150,6 +150,8 @@ const BUILTIN_SKILLS: [&str; 16] = [
     "knowledge-work-md",
     // V8.5 内置工具技能：yt-dlp 音视频获取与解析（搜/下/字幕/transcript/元数据/评论）
     "yt_dlp_downloader",
+    // 界面材质设计：八种可渲染材质 + CSS 参数，UI 任务自动挂载
+    "html_material_design",
 ];
 
 const CPP_CONSOLE_MD: &str = r#"# 技能：C++ 纯控制台程序（cpp_console）
@@ -755,6 +757,65 @@ description: 纯 CSS + HTML 科技感动画演示——零 JS 库、零 CDN、�
 - 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的 ```html 代码块。
 - 中文 UTF-8，禁止乱码；禁止半角全角混排。
 - 代码长度 200~600 行；低于 120 行说明太简陋。
+"#;
+
+const HTML_MATERIAL_DESIGN_MD: &str = r#"---
+name: html_material_design
+display_name: 界面材质设计
+description: 八种浏览器可真实渲染的界面主材质（玻璃/液态玻璃/新拟态/黏土/镭射/颗粒/哑光/粗野）及其 CSS 参数，产出前先锁定一种材质
+---
+
+# 技能：界面材质设计（html_material_design）
+
+决定界面贵的不是布局，是材质。模型默认会走白底、圆角、浅灰边框、一点点阴影的“安全路线”，
+干净但没有材质。本技能只解决一件事：**在动手写界面之前，先锁定一种主材质，并带上可复现的 CSS 参数。**
+
+## 使用顺序
+1. 先判断任务形态：工具型/文档/长时间注视 → 默认「哑光扁平」；消费级/教育/活动 → 「黏土」；
+   主视觉大卡片/按钮 → 「液态玻璃」；弹窗/侧栏 → 「玻璃拟态」；潮牌/纪念版 → 「镭射幻彩」；
+   创意工作室/作品集 → 「粗野主义」；深色主题想救渐变 → 「颗粒噪点」。
+2. 只选一种主材质；需要变化时换层级（底色、描边、间距、字阶），不要换材质。
+3. 材质必须跟背景走：玻璃要有彩色内容托底，新拟态要同色底，颗粒要深色底。
+4. 写进代码的必须是参数（blur 像素 / 透明度 / 圆角 / 投影偏移），不要只写“玻璃一点”。
+
+## 八种材质与参数（浏览器可真实渲染）
+1. **玻璃拟态 Glassmorphism**（半透明面板压在有色彩的内容上）
+   `backdrop-filter: blur(16px) saturate(180%); background: rgba(255,255,255,.16);`
+   1px 内侧白色高光 + 柔和投影；背后必须有彩色斑块，否则玻璃退化成灰片。用于弹窗、卡片、侧栏。
+2. **液态玻璃 Liquid Glass**（玻璃升级版，有厚度）
+   顶边镜面高光弧 + 边缘 1px 彩色色散；`backdrop-filter: blur(10px) saturate(210%)`，30px 圆角；
+   `inset 0 1px 1px rgba(255,255,255,.95)` + 深柔影。只用于主视觉大卡片/按钮，一处就够。
+3. **新拟态 Neumorphism**（面板与背景同色，没有边框）
+   `box-shadow: 14px 14px 28px #AEB7C8, -14px -14px 26px #FFF;` 按压态改内阴影；
+   26px 圆角、无描边。对比度天生低，只用于设置页、开关、控制器。
+4. **黏土 Claymorphism**（像捏出来的橡皮泥）
+   38px 圆角 + 饱和填充；`inset 0 8px 14px rgba(255,255,255,.45)` +
+   `inset 0 -10px 18px rgba(190,72,42,.35)` + 大号彩色投影。
+   顶部内高光 + 底部内阴影是关键，只加外阴影就变成普通卡片。消费级/教育/活动页。
+5. **镭射幻彩 Iridescent**（金属反射）
+   `background: conic-gradient(...pink → cyan → mint → amber...)` + 斜向白色镜面高光
+   （`mix-blend-mode: screen`），近黑底、26px 圆角。没有斜向高光，彩虹只是彩虹。
+   只做一张主图或一个按钮，大面积会刺眼。
+6. **颗粒噪点 Grain**（数字感换胶片感）
+   纯色上叠 fractal noise，`opacity: .3`，看不见图案只摸得到触感；深色底 `#26262F` +
+   1px 边框 `#3B3B48`。最实用的地方是救渐变：渐变一旦有颗粒，塑料味就淡了。
+7. **哑光扁平 Matte**（做减法）
+   零阴影、零高光、零渐变；层级只靠色块明度与 1px 细线（`#D2CDC2`，14px 圆角）。
+   工具型产品、文档、需要长时间注视的界面都从这里起步；它也是让其他材质显得高级的底子。
+8. **粗野主义 Brutalism**（刻意粗糙）
+   3px 实黑边框 + `box-shadow: 10px 10px 0 #000`（零模糊）+ 零圆角 + 黑白大字。
+   影子一模糊就变成普通投影。适合创意工作室、作品集、活动页，产品界面慎用。
+
+## 禁止事项
+- 禁止在同一屏混用玻璃、黏土、镭射（最常见的翻车方式）。
+- 禁止只写“高级感/未来感/科技感”而不给材质名与参数。
+- 禁止在浅色底上铺玻璃、在异色底上做新拟态、在浅色底上全屏叠颗粒。
+- 禁止把材质当装饰贴纸：它必须服务于层级（谁能浮起来、谁能被按下、谁是主视觉）。
+
+## 全局规则（最高优先级）
+- 保持代码简洁，严禁输出大段解释；必须一次性输出完整可运行的代码块。
+- 只改被要求改的部分；未要求改动的结构、文案与行为原样保留。
+- 交付前自检：主材质是否唯一、参数是否写全、背景是否支撑该材质、四态（loading/empty/error/success）是否真实存在。
 "#;
 
 const GSAP_EXPLAINER_MD: &str = r#"---
@@ -1535,6 +1596,8 @@ pub fn ensure_default_skills() {
         ("css_animation.md", CSS_ANIMATION_MD),
         ("gsap_explainer.md", GSAP_EXPLAINER_MD),
         ("svg_anatomy.md", SVG_ANATOMY_MD),
+        // 界面材质设计：UI 任务自动挂载，也可在技能库手动选择 / @html_material_design
+        ("html_material_design.md", HTML_MATERIAL_DESIGN_MD),
         // V8.5 新领域分类（高星 GitHub 模板参考）
         ("rust_web3.md", RUST_WEB3_MD),
         ("go_backend.md", GO_BACKEND_MD),
@@ -3179,6 +3242,7 @@ mod tests {
             CSS_ANIMATION_MD,
             GSAP_EXPLAINER_MD,
             SVG_ANATOMY_MD,
+            HTML_MATERIAL_DESIGN_MD,
         ] {
             assert!(md.contains("## 全局规则（最高优先级）"));
         }
@@ -3199,6 +3263,10 @@ mod tests {
         assert_eq!(normalize_language("svg_anatomy"), "html");
         // 三个新技能必须带各自的关键约束
         assert!(CSS_ANIMATION_MD.contains("@keyframes"));
+        assert!(HTML_MATERIAL_DESIGN_MD.contains("backdrop-filter: blur(16px) saturate(180%)"));
+        assert!(HTML_MATERIAL_DESIGN_MD.contains("10px 10px 0 #000"));
+        assert!(HTML_MATERIAL_DESIGN_MD.contains("一个界面只用一种主材质") || HTML_MATERIAL_DESIGN_MD.contains("只选一种主材质"));
+        assert!(HTML_MATERIAL_DESIGN_MD.contains("conic-gradient"));
         assert!(CSS_ANIMATION_MD.contains("零网络") || CSS_ANIMATION_MD.contains("零 CDN"));
         assert!(GSAP_EXPLAINER_MD.contains("gsap.timeline()"));
         assert!(GSAP_EXPLAINER_MD.contains("cdn.jsdelivr.net"));

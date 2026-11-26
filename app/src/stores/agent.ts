@@ -59,7 +59,7 @@ import {
   shouldApplyDesignIntelligence,
 } from "../utils/designIntelligence";
 import { engineeringIntelligenceBlock } from "../utils/engineeringIntelligence";
-import { loadSkillMount, loadUiMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
+import { loadSkillMount, loadUiMount, loadMaterialMount, loadModernWebMount, loadTaggedSkillBlock, loadRoutedSkillBlock } from "../utils/skillMount";
 import { recordIntentFeedback } from "../utils/intentFeedback";
 import { matchSkillRoute } from "../utils/skillRoute";
 import { fitProtocolBudget, WEB_SINGLE_MSG_BUDGET } from "../utils/webProtocolBudget";
@@ -253,14 +253,24 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const withUi = uiMount.block
     ? withMount.replace("\n【用户需求】", `\n${uiMount.block}\n\n【用户需求】`)
     : withMount;
+  // 界面材质设计（html_material_design）：UI 任务先定一种主材质 + CSS 参数，
+  // 避免模型默认走「白底 + 圆角 + 浅灰边框」的通用模板。
+  const matMount = await loadMaterialMount(requirement, { language: useSkillsStore().language });
+  const withMat = matMount.block
+    ? withUi.replace("\n【用户需求】", `\n${matMount.block}\n\n【用户需求】`)
+    : withUi;
   // MWG：网页/大屏类任务把现代 Web 规范挂给编码角色（焦点管理、原生 dialog、reduced-motion、flex/grid、button 可点）。
   const mwgMount = await loadModernWebMount(requirement, { language: useSkillsStore().language });
   const withMwg = mwgMount.block
-    ? withUi.replace("\n【用户需求】", `\n${mwgMount.block}\n\n【用户需求】`)
-    : withUi;
+    ? withMat.replace("\n【用户需求】", `\n${mwgMount.block}\n\n【用户需求】`)
+    : withMat;
   if (mwgMount.log.length) {
     const ilog = useLogStore();
     for (const line of mwgMount.log) ilog.push("SKILL", line);
+  }
+  if (matMount.log.length) {
+    const ilog = useLogStore();
+    for (const line of matMount.log) ilog.push("SKILL", line);
   }
   if (uiMount.log.length) {
     const ilog = useLogStore();
