@@ -518,6 +518,48 @@ fn order_auto_candidates(
     });
 }
 
+/// 尝试窗口内同源配额：前 `window` 个候选里，任何 source 最多 `max_per_source` 个。
+///
+/// 为什么需要：`order_auto_candidates` 按健康度排序，而同一家（OVH 的 28 款）健康度
+/// 一起好、一起崩，会整段堆在窗口最前；一旦该家上游整体 429（实测本机 IP 被 OVH 全模型
+/// 限流），窗口内每次尝试都打同一家，1.4 秒"全灭"直接 502，kilo / pollinations 根本轮不到。
+/// `interleave_candidates` 的交错配额会被健康度重排冲掉，所以在排序之后再做一次硬配额。
+fn cap_same_source_in_window(cands: &mut [ModelEntry], window: usize, max_per_source: usize) {
+    if window == 0 || max_per_source == 0 {
+        return;
+    }
+    let n = window.min(cands.len());
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut scan = n; // 窗口外卖的备选起点，调换后前移避免重复比较
+    for i in 0..n {
+        let src = cands[i].source.clone();
+        let c = counts.entry(src.clone()).or_insert(0);
+        *c += 1;
+        if *c <= max_per_source {
+            continue;
+        }
+        // 往后找一个配额未满的不同来源来调换（窗口外的候选才会被换进来）
+        let mut found: Option<usize> = None;
+        while scan < cands.len() {
+            let cand_src = cands[scan].source.clone();
+            if cand_src != src && counts.get(&cand_src).copied().unwrap_or(0) < max_per_source {
+                found = Some(scan);
+                scan += 1;
+                break;
+            }
+            scan += 1;
+        }
+        if let Some(j) = found {
+            cands.swap(i, j);
+            let new_src = cands[i].source.clone();
+            *counts.entry(new_src).or_insert(0) += 1;
+            if let Some(v) = counts.get_mut(&src) {
+                *v = v.saturating_sub(1);
+            }
+        }
+    }
+}
+
 /// 调试「随机池」开关：免费候选随机打散（均匀使用 28 模型，避免健康度集中的少数被打 429），
 /// 已授权付费渠道仍按 priority 排后（付费额度不参与随机）。
 fn shuffle_free_keep_private_priority(candidates: &mut [ModelEntry]) {
@@ -638,6 +680,10 @@ pub async fn stream_auto_with_deadline(
     }
 
     let base_attempts = if fast { AUTO_ATTEMPTS.min(4) } else { AUTO_ATTEMPTS };
+    // 尝试窗口内同源配额：健康度排序会让同一家（如 OVH 的 28 款）霸占窗口，
+    // 该家整体 429 时窗口内每次都打同一家 → 秒级全灭 502（真机事故）。
+    // 这里保证窗口内同一 source 最多 2 个，其余名额让给别的免费源。
+    cap_same_source_in_window(&mut candidates, base_attempts, 2);
     let private_count = candidates.iter().filter(|m| m.channel_id.is_some()).count();
     let has_free = candidates.iter().any(|m| m.channel_id.is_none());
     // 私有节点再多也必须给内置免费池留至少一次兜底机会，避免私有全部 429/超时后无免费可试。
@@ -913,6 +959,40 @@ mod tests {
         let ids: Vec<&str> = candidates.iter().map(|m| m.id.as_str()).collect();
         // 默认免费优先，付费渠道即使健康度更高也只排在免费池之后。
         assert_eq!(ids, ["ovh-free", "private-first", "private-second"]);
+    }
+
+    /// 真机事故回归：本机 IP 被 OVH 全模型 429，健康度排序把 OVH 堆满尝试窗口，
+    /// 窗口内 6 次全打同一家 → 1.4 秒"全灭"502，kilo 轮不到（实测 kilo-auto/free 可用）。
+    #[test]
+    fn same_source_is_capped_inside_attempt_window() {
+        let mut candidates: Vec<ModelEntry> = Vec::new();
+        for i in 0..8 {
+            candidates.push(entry(&format!("ovh-{i}"), None, 1));
+        }
+        for (id, src) in [
+            ("kilo-auto-free", "kilo"),
+            ("kilo-nemotron", "kilo"),
+            ("polli-fast", "pollinations"),
+            ("polli-openai", "pollinations"),
+        ] {
+            let mut m = entry(id, None, 2);
+            m.source = src.into();
+            candidates.push(m);
+        }
+
+        // 排序前状态：健康度同涨同跌，OVH 整段堆在窗口最前
+        cap_same_source_in_window(&mut candidates, 6, 2);
+
+        let window: Vec<&str> = candidates.iter().take(6).map(|m| m.source.as_str()).collect();
+        let ovh_in_window = window.iter().filter(|s| **s == "ovh").count();
+        assert!(
+            ovh_in_window <= 2,
+            "窗口内同源必须受配额约束，实际 {window:?}"
+        );
+        assert!(
+            window.contains(&"kilo"),
+            "kilo 必须能在窗口内轮到一个名额，实际 {window:?}"
+        );
     }
 
     #[test]
