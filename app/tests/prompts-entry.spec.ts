@@ -17,24 +17,25 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("对话框左侧：＋ / 🛡 / 线路 / ⚔️ / 💡；📷🎤 在右侧（💡 已从悬浮岛移回 composer）", () => {
+  it("对话框左侧只留 ＋ 与 ⋯（权限/线路/辩论/提示词/截图都在 ⋯ 菜单）", () => {
     const src = read(DEV);
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
     expect(leftStart).toBeGreaterThan(-1);
     expect(rightStart).toBeGreaterThan(leftStart);
     const barLeft = src.slice(leftStart, rightStart);
-    // V8.5 极简：低频入口全部撤出输入框上方，只留 ＋ / 🛡 / 线路 / ⚔️ / 💡
     expect(barLeft).toContain('class="icon plus"');
-    expect(barLeft).toContain('class="icon shield"');
-    expect(barLeft).toContain('class="pill route-chip');
-    expect(barLeft).toContain("debate-chip");
-    expect(barLeft).toContain('class="icon prompt"');
+    expect(barLeft).toContain('class="icon tools"');
+    expect(barLeft).toContain("tools-pop");
+    expect(barLeft).toContain("setPermLevel(p.id)");
+    expect(barLeft).toContain("toggleRoute");
+    expect(barLeft).toContain("agent.toggleDebate()");
     expect(barLeft).toContain('emit(\'open-hub\', \'prompts\')');
     expect(barLeft).not.toContain('class="icon shot"');
     expect(barLeft).not.toContain('class="icon mic"');
     const barRight = src.slice(rightStart);
-    expect(barRight).toContain('class="icon shot"');
+    expect(barRight).toContain('class="icon clear"');
+    expect(barRight).toContain('class="icon settings"');
     expect(barRight).toContain('class="icon mic"');
     // 坞里不再重复一份 💡（去重原则：气泡与对话框不重复同一入口）
     expect(read(DOCK)).not.toContain('class="dk-btn prompt"');

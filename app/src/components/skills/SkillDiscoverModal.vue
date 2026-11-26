@@ -8,7 +8,7 @@
 //      前端提取关键词后自动搜索，无需手动敲精确仓库名；
 //   3. 双源（Gitee / GitHub）候选统一展示，安装后实时刷新技能列表（Gitee → skills/，
 //      GitHub → plugins/），已安装行自动标记。
-import { ref, watch, nextTick, onBeforeUnmount } from "vue";
+import { ref, watch, nextTick, onBeforeUnmount, onMounted } from "vue";
 
 /**
  * embedded=true：以「内嵌面板」形态渲染（供【扩展中心 → 发现新技能】Tab 使用），
@@ -37,10 +37,24 @@ const pluginStore = usePluginStore();
 const toast = useToastStore();
 const webchat = useWebchatStore();
 
-const DEFAULT_QUERY = "WebToExeLhm-Skill";
+const DEFAULT_QUERY = "";
 const PER_PAGE = 20;
 
+/** 精确搜索关键词：默认留空，用户输入后才搜索（不再用品牌词硬搜） */
 const query = ref(DEFAULT_QUERY);
+/** 是否已发起过搜索：区分「还没搜」与「搜过但无结果」 */
+const searched = ref(false);
+/** Gitee 搜索 Token 是否已配置：未配置时 Gitee 源会被后端跳过，必须显式提示 */
+const giteeReady = ref(true);
+
+/** 读取搜索源状态：Gitee 匿名搜索已 403，未配置 Token 时只能搜 GitHub / SkillsMP */
+async function loadSearchSources() {
+  try {
+    giteeReady.value = Boolean((await api.getSearchSources())?.giteeToken?.trim());
+  } catch {
+    giteeReady.value = false;
+  }
+}
 /** 用户自然语言意愿（AI 员工按意愿搜索） */
 const wish = ref("");
 const wishErr = ref("");
@@ -163,7 +177,7 @@ async function installRepo(r: SkillRepo, label = r.name) {
   installKey.value = repoKey(r);
   try {
     if (r.source === "github") {
-      await api.confirmScavengeSkill(r.htmlUrl, query.value.trim() || DEFAULT_QUERY);
+      await api.confirmScavengeSkill(r.htmlUrl, query.value.trim() || r.name || r.repo);
       await pluginStore.fetchPlugins();
       toast.push(`✅ GitHub 技能已安装：${label}`);
     } else {
@@ -223,11 +237,18 @@ let repoEmptyStreak = 0;
 /** 本页全重复但仍有下一页 → 在 loading 复位后继续翻，避免哨兵不再触发而卡住 */
 let repoContinue = false;
 
-/** 搜索：第 1 页重置列表 */
+/** 搜索：第 1 页重置列表（关键词为空不发起品牌词兜底搜索） */
 async function search() {
   if (searching.value) return;
+  const q = query.value.trim();
+  if (!q) {
+    error.value = "";
+    list.value = [];
+    hasMore.value = false;
+    searched.value = false;
+    return;
+  }
   const seq = ++repoSeq;
-  const q = query.value.trim() || DEFAULT_QUERY;
   searching.value = true;
   error.value = "";
   repoEmptyStreak = 0;
@@ -237,11 +258,13 @@ async function search() {
     list.value = r.items;
     page.value = 1;
     hasMore.value = r.hasMore;
+    searched.value = true;
   } catch (e) {
     if (seq !== repoSeq) return;
     error.value = errMsg(e);
     list.value = [];
     hasMore.value = false;
+    searched.value = true;
   } finally {
     if (seq === repoSeq) searching.value = false;
   }
@@ -250,8 +273,9 @@ async function search() {
 /** 懒加载下一页：滚动到底触发，追加去重 */
 async function loadMore() {
   if (loadingMore.value || !hasMore.value || searching.value) return;
+  const q = query.value.trim();
+  if (!q) return;
   const seq = ++repoSeq;
-  const q = query.value.trim() || DEFAULT_QUERY;
   loadingMore.value = true;
   try {
     const next = page.value + 1;
@@ -308,18 +332,24 @@ onBeforeUnmount(() => {
   io?.disconnect();
 });
 
+// 内嵌形态没有 open 事件：挂载即读一次搜索源状态，Gitee 降级不静默
+onMounted(() => {
+  void loadSearchSources();
+});
+
 function close() {
   discover.close();
 }
 
-// 打开时隐藏网页并自动搜索一次 + 预取插件库（已安装标记）；关闭时恢复网页
+// 打开时隐藏网页 + 预取插件库（已安装标记）与搜索源状态；关闭时恢复网页。
+// 不再自动用品牌词搜索：关键词留空，由用户输入意愿/关键词或点官方推荐卡片。
 watch(
   () => discover.open,
   (open) => {
     if (open) {
       void webchat.setOverlay(true);
       void pluginStore.fetchPlugins();
-      void search();
+      void loadSearchSources();
     } else {
       void webchat.setOverlay(false);
     }
@@ -561,6 +591,12 @@ function installDshPlugin(p: DshPluginLite) {
 
         <template v-if="source === 'repo'">
 
+        <!-- 搜索源状态：Gitee 未配置 Token 时后端会跳过该源，必须显式告知（不静默降级） -->
+        <p v-if="!giteeReady" class="src-hint">
+          ⚠ Gitee 未配置 Token，当前只搜 GitHub / SkillsMP（Gitee 源已跳过）。
+          可在「设置 → 技能搜索源」填入 Gitee Token 后重试。
+        </p>
+
         <!-- AI 员工按意愿搜索：输入自然语言，自动提取关键词 -->
         <div class="wish">
           <input
@@ -581,7 +617,7 @@ function installDshPlugin(p: DshPluginLite) {
           <input
             v-model="query"
             class="input"
-            placeholder="精确搜索仓库关键词，如 WebToExeLhm-Skill"
+            placeholder="精确搜索仓库关键词，如 game / chart / pdf / agent"
             spellcheck="false"
             @keyup.enter="search"
           />
@@ -659,7 +695,7 @@ function installDshPlugin(p: DshPluginLite) {
         </div>
         <div v-else class="state">
           <p class="muted">
-            {{ searching ? "正在搜索…" : "输入意愿或关键词后点击搜索" }}
+            {{ searching ? "正在搜索…" : searched ? "没有找到匹配的仓库" : "输入意愿或关键词后点击搜索" }}
           </p>
           <p v-if="!searching" class="muted small">
             直接搜索可能受 Gitee / GitHub 接口限流影响。可改用【AI 帮我找】描述意愿，
@@ -965,6 +1001,17 @@ function installDshPlugin(p: DshPluginLite) {
 .loadmore { padding: 8px 0 2px; text-align: center; font-size: 11px; color: var(--text-muted); }
 .loadmore.done { color: var(--text-muted); opacity: 0.75; }
 .err { margin: 14px 0 0; font-size: 12px; color: var(--error); }
+/* 搜索源状态提示：Gitee 未配置 Token 时的显式降级说明 */
+.src-hint {
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fbbf24;
+}
 .state { padding: 28px 0 12px; text-align: center; font-size: 12px; }
 .state .muted { margin: 0; color: var(--text-muted); }
 .state .small { margin-top: 6px; font-size: 11px; opacity: 0.8; }

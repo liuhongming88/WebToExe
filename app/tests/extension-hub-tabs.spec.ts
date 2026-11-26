@@ -42,7 +42,7 @@ describe("扩展中心顶部 Tab", () => {
   it("渲染全部页签，且标题保持精简（不超过 8 个字）", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
-    expect(labels.length).toBe(11); // 专家团队+办公室合并为「专家/团队办公室」
+    expect(labels.length).toBe(8); // 已安装/添加本地并入技能天梯热榜，圆桌日志并入专家办公室
     for (const label of labels) {
       expect(label.length).toBeGreaterThan(0);
       expect(label.length).toBeLessThanOrEqual(8);
@@ -50,17 +50,14 @@ describe("扩展中心顶部 Tab", () => {
     wrapper.unmount();
   });
 
-  it("同类项相邻：专家/团队办公室/圆桌 → MCP/连接器/发现/添加本地/已安装 → 算力/福利/手机 → 提示词最右", () => {
+  it("同类项相邻：专家/团队办公室（含圆桌） → MCP/连接器/技能天梯热榜 → 算力/福利/手机 → 提示词最右", () => {
     const wrapper = mountHub();
     const labels = wrapper.findAll(".ext-tab-label").map((n) => n.text());
     expect(labels).toEqual([
       "专家/团队办公室",
-      "圆桌日志",
       "MCP 推荐",
       "连接器",
-      "发现技能",
-      "添加本地",
-      "已安装",
+      "技能天梯热榜",
       "算力调度",
       "Token 福利",
       "手机遥控",
@@ -74,17 +71,17 @@ describe("扩展中心顶部 Tab", () => {
 
   it("点击页签切换激活态，返回按钮按历史栈回退", async () => {
     const wrapper = mountHub();
-    // 默认停在「已安装」（按 label 定位，Tab 顺序调整不影响本用例）
-    const installed = tabIndex(wrapper, "已安装");
-    expect(wrapper.findAll(".ext-tab")[installed].classes()).toContain("active");
+    // 默认停在「技能天梯热榜」（热榜默认展开）
+    const discover = tabIndex(wrapper, "技能天梯热榜");
+    expect(wrapper.findAll(".ext-tab")[discover].classes()).toContain("active");
 
-    const target = tabIndex(wrapper, "圆桌日志");
+    const target = tabIndex(wrapper, "提示词");
     await wrapper.findAll(".ext-tab")[target].trigger("click");
     expect(wrapper.findAll(".ext-tab")[target].classes()).toContain("active");
-    expect(wrapper.findAll(".ext-tab")[installed].classes()).not.toContain("active");
+    expect(wrapper.findAll(".ext-tab")[discover].classes()).not.toContain("active");
 
     await wrapper.find(".ext-back").trigger("click");
-    expect(wrapper.findAll(".ext-tab")[installed].classes()).toContain("active");
+    expect(wrapper.findAll(".ext-tab")[discover].classes()).toContain("active");
 
     wrapper.unmount();
   });
@@ -101,7 +98,7 @@ describe("扩展中心顶部 Tab", () => {
     const nav = wrapper.find(".ext-tabs");
     expect(nav.exists()).toBe(true);
     // 切换后能把激活页签滚入可视区（scrollIntoView 被调用）
-    expect(wrapper.findAll(".ext-tab").length).toBe(11); // 与 tabs 数组一致
+    expect(wrapper.findAll(".ext-tab").length).toBe(8); // 与 tabs 数组一致
     wrapper.unmount();
   });
 });

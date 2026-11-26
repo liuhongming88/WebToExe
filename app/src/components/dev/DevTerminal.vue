@@ -336,7 +336,8 @@ function toggleReason(id: number) {
  * 插件 / 技能 / 儿童模式 / Token 福利一律收进下方气泡坞，不再重复堆在输入框上方。
  */
 const addMenuOpen = ref(false);
-const permMenuOpen = ref(false);
+/** 工具与权限合一菜单：截图 / 提示词 / 圆桌辩论 / 权限三档 / 计费线路 */
+const toolsMenuOpen = ref(false);
 const PERM: Array<{ id: PermLevel; label: string; tip: string }> = [
   { id: "auto", label: "自动允许", tip: "常规操作 AI 自审，高风险才弹黄卡" },
   { id: "manual", label: "手动允许", tip: "每个写操作都弹黄卡，逐个确认" },
@@ -347,7 +348,6 @@ function setPermLevel(level: PermLevel) {
     dev.setRunPermission(level);
     toast.push(`权限已设为「${PERM.find((p) => p.id === level)?.label ?? level}」`, 2200);
   }
-  permMenuOpen.value = false;
 }
 const permLabel = computed(() => PERM.find((p) => p.id === dev.runPermission)?.label ?? "自动允许");
 /**
@@ -637,11 +637,45 @@ onUnmounted(stopBusyTicker);
  */
 const TAIL_LIMIT = 120;
 const tailLimit = TAIL_LIMIT;
-/** 中间输出区只保留：人机对话（req）、流式生成（stream）、最终结果（ok）。
- *  sys / warn / err 这类「调用了什么、为什么失败」的技术提示已同步到右侧日志，
- *  不再占用中间区刷屏。 */
-const CENTER_KINDS = new Set<string>(["req", "stream", "reason", "ok"]);
-const centerLines = computed(() => dev.lines.filter((l) => CENTER_KINDS.has(l.kind)));
+/**
+ * 中间输出区只展示「聊天流」：用户输入（req）、AI 正文/代码（stream）、思考轨迹（reason）。
+ * 系统状态（[CHAT]/[SYS]/[BUILD]/[OS]…）与 ok/warn/err 技术提示一律走右侧【执行日志】，
+ * 中间区绝不显示纯文本状态行。
+ */
+const CENTER_KINDS = new Set<string>(["req", "stream", "reason"]);
+/** 历史脏数据兜底：旧会话可能把 [CHAT]/[SYS] 等状态写进可见行，渲染时按前缀丢弃 */
+const SYSTEM_LINE_PREFIX =
+  /^\[(CHAT|SYS|WARN|ERR|ERROR|TOOL|BUILD|TEAM|API|OS|KNOWLEDGE|QUEUE|ROUTER|FS|PLAN|ASK|RESUME|DONE|MCP|SKILL)\]/i;
+
+/**
+ * 底层工具参数异常（JSON Schema 没对上）直接展示太硬核。
+ * 渲染层把它改写成人话；原始报错仍完整保留在右侧【执行日志】里可查。
+ */
+function humanizeToolError(text: string): string {
+  const friendly = "⚠️ 主脑构建参数时手滑了，正在进行自我修正…";
+  return text
+    .replace(
+      /上一步失败原因[:：]\s*调用\s*[A-Za-z_][\w.]*\s*时漏传了?\s*[A-Za-z_][\w]*\s*参数\s*[（(]?\s*空参数\s*[）)]?[。.]?/g,
+      friendly,
+    )
+    .replace(
+      /调用\s*[A-Za-z_][\w.]*\s*时漏传了?\s*[A-Za-z_][\w]*\s*参数\s*[（(]?\s*空参数\s*[）)]?[。.]?/g,
+      friendly,
+    )
+    .replace(/漏传了?\s*[A-Za-z_][\w]*\s*参数\s*[（(]?\s*空参数\s*[）)]?/g, friendly);
+}
+
+const centerLines = computed(() =>
+  dev.lines
+    .filter(
+      (l) => CENTER_KINDS.has(l.kind) && !SYSTEM_LINE_PREFIX.test((l.text ?? "").trimStart()),
+    )
+    .map((l) =>
+      l.kind === "stream" || l.kind === "reason"
+        ? { ...l, text: humanizeToolError(l.text ?? "") }
+        : l,
+    ),
+);
 const hiddenCount = computed(() => Math.max(0, centerLines.value.length - TAIL_LIMIT));
 const tailLines = computed(() =>
   hiddenCount.value > 0 ? centerLines.value.slice(hiddenCount.value) : centerLines.value,
@@ -959,7 +993,7 @@ function onDocClick() {
   skillOpen.value = false;
   headMenuOpen.value = false;
   addMenuOpen.value = false;
-  permMenuOpen.value = false;
+  toolsMenuOpen.value = false;
   closeMention();
 }
 
@@ -972,7 +1006,7 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") {
     if (mentionOpen.value) closeMention();
     else if (addMenuOpen.value) addMenuOpen.value = false;
-    else if (permMenuOpen.value) permMenuOpen.value = false;
+    else if (toolsMenuOpen.value) toolsMenuOpen.value = false;
   }
 }
 
@@ -1198,7 +1232,7 @@ onUnmounted(() => {
                 :class="{ open: addMenuOpen }"
                 title="添加：新建项目 / 打开目录 / 打开文件 / 选择图片"
                 aria-label="添加"
-                @click.stop="addMenuOpen = !addMenuOpen; permMenuOpen = false"
+                @click.stop="addMenuOpen = !addMenuOpen; toolsMenuOpen = false"
               >
                 ＋
               </button>
@@ -1210,83 +1244,52 @@ onUnmounted(() => {
                 <button class="mini-item" @click.stop="onAdd('image')">🖼️ 选择图片</button>
               </div>
             </div>
+            <!-- 低频工具收进「⋯」：权限 / 计费 / 辩论 / 提示词 / 截图，左侧只留 ＋ 与 ⋯ -->
             <div class="mini-wrap">
               <button
-                class="icon shield"
-                :class="{ open: permMenuOpen, full: dev.runPermission === 'full' }"
-                :title="`权限：${permLabel}（点开切换三档）`"
-                aria-label="权限"
-                @click.stop="permMenuOpen = !permMenuOpen; addMenuOpen = false"
+                class="icon tools"
+                :class="{ open: toolsMenuOpen, free: dev.onFreePool }"
+                :title="`工具与权限（当前计费：${dev.onFreePool ? '🐑 免费薅羊毛' : '💰 API 通道'}）`"
+                aria-label="工具与权限"
+                @click.stop="toolsMenuOpen = !toolsMenuOpen; addMenuOpen = false"
               >
-                🛡
+                ⋯
               </button>
-              <div v-if="permMenuOpen" class="mini-pop perm-pop">
+              <div v-if="toolsMenuOpen" class="mini-pop tools-pop" @click.stop>
+                <div class="mini-head">工具</div>
+                <button class="mini-item" @click.stop="shotToDraft(); toolsMenuOpen = false">
+                  📷 截图到输入框
+                </button>
+                <button class="mini-item" @click.stop="emit('open-hub', 'prompts'); toolsMenuOpen = false">
+                  💡 提示词库
+                </button>
+                <button class="mini-item" @click.stop="agent.toggleDebate(); toolsMenuOpen = false">
+                  ⚔️ 圆桌辩论：{{ agent.debateUiOn ? "已开启" : "已关闭" }}
+                </button>
+                <button
+                  v-if="isDev"
+                  class="mini-item"
+                  @click.stop="toggleTestUnlimited(); toolsMenuOpen = false"
+                >
+                  🧪 测试不限流：{{ testUnlimited ? "已开启" : "已关闭" }}
+                </button>
                 <div class="mini-head">权限（当前：{{ permLabel }}）</div>
                 <button
                   v-for="p in PERM"
                   :key="p.id"
                   class="mini-item perm-item"
                   :class="{ on: dev.runPermission === p.id, warn: p.id === 'full' }"
-                  @click.stop="setPermLevel(p.id)"
+                  @click.stop="setPermLevel(p.id); toolsMenuOpen = false"
                 >
                   <span class="perm-name">{{ p.label }}</span>
                   <span class="perm-tip">{{ p.tip }}</span>
                 </button>
+                <div class="mini-head">计费线路</div>
+                <button class="mini-item" @click.stop="toggleRoute(); toolsMenuOpen = false">
+                  {{ dev.onFreePool ? "🐑 免费薅羊毛（当前）· 点击切 API" : "💰 API 通道（当前）· 点击切免费" }}
+                </button>
               </div>
             </div>
-            <!-- 🐑 / 💰 单切换按钮：默认 🐑 免费薅羊毛，点一下弹确认框再切（确认切 API 未配置会跳设置页） -->
-            <div class="route-switch" role="group" aria-label="计费线路">
-              <button
-                class="pill route-chip"
-                :class="dev.onFreePool ? 'free' : 'api'"
-                :title="
-                  dev.onFreePool
-                    ? '当前：本地网关薅羊毛 🐑（免 Key）· 点击切 API 通道'
-                    : '当前：API 通道 💰（走你的 Key）· 点击切回免费薅羊毛'
-                "
-                :aria-pressed="dev.onFreePool"
-                @click.stop="toggleRoute"
-              >
-                {{ dev.onFreePool ? "🐑" : "💰" }}
-              </button>
-            </div>
-            <!-- 🧪 测试不限流：只跳过本机网关的每日额度闸，便于联调；进程重启自动复原。
-                 开发期（import.meta.env.DEV）可见，正式包自动隐藏。 -->
-            <button
-              v-if="isDev"
-              class="pill test-chip"
-              :class="{ on: testUnlimited }"
-              :title="
-                testUnlimited
-                  ? '测试不限流：已开启（跳过本机网关每日额度闸 · 重启自动复原）· 点击关闭'
-                  : '测试不限流：已关闭 · 点击跳过本机网关每日额度闸（仅调试用）'
-              "
-              :aria-pressed="testUnlimited"
-              @click.stop="toggleTestUnlimited"
-            >
-              🧪
-            </button>
-            <button
-              class="pill debate-chip"
-              :class="{ on: agent.debateUiOn }"
-              :title="
-                agent.debateUiOn
-                  ? '圆桌辩论：已开启（多专家交叉质询后再落方案）· 点击关闭'
-                  : '圆桌辩论：已关闭 · 点击开启（多专家交叉质询后再落方案）'
-              "
-              :aria-label="agent.debateUiOn ? '关闭圆桌辩论' : '开启圆桌辩论'"
-              @click.stop="agent.toggleDebate()"
-            >
-              ⚔️
-            </button>
-            <button
-              class="icon prompt"
-              title="💡 提示词库：打开扩展中心【提示词】Tab，搜索 prompts.chat 一键取用"
-              aria-label="提示词库"
-              @click.stop="emit('open-hub', 'prompts')"
-            >
-              💡
-            </button>
           </div>
 
           <div class="bar-right">
@@ -1301,12 +1304,20 @@ onUnmounted(() => {
               排队
             </button>
             <button
-              class="icon shot"
-              title="截图：抓一张当前屏幕，把图片路径插进需求里"
-              aria-label="截图"
-              @click.stop="shotToDraft"
+              class="icon clear"
+              title="清空终端输出（不影响已生成的文件与项目）"
+              aria-label="清空终端"
+              @click.stop="clearTerminal"
             >
-              📷
+              🧹
+            </button>
+            <button
+              class="icon settings"
+              title="全局设置（模型 / 权限 / 构建）"
+              aria-label="全局设置"
+              @click.stop="router.push('/settings')"
+            >
+              ⚙
             </button>
             <button
               class="icon mic"
@@ -1849,7 +1860,14 @@ onUnmounted(() => {
   background: #171d28; border: 1px solid #2b3547; border-radius: 12px;
   box-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
 }
-.mini-pop.perm-pop { min-width: 252px; }
+/* 工具与权限合并菜单：容纳计费长文案，允许换行 */
+.mini-pop.tools-pop { min-width: 272px; max-width: 330px; }
+.tools-pop .mini-item { white-space: normal; line-height: 1.5; }
+.icon.tools { font-size: 17px; font-weight: 700; letter-spacing: 1px; }
+/* 免费薅羊毛时「⋯」泛绿，切到 API 后恢复常态：不增加图标也能一眼看出计费线路 */
+.icon.tools.free { color: #7fe3aa; border-color: rgba(52, 199, 123, 0.35); }
+.icon.clear { font-size: 14px; color: #9fb3d1; }
+.icon.settings { font-size: 15px; color: #9fb3d1; }
 .mini-head { padding: 4px 8px 6px; font-size: 11px; color: #6e7d91; }
 .mini-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
@@ -1897,20 +1915,6 @@ onUnmounted(() => {
 }
 .icon:active { transform: scale(0.94); }
 .icon.plus { font-size: 15px; font-weight: 700; }
-/* 💡 提示词库：淡青光效，与 🎁 金色区分开（同类直达入口，不同语义） */
-.icon.prompt { font-size: 14px; color: #8fd8ff; }
-.icon.prompt:hover {
-  border-color: rgba(120, 200, 255, 0.55);
-  background: rgba(110, 190, 255, 0.14);
-  box-shadow: 0 0 12px rgba(110, 190, 255, 0.32);
-}
-/* 🎁 福利领取：金色光效，悬停泛金光（区别于普通工具图标） */
-.icon.welfare { font-size: 14px; color: #ffcf6b; }
-.icon.welfare:hover {
-  border-color: rgba(255, 200, 100, 0.55);
-  background: rgba(255, 190, 90, 0.14);
-  box-shadow: 0 0 12px rgba(255, 190, 90, 0.35);
-}
 /* 胶囊：只保留技能下拉，文字超长用省略号，完整名称走 Tooltip */
 .pill {
   display: inline-flex; align-items: center; gap: 6px;
@@ -1921,83 +1925,6 @@ onUnmounted(() => {
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
 }
 .pill:hover { border-color: #3a465c; color: #e6edf3; }
-/* 🐑 / 💰 双图标直选线路：绿色=本地网关薅羊毛（免 Key），金色=API 通道。
-   两个图标常驻，选中的高亮，未选中的降饱和——点哪个就是哪个模式。 */
-.route-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-.pill.route-chip {
-  max-width: none;
-  width: 30px;
-  flex-shrink: 0;
-  padding: 0;
-  gap: 0;
-  white-space: nowrap;
-  justify-content: center;
-  font-size: 14px;
-  opacity: 0.45;
-  filter: saturate(0.5);
-  transition: opacity 0.15s ease, border-color 0.15s ease;
-}
-.pill.route-chip.active {
-  opacity: 1;
-  filter: none;
-}
-.pill.route-chip.free {
-  background: rgba(52, 199, 123, 0.14);
-  border-color: rgba(52, 199, 123, 0.5);
-  color: #7fe3aa;
-}
-.pill.route-chip.free:hover { border-color: rgba(52, 199, 123, 0.8); color: #a8f0c6; }
-.pill.route-chip.api {
-  background: rgba(255, 196, 61, 0.12);
-  border-color: rgba(255, 196, 61, 0.5);
-  color: #ffd98a;
-}
-.pill.route-chip.api:hover { border-color: rgba(255, 196, 61, 0.8); color: #ffe7b3; }
-/* 🧪 测试不限流（调试专用）：关闭时低存在感，开启时青色常亮 */
-.pill.test-chip {
-  max-width: none;
-  width: 30px;
-  flex-shrink: 0;
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-  font-size: 14px;
-  opacity: 0.45;
-  filter: saturate(0.5);
-  transition: opacity 0.15s ease, border-color 0.15s ease;
-}
-.pill.test-chip.on {
-  opacity: 1;
-  filter: none;
-  background: rgba(56, 214, 214, 0.14);
-  border-color: rgba(56, 214, 214, 0.65);
-  color: #9af0f0;
-}
-/* ⚔️ 圆桌辩论：关闭时压低存在感，开启时红灯常亮 */
-.pill.debate-chip {
-  max-width: none;
-  width: 30px;
-  flex-shrink: 0;
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-  font-size: 14px;
-  opacity: 0.55;
-  filter: grayscale(1);
-}
-.pill.debate-chip:hover { opacity: 0.85; filter: none; }
-.pill.debate-chip.on {
-  opacity: 1;
-  filter: none;
-  background: rgba(255, 123, 123, 0.14);
-  border-color: rgba(255, 123, 123, 0.55);
-  color: #ffb3b3;
-}
 .pill svg { flex-shrink: 0; opacity: 0.85; }
 .pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 圆形发送 */

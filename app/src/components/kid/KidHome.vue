@@ -11,6 +11,9 @@ import { useBuildStore } from "../../stores/build";
 import {
   contrastText,
   KID_PALETTE,
+  KID_STEPS,
+  kidCompoundNotice,
+  kidProgressStep,
   shade,
   softBg,
   useKidmodeStore,
@@ -34,6 +37,11 @@ const toast = useToastStore();
  * 交给 MainLayout（它统管 ExtensionHub 实例）打开并 focusTab("token")。
  */
 const emit = defineEmits<{ (e: "open-welfare"): void }>();
+// 🎁 Token 福利是大人功能：儿童界面不再放直达按钮（入口在专业 / 开发者模式的扩展中心）。
+// emit 保留声明，父组件的监听不会变成落在根节点上的未知属性。
+void emit;
+/** 复合任务告知：常驻在输入框下面，孩子和家长都看得到为什么没开工 */
+const noticeText = ref("");
 
 const draft = ref("");
 const sending = ref(false);
@@ -59,6 +67,8 @@ function onDocClick() {
 // 魔法棒挥动音效（Web Audio，无外部资源）
 let magicAudioCtx: AudioContext | null = null;
 function playMagicSfx() {
+  // 🔊 音效关着就一声不响（教室 / 夜里）
+  if (!kid.sound) return;
   try {
     const Ctor = window.AudioContext || (window as any).webkitAudioContext;
     if (!Ctor) return;
@@ -311,9 +321,13 @@ function trialCountToday(): number {
 onMounted(() => {
   trialUsed.value = trialCountToday();
   document.addEventListener("click", onDocClick);
+  // 输入框里的点子每 4 秒换一句
+  ideaTimer = window.setInterval(() => (ideaIdx.value += 1), 4000);
 });
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
+  window.clearInterval(ideaTimer);
+  clearTimers();
 });
 
 /** 体验按钮可见：网页桥接未就绪（未登录/未挂载）时才出现 */
@@ -452,6 +466,29 @@ function removeCustomTemplate(id: string) {
   customTemplates.value = customTemplates.value.filter((t) => t.id !== id);
   persistCustomTemplates();
 }
+
+// —— 🗑 删除确认：孩子手滑一下，不能让做好的游戏 / 存的模板说没就没 ——
+const confirmDel = ref<{ kind: "game"; artifact: Artifact } | { kind: "tpl"; id: string } | null>(
+  null,
+);
+function askRemoveGame(a: Artifact) {
+  playMagicSfx();
+  confirmDel.value = { kind: "game", artifact: a };
+}
+function askRemoveTemplate(id: string) {
+  playMagicSfx();
+  confirmDel.value = { kind: "tpl", id };
+}
+async function confirmDelete() {
+  const c = confirmDel.value;
+  if (!c || deleting.value) return;
+  try {
+    if (c.kind === "game") await remove(c.artifact);
+    else removeCustomTemplate(c.id);
+  } finally {
+    confirmDel.value = null;
+  }
+}
 /** 点自定义模板：一键填进输入框（与预设卡一致） */
 function useCustomTemplate(t: KidTemplate) {
   playMagicSfx();
@@ -512,6 +549,15 @@ const canSend = computed(() => Boolean(draft.value.trim()) && !busy.value && !re
  *  纯文字则走 orchestrator 常规派发。 */
 async function dispatch() {
   if (!canSend.value) return;
+  // 复合任务闸门：一句话里好几件事 / 要分析、写报告、改项目 → 儿童模式只告知，不执行
+  const notice = kidCompoundNotice(draft.value);
+  if (notice) {
+    failed.value = false;
+    noticeText.value = notice;
+    toast.push("这是复合任务，儿童模式做不了哦～", 5000);
+    return;
+  }
+  noticeText.value = "";
   playMagicSfx();
   // 游戏要有个家：没有目录时平台自动建一个，不再弹系统对话框
   if (!project.root) {
@@ -521,11 +567,14 @@ async function dispatch() {
       return;
     }
   }
+  const text = draft.value.trim();
+  lastTry.value = text;
+  failed.value = false;
   sending.value = true;
   try {
     // 🖼️ 有照片：图片 + 文字一起发（孩子问「这里面装了什么呀？」等）
     if (pendingImage.value) {
-      const ok = await sendPhoto(draft.value.trim());
+      const ok = await sendPhoto(text);
       if (ok) {
         toast.push(
           disasmMode.value
@@ -539,9 +588,9 @@ async function dispatch() {
       }
       return;
     }
-    // 🎁 儿童模式不去网页里绕：点生成直接走内置免费池网关（免 Key），
-    // 出 HTML 小游戏 → 落盘 → 编译 → 可直接玩；网关不通才退回原网页 RPA 链路。
-    const ok = await agent.fallbackToApi(draft.value.trim(), "儿童模式：内置免费池直出", {
+    // 👦 儿童模式不去网页里绕：直接走免费池网关（免 Key，不消耗家长的 API 额度），
+    // 出 HTML 小游戏 → 落盘 → 编译 → 可直接玩；网关不通才退回原网页链路（同样免费）。
+    const ok = await agent.fallbackToApi(text, "儿童模式：免费池网关直出", {
       force: true,
       language: "html",
     });
@@ -549,8 +598,9 @@ async function dispatch() {
       draft.value = "";
       return;
     }
-    const ok2 = await orchestrator.dispatch(draft.value.trim());
+    const ok2 = await orchestrator.dispatch(text);
     if (ok2) draft.value = "";
+    else failed.value = true;
   } finally {
     sending.value = false;
   }
@@ -595,7 +645,7 @@ async function reveal(a: Artifact) {
   }
 }
 
-/** 🗑 删除：删掉 dist/ 下的产物并刷新列表（「删除」按钮） */
+/** 🗑 删除：删掉 dist/ 下的产物并刷新列表（先过删除确认，见 confirmDel） */
 const deleting = ref("");
 async function remove(a: Artifact) {
   const root = a.root ?? project.root;
@@ -604,19 +654,75 @@ async function remove(a: Artifact) {
   deleting.value = a.path;
   try {
     await api.deleteArtifact(root, a.path);
-    toast.push("已删除这个游戏～", 2500);
+    toast.push("和它说再见啦～", 2500);
     void refreshArtifacts();
   } catch (e) {
-    toast.push("删除没成功，请再试一次～", 3000);
+    toast.push("没删掉，再试一次吧～", 3000);
     console.warn("删除产物失败", errMsg(e));
   } finally {
     deleting.value = "";
   }
 }
 
-function fmtSize(bytes: number): string {
-  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+// —— 🕐 制作进度：四步条只跟真实阶段走，不编百分比 ——
+const stepNow = computed(() =>
+  kidProgressStep({ phase: agent.phase, routing: agent.routing, extracting: agent.extracting, stage: build.stage }),
+);
+/** 正在制作（从点下按钮到做好之间） */
+const making = computed(() => sending.value || (stepNow.value > 0 && stepNow.value < 4));
+const showProgress = computed(() => making.value || celebrate.value);
+/** 做好后的庆祝：彩纸 + 自动滚到游戏大厅 + 新游戏挂「NEW」 */
+const celebrate = ref(false);
+const confetti = ref(false);
+const hallRef = ref<HTMLElement | null>(null);
+const newGamePath = ref("");
+let celebrateTimer: number | undefined;
+let confettiTimer: number | undefined;
+function clearTimers() {
+  window.clearTimeout(celebrateTimer);
+  window.clearTimeout(confettiTimer);
 }
+async function onMade() {
+  celebrate.value = true;
+  confetti.value = true;
+  clearTimers();
+  confettiTimer = window.setTimeout(() => (confetti.value = false), 2400);
+  celebrateTimer = window.setTimeout(() => {
+    celebrate.value = false;
+    newGamePath.value = "";
+  }, 12_000);
+  // 先把大厅刷新到最新，再给排第一的新游戏挂「NEW」
+  await refreshArtifacts();
+  newGamePath.value = artifacts.value[0]?.path ?? "";
+  hallRef.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+watch(stepNow, (now, prev) => {
+  if (now === 4 && prev < 4) {
+    failed.value = false;
+    onMade();
+  }
+});
+
+// —— 😕 没做出来：一句话 + 一个「再试一次」，不露报错 ——
+const failed = ref(false);
+const lastTry = ref("");
+function retry() {
+  if (!lastTry.value.trim() || busy.value || repairing.value) return;
+  draft.value = lastTry.value;
+  void dispatch();
+}
+
+// —— 💡 输入框里轮播的点子（代替原来两段大人看的说明）——
+const IDEAS = [
+  "我想要一个打地鼠游戏！",
+  "做一个小猫接星星的游戏！",
+  "帮我做一个会动的电子宠物！",
+  "说句话也行哦，点下面的麦克风～",
+];
+const ideaIdx = ref(0);
+let ideaTimer: number | undefined;
+const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
+
 </script>
 
 <template>
@@ -625,17 +731,16 @@ function fmtSize(bytes: number): string {
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
 
     <div class="hero">
-      <!-- 🛠 右上角：🎁 Token 福利直达 + 魔法换色调色盘
-           （切回专业工作台入口已移至顶栏「👦 儿童」胶囊） -->
+      <!-- 右上角：🔊 音效开关 + 🎨 魔法换色。🎁 Token 福利是大人功能，已移出儿童界面 -->
       <div class="top-actions">
-        <!-- 🎁 一键直达扩展中心【Token 福利】Tab：聚合全网免费额度，每日领取集卡 -->
         <button
-          class="welfare-btn"
-          title="🎁 Token 福利：聚合全网免费大模型额度，每日领取集卡（白→蓝→金→闪）"
-          aria-label="Token 福利"
-          @click.stop="playMagicSfx(); emit('open-welfare')"
+          class="sound-toggle"
+          :title="kid.sound ? '点我把音效关掉' : '点我把音效打开'"
+          :aria-label="kid.sound ? '关闭音效' : '打开音效'"
+          :aria-pressed="kid.sound"
+          @click.stop="kid.setSound(!kid.sound)"
         >
-          🎁
+          {{ kid.sound ? "🔊" : "🔇" }}
         </button>
         <div class="palette-wrap">
           <button
@@ -674,7 +779,30 @@ function fmtSize(bytes: number): string {
       </div>
 
       <h1 class="hello">你好呀！👋</h1>
-      <p class="ask" :class="{ done: agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
+      <p class="ask" :class="{ done: celebrate || agent.phase === 'success' || build.stage === 'done' }">{{ askText }}</p>
+
+      <!-- 复合任务告知：为什么没开工，一句话说清楚 -->
+      <div v-if="noticeText" class="kid-notice" role="status">
+        <span class="kid-notice-ico" aria-hidden="true">🧩</span>
+        <span>{{ noticeText }}</span>
+      </div>
+
+      <!-- 🕐 制作进度：想点子 → 画界面 → 做游戏 → 检查（只跟真实阶段走） -->
+      <div v-if="showProgress" class="kid-progress" :class="{ done: stepNow === 4 }" role="status" aria-live="polite">
+        <span class="kid-mascot" aria-hidden="true">{{ stepNow === 4 ? "🎉" : "🐣" }}</span>
+        <ol class="kid-steps">
+          <li
+            v-for="(s, i) in KID_STEPS"
+            :key="s"
+            class="kid-step"
+            :class="{ on: i < stepNow, now: i === stepNow && stepNow < 4 }"
+          >
+            <i></i>{{ s }}
+          </li>
+        </ol>
+        <span class="kid-eta">{{ stepNow === 4 ? "做好啦！" : "大约 1 分钟，等一等哦～" }}</span>
+      </div>
+      <div v-if="making && stepNow < 4" class="kid-status">{{ agent.status || "正在努力想…" }}</div>
 
       <!-- 🖼️ 相机选图预览：可爱缩略图 + 文件名 + ✕ 移除（点「🚀 变出游戏」才真正发给 AI） -->
       <div v-if="pendingImage" class="photo-preview">
@@ -691,65 +819,71 @@ function fmtSize(bytes: number): string {
         class="big-input"
         rows="3"
         spellcheck="false"
-        placeholder="把想法说给我听，比如：我想要一个打地鼠游戏！"
+        :placeholder="placeholderText"
         :disabled="busy || repairing"
         @keydown.enter.exact.prevent="dispatch"
       />
 
+      <!-- 🚀 主按钮独占一行，最大最亮；其余是三个白色果冻小按钮 -->
       <div class="big-actions">
+        <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
+          {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
+        </button>
+      </div>
+      <div class="small-actions">
         <button
-          class="big-btn voice"
+          class="big-btn jelly voice"
           :class="{ recording: listening }"
           :title="speechSupported ? (listening ? '点我停止录音' : '点我开始说话') : '当前环境不支持语音识别，请打字'"
           @click="toggleVoice"
         >
-          <span v-if="listening">🔴 录音中…</span>
-          <span v-else-if="speechSupported">💬 语音说话</span>
-          <span v-else>💬 语音（暂不支持）</span>
+          <span v-if="listening">🔴 录音中</span>
+          <span v-else>💬 语音说话</span>
         </button>
         <button
-          class="big-btn photo"
+          class="big-btn jelly photo"
           :class="{ picked: !!pendingImage }"
           :disabled="shotBusy"
           title="从相册/文件里选一张照片，让 AI 看看里面有什么（选图后先预览再发送）"
           @click="pickPhoto"
         >
-          {{ shotBusy ? "⏳ 打开相册…" : pendingImage ? "📸 已选照片" : "📸 选张照片" }}
+          {{ shotBusy ? "⏳ 打开相册" : pendingImage ? "📸 已选照片" : "📸 选张照片" }}
         </button>
         <!-- 🧩 物品拆解：选图 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
         <button
-          class="big-btn disasm"
+          class="big-btn jelly disasm"
           :class="{ active: disasmMode, picked: !!pendingImage && disasmMode }"
           :disabled="shotBusy || !!pendingImage"
           title="选一张物品照片，让 AI 画出它的内部结构（拆解模式）"
           @click="disasmMode = true; pickPhoto()"
         >
-          {{ shotBusy ? "⏳ 打开相册…" : "🧩 物品拆解" }}
-        </button>
-        <button class="big-btn go" :disabled="!canSend" title="让 AI 把想法变成游戏" @click="dispatch">
-          {{ busy ? (sending ? "⏳ 正在准备…" : "⏳ 制作中…") : "🚀 变出游戏" }}
+          {{ shotBusy ? "⏳ 打开相册" : "🧩 物品拆解" }}
         </button>
         <button
           v-if="showTrial"
-          class="big-btn trial"
+          class="big-btn jelly trial"
           :disabled="trialBusy"
-          :title="`网页未登录时的体验通道，每天限 ${TRIAL_LIMIT} 次（今日已用 ${trialUsed} 次）`"
+          :title="`网页还没登录时的体验通道，每天限 ${TRIAL_LIMIT} 次（今日已用 ${trialUsed} 次）`"
           @click="trial"
         >
-          {{ trialBusy ? "⏳ 生成中…" : "🎁 体验点我" }}
+          {{ trialBusy ? "⏳ 生成中" : "🎁 体验点我" }}
         </button>
       </div>
-      <p v-if="showTrial" class="trial-hint">
-        🎁 网页还没登录？点「体验点我」直接用官方通道生成（每天限 {{ TRIAL_LIMIT }} 次，今日已用 {{ trialUsed }} 次）。登录网页版即可免费无限次！
-      </p>
+
+      <!-- 😕 没做出来：一句话 + 再试一次，不露报错 -->
+      <div v-if="failed && !busy" class="fail-row" role="status">
+        <span>😕 这次没做出来～</span>
+        <button class="kid-retry" @click="retry">🔁 再试一次</button>
+      </div>
 
       <p v-if="interimText" class="interim-hint">
         🎙️ 听到你说：<em>{{ interimText }}</em>（说完点一下按钮就会自动停下）
       </p>
+    </div>
 
-      <p v-if="speechSupported && !listening && !draft.trim()" class="trial-hint" style="margin-top:10px">
-        💡 小提示：可以点"语音说话"，直接对着麦克风说出你的想法哦～
-      </p>
+    <!-- 🎊 做好了：彩纸（纯 CSS，一小会儿就散） -->
+    <div v-if="confetti" class="kid-confetti" aria-hidden="true">
+      <i v-for="n in 14" :key="n" :style="{ left: `${(n * 97) % 100}%`, animationDelay: `${(n % 7) * 0.12}s` }"></i>
     </div>
 
     <div class="templates">
@@ -788,9 +922,13 @@ function fmtSize(bytes: number): string {
           <span class="t-title">{{ t.title }}</span>
           <span
             class="tpl-del"
+            role="button"
+            tabindex="0"
             title="删除这个模板"
-            aria-label="删除模板"
-            @click.stop="playMagicSfx(); removeCustomTemplate(t.id)"
+            aria-label="删除这个模板"
+            @click.stop="askRemoveTemplate(t.id)"
+            @keydown.enter.stop.prevent="askRemoveTemplate(t.id)"
+            @keydown.space.stop.prevent="askRemoveTemplate(t.id)"
           >
             ×
           </span>
@@ -835,14 +973,28 @@ function fmtSize(bytes: number): string {
       </div>
     </div>
 
-    <div v-if="artifacts.length" class="hall">
+    <!-- 🗑 删除确认：游戏和自定义模板共用 -->
+    <div v-if="confirmDel" class="tpl-modal" @click.self="confirmDel = null">
+      <div class="tpl-modal-card confirm" role="dialog" aria-modal="true" aria-label="确认删除">
+        <h3 class="tpl-modal-title">{{ confirmDel.kind === "game" ? "🗑 真的要和这个游戏说再见吗？" : "🗑 真的要删掉这个模板吗？" }}</h3>
+        <p class="confirm-sub">说再见之后就找不回来啦。</p>
+        <div class="tpl-modal-actions">
+          <button class="tpl-btn ghost" @click="confirmDel = null">再想想</button>
+          <button class="tpl-btn danger" :disabled="Boolean(deleting)" @click="confirmDelete">
+            {{ deleting ? "⏳ 等一等" : "说再见" }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="artifacts.length" ref="hallRef" class="hall">
       <p class="sec-title">🎮 游戏大厅</p>
       <div class="games">
-        <div v-for="a in artifacts" :key="a.path" class="game-card">
+        <div v-for="a in artifacts" :key="a.path" class="game-card" :class="{ fresh: a.path === newGamePath }">
+          <span v-if="a.path === newGamePath" class="g-new" aria-label="刚做好的">NEW</span>
           <span class="g-icon">🎮</span>
-          <span class="g-name" :title="a.path">{{ a.name.replace(/\.exe$/i, "") }}</span>
-          <span class="g-size">{{ fmtSize(a.bytes) }}</span>
-          <!-- 三按钮：全部纯图标——开始玩(▶)/ 打开文件夹(📂) / 删除(🗑)；点卡片本体不再误触播放 -->
+          <span class="g-name" :title="a.name">{{ a.name.replace(/\.exe$/i, "") }}</span>
+          <!-- 两个按钮：开始玩(▶，占卡片主体) / 打开文件夹(📂)；删除在右上角，离「开始玩」远一点 -->
           <div class="g-actions">
             <button
               class="g-btn play"
@@ -862,16 +1014,16 @@ function fmtSize(bytes: number): string {
             >
               📂
             </button>
-            <button
-              class="g-btn del"
-              title="删除这个游戏"
-              aria-label="删除这个游戏"
-              :disabled="Boolean(deleting) || launching === a.path"
-              @click.stop="remove(a)"
-            >
-              {{ deleting === a.path ? "⏳" : "🗑" }}
-            </button>
           </div>
+          <button
+            class="g-btn del"
+            title="删除这个游戏"
+            aria-label="删除这个游戏"
+            :disabled="Boolean(deleting) || launching === a.path"
+            @click.stop="askRemoveGame(a)"
+          >
+            {{ deleting === a.path ? "⏳" : "🗑" }}
+          </button>
         </div>
       </div>
     </div>
@@ -907,10 +1059,11 @@ function fmtSize(bytes: number): string {
 .big-input:disabled { opacity: 0.6; }
 .big-input::placeholder { color: #b9a8c9; }
 
-/* 按钮均分整行宽度，和输入框对齐撑满窗口 */
-.big-actions { display: flex; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
+/* —— 按钮层级：🚀 主按钮独占一行、最大最亮；其余是白色果冻小按钮（主题色描边，换色整页同步）—— */
+.big-actions { display: flex; margin-top: 18px; }
+.small-actions { display: flex; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
 .big-btn {
-  flex: 1 1 0; min-width: 140px;
+  flex: 1 1 0; min-width: 120px;
   display: inline-flex; align-items: center; justify-content: center;
   padding: 14px 26px; border-radius: 999px; border: none; cursor: pointer;
   font-size: 17px; font-weight: 700; color: #fff;
@@ -919,38 +1072,49 @@ function fmtSize(bytes: number): string {
 }
 .big-btn:hover:not(:disabled) { transform: scale(1.06); }
 .big-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.big-btn.voice { background: linear-gradient(135deg, #4dabff, #3b8beb); }
-.big-btn.voice.recording {
-  background: linear-gradient(135deg, #ff6b6b, #e03131);
+/* 果冻小按钮：白底 + 主题色描边，按下会 Q 弹一下；录音中 / 拆解中用主题色实心表示「正在进行」 */
+.big-btn.jelly {
+  min-width: 132px; padding: 10px 20px; font-size: 15.5px;
+  color: var(--kid-primary-deep);
+  background: #ffffff;
+  border: 2.5px solid var(--kid-primary);
+  box-shadow: 0 3px 0 var(--kid-primary-light);
+  transition: transform 0.12s ease, background 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
+}
+.big-btn.jelly:hover:not(:disabled) { transform: translateY(-2px) scale(1.03); }
+.big-btn.jelly:active:not(:disabled) { transform: scale(0.95); }
+.big-btn.jelly.picked,
+.big-btn.jelly.active {
+  background: var(--kid-primary); color: var(--kid-on-primary);
+  box-shadow: 0 3px 0 var(--kid-primary-light);
+}
+.big-btn.jelly.active { animation: pulse-disasm 1.6s ease-in-out infinite; }
+/* 录音中：红色是通用语义（在录了），不跟主题色走 */
+.big-btn.jelly.voice.recording {
+  background: #ff6b6b; border-color: #e03131; color: #fff;
   animation: pulse-rec 1.2s ease-in-out infinite;
 }
 @keyframes pulse-rec {
   0%, 100% { box-shadow: 0 4px 12px rgba(224, 49, 49, 0.45); transform: scale(1); }
   50%      { box-shadow: 0 4px 22px rgba(224, 49, 49, 0.85); transform: scale(1.04); }
 }
-.big-btn.photo { background: linear-gradient(135deg, #ffa94d, #ff8c42); font-size: 19px; }
-.big-btn.photo.picked { background: linear-gradient(135deg, #ffd43b, #ffa94d); }
-/* 🧩 物品拆解按钮：青蓝紫渐变，与拍照/主 CTA 区分 */
-.big-btn.disasm {
-  background: linear-gradient(135deg, #51cf66, #37b24d);
-  font-size: 17px;
-}
-.big-btn.disasm.active {
-  background: linear-gradient(135deg, #94d82d, #5c940d);
-  box-shadow: 0 4px 16px rgba(82, 196, 26, 0.5);
-  animation: pulse-disasm 1.6s ease-in-out infinite;
-}
-.big-btn.disasm.picked { background: linear-gradient(135deg, #ffd43b, #ffa94d); }
 @keyframes pulse-disasm {
-  0%, 100% { box-shadow: 0 4px 16px rgba(82, 196, 26, 0.5); }
-  50%      { box-shadow: 0 4px 24px rgba(82, 196, 26, 0.85); }
+  0%, 100% { box-shadow: 0 4px 16px var(--kid-primary-light); }
+  50%      { box-shadow: 0 4px 24px var(--kid-primary); }
 }
-/* 主 CTA 用主题色 + 自动对比文字（视觉防呆） */
+/* 主 CTA 用主题色 + 自动对比文字；能点的时候轻轻呼吸，告诉孩子「点这里」 */
 .big-btn.go {
+  width: 100%; flex: none;
   background: var(--kid-primary); color: var(--kid-on-primary);
   border: 2px solid rgba(0, 0, 0, 0.08);
-  font-size: 19px; padding: 14px 34px;
+  font-size: 24px; padding: 16px 34px; letter-spacing: 2px;
   transition: background 0.3s ease, color 0.3s ease;
+}
+.big-btn.go:not(:disabled) { animation: breathe 2.6s ease-in-out infinite; }
+.big-btn.go:disabled { animation: none; }
+@keyframes breathe {
+  0%, 100% { box-shadow: 0 4px 14px var(--kid-primary-light); }
+  50%      { box-shadow: 0 6px 26px var(--kid-primary); }
 }
 
 /* —— 🖼️ 相机选图预览：圆角缩略图 + 文件名 + ✕ 移除，位于输入框上方 —— */
@@ -984,10 +1148,82 @@ function fmtSize(bytes: number): string {
   transition: transform 0.12s ease, background 0.15s ease;
 }
 .photo-remove:hover { transform: scale(1.12); background: #ffc9c9; }
-.big-btn.trial { background: linear-gradient(135deg, #b197fc, #845ef7); }
-.trial-hint {
-  margin: 12px auto 0; max-width: 520px;
-  font-size: 13px; color: #7048a8; line-height: 1.7;
+
+/* —— 🧩 复合任务告知 —— */
+.kid-notice {
+  display: flex; align-items: flex-start; gap: 10px;
+  max-width: 720px; margin: 0 auto 12px; padding: 10px 16px;
+  border-radius: 16px; text-align: left;
+  font-size: 14.5px; line-height: 1.6; color: #6a4a10;
+  background: #fff6d6; border: 2px solid #ffd66b;
+}
+.kid-notice-ico { font-size: 20px; line-height: 1.3; }
+
+/* —— 🕐 制作进度：吉祥物 + 四步条 + 一句等多久 —— */
+.kid-progress {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  flex-wrap: wrap; margin: 0 auto 8px; padding: 10px 16px;
+  border-radius: 18px; background: rgba(255, 255, 255, 0.72);
+  border: 2px solid var(--kid-primary-light);
+}
+.kid-mascot { font-size: 30px; line-height: 1; }
+@keyframes hop {
+  0%, 100% { transform: translateY(0) rotate(-6deg); }
+  50%      { transform: translateY(-7px) rotate(8deg); }
+}
+.kid-steps { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.kid-step {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: 13.5px; font-weight: 700; color: #9a8fa8;
+  background: #f3eef7; transition: background 0.3s ease, color 0.3s ease, transform 0.3s ease;
+}
+.kid-step i {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #d9d0e3; transition: background 0.3s ease;
+}
+.kid-step.on { color: var(--kid-on-primary); background: var(--kid-primary); }
+.kid-step.on i { background: var(--kid-on-primary); }
+.kid-step.now { transform: scale(1.08); color: var(--kid-primary-deep); background: var(--kid-primary-bg); }
+.kid-step.now i { background: var(--kid-primary); animation: blink 0.9s ease-in-out infinite; }
+.kid-progress:not(.done) .kid-mascot { display: inline-block; animation: hop 0.7s ease-in-out infinite; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.kid-eta { font-size: 13.5px; font-weight: 700; color: var(--kid-primary-deep); }
+.kid-status {
+  max-width: 640px; margin: 0 auto 10px;
+  font-size: 13.5px; color: #8a7a9a; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* —— 😕 没做出来 —— */
+.fail-row {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  margin-top: 12px; font-size: 17px; font-weight: 700; color: #c0392b;
+}
+.kid-retry {
+  padding: 9px 20px; border-radius: 999px; cursor: pointer;
+  font-size: 15.5px; font-weight: 800;
+  color: #fff; background: #ff8787; border: 2px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 3px 10px rgba(255, 135, 135, 0.5);
+  transition: transform 0.12s ease;
+}
+.kid-retry:hover { transform: scale(1.06); }
+
+/* —— 🎊 彩纸：纯 CSS，一小会儿就散 —— */
+.kid-confetti {
+  position: fixed; inset: 0; z-index: 9998; pointer-events: none; overflow: hidden;
+}
+.kid-confetti i {
+  position: absolute; top: -16px; width: 10px; height: 16px; border-radius: 3px;
+  background: var(--kid-primary);
+  animation: confetti-fall 2.2s ease-in forwards;
+}
+.kid-confetti i:nth-child(3n) { background: #ffd43b; }
+.kid-confetti i:nth-child(3n + 1) { background: #69db7c; }
+.kid-confetti i:nth-child(4n) { background: #4dabf7; }
+@keyframes confetti-fall {
+  0%   { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(105vh) rotate(540deg); opacity: 0.2; }
 }
 
 .interim-hint {
@@ -1025,18 +1261,19 @@ function fmtSize(bytes: number): string {
 
 /* —— 🧩 自定义模板卡片 —— */
 .tpl-card.custom { position: relative; }
-/* 删除按钮：默认淡出，悬停卡片时浮现，右上角小圆点 */
+/* 删除小叉：常显（触屏找不到悬停），28px 点得中，键盘也能操作 */
 .tpl-del {
-  position: absolute; top: 6px; right: 6px;
-  width: 22px; height: 22px; border-radius: 50%;
+  position: absolute; top: -8px; right: -8px;
+  width: 28px; height: 28px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 15px; font-weight: 800; line-height: 1;
+  font-size: 18px; font-weight: 800; line-height: 1;
   color: #fff; background: #ff8787; cursor: pointer;
-  opacity: 0; transition: opacity 0.15s ease, transform 0.15s ease;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  transition: transform 0.15s ease, background 0.15s ease;
   user-select: none;
 }
-.tpl-card.custom:hover .tpl-del { opacity: 1; }
-.tpl-del:hover { transform: scale(1.15); background: #e8590c; }
+.tpl-del:hover, .tpl-del:focus-visible { transform: scale(1.15); background: #e8590c; outline: none; }
 .tpl-del:active { transform: scale(0.95); }
 
 /* ➕ 我的模板：虚线入口，弱化但醒目 */
@@ -1100,27 +1337,41 @@ function fmtSize(bytes: number): string {
   background: var(--kid-primary); color: var(--kid-on-primary);
   border-color: rgba(0, 0, 0, 0.08);
 }
+/* 「说再见」：红色实心，和「再想想」一眼分得开 */
+.tpl-btn.danger { background: #ff6b6b; color: #fff; border-color: rgba(0, 0, 0, 0.08); }
+.confirm-sub { margin: -6px 0 14px; font-size: 14.5px; color: #5a4a6a; }
 
-.hall { width: 100%; margin: 20px auto 0; }
-/* —— 产物卡片：缩小到约四分之一大小（紧凑小卡），卡片/按钮同步变小防「爆」 —— */
-.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.hall { width: 100%; margin: 20px auto 0; scroll-margin-top: 12px; }
+/* —— 游戏卡片：孩子的尺寸（卡更宽、名字更大、按钮 ≥40px，一点就中）—— */
+.games { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
 .game-card {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 8px 6px; border-radius: 12px; cursor: pointer;
-  background: #ffffff; border: 2px solid var(--kid-primary-light);
-  box-shadow: 0 2px 8px var(--kid-primary-light);
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 16px 12px 14px; border-radius: 20px;
+  background: #ffffff; border: 3px solid var(--kid-primary-light);
+  box-shadow: 0 3px 10px var(--kid-primary-light);
   transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.game-card:hover { transform: translateY(-2px); border-color: var(--kid-primary); }
-.g-icon { font-size: 18px; }
+.game-card:hover { transform: translateY(-3px); border-color: var(--kid-primary); }
+.game-card.fresh { border-color: var(--kid-primary); box-shadow: 0 6px 20px var(--kid-primary-light); }
+/* 刚做好的角标 */
+.g-new {
+  position: absolute; top: -12px; left: 50%; transform: translateX(-50%) rotate(-6deg);
+  padding: 3px 12px; border-radius: 999px;
+  font-size: 12px; font-weight: 900; letter-spacing: 1px;
+  color: #fff; background: #ff6b6b; border: 2px solid #fff;
+  box-shadow: 0 2px 8px rgba(255, 107, 107, 0.6);
+  animation: wiggle 1.4s ease-in-out infinite;
+}
+@keyframes wiggle { 0%, 100% { transform: translateX(-50%) rotate(-6deg); } 50% { transform: translateX(-50%) rotate(6deg); } }
+.g-icon { font-size: 34px; line-height: 1.1; }
 /* 名字完整显示：不截断、不省略，长名字自动换行 */
 .g-name {
-  font-size: 11px; font-weight: 700; color: #3a4a6a;
+  font-size: 15px; font-weight: 800; color: #3a4a6a;
   max-width: 100%; text-align: center; line-height: 1.35; word-break: break-all;
 }
-.g-size { font-size: 9px; color: #9aa8bd; }
-/* —— 三按钮：开始玩（主 CTA）+ 打开文件夹 + 删除 —— */
-.g-actions { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+/* —— 开始玩（主按钮，占卡片主体）+ 打开文件夹；删除在右上角小一点、离手远一点 —— */
+.g-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; width: 100%; }
 .g-btn {
   display: inline-flex; align-items: center; justify-content: center;
   border: 1.5px solid rgba(0, 0, 0, 0.08); cursor: pointer; line-height: 1;
@@ -1129,37 +1380,34 @@ function fmtSize(bytes: number): string {
 }
 .g-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .g-btn:not(:disabled):hover { transform: scale(1.08); }
-/* 开始玩：主按钮（纯图标，主题色圆钮区分），其余两个是浅底图标钮 */
 .g-btn.play {
-  width: 24px; height: 24px; font-size: 12px;
+  flex: 1 1 auto; height: 44px; font-size: 20px;
   color: var(--kid-on-primary); background: var(--kid-primary);
-  box-shadow: 0 2px 6px var(--kid-primary-light);
+  box-shadow: 0 3px 8px var(--kid-primary-light);
 }
-/* 打开 / 删除：小圆钮，次要图标 */
-.g-btn.open, .g-btn.del {
-  width: 24px; height: 24px; font-size: 12px; background: #f3eef7;
-}
-.g-btn.open { color: #4dabf5; }
+.g-btn.open { width: 44px; height: 44px; font-size: 18px; background: #f3eef7; color: #4dabf5; }
 .g-btn.open:not(:disabled):hover { background: #e2f1ff; }
-.g-btn.del { color: #e8590c; }
+.g-btn.del {
+  position: absolute; top: 8px; right: 8px;
+  width: 34px; height: 34px; font-size: 15px; background: #f3eef7; color: #e8590c;
+}
 .g-btn.del:not(:disabled):hover { background: #ffe8dd; }
 
-/* —— 右上角操作区：魔法换色（切回专业入口在顶栏「👦 儿童」胶囊） —— */
+/* —— 右上角操作区：🔊 音效 + 🎨 魔法换色（切回专业入口在顶栏「👦 儿童」胶囊，长按 3 秒） —— */
 .top-actions { position: absolute; right: 0; top: 0; z-index: 5; display: flex; align-items: flex-start; gap: 10px; }
 
 .palette-wrap { position: relative; }
 
-/* 🎁 Token 福利直达按钮：金橙渐变，与主题色按钮区分开（一眼能找到、不抢调色盘风头） */
-.welfare-btn {
+/* 🔊 音效开关：白底果冻圆钮，和调色盘按钮同尺寸 */
+.sound-toggle {
   width: 46px; height: 46px; border-radius: 50%;
-  border: 2px solid rgba(0, 0, 0, 0.08);
-  background: linear-gradient(135deg, #FFE08A 0%, #FFB26B 100%);
-  color: #7A4B00; font-size: 22px; line-height: 1; cursor: pointer;
-  box-shadow: 0 4px 14px rgba(255, 178, 107, 0.45);
-  transition: transform 0.15s ease, box-shadow 0.2s ease;
+  border: 2.5px solid var(--kid-primary);
+  background: #ffffff; font-size: 21px; line-height: 1; cursor: pointer;
+  box-shadow: 0 3px 0 var(--kid-primary-light);
+  transition: transform 0.15s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.welfare-btn:hover { transform: scale(1.12) rotate(-8deg); box-shadow: 0 6px 20px rgba(255, 178, 107, 0.6); }
-.welfare-btn:active { transform: scale(0.96); }
+.sound-toggle:hover { transform: scale(1.1); }
+.sound-toggle:active { transform: scale(0.94); }
 .palette-toggle {
   width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, 0.08);
   background: var(--kid-primary); color: var(--kid-on-primary);
@@ -1216,9 +1464,13 @@ function fmtSize(bytes: number): string {
   100% { opacity: 0; transform: scale(1.18); }
 }
 
+@media (max-width: 1100px) {
+  .cards { grid-template-columns: repeat(3, 1fr); }
+}
 @media (max-width: 720px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
   .palette-panel { max-width: 260px; right: -6px; }
+  .games { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
 </style>
 

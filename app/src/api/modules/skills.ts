@@ -32,7 +32,7 @@ export const skillsApi = {
   addSkillRoot: (path: string) => invoke<string[]>("add_skill_root", { path }),
 /** 取消关联（只删关联记录，不动源目录文件） */
   removeSkillRoot: (path: string) => invoke<string[]>("remove_skill_root", { path }),
-/** Gitee 技能搜索：query 为空时后端默认搜 WebToExeLhm-Skill */
+/** Gitee 技能搜索：query 为空时后端默认搜 skill */
   searchGiteeSkills: (query: string) =>
     invoke<GiteeSkillRepo[]>("search_gitee_skills", { query }),
 /** V8.0 技能仓库双源懒加载搜索：Gitee + GitHub 合并分页（page 从 1 开始） */

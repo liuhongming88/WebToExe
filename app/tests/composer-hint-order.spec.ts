@@ -15,21 +15,25 @@ const between = (src: string, a: string, b: string) => {
 };
 
 describe("🎛 对话框底栏 · 按钮顺序", () => {
-  it("左侧：＋ 添加 / 🛡 权限 / 🐑💰 线路 / ⚔️ 辩论 / 💡 提示词；右侧：📷 截图 → 🎤 语音 → 发送", () => {
+  it("左侧：＋ 添加 / ⋯ 工具与权限；右侧：🧹 清空 → ⚙ 设置 → 🎤 语音 → 发送", () => {
     const src = read(DEV_TERM);
     const left = between(src, '<div class="bar-left">', '<div class="bar-right">');
     const right = between(src, '<div class="bar-right">', 'class="send"');
     expect(left).toContain('class="icon plus"');
-    expect(left).toContain('class="icon shield"');
-    expect(left).toContain("route-chip");
-    expect(left).toContain("debate-chip");
-    expect(left).toContain('class="icon prompt"');
-    // 截图与话筒都在右侧，且截图在话筒左边、话筒在发送键左边
-    expect(left).not.toContain('class="icon shot"');
+    expect(left).toContain('class="icon tools"');
+    expect(left).toContain("tools-pop");
+    expect(left).toContain("setPermLevel(p.id)");
+    expect(left).toContain("toggleRoute");
+    expect(left).toContain("agent.toggleDebate()");
+    expect(left).toContain("emit('open-hub', 'prompts')");
+    // 截图已收进 ⋯ 菜单，不再单独占一颗常驻图标
+    expect(left).toContain("📷 截图到输入框");
     expect(left).not.toContain('class="icon mic"');
-    expect(right).toContain('class="icon shot"');
+    // 右侧只保留核心四项：清空 / 设置 / 语音 / 发送
+    expect(right).toContain('class="icon clear"');
+    expect(right).toContain('class="icon settings"');
     expect(right).toContain('class="icon mic"');
-    expect(right.indexOf('class="icon shot"')).toBeLessThan(right.indexOf('class="icon mic"'));
+    expect(right).not.toContain('class="icon shot"');
     expect(right).not.toContain("route-chip");
   });
 });

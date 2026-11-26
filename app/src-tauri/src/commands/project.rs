@@ -3590,6 +3590,9 @@ pub struct RootProbe {
     pub preview: Vec<String>,
     /// 是否命中「程序安装目录」特征
     pub looks_like_install_dir: bool,
+    /// 是否是平台自身的源码目录（app/ 或仓库根）：绝不能再当项目根去构建
+    #[serde(default)]
+    pub looks_like_platform_source: bool,
     /// 结论说明（空 = 正常；非空 = 选错目录的具体原因）
     pub reason: String,
 }
@@ -3651,10 +3654,12 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
             top_entries: 0,
             preview: Vec::new(),
             looks_like_install_dir: false,
+            looks_like_platform_source: false,
             reason: "目录不存在或无法访问".into(),
         });
     }
     let install = install_dir_reason(&path);
+    let platform = crate::security::platform_source_reason(&path);
     let mut source_files = 0usize;
     let mut top_entries = 0usize;
     let mut preview: Vec<String> = Vec::new();
@@ -3686,8 +3691,11 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         }
     }
     let looks_like_install_dir = install.is_some();
+    let looks_like_platform_source = platform.is_some();
     let reason = if let Some(r) = install {
         r.to_string()
+    } else if let Some(r) = platform {
+        format!("{r}：不能作为构建项目根（产物会污染平台自身）；请选择独立项目目录")
     } else if source_files == 0 {
         "目录下没有找到任何源码文件（可能选错了目录，或该项目源码在其他位置）".to_string()
     } else {
@@ -3699,6 +3707,7 @@ pub async fn probe_project_root(root: String) -> Result<RootProbe, AppError> {
         top_entries,
         preview,
         looks_like_install_dir,
+        looks_like_platform_source,
         reason,
     })
 }

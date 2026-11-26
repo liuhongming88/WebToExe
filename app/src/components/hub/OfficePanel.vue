@@ -194,12 +194,16 @@ onUnmounted(() => {
 
     <!-- 主体：上下单列（组织架构折叠在上 + 实时任务流在下） -->
     <div class="hud-body">
-      <!-- 组织架构：核心 L0 主脑 + L1 部门，正方形卡片一行 10 个 -->
-      <section v-if="!hideOrg" class="hud-panel org">
-        <div class="panel-head">
-          <h3>组织架构 · 实时状态</h3>
-          <span class="panel-tip">{{ coreWorkers.length }} 名核心 · 主脑领衔 · 右上角状态灯</span>
-        </div>
+      <!-- 组织架构：核心 L0 主脑 + L1 部门，正方形卡片一行 10 个（可折叠） -->
+      <details v-if="!hideOrg" class="hud-panel org" open>
+        <summary class="fold-head">
+          <span class="fold-ico" aria-hidden="true">🏛</span>
+          <span class="fold-title">组织架构 · 实时状态</span>
+          <span class="fold-badge">{{ coreWorkers.length }} 名核心</span>
+          <span class="fold-tip">主脑领衔 · 右上角状态灯</span>
+          <span class="fold-spacer"></span>
+          <span class="fold-caret"></span>
+        </summary>
         <div class="org-grid">
           <div
             v-for="w in coreWorkers"
@@ -214,14 +218,18 @@ onUnmounted(() => {
             <div class="org-duty">{{ w.role }}</div>
           </div>
         </div>
-      </section>
+      </details>
 
-      <!-- 实时任务流 -->
-      <section class="hud-panel flow">
-        <div class="panel-head">
-          <h3>实时任务流</h3>
-          <span class="panel-tip">主流水线串行 · 协作室只读并行</span>
-        </div>
+      <!-- 实时任务流（可折叠） -->
+      <details class="hud-panel flow" open>
+        <summary class="fold-head">
+          <span class="fold-ico" aria-hidden="true">🌊</span>
+          <span class="fold-title">实时任务流</span>
+          <span class="fold-badge">{{ live.activeTask ? "执行中" : "空闲" }}</span>
+          <span class="fold-tip">主流水线串行 · 协作室只读并行</span>
+          <span class="fold-spacer"></span>
+          <span class="fold-caret"></span>
+        </summary>
 
         <div class="flow-block">
           <div class="flow-label">主流水线（串行执行）</div>
@@ -256,18 +264,19 @@ onUnmounted(() => {
           </div>
           <div v-if="!live.pending.length" class="flow-empty">队列为空</div>
         </div>
-      </section>
+      </details>
     </div>
 
-    <!-- 值班员信号（保留：只归纳、只建议，不执行） -->
-    <section class="hud-panel watch">
-      <div class="watch-head">
+    <!-- 值班员信号（可折叠：只归纳、只建议，不执行） -->
+    <details class="hud-panel watch" open>
+      <summary class="watch-head">
         <span class="dot" :class="tower.hasBlocking ? 'red' : 'green'"></span>
         <h3>值班员 · 平台体征</h3>
         <span class="watch-tag">只读信号 · 只有建议权</span>
         <span class="spacer"></span>
         <span class="watch-mini">{{ tower.running ? "巡检中" : "已停止" }} · {{ fmt(tower.lastSweepAt) }}</span>
-      </div>
+        <span class="fold-caret"></span>
+      </summary>
       <p class="watch-sub">{{ summary }}</p>
       <div v-if="tower.top.length" class="suggests">
         <div v-for="s in visibleSuggestions" :key="s.id" class="suggest" :class="PRIO_CLS[s.priority]">
@@ -287,7 +296,7 @@ onUnmounted(() => {
         </button>
       </div>
       <p v-else class="watch-empty">当前没有需要归纳的异常信号。值班员只盯平台体征，不盯网页。</p>
-    </section>
+    </details>
 
     <!-- 资源占用 + 投递（保留） -->
     <div class="usage">
@@ -300,9 +309,19 @@ onUnmounted(() => {
       <button class="btn primary" @click="fileDraft">投递</button>
     </div>
 
-    <!-- 四栏工单台账（保留，折叠） -->
-    <details class="hud-panel ledger" open>
-      <summary class="ledger-summary">工单台账 · 人机共用（待办 / 执行中 / 受阻 / 已结）</summary>
+    <!-- 四栏工单台账（默认收起；展开后每栏独立滚动，不再一眼看不到头） -->
+    <details class="hud-panel ledger">
+      <summary class="fold-head">
+        <span class="fold-ico" aria-hidden="true">📋</span>
+        <span class="fold-title">工单台账 · 人机共用</span>
+        <span class="fold-badge">待办 {{ office.inbox.length }}</span>
+        <span class="fold-badge">执行中 {{ office.doing.length }}</span>
+        <span class="fold-badge">受阻 {{ office.blocked.length }}</span>
+        <span class="fold-badge">已结 {{ office.done.length }}</span>
+        <span class="fold-spacer"></span>
+        <span class="fold-tip">点开认领 / 结单 · 每栏独立滚动</span>
+        <span class="fold-caret"></span>
+      </summary>
       <div class="board">
         <div v-for="col in office.columns" :key="col.id" class="col">
           <div class="col-head">
@@ -312,7 +331,8 @@ onUnmounted(() => {
             <span class="col-hint">{{ col.hint }}</span>
           </div>
 
-          <div v-for="t in col.items" :key="t.id" class="ticket" :class="PRIO_CLS[t.priority]">
+          <div class="col-list">
+          <div v-for="t in col.items" :key="t.id" class="ticket" :class="[PRIO_CLS[t.priority], { compact: col.id === 'done' }]">
             <div class="ticket-top">
               <span class="prio" :class="PRIO_CLS[t.priority]">{{ t.priority }}</span>
               <strong class="ticket-title">{{ t.title }}</strong>
@@ -358,6 +378,7 @@ onUnmounted(() => {
           </div>
 
           <div v-if="!col.items.length" class="col-empty">空</div>
+          </div>
         </div>
       </div>
     </details>
@@ -515,22 +536,6 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--accent) 4%, #12151f);
   padding: 12px 14px;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 6px 24px rgba(0, 0, 0, 0.35);
-}
-.panel-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.panel-head h3 {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: #f3f4f6;
-}
-.panel-tip {
-  font-size: 10.5px;
-  color: #6b7290;
 }
 .org-grid {
   display: grid;
@@ -704,6 +709,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.watch-head::-webkit-details-marker {
+  display: none;
 }
 .watch-head h3 {
   margin: 0;
@@ -829,14 +839,62 @@ onUnmounted(() => {
 .btn:hover { border-color: var(--accent); color: #fff; }
 .btn.primary { background: color-mix(in srgb, var(--accent) 45%, #232840); border-color: var(--accent); color: #ede9ff; }
 .btn.ghost { background: transparent; }
-.ledger-summary {
+/* ===== 可折叠板块统一标题：图标 + 加粗标题 + 数量徽标 + 展开箭头 ===== */
+.fold-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
   cursor: pointer;
-  font-size: 13px;
-  font-weight: 700;
-  color: #f3f4f6;
+  list-style: none;
   user-select: none;
 }
-.ledger-summary:hover { color: var(--accent); }
+.fold-head::-webkit-details-marker {
+  display: none;
+}
+.fold-ico {
+  font-size: 15px;
+  line-height: 1;
+}
+.fold-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: #f3f4f6;
+}
+.fold-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: #cfc4ff;
+  background: color-mix(in srgb, var(--accent) 16%, #1d2133);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, #2a2f45);
+}
+.fold-tip {
+  font-size: 10.5px;
+  color: #6b7290;
+}
+.fold-spacer {
+  flex: 1;
+}
+.fold-caret::after {
+  content: "▸";
+  color: #8b93b0;
+  font-size: 12px;
+}
+details[open] > summary .fold-caret::after {
+  content: "▾";
+}
+details.hud-panel > summary {
+  padding-bottom: 2px;
+}
+details.hud-panel[open] > summary {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #2a2f45;
+}
 .board {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -849,7 +907,10 @@ onUnmounted(() => {
   border: 1px solid #2a2f45;
   border-radius: 12px;
   padding: 10px;
-  min-height: 180px;
+  min-height: 140px;
+  /* 单栏最高 420px：卡片再多也只在本栏内滚动，整页不再被无限拉长 */
+  max-height: 420px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -858,6 +919,29 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+/* 栏内滚动区：栏头固定，工单在内部滚动 */
+.col-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+@media (max-width: 1100px) {
+  .board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  .board {
+    grid-template-columns: 1fr;
+  }
+  .col {
+    max-height: 320px;
+  }
 }
 .col-title { font-weight: 700; font-size: 13px; }
 .col-count {
@@ -879,6 +963,11 @@ onUnmounted(() => {
 .ticket.p1 { border-left-color: #fbbf24; }
 .ticket.p2 { border-left-color: #60a5fa; }
 .ticket.p3 { border-left-color: #94a3b8; }
+/* 已结卡片压缩：历史单只留关键信息，不再把台账撑成一眼看不到头 */
+.ticket.compact { padding: 6px 8px; }
+.ticket.compact .ticket-title { font-size: 12px; }
+.ticket.compact .ticket-why { display: none; }
+.ticket.compact .ticket-acts { margin-top: 5px; }
 .ticket-top { display: flex; align-items: center; gap: 6px; }
 .ticket-title { font-size: 13px; flex: 1; word-break: break-all; }
 .ticket-id { font-size: 10px; color: #6b7290; }

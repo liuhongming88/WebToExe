@@ -484,6 +484,28 @@ export const useDevmodeStore = defineStore("devmode", {
       // sessionMode 仍是进儿童前被置的 chat → 底部坞只剩一颗 💬（用户看到的
       // 「儿童切开发者，下面按钮是网页聊天状态」）。进终端一律同步回编程态。
       if (on) useSessionModeStore().setMode("build");
+      // 纯 API 终端与网页 RPA 硬隔离：挂起网页定时器/抓取，并清掉上一次网页会话残留的
+      // 风控告警与状态，避免「当前在 API 模式却提示网页被风控」的状态串台。
+      if (on) {
+        void import("./agent")
+          .then(({ useAgentStore }) => {
+            try {
+              useAgentStore().suspendWebRuntime();
+            } catch {
+              /* agent store 未就绪：MainLayout watcher 兜底 */
+            }
+          })
+          .catch(() => {});
+        void import("./log")
+          .then(({ useLogStore }) => {
+            try {
+              useLogStore().dropWebRiskNoise();
+            } catch {
+              /* 日志 store 未就绪：忽略 */
+            }
+          })
+          .catch(() => {});
+      }
       // V8.0 状态互斥：进入开发者模式（DevTerminal 终端）时强制关闭所有引导遮罩，
       // 避免新手引导卡片与终端同时渲染导致界面状态重叠错乱。
       if (on) {
@@ -584,9 +606,10 @@ export const useDevmodeStore = defineStore("devmode", {
       // 每次 log 都要新建一行：先把 pendingBuf 提交，避免"上一秒的流式尾巴"落到新行之后
       flushStreamPending(this);
       this.lines.push({ id: ++this.lineSeq, kind, text });
-      // 中间区只留给人机对话 / 流式生成 / 最终结果；
-      // 技术提示（[TEAM]/[API]/网关/巡航）与报错原因同步到右侧日志，不在中间刷屏。
-      if (kind === "sys" || kind === "warn" || kind === "err") {
+      // 聊天流与日志流分离：只有 req / stream / reason 属于中间聊天面板；
+      // ok / sys / warn / err 都是系统状态（如 [CHAT] 已回复、[SYS] 状态、编译结果），
+      // 一律同步到右侧【执行日志】，中间面板由 DevTerminal 的 CENTER_KINDS 过滤掉。
+      if (kind === "ok" || kind === "sys" || kind === "warn" || kind === "err") {
         try {
           useLogStore().push(
             "SYS",
@@ -690,16 +713,36 @@ export const useDevmodeStore = defineStore("devmode", {
         await onDevWarn((p) => this.onWarn(p.text)),
       ];
     },
-    /** 流式容错提示：断流提取 / 自动重试（重试时另起流式行，避免与半截内容拼接） */
+    /** 流式容错提示：断流提取 / 自动重试（重试时丢弃断流前半截，避免客户端复读机） */
     onWarn(text: string) {
       if (!text) return;
       this.log("warn", text);
-      if (text.includes("正在自动重试")) this.streamIndex = -1;
+      if (text.includes("正在自动重试")) this.restartStreamOutput();
+    },
+    /**
+     * 通道重试 / 降级：丢弃本轮已滚出的半截输出并清空流式缓冲。
+     * 网关重试会从头重发完整回复，不清空就会在终端出现「两遍相同的回答」。
+     */
+    restartStreamOutput() {
+      flushStreamPending(this);
+      if (this.streamIndex >= 0 && this.lines[this.streamIndex]?.kind === "stream") {
+        this.lines.splice(this.streamIndex, 1);
+      }
+      this.streamIndex = -1;
+      this.streamCount = 0;
+      pendingBuf = "";
+      streamRaw = "";
+      streamVisibleLen = 0;
+      turnHadOutput = false;
+      // 注意：planStatePrinted 不在这里清空。重试/降级只是重发正文，
+      // 已打印过的计划状态仍然有效，清空会导致同一份计划再刷一遍。
     },
     /** 主通道失败：按真实原因提示（402=渠道额度不足 / 400=模型不存在 / 超时 / 连接失败） */
     onFallback(label?: string, code?: string, reason?: string) {
       if (this.fallbackUsed) return;
       this.fallbackUsed = true;
+      // 降级到备用通道会从头重跑：丢掉主通道已滚出的半截，避免和新回复拼在一起
+      this.restartStreamOutput();
       const codeText = (code || "").trim();
       const reasonText = (reason || "").trim();
       // 真实原因优先；后端没传时退回 label（兼容旧事件）
@@ -806,10 +849,12 @@ export const useDevmodeStore = defineStore("devmode", {
       const prevHadOutput = turnHadOutput;
       streamRaw = "";
       streamVisibleLen = 0;
-      planStatePrinted = new Map<string, string>();
       turnHadOutput = false;
       if (freshSession) {
         streamTurnSeq = 0;
+        // 计划去重表只在「新任务第一轮」清空：同一任务后续轮次模型常把整份计划重吐一遍，
+        // 已打印过的标题/状态必须跨轮保留，否则就会刷出「计划 1 / 步骤 1」重复三遍。
+        planStatePrinted = new Map<string, string>();
       } else if (prevHadOutput) {
         streamTurnSeq += 1;
         // 轮次分隔线：同一轮只输出变化的步骤状态，多轮之间靠这一行分界

@@ -16,6 +16,8 @@
   var MIN_V = 1, MAX_V = 1;     // 版本协商窗口（hello.minV/maxV）
   var HEARTBEAT_MS = 20000;     // 20s 心跳
   var HEARTBEAT_TIMEOUT_MS = 60000; // 60s 无服务端活动 → 重连
+  var CONNECT_TIMEOUT_MS = 20000;   // 20s 内没连上电脑 → 明确报错，不再无限转圈
+  var INITIAL_RETRY_MAX = 2;        // 首次连不上自动重试 2 次（跨网/WiFi 抖动）
   var RECONNECT_BASE_MS = 1000; // 重连指数退避（协议 §3：1s→2s→4s→8s，上限 30s）
   var RECONNECT_MAX_MS = 30000;
   var LS_KEY = "wte_mobile_conn";
@@ -90,6 +92,7 @@
   var lastPongAt = 0;
   var lastServerActivity = 0;  // 最近一次收到服务端任意帧的时间戳（§8 判定断连）
   var reconnectTimer = null;
+  var connectTimer = null;
   var reconnectAttempt = 0;
   var manualClose = false;
   var msgId = 0;
@@ -357,6 +360,18 @@
     }
     ws = socket;
 
+    // 20 秒连接超时：没连上就明确报错并给诊断，不再一直「连接中…」
+    clearConnectTimer();
+    connectTimer = setTimeout(function () {
+      if (ws !== socket || (state !== "connecting" && state !== "authing")) return;
+      addSys("连接超时：20 秒内没能连上电脑");
+      closeWs();
+      state = "disconnected";
+      setConnUI("连接超时", "dot-off");
+      showScreen("connect");
+      showConnectHint("err", offlineHint("20 秒超时"));
+    }, CONNECT_TIMEOUT_MS);
+
     socket.onopen = function () {
       // 握手：先 hello（版本协商 minV/maxV + 能力声明，协议 §3），再 auth（配对）
       state = "connecting";
@@ -374,6 +389,7 @@
       var wasConnected = state === "connected" || state === "authing";
       var wasReconnect = state === "reconnecting";
       ws = null;
+      clearConnectTimer();
       stopHeartbeat();
       closeStream("连接已断开");
       if (manualClose) {
@@ -382,13 +398,14 @@
         addSys("已主动断开连接");
         return;
       }
-      if (!opts.noReconnect && (wasConnected || wasReconnect || reconnectAttempt > 0)) {
+      // 首次连不上也自动重试（WiFi 抖动 / Tailscale 刚切网），最多 2 次
+      if (!opts.noReconnect && (wasConnected || wasReconnect || reconnectAttempt < INITIAL_RETRY_MAX)) {
         scheduleReconnect(ev.code);
       } else {
         state = "disconnected";
         setConnUI("连接断开", "dot-off");
         showScreen("connect");
-        showConnectHint("err", "连接已断开" + (ev.reason ? "：" + ev.reason : "") + "。请重试。");
+        showConnectHint("err", offlineHint(ev.reason || ("code=" + ev.code)));
       }
     };
 
@@ -491,6 +508,7 @@
   function onConnected(payload) {
     state = "connected";
     reconnectAttempt = 0;
+    clearConnectTimer();
     setConnUI("已连接 · 已配对", "dot-on");
     addSys("✅ 配对成功，会话已建立。可以下发指令。");
     startHeartbeat();
@@ -746,15 +764,29 @@
 
   function closeWs() {
     clearTimeout(reconnectTimer);
+    clearConnectTimer();
     if (ws) {
       try { ws.onclose = null; ws.onmessage = null; ws.onerror = null; ws.onopen = null; } catch (e) {}
       try { ws.close(); } catch (e) {}
       ws = null;
     }
   }
+  function clearConnectTimer() {
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
+  }
   function clearTimers() {
     clearTimeout(reconnectTimer);
+    clearConnectTimer();
     stopHeartbeat();
+  }
+  /** 连不上电脑时的可执行诊断（同 WiFi / Tailscale / 微信浏览器限制） */
+  function offlineHint(reason) {
+    return "连不上电脑" + (reason ? "（" + reason + "）" : "") +
+      "。请逐项确认：① 手机与电脑连同一个 WiFi；② 要跨网（4G/5G）必须电脑和手机都登录 Tailscale，并扫码用 100.x 地址；" +
+      "③ 微信内置浏览器可能拦截连接，点右上角「…」→ 在系统浏览器打开再试。";
   }
 
   function selectCmd(cmd) {

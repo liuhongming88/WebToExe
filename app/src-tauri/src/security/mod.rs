@@ -62,6 +62,41 @@ pub fn validate_project_root(root: &str) -> Result<PathBuf, AppError> {
     Ok(dunce::simplified(&abs).to_path_buf())
 }
 
+/// 是否是**平台自身**的源码/安装目录（严禁当作构建项目根 / 产物输出目录）。
+///
+/// 2026-11-26 打地鼠真机事故：项目根被恢复成 `...\WebToExe 工业级多智能体工作台\app`，
+/// 构建默认输出 `<root>/dist` 直接把用户 exe 写进了平台自己的前端产物目录
+/// （`app/dist`），污染了 Vite 构建结果。这里用平台独有的 Tauri 标识精确识别，
+/// 不误伤用户自己的任意 Tauri 工程。
+pub fn platform_source_reason(root: &Path) -> Option<&'static str> {
+    // 安装目录：目录里躺着平台自己的 exe
+    if root.join("web-to-exe.exe").is_file() {
+        return Some("这是 WebToExeLhm 安装目录");
+    }
+    // 平台前端源码目录 app/：Tauri 配置里带平台唯一标识
+    let direct = root.join("src-tauri").join("tauri.conf.json");
+    if is_platform_tauri_conf(&direct) {
+        return Some("这是平台自身的前端源码目录（含平台 tauri.conf.json）");
+    }
+    // 整个平台仓库根：app/src-tauri/tauri.conf.json
+    let nested = root
+        .join("app")
+        .join("src-tauri")
+        .join("tauri.conf.json");
+    if is_platform_tauri_conf(&nested) {
+        return Some("这是平台仓库根（含 app/src-tauri/tauri.conf.json）");
+    }
+    None
+}
+
+/// 平台唯一标识：只认 WebToExeLhm，避免把用户的普通 Tauri 工程当成平台源码。
+fn is_platform_tauri_conf(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    text.contains("com.liuhongming88.webtoexelhm") || text.contains("\"WebToExeLhm\"")
+}
+
 /// 是否为参与编译的 C++ 源文件（头文件不单独编译，靠 -I 解析）。
 pub fn is_cpp_unit(path: &Path) -> bool {
     matches!(
@@ -338,6 +373,51 @@ mod tests {
             dirs.contains(&dir.join("src").join("core")),
             "含头文件的子目录必须在 -I 里"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 平台自身源码目录必须被识别：否则构建默认输出 <root>/dist 会污染 app/dist。
+    #[test]
+    fn platform_source_reason_hits_own_tauri_source() {
+        let dir = tmp_dir("platform-source");
+        std::fs::create_dir_all(dir.join("src-tauri")).unwrap();
+        std::fs::write(
+            dir.join("src-tauri").join("tauri.conf.json"),
+            br#"{"productName":"WebToExeLhm","identifier":"com.liuhongming88.webtoexelhm"}"#,
+        )
+        .unwrap();
+        assert!(
+            platform_source_reason(&dir).is_some(),
+            "带平台标识的 src-tauri/tauri.conf.json 必须判为平台源码目录"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 平台仓库根（app/src-tauri）同样要识别。
+    #[test]
+    fn platform_source_reason_hits_repo_root() {
+        let dir = tmp_dir("platform-repo");
+        std::fs::create_dir_all(dir.join("app").join("src-tauri")).unwrap();
+        std::fs::write(
+            dir.join("app").join("src-tauri").join("tauri.conf.json"),
+            br#"{"identifier":"com.liuhongming88.webtoexelhm"}"#,
+        )
+        .unwrap();
+        assert!(platform_source_reason(&dir).is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 用户自己的普通 Tauri 工程不能被误判成平台源码。
+    #[test]
+    fn platform_source_reason_ignores_user_tauri_project() {
+        let dir = tmp_dir("user-tauri");
+        std::fs::create_dir_all(dir.join("src-tauri")).unwrap();
+        std::fs::write(
+            dir.join("src-tauri").join("tauri.conf.json"),
+            br#"{"productName":"MyApp","identifier":"com.example.myapp"}"#,
+        )
+        .unwrap();
+        assert!(platform_source_reason(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

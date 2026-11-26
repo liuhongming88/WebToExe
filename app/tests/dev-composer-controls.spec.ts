@@ -35,17 +35,14 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
     expect(src).toMatch(/enableApiRoute[\s\S]{0,400}?activatePrivateProvider/);
   });
 
-  it("线路按钮：单切换图标，🐑/💰 随 dev.onFreePool 切换，状态文案进悬停提示", () => {
+  it("线路切换收进 ⋯ 菜单：🐑/💰 随 dev.onFreePool 渲染，状态文案进菜单项", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
-    // 一枚切换 chip 同时承载两个图标（按模式渲染）
     expect(barLeft).toContain("🐑");
     expect(barLeft).toContain("💰");
-    expect(barLeft).toContain('class="pill route-chip"');
-    expect(barLeft).toMatch(/dev\.onFreePool \? "🐑" : "💰"/);
-    expect(barLeft).toMatch(/dev\.onFreePool \? 'free' : 'api'/);
+    expect(barLeft).not.toContain('class="pill route-chip"');
+    expect(barLeft).toMatch(/dev\.onFreePool \? "🐑 免费薅羊毛/);
     expect(barLeft).not.toContain("我的API");
-    // 悬停提示保留且说明两个方向
     expect(barLeft).toContain("薅羊毛");
     expect(barLeft).toContain("API 通道");
   });
@@ -66,11 +63,10 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
     expect(src).toMatch(/resumeDismissedFor\.value !== t\.id/);
   });
 
-  it("⚔️ 圆桌辩论入口常驻 composer：调用 agent.toggleDebate，状态看 debateUiOn", () => {
+  it("⚔️ 圆桌辩论入口常驻 composer 的 ⋯ 菜单：调用 agent.toggleDebate，状态看 debateUiOn", () => {
     const src = read(DEV);
     const barLeft = src.slice(src.indexOf('<div class="bar-left">'), src.indexOf('<div class="bar-right">'));
     expect(barLeft).toContain("⚔️");
-    expect(barLeft).toContain("debate-chip");
     expect(barLeft).toContain("agent.toggleDebate()");
     expect(barLeft).toContain("agent.debateUiOn");
     // toggleDebate 必须有实现且持久化，不能只是模板里的空调用

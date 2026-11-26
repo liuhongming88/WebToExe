@@ -10,7 +10,7 @@
 //   每张卡片：排名（No.1…）、技能名、作者、GitHub Star 数、一句话描述，
 //   右侧大【一键安装】按钮；已安装 → 绿色【已安装】状态。
 // 数据源：search_skill_repos（GitHub+Gitee 双源）+ search_skillsmp（SkillsMP 市场），三源按 Star 聚合。
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useSkillRankStore, type RankSkill } from "../../stores/skillRank";
 import { useToastStore } from "../../stores/toast";
@@ -90,10 +90,22 @@ function hasZh(s: RankSkill): boolean {
   return !!zh && CJK_RE.test(zh.name + zh.desc);
 }
 
-/** 领奖台前三名（金银铜），空时返回 [] */
-const podium = computed(() => items.value.slice(0, 3));
-/** 排行榜其余（4 名起） */
-const rest = computed(() => items.value.slice(3));
+/** 每页条数：热榜一次只展示 10 个，翻页看更多 */
+const PER_PAGE = 10;
+/** 当前页（从 1 开始） */
+const page = ref(1);
+/** 总页数（至少 1 页，空榜也显示「第 1 / 1 页」） */
+const totalPages = computed(() => Math.max(1, Math.ceil(items.value.length / PER_PAGE)));
+/** 当前页条目（全局 rank 不变，只是切片展示） */
+const pageItems = computed(() =>
+  items.value.slice((page.value - 1) * PER_PAGE, page.value * PER_PAGE),
+);
+/** 领奖台前三名（仅第 1 页展示金银铜），空时返回 [] */
+const podium = computed(() => (page.value === 1 ? pageItems.value.slice(0, 3) : []));
+/** 排行榜其余（第 1 页从第 4 名起；其余页整页平铺） */
+const rest = computed(() =>
+  page.value === 1 ? pageItems.value.slice(3) : pageItems.value,
+);
 
 /** 顶部徽标文案：来源 + 更新时间 */
 const metaLine = computed(() => {
@@ -151,11 +163,12 @@ async function translateAll() {
 /**
  * 🌐 实时翻译：小批量循环翻译未翻译条目，每批回来立即写缓存并刷新界面，
  * 做到「译好一条显示一条」；首批失败即停，避免免费池不可用时连打多枪。
- * @param auto 自动触发（不弹「已全部中文」等噪音提示）
+ * @param auto 自动触发（翻页时）：不弹成功/已全中文等噪音提示，失败仍置顶提示
+ * @param scope 翻译范围（默认整个榜单；翻页时只译当前页）
  */
-async function translatePending(auto: boolean) {
+async function translatePending(auto: boolean, scope: RankSkill[] = items.value) {
   if (translating.value) return;
-  const pending = items.value.filter((s) => !hasZh(s));
+  const pending = scope.filter((s) => !hasZh(s));
   if (!pending.length) {
     if (!auto) toast.push("🌐 榜单已全部是中文");
     return;
@@ -201,19 +214,49 @@ async function translatePending(auto: boolean) {
     }
     if (got > 0) {
       const left = pending.length - got;
-      toast.push(
-        left > 0
-          ? `🌐 已实时译中文 ${got} 条，剩余 ${left} 条免费池暂未译（可点【译中文】重试）`
-          : `🌐 已实时译中文 ${got} 条（已缓存，下次打开直接生效）`,
-      );
+      if (!auto) {
+        toast.push(
+          left > 0
+            ? `🌐 已实时译中文 ${got} 条，剩余 ${left} 条免费池暂未译（可点【译中文】重试）`
+            : `🌐 已实时译中文 ${got} 条（已缓存，下次打开直接生效）`,
+        );
+      }
     } else {
       // 不能假装译好了：把真实原因直接挂在榜单顶部
       transFailed.value = true;
-      toast.push("🌐 翻译未生效：免费池额度不足或模型不可用，已保持英文", 4500);
+      if (!auto) toast.push("🌐 翻译未生效：免费池额度不足或模型不可用，已保持英文", 4500);
     }
   } finally {
     translating.value = false;
   }
+}
+
+/** 翻页自动翻译的待译目标：连续翻页时保留最新一页，译完上一页后补译 */
+let autoTransTarget: RankSkill[] | null = null;
+
+/** 请求自动翻译某个范围（翻页触发）：翻译中则排队，结束后补译最新页 */
+function requestAutoTranslate(scope: RankSkill[]) {
+  autoTransTarget = scope;
+  if (!translating.value) void drainAutoTranslate();
+}
+
+async function drainAutoTranslate() {
+  if (translating.value) return;
+  const scope = autoTransTarget;
+  if (!scope) return;
+  autoTransTarget = null;
+  await translatePending(true, scope);
+  if (autoTransTarget) void drainAutoTranslate();
+}
+
+/** 翻页：切换页码 → 回到面板顶部 → 自动译当前页（免 Key 免费池） */
+async function goPage(p: number) {
+  const next = Math.min(Math.max(1, p), totalPages.value);
+  if (next === page.value) return;
+  page.value = next;
+  await nextTick();
+  rootEl.value?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  requestAutoTranslate(pageItems.value);
 }
 
 /**
@@ -223,7 +266,17 @@ async function translatePending(auto: boolean) {
 async function load() {
   await Promise.all([pluginStore.fetchPlugins().catch(() => null), skills.ensure().catch(() => null)]);
   await rankStore.load();
+  // 重拉榜单回到第 1 页（旧页码可能已超出新榜单页数）
+  page.value = 1;
+  // 默认展开的第 1 页也自动译中文（已缓存条目不会重复消耗额度）
+  await nextTick();
+  requestAutoTranslate(pageItems.value);
 }
+
+/** 页码越界兜底：榜单变短（如内置兜底 15 条）时把页码收回最后一页 */
+watch(totalPages, (max) => {
+  if (page.value > max) page.value = max;
+});
 
 onMounted(async () => {
   await load();
@@ -353,9 +406,20 @@ onMounted(async () => {
         </div>
       </div>
 
+      <!-- 分页：一次 10 个，上一页 / 当前页 / 下一页；翻页自动激活中文翻译 -->
+      <div class="rank-pager">
+        <button class="rank-page-btn" :disabled="page <= 1" @click="goPage(page - 1)">
+          ← 上一页
+        </button>
+        <span class="rank-page-now">第 {{ page }} / {{ totalPages }} 页</span>
+        <button class="rank-page-btn" :disabled="page >= totalPages" @click="goPage(page + 1)">
+          下一页 →
+        </button>
+      </div>
+
       <p class="rank-foot">
-        数据源：{{ sourceNote }} · 三源（GitHub / Gitee / SkillsMP）按 Star 降序聚合前 50；
-        点击【一键安装】按来源安装：Gitee → 技能库（skills/），GitHub / SkillsMP → 插件库（plugins/，安全扫描 + 热重载）
+        数据源：{{ sourceNote }} · 三源（GitHub / Gitee / SkillsMP）按 Star 降序聚合前 50，每页 10 个；
+        翻页自动译中文；点击【一键安装】按来源安装：Gitee → 技能库（skills/），GitHub / SkillsMP → 插件库（plugins/，安全扫描 + 热重载）
       </p>
     </template>
 
@@ -795,6 +859,42 @@ onMounted(async () => {
   font-size: 10.5px;
   line-height: 1.6;
   color: var(--text-muted);
+}
+/* ===== 分页：上一页 / 当前页 / 下一页（翻页自动译中文） ===== */
+.rank-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 4px;
+  padding: 8px 0 2px;
+}
+.rank-page-btn {
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid #374151;
+  background: #242424;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.rank-page-btn:hover:not(:disabled) {
+  border-color: #8b5cf6;
+  color: #f3f4f6;
+  background: rgba(139, 92, 246, 0.14);
+}
+.rank-page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.rank-page-now {
+  font-size: 12px;
+  font-weight: 700;
+  color: #c4b5fd;
+  min-width: 96px;
+  text-align: center;
 }
 .rank-empty {
   display: flex;

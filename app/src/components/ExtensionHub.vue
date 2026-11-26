@@ -1,12 +1,16 @@
 <!-- 扩展中心 · Extension Hub（V8.0 大 UI 重构）——
-     从侧边栏「扩展中心」按钮打开的全屏大弹窗，六个大 Tab 一次搭齐：
-       ① 📦 已安装（插件/技能：运行 · 核验 · 卸载）
-       ② 🔍 发现新技能（按意愿搜索 Gitee/GitHub，内嵌 SkillDiscoverModal）
-       ③ ✨ 添加本地技能（网址→网页插件 / 软件名→技能 / 手动封装 EXE）
+     从侧边栏「扩展中心」按钮打开的全屏大弹窗，顶部大 Tab：
+       ① 👥 专家/团队办公室（看板 + 名册 + 协作室 + 圆桌日志；各板块可折叠）
+       ② 🔥 技能天梯热榜（同页四区，均可折叠；热榜默认展开，每页 10 个，翻页自动译中文）
+          ├ 🔥 技能天梯热榜（GitHub / Gitee / SkillsMP 按星聚合）
+          ├ 🔍 发现技能（按意愿搜索 Gitee/GitHub/DSH，内嵌 SkillDiscoverModal）
+          ├ 📦 已安装（技能库 skills/ + 插件库 plugins/ 同页管理）
+          └ ✨ 添加本地技能（网址→网页插件 / 软件名→技能 / 手动封装 EXE / API·MCP）
+       ③ 🔌 连接器（GitHub / S3 兼容对象存储）
        ④ 📱 手机遥控（同 WiFi 扫码配对，内嵌 MobileRemotePanel）
        ⑤ 🧠 统一算力调度台（内置免费 + 用户私有：健康度 / 延迟 / 频控 / 私有标签）
-       ⑥ 🔥 Skill 天梯热榜（官方每日精选，一键吞噬）
-       ⑦ 🎁 Token 福利（聚合全网免费 Token，每日领取集卡进化 白/蓝/金/闪）
+       ⑥ 🎁 Token 福利（聚合全网免费 Token，每日领取集卡进化 白/蓝/金/闪）
+       ⑦ 💡 提示词（prompts.chat 搜索 · 一键存为技能）
      历史沿革：Popover → 居中 Modal → 本版全屏 Hub。
      V6.2.0 网关原生化：网关内嵌在主程序里（与主程序同生共死，软件开即在线），
      不再读 gateway.json、不再探测/拉起外挂网关——直接写死默认基址并调 GET /v1/models。
@@ -18,6 +22,7 @@
 import { ref, computed, watch, nextTick } from "vue";
 import { storeToRefs } from "pinia";
 import { usePluginStore } from "../stores/pluginStore";
+import { useSkillsStore } from "../stores/skills";
 import { useDevmodeStore } from "../stores/devmode";
 import { useEvoMetricsStore } from "../stores/evoMetrics";
 import { useWebchatStore } from "../stores/webchat";
@@ -312,6 +317,7 @@ async function applyGatewayToBrainConfig() {
 }
 
 const pluginStore = usePluginStore();
+const skills = useSkillsStore();
 // 前端防线②：插件风险判定（作者白名单 + runExe 能力），非官方/未签名插件标红并在运行前强制确认
 const security = useSecurityStore();
 /** 插件风险等级（模板里直接调用，纯函数无副作用） */
@@ -938,6 +944,41 @@ function closeModal() {
   emit("update:visible", false);
 }
 
+// ===== 已安装 · 技能库（Gitee 安装落点 skills/）与插件库（plugins/）同页展示，消除落点分裂 =====
+/** 正在卸载的技能名（防连点） */
+const uninstallingSkill = ref("");
+
+/** 卸载技能包（只动 skills/，与插件卸载分开，避免「装了却找不到」） */
+async function uninstallSkillMeta(name: string, title: string) {
+  if (uninstallingSkill.value) return;
+  const go = await security.request({
+    title: `卸载技能「${title || name}」？`,
+    subtitle: "将从技能库移除该技能包，主脑与 @技能 将无法再使用它。",
+    items: [`技能：${title || name}（${name}）`, "此操作不可撤销（内置技能会被后端拒绝）"],
+    level: "danger",
+    confirmText: "确认卸载",
+  });
+  if (!go) return;
+  uninstallingSkill.value = name;
+  listMsg.value = null;
+  try {
+    const err = await skills.uninstall(name);
+    listMsg.value = err
+      ? { ok: false, text: `卸载失败：${err}` }
+      : { ok: true, text: `✓ 「${title || name}」已卸载` };
+  } finally {
+    uninstallingSkill.value = "";
+  }
+}
+
+/** 挂载技能（切到手动模式，用户选择绝对优先） */
+async function mountSkill(name: string) {
+  const err = await skills.select(name);
+  listMsg.value = err
+    ? { ok: false, text: `挂载失败：${err}` }
+    : { ok: true, text: `✓ 已挂载技能：${skills.currentTitle}` };
+}
+
 /** 我的模型源：默认收起，避免主界面杂乱；调度台齿轮/私有节点编辑直接展开定位。 */
 const sourcesOpen = ref(false);
 const sourcesEl = ref<HTMLElement | null>(null);
@@ -961,20 +1002,24 @@ async function editPrivateNode(channelId: string) {
 // Tab 列表（2026-11-22 去重合并）：
 // - 「专家库 + 团队专家」合并为一个【专家团队】：TeamPanel 本就是超集（组织架构 + 搜索 + 召唤 + 协作室），
 //   旧 ExpertCenterPanel 已删除；外部旧 id "team" 由 normalizeTab 别名直达，不破坏既有入口。
-// - 「发现技能 + 天梯热榜」合并为一个【发现技能】：热榜置顶 + 精选开源 + 双源搜索同页；旧 id "rank" 别名直达。
+// - 「发现技能 + 天梯热榜」合并为一个【技能天梯热榜】：热榜置顶 + 发现技能 + 已安装 + 添加本地同页折叠；
+//   旧 id "rank" / "installed" / "addlocal" 别名直达，不破坏既有入口。
 // - 「算力调度 + 巡航引擎」合并为一个【算力调度】：节点健康 + 会话模型 + 巡航白嫖控制台同页；旧 id "cruise" 别名直达。
 type ExtTab = "installed" | "experts" | "team" | "office" | "discover" | "addlocal" | "mobile" | "models" | "rank" | "prompts" | "token" | "cruise" | "mcp" | "connectors" | "roundtable";
 /** 合并前的旧 Tab id → 合并后的落点（外部直达 / 历史返回栈兼容） */
 const TAB_ALIAS: Partial<Record<ExtTab, ExtTab>> = {
   team: "office",
   experts: "office",
+  roundtable: "office",
   rank: "discover",
+  installed: "discover",
+  addlocal: "discover",
   cruise: "models",
 };
 function normalizeTab(id: ExtTab): ExtTab {
   return TAB_ALIAS[id] ?? id;
 }
-const activeTab = ref<ExtTab>("installed");
+const activeTab = ref<ExtTab>("discover");
 /**
  * 返回按钮（关闭按钮左边）的历史栈：
  * - 随手切 Tab（已安装 → 手机遥控 → …）时压栈，返回逐级退回到上一个 Tab；
@@ -993,37 +1038,72 @@ function goBack() {
   const prev = tabHistory.value.pop();
   if (prev) {
     activeTab.value = prev;
-    if (prev === "installed") void pluginStore.fetchPlugins();
     return;
   }
   closeModal();
 }
 const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
-  // ① 组织与协作：专家 → 办公室 → 圆桌
-  { id: "office", label: "专家/团队办公室", icon: "👥", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活，互联互通" },
-  { id: "roundtable", label: "圆桌日志", icon: "🗣", tip: "多 Agent 辩论的群聊式回放：谁说了什么、结论与分歧" },
+  // ① 组织与协作：专家办公室（含圆桌日志折叠区）
+  { id: "office", label: "专家/团队办公室", icon: "👥", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活 + 圆桌日志，全部板块可折叠" },
 
-  // ② 能力扩展：MCP → 连接器 → 发现 → 添加本地 → 插件（已安装）
+  // ② 能力扩展：MCP → 连接器 → 技能天梯热榜（热榜/发现/已安装/添加本地四区折叠）
   { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
   { id: "connectors", label: "连接器", icon: "🔌", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
-  { id: "discover", label: "发现技能", icon: "🔍", tip: "GitHub / Gitee / SkillsMP 三源热榜 + 精选开源 + 双源搜索" },
-  { id: "addlocal", label: "添加本地", icon: "✨", tip: "网址→插件 / 软件→技能" },
-  { id: "installed", label: "已安装", icon: "📦", tip: "已接入插件与技能" },
+  { id: "discover", label: "技能天梯热榜", icon: "🔥", tip: "天梯热榜（默认展开，每页 10 个，翻页自动译中文）+ 发现技能 + 已安装 + 添加本地（均可折叠）" },
 
   // ③ 算力与设备：算力调度（运行态）→ Token 福利（补给）→ 手机遥控
   { id: "models", label: "算力调度", icon: "🧠", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
   { id: "token", label: "Token 福利", icon: "🎁", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
-  { id: "mobile", label: "手机遥控", icon: "📱", tip: "扫手机二维码远程指挥电脑（扫码 / 输码，可 4G/5G 跨网）" },
+  { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
 
   // ④ 提示词放最右
   { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
 ];
+/**
+ * 扩展中心内各折叠区状态：
+ * - 技能天梯热榜 Tab：热榜默认展开，发现技能 / 已安装 / 添加本地默认收起；
+ * - 算力调度 Tab：巡航引擎默认收起；
+ * - 专家办公室 Tab：圆桌日志默认收起。
+ * 折叠头统一用「图标 + 主标题 + 徽标」保持高辨识度。
+ */
+const folds = ref({
+  rank: true,
+  discover: false,
+  installed: false,
+  addlocal: false,
+  cruise: false,
+  roundtable: false,
+});
+type FoldKey = keyof typeof folds.value;
+function toggleFold(k: FoldKey) {
+  folds.value[k] = !folds.value[k];
+  if (k === "installed" && folds.value.installed) {
+    void pluginStore.fetchPlugins();
+    void skills.ensure();
+  }
+}
+
+/** 旧 id 直达：installed / addlocal / rank 已并入「技能天梯热榜」，先展开对应折叠区 */
+function revealLegacyFold(id: ExtTab) {
+  if (id === "installed") {
+    folds.value.installed = true;
+    void pluginStore.fetchPlugins();
+    void skills.ensure();
+  } else if (id === "addlocal") {
+    folds.value.addlocal = true;
+  } else if (id === "rank") {
+    folds.value.rank = true;
+  } else if (id === "roundtable") {
+    folds.value.roundtable = true;
+  }
+}
+
 function switchTab(id: ExtTab) {
+  revealLegacyFold(id);
   const target = normalizeTab(id);
   if (target === activeTab.value) return;
   tabHistory.value.push(activeTab.value);
   activeTab.value = target;
-  if (target === "installed") void pluginStore.fetchPlugins();
 }
 
 /**
@@ -1116,6 +1196,10 @@ watch(activeTab, async (id) => {
 function focusTab(id: ExtTab, origin = "") {
   tabHistory.value = [];
   openedFrom.value = origin;
+  // 旧 id 直达：先展开对应折叠区，再落到合并后的 Tab
+  if (id === "installed") folds.value.installed = true;
+  else if (id === "addlocal") folds.value.addlocal = true;
+  else if (id === "rank") folds.value.rank = true;
   activeTab.value = normalizeTab(id);
 }
 defineExpose({ focusTab });
@@ -1453,7 +1537,7 @@ watch(
           <div class="ext-head-title">
             <span class="ext-head-ico">🧩</span>
             <h2>扩展中心</h2>
-            <span class="ext-head-sub">已安装 · 专家/团队办公室 · 发现技能（含天梯热榜） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
+            <span class="ext-head-sub">专家/团队办公室（含圆桌日志） · 技能天梯热榜（热榜/发现/已安装/添加本地） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
           <!-- 返回（关闭左边）：先逐级退回上一个 Tab；退无可退则关弹层回到来源界面 -->
           <button
@@ -1482,7 +1566,7 @@ watch(
         </div>
 
         <!-- ============ Tab 内容 ============ -->
-        <div class="ext-body">
+        <div class="ext-body" :class="{ 'ext-body-stack': activeTab === 'discover' }">
           <!-- ---- Tab · 大模型 ---- -->
           <div v-show="activeTab === 'models'" class="ext-section">
             <!-- 算力健康度看板（IPC 直读网关 ProviderHealthPool + RateLedger） -->
@@ -1544,9 +1628,23 @@ watch(
                 {{ poolTestMsg }}
               </span>
             </div>
-            <!-- 🚀 巡航引擎（原独立 Tab，现并入算力调度：找池 / 冷却切换与节点健康同页联动） -->
-            <div class="ext-section-title">巡航引擎 · 免费算力永不欠费</div>
-            <CruiseConsole @open-welfare="switchTab('token')" />
+            <!-- 🚀 巡航引擎（原独立 Tab，现并入算力调度）：默认收起，点标题展开 -->
+            <section class="ext-fold ext-fold-inline" :class="{ open: folds.cruise }">
+              <button
+                class="ext-fold-head"
+                :aria-expanded="folds.cruise"
+                @click="toggleFold('cruise')"
+              >
+                <span class="ext-fold-ico">🚀</span>
+                <span class="ext-fold-title">巡航引擎 · 免费算力永不欠费</span>
+                <span class="ext-fold-badge">全网自动找池 · 429 自动冷却切换 · 每日额度心跳</span>
+                <span class="ext-fold-spacer" />
+                <span class="ext-fold-caret">{{ folds.cruise ? "▾" : "▸" }}</span>
+              </button>
+              <div v-show="folds.cruise" class="ext-fold-body ext-fold-body-flush">
+                <CruiseConsole @open-welfare="switchTab('token')" />
+              </div>
+            </section>
           </div>
 
           <!-- ---- Tab · 核心 MCP 推荐（V8.2：内置预设硬编码，离线可用）---- -->
@@ -1671,8 +1769,21 @@ watch(
             <ConnectorPanel />
           </div>
 
-          <!-- ---- Tab · 接入新工具 ---- -->
-          <div v-show="activeTab === 'addlocal'" class="ext-section">
+          <!-- ---- 折叠区 · ✨ 添加本地技能（并入「技能天梯热榜」Tab，默认收起） ---- -->
+          <div v-show="activeTab === 'discover'" class="ext-section ext-fold" :style="{ order: 3 }">
+            <button
+              class="ext-fold-head"
+              :aria-expanded="folds.addlocal"
+              @click="toggleFold('addlocal')"
+            >
+              <span class="ext-fold-ico">✨</span>
+              <span class="ext-fold-title">添加本地技能</span>
+              <span class="ext-fold-badge">网址 → 插件 / 软件 → 技能 / 封装 EXE / API · MCP</span>
+              <span class="ext-fold-spacer" />
+              <span class="ext-fold-caret">{{ folds.addlocal ? "▾" : "▸" }}</span>
+            </button>
+            <div v-show="folds.addlocal" class="ext-fold-body">
+            <!-- ---- Tab · 接入新工具 ---- -->
             <div class="ext-section-title">接入新工具</div>
             <div class="ext-tool-row">
               <input
@@ -1877,10 +1988,25 @@ watch(
                 </div>
               </div>
             </div>
+            </div>
           </div>
 
-          <!-- ---- Tab · 我的插件 ---- -->
-          <div v-show="activeTab === 'installed'" class="ext-section">
+          <!-- ---- 折叠区 · 📦 已安装（并入「技能天梯热榜」Tab，默认收起） ---- -->
+          <div v-show="activeTab === 'discover'" class="ext-section ext-fold" :style="{ order: 2 }">
+            <button
+              class="ext-fold-head"
+              :aria-expanded="folds.installed"
+              @click="toggleFold('installed')"
+            >
+              <span class="ext-fold-ico">📦</span>
+              <span class="ext-fold-title">已安装</span>
+              <span class="ext-fold-badge">
+                {{ pluginStore.plugins.length }} 个插件 · {{ skills.list.length }} 个技能
+              </span>
+              <span class="ext-fold-spacer" />
+              <span class="ext-fold-caret">{{ folds.installed ? "▾" : "▸" }}</span>
+            </button>
+            <div v-show="folds.installed" class="ext-fold-body">
             <!-- 能力升级中心：依据「用户真实常用任务」巡检已装能力 + 域内推荐，绝不随机泛搜 -->
             <div class="cap-panel">
               <div class="cap-head">
@@ -1996,6 +2122,37 @@ watch(
               </button>
             </div>
             <div v-show="instSub === 'plugins'" class="ext-list">
+              <!-- 技能库（Gitee 技能包落点 skills/）：与插件分开管理，避免装完在「已安装」看不到 -->
+              <div class="ext-subgroup-title">🧩 技能库 · {{ skills.list.length }} 个（skills/）</div>
+              <div v-for="s in skills.list" :key="s.name" class="ext-card-item">
+                <span class="ext-ico">🧩</span>
+                <div class="ext-card-main">
+                  <div class="ext-card-name-row">
+                    <span class="ext-card-name" :title="s.title || s.name">{{ s.title || s.name }}</span>
+                    <span class="ext-card-type" :title="s.language">{{ s.language }}</span>
+                    <span v-if="skills.current === s.name" class="ext-api-badge">当前挂载</span>
+                  </div>
+                  <div v-if="s.description" class="ext-card-desc">{{ s.description }}</div>
+                </div>
+                <button
+                  v-if="skills.current !== s.name"
+                  class="ext-run-btn"
+                  :title="'挂载 ' + (s.title || s.name)"
+                  @click="mountSkill(s.name)"
+                >
+                  挂载
+                </button>
+                <button
+                  class="ext-uninstall-btn"
+                  :disabled="uninstallingSkill === s.name"
+                  :title="'卸载 ' + (s.title || s.name)"
+                  @click="uninstallSkillMeta(s.name, s.title)"
+                >
+                  <span v-if="uninstallingSkill === s.name" class="ext-spinner" />
+                  {{ uninstallingSkill === s.name ? "" : "卸载" }}
+                </button>
+              </div>
+              <div class="ext-subgroup-title">🔌 插件 · {{ pluginStore.plugins.length }} 个（plugins/）</div>
               <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
                 <span class="ext-ico">{{ iconOf(p) }}</span>
                 <div class="ext-card-main">
@@ -2056,7 +2213,7 @@ watch(
                 </button>
               </div>
               <div v-if="!pluginStore.plugins.length" class="ext-empty">
-                暂无插件 · 在「接入新工具」输入网址或软件名接入
+                暂无插件 · 展开「添加本地技能」输入网址或软件名接入
               </div>
             </div>
             <!-- Self-Improving 级别二 · 组合技能：把主脑最近一次成功步骤打包成 .js 技能 -->
@@ -2113,6 +2270,7 @@ watch(
             <div v-if="listMsg" :class="['ext-msg', listMsg.ok ? 'ok' : 'err']">
               {{ listMsg.text }}
             </div>
+            </div>
           </div>
 
           <!-- ---- Tab · 👥 专家/团队办公室（原「专家团队 + 办公室」合并：看板 + 名册 + 协作室 + 责任派活一页互联互通） ---- -->
@@ -2133,45 +2291,95 @@ watch(
               </span>
             </div>
             <TeamOfficePanel />
+
+            <!-- 圆桌日志（原独立 Tab，现并入专家页；默认收起，标题常显） -->
+            <section class="ext-fold ext-fold-inline" :class="{ open: folds.roundtable }">
+              <button
+                class="ext-fold-head"
+                :aria-expanded="folds.roundtable"
+                @click="toggleFold('roundtable')"
+              >
+                <span class="ext-fold-ico">🗣</span>
+                <span class="ext-fold-title">圆桌日志 · 多 Agent 辩论回放</span>
+                <span class="ext-fold-badge">发言 / 结论 / 分歧 · 关进程不丢</span>
+                <span class="ext-fold-spacer" />
+                <span class="ext-fold-caret">{{ folds.roundtable ? "▾" : "▸" }}</span>
+              </button>
+              <div v-show="folds.roundtable" class="ext-fold-body">
+                <RoundtableLog embedded />
+              </div>
+            </section>
           </div>
 
-          <!-- ---- Tab · 🔍 发现技能（原「发现技能 + 天梯热榜」合并：热榜置顶 + 精选开源 + 双源搜索同页） ---- -->
-          <div v-show="activeTab === 'discover'" class="ext-section ext-section-embed">
-            <!-- 🔥 官方天梯热榜 Top 50（原独立 Tab，现置顶内嵌：先逛榜，再搜更多） -->
-            <div class="discover-rank-wrap">
-              <SkillRankPanel />
-            </div>
-            <!-- 精选开源：已落地到平台的三套开源能力（点动作直达对应 Tab / 上游仓库） -->
-            <div class="kw-lane">
-              <div class="kw-lane-head">精选开源 · 已接入本平台的能力</div>
-              <ul class="kw-lane-list">
-                <li v-for="s in openSourcePicks" :key="s.id" class="kw-pick">
-                  <span class="kw-pick-ico">{{ s.icon }}</span>
-                  <div class="kw-pick-main">
-                    <h4>
-                      {{ s.name }}
-                      <span class="kw-pick-tag">{{ s.tag }}</span>
-                    </h4>
-                    <p>{{ s.desc }}</p>
-                  </div>
-                  <button
-                    v-if="s.tab"
-                    class="kw-pick-btn"
-                    @click="s.tab && switchTab(s.tab)"
-                  >
-                    {{ s.action }}
-                  </button>
-                  <button
-                    v-else-if="s.url"
-                    class="kw-pick-btn kw-pick-btn-ghost"
-                    @click="api.openUrl(s.url)"
-                  >
-                    {{ s.action }}
-                  </button>
-                </li>
-              </ul>
-            </div>
-            <SkillDiscoverModal embedded />
+          <!-- ---- Tab · 🔥 技能天梯热榜（热榜 + 发现技能 + 已安装 + 添加本地，四区可折叠） ---- -->
+          <div v-show="activeTab === 'discover'" class="ext-section ext-section-embed" :style="{ order: 1 }">
+            <!-- 折叠区① · 热榜：默认展开，每页 10 个，翻页自动译中文 -->
+            <section class="ext-fold ext-fold-flat" :class="{ open: folds.rank }">
+              <button
+                class="ext-fold-head"
+                :aria-expanded="folds.rank"
+                @click="toggleFold('rank')"
+              >
+                <span class="ext-fold-ico">🔥</span>
+                <span class="ext-fold-title">技能天梯热榜</span>
+                <span class="ext-fold-badge">GitHub · Gitee · SkillsMP 按星聚合 · 每页 10</span>
+                <span class="ext-fold-spacer" />
+                <span class="ext-fold-caret">{{ folds.rank ? "▾" : "▸" }}</span>
+              </button>
+              <div v-show="folds.rank" class="ext-fold-body ext-fold-body-flush">
+                <div class="discover-rank-wrap">
+                  <SkillRankPanel />
+                </div>
+              </div>
+            </section>
+
+            <!-- 折叠区② · 发现技能：默认收起，标题保持高辨识度 -->
+            <section class="ext-fold ext-fold-flat" :class="{ open: folds.discover }">
+              <button
+                class="ext-fold-head"
+                :aria-expanded="folds.discover"
+                @click="toggleFold('discover')"
+              >
+                <span class="ext-fold-ico">🔍</span>
+                <span class="ext-fold-title">发现技能</span>
+                <span class="ext-fold-badge">AI 按意愿搜索 · Gitee / GitHub / DSH 市场</span>
+                <span class="ext-fold-spacer" />
+                <span class="ext-fold-caret">{{ folds.discover ? "▾" : "▸" }}</span>
+              </button>
+              <div v-show="folds.discover" class="ext-fold-body ext-fold-body-flush">
+                <!-- 精选开源：已落地到平台的三套开源能力（点动作直达对应 Tab / 上游仓库） -->
+                <div class="kw-lane">
+                  <div class="kw-lane-head">精选开源 · 已接入本平台的能力</div>
+                  <ul class="kw-lane-list">
+                    <li v-for="s in openSourcePicks" :key="s.id" class="kw-pick">
+                      <span class="kw-pick-ico">{{ s.icon }}</span>
+                      <div class="kw-pick-main">
+                        <h4>
+                          {{ s.name }}
+                          <span class="kw-pick-tag">{{ s.tag }}</span>
+                        </h4>
+                        <p>{{ s.desc }}</p>
+                      </div>
+                      <button
+                        v-if="s.tab"
+                        class="kw-pick-btn"
+                        @click="s.tab && switchTab(s.tab)"
+                      >
+                        {{ s.action }}
+                      </button>
+                      <button
+                        v-else-if="s.url"
+                        class="kw-pick-btn kw-pick-btn-ghost"
+                        @click="api.openUrl(s.url)"
+                      >
+                        {{ s.action }}
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+                <SkillDiscoverModal embedded />
+              </div>
+            </section>
           </div>
 
           <!-- ---- Tab · 📱 手机遥控（简化卡片：真实二维码 + 配对码，扫码/输码远程指挥电脑） ---- -->
@@ -2196,16 +2404,12 @@ watch(
                 <span class="ext-sources-tag">高级 · 默认收起</span>
               </summary>
               <p class="ext-sources-note">
-                免费网关默认可用，无需配置。这里只做<strong>网关侧汇总</strong>（免费池 + 私有源 + 外部 Agent 直连 Key）；
-                多中转站 / 自定义 API 的增删改请在「设置 → 模型网关」维护。
+                这里管的是<strong>本地网关模型池</strong>（upstreams.json）：福利领到的 Key 会自动进池，
+                并给 Cursor / Cline 等外部 Agent 提供直连地址与 Key。
+                主脑对话自己的 API 直连通道请在「设置 → 模型网关」维护（providers.json），两处数据互不重复。
               </p>
               <GatewaySourcesPanel :focus-channel="gatewayFocusChannel" />
             </details>
-          </div>
-
-          <!-- ---- Tab · 🗣 圆桌日志（V9.0 多 Agent 群聊式回放：发言 / 结论 / 分歧） ---- -->
-          <div v-show="activeTab === 'roundtable'" class="ext-section ext-section-roundtable">
-            <RoundtableLog />
           </div>
 
           <!-- ---- Tab · 🔍 找提示词（prompts.chat 生态王牌） ---- -->
@@ -2439,6 +2643,98 @@ watch(
   overflow: auto;
   padding: 0;
 }
+/* ===== 技能天梯热榜 Tab · 四区折叠（热榜默认展开，其余收起） ===== */
+/* 四区同页堆叠：用 flex + order 把锁定的区块顺序排好（热榜 → 已安装 → 添加本地） */
+.ext-body-stack {
+  display: flex;
+  flex-direction: column;
+}
+.ext-body-stack .ext-section-embed {
+  height: auto;
+  overflow: visible;
+}
+.ext-fold {
+  flex: 0 0 auto;
+  margin: 10px 14px;
+  border: 1px solid #2b3a4f;
+  border-radius: 12px;
+  background: rgba(17, 24, 39, 0.35);
+  overflow: hidden;
+}
+/* 添加本地 / 已安装原本是 .ext-section：去掉内边距，交给折叠头与折叠体 */
+.ext-fold.ext-section {
+  padding: 0;
+  gap: 0;
+}
+/* 算力调度页内联折叠：不再叠加外层 section 的左右留白 */
+.ext-fold-inline {
+  margin: 8px 0 0;
+}
+.ext-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(217, 70, 239, 0.08));
+  color: #f3f4f6;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.ext-fold-head:hover {
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.26), rgba(217, 70, 239, 0.14));
+}
+.ext-fold.open > .ext-fold-head {
+  border-bottom-color: #2b3a4f;
+}
+.ext-fold-ico {
+  font-size: 16px;
+  line-height: 1;
+}
+.ext-fold-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+.ext-fold-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.15);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+}
+.ext-fold-spacer {
+  flex: 1;
+}
+.ext-fold-caret {
+  font-size: 12px;
+  color: #9ca3af;
+}
+.ext-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+}
+/* 热榜 / 发现技能：面板自身已有内边距与布局，折叠体不再加 padding */
+.ext-fold-body-flush {
+  padding: 0;
+  gap: 0;
+}
+/* 已安装内部分组标题（技能库 / 插件库） */
+.ext-subgroup-title {
+  margin: 6px 0 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #9ca3af;
+}
+
 /* 手机遥控：卡片水平居中（纵向靠顶），避免贴左边 */
 .mm-center {
   display: flex;

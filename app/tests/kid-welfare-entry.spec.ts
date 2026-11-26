@@ -41,20 +41,15 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
   });
 });
 
-describe("儿童模式 🎁 直达 Token 福利 Tab", () => {
-  it("KidHome 右上角有 🎁 按钮并 emit open-welfare", () => {
+describe("儿童模式 🎁 Token 福利入口归属", () => {
+  it("儿童界面不再放大人的 🎁 福利按钮（入口统一在专业/开发者模式的扩展中心）", () => {
     const src = read(KID);
-    // 1. 声明了事件（而不是直接 import 扩展中心：儿童模式不该自己持有那个实例）
+    // Token 福利属于大人功能，新版儿童 UI 已移除右上角直达按钮
+    expect(src).not.toContain("welfare-btn");
+    expect(src).not.toMatch(/emit\('open-welfare'\)/);
+    expect(src).toContain("Token 福利是大人功能");
+    // 声明保留，避免父组件监听落到根节点变成未知属性
     expect(src).toMatch(/defineEmits<\{[^}]*open-welfare/);
-    // 2. 按钮存在且点击即 emit
-    expect(src).toContain("welfare-btn");
-    expect(src).toMatch(/@click\.stop="[^"]*emit\('open-welfare'\)"/);
-    // 3. 按钮必须落在右上角容器 .top-actions 里（挪到别处就不叫「右上角直达」了）
-    const actionsStart = src.indexOf('class="top-actions"');
-    const actionsEnd = src.indexOf('class="palette-wrap"');
-    expect(actionsStart).toBeGreaterThan(-1);
-    expect(actionsEnd).toBeGreaterThan(actionsStart);
-    expect(src.slice(actionsStart, actionsEnd)).toContain("welfare-btn");
   });
 
   it("MainLayout 收到事件后开弹层并 focusTab('token')", () => {

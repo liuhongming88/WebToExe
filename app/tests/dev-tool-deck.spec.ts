@@ -12,16 +12,16 @@ const DOCK = "../src/components/workbench/FloatingDock.vue";
 const LAYOUT = "../src/components/layout/MainLayout.vue";
 
 describe("🛠 工具岛 · 已退场（V8.5 极简工具条）", () => {
-  it("DevTerminal 不再挂载悬停甲板，改为 composer 内 ＋/🛡 两级 mini 菜单", () => {
+  it("DevTerminal 不再挂载悬停甲板，改为 composer 内 ＋/⋯ 合并菜单", () => {
     const src = read(DEV);
     // 工具岛整段撤出：没有 hover 区、没有 DevToolDeck 实例、没有 300ms 移入缓冲
     expect(src).not.toContain('class="tool-zone"');
     expect(src).not.toContain("@mouseenter=\"onToolEnter\"");
     expect(src).not.toContain("<DevToolDeck");
     expect(src).not.toContain("deckInitialSub");
-    // 取而代之：＋ 添加 / 🛡 权限 两枚常驻图标 + 各自的 mini-pop
+    // 取而代之：＋ 添加 / ⋯ 工具与权限（权限三档、计费、辩论、提示词、截图都在里面）
     expect(src).toContain('class="icon plus"');
-    expect(src).toContain('class="icon shield"');
+    expect(src).toContain('class="icon tools"');
     expect(src).toContain('class="mini-pop"');
     expect(src).toContain("setPermLevel(p.id)");
   });
@@ -67,8 +67,8 @@ describe("🛠 工具岛 · 芯片平铺（用户点名的入口都在）", () =
     expect(read(DOCK)).not.toContain("👥 专家");
   });
 
-  it("技能连扩展中心技能页（installed 是「已接入插件与技能」），插件默认自动", () => {
-    expect(deck).toContain("扩展中心 · 已安装");
+  it("技能连扩展中心技能页（installed 折叠区是「已接入插件与技能」），插件默认自动", () => {
+    expect(deck).toContain("技能天梯热榜 · 已安装");
     expect(deck).toContain("默认自动");
     expect(deck).toContain('emit(\'open-hub\', \'installed\')');
     expect(deck).toContain('emit(\'open-hub\', \'experts\')');

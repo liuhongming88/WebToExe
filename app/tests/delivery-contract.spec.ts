@@ -4,6 +4,7 @@ import {
   carrierMismatch,
   falseSummaryDetect,
   dashboardGaps,
+  decidePipeline,
   type Carrier,
 } from "../src/utils/deliverySpec";
 
@@ -27,6 +28,81 @@ describe("交付路由契约 DRC：载体决策", () => {
 
   it("普通网页 / H5 → 载体 html", () => {
     expect(buildDeliverySpec("写一个官网首页").carrier).toBe("html");
+  });
+
+  it("用户点名 C++ 时，即使语言字段残留 html，也不准套 web_exe 壳", () => {
+    expect(buildDeliverySpec("用 C++ 写个控制台打地鼠", { language: "html" }).carrier).toBe("cpp");
+  });
+});
+
+describe("交付路由契约 DRC：流水线锁定（需求载体 > 磁盘残留）", () => {
+  const disk = (o: Partial<{ py: boolean; cpp: boolean; html: boolean }>) => ({
+    py: false,
+    cpp: false,
+    html: false,
+    ...o,
+  });
+
+  it("打地鼠（html 语言 + 残留 cpp 与 html 并存）→ 仍走 web_exe", () => {
+    const d = decidePipeline({
+      reqText: "写个有控制开关的打地鼠游戏",
+      language: "html",
+      current: "web_exe",
+      disk: disk({ cpp: true, html: true }),
+    });
+    expect(d.type).toBe("web_exe");
+    expect(d.carrier).toBe("html");
+  });
+
+  it("网页需求 + 目录里只有残留 main.cpp → 不改判 cpp17，交给后端 fail-closed", () => {
+    const d = decidePipeline({
+      reqText: "写个有控制开关的打地鼠游戏",
+      language: "html",
+      current: "web_exe",
+      disk: disk({ cpp: true }),
+    });
+    expect(d.type).toBe("web_exe");
+  });
+
+  it("用户点名 C++ → 强制 cpp17，绝不走 web_exe 流水线", () => {
+    const d = decidePipeline({
+      reqText: "用 C++ 写个控制台打地鼠",
+      language: "html",
+      current: "web_exe",
+      disk: disk({ cpp: true, html: true }),
+    });
+    expect(d.type).toBe("cpp17");
+    expect(d.carrier).toBe("cpp");
+  });
+
+  it("点名 C++ 而目录里只剩残留 html → 仍是 cpp17，不被改判 web_exe", () => {
+    const d = decidePipeline({
+      reqText: "用 C++ 写个控制台打地鼠",
+      language: "html",
+      current: "web_exe",
+      disk: disk({ html: true }),
+    });
+    expect(d.type).toBe("cpp17");
+  });
+
+  it("磁盘只有 html（技能残留 cpp）→ 校正回 web_exe", () => {
+    const d = decidePipeline({
+      reqText: "做个倒计时页面",
+      language: "cpp",
+      current: "cpp17",
+      disk: disk({ html: true }),
+    });
+    expect(d.type).toBe("web_exe");
+  });
+
+  it("磁盘只有 py → 校正回 python", () => {
+    const d = decidePipeline({
+      reqText: "做个桌面小工具",
+      language: "cpp",
+      current: "cpp17",
+      disk: disk({ py: true }),
+    });
+    expect(d.type).toBe("python");
   });
 });
 

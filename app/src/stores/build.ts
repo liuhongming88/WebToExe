@@ -32,6 +32,7 @@ import { useKidmodeStore } from "./kidmode";
 import { useDevmodeStore } from "./devmode";
 import { useFederationStore } from "./federation";
 import { MOBILE_INTENT_RE } from "./requirement";
+import { decidePipeline } from "../utils/deliverySpec";
 
 /** 当前构建模式（决定产物专属 Logo / 儿童标题 Emoji）：kid=儿童 / dev=开发者 / 其余 pro（默认） */
 function currentBuildMode(): "kid" | "pro" | "dev" {
@@ -281,64 +282,30 @@ export const useBuildStore = defineStore("build", {
         const manualMobile = skills.mode === "manual" && skills.current === "mobile_web";
         const goApk =
           lang === "html" && skills.current === "mobile_web" && (explicitMobile || manualMobile);
-        let type: string =
-          lang === "python" ? "python" : lang === "html" ? (goApk ? "html_apk" : "web_exe") : "cpp17";
-        // 物理绝缘：以 src/ 里真实存在的源码为准。技能状态可能残留，曾出现
-        // 「Python 代码被当成 C++」→ 下载 MinGW、调 g++ 打包必然失败。
-        //
-        // 【V8.4.4 真机修正】但磁盘残留不能反向否决**本轮需求**：
-        // 真机 21:52 要"写一个倒计时时钟，单文件 HTML"，项目目录里还留着上一轮的
-        // cpp 源码，于是被这里判成 cpp17，平台转头去调 g++ 编译一段 HTML ——
-        // 用户看到的就是"HTML 需求被当 C++ 处理"。所以先按需求文本锁定目标语言，
-        // 需求明说是网页/HTML/单文件时，磁盘里的 cpp/py 残留一律不算数。
-        const wantsWeb = /\bhtml\b|网页|页面|单文件|浏览器|前端|看板|大屏|h5|前端页面/i.test(reqText);
-        if (wantsWeb && type !== "html_apk") {
-          type = "web_exe";
-          if (lang !== "html") {
-            useLogStore().push(
-              "BUILD",
-              "需求明确是网页产物：本轮流水线锁定 web_exe（忽略目录里遗留的 cpp/py 源码）",
-              "warn",
-            );
-          }
+
+        let type: string;
+        if (goApk) {
+          type = "html_apk";
         } else {
+          // 磁盘源码只作为「一致性校正」输入，能不能改判由 DRC 载体契约说了算。
+          // 2026-11-26 打地鼠真机：目录里残留上一轮 src/main.cpp（内容是一段
+          // "Missing project dependency manifest" 占位报错），旧逻辑 hasCpp 优先
+          // 把网页需求洗成 cpp17，最后把占位报错编译成 exe。载体错位必须 fail-closed。
+          const disk = { py: false, cpp: false, html: false };
           try {
-          const bundle = await api.readProjectSources(root);
-          const files = bundle.files.map((f) => f.path);
-          const hasPy = files.some((p) => /\.py$/i.test(p));
-          const hasCpp = files.some((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
-          const hasHtml = files.some((p) => /\.html?$/i.test(p));
-          const decided =
-            hasPy && !hasCpp
-              ? "python"
-              : hasCpp && !hasPy
-                ? "cpp17"
-                : hasHtml && !hasCpp && !hasPy
-                  ? "web_exe"
-                  : type;
-          if (decided !== type) {
-            useLogStore().push(
-              "BUILD",
-              `技能状态与磁盘源码不一致，已按 src/ 实际文件改为「${decided}」流水线`,
-              "warn",
-            );
-            type = decided;
+            const bundle = await api.readProjectSources(root);
+            const files = bundle.files.map((f) => f.path);
+            disk.py = files.some((p) => /\.py$/i.test(p));
+            disk.cpp = files.some((p) => /\.(cpp|cc|cxx|c)$/i.test(p));
+            disk.html = files.some((p) => /\.html?$/i.test(p));
+          } catch {
+            // 读不到源码就只按需求走：后端 start_build 有同样的 fail-closed 兜底
           }
-        } catch {
-          // 读不到源码就按技能走：后端 start_build 有同样规则的兜底
-        }
-        }
-        // 网页监工 Agent：HTML 且未满足 APK 通道条件 → 明确锁定 web_exe，绝不落 APK。
-        // 【V8.2.1 修复】物理绝缘优先：src/ 里已是 C++/Python 真实源码时（type 已被上面判定为
-        // cpp17 / python），技能状态残留的 html 不得再把它覆盖回 web_exe——那会导致
-        // 「src/main.cpp 已就位却报 Web 构建缺少 src/index.html」的假失败（2026-11-18 实测）。
-        if (lang === "html" && !goApk && type !== "cpp17" && type !== "python") {
-          type = "web_exe";
-          useLogStore().push(
-            "BUILD",
-            "网页监工 Agent：非「手动选移动端技能 / 明确要求手机 APK」需求，已锁定 Windows 桌面 Web 应用（web_exe），禁止安卓 APK 通道。",
-            "warn",
-          );
+          const current =
+            lang === "python" ? "python" : lang === "html" ? "web_exe" : "cpp17";
+          const decision = decidePipeline({ reqText, language: lang, current, disk });
+          type = decision.type;
+          if (decision.reason) useLogStore().push("BUILD", decision.reason, "warn");
         }
         if (type === "python") {
           useLogStore().push("BUILD", "检测到 Python 技能，调用 PyInstaller 打包…");

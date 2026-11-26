@@ -8,6 +8,14 @@
 import { defineStore } from "pinia";
 import { listAllArtifacts, type Artifact } from "../api/invoke";
 
+/** 系统内置图标（模式 logo / favicon）：构建时会拷进 dist，绝不能出现在「我的产物」 */
+const SYSTEM_ASSET_NAMES = new Set(["kid_logo.png", "logo.png", "favicon.png"]);
+
+function isSystemAsset(a: Artifact): boolean {
+  const base = (a.name || "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  return SYSTEM_ASSET_NAMES.has(base);
+}
+
 export const useArtifactsStore = defineStore("artifacts", {
   state: () => ({
     /** 产物列表（当前项目 + 最近项目，按修改时间倒序） */
@@ -31,7 +39,7 @@ export const useArtifactsStore = defineStore("artifacts", {
       if (this.refreshing) return; // 幂等：进行中不重复拉
       this.refreshing = true;
       try {
-        this.list = await listAllArtifacts(target);
+        this.list = (await listAllArtifacts(target)).filter((a) => !isSystemAsset(a));
         this.root = target;
       } catch {
         // listAllArtifacts 内部已吞掉单项目错误；到这里保底不清空

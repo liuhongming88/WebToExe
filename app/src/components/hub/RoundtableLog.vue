@@ -1,7 +1,7 @@
 <template>
-  <div class="rt">
+  <div class="rt" :class="{ embedded }">
     <div class="rt-head">
-      <div class="rt-title">
+      <div v-if="!embedded" class="rt-title">
         <span class="rt-ico">🗣</span>
         <div>
           <div class="rt-name">圆桌群聊日志</div>
@@ -61,6 +61,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, errMsg } from "../../api/invoke";
+
+/** embedded=true：作为「专家/团队办公室」内折叠区的内容渲染，隐藏自身大标题，避免与折叠标题重复 */
+defineProps<{ embedded?: boolean }>();
 
 interface RoundRow {
   ts: number;
@@ -170,6 +173,9 @@ function timeText(ts: number) {
 
 <style scoped>
 .rt { color: var(--text-main); }
+/* 内嵌进折叠区：只保留操作栏，标题由外层折叠头承担 */
+.rt.embedded .rt-head { align-items: center; }
+.rt.embedded .rt-actions { margin-left: auto; }
 .rt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .rt-title { display: flex; gap: 10px; align-items: center; }
 .rt-ico { font-size: 22px; }

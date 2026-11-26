@@ -525,6 +525,8 @@ export interface RootProbe {
   topEntries: number;
   preview: string[];
   looksLikeInstallDir: boolean;
+  /** 是否是平台自身源码目录（app/ 或仓库根）：不能作为构建项目根 */
+  looksLikePlatformSource?: boolean;
   /** 空 = 正常；非空 = 选错目录的具体原因 */
   reason: string;
 }

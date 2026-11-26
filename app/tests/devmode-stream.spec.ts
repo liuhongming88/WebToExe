@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { useDevmodeStore, REASON_MARK } from "../src/stores/devmode";
+import { useLogStore } from "../src/stores/log";
 
 describe("devmode 流式渲染批量合并（P0-1）", () => {
   beforeEach(() => {
@@ -34,6 +35,68 @@ describe("devmode 流式渲染批量合并（P0-1）", () => {
     expect(dev.lines[0].text).toBe("A");
     vi.advanceTimersByTime(150);
     expect(dev.lines[0].text).toBe("ABC");
+  });
+
+  it("断流自动重试时丢弃前半截，同一回答不会在终端出现两遍", () => {
+    const dev = useDevmodeStore();
+    dev.beginStreamTurn();
+    dev.appendStream("你好，有什么需要帮忙的？");
+    vi.advanceTimersByTime(150);
+    expect(dev.lines.filter((l) => l.kind === "stream").length).toBe(1);
+
+    // 网关断流后自动重试：前半截必须整行丢弃并清空缓冲
+    dev.onWarn("流式读取中断，正在自动重试（1/2）…");
+    expect(dev.lines.filter((l) => l.kind === "stream").length).toBe(0);
+    expect(dev.streamCount).toBe(0);
+
+    // 重试全文只落一行，不接在半截后面
+    dev.appendStream("你好，有什么需要帮忙的？");
+    vi.advanceTimersByTime(150);
+    const streams = dev.lines.filter((l) => l.kind === "stream");
+    expect(streams.length).toBe(1);
+    expect(streams[0].text).toBe("你好，有什么需要帮忙的？");
+  });
+
+  it("系统状态（[CHAT]/[SYS]/ok）同步到右侧日志，中间只保留聊天内容", () => {
+    const dev = useDevmodeStore();
+    const logs = useLogStore();
+    dev.log("ok", "[CHAT] 已回复，本轮未生成代码，也未触发编译");
+    dev.log("sys", "[SYS] 状态：等待中");
+    const texts = logs.entries.map((e) => e.text);
+    expect(texts).toContain("[CHAT] 已回复，本轮未生成代码，也未触发编译");
+    expect(texts).toContain("[SYS] 状态：等待中");
+  });
+
+  it("同一任务多轮重吐计划时只打印变化，计划 1 / 步骤 1 不再重复三遍", () => {
+    const dev = useDevmodeStore();
+    const plan = (items: Array<{ title: string; status: string }>) =>
+      "```plan\n" + JSON.stringify(items) + "\n```";
+
+    dev.beginStreamTurn();
+    dev.appendStream(plan([{ title: "项目扫描", status: "doing" }]));
+    vi.advanceTimersByTime(150);
+
+    // 第二轮模型把整份计划原样重吐：不得再打一遍
+    dev.beginStreamTurn();
+    dev.appendStream(plan([{ title: "项目扫描", status: "doing" }]));
+    vi.advanceTimersByTime(150);
+    const first = dev.lines.map((l) => l.text).join("\n");
+    expect((first.match(/⇒ 计划 1：项目扫描/g) ?? []).length).toBe(1);
+    expect(first).not.toContain("步骤 1");
+
+    // 第三轮状态真正变化 + 新增步骤：只输出变化
+    dev.beginStreamTurn();
+    dev.appendStream(
+      plan([
+        { title: "项目扫描", status: "done" },
+        { title: "写代码", status: "pending" },
+      ]),
+    );
+    vi.advanceTimersByTime(150);
+    const all = dev.lines.map((l) => l.text).join("\n");
+    expect((all.match(/⇒ 步骤 1：已完成/g) ?? []).length).toBe(1);
+    expect((all.match(/⇒ 计划 2：写代码/g) ?? []).length).toBe(1);
+    expect((all.match(/⇒ 计划 1：项目扫描/g) ?? []).length).toBe(1);
   });
 
   it("log() 前必须先把 pendingBuf 冲进当前 stream 行", () => {

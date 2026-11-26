@@ -591,6 +591,18 @@ pub async fn start_build(
 
     // 输出目录校验：必须是项目目录内的绝对路径（防御 `..` 越界与任意路径写入）
     let root_path = crate::security::validate_project_root(&root)?;
+    // 【路径污染红线】平台自身的源码/安装目录绝不能当构建根：
+    // 默认输出是 `<root>/dist`，一旦 root 是平台自己的 app/，就会把用户产物写进
+    // app/dist 并覆盖平台前端资源（2026-11-26 打地鼠真机事故）。
+    // 这里 fail-closed，直接拒绝并给出可操作指引。
+    if let Some(why) = crate::security::platform_source_reason(&root_path) {
+        return Err(AppError::new(
+            "PLATFORM_SOURCE_ROOT",
+            format!(
+                "{why}：已拒绝构建，避免覆盖平台自身前端资源。请用「＋ 新建项目」选择独立项目目录，产物会输出到 <项目>/dist"
+            ),
+        ));
+    }
     let output_dir = match output_dir {
         Some(dir) => {
             let normalized = crate::security::normalize_abs(std::path::Path::new(&dir));
@@ -685,6 +697,21 @@ pub async fn start_build(
     let bid = build_id.clone();
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
+        // 产物去向必须显式可追溯：任何一次构建都能在日志里看到输出目录，
+        // 防止再次出现「产物被悄悄写进平台自身目录」。
+        crate::events::emit_build(
+            &handle,
+            &bid,
+            "log",
+            serde_json::json!({
+                "stream": "stdout",
+                "line": format!("产物输出目录：{}", output_dir.display()),
+                "ts": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+            }),
+        );
         let result = match build_type.as_str() {
             "python" => {
                 PythonBuilder::run(
@@ -1017,6 +1044,16 @@ fn scan_artifact_dir(dir: &std::path::Path, out: &mut Vec<Artifact>) {
         }
         // 文件名清洗：允许中文（产物名可读 meta.title），仅排除控制字符/路径分隔
         if !file_name_sane(&p) {
+            continue;
+        }
+        // 系统内置图标（模式 logo / favicon）会被构建流程拷进 dist，
+        // 它们不是用户产物，不能污染「我的产物」列表。
+        let fname = p
+            .file_name()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(fname.as_str(), "kid_logo.png" | "logo.png" | "favicon.png") {
             continue;
         }
         let ext = p
@@ -1677,6 +1714,24 @@ mod tests {
         assert!(names.contains(&"海报.png"));
         assert!(names.contains(&"封面.webp"));
         assert!(!names.contains(&"notes.txt"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 系统内置图标（kid_logo / logo / favicon）不能被当成「我的产物」展示。
+    #[test]
+    fn scan_artifact_dir_skips_system_icons() {
+        let base = std::env::temp_dir().join(format!("wte_scan_sysimg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kid_logo.png"), b"FAKE").unwrap();
+        std::fs::write(dir.join("logo.png"), b"FAKE").unwrap();
+        std::fs::write(dir.join("favicon.png"), b"FAKE").unwrap();
+        std::fs::write(dir.join("game.png"), b"FAKE").unwrap();
+        let mut out = Vec::new();
+        scan_artifact_dir(&dir, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "game.png");
         let _ = std::fs::remove_dir_all(&base);
     }
 

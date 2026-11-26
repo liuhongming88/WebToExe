@@ -3178,6 +3178,31 @@ export const useAgentStore = defineStore("agent", {
       this.status = "已终止：排队重试已全部清空";
     },
 
+    /**
+     * 模式硬隔离：切到纯 API（开发者终端）前挂起网页 RPA。
+     * 网页侧的定时器、抓取、风控状态与 API 终端无关，必须全部停掉并清空瞬时字段；
+     * 否则「网页状态异常或被风控」会残留在右侧状态栏，看起来像 API 模式串台。
+     */
+    suspendWebRuntime() {
+      this.stopTimers();
+      void this.stopWebCapture();
+      if (this.envRejectTimer !== null) {
+        clearTimeout(this.envRejectTimer);
+        this.envRejectTimer = null;
+      }
+      this.envRejectBusy = false;
+      this.mode = "manual";
+      this.autoRunArmed = false;
+      this.clarifyPending = false;
+      this.clarifyResolve = null;
+      this.clearQueue();
+      this.webGenerating = false;
+      this.sentSeen = false;
+      this.phase = "idle";
+      this.countdown = 0;
+      this.status = "待命";
+    },
+
     /** 网页注入脚本回传代码 */
     onCode(pIn: WebAiCode) {
       let p = pIn;
@@ -3464,6 +3489,10 @@ export const useAgentStore = defineStore("agent", {
     /** 网页桥接状态（ready / sent / captured / capture-aborted 等） */
     onStatus(p: WebAiStatus) {
       const log = useLogStore();
+      // 硬隔离：纯 API（开发者终端）模式下，网页 RPA 的任何状态都不属于当前上下文。
+      // 看门狗/在途事件可能在切模式后一两秒才到达，这里直接丢弃，
+      // 防止「网页状态异常或被风控」写进 API 终端的状态栏与日志。
+      if (useDevmodeStore().enabled) return;
       // 图谱 MCP 车道：网页 AI 这边只是"顺手回了句话"，绝不抓码、绝不回传纠错、绝不重试
       if (this.mcpLane) {
         this.webMessage = p.message ?? "";

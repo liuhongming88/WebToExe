@@ -481,8 +481,13 @@ onUnmounted(() => {
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div ref="dockEl" class="dock">
+    <!-- 开发者终端：底部坞只留模式切换。语音 / 发送 / 清空 / 设置都在输入框那一行，
+         截图 / 权限 / 计费 / 辩论 / 提示词收进输入框左侧「⋯」，不再上下两排图标抢焦点 -->
+    <template v-if="dev.enabled">
+      <ModeSwitch class="dock-seg" variant="single" />
+    </template>
     <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留模式切换按钮 -->
-    <template v-if="mode.isBuild">
+    <template v-else-if="mode.isBuild">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
     <div
       v-if="agent.wokenPlugins.length"

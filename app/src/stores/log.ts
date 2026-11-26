@@ -126,5 +126,16 @@ export const useLogStore = defineStore("log", {
       this.entries = [];
       progressId = 0;
     },
+    /**
+     * 模式隔离：切到纯 API / 开发者终端时，网页 RPA 的风控与断流告警不再属于当前上下文。
+     * 只清这几类噪声，保留构建、技能、系统等其它日志。
+     */
+    dropWebRiskNoise() {
+      this.entries = this.entries.filter(
+        (e) =>
+          e.tag !== "WEB" ||
+          !/风控|网页状态异常|停止自动重试|网页会话已切换|网页 45 秒无响应|多次未抓到代码块/.test(e.text),
+      );
+    },
   },
 });

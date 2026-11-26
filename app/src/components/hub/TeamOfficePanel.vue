@@ -20,6 +20,7 @@ import TeamPanel from "./TeamPanel.vue";
         <span class="team-desk-ico" aria-hidden="true">👥</span>
         <span class="team-desk-title">专家名册 · 协作室 · 责任派活</span>
         <span class="team-desk-tip">点开操作 · 实时状态与上方看板互通</span>
+        <span class="team-desk-caret" aria-hidden="true"></span>
       </summary>
       <div class="team-desk-body">
         <TeamPanel />
@@ -48,9 +49,23 @@ import TeamPanel from "./TeamPanel.vue";
   cursor: pointer;
   list-style: none;
   user-select: none;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent);
+  border-bottom: 1px solid transparent;
+  border-radius: 12px 12px 0 0;
+}
+.team-desk[open] .team-desk-summary {
+  border-bottom-color: color-mix(in srgb, var(--accent) 26%, #2a2f45);
 }
 .team-desk-summary::-webkit-details-marker {
   display: none;
+}
+.team-desk-caret::after {
+  content: "▸";
+  font-size: 12px;
+  color: #8b93b0;
+}
+.team-desk[open] .team-desk-caret::after {
+  content: "▾";
 }
 .team-desk-ico {
   font-size: 15px;

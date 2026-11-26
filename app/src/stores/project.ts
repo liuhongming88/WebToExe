@@ -220,12 +220,12 @@ export const useProjectStore = defineStore("project", {
           this.root = null;
           return false;
         }
-        // 恢复同样体检（P0-2 全程锁定）：上次若误存成程序安装目录，绝不把它当项目根接回来。
+        // 恢复同样体检（P0-2 全程锁定）：上次若误存成程序安装目录 / 平台自身源码，绝不接回来。
         const probe = await this.probe();
-        if (probe?.looksLikeInstallDir) {
+        if (probe?.looksLikeInstallDir || probe?.looksLikePlatformSource) {
           useLogStore().push(
             "SYS",
-            `上次项目是程序安装目录（${this.root}），已忽略恢复；请选择项目源码目录`,
+            `${probe.reason || "上次项目不可用"}（${this.root}），已忽略恢复；请选择独立项目源码目录`,
             "warn",
           );
           this.root = null;
@@ -258,9 +258,18 @@ export const useProjectStore = defineStore("project", {
           this.autoCreated = false;
           this.autoCreatedFor = "";
           await this.validate();
-          void this.recordOpen();
-          // 选完目录立即体检：发现是程序安装目录 / 无源码 → 当场提示，别等模型瞎问
+          // 选完目录立即体检：平台自身源码目录当场拒绝，绝不写进 app/ 再污染 app/dist
           const probe = await this.probe();
+          if (probe?.looksLikePlatformSource) {
+            useLogStore().push(
+              "SYS",
+              `已拒绝该目录：${probe.reason}（${this.root}）`,
+              "err",
+            );
+            this.root = null;
+            return;
+          }
+          void this.recordOpen();
           if (probe?.reason) {
             useLogStore().push(
               "SYS",
@@ -280,7 +289,16 @@ export const useProjectStore = defineStore("project", {
       this.autoCreated = false;
       this.autoCreatedFor = "";
       const state = await this.validate();
-      if (state !== "unusable") void this.recordOpen();
+      if (state !== "unusable") {
+        // 平台自身源码目录一律拒绝（历史项目里也不能残留 app/ 这种根）
+        const probe = await this.probe();
+        if (probe?.looksLikePlatformSource) {
+          useLogStore().push("SYS", `已拒绝打开：${probe.reason}（${this.root}）`, "err");
+          this.root = null;
+          return "unusable";
+        }
+        void this.recordOpen();
+      }
       return state;
     },
     /**
@@ -295,6 +313,13 @@ export const useProjectStore = defineStore("project", {
       this.root = clean;
       const state = await this.validate();
       if (state === "unusable") {
+        this.root = prev;
+        return { ok: false, state: "unusable", root: prev };
+      }
+      // 平台自身源码目录不得作为项目根：否则默认产物 <root>/dist 会覆盖 app/dist
+      const probe = await this.probe();
+      if (probe?.looksLikePlatformSource) {
+        useLogStore().push("SYS", `已拒绝切换到平台自身源码目录：${probe.reason}`, "err");
         this.root = prev;
         return { ok: false, state: "unusable", root: prev };
       }

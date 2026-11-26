@@ -3,6 +3,7 @@
 // 核心约束：＋ 里选的目录/文件只作为分析素材（胶囊），绝不写 project.root；
 // 切换构建目标只能走「新建项目 → 打开已有目录」。
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { nextTick } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
@@ -30,6 +31,7 @@ vi.mock("../src/api/invoke", () => {
 import DevTerminal from "../src/components/dev/DevTerminal.vue";
 import NewProjectPopover from "../src/components/layout/NewProjectPopover.vue";
 import { useDevmodeStore } from "../src/stores/devmode";
+import { useAgentStore } from "../src/stores/agent";
 import { useOrchestratorStore } from "../src/stores/orchestrator";
 import { useProjectStore } from "../src/stores/project";
 
@@ -55,6 +57,48 @@ describe("DevTerminal ＋ 分析上下文", () => {
   beforeEach(() => {
     h.openDialog.mockReset();
     h.dispatch.mockClear();
+  });
+
+  it("中间聊天面板过滤 [CHAT]/[SYS] 历史脏数据，只留用户输入与 AI 回复", async () => {
+    const { wrapper } = mountTerminal();
+    const dev = useDevmodeStore();
+    dev.lines = [
+      { id: 1, kind: "req", text: "> 你好" },
+      { id: 2, kind: "ok", text: "[CHAT] 已回复，本轮未生成代码，也未触发编译" },
+      { id: 3, kind: "stream", text: "你好，有什么需要帮忙的？" },
+      { id: 4, kind: "sys", text: "[SYS] 状态：等待中" },
+    ];
+    await nextTick();
+    const text = wrapper.text();
+    expect(text).toContain("你好，有什么需要帮忙的？");
+    expect(text).not.toContain("[CHAT]");
+    expect(text).not.toContain("[SYS]");
+  });
+
+  it("工具参数缺失的原始异常会被润色成人话，不把底层报错怼给用户", async () => {
+    const { wrapper } = mountTerminal();
+    const dev = useDevmodeStore();
+    dev.lines = [
+      {
+        id: 1,
+        kind: "stream",
+        text: "上一步失败原因：调用 write_file 时漏传了 code 参数 (空参数)。现在补上完整源码重试。",
+      },
+    ];
+    await nextTick();
+    const text = wrapper.text();
+    expect(text).toContain("主脑构建参数时手滑了");
+    expect(text).not.toContain("漏传");
+    expect(text).not.toContain("空参数");
+  });
+
+  it("API 模式硬拦截网页 RPA 事件，风控文案不会写进状态栏", () => {
+    const dev = useDevmodeStore();
+    dev.enabled = true;
+    const agent = useAgentStore();
+    agent.status = "待命";
+    agent.onStatus({ stage: "rpa-abort", message: "网页状态异常或被风控" } as never);
+    expect(agent.status).toBe("待命");
   });
 
   it("＋ 菜单置顶新建项目，并提供目录/文件分析入口", async () => {

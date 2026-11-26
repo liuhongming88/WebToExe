@@ -52,14 +52,16 @@ export function decideCarrier(contract: IntentContract): Carrier {
   const text = contract.goal ?? "";
   const lang = (contract.language ?? "").toLowerCase();
   const boardish = /(大屏|看板|驾驶舱|仪表盘|数据可视化|可视化|报表|bi\s*看板)/i.test(text);
-  const webish = /(网页|h5|前端|html|落地页|网站|站点|页面|首页|官网|门户|后台|管理系统)/i.test(text);
-  const explicitNative = /(c\+\+|cpp|qt|win32|原生|控制台|桌面程序|桌面应用|mfc|delphi)/i.test(text);
+  const webish = /(网页|h5|前端|html|落地页|网站|站点|页面|首页|官网|门户|后台|管理系统|游戏)/i.test(text);
+  const explicitNative = /(c\+\+|cpp|c语言|qt|win32|原生|控制台|桌面程序|桌面应用|mfc|delphi)/i.test(text);
 
-  if (lang === "html") return "html";
-  // 用户点名原生语言 → 尊重，但只在这两者里选
-  if (explicitNative || lang === "python") return lang === "python" ? "python" : "cpp";
-  // 大屏 / 网页类：载体一律 html（形态优先）
+  // ① 用户点名原生语言：语言归属优先。纯 C++ 控制台/GUI 绝不能被 web_exe 套壳，
+  //    哪怕技能状态残留成 html（2026-11-26 打地鼠真机：html 惯性把 cpp 需求也套了壳）。
+  if (explicitNative) return /python/i.test(text) ? "python" : "cpp";
+  if (lang === "python") return "python";
+  // ② 大屏 / 网页类：载体一律 html（原文形态优先于语言惯性）
   if (boardish || webish) return "html";
+  if (lang === "html") return "html";
   if (lang === "cpp") return "cpp";
   return "unknown";
 }
@@ -144,4 +146,79 @@ export function dashboardGaps(html: string): string[] {
   if (!/(legend|图例|series\s*:|data\s*:)/i.test(html)) gaps.push("缺图例/数据序列");
   if (!/(数据来源|来源|source|api|fetch|\.csv|\.json|接口)/i.test(html)) gaps.push("缺数据来源说明");
   return gaps;
+}
+
+/** 前端实际可选的构建流水线（与 Rust start_build 支持的四种一致） */
+export type PipelineType = "cpp17" | "python" | "web_exe" | "html_apk";
+
+/** src/ 磁盘上真实存在的源码类别 */
+export interface DiskSources {
+  py: boolean;
+  cpp: boolean;
+  html: boolean;
+}
+
+export interface PipelineDecision {
+  type: PipelineType;
+  carrier: Carrier;
+  /** 仅当发生改判时给一句人话原因（进 BUILD 日志）；未改判为空串 */
+  reason: string;
+}
+
+/**
+ * 把 DRC 载体契约落成一条具体流水线。
+ *
+ * 2026-11-26 打地鼠真机：需求是网页游戏，技能语言也是 html，但项目目录里残留上一轮的
+ * `src/main.cpp`（内容是「缺项目依赖清单」的占位报错），旧逻辑按「磁盘有 cpp 就改 cpp17」
+ * 把网页需求洗成原生流水线，最后把那段占位报错编译成 exe —— 用户双击看到
+ * "Missing project dependency manifest. Please provide it."。
+ *
+ * 规则：**需求载体 > 磁盘残留**。磁盘只在语义不冲突时做一致性校正：
+ *   - 只有 py / 只有 html / 只有 cpp 时才允许纠正；
+ *   - html + cpp 混合 → 尊重需求载体，绝不让残留 cpp 覆盖 html；
+ *   - 需求载体是 html 而磁盘只有 cpp → 不改判，交给后端 fail-closed 报「缺 index.html」。
+ */
+export function decidePipeline(input: {
+  reqText: string;
+  language: string;
+  /** 技能状态给出的初始流水线 */
+  current: PipelineType;
+  disk: DiskSources;
+}): PipelineDecision {
+  const spec = buildDeliverySpec(input.reqText, { language: input.language });
+  const carrier = spec.carrier;
+  const initial = input.current;
+  let type: PipelineType = initial;
+
+  // 用户在原文里点名语言 → 该语言是硬约束，磁盘残留也不许把它改走别的流水线
+  const explicitNative = /(c\+\+|cpp|c语言|qt|win32|原生|控制台|桌面程序|桌面应用|mfc|delphi)/i.test(
+    input.reqText,
+  );
+  const explicitPython = /python/i.test(input.reqText);
+
+  // ① 需求载体锁定
+  if (carrier === "html") type = "web_exe";
+  else if (carrier === "cpp") type = "cpp17";
+  else if (carrier === "python") type = "python";
+
+  // ② 磁盘一致性校正（唯一类别才纠正；点名语言时绝不反向改判）
+  const { py, cpp, html } = input.disk;
+  if (py && !cpp && !html && !explicitNative) type = "python";
+  else if (html && !cpp && !py && !explicitNative && !explicitPython) type = "web_exe";
+  else if (cpp && !html && !py && carrier !== "html") type = "cpp17";
+
+  let reason = "";
+  if (type !== initial) {
+    reason =
+      type === "cpp17"
+        ? "DRC：需求/磁盘指向原生 C++ → 锁定 cpp17（禁止 web_exe 套壳）"
+        : type === "web_exe"
+          ? "DRC：需求是网页载体 → 锁定 web_exe（忽略目录里遗留的 cpp/py 源码）"
+          : type === "python"
+            ? "DRC：需求/磁盘指向 Python → 锁定 python 流水线"
+            : `DRC：按需求载体改为「${type}」流水线`;
+  } else if (html && cpp && carrier === "html") {
+    reason = "DRC：目录里同时残留 html 与 cpp，按需求载体保持 web_exe（残留 cpp 不参与打包）";
+  }
+  return { type, carrier, reason };
 }

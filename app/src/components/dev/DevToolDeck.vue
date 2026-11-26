@@ -163,7 +163,7 @@
         <span class="plug-ver">{{ p.version || "" }}</span>
       </button>
       <div class="sub-row">
-        <button class="link" @click.stop="emit('open-hub', 'installed')">📦 插件 · 技能 均在「扩展中心 · 已安装」</button>
+        <button class="link" @click.stop="emit('open-hub', 'installed')">📦 插件 · 技能 均在「技能天梯热榜 · 已安装」</button>
         <button class="link" @click.stop="emit('open-skill')">🎓 技能列表</button>
       </div>
     </div>

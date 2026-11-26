@@ -3,6 +3,7 @@
 // 同时自动锁定 kid_game_ui 技能：孩子做出来的必须是高颜值 H5 小游戏（套 WebView 壳成 exe），
 // 绝不弹控制台黑框，也绝不走 C++/APK 链路。
 import { defineStore } from "pinia";
+import { buildIntake } from "./intake";
 import { useSkillsStore } from "./skills";
 
 /** 进入儿童模式前的大人技能，退出时还原 */
@@ -101,16 +102,80 @@ function readTheme(): string {
   }
 }
 
+/** 音效持久化 key；只有显式存过 "0" 才算关 */
+const LS_SOUND = "webtoexe.kidmode.sound";
+
+function readSound(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    return localStorage.getItem(LS_SOUND) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/** 复合任务告知（口径：复合任务只能在开发者 API 模式做，会产生费用；儿童模式只告知、不执行） */
+export const KID_COMPOUND_NOTICE =
+  "这是由好几步组成的复合任务，儿童模式做不了哦。请家长到「开发者模式（API）」里做，会产生费用。";
+
+/**
+ * 儿童模式的复合任务闸门（纯函数，不调模型）：
+ * 一句话里有多件事 / 要分析、写报告、改现有项目 / 挂了目标目录 → 返回告知文案；可以做 → 返回空串。
+ * 孩子说的「做一个会分析颜色的小游戏」里的「分析」是在描述游戏，不算复合任务。
+ */
+export function kidCompoundNotice(text: string): string {
+  const t = text.trim();
+  if (!t) return "";
+  const r = buildIntake(t);
+  if (r.mode === "chat") return "";
+  const compound = r.mode === "multi" || !!r.targetDir || r.goals.some((g) => g.kind !== "build");
+  if (!compound) return "";
+  const makingGame = /(游戏|小游戏|动画|故事|画)/.test(t) && /(做|写|画|变|编|创建)/.test(t);
+  if (r.mode !== "multi" && !r.targetDir && makingGame) return "";
+  return KID_COMPOUND_NOTICE;
+}
+
+/** 制作过程的四步（只按真实阶段映射，不编百分比） */
+export const KID_STEPS = ["想点子", "画界面", "做游戏", "检查"] as const;
+
+/**
+ * 制作进度：0 起步 / 1 在出界面 / 2 在做（编译）/ 3 在检查 / 4 做好了。
+ * 输入是主循环与构建状态灯的真实取值，映射错了宁可停在原地，也不往前跳。
+ */
+export function kidProgressStep(input: {
+  phase: string;
+  routing?: boolean;
+  extracting?: boolean;
+  stage?: string;
+}): number {
+  if (input.stage === "done" || input.phase === "success") return 4;
+  if (input.phase === "testing" || input.phase === "cooldown") return 3;
+  if (input.phase === "compiling") return 2;
+  if (input.extracting || input.routing || input.phase === "waiting") return 1;
+  return 0;
+}
+
 export const useKidmodeStore = defineStore("kidmode", {
   state: () => ({
     // 冷启动默认专业模式；App.vue 会读启动模式记忆，上次用儿童模式时自动调 set(true) 恢复
     enabled: false,
     // 🎨 魔法换色：主题色（本地持久化，默认蜜桃粉）
     themeColor: readTheme(),
+    // 🔊 音效开关（本地持久化，默认开）：教室 / 夜里可以关掉
+    sound: readSound(),
   }),
   actions: {
     async toggle(): Promise<void> {
       await this.set(!this.enabled);
+    },
+    /** 🔊 音效开关：持久化 */
+    setSound(on: boolean): void {
+      this.sound = on;
+      try {
+        localStorage.setItem(LS_SOUND, on ? "1" : "0");
+      } catch {
+        // 存储失败不影响本次
+      }
     },
     /** 🎨 魔法换色：更新主题色并持久化 */
     setThemeColor(color: string): void {

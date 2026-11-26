@@ -452,6 +452,15 @@ async function rejectBadRoot(target: string): Promise<void> {
       { code: "BAD_ARGS" },
     );
   }
+  if (probe.looksLikePlatformSource) {
+    throw Object.assign(
+      new Error(
+        `拒绝把平台自身源码目录当项目根：${target}。` +
+          `在这里构建会把产物写进 app/dist 并覆盖平台前端资源；请用「＋ 新建项目」选择独立项目目录。`,
+      ),
+      { code: "BAD_ARGS" },
+    );
+  }
   if (probe.sourceFiles === 0 && probe.topEntries > 0) {
     throw Object.assign(
       new Error(

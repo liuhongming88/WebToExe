@@ -2353,7 +2353,7 @@ pub fn set_gitee_search_token(token: String) -> Result<(), crate::error::AppErro
     Ok(())
 }
 
-/// 搜索 Gitee 技能仓库：query 为空时默认 "WebToExeLhm-Skill"，按 star 数降序取前 20 条。
+/// 搜索 Gitee 技能仓库：query 为空时默认 "skill"，按 star 数降序取前 20 条。
 /// 注意：Gitee 匿名搜索可能返回空列表（官方限制），前端需引导用户确认网络或稍后再试。
 #[tauri::command]
 pub async fn search_gitee_skills(
@@ -2363,7 +2363,7 @@ pub async fn search_gitee_skills(
 
     let q = {
         let t = query.trim();
-        if t.is_empty() { "WebToExeLhm-Skill" } else { t }
+        if t.is_empty() { "skill" } else { t }
     };
     // Gitee v5：sort 指定排序字段（stars_count），order 只接受 asc / desc
     let url = format!(
@@ -2467,7 +2467,7 @@ pub struct SkillRepoPage {
 }
 
 /// 搜索技能仓库：Gitee + GitHub 双源并行合并，按 star 降序，支持懒加载分页。
-/// - query 为空时默认 "WebToExeLhm-Skill"；
+/// - query 为空时默认 "skill"（不再用品牌词硬搜，避免空结果误导）；
 /// - page 从 1 开始；per_page 默认 20（上限 50）；
 /// - has_more = 任一源本次返回满页（说明该源可能还有下一页）。
 #[tauri::command]
@@ -2478,7 +2478,7 @@ pub async fn search_skill_repos(
 ) -> Result<SkillRepoPage, crate::error::AppError> {
     let q = {
         let t = query.trim();
-        if t.is_empty() { "WebToExeLhm-Skill" } else { t }
+        if t.is_empty() { "skill" } else { t }
     };
     let page = page.unwrap_or(1).max(1);
     let per_page = per_page.unwrap_or(20).clamp(1, 50);
