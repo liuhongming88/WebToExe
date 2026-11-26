@@ -38,6 +38,7 @@ import { summarizeMapReduce, type SummarizeSource } from "../stores/summarizeAge
 import { useOrchestratorStore } from "../stores/orchestrator";
 import { useToastStore } from "../stores/toast";
 import UsagePanel from "./common/UsagePanel.vue";
+import LineIcon from "./common/LineIcon.vue";
 import SkillRankPanel from "./skills/SkillRankPanel.vue";
 import SkillDiscoverModal from "./skills/SkillDiscoverModal.vue";
 import MobileRemotePanel from "./common/MobileRemotePanel.vue";
@@ -1042,23 +1043,34 @@ function goBack() {
   }
   closeModal();
 }
-const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string }> = [
+const tabs: Array<{ id: ExtTab; label: string; icon: string; tip: string; group: string }> = [
   // ① 组织与协作：专家办公室（含圆桌日志折叠区）
-  { id: "office", label: "专家/团队办公室", icon: "👥", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活 + 圆桌日志，全部板块可折叠" },
+  { id: "office", label: "专家/团队办公室", icon: "users", group: "协作", tip: "虚拟办公室看板 + 专家名册 / 召唤 / 协作室 / 责任派活 + 圆桌日志，全部板块可折叠" },
 
   // ② 能力扩展：MCP → 连接器 → 技能天梯热榜（热榜/发现/已安装/添加本地四区折叠）
-  { id: "mcp", label: "MCP 推荐", icon: "🔗", tip: "内置 codegraph / Graphify MCP" },
-  { id: "connectors", label: "连接器", icon: "🔌", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
-  { id: "discover", label: "技能天梯热榜", icon: "🔥", tip: "天梯热榜（默认展开，每页 10 个，翻页自动译中文）+ 发现技能 + 已安装 + 添加本地（均可折叠）" },
+  { id: "mcp", label: "MCP 推荐", icon: "link", group: "能力", tip: "内置 codegraph / Graphify MCP" },
+  { id: "connectors", label: "连接器", icon: "plug", group: "能力", tip: "GitHub / 对象存储（S3 兼容）：凭据入 DPAPI 保险箱，主脑经 callApi 调用" },
+  { id: "discover", label: "技能天梯热榜", icon: "zap", group: "能力", tip: "天梯热榜（默认展开，每页 10 个，翻页自动译中文）+ 发现技能 + 已安装 + 添加本地（均可折叠）" },
 
   // ③ 算力与设备：算力调度（运行态）→ Token 福利（补给）→ 手机遥控
-  { id: "models", label: "算力调度", icon: "🧠", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
-  { id: "token", label: "Token 福利", icon: "🎁", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
-  { id: "mobile", label: "手机遥控", icon: "📱", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
+  { id: "models", label: "算力调度", icon: "cpu", group: "资源", tip: "免费池运行态：节点健康度 / 额度水位 / 会话模型 / 巡航引擎（自动找池 · 冷却切换）" },
+  { id: "token", label: "Token 福利", icon: "gift", group: "资源", tip: "免费池补给：活动领取 / 活动核实 / Token 雷达 · 领到的额度与 Key 自动补进网关免费池" },
+  { id: "mobile", label: "手机遥控", icon: "phone", group: "资源", tip: "同一 WiFi 扫码直连；两端都登录 Tailscale 可 4G/5G 跨网；支持一键生成直连 APK" },
 
   // ④ 提示词放最右
-  { id: "prompts", label: "提示词", icon: "💡", tip: "prompts.chat 搜索 · 一键存为技能" },
+  { id: "prompts", label: "提示词", icon: "sparkle", group: "工具", tip: "prompts.chat 搜索 · 一键存为技能" },
 ];
+
+/** 左侧分组导航：按 tabs 原顺序归组（协作 / 能力 / 资源 / 工具），组内顺序 = 页签顺序，一个都不丢 */
+const tabGroups = computed(() => {
+  const out: Array<{ name: string; tabs: typeof tabs }> = [];
+  for (const t of tabs) {
+    let g = out.find((x) => x.name === t.group);
+    if (!g) out.push((g = { name: t.group, tabs: [] }));
+    g.tabs.push(t);
+  }
+  return out;
+});
 /**
  * 扩展中心内各折叠区状态：
  * - 技能天梯热榜 Tab：热榜默认展开，发现技能 / 已安装 / 添加本地默认收起；
@@ -1535,7 +1547,7 @@ watch(
         <!-- ============ 头部 ============ -->
         <div class="ext-head">
           <div class="ext-head-title">
-            <span class="ext-head-ico">🧩</span>
+            <span class="ext-head-ico"><LineIcon name="puzzle" :size="20" /></span>
             <h2>扩展中心</h2>
             <span class="ext-head-sub">专家/团队办公室（含圆桌日志） · 技能天梯热榜（热榜/发现/已安装/添加本地） · 连接器 · 手机遥控 · 算力调度（含巡航引擎） · Token 福利</span>
           </div>
@@ -1545,24 +1557,28 @@ watch(
             :class="{ 'ext-back-weak': !canBack }"
             :title="backTip"
             @click="goBack"
-          >←</button>
-          <button class="ext-close" title="关闭" @click="closeModal">×</button>
+          ><LineIcon name="arrow-left" :size="16" /></button>
+          <button class="ext-close" title="关闭" @click="closeModal"><LineIcon name="close" :size="16" /></button>
         </div>
 
         <!-- ============ 顶部大 Tab 导航 ============ -->
+        <!-- ============ 左侧分组导航（协作 / 能力 / 资源 / 工具） ============ -->
         <div ref="tabsEl" class="ext-tabs">
-          <button
-            v-for="t in tabs"
-            :key="t.id"
-            :data-tab="t.id"
-            class="ext-tab"
-            :class="{ active: activeTab === t.id, 'ext-tab-hot': t.id === 'discover' }"
-            :title="t.tip"
-            @click="switchTab(t.id)"
-          >
-            <span class="ext-tab-ico">{{ t.icon }}</span>
-            <span class="ext-tab-label">{{ t.label }}</span>
-          </button>
+          <template v-for="g in tabGroups" :key="g.name">
+            <div class="ext-group">{{ g.name }}</div>
+            <button
+              v-for="t in g.tabs"
+              :key="t.id"
+              :data-tab="t.id"
+              class="ext-tab"
+              :class="{ active: activeTab === t.id }"
+              :title="t.tip"
+              @click="switchTab(t.id)"
+            >
+              <span class="ext-tab-ico"><LineIcon :name="t.icon" :size="18" /></span>
+              <span class="ext-tab-label">{{ t.label }}</span>
+            </button>
+          </template>
         </div>
 
         <!-- ============ Tab 内容 ============ -->
@@ -1600,7 +1616,7 @@ watch(
                 title="重新拉取模型列表"
                 @click="loadGatewayModels"
               >
-                {{ modelLoading ? "…" : "🔄" }}
+                <LineIcon v-if="!modelLoading" name="refresh" :size="14" /><template v-else>…</template>
               </button>
             </div>
             <div v-if="installMsg" :class="['ext-msg', installMsg.ok ? 'ok' : 'err']">
@@ -1622,7 +1638,7 @@ watch(
             <!-- 🧪 免费池自检（仅开发构建渲染：import.meta.env.DEV，`tauri build` 正式包自动隐藏） -->
             <div v-if="DEV_ONLY" class="ext-pool-test">
               <button class="ext-pool-test-btn" :disabled="poolTesting" @click="runPoolTest">
-                {{ poolTesting ? "测试中…" : "🧪 免费池测试" }}
+                {{ poolTesting ? "测试中…" : "免费池测试" }}
               </button>
               <span v-if="poolTestMsg" class="ext-pool-test-msg" :class="{ ok: poolTestOk }">
                 {{ poolTestMsg }}
@@ -1635,7 +1651,7 @@ watch(
                 :aria-expanded="folds.cruise"
                 @click="toggleFold('cruise')"
               >
-                <span class="ext-fold-ico">🚀</span>
+                <span class="ext-fold-ico"><LineIcon name="rocket" :size="16" /></span>
                 <span class="ext-fold-title">巡航引擎 · 免费算力永不欠费</span>
                 <span class="ext-fold-badge">全网自动找池 · 429 自动冷却切换 · 每日额度心跳</span>
                 <span class="ext-fold-spacer" />
@@ -1802,8 +1818,8 @@ watch(
             </div>
             <!-- 模式标记：把「输入软件名 = 生成技能」明示出来，随输入实时高亮 -->
             <div class="ext-mode-row">
-              <span class="ext-mode-chip" :class="{ on: toolKind === 'web' }">🧩 网页插件</span>
-              <span class="ext-mode-chip" :class="{ on: toolKind === 'skill' }">🧠 生成技能 · SKILL</span>
+              <span class="ext-mode-chip" :class="{ on: toolKind === 'web' }">网页插件</span>
+              <span class="ext-mode-chip" :class="{ on: toolKind === 'skill' }">生成技能 · SKILL</span>
               <span class="ext-mode-tip">
                 {{
                   toolKind === "web"
@@ -1814,7 +1830,7 @@ watch(
                 }}
               </span>
             </div>
-            <div class="ext-tool-hint">💡 支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
+            <div class="ext-tool-hint">支持 git、ffmpeg 等命令行软件，或任意 AI 网页。</div>
             <!-- V6.5-3 长文本归纳：一键生成项目架构说明书（Map-Reduce） -->
             <div class="ext-tool-row" style="margin-top: 8px">
               <button
@@ -1824,7 +1840,7 @@ watch(
                 @click="analyzeProjectDocs"
               >
                 <span v-if="docBusy" class="ext-spinner" />
-                <span v-else>📖</span>
+                <span v-else><LineIcon name="book" :size="16" /></span>
                 <span>{{ docBusy ? "分析中…" : "一键生成项目架构说明书" }}</span>
               </button>
             </div>
@@ -1833,12 +1849,12 @@ watch(
               class="ext-flow"
               style="max-height: 220px; overflow: auto; margin-top: 8px"
             >
-              <pre style="white-space: pre-wrap; font-size: 11px; margin: 0">{{ docResult }}</pre>
+              <pre style="white-space: pre-wrap; font-size: var(--fs-12); margin: 0">{{ docResult }}</pre>
             </div>
             <!-- 接入进度：三步流水线，技能生成走到哪一步在面板内直接可见 -->
             <div v-if="flowVisible" class="ext-flow">
               <div class="ext-flow-head">
-                <span class="ext-flow-title">{{ lastFlowKind === "web" ? "🧩 生成网页插件" : "🧠 生成技能" }}</span>
+                <span class="ext-flow-title">{{ lastFlowKind === "web" ? "生成网页插件" : "生成技能" }}</span>
                 <span class="ext-flow-state">
                   <span v-if="flowBusy" class="ext-spinner dark" />
                   {{ flowStateText || (flowBusy ? "处理中…" : "等待提交") }}
@@ -1881,7 +1897,7 @@ watch(
                   />
                   <button class="ext-tool-btn" :disabled="manualExeBusy" @click="pickExeFile">
                     <span v-if="manualExeBusy" class="ext-spinner" />
-                    <span v-else>📂</span>
+                    <span v-else><LineIcon name="folder" :size="16" /></span>
                     <span>选择</span>
                   </button>
                 </div>
@@ -1922,7 +1938,7 @@ watch(
                 <div class="ext-gui-actions">
                   <button class="ext-tool-btn" :disabled="manualExeBusy" @click="submitManualExe">
                     <span v-if="manualExeBusy" class="ext-spinner" />
-                    <span v-else>📦</span>
+                    <span v-else><LineIcon name="box" :size="16" /></span>
                     <span>{{ manualExeBusy ? "封装中…" : "封装为插件" }}</span>
                   </button>
                 </div>
@@ -1975,12 +1991,12 @@ watch(
                 <div class="ext-gui-actions">
                   <button class="ext-tool-btn" :disabled="apiBusy" @click="submitApiPlugin">
                     <span v-if="apiBusy" class="ext-spinner" />
-                    <span v-else>🔌</span>
+                    <span v-else><LineIcon name="plug" :size="16" /></span>
                     <span>{{ apiBusy ? "接入中…" : "接入为插件" }}</span>
                   </button>
                 </div>
                 <div class="ext-gui-tip">
-                  🔒 API Key 由 Windows DPAPI 加密保管（绑定本机 + 本用户），仅当主脑调用该插件时在
+                  API Key 由 Windows DPAPI 加密保管（绑定本机 + 本用户），仅当主脑调用该插件时在
                   <b>进程内存</b> 注入 <code>WTE_PLUGIN_SECRET</code>，绝不写入 plugin.json / 前端日志。
                 </div>
                 <div v-if="apiMsg" :class="['ext-msg', apiMsg.ok ? 'ok' : 'err']">
@@ -1998,7 +2014,7 @@ watch(
               :aria-expanded="folds.installed"
               @click="toggleFold('installed')"
             >
-              <span class="ext-fold-ico">📦</span>
+              <span class="ext-fold-ico"><LineIcon name="box" :size="16" /></span>
               <span class="ext-fold-title">已安装</span>
               <span class="ext-fold-badge">
                 {{ pluginStore.plugins.length }} 个插件 · {{ skills.list.length }} 个技能
@@ -2011,7 +2027,7 @@ watch(
             <div class="cap-panel">
               <div class="cap-head">
                 <div>
-                  <div class="cap-title">🧠 基于你的常用任务</div>
+                  <div class="cap-title">基于你的常用任务</div>
                   <div class="cap-sub">
                     {{
                       upgrade.scopeLabel
@@ -2111,21 +2127,21 @@ watch(
                 :class="{ active: instSub === 'plugins' }"
                 @click="instSub = 'plugins'"
               >
-                📦 插件/技能（{{ pluginStore.plugins.length }}）
+                插件/技能（{{ pluginStore.plugins.length }}）
               </button>
               <button
                 class="inst-subtab"
                 :class="{ active: instSub === 'combo' }"
                 @click="instSub = 'combo'"
               >
-                🧩 组合技能（{{ comboSteps.length }} 步可组装）
+                组合技能（{{ comboSteps.length }} 步可组装）
               </button>
             </div>
             <div v-show="instSub === 'plugins'" class="ext-list">
               <!-- 技能库（Gitee 技能包落点 skills/）：与插件分开管理，避免装完在「已安装」看不到 -->
-              <div class="ext-subgroup-title">🧩 技能库 · {{ skills.list.length }} 个（skills/）</div>
+              <div class="ext-subgroup-title">技能库 · {{ skills.list.length }} 个（skills/）</div>
               <div v-for="s in skills.list" :key="s.name" class="ext-card-item">
-                <span class="ext-ico">🧩</span>
+                <span class="ext-ico"><LineIcon name="puzzle" :size="16" /></span>
                 <div class="ext-card-main">
                   <div class="ext-card-name-row">
                     <span class="ext-card-name" :title="s.title || s.name">{{ s.title || s.name }}</span>
@@ -2152,7 +2168,7 @@ watch(
                   {{ uninstallingSkill === s.name ? "" : "卸载" }}
                 </button>
               </div>
-              <div class="ext-subgroup-title">🔌 插件 · {{ pluginStore.plugins.length }} 个（plugins/）</div>
+              <div class="ext-subgroup-title">插件 · {{ pluginStore.plugins.length }} 个（plugins/）</div>
               <div v-for="p in pluginStore.plugins" :key="p.id" class="ext-card-item">
                 <span class="ext-ico">{{ iconOf(p) }}</span>
                 <div class="ext-card-main">
@@ -2219,7 +2235,7 @@ watch(
             <!-- Self-Improving 级别二 · 组合技能：把主脑最近一次成功步骤打包成 .js 技能 -->
             <div v-show="instSub === 'combo'" class="combo-panel">
               <div class="combo-head">
-                <div class="combo-title">🧩 技能自组装（Self-Improving 级别二）</div>
+                <div class="combo-title">技能自组装（Self-Improving 级别二）</div>
                 <div class="combo-sub">
                   主脑最近一次「编译失败→工具改码→编译成功」闭环的成功调用步骤，可一键打包成可复用技能。
                 </div>
@@ -2230,7 +2246,7 @@ watch(
                 </label>
                 <!-- Self-Improving 级别四 · 演进④：自进化评估（量化进化收益） -->
                 <div class="combo-eval">
-                  🧪 自进化评估：修复成功率 <b>{{ evo.repairSuccessRate }}%</b>
+                  自进化评估：修复成功率 <b>{{ evo.repairSuccessRate }}%</b>
                   <span class="combo-eval-sub">
                     （{{ evo.stats.wins }}/{{ evo.repairTotal }} 胜 · FixMemory 沉淀 {{ evo.stats.fixWrites }} 条）
                   </span>
@@ -2283,7 +2299,7 @@ watch(
                 @click="importExpertRoots"
               >
                 <span v-if="expertRootBusy" class="ext-spinner" />
-                <span v-else>📥</span>
+                <span v-else><LineIcon name="download" :size="16" /></span>
                 {{ expertRootBusy ? "关联中…" : "关联本地专家技能目录" }}
               </button>
               <span class="expert-root-tip">
@@ -2299,7 +2315,7 @@ watch(
                 :aria-expanded="folds.roundtable"
                 @click="toggleFold('roundtable')"
               >
-                <span class="ext-fold-ico">🗣</span>
+                <span class="ext-fold-ico"><LineIcon name="mic" :size="16" /></span>
                 <span class="ext-fold-title">圆桌日志 · 多 Agent 辩论回放</span>
                 <span class="ext-fold-badge">发言 / 结论 / 分歧 · 关进程不丢</span>
                 <span class="ext-fold-spacer" />
@@ -2320,7 +2336,7 @@ watch(
                 :aria-expanded="folds.rank"
                 @click="toggleFold('rank')"
               >
-                <span class="ext-fold-ico">🔥</span>
+                <span class="ext-fold-ico"><LineIcon name="zap" :size="16" /></span>
                 <span class="ext-fold-title">技能天梯热榜</span>
                 <span class="ext-fold-badge">GitHub · Gitee · SkillsMP 按星聚合 · 每页 10</span>
                 <span class="ext-fold-spacer" />
@@ -2340,7 +2356,7 @@ watch(
                 :aria-expanded="folds.discover"
                 @click="toggleFold('discover')"
               >
-                <span class="ext-fold-ico">🔍</span>
+                <span class="ext-fold-ico"><LineIcon name="search" :size="16" /></span>
                 <span class="ext-fold-title">发现技能</span>
                 <span class="ext-fold-badge">AI 按意愿搜索 · Gitee / GitHub / DSH 市场</span>
                 <span class="ext-fold-spacer" />
@@ -2422,17 +2438,17 @@ watch(
                 @keydown.enter="searchPrompts"
               />
               <button class="prompt-search-btn" :disabled="promptSearching" @click="searchPrompts">
-                {{ promptSearching ? "搜索中…" : "🔍 搜索" }}
+                <LineIcon v-if="!promptSearching" name="search" :size="14" />{{ promptSearching ? "搜索中…" : "搜索" }}
               </button>
             </div>
-            <p class="prompt-hint">来自 prompts.chat 提示词库（社区 CC0 可商用）：点卡片一键注入主脑对话；点「💾 存为技能」把全文存进技能库，@技能 可匹配、主脑可注入</p>
+            <p class="prompt-hint">来自 prompts.chat 提示词库（社区 CC0 可商用）：点卡片一键注入主脑对话；点「存为技能」把全文存进技能库，@技能 可匹配、主脑可注入</p>
             <div v-if="promptError" class="prompt-error">⚠️ {{ promptError }}</div>
             <div v-if="promptSearched && !promptResults.length && !promptSearching" class="prompt-empty">
               没有找到匹配的提示词，换个关键词试试。
             </div>
             <ul class="prompt-list">
               <li v-for="p in promptResults" :key="p.id" class="prompt-item" @click="usePrompt(p)">
-                <div class="prompt-item-title">💡 {{ p.title }}</div>
+                <div class="prompt-item-title">{{ p.title }}</div>
                 <div class="prompt-item-meta">
                   @{{ p.author }} · {{ p.type }}<template v-if="p.category"> · {{ p.category }}</template>
                 </div>
@@ -2447,7 +2463,7 @@ watch(
                   @click.stop="savePromptAsSkill(p)"
                 >
                   <span v-if="promptSavingId === p.id" class="ext-spinner" />
-                  <span v-else>💾</span>
+                  <span v-else><LineIcon name="save" :size="16" /></span>
                   {{ promptSavingId === p.id ? "存技能中…" : "存为技能" }}
                 </button>
               </li>
@@ -2483,114 +2499,116 @@ watch(
   max-width: none;
   height: calc(calc(100vh / var(--ui-scale, 1)) - 68px);
   max-height: calc(calc(100vh / var(--ui-scale, 1)) - 68px);
-  display: flex;
-  flex-direction: column;
-  background: #1e1e1e;
-  border: 1px solid #374151;
-  border-radius: 14px;
-  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.6);
-  color: #e5e7eb;
+  /* 网格：头部横跨两列，左列分组导航，右列内容 */
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel);
+  color: var(--t1);
   overflow: hidden;
 }
 /* ===== 头部 ===== */
 .ext-head {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px 10px;
-  flex-shrink: 0;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
 }
 .ext-head-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.ext-head-ico {
-  font-size: 16px;
-}
-.ext-head-title h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: #f3f4f6;
-}
+.ext-head-ico { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.ext-head-title h2 { margin: 0; font-size: var(--fs-17); font-weight: 700; color: var(--t1); }
 .ext-head-sub {
-  font-size: 11px;
-  color: #9ca3af;
+  font-size: var(--fs-12);
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ext-close {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  border: 1px solid #374151;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   background: transparent;
-  color: #9ca3af;
-  font-size: 17px;
-  line-height: 1;
+  color: var(--t2);
   cursor: pointer;
+  transition: color var(--dur), border-color var(--dur);
 }
 /* 返回按钮：贴在关闭按钮左边，同一套尺寸与 hover 风格 */
 .ext-back {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px;
   margin-left: auto;
-  border-radius: 6px;
-  border: 1px solid #374151;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
   background: transparent;
-  color: #9ca3af;
-  font-size: 16px;
-  line-height: 1;
+  color: var(--t2);
   cursor: pointer;
-  transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+  transition: opacity var(--dur), color var(--dur), border-color var(--dur);
 }
 /* 没有可退回的 Tab 时弱化（仍可点：等同关闭弹层、回到来源界面） */
 .ext-back-weak {
   opacity: 0.5;
 }
 .ext-close:hover,
-.ext-back:hover {
-  color: #f3f4f6;
-  border-color: #8b5cf6;
-}
+.ext-back:hover { color: var(--t1); border-color: var(--accent); }
 .ext-back-weak:hover {
   opacity: 1;
 }
 /* ===== 顶部大 Tab 导航 ===== */
+/* ===== 左侧分组导航 ===== */
 .ext-tabs {
+  grid-column: 1;
+  grid-row: 2;
+  min-height: 0;
   display: flex;
-  gap: 6px;
-  padding: 0 14px 10px;
-  border-bottom: 1px solid rgba(55, 65, 81, 0.6);
-  flex-shrink: 0;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 10px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.ext-group {
+  margin: 12px 0 4px;
+  padding: 0 12px;
+  font-size: var(--fs-12);
+  color: var(--t3);
+}
+.ext-group:first-child { margin-top: 0; }
 .ext-tab {
+  position: relative;
   flex-shrink: 0;
+  width: 100%;
   min-width: 0;
-  max-width: 132px;
-  overflow: hidden;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 7px 10px;
+  gap: 10px;
+  padding: 9px 12px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   background: transparent;
-  color: #9ca3af;
-  font-size: 12px;
+  color: var(--t2);
+  font-size: var(--fs-13);
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background var(--dur), color var(--dur);
   white-space: nowrap;
+  text-align: left;
 }
 .ext-tab-label {
   min-width: 0;
@@ -2598,32 +2616,15 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ext-tab:hover {
-  color: #e5e7eb;
-  background: rgba(255, 255, 255, 0.05);
-}
-.ext-tab.active {
-  color: #fff;
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(217, 70, 239, 0.2));
-  border-color: rgba(139, 92, 246, 0.55);
-}
-.ext-tab-ico {
-  font-size: 14px;
-  line-height: 1;
-}
-/* 🔥 天梯 Tab 特写：火焰脉冲 */
-.ext-tab-hot.active .ext-tab-ico {
-  animation: ext-flame 1.4s ease-in-out infinite;
-}
-@keyframes ext-flame {
-  50% {
-    filter: brightness(1.5);
-    transform: scale(1.12);
-  }
-}
+.ext-tab:hover { color: var(--t1); background: var(--ink-1); }
+.ext-tab.active { color: var(--t1); background: var(--ink-1); box-shadow: inset 2px 0 0 var(--c-glow); }
+.ext-tab-ico { display: inline-flex; flex-shrink: 0; color: var(--t3); }
+.ext-tab.active .ext-tab-ico { color: var(--accent); }
 /* ===== Tab 内容区：可滚动 ===== */
 .ext-body {
-  flex: 1;
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   padding-bottom: 10px;
@@ -2679,7 +2680,7 @@ watch(
   border: 0;
   border-bottom: 1px solid transparent;
   background: linear-gradient(90deg, rgba(139, 92, 246, 0.16), rgba(217, 70, 239, 0.08));
-  color: #f3f4f6;
+  color: var(--t1);
   text-align: left;
   cursor: pointer;
   transition: background 0.15s;
@@ -2695,12 +2696,12 @@ watch(
   line-height: 1;
 }
 .ext-fold-title {
-  font-size: 13.5px;
+  font-size: var(--fs-13);
   font-weight: 800;
   letter-spacing: 0.4px;
 }
 .ext-fold-badge {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   padding: 1px 8px;
   border-radius: 999px;
@@ -2713,7 +2714,7 @@ watch(
 }
 .ext-fold-caret {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--t2);
 }
 .ext-fold-body {
   display: flex;
@@ -2729,10 +2730,10 @@ watch(
 /* 已安装内部分组标题（技能库 / 插件库） */
 .ext-subgroup-title {
   margin: 6px 0 2px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.4px;
-  color: #9ca3af;
+  color: var(--t2);
 }
 
 /* 手机遥控：卡片水平居中（纵向靠顶），避免贴左边 */
@@ -2756,7 +2757,7 @@ watch(
 }
 .kw-lane-head {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--t2);
 }
 .kw-lane-list {
   list-style: none;
@@ -2789,7 +2790,7 @@ watch(
   flex-wrap: wrap;
 }
 .kw-pick-tag {
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 400;
   padding: 1px 6px;
   border-radius: 999px;
@@ -2800,7 +2801,7 @@ watch(
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: #cbd5e1;
+  color: var(--t2);
 }
 .kw-pick-btn {
   margin-top: auto;
@@ -2817,7 +2818,7 @@ watch(
   background: rgba(59, 130, 246, 0.28);
 }
 .kw-pick-btn-ghost {
-  border-color: #4b5563;
+  border-color: var(--t3);
   background: #1f1f1f;
   color: #d1d5db;
 }
@@ -2871,7 +2872,7 @@ watch(
 .ext-sources-head > span:first-child { flex: 1; }
 .ext-sources-tag {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   font-weight: 400;
   color: #7d8ea6;
   border: 1px solid #2b3a4f;
@@ -2880,7 +2881,7 @@ watch(
 }
 .ext-sources-note {
   margin: 0 0 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.7;
   color: #8b9bb0;
 }
@@ -2896,7 +2897,7 @@ watch(
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.22);
-  color: var(--text-main, #e5e7eb);
+  color: var(--text-main, var(--t1));
   font-size: 13px;
   outline: none;
 }
@@ -2924,17 +2925,17 @@ watch(
   cursor: not-allowed;
 }
 .prompt-hint {
-  font-size: 11.5px;
-  color: var(--text-muted, #9ca3af);
+  font-size: var(--fs-12);
+  color: var(--text-muted, var(--t2));
   margin: 0;
 }
 .prompt-error {
-  font-size: 12.5px;
-  color: #f87171;
+  font-size: var(--fs-13);
+  color: var(--c-alert);
 }
 .prompt-empty {
-  font-size: 12.5px;
-  color: var(--text-muted, #9ca3af);
+  font-size: var(--fs-13);
+  color: var(--text-muted, var(--t2));
   padding: 12px 0;
   text-align: center;
 }
@@ -2974,7 +2975,7 @@ watch(
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 700;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
@@ -3001,7 +3002,7 @@ watch(
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
@@ -3011,20 +3012,20 @@ watch(
   border-color: var(--accent);
 }
 .expert-root-btn:disabled { opacity: 0.6; cursor: wait; }
-.expert-root-tip { font-size: 11.5px; color: #8b96ab; line-height: 1.5; flex: 1; min-width: 200px; }
+.expert-root-tip { font-size: var(--fs-12); color: #8b96ab; line-height: 1.5; flex: 1; min-width: 200px; }
 .prompt-item-title {
   font-size: 13px;
   font-weight: 700;
-  color: var(--text-main, #e5e7eb);
+  color: var(--text-main, var(--t1));
 }
 .prompt-item-meta {
-  font-size: 11px;
-  color: var(--text-muted, #9ca3af);
+  font-size: var(--fs-12);
+  color: var(--text-muted, var(--t2));
   margin-top: 2px;
 }
 .prompt-item-desc {
   font-size: 12px;
-  color: var(--text-main, #e5e7eb);
+  color: var(--text-main, var(--t1));
   margin-top: 4px;
   line-height: 1.5;
 }
@@ -3035,17 +3036,17 @@ watch(
   margin-top: 4px;
 }
 .prompt-tag {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   padding: 1px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
 .ext-section-title {
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.5px;
-  color: #9ca3af;
+  color: var(--t2);
   text-transform: uppercase;
 }
 /* ===== Self-Improving 级别二 · 已安装 Tab 子标签 + 组合技能面板 ===== */
@@ -3089,8 +3090,8 @@ watch(
   color: #e9e9ee;
 }
 .combo-sub {
-  font-size: 11.5px;
-  color: #9ca3af;
+  font-size: var(--fs-12);
+  color: var(--t2);
   line-height: 1.5;
 }
 .combo-auto {
@@ -3098,7 +3099,7 @@ watch(
   align-items: center;
   gap: 6px;
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #b9c0cc;
   cursor: pointer;
   user-select: none;
@@ -3109,14 +3110,14 @@ watch(
 }
 .combo-eval {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #b9c0cc;
 }
 .combo-eval b {
   color: #7ee2a8;
 }
 .combo-eval-sub {
-  color: #9ca3af;
+  color: var(--t2);
 }
 .combo-steps {
   display: flex;
@@ -3132,7 +3133,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   padding: 3px 4px;
   border-radius: 5px;
 }
@@ -3148,17 +3149,17 @@ watch(
   border-radius: 50%;
   background: rgba(245, 185, 66, 0.16);
   color: #f5b942;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 700;
 }
 .combo-step-name {
   font-family: ui-monospace, Consolas, monospace;
   color: #7dd3fc;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .combo-step-args {
-  color: #6b7280;
-  font-size: 10.5px;
+  color: var(--t3);
+  font-size: var(--fs-12);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3178,7 +3179,7 @@ watch(
   font-size: 12px;
 }
 .combo-input::placeholder {
-  color: #6b7280;
+  color: var(--t3);
 }
 .combo-btn {
   padding: 7px 14px;
@@ -3208,7 +3209,7 @@ watch(
   border-radius: 8px;
   border: 1px solid #374151;
   background: #262626;
-  color: #f3f4f6;
+  color: var(--t1);
   font-size: 12px;
   outline: none;
 }
@@ -3217,8 +3218,8 @@ watch(
 }
 .ext-model-empty {
   flex: 1;
-  font-size: 11.5px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   padding: 4px 2px;
 }
 .ext-get-btn {
@@ -3229,7 +3230,7 @@ watch(
   padding: 7px 12px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  background: linear-gradient(90deg, #6366f1, var(--accent));
   color: #fff;
   font-size: 12px;
   font-weight: 600;
@@ -3250,7 +3251,7 @@ watch(
   border: 1px solid #374151;
   border-radius: 8px;
   background: transparent;
-  color: #9ca3af;
+  color: var(--t2);
   font-size: 12px;
   cursor: pointer;
 }
@@ -3260,20 +3261,20 @@ watch(
 }
 /* 今日额度：极简一行小字 */
 .ext-usage-line {
-  font-size: 10.5px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   cursor: pointer;
   padding: 1px 2px;
   font-variant-numeric: tabular-nums;
 }
 .ext-usage-line:hover {
-  color: #9ca3af;
+  color: var(--t2);
 }
 .ext-usage-line.warn {
   color: #ffb340;
 }
 .ext-usage-line.over {
-  color: #ff6b6d;
+  color: var(--c-alert);
 }
 /* 🧪 免费池自检（仅开发构建渲染；正式包不出现） */
 .ext-pool-test {
@@ -3289,7 +3290,7 @@ watch(
   border: 1px dashed rgba(139, 92, 246, 0.6);
   background: rgba(139, 92, 246, 0.08);
   color: #a78bfa;
-  font-size: 11px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .ext-pool-test-btn:hover:not(:disabled) {
@@ -3300,8 +3301,8 @@ watch(
   cursor: default;
 }
 .ext-pool-test-msg {
-  font-size: 11px;
-  color: #ff6b6d;
+  font-size: var(--fs-12);
+  color: var(--c-alert);
   line-height: 1.4;
 }
 .ext-pool-test-msg.ok {
@@ -3320,16 +3321,16 @@ watch(
   border-radius: 8px;
   border: 1px solid #374151;
   background: #262626;
-  color: #f3f4f6;
-  font-size: 11.5px;
+  color: var(--t1);
+  font-size: var(--fs-12);
   outline: none;
 }
 .ext-tool-input::placeholder {
-  color: #6b7280;
-  font-size: 11px;
+  color: var(--t3);
+  font-size: var(--fs-12);
 }
 .ext-tool-input:focus {
-  border-color: #8b5cf6;
+  border-color: var(--accent);
 }
 .ext-tool-btn {
   flex: 0 0 auto;
@@ -3340,9 +3341,9 @@ watch(
   padding: 8px 11px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, #8b5cf6, #d946ef);
+  background: linear-gradient(90deg, var(--accent), var(--accent));
   color: #fff;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -3365,11 +3366,11 @@ watch(
 }
 .ext-mode-chip {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
-  color: #6b7280;
+  color: var(--t3);
   background: rgba(107, 114, 128, 0.1);
   border: 1px solid rgba(107, 114, 128, 0.28);
   transition: all 0.15s;
@@ -3380,15 +3381,15 @@ watch(
   border-color: rgba(139, 92, 246, 0.6);
 }
 .ext-mode-tip {
-  font-size: 10px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ext-tool-hint {
-  font-size: 10.5px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3411,7 +3412,7 @@ watch(
 }
 .ext-flow-title {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 700;
   color: #ddd6fe;
 }
@@ -3421,7 +3422,7 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #a1a1aa;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3436,12 +3437,12 @@ watch(
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #6b7280;
+  color: var(--t3);
   font-size: 14px;
   cursor: pointer;
 }
 .ext-flow-close:hover {
-  color: #f3f4f6;
+  color: var(--t1);
   background: rgba(255, 255, 255, 0.08);
 }
 .ext-flow-steps {
@@ -3455,8 +3456,8 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3469,10 +3470,10 @@ watch(
   color: #4ade80;
 }
 .ext-flow-step.fail {
-  color: #f87171;
+  color: var(--c-alert);
 }
 .ext-flow-dot {
-  font-size: 10px;
+  font-size: var(--fs-12);
   flex-shrink: 0;
 }
 @keyframes ext-flow-pulse {
@@ -3481,7 +3482,7 @@ watch(
   }
 }
 .ext-flow-more {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #ffb340;
   line-height: 1.4;
 }
@@ -3530,9 +3531,9 @@ watch(
   min-width: 0;
 }
 .ext-card-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
-  color: #f3f4f6;
+  color: var(--t1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3540,11 +3541,11 @@ watch(
 /* 类型小标签（LINTER / SKILL / TOOLCHAIN / PROVIDER）：小号贴名字旁边 */
 .ext-card-type {
   flex-shrink: 0;
-  font-size: 9px;
+  font-size: var(--fs-12);
   font-weight: 600;
   letter-spacing: 0.4px;
   text-transform: uppercase;
-  color: #9ca3af;
+  color: var(--t2);
   padding: 1px 5px;
   border-radius: 999px;
   background: rgba(107, 114, 128, 0.16);
@@ -3554,11 +3555,11 @@ watch(
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 999px;
-  font-size: 9px;
+  font-size: var(--fs-12);
   cursor: help;
 }
 .ext-risk.danger {
-  color: #ff6b6d;
+  color: var(--c-alert);
   border: 1px solid rgba(255, 77, 79, 0.45);
   background: rgba(255, 77, 79, 0.14);
 }
@@ -3568,8 +3569,8 @@ watch(
   background: rgba(255, 179, 64, 0.12);
 }
 .ext-card-desc {
-  font-size: 10.5px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3582,7 +3583,7 @@ watch(
   border-radius: 6px;
   background: rgba(59, 130, 246, 0.12);
   color: #93c5fd;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   transition: filter 0.15s;
@@ -3602,8 +3603,8 @@ watch(
   border: 1px solid rgba(107, 114, 128, 0.35);
   border-radius: 6px;
   background: transparent;
-  color: #9ca3af;
-  font-size: 10.5px;
+  color: var(--t2);
+  font-size: var(--fs-12);
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -3615,7 +3616,7 @@ watch(
 .ext-uninstall-btn:hover:not(:disabled) {
   border-color: rgba(255, 77, 79, 0.55);
   background: rgba(255, 77, 79, 0.14);
-  color: #ff6b6d;
+  color: var(--c-alert);
 }
 .ext-uninstall-btn:disabled {
   opacity: 0.6;
@@ -3623,13 +3624,13 @@ watch(
 }
 /* ===== 通用 ===== */
 .ext-msg {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
 }
 /* ---- V8.2 核心 MCP 推荐 ---- */
 .ext-mcp-hint {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.7;
-  color: #94a3b8;
+  color: var(--t2);
   margin: 6px 0 10px;
 }
 .ext-mcp-list {
@@ -3652,34 +3653,34 @@ watch(
   gap: 10px;
 }
 .ext-mcp-name {
-  font-size: 13.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: var(--text-main);
 }
 .ext-mcp-id {
-  font-size: 11px;
-  color: #64748b;
+  font-size: var(--fs-12);
+  color: var(--t3);
   font-family: ui-monospace, monospace;
 }
 .ext-mcp-dep {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #4ade80;
   border: 1px solid rgba(74, 222, 128, 0.35);
   border-radius: 999px;
   padding: 1px 8px;
 }
 .ext-mcp-dep.bad {
-  color: #f87171;
+  color: var(--c-alert);
   border-color: rgba(248, 113, 113, 0.4);
 }
 .ext-mcp-desc {
   font-size: 12px;
   line-height: 1.65;
-  color: #cbd5e1;
+  color: var(--t2);
 }
 .ext-mcp-cmd code {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #7dd3fc;
   word-break: break-all;
 }
@@ -3691,8 +3692,8 @@ watch(
 .ext-mcp-link {
   background: none;
   border: none;
-  color: #94a3b8;
-  font-size: 11.5px;
+  color: var(--t2);
+  font-size: var(--fs-12);
   cursor: pointer;
   text-decoration: underline;
 }
@@ -3721,7 +3722,7 @@ watch(
   outline: none;
 }
 .ext-mcp-gh-bar input:focus {
-  border-color: var(--accent-color, #8b5cf6);
+  border-color: var(--accent-color, var(--accent));
 }
 .ext-mcp-gh-list {
   display: grid;
@@ -3729,7 +3730,7 @@ watch(
   gap: 10px;
 }
 .ext-mcp-gh-stars {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #fbbf24;
   margin-left: auto;
 }
@@ -3738,7 +3739,7 @@ watch(
      配合 analyzeWithMcp 的自动滚到底，放大到 380px 让整段输出可读。 */
   max-height: 380px;
   overflow: auto;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -3746,23 +3747,23 @@ watch(
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 8px 10px;
-  color: #cbd5e1;
+  color: var(--t2);
 }
 .ext-mcp-tip {
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.6;
-  color: #94a3b8;
+  color: var(--t2);
   margin: 4px 0 2px;
 }
 .ext-msg.ok {
   color: #4ade80;
 }
 .ext-msg.err {
-  color: #f87171;
+  color: var(--c-alert);
 }
 .ext-empty {
-  font-size: 11.5px;
-  color: #6b7280;
+  font-size: var(--fs-12);
+  color: var(--t3);
   text-align: center;
   padding: 8px 0 2px;
 }
@@ -3794,14 +3795,14 @@ watch(
   gap: 6px;
   padding: 6px 8px;
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--t2);
   background: transparent;
   border: none;
   cursor: pointer;
   text-align: left;
 }
 .ext-gui-toggle:hover {
-  color: #e5e7eb;
+  color: var(--t1);
 }
 .ext-gui-panel {
   display: flex;
@@ -3823,14 +3824,14 @@ watch(
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  font-size: 11.5px;
-  color: #9ca3af;
+  font-size: var(--fs-12);
+  color: var(--t2);
   border-radius: 8px;
   border: 1px solid rgba(107, 114, 128, 0.3);
   cursor: pointer;
 }
 .ext-gui-radio.on {
-  color: #e5e7eb;
+  color: var(--t1);
   border-color: rgba(79, 140, 255, 0.6);
   background: rgba(79, 140, 255, 0.12);
 }
@@ -3841,7 +3842,7 @@ watch(
 /* GUI 交互徽标（插件卡片名字旁） */
 .ext-gui-badge {
   flex-shrink: 0;
-  font-size: 9px;
+  font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.4px;
   color: #7cc7ff;
@@ -3853,7 +3854,7 @@ watch(
 /* V8.0 Agent Reach · API/MCP 插件徽标（插件卡片名字旁，青色系区分本地 EXE/网页） */
 .ext-api-badge {
   flex-shrink: 0;
-  font-size: 9px;
+  font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.4px;
   color: #4be3c3;
@@ -3865,9 +3866,9 @@ watch(
 /* API/MCP 表单安全提示条 */
 .ext-gui-tip {
   margin-top: 8px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.5;
-  color: #9ca3af;
+  color: var(--t2);
   padding: 7px 9px;
   border-radius: 8px;
   background: rgba(16, 185, 129, 0.07);
@@ -3901,13 +3902,13 @@ watch(
   margin: 0 0 4px;
   font-size: 13px;
   font-weight: 700;
-  color: #e5e7eb;
+  color: var(--t1);
 }
 .ext-discover-main p {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.5;
-  color: #9ca3af;
+  color: var(--t2);
 }
 .ext-discover-btn {
   flex-shrink: 0;
@@ -3917,7 +3918,7 @@ watch(
   padding: 9px 14px;
   border: none;
   border-radius: 8px;
-  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  background: linear-gradient(90deg, #6366f1, var(--accent));
   color: #fff;
   font-size: 12px;
   font-weight: 650;
@@ -3930,9 +3931,9 @@ watch(
   transform: translateY(-1px);
 }
 .ext-discover-tip {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.6;
-  color: #6b7280;
+  color: var(--t3);
   padding: 0 2px;
 }
 @media (max-width: 560px) {
@@ -3964,7 +3965,7 @@ watch(
 }
 .cap-sub {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   color: #93a4b8;
 }
@@ -3975,7 +3976,7 @@ watch(
   color: #bae6fd;
   border-radius: 8px;
   padding: 5px 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .cap-refresh:disabled {
@@ -3988,9 +3989,9 @@ watch(
   padding-top: 8px;
 }
 .cap-block-title {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   font-weight: 600;
-  color: #cbd5e1;
+  color: var(--t2);
   margin-bottom: 6px;
 }
 .cap-row {
@@ -4007,7 +4008,7 @@ watch(
   min-width: 0;
 }
 .cap-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   color: #e2e8f0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4015,7 +4016,7 @@ watch(
 }
 .cap-desc {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #7d8ea3;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4023,7 +4024,7 @@ watch(
 }
 .cap-badge {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: var(--fs-12);
   padding: 2px 6px;
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.16);
@@ -4041,10 +4042,10 @@ watch(
   flex: 0 0 auto;
   border: 1px solid rgba(148, 163, 184, 0.35);
   background: rgba(30, 41, 59, 0.7);
-  color: #cbd5e1;
+  color: var(--t2);
   border-radius: 7px;
   padding: 4px 9px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .cap-btn.primary {
@@ -4057,9 +4058,21 @@ watch(
   cursor: default;
 }
 .cap-empty {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #7d8ea3;
   line-height: 1.6;
   padding: 2px 0;
 }
 </style>
+
+/* ===== 窄屏：左侧导航回到顶部横排（分组标题隐藏） ===== */
+@media (max-width: 860px) {
+  .ext-modal { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(0, 1fr); }
+  .ext-tabs {
+    grid-row: 2; flex-direction: row; flex-wrap: wrap; overflow-x: auto; overflow-y: hidden;
+    border-right: none; border-bottom: 1px solid var(--line);
+  }
+  .ext-group { display: none; }
+  .ext-tab { width: auto; }
+  .ext-body { grid-column: 1; grid-row: 3; }
+}

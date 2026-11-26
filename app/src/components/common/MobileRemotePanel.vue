@@ -439,10 +439,10 @@ onBeforeUnmount(() => {
 }
 .mm-x:hover { color: #fff; }
 .mm-body { padding: 14px 16px 18px; }
-.mm-tip { font-size: 12.5px; line-height: 1.6; color: var(--text-muted, #8aa0c0); margin: 0 0 12px; }
+.mm-tip { font-size: var(--fs-13); line-height: 1.6; color: var(--text-muted, #8aa0c0); margin: 0 0 12px; }
 .mm-tip b { color: var(--text-main, #e6f1ff); }
 .mm-loading { font-size: 13px; color: #23d5d5; padding: 22px 0; text-align: center; }
-.mm-err { font-size: 12.5px; color: #ff8f8f; padding: 12px 0; }
+.mm-err { font-size: var(--fs-13); color: #ff8f8f; padding: 12px 0; }
 /* 二维码居中 */
 .mm-qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 12px; }
 .mm-qr {
@@ -454,11 +454,11 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: center;
   color: var(--text-muted); font-size: 12px; background: var(--bg-elevated, rgba(10,15,30,.7));
 }
-.mm-qr-note { font-size: 11px; color: #23d5d5; }
+.mm-qr-note { font-size: var(--fs-12); color: #23d5d5; }
 .mm-code-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .mm-code-label { font-size: 12px; color: var(--text-muted, #8aa0c0); }
 .mm-copy {
-  font-size: 11px; padding: 3px 8px; border-radius: 4px;
+  font-size: var(--fs-12); padding: 3px 8px; border-radius: 4px;
   border: 1px solid var(--border-color, rgba(255,255,255,0.15));
   background: transparent; color: var(--text-muted, #8aa0c0); cursor: pointer;
 }
@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
 .mm-actions { display: flex; gap: 8px; }
 .mm-actions-apk { margin-top: 8px; }
 .mm-btn {
-  flex: 1; padding: 10px 0; font-size: 13.5px; border-radius: 8px; cursor: pointer;
+  flex: 1; padding: 10px 0; font-size: var(--fs-13); border-radius: 8px; cursor: pointer;
   border: 1px solid transparent; font-weight: 600;
 }
 .mm-btn.primary { background: #23d5d5; color: #04252a; }
@@ -493,7 +493,7 @@ onBeforeUnmount(() => {
 }
 .mm-apk-msg {
   margin: 8px 0 0;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.5;
   color: #c4b5fd;
   word-break: break-all;
@@ -510,19 +510,19 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 6px;
 }
-.mm-remote-title { font-size: 12.5px; font-weight: 700; color: #a5b4fc; }
+.mm-remote-title { font-size: var(--fs-13); font-weight: 700; color: #a5b4fc; }
 .mm-remote-state {
-  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  font-size: var(--fs-12); padding: 1px 8px; border-radius: 999px;
 }
 .mm-remote-state.on { color: #34d399; background: rgba(52, 211, 153, 0.12); }
 .mm-remote-state.off { color: var(--text-muted, #8aa0c0); background: rgba(255,255,255,0.06); }
 .mm-remote-desc {
-  margin: 0 0 8px; font-size: 11.5px; line-height: 1.55;
+  margin: 0 0 8px; font-size: var(--fs-12); line-height: 1.55;
   color: var(--text-muted, #8aa0c0);
 }
 .mm-remote-desc b { color: #a5b4fc; }
 .mm-remote-url {
-  font-family: Consolas, monospace; font-size: 11.5px;
+  font-family: Consolas, monospace; font-size: var(--fs-12);
   color: #34d399; word-break: break-all;
   padding: 6px 8px; margin-bottom: 8px;
   border-radius: 6px; background: rgba(10, 15, 30, 0.7);
@@ -541,18 +541,18 @@ onBeforeUnmount(() => {
 .mm-btn.ghost-sm.danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); }
 .mm-btn.ghost-sm:disabled { opacity: 0.45; cursor: not-allowed; }
 .mm-remote-err {
-  margin: 8px 0 0; font-size: 11.5px; line-height: 1.55; color: #ff9a9a;
+  margin: 8px 0 0; font-size: var(--fs-12); line-height: 1.55; color: #ff9a9a;
 }
 .mm-net-note {
   margin: 10px 0 0;
   padding: 7px 9px;
   border-radius: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   color: #9fb3d1;
   background: rgba(35, 213, 213, 0.07);
   border: 1px solid rgba(35, 213, 213, 0.22);
 }
 .mm-net-note b { color: #23d5d5; }
-.mm-hint { font-size: 11.5px; line-height: 1.5; color: var(--text-muted, #8aa0c0); margin: 12px 0 0; }
+.mm-hint { font-size: var(--fs-12); line-height: 1.5; color: var(--text-muted, #8aa0c0); margin: 12px 0 0; }
 </style>

@@ -195,7 +195,7 @@ onMounted(load);
   color: var(--text-main);
 }
 .cn-hint {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.65;
   color: var(--text-muted);
   padding: 9px 11px;
@@ -205,7 +205,7 @@ onMounted(load);
 }
 .cn-hint code,
 .cn-usage code {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--bg-elevated);
@@ -213,7 +213,7 @@ onMounted(load);
 }
 .cn-empty {
   margin-top: 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .cn-list {
@@ -246,13 +246,13 @@ onMounted(load);
 }
 .cn-sub {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   color: var(--text-muted);
 }
 .cn-state {
   flex: none;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid var(--border-color);
@@ -278,7 +278,7 @@ onMounted(load);
   gap: 4px;
 }
 .cn-label {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .cn-label i {
@@ -291,7 +291,7 @@ onMounted(load);
   padding: 0 9px;
   border-radius: 7px;
   outline: none;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   border: 1px solid var(--border-color);
   background: var(--bg-elevated);
   color: var(--text-main);
@@ -301,7 +301,7 @@ onMounted(load);
 }
 .cn-tip {
   margin-top: 6px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
 }
 .cn-actions {
@@ -315,7 +315,7 @@ onMounted(load);
   padding: 0 11px;
   border-radius: 7px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   border: 1px solid var(--border-color);
   background: var(--bg-elevated);
   color: var(--text-main);
@@ -340,13 +340,13 @@ onMounted(load);
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: var(--text-muted);
   word-break: break-all;
 }
 .cn-msg {
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   white-space: pre-wrap;
 }

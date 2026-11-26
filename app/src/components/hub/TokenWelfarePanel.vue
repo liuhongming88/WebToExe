@@ -656,7 +656,7 @@ function demoLightAll() {
   -webkit-text-fill-color: #c7cede;
   color: #c7cede;
 }
-.tw-streak-cap { font-size: 11px; color: #8b96ab; margin-top: 4px; letter-spacing: 1px; }
+.tw-streak-cap { font-size: var(--fs-12); color: #8b96ab; margin-top: 4px; letter-spacing: 1px; }
 .tw-hero-mid { flex: 1; min-width: 0; }
 .tw-status { font-size: 14px; line-height: 1.5; color: #d7deec; }
 .tw-status b { color: #fff; }
@@ -796,7 +796,7 @@ function demoLightAll() {
   border-color: rgba(140, 150, 165, 0.2);
 }
 .tw-wl-name { font-size: 13px; font-weight: 800; color: #dde6f4; }
-.tw-wl-cap { font-size: 11px; color: #7d89a0; white-space: nowrap; }
+.tw-wl-cap { font-size: var(--fs-12); color: #7d89a0; white-space: nowrap; }
 .tw-wl-nums {
   display: flex;
   justify-content: space-between;
@@ -820,7 +820,7 @@ function demoLightAll() {
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .tw-wl-card.is-exhausted .tw-wl-bar i { background: linear-gradient(90deg, #6b7280, #8a93a5); }
-.tw-wl-foot { margin-top: 7px; font-size: 11px; color: #7d89a0; }
+.tw-wl-foot { margin-top: 7px; font-size: var(--fs-12); color: #7d89a0; }
 .tw-node-list { display: flex; flex-direction: column; gap: 10px; margin-top: 9px; }
 .tw-node { padding: 8px 9px; border-radius: 9px; background: rgba(0, 0, 0, 0.18); }
 .tw-node.is-exhausted { filter: grayscale(0.8) brightness(0.82); opacity: 0.72; }
@@ -831,8 +831,8 @@ function demoLightAll() {
   gap: 8px;
 }
 .tw-node-name { font-size: 12px; font-weight: 700; color: #c3ccdb; }
-.tw-node-nums { font-size: 11px; color: #9aa6bb; font-variant-numeric: tabular-nums; }
-.tw-node-foot { margin-top: 5px; font-size: 10.5px; color: #7d89a0; }
+.tw-node-nums { font-size: var(--fs-12); color: #9aa6bb; font-variant-numeric: tabular-nums; }
+.tw-node-foot { margin-top: 5px; font-size: var(--fs-12); color: #7d89a0; }
 /* 金额/福利额度：与名称同排展示，窄屏才折行，不再挤成窄竖条 */
 .tw-welfare-money {
   font-size: 12px;
@@ -843,7 +843,7 @@ function demoLightAll() {
   -webkit-text-fill-color: transparent;
   color: transparent;
 }
-.tw-welfare-sub { margin-left: auto; font-size: 11px; color: #7d89a0; white-space: nowrap; }
+.tw-welfare-sub { margin-left: auto; font-size: var(--fs-12); color: #7d89a0; white-space: nowrap; }
 
 /* ===================== 工具条 ===================== */
 .tw-toolbar {
@@ -862,7 +862,7 @@ function demoLightAll() {
   border-radius: 999px;
   background: rgba(90, 160, 255, 0.12);
   color: #9fc4ff;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
@@ -878,7 +878,7 @@ function demoLightAll() {
   border-radius: 999px;
   background: rgba(120, 220, 170, 0.08);
   color: #8fe0b4;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s;
 }
@@ -912,7 +912,7 @@ function demoLightAll() {
   border: 1px solid rgba(120, 220, 170, 0.35);
   background: rgba(120, 220, 170, 0.1);
   color: #8fe0b4;
-  font-size: 11px;
+  font-size: var(--fs-12);
   cursor: help;
 }
 .tw-store.local {
@@ -938,7 +938,7 @@ function demoLightAll() {
   border-radius: 6px;
   background: transparent;
   color: #aebbd0;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .tw-demo-btn.on { background: rgba(90, 160, 255, 0.25); border-color: #5aa0ff; color: #fff; }
@@ -949,7 +949,7 @@ function demoLightAll() {
   border-radius: 8px;
   background: rgba(255, 190, 90, 0.12);
   color: #ffcf6b;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .tw-demo-light:hover { background: rgba(255, 190, 90, 0.22); }
@@ -977,7 +977,7 @@ function demoLightAll() {
   border-radius: 999px;
   background: rgba(255, 190, 90, 0.08);
   color: #ffcf6b;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   cursor: pointer;
 }
@@ -1011,7 +1011,7 @@ function demoLightAll() {
   border-radius: 8px;
   background: linear-gradient(135deg, #38d9a9, #5aa0ff);
   color: #052e22;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   cursor: pointer;
 }
@@ -1028,7 +1028,7 @@ function demoLightAll() {
   border-radius: 50%;
   background: rgba(255, 80, 80, 0.2);
   color: #ff9a9a;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1;
   cursor: pointer;
 }
@@ -1114,7 +1114,7 @@ function demoLightAll() {
   z-index: 3;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 700;
   letter-spacing: 0.5px;
   color: #052e22;
@@ -1160,7 +1160,7 @@ function demoLightAll() {
   left: 8px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   font-weight: 700;
   line-height: 1.5;
   cursor: help;
@@ -1177,7 +1177,7 @@ function demoLightAll() {
   color: #c3ccdb;
   word-break: break-all;
 }
-.tw-front-quota { margin-top: 4px; font-size: 11.5px; color: #8b96ab; }
+.tw-front-quota { margin-top: 4px; font-size: var(--fs-12); color: #8b96ab; }
 .tw-claim-btn {
   margin-top: 14px;
   padding: 6px 16px;
@@ -1185,7 +1185,7 @@ function demoLightAll() {
   border-radius: 999px;
   background: linear-gradient(135deg, #5aa0ff, #7a6bff);
   color: #fff;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(90, 160, 255, 0.35);
@@ -1318,7 +1318,7 @@ function demoLightAll() {
 }
 .tw-back-emoji { font-size: 30px; }
 .tw-back-tier {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   font-weight: 800;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1335,8 +1335,8 @@ function demoLightAll() {
   color: #fff;
   word-break: break-all;
 }
-.tw-back-quota { margin-top: 4px; font-size: 11.5px; color: #aebbd0; }
-.tw-back-foot { margin-top: 12px; font-size: 11px; color: #7d89a0; }
+.tw-back-quota { margin-top: 4px; font-size: var(--fs-12); color: #aebbd0; }
+.tw-back-foot { margin-top: 12px; font-size: var(--fs-12); color: #7d89a0; }
 /* hover 提亮 + 微饱和：不动 box-shadow（避免覆盖闪卡呼吸动画），只增强面感 */
 .tw-card-wrap:hover .tw-back { filter: brightness(1.07) saturate(1.12); }
 .tw-card-wrap:hover .tw-shine { animation-duration: 1.3s; }
@@ -1398,20 +1398,20 @@ function demoLightAll() {
   border-radius: 10px; background: rgba(14, 165, 233, 0.08);
   display: flex; flex-direction: column; gap: 8px;
 }
-.tw-import-title { font-size: 12.5px; font-weight: 600; color: #7dd3fc; }
+.tw-import-title { font-size: var(--fs-13); font-weight: 600; color: #7dd3fc; }
 .tw-import-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tw-import-row label { width: 52px; font-size: 12px; color: #94a3b8; flex: none; }
 .tw-import-row input {
   flex: 1; min-width: 140px; padding: 7px 10px; border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(0, 0, 0, 0.25); color: #e5e7eb; font-size: 12.5px;
+  background: rgba(0, 0, 0, 0.25); color: #e5e7eb; font-size: var(--fs-13);
 }
 .tw-import-row input:focus { outline: none; border-color: #38bdf8; }
-.tw-import-meta { font-size: 11px; color: #64748b; word-break: break-all; }
+.tw-import-meta { font-size: var(--fs-12); color: #64748b; word-break: break-all; }
 .tw-link { background: none; border: none; color: #7dd3fc; cursor: pointer; font-size: 12px; padding: 0; }
 .tw-meta-item { font-size: 12px; color: #9aa6bb; }
 .tw-tag {
-  font-size: 11px;
+  font-size: var(--fs-12);
   padding: 2px 9px;
   border-radius: 999px;
   background: rgba(90, 160, 255, 0.14);
@@ -1438,7 +1438,7 @@ function demoLightAll() {
 .tw-verify.ok b { color: #6ee7a8; }
 .tw-verify.dead b { color: #ff8f8f; }
 .tw-verify.warn b { color: #ffcf6b; }
-.tw-verify-detail { color: #9aa6bb; font-size: 11.5px; }
+.tw-verify-detail { color: #9aa6bb; font-size: var(--fs-12); }
 /* 代领指引 */
 .tw-guide {
   margin-top: 14px;
@@ -1447,9 +1447,9 @@ function demoLightAll() {
   border: 1px dashed rgba(150, 170, 200, 0.35);
   background: rgba(90, 160, 255, 0.06);
 }
-.tw-guide-title { font-size: 12.5px; font-weight: 700; color: #9fc4ff; }
+.tw-guide-title { font-size: var(--fs-13); font-weight: 700; color: #9fc4ff; }
 .tw-guide ol { margin: 8px 0 0; padding-left: 20px; }
-.tw-guide li { font-size: 12.5px; line-height: 1.8; color: #c3ccdb; }
+.tw-guide li { font-size: var(--fs-13); line-height: 1.8; color: #c3ccdb; }
 .tw-guide li::marker { color: #5aa0ff; font-weight: 700; }
 .tw-btn-primary,
 .tw-btn-go,
@@ -1474,7 +1474,7 @@ function demoLightAll() {
 }
 .tw-btn-plain {
   padding: 8px 14px;
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   font-weight: 600;
   background: transparent;
   color: #8b96ab;
@@ -1485,7 +1485,7 @@ function demoLightAll() {
 .tw-btn-plain:hover { transform: translateY(-1px); }
 .tw-btn-go:hover { background: rgba(255, 255, 255, 0.14); }
 .tw-btn-plain:hover { color: #c3ccdb; border-color: rgba(150, 170, 200, 0.55); }
-.tw-detail-note { margin: 14px 0 0; font-size: 11.5px; line-height: 1.6; color: #77839a; }
+.tw-detail-note { margin: 14px 0 0; font-size: var(--fs-12); line-height: 1.6; color: #77839a; }
 
 /* ===================== 窄屏自适应 ===================== */
 @media (max-width: 640px) {

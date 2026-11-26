@@ -770,7 +770,7 @@ onMounted(async () => {
 }
 .team-badge {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #a78bfa;
   border: 1px solid rgba(139, 92, 246, 0.35);
   border-radius: 999px;
@@ -810,11 +810,11 @@ onMounted(async () => {
   border-radius: 999px;
   border: 1px solid rgba(126, 231, 135, 0.3);
   color: #9be9a8;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .team-live-think {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #8b949e;
 }
 .team-res {
@@ -828,11 +828,11 @@ onMounted(async () => {
   background: #14161b;
 }
 .team-res-title {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #9ca3af;
 }
 .team-res-chip {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #cbd5e1;
   border: 1px solid #374151;
   border-radius: 999px;
@@ -846,7 +846,7 @@ onMounted(async () => {
 .team-res-actual {
   margin-left: 4px;
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--fs-12);
   color: #94a3b8;
 }
 .team-layer {
@@ -867,12 +867,12 @@ onMounted(async () => {
   font-size: 13px;
 }
 .team-layer-label {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   color: #e5e7eb;
   font-weight: 600;
 }
 .team-layer-count {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #a78bfa;
   border: 1px solid rgba(139, 92, 246, 0.3);
   border-radius: 999px;
@@ -880,7 +880,7 @@ onMounted(async () => {
 }
 .team-layer-tip {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #6b7280;
 }
 .expert-search {
@@ -938,7 +938,7 @@ onMounted(async () => {
   background: #4b5563;
 }
 .team-lamp-text {
-  font-size: 11px;
+  font-size: var(--fs-12);
   text-align: right;
   /* 加了「召唤」按钮后状态列被挤压，「待命」曾被折成两行（截图 r36-teamD 实测） */
   white-space: nowrap;
@@ -960,21 +960,21 @@ onMounted(async () => {
   color: #6b7280;
 }
 .team-name {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   color: #f3f4f6;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .team-dept {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #8b93a7;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .team-role {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #9ca3af;
   line-height: 1.5;
   display: -webkit-box;
@@ -989,7 +989,7 @@ onMounted(async () => {
   justify-content: flex-end;
 }
 .team-alias-chip {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #c4b5fd;
   background: rgba(139, 92, 246, 0.14);
   border: 1px solid rgba(139, 92, 246, 0.3);
@@ -1009,12 +1009,12 @@ onMounted(async () => {
 }
 .team-empty {
   padding: 12px;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #6b7280;
   text-align: center;
 }
 .team-foot {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #6b7280;
   line-height: 1.6;
 }
@@ -1028,7 +1028,7 @@ onMounted(async () => {
 }
 .team-summon {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--fs-12);
   padding: 2px 8px;
   border-radius: 6px;
   border: 1px solid rgba(139, 92, 246, 0.45);
@@ -1069,7 +1069,7 @@ onMounted(async () => {
   color: #c4b5fd;
 }
 .desk-role {
-  font-size: 10px;
+  font-size: var(--fs-12);
   color: #8b93b0;
   max-width: 46%;
   white-space: nowrap;
@@ -1077,7 +1077,7 @@ onMounted(async () => {
   text-overflow: ellipsis;
 }
 .desk-tip {
-  font-size: 10px;
+  font-size: var(--fs-12);
   color: #6b7280;
 }
 .spacer {
@@ -1100,7 +1100,7 @@ onMounted(async () => {
   border: 1px solid #374151;
   border-radius: 999px;
   color: #9ca3af;
-  font-size: 10px;
+  font-size: var(--fs-12);
   white-space: nowrap;
 }
 .collab-session-state.running,
@@ -1132,12 +1132,12 @@ onMounted(async () => {
 }
 .collab-label {
   color: #93c5fd;
-  font-size: 11px;
+  font-size: var(--fs-12);
   font-weight: 700;
 }
 .collab-hint {
   color: #6b7280;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .collab-member-chip {
   padding: 2px 8px;
@@ -1145,7 +1145,7 @@ onMounted(async () => {
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.12);
   color: #bfdbfe;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .collab-member-chip:hover {
@@ -1161,7 +1161,7 @@ onMounted(async () => {
 .collab-assignment > span {
   overflow: hidden;
   color: #d1d5db;
-  font-size: 11px;
+  font-size: var(--fs-12);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1174,7 +1174,7 @@ onMounted(async () => {
   outline: none;
   background: #111827;
   color: #d1d5db;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .collab-assignment input:focus,
 .collab-session-head select:focus {
@@ -1194,11 +1194,11 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 8px;
   color: #8b93a7;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
 }
 .collab-session-head strong {
   color: #bfdbfe;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .collab-progress {
   height: 3px;
@@ -1215,7 +1215,7 @@ onMounted(async () => {
 }
 .collab-goal {
   color: #d1d5db;
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -1246,20 +1246,20 @@ onMounted(async () => {
 .collab-task-head strong {
   overflow: hidden;
   color: #e5e7eb;
-  font-size: 11px;
+  font-size: var(--fs-12);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .collab-task-meta {
   margin-top: 5px;
   color: #6f7d95;
-  font-size: 10px;
+  font-size: var(--fs-12);
   line-height: 1.5;
 }
 .collab-task-instruction {
   margin-top: 5px;
   color: #9ca3af;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.55;
   white-space: pre-wrap;
 }
@@ -1271,7 +1271,7 @@ onMounted(async () => {
 .collab-output p {
   margin: 0 0 5px;
   color: #d1d5db;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.55;
 }
 /* 🌐 并行任务译中文：琥珀描边按钮 + 中文结果高亮块（不改原交付） */
@@ -1282,7 +1282,7 @@ onMounted(async () => {
   border: 1px dashed rgba(251, 191, 36, 0.55);
   background: rgba(251, 191, 36, 0.08);
   color: #fbbf24;
-  font-size: 10px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .collab-zh-btn:hover:not(:disabled) {
@@ -1299,7 +1299,7 @@ onMounted(async () => {
   border-radius: 0 6px 6px 0;
   background: rgba(251, 191, 36, 0.06);
   color: #fde68a;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.6;
 }
 .collab-zh-pre {
@@ -1311,7 +1311,7 @@ onMounted(async () => {
 .collab-output summary,
 .collab-blackboard summary {
   color: #93c5fd;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   cursor: pointer;
 }
 .collab-output pre,
@@ -1322,26 +1322,26 @@ onMounted(async () => {
   overflow: auto;
   color: #cbd5e1;
   font-family: inherit;
-  font-size: 11px;
+  font-size: var(--fs-12);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .collab-evidence {
   color: #86efac;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.55;
 }
 .collab-verdict {
   margin-top: 6px;
   color: #86efac;
-  font-size: 10px;
+  font-size: var(--fs-12);
 }
 .collab-verdict.invalid,
 .collab-error {
   margin-top: 5px;
   color: #fca5a5;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.5;
 }
 .collab-conflicts,
@@ -1354,7 +1354,7 @@ onMounted(async () => {
 .collab-conflicts > strong,
 .collab-summary > strong {
   color: #fcd34d;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .collab-conflict {
   display: flex;
@@ -1362,7 +1362,7 @@ onMounted(async () => {
   gap: 3px;
   margin-top: 6px;
   color: #d1d5db;
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   line-height: 1.5;
 }
 .collab-conflict em {
@@ -1388,7 +1388,7 @@ onMounted(async () => {
 }
 .collab-board-entry > span {
   color: #8b93a7;
-  font-size: 10px;
+  font-size: var(--fs-12);
 }
 .collab-board-entry pre {
   max-height: 180px;
@@ -1455,7 +1455,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-12);
 }
 .work-agent {
   color: #93c5fd;
@@ -1474,13 +1474,13 @@ onMounted(async () => {
 .work-item em {
   color: #9ca3af;
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--fs-12);
 }
 .work-x {
   border: none;
   background: transparent;
   color: #fca5a5;
-  font-size: 10px;
+  font-size: var(--fs-12);
   cursor: pointer;
   padding: 0 2px;
 }
@@ -1489,7 +1489,7 @@ onMounted(async () => {
   text-decoration: underline;
 }
 .work-empty {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #6b7280;
 }
 .desk-input {
@@ -1515,7 +1515,7 @@ onMounted(async () => {
 }
 .desk-result {
   flex: 1;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #6ee7b7;
   line-height: 1.6;
   max-height: 60px;

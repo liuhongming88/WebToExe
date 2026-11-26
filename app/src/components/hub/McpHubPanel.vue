@@ -265,7 +265,7 @@ onMounted(() => void reload());
 .mh { color: var(--text-main); }
 .mh-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .mh-title { font-size: 15px; font-weight: 700; }
-.mh-sub { margin-top: 3px; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }
+.mh-sub { margin-top: 3px; font-size: var(--fs-12); color: var(--text-muted); line-height: 1.5; }
 .mh-btn {
   height: 30px; padding: 0 11px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
@@ -284,32 +284,32 @@ onMounted(() => void reload());
 .mh-input:focus { border-color: var(--accent); }
 .mh-out { margin-top: 8px; border: 1px solid var(--border-color); border-radius: 9px; overflow: hidden; }
 .mh-out-head {
-  display: flex; justify-content: space-between; padding: 6px 9px; font-size: 11px;
+  display: flex; justify-content: space-between; padding: 6px 9px; font-size: var(--fs-12);
   background: var(--bg-elevated); color: var(--text-muted);
 }
 .mh-ms { font-variant-numeric: tabular-nums; }
 .mh-out pre {
   margin: 0; padding: 9px; max-height: 200px; overflow: auto;
-  font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  font-size: var(--fs-12); line-height: 1.5; white-space: pre-wrap; word-break: break-word;
 }
-.mh-err { margin-top: 8px; font-size: 11.5px; color: #e5484d; white-space: pre-wrap; }
+.mh-err { margin-top: 8px; font-size: var(--fs-12); color: #e5484d; white-space: pre-wrap; }
 .mh-sec { margin-top: 16px; font-size: 12px; font-weight: 700; color: var(--text-main); }
-.mh-empty { margin-top: 7px; font-size: 11.5px; color: var(--text-muted); }
+.mh-empty { margin-top: 7px; font-size: var(--fs-12); color: var(--text-muted); }
 .mh-card {
   margin-top: 8px; padding: 9px 10px; border-radius: 9px;
   border: 1px solid var(--border-color); background: var(--bg-panel);
 }
 .mh-card-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-.mh-name { font-size: 12.5px; font-weight: 700; }
-.mh-id { margin-left: 5px; font-size: 10px; color: var(--text-muted); font-weight: 400; }
-.mh-endpoint { margin-top: 2px; font-size: 10.5px; color: var(--text-muted); max-width: 620px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mh-name { font-size: var(--fs-13); font-weight: 700; }
+.mh-id { margin-left: 5px; font-size: var(--fs-12); color: var(--text-muted); font-weight: 400; }
+.mh-endpoint { margin-top: 2px; font-size: var(--fs-12); color: var(--text-muted); max-width: 620px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mh-card-actions { display: flex; gap: 7px; align-items: center; }
-.mh-state { font-size: 10px; color: #16a34a; }
+.mh-state { font-size: var(--fs-12); color: #16a34a; }
 .mh-state.bad { color: #d97706; }
 .mh-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.mh-tools.empty { font-size: 10.5px; color: var(--text-muted); }
+.mh-tools.empty { font-size: var(--fs-12); color: var(--text-muted); }
 .mh-tool {
-  padding: 2px 6px; border-radius: 5px; font-size: 10.5px;
+  padding: 2px 6px; border-radius: 5px; font-size: var(--fs-12);
   background: var(--bg-elevated); border: 1px solid var(--border-color);
 }
 .mh-btn.danger { border-color: rgba(229, 72, 77, 0.5); color: #e5484d; }
@@ -322,11 +322,11 @@ onMounted(() => void reload());
 .mh-ta {
   width: 100%; padding: 7px 9px; border-radius: 8px; outline: none; resize: vertical;
   border: 1px solid var(--border-color); background: var(--bg-panel); color: var(--text-main);
-  font-size: 11.5px; font-family: inherit; line-height: 1.5;
+  font-size: var(--fs-12); font-family: inherit; line-height: 1.5;
 }
 .mh-ta:focus { border-color: var(--accent); }
 .mh-custom-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.mh-hint { font-size: 10.5px; color: var(--text-muted); }
+.mh-hint { font-size: var(--fs-12); color: var(--text-muted); }
 .mh-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .mh-preset {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
@@ -334,5 +334,5 @@ onMounted(() => void reload());
 }
 .mh-preset-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mh-preset-info b { font-size: 12px; }
-.mh-preset-info span { font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mh-preset-info span { font-size: var(--fs-12); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

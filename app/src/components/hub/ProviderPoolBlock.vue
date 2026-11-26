@@ -203,11 +203,11 @@ function fmtTokens(n: number): string {
   font-size: 15px;
 }
 .pool-title b {
-  font-size: 13.5px;
+  font-size: var(--fs-13);
   color: #e6f1ff;
 }
 .pool-sub {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #7d8ea6;
 }
 .pool-actions {
@@ -217,15 +217,15 @@ function fmtTokens(n: number): string {
   flex-shrink: 0;
 }
 .pool-live {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #35d07f;
 }
 .pool-off {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #f0a33c;
 }
 .pool-btn {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   padding: 4px 10px;
   border-radius: 6px;
   border: 1px solid #33455c;
@@ -247,7 +247,7 @@ function fmtTokens(n: number): string {
   padding: 8px 0;
 }
 .pool-empty {
-  font-size: 12.5px;
+  font-size: var(--fs-13);
   color: #8aa0c0;
   padding: 14px 0;
   display: flex;
@@ -255,7 +255,7 @@ function fmtTokens(n: number): string {
   gap: 4px;
 }
 .pool-empty-tip {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #62748c;
 }
 .pool-table {
@@ -281,7 +281,7 @@ function fmtTokens(n: number): string {
   box-shadow: inset 2px 0 0 rgba(199, 125, 255, 0.7);
 }
 .pool-row-head {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #7d8ea6;
   border-bottom: 1px solid #26333f;
   border-radius: 0;
@@ -328,7 +328,7 @@ function fmtTokens(n: number): string {
   color: #efd4ff;
   background: rgba(157, 78, 221, 0.24);
   box-shadow: 0 0 8px rgba(199, 125, 255, 0.65), inset 0 0 5px rgba(199, 125, 255, 0.2);
-  font-size: 10px;
+  font-size: var(--fs-12);
   line-height: 15px;
   text-shadow: 0 0 6px #c77dff;
 }
@@ -337,7 +337,7 @@ function fmtTokens(n: number): string {
   flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--fs-12);
   line-height: 15px;
   border: 1px solid transparent;
 }
@@ -352,7 +352,7 @@ function fmtTokens(n: number): string {
   background: rgba(78, 201, 176, 0.12);
 }
 .c-src {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #7d8ea6;
 }
 .c-num {
@@ -387,7 +387,7 @@ function fmtTokens(n: number): string {
 .c-rate em,
 .c-budget em {
   font-style: normal;
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #7d8ea6;
   font-variant-numeric: tabular-nums;
   min-width: 44px;
@@ -404,7 +404,7 @@ function fmtTokens(n: number): string {
   background: #ef5350;
 }
 .c-state {
-  font-size: 11.5px;
+  font-size: var(--fs-12);
   color: #9fb3c8;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -484,7 +484,7 @@ function fmtTokens(n: number): string {
   box-shadow: 0 0 8px rgba(199, 125, 255, 0.35);
 }
 .pool-foot {
-  font-size: 11px;
+  font-size: var(--fs-12);
   color: #62748c;
   padding-top: 2px;
 }

@@ -97,11 +97,11 @@ onMounted(() => {
 .epc-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .epc-ico { font-size: 17px; }
 .epc-title b { font-size: 14px; color: var(--text-main); }
-.epc-sub { font-size: 10.5px; opacity: 0.6; }
+.epc-sub { font-size: var(--fs-12); opacity: 0.6; }
 .epc-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.epc-age { font-size: 10.5px; opacity: 0.6; }
+.epc-age { font-size: var(--fs-12); opacity: 0.6; }
 .epc-btn {
-  font: inherit; font-size: 11.5px; cursor: pointer;
+  font: inherit; font-size: var(--fs-12); cursor: pointer;
   padding: 4px 10px; border-radius: 6px;
   color: var(--text-main); background: transparent;
   border: 1px solid var(--border-color);
@@ -112,10 +112,10 @@ onMounted(() => {
   color: #fff; border-color: transparent;
   background: linear-gradient(135deg, #0ea5e9, #6366f1);
 }
-.epc-btn.mini { padding: 2px 8px; font-size: 10.5px; }
-.epc-note { margin: 8px 0 10px; font-size: 11px; line-height: 1.6; opacity: 0.72; }
+.epc-btn.mini { padding: 2px 8px; font-size: var(--fs-12); }
+.epc-note { margin: 8px 0 10px; font-size: var(--fs-12); line-height: 1.6; opacity: 0.72; }
 .epc-err {
-  margin: 0 0 10px; padding: 6px 10px; border-radius: 6px; font-size: 11px;
+  margin: 0 0 10px; padding: 6px 10px; border-radius: 6px; font-size: var(--fs-12);
   color: #fca5a5; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3);
 }
 .epc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
@@ -135,10 +135,10 @@ onMounted(() => {
 .epc-badge.free { color: #0284c7; background: rgba(14, 165, 233, 0.13); }
 .epc-badge.key { color: #7c3aed; background: rgba(124, 58, 237, 0.13); }
 .epc-url {
-  margin-top: 2px; font-family: ui-monospace, Consolas, monospace; font-size: 10.5px;
+  margin-top: 2px; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-12);
   opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.epc-repo { margin-top: 1px; font-size: 10px; opacity: 0.5; }
-.epc-empty { padding: 16px 4px; text-align: center; font-size: 11.5px; opacity: 0.55; }
-.epc-foot { margin: 8px 0 0; font-size: 10px; opacity: 0.5; }
+.epc-repo { margin-top: 1px; font-size: var(--fs-12); opacity: 0.5; }
+.epc-empty { padding: 16px 4px; text-align: center; font-size: var(--fs-12); opacity: 0.55; }
+.epc-foot { margin: 8px 0 0; font-size: var(--fs-12); opacity: 0.5; }
 </style>

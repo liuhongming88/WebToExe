@@ -71,7 +71,7 @@ import TeamPanel from "./TeamPanel.vue";
   font-size: 15px;
 }
 .team-desk-title {
-  font-size: 13.5px;
+  font-size: var(--fs-13);
   font-weight: 700;
   color: #f3f4f6;
 }
@@ -79,7 +79,7 @@ import TeamPanel from "./TeamPanel.vue";
   color: var(--accent);
 }
 .team-desk-tip {
-  font-size: 10.5px;
+  font-size: var(--fs-12);
   color: #6b7290;
   margin-left: auto;
 }
