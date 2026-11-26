@@ -24,6 +24,7 @@ import { useToastStore } from "../../stores/toast";
 import { useEmployeeStore, activeMentionToken, mentionCandidates, mentionToken } from "../../stores/employee";
 import type { EmployeeMeta } from "../../stores/employee";
 import { api, errMsg } from "../../api/invoke";
+import type { ProviderHealthItem } from "../../api/types";
 import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -546,6 +547,19 @@ const canResume = computed(() => {
  */
 const busySec = ref(0);
 let busyTicker: ReturnType<typeof setInterval> | null = null;
+/**
+ * 发送瞬间的「思考中」占位：send() 一进来就置 true，让 gen-hint 立即亮起来。
+ * 问题根源：generateWithTools 里 busy=true 要等副脑 routeIntent（3s 超时）+ 意图分类跑完
+ * 才置位，这段前置里 busy 还是 false，用户发消息后好几秒看不到任何反馈（以为出 bug）。
+ * sending 负责盖住这段空白；dev.busy 一旦置位就交棒给 busy，sending 归 false。
+ */
+const sending = ref(false);
+watch(
+  () => dev.busy,
+  (busy) => {
+    if (busy) sending.value = false;
+  },
+);
 function stopBusyTicker() {
   if (busyTicker !== null) {
     clearInterval(busyTicker);
@@ -553,7 +567,7 @@ function stopBusyTicker() {
   }
 }
 watch(
-  () => dev.busy,
+  () => dev.busy || sending.value,
   (busy) => {
     stopBusyTicker();
     if (!busy) {
@@ -718,6 +732,9 @@ watch([() => centerLines.value.length, tailLen], scrollToEnd);
 async function send() {
   const text = draft.value.trim();
   if (!canSend.value) return;
+  // 立即亮「深度思考」提示：dispatch 里 busy 要等副脑 routeIntent（3s 超时）跑完才置位，
+  // 这几秒用户会误以为没反应。sending 先顶上，busy 置位后自动交棒。
+  sending.value = true;
   const hasTargets = analysisTargets.value.length > 0;
   // 🎨 视觉链路自动接线：附加了图片 + 说「照着做/复刻/仿制」→ 主动提取 UI 设计令牌，
   // 不再依赖用户手点 analyze_ui_style；提取成功即写入 designTokens（生成时强制注入）。
@@ -757,11 +774,14 @@ async function send() {
     const handled = await employee.runEmployeeCommand(finalText);
     if (handled) {
       if (employee.lastResult) dev.log("ok", employee.lastResult);
+      sending.value = false;
       return;
     }
   }
   // 开发者模式的发送同样先过总控（分类 → 派发 API 流水线）
   await useOrchestratorStore().dispatch(finalText);
+  // 兜底：纯闲聊等路径不会置 busy，这里把占位的「思考中」收掉，避免提示卡住
+  if (!dev.busy) sending.value = false;
 }
 
 /** 忙时点圆形按钮 = 停止当前任务（并取消排队中的任务） */
@@ -950,12 +970,60 @@ function onDocKeydown(e: KeyboardEvent) {
   }
 }
 
+/**
+ * 四色通道状态圆球（「开发」栏最右）。
+ * 语义（用户 2026-11-26 拍板）：免费池不通=黄，兜底网页 AI 不通=蓝，API 不通=红，全通=绿。
+ * 实时：挂载即查一次，之后每 8 秒刷新；网关探活失败 = 免费池不通。
+ */
+type ChannelHealth = "green" | "yellow" | "blue" | "red";
+const channelHealth = ref<ChannelHealth>("green");
+const channelTip = ref("通道状态：全部在线");
+let channelTimer: ReturnType<typeof setInterval> | null = null;
+
+async function refreshChannelHealth() {
+  let freeOk = false;
+  let hasPrivate = false;
+  let apiOk = true; // 没配私有源不算「不通」，不误报红
+  try {
+    const h = await api.gatewayProviderHealth();
+    const ps = h?.providers ?? [];
+    const healthy = (p: ProviderHealthItem) =>
+      p.state !== "degraded" && !p.budget_exhausted && p.score !== null;
+    freeOk = ps.some((p) => !p.private && healthy(p));
+    hasPrivate = ps.some((p) => p.private);
+    if (hasPrivate) apiOk = ps.some((p) => p.private && healthy(p));
+  } catch {
+    freeOk = false;
+  }
+  const agent = useAgentStore();
+  const webDown =
+    agent.captchaPending ||
+    /(网页不可用|网页状态异常|网页被风控|网页 45 秒无响应|站点均限流)/.test(agent.status || "");
+
+  if (!apiOk) {
+    channelHealth.value = "red";
+    channelTip.value = "API 通道不通";
+  } else if (!freeOk) {
+    channelHealth.value = "yellow";
+    channelTip.value = "免费池不通";
+  } else if (webDown) {
+    channelHealth.value = "blue";
+    channelTip.value = "兜底网页 AI 不通";
+  } else {
+    channelHealth.value = "green";
+    channelTip.value = "全部通道在线";
+  }
+}
+
 onMounted(() => {
   void skills.ensure();
+  void refreshChannelHealth();
+  channelTimer = setInterval(() => void refreshChannelHealth(), 8000);
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
 });
 onUnmounted(() => {
+  if (channelTimer) clearInterval(channelTimer);
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onDocKeydown);
 });
@@ -995,6 +1063,14 @@ onUnmounted(() => {
           <circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" />
         </svg>
       </button>
+      <!-- 四色通道状态圆球：免费池黄 / 网页AI蓝 / API红 / 全通绿，实时刷新 -->
+      <span
+        class="chan-dot"
+        :class="channelHealth"
+        :title="channelTip"
+        :aria-label="channelTip"
+        role="status"
+      ></span>
       <div v-if="headMenuOpen" class="pop head-pop" @click.stop>
         <button class="pop-item" :disabled="scraplingBusy" @click="headScrapling">
           🕷️ 外部引擎抓取{{ scraplingBusy ? "（抓取中…）" : "" }}
@@ -1092,9 +1168,9 @@ onUnmounted(() => {
           ✕
         </button>
       </div>
-      <!-- 生成中提示：首 token 到达前说「深度思考」，已经在往外冒正文/代码才说「极速生成」，
-           再挂一个秒表 + 长等待说明，别让人对着一个假进度干等 -->
-      <div v-if="dev.busy" class="gen-hint" :class="{ thinking: !dev.streamSeenText }">
+      <!-- 生成中提示：发送瞬间立即亮（sending 占位盖住副脑前置理解的空白），
+           busy 置位后交棒；首 token 前说「深度思考」，开始冒字才说「极速生成」 -->
+      <div v-if="dev.busy || sending" class="gen-hint" :class="{ thinking: !dev.streamSeenText }">
         <span class="wand">{{ dev.streamSeenText ? "🪄" : "🧠" }}</span>
         <span>{{ dev.streamSeenText ? "正在极速生成中" : "WebToExeLhm 正在深度思考，请稍后" }}</span>
         <span class="elapsed" :title="`已等待 ${busySec} 秒`">{{ busySec }}s</span>
@@ -1387,32 +1463,41 @@ onUnmounted(() => {
   border: 2px solid var(--line-strong); border-top-color: var(--accent);
   animation: dots-spin 0.8s linear infinite;
 }
+/* 四色通道状态圆球：纯圆点 + 微光，hover 放大可看 tip */
+.chan-dot {
+  flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
+  background: #7ee787; box-shadow: 0 0 6px rgba(126, 231, 135, 0.55);
+  transition: background var(--dur) ease, box-shadow var(--dur) ease, transform var(--dur) ease;
+  cursor: default;
+}
+.chan-dot:hover { transform: scale(1.25); }
+.chan-dot.yellow { background: var(--c-gold); box-shadow: 0 0 6px color-mix(in srgb, var(--c-gold) 55%, transparent); }
+.chan-dot.blue { background: #79c0ff; box-shadow: 0 0 6px rgba(121, 192, 255, 0.55); }
+.chan-dot.red { background: var(--c-alert); box-shadow: 0 0 6px color-mix(in srgb, var(--c-alert) 55%, transparent); }
 @keyframes dots-spin { to { transform: rotate(360deg); } }
 
 .dev-out {
   flex: 1; min-height: 0; padding: 12px 14px; overflow: auto;
-  /* 内容贴底生长：内容不满一屏时从底部往上排，新行永远从底部冒出、旧行被顶上去
-     （用户要的是「向上滚」的黑客帝国观感，不是从顶部一行行往下堆） */
+  /* 从顶部向下流式输出，到底自动上滚（标准流式观感）；不满一屏时顶部无空白 */
   display: flex; flex-direction: column;
   font-size: 13px; line-height: 1.6; word-break: break-all; max-width: 100%;
   background: var(--surface-0);
-  /* 滚动条常显（不悬浮、不自动隐藏）：内容超出一屏时用户一眼能看到还有多少 */
-  scrollbar-gutter: stable;
+  /* 滚动条跟底色一致：看起来像隐藏，只有 hover 时才浮出一点 */
   scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) var(--surface-0);
+  scrollbar-color: transparent transparent;
 }
 .dev-out::-webkit-scrollbar { width: 10px; height: 10px; }
-.dev-out::-webkit-scrollbar-track { background: var(--surface-0); }
-/* 贴底锚点：margin-top:auto 只把整体推到可视区底部；内容超一屏时 auto 归零，
-   .dev-out 仍可正常滚到最顶端（不用 justify-content:flex-end——那个在 overflow 容器里会吃掉顶部内容） */
+.dev-out::-webkit-scrollbar-track { background: transparent; }
 .dev-flow {
-  margin-top: auto;
   flex: 0 0 auto;
   width: 100%;
   min-height: 0;
 }
 .dev-out::-webkit-scrollbar-thumb {
-  background: var(--line-strong); border-radius: 6px; border: 2px solid var(--surface-0);
+  background: transparent; border-radius: 6px; border: 2px solid transparent;
+}
+.dev-out:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--t3) 28%, transparent);
 }
 .dev-out::-webkit-scrollbar-thumb:hover { background: var(--t3); }
 /* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */

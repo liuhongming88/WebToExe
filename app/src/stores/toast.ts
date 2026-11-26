@@ -17,16 +17,17 @@ export const LOCAL_GATEWAY_OFFLINE_TEXT =
 export const LOCAL_GATEWAY_UPSTREAM_DOWN_TEXT =
   "⚠️ 本地网关在运行，但上游免费模型池暂时全部不可用（网络波动或免费额度耗尽）。请稍后重试，或在设置中填入自己的硅基流动 API Key 走付费通道。";
 
-/** 仅当错误确实指向本地 8787 网关时弹窗，避免误伤普通网络错误。 */
-export function notifyLocalGatewayOffline(message: string, ms = 8000) {
+/** 仅当错误确实指向本地 8787 网关时触发。用户 2026-11-26 拍板：不再弹橙黄文本，内部静默记录即可——
+ *  免费池通不通已由「开发」栏最右的四色状态圆球实时呈现，弹窗是冗余噪音。 */
+export function notifyLocalGatewayOffline(message: string, _ms = 8000) {
   if (!/127\.0\.0\.1:8787|localhost:8787|本地网关未启动/.test(message)) return;
-  // 网关活着但上游全挂（网关内 502 的唯一来源是 router.rs upstream_failed）：
-  // 提示「上游暂不可用」而非误导性的「网关未启动」，避免让用户去装一个已在运行的安装包。
   if (/upstream_failed|免费池全部失败|上游 HTTP 5|上游请求失败|网关返回 HTTP 502/.test(message)) {
-    useToastStore().push(LOCAL_GATEWAY_UPSTREAM_DOWN_TEXT, ms);
+    // 内部知道：上游免费池全挂（网络波动或额度耗尽），状态球转黄，不打扰用户
+    console.warn("[WebToExeLhm] 本地免费池上游暂不可用：", message);
     return;
   }
-  useToastStore().push(LOCAL_GATEWAY_OFFLINE_TEXT, ms);
+  // 内部知道：本地网关未启动，状态球转黄，不打扰用户
+  console.warn("[WebToExeLhm] 本地免费网关未启动：", message);
 }
 
 export const useToastStore = defineStore("toast", {

@@ -2,10 +2,8 @@
 /**
  * 开发者终端的「时间脊柱」（深空指挥舱）。
  *
- * 左侧一条竖线贯穿始终，每一行内容是脊柱上的一个节点：
- *   - 运行中：当前节点发光，之前的正文折成一行（点一下可展开）——屏幕上永远只有一个焦点；
- *   - 运行结束：所有节点恢复正常，内容全部展开，方便回头读；
- *   - 思考（reason）节点永远是金色空心环，内容由 ThinkingBubble 折叠。
+ * 用户 2026-11-26 拍板：去掉左侧圆圈与贯穿竖线（视觉噪音），只保留干净的内容流。
+ * 三色语义：系统消息白 / 代码绿 / 思考蓝，全部同一底色，不做板块包裹。
  *
  * 这里只负责「把行画出来」。滚动容器、点击代理（点文件胶囊预览）、自动滚底
  * 都留在父组件 DevTerminal 的 .dev-out 上，逻辑一行没动。
@@ -32,6 +30,11 @@ const props = defineProps<{
   expandedReasons: Set<number>;
 }>();
 const emit = defineEmits<{ "toggle-reason": [id: number] }>();
+
+/** 用户输入行去掉旧的「> 」前缀，改由 💬 图标承担语义 */
+function reqText(text: string): string {
+  return String(text ?? "").replace(/^>\s*/, "");
+}
 
 /** 最靠后的「活」节点：正在往外冒的正文或思考 */
 const liveIdx = computed(() => {
@@ -73,7 +76,6 @@ function unfold(e: MouseEvent, id: number) {
       class="tl-node"
       :class="[l.kind, { now: isNow(i), past: isPast(i) }]"
     >
-      <span class="tl-dot" aria-hidden="true"></span>
       <div class="tl-body">
         <!-- 流式正文：纯文本渲染，代码段 / 路径胶囊在块内区分 -->
         <div
@@ -103,6 +105,11 @@ function unfold(e: MouseEvent, id: number) {
           @toggle="emit('toggle-reason', l.id)"
         >{{ l.text }}</ThinkingBubble>
 
+        <!-- 用户输入：💬 图标 + 白字，不套胶囊底色 -->
+        <div v-else-if="l.kind === 'req'" class="ln req">
+          <span class="req-ico" aria-hidden="true">💬</span>{{ reqText(l.text ?? "") }}
+        </div>
+
         <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
       </div>
     </div>
@@ -115,44 +122,17 @@ function unfold(e: MouseEvent, id: number) {
 </template>
 
 <style scoped>
-/* 脊柱：一条竖线贯穿，节点挂在左侧 16px 的轨道上 */
-.tl { position: relative; padding-left: 2px; }
-.tl::before {
-  content: ""; position: absolute; left: 9px; top: 10px; bottom: 8px; width: 1px;
-  background: var(--line);
-}
+/* 无脊柱线、无圆圈：内容直接左对齐，干净 */
+.tl { position: relative; }
 .tl-fold {
-  margin: 0 0 8px 26px; font-size: 12px; color: var(--t3);
+  margin: 0 0 8px 2px; font-size: 12px; color: var(--t3);
   font-family: var(--font-mono);
 }
 .tl-node {
   position: relative;
-  display: grid; grid-template-columns: 20px 1fr; column-gap: 10px;
   padding: 5px 0;
   border-radius: var(--r-sm);
 }
-.tl-dot { position: relative; display: grid; place-items: center; width: 20px; }
-.tl-dot::after {
-  content: ""; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--surface-1); border: 1.5px solid var(--t3);
-  transition: background var(--dur) ease, border-color var(--dur) ease, box-shadow var(--dur) ease;
-}
-/* 节点语义：用户输入＝实心白 / 思考＝金色空心环 / 正文＝实心 / 系统与旧正文＝小而淡 / 报错＝警报红 */
-.tl-node.req .tl-dot::after { background: var(--t1); border-color: var(--t1); }
-.tl-node.reason .tl-dot::after { border-color: var(--c-gold); background: transparent; }
-.tl-node.stream .tl-dot::after { background: var(--t3); border-color: var(--t3); }
-.tl-node.ok .tl-dot::after { background: var(--t3); border-color: var(--t3); }
-.tl-node.warn .tl-dot::after { border-color: var(--c-gold); }
-.tl-node.err .tl-dot::after { background: var(--c-alert); border-color: var(--c-alert); }
-.tl-node.past .tl-dot::after { width: 6px; height: 6px; background: var(--t3); border-color: transparent; opacity: 0.7; }
-/* 当前节点：发光蓝 + 呼吸——全终端只有这一个地方在发光 */
-.tl-node.now .tl-dot::after {
-  width: 10px; height: 10px;
-  background: var(--c-glow); border-color: var(--c-glow);
-  box-shadow: var(--glow-md);
-  animation: tl-pulse 1.6s ease-in-out infinite;
-}
-@keyframes tl-pulse { 50% { box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 45%, transparent); } }
 
 .tl-body { min-width: 0; }
 
@@ -160,17 +140,18 @@ function unfold(e: MouseEvent, id: number) {
   display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
   font-family: var(--font-mono); font-size: 13px; line-height: 1.65; padding: 2px 0;
 }
-.ln.sys { font-size: 12px; color: var(--t3); }
-/* 用户输入：靠右的一枚浅底胶囊，一眼分清「我说的」和「AI 说的」 */
+/* 系统消息：白（统一底色，不用灰底胶囊） */
+.ln.sys { font-size: 12px; color: var(--t1); }
+/* 用户输入：💬 图标 + 白字，与 AI 正文同底色 */
 .ln.req {
-  display: inline-block; max-width: 92%; padding: 6px 12px;
-  background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--r-sm);
+  display: block; max-width: 100%;
   color: var(--t1); font-weight: 500;
 }
+.req-ico { margin-right: 6px; font-style: normal; }
 .ln.ok { color: var(--t2); }
 .ln.warn { color: var(--c-gold); }
 .ln.err { color: var(--c-alert); }
-.cursor { display: inline-block; margin-left: 30px; color: var(--c-glow); animation: tl-blink 1s steps(2) infinite; }
+.cursor { display: inline-block; margin-left: 2px; color: var(--c-glow); animation: tl-blink 1s steps(2) infinite; }
 @keyframes tl-blink { 50% { opacity: 0; } }
 
 .stream-plain {
@@ -180,7 +161,7 @@ function unfold(e: MouseEvent, id: number) {
   padding: 1px 0;
   transition: color var(--dur) ease;
 }
-/* 代码段：终端绿（沿用已被认可的终端观感），与四核心色之外的唯一例外 */
+/* 代码段：终端绿（沿用已被认可的终端观感），与系统白、思考蓝三分 */
 .stream-code { color: #7ee787; }
 /* 运行中被折叠的旧正文：压成一行、变淡；点一下展开 */
 .stream-plain.past {

@@ -1122,7 +1122,7 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamIndex = -1;
       this.streamCount = 0;
       await this.bindStream();
-      this.log("req", `> ${req.length > 500 ? `${req.slice(0, 500)}…` : req}`);
+      this.log("req", `${req.length > 500 ? `${req.slice(0, 500)}…` : req}`);
       // 429 自救成功后，finally 里用这个标记重跑本轮
       let retryAfterSwitch: string | null = null;
       try {
@@ -1208,7 +1208,7 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamIndex = -1;
       this.streamCount = 0;
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       try {
         this.log("sys", "[OS] 意图判定：桌面操作（computer_use 审批闭环）→ 不写代码、不编译");
         // 权限级别如实告知模型：完全访问下不要再让人“点允许”，手动/自动则如实说明
@@ -1297,7 +1297,7 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamIndex = -1;
       this.streamCount = 0;
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       try {
         await skills.ensure();
         await skills.preload("book_to_skill");
@@ -1490,7 +1490,7 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamIndex = -1;
       this.streamCount = 0;
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       try {
         this.log("sys", "[ROUTER] 意图判定：BUILD → 已有项目直接构建（无需本轮 write_file）");
         // 直读快速通道：需求里带本地 HTML 绝对路径 → 不依赖左侧当前构建项目，
@@ -1685,7 +1685,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const myRun = ++this.runSeq;
       if (!structured) useTaskQueueStore().cancelRequested = false;
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       try {
         if (target?.kind !== "file") {
           const probe = await api.probeProjectRoot(analysisRoot).catch(() => null);
@@ -1871,7 +1871,7 @@ export const useDevmodeStore = defineStore("devmode", {
       this.streamCount = 0;
       const myRun = ++this.runSeq;
       await this.bindStream();
-      this.log("req", `> ${context.step.title}`);
+      this.log("req", `${context.step.title}`);
       try {
         const loop = await runModelToolLoop({
           system: [
@@ -2057,7 +2057,7 @@ export const useDevmodeStore = defineStore("devmode", {
       const myRun = ++this.runSeq;
       useTaskQueueStore().cancelRequested = false;
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       // P1-1：记住本轮原始需求，熔断后可原样重放；新一轮开跑先清掉旧熔断出口
       this.lastRequirement = req;
       this.circuitBreaker = null;
@@ -2700,7 +2700,7 @@ export const useDevmodeStore = defineStore("devmode", {
       // A 级守卫：新一轮任务从零记账（读到哪份文件才算哪份，绝不跨任务继承读取凭证）
       resetWriteGuard();
       await this.bindStream();
-      this.log("req", `> ${req}`);
+      this.log("req", `${req}`);
       const analysisTarget = extractDevAnalysisTarget(req);
       // 项目根防呆（L7）：附加了分析目标时只体检目标，不能先探测左侧构建根造成目录串扰。
       // 与 generateWithTools 同一道闸；纯 API 回退路径也必须有，否则「分析平台项目并生成大屏」

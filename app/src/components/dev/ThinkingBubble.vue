@@ -5,6 +5,10 @@
  * 模型的 reasoning 默认折成一条：不看就不占地方，想看点一下展开。
  * 展开状态由父组件持有（DevTerminal 的 expandedReasons），这里只负责外观，
  * 这样「哪些思考被展开」在流式追加、行列表重排时不会丢。
+ *
+ * 外观口径（用户 2026-11-26 拍板）：不做底色板块包裹、不要金边。
+ * 收起来就是「电灯 + 思考 + 字数」一行；点电灯展开后，思考内容亮蓝色极细边，
+ * 文字也是思考蓝，和系统白 / 代码绿三者区分开。
  */
 defineProps<{
   /** 是否展开 */
@@ -39,29 +43,30 @@ const emit = defineEmits<{ toggle: [] }>();
 </template>
 
 <style scoped>
+/* 收起态：无边框、无底色，就是一行可点的文字，别把消息包成板块 */
 .think {
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--ink-1);
-  transition: border-color var(--dur) ease, background var(--dur) ease;
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
-.think.open { border-color: color-mix(in srgb, var(--c-gold) 35%, transparent); background: var(--surface-1); }
 .think-head {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  height: 32px; padding: 0 10px;
+  height: 30px; padding: 0;
   border: none; background: transparent; cursor: pointer; user-select: none;
   font-family: var(--font-mono); text-align: left;
 }
-.think-ico { flex-shrink: 0; color: var(--t3); }
-.think.open .think-ico, .think-head:hover .think-ico { color: var(--c-gold); }
-.think-label { font-size: 12px; color: var(--t2); }
-.think-head:hover .think-label, .think.open .think-label { color: var(--t1); }
+/* 电灯图标与「思考」标题：思考蓝（与系统白、代码绿三分） */
+.think-ico { flex-shrink: 0; color: #79c0ff; }
+.think-label { font-size: 12px; color: #79c0ff; }
+.think-head:hover .think-label { filter: brightness(1.15); }
 .think-len { font-size: 12px; color: var(--t3); font-variant-numeric: tabular-nums; }
-.think-caret { margin-left: auto; color: var(--t3); transition: transform var(--dur) ease; }
+.think-caret { margin-left: auto; color: #79c0ff; transition: transform var(--dur) ease; }
 .think-caret.open { transform: rotate(90deg); }
+/* 展开的思考内容：亮蓝色极细边 + 思考蓝文字，不加底色 */
 .think-text {
-  margin: 0; padding: 2px 12px 10px 32px;
+  margin: 0; padding: 4px 0 8px 10px;
+  border-left: 1px solid rgba(121, 192, 255, 0.45);
   font-family: var(--font-mono); font-size: 13px; line-height: 1.65;
-  color: var(--t2); white-space: pre-wrap; word-break: break-word;
+  color: #79c0ff; white-space: pre-wrap; word-break: break-word;
 }
 </style>
