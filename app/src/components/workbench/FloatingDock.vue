@@ -668,11 +668,11 @@ onUnmounted(() => {
     >
       <LineIcon name="gift" />
     </button>
+    </template>
+    <!-- 公共决策项：聊天/编程两种模式都显示——💡 提示词 / ⚔️ 圆桌 / 🐑 薅羊毛 从开发者终端 ⋯ 菜单上移到这里常驻，
+         🌐 站点 / 💬 模式 / 🎓 引导 / ⋯ 更多 同样两种模式可见（之前只挂在编程模式，聊天态下找不着）。 -->
     <span class="dk-sep"></span>
-    <!-- 💡 提示词 / ⚔️ 圆桌 / 🐑 薅羊毛：从开发者终端 ⋯ 菜单上移到坞里常驻，
-         属于「这次用哪个模型 / 烧谁的钱 / 要不要辩论」，都在这排直接点。 -->
     <button
-      v-if="mode.isBuild"
       class="dk-btn prompt"
       title="提示词库：打开扩展中心【提示词】"
       aria-label="提示词库"
@@ -681,7 +681,6 @@ onUnmounted(() => {
       <LineIcon name="lightbulb" />
     </button>
     <button
-      v-if="mode.isBuild"
       class="dk-btn debate"
       :class="{ on: agent.debateUiOn }"
       :title="agent.debateUiOn ? '圆桌辩论：已开启（点击关闭）' : '圆桌辩论：已关闭（点击开启）'"
@@ -691,7 +690,6 @@ onUnmounted(() => {
       <LineIcon name="swords" />
     </button>
     <button
-      v-if="mode.isBuild"
       class="dk-btn route"
       :class="{ on: !dev.onFreePool }"
       :title="dev.onFreePool ? '计费线路：🐑 免费薅羊毛（点击切 API）' : '计费线路：💰 API 通道（点击切免费）'"
@@ -785,9 +783,6 @@ onUnmounted(() => {
       <span class="vl-dot"></span>
       <span class="vl-text">{{ voiceText || interimText || "正在聆听…" }}</span>
     </div>
-    </template>
-    <!-- 聊天模式：坞里只剩这颗模式切换（编程项全部隐藏） -->
-    <ModeBubble v-if="!mode.isBuild" class="dock-mode" />
     </div>
   </div>
 
