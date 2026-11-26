@@ -65,6 +65,15 @@ fn child_slot() -> &'static Mutex<Option<Child>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
+/// 当前通道的地址信息（与 child_slot 同生命周期）。
+///
+/// 前端「手机遥控」面板每次打开都要重画二维码，如果只有 bool 状态，
+/// 重开后会丢失 trycloudflare 域名、退化成局域网地址；这里把 TunnelInfo 一并记住。
+fn info_slot() -> &'static Mutex<Option<TunnelInfo>> {
+    static SLOT: std::sync::OnceLock<Mutex<Option<TunnelInfo>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
 /// 杀掉当前子进程（幂等）。
 fn kill_current() {
     if let Ok(mut slot) = child_slot().lock() {
@@ -72,6 +81,9 @@ fn kill_current() {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+    if let Ok(mut info) = info_slot().lock() {
+        *info = None;
     }
 }
 
@@ -360,13 +372,17 @@ pub async fn remote_tunnel_start() -> Result<TunnelInfo, String> {
     if let Ok(mut slot) = child_slot().lock() {
         *slot = Some(child);
     }
-    println!("[WebToExeLhm] 零安装临时通道已就绪：{url}");
-    Ok(TunnelInfo {
+    let info = TunnelInfo {
         url,
         host,
         port,
         pair_page,
-    })
+    };
+    if let Ok(mut slot) = info_slot().lock() {
+        *slot = Some(info.clone());
+    }
+    println!("[WebToExeLhm] 零安装临时通道已就绪：{}", info.url);
+    Ok(info)
 }
 
 /// 停止临时通道（通道域名随之失效）。
@@ -391,6 +407,16 @@ pub fn remote_tunnel_status() -> Result<bool, String> {
         })
         .unwrap_or(false);
     Ok(running)
+}
+
+/// 查询通道地址信息（前端重开面板时恢复二维码/直连 APK 的 host）。
+/// 通道未运行返回 None，绝不把上一次已经失效的域名交出去。
+#[tauri::command]
+pub fn remote_tunnel_info() -> Result<Option<TunnelInfo>, String> {
+    if !remote_tunnel_status()? {
+        return Ok(None);
+    }
+    Ok(info_slot().lock().ok().and_then(|s| s.clone()))
 }
 
 #[cfg(test)]
@@ -430,5 +456,11 @@ mod tests {
             Some("https://brave-cat-tries-again.trycloudflare.com")
         );
         assert_eq!(extract_tunnel_url("no url here"), None);
+    }
+
+    #[test]
+    fn tunnel_info_is_none_when_not_running() {
+        // 通道未运行时绝不能把上一次失效的域名交出去（前端会拿它画二维码）
+        assert!(remote_tunnel_info().unwrap().is_none());
     }
 }

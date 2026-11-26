@@ -10,7 +10,7 @@
  * 远程可达地址：Tailscale 在线用其 100.x 固定地址（两端都登录才能 4G/5G 跨网），
  * 否则用本机局域网 IP（同 WiFi）。全页只留 二维码 + 配对码 + 刷新 + 一键生成直连 APK。
  */
-import { onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
 import QRCode from "qrcode";
 import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
@@ -34,13 +34,23 @@ const pairCode = ref("");
 const pairLeft = ref(0);
 const pairExpired = ref(false);
 let pairTicker: number | null = null;
-/** 二维码指向的「远程可达地址」host[:port]（Tailscale 100.x 或 局域网 IP） */
+/** 二维码指向的「远程可达地址」host[:port]（隧道域名 / Tailscale 100.x / 局域网 IP） */
 const remoteAddr = ref("");
 const remoteNote = ref("");
 /** 手机配对页地址（网关按 host 生成，含一次性配对码） */
 const pairUrl = ref("");
 /** 本地渲染的二维码 data URL（不依赖网关出图，避免把 HTML 当图片） */
 const qrDataUrl = ref("");
+
+/** 4G/5G 公网通道（Cloudflare Quick Tunnel，免装任何 App） */
+interface TunnelInfo { url: string; host: string; port: number; pairPage: string }
+const tunnel = ref<TunnelInfo | null>(null);
+const tunnelBusy = ref(false);
+const tunnelMsg = ref("");
+/** 「允许公网访问」开关状态（与后端 remote_access.json 同步） */
+const allowRemote = ref(false);
+/** 当前是否走 https/wss（隧道开启时为 true，APK 与配对页都要带 tls=1） */
+const secure = computed(() => !!tunnel.value);
 
 function stopPairTicker() {
   if (pairTicker !== null) {
@@ -81,11 +91,23 @@ watchEffect(async () => {
 });
 
 /**
- * 拉「远程可达地址」：remote_probe 给出 tailscale（100.x）+ 局域网 IP，
- * Tailscale 在线优先（跨网 4G/5G 直连），否则用局域网 IP（同 WiFi）。
+ * 拉「远程可达地址」：优先恢复已在运行的公网隧道（4G/5G 免装），
+ * 其次 Tailscale（100.x），最后局域网 IP（同 WiFi）。
  * 失败不阻断：回退 127.0.0.1，二维码退化为本地配对页。
  */
 async function loadRemoteAddr() {
+  // 隧道仍在运行：直接复用其域名，重开面板不会把二维码退化回局域网
+  try {
+    const t = await api.remoteTunnelInfo();
+    if (t) {
+      tunnel.value = t;
+      gatewayPort.value = t.port || gatewayPort.value;
+      remoteAddr.value = t.host;
+      remoteNote.value = "公网通道 · 4G/5G/任意网络可用（免装 Tailscale）";
+      return;
+    }
+  } catch { /* 隧道查询失败不阻断，继续按局域网/Tailscale 探测 */ }
+  tunnel.value = null;
   try {
     const p = await api.remoteProbe();
     gatewayPort.value = p.gatewayPort || gatewayPort.value;
@@ -115,7 +137,7 @@ async function loadPair(fresh = false) {
   try {
     const qs = `?_=${Date.now()}${fresh ? "&fresh=1" : ""}${
       remoteAddr.value ? `&host=${encodeURIComponent(remoteAddr.value)}` : ""
-    }`;
+    }${secure.value ? "&tls=1" : ""}`;
     const r = await api.proxyGatewayGet(`/v1/multimodal/pair${qs}`, { accept: "application/json" });
     if (r.status < 200 || r.status >= 300) throw new Error(`网关 ${r.status}`);
     const j = JSON.parse(r.body || "{}") as { token?: string; expiresAt?: number; url?: string };
@@ -138,8 +160,9 @@ function copyCode() {
 
 /**
  * 一键生成「手机直连 APK」：
- * 把当前远程可达地址（Tailscale 100.x 优先，否则局域网 IP）+ 网关端口烘进内置 H5，
- * 套平台内置 WebView 壳打包（无需 Android SDK），产物直接复制到桌面，发微信/数据线装到手机即可。
+ * 把当前远程可达地址（隧道域名 > Tailscale 100.x > 局域网 IP）+ 端口烘进内置 H5，
+ * 隧道模式下 secure=true（wss://域名:443），套平台内置 WebView 壳打包（无需 Android SDK），
+ * 产物直接复制到桌面，发微信/数据线装到手机即可。
  */
 async function makeApk() {
   if (apkBusy.value) return;
@@ -150,8 +173,9 @@ async function makeApk() {
     const r = await api.buildMobileApk({
       // 127.0.0.1 不能烘进 APK（手机会把自己当服务器）；留给后端重新探测局域网 IP
       host: remoteAddr.value && remoteAddr.value !== "127.0.0.1" ? remoteAddr.value : undefined,
-      port: gatewayPort.value,
-      secure: false,
+      // 隧道域名对外就是 443；局域网/Tailscale 用网关真实端口
+      port: secure.value ? 443 : gatewayPort.value,
+      secure: secure.value,
     });
     apkPath.value = r.apkPath || "";
     apkMsg.value = r.ok ? `✅ ${r.note}` : `生成失败：${r.note}`;
@@ -168,6 +192,71 @@ function revealApk() {
   if (apkPath.value) void api.revealLocalPath(apkPath.value);
 }
 
+/** 复制公网通道地址（微信里手动粘贴也能用） */
+function copyTunnelLink() {
+  const link = tunnel.value?.url;
+  if (!link) return;
+  void navigator.clipboard.writeText(link).then(
+    () => toast.push("通道地址已复制"),
+    () => toast.push("复制失败，请手动记录"),
+  );
+}
+
+/**
+ * 开启 4G/5G 远程（免装 App）：
+ * 1. 打开「允许公网访问」安全闸门（否则隧道请求会被网关 403）；
+ * 2. 拉起 Cloudflare Quick Tunnel，拿到 https 域名后刷新二维码（https/wss）。
+ * 失败时回滚闸门开关（这次没开成功就别把网关对公网敞着）。
+ */
+async function startTunnel() {
+  if (tunnelBusy.value) return;
+  tunnelBusy.value = true;
+  tunnelMsg.value = "";
+  const prev = allowRemote.value;
+  try {
+    if (!prev) {
+      const r = await api.remoteAccessSet(true);
+      allowRemote.value = !!r.allowRemote;
+    }
+    const t = await api.remoteTunnelStart();
+    tunnel.value = t;
+    gatewayPort.value = t.port || gatewayPort.value;
+    remoteAddr.value = t.host;
+    remoteNote.value = "公网通道 · 4G/5G/任意网络可用（免装 Tailscale）";
+    await loadPair(true);
+    toast.push("4G/5G 远程通道已开启，手机任意网络可连");
+  } catch (e) {
+    tunnelMsg.value = e instanceof Error ? e.message : String(e);
+    if (!prev) {
+      try {
+        await api.remoteAccessSet(false);
+        allowRemote.value = false;
+      } catch { /* 回滚失败不影响报错展示 */ }
+    }
+  } finally {
+    tunnelBusy.value = false;
+  }
+}
+
+/** 关闭 4G/5G 远程：停隧道 + 关闸门，二维码回落到 Tailscale/局域网地址 */
+async function stopTunnel() {
+  if (tunnelBusy.value) return;
+  tunnelBusy.value = true;
+  tunnelMsg.value = "";
+  try {
+    await api.remoteTunnelStop();
+    await api.remoteAccessSet(false);
+    allowRemote.value = false;
+    tunnel.value = null;
+    await refresh();
+    toast.push("远程通道已关闭");
+  } catch (e) {
+    tunnelMsg.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    tunnelBusy.value = false;
+  }
+}
+
 function close() {
   if (!props.embedded) emit("close");
 }
@@ -178,8 +267,13 @@ async function refresh() {
   await loadPair(true);
 }
 
-onMounted(() => {
-  void refresh();
+onMounted(async () => {
+  // 同步闸门真实状态（用户可能在别的页面开过）
+  try {
+    const r = await api.remoteAccessGet();
+    allowRemote.value = !!r.allowRemote;
+  } catch { /* 读取失败按关闭处理 */ }
+  await refresh();
 });
 onBeforeUnmount(() => {
   stopPairTicker();
@@ -260,8 +354,39 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <p v-if="apkMsg" class="mm-apk-msg">{{ apkMsg }}</p>
+
+          <!-- 4G/5G 远程：免装 App 的公网通道（Cloudflare Quick Tunnel） -->
+          <div class="mm-remote">
+            <div class="mm-remote-head">
+              <span class="mm-remote-title">🌐 4G/5G 远程（免装 App）</span>
+              <span class="mm-remote-state" :class="tunnel ? 'on' : 'off'">
+                {{ tunnel ? "已开启" : "未开启" }}
+              </span>
+            </div>
+            <template v-if="tunnel">
+              <div class="mm-remote-url" :title="tunnel.url">{{ tunnel.url }}</div>
+              <div class="mm-remote-actions">
+                <button class="mm-btn ghost-sm" @click="copyTunnelLink">📋 复制地址</button>
+                <button class="mm-btn ghost-sm danger" :disabled="tunnelBusy" @click="stopTunnel">
+                  {{ tunnelBusy ? "关闭中…" : "⏹ 关闭远程" }}
+                </button>
+              </div>
+            </template>
+            <template v-else>
+              <p class="mm-remote-desc">
+                手机不在同一 WiFi（用流量/别的网络）时点下方按钮，自动生成 https 公网地址，
+                扫上方二维码即可连接，手机和电脑都<b>不用装任何 App</b>。
+              </p>
+              <button class="mm-btn tunnel" :disabled="tunnelBusy" @click="startTunnel">
+                {{ tunnelBusy ? "⏳ 正在建立通道（首次约 10~30 秒）…" : "🚀 开启 4G/5G 远程" }}
+              </button>
+            </template>
+            <p v-if="tunnelMsg" class="mm-remote-err">⚠ {{ tunnelMsg }}</p>
+          </div>
+
           <p class="mm-net-note">
-            同一 WiFi 可直接连接；<b>4G/5G 远程</b>需电脑与手机都登录 <b>Tailscale</b>（二维码会用 100.x 地址）。
+            同一 WiFi 可直接连接；<b>4G/5G 远程</b>点上方「开启 4G/5G 远程」即可（免装 App），
+            也可以电脑与手机都登录 <b>Tailscale</b>（二维码会用 100.x 地址）。
           </p>
           <p class="mm-hint">
             二维码请用<b>手机系统相机 / 微信</b>扫（页内摄像头在 HTTP 与 APK 里被系统禁用）；
@@ -372,6 +497,51 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   color: #c4b5fd;
   word-break: break-all;
+}
+/* 4G/5G 远程通道区块 */
+.mm-remote {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  background: rgba(99, 102, 241, 0.07);
+}
+.mm-remote-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 6px;
+}
+.mm-remote-title { font-size: 12.5px; font-weight: 700; color: #a5b4fc; }
+.mm-remote-state {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+}
+.mm-remote-state.on { color: #34d399; background: rgba(52, 211, 153, 0.12); }
+.mm-remote-state.off { color: var(--text-muted, #8aa0c0); background: rgba(255,255,255,0.06); }
+.mm-remote-desc {
+  margin: 0 0 8px; font-size: 11.5px; line-height: 1.55;
+  color: var(--text-muted, #8aa0c0);
+}
+.mm-remote-desc b { color: #a5b4fc; }
+.mm-remote-url {
+  font-family: Consolas, monospace; font-size: 11.5px;
+  color: #34d399; word-break: break-all;
+  padding: 6px 8px; margin-bottom: 8px;
+  border-radius: 6px; background: rgba(10, 15, 30, 0.7);
+}
+.mm-remote-actions { display: flex; gap: 8px; }
+.mm-btn.tunnel {
+  background: linear-gradient(90deg, #0ea5e9, #6366f1);
+  color: #fff;
+}
+.mm-btn.tunnel:disabled { opacity: 0.5; cursor: not-allowed; }
+.mm-btn.ghost-sm {
+  flex: 1; padding: 7px 0; font-size: 12px; border-radius: 7px;
+  background: transparent; cursor: pointer; font-weight: 600;
+  color: #a5b4fc; border: 1px solid rgba(139, 92, 246, 0.5);
+}
+.mm-btn.ghost-sm.danger { color: #f87171; border-color: rgba(248, 113, 113, 0.45); }
+.mm-btn.ghost-sm:disabled { opacity: 0.45; cursor: not-allowed; }
+.mm-remote-err {
+  margin: 8px 0 0; font-size: 11.5px; line-height: 1.55; color: #ff9a9a;
 }
 .mm-net-note {
   margin: 10px 0 0;

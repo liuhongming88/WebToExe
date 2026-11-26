@@ -575,6 +575,7 @@ pub fn run() {
             commands::tunnel::remote_tunnel_start,
             commands::tunnel::remote_tunnel_stop,
             commands::tunnel::remote_tunnel_status,
+            commands::tunnel::remote_tunnel_info,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

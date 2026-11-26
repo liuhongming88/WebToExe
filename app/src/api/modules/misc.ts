@@ -159,6 +159,11 @@ export const miscApi = {
   remoteTunnelStop: () => invoke<boolean>("remote_tunnel_stop"),
 /** 查询临时通道是否仍在运行 */
   remoteTunnelStatus: () => invoke<boolean>("remote_tunnel_status"),
+/** 查询通道地址信息（重开面板时恢复二维码/直连 APK 的 host；未运行返回 null） */
+  remoteTunnelInfo: () =>
+    invoke<{ url: string; host: string; port: number; pairPage: string } | null>(
+      "remote_tunnel_info",
+    ),
 /** 弹出系统「另存为」对话框，把编译产物复制到用户选择的位置 */
   saveOutputAs: (path: string) =>
     invoke<{ saved: boolean; path: string | null }>("save_output_as", { path }),
