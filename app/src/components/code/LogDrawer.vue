@@ -4,10 +4,13 @@ import { computed, ref } from "vue";
 import ConsolePanel from "../chat/ConsolePanel.vue";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
+import { useLayoutStore } from "../../stores/layout";
 import { useLogStore } from "../../stores/log";
+import { LOG_DRAWER_COLLAPSED_H, logDrawerHeight } from "../../utils/logDrawerHeight";
 
 const agent = useAgentStore();
 const build = useBuildStore();
+const layout = useLayoutStore();
 const log = useLogStore();
 
 const open = ref(false);
@@ -15,11 +18,12 @@ const dragH = ref<number | null>(null);
 const dragging = ref(false);
 const root = ref<HTMLElement | null>(null);
 
-const collapsedH = 48;
-const heightStyle = computed(() => {
-  if (dragH.value !== null) return `${dragH.value}px`;
-  return open.value ? "40%" : `${collapsedH}px`;
-});
+const collapsedH = LOG_DRAWER_COLLAPSED_H;
+// 高度规则见 utils/logDrawerHeight.ts：代码预览隐藏时日志吃满右栏，不再停在 40% 留下大片空黑。
+// layout.showCode 是响应式的：用户在左栏开关「代码预览」，这里立即重算，无需手动重开抽屉。
+const heightStyle = computed(() =>
+  logDrawerHeight({ dragH: dragH.value, open: open.value, showCode: layout.showCode, collapsedH }),
+);
 const transition = computed(() => (dragging.value ? "none" : "height 0.25s ease"));
 
 function toggle() {
@@ -95,13 +99,15 @@ const busy = computed(() => agent.auto || build.busy);
 .ld-bar:hover { background: var(--bg-panel); }
 .ld-grip { display: flex; align-items: center; color: var(--text-muted); cursor: ns-resize; padding: 2px; }
 .ld-grip:hover { color: var(--accent); }
-.ld-dot { width: 7px; height: 7px; border-radius: 50%; background: #4ec9b0; flex-shrink: 0; }
-.ld-dot.busy { background: #e8b34b; animation: ld-blink 1s ease-in-out infinite; }
-@keyframes ld-blink { 50% { opacity: 0.3; } }
-.ld-status { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ld-count { font-size: 10px; color: var(--text-muted); background: var(--bg-base); border-radius: 999px; padding: 1px 7px; flex-shrink: 0; }
-/* 方向箭头：折叠时 ∧（朝上提示可展开），展开时 ∨；亮蓝色，一眼可见 */
-.ld-chevron { display: flex; color: var(--accent); transition: transform 0.25s ease; transform: rotate(0deg); }
+/* 状态点：只有「运行中」才发光（发光蓝 + 呼吸），待命/编译之外一律中性灰，避免多处抢焦点 */
+.ld-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--t3); flex-shrink: 0; }
+.ld-dot.busy { background: var(--c-glow); box-shadow: var(--glow-md); animation: ld-blink 1.4s ease-in-out infinite; }
+@keyframes ld-blink { 50% { opacity: 0.35; } }
+.ld-status { flex: 1; min-width: 0; font-size: 12px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ld-count { font-family: var(--font-mono); font-size: 11px; color: var(--t2); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+/* 方向箭头：折叠时 ∧（朝上提示可展开），展开时 ∨；跟随强调色 */
+.ld-chevron { display: flex; color: var(--t2); transition: transform 0.25s ease, color var(--dur) ease; transform: rotate(0deg); }
+.ld-bar:hover .ld-chevron { color: var(--accent); }
 .ld-chevron.open { transform: rotate(180deg); }
 .ld-body { flex: 1; min-height: 0; overflow: hidden; }
 .log-drawer:not(.open) .ld-body { visibility: hidden; }
