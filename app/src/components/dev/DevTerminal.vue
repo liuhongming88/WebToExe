@@ -31,6 +31,7 @@ import { useLayoutStore } from "../../stores/layout";
 import { useSecurityStore } from "../../stores/security";
 import { useRouter } from "vue-router";
 import type { HubTab } from "./hubTabs";
+import DevTimeline from "./DevTimeline.vue";
 
 /**
  * 🛠 工具岛 → 扩展中心任意 Tab（🎁 福利 / 💡 提示词 / 📱 手机 / 👥 专家 / 📦 已安装…）。
@@ -244,68 +245,7 @@ function renderMarkdown(text: string): string {
   return html;
 }
 
-/** 流式行的纯文本分块：代码围栏 → 代码卡片；围栏外的本地路径 → 可点击胶囊 */
-type StreamChunk =
-  | { kind: "text"; v: string }
-  | { kind: "path"; v: string }
-  | { kind: "code"; v: string; lang: string };
 
-function linkifyChunk(text: string, out: StreamChunk[]): void {
-  let last = 0;
-  FILE_PATH_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = FILE_PATH_RE.exec(text))) {
-    const start = m.index;
-    if (start > 0 && /[A-Za-z0-9_]/.test(text[start - 1])) continue;
-    const body = m[0].replace(/^file:\/\/\//, "");
-    const rawPath = body.replace(PATH_TRAIL_RE, "");
-    if (rawPath.length < 4 || !/[\\/]/.test(rawPath)) continue;
-    if (start > last) out.push({ kind: "text", v: text.slice(last, start) });
-    out.push({ kind: "path", v: rawPath });
-    last = start + rawPath.length;
-  }
-  if (last < text.length) out.push({ kind: "text", v: text.slice(last) });
-}
-
-const streamChunkCache = new Map<string, StreamChunk[]>();
-
-/** 终端流式行按纯文本渲染（黑客帝国绿字），但保留「代码块卡片 + 路径可点」两种能力 */
-function streamChunks(text: string): StreamChunk[] {
-  if (!text) return [];
-  const hit = streamChunkCache.get(text);
-  if (hit) return hit;
-  const out: StreamChunk[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const start = text.indexOf("```", i);
-    if (start < 0) {
-      linkifyChunk(text.slice(i), out);
-      break;
-    }
-    if (start > i) linkifyChunk(text.slice(i, start), out);
-    const nl = text.indexOf("\n", start + 3);
-    const lang = (nl < 0 ? "" : text.slice(start + 3, nl)).trim().slice(0, 14);
-    const end = text.indexOf("```", start + 3);
-    if (end < 0) {
-      // 代码块还没闭合：剩下的都当代码显示（正在往外冒的代码不能吞掉）
-      const body = text.slice(nl < 0 ? start + 3 : nl + 1);
-      if (body.trim()) out.push({ kind: "code", v: body, lang });
-      // 只有围栏头、正文还没到（模型这轮改走工具调用了）：什么都不渲染，别留个 "cpp" 残影
-      break;
-    }
-    const body = text.slice(nl < 0 ? start + 3 : nl + 1, end);
-    if (body.trim()) out.push({ kind: "code", v: body, lang });
-    i = end + 3;
-  }
-  if (streamChunkCache.size > 24) streamChunkCache.clear();
-  streamChunkCache.set(text, out);
-  return out;
-}
-
-/** 胶囊里的文件名（路径可能很长，终端里只显示尾部） */
-function chunkFileName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
-}
 
 const dev = useDevmodeStore();
 const project = useProjectStore();
@@ -1091,34 +1031,17 @@ onUnmounted(() => {
          v-for 用稳定 lineId（避免 MAX_LINES splice 后整列表 patch）；正在写入的 stream 行走
          纯文本渲染（无 markdown / 无 hljs），流结束后下一次渲染自动切回 markdown 版本。 -->
     <div ref="outEl" class="dev-out" @click="onOutClick" @scroll.passive="onOutScroll">
-      <div class="dev-flow">
-      <div v-if="hiddenCount > 0" class="ln sys">…（前 {{ hiddenCount }} 行已折叠，仅显示末尾 {{ tailLimit }} 行）</div>
-      <template v-for="l in tailLines" :key="l.id">
-        <!-- 流式行统一走纯文本绿字（黑客帝国观感），块内再区分代码卡片 / 路径胶囊 -->
-        <div v-if="l.kind === 'stream'" class="stream-plain">
-          <template v-for="(c, ci) in streamChunks(l.text)" :key="ci">
-            <!-- 代码块不再套 <pre> 卡片：终端要的是一整条连着的绿字，卡片会截断换行 → 横向滚动条 -->
-            <span v-if="c.kind === 'code'" class="stream-code">{{ c.v }}</span>
-            <a
-              v-else-if="c.kind === 'path'"
-              class="file-link"
-              href="#"
-              :data-file-path="c.v"
-              :title="`点击预览：${c.v}`"
-            ><span class="fl-ico">{{ isImagePath(c.v) ? "🖼" : isTextPath(c.v) ? "📄" : "📦" }}</span>{{ chunkFileName(c.v) }}</a>
-            <span v-else>{{ c.v }}</span>
-          </template>
-        </div>
-        <!-- 思考链（reasoning_content）：灰字独立块，边生成边下滚，不混正文/代码 -->
-        <div v-else-if="l.kind === 'reason'" class="reason-block" :class="{ open: expandedReasons.has(l.id) }">
-          <button type="button" class="reason-tag" :title="expandedReasons.has(l.id) ? '点击收起思考' : '点击展开思考'" @click="toggleReason(l.id)">
-            💭 思考<span class="reason-caret">{{ expandedReasons.has(l.id) ? "▾" : "▸" }}</span>
-          </button>
-          <pre v-if="expandedReasons.has(l.id)" class="reason-text">{{ l.text }}</pre>
-        </div>
-        <div v-else class="ln" :class="l.kind">{{ l.text }}</div>
-      </template>
-      <span v-if="dev.busy" class="cursor">▍</span>
+      <!-- 时间脊柱：节点 / 当前节点发光 / 旧正文折叠 / 思考折叠条，全部画在 DevTimeline 里。
+           滚动容器、点击代理、自动滚底仍在这个 .dev-out 上。 -->
+      <DevTimeline
+        class="dev-flow"
+        :lines="tailLines"
+        :hidden-count="hiddenCount"
+        :tail-limit="tailLimit"
+        :busy="dev.busy"
+        :expanded-reasons="expandedReasons"
+        @toggle-reason="toggleReason"
+      >
 
       <!-- 主脑 ask_user 澄清面板：工具循环内提问时出现，选项 + 自由输入 + 跳过 -->
       <div v-if="dev.askUserPending" class="ask-panel" @click.stop>
@@ -1148,7 +1071,7 @@ onUnmounted(() => {
           <button class="ask-submit" :disabled="!askDraft.trim()" @click="submitAsk">提交</button>
         </div>
       </div>
-      </div>
+      </DevTimeline>
     </div>
 
     <!-- 底部指令框：深色圆角 Composer（＋ / 项目 / 技能 / 全部允许 / ⋯ → 三模式切换 → 圆形发送） -->
@@ -1386,28 +1309,23 @@ onUnmounted(() => {
      流式正文一长就会把 .dev 撑得比中栏还高，底部输入框被顶出可视区（用户报「出代码对话框就没了」） */
   flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   overflow: hidden;
-  background: #0d1117; color: #c9d1d9;
-  font-family: "Cascadia Mono", Consolas, monospace;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent), inset 0 0 40px color-mix(in srgb, var(--accent) 5%, transparent);
+  /* 外壳配色走令牌：深空底 + 一圈常规描边（发光只留给脊柱上的当前节点） */
+  background: var(--surface-0); color: var(--t1);
+  font-family: var(--font-mono);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .dev-head {
   position: relative;
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px; border-bottom: 1px solid #1f2633; background: #11161f;
+  padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface-1);
 }
-/* 顶栏底部一条极细的发光分隔线（青色渐变，两端淡出） */
-.dev-head::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 55%, transparent), transparent);
-  pointer-events: none;
-}
-/* P1-1 熔断自愈出口条：黄色警示 + 三个可选续跑动作 */
+/* P1-1 熔断自愈出口条：极客金警示 + 三个可选续跑动作 */
 .breaker-bar {
   display: flex; align-items: flex-start; gap: 8px;
   padding: 8px 12px; flex-shrink: 0;
-  background: rgba(250, 204, 21, 0.1);
-  border-bottom: 1px solid rgba(250, 204, 21, 0.35);
-  color: #fbbf24; font-size: 12px; line-height: 1.5;
+  background: color-mix(in srgb, var(--c-gold) 10%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--c-gold) 35%, transparent);
+  color: var(--c-gold); font-size: 12px; line-height: 1.5;
 }
 .bz-ico { flex-shrink: 0; font-size: 14px; }
 .bz-main { flex: 1; min-width: 0; }
@@ -1418,14 +1336,14 @@ onUnmounted(() => {
 .bz-btn {
   all: unset; cursor: pointer; padding: 3px 9px; border-radius: 6px;
   font-size: 11.5px; font-weight: 600; white-space: nowrap;
-  color: #1a1a1a; background: #fbbf24;
+  color: #1a1a1a; background: var(--c-gold);
 }
 .bz-btn:hover { filter: brightness(1.08); }
 .bz-btn:active { transform: translateY(1px); }
 .bz-x {
   all: unset; cursor: pointer; width: 20px; height: 20px; line-height: 1;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 5px; opacity: 0.7; font-size: 15px;
+  border-radius: var(--r-sm); opacity: 0.7; font-size: 15px;
 }
 .bz-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
 /* macOS 风格三色小圆点 */
@@ -1447,30 +1365,29 @@ onUnmounted(() => {
   box-shadow: 0 0 6px var(--dot-glow), inset 0 1px 1px rgba(255,255,255,0.2);
   display: block;
 }
-.title { font-size: 13px; font-weight: 700; white-space: nowrap; }
+.title { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .path {
-  flex: 1; min-width: 0; max-width: 260px; font-size: 11px; color: #6e7d91;
+  flex: 1; min-width: 0; max-width: 260px; font-size: 12px; color: var(--t3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* 头部 ⋯ 三点气泡按钮：替代原「外脑网关 / 外部抓取」两个文字按钮 */
 .dots-btn {
   flex-shrink: 0; width: 30px; height: 26px;
   display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid #263043; border-radius: 8px; cursor: pointer;
-  background: #131a26; color: #8ab4f8;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm); cursor: pointer;
+  background: transparent; color: var(--t2);
 }
-/* 悬停点亮：和输入区 .icon 按钮同一套（青色描边 + 背景提亮 + 外发光），
-   原来只把边框/文字换 accent 色，背景还是深色，图标看起来依旧暗淡 */
+/* 悬停点亮：和输入区 .icon 按钮同一套（发光蓝描边 + 背景提亮 + 外发光） */
 .dots-btn:hover, .dots-btn.open {
-  border-color: rgba(122, 176, 255, 0.62);
-  background: linear-gradient(180deg, rgba(122, 176, 255, 0.26), rgba(122, 176, 255, 0.10));
-  color: #ffffff;
-  box-shadow: 0 0 12px rgba(110, 170, 255, 0.40);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--t1);
+  box-shadow: var(--glow-ring);
 }
 .dots-btn.busy { cursor: wait; }
 .dots-btn .spinner {
   width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid rgba(138, 180, 248, 0.3); border-top-color: #8ab4f8;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
   animation: dots-spin 0.8s linear infinite;
 }
 @keyframes dots-spin { to { transform: rotate(360deg); } }
@@ -1480,15 +1397,15 @@ onUnmounted(() => {
   /* 内容贴底生长：内容不满一屏时从底部往上排，新行永远从底部冒出、旧行被顶上去
      （用户要的是「向上滚」的黑客帝国观感，不是从顶部一行行往下堆） */
   display: flex; flex-direction: column;
-  font-size: 12.5px; line-height: 1.6; word-break: break-all; max-width: 100%;
-  background: #0d1117;
+  font-size: 13px; line-height: 1.6; word-break: break-all; max-width: 100%;
+  background: var(--surface-0);
   /* 滚动条常显（不悬浮、不自动隐藏）：内容超出一屏时用户一眼能看到还有多少 */
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: #30363d #0d1117;
+  scrollbar-color: var(--line-strong) var(--surface-0);
 }
 .dev-out::-webkit-scrollbar { width: 10px; height: 10px; }
-.dev-out::-webkit-scrollbar-track { background: #0d1117; }
+.dev-out::-webkit-scrollbar-track { background: var(--surface-0); }
 /* 贴底锚点：margin-top:auto 只把整体推到可视区底部；内容超一屏时 auto 归零，
    .dev-out 仍可正常滚到最顶端（不用 justify-content:flex-end——那个在 overflow 容器里会吃掉顶部内容） */
 .dev-flow {
@@ -1498,22 +1415,9 @@ onUnmounted(() => {
   min-height: 0;
 }
 .dev-out::-webkit-scrollbar-thumb {
-  background: #30363d; border-radius: 6px; border: 2px solid #0d1117;
+  background: var(--line-strong); border-radius: 6px; border: 2px solid var(--surface-0);
 }
-.dev-out::-webkit-scrollbar-thumb:hover { background: #484f58; }
-.ln {
-  display: block; white-space: pre-wrap; word-break: break-all; max-width: 100%;
-  font-family: "Cascadia Mono", Consolas, monospace;
-}
-/* 三色收敛：平台 = 蓝 / 用户与正文 = 白 / 代码 = 绿 */
-.ln.sys { color: #79a9e6; font-size: 11.5px; }
-.ln.req { color: #e6edf3; font-weight: 700; }
-.ln.stream { color: #e6edf3; }
-.ln.ok { color: #79a9e6; }
-.ln.warn { color: #79a9e6; }
-.ln.err { color: #79a9e6; }
-.cursor { color: #e6edf3; }
-
+.dev-out::-webkit-scrollbar-thumb:hover { background: var(--t3); }
 /* —— 流式 Markdown：聊天正文白色，说明性小字另走 .ln.sys 蓝色，代码块独立深色卡片 —— */
 .md { color: #e6edf3; font-size: 12.5px; line-height: 1.62; }
 /* 活跃流式行：纯文本 pre-wrap，避开每批 SSE 都触发 markdown+hljs 全量解析 */
@@ -1533,49 +1437,7 @@ onUnmounted(() => {
   --stream-ink-border: rgba(121, 192, 255, 0.35);
   --stream-ink-bg: rgba(121, 192, 255, 0.12);
 }
-.stream-plain {
-  /* 正文固定白色，代码固定绿色（不再随顶部圆点切换） */
-  color: #e6edf3; font-size: 12.5px; line-height: 1.62;
-  white-space: pre-wrap; word-break: break-all;
-  font-family: "Cascadia Mono", Consolas, monospace;
-  padding: 4px 0;
-}
-/* 流式行里的代码正文：固定绿色 */
-.stream-plain :deep(.stream-code) { color: #7ee787; }
-/* 流式行里的路径胶囊：保持可点，蓝色链接 */
-.stream-plain :deep(.file-link) {
-  display: inline-flex; align-items: baseline; gap: 3px;
-  padding: 0 6px; margin: 0 2px; border-radius: 6px;
-  border: 1px solid rgba(121, 169, 230, 0.35);
-  background: rgba(121, 169, 230, 0.12);
-  color: #79a9e6; text-decoration: none; word-break: break-all;
-}
-/* 思考块：默认折叠成一行「💭 思考」标签，点开才显示 reasoning 正文（省界面空间，不看就不刷大段） */
-.reason-block {
-  margin: 6px 0 8px;
-  padding: 4px 10px;
-  border-left: 2px solid rgba(139, 148, 158, 0.55);
-  background: rgba(139, 148, 158, 0.08);
-  border-radius: 0 6px 6px 0;
-}
-.reason-block.open { padding: 6px 10px 7px; }
-.reason-tag {
-  display: inline-flex; align-items: center; gap: 5px;
-  margin: 0; padding: 0; border: 0; background: none;
-  font-size: 10.5px; letter-spacing: .3px;
-  color: #8b949e; cursor: pointer; user-select: none;
-  font-family: inherit; line-height: 1.5;
-}
-.reason-tag:hover { color: #c9d1d9; }
-.reason-caret { font-size: 9px; opacity: .8; }
-.reason-block.open .reason-tag { margin-bottom: 4px; }
-.reason-text {
-  margin: 0; padding: 0;
-  font-size: 11.5px; line-height: 1.6;
-  color: #9aa4ae; opacity: .92;
-  white-space: pre-wrap; word-break: break-word;
-  font-family: "Cascadia Mono", Consolas, monospace;
-}
+/* 流式行 / 路径胶囊 / 思考折叠条的样式已随 DevTimeline.vue、ThinkingBubble.vue 迁出 */
 .md :deep(p) { margin: 6px 0; }
 .md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {
   margin: 12px 0 6px; font-size: 13px; color: #c9d1d9; font-weight: 700;
@@ -1725,7 +1587,7 @@ onUnmounted(() => {
 .dev[data-accent="default"] .md :deep(.hljs-meta .hljs-keyword) { color: #8b949e; }
 
 /* 头部标题（固定，三个圆点不改这里） */
-.title { color: #e6edf3; }
+.title { color: var(--t1); }
 
 /* —— 底部 Composer：深色圆角指令框（对齐截图布局） —— */
 .composer-wrap {
