@@ -125,10 +125,9 @@ export const useTaskQueueStore = defineStore("taskQueue", {
       this.seq = this.tasks.reduce((max, t) => Math.max(max, t.id), 0);
       this.activeId = 0;
       this.cancelRequested = false;
-      const lastBroken = [...this.tasks]
-        .reverse()
-        .find((t) => t.status === "failed" || t.status === "canceled");
-      this.interruptedId = lastBroken?.id ?? 0;
+      // 启动不再自动弹「继续上次任务」气泡：中断任务仍留在任务池，
+      // 需要续跑时从检查点列表手动点「继续」。
+      this.interruptedId = 0;
       this.persist();
     },
 

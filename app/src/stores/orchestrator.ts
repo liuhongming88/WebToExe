@@ -254,7 +254,16 @@ export const useOrchestratorStore = defineStore("orchestrator", {
     async detectUnfinished(): Promise<void> {
       try {
         const rs = useRunStateStore();
-        const list = await rs.refresh();
+        // 先自动归档超期未完成检查点，避免任务池无限膨胀、每次启动都提示
+        const pruned = await rs.pruneStale();
+        if (pruned) {
+          useLogStore().push(
+            "ORCHESTRATOR",
+            `🗂 已自动归档 ${pruned} 个超期未完成检查点（>3 天未更新）`,
+            "info",
+          );
+        }
+        const list = pruned ? rs.summaries : await rs.refresh();
         // done 的检查点也会带 resumeNote，不能当成未完成；只有暂停或停在非 done 阶段才算
         const pending = list.filter(
           (x) => x.isPaused || (x.resumeNote.length > 0 && !x.resumeNote.includes("done")),

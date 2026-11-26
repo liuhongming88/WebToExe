@@ -206,4 +206,19 @@ describe("taskQueue · 持久化与重启恢复", () => {
     q.finish(t.id, { ok: true, summary: "完成" });
     expect(q.failureContextBlock()).toBeNull();
   });
+
+  it("重启恢复不再自动弹续跑气泡，中断任务留在池里手动恢复", () => {
+    const q = useTaskQueueStore();
+    q.enqueue("写一个计算器");
+    const t = q.next()!;
+    q.finish(t.id, { ok: false, canceled: true, reason: "用户取消" });
+
+    setActivePinia(createPinia());
+    const q2 = useTaskQueueStore();
+    q2.restore();
+
+    expect(q2.interruptedId).toBe(0);
+    expect(q2.buildResumePrompt()).toBeNull();
+    expect(q2.tasks[0].status).toBe("canceled");
+  });
 });

@@ -35,6 +35,9 @@ import { detectDomain } from "../utils/domainProfile";
  */
 let saveChain: Promise<unknown> = Promise.resolve();
 
+/** 启动自动归档天数：超过该天数仍未完成的检查点直接清理，避免任务池无限膨胀 */
+const STALE_CHECKPOINT_DAYS = 3;
+
 interface SaveState {
   current: RunStateDTO | null;
   summaries: CheckpointSummaryDTO[];
@@ -159,6 +162,30 @@ export const useRunStateStore = defineStore("runState", {
       } catch {
         return false;
       }
+    },
+
+    /**
+     * 自动归档：清理超过 N 天未更新、且仍未完成的检查点（当前任务除外）。
+     * 只处理未完成的，已完成的历史不在这里动。返回清理条数。
+     */
+    async pruneStale(days = STALE_CHECKPOINT_DAYS): Promise<number> {
+      if (typeof api.runStateList !== "function" || typeof api.runStateDelete !== "function") return 0;
+      const list = await api.runStateList().catch(() => null);
+      if (!list?.length) return 0;
+      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+      let removed = 0;
+      for (const cp of list) {
+        if (cp.taskId === this.current?.taskId) continue;
+        const unfinished = cp.isPaused || (cp.resumeNote.length > 0 && !cp.resumeNote.includes("done"));
+        if (!unfinished || cp.updatedAt >= cutoff) continue;
+        const ok = await api
+          .runStateDelete(cp.taskId)
+          .then(() => true)
+          .catch(() => false);
+        if (ok) removed += 1;
+      }
+      if (removed) await this.refresh();
+      return removed;
     },
 
     /** 目标变更：旧步骤置 stale，追加新版本，并把 diff 写进黑板供 UI/日志读取 */

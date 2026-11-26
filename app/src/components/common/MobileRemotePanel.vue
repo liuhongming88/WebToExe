@@ -5,12 +5,13 @@
  * 一屏只干一件事：手机扫这个二维码（或输配对码）→ 连上电脑 → 远程指挥电脑
  *（如发 @Coder 写个 Hello World 自动编译）。
  *
- * 二维码：内嵌真实二维码图片（img 直连网关 /v1/multimodal?host=远程地址），
- * 手机相机 / 微信扫即可，无需打开系统浏览器。
+ * 二维码：前端用 qrcode 库本地渲染（编码手机配对页 URL），
+ * 不把网关返回的 HTML 当图片；手机相机 / 微信扫即可，无需打开系统浏览器。
  * 远程可达地址：Tailscale 在线用其 100.x 固定地址（4G/5G 跨网直连），
  * 否则用本机局域网 IP（同 WiFi）。全页只留 二维码 + 配对码 + 刷新 + 关闭。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
+import QRCode from "qrcode";
 import { api } from "../../api/invoke";
 import { useToastStore } from "../../stores/toast";
 
@@ -32,10 +33,10 @@ let pairTicker: number | null = null;
 /** 二维码指向的「远程可达地址」host[:port]（Tailscale 100.x 或 局域网 IP） */
 const remoteAddr = ref("");
 const remoteNote = ref("");
-/** 二维码图片地址（网关按 host 渲染：扫码即带该地址连 WS） */
-const qrSrc = computed(() =>
-  remoteAddr.value ? `http://127.0.0.1:${gatewayPort.value}/v1/multimodal?host=${encodeURIComponent(remoteAddr.value)}` : "",
-);
+/** 手机配对页地址（网关按 host 生成，含一次性配对码） */
+const pairUrl = ref("");
+/** 本地渲染的二维码 data URL（不依赖网关出图，避免把 HTML 当图片） */
+const qrDataUrl = ref("");
 
 function stopPairTicker() {
   if (pairTicker !== null) {
@@ -59,6 +60,21 @@ function startPairTicker(expiresAt: number) {
 
 /** 网关实际端口（探测结果优先，8787 被占会顺延到 8788/8789） */
 const gatewayPort = ref(8787);
+
+/** 配对页地址变化即重画二维码；异步结果按当前 URL 校验，避免旧结果覆盖新码 */
+watchEffect(async () => {
+  const url = pairUrl.value;
+  if (!url) {
+    qrDataUrl.value = "";
+    return;
+  }
+  try {
+    const png = await QRCode.toDataURL(url, { width: 320, margin: 1, errorCorrectionLevel: "M" });
+    if (pairUrl.value === url) qrDataUrl.value = png;
+  } catch {
+    if (pairUrl.value === url) qrDataUrl.value = "";
+  }
+});
 
 /**
  * 拉「远程可达地址」：remote_probe 给出 tailscale（100.x）+ 局域网 IP，
@@ -93,12 +109,14 @@ async function loadPair(fresh = false) {
   pairExpired.value = false;
   stopPairTicker();
   try {
-    const qs = `?_=${Date.now()}${fresh ? "&fresh=1" : ""}`;
+    const qs = `?_=${Date.now()}${fresh ? "&fresh=1" : ""}${
+      remoteAddr.value ? `&host=${encodeURIComponent(remoteAddr.value)}` : ""
+    }`;
     const r = await api.proxyGatewayGet(`/v1/multimodal/pair${qs}`, { accept: "application/json" });
     if (r.status < 200 || r.status >= 300) throw new Error(`网关 ${r.status}`);
-    const j = JSON.parse(r.body || "{}") as { token?: string; expiresAt?: number };
+    const j = JSON.parse(r.body || "{}") as { token?: string; expiresAt?: number; url?: string };
     pairCode.value = j.token || "";
-    if (j.expiresAt) startPairTicker(j.expiresAt);
+    pairUrl.value = j.url || "";
   } catch (e) {
     err.value = `无法获取配对码：${e instanceof Error ? e.message : String(e)}`;
   } finally {
@@ -118,9 +136,10 @@ function close() {
   if (!props.embedded) emit("close");
 }
 
-/** 刷新：换新码 + 重新探测远程地址（IP 可能变了） */
+/** 刷新：换新码 + 重新探测远程地址（先取地址，配对页 URL 才会带上正确 host） */
 async function refresh() {
-  await Promise.all([loadRemoteAddr(), loadPair(true)]);
+  await loadRemoteAddr();
+  await loadPair(true);
 }
 
 onMounted(() => {
@@ -163,11 +182,10 @@ onBeforeUnmount(() => {
           <!-- 真实二维码（内嵌 img，手机直接扫） -->
           <div class="mm-qr-wrap">
             <img
-              v-if="qrSrc"
-              :src="qrSrc"
+              v-if="qrDataUrl"
+              :src="qrDataUrl"
               class="mm-qr"
               alt="手机遥控二维码"
-              referrerpolicy="no-referrer"
             />
             <div v-else class="mm-qr mm-qr-fallback">二维码暂不可用</div>
             <div v-if="remoteNote" class="mm-qr-note">{{ remoteNote }}</div>
