@@ -121,7 +121,8 @@ import { runUiAcceptance } from "./uiAcceptance";
 import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { clarifyFactsFromChoice, clarifyReuseText, clarifyContract, weakestClarifyDimension, clarifyStatsFromEvents, recommendedClarifyThreshold, CLARIFY_EVENT } from "../utils/clarifyMemory";
-import { clarifyQuestion } from "../utils/intentUnderstanding";
+import { clarifyQuestion, type SlotId } from "../utils/intentUnderstanding";
+import { fallbackAssumptions, ledgerToJson, ledgerToText, nextClarifySlot, shouldClarifyByGaps, type IntentLedger } from "../utils/intentLedger";
 import { contractBrief } from "../utils/intentContract";
 import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
@@ -773,6 +774,8 @@ export const useAgentStore = defineStore("agent", {
     clarifyPayload: null as AskUserPayload | null,
     /** 澄清提示：点明「最需要确认的那一维」，不改变固定选项的回写格式 */
     clarifyHint: "",
+    /** 批次 2 · 当前要问的槽位（null = 交付形态 / 由 intentSlots 兜底），ClarifyModal 据此渲染选项 */
+    clarifySlot: null as SlotId | null,
     /** 澄清卡显示用户原文（clarifyGate 执行时 originalRequirement 还没赋值，需要单独存） */
     clarifyText: "",
     /** 瞬态失败（超时/断流/派发失败）自动重试次数：最多 2 次，绝不直接中止任务 */
@@ -1317,9 +1320,13 @@ export const useAgentStore = defineStore("agent", {
       }
       // P0-2：缺什么问什么。置信度够但内容槽位缺失（「做个网页」）也要问，
       // 不能因为语言猜对了就直接开工。
-      const slot = requirement.intentSlots.find((s) => s === "content") ?? requirement.intentSlots[0];
+      // 批次 2：用问穿循环规则决定本轮问哪个槽（content 优先、同槽不重复），并把缺口计分纳入闸门。
+      const slot =
+        nextClarifySlot(requirement.intentSlots, [], 3) ?? requirement.intentSlots[0] ?? null;
       const slotAsk = slot === "content";
-      if (!shouldClarifyIntent(intent, threshold) && !slotAsk) return text;
+      const gapAsk = shouldClarifyByGaps(requirement.intentSlots);
+      this.clarifySlot = slot;
+      if (!shouldClarifyIntent(intent, threshold) && !slotAsk && !gapAsk) return text;
 
       // 只问最弱的那一维：分维置信度最低者优先（平手时交付形态优先，因为 4 个选项回答的正是它）。
       const weak = weakestClarifyDimension(intent);
@@ -1354,6 +1361,12 @@ export const useAgentStore = defineStore("agent", {
             "BRAIN",
             `已复用项目记忆里的澄清结果（不再重复询问）：${reused.slice(0, 80)}`,
             "ok",
+          );
+          void this.persistIntentLedger(
+            root ?? "",
+            reused,
+            slot ? [slot] : [],
+            requirement.intentSlots ?? [],
           );
           return reused;
         }
@@ -1434,7 +1447,45 @@ export const useAgentStore = defineStore("agent", {
         }`,
         "ok",
       );
+      // 批次 2 · 需求账本落盘：用户亲口确认的槽位记 user，剩余缺口降级为假设（≤2 条标「待核实」）。
+      void this.persistIntentLedger(
+        root ?? "",
+        choice,
+        slot ? [slot] : [],
+        requirement.intentSlots ?? [],
+      );
       return choice;
+    },
+
+    /**
+     * 批次 2 · 落盘需求账本（.wte/intent-ledger.json）。
+     * 确认过的槽位（asked，本次回答 choice）记 user 来源；其余缺口 fallbackAssumptions 记 assumed。
+     * 落盘失败静默（账本是辅助，不阻断流水线）。同项目同需求累进合并，避免覆盖历史确认。
+     */
+    async persistIntentLedger(
+      project: string,
+      answer: string,
+      asked: SlotId[],
+      remainingMissing: SlotId[],
+    ): Promise<void> {
+      if (!project) return;
+      try {
+        const reqStore = useRequirementStore();
+        const goal = (reqStore.spec?.goal || this.originalRequirement || "").slice(0, 120);
+        const entries: IntentLedger["entries"] = [];
+        for (const s of asked) {
+          entries.push({ slot: s, value: answer.slice(0, 120), source: "user" as const, at: Date.now() });
+        }
+        entries.push(...fallbackAssumptions(remainingMissing.filter((s) => !asked.includes(s))));
+        const ledger: IntentLedger = { project, goal, entries, updatedAt: Date.now() };
+        await api.writeTextFile(project, ".wte/intent-ledger.json", ledgerToJson(ledger), false, []);
+        const brief = ledgerToText(ledger);
+        if (brief) {
+          useLogStore().push("BRAIN", `📒 需求账本已落盘：${brief.replace(/\n/g, " | ")}`, "info");
+        }
+      } catch {
+        // 落盘失败不阻断：账本是辅助，澄清已生效
+      }
     },
 
     /**

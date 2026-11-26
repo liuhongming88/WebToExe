@@ -5,7 +5,14 @@
 //   - 副脑/网页 AI 的 JSON 只作为补充（见 INTENT_AGENT_SYSTEM）；
 //   - 所有结论都带来源，缺什么就只问什么。
 
-export type SlotId = "content" | "deliverable" | "target" | "features";
+export type SlotId =
+  | "content"
+  | "deliverable"
+  | "target"
+  | "features"
+  | "acceptance"
+  | "excluded"
+  | "datasource";
 
 export interface IntentTaskDraft {
   id?: string;
@@ -213,6 +220,28 @@ export function missingSlots(input: {
   ) {
     out.push("features");
   }
+  // 批次 2 · 补三槽（返工真凶）：只在需求本身已模糊（content/deliverable 缺）时才连带标缺，
+  // 明确需求不追问，避免问烦用户（符合「明确需求 0 弹窗」验收）。
+  const fuzzy = out.includes("content") || out.includes("deliverable");
+  // acceptance：模糊需求且完全没说验收标准（能跑/必须/至少/正确/一次通过/测试）。
+  if (
+    fuzzy &&
+    !/(验收|标准|必须|至少|要能|能跑|正确|一次|通过|测试|达标|合格)/.test(t)
+  ) {
+    out.push("acceptance");
+  }
+  // excluded：模糊需求且完全没有否定/禁区表达（不要/别/不用/禁止）。
+  if (fuzzy && !/(不要|别要|不用|不需要|禁止|不能|不允许|排除)/.test(t)) {
+    out.push("excluded");
+  }
+  // datasource：提到数据但没说来源（文件/csv/json/数据库/api/http/表格/导入读取）。
+  // 独立于 fuzzy：明确的数据类需求也可能缺数据源。
+  if (
+    /(数据|导入|读取|解析|爬取|抓取|报表|统计|图表)/.test(t) &&
+    !/(文件|txt|csv|json|excel|数据库|api|http|url|表格|剪贴板|内存)/i.test(t)
+  ) {
+    out.push("datasource");
+  }
   return out;
 }
 
@@ -226,6 +255,12 @@ export function clarifyQuestion(slot: SlotId): string {
       return "改哪个项目或文件？可以说目录名，或用左侧「切换项目」选一个。";
     case "features":
       return "必须有哪 2–3 个功能？说清楚我才好验收。";
+    case "acceptance":
+      return "怎么算「做对了」？说一句验收标准（例如：能算四则运算、一次编译通过）。";
+    case "excluded":
+      return "有没有明确不要的？说一句「不要 X」即可，没有就跳过。";
+    case "datasource":
+      return "数据从哪来？给个文件 / 表格 / 接口地址，或说明是手动输入。";
   }
 }
 
@@ -251,6 +286,30 @@ export function slotOptions(slot: SlotId): SlotOption[] {
       { label: "桌面窗口 GUI", value: "用 C++ 写个桌面窗口程序", desc: "窗口 / 按钮 / 表单" },
       { label: "网页大屏", value: "用 HTML 写个网页大屏", desc: "H5 · 小游戏 · 看板" },
       { label: "安卓 APK", value: "用 HTML 写个安卓 App", desc: "移动端 · WebView" },
+    ];
+  }
+  if (slot === "acceptance") {
+    return [
+      { label: "能跑就行", value: "能正常运行、无明显崩溃即可", desc: "最宽松验收" },
+      { label: "一次编译通过", value: "必须一次编译通过、无报错", desc: "编译零错误" },
+      { label: "核心功能正确", value: "核心功能结果正确（如计算结果无误）", desc: "功能级验收" },
+      { label: "界面整齐可用", value: "界面布局整齐、交互可用", desc: "视觉 + 交互" },
+    ];
+  }
+  if (slot === "excluded") {
+    return [
+      { label: "无禁区", value: "没有明确不要的", desc: "跳过此项" },
+      { label: "不要联网", value: "不要联网、离线运行", desc: "离线约束" },
+      { label: "不要第三方库", value: "不要第三方库 / 纯原生", desc: "零依赖" },
+      { label: "不要复杂界面", value: "不要复杂界面，越简单越好", desc: "极简" },
+    ];
+  }
+  if (slot === "datasource") {
+    return [
+      { label: "手动输入", value: "数据由用户手动输入", desc: "无外部数据" },
+      { label: "本地文件", value: "从本地文件读取（csv / txt / json）", desc: "文件读取" },
+      { label: "接口数据", value: "从 HTTP 接口获取", desc: "API 调用" },
+      { label: "内置示例数据", value: "内置示例数据即可", desc: "演示用途" },
     ];
   }
   return [];
@@ -432,7 +491,7 @@ export function buildIncrementalEditBlock(s: IntentSlotState | null | undefined)
 export const INTENT_AGENT_SYSTEM = [
   "你是 WebToExeLhm 平台的意图理解 Agent，把用户口语整理成可执行结构。",
   "只输出一行 JSON，不要解释，不要 markdown 代码围栏。",
-  '字段：{"action":"create|modify|build|analyze|chat","goal":"一句话说清做什么","deliverable":"exe|console|web|dashboard|game|script|doc","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","features":[],"constraints":[],"non_goals":[],"missing_slots":["content|deliverable|target|features"],"confidence":0-100,"tasks":[{"id":"T1","title":"独立任务名","goal":"可验收目标","action":"动作","dependsOn":[],"acceptance":[],"inputs":[],"outputs":[]}]}',
+  '字段：{"action":"create|modify|build|analyze|chat","goal":"一句话说清做什么","deliverable":"exe|console|web|dashboard|game|script|doc","language":"cpp|html|python|","ui_type":"console|gui|web|mobile|dashboard|","domain":"game|tool|data|network|vision|audio|","features":[],"constraints":[],"non_goals":[],"missing_slots":["content|deliverable|target|features|acceptance|excluded|datasource"],"confidence":0-100,"tasks":[{"id":"T1","title":"独立任务名","goal":"可验收目标","action":"动作","dependsOn":[],"acceptance":[],"inputs":[],"outputs":[]}]}',
   "规则：用户点名语言优先；否定/对比句以肯定子句为准（不是网页，要 exe → exe）；只给名词按创建处理；缺内容就写进 missing_slots，绝不编造功能。",
   "tasks 只用于真实多步骤任务：最多 8 个相互独立、各自可验收的任务，dependsOn 只填直接前置任务 id；普通单步任务必须输出空数组，禁止为凑步骤拆分。",
 ].join("\n");
@@ -451,7 +510,15 @@ export function buildIntentAgentPrompt(text: string, context?: string): string {
 const LANG_SET = new Set(["cpp", "html", "python", ""]);
 const UI_SET = new Set(["console", "gui", "web", "mobile", "dashboard", ""]);
 const DOMAIN_SET = new Set(["game", "tool", "data", "network", "vision", "audio", ""]);
-const SLOT_SET = new Set<SlotId>(["content", "deliverable", "target", "features"]);
+const SLOT_SET = new Set<SlotId>([
+  "content",
+  "deliverable",
+  "target",
+  "features",
+  "acceptance",
+  "excluded",
+  "datasource",
+]);
 
 function strArray(v: unknown): string[] {
   if (!Array.isArray(v)) return [];

@@ -82,6 +82,22 @@ const missing = computed(() => requirement.intentSlots ?? []);
 const contentMissing = computed(() => !ask.value && missing.value.includes("content"));
 const contentOptions = slotOptions("content");
 
+/** 批次 2 · 当前要问的槽位（agent.clarifySlot），用于渲染 acceptance/excluded/datasource 等新槽选项 */
+const clarifySlot = computed(() => agent.clarifySlot);
+const extraMissing = computed(
+  () => !ask.value && !!clarifySlot.value && ["acceptance", "excluded", "datasource"].includes(clarifySlot.value),
+);
+const extraOptions = computed(() => (extraMissing.value && clarifySlot.value ? slotOptions(clarifySlot.value) : []));
+const extraTitle = computed(() => {
+  if (!extraMissing.value || !clarifySlot.value) return "";
+  const map: Record<string, string> = {
+    acceptance: "怎么算「做对了」？",
+    excluded: "有没有明确不要的？",
+    datasource: "数据从哪来？",
+  };
+  return map[clarifySlot.value] ?? "";
+});
+
 /** 用户确认「平台理解对了」：不重跑意图，直接按原需求开工 */
 function confirmEcho() {
   const t = original.value;
@@ -91,6 +107,17 @@ function confirmEcho() {
 /** 只补内容槽位：原始需求 + 具体内容，交付形态沿用已判定结果 */
 function chooseContent(opt: { label: string; value: string }) {
   agent.resolveClarify(`${original.value}。具体内容：${opt.value}`);
+}
+
+/** 批次 2 · 补新槽（acceptance/excluded/datasource）：原始需求 + 该槽补充说明 */
+function chooseExtra(opt: { label: string; value: string }) {
+  const tag: Record<string, string> = {
+    acceptance: "验收标准",
+    excluded: "明确不做",
+    datasource: "数据来源",
+  };
+  const name = tag[clarifySlot.value ?? ""] ?? "补充";
+  agent.resolveClarify(`${original.value}。${name}：${opt.value}`);
 }
 
 /** 展示的选项：主脑中途提问用后端给的 options，否则回退固定 4 交付形态 */
@@ -151,11 +178,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       <div class="modal" role="dialog" aria-modal="true" aria-label="需求澄清">
         <div class="head">
           <div>
-            <h2>{{ ask ? "🤔 主脑需要你定" : contentMissing ? "🤔 先告诉我做什么" : "🤔 我猜不准，你来定" }}</h2>
+            <h2>{{ ask ? "🤔 主脑需要你定" : contentMissing ? "🤔 先告诉我做什么" : extraMissing ? "🤔 还差一个关键信息" : "🤔 我猜不准，你来定" }}</h2>
             <p v-if="!ask && contentMissing" class="sub">
               置信度
               <b class="conf">{{ requirement.intentDecision?.confidence ?? "?" }} / 100</b>
               —— 交付形态大致有数，但「具体做什么内容」还没说清。AI 不瞎猜，先选一个方向，或在下面直接输入：
+            </p>
+            <p v-else-if="!ask && extraMissing" class="sub">
+              <b class="conf">{{ extraTitle }}</b>
+              —— 这一项没定会影响返工。选一个，或直接在下面输入；也可以跳过（右上角关闭）。
             </p>
             <p v-else-if="!ask" class="sub">
               意图置信度
@@ -196,9 +227,15 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           </div>
         </div>
 
-        <!-- P0-2：内容缺失优先问内容；否则维持交付形态四选一 -->
+        <!-- P0-2：内容缺失优先问内容；批次2新槽（acceptance/excluded/datasource）问对应项；否则交付形态四选一 -->
         <div v-if="contentMissing" class="grid content-grid">
           <button v-for="opt in contentOptions" :key="opt.label" class="card" @click="chooseContent(opt)">
+            <span class="title">{{ opt.label }}</span>
+            <span class="desc">{{ opt.desc }}</span>
+          </button>
+        </div>
+        <div v-else-if="extraMissing" class="grid content-grid">
+          <button v-for="opt in extraOptions" :key="opt.label" class="card" @click="chooseExtra(opt)">
             <span class="title">{{ opt.label }}</span>
             <span class="desc">{{ opt.desc }}</span>
           </button>
