@@ -14,6 +14,7 @@ import EnvPanel from "../components/settings/EnvPanel.vue";
 import ShipPanel from "../components/settings/ShipPanel.vue";
 import MaintainPanel from "../components/settings/MaintainPanel.vue";
 import AdvancedPanel from "../components/settings/AdvancedPanel.vue";
+import LineIcon from "../components/common/LineIcon.vue";
 import "./settings.css";
 
 const layout = useLayoutStore();
@@ -62,17 +63,18 @@ const VAULT_HINTS = [
 type SettingsTabId = "general" | "models" | "build" | "env" | "ship" | "maintain" | "advanced";
 type SettingsGroupId = "normal" | "geek";
 const settingsGroups: { id: SettingsGroupId; label: string; icon: string; tip: string }[] = [
-  { id: "normal", label: "普通设置", icon: "⚙️", tip: "界面字号 / 主题色 / 剪贴板侦测 / 开源许可" },
-  { id: "geek", label: "极客高级设置", icon: "🔒", tip: "极客保险箱 · 6 连击解锁后展开模型与 API / 生成与编译等高级分页" },
+  { id: "normal", label: "普通设置", icon: "settings", tip: "界面字号 / 主题色 / 剪贴板侦测 / 开源许可" },
+  { id: "geek", label: "极客高级设置", icon: "lock", tip: "极客保险箱 · 6 连击解锁后展开模型与 API / 生成与编译等高级分页" },
 ];
+/* icon 是 LineIcon 的图标名（线性图标，不再用 emoji） */
 const settingsTabs: { id: SettingsTabId; label: string; icon: string; tip: string }[] = [
-  { id: "general", label: "通用", icon: "⚙️", tip: "界面字号 / 主题色 / 剪贴板侦测" },
-  { id: "models", label: "模型与 API", icon: "🧠", tip: "免费 / API 直连开关 / 免费模型池 / 今日额度 / 副脑 / 模型战绩" },
-  { id: "build", label: "生成与编译", icon: "🛠", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
-  { id: "env", label: "环境与工具", icon: "🧪", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
-  { id: "ship", label: "打包与发布", icon: "🚀", tip: "应用图标 / 启动屏 / 发布配置" },
-  { id: "maintain", label: "运行与维护", icon: "♻️", tip: "循环内核 / 记忆库 / 缓存 / 安装目录 / 检查更新" },
-  { id: "advanced", label: "极客调试", icon: "🧰", tip: "核心开发者工具 / 开发者自举模式" },
+  { id: "general", label: "通用", icon: "settings", tip: "界面字号 / 主题色 / 剪贴板侦测" },
+  { id: "models", label: "模型与 API", icon: "cloud", tip: "免费 / API 直连开关 / 免费模型池 / 今日额度 / 副脑 / 模型战绩" },
+  { id: "build", label: "生成与编译", icon: "wrench", tip: "技术栈 / 依赖策略 / ccache / 交付评测 / 技能库" },
+  { id: "env", label: "环境与工具", icon: "plug", tip: "第三方环境 / 采集引擎 / 环境体检 / 工具链" },
+  { id: "ship", label: "打包与发布", icon: "rocket", tip: "应用图标 / 启动屏 / 发布配置" },
+  { id: "maintain", label: "运行与维护", icon: "history", tip: "循环内核 / 记忆库 / 缓存 / 安装目录 / 检查更新" },
+  { id: "advanced", label: "极客调试", icon: "cpu", tip: "核心开发者工具 / 开发者自举模式" },
 ];
 /** 极客组子分页（解锁后才渲染）：通用归普通设置组，不在这里出现 */
 const geekTabs = computed(() => settingsTabs.filter((t) => t.id !== "general"));
@@ -180,106 +182,114 @@ onMounted(() => {
 
 <template>
   <div ref="settingsEl" class="settings">
-    <!-- 设置页头部：与扩展中心 ext-head 统一（扁平一行：图标 + 标题 + 副标题 + 右侧按钮） -->
+    <!-- 设置页头部：扁平一行（图标 + 标题 + 副标题 + 右侧按钮），固定在顶部不随内容滚走 -->
     <div class="settings-head">
       <div class="sh-title">
-        <span class="sh-ico">⚙️</span>
+        <span class="sh-ico"><LineIcon name="settings" /></span>
         <h2>全局设置</h2>
         <span class="sh-sub">配置只保存在本机，不写注册表、不改系统环境变量</span>
       </div>
       <div class="sh-actions">
         <span v-if="appInfo" class="sh-ver">v{{ appInfo.version }}</span>
         <button class="sh-btn" title="关于 WebToExeLhm · 打开 SystemMatrix 数据大屏" @click="showMatrix = true">
-          <span>🖥</span> 数据大屏
+          <LineIcon name="grid" :size="15" />
+          <span>数据大屏</span>
         </button>
         <RouterLink to="/" class="sh-home" title="返回工作台" aria-label="返回工作台">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 10.5 12 3l9 7.5" />
-            <path d="M5.5 9.5V21h13V9.5" />
-          </svg>
+          <LineIcon name="home" :size="15" />
           <span>返回</span>
         </RouterLink>
       </div>
     </div>
 
-    <!-- 顶层分组：功能引导打头（与分组按钮同样式），其后默认只露「普通设置 / 极客高级设置」，极客锁挂在高级组上 -->
-    <nav class="settings-groups" aria-label="设置分组">
-      <button
-        class="settings-group-btn"
-        title="功能引导 · 一屏看懂当前全部功能与入口"
-        @click="guideOpen = true"
-      >
-        <span class="sg-ico">🎓</span>
-        <span class="sg-label">功能引导</span>
-      </button>
-      <button
-        v-for="g in settingsGroups"
-        :key="g.id"
-        :title="g.tip"
-        class="settings-group-btn"
-        :class="{ active: settingsGroup === g.id }"
-        @click="switchGroup(g.id)"
-      >
-        <span class="sg-ico">{{ g.id === "geek" ? (vaultUnlocked ? "🔓" : "🔒") : g.icon }}</span>
-        <span class="sg-label">{{ g.label }}</span>
-      </button>
-    </nav>
+    <!-- 主体：左侧导航 + 右侧内容，两栏各自滚动。窗口太窄时导航回到顶部横排（见 settings.css） -->
+    <div class="settings-frame">
+      <aside class="settings-side">
+        <!-- 顶层分组：功能引导打头（与分组按钮同样式），其后「普通设置 / 极客高级设置」，极客锁挂在高级组上 -->
+        <nav class="settings-groups" aria-label="设置分组">
+          <button
+            class="settings-group-btn"
+            title="功能引导 · 一屏看懂当前全部功能与入口"
+            @click="guideOpen = true"
+          >
+            <span class="sg-ico"><LineIcon name="graduation" /></span>
+            <span class="sg-label">功能引导</span>
+          </button>
+          <button
+            v-for="g in settingsGroups"
+            :key="g.id"
+            :title="g.tip"
+            class="settings-group-btn"
+            :class="{ active: settingsGroup === g.id }"
+            @click="switchGroup(g.id)"
+          >
+            <span class="sg-ico">
+              <LineIcon :name="g.id === 'geek' ? (vaultUnlocked ? 'unlock' : 'lock') : g.icon" />
+            </span>
+            <span class="sg-label">{{ g.label }}</span>
+          </button>
+        </nav>
 
-    <!-- 极客组子分页：解锁后才展开（模型与 API / 生成与编译 / … / 极客调试），与扩展中心 ext-tabs 统一 -->
-    <nav
-      v-if="settingsGroup === 'geek' && vaultUnlocked"
-      class="settings-tabs"
-      :class="{ 'tabs-icon-only': theme.uiScale > 1.101 }"
-      aria-label="极客高级分类"
-    >
-      <button
-        v-for="t in geekTabs"
-        :key="t.id"
-        :title="t.tip"
-        class="settings-tab"
-        :class="{ active: activeTab === t.id }"
-        @click="activeTab = t.id"
-      >
-        <span class="settings-tab-ico">{{ t.icon }}</span>
-        <span class="settings-tab-label">{{ t.label }}</span>
-      </button>
-    </nav>
+        <!-- 极客组子分页：解锁后才展开（模型与 API / 生成与编译 / … / 极客调试），竖排在分组下方 -->
+        <nav
+          v-if="settingsGroup === 'geek' && vaultUnlocked"
+          class="settings-tabs"
+          :class="{ 'tabs-icon-only': theme.uiScale > 1.101 }"
+          aria-label="极客高级分类"
+        >
+          <button
+            v-for="t in geekTabs"
+            :key="t.id"
+            :title="t.tip"
+            class="settings-tab"
+            :class="{ active: activeTab === t.id }"
+            @click="activeTab = t.id"
+          >
+            <span class="settings-tab-ico"><LineIcon :name="t.icon" :size="16" /></span>
+            <span class="settings-tab-label">{{ t.label }}</span>
+          </button>
+        </nav>
+      </aside>
 
-    <!-- 普通设置组：界面与字号 / 主题色 / 网页跟随 / 剪贴板侦测 + 开源许可 -->
-    <GeneralPanel v-show="activeTab === 'general'" />
+      <main class="settings-body">
+        <!-- 普通设置组：界面与字号 / 主题色 / 网页跟随 / 剪贴板侦测 + 开源许可 -->
+        <GeneralPanel v-show="activeTab === 'general'" />
 
-    <!-- 极客保险箱：锁挂在「极客高级设置」组上，锁着时点进去只有一把锁；6 连击解锁后隐藏子分页「咧」地展开 -->
-    <div class="cat-title" v-show="settingsGroup === 'geek'"><span>极客保险箱</span></div>
-    <div
-      v-if="!vaultUnlocked" v-show="settingsGroup === 'geek'"
-      class="vault-lock"
-      :class="{ 'vault-shake': vaultShake }"
-      title="如果你知道怎么操作，连续双击这里 6 次解锁"
-      @dblclick="bumpVault"
-    >
-      <div class="vl-lock-icon">🔒</div>
-      <div class="vl-title">极客高级设置已锁定</div>
-      <div class="vl-sub">模型与 API / 生成与编译 / 核心开发者工具等进阶分页都在这里。<br />知道怎么操作的话，连续双击这里 6 次解锁。</div>
-      <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
-    </div>
+        <!-- 极客保险箱：锁挂在「极客高级设置」组上，锁着时点进去只有一张锁卡；6 连击解锁后子分页展开 -->
+        <div class="cat-title" v-show="settingsGroup === 'geek'"><span>极客保险箱</span></div>
+        <div
+          v-if="!vaultUnlocked" v-show="settingsGroup === 'geek'"
+          class="vault-lock"
+          :class="{ 'vault-shake': vaultShake }"
+          title="如果你知道怎么操作，连续双击这里 6 次解锁"
+          @dblclick="bumpVault"
+        >
+          <div class="vl-lock-icon"><LineIcon name="lock" :size="26" /></div>
+          <div class="vl-main">
+            <div class="vl-title">极客高级设置已锁定</div>
+            <div class="vl-sub">模型与 API / 生成与编译 / 核心开发者工具等进阶分页都在这里。知道怎么操作的话，连续双击这里 6 次解锁。</div>
+          </div>
+          <div v-if="unlockCount > 0" class="vl-count">已连击 {{ unlockCount }} / 6</div>
+        </div>
 
-    <!-- 解锁态：极客组「咧」地展开（含一键上锁条） -->
-    <div v-if="vaultUnlocked" class="vault-reveal">
-      <div class="vault-open-bar" v-show="settingsGroup === 'geek'">
-        <span class="vault-badge ok">🔓 已解锁 · 全部高级设置已展开</span>
-        <button class="vault-lock-btn" @click="lockVault">
-          <span class="vlb-ico">🔒</span> 一键上锁
-        </button>
-      </div>
+        <!-- 解锁态：高级设置区展开（含一键上锁条） -->
+        <div v-if="vaultUnlocked" class="vault-reveal">
+          <div class="vault-open-bar" v-show="settingsGroup === 'geek'">
+            <span class="vault-badge ok"><LineIcon name="unlock" :size="14" /> 已解锁 · 全部高级设置已展开</span>
+            <button class="vault-lock-btn" @click="lockVault">
+              <LineIcon name="lock" :size="14" /> 一键上锁
+            </button>
+          </div>
 
-      <ModelsPanel v-show="activeTab === 'models'" />
-      <BuildPanel v-show="activeTab === 'build'" />
-      <EnvPanel v-show="activeTab === 'env'" />
-      <ShipPanel v-show="activeTab === 'ship'" />
-      <MaintainPanel v-show="activeTab === 'maintain'" />
-      <AdvancedPanel v-show="activeTab === 'advanced'" />
-    </div><!-- /vault-reveal -->
+          <ModelsPanel v-show="activeTab === 'models'" />
+          <BuildPanel v-show="activeTab === 'build'" />
+          <EnvPanel v-show="activeTab === 'env'" />
+          <ShipPanel v-show="activeTab === 'ship'" />
+          <MaintainPanel v-show="activeTab === 'maintain'" />
+          <AdvancedPanel v-show="activeTab === 'advanced'" />
+        </div><!-- /vault-reveal -->
+      </main>
+    </div><!-- /settings-frame -->
 
     <!-- 软件功能引导：分组导航「功能引导」按钮打开 -->
     <FeatureGuide v-model:open="guideOpen" />

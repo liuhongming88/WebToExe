@@ -37,7 +37,8 @@ const ICONS: Record<string, string> = {
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" />',
   rocket: '<path d="M5 15c-1.3 1.3-1.5 5-1.5 5s3.7-.2 5-1.5M15 5c2.5-1 5-1 5-1s0 2.5-1 5l-6.5 6.5-4-4zM14 9h.01M9 15l-1.5-1.5c-.7-2.2 0-4 0-4s1.8-.7 4 0L13 11" />',
-  lock: '<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.5-2" />',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.6-1.9" />',
   send: '<path d="m3 11 18-8-8 18-2-8z" />',
   link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7L12.5 20" />',
 

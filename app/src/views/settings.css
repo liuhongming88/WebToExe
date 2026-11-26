@@ -1,5 +1,7 @@
 /* 与扩展中心 .ext-modal 完全同款：1320px 宽、#1e1e1e 底、14px 圆角、#374151 边框、外投影。
    字号放大用的是 html zoom，逻辑视口会缩成 100vw / ui-scale，所以宽高必须同比例收敛，否则右侧被裁。 */
+/* 设置页外壳：深空底卡片，头部固定、下方「左侧导航 + 右侧内容」。
+   字号放大用的是 html zoom，逻辑视口会缩成 100vw / ui-scale，所以宽高必须同比例收敛，否则右侧被裁。 */
 .settings {
   width: min(1320px, calc(100vw / var(--ui-scale, 1) - 32px));
   max-width: none;
@@ -7,185 +9,118 @@
   /* 兜底：任何档位下都不允许超过视口（低缩放档曾把头部按钮顶出屏幕，导致「关不掉」） */
   max-height: calc(calc(100vh / var(--ui-scale, 1)) - 56px);
   margin: 8px auto;
-  padding: 14px 18px 24px;
-  background: #1e1e1e;
-  border: 1px solid #374151;
-  border-radius: 14px;
-  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.6);
-  color: #e5e7eb;
-  overflow: auto;
+  padding: 14px 18px 18px;
+  display: flex; flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel);
+  color: var(--t1);
+  overflow: hidden;
 }
-/* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
-/* 吸顶：内容再长也滚不走进出口，保证「返回工作台 / 数据大屏」永远点得到 */
+/* ===== 设置页头部：扁平一行（图标 + 标题 + 副标题 + 右侧按钮） ===== */
 .settings .settings-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 0 10px;
-  flex-shrink: 0;
-  position: sticky;
-  top: -14px;
-  z-index: 3;
-  background: #1e1e1e;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 0 12px; flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
 }
-.settings .sh-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.settings .sh-ico { font-size: 16px; }
+.settings .sh-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings .sh-ico { display: inline-flex; color: var(--c-glow); }
 .settings .sh-title h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: #f3f4f6;
-  white-space: nowrap;
-  flex-shrink: 0;
+  margin: 0; font-size: 17px; font-weight: 600; color: var(--t1);
+  white-space: nowrap; flex-shrink: 0;
 }
 .settings .sh-sub {
-  font-size: 11px;
-  color: #9ca3af;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px; color: var(--t3);
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.settings .sh-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
+.settings .sh-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .settings .sh-ver {
-  font-size: 11px;
-  color: #9ca3af;
-  padding: 2px 8px;
-  border: 1px solid #374151;
-  border-radius: 6px;
+  font-size: 12px; color: var(--t3); padding: 2px 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
 }
 .settings .sh-btn,
 .settings .sh-home {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid #374151;
-  background: transparent;
-  color: #9ca3af;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.15s;
-  text-decoration: none;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 10px;
+  border-radius: var(--r-sm); border: 1px solid var(--line-strong);
+  background: transparent; color: var(--t2);
+  font-size: 12px; cursor: pointer;
+  transition: background var(--dur), color var(--dur), border-color var(--dur);
+  text-decoration: none; white-space: nowrap;
 }
 .settings .sh-btn:hover,
-.settings .sh-home:hover {
-  color: #e5e7eb;
-  border-color: #4b5563;
-  background: rgba(255, 255, 255, 0.05);
+.settings .sh-home:hover { color: var(--t1); border-color: var(--accent); background: var(--ink-1); }
+
+/* ===== 主体：左侧导航 + 右侧内容，两栏各自滚动 ===== */
+.settings .settings-frame { flex: 1; min-height: 0; display: flex; align-items: stretch; }
+.settings .settings-side {
+  flex: 0 0 208px; width: 208px; min-width: 0;
+  display: flex; flex-direction: column; gap: 14px;
+  padding: 14px 14px 14px 0;
+  border-right: 1px solid var(--line);
+  overflow-y: auto; scrollbar-width: thin;
 }
-/* ===== 设置页顶部 Tab 导航（与扩展中心 .ext-tabs 统一：图标+文字、紫色渐变激活态） ===== */
+.settings .settings-body { flex: 1; min-width: 0; padding: 14px 4px 14px 20px; overflow-y: auto; }
+
+/* ===== 顶层分组：功能引导 / 普通设置 / 极客高级设置，竖排在左侧 ===== */
+.settings .settings-groups { display: flex; flex-direction: column; gap: 4px; }
+.settings .settings-group-btn {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 9px 12px;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--t2);
+  font-size: 14px; font-weight: 600; cursor: pointer;
+  transition: background var(--dur), color var(--dur), border-color var(--dur);
+  white-space: nowrap; text-align: left;
+}
+.settings .settings-group-btn:hover { color: var(--t1); background: var(--ink-1); }
+/* 选中 = 中性填充 + 左侧发光指示条（与工作台左栏同一套） */
+.settings .settings-group-btn.active {
+  color: var(--t1); background: var(--ink-1); border-color: var(--line-strong);
+  box-shadow: inset 2px 0 0 var(--c-glow);
+}
+.settings .sg-ico { display: inline-flex; color: var(--t3); }
+.settings .settings-group-btn.active .sg-ico { color: var(--c-glow); }
+.settings .sg-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 极客子分页：解锁后竖排在分组下方 ===== */
 .settings .settings-tabs {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 18px;
-  padding: 0 0 10px;
-  border-bottom: 1px solid rgba(55, 65, 81, 0.6);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
+  display: flex; flex-direction: column; gap: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 .settings .settings-tab {
-  flex-shrink: 0;
-  min-width: 0;
-  max-width: none;
-  overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: #9ca3af;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s;
-  white-space: nowrap;
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 7px 12px;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--t2);
+  font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background var(--dur), color var(--dur);
+  white-space: nowrap; text-align: left;
 }
-.settings .settings-tab-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.settings .settings-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings .settings-tab:hover { color: var(--t1); background: var(--ink-1); }
+.settings .settings-tab.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.settings .settings-tab-ico { display: inline-flex; opacity: 0.9; }
+/* 用户放大字号（主题用 CSS zoom 整体缩放）时：子分页只留图标，标签不显示，避免中文被 zoom 撑爆 */
+.settings .settings-tabs.tabs-icon-only .settings-tab { justify-content: center; padding: 7px 0; }
+.settings .settings-tabs.tabs-icon-only .settings-tab-label { display: none; }
+/* 窗口太窄：导航回到顶部横排，不再挤占右侧内容 */
+@media (max-width: 860px) {
+  .settings .settings-frame { flex-direction: column; }
+  .settings .settings-side {
+    flex: none; width: auto; flex-direction: row; flex-wrap: wrap; gap: 4px 8px;
+    padding: 0 0 12px; overflow: visible;
+    border-right: none; border-bottom: 1px solid var(--line);
+  }
+  .settings .settings-groups, .settings .settings-tabs { flex-direction: row; flex-wrap: wrap; padding-top: 0; border-top: none; }
+  .settings .settings-group-btn, .settings .settings-tab { width: auto; }
+  .settings .settings-body { padding-left: 4px; }
 }
-.settings .settings-tab:hover {
-  color: #e5e7eb;
-  background: rgba(255, 255, 255, 0.05);
-}
-.settings .settings-tab.active {
-  color: #fff;
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(217, 70, 239, 0.2));
-  border-color: rgba(139, 92, 246, 0.55);
-}
-.settings .settings-tab-ico {
-  font-size: 14px;
-  line-height: 1;
-}
-/* 用户放大字号（主题用 CSS zoom 整体缩放）时：Tab 只留图标，标签不显示，避免中文被 zoom 撑爆 */
-.settings .settings-tabs.tabs-icon-only .settings-tab {
-  padding: 7px 9px;
-}
-.settings .settings-tabs.tabs-icon-only .settings-tab-label {
-  display: none;
-}
-/* 顶层分组按钮：默认全局只露「普通设置 / 极客高级设置」两个，比子分页 Tab 更醒目 */
-.settings .settings-groups {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-.settings .settings-group-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 18px;
-  border: 1px solid rgba(55, 65, 81, 0.7);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  color: #9ca3af;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.15s;
-  white-space: nowrap;
-}
-.settings .settings-group-btn:hover {
-  color: #e5e7eb;
-  border-color: rgba(139, 92, 246, 0.45);
-  background: rgba(255, 255, 255, 0.06);
-}
-.settings .settings-group-btn.active {
-  color: #fff;
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.32), rgba(217, 70, 239, 0.22));
-  border-color: rgba(139, 92, 246, 0.6);
-  box-shadow: 0 0 12px rgba(139, 92, 246, 0.25);
-}
-.settings .sg-ico {
-  font-size: 15px;
-  line-height: 1;
-}
-.settings .sg-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+/* ===== 设置页头部（与扩展中心 .ext-head 统一：扁平一行，图标 + 标题 + 副标题 + 右侧按钮） ===== */
+/* 吸顶：内容再长也滚不走进出口，保证「返回工作台 / 数据大屏」永远点得到 */
 /* ===== 第二战 dsh-mnemon：记忆库面板 ===== */
 .settings .mem-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border-color, #333); }
 .settings .mem-block:first-of-type { border-top: none; padding-top: 0; }
@@ -245,8 +180,8 @@
 .settings .cat-title {
   display: flex; align-items: center; gap: 10px;
   margin: 22px 0 10px;
-  font-size: 11.5px; font-weight: 700; letter-spacing: 1px;
-  color: var(--text-muted);
+  font-size: 12px; font-weight: 700; letter-spacing: 1px;
+  color: var(--t3);
 }
 .settings .cat-title::after {
   content: ""; flex: 1; height: 1px;
@@ -538,27 +473,21 @@
   background: var(--bg-elevated); color: var(--text-muted);
 }
 .settings .bc-state.on { background: rgba(34, 197, 94, 0.16); color: #86efac; }
-/* 极客保险箱：未解锁时只有一把锁 + 双击抖动反馈 */
+/* 极客保险箱：未解锁时是一张紧凑的锁卡（不再整屏大锁）+ 双击抖动反馈 */
 .settings .vault-lock {
-  margin-bottom: 10px; padding: 18px 16px 16px;
-  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 12px;
-  background:
-    radial-gradient(90% 120% at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent) 0%, transparent 70%),
-    var(--bg-base);
-  user-select: none; text-align: center; cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  margin-bottom: 10px; padding: 16px;
+  display: flex; align-items: center; gap: 16px; text-align: left;
+  border: 1px dashed var(--line-strong); border-radius: var(--r-lg);
+  background: var(--ink-1);
+  user-select: none; cursor: pointer;
+  transition: border-color var(--dur) ease;
 }
-.settings .vault-lock:hover {
-  border-color: var(--accent); border-style: solid;
-  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 25%, transparent);
-}
-.settings .vl-lock-icon {
-  font-size: 26px; line-height: 1; margin-bottom: 8px;
-  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 50%, transparent));
-}
-.settings .vl-title { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
-.settings .vl-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.7; color: var(--text-muted); }
-.settings .vl-count { margin-top: 8px; font-size: 11px; color: var(--accent); font-family: Consolas, monospace; }
+.settings .vault-lock:hover { border-color: var(--accent); border-style: solid; }
+.settings .vl-lock-icon { display: inline-flex; flex-shrink: 0; color: var(--c-gold); }
+.settings .vl-main { flex: 1; min-width: 0; }
+.settings .vl-title { font-size: 14px; font-weight: 600; color: var(--t1); }
+.settings .vl-sub { margin-top: 4px; font-size: 12px; line-height: 1.7; color: var(--t2); }
+.settings .vl-count { flex-shrink: 0; font-size: 12px; color: var(--accent); font-family: var(--font-mono); }
 /* 外部 MCP 预设条目：与保险箱内其它面板同调性，左对齐、信息密度高 */
 .settings .mcp-preset-list { display: flex; flex-direction: column; gap: 10px; }
 .settings .mcp-preset-item {
@@ -599,27 +528,22 @@
 .settings .vault-open-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   margin-bottom: 10px; padding: 8px 12px;
-  border: 1px dashed rgba(52, 199, 123, 0.5); border-radius: 12px;
-  background: rgba(52, 199, 123, 0.08);
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--ink-1);
 }
-.settings .vault-badge {
-  font-size: 11.5px; color: var(--text-muted);
-}
-.settings .vault-badge.ok { color: var(--success); font-weight: 600; }
+.settings .vault-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--t2); }
+.settings .vault-badge.ok { color: var(--accent); font-weight: 600; }
 .settings .vault-lock-btn {
   flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
-  /* 默认透明边框，悬停才亮起极细蓝虚线框 */
-  border: 1px solid transparent; border-radius: 999px;
-  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
+  color: var(--t2); background: transparent;
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  transition: background var(--dur), color var(--dur), border-color var(--dur);
 }
 .settings .vault-lock-btn:hover {
-  border: 1px dashed var(--accent);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--c-alert); border-color: var(--c-alert);
+  background: color-mix(in srgb, var(--c-alert) 10%, transparent);
 }
-.settings .vlb-ico { font-size: 12px; }
 /* 技能库列表：图标 + 标题/描述 + 卸载按钮 */
 .settings .skill-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .settings .skill-row {
