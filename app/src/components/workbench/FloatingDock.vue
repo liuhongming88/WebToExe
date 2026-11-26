@@ -481,10 +481,24 @@ onUnmounted(() => {
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div ref="dockEl" class="dock">
-    <!-- 开发者终端：坞里不再放任何按钮。模式切换（👦 儿童）已搬到标题栏手机图标左边；
-         语音 / 发送 / 清空 / 截图都在输入框那一行，权限 / 计费 / 辩论 / 提示词收进左侧「⋯」。
-         这一支必须保留（挡住下面的 v-else-if 专业工具栏），组件本身保持挂载。 -->
-    <template v-if="dev.enabled"></template>
+    <!-- 开发者终端：坞里只保留两个关键入口——🌐 网页AI（切换/添加/删除站点）与 💬 回聊天。
+         其余按钮（语音/截图已在输入框一行，编译/终止/技能/插件/福利归编程模式坞），
+         若这里也全空，用户找不到「回网页聊天」和「添加网页插件」的按钮。 -->
+    <template v-if="dev.enabled">
+      <div class="dk-wrap">
+        <button
+          class="dk-btn site"
+          :class="{ open: siteOpen }"
+          title="🌐 网页 AI 站点：切换 / 添加 / 删除（不想用豆包就换别的）"
+          aria-label="网页 AI 站点管理"
+          @click.stop="siteOpen = !siteOpen; moreOpen = false"
+        >
+          <LineIcon name="globe" />
+        </button>
+        <SiteManager v-if="siteOpen" @close="siteOpen = false" />
+      </div>
+      <ModeBubble class="dock-mode" />
+    </template>
     <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留模式切换按钮 -->
     <template v-else-if="mode.isBuild">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->

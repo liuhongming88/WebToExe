@@ -1685,7 +1685,7 @@ onBeforeUnmount(() => {
                  （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->
             <!-- 编程 = 开发者终端：坞里已无按钮（👦 儿童模式搬到标题栏），整条坞归零隐藏，
                  对话框直接贴到中栏底边；组件保持挂载，监听不丢 -->
-            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge is-empty">
+            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge">
               <FloatingDock />
             </div>
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
