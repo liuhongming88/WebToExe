@@ -113,6 +113,7 @@ import { useGuardianStore } from "./guardian";
 import { useMemoryStore } from "./memory";
 import { clarifyFactsFromChoice, clarifyReuseText, clarifyContract, weakestClarifyDimension, clarifyStatsFromEvents, recommendedClarifyThreshold, CLARIFY_EVENT } from "../utils/clarifyMemory";
 import { contractBrief } from "../utils/intentContract";
+import { contextGlossaryBlock } from "../utils/contextGlossary";
 import { useOrchestratorStore } from "./orchestrator";
 import { useAutoScavengeStore } from "./autoScavenge";
 import { usePluginStore } from "./pluginStore";
@@ -1119,6 +1120,8 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
     // 网页通道是交互式的：用户能继续回答 → 允许并鼓励「关键信息缺失先反问」（Grill-Me 铁律）。
     interactive: true,
   });
+  // 批次 3 · 术语表注入：按需求相关度筛 ≤800 字，统一各 Agent 对同一概念的叫法。
+  const glossaryBlock = contextGlossaryBlock(requirement);
   // M3-3 design tokens：仅 UI 类技能（HTML / cpp_gui / cpp_qt）注入「界面设计基调」块，
   // 与当前三模式联动（dev=极简 / pro=仪表盘 / kid=儿童）。控制台/纯算法脚本无 UI，不注入。
   const uiSkill =
@@ -1171,6 +1174,7 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
       memoryBlock(),
       skillBlock(),
       engineeringBlock,
+      glossaryBlock,
       "【铁律】不要写 C++，只输出纯 HTML。所有乘除法请用 * 和 /，避免编码乱码。必须输出完整的结束标签。",
       "【系统身份】你现在是一个为手机/桌面编写纯单文件 H5 网页应用的专家。",
       useKidmodeStore().enabled
@@ -1215,6 +1219,7 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
       memoryBlock(),
       skillBlock(),
       engineeringBlock,
+      glossaryBlock,
       "【系统身份】你现在是一个为 Windows 打包环境编写 Python 3 脚本的专家，平台会用 PyInstaller 打包成 exe。",
       "",
       FRESH_TASK_RULE,
@@ -1256,6 +1261,7 @@ export function systemProtocol(requirement: string, siteId?: string, contextBloc
     memoryBlock(),
     skillBlock(),
     engineeringBlock,
+    glossaryBlock,
     // 环境铁律紧随其后：Windows-only，禁止 Linux/macOS API 与 ANSI 转义符
     ENV_LOCK,
     requirementContractBlock(requirement),
