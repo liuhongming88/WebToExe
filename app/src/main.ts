@@ -1,5 +1,7 @@
 import { createApp } from "vue";
 import { listen } from "@tauri-apps/api/event";
+// 设计令牌必须最先加载：全站颜色 / 圆角 / 字号 / 字体的唯一真源（App.vue 的旧变量指向这里）
+import "./styles/tokens.css";
 import App from "./App.vue";
 import router from "./router";
 import { pinia } from "./stores/pinia";

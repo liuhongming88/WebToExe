@@ -1437,7 +1437,7 @@ onBeforeUnmount(() => {
           <button
             ref="newProjBtn"
             class="rail-btn new"
-            :class="{ active: !!project.root }"
+            :class="{ active: showProjectList }"
             :title="project.root ? `项目列表（当前：${project.root}）` : '项目列表：新建或切换项目'"
             @click="showProjectList = !showProjectList; showNewProject = false"
           >
@@ -1825,13 +1825,13 @@ onBeforeUnmount(() => {
 .split.split-r.collapsed:hover::before { width: 2px; }
 
 /* ========== 最左：构建产物列表 + 底部开关 ========== */
-/* 固定宽度：上半部分给产物列表，底部工具组贴底 */
-/* 底色与中栏/右侧保持一致，去掉左右两块的色差 */
+/* 深空指挥舱：左栏是「底层」，不与中栏争视线——无亮蓝竖线、无虚线呼吸框，
+   只用常规分隔线；发光只留给「进行中的节点」和主按钮。令牌见 styles/tokens.css */
 .rail {
   width: 340px; flex-shrink: 0; min-width: 240px;
   display: flex; flex-direction: column;
-  padding: 8px; background: var(--bg-base);
-  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  padding: 8px; background: var(--surface-0);
+  border-right: 1px solid var(--line);
   overflow: hidden;
   transition: width 0.2s ease;
 }
@@ -1839,102 +1839,86 @@ onBeforeUnmount(() => {
 .rail.collapsed { min-width: 0; padding: 0; border-right: none; }
 /* 产物列表占满上半区，超出滚动 */
 .rail-list { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-/* 底部工具组最上面的新建项目：默认无边框，悬停才亮起极细亮蓝虚线框 + 呼吸灯 */
-.rail-btn.new {
-  border: 1px solid transparent;
-  margin-bottom: 6px;
-  color: var(--accent);
-}
-/* 当前已有项目：只用淡蓝底标出，不常显边框 */
-.rail-btn.new.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-@keyframes rail-breathe {
-  0%, 100% { box-shadow: 0 0 2px 0 rgba(93, 158, 255, 0.35); border-color: rgba(93, 158, 255, 0.75); }
-  50% { box-shadow: 0 0 9px 1px rgba(93, 158, 255, 0.8); border-color: rgba(93, 158, 255, 1); }
-}
+/* 底部工具组最上面的「项目列表」：与其他开关同一套中性样式，不再常亮蓝色 */
+.rail-btn.new { margin-bottom: 6px; }
 .rail-btn {
+  position: relative;
   width: 100%; box-sizing: border-box;
   display: flex; align-items: center; gap: 8px;
-  /* 默认透明边框（占位不塌陷），悬停才显示极细亮蓝虚线框 */
-  padding: 9px 10px; border: 1px solid transparent; border-radius: 8px;
-  background: transparent; color: var(--text-main);
-  font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap;
-  cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.2s, box-shadow 0.2s;
+  padding: 9px 10px; border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--t2);
+  font-size: 14px; font-weight: 400; text-align: left; white-space: nowrap;
+  cursor: pointer; transition: background var(--dur) ease, color var(--dur) ease;
 }
 .rail-btn svg { flex-shrink: 0; }
 .rail-btn .txt { overflow: hidden; text-overflow: ellipsis; }
-.rail-btn:hover {
-  background: var(--bg-elevated); color: var(--text-main);
-  border: 1px dashed var(--accent);
-  animation: rail-breathe 1.8s ease-in-out infinite;
+.rail-btn:hover { background: var(--ink-1); color: var(--t1); }
+/* 选中态：中性填充 + 左侧 2px 发光蓝指示条 + 文字提亮，靠「面」而不是「框」来区分 */
+.rail-btn.active { background: var(--ink-1); color: var(--t1); font-weight: 600; }
+.rail-btn.active::before {
+  content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
+  border-radius: 2px; background: var(--c-glow); box-shadow: var(--glow-md);
 }
-/* 选中态只用底色区分，标题与图标保持白字，避免高饱和蓝字刺眼 */
-.rail-btn.active { background: var(--bg-elevated); color: var(--text-main); font-weight: 650; }
 .rail-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 扩展中心 Popover 锚点：按钮的 relative 父级，气泡从按钮上方展开 */
 .ext-anchor { position: relative; width: 100%; }
 /* 分隔线：素材 / 视图开关 / 能力 / 底部工具组 */
-.rail-sep { height: 1px; margin: 6px 2px; background: var(--border-color); }
+.rail-sep { height: 1px; margin: 6px 2px; background: var(--line); }
 
 /* 第三段贴底：前两段靠上，工具组自动推到底部 */
 .rail-bottom {
   margin-top: auto; padding-top: 8px;
   display: flex; flex-direction: column; gap: 2px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid var(--line);
 }
-/* 左栏顶部：品牌区（主标 + 灰色副标），整体在左栏内居中 */
+/* 左栏顶部：品牌区（主标 + 副标）。高级感靠字重对比与字距，不靠加粗到 800 */
 .rail-brand {
   display: flex; align-items: baseline; justify-content: center; gap: 6px; flex-shrink: 0;
-  padding: 2px 4px 8px; user-select: none; text-align: center;
+  padding: 4px 4px 10px; user-select: none; text-align: center;
 }
 .rail-brand-main {
-  font-size: 15px; font-weight: 800; letter-spacing: 0.3px;
-  line-height: 1.2; color: var(--text-main); white-space: nowrap;
-  transition: color 0.15s ease;
+  font-size: 15px; font-weight: 600; letter-spacing: 0.06em;
+  line-height: 1.2; color: var(--t1); white-space: nowrap;
+  transition: color var(--dur) ease;
 }
 .rail-brand-sub {
-  font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
-  color: var(--text-muted); white-space: nowrap;
-  transition: color 0.15s ease;
+  font-size: 12px; font-weight: 400; letter-spacing: 0.18em;
+  color: var(--t3); white-space: nowrap;
+  transition: color var(--dur) ease;
 }
-/* 悬停整块品牌区：主标与中文副标一起点亮为高亮蓝 */
-.rail-brand:hover .rail-brand-main,
-.rail-brand:hover .rail-brand-sub { color: var(--accent); }
-/* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色（--bg-base），
-   上方用一条与边框同色的极细线分隔，底边与另两条底栏横向平齐。
+.rail-brand:hover .rail-brand-main { color: var(--c-glow); }
+.rail-brand:hover .rail-brand-sub { color: var(--t2); }
+/* 全局设置：贴底 48px 高，与中栏控制坞、右侧日志折叠条同高同底色，
+   上方用一条常规分隔线，底边与另两条底栏横向平齐。
    宽度补齐左右各 8px 的内边距（calc(100% + 16px)），避免左侧短一截。 */
 .rail-btn.bottom {
   width: calc(100% + 16px); height: 48px; box-sizing: border-box;
   margin: 0 -8px -8px; padding: 0 18px;
-  /* 通栏贴底按钮：默认只有一条极细分隔线，悬停才变亮蓝虚线 */
   border: none;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid var(--line);
   border-radius: 0;
 }
-.rail-btn.bottom:hover {
-  background: var(--bg-panel);
-  border: none;
-  border-top: 1px dashed var(--accent);
-  animation: none;
-  box-shadow: none;
-}
+.rail-btn.bottom:hover { background: var(--surface-1); border-top: 1px solid var(--line); }
+.rail-btn.bottom.active { background: var(--surface-1); }
+.rail-btn.bottom.active::before { top: 12px; bottom: 12px; }
 
 /* 自定义指令下拉：从工具条右侧展开，不撑宽左栏 */
 .rail-menu-wrap { position: relative; }
 .rail-pop {
   position: absolute; left: calc(100% + 6px); top: 0; z-index: 70;
   min-width: 180px; max-width: 300px; display: flex; flex-direction: column; gap: 1px;
-  padding: 4px; background: var(--bg-elevated);
-  border: 1px solid var(--border-color); border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  padding: 4px; background: var(--surface-2);
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  box-shadow: var(--shadow-panel);
 }
 .rail-pop-item {
-  text-align: left; white-space: nowrap; font-size: 12.5px; padding: 8px 10px;
-  border: none; border-radius: 4px; background: transparent;
-  color: var(--text-main); cursor: pointer; font-family: inherit;
+  text-align: left; white-space: nowrap; font-size: 13px; padding: 8px 10px;
+  border: none; border-radius: var(--r-sm); background: transparent;
+  color: var(--t1); cursor: pointer; font-family: inherit;
 }
-.rail-pop-item:hover { background: var(--bg-panel); color: #fff; }
-.rail-pop-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
-.rail-pop-sep { height: 1px; margin: 3px 2px; background: var(--border-color); }
+.rail-pop-item:hover { background: var(--ink-1); color: var(--t1); }
+.rail-pop-empty { padding: 10px 12px; font-size: 12px; color: var(--t2); }
+.rail-pop-sep { height: 1px; margin: 3px 2px; background: var(--line); }
 
 .main-content { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 /* 工作区容器：引导蒙层的定位锚点 */

@@ -236,53 +236,68 @@ function onExportDrafts(): void {
 </template>
 
 <style scoped>
+/* 需求卡 · 深空指挥舱：面板层（surface-1）+ 常规分隔线；颜色只引用 tokens.css 的四核心色与文字三档 */
 .req-card {
   flex-shrink: 0; position: relative;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-base);
-  color: var(--text-main);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--t1);
 }
-.req-card.degradable { border-bottom-color: rgba(250, 204, 21, 0.45); }
-.req-card.blocked { border-bottom-color: rgba(239, 68, 68, 0.45); }
+.req-card.degradable { border-bottom-color: color-mix(in srgb, var(--c-gold) 45%, transparent); }
+.req-card.blocked { border-bottom-color: color-mix(in srgb, var(--c-alert) 45%, transparent); }
 .req-head {
   width: 100%; display: flex; align-items: center; gap: 8px;
-  padding: 7px 34px 7px 10px; border: none; background: transparent;
+  padding: 8px 34px 8px 10px; border: none; background: transparent;
   color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.req-head:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.req-head:hover { background: var(--ink-1); }
+/* 状态徽标：方角标签（8px），用「描边」而非实心底，避免整行都在发光 */
 .req-badge {
-  flex-shrink: 0; padding: 1px 7px; border-radius: 999px;
-  font-size: 11px; font-weight: 700; line-height: 1.5;
+  flex-shrink: 0; padding: 1px 8px; border: 1px solid transparent; border-radius: var(--r-sm);
+  font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap;
 }
-.req-badge.ready { color: #6ee7b7; background: rgba(16, 185, 129, 0.18); }
-.req-badge.degraded { color: #ffd166; background: rgba(250, 204, 21, 0.16); }
-.req-badge.blocked { color: #fca5a5; background: rgba(239, 68, 68, 0.16); }
-.req-title { flex-shrink: 0; font-size: 12.5px; font-weight: 700; }
+.req-badge.ready {
+  color: var(--c-gold);
+  background: color-mix(in srgb, var(--c-gold) 12%, transparent);
+  border-color: color-mix(in srgb, var(--c-gold) 45%, transparent);
+}
+.req-badge.degraded {
+  color: var(--c-gold);
+  background: color-mix(in srgb, var(--c-gold) 20%, transparent);
+  border-color: var(--c-gold);
+}
+.req-badge.blocked {
+  color: var(--c-alert);
+  background: color-mix(in srgb, var(--c-alert) 14%, transparent);
+  border-color: color-mix(in srgb, var(--c-alert) 45%, transparent);
+}
+.req-title { flex-shrink: 0; font-size: 13px; font-weight: 600; }
 .req-goal-mini {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 11.5px; opacity: 0.6;
+  font-size: 12.5px; color: var(--t2);
 }
-.req-caret { flex-shrink: 0; font-size: 11px; opacity: 0.7; }
+.req-caret { flex-shrink: 0; font-size: 11px; color: var(--t3); }
 .req-close {
-  position: absolute; top: 4px; right: 4px; width: 22px; height: 22px;
-  padding: 0; line-height: 1; border: none; border-radius: 5px;
-  background: transparent; color: inherit; opacity: 0.65; font-size: 15px; cursor: pointer;
+  position: absolute; top: 5px; right: 5px; width: 24px; height: 24px;
+  padding: 0; line-height: 1; border: none; border-radius: var(--r-sm);
+  background: transparent; color: var(--t3); font-size: 15px; cursor: pointer;
+  transition: background var(--dur) ease, color var(--dur) ease;
 }
-.req-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.req-close:hover { color: var(--c-alert); background: var(--ink-1); }
 .req-body {
   padding: 0 12px 9px; display: flex; flex-direction: column; gap: 7px;
   /* 展开时也封顶：最多占右侧约四成高度，超出内部滚动，绝不把代码预览挤扁 */
   max-height: min(calc(40vh / var(--ui-scale, 1)), 320px); overflow-y: auto;
 }
 .req-goal {
-  margin: 0; font-size: 12.5px; line-height: 1.55;
+  margin: 0; font-size: 13px; line-height: 1.6;
   word-break: break-word; white-space: pre-wrap;
 }
 .req-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 信息标签：中性底 + 常规描边，不再是满行淡蓝 */
 .chip {
-  padding: 2px 8px; border-radius: 6px; font-size: 11px;
-  color: var(--text-main); background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  padding: 2px 8px; border-radius: var(--r-sm); font-size: 12px;
+  color: var(--t1); background: var(--surface-2); border: 1px solid var(--line);
 }
 /* 语言防呆下拉：可点选纠正，改后立即重置流水线重编译 */
 .lang-chip {
@@ -291,94 +306,91 @@ function onExportDrafts(): void {
 .lang-select {
   appearance: none; -webkit-appearance: none;
   border: none; background: transparent; color: inherit;
-  font: inherit; font-size: 11px; font-weight: 700; padding: 0; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; padding: 0; cursor: pointer;
   outline: none;
 }
 .lang-select option { color: #1a1a1a; background: #fff; }
-.caret { font-size: 9px; opacity: 0.7; pointer-events: none; }
-/* 三层叠加意图来源标签 */
+.caret { font-size: 9px; color: var(--t3); pointer-events: none; }
+/* 三层叠加意图来源标签：只用形态区分——实心=大脑推断，描边=上下文/记忆，中性=本地（不再各占一个色相） */
 .src-badge {
-  flex-shrink: 0; padding: 1px 7px; border-radius: 999px;
-  font-size: 10.5px; font-weight: 700; line-height: 1.5;
+  flex-shrink: 0; padding: 1px 8px; border: 1px solid transparent; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.5;
 }
-.src-badge.ctx { color: #a78bfa; background: rgba(139, 92, 246, 0.16); }
-.src-badge.brain { color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
-.src-badge.mem { color: #fbbf24; background: rgba(250, 204, 21, 0.16); }
-.src-badge.local { color: #9ca3af; background: rgba(156, 163, 175, 0.16); }
-:global(:root[data-theme="light"]) .src-badge.ctx { color: #6d28d9; background: #ede9fe; }
-:global(:root[data-theme="light"]) .src-badge.brain { color: #0369a1; background: #e0f2fe; }
-:global(:root[data-theme="light"]) .src-badge.mem { color: #8a6100; background: #fef3c7; }
-:global(:root[data-theme="light"]) .src-badge.local { color: #4b5563; background: #f3f4f6; }
-.req-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.src-badge.ctx {
+  color: var(--c-glow);
+  background: color-mix(in srgb, var(--c-glow) 12%, transparent);
+  border-color: color-mix(in srgb, var(--c-glow) 45%, transparent);
+}
+.src-badge.brain { color: var(--surface-0); background: var(--c-glow); border-color: var(--c-glow); font-weight: 700; }
+.src-badge.mem {
+  color: var(--c-gold);
+  background: color-mix(in srgb, var(--c-gold) 12%, transparent);
+  border-color: color-mix(in srgb, var(--c-gold) 45%, transparent);
+}
+.src-badge.local { color: var(--t2); background: var(--ink-1); border-color: var(--line); }
+.req-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .req-check {
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-  font-size: 11.5px; line-height: 1.45;
+  font-size: 12.5px; line-height: 1.5;
 }
 .dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; transform: translateY(-1px); }
-.dot.available { background: #34d399; }
-.dot.degradable { background: #fbbf24; }
-.dot.blocked { background: #f87171; }
-.ck-state { flex-shrink: 0; font-weight: 700; font-size: 10.5px; }
-.ck-state.available { color: #34d399; }
-.ck-state.degradable { color: #fbbf24; }
-.ck-state.blocked { color: #f87171; }
+.dot.available { background: var(--success); }
+.dot.degradable { background: var(--c-gold); }
+.dot.blocked { background: var(--c-alert); }
+.ck-state { flex-shrink: 0; font-weight: 600; font-size: 11.5px; }
+.ck-state.available { color: var(--success); }
+.ck-state.degradable { color: var(--c-gold); }
+.ck-state.blocked { color: var(--c-alert); }
 .ck-name { flex-shrink: 0; font-weight: 600; }
-.ck-plan { flex: 1; min-width: 0; opacity: 0.75; word-break: break-word; }
+.ck-plan { flex: 1; min-width: 0; color: var(--t2); word-break: break-word; }
+/* 提示 / 纠正类信息统一用「极客金」这一种警告色（原来琥珀色与金色并存） */
 .req-notes {
-  margin: 0; padding: 6px 10px; list-style: none; border-radius: 7px;
-  background: rgba(250, 204, 21, 0.1); border: 1px solid rgba(250, 204, 21, 0.28);
-  font-size: 11px; line-height: 1.5; color: #fbbf24;
+  margin: 0; padding: 6px 10px; list-style: none; border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--c-gold) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-gold) 30%, transparent);
+  font-size: 12px; line-height: 1.6; color: var(--c-gold);
 }
 /* P0-9 决策可观测：一行展示来源 / 置信 / 耗时 / 缓存 / 命中样本，细节看 title */
 .req-trace {
   display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-  font-size: 10.5px; line-height: 1.5; opacity: 0.78;
-  padding-top: 2px; border-top: 1px dashed var(--border-color);
+  font-size: 11.5px; line-height: 1.5; color: var(--t2);
+  padding-top: 4px; border-top: 1px solid var(--line);
 }
-.req-trace .trk {
-  flex-shrink: 0; font-weight: 700;
-  color: color-mix(in srgb, var(--accent) 78%, var(--text-main));
-}
+.req-trace .trk { flex-shrink: 0; font-weight: 600; color: var(--t1); }
 .req-trace .trv { flex: 1; min-width: 0; word-break: break-word; }
 .tr-fix {
-  flex-shrink: 0; padding: 1px 7px; border-radius: 999px; cursor: pointer;
-  font-size: 10px; font-weight: 700;
-  color: #fbbf24; background: rgba(250, 204, 21, 0.14);
-  border: 1px solid rgba(250, 204, 21, 0.35);
+  flex-shrink: 0; padding: 1px 8px; border-radius: 999px; cursor: pointer;
+  font-size: 11px; font-weight: 600;
+  color: var(--c-gold); background: color-mix(in srgb, var(--c-gold) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-gold) 40%, transparent);
 }
-.tr-fix:hover { background: rgba(250, 204, 21, 0.24); }
+.tr-fix:hover { background: color-mix(in srgb, var(--c-gold) 24%, transparent); }
 /* P1-2 纠正面板 */
 .req-fix {
   display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
-  border-radius: 8px; background: rgba(250, 204, 21, 0.08);
-  border: 1px solid rgba(250, 204, 21, 0.3);
+  border-radius: var(--r-sm); background: color-mix(in srgb, var(--c-gold) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-gold) 30%, transparent);
 }
-.rf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
-.rf-label { font-weight: 700; opacity: 0.8; }
+.rf-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.rf-label { font-weight: 600; color: var(--t2); }
 .rf-sel, .rf-note {
-  padding: 2px 6px; border-radius: 5px; font: inherit; font-size: 11px;
-  color: var(--text-main); background: var(--bg-base);
-  border: 1px solid var(--border-color); outline: none;
+  padding: 2px 6px; border-radius: var(--r-sm); font: inherit; font-size: 12px;
+  color: var(--t1); background: var(--surface-0);
+  border: 1px solid var(--line); outline: none;
 }
 .rf-note { width: 100%; }
-.rf-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.rf-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 .rf-btn {
-  padding: 2px 9px; border-radius: 6px; cursor: pointer;
-  font-size: 11px; font-weight: 600; font: inherit;
-  color: var(--text-main); background: transparent;
-  border: 1px solid var(--border-color);
+  padding: 2px 9px; border-radius: var(--r-sm); cursor: pointer;
+  font-size: 12px; font-weight: 600; font: inherit;
+  color: var(--t1); background: transparent;
+  border: 1px solid var(--line-strong);
 }
-.rf-btn.primary { color: #1a1a1a; background: #fbbf24; border-color: #fbbf24; }
-.rf-btn.ghost { opacity: 0.7; }
+.rf-btn.primary { color: var(--surface-0); background: var(--c-gold); border-color: var(--c-gold); font-weight: 700; }
+.rf-btn.ghost { color: var(--t2); }
 .rf-btn:hover { filter: brightness(1.08); }
-.rf-msg { flex: 1; min-width: 0; opacity: 0.85; word-break: break-word; }
-:global(:root[data-theme="light"]) .req-badge.ready { color: #047857; background: #d1fae5; }
-:global(:root[data-theme="light"]) .req-badge.degraded,
-:global(:root[data-theme="light"]) .req-notes { color: #8a6100; }
-:global(:root[data-theme="light"]) .req-badge.degraded { background: #fef3c7; }
-:global(:root[data-theme="light"]) .req-notes { background: #fff8e1; border-color: #e6c35c; }
-:global(:root[data-theme="light"]) .req-badge.blocked { color: #b91c1c; background: #fee2e2; }
+.rf-msg { flex: 1; min-width: 0; color: var(--t2); word-break: break-word; }
+/* 浅色主题：令牌已自适应（--c-gold / --c-alert / --surface-* / --ink-1 均有浅色值），只剩成功色需要加深。
+   注：旧规则写的是 .ck-state.degraded，而实际类名是 .degradable，一直没生效；现在三档都走令牌。 */
 :global(:root[data-theme="light"]) .ck-state.available { color: #047857; }
-:global(:root[data-theme="light"]) .ck-state.degraded { color: #8a6100; }
-:global(:root[data-theme="light"]) .ck-state.blocked { color: #b91c1c; }
 </style>

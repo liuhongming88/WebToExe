@@ -464,119 +464,130 @@ onMounted(async () => {
 
 <style scoped>
 .panel { flex: 1; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; }
-/* 标题栏：只保留折叠箭头、名称与非零计数 */
+/* 标题栏：只保留折叠箭头、名称与非零计数。小字 + 宽字距做「分区标题」，不抢视线 */
 .art-head {
   display: flex; align-items: center; gap: 6px;
-  padding: 6px 8px; border-bottom: 1px solid var(--border-color); flex-shrink: 0;
+  padding: 4px 4px 8px; border-bottom: none; flex-shrink: 0;
 }
 .ah-title {
   display: flex; align-items: center; gap: 5px; min-width: 0;
   padding: 2px 4px; border: none; background: transparent;
-  color: var(--text-main); font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  color: var(--t2); font-family: inherit; font-size: 12px; font-weight: 400; letter-spacing: 0.12em; cursor: pointer;
+  transition: color var(--dur) ease;
 }
-.ah-title:hover { color: var(--accent); }
-.ah-caret { font-size: 10px; color: var(--text-muted); }
+.ah-title:hover { color: var(--t1); }
+.ah-caret { font-size: 10px; color: var(--t3); letter-spacing: 0; }
 .ah-count {
-  padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 15px;
-  color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border-color);
+  padding: 0 6px; border-radius: var(--r-sm); font-family: var(--font-mono); font-size: 11px; line-height: 16px; letter-spacing: 0;
+  color: var(--t2); background: var(--ink-1); border: 1px solid var(--line);
 }
 .tool {
-  font-size: 11px; padding: 3px 8px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; padding: 3px 8px; border-radius: var(--r-sm); cursor: pointer;
   white-space: nowrap; flex-shrink: 0;
-  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--t1);
 }
 .tool.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
-.tool:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.tool:hover:not(:disabled) { border-color: var(--line-strong); color: var(--t1); }
 .tool:disabled { opacity: 0.5; cursor: not-allowed; }
-.artifacts { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+.artifacts { flex: 1; overflow: auto; padding: 2px 2px 8px; display: flex; flex-direction: column; gap: 6px; }
+/* 产物卡：默认「无框的行」，悬停才浮起为面板；只有当前焦点产物才有描边发光 */
 .art {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; padding: 5px 8px;
-  border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-panel);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 10px;
+  border: 1px solid transparent; border-radius: var(--r-lg); background: transparent;
+  transition: background var(--dur) ease, border-color var(--dur) ease, box-shadow var(--dur) ease;
 }
+.art:hover { background: var(--ink-1); border-color: var(--line); }
 .art.focused {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--surface-1);
+  border-color: var(--line-strong);
+  box-shadow: var(--glow-ring);
 }
-.art-name { flex: 1; font-weight: 600; font-size: 12.5px; color: var(--text-main); min-width: 0; word-break: break-all; }
+/* 文件名用等宽字体：一眼能对齐、能分辨大小写与扩展名 */
+.art-name { flex: 1; font-family: var(--font-mono); font-weight: 600; font-size: 12.5px; color: var(--t1); min-width: 0; word-break: break-all; }
 /* 模式专属 Logo：20px 小图，置于名称左侧 */
 .art-logo {
-  width: 20px; height: 20px; flex-shrink: 0; border-radius: 4px;
+  width: 20px; height: 20px; flex-shrink: 0; border-radius: var(--r-sm);
   object-fit: contain; image-rendering: auto;
 }
-/* 左栏只有 232px：文件大小与时间独占一行，按钮靠左换行 */
-.art-meta { width: 100%; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
-/* 运行 / 发布 / 打开目录：缩到原来一半，只留小图标，悬停高亮 */
-.art-actions { display: flex; gap: 5px; width: 100%; }
-.icon-btn {
-  width: 22px; height: 22px; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  padding: 0; border-radius: 6px; cursor: pointer;
-  font-size: 11px; line-height: 1;
-  border: 1px solid var(--border-color); background: var(--bg-elevated); color: var(--text-main);
-  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+/* 左栏只有 232px：文件大小与时间独占一行，按钮靠左换行。等宽数字，列表上下滚动时不跳字 */
+.art-meta {
+  width: 100%; padding-left: 28px; box-sizing: border-box;
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--t3); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.icon-btn:hover:not(:disabled) { transform: scale(1.12); border-color: var(--accent); color: var(--accent); background: var(--bg-panel); }
+/* 运行 / 发布 / 打开目录：默认无边无底的「幽灵按钮」，悬停才显形，一排五个不再像五颗糖 */
+.art-actions { display: flex; gap: 4px; width: 100%; padding-left: 28px; box-sizing: border-box; }
+.icon-btn {
+  width: 24px; height: 24px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid transparent; border-radius: var(--r-sm); cursor: pointer;
+  font-size: 12px; line-height: 1;
+  background: transparent; color: var(--t3);
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.icon-btn:hover:not(:disabled) { background: var(--ink-1); color: var(--t1); }
 .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.icon-btn.run { color: #4ec9b0; border-color: rgba(78, 201, 176, 0.55); }
-.icon-btn.run:hover:not(:disabled) { background: #4ec9b0; border-color: #4ec9b0; color: #fff; }
-.icon-btn.pub { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-.icon-btn.pub:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
-.icon-btn.view { color: #79c0ff; border-color: rgba(121, 192, 255, 0.55); }
-.icon-btn.view:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* 主操作（运行 / 安装 / 发布）＝发光蓝；查看＝中性；删除默认不红，悬停才变警报红 */
+.icon-btn.run, .icon-btn.install, .icon-btn.pub { color: var(--c-glow); }
+.icon-btn.run:hover:not(:disabled),
+.icon-btn.install:hover:not(:disabled),
+.icon-btn.pub:hover:not(:disabled) { background: var(--c-glow); color: var(--surface-0); }
+.icon-btn.view { color: var(--t2); }
+.icon-btn.view:hover:not(:disabled) { background: var(--ink-1); color: var(--t1); }
+.icon-btn.del { color: var(--t3); }
+.icon-btn.del:hover:not(:disabled) { background: var(--c-alert); color: var(--surface-0); }
 /* 图片产物悬停缩略图：固定定位浮在列表外，不撑开左栏 */
 .art-thumb {
   position: fixed; z-index: 960; pointer-events: none;
   max-width: 240px; max-height: 180px; object-fit: contain;
-  padding: 3px; border-radius: 8px;
-  border: 1px solid var(--border-color);
-  background: #0b0f16;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  padding: 3px; border-radius: var(--r-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-panel);
 }
-.icon-btn.del { border-color: rgba(255, 92, 92, 0.45); }
-.icon-btn.del:hover:not(:disabled) { background: #e5484d; border-color: #e5484d; color: #fff; }
 .empty {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  color: var(--text-muted); font-size: 12px; line-height: 1.7;
-  text-align: center; padding: 20px; opacity: 0.55;
+  color: var(--t3); font-size: 12.5px; line-height: 1.7;
+  text-align: center; padding: 20px;
 }
 /* ADB 引导弹窗：与其它弹窗同款遮罩 */
 .mask {
   position: fixed; inset: 0; z-index: 900;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.6);
   display: flex; align-items: center; justify-content: center;
 }
 .modal {
   width: 460px; max-width: calc(90vw / var(--ui-scale, 1));
-  background: var(--bg-panel); border: 1px solid var(--border-color);
-  border-radius: 12px; padding: 20px 24px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  background: var(--surface-1); border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg); padding: 20px 24px;
+  box-shadow: var(--shadow-panel);
 }
-.modal h3 { margin: 0 0 10px; font-size: 16px; }
-.modal .desc { color: var(--text-muted); font-size: 12.5px; line-height: 1.7; }
-.modal .sec { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--text-main); }
-.modal ol { margin: 0; padding-left: 20px; color: var(--text-muted); font-size: 12.5px; line-height: 1.9; }
+.modal h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; color: var(--t1); }
+.modal .desc { color: var(--t2); font-size: 13px; line-height: 1.7; }
+.modal .sec { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--t1); }
+.modal ol { margin: 0; padding-left: 20px; color: var(--t2); font-size: 13px; line-height: 1.9; }
 .modal code {
-  background: var(--bg-elevated); border: 1px solid var(--border-color);
-  border-radius: 4px; padding: 1px 6px; font-size: 11.5px;
+  background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: var(--r-sm); padding: 1px 6px; font-family: var(--font-mono); font-size: 12px;
 }
 .modal .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 .modal .btn {
-  padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 12.5px;
+  padding: 7px 14px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; font-family: inherit;
   border: 1px solid var(--accent); background: var(--accent); color: #fff;
 }
 .modal .btn:hover { background: var(--accent-hover); }
-.modal .btn.ghost { background: var(--bg-elevated); border-color: var(--border-color); color: var(--text-main); }
-.modal .btn.ghost:hover { border-color: var(--accent); }
+.modal .btn.ghost { background: transparent; border-color: var(--line-strong); color: var(--t1); }
+.modal .btn.ghost:hover { border-color: var(--accent); color: var(--t1); }
 .modal .btn.link { text-decoration: none; display: inline-block; }
 /* 发布弹窗表单 */
 .pf-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
-.pf-lb { font-size: 12px; color: var(--text-muted); }
+.pf-lb { font-size: 12px; color: var(--t2); }
 .pf-in, .pf-ta {
-  font-size: 12.5px; color: var(--text-main); font-family: inherit;
-  background: var(--bg-elevated); border: 1px solid var(--border-color);
-  border-radius: 6px; padding: 7px 10px; outline: none; resize: vertical;
+  font-size: 13px; color: var(--t1); font-family: inherit;
+  background: var(--surface-0); border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm); padding: 7px 10px; outline: none; resize: vertical;
 }
 .pf-in:focus, .pf-ta:focus { border-color: var(--accent); }
 .modal .desc.ok { color: var(--success); font-size: 14px; }
-.modal .desc.err { color: #ff9c9c; }
+.modal .desc.err { color: var(--c-alert); }
 </style>

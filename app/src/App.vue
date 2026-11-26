@@ -215,20 +215,21 @@ onMounted(async () => {
 <style>
 :root {
   color-scheme: dark;
-  /* 深色主题：与右侧 DeepSeek 网页底色（#1b1c1d）统一 */
-  --bg-base: #1b1c1d;
-  --bg-panel: #212327;
-  --bg-header: #212327;
-  --bg-elevated: #2a2c30;
+  /* 深色主题「深空指挥舱」：底色 / 文字 / 描边一律指向 styles/tokens.css 的设计令牌，
+     老组件引用这些旧变量即可自动换上新底色，不必逐个改 */
+  --bg-base: var(--surface-0);
+  --bg-panel: var(--surface-1);
+  --bg-header: var(--surface-1);
+  --bg-elevated: var(--surface-2);
   /* 代码编辑器底色：与 Monaco 的 vs-dark 主题一致，切换主题时必须同步 */
   --editor-bg: #1e1e1e;
-  --text-main: #e8e8e6;
-  --text-muted: #9b9b9b;
-  --border-color: #35373c;
+  --text-main: var(--t1);
+  --text-muted: var(--t2);
+  --border-color: var(--line);
   --accent: #4d6bfe;
   --accent-hover: #3b5bdb;
   --success: #4caf50;
-  --error: #f44336;
+  --error: var(--c-alert);
   /* 滚动条：深色下用半透明白，悬停提亮 */
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
@@ -278,7 +279,8 @@ body {
   padding: 0;
   background: var(--bg-base);
   color: var(--text-main);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  /* 系统字体栈，单一真源在 styles/tokens.css；不为字体增加任何打包体积 */
+  font-family: var(--font-sans);
   font-size: 13px;
   overflow: hidden;
 }
@@ -315,18 +317,18 @@ button, select, .chip, .badge, .status, .tag, .tab { flex-shrink: 0; }
    也立刻套用深色变量——不依赖 watcher 的下一帧，切模式瞬间就是深色 */
 html[data-mode="dev"][data-theme="light"] {
   color-scheme: dark;
-  --bg-base: #1b1c1d;
-  --bg-panel: #212327;
-  --bg-header: #212327;
-  --bg-elevated: #2a2c30;
+  --bg-base: var(--surface-0);
+  --bg-panel: var(--surface-1);
+  --bg-header: var(--surface-1);
+  --bg-elevated: var(--surface-2);
   --editor-bg: #1e1e1e;
-  --text-main: #e8e8e6;
-  --text-muted: #9b9b9b;
-  --border-color: #35373c;
+  --text-main: var(--t1);
+  --text-muted: var(--t2);
+  --border-color: var(--line);
   --accent: #4d6bfe;
   --accent-hover: #3b5bdb;
   --success: #4caf50;
-  --error: #f44336;
+  --error: var(--c-alert);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
 }
