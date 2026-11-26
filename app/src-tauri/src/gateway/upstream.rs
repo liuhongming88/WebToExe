@@ -912,6 +912,13 @@ pub async fn stream_auto_with_deadline(
         last_err.message
     );
     crate::gateway::cruise::note_exhausted(tried.len());
+    // GUI 进程 eprintln 全部丢失，全灭原因必须落盘，否则真机上只能盲猜哪一层挡的。
+    crate::brain::diag(&format!(
+        "[gateway] 免费池全灭（候选 {} 个）：{} | last_err={}",
+        candidates.len(),
+        tried.join(" / "),
+        last_err.message
+    ));
     if budget_exhausted {
         return Err(ChatFailure::new(
             "免费池排队超时：本轮预算内未等到可用节点，已停止继续尝试（调用方可重试或切换通道）。"

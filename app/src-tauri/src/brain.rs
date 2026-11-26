@@ -2277,7 +2277,9 @@ fn is_direct_host(host: &str) -> bool {
 }
 
 /// 请求诊断日志：GUI 进程没有可见 stderr，写入 `%APPDATA%/WebToExeLhm/logs/brain.log`。
-fn diag(line: &str) {
+/// `pub` 供网关侧（upstream）复用它落盘全灭原因，否则 GUI 下 eprintln 全部丢失，
+/// 出故障只能盲猜是哪一层挡的（本机已因此误判两次）。
+pub fn diag(line: &str) {
     use std::io::Write;
     let dir = crate::toolchain::manager::app_data_root().join("logs");
     let _ = std::fs::create_dir_all(&dir);
