@@ -221,8 +221,9 @@ onMounted(async () => {
   --bg-panel: var(--surface-1);
   --bg-header: var(--surface-1);
   --bg-elevated: var(--surface-2);
-  /* 代码编辑器底色：与 Monaco 的 vs-dark 主题一致，切换主题时必须同步 */
-  --editor-bg: #1e1e1e;
+  /* 代码编辑器底色：并入设计令牌的「深空底」，与左栏 / 终端同一块底
+     （CodePreview 给 Monaco 注册 wte-dark 主题，读同一个变量；两处必须一致） */
+  --editor-bg: var(--surface-0);
   --text-main: var(--t1);
   --text-muted: var(--t2);
   --border-color: var(--line);
@@ -321,7 +322,7 @@ html[data-mode="dev"][data-theme="light"] {
   --bg-panel: var(--surface-1);
   --bg-header: var(--surface-1);
   --bg-elevated: var(--surface-2);
-  --editor-bg: #1e1e1e;
+  --editor-bg: var(--surface-0);
   --text-main: var(--t1);
   --text-muted: var(--t2);
   --border-color: var(--line);

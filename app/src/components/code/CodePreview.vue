@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 // Monaco 按需 + 懒加载：type-only 引入不进 bundle，真正的 monaco 代码在编辑器
 // 首次挂载时才动态加载——把 3MB+ 的编辑器代码从首屏 chunk 里拆出去（vite 分包警告）。
 // editor.api 自带 standalone 编辑器与全部内联样式，再补 Ctrl+F 查找与 C++/Python 高亮。
@@ -112,8 +112,37 @@ const codeSourceLabel = computed(() => {
 });
 /** 手动复制通道进来的片段：顶部用醒目的橙色标识，提示需要人工确认后手动编译 */
 const manualCopied = computed(() => codeSourceLabel.value.includes("手动复制"));
-/** Monaco 主题跟随平台深浅色：深色用 vs-dark，浅色用 vs（白底），否则中栏永远是一块黑色 */
-const monacoTheme = () => (theme.isDark ? "vs-dark" : "vs");
+/**
+ * Monaco 主题跟随平台深浅色，但底色并入设计令牌：
+ *   深色 = 「深空底」（--surface-0，与左栏 / 终端同一块底）；浅色 = 面板白（--surface-1）。
+ * 不能直接用 vs-dark：它的底是 #1E1E1E 的中性灰，挨着深蓝黑的左栏和终端会看出一块色差
+ * （真机表现：右栏发暖灰、左右两栏发蓝黑）。语法配色仍继承 vs / vs-dark，只换底色。
+ */
+const MONACO_DARK = "wte-dark";
+const MONACO_LIGHT = "wte-light";
+const monacoTheme = () => (theme.isDark ? MONACO_DARK : MONACO_LIGHT);
+
+/** 从设计令牌读编辑器底色：CSS 变量里存的是十六进制字面量，Monaco 主题只认具体颜色值；读不到用兜底色 */
+function editorBgFromTokens(token: string, fallback: string): string {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+  return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
+}
+
+/** 注册自定义主题（幂等，可在主题切换后重注册刷新底色） */
+function ensureMonacoThemes(m: typeof Monaco) {
+  m.editor.defineTheme(MONACO_DARK, {
+    base: "vs-dark",
+    inherit: true,
+    rules: [],
+    colors: { "editor.background": editorBgFromTokens("--surface-0", "#070a12") },
+  });
+  m.editor.defineTheme(MONACO_LIGHT, {
+    base: "vs",
+    inherit: true,
+    rules: [],
+    colors: { "editor.background": editorBgFromTokens("--surface-1", "#ffffff") },
+  });
+}
 
 /** Diff 补丁新增行（trim 后比对）：命中的行做绿色高亮 */
 const patchLines = computed(() => new Set((preview.patch?.addedLines ?? []).map((l) => l.trim())));
@@ -390,10 +419,17 @@ watch(() => skills.language, () => {
   const model = editor?.getModel();
   if (model) monaco.editor.setModelLanguage(model, monacoLanguage());
 });
-// 深浅色切换 → 立刻换掉 Monaco 主题（不必重建编辑器，保留光标与滚动位置）
-watch(() => theme.isDark, () => {
-  monaco?.editor.setTheme(monacoTheme());
-});
+// 深浅色切换 → 立刻换掉 Monaco 主题（不必重建编辑器，保留光标与滚动位置）。
+// 先等一帧：主题 store 改完 data-theme 后令牌才生效，重注册才能读到新的底色。
+watch(
+  () => theme.isDark,
+  async () => {
+    if (!monaco) return;
+    await nextTick();
+    ensureMonacoThemes(monaco);
+    monaco.editor.setTheme(monacoTheme());
+  },
+);
 
 onMounted(() => {
   document.addEventListener("mousedown", onDocPointer);
@@ -402,6 +438,7 @@ onMounted(() => {
     const m = await loadMonaco();
     // await 期间组件可能已被卸载（比如切到聊天模式）：此时放弃创建
     if (!editorEl.value) return;
+    ensureMonacoThemes(m);
     editor = m.editor.create(editorEl.value, {
       value: resolveEditorValue(),
       language: monacoLanguage(),
