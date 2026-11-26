@@ -164,6 +164,10 @@ export const miscApi = {
     invoke<{ url: string; host: string; port: number; pairPage: string } | null>(
       "remote_tunnel_info",
     ),
+/** 内置游戏产物目录（安装后自动创建在用户数据区，绝不在代码目录） */
+  kidGamesDir: () => invoke<string>("kid_games_dir"),
+/** 内置游戏的绝对路径（自动释放到产物目录；仅允许内置清单内的文件名） */
+  kidGamePath: (name?: string) => invoke<string>("kid_game_path", { name: name ?? null }),
 /** 弹出系统「另存为」对话框，把编译产物复制到用户选择的位置 */
   saveOutputAs: (path: string) =>
     invoke<{ saved: boolean; path: string | null }>("save_output_as", { path }),

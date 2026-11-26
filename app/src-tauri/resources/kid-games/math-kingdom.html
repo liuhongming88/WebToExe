@@ -1,0 +1,1610 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>数学王国大冒险 · 小学口算闯关</title>
+<style>
+  :root {
+    --ink: #3b2b1a;
+    --cream: #fffdf5;
+    --sun: #ffd43b;
+    --orange: #ff922b;
+    --green: #51cf66;
+    --blue: #4dabf7;
+    --purple: #9775fa;
+    --red: #ff6b6b;
+    --pink: #f783ac;
+    --teal: #23d5d5;
+    --shadow: 0 10px 28px rgba(88, 55, 10, 0.18);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "HarmonyOS Sans SC", system-ui, sans-serif;
+    color: var(--ink);
+    background: #87ceeb;
+    overflow-x: hidden;
+  }
+  button { font-family: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+  /* ---------- 天空与装饰 ---------- */
+  .sky {
+    position: fixed; inset: 0; z-index: -3;
+    background: linear-gradient(180deg, #6ec6ff 0%, #a5e3ff 35%, #ffe9b0 78%, #ffd8a8 100%);
+  }
+  .sun-ball {
+    position: fixed; top: 6vh; right: 8vw; width: 110px; height: 110px; z-index: -2;
+    border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff3bf, #ffd43b 55%, #f59f00);
+    box-shadow: 0 0 70px rgba(255, 212, 59, 0.85);
+    animation: sun-breathe 5s ease-in-out infinite;
+  }
+  @keyframes sun-breathe { 0%,100% { transform: scale(1);} 50% { transform: scale(1.06);} }
+  .cloud {
+    position: fixed; z-index: -2; height: 56px; width: 170px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.88);
+    filter: blur(0.2px);
+    animation: drift linear infinite;
+  }
+  .cloud::before, .cloud::after {
+    content: ""; position: absolute; background: inherit; border-radius: 50%;
+  }
+  .cloud::before { width: 78px; height: 78px; left: 22px; top: -34px; }
+  .cloud::after { width: 56px; height: 56px; right: 20px; top: -24px; }
+  .cloud.c1 { top: 12vh; left: -200px; animation-duration: 46s; }
+  .cloud.c2 { top: 26vh; left: -260px; transform: scale(0.75); animation-duration: 62s; animation-delay: -12s; }
+  .cloud.c3 { top: 40vh; left: -230px; transform: scale(1.1); animation-duration: 54s; animation-delay: -28s; }
+  @keyframes drift { from { transform: translateX(0); } to { transform: translateX(120vw); } }
+
+  /* ---------- 顶栏 ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px;
+    background: rgba(255, 253, 245, 0.9);
+    backdrop-filter: blur(10px);
+    border-bottom: 3px solid rgba(245, 159, 0, 0.35);
+  }
+  .brand { font-weight: 900; font-size: 17px; color: #e8590c; letter-spacing: 0.5px; }
+  .brand .mini { font-size: 12px; color: #a0522d; font-weight: 700; margin-left: 6px; }
+  .top-spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 5px 12px; border-radius: 999px;
+    background: #fff3bf; border: 2px solid #ffd43b;
+    font-size: 13px; font-weight: 800; color: #a0522d;
+  }
+  .icon-btn {
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 2px solid #ffd8a8; background: #fff; font-size: 16px;
+  }
+  .icon-btn:active { transform: scale(0.94); }
+
+  /* ---------- 通用屏 ---------- */
+  .screen { display: none; padding: 18px 16px 42px; animation: screen-in 0.35s ease both; }
+  .screen.active { display: block; }
+  @keyframes screen-in { from { opacity: 0; transform: translateY(10px);} to { opacity: 1; transform: none;} }
+  .card {
+    width: min(980px, 100%); margin: 0 auto;
+    background: var(--cream);
+    border: 3px solid #ffd8a8;
+    border-radius: 26px;
+    box-shadow: var(--shadow);
+  }
+  .btn {
+    border: none; border-radius: 999px; padding: 12px 26px;
+    font-size: 16px; font-weight: 900; color: #fff;
+    background: linear-gradient(180deg, #ffa94d, #f76707);
+    box-shadow: 0 5px 0 #d9480f;
+    transition: transform 0.1s ease;
+  }
+  .btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #d9480f; }
+  .btn.green { background: linear-gradient(180deg, #69db7c, #2f9e44); box-shadow: 0 5px 0 #237032; }
+  .btn.blue { background: linear-gradient(180deg, #74c0fc, #1c7ed6); box-shadow: 0 5px 0 #1864ab; }
+  .btn.ghost { background: #fff; color: #a0522d; border: 2.5px solid #ffd8a8; box-shadow: 0 4px 0 #ffe8cc; }
+  .btn.sm { padding: 8px 16px; font-size: 13.5px; }
+
+  /* ---------- 开始页 ---------- */
+  .start-wrap { text-align: center; padding: 26px 18px 30px; }
+  .kingdom-banner { position: relative; height: 120px; margin-bottom: 4px; }
+  .castle {
+    position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+    font-size: 74px; filter: drop-shadow(0 8px 10px rgba(120, 70, 0, 0.22));
+    animation: castle-float 4s ease-in-out infinite;
+  }
+  @keyframes castle-float { 0%,100% { transform: translateX(-50%) translateY(0);} 50% { transform: translateX(-50%) translateY(-6px);} }
+  .evil {
+    position: absolute; right: 12%; top: 10px; font-size: 40px;
+    animation: evil-hover 3s ease-in-out infinite;
+  }
+  @keyframes evil-hover { 0%,100% { transform: translateY(0) rotate(-4deg);} 50% { transform: translateY(-10px) rotate(4deg);} }
+  h1.title {
+    margin: 6px 0 4px; font-size: clamp(26px, 6vw, 40px);
+    color: #e8590c; letter-spacing: 2px;
+    text-shadow: 0 3px 0 #ffe8cc, 0 6px 14px rgba(232, 89, 12, 0.25);
+  }
+  .story {
+    max-width: 620px; margin: 0 auto 18px; font-size: 14.5px; line-height: 1.8; color: #6b4f2a;
+  }
+  .story b { color: #d9480f; }
+  .section-label {
+    display: flex; align-items: center; gap: 8px;
+    margin: 16px 0 10px; font-size: 14px; font-weight: 900; color: #a0522d;
+  }
+  .section-label::after { content: ""; flex: 1; height: 2px; background: #ffe8cc; border-radius: 2px; }
+  .heroes { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .hero-card {
+    width: 150px; padding: 14px 10px 12px;
+    border-radius: 22px; border: 3px solid #ffe8cc; background: #fff;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .hero-card:hover { transform: translateY(-4px); }
+  .hero-card.on { border-color: #f59f00; box-shadow: 0 10px 22px rgba(245, 159, 0, 0.25); background: #fff9db; }
+  .hero-face { font-size: 46px; line-height: 1.1; }
+  .hero-name { margin-top: 6px; font-size: 15px; font-weight: 900; color: #5f3a10; }
+  .hero-desc { margin-top: 3px; font-size: 11.5px; color: #a07850; line-height: 1.4; }
+  .chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .chip {
+    padding: 8px 18px; border-radius: 999px; font-size: 13.5px; font-weight: 800;
+    background: #fff; color: #a0522d; border: 2px solid #ffd8a8;
+  }
+  .chip.on { background: #ffd43b; border-color: #f59f00; color: #6b3d00; transform: scale(1.03); }
+  .start-actions { margin-top: 22px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .start-btn { font-size: 20px; padding: 15px 44px; }
+  .save-note { margin-top: 10px; font-size: 12px; color: #b08968; }
+
+  /* ---------- 地图 ---------- */
+  .map-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 14px 16px 8px;
+  }
+  .map-title { font-size: 18px; font-weight: 900; color: #d9480f; }
+  .map-sub { font-size: 12px; color: #a07850; font-weight: 700; }
+  .map-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .map-scroll { overflow-x: auto; padding: 8px 10px 22px; scrollbar-width: thin; }
+  .map-track { display: flex; align-items: flex-start; gap: 0; width: max-content; padding: 18px 26px 8px; }
+  .node-wrap { position: relative; width: 158px; display: flex; flex-direction: column; align-items: center; }
+  .node-wrap:nth-child(even) { margin-top: 58px; }
+  .connector {
+    position: absolute; top: 44px; right: -50%; width: 100%; height: 10px;
+    border-radius: 999px; background: #ffe8cc; z-index: 0;
+  }
+  .connector.lit { background: linear-gradient(90deg, #ffd43b, #69db7c); box-shadow: 0 0 12px rgba(255, 212, 59, 0.7); }
+  .node {
+    position: relative; z-index: 2;
+    width: 88px; height: 88px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 32px; background: #fff; border: 4px solid #ffe8cc;
+    box-shadow: 0 6px 0 #ffe8cc;
+    transition: transform 0.15s ease;
+  }
+  .node.locked { filter: grayscale(0.85); opacity: 0.6; }
+  .node.cleared { border-color: #69db7c; box-shadow: 0 6px 0 #b2f2bb, 0 0 24px rgba(105, 219, 124, 0.55); background: #ebfbee; }
+  .node:not(.locked):hover { transform: translateY(-4px) scale(1.04); }
+  .node-num {
+    position: absolute; top: -8px; right: -6px; z-index: 3;
+    width: 26px; height: 26px; border-radius: 50%;
+    background: #f76707; color: #fff; font-size: 12px; font-weight: 900;
+    display: flex; align-items: center; justify-content: center;
+    border: 2px solid #fff;
+  }
+  .node-stars { margin-top: 6px; font-size: 14px; letter-spacing: 2px; color: #f59f00; height: 18px; }
+  .node-name { margin-top: 2px; font-size: 12.5px; font-weight: 800; color: #6b4f2a; text-align: center; line-height: 1.35; min-height: 34px; }
+  .node-review {
+    margin-top: 2px; font-size: 10.5px; font-weight: 800; color: #fff;
+    background: #fa5252; padding: 1px 8px; border-radius: 999px;
+  }
+  .chest {
+    position: absolute; z-index: 4; top: -34px; right: 6px;
+    font-size: 26px; filter: drop-shadow(0 4px 4px rgba(120, 70, 0, 0.25));
+    animation: chest-bob 1.8s ease-in-out infinite;
+  }
+  .chest.locked { filter: grayscale(1); opacity: 0.45; animation: none; }
+  @keyframes chest-bob { 0%,100% { transform: translateY(0) rotate(-3deg);} 50% { transform: translateY(-6px) rotate(3deg);} }
+  .castle-node {
+    margin-left: 14px; align-self: center; text-align: center;
+    font-size: 58px; filter: grayscale(0.7); opacity: 0.55;
+  }
+  .castle-node.lit { filter: none; opacity: 1; text-shadow: 0 0 26px rgba(255, 212, 59, 0.9); animation: castle-float 3s ease-in-out infinite; }
+  .castle-node small { display: block; font-size: 12px; font-weight: 800; color: #a0522d; }
+
+  /* ---------- 战斗 ---------- */
+  .battle-card { padding: 14px 16px 20px; position: relative; overflow: hidden; }
+  .battle-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .battle-level { font-size: 16px; font-weight: 900; color: #d9480f; }
+  .battle-progress { margin-left: auto; font-size: 12.5px; font-weight: 800; color: #a0522d; }
+  .battle-stage {
+    position: relative; margin: 10px 0 8px; min-height: 230px;
+    border-radius: 20px; padding: 12px 14px;
+    background: linear-gradient(180deg, #e7f5ff, #fff4e6);
+    border: 2px dashed #ffd8a8;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  }
+  .monster-box { position: relative; text-align: center; width: 100%; }
+  .monster-emoji {
+    font-size: 74px; line-height: 1; display: inline-block;
+    filter: drop-shadow(0 8px 8px rgba(90, 40, 0, 0.2));
+    animation: monster-idle 2.6s ease-in-out infinite;
+  }
+  @keyframes monster-idle { 0%,100% { transform: translateY(0);} 50% { transform: translateY(-7px);} }
+  .monster-emoji.hit { animation: monster-hit 0.45s ease; }
+  @keyframes monster-hit {
+    0% { transform: translateX(0) scale(1); }
+    25% { transform: translateX(-12px) scale(0.95) rotate(-6deg); }
+    55% { transform: translateX(10px) scale(1.03) rotate(5deg); }
+    100% { transform: translateX(0) scale(1); }
+  }
+  .monster-name { font-size: 12.5px; font-weight: 800; color: #7048e8; margin-top: 2px; }
+  .hp-row { display: flex; align-items: center; gap: 8px; max-width: 380px; margin: 8px auto 0; }
+  .hp-label { font-size: 11px; font-weight: 900; color: #e03131; }
+  .hp-track {
+    flex: 1; height: 16px; border-radius: 999px; background: #ffe3e3;
+    border: 2px solid #ffc9c9; overflow: hidden;
+  }
+  .hp-fill {
+    height: 100%; width: 100%; border-radius: 999px;
+    background: linear-gradient(90deg, #ff8787, #f03e3e);
+    transition: width 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .hp-text { font-size: 11px; font-weight: 800; color: #a0522d; min-width: 44px; text-align: right; }
+
+  .hero-box {
+    position: absolute; left: 12px; bottom: 8px;
+    text-align: center; transition: transform 0.2s ease;
+  }
+  .hero-avatar { font-size: 48px; display: inline-block; position: relative; }
+  .hero-avatar.attack { animation: hero-attack 0.5s ease; }
+  @keyframes hero-attack {
+    0% { transform: translateX(0) rotate(0); }
+    35% { transform: translateX(34px) translateY(-10px) rotate(-14deg) scale(1.08); }
+    70% { transform: translateX(10px) translateY(0) rotate(6deg); }
+    100% { transform: translateX(0) rotate(0); }
+  }
+  .hero-skin { position: absolute; top: -14px; right: -8px; font-size: 22px; }
+  .hero-tag { font-size: 10.5px; font-weight: 800; color: #a0522d; }
+  .slash {
+    position: absolute; left: 50%; top: 34%; font-size: 54px;
+    transform: translate(-50%, -50%) rotate(-18deg);
+    animation: slash-fly 0.5s ease-out forwards; pointer-events: none;
+  }
+  @keyframes slash-fly {
+    0% { opacity: 0; transform: translate(-30%, 30%) scale(0.4) rotate(-40deg); }
+    35% { opacity: 1; transform: translate(-50%, -50%) scale(1.15) rotate(-18deg); }
+    100% { opacity: 0; transform: translate(-70%, -80%) scale(0.8) rotate(10deg); }
+  }
+  .dmg-pop {
+    position: absolute; left: 50%; top: 18%; font-size: 26px; font-weight: 900;
+    color: #f03e3e; text-shadow: 0 2px 0 #fff; pointer-events: none;
+    animation: dmg-up 0.8s ease-out forwards;
+  }
+  @keyframes dmg-up {
+    0% { opacity: 0; transform: translate(-50%, 10px) scale(0.7); }
+    30% { opacity: 1; transform: translate(-50%, -8px) scale(1.15); }
+    100% { opacity: 0; transform: translate(-50%, -46px) scale(1); }
+  }
+
+  .question-box { text-align: center; margin-top: 4px; }
+  .question-text { font-size: clamp(26px, 7vw, 40px); font-weight: 900; color: #5f3a10; letter-spacing: 1px; }
+  .answer-display {
+    display: inline-block; min-width: 92px; padding: 4px 12px; margin-left: 8px;
+    border-bottom: 5px solid #ffd43b; color: #1c7ed6; font-size: 1em;
+  }
+  .answer-display.empty { color: #ffd8a8; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 330px; margin: 14px auto 0; }
+  .pad button {
+    padding: 12px 0; border-radius: 14px; border: 2px solid #ffe8cc;
+    background: #fff; font-size: 20px; font-weight: 900; color: #5f3a10;
+    box-shadow: 0 4px 0 #ffe8cc;
+  }
+  .pad button:active { transform: translateY(3px); box-shadow: 0 1px 0 #ffe8cc; }
+  .pad button.del { color: #e8590c; }
+  .pad button.go {
+    grid-column: span 3; background: linear-gradient(180deg, #69db7c, #2f9e44);
+    color: #fff; border-color: #2f9e44; box-shadow: 0 5px 0 #237032; font-size: 18px;
+  }
+  .battle-hint { text-align: center; font-size: 11.5px; color: #b08968; margin-top: 10px; }
+
+  /* ---------- 精灵导师 ---------- */
+  .mentor-mask {
+    position: fixed; inset: 0; z-index: 120;
+    display: none; align-items: flex-end; justify-content: center;
+    background: rgba(38, 20, 60, 0.45); backdrop-filter: blur(3px);
+  }
+  .mentor-mask.show { display: flex; animation: fade-in 0.2s ease; }
+  @keyframes fade-in { from { opacity: 0;} to { opacity: 1;} }
+  .mentor-card {
+    width: min(760px, 100%); max-height: 88vh; overflow: auto;
+    border-radius: 26px 26px 0 0; padding: 16px 18px 20px;
+    background: linear-gradient(180deg, #f8f0ff, #fffdf5);
+    border: 3px solid #d0bfff; border-bottom: none;
+    box-shadow: 0 -12px 40px rgba(60, 20, 90, 0.25);
+    animation: mentor-up 0.3s cubic-bezier(0.34, 1.3, 0.64, 1);
+  }
+  @keyframes mentor-up { from { transform: translateY(40px); opacity: 0;} to { transform: none; opacity: 1;} }
+  .mentor-head { display: flex; align-items: center; gap: 10px; }
+  .fairy { font-size: 38px; animation: fairy-float 2s ease-in-out infinite; }
+  @keyframes fairy-float { 0%,100% { transform: translateY(0) rotate(-4deg);} 50% { transform: translateY(-7px) rotate(4deg);} }
+  .mentor-title { font-size: 16.5px; font-weight: 900; color: #7048e8; }
+  .mentor-sub { font-size: 12px; color: #9775fa; font-weight: 700; }
+  .mentor-x { margin-left: auto; border: none; background: transparent; font-size: 18px; color: #9775fa; }
+  .mentor-desc { margin: 10px 0 8px; font-size: 14px; line-height: 1.75; color: #5f3a10; }
+  .stick-stage {
+    border-radius: 16px; padding: 10px 12px; background: #fff;
+    border: 2px dashed #d0bfff;
+  }
+  .stage-title { font-size: 14px; font-weight: 900; color: #7048e8; }
+  .stage-desc { margin: 3px 0 8px; font-size: 13px; line-height: 1.65; color: #6b4f2a; }
+  .zones { display: flex; flex-direction: column; gap: 8px; }
+  .zone { padding: 7px 9px; border-radius: 12px; background: #fff9db; transition: box-shadow 0.25s ease; }
+  .zone-label { font-size: 10.5px; font-weight: 900; color: #b08968; letter-spacing: 1px; margin-bottom: 4px; }
+  .bundle-row, .single-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: flex-end; min-height: 46px; }
+  .bundle { position: relative; display: flex; gap: 1px; padding: 4px 4px 6px; border-radius: 7px; background: #fff3bf; border: 1.5px solid #f59f00; }
+  .bundle i { display: block; width: 3px; height: 34px; background: linear-gradient(180deg, #ffd43b, #f59f00); border-radius: 2px; }
+  .bundle::after { content: ""; position: absolute; left: 3px; right: 3px; top: 14px; height: 3px; background: #e8590c; border-radius: 2px; }
+  .single { display: block; width: 7px; height: 40px; border-radius: 4px; animation: stick-in 0.25s ease both; }
+  @keyframes stick-in { from { transform: translateY(-8px) scale(0.6); opacity: 0;} to { transform: none; opacity: 1;} }
+  .zone.focus { box-shadow: 0 0 0 2px rgba(151, 117, 250, 0.55); background: #f3f0ff; }
+  .zone-empty { font-size: 11.5px; color: #c8a97a; }
+  .mul-grid { display: flex; flex-direction: column; gap: 6px; }
+  .mul-row { display: flex; gap: 6px; align-items: center; }
+  .mul-row .rowtag { width: 34px; font-size: 10.5px; font-weight: 800; color: #a07850; }
+  .dot { width: 18px; height: 18px; border-radius: 50%; background: #ffe8cc; transition: background 0.25s ease, transform 0.25s ease; }
+  .dot.lit { background: #ffd43b; transform: scale(1.08); box-shadow: inset 0 -3px 0 rgba(0,0,0,0.08); }
+  .div-groups { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+  .group { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 5px 6px; border-radius: 10px; background: #e7f5ff; border: 1.5px dashed #74c0fc; }
+  .group .gs { display: flex; gap: 3px; }
+  .group .gs i { display: block; width: 6px; height: 26px; border-radius: 3px; background: #4dabf7; }
+  .group small { font-size: 10px; color: #1971c2; font-weight: 800; }
+  .mentor-controls { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .mentor-controls .dots { flex: 1; display: flex; justify-content: center; gap: 6px; }
+  .mentor-controls .dots i { width: 7px; height: 7px; border-radius: 50%; background: #e5dbff; }
+  .mentor-controls .dots i.on { width: 18px; border-radius: 999px; background: #9775fa; }
+  .mentor-answer { text-align: center; font-size: 18px; font-weight: 900; color: #2b8a3e; margin-top: 8px; }
+
+  /* ---------- 结算 ---------- */
+  .overlay {
+    position: fixed; inset: 0; z-index: 110; display: none;
+    align-items: center; justify-content: center; padding: 18px;
+    background: rgba(40, 24, 70, 0.5); backdrop-filter: blur(4px);
+  }
+  .overlay.show { display: flex; animation: fade-in 0.2s ease; }
+  .result-card {
+    width: min(430px, 100%); text-align: center; padding: 22px 20px 20px;
+    border-radius: 26px; background: var(--cream);
+    border: 3px solid #ffd43b; box-shadow: var(--shadow);
+    animation: result-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  @keyframes result-pop { from { transform: scale(0.8); opacity: 0;} to { transform: none; opacity: 1;} }
+  .result-emoji { font-size: 58px; }
+  .result-title { font-size: 21px; font-weight: 900; color: #e8590c; margin: 4px 0; }
+  .result-stars { font-size: 34px; letter-spacing: 6px; color: #f59f00; min-height: 42px; }
+  .result-stars .dim { color: #ffe8cc; }
+  .result-rows { margin: 10px auto; max-width: 280px; text-align: left; font-size: 13.5px; color: #6b4f2a; }
+  .result-rows div { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dashed #ffe8cc; }
+  .result-rows b { color: #d9480f; }
+  .result-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .result-actions .btn { flex: 1; padding: 11px 0; font-size: 14.5px; }
+
+  /* ---------- 商店 ---------- */
+  .shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; padding: 12px 16px 18px; }
+  .skin-card {
+    border-radius: 20px; padding: 14px 12px; text-align: center;
+    background: #fff; border: 3px solid #ffe8cc;
+  }
+  .skin-card.owned { border-color: #b2f2bb; background: #ebfbee; }
+  .skin-card.equipped { border-color: #ffd43b; background: #fff9db; box-shadow: 0 8px 20px rgba(245, 159, 0, 0.25); }
+  .skin-emoji { font-size: 42px; }
+  .skin-name { font-size: 14px; font-weight: 900; color: #5f3a10; margin-top: 4px; }
+  .skin-desc { font-size: 11px; color: #a07850; line-height: 1.4; margin: 3px 0 8px; min-height: 30px; }
+  .skin-price { font-size: 12px; font-weight: 900; color: #e8590c; }
+
+  /* ---------- 日记 ---------- */
+  .diary-body { padding: 12px 16px 20px; }
+  .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat {
+    border-radius: 16px; padding: 10px 12px; background: #fff;
+    border: 2px solid #ffe8cc; text-align: center;
+  }
+  .stat b { display: block; font-size: 22px; color: #d9480f; }
+  .stat span { font-size: 11px; color: #a07850; font-weight: 700; }
+  .chart-box { border-radius: 18px; padding: 10px 12px; background: #fff; border: 2px solid #ffe8cc; margin-bottom: 14px; }
+  .chart-title { font-size: 13px; font-weight: 900; color: #a0522d; margin-bottom: 6px; }
+  .weak-list { display: flex; flex-direction: column; gap: 8px; }
+  .weak-item {
+    display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+    border-radius: 14px; background: #fff5f5; border: 2px solid #ffc9c9;
+  }
+  .weak-item .wname { font-size: 13px; font-weight: 800; color: #c92a2a; flex: 1; }
+  .weak-item .wacc { font-size: 12px; font-weight: 800; color: #e03131; }
+  .empty-tip { text-align: center; font-size: 13px; color: #b08968; padding: 18px 0; }
+
+  .fx-layer { position: fixed; inset: 0; pointer-events: none; z-index: 200; overflow: hidden; }
+  .confetti { position: absolute; width: 10px; height: 14px; border-radius: 3px; animation: confetti-fall 1.5s ease-in forwards; }
+  @keyframes confetti-fall {
+    0% { opacity: 1; transform: translateY(-10vh) rotate(0); }
+    100% { opacity: 0; transform: translateY(105vh) rotate(540deg); }
+  }
+
+  @media (max-width: 520px) {
+    .start-wrap { padding: 18px 12px 24px; }
+    .hero-card { width: calc(50% - 8px); }
+    .battle-stage { min-height: 210px; }
+    .monster-emoji { font-size: 62px; }
+    .hero-avatar { font-size: 40px; }
+    .map-actions .btn { padding: 7px 12px; font-size: 12px; }
+    .node-wrap { width: 138px; }
+  }
+</style>
+</head>
+<body>
+<div class="sky"></div>
+<div class="sun-ball"></div>
+<div class="cloud c1"></div>
+<div class="cloud c2"></div>
+<div class="cloud c3"></div>
+
+<header class="topbar">
+  <div class="brand">🏰 数学王国<span class="mini">口算闯关</span></div>
+  <div class="top-spacer"></div>
+  <div class="pill" title="金币可以兑换皮肤">🪙 <span id="coinNum">0</span></div>
+  <div class="pill" title="累计星星">⭐ <span id="starNum">0</span></div>
+  <button class="icon-btn" id="soundBtn" title="音效开关" aria-label="音效开关">🔊</button>
+</header>
+
+<!-- 开始页 -->
+<section id="screen-start" class="screen active">
+  <div class="card start-wrap">
+    <div class="kingdom-banner">
+      <div class="evil">😈</div>
+      <div class="castle">🏰</div>
+    </div>
+    <h1 class="title">数学王国大冒险</h1>
+    <p class="story">
+      数学王国被<b>大魔王</b>占领了，城堡里的数字都乱成了一团！<br />
+      选一位小英雄，带上你的口算本领，一路打败怪物、打开宝箱，把王国重新点亮吧。
+    </p>
+
+    <div class="section-label">① 选择小英雄</div>
+    <div class="heroes" id="heroList"></div>
+
+    <div class="section-label">② 选择年级</div>
+    <div class="chips" id="gradeChips"></div>
+
+    <div class="section-label">③ 选择难度</div>
+    <div class="chips" id="diffChips"></div>
+
+    <div class="start-actions">
+      <button class="btn start-btn" id="startBtn">开始冒险 🚀</button>
+      <button class="btn ghost" id="startShopBtn">🛍 皮肤商店</button>
+      <button class="btn ghost" id="startDiaryBtn">📖 冒险日记</button>
+    </div>
+    <p class="save-note" id="saveNote">进度会自动保存在这台设备上。</p>
+  </div>
+</section>
+
+<!-- 关卡地图 -->
+<section id="screen-map" class="screen">
+  <div class="card">
+    <div class="map-head">
+      <div>
+        <div class="map-title" id="mapTitle">🗺 冒险地图</div>
+        <div class="map-sub" id="mapSub">一年级 · 轻松</div>
+      </div>
+      <div class="map-actions">
+        <button class="btn ghost sm" id="mapShopBtn">🛍 商店</button>
+        <button class="btn ghost sm" id="mapDiaryBtn">📖 日记</button>
+        <button class="btn ghost sm" id="mapHomeBtn">🏠 首页</button>
+      </div>
+    </div>
+    <div class="map-scroll">
+      <div class="map-track" id="mapTrack"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 战斗 -->
+<section id="screen-battle" class="screen">
+  <div class="card battle-card">
+    <div class="battle-top">
+      <button class="btn ghost sm" id="battleBackBtn">← 地图</button>
+      <div class="battle-level" id="battleLevel">第 1 关 · 进位加法</div>
+      <div class="battle-progress" id="battleProgress">第 1 / 4 题</div>
+    </div>
+
+    <div class="battle-stage">
+      <div class="hero-box">
+        <div class="hero-avatar" id="heroAvatar">🦸</div>
+        <div class="hero-tag" id="heroTag">小勇士</div>
+      </div>
+      <div class="monster-box">
+        <div class="monster-emoji" id="monsterEmoji">👾</div>
+        <div class="monster-name" id="monsterName">小石魔</div>
+        <div class="hp-row">
+          <span class="hp-label">❤️</span>
+          <div class="hp-track"><div class="hp-fill" id="hpFill"></div></div>
+          <span class="hp-text" id="hpText">4 / 4</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="question-box">
+      <div class="question-text">
+        <span id="questionText">8 + 7 =</span>
+        <span class="answer-display empty" id="answerDisplay">?</span>
+      </div>
+    </div>
+
+    <div class="pad" id="pad">
+      <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+      <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+      <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+      <button data-k="del" class="del">⌫</button><button data-k="0">0</button>
+      <button data-k="go" class="go">出招 ⚔️</button>
+    </div>
+    <p class="battle-hint">答对就挥剑打怪；答错不扣血，精灵导师会带你看小棒讲解～</p>
+  </div>
+</section>
+
+<!-- 商店 -->
+<section id="screen-shop" class="screen">
+  <div class="card">
+    <div class="map-head">
+      <div>
+        <div class="map-title">🛍 皮肤商店</div>
+        <div class="map-sub">用金币给小英雄换装扮</div>
+      </div>
+      <div class="map-actions">
+        <div class="pill">🪙 <span id="shopCoin">0</span></div>
+        <button class="btn ghost sm" id="shopBackBtn">← 返回</button>
+      </div>
+    </div>
+    <div class="shop-grid" id="shopGrid"></div>
+  </div>
+</section>
+
+<!-- 冒险日记 -->
+<section id="screen-diary" class="screen">
+  <div class="card">
+    <div class="map-head">
+      <div>
+        <div class="map-title">📖 冒险日记</div>
+        <div class="map-sub">看看最近的正确率，找出要多练的关卡</div>
+      </div>
+      <div class="map-actions">
+        <button class="btn ghost sm" id="diaryBackBtn">← 返回</button>
+      </div>
+    </div>
+    <div class="diary-body">
+      <div class="stats-row" id="diaryStats"></div>
+      <div class="chart-box">
+        <div class="chart-title">📈 正确率趋势（最近 10 次）</div>
+        <svg id="trendChart" viewBox="0 0 620 170" width="100%" height="170" role="img" aria-label="正确率趋势图"></svg>
+      </div>
+      <div class="section-label">📌 需要复习的关卡</div>
+      <div class="weak-list" id="weakList"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 精灵导师 -->
+<div class="mentor-mask" id="mentorMask">
+  <div class="mentor-card" role="dialog" aria-modal="true" aria-label="精灵导师讲解">
+    <div class="mentor-head">
+      <div class="fairy">🧚</div>
+      <div>
+        <div class="mentor-title">别急，精灵导师带你看看～</div>
+        <div class="mentor-sub" id="mentorSub">用彩色小棒，一步一步看清楚</div>
+      </div>
+      <button class="mentor-x" id="mentorClose" aria-label="关闭讲解">✕</button>
+    </div>
+    <p class="mentor-desc" id="mentorDesc">我们把数字拆成小棒，看看它们是怎么合起来、又是怎么分开的。</p>
+    <div class="stick-stage">
+      <div class="stage-title" id="stageTitle">1. 摆一摆</div>
+      <div class="stage-desc" id="stageDesc"></div>
+      <div id="stageVisual"></div>
+    </div>
+    <div class="mentor-answer" id="mentorAnswer"></div>
+    <div class="mentor-controls">
+      <button class="btn ghost sm" id="mentorPrev">← 上一步</button>
+      <div class="dots" id="mentorDots"></div>
+      <button class="btn blue sm" id="mentorNext">下一步 →</button>
+    </div>
+    <div class="mentor-controls" style="margin-top:8px">
+      <button class="btn green" id="mentorDone" style="flex:1">我懂了，再试一次 ✅</button>
+    </div>
+  </div>
+</div>
+
+<!-- 结算 -->
+<div class="overlay" id="resultOverlay">
+  <div class="result-card">
+    <div class="result-emoji" id="resultEmoji">🎉</div>
+    <div class="result-title" id="resultTitle">闯关成功！</div>
+    <div class="result-stars" id="resultStars"></div>
+    <div class="result-rows" id="resultRows"></div>
+    <div class="result-actions">
+      <button class="btn ghost" id="resultMapBtn">回到地图</button>
+      <button class="btn green" id="resultNextBtn">下一关 →</button>
+    </div>
+  </div>
+</div>
+
+<!-- 宝箱 -->
+<div class="overlay" id="chestOverlay">
+  <div class="result-card">
+    <div class="result-emoji">🎁</div>
+    <div class="result-title">发现隐藏宝箱！</div>
+    <p style="font-size:14px;color:#6b4f2a;line-height:1.7" id="chestText">宝箱里有 30 枚金币，拿去买新皮肤吧～</p>
+    <div class="result-actions">
+      <button class="btn" id="chestOkBtn">收下金币 🪙</button>
+    </div>
+  </div>
+</div>
+
+<div class="fx-layer" id="fxLayer"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ================= 基础工具 ================= */
+  const $ = (s) => document.querySelector(s);
+  const SAVE_KEY = "wte_math_kingdom_v1";
+  const ri = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+  /* ================= 数据 ================= */
+  const HEROES = [
+    { id: "warrior", name: "小勇士", emoji: "🦸", weapon: "⚔️", desc: "力气大，挥剑最威风" },
+    { id: "mage", name: "小魔法师", emoji: "🧙", weapon: "🪄", desc: "会发光，把怪物变星星" },
+    { id: "dino", name: "小恐龙", emoji: "🦖", weapon: "🌀", desc: "尾巴一甩，怪物转圈圈" },
+  ];
+  const SKINS = [
+    { id: "star", name: "星星披风", emoji: "🌟", price: 60, desc: "披上它，像夜空一样闪" },
+    { id: "fire", name: "火焰之翼", emoji: "🔥", price: 90, desc: "飞起来的时候带火花" },
+    { id: "dragon", name: "龙鳞铠甲", emoji: "🐲", price: 120, desc: "硬邦邦，怪物打不疼" },
+    { id: "rainbow", name: "彩虹光环", emoji: "🌈", price: 150, desc: "走到哪里都亮晶晶" },
+  ];
+  const DIFFS = {
+    easy: { id: "easy", label: "轻松", questions: 4, note: "数字小一点，慢慢来" },
+    normal: { id: "normal", label: "普通", questions: 4, note: "刚好够一够" },
+    hard: { id: "hard", label: "挑战", questions: 5, note: "数字大一点，敢不敢" },
+  };
+
+  /* ---- 题目生成：每个关卡一个知识点 ---- */
+  function carryAdd20(d) {
+    const cap = d === "hard" ? 19 : d === "easy" ? 16 : 18;
+    const a = ri(2, 9);
+    const b = ri(Math.max(2, 11 - a), 9);
+    // 保证进位且和不超过 cap
+    const bb = Math.min(b, cap - a);
+    return { a, b: Math.max(bb, 11 - a), op: "add" };
+  }
+  function borrowSub20(d) {
+    const cap = d === "hard" ? 19 : 18;
+    const a = ri(11, cap);
+    const lo = (a % 10) + 1;
+    return { a, b: ri(lo, Math.min(9, a - 1)), op: "sub" };
+  }
+  function addTwoDigit(d) {
+    const max = d === "hard" ? 99 : d === "easy" ? 59 : 89;
+    const a = ri(12, max - 11);
+    const need = 11 - (a % 10);
+    const b = ri(Math.max(2, need), 9);
+    return { a, b: Math.min(b, max - a), op: "add" };
+  }
+  function subTwoDigit(d) {
+    const max = d === "hard" ? 99 : 89;
+    const a = ri(22, max);
+    const lo = (a % 10) + 1;
+    const hi = Math.min(39, a - 1);
+    if (lo > hi) return { a: 52, b: 38, op: "sub" };
+    return { a, b: ri(lo, hi), op: "sub" };
+  }
+  function mulSmall(d) {
+    const hi = d === "hard" ? 9 : d === "easy" ? 5 : 7;
+    return { a: ri(2, 9), b: ri(2, hi), op: "mul" };
+  }
+  function mulBig(d) {
+    const hi = d === "hard" ? 9 : 8;
+    return { a: ri(6, hi), b: ri(6, 9), op: "mul" };
+  }
+  function twoByOne(d) {
+    const a = ri(d === "hard" ? 24 : 12, d === "hard" ? 49 : 39);
+    return { a, b: ri(2, 9), op: "mul" };
+  }
+  function divExact(d) {
+    const b = ri(2, d === "hard" ? 9 : 7);
+    const q = ri(2, d === "hard" ? 9 : 7);
+    return { a: b * q, b, op: "div" };
+  }
+  function threeDigitAddSub(d) {
+    if (Math.random() < 0.5) {
+      const a = ri(120, d === "hard" ? 890 : 690);
+      return { a, b: ri(10, d === "hard" ? 99 : 79), op: "add" };
+    }
+    const a = ri(220, d === "hard" ? 990 : 890);
+    return { a, b: ri(20, Math.min(199, a - 10)), op: "sub" };
+  }
+  function mixed(d) {
+    const pool = [carryAdd20, borrowSub20, mulSmall];
+    return pool[ri(0, pool.length - 1)](d);
+  }
+  function mixed3(d) {
+    const pool = [addTwoDigit, subTwoDigit, divExact];
+    return pool[ri(0, pool.length - 1)](d);
+  }
+
+  const LEVELS = {
+    1: [
+      { id: "g1-1", name: "进位加法", icon: "➕", topic: "20 以内进位加法", gen: carryAdd20 },
+      { id: "g1-2", name: "退位减法", icon: "➖", topic: "20 以内退位减法", gen: borrowSub20 },
+      { id: "g1-3", name: "混合小关", icon: "🔀", topic: "20 以内加减混合", gen: mixed },
+      { id: "g1-4", name: "进位加强", icon: "💥", topic: "进位加法（大一点）", gen: carryAdd20 },
+      { id: "g1-5", name: "退位加强", icon: "🧊", topic: "退位减法（大一点）", gen: borrowSub20 },
+      { id: "g1-6", name: "王国综合", icon: "🏰", topic: "一年级综合", gen: mixed },
+    ],
+    2: [
+      { id: "g2-1", name: "两位数进位加", icon: "➕", topic: "两位数进位加法", gen: addTwoDigit },
+      { id: "g2-2", name: "两位数退位减", icon: "➖", topic: "两位数退位减法", gen: subTwoDigit },
+      { id: "g2-3", name: "表内乘法", icon: "✖️", topic: "2~5 的乘法口诀", gen: mulSmall },
+      { id: "g2-4", name: "乘法加强", icon: "⚡", topic: "6~9 的乘法口诀", gen: mulBig },
+      { id: "g2-5", name: "加减混合", icon: "🔀", topic: "两位数加减混合", gen: mixed3 },
+      { id: "g2-6", name: "王国综合", icon: "🏰", topic: "二年级综合", gen: mixed3 },
+    ],
+    3: [
+      { id: "g3-1", name: "两位数乘一位数", icon: "✖️", topic: "两位数乘一位数", gen: twoByOne },
+      { id: "g3-2", name: "三位数加减", icon: "➕", topic: "三位数加减法", gen: threeDigitAddSub },
+      { id: "g3-3", name: "除法小关", icon: "➗", topic: "表内除法", gen: divExact },
+      { id: "g3-4", name: "混合运算", icon: "🔀", topic: "加减乘除混合", gen: mixed3 },
+      { id: "g3-5", name: "闯关加强", icon: "💥", topic: "三年级综合（难）", gen: threeDigitAddSub },
+      { id: "g3-6", name: "王国综合", icon: "🏰", topic: "三年级综合", gen: mixed3 },
+    ],
+  };
+
+  const MONSTERS = [
+    { name: "小石魔", emoji: "👾" },
+    { name: "迷雾精灵", emoji: "👻" },
+    { name: "岩浆怪", emoji: "🌋" },
+    { name: "冰霜巨兽", emoji: "🧊" },
+    { name: "暗影骑士", emoji: "🗡️" },
+    { name: "大魔王", emoji: "😈" },
+  ];
+
+  /* ================= 存档 ================= */
+  const defaultSave = () => ({
+    coins: 0,
+    skins: [],
+    equipped: "",
+    hero: "warrior",
+    grade: 1,
+    diff: "normal",
+    progress: {},   // levelId -> { stars, accuracy, cleared }
+    stats: {},      // levelId -> { attempts, firstCorrect, questions }
+    diary: [],      // { levelId, name, grade, accuracy, stars, coins, at }
+    chests: {},     // levelId -> true
+    sound: true,
+  });
+  let save = defaultSave();
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (raw) save = Object.assign(defaultSave(), JSON.parse(raw));
+  } catch (e) { /* 隐私模式：本次会话照常玩，只是不落盘 */ }
+
+  function persist() {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* ignore */ }
+    refreshTopbar();
+  }
+
+  /* ================= 音效（WebAudio，无外部资源） ================= */
+  let audio = null;
+  function tone(freq, start, dur, type, gain) {
+    if (!save.sound) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.type = type || "sine";
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, audio.currentTime + start);
+      g.gain.exponentialRampToValueAtTime(gain || 0.12, audio.currentTime + start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + start + dur);
+      o.connect(g).connect(audio.destination);
+      o.start(audio.currentTime + start);
+      o.stop(audio.currentTime + start + dur + 0.03);
+    } catch (e) { /* 静音环境忽略 */ }
+  }
+  const sfx = {
+    hit: () => { tone(520, 0, 0.09, "square", 0.09); tone(760, 0.06, 0.12, "triangle", 0.08); },
+    wrong: () => { tone(330, 0, 0.16, "sine", 0.07); tone(262, 0.1, 0.18, "sine", 0.06); },
+    win: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.22, "triangle", 0.09)); },
+    coin: () => { tone(880, 0, 0.08, "square", 0.07); tone(1180, 0.07, 0.1, "square", 0.06); },
+  };
+
+  /* ================= 顶栏 ================= */
+  function totalStars() {
+    return Object.values(save.progress).reduce((s, p) => s + (p.stars || 0), 0);
+  }
+  function refreshTopbar() {
+    $("#coinNum").textContent = save.coins;
+    $("#starNum").textContent = totalStars();
+    $("#shopCoin").textContent = save.coins;
+    $("#soundBtn").textContent = save.sound ? "🔊" : "🔇";
+  }
+  $("#soundBtn").addEventListener("click", () => {
+    save.sound = !save.sound;
+    persist();
+  });
+
+  /* ================= 屏切换 ================= */
+  function show(id) {
+    document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+    const el = $("#" + id);
+    if (el) el.classList.add("active");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  /* ================= 开始页 ================= */
+  function renderStart() {
+    const heroWrap = $("#heroList");
+    heroWrap.innerHTML = "";
+    HEROES.forEach((h) => {
+      const b = document.createElement("button");
+      b.className = "hero-card" + (save.hero === h.id ? " on" : "");
+      b.innerHTML = '<div class="hero-face">' + h.emoji + '</div><div class="hero-name">' + h.name +
+        '</div><div class="hero-desc">' + h.desc + '</div>';
+      b.addEventListener("click", () => {
+        save.hero = h.id;
+        persist();
+        renderStart();
+      });
+      heroWrap.appendChild(b);
+    });
+
+    const gradeWrap = $("#gradeChips");
+    gradeWrap.innerHTML = "";
+    [1, 2, 3].forEach((g) => {
+      const b = document.createElement("button");
+      b.className = "chip" + (save.grade === g ? " on" : "");
+      b.textContent = ["一年级", "二年级", "三年级"][g - 1];
+      b.addEventListener("click", () => {
+        save.grade = g;
+        persist();
+        renderStart();
+      });
+      gradeWrap.appendChild(b);
+    });
+
+    const diffWrap = $("#diffChips");
+    diffWrap.innerHTML = "";
+    Object.values(DIFFS).forEach((d) => {
+      const b = document.createElement("button");
+      b.className = "chip" + (save.diff === d.id ? " on" : "");
+      b.innerHTML = d.label + ' <span style="font-size:11px;opacity:.75">' + d.note + "</span>";
+      b.addEventListener("click", () => {
+        save.diff = d.id;
+        persist();
+        renderStart();
+      });
+      diffWrap.appendChild(b);
+    });
+
+    const cleared = Object.values(save.progress).filter((p) => p.cleared).length;
+    $("#saveNote").textContent = cleared
+      ? "已点亮 " + cleared + " 个关卡，进度自动保存在这台设备上。"
+      : "进度会自动保存在这台设备上，关掉网页也不怕丢。";
+  }
+
+  /* ================= 地图 ================= */
+  function levelStats(id) {
+    const st = save.stats[id];
+    if (!st || !st.attempts) return null;
+    return st.firstCorrect / Math.max(1, st.questions);
+  }
+  function isReview(id) {
+    const st = save.stats[id];
+    if (!st || st.attempts < 2) return false;
+    return st.firstCorrect / Math.max(1, st.questions) < 0.7;
+  }
+  function isUnlocked(grade, idx) {
+    if (idx === 0) return true;
+    const prev = LEVELS[grade][idx - 1];
+    const p = save.progress[prev.id];
+    return !!(p && p.cleared);
+  }
+
+  function renderMap() {
+    const grade = save.grade;
+    const levels = LEVELS[grade];
+    $("#mapTitle").textContent = "🗺 " + ["一年级", "二年级", "三年级"][grade - 1] + "冒险地图";
+    $("#mapSub").textContent = DIFFS[save.diff].label + " · 共 " + levels.length + " 关";
+
+    const track = $("#mapTrack");
+    track.innerHTML = "";
+    levels.forEach((lv, idx) => {
+      const wrap = document.createElement("div");
+      wrap.className = "node-wrap";
+
+      const unlocked = isUnlocked(grade, idx);
+      const p = save.progress[lv.id] || {};
+      const cleared = !!p.cleared;
+
+      // 连接线：上一关通关则点亮
+      if (idx > 0) {
+        const c = document.createElement("div");
+        c.className = "connector" + (save.progress[levels[idx - 1].id] && save.progress[levels[idx - 1].id].cleared ? " lit" : "");
+        wrap.appendChild(c);
+      }
+
+      // 隐藏宝箱：第 2、4 关旁边
+      if ((idx === 1 || idx === 3) && !save.chests[lv.id]) {
+        const chest = document.createElement("button");
+        chest.className = "chest" + (cleared ? "" : " locked");
+        chest.textContent = "🎁";
+        chest.title = cleared ? "点我打开隐藏宝箱" : "通关这一关就能打开宝箱";
+        chest.disabled = !cleared;
+        chest.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openChest(lv);
+        });
+        wrap.appendChild(chest);
+      }
+
+      const node = document.createElement("button");
+      node.className = "node" + (unlocked ? "" : " locked") + (cleared ? " cleared" : "");
+      node.innerHTML = '<span class="node-num">' + (idx + 1) + "</span>" + lv.icon;
+      node.disabled = !unlocked;
+      node.title = unlocked ? lv.topic : "先通过上一关才能解锁";
+      node.addEventListener("click", () => startBattle(idx));
+
+      const stars = document.createElement("div");
+      stars.className = "node-stars";
+      stars.textContent = cleared
+        ? "★".repeat(p.stars || 0) + "☆".repeat(3 - (p.stars || 0))
+        : "";
+
+      const name = document.createElement("div");
+      name.className = "node-name";
+      name.textContent = lv.name;
+
+      wrap.appendChild(node);
+      wrap.appendChild(stars);
+      wrap.appendChild(name);
+
+      if (isReview(lv.id)) {
+        const rv = document.createElement("div");
+        rv.className = "node-review";
+        rv.textContent = "📌 复习";
+        wrap.appendChild(rv);
+      }
+      track.appendChild(wrap);
+    });
+
+    const last = levels[levels.length - 1];
+    const allCleared = !!save.progress[last.id] && save.progress[last.id].cleared;
+    const castle = document.createElement("div");
+    castle.className = "castle-node" + (allCleared ? " lit" : "");
+    castle.innerHTML = "🏰<small>" + (allCleared ? "王国已点亮！" : "大魔王城堡") + "</small>";
+    track.appendChild(castle);
+
+    show("screen-map");
+  }
+
+  /* ================= 宝箱 ================= */
+  function openChest(lv) {
+    if (save.chests[lv.id]) return;
+    save.chests[lv.id] = true;
+    save.coins += 30;
+    persist();
+    sfx.coin();
+    burstConfetti(18);
+    $("#chestText").textContent = "宝箱里有 30 枚金币，拿去买新皮肤吧～";
+    $("#chestOverlay").classList.add("show");
+  }
+  $("#chestOkBtn").addEventListener("click", () => {
+    $("#chestOverlay").classList.remove("show");
+    renderMap();
+  });
+
+  /* ================= 战斗 ================= */
+  const battle = {
+    idx: 0,
+    questions: [],
+    q: 0,
+    firstTry: true,
+    wrong: 0,
+    firstCorrect: 0,
+    answer: "",
+    locked: false,
+    over: false,
+  };
+
+  function currentLevel() { return LEVELS[save.grade][battle.idx]; }
+  function heroInfo() { return HEROES.find((h) => h.id === save.hero) || HEROES[0]; }
+  function skinInfo() { return SKINS.find((s) => s.id === save.equipped) || null; }
+
+  function buildQuestion(level) {
+    const raw = level.gen(save.diff);
+    const a = raw.a;
+    const b = raw.b;
+    const op = raw.op;
+    let answer;
+    let text;
+    if (op === "add") { answer = a + b; text = a + " + " + b + " ="; }
+    else if (op === "sub") { answer = a - b; text = a + " − " + b + " ="; }
+    else if (op === "mul") { answer = a * b; text = a + " × " + b + " ="; }
+    else { answer = a / b; text = a + " ÷ " + b + " ="; }
+    return { a, b, op, answer, text };
+  }
+
+  function startBattle(idx) {
+    battle.idx = idx;
+    battle.q = 0;
+    battle.wrong = 0;
+    battle.firstCorrect = 0;
+    battle.locked = false;
+    battle.over = false;
+    const count = DIFFS[save.diff].questions;
+    battle.questions = Array.from({ length: count }, () => buildQuestion(currentLevel()));
+
+    const hero = heroInfo();
+    const skin = skinInfo();
+    $("#heroAvatar").innerHTML = hero.emoji + (skin ? '<span class="hero-skin">' + skin.emoji + "</span>" : "");
+    $("#heroTag").textContent = hero.name;
+    const monster = MONSTERS[idx % MONSTERS.length];
+    $("#monsterEmoji").textContent = monster.emoji;
+    $("#monsterName").textContent = monster.name;
+    $("#battleLevel").textContent = "第 " + (idx + 1) + " 关 · " + currentLevel().name;
+    renderQuestion();
+    show("screen-battle");
+  }
+
+  function renderQuestion() {
+    const q = battle.questions[battle.q];
+    battle.answer = "";
+    battle.firstTry = true;
+    battle.locked = false;
+    $("#questionText").textContent = q.text;
+    updateAnswer();
+    const hpMax = battle.questions.length;
+    const hpLeft = hpMax - battle.q;
+    $("#hpFill").style.width = (hpLeft / hpMax) * 100 + "%";
+    $("#hpText").textContent = hpLeft + " / " + hpMax;
+    $("#battleProgress").textContent = "第 " + (battle.q + 1) + " / " + hpMax + " 题";
+  }
+
+  function updateAnswer() {
+    const el = $("#answerDisplay");
+    el.textContent = battle.answer || "?";
+    el.classList.toggle("empty", !battle.answer);
+  }
+
+  function pressKey(k) {
+    if (battle.locked || battle.over) return;
+    if (k === "del") {
+      battle.answer = battle.answer.slice(0, -1);
+      updateAnswer();
+      return;
+    }
+    if (k === "go") {
+      submitAnswer();
+      return;
+    }
+    if (!/^\d$/.test(k)) return;
+    if (battle.answer.length >= 4) return;
+    if (battle.answer === "0") battle.answer = "";
+    battle.answer += k;
+    updateAnswer();
+  }
+
+  function submitAnswer() {
+    if (battle.locked || battle.over) return;
+    if (!battle.answer) return;
+    const q = battle.questions[battle.q];
+    if (Number(battle.answer) === q.answer) {
+      correctHit();
+    } else {
+      wrongAnswer(q);
+    }
+  }
+
+  function correctHit() {
+    battle.locked = true;
+    if (battle.firstTry) battle.firstCorrect += 1;
+    sfx.hit();
+    attackFx();
+    battle.q += 1;
+
+    const hpMax = battle.questions.length;
+    const hpLeft = hpMax - battle.q;
+    setTimeout(() => {
+      $("#hpFill").style.width = (hpLeft / hpMax) * 100 + "%";
+      $("#hpText").textContent = hpLeft + " / " + hpMax;
+    }, 120);
+    burstConfetti(10);
+
+    setTimeout(() => {
+      if (battle.q >= battle.questions.length) {
+        finishBattle(true);
+      } else {
+        renderQuestion();
+      }
+    }, 900);
+  }
+
+  function wrongAnswer(q) {
+    battle.locked = true;
+    battle.wrong += 1;
+    sfx.wrong();
+    // 不扣血、不出现「错误」字样：直接请精灵导师出场
+    showMentor(q, () => {
+      battle.locked = false;
+      battle.answer = "";
+      updateAnswer();
+    });
+  }
+
+  function attackFx() {
+    const avatar = $("#heroAvatar");
+    const monster = $("#monsterEmoji");
+    avatar.classList.remove("attack");
+    monster.classList.remove("hit");
+    void avatar.offsetWidth;
+    avatar.classList.add("attack");
+    monster.classList.add("hit");
+    const slash = document.createElement("div");
+    slash.className = "slash";
+    slash.textContent = heroInfo().weapon;
+    $(".battle-stage").appendChild(slash);
+    const dmg = document.createElement("div");
+    dmg.className = "dmg-pop";
+    dmg.textContent = "命中！";
+    $(".battle-stage").appendChild(dmg);
+    setTimeout(() => { slash.remove(); dmg.remove(); }, 900);
+  }
+
+  function finishBattle(pass) {
+    battle.over = true;
+    const lv = currentLevel();
+    const total = battle.questions.length;
+    const accuracy = battle.firstCorrect / total;
+    const stars = battle.wrong === 0 ? 3 : battle.wrong <= 2 ? 2 : 1;
+    const firstClear = !(save.progress[lv.id] && save.progress[lv.id].cleared);
+    const coins = firstClear ? 12 + stars * 8 : 2 + stars * 2;
+    save.coins += coins;
+
+    // 进度：只升不降
+    const prev = save.progress[lv.id] || { stars: 0, accuracy: 0 };
+    save.progress[lv.id] = {
+      cleared: true,
+      stars: Math.max(prev.stars || 0, stars),
+      accuracy: Math.max(prev.accuracy || 0, accuracy),
+    };
+
+    // 统计：用于薄弱知识点与复习标记
+    const st = save.stats[lv.id] || { attempts: 0, firstCorrect: 0, questions: 0 };
+    st.attempts += 1;
+    st.firstCorrect += battle.firstCorrect;
+    st.questions += total;
+    save.stats[lv.id] = st;
+
+    save.diary.unshift({
+      levelId: lv.id,
+      name: lv.name,
+      grade: save.grade,
+      accuracy: Math.round(accuracy * 100),
+      stars: stars,
+      coins: coins,
+      at: Date.now(),
+    });
+    save.diary = save.diary.slice(0, 60);
+    persist();
+    sfx.win();
+    burstConfetti(34);
+
+    $("#resultEmoji").textContent = stars === 3 ? "🏆" : stars === 2 ? "🎉" : "🌟";
+    $("#resultTitle").textContent = stars === 3 ? "完美通关！" : "闯关成功！";
+    $("#resultStars").innerHTML = [1, 2, 3].map((i) =>
+      '<span class="' + (i <= stars ? "" : "dim") + '">★</span>').join("");
+    $("#resultRows").innerHTML =
+      "<div><span>答对（一次就中）</span><b>" + battle.firstCorrect + " / " + total + "</b></div>" +
+      "<div><span>精灵导师讲解</span><b>" + battle.wrong + " 次</b></div>" +
+      "<div><span>获得金币</span><b>+ " + coins + " 🪙</b></div>" +
+      "<div><span>本关星级</span><b>" + "★".repeat(stars) + "☆".repeat(3 - stars) + "</b></div>";
+
+    const hasNext = battle.idx + 1 < LEVELS[save.grade].length;
+    $("#resultNextBtn").style.display = hasNext ? "" : "none";
+    $("#resultOverlay").classList.add("show");
+  }
+
+  $("#resultMapBtn").addEventListener("click", () => {
+    $("#resultOverlay").classList.remove("show");
+    renderMap();
+  });
+  $("#resultNextBtn").addEventListener("click", () => {
+    $("#resultOverlay").classList.remove("show");
+    startBattle(battle.idx + 1);
+  });
+  $("#battleBackBtn").addEventListener("click", () => {
+    if (battle.q > 0 && !battle.over && !confirm("现在回地图，这一关的进度不保存哦，确定吗？")) return;
+    renderMap();
+  });
+
+  $("#pad").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-k]");
+    if (!btn) return;
+    pressKey(btn.dataset.k);
+  });
+  window.addEventListener("keydown", (e) => {
+    if (!$("#screen-battle").classList.contains("active")) return;
+    if (e.key >= "0" && e.key <= "9") pressKey(e.key);
+    else if (e.key === "Backspace") pressKey("del");
+    else if (e.key === "Enter") pressKey("go");
+  });
+
+  /* ================= 小棒讲解（错题动态图解） ================= */
+  function stickPlan(a, b, op) {
+    a = clamp(Math.floor(a), 0, 999);
+    b = clamp(Math.floor(b), 0, 999);
+    if (op === "sub" && b > a) { const t = a; a = b; b = t; }
+    const at = Math.floor(a / 10), ao = a % 10;
+    const bt = Math.floor(b / 10), bo = b % 10;
+    if (op === "add") {
+      const os = ao + bo, carry = Math.floor(os / 10), left = os % 10;
+      const ts = at + bt + carry;
+      const steps = [
+        { title: "1. 摆一摆", desc: "先摆出 " + a + "（" + at + " 捆 + " + ao + " 根），再摆出 " + b + "（" + bt + " 捆 + " + bo + " 根）。", tens: at + bt, ones: os, focus: "all" },
+        { title: "2. 单根合起来", desc: ao + " 根 + " + bo + " 根 = " + os + " 根。先只看个位，别急着算十位。", tens: at + bt, ones: os, focus: "ones" },
+        carry > 0
+          ? { title: "3. 满十就捆起来", desc: os + " 根里有 10 根，捆成 1 捆送到十位（这就是进位），剩下 " + left + " 根。", tens: at + bt + 1, ones: left, focus: "bundle" }
+          : { title: "3. 单根没满十", desc: os + " 根不到 10 根，不用进位，单根留 " + left + " 根。", tens: at + bt, ones: left, focus: "ones" },
+        { title: "4. 十位相加", desc: at + " 捆 + " + bt + " 捆" + (carry ? " + 新捆的 1 捆" : "") + " = " + ts + " 捆，也就是 " + ts * 10 + "。", tens: ts, ones: left, focus: "tens" },
+        { title: "5. 合起来", desc: ts + " 捆 + " + left + " 根 = " + (a + b) + "。所以 " + a + " + " + b + " = " + (a + b) + "。", tens: ts, ones: left, focus: "result", done: true },
+      ];
+      return { steps, answer: a + b };
+    }
+    // 减法
+    const borrow = ao < bo;
+    const ta = borrow ? at - 1 : at;
+    const oa = borrow ? ao + 10 : ao;
+    const left = oa - bo;
+    const tl = ta - bt;
+    const steps = [
+      { title: "1. 摆一摆", desc: "先摆出 " + a + "（" + at + " 捆 + " + ao + " 根），要从里面拿走 " + b + "（" + bt + " 捆 + " + bo + " 根）。", tens: at, ones: ao, focus: "all" },
+    ];
+    if (borrow) {
+      steps.push(
+        { title: "2. 个位不够减", desc: ao + " 根不够拿走 " + bo + " 根。拆开 1 捆十，变成 10 根单根，现在单根有 " + oa + " 根。", tens: ta, ones: oa, focus: "bundle" },
+        { title: "3. 从单根里拿走", desc: "从 " + oa + " 根里拿走 " + bo + " 根，还剩 " + left + " 根。", tens: ta, ones: left, focus: "ones" }
+      );
+    } else {
+      steps.push({ title: "2. 单根直接拿走", desc: "个位够减：" + ao + " 根拿走 " + bo + " 根，还剩 " + left + " 根，不用拆捆。", tens: at, ones: left, focus: "ones" });
+    }
+    steps.push(
+      { title: (borrow ? 4 : 3) + ". 十位再相减", desc: ta + " 捆拿走 " + bt + " 捆，还剩 " + tl + " 捆，也就是 " + tl * 10 + "。", tens: tl, ones: left, focus: "tens" },
+      { title: (borrow ? 5 : 4) + ". 合起来", desc: tl + " 捆 + " + left + " 根 = " + (a - b) + "。所以 " + a + " − " + b + " = " + (a - b) + "。", tens: tl, ones: left, focus: "result", done: true }
+    );
+    return { steps, answer: a - b };
+  }
+
+  const STICK_COLORS = ["#ff6b6b", "#ffa94d", "#ffd43b", "#69db7c", "#4dabf7", "#9775fa", "#f783ac"];
+
+  function zoneHTML(label, inner, focus) {
+    return '<div class="zone' + (focus ? " focus" : "") + '"><div class="zone-label">' + label + "</div>" +
+      '<div class="' + (label === "十位" ? "bundle-row" : "single-row") + '">' + inner + "</div></div>";
+  }
+
+  function sticksVisual(step) {
+    let bundles = "";
+    for (let i = 0; i < step.tens; i++) {
+      bundles += '<div class="bundle">' + "<i></i>".repeat(10) + "</div>";
+    }
+    if (!bundles) bundles = '<span class="zone-empty">还没有整捆</span>';
+    let singles = "";
+    for (let i = 0; i < step.ones; i++) {
+      singles += '<i class="single" style="background:' + STICK_COLORS[i % STICK_COLORS.length] + '"></i>';
+    }
+    if (!singles) singles = '<span class="zone-empty">单根都拿走啦</span>';
+    return '<div class="zones">' +
+      zoneHTML("十位", bundles, step.focus === "bundle" || step.focus === "tens") +
+      zoneHTML("个位", singles, step.focus === "ones") +
+      "</div>";
+  }
+
+  function mulVisual(a, b, litRows) {
+    let html = '<div class="mul-grid">';
+    for (let r = 0; r < a; r++) {
+      html += '<div class="mul-row"><span class="rowtag">' + (r + 1) + " 行</span>";
+      for (let c = 0; c < b; c++) {
+        html += '<span class="dot' + (r < litRows ? " lit" : "") + '"></span>';
+      }
+      html += "</div>";
+    }
+    return html + "</div>";
+  }
+
+  function divVisual(groups, per, litGroups) {
+    let html = '<div class="div-groups">';
+    for (let g = 0; g < groups; g++) {
+      html += '<div class="group" style="' + (g < litGroups ? "box-shadow:0 0 0 2px #4dabf7" : "") + '"><div class="gs">';
+      for (let i = 0; i < per; i++) html += "<i></i>";
+      html += "</div><small>第 " + (g + 1) + " 组</small></div>";
+    }
+    return html + "</div>";
+  }
+
+  function mentorSteps(q) {
+    if (q.op === "mul") {
+      if (q.a > 9 && q.b <= 9) {
+        const tens = Math.floor(q.a / 10) * 10;
+        const ones = q.a % 10;
+        const tPart = tens * q.b;
+        const oPart = ones * q.b;
+        return {
+          answer: q.a * q.b,
+          steps: [
+            { title: "1. 拆成整十和个位", desc: q.a + " 可以拆成 " + tens + " 和 " + ones + "。", html: mulVisual(Math.min(ones, 9), q.b, 0) },
+            { title: "2. 先算个位", desc: ones + " × " + q.b + " = " + oPart + "。", html: mulVisual(Math.min(ones, 9), q.b, Math.min(ones, 9)) },
+            { title: "3. 再算整十", desc: tens + " × " + q.b + " = " + tPart + "（先算 " + (tens / 10) + " × " + q.b + " = " + (tens / 10) * q.b + "，再补一个 0）。", html: '<div style="font-size:15px;font-weight:800;color:#1971c2">' + tPart + " + " + oPart + " = " + (tPart + oPart) + "</div>" },
+            { title: "4. 合起来", desc: tPart + " + " + oPart + " = " + q.a * q.b + "。所以 " + q.a + " × " + q.b + " = " + q.a * q.b + "。", html: '<div style="font-size:18px;font-weight:900;color:#2b8a3e">' + q.a * q.b + "</div>", done: true },
+          ],
+        };
+      }
+      return {
+        answer: q.a * q.b,
+        steps: [
+          { title: "1. 看行和列", desc: "每行 " + q.b + " 个，一共 " + q.a + " 行。", html: mulVisual(q.a, q.b, 0) },
+          { title: "2. 一行一行数", desc: "数完 " + q.a + " 行，就是 " + q.a + " 个 " + q.b + " 相加。", html: mulVisual(q.a, q.b, q.a) },
+          { title: "3. 合起来", desc: q.b + " + " + q.b + " + …（共 " + q.a + " 次）= " + q.a * q.b + "。", html: '<div style="font-size:18px;font-weight:900;color:#2b8a3e">' + q.a * q.b + "</div>", done: true },
+        ],
+      };
+    }
+    if (q.op === "div") {
+      const per = q.a / q.b;
+      return {
+        answer: per,
+        steps: [
+          { title: "1. 一共有多少", desc: "一共有 " + q.a + " 根小棒。", html: divVisual(q.b, per, 0) },
+          { title: "2. 平均分", desc: "平均放进 " + q.b + " 个小组里，每组一样多。", html: divVisual(q.b, per, q.b) },
+          { title: "3. 每组几个", desc: "每组正好 " + per + " 个。所以 " + q.a + " ÷ " + q.b + " = " + per + "。", html: divVisual(q.b, per, q.b), done: true },
+        ],
+      };
+    }
+    const plan = stickPlan(q.a, q.b, q.op);
+    return {
+      answer: plan.answer,
+      steps: plan.steps.map((s) => ({ title: s.title, desc: s.desc, html: sticksVisual(s), done: !!s.done })),
+    };
+  }
+
+  const mentor = { steps: [], idx: 0, onClose: null };
+
+  function showMentor(q, onClose) {
+    const built = mentorSteps(q);
+    mentor.steps = built.steps;
+    mentor.idx = 0;
+    mentor.answer = built.answer;
+    mentor.onClose = onClose || null;
+    $("#mentorSub").textContent = q.text + " ?";
+    $("#mentorDesc").textContent = "别急着算，我们把这些数字变成彩色小棒，一步一步看它是怎么变的。";
+    renderMentorStep();
+    $("#mentorMask").classList.add("show");
+  }
+
+  function renderMentorStep() {
+    const s = mentor.steps[mentor.idx];
+    $("#stageTitle").textContent = s.title;
+    $("#stageDesc").textContent = s.desc;
+    $("#stageVisual").innerHTML = s.html || "";
+    $("#mentorAnswer").textContent = s.done ? "答案：" + mentor.answer : "";
+    $("#mentorPrev").disabled = mentor.idx === 0;
+    $("#mentorNext").textContent = mentor.idx >= mentor.steps.length - 1 ? "已经讲完啦" : "下一步 →";
+    $("#mentorNext").disabled = mentor.idx >= mentor.steps.length - 1;
+    $("#mentorDots").innerHTML = mentor.steps.map((_, i) =>
+      '<i class="' + (i === mentor.idx ? "on" : "") + '"></i>').join("");
+  }
+
+  function closeMentor() {
+    $("#mentorMask").classList.remove("show");
+    if (mentor.onClose) {
+      const cb = mentor.onClose;
+      mentor.onClose = null;
+      cb();
+    }
+  }
+
+  $("#mentorNext").addEventListener("click", () => {
+    if (mentor.idx < mentor.steps.length - 1) {
+      mentor.idx += 1;
+      renderMentorStep();
+    }
+  });
+  $("#mentorPrev").addEventListener("click", () => {
+    if (mentor.idx > 0) {
+      mentor.idx -= 1;
+      renderMentorStep();
+    }
+  });
+  $("#mentorDone").addEventListener("click", closeMentor);
+  $("#mentorClose").addEventListener("click", closeMentor);
+  $("#mentorMask").addEventListener("click", (e) => {
+    if (e.target === $("#mentorMask")) closeMentor();
+  });
+
+  /* ================= 彩纸 ================= */
+  function burstConfetti(n) {
+    const layer = $("#fxLayer");
+    for (let i = 0; i < n; i++) {
+      const p = document.createElement("i");
+      p.className = "confetti";
+      p.style.left = 20 + Math.random() * 60 + "vw";
+      p.style.top = "-20px";
+      p.style.background = STICK_COLORS[i % STICK_COLORS.length];
+      p.style.animationDelay = Math.random() * 0.25 + "s";
+      p.style.transform = "rotate(" + Math.random() * 180 + "deg)";
+      layer.appendChild(p);
+      setTimeout(() => p.remove(), 1900);
+    }
+  }
+
+  /* ================= 商店 ================= */
+  function renderShop() {
+    $("#shopCoin").textContent = save.coins;
+    const grid = $("#shopGrid");
+    grid.innerHTML = "";
+    SKINS.forEach((s) => {
+      const owned = save.skins.includes(s.id);
+      const equipped = save.equipped === s.id;
+      const card = document.createElement("div");
+      card.className = "skin-card" + (owned ? " owned" : "") + (equipped ? " equipped" : "");
+      card.innerHTML =
+        '<div class="skin-emoji">' + s.emoji + "</div>" +
+        '<div class="skin-name">' + s.name + "</div>" +
+        '<div class="skin-desc">' + s.desc + "</div>" +
+        (owned
+          ? '<div class="skin-price">' + (equipped ? "✅ 正在穿戴" : "已拥有") + "</div>"
+          : '<div class="skin-price">🪙 ' + s.price + "</div>");
+      const btn = document.createElement("button");
+      btn.className = "btn " + (owned ? (equipped ? "ghost" : "green") : "blue");
+      btn.style.cssText = "width:100%;margin-top:8px;padding:8px 0;font-size:13px";
+      if (owned) {
+        btn.textContent = equipped ? "已穿戴" : "穿上它";
+        btn.disabled = equipped;
+        btn.addEventListener("click", () => {
+          save.equipped = s.id;
+          persist();
+          renderShop();
+        });
+      } else {
+        btn.textContent = save.coins >= s.price ? "兑换" : "金币还不够";
+        btn.disabled = save.coins < s.price;
+        btn.addEventListener("click", () => {
+          if (save.coins < s.price) return;
+          save.coins -= s.price;
+          save.skins.push(s.id);
+          save.equipped = s.id;
+          persist();
+          sfx.coin();
+          burstConfetti(16);
+          renderShop();
+        });
+      }
+      card.appendChild(btn);
+      grid.appendChild(card);
+    });
+    show("screen-shop");
+  }
+
+  /* ================= 冒险日记 ================= */
+  function renderDiary() {
+    const entries = save.diary.slice(0, 10).reverse();
+    const avg = save.diary.length
+      ? Math.round(save.diary.reduce((s, d) => s + d.accuracy, 0) / save.diary.length)
+      : 0;
+    const cleared = Object.values(save.progress).filter((p) => p.cleared).length;
+    $("#diaryStats").innerHTML =
+      '<div class="stat"><b>' + cleared + "</b><span>点亮关卡</span></div>" +
+      '<div class="stat"><b>' + totalStars() + "</b><span>累计星星</span></div>" +
+      '<div class="stat"><b>' + avg + "%</b><span>平均正确率</span></div>" +
+      '<div class="stat"><b>' + save.diary.length + "</b><span>闯关次数</span></div>";
+
+    // 趋势折线（SVG）
+    const svg = $("#trendChart");
+    const W = 620, H = 170, pad = 30;
+    let inner = "";
+    // 网格 + 0/50/100 辅助线
+    [0, 0.5, 1].forEach((r) => {
+      const y = pad + (H - pad * 2) * (1 - r);
+      inner += '<line x1="' + pad + '" y1="' + y + '" x2="' + (W - pad) + '" y2="' + y +
+        '" stroke="#ffe8cc" stroke-width="2" stroke-dasharray="6 6" />';
+      inner += '<text x="4" y="' + (y + 4) + '" font-size="11" fill="#b08968">' + r * 100 + "%</text>";
+    });
+    if (entries.length) {
+      const stepX = (W - pad * 2) / Math.max(1, entries.length - 1);
+      const pts = entries.map((d, i) => {
+        const x = pad + stepX * i;
+        const y = pad + (H - pad * 2) * (1 - d.accuracy / 100);
+        return { x, y, d };
+      });
+      inner += '<polyline fill="none" stroke="#4dabf7" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" points="' +
+        pts.map((p) => p.x + "," + p.y).join(" ") + '" />';
+      pts.forEach((p, i) => {
+        inner += '<circle cx="' + p.x + '" cy="' + p.y + '" r="6" fill="#fff" stroke="#1c7ed6" stroke-width="3" />';
+        inner += '<text x="' + p.x + '" y="' + (p.y - 12) + '" font-size="12" font-weight="800" fill="#1c7ed6" text-anchor="middle">' + p.d.accuracy + "%</text>";
+        if (i === 0 || i === pts.length - 1 || pts.length <= 6) {
+          inner += '<text x="' + p.x + '" y="' + (H - 8) + '" font-size="10" fill="#b08968" text-anchor="middle">' +
+            ["一", "二", "三"][p.d.grade - 1] + "</text>";
+        }
+      });
+    } else {
+      inner += '<text x="' + W / 2 + '" y="' + H / 2 + '" font-size="14" fill="#b08968" text-anchor="middle">还没有记录，先去闯一关吧～</text>';
+    }
+    svg.innerHTML = inner;
+
+    // 薄弱知识点（跨年级汇总：点「去复习」会自动切到对应年级）
+    const weak = [];
+    Object.keys(save.stats).forEach((id) => {
+      if (!isReview(id)) return;
+      const found = Object.entries(LEVELS).find(([, arr]) => arr.some((l) => l.id === id));
+      if (!found) return;
+      const lv = found[1].find((l) => l.id === id);
+      const rate = Math.round((save.stats[id].firstCorrect / Math.max(1, save.stats[id].questions)) * 100);
+      weak.push({ id, name: lv.name, rate, grade: Number(found[0]) });
+    });
+    const list = $("#weakList");
+    list.innerHTML = "";
+    if (!weak.length) {
+      list.innerHTML = '<div class="empty-tip">暂时没有薄弱关卡，继续保持！✨</div>';
+    } else {
+      weak.forEach((w) => {
+        const row = document.createElement("div");
+        row.className = "weak-item";
+        row.innerHTML = '<span>📌</span><span class="wname">' + ["一", "二", "三"][w.grade - 1] + "年级 · " + w.name + '</span><span class="wacc">' + w.rate + "%</span>";
+        const go = document.createElement("button");
+        go.className = "btn ghost sm";
+        go.textContent = "去复习";
+        go.addEventListener("click", () => {
+          save.grade = w.grade;
+          persist();
+          const idx = LEVELS[w.grade].findIndex((l) => l.id === w.id);
+          if (idx >= 0) startBattle(idx);
+        });
+        row.appendChild(go);
+        list.appendChild(row);
+      });
+    }
+    show("screen-diary");
+  }
+
+  /* ================= 入口绑定 ================= */
+  $("#startBtn").addEventListener("click", () => {
+    sfx.coin();
+    renderMap();
+  });
+  $("#startShopBtn").addEventListener("click", renderShop);
+  $("#startDiaryBtn").addEventListener("click", renderDiary);
+  $("#mapShopBtn").addEventListener("click", renderShop);
+  $("#mapDiaryBtn").addEventListener("click", renderDiary);
+  $("#mapHomeBtn").addEventListener("click", () => { renderStart(); show("screen-start"); });
+  $("#shopBackBtn").addEventListener("click", renderMap);
+  $("#diaryBackBtn").addEventListener("click", renderMap);
+
+  /* ================= 启动 ================= */
+  renderStart();
+  refreshTopbar();
+
+  // 供自动化测试 / 二次开发使用（不影响手工玩）
+  window.__MATH_GAME__ = {
+    save: () => save,
+    levels: LEVELS,
+    buildQuestion,
+    stickPlan,
+    mentorSteps,
+    startBattle,
+    state: battle,
+  };
+})();
+</script>
+</body>
+</html>

@@ -16,6 +16,8 @@ mod gitee_tokens;
 pub mod gateway;
 /// L6 P0 内核：任务级预算 + 反思升级 + 唯一权威循环（当前只入库，未接线）
 mod kernel;
+/// 内置游戏产物目录：安装后自动在用户数据区创建，绝不写代码目录
+mod kid_games;
 mod memory;
 mod model_stats;
 mod orchestrator;
@@ -576,6 +578,9 @@ pub fn run() {
             commands::tunnel::remote_tunnel_stop,
             commands::tunnel::remote_tunnel_status,
             commands::tunnel::remote_tunnel_info,
+            // 内置游戏：运行时产物目录（%APPDATA%\WebToExeLhm\games）自动创建
+            kid_games::kid_games_dir,
+            kid_games::kid_game_path,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,
@@ -832,6 +837,12 @@ pub fn run() {
 
             // 技能系统：首次启动在 %APPDATA%/WebToExeLhm/skills/ 写入内置 cpp_console/cpp_gui
             skills::ensure_default_skills();
+
+            // 内置游戏产物：安装后自动建 %APPDATA%/WebToExeLhm/games/，不写代码目录
+            match kid_games::ensure_builtin_games() {
+                Ok(dir) => println!("[WebToExeLhm] 内置游戏产物目录：{}", dir.display()),
+                Err(e) => eprintln!("[WebToExeLhm] 内置游戏释放失败：{e}"),
+            }
 
             // 内置插件：首次启动把 provider-web-rpa（网页 RPA 白嫖通道）种子到插件目录，
             // 插件中心可见、可启停；执行由宿主 RPA 分支驱动（runtime=builtin）。

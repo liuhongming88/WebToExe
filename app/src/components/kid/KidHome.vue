@@ -9,6 +9,7 @@ import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
 import LineIcon from "../common/LineIcon.vue";
+import KidMathSticks from "./KidMathSticks.vue";
 import {
   contrastText,
   KID_PALETTE,
@@ -221,6 +222,34 @@ function toggleVoice() {
 const pendingImage = ref<{ path: string; name: string; url: string } | null>(null);
 /** 拆解模式标记：点 🧩 物品拆解 按钮后为 true，选图时用解剖 prompt */
 const disasmMode = ref(false);
+/** 错题讲解 · 小棒动态图解（儿童面板技能按钮，位于「物品拆解」左边） */
+const sticksOpen = ref(false);
+/** 内置游戏（数学王国大冒险）：产物在用户数据区自动生成，代码目录不放游戏文件 */
+const builtinBusy = ref(false);
+
+async function openBuiltinGame() {
+  if (builtinBusy.value) return;
+  builtinBusy.value = true;
+  try {
+    const path = await api.kidGamePath();
+    await api.openLocalPath(path);
+  } catch (e) {
+    toast.push("游戏还没准备好，请稍后再试～", 3000);
+    console.warn("openBuiltinGame failed", errMsg(e));
+  } finally {
+    builtinBusy.value = false;
+  }
+}
+
+async function revealGamesDir() {
+  try {
+    const dir = await api.kidGamesDir();
+    await api.revealLocalPath(dir);
+  } catch (e) {
+    toast.push("暂时打不开游戏目录，请稍后再试～", 3000);
+    console.warn("revealGamesDir failed", errMsg(e));
+  }
+}
 /** 选图后预设的提问文案（孩子点相机后，AI 会这样问照片里的内容） */
 const PHOTO_PROMPT = "问问 AI，这里面装了什么呀？";
 /** 拆解模式专用 prompt：触发 svg_anatomy 技能生成解剖图解 */
@@ -850,6 +879,15 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         >
           <LineIcon v-if="!shotBusy" name="camera" :size="18" />{{ shotBusy ? "⏳ 打开相册" : pendingImage ? "已选照片" : "选张照片" }}
         </button>
+        <!-- 🧮 错题讲解：小棒动态图解（进位加法 / 退位减法），放在「物品拆解」左边 -->
+        <button
+          class="big-btn jelly math"
+          :class="{ active: sticksOpen }"
+          title="答错了别急：看彩色小棒动起来，学会进位和退位"
+          @click="playMagicSfx(); sticksOpen = true"
+        >
+          🧮 错题讲解
+        </button>
         <!-- 🧩 物品拆解：选图 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
         <button
           class="big-btn jelly disasm"
@@ -988,9 +1026,34 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       </div>
     </div>
 
-    <div v-if="artifacts.length" ref="hallRef" class="hall">
+    <div ref="hallRef" class="hall">
       <p class="sec-title">🎮 游戏大厅</p>
       <div class="games">
+        <!-- 🏰 内置游戏：文件在安装后由平台自动释放到用户数据区，不放代码目录 -->
+        <div class="game-card builtin">
+          <span class="g-icon">🏰</span>
+          <span class="g-name">数学王国大冒险</span>
+          <span class="g-sub">口算闯关 · 平台内置</span>
+          <div class="g-actions">
+            <button
+              class="g-btn play"
+              title="开始玩"
+              aria-label="开始玩数学王国大冒险"
+              :disabled="builtinBusy"
+              @click.stop="openBuiltinGame"
+            >
+              <LineIcon v-if="!builtinBusy" name="play" :size="18" /><template v-else>⏳</template>
+            </button>
+            <button
+              class="g-btn open"
+              title="打开游戏文件所在的产物目录"
+              aria-label="打开内置游戏产物目录"
+              @click.stop="revealGamesDir"
+            >
+              <LineIcon name="folder" :size="18" />
+            </button>
+          </div>
+        </div>
         <div v-for="a in artifacts" :key="a.path" class="game-card" :class="{ fresh: a.path === newGamePath }">
           <span v-if="a.path === newGamePath" class="g-new" aria-label="刚做好的">NEW</span>
           <span class="g-icon">🎮</span>
@@ -1028,6 +1091,8 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         </div>
       </div>
     </div>
+    <!-- 🧮 错题讲解 · 小棒动态图解（进位 / 退位） -->
+    <KidMathSticks :visible="sticksOpen" @close="sticksOpen = false" />
   </div>
 </template>
 
@@ -1355,6 +1420,12 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 .game-card:hover { transform: translateY(-3px); border-color: var(--kid-primary); }
 .game-card.fresh { border-color: var(--kid-primary); box-shadow: 0 6px 20px var(--kid-primary-light); }
+/* 内置游戏卡：虚线边 + 暖色底，和「孩子自己做出来的游戏」区分 */
+.game-card.builtin {
+  border-style: dashed;
+  background: linear-gradient(180deg, #fff9db, #ffffff);
+}
+.g-sub { font-size: 12px; font-weight: 700; color: #a07850; }
 /* 刚做好的角标 */
 .g-new {
   position: absolute; top: -12px; left: 50%; transform: translateX(-50%) rotate(-6deg);
@@ -1448,7 +1519,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .swatch-dot.rainbow {
   background: conic-gradient(#ff6b6b, #ffd43b, #69db7c, #4dabf7, #b197fc, #ff6b6b);
 }
-.swatch-name { font-size: 11px; font-weight: 700; color: #5a4a6a; }
+.swatch-name { font-size: 12px; font-weight: 700; color: #5a4a6a; }
 .swatch.custom { width: 56px; }
 .swatch.custom input[type="color"] {
   position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
