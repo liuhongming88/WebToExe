@@ -1249,6 +1249,7 @@ async fn free_pool_stream_once(
     use futures_util::StreamExt;
     let mut out = String::new();
     let mut buf = String::new();
+    let mut reason_sink = String::new();
     let mut stream = resp.bytes_stream();
     loop {
         let next = tokio::time::timeout(Duration::from_millis(CHUNK_STALL_MS), stream.next()).await;
@@ -1258,7 +1259,7 @@ async fn free_pool_stream_once(
                 while let Some(pos) = buf.find('\n') {
                     let line = buf[..pos].trim_end_matches('\r').to_string();
                     buf.drain(..=pos);
-                    let _ = consume_sse_line(&line, &mut out, on_delta);
+                    let _ = consume_sse_line(&line, &mut out, on_delta, &mut reason_sink);
                 }
             }
             Ok(Some(Err(e))) => {
@@ -1276,7 +1277,12 @@ async fn free_pool_stream_once(
         }
     }
     if !buf.trim().is_empty() {
-        let _ = consume_sse_line(&buf, &mut out, on_delta);
+        let _ = consume_sse_line(&buf, &mut out, on_delta, &mut reason_sink);
+    }
+    // 免费池也有只回 reasoning 的模型（如 sensenova 中转），同样兜底
+    if out.trim().is_empty() && !reason_sink.trim().is_empty() {
+        diag("[brain] 免费池上游只回 reasoning 未回正文，已用思考链兜底为正文");
+        out.push_str(reason_sink.trim());
     }
     Ok(out)
 }
@@ -1962,6 +1968,8 @@ async fn chat_stream_once(
         use futures_util::StreamExt;
         let mut out = String::new();
         let mut buf = String::new();
+        // 只有 reasoning 没有 content 的上游（商汤 sensenova-6.8 等）留底用于兜底
+        let mut reason_all = String::new();
         let mut interrupted: Option<String> = None;
         // 上游 usage：SSE 末端块（`data: {"usage":{...},"choices":[]}`）才有，取最后一次
         let mut usage: Option<crate::kernel::budget::Usage> = None;
@@ -2003,7 +2011,9 @@ async fn chat_stream_once(
                                 a_out = a_out.max(o);
                             }
                         } else {
-                            if let Some(u) = consume_sse_line(&line, &mut out, on_delta) {
+                            if let Some(u) =
+                                consume_sse_line(&line, &mut out, on_delta, &mut reason_all)
+                            {
                                 usage = Some(u);
                             }
                         }
@@ -2047,10 +2057,21 @@ async fn chat_stream_once(
                     a_out = a_out.max(o);
                 }
             } else {
-                if let Some(u) = consume_sse_line(&tail, &mut out, on_delta) {
+                if let Some(u) = consume_sse_line(&tail, &mut out, on_delta, &mut reason_all) {
                     usage = Some(u);
                 }
             }
+        }
+        // 只回 reasoning、不回 content 的推理模型（商汤 sensenova-6.8 等）：
+        // 正文为空会把整条通道判死（BRAIN_BAD_RESPONSE），用思考链兜底成正文，
+        // 保证降级链多一条能用的活路。思考链此前已带 REASON_MARK 外发，这里不重复外发。
+        if out.trim().is_empty() && !reason_all.trim().is_empty() {
+            let text = reason_all.trim().to_string();
+            diag(&format!(
+                "[brain] 上游只回 reasoning 未回正文（{} B），已兜底为正文",
+                text.len()
+            ));
+            out.push_str(&text);
         }
         // Claude 原生通道：把 message_start / message_delta 两处用量归一。
         // 拿不到就保持 None（账本如实记 0），绝不按字符数估算充数。
@@ -2178,6 +2199,7 @@ fn consume_sse_line(
     line: &str,
     out: &mut String,
     on_delta: &mut (dyn FnMut(&str) + Send),
+    reason_out: &mut String,
 ) -> Option<crate::kernel::budget::Usage> {
     let Some(data) = line.strip_prefix("data:") else { return None };
     let data = data.trim();
@@ -2196,6 +2218,9 @@ fn consume_sse_line(
         .unwrap_or("");
     if !reason.is_empty() {
         on_delta(&format!("{REASON_MARK}{reason}"));
+        // 同时留底：有些推理模型（商汤 sensenova-6.8、部分中转）只回 reasoning、
+        // 永不回 content，正文就会空 → 被误判成"返回内容为空"。留底用于尾部兜底。
+        reason_out.push_str(reason);
     }
     let delta = v["choices"][0]["delta"]["content"]
         .as_str()
@@ -7596,6 +7621,7 @@ mod tests {
     #[test]
     fn sse_line_extracts_usage_from_final_chunk() {
         let mut out = String::new();
+        let mut reason = String::new();
         let mut deltas: Vec<String> = Vec::new();
         let mut push = |d: &str| deltas.push(d.to_string());
         // 1) 普通增量块：不该带 usage
@@ -7603,6 +7629,7 @@ mod tests {
             r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
             &mut out,
             &mut push,
+            &mut reason,
         );
         assert!(u1.is_none());
         // 2) usage 块：choices 为空、只有 usage，必须解析出来（且不重复写正文）
@@ -7610,6 +7637,7 @@ mod tests {
             r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":80,"total_tokens":200}}"#,
             &mut out,
             &mut push,
+            &mut reason,
         );
         let u2 = u2.expect("usage 块应解析出用量");
         assert_eq!(u2.prompt_tokens, 120);
@@ -7617,8 +7645,8 @@ mod tests {
         assert_eq!(u2.total(), 200);
         assert_eq!(out, "hi");
         // 3) [DONE] 与坏行：静默返回 None，不 panic
-        assert!(consume_sse_line("data: [DONE]", &mut out, &mut push).is_none());
-        assert!(consume_sse_line("data: {bad json", &mut out, &mut push).is_none());
+        assert!(consume_sse_line("data: [DONE]", &mut out, &mut push, &mut reason).is_none());
+        assert!(consume_sse_line("data: {bad json", &mut out, &mut push, &mut reason).is_none());
         drop(push); // 释放对 deltas 的可变借用，后面才能断言
         assert_eq!(deltas, vec!["hi".to_string()]);
     }
@@ -7627,27 +7655,33 @@ mod tests {
     #[test]
     fn sse_line_forwards_reasoning_with_mark() {
         let mut out = String::new();
+        let mut reason = String::new();
         let mut deltas: Vec<String> = Vec::new();
         let mut push = |d: &str| deltas.push(d.to_string());
         consume_sse_line(
             r#"data: {"choices":[{"delta":{"reasoning_content":"先想一下"}}]}"#,
             &mut out,
             &mut push,
+            &mut reason,
         );
         // 同时带 content + reasoning 的块：正文进 out，思考带前缀单独出
         consume_sse_line(
             r#"data: {"choices":[{"delta":{"reasoning_content":"再验算","content":"答案"}}]}"#,
             &mut out,
             &mut push,
+            &mut reason,
         );
         // 兼容网关的 reasoning 简写字段
         consume_sse_line(
             r#"data: {"choices":[{"delta":{"reasoning":"收尾"}}]}"#,
             &mut out,
             &mut push,
+            &mut reason,
         );
         drop(push);
         assert_eq!(out, "答案", "reasoning 不得混进正文");
+        // 兜底留底：三块思考链都要在 reason 里（正文为空时才能兜住）
+        assert_eq!(reason, "先想一下再验算收尾");
         assert_eq!(
             deltas,
             vec![
