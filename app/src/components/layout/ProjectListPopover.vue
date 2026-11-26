@@ -35,6 +35,8 @@ const switching = ref("");
 const cardLeft = ref(0);
 const cardBottom = ref(0);
 const cardW = ref(300);
+/** 面板最高能长到哪：从按钮上沿到「我的产物」标题行下沿之间的高度 */
+const cardMaxH = ref(0);
 
 const rows = computed<Row[]>(() => {
   const cur = project.root || "";
@@ -73,10 +75,17 @@ function place() {
   const el = props.anchorEl;
   if (!el) return;
   const r = el.getBoundingClientRect();
-  const W = Math.max(220, Math.min(340, Math.round(r.width)));
+  // 宽度与左沿严格跟随按钮（不再钳到 220~340，避免面板比按钮宽、右偏）
+  const W = Math.max(120, Math.round(r.width));
   cardW.value = W;
-  cardLeft.value = Math.max(8, Math.min(window.innerWidth - W - 8, r.left));
+  cardLeft.value = Math.round(r.left);
   cardBottom.value = Math.max(8, window.innerHeight - r.top + 10);
+  // 向上展开的上边界：左栏顶部「我的产物」标题行的下沿；找不到就退回视口 12% 处
+  const artHead = document.querySelector<HTMLElement>(".art-head");
+  const top = artHead
+    ? artHead.getBoundingClientRect().bottom + 10
+    : Math.round(window.innerHeight * 0.12);
+  cardMaxH.value = Math.max(120, Math.round(r.top - 10 - top));
 }
 
 async function load() {
@@ -162,7 +171,12 @@ onBeforeUnmount(() => {
     <div v-if="visible" class="pl-mask" @click.self="close">
       <div
         class="pl-card"
-        :style="{ left: cardLeft + 'px', bottom: cardBottom + 'px', width: cardW + 'px' }"
+        :style="{
+          left: cardLeft + 'px',
+          bottom: cardBottom + 'px',
+          width: cardW + 'px',
+          maxHeight: cardMaxH ? cardMaxH + 'px' : undefined,
+        }"
         @click.stop
       >
         <div class="pl-head">

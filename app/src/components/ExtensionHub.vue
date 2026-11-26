@@ -2651,6 +2651,8 @@ watch(
   flex-direction: column;
 }
 .ext-body-stack .ext-section-embed {
+  /* 纵向堆叠时按内容撑高、不许被压缩：否则展开变高后会被压扁，溢出内容盖住下面两块 */
+  flex: 0 0 auto;
   height: auto;
   overflow: visible;
 }
@@ -2713,7 +2715,9 @@ watch(
   flex: 1;
 }
 .ext-fold-caret {
-  font-size: 12px;
+  /* 折叠箭头由 12px 放大一倍到 24px；line-height 归一，避免把标题行撑高 */
+  font-size: 24px;
+  line-height: 1;
   color: var(--t2);
 }
 .ext-fold-body {

@@ -529,6 +529,8 @@ onBeforeUnmount(() => {
 }
 .mm-remote-actions { display: flex; gap: 8px; }
 .mm-btn.tunnel {
+  /* 占满整行，文字不再挤出按钮（原来按内容自适应宽度，标题一长就溢出） */
+  display: block; width: 100%; white-space: nowrap;
   background: linear-gradient(90deg, #0ea5e9, var(--accent));
   color: #fff;
 }

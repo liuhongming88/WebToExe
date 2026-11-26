@@ -35,7 +35,9 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
     expect(barLeft).not.toContain('class="icon mic"');
     const barRight = src.slice(rightStart);
     expect(barRight).toContain('class="icon clear"');
-    expect(barRight).toContain('class="icon settings"');
+    // 齿轮全局设置已从对话框移除（左下角导航已有），原位换成常驻截图相机
+    expect(barRight).not.toContain('class="icon settings"');
+    expect(barRight).toContain('class="icon shot"');
     expect(barRight).toContain('class="icon mic"');
     // 坞里不再重复一份 💡（去重原则：气泡与对话框不重复同一入口）
     expect(read(DOCK)).not.toContain('class="dk-btn prompt"');

@@ -1167,7 +1167,7 @@ onUnmounted(() => {
                 <button class="mini-item" @click.stop="onAdd('image')">🖼️ 选择图片</button>
               </div>
             </div>
-            <!-- 低频工具收进「⋯」：权限 / 计费 / 辩论 / 提示词 / 截图，左侧只留 ＋ 与 ⋯ -->
+            <!-- 低频工具收进「⋯」：权限 / 计费 / 辩论 / 提示词，左侧只留 ＋ 与 ⋯（截图常驻在右侧） -->
             <div class="mini-wrap">
               <button
                 class="icon tools"
@@ -1180,9 +1180,6 @@ onUnmounted(() => {
               </button>
               <div v-if="toolsMenuOpen" class="mini-pop tools-pop" @click.stop>
                 <div class="mini-head">工具</div>
-                <button class="mini-item" @click.stop="shotToDraft(); toolsMenuOpen = false">
-                  📷 截图到输入框
-                </button>
                 <button class="mini-item" @click.stop="emit('open-hub', 'prompts'); toolsMenuOpen = false">
                   💡 提示词库
                 </button>
@@ -1235,12 +1232,12 @@ onUnmounted(() => {
               🧹
             </button>
             <button
-              class="icon settings"
-              title="全局设置（模型 / 权限 / 构建）"
-              aria-label="全局设置"
-              @click.stop="router.push('/settings')"
+              class="icon shot"
+              title="截图：抓一张当前屏幕，路径自动填进输入框"
+              aria-label="截图到输入框"
+              @click.stop="shotToDraft"
             >
-              ⚙
+              📷
             </button>
             <button
               class="icon mic"
@@ -1729,7 +1726,7 @@ onUnmounted(() => {
 /* 免费薅羊毛时「⋯」泛绿，切到 API 后恢复常态：不增加图标也能一眼看出计费线路 */
 .icon.tools.free { color: #7fe3aa; border-color: rgba(52, 199, 123, 0.35); }
 .icon.clear { font-size: 14px; color: #9fb3d1; }
-.icon.settings { font-size: 15px; color: #9fb3d1; }
+.icon.shot { font-size: 15px; color: #9fb3d1; }
 .mini-head { padding: 4px 8px 6px; font-size: 11px; color: #6e7d91; }
 .mini-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
