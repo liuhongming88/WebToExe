@@ -24,10 +24,11 @@ describe("📐 真机审查第 2 轮 · 儿童模式入口", () => {
 });
 
 describe("📐 真机审查第 2 轮 · 对话框贴底", () => {
-  it("开发者模式下底部坞归零隐藏（不占高度），层级规则仍保留", () => {
+  it("开发者模式下底部坞恢复显示（2026-11-26 刘总要求恢复 🌐/💬 等按钮，不再归零隐藏），层级规则仍保留", () => {
     const src = read(LAYOUT);
-    expect(src).toContain('class="dev-dock-merge is-empty"');
-    expect(src).toMatch(/\.dev-dock-merge\.is-empty \{\s*display:\s*none;/);
+    expect(src).toContain('class="dev-dock-merge"');
+    expect(src).not.toContain('dev-dock-merge is-empty');
+    expect(src).not.toMatch(/\.dev-dock-merge\.is-empty \{\s*display:\s*none;/);
     expect(src).toMatch(/\.dev-dock-merge \{[\s\S]*?z-index: 3002/);
   });
 });

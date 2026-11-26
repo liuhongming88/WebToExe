@@ -5,6 +5,7 @@
 // 注意：任何下拉/弹窗展开时都要临时隐藏原生网页，否则会被 HWND 盖住。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useRouter } from "vue-router";
 import MarkdownIt from "markdown-it";
 import { api, errMsg, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
@@ -19,6 +20,7 @@ import { useMacrosStore, type MacroShortcut } from "../../stores/macros";
 import { useOrchestratorStore } from "../../stores/orchestrator";
 import { useSkillsStore } from "../../stores/skills";
 import { useDevmodeStore } from "../../stores/devmode";
+import { useSecurityStore } from "../../stores/security";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 import { useLayoutStore } from "../../stores/layout";
@@ -43,6 +45,8 @@ const skills = useSkillsStore();
 const taskStore = useTaskStore();
 const pluginStore = usePluginStore();
 const dev = useDevmodeStore();
+const security = useSecurityStore();
+const router = useRouter();
 
 /** 🌐 网页站点管理面板（常驻按钮直接打开，不再只能从「⋯」里翻） */
 const siteOpen = ref(false);
@@ -177,6 +181,53 @@ const usageOpen = ref(false);
 function openUsage() {
   moreOpen.value = false;
   usageOpen.value = true;
+}
+
+// —— 🐑 免费池 ⇄ 💰 API 单切换（从开发者终端 ⋯ 菜单移到坞里，逻辑与 DevTerminal 同源）——
+async function toggleRoute() {
+  if (dev.busy) {
+    toast.push("任务执行中，跑完再切", 2200);
+    return;
+  }
+  const toApi = dev.onFreePool;
+  if (toApi) {
+    const go = await security.request({
+      title: "切换到 API 通道？",
+      subtitle: "当前为免费网关薅羊毛模式。切换后将走你自己的 API Key 计费。",
+      items: ["确认后若还没配置 API，会自动跳到 设置 → 模型与API 填 Key。"],
+      level: "warn",
+      confirmText: "确认：切换 API",
+      cancelText: "取消",
+      requireCheck: false,
+    });
+    if (!go) {
+      toast.push("已取消，保持免费网关薅羊毛模式 🐑", 2200);
+      return;
+    }
+    const r = await dev.activatePrivateProvider();
+    if (r.ok) {
+      toast.push(`已开启 API 通道「${r.name}」：请求走你的 API 💰`, 3000);
+    } else {
+      toast.push(r.error || "API 通道未配置：已跳到 设置 → 模型与API，填好 Key 后再点 💰 启用", 4600);
+      void router.push("/settings?tab=models");
+    }
+  } else {
+    const go = await security.request({
+      title: "切回免费网关薅羊毛？",
+      subtitle: "当前为 API 通道。切回后请求走内置免费池，不再消耗你的 Key。",
+      items: [],
+      level: "warn",
+      confirmText: "确认：切回免费",
+      cancelText: "取消",
+      requireCheck: false,
+    });
+    if (!go) {
+      toast.push("已取消，保持 API 通道 💰", 2200);
+      return;
+    }
+    const ok = await dev.setRoute(true);
+    toast.push(ok ? "已切回本地网关薅羊毛模式（免 Key）🐑" : "切换失败，请查看终端日志", 2600);
+  }
 }
 
 // —— 自动编译（托管）——
@@ -618,9 +669,38 @@ onUnmounted(() => {
       <LineIcon name="gift" />
     </button>
     <span class="dk-sep"></span>
-    <!-- 🐑 免费池 ⇄ 💰 我的 API 已搬进开发者终端输入框（那颗属于「这次烧谁的钱」，
-         跟发送按钮同一层决策）；坞里不再重复，避免中栏一变窄就被收进⋯。 -->
-    <!-- 模式切换（👦 儿童）已搬到标题栏手机图标左边，坞里不再重复一枚。 -->
+    <!-- 💡 提示词 / ⚔️ 圆桌 / 🐑 薅羊毛：从开发者终端 ⋯ 菜单上移到坞里常驻，
+         属于「这次用哪个模型 / 烧谁的钱 / 要不要辩论」，都在这排直接点。 -->
+    <button
+      v-if="mode.isBuild"
+      class="dk-btn prompt"
+      title="提示词库：打开扩展中心【提示词】"
+      aria-label="提示词库"
+      @click.stop="layout.requestOpenHubTab('prompts')"
+    >
+      <LineIcon name="lightbulb" />
+    </button>
+    <button
+      v-if="mode.isBuild"
+      class="dk-btn debate"
+      :class="{ on: agent.debateUiOn }"
+      :title="agent.debateUiOn ? '圆桌辩论：已开启（点击关闭）' : '圆桌辩论：已关闭（点击开启）'"
+      aria-label="圆桌辩论"
+      @click.stop="agent.toggleDebate()"
+    >
+      <LineIcon name="swords" />
+    </button>
+    <button
+      v-if="mode.isBuild"
+      class="dk-btn route"
+      :class="{ on: !dev.onFreePool }"
+      :title="dev.onFreePool ? '计费线路：🐑 免费薅羊毛（点击切 API）' : '计费线路：💰 API 通道（点击切免费）'"
+      aria-label="计费线路切换"
+      @click.stop="toggleRoute()"
+    >
+      <LineIcon name="coins" />
+    </button>
+    <span class="dk-sep"></span>
     <!-- 🌐 网页 AI 站点：常驻、不参与收缩。添加 / 删除 / 恢复站点都在这里，
          用户不想用豆包时可以随时换成别的网页 AI，不用去「⋯」里翻。 -->
     <div class="dk-wrap">
@@ -697,8 +777,6 @@ onUnmounted(() => {
         <button class="dk-pop-item" @click="pickAndUpload"><LineIcon name="image" :size="16" />图生代码</button>
         <button class="dk-pop-item" @click="openCraft"><LineIcon name="crop" :size="16" />像素裁图</button>
         <button v-if="desktop" class="dk-pop-item" @click="reload"><LineIcon name="refresh" :size="16" />刷新网页</button>
-        <div class="dk-pop-sep"></div>
-        <button class="dk-pop-item" @click="openGuide"><LineIcon name="graduation" :size="16" />软件功能引导</button>
       </div>
     </div>
 

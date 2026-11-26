@@ -30,8 +30,9 @@ describe("🛠 工具岛 · 已退场（V8.5 极简工具条）", () => {
     const src = read(DEV);
     expect(src).not.toContain('v-if="menuOpen"');
     expect(src).not.toContain("permOpen");
-    // 已收口：只留 open-hub 一个出口
-    expect(src).toContain('defineEmits<{ "open-hub"');
+    // open-hub 出口已随 💡 提示词一起上移到底部坞，DevTerminal 不再对外开扩展中心
+    expect(src).not.toContain("open-hub");
+    expect(src).not.toContain("defineEmits");
     expect(src).not.toContain('"open-welfare"');
     expect(src).not.toContain('"open-prompts"');
   });

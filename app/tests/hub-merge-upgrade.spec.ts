@@ -106,13 +106,14 @@ describe("技能搜索源设置 + 终端线路双图标", () => {
     expect(skills).toContain("search_sources.json");
   });
 
-  it("终端 🐑/💰 为单切换按钮：点一下弹确认框，确认切 API 未配置则跳设置页", () => {
+  it("🐑/💰 单切换按钮已上移到底部控制坞：点一下弹确认框，确认切 API 未配置则跳设置页", () => {
+    const dock = read("../src/components/workbench/FloatingDock.vue");
+    expect(dock).toContain("toggleRoute");
+    expect(dock).toContain("activatePrivateProvider");
+    expect(dock).toContain("已开启 API 通道");
+    expect(dock).toMatch(/router\.push\("\/settings\?tab=models"\)/);
     const dev = read("../src/components/dev/DevTerminal.vue");
-    expect(dev).toContain("toggleRoute");
-    expect(dev).toContain("enableApiRoute");
-    expect(dev).toContain("activatePrivateProvider");
-    expect(dev).toContain("已开启 API 通道");
-    expect(dev).toMatch(/enableApiRoute[\s\S]{0,900}?router\.push\("\/settings\?tab=models"\)/);
+    expect(dev).not.toContain("toggleRoute");
   });
 });
 

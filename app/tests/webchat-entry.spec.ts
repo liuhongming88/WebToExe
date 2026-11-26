@@ -15,16 +15,11 @@ const ENTRY = "../src/components/webchat/WebChatEntry.vue";
 const SITE = "../src/components/webchat/SiteManager.vue";
 const ICON = "../src/components/common/LineIcon.vue";
 
-describe("💬 网页 AI 入口 · 标题栏常驻", () => {
-  it("标题栏有入口，排在儿童模式入口和手机图标之前，儿童模式下不显示", () => {
+describe("💬 网页 AI 入口 · 已从标题栏取消", () => {
+  it("标题栏不再挂 💬 入口（2026-11-26 刘总要求取消，回网页/切站点走底部坞 🌐 站点按钮）", () => {
     const tb = read(TITLEBAR);
-    const at = tb.indexOf('<WebChatEntry v-if="!kid.enabled" class="tb-chat"');
-    expect(at, "标题栏缺 💬 网页 AI 入口").toBeGreaterThan(-1);
-    const kidAt = tb.indexOf('class="tb-kid"');
-    const phoneAt = tb.indexOf('class="tb-phone"');
-    expect(at).toBeLessThan(kidAt);
-    expect(kidAt).toBeLessThan(phoneAt);
-    expect(tb).toContain('import WebChatEntry from "../webchat/WebChatEntry.vue"');
+    expect(tb).not.toContain("<WebChatEntry");
+    expect(tb).not.toContain('import WebChatEntry');
   });
 
   it("「进入网页对话」= 会话切聊天 + 退出开发者终端（与 ModeBubble 同一套动作）", () => {

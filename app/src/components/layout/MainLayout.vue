@@ -2000,8 +2000,6 @@ onBeforeUnmount(() => {
   /* 开机视频层 z-index:3000：工具坞同样浮到最顶层，不被视频盖住 */
   position: relative; z-index: 3002;
 }
-/* 坞里没有按钮时整条归零：不占高度，对话框贴到中栏底边 */
-.dev-dock-merge.is-empty { display: none; }
 /* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
 .dev-dock-merge :deep(.dock-root) {
   width: auto; max-width: 100%;

@@ -17,7 +17,7 @@ const HUB = "../src/components/ExtensionHub.vue";
 const LAYOUT_STORE = "../src/stores/layout.ts";
 
 describe("💡 提示词直达 · 开发者对话栏", () => {
-  it("对话框左侧只留 ＋ 与 ⋯（权限/线路/辩论/提示词/截图都在 ⋯ 菜单）", () => {
+  it("对话框左侧只留 ＋ 与 🛡（权限 + 测试不限流；🐑/⚔️/💡 已上移到底部坞）", () => {
     const src = read(DEV);
     const leftStart = src.indexOf('<div class="bar-left">');
     const rightStart = src.indexOf('<div class="bar-right">');
@@ -28,19 +28,17 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
     expect(barLeft).toContain('class="icon tools"');
     expect(barLeft).toContain("tools-pop");
     expect(barLeft).toContain("setPermLevel(p.id)");
-    expect(barLeft).toContain("toggleRoute");
-    expect(barLeft).toContain("agent.toggleDebate()");
-    expect(barLeft).toContain('emit(\'open-hub\', \'prompts\')');
+    expect(barLeft).toContain("toggleTestUnlimited");
+    expect(barLeft).not.toContain("toggleRoute");
+    expect(barLeft).not.toContain("agent.toggleDebate()");
+    expect(barLeft).not.toContain("open-hub");
     expect(barLeft).not.toContain('class="icon shot"');
     expect(barLeft).not.toContain('class="icon mic"');
     const barRight = src.slice(rightStart);
     expect(barRight).toContain('class="icon clear"');
-    // 齿轮全局设置已从对话框移除（左下角导航已有），原位换成常驻截图相机
     expect(barRight).not.toContain('class="icon settings"');
     expect(barRight).toContain('class="icon shot"');
     expect(barRight).toContain('class="icon mic"');
-    // 坞里不再重复一份 💡（去重原则：气泡与对话框不重复同一入口）
-    expect(read(DOCK)).not.toContain('class="dk-btn prompt"');
   });
 
   it("MainLayout 收到事件后开弹层并 focusTab('prompts')", () => {
@@ -58,9 +56,10 @@ describe("💡 提示词直达 · 开发者对话栏", () => {
 });
 
 describe("💡 提示词直达 · 输入工具栏", () => {
-  it("FloatingDock 不再重复 💡（提示词已回到 composer），也不直接 import 扩展中心", () => {
+  it("FloatingDock 承接 💡（提示词已从 composer 上移到底部坞），不直接 import 扩展中心", () => {
     const src = read(DOCK);
-    expect(src).not.toContain('class="dk-btn prompt"');
+    expect(src).toContain('class="dk-btn prompt"');
+    expect(src).toContain("layout.requestOpenHubTab('prompts')");
     expect(src).toContain("layout.requestOpenHubTab('installed')");
     expect(src).toContain("layout.requestOpenTokenWelfare()");
     expect(src).not.toContain("ExtensionHub");

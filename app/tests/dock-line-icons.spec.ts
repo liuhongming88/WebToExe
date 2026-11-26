@@ -62,7 +62,7 @@ describe("控制坞 · 功能入口不再用 emoji 当图标", () => {
 
   it("「更多」菜单的条目也是线性图标", () => {
     const src = read(DOCK);
-    for (const label of ["自定义指令", "分任务（选择任务）", "新建任务", "接口注入（工具接口）", "图生代码", "像素裁图", "刷新网页", "软件功能引导"]) {
+    for (const label of ["自定义指令", "分任务（选择任务）", "新建任务", "接口注入（工具接口）", "图生代码", "像素裁图", "刷新网页"]) {
       // 固定写法：<LineIcon name="…" :size="14" />紧接文字
       expect(src, `「更多」里「${label}」前面不是线性图标`).toMatch(new RegExp(`<LineIcon[^>]*/>\\s*${label.replace(/[（）、]/g, (c) => `\\${c}`)}`));
     }

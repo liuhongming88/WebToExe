@@ -15,7 +15,7 @@ const between = (src: string, a: string, b: string) => {
 };
 
 describe("🎛 对话框底栏 · 按钮顺序", () => {
-  it("左侧：＋ 添加 / ⋯ 工具与权限；右侧：🧹 清空 → 📷 截图 → 🎤 语音 → 发送（全局设置只在左下角导航）", () => {
+  it("左侧：＋ 添加 / 🛡 权限与工具；右侧：🧹 清空 → 📷 截图 → 🎤 语音 → 发送（全局设置只在左下角导航）", () => {
     const src = read(DEV_TERM);
     const left = between(src, '<div class="bar-left">', '<div class="bar-right">');
     const right = between(src, '<div class="bar-right">', 'class="send"');
@@ -23,10 +23,11 @@ describe("🎛 对话框底栏 · 按钮顺序", () => {
     expect(left).toContain('class="icon tools"');
     expect(left).toContain("tools-pop");
     expect(left).toContain("setPermLevel(p.id)");
-    expect(left).toContain("toggleRoute");
-    expect(left).toContain("agent.toggleDebate()");
-    expect(left).toContain("emit('open-hub', 'prompts')");
-    // 截图改为右侧常驻相机按钮（一点即拍），⋯ 菜单里不再重复一份
+    expect(left).toContain("toggleTestUnlimited");
+    expect(left).not.toContain("toggleRoute");
+    expect(left).not.toContain("agent.toggleDebate()");
+    expect(left).not.toContain("open-hub");
+    // 截图改为右侧常驻相机按钮（一点即拍），🛡 菜单里不再重复一份
     expect(left).not.toContain("截图到输入框");
     expect(left).not.toContain('class="icon mic"');
     // 右侧：清空 / 截图 / 语音 / 发送；齿轮全局设置已移除（左下角导航已有同一入口）

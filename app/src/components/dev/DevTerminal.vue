@@ -29,75 +29,7 @@ import { useFilePreviewStore } from "../../stores/filePreview";
 import { isImagePath, isTextPath } from "../../utils/fileKind";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useLayoutStore } from "../../stores/layout";
-import { useSecurityStore } from "../../stores/security";
-import { useRouter } from "vue-router";
-import type { HubTab } from "./hubTabs";
 import DevTimeline from "./DevTimeline.vue";
-
-/**
- * 🛠 工具岛 → 扩展中心任意 Tab（🎁 福利 / 💡 提示词 / 📱 手机 / 👥 专家 / 📦 已安装…）。
- * 组件树深处的甲板拿不到 ExtensionHub 实例，只能把「开哪一页」交回持实例的 MainLayout，
- * 由它 showExtension + 等一帧 + focusTab（旧的两个 emit 已收口成这一个）。
- */
-const emit = defineEmits<{ "open-hub": [tab: HubTab] }>();
-
-/**
- * 🐑 / 💰 单切换按钮：默认 🐑 免费网关薅羊毛，点一下弹确认框再切。
- * 确认切 API：没配 → 自动跳 设置 → 模型与API 填 Key；配了 → 自动启用。
- * 取消 → 保持当前模式（不切换）。
- */
-async function toggleRoute() {
-  if (dev.busy) {
-    toast.push("任务执行中，跑完再切", 2200);
-    return;
-  }
-  const toApi = dev.onFreePool; // 当前免费 → 要切 API
-  if (toApi) {
-    const go = await security.request({
-      title: "切换到 API 通道？",
-      subtitle: "当前为免费网关薅羊毛模式。切换后将走你自己的 API Key 计费。",
-      items: ["确认后若还没配置 API，会自动跳到 设置 → 模型与API 填 Key。"],
-      level: "warn",
-      confirmText: "确认：切换 API",
-      cancelText: "取消",
-      requireCheck: false,
-    });
-    if (!go) {
-      toast.push("已取消，保持免费网关薅羊毛模式 🐑", 2200);
-      return;
-    }
-    await enableApiRoute();
-  } else {
-    const go = await security.request({
-      title: "切回免费网关薅羊毛？",
-      subtitle: "当前为 API 通道。切回后请求走内置免费池，不再消耗你的 Key。",
-      items: [],
-      level: "warn",
-      confirmText: "确认：切回免费",
-      cancelText: "取消",
-      requireCheck: false,
-    });
-    if (!go) {
-      toast.push("已取消，保持 API 通道 💰", 2200);
-      return;
-    }
-    const ok = await dev.setRoute(true);
-    toast.push(ok ? "已切回本地网关薅羊毛模式（免 Key）🐑" : "切换失败，请查看终端日志", 2600);
-  }
-}
-
-/** 确认后启用 API 通道：已配置直接启用；未配置自动跳设置页填 Key */
-async function enableApiRoute() {
-  // 与 429 自救同源：从「模型与API」的私有 Provider 里挑一个带 Key 的激活，
-  // 不用 devmode 那套 localStorage 自定义网关（两套配置必须收敛成同一份）。
-  const r = await dev.activatePrivateProvider();
-  if (r.ok) {
-    toast.push(`已开启 API 通道「${r.name}」：请求走你的 API 💰`, 3000);
-    return;
-  }
-  toast.push(r.error || "API 通道未配置：已跳到 设置 → 模型与API，填好 Key 后再点 💰 启用", 4600);
-  void router.push("/settings?tab=models");
-}
 
 /**
  * 🧪 测试不限流：只跳过本机内置网关的「平台每日赠送额度」闸，便于联调；
@@ -254,8 +186,6 @@ const skills = useSkillsStore();
 const agent = useAgentStore();
 const toast = useToastStore();
 const layout = useLayoutStore();
-const security = useSecurityStore();
-const router = useRouter();
 /** 开发期专属入口：正式包（build）自动隐藏 */
 const isDev = import.meta.env.DEV;
 type PermLevel = "manual" | "auto" | "full";
@@ -1243,25 +1173,21 @@ onUnmounted(() => {
                 <button class="mini-item" @click.stop="onAdd('image')">🖼️ 选择图片</button>
               </div>
             </div>
-            <!-- 低频工具收进「⋯」：权限 / 计费 / 辩论 / 提示词，左侧只留 ＋ 与 ⋯（截图常驻在右侧） -->
+            <!-- 权限与调试入口收进「🛡」：权限三档 / 测试不限流（计费·辩论·提示词已上移到底部工具栏） -->
             <div class="mini-wrap">
               <button
                 class="icon tools"
-                :class="{ open: toolsMenuOpen, free: dev.onFreePool }"
-                :title="`工具与权限（当前计费：${dev.onFreePool ? '🐑 免费薅羊毛' : '💰 API 通道'}）`"
-                aria-label="工具与权限"
+                :class="{ open: toolsMenuOpen }"
+                title="权限与工具"
+                aria-label="权限与工具"
                 @click.stop="toolsMenuOpen = !toolsMenuOpen; addMenuOpen = false"
               >
-                ⋯
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                </svg>
               </button>
               <div v-if="toolsMenuOpen" class="mini-pop tools-pop" @click.stop>
                 <div class="mini-head">工具</div>
-                <button class="mini-item" @click.stop="emit('open-hub', 'prompts'); toolsMenuOpen = false">
-                  💡 提示词库
-                </button>
-                <button class="mini-item" @click.stop="agent.toggleDebate(); toolsMenuOpen = false">
-                  ⚔️ 圆桌辩论：{{ agent.debateUiOn ? "已开启" : "已关闭" }}
-                </button>
                 <button
                   v-if="isDev"
                   class="mini-item"
@@ -1279,10 +1205,6 @@ onUnmounted(() => {
                 >
                   <span class="perm-name">{{ p.label }}</span>
                   <span class="perm-tip">{{ p.tip }}</span>
-                </button>
-                <div class="mini-head">计费线路</div>
-                <button class="mini-item" @click.stop="toggleRoute(); toolsMenuOpen = false">
-                  {{ dev.onFreePool ? "🐑 免费薅羊毛（当前）· 点击切 API" : "💰 API 通道（当前）· 点击切免费" }}
                 </button>
               </div>
             </div>
