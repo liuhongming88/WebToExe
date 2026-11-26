@@ -41,6 +41,7 @@ const ICONS: Record<string, string> = {
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.6-1.9" />',
   send: '<path d="m3 11 18-8-8 18-2-8z" />',
   link: '<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7L12.5 20" />',
+  chat: '<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.6L4 20.5l1.5-4.4A8.5 8.5 0 1 1 21 11.5z" />',
 
   // —— 对象 ——
   puzzle:

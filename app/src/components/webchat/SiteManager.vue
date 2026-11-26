@@ -7,7 +7,8 @@ import { useAgentStore } from "../../stores/agent";
 import { useToastStore } from "../../stores/toast";
 import { useWebchatStore } from "../../stores/webchat";
 
-const emit = defineEmits<{ close: [] }>();
+// picked：成功切到某个站点 / 加完网址后额外通知外层（标题栏 💬 入口据此决定要不要进网页对话）。
+const emit = defineEmits<{ close: []; picked: [] }>();
 
 const webchat = useWebchatStore();
 const agent = useAgentStore();
@@ -31,6 +32,7 @@ async function pickSite(siteId: string) {
     toast.push(`切换站点失败：${err}`);
     return;
   }
+  emit("picked");
   emit("close");
 }
 
@@ -52,6 +54,7 @@ async function addSite() {
     addSiteUrl.value = "";
     agent.pinSite(webchat.currentSite);
     toast.push(`已添加并切换到 ${webchat.currentSiteName}`);
+    emit("picked");
     emit("close");
   } finally {
     addSiteBusy.value = false;

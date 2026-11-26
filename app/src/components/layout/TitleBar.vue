@@ -25,6 +25,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../../api/invoke";
 import { useKidmodeStore } from "../../stores/kidmode";
 import ModeSwitch from "../common/ModeSwitch.vue";
+import WebChatEntry from "../webchat/WebChatEntry.vue";
 import { useDevmodeStore } from "../../stores/devmode";
 import { shouldNotifyDone, useTrayQueueStore } from "../../stores/trayQueue";
 
@@ -219,6 +220,10 @@ async function exitKid() {
     >
       🚀
     </button>
+
+    <!-- 💬 网页 AI：回网页对话 + 切换站点（豆包 / DeepSeek / 通义）+ 粘贴网址当插件插入。
+         放在儿童模式入口左边、手机图标同排——开发者终端和聊天态下都常驻。 -->
+    <WebChatEntry v-if="!kid.enabled" class="tb-chat" />
 
     <!-- 👦 儿童模式入口：从底部坞搬到标题栏，放在手机图标左边（坞里不再为它单占一条） -->
     <ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single" @mousedown.stop />
