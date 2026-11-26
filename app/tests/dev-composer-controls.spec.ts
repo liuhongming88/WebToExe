@@ -23,11 +23,13 @@ describe("开发者终端输入栏 · 常驻决策项", () => {
     // 旧的「双图标直选」已收成单切换，不再有 setRouteFree / setRouteApi
     expect(src).not.toContain("setRouteFree");
     expect(src).not.toContain("setRouteApi");
-    // 模式切换已下沉到气泡坞常驻（不再挤占输入框上方空间）
+    // 模式切换不在输入框里，也不在底部坞（坞已归零）：搬到标题栏手机图标左边
     expect(src).not.toContain('<ModeSwitch variant="single"');
     const dock = read(DOCK);
-    expect(dock).toContain('<ModeSwitch class="dock-seg" variant="single" />');
-    expect(dock).not.toMatch(/<ModeSwitch[^>]*v-if="fitLevel/);
+    expect(dock).not.toContain("<ModeSwitch");
+    const titlebar = read("../src/components/layout/TitleBar.vue");
+    expect(titlebar).toContain('<ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single"');
+    expect(titlebar.indexOf('class="tb-kid"')).toBeLessThan(titlebar.indexOf('class="tb-phone"'));
     // 单切换按钮：点一下先弹 security.request 确认框，确认后切 API 走 activatePrivateProvider
     expect(src).toContain("async function toggleRoute()");
     expect(src).toMatch(/toggleRoute[\s\S]{0,600}?security\.request/);

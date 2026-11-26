@@ -24,6 +24,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../../api/invoke";
 import { useKidmodeStore } from "../../stores/kidmode";
+import ModeSwitch from "../common/ModeSwitch.vue";
 import { useDevmodeStore } from "../../stores/devmode";
 import { shouldNotifyDone, useTrayQueueStore } from "../../stores/trayQueue";
 
@@ -219,6 +220,9 @@ async function exitKid() {
       🚀
     </button>
 
+    <!-- 👦 儿童模式入口：从底部坞搬到标题栏，放在手机图标左边（坞里不再为它单占一条） -->
+    <ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single" @mousedown.stop />
+
     <!-- 右：📱 手机直连（紧贴最小化按钮左侧）→ 扩展中心【手机遥控】Tab -->
     <button
       class="tb-phone"
@@ -371,6 +375,34 @@ async function exitKid() {
   transform: translateY(-1px);
 }
 
+/* ---- 👦 儿童模式入口：与右侧手机图标同尺寸同悬停反馈（覆盖 ModeSwitch 自带的 .one） ---- */
+.tb .tb-kid {
+  width: 32px;
+  height: 26px;
+  margin-right: 2px;
+  border-radius: var(--r-sm, 8px);
+  background: transparent;
+  font-size: 15px;
+  color: var(--text-muted);
+}
+.tb .tb-kid:hover {
+  transform: none;
+  color: #23d5d5;
+  background: rgba(35, 213, 213, 0.14);
+  box-shadow: 0 0 0 1px rgba(35, 213, 213, 0.45) inset;
+}
+.tb .tb-kid:active { transform: scale(0.92); }
+:global(:root[data-theme="light"]) .tb .tb-kid {
+  background: transparent;
+  box-shadow: none;
+  color: #5b6472;
+}
+:global(:root[data-theme="light"]) .tb .tb-kid:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent) inset;
+}
+
 /* 中间可拖拽空白 */
 .tb-spacer {
   flex: 1;
@@ -411,7 +443,7 @@ async function exitKid() {
   flex-shrink: 0;
 }
 
-/* ---- 系统窗口控制按钮：44×36，悬停灰、关闭悬停红（对齐 Windows 习惯） ---- */
+/* ---- 系统窗口控制按钮：44×36，悬停灰（关闭按钮的 X 同样是白色，不做红色） ---- */
 .tb-ctl {
   width: 44px;
   height: 36px;
@@ -435,15 +467,15 @@ async function exitKid() {
 .tb-ctl.close {
   margin-left: 2px;
   border-left: 1px solid var(--border-color);
-  color: #ff8b84;
+  /* X 用常规文字色（深色主题下即白色），不再用红色 */
+  color: var(--text-main);
 }
 .tb-ctl.close:hover {
-  background: #e81123;
+  background: rgba(255, 255, 255, 0.09);
   color: #fff;
-  border-left-color: #e81123;
 }
 .tb-ctl.close:active {
-  background: #c50f1f;
+  background: rgba(255, 255, 255, 0.05);
 }
 
 /* ---- 浅色主题（儿童模式 / 手动切换）：标题栏跟着变白，文字转深 ---- */
@@ -476,10 +508,7 @@ async function exitKid() {
   background: rgba(0, 0, 0, 0.04);
 }
 :global(:root[data-theme="light"]) .tb-ctl.close {
-  color: #c62828;
-}
-:global(html[data-mode="kid"]) .tb-ctl.close {
-  color: #d64a63;
+  color: #3c424c;
 }
 
 /* ---- 儿童模式专属：白底 + 魔法主题色描边（换色即时生效） ---- */

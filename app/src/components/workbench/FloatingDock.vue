@@ -8,7 +8,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import MarkdownIt from "markdown-it";
 import { api, errMsg, type SkillMeta } from "../../api/invoke";
 import MacroDialog from "../layout/MacroDialog.vue";
-import ModeSwitch from "../common/ModeSwitch.vue";
 import ModeBubble from "./ModeBubble.vue";
 import LineIcon from "../common/LineIcon.vue";
 import { useSessionModeStore } from "../../stores/sessionMode";
@@ -482,11 +481,10 @@ onUnmounted(() => {
        无悬停自动变淡半透明（网页更开阔），悬停 / 菜单或语音展开时恢复全透明 -->
   <div class="dock-root" :class="{ 'menu-open': menuOpen }" title="输入工具栏" @click.stop>
     <div ref="dockEl" class="dock">
-    <!-- 开发者终端：底部坞只留模式切换。语音 / 发送 / 清空 / 设置都在输入框那一行，
-         截图 / 权限 / 计费 / 辩论 / 提示词收进输入框左侧「⋯」，不再上下两排图标抢焦点 -->
-    <template v-if="dev.enabled">
-      <ModeSwitch class="dock-seg" variant="single" />
-    </template>
+    <!-- 开发者终端：坞里不再放任何按钮。模式切换（👦 儿童）已搬到标题栏手机图标左边；
+         语音 / 发送 / 清空 / 截图都在输入框那一行，权限 / 计费 / 辩论 / 提示词收进左侧「⋯」。
+         这一支必须保留（挡住下面的 v-else-if 专业工具栏），组件本身保持挂载。 -->
+    <template v-if="dev.enabled"></template>
     <!-- 其余按钮全部只在编程模式出现：聊天模式下网页底部只留模式切换按钮 -->
     <template v-else-if="mode.isBuild">
     <!-- V6.3 插件唤醒呼吸灯：主脑按需加载某插件全文后点亮，直观显示"当前已唤醒的插件" -->
@@ -624,9 +622,7 @@ onUnmounted(() => {
     <span class="dk-sep"></span>
     <!-- 🐑 免费池 ⇄ 💰 我的 API 已搬进开发者终端输入框（那颗属于「这次烧谁的钱」，
          跟发送按钮同一层决策）；坞里不再重复，避免中栏一变窄就被收进⋯。 -->
-    <!-- 单图标模式切换（专业 / 儿童 / 开发者）：常驻在气泡里，儿童模式从这里进；
-         不再参与收缩，也不在「更多」里重复一段。 -->
-    <ModeSwitch class="dock-seg" variant="single" />
+    <!-- 模式切换（👦 儿童）已搬到标题栏手机图标左边，坞里不再重复一枚。 -->
     <!-- 🌐 网页 AI 站点：常驻、不参与收缩。添加 / 删除 / 恢复站点都在这里，
          用户不想用豆包时可以随时换成别的网页 AI，不用去「⋯」里翻。 -->
     <div class="dk-wrap">
@@ -828,7 +824,6 @@ onUnmounted(() => {
   0%, 100% { box-shadow: 0 0 2px 0 color-mix(in srgb, var(--accent) 35%, transparent); }
   50% { box-shadow: 0 0 9px 1px color-mix(in srgb, var(--accent) 80%, transparent); }
 }
-.dock-seg { margin: 0 2px; }
 .dk-label { font-size: 12px; font-weight: 600; }
 /* 技能按钮：图标 + 「技能」字样，点开选择目标语言 */
 .dk-btn.skill { width: auto; max-width: 96px; padding: 0 10px; gap: 5px; }

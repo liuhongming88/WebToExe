@@ -1683,7 +1683,9 @@ onBeforeUnmount(() => {
 
             <!-- 编程 = 开发者终端：专业工具栏并进终端底部，平时收成半透明气泡，悬停渐显全量
                  （话筒 / 截图 / 自动编译 / 停止 / 技能 / 更多 + 模式切换），不再单开一条专业坞 -->
-            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge">
+            <!-- 编程 = 开发者终端：坞里已无按钮（👦 儿童模式搬到标题栏），整条坞归零隐藏，
+                 对话框直接贴到中栏底边；组件保持挂载，监听不丢 -->
+            <div v-if="dev.enabled && !kid.enabled" class="dev-dock-merge is-empty">
               <FloatingDock />
             </div>
             <!-- 首启引导卡：挂在中栏（软件中间），层级低于开机视频，且不拦截网页点击 -->
@@ -1998,6 +2000,8 @@ onBeforeUnmount(() => {
   /* 开机视频层 z-index:3000：工具坞同样浮到最顶层，不被视频盖住 */
   position: relative; z-index: 3002;
 }
+/* 坞里没有按钮时整条归零：不占高度，对话框贴到中栏底边 */
+.dev-dock-merge.is-empty { display: none; }
 /* 把坞压成一枚悬浮气泡：圆角胶囊 + 毛玻璃，宽度跟着内容走，不再横贯整栏 */
 .dev-dock-merge :deep(.dock-root) {
   width: auto; max-width: 100%;

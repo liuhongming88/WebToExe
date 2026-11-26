@@ -1,0 +1,44 @@
+// 📐 刘总真机审查第 2 轮 · 3 条 UI 诉求的回归锁（源码契约）
+//   1. 儿童模式按钮（👦）从底部坞搬到标题栏，位于手机图标左边
+//   2. 对话框下移到底边：开发者模式下底部坞里已无按钮，整条坞归零隐藏
+//   3. 标题栏关闭按钮 X 用白色，不再用红色
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const read = (p: string) => readFileSync(resolve(__dirname, "../src/components", p), "utf8");
+const TITLEBAR = "layout/TitleBar.vue";
+const DOCK = "workbench/FloatingDock.vue";
+const LAYOUT = "layout/MainLayout.vue";
+
+describe("📐 真机审查第 2 轮 · 儿童模式入口", () => {
+  it("标题栏里有 👦，且排在手机图标左边；底部坞里不再有它", () => {
+    const tb = read(TITLEBAR);
+    const kidAt = tb.indexOf('<ModeSwitch v-if="!kid.enabled" class="tb-kid" variant="single"');
+    const phoneAt = tb.indexOf('class="tb-phone"');
+    expect(kidAt).toBeGreaterThan(-1);
+    expect(phoneAt).toBeGreaterThan(kidAt);
+    expect(read(DOCK)).not.toContain("<ModeSwitch");
+    expect(read(DOCK)).not.toContain("dock-seg");
+  });
+});
+
+describe("📐 真机审查第 2 轮 · 对话框贴底", () => {
+  it("开发者模式下底部坞归零隐藏（不占高度），层级规则仍保留", () => {
+    const src = read(LAYOUT);
+    expect(src).toContain('class="dev-dock-merge is-empty"');
+    expect(src).toMatch(/\.dev-dock-merge\.is-empty \{\s*display:\s*none;/);
+    expect(src).toMatch(/\.dev-dock-merge \{[\s\S]*?z-index: 3002/);
+  });
+});
+
+describe("📐 真机审查第 2 轮 · 关闭按钮 X", () => {
+  it("X 用常规文字色，源码里不再有红色（含悬停红底）", () => {
+    const tb = read(TITLEBAR);
+    const closeRule = tb.slice(tb.indexOf(".tb-ctl.close {"), tb.indexOf("浅色主题"));
+    expect(closeRule).toMatch(/\.tb-ctl\.close \{[\s\S]*?color:\s*var\(--text-main\)/);
+    for (const red of ["#ff8b84", "#e81123", "#c50f1f", "#c62828", "#d64a63"]) {
+      expect(tb).not.toContain(red);
+    }
+  });
+});
