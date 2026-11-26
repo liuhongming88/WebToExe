@@ -8,6 +8,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, errMsg, listAllArtifacts, type Artifact } from "../../api/invoke";
 import { useAgentStore } from "../../stores/agent";
 import { useBuildStore } from "../../stores/build";
+import LineIcon from "../common/LineIcon.vue";
 import {
   contrastText,
   KID_PALETTE,
@@ -740,17 +741,17 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
           :aria-pressed="kid.sound"
           @click.stop="kid.setSound(!kid.sound)"
         >
-          {{ kid.sound ? "🔊" : "🔇" }}
+          <LineIcon :name="kid.sound ? 'volume' : 'volume-off'" :size="20" />
         </button>
         <div class="palette-wrap">
           <button
             class="palette-toggle"
             :class="{ open: paletteOpen }"
-            title="🎨 魔法换色"
+            title="魔法换色"
             aria-label="魔法换色"
             @click.stop="playMagicSfx(); paletteOpen = !paletteOpen"
           >
-            🎨
+            <LineIcon name="palette" :size="20" />
           </button>
           <div v-if="paletteOpen" class="palette-panel" @click.stop>
             <button
@@ -808,10 +809,10 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       <div v-if="pendingImage" class="photo-preview">
         <img :src="pendingImage.url" class="photo-thumb" alt="已选照片预览" />
         <div class="photo-meta">
-          <span class="photo-name">📷 {{ pendingImage.name }}</span>
+          <span class="photo-name"><LineIcon name="camera" :size="16" /> {{ pendingImage.name }}</span>
           <span class="photo-hint">AI 会看看这张照片里有什么，点「🚀 变出游戏」发出去</span>
         </div>
-        <button class="photo-remove" title="移除这张照片" @click="clearPhoto">✕</button>
+        <button class="photo-remove" title="移除这张照片" @click="clearPhoto"><LineIcon name="close" :size="14" /></button>
       </div>
 
       <textarea
@@ -847,7 +848,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
           title="从相册/文件里选一张照片，让 AI 看看里面有什么（选图后先预览再发送）"
           @click="pickPhoto"
         >
-          {{ shotBusy ? "⏳ 打开相册" : pendingImage ? "📸 已选照片" : "📸 选张照片" }}
+          <LineIcon v-if="!shotBusy" name="camera" :size="18" />{{ shotBusy ? "⏳ 打开相册" : pendingImage ? "已选照片" : "选张照片" }}
         </button>
         <!-- 🧩 物品拆解：选图 → 触发 svg_anatomy 技能 → 生成 SVG 解剖图解 -->
         <button
@@ -873,7 +874,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
       <!-- 😕 没做出来：一句话 + 再试一次，不露报错 -->
       <div v-if="failed && !busy" class="fail-row" role="status">
         <span>😕 这次没做出来～</span>
-        <button class="kid-retry" @click="retry">🔁 再试一次</button>
+        <button class="kid-retry" @click="retry"><LineIcon name="refresh" :size="16" /> 再试一次</button>
       </div>
 
       <p v-if="interimText" class="interim-hint">
@@ -906,7 +907,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
           title="保存一个常用游戏模板，下次一键调用"
           @click="playMagicSfx(); addTplOpen = true"
         >
-          <span class="t-icon">➕</span>
+          <span class="t-icon"><LineIcon name="plus" :size="18" /></span>
           <span class="t-title">我的模板</span>
         </button>
         <!-- 🧩 自定义模板：孩子/家长自建，渲染在预设卡后面，支持删除 -->
@@ -1003,7 +1004,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
               :disabled="Boolean(launching)"
               @click.stop="play(a)"
             >
-              {{ launching === a.path ? "⏳" : "▶" }}
+              <LineIcon v-if="launching !== a.path" name="play" :size="18" /><template v-else>⏳</template>
             </button>
             <button
               class="g-btn open"
@@ -1012,7 +1013,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
               :disabled="Boolean(launching)"
               @click.stop="reveal(a)"
             >
-              📂
+              <LineIcon name="folder" :size="18" />
             </button>
           </div>
           <button
@@ -1022,7 +1023,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
             :disabled="Boolean(deleting) || launching === a.path"
             @click.stop="askRemoveGame(a)"
           >
-            {{ deleting === a.path ? "⏳" : "🗑" }}
+            <LineIcon v-if="deleting !== a.path" name="trash" :size="16" /><template v-else>⏳</template>
           </button>
         </div>
       </div>
@@ -1030,7 +1031,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   </div>
 </template>
 
-<style scoped>
+ <style scoped>
 /* 儿童模式专属配色：主题色驱动（魔法换色），超大圆角，和大人模式的暗色工具风彻底区分 */
 .kid-home {
   position: relative;
@@ -1044,12 +1045,12 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 /* 占满窗口宽度：孩子模式下内容不再挤在中间一条窄柱里 */
 .hero { position: relative; width: 100%; margin: 0 auto; text-align: center; }
 .hello { margin: 0; font-size: 34px; font-weight: 800; color: var(--kid-primary-deep); transition: color 0.3s ease; }
-.ask { margin: 8px 0 16px; font-size: 19px; font-weight: 600; color: #5a4a6a; }
+.ask { margin: 8px 0 16px; font-size: var(--fs-20); font-weight: 600; color: #5a4a6a; }
 .ask.done { color: #2fb344; }
 
 .big-input {
   width: 100%; box-sizing: border-box; resize: none;
-  padding: 16px 20px; border-radius: 22px;
+  padding: 16px 20px; border-radius: var(--r-lg);
   border: 3px solid var(--kid-primary-light); background: #ffffff;
   font-size: 17px; line-height: 1.6; color: #3a3a4a;
   box-shadow: 0 4px 18px var(--kid-primary-light);
@@ -1074,7 +1075,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .big-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 /* 果冻小按钮：白底 + 主题色描边，按下会 Q 弹一下；录音中 / 拆解中用主题色实心表示「正在进行」 */
 .big-btn.jelly {
-  min-width: 132px; padding: 10px 20px; font-size: 15.5px;
+  min-width: 132px; padding: 10px 20px; font-size: var(--fs-15);
   color: var(--kid-primary-deep);
   background: #ffffff;
   border: 2.5px solid var(--kid-primary);
@@ -1121,7 +1122,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .photo-preview {
   display: flex; align-items: center; gap: 12px;
   margin: 0 0 12px; padding: 10px 14px;
-  border-radius: 18px; background: #fff;
+  border-radius: var(--r-lg); background: #fff;
   border: 3px dashed var(--kid-primary-light);
   box-shadow: 0 3px 14px var(--kid-primary-light);
   animation: photo-in 0.28s ease;
@@ -1131,7 +1132,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 .photo-thumb {
-  width: 64px; height: 64px; border-radius: 14px;
+  width: 64px; height: 64px; border-radius: var(--r-lg);
   object-fit: cover; border: 2px solid var(--kid-primary-light);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
@@ -1154,7 +1155,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   display: flex; align-items: flex-start; gap: 10px;
   max-width: 720px; margin: 0 auto 12px; padding: 10px 16px;
   border-radius: 16px; text-align: left;
-  font-size: 14.5px; line-height: 1.6; color: #6a4a10;
+  font-size: var(--fs-15); line-height: 1.6; color: #6a4a10;
   background: #fff6d6; border: 2px solid #ffd66b;
 }
 .kid-notice-ico { font-size: 20px; line-height: 1.3; }
@@ -1163,7 +1164,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .kid-progress {
   display: flex; align-items: center; justify-content: center; gap: 14px;
   flex-wrap: wrap; margin: 0 auto 8px; padding: 10px 16px;
-  border-radius: 18px; background: rgba(255, 255, 255, 0.72);
+  border-radius: var(--r-lg); background: rgba(255, 255, 255, 0.72);
   border: 2px solid var(--kid-primary-light);
 }
 .kid-mascot { font-size: 30px; line-height: 1; }
@@ -1175,7 +1176,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .kid-step {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 11px; border-radius: 999px;
-  font-size: 13.5px; font-weight: 700; color: #9a8fa8;
+  font-size: var(--fs-13); font-weight: 700; color: #9a8fa8;
   background: #f3eef7; transition: background 0.3s ease, color 0.3s ease, transform 0.3s ease;
 }
 .kid-step i {
@@ -1188,10 +1189,10 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .kid-step.now i { background: var(--kid-primary); animation: blink 0.9s ease-in-out infinite; }
 .kid-progress:not(.done) .kid-mascot { display: inline-block; animation: hop 0.7s ease-in-out infinite; }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-.kid-eta { font-size: 13.5px; font-weight: 700; color: var(--kid-primary-deep); }
+.kid-eta { font-size: var(--fs-13); font-weight: 700; color: var(--kid-primary-deep); }
 .kid-status {
   max-width: 640px; margin: 0 auto 10px;
-  font-size: 13.5px; color: #8a7a9a; text-align: center;
+  font-size: var(--fs-13); color: #8a7a9a; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
@@ -1202,7 +1203,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 .kid-retry {
   padding: 9px 20px; border-radius: 999px; cursor: pointer;
-  font-size: 15.5px; font-weight: 800;
+  font-size: var(--fs-15); font-weight: 800;
   color: #fff; background: #ff8787; border: 2px solid rgba(0, 0, 0, 0.08);
   box-shadow: 0 3px 10px rgba(255, 135, 135, 0.5);
   transition: transform 0.12s ease;
@@ -1214,7 +1215,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   position: fixed; inset: 0; z-index: 9998; pointer-events: none; overflow: hidden;
 }
 .kid-confetti i {
-  position: absolute; top: -16px; width: 10px; height: 16px; border-radius: 3px;
+  position: absolute; top: -16px; width: 10px; height: 16px; border-radius: var(--r-sm);
   background: var(--kid-primary);
   animation: confetti-fall 2.2s ease-in forwards;
 }
@@ -1228,7 +1229,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 
 .interim-hint {
   margin: 12px auto 0; max-width: 520px;
-  padding: 10px 16px; border-radius: 14px;
+  padding: 10px 16px; border-radius: var(--r-lg);
   background: linear-gradient(135deg, #d0ebff, #a5d8ff);
   border: 2px solid #74c0fc;
   font-size: 14px; color: #1864ab; line-height: 1.6;
@@ -1239,7 +1240,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   color: #0c3c78; text-decoration: underline;
 }
 
-.sec-title { font-size: 16px; font-weight: 700; color: #8a6d9d; margin: 0 0 10px; }
+.sec-title { font-size: var(--fs-17); font-weight: 700; color: #8a6d9d; margin: 0 0 10px; }
 .templates { width: 100%; margin: 18px auto 0; }
 .cards {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
@@ -1257,7 +1258,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .tpl-card:hover:not(:disabled) { transform: translateY(-3px); border-color: var(--kid-primary); }
 .tpl-card:disabled { opacity: 0.55; cursor: not-allowed; }
 .t-icon { font-size: 26px; line-height: 1.2; }
-.t-title { font-size: 13.5px; font-weight: 700; color: #5a4a6a; }
+.t-title { font-size: var(--fs-13); font-weight: 700; color: #5a4a6a; }
 
 /* —— 🧩 自定义模板卡片 —— */
 .tpl-card.custom { position: relative; }
@@ -1299,7 +1300,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 @keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
 .tpl-modal-card {
   width: min(460px, 100%);
-  padding: 22px 24px 20px; border-radius: 24px;
+  padding: 22px 24px 20px; border-radius: var(--r-lg);
   background: #ffffff; border: 3px solid var(--kid-primary-light);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
   animation: modal-pop 0.2s ease-out;
@@ -1317,7 +1318,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 .tpl-input {
   width: 100%; box-sizing: border-box;
-  padding: 11px 14px; border-radius: 14px;
+  padding: 11px 14px; border-radius: var(--r-lg);
   border: 2px solid var(--kid-primary-light); background: #fffdf7;
   font-size: 15px; color: #3a3a4a;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
@@ -1339,7 +1340,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 /* 「说再见」：红色实心，和「再想想」一眼分得开 */
 .tpl-btn.danger { background: #ff6b6b; color: #fff; border-color: rgba(0, 0, 0, 0.08); }
-.confirm-sub { margin: -6px 0 14px; font-size: 14.5px; color: #5a4a6a; }
+.confirm-sub { margin: -6px 0 14px; font-size: var(--fs-15); color: #5a4a6a; }
 
 .hall { width: 100%; margin: 20px auto 0; scroll-margin-top: 12px; }
 /* —— 游戏卡片：孩子的尺寸（卡更宽、名字更大、按钮 ≥40px，一点就中）—— */
@@ -1347,7 +1348,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .game-card {
   position: relative;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 16px 12px 14px; border-radius: 20px;
+  padding: 16px 12px 14px; border-radius: var(--r-lg);
   background: #ffffff; border: 3px solid var(--kid-primary-light);
   box-shadow: 0 3px 10px var(--kid-primary-light);
   transition: transform 0.12s ease, border-color 0.3s ease, box-shadow 0.3s ease;
@@ -1421,7 +1422,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 .palette-panel {
   position: absolute; right: 0; top: 54px;
   display: flex; flex-wrap: wrap; gap: 10px;
-  padding: 14px; border-radius: 18px;
+  padding: 14px; border-radius: var(--r-lg);
   background: #ffffff; border: 2px solid var(--kid-primary-light);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
   max-width: 360px;
@@ -1434,7 +1435,7 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 }
 .swatch {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
-  width: 56px; padding: 8px 4px 6px; border-radius: 14px; cursor: pointer;
+  width: 56px; padding: 8px 4px 6px; border-radius: var(--r-lg); cursor: pointer;
   border: none; background: transparent; position: relative;
   transition: transform 0.12s ease;
 }
@@ -1472,7 +1473,11 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   .palette-panel { max-width: 260px; right: -6px; }
   .games { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 }
-</style>
+
+/* —— 第5批：功能控件的 emoji 换成线性图标后，按钮内是 svg，用弹性居中对齐 —— */
+.sound-toggle, .palette-toggle, .photo-remove, .g-btn, .t-icon { display: inline-flex; align-items: center; justify-content: center; }
+.photo-name, .kid-retry { display: inline-flex; align-items: center; gap: 6px; }
+ </style>
 
 <style>
 /* 🎨 魔法换色：注册 CSS 变量为 <color>，让渐变/边框/阴影随主题平滑插值。

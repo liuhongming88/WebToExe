@@ -17,8 +17,9 @@ const HUB = "../src/components/ExtensionHub.vue";
 describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
   it("按钮文案与实际行为一致（打开相册/文件选择，不是相机）", () => {
     const src = read(KID);
-    expect(src).toContain("📸 选张照片");
-    expect(src).not.toContain("📸 拍张照片");
+    // 只认措辞：按钮上的 📸 已换成线性图标（第5批 UI 改版），文案本身不变
+    expect(src).toContain("选张照片");
+    expect(src).not.toContain("拍张照片");
     expect(src).toContain("api.pickImage()");
     expect(src).toContain("🧩 物品拆解");
   });

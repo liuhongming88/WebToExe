@@ -57,6 +57,7 @@ const ICONS: Record<string, string> = {
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.5 0 2-1 1.5-2s0-2 1.5-2h2a4 4 0 0 0 4-4c0-5.5-4-10-9-10z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10.5" cy="7.5" r="1" /><circle cx="15" cy="7.5" r="1" />',
   volume: '<path d="M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11" />',
+  "volume-off": '<path d="M4 10v4h3l5 4V6L7 10zM16.5 9.5l5 5M21.5 9.5l-5 5" />',
   wrench: '<path d="M15 6a4.5 4.5 0 0 0-6 5.5L3.5 17a2.1 2.1 0 0 0 3 3L12 14.7A4.5 4.5 0 0 0 17.5 8.7l-2.7 2.7-2.5-2.5z" />',
   download: '<path d="M12 3v12M7 10l5 5 5-5M4 19h16" />',
   upload: '<path d="M12 15V3M7 8l5-5 5 5M4 19h16" />',
