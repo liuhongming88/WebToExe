@@ -407,13 +407,58 @@ fn reserve_entry_quota(entry: &ModelEntry, body: &Value) -> Result<Option<Reserv
 }
 
 /// v2 流式结算包装：按流过字节估算，`Drop` 时结算（断流也不漏账）。
+///
+/// 同时从 SSE 里捡 `usage.total_tokens`：**字节估算会把 SSE 包装和整段思考链算进去**
+/// （实测「只回两个字」被估成 4.9k token、放大 60 倍，一天就能把免费额度烧完）。
+/// 拿到上游真值就以真值为准，估算只做兜底。
 fn count_quota_v2(body: Body, guard: Arc<SettleGuard>) -> Body {
+    let mut tail: Vec<u8> = Vec::with_capacity(160);
     let counted = body.into_data_stream().inspect(move |chunk| {
         if let Ok(bytes) = chunk {
             guard.add_bytes(bytes.len());
+            if let Some(total) = scan_total_tokens(&mut tail, bytes) {
+                guard.set_usage(total);
+            }
         }
     });
     Body::from_stream(counted)
+}
+
+/// 从 SSE 字节流里找 `"total_tokens":<n>`（跨 chunk 边界靠尾部残留兜住）。
+/// 返回最近一次出现的值（usage 是本次请求的累计总量）。
+fn scan_total_tokens(tail: &mut Vec<u8>, chunk: &[u8]) -> Option<u64> {
+    const KEY: &[u8] = b"\"total_tokens\":";
+    tail.extend_from_slice(chunk);
+    let mut found: Option<u64> = None;
+    let mut from = 0usize;
+    while let Some(rel) = tail[from..]
+        .windows(KEY.len())
+        .position(|w| w == KEY)
+    {
+        let start = from + rel + KEY.len();
+        let mut i = start;
+        while i < tail.len() && (tail[i] == b' ' || tail[i] == b'"') {
+            i += 1;
+        }
+        let dstart = i;
+        while i < tail.len() && tail[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > dstart {
+            if let Ok(s) = std::str::from_utf8(&tail[dstart..i]) {
+                if let Ok(v) = s.parse::<u64>() {
+                    found = Some(v);
+                }
+            }
+        }
+        from = start;
+    }
+    // 只留尾部一段，避免长流把缓冲无限撑大（key 长度 + 数字留足余量）
+    if tail.len() > 128 {
+        let cut = tail.len() - 128;
+        tail.drain(0..cut);
+    }
+    found
 }
 
 /// 具体模型：POST 上游 → SSE 字节流原样透传。

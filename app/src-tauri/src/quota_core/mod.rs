@@ -941,6 +941,10 @@ pub struct SettleGuard {
     core: Arc<QuotaCore>,
     res: Mutex<Option<Reservation>>,
     counted: std::sync::atomic::AtomicU64,
+    /// 上游回的 usage.total_tokens（真值）。拿到就优先用——字节估算会把 SSE 包装、
+    /// 思考链全文都算进去，实测一次「只回两个字」的请求能被估成 4.9k token（放大 60 倍），
+    /// 这是「免费额度一天就没了」的真正原因。
+    actual: std::sync::atomic::AtomicU64,
 }
 
 impl SettleGuard {
@@ -952,6 +956,13 @@ impl SettleGuard {
         let est = estimate_prompt_tokens(bytes);
         self.counted
             .fetch_add(est, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// 记录上游真值（`usage.total_tokens`）。结算时优先于字节估算。
+    pub fn set_usage(&self, total: u64) {
+        if total > 0 {
+            self.actual
+                .store(total, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     /// 当前估算用量（诊断用）。
     pub fn counted(&self) -> u64 {
@@ -970,7 +981,11 @@ impl Drop for SettleGuard {
             return;
         };
         let counted = self.counted.load(std::sync::atomic::Ordering::Relaxed);
-        if counted > 0 {
+        let actual = self.actual.load(std::sync::atomic::Ordering::Relaxed);
+        if actual > 0 {
+            // 上游给了真值就按真值记账（字节估算常放大数十倍）
+            self.core.settle(res, Some(actual));
+        } else if counted > 0 {
             self.core.settle(res, Some(counted));
         } else {
             self.core.release(res);
@@ -985,6 +1000,7 @@ pub fn settle_guard(res: Reservation) -> Option<Arc<SettleGuard>> {
         core,
         res: Mutex::new(Some(res)),
         counted: std::sync::atomic::AtomicU64::new(0),
+        actual: std::sync::atomic::AtomicU64::new(0),
     }))
 }
 
@@ -1249,12 +1265,32 @@ mod tests {
             core: c.clone(),
             res: Mutex::new(Some(r)),
             counted: std::sync::atomic::AtomicU64::new(0),
+            actual: std::sync::atomic::AtomicU64::new(0),
         };
         guard.add_bytes(400); // 400 B ≈ 100 token
         assert_eq!(guard.counted(), 100);
         drop(guard); // 模拟断流：Drop 负责结算
         assert_eq!(c.usage(DEVICE_SCOPE).0, 100, "断流也必须结算实际用量");
         assert_eq!(c.usage(&provider_scope("ovh")).0, 100);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 上游回了 usage 真值 → 必须按真值结算，不能被字节估算（放大数十倍）带着走。
+    #[test]
+    fn settle_guard_prefers_upstream_usage_over_byte_estimate() {
+        let dir = tmpdir();
+        let (c, _) = core_at(&dir);
+        let r = c.reserve(&provider_scope("ovh"), 5_000).unwrap();
+        let guard = SettleGuard {
+            core: c.clone(),
+            res: Mutex::new(Some(r)),
+            counted: std::sync::atomic::AtomicU64::new(0),
+            actual: std::sync::atomic::AtomicU64::new(0),
+        };
+        guard.add_bytes(20_000); // 字节估算 ≈ 5000 token（含 SSE 包装与思考链）
+        guard.set_usage(76); // 上游真值：prompt 23 + completion 53
+        drop(guard);
+        assert_eq!(c.usage(&provider_scope("ovh")).0, 76, "有真值必须按真值记账");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
