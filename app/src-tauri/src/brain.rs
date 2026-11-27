@@ -672,6 +672,12 @@ fn model_supports_vision(model: &str) -> bool {
         || m.contains("doubao")
 }
 
+/// 本地网关（127.0.0.1 / localhost）：只做文本代理，没有读图能力。
+fn is_local_gateway(base: &str) -> bool {
+    let b = base.to_ascii_lowercase();
+    b.contains("127.0.0.1") || b.contains("localhost")
+}
+
 /// 自动择优选通道：多模态任务优先 vision 模型；同池内按健康度评分取最优。
 fn auto_pick_provider<'a>(cfg: &'a BrainConfig, user: &str) -> Option<&'a Provider> {
     let all: Vec<&Provider> = cfg
@@ -1709,12 +1715,15 @@ pub async fn chat_vision(
     let mut chain: Vec<(String, String, BrainConfig)> = Vec::new();
     if base.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
         let ring = auto_channel_ring(&base);
+        // 本地网关（DSH / 免费池代理）当前没有读图能力，白打一次只会拿到 401，先摘掉。
         let ordered: Vec<Provider> = ring
             .iter()
+            .filter(|p| !is_local_gateway(&p.base_url))
             .filter(|p| model_supports_vision(&p.model))
             .cloned()
             .chain(
                 ring.iter()
+                    .filter(|p| !is_local_gateway(&p.base_url))
                     .filter(|p| !model_supports_vision(&p.model))
                     .cloned(),
             )
@@ -1801,7 +1810,7 @@ async fn vision_once(
         ));
     }
     let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": cfg.model.trim(),
         "messages": [
             { "role": "system", "content": system },
@@ -1813,7 +1822,49 @@ async fn vision_once(
         "temperature": 0.4,
         "max_tokens": max_tokens,
         "stream": false,
+        // 开思考链的通道（sensenova 等）会把 max_tokens 全烧在 reasoning 上，正文一个 token
+        // 都不剩 → 真机表现就是「识图模型返回空内容」。统一先关思考链，400 再降级重发。
+        "reasoning_effort": "none",
     });
+    let (mut code, mut raw) = vision_post(cfg, &endpoint, &body).await?;
+    if code == 400 && (raw.contains("reasoning") || raw.contains("unsupported")) {
+        if let Some(o) = body.as_object_mut() {
+            o.remove("reasoning_effort");
+        }
+        let (c2, r2) = vision_post(cfg, &endpoint, &body).await?;
+        code = c2;
+        raw = r2;
+    }
+    if !(200..300).contains(&code) {
+        return Err(AppError::new(
+            "BRAIN_UNAVAILABLE",
+            format!(
+                "识图 HTTP {}：{}",
+                code,
+                raw.chars().take(180).collect::<String>()
+            ),
+        ));
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| AppError::new("BRAIN_UNAVAILABLE", "识图响应不是合法 JSON".to_string()))?;
+    let text = vision_text(&v);
+    if text.trim().is_empty() {
+        let fr = v["choices"][0]["finish_reason"].as_str().unwrap_or("?");
+        let ct = v["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+        return Err(AppError::new(
+            "BRAIN_UNAVAILABLE",
+            format!("识图模型返回空内容（finish={fr}，输出 {ct} token）"),
+        ));
+    }
+    Ok(text)
+}
+
+/// 发一次识图 POST，返回 (状态码, 原始响应体)；网络层错误转成通道级错误便于切链。
+async fn vision_post(
+    cfg: &BrainConfig,
+    endpoint: &str,
+    body: &serde_json::Value,
+) -> Result<(u16, String), AppError> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_millis(10_000))
         .timeout(std::time::Duration::from_millis(
@@ -1822,38 +1873,23 @@ async fn vision_once(
         .build()
         .map_err(|e| AppError::new("BRAIN_VISION_CLIENT", format!("HTTP 客户端初始化失败：{e}")))?;
     let mut req = client
-        .post(&endpoint)
+        .post(endpoint)
         .header("Content-Type", "application/json");
     let key = cfg.api_key.trim();
     if !key.is_empty() {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
     let resp = req
-        .json(&body)
+        .json(body)
         .send()
         .await
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("识图请求失败：{e}")))?;
-    let status = resp.status();
+    let code = resp.status().as_u16();
     let raw = resp
         .text()
         .await
         .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("读取识图响应失败：{e}")))?;
-    if !status.is_success() {
-        return Err(AppError::new("BRAIN_UNAVAILABLE", format!(
-            "识图 HTTP {}：{}",
-            status.as_u16(),
-            raw.chars().take(180).collect::<String>()
-        )));
-    }
-    let v: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|_| AppError::new("BRAIN_UNAVAILABLE", "识图响应不是合法 JSON".to_string()))?;
-    let text = vision_text(&v);
-    if text.trim().is_empty() {
-        return Err(AppError::new("BRAIN_UNAVAILABLE", 
-            "识图模型返回空内容".to_string(),
-        ));
-    }
-    Ok(text)
+    Ok((code, raw))
 }
 
 /// 从 OpenAI 兼容响应里取出正文（兼容 content 为字符串或分片数组两种形态）。
