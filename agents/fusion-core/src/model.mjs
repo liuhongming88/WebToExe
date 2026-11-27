@@ -1,4 +1,4 @@
-// 模型适配层：对齐 WorkBuddy 的 model 三函数（complete / fork / classify）
+// 模型适配层：三个函数 complete / fork / classify
 // 后端可换，上层契约不变：
 //   model.complete(req)  -> { text, toolCalls, usage, stopReason }
 //   model.fork(req)      -> { text, usage }         走会话前缀（服务端 caching 友好）
@@ -206,7 +206,7 @@ export function createModel(config = {}) {
 
     /**
      * 基于会话现有 transcript 的"分叉补全"：把会话历史原样重发 + 追加 prompt。
-     * 目的与 WorkBuddy 的 model.fork 一致——让服务端命中前缀缓存，降本。
+     * 目的：让服务端命中前缀缓存，降本。
      */
     async fork({ transcript, prompt, tools, system }) {
       if (backend === 'mock') return mock.complete({ messages: [...transcript, { role: 'user', content: prompt }] });
@@ -216,7 +216,7 @@ export function createModel(config = {}) {
 
     /**
      * 意图/标签分类：数据进，标签出，不带会话上下文。
-     * 对应 WorkBuddy model.classify；Qoder 的意图路由也是这个形态。
+     * 数据进、标签出，不带会话上下文。
      */
     async classify(text, labels, { instruction } = {}) {
       if (!Array.isArray(labels) || !labels.length) return undefined;

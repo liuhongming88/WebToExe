@@ -39,9 +39,9 @@ function parseArgs(argv) {
 function findSkillsIndex(explicit) {
   if (explicit) return resolve(explicit);
   const candidates = [
-    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),
+    join(__dir, 'skills', 'index.json'),                                            // 内核自带技能库（优先）
+    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),   // 外部索引（兼容）
     join(__dir, 'skills-index.json'),
-    join(__dir, '..', 'skills-index.json'),
   ];
   return candidates.find(existsSync) || null;
 }

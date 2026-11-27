@@ -1,10 +1,10 @@
 // 技能路由层：把抽取来的 101 项技能索引变成"可被总控调用的能力目录"
 //
-// 融合裁决（这是三家差异最大的一块）：
-//   Trae 用 marketplace 目录 + SKILL.md；Qoder 用 skill 包 + binding；WorkBuddy 用 skills/schemas。
-//   三家 frontmatter 字段不一致，且部分技能绑死在自家宿主（vendor-bound）。
+// 统一裁决（各家差异最大的一块）：
+//   技能的组织方式差异很大：目录式（SKILL.md）、包式、schema 式都有；
+//   frontmatter 字段不一致，且部分技能绑死在原宿主（vendor-bound）。
 //   统一方案：
-//     - 全部索引成同一结构 { id, name, description, binding, source, vendor }
+//     - 全部索引成同一结构 { id, name, description, binding, source }
 //     - binding 决定可否跨平台：pure-method / local-tool 可带走；vendor-bound 只在原宿主有意义
 //     - 路由用 description 做关键词打分（无需模型也能命中），有模型时可用 classify 精排
 //     - 正文按需读 SKILL.md，读不到就只给描述（降级，不报错）
@@ -22,37 +22,55 @@ export const BINDING = Object.freeze({
 export class SkillRouter {
   #skills = [];
   #byId = new Map();
+  #paths = new Map();   // id -> 候选绝对路径（按格式解析）
   #baseDir;
   #cache = new Map();
 
   /**
    * @param {object} opts
-   * @param {string} opts.indexPath    skills-index.json 路径
-   * @param {string} opts.baseDir      source 相对路径的基准目录（默认 index 所在目录的上级）
+   * @param {string} opts.indexPath    技能索引 json
+   * @param {string} opts.baseDir      正文路径基准目录（省略则按索引格式自动推断）
    * @param {string[]} opts.excludeBindings  默认排除的绑定类型
    */
   constructor({ indexPath, baseDir, excludeBindings = [BINDING.VENDOR_BOUND] } = {}) {
     this.indexPath = indexPath ? resolve(indexPath) : null;
-    this.#baseDir = baseDir ? resolve(baseDir) : (this.indexPath ? resolve(dirname(this.indexPath), '..', '..') : process.cwd());
+    this.#baseDir = baseDir ? resolve(baseDir) : null;
     this.excludeBindings = excludeBindings;
   }
 
   async load() {
     if (!this.indexPath) throw new Error('SkillRouter: indexPath required');
     if (!existsSync(this.indexPath)) throw new Error(`SkillRouter: index not found: ${this.indexPath}`);
+
     // 注意：Windows 侧生成的索引常带 UTF-8 BOM，直接 JSON.parse 会报 "Unexpected token ﻿"
     const rawText = (await readFile(this.indexPath, 'utf8')).replace(/^\uFEFF/, '');
     const raw = JSON.parse(rawText);
     const list = Array.isArray(raw) ? raw : raw.skills || [];
-    this.#skills = list.map(s => ({
-      id: s.id || s.name,
-      name: s.name || s.id,
-      description: s.description || '',
-      binding: s.binding || BINDING.PURE_METHOD,
-      vendor: s.vendor || 'unknown',
-      source: s.source || '',
-      category: s.category || '',
-    }));
+    const idxDir = dirname(this.indexPath);
+
+    this.#skills = list.map(s => {
+      const id = s.id || s.slug || s.name;
+      const rel = s.file || s.source || '';
+      // 路径基准存在三种写法：相对索引目录、相对索引上一级（rel 自带 skills/ 前缀）、相对索引上两级（外部索引）
+      const candidates = rel
+        ? [
+            resolve(idxDir, rel),
+            resolve(idxDir, '..', rel),
+            resolve(idxDir, '..', '..', rel),
+            this.#baseDir ? resolve(this.#baseDir, rel) : null,
+          ].filter(Boolean)
+        : [];
+
+      return {
+        id,
+        name: s.name || id,
+        description: s.description || '',
+        binding: s.level || s.binding || BINDING.PURE_METHOD,
+        category: s.category || '',
+        _candidates: candidates,
+      };
+    });
+
     this.#byId = new Map(this.#skills.map(s => [s.id, s]));
     return this;
   }
@@ -65,9 +83,9 @@ export class SkillRouter {
     return { total: this.#skills.length, byBinding };
   }
 
-  list({ binding, vendor } = {}) {
+  list({ binding, category } = {}) {
     return this.#skills.filter(s =>
-      (!binding || s.binding === binding) && (!vendor || s.vendor === vendor));
+      (!binding || s.binding === binding) && (!category || s.category === category));
   }
 
   /**
@@ -104,15 +122,9 @@ export class SkillRouter {
   async readBody(id, { maxChars = 6000 } = {}) {
     if (this.#cache.has(id)) return this.#cache.get(id);
     const s = this.#byId.get(id);
-    if (!s || !s.source) return null;
+    if (!s || !s._candidates?.length) return null;
 
-    const candidates = [
-      resolve(this.#baseDir, s.source),
-      resolve(dirname(this.indexPath), '..', s.source),
-      resolve(this.#baseDir, 'docs', 'agent-fusion', s.source),
-    ];
-
-    for (const p of candidates) {
+    for (const p of s._candidates) {
       if (!existsSync(p)) continue;
       try {
         const text = await readFile(p, 'utf8');

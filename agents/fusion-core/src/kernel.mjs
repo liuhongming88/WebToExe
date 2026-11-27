@@ -1,7 +1,7 @@
 // FusionKernel —— 总控内核本体
 // 把三家的运行时机理合成一条可执行的回合循环，并对外暴露 21 服务的可用子集。
 //
-// 融合骨架（与 WorkBuddy host-api 对齐的那条链）：
+// 回合骨架（服务与事件同构的那条链）：
 //   session.start
 //    └─ turn.start
 //        ├─ prompt.compose          分节组装系统提示
@@ -229,8 +229,8 @@ export class FusionKernel {
         for (const tc of res.toolCalls) {
           if (ac.signal.aborted) break;
 
-          // Claude Code 兼容钩子：PreToolUse（对齐 WorkBuddy classic.PreToolUse）
-          await emit('classic.PreToolUse', { name: tc.name, input: tc.input });
+          // 工具前置钩子（外部钩子体系可按同名事件挂载）
+          await emit('hook.tool.pre', { name: tc.name, input: tc.input });
           await this.#runHooks('preToolUse', { name: tc.name, input: tc.input, ctx });
 
           const verdict = this.tools.check(tc.name, tc.input, ctx);
@@ -238,7 +238,7 @@ export class FusionKernel {
 
           const r = await this.tools.call(tc.name, tc.input, ctx);
           await emit('tool.call', { name: tc.name, ok: r.ok, error: r.error, decision: r.decision });
-          await emit('classic.PostToolUse', { name: tc.name, ok: r.ok });
+          await emit('hook.tool.post', { name: tc.name, ok: r.ok });
           await this.#runHooks('postToolUse', { name: tc.name, ok: r.ok, result: r.value, ctx });
 
           session.memory.addTool(tc.name, r.ok ? r.value : { error: r.error }, { callId: tc.id });
@@ -260,7 +260,7 @@ export class FusionKernel {
     return { ok: true, text: finalText, steps, usage, stopReason, toolCalls: toolCallCount, events };
   }
 
-  /** 中止当前回合（对齐 WorkBuddy turn.abort） */
+  /** 中止当前回合 */
   abortTurn(session) {
     if (session.abort) { session.abort.abort(); return { aborted: true }; }
     return { aborted: false, reason: 'no active turn' };

@@ -1,8 +1,8 @@
-// 工具运行时 + 权限门：对齐 WorkBuddy 的 tool 五方法（list / check / call / register / unregister）
+// 工具运行时 + 权限门：list / check / call / register / unregister
 //
 // 融合裁决（重要）：
-//   三家里面只有 WorkBuddy 把"权限判定"做成模型之外的独立器官 tool.check。
-//   其它两家是模型说调就调。融合后统一强制走权限门，且安全默认 = deny（未授权一律拒）。
+//   权限判定必须是模型之外的独立器官：多数实现是模型说调就调，
+//   这里统一强制走权限门，且安全默认 = deny（未授权一律拒）。
 //   这样任意平台接进来，工具面都是可控的，不会因为换了模型就把机器交代出去。
 
 export const DECISION = Object.freeze({ ALLOW: 'allow', ASK: 'ask', DENY: 'deny' });

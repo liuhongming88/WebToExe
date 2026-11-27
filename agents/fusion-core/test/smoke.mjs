@@ -166,21 +166,33 @@ await test('提示组装：分节 + 预算裁剪', async () => {
   assert.ok(out.sections.some(s => s.id === 'identity' || s.id === 'rules'));
 });
 
-// 8. 技能路由
-await test('技能路由：关键词命中且排除 vendor-bound', async () => {
-  const idx = join(__dir, '..', '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json');
+// 8. 技能路由（先测内核自带库，再测外部索引兼容）
+await test('技能路由：自带技能库命中且正文可读', async () => {
+  const idx = join(__dir, '..', 'skills', 'index.json');
   const { existsSync } = await import('node:fs');
-  if (!existsSync(idx)) { console.log('        (技能索引不存在，跳过)'); return; }
+  if (!existsSync(idx)) { console.log('        (自带技能库不存在，跳过)'); return; }
   const r = new SkillRouter({ indexPath: idx });
   await r.load();
-  assert.ok(r.count > 50, `技能数偏少: ${r.count}`);
+  assert.ok(r.count >= 40, `技能数偏少: ${r.count}`);
 
-  const hit = r.match('生成 PPT 幻灯片演示文稿', { limit: 3 });
+  const hit = r.match('做一个 PPT 幻灯片演示文稿', { limit: 3 });
   assert.ok(hit.length > 0, '应命中 PPT 相关技能');
   assert.ok(hit.every(h => h.binding !== 'vendor-bound'), '不应返回 vendor-bound 技能');
 
   const body = await r.readBody(hit[0].id);
   assert.ok(body === null || body.length > 0, 'readBody 应返回正文或 null');
+  assert.ok(body, `自带库应能读到正文: ${hit[0].id}`);
+});
+
+await test('技能路由：兼容外部索引格式', async () => {
+  const idx = join(__dir, '..', '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json');
+  const { existsSync } = await import('node:fs');
+  if (!existsSync(idx)) { console.log('        (外部索引不存在，跳过)'); return; }
+  const r = new SkillRouter({ indexPath: idx });
+  await r.load();
+  assert.ok(r.count > 50, `技能数偏少: ${r.count}`);
+  const hit = r.match('生成 Word 文档', { limit: 2 });
+  assert.ok(hit.length > 0);
 });
 
 // 9. 上下文压缩
@@ -237,7 +249,7 @@ await test('事件轨迹：回合事件齐全', async () => {
   for (const must of ['turn.start', 'prompt.compose', 'model.complete', 'tool.check', 'tool.call', 'turn.step', 'turn.complete']) {
     assert.ok(names.includes(must), `缺事件: ${must}`);
   }
-  assert.ok(names.includes('classic.PreToolUse'), '应触发 Claude Code 兼容钩子');
+  assert.ok(names.includes('hook.tool.pre'), '应触发工具前置钩子');
 });
 
 // 13. services() 对外 API 面

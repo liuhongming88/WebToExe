@@ -43,8 +43,8 @@ const HOST = args.host || '127.0.0.1';
 function findSkillsIndex(explicit) {
   if (explicit) return resolve(explicit);
   const c = [
-    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),
-    join(__dir, 'skills-index.json'),
+    join(__dir, 'skills', 'index.json'),                                           // 自带技能库优先
+    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),  // 兼容外部索引
   ];
   return c.find(existsSync) || null;
 }

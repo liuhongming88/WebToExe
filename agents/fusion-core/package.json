@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "description": "跨平台总控 Agent 内核：融合 WorkBuddy/Qoder/Trae 运行时机理 + 抽取的技能与规则资产；模型后端可替换。",
+  "description": "跨平台总控 Agent 内核：自带回合循环、工具权限门、记忆与技能路由；模型后端可替换。",
   "bin": {
     "fusion-agent": "./cli.mjs"
   },

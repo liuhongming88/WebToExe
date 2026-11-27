@@ -1,4 +1,4 @@
-// 事件总线：融合三家的"事件驱动"共性（WorkBuddy host-api 的 143 事件模型）
+// 事件总线：服务 / 事件 / 类型三层契约的事件驱动骨架
 // 设计要点：
 // 1. 事件名用 `<服务>.<动作>` 点分格式，与三家一致（prompt.compose / tool.call / turn.start）
 // 2. 处理器错误隔离：一个 listener 抛错不影响其他 listener，也不中断回合
