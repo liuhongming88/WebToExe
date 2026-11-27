@@ -6,7 +6,7 @@
 //   node cli.mjs --interactive
 //   node cli.mjs --json-lines            # 从 stdin 读 {"message": "..."} 一行一条
 //   node cli.mjs --backend openai --base-url https://api.openai.com/v1 --model gpt-4o-mini
-//   node cli.mjs --skills-index ../docs/agent-fusion/fused/skills-index.json
+//   node cli.mjs --skills-index ./skills/index.json
 
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
@@ -39,9 +39,8 @@ function parseArgs(argv) {
 function findSkillsIndex(explicit) {
   if (explicit) return resolve(explicit);
   const candidates = [
-    join(__dir, 'skills', 'index.json'),                                            // 内核自带技能库（优先）
-    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),   // 外部索引（兼容）
-    join(__dir, 'skills-index.json'),
+    join(__dir, 'skills', 'index.json'),        // 内核自带技能库（唯一来源）
+    join(__dir, 'skills-index.json'),           // 外部索引兜底（同目录放置即生效）
   ];
   return candidates.find(existsSync) || null;
 }
@@ -180,20 +179,46 @@ async function main() {
   if (args.interactive || args.i || process.stdin.isTTY) {
     const s = await kernel.createSession({ meta: { platform: 'cli-repl', cwd: workspace } });
     console.log(`fusion-agent 交互模式（后端=${kernel.model.name}，技能=${skills ? skills.count : 0}，工作区=${workspace}）`);
-    console.log('输入 /exit 退出，/clear 清空上下文，/trace 看轨迹，/usage 看用量\n');
+    console.log('输入 /exit 退出，/clear 清空上下文，/trace 看轨迹，/usage 看用量，/facts 查看或写入长期事实（/facts 目标=做总控Agent）\n');
     const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: '> ' });
     rl.prompt();
+    let closing = false;
     rl.on('line', async (line) => {
       const t = line.trim();
       if (!t) { rl.prompt(); return; }
-      if (t === '/exit') { rl.close(); return; }
+      if (t === '/exit') {
+        // 先落盘再退：持久 KV 是 200ms 定时写，直接 exit 会丢最近的写入
+        closing = true;
+        try { await (kernel.store?.close?.() ?? kernel.store?.flush?.()); } catch (e) { console.error(`[warn] 落盘失败: ${e.message}`); }
+        rl.close();
+        return;
+      }
       if (t === '/clear') { await kernel.compact(s, { keepRecent: 0 }); console.log('[已清空]'); rl.prompt(); return; }
       if (t === '/trace') { printTrace(kernel); rl.prompt(); return; }
       if (t === '/usage') { console.log(JSON.stringify(s.memory.usage)); rl.prompt(); return; }
+      if (t === '/facts' || t.startsWith('/facts ')) {
+        const rest = t.slice(6).trim();
+        if (!rest) {
+          console.log(JSON.stringify(kernel.state.get('facts', { ns: `session:${s.id}`, fallback: {} }), null, 2));
+        } else {
+          const facts = {};
+          for (const pair of rest.split(/\s+/)) {
+            const i = pair.indexOf('=');
+            if (i > 0) facts[pair.slice(0, i)] = pair.slice(i + 1);
+          }
+          kernel.setFacts(s, { ...kernel.state.get('facts', { ns: `session:${s.id}`, fallback: {} }), ...facts });
+          console.log(`[已写入长期事实] ${Object.keys(facts).join(', ')}`);
+        }
+        rl.prompt(); return;
+      }
       try { await runOnce(t, s); } catch (e) { console.error(`[错误] ${e.message}`); }
       rl.prompt();
     });
-    rl.on('close', () => { console.log('\n[退出]'); process.exit(0); });
+    rl.on('close', () => {
+      console.log('\n[退出]');
+      // 不再硬 exit(0)：让进行中的落盘自然完成，未 unref 的句柄会等它
+      if (!closing) { try { kernel.store?.close?.(); } catch { /* 退出路径不阻断 */ } }
+    });
     return;
   }
 

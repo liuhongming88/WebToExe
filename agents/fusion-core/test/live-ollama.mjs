@@ -21,7 +21,7 @@ const model = createModel({
   temperature: 0,
 });
 
-const indexPath = [join(__dir, '..', 'skills', 'index.json'), join(__dir, '..', '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json')].find(existsSync);
+const indexPath = [join(__dir, '..', 'skills', 'index.json'), join(__dir, '..', 'skills-index.json')].find(existsSync);
 let skills = null;
 if (indexPath) {
   skills = new SkillRouter({ indexPath });

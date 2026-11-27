@@ -4,7 +4,7 @@
 // 运行：node test/smoke.mjs
 
 import assert from 'node:assert/strict';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import FusionKernel from '../src/kernel.mjs';
@@ -184,15 +184,24 @@ await test('技能路由：自带技能库命中且正文可读', async () => {
   assert.ok(body, `自带库应能读到正文: ${hit[0].id}`);
 });
 
-await test('技能路由：兼容外部索引格式', async () => {
-  const idx = join(__dir, '..', '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json');
-  const { existsSync } = await import('node:fs');
-  if (!existsSync(idx)) { console.log('        (外部索引不存在，跳过)'); return; }
-  const r = new SkillRouter({ indexPath: idx });
+await test('技能路由：兼容外部索引格式（临时构造）', async () => {
+  const { writeFile, mkdir } = await import('node:fs/promises');
+  const ext = join(tmpDir, 'ext');
+  await mkdir(join(ext, 'sk'), { recursive: true });
+  await writeFile(join(ext, 'skil.md'), '# 外部技能正文\n', 'utf8');
+  const idxFile = join(ext, 'index.json');
+  await writeFile(idxFile, JSON.stringify({
+    skills: [{ id: 'ext-demo', name: '外部演示技能', description: '演示外部索引字段', file: 'skil.md', level: 'pure-method' }],
+  }), 'utf8');
+  const r = new SkillRouter({ indexPath: idxFile });
   await r.load();
-  assert.ok(r.count > 50, `技能数偏少: ${r.count}`);
-  const hit = r.match('生成 Word 文档', { limit: 2 });
-  assert.ok(hit.length > 0);
+  assert.equal(r.count, 1);
+  const hit = r.match('外部演示技能', { limit: 2 });
+  assert.ok(hit.length > 0, '外部索引应可路由');
+  assert.equal(hit[0].score > 0, true);
+  assert.equal(hit[0]._candidates, undefined, 'match 结果不应泄漏内部候选路径');
+  const body = await r.readBody('ext-demo');
+  assert.ok(body && body.includes('外部技能正文'), `应读到正文，实际: ${body}`);
 });
 
 // 9. 上下文压缩
@@ -320,7 +329,135 @@ await test('回合中止：abort 后 stopReason=aborted', async () => {
   assert.equal(r.stopReason, 'aborted', `实际 stopReason=${r.stopReason}`);
 });
 
-await rm(tmpDir, { recursive: true, force: true });
+// 17. 清空上下文（keepRecent=0 的真实语义）
+await test('上下文清空：keepRecent=0 只留摘要条', async () => {
+  const k = await makeKernel();
+  const s = await k.createSession({});
+  for (let i = 0; i < 6; i++) {
+    s.memory.addUser(`旧问题 ${i}`);
+    s.memory.addAssistant(`旧回答 ${i}`);
+  }
+  const r = await k.compact(s, { keepRecent: 0 });
+  assert.equal(r.summarized, true);
+  assert.equal(s.memory.messages.length, 1, `清空后应只剩 1 条摘要，实际 ${s.memory.messages.length}`);
+  assert.ok(s.memory.messages[0].content.includes('摘要'));
+});
+
+// 18. 摘要器必须真接上（私有字段不能靠外部挂属性）
+await test('压缩：注入的摘要器真正生效', async () => {
+  const fakeModel = {
+    name: 'fake-summarizer',
+    complete: async () => ({ text: '真摘要XYZ：已确认口径 3 条', toolCalls: [], usage: { input: 0, output: 0 }, stopReason: 'stop' }),
+  };
+  const k = await FusionKernel.create({ model: fakeModel, workspace: tmpDir, dataDir: undefined });
+  const s = await k.createSession({});
+  for (let i = 0; i < 10; i++) {
+    s.memory.addUser(`问题 ${i}`);
+    s.memory.addAssistant(`回答 ${i}`);
+  }
+  await k.compact(s, { keepRecent: 2 });
+  assert.ok(s.memory.messages[0].content.includes('真摘要XYZ'),
+    `摘要未生效，实际首条: ${s.memory.messages[0].content.slice(0, 60)}`);
+});
+
+// 19. 中止后不能留下没有回复的 tool_calls（否则下一轮协议 400，会话坏死）
+await test('中止：未执行的工具调用补位，协议保持完整', async () => {
+  const k = await makeKernel({
+    script: [
+      { toolCalls: [{ name: 'fs_list', input: { dir: '.' } }, { name: 'fs_list', input: { dir: '.' } }] },
+      { text: '不该到这里' },
+    ],
+  });
+  const s = await k.createSession({});
+  let aborted = false;
+  const r = await k.runTurn(s, '两个调用', {
+    onEvent: (rec) => {
+      if (!aborted && rec.event === 'tool.check') { aborted = true; k.abortTurn(s); }
+    },
+  });
+  assert.equal(aborted, true);
+  const assistantIdx = s.memory.messages.findIndex(m => m.tool_calls?.length);
+  assert.ok(assistantIdx >= 0, '应有带 tool_calls 的 assistant 消息');
+  const ids = s.memory.messages[assistantIdx].tool_calls.map(tc => tc.id);
+  const replied = s.memory.messages.filter(m => m.role === 'tool' && m.tool_call_id);
+  assert.equal(replied.length, ids.length, `tool_calls=${ids.length} 但 tool 回复=${replied.length}，协议会 400`);
+  for (const id of ids) assert.ok(replied.some(m => m.tool_call_id === id), `缺少 ${id} 的回复`);
+});
+
+// 20. 目录列举必须有条目上限
+await test('fs_list：条目上限生效并标记截断', async () => {
+  const bulk = join(tmpDir, 'bulk');
+  await mkdir(bulk, { recursive: true });
+  for (let i = 0; i < 30; i++) await writeFile(join(bulk, `f${i}.txt`), 'x', 'utf8');
+  const k = await makeKernel();
+  const r = await k.tools.call('fs_list', { dir: 'bulk', maxItems: 5 });
+  assert.equal(r.ok, true, r.error);
+  assert.ok(r.value.count <= 5, `应被上限截断，实际 ${r.value.count}`);
+  assert.equal(r.value.truncated, true);
+});
+
+// 21. 二进制文件不能被当成文本吐出来
+await test('fs_read：二进制文件不当文本读', async () => {
+  const bin = join(tmpDir, 'blob.bin');
+  await writeFile(bin, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0xff, 0xfe, 0x01]));
+  const k = await makeKernel();
+  const r = await k.tools.call('fs_read', { path: 'blob.bin' });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.value.binary, true, '应识别为二进制');
+  assert.ok(r.value.text.includes('二进制文件'));
+});
+
+// 22. 内置规则必须真进系统提示，不能是躺在目录里的死文件
+await test('规则：内置规则装载并进入系统提示', async () => {
+  const k = await makeKernel();
+  assert.ok(k.rulesText.length > 500, `规则未装载，长度=${k.rulesText.length}`);
+  assert.ok(k.rulesText.includes('工具使用纪律'), '应含工具纪律规则');
+
+  const composed = await k.composer.compose({ identity: 'x', rules: k.rulesText.slice(0, 8000), task: 't' });
+  assert.ok(composed.system.includes('工具使用纪律'), '规则应出现在系统提示里');
+
+  const s = await k.createSession({});
+  const r = await k.runTurn(s, '随便问一句');
+  const pc = r.events.find(e => e.event === 'prompt.compose');
+  assert.ok(pc.payload.sections.includes('rules'), `分节里应有 rules，实际: ${pc.payload.sections.join(',')}`);
+});
+
+// 23. 长期事实要能进记忆节
+await test('长期事实：setFacts 后进入记忆节', async () => {
+  const k = await makeKernel();
+  const s = await k.createSession({});
+  k.setFacts(s, { 目标: '做任意平台的总控Agent' });
+  const r = await k.runTurn(s, '继续');
+  const pc = r.events.find(e => e.event === 'prompt.compose' && e.payload.step === 1);
+  assert.ok(pc.payload.sections.includes('memory'), `记忆节应出现，实际: ${pc.payload.sections.join(',')}`);
+});
+
+// 24. 子代理嵌套深度必须被呼叫链上的真实深度拦住
+await test('子代理：嵌套递归被深度上限拦截', async () => {
+  const k = await makeKernel({ script: [{ text: '子代理完成' }, { text: '子代理完成' }] });
+  let spawnerCalls = 0;
+  k.agents.setSpawner(async (spec, task) => {
+    spawnerCalls++;
+    return k.agents.spawn('explorer', task);
+  });
+  await k.agents.spawn('explorer', '嵌套试试');
+  assert.ok(spawnerCalls <= 2, `递归未被拦住，spawner 被调用 ${spawnerCalls} 次`);
+});
+
+// 25. 持久 KV 并发 load 必须是同一份数据
+await test('DiskStore：并发 load 只读一次、不互相覆盖', async () => {
+  const file = join(tmpDir, 'kv2.json');
+  await writeFile(file, JSON.stringify({ seed: 1 }), 'utf8');
+  const ds = new DiskStore(file);
+  const [a, b] = await Promise.all([ds.load(), ds.load()]);
+  assert.equal(a, b, '并发 load 应返回同一对象');
+  assert.equal(a.seed, 1);
+  await ds.set('extra', 2);
+  assert.equal(await ds.get('extra'), 2);
+  await ds.close();   // 停掉定时器，否则后面的目录清理会和后台写盘撞上
+});
+
+await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败\n`);
 if (fail > 0) process.exitCode = 1;

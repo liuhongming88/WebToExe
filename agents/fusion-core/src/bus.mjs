@@ -1,9 +1,9 @@
 // 事件总线：服务 / 事件 / 类型三层契约的事件驱动骨架
 // 设计要点：
-// 1. 事件名用 `<服务>.<动作>` 点分格式，与三家一致（prompt.compose / tool.call / turn.start）
+// 1. 事件名用 `<服务>.<动作>` 点分格式（prompt.compose / tool.call / turn.start）
 // 2. 处理器错误隔离：一个 listener 抛错不影响其他 listener，也不中断回合
 // 3. 未实现事件不崩：emit 未知事件返回 `{ handled: false }`，由调用方降级
-// 4. 可观测：保留最近 N 条事件日志，供 trace 与调试
+// 4. 可观测：保留最近 N 条事件日志，供 trace 与调试（日志只存摘要，不驻留 payload）
 
 export class EventBus {
   #handlers = new Map();     // event -> Set<fn>
@@ -47,7 +47,8 @@ export class EventBus {
    * handled=false 表示没有任何处理器，调用方应走降级路径（不视为失败）。
    */
   async emit(event, payload = undefined, meta = undefined) {
-    const entry = { at: Date.now(), event, payload, meta, errors: [] };
+    // 日志只存摘要：直接存 payload 引用会让环形日志长期扣着工具结果这类大对象
+    const entry = { at: Date.now(), event, meta, errors: [], payloadSummary: summarize(payload) };
     this.#push(entry);
 
     if (this.#anyHandler) {
@@ -87,7 +88,7 @@ export class EventBus {
   /** 最近事件日志（浅拷贝，避免外部改动内部状态） */
   log(limit = 50) {
     return this.#log.slice(-limit).map(e => ({
-      at: e.at, event: e.event, errors: e.errors,
+      at: e.at, event: e.event, errors: e.errors, payload: e.payloadSummary,
     }));
   }
 
@@ -95,4 +96,15 @@ export class EventBus {
 
   /** 已订阅的事件名清单 */
   events() { return [...this.#handlers.keys()].sort(); }
+}
+
+/** 事件载荷摘要：只留类型与紧凑内容，避免日志长期持有大对象 */
+function summarize(payload) {
+  if (payload == null) return null;
+  if (typeof payload === 'string') return payload.length > 120 ? `${payload.slice(0, 120)}…` : payload;
+  if (typeof payload !== 'object') return payload;
+  try {
+    const s = JSON.stringify(payload);
+    return s.length > 200 ? `[object ${s.length} chars]` : JSON.parse(s);
+  } catch { return '[unserializable]'; }
 }

@@ -1,5 +1,5 @@
 // FusionKernel —— 总控内核本体
-// 把三家的运行时机理合成一条可执行的回合循环，并对外暴露 21 服务的可用子集。
+// 把通行做法里的运行时机理合成一条可执行的回合循环，并对外暴露一套服务面。
 //
 // 回合骨架（服务与事件同构的那条链）：
 //   session.start
@@ -12,8 +12,11 @@
 //        └─ turn.complete / turn.abort
 //    └─ session.compact            上下文压缩
 //
-// 三方冲突处理都落在这条链上，见下方每个环节的注释。
+// 各家实现的冲突点都收敛到这条链上处理，见下方每个环节的注释。
 
+import { readFile, readdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EventBus } from './bus.mjs';
 import { PromptComposer, DEFAULT_IDENTITY, DEFAULT_TOOLS_NOTE } from './prompt.mjs';
 import { ToolRegistry, DECISION, registerBuiltinTools } from './tools.mjs';
@@ -23,6 +26,28 @@ import { SkillRouter, BINDING } from './skills.mjs';
 import { AgentRegistry, BUILTIN_AGENT_TYPES } from './agents.mjs';
 
 let sessionSeq = 0;
+const __dir = dirname(fileURLToPath(import.meta.url));
+
+/** 规则装载顺序：核心行为纪律在前，小模型预算不够时先被裁掉的是次要纪律 */
+const RULE_ORDER = ['agent-loop', 'tool-use', 'result-presentation', 'task-management', 'interaction-modes', 'memory-system', 'a2a-delegation', 'engineering-feedback'];
+
+/** 读取内核自带的规则目录，按重要性排序（缺失即视为无规则，不影响启动） */
+async function loadBuiltinRules(dir) {
+  try {
+    const files = (await readdir(dir)).filter(f => f.endsWith('.md'));
+    const base = new Map(files.map(f => [f.replace(/\.md$/, ''), f]));
+    const ordered = RULE_ORDER.map(b => base.get(b)).filter(Boolean);
+    const rest = files
+      .filter(f => !RULE_ORDER.includes(f.replace(/\.md$/, '')))
+      .sort();
+    const parts = [];
+    for (const f of [...ordered, ...rest]) {
+      const text = (await readFile(join(dir, f), 'utf8')).trim();
+      if (text) parts.push(text);
+    }
+    return parts;
+  } catch { return []; }
+}
 
 export class FusionKernel {
   constructor(opts = {}) {
@@ -33,14 +58,18 @@ export class FusionKernel {
     this.store = opts.store || (opts.dataDir ? createStore(opts.dataDir) : null);
     this.composer = opts.composer || new PromptComposer({ identity: opts.identity });
     this.skills = opts.skills || null;
-    this.agents = opts.agents || new AgentRegistry();
+    this.agents = opts.agents || new AgentRegistry({ maxDepth: opts.maxSubDepth ?? 2 });
     this.identity = opts.identity || DEFAULT_IDENTITY;
     this.maxSteps = opts.maxSteps ?? 12;
+    this.maxRulesChars = opts.maxRulesChars ?? 2400;
+    this.loadRules = opts.loadRules !== false;
+    this.rulesDir = opts.rulesDir || join(__dir, '..', 'rules');
+    this.rulesParts = [];
     this.sessions = new Map();
     this.hooks = { preToolUse: [], postToolUse: [], sessionStart: [], sessionEnd: [] };
 
     // 子代理 spawner：进程内子会话，共享工具表但独立上下文
-    this.agents.setSpawner((spec, task, ctx) => this.#runSubAgent(spec, task, ctx));
+    this.agents.setSpawner((spec, task) => this.#runSubAgent(spec, task));
 
     for (const t of (opts.agentTypes || BUILTIN_AGENT_TYPES)) this.agents.register(t);
     if (opts.builtinTools !== false) {
@@ -48,13 +77,17 @@ export class FusionKernel {
     }
   }
 
-  /** 异步初始化：加载技能索引 */
+  /** 异步初始化：加载技能索引 + 内置规则 */
   async init() {
     if (this.skills && this.skills instanceof SkillRouter && this.skills.count === 0) {
       await this.skills.load();
     }
+    if (this.loadRules) this.rulesParts = await loadBuiltinRules(this.rulesDir);
     return this;
   }
+
+  /** 装载的规则全文（供诊断/测试；预算裁剪在组装时做） */
+  get rulesText() { return this.rulesParts.join('\n\n'); }
 
   static async create(opts) { return new FusionKernel(opts).init(); }
 
@@ -105,7 +138,8 @@ export class FusionKernel {
       });
       return r.text || headText.slice(0, 500);
     };
-    session.memory.__summarizer = summarizer;
+    // 必须走 setter：记忆层的摘要器是私有字段，往会话对象上挂属性读不到
+    session.memory.setSummarizer(summarizer);
     const r = await session.memory.compact(opts);
     await this.bus.emit('session.compact', { sessionId: session.id, ...r });
     return r;
@@ -136,6 +170,8 @@ export class FusionKernel {
     const turnId = `t_${Date.now().toString(36)}_${++sessionSeq}`;
     const ac = new AbortController();
     session.abort = ac;
+    // 时间戳在回合开始时取一次并固定：每步都刷新会让系统提示前缀变化，服务端前缀缓存全废
+    session._turnStartedIso = new Date().toISOString();
     const events = [];
     const emit = async (event, payload) => {
       const rec = { event, payload };
@@ -174,9 +210,7 @@ export class FusionKernel {
           : '';
         const composed = await this.composer.compose({
           identity: session.identity,
-          rules: planFirst && steps === 1
-            ? '本轮先输出简短计划（3-6 步），不要直接动手；计划之后按步骤执行。'
-            : undefined,
+          rules: this.#rulesSection(planFirst && steps === 1),
           skills: skillSection || undefined,
           task: userText,
           memory: this.#memorySection(session),
@@ -227,7 +261,13 @@ export class FusionKernel {
 
         const ctx = { sessionId: session.id, turnId, step: steps };
         for (const tc of res.toolCalls) {
-          if (ac.signal.aborted) break;
+          // 中止后仍要给每个未执行的调用补一条 tool 响应：
+          // 少了它，下一轮 messages 里就是"有 tool_calls 却没有对应 tool 回复"，
+          // OpenAI 协议直接 400，该会话从此坏死。
+          if (ac.signal.aborted) {
+            session.memory.addTool(tc.name, { error: '回合已中止，未执行' }, { callId: tc.id });
+            continue;
+          }
 
           // 工具前置钩子（外部钩子体系可按同名事件挂载）
           await emit('hook.tool.pre', { name: tc.name, input: tc.input });
@@ -281,7 +321,8 @@ export class FusionKernel {
   // -------------------------------------------------------------------------
   // 子代理
   // -------------------------------------------------------------------------
-  async #runSubAgent(spec, task, { depth = 1 } = {}) {
+  async #runSubAgent(spec, task) {
+    // 深度护栏在 AgentRegistry.spawn 里（唯一入口），这里只负责把子会话跑起来
     const sub = await this.createSession({
       meta: { subagent: spec.name, parent: spec.parentId },
       identity: spec.identity,
@@ -299,6 +340,19 @@ export class FusionKernel {
   // -------------------------------------------------------------------------
   // 分节内容
   // -------------------------------------------------------------------------
+  /** 行为规则节：按整份规则累积到预算，不切半条；再接本轮临时附加要求 */
+  #rulesSection(extra) {
+    const parts = [];
+    let used = 0;
+    for (const p of this.rulesParts) {
+      if (used + p.length > this.maxRulesChars) break;
+      parts.push(p);
+      used += p.length;
+    }
+    if (extra) parts.push('本轮先输出简短计划（3-6 步），不要直接动手；计划之后按步骤执行。');
+    return parts.length ? parts.join('\n\n') : undefined;
+  }
+
   #memorySection(session) {
     const facts = this.state.get('facts', { ns: `session:${session.id}`, fallback: null });
     if (!facts) return '';
@@ -310,7 +364,7 @@ export class FusionKernel {
     if (session.meta?.platform) lines.push(`- 接入平台: ${session.meta.platform}`);
     if (session.meta?.cwd) lines.push(`- 工作区: ${session.meta.cwd}`);
     if (session.meta?.surface) lines.push(`- 交互面: ${session.meta.surface}`);
-    lines.push(`- 时间: ${new Date().toISOString()}`);
+    lines.push(`- 时间: ${session._turnStartedIso || new Date().toISOString()}`);
     return lines.join('\n');
   }
 
@@ -343,6 +397,7 @@ export class FusionKernel {
       'agent.register': (spec) => k.agents.register(spec),
       'agent.spawn': (n, t) => k.agents.spawn(n, t),
       'agent.list': () => k.agents.list(),
+      'session.facts': (s, facts) => k.setFacts(s, facts),
       'skill.match': (q, o) => (k.skills ? k.skills.match(q, o) : []),
       'skill.read': (id, o) => (k.skills ? k.skills.readBody(id, o) : null),
       'state.get': (key, o) => k.state.get(key, o),

@@ -144,8 +144,10 @@ function normalizeMock(resp, req) {
 // ---------------------------------------------------------------------------
 export function createModel(config = {}) {
   const backend = config.backend || 'mock';
-  const baseURL = normalizeBase(config.baseURL, DEFAULT_BASE[backend] || OPENAI_DEFAULT);  const apiKey = config.apiKey || process.env.FUSION_API_KEY || '';
-  const model = config.model || 'gpt-4o-mini';
+  const baseURL = normalizeBase(config.baseURL, DEFAULT_BASE[backend] || OPENAI_DEFAULT);
+  const apiKey = config.apiKey || process.env.FUSION_API_KEY || '';
+  // ollama 没有通用默认模型名，猜一个只会拿到 404；留空并在请求前明确报错
+  const model = config.model || (backend === 'ollama' ? '' : 'gpt-4o-mini');
   const timeoutMs = config.timeoutMs ?? 120_000;
   const mock = new MockBackend({ script: config.script });
 
@@ -159,6 +161,10 @@ export function createModel(config = {}) {
         throw new Error(`model backend ${backend} HTTP ${res.status}: ${body.slice(0, 300)}`);
       }
       return await res.json();
+    } catch (err) {
+      // 超时表现成 AbortError，不包装的话上层只会看到 "This operation was aborted"
+      if (err?.name === 'AbortError') throw new Error(`模型请求超时（${timeoutMs}ms）`);
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -176,14 +182,18 @@ export function createModel(config = {}) {
       if (backend === 'mock') return mock.complete(req);
 
       if (backend === 'ollama') {
+        if (!req.model && !model) throw new Error('ollama 后端需要指定模型名（--model <本地模型名>）');
+        const pick = req.model || model;
         const json = await httpJson(`${baseURL}/api/chat`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            model: req.model || model,
+            model: pick,
             messages: adaptMessagesForOllama(req.messages),
             stream: false,
-            tools: req.tools?.length ? req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })) : undefined,
+            // 显式上下文窗口：默认 4096 装不下"系统提示 + 全量工具定义 + 历史"
+            options: { num_ctx: req.numCtx || config.numCtx || 8192 },
+            tools: req.tools?.length ? req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } })) : undefined,
           }),
         });
         const msg = json?.message || {};

@@ -30,20 +30,33 @@ export class StateStore {
 export class DiskStore {
   #file;
   #data = null;
+  #loading = null;
   #dirty = false;
+  #flushing = false;
+  #pending = false;
   #flushTimer = null;
 
   constructor(filePath) { this.#file = filePath; }
 
+  /**
+   * 并发安全：同时进来的多个 load 只读一次盘。
+   * 否则两个 load 各自赋值 #data，后完成的会把先完成那边已写入的数据顶掉。
+   */
   async load() {
     if (this.#data) return this.#data;
-    try {
-      const raw = await readFile(this.#file, 'utf8');
-      this.#data = JSON.parse(raw);
-    } catch {
-      this.#data = {};
-    }
-    return this.#data;
+    if (this.#loading) return this.#loading;
+    this.#loading = (async () => {
+      let data = {};
+      try {
+        const raw = await readFile(this.#file, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed;
+      } catch { /* 文件不存在或损坏：从空 KV 开始，不阻断启动 */ }
+      this.#data = data;
+      this.#loading = null;
+      return data;
+    })();
+    return this.#loading;
   }
 
   async get(key, fallback) { const d = await this.load(); return key in d ? d[key] : fallback; }
@@ -51,13 +64,31 @@ export class DiskStore {
   async delete(key) { const d = await this.load(); const had = key in d; delete d[key]; this.#scheduleFlush(); return had; }
   async keys() { return Object.keys(await this.load()); }
 
+  /**
+   * 落盘。
+   * 关键点：
+   *   1. 只有写成功才清脏标 —— 先清后写一旦写失败，数据永不再落盘，静默丢失。
+   *   2. 同一实例不并发写同一临时文件；写期间又有新数据则排一次补写。
+   */
   async flush() {
-    if (!this.#dirty || !this.#data) return;
-    this.#dirty = false;
-    await mkdir(dirname(this.#file), { recursive: true });
-    const tmp = `${this.#file}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.#data, null, 2), 'utf8');
-    await rename(tmp, this.#file);
+    if (!this.#data) return;
+    if (this.#flushing) { this.#pending = true; return; }
+    this.#flushing = true;
+    let ok = false;
+    try {
+      await mkdir(dirname(this.#file), { recursive: true });
+      const tmp = `${this.#file}.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify(this.#data, null, 2), 'utf8');
+      await rename(tmp, this.#file);
+      ok = true;
+    } finally {
+      this.#flushing = false;
+      if (ok) {
+        this.#dirty = false;
+        if (this.#pending) { this.#pending = false; this.#scheduleFlush(); }
+      }
+      // 失败：保留 #dirty，下次 set/定时器会再试，不丢数据也不无限重试
+    }
   }
 
   #scheduleFlush() {
@@ -65,6 +96,15 @@ export class DiskStore {
     if (this.#flushTimer) clearTimeout(this.#flushTimer);
     this.#flushTimer = setTimeout(() => { this.flush().catch(() => {}); }, 200);
     if (typeof this.#flushTimer.unref === 'function') this.#flushTimer.unref();
+  }
+
+  /**
+   * 关闭：停掉定时器并把残余写盘。
+   * 少了它，进程退出的瞬间定时器可能正在写临时文件，目录/文件句柄会被占住。
+   */
+  async close() {
+    if (this.#flushTimer) { clearTimeout(this.#flushTimer); this.#flushTimer = null; }
+    await this.flush();
   }
 }
 
@@ -83,6 +123,14 @@ export class SessionMemory {
   constructor({ meta = {}, summarizer = null } = {}) {
     this.#meta = meta;
     this.#summarizer = summarizer;
+  }
+
+  /**
+   * 注入真摘要函数。不接的话压缩退化为"折叠 N 条"的标注，入口层应在启动时接上。
+   */
+  setSummarizer(fn) {
+    this.#summarizer = typeof fn === 'function' ? fn : null;
+    return this;
   }
 
   get meta() { return this.#meta; }
@@ -120,14 +168,16 @@ export class SessionMemory {
    * @returns {{before:number, after:number, summarized:boolean}}
    */
   async compact({ keepRecent = 8, maxChars = 80_000 } = {}) {
-    const total = this.#messages.reduce((n, m) => n + String(m.content || '').length, 0);
-    if (this.#messages.length <= keepRecent && total <= maxChars) {
+    const keep = Math.max(0, Number(keepRecent) || 0);
+    const total = this.#messages.reduce((n, m) => n + textOf(m).length, 0);
+    if (keep > 0 && this.#messages.length <= keep && total <= maxChars) {
       return { before: this.#messages.length, after: this.#messages.length, summarized: false };
     }
 
-    const head = this.#messages.slice(0, Math.max(0, this.#messages.length - keepRecent));
-    const tail = this.#messages.slice(-keepRecent);
-    const headText = head.map(m => `${m.role}: ${String(m.content || '').slice(0, 2000)}`).join('\n');
+    // keep=0 表示"清空上下文"：slice(-0) 会返回整个数组，必须显式给空尾段
+    const tail = keep > 0 ? this.#messages.slice(-keep) : [];
+    const head = this.#messages.slice(0, Math.max(0, this.#messages.length - tail.length));
+    const headText = head.map(m => `${m.role}: ${textOf(m).slice(0, 2000)}`).join('\n');
 
     let summary;
     if (typeof this.#summarizer === 'function') {
@@ -142,6 +192,14 @@ export class SessionMemory {
     ];
     return { before: head.length + tail.length, after: this.#messages.length, summarized: true };
   }
+}
+
+/** 安全取消息文本：content 可能是字符串、数组（多模态）或对象，一律压成可计长/可拼接的字符串 */
+function textOf(message) {
+  const c = message?.content;
+  if (c == null) return '';
+  if (typeof c === 'string') return c;
+  try { return JSON.stringify(c); } catch { return String(c); }
 }
 
 function stringifyResult(result) {

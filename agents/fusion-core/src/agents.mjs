@@ -1,9 +1,17 @@
-// 子代理层：子代理接口的三方法（register / spawn / list）
+// 子代理层：子代理接口的 register / spawn / list
 //
-// 融合裁决：
+// 设计要点：
 //   运行期子代理是内核的独立器官：模型看到的 Agent 工具，与内核的 agent.spawn 是同一个调用。
 //   这里实现进程内子会话（不是跨进程）：子代理共享内核与工具表，但有自己的记忆与提示。
 //   好处：任意平台接入时，总控可以按需"分兵"，而不必把任务全塞进一条上下文。
+//
+//   递归护栏必须放在 spawn 这个唯一入口上：spawner 是可替换的，
+//   护栏若挂在某个具体 spawner 实现里，换个 spawner 就等于把护栏拆了。
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/** 记录调用链上的子代理深度；嵌套 spawn 时才拿得到真实层级 */
+const spawnCtx = new AsyncLocalStorage();
 
 export class AgentRegistry {
   #types = new Map();   // 类型定义 name -> spec
@@ -55,18 +63,22 @@ export class AgentRegistry {
    * @param {string} task 交给它的任务描述
    * @param {object} opts { depth, parentId }
    */
-  async spawn(name, task, { depth = 0, parentId = null } = {}) {
+  async spawn(name, task, { depth = null, parentId = null } = {}) {
     const type = this.#types.get(name);
     if (!type) throw new Error(`未注册的子代理类型: ${name}`);
     if (typeof this.#spawner !== 'function') throw new Error('agent spawner 未注入');
-    if (depth >= this.#maxDepth) throw new Error(`子代理递归超过上限 ${this.#maxDepth}`);
+
+    // 真实深度 = 调用链上的深度 +1；显式传参只做覆盖，不作为默认
+    const realDepth = depth ?? ((spawnCtx.getStore()?.depth ?? 0) + 1);
+    if (realDepth > this.#maxDepth) throw new Error(`子代理递归超过上限 ${this.#maxDepth}`);
 
     const id = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const rec = { id, type: name, state: 'running', startedAt: Date.now(), parentId };
     this.#live.set(id, rec);
 
     try {
-      const result = await this.#spawner({ ...type, id, parentId }, task, { depth: depth + 1 });
+      const result = await spawnCtx.run({ depth: realDepth }, () =>
+        this.#spawner({ ...type, id, parentId, depth: realDepth }, task, { depth: realDepth }));
       rec.state = 'done';
       rec.result = result;
       return { id, ok: true, result };
@@ -77,7 +89,8 @@ export class AgentRegistry {
     } finally {
       rec.endedAt = Date.now();
       // 保持一段时间的可见性后清理，避免无限增长
-      setTimeout(() => this.#live.delete(id), 5 * 60 * 1000).unref?.();
+      const t = setTimeout(() => this.#live.delete(id), 5 * 60 * 1000);
+      t.unref?.();
     }
   }
 }

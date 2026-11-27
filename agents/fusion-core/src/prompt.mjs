@@ -42,8 +42,11 @@ export class PromptComposer {
    * @returns {Promise<{sections: Array<{id,title,body,chars,truncated}>, system: string, totalChars: number, dropped: string[]}>}
    */
   async compose(facts = {}) {
+    // priority 必须真生效：预算裁剪是先到先得，不先按 priority 排序的话
+    // 自定义节顺序一改，"谁先被截断"就跟 priority 说的相反了
+    const defs = [...this.#defaults].sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
     const raw = [];
-    for (const def of this.#defaults) {
+    for (const def of defs) {
       let body = await this.#resolveBody(def.id, facts);
       if (!body) continue;
       body = String(body).trim();

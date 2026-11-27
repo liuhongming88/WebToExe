@@ -1,4 +1,4 @@
-// 技能路由层：把抽取来的 101 项技能索引变成"可被总控调用的能力目录"
+// 技能路由层：把内置技能索引变成"可被总控调用的能力目录"
 //
 // 统一裁决（各家差异最大的一块）：
 //   技能的组织方式差异很大：目录式（SKILL.md）、包式、schema 式都有；
@@ -109,7 +109,10 @@ export class SkillRouter {
         if (ldesc.includes(t)) score += 1;
         if (s.category && s.category.toLowerCase().includes(t)) score += 2;
       }
-      if (score > 0) scored.push({ ...s, score });
+      if (score > 0) {
+        // 只回对外字段：内部候选路径不该随 match 结果流到平台侧
+        scored.push({ id: s.id, name: s.name, description: s.description, binding: s.binding, category: s.category, score });
+      }
     }
 
     return scored.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, limit);
@@ -124,12 +127,13 @@ export class SkillRouter {
     const s = this.#byId.get(id);
     if (!s || !s._candidates?.length) return null;
 
+    const cap = Math.max(1, Number(maxChars) || 6000);
     for (const p of s._candidates) {
       if (!existsSync(p)) continue;
       try {
         const text = await readFile(p, 'utf8');
         const stripped = stripFrontmatter(text);
-        const out = stripped.length > maxChars ? stripped.slice(0, maxChars) + '\n...(截断)' : stripped;
+        const out = stripped.length > cap ? stripped.slice(0, cap) + '\n...(截断)' : stripped;
         this.#cache.set(id, out);
         return out;
       } catch { /* 试下一个候选 */ }
@@ -163,8 +167,10 @@ export class SkillRouter {
 }
 
 function stripFrontmatter(text) {
-  if (!text.startsWith('---')) return text;
-  const end = text.indexOf('\n---', 3);
-  if (end === -1) return text;
-  return text.slice(end + 4).trimStart();
+  // 正文常带 BOM，不剥掉的话 startsWith('---') 判定失败，frontmatter 会漏进提示
+  const t = text.replace(/^\uFEFF/, '');
+  if (!t.startsWith('---')) return t;
+  const end = t.indexOf('\n---', 3);
+  if (end === -1) return t;
+  return t.slice(end + 4).trimStart();
 }

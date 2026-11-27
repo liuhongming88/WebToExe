@@ -4,7 +4,7 @@
 零依赖（只用 Node 内置模块），模型后端可换，可给任意平台当总控层。
 
 ```
-node test/smoke.mjs              # 18 项自测，全绿（mock，不需要模型）
+node test/smoke.mjs              # 27 项自测，全绿（mock，不需要模型）
 node test/live-ollama.mjs        # 真模型工具回合（本机 Ollama）
 node test/live-guard.mjs         # 真模型下的沙箱与权限门
 node cli.mjs -p "任务"            # CLI 单次
@@ -26,9 +26,11 @@ Agent 运行时这个东西，各家实现差异主要在八处。这里每一�
 | 工具权限 | `tool.check` 独立于模型，三级判定 allow/ask/deny | 换谁当脑，机器都不会被一句话交代出去。未授权默认拒 |
 | 工具沙箱 | 路径必须落在工作区内，跨盘符/UNC/设备路径一律拒 | 模型幻觉出绝对路径时不能真去读 |
 | 上下文 | 早轮折叠成摘要 + 保留近轮 | 长任务不炸上下文；无模型时降级为标注折叠 |
-| 子代理 | 进程内子会话，独立上下文、共享工具表、限深 2 | 分兵不串味；跨进程会带来状态同步成本 |
+| 子代理 | 进程内子会话，独立上下文、共享工具表、递归护栏在 `spawn` 唯一入口 | 分兵不串味；护栏挂在 spawner 实现里会被换 spawner 绕掉 |
 | 并发 | 同会话回合加互斥队列，会话创建去重 | 两条消息并发会把记忆写成交错的糊 |
 | 模型 | 只认 `complete / fork / classify` 三函数 | 换模型等于换一个实现，回合链一行不动 |
+| 行为规则 | `rules/` 8 份内联纪律，按重要性整份装载，默认预算 2400 字符 | 全量 15 KB 会把 4B 小模型的上下文直接撑爆（实测 4348 tokens > 4096） |
+| 鉴权与跨域 | HTTP 默认不开 CORS；给了 `--token` 强制校验 | 浏览器 JSON 请求要先过预检，关掉 CORS 才挡得住"任意网页打本地内核" |
 
 ---
 
@@ -96,13 +98,17 @@ node server.mjs --port 7812 --backend openai --base-url <endpoint> --model <name
 
 ```bash
 GET  /health
-POST /v1/session          {"meta":{...}}              -> {sessionId}
+POST /v1/session          {"meta":{...},"facts":{...}} -> {sessionId}
 POST /v1/turn             {"sessionId","message"}     -> {text,steps,usage,...}
 POST /v1/turn/stream      同上，SSE 逐事件推送
 POST /v1/tool             {"name","input"}            -> {ok,value,decision}
 POST /v1/session/compact
+POST /v1/facts            {"sessionId","facts":{...}} 写入长期事实
 GET  /tools /agents /trace
 ```
+
+鉴权与跨域：默认只监听 `127.0.0.1` 且不返回 CORS 头。要给浏览器直连，显式给
+`--allow-origin <origin>`；要开鉴权，给 `--token <值>`（请求带 `x-fusion-token` 或 `Authorization: Bearer`）。
 
 ### 3. SDK
 
@@ -137,10 +143,33 @@ createModel({ backend: 'mock' })
 - 端点可只写 `host:port`（自动补协议）
 - 各后端有自己的默认端点，不会把本地模型的请求打到云端去
 - Ollama 要求工具参数是对象，内部自动做 `arguments` 字符串↔对象适配
+- Ollama 显式设 `num_ctx=8192`（默认 4096 装不下"系统提示 + 工具定义 + 历史"）
+- Ollama 没给模型名时直接报错，不再拿云端模型名去打本地拿到 404
 
 ---
 
-## 六、自带技能库（57 项）
+## 六、内置规则库（8 份 + 1 个角色）
+
+`rules/` 是纯行为纪律文本，启动时装载进系统提示的「行为规则」节：
+
+```
+rules/
+├── agent-loop.md              主循环纪律（探索→行动→验收）
+├── tool-use.md                工具使用纪律
+├── result-presentation.md     结果呈现与最终答复
+├── task-management.md         任务管理与进度
+├── interaction-modes.md       五种交互模式
+├── memory-system.md           记忆分层
+├── a2a-delegation.md          多智能体委派
+└── engineering-feedback.md    工程协作铁律
+personas/
+└── code-reviewer.md           代码审查员角色定义
+```
+
+装载是按上面顺序**整份**累加，超出 `maxRulesChars`（默认 2400）就停，不切半条规则。
+大模型或需要全量纪律时把它调大：`FusionKernel.create({ maxRulesChars: 8000 })`。
+
+## 七、自带技能库（57 项）
 
 `skills/` 是内核自己的资产，不依赖任何外部目录：
 
@@ -163,7 +192,7 @@ skills/
 
 ---
 
-## 七、自测覆盖（18/18 通过）
+## 八、自测覆盖（27/27 通过）
 
 | 项 | 验证内容 |
 |---|---|
@@ -175,19 +204,28 @@ skills/
 | 步数上限 | 无限工具调用在 `maxSteps` 处截停 |
 | 提示组装 | 分节 ≥4，总字符 ≤ 预算，身份节在 |
 | 技能路由（自带库） | 57 项加载，命中 PPT，正文可读 |
-| 技能路由（外部索引） | 兼容旧格式，101 项可加载 |
+| 技能路由（外部索引） | 外部字段格式可加载、可路由、不泄漏内部路径 |
 | 上下文压缩 | 早轮折叠成摘要，保留近 4 条 |
+| 上下文清空 | `keepRecent=0` 真的清空，只留 1 条摘要 |
+| 摘要器接线 | 注入的摘要器真被调用（不是躺在属性上） |
 | 子代理 | `spawn explorer` 跑完返回结果，3 种内置类型 |
+| 子代理递归 | 嵌套 spawn 被深度上限拦住（换 spawner 也拦得住） |
 | 记忆 | `StateStore` + `DiskStore` 落盘可回读 |
+| 持久 KV 并发 | 两个并发 `load` 拿到同一份数据 |
 | 事件轨迹 | 7 个必需事件 + `hook.tool.pre` 全齐 |
 | services() | 11 个契约方法齐全且可调用 |
 | 事件总线 | 未知事件 `handled:false`，无错误 |
 | 并发排队 | 同会话两个回合同时发起，记忆顺序不交错 |
 | 回合中止 | `abort` 后 `stopReason=aborted` |
+| 中止协议完整 | 中止后未执行的 `tool_calls` 全部补位，不留协议破口 |
+| fs_list 上限 | 条目超上限被截断并标记 `truncated` |
+| fs_read 二进制 | 二进制文件不当文本吐出来 |
+| 内置规则 | 规则装载且真进「行为规则」节 |
+| 长期事实 | `setFacts` 后进「长期记忆」节 |
 
 ---
 
-## 八、真模型实测（2026-11-27）
+## 九、真模型实测（2026-11-27）
 
 接入本机 Ollama `spark-x2.6-4b:q4`（3.5 GB，4B 量化），不是 mock。
 
@@ -209,7 +247,7 @@ skills/
 
 ---
 
-## 九、已知边界（没验证过的，别当已完成）
+## 十、已知边界（没验证过的，别当已完成）
 
 1. **OpenAI 兼容端点未实测。** 只在 Ollama 上真跑过；云端与网关那套代码写了但没联调。
 2. **`model.fork` 只是"重发全量前缀"**，服务端 caching 是否真命中未验证，降本效果未知。
@@ -218,16 +256,20 @@ skills/
 5. **小模型会跑偏**：4B 模型容易"只列一层就下结论"，靠 prompt 压不住，得在工具 description 里写清参数语义（已做）。
 6. **`ui.* / mcp.* / audio.*` 是空的**，接 MCP 工具要自己注册。
 7. **没有 UI。** 纯内核 + CLI + HTTP。
+8. **符号链接没做 realpath**：工作区内若有指向区外的 junction/symlink，`fs_read` 能穿出去。字符串级沙箱挡不住这一层。
+9. **持久 KV 无跨进程锁**：两个进程共用同一 `dataDir` 会互相覆盖最后一次写入。
+10. **无重试、无工具并行、无速率限制**。完整清单见 `AUDIT.md` 的「已知残留风险」。
 
 ---
 
-## 十、目录
+## 十一、目录
 
 ```
 agents/fusion-core/
 ├── package.json
 ├── cli.mjs              CLI（单次 / REPL / json-lines）
-├── server.mjs           HTTP（7 端点，含 SSE）
+├── server.mjs           HTTP（8 端点，含 SSE、可选 token 与 CORS）
+├── AUDIT.md             代码审计报告（22 处缺陷的根因与修法）
 ├── src/
 │   ├── bus.mjs          事件总线（错误隔离 / 环形日志 / 未知事件降级）
 │   ├── kernel.mjs       内核：会话 + 回合状态机 + services() 契约面
@@ -236,10 +278,12 @@ agents/fusion-core/
 │   ├── model.mjs        complete / fork / classify，mock + openai + ollama
 │   ├── memory.mjs       StateStore / DiskStore / SessionMemory（压缩）
 │   ├── skills.mjs       技能索引路由 + 正文按需读取
-│   └── agents.mjs       子代理 register / spawn / list + 3 种内置类型
+│   └── agents.mjs       子代理 register / spawn / list + 递归护栏 + 3 种内置类型
+├── rules/               行为纪律 8 份（启动时装进系统提示）
+├── personas/            角色定义 1 份
 ├── skills/              自带技能库（57 项 + index.json）
 └── test/
-    ├── smoke.mjs        18 项自测
+    ├── smoke.mjs        27 项自测
     ├── live-ollama.mjs  真模型工具回合
     └── live-guard.mjs   真模型安全边界
 ```

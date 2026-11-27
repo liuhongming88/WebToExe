@@ -176,6 +176,19 @@ function resolveInside(root, inputPath) {
   return target;
 }
 
+/** 粗判二进制：前 4096 字节里出现 NUL，或控制字符占比过高 */
+function looksBinary(buf) {
+  const n = Math.min(buf.length, 4096);
+  if (!n) return false;
+  let ctrl = 0;
+  for (let i = 0; i < n; i++) {
+    const b = buf[i];
+    if (b === 0) return true;
+    if (b < 9 || (b > 13 && b < 32)) ctrl++;
+  }
+  return ctrl / n > 0.1;
+}
+
 export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
   const root = resolve(fsRoot || workspace || process.cwd());
 
@@ -190,17 +203,23 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       properties: {
         dir: { type: 'string', description: '相对工作区根的目录，默认 "."' },
         depth: { type: 'number', description: '递归深度：1=仅直接子项（默认），2=含子目录一层' },
+        maxItems: { type: 'number', description: '条目上限，默认 1200，超出即截断并标记 truncated' },
       },
       required: [],
     },
-    async handler({ dir = '.', depth = 1 }) {
+    async handler({ dir = '.', depth = 1, maxItems = 1200 }) {
       const abs = resolveInside(root, dir);
       const items = [];
       const maxDepth = Math.max(1, Math.min(Number(depth) || 1, 4));
+      // 必须有条目上限：递归扫到 node_modules 这类目录一次能吐几万条，直接把上下文撑爆
+      const limit = Math.max(1, Math.min(Number(maxItems) || 1200, 5000));
+      let truncated = false;
 
       async function walk(cur, level) {
+        if (items.length >= limit) { truncated = true; return; }
         const entries = await readdir(cur, { withFileTypes: true });
         for (const e of entries) {
+          if (items.length >= limit) { truncated = true; return; }
           const full = join(cur, e.name);
           const st = await stat(full).catch(() => null);
           items.push({
@@ -212,7 +231,7 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
         }
       }
       await walk(abs, 1);
-      return { dir: abs, depth: maxDepth, count: items.length, items };
+      return { dir: abs, depth: maxDepth, count: items.length, truncated, items };
     },
   });
 
@@ -228,10 +247,16 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       required: ['path'],
     },
     async handler({ path, maxChars = 20_000 }) {
+      const cap = Math.max(1, Math.min(Number(maxChars) || 20_000, 200_000));
       const abs = resolveInside(root, path);
-      const text = await readFile(abs, 'utf8');
-      const truncated = text.length > maxChars;
-      return { path: abs, chars: text.length, truncated, text: truncated ? text.slice(0, maxChars) : text };
+      const buf = await readFile(abs);
+      // 二进制按 utf8 读会变成一大串乱码，既没用又占上下文，直接挡掉
+      if (looksBinary(buf)) {
+        return { path: abs, binary: true, bytes: buf.length, chars: 0, truncated: false, text: `[二进制文件，${buf.length} 字节，未按文本读取]` };
+      }
+      const text = buf.toString('utf8');
+      const truncated = text.length > cap;
+      return { path: abs, chars: text.length, truncated, text: truncated ? text.slice(0, cap) : text };
     },
   });
 
@@ -247,6 +272,7 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       required: ['path', 'content'],
     },
     async handler({ path, content }) {
+      if (typeof content !== 'string') throw new Error('content 必须是字符串');
       const abs = resolveInside(root, path);
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content, 'utf8');

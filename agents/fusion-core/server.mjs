@@ -39,12 +39,16 @@ const args = {};
 
 const PORT = Number(args.port || process.env.FUSION_PORT || 7812);
 const HOST = args.host || '127.0.0.1';
+// 鉴权与跨域：默认不开 CORS（JSON 请求会先发预检，预检不通过则浏览器根本发不出请求，
+// 这就是挡掉"任意网页打本地内核"的关键），需要浏览器直连时显式给 --allow-origin。
+const TOKEN = String(args.token || process.env.FUSION_TOKEN || '');
+const ALLOW_ORIGIN = String(args['allow-origin'] || '');
 
 function findSkillsIndex(explicit) {
   if (explicit) return resolve(explicit);
   const c = [
-    join(__dir, 'skills', 'index.json'),                                           // 自带技能库优先
-    join(__dir, '..', '..', 'docs', 'agent-fusion', 'fused', 'skills-index.json'),  // 兼容外部索引
+    join(__dir, 'skills', 'index.json'),   // 自带技能库
+    join(__dir, 'skills-index.json'),      // 外部索引兜底
   ];
   return c.find(existsSync) || null;
 }
@@ -73,23 +77,28 @@ const kernelReady = (async () => {
   });
 })();
 
-const sessions = new Map();
-const pendingSessions = new Map();
+const sessions = new Map();        // 真实会话 id -> session
+const aliases = new Map();         // 调用方自带的 id -> 真实会话 id
+const pendingSessions = new Map(); // 调用方 id -> 建会话中的 Promise
 
 /**
  * 取会话：同一 sessionId 并发请求必须复用同一个会话，
  * 否则每次请求各建一个会话、记忆互不可见（与 CLI 侧同一类竞态）。
+ * 别把调用方 id 直接塞进 sessions，否则同一个会话占两个键，/health 的计数会翻倍。
  */
 async function getSession(kernel, sessionId) {
   const sid = sessionId || null;
-  if (sid && sessions.has(sid)) return sessions.get(sid);
-  if (sid && pendingSessions.has(sid)) return pendingSessions.get(sid);
+  if (sid) {
+    if (sessions.has(sid)) return sessions.get(sid);
+    const real = aliases.get(sid);
+    if (real && sessions.has(real)) return sessions.get(real);
+    if (pendingSessions.has(sid)) return pendingSessions.get(sid);
+  }
 
   const p = kernel.createSession({ meta: { platform: 'http', cwd: process.cwd() } })
     .then((s) => {
-      // 用调用方给的 id 作为别名，便于同 id 复用
-      if (sid) sessions.set(sid, s);
       sessions.set(s.id, s);
+      if (sid && sid !== s.id) aliases.set(sid, s.id);
       if (sid) pendingSessions.delete(sid);
       return s;
     })
@@ -99,16 +108,19 @@ async function getSession(kernel, sessionId) {
   return p;
 }
 
-function json(res, code, body) {
-  const payload = JSON.stringify(body);
-  res.writeHead(code, {
+function json(res, code, body, origin) {
+  const headers = {
     'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(payload),
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type',
-    'access-control-allow-methods': 'GET,POST,OPTIONS',
-  });
-  res.end(payload);
+    'content-length': Buffer.byteLength(JSON.stringify(body)),
+  };
+  if (origin) {
+    headers['access-control-allow-origin'] = origin;
+    headers['access-control-allow-headers'] = 'content-type,x-fusion-token,authorization';
+    headers['access-control-allow-methods'] = 'GET,POST,OPTIONS';
+  }
+  if (code === 204) { res.writeHead(204, headers); res.end(); return; }
+  res.writeHead(code, headers);
+  res.end(JSON.stringify(body));
 }
 
 function readBody(req, limit = 2_000_000) {
@@ -129,13 +141,31 @@ function readBody(req, limit = 2_000_000) {
   });
 }
 
+let originForReply = null;
+
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const path = url.pathname;
-
-  if (req.method === 'OPTIONS') { json(res, 204, {}); return; }
-
   try {
+    // URL 解析也在 try 内：畸形请求行会抛，放在外面就是一次未捕获的 Promise 拒绝，
+    // Node 直接当致命错误把整个进程杀掉
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const path = url.pathname;
+
+    const origin = ALLOW_ORIGIN
+      ? (ALLOW_ORIGIN === '*' ? (req.headers.origin || '*') : ALLOW_ORIGIN)
+      : null;
+    originForReply = origin;
+
+    if (req.method === 'OPTIONS') { json(res, 204, null, origin); return; }
+
+    if (TOKEN) {
+      const got = String(
+        req.headers['x-fusion-token']
+        || String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+        || '',
+      );
+      if (got !== TOKEN) { json(res, 401, { ok: false, error: 'unauthorized' }, origin); return; }
+    }
+
     const kernel = await kernelReady;
 
     if (req.method === 'GET' && path === '/health') {
@@ -147,43 +177,52 @@ const server = createServer(async (req, res) => {
         agents: kernel.agents.list().map(a => a.name),
         sessions: sessions.size,
         uptimeSec: Math.round(process.uptime()),
-      });
+      }, origin);
     }
 
-    if (req.method === 'GET' && path === '/tools') return json(res, 200, { tools: kernel.tools.list() });
-    if (req.method === 'GET' && path === '/agents') return json(res, 200, { agents: kernel.agents.list() });
-    if (req.method === 'GET' && path === '/trace') return json(res, 200, { events: kernel.bus.log(Number(url.searchParams.get('n') || 50)) });
+    if (req.method === 'GET' && path === '/tools') return json(res, 200, { tools: kernel.tools.list() }, origin);
+    if (req.method === 'GET' && path === '/agents') return json(res, 200, { agents: kernel.agents.list() }, origin);
+    if (req.method === 'GET' && path === '/trace') return json(res, 200, { events: kernel.bus.log(Number(url.searchParams.get('n') || 50)) }, origin);
 
     if (req.method === 'POST' && path === '/v1/session') {
       const body = await readBody(req);
       const s = await kernel.createSession({ meta: body.meta || {}, skills: body.skills || [], tools: body.tools || null, identity: body.identity });
       sessions.set(s.id, s);
-      return json(res, 200, { sessionId: s.id });
+      if (body.sessionId) aliases.set(String(body.sessionId), s.id);
+      if (body.facts && typeof body.facts === 'object') kernel.setFacts(s, body.facts);
+      return json(res, 200, { sessionId: s.id }, origin);
     }
 
     if (req.method === 'POST' && path === '/v1/turn') {
       const body = await readBody(req);
-      if (!body.message) return json(res, 400, { ok: false, error: 'message required' });
+      if (!body.message) return json(res, 400, { ok: false, error: 'message required' }, origin);
       const s = await getSession(kernel, body.sessionId);
       const r = await kernel.runTurn(s, String(body.message), { planFirst: !!body.plan });
       return json(res, 200, {
         ok: r.ok, sessionId: s.id, text: r.text, error: r.error,
         steps: r.steps, toolCalls: r.toolCalls, usage: r.usage, stopReason: r.stopReason,
-      });
+      }, origin);
     }
 
     if (req.method === 'POST' && path === '/v1/turn/stream') {
       const body = await readBody(req);
-      if (!body.message) return json(res, 400, { ok: false, error: 'message required' });
+      if (!body.message) return json(res, 400, { ok: false, error: 'message required' }, origin);
       const s = await getSession(kernel, body.sessionId);
 
-      res.writeHead(200, {
+      const headers = {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
-        'access-control-allow-origin': '*',
-      });
-      const send = (event, payload) => res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+      if (origin) headers['access-control-allow-origin'] = origin;
+      res.writeHead(200, headers);
+
+      let closed = false;
+      req.on('close', () => { closed = true; });
+      const send = (event, payload) => {
+        if (closed || res.writableEnded) return;
+        try { res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`); } catch { closed = true; }
+      };
       send('session', { sessionId: s.id });
 
       const r = await kernel.runTurn(s, String(body.message), {
@@ -191,7 +230,7 @@ const server = createServer(async (req, res) => {
         onEvent: (rec) => send('kernel', rec),
       });
       send('final', { ok: r.ok, text: r.text, error: r.error, steps: r.steps, usage: r.usage });
-      res.end();
+      if (!closed && !res.writableEnded) res.end();
       return;
     }
 
@@ -199,23 +238,32 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       const s = await getSession(kernel, body.sessionId);
       const r = await kernel.compact(s, { keepRecent: body.keepRecent });
-      return json(res, 200, r);
+      return json(res, 200, r, origin);
+    }
+
+    if (req.method === 'POST' && path === '/v1/facts') {
+      const body = await readBody(req);
+      const s = await getSession(kernel, body.sessionId);
+      if (body.facts && typeof body.facts === 'object') kernel.setFacts(s, body.facts);
+      return json(res, 200, { ok: true, facts: kernel.state.get('facts', { ns: `session:${s.id}`, fallback: {} }) }, origin);
     }
 
     if (req.method === 'POST' && path === '/v1/tool') {
       const body = await readBody(req);
-      if (!body.name) return json(res, 400, { ok: false, error: 'name required' });
+      if (!body.name) return json(res, 400, { ok: false, error: 'name required' }, origin);
       const r = await kernel.tools.call(body.name, body.input || {}, { source: 'http' });
-      return json(res, 200, r);
+      return json(res, 200, r, origin);
     }
 
-    json(res, 404, { ok: false, error: `no route: ${req.method} ${path}` });
+    json(res, 404, { ok: false, error: `no route: ${req.method} ${path}` }, origin);
   } catch (err) {
-    json(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    json(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) }, originForReply);
   }
 });
 
 server.listen(PORT, HOST, () => {
   console.log(`fusion-agent http listening on http://${HOST}:${PORT}`);
   console.log(`  health: GET /health | turn: POST /v1/turn {"message":"..."}`);
+  if (TOKEN) console.log('  auth: 需要 x-fusion-token 头');
+  if (ALLOW_ORIGIN) console.log(`  cors: ${ALLOW_ORIGIN}`);
 });
