@@ -90,4 +90,14 @@ describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
     expect(src).toContain("cardMaxH.value = Math.max(120, Math.round(r.top / s - 10 - top));");
     expect(src).toMatch(/maxHeight:\s*cardMaxH \? cardMaxH \+ 'px' : undefined/);
   });
+
+  // 刘总口径：不是「最多能长到」，而是「必须顶到我的产物下边」——top+bottom 双约束撑满
+  it("面板顶边钉在「我的产物」下沿，与底边一起撑满整段", () => {
+    const src = read(POPOVER);
+    expect(src).toContain("cardTop.value = Math.max(8, top);");
+    expect(src).toMatch(/top:\s*cardTop \+ 'px'/);
+    expect(src).toMatch(/bottom:\s*cardBottom \+ 'px'/);
+    // 撑满后整卡不滚动，滚动交给内层列表，避免头部和「新建项目」被挤出可视区
+    expect(src).toMatch(/\.pl-list \{[^}]*flex:\s*1;[^}]*overflow-y:\s*auto;/);
+  });
 });

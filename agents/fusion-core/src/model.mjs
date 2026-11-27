@@ -6,6 +6,21 @@
 // 内置 mock 后端：没接模型也能跑通整条回合，用于自测与离线演示。
 
 const OPENAI_DEFAULT = 'https://api.openai.com/v1';
+const OLLAMA_DEFAULT = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
+
+/** 各后端自己的默认端点（别把 ollama 请求打到 openai 去，实测踩过 "fetch failed"） */
+const DEFAULT_BASE = {
+  mock: OPENAI_DEFAULT,
+  openai: OPENAI_DEFAULT,
+  ollama: OLLAMA_DEFAULT,
+};
+
+/** 规范化端点：允许只写 host:port（Ollama 的 OLLAMA_HOST 就是这种形态，不带协议） */
+function normalizeBase(raw, fallback) {
+  let s = String(raw || fallback).trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
+  return s;
+}
 
 /** 把统一请求转成 OpenAI chat/completions 载荷 */
 function toOpenAIPayload(req, { model, temperature = 0.2, maxTokens }) {
@@ -44,6 +59,32 @@ function fromOpenAI(json) {
     stopReason: choice.finish_reason || 'stop',
     raw: json,
   };
+}
+
+/**
+ * 把统一 messages 适配成 Ollama /api/chat 的形态。
+ * 差异点（实测踩到的）：
+ *   1. Ollama 的 tool_calls.function.arguments 必须是 **对象**，传 JSON 字符串会 400
+ *      （"Value looks like object, but can't find closing '}' symbol"）
+ *   2. Ollama 不识别 tool_call_id / type 等 OpenAI 专属字段，多余字段会污染解析
+ *   3. tool 角色消息只认 content，可选 tool_name
+ */
+function adaptMessagesForOllama(messages = []) {
+  return messages.map(m => {
+    const out = { role: m.role, content: m.content ?? '' };
+    if (m.tool_calls?.length) {
+      out.tool_calls = m.tool_calls.map(tc => {
+        const fn = tc.function || {};
+        let args = fn.arguments;
+        if (typeof args === 'string') {
+          try { args = JSON.parse(args); } catch { args = {}; }
+        }
+        return { function: { name: fn.name, arguments: args ?? {} } };
+      });
+    }
+    if (m.role === 'tool' && m.tool_name) out.tool_name = m.tool_name;
+    return out;
+  });
 }
 
 function safeJson(s) {
@@ -103,8 +144,7 @@ function normalizeMock(resp, req) {
 // ---------------------------------------------------------------------------
 export function createModel(config = {}) {
   const backend = config.backend || 'mock';
-  const baseURL = (config.baseURL || OPENAI_DEFAULT).replace(/\/+$/, '');
-  const apiKey = config.apiKey || process.env.FUSION_API_KEY || '';
+  const baseURL = normalizeBase(config.baseURL, DEFAULT_BASE[backend] || OPENAI_DEFAULT);  const apiKey = config.apiKey || process.env.FUSION_API_KEY || '';
   const model = config.model || 'gpt-4o-mini';
   const timeoutMs = config.timeoutMs ?? 120_000;
   const mock = new MockBackend({ script: config.script });
@@ -141,7 +181,7 @@ export function createModel(config = {}) {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             model: req.model || model,
-            messages: req.messages,
+            messages: adaptMessagesForOllama(req.messages),
             stream: false,
             tools: req.tools?.length ? req.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })) : undefined,
           }),

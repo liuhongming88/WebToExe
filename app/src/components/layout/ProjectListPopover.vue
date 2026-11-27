@@ -35,7 +35,9 @@ const switching = ref("");
 const cardLeft = ref(0);
 const cardBottom = ref(0);
 const cardW = ref(300);
-/** 面板最高能长到哪：从按钮上沿到「我的产物」标题行下沿之间的高度 */
+/** 顶边：固定在「我的产物」标题行下沿，向上撑满到按钮上沿 */
+const cardTop = ref(0);
+/** 面板最高能长到哪（保留给极矮视口兜底） */
 const cardMaxH = ref(0);
 
 const rows = computed<Row[]>(() => {
@@ -97,8 +99,9 @@ function place() {
   // 向上展开的上边界：左栏顶部「我的产物」标题行的下沿；找不到就退回视口 12% 处
   const artHead = document.querySelector<HTMLElement>(".art-head");
   const top = artHead
-    ? Math.round(artHead.getBoundingClientRect().bottom / s) + 10
+    ? Math.round(artHead.getBoundingClientRect().bottom / s)
     : Math.round(window.innerHeight * 0.12 / s);
+  cardTop.value = Math.max(8, top);
   cardMaxH.value = Math.max(120, Math.round(r.top / s - 10 - top));
 }
 
@@ -187,6 +190,7 @@ onBeforeUnmount(() => {
         class="pl-card"
         :style="{
           left: cardLeft + 'px',
+          top: cardTop + 'px',
           bottom: cardBottom + 'px',
           width: cardW + 'px',
           maxHeight: cardMaxH ? cardMaxH + 'px' : undefined,
@@ -257,8 +261,7 @@ onBeforeUnmount(() => {
 }
 .pl-card {
   position: fixed;
-  max-height: calc(70vh / var(--ui-scale, 1));
-  overflow: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -274,7 +277,7 @@ onBeforeUnmount(() => {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.pl-head { display: flex; align-items: center; gap: 8px; }
+.pl-head { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .pl-title {
   display: flex; align-items: center; gap: 7px;
   font-size: 14px; font-weight: 700; color: var(--text-main);
@@ -286,14 +289,14 @@ onBeforeUnmount(() => {
   background: transparent; color: var(--text-muted); cursor: pointer; font-size: var(--fs-12);
 }
 .pl-close:hover { color: var(--text-main); border-color: var(--accent); }
-.pl-sub { margin: -2px 0 0; font-size: var(--fs-12); line-height: 1.55; color: var(--text-muted); }
+.pl-sub { margin: -2px 0 0; font-size: var(--fs-12); line-height: 1.55; color: var(--text-muted); flex-shrink: 0; }
 .pl-new {
-  width: 100%; padding: 8px 10px; border-radius: 8px; cursor: pointer;
+  width: 100%; padding: 8px 10px; border-radius: 8px; cursor: pointer; flex-shrink: 0;
   border: 1px solid var(--accent); background: var(--accent); color: #fff;
   font-family: inherit; font-size: var(--fs-13); font-weight: 600; text-align: left;
 }
 .pl-new:disabled { opacity: 0.55; cursor: not-allowed; }
-.pl-list { display: flex; flex-direction: column; gap: 4px; }
+.pl-list { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .pl-empty { padding: 14px 8px; font-size: 12px; color: var(--text-muted); text-align: center; }
 .pl-item {
   padding: 7px 8px; border: 1px solid var(--border-color); border-radius: 8px;

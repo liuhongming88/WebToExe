@@ -144,8 +144,40 @@ export class ToolRegistry {
 // 内置基础工具：文件读写 + 求值兜底（任何平台都能用的最小工具面）
 // 这些是"骨架层"的落地形态，其他工具（浏览器、代码执行、MCP、computer-use）按需注册。
 // ---------------------------------------------------------------------------
+
+import { readdir, stat, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { resolve, relative, isAbsolute, join, dirname, sep } from 'node:path';
+
+/**
+ * 把用户/模型给的路径解析为工作区内的绝对路径；越界一律抛错。
+ *
+ * 为什么不能只判断 `rel.startsWith('..')`（真实踩过的洞）：
+ *   Windows 下跨盘符时 path.relative('E:\\a', 'C:\\b') 返回的是 **绝对路径** 'C:\\b'，
+ *   不以 '..' 开头，于是检查放行，模型就能读到 C 盘任意文件。
+ * 正确判定：rel 为空（自身）或 不以 '..' 开头 且 **不是绝对路径**，才算在内。
+ */
+function resolveInside(root, inputPath) {
+  if (typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('path 不能为空');
+  const raw = inputPath.trim();
+
+  // UNC / 设备路径一律拒绝
+  if (/^[\\/]{2}/.test(raw) || raw.startsWith('\\\\?\\')) {
+    throw new Error(`路径越界，禁止 UNC/设备路径: ${raw}`);
+  }
+
+  const rootAbs = resolve(root);
+  const target = isAbsolute(raw) ? resolve(raw) : resolve(rootAbs, raw);
+  const rel = relative(rootAbs, target);
+
+  if (rel === '') return target;
+  if (rel.startsWith('..') || isAbsolute(rel) || rel.split(/[\\/]/)[0] === '..') {
+    throw new Error(`路径越界，仅允许工作区内访问: ${target}`);
+  }
+  return target;
+}
+
 export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
-  const root = fsRoot || workspace || process.cwd();
+  const root = resolve(fsRoot || workspace || process.cwd());
 
   registry.register({
     name: 'fs_list',
@@ -159,11 +191,7 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       required: [],
     },
     async handler({ dir = '.', depth = 1 }) {
-      const { readdir, stat } = await import('node:fs/promises');
-      const { join, resolve, relative } = await import('node:path');
-      const abs = resolve(root, dir);
-      const rel = relative(root, abs);
-      if (rel.startsWith('..') || abs.startsWith('/')) throw new Error('路径越界，仅允许工作区内访问');
+      const abs = resolveInside(root, dir);
       const entries = await readdir(abs, { withFileTypes: true });
       const items = [];
       for (const e of entries) {
@@ -187,11 +215,7 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       required: ['path'],
     },
     async handler({ path, maxChars = 20_000 }) {
-      const { readFile } = await import('node:fs/promises');
-      const { resolve, relative } = await import('node:path');
-      const abs = resolve(root, path);
-      const rel = relative(root, abs);
-      if (rel.startsWith('..')) throw new Error('路径越界，仅允许工作区内访问');
+      const abs = resolveInside(root, path);
       const text = await readFile(abs, 'utf8');
       const truncated = text.length > maxChars;
       return { path: abs, chars: text.length, truncated, text: truncated ? text.slice(0, maxChars) : text };
@@ -210,11 +234,7 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       required: ['path', 'content'],
     },
     async handler({ path, content }) {
-      const { mkdir, writeFile } = await import('node:fs/promises');
-      const { resolve, relative, dirname } = await import('node:path');
-      const abs = resolve(root, path);
-      const rel = relative(root, abs);
-      if (rel.startsWith('..')) throw new Error('路径越界，仅允许工作区内访问');
+      const abs = resolveInside(root, path);
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content, 'utf8');
       return { path: abs, bytes: Buffer.byteLength(content, 'utf8') };

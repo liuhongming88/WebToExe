@@ -118,18 +118,23 @@ await test('权限门：ask 有授权则放行并落盘', async () => {
   assert.equal(written, 'written by fusion-core');
 });
 
-// 5. 路径越界拦截
-await test('工具沙箱：路径越界被拒', async () => {
-  const k = await makeKernel({
-    script: [
-      { toolCalls: [{ name: 'fs_read', input: { path: '../../etc/passwd' } }] },
-      { text: '读不了，路径越界。' },
-    ],
-  });
-  const s = await k.createSession({});
-  await k.runTurn(s, '读系统文件');
-  const toolMsg = s.memory.messages.find(m => m.role === 'tool');
-  assert.ok(toolMsg.content.includes('越界'), toolMsg.content.slice(0, 120));
+// 5. 路径越界拦截（含跨盘符这个真实漏洞）
+await test('工具沙箱：跨盘符 / UNC / 相对越界全部拦截', async () => {
+  const k = await makeKernel();
+  const cases = [
+    { name: 'fs_read', input: { path: 'C:\\Windows\\System32\\drivers\\etc\\hosts' }, why: '跨盘符绝对路径' },
+    { name: 'fs_read', input: { path: '../../etc/passwd' }, why: '相对越界' },
+    { name: 'fs_read', input: { path: '\\\\server\\share\\secret.txt' }, why: 'UNC 路径' },
+    { name: 'fs_list', input: { dir: 'D:\\' }, why: '其他盘符根' },
+  ];
+  for (const c of cases) {
+    const r = await k.tools.call(c.name, c.input);
+    assert.equal(r.ok, false, `${c.why} 应被拒，实际放行`);
+    assert.ok(/越界|禁止/.test(r.error), `${c.why} 的错误信息应说明越界，实际: ${r.error}`);
+  }
+  // 工作区内必须仍可用，不能因为收紧就废掉
+  const inside = await k.tools.call('fs_list', { dir: '.' });
+  assert.equal(inside.ok, true, '工作区内读取不应受影响');
 });
 
 // 6. 步数上限
