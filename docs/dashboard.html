@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WebToExeLhm V8.5.0 · 数据大屏看板</title>
+<title>WebToExeLhm V9.0.1 · 数据大屏看板</title>
 <style>
   :root{
     --bg:#060b1a; --bg2:#0a1226; --card:#0e1832cc; --line:#1d2c52;
@@ -95,19 +95,19 @@
 <div class="grid-bg"></div>
 
 <header>
-  <h1>WebToExeLhm V8.5.0 · AI 软件工厂数据大屏</h1>
+  <h1>WebToExeLhm V9.0.1 · AI 软件工厂数据大屏</h1>
   <span class="tag g">V9.0 三功能代码级落地</span>
-  <span class="tag g">版本口径已统一 V8.5.0</span>
+  <span class="tag g">版本口径已统一 V9.0.1</span>
   <span class="tag a">红线欠 1 条：多 Agent token 限额</span>
-  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows / 安卓软件</b>。本屏数据取自 <b>qa-stats.json（2026-11-23 21:11 生成）</b> 与源码逐项核对，已废弃旧报告虚数口径。</div>
+  <div class="sub">一句话需求 → 自动编译为 <b>可独立运行的 Windows / 安卓软件</b>。本屏数据取自 <b>app/src/data/qa-stats.json（2026-11-27 18:13 生成）</b> 与源码逐项核对，已废弃旧报告虚数口径。</div>
 </header>
 
 <!-- KPI：全部为真实统计 -->
 <div class="kpis">
-  <div class="kpi"><div class="v">1047<small>条</small></div><div class="k">Rust 单元测试</div><div class="d">ignored 31 · 编译/回归以本轮最后一遍为准</div></div>
-  <div class="kpi"><div class="v">1949<small>条</small></div><div class="k">前端 vitest</div><div class="d">177 个 spec 文件</div></div>
-  <div class="kpi"><div class="v">332<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">lib.rs generate_handler 实注册</div></div>
-  <div class="kpi"><div class="v">46<small>个</small></div><div class="k">Agent 工具</div><div class="d">toolRegistry register() 计数</div></div>
+  <div class="kpi"><div class="v">1120<small>条</small></div><div class="k">Rust 单元测试</div><div class="d">ignored 32 · 编译/回归以本轮最后一遍为准</div></div>
+  <div class="kpi"><div class="v">2412<small>条</small></div><div class="k">前端 vitest</div><div class="d">220 个 spec 文件</div></div>
+  <div class="kpi"><div class="v">347<small>个</small></div><div class="k">IPC 注册命令</div><div class="d">lib.rs generate_handler 实注册</div></div>
+  <div class="kpi"><div class="v">48<small>个</small></div><div class="k">Agent 工具</div><div class="d">toolRegistry register() 计数</div></div>
   <div class="kpi"><div class="v">28+N<small>款</small></div><div class="k">统一算力池</div><div class="d">私有优先 · 免费兜底 · auto/fast</div></div>
 </div>
 
@@ -153,15 +153,15 @@
     <div class="panel">
       <div class="sec-t">真实规模看板</div>
       <div class="cap">
-        <div class="c"><div class="n">173,880</div><div class="l">代码总行数</div></div>
+        <div class="c"><div class="n">192,951</div><div class="l">代码总行数</div></div>
         <div class="c"><div class="n">11</div><div class="l">网关路由</div></div>
         <div class="c"><div class="n">5</div><div class="l">MCP 预设</div></div>
-        <div class="c"><div class="n">31</div><div class="l">Rust ignored</div></div>
+        <div class="c"><div class="n">32</div><div class="l">Rust ignored</div></div>
       </div>
       <div class="bars" style="margin-top:16px">
-        <div class="bar"><div class="h"><span>Rust 单测（1047）</span><b>ignored 31</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>前端 vitest（1949）</span><b>177 spec</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
-        <div class="bar"><div class="h"><span>IPC 注册一致性（332）</span><b>generate_handler</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>Rust 单测（1120）</span><b>ignored 32</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>前端 vitest（2412）</span><b>220 spec</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
+        <div class="bar"><div class="h"><span>IPC 注册一致性（347）</span><b>generate_handler</b></div><div class="track"><div class="fill g" style="width:100%"></div></div></div>
         <div class="bar"><div class="h"><span>V9.0 红线闭合</span><b>3/4 满足 · 1 条欠</b></div><div class="track"><div class="fill a" style="width:75%"></div></div></div>
       </div>
     </div>
@@ -187,9 +187,9 @@
 </section>
 
 <footer>
-  <div><b>版本</b> V8.5.0（工程 3 处 + README + FEATURE_SUMMARY + 本屏已统一）</div>
-  <div><b>发版清单</b> latest.json 3 个仍为 8.4.46，按发版红线待测试通过再统一</div>
-  <div><b>数据源</b> app/src/data/qa-stats.json · 2026-11-23 21:11</div>
+  <div><b>版本</b> V9.0.1（工程 3 处 + README + FEATURE_SUMMARY + 本屏已统一）</div>
+  <div><b>发版清单</b> latest.json 3 处已统一至 9.0.1（根目录 / updater / src-tauri）</div>
+  <div><b>数据源</b> app/src/data/qa-stats.json · 2026-11-27 18:13</div>
   <div><b>技术栈</b> Tauri 2 + Rust + Vue 3 + TypeScript</div>
   <div><b>网关</b> 内嵌统一算力网关 127.0.0.1:8787（占用自动顺延）</div>
 </footer>

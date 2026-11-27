@@ -1,10 +1,10 @@
 # WebToExeLhm Code Wiki
 
-> 代码基线：**8.5.0（V9.0 免费算力巡航引擎已落地）** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
+> 代码基线：**9.0.1（V9.0 免费算力巡航引擎已落地）** · 技术栈：**Tauri 2 + Rust + Vue 3 + Pinia + TypeScript**
 >
 > 本页是 Code Wiki 入口。完整分章文档位于 [`docs/code-wiki/`](code-wiki/README.md)。
 >
-> 核对时间：2026-11-25 · 静态盘点：Rust `#[test]` 1002 + `#[tokio::test]` 63 / 前端 186 个 spec、1900 个 `it()` / IPC 注册 283（前端 `api/` 层 325 处 invoke 调用）
+> 核对时间：2026-11-27 · 静态盘点：Rust `#[test]` 1120 + `#[tokio::test]` 32 / 前端 220 个 spec、2412 个测试 / IPC 注册 347（前端 `api/` 层 invoke 调用）
 
 ## 分章索引
 
