@@ -29,11 +29,28 @@ docs/agent-fusion/
 │   ├── workbuddy/ skills · memory · builtin-fragments（仅最新版本 + prompt 层）
 │   └── shared/   skills（.agents/skills 公共底座，含 hypit 真身）
 └── fused/                     # 融合产物（去重归一化后的 Agent 骨架）
-    ├── AGENT.md               # 融合 Agent 定义：身份/规则挂载/工具占位/技能索引/边界
+    ├── AGENT.md               # 融合 Agent 定义：身份/内核槽位/规则挂载/工具占位/边界
     ├── skills-index.json      # 101 项技能归一化索引（vendor / category / binding / source）
+    ├── brains/                # 大脑层：三家 Agent 运行时内核的定位与契约解剖（非提示词）
+    │   ├── README.md          #   三家大脑位置/形态/可读性对比 + 融合结论 + 最小闭环
+    │   └── workbuddy-brain-map.md  # WorkBuddy 运行时契约：21 服务 / 143 事件 / 562 类型
     ├── rules/                 # 蒸馏合并后的行为规则（8 份）
     └── personas/              # 角色分身定义
 ```
+
+## 四、大脑层（2026-11-27 补充）
+
+首轮只抽了提示词与技能，属于 Agent 的"皮"。真正的**大脑**在安装包里：三家都是 Electron 应用，agent 运行时以 JS 形式存在（非加密）。
+
+| 产品 | 内核包 | 规模 | 形态 | 可读性 |
+|---|---|---|---|---|
+| WorkBuddy | `@genie/agent-harness` | 838 文件 / 47 MB / 29 模块 | 模块化 JS，未混淆 | **高** |
+| Qoder CN | `@qoder-ai/qoder-cn-agent-sdk` | 213 文件 / 41 MB，核心 34 MB obf.mjs | 混淆 | 低 |
+| Trae CN | `ai-completion` + `byted-solo.builtin-mcp` | extension.js 3.8 MB + computer-use-mcp | VSCode 扩展压缩 JS | 中 |
+
+结论：**不能三个字节码拼一个**（运行时对象模型不兼容）；**能一套契约规格 + 自研内核**。详见 `fused/brains/README.md`。
+
+取证脚本：`scripts/asar-read.mjs`（asar 只读解析）、`scripts/export-brain-map.mjs`（把 host-api.json 导成结构图）。
 
 ## 三、入库范围
 
