@@ -70,22 +70,33 @@ function fmtTime(ms: number): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** 读当前界面缩放（CSS zoom 会同时写 --ui-scale）。getBoundingClientRect 在 zoom 下
+ *  返回的是视觉像素，而内联 left/width/bottom 是布局像素（设置后还会被 zoom 再放大一次）。
+ *  不除回去就会双重缩放：zoom=1.1 时面板比按钮宽 10% 且向右下偏移，这就是「比按钮宽、右偏」。 */
+function uiScale(): number {
+  const v = parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"),
+  );
+  return Number.isFinite(v) && v > 0 ? v : 1;
+}
+
 /** 把面板对齐到锚点按钮上方（与 NewProjectPopover 同一套定位口径） */
 function place() {
   const el = props.anchorEl;
   if (!el) return;
+  const s = uiScale();
   const r = el.getBoundingClientRect();
   // 宽度与左沿严格跟随按钮（不再钳到 220~340，避免面板比按钮宽、右偏）
-  const W = Math.max(120, Math.round(r.width));
+  const W = Math.max(120, Math.round(r.width / s));
   cardW.value = W;
-  cardLeft.value = Math.round(r.left);
-  cardBottom.value = Math.max(8, window.innerHeight - r.top + 10);
+  cardLeft.value = Math.round(r.left / s);
+  cardBottom.value = Math.max(8, Math.round(window.innerHeight - r.top / s + 10));
   // 向上展开的上边界：左栏顶部「我的产物」标题行的下沿；找不到就退回视口 12% 处
   const artHead = document.querySelector<HTMLElement>(".art-head");
   const top = artHead
-    ? artHead.getBoundingClientRect().bottom + 10
+    ? Math.round(artHead.getBoundingClientRect().bottom / s) + 10
     : Math.round(window.innerHeight * 0.12);
-  cardMaxH.value = Math.max(120, Math.round(r.top - 10 - top));
+  cardMaxH.value = Math.max(120, Math.round(r.top / s - 10 - top));
 }
 
 async function load() {

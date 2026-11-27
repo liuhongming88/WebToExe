@@ -75,17 +75,19 @@ describe("📐 真机审查第 1 轮 · 对话框工具条", () => {
 });
 
 describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
-  it("宽度与左沿跟随按钮，不再钳到 220~340", () => {
+  it("宽度与左沿跟随按钮，不再钳到 220~340，并除 --ui-scale 抵消 CSS zoom 双重缩放", () => {
     const src = read(POPOVER);
     expect(src).not.toContain("Math.min(340");
+    expect(src).toMatch(/W = Math\.max\(120, Math\.round\(r\.width \/ s\)\);/);
     expect(src).toMatch(/cardW\.value = W;/);
-    expect(src).toContain("cardLeft.value = Math.round(r.left);");
+    expect(src).toContain("cardLeft.value = Math.round(r.left / s);");
+    expect(src).toContain("cardBottom.value = Math.max(8, Math.round(window.innerHeight - r.top / s + 10));");
   });
 
   it("向上展开的上边界是「我的产物」标题行下沿，并写进 max-height", () => {
     const src = read(POPOVER);
     expect(src).toContain('document.querySelector<HTMLElement>(".art-head")');
-    expect(src).toContain("cardMaxH.value = Math.max(120, Math.round(r.top - 10 - top));");
+    expect(src).toContain("cardMaxH.value = Math.max(120, Math.round(r.top / s - 10 - top));");
     expect(src).toMatch(/maxHeight:\s*cardMaxH \? cardMaxH \+ 'px' : undefined/);
   });
 });
