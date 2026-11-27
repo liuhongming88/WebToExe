@@ -11,10 +11,14 @@
     ".": "./src/kernel.mjs",
     "./bus": "./src/bus.mjs",
     "./tools": "./src/tools.mjs",
-    "./model": "./src/model.mjs"
+    "./model": "./src/model.mjs",
+    "./agents": "./src/agents.mjs",
+    "./permissions": "./src/agent_permissions.mjs"
   },
   "scripts": {
     "test": "node test/smoke.mjs",
+    "test:agents": "node test/agent-permissions.mjs",
+    "test:all": "node test/smoke.mjs && node test/agent-permissions.mjs",
     "serve": "node server.mjs"
   },
   "engines": {

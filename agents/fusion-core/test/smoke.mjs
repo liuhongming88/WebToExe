@@ -226,7 +226,13 @@ await test('子代理：spawn 跑完并返回结果', async () => {
   const out = await k.agents.spawn('explorer', '看看目录');
   assert.equal(out.ok, true);
   assert.ok(JSON.stringify(out.result).includes('子代理完成'));
-  assert.equal(k.agents.list().length, 3, '内置应有 3 种类型');
+  // 内置类型从 3 种扩到 6 种（并入 opencode 的 planner/summarizer/titler），
+  // 这里断言核心三种仍在、且没有退化成空表
+  const builtinNames = k.agents.list().map(t => t.name);
+  for (const core of ['explorer', 'reviewer', 'writer']) {
+    assert.ok(builtinNames.includes(core), `内置应保留 ${core}`);
+  }
+  assert.ok(k.agents.list().length >= 3, '内置类型不应少于 3 种');
 });
 
 // 11. 状态与持久 KV

@@ -24,6 +24,7 @@ import { createModel } from './model.mjs';
 import { StateStore, SessionMemory, createStore } from './memory.mjs';
 import { SkillRouter, BINDING } from './skills.mjs';
 import { AgentRegistry, BUILTIN_AGENT_TYPES } from './agents.mjs';
+import { actionOfTool, resourceOfInput } from './agent_permissions.mjs';
 import { InteractionHub, registerInteractionTools } from './interaction.mjs';
 
 let sessionSeq = 0;
@@ -120,7 +121,7 @@ export class FusionKernel {
    * @param {string[]} opts.skills    预挂技能 id
    * @param {string[]} opts.tools     限定可用工具；null/省略=全部
    */
-  async createSession({ meta = {}, identity, skills = [], tools = null } = {}) {
+  async createSession({ meta = {}, identity, skills = [], tools = null, permissions = null, agentName = null } = {}) {
     const id = `s_${Date.now().toString(36)}_${++sessionSeq}`;
     const session = {
       id,
@@ -128,6 +129,9 @@ export class FusionKernel {
       identity: identity || this.identity,
       pinnedSkills: skills,
       allowedTools: tools,
+      // agent 级资源权限（由子代理类型带入，只能收紧工具层）
+      agentName: agentName || null,
+      agentPermissions: Array.isArray(permissions) ? permissions : null,
       lastSkillIds: [],
       abort: null,
       memory: new SessionMemory({ meta }),
@@ -294,6 +298,18 @@ export class FusionKernel {
           const verdict = this.tools.check(tc.name, tc.input, ctx);
           await emit('tool.check', { name: tc.name, decision: verdict.decision, reason: verdict.reason });
 
+          // agent 级资源权限：只收紧、不放宽。工具层已经拒的不可能在这里复活；
+          // 这里判 deny/ask 就直接截停（agent 层没有人工桥，ask 一律按不放行处理）。
+          if (session.agentPermissions && session.agentName) {
+            const gate = this.agents.check(session.agentName, actionOfTool(tc.name), resourceOfInput(tc.input));
+            if (gate.decision !== 'allow') {
+              const why = `agent 级权限拦截：${session.agentName} ${gate.rule}`;
+              await emit('tool.check', { name: tc.name, decision: 'deny', reason: why });
+              session.memory.addTool(tc.name, { error: why }, { callId: tc.id });
+              continue;
+            }
+          }
+
           const r = await this.tools.call(tc.name, tc.input, ctx);
           await emit('tool.call', { name: tc.name, ok: r.ok, error: r.error, decision: r.decision });
           await emit('hook.tool.post', { name: tc.name, ok: r.ok });
@@ -346,6 +362,8 @@ export class FusionKernel {
       identity: spec.identity,
       skills: spec.skills || [],
       tools: spec.tools || null,
+      permissions: spec.permissions || null,
+      agentName: spec.name,
     });
     try {
       const r = await this.runTurn(sub, task, { maxSteps: Math.max(3, Math.floor(this.maxSteps / 2)) });
