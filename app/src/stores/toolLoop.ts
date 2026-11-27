@@ -11,6 +11,7 @@ import { lastDevStreamBeatAt } from "./devStreamBeat";
 import { traceEvent } from "./trace";
 import { useLogStore } from "./log";
 import { useMemoryStore } from "./memory";
+import { extractUserPrefs } from "../utils/prefExtract";
 import type { MemoryGateResult } from "../utils/memoryGate";
 import { digestSession } from "../utils/sessionDigest";
 // L6 多智能体编排：角色类型（type-only，编译期擦除，无运行时循环依赖）
@@ -96,6 +97,7 @@ import {
   bumpVersion,
   currentStep,
   classifyStep,
+  classifyErrorKind,
   diffPlans,
   extractPlanFromText,
   handoffToHealer,
@@ -108,6 +110,7 @@ import {
   planToSummary,
   stepCompletionSatisfied,
   validateCompletionPlan,
+  type ErrorKind,
   type Plan,
 } from "./planEvolution";
 
@@ -687,6 +690,16 @@ function recordLoopMemory(opts: ModelToolLoopOptions, result: ModelToolLoopResul
       } catch {
         /* 蒸馏失败不影响主流程 */
       }
+      // 偏好自动沉淀（记忆层升级）：对话结束抽取稳定偏好落盘 user_prefs.json，
+      // 下次 buildProtocol → memory.promptBlock 自动拼到 Prompt 最前面。
+      // 纯规则、零模型调用；抽不到是常态，抽错最多多一条可删的偏好，绝不阻断收尾。
+      try {
+        for (const hit of extractUserPrefs(opts.user, result.content)) {
+          void store.rememberPref(hit.key, hit.value);
+        }
+      } catch {
+        /* 偏好抽取失败不影响主流程 */
+      }
       return;
     }
     if (
@@ -841,6 +854,9 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
   /** V9.0 L6 动态重规划：同一工具连续失败跟踪（连续 2 次 → 触发 replan，最多 1 次） */
   let lastFailedToolName: string | null = null;
   let sameToolFailStreak = 0;
+  /** L6 反思铁律：同一「错误类别」连续失败跟踪（跨工具同根因也算同类型，连续 2 次 → replan） */
+  let lastFailKind: ErrorKind = "unknown";
+  let sameKindFailStreak = 0;
   let replanNudges = 0;
   /** 本轮是否有工具调用成功（状态机判定「这一步算完成」的客观依据） */
   let turnToolOk = false;
@@ -1576,6 +1592,19 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
             lastFailedToolName = c.name;
             sameToolFailStreak = 1;
           }
+          // 同「错误类别」跟踪：换了工具但错在同一个根因（路径/依赖/权限/语法…），
+          // 同样算同类型连续失败，照样要在第 2 次触发 replan，不给「换工具硬试」留空子。
+          const failKind = classifyErrorKind(
+            [result.error?.message, result.error?.code, JSON.stringify(result.data ?? {})]
+              .filter(Boolean)
+              .join("\n"),
+          );
+          if (failKind !== "unknown" && failKind === lastFailKind) {
+            sameKindFailStreak++;
+          } else if (failKind !== "unknown") {
+            lastFailKind = failKind;
+            sameKindFailStreak = 1;
+          }
           // V8.3 能力缺口识别：把「命令不存在 / 模块缺失 / 包名写错」判成缺口，
           // 下一轮把模型导去 auto_install_exe / check_env / install_env / scavenge_skill / dsh 市场，
           // 而不是让它在原地重试或直接判失败（后者正是「不自己去装工具」的老毛病）。
@@ -1655,14 +1684,18 @@ export async function runModelToolLoop(opts: ModelToolLoopOptions): Promise<Mode
       traceEvent("tool", false, "self_reflect", { turn });
     }
 
-    // V9.0 L6 动态重规划：同一工具连续 2 轮失败 → 强制推翻原计划，换一套新解法
-    if (sameToolFailStreak >= 2 && replanNudges < 1) {
+    // V9.0 L6 动态重规划：同一工具连续 2 次失败，或同一类根因连续 2 次失败（跨工具也作数）
+    // → 强制推翻原计划，换一套新解法。用户铁律：连续 2 次同类型失败必须 [Replan]。
+    const sameKindReplan = sameKindFailStreak >= 2 && lastFailKind !== "unknown";
+    if ((sameToolFailStreak >= 2 || sameKindReplan) && replanNudges < 1) {
       replanNudges++;
       messages.push({ role: "user", content: REPLAN_PROMPT });
       try {
         useLogStore().push(
           "ORCHESTRATOR",
-          `♻️ 工具「${lastFailedToolName ?? "未知"}」连续 ${sameToolFailStreak} 次失败，触发动态重规划`,
+          sameKindReplan
+            ? `♻️ 连续 ${sameKindFailStreak} 次「${lastFailKind}」类失败（工具「${lastFailedToolName ?? "未知"}」），触发动态重规划`
+            : `♻️ 工具「${lastFailedToolName ?? "未知"}」连续 ${sameToolFailStreak} 次失败，触发动态重规划`,
           "warn",
         );
       } catch {

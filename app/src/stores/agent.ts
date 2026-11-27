@@ -139,6 +139,7 @@ import { notifyLocalGatewayOffline, useToastStore } from "./toast";
 import { MAX_VERIFY_RETRIES, runVerifyPlugins } from "./verifyHooks";
 import { buildAcceptance, checkAcceptance } from "./acceptance";
 import { useWebchatStore } from "./webchat";
+import { creedBlock } from "../utils/architectCreed";
 
 export * from "./agentPrompts";
 import { AgentMode, AgentPhase, MAX_ROUNDS, logDebate, summarizeToolSteps, intentContractBlock, WEB_REQUEST_LIMIT, COOLDOWN_MIN, COOLDOWN_MAX, PROBE_MS, SQUASH_MIN_CHARS, SQUASH_MIN_LINES, PRE_REVIEW_MAX, DEBATE_UI_KEY, PIN_SITE_KEY, ENV_RULES, isPlainWebMode, kidStyleRule, envRules, HEAVY_DEP_PATTERN, requirementContractBlock, REFINE_TIMEOUT_MS, looksStructurallyClosed, withTimeout, FLATTEN_PROMPT, FLATTEN_PROMPT_SUFFIX, detectForbiddenGraphics, isRewriteWorthyWriteError, detectHyperComplexCode, extractHtmlBlock, TOOL_REPAIR_SYSTEM, STATIC_REVIEW_NOTE, isApproval, notifyBuildResult, preReviewPrompt, useBrainConfig, rpaAsk, skillDisplay, liteProtocol, systemProtocol } from "./agentPrompts";
@@ -213,9 +214,12 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   const project = useProjectStore();
   const contextBlock = project.root ? await ragContextBlock(project.root, requirement) : "";
   // 首轮走瘦身协议：模板从 3000+ 字压到几百字，避免被转成附件通道（V8.4.7）
-  const base = lite
+  const rawBase = lite
     ? liteProtocol(requirement, siteId ?? "", contextBlock)
     : systemProtocol(requirement, siteId, contextBlock);
+  // 【架构师心智铁律】强制注入最前端：先勘察→找根因→出 Plan→才动手；失败必须诚实回报。
+  // 专业 / 儿童模式不注入：这两种模式约定「只给编译约束 + 需求本体」，不前置平台提示词。
+  const base = isPlainWebMode() ? rawBase : `${creedBlock(lite)}\n\n${rawBase}`;
   // P0-1：把结构化任务规格（TaskSpec）插到【用户需求】之前，作为可验收的合同。
   // 无任务规格（未走 requirement.analyze）时保持原协议不变。
   // 专业 / 儿童模式不注入：需求理解属于开发者模式的能力，网页 AI 自己会理解。
@@ -317,7 +321,8 @@ async function buildProtocol(requirement: string, siteId?: string, lite = false)
   if (!lite || out.length <= WEB_SINGLE_MSG_BUDGET) return out;
   // 首轮超预算：退回「身份 + 铁律 + 需求」最小内核（去掉 RAG / 增强 / 自举 / 续写锚点），
   // 任务规格能塞下就保留。否则网页 AI 会收到 Part 1/4 ~ 4/4 的碎片，答非所问。
-  const core = liteProtocol(requirement, siteId ?? "", "");
+  const rawCore = liteProtocol(requirement, siteId ?? "", "");
+  const core = isPlainWebMode() ? rawCore : `${creedBlock(true)}\n\n${rawCore}`;
   const compact = fitProtocolBudget(core, specBlock);
   useLogStore().push(
     "WEB",

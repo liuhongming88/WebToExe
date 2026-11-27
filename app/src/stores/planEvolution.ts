@@ -439,17 +439,43 @@ export const REFLECT_PROMPT = [
 /**
  * V9.0 L6 · 动态重规划 Prompt（Re-planning）
  *
- * 触发条件（由 toolLoop 判定）：同一工具连续 2 轮失败，或错误信息已明确指向
- * 环境/依赖/路径根因（换参数重试也没用）。此时不再死磕原计划，强制推翻重来。
+ * 触发条件（由 toolLoop 判定）：同一工具连续 2 次失败，或同一类错误根因连续 2 次失败
+ * （classifyErrorKind 判同类，跨工具也算），或报错已明确指向环境/依赖/路径根因
+ * （换参数重试也没用）。此时不再死磕原计划，强制推翻重来。
  */
 export const REPLAN_PROMPT = [
-  "【动态重规划 · Re-planning】上一轮方案走不通了（同一路径连续失败，或报错已明确指向环境/依赖问题）。",
-  "不要原地死磕原计划。请暂停当前步骤，重新审视目标：",
-  "① 一句话说清原计划为什么走不通（根因，不要复制报错原文）；",
-  "② 生成一套全新的解法（换实现方式/换工具/先解决环境依赖/拆成更小的可验证步骤）；",
-  "③ 用 ```plan 围栏输出新计划（version+1，把走不通的步骤标 blocked 或 skipped，新步骤写清 task 与 verify），然后严格按新计划执行。",
-  "禁止把同一条失败命令再试一次。",
+  "【动态重规划 · Re-planning】上一轮方案走不通了（同一路径或同一类根因连续失败，或报错已明确指向环境/依赖/路径问题）。",
+  "不要原地死磕原计划，按三步走，禁止跳步：",
+  "① 读报错上下文：回看上一轮工具返回的 error.message / error.code / error.context（file、line、suggestion），把真实错误定位到具体位置；",
+  "② 自我推演「我为什么会错」：写出你的错误假设（我以为 X，实际是 Y），说清哪一步推理断了；只讲根因，不要把报错原文当结论；",
+  "③ 换一套全新解法（换实现方式/换工具/先解决环境依赖/拆成更小的可验证步骤），用 ```plan 围栏输出新计划（version+1，把走不通的步骤标 blocked 或 skipped，新步骤写清 task 与 verify），然后严格按新计划执行。",
+  "禁止把同一条失败命令再试一次；禁止换个说法重发同一调用。",
 ].join("\n");
+
+/**
+ * 错误类别（决定「同类型失败」是否成立）。
+ * 用户要求：连续 2 次「同类型」失败必须推翻原计划——同类型不等于同工具：
+ * 换了工具但错在同一个根因（比如 write_file 换成 apply_patch，仍然路径不存在），
+ * 照样算同类型，照样必须 replan。
+ */
+export type ErrorKind = "syntax" | "param" | "path" | "deps" | "permission" | "timeout" | "unknown";
+
+const KIND_RULES: Array<[ErrorKind, RegExp]> = [
+  ["permission", /permission|denied|拒绝访问|无权限|EPERM|EACCES|authoriz|not allowed|被禁止/i],
+  ["path", /no such file|not found|不存在|找不到|路径|ENOENT|invalid path|UNC|非法路径/i],
+  ["deps", /cannot find module|missing dependency|未安装|找不到模块|undefined reference|no such package|npm ERR|包不存在|linker/i],
+  ["syntax", /syntax|unexpected token|unterminated|未闭合|不配平|parse error|error C\d+|编译错误/i],
+  ["param", /invalid (argument|parameter)|bad_args|参数错误|类型不匹配|type ?error|wrong type/i],
+  ["timeout", /timeout|timed out|超时|ETIMEDOUT|deadline/i],
+];
+
+/** 从错误文本粗判类别（纯规则、零模型调用；判不出 → unknown，unknown 不计同类型） */
+export function classifyErrorKind(text: string): ErrorKind {
+  const t = String(text ?? "");
+  if (!t.trim()) return "unknown";
+  for (const [kind, re] of KIND_RULES) if (re.test(t)) return kind;
+  return "unknown";
+}
 
 /* ------------------------------------------------------------------ *
  * 步骤完成硬校验（白名单）：任何轻量工具成功都不能冒充「该步完成」
