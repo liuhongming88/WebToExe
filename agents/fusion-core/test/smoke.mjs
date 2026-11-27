@@ -457,6 +457,102 @@ await test('DiskStore：并发 load 只读一次、不互相覆盖', async () =>
   await ds.close();   // 停掉定时器，否则后面的目录清理会和后台写盘撞上
 });
 
+// 26. 软链逃逸：默认从严；开关打开后放行
+await test('工具沙箱：软链指向区外默认拒绝，开关打开后放行', async () => {
+  const fsp = await import('node:fs/promises');
+  const outDir = join(__dir, '.tmp-outside');
+  await fsp.rm(outDir, { recursive: true, force: true });
+  await fsp.mkdir(outDir, { recursive: true });
+  await fsp.writeFile(join(outDir, 'secret.txt'), 'TOP-SECRET-OUTSIDE', 'utf8');
+
+  const linkPath = join(tmpDir, 'outlink');
+  try {
+    await fsp.symlink(outDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (e) {
+    console.log(`        (建链接失败，跳过本项: ${e.message})`);
+    await fsp.rm(outDir, { recursive: true, force: true });
+    return;
+  }
+
+  try {
+    const strict = await makeKernel();
+    const denied = await strict.tools.call('fs_read', { path: 'outlink/secret.txt' });
+    assert.equal(denied.ok, false, 'auto 档应自动拒绝穿过软链');
+    assert.ok(/越界|链接/.test(denied.error), `错误应说明越界，实际: ${denied.error}`);
+
+    const lax = await FusionKernel.create({
+      model: createModel({ backend: 'mock' }),
+      workspace: tmpDir,
+      permissionMode: 'loose',
+      dataDir: undefined,
+    });
+    const allowed = await lax.tools.call('fs_read', { path: 'outlink/secret.txt' });
+    assert.equal(allowed.ok, true, `宽档应放行，实际: ${allowed.error}`);
+    assert.ok(allowed.value.text.includes('TOP-SECRET-OUTSIDE'), '应真的读到区外内容');
+
+    // 严档：先问一次（读工具本身要允许），再问一次（链接指向区外），两次都批才放行
+    let asks = 0;
+    const askedList = [];
+    const strictAsk = await FusionKernel.create({
+      model: createModel({ backend: 'mock' }),
+      workspace: tmpDir,
+      permissionMode: 'strict',
+      onAsk: async (req) => { asks += 1; askedList.push(req.escalation || 'tool'); return true; },
+      dataDir: undefined,
+    });
+    const strictOk = await strictAsk.tools.call('fs_read', { path: 'outlink/secret.txt' });
+    assert.equal(strictOk.ok, true, `严档两次都批应放行，实际: ${strictOk.error}`);
+    assert.ok(strictOk.value.text.includes('TOP-SECRET-OUTSIDE'));
+    assert.equal(asks, 2, `严档应询问两次（工具+链接），实际 ${asks} 次`);
+    assert.ok(askedList.includes('link-outside'), '第二次询问应标记为链接越界');
+
+    // 严档：链接那一次不批 → 拒绝
+    const strictDeny = await FusionKernel.create({
+      model: createModel({ backend: 'mock' }),
+      workspace: tmpDir,
+      permissionMode: 'strict',
+      onAsk: async (req) => req.escalation === undefined,  // 工具本身批，链接越界不批
+      dataDir: undefined,
+    });
+    const denyRes = await strictDeny.tools.call('fs_read', { path: 'outlink/secret.txt' });
+    assert.equal(denyRes.ok, false, '严档链接那一次不批应拒绝');
+    assert.ok(/未授权/.test(denyRes.error), `应说明未授权，实际: ${denyRes.error}`);
+
+    // 严档：链接越界但没有授权回调 → 拒绝而不是崩
+    const strictNoApprover = await FusionKernel.create({
+      model: createModel({ backend: 'mock' }),
+      workspace: tmpDir,
+      permissionMode: 'strict',
+      dataDir: undefined,
+    });
+    const noApprover = await strictNoApprover.tools.call('fs_read', { path: 'outlink/secret.txt' });
+    assert.equal(noApprover.ok, false, '无授权回调时应拒绝');
+    assert.ok(/未授权|未配置/.test(noApprover.error), `错误应清楚，实际: ${noApprover.error}`);
+  } finally {
+    try { await fsp.unlink(linkPath); } catch { await fsp.rmdir(linkPath).catch(() => {}); }
+    await fsp.rm(outDir, { recursive: true, force: true });
+  }
+});
+
+// 27. 工作区还不存在时，首次写入不能被新加的 realpath 判定误杀
+await test('工具沙箱：工作区目录尚不存在时仍可写入', async () => {
+  const ghost = join(tmpDir, 'ghost', 'deeper');
+  const k = await FusionKernel.create({
+    model: createModel({ backend: 'mock' }),
+    workspace: ghost,
+    onAsk: async () => true,
+    dataDir: undefined,
+  });
+  const r = await k.tools.call('fs_write', { path: 'a.txt', content: 'new workspace' });
+  assert.equal(r.ok, true, `不应误杀，实际: ${r.error}`);
+  const { readFile } = await import('node:fs/promises');
+  assert.equal(await readFile(join(ghost, 'a.txt'), 'utf8'), 'new workspace');
+
+  // 但这个不存在的工作区里，越界路径仍必须被拒
+  const bad = await k.tools.call('fs_read', { path: '../../outside.txt' });
+  assert.equal(bad.ok, false, '越界仍应拒绝');
+});
+
 await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败\n`);

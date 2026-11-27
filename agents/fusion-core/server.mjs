@@ -73,6 +73,7 @@ const kernelReady = (async () => {
     skills,
     dataDir: args['no-store'] ? undefined : resolve(args['data-dir'] || join(__dir, '.data')),
     workspace: resolve(args.workspace || process.cwd()),
+    permissionMode: args['permission'] || 'auto',
     maxSteps: args['max-steps'] ? Number(args['max-steps']) : undefined,
   });
 })();

@@ -73,7 +73,11 @@ export class FusionKernel {
 
     for (const t of (opts.agentTypes || BUILTIN_AGENT_TYPES)) this.agents.register(t);
     if (opts.builtinTools !== false) {
-      registerBuiltinTools(this.tools, { fsRoot: opts.fsRoot, workspace: opts.workspace });
+      registerBuiltinTools(this.tools, {
+        fsRoot: opts.fsRoot,
+        workspace: opts.workspace,
+        permissionMode: opts.permissionMode || 'auto',
+      });
     }
   }
 

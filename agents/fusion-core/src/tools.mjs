@@ -110,15 +110,44 @@ export class ToolRegistry {
 
     const tool = this.#tools.get(name);
     tool._calls += 1;
-    try {
-      const value = await tool.handler(input, ctx);
-      this.#record({ name, input, decision: verdict.decision, ok: true, ms: Date.now() - startedAt });
-      return { ok: true, value, decision: verdict.decision };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.#record({ name, input, decision: verdict.decision, ok: false, error: msg, ms: Date.now() - startedAt });
-      return { ok: false, error: msg, decision: verdict.decision };
+
+    // handler 可以在执行中"申请升级授权"（抛 code=NEED_APPROVAL）：
+    // 典型场景 = 严档下模型要求穿过一个指向工作区外的链接。
+    // 这时停下来问一次用户，批准后带 allowLinkOutside 重跑一次，不批准就拒。只准升级一次，防死循环。
+    const tryHandler = async (extraCtx) => {
+      try {
+        const value = await tool.handler(input, extraCtx === undefined ? ctx : extraCtx);
+        this.#record({ name, input, decision: verdict.decision, ok: true, ms: Date.now() - startedAt });
+        return { ok: true, value, decision: verdict.decision };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.#record({ name, input, decision: verdict.decision, ok: false, error: msg, ms: Date.now() - startedAt });
+        return { ok: false, error: msg, decision: verdict.decision, escalation: err?.code === 'NEED_APPROVAL' ? err : undefined };
+      }
+    };
+
+    const first = await tryHandler(undefined);
+    if (!first.escalation) return first;
+
+    const esc = first.escalation;
+    if (typeof this.#onAsk !== 'function') {
+      this.#record({ name, input, decision: 'escalate->no-approver', ok: false, error: '无授权回调', ms: Date.now() - startedAt });
+      return { ok: false, error: `需要用户授权但未配置授权回调：${esc.reason || esc.message}`, decision: DECISION.DENY };
     }
+
+    let approved = false;
+    try {
+      approved = await this.#onAsk({ name, input, ctx, escalation: 'link-outside', reason: esc.reason || esc.message, realPath: esc.realPath });
+    } catch { approved = false; }
+
+    if (!approved) {
+      this.#record({ name, input, decision: 'escalate->denied', ok: false, error: '用户未授权', ms: Date.now() - startedAt });
+      return { ok: false, error: `用户未授权：${esc.reason || esc.message}`, decision: DECISION.DENY };
+    }
+
+    const retryCtx = { ...(ctx || {}), allowLinkOutside: true, __escalated: true };
+    const second = await tryHandler(retryCtx);
+    return second.escalation ? { ok: false, error: second.error, decision: DECISION.DENY } : { ...second, decision: 'ask->approved' };
   }
 
   /** 给模型用的 tools 定义（OpenAI 格式） */
@@ -145,18 +174,46 @@ export class ToolRegistry {
 // 这些是"骨架层"的落地形态，其他工具（浏览器、代码执行、MCP、computer-use）按需注册。
 // ---------------------------------------------------------------------------
 
-import { readdir, stat, readFile, writeFile, mkdir } from 'node:fs/promises';
-import { resolve, relative, isAbsolute, join, dirname, sep } from 'node:path';
+import { readdir, stat, readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
+import { resolve, relative, isAbsolute, join, dirname, basename } from 'node:path';
+
+const realpathSafe = async (p) => { try { return await realpath(p); } catch { return null; } };
+
+/**
+ * 找出路径的真实落点：目标可能还不存在（写新文件），
+ * 所以从它往上找最近一个已存在的祖先，跟随它的真实路径，再把剩余段拼回去。
+ */
+async function realTargetOf(target) {
+  let cur = target;
+  const rest = [];
+  for (;;) {
+    const real = await realpathSafe(cur);
+    if (real) return rest.length ? join(real, ...rest) : real;
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    rest.unshift(basename(cur));
+    cur = parent;
+  }
+}
 
 /**
  * 把用户/模型给的路径解析为工作区内的绝对路径；越界一律抛错。
  *
- * 为什么不能只判断 `rel.startsWith('..')`（真实踩过的洞）：
- *   Windows 下跨盘符时 path.relative('E:\\a', 'C:\\b') 返回的是 **绝对路径** 'C:\\b'，
- *   不以 '..' 开头，于是检查放行，模型就能读到 C 盘任意文件。
- * 正确判定：rel 为空（自身）或 不以 '..' 开头 且 **不是绝对路径**，才算在内。
+ * 两层判定：
+ *   1) 字符串层：跨盘符时 path.relative('E:\\a','C:\\b') 返回绝对路径而非 '..'，
+ *      旧检查会直接放行。正确判据是 rel 为空，或 不以 '..' 开头 **且不是绝对路径**。
+ *   2) 真实落点层：工作区里一个指向区外的 junction/symlink，字符串层看着完全正常
+ *      （rel = 'link\\hosts'），但文件系统会跟着链接跳到区外去读。
+ *      默认从严：跟到最后看真实落点，落在区外一律拒。
+ *
+ * @param {object} opts
+ * @param {boolean} opts.allowLinkOutside  单次放行（升级授权后由权限门注入）
+ * @param {'strict'|'auto'|'loose'} opts.linkMode
+ *        strict = 指向区外时申请用户授权（批准才放行）
+ *        auto   = 自动拒绝
+ *        loose  = 完全允许，不做真实落点判定
  */
-function resolveInside(root, inputPath) {
+async function resolveInside(root, inputPath, { allowLinkOutside = false, linkMode = 'auto' } = {}) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) throw new Error('path 不能为空');
   const raw = inputPath.trim();
 
@@ -169,9 +226,30 @@ function resolveInside(root, inputPath) {
   const target = isAbsolute(raw) ? resolve(raw) : resolve(rootAbs, raw);
   const rel = relative(rootAbs, target);
 
-  if (rel === '') return target;
-  if (rel.startsWith('..') || isAbsolute(rel) || rel.split(/[\\/]/)[0] === '..') {
+  if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel) || rel.split(/[\\/]/)[0] === '..')) {
     throw new Error(`路径越界，仅允许工作区内访问: ${target}`);
+  }
+  if (rel === '') return target;
+  if (allowLinkOutside || linkMode === 'loose') return target;
+
+  // 默认从严：跟随链接判真实落点
+  // 注意 root 本身也可能还不存在（首次写入新工作区），必须用同一套"最近的已存在祖先"算法，
+  // 否则 root 会用不存在路径、target 用真实路径，两边基准不一致，正常写入也会被判越界
+  const rootReal = (await realTargetOf(rootAbs)) || rootAbs;
+  const real = await realTargetOf(target);
+  if (real) {
+    const realRel = relative(rootReal, real);
+    if (realRel !== '' && (realRel.startsWith('..') || isAbsolute(realRel))) {
+      if (linkMode === 'strict') {
+        // 严档：不直接拒，交给权限门问用户，批准后带 allowLinkOutside 重跑
+        const e = new Error(`链接指向工作区外: ${target} -> ${real}`);
+        e.code = 'NEED_APPROVAL';
+        e.reason = '工具要访问工作区外的内容（经由工作区内的软链接）';
+        e.realPath = real;
+        throw e;
+      }
+      throw new Error(`路径越界，链接指向工作区外: ${target} -> ${real}`);
+    }
   }
   return target;
 }
@@ -189,14 +267,25 @@ function looksBinary(buf) {
   return ctrl / n > 0.1;
 }
 
-export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
+/**
+ * @param {'strict'|'auto'|'loose'} permissionMode
+ *   strict = 严：读写都要用户允许，链接指向区外也要用户允许
+ *   auto   = 中：读自动放行、写要用户允许、链接指向区外自动拒绝
+ *   loose  = 宽：读写全自动，链接不做真实落点判定
+ */
+export function registerBuiltinTools(registry, { fsRoot, workspace, permissionMode = 'auto' } = {}) {
   const root = resolve(fsRoot || workspace || process.cwd());
+  const mode = ['strict', 'auto', 'loose'].includes(permissionMode) ? permissionMode : 'auto';
+  const guard = { linkMode: mode };
+  const allowOf = (ctx) => ({ ...guard, allowLinkOutside: ctx?.allowLinkOutside === true });
+  const readDecision = mode === 'strict' ? DECISION.ASK : DECISION.ALLOW;
+  const writeDecision = mode === 'loose' ? DECISION.ALLOW : DECISION.ASK;
 
   registry.register({
     name: 'fs_list',
     description: '列出目录下的文件与子目录（只读）。默认只列一层；要看子目录，要么把 dir 指到子目录，要么把 depth 设成 2 及以上做递归。',
     ceiling: CEILING.READ,
-    decision: DECISION.ALLOW,
+    decision: readDecision,
     tags: ['fs', 'read'],
     inputSchema: {
       type: 'object',
@@ -207,8 +296,8 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
       },
       required: [],
     },
-    async handler({ dir = '.', depth = 1, maxItems = 1200 }) {
-      const abs = resolveInside(root, dir);
+    async handler({ dir = '.', depth = 1, maxItems = 1200 }, ctx) {
+      const abs = await resolveInside(root, dir, allowOf(ctx));
       const items = [];
       const maxDepth = Math.max(1, Math.min(Number(depth) || 1, 4));
       // 必须有条目上限：递归扫到 node_modules 这类目录一次能吐几万条，直接把上下文撑爆
@@ -239,16 +328,16 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
     name: 'fs_read',
     description: '读取文本文件内容（只读，自动截断超长文件）。',
     ceiling: CEILING.READ,
-    decision: DECISION.ALLOW,
+    decision: readDecision,
     tags: ['fs', 'read'],
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string' }, maxChars: { type: 'number' } },
       required: ['path'],
     },
-    async handler({ path, maxChars = 20_000 }) {
+    async handler({ path, maxChars = 20_000 }, ctx) {
       const cap = Math.max(1, Math.min(Number(maxChars) || 20_000, 200_000));
-      const abs = resolveInside(root, path);
+      const abs = await resolveInside(root, path, allowOf(ctx));
       const buf = await readFile(abs);
       // 二进制按 utf8 读会变成一大串乱码，既没用又占上下文，直接挡掉
       if (looksBinary(buf)) {
@@ -262,18 +351,18 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
 
   registry.register({
     name: 'fs_write',
-    description: '写入文本文件（覆盖）。写操作默认需要确认。',
+    description: '写入文本文件（覆盖）。写操作默认需要确认（宽档下自动放行）。',
     ceiling: CEILING.WRITE,
-    decision: DECISION.ASK,
+    decision: writeDecision,
     tags: ['fs', 'write'],
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string' }, content: { type: 'string' } },
       required: ['path', 'content'],
     },
-    async handler({ path, content }) {
+    async handler({ path, content }, ctx) {
       if (typeof content !== 'string') throw new Error('content 必须是字符串');
-      const abs = resolveInside(root, path);
+      const abs = await resolveInside(root, path, allowOf(ctx));
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content, 'utf8');
       return { path: abs, bytes: Buffer.byteLength(content, 'utf8') };

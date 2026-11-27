@@ -116,13 +116,12 @@
 
 ## 已知残留风险（未修，需决策）
 
-1. **符号链接可绕出工作区**：`resolveInside` 只做字符串级判定，没有 `realpath`。工作区内建一个指向 `C:\Windows` 的 junction，`fs_read` 就能穿出去。
-   修它要接受"按链接真实目标判定"，可能误伤正常链接（如 monorepo 里的 symlink 依赖）。要修就修，一行 `realpath` 的事，但语义得你定。
-2. **持久 KV 无跨进程锁**：两个进程共用同一个 `dataDir` 会互相覆盖最后一次写入。要做就得加文件锁或换 SQLite。
-3. **模型请求无重试/退避**：5xx 或网络抖动直接判回合失败。加一次指数退避重试成本很低，但会改变 `turn.error` 的语义。
-4. **工具调用串行执行**：多个无依赖的 tool call 也一个一个跑。并行化收益明显，但要处理审计与权限门的并发语义。
-5. **无 token 级流式**：SSE 只推内核事件（`turn.step`/`tool.call`），不推模型增量 token，长回答要等整块。
-6. **HTTP 无速率限制**：本地单机场景够用，暴露到局域网前必须补。
+0. ~~**符号链接可绕出工作区**~~ → **已修（三档）**：`resolveInside` 改为 async，先字符串判定，再跟随真实落点（`realTargetOf` 取最近已存在祖先的 realpath 再拼回剩余段，解决"写新文件时目标不存在导致 realpath 失败"）。档位由 `permissionMode` 决定：`strict` 抛 `NEED_APPROVAL` 交给权限门问用户、批准后带 `allowLinkOutside` 重跑一次；`auto` 自动拒；`loose` 跳过判定。回归测试真建 junction 指向区外，覆盖五个分支（自动拒 / 宽放行 / 严两次询问批准 / 严不批 / 严无回调）。顺带修掉同一处改动带出的回归：工作区目录还不存在时用"root 也走同一套最近祖先算法"，否则首次写入会被误判越界。
+1. **持久 KV 无跨进程锁**：两个进程共用同一个 `dataDir` 会互相覆盖最后一次写入。要做就得加文件锁或换 SQLite。
+2. **模型请求无重试/退避**：5xx 或网络抖动直接判回合失败。加一次指数退避重试成本很低，但会改变 `turn.error` 的语义。
+3. **工具调用串行执行**：多个无依赖的 tool call 也一个一个跑。并行化收益明显，但要处理审计与权限门的并发语义。
+4. **无 token 级流式**：SSE 只推内核事件（`turn.step`/`tool.call`），不推模型增量 token，长回答要等整块。
+5. **HTTP 无速率限制**：本地单机场景够用，暴露到局域网前必须补。
 
 ---
 
@@ -132,6 +131,7 @@
 src/memory.mjs    load 并发缓存 / flush 原子性 / setSummarizer / compact 清空修正 / textOf
 src/kernel.mjs    rules 装载与预算 / context 时间戳固定 / 中止补位 / setSummarizer / facts 服务
 src/tools.mjs     fs_list 上限 / fs_read 二进制与上限 / fs_write 入参校验
+                  沙箱改 async realpath 二层判定 / permissionMode 三档 / NEED_APPROVAL 升级授权
 src/prompt.mjs    按 priority 排序
 src/bus.mjs       日志只存摘要
 src/skills.mjs    match 去内部字段 / BOM / maxChars 保护

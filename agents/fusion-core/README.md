@@ -24,6 +24,7 @@ Agent 运行时这个东西，各家实现差异主要在八处。这里每一�
 | 通信骨架 | 事件总线，`服务.动作` 点分命名 | 解耦：宿主、UI、日志、测试都能挂监听，不改主流程 |
 | 系统提示 | 按 fact 分 7 节组装，带字符预算 | 人格不是硬编码长文；节可单独替换、可裁、前缀稳定利于缓存 |
 | 工具权限 | `tool.check` 独立于模型，三级判定 allow/ask/deny | 换谁当脑，机器都不会被一句话交代出去。未授权默认拒 |
+| 权限档位 | `strict` / `auto` / `loose` 三档（见第四节第 4 小节） | 同一个内核既能当严格的生产总控，也能当无人值守批处理，换档不改代码 |
 | 工具沙箱 | 路径必须落在工作区内，跨盘符/UNC/设备路径一律拒 | 模型幻觉出绝对路径时不能真去读 |
 | 上下文 | 早轮折叠成摘要 + 保留近轮 | 长任务不炸上下文；无模型时降级为标注折叠 |
 | 子代理 | 进程内子会话，独立上下文、共享工具表、递归护栏在 `spawn` 唯一入口 | 分兵不串味；护栏挂在 spawner 实现里会被换 spawner 绕掉 |
@@ -124,6 +125,37 @@ const s = await kernel.createSession({ meta: { platform: 'your-platform' } });
 const r = await kernel.runTurn(s, '用户的自然语言需求');
 ```
 
+### 4. 权限档位（三档）
+
+`permissionMode` 一个参数控制整条权限链，CLI 用 `--permission`，HTTP 同参，SDK 传 `permissionMode`。默认 `auto`。
+
+| 档位 | 语义 | 读工具 | 写工具 | 链接指向工作区外 |
+|---|---|---|---|---|
+| `strict` 严 | 必须用户允许 | 问 | 问 | 问（批准才放行） |
+| `auto` 中 | 自动按风险判定（默认） | 自动放行 | 问 | 自动拒绝 |
+| `loose` 宽 | 完全允许 | 自动 | 自动 | 跳过真实落点判定，直接放 |
+
+```bash
+node cli.mjs --interactive --permission strict     # 每步都问人
+node cli.mjs -p "整理这批文件" --permission loose  # 无人值守，全自动
+```
+
+```js
+const kernel = await FusionKernel.create({
+  model, skills, workspace,
+  permissionMode: 'strict',
+  onAsk: async ({ name, escalation, reason }) => {
+    // 返回 true = 本次允许；返回 false/抛错 = 拒绝
+    // escalation === 'link-outside' 表示这是"要走链接去区外"的升级申请
+    return await askTheHuman(name, reason);
+  },
+});
+```
+
+两条铁律不受档位影响：**未注册的工具永远 deny**；**工作区字符串越界（`..` / UNC / 设备路径 / 跨盘符）永远 deny**。档位只调"要不要问人"和"要不要跟随链接"，不调这两条。
+
+严档下的链接越界走"执行中申请升级"：handler 抛 `code=NEED_APPROVAL`，权限门停下来问一次，批准后带 `allowLinkOutside` 重跑一次，只准升级一次，防死循环。没有配 `onAsk` 就直接拒，不会崩。
+
 ---
 
 ## 五、接模型
@@ -192,7 +224,7 @@ skills/
 
 ---
 
-## 八、自测覆盖（27/27 通过）
+## 八、自测覆盖（29/29 通过）
 
 | 项 | 验证内容 |
 |---|---|
@@ -222,6 +254,8 @@ skills/
 | fs_read 二进制 | 二进制文件不当文本吐出来 |
 | 内置规则 | 规则装载且真进「行为规则」节 |
 | 长期事实 | `setFacts` 后进「长期记忆」节 |
+| 软链逃逸（三档） | 建真 junction 指向区外：中档自动拒、宽档放行、严档两次询问且批准才放行、不批则拒、无回调不崩 |
+| 工作区不存在 | 工作区目录还没建时首次写入不被误杀，同时越界仍拒 |
 
 ---
 
@@ -256,7 +290,7 @@ skills/
 5. **小模型会跑偏**：4B 模型容易"只列一层就下结论"，靠 prompt 压不住，得在工具 description 里写清参数语义（已做）。
 6. **`ui.* / mcp.* / audio.*` 是空的**，接 MCP 工具要自己注册。
 7. **没有 UI。** 纯内核 + CLI + HTTP。
-8. **符号链接没做 realpath**：工作区内若有指向区外的 junction/symlink，`fs_read` 能穿出去。字符串级沙箱挡不住这一层。
+8. **符号链接已按真实落点判定（三档控制）**：`strict` 申请用户授权、`auto` 自动拒、`loose` 直接放行。`loose` 档等于主动放弃这层防护，只该用在完全可信的工作区。
 9. **持久 KV 无跨进程锁**：两个进程共用同一 `dataDir` 会互相覆盖最后一次写入。
 10. **无重试、无工具并行、无速率限制**。完整清单见 `AUDIT.md` 的「已知残留风险」。
 

@@ -71,6 +71,8 @@ async function buildKernel(args) {
     skills,
     dataDir: args['no-store'] ? undefined : dataDir,
     workspace,
+    allowLinkOutside: !!args['allow-link-outside'],
+    permissionMode: args['permission'] || 'auto',
     maxSteps: args['max-steps'] ? Number(args['max-steps']) : undefined,
     identity: args.identity || undefined,
   });
@@ -103,6 +105,7 @@ async function main() {
   --skills-index <path>     技能索引路径
   --no-skills               不加载技能
   --workspace <path>        工具可访问的工作区根（默认当前目录）
+  --permission <档>         权限档位：strict=读写都要用户允许 / auto=读自动、写要允许（默认）/ loose=全自动
   --data-dir <path>         持久记忆目录
   --max-steps <n>           单回合最大步数（默认 12）
   --plan                    先出计划再执行
