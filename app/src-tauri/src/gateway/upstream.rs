@@ -778,7 +778,9 @@ pub async fn stream_auto_with_deadline(
                         .min(first_timeout)
                         .min(left)
                 }
-                None => UPSTREAM_TIMEOUT,
+                // 调用方没给预算时（第三方/网页直连）也别用 120s 单发：一次哑等两分钟，
+                // 体感就是「卡死 → 502」。用首字超时兜住，失败换下一个节点。
+                None => first_timeout,
             };
             // 本次预算 < 正常首字超时 → 是我们主动切片探测，不是上游真的挂了。
             // 这种超时不能写 10 分钟熔断，否则一次运行就会把整池锁死。
