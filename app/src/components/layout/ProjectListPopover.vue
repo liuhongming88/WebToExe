@@ -70,9 +70,11 @@ function fmtTime(ms: number): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 读当前界面缩放（CSS zoom 会同时写 --ui-scale）。getBoundingClientRect 在 zoom 下
- *  返回的是视觉像素，而内联 left/width/bottom 是布局像素（设置后还会被 zoom 再放大一次）。
- *  不除回去就会双重缩放：zoom=1.1 时面板比按钮宽 10% 且向右下偏移，这就是「比按钮宽、右偏」。 */
+/** 读当前界面缩放（CSS zoom 会同时写 --ui-scale）。
+ *  实测（Edge 内核）：window.innerHeight 不随 zoom 变化（物理视口），
+ *  而 getBoundingClientRect 的 width/height 随 zoom 放大（视觉值）。
+ *  两者都是「视觉/物理」坐标系，先把差值算好，再整体除 scale 转回布局 px，
+ *  否则 fixed 定位会被 zoom 二次放大，面板飘高、贴不住按钮。 */
 function uiScale(): number {
   const v = parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"),
@@ -90,12 +92,13 @@ function place() {
   const W = Math.max(120, Math.round(r.width / s));
   cardW.value = W;
   cardLeft.value = Math.round(r.left / s);
-  cardBottom.value = Math.max(8, Math.round(window.innerHeight - r.top / s + 10));
+  // 底边贴按钮上沿：视口物理高 - 按钮上沿(视觉) + 10 间隙，整体除 scale 转布局
+  cardBottom.value = Math.max(8, Math.round((window.innerHeight - r.top + 10) / s));
   // 向上展开的上边界：左栏顶部「我的产物」标题行的下沿；找不到就退回视口 12% 处
   const artHead = document.querySelector<HTMLElement>(".art-head");
   const top = artHead
     ? Math.round(artHead.getBoundingClientRect().bottom / s) + 10
-    : Math.round(window.innerHeight * 0.12);
+    : Math.round(window.innerHeight * 0.12 / s);
   cardMaxH.value = Math.max(120, Math.round(r.top / s - 10 - top));
 }
 

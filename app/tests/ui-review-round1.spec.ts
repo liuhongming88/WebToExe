@@ -81,7 +81,7 @@ describe("📐 真机审查第 1 轮 · 项目列表弹窗", () => {
     expect(src).toMatch(/W = Math\.max\(120, Math\.round\(r\.width \/ s\)\);/);
     expect(src).toMatch(/cardW\.value = W;/);
     expect(src).toContain("cardLeft.value = Math.round(r.left / s);");
-    expect(src).toContain("cardBottom.value = Math.max(8, Math.round(window.innerHeight - r.top / s + 10));");
+    expect(src).toContain("cardBottom.value = Math.max(8, Math.round((window.innerHeight - r.top + 10) / s));");
   });
 
   it("向上展开的上边界是「我的产物」标题行下沿，并写进 max-height", () => {

@@ -37,8 +37,9 @@ const cardLeft = ref(0);
 const cardBottom = ref(0);
 const cardW = ref(320);
 
-/** 读当前界面缩放（与 ProjectListPopover 同一口径）。CSS zoom 下 getBoundingClientRect
- *  返回视觉像素，内联 left/width/bottom 是布局像素，直接赋值会双重缩放、面板右偏。 */
+/** 读当前界面缩放（与 ProjectListPopover 同一口径）。window.innerHeight 不随 zoom 变化，
+ *  getBoundingClientRect 的 width/height 随 zoom 放大，两者同属视觉/物理坐标系，
+ *  差值先算好再整体除 scale 转布局，避免 fixed 定位被二次放大。 */
 function uiScale(): number {
   const v = parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue("--ui-scale"),
@@ -59,7 +60,8 @@ function place() {
   const W = Math.max(200, Math.round(r.width / s));
   cardW.value = W;
   cardLeft.value = Math.round(r.left / s);
-  cardBottom.value = Math.max(8, Math.round(window.innerHeight - r.top / s + 10));
+  // 底边贴按钮上沿：视口物理高 - 按钮上沿(视觉) + 10 间隙，整体除 scale 转布局
+  cardBottom.value = Math.max(8, Math.round((window.innerHeight - r.top + 10) / s));
 }
 function onResize() {
   if (props.visible) place();
