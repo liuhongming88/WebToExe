@@ -7042,6 +7042,26 @@ where
         cfg.model = m.to_string();
         cfg.active_provider_id = String::new();
     }
+    // —— 自动模式：先按轮询环定到当前可用通道 ——
+    // 此前这里直接用 load_config 的顶层 base/model，等于 auto 在「工具闭环」这条写码主路径上
+    // 完全没生效：顶层仍是上次保存的欠费通道，于是每次都是 402（真机日志实测连撞）。
+    // model_override 有值时 active 已被清空，属「指定模型」场景，不走轮询。
+    if cfg.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
+        let ring = auto_channel_ring(&cfg);
+        match ring.first() {
+            Some(p) => {
+                diag(&format!(
+                    "[brain] 工具闭环 auto 通道 -> {} / {}",
+                    p.name, p.model
+                ));
+                cfg = route_to_provider(&cfg, p);
+            }
+            None => {
+                diag("[brain] 工具闭环 auto 无可用通道，落内置免费池");
+                cfg = free_pool_cfg(&cfg);
+            }
+        }
+    }
     let base = resolve_base(&cfg);
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(
@@ -7070,7 +7090,10 @@ where
     };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(180_000));
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(180_000))
+        // 连不上就立刻失败，别在一条挂住的通道上死等三分钟
+        .connect_timeout(Duration::from_millis(10_000));
     if direct {
         builder = builder.no_proxy();
     }
