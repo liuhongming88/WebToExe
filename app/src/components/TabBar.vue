@@ -1,6 +1,7 @@
 <template>
-  <!-- 无标签页且非开发者模式时整行隐藏：不再留一条只挂着 ⋮ 的空行 -->
-  <div v-if="taskStore.taskList.length || dev.enabled" class="tab-bar">
+  <!-- 没有任何标签页就整行隐藏（高度 0）：只剩开发者模式标记时，这里会变成一条
+       10px 高的 #1e1e24 空灰带，压在标题栏下面很扎眼。 -->
+  <div v-if="taskStore.taskList.length" class="tab-bar">
     <div
       v-for="task in taskStore.taskList"
       :key="task.id"
@@ -26,12 +27,10 @@
 import { watch } from "vue";
 import { useTaskStore } from "../stores/taskStore";
 import { useBuildStore } from "../stores/build";
-import { useDevmodeStore } from "../stores/devmode";
 import type { TaskContext } from "../stores/taskStore";
 
 const taskStore = useTaskStore();
 const buildStore = useBuildStore();
-const dev = useDevmodeStore();
 
 // 关键同步：taskStore.activeTaskId 一变化，buildStore.activeTabId 必须跟随。
 // 否则切换 Tab 后 build 的 getters/start() 仍指向旧 Tab 的构建状态 → 日志串线（污染）。
