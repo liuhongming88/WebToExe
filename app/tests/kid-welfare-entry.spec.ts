@@ -43,6 +43,12 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
     // 识别不出结果时要有明确提示，不能静默
     expect(src).toMatch(/这次没拆开/);
   });
+  it("儿童模式纯文字只走 API 通道，不再兜底去网页 AI（那边现在只剩聊天，抓不到代码）", () => {
+    const src = read(KID);
+    expect(src).toContain("儿童模式：API 通道直出游戏");
+    expect(src).not.toContain("orchestrator.dispatch(text)");
+    expect(src).toMatch(/这次没做出来/);
+  });
 });
 
 describe("儿童模式 🎁 Token 福利入口归属", () => {

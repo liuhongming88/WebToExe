@@ -216,7 +216,7 @@ function startRailDrag(e: PointerEvent) {
     dragging = true;
     railCollapsed.value = false; // 真正拖拽才退出折叠态
     // 上限同时受「中栏最小宽度」约束：拖宽左栏不能把中栏挤到变形
-    const rightNow = rightW.value ?? Math.round(window.innerWidth * 0.29);
+    const rightNow = rightW.value ?? 420;
     const maxByCenter = Math.round(window.innerWidth - rightNow - CENTER_MIN_W);
     railW.value = Math.round(Math.min(520, maxByCenter, Math.max(240, ev.clientX - left)));
   };
@@ -1123,7 +1123,7 @@ const kidAutoCollapsed = ref(false);
 const replyCardVars = computed(() => {
   if (!dev.enabled) return undefined;
   const rail = railCollapsed.value ? 0 : railW.value;
-  const right = rightCollapsed.value || rightEmpty.value ? 0 : (rightW.value ?? Math.round(window.innerWidth * 0.29));
+  const right = rightCollapsed.value || rightEmpty.value ? 0 : (rightW.value ?? 420);
   return {
     "--arc-left": `${rail + 12}px`,
     "--arc-right": `${Math.max(0, right) + 12}px`,
@@ -2274,8 +2274,10 @@ onBeforeUnmount(() => {
 
 /* ========== 右栏（代码预览 + 执行日志抽屉） ========== */
 .right {
-  /* 默认 29%（原 38% 把中栏挤窄，终端底栏按钮被挤到换行）；下限 380px 保证代码行还有可读宽度 */
-  width: 29%; min-width: 380px; flex-shrink: 0;
+  /* 固定像素宽度：用百分比（原 29%）时，窗口最小化/还原会因 innerWidth 变化重算，
+     表现为「右栏少一截、中栏多一截」的漂移。固定 420px 后，最小化再回来纹丝不动。
+     下限 380px 保证代码行还有可读宽度 */
+  width: 420px; min-width: 380px; flex-shrink: 0;
   display: flex; flex-direction: column;
   transition: width 0.2s ease, min-width 0.2s ease;
   overflow: hidden; position: relative;

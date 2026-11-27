@@ -39,8 +39,19 @@ export const api = {
 export async function listAllArtifacts(currentRoot?: string | null): Promise<Artifact[]> {
   const roots = new Set<string>();
   if (currentRoot && currentRoot.trim()) roots.add(currentRoot);
+  /** 平台自己的项目区：只有这里的目录才算「项目」 */
+  const PROJECTS_HOME = "webtoexelhm_projects";
   try {
-    for (const r of await api.getRecentProjects()) roots.add(r.path);
+    for (const r of await api.getRecentProjects()) {
+      const p = (r.path ?? "").trim();
+      if (!p) continue;
+      // 最近项目里混进过源码仓库（E:\WebToExe 工业级多智能体工作台\app），
+      // 它的 dist/ 是前端构建产物（logo.png 之类），扫进来会让游戏大厅多出
+      // 一张 png 卡片、点「打开」看到的是 vue 构建目录 —— 用户侧就是「什么都没得」。
+      const inProjects = p.toLowerCase().replace(/\\/g, "/").includes(PROJECTS_HOME);
+      const isCurrent = currentRoot ? p === currentRoot.trim() : false;
+      if (inProjects || isCurrent) roots.add(p);
+    }
   } catch {
     // 工作区记忆不可读时只看当前项目
   }

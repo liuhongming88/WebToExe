@@ -621,9 +621,9 @@ async function dispatch() {
       await startVision(img, text || PHOTO_PROMPT);
       return;
     }
-    // 👦 儿童模式不去网页里绕：直接走免费池网关（免 Key，不消耗家长的 API 额度），
-    // 出 HTML 小游戏 → 落盘 → 编译 → 可直接玩；网关不通才退回原网页链路（同样免费）。
-    const ok = await agent.fallbackToApi(text, "儿童模式：免费池网关直出", {
+    // 👦 儿童模式只走 API：主通道轮询环（自有 API 优先）→ 全部不通才落内置免费池。
+    // 绝不去网页 AI 绕：那个站点现在只剩聊天，抓不到代码，孩子只会干等 5 分钟看到一句残话。
+    const ok = await agent.fallbackToApi(text, "儿童模式：API 通道直出游戏", {
       force: true,
       language: "html",
     });
@@ -631,9 +631,12 @@ async function dispatch() {
       draft.value = "";
       return;
     }
-    const ok2 = await orchestrator.dispatch(text);
-    if (ok2) draft.value = "";
-    else failed.value = true;
+    // 明确告诉孩子/家长没做成，不再静默转网页
+    failed.value = true;
+    toast.push(
+      "这次没做出来：所有通道都试过了。点「再试一次」，或让家长到设置里换一条能写代码的模型～",
+      6000,
+    );
   } finally {
     sending.value = false;
   }
