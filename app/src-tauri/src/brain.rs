@@ -584,10 +584,34 @@ fn auto_channel_ring(cfg: &BrainConfig) -> Vec<Provider> {
         }
         live = blocked;
     }
-    let start = AUTO_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % live.len();
+    // 自有 API 通道（非本地）优先，本地免费网关排最后：用户明确「我走自己的 API」，
+    // 免费池额度本来就有限，不该排在自有 Key 前面先被撞掉。
+    live.sort_by_key(|p| {
+        let host = host_of(&format!("{}/chat/completions", p.base_url.trim()));
+        if is_local_host(&host) {
+            1
+        } else {
+            0
+        }
+    });
+    // 分段轮换：只在「自有 API 组」内轮转，本地免费网关固定压在最后，
+    // 否则旋转会把免费池转到队首，又变成先烧免费额度。
+    let split = live
+        .iter()
+        .position(|p| {
+            let host = host_of(&format!("{}/chat/completions", p.base_url.trim()));
+            is_local_host(&host)
+        })
+        .unwrap_or(live.len());
     let mut ring: Vec<Provider> = Vec::with_capacity(live.len());
-    for i in 0..live.len() {
-        ring.push(live[(start + i) % live.len()].clone());
+    if split > 0 {
+        let start = AUTO_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % split;
+        for i in 0..split {
+            ring.push(live[(start + i) % split].clone());
+        }
+    }
+    for p in &live[split..] {
+        ring.push((*p).clone());
     }
     diag(&format!(
         "[brain] auto 轮询环 -> {}",
@@ -7022,46 +7046,94 @@ fn is_code_tool(name: &str) -> bool {
     )
 }
 
+/// 工具闭环入口（写码主路径）：auto 模式下按轮询环**逐条试**，不通立刻切下一条，
+/// 全部试完才算「模型都不通」。此前这里只取环里第一条，一条挂了整轮就废。
 pub async fn chat_with_tools_dev<F>(
     messages: Vec<serde_json::Value>,
     tools: Vec<serde_json::Value>,
     max_tokens: u32,
-    // 岗位覆盖模型：为空沿用网关顶层配置；非空则本次工具循环打到指定模型。
     model_override: Option<&str>,
-    // 流式增量回调：`is_code=true` 表示这是 write_file 的参数正文（代码本体），
-    // 前端据此跳过「计划围栏过滤」，直接把代码铺进终端。
     mut on_delta: F,
 ) -> Result<ToolChatOutcome, AppError>
 where
     F: FnMut(&str, bool) + Send,
 {
-    let mut cfg = load_config();
-    cfg.enabled = true;
-    cfg.timeout_ms = 180_000;
+    let base = load_config();
+    // 1) 岗位指定模型：不打轮询，直接打到那条通道
     if let Some(m) = model_override.map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        let mut cfg = base.clone();
         cfg.model = m.to_string();
         cfg.active_provider_id = String::new();
+        return chat_with_tools_dev_once(&cfg, &messages, &tools, max_tokens, on_delta).await;
     }
-    // —— 自动模式：先按轮询环定到当前可用通道 ——
-    // 此前这里直接用 load_config 的顶层 base/model，等于 auto 在「工具闭环」这条写码主路径上
-    // 完全没生效：顶层仍是上次保存的欠费通道，于是每次都是 402（真机日志实测连撞）。
-    // model_override 有值时 active 已被清空，属「指定模型」场景，不走轮询。
-    if cfg.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
-        let ring = auto_channel_ring(&cfg);
-        match ring.first() {
-            Some(p) => {
-                diag(&format!(
-                    "[brain] 工具闭环 auto 通道 -> {} / {}",
-                    p.name, p.model
-                ));
-                cfg = route_to_provider(&cfg, p);
+    // 2) 手动模式：只打用户选中的那条
+    if base.active_provider_id.trim() != AUTO_PROVIDER_MARKER {
+        return chat_with_tools_dev_once(&base, &messages, &tools, max_tokens, on_delta).await;
+    }
+    // 3) 自动模式：轮询环逐条试
+    let ring = auto_channel_ring(&base);
+    if ring.is_empty() {
+        diag("[brain] 工具闭环 auto 无可用通道，落内置免费池");
+        return chat_with_tools_dev_once(
+            &free_pool_cfg(&base),
+            &messages,
+            &tools,
+            max_tokens,
+            on_delta,
+        )
+        .await;
+    }
+    let mut last_err: Option<AppError> = None;
+    for p in ring.iter() {
+        let rc = route_to_provider(&base, p);
+        diag(&format!(
+            "[brain] 工具闭环 auto 尝试通道 {} / {}",
+            p.name, p.model
+        ));
+        let t0 = Instant::now();
+        match chat_with_tools_dev_once(&rc, &messages, &tools, max_tokens, &mut on_delta).await {
+            Ok(v) => {
+                record_api_provider(&p.id, true, t0.elapsed().as_millis() as u64);
+                unblock_provider(&p.id);
+                diag(&format!("[brain] 工具闭环命中通道 {}", p.name));
+                return Ok(v);
             }
-            None => {
-                diag("[brain] 工具闭环 auto 无可用通道，落内置免费池");
-                cfg = free_pool_cfg(&cfg);
+            Err(e) => {
+                record_api_provider(&p.id, false, t0.elapsed().as_millis() as u64);
+                if e.message.contains("402") || is_quota_exhausted(&e) {
+                    block_provider(&p.id);
+                }
+                // 需求为空 / 参数错这类换通道没用，直接抛
+                if !is_channel_failure(&e) && !is_transient_failure(&e) {
+                    return Err(e);
+                }
+                diag(&format!(
+                    "[brain] 工具闭环通道 {} 不可用（{}），立刻切下一条",
+                    p.name, e.message
+                ));
+                last_err = Some(e);
             }
         }
     }
+    Err(last_err.unwrap_or_else(|| {
+        AppError::new("BRAIN_UNAVAILABLE", "所有已配置通道均不可用")
+    }))
+}
+
+/// 单次尝试：通道已由外层定好（auto 模式的轮询与切链都在 wrapper 里）。
+async fn chat_with_tools_dev_once<F>(
+    cfg_in: &BrainConfig,
+    messages: &[serde_json::Value],
+    tools: &[serde_json::Value],
+    max_tokens: u32,
+    mut on_delta: F,
+) -> Result<ToolChatOutcome, AppError>
+where
+    F: FnMut(&str, bool) + Send,
+{
+    let mut cfg = cfg_in.clone();
+    cfg.enabled = true;
+    cfg.timeout_ms = 180_000;
     let base = resolve_base(&cfg);
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::new(
