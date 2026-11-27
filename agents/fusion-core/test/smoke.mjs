@@ -12,6 +12,8 @@ import { createModel } from '../src/model.mjs';
 import { PromptComposer } from '../src/prompt.mjs';
 import { SkillRouter } from '../src/skills.mjs';
 import { StateStore, DiskStore } from '../src/memory.mjs';
+import { InteractionHub, OUTCOME, KIND, describeOutcome } from '../src/interaction.mjs';
+import { MessageCursor, INGEST } from '../src/stream.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const tmpDir = join(__dir, '.tmp');
@@ -551,6 +553,210 @@ await test('工具沙箱：工作区目录尚不存在时仍可写入', async ()
   // 但这个不存在的工作区里，越界路径仍必须被拒
   const bad = await k.tools.call('fs_read', { path: '../../outside.txt' });
   assert.equal(bad.ok, false, '越界仍应拒绝');
+});
+
+// 30. 人机交互：ask 的四种真实返回
+await test('人机交互：ask 拿到回答与选择，空答复和超时都算跳过', async () => {
+  let reply = { reply: '用 A 方案' };
+  const hub = new InteractionHub({ bridge: async () => reply, timeoutMs: 400 });
+
+  const a1 = await hub.ask({ question: '选哪个方案？' });
+  assert.equal(a1.outcome, OUTCOME.ANSWERED);
+  assert.equal(a1.reply, '用 A 方案');
+  assert.ok(describeOutcome(a1).includes('用 A 方案'));
+
+  reply = { selected: ['A', 'B'] };
+  const a2 = await hub.ask({ question: '选', options: ['A', 'B'], multiSelect: true });
+  assert.equal(a2.outcome, OUTCOME.ANSWERED);
+  assert.deepEqual(a2.selected, ['A', 'B']);
+
+  reply = { skipped: true, reason: 'user_skip' };
+  const a3 = await hub.ask({ question: '非要问' });
+  assert.equal(a3.outcome, OUTCOME.SKIPPED);
+
+  reply = { reply: '   ' };
+  const a4 = await hub.ask({ question: '非要问' });
+  assert.equal(a4.outcome, OUTCOME.SKIPPED, '空答复不能当同意');
+  assert.equal(a4.reason, 'empty_reply');
+
+  const slow = new InteractionHub({
+    bridge: () => new Promise(r => setTimeout(() => r({ reply: '来晚了' }), 400)),
+    timeoutMs: 120,
+  });
+  const a5 = await slow.ask({ question: '在吗' });
+  assert.equal(a5.outcome, OUTCOME.SKIPPED);
+  assert.equal(a5.reason, 'timeout');
+  assert.ok(a5.text.includes('未回应'), `超时要说明，实际: ${a5.text}`);
+});
+
+// 31. 人机交互：confirm 两态 + 宽档自动放行
+await test('人机交互：confirm 只有准/不准，宽档不再打扰用户', async () => {
+  const no = new InteractionHub({ bridge: async () => ({ allowed: false }), timeoutMs: 400 });
+  const r1 = await no.confirm({ operation: '删除 12 个文件', paths: [join(tmpDir, 'x')] });
+  assert.equal(r1.outcome, OUTCOME.REJECTED);
+  assert.ok(describeOutcome(r1).includes('拒绝'));
+
+  const yes = new InteractionHub({ bridge: async () => ({ allowed: true }), timeoutMs: 400 });
+  const r2 = await yes.confirm({ operation: '覆盖 report.docx' });
+  assert.equal(r2.outcome, OUTCOME.APPROVED);
+
+  let bridgeCalls = 0;
+  const k = await FusionKernel.create({
+    model: createModel({ backend: 'mock' }),
+    workspace: tmpDir,
+    permissionMode: 'loose',
+    dataDir: undefined,
+    onInteract: async () => { bridgeCalls++; return { allowed: true }; },
+  });
+  const t = await k.tools.call('user_confirm', { operation: '删除临时目录' });
+  assert.equal(t.ok, true, t.error);
+  assert.equal(t.value.outcome, OUTCOME.APPROVED);
+  assert.equal(bridgeCalls, 0, '宽档下不该再去问人');
+});
+
+// 32. 人机交互：授权必须真覆盖请求路径
+await test('人机交互：授权未覆盖的路径按拒绝，已授权的复用不再打扰', async () => {
+  const pA = join(tmpDir, 'wk-a');
+  const pB = join(tmpDir, 'wk-b');
+  let asked = 0;
+  const hub = new InteractionHub({
+    bridge: async () => { asked++; return { allowed: true, paths: [pA] }; },
+    timeoutMs: 400,
+  });
+
+  // 要 A 和 B，用户只批 A → 不能假装拿到 B
+  const r1 = await hub.authorize({ access: 'write', paths: [join(pA, 'f.txt'), join(pB, 'g.txt')] });
+  assert.equal(r1.outcome, OUTCOME.REJECTED);
+  assert.equal(r1.reason, 'not_covered');
+  assert.deepEqual(r1.missingPaths, [join(pB, 'g.txt')]);
+  assert.ok(describeOutcome(r1).includes('未覆盖'));
+
+  // 只要 A 的子路径 → 复用刚才的授权，不再问
+  const before = asked;
+  const r2 = await hub.authorize({ access: 'read', paths: [join(pA, 'deep', 'h.txt')] });
+  assert.equal(r2.outcome, OUTCOME.APPROVED);
+  assert.equal(r2.reused, true);
+  assert.equal(asked, before, '已授权的不该重复打扰');
+
+  // 换 scope 就要重新问
+  const r3 = await hub.authorize({ access: 'read', paths: [join(pA, 'z.txt')], scopeKey: 'other' });
+  assert.equal(r3.outcome, OUTCOME.APPROVED);
+  assert.equal(asked, before + 1);
+});
+
+// 33. 人机交互：没桥不能假装批，没现场不能请人接管
+await test('人机交互：无桥一律不可用，无页面不能请求接管', async () => {
+  const bare = new InteractionHub({});
+  assert.equal(bare.hasBridge, false);
+  const r1 = await bare.ask({ question: '在吗' });
+  assert.equal(r1.outcome, OUTCOME.UNAVAILABLE);
+  assert.equal(r1.reason, 'no_bridge');
+  const r2 = await bare.confirm({ operation: '危险操作' });
+  assert.equal(r2.outcome, OUTCOME.UNAVAILABLE, '没有桥绝不能默认放行');
+  const r3 = await bare.authorize({ access: 'write', paths: [join(tmpDir, 'q')] });
+  assert.equal(r3.outcome, OUTCOME.UNAVAILABLE);
+
+  const hub = new InteractionHub({ bridge: async () => ({ completed: true }), timeoutMs: 400 });
+  const t1 = await hub.takeover({ type: 'login', prompt: '请登录', requiresOpenPage: true, hasOpenPage: false });
+  assert.equal(t1.outcome, OUTCOME.UNAVAILABLE);
+  assert.equal(t1.reason, 'no_open_page');
+
+  const t2 = await hub.takeover({ type: 'captcha', prompt: '过验证码', requiresOpenPage: true, hasOpenPage: true });
+  assert.equal(t2.outcome, OUTCOME.APPROVED);
+
+  const broken = new InteractionHub({ bridge: async () => { throw new Error('UI 崩了'); }, timeoutMs: 400 });
+  const b1 = await broken.ask({ question: '在吗' });
+  assert.equal(b1.outcome, OUTCOME.UNAVAILABLE);
+  assert.equal(b1.reason, 'bridge_error');
+  assert.ok(b1.message.includes('UI 崩了'));
+});
+
+// 34. 人机交互：模型调 user_ask，答复真回灌进上下文
+await test('人机交互：模型可调 user_ask，答复以人话回灌', async () => {
+  const k = await FusionKernel.create({
+    model: createModel({
+      backend: 'mock',
+      script: [
+        { toolCalls: [{ name: 'user_ask', input: { question: '用 A 还是 B？', options: ['A', 'B'] } }] },
+        { text: '好，按 A 来。' },
+      ],
+    }),
+    workspace: tmpDir,
+    dataDir: undefined,
+    onInteract: async () => ({ selected: ['A'] }),
+  });
+  const s = await k.createSession({ meta: { platform: 'test' } });
+  const r = await k.runTurn(s, '帮我做');
+  assert.equal(r.ok, true, r.error);
+  const toolMsg = s.memory.messages.find(m => m.role === 'tool');
+  assert.ok(toolMsg.content.includes('用户选择：A'), `回灌应含选择，实际: ${toolMsg.content.slice(0, 120)}`);
+});
+
+// 35. 消息游标：重复丢弃、有洞先存、接上后连续吐出
+await test('消息游标：重复丢弃、有洞不跳、接上后连续吐出', async () => {
+  const c = new MessageCursor();
+  const r1 = c.ingest({ agentId: 'a', seq: 1, payload: 'm1' });
+  assert.equal(r1.status, INGEST.NEW);
+
+  const r2 = c.ingest({ agentId: 'a', seq: 1, payload: 'm1' });
+  assert.equal(r2.status, INGEST.DUPLICATE);
+  assert.equal(r2.reason, 'already_emitted');
+
+  // 跳过 2~4 直接来 5：存着，不消费
+  const r3 = c.ingest({ agentId: 'a', seq: 5, payload: 'm5' });
+  assert.equal(r3.status, INGEST.BUFFERED);
+  assert.equal(r3.reason, 'gap');
+  assert.equal(c.lastSeq('a'), 1);
+  assert.equal(c.hasGap('a'), true);
+
+  const r4 = c.ingest({ agentId: 'a', seq: 2, payload: 'm2' });
+  assert.equal(r4.status, INGEST.NEW);
+  assert.equal(c.lastSeq('a'), 2);
+
+  c.ingest({ agentId: 'a', seq: 3, payload: 'm3' });
+  const r6 = c.ingest({ agentId: 'a', seq: 4, payload: 'm4' });
+  assert.deepEqual(r6.emitted.map(x => x.seq), [4, 5], '接上后应连带吐出暂存的 5');
+  assert.equal(c.lastSeq('a'), 5);
+  assert.equal(c.hasGap('a'), false);
+
+  // 快照能换端接着来
+  const snap = c.snapshot();
+  const c2 = new MessageCursor().restore(snap);
+  assert.equal(c2.lastSeq('a'), 5);
+  assert.equal(c2.ingest({ agentId: 'a', seq: 5, payload: 'm5' }).status, INGEST.DUPLICATE);
+});
+
+// 36. 消息游标：断线补页 + 上游不前进要报错
+await test('消息游标：断线补页能补齐，上游不前进必须报错', async () => {
+  const c = new MessageCursor();
+  c.ingest({ agentId: 'b', seq: 1, payload: 'm1' });
+  const all = [2, 3, 4, 5, 6].map(s => ({ seq: s, payload: 'm' + s }));
+  const fetchPage = async ({ beginSeq, limit }) => {
+    const b = Number(beginSeq);
+    const items = all.filter(x => x.seq >= b).slice(0, limit);
+    const hasMore = items.length > 0 && items[items.length - 1].seq < 6;
+    return { items, hasMore, nextSeq: hasMore ? items[items.length - 1].seq + 1 : undefined };
+  };
+  const res = await c.backfill({ fetchPage, agentId: 'b', limit: 2 });
+  assert.equal(c.lastSeq('b'), 6);
+  assert.equal(res.gapLeft, false);
+  assert.equal(res.items, 5);
+
+  // hasMore 说还有，但 nextSeq 不前进 → 必须抛错而不是空转
+  const bad = new MessageCursor();
+  bad.ingest({ agentId: 'c', seq: 1, payload: 'x' });
+  await assert.rejects(
+    () => bad.backfill({ agentId: 'c', fetchPage: async () => ({ items: [], hasMore: true, nextSeq: 2 }) }),
+    /非前进/,
+  );
+
+  // 上游抛错 → 重试后仍失败则报错，不静默吞
+  let tries = 0;
+  await assert.rejects(
+    () => bad.backfill({ agentId: 'd', maxRetry: 2, fetchPage: async () => { tries++; throw new Error('网络抖了'); } }),
+    /补页失败/,
+  );
+  assert.equal(tries, 2);
 });
 
 await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

@@ -24,6 +24,7 @@ import { createModel } from './model.mjs';
 import { StateStore, SessionMemory, createStore } from './memory.mjs';
 import { SkillRouter, BINDING } from './skills.mjs';
 import { AgentRegistry, BUILTIN_AGENT_TYPES } from './agents.mjs';
+import { InteractionHub, registerInteractionTools } from './interaction.mjs';
 
 let sessionSeq = 0;
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -72,12 +73,25 @@ export class FusionKernel {
     this.agents.setSpawner((spec, task) => this.#runSubAgent(spec, task));
 
     for (const t of (opts.agentTypes || BUILTIN_AGENT_TYPES)) this.agents.register(t);
+
+    // 人机交互层：问人 / 求确认 / 求授权 / 请人接管。四个原语各自有不同结果语义，
+    // 不能压成一个布尔——压扁之后"用户拒绝"和"用户没回"就分不开了。
+    const permissionMode = opts.permissionMode || 'auto';
+    this.interaction = opts.interaction || new InteractionHub({
+      bridge: opts.onInteract,
+      timeoutMs: opts.interactTimeoutMs,
+      scopeKey: opts.scopeKey,
+    });
+
     if (opts.builtinTools !== false) {
       registerBuiltinTools(this.tools, {
         fsRoot: opts.fsRoot,
         workspace: opts.workspace,
-        permissionMode: opts.permissionMode || 'auto',
+        permissionMode,
       });
+    }
+    if (opts.interactionTools !== false) {
+      registerInteractionTools(this.tools, { hub: this.interaction, permissionMode });
     }
   }
 
@@ -410,6 +424,15 @@ export class FusionKernel {
       'store.set': async (key, val) => (k.store ? k.store.set(key, val) : val),
       'hook.add': (type, fn) => k.addHook(type, fn),
       'trace': (n) => k.bus.log(n),
+
+      // 人机交互：四个原语 + 授权回收
+      'user.ask': (o) => k.interaction.ask(o),
+      'user.confirm': (o) => k.interaction.confirm(o),
+      'user.authorize': (o) => k.interaction.authorize(o),
+      'user.takeover': (o) => k.interaction.takeover(o),
+      'user.granted': (scope) => k.interaction.grantedPaths(scope),
+      'user.revoke': (scope) => k.interaction.revoke(scope),
+      'user.audit': (n) => k.interaction.audit(n),
     };
   }
 }

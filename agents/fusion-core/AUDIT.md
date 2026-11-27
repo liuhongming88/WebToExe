@@ -141,3 +141,18 @@ cli.mjs           死路径清理 / /exit flush / /facts 命令 / 用法文案
 server.mjs        URL 解析入 try / sessions+aliases / CORS 与 token / facts 端点 / 204 / SSE 断开保护
 test/smoke.mjs    18 → 27 项（新增 9 项全部针对上述缺陷）
 ```
+
+## 附二：人机交互与消息游标（新增能力，非缺陷修复）
+
+```
+src/interaction.mjs   四原语（ask/confirm/authorize/takeover）× 六态结果；授权下沉校验；超时=跳过
+src/stream.mjs        序号单调去重；洞不跳；补页非前进报错；快照换端
+src/kernel.mjs        挂载交互层，services() 增 user.* 七个方法
+cli.mjs               REPL 内置终端桥（pendingAnswer 占位，避免答案被当新任务）
+server.mjs            交互挂起队列 + pending/answer 端点；超时取内核与服务端更短者
+test/smoke.mjs        29 → 36 项（交互 6 项 + 游标 2 项）
+test/http-interact.mjs 3 项真进程端到端（挂起→取走→回答→返回 / 超时 / 404）
+```
+
+本轮实测修掉的一个新坑：服务端配 `--interact-timeout 2` 却被内核传下来的 10 分钟上限覆盖，
+"没人答"真的挂 2 分钟不起作用。改为两端超时取更短者。

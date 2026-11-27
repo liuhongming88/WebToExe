@@ -26,6 +26,8 @@ Agent 运行时这个东西，各家实现差异主要在八处。这里每一�
 | 工具权限 | `tool.check` 独立于模型，三级判定 allow/ask/deny | 换谁当脑，机器都不会被一句话交代出去。未授权默认拒 |
 | 权限档位 | `strict` / `auto` / `loose` 三档（见第四节第 4 小节） | 同一个内核既能当严格的生产总控，也能当无人值守批处理，换档不改代码 |
 | 工具沙箱 | 路径必须落在工作区内，跨盘符/UNC/设备路径一律拒 | 模型幻觉出绝对路径时不能真去读 |
+| 人机交互 | 四个原语分开建模（ask / confirm / authorize / takeover），结果六态 | 压成一个布尔之后，"用户拒绝"和"用户没回"就分不开，模型只能瞎猜 |
+| 消息游标 | 序号单调去重，洞不许跳，补页必须真前进 | 多端同看一场对话，丢一个包就会出现"它答了一半" |
 | 上下文 | 早轮折叠成摘要 + 保留近轮 | 长任务不炸上下文；无模型时降级为标注折叠 |
 | 子代理 | 进程内子会话，独立上下文、共享工具表、递归护栏在 `spawn` 唯一入口 | 分兵不串味；护栏挂在 spawner 实现里会被换 spawner 绕掉 |
 | 并发 | 同会话回合加互斥队列，会话创建去重 | 两条消息并发会把记忆写成交错的糊 |
@@ -70,6 +72,7 @@ turn.start → prompt.compose → model.complete → hook.tool.pre
 | prompt | `compose` | 已实现 |
 | model | `complete` `fork` `classify` | 已实现 |
 | tool | `list` `check` `call` `register` `unregister` | 已实现 |
+| user | `ask` `confirm` `authorize` `takeover` `granted` `revoke` `audit` | 已实现 |
 | agent | `register` `spawn` `list` | 已实现 |
 | skill | `match` `read` | 已实现 |
 | state | `get` `set` | 已实现 |
@@ -81,7 +84,7 @@ turn.start → prompt.compose → model.complete → hook.tool.pre
 
 ---
 
-## 四、三种接入方式
+## 四、接入方式与交互层
 
 ### 1. CLI
 
@@ -156,6 +159,75 @@ const kernel = await FusionKernel.create({
 
 严档下的链接越界走"执行中申请升级"：handler 抛 `code=NEED_APPROVAL`，权限门停下来问一次，批准后带 `allowLinkOutside` 重跑一次，只准升级一次，防死循环。没有配 `onAsk` 就直接拒，不会崩。
 
+### 5. 人机交互（四种原语）
+
+权限门只会回答"能不能执行"。真到要跟人说话，是四件完全不同的事：
+
+| 原语 | 什么时候用 | 用户的答复是什么 |
+|---|---|---|
+| `ask` | 缺必要信息，干不下去 | 一段话，或从选项里选（可多选） |
+| `confirm` | 要做高危/不可逆动作 | 准 / 不准 |
+| `authorize` | 要碰工作区外的目录 | 一组路径，**可能只批一部分** |
+| `takeover` | 登录、验证码、扫码只能人来 | 做完了 / 跳过 |
+
+六种结果，别混：
+
+| 结果 | 含义 | 模型该怎么做 |
+|---|---|---|
+| `answered` | 用户给了内容 | 接着干 |
+| `approved` | 准了 | 接着干 |
+| `rejected` | 明确说不 | 换路，**不要重试** |
+| `skipped` | 没答（超时/主动跳过/空答复） | 按缺省收尾，**不能当同意** |
+| `dropped` | 桥上回来的东西不合法 | 按失败处理 |
+| `unavailable` | 根本没有桥，或没有可接管的现场 | 说明限制，别假装做到了 |
+
+三条硬规则：
+
+1. **没桥不能假装批。** `unavailable` 是合法结果，默认放行不是。
+2. **超时按跳过。** 不让回合无限挂住。
+3. **授权要下沉校验。** 用户只批了 `E:\work\a`，模型要 `E:\work\b` 就必须拒，并把没覆盖的路径回给它。同 scope 已授权的目录会复用，不反复打扰。
+
+宿主只需实现一个桥：
+
+```js
+const kernel = await FusionKernel.create({
+  model, skills, workspace,
+  onInteract: async ({ kind, id, deadline, payload }) => {
+    // kind = ask | confirm | authorize | takeover
+    // 返回：ask -> {reply} / {selected} / {skipped}
+    //       confirm -> {allowed}
+    //       authorize -> {allowed, paths}
+    //       takeover -> {completed} / {skipped}
+    return await myUI.show(payload);
+  },
+});
+```
+
+CLI 的 `--interactive` 已经自带终端桥（就地在同一行回答）。HTTP 则是"挂起 + 平台来取"：
+
+```bash
+GET  /v1/interaction/pending       # 取走待答请求
+POST /v1/interaction/answer        # {"id","reply"|"allowed"|"paths"|"skipped"}
+```
+
+HTTP 侧超时取"内核与 `--interact-timeout` 中更短的那个"——否则服务端配了 2 秒也会被内核的 10 分钟盖掉（这个坑实测踩过）。
+
+### 6. 消息游标（多端不断线）
+
+同一场对话可能被手机、桌面、网页同时看着，推送会丢会重会乱序。规则只有一条：**每条消息带单调序号，客户端只认序号。**
+
+- 序号 ≤ 已消费 → 重复，丢
+- 序号 = 已消费+1 → 收，并连带吐出暂存的连续段
+- 序号 > 已消费+1 → 有洞，先存着，**不许跳过去**
+- 有洞就补：按 `beginSeq` 翻页拉，`hasMore` 为真但 `nextSeq` 不前进 → 直接报错，不空转
+
+```js
+const cursor = new MessageCursor({ persist: { load, save } });
+cursor.ingest({ agentId, seq, payload });
+cursor.backfill({ fetchPage, agentId, limit: 100, maxRetry: 3 });
+cursor.snapshot();      // 换设备接着来
+```
+
 ---
 
 ## 五、接模型
@@ -224,7 +296,7 @@ skills/
 
 ---
 
-## 八、自测覆盖（29/29 通过）
+## 八、自测覆盖（36 + 3 全绿）
 
 | 项 | 验证内容 |
 |---|---|
@@ -256,6 +328,21 @@ skills/
 | 长期事实 | `setFacts` 后进「长期记忆」节 |
 | 软链逃逸（三档） | 建真 junction 指向区外：中档自动拒、宽档放行、严档两次询问且批准才放行、不批则拒、无回调不崩 |
 | 工作区不存在 | 工作区目录还没建时首次写入不被误杀，同时越界仍拒 |
+| 交互 ask | 回答 / 多选 / 主动跳过 / 空答复算跳过 / 超时算跳过 |
+| 交互 confirm | 只有准与不准；宽档自动放行且不再打扰用户 |
+| 交互 authorize | 只批一部分 → 判拒绝并回未覆盖路径；已授权复用；换 scope 重新问 |
+| 交互无桥 | 没桥一律不可用（不默认放行）；无页面不能请求接管；桥抛异常归为不可用 |
+| 交互回灌 | 模型调 `user_ask`，答复以人话进 tool 消息（"用户选择：A"） |
+| 消息游标 | 重复丢弃、有洞不跳、接上后连带吐出、快照换端接着来 |
+| 游标补页 | 断线补页补齐；`nextSeq` 不前进报错；上游异常重试后仍失败也报错 |
+
+端到端（`test/http-interact.mjs`，起真进程走真 HTTP）：
+
+| 项 | 验证内容 |
+|---|---|
+| 交互链路 | 请求挂起 → 平台取走 → 平台回答 → 原请求带着答复返回，队列清空 |
+| 超时链路 | 没人答则按跳过返回，不把回合挂死 |
+| 错误路径 | 回答不存在的 id 返回 404，不静默成功 |
 
 ---
 
@@ -293,6 +380,8 @@ skills/
 8. **符号链接已按真实落点判定（三档控制）**：`strict` 申请用户授权、`auto` 自动拒、`loose` 直接放行。`loose` 档等于主动放弃这层防护，只该用在完全可信的工作区。
 9. **持久 KV 无跨进程锁**：两个进程共用同一 `dataDir` 会互相覆盖最后一次写入。
 10. **无重试、无工具并行、无速率限制**。完整清单见 `AUDIT.md` 的「已知残留风险」。
+11. **交互没有并发上限**：多个会话同时发问会一起挂起等答，平台侧要自己排队（HTTP 侧有 `pending` 列表可取，但不会主动限流）。
+12. **游标是单进程内存 + 可选快照**：要多端真共享，得把 `snapshot()` 写进共享存储并加锁，现在只做到"能换端接着来"。
 
 ---
 
@@ -302,7 +391,7 @@ skills/
 agents/fusion-core/
 ├── package.json
 ├── cli.mjs              CLI（单次 / REPL / json-lines）
-├── server.mjs           HTTP（8 端点，含 SSE、可选 token 与 CORS）
+├── server.mjs           HTTP（10 端点，含 SSE、交互挂起/回答、可选 token 与 CORS）
 ├── AUDIT.md             代码审计报告（22 处缺陷的根因与修法）
 ├── src/
 │   ├── bus.mjs          事件总线（错误隔离 / 环形日志 / 未知事件降级）
@@ -312,12 +401,15 @@ agents/fusion-core/
 │   ├── model.mjs        complete / fork / classify，mock + openai + ollama
 │   ├── memory.mjs       StateStore / DiskStore / SessionMemory（压缩）
 │   ├── skills.mjs       技能索引路由 + 正文按需读取
-│   └── agents.mjs       子代理 register / spawn / list + 递归护栏 + 3 种内置类型
+│   ├── agents.mjs       子代理 register / spawn / list + 递归护栏 + 3 种内置类型
+│   ├── interaction.mjs  人机交互四原语 + 六态结果 + 授权下沉校验
+│   └── stream.mjs       消息游标：序号去重 / 洞不跳 / 断线补页
 ├── rules/               行为纪律 8 份（启动时装进系统提示）
 ├── personas/            角色定义 1 份
 ├── skills/              自带技能库（57 项 + index.json）
 └── test/
-    ├── smoke.mjs        27 项自测
+    ├── smoke.mjs        36 项自测
+    ├── http-interact.mjs 3 项 HTTP 交互链路（真进程）
     ├── live-ollama.mjs  真模型工具回合
     └── live-guard.mjs   真模型安全边界
 ```

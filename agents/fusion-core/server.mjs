@@ -13,6 +13,10 @@
 //   POST /v1/session/compact          压缩上下文
 //   POST /v1/tool                     直接调工具（平台侧自定义 UI 用）{"name","input"}
 //
+//   POST /v1/facts                    写入长期事实
+//   GET  /v1/interaction/pending      取走待人工答复的交互请求
+//   POST /v1/interaction/answer       回答它 {"id","reply"|"allowed"|"paths"|"skipped"}
+//
 // 启动：node server.mjs --port 7812 --backend openai --base-url ... --model ...
 
 import { createServer } from 'node:http';
@@ -68,7 +72,7 @@ const kernelReady = (async () => {
     try { await skills.load(); } catch { skills = null; }
   }
 
-  return FusionKernel.create({
+  const k = await FusionKernel.create({
     model,
     skills,
     dataDir: args['no-store'] ? undefined : resolve(args['data-dir'] || join(__dir, '.data')),
@@ -76,11 +80,65 @@ const kernelReady = (async () => {
     permissionMode: args['permission'] || 'auto',
     maxSteps: args['max-steps'] ? Number(args['max-steps']) : undefined,
   });
+
+  activeKernel = k;
+  if (!args['no-interaction']) k.interaction.setBridge(queueInteraction);
+  return k;
 })();
 
 const sessions = new Map();        // 真实会话 id -> session
 const aliases = new Map();         // 调用方自带的 id -> 真实会话 id
 const pendingSessions = new Map(); // 调用方 id -> 建会话中的 Promise
+
+// 待人工答复的交互请求。HTTP 入口没有终端，只能把问题挂出来等平台来答：
+//   GET /v1/interaction/pending 取走
+//   POST /v1/interaction/answer 回答
+// 没人答就超时按跳过处理，绝不让回合无限挂住。
+const interactions = new Map();
+const INTERACT_TIMEOUT_MS = Number(args['interact-timeout'] || 0) > 0
+  ? Number(args['interact-timeout']) * 1000
+  : 5 * 60 * 1000;
+
+let activeKernel = null;
+
+function queueInteraction(req) {
+  return new Promise((resolve) => {
+    // 两头各有一个超时：内核那边按自己的上限等，服务端这边也得有个兜底。
+    // 取更短的那个 —— 否则服务端配了 2 秒，却因为内核传了 10 分钟而真挂 10 分钟。
+    const hubTtl = Number(req.timeoutMs) > 0 ? Number(req.timeoutMs) : Infinity;
+    const ttl = Math.min(hubTtl, INTERACT_TIMEOUT_MS);
+    const entry = {
+      id: req.id,
+      kind: req.kind,
+      payload: req.payload,
+      scopeKey: req.scopeKey,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + ttl,
+      resolve: null,
+    };
+    const finish = (value) => {
+      clearTimeout(entry.timer);
+      interactions.delete(req.id);
+      resolve(value);
+    };
+    entry.timer = setTimeout(() => finish({ skipped: true, reason: 'timeout' }), ttl);
+    if (entry.timer.unref) entry.timer.unref();
+    entry.resolve = finish;
+    interactions.set(req.id, entry);
+
+    // 同步推一条事件，SSE 前端能立刻把问题渲染出来，不用轮询
+    try { activeKernel?.bus?.emitSync?.('interaction.request', { id: entry.id, kind: entry.kind, payload: entry.payload }); }
+    catch { /* 事件推不出去不影响问答本身 */ }
+  });
+}
+
+/** 待答请求的对外形态：只给平台需要的东西，不带内部句柄 */
+function pendingInteractionView(e) {
+  return {
+    id: e.id, kind: e.kind, payload: e.payload, scopeKey: e.scopeKey,
+    createdAt: e.createdAt, expiresAt: e.expiresAt, ttlMs: Math.max(0, e.expiresAt - Date.now()),
+  };
+}
 
 /**
  * 取会话：同一 sessionId 并发请求必须复用同一个会话，
@@ -177,11 +235,26 @@ const server = createServer(async (req, res) => {
         tools: kernel.tools.list().length,
         agents: kernel.agents.list().map(a => a.name),
         sessions: sessions.size,
+        pendingInteractions: interactions.size,
         uptimeSec: Math.round(process.uptime()),
       }, origin);
     }
 
     if (req.method === 'GET' && path === '/tools') return json(res, 200, { tools: kernel.tools.list() }, origin);
+
+    // 交互请求的取走 / 回答
+    if (req.method === 'GET' && path === '/v1/interaction/pending') {
+      return json(res, 200, { pending: [...interactions.values()].map(pendingInteractionView) }, origin);
+    }
+    if (req.method === 'POST' && path === '/v1/interaction/answer') {
+      const body = await readBody(req);
+      const entry = interactions.get(body.id);
+      if (!entry) return json(res, 404, { ok: false, error: '没有这个待答请求（可能已超时或已回答）' }, origin);
+      const { id, ...answer } = body;
+      entry.resolve(answer);
+      kernel.bus.emitSync('interaction.answered', { id, kind: entry.kind, outcome: answer.skipped ? 'skipped' : 'answered' });
+      return json(res, 200, { ok: true, id }, origin);
+    }
     if (req.method === 'GET' && path === '/agents') return json(res, 200, { agents: kernel.agents.list() }, origin);
     if (req.method === 'GET' && path === '/trace') return json(res, 200, { events: kernel.bus.log(Number(url.searchParams.get('n') || 50)) }, origin);
 
@@ -265,6 +338,7 @@ const server = createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`fusion-agent http listening on http://${HOST}:${PORT}`);
   console.log(`  health: GET /health | turn: POST /v1/turn {"message":"..."}`);
+  console.log('  interaction: GET /v1/interaction/pending 取问题，POST /v1/interaction/answer 回答（不答则超时按跳过）');
   if (TOKEN) console.log('  auth: 需要 x-fusion-token 头');
   if (ALLOW_ORIGIN) console.log(`  cors: ${ALLOW_ORIGIN}`);
 });

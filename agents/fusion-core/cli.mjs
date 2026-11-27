@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import FusionKernel from './src/kernel.mjs';
 import { createModel } from './src/model.mjs';
 import { SkillRouter } from './src/skills.mjs';
+import { KIND } from './src/interaction.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 
@@ -182,11 +183,62 @@ async function main() {
   if (args.interactive || args.i || process.stdin.isTTY) {
     const s = await kernel.createSession({ meta: { platform: 'cli-repl', cwd: workspace } });
     console.log(`fusion-agent 交互模式（后端=${kernel.model.name}，技能=${skills ? skills.count : 0}，工作区=${workspace}）`);
-    console.log('输入 /exit 退出，/clear 清空上下文，/trace 看轨迹，/usage 看用量，/facts 查看或写入长期事实（/facts 目标=做总控Agent）\n');
+    console.log('输入 /exit 退出，/clear 清空上下文，/trace 看轨迹，/usage 看用量，/facts 查看或写入长期事实（/facts 目标=做总控Agent）');
+    console.log('执行中它可能停下来问你（补信息 / 求确认 / 求授权 / 请你动手），直接在同一行回答即可；回车=跳过。\n');
     const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: '> ' });
     rl.prompt();
     let closing = false;
+
+    // 交互桥：Agent 停下来问人时，复用同一行终端。
+    // 关键在 pendingAnswer：交互请求进来时占住下一行输入，不让它被当成新任务发出去。
+    let pendingAnswer = null;
+    const askLine = (label) => new Promise((res) => {
+      pendingAnswer = res;
+      rl.setPrompt(label);
+      rl.prompt();
+    });
+
+    kernel.interaction.setBridge(async ({ kind, payload }) => {
+      if (kind === KIND.ASK) {
+        console.log(`\n[需要你补充] ${payload.question}`);
+        if (payload.options?.length) {
+          console.log(`  可选：${payload.options.join(' / ')}${payload.multiSelect ? '（多选用逗号分隔）' : ''}`);
+        }
+        const a = (await askLine('? ')).trim();
+        if (!a) return { skipped: true, reason: 'empty_reply' };
+        if (payload.options?.length && payload.multiSelect) {
+          return { reply: a, selected: a.split(/[,，、]+/).map(s => s.trim()).filter(Boolean) };
+        }
+        return { reply: a };
+      }
+      if (kind === KIND.CONFIRM) {
+        console.log(`\n[要你确认] ${payload.operation}`);
+        if (payload.paths?.length) console.log(`  涉及：${payload.paths.join('、')}`);
+        if (payload.consequence) console.log(`  风险：${payload.consequence}`);
+        const a = (await askLine('  执行吗？(y/N) ')).trim().toLowerCase();
+        return { allowed: a === 'y' || a === 'yes' };
+      }
+      if (kind === KIND.AUTHORIZE) {
+        console.log(`\n[要你授权] 申请${payload.access === 'write' ? '读写' : '读取'}：`);
+        for (const p of payload.paths) console.log(`  - ${p}`);
+        const a = (await askLine('  同意全部？(Y/n) ')).trim().toLowerCase();
+        return a === 'n' || a === 'no' ? { allowed: false } : { allowed: true, paths: payload.paths };
+      }
+      // takeover
+      console.log(`\n[需要你动手] ${payload.prompt}`);
+      const a = (await askLine('  完成后回车；跳过请输入 s：')).trim().toLowerCase();
+      return a === 's' ? { skipped: true } : { completed: true };
+    });
+
     rl.on('line', async (line) => {
+      // 这一行是在回答 Agent 的提问，不是新任务
+      if (pendingAnswer) {
+        const resolve = pendingAnswer;
+        pendingAnswer = null;
+        rl.setPrompt('> ');
+        resolve(line);
+        return;
+      }
       const t = line.trim();
       if (!t) { rl.prompt(); return; }
       if (t === '/exit') {
@@ -218,6 +270,8 @@ async function main() {
       rl.prompt();
     });
     rl.on('close', () => {
+      // 关终端时把还挂着的提问解开，否则回合永远等不到答复
+      if (pendingAnswer) { const r = pendingAnswer; pendingAnswer = null; r(''); }
       console.log('\n[退出]');
       // 不再硬 exit(0)：让进行中的落盘自然完成，未 unref 的句柄会等它
       if (!closing) { try { kernel.store?.close?.(); } catch { /* 退出路径不阻断 */ } }
