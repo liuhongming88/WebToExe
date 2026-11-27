@@ -904,6 +904,18 @@ pub async fn stream_auto_with_deadline(
 
     // V9.0 巡航：两轮全失败也绝不把底层 402/429 抛给用户 —— 记全灭事件 + 友好提示，
     // 让上层（主脑）自动重试，或引导用户去巡航控制台扫新池子。
+    // 全灭归因（v9.0.2 真机事故）：千篇一律的「节点冷却/限流」会让用户以为平台没在轮询，
+    // 实际最常见的真因是**本地免费池日预算被自己用光**（kilo/pollinations 打满）。
+    // 这里按 tried 标签分类，文案照实说，并给出恢复时间与出路，不再让用户盲猜。
+    let quota_blocked = tried
+        .iter()
+        .filter(|t| t.contains("[额度]") || t.contains("[日额度]"))
+        .count();
+    let cooled_blocked = tried
+        .iter()
+        .filter(|t| t.contains("[同源冷却]") || t.contains("[熔断]") || t.contains("[频控]"))
+        .count();
+    let damp_blocked = tried.iter().filter(|t| t.contains("[降级]")).count();
     eprintln!(
         "[cruise] 免费池全灭，尝试 {} 个：{}；最后错误 status={:?}：{}",
         tried.len(),
@@ -914,8 +926,11 @@ pub async fn stream_auto_with_deadline(
     crate::gateway::cruise::note_exhausted(tried.len());
     // GUI 进程 eprintln 全部丢失，全灭原因必须落盘，否则真机上只能盲猜哪一层挡的。
     crate::brain::diag(&format!(
-        "[gateway] 免费池全灭（候选 {} 个）：{} | last_err={}",
+        "[gateway] 免费池全灭（候选 {} 个｜额度挡 {} / 冷却限流 {} / 降级 {}）：{} | last_err={}",
         candidates.len(),
+        quota_blocked,
+        cooled_blocked,
+        damp_blocked,
         tried.join(" / "),
         last_err.message
     ));
@@ -925,10 +940,24 @@ pub async fn stream_auto_with_deadline(
                 .to_string(),
         ));
     }
-    Err(ChatFailure::new(
-        "免费算力巡航：当前免费节点均处于冷却/限流中，已自动切换重试；若持续失败，请到「扩展中心 · 巡航控制台」扫描新池子或绑定自有 Key。"
-            .to_string(),
-    ))
+    // 按真实原因出提示：额度耗尽 ≠ 上游故障，别再把自家账本说成别人的限流。
+    let msg = if quota_blocked > 0 && cooled_blocked == 0 && damp_blocked == 0 {
+        format!(
+            "今日免费额度已用完：本机免费池日预算耗尽（额度挡 {} 个，无上游故障），北京时间 08:00 自动续上。想现在继续，请到「扩展中心 · 算力调度」绑定自有 Key。",
+            quota_blocked
+        )
+    } else if quota_blocked > cooled_blocked + damp_blocked {
+        format!(
+            "免费池今日额度基本用尽（额度挡 {} 个 / 上游限流 {} 个 / 降级 {} 个），北京时间 08:00 自动续上；也可到「扩展中心 · 算力调度」绑定自有 Key 立即继续。",
+            quota_blocked, cooled_blocked, damp_blocked
+        )
+    } else {
+        format!(
+            "免费算力巡航：当前免费节点均处于冷却/限流中（额度挡 {} / 冷却限流 {} / 降级 {}），已自动切换重试；若持续失败，请到「扩展中心 · 巡航控制台」扫描新池子或绑定自有 Key。",
+            quota_blocked, cooled_blocked, damp_blocked
+        )
+    };
+    Err(ChatFailure::new(msg))
 }
 
 #[cfg(test)]

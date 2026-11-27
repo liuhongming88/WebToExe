@@ -5,8 +5,8 @@
 //! **单设备（本机）每日限额**，超额直接 429，提示「今日额度用完，请绑定自己的 Key」。
 //!
 //! 限额（默认，用户可经 `WTE_QUOTA_REQUESTS` / `WTE_QUOTA_TOKENS` 覆盖便于测试）：
-//! - `DAILY_REQUEST_MAX`：每日请求次数（默认 100 次）
-//! - `DAILY_TOKEN_MAX`：每日 Token 估算（默认 100,000；按上游响应字节 /4 估算）
+//! - `DAILY_REQUEST_MAX`：每日请求次数（默认 200 次）
+//! - `DAILY_TOKEN_MAX`：每日 Token 估算（默认 200,000；按上游响应字节 /4 估算）
 //!
 //! 跨天（本地日期变化）自动重置计数。计数仅存内存（网关与主程序同生共死，
 //! 重启即清零——本地场景可接受；云端版需 Redis/持久化，见 docs）。
@@ -42,8 +42,8 @@ pub fn daily_token_max() -> u64 {
         .unwrap_or(DAILY_TOKEN_MAX)
 }
 
-const DAILY_REQUEST_MAX: u64 = 100;
-const DAILY_TOKEN_MAX: u64 = 100_000;
+const DAILY_REQUEST_MAX: u64 = 200;
+const DAILY_TOKEN_MAX: u64 = 200_000;
 
 /// 日期键（按 UTC 天数，24h 滚动重置——足够防脚本爆破；如要精确本地时区
 /// 零点重置可换 chrono::Local，当前零依赖实现避免引入 FFI/chrono）。

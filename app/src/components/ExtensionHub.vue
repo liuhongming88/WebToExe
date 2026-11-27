@@ -1633,7 +1633,10 @@ watch(
               @click="usageOpen = true"
             >
               今日额度 {{ usage.requests }}/{{ usage.limitRequests }} 次 ·
-              {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k · 详情
+              {{ (usage.tokens / 1000).toFixed(1) }}k/{{ Math.round(usage.limitTokens / 1000) }}k
+              <template v-if="usage.exhausted">· 已用完（08:00 自动续上）</template>
+              <template v-else>· 剩 {{ Math.round(usage.remainingTokens / 1000) }}k</template>
+              · 详情
             </div>
             <!-- 🧪 免费池自检（仅开发构建渲染：import.meta.env.DEV，`tauri build` 正式包自动隐藏） -->
             <div v-if="DEV_ONLY" class="ext-pool-test">

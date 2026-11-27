@@ -138,7 +138,7 @@ pub fn auto_candidates() -> Vec<ModelEntry> {
 /// 旧逻辑只按 priority 取前 N 个，而 OVH（priority=1）占满前 6 → 单模型
 /// 候选链全是 OVH，OVH 上游间歇故障时「免费池全部失败 → 502」且轮不到
 /// kilo/pollinations 兜底。此函数把候选重排为：
-///   用户私有源前 2 → OVH 前 3 → kilo 前 2 → pollinations 前 1 → 其余原序。
+///   用户私有源前 2 → kilo 前 2 → OVH 前 2 → pollinations 前 2 → 其余原序。
 /// V8.1：私有源（付费 Key / 中转站）必须进入 AUTO_ATTEMPTS 窗口内，
 /// 否则用户配的源永远轮不到；同时保留跨源兜底，任何单一 source 抖动都不全灭。
 pub fn interleave_candidates(v: &[ModelEntry]) -> Vec<ModelEntry> {
@@ -162,14 +162,16 @@ pub fn interleave_candidates(v: &[ModelEntry]) -> Vec<ModelEntry> {
     }
     let mut out: Vec<ModelEntry> = Vec::with_capacity(v.len());
     out.extend(other.iter().take(2).map(|m| (*m).clone()));
-    out.extend(ovh.iter().take(3).map(|m| (*m).clone()));
     out.extend(kilo.iter().take(2).map(|m| (*m).clone()));
-    out.extend(polli.iter().take(1).map(|m| (*m).clone()));
+    // v9.0.2：OVH 在本机 IP 全模型 429，且它一家就有 28 款，前窗口给 3 个等于把名额全浪费。
+    // 收到 2 个（其余靠 cap_same_source_in_window 兜底），腾出的位子留给 pollinations（现已恢复可达）。
+    out.extend(ovh.iter().take(2).map(|m| (*m).clone()));
+    out.extend(polli.iter().take(2).map(|m| (*m).clone()));
     // 补充剩余候选（保持各自 source 内原序），填满至原候选数
     out.extend(other.iter().skip(2).map(|m| (*m).clone()));
-    out.extend(ovh.iter().skip(3).map(|m| (*m).clone()));
+    out.extend(ovh.iter().skip(2).map(|m| (*m).clone()));
     out.extend(kilo.iter().skip(2).map(|m| (*m).clone()));
-    out.extend(polli.iter().skip(1).map(|m| (*m).clone()));
+    out.extend(polli.iter().skip(2).map(|m| (*m).clone()));
     out
 }
 
