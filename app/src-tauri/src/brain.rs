@@ -9,7 +9,7 @@ use crate::commands::plugins::{discover_gateway_on_ports, GATEWAY_DISCOVER_PORTS
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -427,6 +427,11 @@ fn record_api_provider(id: &str, ok: bool, latency_ms: u64) {
 }
 
 /// 健康度评分：成功率优先、平均延迟次之；无记录返回 0（按配置顺序兜底）。
+///
+/// 【为什么必须扣「净失败数」】原公式 `(succ_rate*1000 - latency/100).max(0.0)` 把
+/// 「试过但全失败」和「从没试过」都算成 0 分，并列时按配置顺序取第一个 —— 于是自动择优
+/// 永远撞在列表第一条欠费通道上，每次都 402、次次重试还是它。净失败（fail 超出 success
+/// 的部分）必须显式扣分，才能让「刚失败过的通道」真实低于「没试过的通道」。
 fn provider_score(id: &str) -> i64 {
     let map = api_provider_stats().lock().unwrap();
     let Some(s) = map.get(id) else { return 0 };
@@ -436,7 +441,154 @@ fn provider_score(id: &str) -> i64 {
     }
     let succ_rate = s.success as f64 / total as f64;
     let avg_latency = s.total_latency_ms as f64 / total as f64;
-    (succ_rate * 1000.0 - avg_latency / 100.0).max(0.0) as i64
+    let net_fail = s.fail.saturating_sub(s.success) as f64;
+    // 下限 -1200：失败通道沉底但留一口气，等它恢复成功后靠 success 自然回升
+    (succ_rate * 1000.0 - avg_latency / 100.0 - net_fail * 120.0)
+        .round()
+        .max(-1200.0) as i64
+}
+
+/// 402 / 余额不足是**账户级终态**，重试无意义。命中即冻结该通道一段时间，
+/// 否则自动择优在重试链里会反复选回同一条欠费通道（实测硅基流动 402 连撞）。
+static PROVIDER_BLOCK: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+/// 冻结时长：10 分钟。太短会继续白烧请求，太长会让刚充值的通道迟迟回不来。
+const PROVIDER_BLOCK_TTL_SECS: u64 = 600;
+
+fn provider_block() -> &'static Mutex<HashMap<String, Instant>> {
+    PROVIDER_BLOCK.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn block_provider(id: &str) {
+    let id = id.trim();
+    if id.is_empty() || id == AUTO_PROVIDER_MARKER {
+        return;
+    }
+    provider_block()
+        .lock()
+        .unwrap()
+        .insert(id.to_string(), Instant::now());
+    diag(&format!(
+        "[brain] 通道冻结 {id}（上游余额不足 / 402，{PROVIDER_BLOCK_TTL_SECS}s 内自动择优不再选它）"
+    ));
+}
+
+fn is_provider_blocked(id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let mut map = provider_block().lock().unwrap();
+    match map.get(id) {
+        None => false,
+        Some(t) if t.elapsed().as_secs() >= PROVIDER_BLOCK_TTL_SECS => {
+            map.remove(id);
+            false
+        }
+        Some(_) => true,
+    }
+}
+
+/// 按「实际发出去的地址」反查 Provider 并冻结。路由后的 cfg 顶层 base_url 已被换成
+/// 命中通道的地址，providers 列表保持原样，所以这里能准确认出是谁欠费。
+fn block_by_base(cfg: &BrainConfig, base: &str) {
+    let b = base.trim().trim_end_matches('/').to_lowercase();
+    if b.is_empty() {
+        return;
+    }
+    if let Some(p) = cfg
+        .providers
+        .iter()
+        .find(|p| p.base_url.trim().trim_end_matches('/').to_lowercase() == b)
+    {
+        block_provider(&p.id);
+        return;
+    }
+    // 地址没对上时退回 active id（非 auto 场景一定对得上）
+    let active = cfg.active_provider_id.trim();
+    if !active.is_empty() && active != AUTO_PROVIDER_MARKER {
+        block_provider(active);
+    }
+}
+
+/// 成功即解冻：用户充值/改 Key 后不必等 TTL 到期，下一次轮询立刻能轮到它。
+fn unblock_provider(id: &str) {
+    let id = id.trim();
+    if id.is_empty() {
+        return;
+    }
+    if provider_block().lock().unwrap().remove(id).is_some() {
+        diag(&format!("[brain] 通道解冻 {id}（请求已成功）"));
+    }
+}
+
+/// 自动模式的轮询游标：每条请求都往后挪一格，保证所有通道被轮流使用，
+/// 而不是永远压在配置顺序第一条上。
+static AUTO_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+/// 轮询环：从当前游标开始，把所有「有 Key 且未被冻结」的通道按顺序排一圈。
+/// 返回空表示没有可用通道（调用方落内置免费池）。
+fn auto_channel_ring(cfg: &BrainConfig) -> Vec<Provider> {
+    let all: Vec<&Provider> = cfg
+        .providers
+        .iter()
+        .filter(|p| !p.api_key.trim().is_empty())
+        .collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    // 冻结的排到最后而不是直接剔除：全都冻结时仍有一条能试，不至于空转
+    let mut live: Vec<&Provider> = Vec::new();
+    let mut blocked: Vec<&Provider> = Vec::new();
+    for p in all {
+        if is_provider_blocked(p.id.as_str()) {
+            blocked.push(p);
+        } else {
+            live.push(p);
+        }
+    }
+    if live.is_empty() {
+        // 全冻结：解除本轮所有冻结再轮到它，否则永远没人试、通道再也不会恢复
+        for p in &blocked {
+            unblock_provider(&p.id);
+        }
+        live = blocked;
+    }
+    let start = AUTO_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % live.len();
+    let mut ring: Vec<Provider> = Vec::with_capacity(live.len());
+    for i in 0..live.len() {
+        ring.push(live[(start + i) % live.len()].clone());
+    }
+    diag(&format!(
+        "[brain] auto 轮询环 -> {}",
+        ring.iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    ));
+    ring
+}
+
+/// 把配置定到某条通道：**同时改写 active_provider_id**，避免下游 auto_route_cfg 再选一次。
+fn route_to_provider(cfg: &BrainConfig, p: &Provider) -> BrainConfig {
+    let mut out = cfg.clone();
+    out.base_url = p.base_url.trim().to_string();
+    out.model = p.model.trim().to_string();
+    out.api_key = p.api_key.trim().to_string();
+    out.api_kind = p.api_kind.clone();
+    out.active_provider_id = p.id.clone();
+    out
+}
+
+/// 落到内置免费池的配置：空地址 + free-pool 标记。
+fn free_pool_cfg(cfg: &BrainConfig) -> BrainConfig {
+    let mut out = cfg.clone();
+    out.base_url = String::new();
+    out.model = FREE_POOL_MARKER.to_string();
+    out.api_key = String::new();
+    out.api_kind = crate::anthropic::normalize_kind("openai");
+    out.active_provider_id = FREE_POOL_MARKER.to_string();
+    out
 }
 
 /// 请求是否带图片（多模态）——纯文本启发式，作为第一版的路由依据。
@@ -468,13 +620,23 @@ fn model_supports_vision(model: &str) -> bool {
 
 /// 自动择优选通道：多模态任务优先 vision 模型；同池内按健康度评分取最优。
 fn auto_pick_provider<'a>(cfg: &'a BrainConfig, user: &str) -> Option<&'a Provider> {
-    let filled: Vec<&Provider> = cfg
+    let all: Vec<&Provider> = cfg
         .providers
         .iter()
         .filter(|p| !p.api_key.trim().is_empty())
         .collect();
-    if filled.is_empty() {
+    if all.is_empty() {
         return None;
+    }
+    // 402/余额不足被冻结的通道本轮不参与择优，否则每次重试都会选回同一条欠费通道
+    let mut filled: Vec<&Provider> = all
+        .iter()
+        .copied()
+        .filter(|p| !is_provider_blocked(p.id.as_str()))
+        .collect();
+    // 全被冻结时不能空转：退回全量按健康度选，宁可再撞一次也不能无通道可用
+    if filled.is_empty() {
+        filled = all;
     }
     let need_vision = is_multimodal_request(user);
     let pool: Vec<&Provider> = if need_vision {
@@ -500,27 +662,31 @@ fn auto_pick_provider<'a>(cfg: &'a BrainConfig, user: &str) -> Option<&'a Provid
     best
 }
 
-/// 自动择优的配置副本：auto 模式下覆盖 base/model/key/kind 为选中通道，其余字段不变。
+/// 自动择优的配置副本：auto 模式下按**轮询环**取当前这一条，其余字段不变。
 /// 一条已填 Key 的通道都没有时，落到内置免费池（免 Key 免配置）——不能把自动模式打成空地址。
 fn auto_route_cfg(cfg: &BrainConfig, user: &str) -> BrainConfig {
     if cfg.active_provider_id.trim() != AUTO_PROVIDER_MARKER {
         return cfg.clone();
     }
-    let mut out = cfg.clone();
-    if let Some(p) = auto_pick_provider(cfg, user) {
-        out.base_url = p.base_url.trim().to_string();
-        out.model = p.model.trim().to_string();
-        out.api_key = p.api_key.trim().to_string();
-        out.api_kind = p.api_kind.clone();
-        diag(&format!("[brain] auto-route -> {} / {}", p.name, p.model));
-        return out;
+    let mut ring = auto_channel_ring(cfg);
+    if ring.is_empty() {
+        diag("[brain] auto-route -> 内置免费池（没有已填 Key 的通道）");
+        return free_pool_cfg(cfg);
     }
-    out.base_url = String::new();
-    out.model = FREE_POOL_MARKER.to_string();
-    out.api_key = String::new();
-    out.api_kind = crate::anthropic::normalize_kind("openai");
-    diag("[brain] auto-route -> 内置免费池（没有已填 Key 的通道）");
-    out
+    // 多模态请求优先 vision 通道，但**不破坏轮询**：在环内筛，筛空了就按原环走
+    if is_multimodal_request(user) {
+        let vis: Vec<Provider> = ring
+            .iter()
+            .filter(|p| model_supports_vision(&p.model))
+            .cloned()
+            .collect();
+        if !vis.is_empty() {
+            ring = vis;
+        }
+    }
+    let p = &ring[0];
+    diag(&format!("[brain] auto-route -> {} / {}", p.name, p.model));
+    route_to_provider(cfg, p)
 }
 
 /// 把激活 Provider 的地址 / Key / 模型同步到顶层字段，
@@ -1494,12 +1660,16 @@ async fn chat_once(
     let max_tokens = max_tokens.max(256);
     // 并发锁：排队等前一个请求完成，防止免费网关直接返回 429
     let _permit = CHAT_GATE.acquire().await;
-    // —— 自动择优：active_provider_id=="auto" 时按任务类型 + 健康度动态选通道 ——
+    // —— 通道归属：routed 已把 active_provider_id 定到**实际要发的那条**（auto 轮询命中项），
+    // 直接取它，别再按旧评分重算一遍，否则记录的 id 和真正发出去的地址会对不上 ——
     let started = Instant::now();
-    let route_id: Option<String> = if cfg.active_provider_id == AUTO_PROVIDER_MARKER {
-        auto_pick_provider(cfg, user).map(|p| p.id.clone())
-    } else {
-        Some(cfg.active_provider_id.clone())
+    let route_id: Option<String> = {
+        let id = routed.active_provider_id.trim().to_string();
+        if id.is_empty() || id == AUTO_PROVIDER_MARKER {
+            None
+        } else {
+            Some(id)
+        }
     };
     let record = |ok: bool| {
         if let Some(id) = route_id.as_deref() {
@@ -1517,7 +1687,10 @@ async fn chat_once(
     };
     let host = host_of(&endpoint);
     let direct = is_direct_host(&host);
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(cfg.timeout_ms));
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(cfg.timeout_ms))
+        // 连接阶段单独设上限：DNS 挂住 / 端口不可达时立即失败，交给轮询切下一条
+        .connect_timeout(Duration::from_millis(cfg.timeout_ms.min(10_000)));
     if direct {
         builder = builder.no_proxy();
     }
@@ -1654,6 +1827,10 @@ async fn chat_once(
         } else {
             "BRAIN_HTTP_ERROR"
         };
+        // 402 = 上游账户余额不足（账户级终态）：冻结该通道，后续自动择优不再选它
+        if status.as_u16() == 402 {
+            block_by_base(&cfg, &base);
+        }
         record(false);
         return Err(AppError::new(
             code,
@@ -1748,6 +1925,88 @@ where
         emitted.store(true, std::sync::atomic::Ordering::Relaxed);
         on_delta(s);
     };
+    // —— 自动模式：轮询环逐条试。不通就切下一条，失败即标记、下次跳过 ——
+    // 这里不再「挑一条最高分」，因为挑分会固定在配置顺序第一条上（实测硅基流动 402 连撞）。
+    if cfg.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
+        let ring = auto_channel_ring(cfg);
+        if ring.is_empty() {
+            diag("[brain] auto 轮询无可用通道，落内置免费池");
+            return chat_stream_once(
+                &free_pool_cfg(cfg),
+                system,
+                user,
+                max_tokens,
+                stage,
+                tier,
+                &mut relay,
+                on_warn,
+            )
+            .await;
+        }
+        let mut last_err: Option<AppError> = None;
+        for p in ring.iter() {
+            if emitted.load(std::sync::atomic::Ordering::Relaxed) {
+                // 已经吐字给用户了，换通道会重复输出，只能把错误抛回去
+                return Err(last_err.unwrap_or_else(|| {
+                    AppError::new("BRAIN_ABORTED", "通道中途失败，已停止重试")
+                }));
+            }
+            let rc = route_to_provider(cfg, p);
+            let t0 = Instant::now();
+            diag(&format!("[brain] auto 尝试通道 {} / {}", p.name, p.model));
+            match chat_stream_once(&rc, system, user, max_tokens, stage, tier, &mut relay, on_warn)
+                .await
+            {
+                Ok(v) => {
+                    record_api_provider(&p.id, true, t0.elapsed().as_millis() as u64);
+                    unblock_provider(&p.id);
+                    diag(&format!("[brain] auto 命中通道 {}", p.name));
+                    return Ok(v);
+                }
+                Err(e) => {
+                    record_api_provider(&p.id, false, t0.elapsed().as_millis() as u64);
+                    // 402 / 余额不足：账户级终态，标记冻结，后面的轮询直接跳过它
+                    if e.message.contains("402") || is_quota_exhausted(&e) {
+                        block_provider(&p.id);
+                    }
+                    if emitted.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(e);
+                    }
+                    // 只有「通道不可用」才换下一条；需求为空 / 参数错这类换通道没用
+                    if !is_channel_failure(&e) && !is_transient_failure(&e) {
+                        return Err(e);
+                    }
+                    on_warn(&format!(
+                        "[WARN] 通道 {} 不可用（{}），自动切下一条…",
+                        p.name, e.message
+                    ));
+                    last_err = Some(e);
+                }
+            }
+        }
+        // 全部通道都不通 → 内置免费池最后兜底
+        diag("[brain] auto 轮询全部通道失败，落内置免费池");
+        on_warn("[WARN] 所有已配置通道均不可用，切内置免费池兜底…");
+        match chat_stream_once(
+            &free_pool_cfg(cfg),
+            system,
+            user,
+            max_tokens,
+            stage,
+            tier,
+            &mut relay,
+            on_warn,
+        )
+        .await
+        {
+            Ok(v) => return Ok(v),
+            Err(_) => {
+                return Err(last_err.unwrap_or_else(|| {
+                    AppError::new("BRAIN_UNAVAILABLE", "所有通道与内置免费池均不可用")
+                }))
+            }
+        }
+    }
     match chat_stream_once(cfg, system, user, max_tokens, stage, tier, &mut relay, on_warn).await {
         Err(e)
             if !emitted.load(std::sync::atomic::Ordering::Relaxed) && is_transient_failure(&e) =>
@@ -1828,7 +2087,9 @@ async fn chat_stream_once(
     // （长时间零字节）才中断，符合 SSE 的正确语义。
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(cfg.timeout_ms.min(15_000)))
-        .read_timeout(Duration::from_millis(cfg.timeout_ms));
+        // 零字节间隔上限：45s 还一个字节都没有就是死连接，立即交回轮询切下一条，
+        // 不能按 cfg.timeout_ms 死等（那等于在一条不通的通道上死磕）。
+        .read_timeout(Duration::from_millis(cfg.timeout_ms.min(45_000)));
     if direct {
         builder = builder.no_proxy();
     }
@@ -1972,6 +2233,10 @@ async fn chat_stream_once(
         } else {
             "BRAIN_HTTP_ERROR"
         };
+        // 流式路径同样要认 402：写码主走流式，这里不冻结的话自动择优会一直重撞欠费通道
+        if status.as_u16() == 402 {
+            block_by_base(cfg, &base);
+        }
         return Err(AppError::new(
             code,
             http_error_message(status.as_u16(), &raw, &endpoint),
@@ -4312,6 +4577,11 @@ fn dev_fallback_channels(cfg: &BrainConfig) -> Vec<(String, BrainConfig)> {
     for p in &cfg.providers {
         let id = p.id.trim();
         if !primary_id.is_empty() && id == primary_id {
+            continue;
+        }
+        // 刚失败/欠费的通道不进降级链：否则主通道挂了再撞同一家，白白多烧一轮
+        if is_provider_blocked(id) {
+            diag(&format!("[brain] 跳过已冻结的降级通道 {id}"));
             continue;
         }
         // 允许空地址：空地址 Provider 是免费池标记，交给第三优先级处理
@@ -7116,6 +7386,74 @@ mod tests {
         // 无健康度记录 → 按配置顺序取第一条（文本任务不强制 vision）
         let picked = auto_pick_provider(&cfg, "写一个 C++ 冒泡排序").unwrap();
         assert_eq!(picked.id, "auto-test-a");
+    }
+
+    #[test]
+    fn auto_route_rotates_through_channels() {
+        // 自动 = 轮询：连续调用必须轮到不同通道，绝不能永远压在配置顺序第一条上
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.providers = vec![
+            mk_provider("rot-a", "model-a", "sk-a"),
+            mk_provider("rot-b", "model-b", "sk-b"),
+            mk_provider("rot-c", "model-c", "sk-c"),
+        ];
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..12 {
+            let r = auto_route_cfg(&cfg, "写个排序");
+            seen.insert(r.active_provider_id.clone());
+        }
+        // 轮询游标是全局共享的（其它测试也会推进它），所以不断言「第几次轮到谁」，
+        // 只锁两件真事：① 不能永远压在第一条 ② 环一次就覆盖全部通道
+        assert!(seen.len() >= 2, "多次调用不能总是同一条通道，实际 {seen:?}");
+        assert!(
+            seen.iter().all(|id| id.starts_with("rot-")),
+            "路由结果必须来自本测试的三条通道，实际 {seen:?}"
+        );
+        let ring = auto_channel_ring(&cfg);
+        let ids: HashSet<&str> = ring.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ring.len(), 3, "环必须包含全部三条通道");
+        assert_eq!(ids.len(), 3, "环里三条通道各不相同");
+    }
+
+    #[test]
+    fn blocked_channel_is_skipped_in_ring() {
+        // 402 被冻结的通道，下一次轮询必须跳过它
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.providers = vec![
+            mk_provider("blk-a", "model-a", "sk-a"),
+            mk_provider("blk-b", "model-b", "sk-b"),
+        ];
+        block_provider("blk-a");
+        for _ in 0..4 {
+            let ring = auto_channel_ring(&cfg);
+            assert!(!ring.is_empty(), "不能因为冻结就空转");
+            assert!(
+                ring.iter().all(|p| p.id != "blk-a"),
+                "冻结通道不应出现在轮询环里"
+            );
+        }
+        unblock_provider("blk-a");
+        assert!(!is_provider_blocked("blk-a"), "成功解冻后应恢复可选");
+    }
+
+    #[test]
+    fn provider_score_penalizes_net_failures() {
+        // 净失败必须低于「从没试过」：否则两者同为 0 分，并列时永远选第一条欠费通道
+        record_api_provider("score-bad", false, 5000);
+        record_api_provider("score-bad", false, 5000);
+        assert!(
+            provider_score("score-bad") < provider_score("score-never-tried"),
+            "两次失败的通道必须低于从未尝试的通道"
+        );
+        record_api_provider("score-bad", true, 300);
+        record_api_provider("score-bad", true, 300);
+        record_api_provider("score-bad", true, 300);
+        assert!(
+            provider_score("score-bad") > provider_score("score-never-tried"),
+            "恢复成功后应重新可用"
+        );
     }
 
     #[test]
