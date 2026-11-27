@@ -4930,40 +4930,141 @@
    * 截图转代码：把本地图片（base64）构造为 File 注入网页的 input[type=file]，
    * 附件进入网页后自动发送一句指令，让多模态 AI 参考图片写程序。
    */
-  function sendImagePrompt(base64, mime, fileName, prompt) {
+  /** 找网页里可写的文件输入框（跳过 disabled 的） */
+  function findFileInput() {
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    const target = inputs.filter(function (x) { return !x.disabled; })[0] || null;
-    if (!target) {
-      status("upload-unavailable", "网页没有文件入口，图片未能附加（该站点可能不支持图片上传）");
+    return inputs.filter(function (x) { return !x.disabled; })[0] || null;
+  }
+
+  /** 把 File 塞进 input 并派发 change（站点靠 change 事件读文件） */
+  function feedFileInput(target, file) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    target.files = dt.files;
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+    return !!(target.files && target.files.length);
+  }
+
+  /**
+   * 上传入口不在 DOM 里时，先点「附件/图片」按钮把它唤出来。
+   * 豆包这类站点是「点 + 号才创建 input[type=file]」，直接查 input 永远查不到 ——
+   * 这就是儿童模式「物品拆解」一直报「网页没有文件入口」的真因。
+   */
+  function clickUploadEntry() {
+    const RE = /(上传|附件|图片|照片|图像|文件|upload|attach|image|photo|file)/i;
+    const SKIP = /(发送|停止|send|stop|语音|麦克风|mic)/i;
+    const nodes = Array.from(
+      document.querySelectorAll('button, [role="button"], [class*="upload"], [class*="attach"]'),
+    );
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (!visible(el)) continue;
+      const label = [
+        el.getAttribute("aria-label"),
+        el.getAttribute("title"),
+        String(el.innerText || "").trim().slice(0, 40),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (!label || SKIP.test(label) || !RE.test(label)) continue;
+      try {
+        el.click();
+      } catch (e) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** 粘贴注入：连附件按钮都没有时的最后一条路，交给站点自己的 paste 上传处理 */
+  function pasteFileIntoComposer(file) {
+    let input = null;
+    try {
+      input = findInput();
+    } catch (e) {
+      input = null;
+    }
+    if (!input) return false;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const ev = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      if (input.focus) input.focus();
+      input.dispatchEvent(ev);
+      return true;
+    } catch (e) {
       return false;
     }
+  }
+
+  function sendImagePrompt(base64, mime, fileName, prompt) {
+    const name = String(fileName || "screenshot.png");
+    const type = mime || "image/png";
+    let file = null;
     try {
       const bin = atob(String(base64 || ""));
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const dt = new DataTransfer();
-      dt.items.add(new File([bytes], String(fileName || "screenshot.png"), { type: mime || "image/png" }));
-      target.files = dt.files;
-      target.dispatchEvent(new Event("input", { bubbles: true }));
-      target.dispatchEvent(new Event("change", { bubbles: true }));
-      if (!target.files || target.files.length === 0) {
-        status("upload-failed", "图片未进入网页附件框");
-        return false;
-      }
-      status("file-attached", "已附加图片：" + String(fileName || "screenshot.png"));
+      file = new File([bytes], name, { type: type });
+    } catch (e) {
+      status("upload-failed", "图片数据解码失败：" + (e && e.message ? e.message : e));
+      return false;
+    }
+    const p = prompt === null || prompt === undefined ? null : String(prompt);
+    function afterAttach(how) {
+      status("file-attached", "已附加图片（" + how + "）：" + name);
       // prompt 为空串/whitespace → 只注图不发 prompt（等后续文字一起发）
-      // prompt 有值 → 1.2s 后自动发送
-      var p = prompt === null || prompt === undefined ? null : String(prompt);
       if (p && p.trim()) {
         setTimeout(function () {
           sendPrompt(p);
         }, 1200);
       }
-      return true;
-    } catch (e) {
-      status("upload-failed", "附加图片失败：" + (e && e.message ? e.message : e));
-      return false;
     }
+    // ① 页面上已有现成 input[type=file]：直接喂
+    const direct = findFileInput();
+    if (direct && feedFileInput(direct, file)) {
+      afterAttach("文件输入框");
+      return true;
+    }
+    // ② 点「附件/图片」按钮让它创建 input，最多轮询 1.2s（站点是异步挂载的）
+    let clicked = false;
+    try {
+      clicked = clickUploadEntry();
+    } catch (e) {
+      clicked = false;
+    }
+    function waitAndFeed(left) {
+      const t = findFileInput();
+      if (t && feedFileInput(t, file)) {
+        afterAttach("附件按钮");
+        return true;
+      }
+      if (left <= 0) {
+        // ③ 最后兜底：把图片塞进 composer 的 paste 事件
+        if (pasteFileIntoComposer(file)) {
+          afterAttach("粘贴注入");
+          return true;
+        }
+        status(
+          "upload-unavailable",
+          clicked
+            ? "点了附件按钮但图片仍未进入网页附件框，请在网页里手动点「+」上传一次"
+            : "网页没有文件入口，图片未能附加（该站点可能不支持图片上传）",
+        );
+        return false;
+      }
+      setTimeout(function () {
+        waitAndFeed(left - 1);
+      }, 300);
+      return null;
+    }
+    return waitAndFeed(4) === true;
   }
 
   // ---------- 启动 ----------

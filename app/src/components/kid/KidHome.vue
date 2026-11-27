@@ -892,9 +892,9 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
         <button
           class="big-btn jelly disasm"
           :class="{ active: disasmMode, picked: !!pendingImage && disasmMode }"
-          :disabled="shotBusy || !!pendingImage"
+          :disabled="shotBusy"
           title="选一张物品照片，让 AI 画出它的内部结构（拆解模式）"
-          @click="disasmMode = true; pickPhoto()"
+          @click="clearPhoto(); disasmMode = true; pickPhoto()"
         >
           {{ shotBusy ? "⏳ 打开相册" : "🧩 物品拆解" }}
         </button>
