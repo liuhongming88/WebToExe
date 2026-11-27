@@ -307,6 +307,21 @@ function providerOf(ch: ApiChannel): Provider {
   };
 }
 
+/** 零付费通道时的兜底通道：本地免费网关（免 Key · 免费池）。
+ *  让「自动择优」在没有填任何 Key 的情况下也能落地，不会因为“没有候选”被拒。 */
+function freeFallbackChannel(): ApiChannel {
+  return {
+    id: "dsh",
+    name: "本地免费网关",
+    baseUrl: FREE_BASE,
+    apiKey: FREE_KEY,
+    model: "auto",
+    apiKind: "openai",
+    models: [],
+    fetched: [],
+  };
+}
+
 async function persist(apiMode: boolean) {
   saving.value = true;
   msg.value = "";
@@ -322,12 +337,11 @@ async function persist(apiMode: boolean) {
       emit("update:mode", "free");
       return;
     }
-    if (apiMode && auto && usable.length === 0) {
-      msg.value = "请先填写一个大厂 Key，或添加自定义 API，才能开启自动择优";
-      emit("update:mode", "free");
-      return;
-    }
-    const pick = auto ? usable[0] : act!;
+    // 自动择优不强制先填 Key：一条已填 Key 的付费通道都没有时，自动落到本地免费网关
+    // （免 Key · 免费池）。之前这里直接报错并把模式打回免费，用户看到的就是
+    // 「选了自动择优 → 保存没反应 → 退出再进来又是手动选择」。
+    const pool = usable.length ? usable : [freeFallbackChannel()];
+    const pick = auto ? pool[0] : act!;
     const next: BrainConfig = apiMode
       ? {
           ...cfg,
@@ -339,7 +353,7 @@ async function persist(apiMode: boolean) {
           model: auto ? "auto" : pick.model.trim(),
           apiKey: auto ? "" : pick.apiKey.trim(),
           apiKind: pick.apiKind,
-          providers: channels.value.filter((c) => c.apiKey.trim()).map(providerOf),
+          providers: (auto ? pool : channels.value.filter((c) => c.apiKey.trim())).map(providerOf),
           apiFallback: {
             ...cfg.apiFallback,
             enabled: true,
@@ -374,7 +388,9 @@ async function persist(apiMode: boolean) {
     emit("update:mode", saved.manualApiMode ? "api" : "free");
     msg.value = apiMode
       ? auto
-        ? `✅ 已开启自动择优：${next.providers.length} 个通道进入候选池，平台按任务自动选最快最优`
+        ? usable.length
+          ? `✅ 已开启自动择优：${next.providers.length} 个通道进入候选池，平台按任务自动选最快最优`
+          : "✅ 已开启自动择优：还没有已填 Key 的付费通道，当前自动走本地免费网关（免 Key · 免费池）"
         : `✅ 已保存 ${next.providers.length} 个 API 通道，当前启用「${pick.name || pick.id}」`
       : "✅ 已切回免费网关，立即生效";
     void loadQuota();

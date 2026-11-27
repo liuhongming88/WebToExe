@@ -501,8 +501,9 @@ fn auto_pick_provider<'a>(cfg: &'a BrainConfig, user: &str) -> Option<&'a Provid
 }
 
 /// 自动择优的配置副本：auto 模式下覆盖 base/model/key/kind 为选中通道，其余字段不变。
+/// 一条已填 Key 的通道都没有时，落到内置免费池（免 Key 免配置）——不能把自动模式打成空地址。
 fn auto_route_cfg(cfg: &BrainConfig, user: &str) -> BrainConfig {
-    if cfg.active_provider_id != AUTO_PROVIDER_MARKER {
+    if cfg.active_provider_id.trim() != AUTO_PROVIDER_MARKER {
         return cfg.clone();
     }
     let mut out = cfg.clone();
@@ -512,13 +513,26 @@ fn auto_route_cfg(cfg: &BrainConfig, user: &str) -> BrainConfig {
         out.api_key = p.api_key.trim().to_string();
         out.api_kind = p.api_kind.clone();
         diag(&format!("[brain] auto-route -> {} / {}", p.name, p.model));
+        return out;
     }
+    out.base_url = String::new();
+    out.model = FREE_POOL_MARKER.to_string();
+    out.api_key = String::new();
+    out.api_kind = crate::anthropic::normalize_kind("openai");
+    diag("[brain] auto-route -> 内置免费池（没有已填 Key 的通道）");
     out
 }
 
 /// 把激活 Provider 的地址 / Key / 模型同步到顶层字段，
 /// 让报错清洗、路由改写、辩论审查等旧调用点无需改动即可走同一个网关。
 pub fn apply_active_provider(cfg: &mut BrainConfig) {
+    // 「自动择优」标记必须原样保留，不能解析成某条真实通道：
+    // save_config 会调用本函数并把结果落盘，之前这里无条件 `active_provider_id = 选中通道 id`，
+    // 于是「设为自动择优 → 保存 → 重开设置页」读回来的就是真实 id，界面变回「手动选择」。
+    // 真正的选择放到请求期（auto_route_cfg）按任务动态做。
+    if cfg.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
+        return;
+    }
     let Some(idx) = active_provider_index(cfg) else { return };
     let (id, base, model, key, kind) = {
         let p = &cfg.providers[idx];
@@ -683,7 +697,7 @@ pub fn heal_persisted_local_endpoints() {
 /// 保存配置；地址必须带 http(s) 前缀，模型名不能为空。
 pub fn save_config(mut cfg: BrainConfig) -> Result<BrainConfig, AppError> {
     // 旧客户端只传顶层字段时，升级成一条 Provider，保证前端列表始终可渲染
-    if cfg.providers.is_empty() {
+    if cfg.providers.is_empty() && cfg.active_provider_id.trim() != AUTO_PROVIDER_MARKER {
         cfg.providers.push(Provider {
             id: "default".to_string(),
             name: "默认网关".to_string(),
@@ -1466,8 +1480,11 @@ async fn chat_once(
     user: &str,
     max_tokens: u32,
 ) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
-    // 内置免费池：免 Key · 免配置，优先 Pollinations，失败静默切 OVH，再失败返回 Err（调用方走本地正则兜底）
-    if is_free_pool(cfg) {
+    // 自动择优先落定再判免费池：auto 模式下没有已填 Key 的通道时，auto_route_cfg 会落到
+    // 内置免费池（空地址 + free-pool 标记）。若先判 is_free_pool(原始 cfg)，此时 model 还是
+    // "auto"，会漏判 → 白拿一个本地地址去打请求、最后报空地址错。
+    let routed = auto_route_cfg(cfg, user);
+    if is_free_pool(&routed) {
         let text = chat_free_pool(system, user, max_tokens).await?;
         // 免费池是境外免 Key 端点，不返回 usage（无法计量）→ 如实 None，绝不编造数字
         return Ok((text, None));
@@ -1489,7 +1506,7 @@ async fn chat_once(
             record_api_provider(id, ok, started.elapsed().as_millis() as u64);
         }
     };
-    let cfg = auto_route_cfg(cfg, user);
+    let cfg = routed;
     // 协议分流：Anthropic 原生 → /v1/messages + x-api-key；其余 → OpenAI 兼容 chat/completions
     let anthropic = crate::anthropic::is_anthropic(&cfg.api_kind);
     let base = resolve_base(&cfg);
@@ -1770,6 +1787,10 @@ async fn chat_stream_once(
     on_delta: &mut (dyn FnMut(&str) + Send),
     on_warn: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, Option<crate::kernel::budget::Usage>), AppError> {
+    // 自动择优：流式是写码主路径，必须和 chat_once 同一套路由——之前这里直接用存下来的
+    // 顶层通道，auto 模式等于没生效；没有已填 Key 的通道时落到内置免费池。
+    let routed = auto_route_cfg(cfg, user);
+    let cfg = &routed;
     if is_free_pool(cfg) {
         // 免费池优先走流式：终端要看到代码一行行往上滚，一次性刷出观感像「卡死/静态」。
         // 流式通道不可用时才退回原来的一次性补全，行为不丢。
@@ -9045,5 +9066,66 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
         eprintln!(
             "[sceneC] ✅ Refiner 缝合闭环：碎片 → 补全闭合标签 → 可被下游消费"
         );
+    }
+
+    fn provider(id: &str, base: &str, key: &str, model: &str) -> Provider {
+        Provider {
+            id: id.to_string(),
+            name: id.to_string(),
+            base_url: base.to_string(),
+            api_key: key.to_string(),
+            model: model.to_string(),
+            api_kind: "openai".to_string(),
+        }
+    }
+
+    /// 自动择优标记必须原样保留：save_config 会调 apply_active_provider 并落盘，
+    /// 之前这里把 "auto" 改写成选中通道的真实 id → 「设为自动择优 → 保存 → 重开设置页」
+    /// 读回真实 id，界面又变回「手动选择」（刘总实测的这条）。
+    #[test]
+    fn apply_active_provider_keeps_auto_marker() {
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.base_url = String::new();
+        cfg.model = "auto".to_string();
+        cfg.providers = vec![provider("p1", "https://api.example.com/v1", "sk-1", "gpt-x")];
+        apply_active_provider(&mut cfg);
+        assert_eq!(cfg.active_provider_id, AUTO_PROVIDER_MARKER);
+        // 顶层字段不能被某条通道的条件覆盖（真正的选择在请求期做）
+        assert!(cfg.base_url.is_empty());
+        assert_eq!(cfg.model, "auto");
+    }
+
+    /// auto 且一条已填 Key 的通道都没有 → 路由落到内置免费池（免 Key），
+    /// 不能把自动模式解析成空地址去打请求。
+    #[test]
+    fn auto_route_without_keys_falls_back_to_free_pool() {
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.providers = vec![
+            provider("p1", "https://api.example.com/v1", "", "gpt-x"),
+            provider("p2", "https://api2.example.com/v1", "", "gpt-y"),
+        ];
+        let routed = auto_route_cfg(&cfg, "帮我写个贪吃蛇");
+        assert!(is_free_pool(&routed), "无 Key 的自动择优必须落到免费池");
+        assert!(routed.base_url.is_empty());
+        assert_eq!(routed.model, FREE_POOL_MARKER);
+    }
+
+    /// 有已填 Key 的通道时，auto 路由按任务挑通道（不再吃存下来的顶层配置）。
+    #[test]
+    fn auto_route_with_key_picks_real_provider() {
+        let mut cfg = BrainConfig::default();
+        cfg.active_provider_id = AUTO_PROVIDER_MARKER.to_string();
+        cfg.base_url = "http://127.0.0.1:8787/v1".to_string();
+        cfg.model = "auto".to_string();
+        cfg.providers = vec![
+            provider("p1", "https://api.example.com/v1", "", "gpt-x"),
+            provider("p2", "https://api2.example.com/v1", "sk-2", "gpt-y"),
+        ];
+        let routed = auto_route_cfg(&cfg, "写个网页");
+        assert_eq!(routed.base_url, "https://api2.example.com/v1");
+        assert_eq!(routed.model, "gpt-y");
+        assert_eq!(routed.api_key, "sk-2");
     }
 }
