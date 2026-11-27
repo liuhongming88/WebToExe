@@ -17,6 +17,7 @@ vi.mock("../src/stores/trace", () => ({
 vi.mock("../src/stores/requirement", () => ({
   // 总控会做统一意图判定；这里的用例都在「创建」语义下，固定返回 CREATE 即可
   classifyUserIntent: () => "CREATE",
+  detectUnsupportedLanguage: () => null,
   isPureChatTurn: () => false,
   useRequirementStore: () => ({
     spec: { goal: "做一个 Win32 Hello World", language: "cpp", deps: [], checks: [] },
@@ -87,6 +88,7 @@ describe("模块三 主链：orchestrator.dispatch 播种 Plan v1", () => {
     }));
     vi.doMock("../src/stores/requirement", () => ({
       classifyUserIntent: () => "CREATE",
+      detectUnsupportedLanguage: () => null,
       isPureChatTurn: () => false,
       useRequirementStore: () => ({ spec: null, taskSpec: null, analyze: async () => {} }),
     }));

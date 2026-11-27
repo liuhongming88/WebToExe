@@ -161,11 +161,11 @@ function resolveNegatedLanguage(text: string): string {
   if (sw) t = t.slice(sw.index + sw[0].length).trim();
   // ④ 否定当前语言/形态：删除被否定的提及，让真正点名的语言生效
   t = t.replace(
-    /(?:不要|别|不用|不需要|不想|无需)\s*(?:用|写|做|要|搞)?\s*(?:c\+\+|cpp|python|java|html|h5|网页|网站|web\s*app|webapp|前端|exe)/gi,
+    /(?:不要|别|不用|不需要|不想|无需)\s*(?:用|写|做|要|搞)?\s*(?:c\+\+|cpp|python|java|rust|golang|go|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5|网页|网站|web\s*app|webapp|前端|exe)/gi,
     " ",
   );
   t = t.replace(
-    /\b(?:don'?t|do\s+not|not)\s+(?:use|write|build|make)\s+(?:(?:c\+\+|cpp|python|java|html|h5)|website|web|exe)/gi,
+    /\b(?:don'?t|do\s+not|not)\s+(?:use|write|build|make)\s+(?:(?:c\+\+|cpp|python|java|rust|golang|go|kotlin|swift|c#|csharp|ruby|php|scala|elixir|dart|flutter|html|h5)|website|web|exe)/gi,
     " ",
   );
   return t;
@@ -194,6 +194,33 @@ export function detectExplicitLanguage(text: string): CodeLanguage | null {
   if (PY_NAME_RE.test(t)) return "python";
   if (NATIVE_HINT_RE.test(t)) return "cpp";
   if (WEB_HARD_RE.test(t) || HTML_RE.test(t)) return "html";
+  return null;
+}
+
+/** 当前产品只交付 C++ / H5 / Python / APK 四类产物。
+ *  用户明确点名 Rust / Go / Java 等其它工程语言时，直接给出 UNSUPPORTED_LANGUAGE，
+ *  绝不偷偷改写成 C++ 或假装能生成（新领域 Builder 暂未开放）。 */
+const UNSUPPORTED_LANG_RULES: Array<{ name: string; re: RegExp }> = [
+  { name: "Rust", re: /\brust\b|rustlang/i },
+  { name: "Go", re: /\bgolang\b|go\s*语言|(?:用|使用|拿)\s*go\s*(?:语言)?\s*(?:写|做|实现|开发|重写|改)/i },
+  { name: "Java", re: /\bjava\b(?!\s*script)/i },
+  { name: "Kotlin", re: /\bkotlin\b/i },
+  { name: "Swift", re: /\bswift\b/i },
+  { name: "C#", re: /\bc#|\bcsharp\b|\.net\b/i },
+  { name: "Ruby", re: /\bruby\b/i },
+  { name: "PHP", re: /\bphp\b/i },
+  { name: "Scala", re: /\bscala\b/i },
+  { name: "Elixir", re: /\belixir\b/i },
+  { name: "Dart/Flutter", re: /\bdart\b|\bflutter\b/i },
+];
+
+/** 返回被点名但当前不支持的语言展示名；null 表示没有命中。 */
+export function detectUnsupportedLanguage(text: string): string | null {
+  const t = resolveNegatedLanguage(String(text || ""));
+  // 先消解否定：'不要用 Rust' 不算点名要求 Rust
+  for (const rule of UNSUPPORTED_LANG_RULES) {
+    if (rule.re.test(t)) return rule.name;
+  }
   return null;
 }
 /** UI 形态词（含「大屏 UI」这类只有 UI 没有「窗口/界面」的写法） */

@@ -309,6 +309,7 @@ pub fn run() {
             commands::project::write_code,
             crash_diag::report_crash,
             remote_ipc::remote_task_result,
+            remote_ipc::remote_task_progress,
             evolve::evolve_status,
             evolve::evolve_start,
             evolve::evolve_apply_patch,
@@ -1180,12 +1181,26 @@ fn remote_waiters() -> std::sync::MutexGuard<'static, Option<HashMap<String, tok
     REMOTE_TASK_WAITERS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// taskId → WS sessionId。前端执行过程中的真实日志经 `remote_task_progress`
+/// 回填时，用它定位手机端所在的会话，把流式片段推回去。
+static REMOTE_TASK_SESSIONS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+fn remote_sessions() -> std::sync::MutexGuard<'static, Option<HashMap<String, String>>> {
+    REMOTE_TASK_SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 登记一个等待槽（同一 taskId 重复登记时替换旧槽，旧槽自然断开）。
-fn register_remote_waiter(task_id: &str) -> tokio::sync::oneshot::Receiver<RemoteTaskOutcome> {
+fn register_remote_waiter(
+    task_id: &str,
+    sid: &str,
+) -> tokio::sync::oneshot::Receiver<RemoteTaskOutcome> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     remote_waiters()
         .get_or_insert_with(HashMap::new)
         .insert(task_id.to_string(), tx);
+    remote_sessions()
+        .get_or_insert_with(HashMap::new)
+        .insert(task_id.to_string(), sid.to_string());
     rx
 }
 
@@ -1194,6 +1209,31 @@ fn drop_remote_waiter(task_id: &str) {
     if let Some(map) = remote_waiters().as_mut() {
         map.remove(task_id);
     }
+    if let Some(map) = remote_sessions().as_mut() {
+        map.remove(task_id);
+    }
+}
+
+/// 把前端真实执行日志作为 stream 帧转发给发起任务的手机端。
+///
+/// 返回 `true` 表示已投递到会话广播通道；`false` 表示任务不存在 / 手机已断开。
+fn push_remote_progress(task_id: &str, chunk: &str) -> bool {
+    let Some(sid) = remote_sessions()
+        .as_ref()
+        .and_then(|m| m.get(task_id))
+        .cloned()
+    else {
+        return false;
+    };
+    let Some(tx) = gateway::ws::get_bridge_tx(&sid) else {
+        return false;
+    };
+    tx.send(gateway::ws::frame_for_bridge(
+        "stream",
+        task_id,
+        serde_json::json!({ "taskId": task_id, "chunk": chunk }),
+    ))
+    .is_ok()
 }
 
 /// 前端真实总控完成后回填结果。
@@ -1207,6 +1247,9 @@ fn deliver_remote_result(task_id: &str, ok: bool, summary: String) -> bool {
     else {
         return false;
     };
+    if let Some(map) = remote_sessions().as_mut() {
+        map.remove(task_id);
+    }
     tx.send(RemoteTaskOutcome { ok, summary }).is_ok()
 }
 
@@ -1217,6 +1260,12 @@ mod remote_ipc {
     #[tauri::command]
     pub fn remote_task_result(task_id: String, ok: bool, summary: String) -> bool {
         super::deliver_remote_result(&task_id, ok, summary)
+    }
+
+    /// V9.0 多端协同：前端执行过程中的真实日志片段，实时转发给手机端。
+    #[tauri::command]
+    pub fn remote_task_progress(task_id: String, chunk: String) -> bool {
+        super::push_remote_progress(&task_id, &chunk)
     }
 }
 
@@ -1258,7 +1307,7 @@ impl gateway::ws::OrchestratorBridge for RealOrchestratorBridge {
                 }),
             );
 
-            let rx = register_remote_waiter(&task_id);
+            let rx = register_remote_waiter(&task_id, &sid);
             let emitted = handle
                 .emit(
                     "remote://task",
@@ -1293,6 +1342,7 @@ impl gateway::ws::OrchestratorBridge for RealOrchestratorBridge {
                             "error": if o.ok { serde_json::Value::Null } else { serde_json::Value::String(o.summary.clone()) },
                         }),
                     );
+                    drop_remote_waiter(&task_id);
                 }
                 None => {
                     drop_remote_waiter(&task_id);

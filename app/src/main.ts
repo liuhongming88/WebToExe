@@ -96,6 +96,20 @@ listen("remote://task", async (e) => {
   }
   const log = useLogStore(pinia);
   const from = log.entries.length;
+  let relayedId = from > 0 ? log.entries[from - 1].id : 0;
+  // 真实流式转发：把本机执行过程中新增的日志行按 500ms 批量回推手机端。
+  // 只转发真实执行日志，不制造任何假进度；手机断开时 IPC 返回 false，静默忽略。
+  const relayOnce = () => {
+    const fresh = log.entries.filter((x) => x.id > relayedId && x.tag !== "USER");
+    if (!fresh.length) return;
+    relayedId = fresh[fresh.length - 1].id;
+    const chunk = fresh
+      .map((x) => `[${x.tag}] ${x.text}`)
+      .join("\n")
+      .slice(0, 8000);
+    void api.remoteTaskProgress(taskId, `${chunk}\n`).catch(() => {});
+  };
+  const relayTimer = setInterval(relayOnce, 500);
   const orch = useOrchestratorStore(pinia);
   let ok = false;
   let reason = "";
@@ -105,6 +119,9 @@ listen("remote://task", async (e) => {
     if (!ok) reason = "本机总控执行失败";
   } catch (err) {
     reason = errMsg(err);
+  } finally {
+    clearInterval(relayTimer);
+    relayOnce();
   }
   const recent = log.entries.slice(from).filter((x) => x.tag !== "USER");
   const tail =

@@ -16,6 +16,7 @@ import { api, errMsg } from "../api/invoke";
 import { useLogStore } from "./log";
 import {
   classifyUserIntent,
+  detectUnsupportedLanguage,
   isPureChatTurn,
   useRequirementStore,
   type UserIntent,
@@ -682,6 +683,21 @@ export const useOrchestratorStore = defineStore("orchestrator", {
       // #22 统一优先级表：intent 是硬闸门，先判 intent 再决定要不要继续往下走。
       this.intent = classifyUserIntent(text);
       log.push("ORCHESTRATOR", `👑 意图判定：${INTENT_LABEL[this.intent]}`, "info");
+
+      // 新领域闸门（B 方案）：Builder 暂不开放，Rust / Go / Java 等一律明确拒绝，
+      // 绝不悄悄改写成 C++ 后假装完成任务。闲聊/技术咨询不拦，只拦真实生成意图。
+      const unsupported = detectUnsupportedLanguage(text);
+      if (this.intent !== "CHAT" && unsupported) {
+        log.push(
+          "ORCHESTRATOR",
+          `UNSUPPORTED_LANGUAGE：当前仅支持 C++ / H5 / Python / APK，暂不支持 ${unsupported}。请改用受支持的语言，或先把需求拆成 C++/H5/Python 可交付的部分。`,
+          "err",
+        );
+        this.phase = "aborted";
+        this.running = false;
+        return false;
+      }
+
       this.lastPrompt = text;
       this.running = true;
       this.degraded = false;

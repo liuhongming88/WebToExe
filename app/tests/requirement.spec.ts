@@ -10,6 +10,7 @@ import {
   detectRequirementDeps,
   detectRequirementLanguage,
   detectTechIntent,
+  detectUnsupportedLanguage,
   feasibilityOf,
   isAnalyzeIntent,
   isMetaSelfQuestion,
@@ -479,5 +480,24 @@ int main() {
     // 注意：这里前 300 字里确实有 c:\\、powershell.exe 关键词 → 实际会被误判 hybrid
     // 这是宽松的代价；但反过来，"帮我写个调 powershell 的 C++ 程序"本身就是 hybrid
     const _ = codeOnly; // 不严格断言，接受宽松
+  });
+});
+
+describe("新领域闸门：只支持 C++ / H5 / Python / APK", () => {
+  it("明确点名 Rust / Go / Java 等返回不支持的语言名", () => {
+    expect(detectUnsupportedLanguage("用 Rust 写一个命令行工具")).toBe("Rust");
+    expect(detectUnsupportedLanguage("帮我用 Go 语言做个爬虫")).toBe("Go");
+    expect(detectUnsupportedLanguage("golang 重写这个服务")).toBe("Go");
+    expect(detectUnsupportedLanguage("用 Java 写个桌面程序")).toBe("Java");
+    expect(detectUnsupportedLanguage("用 C# 做个计算器")).toBe("C#");
+    expect(detectUnsupportedLanguage("Flutter 做一个 App")).toBe("Dart/Flutter");
+  });
+
+  it("受支持语言与闲聊不误伤", () => {
+    expect(detectUnsupportedLanguage("用 C++ 写一个计算器")).toBeNull();
+    expect(detectUnsupportedLanguage("做个 H5 大屏")).toBeNull();
+    expect(detectUnsupportedLanguage("用 Python 写个脚本")).toBeNull();
+    expect(detectUnsupportedLanguage("不要用 Rust，改用 Python")).toBeNull();
+    expect(detectUnsupportedLanguage("let's go 看看这个网页")).toBeNull();
   });
 });

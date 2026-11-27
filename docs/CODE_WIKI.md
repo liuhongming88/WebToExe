@@ -4,7 +4,7 @@
 >
 > 本页是 Code Wiki 入口。完整分章文档位于 [`docs/code-wiki/`](code-wiki/README.md)。
 >
-> 核对时间：2026-11-27 · 静态盘点：Rust `#[test]` 1120 + `#[tokio::test]` 32 / 前端 220 个 spec、2412 个测试 / IPC 注册 347（前端 `api/` 层 invoke 调用）
+> 核对时间：2026-11-27 · 静态盘点：Rust `#[test]` 1120 + `#[tokio::test]` 32 / 前端 220 个 spec、2414 个测试 / IPC 注册 348（前端 `api/` 层 invoke 调用）
 
 ## 分章索引
 

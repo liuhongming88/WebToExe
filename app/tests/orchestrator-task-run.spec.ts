@@ -34,6 +34,7 @@ vi.mock("../src/stores/log", () => ({
 
 vi.mock("../src/stores/requirement", () => ({
   classifyUserIntent: () => "CREATE",
+  detectUnsupportedLanguage: () => null,
   isPureChatTurn: () => false,
   useRequirementStore: () => REQUIREMENT,
 }));

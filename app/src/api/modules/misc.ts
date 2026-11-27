@@ -297,6 +297,9 @@ export const miscApi = {
 /** V9.0 多端协同：本机真实总控执行完远程任务后回执（false=已超时/任务不存在，前端可忽略） */
   remoteTaskResult: (taskId: string, ok: boolean, summary: string) =>
     invoke<boolean>("remote_task_result", { taskId, ok, summary }),
+/** V9.0 多端协同：执行过程中的真实日志片段实时转发给手机端（false=手机已断开，可忽略） */
+  remoteTaskProgress: (taskId: string, chunk: string) =>
+    invoke<boolean>("remote_task_progress", { taskId, chunk }),
 /** 托盘挂机状态机快照（idle/queued/running + 队列/运行数 + 最近完成） */
   trayStateGet: () => invoke<TraySnapshot>("tray_state_get"),
 /** 清空「最近完成」记录（不动正在跑/排队任务） */

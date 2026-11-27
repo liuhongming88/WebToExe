@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::brain::{chat_with_usage, load_config};
 use crate::commands::debate::{debate_log_append, DebateRecord};
+use crate::kernel::budget::{BudgetLimits, BudgetVerdict, TaskBudget, Usage};
 
 /// 圆桌角色（编译失败：PM → Architect → Coder → QA；支付页首代：Architect → Coder → QA → Healer）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +297,20 @@ fn prior_block(speeches: &[RoundSpeech]) -> String {
     out
 }
 
+/// 圆桌多 Agent 预算耗尽：强行中止，向上传递 BUDGET_EXCEEDED。
+fn budget_exceeded_report(speeches: &[RoundSpeech], tokens_total: u64, reason: String) -> RoundtableReport {
+    RoundtableReport {
+        verdict: "BUDGET_EXCEEDED".into(),
+        agreed_fix: String::new(),
+        risks: String::new(),
+        divergence: String::new(),
+        speeches: speeches.to_vec(),
+        used_brain: true,
+        note: Some(reason),
+        tokens: tokens_total,
+    }
+}
+
 /// 会议主流程：顺序召集 4 角色，观点落盘，聚合最终报告。永不抛错。
 pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> RoundtableReport {
     let cfg = load_config();
@@ -309,6 +324,7 @@ pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> R
     let dossier = build_dossier(requirement, code, error);
     let mut speeches: Vec<RoundSpeech> = Vec::new();
     let mut tokens_total: u64 = 0;
+    let mut budget = TaskBudget::new(BudgetLimits::default());
 
     for role in RoundRole::ORDER {
         let mut cfg_i = cfg.clone();
@@ -323,10 +339,29 @@ pub async fn convene_roundtable(code: &str, error: &str, requirement: &str) -> R
         let system = role.system();
         let user = role.user(&dossier, &prior);
 
+        // 多 Agent 圆桌预算门禁（L6 TaskBudget）：轮次触顶 → 强行中止，返回 BUDGET_EXCEEDED。
+        if let BudgetVerdict::Exhausted(dim) = budget.tick_round() {
+            return budget_exceeded_report(
+                &speeches,
+                tokens_total,
+                format!("BUDGET_EXCEEDED: 圆桌多 Agent 发言轮次触顶（{:?}）", dim),
+            );
+        }
+
         let speech = match chat_with_usage(&cfg_i, system, &user, 1_200).await {
             Ok((text, usage)) => {
                 let tokens = usage.map(|u| u.total()).unwrap_or(0);
                 tokens_total += tokens;
+                // token 触顶 → 强行中止，返回 BUDGET_EXCEEDED（不继续后续角色发言）。
+                if let Some(u) = usage {
+                    if let BudgetVerdict::Exhausted(dim) = budget.charge(u) {
+                        return budget_exceeded_report(
+                            &speeches,
+                            tokens_total,
+                            format!("BUDGET_EXCEEDED: 圆桌多 Agent token 触顶（{:?}）", dim),
+                        );
+                    }
+                }
                 let raw = text.trim().trim_matches('`').trim().to_string();
                 if raw.is_empty() {
                     RoundSpeech {
@@ -412,6 +447,7 @@ pub async fn convene_first_generation(code: &str, requirement: &str) -> Roundtab
     let dossier = build_first_gen_dossier(requirement, code);
     let mut speeches: Vec<RoundSpeech> = Vec::new();
     let mut tokens_total: u64 = 0;
+    let mut budget = TaskBudget::new(BudgetLimits::default());
 
     for role in RoundRole::FIRST_GEN_ORDER {
         let system = role.system_first_gen();
@@ -427,10 +463,28 @@ pub async fn convene_first_generation(code: &str, requirement: &str) -> Roundtab
         let prior = prior_block(&speeches);
         let user = role.user(&dossier, &prior);
 
+        // 多 Agent 圆桌预算门禁（L6 TaskBudget）：轮次触顶 → 强行中止，返回 BUDGET_EXCEEDED。
+        if let BudgetVerdict::Exhausted(dim) = budget.tick_round() {
+            return budget_exceeded_report(
+                &speeches,
+                tokens_total,
+                format!("BUDGET_EXCEEDED: 圆桌多 Agent 发言轮次触顶（{:?}）", dim),
+            );
+        }
+
         let speech = match chat_with_usage(&cfg_i, system, &user, 1_200).await {
             Ok((text, usage)) => {
                 let tokens = usage.map(|u| u.total()).unwrap_or(0);
                 tokens_total += tokens;
+                if let Some(u) = usage {
+                    if let BudgetVerdict::Exhausted(dim) = budget.charge(u) {
+                        return budget_exceeded_report(
+                            &speeches,
+                            tokens_total,
+                            format!("BUDGET_EXCEEDED: 圆桌多 Agent token 触顶（{:?}）", dim),
+                        );
+                    }
+                }
                 let raw = text.trim().trim_matches('`').trim().to_string();
                 if raw.is_empty() {
                     RoundSpeech {

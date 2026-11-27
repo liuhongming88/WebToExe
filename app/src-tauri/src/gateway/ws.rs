@@ -274,61 +274,15 @@ fn find_gpp_exe() -> Option<String> {
     None
 }
 
-/// 内存任务表（InMemory 演示用；P5 换主脑后废弃）。
+/// 内存任务表（task:status 查询用；任务实际执行一律走主脑桥 / 真实 g++，demo 已下线）。
 static TASKS: Mutex<Option<HashMap<String, InMemoryTask>>> = Mutex::new(None);
 
 struct InMemoryTask {
     status: String,
-    chunks: usize,
 }
 
 impl InMemoryDispatcher {
-    /// 任务执行演示：后台每 250ms 推一个 stream chunk，共 5 个，再 done。
-    fn spawn_demo_task(&self, sid: &str, prompt: &str) {
-        let task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        let prompt = prompt.to_string(); // owned，避免逃逸借用
-        // 登记内存任务
-        {
-            let mut guard = TASKS.lock().unwrap();
-            guard.get_or_insert_with(HashMap::new).insert(
-                task_id.clone(),
-                InMemoryTask { status: "running".into(), chunks: 0 },
-            );
-        }
-        let tx = get_session_tx(sid);
-        let tid = task_id.clone();
-        tokio::spawn(async move {
-            let mut sent = 0usize;
-            for i in 1..=5u32 {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let chunk = format!("[演示] 步骤 {i}/5 · 处理「{}」…", truncate(&prompt, 40));
-                sent += 1;
-                if let Some(tx) = tx.clone() {
-                    let _ = tx.send(frame("stream", &tid, json!({
-                        "taskId": tid, "chunk": chunk
-                    })));
-                }
-                // 更新进度
-                if let Some(guard) = TASKS.lock().unwrap().as_mut() {
-                    if let Some(t) = guard.get_mut(&tid) {
-                        t.chunks = sent;
-                    }
-                }
-            }
-            if let Some(guard) = TASKS.lock().unwrap().as_mut() {
-                if let Some(t) = guard.get_mut(&tid) {
-                    t.status = "completed".into();
-                }
-            }
-            if let Some(tx) = tx {
-                let _ = tx.send(frame("done", &tid, json!({
-                    "taskId": tid, "status": "completed",
-                    "result": { "summary": "演示任务完成（P5 接入主脑桥后为真实结果）", "artifacts": [] }
-                })));
-            }
-        });
-    }
-
+    // demo 任务路径已下线：真实引擎不可用时 dispatch task:start 会诚实失败（见 task:start 分支）。
     /// @Coder 员工（P5 联调真实路径）：生成 Hello World 源码 → 真实 g++ 编译 →
     /// 逐行 stream 编译日志 → done。无网络依赖，稳定可演示。
     /// P6 接入主脑后此处可替换为「LLM 生成代码 + 主脑编译流水线」。
@@ -339,7 +293,7 @@ impl InMemoryDispatcher {
             let mut guard = TASKS.lock().unwrap();
             guard.get_or_insert_with(HashMap::new).insert(
                 task_id.clone(),
-                InMemoryTask { status: "compiling".into(), chunks: 0 },
+                InMemoryTask { status: "compiling".into() },
             );
         }
         let tx = get_session_tx(sid);
@@ -466,19 +420,25 @@ impl CommandDispatcher for InMemoryDispatcher {
                     let mut guard = TASKS.lock().unwrap();
                     guard.get_or_insert_with(HashMap::new).insert(
                         task_id.clone(),
-                        InMemoryTask { status: "running".into(), chunks: 0 },
+                        InMemoryTask { status: "running".into() },
                     );
                 }
                 // 真实编排优先级：
                 //  1) 主脑桥已安装 → 走 OrchestratorBridge（真实主脑协议循环 + LLM 代码）
                 //  2) 否则 → 真实 g++ 编译（spawn_coder_build 无网络依赖，稳定）
-                //  3) demo 任务只在 g++ 也没找到时才兜底启用（避免给手机推假数据）
+                //  3) 二者均不可用 → 诚实失败（不产出任何假数据 / 假进度 / 假成功）
                 if let Some(bridge) = ORCH_BRIDGE.lock().unwrap().as_ref() {
                     bridge.spawn_orchestrator(sid, &task_id, &prompt, &employee);
                 } else if find_gpp_exe().is_some() {
                     self.spawn_coder_build(sid, &prompt);
                 } else {
-                    self.spawn_demo_task(sid, &prompt);
+                    // 真实引擎不可用：诚实失败，不产出任何假数据 / 假进度 / 假成功。
+                    let tid = task_id.clone();
+                    let err_msg = "未接入真实生成引擎（主脑桥未安装）且本地 g++ 不可用，无法执行任务".to_string();
+                    if let Some(tx) = get_session_tx(sid) {
+                        let _ = tx.send(frame("stream", &tid, json!({ "taskId": tid, "chunk": format!("[SYS] {err_msg}\n") })));
+                        let _ = tx.send(frame("done", &tid, json!({ "taskId": tid, "status": "failed", "error": err_msg })));
+                    }
                 }
                 vec![frame("task_ack", &task_id, json!({ "taskId": task_id, "status": "running" }))]
             }
