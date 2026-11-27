@@ -160,3 +160,7 @@ graphify-out/
 # 根目录零散测试/验收报告（正式报告统一放 docs/reports/）
 *-验收*.md
 *-测试*.md
+
+# Agent 融合：source/ 为三家本机目录的原始快照（可再生、体积大），本地保留不入库；
+# 入库的是 README / manifest / scripts / fused 融合产物。重跑 scripts/extract.ps1 可重建 source/
+docs/agent-fusion/source/
