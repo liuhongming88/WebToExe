@@ -25,6 +25,8 @@ use super::ratelimit::RateLedger;
 
 /// 免 Key 自动切换的候选尝试上限（POC：OVH 匿名档最快，先试 6 个足够覆盖）
 const AUTO_ATTEMPTS: usize = 6;
+/// 调用方没给 `x-wte-budget-ms` 时的总时限（免费池首字普遍 15-20s，给到能试 3 个节点）。
+const NO_BUDGET_TOTAL: Duration = Duration::from_secs(75);
 /// 是否允许 auto 使用用户私有（付费）渠道。默认关闭：平台只在免费池内自动调度，
 /// 充值额度必须由用户显式授权后才参与候选，绝不在后台静默扣费。
 static ALLOW_PAID_CHANNELS: AtomicBool = AtomicBool::new(false);
@@ -635,6 +637,9 @@ pub async fn stream_auto_with_deadline(
     deadline: Option<Instant>,
     shuffle: bool,
 ) -> Result<Body, ChatFailure> {
+    // 0) 无预算头的调用方（第三方 / 网页直连）也要有个总时限：否则逐个节点各等 30s，
+    //    一次请求能拖到 2 分钟，体感就是「点了没反应」。有预算头的保持调用方口径。
+    let deadline = deadline.or_else(|| Some(Instant::now() + NO_BUDGET_TOTAL));
     // 1) 基础候选（跨源混合，保证单一 source 抖动不全灭）
     let mut candidates = catalog::interleave_candidates(&catalog::auto_candidates());
     // 2) 未获用户显式授权时，私有（付费）渠道完全不进入候选：默认只用免费池。
