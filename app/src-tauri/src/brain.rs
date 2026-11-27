@@ -2928,6 +2928,122 @@ fn fallback_code_system(language: Option<&str>) -> (&'static str, &'static str, 
     }
 }
 
+/// HTML 完整性体检：写码模型的输出常被截断（只剩开头几行），落盘后会变成
+/// 「打开只有几个字」的空白页，比直接报错更难查。宁可判失败、让轮询换通道重来。
+fn html_looks_complete(code: &str) -> bool {
+    let lower = code.to_lowercase();
+    lower.contains("</html>") && code.chars().count() >= 1200
+}
+
+/// 长代码生成专用请求：**默认带 `reasoning_effort: "none"`**。
+///
+/// 真机实测：sensenova-6.8-flash-lite 默认开思考链，8000 max_tokens 被 reasoning 吃光、
+/// 正文 0 字、finish_reason=length —— 前端拿到的就是「什么也没生成」。带 none 后
+/// 39s / 13172 字完整 HTML。个别网关不认这个字段会 400，此时去掉参数重发一次。
+async fn chat_for_code(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<String, AppError> {
+    if is_free_pool(cfg) {
+        return chat_free_pool(system, user, max_tokens).await;
+    }
+    if crate::anthropic::is_anthropic(&cfg.api_kind) {
+        return chat(cfg, system, user, max_tokens).await;
+    }
+    match code_post(cfg, system, user, max_tokens, true).await {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            let detail = e.detail.as_deref().unwrap_or("").to_lowercase();
+            if e.message.contains("400") && (detail.contains("reasoning") || detail.contains("unsupported")) {
+                diag("[brain] 网关不认 reasoning_effort，去掉参数重发一次");
+                code_post(cfg, system, user, max_tokens, false).await
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// OpenAI 兼容的纯文本 POST（长码生成专用，能开关思考链）。
+async fn code_post(
+    cfg: &BrainConfig,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    no_think: bool,
+) -> Result<String, AppError> {
+    let base = resolve_base(cfg);
+    let endpoint = format!("{base}/chat/completions");
+    let mut body = serde_json::json!({
+        "model": cfg.model,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user },
+        ],
+        "temperature": 0.4,
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+    if no_think {
+        body["reasoning_effort"] = serde_json::json!("none");
+    }
+    let host = host_of(&endpoint);
+    let direct = is_direct_host(&host);
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(cfg.timeout_ms.clamp(20_000, 180_000)))
+        .connect_timeout(Duration::from_millis(cfg.timeout_ms.min(10_000)));
+    if direct {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("客户端初始化失败：{e}")))?;
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
+    let key = effective_gateway_key(&cfg.base_url, cfg.api_key.trim());
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_e| AppError::new("BRAIN_UNAVAILABLE", format!("请求失败（{endpoint}）")))?;
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .await
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("响应读取失败：{e}")))?;
+    if !status.is_success() {
+        if status.as_u16() == 402 {
+            block_by_base(cfg, &base);
+        }
+        return Err(AppError::new(
+            "BRAIN_HTTP_ERROR",
+            http_error_message(status.as_u16(), &raw, &endpoint),
+        )
+        .with_detail(clip_chars(&raw, 300)));
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| AppError::new("BRAIN_BAD_RESPONSE", "返回的不是合法 JSON"))?;
+    let content = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        return Err(AppError::new(
+            "BRAIN_BAD_RESPONSE",
+            "返回内容为空（模型可能把 token 全用在思考链上）",
+        )
+        .with_detail(clip_chars(&raw, 500)));
+    }
+    Ok(content)
+}
+
 pub async fn generate_code(
     requirement: &str,
     language: Option<&str>,
@@ -2955,6 +3071,96 @@ pub async fn generate_code(
     let req = requirement.trim();
     if req.is_empty() {
         return Err(AppError::new("API_FALLBACK_EMPTY", "需求为空，无法调用 API 兜底"));
+    }
+
+    // —— 自动择优优先：走主通道轮询环（自有 API 优先，402/额度立即冻结并切下一条），
+    // 不再把儿童模式/兜底生成死死绑在 apiFallback 那一条欠费通道上。
+    // 这是「配了 API 却一直撞硅基流动 402」的最后一个漏网入口。
+    let main_cfg = load_config();
+    let ring_mode = main_cfg.active_provider_id.trim() == AUTO_PROVIDER_MARKER
+        && main_cfg
+            .providers
+            .iter()
+            .any(|p| !p.api_key.trim().is_empty());
+    if ring_mode {
+        let ring = auto_channel_ring(&main_cfg);
+        let mut last_err: Option<AppError> = None;
+        for p in ring.iter() {
+            let rc = route_to_provider(&main_cfg, p);
+            diag(&format!(
+                "[brain] 生成代码 auto 尝试通道 {} / {}",
+                p.name, p.model
+            ));
+            let t0 = Instant::now();
+            match chat_for_code(&rc, system, req, 8000).await {
+                Ok(text) => {
+                    record_api_provider(&p.id, true, t0.elapsed().as_millis() as u64);
+                    unblock_provider(&p.id);
+                    match extract_dev_code(&text, lang) {
+                        Some(code) if lang != "html" || html_looks_complete(&code) => {
+                            diag(&format!("[brain] 生成代码命中通道 {}", p.name));
+                            return Ok(ApiGenerateOutcome {
+                                ok: true,
+                                code,
+                                model: p.model.clone(),
+                                kind: "code".to_string(),
+                                text: None,
+                                note: None,
+                            });
+                        }
+                        Some(code) => {
+                            // 半截 HTML 绝不落盘给孩子（会出现只有一行字的空白页）
+                            diag(&format!(
+                                "[brain] 通道 {} 返回的 HTML 不完整（{} 字，缺 </html>），换下一条",
+                                p.name,
+                                code.chars().count()
+                            ));
+                            last_err = Some(
+                                AppError::new(
+                                    "API_FALLBACK_INCOMPLETE",
+                                    format!(
+                                        "{} 返回的 HTML 被截断（{} 字，没有 </html>）",
+                                        p.name,
+                                        code.chars().count()
+                                    ),
+                                )
+                                .with_detail(clip_chars(&text, 300)),
+                            );
+                        }
+                        None => {
+                            diag(&format!("[brain] 通道 {} 没有给出 {label} 代码块", p.name));
+                            last_err = Some(
+                                AppError::new(
+                                    "API_FALLBACK_NO_CODE",
+                                    format!("{} 返回里没有找到 {label} 代码块", p.name),
+                                )
+                                .with_detail(clip_chars(&text, 300)),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    record_api_provider(&p.id, false, t0.elapsed().as_millis() as u64);
+                    if e.message.contains("402") || is_quota_exhausted(&e) {
+                        block_provider(&p.id);
+                    }
+                    diag(&format!(
+                        "[brain] 生成代码通道 {} 不可用（{}），切下一条",
+                        p.name, e.message
+                    ));
+                    if !is_channel_failure(&e) && !is_transient_failure(&e) {
+                        return Err(e);
+                    }
+                    last_err = Some(e);
+                }
+            }
+        }
+        return Err(last_err.unwrap_or_else(|| {
+            AppError::new(
+                "API_FALLBACK_NO_CHANNEL",
+                "所有已配置通道都试过了，没有一条能给出可用代码",
+            )
+        }));
     }
 
     let api_cfg = BrainConfig {
@@ -2995,6 +3201,17 @@ pub async fn generate_code(
         )
         .with_detail(clip_chars(&text, 300))
     })?;
+    // 半截 HTML 不进编译：宁可报错让人重试，也不给孩子一个空白页
+    if lang == "html" && !html_looks_complete(&code) {
+        return Err(AppError::new(
+            "API_FALLBACK_INCOMPLETE",
+            format!(
+                "模型返回的 HTML 被截断（{} 字，没有 </html>），请再试一次",
+                code.chars().count()
+            ),
+        )
+        .with_detail(clip_chars(&text, 300)));
+    }
     Ok(ApiGenerateOutcome {
         ok: true,
         code,
@@ -9788,5 +10005,34 @@ body{background:#060b1a;color:#fff}.kpi{width:200px;height:120px;border:1px soli
         assert_eq!(routed.base_url, "https://api2.example.com/v1");
         assert_eq!(routed.model, "gpt-y");
         assert_eq!(routed.api_key, "sk-2");
+    }
+}
+
+#[cfg(test)]
+mod code_gate_tests {
+    use super::*;
+
+    #[test]
+    fn html_gate_rejects_truncated_page() {
+        // 真机残次品：DOCTYPE 后面只剩一句「开头、」
+        assert!(!html_looks_complete("<html><body>开头、"));
+        assert!(!html_looks_complete("<html>short</html>"));
+        // 完整页面放行
+        let ok = format!("<html><body>{}</body></html>", "x".repeat(1500));
+        assert!(html_looks_complete(&ok));
+    }
+
+    #[test]
+    fn truncated_html_is_not_accepted_as_code() {
+        // extract_dev_code 抽到的半截 HTML 必须过不了门禁（宁可报错也不给孩子空白页）
+        let half = "```html\n<html><body>开头、";
+        assert!(extract_dev_code_fails_short(half));
+    }
+
+    fn extract_dev_code_fails_short(raw: &str) -> bool {
+        match extract_dev_code(raw, "html") {
+            Some(c) => !html_looks_complete(&c),
+            None => true,
+        }
     }
 }
