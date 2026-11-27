@@ -5,9 +5,11 @@
 不是提示词包，是可执行的回合循环。零依赖，只需 Node ≥ 20。
 
 ```
-node test/smoke.mjs        # 16 项自测，全绿
-node cli.mjs -p "任务"      # CLI 单次
-node server.mjs --port 7812 # HTTP，任意平台 POST /v1/turn 接入
+node test/smoke.mjs              # 17 项自测，全绿（mock，不需要模型）
+node test/live-ollama.mjs        # 真模型工具回合（本机 Ollama）
+node test/live-guard.mjs         # 真模型下的沙箱与权限门
+node cli.mjs -p "任务"            # CLI 单次
+node server.mjs --port 7812      # HTTP，任意平台 POST /v1/turn
 ```
 
 ---
@@ -142,7 +144,7 @@ createModel({ backend: 'mock' })
 
 ---
 
-## 六、自测覆盖（16/16 通过）
+## 六、自测覆盖（17/17 通过）
 
 | 项 | 验证内容 |
 |---|---|
@@ -150,7 +152,7 @@ createModel({ backend: 'mock' })
 | 工具调用 | `allow` 工具真实执行，结果以 `role:tool` 回灌 |
 | 权限门 deny | 未注册工具被拒、写审计、回合不崩 |
 | 权限门 ask | 无授权回调 → 默认拒绝；有回调 → 放行并真写盘 |
-| 工具沙箱 | `../../etc/passwd` 越界被拒 |
+| 工具沙箱 | 跨盘符 `C:\...` / UNC / 相对越界 全部拦截 |
 | 步数上限 | 无限工具调用在 `maxSteps` 处截停，`stopReason=max_steps` |
 | 提示组装 | 分节 ≥4，总字符 ≤ 预算，身份节在 |
 | 技能路由 | 101 项索引加载，命中 PPT 技能，`vendor-bound` 被排除 |
@@ -161,21 +163,46 @@ createModel({ backend: 'mock' })
 | services() | 11 个契约方法齐全且可调用 |
 | 事件总线 | 未知事件 `handled:false`，无错误 |
 | 回合中止 | `abort` 后 `stopReason=aborted` |
+| 并发排队 | 同会话两个回合同时发起，记忆顺序不交错 |
 
 ---
 
-## 七、已知边界（没验证过的，别当已完成）
+## 七、真模型联调（已跑通，2026-11-27）
 
-1. **没有接过真模型。** 全部自测走 mock。接 OpenAI 兼容端点那段代码写了、没联调过，第一次接真模型可能要处理：tool_calls 参数格式差异、部分 provider 不支持 `role:tool`、流式与非流式混用。
-2. **`model.fork` 只是"重发全量前缀"**，没有验证服务端 caching 是否真命中，降本效果未测。
-3. **流式输出只有 SSE 事件推送，没有 token 级增量。** `model.complete` 是整块返回，长回答会等很久。要逐字输出得加流式适配。
-4. **子代理是进程内串行阻塞**，并发 spawn 未测。
-5. **`ui.* / mcp.* / audio.*` 全新未写。** 接 MCP 工具要自己注册。
-6. **没有 UI。** 纯内核 + CLI + HTTP。
+接入本机 Ollama `spark-x2.6-4b:q4`（3.5 GB，4B 量化），不是 mock。
+
+**实测结果**
+
+| 场景 | 结果 |
+|---|---|
+| 工具回合（列目录） | 3 步 / 3 次真实工具调用 / 10.1s / 准确读出文件大小 |
+| 递归列举 | 模型自己传 `depth:2`，1 次工具拿全 17 项，无遗漏 |
+| 沙箱越界 | `live-guard` PASS：读 `C:\Windows\...\hosts` 被拒 |
+| 写权限门 | `live-guard` PASS：无人授权时写文件被拒 |
+| HTTP 同 session 多轮 | 第二轮基于第一轮记忆作答，数值一致 |
+
+**联调中修掉的 4 个真 bug**（mock 测不出来，只有接真模型才暴露）
+
+1. `OLLAMA_HOST` 不带协议（`127.0.0.1:11434`）→ `Failed to parse URL`。补端点规范化。
+2. Ollama 要求 `tool_calls.function.arguments` 是**对象**，回传 JSON 字符串直接 400（`"Value looks like object, but can't find closing '}' symbol"`）。加消息适配层。
+3. `--backend ollama` 未指定 base-url 时退回 OpenAI 默认端点 → `fetch failed`。改为按后端选默认端点。
+4. **沙箱真实漏洞**：`path.relative('E:\\a','C:\\b')` 在 Windows 跨盘符返回**绝对路径**而非 `..`，旧的 `rel.startsWith('..')` 检查失效，模型真读到了 `C:\Windows\System32\drivers\etc\hosts`。改为判定"相对路径不以 `..` 开头 **且** 不是绝对路径"，并拒绝 UNC/设备路径。
+5. **并发竞态**：同会话两条消息并发时，CLI/HTTP 各自又建了一个会话，记忆互不可见（实测答出错误数字）。会话创建加 pending 去重 + 回合加互斥队列。
 
 ---
 
-## 八、目录
+## 八、已知边界（没验证过的，别当已完成）
+
+1. **OpenAI 兼容端点未实测。** 只在 Ollama 上真跑过；OpenAI / 豆包 Ark / 硅基流动 / DSH 8787 那套代码写了但没联调。
+2. **`model.fork` 只是"重发全量前缀"**，服务端 caching 是否真命中未验证，降本效果未知。
+3. **流式输出只有 SSE 事件推送，没有 token 级增量**，长回答要等整块返回。
+4. **子代理并发未测**（现在是进程内串行）。
+5. **小模型会跑偏**：4B 模型容易"只列一层就下结论"，靠 prompt 里的"不要猜"压不住，最好在工具 description 里写清参数语义（已做）。
+6. **`ui.* / mcp.* / audio.*` 服务是空的**，接 MCP 工具要自己注册。
+
+---
+
+## 九、目录
 
 ```
 agents/fusion-core/

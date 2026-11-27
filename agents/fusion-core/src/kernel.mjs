@@ -116,9 +116,23 @@ export class FusionKernel {
   // -------------------------------------------------------------------------
   /**
    * 跑一个回合：一条用户输入进，一条最终答复出。
+   * 同一会话串行化：并发调用会排队，避免记忆被两条消息交错写坏
+   * （实测踩过：同 session 两条消息并发，第二轮回数读到了半截结果，答出错误数字）。
    * @returns {Promise<{ok:boolean, text:string, steps:number, usage:object, stopReason:string, toolCalls:number, events:object[], error?:string}>}
    */
-  async runTurn(session, userText, { maxSteps = this.maxSteps, onEvent = null, planFirst = false } = {}) {
+  async runTurn(session, userText, opts = {}) {
+    const prev = session._queueTail || Promise.resolve();
+    let release;
+    session._queueTail = new Promise((r) => { release = r; });
+    await prev.catch(() => {});
+    try {
+      return await this.#runTurnInner(session, userText, opts);
+    } finally {
+      release();
+    }
+  }
+
+  async #runTurnInner(session, userText, { maxSteps = this.maxSteps, onEvent = null, planFirst = false } = {}) {
     const turnId = `t_${Date.now().toString(36)}_${++sessionSeq}`;
     const ac = new AbortController();
     session.abort = ac;

@@ -260,6 +260,32 @@ await test('事件总线：未知事件返回 handled=false', async () => {
   assert.equal(r.errors.length, 0);
 });
 
+// 16. 同会话并发必须串行（否则记忆交错写坏）
+await test('并发：同一会话两个回合自动排队不交错', async () => {
+  const k = await makeKernel({
+    script: [
+      { toolCalls: [{ name: 'fs_list', input: { dir: '.' } }] },
+      { text: '第一条答完' },
+      { text: '第二条答完' },
+    ],
+  });
+  const s = await k.createSession({});
+  // 故意同时发起，不 await 第一个
+  const p1 = k.runTurn(s, '第一个问题');
+  const p2 = k.runTurn(s, '第二个问题');
+  const [r1, r2] = await Promise.all([p1, p2]);
+
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+
+  // 记忆顺序必须是：user1 → assistant(tool_calls) → tool → assistant1 → user2 → assistant2
+  const roles = s.memory.messages.map(m => m.role + (m.tool_calls ? '+tc' : ''));
+  assert.deepEqual(roles, ['user', 'assistant+tc', 'tool', 'assistant', 'user', 'assistant'],
+    `记忆顺序错乱: ${roles.join(' > ')}`);
+
+  assert.equal(s.memory.messages.at(-1).content, '第二条答完');
+});
+
 // 15. 中止
 await test('回合中止：abort 后 stopReason=aborted', async () => {
   const k = await makeKernel({

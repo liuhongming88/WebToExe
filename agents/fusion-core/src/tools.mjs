@@ -181,25 +181,38 @@ export function registerBuiltinTools(registry, { fsRoot, workspace } = {}) {
 
   registry.register({
     name: 'fs_list',
-    description: '列出目录下的文件与子目录（只读）。',
+    description: '列出目录下的文件与子目录（只读）。默认只列一层；要看子目录，要么把 dir 指到子目录，要么把 depth 设成 2 及以上做递归。',
     ceiling: CEILING.READ,
     decision: DECISION.ALLOW,
     tags: ['fs', 'read'],
     inputSchema: {
       type: 'object',
-      properties: { dir: { type: 'string', description: '相对工作区根的目录，默认 "."' }, depth: { type: 'number', description: '1=仅直接子项' } },
+      properties: {
+        dir: { type: 'string', description: '相对工作区根的目录，默认 "."' },
+        depth: { type: 'number', description: '递归深度：1=仅直接子项（默认），2=含子目录一层' },
+      },
       required: [],
     },
     async handler({ dir = '.', depth = 1 }) {
       const abs = resolveInside(root, dir);
-      const entries = await readdir(abs, { withFileTypes: true });
       const items = [];
-      for (const e of entries) {
-        const full = join(abs, e.name);
-        const st = await stat(full).catch(() => null);
-        items.push({ name: e.name, type: e.isDirectory() ? 'dir' : 'file', size: st?.size ?? 0 });
+      const maxDepth = Math.max(1, Math.min(Number(depth) || 1, 4));
+
+      async function walk(cur, level) {
+        const entries = await readdir(cur, { withFileTypes: true });
+        for (const e of entries) {
+          const full = join(cur, e.name);
+          const st = await stat(full).catch(() => null);
+          items.push({
+            path: relative(abs, full).split(/[\\/]/).join('/'),
+            type: e.isDirectory() ? 'dir' : 'file',
+            size: st?.size ?? 0,
+          });
+          if (e.isDirectory() && level < maxDepth) await walk(full, level + 1);
+        }
       }
-      return { dir: abs, count: items.length, items };
+      await walk(abs, 1);
+      return { dir: abs, depth: maxDepth, count: items.length, items };
     },
   });
 

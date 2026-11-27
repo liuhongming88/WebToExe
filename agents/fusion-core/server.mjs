@@ -74,6 +74,30 @@ const kernelReady = (async () => {
 })();
 
 const sessions = new Map();
+const pendingSessions = new Map();
+
+/**
+ * 取会话：同一 sessionId 并发请求必须复用同一个会话，
+ * 否则每次请求各建一个会话、记忆互不可见（与 CLI 侧同一类竞态）。
+ */
+async function getSession(kernel, sessionId) {
+  const sid = sessionId || null;
+  if (sid && sessions.has(sid)) return sessions.get(sid);
+  if (sid && pendingSessions.has(sid)) return pendingSessions.get(sid);
+
+  const p = kernel.createSession({ meta: { platform: 'http', cwd: process.cwd() } })
+    .then((s) => {
+      // 用调用方给的 id 作为别名，便于同 id 复用
+      if (sid) sessions.set(sid, s);
+      sessions.set(s.id, s);
+      if (sid) pendingSessions.delete(sid);
+      return s;
+    })
+    .catch((e) => { if (sid) pendingSessions.delete(sid); throw e; });
+
+  if (sid) { pendingSessions.set(sid, p); return p; }
+  return p;
+}
 
 function json(res, code, body) {
   const payload = JSON.stringify(body);
@@ -103,13 +127,6 @@ function readBody(req, limit = 2_000_000) {
     });
     req.on('error', reject);
   });
-}
-
-async function getSession(kernel, sessionId) {
-  if (sessionId && sessions.has(sessionId)) return sessions.get(sessionId);
-  const s = await kernel.createSession({ meta: { platform: 'http', cwd: process.cwd() } });
-  sessions.set(s.id, s);
-  return s;
 }
 
 const server = createServer(async (req, res) => {

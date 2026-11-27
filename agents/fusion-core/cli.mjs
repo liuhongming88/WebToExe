@@ -142,17 +142,36 @@ async function main() {
   // 2) stdin JSON 行（平台 sidecar）
   if (args['json-lines']) {
     const rl = createInterface({ input: process.stdin });
-    const sessions = new Map();
-    rl.on('line', async (line) => {
-      line = line.trim();
-      if (!line) return;
-      let msg;
-      try { msg = JSON.parse(line); } catch { console.log(JSON.stringify({ ok: false, error: 'invalid json' })); return; }
-      const sid = msg.sessionId || 'default';
-      let s = sessions.get(sid);
-      if (!s) { s = await kernel.createSession({ meta: { platform: msg.platform || 'sidecar', cwd: workspace } }); sessions.set(sid, s); }
-      const r = await kernel.runTurn(s, String(msg.message ?? msg.text ?? ''), { planFirst });
-      console.log(JSON.stringify({ sessionId: sid, ok: r.ok, text: r.text, error: r.error, steps: r.steps }));
+    const sessions = new Map();      // sid -> session（已建好）
+    const pending = new Map();       // sid -> Promise（正在建）
+
+    // 同一 sid 并发进来时必须复用同一个会话，否则两条消息各自建会话、
+    // 记忆互不可见（实测踩过：第二条问"刚才列了几个"答出错误数字）
+    async function getSession(sid) {
+      const done = sessions.get(sid);
+      if (done) return done;
+      const building = pending.get(sid);
+      if (building) return building;
+      const p = kernel.createSession({ meta: { platform: 'sidecar', cwd: workspace } })
+        .then((s) => { sessions.set(sid, s); pending.delete(sid); return s; })
+        .catch((e) => { pending.delete(sid); throw e; });
+      pending.set(sid, p);
+      return p;
+    }
+
+    // 串行处理：readline 的 line 事件会连续触发，这里排队保证输出顺序与记忆一致
+    let chain = Promise.resolve();
+    rl.on('line', (line) => {
+      chain = chain.then(async () => {
+        line = line.trim();
+        if (!line) return;
+        let msg;
+        try { msg = JSON.parse(line); } catch { console.log(JSON.stringify({ ok: false, error: 'invalid json' })); return; }
+        const sid = msg.sessionId || 'default';
+        const s = await getSession(sid);
+        const r = await kernel.runTurn(s, String(msg.message ?? msg.text ?? ''), { planFirst });
+        console.log(JSON.stringify({ sessionId: sid, ok: r.ok, text: r.text, error: r.error, steps: r.steps }));
+      }).catch((e) => console.log(JSON.stringify({ ok: false, error: e.message })));
     });
     return;
   }
