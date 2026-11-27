@@ -32,13 +32,16 @@ describe("儿童模式 📸 选图 / 🧩 物品拆解", () => {
     expect(src).toMatch(/function clearPhoto[\s\S]{0,300}?disasmMode\.value = false/);
   });
 
-  it("网页未就绪时不硬发：明确提示并保留已选照片", () => {
+  it("拆解/识图直连 API 通道，不再借网页 AI 的附件框（网页那边会串台）", () => {
     const src = read(KID);
-    expect(src).toMatch(/if \(!agent\.webReady\)/);
-    expect(src).toContain("照片要发给网页 AI 才能看");
-    // 发送走 sendWebImage，成功后清理预览并复位拆解模式
-    expect(src).toContain("api.sendWebImage(img.path, prompt)");
-    expect(src).toMatch(/pendingImage\.value = null;[\s\S]{0,120}?disasmMode\.value = false/);
+    // 照片一律走 kid_disassemble（后端 chat_vision：识图模型轮询，402 自动切通道）
+    expect(src).toContain("api.kidDisassemble(img.path, prompt)");
+    expect(src).not.toContain("api.sendWebImage(img.path, prompt)");
+    // 拆解结果在页面内出卡片，原图与图解并排
+    expect(src).toContain("disasmResult");
+    expect(src).toContain("disasm-svg");
+    // 识别不出结果时要有明确提示，不能静默
+    expect(src).toMatch(/这次没拆开/);
   });
 });
 

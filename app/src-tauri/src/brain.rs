@@ -1694,6 +1694,188 @@ pub async fn chat_with_usage(
     }
 }
 
+/// 识图问答（儿童「物品拆解」等）：本地图片 data URL + 提示词 → 模型文本。
+///
+/// 走 API 通道，**不经过网页 AI**：auto 模式下按轮询环逐条试，识图模型（vision）排前面，
+/// 402 / 额度类立刻冻结并切下一条，全环试完才判失败。错误信息点明最常见原因（没配识图模型）。
+pub async fn chat_vision(
+    data_url: &str,
+    prompt: &str,
+    system: &str,
+    max_tokens: u32,
+) -> Result<String, AppError> {
+    let base = load_config();
+    // 轮询链：每项是「已路由好的配置 + 通道 id + 通道名」，识图模型排前面
+    let mut chain: Vec<(String, String, BrainConfig)> = Vec::new();
+    if base.active_provider_id.trim() == AUTO_PROVIDER_MARKER {
+        let ring = auto_channel_ring(&base);
+        let ordered: Vec<Provider> = ring
+            .iter()
+            .filter(|p| model_supports_vision(&p.model))
+            .cloned()
+            .chain(
+                ring.iter()
+                    .filter(|p| !model_supports_vision(&p.model))
+                    .cloned(),
+            )
+            .collect();
+        for p in ordered.iter() {
+            chain.push((p.id.clone(), p.name.clone(), route_to_provider(&base, p)));
+        }
+        // 一个通道都没有（未配 Key 等）→ 兜底走免费池（免费池不读图，会立刻跳过并给明确错误）
+        if chain.is_empty() {
+            chain.push((
+                FREE_POOL_MARKER.to_string(),
+                "内置免费池".to_string(),
+                free_pool_cfg(&base),
+            ));
+        }
+    } else {
+        chain.push((
+            base.active_provider_id.clone(),
+            base.providers
+                .iter()
+                .find(|p| p.id == base.active_provider_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "当前通道".to_string()),
+            base.clone(),
+        ));
+    }
+    let mut last_err: Option<AppError> = None;
+    for (pid, pname, cfg) in chain.iter() {
+        diag(&format!(
+            "[brain] 识图通道尝试 {} / {}",
+            pname, cfg.model
+        ));
+        let t0 = Instant::now();
+        match vision_once(cfg, data_url, prompt, system, max_tokens).await {
+            Ok(text) => {
+                record_api_provider(pid, true, t0.elapsed().as_millis() as u64);
+                unblock_provider(pid);
+                diag(&format!("[brain] 识图命中通道 {pname}"));
+                return Ok(text);
+            }
+            Err(e) => {
+                record_api_provider(pid, false, t0.elapsed().as_millis() as u64);
+                if e.message.contains("402") || is_quota_exhausted(&e) {
+                    block_provider(pid);
+                }
+                diag(&format!(
+                    "[brain] 识图通道 {} 不可用（{}），切下一条",
+                    pname, e.message
+                ));
+                if !is_channel_failure(&e) && !is_transient_failure(&e) {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        AppError::new(
+            "BRAIN_VISION_UNAVAILABLE",
+            "没有可用的识图通道：请在设置里给某个通道配上支持读图的模型（如 Qwen-VL / gpt-4o / 豆包视觉版）",
+        )
+    }))
+}
+
+/// 单条通道发一次 image_url 请求。
+async fn vision_once(
+    cfg: &BrainConfig,
+    data_url: &str,
+    prompt: &str,
+    system: &str,
+    max_tokens: u32,
+) -> Result<String, AppError> {
+    if is_free_pool(cfg) {
+        return Err(AppError::new(
+            "BRAIN_VISION_NO_POOL",
+            "免费池不支持读图，跳过",
+        ));
+    }
+    let base = cfg.base_url.trim();
+    if base.is_empty() {
+        return Err(AppError::new(
+            "BRAIN_VISION_NO_BASE",
+            "识图通道未配置网关地址",
+        ));
+    }
+    let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "model": cfg.model.trim(),
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": [
+                { "type": "text", "text": prompt },
+                { "type": "image_url", "image_url": { "url": data_url } }
+            ]}
+        ],
+        "temperature": 0.4,
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_millis(10_000))
+        .timeout(std::time::Duration::from_millis(
+            cfg.timeout_ms.clamp(15_000, 90_000),
+        ))
+        .build()
+        .map_err(|e| AppError::new("BRAIN_VISION_CLIENT", format!("HTTP 客户端初始化失败：{e}")))?;
+    let mut req = client
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
+    let key = cfg.api_key.trim();
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    let resp = req
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("识图请求失败：{e}")))?;
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .await
+        .map_err(|e| AppError::new("BRAIN_UNAVAILABLE", format!("读取识图响应失败：{e}")))?;
+    if !status.is_success() {
+        return Err(AppError::new("BRAIN_UNAVAILABLE", format!(
+            "识图 HTTP {}：{}",
+            status.as_u16(),
+            raw.chars().take(180).collect::<String>()
+        )));
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| AppError::new("BRAIN_UNAVAILABLE", "识图响应不是合法 JSON".to_string()))?;
+    let text = vision_text(&v);
+    if text.trim().is_empty() {
+        return Err(AppError::new("BRAIN_UNAVAILABLE", 
+            "识图模型返回空内容".to_string(),
+        ));
+    }
+    Ok(text)
+}
+
+/// 从 OpenAI 兼容响应里取出正文（兼容 content 为字符串或分片数组两种形态）。
+fn vision_text(v: &serde_json::Value) -> String {
+    let c = &v["choices"][0]["message"]["content"];
+    if let Some(s) = c.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = c.as_array() {
+        return arr
+            .iter()
+            .filter_map(|x| {
+                x.get("text")
+                    .and_then(|t| t.as_str())
+                    .or_else(|| x.get("content").and_then(|t| t.as_str()))
+            })
+            .collect::<Vec<_>>()
+            .join("");
+    }
+    String::new()
+}
+
 async fn chat_once(
     cfg: &BrainConfig,
     system: &str,

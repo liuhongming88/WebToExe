@@ -11,6 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+
 /// 内置游戏文件名（前端按这个名字取路径）。
 pub const MATH_KINGDOM_FILE: &str = "math-kingdom.html";
 const MATH_KINGDOM_HTML: &str = include_str!("../resources/kid-games/math-kingdom.html");
@@ -135,5 +137,73 @@ mod tests {
     fn rejects_unknown_game_name() {
         assert!(kid_game_path(Some("../../evil.html".into())).is_err());
         assert!(kid_game_path(Some("nope.html".into())).is_err());
+    }
+}
+
+// ==================== 🧩 物品拆解：直连识图模型（不经网页） ====================
+
+/// 拆解默认提问：要求同时给文字说明和一张 SVG 解剖图（孩子看得懂的大标签 + 引线）。
+pub const DISASM_ASK: &str = "请把这个物品拆开给孩子看：先用一句话说它是干什么的，\
+再逐个说明里面有哪些零件、每个零件有什么用（每个零件不超过 20 字）。\
+最后输出一张 SVG 内部结构图：<svg viewBox=\"0 0 800 600\">…</svg>，\
+外壳半透明、零件用大圆角果冻色块、每个零件带中文标签和引线。\
+只输出说明文字和这一段 SVG，不要输出 markdown 代码围栏以外的多余内容。";
+
+fn guess_mime(p: &Path) -> &'static str {
+    match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    }
+}
+
+/// 🧩 物品拆解：读本地图片 → data URL → 直接问识图模型（走 API 通道，不进网页 AI）。
+/// 返回模型原始文本（含 SVG 图解），前端负责渲染。
+#[tauri::command]
+pub async fn kid_disassemble(image_path: String, prompt: Option<String>) -> Result<String, String> {
+    let path = Path::new(image_path.trim());
+    if !path.is_file() {
+        return Err("找不到这张照片，请重新选一张".to_string());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("读取照片失败：{e}"))?;
+    if data.len() > 10 * 1024 * 1024 {
+        return Err("照片太大了（超过 10MB），换一张小一点的".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+    let data_url = format!("data:{};base64,{}", guess_mime(path), b64);
+    let ask = prompt
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| DISASM_ASK.to_string());
+    let system = "你是儿童科普图解老师：用孩子能懂的话讲清物品的内部结构，短句、亲切。\
+回答里必须包含一段完整 SVG 图解。";
+    crate::brain::chat_vision(&data_url, &ask, system, 2400)
+        .await
+        .map_err(|e| e.message)
+}
+
+#[cfg(test)]
+mod disasm_tests {
+    use super::*;
+
+    #[test]
+    fn guesses_image_mime_by_extension() {
+        assert_eq!(guess_mime(Path::new("a.JPG")), "image/jpeg");
+        assert_eq!(guess_mime(Path::new("a.webp")), "image/webp");
+        assert_eq!(guess_mime(Path::new("noext")), "image/png");
+    }
+
+    #[test]
+    fn disasm_ask_asks_for_svg() {
+        assert!(DISASM_ASK.contains("<svg"));
+        assert!(DISASM_ASK.contains("零件"));
     }
 }

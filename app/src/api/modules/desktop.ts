@@ -157,6 +157,12 @@ export const desktopApi = {
       imagePath,
       prompt: prompt ?? null,
     }),
+/** 🧩 儿童物品拆解：直连识图模型（走 API 通道，不进网页），返回说明 + SVG 图解文本 */
+  kidDisassemble: (imagePath: string, prompt?: string) =>
+    invoke<string>("kid_disassemble", {
+      imagePath,
+      prompt: prompt ?? null,
+    }),
 /** 自愈：提取网页精简 DOM（web-ai-dom 事件回传） */
   extractWebDom: () => invoke<{ ok: boolean }>("extract_web_dom"),
 /** 自愈：关闭右侧网页 webview（下次挂载按新选择器重建） */

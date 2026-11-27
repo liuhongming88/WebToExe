@@ -582,6 +582,7 @@ pub fn run() {
             // 内置游戏：运行时产物目录（%APPDATA%\WebToExeLhm\games）自动创建
             kid_games::kid_games_dir,
             kid_games::kid_game_path,
+            kid_games::kid_disassemble,
             publish::get_publish_config,
             publish::save_publish_config,
             publish::publish_release,

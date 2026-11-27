@@ -252,10 +252,55 @@ async function revealGamesDir() {
 }
 /** 选图后预设的提问文案（孩子点相机后，AI 会这样问照片里的内容） */
 const PHOTO_PROMPT = "问问 AI，这里面装了什么呀？";
-/** 拆解模式专用 prompt：触发 svg_anatomy 技能生成解剖图解 */
+/** 拆解模式专用 prompt：直连识图模型，讲清内部零件 + 出一张 SVG 图解 */
 const DISASM_PROMPT =
   "帮我画这个物品的内部解剖图解：外壳半透明，内部零件每个都用中文标签+引线标注名称和作用，" +
   "马卡龙果冻风大圆角高对比配色。";
+
+/** 🧩 拆解结果：{ text: 文字说明, svg: 图解（可空）, img: 原图预览 } */
+const disasmResult = ref<{ text: string; svg: string; img: string } | null>(null);
+/** 拆解进行中（按钮置灰 + 页面提示，避免孩子以为没反应反复点） */
+const disasmBusy = ref(false);
+
+/** 从模型回复里抽出第一段完整 SVG（并清掉脚本/外链，防注入） */
+function pickSvg(text: string): string {
+  const m = text.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!m) return "";
+  return m[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*')/gi, "");
+}
+
+/** 🧩 识图主流程：本地照片 → 直连识图模型（API 通道，不进网页 AI） */
+async function startVision(
+  img: { path: string; url: string; name: string },
+  prompt: string,
+) {
+  if (disasmBusy.value) return;
+  disasmBusy.value = true;
+  toast.push("🔧 马上开始拆解，请稍后…", 3600);
+  disasmResult.value = { text: "正在拆开看看…", svg: "", img: img.url };
+  try {
+    const raw = await api.kidDisassemble(img.path, prompt);
+    const svg = pickSvg(raw);
+    // 去掉正文里的 SVG 源码，只留给孩子看的说明文字
+    const text = raw.replace(/<svg[\s\S]*?<\/svg>/gi, "").trim();
+    disasmResult.value = {
+      text: text || "拆好啦！看看下面的图解～",
+      svg,
+      img: img.url,
+    };
+    toast.push(svg ? "✅ 拆开啦！看看里面的零件～" : "✅ 拆开啦！下面的说明看清楚哦～", 3200);
+  } catch (e) {
+    const msg = errMsg(e);
+    disasmResult.value = null;
+    toast.push(`😕 这次没拆开：${msg}`, 6000);
+    console.warn("kidDisassemble failed", msg);
+  } finally {
+    disasmBusy.value = false;
+  }
+}
 
 /** 📸 点相机：调起本地文件选择器（限图片），选中后放输入框上方预览，不立即发送 */
 async function pickPhoto() {
@@ -273,14 +318,17 @@ async function pickPhoto() {
     const url = convertFileSrc(path);
     const name = path.split(/[\\/]/).pop() || "照片";
     pendingImage.value = { path, name, url };
-    // 预设 Prompt：普通模式问"里面装了什么"，拆解模式触发 svg_anatomy 技能
-    draft.value = disasmMode.value ? DISASM_PROMPT : PHOTO_PROMPT;
-    toast.push(
-      disasmMode.value
-        ? "🔧 照片选好啦！点「🚀 变出游戏」让 AI 帮你画出内部结构图～"
-        : "照片选好啦！看看预览对不对，点「🚀 变出游戏」发给 AI～",
-      3200,
-    );
+    // 🧩 拆解模式：选完立刻开拆（不等「变出游戏」，也不进网页）
+    if (disasmMode.value) {
+      draft.value = "";
+      disasmMode.value = false;
+      shotBusy.value = false;
+      await startVision({ path, url, name }, DISASM_PROMPT);
+      return;
+    }
+    // 普通模式：预设 Prompt 问「里面装了什么」，等孩子点发送
+    draft.value = PHOTO_PROMPT;
+    toast.push("照片选好啦！看看预览对不对，点「🚀 变出游戏」发给 AI～", 3200);
   } catch (e) {
     toast.push("选图时出了点小问题，请再试一次～", 3000);
     console.warn("pickPhoto failed", errMsg(e));
@@ -294,43 +342,6 @@ function clearPhoto() {
   pendingImage.value = null;
   if (draft.value === PHOTO_PROMPT || draft.value === DISASM_PROMPT) draft.value = "";
   disasmMode.value = false;
-}
-
-/** 把已预览的照片连同文字发给网页 AI（儿童模式下自动恢复/隐藏 Webview） */
-async function sendPhoto(prompt: string): Promise<boolean> {
-  const img = pendingImage.value;
-  if (!img) return false;
-  // 图片走的是网页 AI 的多模态附件框：网页没就绪（未登录/未挂载）时硬发只会静默失败，
-  // 这里明确告知，照片留在预览区不丢，孩子/家长知道下一步该做什么。
-  if (!agent.webReady) {
-    toast.push("照片要发给网页 AI 才能看哦：请家长先登录网页版，或先用文字许愿～", 4200);
-    return false;
-  }
-  let needHideAgain = false;
-  try {
-    // 儿童模式下 Webview 被硬隐藏到屏幕外；发送前临时拉回来注入图片
-    if (!webchat.mounted || kid.enabled) {
-      needHideAgain = kid.enabled && webchat.mounted;
-      await webchat.restoreWebview(false);
-      // 等 Webview 真的可见、DOM 能接收注入脚本
-      await new Promise((r) => setTimeout(r, 350));
-      if (!webchat.mounted) {
-        const err = await webchat.attach();
-        if (err) return false;
-      }
-    }
-    await api.sendWebImage(img.path, prompt);
-    return true;
-  } catch (e) {
-    toast.push("发照片时出了点小问题，请再试一次～", 3000);
-    console.warn("sendWebImage failed", errMsg(e));
-    return false;
-  } finally {
-    // 用完立刻藏好（儿童模式后台静默跑生成，孩子在游戏大厅等结果）
-    if (needHideAgain) {
-      void webchat.hardHideWebview();
-    }
-  }
 }
 
 /** 🎁 体验通道：网页未登录时，临时走副大脑 API 直接生成（每天限 3 次） */
@@ -602,20 +613,12 @@ async function dispatch() {
   failed.value = false;
   sending.value = true;
   try {
-    // 🖼️ 有照片：图片 + 文字一起发（孩子问「这里面装了什么呀？」等）
+    // 🖼️ 有照片：直接用识图 API 看（不再注入网页 AI —— 网页那边在跑代码任务，会串台）
     if (pendingImage.value) {
-      const ok = await sendPhoto(text);
-      if (ok) {
-        toast.push(
-          disasmMode.value
-            ? "✅ 照片已发给 AI，正在帮你画内部结构图～"
-            : "✅ 照片已发给 AI，正在帮你看看里面有什么～",
-          3200,
-        );
-        pendingImage.value = null;
-        disasmMode.value = false;
-        draft.value = "";
-      }
+      const img = pendingImage.value;
+      pendingImage.value = null;
+      draft.value = "";
+      await startVision(img, text || PHOTO_PROMPT);
       return;
     }
     // 👦 儿童模式不去网页里绕：直接走免费池网关（免 Key，不消耗家长的 API 额度），
@@ -759,6 +762,28 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
   <div class="kid-home" :style="kidStyle">
     <!-- 🎨 魔法换色：全屏闪光层（挥棒瞬间罩一层新色渐变后淡出） -->
     <div ref="magicRef" class="magic-flash" aria-hidden="true"></div>
+
+    <!-- 🧩 拆解结果：左边原图，右边图解 + 说明（走识图 API，页面内出结果，不进网页） -->
+    <div v-if="disasmResult" class="disasm-mask" @click.self="disasmResult = null">
+      <div class="disasm-card" role="dialog" aria-label="物品拆解结果">
+        <div class="disasm-head">
+          <span class="disasm-title">{{ disasmBusy ? "⏳ 正在拆开看看…" : "🧩 拆开啦！" }}</span>
+          <button class="disasm-close" title="关掉" @click="disasmResult = null">
+            <LineIcon name="close" :size="16" />
+          </button>
+        </div>
+        <div class="disasm-body">
+          <div class="disasm-photo">
+            <img :src="disasmResult.img" alt="你选的物品" />
+          </div>
+          <div class="disasm-info">
+            <div v-if="disasmBusy" class="disasm-loading">马上开始拆解，请稍后…</div>
+            <div v-else-if="disasmResult.svg" class="disasm-svg" v-html="disasmResult.svg"></div>
+            <p v-if="disasmResult.text" class="disasm-text">{{ disasmResult.text }}</p>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div class="hero">
       <!-- 右上角：🔊 音效开关 + 🎨 魔法换色。🎁 Token 福利是大人功能，已移出儿童界面 -->
@@ -1558,4 +1583,101 @@ const placeholderText = computed(() => IDEAS[ideaIdx.value % IDEAS.length]);
 @property --kid-primary-bg { syntax: "<color>"; inherits: true; initial-value: #FFDEE3; }
 @property --kid-primary-deep { syntax: "<color>"; inherits: true; initial-value: #A6767D; }
 @property --kid-on-primary { syntax: "<color>"; inherits: true; initial-value: #3A3040; }
+</style>
+
+<style scoped>
+/* 🧩 拆解结果层：全屏柔光遮罩 + 大圆角卡片（左原图 / 右图解） */
+.disasm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(30, 26, 34, 0.55);
+  backdrop-filter: blur(6px);
+}
+
+.disasm-card {
+  width: min(1080px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: #fffdfa;
+  border-radius: var(--r-lg);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.disasm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  background: var(--kid-primary-bg, #ffdee3);
+}
+
+.disasm-title {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--kid-primary-deep, #a6767d);
+}
+
+.disasm-close {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: #fff;
+  color: #6b5f66;
+  cursor: pointer;
+}
+
+.disasm-body {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 18px;
+  padding: 18px 20px 22px;
+  overflow: auto;
+}
+
+.disasm-photo img {
+  width: 100%;
+  border-radius: var(--r-lg);
+  background: #f4f1ee;
+  object-fit: contain;
+  max-height: 62vh;
+}
+
+.disasm-info {
+  min-width: 0;
+}
+
+.disasm-loading {
+  padding: 40px 8px;
+  font-size: 17px;
+  color: #6b5f66;
+}
+
+.disasm-svg {
+  width: 100%;
+  overflow: auto;
+}
+
+.disasm-svg :deep(svg) {
+  width: 100%;
+  height: auto;
+  max-height: 58vh;
+}
+
+.disasm-text {
+  margin-top: 12px;
+  font-size: 16px;
+  line-height: 1.9;
+  color: #3a3040;
+  white-space: pre-wrap;
+}
 </style>
